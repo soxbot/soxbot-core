@@ -12,6 +12,7 @@
 | `interfaces/` | 对外接口契约（API/SDK/消息协议） |
 | `diagrams/issue-{ID}/` | 复杂图表的自包含 HTML（Issue 中链接引用） |
 | [`decisions/`](decisions/README.md) | **架构决策记录（ADR）**：背景、选项、决策、后果、替代方案、待验证事项 |
+| [`product/`](product/README.md) | **产品设计**：术语表、功能清单与 CLI/TUI 外部契约、用户与场景、各 Studio 细化 |
 
 ## 与 Issue 的关系
 

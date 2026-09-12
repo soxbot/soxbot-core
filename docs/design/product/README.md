@@ -1,0 +1,40 @@
+# 产品设计（product/）
+
+本目录定义**产品是什么、怎么用**——即"以终为始"里的"终"。技术架构见 [`../decisions/`](../decisions/README.md)。
+
+## 设计原则
+
+1. **先定用法，再定实现**。功能清单、启动方式、`/command` 是产品的外部契约；技术方案从它反推。
+2. **Studio 是视图，不是 agent**；**Role 是 agent 的上下文/提示配置**。两者正交，见下。
+3. **生成靠 Agent，编辑靠 Studio**。Agent 产出资产（Artifact），Studio 把资产编辑能力整合进一个视图。
+4. **CLI/TUI 优先**：第一期先让 CLI/TUI 达到 pi agent 规模；GUI 与 Studio 在其后。
+5. **配置即数据**：角色、技能、provider/模型都是可编辑的数据文件，不改代码即可扩展。
+
+## 关键边界澄清（业主 2026-09-12 确认）
+
+| 概念 | 定义 | 不是什么 |
+|------|------|----------|
+| **Studio** | 按某类职业工作习惯组织的**视图**：`Director Studio` = 视频生成 + 后期剪辑；`Office Desk` = 文档办公；`Sound Master` = 音乐编排；`Drawer` = 绘画/图片编辑。底层调用 **Agent 生成资产**，Studio 负责**把资产编辑能力整合进一个视图** | **不是 agent**；**没有独立后端**；不自己生成内容 |
+| **Role** | Agent 的一个角色 = **上下文 / instruction / prompt 的差异**（外加工具白名单、skill 集合、预算策略） | 不是视图；不是能力开关；不是独立进程 |
+
+因此：**同一份 Run 状态**，换 Studio 就是换投影（导演看时间线与分镜，办公看文档与表格）；换 Role 就是换"谁在执行"（同一个 Studio 里可以让"剪辑师"或"导演"角色来干活）。
+
+## 文档清单
+
+| 文档 | 内容 |
+| ------ | ------ |
+| [glossary.md](glossary.md) | **术语表**（英文主键 + 中文显示名 + 关键区分） |
+| [cli-surface.md](cli-surface.md) | **功能清单 + CLI 启动方式/参数 + TUI `/command` + 配置布局 + roadmap 映射** |
+| `personas.md`（待建） | 用户与场景：谁、什么活、成功标准 |
+| `core-usage.md`（待建） | 端到端主流程：从"一句话"到"交付物" |
+| `surfaces.md`（待建） | 各入口职责：TUI 与 4 个 Studio 的差异 |
+| `roles.md`（待建） | 角色与技能目录 + 能力矩阵 |
+| `studios/*.md`（待建） | 逐 Studio 细化（office-desk / director / sound-master / drawer） |
+
+## 设计顺序
+
+```text
+① 术语表 ✅ → ② 功能/CLI/TUI 契约（本目录 cli-surface.md）→ ③ 用户与场景
+→ ④ 端到端主流程 → ⑤ 入口与视图职责 → ⑥ 角色与技能矩阵 → ⑦ 逐 Studio 细化
+→ ⑧ 跨设备/协作/审批/预算的用户可见形态
+```
