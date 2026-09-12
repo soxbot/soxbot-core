@@ -1,8 +1,24 @@
 # 功能清单与外部契约（CLI / TUI）
 
-> 状态：**草稿 v2**（2026-09-12）—— 6 项决议已落 §11.1；并发模型待确认（§10）
+> 状态：**草稿 v3**（2026-09-12）—— 按业主重申的 **scope** 重写：**CLI/TUI 与 pi agent 同级，只做简单功能**
 > 目的：**以终为始**——先把"用户能看到、能敲到的表面"定下来，再由它反推实现与 roadmap。
 > 事实基准：本机实测 pi agent 的 CLI 面（**35 个参数 / 3 个子命令 / 23 个斜杠命令**）与 `models.json` 结构。
+
+## 0. Surface 归属原则（scope 铁律）
+
+| Surface | 定位 | 承载 |
+|---------|------|------|
+| **CLI / TUI** | **和 pi agent 一样简单**——对话 + 工具 + 配置 + 一次性执行 | 会话、模型/provider、工具调用、指令、技能、MCP、角色**切换**、审批、诊断 |
+| **GUI / Studio** | **所有复杂的东西**——可视化、编辑、批量编排、资产管理 | 时间线剪辑、画布、波形、文档编辑与预览、产物库、任务图可视化、多 agent 编排、跨设备完整体验 |
+
+**判定问句（新增能力必须过这道门）**：
+
+> **这项能力 pi agent 有没有？如果没有，且不是 daemon 架构强制的，就不许进 CLI/TUI。**
+
+**关键澄清**："概念存在于 core" 与 "表面不暴露" 不矛盾：
+
+- `Run` / `Artifact` 等概念**必须在 core 存在**（任务图、产物溯源、审批归属、预算分摊的架构需要）；
+- 但它们的**可视化与管理归 GUI**；TUI 里"一次委托"就是**一句话 + 执行**，用户不需要看见 Run 的图。
 
 ## 1. 命名与形态
 
@@ -10,56 +26,57 @@
 | ---- | ------ |
 | 二进制名 | `soxbot`（**不提供短别名**，业主 2026-09-12 决议） |
 | 无参数启动 | `soxbot` → 启动 TUI，并**自动拉起 Runtime**（若未运行） |
-| 单次执行 | `soxbot run "<目标>"` → 以 **Run** 为单位执行，可 `-p` 输出后退出 |
+| 一次性执行 | `soxbot -p "<目标>"` → 执行后打印结果并退出（**与 pi 的 `-p` 一致，不引入 `run` 子命令**） |
 | 配置位置 | 用户级 `~/.soxbot/`；项目级 `.soxbot/`（覆盖） |
-| Shell 清单 | TUI（第一期）；macOS / Windows / Linux / Android（后续） |
+| Shell 清单 | TUI（M1）；macOS / Windows / Linux / Android GUI（M2+） |
 
-**与 pi 的关键结构差异**：pi 是单进程；我们是 **Runtime（常驻）+ Shell（多个）**。因此 CLI 必须多出一层"运行时管理"，且**所有 Shell 共享同一份会话与产物**。
+**与 pi 的关键结构差异**：pi 是单进程；我们是 **Runtime（常驻）+ Shell（多个）**。因此 CLI 只多出**一层运行时管理**，其余保持一致。
 
-## 2. 功能清单（10 个域 · 标注里程碑）
+## 2. 功能清单（按 Surface 归属）
 
-| 域 | 功能项 | 期次 |
-| ---- | -------- | ------ |
-| **A 会话与上下文** | 新建 / 恢复 / 分支 / 克隆 / 会话树跳转 / 手动压缩 / 导出导入 / 命名 / 多会话列表 | **M1** |
-| | 跨设备 attach（他端接入同一会话，不做状态合并） | M7 |
-| **B 任务与编排（Run）** | Run 生命周期（目标 → 节点 → 进度 → 产物 → 交付） | **M1** |
-| | 审批闸门（命令执行 / 外发 / 付费 / 删除） | **M1** |
-| | Workflow（预定义步骤图） | M1（最小）/ M4 |
-| | Loop（按条件反复到满足目标） | M1（最小） |
-| | Swarm / Agent Team（单 Run 内多 agent 并行）——设计见 [multi-agent.md](multi-agent.md)，**设计在、实现后置** | M4 |
-| **C 生成能力** | chat（对话 / 推理） | **M1** |
-| | image（生图） | M4 |
-| | video（生视频） | M5 |
-| | audio（音乐 / 配音） | M5 |
-| **D 技能与扩展** | Skill 发现 / 加载 / 热重载 / 安装 | **M1** |
-| | MCP 连接（桌面 stdio + http/sse；移动端仅 http/sse） | **M1** |
-| | wasm 沙箱扩展 | 后期 |
-| **E 角色与指令** | Role preset（数据驱动）：上下文 + instruction + prompt + 工具白名单 | **M1** |
-| | 指令分层装配（基础 → 宿主 → 角色 → 技能 → 项目 → 用户） | **M1** |
-| | 上下文文件（`AGENTS.md` 等） | **M1** |
-| **F 产物（Artifact）** | 内容寻址产物库：列表 / 打开 / 导出 / 删除 / GC | **M1**（最小） |
-| | 产物版本树 / 对比 | M4 |
-| | **资产编辑**（图片滤镜裁剪、时间线剪辑、音轨编排、文档编辑预览） | **M4/M5（Studio）** |
-| **G 模型与来源** | `models.json` 目录（云 + 本地 + 局域网） | **M1** |
-| | Provider 路由与降级、能力校验（本地模型可能无视觉/无工具调用） | **M1**（最小） |
-| | 成本统计与上限 | 后期（第一期只做**上下文预算**） |
-| **H 工具（平台能力）** | 桌面：bash / 文件读写改 / grep / find / ls / web / fetch（+ ssh / ping 等按需） | **M1** |
-| | 移动：仅 web / fetch（能力清单数据化） | M7 |
-| | 远端 runner（真实工具在远端执行） | 后期 |
-| **I 界面** | TUI（第一期唯一 Shell） | **M1** |
-| | Studio 视图：Office Desk → Drawer → Sound Master → Director | M3 → M4 → M5 → M5 |
-| **J 治理与运维** | 审批策略 / 权限白名单 / 路径沙箱 | **M1** |
-| | Runtime 生命周期（自动拉起 / 状态 / 日志 / 重启） | **M1** |
-| | `doctor` 环境自检 / 诊断导出 | **M1** |
-| | 配额 / 审计 / 多租户（服务端形态，复用 soxai） | 后期 |
+图例：✅ 主要承载 ｜ ⚠️ 最小/只读 ｜ ❌ 不承载
 
-## 3. 与 pi 的对照（继承 / 新增 / 不做）
+| 域 | 功能项 | CLI/TUI | GUI/Studio | 期次 |
+| ---- | -------- | --------- | ------------ | ------ |
+| **A 会话与上下文** | 新建/恢复/分支/克隆/会话树/压缩/导出导入/命名 | ✅ 全部 | ⚠️ 会话侧栏（可视化） | CLI M1 / GUI M2 |
+| | 跨设备 attach | ⚠️ `/attach` 命令 | ✅ 完整多端视图 | M7 |
+| **B 任务与编排** | "一次委托"（会话内一句话触发 Run） | ✅ 对话即执行 | ✅ 同一状态的可视化 | M1 |
+| | 队列可见 | ⚠️ **一行指示 + `/cancel`** | ✅ 完整队列与进度面板 | M1 / GUI M3+ |
+| | 任务图 / 节点可视化 | ❌ | ✅ | M3+ |
+| | 多 agent 编排（team/swarm）与监控 | ❌（见 [multi-agent.md](multi-agent.md) §5） | ✅ | M4/M5 |
+| | 审批 | ✅ **内联 yes/no 确认** | ✅ 审批中心（队列、历史、策略） | M1 / GUI M3+ |
+| **C 生成能力** | chat（对话/推理） | ✅ | ✅ | M1 |
+| | image / video / audio **生成** | ⚠️ 对话触发 + 打印产物路径 | ✅ 参数面板、预览、重生成 | M4/M5 |
+| | 资产**编辑**（滤镜/裁剪/剪辑/音轨/调色） | ❌ | ✅ | M4/M5 |
+| **D 技能与扩展** | 技能发现/加载/热重载 | ✅ | — | M1 |
+| | 技能安装 | ✅ `soxbot install <source>` | ⚠️ 商店视图 | M1 / 后期 |
+| | MCP 连接 | ✅ 配置驱动 | ⚠️ 图形化配置 | M1 / 后期 |
+| **E 角色与指令** | 角色**切换** | ✅ `/role <name>` | ✅ | M1 |
+| | 角色**管理**（新建/编辑） | ❌ **直接编辑 `~/.soxbot/roles/`** | ✅ 角色编辑器 | M1（文件）/ 后期 |
+| | 指令分层与上下文文件（`AGENTS.md`） | ✅ | — | M1 |
+| **F 产物** | 落盘 + 路径可查 | ✅（最小） | ✅ | M1 |
+| | 产物库浏览/预览/版本对比/编辑/导出 | ❌ | ✅ | M3+（Office Desk 起） |
+| **G 模型与来源** | `models.json`、`--list-models`、`/model`、`/login` | ✅ | ⚠️ 图形化 | M1 / 后期 |
+| | 本地/局域网算力（ollama/llama.cpp/vLLM） | ✅ 配置 base_url | ⚠️ 自动发现 UI | M1 / M2 |
+| | 上下文预算 | ✅ `/session` 显示 | ✅ 用量面板 | M1 |
+| | 成本统计与上限 | ⚠️ 显示 | ✅ 成本面板 | M1（显示）/ 后期（上限） |
+| **H 工具** | bash / fs / grep / find / ls / web / fetch | ✅ | — | M1 |
+| | 移动端能力子集（仅 web/fetch） | — | ✅（移动 Shell） | M7 |
+| **I 界面** | TUI | ✅ | — | M1 |
+| | 4 个 Studio（Office Desk / Drawer / Sound / Director） | — | ✅ | M3~M5 |
+| **J 治理与运维** | 审批策略 / 权限白名单 / 路径沙箱 | ✅（配置 + 内联确认） | ✅ 设置界面 | M1 / M2+ |
+| | Runtime 生命周期 | ✅ `soxbot runtime` | ⚠️ 状态指示 | M1 |
+| | 诊断导出 | ✅ `soxbot doctor --export` | — | M1 |
+| | 配额 / 审计 / 多租户（服务端） | ❌ | ⚠️ 服务端控制台 | 后期 |
+
+## 3. 与 pi 的对照
 
 | 类别 | 内容 |
 | ------ | ------ |
-| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--list-models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`-a/--approve`、`--`、`-h`、`-v`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/reload` `/hotkeys` `/changelog` `/quit`；`models.json` 的 provider/model schema |
-| **新增（我们的增量）** | `soxbot --init`（初始化向导）；`soxbot runtime …`（常驻运行时管理）；**`soxbot run` / `soxbot runs`**（Run 概念）；`soxbot artifact …`（产物库）；`soxbot role …`（角色数据）；`soxbot studio <name>`（打开 Studio）；`--role`、`--approval-policy`、`--runtime`；斜杠 `/runs` `/run` `/approve` `/reject` `/artifact` `/role` `/roles` `/context` `/budget` `/studio` `/status` `/doctor` `/logs` |
-| **不做 / 保留** | `/share`（上传 gist）——**第一期不实现，但保留设计**（保留命令名与扩展点）——理由：隐私与合规，内容外发一律走用户手动导出；`--trust` 的"项目信任"改为**显式白名单 + 审批策略**（更贴合权限模型） |
+| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--api-key`/`--list-models`/`--models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`--theme`、`--verbose`、`-a/--approve`、`--`、`-h`、`-v`；子命令 `config` / `install` / `update`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit`；`models.json` 的 provider/model schema |
+| **必要新增（仅 5 项，全部是架构或治理强制）** | ① `soxbot runtime <start\|stop\|status\|restart\|logs>`（**daemon 架构强制**，pi 单进程无此层）；② `/role <name>`（角色**切换**，管理归文件）；③ `--approval-policy`（治理；pi 只有 `--approve`）；④ `/runs`（**一行**）+ `/cancel`（ADR-014 的队列可见性要求）；⑤ `/status`、`/logs`（daemon 状态与日志，架构强制） |
+| **归 GUI（不在 CLI/TUI）** | 产物库管理、资产编辑（滤镜/裁剪/剪辑/音轨/调色）、时间线/画布/波形、任务图与多 agent 可视化、编排配置、Studio 切换、跨设备完整体验、审批中心、成本面板 |
+| **不做 / 保留** | `/share`（上传 gist）——**第一期不实现，但保留设计**（保留命令名与扩展点）；理由：隐私与合规，内容外发一律走用户手动导出。`--trust` 的"项目信任"改为**显式白名单 + 审批策略** |
 
 ## 4. `soxbot --init` 做什么
 
@@ -69,67 +86,60 @@
 | ------ | ------ |
 | 1 | 创建 `~/.soxbot/` 目录骨架（sessions / artifacts / roles / skills / logs） |
 | 2 | 生成 `config.json`（默认模型、TUI 偏好、审批策略、上下文预算、并发参数） |
-| 3 | 生成 `models.json` 模板：内置常见 provider 骨架（**含本地/局域网类型**：`ollama` / `llama.cpp` / `vLLM` 的 base_url 形式） |
-| 4 | 凭据引导：写入 `$ENV_VAR` 引用或存入 **OS Keychain**（不落明文） |
-| 5 | 环境自检（等价 `doctor` 的前置部分）：平台工具（bash/git/ffmpeg）、终端能力、磁盘、编码 |
-| 6 | 打印"下一步"：`soxbot` 直接开始；`soxbot model add …` 加本地算力 |
+| 3 | 生成 `models.json` 模板：常见 provider 骨架（**含本地/局域网类型**：`ollama` / `llama.cpp` / `vLLM` 的 base_url 形式） |
+| 4 | 凭据引导：写 `$ENV_VAR` 引用或存入 **OS Keychain**（不落明文） |
+| 5 | 环境自检（等价 `doctor` 前置）：平台工具（bash/git/ffmpeg）、终端能力、磁盘、编码 |
+| 6 | 打印"下一步"：`soxbot` 直接开始；修改 `models.json` 接入本地算力 |
 | 参数 | `--force`（覆盖）、`--from-pi`（**从现有 pi 配置只读导入**，业主已批准）、`--no-keychain`、`--profile <name>` |
 
-## 5. CLI 子命令
+## 5. CLI 子命令（收敛后：pi 级 + daemon 强制）
 
 | 子命令 | 说明 | 期次 |
 | -------- | ------ | ------ |
-| `soxbot` / `soxbot "<prompt>"` | 启动 TUI（自动拉起 Runtime）；带 prompt 则作为首条输入 | M1 |
+| `soxbot` / `soxbot "<prompt>"` | 启动 TUI（自动拉起 Runtime）；带 prompt 作为首条输入 | M1 |
+| `soxbot -p "<goal>"` | 一次性执行并打印结果后退出（对齐 pi 的 `-p`） | M1 |
 | `soxbot --init` | 初始化向导（见 §4） | M1 |
-| `soxbot run "<goal>"` | 以 Run 为单位执行目标，完成后退出（支持 `-p` / `--mode json`） | M1 |
-| `soxbot runs (list\|show\|pause\|continue\|cancel\|retry)` | Run 管理 | M1 |
-| `soxbot session (list\|show\|export\|import\|rm\|prune)` | 会话管理 | M1 |
-| `soxbot artifact (list\|show\|open\|export\|rm\|gc)` | 产物库管理 | M1 |
-| `soxbot model (list\|add\|remove\|test\|default)` | provider / 模型管理（写 `models.json`） | M1 |
-| `soxbot auth (login\|logout\|status)` | 凭据管理 | M1 |
-| `soxbot role (list\|show\|new\|edit\|rm)` | 角色预设管理（数据文件） | M1 |
-| `soxbot skill (list\|install\|remove\|new\|edit)` | 技能管理 | M1 |
-| `soxbot mcp (list\|add\|remove\|test)` | MCP server 管理 | M1 |
-| `soxbot config (get\|set\|edit\|path\|list)` | 配置读写 | M1 |
-| `soxbot runtime (start\|stop\|status\|restart\|logs)` | 常驻运行时管理 | M1 |
+| `soxbot config <get\|set\|edit\|path\|list>` | 配置读写（对齐 pi 的 `pi config`） | M1 |
+| `soxbot install <source>` | 安装技能/扩展包（对齐 pi 的 `pi install`；支持 npm/git/path） | M1 |
+| `soxbot update [--all\|--skills\|--models\|--self]` | 更新（对齐 pi 的 `pi update`） | M1 |
+| `soxbot runtime <start\|stop\|status\|restart\|logs>` | **常驻运行时管理**（架构强制新增） | M1 |
 | `soxbot doctor [--export]` | 环境自检 / 诊断包导出 | M1 |
-| `soxbot studio <name>` | 打开指定 Studio（GUI；无 GUI 时提示） | M3+ |
-| `soxbot gui` | 启动 GUI 客户端 | M2+ |
-| `soxbot attach <runtime>` | 接入远端 Runtime（跨设备） | M7 |
+| `soxbot gui` | 启动 GUI 客户端（**仅启动器**，不含编辑功能） | M2+ |
 | `soxbot version` | 版本（完整版 `x.y.z-{hash}`） | M1 |
+
+> **已移除**（归 GUI 或改为文件编辑）：`run` / `runs` / `artifact` / `role` / `model` / `skill` / `session` / `mcp` / `studio` 等子命令组。
+> 理由：pi 没有这些；会话与产物的**管理**是 GUI 的职责，配置类改动直接编辑文件。
 
 ## 6. CLI 全局参数
 
 | 分组 | 参数 |
 | ------ | ------ |
-| **模型** | `--provider <name>`、`--model (pattern \| provider/id[:thinking])`、`--thinking <off…max>`、`--api-key <key>`、`--list-models [search]`、`--models <patterns>`（Ctrl+P 轮换集合） |
-| **会话** | `-c, --continue`、`-r, --resume`、`--session (path \| id)`、`--fork (path \| id)`、`--new`、`-n, --name <name>`、`--session-dir <dir>`、`--no-session` |
-| **角色与指令** | `--role <name>`（★新增）、`--system-prompt <text>`、`--append-system-prompt <text>`、`--no-context-files, -nc` |
-| **能力与工具** | `-t, --tools <list>`、`-xt, --exclude-tools <list>`、`--no-tools, -nt`、`--skill <path>`、`--no-skills` |
-| **MCP** | `--mcp (name \| path)`、`--no-mcp`（★新增） |
-| **权限与审批** | `--approval-policy (ask \| auto \| deny-readonly)`（★新增）、`-a, --approve`、`--no-approve` |
-| **运行时** | `--runtime (auto \| spawn \| attach)`（★新增）、`--runtime-url (path \| host:port)`（★新增） |
-| **输出与集成** | `-p, --print`、`--mode (json \| rpc)`、`--export <in> [out]` |
-| **TUI** | `--tui-mode (regular \| fullscreen)`、`--theme <name>`、`--verbose` |
-| **元信息** | `--`（停止解析）、`-h, --help`、`-v, --version` |
+| **模型** | `--provider`、`--model <pattern\|provider/id[:thinking]>`、`--thinking <off…max>`、`--api-key`、`--list-models [search]`、`--models <patterns>` |
+| **会话** | `-c, --continue`、`-r, --resume`、`--session <path\|id>`、`--fork <path\|id>`、`--new`、`-n, --name`、`--session-dir <dir>`、`--no-session` |
+| **角色与指令** | `--role <name>`（★新增）、`--system-prompt`、`--append-system-prompt`、`--no-context-files, -nc` |
+| **能力与工具** | `-t, --tools`、`-xt, --exclude-tools`、`--no-tools, -nt`、`--skill <path>`、`--no-skills` |
+| **MCP** | `--mcp <name\|path>`、`--no-mcp` |
+| **权限与审批** | `--approval-policy <ask\|auto\|deny-readonly>`（★新增）、`-a, --approve`、`--no-approve` |
+| **运行时** | `--runtime <auto\|spawn\|attach>`（★新增）、`--runtime-url <path\|host:port>`（★新增） |
+| **输出与集成** | `-p, --print`、`--mode <json\|rpc>`、`--export <in> [out]` |
+| **TUI** | `--tui-mode <regular\|fullscreen>`、`--theme <name>`、`--verbose` |
+| **元信息** | `--`、`-h, --help`、`-v, --version` |
 
-> 参数优先级：**CLI > 项目 `.soxbot/` > 用户 `~/.soxbot/` > 内置默认**（沿用 pi 的优先级思路）。
+> 优先级：**CLI > 项目 `.soxbot/` > 用户 `~/.soxbot/` > 内置默认**。
+> **无 `--orchestration`**：编排配置归 GUI（见 [multi-agent.md](multi-agent.md) §5）。
 
-## 7. TUI 斜杠命令
+## 7. TUI 斜杠命令（收敛后：pi 级 + 5 项强制）
 
-| 分组 | 命令 | 期次 |
+| 分组 | 命令 | 来源 |
 | ------ | ------ | ------ |
-| **会话** | `/new` `/resume` `/fork` `/clone` `/name <n>` `/session` `/tree` `/compact [prompt]` `/export [file]` `/import <file>` `/copy` `/quit` | M1 |
-| **模型与来源** | `/login` `/logout` `/model` `/thinking` `/models` `/settings` | M1 |
-| **任务（Run）** | `/runs [list]`、`/run (id \| status \| pause \| continue \| cancel \| retry)`、`/plan`（显示任务图）、`/approve`、`/reject`、`/approvals` | M1 |
-| **产物** | `/artifact [list \| show \| open \| export]`、`/open (path \| id)` | M1 |
-| **角色与技能** | `/role [name]`、`/roles`、`/skill [name \| list]`、`/skills`、`/mcp [list \| test]` | M1 |
-| **上下文与预算** | `/context`（查看装配后的指令与来源）、`/budget`（上下文用量与上限） | M1 |
-| **视图** | `/studio <name>`（在 GUI 打开对应 Studio；无 GUI 时给出提示） | M3+ |
-| **运维与诊断** | `/status`（Runtime / 会话 / Run 概览）、`/doctor`、`/logs`、`/reload`（技能/指令/角色热重载）、`/hotkeys`、`/changelog` | M1 |
+| **会话** | `/new` `/resume` `/fork` `/clone` `/name` `/session` `/tree` `/compact` `/copy` `/export` `/import` `/quit` | pi 继承 |
+| **模型与设置** | `/login` `/logout` `/model` `/thinking` `/settings` | pi 继承 |
+| **角色** | `/role <name>`（**仅切换**；管理=编辑文件） | ★新增 |
+| **任务** | `/runs`（**一行**：当前 N 个 / 排队 M 个）、`/cancel` | ★新增（ADR-014） |
+| **诊断** | `/status`（Runtime/会话概览）、`/logs`、`/reload` `/hotkeys` `/changelog` | ★新增 2 项 + pi 继承 |
 | **跨设备** | `/attach <runtime>`、`/detach` | M7 |
 
-**设计约定**：`/resume` 保留给**会话**（与 pi 一致）；Run 的"继续"用 `/run continue`，避免与会话语义撞车。
+> **已移除**（归 GUI）：`/plan`（任务图）、`/approvals`（审批列表）、`/artifact`、`/budget`、`/context`、`/studio`、`/mcp`（配置驱动即可）。
 
 ## 8. 目录与配置布局
 
@@ -151,72 +161,49 @@
 └─ AGENTS.md                    # 上下文文件（与现有 AI 指令约定一致）
 ```
 
-**凭据**：**优先 OS Keychain**；`models.json` 里的 `apiKey` 只允许写 **`$ENV_VAR` 引用**或指向 keychain 的键名，**禁止明文**（红线 R13）。
+**凭据**：**优先 OS Keychain**；`models.json` 的 `apiKey` 只允许写 **`$ENV_VAR` 引用**或 keychain 键名，**禁止明文**（红线 R13）。
 
 ## 9. 映射到 roadmap
 
 | 里程碑 | 本契约覆盖的部分 |
 | -------- | ------------------ |
-| **M1**（core + TUI + Runtime） | §2 中所有标 **M1** 的域 + §5 的 M1 子命令 + §6 全部参数 + §7 的 M1 命令。**目标：CLI/TUI 达到 pi agent 规模，并多出 Run / Artifact / Role 三个增量** |
-| **M2**（GUI 外壳） | `soxbot gui` + macOS Shell（OAuth/公证基线、Studio 承载框架） |
-| **M3**（Office Desk） | `soxbot studio office-desk` + Artifact 的文档预览与编辑（转换后查看） |
-| **M4**（Image Studio / swarm） | `/studio drawer` + 图片编辑 + Swarm + Provider 路由增强 |
-| **M5**（Director / Sound） | 时间线、音轨、A/V 同步、导出（依赖 #2 的 L2 决议） |
-| **M6**（Windows） | Windows Shell + WinUI 外壳 |
-| **M7**（attach） | `/attach`、`soxbot attach`、局域网发现与鉴权、云端会话同步 |
+| **M1**（core + TUI + Runtime） | **M1 = CLI/TUI 达到 pi agent 规模**（§5 全部子命令 + §6 全部参数 + §7 全部命令），**不额外增加 GUI 级功能**。core 内部保留 Run/Artifact/Role 概念与 [multi-agent.md](multi-agent.md) §4 的结构预留，但**表面不暴露** |
+| **M2**（GUI 外壳） | `soxbot gui`；会话侧栏、设置界面、审批中心雏形 |
+| **M3**（Office Desk） | 产物库、文档预览与编辑（转换后查看）、任务图/进度面板 |
+| **M4**（Drawer / 多 agent） | 资产编辑（图片）、编排配置与多 agent 可视化、Swarm |
+| **M5**（Director / Sound） | 时间线、音轨、A/V 同步、导出 |
+| **M6**（Windows） | Windows Shell |
+| **M7**（attach） | 多端完整视图、局域网发现、云端会话同步 |
 
 ## 10. 并发模型（已由 [ADR-014](../decisions/adr-014-concurrency-model.md) 固化）
 
-> **名词澄清**：我上一轮问的"多 Run 并行"一个词套了**三种不同含义**，必须分开命名——这正是 [glossary.md](glossary.md)「高危撞词」纪律要防的情况。
+| 概念 | 第一期 |
+| ------ | -------- |
+| **A 多会话并存** | ✅ 必须支持（Runtime + 多 Shell 的架构必然） |
+| **B 会话内多 Run** | ⚠️ 排队不并行；**TUI 仅一行指示**，完整视图归 GUI |
+| **C 单 Run 内多 agent** | 📐 设计在、实现后置 M4（见 [multi-agent.md](multi-agent.md)） |
 
-| 概念 | 正式名称 | 含义 | 第一期 |
-| ------ | ---------- | ------ | -------- |
-| **A** | **多会话并存**（Multi-session concurrency） | 一个 Runtime 同时服务**多个 Session**（多个 TUI 窗口，或 TUI + GUI 客户端） | ✅ **支持** |
-| **B** | **会话内多 Run 并发**（Concurrent Runs per Session） | **同一个 Session 内**多个 Run 同时执行 | ⚠️ **排队不并行**（默认队列，上限可配） |
-| **C** | **单 Run 内多 agent 并行**（Swarm / fan-out） | 一个 Run 内派生子 agent 并行执行再汇总 | ❌ 放到 M4 |
+配置口：`concurrency.max_concurrent_runs`（默认 1）/ `per_session_max` / `queue_policy` / `per_run_max_agents`。
+**"串行 ≠ 单线程"**：Runtime 必须异步非阻塞。
 
-### 为什么 A 必须支持（架构必然，不是可选项）
+## 11. 决议记录
 
-我们的拓扑是 **Runtime（单进程，常驻）+ 多个 Shell**：
-
-- 开着两个终端窗口 = 两个 TUI 客户端 → 同一个 Runtime → **两个 Session**；
-- M2 之后 GUI 与 TUI 同时打开，共享同一 Runtime 与同一份 `artifacts/`；
-- M7 的手机 attach，本质也是"第二个客户端"。
-
-若 M1 反而不支持多会话并存，**第二个窗口就会失败**——不可接受。结论：**A 从第一天就要支持。**
-
-### 为什么 B 第一期要排队
-
-Session 是**线性叙事**（用户看到一条对话流）。同一会话里两个 Run 同时产出，会出现"这条结果是哪个任务给的"的歧义；并发还会显著抬高编排、审批、产物的验证复杂度（不利于 M1 的"单测覆盖 + 机械验收"）。
-
-因此：**会话内串行**——一个会话同一时刻只有一个 Run 在执行，其余入队；队列对用户可见（`/runs`），可取消、可调序。
-
-### 并发参数（写进 `config.json`，第一期即留口）
-
-| 键 | 默认 | 说明 |
-| ---- | ------ | ------ |
-| `concurrency.max_concurrent_runs` | `1` | **全局**同时执行的 Run 数上限（跨会话） |
-| `concurrency.per_session_max` | `1` | 单会话内同时执行的 Run 数（第一期固定 1） |
-| `concurrency.queue_policy` | `"fifo"` | 队列策略（保留 `"priority"` 口子） |
-
-> **关键澄清**：第一期 `max_concurrent_runs = 1` 表示"**多个会话可并存，但同一时刻只有一个 Run 真在跑**"。若你希望"两个会话各自同时跑"，把它改成 `2` 即可——**这是配置项，不是架构限制**。
->
-> 另：即便并发为 1，**Runtime 仍必须是异步非阻塞的**（多客户端流式、后台产物写入）。"串行"指的是 **agent 执行**，不是进程模型。
-
-## 11. 决议记录与待确认
-
-### 11.1 业主决议（2026-09-12）
+### 11.1 业主决议
 
 | # | 事项 | 决议 |
 | --- | ------ | ------ |
-| 1 | 短别名 `sx` | ❌ **不提供**，只用 `soxbot` |
-| 2 | 配置格式 | ✅ **`config.json`**（与 pi 一致，便于迁移与机器生成）；`models.json` 保持 JSON 并沿用 pi schema |
-| 3 | 从 pi 导入（`--init --from-pi`） | ✅ **支持**（只读导入，不做双向同步） |
-| 4 | Run 暴露方式 | ✅ **自然语言即 Run**（`/runs` 仅用于查看与管理） |
-| 5 | 并发模型 | ✅ **已确认**（A 必须支持 / B 排队不并行 / C 设计在、实现后置 M4）→ 固化为 [ADR-014](../decisions/adr-014-concurrency-model.md) |
-| 6 | `/share` 类外发 | ✅ **第一期不实现，但保留设计**（保留命令名与扩展点；理由：隐私与合规） |
-| — | `--trust` 项目信任 | ✅ 改为**显式白名单 + 审批策略** |
+| 1 | 短别名 `sx` | ❌ 不提供 |
+| 2 | 配置格式 | ✅ `config.json`（与 pi 一致）；`models.json` 沿用 pi schema |
+| 3 | `--init --from-pi` | ✅ 支持（只读导入） |
+| 4 | Run 暴露方式 | ✅ 自然语言即 Run |
+| 5 | 并发模型 | ✅ 固化为 ADR-014（A 支持 / B 排队 / C 设计在实现后置） |
+| 6 | `/share` 类外发 | ✅ 第一期不实现，**保留设计** |
+| 7 | **scope** | ✅ **CLI/TUI 与 pi agent 同级（只做简单功能）；Studio 是 GUI** |
+| 8 | 一次性执行 | ✅ 用 `-p "<goal>"`（对齐 pi），**不引入 `run` 子命令** |
+| 9 | `soxbot gui` | ✅ 保留（仅启动器） |
+| 10 | 角色管理 | ✅ **不做子命令**，直接编辑 `~/.soxbot/roles/` |
+| 11 | 技能安装 | ✅ 合并为 `soxbot install <source>`（对齐 `pi install`） |
 
 ### 11.2 待确认
 
-**（无）**—— 业主已于 2026-09-12 对 §11.1 全部 6 项作出决议，并发模型已固化为 ADR-014。
+**（无）**

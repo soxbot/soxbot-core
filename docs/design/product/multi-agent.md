@@ -66,16 +66,17 @@ require_approval = true  # 派生新 agent 前是否需要人工批准
 | **协议** | 必须预留 `orchestration` 字段与事件类型（如 `agent.spawned`、`agent.message`、`agent.completed`） | 避免协议破坏性变更（移动端不可强推升级） |
 | **事件流** | 事件必须带**序号**与**来源节点** | 多客户端同步与断线续传（ADR-014 / adr-010） |
 
-## 5. CLI / TUI 预留口子（第一期只留名字与文档，不实现行为）
+## 5. Surface 暴露（编排 ≠ CLI/TUI 的职责）
 
-| 形态 | 预留 | 第一期行为 |
-| ------ | ------ | ------------ |
-| CLI | `--orchestration <mode>` | 仅接受 `single`；其他值报"未实现（M4），设计见 docs/design/product/multi-agent.md" |
-| TUI | `/team`、`/agents` | 显示"当前 Run 的 agent 列表"（第一期恒为 1 个），其余操作提示未实现 |
-| 配置 | `run.orchestration.*`（§2） | 解析并校验，但仅 `single` 生效 |
-| 事件协议 | `agent.*` 事件类型 | 定义并透传，第一期只会出现单个 agent |
+> 依据 [README.md](README.md) 的 **Surface 归属原则**：**CLI/TUI 与 pi agent 同级（只做简单功能）**；编排与可视化归 GUI/Studio。
 
-> **原则**：**留名字与校验，不留半成品行为**——避免"看起来支持但不可用"。
+| 层次 | 职责 | 期次 |
+| ------ | ------ | ------ |
+| **core** | 结构预留（§4）+ 配置解析与校验（`run.orchestration.*`）+ `agent.*` 事件定义与透传 | M1 |
+| **CLI/TUI** | **不暴露编排**：无 `--orchestration` 参数、无 `/team`、无 `/agents`；保持 pi 级简单 | M1 |
+| **GUI/Studio** | 编排模式配置、团队/蜂群的可视化与监控、共享任务列表、agent 间消息查看 | M4+ |
+
+> **原则**：**core 留结构，GUI 露能力，CLI 保持简单**——既避免"后期改地基"，也避免"看起来支持但不可用"。
 
 ## 6. 分期
 

@@ -9,6 +9,9 @@
 3. **生成靠 Agent，编辑靠 Studio**。Agent 产出资产（Artifact），Studio 把资产编辑能力整合进一个视图。
 4. **CLI/TUI 优先**：第一期先让 CLI/TUI 达到 pi agent 规模；GUI 与 Studio 在其后。
 5. **配置即数据**：角色、技能、provider/模型都是可编辑的数据文件，不改代码即可扩展。
+6. **Surface 归属铁律**：**CLI/TUI 与 pi agent 同级**（只做简单功能：对话 + 工具 + 配置 + 一次性执行）；**可视化、编辑、批量编排、资产管理一律归 GUI/Studio**。
+   判定问句：**"这项能力 pi agent 有没有？没有且不是 daemon 架构强制的，就不许进 CLI/TUI。"**
+   注意：**"概念存在于 core" 与 "表面不暴露" 不矛盾**（`Run`/`Artifact` 在 core 必须有，但可视化与管理归 GUI）。
 
 ## 关键边界澄清（业主 2026-09-12 确认）
 
