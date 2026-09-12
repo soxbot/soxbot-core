@@ -1,6 +1,6 @@
 # 功能清单与外部契约（CLI / TUI）
 
-> 状态：**草稿 · 待业主确认**（2026-09-12 首版）
+> 状态：**草稿 v2**（2026-09-12）—— 6 项决议已落 §11.1；并发模型待确认（§10）
 > 目的：**以终为始**——先把"用户能看到、能敲到的表面"定下来，再由它反推实现与 roadmap。
 > 事实基准：本机实测 pi agent 的 CLI 面（**35 个参数 / 3 个子命令 / 23 个斜杠命令**）与 `models.json` 结构。
 
@@ -8,7 +8,7 @@
 
 | 项 | 决定 |
 | ---- | ------ |
-| 二进制名 | `soxbot`（短别名待定，见待确认 #1） |
+| 二进制名 | `soxbot`（**不提供短别名**，业主 2026-09-12 决议） |
 | 无参数启动 | `soxbot` → 启动 TUI，并**自动拉起 Runtime**（若未运行） |
 | 单次执行 | `soxbot run "<目标>"` → 以 **Run** 为单位执行，可 `-p` 输出后退出 |
 | 配置位置 | 用户级 `~/.soxbot/`；项目级 `.soxbot/`（覆盖） |
@@ -59,7 +59,7 @@
 | ------ | ------ |
 | **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--list-models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`-a/--approve`、`--`、`-h`、`-v`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/reload` `/hotkeys` `/changelog` `/quit`；`models.json` 的 provider/model schema |
 | **新增（我们的增量）** | `soxbot --init`（初始化向导）；`soxbot runtime …`（常驻运行时管理）；**`soxbot run` / `soxbot runs`**（Run 概念）；`soxbot artifact …`（产物库）；`soxbot role …`（角色数据）；`soxbot studio <name>`（打开 Studio）；`--role`、`--approval-policy`、`--runtime`；斜杠 `/runs` `/run` `/approve` `/reject` `/artifact` `/role` `/roles` `/context` `/budget` `/studio` `/status` `/doctor` `/logs` |
-| **明确不做** | `/share`（上传 gist）——**隐私与合规**：我们不做内容外发；`--trust` 的"项目信任"改为**显式白名单 + 审批策略**（更符合我们的权限模型） |
+| **不做 / 保留** | `/share`（上传 gist）——**第一期不实现，但保留设计**（保留命令名与扩展点）——理由：隐私与合规，内容外发一律走用户手动导出；`--trust` 的"项目信任"改为**显式白名单 + 审批策略**（更贴合权限模型） |
 
 ## 4. `soxbot --init` 做什么
 
@@ -68,12 +68,12 @@
 | 步骤 | 内容 |
 | ------ | ------ |
 | 1 | 创建 `~/.soxbot/` 目录骨架（sessions / artifacts / roles / skills / logs） |
-| 2 | 生成 `config.toml`（默认模型、TUI 偏好、审批策略、上下文预算） |
+| 2 | 生成 `config.json`（默认模型、TUI 偏好、审批策略、上下文预算、并发参数） |
 | 3 | 生成 `models.json` 模板：内置常见 provider 骨架（**含本地/局域网类型**：`ollama` / `llama.cpp` / `vLLM` 的 base_url 形式） |
 | 4 | 凭据引导：写入 `$ENV_VAR` 引用或存入 **OS Keychain**（不落明文） |
 | 5 | 环境自检（等价 `doctor` 的前置部分）：平台工具（bash/git/ffmpeg）、终端能力、磁盘、编码 |
 | 6 | 打印"下一步"：`soxbot` 直接开始；`soxbot model add …` 加本地算力 |
-| 参数 | `--force`（覆盖）、`--from-pi`（从现有 pi 配置导入，待确认 #3）、`--no-keychain`、`--profile <name>` |
+| 参数 | `--force`（覆盖）、`--from-pi`（**从现有 pi 配置只读导入**，业主已批准）、`--no-keychain`、`--profile <name>` |
 
 ## 5. CLI 子命令
 
@@ -135,7 +135,7 @@
 
 ```text
 ~/.soxbot/                      # 用户级（全局）
-├─ config.toml                  # 应用配置：默认模型、TUI 偏好、审批策略、上下文预算、路由
+├─ config.json                  # 应用配置：默认模型、TUI 偏好、审批策略、上下文预算、路由、并发
 ├─ models.json                  # provider 与模型目录（云 / 本地 / 局域网）★沿用 pi schema
 ├─ roles/                       # 角色预设（数据：role.toml + prompt.md + skills 列表）
 ├─ skills/                      # 技能（说明 + 提示 + 可选脚本）
@@ -146,7 +146,7 @@
 └─ runtime.sock|.pid|.lock      # Runtime 生命周期（单实例互斥）
 
 <project>/.soxbot/              # 项目级（覆盖用户级）
-├─ config.toml
+├─ config.json
 ├─ roles/  skills/  mcp.json
 └─ AGENTS.md                    # 上下文文件（与现有 AI 指令约定一致）
 ```
@@ -165,13 +165,60 @@
 | **M6**（Windows） | Windows Shell + WinUI 外壳 |
 | **M7**（attach） | `/attach`、`soxbot attach`、局域网发现与鉴权、云端会话同步 |
 
-## 10. 待业主确认
+## 10. 并发模型（★ 待业主确认）
 
-| # | 问题 | 主 Agent 倾向 |
+> **名词澄清**：我上一轮问的"多 Run 并行"一个词套了**三种不同含义**，必须分开命名——这正是 [glossary.md](glossary.md)「高危撞词」纪律要防的情况。
+
+| 概念 | 正式名称 | 含义 | 第一期 |
+| ------ | ---------- | ------ | -------- |
+| **A** | **多会话并存**（Multi-session concurrency） | 一个 Runtime 同时服务**多个 Session**（多个 TUI 窗口，或 TUI + GUI 客户端） | ✅ **支持** |
+| **B** | **会话内多 Run 并发**（Concurrent Runs per Session） | **同一个 Session 内**多个 Run 同时执行 | ⚠️ **排队不并行**（默认队列，上限可配） |
+| **C** | **单 Run 内多 agent 并行**（Swarm / fan-out） | 一个 Run 内派生子 agent 并行执行再汇总 | ❌ 放到 M4 |
+
+### 为什么 A 必须支持（架构必然，不是可选项）
+
+我们的拓扑是 **Runtime（单进程，常驻）+ 多个 Shell**：
+
+- 开着两个终端窗口 = 两个 TUI 客户端 → 同一个 Runtime → **两个 Session**；
+- M2 之后 GUI 与 TUI 同时打开，共享同一 Runtime 与同一份 `artifacts/`；
+- M7 的手机 attach，本质也是"第二个客户端"。
+
+若 M1 反而不支持多会话并存，**第二个窗口就会失败**——不可接受。结论：**A 从第一天就要支持。**
+
+### 为什么 B 第一期要排队
+
+Session 是**线性叙事**（用户看到一条对话流）。同一会话里两个 Run 同时产出，会出现"这条结果是哪个任务给的"的歧义；并发还会显著抬高编排、审批、产物的验证复杂度（不利于 M1 的"单测覆盖 + 机械验收"）。
+
+因此：**会话内串行**——一个会话同一时刻只有一个 Run 在执行，其余入队；队列对用户可见（`/runs`），可取消、可调序。
+
+### 并发参数（写进 `config.json`，第一期即留口）
+
+| 键 | 默认 | 说明 |
+| ---- | ------ | ------ |
+| `concurrency.max_concurrent_runs` | `1` | **全局**同时执行的 Run 数上限（跨会话） |
+| `concurrency.per_session_max` | `1` | 单会话内同时执行的 Run 数（第一期固定 1） |
+| `concurrency.queue_policy` | `"fifo"` | 队列策略（保留 `"priority"` 口子） |
+
+> **关键澄清**：第一期 `max_concurrent_runs = 1` 表示"**多个会话可并存，但同一时刻只有一个 Run 真在跑**"。若你希望"两个会话各自同时跑"，把它改成 `2` 即可——**这是配置项，不是架构限制**。
+>
+> 另：即便并发为 1，**Runtime 仍必须是异步非阻塞的**（多客户端流式、后台产物写入）。"串行"指的是 **agent 执行**，不是进程模型。
+
+## 11. 决议记录与待确认
+
+### 11.1 业主决议（2026-09-12）
+
+| # | 事项 | 决议 |
+| --- | ------ | ------ |
+| 1 | 短别名 `sx` | ❌ **不提供**，只用 `soxbot` |
+| 2 | 配置格式 | ✅ **`config.json`**（与 pi 一致，便于迁移与机器生成）；`models.json` 保持 JSON 并沿用 pi schema |
+| 3 | 从 pi 导入（`--init --from-pi`） | ✅ **支持**（只读导入，不做双向同步） |
+| 4 | Run 暴露方式 | ✅ **自然语言即 Run**（`/runs` 仅用于查看与管理） |
+| 5 | 并发模型 | ⏳ **待确认**（见 §10 的 A/B/C 三概念与建议） |
+| 6 | `/share` 类外发 | ✅ **第一期不实现，但保留设计**（保留命令名与扩展点；理由：隐私与合规） |
+| — | `--trust` 项目信任 | ✅ 改为**显式白名单 + 审批策略** |
+
+### 11.2 待确认
+
+| # | 事项 | 主 Agent 建议 |
 | --- | ------ | --------------- |
-| 1 | 二进制名与短别名：`soxbot` 之外是否提供 `sx`？ | 提供 `sx` 作为短别名（TUI 场景输入成本低） |
-| 2 | 配置格式：`config.toml`（可注释、易读）还是 `config.json`（与 pi 一致）？ | **config 用 TOML，`models.json` 保持 JSON 并沿用 pi schema**（便于迁移与机器生成） |
-| 3 | 是否支持从现有 pi 配置**导入**（`soxbot --init --from-pi`）？ | 支持（迁移友好；只读导入，不做双向同步） |
-| 4 | Run 的暴露方式：显式 `/run` 还是"自然语言即 Run"？ | **默认自动开 Run**（用户说一句话就开一个 Run），`/runs` 只用于查看与管理 |
-| 5 | 第一期是否支持**多 Run 并行**（同一会话多个 Run 同时跑）？ | 第一期**支持查看但不并行执行**（串行更易验证），Swarm 放到 M4 |
-| 6 | 是否保留 `/share` 类外发能力？ | **不做**（隐私与合规；外发一律走用户手动导出） |
+| 1 | §10 并发模型：A 支持 / B 排队不并行 / C 放到 M4，以及默认 `max_concurrent_runs = 1` | **按 §10 建议执行**（A ✅ / B 排队 / C 延后），并把该决议固化为 **ADR-014「并发模型」** |
