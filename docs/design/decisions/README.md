@@ -20,17 +20,18 @@
 | [adr-003](adr-003-agent-abstraction-composition.md) | Agent 抽象：正交能力组合，放弃继承链 | accepted |
 | [adr-004](adr-004-work-model-and-studio-projection.md) | 工作模型：Run→Node→Artifact→Approval，Studio 为投影 | accepted |
 | [adr-005](adr-005-shell-contract-protocol.md) | Shell 契约：语言中立 IDL + 版本协商 + IPC | accepted |
-| [adr-006](adr-006-client-layering-reuse.md) | 客户端分层复用 L1–L4（引擎/预览/UI/外壳） | accepted |
-| [adr-007](adr-007-shared-ui-framework.md) | 共享 UI 框架选型：Compose MP vs Flutter | **proposed** |
+| [adr-006](adr-006-client-layering-reuse.md) | 客户端分层策略（引擎共享，UI 原生）——**同日按 adr-013 修订** | accepted |
+| [adr-007](adr-007-shared-ui-framework.md) | 共享 UI 框架选型：Compose MP vs Flutter | **rejected**（被 adr-013 取代，全文存档） |
 | [adr-008](adr-008-media-engine.md) | 媒体引擎自建（ffmpeg + OS 硬编解码 + wgpu）与许可策略 | accepted |
 | [adr-009](adr-009-office-document-preview.md) | 办公文档：生成 OOXML，预览走"转换后查看" | accepted |
 | [adr-010](adr-010-mobile-attach-session-ownership.md) | 移动端为 attach 客户端；会话归属单一 runtime | accepted |
 | [adr-011](adr-011-storage-offline-and-budget.md) | 存储、离线算力与预算策略 | accepted |
-| [adr-012](adr-012-phasing-and-verification-gates.md) | 分期与验证门禁（spike 清单 + 里程碑） | accepted |
+| [adr-012](adr-012-phasing-and-verification-gates.md) | 分期与验证门禁（spike 清单 + 里程碑）——**同日修订：SP7 取消、SP6 转化、SP2 由 Issue #2 取代** | accepted |
+| [adr-013](adr-013-ui-strategy-native-per-platform.md) | **UI 实现策略：各平台原生（放弃共享 UI 框架）** | accepted |
 
 ## 待决事项
 
-- **ADR-007**（UI 框架）依赖 SP6（打包/冷启动）与 SP7（CJK IME/文本渲染）两项 spike 的结论。
+- **ADR-006 的 L2（预览渲染路径）**：由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 的 spike 定案（平台原生媒体栈 vs Rust+wgpu 合成）。
 
 ## 关联文档
 

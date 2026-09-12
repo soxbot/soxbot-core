@@ -8,6 +8,7 @@
 - 默认处于 **方案讨论模式**：只讨论规则、设计、方案，**不写任何代码、不落任何业务实现**。
 - 只有业主明确说「开始迭代 / 开始实现」之后，才进入 **迭代执行模式**，并按本文件第 2 节工作流执行。
 - 一律使用中文回复（专业术语、代码、命令、标识符、变量名除外）。
+- **每次会话开始**：先执行 `gh issue list --state open` 检查 open Issue；发现孤儿/半成品 Issue 先向业主报告并提处理建议（铁律 R7）。
 
 ## 1. 铁律（违反即流程事故）
 
@@ -19,6 +20,7 @@
 | R4 | **无 Issue 不动代码**：每个改动先有 GitHub Issue（epic / feature / bug），再实现 | [issue-guide](docs/agents/issue-guide.md) |
 | R5 | 远端唯一真相是 GitHub Issue/PR，本地唯一真相是 `docs/tasks/issue-{ID}.md`，两者必须同步 | [task-tracking](docs/agents/task-tracking.md) |
 | R6 | 文档全部位于 `docs/`；`AGENTS.md` 只做索引，内容写进 `docs/agents/` | 本文件第 3 节 |
+| R7 | **Issue 必须闭合**：做完即关；业主决定丢弃的立即关闭并注明原因；**不允许孤儿 Issue，不允许做一半的 Issue**；**每次会话开始先检查 open Issue** | [issue-guide](docs/agents/issue-guide.md#9-issue-生命周期与关闭纪律) |
 
 ## 2. 标准工作流（S0 → S8）
 
@@ -34,7 +36,7 @@
 | S5 | 并行实现 | `coder` × N（按依赖并行） | 代码 + 单测（覆盖 ≥95%）+ Issue 测试报告/Checklist | 单测全绿、覆盖 ≥95%、AC 全覆盖 |
 | S6 | 验收测试 | `test-acceptor`（**glm-5.3**） | 验收报告 + 评级 A/B/C/D + 扣分台账 | **评级 ≥ B** |
 | S7 | PR 评审 | `pr-reviewer`（**glm-5.3**） | PR + 评审报告 | 无未决 finding（含安全问题） |
-| S8 | 合并归档 | 主 Agent | merge、关闭 Issue、文档归档、版本号 | PR 干净 |
+| S8 | 合并归档 | 主 Agent | merge、关闭 Issue、文档归档、版本号 | PR 干净、**Issue 已达终态** |
 
 并行与编排方式：见 [docs/agents/workflow.md#4-并行与编排](docs/agents/workflow.md)。
 
@@ -82,5 +84,5 @@ email  : liangbo@onedotnet.com
 
 ## 6. 迭代 Checklist（主 Agent 自检）
 
-**进入迭代前**：Issue 已立案 → 已过 `issue-reviewer`（glm-5.3）→ 业主已批准 → 门禁已落地 → 任务已拆到 `docs/tasks/issue-{ID}.md`。
-**退出迭代前**：单测覆盖 ≥95% 且 AC 全覆盖 → 验收评级 ≥ B → PR 评审干净 → Issue 关闭 → `docs/tasks` 与 Issue 状态一致 → 版本号已按规则更新。
+**进入迭代前**：`gh issue list --state open` 已检查且无孤儿/半成品 → Issue 已立案 → 已过 `issue-reviewer`（glm-5.3）→ 业主已批准 → 门禁已落地 → 任务已拆到 `docs/tasks/issue-{ID}.md`。
+**退出迭代前**：单测覆盖 ≥95% 且 AC 全覆盖 → 验收评级 ≥ B → PR 评审干净 → **Issue 已关闭** → `docs/tasks` 与 Issue 状态一致 → 版本号已按规则更新。

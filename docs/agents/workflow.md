@@ -35,6 +35,15 @@ flowchart TD
 
 ## 2. 阶段定义
 
+### S0 前置：每次会话开始
+
+| 项 | 内容 |
+| ---- | ------ |
+| 执行者 | 主 Agent |
+| 动作 | `gh issue list --state open` 检查 open Issue；核对每个 open Issue 是否在正常推进 |
+| 产出 | 一句状态报告（有几个 open Issue、分别是什么、是否推进） |
+| 门禁 | **业主不知情存在 open Issue 时，必须先报告再动作**；发现孤儿/半成品提出处理建议（收口 / 丢弃 / 重建） |
+
 ### S0 需求讨论
 
 | 项 | 内容 |
@@ -163,7 +172,7 @@ subagent({ agent: "issue-reviewer", task: "评审 https://github.com/soxbot/soxb
 | 执行者 | 主 Agent |
 | 动作 | 合并到 `main`、关闭 Issue、归档文档、按规则更新版本号与 Tag |
 | 产出 | main 上的提交 + 关闭的 Issue + 更新后的文档/版本 |
-| 门禁 | PR 干净、`docs/tasks` 与 Issue 状态一致、版本号规则满足 |
+| 门禁 | PR 干净、**Issue 已达终态（closed）**、`docs/tasks` 与 Issue 状态一致、版本号规则满足 |
 
 ## 3. 失败与回流处理
 
@@ -176,6 +185,12 @@ subagent({ agent: "issue-reviewer", task: "评审 https://github.com/soxbot/soxb
 | S6 发现缺陷 | inline workflow 修正 → 重跑相关门禁；修正只允许加强，不允许削弱断言 |
 | S7 有 finding | 修复 → 重新评审；同一 finding 反复出现需在 Issue 记录根因 |
 | 流程被绕过 | 立即停止并记录；按评分机制扣分并说明整改动作 |
+| Issue 已完成（S8 归档） | **立即关闭** Issue；`docs/tasks/issue-{ID}.md` 标记 `状态: done`；**不留 open** |
+| 业主决定丢弃 Issue | **立即关闭**（`--reason "not planned"`），注明原因与取代它的 Issue；**不得留在 open** |
+| 发现孤儿 / 半成品 Issue | 立即处理：能收口的收口，不能的报业主决定关闭或重建；**禁止放任** |
+| 已立案 Issue 的前提被推翻 | **关闭旧 Issue 并重新立案**，不在同一 Issue 上反复改写历史（避免污染任务线与评审记录） |
+
+> **Issue 生命周期纪律（铁律 R7）**：每个 Issue 必须有终态——完成并关闭，或由业主决定丢弃并关闭。**每次会话开始先执行 `gh issue list --state open` 检查**；发现孤儿/半成品先报告再动作。详见 [issue-guide.md#issue-生命周期与关闭纪律](issue-guide.md#9-issue-生命周期与关闭纪律)。
 
 ## 4. 并行与编排
 

@@ -2,7 +2,14 @@
 
 - 状态：`accepted`
 - 日期：2026-09-12
-- 关联：adr-006、adr-007、adr-008、adr-009
+- 关联：adr-006、adr-007（已否决）、adr-008、adr-009、adr-013
+
+## 修订记录
+
+| 版本 | 变更 | 依据 |
+|------|------|------|
+| v1 | 7 项 spike（SP1–SP7）+ M1–M7 | 初版 |
+| **v2（当前）** | **SP7（CJK IME）取消**——原生控件使 IME 不再是风险项；**SP6 转化**为「各平台原生打包/签名/公证基线」，折叠进 M2/M6 里程碑 Epic，**不单独立案**（避免孤儿 Issue）；**SP2 由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 取代**（细化为两条候选渲染路径的对比） | [adr-013](adr-013-ui-strategy-native-per-platform.md)；Issue #1 关闭并重新立案为 Issue #2 |
 
 ## 背景
 
@@ -14,7 +21,7 @@
 
 1. 先执行 **7 项 spike**，每项有**可判定的通过标准**；spike 结论必须落文档（作为对应 ADR 的验证证据）。
 2. **里程碑顺序锁定**：CLI/TUI（M1）→ 首个 GUI 外壳（M2）→ 办公视图（M3）→ 图片编辑器（M4）→ 时间线 Studio（M5）→ Windows（M6）→ 移动端 attach（M7）。
-3. **M2 与 M4 为强门禁节点**：M2 需 SP1/SP6/SP7 结论；M4 需 SP2/SP3 结论。不通过则调整方案（含 adr-007 的框架改选），**不得带病推进**。
+3. **M2 与 M4 为强门禁节点**：M2 需原生打包/签名基线；M4 需 Issue #2 的 L2 决议。不通过则调整方案，**不得带病推进**。
 4. spike 代码可丢弃；结论与证据必须保留。
 
 ## Spike 清单（门禁）
@@ -22,21 +29,21 @@
 | Spike | 内容 | 通过标准 | 阻塞 |
 | ------- | ------ | ---------- | ------ |
 | **SP1** 协议往返 | Rust daemon ↔ JVM（或 Dart）客户端；流式事件/取消/背压 | 首事件延迟 < 30ms；1000 events/s 无丢失；取消后 100ms 内停止且无残留任务 | M2 |
-| **SP2** 预览渲染与音画同步 | VideoToolbox 解码 → `CVPixelBuffer` → wgpu(Metal) 纹理（力争零拷贝） | 1080p60 稳定播放，CPU 占用可接受；60 秒多轨跳转漂移 < 1 帧 | M4/M5 |
+| **SP2** 预览渲染与音画同步 | VideoToolbox 解码 → `CVPixelBuffer` → GPU 纹理（力争零拷贝） | 1080p60 稳定播放，CPU 占用可接受；60 秒多轨跳转漂移 < 1 帧 | **已由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 取代** |
 | **SP3** 时间线 UI 性能 | 500 片段 + 波形 + 缩放/拖拽；视频画面嵌入 UI 树 | 交互保持 60fps；嵌入路径可用（原生 surface 或共享纹理） | M5 |
 | **SP4** 办公预览链路 | 生成 OOXML → LibreOffice headless → PDF → UI 渲染 | 保真度达可接受基线；单文件转换 < 3s；下载策略与包体可控 | M3 |
 | **SP5** 提示缓存稳定性 | 同一会话在 desktop/mobile 能力变体下的 system prompt 前缀 | 前缀稳定；cache hit 率与成本差异可量化 | M1 |
-| **SP6** 打包与冷启动 | jlink 裁剪 + AppCDS + 签名/公证 | 到可交互 < 1.5s；包体可接受；公证流程跑通 | M2（并决定 adr-007） |
-| **SP7** CJK IME 与文本渲染 | 中文输入法组合输入、候选框定位、字体回退、HiDPI | 日常中文输入体验可接受 | M2（并决定 adr-007） |
+| **SP6** 打包与冷启动 | CMP 专属（jlink/AppCDS），**已随方案否决而取消**；转化为「各平台原生打包/签名/公证基线」，折叠进 M2/M6 Epic | 各平台原生产物可签名、可启动、体积可接受 | **取消（转化）** |
+| ~~**SP7**~~ CJK IME 与文本渲染 | ~~中文输入法组合输入、候选框定位、字体回退、HiDPI~~ | — | **取消**（原生控件使其不再是风险项，见 adr-013） |
 
 ## 里程碑
 
 | 里程碑 | 内容 | 出口条件 |
 | -------- | ------ | ---------- |
 | **M1** | core + TUI + 协议 + daemon（自动拉起） | 单测覆盖达标；SP1/SP5 通过；可在真实任务中使用 |
-| **M2** | GUI 外壳（macOS）+ 一条流式对话 + 一次审批 | SP6/SP7 通过；adr-007 转为 accepted |
+| **M2** | GUI 外壳（macOS/Swift）+ 一条流式对话 + 一次审批 | 原生打包/签名/公证基线通过；4 端 UI 分层落地 |
 | **M3** | `artifact/` + **Office Desk**（生成文档 + 预览） | SP4 通过；"投影"范式验证成功 |
-| **M4** | 媒体引擎 L1/L2 + **Image Studio** | SP2 通过；编辑模型与撤销栈可用 |
+| **M4** | 媒体引擎 L1/L2 + **Image Studio** | [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 给出 L2 决议；编辑模型与撤销栈可用 |
 | **M5** | **Director Studio**（时间线）+ Sound Studio | SP3 通过；预览与导出逐帧一致 |
 | **M6** | Windows 外壳 | L1/L2 跨平台真实性验证 |
 | **M7** | 移动端 attach（先局域网） | attach/重连续作可用；能力差异表达清晰 |

@@ -235,3 +235,37 @@ flowchart TD
 | [`.github/pull_request_template.md`](../../.github/pull_request_template.md) | PR 正文模板 |
 
 模板内容与本文件 §3 的模板一致；Agent 用 `gh issue create --body-file` 创建 Issue 时，同样必须包含本节列出的必填章节。
+
+## 9. Issue 生命周期与关闭纪律
+
+> 铁律 R7。**任何 Issue 都必须有终态**：完成并关闭，或由业主决定丢弃并关闭。**不允许孤儿 Issue，不允许做一半的 Issue。**
+
+### 9.1 状态与终态
+
+| 状态 | 含义 | 是否终态 |
+| ------ | ------ | ---------- |
+| `open` | 已立案、未完成 | 否 |
+| `closed as completed` | 已按 AC 完成并通过全部门禁（S8 归档） | ✅ |
+| `closed as not planned` | 业主决定丢弃 / 被新 Issue 取代 | ✅ |
+
+### 9.2 关闭纪律
+
+1. **做完即关**：S8 归档时关闭，`docs/tasks/issue-{ID}.md` 标记 `状态: done`；交付物与证据链完整可查。
+2. **丢弃即关**：业主决定放弃或被取代时**立即**关闭（`gh issue close <ID> --reason "not planned"`），并在评论中写明：① 丢弃原因；② 取代它的 Issue（如有）；③ 哪些内容被保留（评审报告、教训）。
+3. **禁止孤儿**：不允许"立案后无人推进且无人知晓"的 Issue；也不允许"做一半停下、既不关闭也不推进"。
+4. **重建而非续写**：已立案 Issue 的**前提被推翻**时，**关闭旧 Issue 并重新立案**，不在同一 Issue 上反复改写历史（避免污染任务线与评审记录）。
+5. **spike 同样适用**：spike 的终态是"结论 + 证据落文档"，随后关闭。
+
+### 9.3 每次会话开始必做
+
+```bash
+gh issue list --repo <owner>/<repo> --state open
+```
+
+- 有 open Issue → 向业主报告"当前有 N 个 open Issue，分别是 …，是否继续推进"；
+- 发现孤儿 / 半成品 → 先提处理建议（收口 / 丢弃 / 重建），由业主决定；
+- **业主不知情存在 open Issue → 必须先报告再动作**。
+
+### 9.4 与本地任务文件的关系
+
+`docs/tasks/issue-{ID}.md` 与 Issue 生命周期同步（铁律 R5）：Issue 关闭后文件保留作历史，头部标记 `状态: done`；被丢弃的 Issue 标记 `状态: dropped`。
