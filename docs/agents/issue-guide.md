@@ -228,7 +228,7 @@ flowchart TD
 仓库已提供网页端模板（**仅模板，非 GitHub Actions**）：
 
 | 文件 | 用途 |
-|------|------|
+| ------ | ------ |
 | [`.github/ISSUE_TEMPLATE/epic.md`](../../.github/ISSUE_TEMPLATE/epic.md) | Epic 需求 |
 | [`.github/ISSUE_TEMPLATE/feature.md`](../../.github/ISSUE_TEMPLATE/feature.md) | Feature 需求（含小调整/补充） |
 | [`.github/ISSUE_TEMPLATE/bug.md`](../../.github/ISSUE_TEMPLATE/bug.md) | Bug 缺陷 |
