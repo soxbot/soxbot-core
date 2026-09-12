@@ -29,7 +29,7 @@
 | [glossary.md](glossary.md) | **术语表**（英文主键 + 中文显示名 + 关键区分） |
 | [cli-surface.md](cli-surface.md) | **功能清单 + CLI 启动方式/参数 + TUI `/command` + 配置布局 + roadmap 映射** |
 | [multi-agent.md](multi-agent.md) | **多 Agent 协作**（Agent Team / Swarm / Supervisor / Debate）——设计定稿，实现后置 M4 |
-| `personas.md`（待建） | 用户与场景：谁、什么活、成功标准 |
+| [personas.md](personas.md) | **用户与场景**：7 个画像 × 入口映射、成功标准、**弃用触发点**、跨画像 5 条产品底线 |
 | [core-usage.md](core-usage.md) | **端到端主流程**：交付契约（成功/失败）、8 阶段流程、TUI 状态机、产物落盘、场景走查 |
 | `surfaces.md`（待建） | 各入口职责：TUI 与 4 个 Studio 的差异 |
 | `roles.md`（待建） | 角色与技能目录 + 能力矩阵 |
@@ -38,9 +38,9 @@
 ## 设计顺序
 
 ```text
-① 术语表 ✅ → ② 功能/CLI/TUI 契约 ✅ → ③ 端到端主流程 ✅
-→ ④ 用户与场景（personas）→ ⑤ 入口与视图职责 → ⑥ 角色与技能矩阵
-→ ⑦ 逐 Studio 细化 → ⑧ 跨设备/协作/审批/预算的用户可见形态
+① 术语表 ✅ → ② 功能/CLI/TUI 契约 ✅ → ③ 端到端主流程 ✅ → ④ 用户与场景 ✅
+→ ⑤ 入口与视图职责（surfaces）→ ⑥ 角色与技能矩阵 → ⑦ 逐 Studio 细化
+→ ⑧ 跨设备/协作/审批/预算的用户可见形态
 
 > 顺序微调说明：原计划"先 personas 再主流程"，实际执行时**先做了主流程**——因为主流程会把 `Run`/`Artifact`/`Approval` 变成用户可见的东西，personas 可从中自然导出。
 ```
