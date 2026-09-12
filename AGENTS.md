@@ -32,8 +32,8 @@
 | S3 | 业主过审 | 业主 | Issue 内图文总结 + 业主批准 | 业主明确批准 |
 | S4 | 门禁与拆任务 | 主 Agent | `docs/tasks/issue-{ID}.md` + Issue 内任务清单 + 可执行测试门禁 | 门禁可执行、AC 可追溯 |
 | S5 | 并行实现 | `coder` × N（按依赖并行） | 代码 + 单测（覆盖 ≥95%）+ Issue 测试报告/Checklist | 单测全绿、覆盖 ≥95%、AC 全覆盖 |
-| S6 | 验收测试 | `test-acceptor` | 验收报告 + 评级 A/B/C/D + 扣分台账 | **评级 ≥ B** |
-| S7 | PR 评审 | `pr-reviewer` | PR + 评审报告 | 无未决 finding（含安全问题） |
+| S6 | 验收测试 | `test-acceptor`（**glm-5.3**） | 验收报告 + 评级 A/B/C/D + 扣分台账 | **评级 ≥ B** |
+| S7 | PR 评审 | `pr-reviewer`（**glm-5.3**） | PR + 评审报告 | 无未决 finding（含安全问题） |
 | S8 | 合并归档 | 主 Agent | merge、关闭 Issue、文档归档、版本号 | PR 干净 |
 
 并行与编排方式：见 [docs/agents/workflow.md#4-并行与编排](docs/agents/workflow.md)。

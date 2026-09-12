@@ -8,8 +8,8 @@
 | ------ | ---------- | ------ | ------ | ---------- | ------------ |
 | `issue-reviewer` | `.pi/agents/issue-reviewer.md` | **`jingyuan/glm-5.3`**（强制） | S2 | 否（只读） | Issue 撰写者 |
 | `coder` | `.pi/agents/coder.md` | 继承当前默认模型 | S5 | 是（仅自己分支） | — |
-| `test-acceptor` | `.pi/agents/test-acceptor.md` | 继承当前默认模型 | S6 | 仅测试代码/测试基建 | **实现该任务的 `coder`** |
-| `pr-reviewer` | `.pi/agents/pr-reviewer.md` | 继承当前默认模型 | S7 | 否（只读） | PR 作者 |
+| `test-acceptor` | `.pi/agents/test-acceptor.md` | **`jingyuan/glm-5.3`**（thinking: high） | S6 | 仅测试代码/测试基建 | **实现该任务的 `coder`** |
+| `pr-reviewer` | `.pi/agents/pr-reviewer.md` | **`jingyuan/glm-5.3`**（thinking: high） | S7 | 否（只读） | PR 作者 |
 
 内置角色（按需使用，不替代以上强制角色）：
 
@@ -24,7 +24,8 @@
 ## 2. 模型配置
 
 - **Issue 评审必须使用 glm-5.3**：`jingyuan/glm-5.3`（长上下文 1M，reasoning 开启）。已写入 `issue-reviewer.md` 的 frontmatter `model` 字段；调用时不得覆盖为其他模型。
-- 其他角色默认继承当前会话默认模型；需要指定时在调用参数中传 `model: "provider/id"`，或修改对应 `.pi/agents/*.md` 的 frontmatter。
+- **验收与 PR 终审同样锁定 glm-5.3**（业主决定）：`test-acceptor` 与 `pr-reviewer` 的 frontmatter 均已写死 `model: jingyuan/glm-5.3` + `thinking: high`，调用时不得覆盖为更弱模型。
+- 仅 `coder` 继承当前会话默认模型；需要指定时在调用参数中传 `model: "provider/id"`，或修改对应 `.pi/agents/*.md` 的 frontmatter。
 - 需要额外推理强度时使用 thinking 档位（`off/minimal/low/medium/high/xhigh/max`），如 `model: "jingyuan/glm-5.3:high"`。
 - 模型不可用时的处理：**阻塞并报告业主**，不允许静默换模型继续（否则 S2 门禁失效）。
 

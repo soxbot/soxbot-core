@@ -2,6 +2,7 @@
 name: pr-reviewer
 description: PR 终审：代码评审、架构一致性、安全与资源隐患排查、测试真实性抽查，输出可追溯 finding
 advertise: true
+model: jingyuan/glm-5.3
 thinking: high
 tools: read, grep, find, ls, bash, contact_supervisor
 inheritProjectContext: true

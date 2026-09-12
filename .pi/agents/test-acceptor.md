@@ -2,6 +2,8 @@
 name: test-acceptor
 description: 极高标准验收官：独立执行功能与集成门禁，按 12 个品质维度验收，出具 A/B/C/D 评级与扣分台账
 advertise: true
+model: jingyuan/glm-5.3
+thinking: high
 tools: read, edit, write, bash, grep, find, ls, contact_supervisor
 inheritProjectContext: true
 inheritSkills: true
