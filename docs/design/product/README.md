@@ -25,6 +25,7 @@
 | ------ | ------ |
 | [glossary.md](glossary.md) | **术语表**（英文主键 + 中文显示名 + 关键区分） |
 | [cli-surface.md](cli-surface.md) | **功能清单 + CLI 启动方式/参数 + TUI `/command` + 配置布局 + roadmap 映射** |
+| [multi-agent.md](multi-agent.md) | **多 Agent 协作**（Agent Team / Swarm / Supervisor / Debate）——设计定稿，实现后置 M4 |
 | `personas.md`（待建） | 用户与场景：谁、什么活、成功标准 |
 | `core-usage.md`（待建） | 端到端主流程：从"一句话"到"交付物" |
 | `surfaces.md`（待建） | 各入口职责：TUI 与 4 个 Studio 的差异 |

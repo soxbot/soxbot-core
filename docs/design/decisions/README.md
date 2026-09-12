@@ -28,6 +28,7 @@
 | [adr-011](adr-011-storage-offline-and-budget.md) | 存储、离线算力与预算策略 | accepted |
 | [adr-012](adr-012-phasing-and-verification-gates.md) | 分期与验证门禁（spike 清单 + 里程碑）——**同日修订：SP7 取消、SP6 转化、SP2 由 Issue #2 取代** | accepted |
 | [adr-013](adr-013-ui-strategy-native-per-platform.md) | **UI 实现策略：各平台原生（放弃共享 UI 框架）** | accepted |
+| [adr-014](adr-014-concurrency-model.md) | 并发模型：多会话并存 / 会话内串行 / 多 agent 设计在实现后置 | accepted |
 
 ## 待决事项
 
