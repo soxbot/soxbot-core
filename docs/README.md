@@ -1,0 +1,36 @@
+# 文档总索引（docs/）
+
+本项目所有文档都放在 `docs/` 下。`AGENTS.md` 只做入口索引，**细节一律写在这里**。
+
+## 目录结构
+
+| 目录 | 用途 | 状态 |
+| ------ | ------ | ------ |
+| [agents/](agents/) | AI Agent 工作流、角色、Issue 规范、测试门禁、任务追踪、Git 约定 | 已建立 |
+| [design/](design/) | 架构设计、模块设计、接口设计、关键时序与状态机 | 待填充（下个会话确定软件内容后） |
+| [principles/](principles/) | 设计原则、红线与禁止事项、编码规范、评审准则 | 部分建立 |
+| [schema/](schema/) | 数据模型、数据库/消息/配置 Schema 与迁移说明 | 待填充 |
+| [deploy/](deploy/) | 部署架构、环境说明、运维手册、可观测性与回滚预案 | 待填充 |
+| [tasks/](tasks/) | 每个 Issue 一份任务追踪文档 `issue-{ID}.md` | 已建立 |
+
+仓库级模板（**非 GitHub Actions**）：`../.github/ISSUE_TEMPLATE/`（epic / feature / bug）、`../.github/pull_request_template.md`。
+
+> 本套工作流同时安装在用户级全局位置（`~/.pi/agent/AGENTS.md` 与 `~/.pi/agent/docs/agents/`、`~/.pi/agent/agents/`），对**所有项目**生效；本项目 `docs/` 是它的项目化实例，项目内容优先。
+
+## agents/ 文档清单
+
+| 文档 | 内容 |
+| ------ | ------ |
+| [workflow.md](agents/workflow.md) | **标准工作流 S0–S8**：阶段、门禁、失败处理、并行编排、交付物 |
+| [roles.md](agents/roles.md) | Sub-Agent 角色定义、模型配置、权限边界、升级（上报）协议 |
+| [issue-guide.md](agents/issue-guide.md) | Issue 分类判定、必填章节、Epic/Feature/Bug 模板、图表规范、评审报告格式 |
+| [testing-gates.md](agents/testing-gates.md) | 验收测试门禁清单、单测覆盖率要求、验收品质维度与 A/B/C/D 评分、扣分机制 |
+| [task-tracking.md](agents/task-tracking.md) | `docs/tasks/issue-{ID}.md` 结构、状态机、依赖与并行度规则 |
+| [git-conventions.md](agents/git-conventions.md) | 分支、Commit、PR、Merge、版本号与 Tag 规则 |
+
+## 文档编写约定
+
+1. 目录内必须有 `README.md` 作为索引；新增文档必须登记到索引与 [AGENTS.md](../AGENTS.md#3-文档地图)。
+2. 文件名使用小写 kebab-case；中文正文，专业术语保留英文。
+3. 图表优先使用 Mermaid（可直接在 GitHub Issue/PR 中渲染）；复杂架构图可生成独立 HTML（见 [issue-guide.md](agents/issue-guide.md#图表规范)）。
+4. 任何"临时决定"必须落文档，不允许只存在于会话上下文中。

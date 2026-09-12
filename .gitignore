@@ -1,0 +1,37 @@
+# 基础忽略（跨技术栈基线，技术栈确定后再细化）
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+target/
+out/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 日志与临时文件
+*.log
+logs/
+tmp/
+.cache/
+
+# 测试与覆盖率产物
+coverage/
+.nyc_output/
+*.lcov

@@ -1,0 +1,178 @@
+# Git / Commit / PR / 版本号约定
+
+## 1. 身份与远端
+
+| 项 | 值 |
+| ---- | ----- |
+| remote | `git@github.com:soxbot/soxbot-core.git` |
+| user.name | `liangbo-odn` |
+| user.email | `liangbo@onedotnet.com` |
+
+初始化：
+
+```bash
+git init -b main
+git remote add origin git@github.com:soxbot/soxbot-core.git
+git config user.name "liangbo-odn"
+git config user.email "liangbo@onedotnet.com"
+```
+
+硬性要求：
+
+1. **禁止 Co-authored-by / Co-Authored-By / 任何共同作者尾注**；禁止伪造身份提交。
+2. 不配置全局身份以外的替代身份；如发现其他身份提交，必须重写（rebase/amend）后再推送。
+3. `push` / PR / merge 由主 Agent 执行；子 Agent 只能本地 `add`/`commit`。
+4. 禁止 `git push --force`（`--force-with-lease` 亦须业主批准），禁止对 `main` 直接强推。
+
+## 2. 分支模型
+
+分支模型（**已确认**）：`main` 禁止直推，一个 Issue 一个分支，合并后删除远端分支。
+
+| 分支 | 用途 | 命名 |
+| ------ | ------ | ------ |
+| `main` | 稳定主线，只接受经过 S6/S7 的合并 | `main` |
+| 功能分支 | Feature / Epic 子 Issue | `feat/<issue-id>-<slug>` |
+| 缺陷分支 | Bug 修复 | `fix/<issue-id>-<slug>` |
+| 测试分支 | 仅测试与门禁建设 | `test/<issue-id>-<slug>` |
+| 文档/杂项 | 文档、脚本、依赖维护 | `chore/<issue-id>-<slug>` |
+
+规则：
+
+- 分支名全部小写 kebab-case，`<issue-id>` 为纯数字。
+- 一个 Issue 一个分支（Epic 可在其子 Issue 上各开分支，或共用 `epic/<id>-<slug>` 下派生子分支）。
+- 分支生命周期结束于 PR 合并，合并后删除远端分支。
+
+## 3. Commit 规范
+
+格式（Conventional Commits + Issue 引用）：
+
+```text
+<type>(<scope>): <中文简述> (#<issue-id>)
+
+<可选正文：为什么这么改、关键决策、影响面>
+```
+
+| type | 用途 |
+| ------ | ------ |
+| `feat` | 新功能 |
+| `fix` | 缺陷修复 |
+| `test` | 测试与门禁 |
+| `docs` | 文档 |
+| `refactor` | 重构（不改行为） |
+| `perf` | 性能优化 |
+| `chore` | 构建、依赖、杂项 |
+
+要求：
+
+- 一个提交只做一件事；禁止把无关改动混入。
+- 提交信息用中文描述（专业术语保留英文）。
+- **不得出现** `Co-authored-by:` 等尾注。
+- 禁止 `--no-verify` 跳过钩子（如存在）。
+- 提交前必须通过本地门禁（至少单测），未通过不得提交"待修"状态到共享分支。
+
+## 4. PR 规范
+
+PR 正文必须包含：
+
+```markdown
+## 关联
+- Closes #<issue-id>
+
+## 变更摘要
+- 
+
+## 设计与实现的对应关系
+- AC-1 → 实现位置 → 测试用例
+
+## 门禁执行结果
+| 门禁 | 命令 | 结果 | 覆盖率 |
+|------|------|------|--------|
+
+## 验收结论
+- test-acceptor 评级：A/B/C/D
+- 评分：<score>/100
+
+## 风险与回滚
+- 
+
+## 评审 checklist
+- [ ] 与 Issue 设计一致
+- [ ] 无安全隐患（注入/越权/密钥/依赖）
+- [ ] 无资源隐患（内存/句柄/溢出/并发）
+- [ ] 可观测性完备
+- [ ] 测试真实且与 AC 对应
+- [ ] 文档与版本号已更新
+```
+
+PR 流程：
+
+```mermaid
+flowchart LR
+    P["推送分支 + 创建 PR"] --> R["pr-reviewer 评审"]
+    R -->|有 finding| F["主 Agent 修复并重跑门禁"]
+    F --> R
+    R -->|干净| M["Squash merge 到 main"]
+    M --> C["关闭 Issue + 删除分支 + 打 Tag"]
+```
+
+合并方式（**已确认**）：默认 **Squash merge**，squash 提交信息沿用 `<type>(<scope>): <简述> (#<issue-id>)`，保证 `main` 线性可读。合并前必须确认：CI 无要求（本仓库不使用 CI）、本地门禁全通过、评审无未决 finding。
+
+## 5. 版本号
+
+### 5.1 三种形态
+
+| 形态 | 格式 | 示例 | 用途 |
+| ------ | ------ | ------ | ------ |
+| 完整版 | `x.y.z-{commit-short-hash}` | `1.4.0-9f2c1ab` | 构建产物、日志、诊断、Bug 报告必填 |
+| 用户友好版 | `x-y-z` | `1-4-0` | 界面展示（About / 设置页 / 状态栏） |
+| 简化版 | `V{x}.{y}` | `V1.4` | 对外宣传、演示、文档标题 |
+
+`{commit-short-hash}` 为构建时 `git rev-parse --short HEAD`（7 位）。
+
+### 5.2 递增语义（已确认）
+
+| 段 | 递增条件 |
+| ---- | ---------- |
+| `x` | 架构级变更或不兼容变更（需迁移说明） |
+| `y` | 完成一个 Epic 或一个发布批次（对外可用能力集合变化） |
+| `z` | 完成单个 Feature / Bug Issue |
+
+示例演进：`1.0.0` →（完成 feature issue）`1.0.1-abc1234` →（完成 epic）`1.1.0-def5678` →（不兼容重构）`2.0.0-0123abc`。
+
+### 5.3 落地点
+
+- 版本号必须由**单一来源**生成（构建时读取 `git describe`/`HEAD`），禁止多处硬编码。
+- 界面显示的友好版必须由完整版派生，不允许独立手工维护。
+- 发布时打 Tag：`v{x}.{y}.{z}`；Tag 仅由主 Agent 在 S8 创建。
+
+## 6. 常用命令备忘
+
+```bash
+# 初始化（仅首次）
+git init -b main && git remote add origin git@github.com:soxbot/soxbot-core.git
+git config user.name "liangbo-odn" && git config user.email "liangbo@onedotnet.com"
+
+# 分支
+git switch -c feat/12-scheduler-retry
+
+# 提交（注意：无 co-author 尾注）
+git add -A && git commit -m "feat(scheduler): 增加任务重试与退避策略 (#12)"
+
+# 推送与 PR
+git push -u origin feat/12-scheduler-retry
+gh pr create --repo soxbot/soxbot-core --base main \
+  --title "feat(scheduler): 增加任务重试与退避策略 (#12)" \
+  --body-file /tmp/pr-12.md
+
+# 合并（评审干净后）
+gh pr merge <PR-ID> --repo soxbot/soxbot-core --squash --delete-branch
+```
+
+## 7. 禁止事项速查
+
+- 禁止 GitHub Actions / 任何 CI pipeline 配置（不得存在 `.github/workflows/`）。
+- 禁止 Co-authored-by / 共同作者 / 伪造身份。
+- 禁止向 `main` 直接推送（除仓库初始化首个提交）。
+- 禁止 `push --force`（例外需业主书面批准并记录）。
+- 禁止在未关联 Issue 的情况下提交代码。
+- 禁止提交密钥、凭证、真实用户数据（含测试夹具中的真实数据）。

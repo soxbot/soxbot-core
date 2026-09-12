@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 标准工作流（S0–S8）
+    url: https://github.com/soxbot/soxbot-core/blob/main/docs/agents/workflow.md
+    about: 立案与实现前请先阅读标准工作流、门禁与评分规则
+  - name: Issue 立案规范与模板
+    url: https://github.com/soxbot/soxbot-core/blob/main/docs/agents/issue-guide.md
+    about: 必填章节、AC 写法、图表规范与评审报告格式
