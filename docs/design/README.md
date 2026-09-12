@@ -1,6 +1,6 @@
 # 设计文档（design/）
 
-存放系统与模块级设计文档。**待下个会话确定软件内容后填充。**
+存放系统与模块级设计文档。**架构决策记录（ADR）已建立**；`overview.md` / `architecture.md` 待技术栈与关键假设验证后填充。
 
 ## 计划结构
 
@@ -11,7 +11,7 @@
 | `modules/<module>.md` | 模块设计：职责、接口、数据流、状态机、错误处理 |
 | `interfaces/` | 对外接口契约（API/SDK/消息协议） |
 | `diagrams/issue-{ID}/` | 复杂图表的自包含 HTML（Issue 中链接引用） |
-| `decisions/adr-{NNN}-<slug>.md` | 架构决策记录（ADR）：背景、选项、决策、后果 |
+| [`decisions/`](decisions/README.md) | **架构决策记录（ADR）**：背景、选项、决策、后果、替代方案、待验证事项 |
 
 ## 与 Issue 的关系
 
