@@ -34,21 +34,21 @@ WHITELIST_PKGS="soxbot-host soxbot-protocol soxbot-core soxbot-runtime soxbot-sh
 
 is_whitelisted_pkg() {
   case "$1" in
-    soxbot-host | soxbot-protocol | soxbot-core | soxbot-runtime | soxbot-shell-tui | soxbot-cli)
-      return 0
-      ;;
-    *) return 1 ;;
+  soxbot-host | soxbot-protocol | soxbot-core | soxbot-runtime | soxbot-shell-tui | soxbot-cli)
+    return 0
+    ;;
+  *) return 1 ;;
   esac
 }
 
 # 白名单：某 crate 允许的内部依赖（空格分隔、已排序）
 allowed_deps_for() {
   case "$1" in
-    soxbot-host | soxbot-protocol) printf '' ;;
-    soxbot-core) printf 'soxbot-host' ;;
-    soxbot-runtime) printf 'soxbot-core soxbot-host soxbot-protocol' ;;
-    soxbot-shell-tui) printf 'soxbot-protocol' ;;
-    soxbot-cli) printf 'soxbot-protocol soxbot-runtime' ;;
+  soxbot-host | soxbot-protocol) printf '' ;;
+  soxbot-core) printf 'soxbot-host' ;;
+  soxbot-runtime) printf 'soxbot-core soxbot-host soxbot-protocol' ;;
+  soxbot-shell-tui) printf 'soxbot-protocol' ;;
+  soxbot-cli) printf 'soxbot-protocol soxbot-runtime' ;;
   esac
 }
 

@@ -160,8 +160,8 @@ RC_AFTER=$?
 AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
 printf '        打桩后: %s（gate.sh all 退出码 %s）\n' "$AFTER_SUMMARY" "$RC_AFTER"
 printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|\[PASS\] conformance' | sed -e 's/^/        | /'
-assert_eq "$(( $(summary_count "$BEFORE_ALL" passed) + 1 ))" "$(summary_count "$AFTER_ALL" passed)" "passed（+1）"
-assert_eq "$(( $(summary_count "$BEFORE_ALL" not_implemented) - 1 ))" "$(summary_count "$AFTER_ALL" not_implemented)" "not_implemented（-1）"
+assert_eq "$(($(summary_count "$BEFORE_ALL" passed) + 1))" "$(summary_count "$AFTER_ALL" passed)" "passed（+1）"
+assert_eq "$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))" "$(summary_count "$AFTER_ALL" not_implemented)" "not_implemented（-1）"
 assert_eq "$(summary_count "$BEFORE_ALL" failed)" "$(summary_count "$AFTER_ALL" failed)" "failed（不变）"
 reset_worktree
 
@@ -236,8 +236,8 @@ else
 fi
 # 「缺项」：删掉一行已登记正则
 reset_worktree
-grep -v -F '/OUT_DIR/' "${WT}/scripts/coverage-ignore.txt" >"${WT}/scripts/coverage-ignore.txt.tmp" \
-  && mv "${WT}/scripts/coverage-ignore.txt.tmp" "${WT}/scripts/coverage-ignore.txt"
+grep -v -F '/OUT_DIR/' "${WT}/scripts/coverage-ignore.txt" >"${WT}/scripts/coverage-ignore.txt.tmp" &&
+  mv "${WT}/scripts/coverage-ignore.txt.tmp" "${WT}/scripts/coverage-ignore.txt"
 MISS_OUT="$(cd "$WT" && ./scripts/check-coverage-ignore.sh 2>&1)"
 RC_AC4_MISS=$?
 if [ "$RC_AC4_MISS" -ne 0 ] && printf '%s\n' "$MISS_OUT" | grep -q '^-'; then

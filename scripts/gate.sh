@@ -59,14 +59,14 @@ USAGE
 # ---------------------------------------------------------------- 判据（§4.3）
 gate_criteria() {
   case "$1" in
-    unit) printf 'cargo test --workspace 可运行（存在 ≥1 测试目标）' ;;
-    coverage) printf 'cargo llvm-cov 可运行并产出报告' ;;
-    ci-check) printf 'gate.sh 自带，无需外部产物' ;;
-    conformance) printf '一致性用例集 C-1~C-6 全部存在（T1 起）' ;;
-    smoke) printf '冒烟脚本 + Epic §4.11 的断言点齐备（T13 起）' ;;
-    perf) printf 'Epic §4.11 的四类指标测量 harness 齐备（T11/T2 起）' ;;
-    e2e) printf '端到端脚本 + 目标文件 diff 断言（T13 起）' ;;
-    *) printf '未登记的判据' ;;
+  unit) printf 'cargo test --workspace 可运行（存在 ≥1 测试目标）' ;;
+  coverage) printf 'cargo llvm-cov 可运行并产出报告' ;;
+  ci-check) printf 'gate.sh 自带，无需外部产物' ;;
+  conformance) printf '一致性用例集 C-1~C-6 全部存在（T1 起）' ;;
+  smoke) printf '冒烟脚本 + Epic §4.11 的断言点齐备（T13 起）' ;;
+  perf) printf 'Epic §4.11 的四类指标测量 harness 齐备（T11/T2 起）' ;;
+  e2e) printf '端到端脚本 + 目标文件 diff 断言（T13 起）' ;;
+  *) printf '未登记的判据' ;;
   esac
 }
 
@@ -125,8 +125,8 @@ probe_coverage() {
 
 coverage_ignore_regex() {
   # 有效行 = 去掉空行与 '#' 注释行（Issue #4 §4.4：每行一个正则）
-  grep -v '^[[:space:]]*#' "${SCRIPT_DIR}/coverage-ignore.txt" 2>/dev/null \
-    | grep -v '^[[:space:]]*$' | tr '\n' '|' | sed -e 's/|*$//'
+  grep -v '^[[:space:]]*#' "${SCRIPT_DIR}/coverage-ignore.txt" 2>/dev/null |
+    grep -v '^[[:space:]]*$' | tr '\n' '|' | sed -e 's/|*$//'
 }
 
 run_coverage() {
@@ -349,12 +349,21 @@ run_one() {
 }
 
 case "${1:-}" in
-  all) run_all; exit $? ;;
-  unit | coverage | conformance | smoke | perf | e2e | ci-check) run_one "$1"; exit $? ;;
-  '' | -h | --help) usage; exit 2 ;;
-  *)
-    printf 'gate.sh: 未知子命令: %s\n\n' "$1"
-    usage
-    exit 2
-    ;;
+all)
+  run_all
+  exit $?
+  ;;
+unit | coverage | conformance | smoke | perf | e2e | ci-check)
+  run_one "$1"
+  exit $?
+  ;;
+'' | -h | --help)
+  usage
+  exit 2
+  ;;
+*)
+  printf 'gate.sh: 未知子命令: %s\n\n' "$1"
+  usage
+  exit 2
+  ;;
 esac
