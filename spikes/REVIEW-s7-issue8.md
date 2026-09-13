@@ -87,3 +87,107 @@ S6 findings 闭环独立复核：F1（standard-sync.md 入库且入映射）✅�
 - [x] 配置与回滚（env 覆盖三处同口径 ✅；回滚在同秒冲突下丢版本 → m1）
 - [x] 测试真实性（negative-tests 32/32 独立复跑；TC↔AC 映射完整；无跳测/注释断言/伪造；S6 自报偏差为高估非投机，维持不触发 −30 条款）
 - [x] 红线合规（R1 无 CI ✅；R2 身份/无 co-author ✅；本评审未 push/未改被评审文件）
+
+---
+
+# 复核（第二轮）· B1/M1/M2 闭环验证 —— 基线 `1dbe04f`
+
+- 复核人：pr-reviewer（同上；沙箱 clone + 临时 `PI_AGENT_DIR`，全程未触碰真实 `~/.pi/agent`，未 push）
+- 复核对象：`4a23ca8`（S7 findings 处置）+ `a3a5bd4`（`$var` 全角括号 bug）+ `1dbe04f`（自述清单）；真实全局侧已被主 Agent 重新同步（`repo_head=4a23ca8`，漂移 8/8 OK）
+- **结论：可合并（0 blocker / 0 major / 2 minor 未决均降级自上轮，3 nit）**
+
+## 0. 命令原始输出（本机独立复跑）
+
+```text
+git rev-parse HEAD → 1dbe04fbcb0128ba73af3088f1c69803f3a00d39（chore/8-standard-sync，工作区洁净）
+scripts/check-standard-drift.sh → OK（8 个文件与真源一致）          exit=0
+scripts/gate.sh standard          → [PASS] standard                 exit=0
+scripts/gate.sh all               → GATE SUMMARY passed=4 failed=0 not_implemented=4  exit=1（设计内）
+scripts/negative-tests.sh         → NEGATIVE TESTS SUMMARY passed=43 failed=0        exit=0
+                                  （跑毕 git status 为空 ✓ —— m3 的 worktree 化改造生效）
+cargo：workspace 全绿（经 gate unit/coverage）；spikes top1=18 / top2=23 全绿
+R1：7 类 CI 路径全不存在 ✓；R2：三新提交均 liangbo-odn <liangbo@onedotnet.com>、无 co-author ✓
+bash -n：四脚本 bash5 + /bin/bash 3.2 全过 ✓；可执行位完好 ✓
+```
+
+## 1. B1 闭环验证（独立反例矩阵，全部沙箱实测）
+
+| 反例 | 结果 |
+| ---- | ---- |
+| `dst=../ESCAPE.txt`（原始 B1） | ❌ 拒绝：`映射 dst 不得含 ".." 分量` exit=1，目录外零文件 |
+| `dst=../../DEEP.txt` / `foo/../../../bar` | ❌ 拒绝（同上） |
+| **`dst=./../x`** | ❌ 拒绝（`*/../*` 命中） |
+| **`dst=a/./../../x`** | ❌ 拒绝 |
+| **`src=docs/agents/../agents/roles.md`** | ❌ 拒绝（src 同校验） |
+| `dst=..` / `a/..` / `foo/../bar` / `~/../x` | ❌ 全部拒绝 |
+| `src=/etc/hosts`（绝对路径） | ❌ 拒绝：`映射 src 不得为绝对路径` |
+| 第三列 TAB 吸收（`x.md\t../../esc`） | ❌ 拒绝（`..` 规则先行命中；纯第三列 `x.md\textra` 由 TAB 规则拦，负测 TC-8-13 覆盖） |
+| **Windows 反斜杠 `dst=..\..\win.txt`** | ✅ 放行但**不越界**：POSIX 下反斜杠是文件名字面量，落点 `$AGENT_DIR/..\..\win.txt`（实测界内）；drift 侧无 `/../` 不可能拼出界外路径 |
+| **`dst=~/.ssh/authorized_keys`** | ✅ 放行但**不越界**：`D="$AGENT_DIR/$dst"` 是字符串拼接、无波浪号展开，实测落在 `$AGENT_DIR/~/.ssh/` 字面量目录内 |
+| **值前后含空格**（`dst=" docs/…"` / `"docs/… "`） | 放行、落点界内（前导空格目录/尾随空格文件名）；src 前导空格 → `真源缺失` fail-closed |
+| drift 侧越界读（`dst=../outside/secret`） | ❌ 拒绝：check_rel 同口径 ERROR exit=1，`diff -u` 不再被喂到界外路径 |
+
+**结论：写穿越与越界读原语已消除**——`dst` 无法再使 `$AGENT_DIR/$dst` 解析到界外（无绝对路径、无 `..` 分量、无 TAB 吸收；drift 同）。未拦截项（反斜杠、`~`、空格）在 POSIX 语义下均**界内字面量**，不构成逃逸；drift 侧即使 `dst` 含反斜杠/`~` 也只在 `$AGENT_DIR` 内寻址。
+
+## 2. M1 闭环验证
+
+| 验证 | 结果 |
+| ---- | ---- |
+| 上轮原始 PoC（两行映射、末行无 `\n`、篡改 `roles.md`） | ✅ 修复：drift 报 `DRIFT: docs/agents/roles.md ≠ …` 非零；gate `[FAIL]` |
+| gate 覆盖数交叉断言（probe 计数 vs drift 实查数） | ✅ 报假数的驯化桩（打印 `OK（7 个文件）`、映射 1 条）→ `[FAIL] 覆盖数不一致：映射条目 1，实际检查 7` |
+| **抗驯化增强（上轮 6b 复测）**：drift 换 `exit 0` 桩 + 篡改副本 | ✅ 由上轮的 `[PASS]` 变为 `[FAIL] 覆盖数不一致：映射条目 8，实际检查 ?`——纯 `exit 0` 驯化已被计数断言拆穿（打印正确计数的桩仍可骗过，属 §5.1 已声明的信任边界） |
+| 跳行类映射（`\tfoo` 前导 TAB 行） | ✅ read 的 IFS 剥离使 dst 为空 → check_rel `ERROR: 映射 dst 为空` fail-closed（比静默跳更好） |
+| TC-8-15/15b（自动化） | ✅ 43/0 中实跑通过 |
+
+## 3. M2 闭环验证（原子性）
+
+| 验证 | 结果 |
+| ---- | ---- |
+| 上轮原始 PoC（agent 预置 5 字节旧 workflow.md + roles.md 脏） | ✅ 修复：`ERROR: 真源有未提交改动` exit=1，agent 目录**零改动**（旧文件原样、无清单、无备份目录） |
+| 非法条目在**前**、合法在后（顺序变体） | ✅ 同样零写盘（两遍式先全量校验，与顺序无关） |
+| TC-8-16（合法在前、非法在后） | ✅ 实跑通过（workflow.md 保持 ORIGINAL） |
+| 结构核验 | ✅ 第一遍只写临时 `$TODO`；备份/拷贝/清单全部位于第二遍校验之后；`trap EXIT` 清理临时文件 |
+
+## 4. m/n 项落实核验
+
+| 项 | 结果 |
+| - | ---- |
+| m1 备份唯一 + 清单备份 | ✅ 假时钟同秒双同步 → **两个**独立备份目录（同秒不同 PID：`…-000000-19276` / `…-000000-19389`）；第二个**含 `.standard-version` 备份**；最早版本（V1-MANUAL）在备份#1 中可恢复 |
+| m2 symlink 拒绝 | ✅ 沙箱提交 symlink 真源 → `ERROR: 真源是符号链接 …` exit=1、零写盘；TC-8-17 实跑通过 |
+| m3 TC-8-7 worktree 化 | ✅ 负测跑毕主仓库 `git status` 为空（上轮隐患消除） |
+| n1 文档 | ✅ §5 补 `repo_head` 滞后语义 + 路径校验说明；任务文档 7→8。**残留**：§5:59 备份路径仍写 `.standard-backup-<ts>/`，实际已是 `<ts>-<PID>`，且未提清单备份（→ 新 n4） |
+| n2 信任边界 | ✅ §5.1「门禁可信度 = 仓库脚本可信度，靠流程兜住」如实声明 |
+| n3 mktemp 守卫 | ✅ `sync-standard.sh` 两处 `mktemp \|\| { ERROR; exit 1 }`。**残留**：`negative-tests.sh:397/442`仍裸用（编排者已知悉、主动申报）；`check-deps.sh`/`check-coverage-ignore.sh` 为 Issue #4/#6 遗留、非本 PR 范围（→ 新 n5，含编排者询问的回答：建议一并加守卫，工作量 2 行） |
+| `a3a5bd4` `$var` 修复完整性 | ✅ 四脚本 perl 扫描 `$var` 紧邻非 ASCII 字符 = 0 处残留；该 bug 的主动申报（"写了但没跑"）如实、处理得当 |
+
+## 5. 回归与新引入问题排查
+
+- 三态语义无回归：新机器（无全局目录）→ `[FAIL]`；全局目录 chmod 000 → `[FAIL]`；drift 不可执行 → `NOT IMPLEMENTED`；空映射 → `NOT IMPLEMENTED`（负测 TC-8-9 实跑）。
+- `--allow-dirty` 无回归：清单 `allow_dirty=1` + `working_tree_dirty=1` + stderr 告警；脏内容如实拷贝。
+- 溯源无回归：干净树同步后清单 8/8 sha == `git show HEAD:<src>` 提交对象哈希。
+- 幂等/`--dry-run` 无回归（TC-8-5/6 实跑）。
+- `gate.sh all` 仍 4/0/4（门禁脚本自身改动未破坏既有门禁）。
+- 文档-事实一致性：`standard-sync.md` §4 三态、§5 溯源与滞后语义与实测行为一致；仅 §5:59 备份路径格式落后于实现（n4）。
+- 本会话副作用：仅 `/tmp/s7b`（已删）；真实 `~/.pi/agent` 未触碰（最新备份/清单 mtime 均为本会话之前的 23:49）。
+
+## 6. 复核 Findings（新增）
+
+| # | 严重级别 | 文件:行 | 问题 | 证据 | 影响 | 建议 |
+| - | -------- | ------- | ---- | ---- | ---- | ---- |
+| n4 | nit | `docs/agents/standard-sync.md:59` | 备份路径文档写 `.standard-backup-<ts>/`，实际实现为 `<ts>-<PID>`（m1 修复后未同步文档），且未说明 `.standard-version` 亦入备份 | `grep standard-backup` 文档 vs `ls -d ~/.pi/agent/.standard-backup-*`（`…-234933-2482`） | 读者按文档找不到备份目录名模式；轻微文档-事实漂移（本 Issue 主防类型） | 文档改为 `<ts>-<pid>/` 并补一句"清单一并备份" |
+| n5 | nit | `scripts/negative-tests.sh:397,442` | `mktemp -d` 裸用（n3 只修了 sync-standard.sh；编排者已知悉并征询） | 代码无 `\|\|` 守卫；脚本 `set -u -o pipefail` 无 `-e`，失败会以空变量继续 | 极低概率磁盘/句柄耗尽时负测输出混乱（仍非误绿） | 两处加 `\|\| { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }` |
+| n6 | nit（备忘） | `sync-standard.sh` check_rel | 未拦截 POSIX 界内但易误导的映射值：反斜杠、前导 `~`、前后空格（实测均落 `$AGENT_DIR` 内，**无安全影响**；Windows/Git-Bash 下反斜杠可能被当分隔符——本项目目标平台 macOS，非缺陷） | §1 反例矩阵 3/4 项 | 可读性/跨平台健壮性 | 可选：check_rel 追加拒绝前导 `~` 与含反斜杠/首尾空格的值；不作为合并条件 |
+
+未决（均非本 PR 引入、不阻塞）：F2（全局标准含业主真实身份字面量）已上报业主裁定；PA-3 由业主记分。
+
+## 7. 复核总评
+
+**可合并。** B1（写穿越 + 越界读原语消除，16 组反例 + drift 侧交叉验证）、M1（末行无换行兜底 + gate 覆盖数交叉断言，且附带拆穿纯 `exit 0` 驯化桩）、M2（两遍式原子性，原始 PoC 与顺序变体均零写盘）**全部独立实测闭环**；m1/m2/m3/n1/n2/n3 落实（n1/n3 各留一条 nit 尾巴，n4~n6 新增 nit 均不阻塞）；无新引入的 blocker/major；回归全绿（43 项负测、4/0/4 门禁、cargo 全绿、R1/R2 合规）。上轮三条根因（输入零校验、`read` EOF 语义、边校验边写）均已被机制性修复并有负向用例钉住。F2/PA-3 维持移交业主。S8 门禁条件满足。
+
+### 已核对（复核轮）
+
+- [x] B1/M1/M2 独立实测闭环（16+ 反例矩阵，含编排者指定的 6 组）
+- [x] m1/m2/m3/n1/n2/n3 逐项核验（n1/n3 残留降级为 nit）
+- [x] 无新回归（三态/溯源/幂等/dry-run/allow-dirty/新机器/驯化抗性）
+- [x] 测试真实性（43/43 独立复跑；`$var` 主动申报核实为真、无残留）
+- [x] 红线合规（R1/R2；本会话未 push、未改被评审文件、未触碰真实全局侧）
