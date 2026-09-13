@@ -104,7 +104,7 @@
 | 4 | `restore` | `(&mut self, &Store, SessionId) -> Result<Session>` | 从 SQLite 行 + JSONL 事件恢复；**输入损坏须显式拒绝** |
 | 5 | `view` | `(&self, SessionId) -> SessionView<'_>` | 廉价只读（供多 Shell 高频读）；**口径**：原型的历史读路径 `History::get` 为 **O(块数)**，大历史下分页未定（见「待验证」）——**S7/m1 指出此前未标口径** |
 | 6 | `snapshot` | `(&self, SessionId) -> SnapshotRef` | `O(1)`；用于 Artifact 边界 |
-| 7 | `close` | `(&mut self, SessionId)` | 槽位回收 + **generation 失效**（陈旧句柄被拒）；两原型均已实现，**S7/M1 指出此前漏收录** |
+| 7 | `close` | `(&mut self, SessionId) -> bool` | 槽位回收 + **generation 失效**（陈旧句柄被拒）；两原型均已实现，**S7/M1 指出此前漏收录** |
 
 ## 不变量
 

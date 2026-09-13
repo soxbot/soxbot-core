@@ -133,3 +133,31 @@ flowchart LR
 | 2026-09-13 | **S4 锚点读法**（括号"比值恒定" vs 正文"不与状态规模同阶"） | **严格读法**（以正文为准） | A 的 S4=1 → A=27〔**勘误**：应为 **28**；见 ADR-015 §5.2 与 `spikes/session-state-model/REVIEW-t0b5.md` v1.1 / F7，原文保留不改写〕 < A′=30 → **终选 A′**；ADR-015 §5.2「若改判」分支不再适用 |
 | 2026-09-13 | **新增硬规则**：脚本/正则生成内容必须逐字段核对 | **采纳** | 落地 `issue-guide §10.2`（第 10 项）；该规则本身由本 Issue 第 3、4 次同族失误催生 |
 | 2026-09-13 | 发起 T0b-5 独立洁净复跑评审 | **采纳** | `test-acceptor` 独立复跑（禁作者自证） |
+
+---
+
+## S8 收尾清单（依据 S7 最终复核 `63a2efa`，基线 `ac1f072`）
+
+| # | 项 | 状态 |
+| --- | --- | --- |
+| R1 | EVIDENCE §2.5 逐文件行与 `total` 用**同一时点**重测整块替换（原仅改 total，块内自相矛盾 1619≠1925） | ✅ 已修（top1 11 行 / top2 12 行；逐文件与实测逐条核对通过） |
+| N1 | 契约第 7 行 `close` 补返回值 `-> bool`（与其余 6 项一致，原型实际返回 bool） | ✅ 已修 |
+| **F6** | 删除 `run_sqlite_available` 或移除 `#![allow(dead_code)]` | ❌ **判定为评审误判，不予处置**——见下方说明 |
+| n2 | T3 须用**绑定参数 SQL**，不得沿用 `sqlite3_bin()` 的 CLI 拼接模式 | ⏳ 写入 T3 立案要求 |
+| T3 交接 | ADR-015 ★「`interrupted` 全链恢复」后置项须由 T3 Issue 正文显式承接（引用条目 + 列入 AC） | ⏳ 写入 T3 立案要求 |
+| 归档 | 关闭 Issue #6、`docs/tasks` 终态同步、勾选 Issue §8 Checklist | ⏳ 待执行 |
+
+### F6 的处置理由（**技术反驳，非回避**）
+
+S7 建议「删除 `run_sqlite_available` 或移除 `#![allow(dead_code)]`」。实测执行后 `cargo clippy --all-targets -D warnings` **失败**：
+
+```text
+error: function `artifacts_dir` is never used
+error: function `sqlite3_bin` is never used
+error: function `sqlite3_run` is never used
+error: function `sqlite3_fresh` is never used
+```
+
+**根因**：`tests/util/mod.rs` 是**被多个 test binary 共享的辅助模块**；每个 binary 只使用其中一部分，因此在**每个** binary 的编译单元里，其余函数都判定为「未被使用」。`#![allow(dead_code)]` 在此**是正当且必要的**，不是掩盖缺陷——移除它**在结构上不可能通过**（除非每个辅助函数都被每个 binary 使用）。
+
+**结论**：F6 撤销，不改动源码。**该文件与门禁保持原状**（`cargo test` 与 `clippy --all-targets -D warnings -D clippy::await_holding_lock` 两原型均 exit=0）。

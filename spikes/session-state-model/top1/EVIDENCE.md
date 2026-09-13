@@ -216,19 +216,19 @@ exit=0
 
 ```text
 $ wc -l spikes/session-state-model/top1/src/*.rs
-     267 spikes/session-state-model/top1/src/arena.rs
+     287 spikes/session-state-model/top1/src/arena.rs
      109 spikes/session-state-model/top1/src/ledger.rs
-     427 spikes/session-state-model/top1/src/lib.rs
-     816 spikes/session-state-model/top1/src/persist.rs
+     485 spikes/session-state-model/top1/src/lib.rs
+     1044 spikes/session-state-model/top1/src/persist.rs
     1925 total
 
 $ wc -l spikes/session-state-model/top1/tests/*.rs spikes/session-state-model/top1/tests/util/mod.rs
-     138 spikes/session-state-model/top1/tests/scenario1_append.rs
-     160 spikes/session-state-model/top1/tests/scenario2_fork.rs
-     188 spikes/session-state-model/top1/tests/scenario3_persistence.rs
-     248 spikes/session-state-model/top1/tests/scenario4_async.rs
-      70 spikes/session-state-model/top1/tests/util/mod.rs
-     804 total
+     168 spikes/session-state-model/top1/tests/scenario1_append.rs
+     201 spikes/session-state-model/top1/tests/scenario2_fork.rs
+     276 spikes/session-state-model/top1/tests/scenario3_persistence.rs
+     380 spikes/session-state-model/top1/tests/scenario4_async.rs
+      77 spikes/session-state-model/top1/tests/util/mod.rs
+     1102 total
 ```
 
 ### 2.6 产物文件（场景③）
