@@ -148,6 +148,12 @@ run_coverage() {
   fi
   printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
   cargo llvm-cov report --summary-only || true
+  if rustc --version 2>/dev/null | grep -q nightly; then
+    printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
+  else
+    printf 'coverage: 提示：当前工具链非 nightly，**分支覆盖数据不可用**（-Z coverage-options=branch 仅 nightly）\n'
+    printf '          → 本门禁只产出 行/区域/函数 覆盖；分支阈值口径待业主裁定（Issue #4 风险记录）\n'
+  fi
   "${SCRIPT_DIR}/check-coverage-ignore.sh" || return 1
   return 0
 }

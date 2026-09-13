@@ -213,6 +213,40 @@ else
 fi
 reset_worktree
 
+# ---------------------------------------------- TC-AC4-2 补充：清单漂移必非零
+CASE="TC-AC4-2-S1（补充）"
+printf '\n===== %s：排除清单缺项/多项 → check-coverage-ignore.sh 必须非零并打印差异 =====\n' "$CASE"
+reset_worktree
+BASE_AC4_OUT="$(cd "$WT" && ./scripts/check-coverage-ignore.sh 2>&1)"
+RC_AC4_BASE=$?
+printf '%s\n' "$BASE_AC4_OUT" | sed -e 's/^/        | /'
+if [ "$RC_AC4_BASE" -eq 0 ]; then
+  ok "$CASE 未篡改时返回 0"
+else
+  ko "$CASE 未篡改时已非零（基线不可信）"
+fi
+# 「多项」：多加一行正则
+printf '/extra-ignore-regex/\n' >>"${WT}/scripts/coverage-ignore.txt"
+EXTRA_OUT="$(cd "$WT" && ./scripts/check-coverage-ignore.sh 2>&1)"
+RC_AC4_EXTRA=$?
+if [ "$RC_AC4_EXTRA" -ne 0 ] && printf '%s\n' "$EXTRA_OUT" | grep -q '^+'; then
+  ok "$CASE 多项 → 非零（退出码 ${RC_AC4_EXTRA}）并打印 + 差异行"
+else
+  ko "$CASE 多项未被检出（退出码 ${RC_AC4_EXTRA}）"
+fi
+# 「缺项」：删掉一行已登记正则
+reset_worktree
+grep -v -F '/OUT_DIR/' "${WT}/scripts/coverage-ignore.txt" >"${WT}/scripts/coverage-ignore.txt.tmp" \
+  && mv "${WT}/scripts/coverage-ignore.txt.tmp" "${WT}/scripts/coverage-ignore.txt"
+MISS_OUT="$(cd "$WT" && ./scripts/check-coverage-ignore.sh 2>&1)"
+RC_AC4_MISS=$?
+if [ "$RC_AC4_MISS" -ne 0 ] && printf '%s\n' "$MISS_OUT" | grep -q '^-'; then
+  ok "$CASE 缺项 → 非零（退出码 ${RC_AC4_MISS}）并打印 - 差异行"
+else
+  ko "$CASE 缺项未被检出（退出码 ${RC_AC4_MISS}）"
+fi
+reset_worktree
+
 # --------------------------------------------------- 结束断言：原工作区未被污染
 CASE="工作区清洁"
 printf '\n===== %s：原工作区 git status --porcelain 必须为空 =====\n' "$CASE"
@@ -224,7 +258,7 @@ else
 fi
 
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
-printf '用例：TC-AC2-2 / TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 / 工作区清洁\n'
+printf '用例：TC-AC2-2 / TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 / TC-AC4-2-S1（补充）/ 工作区清洁\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1
