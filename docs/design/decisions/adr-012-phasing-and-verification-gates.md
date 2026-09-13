@@ -10,7 +10,8 @@
 | ------ | ------ | ------ |
 | v1 | 7 项 spike（SP1–SP7）+ M1–M7 | 初版 |
 | **v2** | **SP7（CJK IME）取消**——原生控件使 IME 不再是风险项；**SP6 转化**为「各平台原生打包/签名/公证基线」，折叠进 M2/M6 里程碑 Epic，**不单独立案**（避免孤儿 Issue）；**SP2 由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 取代**（细化为两条候选渲染路径的对比） | [adr-013](adr-013-ui-strategy-native-per-platform.md)；Issue #1 关闭并重新立案为 Issue #2 |
-| **v3（当前）** | **M1 内部拆为 M1a/M1b/M1c**（M1a 最小可用闭环、M1b 可靠干活、M1c 可扩展自用，见 [Issue #3](https://github.com/soxbot/soxbot-core/issues/3)）；**SP5 分期**（前缀稳定 → M1a；cache hit 率与成本量化 → M1b）；**SP1 口径**（M1a 以 Rust↔Rust 实测过阈值，跨语言一致性验证 → M2 前） | Issue #3 立案（S1）+ 业主决议 |
+| **v3** | **M1 内部拆为 M1a/M1b/M1c**（M1a 最小可用闭环、M1b 可靠干活、M1c 可扩展自用，见 [Issue #3](https://github.com/soxbot/soxbot-core/issues/3)）；**SP5 分期**（前缀稳定 → M1a；cache hit 率与成本量化 → M1b）；**SP1 口径**（M1a 以 Rust↔Rust 实测过阈值，跨语言一致性验证 → M2 前） | Issue #3 立案（S1）+ 业主决议 |
+| **v4（当前）** | **Issue #2 的执行时点确定：`M1a 收口后、M2 之前`**——#2 决定 ADR-006 的 **L2（预览渲染路径）**，是 M3+ 媒体类 Studio（Office Desk 之后的 Drawer / Sound / Director）的前置；不阻塞 M1a。排期已同步到 Issue #2 评论与本 ADR | 业主批准（2026-09-13） |
 
 ## 背景
 
