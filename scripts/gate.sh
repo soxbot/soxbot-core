@@ -152,7 +152,7 @@ run_coverage() {
   fi
   printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
   cargo llvm-cov report --summary-only ||
-    printf 'coverage: 警告：汇总数字打印失败（判据仍以报告落盘为准）\n' 
+    printf 'coverage: 警告：汇总数字打印失败（判据仍以报告落盘为准）\n'
   if rustc --version 2>/dev/null | grep -q nightly; then
     printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
   else
@@ -293,18 +293,44 @@ EOF
 
 # -------------------------------------------------------------------- 调度器
 probe_standard() {
-  local map="${ROOT_DIR}/scripts/standard-map.txt" chk="${ROOT_DIR}/scripts/check-standard-drift.sh" n
-  [ -f "$map" ] || { printf '缺少映射表 scripts/standard-map.txt\n'; return 1; }
-  [ -s "$map" ] || { printf '映射表为空 scripts/standard-map.txt\n'; return 1; }
-  [ -x "$chk" ] || { printf '漂移检查脚本不可执行 scripts/check-standard-drift.sh\n'; return 1; }
+  local map="${STANDARD_MAP:-${ROOT_DIR}/scripts/standard-map.txt}" chk="${ROOT_DIR}/scripts/check-standard-drift.sh" n
+  [ -f "$map" ] || {
+    printf '缺少映射表 scripts/standard-map.txt\n'
+    return 1
+  }
+  [ -s "$map" ] || {
+    printf '映射表为空 scripts/standard-map.txt\n'
+    return 1
+  }
+  [ -x "$chk" ] || {
+    printf '漂移检查脚本不可执行 scripts/check-standard-drift.sh\n'
+    return 1
+  }
   n="$(grep -cvE '^[[:space:]]*(#|$)' "$map" || true)"
-  if [ "${n:-0}" -lt 1 ]; then printf '映射表无有效条目 → fail-closed\n'; return 1; fi
+  if [ "${n:-0}" -lt 1 ]; then
+    printf '映射表无有效条目 → fail-closed\n'
+    return 1
+  fi
   printf '映射条目 %s 条；全局目录 %s\n' "$n" "${PI_AGENT_DIR:-$HOME/.pi/agent}"
   return 0
 }
 
 run_standard() {
-  "${ROOT_DIR}/scripts/check-standard-drift.sh"
+  # M1（S7）：漂移检查的覆盖数必须等于映射条目数，否则 fail-closed
+  # （防"末行被静默跳过 → probe 说有 N 条、实际只查 N-1 个"的假绿）
+  local map expect out rc got
+  map="${STANDARD_MAP:-${ROOT_DIR}/scripts/standard-map.txt}"
+  expect="$(grep -cvE '^[[:space:]]*(#|$)' "$map" || true)"
+  out="$("${ROOT_DIR}/scripts/check-standard-drift.sh" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || return "$rc"
+  got="$(printf '%s\n' "$out" | sed -n 's/.*OK（\([0-9]*\) 个文件.*/\1/p')"
+  if [ "${got:-}" != "${expect:-}" ]; then
+    printf '  [FAIL] 覆盖数不一致：映射条目 %s，实际检查 %s → fail-closed\n' "${expect:-?}" "${got:-?}"
+    return 1
+  fi
+  return 0
 }
 
 execute_gate() {
