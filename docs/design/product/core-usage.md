@@ -135,6 +135,8 @@ $ soxbot
 
 ## 4. TUI 状态机（M1 的界面基础）
 
+> **状态分期（自 [Issue #3](https://github.com/soxbot/soxbot-core/issues/3) 起）**：**M1a = 7 态**（idle / thinking / tool / approval / producing / done / failed）；**`queued` 与 `waiting-input` → M1b**（M1a 的排队以一行文本表达，不设独立状态）。
+
 | 状态 | 用户看到 | 可做动作 |
 | ------ | ---------- | ---------- |
 | `idle` | 输入框可用 | 输入 / 斜杠命令 |
