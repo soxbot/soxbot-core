@@ -1,0 +1,6 @@
+# 工具链固定（Issue #4 §4.5：工具链版本差异 → 固定 1.96.0）
+# llvm-tools 是 cargo-llvm-cov 的运行时前提（rustup 组件名：llvm-tools-preview / 已安装名 llvm-tools-<triple>）
+[toolchain]
+channel = "1.96.0"
+profile = "minimal"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]

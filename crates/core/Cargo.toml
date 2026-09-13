@@ -1,0 +1,15 @@
+# soxbot-core（T0a-1 骨架）
+#
+# 依赖白名单（Issue #4 §4.2）：core = [host]
+[package]
+name = "soxbot-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Core：会话 / 指令装配 / Provider / 工具 / agent 循环（骨架占位）"
+
+[lints]
+workspace = true
+
+[dependencies]
+soxbot-host = { path = "../host" }

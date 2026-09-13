@@ -1,0 +1,17 @@
+# soxbot-runtime（T0a-1 骨架）
+#
+# 依赖白名单（Issue #4 §4.2）：runtime = [core, protocol, host]
+[package]
+name = "soxbot-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Runtime：daemon 生命周期与单实例互斥（骨架占位）"
+
+[lints]
+workspace = true
+
+[dependencies]
+soxbot-core = { path = "../core" }
+soxbot-host = { path = "../host" }
+soxbot-protocol = { path = "../protocol" }

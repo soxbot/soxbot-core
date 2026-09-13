@@ -1,0 +1,24 @@
+# soxbot 覆盖率排除清单（Issue #4 §4.4 · T0a-4）
+#
+# 载体约定：每行一个**正则**；空行与 '#' 注释行不参与 --ignore-filename-regex。
+# 执行方式（scripts/gate.sh coverage）：
+#   cargo llvm-cov --workspace --html --output-dir target/coverage \
+#     --ignore-filename-regex "$(grep -v '^[[:space:]]*#' scripts/coverage-ignore.txt | grep -v '^[[:space:]]*$' | tr '\n' '|')"
+#
+# 行集合一致性由 scripts/check-coverage-ignore.sh 做**字符串级断言**（TC-AC4-2）。
+# 排除清单变更必须重新申请（R6）；不得为达标而扩大清单。
+#
+# 本清单 = ① + ③：
+#   ② derive 展开产物 —— 业主已显式放弃（cargo-llvm-cov 仅支持文件级/item 级排除，
+#   同文件内的宏展开代码无法按文件排除）→ **不得写入本文件**。
+#
+# ① protobuf 生成绑定（正则记法；T0a 期为空集：仓库尚无生成代码，T1 起生效）
+/protobuf/
+/OUT_DIR/
+\.pb\.rs$
+#
+# ③ 平台样板（CLI 参数纯声明）——具体文件清单；T0a 期为空集，T9 起逐行填具体文件路径。
+
+#
+# 注意：仅支持**整行**注释（'#' 开头）；**不支持行内尾注释**——
+# 行内注释会整行进入正则（S7 nit #4）。如需说明，请另起一行以 '#' 开头。

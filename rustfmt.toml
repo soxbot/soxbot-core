@@ -1,0 +1,5 @@
+# rustfmt 配置（Issue #4 §2「fmt/clippy 配置」）
+#
+# 只使用 **stable** 选项（不稳定选项需 nightly，本项目固定 1.96.0 stable，禁止启用）。
+# 其余格式规则使用 rustfmt 默认值。
+edition = "2024"

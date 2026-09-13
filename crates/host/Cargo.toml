@@ -1,0 +1,14 @@
+# soxbot-host（T0a-1 骨架）
+#
+# 依赖白名单（Issue #4 §4.2）：host 无内部依赖——依赖图的叶节点。
+[package]
+name = "soxbot-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "主机能力层：与协议、业务无关的 OS 能力（骨架占位）"
+
+[lints]
+workspace = true
+
+[dependencies]
