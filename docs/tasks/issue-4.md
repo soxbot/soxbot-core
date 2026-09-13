@@ -1,13 +1,13 @@
 # Issue #4 — chore(workspace): Rust workspace 骨架与门禁基础设施（T0a）
 
 - 类型：chore
-- 状态：in_progress（T0a-1 ~ T0a-5 全部 done；**S6 验收第 1 轮发现 1 个真缺陷 → 已修复并复跑，待复审** / S7 PR 评审）
+- 状态：in_progress（T0a-1 ~ T0a-5 全部 done；**S6 验收通过（第 2 轮，评级 A / 100 分，可进入 S7）**；待 S7 PR 评审）
 - 分支：`chore/4-workspace-skeleton`
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/4>
 - 设计文档：Issue #4 正文（§4.1 结构 / §4.2 依赖方向 / §4.3 门禁判据表 / §4.4 覆盖率 / §4.5 边界）
-- 版本：`0.1.0-dev-2326010`（占位版本号，正式版本号机制 → M1b）
-- 评级：-（S6 由 `test-acceptor` 给出）
-- 评分：100/100
+- 版本：`0.1.0-dev-2326010`（占位版本号，正式版本号机制 → M1b；文档提交 `544c349` 后语义不变）
+- 评级：**A**（S6 第 2 轮，test-acceptor，2026-09-13；报告见 Issue #4 验收评论）
+- 评分：**100/100**（扣分台账见 §7：无扣分事件）
 
 > **测量规格唯一真相源**：Epic #3 §4.11（性能/冒烟/一致性/端到端门禁的测量方法、样本量与阈值）。
 > **判据唯一真相源**：Issue #4 §4.3「逐门禁『已实现』判据表」。二者均不得由实现者临时发明。
@@ -73,7 +73,7 @@ flowchart LR
 环境：macOS 26.6.2（M5 Max）；`rustc`/`cargo` **1.96.0**（`rust-toolchain.toml` 固定）；`cargo-llvm-cov 0.9.0`；`llvm-tools-preview` **由本次任务安装**（`rustup component add llvm-tools-preview`，安装后 `rustup component list --installed` 显示 `llvm-tools-aarch64-apple-darwin`）。
 HEAD：`2326010`（S6 缺陷修复提交；其后仅文档变更）。
 
-> 下方 2026-09-13 09:57 / 10:04 记录为 S5 首次实现时的执行结果；2026-09-13 10:2x 行为 **S6 缺陷修复后的全量复跑**（脚本判据语义变更，故旧记录不覆盖、只追加）。
+> 下方 2026-09-13 09:57 / 10:04 记录为 S5 首次实现时的执行结果；2026-09-13 10:2x 行为 **S6 缺陷修复后的全量复跑**（脚本判据语义变更，故旧记录不覆盖、只追加）；2026-09-13 10:4x 行为 **S6 第 2 轮独立验收复跑**（test-acceptor，HEAD=`544c349`，含独立探针）。
 
 | 时间 | 门禁 | 命令 | 结果 | 覆盖率 | 执行人 |
 | ------ | ------ | ------ | ------ | -------- | -------- |
@@ -96,6 +96,13 @@ HEAD：`2326010`（S6 缺陷修复提交；其后仅文档变更）。
 | 2026-09-13 10:26 | 覆盖率排除清单 | `./scripts/check-coverage-ignore.sh` | 退出 0（清单未改动） | - | coder |
 | 2026-09-13 10:26 | 汇总（修复后） | `./scripts/gate.sh all` | 退出 1；`GATE SUMMARY  passed=3 failed=0 not_implemented=4`（与修复前一致） | - | coder |
 | 2026-09-13 10:26 | allow 清单强制 | `GATE_ALLOW_LIST_STRICT=1 ./scripts/gate.sh ci-check` | 退出 1（预期：13 个豁免文件，M1a 收口须归零） | - | coder |
+| 2026-09-13 10:41 | 构建/单测/lint/格式 | `cargo build --workspace` / `test` / `clippy -- -D warnings` / `fmt --check --all` | 全部退出 0；22 用例全绿（S6 第 2 轮独立复跑） | - | test-acceptor |
+| 2026-09-13 10:41 | 依赖方向 | `./scripts/check-deps.sh` | 退出 0；`解析自校校验 OK packages=6 dependencies=7（内部边=7 非内部依赖=0 未分类=0）` | - | test-acceptor |
+| 2026-09-13 10:41 | 逐门禁三态 | `./scripts/gate.sh {unit,coverage,conformance,smoke,perf,e2e,ci-check}` | `unit/coverage/ci-check` → 0；其余 4 项 → 1 + `NOT IMPLEMENTED` + 缺失判据项（与 §4.3 判据表逐项一致） | - | test-acceptor |
+| 2026-09-13 10:42 | 覆盖率（本次真实复跑） | `./scripts/gate.sh coverage` | 退出 0；报告落盘；TOTAL 行 100.00%（Regions 117/117 / Functions 23/23 / Lines 94/94）；分支列为 `-` 并显式打印限制提示 | 行 **100.00%**（94/94） | test-acceptor |
+| 2026-09-13 10:42 | 排除清单 + allow 清单 | `./scripts/check-coverage-ignore.sh`；`GATE_ALLOW_LIST_STRICT=1 ./scripts/gate.sh ci-check` | 前者退出 0（有效行 3 行未扩大）；后者退出 1（预期） | - | test-acceptor |
+| 2026-09-13 10:43 | 负向+回归用例 | `./scripts/negative-tests.sh` | `NEGATIVE TESTS SUMMARY  passed=22 failed=0`（bash 5 与 bash 3.2 双版本各跑一次均 22/22） | - | test-acceptor |
+| 2026-09-13 10:43 | 汇总 | `./scripts/gate.sh all` | 退出 1；`GATE SUMMARY  passed=3 failed=0 not_implemented=4`（与修复前一致，修复未影响三态） | - | test-acceptor |
 
 ## 6. 评审与验收记录
 
@@ -106,14 +113,18 @@ HEAD：`2326010`（S6 缺陷修复提交；其后仅文档变更）。
 | S3 业主批准 | 业主 | 已批准（含覆盖率排除项 ② 显式放弃） | Issue #4 §9 / Epic #3 变更日志 |
 | S6 验收测试（第 1 轮） | test-acceptor | **发现 1 个真缺陷**：`check-deps.sh` 把外部依赖当内部依赖断言（`serde` 误报、T1 必然阻塞门禁）；业主裁定**现在修正** | Issue #4 验收评论 |
 | S6 缺陷修复 | coder | 已修复（`2326010`）：方向断言仅针对内部 crate；新增 TC-AC2-3/4/5/6；全量复跑通过 | 本文档 §10.2 |
-| S6 验收测试（第 2 轮） | test-acceptor | 待执行 | - |
+| S6 验收测试（第 2 轮） | test-acceptor | **通过（评级 A / 100 分）**：全量独立复跑通过（22 负向断言全绿、覆盖率 100% 为本次实测落盘）；修复未弱化断言（TC-AC2-2 复验仍拦）；新增 3 个防绕道探针（成员依赖伪装外部 / 成员依赖改别名 / 字段缺失幽灵依赖）均 fail-closed；「未分类→fail-closed」新语义裁定为**接受**；R1/R2/流程文档独立性均无违规。**可进入 S7** | Issue #4 验收评论（第 2 轮） |
 | S7 PR 评审 | pr-reviewer | 待执行 | - |
 
 ## 7. 评分台账
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | ---- | ---- | ---- | ---- | -------- |
-| - | - | 暂无 | 0 | - |
+| 2026-09-13 | S5 | （无扣分事件） | 0 | - |
+| 2026-09-13 | S6 第 1 轮 | 发现 check-deps 外部依赖误报缺陷并上报（非投机取巧，按流程闭环：业主裁定→coder 修复→第 2 轮复验通过；按裁定不因已修复而降低评级） | 0 | test-acceptor |
+| 2026-09-13 | S6 第 2 轮 | 反投机检查未发现任何跳测/禁测/空断言/伪造覆盖率/弱化断言（修复只加强：新增 4 条回归用例，内部断言未放宽） | 0 | test-acceptor |
+
+**最终得分：100/100 → 评级 A**（≥90 为 A）。非阻塞改进项（不扣分，记录在案）：① Issue/任务文档中 `cargo fmt --check --workspace` 的 `--workspace` 写法在 rustfmt 1.9.0 不可用（应为 `--all`，README 中已是正确写法，实测两者退出码均 0）；② 未分类依赖判据为新增语义，T1+ 若需 vendored path 依赖须先登记判据（R6）。
 
 ## 8. 变更日志
 
@@ -127,6 +138,7 @@ HEAD：`2326010`（S6 缺陷修复提交；其后仅文档变更）。
 | 2026-09-13 | **S6 验收发现缺陷**：`check-deps.sh` 把所有依赖（含外部 crate）当内部依赖断言 | test-acceptor 在临时 worktree 用 `serde = "1"` 复现（exit=1 误报） |
 | 2026-09-13 | **缺陷修复**（`2326010`）：方向断言仅针对 workspace 成员；外部依赖列出不断言；新增「未分类」fail-closed 与依赖计数自校验；新增 TC-AC2-3~TC-AC2-6 | 业主裁定现在修正；内部方向断言**未放宽** |
 | 2026-09-13 | 同步 README §3.2/§3.3 判据语义与本文件 §4/§10.2 | 判据语义变化必须写清 |
+| 2026-09-13 | **S6 第 2 轮验收通过**（test-acceptor）：全量独立复跑 + 3 个防绕道探针 + 新语义裁定（接受「未分类 fail-closed」）；评级 A / 100 分，可进入 S7 | S6 门禁（评级 ≥B）达成 |
 
 ## 9. 关键决策记录（实现层技术细节，自主决定）
 
@@ -160,7 +172,7 @@ HEAD：`2326010`（S6 缺陷修复提交；其后仅文档变更）。
 | R6 | 「未分类依赖」判据为本次修复新增语义 | 低 | `path` 依赖但不属 workspace 成员（如仓库外 vendored crate）会被 fail-closed 拦下 | 这是**有意的保守行为**（不静默放过）；若 T1+ 真需要该形态，须先在 Issue #4 §4.2 登记判据再放开（不得由实现方私自放宽） |
 | R7 | S6 缺陷的教训：AC-2 在 T0a "偶然通过" | 已闭环 | 六个 crate 无外部依赖，故旧脚本的错误分类未被暴露 | 已由 TC-AC2-3~TC-AC2-6 四条回归用例钉住（正向不误报 / 防假阴 / fail-closed / 组合），T1 引入外部依赖时会被立即检出 |
 
-未完成项：**无**（T0a-1~T0a-5 全部 done；S6 第 1 轮缺陷已修复并复跑；未提交 `push`/PR/merge——按流程由主 Agent 执行）。待办：S6 第 2 轮验收 / S7 PR 评审。
+未完成项：**无**（T0a-1~T0a-5 全部 done；S6 验收已通过（第 2 轮，评级 A）；未提交 `push`/PR/merge——按流程由主 Agent 执行）。待办：S7 PR 评审 → S8 归档。
 
 ### 10.1 分支覆盖率口径：裁定记录（C，仅限 T0a）
 
