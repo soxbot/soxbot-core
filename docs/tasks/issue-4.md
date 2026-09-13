@@ -1,7 +1,7 @@
 # Issue #4 — chore(workspace): Rust workspace 骨架与门禁基础设施（T0a）
 
 - 类型：chore
-- 状态：in_progress（T0a-1 ~ T0a-5 全部 done；**S6 验收通过（第 2 轮，评级 A / 100 分，可进入 S7）**；待 S7 PR 评审）
+- 状态：done（S8 归档完成，2026-09-13）
 - 分支：`chore/4-workspace-skeleton`
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/4>
 - 设计文档：Issue #4 正文（§4.1 结构 / §4.2 依赖方向 / §4.3 门禁判据表 / §4.4 覆盖率 / §4.5 边界）
@@ -277,3 +277,23 @@ cargo build --workspace && cargo test --workspace && cargo clippy --workspace --
                                        #   含 TC-AC2-3/4/5/6：外部依赖不误报、防假阴、未分类 fail-closed
 GATE_ALLOW_LIST_STRICT=1 ./scripts/gate.sh ci-check   # 期望：退出码 1（M1a 收口判据，当前 13 个豁免文件）
 ```
+
+## S6 / S7 / S8 归档记录（2026-09-13）
+
+| 阶段 | 执行者 | 结论 | 证据 |
+|------|--------|------|------|
+| **S6 验收（第 2 轮）** | `test-acceptor` | ✅ **评级 A（100/100，无扣分）**；6 个专项探针（含 3 类绕道攻击）全部 fail-closed | Issue #4 评论「S6 验收测试报告（第 2 轮）」 |
+| **S7 PR 评审** | `pr-reviewer` | ✅ **干净（0 blocker / 0 major / 1 minor / 3 nit）**；6 个**全新**绕道尝试（rename / target 条件 / workspace 继承 / dev-deps / 伪造成员集 / 大小写）全部被拦；8 项验收声明独立复跑吻合 | Issue #4 评论「S7 PR 评审报告」 |
+| **S8 归档** | 主 Agent | ✅ PR #5 squash 合并到 `main`（`0178dbd`）；Issue #4 关闭（COMPLETED）；分支删除 | PR #5 |
+
+### S7 findings 修复（`f93cd50`）
+- **#1 minor**：`ci-check` 的 allow 清单两级来源皆空时 → **fail-closed**（防 strict 模式空转假绿）
+- #2/#3 nit：`cargo-llvm-cov` 版本打印与汇总打印失败可见化（不再全静默）
+- #4 nit：`coverage-ignore.txt` 注明**仅支持整行注释**
+
+### ⚠️ 本轮流程事故记录（主 Agent 自我记账）
+**事实**：S6 第 1 轮期间，主 Agent 让**实现者（coder 修 `check-deps.sh`）与验收者（test-acceptor）在同一工作目录并发运行**，违反 `docs/agents/workflow.md §4`「同一工作目录同一时间只允许一个写者」。症状：验收官 `bash` 阻塞 240s；**根因**：验收官在对着**正在被改写的工作区**做验收。
+
+**处置**：立即 `interrupt` 验收官（其第 1 轮结论作废、第 2 轮在**冻结 HEAD** 上重跑）；修复由实现者执行；验收者独立复验。
+**判据（记入流程）**：**对着不可信的状态做验证，等于没有验证。** 因此"冻结 HEAD + 单一写者"是验收的**前置条件**，不是建议。
+**改进**：后续并行编排一律先冻结（分支提交完毕、工作区干净），再启动验收/评审类 agent。
