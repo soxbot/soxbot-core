@@ -6,14 +6,24 @@
 mod util;
 
 use spike_top1_arena::arena::Idx;
-use spike_top1_arena::{ledger, MessageNode, Role, SessionId, SessionStore};
+use spike_top1_arena::{MessageNode, Role, SessionId, SessionStore, ledger};
 
-fn build_store(n: usize) -> (SessionStore, spike_top1_arena::SessionId, Vec<Idx<MessageNode>>) {
+fn build_store(
+    n: usize,
+) -> (
+    SessionStore,
+    spike_top1_arena::SessionId,
+    Vec<Idx<MessageNode>>,
+) {
     let mut store = SessionStore::new();
     let sid = store.create("base");
     let mut ids = Vec::with_capacity(n);
     for i in 0..n {
-        ids.push(store.append(sid, Role::User, &format!("payload-{i:06}")).expect("append"));
+        ids.push(
+            store
+                .append(sid, Role::User, &format!("payload-{i:06}"))
+                .expect("append"),
+        );
     }
     (store, sid, ids)
 }
@@ -22,7 +32,9 @@ fn build_store(n: usize) -> (SessionStore, spike_top1_arena::SessionId, Vec<Idx<
 #[test]
 fn scenario2_fork_semantics_are_isolated() {
     // 完成守卫：若本测试以 panic 退出，显式打印"非通过"标记（panic 绝不能被误读为通过）
-    let _guard = CompletionGuard { name: "scenario2_fork_semantics_are_isolated" };
+    let _guard = CompletionGuard {
+        name: "scenario2_fork_semantics_are_isolated",
+    };
 
     let (mut store, base, ids) = build_store(10);
     let child = store.fork(base, ids[4]).expect("fork");
@@ -36,11 +48,16 @@ fn scenario2_fork_semantics_are_isolated() {
     let child_view = store.view(child).expect("view");
     assert_eq!(child_view.head(), Some(ids[4]));
     for (i, id) in ids.iter().take(5).enumerate() {
-        assert_eq!(child_view.content(*id), Some(format!("payload-{i:06}").as_str()));
+        assert_eq!(
+            child_view.content(*id),
+            Some(format!("payload-{i:06}").as_str())
+        );
     }
 
     // 写隔离：子会话追加不污染父会话（按**内容集合**判定）
-    let child_only = store.append(child, Role::Assistant, "child-only").expect("append");
+    let child_only = store
+        .append(child, Role::Assistant, "child-only")
+        .expect("append");
     assert_eq!(store.view(child).expect("view").len(), 6);
     assert_eq!(store.view(base).expect("view").len(), 10);
     assert!(!contents(&store, base).contains(&"child-only".to_string()));
@@ -49,11 +66,22 @@ fn scenario2_fork_semantics_are_isolated() {
     // 语义边界（可观察、如实断言）：`MsgId` 是**会话内**稳定索引
     // （草案 A：`SessionSlot { messages: Arena<MessageSlot>, .. }`，消息 arena 归属会话）。
     // 因此子会话的新消息句柄（slot 5）在父会话上会解析到父会话自己的 slot 5 —— 但两者是**不同对象**。
-    assert_eq!(store.view(base).expect("view").content(child_only), Some("payload-000005"));
+    assert_eq!(
+        store.view(base).expect("view").content(child_only),
+        Some("payload-000005")
+    );
     assert!(
         !std::sync::Arc::ptr_eq(
-            store.view(base).expect("view").body(child_only).expect("父会话 slot 5"),
-            store.view(child).expect("view").body(child_only).expect("子会话 slot 5"),
+            store
+                .view(base)
+                .expect("view")
+                .body(child_only)
+                .expect("父会话 slot 5"),
+            store
+                .view(child)
+                .expect("view")
+                .body(child_only)
+                .expect("子会话 slot 5"),
         ),
         "同号句柄在两个会话中是不同消息体（会话内索引，非全局索引）"
     );
@@ -86,7 +114,12 @@ fn scenario2_fork_semantics_are_isolated() {
 }
 
 fn contents(store: &SessionStore, sid: SessionId) -> Vec<String> {
-    store.view(sid).expect("view").iter().map(|(_, body)| body.content.clone()).collect()
+    store
+        .view(sid)
+        .expect("view")
+        .iter()
+        .map(|(_, body)| body.content.clone())
+        .collect()
 }
 
 /// 完成守卫：panic 退出时打印显式的"非通过"标记，避免被误读为通过。
@@ -105,7 +138,9 @@ impl Drop for CompletionGuard {
 /// 场景②核心证据：`fork_bytes / state_bytes` 随状态规模**不增长**；消息体零深拷贝。
 #[test]
 fn scenario2_fork_bytes_ratio_is_scale_invariant() {
-    let _guard = CompletionGuard { name: "scenario2_fork_bytes_ratio_is_scale_invariant" };
+    let _guard = CompletionGuard {
+        name: "scenario2_fork_bytes_ratio_is_scale_invariant",
+    };
     let sizes = [500usize, 2_000, 8_000, 16_000];
     let mut table: Vec<(usize, usize, usize, usize, usize, f64)> = Vec::new();
 
@@ -142,7 +177,9 @@ fn scenario2_fork_bytes_ratio_is_scale_invariant() {
         "N", "state_bytes", "state_allocs", "fork_bytes", "fork_arcclones", "ratio"
     );
     for (n, state_bytes, state_allocs, fork_bytes, fork_clones, ratio) in &table {
-        println!("  {n:>7}  {state_bytes:>12}  {state_allocs:>11}  {fork_bytes:>11}  {fork_clones:>10}  {ratio:>10.6}");
+        println!(
+            "  {n:>7}  {state_bytes:>12}  {state_allocs:>11}  {fork_bytes:>11}  {fork_clones:>10}  {ratio:>10.6}"
+        );
     }
 
     // 机械判据（Issue §4.2.0 S4）：ratio 不随 N 增长（容忍浮点统计噪声）
@@ -154,7 +191,11 @@ fn scenario2_fork_bytes_ratio_is_scale_invariant() {
         );
     }
     // 反向核验：state_bytes 必须随 N 增长（否则比值恒定是"分母也恒定"的假象）
-    assert!(table[3].1 > table[0].1 * 8, "state_bytes 未随规模增长: {:?}", table[0].1);
+    assert!(
+        table[3].1 > table[0].1 * 8,
+        "state_bytes 未随规模增长: {:?}",
+        table[0].1
+    );
     // 分配字节数为真实非零量
     assert!(table.iter().all(|row| row.3 > 0 && row.2 > 0));
 }

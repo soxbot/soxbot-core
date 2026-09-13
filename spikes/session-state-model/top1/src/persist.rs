@@ -121,7 +121,8 @@ impl SqliteRows {
             });
         }
         rows.sessions.sort_by_key(|r| loose_key(&r.key));
-        rows.messages.sort_by_key(|r| (loose_key(&r.session_key), r.ordinal));
+        rows.messages
+            .sort_by_key(|r| (loose_key(&r.session_key), r.ordinal));
         rows.forks.sort_by_key(|r| loose_key(&r.session_key));
         Ok(rows)
     }
@@ -162,7 +163,8 @@ impl JsonObj {
     }
 
     fn string(&self, key: &str) -> Result<String, StoreError> {
-        self.field_str(key)?.ok_or_else(|| bad(&format!("字段 {key:?} 不是字符串")))
+        self.field_str(key)?
+            .ok_or_else(|| bad(&format!("字段 {key:?} 不是字符串")))
     }
 
     fn opt_string(&self, key: &str) -> Result<Option<String>, StoreError> {
@@ -170,7 +172,10 @@ impl JsonObj {
     }
 
     fn usize(&self, key: &str) -> Result<usize, StoreError> {
-        self.find(key)?.as_u64().map(|n| n as usize).ok_or_else(|| bad(&format!("字段 {key:?} 不是整数")))
+        self.find(key)?
+            .as_u64()
+            .map(|n| n as usize)
+            .ok_or_else(|| bad(&format!("字段 {key:?} 不是整数")))
     }
 }
 
@@ -200,26 +205,38 @@ pub fn message_key(id: MsgId) -> String {
 }
 
 fn parse_key(key: &str) -> Result<(u32, u32), StoreError> {
-    let (slot, generation) = key.split_once('g').ok_or_else(|| bad(&format!("非法稳定索引: {key:?}")))?;
-    let slot = slot.parse::<u32>().map_err(|_| bad(&format!("非法 slot: {key:?}")))?;
-    let generation = generation.parse::<u32>().map_err(|_| bad(&format!("非法 generation: {key:?}")))?;
+    let (slot, generation) = key
+        .split_once('g')
+        .ok_or_else(|| bad(&format!("非法稳定索引: {key:?}")))?;
+    let slot = slot
+        .parse::<u32>()
+        .map_err(|_| bad(&format!("非法 slot: {key:?}")))?;
+    let generation = generation
+        .parse::<u32>()
+        .map_err(|_| bad(&format!("非法 generation: {key:?}")))?;
     Ok((slot, generation))
 }
 
 /// 排序用（容忍缺失前缀；不用于校验）。
 fn loose_key(key: &str) -> (u32, u32) {
-    let rest = key.strip_prefix(|c: char| c.is_ascii_alphabetic() && c != 'g').unwrap_or(key);
+    let rest = key
+        .strip_prefix(|c: char| c.is_ascii_alphabetic() && c != 'g')
+        .unwrap_or(key);
     parse_key(rest).unwrap_or((u32::MAX, u32::MAX))
 }
 
 fn session_id(key: &str) -> Result<crate::SessionId, StoreError> {
-    let rest = key.strip_prefix('s').ok_or_else(|| bad(&format!("会话 key 缺少 's' 前缀: {key:?}")))?;
+    let rest = key
+        .strip_prefix('s')
+        .ok_or_else(|| bad(&format!("会话 key 缺少 's' 前缀: {key:?}")))?;
     let (slot, generation) = parse_key(rest)?;
     Ok(Idx::from_parts(slot, generation))
 }
 
 fn message_id(key: &str) -> Result<MsgId, StoreError> {
-    let rest = key.strip_prefix('m').ok_or_else(|| bad(&format!("消息 key 缺少 'm' 前缀: {key:?}")))?;
+    let rest = key
+        .strip_prefix('m')
+        .ok_or_else(|| bad(&format!("消息 key 缺少 'm' 前缀: {key:?}")))?;
     let (slot, generation) = parse_key(rest)?;
     Ok(Idx::from_parts(slot, generation))
 }
@@ -267,14 +284,24 @@ pub fn restore_from_rows(rows: &SqliteRows) -> Result<SessionStore, StoreError> 
     for (position, row) in ordered.iter().enumerate() {
         let id = session_id(&row.key)?;
         if id.index() != position {
-            return Err(bad(&format!("会话槽位不连续: {} 出现在位置 {position}", row.key)));
+            return Err(bad(&format!(
+                "会话槽位不连续: {} 出现在位置 {position}",
+                row.key
+            )));
         }
         let origin = match rows.forks.iter().find(|f| f.session_key == row.key) {
-            Some(fork) => Some((session_id(&fork.origin_session)?, message_id(&fork.origin_message)?)),
+            Some(fork) => Some((
+                session_id(&fork.origin_session)?,
+                message_id(&fork.origin_message)?,
+            )),
             None => None,
         };
         let mut session = Session::new();
-        let mut own: Vec<&MessageRow> = rows.messages.iter().filter(|m| m.session_key == row.key).collect();
+        let mut own: Vec<&MessageRow> = rows
+            .messages
+            .iter()
+            .filter(|m| m.session_key == row.key)
+            .collect();
         own.sort_by_key(|m| m.ordinal);
         for message in own {
             let id = message_id(&message.key)?;
@@ -286,27 +313,49 @@ pub fn restore_from_rows(rows: &SqliteRows) -> Result<SessionStore, StoreError> 
             }
             let parent = message.parent.as_deref().map(message_id).transpose()?;
             if let Some(parent) = parent
-                && session.body(parent).is_none() {
-                    return Err(bad(&format!("消息 {} 的 parent {} 不在本会话", message.key, parent)));
-                }
-            let role = Role::parse(&message.role).ok_or_else(|| bad(&format!("未知 role: {}", message.role)))?;
-            let body = Arc::new(crate::MessageBody { role, content: message.content.clone() });
-            let pushed = session
-                .push_node(MessageNode::new(body, parent), id.generation());
+                && session.body(parent).is_none()
+            {
+                return Err(bad(&format!(
+                    "消息 {} 的 parent {} 不在本会话",
+                    message.key, parent
+                )));
+            }
+            let role = Role::parse(&message.role)
+                .ok_or_else(|| bad(&format!("未知 role: {}", message.role)))?;
+            let body = Arc::new(crate::MessageBody {
+                role,
+                content: message.content.clone(),
+            });
+            let pushed = session.push_node(MessageNode::new(body, parent), id.generation());
             if pushed != id {
-                return Err(bad(&format!("恢复后稳定索引变化: {} → {pushed}", message.key)));
+                return Err(bad(&format!(
+                    "恢复后稳定索引变化: {} → {pushed}",
+                    message.key
+                )));
             }
         }
         let head = row.head.as_deref().map(message_id).transpose()?;
         if let Some(head) = head
-            && session.body(head).is_none() {
-                return Err(bad(&format!("会话 {} 的 head {} 不在本会话", row.key, head)));
-            }
+            && session.body(head).is_none()
+        {
+            return Err(bad(&format!(
+                "会话 {} 的 head {} 不在本会话",
+                row.key, head
+            )));
+        }
         if session.len() != row.msg_len {
-            return Err(bad(&format!("会话 {} 消息数不符: {} vs {}", row.key, session.len(), row.msg_len)));
+            return Err(bad(&format!(
+                "会话 {} 消息数不符: {} vs {}",
+                row.key,
+                session.len(),
+                row.msg_len
+            )));
         }
         session.set_head(head);
-        store.sessions.push_with_generation(SessionSlot::new(row.label.clone(), session, origin), id.generation());
+        store.sessions.push_with_generation(
+            SessionSlot::new(row.label.clone(), session, origin),
+            id.generation(),
+        );
     }
 
     // 分支点回填（供 `/tree`）
@@ -324,18 +373,44 @@ pub fn restore_from_rows(rows: &SqliteRows) -> Result<SessionStore, StoreError> 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    SessionCreated { session: String, label: String },
-    MessageAppended { session: String, message: String, parent: Option<String>, ordinal: u32, role: String, content: String },
-    SessionForked { session: String, origin: String, origin_message: String, label: String },
+    SessionCreated {
+        session: String,
+        label: String,
+    },
+    MessageAppended {
+        session: String,
+        message: String,
+        parent: Option<String>,
+        ordinal: u32,
+        role: String,
+        content: String,
+    },
+    SessionForked {
+        session: String,
+        origin: String,
+        origin_message: String,
+        label: String,
+    },
 }
 
 impl Event {
     pub fn to_json(&self) -> String {
         match self {
             Self::SessionCreated { session, label } => {
-                format!("{{\"type\":\"session_created\",\"session\":{},\"label\":{}}}", json_str(session), json_str(label))
+                format!(
+                    "{{\"type\":\"session_created\",\"session\":{},\"label\":{}}}",
+                    json_str(session),
+                    json_str(label)
+                )
             }
-            Self::MessageAppended { session, message, parent, ordinal, role, content } => format!(
+            Self::MessageAppended {
+                session,
+                message,
+                parent,
+                ordinal,
+                role,
+                content,
+            } => format!(
                 "{{\"type\":\"message_appended\",\"session\":{},\"message\":{},\"parent\":{},\"ordinal\":{},\"role\":{},\"content\":{}}}",
                 json_str(session),
                 json_str(message),
@@ -344,7 +419,12 @@ impl Event {
                 json_str(role),
                 json_str(content)
             ),
-            Self::SessionForked { session, origin, origin_message, label } => format!(
+            Self::SessionForked {
+                session,
+                origin,
+                origin_message,
+                label,
+            } => format!(
                 "{{\"type\":\"session_forked\",\"session\":{},\"origin\":{},\"origin_message\":{},\"label\":{}}}",
                 json_str(session),
                 json_str(origin),
@@ -375,7 +455,10 @@ impl Event {
             Ok(value.as_str().map(str::to_string))
         };
         match get("type")?.as_str() {
-            "session_created" => Ok(Self::SessionCreated { session: get("session")?, label: get("label")? }),
+            "session_created" => Ok(Self::SessionCreated {
+                session: get("session")?,
+                label: get("label")?,
+            }),
             "message_appended" => {
                 let ordinal = fields
                     .iter()
@@ -456,7 +539,10 @@ impl Json {
 }
 
 fn parse_json(input: &str) -> Result<Json, StoreError> {
-    let mut parser = JsonParser { bytes: input.as_bytes(), at: 0 };
+    let mut parser = JsonParser {
+        bytes: input.as_bytes(),
+        at: 0,
+    };
     let value = parser.value()?;
     parser.skip_ws();
     if parser.at != parser.bytes.len() {
@@ -484,7 +570,10 @@ impl JsonParser<'_> {
                 self.at += 1;
                 Ok(())
             }
-            other => Err(bad(&format!("JSON 位置 {} 期望 {:?}，实得 {other:?}", self.at, expected as char))),
+            other => Err(bad(&format!(
+                "JSON 位置 {} 期望 {:?}，实得 {other:?}",
+                self.at, expected as char
+            ))),
         }
     }
 
@@ -499,7 +588,10 @@ impl JsonParser<'_> {
                 Ok(Json::Null)
             }
             Some(byte) if byte.is_ascii_digit() => self.number(),
-            other => Err(bad(&format!("JSON 位置 {} 出现未支持的构造: {other:?}", self.at))),
+            other => Err(bad(&format!(
+                "JSON 位置 {} 出现未支持的构造: {other:?}",
+                self.at
+            ))),
         }
     }
 
@@ -517,8 +609,12 @@ impl JsonParser<'_> {
         while self.at < self.bytes.len() && self.bytes[self.at].is_ascii_digit() {
             self.at += 1;
         }
-        let text = core::str::from_utf8(&self.bytes[start..self.at]).map_err(|e| bad(&e.to_string()))?;
-        Ok(Json::Int(text.parse::<u64>().map_err(|_| bad(&format!("整数解析失败: {text}")))?))
+        let text =
+            core::str::from_utf8(&self.bytes[start..self.at]).map_err(|e| bad(&e.to_string()))?;
+        Ok(Json::Int(
+            text.parse::<u64>()
+                .map_err(|_| bad(&format!("整数解析失败: {text}")))?,
+        ))
     }
 
     fn array(&mut self) -> Result<Json, StoreError> {
@@ -538,7 +634,12 @@ impl JsonParser<'_> {
                     self.at += 1;
                     return Ok(Json::Arr(items));
                 }
-                other => return Err(bad(&format!("JSON 数组位置 {} 期望 ',' 或 ']'，实得 {other:?}", self.at))),
+                other => {
+                    return Err(bad(&format!(
+                        "JSON 数组位置 {} 期望 ',' 或 ']'，实得 {other:?}",
+                        self.at
+                    )));
+                }
             }
         }
     }
@@ -563,7 +664,12 @@ impl JsonParser<'_> {
                     self.at += 1;
                     return Ok(Json::Obj(fields));
                 }
-                other => return Err(bad(&format!("JSON 对象位置 {} 期望 ',' 或 '}}'，实得 {other:?}", self.at))),
+                other => {
+                    return Err(bad(&format!(
+                        "JSON 对象位置 {} 期望 ',' 或 '}}'，实得 {other:?}",
+                        self.at
+                    )));
+                }
             }
         }
     }
@@ -572,12 +678,18 @@ impl JsonParser<'_> {
         self.eat(b'"')?;
         let mut out = String::new();
         loop {
-            let byte = *self.bytes.get(self.at).ok_or_else(|| bad("JSON 字符串未闭合"))?;
+            let byte = *self
+                .bytes
+                .get(self.at)
+                .ok_or_else(|| bad("JSON 字符串未闭合"))?;
             self.at += 1;
             match byte {
                 b'"' => return Ok(out),
                 b'\\' => {
-                    let escape = *self.bytes.get(self.at).ok_or_else(|| bad("JSON 转义未完成"))?;
+                    let escape = *self
+                        .bytes
+                        .get(self.at)
+                        .ok_or_else(|| bad("JSON 转义未完成"))?;
                     self.at += 1;
                     match escape {
                         b'"' => out.push('"'),
@@ -589,14 +701,21 @@ impl JsonParser<'_> {
                         b'b' => out.push('\u{8}'),
                         b'f' => out.push('\u{c}'),
                         b'u' => {
-                            let hex = self.bytes.get(self.at..self.at + 4).ok_or_else(|| bad("\\u 转义不完整"))?;
+                            let hex = self
+                                .bytes
+                                .get(self.at..self.at + 4)
+                                .ok_or_else(|| bad("\\u 转义不完整"))?;
                             self.at += 4;
                             let hex = core::str::from_utf8(hex).map_err(|e| bad(&e.to_string()))?;
-                            let code = u32::from_str_radix(hex, 16).map_err(|_| bad(&format!("非法 \\u 转义: {hex}")))?;
+                            let code = u32::from_str_radix(hex, 16)
+                                .map_err(|_| bad(&format!("非法 \\u 转义: {hex}")))?;
                             if (0xD800..0xE000).contains(&code) {
                                 return Err(bad("本原型不支持 \\uXXXX 代理对（写入端不会产生）"));
                             }
-                            out.push(char::from_u32(code).ok_or_else(|| bad(&format!("非法码点: {code}")))?);
+                            out.push(
+                                char::from_u32(code)
+                                    .ok_or_else(|| bad(&format!("非法码点: {code}")))?,
+                            );
                         }
                         other => return Err(bad(&format!("未支持的转义: \\{}", other as char))),
                     }
@@ -604,10 +723,14 @@ impl JsonParser<'_> {
                 _ => {
                     let start = self.at - 1;
                     let mut end = self.at;
-                    while end < self.bytes.len() && self.bytes[end] != b'"' && self.bytes[end] != b'\\' {
+                    while end < self.bytes.len()
+                        && self.bytes[end] != b'"'
+                        && self.bytes[end] != b'\\'
+                    {
                         end += 1;
                     }
-                    let chunk = core::str::from_utf8(&self.bytes[start..end]).map_err(|e| bad(&e.to_string()))?;
+                    let chunk = core::str::from_utf8(&self.bytes[start..end])
+                        .map_err(|e| bad(&e.to_string()))?;
                     out.push_str(chunk);
                     self.at = end;
                 }
@@ -626,17 +749,34 @@ pub fn restore_from_events(events: &[Event]) -> Result<SessionStore, StoreError>
                 let id = store.create(label);
                 same_key(&session_key(id), session, "session_created")?;
             }
-            Event::MessageAppended { session, message, parent, ordinal, role, content } => {
+            Event::MessageAppended {
+                session,
+                message,
+                parent,
+                ordinal,
+                role,
+                content,
+            } => {
                 let id = session_id(session)?;
                 let expected_parent = parent.as_deref().map(message_id).transpose()?;
-                let len = store.sessions.get(id).ok_or_else(|| bad(&format!("事件引用未知会话: {session}")))?.session.len();
+                let len = store
+                    .sessions
+                    .get(id)
+                    .ok_or_else(|| bad(&format!("事件引用未知会话: {session}")))?
+                    .session
+                    .len();
                 if len != *ordinal as usize {
-                    return Err(bad(&format!("事件 ordinal 不连续: {ordinal} vs 实长 {len}")));
+                    return Err(bad(&format!(
+                        "事件 ordinal 不连续: {ordinal} vs 实长 {len}"
+                    )));
                 }
                 let role = Role::parse(role).ok_or_else(|| bad(&format!("未知 role: {role}")))?;
                 let appended = store.append(id, role, content)?;
                 same_key(&message_key(appended), message, "message_appended")?;
-                let slot = store.sessions.get(id).ok_or_else(|| bad("会话在追加后消失"))?;
+                let slot = store
+                    .sessions
+                    .get(id)
+                    .ok_or_else(|| bad("会话在追加后消失"))?;
                 if slot.session.parent_of(appended) != Some(expected_parent) {
                     return Err(bad(&format!("事件 parent 与重建结果不一致: {message}")));
                 }
@@ -644,12 +784,20 @@ pub fn restore_from_events(events: &[Event]) -> Result<SessionStore, StoreError>
                     return Err(bad(&format!("重放后 head 不是最后一条: {message}")));
                 }
             }
-            Event::SessionForked { session, origin, origin_message, label } => {
+            Event::SessionForked {
+                session,
+                origin,
+                origin_message,
+                label,
+            } => {
                 let origin_id = session_id(origin)?;
                 let from = message_id(origin_message)?;
                 let child = store.fork(origin_id, from)?;
                 same_key(&session_key(child), session, "session_forked")?;
-                let slot = store.sessions.get(child).ok_or_else(|| bad("子会话在 fork 后消失"))?;
+                let slot = store
+                    .sessions
+                    .get(child)
+                    .ok_or_else(|| bad("子会话在 fork 后消失"))?;
                 if &slot.label != label {
                     return Err(bad(&format!("fork 标签不一致: {} vs {label}", slot.label)));
                 }
@@ -663,7 +811,9 @@ fn same_key(actual: &str, expected: &str, event: &str) -> Result<(), StoreError>
     if actual == expected {
         Ok(())
     } else {
-        Err(bad(&format!("{event} 重放后稳定索引变化: {actual} vs {expected}")))
+        Err(bad(&format!(
+            "{event} 重放后稳定索引变化: {actual} vs {expected}"
+        )))
     }
 }
 
@@ -693,23 +843,59 @@ pub fn compare(left: &SessionStore, right: &SessionStore) -> CompareReport {
     let mut report = CompareReport::default();
     let lhs: Vec<(crate::SessionId, &SessionSlot)> = left.sessions.iter().collect();
     let rhs: Vec<(crate::SessionId, &SessionSlot)> = right.sessions.iter().collect();
-    report.field("store.session_count", lhs.len().to_string(), rhs.len().to_string());
+    report.field(
+        "store.session_count",
+        lhs.len().to_string(),
+        rhs.len().to_string(),
+    );
     for (position, (l, r)) in lhs.iter().zip(rhs.iter()).enumerate() {
         let base = format!("sessions[{position}]");
         report.field(&format!("{base}.key"), l.0.to_string(), r.0.to_string());
-        report.field(&format!("{base}.label"), l.1.label.clone(), r.1.label.clone());
-        report.field(&format!("{base}.msg_len"), l.1.session.len().to_string(), r.1.session.len().to_string());
-        report.field(&format!("{base}.head"), fmt_idx(l.1.session.head()), fmt_idx(r.1.session.head()));
-        report.field(&format!("{base}.branches"), fmt_ids(l.1.session.branches()), fmt_ids(r.1.session.branches()));
-        report.field(&format!("{base}.origin"), fmt_origin(l.1.origin), fmt_origin(r.1.origin));
+        report.field(
+            &format!("{base}.label"),
+            l.1.label.clone(),
+            r.1.label.clone(),
+        );
+        report.field(
+            &format!("{base}.msg_len"),
+            l.1.session.len().to_string(),
+            r.1.session.len().to_string(),
+        );
+        report.field(
+            &format!("{base}.head"),
+            fmt_idx(l.1.session.head()),
+            fmt_idx(r.1.session.head()),
+        );
+        report.field(
+            &format!("{base}.branches"),
+            fmt_ids(l.1.session.branches()),
+            fmt_ids(r.1.session.branches()),
+        );
+        report.field(
+            &format!("{base}.origin"),
+            fmt_origin(l.1.origin),
+            fmt_origin(r.1.origin),
+        );
         for (mid, node) in l.1.session.iter() {
             let name = format!("{base}.msg[{}]", mid);
             let Some(other) = r.1.session.body(mid) else {
-                report.field(&format!("{name}.exists"), "true".to_string(), "false".to_string());
+                report.field(
+                    &format!("{name}.exists"),
+                    "true".to_string(),
+                    "false".to_string(),
+                );
                 continue;
             };
-            report.field(&format!("{name}.role"), node.body().role.as_str().to_string(), other.role.as_str().to_string());
-            report.field(&format!("{name}.content"), node.body().content.clone(), other.content.clone());
+            report.field(
+                &format!("{name}.role"),
+                node.body().role.as_str().to_string(),
+                other.role.as_str().to_string(),
+            );
+            report.field(
+                &format!("{name}.content"),
+                node.body().content.clone(),
+                other.content.clone(),
+            );
             report.field(
                 &format!("{name}.parent"),
                 fmt_idx(node.parent()),
@@ -728,7 +914,10 @@ fn fmt_idx<T>(value: Option<Idx<T>>) -> String {
 }
 
 fn fmt_ids<T>(ids: &[Idx<T>]) -> String {
-    ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",")
+    ids.iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn fmt_origin(value: Option<(crate::SessionId, MsgId)>) -> String {
@@ -755,8 +944,14 @@ mod tests {
         let line = event.to_json();
         assert_eq!(Event::parse_json(&line).expect("roundtrip"), event);
 
-        let created = Event::SessionCreated { session: "s0g1".to_string(), label: "s".to_string() };
-        assert_eq!(Event::parse_json(&created.to_json()).expect("roundtrip"), created);
+        let created = Event::SessionCreated {
+            session: "s0g1".to_string(),
+            label: "s".to_string(),
+        };
+        assert_eq!(
+            Event::parse_json(&created.to_json()).expect("roundtrip"),
+            created
+        );
 
         let forked = Event::SessionForked {
             session: "s1g1".to_string(),
@@ -764,17 +959,32 @@ mod tests {
             origin_message: "m3g1".to_string(),
             label: "s/fork@3g1".to_string(),
         };
-        assert_eq!(Event::parse_json(&forked.to_json()).expect("roundtrip"), forked);
+        assert_eq!(
+            Event::parse_json(&forked.to_json()).expect("roundtrip"),
+            forked
+        );
 
         assert!(Event::parse_json("{\"type\":\"nope\"}").is_err());
         assert!(Event::parse_json("[1,2]").is_err());
         assert!(Event::parse_json("{\"type\":\"session_created\",\"session\":\"s0g1\"}").is_err());
-        assert!(parse_json("\"\\ud83d\\ude00\"").is_err(), "代理对必须显式报错");
+        assert!(
+            parse_json("\"\\ud83d\\ude00\"").is_err(),
+            "代理对必须显式报错"
+        );
         assert!(parse_json("{\"a\":1,}").is_err());
         assert!(parse_json("{\"a\":1}x").is_err());
-        assert_eq!(parse_json("{\"a\":null}").expect("null ok"), Json::Obj(vec![("a".to_string(), Json::Null)]));
-        assert!(parse_json("{\"a\":1.5}").is_err(), "浮点未覆盖 ⇒ 必须显式报错");
-        assert!(parse_json("{\"a\":true}").is_err(), "布尔未覆盖 ⇒ 必须显式报错");
+        assert_eq!(
+            parse_json("{\"a\":null}").expect("null ok"),
+            Json::Obj(vec![("a".to_string(), Json::Null)])
+        );
+        assert!(
+            parse_json("{\"a\":1.5}").is_err(),
+            "浮点未覆盖 ⇒ 必须显式报错"
+        );
+        assert!(
+            parse_json("{\"a\":true}").is_err(),
+            "布尔未覆盖 ⇒ 必须显式报错"
+        );
     }
 
     #[test]
@@ -787,9 +997,18 @@ mod tests {
         assert_eq!(rows.sessions[0].msg_len, 0);
         assert_eq!(rows.messages[0].content, "a\"b\\c\nd");
         assert_eq!(rows.messages[0].parent, None);
-        assert!(SqliteRows::from_json("{\"key\":\"s0g1\"}", "[]", "[]").is_err(), "非数组必须报错");
-        assert!(SqliteRows::from_json("[{\"key\":\"s0g1\"}]", "[]", "[]").is_err(), "缺字段必须报错");
-        assert!(SqliteRows::from_json("[]", "[{\"ordinal\":\"x\"}]", "[]").is_err(), "类型不符必须报错");
+        assert!(
+            SqliteRows::from_json("{\"key\":\"s0g1\"}", "[]", "[]").is_err(),
+            "非数组必须报错"
+        );
+        assert!(
+            SqliteRows::from_json("[{\"key\":\"s0g1\"}]", "[]", "[]").is_err(),
+            "缺字段必须报错"
+        );
+        assert!(
+            SqliteRows::from_json("[]", "[{\"ordinal\":\"x\"}]", "[]").is_err(),
+            "类型不符必须报错"
+        );
     }
 
     #[test]
@@ -807,10 +1026,19 @@ mod tests {
         assert!(message_id("s2g5").is_err(), "会话 key 不得被当作消息 key");
         assert_eq!(loose_key("s11g3"), (11, 3));
         let rows = SqliteRows {
-            sessions: vec![SessionRow { key: "s0g1".into(), label: "s".into(), head: None, msg_len: 0 }],
+            sessions: vec![SessionRow {
+                key: "s0g1".into(),
+                label: "s".into(),
+                head: None,
+                msg_len: 0,
+            }],
             messages: Vec::new(),
             forks: Vec::new(),
         };
-        assert!(rows.to_sql().contains("INSERT INTO sessions(key,label,head,msg_len) VALUES ('s0g1','s',NULL,0);"));
+        assert!(
+            rows.to_sql().contains(
+                "INSERT INTO sessions(key,label,head,msg_len) VALUES ('s0g1','s',NULL,0);"
+            )
+        );
     }
 }

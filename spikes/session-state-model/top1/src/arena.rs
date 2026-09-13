@@ -28,7 +28,11 @@ pub struct Idx<T> {
 
 impl<T> Idx<T> {
     pub fn from_parts(slot: u32, generation: u32) -> Self {
-        Self { slot, generation, _t: PhantomData }
+        Self {
+            slot,
+            generation,
+            _t: PhantomData,
+        }
     }
     pub fn slot(self) -> u32 {
         self.slot
@@ -93,13 +97,21 @@ impl<T> Default for Arena<T> {
 
 impl<T> Arena<T> {
     pub fn new() -> Self {
-        Self { slots: Vec::new(), free: Vec::new(), live: 0 }
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            live: 0,
+        }
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
         let slots = Vec::with_capacity(capacity);
         ledger::record_alloc(slots.capacity() * size_of::<Slot<T>>());
-        Self { slots, free: Vec::new(), live: 0 }
+        Self {
+            slots,
+            free: Vec::new(),
+            live: 0,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -160,7 +172,10 @@ impl<T> Arena<T> {
     pub fn push_with_generation(&mut self, value: T, generation: u32) -> Idx<T> {
         let position = self.slots.len() as u32;
         let before = self.slots.capacity();
-        self.slots.push(Slot { generation, value: Some(value) });
+        self.slots.push(Slot {
+            generation,
+            value: Some(value),
+        });
         let after = self.slots.capacity();
         if after != before {
             ledger::record_alloc(after * size_of::<Slot<T>>());
@@ -202,9 +217,14 @@ impl<T> Arena<T> {
 
     /// 按槽位序号迭代存活元素。
     pub fn iter(&self) -> impl Iterator<Item = (Idx<T>, &T)> {
-        self.slots.iter().enumerate().filter_map(|(position, slot)| {
-            slot.value.as_ref().map(|value| (Idx::from_parts(position as u32, slot.generation), value))
-        })
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(position, slot)| {
+                slot.value
+                    .as_ref()
+                    .map(|value| (Idx::from_parts(position as u32, slot.generation), value))
+            })
     }
 }
 

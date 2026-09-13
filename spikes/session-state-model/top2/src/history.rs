@@ -11,8 +11,8 @@
 //! 这就是草案 A′ 的「分支/历史用结构共享快照」；代价是「两套表示需边界清晰」——
 //! 边界在 `Session` 里由 `MsgRef::{Base, Arena}` 显式表达。
 
-use crate::ledger;
 use crate::MessageBody;
+use crate::ledger;
 use core::mem::size_of;
 use std::sync::Arc;
 
@@ -47,13 +47,19 @@ impl Clone for History {
     fn clone(&self) -> Self {
         // 结构共享：只复制根指针
         ledger::record_arc_clone();
-        Self { head: Arc::clone(&self.head), len: self.len }
+        Self {
+            head: Arc::clone(&self.head),
+            len: self.len,
+        }
     }
 }
 
 impl History {
     pub fn new() -> Self {
-        Self { head: Arc::new(HistoryNode::Empty), len: 0 }
+        Self {
+            head: Arc::new(HistoryNode::Empty),
+            len: 0,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -83,7 +89,11 @@ impl History {
     pub fn push(&mut self, body: Arc<MessageBody>) {
         let (mut bodies, parent, prefix_len) = match &*self.head {
             HistoryNode::Empty => (Vec::new(), Arc::clone(&self.head), 0),
-            HistoryNode::Chunk { bodies, parent, len } if bodies.len() < CHUNK => {
+            HistoryNode::Chunk {
+                bodies,
+                parent,
+                len,
+            } if bodies.len() < CHUNK => {
                 // 尾块未满 ⇒ 复制该块（≤ CHUNK 个指针）后追加
                 (bodies.to_vec(), Arc::clone(parent), len - bodies.len())
             }
@@ -98,8 +108,14 @@ impl History {
         }
         bodies.push(body);
         let bodies: Arc<[Arc<MessageBody>]> = bodies.into();
-        ledger::record_alloc(bodies.len() * size_of::<Arc<MessageBody>>() + size_of::<HistoryNode>());
-        self.head = Arc::new(HistoryNode::Chunk { bodies, parent, len: prefix_len + copied + 1 });
+        ledger::record_alloc(
+            bodies.len() * size_of::<Arc<MessageBody>>() + size_of::<HistoryNode>(),
+        );
+        self.head = Arc::new(HistoryNode::Chunk {
+            bodies,
+            parent,
+            len: prefix_len + copied + 1,
+        });
         self.len += 1;
     }
 
@@ -109,7 +125,11 @@ impl History {
         loop {
             match &**node {
                 HistoryNode::Empty => return None,
-                HistoryNode::Chunk { bodies, parent, len } => {
+                HistoryNode::Chunk {
+                    bodies,
+                    parent,
+                    len,
+                } => {
                     let start = len - bodies.len();
                     if index >= start && index < *len {
                         ledger::record_arc_clone();
@@ -136,7 +156,11 @@ impl History {
         loop {
             match &**node {
                 HistoryNode::Empty => return Self::new(),
-                HistoryNode::Chunk { bodies, parent, len: covered } => {
+                HistoryNode::Chunk {
+                    bodies,
+                    parent,
+                    len: covered,
+                } => {
                     let start = covered - bodies.len();
                     if len > start {
                         // 目标落在本块内 ⇒ 只复制本块的前 (len - start) 个指针
@@ -147,10 +171,17 @@ impl History {
                             partial.push(Arc::clone(body));
                         }
                         let partial: Arc<[Arc<MessageBody>]> = partial.into();
-                        ledger::record_alloc(partial.len() * size_of::<Arc<MessageBody>>() + size_of::<HistoryNode>());
+                        ledger::record_alloc(
+                            partial.len() * size_of::<Arc<MessageBody>>()
+                                + size_of::<HistoryNode>(),
+                        );
                         ledger::record_arc_clone(); // parent 指针
                         return Self {
-                            head: Arc::new(HistoryNode::Chunk { bodies: partial, parent: Arc::clone(parent), len }),
+                            head: Arc::new(HistoryNode::Chunk {
+                                bodies: partial,
+                                parent: Arc::clone(parent),
+                                len,
+                            }),
                             len,
                         };
                     }
@@ -177,7 +208,10 @@ mod tests {
     use super::*;
 
     fn body(text: &str) -> Arc<MessageBody> {
-        Arc::new(MessageBody { role: crate::Role::User, content: text.to_string() })
+        Arc::new(MessageBody {
+            role: crate::Role::User,
+            content: text.to_string(),
+        })
     }
 
     #[test]
@@ -245,7 +279,10 @@ mod tests {
             "截断成本必须与历史总长无关: {small_cost:?} vs {large_cost:?}"
         );
         assert_eq!(small_cost.arc_clones, large_cost.arc_clones);
-        assert!(large_cost.arc_clones <= CHUNK + 2, "截断只应复制 ≤ CHUNK 个指针: {large_cost:?}");
+        assert!(
+            large_cost.arc_clones <= CHUNK + 2,
+            "截断只应复制 ≤ CHUNK 个指针: {large_cost:?}"
+        );
         assert_eq!(large_cost.payload_bytes_copied, 0, "消息体绝不深拷贝");
     }
 

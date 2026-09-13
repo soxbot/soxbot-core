@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub fn artifacts_dir(scenario: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/spike-artifacts").join(scenario);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/spike-artifacts")
+        .join(scenario);
     std::fs::create_dir_all(&dir).expect("创建产物目录");
     dir
 }
@@ -33,7 +35,12 @@ pub fn sqlite3_run(db: &Path, script: &str) -> String {
         .unwrap_or_else(|e| panic!("无法启动 sqlite3 CLI（场景③需要 PATH 中的 sqlite3）: {e}"));
     {
         use std::io::Write;
-        child.stdin.as_mut().expect("stdin 管道").write_all(script.as_bytes()).expect("写入 SQL");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin 管道")
+            .write_all(script.as_bytes())
+            .expect("写入 SQL");
     }
     let output = child.wait_with_output().expect("等待 sqlite3 退出");
     assert!(

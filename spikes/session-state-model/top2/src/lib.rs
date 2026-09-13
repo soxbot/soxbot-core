@@ -90,7 +90,10 @@ impl MsgRef {
         }
         let rest = key.strip_prefix('a')?;
         let (slot, generation) = rest.split_once('g')?;
-        Some(Self::Arena(Idx::from_parts(slot.parse().ok()?, generation.parse().ok()?)))
+        Some(Self::Arena(Idx::from_parts(
+            slot.parse().ok()?,
+            generation.parse().ok()?,
+        )))
     }
 
     /// `Base` 的直接下标；`Arena` 返回槽位号（需会话上下文才是会话内序号）。
@@ -119,7 +122,10 @@ impl Clone for MessageNode {
     /// 真实 clone 计数：只复制指针，不复制消息体。
     fn clone(&self) -> Self {
         ledger::record_arc_clone();
-        Self { body: Arc::clone(&self.body), parent: self.parent }
+        Self {
+            body: Arc::clone(&self.body),
+            parent: self.parent,
+        }
     }
 }
 
@@ -206,7 +212,11 @@ impl Session {
         match id {
             MsgRef::Base(index) => {
                 let index = index as usize;
-                if index < self.inherited { self.base.get(index) } else { None }
+                if index < self.inherited {
+                    self.base.get(index)
+                } else {
+                    None
+                }
             }
             MsgRef::Arena(idx) => self.arena.get(idx).map(MessageNode::shared_body),
         }
@@ -216,7 +226,11 @@ impl Session {
         match id {
             MsgRef::Base(index) => {
                 self.index_of(id)?;
-                Some(if index == 0 { None } else { Some(MsgRef::Base(index - 1)) })
+                Some(if index == 0 {
+                    None
+                } else {
+                    Some(MsgRef::Base(index - 1))
+                })
             }
             MsgRef::Arena(idx) => self.arena.get(idx).map(|node| node.parent),
         }
@@ -224,13 +238,19 @@ impl Session {
 
     /// 追加：A 部分原地 push + C 部分尾块 copy-on-write（两者皆 O(1)）。
     pub fn append(&mut self, role: Role, content: &str) -> MsgRef {
-        let body = Arc::new(MessageBody { role, content: content.to_string() });
+        let body = Arc::new(MessageBody {
+            role,
+            content: content.to_string(),
+        });
         ledger::record_alloc(
             2 * std::mem::size_of::<usize>() + std::mem::size_of::<MessageBody>() + content.len(),
         );
         let parent = self.head;
         ledger::record_arc_clone(); // arena 节点与历史链共享同一 body
-        let node = MessageNode { body: Arc::clone(&body), parent };
+        let node = MessageNode {
+            body: Arc::clone(&body),
+            parent,
+        };
         let idx = self.arena.push(node);
         self.base.push(body);
         let id = MsgRef::Arena(idx);
@@ -252,7 +272,12 @@ impl Session {
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (MsgRef, Arc<MessageBody>)> + '_ {
-        (0..self.len()).filter_map(|index| Some((self.index_to_ref(index)?, self.body(self.index_to_ref(index)?)?)))
+        (0..self.len()).filter_map(|index| {
+            Some((
+                self.index_to_ref(index)?,
+                self.body(self.index_to_ref(index)?)?,
+            ))
+        })
     }
 
     pub(crate) fn record_branch(&mut self, from: MsgRef) {
@@ -294,7 +319,11 @@ pub struct SessionSlot {
 
 impl SessionSlot {
     fn new(label: String, session: Session, origin: Option<(SessionId, MsgRef)>) -> Self {
-        Self { label, session, origin }
+        Self {
+            label,
+            session,
+            origin,
+        }
     }
 }
 
@@ -330,7 +359,8 @@ impl SessionStore {
 
     /// 操作 1：创建会话。
     pub fn create(&mut self, label: &str) -> SessionId {
-        self.sessions.insert(SessionSlot::new(label.to_string(), Session::new(), None))
+        self.sessions
+            .insert(SessionSlot::new(label.to_string(), Session::new(), None))
     }
 
     /// 操作 1：关闭会话（generation 递增 ⇒ 旧句柄失效）。
@@ -339,8 +369,16 @@ impl SessionStore {
     }
 
     /// 操作 2：追加消息。
-    pub fn append(&mut self, id: SessionId, role: Role, content: &str) -> Result<MsgRef, StoreError> {
-        let slot = self.sessions.get_mut(id).ok_or(StoreError::NoSuchSession(id))?;
+    pub fn append(
+        &mut self,
+        id: SessionId,
+        role: Role,
+        content: &str,
+    ) -> Result<MsgRef, StoreError> {
+        let slot = self
+            .sessions
+            .get_mut(id)
+            .ok_or(StoreError::NoSuchSession(id))?;
         Ok(slot.session.append(role, content))
     }
 
@@ -348,17 +386,30 @@ impl SessionStore {
     pub fn fork(&mut self, id: SessionId, from: MsgRef) -> Result<SessionId, StoreError> {
         let (label, child) = {
             let slot = self.sessions.get(id).ok_or(StoreError::NoSuchSession(id))?;
-            let child = slot.session.fork_from(from).ok_or(StoreError::NoSuchMessage(from))?;
+            let child = slot
+                .session
+                .fork_from(from)
+                .ok_or(StoreError::NoSuchMessage(from))?;
             (format!("{}/fork@{}", slot.label, from), child)
         };
-        self.sessions.get_mut(id).ok_or(StoreError::NoSuchSession(id))?.session.record_branch(from);
-        Ok(self.sessions.insert(SessionSlot::new(label, child, Some((id, from)))))
+        self.sessions
+            .get_mut(id)
+            .ok_or(StoreError::NoSuchSession(id))?
+            .session
+            .record_branch(from);
+        Ok(self
+            .sessions
+            .insert(SessionSlot::new(label, child, Some((id, from)))))
     }
 
     /// 操作 5：只读视图。
     pub fn view(&self, id: SessionId) -> Result<SessionView<'_>, StoreError> {
         let slot = self.sessions.get(id).ok_or(StoreError::NoSuchSession(id))?;
-        Ok(SessionView { id, label: &slot.label, session: &slot.session })
+        Ok(SessionView {
+            id,
+            label: &slot.label,
+            session: &slot.session,
+        })
     }
 
     /// 操作 6：装配前的会话快照（`Arc` 可跨任务共享；不暴露可变引用）。
@@ -367,7 +418,11 @@ impl SessionStore {
         let messages = slot
             .session
             .iter()
-            .map(|(mid, body)| SnapMessage { id: mid, parent: slot.session.parent_of(mid).flatten(), body })
+            .map(|(mid, body)| SnapMessage {
+                id: mid,
+                parent: slot.session.parent_of(mid).flatten(),
+                body,
+            })
             .collect();
         Ok(Arc::new(SessionSnapshot {
             id,
@@ -401,7 +456,10 @@ impl SessionStore {
     }
 
     /// 操作 4：**同时**用行与事件恢复并交叉校验。
-    pub fn restore(rows: &persist::SqliteRows, events: &[persist::Event]) -> Result<Self, StoreError> {
+    pub fn restore(
+        rows: &persist::SqliteRows,
+        events: &[persist::Event],
+    ) -> Result<Self, StoreError> {
         let by_rows = persist::restore_from_rows(rows)?;
         let by_events = persist::restore_from_events(events)?;
         let report = persist::compare(&by_rows, &by_events);
@@ -494,7 +552,10 @@ mod tests {
         assert_eq!(snapshot.messages[0].body.content, "hi");
         assert!(store.close(sid));
         let gone = store.view(sid);
-        assert!(matches!(gone, Err(StoreError::NoSuchSession(_))), "{gone:?}");
+        assert!(
+            matches!(gone, Err(StoreError::NoSuchSession(_))),
+            "{gone:?}"
+        );
     }
 
     #[test]
@@ -503,25 +564,41 @@ mod tests {
         let sid = store.create("s");
         let mut ids = Vec::new();
         for i in 0..(crate::history::CHUNK * 2 + 3) {
-            ids.push(store.append(sid, Role::User, &format!("m{i}")).expect("append"));
+            ids.push(
+                store
+                    .append(sid, Role::User, &format!("m{i}"))
+                    .expect("append"),
+            );
         }
         let fork_point = ids[70];
         let child = store.fork(sid, fork_point).expect("fork");
         let view = store.view(child).expect("view");
         assert_eq!(view.len(), 71);
-        assert_eq!(view.inherited(), 71, "子会话整体继承共享前缀（0 个自有节点）");
+        assert_eq!(
+            view.inherited(),
+            71,
+            "子会话整体继承共享前缀（0 个自有节点）"
+        );
         assert_eq!(view.head(), Some(MsgRef::Base(70)));
         assert_eq!(view.content(MsgRef::Base(0)).as_deref(), Some("m0"));
         assert_eq!(view.content(MsgRef::Base(70)).as_deref(), Some("m70"));
-        assert_eq!(store.view(sid).expect("view").len(), crate::history::CHUNK * 2 + 3);
+        assert_eq!(
+            store.view(sid).expect("view").len(),
+            crate::history::CHUNK * 2 + 3
+        );
         // 子会话追加 ⇒ 进入自有 arena，序号继续
-        let appended = store.append(child, Role::Assistant, "child").expect("append");
+        let appended = store
+            .append(child, Role::Assistant, "child")
+            .expect("append");
         assert_eq!(appended, MsgRef::Arena(Idx::from_parts(0, 1)));
         let view = store.view(child).expect("view");
         assert_eq!(view.len(), 72);
         assert_eq!(view.inherited(), 71);
         assert_eq!(view.content(appended).as_deref(), Some("child"));
-        assert_eq!(store.view(sid).expect("view").len(), crate::history::CHUNK * 2 + 3);
+        assert_eq!(
+            store.view(sid).expect("view").len(),
+            crate::history::CHUNK * 2 + 3
+        );
     }
 
     #[test]
@@ -547,6 +624,9 @@ mod tests {
         assert_eq!(store.status(old), SlotStatus::Stale);
         assert_eq!(store.status(new), SlotStatus::Live);
         let rejected = store.append(old, Role::User, "x");
-        assert!(matches!(rejected, Err(StoreError::NoSuchSession(_))), "过期句柄必须被拒绝: {rejected:?}");
+        assert!(
+            matches!(rejected, Err(StoreError::NoSuchSession(_))),
+            "过期句柄必须被拒绝: {rejected:?}"
+        );
     }
 }

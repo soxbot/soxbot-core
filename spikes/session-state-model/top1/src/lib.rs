@@ -71,7 +71,10 @@ impl Clone for MessageNode {
     /// **真实 clone 计数**：结构共享时只复制指针，不复制消息体。
     fn clone(&self) -> Self {
         ledger::record_arc_clone();
-        Self { body: Arc::clone(&self.body), parent: self.parent }
+        Self {
+            body: Arc::clone(&self.body),
+            parent: self.parent,
+        }
     }
 }
 
@@ -122,10 +125,18 @@ impl Session {
 
     /// 追加一条消息：`O(1)`（arena 追加；容量翻倍时摊还）。
     pub fn append(&mut self, role: Role, content: &str) -> MsgId {
-        let body = Arc::new(MessageBody { role, content: content.to_string() });
+        let body = Arc::new(MessageBody {
+            role,
+            content: content.to_string(),
+        });
         // 分配记账：ArcInner 头 + MessageBody + content 字节（content.to_string() 恰为 len 容量）
-        ledger::record_alloc(size_of_arc_inner::<MessageBody>() + size_of::<MessageBody>() + content.len());
-        let id = self.nodes.push(MessageNode { body, parent: self.head });
+        ledger::record_alloc(
+            size_of_arc_inner::<MessageBody>() + size_of::<MessageBody>() + content.len(),
+        );
+        let id = self.nodes.push(MessageNode {
+            body,
+            parent: self.head,
+        });
         self.head = Some(id);
         id
     }
@@ -144,7 +155,11 @@ impl Session {
             // 沿用原句柄（generation 一并保持）⇒ fork 后稳定索引不变
             nodes.push_like(node.clone(), idx);
         }
-        Some(Self { nodes, head: Some(from), branches: Vec::new() })
+        Some(Self {
+            nodes,
+            head: Some(from),
+            branches: Vec::new(),
+        })
     }
 
     pub fn body(&self, id: MsgId) -> Option<&Arc<MessageBody>> {
@@ -183,7 +198,11 @@ pub struct SessionSlot {
 
 impl SessionSlot {
     fn new(label: String, session: Session, origin: Option<(SessionId, MsgId)>) -> Self {
-        Self { label, session, origin }
+        Self {
+            label,
+            session,
+            origin,
+        }
     }
 }
 
@@ -219,7 +238,8 @@ impl SessionStore {
 
     /// 操作 1：创建会话。
     pub fn create(&mut self, label: &str) -> SessionId {
-        self.sessions.insert(SessionSlot::new(label.to_string(), Session::new(), None))
+        self.sessions
+            .insert(SessionSlot::new(label.to_string(), Session::new(), None))
     }
 
     /// 操作 1：关闭会话（槽位回收；generation 递增 ⇒ 旧句柄立即失效）。
@@ -228,8 +248,16 @@ impl SessionStore {
     }
 
     /// 操作 2：追加消息。
-    pub fn append(&mut self, id: SessionId, role: Role, content: &str) -> Result<MsgId, StoreError> {
-        let slot = self.sessions.get_mut(id).ok_or(StoreError::NoSuchSession(id))?;
+    pub fn append(
+        &mut self,
+        id: SessionId,
+        role: Role,
+        content: &str,
+    ) -> Result<MsgId, StoreError> {
+        let slot = self
+            .sessions
+            .get_mut(id)
+            .ok_or(StoreError::NoSuchSession(id))?;
         Ok(slot.session.append(role, content))
     }
 
@@ -237,17 +265,30 @@ impl SessionStore {
     pub fn fork(&mut self, id: SessionId, from: MsgId) -> Result<SessionId, StoreError> {
         let (label, child) = {
             let slot = self.sessions.get(id).ok_or(StoreError::NoSuchSession(id))?;
-            let child = slot.session.fork_from(from).ok_or(StoreError::NoSuchMessage(from))?;
+            let child = slot
+                .session
+                .fork_from(from)
+                .ok_or(StoreError::NoSuchMessage(from))?;
             (format!("{}/fork@{}", slot.label, from), child)
         };
-        self.sessions.get_mut(id).ok_or(StoreError::NoSuchSession(id))?.session.record_branch(from);
-        Ok(self.sessions.insert(SessionSlot::new(label, child, Some((id, from)))))
+        self.sessions
+            .get_mut(id)
+            .ok_or(StoreError::NoSuchSession(id))?
+            .session
+            .record_branch(from);
+        Ok(self
+            .sessions
+            .insert(SessionSlot::new(label, child, Some((id, from)))))
     }
 
     /// 操作 5：只读视图（供 TUI 渲染）；不暴露可变引用。
     pub fn view(&self, id: SessionId) -> Result<SessionView<'_>, StoreError> {
         let slot = self.sessions.get(id).ok_or(StoreError::NoSuchSession(id))?;
-        Ok(SessionView { id, label: &slot.label, session: &slot.session })
+        Ok(SessionView {
+            id,
+            label: &slot.label,
+            session: &slot.session,
+        })
     }
 
     /// 操作 6：装配前的会话快照（不暴露可变引用；消息体 `Arc` 共享）。
@@ -256,7 +297,11 @@ impl SessionStore {
         let messages = slot
             .session
             .iter()
-            .map(|(mid, node)| SnapMessage { id: mid, parent: node.parent(), body: node.shared_body() })
+            .map(|(mid, node)| SnapMessage {
+                id: mid,
+                parent: node.parent(),
+                body: node.shared_body(),
+            })
             .collect();
         Ok(Arc::new(SessionSnapshot {
             id,
@@ -286,7 +331,10 @@ impl SessionStore {
     }
 
     /// 操作 4：**同时**使用 SQLite 行与 JSONL 事件恢复，并交叉校验两者一致。
-    pub fn restore(rows: &persist::SqliteRows, events: &[persist::Event]) -> Result<Self, StoreError> {
+    pub fn restore(
+        rows: &persist::SqliteRows,
+        events: &[persist::Event],
+    ) -> Result<Self, StoreError> {
         let by_rows = persist::restore_from_rows(rows)?;
         let by_events = persist::restore_from_events(events)?;
         let report = persist::compare(&by_rows, &by_events);
@@ -392,7 +440,11 @@ mod tests {
         let sid = store.create("s");
         let mut ids = Vec::new();
         for i in 0..8 {
-            ids.push(store.append(sid, Role::User, &format!("m{i}")).expect("append"));
+            ids.push(
+                store
+                    .append(sid, Role::User, &format!("m{i}"))
+                    .expect("append"),
+            );
         }
         let child = store.fork(sid, ids[3]).expect("fork");
         let child_view = store.view(child).expect("view");
@@ -407,7 +459,10 @@ mod tests {
         assert_eq!(store.view(last).expect("view").len(), 8);
         // 越界消息句柄 → 明确错误
         let missing = Idx::<MessageNode>::from_parts(99, 1);
-        assert_eq!(store.fork(sid, missing).unwrap_err(), StoreError::NoSuchMessage(missing));
+        assert_eq!(
+            store.fork(sid, missing).unwrap_err(),
+            StoreError::NoSuchMessage(missing)
+        );
     }
 
     #[test]
@@ -420,7 +475,10 @@ mod tests {
         assert_ne!(new.generation(), old.generation());
         assert_eq!(store.status(old), SlotStatus::Stale);
         assert_eq!(store.status(new), SlotStatus::Live);
-        assert_eq!(store.append(old, Role::User, "x").unwrap_err(), StoreError::NoSuchSession(old));
+        assert_eq!(
+            store.append(old, Role::User, "x").unwrap_err(),
+            StoreError::NoSuchSession(old)
+        );
         assert_eq!(store.view(old).unwrap_err(), StoreError::NoSuchSession(old));
         assert_eq!(store.session_count(), 1);
     }
