@@ -52,10 +52,19 @@ scripts/gate.sh standard               # 门禁形式（见 §4）
 
 ## 5. 溯源与回滚
 
-- **溯源清单**：`$AGENT_DIR/.standard-version`，记录 `repo_head`、`synced_at`、`backup_dir`、`allow_dirty`，以及**每个文件在 `HEAD` 中提交对象的 sha256**。
+- **溯源清单**：`$AGENT_DIR/.standard-version`，记录 `repo_head`、`synced_at`、`backup_dir`、`allow_dirty`、`working_tree_dirty`，以及**每个文件在 `HEAD` 中提交对象的 sha256**。
+- **`repo_head` 的语义（易误读）**：它是**最近一次实际发生写入**时的 `HEAD`。若某次同步判定"无变更"（生成物已与真源一致），**不会重写清单**，故 `repo_head` 可能**滞后于当前 `HEAD`**——这不代表漂移，漂移以**内容逐字节比对**为准。
+- **映射路径校验**：`src`/`dst` 拒绝**绝对路径**、任何 **`..` 分量**、含 **TAB/换行**的值；越界写入与越界读取都会在**写盘前**被拒绝。
 - **为什么用提交对象而非工作区文件**：工作区可能含未提交改动；若按工作区取哈希，清单会声称一个**实际不存在的来源**（Issue #8 的 S6/F3 实例）。→ 因此 `sync-standard.sh` **默认拒绝**在真源有未提交改动时同步；确需时用 `--allow-dirty`（清单记 `allow_dirty=1` 并告警）。
 - **备份**：每次同步前把将被覆盖的全局文件备份到 `$AGENT_DIR/.standard-backup-<ts>/`。
 - **回滚**：从最近一次备份目录拷回，或 `git revert` 对应提交后重新同步。
+
+## 5.1 信任边界（如实声明）
+
+`gate.sh standard` 的可信度**等于仓库脚本自身的可信度**：若有人把 `check-standard-drift.sh` 改成恒 `exit 0`，门禁会被骗过。这类"门禁自证"是所有本地门禁的固有边界，**靠流程（Issue + R3/S6/S7 独立评审）而非机制**兜住。因此：
+
+- 门禁脚本的任何改动**必须走 Issue 与独立评审**（不得"顺手改一下门禁让它通过"）；
+- 负向用例（`scripts/negative-tests.sh`）是防止门禁被弱化的第一道机械防线。
 
 ## 6. 相关流程
 

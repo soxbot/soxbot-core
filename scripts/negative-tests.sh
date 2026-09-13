@@ -460,17 +460,22 @@ else
 fi
 
 # TC-8-7 ★ 未提交/未跟踪的真源必须拒绝同步（F3：提交级溯源）
-UNTRACKED="docs/agents/.tmp-untracked-negtest.md"
-printf 'x\n' >"$ROOT_DIR/$UNTRACKED"
-printf '%s\tdocs/agents/.tmp-x.md\n' "$UNTRACKED" >"$STD_TMP/map-untracked.txt"
-if STANDARD_MAP="$STD_TMP/map-untracked.txt" PI_AGENT_DIR="$STD_AGENT" "$SYNC" >"$STD_TMP/s7.log" 2>&1; then
-  ko "TC-8-7 未跟踪真源必须拒绝同步（无提交级溯源）"
-elif grep -q '不在 HEAD' "$STD_TMP/s7.log"; then
-  ok "TC-8-7 未跟踪真源必须拒绝同步（fail-closed）"
+#   m3（S7）：改在**临时 worktree** 内造未跟踪文件，不污染真实工作区
+WT1="$STD_TMP/wt1"
+if git -C "$ROOT_DIR" worktree add --detach "$WT1" HEAD >/dev/null 2>&1; then
+  printf 'x\n' >"$WT1/docs/agents/.tmp-untracked-negtest.md"
+  printf 'docs/agents/.tmp-untracked-negtest.md\tdocs/agents/.tmp-x.md\n' >"$STD_TMP/map-untracked.txt"
+  if STANDARD_MAP="$STD_TMP/map-untracked.txt" PI_AGENT_DIR="$STD_AGENT" "$WT1/scripts/sync-standard.sh" >"$STD_TMP/s7.log" 2>&1; then
+    ko "TC-8-7 未跟踪真源必须拒绝同步（无提交级溯源）"
+  elif grep -q '不在 HEAD' "$STD_TMP/s7.log"; then
+    ok "TC-8-7 未跟踪真源必须拒绝同步（fail-closed，且不污染真实工作区）"
+  else
+    ko "TC-8-7 被拒绝但原因不是「不在 HEAD」"
+  fi
+  git -C "$ROOT_DIR" worktree remove --force "$WT1" >/dev/null 2>&1 || true
 else
-  ko "TC-8-7 被拒绝但原因不是「不在 HEAD」"
+  ko "TC-8-7 无法建立临时 worktree"
 fi
-rm -f "$ROOT_DIR/$UNTRACKED"
 
 # TC-8-8 全局目录不存在 → 非零
 if PI_AGENT_DIR="${STD_TMP}/__no_such_dir__" "$DRIFT" >"$STD_TMP/d8.log" 2>&1; then
@@ -494,6 +499,116 @@ if [ -n "$BACKUP_DIR" ] && [ -n "$(find "$BACKUP_DIR" -type f 2>/dev/null | head
   ok "TC-8-10 同步前自动备份已产生且非空"
 else
   ko "TC-8-10 未产生备份目录或备份为空"
+fi
+
+# ── S7 findings 负向用例（B1 路径穿越 / M1 末行无换行 / M2 原子性 /
+#    m1 备份唯一 / m2 符号链接真源）─────────────────────────────────────────
+STD3="$STD_TMP/agent3"
+mkdir -p "$STD3"
+STD5="$STD_TMP/agent5"
+mkdir -p "$STD5"
+ESC_ROOT="$STD_TMP/escape-root"
+STD6="$ESC_ROOT/agent"
+mkdir -p "$STD6"
+
+evil_case() { # $1=名称 $2=映射文件
+  if STANDARD_MAP="$2" PI_AGENT_DIR="$STD6" "$SYNC" >"$STD_TMP/evil.log" 2>&1; then
+    ko "$1 必须被拒绝"
+  elif grep -q 'ERROR' "$STD_TMP/evil.log"; then
+    ok "$1 必须被拒绝"
+  else
+    ko "$1 非零但无 ERROR 说明"
+  fi
+}
+printf 'docs/agents/roles.md\t../ESCAPE.txt\n' >"$STD_TMP/map-e11.txt"
+evil_case "TC-8-11 dst=../ 穿越" "$STD_TMP/map-e11.txt"
+printf 'docs/agents/roles.md\t../../DEEP.txt\n' >"$STD_TMP/map-e12.txt"
+evil_case "TC-8-12 dst=../../ 深穿越" "$STD_TMP/map-e12.txt"
+printf 'docs/agents/roles.md\tdocs/agents/x.md\textra\n' >"$STD_TMP/map-e13.txt"
+evil_case "TC-8-13 dst 含第三列 TAB" "$STD_TMP/map-e13.txt"
+printf '/etc/hosts\tdocs/agents/x.md\n' >"$STD_TMP/map-e14.txt"
+evil_case "TC-8-14 src 绝对路径" "$STD_TMP/map-e14.txt"
+if [ -e "$ESC_ROOT/ESCAPE.txt" ] || [ -e "$STD_TMP/DEEP.txt" ]; then
+  ko "TC-8-11/12 逃逸文件被创建"
+else
+  ok "TC-8-11/12 未在全局目录外创建任何文件"
+fi
+# drift 侧同样不得越界读
+if STANDARD_MAP="$STD_TMP/map-e11.txt" PI_AGENT_DIR="$STD6" "$DRIFT" >"$STD_TMP/d11.log" 2>&1; then
+  ko "TC-8-11b drift 侧必须拒绝越界 dst"
+elif grep -q 'ERROR' "$STD_TMP/d11.log"; then
+  ok "TC-8-11b drift 侧拒绝越界 dst（不越界读）"
+else
+  ko "TC-8-11b drift 非零但无 ERROR 说明"
+fi
+
+# TC-8-15 ★ M1：映射末行无换行也必须被检查到
+{
+  printf 'docs/agents/workflow.md\tdocs/agents/workflow.md\n'
+  printf 'docs/agents/roles.md\tdocs/agents/roles.md'
+} >"$STD_TMP/map-nonl.txt"
+STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD3" "$SYNC" >/dev/null 2>&1
+printf '\n> tamper-last-line\n' >>"$STD3/docs/agents/roles.md"
+if STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD3" "$DRIFT" >"$STD_TMP/d15.log" 2>&1; then
+  ko "TC-8-15 末行无换行被静默跳过（M1 未修）"
+elif grep -q 'DRIFT: docs/agents/roles.md' "$STD_TMP/d15.log"; then
+  ok "TC-8-15 末行无换行仍被检查到（M1 已修）"
+else
+  ko "TC-8-15 非零但未指名末行文件"
+fi
+STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD3" "$SYNC" >/dev/null 2>&1
+if STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD3" "$DRIFT" 2>&1 | grep -q 'OK（2 个文件'; then
+  ok "TC-8-15b 覆盖数含末行条目（2/2）"
+else
+  ko "TC-8-15b 覆盖数未含末行条目"
+fi
+
+# TC-8-16 ★ M2：拒绝同步必须原子（校验先于写盘）
+STD4="$STD_TMP/agent4"
+mkdir -p "$STD4/docs/agents"
+printf 'ORIGINAL\n' >"$STD4/docs/agents/workflow.md"
+{
+  printf 'docs/agents/roles.md\tdocs/agents/roles.md\n'
+  printf 'docs/agents/workflow.md\t../escape.md\n'
+} >"$STD_TMP/map-atomic.txt"
+rc16=0
+STANDARD_MAP="$STD_TMP/map-atomic.txt" PI_AGENT_DIR="$STD4" "$SYNC" >"$STD_TMP/s16.log" 2>&1 || rc16=$?
+if [ "$rc16" -ne 0 ] && [ "$(cat "$STD4/docs/agents/workflow.md")" = "ORIGINAL" ]; then
+  ok "TC-8-16 拒绝同步是原子的（校验先于写盘）"
+else
+  ko "TC-8-16 非原子：拒绝前已改写文件（rc=$rc16）"
+fi
+
+# TC-8-17 ★ m2：已提交的符号链接真源必须被拒绝（清单哈希会失真）
+WT2="$STD_TMP/wt2"
+if git -C "$ROOT_DIR" worktree add --detach "$WT2" HEAD >/dev/null 2>&1; then
+  ln -s roles.md "$WT2/docs/agents/rollink.md"
+  git -C "$WT2" add docs/agents/rollink.md
+  git -C "$WT2" -c user.name=liangbo-odn -c user.email=liangbo@onedotnet.com commit -q -m "tmp symlink for negative test"
+  printf 'docs/agents/rollink.md\tdocs/agents/rollink.md\n' >"$STD_TMP/map-link.txt"
+  if STANDARD_MAP="$STD_TMP/map-link.txt" PI_AGENT_DIR="$STD3" "$WT2/scripts/sync-standard.sh" >"$STD_TMP/s17.log" 2>&1; then
+    ko "TC-8-17 已提交符号链接真源必须被拒绝"
+  elif grep -q '符号链接' "$STD_TMP/s17.log"; then
+    ok "TC-8-17 已提交符号链接真源必须被拒绝"
+  else
+    ko "TC-8-17 被拒但原因不是符号链接"
+  fi
+  git -C "$ROOT_DIR" worktree remove --force "$WT2" >/dev/null 2>&1 || true
+else
+  ko "TC-8-17 无法建立临时 worktree"
+fi
+
+# TC-8-18 ★ m1：同秒多次覆盖性同步必须产生独立备份
+STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD5" "$SYNC" >/dev/null 2>&1
+printf '\n> v2\n' >>"$STD5/docs/agents/workflow.md"
+STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD5" "$SYNC" >/dev/null 2>&1
+printf '\n> v3\n' >>"$STD5/docs/agents/workflow.md"
+STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD5" "$SYNC" >/dev/null 2>&1
+n18="$(find "$STD5" -maxdepth 1 -type d -name '.standard-backup-*' | wc -l | tr -d ' ')"
+if [ "$n18" -ge 2 ]; then
+  ok "TC-8-18 同秒多次同步产生独立备份（n=$n18）"
+else
+  ko "TC-8-18 备份目录被复用（n=$n18）"
 fi
 
 rm -rf "$STD_TMP" "$(dirname "$STD2")" 2>/dev/null || true

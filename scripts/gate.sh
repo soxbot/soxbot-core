@@ -316,7 +316,21 @@ probe_standard() {
 }
 
 run_standard() {
-  "${ROOT_DIR}/scripts/check-standard-drift.sh"
+  # M1（S7）：漂移检查的覆盖数必须等于映射条目数，否则 fail-closed
+  # （防"末行被静默跳过 → probe 说有 N 条、实际只查 N-1 个"的假绿）
+  local map expect out rc got
+  map="${STANDARD_MAP:-${ROOT_DIR}/scripts/standard-map.txt}"
+  expect="$(grep -cvE '^[[:space:]]*(#|$)' "$map" || true)"
+  out="$("${ROOT_DIR}/scripts/check-standard-drift.sh" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || return "$rc"
+  got="$(printf '%s\n' "$out" | sed -n 's/.*OK（\([0-9]*\) 个文件.*/\1/p')"
+  if [ "${got:-}" != "${expect:-}" ]; then
+    printf '  [FAIL] 覆盖数不一致：映射条目 %s，实际检查 %s → fail-closed\n' "${expect:-?}" "${got:-?}"
+    return 1
+  fi
+  return 0
 }
 
 execute_gate() {
