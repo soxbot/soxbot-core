@@ -390,6 +390,114 @@ else
   git -C "$ROOT_DIR" status --porcelain | sed -e 's/^/        | /'
 fi
 
+# ============================================================================
+# Issue #8 —— 标准同步 / 漂移检查：负向与回归用例（全部在临时 PI_AGENT_DIR 内）
+# ============================================================================
+printf '\n── Issue #8: 标准同步与漂移检查 ──\n'
+STD_TMP="$(mktemp -d)"
+STD_AGENT="${STD_TMP}/agent"
+mkdir -p "$STD_AGENT"
+SYNC="${ROOT_DIR}/scripts/sync-standard.sh"
+DRIFT="${ROOT_DIR}/scripts/check-standard-drift.sh"
+
+# TC-8-1 正向：同步到空全局目录，随后零漂移
+if PI_AGENT_DIR="$STD_AGENT" "$SYNC" >"$STD_TMP/s1.log" 2>&1 &&
+  PI_AGENT_DIR="$STD_AGENT" "$DRIFT" >"$STD_TMP/d1.log" 2>&1; then
+  ok "TC-8-1 同步 + 零漂移（正向，防哑巴门禁）"
+else
+  ko "TC-8-1 同步 + 零漂移（见 $STD_TMP/s1.log）"
+fi
+
+# TC-8-2 篡改全局副本 → 必须非零且指名文件
+printf '\n> tampered-by-negative-test\n' >>"$STD_AGENT/docs/agents/workflow.md"
+if PI_AGENT_DIR="$STD_AGENT" "$DRIFT" >"$STD_TMP/d2.log" 2>&1; then
+  ko "TC-8-2 篡改必须被检出"
+elif grep -q 'DRIFT: docs/agents/workflow.md' "$STD_TMP/d2.log"; then
+  ok "TC-8-2 篡改必须被检出（且指名文件）"
+else
+  ko "TC-8-2 篡改被检出但未指名文件"
+fi
+
+# TC-8-3 缺真源 → 非零
+printf 'docs/agents/__not_exist__.md\tdocs/agents/x.md\n' >"$STD_TMP/map-missing.txt"
+if STANDARD_MAP="$STD_TMP/map-missing.txt" PI_AGENT_DIR="$STD_AGENT" "$DRIFT" >"$STD_TMP/d3.log" 2>&1; then
+  ko "TC-8-3 缺真源必须非零"
+elif grep -q '真源缺失' "$STD_TMP/d3.log"; then
+  ok "TC-8-3 缺真源必须非零"
+else
+  ko "TC-8-3 缺真源非零但无「真源缺失」提示"
+fi
+
+# TC-8-4 空映射（仅注释）→ 非零（fail-closed，防空转假绿）
+printf '# only comments\n' >"$STD_TMP/map-empty.txt"
+if STANDARD_MAP="$STD_TMP/map-empty.txt" PI_AGENT_DIR="$STD_AGENT" "$DRIFT" >"$STD_TMP/d4.log" 2>&1; then
+  ko "TC-8-4 空映射必须非零"
+elif grep -q '无有效条目' "$STD_TMP/d4.log"; then
+  ok "TC-8-4 空映射必须非零（fail-closed）"
+else
+  ko "TC-8-4 空映射非零但无「无有效条目」提示"
+fi
+
+# TC-8-5 --dry-run 不得写盘
+STD2="$(mktemp -d)/agent"
+mkdir -p "$STD2"
+PI_AGENT_DIR="$STD2" "$SYNC" --dry-run >"$STD_TMP/s5.log" 2>&1 || true
+if [ -z "$(find "$STD2" -type f 2>/dev/null | head -n 1)" ]; then
+  ok "TC-8-5 --dry-run 不写盘"
+else
+  ko "TC-8-5 --dry-run 写了盘"
+fi
+
+# TC-8-6 幂等：第二次同步应报「无变更」且文件不变
+PI_AGENT_DIR="$STD_AGENT" "$SYNC" >/dev/null 2>&1
+H1="$(find "$STD_AGENT" -type f -not -name '.standard-version' -print0 | sort -z | xargs -0 shasum | shasum | awk '{print $1}')"
+PI_AGENT_DIR="$STD_AGENT" "$SYNC" >"$STD_TMP/s6.log" 2>&1
+H2="$(find "$STD_AGENT" -type f -not -name '.standard-version' -print0 | sort -z | xargs -0 shasum | shasum | awk '{print $1}')"
+if grep -q '无变更' "$STD_TMP/s6.log" && [ "$H1" = "$H2" ]; then
+  ok "TC-8-6 幂等（第二次无变更且内容不变）"
+else
+  ko "TC-8-6 幂等失败"
+fi
+
+# TC-8-7 ★ 未提交/未跟踪的真源必须拒绝同步（F3：提交级溯源）
+UNTRACKED="docs/agents/.tmp-untracked-negtest.md"
+printf 'x\n' >"$ROOT_DIR/$UNTRACKED"
+printf '%s\tdocs/agents/.tmp-x.md\n' "$UNTRACKED" >"$STD_TMP/map-untracked.txt"
+if STANDARD_MAP="$STD_TMP/map-untracked.txt" PI_AGENT_DIR="$STD_AGENT" "$SYNC" >"$STD_TMP/s7.log" 2>&1; then
+  ko "TC-8-7 未跟踪真源必须拒绝同步（无提交级溯源）"
+elif grep -q '不在 HEAD' "$STD_TMP/s7.log"; then
+  ok "TC-8-7 未跟踪真源必须拒绝同步（fail-closed）"
+else
+  ko "TC-8-7 被拒绝但原因不是「不在 HEAD」"
+fi
+rm -f "$ROOT_DIR/$UNTRACKED"
+
+# TC-8-8 全局目录不存在 → 非零
+if PI_AGENT_DIR="${STD_TMP}/__no_such_dir__" "$DRIFT" >"$STD_TMP/d8.log" 2>&1; then
+  ko "TC-8-8 全局目录不存在必须非零"
+else
+  ok "TC-8-8 全局目录不存在必须非零"
+fi
+
+# TC-8-9 gate 口径一致：STANDARD_MAP 被 probe_standard 识别（空映射 → NOT IMPLEMENTED）
+if STANDARD_MAP="$STD_TMP/map-empty.txt" PI_AGENT_DIR="$STD_AGENT" "$ROOT_DIR/scripts/gate.sh" standard >"$STD_TMP/g9.log" 2>&1; then
+  ko "TC-8-9 空映射时 gate.sh standard 必须非零"
+elif grep -q 'NOT IMPLEMENTED' "$STD_TMP/g9.log"; then
+  ok "TC-8-9 空映射 → gate 判为 NOT IMPLEMENTED（三态与 STANDARD_MAP 口径一致）"
+else
+  ko "TC-8-9 gate 非零但未判为 NOT IMPLEMENTED"
+fi
+
+# TC-8-10 备份真实产生且可恢复
+BACKUP_DIR="$(find "$STD_AGENT" -maxdepth 1 -type d -name '.standard-backup-*' 2>/dev/null | sort | tail -n 1)"
+if [ -n "$BACKUP_DIR" ] && [ -n "$(find "$BACKUP_DIR" -type f 2>/dev/null | head -n 1)" ]; then
+  ok "TC-8-10 同步前自动备份已产生且非空"
+else
+  ko "TC-8-10 未产生备份目录或备份为空"
+fi
+
+rm -rf "$STD_TMP" "$(dirname "$STD2")" 2>/dev/null || true
+
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
