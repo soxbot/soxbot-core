@@ -1,11 +1,11 @@
 # Issue #4 — chore(workspace): Rust workspace 骨架与门禁基础设施（T0a）
 
 - 类型：chore
-- 状态：in_progress（T0a-1 ~ T0a-5 全部 done；待 S6 验收测试 / S7 PR 评审）
+- 状态：in_progress（T0a-1 ~ T0a-5 全部 done；**S6 验收第 1 轮发现 1 个真缺陷 → 已修复并复跑，待复审** / S7 PR 评审）
 - 分支：`chore/4-workspace-skeleton`
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/4>
 - 设计文档：Issue #4 正文（§4.1 结构 / §4.2 依赖方向 / §4.3 门禁判据表 / §4.4 覆盖率 / §4.5 边界）
-- 版本：`0.1.0-dev-aa2b23c`（占位版本号，正式版本号机制 → M1b）
+- 版本：`0.1.0-dev-2326010`（占位版本号，正式版本号机制 → M1b）
 - 评级：-（S6 由 `test-acceptor` 给出）
 - 评分：100/100
 
@@ -17,7 +17,7 @@
 | AC | 描述 | 状态 | 证据（命令 / 结果） |
 | ---- | ------ | ------ | ---------------------- |
 | AC-1 | `cargo build/test/clippy -D warnings` 全通过 | ✅ done | 三条命令退出码均为 0（`cargo fmt --check` 亦为 0）；22 个测试用例全绿 |
-| AC-2 | 依赖方向检查退出 0，注入违规边必失败 | ✅ done | `./scripts/check-deps.sh` → 0；`./scripts/negative-tests.sh` 的 TC-AC2-2 → 1（临时 worktree） |
+| AC-2 | 依赖方向检查退出 0，注入违规边必失败 | ✅ done（含 S6 缺陷修复） | `./scripts/check-deps.sh` → 0；TC-AC2-2（注入 `core → shell-tui`）→ 1 并指出违规边；TC-AC2-3（注入外部依赖 `serde`）→ **0（不误报）**；TC-AC2-5（未分类 path 依赖）→ 1（fail-closed） |
 | AC-3 | 七项门禁按 §4.3 判据表给出正确三态 | ✅ done | `unit`/`coverage`/`ci-check` → 0；`conformance`/`smoke`/`perf`/`e2e` → 1 且打印 `NOT IMPLEMENTED: <门禁> 缺失: <判据项>` |
 | AC-4 | 覆盖率报告落盘 + 排除清单可机械核对 | ✅ done | `target/coverage/html/index.html` 落盘；`./scripts/check-coverage-ignore.sh` → 0（缺项/多项 → 1，见 TC-AC4-2-S1） |
 | AC-5 | `gate.sh ci-check` 退出 0（7 类 CI 路径均不存在） | ✅ done | `./scripts/gate.sh ci-check` → 0；7/7 `[ OK ] 不存在` + allow 清单 files=13/todo=13/unpaired=0 |
@@ -40,7 +40,7 @@ flowchart LR
 | Task | 内容 | 依赖 | 状态 | 负责人 | 分支/提交 | 产出 | 备注 |
 | ------ | ------ | ------ | ------ | -------- | ----------- | ------ | ------ |
 | T0a-1 | workspace + 6 crate 骨架 + `rust-toolchain.toml`(1.96.0) | - | done | coder | `chore/4-workspace-skeleton` / `7780dbb` | 可编译 workspace（`Cargo.toml`、`rust-toolchain.toml`、`rustfmt.toml`、`crates/*`、`tests/`） | `soxbot --version` → `soxbot 0.1.0-dev` |
-| T0a-2 | `check-deps.sh` + 负向用例（临时 worktree） | T0a-1 | done | coder | `970523f`、`d4b96c3`、`aa2b23c` | `scripts/check-deps.sh`、`scripts/negative-tests.sh` | 仅用 `cargo metadata`；解析自校验 fail-closed |
+| T0a-2 | `check-deps.sh` + 负向用例（临时 worktree） | T0a-1 | done | coder | `970523f`、`d4b96c3`、`aa2b23c`、**`2326010`（S6 缺陷修复）** | `scripts/check-deps.sh`、`scripts/negative-tests.sh` | 仅用 `cargo metadata`；解析自校验 fail-closed；**方向断言仅针对内部 crate**（见 §10.2） |
 | T0a-3 | `gate.sh`：六类门禁 + `ci-check`（按 §4.3 判据表） | T0a-1 | done | coder | `970523f`、`d4b96c3`、`aa2b23c` | `scripts/gate.sh` | 三态 + 固定汇总 + allow 清单检查 |
 | T0a-4 | 覆盖率机制 + 排除清单载体 + `llvm-tools-preview` 确认 | T0a-1 | done | coder | `970523f`、`aa2b23c` | `scripts/coverage-ignore.txt`、`scripts/check-coverage-ignore.sh`、`target/coverage/` | `llvm-tools-preview` **原缺失，已安装** |
 | T0a-5 | `README`（构建 + 门禁，指向 Epic §4.11） | T0a-1~4 | done | coder | `6a36f60` | `README.md` | §0 显式指向 Epic #3 §4.11 为唯一真相源 |
@@ -54,6 +54,10 @@ flowchart LR
 | AC-1 | TC-AC1-3 | 功能 | T0a-1 | ✅ | `cargo clippy --workspace -- -D warnings` → 0 |
 | AC-2 | TC-AC2-1 | 功能 | T0a-2 | ✅ | `./scripts/check-deps.sh` → 0（6 crate 边集合 = 白名单） |
 | AC-2 | TC-AC2-2 | **负向** | T0a-2 | ✅ | 临时 worktree 注入 `core → shell-tui` → `check-deps.sh` → 1，输出 `VIOLATION: 白名单外内部依赖：soxbot-core → soxbot-shell-tui（…/crates/core/Cargo.toml）`；原工作区 `git status --porcelain` 为空 |
+| AC-2 | TC-AC2-3 | **正向回归（S6 缺陷）** | T0a-2 | ✅ | 临时 worktree 给 `crates/host` 注入外部依赖 `serde = "1"` → `check-deps.sh` **exit=0**、无 `VIOLATION`，且列为「非内部依赖 …[registry+…]」（修复前 exit=1 误报） |
+| AC-2 | TC-AC2-4 | **防假阴（S6 缺陷）** | T0a-2 | ✅ | 同一状态：`dependencies 7→8`（外部依赖被解析到）、`内部边=7 不变`、`解析自校验 OK`（原始计数==解析计数） |
+| AC-2 | TC-AC2-5 | **fail-closed** | T0a-2 | ✅ | `path` 依赖但不属 workspace 成员（仓库外独立 crate `ext`）→ exit=1，归类为「未分类依赖」（不再错误归入内部依赖） |
+| AC-2 | TC-AC2-6 | **组合回归** | T0a-2 | ✅ | 外部依赖 `serde` + 内部违规 `core → shell-tui` 并存 → exit=1 且 `VIOLATION` **恰 1 条**（仅内部边），serde 不误报 |
 | AC-3 | TC-AC3-1 | 功能 | T0a-3 | ✅ | `unit`/`coverage`/`ci-check` → 0；`conformance`/`smoke`/`perf`/`e2e` → 1 + `NOT IMPLEMENTED` + 缺失判据项 |
 | AC-3 | TC-AC3-2 | **负向** | T0a-3 | ✅ | 临时 worktree 注入「必通过桩」→ `passed 3→4`、`not_implemented 4→3`、`failed 0→0` |
 | AC-3 | TC-AC3-2-S1 | **负向（补充）** | T0a-3 | ✅ | 仅探针恒真、执行体真实 → `failed=1`、`not_implemented=0`（证明 failed 与 not_implemented 可区分） |
@@ -67,7 +71,9 @@ flowchart LR
 ## 5. 门禁执行记录
 
 环境：macOS 26.6.2（M5 Max）；`rustc`/`cargo` **1.96.0**（`rust-toolchain.toml` 固定）；`cargo-llvm-cov 0.9.0`；`llvm-tools-preview` **由本次任务安装**（`rustup component add llvm-tools-preview`，安装后 `rustup component list --installed` 显示 `llvm-tools-aarch64-apple-darwin`）。
-HEAD：`aa2b23c`（最后一项实现提交；之后仅文档变更）。
+HEAD：`2326010`（S6 缺陷修复提交；其后仅文档变更）。
+
+> 下方 2026-09-13 09:57 / 10:04 记录为 S5 首次实现时的执行结果；2026-09-13 10:2x 行为 **S6 缺陷修复后的全量复跑**（脚本判据语义变更，故旧记录不覆盖、只追加）。
 
 | 时间 | 门禁 | 命令 | 结果 | 覆盖率 | 执行人 |
 | ------ | ------ | ------ | ------ | -------- | -------- |
@@ -83,7 +89,13 @@ HEAD：`aa2b23c`（最后一项实现提交；之后仅文档变更）。
 | 2026-09-13 09:57 | 端到端 | `./scripts/gate.sh e2e` | 退出 1（未实现，`scripts/e2e.sh` + `tests/e2e/` 缺失） | - | coder |
 | 2026-09-13 09:57 | CI 检查 | `./scripts/gate.sh ci-check` | 退出 0（7/7 路径不存在） | - | coder |
 | 2026-09-13 09:57 | 汇总 | `./scripts/gate.sh all` | 退出 1；`GATE SUMMARY  passed=3 failed=0 not_implemented=4`；复跑一致 | - | coder |
-| 2026-09-13 10:04 | 负向用例 | `./scripts/negative-tests.sh` | `NEGATIVE TESTS SUMMARY  passed=10 failed=0`（实跑两次：实现提交 `aa2b23c` 与含本文件的最终提交，均 10/10） | - | coder |
+| 2026-09-13 10:04 | 负向用例 | `./scripts/negative-tests.sh` | `NEGATIVE TESTS SUMMARY  passed=10 failed=0`（S5 首次实现时） | - | coder |
+| 2026-09-13 10:26 | 构建/单测/lint/格式 | `cargo build --workspace` / `test` / `clippy -- -D warnings` / `fmt --check` | 全部退出 0；22 用例全绿（S6 修复后复跑，HEAD=`2326010`） | - | coder |
+| 2026-09-13 10:26 | 依赖方向（修复后） | `./scripts/check-deps.sh` | 退出 0；`解析自校验 OK packages=6 dependencies=7（内部边=7 非内部依赖=0 未分类=0）` | - | coder |
+| 2026-09-13 10:26 | 负向+回归用例（修复后） | `./scripts/negative-tests.sh` | `NEGATIVE TESTS SUMMARY  passed=22 failed=0`（含新增 TC-AC2-3/4/5/6） | - | coder |
+| 2026-09-13 10:26 | 覆盖率排除清单 | `./scripts/check-coverage-ignore.sh` | 退出 0（清单未改动） | - | coder |
+| 2026-09-13 10:26 | 汇总（修复后） | `./scripts/gate.sh all` | 退出 1；`GATE SUMMARY  passed=3 failed=0 not_implemented=4`（与修复前一致） | - | coder |
+| 2026-09-13 10:26 | allow 清单强制 | `GATE_ALLOW_LIST_STRICT=1 ./scripts/gate.sh ci-check` | 退出 1（预期：13 个豁免文件，M1a 收口须归零） | - | coder |
 
 ## 6. 评审与验收记录
 
@@ -92,13 +104,15 @@ HEAD：`aa2b23c`（最后一项实现提交；之后仅文档变更）。
 | S2 issue-reviewer（glm-5.3，第 1 轮） | issue-reviewer | 4 major / 9 minor / 2 nit，全部处置 | Issue #4 §9 |
 | S2 issue-reviewer（glm-5.3，第 2 轮） | issue-reviewer | **干净，可进入 S3** | Issue #4 §9 |
 | S3 业主批准 | 业主 | 已批准（含覆盖率排除项 ② 显式放弃） | Issue #4 §9 / Epic #3 变更日志 |
-| S6 验收测试 | test-acceptor | 待执行 | - |
+| S6 验收测试（第 1 轮） | test-acceptor | **发现 1 个真缺陷**：`check-deps.sh` 把外部依赖当内部依赖断言（`serde` 误报、T1 必然阻塞门禁）；业主裁定**现在修正** | Issue #4 验收评论 |
+| S6 缺陷修复 | coder | 已修复（`2326010`）：方向断言仅针对内部 crate；新增 TC-AC2-3/4/5/6；全量复跑通过 | 本文档 §10.2 |
+| S6 验收测试（第 2 轮） | test-acceptor | 待执行 | - |
 | S7 PR 评审 | pr-reviewer | 待执行 | - |
 
 ## 7. 评分台账
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
-|------|------|------|------|--------|
+| ---- | ---- | ---- | ---- | -------- |
 | - | - | 暂无 | 0 | - |
 
 ## 8. 变更日志
@@ -110,6 +124,9 @@ HEAD：`aa2b23c`（最后一项实现提交；之后仅文档变更）。
 | 2026-09-13 | 本地门禁全量执行并记录（§5）；负向用例 10/10 通过（含补充用例 TC-AC3-2-S1 / TC-AC4-2-S1） | 准备 S6 验收 |
 | 2026-09-13 | 记录风险 R1（分支覆盖率需 nightly） | 实测发现，`cargo llvm-cov --branch` 在 stable 1.96.0 失败 |
 | 2026-09-13 | 修复：`manifest_path` 解析空字段；`$VAR` 紧邻非 ASCII 字符被并入变量名 | 负向用例暴露的真实缺陷（已复跑验证） |
+| 2026-09-13 | **S6 验收发现缺陷**：`check-deps.sh` 把所有依赖（含外部 crate）当内部依赖断言 | test-acceptor 在临时 worktree 用 `serde = "1"` 复现（exit=1 误报） |
+| 2026-09-13 | **缺陷修复**（`2326010`）：方向断言仅针对 workspace 成员；外部依赖列出不断言；新增「未分类」fail-closed 与依赖计数自校验；新增 TC-AC2-3~TC-AC2-6 | 业主裁定现在修正；内部方向断言**未放宽** |
+| 2026-09-13 | 同步 README §3.2/§3.3 判据语义与本文件 §4/§10.2 | 判据语义变化必须写清 |
 
 ## 9. 关键决策记录（实现层技术细节，自主决定）
 
@@ -129,6 +146,7 @@ HEAD：`aa2b23c`（最后一项实现提交；之后仅文档变更）。
 | D12 | 骨架期未实现的调用以退出码 2 + stderr 提示失败 | "不伪装成功"的门禁精神同样适用于 CLI 入口 |
 | D13 | 负向用例固化为 `scripts/negative-tests.sh`（临时 worktree） | Issue §4.3/§5 要求"可执行负向用例""可复跑"；脚本化后任何人可复现，且结束断言原工作区 `git status --porcelain` 为空 |
 | D14 | 脚本只用 bash 3.2 可用特性（无关联数组、无 `mapfile`） | 避免 `#!/usr/bin/env bash` 在不同机器上落到 macOS `/bin/bash` 3.2 时失效；已在 bash 3.2 与 5.3 双版本验证 |
+| D15 | **依赖分类判据**（S6 缺陷修复，见 §10.2）：内部 = workspace 成员；外部 = `path` 缺失且 `source` 非 null；`path` 依赖但非成员 = 未分类（fail-closed）；`path`/`source` 字段解析为空 = 解析失败（fail-closed） | 修正"所有依赖都当内部依赖断言"的误报；以 metadata 事实（`path` 字段有无）而非名字前缀分类；**外部依赖不参与断言但必须被列出与计数**（防误报与假阴两端） |
 
 ## 10. 风险与未完成项
 
@@ -139,8 +157,10 @@ HEAD：`aa2b23c`（最后一项实现提交；之后仅文档变更）。
 | R3 | 覆盖率排除项 ①③ 在 T0a 为空集 | 低 | "排除生效"只能由**配置一致性**（TC-AC4-2）验证，不能由覆盖率数字变化验证 | 已在 README 与 Issue §4.4 一致地如实说明；T1/T9 起填入并保持断言 |
 | R4 | 骨架期 `#![allow(dead_code)]` 豁免 | 中 | 若沉淀为永久豁免则违反 §4.5 | `ci-check` 的 allow 清单 + `GATE_ALLOW_LIST_STRICT=1` 机械判定；M1a 收口时必须为 0 |
 | R5 | 四类未实现门禁的探测路径属 T0a 约定 | 低 | 后续任务若采用不同命名，需同步更新探测 | 已在 `gate.sh` 文件头注明同步义务；判据文字不得放宽 |
+| R6 | 「未分类依赖」判据为本次修复新增语义 | 低 | `path` 依赖但不属 workspace 成员（如仓库外 vendored crate）会被 fail-closed 拦下 | 这是**有意的保守行为**（不静默放过）；若 T1+ 真需要该形态，须先在 Issue #4 §4.2 登记判据再放开（不得由实现方私自放宽） |
+| R7 | S6 缺陷的教训：AC-2 在 T0a "偶然通过" | 已闭环 | 六个 crate 无外部依赖，故旧脚本的错误分类未被暴露 | 已由 TC-AC2-3~TC-AC2-6 四条回归用例钉住（正向不误报 / 防假阴 / fail-closed / 组合），T1 引入外部依赖时会被立即检出 |
 
-未完成项：**无**（T0a-1~T0a-5 全部 done；未提交 `push`/PR/merge——按流程由主 Agent 执行）。
+未完成项：**无**（T0a-1~T0a-5 全部 done；S6 第 1 轮缺陷已修复并复跑；未提交 `push`/PR/merge——按流程由主 Agent 执行）。待办：S6 第 2 轮验收 / S7 PR 评审。
 
 ### 10.1 分支覆盖率口径：裁定记录（C，仅限 T0a）
 
@@ -181,6 +201,58 @@ rustc 1.96.0 (ac68faa20 2026-05-25)
 
 主 Agent（supervisor）对 `need_decision` 的回复，2026-09-13；裁定原文要点已逐条落入本节 ①~③ 与本表 R1 行。
 
+### 10.2 S6 验收缺陷：`check-deps.sh` 外部依赖误报（已修复，提交 `2326010`）
+
+#### ① 缺陷与复现（test-acceptor 实测，临时 worktree）
+
+在 `crates/host/Cargo.toml` 注入外部依赖 `serde = "1"` 后运行 `./scripts/check-deps.sh`：
+
+```console
+内部依赖图（cargo metadata --no-deps）：
+  soxbot-host        -> serde
+VIOLATION: 白名单外内部依赖：soxbot-host → serde（…/wt/crates/host/Cargo.toml；soxbot-host 允许 [空]）
+check-deps: FAIL 违规边 1 条（白名单见 Issue #4 §4.2）
+EXIT=1                      ← 误报：serde 不是内部 crate
+```
+
+影响：白名单机制没有登记外部依赖的途径 → **T1 一旦引入 serde 等外部依赖，门禁必然误报并阻塞**。
+T0a 期六个 crate 无外部依赖，故 AC-2 原属**"偶然通过"**。
+
+#### ② 根因（metadata 事实，已实测）
+
+registry 依赖在 `cargo metadata` 中**没有 `path` 字段**（`has_path_key=False`），而 path 依赖有；
+旧解析器只按依赖名断言，未使用 `path` 分类，且 `val()` 无法区分"字段不存在"与"值为 null"。
+
+#### ③ 修正内容（判据语义，**内部断言未放宽**）
+
+| 类别 | 判定 | 是否参与方向断言 |
+| ---- | ---- | ---------------- |
+| 内部 | 依赖名 ∈ workspace 成员（`packages`），且 `path` 非空 | ✅ 等值断言白名单 |
+| 外部 | `path` 字段缺失且 `source` 非 null（registry / git） | ❌ 不参与，但**显式列出 + 打印 source + 计入依赖总数** |
+| 未分类 | `path` 依赖但非 workspace 成员 | ❌ 不参与，**fail-closed 上报**（要求先登记判据） |
+| 解析失败 | `path`/`source` 字段解析为空 | —— **fail-closed**（禁止静默忽略依赖） |
+
+其他：新增机器可解析的计数行
+`check-deps: 解析自校验 OK packages=N dependencies=M（内部边=K 非内部依赖=X 未分类=J）`。
+
+#### ④ 回归用例（`scripts/negative-tests.sh`，均通过）
+
+| 用例 | 场景 | 期望 | 结果 |
+| ---- | ---- | ---- | ---- |
+| TC-AC2-2 | 注入 `core → shell-tui`（内部违规） | exit=1 + 指出违规边 | ✅（未放宽） |
+| TC-AC2-3（补充·正向） | 注入 `serde = "1"`（外部依赖） | **exit=0**、无 VIOLATION、列出 `[registry+…]` | ✅ |
+| TC-AC2-4（补充·防假阴） | 同上状态检查计数 | `dependencies +1`、`内部边不变`、解析自校验 OK | ✅ |
+| TC-AC2-5（补充·fail-closed） | `path` 依赖仓库外独立 crate | exit=1 且归类「未分类依赖」 | ✅ |
+| TC-AC2-6（补充·组合） | serde + `core → shell-tui` 并存 | exit=1，`VIOLATION` 恰 1 条（仅内部边） | ✅ |
+
+#### ⑤ 影响面
+
+- `scripts/check-deps.sh`：分类逻辑与输出（判据语义变更，已在 README §3.2/§3.3 写清）
+- `scripts/negative-tests.sh`：新增 4 条回归用例（10 → 22 项断言）
+- `README.md`：§3.2 判据语义表 + §3.3 用例表
+- **未改动**：`gate.sh`（不调用 `check-deps.sh`，无需同步）、覆盖率排除清单（未扩大/未修改）、
+  `AGENTS.md` / `docs/agents/**` / `.pi/agents/**`（未触碰）
+
 ## 11. 复现命令（任何人可复跑）
 
 ```bash
@@ -188,6 +260,8 @@ git checkout chore/4-workspace-skeleton
 cargo build --workspace && cargo test --workspace && cargo clippy --workspace -- -D warnings && cargo fmt --check
 ./scripts/check-deps.sh
 ./scripts/gate.sh all                  # 期望：GATE SUMMARY  passed=3 failed=0 not_implemented=4；退出码 1
-./scripts/negative-tests.sh            # 期望：NEGATIVE TESTS SUMMARY  passed=10 failed=0（需工作区已提交且干净）
+./scripts/check-deps.sh                # 期望：解析自校验 OK …（内部边=7 非内部依赖=0）；退出码 0
+./scripts/negative-tests.sh            # 期望：NEGATIVE TESTS SUMMARY  passed=22 failed=0（需工作区已提交且干净）
+                                       #   含 TC-AC2-3/4/5/6：外部依赖不误报、防假阴、未分类 fail-closed
 GATE_ALLOW_LIST_STRICT=1 ./scripts/gate.sh ci-check   # 期望：退出码 1（M1a 收口判据，当前 13 个豁免文件）
 ```

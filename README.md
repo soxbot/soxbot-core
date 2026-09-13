@@ -96,7 +96,7 @@ T0a 期状态：`unit` / `coverage` / `ci-check` 已实现（返回 0）；
 ./scripts/check-deps.sh
 ```
 
-数据源只有 `cargo metadata --no-deps`；断言 6 个 crate 的内部依赖边**等于**白名单
+数据源只有 `cargo metadata --no-deps`；断言 6 个 crate 的**内部**依赖边**等于**白名单
 （[Issue #4 §4.2](https://github.com/soxbot/soxbot-core/issues/4)）：
 
 ```text
@@ -112,7 +112,24 @@ cli / shell-tui → protocol → runtime → core → host
 | `soxbot-shell-tui` | `soxbot-protocol` |
 | `soxbot-cli` | `soxbot-protocol`、`soxbot-runtime` |
 
-反向边、跨层跳跃、白名单外内部依赖、缺少白名单依赖 → 非零并逐条打印违规边。
+**断言对象 = 内部 crate（本 workspace 的成员）；外部依赖不参与方向断言**：
+
+| 依赖类别 | 判定依据 | 是否参与方向断言 |
+| -------- | -------- | ---------------- |
+| **内部** | 依赖名 ∈ workspace 成员（`cargo metadata --no-deps` 的 `packages`） | ✅ 参与（等值断言白名单，**不得放宽**） |
+| **外部** | `path` 字段**缺失**且 `source` 非 null（registry / git） | ❌ 不参与；但会被**显式列出**并打印 `source` |
+| **未分类** | `path` 依赖但**不属于** workspace 成员（如指向仓库外的独立 crate） | ❌ 不参与，但 **fail-closed 上报**（要求先在 Issue #4 §4.2 登记判据） |
+
+> 说明（判据语义，2026-09-13 修复）：registry 依赖在 `cargo metadata` 里**没有** `path`
+> 字段（不是 `null`），因此分类必须区分「字段不存在」与「值为 null」。
+> 此前版本把**所有**依赖（含外部 crate）都当作内部依赖断言，导致 `serde` 之类的
+> 外部依赖被误报为「白名单外内部依赖」并在 T1 阻塞门禁；现已修正为仅断言内部边
+> （回归用例：`TC-AC2-3` ~ `TC-AC2-6`）。
+> 脚本同时打印 `解析自校验 OK packages=… dependencies=…（内部边=… 非内部依赖=… 未分类=…）`，
+> 依赖计数与原始 JSON 计数不一致时 **fail-closed**（防「看不见依赖」的假阴）。
+
+违规（反向边 / 跨层跳跃 / 白名单外内部依赖 / 缺少白名单依赖 / 白名单未登记的内部 crate /
+未分类依赖）→ 非零并逐条打印。**外部依赖既不误报也不被静默忽略**（列出 + 计数）。
 
 ### 3.3 负向用例（可复跑）
 
@@ -125,7 +142,11 @@ cli / shell-tui → protocol → runtime → core → host
 
 | 用例 | 内容 | 期望 |
 | ------ | ------ | ------ |
-| TC-AC2-2 | 注入 `core → shell-tui` 违规依赖 | `check-deps.sh` 非零并指出违规边 |
+| TC-AC2-2 | 注入 `core → shell-tui` 违规依赖 | `check-deps.sh` 非零并指出违规边（内部断言不放宽） |
+| TC-AC2-3（补充·正向） | 注入**外部依赖** `serde = "1"` | `check-deps.sh` **exit=0**（不误报），且把 serde 列为「非内部依赖」 |
+| TC-AC2-4（补充·防假阴） | 同上状态检查依赖计数 | 依赖总数 **+1**、内部边数**不变**、解析自校验通过（外部依赖「被看见但不参与断言」） |
+| TC-AC2-5（补充·fail-closed） | `path` 依赖但不属 workspace 成员 | 判为「未分类依赖」并 **非零**（不静默放过） |
+| TC-AC2-6（补充·组合） | 外部依赖 + 内部违规并存 | **只报内部违规**（`VIOLATION` 恰 1 条，serde 不误报） |
 | TC-AC3-2 | 注入「必通过桩」（未实现门禁的探测+执行体恒真） | 汇总 `passed+1` / `not_implemented-1`（证明三态计数真实工作） |
 | TC-AC3-3 | 人为令 `cargo test` 失败 | `gate.sh unit` 非零且计为 `failed`（与 `not_implemented` 区分） |
 
