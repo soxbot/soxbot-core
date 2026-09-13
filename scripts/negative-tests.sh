@@ -86,6 +86,7 @@ reset_worktree() {
 }
 
 # 把某个门禁的「判据探测」与「执行体」同时替换为恒真桩（TC-AC3-2 / 补充用例）
+# 注意：awk 重定向会丢掉可执行位 → 必须显式补回，否则 gate.sh 退出码 126（假失败）
 stub_gate() { # $1=gate.sh 路径 $2=probe|probe+run
   local file="$1" mode="$2"
   awk -v mode="$mode" '
@@ -99,7 +100,9 @@ stub_gate() { # $1=gate.sh 路径 $2=probe|probe+run
     }
     skip == 1 && /^\}$/ { skip = 0; next }
     skip == 0 { print }
-  ' "$file" >"${file}.stub" && mv "${file}.stub" "$file"
+  ' "$file" >"${file}.stub" || return 1
+  chmod +x "${file}.stub"
+  mv "${file}.stub" "$file"
 }
 
 # ============================================================ TC-AC2-2（负向）
@@ -116,7 +119,7 @@ OUT_AC2="$(cd "$WT" && ./scripts/check-deps.sh 2>&1)"
 RC_AC2=$?
 printf '%s\n' "$OUT_AC2" | sed -e 's/^/        | /'
 if [ "$RC_AC2" -ne 0 ]; then
-  ok "$CASE check-deps.sh 返回非零（退出码 $RC_AC2）"
+  ok "$CASE check-deps.sh 返回非零（退出码 ${RC_AC2}）"
 else
   ko "$CASE check-deps.sh 未检出违规（退出码 0）"
 fi
@@ -198,7 +201,7 @@ OUT_AC3="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh unit 2>&
 RC_AC3=$?
 printf '        输出尾行: %s\n' "$(printf '%s\n' "$OUT_AC3" | grep -E '^GATE SUMMARY|^\[FAIL\]|^\[PASS\]' | tr '\n' ' ')"
 if [ "$RC_AC3" -ne 0 ]; then
-  ok "$CASE gate.sh unit 返回非零（退出码 $RC_AC3）"
+  ok "$CASE gate.sh unit 返回非零（退出码 ${RC_AC3}）"
 else
   ko "$CASE gate.sh unit 竟返回 0（失败未被检出）"
 fi

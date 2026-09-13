@@ -92,10 +92,12 @@ fi
 #   ERR <说明>
 printf '%s' "$METADATA" | awk '
 function val(line, key,   a, b) {
-  # 取 key 之后到下一个双引号之间的值（key 内含引号，调用方传入字面量）
+  # 取 key 之后的值：key 形如 \"k\":，值可能是 "字符串" 或 null/true/false
+  # （split 会把值前的双引号变成一个空字段，故 b[1] 为空时取 b[2]）
   if (index(line, key) == 0) return ""
   split(line, a, key)
   split(a[2], b, "\"")
+  if (b[1] == "") return b[2]
   return b[1]
 }
 {
