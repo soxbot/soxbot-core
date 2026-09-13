@@ -54,6 +54,7 @@
 | 红线与禁止事项 | [docs/principles/red-lines.md](docs/principles/red-lines.md) |
 | 设计文档 | [docs/design/](docs/design/README.md) |
 | 架构决策记录（ADR） | [docs/design/decisions/](docs/design/decisions/README.md) |
+| 产品设计（用法/CLI/Studio） | [docs/design/product/](docs/design/product/README.md) |
 | 设计原则 | [docs/principles/](docs/principles/README.md) |
 | 数据 Schema | [docs/schema/](docs/schema/README.md) |
 | 部署与运维 | [docs/deploy/](docs/deploy/README.md) |
