@@ -121,7 +121,7 @@ A'   N=131072 fork@   N/4 state_bytes= 54788672 fork_bytes=      40 fork_clones=
 | 阶段一结果表（8 候选 × 7 标准逐格） | ✅ 与 `drafts.md` 的字段矩阵逐格一致；我抽查全部 56 格的锚点映射（S1 unsafe/内部可变性、S2 non_send/locks、S3 persistence、S4 fork、S5 concurrency、S6 依赖数、S7 复杂度），全部可由草案字段机械导出；F 的 S6 口径敏感性（23 vs 25）被如实登记且两口径均不改变 top-2 |
 | 阶段二结果表（四场景 exit=0 / clippy 零告警 / S1 grep / S3 双产出 / S4 / S7 O(1)） | ✅ 全部由我的复跑独立证实；S3 行"43 字段"对 top1 准确，top2 实测 45（F5 nit，方向保守）；S7 由场景①的 alloc/append 摊还断言证实（A≈1.0、A′≈2.0 次/条且不随 N 增长——A′ 的写放大代价被如实断言） |
 | M1b Run 图映射草图 | ✅ 存在（6 行映射表：Session↔Run、Message↔Node、fork↔分叉、snapshot↔Artifact、restore↔恢复、view↔投影），自洽可读 |
-| S4 读法裁定（§5.2）与业主裁定记录一致 | ✅ `docs/tasks/issue-6.md`「业主裁定记录」确认严格读法 → A=27 < A′=30 → 终选 A′；我的独立数字支持该裁定 |
+| S4 读法裁定（§5.2）与业主裁定记录一致 | ✅ `docs/tasks/issue-6.md`「业主裁定记录」确认严格读法 → A=27 < A′=30 → 终选 A′；我的独立数字支持该裁定（注：27 为共同算式错误，正确为 28，见 F7——但 28 与 27 均不影响"A < A′"的裁定方向；裁定记录与 ADR 之间数字一致） |
 | 「未纳入评分的已知路线及原因」章节 | ⚠️ **F3**：ADR 无该显式章节（grep "未纳入" 无匹配）。8 个已知候选全部参评、该表事实为空集，但 TC-AC4-1 机械判据要求"章节齐全（含该表）"——哪怕显式写"无" |
 
 ### D 组新发现：S6 的 LOC 锚点未执行（★ F1，major）
