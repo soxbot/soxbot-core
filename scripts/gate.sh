@@ -152,7 +152,7 @@ run_coverage() {
   fi
   printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
   cargo llvm-cov report --summary-only ||
-    printf 'coverage: 警告：汇总数字打印失败（判据仍以报告落盘为准）\n' 
+    printf 'coverage: 警告：汇总数字打印失败（判据仍以报告落盘为准）\n'
   if rustc --version 2>/dev/null | grep -q nightly; then
     printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
   else
@@ -294,11 +294,23 @@ EOF
 # -------------------------------------------------------------------- 调度器
 probe_standard() {
   local map="${ROOT_DIR}/scripts/standard-map.txt" chk="${ROOT_DIR}/scripts/check-standard-drift.sh" n
-  [ -f "$map" ] || { printf '缺少映射表 scripts/standard-map.txt\n'; return 1; }
-  [ -s "$map" ] || { printf '映射表为空 scripts/standard-map.txt\n'; return 1; }
-  [ -x "$chk" ] || { printf '漂移检查脚本不可执行 scripts/check-standard-drift.sh\n'; return 1; }
+  [ -f "$map" ] || {
+    printf '缺少映射表 scripts/standard-map.txt\n'
+    return 1
+  }
+  [ -s "$map" ] || {
+    printf '映射表为空 scripts/standard-map.txt\n'
+    return 1
+  }
+  [ -x "$chk" ] || {
+    printf '漂移检查脚本不可执行 scripts/check-standard-drift.sh\n'
+    return 1
+  }
   n="$(grep -cvE '^[[:space:]]*(#|$)' "$map" || true)"
-  if [ "${n:-0}" -lt 1 ]; then printf '映射表无有效条目 → fail-closed\n'; return 1; fi
+  if [ "${n:-0}" -lt 1 ]; then
+    printf '映射表无有效条目 → fail-closed\n'
+    return 1
+  fi
   printf '映射条目 %s 条；全局目录 %s\n' "$n" "${PI_AGENT_DIR:-$HOME/.pi/agent}"
   return 0
 }
