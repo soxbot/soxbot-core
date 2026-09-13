@@ -42,6 +42,16 @@ git config user.email "liangbo@onedotnet.com"
 - 一个 Issue 一个分支（Epic 可在其子 Issue 上各开分支，或共用 `epic/<id>-<slug>` 下派生子分支）。
 - 分支生命周期结束于 PR 合并，合并后删除远端分支。
 
+**可核验执行点（2026-09-13 事故后新增；规则本身早已存在，缺的是核验）**：
+
+| 时点 | 检查 | 命令 |
+| ------ | ------ | ------ |
+| **S5 开始前** | 当前分支 **≠ `main`** | `git rev-parse --abbrev-ref HEAD` |
+| 每次推送前 | 目标分支 = 本 Issue 分支 | `git rev-parse --abbrev-ref @{u}` |
+| **S8 归档前** | **存在关联 PR** | `gh pr list --head <branch> --state all` |
+
+> **事故记录（PA-1）**：Issue #6 的 T0b 全部变更（20+ 提交）**未建分支、未开 PR，直接推送 `main`**，违反本 §2 与 §7。**教训：规则缺失与规则不被遵守是两类问题**——对后者加"再写一遍规则"无效，必须加**机械可核验的执行点**。
+
 ## 3. Commit 规范
 
 格式（Conventional Commits + Issue 引用）：
@@ -176,3 +186,4 @@ gh pr merge <PR-ID> --repo soxbot/soxbot-core --squash --delete-branch
 - 禁止 `push --force`（例外需业主书面批准并记录）。
 - 禁止在未关联 Issue 的情况下提交代码。
 - 禁止提交密钥、凭证、真实用户数据（含测试夹具中的真实数据）。
+- **禁止 `git add -A` / `git commit -a`**：提交必须使用**显式路径列表**（`git add <path>...`）。**根因**：编辑器 / linter 会在回合外自动改写文件，`add -A` 会把**未经审阅的格式化改动**裹入提交，导致提交说明与改动不符（Issue #6 期间实际发生 5 次，均由事后 `git show --stat` 核对发现）。若确有回合外改写，**须单独一次提交**并在说明中注明"自动格式化，语义等价"。
