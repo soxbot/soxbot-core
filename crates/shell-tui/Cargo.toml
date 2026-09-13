@@ -1,0 +1,15 @@
+# soxbot-shell-tui（T0a-1 骨架）
+#
+# 依赖白名单（Issue #4 §4.2）：shell-tui = [protocol]
+[package]
+name = "soxbot-shell-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shell TUI：终端界面与流式渲染（骨架占位）"
+
+[lints]
+workspace = true
+
+[dependencies]
+soxbot-protocol = { path = "../protocol" }

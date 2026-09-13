@@ -1,0 +1,55 @@
+//! `soxbot-core`：会话、指令装配、Provider、工具与 agent 执行循环。
+//!
+//! 依赖方向（Issue #4 §4.2）：**core → host**。
+//!
+//! 骨架占位：五个模块目录按 Issue #4 §4.1 建立（`session/ prompt/ provider/ tools/ agent/`），
+//! 具体实现属 T3/T4/T5/T6/T12（Epic #3 §6.1），T0a 只建立结构与依赖方向。
+#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
+
+pub mod agent;
+pub mod prompt;
+pub mod provider;
+pub mod session;
+pub mod tools;
+
+/// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
+pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+
+/// 占位版本号，须与工作区版本一致（Issue #4 §4.1：`0.1.0-dev`）。
+pub const PLACEHOLDER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 依赖方向契约（Issue #4 §4.2）：本 crate 允许的内部依赖集合（core → host）。
+pub const ALLOWED_INTERNAL_DEPS: [&str; 1] = [soxbot_host::CRATE_NAME];
+
+/// 骨架期模块清单（Issue #4 §4.1：`session/ prompt/ provider/ tools/ agent/`）。
+pub const MODULES: [&str; 5] = [
+    session::NAME,
+    prompt::NAME,
+    provider::NAME,
+    tools::NAME,
+    agent::NAME,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TC-AC1-2：骨架 crate 可编译、可测试，且身份与占位版本符合 Issue #4 §4.1 约定。
+    #[test]
+    fn tc_ac1_2_skeleton_identity() {
+        assert_eq!(CRATE_NAME, "soxbot-core");
+        assert_eq!(PLACEHOLDER_VERSION, "0.1.0-dev");
+    }
+
+    /// TC-AC2-1：依赖方向契约——core 的唯一内部依赖是 host。
+    #[test]
+    fn tc_ac2_1_core_deps_are_host_only() {
+        assert_eq!(ALLOWED_INTERNAL_DEPS, ["soxbot-host"]);
+    }
+
+    /// TC-AC1-2：Issue #4 §4.1 要求的五个模块目录均已建立且可达。
+    #[test]
+    fn tc_ac1_2_core_module_layout() {
+        assert_eq!(MODULES, ["session", "prompt", "provider", "tools", "agent"]);
+    }
+}

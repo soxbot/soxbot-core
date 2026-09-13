@@ -1,0 +1,14 @@
+# soxbot-protocol（T0a-1 骨架）
+#
+# 依赖白名单（Issue #4 §4.2）：protocol 无内部依赖（协议层不得依赖实现层）。
+[package]
+name = "soxbot-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shell 契约协议：IDL、帧编解码、版本协商（骨架占位）"
+
+[lints]
+workspace = true
+
+[dependencies]

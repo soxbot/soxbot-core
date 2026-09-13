@@ -1,0 +1,26 @@
+# soxbot workspace（Issue #4 · T0a-1）
+#
+# 设计依据：Epic #3 §4.1（crate 划分与依赖方向）；Issue #4 §4.2（依赖白名单）
+# 允许的依赖方向：cli / shell-tui → protocol → runtime → core → host
+# 依赖白名单（唯一允许集，由 scripts/check-deps.sh 机械断言）：
+#   host       = []
+#   protocol   = []
+#   core       = [host]
+#   runtime    = [core, protocol, host]
+#   shell-tui  = [protocol]
+#   cli        = [protocol, runtime]
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.96"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"

@@ -1,0 +1,21 @@
+# soxbot-cli（T0a-1 骨架）
+#
+# 依赖白名单（Issue #4 §4.2）：cli = [protocol, runtime]
+# 可执行入口名：soxbot（`soxbot --version` → 占位值 0.1.0-dev）
+[package]
+name = "soxbot-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "CLI 入口（骨架占位）"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "soxbot"
+path = "src/main.rs"
+
+[dependencies]
+soxbot-protocol = { path = "../protocol" }
+soxbot-runtime = { path = "../runtime" }
