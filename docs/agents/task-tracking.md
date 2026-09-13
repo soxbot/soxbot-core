@@ -123,6 +123,6 @@ flowchart LR
 同步方式使用 `gh` CLI（禁止 GitHub Actions）：
 
 ```bash
-gh issue comment <ID> --repo soxbot/soxbot-core --body-file /tmp/issue-<ID>-update.md
-gh issue edit <ID> --repo soxbot/soxbot-core --body-file /tmp/issue-<ID>.md
+gh issue comment <ID> --repo <owner>/<repo> --body-file /tmp/issue-<ID>-update.md
+gh issue edit <ID> --repo <owner>/<repo> --body-file /tmp/issue-<ID>.md
 ```

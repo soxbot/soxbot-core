@@ -7,7 +7,7 @@
 | # | 红线 | 判定证据 | 后果 |
 | --- | ------ | ---------- | ------ |
 | R1 | 使用 GitHub Actions 或任何托管 CI pipeline | 存在 `.github/workflows/` 目录或任何 CI 配置 | 立即删除；按流程事故记录 |
-| R2 | Co-authored-by / 共同作者 / 伪造提交身份 | `git log` 中出现 `Co-authored-by` 或非 `liangbo-odn` 身份 | 重写提交；按流程事故记录 |
+| R2 | Co-authored-by / 共同作者 / 伪造提交身份 | `git log` 中出现 `Co-authored-by` 或非业主指定身份 | 重写提交；按流程事故记录 |
 | R3 | 无 Issue 提交代码 | 提交未关联 Issue 编号 | 补 Issue 或回退提交 |
 | R4 | 跳过 S2 Issue 评审 | 无 `issue-reviewer` 报告 | 补评审；禁止进入 S4 |
 | R5 | 未经业主批准进入 S4 | 无业主批准记录 | 停止实现，回到 S3 |

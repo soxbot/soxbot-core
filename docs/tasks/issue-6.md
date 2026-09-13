@@ -142,12 +142,28 @@ flowchart LR
 | --- | --- | --- |
 | R1 | EVIDENCE §2.5 逐文件行与 `total` 用**同一时点**重测整块替换（原仅改 total，块内自相矛盾 1619≠1925） | ✅ 已修（top1 11 行 / top2 12 行；逐文件与实测逐条核对通过） |
 | N1 | 契约第 7 行 `close` 补返回值 `-> bool`（与其余 6 项一致，原型实际返回 bool） | ✅ 已修 |
-| **F6** | 删除 `run_sqlite_available` 或移除 `#![allow(dead_code)]` | ❌ **判定为评审误判，不予处置**——见下方说明 |
+| **F6** | 删除 `run_sqlite_available` 或移除 `#![allow(dead_code)]` | ✅ **已修复（但修法不同）**：两种建议办法均不可行；按**仓库自有约定**补 `TODO(remove-allow)` 标记后 `ci-check` 通过——见下方**自我纠正** |
 | n2 | T3 须用**绑定参数 SQL**，不得沿用 `sqlite3_bin()` 的 CLI 拼接模式 | ⏳ 写入 T3 立案要求 |
 | T3 交接 | ADR-015 ★「`interrupted` 全链恢复」后置项须由 T3 Issue 正文显式承接（引用条目 + 列入 AC） | ⏳ 写入 T3 立案要求 |
 | 归档 | 关闭 Issue #6、`docs/tasks` 终态同步、勾选 Issue §8 Checklist | ⏳ 待执行 |
 
-### F6 的处置理由（**技术反驳，非回避**）
+### F6 的处置理由（**初判为评审误判 → 经完整门禁复核后自我纠正**）
+
+**★ 自我纠正（2026-09-13，执行 Issue #8 时发现）**
+
+S7 建议的两种办法（删 `run_sqlite_available` / 移除 `#![allow(dead_code)]`）**确实都不可行**（下方证据成立）；但**由此得出"无需处置"的结论是错的**。
+
+仓库 `gate.sh ci-check` **自有规则**要求二者**配对**：
+
+```text
+[FAIL] 标注不成对：spikes/session-state-model/top{1,2}/tests/util/mod.rs（#![allow(dead_code)]=1 / TODO(remove-allow)=0）
+```
+
+→ **评审方的观察是对的，只是它给的补救办法都不对；正确修法是仓库已规定的第三种：补 `TODO(remove-allow)` 标记。** 已补，`ci-check` 与 `gate.sh all` 转为通过（`passed=4 failed=0 not_implemented=4`）。
+
+**连带发现（同类问题）**：该失败**由 T0b-3 引入且从未被发现**——当时只跑了针对性检查（`cargo test` / `clippy`），**没跑完整 `gate.sh all`**。这与 **PA-1 属同一类失误**：**用局部检查替代整体门禁**。
+
+---
 
 S7 建议「删除 `run_sqlite_available` 或移除 `#![allow(dead_code)]`」。实测执行后 `cargo clippy --all-targets -D warnings` **失败**：
 

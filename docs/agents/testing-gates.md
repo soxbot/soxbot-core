@@ -21,7 +21,7 @@
 
 - 所有门禁**必须可本地或自建 runner 执行**；禁止 GitHub Actions 或任何托管 CI pipeline。
 - 门禁命令必须写入 Issue 与 `docs/tasks/issue-{ID}.md`，保证任何人可复跑。
-- 工具链具体选型在技术栈确定后写入 [docs/deploy/](../deploy/README.md) 与项目脚本。
+- 工具链具体选型在技术栈确定后写入 项目内 `docs/deploy/` 与项目脚本。
 
 ## 2. 覆盖率要求
 

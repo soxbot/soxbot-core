@@ -67,7 +67,7 @@ flowchart TD
 Issue 创建方式（**不使用 GitHub Actions，仅用 `gh` CLI**）：
 
 ```bash
-gh issue create --repo soxbot/soxbot-core \
+gh issue create --repo <owner>/<repo> \
   --title "<type>(<scope>): <中文标题>" \
   --label "epic|feature|bug" \
   --body-file /tmp/issue-<slug>.md
@@ -86,7 +86,7 @@ gh issue create --repo soxbot/soxbot-core \
 调用示例（主 Agent 侧）：
 
 ```text
-subagent({ agent: "issue-reviewer", task: "评审 https://github.com/soxbot/soxbot-core/issues/12" })
+subagent({ agent: "issue-reviewer", task: "评审 https://github.com/<owner>/<repo>/issues/12" })
 ```
 
 子 Agent 遇到无法决定的事项使用 `contact_supervisor`（`reason: "need_decision"`）上报；主 Agent 汇总后向业主提问，并用 `subagent_supervisor({ action: "reply", ... })` 回复。

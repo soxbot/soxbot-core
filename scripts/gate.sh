@@ -2,7 +2,7 @@
 # ============================================================================
 # gate.sh —— soxbot 门禁总入口（Issue #4 · T0a-3 · §4.3）
 #
-# 子命令：all | unit | coverage | conformance | smoke | perf | e2e | ci-check
+# 子命令：all | unit | coverage | conformance | smoke | perf | e2e | ci-check | standard
 #
 # 三态语义（判据唯一真相源 = Issue #4 §4.3「逐门禁『已实现』判据表」；
 #           测量规格唯一真相源 = Epic #3 §4.11）：
@@ -31,8 +31,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}" || exit 2
 
-GATES_ALL="unit coverage conformance smoke perf e2e ci-check"
-EXPECTED_GATE_COUNT=7
+GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard"
+EXPECTED_GATE_COUNT=8
 
 PASSED=0
 FAILED=0
@@ -50,6 +50,7 @@ usage() {
   perf         Epic §4.11 四类指标测量 harness（T11/T2 起）
   e2e          端到端脚本 + 目标文件 diff 断言（T13 起）
   ci-check     7 类已知 CI 路径不存在（R1）+ allow 清单检查
+  standard     全局标准副本与仓库真源无漂移（Issue #8；scripts/check-standard-drift.sh）
 
 判据表（唯一真相源）: Issue #4 §4.3；测量规格: Epic #3 §4.11
 allow 清单强制模式: GATE_ALLOW_LIST_STRICT=1 scripts/gate.sh ci-check
@@ -66,6 +67,7 @@ gate_criteria() {
   smoke) printf '冒烟脚本 + Epic §4.11 的断言点齐备（T13 起）' ;;
   perf) printf 'Epic §4.11 的四类指标测量 harness 齐备（T11/T2 起）' ;;
   e2e) printf '端到端脚本 + 目标文件 diff 断言（T13 起）' ;;
+  standard) printf '映射表 + 漂移检查脚本可运行（scripts/standard-map.txt + scripts/check-standard-drift.sh）' ;;
   *) printf '未登记的判据' ;;
   esac
 }
@@ -290,6 +292,21 @@ EOF
 }
 
 # -------------------------------------------------------------------- 调度器
+probe_standard() {
+  local map="${ROOT_DIR}/scripts/standard-map.txt" chk="${ROOT_DIR}/scripts/check-standard-drift.sh" n
+  [ -f "$map" ] || { printf '缺少映射表 scripts/standard-map.txt\n'; return 1; }
+  [ -s "$map" ] || { printf '映射表为空 scripts/standard-map.txt\n'; return 1; }
+  [ -x "$chk" ] || { printf '漂移检查脚本不可执行 scripts/check-standard-drift.sh\n'; return 1; }
+  n="$(grep -cvE '^[[:space:]]*(#|$)' "$map" || true)"
+  if [ "${n:-0}" -lt 1 ]; then printf '映射表无有效条目 → fail-closed\n'; return 1; fi
+  printf '映射条目 %s 条；全局目录 %s\n' "$n" "${PI_AGENT_DIR:-$HOME/.pi/agent}"
+  return 0
+}
+
+run_standard() {
+  "${ROOT_DIR}/scripts/check-standard-drift.sh"
+}
+
 execute_gate() {
   local gate="$1" fn_id probe_out probe_rc
   fn_id="${gate//-/_}"
@@ -361,7 +378,7 @@ all)
   run_all
   exit $?
   ;;
-unit | coverage | conformance | smoke | perf | e2e | ci-check)
+unit | coverage | conformance | smoke | perf | e2e | ci-check | standard)
   run_one "$1"
   exit $?
   ;;

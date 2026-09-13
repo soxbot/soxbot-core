@@ -1,3 +1,5 @@
+// TODO(remove-allow): 本模块被多个 test binary 共享，每个 binary 只用到其中一部分，
+// 故各编译单元都会把其余辅助函数判为 dead_code。待 M1a 收口时改为按需导入后移除该 allow。
 #![allow(dead_code)]
 //! 测试共用工具：产物目录、`sqlite3` CLI 调用（**不引入 `rusqlite`**，见 EVIDENCE.md 的口径说明）。
 //!

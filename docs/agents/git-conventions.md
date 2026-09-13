@@ -4,17 +4,19 @@
 
 | 项 | 值 |
 | ---- | ----- |
-| remote | `git@github.com:soxbot/soxbot-core.git` |
-| user.name | `liangbo-odn` |
-| user.email | `liangbo@onedotnet.com` |
+| remote | 项目 `origin`（由业主提供；形如 `git@github.com:<owner>/<repo>.git`） |
+| user.name | 业主指定；本机默认 `liangbo-odn` |
+| user.email | 业主指定；本机默认 `liangbo@onedotnet.com` |
 
-初始化：
+初始化（每个新项目一次，`<REMOTE_URL>` 由业主提供）：
+
+> **本文件是通用标准。具体项目的取值（remote / 身份）见该项目的 `AGENTS.md`。**
 
 ```bash
 git init -b main
-git remote add origin git@github.com:soxbot/soxbot-core.git
-git config user.name "liangbo-odn"
-git config user.email "liangbo@onedotnet.com"
+git remote add origin <REMOTE_URL>
+git config user.name "<GIT_USER>"
+git config user.email "<GIT_EMAIL>"
 ```
 
 硬性要求：
@@ -23,6 +25,8 @@ git config user.email "liangbo@onedotnet.com"
 2. 不配置全局身份以外的替代身份；如发现其他身份提交，必须重写（rebase/amend）后再推送。
 3. `push` / PR / merge 由主 Agent 执行；子 Agent 只能本地 `add`/`commit`。
 4. 禁止 `git push --force`（`--force-with-lease` 亦须业主批准），禁止对 `main` 直接强推。
+
+**身份来源优先级**：项目本地 `git config` > 全局 `git config`。提交前必须用 `git config user.name` / `user.email` 核对，禁止使用非业主身份提交。
 
 ## 2. 分支模型
 
@@ -159,8 +163,8 @@ flowchart LR
 
 ```bash
 # 初始化（仅首次）
-git init -b main && git remote add origin git@github.com:soxbot/soxbot-core.git
-git config user.name "liangbo-odn" && git config user.email "liangbo@onedotnet.com"
+git init -b main && git remote add origin <REMOTE_URL>
+git config user.name "<GIT_USER>" && git config user.email "<GIT_EMAIL>"
 
 # 分支
 git switch -c feat/12-scheduler-retry
@@ -170,12 +174,12 @@ git add -A && git commit -m "feat(scheduler): 增加任务重试与退避策略 
 
 # 推送与 PR
 git push -u origin feat/12-scheduler-retry
-gh pr create --repo soxbot/soxbot-core --base main \
+gh pr create --repo <owner>/<repo> --base main \
   --title "feat(scheduler): 增加任务重试与退避策略 (#12)" \
   --body-file /tmp/pr-12.md
 
 # 合并（评审干净后）
-gh pr merge <PR-ID> --repo soxbot/soxbot-core --squash --delete-branch
+gh pr merge <PR-ID> --repo <owner>/<repo> --squash --delete-branch
 ```
 
 ## 7. 禁止事项速查
