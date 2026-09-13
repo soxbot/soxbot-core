@@ -9,7 +9,8 @@
 | 版本 | 变更 | 依据 |
 |------|------|------|
 | v1 | 7 项 spike（SP1–SP7）+ M1–M7 | 初版 |
-| **v2（当前）** | **SP7（CJK IME）取消**——原生控件使 IME 不再是风险项；**SP6 转化**为「各平台原生打包/签名/公证基线」，折叠进 M2/M6 里程碑 Epic，**不单独立案**（避免孤儿 Issue）；**SP2 由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 取代**（细化为两条候选渲染路径的对比） | [adr-013](adr-013-ui-strategy-native-per-platform.md)；Issue #1 关闭并重新立案为 Issue #2 |
+| **v2** | **SP7（CJK IME）取消**——原生控件使 IME 不再是风险项；**SP6 转化**为「各平台原生打包/签名/公证基线」，折叠进 M2/M6 里程碑 Epic，**不单独立案**（避免孤儿 Issue）；**SP2 由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 取代**（细化为两条候选渲染路径的对比） | [adr-013](adr-013-ui-strategy-native-per-platform.md)；Issue #1 关闭并重新立案为 Issue #2 |
+| **v3（当前）** | **M1 内部拆为 M1a/M1b/M1c**（M1a 最小可用闭环、M1b 可靠干活、M1c 可扩展自用，见 [Issue #3](https://github.com/soxbot/soxbot-core/issues/3)）；**SP5 分期**（前缀稳定 → M1a；cache hit 率与成本量化 → M1b）；**SP1 口径**（M1a 以 Rust↔Rust 实测过阈值，跨语言一致性验证 → M2 前） | Issue #3 立案（S1）+ 业主决议 |
 
 ## 背景
 
@@ -28,11 +29,11 @@
 
 | Spike | 内容 | 通过标准 | 阻塞 |
 | ------- | ------ | ---------- | ------ |
-| **SP1** 协议往返 | Rust daemon ↔ JVM（或 Dart）客户端；流式事件/取消/背压 | 首事件延迟 < 30ms；1000 events/s 无丢失；取消后 100ms 内停止且无残留任务 | M2 |
+| **SP1** 协议往返 | Rust daemon ↔ JVM（或 Dart）客户端；流式事件/取消/背压 | 首事件延迟 < 30ms；1000 events/s 无丢失；取消后 100ms 内停止且活动任务数=0（**M1a 以 Rust↔Rust 实测**；跨语言 → M2 前） | M1a / M2 |
 | **SP2** 预览渲染与音画同步 | VideoToolbox 解码 → `CVPixelBuffer` → GPU 纹理（力争零拷贝） | 1080p60 稳定播放，CPU 占用可接受；60 秒多轨跳转漂移 < 1 帧 | **已由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 取代** |
 | **SP3** 时间线 UI 性能 | 500 片段 + 波形 + 缩放/拖拽；视频画面嵌入 UI 树 | 交互保持 60fps；嵌入路径可用（原生 surface 或共享纹理） | M5 |
 | **SP4** 办公预览链路 | 生成 OOXML → LibreOffice headless → PDF → UI 渲染 | 保真度达可接受基线；单文件转换 < 3s；下载策略与包体可控 | M3 |
-| **SP5** 提示缓存稳定性 | 同一会话在 desktop/mobile 能力变体下的 system prompt 前缀 | 前缀稳定；cache hit 率与成本差异可量化 | M1 |
+| **SP5** 提示缓存稳定性 | 同一会话在 desktop/mobile 能力变体下的 system prompt 前缀 | 前缀稳定（M1a 可判定）；cache hit 率与成本差异可量化（M1b） | M1a / M1b |
 | **SP6** 打包与冷启动 | CMP 专属（jlink/AppCDS），**已随方案否决而取消**；转化为「各平台原生打包/签名/公证基线」，折叠进 M2/M6 Epic | 各平台原生产物可签名、可启动、体积可接受 | **取消（转化）** |
 | ~~**SP7**~~ CJK IME 与文本渲染 | ~~中文输入法组合输入、候选框定位、字体回退、HiDPI~~ | — | **取消**（原生控件使其不再是风险项，见 adr-013） |
 

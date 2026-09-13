@@ -168,6 +168,8 @@
 | 里程碑 | 本契约覆盖的部分 |
 | -------- | ------------------ |
 | **M1**（core + TUI + Runtime） | **M1 = CLI/TUI 达到 pi agent 规模**（§5 全部子命令 + §6 全部参数 + §7 全部命令），**不额外增加 GUI 级功能**。core 内部保留 Run/Artifact/Role 概念与 [multi-agent.md](multi-agent.md) §4 的结构预留，但**表面不暴露** |
+
+> **M1 内部分期（自 Issue #3 起）**：**M1a** 最小可用闭环（协议 + Runtime + 会话 + 模型 + 工具 + TUI，含 `-a/--approve`）→ **M1b** 可靠干活（Run 图 / Artifact 库 / 完整审批 / `web`·`fetch`）→ **M1c** 可扩展自用（技能 / MCP / 角色 / 其余 CLI 面）。每期的子集边界在对应 Epic 内声明。
 | **M2**（GUI 外壳） | `soxbot gui`；会话侧栏、设置界面、审批中心雏形 |
 | **M3**（Office Desk） | 产物库、文档预览与编辑（转换后查看）、任务图/进度面板 |
 | **M4**（Drawer / 多 agent） | 资产编辑（图片）、编排配置与多 agent 可视化、Swarm |
