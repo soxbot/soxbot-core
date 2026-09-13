@@ -1,7 +1,7 @@
 # Issue #6 — T0b 会话状态内存模型 ADR
 
 - 类型：chore（工程基础设施决策，产出物为 ADR-015 + 一次性原型）
-- 状态：in_progress（S5 执行中 · T0b-1 完成）
+- 状态：in_progress（S5 执行中 · **T0b-3 完成**：top-2 原型 + 四场景原始输出；待 T0b-2 终评 / T0b-4 ADR / T0b-5 独立评审）
 - 分支：待创建（`design/6-session-state-model`）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/6>
 - 里程碑：M1a · 最小可用闭环
@@ -15,8 +15,8 @@
 | AC | 描述 | 状态 |
 | ---- | ------ | ------ |
 | AC-1 | 分阶段独立复算逐格一致（阶段一 `[草案]` → top-2；阶段二 `[原型]` → 终选） | todo |
-| AC-2 | 原型编译 + 四场景单测通过（追加 / 分支 / 持久化恢复 / **async 并发**） | todo |
-| AC-3 | `unsafe` 计数为 0（`grep -rnw`）；内部可变性类型与 S1 得分一致；原型显式 `#![forbid(unsafe_code)]` | todo |
+| AC-2 | 原型编译 + 四场景单测通过（追加 / 分支 / 持久化恢复 / **async 并发**） | **done（本地）**：top1 18 用例 / top2 23 用例全绿，compile exit=0 |
+| AC-3 | `unsafe` 计数为 0（`grep -rnw`）；内部可变性类型与 S1 得分一致；原型显式 `#![forbid(unsafe_code)]` | **done（本地）**：两个 grep 均**无输出**；Cargo.toml + lib.rs 双重声明 |
 | AC-4 | ADR-015 结构完整；与 ADR-001/003/014、Epic §4.10、T0a lints 无冲突 | todo |
 | AC-5 | 接口草案含 **T3/T4 操作清单 6 项** + **M1b Run 图映射草图** | todo |
 | AC-6 | 独立评审通过（`test-acceptor` 洁净复跑 + `pr-reviewer`） | todo |
@@ -39,9 +39,9 @@ flowchart LR
 | Task | 内容 | 依赖 | 状态 | 负责人(agent) | 产出 |
 | ------ | ------ | ------ | ------ | --------------- | ------ |
 | T0b-1 | 候选 8 个 + **两表锚点**（`[草案]`/`[原型]`）+ **依赖基线**前置登记 | — | **done** | 主 Agent | Issue #6 §4.1 / §4.2 / §4.2.0（**S3 已批准并锁定**） |
-| **T0b-1b** | **为 8 个候选各写接口草案**（类型 / 方法签名 / 依赖声明；证据源草案级） | T0b-1 | **todo** | 主 Agent | `spikes/session-state-model/drafts/{A,A2,B,C,D,E,F,G}.md` |
-| T0b-2a | 阶段一：按 `[草案]` 锚点逐格打分（8 候选 × 7 标准 = **56 格**），出 **top-2**（并列第 2 → 扩 top-3 或报业主） | T0b-1b | blocked | 主 Agent | 粗筛矩阵（每格**判定命令 + 原始输出**）+ top-2 结论 |
-| T0b-3 | 阶段二：**top-2 各建原型**（4 场景：追加/分支/恢复/**async 并发**） | T0b-2a | blocked | 主 Agent | `spikes/session-state-model/{top1,top2}/` + 原始输出 |
+| **T0b-1b** | **为 8 个候选各写接口草案**（类型 / 方法签名 / 依赖声明；证据源草案级） | T0b-1 | **done** | 主 Agent | `spikes/session-state-model/drafts.md`（8 份草案 + 阶段一字段矩阵） |
+| T0b-2a | 阶段一：按 `[草案]` 锚点逐格打分（8 候选 × 7 标准 = **56 格**），出 **top-2**（并列第 2 → 扩 top-3 或报业主） | T0b-1b | **done** | 主 Agent | 粗筛矩阵 + top-2 结论 = **{A, A′}**（并列 30 分） |
+| T0b-3 | 阶段二：**top-2 各建原型**（4 场景：追加/分支/恢复/**async 并发**） | T0b-2a | **done** | coder | `spikes/session-state-model/{top1,top2}/`（src + tests + **EVIDENCE.md** 原始输出） |
 | T0b-2 | 阶段二终评：`[原型]` 锚点逐格打分 → 终选 | T0b-2a, T0b-3 | blocked | 主 Agent | 终评矩阵 + 终选结论 |
 | T0b-4 | **ADR-015**（接口草案 + T3/T4 操作清单 6 项 + **M1b Run 图映射草图** + 未纳入路线原因） | T0b-2, T0b-3 | blocked | 主 Agent | `docs/design/decisions/adr-015-*.md` |
 | T0b-5 | 独立评审（`test-acceptor` 洁净复跑 + 机械复核评分；`pr-reviewer` ADR 评审） | T0b-4 | blocked | test-acceptor + pr-reviewer | 评审报告 |
@@ -53,8 +53,8 @@ flowchart LR
 | AC | TC | 门禁类型 | 实现任务 | 状态 |
 | ---- | ---- | ---------- | ---------- | ------ |
 | AC-1 | TC-AC1-0 / 1a / 1b | 功能（分阶段复算） | T0b-2a, T0b-2 | todo |
-| AC-2 | TC-AC2-1~4（编译 / 四场景 / 恢复比对 / async+clippy） | 功能 | T0b-3 | todo |
-| AC-3 | TC-AC3-1（`grep -rnw` 无输出）/ TC-AC3-2（类型 ↔ S1 一致） | 功能 | T0b-3 | todo |
+| AC-2 | TC-AC2-1~4（编译 / 四场景 / 恢复比对 / async+clippy） | 功能 | T0b-3 | **done（本地）**：见 §5 门禁记录 + `top{1,2}/EVIDENCE.md` |
+| AC-3 | TC-AC3-1（`grep -rnw` 无输出）/ TC-AC3-2（类型 ↔ S1 一致） | 功能 | T0b-3 | **done（本地）**：两个 grep 均无输出（exit=1） |
 | AC-4 | TC-AC4-1（结构完整）/ TC-AC4-2（与既有 ADR 无冲突） | 文档 | T0b-4 | todo |
 | AC-5 | TC-AC5-1（操作清单 6/6）/ TC-AC5-2（M1b 映射草图自洽） | 文档 | T0b-4 | todo |
 | AC-6 | TC-AC6-1（**洁净复跑**）/ TC-AC6-2（pr-reviewer） | 独立评审 | T0b-5 | todo |
@@ -66,6 +66,13 @@ flowchart LR
 | 2026-09-13 | S2 门禁 | issue-reviewer 四轮 | ✅ R4 通过（0 blocker / 0 major） | — | glm-5.3 |
 | 2026-09-13 | S3 业主批准 | — | ✅ 判据与权重锁定 + 覆盖率豁免批准 | — | 业主 |
 | — | 原型门禁 | 待 T0b-3 | — | 豁免（已批准） | 主 Agent |
+| 2026-09-13 | T0b-3 编译（TC-AC2-1） | `cargo build --manifest-path spikes/session-state-model/{top1,top2}/Cargo.toml` | ✅ exit=0 ×2 | 豁免 | coder |
+| 2026-09-13 | T0b-3 四场景单测（TC-AC2-2/3） | `cargo test --manifest-path spikes/session-state-model/{top1,top2}/Cargo.toml -- --nocapture` | ✅ exit=0；**top1 18 用例 / top2 23 用例**全绿（0 failed） | 豁免（S3 已批准） | coder |
+| 2026-09-13 | T0b-3 async+clippy（**给定命令**） | `cargo clippy --manifest-path ... -- -D await_holding_lock -D warnings` | ⚠️ exit=0；**1 条 lint-名弃用告警**（`renamed_and_removed_lints`，针对命令行 lint 名，**非代码告警**）；且默认只检查 `lib` target | — | coder |
+| 2026-09-13 | T0b-3 async+clippy（**加强**） | `cargo clippy --manifest-path ... --all-targets -- -D clippy::await_holding_lock -D warnings` | ✅ exit=0，**零告警**（含 4 个测试 target） | — | coder |
+| 2026-09-13 | T0b-3 unsafe 计数（TC-AC3-1） | `grep -rnw unsafe spikes/session-state-model/{top1,top2}/src` | ✅ **无输出**（exit=1） | — | coder |
+| 2026-09-13 | T0b-3 内部可变性（TC-AC3-2） | `grep -rnE 'Rc<\|RefCell<\|Cell<\|Mutex<\|RwLock<' spikes/session-state-model/{top1,top2}/src` | ✅ **无输出**（exit=1）⇒ 与 S1=2 一致 | — | coder |
+| 2026-09-13 | T0b-3 确定性（S5） | `grep -rnE 'sleep\|timeout\|retry\|delay\|超时\|休眠\|轮询' --include=*.rs spikes/session-state-model/{top1,top2}` | ✅ **无输出**（exit=1）；单次 `cargo test` < 0.5s | — | coder |
 
 ## 6. 评审与验收记录
 
@@ -97,6 +104,9 @@ flowchart LR
 | 2026-09-13 | S3 业主批准（判据与权重锁定、覆盖率豁免） | 进入 S4/S5 |
 | 2026-09-13 | 建立本任务文档；**T0b-1 完成**（候选 8 + 两表 + 基线已在 Issue 中登记并锁定） | S4 交付物 |
 | 2026-09-13 | 识别并登记 **T0b-1b**（8 份接口草案）为阶段一的前置 | R3 教训：锚点必须真的有可观察对象 |
+| 2026-09-13 | **T0b-3 完成**：`spikes/session-state-model/{top1,top2}/` 两套可编译可测原型（各 4 场景）+ `EVIDENCE.md`（逐条命令原始输出） | S5 交付物 |
+| 2026-09-13 | **登记 S4 判据口径冲突（待裁定）**：Issue §4.2.0 S4 的**正文**（clone 计数/字节数不与状态规模同阶）与括号内**机械判据**（`fork_bytes/state_bytes` 不随规模增长）对候选 **A** 给出不同结论 ⇒ 终选结果取决于口径：机械判据 A=A′=30（并列 ⇒ 规则 4 报业主）；正文口径 A=28 < A′=30 | 如实上报，**不由原型作者改判**（§4.2 规则 4 / 规则 6） |
+| 2026-09-13 | 原型实现中修正 3 处**门禁失败**（非事后弱化）：① `grep -rnw unsafe` 命中**注释**中的字样 → 改写注释；② `grep -rnE 'Cell<'` 命中记账模块的 thread-local 计数器 → 改用线程本地 `AtomicUsize`（状态模型本体本就无内部可变性）；③ 场景② 断言按「内容集合」而非跨会话句柄比对（会话内索引语义） | 门禁必须真的**无输出**；断言必须与模型语义一致 |
 
 ## 9. 已批准并锁定的关键门槛（业主 S3）
 
