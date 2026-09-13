@@ -1,7 +1,7 @@
 # Issue #6 — T0b 会话状态内存模型 ADR
 
 - 类型：chore（工程基础设施决策，产出物为 ADR-015 + 一次性原型）
-- 状态：in_progress（**T0b-5 完成**：独立洁净复跑评审 ✅ 评级 **B（86/100，有条件）**；F1 必修项待主 Agent 修正 ADR 后复核；之后 S7）
+- 状态：in_progress（**T0b-1~T0b-5 全部完成**；S6 独立验收 ✅ **B（86/100）GO**；S7 独立评审 ✅ 完成——0 blocker / 3 major（M1/M2/M3）已修；待 S8 归档）
 - 分支：待创建（`design/6-session-state-model`）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/6>
 - 里程碑：M1a · 最小可用闭环
@@ -14,12 +14,12 @@
 
 | AC | 描述 | 状态 |
 | ---- | ------ | ------ |
-| AC-1 | 分阶段独立复算逐格一致（阶段一 `[草案]` → top-2；阶段二 `[原型]` → 终选） | **T0b-5 复算结论**：阶段一 56 格全部机械可导出且与 drafts.md 一致；阶段二 S4 经独立探针证实（A∝N→S4=1、A′恒定→S4=2，终选 A′ 成立）；**S6 格存在分歧（作者 2 / 复算 0，规则 5 取低分后 A′=26 > A=24 中选不变）——分歧格待登记（F1）** |
+| AC-1 | 分阶段独立复算逐格一致（阶段一 `[草案]` → top-2；阶段二 `[原型]` → 终选） | **T0b-5 复算结论**：阶段一 56 格全部机械可导出且与 drafts.md 一致；阶段二 S4 经独立探针证实（A∝N→S4=1、A′恒定→S4=2，终选 A′ 成立）；**S6 格分歧已登记**（作者 2 / 复算 0，规则 5 取低分 → A′=26 > A=24，中选不变；见 ADR-015「S6 分歧格登记」） |
 | AC-2 | 原型编译 + 四场景单测通过（追加 / 分支 / 持久化恢复 / **async 并发**） | **done（本地）**：top1 18 用例 / top2 23 用例全绿，compile exit=0 |
 | AC-3 | `unsafe` 计数为 0（`grep -rnw`）；内部可变性类型与 S1 得分一致；原型显式 `#![forbid(unsafe_code)]` | **done（本地）**：两个 grep 均**无输出**；Cargo.toml + lib.rs 双重声明 |
-| AC-4 | ADR-015 结构完整；与 ADR-001/003/014、Epic §4.10、T0a lints 无冲突 | todo |
-| AC-5 | 接口草案含 **T3/T4 操作清单 6 项** + **M1b Run 图映射草图** | todo |
-| AC-6 | 独立评审通过（`test-acceptor` 洁净复跑 + `pr-reviewer`） | **test-acceptor ✅（B/86，有条件）**；pr-reviewer 待执行 |
+| AC-4 | ADR-015 结构完整；与 ADR-001/003/014、Epic §4.10、T0a lints 无冲突 | **done**：ADR-015 已建；「未纳入路线」章节已补（F3） |
+| AC-5 | 接口草案含 **T3/T4 操作清单** + **M1b Run 图映射草图** | **部分满足**：M1b 草图 ✅；清单**补为 7 项**（含 `close`，S7/M1）→ 仍缺 `interrupted` 全链（S7/M2，**显式登记为 T3 后置项**） |
+| AC-6 | 独立评审通过（`test-acceptor` 洁净复跑 + `pr-reviewer`） | **test-acceptor ✅（B/86，GO）**；**pr-reviewer ✅ 完成（需修改：0 blocker / 3 major 已修）** |
 
 ## 2. 依赖图（任务级）
 
@@ -42,9 +42,9 @@ flowchart LR
 | **T0b-1b** | **为 8 个候选各写接口草案**（类型 / 方法签名 / 依赖声明；证据源草案级） | T0b-1 | **done** | 主 Agent | `spikes/session-state-model/drafts.md`（8 份草案 + 阶段一字段矩阵） |
 | T0b-2a | 阶段一：按 `[草案]` 锚点逐格打分（8 候选 × 7 标准 = **56 格**），出 **top-2**（并列第 2 → 扩 top-3 或报业主） | T0b-1b | **done** | 主 Agent | 粗筛矩阵 + top-2 结论 = **{A, A′}**（并列 30 分） |
 | T0b-3 | 阶段二：**top-2 各建原型**（4 场景：追加/分支/恢复/**async 并发**） | T0b-2a | **done** | coder | `spikes/session-state-model/{top1,top2}/`（src + tests + **EVIDENCE.md** 原始输出） |
-| T0b-2 | 阶段二终评：`[原型]` 锚点逐格打分 → 终选 | T0b-2a, T0b-3 | blocked | 主 Agent | 终评矩阵 + 终选结论 |
-| T0b-4 | **ADR-015**（接口草案 + T3/T4 操作清单 6 项 + **M1b Run 图映射草图** + 未纳入路线原因） | T0b-2, T0b-3 | blocked | 主 Agent | `docs/design/decisions/adr-015-*.md` |
-| T0b-5 | 独立评审（`test-acceptor` 洁净复跑 + 机械复核评分；`pr-reviewer` ADR 评审） | T0b-4 | **test-acceptor 部分完成（B/86，有条件）**；pr-reviewer 待启动 | test-acceptor | `spikes/session-state-model/REVIEW-t0b5.md`（F1 必修项待主 Agent 修正 ADR 后复核） |
+| T0b-2 | 阶段二终评：`[原型]` 锚点逐格打分 → 终选 | T0b-2a, T0b-3 | **done** | 主 Agent | 终选 **A′**（两种 S6 口径下均最高：28<30、24<26） |
+| T0b-4 | **ADR-015**（接口契约 + T3/T4 操作清单 **7 项** + **M1b Run 图映射草图** + 未纳入路线原因） | T0b-2, T0b-3 | **done** | 主 Agent | `docs/design/decisions/adr-015-*.md` |
+| T0b-5 | 独立评审（`test-acceptor` 洁净复跑 + `pr-reviewer`） | T0b-4 | **done** | test-acceptor / pr-reviewer | `REVIEW-t0b5.md`（B/86 GO）+ `REVIEW-s7.md`（需修改，major 已修） |
 
 > **T0b-1b 是本次新增的子任务**：已批准的 `[草案]` 锚点要求"证据源 = ADR 接口草案文本"，因此**必须先把 8 份草案写出来**，否则阶段一评分没有可 grep 的对象（这正是 R3 blocker 的教训：锚点必须真的有可观察对象）。
 
@@ -52,12 +52,12 @@ flowchart LR
 
 | AC | TC | 门禁类型 | 实现任务 | 状态 |
 | ---- | ---- | ---------- | ---------- | ------ |
-| AC-1 | TC-AC1-0 / 1a / 1b | 功能（分阶段复算） | T0b-2a, T0b-2 | todo |
+| AC-1 | TC-AC1-0 / 1a / 1b | 功能（分阶段复算） | T0b-2a, T0b-2 | **done**（S6 分歧格已登记） |
 | AC-2 | TC-AC2-1~4（编译 / 四场景 / 恢复比对 / async+clippy） | 功能 | T0b-3 | **done（本地）**：见 §5 门禁记录 + `top{1,2}/EVIDENCE.md` |
 | AC-3 | TC-AC3-1（`grep -rnw` 无输出）/ TC-AC3-2（类型 ↔ S1 一致） | 功能 | T0b-3 | **done（本地）**：两个 grep 均无输出（exit=1） |
-| AC-4 | TC-AC4-1（结构完整）/ TC-AC4-2（与既有 ADR 无冲突） | 文档 | T0b-4 | todo |
-| AC-5 | TC-AC5-1（操作清单 6/6）/ TC-AC5-2（M1b 映射草图自洽） | 文档 | T0b-4 | todo |
-| AC-6 | TC-AC6-1（**洁净复跑**）/ TC-AC6-2（pr-reviewer） | 独立评审 | T0b-5 | todo |
+| AC-4 | TC-AC4-1（结构完整）/ TC-AC4-2（与既有 ADR 无冲突） | 文档 | T0b-4 | **done** |
+| AC-5 | TC-AC5-1（操作清单 7/7，含 `close`）/ TC-AC5-2（M1b 映射草图自洽） | 文档 | T0b-4 | **部分满足**（缺 `interrupted`，S7/M2 已登记为 T3 后置） |
+| AC-6 | TC-AC6-1（**洁净复跑**）/ TC-AC6-2（pr-reviewer） | 独立评审 | T0b-5 | **done** |
 
 ## 5. 门禁执行记录
 

@@ -58,7 +58,7 @@ $ git grep -n '/Users/' -- spikes docs  （跟踪文件）
 ## 3. 独立复跑（不采信任何自报）
 
 | 门禁 | 命令 | 结果 |
-|------|------|------|
+| ------ | ------ | ------ |
 | 单测 top1 | `cargo test`（top1） | ✅ exit=0：lib 10 + s1 3 + s2 2 + s3 2 + s4 1 = **18 用例 0 failed 0 ignored**（与 EVIDENCE/验收报告一致） |
 | 单测 top2 | `cargo test`（top2） | ✅ exit=0：lib 15 + s1 3 + s2 2 + s3 2 + s4 1 = **23 用例 0 failed 0 ignored** |
 | clippy 加强版 ×2 | `cargo clippy --all-targets -- -D clippy::await_holding_lock -D warnings`（top1/top2） | ✅ 均 exit=0、**零告警**（lint 名带 `clippy::` 前缀，规避 macOS 假失败坑） |
@@ -73,7 +73,7 @@ $ git grep -n '/Users/' -- spikes docs  （跟踪文件）
 ## 4. Findings
 
 | # | 严重度 | 位置 | 问题 | 证据 | 建议 |
-|---|--------|------|------|------|------|
+| --- | -------- | ------ | ------ | ------ | ------ |
 | M1 | **major** | `docs/design/decisions/adr-015-*.md`「接口契约」/ `spikes/session-state-model/drafts.md` | **接口契约未收录「关闭会话」**。Issue §3 AC-5 清单第 1 项 = 「创建 / **载入 / 关闭**会话」，且两原型**均已实现** `pub fn close(&mut self, SessionId) -> bool`（top1 `lib.rs:246`、top2 `lib.rs:367`，注释自称「操作 1：关闭会话」）——但 ADR 接口契约表（6 项）与 drafts.md 的 6 签名清单**均无 `close`**。AC-5 明文「必须逐项在**接口草案**中出现」；T3 作者按 ADR 契约落地会漏掉槽位回收/generation 失效语义 | `grep -n "close\|关闭" adr-015`：仅命中「tokio 关闭 time feature」；原型代码 `close()` 存在且被单测覆盖（`aborted_slot_reuse_*`） | ADR 接口契约补第 7 行 `close`（`(&mut self, SessionId) -> bool`，槽位回收 + generation 递增 ⇒ 陈旧句柄失效），与原型实现对齐 |
 | M2 | **major** | 同上 + 两原型 src | **恢复「含 interrupted 状态」全链缺失**。Issue §3 AC-5 清单第 4 项 = 「从持久化恢复（**含 `interrupted` 状态**）」；`grep -rn interrupted` 在 ADR-015、drafts.md、top1/src、top2/src **均无匹配**——既未实现、也未登记到「待验证/后置」，属 AC 子要求被静默丢弃 | `grep -rn interrupted docs/design/decisions/adr-015-*.md spikes/session-state-model/{drafts.md,top1/src,top2/src}` → 无输出 | 在 ADR「待验证/后置」显式登记（会话 interrupted 状态的表示与恢复语义 → T3），或补最小契约（如 `SlotStatus` 持久化映射）；不得无记录缺席 |
 | M3 | **major** | `docs/tasks/issue-6.md` §1/§3/状态头 | **本地唯一真相失真（R5）**：T0b-2、T0b-4 仍标 **blocked**，AC-4/AC-5 仍标 **todo**，状态头仍写「F1 必修项待主 Agent 修正 ADR 后复核；之后 S7」——而 ADR-015 已落地并被验收（61c3953）、F1/F2/F3/F5/F7 已闭环（ba7f169..170e095，含验收方「S7 放行 GO」）、S7 本评审已在执行。522b05f 曾更新该文件却未同步状态列 | 对照该文件 §3 任务表（T0b-4「blocked」）与 `git log --oneline -- docs/design/decisions/adr-015-*`（已 5 次修订） | S8 前全面刷新 §1 AC 表 / §3 任务表 / §4 映射表 / 状态头至真实状态；本案项目对「状态失实」有 −10 先例，不应复发 |

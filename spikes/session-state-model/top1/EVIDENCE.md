@@ -220,7 +220,7 @@ $ wc -l spikes/session-state-model/top1/src/*.rs
      109 spikes/session-state-model/top1/src/ledger.rs
      427 spikes/session-state-model/top1/src/lib.rs
      816 spikes/session-state-model/top1/src/persist.rs
-    1619 total
+    1925 total
 
 $ wc -l spikes/session-state-model/top1/tests/*.rs spikes/session-state-model/top1/tests/util/mod.rs
      138 spikes/session-state-model/top1/tests/scenario1_append.rs
