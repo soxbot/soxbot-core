@@ -1,0 +1,63 @@
+# 标准工作流的真源与生成物（同步 / 漂移检查）
+
+> 本文件说明：**标准工作流文档谁是唯一真源、谁是从它生成的副本、改完必须做什么**。
+> 目的：消除"双份维护"——那是文档与事实不一致（Q9 红线）的常见来源。
+
+## 1. 单一真源
+
+**仓库 `docs/` 下的标准文档是唯一真源**，用户级全局目录是**由它生成的副本**：
+
+| 真源（仓库内） | 生成物（用户级全局，默认 `~/.pi/agent/`） |
+| ------ | ------ |
+| `docs/agents/workflow.md` | `docs/agents/workflow.md` |
+| `docs/agents/roles.md` | `docs/agents/roles.md` |
+| `docs/agents/issue-guide.md` | `docs/agents/issue-guide.md` |
+| `docs/agents/testing-gates.md` | `docs/agents/testing-gates.md` |
+| `docs/agents/task-tracking.md` | `docs/agents/task-tracking.md` |
+| `docs/agents/git-conventions.md` | `docs/agents/git-conventions.md` |
+| `docs/agents/standard-sync.md`（本文件） | `docs/agents/standard-sync.md` |
+| `docs/principles/red-lines.md` | `docs/agents/red-lines.md` |
+
+映射表（唯一清单）：[`scripts/standard-map.txt`](../../scripts/standard-map.txt)（TAB 分隔；`#` 开头为注释）。
+
+**`AGENTS.md` 刻意不在映射内**：项目 `AGENTS.md` 是"项目落地与索引"，全局 `~/.pi/agent/AGENTS.md` 是"通用标准正文"——二者是**不同文档**，按设计**不逐字节相同**。
+
+**项目专有值不进标准**：具体项目的 remote / 提交身份写在**该项目的 `AGENTS.md`**；标准正文用 `<REMOTE_URL>` / `<GIT_USER>` 等占位。
+
+## 2. 两条硬规矩
+
+1. **全局侧禁止手工编辑**——会被漂移检查检出；且下次同步会覆盖。
+2. **改完真源必须同步**：运行 `scripts/sync-standard.sh`。否则 `gate.sh standard` 会失败——**这是设计意图，不是故障**。
+
+## 3. 命令
+
+```bash
+scripts/sync-standard.sh --dry-run     # 只看将变更哪些文件；不写盘、不建备份
+scripts/sync-standard.sh               # 同步（写盘前自动备份）
+scripts/check-standard-drift.sh        # 逐字节比对；有漂移则非零退出
+scripts/gate.sh standard               # 门禁形式（见 §4）
+```
+
+`PI_AGENT_DIR` 可覆盖全局目录；`STANDARD_MAP` 可覆盖映射表（三处口径一致：`sync` / `check` / `gate`）。
+
+## 4. 门禁语义
+
+`gate.sh standard` 采用三态：
+
+- **判据未满足**（映射表缺失/无有效条目/漂移检查脚本不可执行）→ `NOT IMPLEMENTED`
+- **判据满足但执行失败**（存在漂移、全局目录缺失）→ `FAIL`
+- **判据满足且执行通过**（零漂移）→ `PASS`
+
+两侧都防：既不允许"机制不存在却算通过"，也不允许"一律非零的哑巴门禁"。
+
+## 5. 溯源与回滚
+
+- **溯源清单**：`$AGENT_DIR/.standard-version`，记录 `repo_head`、`synced_at`、`backup_dir`、`allow_dirty`，以及**每个文件在 `HEAD` 中提交对象的 sha256**。
+- **为什么用提交对象而非工作区文件**：工作区可能含未提交改动；若按工作区取哈希，清单会声称一个**实际不存在的来源**（Issue #8 的 S6/F3 实例）。→ 因此 `sync-standard.sh` **默认拒绝**在真源有未提交改动时同步；确需时用 `--allow-dirty`（清单记 `allow_dirty=1` 并告警）。
+- **备份**：每次同步前把将被覆盖的全局文件备份到 `$AGENT_DIR/.standard-backup-<ts>/`。
+- **回滚**：从最近一次备份目录拷回，或 `git revert` 对应提交后重新同步。
+
+## 6. 相关流程
+
+- 修改标准文档属于**通用规则变更**，仍须走 Issue（R4）与 S6/S7 独立评审。
+- 门禁脚本本身：`scripts/gate.sh`（`standard` 判据）、`scripts/negative-tests.sh`（负向用例）。

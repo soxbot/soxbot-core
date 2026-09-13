@@ -293,7 +293,7 @@ EOF
 
 # -------------------------------------------------------------------- 调度器
 probe_standard() {
-  local map="${ROOT_DIR}/scripts/standard-map.txt" chk="${ROOT_DIR}/scripts/check-standard-drift.sh" n
+  local map="${STANDARD_MAP:-${ROOT_DIR}/scripts/standard-map.txt}" chk="${ROOT_DIR}/scripts/check-standard-drift.sh" n
   [ -f "$map" ] || {
     printf '缺少映射表 scripts/standard-map.txt\n'
     return 1

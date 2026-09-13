@@ -23,7 +23,7 @@
 
 | 任务 | 状态 | 产出 |
 | --- | --- | --- |
-| T8-1 映射/替换表 | ✅ done | `scripts/standard-map.txt`（TAB 分隔，printf 生成保证） |
+| T8-1 映射表（**原设计写"映射/替换表"**） | ✅ done | `scripts/standard-map.txt`（TAB 分隔）。**设计偏离（S6/F7）**：最终**不需要替换表**——改为"让真源与副本逐字节一致 + 项目专有值移出标准"，结果等价且更简单；本文档原措辞已按实修正 |
 | T8-2 sync 脚本 | ✅ done | `scripts/sync-standard.sh` |
 | T8-3 drift-check 脚本 | ✅ done | `scripts/check-standard-drift.sh` |
 | T8-4 一次性收敛 | ✅ done | 6 份 `docs/agents/*` + `red-lines.md` 去项目化；并入全局独有「身份来源优先级」 |
@@ -64,6 +64,12 @@ scripts/gate.sh all                → passed=4 failed=0 not_implemented=4
 2. 修改上述文件后**必须运行 `scripts/sync-standard.sh`**，否则 `gate.sh standard` 会失败——**这是设计意图，不是故障**。
 3. `AGENTS.md` **不在映射内**：项目索引与全局标准是两种不同文档，按设计不同。
 4. **提交说明一律用 `git commit -F <文件>`**，不要用 `-m "..."`（见 PA-2）。
+
+## 5.1 设计偏离记录（S6/F7，如实登记）
+
+| 原设计（Issue #8 §2） | 实现 | 偏离理由 |
+| --- | --- | --- |
+| `standard-map.txt` = 映射 + 项目专有值→占位符的**替换表** | **仅映射**，无替换表 | 原设计假定"用替换表把项目值泛化"，但全局副本的差异是**改写过的措辞**而非单纯 token 替换，替换表无法稳定复现 → 改为**让真源本身去项目化、与副本逐字节一致**，项目值移入项目 `AGENTS.md`。结果等价、更简单、可机械判定 |
 
 ## 6. 流程事故记录
 

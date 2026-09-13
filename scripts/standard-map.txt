@@ -6,4 +6,5 @@ docs/agents/issue-guide.md	docs/agents/issue-guide.md
 docs/agents/testing-gates.md	docs/agents/testing-gates.md
 docs/agents/task-tracking.md	docs/agents/task-tracking.md
 docs/agents/git-conventions.md	docs/agents/git-conventions.md
+docs/agents/standard-sync.md	docs/agents/standard-sync.md
 docs/principles/red-lines.md	docs/agents/red-lines.md

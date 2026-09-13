@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# 检查全局标准副本是否与仓库真源一致。有漂移则**非零退出**（fail-closed）。
+# ============================================================================
+# check-standard-drift.sh —— 检查全局标准副本是否与仓库真源**逐字节**一致。
+#   有漂移 → **非零退出**（fail-closed）。
+#
+# 详见 docs/agents/standard-sync.md（真源与生成物的关系）。
+# 映射表可用 STANDARD_MAP 覆盖（与 sync-standard.sh / gate.sh 同口径）。
+# bash 兼容性：只用 bash 3.2 可用特性（macOS /bin/bash）。
+# ============================================================================
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 MAP="${STANDARD_MAP:-$ROOT/scripts/standard-map.txt}"
 
-[[ -f "$MAP" ]] || {
-  echo "ERROR: 缺少映射表 $MAP" >&2
+[ -f "$MAP" ] || {
+  printf 'ERROR: 缺少映射表 %q\n' "$MAP" >&2
   exit 1
 }
-[[ -d "$AGENT_DIR" ]] || {
-  echo "DRIFT: 全局目录不存在 $AGENT_DIR" >&2
+[ -d "$AGENT_DIR" ] || {
+  printf 'DRIFT: 全局目录不存在 %q\n' "$AGENT_DIR" >&2
   exit 1
 }
 
@@ -21,38 +28,39 @@ while IFS=$'\t' read -r src dst; do
   src="${src%$'\r'}"
   dst="${dst:-}"
   dst="${dst%$'\r'}"
-  [[ -z "$src" || "$src" == \#* ]] && continue
-  [[ -z "$dst" ]] && {
-    echo "ERROR: 映射行缺少目标: $src" >&2
+  [ -z "$src" ] && continue
+  case "$src" in \#*) continue ;; esac
+  if [ -z "$dst" ]; then
+    printf 'ERROR: 映射行缺少目标字段（TAB 分隔）: %q\n' "$src" >&2
     exit 1
-  }
+  fi
+  checked=$((checked + 1))
   S="$ROOT/$src"
   D="$AGENT_DIR/$dst"
-  checked=$((checked + 1))
-  [[ -f "$S" ]] || {
-    echo "DRIFT: 真源缺失 $src" >&2
+  if [ ! -f "$S" ]; then
+    printf 'DRIFT: 真源缺失 %q\n' "$src" >&2
     drift=1
     continue
-  }
-  [[ -f "$D" ]] || {
-    echo "DRIFT: 全局副本缺失 $dst" >&2
+  fi
+  if [ ! -f "$D" ]; then
+    printf 'DRIFT: 全局副本缺失 %q\n' "$dst" >&2
     drift=1
     continue
-  }
+  fi
   if ! cmp -s "$S" "$D"; then
-    echo "DRIFT: $dst ≠ $src"
+    printf 'DRIFT: %s ≠ %s\n' "$dst" "$src"
     diff -u "$D" "$S" | head -12 || true
     drift=1
   fi
 done <"$MAP"
 
-[[ $checked -gt 0 ]] || {
-  echo "ERROR: 映射表为空" >&2
+[ "$checked" -gt 0 ] || {
+  printf 'ERROR: 映射表无有效条目 → fail-closed\n' >&2
   exit 1
 }
-if [[ $drift -eq 0 ]]; then
-  echo "标准漂移检查: OK（$checked 个文件与真源一致）"
+if [ "$drift" -eq 0 ]; then
+  printf '标准漂移检查: OK（%s 个文件与真源一致）\n' "$checked"
   exit 0
 fi
-echo "标准漂移检查: FAILED —— 运行 scripts/sync-standard.sh 同步" >&2
+printf '标准漂移检查: FAILED —— 运行 scripts/sync-standard.sh 同步\n' >&2
 exit 1
