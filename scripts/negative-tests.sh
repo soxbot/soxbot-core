@@ -576,7 +576,7 @@ STANDARD_MAP="$STD_TMP/map-atomic.txt" PI_AGENT_DIR="$STD4" "$SYNC" >"$STD_TMP/s
 if [ "$rc16" -ne 0 ] && [ "$(cat "$STD4/docs/agents/workflow.md")" = "ORIGINAL" ]; then
   ok "TC-8-16 拒绝同步是原子的（校验先于写盘）"
 else
-  ko "TC-8-16 非原子：拒绝前已改写文件（rc=$rc16）"
+  ko "TC-8-16 非原子：拒绝前已改写文件（rc=${rc16}）"
 fi
 
 # TC-8-17 ★ m2：已提交的符号链接真源必须被拒绝（清单哈希会失真）
@@ -606,9 +606,9 @@ printf '\n> v3\n' >>"$STD5/docs/agents/workflow.md"
 STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD5" "$SYNC" >/dev/null 2>&1
 n18="$(find "$STD5" -maxdepth 1 -type d -name '.standard-backup-*' | wc -l | tr -d ' ')"
 if [ "$n18" -ge 2 ]; then
-  ok "TC-8-18 同秒多次同步产生独立备份（n=$n18）"
+  ok "TC-8-18 同秒多次同步产生独立备份（n=${n18}）"
 else
-  ko "TC-8-18 备份目录被复用（n=$n18）"
+  ko "TC-8-18 备份目录被复用（n=${n18}）"
 fi
 
 rm -rf "$STD_TMP" "$(dirname "$STD2")" 2>/dev/null || true
