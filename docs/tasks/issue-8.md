@@ -1,9 +1,9 @@
 # Issue #8 · feat(workflow): 标准工作流同步与漂移检测机制
 
-- 状态：`in_progress`（实现完成，待独立验收）
+- 状态：**closed（S8 归档）**；S6 独立验收 ✅ **B（89/100）**；S7 独立评审 ✅ 二轮 **可合并（0 blocker / 0 major）**
 - 分支：`main`（**注：本 Issue 亦未建分支——见下方事故 PA-2**）
 - 里程碑：Epic #7（全局标准）
-- 版本：0.1.0-dev
+- 版本：`0.1.0-dev`（**不递增**：M1a Epic 未完成。§5.3 要求版本由构建时单一来源生成、Tag 仅在 epic 完成时由主 Agent 创建；本 Issue 为工具链 feat，不单独出 Tag）
 - 所属 Epic：[#7](https://github.com/soxbot/soxbot-core/issues/7)
 
 ## 1. 验收标准（AC）
@@ -17,7 +17,7 @@
 | AC-5 | 负向测试全过（篡改检出、缺真源检出、空映射检出） | ✅ |
 | AC-6 | 全局副本不含**项目专有值**（remote / 仓库路径 / 项目名） | ✅ 判据：`grep -rnE "soxbot-core\|git@github.com:soxbot" ~/.pi/agent/docs/agents/` 无输出。**口径（业主裁定 A）**：`user.name`/`user.email` 的"本机默认"**允许**保留，不属项目专有值 |
 | AC-7 | 文档说明"仓库=真源 / 全局=生成物" | ✅ `git-conventions §1` 指针 + 本文件 §5 |
-| AC-8 | 独立验收（`test-acceptor`）≥ B | ⏳ |
+| AC-8 | 独立验收（`test-acceptor`）≥ B；S7 独立评审通过 | ✅ S6 **B（89/100）**；S7 二轮 **可合并** |
 
 ## 2. 任务清单
 
@@ -29,7 +29,7 @@
 | T8-4 一次性收敛 | ✅ done | 6 份 `docs/agents/*` + `red-lines.md` 去项目化；并入全局独有「身份来源优先级」 |
 | T8-5 接入 gate + 负向测试 | ✅ done | `scripts/gate.sh`（`probe_standard`/`run_standard`） |
 | T8-6 文档 | ✅ done | 本文件 + `git-conventions §1` 指针 |
-| T8-7 独立验收 | ⏳ | `test-acceptor` |
+| T8-7 独立验收 | ✅ done | `test-acceptor`（S6，B 89/100）+ `pr-reviewer`（S7 二轮 GO）；报告见 `spikes/REVIEW-s6-issue8.md` / `REVIEW-s7-issue8.md` |
 
 ## 3. 门禁执行结果（在本机实测）
 
