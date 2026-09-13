@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # ============================================================================
-# negative-tests.sh —— Issue #4 §5 的三条**负向用例**（可复跑）
+# negative-tests.sh —— Issue #4 §5 的**负向用例** + 回归用例（可复跑）
 #
 #   TC-AC2-2  注入 core → shell-tui 违规依赖 → check-deps.sh 必须非零且指出违规边
+#   TC-AC2-3（补充·正向）  注入**外部依赖**（serde）→ check-deps.sh 必须 exit=0（不误报）
+#                          ▶ 回归用例：S6 验收发现「把外部依赖当内部依赖断言」的缺陷
+#   TC-AC2-4（补充·防假阴）外部依赖必须**被看见**（解析到的依赖计数 +1）而**不参与**
+#                          方向断言（内部边数不变）——防「静默忽略未知依赖」的假阴
+#   TC-AC2-5（补充·fail-closed）`path` 依赖但不属 workspace 成员 → 判为「未分类」且非零
+#   TC-AC2-6（补充·组合）  外部依赖 + 内部违规同时存在 → **只报内部违规**（外部不污染）
 #   TC-AC3-2  注入「必通过桩」（未实现门禁的判据探测 + 执行体恒真）→ 汇总计数
 #             必须变为 passed+1 / not_implemented-1（证明三态计数真实工作，
 #             不是"恒非零哑巴"）
@@ -54,6 +60,14 @@ assert_summary() { # $1=输出 $2=期望 passed $3=期望 failed $4=期望 not_i
 
 summary_count() { # $1=输出 $2=计数名
   printf '%s\n' "$1" | grep '^GATE SUMMARY' | tail -n 1 | sed -n "s/.*$2=\([0-9][0-9]*\).*/\1/p"
+}
+
+deps_count() { # $1=check-deps.sh 输出 → 解析到的依赖总数（含外部依赖）
+  printf '%s\n' "$1" | sed -n 's/.*dependencies=\([0-9][0-9]*\).*/\1/p' | tail -n 1
+}
+
+internal_edges_count() { # $1=check-deps.sh 输出 → 内部边数
+  printf '%s\n' "$1" | sed -n 's/.*内部边=\([0-9][0-9]*\).*/\1/p' | tail -n 1
 }
 
 # ------------------------------------------------------------------ 前置检查
@@ -132,6 +146,125 @@ if printf '%s\n' "$OUT_AC2" | grep -q '白名单登记的 crate 不存在\|解�
   ko "$CASE 出现与违规边无关的噪声失败（说明检查逻辑不可信）"
 else
   ok "$CASE 失败仅来自违规边（无噪声）"
+fi
+reset_worktree
+
+# --------------------------- TC-AC2-3 / TC-AC2-4（正向回归：外部依赖不参与方向断言）
+CASE="TC-AC2-3（补充·正向）"
+printf '\n===== %s：外部依赖（serde）不得被当成内部依赖误报 =====\n' "$CASE"
+reset_worktree
+BASE_AC23="$(cd "$WT" && ./scripts/check-deps.sh 2>&1)"
+RC_BASE_AC23=$?
+BASE_DEPS="$(deps_count "$BASE_AC23")"
+BASE_EDGES="$(internal_edges_count "$BASE_AC23")"
+printf '        基线: exit=%s dependencies=%s 内部边=%s\n' "$RC_BASE_AC23" "$BASE_DEPS" "$BASE_EDGES"
+if [ "$RC_BASE_AC23" -eq 0 ]; then
+  ok "$CASE 基线（无外部依赖）exit=0"
+else
+  ko "$CASE 基线应 exit=0，实际 ${RC_BASE_AC23}"
+fi
+printf '\nserde = "1"\n' >>"${WT}/crates/host/Cargo.toml"
+if grep -q '^serde' "${WT}/crates/host/Cargo.toml"; then
+  printf '        · 外部依赖 serde 已注入 crates/host/Cargo.toml ✓\n'
+else
+  ko "$CASE 注入失败（补丁未生效，后续断言不可信）"
+fi
+OUT_AC23="$(cd "$WT" && ./scripts/check-deps.sh 2>&1)"
+RC_AC23=$?
+printf '%s\n' "$OUT_AC23" | sed -e 's/^/        | /'
+if [ "$RC_AC23" -eq 0 ]; then
+  ok "$CASE 注入外部依赖后 exit=0（不误报）"
+else
+  ko "$CASE 注入外部依赖后 exit=${RC_AC23}（误报回归：外部依赖被当成内部依赖断言）"
+fi
+if printf '%s\n' "$OUT_AC23" | grep -q '^VIOLATION'; then
+  ko "$CASE 输出中出现 VIOLATION（外部依赖被误判为违规）"
+else
+  ok "$CASE 无任何 VIOLATION（外部依赖不参与方向断言）"
+fi
+if printf '%s\n' "$OUT_AC23" | grep -q '非内部依赖（外部 crate：registry / git；不参与方向断言）：' &&
+  printf '%s\n' "$OUT_AC23" | grep -q 'soxbot-host.*serde'; then
+  ok "$CASE 外部依赖被显式列出（看得见、不误报）"
+else
+  ko "$CASE 未列出外部依赖（存在被静默忽略的风险）"
+fi
+if printf '%s\n' "$OUT_AC23" | grep -q 'registry+'; then
+  ok "$CASE 打印外部依赖来源（source），分类依据可复核"
+else
+  ko "$CASE 未打印外部依赖来源（source）"
+fi
+
+CASE="TC-AC2-4（补充·防假阴）"
+printf '\n===== %s：外部依赖必须"被看见"（依赖计数 +1）而非被静默忽略 =====\n' "$CASE"
+NEW_DEPS="$(deps_count "$OUT_AC23")"
+NEW_EDGES="$(internal_edges_count "$OUT_AC23")"
+assert_eq "$((BASE_DEPS + 1))" "$NEW_DEPS" "dependencies（解析到的依赖总数 +1）"
+assert_eq "$BASE_EDGES" "$NEW_EDGES" "内部边（不变：外部依赖不参与断言）"
+if printf '%s\n' "$OUT_AC23" | grep -q '^check-deps: 解析自校验 OK'; then
+  ok "$CASE 解析自校验通过（原始依赖计数 == 解析依赖计数，含外部依赖）"
+else
+  ko "$CASE 解析自校验未通过"
+fi
+reset_worktree
+
+# --------------------------------- TC-AC2-5（fail-closed：未分类依赖）
+CASE="TC-AC2-5（补充·fail-closed）"
+printf '\n===== %s：path 依赖但不属 workspace 成员 → 未分类，必须非零 =====\n' "$CASE"
+reset_worktree
+mkdir -p "${TMP_BASE}/outside/ext/src"
+cat >"${TMP_BASE}/outside/ext/Cargo.toml" <<'EOF'
+[package]
+name = "ext"
+version = "0.0.1"
+edition = "2024"
+EOF
+printf 'pub fn f() {}\n' >"${TMP_BASE}/outside/ext/src/lib.rs"
+printf '\next = { path = "../../../outside/ext" }\n' >>"${WT}/crates/host/Cargo.toml"
+OUT_AC25="$(cd "$WT" && ./scripts/check-deps.sh 2>&1)"
+RC_AC25=$?
+printf '%s\n' "$OUT_AC25" | sed -e 's/^/        | /'
+if [ "$RC_AC25" -ne 0 ]; then
+  ok "$CASE exit=${RC_AC25}（非零）"
+else
+  ko "$CASE 未分类依赖被放过（exit=0）"
+fi
+if printf '%s\n' "$OUT_AC25" | grep -q 'VIOLATION: 未分类依赖'; then
+  ok "$CASE 归类为「未分类依赖」并 fail-closed 上报"
+else
+  ko "$CASE 未按「未分类依赖」上报"
+fi
+if printf '%s\n' "$OUT_AC25" | grep -q 'VIOLATION: 白名单外内部依赖'; then
+  ko "$CASE 未分类依赖被错误归入「白名单外内部依赖」（分类仍不正确）"
+else
+  ok "$CASE 未分类依赖未被错误归入内部依赖违规"
+fi
+reset_worktree
+
+# --------------------------- TC-AC2-6（组合：内部拦截 + 外部不误报）
+CASE="TC-AC2-6（补充·组合）"
+printf '\n===== %s：serde（外部）+ core → shell-tui（内部）→ 只报内部违规 =====\n' "$CASE"
+reset_worktree
+printf '\nserde = "1"\n' >>"${WT}/crates/host/Cargo.toml"
+printf '\nsoxbot-shell-tui = { path = "../shell-tui" }\n' >>"${WT}/crates/core/Cargo.toml"
+OUT_AC26="$(cd "$WT" && ./scripts/check-deps.sh 2>&1)"
+RC_AC26=$?
+VIOL_LINES="$(printf '%s\n' "$OUT_AC26" | grep -c '^VIOLATION' || true)"
+printf '%s\n' "$OUT_AC26" | grep -E '^VIOLATION|解析自校验' | sed -e 's/^/        | /'
+if [ "$RC_AC26" -ne 0 ]; then
+  ok "$CASE 内部违规被拦截（exit=${RC_AC26}，未放宽）"
+else
+  ko "$CASE 内部违规未被拦截"
+fi
+assert_eq "1" "$VIOL_LINES" "VIOLATION 条数（仅内部违规）"
+if printf '%s\n' "$OUT_AC26" | grep -q 'VIOLATION: 白名单外内部依赖：soxbot-core → soxbot-shell-tui'; then
+  ok "$CASE 指出内部违规边（soxbot-core → soxbot-shell-tui）"
+else
+  ko "$CASE 未指出内部违规边"
+fi
+if printf '%s\n' "$OUT_AC26" | grep '^VIOLATION' | grep -q 'serde'; then
+  ko "$CASE serde 被误报为违规"
+else
+  ok "$CASE serde 未被误报（外部依赖不参与断言）"
 fi
 reset_worktree
 
@@ -258,7 +391,9 @@ else
 fi
 
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
-printf '用例：TC-AC2-2 / TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 / TC-AC4-2-S1（补充）/ 工作区清洁\n'
+printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
+printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
+printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1
