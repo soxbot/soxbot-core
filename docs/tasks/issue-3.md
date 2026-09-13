@@ -59,7 +59,7 @@ flowchart LR
 
 | Task | 内容 | 依赖 | 状态 | 负责人 | 子 Issue | 产出 |
 | ------ | ------ | ------ | ------ | -------- | ---------- | ------ |
-| T0a | workspace 与 crate 骨架 + 门禁基础设施 | — | todo | 主 Agent | 待建（波次 1） | 可编译 workspace + 门禁脚本 |
+| T0a | workspace 与 crate 骨架 + 门禁基础设施 | — | in_progress | 主 Agent | **[#4](https://github.com/soxbot/soxbot-core/issues/4)**（已创建） | 可编译 workspace + 门禁脚本 |
 | T0b | ★ 会话状态内存模型 ADR | T0a | blocked | 主 Agent（独立评审） | 待建（波次 1） | 新 ADR + 原型证据 |
 | T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | blocked | 主 Agent | 待建（波次 1） | `protocol` crate + C-1~C-6 |
 | T2 | Runtime：生命周期与单实例 | T1 | blocked | 主 Agent | 待建（波次 1） | `runtime` crate |
@@ -76,6 +76,9 @@ flowchart LR
 | T13 | 端到端验收（独立执行） | T1–T12 | blocked | test-acceptor | 待建（波次 4） | 验收报告 + README |
 
 > **波次与子 Issue 创建策略**：**每波开工前才创建该波子 Issue**（R7：不允许孤儿）。Epic 关闭时序 = 全部子 Issue 终态后才可关。
+>
+> **状态枚举**（来自 `docs/agents/task-tracking.md §2`）：`todo` / `in_progress` / `blocked` / `review` / `done`。
+> **创建时机**：波次开工时创建该波全部子 Issue；任务完成只解除下游依赖阻塞。
 
 ## 4. AC ↔ 测试用例 ↔ 任务 映射
 
