@@ -119,7 +119,9 @@ probe_coverage() {
   else
     printf '提示：未检测到 rustup，跳过 llvm-tools-preview 组件检查（cargo-llvm-cov 若失败请先补装该组件）\n'
   fi
-  printf 'cargo-llvm-cov %s；llvm-tools 组件已安装\n' "$(cargo llvm-cov --version 2>/dev/null | awk '{print $2}')"
+  local cov_ver
+  cov_ver="$(cargo llvm-cov --version 2>/dev/null | awk '{print $2}')" || cov_ver=""
+  printf 'cargo-llvm-cov %s；llvm-tools 组件已安装\n' "${cov_ver:-未知}"
   return 0
 }
 
@@ -147,7 +149,8 @@ run_coverage() {
     return 1
   fi
   printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
-  cargo llvm-cov report --summary-only || true
+  cargo llvm-cov report --summary-only ||
+    printf 'coverage: 警告：汇总数字打印失败（判据仍以报告落盘为准）\n' 
   if rustc --version 2>/dev/null | grep -q nightly; then
     printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
   else
@@ -251,6 +254,11 @@ run_ci_check() {
   rs_files="$(git ls-files -co --exclude-standard -- '*.rs' 2>/dev/null | sort)"
   if [ -z "$rs_files" ]; then
     rs_files="$(find . -name '*.rs' -not -path './target/*' -not -path './.git/*' -not -path './.pi/*' 2>/dev/null | sed -e 's|^\./||' | sort)"
+  fi
+  # S7 finding #1（minor）修复：两级来源皆空 → fail-closed（防 strict 模式空转假绿）
+  if [ -z "$rs_files" ]; then
+    printf '  [FAIL] 未发现任何 .rs 文件（清单来源异常：git ls-files 与 find 均为空）→ fail-closed\n'
+    rc=1
   fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
