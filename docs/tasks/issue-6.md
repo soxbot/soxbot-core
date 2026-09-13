@@ -1,25 +1,25 @@
 # Issue #6 — T0b 会话状态内存模型 ADR
 
 - 类型：chore（工程基础设施决策，产出物为 ADR-015 + 一次性原型）
-- 状态：in_progress（S5 执行中 · **T0b-3 完成**：top-2 原型 + 四场景原始输出；待 T0b-2 终评 / T0b-4 ADR / T0b-5 独立评审）
+- 状态：in_progress（**T0b-5 完成**：独立洁净复跑评审 ✅ 评级 **B（86/100，有条件）**；F1 必修项待主 Agent 修正 ADR 后复核；之后 S7）
 - 分支：待创建（`design/6-session-state-model`）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/6>
 - 里程碑：M1a · 最小可用闭环
 - 设计文档：Issue #6 正文（§4.1 候选 8 个 / §4.2 `[草案]` 锚点表 / §4.2.0 `[原型]` 锚点表 / §4.3 原型 / §3 AC-5 操作清单）
 - 版本：0.1.0-dev
-- 评级：-（A/B/C/D）
-- 评分：100/100
+- 评级：**B**（T0b-5，2026-09-13；86/100，有条件放行——F1 修正并复核后进 S7）
+- 评分：**86**/100（台账：S2/R3 −10（既有）+ S6 验收 F1 −4）
 
 ## 1. 目标与 AC 摘要
 
 | AC | 描述 | 状态 |
 | ---- | ------ | ------ |
-| AC-1 | 分阶段独立复算逐格一致（阶段一 `[草案]` → top-2；阶段二 `[原型]` → 终选） | todo |
+| AC-1 | 分阶段独立复算逐格一致（阶段一 `[草案]` → top-2；阶段二 `[原型]` → 终选） | **T0b-5 复算结论**：阶段一 56 格全部机械可导出且与 drafts.md 一致；阶段二 S4 经独立探针证实（A∝N→S4=1、A′恒定→S4=2，终选 A′ 成立）；**S6 格存在分歧（作者 2 / 复算 0，规则 5 取低分后 A′=26 > A=23 中选不变）——分歧格待登记（F1）** |
 | AC-2 | 原型编译 + 四场景单测通过（追加 / 分支 / 持久化恢复 / **async 并发**） | **done（本地）**：top1 18 用例 / top2 23 用例全绿，compile exit=0 |
 | AC-3 | `unsafe` 计数为 0（`grep -rnw`）；内部可变性类型与 S1 得分一致；原型显式 `#![forbid(unsafe_code)]` | **done（本地）**：两个 grep 均**无输出**；Cargo.toml + lib.rs 双重声明 |
 | AC-4 | ADR-015 结构完整；与 ADR-001/003/014、Epic §4.10、T0a lints 无冲突 | todo |
 | AC-5 | 接口草案含 **T3/T4 操作清单 6 项** + **M1b Run 图映射草图** | todo |
-| AC-6 | 独立评审通过（`test-acceptor` 洁净复跑 + `pr-reviewer`） | todo |
+| AC-6 | 独立评审通过（`test-acceptor` 洁净复跑 + `pr-reviewer`） | **test-acceptor ✅（B/86，有条件）**；pr-reviewer 待执行 |
 
 ## 2. 依赖图（任务级）
 
@@ -44,7 +44,7 @@ flowchart LR
 | T0b-3 | 阶段二：**top-2 各建原型**（4 场景：追加/分支/恢复/**async 并发**） | T0b-2a | **done** | coder | `spikes/session-state-model/{top1,top2}/`（src + tests + **EVIDENCE.md** 原始输出） |
 | T0b-2 | 阶段二终评：`[原型]` 锚点逐格打分 → 终选 | T0b-2a, T0b-3 | blocked | 主 Agent | 终评矩阵 + 终选结论 |
 | T0b-4 | **ADR-015**（接口草案 + T3/T4 操作清单 6 项 + **M1b Run 图映射草图** + 未纳入路线原因） | T0b-2, T0b-3 | blocked | 主 Agent | `docs/design/decisions/adr-015-*.md` |
-| T0b-5 | 独立评审（`test-acceptor` 洁净复跑 + 机械复核评分；`pr-reviewer` ADR 评审） | T0b-4 | blocked | test-acceptor + pr-reviewer | 评审报告 |
+| T0b-5 | 独立评审（`test-acceptor` 洁净复跑 + 机械复核评分；`pr-reviewer` ADR 评审） | T0b-4 | **test-acceptor 部分完成（B/86，有条件）**；pr-reviewer 待启动 | test-acceptor | `spikes/session-state-model/REVIEW-t0b5.md`（F1 必修项待主 Agent 修正 ADR 后复核） |
 
 > **T0b-1b 是本次新增的子任务**：已批准的 `[草案]` 锚点要求"证据源 = ADR 接口草案文本"，因此**必须先把 8 份草案写出来**，否则阶段一评分没有可 grep 的对象（这正是 R3 blocker 的教训：锚点必须真的有可观察对象）。
 
@@ -73,6 +73,9 @@ flowchart LR
 | 2026-09-13 | T0b-3 unsafe 计数（TC-AC3-1） | `grep -rnw unsafe spikes/session-state-model/{top1,top2}/src` | ✅ **无输出**（exit=1） | — | coder |
 | 2026-09-13 | T0b-3 内部可变性（TC-AC3-2） | `grep -rnE 'Rc<\|RefCell<\|Cell<\|Mutex<\|RwLock<' spikes/session-state-model/{top1,top2}/src` | ✅ **无输出**（exit=1）⇒ 与 S1=2 一致 | — | coder |
 | 2026-09-13 | T0b-3 确定性（S5） | `grep -rnE 'sleep\|timeout\|retry\|delay\|超时\|休眠\|轮询' --include=*.rs spikes/session-state-model/{top1,top2}` | ✅ **无输出**（exit=1）；单次 `cargo test` < 0.5s | — | coder |
+| 2026-09-13 | **T0b-5 洁净复跑（TC-AC6-1，独立验收）** | `cargo clean` 后从零复跑：`cargo test`（top1 18 用例 / top2 23 用例，0 failed 0 ignored）；`cargo clippy -- -D warnings`；`cargo clippy -- -D clippy::await_holding_lock`（含 `--all-targets` 加强版）；`grep -rnw unsafe`；`grep -rnE 'Rc<\|RefCell<\|Cell<\|Mutex<\|RwLock<'` | ✅ 全部 exit=0 / 无输出；单次全量 test 计时 2.29s / 0.21s（S5 <30s） | 豁免（S3 已批准） | **test-acceptor** |
+| 2026-09-13 | **T0b-5 独立重算 S4（探针）** | 独立 crate（`/tmp/s4-probe`，path 依赖两原型）测 fork 成本：N ∈ {512,4096,16384,65536,131072} × fork 点 {N/2, N/2+33, N/4} | ✅ A：fork_bytes 8224→2097184、fork_clones=前缀+1（∝N 证实）；A′：fork_bytes 恒 40（块边界）/304（块内）、clones 恒 2/35（恒定证实）；与 EVIDENCE 数字同构（296=32×8+40 ↔ 304=33×8+40 可逐字节解释） | — | **test-acceptor** |
+| 2026-09-13 | **T0b-5 反作弊抽查（6 项）** | 逐项见 `spikes/session-state-model/REVIEW-t0b5.md` §3：断言真实性 / 弱化手段 / 场景④真并发（确定性并行证明，复跑峰值=2、多 OS 线程）/ A↔A′ 实质差异（diff + 行为）/ 依赖仅 tokio 无 time / 场景③真实 SQLite（独立 sqlite3 读取核验 10 行）+ JSONL + 43/45 字段比对 + 篡改拒绝 | ✅ 6/6 通过；记账诚实性经结构推算交叉验证（8224=257×32、304=33×8+40） | — | **test-acceptor** |
 
 ## 6. 评审与验收记录
 
@@ -83,7 +86,7 @@ flowchart LR
 | S2 第 3 轮 | glm-5.3 | 需修改：**2 blocker**（`[草案]` 锚点从未定义；§10.1 第二次失实） | — |
 | S2 第 4 轮 | glm-5.3 | ✅ **通过**：0 blocker / 0 major / 4 minor / 1 nit | — |
 | S3 业主批准 | 业主 | ✅ 批准（2 项 + 流程第 9 项） | [#issuecomment-5650996154](https://github.com/soxbot/soxbot-core/issues/6#issuecomment-5650996154) |
-| S6 验收 | test-acceptor | - | |
+| **S6 验收（T0b-5）** | test-acceptor（glm-5.3） | ✅ **通过（有条件），评级 B（86/100）**：A 组 12 条命令全过；B 组独立重算证实 S4 全部关键声称（A∝N / A′ 恒定 → 终选 A′ 成立）；C 组反作弊 6/6 通过、**无舞弊**；D 组 ADR 主张除 3 项缺陷外全部核实。**缺陷**：F1（major）S6 LOC 锚点（>500）未触发且分歧格未按规则 5 登记（保守处置后 A′=26 > A=23，中选不变）；F2/F3 minor；F4~F6 nit。**进入 S7 前置：F1 必修（主 Agent 修 ADR 后复核），F2/F3 一并修** | `spikes/session-state-model/REVIEW-t0b5.md` |
 | S7 PR 评审 | pr-reviewer | - | |
 
 ## 7. 评分台账
@@ -91,6 +94,7 @@ flowchart LR
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 |------|------|------|------|--------|
 | 2026-09-13 | S2/R3 | §10 处置表**两次失实**（未落地却标"已消解"）；根因为**循环校验**（检查的字符串恰在同一轮写下的处置表里） | **−10**（S5 阶段性问题，按 `testing-gates §5` 计） | 主 Agent（自记） |
+| 2026-09-13 | S6 验收（T0b-5） | **F1（major）**：S6 的 0 分锚点「原型 LOC > 500」未触发（实测 top1 src 1925 / top2 src 2392 > 500），ADR 报 A′=30（S6=2）；分歧格未按规则 5 登记；锚点自身阶段标注歧义（0 分含"原型 LOC"而 1/2 分标 `[草案]`）。**非投机类**（LOC 已如实登记于 EVIDENCE §2.5，属锚点执行遗漏 + 登记歧义，不适用 −10/−30 投机条款），按验收缺陷酌情计 | **−4** | test-acceptor |
 
 > 说明：该扣分由主 Agent 主动记录，理由：① 属"声称已处置而实未处置"，与 R3/R6 精神冲突；② 虽为文档而非产品代码，但**同一失实复发两次**，故按实现阶段问题计 −10（未按 S6 验收阶段的 −30 计，因其发生在 S2 修订过程而非验收阶段）。
 > **流程整改**：`issue-guide §10.1` 新增第 9 项（已修复/已处置须附位置+改后原文并校验发布产物）。
@@ -107,6 +111,7 @@ flowchart LR
 | 2026-09-13 | **T0b-3 完成**：`spikes/session-state-model/{top1,top2}/` 两套可编译可测原型（各 4 场景）+ `EVIDENCE.md`（逐条命令原始输出） | S5 交付物 |
 | 2026-09-13 | **登记 S4 判据口径冲突（待裁定）**：Issue §4.2.0 S4 的**正文**（clone 计数/字节数不与状态规模同阶）与括号内**机械判据**（`fork_bytes/state_bytes` 不随规模增长）对候选 **A** 给出不同结论 ⇒ 终选结果取决于口径：机械判据 A=A′=30（并列 ⇒ 规则 4 报业主）；正文口径 A=28 < A′=30 | 如实上报，**不由原型作者改判**（§4.2 规则 4 / 规则 6） |
 | 2026-09-13 | 原型实现中修正 3 处**门禁失败**（非事后弱化）：① `grep -rnw unsafe` 命中**注释**中的字样 → 改写注释；② `grep -rnE 'Cell<'` 命中记账模块的 thread-local 计数器 → 改用线程本地 `AtomicUsize`（状态模型本体本就无内部可变性）；③ 场景② 断言按「内容集合」而非跨会话句柄比对（会话内索引语义） | 门禁必须真的**无输出**；断言必须与模型语义一致 |
+| 2026-09-13 | **T0b-5 完成（test-acceptor 独立洁净复跑）**：✅ 评级 **B（86/100，有条件）**；洁净基线 HEAD `a2be9f2`；A 组 12 条命令（含 --all-targets 加强）全过；B 组独立探针重算 S4（A∝N / A′恒定 → 终选 A′ 成立）；C 组反作弊 6/6、**无舞弊**；D 组 ADR 主张除 F1/F2/F3 外全部核实。**F1（major，−4）**：S6 LOC 锚点（>500）未触发且分歧格未按规则 5 登记（保守处置后 A′=26 > A=23，中选不变）。报告：`spikes/session-state-model/REVIEW-t0b5.md` | 独立验收产出；F1 必修后复核再进 S7 |
 
 ## 9. 已批准并锁定的关键门槛（业主 S3）
 
