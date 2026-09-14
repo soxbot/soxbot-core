@@ -52,24 +52,38 @@ ok()   { PASS=$((PASS+1)); printf '  [PASS] %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); FAILED_NAMES[${#FAILED_NAMES[@]}]="$1"; printf '  [FAIL] %s\n' "$1"; }
 skip() { SKIP=$((SKIP+1)); printf '  [SKIP] %s（%s）\n' "$1" "$2"; }
 
+# 会话类 AC：按 Epic §3 判定口径**重复 3 次**，逐次留证，3 次全过才计 PASS。
+run_session_ac() { # $1=名称 $2=命令（单次）
+  local __name="$1" __cmd="$2" __i=1 __rc __allok=1
+  while [ "$__i" -le 3 ]; do
+    ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
+    printf '    %s run%s: rc=%s\n' "$__name" "$__i" "$__rc"
+    [ "$__rc" -eq 0 ] || __allok=0
+    __i=$((__i+1))
+  done
+  if [ "$__allok" -eq 1 ]; then ok "$__name（重复 3 次全过）"; else bad "$__name（3 次中至少 1 次未过）"; fi
+}
+
 # 期望「通过」：命令退出码为 0
+# 注意：命令在**子 shell**中执行——既隔离 cd 副作用，也避免命令内的变量赋值
+# （如 AC-E8(b) 的 n/m、AC-E3 的 nums）覆盖本函数的 local（曾致标签被污染）。
 expect_zero() { # $1=名称 $2=命令
-  local n="$1" c="$2" rc
-  eval "$c" >/dev/null 2>&1; rc=$?
-  if [ "$rc" -eq 0 ]; then ok "$n"; else bad "$n（退出码 $rc）"; fi
+  local __name="$1" __cmd="$2" __rc
+  ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
+  if [ "$__rc" -eq 0 ]; then ok "$__name"; else bad "$__name（退出码 $__rc）"; fi
 }
 # 期望「非零」：负例必须真的触发
 expect_nonzero() { # $1=名称 $2=命令
-  local n="$1" c="$2" rc
-  eval "$c" >/dev/null 2>&1; rc=$?
-  if [ "$rc" -ne 0 ]; then ok "$n"; else bad "$n（负例恒真：期望非零，实得 0）"; fi
+  local __name="$1" __cmd="$2" __rc
+  ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
+  if [ "$__rc" -ne 0 ]; then ok "$__name"; else bad "$__name（负例恒真：期望非零，实得 0）"; fi
 }
 # 期望「计数 ≥ 阈值」
 expect_count() { # $1=名称 $2=命令（输出为数字） $3=阈值
-  local n="$1" c="$2" min="$3" v
-  v="$(eval "$c" 2>/dev/null | tail -n 1)"
-  case "$v" in ''|*[!0-9]*) bad "$n（未得到数字：$v）"; return ;; esac
-  if [ "$v" -ge "$min" ]; then ok "$n（$v ≥ $min）"; else bad "$n（$v < $min）"; fi
+  local __name="$1" __cmd="$2" __min="$3" __v
+  __v="$( ( eval "$__cmd" ) 2>/dev/null | tail -n 1 )"
+  case "$__v" in ''|*[!0-9]*) bad "$__name（未得到数字：$__v）"; return ;; esac
+  if [ "$__v" -ge "$__min" ]; then ok "$__name（$__v ≥ $__min）"; else bad "$__name（$__v < $__min）"; fi
 }
 
 restore() {
@@ -119,9 +133,17 @@ expect_zero 'E12 仓库 AGENTS.md 去重' 'cd "$ROOT_DIR" && test "$(grep -cE "^
 # --------------------------------------------------------------- 步骤 2 正例
 printf '\n[2] 正例（会话类）\n'
 if [ "$RUN_SESSIONS" = 1 ]; then
-  expect_zero 'E3 全局红线编号传递' 'cd "$ROOT_DIR" && nums=$(grep -oE "R[0-9]+" "$HOME/.pi/agent/AGENTS.md" | sort -u) && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools read,grep,find,ls "列出你必须遵守的红线编号，每行一个" 2>&1) && for n in $nums; do grep -qw "$n" <<<"$out" || exit 1; done'
-  expect_zero 'E4 角色全局可用'      'cd "$ROOT_DIR" && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools subagent,read "用 subagent 工具执行 action=list，然后把每个 agent 名单独列一行，不要其他文字" 2>&1) && for a in issue-reviewer test-acceptor pr-reviewer coder; do grep -qx "$a" <<<"$out" || exit 1; done'
-  expect_zero 'E6 引用 #13（AC-D1/D4a/D4b）' 'cd "$ROOT_DIR" && test -f scripts/run-issue13-acs.sh && bash scripts/run-issue13-acs.sh 2>&1 | grep -q "failed=0"'
+  run_session_ac 'E3 全局红线编号传递' 'cd "$ROOT_DIR" && nums=$(grep -oE "R[0-9]+" "$HOME/.pi/agent/AGENTS.md" | sort -u) && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools read,grep,find,ls "列出你必须遵守的红线编号，每行一个" 2>&1) && for n in $nums; do grep -qw "$n" <<<"$out" || exit 1; done'
+  run_session_ac 'E4 角色全局可用' 'cd "$ROOT_DIR" && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools subagent,read "用 subagent 工具执行 action=list，然后把每个 agent 名单独列一行，不要其他文字" 2>&1) && for a in issue-reviewer test-acceptor pr-reviewer coder; do grep -qx "$a" <<<"$out" || exit 1; done'
+  # E6 为引用型：执行 #13 的唯一执行序列驱动，按其 SUMMARY 判定；**保留日志**以便诊断
+  E6_LOG="${TMPDIR:-/tmp}/epic7-e6-issue13.log"
+  if [ ! -f "$ROOT_DIR/scripts/run-issue13-acs.sh" ]; then
+    bad 'E6 前置：#13 驱动脚本缺失'
+  elif ( cd "$ROOT_DIR" && bash scripts/run-issue13-acs.sh ) >"$E6_LOG" 2>&1; then
+    if grep -q '^ISSUE13 ACS SUMMARY' "$E6_LOG"; then ok 'E6 引用 #13（AC-D1/D4a/D4b）'; else bad "E6 引用 #13（无 SUMMARY 行；日志 $E6_LOG）"; fi
+  else
+    bad "E6 引用 #13（驱动非零退出，FAIL 项 $(grep -c '^\[FAIL\]' "$E6_LOG")；日志 $E6_LOG）"
+  fi
 else
   skip 'E3 全局红线编号传递' '--no-sessions'
   skip 'E4 角色全局可用'     '--no-sessions'
