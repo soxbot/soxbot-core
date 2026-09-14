@@ -92,7 +92,10 @@ check_rel() { # $1=值 $2=字段名 $3=报错附注
 phys_agent() { (cd "$AGENT_DIR" 2>/dev/null && pwd -P); }
 assert_inside_agent() { # $1=绝对目标路径（其父目录须已存在）
   local p="$1" pa pd
-  pa="$(phys_agent)" || { printf 'ERROR: AGENT_DIR 不可解析: %q\n' "$AGENT_DIR" >&2; return 1; }
+  pa="$(phys_agent)" || {
+    printf 'ERROR: AGENT_DIR 不可解析: %q\n' "$AGENT_DIR" >&2
+    return 1
+  }
   pd="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" || {
     printf 'ERROR: 目标父目录不可解析: %q\n' "$(dirname "$p")" >&2
     return 1
@@ -101,6 +104,24 @@ assert_inside_agent() { # $1=绝对目标路径（其父目录须已存在）
   "$pa" | "$pa"/*) return 0 ;;
   esac
   printf 'ERROR: 目标父目录物理位置越出 AGENT_DIR（符号链接逃逸）: %q → %q\n' "$p" "$pd" >&2
+  return 1
+}
+
+# F-2-a：mkdir -p **之前**断言「最近的已存在祖先」仍在 AGENT_DIR 内，
+# 否则 mkdir 会先在 AGENT_DIR 外造出目录（外部残留空目录）。
+assert_ancestor_inside() { # $1=目标绝对路径（其祖先可能尚未创建）
+  local d pa pd
+  pa="$(phys_agent)" || return 1
+  d="$(dirname "$1")"
+  while [ ! -d "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
+    d="$(dirname "$d")"
+  done
+  [ -d "$d" ] || return 1
+  pd="$(cd "$d" 2>/dev/null && pwd -P)" || return 1
+  case "$pd" in
+  "$pa" | "$pa"/*) return 0 ;;
+  esac
+  printf 'ERROR: 最近的已存在祖先目录越出 AGENT_DIR（符号链接逃逸）: %q → %q\n' "$1" "$pd" >&2
   return 1
 }
 # 删除文件（若在 AGENT_DIR 内），并清理因此变空的目录（止于 AGENT_DIR）
@@ -156,7 +177,6 @@ fi
   printf 'ERROR: 缺少映射表 %q\n' "$MAP" >&2
   exit 1
 }
-
 
 TODO="$(mktemp)" || {
   printf 'ERROR: mktemp 失败\n' >&2
@@ -312,6 +332,11 @@ while IFS="$TAB" read -r src dst; do
   if [ -z "$src" ]; then continue; fi
   S="$ROOT/$src"
   D="$AGENT_DIR/$dst"
+  if [ -L "$D" ]; then
+    printf 'ERROR: 目标已存在且为符号链接（可能被替换）→ 拒绝覆盖: %q\n' "$dst" >&2
+    exit 1
+  fi
+  assert_ancestor_inside "$D" || exit 1
   mkdir -p "$(dirname "$D")"
   assert_inside_agent "$D" || exit 1
   cp "$S" "$D"

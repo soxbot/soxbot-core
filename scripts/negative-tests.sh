@@ -750,11 +750,27 @@ mkdir -p "$AGF2" "$OUT2"
 ln -s "$OUT2" "$AGF2/docs"
 PI_AGENT_DIR="$AGF2" "$SYNC14" >"$T14/f2.log" 2>&1
 rcf2=$?
-nout2=$(find "$OUT2" -type f 2>/dev/null | wc -l | tr -d ' ')
+nout2=$(find "$OUT2" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 if [ "$rcf2" -ne 0 ] && [ "${nout2:-0}" -eq 0 ]; then
-  ok "TC-14-F2 符号链接子目录 → 拒绝写穿（外部文件 0 个）"
+  ok "TC-14-F2 符号链接子目录 → 拒绝写穿（外部条目 0 个，含目录）"
 else
-  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部文件=$nout2）"
+  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部条目=$nout2）"
+fi
+
+# TC-14-F7（F-7）已装文件被换成指向外部的符号链接 → resync 必须拒绝且外部内容未变
+AGF7="$T14/agent-f7"
+OUT7="$T14/outside-f7"
+mkdir -p "$AGF7" "$OUT7"
+PI_AGENT_DIR="$AGF7" "$SYNC14" >/dev/null 2>&1
+printf 'ORIGINAL-OUTSIDE\n' >"$OUT7/victim.md"
+rm -f "$AGF7/docs/agents/workflow.md"
+ln -s "$OUT7/victim.md" "$AGF7/docs/agents/workflow.md"
+PI_AGENT_DIR="$AGF7" "$SYNC14" >"$T14/f7.log" 2>&1
+rcf7=$?
+if [ "$rcf7" -ne 0 ] && [ "$(cat "$OUT7/victim.md")" = ORIGINAL-OUTSIDE ]; then
+  ok "TC-14-F7 目标为符号链接 → 拒绝覆盖且外部内容未变"
+else
+  ko "TC-14-F7 未拒绝或外部被覆盖（rc=$rcf7）"
 fi
 
 # TC-14-F3（F-3）manifest 缺失 → 必须重建（不得早退而静默丢失所有权）
