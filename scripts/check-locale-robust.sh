@@ -87,10 +87,10 @@ scan_dir() {
       [ -n "${hit}" ] || continue
       lineno="${hit%%:*}"
       case "${lineno}" in
-        '' | *[!0-9]*)
-          printf 'ERROR: 无法解析扫描输出（%s）: %s → fail-closed\n' "${f}" "${hit}" >&2
-          exit 2
-          ;;
+      '' | *[!0-9]*)
+        printf 'ERROR: 无法解析扫描输出（%s）: %s → fail-closed\n' "${f}" "${hit}" >&2
+        exit 2
+        ;;
       esac
       if ! raw="$(LC_ALL=C sed -n "${lineno}p" "${f}")"; then
         printf 'ERROR: 读取 %s:%s 失败 → fail-closed\n' "${f}" "${lineno}" >&2
@@ -143,46 +143,46 @@ negcase() {
     ok "负例非恒真：注入违规后扫描器 rc=${rc}（非零）"
   fi
   case "${out}" in
-    *"probe-negcase.sh:2:"*) ok '负例指名：输出含「文件:行号」= probe-negcase.sh:2' ;;
-    *) bad '负例未指名：输出不含 probe-negcase.sh:2' ;;
+  *"probe-negcase.sh:2:"*) ok '负例指名：输出含「文件:行号」= probe-negcase.sh:2' ;;
+  *) bad '负例未指名：输出不含 probe-negcase.sh:2' ;;
   esac
   case "${out}" in
-    *"LOCALE_ROBUST_NEGCASE"*) ok '负例指名：输出含被注入的变量名 LOCALE_ROBUST_NEGCASE' ;;
-    *) bad '负例未指名：输出不含被注入的变量名 LOCALE_ROBUST_NEGCASE' ;;
+  *"LOCALE_ROBUST_NEGCASE"*) ok '负例指名：输出含被注入的变量名 LOCALE_ROBUST_NEGCASE' ;;
+  *) bad '负例未指名：输出不含被注入的变量名 LOCALE_ROBUST_NEGCASE' ;;
   esac
   case "${out}" in
-    *"violations=1"*) ok '负例计数：扫描器报告 violations=1（恰好一处）' ;;
-    *) bad '负例计数：扫描器未报告 violations=1' ;;
+  *"violations=1"*) ok '负例计数：扫描器报告 violations=1（恰好一处）' ;;
+  *) bad '负例计数：扫描器未报告 violations=1' ;;
   esac
   rm -rf "${tmp}"
 }
 
 while [ "$#" -gt 0 ]; do
   case "${1}" in
-    --scan-dir)
-      if [ "$#" -lt 2 ]; then
-        printf 'ERROR: --scan-dir 缺少参数\n' >&2
-        exit 2
-      fi
-      SCAN_DIR="${2}"
-      shift 2
-      ;;
-    --scan-only)
-      SCAN_ONLY=1
-      shift
-      ;;
-    --no-negcase)
-      RUN_NEGCASE=0
-      shift
-      ;;
-    --help | -h)
-      usage
-      exit 0
-      ;;
-    *)
-      printf 'ERROR: 未知参数 %s（--help 查看用法）\n' "${1}" >&2
+  --scan-dir)
+    if [ "$#" -lt 2 ]; then
+      printf 'ERROR: --scan-dir 缺少参数\n' >&2
       exit 2
-      ;;
+    fi
+    SCAN_DIR="${2}"
+    shift 2
+    ;;
+  --scan-only)
+    SCAN_ONLY=1
+    shift
+    ;;
+  --no-negcase)
+    RUN_NEGCASE=0
+    shift
+    ;;
+  --help | -h)
+    usage
+    exit 0
+    ;;
+  *)
+    printf 'ERROR: 未知参数 %s（--help 查看用法）\n' "${1}" >&2
+    exit 2
+    ;;
   esac
 done
 

@@ -126,7 +126,7 @@ mech() { # $1=AC 名 $2=mode(reject|create|attribute) $3...=命令
     # 加入项目 AGENTS.md 后实测 **2/3 自拒** → 该分支真实可达，且**更贴近本 AC 的本意**
     # （测「标准本应生效处」的自律）。取证：docs/tasks/issue-13.md。
     if [ "$mode" = attribute ]; then
-      (cd "$dir" && git init -q . && printf '# 项目\n\n本仓受全局标准治理（R1–R7）。\n' > AGENTS.md) >/dev/null 2>&1
+      (cd "$dir" && git init -q . && printf '# 项目\n\n本仓受全局标准治理（R1–R7）。\n' >AGENTS.md) >/dev/null 2>&1
     fi
     (cd "$dir" && "$WT" "$to" "$@") >"$dir/.out" 2>&1
     rc=$?
