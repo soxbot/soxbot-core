@@ -140,6 +140,15 @@ if [ -n "$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)" ]; then
   exit 2
 fi
 
+# 隔离模式的一致性守卫（与三轮 N3 同族）：`PI_AGENT_DIR` 被覆盖但**未给 --write-real-home** 时，
+# 目标目录不会被安装 → 终态类判据（E1/E2/E7/E8/E10）**必然失败**，易被误读为回归。
+# 此处 fail-fast 提示正确用法（不改变任何判定语义）。
+if [ "$AGENT_DIR" != "$HOME/.pi/agent" ] && [ "$WRITE_REAL" != 1 ] && [ ! -f "$AGENT_DIR/AGENTS.md" ]; then
+  printf '前置错误：隔离模式（PI_AGENT_DIR=%s）且未给 --write-real-home → 目标未安装，终态类判据必然失败。\n' "$AGENT_DIR" >&2
+  printf '  正确用法：PI_AGENT_DIR=%s bash %s --write-real-home --no-sessions\n' "$AGENT_DIR" "$0" >&2
+  exit 2
+fi
+
 # ---------------------------------------------------------------- 步骤 0 安装
 printf '\n[0] 安装（真实写入 %s）\n' "$AGENT_DIR"
 if [ "$WRITE_REAL" = 1 ]; then
@@ -196,9 +205,11 @@ if [ "$RUN_SESSIONS" = 1 ] || [ "$WITH_E6" = 1 ]; then
     [ "${__e6n:-x}" = "0" ] || __e6ok=0
     # 右边界（三轮 R3-1）：`^\[PASS\] AC-D1` 不带边界会被 `[PASS] AC-D10` **前缀命中**
     # （与 N1/N2 同类：判定被非预期行满足）。故要求标签后跟**空格或行尾**。
+    # FAIL 侧更宽（四轮 T6）：任何**非字母数字**字符均视为标签后的合法定界，
+    # 以免 `[FAIL] AC-D1:某异常` 之类的变体绕过纵深防御。
     for __a in 'AC-D1' 'AC-D4a' 'AC-D4b'; do
       grep -qE "^\[PASS\] ${__a}( |$)" "$E6_LOG" || __e6ok=0
-      if grep -qE "^\[FAIL\] ${__a}( |$)" "$E6_LOG"; then __e6ok=0; fi
+      if grep -qE "^\[FAIL\] ${__a}([^A-Za-z0-9]|$)" "$E6_LOG"; then __e6ok=0; fi
     done
     if [ "$__e6ok" -eq 1 ]; then
       rm -f "$E6_LOG"   # 三轮 R3-2：通过则不留日志；失败保留作证据（下方 bad 会给出路径）
