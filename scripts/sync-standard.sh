@@ -90,8 +90,13 @@ check_rel() { # $1=值 $2=字段名 $3=报错附注
 
 # 物理路径断言（F-2）：目标**父目录**解析（pwd -P）后必须仍在 AGENT_DIR 物理路径内
 phys_agent() { (cd "$AGENT_DIR" 2>/dev/null && pwd -P); }
-nlink() { # $1=文件 → 打印硬链接数（macOS 用 -f %l，GNU 用 -c %h）
-  stat -f %l "$1" 2>/dev/null || stat -c %h "$1" 2>/dev/null || echo 1
+nlink() { # $1=文件 → 打印硬链接数（**单值整数**；macOS 用 -f %l，GNU 用 -c %h）
+  # #17 F-1：**逐分支捕获**。GNU 的 `stat -f %l` 会**先向 stdout 打印文件系统状态块**再以非零退出；
+  # 若写成 `stat -f %l … || stat -c %h …`，状态块会与回退输出**拼成多行**，令
+  # `[ "$(nlink)" -gt 1 ]` 报 'integer expression expected'，并使硬链接守卫**静默失效（fail-open）**。
+  local v
+  v="$(stat -f %l "$1" 2>/dev/null)" || v="$(stat -c %h "$1" 2>/dev/null)" || v=1
+  printf '%s\n' "$v"
 }
 assert_inside_agent() { # $1=绝对目标路径（其父目录须已存在）
   local p="$1" pa pd
@@ -244,6 +249,12 @@ while IFS="$TAB" read -r src dst; do
   if [ -z "$src" ]; then continue; fi
   S="$ROOT/$src"
   D="$AGENT_DIR/$dst"
+  # #17 F-5：目标被**外来目录**占位时 `[ -f ]`/`[ -L ]` 皆为假而静默放过，
+  # 最终 `mv -f tmp D` 会把临时文件**移进目录内**并 rc=0 谎报成功。故在写盘前 fail-closed。
+  if [ -d "$D" ]; then
+    printf 'ERROR: 目标路径已存在且为目录（外来目录占位）→ 拒绝覆盖: %q\n' "$dst" >&2
+    exit 1
+  fi
   if ! git -C "$ROOT" diff --quiet HEAD -- "$src" 2>/dev/null; then
     if [ "$ALLOW_DIRTY" -eq 0 ]; then
       printf 'ERROR: 真源有未提交改动 → 生成物无提交级溯源: %q（确需时用 --allow-dirty）\n' "$src" >&2
@@ -282,13 +293,17 @@ done <<EOF
 $(manifest_dsts)
 EOF
 
-if [ "$n_orphans" -gt 0 ]; then
-  if [ "$LIST_ORPHANS" -eq 1 ]; then
-    printf 'Z9 差集（上一版 manifest 有、本版映射无）共 %s 个：\n' "$n_orphans"
-    while IFS= read -r dst; do [ -n "$dst" ] && printf '  ? %s\n' "$dst"; done <"$ORPHANS"
-    printf 'ERROR: 存在待清理差集文件（--list-orphans 模式不删除）\n' >&2
+# #17 F-4：`--list-orphans` 是**纯查询模式**——只列出差集，**不删除、不写盘**，且
+# **任何情况下都必须在写盘阶段之前退出**（旧实现在"无差集"时会继续同步并写 14 个文件）。
+if [ "$LIST_ORPHANS" -eq 1 ]; then
+  printf 'Z9 差集（上一版 manifest 有、本版映射无）共 %s 个：\n' "$n_orphans"
+  while IFS= read -r dst; do [ -n "$dst" ] && printf '  ? %s\n' "$dst"; done <"$ORPHANS"
+  if [ "$n_orphans" -gt 0 ]; then
+    printf 'ERROR: 存在待清理差集文件（--list-orphans 仅列出：不删除、不写盘）\n' >&2
     exit 1
   fi
+  printf '无差集文件（--list-orphans 仅列出：不删除、不写盘）\n'
+  exit 0
 fi
 
 # ---------------------------------------------------------------- 报告 / 提前退出
@@ -352,6 +367,10 @@ while IFS="$TAB" read -r src dst; do
     printf 'ERROR: 目标已存在且为符号链接（可能被替换）→ 拒绝覆盖: %q\n' "$dst" >&2
     exit 1
   fi
+  if [ -d "$D" ]; then # #17 F-5：写入前复检（收窄 TOCTOU）
+    printf 'ERROR: 目标已存在且为目录（写入前复检）→ 拒绝覆盖: %q\n' "$dst" >&2
+    exit 1
+  fi
   if [ -f "$D" ] && [ "$(nlink "$D")" -gt 1 ]; then
     printf 'ERROR: 目标已存在且为硬链接（链接数 %s）→ 拒绝覆盖（防写穿共享 inode）: %q\n' "$(nlink "$D")" "$dst" >&2
     exit 1
@@ -362,7 +381,11 @@ while IFS="$TAB" read -r src dst; do
   # 写入改用 **临时文件 + rename**：rename 只替换目录项、不写穿 inode，
   # 因此即使目标在断言与写入之间被换成链接，也不会损坏外部文件（收窄 TOCTOU），
   # 且单个文件写入变为原子（不再有"部分写入"的中间态）。
-  tmp="$D.tmp.$$"
+  # #17 F-8：临时名改用 `mktemp`（O_EXCL 唯一名、不可预测），不再用可预测的 PID 拼接名。
+  tmp="$(mktemp "$(dirname "$D")/.sync-tmp.XXXXXXXX")" || {
+    printf 'ERROR: 无法创建临时文件（mktemp）: %q\n' "$(dirname "$D")" >&2
+    exit 1
+  }
   if ! cp "$S" "$tmp"; then
     printf 'ERROR: 写入临时文件失败: %q\n' "$tmp" >&2
     rm -f "$tmp"
