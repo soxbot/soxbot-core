@@ -140,6 +140,15 @@ if [ -n "$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)" ]; then
   exit 2
 fi
 
+# 隔离模式的一致性守卫（与三轮 N3 同族）：`PI_AGENT_DIR` 被覆盖但**未给 --write-real-home** 时，
+# 目标目录不会被安装 → 终态类判据（E1/E2/E7/E8/E10）**必然失败**，易被误读为回归。
+# 此处 fail-fast 提示正确用法（不改变任何判定语义）。
+if [ "$AGENT_DIR" != "$HOME/.pi/agent" ] && [ "$WRITE_REAL" != 1 ] && [ ! -f "$AGENT_DIR/AGENTS.md" ]; then
+  printf '前置错误：隔离模式（PI_AGENT_DIR=%s）且未给 --write-real-home → 目标未安装，终态类判据必然失败。\n' "$AGENT_DIR" >&2
+  printf '  正确用法：PI_AGENT_DIR=%s bash %s --write-real-home --no-sessions\n' "$AGENT_DIR" "$0" >&2
+  exit 2
+fi
+
 # ---------------------------------------------------------------- 步骤 0 安装
 printf '\n[0] 安装（真实写入 %s）\n' "$AGENT_DIR"
 if [ "$WRITE_REAL" = 1 ]; then
