@@ -795,6 +795,52 @@ else
   ko "TC-14-F3 manifest 未重建（n=${n3:-0}）"
 fi
 
+# TC-14-F8（S7 blocker）硬链接 dst → 拒绝覆盖且外部内容未变
+AGF8="$T14/agent-f8"
+OUT8="$T14/outside-f8"
+mkdir -p "$AGF8" "$OUT8"
+PI_AGENT_DIR="$AGF8" "$SYNC14" >/dev/null 2>&1
+printf 'ORIGINAL-HARDLINK\n' >"$OUT8/victim.md"
+rm -f "$AGF8/docs/agents/roles.md"
+ln "$OUT8/victim.md" "$AGF8/docs/agents/roles.md"
+PI_AGENT_DIR="$AGF8" "$SYNC14" >"$T14/f8.log" 2>&1
+rcf8=$?
+if [ "$rcf8" -ne 0 ] && [ "$(cat "$OUT8/victim.md")" = ORIGINAL-HARDLINK ]; then
+  ok "TC-14-F8 硬链接目标 → 拒绝覆盖且外部内容未变"
+else
+  ko "TC-14-F8 未拒绝或外部被写穿（rc=$rcf8）"
+fi
+
+# TC-14-F9（S7 finding 2）--allow-dirty 下工作树真源为符号链接 → 拒绝
+AGF9="$T14/agent-f9"
+WT9="$T14/wt9"
+mkdir -p "$AGF9"
+if git -C "$ROOT_DIR" worktree add --detach "$WT9" HEAD >/dev/null 2>&1; then
+  ln -sf /etc/hosts "$WT9/docs/agents/roles.md"
+  if PI_AGENT_DIR="$AGF9" "$WT9/scripts/sync-standard.sh" --allow-dirty >"$T14/f9.log" 2>&1; then
+    ko "TC-14-F9 --allow-dirty 下符号链接真源未被拒"
+  elif grep -q '符号链接' "$T14/f9.log"; then
+    ok "TC-14-F9 --allow-dirty 下工作树符号链接真源 → 拒绝"
+  else
+    ko "TC-14-F9 被拒但原因不是符号链接"
+  fi
+  git -C "$ROOT_DIR" worktree remove --force "$WT9" >/dev/null 2>&1 || true
+else
+  ko "TC-14-F9 无法建立临时 worktree"
+fi
+
+# TC-14-F10（S7 finding 3）映射重复 dst → 拒绝（防 last-wins 掩盖映射错误）
+AGF10="$T14/agent-f10"
+mkdir -p "$AGF10"
+printf 'docs/agents/roles.md\tdocs/agents/roles.md\ndocs/agents/roles.md\tdocs/agents/roles.md\n' >"$T14/map-dup.txt"
+if STANDARD_MAP="$T14/map-dup.txt" PI_AGENT_DIR="$AGF10" "$SYNC14" >"$T14/f10.log" 2>&1; then
+  ko "TC-14-F10 重复 dst 未被拒"
+elif grep -q '重复 dst' "$T14/f10.log"; then
+  ok "TC-14-F10 映射重复 dst → 拒绝"
+else
+  ko "TC-14-F10 被拒但原因不是重复 dst"
+fi
+
 rm -rf "$T14"
 
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
@@ -802,7 +848,7 @@ printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
-printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6 findings）\n'
+printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1

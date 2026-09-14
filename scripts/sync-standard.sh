@@ -90,6 +90,9 @@ check_rel() { # $1=值 $2=字段名 $3=报错附注
 
 # 物理路径断言（F-2）：目标**父目录**解析（pwd -P）后必须仍在 AGENT_DIR 物理路径内
 phys_agent() { (cd "$AGENT_DIR" 2>/dev/null && pwd -P); }
+nlink() { # $1=文件 → 打印硬链接数（macOS 用 -f %l，GNU 用 -c %h）
+  stat -f %l "$1" 2>/dev/null || stat -c %h "$1" 2>/dev/null || echo 1
+}
 assert_inside_agent() { # $1=绝对目标路径（其父目录须已存在）
   local p="$1" pa pd
   pa="$(phys_agent)" || {
@@ -178,6 +181,10 @@ fi
   exit 1
 }
 
+SEEN="$(mktemp)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
 TODO="$(mktemp)" || {
   printf 'ERROR: mktemp 失败\n' >&2
   exit 1
@@ -212,6 +219,15 @@ while IFS="$TAB" read -r src dst || [ -n "${src:-}" ]; do
     printf 'ERROR: 真源是符号链接 → 清单哈希与实际内容不符，拒绝同步: %q\n' "$src" >&2
     exit 1
   fi
+  if [ -L "$S" ]; then
+    printf 'ERROR: 真源在工作树中是符号链接 → 拒绝同步（清单哈希会与落盘内容不符）: %q\n' "$src" >&2
+    exit 1
+  fi
+  if grep -qxF "$dst" "$SEEN"; then
+    printf 'ERROR: 映射表存在重复 dst（last-wins 会掩盖映射错误）: %q\n' "$dst" >&2
+    exit 1
+  fi
+  printf '%s\n' "$dst" >>"$SEEN"
   total=$((total + 1))
   printf '%s\t%s\n' "$src" "$dst" >>"$TODO"
 done <"$MAP"
@@ -253,7 +269,7 @@ ORPHANS="$(mktemp)" || {
   printf 'ERROR: mktemp 失败\n' >&2
   exit 1
 }
-trap 'rm -f "$TODO" "$CHANGED" "$ORPHANS"' EXIT
+trap 'rm -f "$TODO" "$CHANGED" "$ORPHANS" "$SEEN"' EXIT
 n_orphans=0
 while IFS= read -r dst; do
   [ -z "$dst" ] && continue
@@ -336,10 +352,23 @@ while IFS="$TAB" read -r src dst; do
     printf 'ERROR: 目标已存在且为符号链接（可能被替换）→ 拒绝覆盖: %q\n' "$dst" >&2
     exit 1
   fi
+  if [ -f "$D" ] && [ "$(nlink "$D")" -gt 1 ]; then
+    printf 'ERROR: 目标已存在且为硬链接（链接数 %s）→ 拒绝覆盖（防写穿共享 inode）: %q\n' "$(nlink "$D")" "$dst" >&2
+    exit 1
+  fi
   assert_ancestor_inside "$D" || exit 1
   mkdir -p "$(dirname "$D")"
   assert_inside_agent "$D" || exit 1
-  cp "$S" "$D"
+  # 写入改用 **临时文件 + rename**：rename 只替换目录项、不写穿 inode，
+  # 因此即使目标在断言与写入之间被换成链接，也不会损坏外部文件（收窄 TOCTOU），
+  # 且单个文件写入变为原子（不再有"部分写入"的中间态）。
+  tmp="$D.tmp.$$"
+  if ! cp "$S" "$tmp"; then
+    printf 'ERROR: 写入临时文件失败: %q\n' "$tmp" >&2
+    rm -f "$tmp"
+    exit 1
+  fi
+  mv -f "$tmp" "$D"
   printf '  ~ %s\n' "$dst"
 done <"$CHANGED"
 
