@@ -150,3 +150,33 @@ flowchart LR
 2. 每次修正后必须**重跑受影响的全部门禁**，并在报告"缺陷与修正"表中记录复跑结果。
 3. 产品代码缺陷的修正必须由实现职责的角色执行，`test-acceptor` 只做验证与记录；若由主 Agent inline 修正，必须在 Issue 记录修正内容与原因。
 4. 同一缺陷修正 3 次仍不通过时，停止并上报业主（可能存在设计问题，需回到 S1）。
+
+## 8. 门禁须跨 locale 一致（强制）
+
+**规则**：所有 shell 门禁脚本**必须在 `C` 与 `en_US.UTF-8` 两种 locale 下给出相同判定**——至少包括
+`scripts/negative-tests.sh`、`scripts/check-task-ledger.sh`、`scripts/check-locale-robust.sh`。
+同一提交在两种 locale 下判决相反时（例如 macOS 默认 locale 下因 `$VAR` 紧邻全角字符被并入变量名
+而触发 `unbound variable` 中止），**必须修脚本**收口；**禁止**用 `LC_ALL=C` 包装、`set +u` 或
+"把扫描器自身排除"等方式绕过（拒绝理由见 Issue #43 §4）。
+
+**可复跑命令**（两条都必须执行，互为对照）：
+
+```console
+$ bash <脚本>            # 本机默认 locale（macOS 为 en_US.UTF-8）
+$ LC_ALL=C bash <脚本>   # C locale
+```
+
+**判定口径**（机械可判；不得只看汇总计数）：
+
+| 项 | 提取规则 | 通过标准 |
+| ------ | ---------- | ---------- |
+| 判定行 | 正则 `^\[(PASS\|FAIL)\]` | 两种 locale 下**逐行相等**（`diff` 为空） |
+| 跳过行 | 正则 `^[[:space:]]*· .*跳过` | 两种 locale 下**逐行相等**（`diff` 为空） |
+| 汇总计数 | 如 `… SUMMARY passed=N failed=M` | **允许不同**：差异须先归因到**平台绑定**（例：macOS 无 GNU `timeout` → 4 条 TC 恒跳过 → `passed=110`；有 `timeout` 的平台为 `111`），归因成立则不算回归 |
+
+即**一致性以「判定行逐行 + 跳过行逐行」为准**；跨机复跑必须**同机同平台**（见 Issue #43 AC-7 平台绑定）。
+
+**依据（Issue #43 §1.6 逃逸分析）**：该缺陷长期存在却未被发现 —— 既往门禁证据**全部在 `LC_ALL=C`
+（或 Linux）下采集**（如 `docs/tasks/issue-26.md` 的 `89/0` 未标注 locale）→ **采集环境单一，缺陷被环境掩盖**；
+且当时 `docs/agents/testing-gates.md`**未要求**跨 locale 一致 → **无契约即无门禁**。
+本条款把"偶然性暴露"变为"机制性拦截"；机械拦截点 = `scripts/check-locale-robust.sh`（`gate.sh locale-robust` 判据）。
