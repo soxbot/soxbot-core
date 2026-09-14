@@ -2,7 +2,7 @@
 # ============================================================================
 # gate.sh —— soxbot 门禁总入口（Issue #4 · T0a-3 · §4.3）
 #
-# 子命令：all | unit | coverage | conformance | smoke | perf | e2e | ci-check | standard
+# 子命令：all | unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust
 #
 # 三态语义（判据唯一真相源 = Issue #4 §4.3「逐门禁『已实现』判据表」；
 #           测量规格唯一真相源 = Epic #3 §4.11）：
@@ -31,8 +31,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}" || exit 2
 
-GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard"
-EXPECTED_GATE_COUNT=8
+GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-robust"
+EXPECTED_GATE_COUNT=9
 
 PASSED=0
 FAILED=0
@@ -51,6 +51,7 @@ usage() {
   e2e          端到端脚本 + 目标文件 diff 断言（T13 起）
   ci-check     7 类已知 CI 路径不存在（R1）+ allow 清单检查
   standard     全局标准副本与仓库真源无漂移（Issue #8；scripts/check-standard-drift.sh）
+  locale-robust 脚本中「$VAR 紧邻非 ASCII 字符」零命中 + 负例非恒真（Issue #43；scripts/check-locale-robust.sh）
 
 判据表（唯一真相源）: Issue #4 §4.3；测量规格: Epic #3 §4.11
 allow 清单强制模式: GATE_ALLOW_LIST_STRICT=1 scripts/gate.sh ci-check
@@ -68,6 +69,7 @@ gate_criteria() {
   perf) printf 'Epic §4.11 的四类指标测量 harness 齐备（T11/T2 起）' ;;
   e2e) printf '端到端脚本 + 目标文件 diff 断言（T13 起）' ;;
   standard) printf '映射表 + 漂移检查脚本可运行（scripts/standard-map.txt + scripts/check-standard-drift.sh）' ;;
+  locale-robust) printf 'scripts/check-locale-robust.sh 可运行且 violations=0（扫描器含自身、负例通过）' ;;
   *) printf '未登记的判据' ;;
   esac
 }
@@ -333,6 +335,20 @@ run_standard() {
   return 0
 }
 
+probe_locale_robust() {
+  local s="${SCRIPT_DIR}/check-locale-robust.sh"
+  if [ ! -f "$s" ]; then
+    printf '门禁脚本缺失：scripts/check-locale-robust.sh（Issue #43；须含扫描器 + 负例，且自身在扫描范围内）\n'
+    return 1
+  fi
+  printf '门禁脚本就绪：scripts/check-locale-robust.sh（扫描器含自身、不豁免；含负例自测）\n'
+  return 0
+}
+
+run_locale_robust() {
+  bash "${SCRIPT_DIR}/check-locale-robust.sh"
+}
+
 execute_gate() {
   local gate="$1" fn_id probe_out probe_rc
   fn_id="${gate//-/_}"
@@ -404,7 +420,7 @@ all)
   run_all
   exit $?
   ;;
-unit | coverage | conformance | smoke | perf | e2e | ci-check | standard)
+unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust)
   run_one "$1"
   exit $?
   ;;
