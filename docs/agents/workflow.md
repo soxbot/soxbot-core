@@ -219,8 +219,13 @@ subagent({ agent: "issue-reviewer", task: "评审 https://github.com/<owner>/<re
 - **"30 分钟"** 不是本项目自定值，而是 **pi-subagents 的默认前台运行时限**
   （其 `agents.md`：*Foreground launches use 30 minutes when neither the call nor agent provides a timeout*；
   `configuration.md` 的 `timeoutMs` 可覆盖该内置兜底）。故本条"预算"是**相对该默认时限**而言。
-- **超时实测**：本机**保留的**子代理运行记录中，**共 3 次**运行因超时终止（`state=failed` 且 `timeoutMs=1800000`），
-  角色分别为 `coder`、`test-acceptor`、`pr-reviewer`（**各 1 次**）；同期 `oracle` / `reviewer` / `issue-reviewer` / `worker` 等**未见超时**。
+- **超时实测（口径可复核）**：统计口径＝运行记录 `status.json` 中 **`state=failed` 且运行时长 ≈ `timeoutMs`（1800000ms）**。
+  按此口径，本机**保留的**记录中**共 3 次**因超时终止：`coder`、`test-acceptor`（各 1 次，均属另一项目）、
+  `pr-reviewer`（1 次，本项目）；同期 `reviewer` / `issue-reviewer` / `worker` 等**未出现超时终止**。
+- **擦边事实（同样写入，不可省）**：另有 **1 次 `oracle` 以 1794s（距 1800s 上限仅 ~6 秒）完成**，即**未超时但已贴着上限**——
+  它与上述 3 次真超时共同说明"预算确实紧"，也使"30 分钟"这一口径**可被实测校准**。
+  （**统计陷阱**：不得用 `grep -l 'timed out'` 之类宽口径——**正在运行**的任务会把任务提示文本回显进 `status.json`，
+  会产生假阳性；本次即因宽口径一度得到"4 次"的错误计数。）
 - **诚实边界（不得当作本规则成立的证明）**：该样本 **n=3，不足以**支持"条目数是唯一显著变量"——
   其中一次任务条目数**已在建议范围内（4 项）**，其超时根因是**串行长时子命令**（多次真实模型会话累积墙钟）。
   因此本条定位是"**降低**超时概率的**操作约定**"，**不是**由统计得出的阈值；

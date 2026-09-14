@@ -17,9 +17,18 @@
 | 原文表述 | 依据核查 | 处置 |
 | --- | --- | --- |
 | 「**30 分钟**」（超时口径） | ✅ **可追溯**：pi-subagents 默认前台运行时限＝30 分钟（`agents.md` 原文：*Foreground launches use 30 minutes when neither the call nor agent provides a timeout*；`configuration.md` 的 `timeoutMs` 可覆盖该兜底）。本机 3 次超时运行的 `timeoutMs` 实测均为 `1800000` | **保留**，并**改为指向该默认时限**（原文未说明 30 分钟的来源） |
-| 「`test-acceptor` 与 `coder` 共 **3 次** 30 分钟超时」 | ⚠️ **部分不实**：本机保留记录中确为 **3 次**超时，但角色是 `coder`、`test-acceptor`、`pr-reviewer`（**各 1 次**）——**第三个是 `pr-reviewer` 而非 `coder` 的第 2 次**；且 `coder`/`test-acceptor` 两次发生于**另一项目**，本项目那次为 `pr-reviewer` | **修正**为实测角色分布；**不写项目名/绝对路径**（`workflow.md` 属映射内，须避免项目专有字面量） |
+| 「`test-acceptor` 与 `coder` 共 **3 次** 30 分钟超时」 | ⚠️ **部分不实**：本机保留记录中确为 **3 次**超时，但角色是 `coder`、`test-acceptor`、`pr-reviewer`（**各 1 次**）——**第三个是 `pr-reviewer` 而非 `coder` 的第 2 次**；且 `coder`/`test-acceptor` 两次发生于**另一项目**，本项目那次为 `pr-reviewer` ；另实测有 **1 次 `oracle` 以 1794s 擦边完成**（距 1800s 上限仅 ~6 秒，**未超时**） | **修正**为实测角色分布；**不写项目名/绝对路径**（`workflow.md` 属映射内，须避免项目专有字面量） |
 | 「无一例外都是**广范围**任务」＋「**条目数是唯一的显著变量**」 | ❌ **不成立**：n=3；其中 `coder` 那次的任务条目为 **T1–T4（4 项）**，**已在建议范围内**；`pr-reviewer` 那次的根因是**串行长时子命令**（多次真实模型会话累积墙钟），非条目数 | **删除该因果断言**；改为**如实标注样本边界**（n=3 不足以支持该结论），并**新增第 5 条**：长时子命令计入预算 |
 | 「N 建议 **≤ 5**」/"条目数 > 5 必须拆" | ⚠️ **无精确依据**（原引用的"3–4 项一次通过"未在保留记录中留下可复核样本） | **保留数值但降级为"建议"**（显式标注为操作约定、非统计阈值）；把"必须拆"改为**基于时限**的可追溯表述（"预计在默认时限内完不成 → 拆") |
+
+## 统计口径（可复核；**避免宽口径假阳性**）
+
+```text
+口径：status.json 中 `state=failed` 且 (lastUpdate-startedAt)/1000 ≈ timeoutMs(1800s) → 真超时
+实测：3 次（coder / test-acceptor / pr-reviewer 各 1）＋ 1 次 oracle 擦边完成（1794s，state=complete）
+陷阱：不得用 `grep -l 'timed out'` 宽口径——**正在运行**的任务会把任务提示文本回显进 status.json → 假阳性
+      （本次宽口径一度给出 4 次，经严格口径修正为 3 次）
+```
 
 ## 证据（本分支实测）
 
