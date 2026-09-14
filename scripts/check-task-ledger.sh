@@ -100,9 +100,9 @@ if [ -n "$BODY" ]; then
   b_8=$(cnt "$BODY" '^## 8\. 评分与 Checklist'); b_ref=$(cnt "$BODY" "$REF_RE")
   b_sum="$b_tr$b_hd$b_61$b_62$b_8"
   if [ "$b_sum" = "00000" ] && [ "$b_ref" = "4" ]; then
-    report "AC-Y-1" "正文锚点合计=0（T行=$b_tr 表头=$b_hd §6.1=$b_61 §6.2=$b_62 §8=$b_8）；替换行=$b_ref" "锚点合计=0 且 替换行=4" PASS
+    report "AC-Y-1" "正文锚点合计=0（T行=$b_tr 表头=$b_hd §6.1=$b_61 §6.2=$b_62 §8=${b_8}）；替换行=$b_ref" "锚点合计=0 且 替换行=4" PASS
   else
-    report "AC-Y-1" "正文锚点合计=$b_sum（T行=$b_tr 表头=$b_hd §6.1=$b_61 §6.2=$b_62 §8=$b_8）；替换行=$b_ref" "锚点合计=0 且 替换行=4" FAIL
+    report "AC-Y-1" "正文锚点合计=${b_sum}（T行=$b_tr 表头=$b_hd §6.1=$b_61 §6.2=$b_62 §8=${b_8}）；替换行=$b_ref" "锚点合计=0 且 替换行=4" FAIL
   fi
 else
   report "AC-Y-1" "正文不可得（--offline 无 --body）" "锚点合计=0 且 替换行=4" NOT_VERIFIED
@@ -141,9 +141,9 @@ st_b="$(fld "$r_t0b" 4)"; si_b="$(fld "$r_t0b" 7)"
 a_ok=0; case "$st_a" in done) a_ok=1 ;; esac; case "$si_a" in *'#4'*) a_ok=$((a_ok + 1)) ;; esac
 b_ok=0; case "$st_b" in done) b_ok=1 ;; esac; case "$si_b" in *'#6'*) b_ok=$((b_ok + 1)) ;; esac
 if [ "$a_ok" = "2" ] && [ "$b_ok" = "2" ]; then
-  report "AC-Y-3" "T0a 状态=$st_a 子Issue=$si_a；T0b 状态=$st_b 子Issue=$si_b" "均 done；子Issue 含 #4 / #6" PASS
+  report "AC-Y-3" "T0a 状态=$st_a 子Issue=${si_a}；T0b 状态=$st_b 子Issue=$si_b" "均 done；子Issue 含 #4 / #6" PASS
 else
-  report "AC-Y-3" "T0a 状态=$st_a 子Issue=$si_a；T0b 状态=$st_b 子Issue=$si_b" "均 done；子Issue 含 #4 / #6" FAIL
+  report "AC-Y-3" "T0a 状态=$st_a 子Issue=${si_a}；T0b 状态=$st_b 子Issue=$si_b" "均 done；子Issue 含 #4 / #6" FAIL
 fi
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -155,9 +155,9 @@ else
   s4="$(gh issue view 4 --json state -q .state 2>/dev/null || true)"
   s6="$(gh issue view 6 --json state -q .state 2>/dev/null || true)"
   if [ "$s4" = "CLOSED" ] && [ "$s6" = "CLOSED" ] && [ "$st_a" = "done" ] && [ "$st_b" = "done" ]; then
-    report "AC-Y-4" "#4=$s4 #6=$s6；台账 T0a/T0b=done" "均 CLOSED 且与 done 一致" PASS
+    report "AC-Y-4" "#4=$s4 #6=${s6}；台账 T0a/T0b=done" "均 CLOSED 且与 done 一致" PASS
   else
-    report "AC-Y-4" "#4=$s4 #6=$s6；台账 T0a=$st_a T0b=$st_b" "均 CLOSED 且与 done 一致" FAIL
+    report "AC-Y-4" "#4=$s4 #6=${s6}；台账 T0a=$st_a T0b=$st_b" "均 CLOSED 且与 done 一致" FAIL
   fi
 fi
 
@@ -218,9 +218,9 @@ decl_line="$(grep -m1 '条 TC' "$LEDGER" 2>/dev/null || true)"
 stale45=$(cnt "$LEDGER" '45 条 TC')
 d46=0; case "$decl_line" in *46*) d46=1 ;; esac
 if [ "$tc_rows" = "46" ] && [ "$d46" = "1" ] && [ "$stale45" = "0" ]; then
-  report "AC-Y-7" "正文 TC 行数=$tc_rows；台账声明含46=$d46；『45 条 TC』=$stale45" "46 / 含46 / 0" PASS
+  report "AC-Y-7" "正文 TC 行数=${tc_rows}；台账声明含46=${d46}；『45 条 TC』=$stale45" "46 / 含46 / 0" PASS
 else
-  report "AC-Y-7" "正文 TC 行数=$tc_rows；台账声明含46=$d46；『45 条 TC』=$stale45" "46 / 含46 / 0" FAIL
+  report "AC-Y-7" "正文 TC 行数=${tc_rows}；台账声明含46=${d46}；『45 条 TC』=$stale45" "46 / 含46 / 0" FAIL
 fi
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -272,7 +272,7 @@ else
   if [ "$rc1" = "$rc2" ] && cmp -s "$r1" "$r2"; then
     report "AC-Y-11" "两次运行 rc=$rc1/$rc2 且输出逐字节相同" "两次一致（幂等）" PASS
   else
-    report "AC-Y-11" "两次运行 rc=$rc1/$rc2（输出不同）" "两次一致（幂等）" FAIL
+    report "AC-Y-11" "两次运行 rc=$rc1/${rc2}（输出不同）" "两次一致（幂等）" FAIL
   fi
 fi
 
@@ -281,9 +281,9 @@ fi
 # ════════════════════════════════════════════════════════════════════════════
 bash "${ROOT_DIR}/scripts/check-standard-drift.sh" >/dev/null 2>&1; drift_rc=$?
 if [ "$drift_rc" -le "$DRIFT_BASELINE" ]; then
-  report "AC-Y-12" "drift rc=$drift_rc（基线=$DRIFT_BASELINE）" "rc <= 基线（不劣化）" PASS
+  report "AC-Y-12" "drift rc=${drift_rc}（基线=${DRIFT_BASELINE}）" "rc <= 基线（不劣化）" PASS
 else
-  report "AC-Y-12" "drift rc=$drift_rc（基线=$DRIFT_BASELINE）" "rc <= 基线（不劣化）" FAIL
+  report "AC-Y-12" "drift rc=${drift_rc}（基线=${DRIFT_BASELINE}）" "rc <= 基线（不劣化）" FAIL
 fi
 
 # ════════════════════════════════════════════════════════════════════════════

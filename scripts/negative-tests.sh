@@ -754,7 +754,7 @@ rcf1=$?
 if [ "$rcf1" -ne 0 ] && [ -f "$T14/z9-victim.txt" ] && [ "$(cat "$T14/z9-victim.txt")" = VICTIM ]; then
   ok "TC-14-F1 越界 manifest 条目 → fail-closed 且外部文件未被删"
 else
-  ko "TC-14-F1 越界 manifest 未被拒绝或外部文件被删（rc=$rcf1）"
+  ko "TC-14-F1 越界 manifest 未被拒绝或外部文件被删（rc=${rcf1}）"
 fi
 
 # TC-14-F2（F-2）AGENT_DIR 内符号链接子目录 → 拒绝写穿（外部无文件）
@@ -768,7 +768,7 @@ nout2=$(find "$OUT2" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 if [ "$rcf2" -ne 0 ] && [ "${nout2:-0}" -eq 0 ]; then
   ok "TC-14-F2 符号链接子目录 → 拒绝写穿（外部条目 0 个，含目录）"
 else
-  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部条目=$nout2）"
+  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部条目=${nout2}）"
 fi
 
 # TC-14-F7（F-7）已装文件被换成指向外部的符号链接 → resync 必须拒绝且外部内容未变
@@ -784,7 +784,7 @@ rcf7=$?
 if [ "$rcf7" -ne 0 ] && [ "$(cat "$OUT7/victim.md")" = ORIGINAL-OUTSIDE ]; then
   ok "TC-14-F7 目标为符号链接 → 拒绝覆盖且外部内容未变"
 else
-  ko "TC-14-F7 未拒绝或外部被覆盖（rc=$rcf7）"
+  ko "TC-14-F7 未拒绝或外部被覆盖（rc=${rcf7}）"
 fi
 
 # TC-14-F3（F-3）manifest 缺失 → 必须重建（不得早退而静默丢失所有权）
@@ -813,7 +813,7 @@ rcf8=$?
 if [ "$rcf8" -ne 0 ] && [ "$(cat "$OUT8/victim.md")" = ORIGINAL-HARDLINK ]; then
   ok "TC-14-F8 硬链接目标 → 拒绝覆盖且外部内容未变"
 else
-  ko "TC-14-F8 未拒绝或外部被写穿（rc=$rcf8）"
+  ko "TC-14-F8 未拒绝或外部被写穿（rc=${rcf8}）"
 fi
 
 # TC-14-F9（S7 finding 2）--allow-dirty 下工作树真源为符号链接 → 拒绝
@@ -871,9 +871,9 @@ if [ -s "$NL17" ]; then
   )"
   NL_LINES="$(printf '%s\n' "$NL_OUT" | wc -l | tr -d ' ')"
   if [ "$NL_LINES" -eq 1 ] && [ "$NL_OUT" -eq 2 ] 2>/dev/null; then
-    ok "TC-17-1a nlink() 单值整数（=$NL_OUT，行数=$NL_LINES）"
+    ok "TC-17-1a nlink() 单值整数（=${NL_OUT}，行数=${NL_LINES}）"
   else
-    ko "TC-17-1a nlink() 非单值整数（行数=$NL_LINES，首行=$(printf '%s' "$NL_OUT" | head -1 | cut -c1-48)）"
+    ko "TC-17-1a nlink() 非单值整数（行数=${NL_LINES}，首行=$(printf '%s' "$NL_OUT" | head -1 | cut -c1-48)）"
   fi
 else
   ko "TC-17-1a 无法从 sync-standard.sh 抽取 nlink()（契约破坏）"
@@ -894,9 +894,9 @@ else
   rc17a=$?
   # 拒绝原因必须**指名硬链接**（不能只因其它原因非零就算通过）
   if [ "$rc17a" -ne 0 ] && grep -q '硬链接' "$T17/hardlink.log" && [ "$(cat "$OUT17a/victim.md")" = ORIGINAL-17 ]; then
-    ok "TC-17-1b 硬链接 dst → 指名拒绝且外部内容未变（rc=$rc17a）"
+    ok "TC-17-1b 硬链接 dst → 指名拒绝且外部内容未变（rc=${rc17a}）"
   else
-    ko "TC-17-1b 硬链接守卫未生效或原因不符（rc=$rc17a，log=$(head -1 "$T17/hardlink.log" | cut -c1-60)）"
+    ko "TC-17-1b 硬链接守卫未生效或原因不符（rc=${rc17a}，log=$(head -1 "$T17/hardlink.log" | cut -c1-60)）"
   fi
   # 且不得写穿：目标内容必须仍是外部文件内容（角色文件未被覆盖）
   if [ "$(cat "$AG17a/docs/agents/roles.md" 2>/dev/null)" = ORIGINAL-17 ]; then
@@ -940,7 +940,7 @@ AFTER17="$(snap17 "$AG17i")"
 if [ "$n17e" -eq 0 ] && [ -n "$BEFORE17" ] && [ "$BEFORE17" = "$AFTER17" ]; then
   ok "TC-17-4 --list-orphans 严格只读（空目录 0 文件；已装 $(printf '%s\n' "$AFTER17" | grep -c .) 个文件校验和不变）"
 else
-  ko "TC-17-4 --list-orphans 非只读（空目录文件数=$n17e，已装目录是否不变=$([ "$BEFORE17" = "$AFTER17" ] && echo yes || echo no)）"
+  ko "TC-17-4 --list-orphans 非只读（空目录文件数=${n17e}，已装目录是否不变=$([ "$BEFORE17" = "$AFTER17" ] && echo yes || echo no)）"
 fi
 
 # TC-17-5（A5 / F-5）外来**目录**占位 dst → fail-closed、零写入、无临时残留
@@ -952,9 +952,9 @@ files17d="$(find "$AG17d" -type f | wc -l | tr -d ' ')"
 resid17d="$(find "$AG17d" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
 if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/docs/agents/roles.md" ] &&
   grep -q '目录' "$T17/dirplace.log"; then
-  ok "TC-17-5 目录占位 dst → 指名 fail-closed（rc=$rc17d，写入=$files17d，残留=$resid17d）"
+  ok "TC-17-5 目录占位 dst → 指名 fail-closed（rc=${rc17d}，写入=${files17d}，残留=${resid17d}）"
 else
-  ko "TC-17-5 目录占位未被拒（rc=$rc17d，写入=$files17d，残留=$resid17d）"
+  ko "TC-17-5 目录占位未被拒（rc=${rc17d}，写入=${files17d}，残留=${resid17d}）"
 fi
 
 # TC-17-6（A6 / F-8）临时文件名必须唯一不可预测（mktemp），不得再用 PID 拼接的可预测名；且无残留
@@ -997,7 +997,7 @@ done
 if [ -n "$sum17" ] && [ -n "$list17" ] && [ "$sum17" -gt "$list17" ] && [ "$f17" -eq 1 ] && [ "$bind17" -eq 0 ]; then
   ok "TC-17-7 SUMMARY 位于用例清单之后（第 $sum17 行 > 第 $list17 行；AC-17-3 可达）+ F-6 已登记 + 承载表 A1–A7 逐行绑定"
 else
-  ko "TC-17-7 SUMMARY 未置于末行 / F-6 未登记 / 承载表未绑定（summary=$sum17 list=$list17 f6=$f17 bind=$bind17）"
+  ko "TC-17-7 SUMMARY 未置于末行 / F-6 未登记 / 承载表未绑定（summary=$sum17 list=$list17 f6=$f17 bind=${bind17}）"
 fi
 
 rm -rf "$T17"
@@ -1024,7 +1024,7 @@ if [ -f "$WT13" ]; then
   if [ "$rc13_1" -eq 124 ]; then
     ok "TC-13-1 超时路径返回 124（可移植包装，不依赖 coreutils 语义）"
   else
-    ko "TC-13-1 超时路径未返回 124（rc=$rc13_1，out=$(head -1 "$T13/t1.log" | cut -c1-60)）"
+    ko "TC-13-1 超时路径未返回 124（rc=${rc13_1}，out=$(head -1 "$T13/t1.log" | cut -c1-60)）"
   fi
 else
   ko "TC-13-1 缺少 scripts/run-with-timeout.sh（AC-D1/D4 的可移植超时包装）"
@@ -1039,7 +1039,7 @@ if [ -f "$WT13" ]; then
   if [ "$rc13_2a" -eq 0 ] && [ "$rc13_2b" -eq 7 ]; then
     ok "TC-13-2 非超时路径退出码透传（0 与 7）"
   else
-    ko "TC-13-2 非超时路径退出码未透传（0→$rc13_2a，7→$rc13_2b）"
+    ko "TC-13-2 非超时路径退出码未透传（0→${rc13_2a}，7→${rc13_2b}）"
   fi
 else
   ko "TC-13-2 缺少 scripts/run-with-timeout.sh"
@@ -1056,7 +1056,7 @@ if [ -f "$WT13" ] && [ -x "$T13/bin/sleep" ]; then
   if [ "$rc13_3a" -eq 124 ] && [ "$rc13_3b" -eq 0 ]; then
     ok "TC-13-3 纯 bash 回退路径（无 coreutils timeout）超时=124、透传=0"
   else
-    ko "TC-13-3 回退路径失败（超时→$rc13_3a，透传→$rc13_3b）"
+    ko "TC-13-3 回退路径失败（超时→${rc13_3a}，透传→${rc13_3b}）"
   fi
 else
   ko "TC-13-3 无法构造回退环境（$T13/bin/sleep 不可执行）"
@@ -1071,7 +1071,7 @@ grep -q "允许以登记工具集" "$WF13" || d13_4=1
 if [ "$d13_4" -eq 0 ]; then
   ok "TC-13-4 AC-D2 四处逐字断言全命中（标题/条款A/条款B/例外）"
 else
-  ko "TC-13-4 AC-D2 断言缺失（缺失位=$d13_4）"
+  ko "TC-13-4 AC-D2 断言缺失（缺失位=${d13_4}）"
 fi
 
 # TC-13-5（AC-D5）新增 `### 非交互与自动化` 章节内必须含 fail-closed 逐字子串
@@ -1092,7 +1092,7 @@ grep -q "自动化与门禁一律只读启动；写操作需显式审批通道" 
 if [ "$d13_6" -eq 0 ]; then
   ok "TC-13-6 AC-D3 源侧 + 链接目标 + 生成侧（同步产物 AGENTS.md）三处均含约定句"
 else
-  ko "TC-13-6 AC-D3 未满足（缺失位=$d13_6；生成侧=$AG13G/AGENTS.md）"
+  ko "TC-13-6 AC-D3 未满足（缺失位=${d13_6}；生成侧=$AG13G/AGENTS.md）"
 fi
 
 # TC-13-7（承载表逐行绑定，同 AC-14-8 口径）A1–A7 每行须有 TC-13-* 且不得为占位
@@ -1115,7 +1115,7 @@ done
 if [ "$bind13" -eq 0 ]; then
   ok "TC-13-7 issue-13.md 承载表 A1–A7 逐行绑定且非占位"
 else
-  ko "TC-13-7 承载表未绑定或仍为占位（bind=$bind13）"
+  ko "TC-13-7 承载表未绑定或仍为占位（bind=${bind13}）"
 fi
 
 # TC-13-8（§5.1）唯一执行序列驱动必须存在、可执行、内容完整，且 sync 须由 --with-sync 显式开启
@@ -1132,7 +1132,7 @@ grep -q 'WITH_SYNC' "$DRV13" 2>/dev/null || d13_8=1
 if [ "$d13_8" -eq 0 ]; then
   ok "TC-13-8 §5.1 驱动脚本完整（三机制 AC + TC-D6-1 自检 + sync 由 --with-sync 显式门控）"
 else
-  ko "TC-13-8 §5.1 驱动脚本缺失或不完整（d=$d13_8）"
+  ko "TC-13-8 §5.1 驱动脚本缺失或不完整（d=${d13_8}）"
 fi
 
 rm -rf "$T13"
@@ -1159,7 +1159,7 @@ rc23a=$?
 if [ "$rc23a" -eq 0 ] && bk_ok "$A23a"; then
   ok "TC-23-1 全新安装：backup_dir 为空或真实存在（AC-BK-1）"
 else
-  ko "TC-23-1 全新安装记了悬空 backup_dir（rc=$rc23a，d=$(grep '^backup_dir=' "$A23a/.standard-version" 2>/dev/null | cut -d= -f2-)）"
+  ko "TC-23-1 全新安装记了悬空 backup_dir（rc=${rc23a}，d=$(grep '^backup_dir=' "$A23a/.standard-version" 2>/dev/null | cut -d= -f2-)）"
 fi
 if printf '%s\n' "$out23a" | grep -qE '备份: .+'; then
   ko "TC-23-3 未产生备份却声称「备份: <路径>」（AC-BK-3）"
@@ -1178,7 +1178,7 @@ n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)
 if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
   ok "TC-23-2 覆盖式同步：所记目录存在且含被覆盖文件的副本（AC-BK-2）"
 else
-  ko "TC-23-2 覆盖式同步未记有效备份（rc=$rc23b，d='$d23b'，备份内篡改副本=${n23b:-0}）"
+  ko "TC-23-2 覆盖式同步未记有效备份（rc=${rc23b}，d='$d23b'，备份内篡改副本=${n23b:-0}）"
 fi
 
 A23c="$T23/dangling"
@@ -1267,7 +1267,7 @@ mx_out="$(mx_check "$MX_FILE" "$SYNC")"
 if [ "$mx_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then
   ok "TC-26-1 矩阵 §1 的 :行号 全部指到现行实现（关键字相符）且基准 sha256 匹配"
 else
-  ko "TC-26-1 矩阵引用与实现不符（$mx_out）——改 scripts/sync-standard.sh 须同提交重核矩阵（§2 第 6 条）"
+  ko "TC-26-1 矩阵引用与实现不符（${mx_out}）——改 scripts/sync-standard.sh 须同提交重核矩阵（§2 第 6 条）"
 fi
 
 CASE="TC-26-2（补充·防恒真）"
@@ -1276,9 +1276,9 @@ sed 's/:373\([^0-9-]\)/:374\1/g' "$MX_FILE" >"$mxb/bad.md"
 mxb_out="$(mx_check "$mxb/bad.md" "$SYNC")"
 rm -rf "$mxb"
 if [ "$mxb_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then
-  ko "TC-26-2 校验器恒真：人为错行引用未被识破（$mxb_out）"
+  ko "TC-26-2 校验器恒真：人为错行引用未被识破（${mxb_out}）"
 else
-  ok "TC-26-2 校验器非恒真：人为错行引用被识破（$mxb_out）"
+  ok "TC-26-2 校验器非恒真：人为错行引用被识破（${mxb_out}）"
 fi
 
 # 矩阵**自校验锚**（§1 前导 self-sha256；§2 第 7 条）：把含 `self-sha256 = ` 的行中 64 位十六进制
@@ -1300,7 +1300,7 @@ mxs="$(mx_self "$MX_FILE")"
 if [ "$mxs" = "OK" ]; then
   ok "TC-26-3 矩阵自校验锚一致（self-sha256 OK）"
 else
-  ko "TC-26-3 矩阵自锚不符（$mxs）——改矩阵须同提交重算 self-sha256（§2 第 7 条）"
+  ko "TC-26-3 矩阵自锚不符（${mxs}）——改矩阵须同提交重算 self-sha256（§2 第 7 条）"
 fi
 
 CASE="TC-26-3-S1（补充·防恒真）"
@@ -1309,9 +1309,9 @@ sed 's/`check_rel:211`/`check_rel:999`/' "$MX_FILE" >"$mxb2/tampered.md"
 mxs2="$(mx_self "$mxb2/tampered.md")"
 rm -rf "$mxb2"
 if [ "$mxs2" = "OK" ]; then
-  ko "TC-26-3-S1 自锚恒真：人为篡改后仍判 OK（$mxs2）"
+  ko "TC-26-3-S1 自锚恒真：人为篡改后仍判 OK（${mxs2}）"
 else
-  ok "TC-26-3-S1 自锚非恒真：人为篡改被检出（$mxs2）"
+  ok "TC-26-3-S1 自锚非恒真：人为篡改被检出（${mxs2}）"
 fi
 
 # ════════════════ TC-Y-1..TC-Y-13：Issue #35 M1a 任务台账收口 ════════════════
@@ -1330,7 +1330,7 @@ rc_y=$?
 if [ "$rc_y" -eq 0 ] && printf '%s\n' "$out_y" | grep -q '^LEDGER CHECK SUMMARY  passed=13 failed=0$'; then
   ok "TC-Y-1 判定脚本全绿（passed=13 failed=0；含 AC-Y-1/1b/2/5/7）"
 else
-  ko "TC-Y-1 判定脚本未全绿（rc=$rc_y）"
+  ko "TC-Y-1 判定脚本未全绿（rc=${rc_y}）"
   printf '%s\n' "$out_y" | sed -e 's/^/        | /'
 fi
 
@@ -1388,7 +1388,7 @@ ir2=$?
 if [ "$ir1" = "$ir2" ] && cmp -s "$T_Y/i1.txt" "$T_Y/i2.txt"; then
   ok "TC-Y-6a 判定脚本幂等（两次 rc=$ir1/$ir2 且输出逐字节一致）"
 else
-  ko "TC-Y-6a 判定脚本非幂等（rc=$ir1/$ir2）"
+  ko "TC-Y-6a 判定脚本非幂等（rc=$ir1/${ir2}）"
 fi
 if [ -n "$BODYF" ]; then
   bash "$RETIRE" --in "$BODYF" --out "$T_Y/ret2.md" >/dev/null 2>&1
@@ -1396,7 +1396,7 @@ if [ -n "$BODYF" ]; then
   if [ "$n_ref2" = "4" ]; then
     ok "TC-Y-6b 退役替换幂等（对已退役正文再执行 → 引用行仍为 4）"
   else
-    ko "TC-Y-6b 退役替换非幂等（引用行=$n_ref2，期望 4）"
+    ko "TC-Y-6b 退役替换非幂等（引用行=${n_ref2}，期望 4）"
   fi
 else
   printf '        · TC-Y-6b 跳过（未能取得正文）\n'
@@ -1411,7 +1411,7 @@ rc8a=$?
 if [ "$rc8a" -eq 2 ]; then
   ok "TC-Y-8a gh 不可用且默认 --online → 退出码 2（fail-closed，不得算通过）"
 else
-  ko "TC-Y-8a gh 不可用时未 fail-closed（rc=$rc8a，期望 2）"
+  ko "TC-Y-8a gh 不可用时未 fail-closed（rc=${rc8a}，期望 2）"
 fi
 if [ -n "$BODYF" ]; then
   PATH="$T_Y/bin:$PATH" "$CTL" --offline --body "$BODYF" >"$T_Y/o8b.txt" 2>&1
@@ -1419,7 +1419,7 @@ if [ -n "$BODYF" ]; then
   if [ "$rc8b" -eq 0 ] && grep -q 'AC-Y-4:.*\[NOT_VERIFIED\]' "$T_Y/o8b.txt"; then
     ok "TC-Y-8b 显式 --offline → AC-Y-4 记 NOT_VERIFIED，其余照判（rc=0）"
   else
-    ko "TC-Y-8b --offline 降级语义不符（rc=$rc8b）"
+    ko "TC-Y-8b --offline 降级语义不符（rc=${rc8b}）"
   fi
 else
   printf '        · TC-Y-8b 跳过（未能取得正文）\n'

@@ -82,7 +82,7 @@ run_session_ac() { # $1=名称 $2=命令（单次）
     [ "$__rc" -eq 0 ] || __allok=0
     __i=$((__i+1))
   done
-  if [ "$__allok" -eq 1 ]; then ok "$__name（重复 3 次全过）"; else bad "$__name（3 次中至少 1 次未过）"; fi
+  if [ "$__allok" -eq 1 ]; then ok "${__name}（重复 3 次全过）"; else bad "${__name}（3 次中至少 1 次未过）"; fi
 }
 
 # 期望「通过」：命令退出码为 0
@@ -91,7 +91,7 @@ run_session_ac() { # $1=名称 $2=命令（单次）
 expect_zero() { # $1=名称 $2=命令
   local __name="$1" __cmd="$2" __rc
   ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
-  if [ "$__rc" -eq 0 ]; then ok "$__name"; else bad "$__name（退出码 $__rc）"; fi
+  if [ "$__rc" -eq 0 ]; then ok "$__name"; else bad "${__name}（退出码 ${__rc}）"; fi
 }
 # 期望「非零」：负例必须**因为判据被违反**而失败，而**不是**因为命令本身不可用。
 # 拒绝 rc 126/127（不可执行/找不到）——否则即 S7 实证的「负例因错误的原因通过」。
@@ -100,11 +100,11 @@ expect_nonzero() { # $1=名称 $2=命令 $3=（可选）输出特征正则
   local __name="$1" __cmd="$2" __sig="${3:-}" __rc __out
   __out="$( ( eval "$__cmd" ) 2>&1 )"; __rc=$?
   case "$__rc" in
-    0)       bad "$__name（负例恒真：期望非零，实得 0）"; return ;;
-    126|127) bad "$__name（rc=$__rc：命令不可用/不可执行 → 负例因错误的原因通过）"; return ;;
+    0)       bad "${__name}（负例恒真：期望非零，实得 0）"; return ;;
+    126|127) bad "${__name}（rc=${__rc}：命令不可用/不可执行 → 负例因错误的原因通过）"; return ;;
   esac
   if [ -n "$__sig" ] && ! printf '%s\n' "$__out" | grep -qE "$__sig"; then
-    bad "$__name（非零 rc=$__rc 但输出未命中特征 /$__sig/；前 120 字：$(printf '%s' "$__out" | head -c 120)）"
+    bad "${__name}（非零 rc=$__rc 但输出未命中特征 /$__sig/；前 120 字：$(printf '%s' "$__out" | head -c 120)）"
     return
   fi
   ok "$__name"
@@ -113,8 +113,8 @@ expect_nonzero() { # $1=名称 $2=命令 $3=（可选）输出特征正则
 expect_count() { # $1=名称 $2=命令（输出为数字） $3=阈值
   local __name="$1" __cmd="$2" __min="$3" __v
   __v="$( ( eval "$__cmd" ) 2>/dev/null | tail -n 1 )"
-  case "$__v" in ''|*[!0-9]*) bad "$__name（未得到数字：$__v）"; return ;; esac
-  if [ "$__v" -ge "$__min" ]; then ok "$__name（$__v ≥ $__min）"; else bad "$__name（$__v < $__min）"; fi
+  case "$__v" in ''|*[!0-9]*) bad "${__name}（未得到数字：${__v}）"; return ;; esac
+  if [ "$__v" -ge "$__min" ]; then ok "${__name}（$__v ≥ ${__min}）"; else bad "${__name}（$__v < ${__min}）"; fi
 }
 
 restore() {
@@ -218,7 +218,7 @@ if [ "$RUN_SESSIONS" = 1 ] || [ "$WITH_E6" = 1 ]; then
       rm -f "$E6_LOG"   # 三轮 R3-2：通过则不留日志；失败保留作证据（下方 bad 会给出路径）
       ok 'E6 引用 #13（SUMMARY 严格唯一且 failed=0；AC-D1/AC-D4a/AC-D4b 逐条 PASS）'
     else
-      bad "E6 引用 #13（rc=$__e6rc；SUMMARY 行数=${__e6cnt:-0}；解析 failed=${__e6n:-无/格式不符}；三 AC 逐条 PASS 未全满足；日志 $E6_LOG）"
+      bad "E6 引用 #13（rc=${__e6rc}；SUMMARY 行数=${__e6cnt:-0}；解析 failed=${__e6n:-无/格式不符}；三 AC 逐条 PASS 未全满足；日志 ${E6_LOG}）"
     fi
   fi
 else
@@ -243,8 +243,8 @@ if [ "$WRITE_REAL" = 1 ]; then
   else
     ( cd "$ROOT_DIR" && bash scripts/gate.sh standard ) >/dev/null 2>&1 || __g=$?
     if [ "$__g" -eq 0 ]; then bad 'E7-2 gate.sh standard 未检出篡改（负例恒真）'
-    elif [ "$__g" -eq 126 ] || [ "$__g" -eq 127 ]; then bad "E7-2 gate.sh rc=$__g（命令不可用）"
-    else ok "E7-2 篡改副本后 gate 非零（rc=$__g，且漂移判据确实被违反）"; fi
+    elif [ "$__g" -eq 126 ] || [ "$__g" -eq 127 ]; then bad "E7-2 gate.sh rc=${__g}（命令不可用）"
+    else ok "E7-2 篡改副本后 gate 非零（rc=${__g}，且漂移判据确实被违反）"; fi
   fi
   expect_count   'E10-2 篡改后命中 ≥1'       'grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l' 1
 else
