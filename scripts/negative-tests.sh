@@ -1401,19 +1401,34 @@ else
   ko "TC-Y-9 说明文字被计入（污染后判定非零）"
 fi
 
-CASE="TC-Y-10（防锚过宽回归）"
+# TC-Y-10：分两半（原文 AC-Y-10④ 与 v4 收紧后的锚互斥，见 PR body 的规格冲突说明）
+#   (a) 注入**粗体任务行**（匹配 AC-Y-1 锚 `^\| \*\*T[0-9]`）→ AC-Y-1 必须 FAIL（证明判据**非恒真**）
+#   (b) 注入 §7 风险表式的 `| **TUI…` 行 → AC-Y-1 必须**仍 PASS**（证明锚**未过宽**，v4 F1 收紧保持）
+CASE="TC-Y-10a（防恒真）"
 if [ -n "$BODYF" ]; then
-  cp "$BODYF" "$T_Y/b10.md"
-  printf '%s\n' '| **TUI 终端兼容性（CJK 宽度、resize）** | 中/中 | 缓解 | — |' >>"$T_Y/b10.md"
-  if "$CTL" --body "$T_Y/b10.md" >"$T_Y/o10.txt" 2>&1; then
-    ko "TC-Y-10 锚过宽回归：插回粗体 TUI 行后 AC-Y-1 仍为 0"
-  elif grep -q 'AC-Y-1:.*\[FAIL\]' "$T_Y/o10.txt"; then
-    ok "TC-Y-10 插回粗体 TUI 行 → AC-Y-1 检出（锚保持收紧）"
+  cp "$BODYF" "$T_Y/b10a.md"
+  printf '%s\n' '| **T1** | 注入行（负例） | — | 主 Agent | 主 Agent | 待建 | — | — | — |' >>"$T_Y/b10a.md"
+  if "$CTL" --body "$T_Y/b10a.md" >"$T_Y/o10a.txt" 2>&1; then
+    ko "TC-Y-10a 判据恒真：注入粗体任务行后 AC-Y-1 仍为 0"
+  elif grep -q 'AC-Y-1:.*\[FAIL\]' "$T_Y/o10a.txt"; then
+    ok "TC-Y-10a 注入粗体任务行 → AC-Y-1 检出（判据非恒真）"
   else
-    ko "TC-Y-10 非零但未指到 AC-Y-1"
+    ko "TC-Y-10a 非零但未指到 AC-Y-1"
   fi
 else
-  printf '        · TC-Y-10 跳过（未能取得正文）\n'
+  printf '        · TC-Y-10a 跳过（未能取得正文）\n'
+fi
+CASE="TC-Y-10b（防锚过宽）"
+if [ -n "$BODYF" ]; then
+  cp "$BODYF" "$T_Y/b10b.md"
+  printf '%s\n' '| **TUI 终端兼容性（CJK 宽度、resize）** | 中/中 | 缓解 | — |' >>"$T_Y/b10b.md"
+  if "$CTL" --body "$T_Y/b10b.md" >"$T_Y/o10b.txt" 2>&1 && grep -q 'AC-Y-1:.*\[PASS\]' "$T_Y/o10b.txt"; then
+    ok "TC-Y-10b **TUI…（非 T+数字）不误命中 → 锚保持收紧（v4 F1）"
+  else
+    ko "TC-Y-10b 锚过宽回归：**TUI… 行使 AC-Y-1 非零"
+  fi
+else
+  printf '        · TC-Y-10b 跳过（未能取得正文）\n'
 fi
 
 CASE="TC-Y-11（负例·内容迁移存活）"
