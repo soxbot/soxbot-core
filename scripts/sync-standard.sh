@@ -90,8 +90,16 @@ check_rel() { # $1=值 $2=字段名 $3=报错附注
 
 # 物理路径断言（F-2）：目标**父目录**解析（pwd -P）后必须仍在 AGENT_DIR 物理路径内
 phys_agent() { (cd "$AGENT_DIR" 2>/dev/null && pwd -P); }
-nlink() { # $1=文件 → 打印硬链接数（macOS 用 -f %l，GNU 用 -c %h）
-  stat -f %l "$1" 2>/dev/null || stat -c %h "$1" 2>/dev/null || echo 1
+nlink() { # $1=文件 → 打印硬链接数（**纯整数**；平台无关）
+  # F-1（#17）：旧写法 `stat -f %l || stat -c %h` 在 GNU 上失败时，
+  # 首个命令会把**文件系统状态块**打到 stdout，与后备命令输出**拼接成多行** →
+  # `[ "$(nlink)" -gt 1 ]` 报 "integer expression expected" → 守卫被**静默跳过**（fail-open）。
+  # 修法：GNU 优先、逐分支取单值、**校验纯整数**、否则兜底 1。
+  local v=""
+  v="$(stat -c %h "$1" 2>/dev/null)"
+  case "$v" in '' | *[!0-9]*) v="$(stat -f %l "$1" 2>/dev/null)" ;; esac
+  case "$v" in '' | *[!0-9]*) v=1 ;; esac
+  printf '%s\n' "$v"
 }
 assert_inside_agent() { # $1=绝对目标路径（其父目录须已存在）
   local p="$1" pa pd
@@ -284,10 +292,15 @@ EOF
 
 if [ "$n_orphans" -gt 0 ]; then
   if [ "$LIST_ORPHANS" -eq 1 ]; then
+    # F-4（#17）：--list-orphans 必须**只读**——旧实现在"无差集"时会继续走完整同步并写盘。
     printf 'Z9 差集（上一版 manifest 有、本版映射无）共 %s 个：\n' "$n_orphans"
     while IFS= read -r dst; do [ -n "$dst" ] && printf '  ? %s\n' "$dst"; done <"$ORPHANS"
-    printf 'ERROR: 存在待清理差集文件（--list-orphans 模式不删除）\n' >&2
-    exit 1
+    if [ "$n_orphans" -gt 0 ]; then
+      printf 'ERROR: 存在待清理差集文件（--list-orphans 只读，不删除）\n' >&2
+      exit 1
+    fi
+    printf '[list-orphans] 无差集；只读退出（未写盘）\n'
+    exit 0
   fi
 fi
 
@@ -352,6 +365,10 @@ while IFS="$TAB" read -r src dst; do
     printf 'ERROR: 目标已存在且为符号链接（可能被替换）→ 拒绝覆盖: %q\n' "$dst" >&2
     exit 1
   fi
+  if [ -d "$D" ]; then
+    printf 'ERROR: 目标已存在且为目录（占位/脏状态）→ 拒绝覆盖（并避免 mv 失败残留临时文件）: %q\n' "$dst" >&2
+    exit 1
+  fi
   if [ -f "$D" ] && [ "$(nlink "$D")" -gt 1 ]; then
     printf 'ERROR: 目标已存在且为硬链接（链接数 %s）→ 拒绝覆盖（防写穿共享 inode）: %q\n' "$(nlink "$D")" "$dst" >&2
     exit 1
@@ -362,13 +379,20 @@ while IFS="$TAB" read -r src dst; do
   # 写入改用 **临时文件 + rename**：rename 只替换目录项、不写穿 inode，
   # 因此即使目标在断言与写入之间被换成链接，也不会损坏外部文件（收窄 TOCTOU），
   # 且单个文件写入变为原子（不再有"部分写入"的中间态）。
-  tmp="$D.tmp.$$"
+  tmp="$(mktemp "$(dirname "$D")/.stdtmp.XXXXXXXX")" || {
+    printf 'ERROR: 无法创建唯一临时文件于 %q\n' "$(dirname "$D")" >&2
+    exit 1
+  }
   if ! cp "$S" "$tmp"; then
     printf 'ERROR: 写入临时文件失败: %q\n' "$tmp" >&2
     rm -f "$tmp"
     exit 1
   fi
-  mv -f "$tmp" "$D"
+  if ! mv -f "$tmp" "$D"; then
+    printf 'ERROR: 替换目标失败（已清理临时文件）: %q\n' "$D" >&2
+    rm -f "$tmp"
+    exit 1
+  fi
   printf '  ~ %s\n' "$dst"
 done <"$CHANGED"
 
