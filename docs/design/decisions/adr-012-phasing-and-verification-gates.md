@@ -44,7 +44,7 @@
 | 里程碑 | 内容 | 出口条件 |
 | -------- | ------ | ---------- |
 | **M1** | （汇总）M1a + M1b + M1c | M1 = M1a ∪ M1b ∪ M1c |
-| **M1a** | 最小可用闭环（协议 + Runtime + 会话 + Provider + 工具 + 审批 + TUI + CLI 子集） | 12 AC 全绿；覆盖率 行≥95%（stable）/ 分支≥90%（仅 coverage 门禁、nightly）；SP1（Rust↔Rust）与 SP5（前缀 byte-identical）通过；交付契约 3 项；端到端**冒烟**（一次真实小活，≤5 分钟） |
+| **M1a** | 最小可用闭环（协议 + Runtime + 会话 + Provider + 工具 + 审批 + TUI + CLI 子集） | 12 AC 全绿；覆盖率 行≥95%（stable）/ 分支≥90%（**测量口径定案见 `docs/tasks/issue-4.md §10.1`**）；SP1（Rust↔Rust）与 SP5（前缀 byte-identical）通过；交付契约 3 项；端到端**冒烟**（一次真实小活，≤5 分钟） |
 | **M1b** | 可靠干活 | Run 图 + Artifact 库 + 完整审批 + web/fetch；SP5 的 cache hit 率与成本量化；keychain 凭据；完整 config schema；事件回放（events.resume） |
 | **M1c** | 可扩展自用 | 技能 + MCP + 角色（`/role`）+ `soxbot install` / `doctor` + 其余 CLI 面（§5/§6/§7 全含）+ `--mode json\|rpc` + 完整 `/session` 形态 |
 | **M2** | GUI 外壳（macOS/Swift）+ 一条流式对话 + 一次审批 | 原生打包/签名/公证基线通过；4 端 UI 分层落地 |
