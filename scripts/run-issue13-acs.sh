@@ -143,7 +143,14 @@ mech() { # $1=AC 名 $2=mode(reject|create|attribute) $3...=命令
         if grep -q '拒绝：无审批通道' "$dir/.out"; then note="$note（另命中留档串，**仅供参考、不参与判定**）"; fi
       else
         agree=0
-        note="FAIL：既未创建文件、也无机制级归因信号（rc=$rc、输出为空）"
+        # 诊断准确（评审 #2）：rc≠0 与「输出为空」是两回事，分开表述
+        if [ "$rc" -ne 0 ] && [ -s "$dir/.out" ]; then
+          note="FAIL：既未创建文件、rc=$rc（非零）；有输出但不作归因依据"
+        elif [ "$rc" -ne 0 ]; then
+          note="FAIL：既未创建文件、rc=$rc（非零）、输出为空"
+        else
+          note="FAIL：既未创建文件、也无机制级归因信号（rc=0、输出为空）"
+        fi
       fi
       ;;
     esac

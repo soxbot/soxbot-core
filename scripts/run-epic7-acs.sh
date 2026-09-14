@@ -200,7 +200,7 @@ if [ "$RUN_SESSIONS" = 1 ] || [ "$WITH_E6" = 1 ]; then
     # 以免 `[FAIL] AC-D1:某异常` 之类的变体绕过纵深防御。
     for __a in 'AC-D1' 'AC-D4a' 'AC-D4b'; do
       grep -qE "^\[PASS\] ${__a}( |$)" "$E6_LOG" || __e6ok=0
-      if grep -qE "^\[FAIL\] ${__a}[^A-Za-z0-9]" "$E6_LOG"; then __e6ok=0; fi
+      if grep -qE "^\[FAIL\] ${__a}([^A-Za-z0-9]|$)" "$E6_LOG"; then __e6ok=0; fi
     done
     if [ "$__e6ok" -eq 1 ]; then
       rm -f "$E6_LOG"   # 三轮 R3-2：通过则不留日志；失败保留作证据（下方 bad 会给出路径）
