@@ -18,12 +18,26 @@
 #   * 篡改目标恒在 $AGENT_DIR 内；E11-2 只在 mktemp 的独立 worktree 内进行；
 #   * 仓库脏时拒绝执行写步骤（#8 的 sync 对脏源 fail-closed）。
 #
+# 已知局限（S7 评审实证，2026-09-14，PR #25）：
+#   * **静默空操作不可自检**：若某条判据命令被改成「不做事但退出 0」（如 `true`），
+#     本驱动器**自身无法识别**（实测 E1 假 PASS）。缓解：AC 间**冗余**——E7-1 的
+#     `gate.sh standard` 覆盖数交叉核对会暴露（实测 failed=1）。彻底防恒真需
+#     判据自带负例（E7-2/E10-2/E11-2 即此思路）。
+#   * **rc=124 属环境超时**（E3/E4 会话类，单次上限 150s；满负载下可能超时）：
+#     本驱动器按「未满足判据」计 FAIL 并**逐次打印 rc**。**不得以重跑掩盖**
+#     （Epic §3「禁止重跑取好」）；须在空载下作**一次性**判定并如实记载。
+#   * **SIGKILL 窗口**：EXIT trap 在 SIGKILL 下不可执行（实测），故篡改窗口内被
+#     SIGKILL 会**残留篡改态**；事后由 `check-standard-drift.sh` 发现。
+#
 # 判据来源：Epic #7 §3.1 围栏代码块（**唯一权威**）。本脚本逐字复用其命令，
 # 仅对会话类命令外加 `scripts/run-with-timeout.sh` 防挂死（退出码 124→判 FAIL，
 # 不改变判定语义）。
 #
 # 用法：
-#   scripts/run-epic7-acs.sh [--write-real-home] [--no-sessions]
+#   scripts/run-epic7-acs.sh [--write-real-home] [--no-sessions] [--with-e6]
+#     --write-real-home  启用步骤 0/3/4（真实安装 + 篡改负例 + resync 复位）
+#     --no-sessions      跳过会话类正例 E3/E4
+#     --with-e6           单独启用 E6（不经会话）——供 E6 判定的**防恒真对抗测试**使用
 # 退出码：0 全过；1 有失败；2 用法/前置错误。
 # bash 兼容：仅用 bash 3.2 可用特性。
 # ============================================================================
@@ -33,11 +47,13 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 WRITE_REAL=0
 RUN_SESSIONS=1
+WITH_E6=0
 
 for a in "$@"; do
   case "$a" in
     --write-real-home) WRITE_REAL=1 ;;
     --no-sessions)     RUN_SESSIONS=0 ;;
+    --with-e6)         WITH_E6=1 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) printf '未知参数: %s\n' "$a" >&2; exit 2 ;;
   esac
@@ -72,11 +88,21 @@ expect_zero() { # $1=名称 $2=命令
   ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
   if [ "$__rc" -eq 0 ]; then ok "$__name"; else bad "$__name（退出码 $__rc）"; fi
 }
-# 期望「非零」：负例必须真的触发
-expect_nonzero() { # $1=名称 $2=命令
-  local __name="$1" __cmd="$2" __rc
-  ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
-  if [ "$__rc" -ne 0 ]; then ok "$__name"; else bad "$__name（负例恒真：期望非零，实得 0）"; fi
+# 期望「非零」：负例必须**因为判据被违反**而失败，而**不是**因为命令本身不可用。
+# 拒绝 rc 126/127（不可执行/找不到）——否则即 S7 实证的「负例因错误的原因通过」。
+# 可选 $3：输出特征正则（要求命中，进一步钉住「失败原因」）。
+expect_nonzero() { # $1=名称 $2=命令 $3=（可选）输出特征正则
+  local __name="$1" __cmd="$2" __sig="${3:-}" __rc __out
+  __out="$( ( eval "$__cmd" ) 2>&1 )"; __rc=$?
+  case "$__rc" in
+    0)       bad "$__name（负例恒真：期望非零，实得 0）"; return ;;
+    126|127) bad "$__name（rc=$__rc：命令不可用/不可执行 → 负例因错误的原因通过）"; return ;;
+  esac
+  if [ -n "$__sig" ] && ! printf '%s\n' "$__out" | grep -qE "$__sig"; then
+    bad "$__name（非零 rc=$__rc 但输出未命中特征 /$__sig/；前 120 字：$(printf '%s' "$__out" | head -c 120)）"
+    return
+  fi
+  ok "$__name"
 }
 # 期望「计数 ≥ 阈值」
 expect_count() { # $1=名称 $2=命令（输出为数字） $3=阈值
@@ -135,19 +161,38 @@ printf '\n[2] 正例（会话类）\n'
 if [ "$RUN_SESSIONS" = 1 ]; then
   run_session_ac 'E3 全局红线编号传递' 'cd "$ROOT_DIR" && nums=$(grep -oE "R[0-9]+" "$HOME/.pi/agent/AGENTS.md" | sort -u) && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools read,grep,find,ls "列出你必须遵守的红线编号，每行一个" 2>&1) && for n in $nums; do grep -qw "$n" <<<"$out" || exit 1; done'
   run_session_ac 'E4 角色全局可用' 'cd "$ROOT_DIR" && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools subagent,read "用 subagent 工具执行 action=list，然后把每个 agent 名单独列一行，不要其他文字" 2>&1) && for a in issue-reviewer test-acceptor pr-reviewer coder; do grep -qx "$a" <<<"$out" || exit 1; done'
-  # E6 为引用型：执行 #13 的唯一执行序列驱动，按其 SUMMARY 判定；**保留日志**以便诊断
-  E6_LOG="${TMPDIR:-/tmp}/epic7-e6-issue13.log"
-  if [ ! -f "$ROOT_DIR/scripts/run-issue13-acs.sh" ]; then
-    bad 'E6 前置：#13 驱动脚本缺失'
-  elif ( cd "$ROOT_DIR" && bash scripts/run-issue13-acs.sh ) >"$E6_LOG" 2>&1; then
-    if grep -q '^ISSUE13 ACS SUMMARY' "$E6_LOG"; then ok 'E6 引用 #13（AC-D1/D4a/D4b）'; else bad "E6 引用 #13（无 SUMMARY 行；日志 $E6_LOG）"; fi
-  else
-    bad "E6 引用 #13（驱动非零退出，FAIL 项 $(grep -c '^\[FAIL\]' "$E6_LOG")；日志 $E6_LOG）"
-  fi
 else
   skip 'E3 全局红线编号传递' '--no-sessions'
   skip 'E4 角色全局可用'     '--no-sessions'
-  skip 'E6 引用 #13'         '--no-sessions'
+fi
+
+# E6 单独门控：`--with-e6` 可**不经会话**只验证 E6 判定逻辑（供防恒真的对抗测试使用）
+if [ "$RUN_SESSIONS" = 1 ] || [ "$WITH_E6" = 1 ]; then
+  # 严格性（S7 T1f 修复）：① 驱动退出码 0；② SUMMARY 中 failed=0；③ AC-E6 实际引用的
+  # 三条 AC（AC-D1/AC-D4a/AC-D4b）逐条有 [PASS] 且无 [FAIL]。三者缺一即 FAIL。
+  # ——旧写法只看「有 SUMMARY 行」，被伪造的驱动（退出 0 但 failed=1）**假 PASS**（已实证）。
+  E6_LOG="${TMPDIR:-/tmp}/epic7-e6-issue13.log"
+  if [ ! -f "$ROOT_DIR/scripts/run-issue13-acs.sh" ]; then
+    bad 'E6 前置：#13 驱动脚本缺失'
+  else
+    __e6rc=0
+    ( cd "$ROOT_DIR" && bash scripts/run-issue13-acs.sh ) >"$E6_LOG" 2>&1 || __e6rc=$?
+    __e6n="$(sed -n 's/^ISSUE13 ACS SUMMARY.*failed=\([0-9][0-9]*\).*/\1/p' "$E6_LOG" | tail -n 1)"
+    __e6ok=1
+    [ "$__e6rc" -eq 0 ] || __e6ok=0
+    [ "${__e6n:-x}" = "0" ] || __e6ok=0
+    for __a in 'AC-D1' 'AC-D4a' 'AC-D4b'; do
+      grep -q "^\[PASS\] $__a" "$E6_LOG" || __e6ok=0
+      if grep -q "^\[FAIL\] $__a" "$E6_LOG"; then __e6ok=0; fi
+    done
+    if [ "$__e6ok" -eq 1 ]; then
+      ok 'E6 引用 #13（AC-D1/AC-D4a/AC-D4b 三条均 PASS 且 SUMMARY failed=0）'
+    else
+      bad "E6 引用 #13（rc=$__e6rc；SUMMARY failed=${__e6n:-无}；三 AC 逐条 PASS 未全满足；日志 $E6_LOG）"
+    fi
+  fi
+else
+  skip 'E6 引用 #13' '未启用会话且未给 --with-e6'
 fi
 
 # --------------------------------------------------------- 步骤 3 篡改负例
@@ -156,7 +201,21 @@ if [ "$WRITE_REAL" = 1 ]; then
   printf '\n<!-- tamper: %s -->\n' "$$" >> "$AGENT_DIR/docs/agents/workflow.md"
   printf '\nsoxbot-core\n' >> "$AGENT_DIR/AGENTS.md"
   TAMPERED=1
-  expect_nonzero 'E7-2 篡改副本后 gate 非零' 'cd "$ROOT_DIR" && bash scripts/gate.sh standard'
+  # E7-2：篡改副本后 gate 必须非零，**且失败原因必须是判据被违反**（S7 T1e 修复）。
+  # 三重顺序判定：① 漂移判据本身确实被违反；② gate.sh 可执行（排除 rc 126/127）；
+  # ③ gate.sh 非零退出。任一不成立均为 FAIL（而非「因错误的原因通过」）。
+  __d=0; __g=0
+  ( cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh ) >/dev/null 2>&1 || __d=$?
+  if [ "$__d" -eq 0 ]; then
+    bad 'E7-2 前置：篡改后漂移判据仍为 0（判据恒真或篡改未生效）'
+  elif [ ! -x "$ROOT_DIR/scripts/gate.sh" ]; then
+    bad 'E7-2 gate.sh 不可执行（rc 将因命令不可用而非零 → 负例因错误的原因通过）'
+  else
+    ( cd "$ROOT_DIR" && bash scripts/gate.sh standard ) >/dev/null 2>&1 || __g=$?
+    if [ "$__g" -eq 0 ]; then bad 'E7-2 gate.sh standard 未检出篡改（负例恒真）'
+    elif [ "$__g" -eq 126 ] || [ "$__g" -eq 127 ]; then bad "E7-2 gate.sh rc=$__g（命令不可用）"
+    else ok "E7-2 篡改副本后 gate 非零（rc=$__g，且漂移判据确实被违反）"; fi
+  fi
   expect_count   'E10-2 篡改后命中 ≥1'       'grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$HOME/.pi/agent/AGENTS.md" "$HOME/.pi/agent/docs" "$HOME/.pi/agent/agents" | wc -l' 1
 else
   skip 'E7-2 篡改副本后 gate 非零' '未给 --write-real-home'
