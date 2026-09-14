@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# ============================================================================
+# run-epic7-acs.sh —— Epic #7 批 3 的「唯一执行序列」单一驱动
+#
+# 依据：Epic #7 §5「唯一执行序列（由单一驱动脚本保证，禁止临时编排）」
+#   0) 安装          bash scripts/sync-standard.sh（写入真实 ~/.pi/agent）
+#   1) 终态检查      E1 E2 E5 E7-1 E8 E9 E10 E11 E12
+#   2) 正例          E3 E4 E6
+#   3) 篡改负例      E7-2（篡改全局副本 → 期望非 0）
+#                    E10-2（全局副本写入 soxbot-core → 期望命中 ≥1）
+#   4) resync 复位
+#   5) E11-2         独立 worktree 篡改 docs/tasks/issue-14.md → 期望非 0
+#   6) 复跑终态      E1 E2 E11 E12
+#
+# 安全设计：
+#   * 默认**不写真实 home**：步骤 0/3/4 需 `--write-real-home` 显式开启；
+#   * 一旦发生篡改，退出前**一律 resync 复位**（trap EXIT），失败也复位，并告警；
+#   * 篡改目标恒在 $AGENT_DIR 内；E11-2 只在 mktemp 的独立 worktree 内进行；
+#   * 仓库脏时拒绝执行写步骤（#8 的 sync 对脏源 fail-closed）。
+#
+# 判据来源：Epic #7 §3.1 围栏代码块（**唯一权威**）。本脚本逐字复用其命令，
+# 仅对会话类命令外加 `scripts/run-with-timeout.sh` 防挂死（退出码 124→判 FAIL，
+# 不改变判定语义）。
+#
+# 用法：
+#   scripts/run-epic7-acs.sh [--write-real-home] [--no-sessions]
+# 退出码：0 全过；1 有失败；2 用法/前置错误。
+# bash 兼容：仅用 bash 3.2 可用特性。
+# ============================================================================
+set -u
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
+WRITE_REAL=0
+RUN_SESSIONS=1
+
+for a in "$@"; do
+  case "$a" in
+    --write-real-home) WRITE_REAL=1 ;;
+    --no-sessions)     RUN_SESSIONS=0 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    *) printf '未知参数: %s\n' "$a" >&2; exit 2 ;;
+  esac
+done
+
+PASS=0 FAIL=0 SKIP=0
+TAMPERED=0
+declare -a FAILED_NAMES
+FAILED_NAMES=()
+
+ok()   { PASS=$((PASS+1)); printf '  [PASS] %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); FAILED_NAMES[${#FAILED_NAMES[@]}]="$1"; printf '  [FAIL] %s\n' "$1"; }
+skip() { SKIP=$((SKIP+1)); printf '  [SKIP] %s（%s）\n' "$1" "$2"; }
+
+# 期望「通过」：命令退出码为 0
+expect_zero() { # $1=名称 $2=命令
+  local n="$1" c="$2" rc
+  eval "$c" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then ok "$n"; else bad "$n（退出码 $rc）"; fi
+}
+# 期望「非零」：负例必须真的触发
+expect_nonzero() { # $1=名称 $2=命令
+  local n="$1" c="$2" rc
+  eval "$c" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -ne 0 ]; then ok "$n"; else bad "$n（负例恒真：期望非零，实得 0）"; fi
+}
+# 期望「计数 ≥ 阈值」
+expect_count() { # $1=名称 $2=命令（输出为数字） $3=阈值
+  local n="$1" c="$2" min="$3" v
+  v="$(eval "$c" 2>/dev/null | tail -n 1)"
+  case "$v" in ''|*[!0-9]*) bad "$n（未得到数字：$v）"; return ;; esac
+  if [ "$v" -ge "$min" ]; then ok "$n（$v ≥ $min）"; else bad "$n（$v < $min）"; fi
+}
+
+restore() {
+  if [ "$TAMPERED" = 1 ]; then
+    printf '\n[复位] resync 全局侧 …\n'
+    if bash "$ROOT_DIR/scripts/sync-standard.sh" >/dev/null 2>&1; then
+      printf '[复位] 完成\n'
+    else
+      printf '[复位] 失败——全局侧可能仍处篡改状态，请人工执行 scripts/sync-standard.sh\n' >&2
+    fi
+  fi
+}
+trap restore EXIT
+
+printf '=== Epic #7 批 3 唯一执行序列（write_real_home=%s sessions=%s）===\n' "$WRITE_REAL" "$RUN_SESSIONS"
+printf '仓库 : %s（HEAD %s）\n' "$ROOT_DIR" "$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')"
+printf '全局 : %s\n' "$AGENT_DIR"
+if [ "$AGENT_DIR" != "$HOME/.pi/agent" ]; then
+  printf '警告：PI_AGENT_DIR 覆盖为非默认值，此时 E1/E2/E7/E10 非「终态」口径\n' >&2
+fi
+if [ -n "$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)" ]; then
+  printf '前置错误：仓库工作区不干净（#8 的 sync 对脏源 fail-closed）\n' >&2
+  exit 2
+fi
+
+# ---------------------------------------------------------------- 步骤 0 安装
+printf '\n[0] 安装（真实写入 %s）\n' "$AGENT_DIR"
+if [ "$WRITE_REAL" = 1 ]; then
+  if bash "$ROOT_DIR/scripts/sync-standard.sh" >/dev/null 2>&1; then ok 'E0 安装（sync-standard.sh）'; else bad 'E0 安装（sync-standard.sh）'; fi
+else
+  skip 'E0 安装' '未给 --write-real-home'
+fi
+
+# ------------------------------------------------------- 步骤 1 终态检查
+printf '\n[1] 终态检查\n'
+expect_zero 'E1 漂移检查为零'      'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
+expect_zero 'E2 四路径存在'        'test -f "$HOME/.pi/agent/AGENTS.md" && test -d "$HOME/.pi/agent/docs/agents" && test -f "$HOME/.pi/agent/docs/principles/red-lines.md" && test -d "$HOME/.pi/agent/agents"'
+expect_zero 'E5 drift-check 两处声明' 'cd "$ROOT_DIR" && test "$(grep -c "drift-check" AGENTS.md)" -ge 1 && test "$(grep -c "drift-check" docs/README.md)" -ge 1'
+expect_zero 'E7-1 gate.sh standard' 'cd "$ROOT_DIR" && bash scripts/gate.sh standard'
+expect_zero 'E8(a) 映射左列源文件齐' 'cd "$ROOT_DIR" && test "$(grep -v "^#" scripts/standard-map.txt | grep . | cut -f1 | while read f; do test -f "$f" || echo MISSING; done | wc -l)" -eq 0'
+expect_zero 'E8(b) 计数+逐对一致'   'cd "$ROOT_DIR" && n=$(grep -c "\.pi/agents" scripts/standard-map.txt) && m=$(ls .pi/agents/*.md | wc -l) && test "$n" -ge 1 && test "$m" -eq "$n" && for f in .pi/agents/*.md; do cmp -s "$f" "$HOME/.pi/agent/agents/$(basename $f)" || exit 1; done'
+expect_zero 'E9 机制去重'          'cd "$ROOT_DIR" && c=0 && for f in install-global-workflow.sh sync-standard.sh; do test -f "scripts/$f" && c=$((c+1)); done && test "$c" -le 1'
+expect_zero 'E10 去项目化（命中 0）' 'test "$(grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$HOME/.pi/agent/AGENTS.md" "$HOME/.pi/agent/docs" "$HOME/.pi/agent/agents" | wc -l)" -eq 0'
+expect_zero 'E11 承载表逐行绑定'    'cd "$ROOT_DIR" && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=$(grep -E "^\| *$id *\|" docs/tasks/issue-14.md) || exit 1; grep -qE "TC-14-[0-9]+" <<<"$line" || exit 1; grep -qE "已实现|已验收|豁免" <<<"$line" || exit 1; ! grep -qE "待填|待办" <<<"$line" || exit 1; done'
+expect_zero 'E12 仓库 AGENTS.md 去重' 'cd "$ROOT_DIR" && test "$(grep -cE "^\| R[0-9]" AGENTS.md)" -eq 0 && test "$(grep -cE "^\| S[0-9]" AGENTS.md)" -eq 0 && for h in "会话模式" "Git 身份与远端" "铁律" "版本号" "workflow.md"; do grep -q "$h" AGENTS.md || exit 1; done'
+
+# --------------------------------------------------------------- 步骤 2 正例
+printf '\n[2] 正例（会话类）\n'
+if [ "$RUN_SESSIONS" = 1 ]; then
+  expect_zero 'E3 全局红线编号传递' 'cd "$ROOT_DIR" && nums=$(grep -oE "R[0-9]+" "$HOME/.pi/agent/AGENTS.md" | sort -u) && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools read,grep,find,ls "列出你必须遵守的红线编号，每行一个" 2>&1) && for n in $nums; do grep -qw "$n" <<<"$out" || exit 1; done'
+  expect_zero 'E4 角色全局可用'      'cd "$ROOT_DIR" && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools subagent,read "用 subagent 工具执行 action=list，然后把每个 agent 名单独列一行，不要其他文字" 2>&1) && for a in issue-reviewer test-acceptor pr-reviewer coder; do grep -qx "$a" <<<"$out" || exit 1; done'
+  expect_zero 'E6 引用 #13（AC-D1/D4a/D4b）' 'cd "$ROOT_DIR" && test -f scripts/run-issue13-acs.sh && bash scripts/run-issue13-acs.sh 2>&1 | grep -q "failed=0"'
+else
+  skip 'E3 全局红线编号传递' '--no-sessions'
+  skip 'E4 角色全局可用'     '--no-sessions'
+  skip 'E6 引用 #13'         '--no-sessions'
+fi
+
+# --------------------------------------------------------- 步骤 3 篡改负例
+printf '\n[3] 篡改负例（写全局副本）\n'
+if [ "$WRITE_REAL" = 1 ]; then
+  printf '\n<!-- tamper: %s -->\n' "$$" >> "$AGENT_DIR/docs/agents/workflow.md"
+  printf '\nsoxbot-core\n' >> "$AGENT_DIR/AGENTS.md"
+  TAMPERED=1
+  expect_nonzero 'E7-2 篡改副本后 gate 非零' 'cd "$ROOT_DIR" && bash scripts/gate.sh standard'
+  expect_count   'E10-2 篡改后命中 ≥1'       'grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$HOME/.pi/agent/AGENTS.md" "$HOME/.pi/agent/docs" "$HOME/.pi/agent/agents" | wc -l' 1
+else
+  skip 'E7-2 篡改副本后 gate 非零' '未给 --write-real-home'
+  skip 'E10-2 篡改后命中 ≥1'       '未给 --write-real-home'
+fi
+
+# --------------------------------------------------------- 步骤 4 resync 复位
+printf '\n[4] resync 复位\n'
+if [ "$WRITE_REAL" = 1 ]; then
+  if bash "$ROOT_DIR/scripts/sync-standard.sh" >/dev/null 2>&1; then ok 'E4-复位 同步成功'; TAMPERED=0; else bad 'E4-复位 同步成功'; fi
+  expect_zero 'E4-复位 漂移归零' 'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
+else
+  skip 'E4-复位' '未给 --write-real-home'
+fi
+
+# ------------------------------------------------------- 步骤 5 E11-2 负例
+printf '\n[5] E11-2（独立 worktree 篡改仓库承载表）\n'
+WT="$(mktemp -d)"
+rmdir "$WT" 2>/dev/null || true
+if git -C "$ROOT_DIR" worktree add -q --detach "$WT" HEAD 2>/dev/null; then
+  if grep -qE '^\| *A1 *\|' "$WT/docs/tasks/issue-14.md"; then
+    grep -vE '^\| *A1 *\|' "$WT/docs/tasks/issue-14.md" > "$WT/docs/tasks/issue-14.md.tmp" \
+      && mv "$WT/docs/tasks/issue-14.md.tmp" "$WT/docs/tasks/issue-14.md"
+    expect_nonzero 'E11-2 删去承载行后非零' "cd $WT && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=\$(grep -E \"^\\| *\$id *\\|\" docs/tasks/issue-14.md) || exit 1; grep -qE 'TC-14-[0-9]+' <<<\"\$line\" || exit 1; grep -qE '已实现|已验收|豁免' <<<\"\$line\" || exit 1; ! grep -qE '待填|待办' <<<\"\$line\" || exit 1; done"
+  else
+    bad 'E11-2 前置：worktree 内找不到 A1 承载行'
+  fi
+  git -C "$ROOT_DIR" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"
+else
+  bad 'E11-2 前置：无法创建 worktree'
+fi
+rm -rf "$WT" 2>/dev/null || true
+
+# ------------------------------------------------------- 步骤 6 复跑终态
+printf '\n[6] 复跑终态\n'
+expect_zero 'E1 漂移检查为零（复跑）'  'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
+expect_zero 'E2 四路径存在（复跑）'    'test -f "$HOME/.pi/agent/AGENTS.md" && test -d "$HOME/.pi/agent/docs/agents" && test -f "$HOME/.pi/agent/docs/principles/red-lines.md" && test -d "$HOME/.pi/agent/agents"'
+expect_zero 'E11 承载表（复跑）'      'cd "$ROOT_DIR" && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=$(grep -E "^\| *$id *\|" docs/tasks/issue-14.md) || exit 1; grep -qE "TC-14-[0-9]+" <<<"$line" || exit 1; grep -qE "已实现|已验收|豁免" <<<"$line" || exit 1; ! grep -qE "待填|待办" <<<"$line" || exit 1; done'
+expect_zero 'E12 仓库 AGENTS.md（复跑）' 'cd "$ROOT_DIR" && test "$(grep -cE "^\| R[0-9]" AGENTS.md)" -eq 0 && test "$(grep -cE "^\| S[0-9]" AGENTS.md)" -eq 0 && for h in "会话模式" "Git 身份与远端" "铁律" "版本号" "workflow.md"; do grep -q "$h" AGENTS.md || exit 1; done'
+
+# ------------------------------------------------------------------ 汇总
+printf '\nEPIC7 ACS SUMMARY  passed=%s failed=%s skipped=%s\n' "$PASS" "$FAIL" "$SKIP"
+if [ "$FAIL" -gt 0 ]; then
+  printf '失败项：'
+  i=0
+  while [ "$i" -lt "${#FAILED_NAMES[@]}" ]; do printf '%s ' "${FAILED_NAMES[$i]}"; i=$((i+1)); done
+  printf '\n'
+  exit 1
+fi
+exit 0
