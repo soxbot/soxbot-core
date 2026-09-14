@@ -58,60 +58,6 @@ done
 }
 
 TAB=$'\t'
-# 删除文件（若在 AGENT_DIR 内），并清理因此变空的目录（止于 AGENT_DIR）
-rm_owned() { # $1=绝对路径
-  local f="$1" d
-  [ -f "$f" ] || return 0
-  rm -f "$f"
-  d="$(dirname "$f")"
-  while [ "$d" != "$AGENT_DIR" ] && [ -d "$d" ]; do
-    rmdir "$d" 2>/dev/null || break
-    d="$(dirname "$d")"
-  done
-}
-
-# 读上一版 manifest（文件列）→ 逐行输出 dst；无 manifest 则空
-manifest_dsts() {
-  [ -f "$MANIFEST" ] || return 0
-  awk -F'\t' '$1=="file" && $2!=""{print $2}' "$MANIFEST"
-}
-
-# --------------------------------------------------------------------- A2 卸载
-if [ "$UNINSTALL" -eq 1 ]; then
-  if [ ! -f "$MANIFEST" ]; then
-    printf '未安装（无 manifest）→ 幂等退出 0\n'
-    exit 0
-  fi
-  n=0
-  while IFS= read -r dst; do
-    [ -z "$dst" ] && continue
-    # 只删 manifest 内、且仍在 AGENT_DIR 内的文件（防陈旧 manifest 越界）
-    case "$dst" in
-    /* | .. | ../* | */../* | */..) printf 'SKIP: manifest 条目越界，忽略: %q\n' "$dst" >&2; continue ;;
-    esac
-    if [ "$DRY" -eq 1 ]; then
-      printf '  - %s\n' "$dst"
-    else
-      rm_owned "$AGENT_DIR/$dst"
-      printf '  - %s\n' "$dst"
-    fi
-    n=$((n + 1))
-  done <<EOF
-$(manifest_dsts)
-EOF
-  if [ "$DRY" -eq 1 ]; then
-    printf '[dry-run] 待卸载 %s 个文件（含 .standard-version）；未写盘\n' "$n"
-    exit 0
-  fi
-  rm -f "$MANIFEST"
-  printf '已卸载 %s 个文件（manifest 外文件未动）\n' "$n"
-  exit 0
-fi
-
-[ -f "$MAP" ] || {
-  printf 'ERROR: 缺少映射表 %q\n' "$MAP" >&2
-  exit 1
-}
 
 # 映射值安全校验：不可逃逸 $AGENT_DIR / $ROOT
 check_rel() { # $1=值 $2=字段名 $3=报错附注
@@ -141,6 +87,76 @@ check_rel() { # $1=值 $2=字段名 $3=报错附注
   esac
   return 0
 }
+
+# 物理路径断言（F-2）：目标**父目录**解析（pwd -P）后必须仍在 AGENT_DIR 物理路径内
+phys_agent() { (cd "$AGENT_DIR" 2>/dev/null && pwd -P); }
+assert_inside_agent() { # $1=绝对目标路径（其父目录须已存在）
+  local p="$1" pa pd
+  pa="$(phys_agent)" || { printf 'ERROR: AGENT_DIR 不可解析: %q\n' "$AGENT_DIR" >&2; return 1; }
+  pd="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" || {
+    printf 'ERROR: 目标父目录不可解析: %q\n' "$(dirname "$p")" >&2
+    return 1
+  }
+  case "$pd" in
+  "$pa" | "$pa"/*) return 0 ;;
+  esac
+  printf 'ERROR: 目标父目录物理位置越出 AGENT_DIR（符号链接逃逸）: %q → %q\n' "$p" "$pd" >&2
+  return 1
+}
+# 删除文件（若在 AGENT_DIR 内），并清理因此变空的目录（止于 AGENT_DIR）
+rm_owned() { # $1=绝对路径
+  local f="$1" d
+  [ -f "$f" ] || return 0
+  assert_inside_agent "$f" || return 1
+  rm -f "$f"
+  d="$(dirname "$f")"
+  while [ "$d" != "$AGENT_DIR" ] && [ -d "$d" ]; do
+    rmdir "$d" 2>/dev/null || break
+    d="$(dirname "$d")"
+  done
+}
+
+# 读上一版 manifest（文件列）→ 逐行输出 dst；无 manifest 则空
+manifest_dsts() {
+  [ -f "$MANIFEST" ] || return 0
+  awk -F'\t' '$1=="file" && $2!=""{print $2}' "$MANIFEST"
+}
+
+# --------------------------------------------------------------------- A2 卸载
+if [ "$UNINSTALL" -eq 1 ]; then
+  if [ ! -f "$MANIFEST" ]; then
+    printf '未安装（无 manifest）→ 幂等退出 0\n'
+    exit 0
+  fi
+  n=0
+  while IFS= read -r dst; do
+    [ -z "$dst" ] && continue
+    # F-1：manifest 条目与映射同口径守卫；非法即 fail-closed（不得静默跳过）
+    check_rel "$dst" 'manifest dst' 'manifest 条目（uninstall）' || exit 1
+    if [ "$DRY" -eq 1 ]; then
+      printf '  - %s\n' "$dst"
+    else
+      rm_owned "$AGENT_DIR/$dst"
+      printf '  - %s\n' "$dst"
+    fi
+    n=$((n + 1))
+  done <<EOF
+$(manifest_dsts)
+EOF
+  if [ "$DRY" -eq 1 ]; then
+    printf '[dry-run] 待卸载 %s 个文件（含 .standard-version）；未写盘\n' "$n"
+    exit 0
+  fi
+  rm -f "$MANIFEST"
+  printf '已卸载 %s 个文件（manifest 外文件未动）\n' "$n"
+  exit 0
+fi
+
+[ -f "$MAP" ] || {
+  printf 'ERROR: 缺少映射表 %q\n' "$MAP" >&2
+  exit 1
+}
+
 
 TODO="$(mktemp)" || {
   printf 'ERROR: mktemp 失败\n' >&2
@@ -221,6 +237,7 @@ trap 'rm -f "$TODO" "$CHANGED" "$ORPHANS"' EXIT
 n_orphans=0
 while IFS= read -r dst; do
   [ -z "$dst" ] && continue
+  check_rel "$dst" 'manifest dst' 'manifest 条目（Z9 差集）' || exit 1
   if ! awk -F'\t' -v d="$dst" '$2==d{found=1} END{exit !found}' "$TODO"; then
     printf '%s\n' "$dst" >>"$ORPHANS"
     n_orphans=$((n_orphans + 1))
@@ -239,7 +256,9 @@ if [ "$n_orphans" -gt 0 ]; then
 fi
 
 # ---------------------------------------------------------------- 报告 / 提前退出
-if [ "$changed" -eq 0 ] && [ "$n_orphans" -eq 0 ]; then
+manifest_missing=0
+[ -f "$MANIFEST" ] || manifest_missing=1
+if [ "$changed" -eq 0 ] && [ "$n_orphans" -eq 0 ] && [ "$manifest_missing" -eq 0 ]; then
   printf '无变更（全局标准已与真源一致，共 %s 个文件）\n' "$total"
   exit 0
 fi
@@ -268,8 +287,10 @@ while IFS="$TAB" read -r src dst; do
 done <"$CHANGED"
 while IFS= read -r dst; do
   if [ -z "$dst" ]; then continue; fi
+  check_rel "$dst" 'manifest dst' 'manifest 条目（备份·孤儿）' || exit 1
   D="$AGENT_DIR/$dst"
   if [ -f "$D" ]; then
+    assert_inside_agent "$D" || exit 1
     mkdir -p "$backup/$(dirname "$dst")"
     cp "$D" "$backup/$dst"
   fi
@@ -282,7 +303,8 @@ fi
 # ---------------------------------------------------------------- Z9 清理 + 拷贝
 while IFS= read -r dst; do
   if [ -z "$dst" ]; then continue; fi
-  rm_owned "$AGENT_DIR/$dst"
+  check_rel "$dst" 'manifest dst' 'manifest 条目（Z9 清理）' || exit 1
+  rm_owned "$AGENT_DIR/$dst" || exit 1
   printf '  - %s（Z9 差集已清理）\n' "$dst"
 done <"$ORPHANS"
 
@@ -291,6 +313,7 @@ while IFS="$TAB" read -r src dst; do
   S="$ROOT/$src"
   D="$AGENT_DIR/$dst"
   mkdir -p "$(dirname "$D")"
+  assert_inside_agent "$D" || exit 1
   cp "$S" "$D"
   printf '  ~ %s\n' "$dst"
 done <"$CHANGED"
@@ -310,6 +333,9 @@ done <"$CHANGED"
   done <"$TODO"
 } >"$MANIFEST"
 
+if [ "$manifest_missing" -eq 1 ] && [ "$changed" -eq 0 ] && [ "$n_orphans" -eq 0 ]; then
+  printf '注：manifest 缺失（所有权已丢失）→ 已按本版映射**重建 manifest**\n'
+fi
 printf '已同步 %s/%s 个文件；清理差集 %s 个；备份: %s\n' "$changed" "$total" "$n_orphans" "$backup"
 if [ "$dirty_seen" -eq 1 ]; then
   printf '警告: 真源含未提交改动（--allow-dirty）→ 生成物溯源可能不准确\n' >&2

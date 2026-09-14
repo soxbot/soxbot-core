@@ -729,6 +729,47 @@ else
   ko "TC-14-14 存在第二套机制（C1，$n_mech 个）"
 fi
 
+# TC-14-F1（F-1）manifest 含越界条目 → fail-closed 且外部文件不被删
+AGF1="$T14/agent-f1"
+mkdir -p "$AGF1"
+PI_AGENT_DIR="$AGF1" "$SYNC14" >/dev/null 2>&1
+printf 'VICTIM\n' >"$T14/z9-victim.txt"
+printf 'file\t../z9-victim.txt\tdeadbeef\n' >>"$AGF1/.standard-version"
+PI_AGENT_DIR="$AGF1" "$SYNC14" >"$T14/f1.log" 2>&1
+rcf1=$?
+if [ "$rcf1" -ne 0 ] && [ -f "$T14/z9-victim.txt" ] && [ "$(cat "$T14/z9-victim.txt")" = VICTIM ]; then
+  ok "TC-14-F1 越界 manifest 条目 → fail-closed 且外部文件未被删"
+else
+  ko "TC-14-F1 越界 manifest 未被拒绝或外部文件被删（rc=$rcf1）"
+fi
+
+# TC-14-F2（F-2）AGENT_DIR 内符号链接子目录 → 拒绝写穿（外部无文件）
+AGF2="$T14/agent-f2"
+OUT2="$T14/outside-f2"
+mkdir -p "$AGF2" "$OUT2"
+ln -s "$OUT2" "$AGF2/docs"
+PI_AGENT_DIR="$AGF2" "$SYNC14" >"$T14/f2.log" 2>&1
+rcf2=$?
+nout2=$(find "$OUT2" -type f 2>/dev/null | wc -l | tr -d ' ')
+if [ "$rcf2" -ne 0 ] && [ "${nout2:-0}" -eq 0 ]; then
+  ok "TC-14-F2 符号链接子目录 → 拒绝写穿（外部文件 0 个）"
+else
+  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部文件=$nout2）"
+fi
+
+# TC-14-F3（F-3）manifest 缺失 → 必须重建（不得早退而静默丢失所有权）
+AGF3="$T14/agent-f3"
+mkdir -p "$AGF3"
+PI_AGENT_DIR="$AGF3" "$SYNC14" >/dev/null 2>&1
+rm -f "$AGF3/.standard-version"
+PI_AGENT_DIR="$AGF3" "$SYNC14" >"$T14/f3.log" 2>&1
+n3=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AGF3/.standard-version" 2>/dev/null)
+if [ -f "$AGF3/.standard-version" ] && [ "${n3:-0}" -ge 13 ]; then
+  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条）"
+else
+  ko "TC-14-F3 manifest 未重建（n=${n3:-0}）"
+fi
+
 rm -rf "$T14"
 
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
@@ -736,7 +777,7 @@ printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
-printf '      TC-14-1~14（Issue #14 标准机制补全：A1–A6 / B1–B7 / C1）\n'
+printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6 findings）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1
