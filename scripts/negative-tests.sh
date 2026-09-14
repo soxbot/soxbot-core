@@ -1463,7 +1463,177 @@ fi
 
 rm -rf "$T_Y"
 
+# ════════════ TC-X-1/2/7/8/9/10/11/12：Issue #32 分期术语一致性负例（TX-5）════════════
+# 判据主体：scripts/check-phasing-consistency.sh（AC-1..AC-9 / AC-11）。
+#
+# 三条硬纪律（防「负例恒真」）：
+#   1) **必须断言「具体那条 AC 红」且 rc == 1**：只断言 rc != 0 **不够** —— 判据在
+#      **结构性缺陷**（缺文件/缺锚点/缺列）时返回 rc=2（fail-closed），那会让负例
+#      **恒真**。故每条破坏注入都同时断言「退出码 == 1」**且**「输出含期望的
+#      `[FAIL] AC-x`」。
+#   2) **临时副本必须「干净可用」**：判据用 $BASH_SOURCE/.. 解析仓库根，且其 AC-11 会
+#      调用 scripts/check-standard-drift.sh（其标准映射表的**真源侧**同时含
+#      `docs/**` 与 `.pi/agents/*.md`）。故副本必须复现**完整相对布局**：
+#      `scripts/` + `docs/` + `.pi/` **三目录整拷**；缺任一 → AC-11 fail-closed
+#      （rc=2）→ 负例又变成恒真。
+#   3) **三向对照**：TC-X-7 在**未注入破坏**时跑同款判据 → rc == 0 且无 FAIL，
+#      与 TC-X-1 / TC-X-2 构成「破坏→非零、未破坏→零」的三向对照。
+CASE="TC-X（Issue #32 分期术语一致性负例）"
+T_X="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 2
+}
+X_REPO="$T_X/repo"
+X_ADR12="docs/design/decisions/adr-012-phasing-and-verification-gates.md"
+X_ADR14="docs/design/decisions/adr-014-concurrency-model.md"
+X_CLI="docs/design/product/cli-surface.md"
+X_OUT=""
+X_RC=0
+
+x_reset() { # 重建「干净可用」临时副本（三目录整拷 → 复现相对布局）
+  rm -rf "$X_REPO"
+  mkdir -p "$X_REPO"
+  cp -R "$ROOT_DIR/scripts" "$X_REPO/scripts"
+  cp -R "$ROOT_DIR/docs" "$X_REPO/docs"
+  cp -R "$ROOT_DIR/.pi" "$X_REPO/.pi"
+}
+
+x_run() { # 运行判据：stdout+stderr → ${X_OUT}，退出码 → ${X_RC}
+  X_OUT="$(LC_ALL=C bash "$X_REPO/scripts/check-phasing-consistency.sh" 2>&1)"
+  X_RC=$?
+  printf '%s\n' "$X_OUT" >"$T_X/last.out"
+}
+
+x_expect_fail() { # $1=TC 名 $2=说明 $3..=期望 FAIL 正则（ERE，**全部**须命中）
+  local tc="$1" desc="$2"
+  local p missing=""
+  shift 2
+  if [ "$X_RC" -eq 2 ]; then
+    ko "${tc} ${desc} → rc=2（fail-closed，结构性缺陷）而非 1：负例恒真，副本布局或注入有误"
+    return 0
+  fi
+  if [ "$X_RC" -ne 1 ]; then
+    ko "${tc} ${desc} → 期望 rc=1，实际 rc=${X_RC}"
+    return 0
+  fi
+  for p in "$@"; do
+    printf '%s\n' "$X_OUT" | grep -qE -- "$p" || missing="${missing} ${p}"
+  done
+  if [ -z "$missing" ]; then
+    ok "${tc} ${desc} → rc=1 且期望 FAIL 全部命中"
+  else
+    ko "${tc} ${desc} → rc=1 但缺少期望 FAIL：${missing}"
+  fi
+}
+
+x_verdicts() { # $1=判据输出文件 → stdout：判定行（PASS/FAIL）+ 汇总行
+  grep -E '^(\[PASS\]|\[FAIL\]|PHASING CHECK SUMMARY)' "$1"
+}
+
+# --- TC-X-7（防恒真·正向对照）：未注入破坏 → rc=0 且全绿 ---------------------
+CASE="TC-X-7（防恒真·正向对照）"
+printf '\n===== %s：未注入破坏 → rc=0（三向对照的零侧）=====\n' "$CASE"
+x_reset
+x_run
+printf '%s\n' "$X_OUT" >"$T_X/x7.out"
+if [ "$X_RC" -eq 0 ] &&
+  ! printf '%s\n' "$X_OUT" | grep -q '^\[FAIL\]' &&
+  printf '%s\n' "$X_OUT" | grep -qF '[PASS] AC-1①' &&
+  printf '%s\n' "$X_OUT" | grep -qF '[PASS] AC-6②'; then
+  ok "TC-X-7 未注入破坏 → rc=0 且 AC-1①/AC-6② 全 PASS（与 TC-X-1/2 构成三向对照）"
+else
+  ko "TC-X-7 未注入破坏时应 rc=0 且无 FAIL，实际 rc=${X_RC}"
+fi
+
+# --- TC-X-1（AC-10①）：删 adr-012 的 M1a 行 → 必须精确指 AC-1 ----------------
+CASE="TC-X-1（删 adr-012 的 M1a 行）"
+printf '\n===== %s：删 adr-012 的 M1a 行 =====\n' "$CASE"
+x_reset
+grep -vF '| **M1a** |' "$X_REPO/$X_ADR12" >"$T_X/x1.md"
+mv "$T_X/x1.md" "$X_REPO/$X_ADR12"
+x_run
+x_expect_fail "TC-X-1" "删 adr-012 的 M1a 行" '^\[FAIL\] AC-1① '
+
+# --- TC-X-2（AC-10②）：cli-surface §5 某行期次改回裸 M1 → 必须指 AC-6 ---------
+CASE="TC-X-2（§5 期次改回裸 M1）"
+printf '\n===== %s：cli-surface §5 期次改回裸 M1 =====\n' "$CASE"
+x_reset
+sed -e 's#带 prompt 作为首条输入 | M1a |#带 prompt 作为首条输入 | M1 |#' \
+  "$X_REPO/$X_CLI" >"$T_X/x2.md"
+mv "$T_X/x2.md" "$X_REPO/$X_CLI"
+x_run
+x_expect_fail "TC-X-2" "cli-surface §5 期次改回裸 M1" '^\[FAIL\] AC-6② '
+
+# --- TC-X-8（防自指污染）：§5 说明文字（非表格行）追加 M1/M1a → 判定与计数不变 -
+CASE="TC-X-8（防自指污染·说明文字不计入）"
+printf '\n===== %s：§5 说明文字追加 M1（M1a）=====\n' "$CASE"
+x_reset
+awk 'BEGIN { ins = 0 }
+     { if (ins == 0 && $0 ~ /^## 6\./) {
+         print "> 说明（负例注入·非表格行）：本阶段为 M1（M1a），M1 为汇总口径，不得计入期次统计。"
+         ins = 1
+       }
+       print }' "$X_REPO/$X_CLI" >"$T_X/x8.md"
+mv "$T_X/x8.md" "$X_REPO/$X_CLI"
+x_run
+printf '%s\n' "$X_OUT" >"$T_X/x8.out"
+if [ "$X_RC" -ne 0 ]; then
+  ko "TC-X-8 §5 说明文字追加 M1/M1a → 期望 rc=0，实际 rc=${X_RC}"
+elif ! diff -q <(x_verdicts "$T_X/x7.out") <(x_verdicts "$T_X/x8.out") >/dev/null; then
+  ko "TC-X-8 §5 说明文字追加 M1/M1a → 判定结果发生变化（说明文字被计入，自指污染）"
+elif ! diff -q <(grep -F 'AC-6 实测：§5 表格数据行数=' "$T_X/x7.out") \
+  <(grep -F 'AC-6 实测：§5 表格数据行数=' "$T_X/x8.out") >/dev/null; then
+  ko "TC-X-8 §5 说明文字追加 M1/M1a → AC-6 计数发生变化"
+else
+  ok "TC-X-8 §5 说明文字追加 M1/M1a → rc=0 且判定与计数逐行不变（行锚定生效）"
+fi
+
+# --- TC-X-9（AC-5 / AC-5b 负例）：双文件各注入一处「第一期」→ 两条都要红 -------
+CASE="TC-X-9（双文件注入「第一期」）"
+printf '\n===== %s：adr-014 与 cli-surface 各注入「第一期」=====\n' "$CASE"
+x_reset
+printf '\n（负例注入：第一期术语残留。）\n' >>"$X_REPO/$X_ADR14"
+printf '\n（负例注入：第一期术语残留。）\n' >>"$X_REPO/$X_CLI"
+x_run
+x_expect_fail "TC-X-9" "adr-014 与 cli-surface 各注入一处「第一期」" \
+  '^\[FAIL\] AC-5① ' '^\[FAIL\] AC-5b '
+
+# --- TC-X-10（AC-6b③ 负例）：§7 期次值删掉一条命令 → 必须指 AC-6b③ -----------
+CASE="TC-X-10（§7 删掉一条命令）"
+printf '\n===== %s：cli-surface §7 期次值删掉 /quit =====\n' "$CASE"
+x_reset
+sed -e 's#`/compact` `/copy` `/quit` #`/compact` `/copy` #' \
+  "$X_REPO/$X_CLI" >"$T_X/x10.md"
+mv "$T_X/x10.md" "$X_REPO/$X_CLI"
+x_run
+x_expect_fail "TC-X-10" "§7 期次值删掉 /quit" '^\[FAIL\] AC-6b③ '
+
+# --- TC-X-11（AC-2 负例）：M1a 出口条件改为「待定」→ 必须指 AC-2 ---------------
+CASE="TC-X-11（M1a 出口条件改为「待定」）"
+printf '\n===== %s：adr-012 M1a 出口条件改为「待定」=====\n' "$CASE"
+x_reset
+awk '{ if ($0 ~ /^\| \*\*M1a\*\* \|/) {
+         print "| **M1a** | 负例注入（出口条件占位） | 待定 |"
+         next
+       }
+       print }' "$X_REPO/$X_ADR12" >"$T_X/x11.md"
+mv "$T_X/x11.md" "$X_REPO/$X_ADR12"
+x_run
+x_expect_fail "TC-X-11" "M1a 出口条件改为「待定」" '^\[FAIL\] AC-2 M1a 出口条件为空或占位'
+
+# --- TC-X-12（AC-6d② 负例·防静默取一侧）：删 §6 差异登记注 → 必须指 AC-6d② ---
+CASE="TC-X-12（删 §6 差异登记注）"
+printf '\n===== %s：cli-surface §6 差异登记注被删除 =====\n' "$CASE"
+x_reset
+grep -vF '与 Epic #3 §2.3 字面的差异' "$X_REPO/$X_CLI" >"$T_X/x12.md"
+mv "$T_X/x12.md" "$X_REPO/$X_CLI"
+x_run
+x_expect_fail "TC-X-12" "§6 差异登记注被删除" '^\[FAIL\] AC-6d② '
+
+rm -rf "$T_X"
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
+printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
