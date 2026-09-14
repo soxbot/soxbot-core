@@ -56,6 +56,8 @@ ls scripts/*.sh | wc -l
 | `scripts/negative-tests.sh` | 负向与回归用例 |
 | `scripts/sync-standard.sh` | 标准单向同步 / `--uninstall` / `--list-orphans` |
 | `scripts/check-standard-drift.sh` | 标准漂移检查（逐字节） |
+| `scripts/run-with-timeout.sh` | 可移植超时包装（Issue #13；timeout→gtimeout→纯 bash；超时 124） |
+| `scripts/run-issue13-acs.sh` | Issue #13 §5.1 唯一执行序列驱动（默认不碰真实 home，`--with-sync` 为显式门） |
 | `scripts/standard-map.txt`（非 `.sh`） | 映射表（13 条） |
 | `scripts/standard-replacements.txt`（非 `.sh`） | 去项目化替换清单（B7） |
 | `scripts/coverage-ignore.txt`（非 `.sh`） | 覆盖率排除项 |

@@ -990,12 +990,139 @@ fi
 
 rm -rf "$T17"
 
+# ══════════════════════════════════════════════════════════════════════════
+# Issue #13：非交互与自动化场景的安全语义（AC-D1..D5 的机械判据）
+#   本节只用**仓库内**可判据：脚本行为 + 文档逐字子串 + 生成侧（临时 PI_AGENT_DIR）。
+#   真实 ~/.pi/agent 终态侧不在本节断言（须按 Issue #13 §5.1 序列先 sync；
+#   本节禁触碰真实 home），故以**生成侧**（sync 产物）作为等价机械判据。
+# ══════════════════════════════════════════════════════════════════════════
+T13="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
+WT13="$ROOT_DIR/scripts/run-with-timeout.sh"
+WF13="$ROOT_DIR/docs/agents/workflow.md"
+AG13="$ROOT_DIR/docs/agents/AGENTS.global.md"
+AC13="$ROOT_DIR/docs/tasks/issue-13.md"
+
+# TC-13-1（AC-D1 的前置包装 / §5 TC-D6-1）超时路径必须返回 124
+if [ -f "$WT13" ]; then
+  rc13_1=0
+  "$WT13" 1 sleep 5 >"$T13/t1.log" 2>&1 || rc13_1=$?
+  if [ "$rc13_1" -eq 124 ]; then
+    ok "TC-13-1 超时路径返回 124（可移植包装，不依赖 coreutils 语义）"
+  else
+    ko "TC-13-1 超时路径未返回 124（rc=$rc13_1，out=$(head -1 "$T13/t1.log" | cut -c1-60)）"
+  fi
+else
+  ko "TC-13-1 缺少 scripts/run-with-timeout.sh（AC-D1/D4 的可移植超时包装）"
+fi
+
+# TC-13-2 非超时路径：退出码原样透传（0 与 7）
+if [ -f "$WT13" ]; then
+  rc13_2a=0
+  "$WT13" 10 true >/dev/null 2>&1 || rc13_2a=$?
+  rc13_2b=0
+  "$WT13" 10 sh -c 'exit 7' >/dev/null 2>&1 || rc13_2b=$?
+  if [ "$rc13_2a" -eq 0 ] && [ "$rc13_2b" -eq 7 ]; then
+    ok "TC-13-2 非超时路径退出码透传（0 与 7）"
+  else
+    ko "TC-13-2 非超时路径退出码未透传（0→$rc13_2a，7→$rc13_2b）"
+  fi
+else
+  ko "TC-13-2 缺少 scripts/run-with-timeout.sh"
+fi
+
+# TC-13-3 回退路径：PATH 裁剪（无 timeout/gtimeout）时仍须 124 且透传
+mkdir -p "$T13/bin"
+ln -s "$(command -v sleep)" "$T13/bin/sleep" 2>/dev/null
+if [ -f "$WT13" ] && [ -x "$T13/bin/sleep" ]; then
+  rc13_3a=0
+  PATH="$T13/bin" /bin/bash "$WT13" 1 sleep 5 >/dev/null 2>&1 || rc13_3a=$?
+  rc13_3b=0
+  PATH="$T13/bin" /bin/bash "$WT13" 10 true >/dev/null 2>&1 || rc13_3b=$?
+  if [ "$rc13_3a" -eq 124 ] && [ "$rc13_3b" -eq 0 ]; then
+    ok "TC-13-3 纯 bash 回退路径（无 coreutils timeout）超时=124、透传=0"
+  else
+    ko "TC-13-3 回退路径失败（超时→$rc13_3a，透传→$rc13_3b）"
+  fi
+else
+  ko "TC-13-3 无法构造回退环境（$T13/bin/sleep 不可执行）"
+fi
+
+# TC-13-4（AC-D2）workflow.md 四处逐字断言：标题 + 条款 A + 条款 B + 例外
+d13_4=0
+grep -q "非交互与自动化" "$WF13" || d13_4=1
+grep -q "非交互/自动化场景一律以只读白名单启动" "$WF13" || d13_4=1
+grep -q "无审批通道时不可批准，故拒绝执行" "$WF13" || d13_4=1
+grep -q "允许以登记工具集" "$WF13" || d13_4=1
+if [ "$d13_4" -eq 0 ]; then
+  ok "TC-13-4 AC-D2 四处逐字断言全命中（标题/条款A/条款B/例外）"
+else
+  ko "TC-13-4 AC-D2 断言缺失（缺失位=$d13_4）"
+fi
+
+# TC-13-5（AC-D5）新增 `### 非交互与自动化` 章节内必须含 fail-closed 逐字子串
+if sed -n '/^### 非交互与自动化/,/^## /p' "$WF13" | grep -q "无审批通道 → 不可批准 → 拒绝执行"; then
+  ok "TC-13-5 AC-D5 章节内含 fail-closed 逐字子串"
+else
+  ko "TC-13-5 AC-D5 章节内缺 fail-closed 串（或章节标题不符）"
+fi
+
+# TC-13-6（AC-D3）源侧约定句 + 链接目标可达 + 生成侧（临时 PI_AGENT_DIR 的 sync 产物）
+d13_6=0
+grep -q "自动化与门禁一律只读启动；写操作需显式审批通道" "$AG13" || d13_6=1
+[ -f "$WF13" ] || d13_6=1
+AG13G="$T13/agent-gen"
+mkdir -p "$AG13G"
+PI_AGENT_DIR="$AG13G" "$ROOT_DIR/scripts/sync-standard.sh" >"$T13/sync13.log" 2>&1 || d13_6=1
+grep -q "自动化与门禁一律只读启动；写操作需显式审批通道" "$AG13G/AGENTS.md" 2>/dev/null || d13_6=1
+if [ "$d13_6" -eq 0 ]; then
+  ok "TC-13-6 AC-D3 源侧 + 链接目标 + 生成侧（同步产物 AGENTS.md）三处均含约定句"
+else
+  ko "TC-13-6 AC-D3 未满足（缺失位=$d13_6；生成侧=$AG13G/AGENTS.md）"
+fi
+
+# TC-13-7（承载表逐行绑定，同 AC-14-8 口径）A1–A7 每行须有 TC-13-* 且不得为占位
+bind13=0
+for id13 in A1 A2 A3 A4 A5 A6 A7; do
+  line13="$(grep -E "^\| $id13 \|" "$AC13" 2>/dev/null)"
+  if [ -z "$line13" ]; then bind13=1; break; fi
+  if ! printf '%s\n' "$line13" | grep -qE '\| *(已实现|已验收|豁免) *\| *TC-13-[0-9]+ *\|'; then bind13=1; break; fi
+  if printf '%s\n' "$line13" | grep -qE '待办|待填'; then bind13=1; break; fi
+done
+if [ "$bind13" -eq 0 ]; then
+  ok "TC-13-7 issue-13.md 承载表 A1–A7 逐行绑定且非占位"
+else
+  ko "TC-13-7 承载表未绑定或仍为占位（bind=$bind13）"
+fi
+
+# TC-13-8（§5.1）唯一执行序列驱动必须存在、可执行、内容完整，且 sync 须由 --with-sync 显式开启
+DRV13="$ROOT_DIR/scripts/run-issue13-acs.sh"
+d13_8=0
+[ -f "$DRV13" ] || d13_8=1
+[ -x "$DRV13" ] || d13_8=1
+grep -q 'ISSUE13 ACS SUMMARY' "$DRV13" 2>/dev/null || d13_8=1
+for a13 in AC-D1 AC-D4a AC-D4b TC-D6-1; do
+  grep -q "$a13" "$DRV13" 2>/dev/null || d13_8=1
+done
+grep -q -- '--with-sync' "$DRV13" 2>/dev/null || d13_8=1
+grep -q 'WITH_SYNC' "$DRV13" 2>/dev/null || d13_8=1
+if [ "$d13_8" -eq 0 ]; then
+  ok "TC-13-8 §5.1 驱动脚本完整（三机制 AC + TC-D6-1 自检 + sync 由 --with-sync 显式门控）"
+else
+  ko "TC-13-8 §5.1 驱动脚本缺失或不完整（d=$d13_8）"
+fi
+
+rm -rf "$T13"
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
 printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 更正 / 只读 / fail-closed / 唯一临时名）\n'
+printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定 / §5.1 驱动脚本）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi

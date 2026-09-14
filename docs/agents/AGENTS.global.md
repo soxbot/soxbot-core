@@ -116,3 +116,8 @@
 - 判定：`scripts/check-standard-drift.sh` → `scripts/gate.sh standard`
 - **改完真源必须重新同步**，否则 `gate.sh standard` 失败——这是**设计意图**，不是故障。
 - 契约细节：[standard-sync.md](docs/agents/standard-sync.md)
+
+## 10. 非交互与自动化（只读启动）
+
+- **自动化与门禁一律只读启动；写操作需显式审批通道**。启动白名单：`pi -p --tools read,grep,find,ls`。
+- 无审批通道时**不可批准 → fail-closed 拒绝执行**（非交互/自动化下禁止把批准实现为交互提示）。只读**列举类**会话的例外与**登记工具集**、逃生 `-nc` 的留痕要求，以及 `AC-D1..AC-D5` 的机械判据，见 [workflow.md](docs/agents/workflow.md) 的「非交互与自动化」一节。
