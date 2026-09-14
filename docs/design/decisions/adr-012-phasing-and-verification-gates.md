@@ -2,7 +2,7 @@
 
 - 状态：`accepted`
 - 日期：2026-09-12
-- 关联：adr-006、adr-007（已否决）、adr-008、adr-009、adr-013
+- 关联：adr-006、adr-007（已否决）、adr-008、adr-009、adr-013、adr-014
 
 ## 修订记录
 
@@ -12,6 +12,7 @@
 | **v2** | **SP7（CJK IME）取消**——原生控件使 IME 不再是风险项；**SP6 转化**为「各平台原生打包/签名/公证基线」，折叠进 M2/M6 里程碑 Epic，**不单独立案**（避免孤儿 Issue）；**SP2 由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 取代**（细化为两条候选渲染路径的对比） | [adr-013](adr-013-ui-strategy-native-per-platform.md)；Issue #1 关闭并重新立案为 Issue #2 |
 | **v3** | **M1 内部拆为 M1a/M1b/M1c**（M1a 最小可用闭环、M1b 可靠干活、M1c 可扩展自用，见 [Issue #3](https://github.com/soxbot/soxbot-core/issues/3)）；**SP5 分期**（前缀稳定 → M1a；cache hit 率与成本量化 → M1b）；**SP1 口径**（M1a 以 Rust↔Rust 实测过阈值，跨语言一致性验证 → M2 前） | Issue #3 立案（S1）+ 业主决议 |
 | **v4（当前）** | **Issue #2 的执行时点确定：`M1a 收口后、M2 之前`**——#2 决定 ADR-006 的 **L2（预览渲染路径）**，是 M3+ 媒体类 Studio（Office Desk 之后的 Drawer / Sound / Director）的前置；不阻塞 M1a。排期已同步到 Issue #2 评论与本 ADR | 业主批准（2026-09-13） |
+| **v5** | **M1a/M1b/M1c 三行登记**（M1 改汇总行）+ 关联补 `adr-014` + 悬空 SP2 引用改指 Issue #2 | 业主裁定 R-a=A（2026-09-14）+ 拆解审计（见本 Issue） |
 
 ## 背景
 
@@ -42,7 +43,10 @@
 
 | 里程碑 | 内容 | 出口条件 |
 | -------- | ------ | ---------- |
-| **M1** | core + TUI + 协议 + daemon（自动拉起） | 单测覆盖达标；SP1/SP5 通过；可在真实任务中使用 |
+| **M1** | （汇总）M1a + M1b + M1c | M1 = M1a ∪ M1b ∪ M1c |
+| **M1a** | 最小可用闭环（协议 + Runtime + 会话 + Provider + 工具 + 审批 + TUI + CLI 子集） | 12 AC 全绿；覆盖率 行≥95%（stable）/ 分支≥90%（**测量口径定案见 `docs/tasks/issue-4.md §10.1`**）；SP1（Rust↔Rust）与 SP5（前缀 byte-identical）通过；交付契约 3 项；端到端**冒烟**（一次真实小活，≤5 分钟） |
+| **M1b** | 可靠干活 | Run 图 + Artifact 库 + 完整审批 + web/fetch；SP5 的 cache hit 率与成本量化；keychain 凭据；完整 config schema；事件回放（events.resume） |
+| **M1c** | 可扩展自用 | 技能 + MCP + 角色（`/role`）+ `soxbot install` / `doctor` + 其余 CLI 面（§5/§6/§7 全含）+ `--mode json\|rpc` + 完整 `/session` 形态 |
 | **M2** | GUI 外壳（macOS/Swift）+ 一条流式对话 + 一次审批 | 原生打包/签名/公证基线通过；4 端 UI 分层落地 |
 | **M3** | `artifact/` + **Office Desk**（生成文档 + 预览） | SP4 通过；"投影"范式验证成功 |
 | **M4** | 媒体引擎 L1/L2 + **Image Studio** | [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 给出 L2 决议；编辑模型与撤销栈可用 |
@@ -73,4 +77,4 @@
 ### 待验证
 
 - 各 spike 的具体工作量估算（在 M1 完成后基于实测数据重新评估）。
-- SP2 的"漂移 < 1 帧"测量方法（需定义测量工具与素材）。
+- Issue #2 的 L2 决议与「漂移 < 1 帧」的测量方法（原悬空引用已收口）
