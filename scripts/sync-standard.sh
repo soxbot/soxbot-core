@@ -326,14 +326,19 @@ if [ "$DRY" -eq 1 ]; then
 fi
 
 # ---------------------------------------------------------------- 备份（先全部备份）
+# Issue #23：`backup_used` 记录**本次是否真的产生了备份**。
+# 只有**确有内容**时才在清单里记 `backup_dir`；否则记**空值**并注明「本次无需备份」——
+# 避免记录一个**从未创建**的目录（否则 §5 的回滚指引会指向悬空路径，Q9 同类失实）。
 ts="$(date +%Y%m%d-%H%M%S)"
 backup="$AGENT_DIR/.standard-backup-$ts-$$"
+backup_used=0
 while IFS="$TAB" read -r src dst; do
   if [ -z "$src" ]; then continue; fi
   D="$AGENT_DIR/$dst"
   if [ -f "$D" ]; then
     mkdir -p "$backup/$(dirname "$dst")"
     cp "$D" "$backup/$dst"
+    backup_used=1
   fi
 done <"$CHANGED"
 while IFS= read -r dst; do
@@ -344,11 +349,13 @@ while IFS= read -r dst; do
     assert_inside_agent "$D" || exit 1
     mkdir -p "$backup/$(dirname "$dst")"
     cp "$D" "$backup/$dst"
+    backup_used=1
   fi
 done <"$ORPHANS"
 if [ -f "$MANIFEST" ]; then
   mkdir -p "$backup"
   cp "$MANIFEST" "$backup/.standard-version"
+  backup_used=1
 fi
 
 # ---------------------------------------------------------------- Z9 清理 + 拷贝
@@ -400,7 +407,13 @@ done <"$CHANGED"
   printf '# 由 scripts/sync-standard.sh 生成，供溯源；勿手工编辑。\n'
   printf 'repo_head=%s\n' "$(git -C "$ROOT" rev-parse HEAD)"
   printf 'synced_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf 'backup_dir=%s\n' "$backup"
+  if [ "$backup_used" -eq 1 ]; then
+    printf 'backup_dir=%s\n' "$backup"
+  else
+    # 本次无任何文件被覆盖 → **不记路径**（记空值）并显式说明，避免回滚指引悬空
+    printf 'backup_dir=\n'
+    printf 'backup_note=本次无需备份（无目标文件被覆盖，且无既有 manifest）\n'
+  fi
   printf 'allow_dirty=%s\n' "$ALLOW_DIRTY"
   printf 'working_tree_dirty=%s\n' "$dirty_seen"
   printf 'orphans_removed=%s\n' "$n_orphans"
@@ -413,7 +426,12 @@ done <"$CHANGED"
 if [ "$manifest_missing" -eq 1 ] && [ "$changed" -eq 0 ] && [ "$n_orphans" -eq 0 ]; then
   printf '注：manifest 缺失（所有权已丢失）→ 已按本版映射**重建 manifest**\n'
 fi
-printf '已同步 %s/%s 个文件；清理差集 %s 个；备份: %s\n' "$changed" "$total" "$n_orphans" "$backup"
+if [ "$backup_used" -eq 1 ]; then
+  printf '已同步 %s/%s 个文件；清理差集 %s 个；备份: %s\n' "$changed" "$total" "$n_orphans" "$backup"
+else
+  # 摘要与清单口径一致（AC-BK-3）：未创建备份目录时**不得**声称「备份: <路径>」
+  printf '已同步 %s/%s 个文件；清理差集 %s 个；本次无需备份（无文件被覆盖）\n' "$changed" "$total" "$n_orphans"
+fi
 if [ "$dirty_seen" -eq 1 ]; then
   printf '警告: 真源含未提交改动（--allow-dirty）→ 生成物溯源可能不准确\n' >&2
 fi

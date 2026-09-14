@@ -1116,6 +1116,56 @@ fi
 
 rm -rf "$T13"
 
+# ==================================================== Issue #23：备份记录的诚实性
+#   缺陷：**全新安装**路径上 `.standard-version` 曾记下一个**从未创建**的 `backup_dir`
+#         （`mkdir` 只在"目标已存在"或"既有 manifest"时发生）→ 回滚指引悬空（Q9 同类）。
+#   TC-23-1 全新安装 ⇒ 所记 backup_dir 必须为空、或真实存在（AC-BK-1）
+#   TC-23-2 覆盖式同步 ⇒ 所记目录存在且**含被覆盖文件的副本**（AC-BK-2）
+#   TC-23-3 未产生备份时 ⇒ 摘要不得声称「备份: <路径>」（AC-BK-3）
+#   TC-23-4 **防恒真** ⇒ 人为构造悬空 backup_dir 的 manifest，同式判定须非 0（AC-BK-4）
+T23="$(mktemp -d)"
+# AC-BK-1/2/4 的**同式判定**（逐字取自 Issue #23 §4）
+bk_ok() { # $1=PI_AGENT_DIR；返回 0 = 合格
+  local d
+  d="$(grep '^backup_dir=' "$1/.standard-version" 2>/dev/null | cut -d= -f2-)"
+  [ -z "$d" ] || [ -d "$d" ]
+}
+
+A23a="$T23/fresh"; mkdir -p "$A23a"
+out23a="$(PI_AGENT_DIR="$A23a" "$SYNC" 2>&1)"; rc23a=$?
+if [ "$rc23a" -eq 0 ] && bk_ok "$A23a"; then
+  ok "TC-23-1 全新安装：backup_dir 为空或真实存在（AC-BK-1）"
+else
+  ko "TC-23-1 全新安装记了悬空 backup_dir（rc=$rc23a，d=$(grep '^backup_dir=' "$A23a/.standard-version" 2>/dev/null | cut -d= -f2-)）"
+fi
+if printf '%s\n' "$out23a" | grep -qE '备份: .+'; then
+  ko "TC-23-3 未产生备份却声称「备份: <路径>」（AC-BK-3）"
+else
+  ok "TC-23-3 未产生备份时摘要不含「备份: <路径>」（AC-BK-3）"
+fi
+
+A23b="$T23/overwrite"; mkdir -p "$A23b"
+PI_AGENT_DIR="$A23b" "$SYNC" >/dev/null 2>&1
+printf '\n篡改注入\n' >>"$A23b/docs/agents/roles.md"   # 制造"将被覆盖"的变更项
+out23b="$(PI_AGENT_DIR="$A23b" "$SYNC" 2>&1)"; rc23b=$?
+d23b="$(grep '^backup_dir=' "$A23b/.standard-version" 2>/dev/null | cut -d= -f2-)"
+n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)"
+if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
+  ok "TC-23-2 覆盖式同步：所记目录存在且含被覆盖文件的副本（AC-BK-2）"
+else
+  ko "TC-23-2 覆盖式同步未记有效备份（rc=$rc23b，d='$d23b'，备份内篡改副本=${n23b:-0}）"
+fi
+
+A23c="$T23/dangling"; mkdir -p "$A23c"
+printf 'backup_dir=%s\n' "$A23c/.standard-backup-nonexistent" >"$A23c/.standard-version"
+if bk_ok "$A23c"; then
+  ko "TC-23-4 判定恒真：悬空 backup_dir 未被识破（AC-BK-4）"
+else
+  ok "TC-23-4 判定非恒真：悬空 backup_dir 被识破（AC-BK-4）"
+fi
+rm -rf "$T23"
+
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
@@ -1123,6 +1173,7 @@ printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
 printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 更正 / 只读 / fail-closed / 唯一临时名）\n'
 printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定 / §5.1 驱动脚本）\n'
+printf '      TC-23-1~4（Issue #23 备份记录诚实性：全新安装不记悬空 backup_dir / 覆盖式备份真实存在且含副本 / 摘要与清单一致 / 防恒真负例）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
