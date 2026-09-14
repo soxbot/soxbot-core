@@ -736,6 +736,7 @@ printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
+printf '      TC-14-1~14（Issue #14 标准机制补全：A1–A6 / B1–B7 / C1）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1
