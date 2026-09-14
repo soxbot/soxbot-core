@@ -194,11 +194,14 @@ if [ "$RUN_SESSIONS" = 1 ] || [ "$WITH_E6" = 1 ]; then
     __e6ok=1
     [ "$__e6rc" -eq 0 ] || __e6ok=0
     [ "${__e6n:-x}" = "0" ] || __e6ok=0
+    # 右边界（三轮 R3-1）：`^\[PASS\] AC-D1` 不带边界会被 `[PASS] AC-D10` **前缀命中**
+    # （与 N1/N2 同类：判定被非预期行满足）。故要求标签后跟**空格或行尾**。
     for __a in 'AC-D1' 'AC-D4a' 'AC-D4b'; do
-      grep -q "^\[PASS\] $__a" "$E6_LOG" || __e6ok=0
-      if grep -q "^\[FAIL\] $__a" "$E6_LOG"; then __e6ok=0; fi
+      grep -qE "^\[PASS\] ${__a}( |$)" "$E6_LOG" || __e6ok=0
+      if grep -qE "^\[FAIL\] ${__a}( |$)" "$E6_LOG"; then __e6ok=0; fi
     done
     if [ "$__e6ok" -eq 1 ]; then
+      rm -f "$E6_LOG"   # 三轮 R3-2：通过则不留日志；失败保留作证据（下方 bad 会给出路径）
       ok 'E6 引用 #13（SUMMARY 严格唯一且 failed=0；AC-D1/AC-D4a/AC-D4b 逐条 PASS）'
     else
       bad "E6 引用 #13（rc=$__e6rc；SUMMARY 行数=${__e6cnt:-0}；解析 failed=${__e6n:-无/格式不符}；三 AC 逐条 PASS 未全满足；日志 $E6_LOG）"
