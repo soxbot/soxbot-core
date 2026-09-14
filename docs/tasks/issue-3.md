@@ -27,6 +27,20 @@
 | AC-11 | 多会话并存（两客户端互不串扰 + 排队可见） | todo |
 | AC-12 | 上下文用量一行可见 | todo |
 
+### 1.1 M1a 相对 `cli-surface` 的子集（期次镜像）
+
+> **镜像源**：`docs/design/product/cli-surface.md`（§5 子命令 / §6 全局参数 / §7 斜杠命令）。
+> **期次口径**：唯一口径 = `M1a` / `M1b` / `M1c`（`M1` 退化为汇总行）；术语收敛见姊妹 Issue **#32**。
+> **软依赖**：本表**随 #32 的落地值刷新**（当前镜像的是 #32 落地前的现状）。
+
+| `cli-surface` 项 | M1a |
+| ------------------ | ----- |
+| §5 子命令 `config` / `install` / `update` / `doctor` / `gui` | ❌ → M1c/M2 |
+| §5 `runtime <start/stop/status/restart/logs>` | ✅ 全含（**五**子命令） |
+| §5 `--init` 的 `--force` / `--from-pi` | ❌ → M1c（M1a 仅最小幂等 init） |
+| §6 全局参数 | ✅ 除 `--mode json/rpc`（→M1c）、`--approval-policy`（→M1b）、`--mcp`（→M1c）；**新增采用 `-a/--approve`** |
+| §7 斜杠命令 | ✅ `/new` `/resume` `/model` `/thinking` `/settings` `/compact` `/copy` `/quit` `/status` `/logs` `/reload` `/view-prompt`（新增，见 §4.4）；❌ `/role` `/runs` `/cancel` `/artifact` 等 → M1b/M1c（`Esc` 承担取消） |
+
 ## 2. 依赖图（任务级）
 
 ```mermaid
@@ -57,23 +71,34 @@ flowchart LR
 
 ## 3. 任务清单
 
-| Task | 内容 | 依赖 | 状态 | 负责人 | 子 Issue | 产出 |
-| ------ | ------ | ------ | ------ | -------- | ---------- | ------ |
-| T0a | workspace 与 crate 骨架 + 门禁基础设施 | — | in_progress | 主 Agent | **[#4](https://github.com/soxbot/soxbot-core/issues/4)**（已创建） | 可编译 workspace + 门禁脚本 |
-| T0b | ★ 会话状态内存模型 ADR | T0a | blocked | 主 Agent（独立评审） | 待建（波次 1） | 新 ADR + 原型证据 |
-| T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | blocked | 主 Agent | 待建（波次 1） | `protocol` crate + C-1~C-6 |
-| T2 | Runtime：生命周期与单实例 | T1 | blocked | 主 Agent | 待建（波次 1） | `runtime` crate |
-| T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a,T0b | blocked | 主 Agent | 待建（波次 2） | `core/session` |
-| T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | blocked | 主 Agent | 待建（波次 2） | `core/prompt` |
-| T5 | Provider（云 + 本地 llama.cpp） | T0a | blocked | 主 Agent | 待建（波次 2） | `core/provider` |
-| T6 | 工具与路径沙箱 + 审批钩子 | T0a | blocked | 主 Agent | 待建（波次 2） | `host` + `core/tools` |
-| T7 | TUI 7 态 + 流式 + 用量一行 | T1,T2 | blocked | 主 Agent | 待建（波次 3） | `shell-tui` |
-| T8 | 审批（交互 + 非交互 `-a`） | T6,T7 | blocked | 主 Agent | 待建（波次 3） | 审批闭环 |
-| T9 | CLI 面与 `--init` | T2,T7,T8 | blocked | 主 Agent | 待建（波次 3） | `cli` crate |
-| T12 | ★ agent 执行循环与 Run 状态机 | T4,T5,T6 | blocked | test-acceptor | 待建（波次 3） | `core/agent` |
-| T10 | 最小交付契约（成功 + 失败） | T12 | blocked | 主 Agent | 待建（波次 3） | 交付输出 |
-| T11 | 门禁落地（§4.11 规格） | 贯穿 | in_progress | 主 Agent | 波次 1 起建骨架 | `tests/` + 脚本 |
-| T13 | 端到端验收（独立执行） | T1–T12 | blocked | test-acceptor | 待建（波次 4） | 验收报告 + README |
+> **本表是任务台账的唯一真源**（Epic #3 正文 §6 已退役为引用）。
+
+| Task | 内容 | 依赖 | 状态 | 负责人 | 验收人 | 子 Issue | 分支/提交 | 产出 | 备注 |
+| ------ | ------ | ------ | ------ | -------- | -------- | ---------- | ---------- | ------ | ------ |
+| T0a | workspace 与 crate 骨架 + 门禁基础设施 | — | done | 主 Agent | 主 Agent（已闭：S6 由 #4 承载，评级 A） | **[#4](https://github.com/soxbot/soxbot-core/issues/4)** | — | 可编译 workspace + 门禁脚本 | critical: true |
+| T0b | ★ 会话状态内存模型 ADR | T0a | done | 主 Agent | 独立评审（业主 / 第二方） | **[#6](https://github.com/soxbot/soxbot-core/issues/6)** | — | 新 ADR + 原型证据 | critical: true |
+| T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 1） | — | `protocol` crate + C-1~C-6 + 固定日期 nightly 的安装与版本记录（**仅覆盖率门禁**使用） | 粒度例外：>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否 |
+| T2 | Runtime：生命周期、单实例、**IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）**、stale 判定、attach 重试、日志、恢复语义 | T1 | blocked | 主 Agent | 主 Agent | 待建（波次 1） | — | `runtime` crate | 粒度例外：>1 次 coder 会话；理由=生命周期与单实例、IPC 事件分发、会话级队列与全局信号量三块强耦合；是否在波次内再拆=否 |
+| T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a, T0b | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/session` | critical: true |
+| T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/prompt` | critical: true |
+| T5 | Provider（云 + 本地 llama.cpp） | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/provider` | — |
+| T6 | 工具与路径沙箱 + 审批钩子 | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `host` + `core/tools` | — |
+| T7 | TUI 7 态 + 流式 + **排队一行提示** + 用量一行 | T1, T2 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `shell-tui` | 粒度例外：>1 次 coder 会话；理由=7 态机 / 流式渲染 / 排队提示 / 用量一行共用同一渲染循环；是否在波次内再拆=否 |
+| T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 审批闭环 | — |
+| T9 | CLI 面与 `--init` | T2, T7, T8 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `cli` crate | 粒度例外：>1 次 coder 会话；理由=CLI 面与 `--init` 幂等向导共用同一入口；是否在波次内再拆=否 |
+| T12 | ★ agent 执行循环与 Run 状态机 | T4, T5, T6 | blocked | 主 Agent | test-acceptor | 待建（波次 3） | — | `core/agent` | critical: true；粒度例外：>1 次 coder 会话；理由=装配→provider→工具→迭代→交付的单循环，拆开无法独立验证；是否在波次内再拆=否 |
+| T10 | 最小交付契约（成功 + 失败） | T12 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 交付输出 | critical: true |
+| T11 | 门禁落地（§4.11 规格） | 贯穿 | in_progress | 主 Agent | 主 Agent | #4（骨架，已闭）；**完整门禁 → 波次 4 子 Issue** | — | `tests/` + 脚本 | 贯穿（gating T13）；粒度例外：>1 次 coder 会话；理由=门禁 harness 五类脚本与报告共用同一测量规格；是否在波次内再拆=否 |
+| T13 | 端到端验收（独立执行） | T1–T12 | blocked | test-acceptor | 业主 | 待建（波次 4） | — | 验收报告 + README | critical: true |
+| T14 | 门禁证据落文档：SP1/SP5 的实测结论与测量方法写入对应 ADR / docs（`adr-012` 决策 1 要求） | T11 | blocked | 主 Agent | issue-reviewer | 待建（波次 4） | — | 证据段落 | — |
+
+**列语义（写死）**：
+
+- **`负责人`** = **实现者**（取值仅限 `主 Agent` / `coder`；**T13 例外**：其产出是验收报告，负责人为 `test-acceptor`）；
+- **`验收人`** = **任务级验收者**（`!= S6 的独立验收官`；S6 由 `test-acceptor` 对**整个 Issue** 独立执行）；
+- **`备注`** = `critical: true`（关键路径，集合写死 = 实算最长链 `{T0a, T0b, T3, T4, T12, T10, T13}`，共 7 项）、
+  `粒度例外：>1 次 coder 会话；理由=<…>；是否在波次内再拆=<是/否>`（集合写死 = `{T1, T2, T7, T9, T11, T12}`）、
+  以及 T11 专属的 `贯穿（gating T13）`（**不并入 CP 集合**）。
 
 > **波次与子 Issue 创建策略**：**每波开工前才创建该波子 Issue**（R7：不允许孤儿）。Epic 关闭时序 = 全部子 Issue 终态后才可关。
 >
@@ -98,13 +123,16 @@ flowchart LR
 | AC-12 | TC-AC12-1 | 功能 | T7 | todo | |
 | §4.9 边界 | TC-F11-1~6 | 功能 | 多任务 | todo | |
 
-**合计**：12 个 AC、45 条 TC（含 TC-F11×6）。
+**合计**：12 个 AC、46 条 TC（含 TC-F11×6）。
 
 ## 5. 门禁执行记录
 
 | 时间 | 门禁 | 命令 | 结果 | 覆盖率 | 执行人 |
 |------|------|------|------|--------|--------|
 | 2026-09-13 | S4 门禁落地 | 骨架未建（T0a） | 待执行 | - | 主 Agent |
+| 2026-09-14 | 台账收口（#35） | `bash scripts/check-task-ledger.sh`（--online） | **PASS**（passed=13 failed=0） | 不适用（本 Issue 无生产代码） | 主 Agent |
+| 2026-09-14 | 台账收口（#35） | `bash scripts/negative-tests.sh` | **PASS**（passed=106 failed=0；含 TC-Y-1~13） | 不适用 | 主 Agent |
+| 2026-09-14 | 台账收口（#35） | `bash scripts/check-standard-drift.sh` | rc=0（AC-Y-12 不劣化） | 不适用 | 主 Agent |
 
 ## 6. 评审与验收记录
 
@@ -118,10 +146,25 @@ flowchart LR
 
 ## 7. 评分台账
 
+- 基线分：100
+- 扣分台账：
+
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 |------|------|------|------|--------|
 | — | — | 无扣分事件 | 0 | 主 Agent |
 
+- 覆盖率门槛：见 **§9**（行 ≥95% / 分支 ≥90%，含 `nightly` / `stable` 限定）。
+
+**覆盖率排除清单（★ 登记，`docs/agents/testing-gates.md §2` 要求）**
+
+| 排除项 | 理由 |
+| -------- | ------ |
+| `protocol` 的 protobuf **生成绑定**（prost 产物） | 生成代码，非手写逻辑；纳入统计会使数字失真 |
+| `#[derive(...)]` 宏展开产物 | 同上 |
+| 平台样板（如 CLI 参数解析的纯声明部分） | 无独立逻辑；其行为由端到端用例覆盖 |
+
+> 排除项一经业主确认即**锁定**；新增排除必须重新申请（R6 红线：不得为达标而临时扩大排除）。
+>
 ## 8. 变更日志
 
 | 时间 | 变更 | 原因 |
@@ -132,6 +175,7 @@ flowchart LR
 | 2026-09-13 | S3 业主批准；建立本任务文档（S4） | 进入 S4 门禁与任务拆分 |
 | 2026-09-13 | 流程补充：`issue-guide §10 立案自查清单`（业主批准） | 同类 blocker 连续三次复发的固化措施 |
 | 2026-09-13 | 子 Issue #4（T0a）S2 两轮通过（第 2 轮**干净**）→ 业主 S3 批准 | 波次 1 首项开工 |
+| 2026-09-14 | **任务台账收口（#35）**：正文 §6/§6.1/§6.2/§8 退役为引用；台账 §3 列语义（10 列）/状态/承载/门槛收口；新增判定脚本与负例 | 业主裁定 R-b=A（载体原则）；审计发现 M2/M3/M4 等 |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
@@ -142,6 +186,40 @@ flowchart LR
 | 云 provider | jingyuan（`$JINGYUAN_API_KEY`） |
 | 非交互审批 | `-a/--approve` 进 M1a；`-p` 默认 `deny-bash` |
 | 交付契约口径 | M1a = 3 项（结论 / 产物路径 / 未完成与风险） |
-| 覆盖率 | 行 ≥95% / 分支 ≥90%，**不豁免** |
+| 覆盖率 | 行 ≥95%（**stable 工具链**）；分支 ≥90%（**仅 `gate.sh coverage` 门禁、固定日期 nightly**，见 Issue #4 S3 裁定 A）；不豁免 |
 | 覆盖率排除清单（**已锁定**） | protobuf 生成绑定 / derive 产物 / 平台样板；**新增需重新申请** |
 | 立案自查清单 | 强制（`issue-guide §10`） |
+
+## 10. 迁移落点（自 Epic #3 正文退役）
+
+### 10.1 需回写的文档（原正文 §6.2，F16）
+
+| 文档 | 变更 |
+|------|------|
+| **ADR-012** | 登记 **M1 内部拆为 M1a/M1b/M1c**（ADR-014 已把 A 判为第一期必须；本次仅细化 M1 内部）；并记录 SP5 的分期（前缀稳定→M1a；cache hit 量化→M1b） |
+| **cli-surface.md** | 标注 M1a 子集边界（§2.3 已列）；`-a/--approve` 提前到 M1a |
+
+### 10.2 Checklist（原正文 §8）
+
+- [ ] T0a workspace 与 crate 骨架
+- [ ] **T0b 会话状态内存模型 ADR（独立评审通过）**
+- [ ] T1 协议与帧 + conformance C-1~C-6
+- [ ] T2 Runtime 生命周期与单实例（含 stale/attach/恢复语义）
+- [ ] T3 会话与持久化（含 schema 版本与迁移）
+- [ ] T4 指令装配 + 上下文文件发现规则 + `/view-prompt`
+- [ ] T5 Provider（云 + 本地 llama.cpp）
+- [ ] T6 工具与路径沙箱（含 bash 边界声明）
+- [ ] T7 TUI 7 态 + 用量一行
+- [ ] T8 审批（交互 + 非交互 `-a`）
+- [ ] T9 CLI 面与 `--init`
+- [ ] **T12 agent 执行循环与 Run 状态机**
+- [ ] T10 最小交付契约（成功 + 失败）
+- [ ] T11 门禁落地（§4.11 规格）
+- [ ] T13 端到端验收（`test-acceptor` 独立执行）
+- [ ] 覆盖率达标（行 95% / 分支 90%）+ 排除清单已确认
+- [ ] 文档回写（ADR-012、cli-surface）
+- [ ] issue-reviewer 评审通过（glm-5.3，含复核）
+- [ ] 业主批准（S3）
+- [ ] 验收评级 ≥ B
+- [ ] PR 评审干净
+- [ ] **全部子 Issue 终态后关闭本 Epic（R7）**

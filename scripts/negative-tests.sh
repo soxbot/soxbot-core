@@ -1283,6 +1283,186 @@ fi
 
 
 
+# ════════════════ TC-Y-1..TC-Y-13：Issue #35 M1a 任务台账收口 ════════════════
+# 判据主体：scripts/check-task-ledger.sh（AC-Y-1..AC-Y-9 / 11 / 12 / 13）
+# 退役工具：scripts/retire-epic3-sections.sh（幂等；AC-Y-11 第二半句）
+CASE="TC-Y-1/2/5/7（正向）"
+T_Y="$(mktemp -d)"
+CTL="$ROOT_DIR/scripts/check-task-ledger.sh"
+RETIRE="$ROOT_DIR/scripts/retire-epic3-sections.sh"
+LEDG="$ROOT_DIR/docs/tasks/issue-3.md"
+BODYF=""
+if timeout 90 gh issue view 3 --json body -q .body >"$T_Y/body.md" 2>/dev/null; then BODYF="$T_Y/body.md"; fi
+
+out_y="$("$CTL" 2>&1)"; rc_y=$?
+if [ "$rc_y" -eq 0 ] && printf '%s\n' "$out_y" | grep -q '^LEDGER CHECK SUMMARY  passed=13 failed=0$'; then
+  ok "TC-Y-1 判定脚本全绿（passed=13 failed=0；含 AC-Y-1/1b/2/5/7）"
+else
+  ko "TC-Y-1 判定脚本未全绿（rc=$rc_y）"
+  printf '%s\n' "$out_y" | sed -e 's/^/        | /'
+fi
+
+if printf '%s\n' "$out_y" | grep -q 'AC-Y-3:.*\[PASS\]' && printf '%s\n' "$out_y" | grep -q 'AC-Y-4:.*\[PASS\]'; then
+  ok "TC-Y-2 T0a/T0b=done 与 gh #4/#6=CLOSED 对账一致（AC-Y-3/AC-Y-4）"
+else
+  ko "TC-Y-2 状态对账未通过（AC-Y-3/AC-Y-4 非 PASS）"
+fi
+
+if printf '%s\n' "$out_y" | grep -q 'AC-Y-5:.*\[PASS\]' && printf '%s\n' "$out_y" | grep -q 'AC-Y-7:.*\[PASS\]' && printf '%s\n' "$out_y" | grep -q 'AC-Y-8:.*\[PASS\]'; then
+  ok "TC-Y-5 nightly/stable 限定、TC 计数=46、T14/T2/T7/T1/T11 承载齐全（AC-Y-5/7/8）"
+else
+  ko "TC-Y-5 覆盖率/计数/承载判据未通过"
+fi
+
+if printf '%s\n' "$out_y" | grep -q 'AC-Y-12:.*\[PASS\]'; then
+  ok "TC-Y-7 check-standard-drift.sh 不劣化（AC-Y-12）"
+else
+  ko "TC-Y-7 漂移劣化（AC-Y-12 非 PASS）"
+fi
+
+CASE="TC-Y-3（负例·状态 fail-closed）"
+awk -F'|' 'BEGIN{OFS="|"} /^\| T0a /{$5=" in_progress "} {print}' "$LEDG" >"$T_Y/l3.md"
+if "$CTL" --ledger "$T_Y/l3.md" >"$T_Y/o3.txt" 2>&1; then
+  ko "TC-Y-3 负例恒真：T0a=in_progress 仍判通过"
+elif grep -q 'AC-Y-3:.*\[FAIL\]' "$T_Y/o3.txt"; then
+  ok "TC-Y-3 负例生效：T0a 非 done 被 AC-Y-3 检出"
+else
+  ko "TC-Y-3 非零但未指到 AC-Y-3"
+fi
+
+CASE="TC-Y-4（负例·critical / 负责人）"
+awk -F'|' 'BEGIN{OFS="|"} /^\| T3 /{gsub(/critical: true/,"")} {print}' "$LEDG" >"$T_Y/l4a.md"
+if "$CTL" --ledger "$T_Y/l4a.md" >"$T_Y/o4a.txt" 2>&1; then
+  ko "TC-Y-4① 负例恒真：删条件 critical 后仍通过（AC-Y-6）"
+elif grep -q 'AC-Y-6:.*\[FAIL\]' "$T_Y/o4a.txt"; then
+  ok "TC-Y-4① 删一条 critical: true → AC-Y-6 检出（集合不再相等）"
+else
+  ko "TC-Y-4① 非零但未指到 AC-Y-6"
+fi
+awk -F'|' 'BEGIN{OFS="|"} /^\| T12 /{$6=" test-acceptor "} {print}' "$LEDG" >"$T_Y/l4b.md"
+if "$CTL" --ledger "$T_Y/l4b.md" >"$T_Y/o4b.txt" 2>&1; then
+  ko "TC-Y-4② 负例恒真：T12 负责人=test-acceptor 仍通过（AC-Y-9）"
+elif grep -q 'AC-Y-9:.*\[FAIL\]' "$T_Y/o4b.txt"; then
+  ok "TC-Y-4② T12 负责人改 test-acceptor → AC-Y-9 检出（独立性违规）"
+else
+  ko "TC-Y-4② 非零但未指到 AC-Y-9"
+fi
+
+CASE="TC-Y-6（幂等）"
+"$CTL" >"$T_Y/i1.txt" 2>&1; ir1=$?
+"$CTL" >"$T_Y/i2.txt" 2>&1; ir2=$?
+if [ "$ir1" = "$ir2" ] && cmp -s "$T_Y/i1.txt" "$T_Y/i2.txt"; then
+  ok "TC-Y-6a 判定脚本幂等（两次 rc=$ir1/$ir2 且输出逐字节一致）"
+else
+  ko "TC-Y-6a 判定脚本非幂等（rc=$ir1/$ir2）"
+fi
+if [ -n "$BODYF" ]; then
+  bash "$RETIRE" --in "$BODYF" --out "$T_Y/ret2.md" >/dev/null 2>&1
+  n_ref2="$(grep -cE '^> \*\*.*：见 docs/tasks/issue-3\.md' "$T_Y/ret2.md")"
+  if [ "$n_ref2" = "4" ]; then
+    ok "TC-Y-6b 退役替换幂等（对已退役正文再执行 → 引用行仍为 4）"
+  else
+    ko "TC-Y-6b 退役替换非幂等（引用行=$n_ref2，期望 4）"
+  fi
+else
+  printf '        · TC-Y-6b 跳过（未能取得正文）\n'
+fi
+
+CASE="TC-Y-8（离线降级语义）"
+mkdir -p "$T_Y/bin"
+printf '#!/bin/sh\nexit 127\n' >"$T_Y/bin/gh"; chmod +x "$T_Y/bin/gh"
+PATH="$T_Y/bin:$PATH" "$CTL" >"$T_Y/o8a.txt" 2>&1; rc8a=$?
+if [ "$rc8a" -eq 2 ]; then
+  ok "TC-Y-8a gh 不可用且默认 --online → 退出码 2（fail-closed，不得算通过）"
+else
+  ko "TC-Y-8a gh 不可用时未 fail-closed（rc=$rc8a，期望 2）"
+fi
+if [ -n "$BODYF" ]; then
+  PATH="$T_Y/bin:$PATH" "$CTL" --offline --body "$BODYF" >"$T_Y/o8b.txt" 2>&1; rc8b=$?
+  if [ "$rc8b" -eq 0 ] && grep -q 'AC-Y-4:.*\[NOT_VERIFIED\]' "$T_Y/o8b.txt"; then
+    ok "TC-Y-8b 显式 --offline → AC-Y-4 记 NOT_VERIFIED，其余照判（rc=0）"
+  else
+    ko "TC-Y-8b --offline 降级语义不符（rc=$rc8b）"
+  fi
+else
+  printf '        · TC-Y-8b 跳过（未能取得正文）\n'
+fi
+
+CASE="TC-Y-9（防自指污染）"
+cp "$LEDG" "$T_Y/p9.md"
+printf '\n本表使用 critical: true 标注关键路径；负责人可为 test-acceptor。\n' >>"$T_Y/p9.md"
+if "$CTL" --ledger "$T_Y/p9.md" >"$T_Y/o9.txt" 2>&1; then
+  if grep -q 'AC-Y-6:.*\[PASS\]' "$T_Y/o9.txt" && grep -q 'AC-Y-9:.*\[PASS\]' "$T_Y/o9.txt"; then
+    ok "TC-Y-9 说明文字被污染后 AC-Y-6/AC-Y-9 计数与集合不变"
+  else
+    ko "TC-Y-9 污染后 AC-Y-6/9 判据异常"
+  fi
+else
+  ko "TC-Y-9 说明文字被计入（污染后判定非零）"
+fi
+
+# TC-Y-10：分两半（原文 AC-Y-10④ 与 v4 收紧后的锚互斥，见 PR body 的规格冲突说明）
+#   (a) 注入**粗体任务行**（匹配 AC-Y-1 锚 `^\| \*\*T[0-9]`）→ AC-Y-1 必须 FAIL（证明判据**非恒真**）
+#   (b) 注入 §7 风险表式的 `| **TUI…` 行 → AC-Y-1 必须**仍 PASS**（证明锚**未过宽**，v4 F1 收紧保持）
+CASE="TC-Y-10a（防恒真）"
+if [ -n "$BODYF" ]; then
+  cp "$BODYF" "$T_Y/b10a.md"
+  printf '%s\n' '| **T1** | 注入行（负例） | — | 主 Agent | 主 Agent | 待建 | — | — | — |' >>"$T_Y/b10a.md"
+  if "$CTL" --body "$T_Y/b10a.md" >"$T_Y/o10a.txt" 2>&1; then
+    ko "TC-Y-10a 判据恒真：注入粗体任务行后 AC-Y-1 仍为 0"
+  elif grep -q 'AC-Y-1:.*\[FAIL\]' "$T_Y/o10a.txt"; then
+    ok "TC-Y-10a 注入粗体任务行 → AC-Y-1 检出（判据非恒真）"
+  else
+    ko "TC-Y-10a 非零但未指到 AC-Y-1"
+  fi
+else
+  printf '        · TC-Y-10a 跳过（未能取得正文）\n'
+fi
+CASE="TC-Y-10b（防锚过宽）"
+if [ -n "$BODYF" ]; then
+  cp "$BODYF" "$T_Y/b10b.md"
+  printf '%s\n' '| **TUI 终端兼容性（CJK 宽度、resize）** | 中/中 | 缓解 | — |' >>"$T_Y/b10b.md"
+  if "$CTL" --body "$T_Y/b10b.md" >"$T_Y/o10b.txt" 2>&1 && grep -q 'AC-Y-1:.*\[PASS\]' "$T_Y/o10b.txt"; then
+    ok "TC-Y-10b **TUI…（非 T+数字）不误命中 → 锚保持收紧（v4 F1）"
+  else
+    ko "TC-Y-10b 锚过宽回归：**TUI… 行使 AC-Y-1 非零"
+  fi
+else
+  printf '        · TC-Y-10b 跳过（未能取得正文）\n'
+fi
+
+CASE="TC-Y-11（负例·内容迁移存活）"
+grep -v '^| T0a |' "$LEDG" >"$T_Y/l11.md"
+if "$CTL" --ledger "$T_Y/l11.md" >"$T_Y/o11.txt" 2>&1; then
+  ko "TC-Y-11 负例恒真：删台账 T0a 行后仍通过（AC-Y-1b）"
+elif grep -q 'AC-Y-1b:.*\[FAIL\]' "$T_Y/o11.txt"; then
+  ok "TC-Y-11 删台账 T0a 行 → AC-Y-1b 检出（内容未存活）"
+else
+  ko "TC-Y-11 非零但未指到 AC-Y-1b"
+fi
+
+CASE="TC-Y-12（负例·覆盖率限定）"
+awk '{ if ($0 ~ /^\| 覆盖率 \|/) gsub(/固定日期 nightly/,"固定日期 X"); print }' "$LEDG" >"$T_Y/l12.md"
+if "$CTL" --ledger "$T_Y/l12.md" >"$T_Y/o12.txt" 2>&1; then
+  ko "TC-Y-12 负例恒真：去掉 nightly 后仍通过（AC-Y-5）"
+elif grep -q 'AC-Y-5:.*\[FAIL\]' "$T_Y/o12.txt"; then
+  ok "TC-Y-12 §9 覆盖率行去掉 nightly → AC-Y-5 检出"
+else
+  ko "TC-Y-12 非零但未指到 AC-Y-5"
+fi
+
+CASE="TC-Y-13（负例·承载补全）"
+grep -v '^| T14 |' "$LEDG" >"$T_Y/l13.md"
+if "$CTL" --ledger "$T_Y/l13.md" >"$T_Y/o13.txt" 2>&1; then
+  ko "TC-Y-13 负例恒真：删 T14 行后仍通过（AC-Y-8）"
+elif grep -q 'AC-Y-8:.*\[FAIL\]' "$T_Y/o13.txt"; then
+  ok "TC-Y-13 删 T14 行 → AC-Y-8 检出"
+else
+  ko "TC-Y-13 非零但未指到 AC-Y-8"
+fi
+
+rm -rf "$T_Y"
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
@@ -1292,6 +1472,7 @@ printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 �
 printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定 / §5.1 驱动脚本）\n'
 printf '      TC-23-1~4（Issue #23 备份记录诚实性：全新安装不记悬空 backup_dir / 覆盖式备份真实存在且含副本 / 摘要与清单一致 / 防恒真负例）\n'
 printf '      TC-26-1~3（Issue #26 威胁矩阵：`:行号` ↔ 现行实现 + 脚本基准 sha256 + 矩阵自锚；均含防恒真对照）\n'
+printf '      TC-Y-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
