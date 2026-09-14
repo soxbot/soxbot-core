@@ -70,7 +70,13 @@ ls scripts/*.sh | wc -l
 | `~/.pi/agent/agents/*.md` | 与 `.pi/agents/*.md` **4 对全 DIFF** | 同上 |
 | `~/.pi/agent/docs/agents/*` | 由 #8 `sync` 生成（manifest 内） | 属本机制所有，无需处置 |
 
-**批 3 前置条件**：处置上述 manifest 外文件（删除 / 迁移 / 业主书面豁免留痕），否则批 3 的真实安装会被 A3 冲突拒绝 fail-closed 挡住。
+**★ 处置已完成（2026-09-14，业主批准 1(a)）**：
+
+- 处置方式：**迁移留痕**（非删除）→ `~/.pi/agent/.legacy-20260912-backup/`（含 `AGENTS.md` 与 `agents/` 四个角色文件）
+- 处置前指纹（sha256）：`AGENTS.md` = `9f85c72e74bde13dbe7cf7714c64db95b3da58d26a2cf154ece118176b1b0929`（93 行）；`coder.md` = `c96a73c2…`；`issue-reviewer.md` = `7518db4c…`；`pr-reviewer.md` = `a8e12b0b…`；`test-acceptor.md` = `b4a5e5a0…`
+- 处置后：`scripts/sync-standard.sh` 成功（**9/13 同步、清理差集 1 个**——即陈旧的目标 `docs/agents/red-lines.md`，Z9 生效）
+- 终态：`check-standard-drift.sh` → **OK（13 个文件与真源一致）**；`gate.sh all` → **`passed=4 failed=0 not_implemented=4`**（`standard` 已转绿）
+- 结论：**批 3 的真实安装前置条件已清空**
 
 ## 6. 覆盖率与排除
 
