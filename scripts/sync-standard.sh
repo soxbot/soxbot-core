@@ -290,18 +290,19 @@ done <<EOF
 $(manifest_dsts)
 EOF
 
-if [ "$n_orphans" -gt 0 ]; then
-  if [ "$LIST_ORPHANS" -eq 1 ]; then
-    # F-4（#17）：--list-orphans 必须**只读**——旧实现在"无差集"时会继续走完整同步并写盘。
-    printf 'Z9 差集（上一版 manifest 有、本版映射无）共 %s 个：\n' "$n_orphans"
-    while IFS= read -r dst; do [ -n "$dst" ] && printf '  ? %s\n' "$dst"; done <"$ORPHANS"
-    if [ "$n_orphans" -gt 0 ]; then
-      printf 'ERROR: 存在待清理差集文件（--list-orphans 只读，不删除）\n' >&2
-      exit 1
-    fi
-    printf '[list-orphans] 无差集；只读退出（未写盘）\n'
-    exit 0
+if [ "$LIST_ORPHANS" -eq 1 ]; then
+  # F-4（#17）：--list-orphans 必须**一律只读**且**无条件出口**——
+  # 旧实现把它嵌在 `n_orphans > 0` 内，无差集时会穿过并执行**完整同步、写盘 N 个文件**。
+  printf 'Z9 差集（上一版 manifest 有、本版映射无）共 %s 个：\n' "$n_orphans"
+  while IFS= read -r dst; do
+    if [ -n "$dst" ]; then printf '  ? %s\n' "$dst"; fi
+  done <"$ORPHANS"
+  if [ "$n_orphans" -gt 0 ]; then
+    printf 'ERROR: 存在待清理差集文件（--list-orphans 只读，不删除）\n' >&2
+    exit 1
   fi
+  printf '[list-orphans] 无差集；只读退出（未写盘）\n'
+  exit 0
 fi
 
 # ---------------------------------------------------------------- 报告 / 提前退出

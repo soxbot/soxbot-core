@@ -721,8 +721,8 @@ if grep -q 'ls scripts/\*.sh' "$ROOT_DIR/docs/tasks/issue-14.md"; then
 else
   ko "TC-14-11 scripts 清单未登记（B5）"
 fi
-if [ ! -e "$HOME/dev/soxbot-core-workflow-draft" ] && grep -q '不存在' "$ROOT_DIR/docs/tasks/issue-14.md"; then
-  ok "TC-14-12 草稿目录不存在 → 豁免留痕（B6）"
+if grep -q '草稿目录' "$ROOT_DIR/docs/tasks/issue-14.md" && grep -qE '书面豁免|已删除|已迁移' "$ROOT_DIR/docs/tasks/issue-14.md"; then
+  ok "TC-14-12 草稿目录处置已留痕（B6；**平台无关判定**，不依赖本机是否存在该目录）"
 else
   ko "TC-14-12 草稿目录处置未留痕（B6）"
 fi
@@ -841,6 +841,84 @@ else
   ko "TC-14-F10 被拒但原因不是重复 dst"
 fi
 
+# ============================================================================
+# Issue #17 —— #14 S7 复审整改：F-1/F-2/F-3/F-4/F-5/F-8 的行为用例
+# ============================================================================
+printf '\n── Issue #17: 整改（nlink 平台无关 / list-orphans 只读 / 目录占位 / 唯一临时名）──\n'
+
+# TC-17-1（AC-17-1）nlink() 必须返回**单个纯整数**（从脚本中提取真实函数求值）
+T17="$(mktemp -d)" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
+printf 'x\n' >"$T17/a"
+ln "$T17/a" "$T17/b"
+nf="$(sed -n '/^nlink() {/,/^}/p' "$ROOT_DIR/scripts/sync-standard.sh")"
+if [ -n "$nf" ]; then
+  eval "$nf"
+  v17="$(nlink "$T17/a")"
+  lines17="$(printf '%s\n' "$v17" | wc -l | tr -d ' ')"
+  if [ "$v17" = "2" ] && [ "$lines17" = "1" ]; then
+    ok "TC-17-1 nlink() 返回单个纯整数（$v17；F-1 平台无关修复）"
+  else
+    ko "TC-17-1 nlink() 非纯整数或多行（v=[$v17] 行数=$lines17）→ Linux 上会 fail-open"
+  fi
+else
+  ko "TC-17-1 未能从脚本提取 nlink()"
+fi
+
+# TC-17-2（AC-17-2）硬链接写穿负例：须非 0 且外部内容不变
+AG17="$T17/agent"
+OUT17="$T17/outside"
+mkdir -p "$AG17" "$OUT17"
+PI_AGENT_DIR="$AG17" "$SYNC14" >/dev/null 2>&1
+printf 'ORIGINAL\n' >"$OUT17/victim.md"
+rm -f "$AG17/docs/agents/roles.md"
+ln "$OUT17/victim.md" "$AG17/docs/agents/roles.md"
+PI_AGENT_DIR="$AG17" "$SYNC14" >/dev/null 2>&1
+rc17=$?
+if [ "$rc17" -ne 0 ] && [ "$(cat "$OUT17/victim.md")" = ORIGINAL ]; then
+  ok "TC-17-2 硬链接写穿负例：非零且外部内容未变（AC-17-2）"
+else
+  ko "TC-17-2 硬链接守卫失效（rc=$rc17）"
+fi
+
+# TC-17-3（AC-17-5）映射源内无 red-lines 死链
+if [ "$(grep -c 'docs/agents/red-lines.md' "$ROOT_DIR/docs/agents/AGENTS.global.md")" -eq 0 ]; then
+  ok "TC-17-3 AGENTS.global.md 无 red-lines 死链（AC-17-5）"
+else
+  ko "TC-17-3 仍存在死链 docs/agents/red-lines.md"
+fi
+
+# TC-17-4（AC-17-6）--list-orphans 必须只读
+AG17b="$T17/listonly"
+mkdir -p "$AG17b"
+PI_AGENT_DIR="$AG17b" "$SYNC14" --list-orphans >/dev/null 2>&1
+n17b="$(find "$AG17b" -type f 2>/dev/null | wc -l | tr -d ' ')"
+if [ "$n17b" -eq 0 ]; then
+  ok "TC-17-4 --list-orphans 只读（写盘 0 个文件；AC-17-6）"
+else
+  ko "TC-17-4 --list-orphans 写盘 $n17b 个文件（非只读）"
+fi
+
+# TC-17-5（AC-17-7）目录占位 dst → fail-closed 且无临时文件残留
+AG17c="$T17/dirplace"
+mkdir -p "$AG17c/docs/agents/roles.md"
+PI_AGENT_DIR="$AG17c" "$SYNC14" >/dev/null 2>&1
+rc17c=$?
+res17c="$(find "$AG17c" \( -name '.stdtmp.*' -o -name '*.tmp.*' \) 2>/dev/null | wc -l | tr -d ' ')"
+if [ "$rc17c" -ne 0 ] && [ "$res17c" -eq 0 ]; then
+  ok "TC-17-5 目录占位 fail-closed 且无临时残留（AC-17-7）"
+else
+  ko "TC-17-5 目录占位未拒绝（rc=$rc17c）或残留 $res17c 个临时文件"
+fi
+
+# TC-17-6（F-8）临时文件名唯一化：不得再用可预测的 $D.tmp.$$
+if grep -q 'mktemp "$(dirname "$D")' "$ROOT_DIR/scripts/sync-standard.sh" && ! grep -q 'tmp="$D.tmp.$$"' "$ROOT_DIR/scripts/sync-standard.sh"; then
+  ok "TC-17-6 临时文件名唯一化（mktemp；F-8）"
+else
+  ko "TC-17-6 临时文件名仍可预测（F-8）"
+fi
+
+rm -rf "$T17"
+
 rm -rf "$T14"
 
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
@@ -849,6 +927,7 @@ printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ 
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
+printf '      TC-17-1~6（Issue #17 整改）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1
