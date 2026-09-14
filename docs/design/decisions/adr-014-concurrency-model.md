@@ -90,6 +90,6 @@ Session 是**线性叙事**（用户看到的是一条对话流）。同一会�
 
 ## 待验证
 
-- 队列可见性：**M1a：会话级队列 + 一行可见提示（不设 `queued` 状态）**；**`/runs` 与 `/cancel` → M1b/M1c**（完整队列/进度视图归 GUI/Studio，见 [cli-surface.md §2](../product/cli-surface.md) 的 Surface 归属表）；
+- 队列可见性：**M1a：会话级队列 + 一行可见提示（不设 `queued` 状态）**；**`/runs` 与 `/cancel` → `M1c`**（M1b 不新增斜杠命令）（完整队列/进度视图归 GUI/Studio，见 [cli-surface.md §2](../product/cli-surface.md) 的 Surface 归属表）；
 - 多客户端观察同一 Session 的事件序号与断线续传语义（M7 前必须定）；
 - C 的落地细节（[multi-agent.md](../product/multi-agent.md) 的第 3–7 节）。
