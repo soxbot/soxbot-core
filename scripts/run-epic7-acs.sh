@@ -140,13 +140,16 @@ if [ -n "$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)" ]; then
   exit 2
 fi
 
-# 隔离模式的一致性守卫（与三轮 N3 同族）：`PI_AGENT_DIR` 被覆盖但**未给 --write-real-home** 时，
-# 目标目录不会被安装 → 终态类判据（E1/E2/E7/E8/E10）**必然失败**，易被误读为回归。
-# 此处 fail-fast 提示正确用法（不改变任何判定语义）。
-if [ "$AGENT_DIR" != "$HOME/.pi/agent" ] && [ "$WRITE_REAL" != 1 ] && [ ! -f "$AGENT_DIR/AGENTS.md" ]; then
-  printf '前置错误：隔离模式（PI_AGENT_DIR=%s）且未给 --write-real-home → 目标未安装，终态类判据必然失败。\n' "$AGENT_DIR" >&2
-  printf '  正确用法：PI_AGENT_DIR=%s bash %s --write-real-home --no-sessions\n' "$AGENT_DIR" "$0" >&2
-  exit 2
+# 隔离模式的一致性守卫（与三轮 N3 同族；四轮 finding #4 补强：**过陈旧**也要拦）：
+# `PI_AGENT_DIR` 被覆盖但**未给 --write-real-home** 时，目标目录不会被安装（或已陈旧）
+# → 终态类判据（E1/E2/E7/E8/E10）**必然失败**，易被误读为回归。
+# 以 `check-standard-drift.sh`（尊重 PI_AGENT_DIR）作为「已安装且与真源一致」的判据。
+if [ "$AGENT_DIR" != "$HOME/.pi/agent" ] && [ "$WRITE_REAL" != 1 ]; then
+  if [ ! -f "$AGENT_DIR/AGENTS.md" ] || ! bash "$ROOT_DIR/scripts/check-standard-drift.sh" >/dev/null 2>&1; then
+    printf '前置错误：隔离模式（PI_AGENT_DIR=%s）且未给 --write-real-home → 目标**未安装或已陈旧**，终态类判据必然失败。\n' "$AGENT_DIR" >&2
+    printf '  正确用法：PI_AGENT_DIR=%s bash %s --write-real-home --no-sessions\n' "$AGENT_DIR" "$0" >&2
+    exit 2
+  fi
 fi
 
 # ---------------------------------------------------------------- 步骤 0 安装
