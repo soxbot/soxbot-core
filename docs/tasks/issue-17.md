@@ -51,7 +51,30 @@
 
 ### 4.2 修复后（绿）
 
-见本仓库 PR body 的实测输出（同一命令；`SUMMARY 末行原文` 粘贴）。
+```text
+$ bash scripts/negative-tests.sh | tail -1
+NEGATIVE TESTS SUMMARY  passed=73 failed=0      # ← SUMMARY 末行原文（AC-17-3 的 tail -1 口径）
+```
+
+| 检查 | 结果 |
+| --- | --- |
+| AC-17-1..7（Issue #17 §3.1 围栏块，机械抽取逐条执行） | 全 `0` |
+| AC-14-1..18 回归（Issue #14 §3.4 围栏块，临时 `PI_AGENT_DIR`） | **18/18** `rc=0` |
+| `gate.sh standard`（临时 `PI_AGENT_DIR` 且已同步） | `[PASS]  passed=1 failed=0` |
+| `gate.sh standard`（真实 `~/.pi/agent` 未同步） | `[FAIL] passed=0 failed=1` —— 与 pristine `main` 结果**完全一致** → 属**批 3 前置**，非本改动引入 |
+| `gate.sh all` | `GATE SUMMARY  passed=3 failed=1 not_implemented=4`（`failed=1` 即 standard，同上环境原因） |
+| R1 `.github` 改动 / R2 `co-authored` | 空 `[]` / **0** |
+| 提交身份 | `liangbo-odn <liangbo@onedotnet.com>`（3/3 提交） |
+| 真实 `~/.pi/agent` | 本轮**零写入**（全部用例走临时 `PI_AGENT_DIR`） |
+
+PR：[#18](https://github.com/soxbot/soxbot-core/pull/18)（`Closes #17`）。
+
+### 4.3 残留风险（如实声明）
+
+1. **macOS 未实测**（本机 GNU/Linux）：`nlink()` 修复在两端均成立（macOS 走 `stat -f %l` 分支且成功即不回退），但 macOS 侧本轮未实测。
+2. **AC-17-2 原文存在空过路径**：前置安装因无关原因失败时，"rc≠0 且外部未变"会**空过**（本轮实测遇到过一次：工作区脏）。已在 TC 侧加**抗空过守卫**（前置须真产出文件 + 拒绝原因须**指名硬链接/目录**）；Issue #17 的 AC 原文未改（不擅自改已批准判据），建议后续加固。
+3. **F-7** 仅登记，不改写历史提交。
+4. **TC-17-6** 的唯一性以「静态断言 `mktemp` 用法 + 同步后零残留」覆盖，未做并发 TOCTOU 实测。
 
 ## 5. 关闭条件
 
