@@ -75,9 +75,9 @@ ls scripts/*.sh | wc -l
 **★ 处置结果（2026-09-14，由 Issue #26 复核后登记）**：批 3 前置条件**已清空**——真实安装已完成，终态**可机械复核**：
 
 ```text
-$ bash scripts/check-standard-drift.sh ; echo rc=$?   # rc=0（13 个文件与真源一致）
-$ bash scripts/gate.sh standard                       # PASS（passed=1 failed=0 not_implemented=0）
-$ bash scripts/gate.sh all                            # passed=4 failed=0 not_implemented=4
+bash scripts/check-standard-drift.sh ; echo rc=$?   # rc=0（13 个文件与真源一致）
+bash scripts/gate.sh standard                       # PASS（passed=1 failed=0 not_implemented=0）
+bash scripts/gate.sh all                            # passed=4 failed=0 not_implemented=4
 ```
 
 **关于另一并发会话（PR #21 分支，提交 `bd03f9f`）的登记——本机复核结论（不照抄）**：
