@@ -16,17 +16,20 @@
 | `docs/agents/task-tracking.md` | `docs/agents/task-tracking.md` |
 | `docs/agents/git-conventions.md` | `docs/agents/git-conventions.md` |
 | `docs/agents/standard-sync.md`（本文件） | `docs/agents/standard-sync.md` |
-| `docs/principles/red-lines.md` | `docs/agents/red-lines.md` |
+| `docs/agents/AGENTS.global.md` | `AGENTS.md` |
+| `docs/principles/red-lines.md` | `docs/principles/red-lines.md` |
+| `.pi/agents/*.md`（4 个角色） | `agents/*.md` |
 
 映射表（唯一清单）：[`scripts/standard-map.txt`](../../scripts/standard-map.txt)（TAB 分隔；`#` 开头为注释）。
 
-**`AGENTS.md` 刻意不在映射内**：项目 `AGENTS.md` 是"项目落地与索引"，全局 `~/.pi/agent/AGENTS.md` 是"通用标准正文"——二者是**不同文档**，按设计**不逐字节相同**。
+**全局 `AGENTS.md` 也有源**：**源 = `docs/agents/AGENTS.global.md` → 生成物 = `AGENTS.md`**（见上表首行）。
+项目根 `AGENTS.md` **不是**该映射的目标——它是"项目增量 + 引用"（去重后不重复通用条款正文，见 Epic #7 §4.1 Z5(a)）。
 
 **项目专有值不进标准**：**remote / 仓库路径 / 项目名**属项目专有，写在**该项目的 `AGENTS.md`**；标准正文用 `<REMOTE_URL>` 等占位。
 **身份默认值例外（业主裁定 A，2026-09-13）**：`user.name` / `user.email` 的"**本机默认**"**可保留**在标准中——它是新项目 `git init` 的实用信息；真实值仍以该项目 `AGENTS.md` 为准。机械判据（AC-6）：
 
 ```bash
-grep -rnE "soxbot-core|git@github.com:soxbot" "$HOME/.pi/agent/docs/agents/"   # 必须无输出
+grep -rnE "<PROJECT>|<REMOTE_HOST>" "$HOME/.pi/agent/docs/agents/"   # 必须无输出（真实字面量见 scripts/standard-replacements.txt）
 ```
 
 ## 2. 两条硬规矩

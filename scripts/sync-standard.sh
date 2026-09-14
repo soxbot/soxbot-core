@@ -2,25 +2,30 @@
 # ============================================================================
 # sync-standard.sh —— 由仓库真源**单向**生成全局标准副本（仓库 → 全局）。
 #
-# 安全与正确性保证（S7 findings 已并入）：
+# 安全与正确性保证（#8 的 S6/S7 findings + #14 的 A2/A3/Z9 已并入）：
 #   · 映射路径校验：拒绝**绝对路径**、任何 **".." 分量**、含 **TAB/换行**的值
 #     （防 `dst=../x` 写穿全局目录，防第三列 TAB 吸收逃逸）——S7/B1(blocker)
 #   · **两遍式**：先全量校验、再统一备份+拷贝+写清单；任一条目非法即**在写盘前**退出
-#     （旧实现边校验边写，会留下混合中间态）——S7/M2
+#     ——S7/M2
 #   · 备份目录含 `$$`，同秒多次同步不再互相覆盖；`.standard-version` 一并备份 —— S7/m1
 #   · 拒绝**符号链接**真源（清单哈希会与实际拷贝内容不符）—— S7/m2
 #   · 溯源写入 $AGENT_DIR/.standard-version：repo_head + 各文件**提交对象**
-#     (HEAD:<path>) 的 sha256 + allow_dirty
-#     ★ 必须来自**提交对象**而非工作区：否则清单会声称一个实际不存在的来源 —— S6/F3
+#     (HEAD:<path>) 的 sha256 + allow_dirty —— S6/F3
 #   · 映射**末行无换行**也必须被处理（`read ... || [ -n "$src" ]`）—— S7/M1
 #
-# 用法: sync-standard.sh [--dry-run] [--allow-dirty]
-#   --dry-run       只列出将变更的文件；不写盘、不建备份
-#   --allow-dirty   允许真源存在未提交改动（生成物**无提交级溯源**；清单记
-#                   allow_dirty=1 并在 stderr 告警）
+# #14 新增：
+#   · **A2 `--uninstall`**：只删 manifest 内文件（+ `.standard-version`），
+#     manifest 外文件**逐一未动**；**未安装态幂等退出 0**；删除后清理空目录
+#   · **A3 冲突拒绝**：目标文件存在、**不在上一版 manifest**、且与源不同 →
+#     **拒绝（非 0）且不覆盖**（所有权判据 = 上一版 manifest 登记，业主裁定 3(a)）
+#   · **Z9 差集清理**：上一版 manifest 有、本版映射无的文件 → **删除**（默认）
+#     或 `--list-orphans` 仅列出并以非 0 退出；**差集清理在"无变更早退"之前执行**
+#   · **B7**：去项目化替换清单见 scripts/standard-replacements.txt
+#
+# 用法: sync-standard.sh [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans]
 #
 # fail-closed：映射表缺失/无有效条目/条目非法/真源缺失/真源不在 HEAD/真源为符号链接/
-#              真源有未提交改动（默认）→ 非零退出
+#              真源有未提交改动（默认）/存在外来同名文件（A3）→ 非零退出
 # bash 兼容性：只用 bash 3.2 可用特性（macOS /bin/bash）。
 # ============================================================================
 set -euo pipefail
@@ -28,30 +33,85 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 MAP="${STANDARD_MAP:-$ROOT/scripts/standard-map.txt}"
+MANIFEST="$AGENT_DIR/.standard-version"
 
 DRY=0
 ALLOW_DIRTY=0
+UNINSTALL=0
+LIST_ORPHANS=0
 for arg in "$@"; do
   case "$arg" in
   --dry-run) DRY=1 ;;
   --allow-dirty) ALLOW_DIRTY=1 ;;
+  --uninstall) UNINSTALL=1 ;;
+  --list-orphans) LIST_ORPHANS=1 ;;
   *)
-    printf '用法: %s [--dry-run] [--allow-dirty]\n' "$0" >&2
+    printf '用法: %s [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans]\n' "$0" >&2
     exit 2
     ;;
   esac
 done
 
-[ -f "$MAP" ] || {
-  printf 'ERROR: 缺少映射表 %q\n' "$MAP" >&2
-  exit 1
-}
 [ -d "$AGENT_DIR" ] || {
   printf 'ERROR: 全局目录不存在 %q\n' "$AGENT_DIR" >&2
   exit 1
 }
 
 TAB=$'\t'
+# 删除文件（若在 AGENT_DIR 内），并清理因此变空的目录（止于 AGENT_DIR）
+rm_owned() { # $1=绝对路径
+  local f="$1" d
+  [ -f "$f" ] || return 0
+  rm -f "$f"
+  d="$(dirname "$f")"
+  while [ "$d" != "$AGENT_DIR" ] && [ -d "$d" ]; do
+    rmdir "$d" 2>/dev/null || break
+    d="$(dirname "$d")"
+  done
+}
+
+# 读上一版 manifest（文件列）→ 逐行输出 dst；无 manifest 则空
+manifest_dsts() {
+  [ -f "$MANIFEST" ] || return 0
+  awk -F'\t' '$1=="file" && $2!=""{print $2}' "$MANIFEST"
+}
+
+# --------------------------------------------------------------------- A2 卸载
+if [ "$UNINSTALL" -eq 1 ]; then
+  if [ ! -f "$MANIFEST" ]; then
+    printf '未安装（无 manifest）→ 幂等退出 0\n'
+    exit 0
+  fi
+  n=0
+  while IFS= read -r dst; do
+    [ -z "$dst" ] && continue
+    # 只删 manifest 内、且仍在 AGENT_DIR 内的文件（防陈旧 manifest 越界）
+    case "$dst" in
+    /* | .. | ../* | */../* | */..) printf 'SKIP: manifest 条目越界，忽略: %q\n' "$dst" >&2; continue ;;
+    esac
+    if [ "$DRY" -eq 1 ]; then
+      printf '  - %s\n' "$dst"
+    else
+      rm_owned "$AGENT_DIR/$dst"
+      printf '  - %s\n' "$dst"
+    fi
+    n=$((n + 1))
+  done <<EOF
+$(manifest_dsts)
+EOF
+  if [ "$DRY" -eq 1 ]; then
+    printf '[dry-run] 待卸载 %s 个文件（含 .standard-version）；未写盘\n' "$n"
+    exit 0
+  fi
+  rm -f "$MANIFEST"
+  printf '已卸载 %s 个文件（manifest 外文件未动）\n' "$n"
+  exit 0
+fi
+
+[ -f "$MAP" ] || {
+  printf 'ERROR: 缺少映射表 %q\n' "$MAP" >&2
+  exit 1
+}
 
 # 映射值安全校验：不可逃逸 $AGENT_DIR / $ROOT
 check_rel() { # $1=值 $2=字段名 $3=报错附注
@@ -125,7 +185,7 @@ done <"$MAP"
   exit 1
 }
 
-# ---------------------------------------------------- 第二遍：脏源检查 + 变更判定
+# ------------------------------------------- 第二遍：A3 外来文件检查 + 变更判定
 changed=0
 dirty_seen=0
 while IFS="$TAB" read -r src dst; do
@@ -139,13 +199,47 @@ while IFS="$TAB" read -r src dst; do
     fi
     dirty_seen=1
   fi
+  # A3：目标存在、不在上一版 manifest（非本机制所有）、内容又不同于源 → 拒绝且不覆盖
+  if [ -f "$D" ] && ! cmp -s "$S" "$D"; then
+    if ! manifest_dsts | grep -qxF "$dst"; then
+      printf 'ERROR: 目标已存在且非本机制所装（外来文件）→ 拒绝覆盖: %q\n' "$dst" >&2
+      printf '  处置建议：人工确认后删除/改名该文件，或先将其登记进 manifest。\n' >&2
+      exit 1
+    fi
+  fi
   if [ -f "$D" ] && cmp -s "$S" "$D"; then continue; fi
   changed=$((changed + 1))
   printf '%s\t%s\n' "$src" "$dst" >>"$CHANGED"
 done <"$TODO"
 
+# ------------------------------------------------------------- Z9：差集（孤儿）
+ORPHANS="$(mktemp)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
+trap 'rm -f "$TODO" "$CHANGED" "$ORPHANS"' EXIT
+n_orphans=0
+while IFS= read -r dst; do
+  [ -z "$dst" ] && continue
+  if ! awk -F'\t' -v d="$dst" '$2==d{found=1} END{exit !found}' "$TODO"; then
+    printf '%s\n' "$dst" >>"$ORPHANS"
+    n_orphans=$((n_orphans + 1))
+  fi
+done <<EOF
+$(manifest_dsts)
+EOF
+
+if [ "$n_orphans" -gt 0 ]; then
+  if [ "$LIST_ORPHANS" -eq 1 ]; then
+    printf 'Z9 差集（上一版 manifest 有、本版映射无）共 %s 个：\n' "$n_orphans"
+    while IFS= read -r dst; do [ -n "$dst" ] && printf '  ? %s\n' "$dst"; done <"$ORPHANS"
+    printf 'ERROR: 存在待清理差集文件（--list-orphans 模式不删除）\n' >&2
+    exit 1
+  fi
+fi
+
 # ---------------------------------------------------------------- 报告 / 提前退出
-if [ "$changed" -eq 0 ]; then
+if [ "$changed" -eq 0 ] && [ "$n_orphans" -eq 0 ]; then
   printf '无变更（全局标准已与真源一致，共 %s 个文件）\n' "$total"
   exit 0
 fi
@@ -154,7 +248,10 @@ if [ "$DRY" -eq 1 ]; then
   while IFS="$TAB" read -r src dst; do
     if [ -n "$src" ]; then printf '  ~ %s\n' "$dst"; fi
   done <"$CHANGED"
-  printf '[dry-run] 待变更 %s/%s 个文件；未写盘\n' "$changed" "$total"
+  while IFS= read -r dst; do
+    if [ -n "$dst" ]; then printf '  - %s（Z9 差集）\n' "$dst"; fi
+  done <"$ORPHANS"
+  printf '[dry-run] 待变更 %s 个、待清理差集 %s 个（共 %s 个映射条目）；未写盘\n' "$changed" "$n_orphans" "$total"
   exit 0
 fi
 
@@ -169,12 +266,26 @@ while IFS="$TAB" read -r src dst; do
     cp "$D" "$backup/$dst"
   fi
 done <"$CHANGED"
-if [ -f "$AGENT_DIR/.standard-version" ]; then
+while IFS= read -r dst; do
+  if [ -z "$dst" ]; then continue; fi
+  D="$AGENT_DIR/$dst"
+  if [ -f "$D" ]; then
+    mkdir -p "$backup/$(dirname "$dst")"
+    cp "$D" "$backup/$dst"
+  fi
+done <"$ORPHANS"
+if [ -f "$MANIFEST" ]; then
   mkdir -p "$backup"
-  cp "$AGENT_DIR/.standard-version" "$backup/.standard-version"
+  cp "$MANIFEST" "$backup/.standard-version"
 fi
 
-# ---------------------------------------------------------------- 拷贝
+# ---------------------------------------------------------------- Z9 清理 + 拷贝
+while IFS= read -r dst; do
+  if [ -z "$dst" ]; then continue; fi
+  rm_owned "$AGENT_DIR/$dst"
+  printf '  - %s（Z9 差集已清理）\n' "$dst"
+done <"$ORPHANS"
+
 while IFS="$TAB" read -r src dst; do
   if [ -z "$src" ]; then continue; fi
   S="$ROOT/$src"
@@ -192,13 +303,14 @@ done <"$CHANGED"
   printf 'backup_dir=%s\n' "$backup"
   printf 'allow_dirty=%s\n' "$ALLOW_DIRTY"
   printf 'working_tree_dirty=%s\n' "$dirty_seen"
+  printf 'orphans_removed=%s\n' "$n_orphans"
   while IFS="$TAB" read -r src dst; do
     if [ -z "$src" ]; then continue; fi
     printf 'file\t%s\t%s\n' "$dst" "$(git -C "$ROOT" show "HEAD:$src" | shasum -a 256 | awk '{print $1}')"
   done <"$TODO"
-} >"$AGENT_DIR/.standard-version"
+} >"$MANIFEST"
 
-printf '已同步 %s/%s 个文件；备份: %s\n' "$changed" "$total" "$backup"
+printf '已同步 %s/%s 个文件；清理差集 %s 个；备份: %s\n' "$changed" "$total" "$n_orphans" "$backup"
 if [ "$dirty_seen" -eq 1 ]; then
   printf '警告: 真源含未提交改动（--allow-dirty）→ 生成物溯源可能不准确\n' >&2
 fi
