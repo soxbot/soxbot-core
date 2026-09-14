@@ -1083,18 +1083,35 @@ else
   ko "TC-13-6 AC-D3 未满足（缺失位=$d13_6；生成侧=$AG13G/AGENTS.md）"
 fi
 
-# TC-13-7（承载表逐行绑定，同 AC-14-8 口径）A1–A6 每行须有 TC-13-* 且不得为占位
+# TC-13-7（承载表逐行绑定，同 AC-14-8 口径）A1–A7 每行须有 TC-13-* 且不得为占位
 bind13=0
-for id13 in A1 A2 A3 A4 A5 A6; do
+for id13 in A1 A2 A3 A4 A5 A6 A7; do
   line13="$(grep -E "^\| $id13 \|" "$AC13" 2>/dev/null)"
   if [ -z "$line13" ]; then bind13=1; break; fi
   if ! printf '%s\n' "$line13" | grep -qE '\| *(已实现|已验收|豁免) *\| *TC-13-[0-9]+ *\|'; then bind13=1; break; fi
   if printf '%s\n' "$line13" | grep -qE '待办|待填'; then bind13=1; break; fi
 done
 if [ "$bind13" -eq 0 ]; then
-  ok "TC-13-7 issue-13.md 承载表 A1–A6 逐行绑定且非占位"
+  ok "TC-13-7 issue-13.md 承载表 A1–A7 逐行绑定且非占位"
 else
   ko "TC-13-7 承载表未绑定或仍为占位（bind=$bind13）"
+fi
+
+# TC-13-8（§5.1）唯一执行序列驱动必须存在、可执行、内容完整，且 sync 须由 --with-sync 显式开启
+DRV13="$ROOT_DIR/scripts/run-issue13-acs.sh"
+d13_8=0
+[ -f "$DRV13" ] || d13_8=1
+[ -x "$DRV13" ] || d13_8=1
+grep -q 'ISSUE13 ACS SUMMARY' "$DRV13" 2>/dev/null || d13_8=1
+for a13 in AC-D1 AC-D4a AC-D4b TC-D6-1; do
+  grep -q "$a13" "$DRV13" 2>/dev/null || d13_8=1
+done
+grep -q -- '--with-sync' "$DRV13" 2>/dev/null || d13_8=1
+grep -q 'WITH_SYNC' "$DRV13" 2>/dev/null || d13_8=1
+if [ "$d13_8" -eq 0 ]; then
+  ok "TC-13-8 §5.1 驱动脚本完整（三机制 AC + TC-D6-1 自检 + sync 由 --with-sync 显式门控）"
+else
+  ko "TC-13-8 §5.1 驱动脚本缺失或不完整（d=$d13_8）"
 fi
 
 rm -rf "$T13"
@@ -1105,7 +1122,7 @@ printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
 printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 更正 / 只读 / fail-closed / 唯一临时名）\n'
-printf '      TC-13-1~7（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定）\n'
+printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定 / §5.1 驱动脚本）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
