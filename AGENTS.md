@@ -32,7 +32,7 @@
 - **禁止 GitHub Actions / 任何 CI**（R1）：本地门禁入口 `scripts/gate.sh`（`all` 输出 `GATE SUMMARY`）。
 - **提交身份**固定为下方 §2 的 `user.name` / `user.email`；**禁止 Co-authored-by**（R2）。
 - **推送 / PR / 合并**一律由**主 Agent** 执行；子 Agent 只允许在各自分支本地提交。
-- 标准文档自身的真源与同步机制见 [docs/agents/standard-sync.md](docs/agents/standard-sync.md)。
+- 标准文档自身的真源、同步与 **drift-check** 机制见 [docs/agents/standard-sync.md](docs/agents/standard-sync.md)。
 
 ## 2. Git 身份与远端
 

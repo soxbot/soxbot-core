@@ -636,7 +636,7 @@ fi
 # TC-14-4 版本唯一来源 = 源仓 HEAD
 want14=$(git -C "$ROOT_DIR" rev-parse HEAD)
 got14=$(sed -n 's/^repo_head=//p' "$AG14/.standard-version" 2>/dev/null)
-if [ "$want14" = "$got14" ]; then ok "TC-14-4 版本来源 = 源仓 HEAD"; else ko "TC-14-4 版本来源（want=$want14 got=$got14）"; fi
+if [ "$want14" = "$got14" ]; then ok "TC-14-4 版本来源 = 源仓 HEAD"; else ko "TC-14-4 版本来源（want=$want14 got=${got14}）"; fi
 
 # TC-14-5 哈希可复算（对提交对象取哈希）
 dst14=$(awk -F'\t' '$1=="file"{print $2; exit}' "$AG14/.standard-version" 2>/dev/null)
@@ -644,9 +644,9 @@ src14=$(awk -F'\t' -v d="$dst14" '$2==d{print $1; exit}' "$ROOT_DIR/scripts/stan
 sha_doc=$(awk -F'\t' -v d="$dst14" '$1=="file"&&$2==d{print $3}' "$AG14/.standard-version" 2>/dev/null)
 sha_calc=$(git -C "$ROOT_DIR" show "HEAD:$src14" 2>/dev/null | shasum -a 256 | awk '{print $1}')
 if [ -n "$sha_doc" ] && [ "$sha_doc" = "$sha_calc" ]; then
-  ok "TC-14-5 哈希可复算（$dst14）"
+  ok "TC-14-5 哈希可复算（${dst14}）"
 else
-  ko "TC-14-5 哈希不可复算（$dst14）"
+  ko "TC-14-5 哈希不可复算（${dst14}）"
 fi
 
 # TC-14-7 四路径（含 docs/principles/red-lines.md）
@@ -685,7 +685,7 @@ left14=$(find "$AG14" -type f -not -path '*/.standard-backup-*' 2>/dev/null | wc
 if [ "$rcu" -eq 0 ] && [ "$left14" -eq 0 ] && [ ! -f "$AG14/.standard-version" ]; then
   ok "TC-14-2 --uninstall 只删自有文件并移除 manifest"
 else
-  ko "TC-14-2 --uninstall（rc=$rcu 残留=$left14）"
+  ko "TC-14-2 --uninstall（rc=$rcu 残留=${left14}）"
 fi
 
 # TC-14-3 A3 外来同名文件 → fail-closed 拒绝且不覆盖
@@ -697,7 +697,7 @@ rc3=$?
 if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/docs/agents/roles.md")" = FOREIGN ]; then
   ok "TC-14-3 外来同名文件 fail-closed 拒绝、不覆盖（A3）"
 else
-  ko "TC-14-3 A3 未拒绝（rc=$rc3）"
+  ko "TC-14-3 A3 未拒绝（rc=${rc3}）"
 fi
 
 # TC-14-9 / 11 / 12 / 13 / 14（静态与去重断言）
