@@ -33,8 +33,14 @@ CLI="$ROOT/docs/design/product/cli-surface.md"
 passed=0
 failed=0
 
-ok()  { passed=$((passed + 1)); printf '[PASS] %s\n' "$*"; }
-bad() { failed=$((failed + 1)); printf '[FAIL] %s\n' "$*"; }
+ok() {
+  passed=$((passed + 1))
+  printf '[PASS] %s\n' "$*"
+}
+bad() {
+  failed=$((failed + 1))
+  printf '[FAIL] %s\n' "$*"
+}
 
 die() { # fail-closed：结构性缺陷（缺文件 / 缺锚点 / 缺列）→ 退出码 2
   printf 'FATAL: %s\n' "$*" >&2
@@ -138,8 +144,8 @@ has_bare_m1() {
 # 期次枚举校验：合法 → 输出 token；否则输出空
 enum_ok() { # $1 = token
   case "$1" in
-    M1a|M1b|M1c|M2+|M7) printf '%s' "$1" ;;
-    *) printf '' ;;
+  M1a | M1b | M1c | M2+ | M7) printf '%s' "$1" ;;
+  *) printf '' ;;
   esac
 }
 
@@ -190,9 +196,9 @@ cmp_set() {
 # --- 期望值表（源自 Issue #32 §2.3 值表，逐条写死）---------------------------
 
 EXP_SEC5_ROWS=10
-EXP_SEC5_M1A=5    # soxbot / -p / --init / runtime / version
-EXP_SEC5_M1C=4    # config / install / update / doctor
-EXP_SEC5_M2P=1    # gui
+EXP_SEC5_M1A=5 # soxbot / -p / --init / runtime / version
+EXP_SEC5_M1C=4 # config / install / update / doctor
+EXP_SEC5_M2P=1 # gui
 
 EXP_CMD_TOTAL=28
 EXP_CMD_M1A='/new /resume /model /thinking /settings /compact /copy /quit /status /logs /reload /view-prompt'
@@ -238,7 +244,10 @@ require_phase_column() { # $1 = 节区名, $2 = 节区文本
     local c
     c=$(cell "$hdr" "$i")
     [ -n "$c" ] || break
-    [ "$(trim "$c")" = "期次" ] && { found="yes"; break; }
+    [ "$(trim "$c")" = "期次" ] && {
+      found="yes"
+      break
+    }
     i=$((i + 1))
     [ "$i" -le 8 ] || break
   done
@@ -269,8 +278,8 @@ printf 'AC-1 实测：M1 行原文=%s\n' "$m1row"
 [ "$c1_tri" -eq 3 ] && ok "AC-1① M1[abc] 行数=3" || bad "AC-1① M1[abc] 行数=${c1_tri}（期望 3）"
 [ "$c1_m1" -eq 1 ] && ok "AC-1② 裸 M1 行数=1" || bad "AC-1② 裸 M1 行数=${c1_m1}（期望 1）"
 case "$m1row" in
-  *M1a*) ok "AC-1③ M1 行含 M1a（汇总语义可判）" ;;
-  *)     bad "AC-1③ M1 行不含 M1a：$m1row" ;;
+*M1a*) ok "AC-1③ M1 行含 M1a（汇总语义可判）" ;;
+*) bad "AC-1③ M1 行不含 M1a：$m1row" ;;
 esac
 
 printf '\n---------------- AC-2（三行出口条件非占位）----------------\n'
@@ -280,10 +289,12 @@ for m in M1a M1b M1c; do
   cond=$(trim "$(cell "$row" 3)")
   printf 'AC-2 实测：%s 第 3 列（出口条件）=「%s」\n' "$m" "$cond"
   case "$cond" in
-    ""|-|—|TBD|待定|待补)
-      bad "AC-2 $m 出口条件为空或占位：[$cond]" ;;
-    *)
-      ok "AC-2 $m 出口条件非空且非占位" ;;
+  "" | - | — | TBD | 待定 | 待补)
+    bad "AC-2 $m 出口条件为空或占位：[$cond]"
+    ;;
+  *)
+    ok "AC-2 $m 出口条件非空且非占位"
+    ;;
   esac
 done
 
@@ -349,8 +360,14 @@ printf 'AC-5b 实测：cli-surface「第一期」=%s（期望 0）\n' "$c5b"
 printf '\n---------------- AC-6（§5 期次列：G1 token 规则 + 裸 M1=0）----------------\n'
 # --- AC-6 -------------------------------------------------------------------
 s5_rows=$(printf '%s\n' "$SEC5" | table_rows)
-s5_n=0; s5_tokok=0; s5_bare=0
-s5_dist_m1a=0; s5_dist_m1b=0; s5_dist_m1c=0; s5_dist_m2p=0; s5_dist_m7=0
+s5_n=0
+s5_tokok=0
+s5_bare=0
+s5_dist_m1a=0
+s5_dist_m1b=0
+s5_dist_m1c=0
+s5_dist_m2p=0
+s5_dist_m7=0
 idx=0
 while IFS= read -r row; do
   [ -n "$row" ] || continue
@@ -365,24 +382,24 @@ while IFS= read -r row; do
   else
     s5_tokok=$((s5_tokok + 1))
     case "$tok" in
-      M1a) s5_dist_m1a=$((s5_dist_m1a + 1)) ;;
-      M1b) s5_dist_m1b=$((s5_dist_m1b + 1)) ;;
-      M1c) s5_dist_m1c=$((s5_dist_m1c + 1)) ;;
-      M2+) s5_dist_m2p=$((s5_dist_m2p + 1)) ;;
-      M7)  s5_dist_m7=$((s5_dist_m7 + 1)) ;;
+    M1a) s5_dist_m1a=$((s5_dist_m1a + 1)) ;;
+    M1b) s5_dist_m1b=$((s5_dist_m1b + 1)) ;;
+    M1c) s5_dist_m1c=$((s5_dist_m1c + 1)) ;;
+    M2+) s5_dist_m2p=$((s5_dist_m2p + 1)) ;;
+    M7) s5_dist_m7=$((s5_dist_m7 + 1)) ;;
     esac
   fi
   [ "$bare" = "no" ] || s5_bare=$((s5_bare + 1))
-done <<< "$s5_rows"
+done <<<"$s5_rows"
 
 printf 'AC-6 实测：§5 表格数据行数=%s（期望 %s）；期次 token∈枚举=%s；分布 M1a=%s M1b=%s M1c=%s M2+=%s M7=%s\n' \
   "$s5_n" "$EXP_SEC5_ROWS" "$s5_tokok" "$s5_dist_m1a" "$s5_dist_m1b" "$s5_dist_m1c" "$s5_dist_m2p" "$s5_dist_m7"
 [ "$s5_n" -gt 0 ] || bad "AC-6 §5 表格数据行为 0（锚定失败）"
-[ "$s5_n" -eq "$s5_tokok" ] && ok "AC-6① §5 期次 token∈枚举的行数=$s5_tokok/${s5_n}（全量）" \
-  || bad "AC-6① §5 期次 token∈枚举的行数=$s5_tokok/${s5_n}（存在枚举外/空值）"
+[ "$s5_n" -eq "$s5_tokok" ] && ok "AC-6① §5 期次 token∈枚举的行数=$s5_tokok/${s5_n}（全量）" ||
+  bad "AC-6① §5 期次 token∈枚举的行数=$s5_tokok/${s5_n}（存在枚举外/空值）"
 [ "$s5_bare" -eq 0 ] && ok "AC-6② §5 裸 M1 期次单元格=0" || bad "AC-6② §5 裸 M1 期次单元格=${s5_bare}（期望 0）"
-[ "$s5_n" -eq "$EXP_SEC5_ROWS" ] && ok "AC-6③ §5 数据行数=${EXP_SEC5_ROWS}（与值表 (a) 一致）" \
-  || bad "AC-6③ §5 数据行数=${s5_n}（期望 ${EXP_SEC5_ROWS}）"
+[ "$s5_n" -eq "$EXP_SEC5_ROWS" ] && ok "AC-6③ §5 数据行数=${EXP_SEC5_ROWS}（与值表 (a) 一致）" ||
+  bad "AC-6③ §5 数据行数=${s5_n}（期望 ${EXP_SEC5_ROWS}）"
 if [ "$s5_dist_m1a" -eq "$EXP_SEC5_M1A" ] && [ "$s5_dist_m1c" -eq "$EXP_SEC5_M1C" ] && [ "$s5_dist_m2p" -eq "$EXP_SEC5_M2P" ] && [ "$s5_dist_m7" -eq 0 ] && [ "$s5_dist_m1b" -eq 0 ]; then
   ok "AC-6④ §5 期次分布与值表 (a) 一致（M1a:5 / M1c:4 / M2+:1）"
 else
@@ -392,8 +409,14 @@ fi
 printf '\n---------------- AC-6b（§7 命令：G2 提取 + 集合完备）----------------\n'
 # --- AC-6b ------------------------------------------------------------------
 s7_rows=$(printf '%s\n' "$SEC7" | table_rows)
-obs_cmd_m1a=''; obs_cmd_m1b=''; obs_cmd_m1c=''; obs_cmd_m7=''
-s7_nocmd=0; s7_nophase=0; s7_badphase=0; idx=0
+obs_cmd_m1a=''
+obs_cmd_m1b=''
+obs_cmd_m1c=''
+obs_cmd_m7=''
+s7_nocmd=0
+s7_nophase=0
+s7_badphase=0
+idx=0
 all_cmd=''
 while IFS= read -r row; do
   [ -n "$row" ] || continue
@@ -410,18 +433,18 @@ while IFS= read -r row; do
   fi
   [ "$bare" = "no" ] || s7_nophase=$((s7_nophase + 1))
   case "$tok" in
-    M1a) obs_cmd_m1a="${obs_cmd_m1a}
+  M1a) obs_cmd_m1a="${obs_cmd_m1a}
 $cmds" ;;
-    M1b) obs_cmd_m1b="${obs_cmd_m1b}
+  M1b) obs_cmd_m1b="${obs_cmd_m1b}
 $cmds" ;;
-    M1c) obs_cmd_m1c="${obs_cmd_m1c}
+  M1c) obs_cmd_m1c="${obs_cmd_m1c}
 $cmds" ;;
-    M7)  obs_cmd_m7="${obs_cmd_m7}
+  M7) obs_cmd_m7="${obs_cmd_m7}
 $cmds" ;;
   esac
   all_cmd="${all_cmd}
 $cmds"
-done <<< "$s7_rows"
+done <<<"$s7_rows"
 
 printf 'AC-6b 实测：§7 表格数据行数=%s；命令总数=%s（期望 %s）；期次 token 异常行=%s；裸 M1 期次单元格=%s\n' \
   "$idx" "$(printf '%s\n' "$all_cmd" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')" "$EXP_CMD_TOTAL" "$s7_badphase" "$s7_nophase"
@@ -442,13 +465,19 @@ tot=$(printf '%s\n' "$all_cmd" | sed '/^[[:space:]]*$/d' | sort -u | wc -l | tr 
 cmp_set "AC-6b③ §7 M1a 命令" "$EXP_CMD_M1A" "$obs_cmd_m1a"
 cmp_set "AC-6b③ §7 M1b 命令" "$EXP_CMD_M1B" "$obs_cmd_m1b"
 cmp_set "AC-6b③ §7 M1c 命令" "$EXP_CMD_M1C" "$obs_cmd_m1c"
-cmp_set "AC-6b③ §7 M7 命令"  "$EXP_CMD_M7"  "$obs_cmd_m7"
+cmp_set "AC-6b③ §7 M7 命令" "$EXP_CMD_M7" "$obs_cmd_m7"
 
 printf '\n---------------- AC-6c（§6 参数：键规范 + 集合完备）----------------\n'
 # --- AC-6c ------------------------------------------------------------------
 s6_rows=$(printf '%s\n' "$SEC6" | table_rows)
-obs_p_m1a=''; obs_p_m1b=''; obs_p_m1c=''
-all_p=''; idx=0; s6_badphase=0; s6_nophase=0; s6_noparam=0
+obs_p_m1a=''
+obs_p_m1b=''
+obs_p_m1c=''
+all_p=''
+idx=0
+s6_badphase=0
+s6_nophase=0
+s6_noparam=0
 while IFS= read -r row; do
   [ -n "$row" ] || continue
   idx=$((idx + 1))
@@ -462,16 +491,16 @@ while IFS= read -r row; do
   if [ -z "$tok" ] || [ "$tok" != "$(enum_ok "$tok")" ]; then s6_badphase=$((s6_badphase + 1)); fi
   [ "$bare" = "no" ] || s6_nophase=$((s6_nophase + 1))
   case "$tok" in
-    M1a) obs_p_m1a="${obs_p_m1a}
+  M1a) obs_p_m1a="${obs_p_m1a}
 $ps" ;;
-    M1b) obs_p_m1b="${obs_p_m1b}
+  M1b) obs_p_m1b="${obs_p_m1b}
 $ps" ;;
-    M1c) obs_p_m1c="${obs_p_m1c}
+  M1c) obs_p_m1c="${obs_p_m1c}
 $ps" ;;
   esac
   all_p="${all_p}
 $ps"
-done <<< "$s6_rows"
+done <<<"$s6_rows"
 
 printf 'AC-6c 实测：§6 表格数据行数=%s；参数总数=%s（期望 %s）；期次 token 异常行=%s；裸 M1 期次单元格=%s\n' \
   "$idx" "$(printf '%s\n' "$all_p" | sed '/^[[:space:]]*$/d' | sort -u | wc -l | tr -d ' ')" "$EXP_PARAM_TOTAL" "$s6_badphase" "$s6_nophase"
@@ -503,11 +532,11 @@ for p in --role --skill --no-skills --no-mcp; do
     if printf '%s\n' "$ps" | grep -qxF -- "$p"; then
       found="$found [$p ← §6 数据行 $idx2 期次=$(first_phase_token "$(cell "$row" 3)")]"
     fi
-  done <<< "$s6_rows"
+  done <<<"$s6_rows"
   printf 'AC-6d 实测：参数 %s 在 §6 的期次：%s\n' "$p" "${found:-（未登记）}"
   case "$found" in
-    *"期次=M1c"*) ok "AC-6d① $p 期次=M1c" ;;
-    *) bad "AC-6d① $p 期次非 M1c 或未登记：$found" ;;
+  *"期次=M1c"*) ok "AC-6d① $p 期次=M1c" ;;
+  *) bad "AC-6d① $p 期次非 M1c 或未登记：$found" ;;
   esac
 done
 c6d_note=$(printf '%s\n' "$SEC6" | grep -cF -- "$EXP_DIFF_NOTE" || true)
@@ -523,8 +552,8 @@ vp_sec=$(printf '%s\n' "$SEC7" | grep -c 'view-prompt' || true)
 printf 'AC-7 实测：全文件 `view-prompt` 命中行数=%s；§7 节区行范围=%s..%s；§7 内命中数=%s\n' \
   "$(printf '%s\n' "$vp_all" | grep -c '.' || true)" "$s7_start" "$s8_start" "$vp_sec"
 printf 'AC-7 实测：全文件命中明细：\n%s\n' "${vp_all:-（无）}"
-[ "$vp_sec" -ge 1 ] && ok "AC-7 /view-prompt 命中位于 §7 节区内，次数=$vp_sec" \
-  || bad "AC-7 /view-prompt 未在 §7 节区内登记（全文件命中：$(printf '%s' "$vp_all" | wc -l | tr -d ' ')）"
+[ "$vp_sec" -ge 1 ] && ok "AC-7 /view-prompt 命中位于 §7 节区内，次数=$vp_sec" ||
+  bad "AC-7 /view-prompt 未在 §7 节区内登记（全文件命中：$(printf '%s' "$vp_all" | wc -l | tr -d ' ')）"
 
 printf '\n---------------- AC-9（adr-012 M1a 出口条件交叉一致性）----------------\n'
 # --- AC-9 -------------------------------------------------------------------
@@ -557,7 +586,8 @@ fi
 
 printf '\n---------------- AC-11（标准无漂移）----------------\n'
 # --- AC-11 ------------------------------------------------------------------
-drift_out=$(bash "$ROOT/scripts/check-standard-drift.sh" 2>&1); drift_rc=$?
+drift_out=$(bash "$ROOT/scripts/check-standard-drift.sh" 2>&1)
+drift_rc=$?
 printf 'AC-11 实测：%s\n' "$drift_out"
 printf 'AC-11 实测：check-standard-drift.sh 退出码=%s（期望 0）\n' "$drift_rc"
 [ "$drift_rc" -eq 0 ] && ok "AC-11 标准漂移检查 rc=0" || bad "AC-11 标准漂移检查 rc=${drift_rc}（期望 0）"
