@@ -1,6 +1,6 @@
 # Issue #14 · chore(workflow): 标准机制补全（#8 未落地内容的返工载体）
 
-- 状态：`in_progress`（批 1 实现中）
+- 状态：**closed（S8 归档）**；S6 ✅ **A（97/100）**；S7 ✅ **可合并（0 blocker / 0 major / 0 minor）**
 - 分支：`chore/14-standard-mechanism`
 - 里程碑：Epic #7 批 1
 - 版本：`0.1.0-dev`
@@ -78,7 +78,37 @@ ls scripts/*.sh | wc -l
 
 ## 7. 门禁执行结果
 
-见 Issue #14 的实现报告评论（含 18 条 AC 从**渲染视图**的实跑输出、`gate.sh all`、`negative-tests.sh`）。
+```text
+AC-14-1..18（body_html 渲染视图抽取后实跑）→ 18/18
+negative-tests.sh                          → passed=64 failed=0
+gate.sh all                                → passed=3 failed=1 not_implemented=4
+    （standard FAIL 属 Epic 批 3 时序：真实 ~/.pi/agent 未同步；其前置是处置两个 9/12
+      手工产物 —— 它们不在 manifest 内，会被本 Issue 新增的 A3 冲突拒绝挡住）
+cargo test --workspace                     → 22 passed 0 failed
+spikes/session-state-model                 → 22 passed 0 failed
+```
+
+### 7.1 独立评审发现并修复的缺陷（累计）
+
+| # | 级别 | 内容 | 修复后复核 |
+| --- | --- | --- | --- |
+| F-1 | major（S6） | Z9 备份/清理循环缺越界守卫 → manifest 条目 `../x` **越界删除/越界备份** | ✅ 5 种形态全 fail-closed |
+| F-2 | minor（S6） | AGENT_DIR 内**符号链接子目录**可写穿 | ✅ |
+| F-2-a | minor（S6） | `mkdir` 先于断言 → 外部残留空目录 | ✅ 外部条目 0 |
+| F-3 | minor（S6） | manifest 缺失时不重建（所有权静默丢失） | ✅ |
+| F-7 | minor（S6） | 已装文件被换成**符号链接** → `cp` 跟随覆盖外部 | ✅ 4 形态 |
+| **硬链接** | **blocker（S7）** | `[ -L ]` 只挡符号链接；**硬链接**被 `cp` 写穿共享 inode → 外部文件整体替换 | ✅ 写入改 **temp+rename**（不写穿 inode）+ 拒绝 `nlink>1` |
+| — | minor（S7） | `--allow-dirty` 下工作树真源为符号链接可绕过 | ✅ |
+| — | minor（S7） | 映射**重复 dst** 静默 last-wins | ✅ 写盘前拒绝 |
+
+### 7.2 遗留 nit（评审方确认**不阻塞**）
+
+1. `sync-standard.sh` 的 `mv -f` **失败路径**无 `rm -f "$tmp"`（触发条件极窄，理论 tmp 残留）。
+2. **父目录级 TOCTOU**（断言与 `rename` 之间目录被换）为本地门禁的**固有边界**，已在 `docs/agents/standard-sync.md §5` 登记。
+
+### 7.3 待改进项（承接至后续）
+
+- **威胁向量 × 作用对象 的机械清单**（主 Agent 在 S7 复审后提出）：向量 {绝对路径 / `..` / TAB·换行 / 符号链接 / 硬链接 / TOCTOU / 大小写 / 空值} × 对象 {src / dst / 目标父目录 / manifest 条目 / backup 路径 / 临时文件}，每格须「已守卫」或「显式豁免+理由」。本轮连续 3 轮在同一族上被抓住（映射 vs manifest、父目录 vs 目标、符号链接 vs 硬链接），故建议将其落为规则 + 自检脚本。
 
 ## 8. 变更记录
 
