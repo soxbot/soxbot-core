@@ -749,7 +749,7 @@ rcf1=$?
 if [ "$rcf1" -ne 0 ] && [ -f "$T14/z9-victim.txt" ] && [ "$(cat "$T14/z9-victim.txt")" = VICTIM ]; then
   ok "TC-14-F1 越界 manifest 条目 → fail-closed 且外部文件未被删"
 else
-  ko "TC-14-F1 越界 manifest 未被拒绝或外部文件被删（rc=$rcf1）"
+  ko "TC-14-F1 越界 manifest 未被拒绝或外部文件被删（rc=${rcf1}）"
 fi
 
 # TC-14-F2（F-2）AGENT_DIR 内符号链接子目录 → 拒绝写穿（外部无文件）
@@ -763,7 +763,7 @@ nout2=$(find "$OUT2" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 if [ "$rcf2" -ne 0 ] && [ "${nout2:-0}" -eq 0 ]; then
   ok "TC-14-F2 符号链接子目录 → 拒绝写穿（外部条目 0 个，含目录）"
 else
-  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部条目=$nout2）"
+  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部条目=${nout2}）"
 fi
 
 # TC-14-F7（F-7）已装文件被换成指向外部的符号链接 → resync 必须拒绝且外部内容未变
@@ -779,7 +779,7 @@ rcf7=$?
 if [ "$rcf7" -ne 0 ] && [ "$(cat "$OUT7/victim.md")" = ORIGINAL-OUTSIDE ]; then
   ok "TC-14-F7 目标为符号链接 → 拒绝覆盖且外部内容未变"
 else
-  ko "TC-14-F7 未拒绝或外部被覆盖（rc=$rcf7）"
+  ko "TC-14-F7 未拒绝或外部被覆盖（rc=${rcf7}）"
 fi
 
 # TC-14-F3（F-3）manifest 缺失 → 必须重建（不得早退而静默丢失所有权）
@@ -808,7 +808,7 @@ rcf8=$?
 if [ "$rcf8" -ne 0 ] && [ "$(cat "$OUT8/victim.md")" = ORIGINAL-HARDLINK ]; then
   ok "TC-14-F8 硬链接目标 → 拒绝覆盖且外部内容未变"
 else
-  ko "TC-14-F8 未拒绝或外部被写穿（rc=$rcf8）"
+  ko "TC-14-F8 未拒绝或外部被写穿（rc=${rcf8}）"
 fi
 
 # TC-14-F9（S7 finding 2）--allow-dirty 下工作树真源为符号链接 → 拒绝
@@ -856,9 +856,9 @@ if [ -n "$nf" ]; then
   v17="$(nlink "$T17/a")"
   lines17="$(printf '%s\n' "$v17" | wc -l | tr -d ' ')"
   if [ "$v17" = "2" ] && [ "$lines17" = "1" ]; then
-    ok "TC-17-1 nlink() 返回单个纯整数（$v17；F-1 平台无关修复）"
+    ok "TC-17-1 nlink() 返回单个纯整数（${v17}；F-1 平台无关修复）"
   else
-    ko "TC-17-1 nlink() 非纯整数或多行（v=[$v17] 行数=$lines17）→ Linux 上会 fail-open"
+    ko "TC-17-1 nlink() 非纯整数或多行（v=[$v17] 行数=${lines17}）→ Linux 上会 fail-open"
   fi
 else
   ko "TC-17-1 未能从脚本提取 nlink()"
@@ -877,7 +877,7 @@ rc17=$?
 if [ "$rc17" -ne 0 ] && [ "$(cat "$OUT17/victim.md")" = ORIGINAL ]; then
   ok "TC-17-2 硬链接写穿负例：非零且外部内容未变（AC-17-2）"
 else
-  ko "TC-17-2 硬链接守卫失效（rc=$rc17）"
+  ko "TC-17-2 硬链接守卫失效（rc=${rc17}）"
 fi
 
 # TC-17-3（AC-17-5）映射源内无 red-lines 死链
@@ -907,7 +907,7 @@ res17c="$(find "$AG17c" \( -name '.stdtmp.*' -o -name '*.tmp.*' \) 2>/dev/null |
 if [ "$rc17c" -ne 0 ] && [ "$res17c" -eq 0 ]; then
   ok "TC-17-5 目录占位 fail-closed 且无临时残留（AC-17-7）"
 else
-  ko "TC-17-5 目录占位未拒绝（rc=$rc17c）或残留 $res17c 个临时文件"
+  ko "TC-17-5 目录占位未拒绝（rc=${rc17c}）或残留 $res17c 个临时文件"
 fi
 
 # TC-17-6（F-8）临时文件名唯一化：不得再用可预测的 $D.tmp.$$
