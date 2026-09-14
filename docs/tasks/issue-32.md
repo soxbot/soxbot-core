@@ -69,7 +69,7 @@ flowchart LR
 | **TX-2** | `adr-014`：全文「第一期」按**值表**改标；`concurrency.*` 三键标注期次；`per_run_max_agents` → `M4` | TX-1（仅口径依赖，**可并行**） | **done** | `coder`（**429 中断**）→ 主 Agent 复跑自检 | `9646a3e` | 改后 `adr-014` | 逐字文案见值表 (a) |
 | **TX-3** | `cli-surface`：§5 期次列按值表改标；**§6 新增独立「期次」列并逐参数赋值**（「权限与审批」组内混行须**拆行或格内注明**）；**§7 新增独立「期次」列**（「来源」列只留来源语义，`M7` 移出）+ 登记 `/view-prompt`；§9 行期次 = `M1c`；§10 表头与键；§11.1；**`/share` 三处**；**§6 写入差异登记注（含逐字串 `与 Epic #3 §2.3 字面的差异`）** | TX-1/TX-2（口径） | **done** | `coder` | `9a16139` | 改后 `cli-surface.md` | 逐字文案见值表 (b)(c)(d)；**AC-6d② 的 grep 对象即本文件 §6** |
 | **TX-4** | `scripts/check-phasing-consistency.sh`（**新建**）：AC-1..AC-9 / AC-11（**含 AC-5b/6b/6c/6d**）机械判定 + **逐条打印实际取值**；`fail-closed`；**纯本地、不调用 `gh`** | TX-1, TX-2, TX-3 | **done** | `coder` | `2c1fb72`（+ `ae0b591` 重排） | 判定脚本 | **critical: true**；与 TX-5 **同目录 → 串行** |
-| **TX-5** | `scripts/negative-tests.sh` 增 **`TC-X-1/2/7/8/9/10/11/12`**（8 条；与 Issue §5 逐条一致） | TX-4 + **PR #42 合并** | **blocked** | `coder` | 同上 | 负例用例 | **外部前置**：与 #35/#39 共写 → 见 §「已知限制」 |
+| **TX-5** | `scripts/negative-tests.sh` 增 **`TC-X-1/2/7/8/9/10/11/12`**（8 条；与 Issue §5 逐条一致） | TX-4 + PR #42 合并（**均已满足**） | **done** | `coder` | `67342da`（+ `68b89ab` 重排） | 负例用例 | **只追加**（+170/-0，既有 102 条零改动）；新代码**`${VAR}` 定界**（新增 locale 陷阱 = **0**） |
 | **TX-6** | 交叉核对：M1a 出口条件 ⊇ Epic #3 §9 门槛；`M1` 引用无悬空；`adr-014` ↔ `cli-surface` 口径一致；**AC-6d 的「Issue 正文侧」人工核对** | TX-1, TX-2, TX-3 | todo | `issue-reviewer` | 同上 | 核对记录（**回写本文件**） | 见 Issue §6 TX-6 |
 
 ## 4. AC ↔ 测试用例 ↔ 任务 映射
@@ -89,7 +89,7 @@ flowchart LR
 | AC-7 | TC-X-4、TC-X-8（防自指） | 判定脚本 | TX-3 / TX-4 / TX-5 | todo | |
 | AC-8 | TC-X-4 | 判定脚本 | TX-3 / TX-4 | todo | |
 | AC-9 | TC-X-5 | 判定脚本 | TX-1 / TX-4 | todo | |
-| AC-10 | **TC-X-1 / TC-X-2 / TC-X-7**（三向对照：破坏→非零、未破坏→零） | 负例（防恒真） | TX-4 / TX-5 | todo | |
+| AC-10 | **TC-X-1 / TC-X-2 / TC-X-7**（三向对照：破坏→非零、未破坏→零） | 负例（防恒真） | TX-4 / TX-5 | **review** | |
 | AC-11 | TC-X-6 | drift 门禁 | TX-4 | todo | |
 
 **覆盖率口径**（`testing-gates.md §2`）：**本 Issue 无生产代码** → 行/分支覆盖率 **N/A**；替代口径 = 判定脚本的**每一条 AC 判据**均有对应 TC（**15 条 AC ↔ 12 条 TC 全映射，无孤儿**），且脚本自身的**恒真/恒假风险**由 **8 条负例**压制。**本表不得出现「AC 无 TC」的行**（S6 逐行复核）。
@@ -105,6 +105,8 @@ flowchart LR
 | 2026-09-14 | **防恒真三向对照（10 类破坏，隔离 worktree）** | 参 §「破坏测试矩阵」 | **PASS**：10 类破坏**全部非零**：删 M1a 行、§5 期次改裸 `M1`、出口条件=「待定」、删差异登记注、**移走 adr-014 → rc=2（fail-closed）**、§7 期次置空、注入「第一期」、M1 行去 `M1a`；**且 TC-X-8（防自指污染）仍 rc=0**（说明文字提及 `M1`/`M1a` 不改变计数）；复原后 rc=0 | — | 主 Agent |
 | 2026-09-14 | **PR #42 合并后复核**（本分支已 rebase 到 main `982e496`） | `bash scripts/check-phasing-consistency.sh`；`LC_ALL=C bash scripts/negative-tests.sh`；`LC_ALL=C bash scripts/check-task-ledger.sh` | **PASS**：判定脚本 **rc=0 / 51 PASS**；negative-tests **rc=0 / `passed=102 failed=0`**（含 #42 的 +13）；ledger **rc=0 / 13 PASS**；drift **OK** | — | 主 Agent |
 | 2026-09-14 | **环境陷阱登记（→ Issue #43）** | `bash scripts/negative-tests.sh`（**macOS 默认 `en_US.UTF-8`**） | **rc=1**：`:871 NL_OUT�: unbound variable` —— 属**既存仓库级缺陷**（`$VAR` 紧邻全角字符被并入变量名；**main 共 60 处**，非任何 Issue 引入）→ 本 Issue 的门禁证据**须以 `LC_ALL=C` 取得**（或待 **#43** 修复后） | — | 主 Agent |
+| 2026-09-14 | **负例（8 条，TX-5）** | `LC_ALL=C bash scripts/negative-tests.sh`（**干净工作区**） | **PASS rc=0**：`NEGATIVE TESTS SUMMARY passed=110 failed=0`（102 + 8；110 PASS / 0 FAIL），新 8 条逐条出现 | — | 主 Agent（复跑） |
+| 2026-09-14 | **独立变异测试（证明负例非恒真）** | 在**丢穿 worktree** 里把 `AC-1①` 的 `-eq 3` 弱化为 `-ge 2` 并**提交**后跑套件 | **PASS（套件正确转红）**：`[FAIL] TC-X-1 … rc=1 但缺少期望 FAIL：^\[FAIL\] AC-1①`；`SUMMARY passed=109 failed=1`，**rc=1** → 负例能捕获**判据弱化**，**非恒真** | — | 主 Agent |
 | | 判定脚本（正向） | `bash scripts/check-phasing-consistency.sh` | 待 S5 | N/A（无生产代码） | |
 | | 负例（8 条） | `bash scripts/negative-tests.sh` | 待 S5 | — | |
 | | 标准漂移 | `bash scripts/check-standard-drift.sh` | 待 S5（**预期 rc=0**） | — | |
@@ -148,6 +150,8 @@ flowchart LR
 | 2026-09-14 | **v9 落地（TX-6 观察①，业主裁定 (a)）**：`adr-012` M1a 出口条件的覆盖率测量口径由「、`nightly`」改为指向 `docs/tasks/issue-4.md §10.1` 待决项（`df48f5d`）；spec/DOC-3 同步修改；判定脚本 rc=0（51 PASS） | 消除「越前声明未定案的测量口径」 |
 | 2026-09-14 | **PR #42 合并**（squash `982e496`）：#35 关闭、`scripts/check-task-ledger.sh` + `retire-epic3-sections.sh` 入库、`negative-tests.sh` +13 条；本分支 rebase 到新 main 并复跑门禁（判定脚本 51/0、negative-tests 102/0、ledger 13/0） | 解除 TX-5 的外部前置（S3 待确认项 #2 的「等」已完成） |
 | 2026-09-14 | **Issue #43 立案**：macOS + UTF-8 locale 下「`$VAR` 紧邻全角字符」致门禁**假红**（main 60 处 + #42 新增 14 处）；本 Issue 的门禁证据改以 `LC_ALL=C` 取得 | 合并前门禁试跑发现的**既存仓库级缺陷**（R4：另立 Issue） |
+| 2026-09-14 | **TX-5 完成**（`67342da`）：`scripts/negative-tests.sh` **只追加** 8 条负例（`TC-X-1/2/7/8/9/10/11/12`，+170/-0）；干净工作区下 **rc=0 / `passed=110 failed=0`**；**独立变异测试**证明负例**非恒真**（弱化 AC-1① → TC-X-1 转红、rc=1） | S5-4（`coder` 产出、主 Agent 独立复跑 + 变异测试） |
+| 2026-09-14 | **重排提交** `68b89ab`：pi-lens 在 coder 提交**之后**自动重排 `negative-tests.sh` → 与 `67342da` 对比：**差异仅临时目录路径/HEAD 哈希**，测试结果逐条相同 → 重排等价后提交 | 自动格式化与已验证产物对齐（同 TX-4 的处置） |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
 
@@ -155,6 +159,7 @@ flowchart LR
 | --- | --- | --- |
 | **~~`scripts/negative-tests.sh` 三方共写~~** | **已解除**：PR #42 已于 2026-09-14 **合并**（squash `982e496`，**#35 已关闭**）；本分支已 rebase 到含该提交的 `main` → TX-5 可直接落地 | **残留约束**：该文件仍被 **#39** 使用 → **TX-5 与 #39 必须串行** |
 | **macOS locale 陷阱（main 既存，非本 Issue 引入）** | `$VAR` 紧邻全角字符（`）`/`，`/`；`/`（`/`」`）时，**macOS + UTF-8 locale** 下 bash 把该字符并入变量名 → `set -u` 中止。实测：`bash scripts/negative-tests.sh` = **rc=1**（`:871`）；`LC_ALL=C` = **rc=0 / 102 PASS** | **已另立 Issue #43**（含最小复现、60+14 处清单、AC/TC/任务拆分）→ 本 Issue 的门禁证据**一律以 `LC_ALL=C`（或修后）取得**；**TX-5 新增代码必须用 `${VAR}` 定界**（已在任务书写死） |
+| **陷阱计数基线会随合并漂移（口径提醒）** | 立案 #43 时基线 = **34 处**（当时 main 未含 #42）；合并 #42 后（其对 `negative-tests.sh` **+181**）变为 **39 处**（**其中 5 处来自 #42**）。→ 实测 **TX-5 新增 0 处**（`git diff f3f9734..67342da` 扫描 = 0） | 做此类机械扫描时**必须以当前 HEAD 为基线**，不得引用旧数字（本会话曾因基线过期一度误判 TX-5 违规，已自纠） |
 | **AC-6d 的「Issue 正文侧」不可机械判定** | 判定脚本**纯本地、不调用 `gh`**（Issue §4.5 明确），Issue 正文非仓库文件 | 该侧改由 **TX-6 人工核对**（`issue-reviewer` 执行）；机械面只保留 `cli-surface §6` 侧 |
 | **Epic #3 §2.3 的例外清单尚未同步** | `--role`/`--skill`/`--no-skills`/`--no-mcp` 按 §2.3 **字面**属 M1a，本 Issue 按 §2.2 **能力面**标 M1c | 属**外部口径张力**，已**显式登记**（AC-6d）+ 登记于 **Epic #3** 评论；**不阻塞本 Issue**，但 **#3 关闭前必须处置** |
 | **「权限与审批」组内混行落文形态（原 `NOT_VERIFIED`）** | **已解决（S5/TX-3）**：选择 **「拆行」** —— `--approval-policy` → `M1b` 独立行；`-a, --approve` / `--no-approve` → `M1a` 两行（与值表 (c)「混行须拆行」一致） | 主 Agent 独立复核：§6 **38** 参数**无重复、无空白期次** → 「每参数恰好属一期」成立 |
