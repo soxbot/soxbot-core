@@ -126,3 +126,9 @@ flowchart LR
 gh issue comment <ID> --repo <owner>/<repo> --body-file /tmp/issue-<ID>-update.md
 gh issue edit <ID> --repo <owner>/<repo> --body-file /tmp/issue-<ID>.md
 ```
+
+## 载体原则（#19 新增）
+
+**Issue 正文不得作为唯一真相源。** 台账、承载表、评分、证据等需要长期沉淀的内容，一律落在仓库内的任务文档（`docs/tasks/issue-{ID}.md`）并经 PR 提交；Issue 正文只保留渲染摘要与引用。
+
+理由：Issue 正文**没有并发控制**，写入者「取旧正文 → 编辑 → 发布」会**静默覆盖**期间他人的发布（lost update）。git 遇并发编辑会给冲突（可见、可解），Issue 正文只吞掉一方。2026-09-14T02:35:16Z 台账事故即此成因。
