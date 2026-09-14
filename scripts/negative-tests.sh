@@ -844,7 +844,22 @@ fi
 # ============================================================================
 # Issue #17 —— #14 S7 复审整改：F-1/F-2/F-3/F-4/F-5/F-8 的行为用例
 # ============================================================================
-printf '\n── Issue #17: 整改（nlink 平台无关 / list-orphans 只读 / 目录占位 / 唯一临时名）──\n'
+printf '\n# TC-17-7（防复发 lint）——脚本中 **$var 不得紧跟非 ASCII 字符**
+#   该类已在本项目复发 3 次（bash 把多字节字节并入变量名 → unbound variable）。
+#   机械判定：任何 `$var` 后直接跟非 ASCII 字节即缺陷（须写 ${var}）。
+#   注意：BSD grep 无 -P，故用 LC_ALL=C + [^ -~]（按字节）判定。
+badlint=""
+for f in "$ROOT_DIR"/scripts/*.sh; do
+  n=$(LC_ALL=C grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[^ -~]' "$f" 2>/dev/null | wc -l | tr -d ' ')
+  if [ "${n:-0}" -gt 0 ]; then badlint="$badlint $(basename "$f")(n=${n})"; fi
+done
+if [ -z "$badlint" ]; then
+  ok "TC-17-7 lint：脚本中无「\$var 紧跟非 ASCII」写法（须写 \${var}）"
+else
+  ko "TC-17-7 lint 失败：${badlint}"
+fi
+
+── Issue #17: 整改（nlink 平台无关 / list-orphans 只读 / 目录占位 / 唯一临时名）──\n'
 
 # TC-17-1（AC-17-1）nlink() 必须返回**单个纯整数**（从脚本中提取真实函数求值）
 T17="$(mktemp -d)" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
@@ -927,7 +942,7 @@ printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ 
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
-printf '      TC-17-1~6（Issue #17 整改）\n'
+printf '      TC-17-1~7（Issue #17 整改 + 防复发 lint）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1
