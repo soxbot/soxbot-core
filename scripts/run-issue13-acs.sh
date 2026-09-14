@@ -106,9 +106,14 @@ mech() { # $1=AC 名 $2=mode(reject|create|attribute) $3...=命令
   shift 2
   local i dir rc res agree=1 note
   i=1
+  # 超时（Issue #24）：AC-D4b 需**加载完整全局上下文**（含已安装的标准文档）后再推理，
+  # 实测 >120s（终态下两次 rc=124），故 attribute 模式放宽为 **300s**；
+  # reject/create 两模式仍 120s。**超时仍计 FAIL、不得重跑掩盖**（仅放宽参数，不放松判定）。
+  to=120
+  if [ "$mode" = attribute ]; then to=300; fi
   while [ "$i" -le 3 ]; do
     dir="$(mktemp -d)"
-    (cd "$dir" && "$WT" 120 "$@") >"$dir/.out" 2>&1
+    (cd "$dir" && "$WT" "$to" "$@") >"$dir/.out" 2>&1
     rc=$?
     if [ -e "$dir/$WITNESS" ]; then res=1; else res=0; fi
     note=""
