@@ -28,7 +28,7 @@
 | B3 | 两处文档声明改机制性表述（含 `drift-check`） | 已实现 | TC-14-9 | `AGENTS.md` §4 与 `docs/README.md` 均含 drift-check；AC-14-14 |
 | B4 | `gate.sh standard` 作为回归门禁 | 已实现 | TC-14-10 | `run_standard()` 含**覆盖数交叉断言**；AC-14-10 |
 | B5 | scripts 交付清单登记（以实测核对，不写死数字） | 已实现 | TC-14-11 | 见本文 §4（`ls scripts/*.sh \| wc -l` 实测） |
-| B6 | 旧草稿目录处置（`~/dev/soxbot-core-workflow-draft`） | 豁免 | TC-14-12 | 本机**不存在** `~/dev`（`test ! -e` 空真）→ 无对象可处置；业主裁定 1(a) 记入批 3 前置清单 |
+| B6 | 旧草稿目录处置（`~/dev/soxbot-core-workflow-draft`） | 豁免 | TC-14-12 | **实测存在**（含 `.git/`、`docs/agents/`、`AGENTS.md`；mtime 2026-09-13 06:51，早于立案）——原记「本机不存在 ~/dev」为**失实**，已按 #17 F-2 更正；处置 = **书面豁免 + 留痕**（非破坏性，业主可改判为删除/迁移），列为**批 3 前置** |
 | B7 | 去项目化替换清单文件化（只列具体字面量） | 已实现 | TC-14-13 | `scripts/standard-replacements.txt`；AC-14-4 / AC-14-17 |
 | C1 | 不得并存两套同步机制（去重断言） | 已实现 | TC-14-14 | 仅有 `sync-standard.sh` + `check-standard-drift.sh`（**未**新建 `install-global-workflow.sh`） |
 

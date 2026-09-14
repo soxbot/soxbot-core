@@ -40,13 +40,19 @@ grep -rnE "<PROJECT>|<REMOTE_HOST>" "$HOME/.pi/agent/docs/agents/"   # 必须无
 ## 3. 命令
 
 ```bash
-scripts/sync-standard.sh --dry-run     # 只看将变更哪些文件；不写盘、不建备份
-scripts/sync-standard.sh               # 同步（写盘前自动备份）
-scripts/check-standard-drift.sh        # 逐字节比对；有漂移则非零退出
-scripts/gate.sh standard               # 门禁形式（见 §4）
+scripts/sync-standard.sh --dry-run       # 只看将变更哪些文件；不写盘、不建备份
+scripts/sync-standard.sh                 # 同步（写盘前自动备份）
+scripts/sync-standard.sh --uninstall     # 只删 manifest 内文件（+ .standard-version）；manifest 外文件逐一未动
+scripts/sync-standard.sh --list-orphans  # 纯查询：只列出 Z9 差集；不删除、不写盘
+scripts/check-standard-drift.sh          # 逐字节比对；有漂移则非零退出
+scripts/gate.sh standard                 # 门禁形式（见 §4）
 ```
 
 `PI_AGENT_DIR` 可覆盖全局目录；`STANDARD_MAP` 可覆盖映射表（三处口径一致：`sync` / `check` / `gate`）。
+
+**`--list-orphans` 的只读语义**（#17 F-4 登记）：差集 = 上一版 manifest 有、本版映射无的文件。该模式**只列出**，
+**不删除、不写盘**，且**无论是否存在差集都在写盘阶段之前退出**（存在差集时以非零退出，向调用方表示"有待清理项"）。
+需要真正清理时**不加**该开关，走常规同步（差集清理发生在写盘阶段）。
 
 ## 4. 门禁语义
 
