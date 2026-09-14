@@ -1,13 +1,13 @@
 # Issue #32 — chore(design): 分期术语收口（ADR-012 补 M1a/M1b/M1c、ADR-014 与 cli-surface 改标期次）
 
 - 类型：chore（design；**无生产代码**）
-- 状态：in_progress
-- 分支：`chore/32-phasing-terms`
+- 状态：**done**（S8 归档 2026-09-14）
+- 分支：`chore/32-phasing-terms`（**已合并并删除**；merge commit `bf7eae7`，2026-09-14T15:34:11Z）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/32>
 - 设计文档（真源）：`docs/design/decisions/adr-012-phasing-and-verification-gates.md`（主）、`adr-014-concurrency-model.md`、`docs/design/product/cli-surface.md`
-- 版本：`0.1.0-dev`（基线 `012223d`）——**本 Issue 为 chore，不单独递增 `z`**（`git-conventions §5.2`：`z` 对应 Feature / Bug）；版本随 **Epic #3（M1a）发布批次**演进，S8 复核
-- 评级：-（A/B/C/D）
-- 评分：100/100
+- 版本：`0.1.0-dev`（基线 `012223d`）——**本 Issue 为 chore，不单独递增 `z`**（`git-conventions §5.2`：`z` 对应 Feature / Bug）；版本随 **Epic #3（M1a）发布批次**演进。**S8 复核裁定：不递增**（本 Issue 无产品能力变更），合并后 `main` = `bf7eae7`
+- 评级：**B**
+- 评分：**88/100**（S6 `test-acceptor` 评级口径；项目 `§7` 扣分台账 = **0**（无投机取巧事件））
 
 > **本地真相源（R5）**：本文件与 Issue #32 正文必须一致；正文改动须同步回写此处，反之亦然。
 
@@ -125,7 +125,8 @@ flowchart LR
 | **S5 落文期前置修法（v8）** | 主 Agent（独立复核） | **G1/G2 两处「判据 ↔ 解析」缺口**（严格等值必假红）→ 在 **TX-4（脚本）之前**钉死解析规则；**非缺陷、非评审官报告** | Issue #32 v8 修订记录 |
 | **TX-6 交叉核对** | `issue-reviewer`（glm-5.3） | **4 项全部「一致 / 无缺口」**（M1a 出口条件 ⊇ 门槛；裸 `M1` 无悬空；`adr-014` ↔ `cli-surface §10` 一致；AC-6d Issue 正文侧语义一致）；另报 **1 条 minor 观察（①②）** | Issue #32 评论 #8 / 本文件 **§12** |
 | S6 验收测试 | `test-acceptor`（glm-5.3，**非实现者**） | **通过 · 评级 B（88/100）**：blocker 0 / major 0 / **minor 3** / nit 1；**未发现投机取巧**；「无未修缺陷」→ minor-1/2/3 已在 S7 前修净（§13） | Issue #32 评论 #12 ｜ 本文件 **§13** |
-| S7 PR 评审 | `pr-reviewer` | | |
+| S7 PR 评审 | `pr-reviewer`（glm-5.3，**独立于作者**） | **APPROVE**：blocker 0 / major 0 / minor 0 / nit 1（nit-1 已在 PR 正文披露） | PR #44 评论 |
+| **S8 合并归档** | 主 Agent | **合并 `bf7eae7`**（squash + 删分支）；#32 **已关闭**（15:34:12Z）；post-merge：drift **OK** / `gate.sh standard` **PASS** / checker **51/0** | PR #44 |
 
 ## 7. 评分台账
 
@@ -154,6 +155,8 @@ flowchart LR
 | 2026-09-14 | **TX-5 完成**（`67342da`）：`scripts/negative-tests.sh` **只追加** 8 条负例（`TC-X-1/2/7/8/9/10/11/12`，+170/-0）；干净工作区下 **rc=0 / `passed=110 failed=0`**；**独立变异测试**证明负例**非恒真**（弱化 AC-1① → TC-X-1 转红、rc=1） | S5-4（`coder` 产出、主 Agent 独立复跑 + 变异测试） |
 | 2026-09-14 | **重排提交** `68b89ab`：pi-lens 在 coder 提交**之后**自动重排 `negative-tests.sh` → 与 `67342da` 对比：**差异仅临时目录路径/HEAD 哈希**，测试结果逐条相同 → 重排等价后提交 | 自动格式化与已验证产物对齐（同 TX-4 的处置） |
 | 2026-09-14 | **S6 验收通过（评级 B / 88）**：AC 全部独立复核一致；3 类自注破坏 + 1 次独立变异测试全部转红；无投机取巧 → 允许进 S7 | S6 报告（评论 #12） |
+| 2026-09-14 | **S7 PR 评审 APPROVE**（`pr-reviewer`，独立于作者）：diff 范围恰 6 文件无越界、AC↔判据抽检 8 条全部同义（且两处比 AC 更紧）、门禁 51/0·110/0·13/0 复现一致、**评审自行注入 2 类破坏 + 1 次判据弱化变异全部转红**、安全/资源/红线全绿（主工作区零副作用）；1 nit 已披露 | PR #44 |
+| 2026-09-14 | **S8 合并归档**：PR #44 squash 为 **`bf7eae7`**；**#32 关闭**；分支已删；post-merge `drift OK` + `gate.sh standard` **PASS** + checker **51/0**；本文件标记 `done` | S8 Checklist 完成 |
 | 2026-09-14 | **post-S6 修订（S6 门禁「无未修缺陷」）**：① §1 AC-10 / §3 TX-6 / §4 全表状态同步；② `adr-014` 的「`/runs` 与 `/cancel` → M1b/M1c」复合措辞收紧为 **`M1c`**（+ Issue **v10** 同步）→ 门禁复跑 **51/0、110/0** | S6 缺陷表 **minor-1/2/3** |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
