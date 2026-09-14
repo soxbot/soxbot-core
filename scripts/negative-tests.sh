@@ -1164,6 +1164,123 @@ else
   ok "TC-23-4 判定非恒真：悬空 backup_dir 被识破（AC-BK-4）"
 fi
 rm -rf "$T23"
+# ── TC-26-1/26-2：威胁矩阵 §1 的 `:行号` 引用 ↔ 现行实现（Issue #26 §2 第 6 条）──────
+# 背景：#36（b1503c5）与本 PR 上一提交相隔 6 秒合并，即令矩阵 15 处引用**静默失效、零报警**。
+# 本 TC 把「引用行仍含所声称守卫的关键字」变成**机械门禁**；行号漂移即 FAIL。
+# 期望表：引用（行或行区间）| 该行必须包含的子串（**子串内不得含 `|`**）。
+# 与矩阵**双向耦合**：矩阵新增/改动引用而未更新此表 → UNCOVERED/STALE；此表陈旧 → STALE。
+# 以下期望表内的 `$v`/`$backup/`/`$CHANGED` 等必须保持**字面量**（与脚本源码逐字比对），
+# 故用单引号包裹 —— SC2016 在此为**有意为之**，非缺陷。
+# shellcheck disable=SC2016
+MX_SPEC='63|check_rel()
+65-67|-z "$v"
+93-99|nlink()
+101|assert_inside_agent()
+120|assert_ancestor_inside()
+136|rm_owned()
+138|[ -f "$f" ]
+139|assert_inside_agent "$f"
+149-151|manifest_dsts()
+164|manifest 条目（uninstall）
+205-207|read -r src dst
+211|check_rel "$src"
+212|check_rel "$dst"
+223|120000
+227|-L "$S"
+231|grep -qxF "$dst" "$SEEN"
+254|-d "$D"
+266|cmp -s "$S" "$D"
+287|Z9 差集
+298|LIST_ORPHANS
+333|standard-backup
+339-340|$backup/
+346|备份·孤儿
+350-351|$backup/
+364|Z9 清理
+373|-L "$D"
+377|#17 F-5
+381|nlink "$D"
+385|assert_ancestor_inside "$D"
+387|assert_inside_agent "$D"
+392|mktemp
+396|cp "$S" "$tmp"
+401|mv -f "$tmp" "$D"
+403|done <"$CHANGED"
+422|HEAD:$src'
+MX_FILE="${ROOT_DIR}/docs/principles/threat-matrix.md"
+mx_check() { # $1=matrix $2=script → 输出 "MISMATCH=n UNCOVERED=n STALE=n BASE=0|1"
+  local mx="$1" sc="$2" r ln en sub refs total mism=0 unc=0 stale=0 base=0 decl act
+  refs="$(grep -oE '`[^`]*`' "$mx" | grep -v 'check-standard-drift\.sh:' \
+          | grep -oE ':[0-9]+(-[0-9]+)?(/[0-9]+(-[0-9]+)?)*' \
+          | sed 's/^://' | tr '/' '\n' | sort -u)"
+  total="$(wc -l < "$sc")"
+  for r in $refs; do
+    printf '%s\n' "$MX_SPEC" | cut -d'|' -f1 | grep -qxF "$r" || unc=$((unc + 1))
+  done
+  while IFS='|' read -r r sub; do
+    [ -n "$r" ] || continue
+    printf '%s\n' "$refs" | grep -qxF "$r" || stale=$((stale + 1))
+    ln="${r%%-*}"; en="${r##*-}"
+    if [ "$en" -gt "$total" ]; then mism=$((mism + 1)); continue; fi
+    if ! sed -n "${ln}p" "$sc" | grep -qF -- "$sub"; then mism=$((mism + 1)); fi
+  done <<EOF
+$MX_SPEC
+EOF
+  decl="$(grep -oE 'sha256 `[0-9a-f]{64}`' "$mx" | grep -oE '[0-9a-f]{64}' | head -1)"
+  act="$(shasum -a 256 "$sc" | awk '{print $1}')"
+  if [ -n "$decl" ] && [ "$decl" = "$act" ]; then base=1; fi
+  printf 'MISMATCH=%s UNCOVERED=%s STALE=%s BASE=%s\n' "$mism" "$unc" "$stale" "$base"
+}
+
+CASE="TC-26-1"
+mx_out="$(mx_check "$MX_FILE" "$SYNC")"
+if [ "$mx_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then
+  ok "TC-26-1 矩阵 §1 的 :行号 全部指到现行实现（关键字相符）且基准 sha256 匹配"
+else
+  ko "TC-26-1 矩阵引用与实现不符（$mx_out）——改 scripts/sync-standard.sh 须同提交重核矩阵（§2 第 6 条）"
+fi
+
+CASE="TC-26-2（补充·防恒真）"
+mxb="$(mktemp -d)"
+sed 's/:373\([^0-9-]\)/:374\1/g' "$MX_FILE" >"$mxb/bad.md"
+mxb_out="$(mx_check "$mxb/bad.md" "$SYNC")"
+rm -rf "$mxb"
+if [ "$mxb_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then
+  ko "TC-26-2 校验器恒真：人为错行引用未被识破（$mxb_out）"
+else
+  ok "TC-26-2 校验器非恒真：人为错行引用被识破（$mxb_out）"
+fi
+
+# 矩阵**自校验锚**（§1 前导 self-sha256；§2 第 7 条）：把含 `self-sha256 = ` 的行中 64 位十六进制
+# 整体替换为 64 个 `0` 后对全文求 SHA-256，必须等于该字段原值 → 检出**静默篡改**。
+mx_self() { # $1=matrix → OK / MISMATCH / NOANCHOR
+  local mx="$1" d c z
+  d="$(grep -oE 'self-sha256 = [0-9a-f]{64}' "$mx" | head -1 | grep -oE '[0-9a-f]{64}')"
+  [ -n "$d" ] || { printf 'NOANCHOR\n'; return 0; }
+  z="$(printf '0%.0s' $(seq 64))"
+  c="$(sed "/self-sha256 = /s/$d/$z/" "$mx" | shasum -a 256 | awk '{print $1}')"
+  if [ "$d" = "$c" ]; then printf 'OK\n'; else printf 'MISMATCH\n'; fi
+}
+
+CASE="TC-26-3（矩阵自锚·防静默篡改）"
+mxs="$(mx_self "$MX_FILE")"
+if [ "$mxs" = "OK" ]; then
+  ok "TC-26-3 矩阵自校验锚一致（self-sha256 OK）"
+else
+  ko "TC-26-3 矩阵自锚不符（$mxs）——改矩阵须同提交重算 self-sha256（§2 第 7 条）"
+fi
+
+CASE="TC-26-3-S1（补充·防恒真）"
+mxb2="$(mktemp -d)"
+sed 's/`check_rel:211`/`check_rel:999`/' "$MX_FILE" >"$mxb2/tampered.md"
+mxs2="$(mx_self "$mxb2/tampered.md")"
+rm -rf "$mxb2"
+if [ "$mxs2" = "OK" ]; then
+  ko "TC-26-3-S1 自锚恒真：人为篡改后仍判 OK（$mxs2）"
+else
+  ok "TC-26-3-S1 自锚非恒真：人为篡改被检出（$mxs2）"
+fi
+
 
 
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
@@ -1174,6 +1291,7 @@ printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F1
 printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 更正 / 只读 / fail-closed / 唯一临时名）\n'
 printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定 / §5.1 驱动脚本）\n'
 printf '      TC-23-1~4（Issue #23 备份记录诚实性：全新安装不记悬空 backup_dir / 覆盖式备份真实存在且含副本 / 摘要与清单一致 / 防恒真负例）\n'
+printf '      TC-26-1~3（Issue #26 威胁矩阵：`:行号` ↔ 现行实现 + 脚本基准 sha256 + 矩阵自锚；均含防恒真对照）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi

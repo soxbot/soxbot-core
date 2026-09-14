@@ -72,7 +72,24 @@ ls scripts/*.sh | wc -l
 | `~/.pi/agent/agents/*.md` | 与 `.pi/agents/*.md` **4 对全 DIFF** | 同上 |
 | `~/.pi/agent/docs/agents/*` | 由 #8 `sync` 生成（manifest 内） | 属本机制所有，无需处置 |
 
-**批 3 前置条件**：处置上述 manifest 外文件（删除 / 迁移 / 业主书面豁免留痕），否则批 3 的真实安装会被 A3 冲突拒绝 fail-closed 挡住。
+**★ 处置结果（2026-09-14，由 Issue #26 复核后登记）**：批 3 前置条件**已清空**——真实安装已完成，终态**可机械复核**：
+
+```text
+bash scripts/check-standard-drift.sh ; echo rc=$?   # rc=0（13 个文件与真源一致）
+bash scripts/gate.sh standard                       # PASS（passed=1 failed=0 not_implemented=0）
+bash scripts/gate.sh all                            # passed=4 failed=0 not_implemented=4
+```
+
+**关于另一并发会话（PR #21 分支，提交 `bd03f9f`）的登记——本机复核结论（不照抄）**：
+
+| 其声称 | 本机复核 | 处置 |
+| --- | --- | --- |
+| 遗留文件「迁移至 `~/.pi/agent/.legacy-20260912-backup/`」 | 该目录**不存在**（`ls -a ~/.pi/agent/` 无 `.legacy-*` 条目） | **不作为事实登记**（不可复核） |
+| 5 个文件的处置前 sha256 指纹 | 源文件不在此处 → **指纹不可复核** | **不作为事实登记** |
+| 「`sync` 成功 9/13、清理差集 1 个」与「`gate.sh all` passed=4…」 | 终态**可复核且一致**（见上代码块） | **登记**（以终态为准） |
+
+→ 结论：本节**只登记可机械复核的终态**；「迁移目录 + 指纹」两项目**本机不可复核**，**不写入本仓事实断言**
+（该会话可能运行于另一环境）。批 3 前置条件是否曾被以何种方式处置，**以终态为准**。
 
 ## 6. 覆盖率与排除
 
