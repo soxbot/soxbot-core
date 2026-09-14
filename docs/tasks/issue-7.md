@@ -150,3 +150,23 @@ fail-closed 安全性，**不得由收口 PR 顺手放宽**（`docs/agents/stand
 | 格式化钩子弄脏共享工作区 | 评审期间 harness 的 shell 格式化钩子改写了 `scripts/run-issue13-acs.sh`（**纯格式**，语义未变；mtime 与评审员会话结束同刻）。已 `git checkout --` 丢弃。**影响面**：驱动器以「工作区干净」为前置 → 该钩子可能**误拒**执行；且会干扰「被评审范围不变」的假设 |
 | worktree/进程残留 | 评审员遗留 2 个 scratch worktree（`/tmp/review25`、`/tmp/review25-t2`）与长时 `pi` 进程，**已清理/已终止** |
 | 真实 home 未受损 | 其 SIGKILL 测试使用**伪造的临时 `PI_AGENT_DIR`**；复核：漂移 OK、篡改残留 0 |
+
+---
+
+### 第二轮独立评审（HEAD `e1fec9e` 前身 `2a3379d`）与整改
+
+**裁决 `REQUEST_CHANGES`（0 blocker / 2 major / 2 nit）**；四条既有对抗修复**全部被独立复现**（我声称→其实测一致）。
+评审员合规：**未跑任何 `pi` 会话**、未写真实 home、报告增量落盘、worktree 已清理、约 25 分钟。
+
+| # | 严重度 | 问题（其原文要点） | 我的整改 | 我的复现验证 |
+| --- | --- | --- | --- | --- |
+| **N1** | major | E6 用**贪婪** `sed` 取「行内**最后**一个 `failed=`」→ 同行 `failed=1 … failed=0` 取到 0 → 假 PASS | SUMMARY 行须**整行严格匹配** `^ISSUE13 ACS SUMMARY +passed=N failed=N skipped=N$`（两端锚定、字段唯一）后才取值 | 桩打印同行双字段 → **`[FAIL] E6（行数=1；解析 failed=无/格式不符）`** ✓ |
+| **N2** | major | E6 只信 `tail -n 1` → 先打 `failed=1` 再打 `failed=0` 即绕过 | **SUMMARY 行数必须恰为 1** | 桩打两行 SUMMARY → **`[FAIL] E6（行数=2）`** ✓ |
+| **N3** | major | E2/E3/E8(b)/E10/**E10-2** 硬编码 `$HOME/.pi/agent`，而篡改目标是 `$AGENT_DIR` → **隔离模式下判定对象与篡改对象错位**，E10-2 **结构性不可能通过**，逼迫操作者对真实 home 跑写入模式 | 上述判据**统一取 `$AGENT_DIR`**（与 E7-2/复位同口径） | 隔离模式全序列 **`passed=20 failed=0 skipped=3`**（E10-2 `1 ≥ 1` PASS）✓，**真实 home 未被触碰**（漂移 OK、残留 0） |
+| **N4** | nit | E6 日志路径可预测（symlink 覆写窗口） | 改 `mktemp` | 日志名已随机化（见其输出 `…OiAbx5`） |
+| **N5** | nit | 头注称「逐字复用」而实际有语义改写（**E9 收紧**：Epic 原文以 `echo $?` 结尾故**自身恒真**） | 头注改为「**语义等价 + 明列改写点**」；Epic 原文恒真问题留痕于此 | 头注已列三点改写 |
+
+**N3 的额外收益（安全性）**：修复后**存在一条不触碰真实 home 的全量验证路径**（`PI_AGENT_DIR=$(mktemp -d) … --write-real-home`）。
+此前该路径**结构性不可能全过**，等于把操作者逼向"对真实 home 跑篡改负例"——这是被 N3 一并消除的**操作风险**。
+
+**第二轮未测项（其显式声明）**：E3/E4 真实会话判定（铁律禁跑）、trap 信号复位（第一轮已测、本轮采信+走查）、依赖审计（无依赖变更）。
