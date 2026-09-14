@@ -721,8 +721,13 @@ if grep -q 'ls scripts/\*.sh' "$ROOT_DIR/docs/tasks/issue-14.md"; then
 else
   ko "TC-14-11 scripts 清单未登记（B5）"
 fi
-if [ ! -e "$HOME/dev/soxbot-core-workflow-draft" ] && grep -q '不存在' "$ROOT_DIR/docs/tasks/issue-14.md"; then
-  ok "TC-14-12 草稿目录不存在 → 豁免留痕（B6）"
+# TC-14-12（#17 F-2 更正）草稿目录处置必须与**实测**一致：目录存在 → 登记实体证据 + 处置留痕，
+# 且不得再声称「本机**不存在**」（旧断言建立在与事实相反的前提上，恒真/恒假皆失真）
+if grep -q '草稿目录' "$ROOT_DIR/docs/tasks/issue-14.md" &&
+  grep -q 'workflow-draft' "$ROOT_DIR/docs/tasks/issue-14.md" &&
+  grep -E '已删除|已迁移|书面豁免' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1 &&
+  ! grep -F '本机**不存在**' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1; then
+  ok "TC-14-12 草稿目录处置与实测一致并留痕（B6；实测存在=$( [ -e "$HOME/dev/soxbot-core-workflow-draft" ] && echo yes || echo no )）"
 else
   ko "TC-14-12 草稿目录处置未留痕（B6）"
 fi
@@ -843,14 +848,160 @@ fi
 
 rm -rf "$T14"
 
-printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
+# ============================================================================
+# Issue #17 —— S7 复审整改（F-1 nlink / F-2 B6 / F-3 死链 / F-4 只读 /
+#              F-5 目录占位 / F-8 临时文件名 / F-6 SUMMARY 末行口径）
+# ============================================================================
+printf '\n── Issue #17: S7 复审整改 ──\n'
+T17="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
+SYNC17="$ROOT_DIR/scripts/sync-standard.sh"
+
+# TC-17-1（A1 / F-1）nlink() 平台无关且返回**单值整数**；硬链接 dst fail-closed
+NL17="$T17/nlink.sh"
+sed -n '/^nlink() {/,/^}/p' "$SYNC17" >"$NL17"
+if [ -s "$NL17" ]; then
+  printf 'x\n' >"$T17/a"
+  ln "$T17/a" "$T17/b"
+  NL_OUT="$(. "$NL17"; nlink "$T17/b")"
+  NL_LINES="$(printf '%s\n' "$NL_OUT" | wc -l | tr -d ' ')"
+  if [ "$NL_LINES" -eq 1 ] && [ "$NL_OUT" -eq 2 ] 2>/dev/null; then
+    ok "TC-17-1a nlink() 单值整数（=$NL_OUT，行数=$NL_LINES）"
+  else
+    ko "TC-17-1a nlink() 非单值整数（行数=$NL_LINES，首行=$(printf '%s' "$NL_OUT" | head -1 | cut -c1-48)）"
+  fi
+else
+  ko "TC-17-1a 无法从 sync-standard.sh 抽取 nlink()（契约破坏）"
+fi
+AG17a="$T17/agent-hardlink"
+OUT17a="$T17/outside-hardlink"
+mkdir -p "$AG17a" "$OUT17a"
+PI_AGENT_DIR="$AG17a" "$SYNC17" >/dev/null 2>&1
+# 抗空过（防"因无关原因失败也算通过"）：前置安装必须真的产出目标文件，否则本用例结论不成立
+if [ ! -f "$AG17a/docs/agents/roles.md" ]; then
+  ko "TC-17-1b 前置安装未产出目标文件（脏工作区等）→ 不视为通过"
+  ko "TC-17-1c 前置安装不成立 → 结论不成立"
+else
+  printf 'ORIGINAL-17\n' >"$OUT17a/victim.md"
+  rm -f "$AG17a/docs/agents/roles.md"
+  ln "$OUT17a/victim.md" "$AG17a/docs/agents/roles.md"
+  PI_AGENT_DIR="$AG17a" "$SYNC17" >"$T17/hardlink.log" 2>&1
+  rc17a=$?
+  # 拒绝原因必须**指名硬链接**（不能只因其它原因非零就算通过）
+  if [ "$rc17a" -ne 0 ] && grep -q '硬链接' "$T17/hardlink.log" && [ "$(cat "$OUT17a/victim.md")" = ORIGINAL-17 ]; then
+    ok "TC-17-1b 硬链接 dst → 指名拒绝且外部内容未变（rc=$rc17a）"
+  else
+    ko "TC-17-1b 硬链接守卫未生效或原因不符（rc=$rc17a，log=$(head -1 "$T17/hardlink.log" | cut -c1-60)）"
+  fi
+  # 且不得写穿：目标内容必须仍是外部文件内容（角色文件未被覆盖）
+  if [ "$(cat "$AG17a/docs/agents/roles.md" 2>/dev/null)" = ORIGINAL-17 ]; then
+    ok "TC-17-1c 硬链接目标未被覆盖（外部 inode 未写穿）"
+  else
+    ko "TC-17-1c 硬链接目标被覆盖（写穿共享 inode）"
+  fi
+fi
+
+# TC-17-2（A2 / F-2）B6 行与实测一致：登记实体证据 + 处置留痕，且不得再声称「不存在」
+if grep -q '草稿目录' "$ROOT_DIR/docs/tasks/issue-14.md" &&
+  grep -E '已删除|已迁移|书面豁免' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1 &&
+  ! grep -F '本机**不存在**' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1 &&
+  grep -q 'workflow-draft' "$ROOT_DIR/docs/tasks/issue-14.md"; then
+  ok "TC-17-2 B6 行已更正（实测存在=$( [ -e "$HOME/dev/soxbot-core-workflow-draft" ] && echo yes || echo no )；处置留痕）"
+else
+  ko "TC-17-2 B6 行未更正或未留痕（B6 / F-2）"
+fi
+
+# TC-17-3（A3 / F-3）AGENTS.global.md 不得含指向 docs/agents/red-lines.md 的死链
+if [ "$(grep -c 'docs/agents/red-lines\.md' "$ROOT_DIR/docs/agents/AGENTS.global.md")" -eq 0 ] &&
+  grep -q 'docs/principles/red-lines.md' "$ROOT_DIR/docs/agents/AGENTS.global.md" &&
+  [ -f "$ROOT_DIR/docs/principles/red-lines.md" ]; then
+  ok "TC-17-3 red-lines 链接指向真源 docs/principles/（无死链）"
+else
+  ko "TC-17-3 red-lines 仍为死链（F-3）"
+fi
+
+# TC-17-4（A4 / F-4）--list-orphans 必须严格只读（空目录保持空；已装目录逐文件校验和不变）
+AG17e="$T17/agent-empty-lister"
+mkdir -p "$AG17e"
+PI_AGENT_DIR="$AG17e" "$SYNC17" --list-orphans >"$T17/lister-empty.log" 2>&1
+n17e="$(find "$AG17e" -type f | wc -l | tr -d ' ')"
+AG17i="$T17/agent-lister"
+mkdir -p "$AG17i"
+PI_AGENT_DIR="$AG17i" "$SYNC17" >/dev/null 2>&1
+snap17() { (cd "$1" && find . -type f | sort | while IFS= read -r f; do printf '%s %s\n' "$(shasum -a 256 "$f" | awk '{print $1}')" "$f"; done); }
+BEFORE17="$(snap17 "$AG17i")"
+PI_AGENT_DIR="$AG17i" "$SYNC17" --list-orphans >"$T17/lister.log" 2>&1
+AFTER17="$(snap17 "$AG17i")"
+if [ "$n17e" -eq 0 ] && [ -n "$BEFORE17" ] && [ "$BEFORE17" = "$AFTER17" ]; then
+  ok "TC-17-4 --list-orphans 严格只读（空目录 0 文件；已装 $(printf '%s\n' "$AFTER17" | grep -c .) 个文件校验和不变）"
+else
+  ko "TC-17-4 --list-orphans 非只读（空目录文件数=$n17e，已装目录是否不变=$([ "$BEFORE17" = "$AFTER17" ] && echo yes || echo no)）"
+fi
+
+# TC-17-5（A5 / F-5）外来**目录**占位 dst → fail-closed、零写入、无临时残留
+AG17d="$T17/agent-dirplace"
+mkdir -p "$AG17d/docs/agents/roles.md"
+PI_AGENT_DIR="$AG17d" "$SYNC17" >"$T17/dirplace.log" 2>&1
+rc17d=$?
+files17d="$(find "$AG17d" -type f | wc -l | tr -d ' ')"
+resid17d="$(find "$AG17d" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
+if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/docs/agents/roles.md" ] &&
+  grep -q '目录' "$T17/dirplace.log"; then
+  ok "TC-17-5 目录占位 dst → 指名 fail-closed（rc=$rc17d，写入=$files17d，残留=$resid17d）"
+else
+  ko "TC-17-5 目录占位未被拒（rc=$rc17d，写入=$files17d，残留=$resid17d）"
+fi
+
+# TC-17-6（A6 / F-8）临时文件名必须唯一不可预测（mktemp），不得再用 PID 拼接的可预测名；且无残留
+if ! grep -qF 'tmp="$D.tmp.' "$SYNC17" && grep -qF 'mktemp "$(dirname "$D")/' "$SYNC17"; then
+  AG17t="$T17/agent-tmpname"
+  mkdir -p "$AG17t"
+  PI_AGENT_DIR="$AG17t" "$SYNC17" >/dev/null 2>&1
+  resid17t="$(find "$AG17t" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
+  if [ "$resid17t" -eq 0 ] && [ -f "$AG17t/docs/agents/roles.md" ]; then
+    ok "TC-17-6 临时文件名唯一化（mktemp O_EXCL）+ 同步成功且无残留"
+  else
+    ko "TC-17-6 同步后残留临时文件 $resid17t 个（F-8）"
+  fi
+else
+  ko "TC-17-6 仍使用可预测临时文件名（F-8）"
+fi
+
+# TC-17-7（A7 / F-6）SUMMARY 必须位于用例清单**之后**（末行口径 → AC-17-3 可达）；F-6 流程项已登记
+sum17="$(grep -n 'NEGATIVE TESTS SUMMARY' "$ROOT_DIR/scripts/negative-tests.sh" | tail -1 | cut -d: -f1)"
+list17="$(grep -n '用例：TC-AC2-2' "$ROOT_DIR/scripts/negative-tests.sh" | tail -1 | cut -d: -f1)"
+f17=0
+grep -q 'SUMMARY 末行原文' "$ROOT_DIR/docs/tasks/issue-17.md" 2>/dev/null && f17=1
+# 承载表逐行绑定（同 AC-14-8 口径）：A1–A7 每行须有 TC-17-* 且不得为占位
+bind17=0
+for id17 in A1 A2 A3 A4 A5 A6 A7; do
+  line17="$(grep -E "^\| $id17 \|" "$ROOT_DIR/docs/tasks/issue-17.md" 2>/dev/null)"
+  if [ -z "$line17" ]; then bind17=1; break; fi
+  if ! printf '%s\n' "$line17" | grep -qE '\| *(已实现|已验收|豁免) *\| *TC-17-[0-9]+ *\|'; then bind17=1; break; fi
+  if printf '%s\n' "$line17" | grep -qE '待办|待填'; then bind17=1; break; fi
+done
+if [ -n "$sum17" ] && [ -n "$list17" ] && [ "$sum17" -gt "$list17" ] && [ "$f17" -eq 1 ] && [ "$bind17" -eq 0 ]; then
+  ok "TC-17-7 SUMMARY 位于用例清单之后（第 $sum17 行 > 第 $list17 行；AC-17-3 可达）+ F-6 已登记 + 承载表 A1–A7 逐行绑定"
+else
+  ko "TC-17-7 SUMMARY 未置于末行 / F-6 未登记 / 承载表未绑定（summary=$sum17 list=$list17 f6=$f17 bind=$bind17）"
+fi
+
+rm -rf "$T17"
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
+printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 更正 / 只读 / fail-closed / 唯一临时名）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
+fi
+# SUMMARY 必须是**最后一行输出**（AC-17-3 的 `tail -1` 口径）——固定契约，勿在其后追加输出。
+printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
+if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
 exit 0

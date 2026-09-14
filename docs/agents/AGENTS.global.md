@@ -26,7 +26,7 @@
 | R6 | 文档全部位于 `docs/`；`AGENTS.md` 只做索引，细节写进 `docs/agents/` |
 | R7 | **Issue 必须闭合**：做完即关；业主决定丢弃的立即关闭并注明原因；**不允许孤儿 Issue，不允许做一半的 Issue**；**每次会话开始先检查 open Issue**（详 [issue-guide](docs/agents/issue-guide.md#9-issue-生命周期与关闭纪律)） |
 
-全文与判定证据：[red-lines.md](docs/agents/red-lines.md)
+全文与判定证据：[red-lines.md](docs/principles/red-lines.md)
 
 ## 2. 标准工作流（S0 → S8）
 
