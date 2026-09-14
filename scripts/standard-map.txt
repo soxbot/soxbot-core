@@ -1,5 +1,6 @@
 # 标准同步映射：左侧=仓库真源(相对仓库根)，右侧=全局生成物(相对 PI_AGENT_DIR，默认 ~/.pi/agent)
-# 注意：AGENTS.md 不在映射内 —— 项目索引与全局标准是两种不同文档，按设计不逐字节相同。
+# 注：项目根 AGENTS.md 与全局 AGENTS.md 是**两种不同文档**——全局侧的源是 docs/agents/AGENTS.global.md（见本表第 1 行）。
+docs/agents/AGENTS.global.md	AGENTS.md
 docs/agents/workflow.md	docs/agents/workflow.md
 docs/agents/roles.md	docs/agents/roles.md
 docs/agents/issue-guide.md	docs/agents/issue-guide.md
@@ -7,4 +8,8 @@ docs/agents/testing-gates.md	docs/agents/testing-gates.md
 docs/agents/task-tracking.md	docs/agents/task-tracking.md
 docs/agents/git-conventions.md	docs/agents/git-conventions.md
 docs/agents/standard-sync.md	docs/agents/standard-sync.md
-docs/principles/red-lines.md	docs/agents/red-lines.md
+docs/principles/red-lines.md	docs/principles/red-lines.md
+.pi/agents/coder.md	agents/coder.md
+.pi/agents/issue-reviewer.md	agents/issue-reviewer.md
+.pi/agents/test-acceptor.md	agents/test-acceptor.md
+.pi/agents/pr-reviewer.md	agents/pr-reviewer.md

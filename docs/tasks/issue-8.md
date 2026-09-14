@@ -60,6 +60,8 @@ scripts/gate.sh all                → passed=4 failed=0 not_implemented=4
 
 ## 5. 关键约定
 
+> **★ 本节的「AGENTS.md 不在映射内」主张已被 #14 取代**：全局 `AGENTS.md` 的源是 `docs/agents/AGENTS.global.md`（见 Epic #7 §4.1）。此处保留原文以留痕，结论以 #14 为准。
+
 1. **`docs/agents/*.md` 与 `docs/principles/red-lines.md` 是通用标准的真源**；项目专有值（remote / 身份）写在项目 `AGENTS.md`。
 2. 修改上述文件后**必须运行 `scripts/sync-standard.sh`**，否则 `gate.sh standard` 会失败——**这是设计意图，不是故障**。
 3. `AGENTS.md` **不在映射内**：项目索引与全局标准是两种不同文档，按设计不同。

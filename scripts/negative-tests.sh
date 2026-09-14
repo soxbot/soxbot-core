@@ -394,7 +394,10 @@ fi
 # Issue #8 —— 标准同步 / 漂移检查：负向与回归用例（全部在临时 PI_AGENT_DIR 内）
 # ============================================================================
 printf '\n── Issue #8: 标准同步与漂移检查 ──\n'
-STD_TMP="$(mktemp -d)" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
+STD_TMP="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
 STD_AGENT="${STD_TMP}/agent"
 mkdir -p "$STD_AGENT"
 SYNC="${ROOT_DIR}/scripts/sync-standard.sh"
@@ -439,7 +442,10 @@ else
 fi
 
 # TC-8-5 --dry-run 不得写盘
-STD2="$(mktemp -d)/agent" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
+STD2="$(mktemp -d)/agent" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
 mkdir -p "$STD2"
 PI_AGENT_DIR="$STD2" "$SYNC" --dry-run >"$STD_TMP/s5.log" 2>&1 || true
 if [ -z "$(find "$STD2" -type f 2>/dev/null | head -n 1)" ]; then
@@ -613,11 +619,236 @@ fi
 
 rm -rf "$STD_TMP" "$(dirname "$STD2")" 2>/dev/null || true
 
+# ============================================================================
+# Issue #14 —— 标准机制补全：A1–A6 / B1–B7 / C1 的行为用例（临时 PI_AGENT_DIR）
+# ============================================================================
+printf '\n── Issue #14: 标准机制补全 ──\n'
+T14="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
+AG14="$T14/agent"
+mkdir -p "$AG14"
+SYNC14="$ROOT_DIR/scripts/sync-standard.sh"
+PI_AGENT_DIR="$AG14" "$SYNC14" >"$T14/install.log" 2>&1
+rc14=$?
+
+# TC-14-1 manifest 基线（相对路径 + sha256 + repo_head）
+n1=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AG14/.standard-version" 2>/dev/null)
+h1=$(grep -c '^repo_head=' "$AG14/.standard-version" 2>/dev/null)
+if [ "$rc14" -eq 0 ] && [ "${n1:-0}" -ge 13 ] && [ "${h1:-0}" -eq 1 ]; then
+  ok "TC-14-1 manifest 基线（$n1 个文件 + repo_head）"
+else
+  ko "TC-14-1 manifest 基线（rc=$rc14 n=${n1:-?} h=${h1:-?}）"
+fi
+
+# TC-14-4 版本唯一来源 = 源仓 HEAD
+want14=$(git -C "$ROOT_DIR" rev-parse HEAD)
+got14=$(sed -n 's/^repo_head=//p' "$AG14/.standard-version" 2>/dev/null)
+if [ "$want14" = "$got14" ]; then ok "TC-14-4 版本来源 = 源仓 HEAD"; else ko "TC-14-4 版本来源（want=$want14 got=${got14}）"; fi
+
+# TC-14-5 哈希可复算（对提交对象取哈希）
+dst14=$(awk -F'\t' '$1=="file"{print $2; exit}' "$AG14/.standard-version" 2>/dev/null)
+src14=$(awk -F'\t' -v d="$dst14" '$2==d{print $1; exit}' "$ROOT_DIR/scripts/standard-map.txt")
+sha_doc=$(awk -F'\t' -v d="$dst14" '$1=="file"&&$2==d{print $3}' "$AG14/.standard-version" 2>/dev/null)
+sha_calc=$(git -C "$ROOT_DIR" show "HEAD:$src14" 2>/dev/null | shasum -a 256 | awk '{print $1}')
+if [ -n "$sha_doc" ] && [ "$sha_doc" = "$sha_calc" ]; then
+  ok "TC-14-5 哈希可复算（${dst14}）"
+else
+  ko "TC-14-5 哈希不可复算（${dst14}）"
+fi
+
+# TC-14-7 四路径（含 docs/principles/red-lines.md）
+if [ -f "$AG14/AGENTS.md" ] && [ -d "$AG14/docs/agents" ] && [ -f "$AG14/docs/principles/red-lines.md" ] && [ -d "$AG14/agents" ]; then
+  ok "TC-14-7 四路径齐备（含 docs/principles/red-lines.md）"
+else
+  ko "TC-14-7 四路径不齐备"
+fi
+
+# TC-14-18 角色逐对一致（B2）
+r18=0
+for f in "$ROOT_DIR"/.pi/agents/*.md; do cmp -s "$f" "$AG14/agents/$(basename "$f")" || r18=1; done
+if [ "$r18" -eq 0 ]; then ok "TC-14-18 .pi/agents 与 agents/ 逐对一致（B2）"; else ko "TC-14-18 角色逐对不一致"; fi
+
+# TC-14-10 gate.sh standard（临时全局目录）
+if PI_AGENT_DIR="$AG14" "$ROOT_DIR/scripts/gate.sh" standard >/dev/null 2>&1; then
+  ok "TC-14-10 gate.sh standard（临时目录）通过（B4）"
+else
+  ko "TC-14-10 gate.sh standard 未通过"
+fi
+
+# TC-14-6 写入前自动备份（含被覆盖内容）
+printf 'tamper-for-backup\n' >>"$AG14/docs/agents/workflow.md"
+PI_AGENT_DIR="$AG14" "$SYNC14" >/dev/null 2>&1
+bdir=$(find "$AG14" -maxdepth 1 -type d -name '.standard-backup-*' 2>/dev/null | sort | tail -n 1)
+if [ -n "$bdir" ] && grep -q 'tamper-for-backup' "$bdir/docs/agents/workflow.md" 2>/dev/null; then
+  ok "TC-14-6 写入前自动备份（含被覆盖内容）"
+else
+  ko "TC-14-6 备份未含被覆盖内容"
+fi
+
+# TC-14-2 --uninstall（只删自有文件 + 删 manifest）
+PI_AGENT_DIR="$AG14" "$SYNC14" --uninstall >"$T14/uninstall.log" 2>&1
+rcu=$?
+left14=$(find "$AG14" -type f -not -path '*/.standard-backup-*' 2>/dev/null | wc -l | tr -d ' ')
+if [ "$rcu" -eq 0 ] && [ "$left14" -eq 0 ] && [ ! -f "$AG14/.standard-version" ]; then
+  ok "TC-14-2 --uninstall 只删自有文件并移除 manifest"
+else
+  ko "TC-14-2 --uninstall（rc=$rcu 残留=${left14}）"
+fi
+
+# TC-14-3 A3 外来同名文件 → fail-closed 拒绝且不覆盖
+AG3="$T14/agent3"
+mkdir -p "$AG3/docs/agents"
+printf 'FOREIGN\n' >"$AG3/docs/agents/roles.md"
+PI_AGENT_DIR="$AG3" "$SYNC14" >"$T14/a3.log" 2>&1
+rc3=$?
+if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/docs/agents/roles.md")" = FOREIGN ]; then
+  ok "TC-14-3 外来同名文件 fail-closed 拒绝、不覆盖（A3）"
+else
+  ko "TC-14-3 A3 未拒绝（rc=${rc3}）"
+fi
+
+# TC-14-9 / 11 / 12 / 13 / 14（静态与去重断言）
+if grep -q 'drift-check' "$ROOT_DIR/AGENTS.md" && grep -q 'drift-check' "$ROOT_DIR/docs/README.md"; then
+  ok "TC-14-9 两处声明已机制化（含 drift-check，B3）"
+else
+  ko "TC-14-9 声明未机制化（B3）"
+fi
+n_sh14=$(find "$ROOT_DIR/scripts" -name '*.sh' | wc -l | tr -d ' ')
+if grep -q 'ls scripts/\*.sh' "$ROOT_DIR/docs/tasks/issue-14.md"; then
+  ok "TC-14-11 scripts 交付清单以实测核对（当前 $n_sh14 个 .sh，B5）"
+else
+  ko "TC-14-11 scripts 清单未登记（B5）"
+fi
+if [ ! -e "$HOME/dev/soxbot-core-workflow-draft" ] && grep -q '不存在' "$ROOT_DIR/docs/tasks/issue-14.md"; then
+  ok "TC-14-12 草稿目录不存在 → 豁免留痕（B6）"
+else
+  ko "TC-14-12 草稿目录处置未留痕（B6）"
+fi
+if [ -f "$ROOT_DIR/scripts/standard-replacements.txt" ] && grep -q 'soxbot-core' "$ROOT_DIR/scripts/standard-replacements.txt"; then
+  ok "TC-14-13 去项目化替换清单文件化（B7）"
+else
+  ko "TC-14-13 替换清单缺失（B7）"
+fi
+n_mech=$(find "$ROOT_DIR/scripts" \( -name '*install-global*' -o -name '*global-install*' \) 2>/dev/null | wc -l | tr -d ' ')
+if [ "$n_mech" -eq 0 ]; then
+  ok "TC-14-14 未并存第二套同步机制（C1）"
+else
+  ko "TC-14-14 存在第二套机制（C1，$n_mech 个）"
+fi
+
+# TC-14-F1（F-1）manifest 含越界条目 → fail-closed 且外部文件不被删
+AGF1="$T14/agent-f1"
+mkdir -p "$AGF1"
+PI_AGENT_DIR="$AGF1" "$SYNC14" >/dev/null 2>&1
+printf 'VICTIM\n' >"$T14/z9-victim.txt"
+printf 'file\t../z9-victim.txt\tdeadbeef\n' >>"$AGF1/.standard-version"
+PI_AGENT_DIR="$AGF1" "$SYNC14" >"$T14/f1.log" 2>&1
+rcf1=$?
+if [ "$rcf1" -ne 0 ] && [ -f "$T14/z9-victim.txt" ] && [ "$(cat "$T14/z9-victim.txt")" = VICTIM ]; then
+  ok "TC-14-F1 越界 manifest 条目 → fail-closed 且外部文件未被删"
+else
+  ko "TC-14-F1 越界 manifest 未被拒绝或外部文件被删（rc=$rcf1）"
+fi
+
+# TC-14-F2（F-2）AGENT_DIR 内符号链接子目录 → 拒绝写穿（外部无文件）
+AGF2="$T14/agent-f2"
+OUT2="$T14/outside-f2"
+mkdir -p "$AGF2" "$OUT2"
+ln -s "$OUT2" "$AGF2/docs"
+PI_AGENT_DIR="$AGF2" "$SYNC14" >"$T14/f2.log" 2>&1
+rcf2=$?
+nout2=$(find "$OUT2" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+if [ "$rcf2" -ne 0 ] && [ "${nout2:-0}" -eq 0 ]; then
+  ok "TC-14-F2 符号链接子目录 → 拒绝写穿（外部条目 0 个，含目录）"
+else
+  ko "TC-14-F2 未拒绝或已写穿（rc=$rcf2 外部条目=$nout2）"
+fi
+
+# TC-14-F7（F-7）已装文件被换成指向外部的符号链接 → resync 必须拒绝且外部内容未变
+AGF7="$T14/agent-f7"
+OUT7="$T14/outside-f7"
+mkdir -p "$AGF7" "$OUT7"
+PI_AGENT_DIR="$AGF7" "$SYNC14" >/dev/null 2>&1
+printf 'ORIGINAL-OUTSIDE\n' >"$OUT7/victim.md"
+rm -f "$AGF7/docs/agents/workflow.md"
+ln -s "$OUT7/victim.md" "$AGF7/docs/agents/workflow.md"
+PI_AGENT_DIR="$AGF7" "$SYNC14" >"$T14/f7.log" 2>&1
+rcf7=$?
+if [ "$rcf7" -ne 0 ] && [ "$(cat "$OUT7/victim.md")" = ORIGINAL-OUTSIDE ]; then
+  ok "TC-14-F7 目标为符号链接 → 拒绝覆盖且外部内容未变"
+else
+  ko "TC-14-F7 未拒绝或外部被覆盖（rc=$rcf7）"
+fi
+
+# TC-14-F3（F-3）manifest 缺失 → 必须重建（不得早退而静默丢失所有权）
+AGF3="$T14/agent-f3"
+mkdir -p "$AGF3"
+PI_AGENT_DIR="$AGF3" "$SYNC14" >/dev/null 2>&1
+rm -f "$AGF3/.standard-version"
+PI_AGENT_DIR="$AGF3" "$SYNC14" >"$T14/f3.log" 2>&1
+n3=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AGF3/.standard-version" 2>/dev/null)
+if [ -f "$AGF3/.standard-version" ] && [ "${n3:-0}" -ge 13 ]; then
+  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条）"
+else
+  ko "TC-14-F3 manifest 未重建（n=${n3:-0}）"
+fi
+
+# TC-14-F8（S7 blocker）硬链接 dst → 拒绝覆盖且外部内容未变
+AGF8="$T14/agent-f8"
+OUT8="$T14/outside-f8"
+mkdir -p "$AGF8" "$OUT8"
+PI_AGENT_DIR="$AGF8" "$SYNC14" >/dev/null 2>&1
+printf 'ORIGINAL-HARDLINK\n' >"$OUT8/victim.md"
+rm -f "$AGF8/docs/agents/roles.md"
+ln "$OUT8/victim.md" "$AGF8/docs/agents/roles.md"
+PI_AGENT_DIR="$AGF8" "$SYNC14" >"$T14/f8.log" 2>&1
+rcf8=$?
+if [ "$rcf8" -ne 0 ] && [ "$(cat "$OUT8/victim.md")" = ORIGINAL-HARDLINK ]; then
+  ok "TC-14-F8 硬链接目标 → 拒绝覆盖且外部内容未变"
+else
+  ko "TC-14-F8 未拒绝或外部被写穿（rc=$rcf8）"
+fi
+
+# TC-14-F9（S7 finding 2）--allow-dirty 下工作树真源为符号链接 → 拒绝
+AGF9="$T14/agent-f9"
+WT9="$T14/wt9"
+mkdir -p "$AGF9"
+if git -C "$ROOT_DIR" worktree add --detach "$WT9" HEAD >/dev/null 2>&1; then
+  ln -sf /etc/hosts "$WT9/docs/agents/roles.md"
+  if PI_AGENT_DIR="$AGF9" "$WT9/scripts/sync-standard.sh" --allow-dirty >"$T14/f9.log" 2>&1; then
+    ko "TC-14-F9 --allow-dirty 下符号链接真源未被拒"
+  elif grep -q '符号链接' "$T14/f9.log"; then
+    ok "TC-14-F9 --allow-dirty 下工作树符号链接真源 → 拒绝"
+  else
+    ko "TC-14-F9 被拒但原因不是符号链接"
+  fi
+  git -C "$ROOT_DIR" worktree remove --force "$WT9" >/dev/null 2>&1 || true
+else
+  ko "TC-14-F9 无法建立临时 worktree"
+fi
+
+# TC-14-F10（S7 finding 3）映射重复 dst → 拒绝（防 last-wins 掩盖映射错误）
+AGF10="$T14/agent-f10"
+mkdir -p "$AGF10"
+printf 'docs/agents/roles.md\tdocs/agents/roles.md\ndocs/agents/roles.md\tdocs/agents/roles.md\n' >"$T14/map-dup.txt"
+if STANDARD_MAP="$T14/map-dup.txt" PI_AGENT_DIR="$AGF10" "$SYNC14" >"$T14/f10.log" 2>&1; then
+  ko "TC-14-F10 重复 dst 未被拒"
+elif grep -q '重复 dst' "$T14/f10.log"; then
+  ok "TC-14-F10 映射重复 dst → 拒绝"
+else
+  ko "TC-14-F10 被拒但原因不是重复 dst"
+fi
+
+rm -rf "$T14"
+
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
+printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
   exit 1

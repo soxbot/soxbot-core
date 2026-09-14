@@ -1,0 +1,9 @@
+# 去项目化替换清单（B7：只列具体字面量，不做正则泛化）
+# 左侧 = 项目专有字面量；右侧 = 标准正文中的占位符/替代表述
+# 判据：Epic AC-E10（全局副本不得含左列字面量，身份/邮箱豁免）
+soxbot/soxbot-core	<OWNER>/<REPO>
+git@github.com:soxbot/soxbot-core.git	<REMOTE_URL>
+soxbot-core	本项目
+# 豁免（2A：身份与邮箱全局保留，视为合法）
+# liangbo-odn	（豁免）
+# liangbo@onedotnet.com	（豁免）

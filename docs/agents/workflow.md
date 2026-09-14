@@ -167,6 +167,8 @@ subagent({ agent: "issue-reviewer", task: "评审 https://github.com/<owner>/<re
 
 ### S8 合并归档
 
+- **合并前必须检查关联 Issue 的 open 依赖评论**（含并行会话 / Epic 级 / 外部评审输入）；**存在未决的合并前要求时不得合并**——即使本 Issue 的 S6/S7 已通过。（教训：Issue #8 在 PR #11 合并前 30 分钟收到「合并前必办清单」而未读，导致返工。）
+
 | 项 | 内容 |
 | ---- | ------ |
 | 执行者 | 主 Agent |

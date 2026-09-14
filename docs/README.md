@@ -16,7 +16,9 @@
 
 仓库级模板（**非 GitHub Actions**）：`../.github/ISSUE_TEMPLATE/`（epic / feature / bug）、`../.github/pull_request_template.md`。
 
-> 本套工作流同时安装在用户级全局位置（`~/.pi/agent/AGENTS.md` 与 `~/.pi/agent/docs/agents/`、`~/.pi/agent/agents/`），对**所有项目**生效；本项目 `docs/` 是它的项目化实例，项目内容优先。
+> 本套工作流的**唯一真源在本仓 `docs/`**；用户级全局位置（`~/.pi/agent/AGENTS.md`、`docs/agents/`、`docs/principles/`、`agents/`）是**机械生成的派生副本**。
+> 生成：`scripts/sync-standard.sh`；**一致性判定**：`scripts/check-standard-drift.sh` → `scripts/gate.sh standard`（**drift-check 为准入判据**）。
+> 改完真源必须重新同步，否则 `gate.sh standard` 失败——这是**设计意图**。契约见 [agents/standard-sync.md](agents/standard-sync.md)。
 
 ## agents/ 文档清单
 

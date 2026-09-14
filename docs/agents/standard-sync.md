@@ -16,17 +16,20 @@
 | `docs/agents/task-tracking.md` | `docs/agents/task-tracking.md` |
 | `docs/agents/git-conventions.md` | `docs/agents/git-conventions.md` |
 | `docs/agents/standard-sync.md`（本文件） | `docs/agents/standard-sync.md` |
-| `docs/principles/red-lines.md` | `docs/agents/red-lines.md` |
+| `docs/agents/AGENTS.global.md` | `AGENTS.md` |
+| `docs/principles/red-lines.md` | `docs/principles/red-lines.md` |
+| `.pi/agents/*.md`（4 个角色） | `agents/*.md` |
 
 映射表（唯一清单）：[`scripts/standard-map.txt`](../../scripts/standard-map.txt)（TAB 分隔；`#` 开头为注释）。
 
-**`AGENTS.md` 刻意不在映射内**：项目 `AGENTS.md` 是"项目落地与索引"，全局 `~/.pi/agent/AGENTS.md` 是"通用标准正文"——二者是**不同文档**，按设计**不逐字节相同**。
+**全局 `AGENTS.md` 也有源**：**源 = `docs/agents/AGENTS.global.md` → 生成物 = `AGENTS.md`**（见上表首行）。
+项目根 `AGENTS.md` **不是**该映射的目标——它是"项目增量 + 引用"（去重后不重复通用条款正文，见 Epic #7 §4.1 Z5(a)）。
 
 **项目专有值不进标准**：**remote / 仓库路径 / 项目名**属项目专有，写在**该项目的 `AGENTS.md`**；标准正文用 `<REMOTE_URL>` 等占位。
 **身份默认值例外（业主裁定 A，2026-09-13）**：`user.name` / `user.email` 的"**本机默认**"**可保留**在标准中——它是新项目 `git init` 的实用信息；真实值仍以该项目 `AGENTS.md` 为准。机械判据（AC-6）：
 
 ```bash
-grep -rnE "soxbot-core|git@github.com:soxbot" "$HOME/.pi/agent/docs/agents/"   # 必须无输出
+grep -rnE "<PROJECT>|<REMOTE_HOST>" "$HOME/.pi/agent/docs/agents/"   # 必须无输出（真实字面量见 scripts/standard-replacements.txt）
 ```
 
 ## 2. 两条硬规矩
@@ -62,6 +65,10 @@ scripts/gate.sh standard               # 门禁形式（见 §4）
 - **映射路径校验**：`src`/`dst` 拒绝**绝对路径**、任何 **`..` 分量**、含 **TAB/换行**的值；越界写入与越界读取都会在**写盘前**被拒绝。
 - **为什么用提交对象而非工作区文件**：工作区可能含未提交改动；若按工作区取哈希，清单会声称一个**实际不存在的来源**（Issue #8 的 S6/F3 实例）。→ 因此 `sync-standard.sh` **默认拒绝**在真源有未提交改动时同步；确需时用 `--allow-dirty`（清单记 `allow_dirty=1` 并告警）。
 - **备份**：每次同步前把将被覆盖的全局文件备份到 `$AGENT_DIR/.standard-backup-<时间戳>-<PID>/`（含 `PID` 是为了同秒多次同步产生**独立**备份目录，否则早先版本会被覆盖丢失）；**`.standard-version` 一并备份**（便于连同溯源一起回滚）。
+- **manifest 不是安全边界（S7 结论）**：伪造 manifest 只能把**映射 dst 路径**纳入"自有"（A3 放行），且 `--uninstall` 的删除受 `rm_owned` 双守卫限制在 `AGENT_DIR` 内——**前提是攻击者已可写 `AGENT_DIR`**，故**不构成权限升级链**。
+- **链接与 TOCTOU（S6/S7）**：拷贝**拒绝符号链接与硬链接（nlink>1）目标**；写入采用
+- **临时文件 + rename**（`rename` 只替换目录项、**不写穿 inode**），据此收窄"断言与写入之间被替换"的竞态窗口，
+  并使单文件写入**原子**（不再有部分写入的中间态）。残留竞态为本地门禁的固有边界。
 - **回滚**：从最近一次备份目录拷回，或 `git revert` 对应提交后重新同步。
 - **界内"看似越界"的值（n6 备忘）**：`dst` 中的 `~` **不会**展开（纯字符串拼接），`..\..\win.txt` 在 POSIX 下只是**字面文件名**——二者落点都在 `$AGENT_DIR` **界内**，不构成逃逸。真正的逃逸向量只有**绝对路径**与 **`..` 分量**，两者均已拒绝并有负向用例（TC-8-11~14）。
 
