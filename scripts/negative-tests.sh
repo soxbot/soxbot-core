@@ -727,7 +727,7 @@ if grep -q '草稿目录' "$ROOT_DIR/docs/tasks/issue-14.md" &&
   grep -q 'workflow-draft' "$ROOT_DIR/docs/tasks/issue-14.md" &&
   grep -E '已删除|已迁移|书面豁免' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1 &&
   ! grep -F '本机**不存在**' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1; then
-  ok "TC-14-12 草稿目录处置与实测一致并留痕（B6；实测存在=$( [ -e "$HOME/dev/soxbot-core-workflow-draft" ] && echo yes || echo no )）"
+  ok "TC-14-12 草稿目录处置与实测一致并留痕（B6；实测存在=$([ -e "$HOME/dev/soxbot-core-workflow-draft" ] && echo yes || echo no)）"
 else
   ko "TC-14-12 草稿目录处置未留痕（B6）"
 fi
@@ -865,7 +865,10 @@ sed -n '/^nlink() {/,/^}/p' "$SYNC17" >"$NL17"
 if [ -s "$NL17" ]; then
   printf 'x\n' >"$T17/a"
   ln "$T17/a" "$T17/b"
-  NL_OUT="$(. "$NL17"; nlink "$T17/b")"
+  NL_OUT="$(
+    . "$NL17"
+    nlink "$T17/b"
+  )"
   NL_LINES="$(printf '%s\n' "$NL_OUT" | wc -l | tr -d ' ')"
   if [ "$NL_LINES" -eq 1 ] && [ "$NL_OUT" -eq 2 ] 2>/dev/null; then
     ok "TC-17-1a nlink() 单值整数（=$NL_OUT，行数=$NL_LINES）"
@@ -908,7 +911,7 @@ if grep -q '草稿目录' "$ROOT_DIR/docs/tasks/issue-14.md" &&
   grep -E '已删除|已迁移|书面豁免' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1 &&
   ! grep -F '本机**不存在**' "$ROOT_DIR/docs/tasks/issue-14.md" >/dev/null 2>&1 &&
   grep -q 'workflow-draft' "$ROOT_DIR/docs/tasks/issue-14.md"; then
-  ok "TC-17-2 B6 行已更正（实测存在=$( [ -e "$HOME/dev/soxbot-core-workflow-draft" ] && echo yes || echo no )；处置留痕）"
+  ok "TC-17-2 B6 行已更正（实测存在=$([ -e "$HOME/dev/soxbot-core-workflow-draft" ] && echo yes || echo no)；处置留痕）"
 else
   ko "TC-17-2 B6 行未更正或未留痕（B6 / F-2）"
 fi
@@ -978,9 +981,18 @@ grep -q 'SUMMARY 末行原文' "$ROOT_DIR/docs/tasks/issue-17.md" 2>/dev/null &&
 bind17=0
 for id17 in A1 A2 A3 A4 A5 A6 A7; do
   line17="$(grep -E "^\| $id17 \|" "$ROOT_DIR/docs/tasks/issue-17.md" 2>/dev/null)"
-  if [ -z "$line17" ]; then bind17=1; break; fi
-  if ! printf '%s\n' "$line17" | grep -qE '\| *(已实现|已验收|豁免) *\| *TC-17-[0-9]+ *\|'; then bind17=1; break; fi
-  if printf '%s\n' "$line17" | grep -qE '待办|待填'; then bind17=1; break; fi
+  if [ -z "$line17" ]; then
+    bind17=1
+    break
+  fi
+  if ! printf '%s\n' "$line17" | grep -qE '\| *(已实现|已验收|豁免) *\| *TC-17-[0-9]+ *\|'; then
+    bind17=1
+    break
+  fi
+  if printf '%s\n' "$line17" | grep -qE '待办|待填'; then
+    bind17=1
+    break
+  fi
 done
 if [ -n "$sum17" ] && [ -n "$list17" ] && [ "$sum17" -gt "$list17" ] && [ "$f17" -eq 1 ] && [ "$bind17" -eq 0 ]; then
   ok "TC-17-7 SUMMARY 位于用例清单之后（第 $sum17 行 > 第 $list17 行；AC-17-3 可达）+ F-6 已登记 + 承载表 A1–A7 逐行绑定"
@@ -1087,9 +1099,18 @@ fi
 bind13=0
 for id13 in A1 A2 A3 A4 A5 A6 A7; do
   line13="$(grep -E "^\| $id13 \|" "$AC13" 2>/dev/null)"
-  if [ -z "$line13" ]; then bind13=1; break; fi
-  if ! printf '%s\n' "$line13" | grep -qE '\| *(已实现|已验收|豁免) *\| *TC-13-[0-9]+ *\|'; then bind13=1; break; fi
-  if printf '%s\n' "$line13" | grep -qE '待办|待填'; then bind13=1; break; fi
+  if [ -z "$line13" ]; then
+    bind13=1
+    break
+  fi
+  if ! printf '%s\n' "$line13" | grep -qE '\| *(已实现|已验收|豁免) *\| *TC-13-[0-9]+ *\|'; then
+    bind13=1
+    break
+  fi
+  if printf '%s\n' "$line13" | grep -qE '待办|待填'; then
+    bind13=1
+    break
+  fi
 done
 if [ "$bind13" -eq 0 ]; then
   ok "TC-13-7 issue-13.md 承载表 A1–A7 逐行绑定且非占位"
@@ -1131,8 +1152,10 @@ bk_ok() { # $1=PI_AGENT_DIR；返回 0 = 合格
   [ -z "$d" ] || [ -d "$d" ]
 }
 
-A23a="$T23/fresh"; mkdir -p "$A23a"
-out23a="$(PI_AGENT_DIR="$A23a" "$SYNC" 2>&1)"; rc23a=$?
+A23a="$T23/fresh"
+mkdir -p "$A23a"
+out23a="$(PI_AGENT_DIR="$A23a" "$SYNC" 2>&1)"
+rc23a=$?
 if [ "$rc23a" -eq 0 ] && bk_ok "$A23a"; then
   ok "TC-23-1 全新安装：backup_dir 为空或真实存在（AC-BK-1）"
 else
@@ -1144,10 +1167,12 @@ else
   ok "TC-23-3 未产生备份时摘要不含「备份: <路径>」（AC-BK-3）"
 fi
 
-A23b="$T23/overwrite"; mkdir -p "$A23b"
+A23b="$T23/overwrite"
+mkdir -p "$A23b"
 PI_AGENT_DIR="$A23b" "$SYNC" >/dev/null 2>&1
-printf '\n篡改注入\n' >>"$A23b/docs/agents/roles.md"   # 制造"将被覆盖"的变更项
-out23b="$(PI_AGENT_DIR="$A23b" "$SYNC" 2>&1)"; rc23b=$?
+printf '\n篡改注入\n' >>"$A23b/docs/agents/roles.md" # 制造"将被覆盖"的变更项
+out23b="$(PI_AGENT_DIR="$A23b" "$SYNC" 2>&1)"
+rc23b=$?
 d23b="$(grep '^backup_dir=' "$A23b/.standard-version" 2>/dev/null | cut -d= -f2-)"
 n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)"
 if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
@@ -1156,7 +1181,8 @@ else
   ko "TC-23-2 覆盖式同步未记有效备份（rc=$rc23b，d='$d23b'，备份内篡改副本=${n23b:-0}）"
 fi
 
-A23c="$T23/dangling"; mkdir -p "$A23c"
+A23c="$T23/dangling"
+mkdir -p "$A23c"
 printf 'backup_dir=%s\n' "$A23c/.standard-backup-nonexistent" >"$A23c/.standard-version"
 if bk_ok "$A23c"; then
   ko "TC-23-4 判定恒真：悬空 backup_dir 未被识破（AC-BK-4）"
@@ -1210,18 +1236,22 @@ MX_SPEC='63|check_rel()
 MX_FILE="${ROOT_DIR}/docs/principles/threat-matrix.md"
 mx_check() { # $1=matrix $2=script → 输出 "MISMATCH=n UNCOVERED=n STALE=n BASE=0|1"
   local mx="$1" sc="$2" r ln en sub refs total mism=0 unc=0 stale=0 base=0 decl act
-  refs="$(grep -oE '`[^`]*`' "$mx" | grep -v 'check-standard-drift\.sh:' \
-          | grep -oE ':[0-9]+(-[0-9]+)?(/[0-9]+(-[0-9]+)?)*' \
-          | sed 's/^://' | tr '/' '\n' | sort -u)"
-  total="$(wc -l < "$sc")"
+  refs="$(grep -oE '`[^`]*`' "$mx" | grep -v 'check-standard-drift\.sh:' |
+    grep -oE ':[0-9]+(-[0-9]+)?(/[0-9]+(-[0-9]+)?)*' |
+    sed 's/^://' | tr '/' '\n' | sort -u)"
+  total="$(wc -l <"$sc")"
   for r in $refs; do
     printf '%s\n' "$MX_SPEC" | cut -d'|' -f1 | grep -qxF "$r" || unc=$((unc + 1))
   done
   while IFS='|' read -r r sub; do
     [ -n "$r" ] || continue
     printf '%s\n' "$refs" | grep -qxF "$r" || stale=$((stale + 1))
-    ln="${r%%-*}"; en="${r##*-}"
-    if [ "$en" -gt "$total" ]; then mism=$((mism + 1)); continue; fi
+    ln="${r%%-*}"
+    en="${r##*-}"
+    if [ "$en" -gt "$total" ]; then
+      mism=$((mism + 1))
+      continue
+    fi
     if ! sed -n "${ln}p" "$sc" | grep -qF -- "$sub"; then mism=$((mism + 1)); fi
   done <<EOF
 $MX_SPEC
@@ -1256,7 +1286,10 @@ fi
 mx_self() { # $1=matrix → OK / MISMATCH / NOANCHOR
   local mx="$1" d c z
   d="$(grep -oE 'self-sha256 = [0-9a-f]{64}' "$mx" | head -1 | grep -oE '[0-9a-f]{64}')"
-  [ -n "$d" ] || { printf 'NOANCHOR\n'; return 0; }
+  [ -n "$d" ] || {
+    printf 'NOANCHOR\n'
+    return 0
+  }
   z="$(printf '0%.0s' $(seq 64))"
   c="$(sed "/self-sha256 = /s/$d/$z/" "$mx" | shasum -a 256 | awk '{print $1}')"
   if [ "$d" = "$c" ]; then printf 'OK\n'; else printf 'MISMATCH\n'; fi
@@ -1281,8 +1314,6 @@ else
   ok "TC-26-3-S1 自锚非恒真：人为篡改被检出（$mxs2）"
 fi
 
-
-
 # ════════════════ TC-Y-1..TC-Y-13：Issue #35 M1a 任务台账收口 ════════════════
 # 判据主体：scripts/check-task-ledger.sh（AC-Y-1..AC-Y-9 / 11 / 12 / 13）
 # 退役工具：scripts/retire-epic3-sections.sh（幂等；AC-Y-11 第二半句）
@@ -1294,7 +1325,8 @@ LEDG="$ROOT_DIR/docs/tasks/issue-3.md"
 BODYF=""
 if timeout 90 gh issue view 3 --json body -q .body >"$T_Y/body.md" 2>/dev/null; then BODYF="$T_Y/body.md"; fi
 
-out_y="$("$CTL" 2>&1)"; rc_y=$?
+out_y="$("$CTL" 2>&1)"
+rc_y=$?
 if [ "$rc_y" -eq 0 ] && printf '%s\n' "$out_y" | grep -q '^LEDGER CHECK SUMMARY  passed=13 failed=0$'; then
   ok "TC-Y-1 判定脚本全绿（passed=13 failed=0；含 AC-Y-1/1b/2/5/7）"
 else
@@ -1349,8 +1381,10 @@ else
 fi
 
 CASE="TC-Y-6（幂等）"
-"$CTL" >"$T_Y/i1.txt" 2>&1; ir1=$?
-"$CTL" >"$T_Y/i2.txt" 2>&1; ir2=$?
+"$CTL" >"$T_Y/i1.txt" 2>&1
+ir1=$?
+"$CTL" >"$T_Y/i2.txt" 2>&1
+ir2=$?
 if [ "$ir1" = "$ir2" ] && cmp -s "$T_Y/i1.txt" "$T_Y/i2.txt"; then
   ok "TC-Y-6a 判定脚本幂等（两次 rc=$ir1/$ir2 且输出逐字节一致）"
 else
@@ -1370,15 +1404,18 @@ fi
 
 CASE="TC-Y-8（离线降级语义）"
 mkdir -p "$T_Y/bin"
-printf '#!/bin/sh\nexit 127\n' >"$T_Y/bin/gh"; chmod +x "$T_Y/bin/gh"
-PATH="$T_Y/bin:$PATH" "$CTL" >"$T_Y/o8a.txt" 2>&1; rc8a=$?
+printf '#!/bin/sh\nexit 127\n' >"$T_Y/bin/gh"
+chmod +x "$T_Y/bin/gh"
+PATH="$T_Y/bin:$PATH" "$CTL" >"$T_Y/o8a.txt" 2>&1
+rc8a=$?
 if [ "$rc8a" -eq 2 ]; then
   ok "TC-Y-8a gh 不可用且默认 --online → 退出码 2（fail-closed，不得算通过）"
 else
   ko "TC-Y-8a gh 不可用时未 fail-closed（rc=$rc8a，期望 2）"
 fi
 if [ -n "$BODYF" ]; then
-  PATH="$T_Y/bin:$PATH" "$CTL" --offline --body "$BODYF" >"$T_Y/o8b.txt" 2>&1; rc8b=$?
+  PATH="$T_Y/bin:$PATH" "$CTL" --offline --body "$BODYF" >"$T_Y/o8b.txt" 2>&1
+  rc8b=$?
   if [ "$rc8b" -eq 0 ] && grep -q 'AC-Y-4:.*\[NOT_VERIFIED\]' "$T_Y/o8b.txt"; then
     ok "TC-Y-8b 显式 --offline → AC-Y-4 记 NOT_VERIFIED，其余照判（rc=0）"
   else
