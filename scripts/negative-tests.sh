@@ -862,7 +862,10 @@ else
 fi
 
 # TC-17-1（AC-17-1）nlink() 必须返回**单个纯整数**（从脚本中提取真实函数求值）
-T17="$(mktemp -d)" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
+T17="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
 printf 'x\n' >"$T17/a"
 ln "$T17/a" "$T17/b"
 nf="$(sed -n '/^nlink() {/,/^}/p' "$ROOT_DIR/scripts/sync-standard.sh")"
