@@ -394,7 +394,10 @@ fi
 # Issue #8 —— 标准同步 / 漂移检查：负向与回归用例（全部在临时 PI_AGENT_DIR 内）
 # ============================================================================
 printf '\n── Issue #8: 标准同步与漂移检查 ──\n'
-STD_TMP="$(mktemp -d)" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
+STD_TMP="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
 STD_AGENT="${STD_TMP}/agent"
 mkdir -p "$STD_AGENT"
 SYNC="${ROOT_DIR}/scripts/sync-standard.sh"
@@ -439,7 +442,10 @@ else
 fi
 
 # TC-8-5 --dry-run 不得写盘
-STD2="$(mktemp -d)/agent" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
+STD2="$(mktemp -d)/agent" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
 mkdir -p "$STD2"
 PI_AGENT_DIR="$STD2" "$SYNC" --dry-run >"$STD_TMP/s5.log" 2>&1 || true
 if [ -z "$(find "$STD2" -type f 2>/dev/null | head -n 1)" ]; then
@@ -617,7 +623,10 @@ rm -rf "$STD_TMP" "$(dirname "$STD2")" 2>/dev/null || true
 # Issue #14 —— 标准机制补全：A1–A6 / B1–B7 / C1 的行为用例（临时 PI_AGENT_DIR）
 # ============================================================================
 printf '\n── Issue #14: 标准机制补全 ──\n'
-T14="$(mktemp -d)" || { printf 'ERROR: mktemp 失败\n' >&2; exit 1; }
+T14="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 1
+}
 AG14="$T14/agent"
 mkdir -p "$AG14"
 SYNC14="$ROOT_DIR/scripts/sync-standard.sh"
