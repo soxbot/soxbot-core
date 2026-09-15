@@ -172,7 +172,7 @@ LC_ALL=C bash <脚本>   # C locale
 | ------ | ---------- | ---------- |
 | 判定行 | 正则 `^\[(PASS\|FAIL)\]` | 两种 locale 下**逐行相等**（`diff` 为空） |
 | 跳过行 | 正则 `^[[:space:]]*· .*跳过` | 两种 locale 下**逐行相等**（`diff` 为空） |
-| 汇总计数 | 如 `… SUMMARY passed=N failed=M` | **允许不同**：差异须先归因到**平台绑定**（例：macOS 无 GNU `timeout` → 4 条 TC 恒跳过 → `passed=110`；有 `timeout` 的平台为 `111`），归因成立则不算回归 |
+| 汇总计数 | 如 `… SUMMARY passed=N failed=M` | **跨平台复跑时允许不同**：差异须先归因到**平台绑定**（例：macOS 无 GNU `timeout` → 4 条 TC 恒跳过 → `passed=110`；有 `timeout` 的平台为 `111`），归因成立则不算回归 |
 
 即**一致性以「判定行逐行 + 跳过行逐行」为准**；跨机复跑必须**同机同平台**（见 Issue #43 AC-7 平台绑定）。
 

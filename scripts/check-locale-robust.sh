@@ -204,13 +204,14 @@ printf 'INFO  判据模式（C locale 字节级 ERE） = %s\n' "${PATTERN}"
 # 原因：本脚本会被「按设计在脏树 / 临时 worktree 内运行既有门禁」的用例调用
 #        （如 negative-tests 的 TC-AC3-2 会用 stub_gate 改写 gate.sh 后跑 gate.sh all）。
 #        若把「脏树」判为 FAIL，则 locale-robust 在那些场景下恒红，并使 gate.sh 三态计数移位。
-#        故降级为 WARN：判定只由 AC-1（violations）与 AC-5（负例）决定。
+#        原则线：**「能判定但脏」→ `[WARN]`（不参与判定）；「无法判定」（git 缺失/status 失败）→ fail-closed。**
+#        判定主体始终只有 AC-1（violations）与 AC-5（负例）。
 if ! command -v git >/dev/null 2>&1; then
-  printf '[WARN] 工作区状态：git 不可用，跳过脏树提示（不影响判定）\n'
+  bad '工作区状态：git 不可用 → fail-closed（无法判定状态，属异常环境）'
 else
   DIRTY=""
   if ! DIRTY="$(cd "${ROOT}" && git status --porcelain 2>&1)"; then
-    printf '[WARN] 工作区状态：git status 执行失败，跳过脏树提示（不影响判定）\n'
+    bad '工作区状态：git status 执行失败 → fail-closed（无法判定状态，属异常环境）'
   elif [ -n "${DIRTY}" ]; then
     printf 'DIRTY（git status --porcelain）:\n%s\n' "${DIRTY}"
     printf '[WARN] 工作区状态：不干净 —— 既有门禁（negative-tests / check-task-ledger）按设计会返回 rc=2，请先提交/清理后复跑（勿误读为 locale 假红）\n'
