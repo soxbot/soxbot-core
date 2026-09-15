@@ -66,9 +66,31 @@ flowchart LR
 | workflow.md 关键词 | `grep -c` 逐个 | `提交后`=**0**、`git status`=**0**、`语义等价`=**0**、`sync-standard.sh`=**0**、`drift`=**0** |
 | git-conventions.md | `grep -c` | `porcelain`=**0**；`自动格式化`=**1**（既有 §7 条款，AC-3 须**引用**而非复制） |
 
-### 5.2 改后（S5 / S6 回填）
+### 5.2 改后（S5 记录；`main` 侧另见 §6.2）
 
-（待填）
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| **双 locale 全量** | `LC_ALL=C bash scripts/negative-tests.sh` | **rc=0** ｜ `passed=120 failed=0 skipped=0`（基线 118 → **+2**，恰为新增 2 用例） |
+| 同上 | `bash scripts/negative-tests.sh`（默认 locale） | **rc=0** ｜ `passed=120 failed=0 skipped=0` |
+| 语法 | `bash -n scripts/negative-tests.sh` | OK |
+| 新代码 locale 合规 | `bash scripts/check-locale-robust.sh` | `passed=5 failed=0 scanned=14 **violations=0**`（全部 `${VAR}` 定界） |
+| 标准漂移（AC-4） | `bash scripts/check-standard-drift.sh` | **rc=0**（13/13 与真源一致） |
+| 静态 | `shellcheck -S warning scripts/negative-tests.sh` | **新代码 0 告警**；既有 2 条（`:878` SC1090、`:1183` SC2034）**非本次引入**，按纪律只报告不改 |
+| 新增判定行 | `grep -E 'TC-F-[45]'` | `[PASS] TC-F-4（AC-5）… porcelain=1` ｜ `[PASS] TC-F-5（AC-6）…（特征串 0 命中；同组串在 workflow.md 均 ≥1 ⇒ 探针非恒真）` |
+
+**非恒真证据（主 Agent 独立复现）**：我自己抽取判定块（**行 1821..1891**，71 行，`bash -n` OK）、自写驱动、**4 场景注入**：
+
+| 场景 | 注入 | 判定 |
+| --- | --- | --- |
+| 0 | 无（真实文件副本） | **双 PASS**（passed=2 failed=0） |
+| 1 | 删 `workflow.md` 的「语义等价」 | **仅 TC-F-4 FAIL**（报文含真实计数 `workflow.md[语义等价=0]`）⇒ 失败**精确指向**该用例 |
+| 2 | `AGENTS.global.md` 追加条款正文 | **TC-F-5 FAIL**（`实际命中[提交后必检=1 重排前=1 比对等价=1]`） |
+| 3 | 删 `AGENTS.global.md` | **TC-F-5 FAIL**（`存在=no`）⇒ **fail-closed，未假绿** |
+| 4 | 恢复 | **双 PASS** |
+
+全程在 `mktemp` 副本内操作 ⇒ **仓库 0 改动**（`git status` 0 行）。
+
+**未启用的门禁（与 Issue §5 声明一致）**：`unit` / `coverage` / `conformance` / `smoke` / `perf` / `e2e`（本 Issue 无生产代码与测试目标变更）。**覆盖率口径**：`testing-gates.md` 的 95% 阈值针对 Rust 单测；本 Issue 的替代证据 = **用例计数 118→120** + 判定行逐条 PASS + 上表注入实验。
 
 ## 6. 评审与验收记录
 
@@ -81,9 +103,14 @@ flowchart LR
 | **S2c** | 同上（极窄） | **可进入 S3** ✅（1 新 minor） | §1.2 节标题残留旧计数（已修） |
 | **S3** | 业主 | **照准** | 计数口径 **B**；AC-5 落点 **A**；版本 **不递增** |
 
-### 6.2 S6 验收 / S7 评审 / S8 归档
+### 6.2 S5 / S6 / S7 / S8
 
-（待填）
+| 阶段 | 执行者 | 记录 |
+| --- | --- | --- |
+| **S5 实现** | 主 Agent（TF-1/TF-2/TF-4）+ `coder`（TF-3） | 提交：`3484c01`（任务文档）/ `09bd43e`（TF-1）/ `c6f0d5b`（TF-2）/ **`5692da0`（TF-3，+87 行，仅 `scripts/negative-tests.sh`，0 删除）**；**先 commit 再 sync** → `sync` 同步 2/13 → `drift` rc=0 → **`git status` 0 行**（本 Issue 新纪律当场应用） |
+| S6 验收 | `test-acceptor` | （待填） |
+| S7 评审 | `pr-reviewer` | （待填） |
+| S8 归档 | 主 Agent | （待填） |
 
 ## 7. 评分台账 / 自请登记（**不掩饰**）
 
@@ -94,6 +121,9 @@ flowchart LR
 | 3 | 我第一次独立复跑**方法有误**（awk 把 `%F %T` 按空格拆分后做字符串比较 ⇒ 上界失效、09-14 条目被排除），得到第三个错误数字 | 方法错误 | ✅ 靠"结果与两方都不一致"发现，改用 epoch 比较重跑确认；已写入 §1.4 |
 | 4 | 「5 次复发」这一数值的**可能来源**：`git-conventions.md:194` 已有文本「Issue #6 期间实际发生 5 次」——v1 疑似**把它与本次窗口混记** | 归因线索 | ✅ 如实登记（本 Issue 的窗口计数与之无关） |
 
+| 5 | **我的验证脚本**抽取判定块时边界少一行（`awk` 取到 TC-F-4 的 `fi`，未取 TC-F-5 的）⇒ 一度出现"TC-F-5 未执行"的假象 | 验证方法缺陷 | ✅ 靠 `bash -n` + "应有 2 条判定行"的期望不符发现，改取**第 2 个 `fi`** 后 4 场景全部符合预期 |
+| | | | |
+
 **根因（一句话）**：**证据靠记忆而非重跑**——恰是本 Issue 所要防的"静默偏差"的同一病理。
 
 ## 8. 变更日志
@@ -101,7 +131,7 @@ flowchart LR
 | 日期 | 变更 | 依据 |
 | --- | --- | --- |
 | 2026-09-15 | 建立本文件（S4：AC/依赖图/任务表/AC↔TC 映射/基线/评审链/自请登记）；分支 `chore/47-autoformat-discipline` | Issue #47 v3 + S3 照准 |
-| | | |
+| 2026-09-15 | **S5 完成**：TF-1（`09bd43e`）TF-2（`c6f0d5b`）TF-3（`5692da0`，+87 行仅 `negative-tests.sh`）；`sync` 2/13 → `drift` rc=0；双 locale `negative-tests` **120/0/0**；主 Agent 独立复现 4 场景注入（非恒真） | Issue #47 §5/§6 计划 |
 
 ## 9. 已知限制与暴露的问题（如实登记）
 
@@ -109,7 +139,9 @@ flowchart LR
 2. **长期证据可复现性弱**：窗口内 10 个提交中**仅 `ffe8ce7` 在 `main` 上**，其余位于已删分支或**仅存悬空对象**；⇒ 长期证据应以 **PR 页面**为准（本条本身也是本 Issue 主题的实例）。
 3. **仓库卫生（本 Issue 之外，已暴露）**：本地 4 个已合并分支未删（`chore/14-standard-mechanism`、`chore/4-workspace-skeleton`、`chore/8-standard-sync`、`fix/17-post-merge-remediation`）；远端仍留 `fix/17-post-merge-remediation`（按 `git-conventions.md §2` 合并后应删）。
 4. **实现者分工**：TF-1/TF-2/TF-4 由主 Agent 执行（子代理被禁止改 `docs/agents/**`），故本 Issue 的**主体实现不经 `coder`**；TF-3 为 `coder` 唯一任务。
-5. **TF-3 的运行环境**：`coder` 继承默认模型 ⇒ 本次运行在**新切换的 `jingyuan`（openai-completions）**路径上（业主未要求钉模型；如实登记，避免与"模型实验"混合判断）。
+5. **注入证据的强度边界（TF-3 报告 R-3）**：coder 的注入实验是「**判定代码级**」（抽取判定块 + 篡改输入），**不是**「全量套件级」（篡改仓库 → 全量转红）。主 Agent 已独立复现同一方法（见 §5.2）。若 S6 验收要求更强证据，配方为：临时 worktree 内 ① 拷入本提交的脚本 ② 篡改 `workflow.md` 并提交 ③ 用 `PI_AGENT_DIR=<临时全局目录> sync-standard.sh` 使 drift 不连带假红 ④ 跑全量 ⇒ 预期 `failed=1` 且恰为 `TC-F-4`（成本 ≈ 3.5 分钟）。
+6. **AC-6 的覆盖面残余（TF-3 报告 R-4）**：Issue §3 AC-6 的判据文字还提到「**也不得把正文复制进 `AGENTS.md` 索引**」，而 Issue §5 给 TC-F-5 的落点只有 `AGENTS.global.md` ⇒ **仓库根 `AGENTS.md` 未被机械断言覆盖**（现状实测 `提交后必检`=0 / `比对等价`=0 / `提交后自动格式化的处置`=0，故当前无实际违反）。coder **未擅自扩面**，如实登记；是否补断言由后续 Issue 决定。
+7. **TF-3 的运行环境**：`coder` 继承默认模型 ⇒ 本次运行在**新切换的 `jingyuan`（openai-completions）**路径上（业主未要求钉模型；如实登记，避免与"模型实验"混合判断）。
 
 ## 10. 排除项（Out of scope）
 
