@@ -72,7 +72,7 @@ flowchart LR
 | 2026-09-15 | AC-1 机械判据（TT-1） | 见 AC-1 唯一命令 | **命中 = 0**（rc=1 from grep = 无命中） | coder |
 | 2026-09-15 | `bash -n` 语法 | `bash -n scripts/negative-tests.sh` | **OK（rc=0）** | coder |
 | 2026-09-15 | 全量负例套件（TT-1..3） | `LC_ALL=C bash scripts/negative-tests.sh`（**干净树**，3m03s） | 首次：`passed=112 failed=2 skipped=0` **rc=1**（TC-X-7/X-8 —— **因果已定位**：文档已改但**尚未 `sync`** → `drift` 红 → TC-X-7/8 依设计失败）；`sync` 后复跑：**rc=0**，`passed=114 failed=0 skipped=0`，跳过行 **0**，FAIL 行 **0** | coder |
-| 2026-09-15 | 4 条此前恒跳过的 TC | `grep -E '^\[(PASS | FAIL)\].*TC-Y-(6b\|8b\|10a\|10b)'` | **4/4 `[PASS]`**（TC-Y-6b / TC-Y-8b / TC-Y-10a / TC-Y-10b，macOS 首次真正执行） | coder |
+| 2026-09-15 | 4 条此前恒跳过的 TC | `grep -E '^\[(PASS\|FAIL)\].*TC-Y-(6b\|8b\|10a\|10b)'` | **4/4 `[PASS]`**（TC-Y-6b / TC-Y-8b / TC-Y-10a / TC-Y-10b，macOS 首次真正执行） | coder |
 | 2026-09-15 | 跨 Issue 闸门 locale-robust | `bash scripts/check-locale-robust.sh` | **rc=0**，`violations=0`（passed=5 failed=0 scanned=13） | coder |
 | 2026-09-15 | `sync` + `drift` 复检（TT-3 改文档后） | `bash scripts/sync-standard.sh` → `bash scripts/check-standard-drift.sh` | sync rc=0（1/13 文件）；drift **OK（13 个文件与真源一致）rc=0** | coder |
 | 2026-09-15 | AC-3 退出码语义（源码抽取对照） | 抽取**真实尾行**（`:1713`+）以 FAIL/SKIPPED 组合执行 | FAIL=0,SKIPPED=0→**0**；FAIL=1,SKIPPED=2→**1**；FAIL=0,SKIPPED=2→**2**；FAIL=3→**1** | coder |
@@ -93,12 +93,17 @@ flowchart LR
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 |------|------|------|------|--------|
 | 2026-09-15 | S2（评审期） | **主 Agent 自请登记（过程事实，不计扣分）**：v1 的 `passed=111` 是**从 #43 照抄的未实测数字**（实为 `110+4=114`），由 S2 的 F3 订正。**该错误最初由我在 #43 的 TL-3 写入 `testing-gates.md:175`**，且**逃过了 #43 的 S6/S7/S7b 三道门禁**（它们验判据与门禁、未验文档示例里的算术）→ 属**真实逃逸**，如实登记 | **0**（自请登记） | 主 Agent |
+| 2026-09-15 | S5（证据采集） | **主 Agent 自请登记（过程事实，不计扣分）**：我做 AC-6「有 `timeout`」侧实验时，首次的假垫片是 `exec "$@"` —— **既忽略 `timeout` 的 `<秒>` 首参**（把 `90` 当命令执行 → rc=127 → 4 条跳过）**又不实现超时语义**（致 `TC-13-1/13-2` FAIL）⇒ 我一度据其得出「两环境不一致」的**错误中间结论**。**该结果是我夹具的缺陷、不是实现缺陷**；重做为忠实垫片（真正计时 + `143→124` 映射，且**先自测与 GNU 语义一致**）后两侧一致。教训：**模拟平台语义的夹具，必须先对其自身做语义自测**再用于判定 | **0**（自请登记） | 主 Agent |
 
 ## 8. 变更日志
 
 | 时间 | 变更 | 原因 |
-|------|------|------|
+| ------ | ------ | ------ |
 | 2026-09-15 | 创建任务文档（S4）：AC 摘要 / 依赖图 / 任务清单（含验收人）/ AC↔TC↔任务映射 / 基线采集与锚点定位 / 评审记录 / 评分台账 | Issue 立案 + S2 修净至 v2 + S3 业主批准 |
+| 2026-09-15 | **TT-1 完成**（`fd6200c`）：`:1341` 取正文改用 `scripts/run-with-timeout.sh`（保留 90s；124/透传契约不变） | S5（`coder` 产出、主 Agent 复核） |
+| 2026-09-15 | **TT-2 完成**（`c8ce77a`）：stderr 捕获并打印（`BODY_ERR="$(… 2>&1 >"…body.md")"` + `BODY_WHY` 带 rc 与 stderr 首行） | S5 |
+| 2026-09-15 | **TT-3 完成**（`9cf35c3`）：`SUMMARY` **行尾**追加 `skipped=%s`（单行、行号关系不变）；4 处跳过经统一 helper 打印原因并计数；**`skipped>0 → exit 2`**（FAIL 优先 exit 1）；**同步 `testing-gates.md` 过时示例**（按 S3 裁定删数字只留机制）+ `sync` + `drift OK` | S5 |
+| 2026-09-15 | **TT-4 完成（主 Agent 采证）**：改后 **114/0/0**（跳过 0）｜**AC-6 双环境元组相等**｜**注入实验** rc=2 / `skipped=4` / 原因可见（AC-2/3/4）｜AC-1 = 0｜跨 Issue 闸门 `violations=0`｜`drift OK` | S5-4 |
 | 2026-09-15 | **TT-1/TT-2/TT-3 落地**：`fd6200c`（TT-1 包装）/ `c8ce77a`（TT-2 非静默）/ `9cf35c3`（TT-3 skipped + exit 2 + 文档）；§3/§4/§5 回写证据；本行所在提交 = 任务文档回写 | coder 执行 TT-1..TT-3（S5） |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
