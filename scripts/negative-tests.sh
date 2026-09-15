@@ -1804,6 +1804,92 @@ fi
 
 rm -rf "${T_Z}"
 
+# ════════════ TC-F-4 / TC-F-5：Issue #47 提交后自动格式化纪律（文档机械断言）════════════
+# 背景（Issue #47 §1）：pi-lens 的自动重排 / 自动修正会发生在 `git commit` **之后**，
+#   制造「被验证产物 ≠ 被提交产物」的静默偏差。TF-1 / TF-2 已把处置纪律写入
+#   `docs/agents/workflow.md`（独立小标题「### 提交后自动格式化的处置（强制）」）与
+#   `docs/agents/git-conventions.md`（§7「提交后工作区必须为空」）。
+#   AC-5：把「条款存在」钉成**关键词计数**断言（防条款被后续编辑**静默删除**）。
+#   AC-6：**反向**断言 —— 条款正文**不得**进 `docs/agents/AGENTS.global.md`
+#         （该文件是**仓库真源**，只以链接引用 workflow.md；生成物是全局副本 ~/.pi/agent/AGENTS.md）。
+# 三条纪律：
+#   1) 变量引用一律 `${VAR}` 定界（scripts/check-locale-robust.sh 禁「裸 `$VAR` 紧邻非 ASCII」）；
+#   2) 探针须**自证有鉴别力**：TC-F-5 的「0 命中」若探针认不出条款正文，就是恒真断言
+#      ⇒ 同一组特征串在 workflow.md 上必须 ≥ 1；
+#   3) 计数为 0 / 文件缺失时**打印实际计数**（不打印「命中 / 未命中」这类无信息量文案）。
+# 位置说明：本文件按 Issue 顺序追加分组，故 #47 紧随 #39（TC-Z）之后、SUMMARY 之前。
+CASE="TC-F-4（AC-5·关键词计数）"
+printf '\n===== %s：两处条款关键词计数（防条款被静默删除）=====\n' "${CASE}"
+
+WF47="${ROOT_DIR}/docs/agents/workflow.md"
+GC47="${ROOT_DIR}/docs/agents/git-conventions.md"
+AG47="${ROOT_DIR}/docs/agents/AGENTS.global.md"
+
+# 关键词清单：**每行一个**（含空格的 `git status` 用逐行读，不做词拆分）
+F47_WF_KEYS='提交后
+git status
+语义等价
+sync-standard.sh
+drift'
+# AC-6 的条款正文特征串（**条款独有**：现行 AGENTS.global.md 中 0 命中，见 Issue #47 §5.1 基线）
+F47_AG_KEYS='提交后必检
+重排前
+比对等价
+提交后自动格式化的处置'
+
+# 字面（-F）计数：文件缺失 / 读取失败 → 0（判定在外层，绝不静默）
+f47_count() { # $1=文件 $2=字面子串 → stdout=非负整数
+  local n
+  n="$(grep -c -F -- "$2" "$1" 2>/dev/null || true)"
+  case "${n:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "${n}" ;;
+  esac
+}
+
+# 逐行关键字的计数扫描：stdout 每行 `关键字=计数`
+f47_scan() { # $1=文件 $2=关键字（每行一个）→ stdout "关键字=计数"
+  local f="$1" kw n
+  printf '%s\n' "$2" | while IFS= read -r kw; do
+    [ -n "${kw}" ] || continue
+    n="$(f47_count "${f}" "${kw}")"
+    printf '%s=%s\n' "${kw}" "${n}"
+  done
+}
+
+F47_WF_SCAN="$(f47_scan "${WF47}" "${F47_WF_KEYS}")"
+F47_WF_ZERO="$(printf '%s\n' "${F47_WF_SCAN}" | grep -v -E '=[1-9][0-9]*$' || true)"
+F47_GC_N="$(f47_count "${GC47}" 'git status --porcelain')"
+printf '        · workflow.md 实际计数：\n'
+printf '%s\n' "${F47_WF_SCAN}" | sed -e 's/^/          /'
+printf '        · git-conventions.md 「git status --porcelain」实际计数：%s\n' "${F47_GC_N}"
+if [ -z "${F47_WF_ZERO}" ] && [ "${F47_GC_N}" -ge 1 ]; then
+  ok "TC-F-4（AC-5）两处条款关键词计数全部 ≥1（workflow.md 五项；git-conventions.md porcelain=${F47_GC_N}）"
+else
+  ko "TC-F-4（AC-5）条款关键词缺失或为 0 → 实际计数：workflow.md[$(printf '%s' "${F47_WF_ZERO}" | tr '\n' ' ')] git-conventions.md porcelain=${F47_GC_N}"
+fi
+
+# TC-F-5：反向断言（AC-6）—— 条款正文不得进 AGENTS.global.md。
+# 防恒真（两条）：
+#   (a) 同一组特征串在 workflow.md 上必须 ≥1（否则探针无鉴别力，「0 命中」无意义）；
+#   (b) **[ -f "${AG47}" ] 显式存在性检查**——文件缺失时所有计数退化为 0，若只比计数，
+#       反向断言会**假绿（fail-open）**；故真源文件必须存在。
+CASE="TC-F-5（AC-6·反向断言）"
+printf '\n===== %s：条款正文不得进 AGENTS.global.md（含探针鉴别力自证）=====\n' "${CASE}"
+F47_AG_SCAN="$(f47_scan "${AG47}" "${F47_AG_KEYS}")"
+F47_AG_HIT="$(printf '%s\n' "${F47_AG_SCAN}" | grep -E '=[1-9][0-9]*$' || true)"
+F47_WF_SAME="$(f47_scan "${WF47}" "${F47_AG_KEYS}")"
+F47_WF_LOW="$(printf '%s\n' "${F47_WF_SAME}" | grep -v -E '=[1-9][0-9]*$' || true)"
+printf '        · AGENTS.global.md 实际计数（期望全 0）：\n'
+printf '%s\n' "${F47_AG_SCAN}" | sed -e 's/^/          /'
+printf '        · 同组特征串在 workflow.md 实际计数（期望全 ≥1，探针鉴别力）：\n'
+printf '%s\n' "${F47_WF_SAME}" | sed -e 's/^/          /'
+if [ -f "${AG47}" ] && [ -z "${F47_AG_HIT}" ] && [ -z "${F47_WF_LOW}" ]; then
+  ok "TC-F-5（AC-6）条款正文未进 AGENTS.global.md（特征串 0 命中；同组串在 workflow.md 均 ≥1 ⇒ 探针非恒真）"
+else
+  ko "TC-F-5（AC-6）反向断言失败 → AGENTS.global.md 存在=$([ -f "${AG47}" ] && printf yes || printf no)；实际命中[$(printf '%s' "${F47_AG_HIT}" | tr '\n' ' ')]；探针在 workflow.md 未命中[$(printf '%s' "${F47_WF_LOW}" | tr '\n' ' ')]"
+fi
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
@@ -1816,6 +1902,7 @@ printf '      TC-23-1~4（Issue #23 备份记录诚实性：全新安装不记�
 printf '      TC-26-1~3（Issue #26 威胁矩阵：`:行号` ↔ 现行实现 + 脚本基准 sha256 + 矩阵自锚；均含防恒真对照）\n'
 printf '      TC-Y-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
 printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 ② → AC-2 / §11.1 删 1 行 → AC-3 / 引用行 5、7 两侧 → AC-8 恰 6）\n'
+printf '      TC-F-4/F-5（Issue #47 提交后自动格式化纪律：workflow.md 五项 + git-conventions.md porcelain 计数 ≥1；AGENTS.global.md 反向 0 命中且探针非恒真）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
