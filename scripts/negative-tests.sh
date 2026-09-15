@@ -1323,7 +1323,10 @@ CTL="$ROOT_DIR/scripts/check-task-ledger.sh"
 RETIRE="$ROOT_DIR/scripts/retire-epic3-sections.sh"
 LEDG="$ROOT_DIR/docs/tasks/issue-3.md"
 BODYF=""
-if timeout 90 gh issue view 3 --json body -q .body >"$T_Y/body.md" 2>/dev/null; then BODYF="$T_Y/body.md"; fi
+# 可移植超时包装（Issue #13 的 AC-D1/D4 产物）：本机 macOS 无 GNU `timeout`（裸调用 rc=127），
+# 故一律经 `scripts/run-with-timeout.sh`（超时 → 124 / 未超时 → 原样透传）。预算保持 90 秒。
+WT_Y="$ROOT_DIR/scripts/run-with-timeout.sh"
+if "$WT_Y" 90 gh issue view 3 --json body -q .body >"$T_Y/body.md" 2>/dev/null; then BODYF="$T_Y/body.md"; fi
 
 out_y="$("$CTL" 2>&1)"
 rc_y=$?
