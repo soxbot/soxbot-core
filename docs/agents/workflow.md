@@ -270,7 +270,7 @@ subagent({ agent: "issue-reviewer", task: "评审 https://github.com/<owner>/<re
 | S5 | 代码 + 单测 + 覆盖率 + 测试报告 | 仓库 + Issue |
 | S6 | 验收报告 + 评级 + 扣分台账 | 仓库 + Issue |
 | S7 | PR + 评审报告 | GitHub PR |
-| S8 | 合并提交 + 版本号 + 关闭 Issue | 仓库 + GitHub |
+| S8 | 合并提交 + 版本号 + 关闭 Issue + **合并后删除分支**（本地 `git branch` 无残留、远端 `git ls-remote --heads origin` 仅 `main`） | 仓库 + GitHub |
 
 ## 6. 与其他文档的关系
 

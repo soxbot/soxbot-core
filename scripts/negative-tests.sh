@@ -1890,6 +1890,140 @@ else
   ko "TC-F-5（AC-6）反向断言失败 → AGENTS.global.md 存在=$([ -f "${AG47}" ] && printf yes || printf no)；实际命中[$(printf '%s' "${F47_AG_HIT}" | tr '\n' ' ')]；探针在 workflow.md 未命中[$(printf '%s' "${F47_WF_LOW}" | tr '\n' ' ')]"
 fi
 
+# ════════════ TC-B-4 / TC-B-5：Issue #54 本地分支卫生（文档机械断言 + 临时仓库 WARN 非恒真）════════════
+# 背景（Issue #54 §3）：AC-3 把 `git-conventions.md §2` 早已存在但**从未被核验**的
+#   「合并后删除分支」规则钉进 `docs/agents/workflow.md` 的 DoD 节（S8 行）；AC-2 提供
+#   离线 warn-only 检查脚本 `scripts/check-branch-hygiene.sh`（只查本地、任何路径 rc=0）。
+#   AC-5 要求把二者变成**负例**：① 条款关键词计数（防条款被后续编辑**静默删除**）；
+#   ② 在**临时 git 仓库**里真的造出「存在非 main 分支」局面 ⇒ 脚本确实输出 `[WARN]`。
+#   两场景（main-only / 增一分支）**都要断言**：只断言单场景的用例会退化成恒真。
+# 三条纪律（与 TC-F-4/F-5 同款）：
+#   1) 变量引用一律 `${VAR}` 定界（scripts/check-locale-robust.sh 禁「裸 `$VAR` 紧邻非 ASCII」）；
+#   2) 探针须**自证有鉴别力**：TC-B-5 的「远端关键字 0 命中」若探针认不出关键字，就是恒真
+#      断言 ⇒ 同一探针须在对照片（含三个关键字的字面文本）上 ≥1 命中；
+#   3) 计数为 0 / 目录或仓库构造失败时**打印实际值**，绝不静默降级。
+# 位置说明：本文件按 Issue 顺序追加分组，故 #54 紧随 #47（TC-F）之后、SUMMARY 之前。
+WF54="${ROOT_DIR}/docs/agents/workflow.md"
+HYG54="${ROOT_DIR}/scripts/check-branch-hygiene.sh"
+
+# 计数（字面 -F）：**文件**与**文本**两个入口；文件缺失 / 读取失败 → 0（判定在外层，绝不静默）
+b54_count_file() { # $1=文件 $2=字面子串 → stdout=命中行数
+  local n
+  n="$(grep -c -F -- "$2" "$1" 2>/dev/null || true)"
+  case "${n:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "${n}" ;;
+  esac
+}
+
+b54_count_text() { # $1=文本 $2=字面子串 → stdout=命中行数
+  local n
+  n="$(printf '%s\n' "$1" | grep -c -F -- "$2" 2>/dev/null || true)"
+  case "${n:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "${n}" ;;
+  esac
+}
+
+# BRANCH HYGIENE SUMMARY 的字段取值（取最后一行 SUMMARY）
+b54_summary_field() { # $1=脚本输出 $2=字段名（total / non_main / rc）→ stdout=数值
+  printf '%s\n' "$1" | grep '^BRANCH HYGIENE SUMMARY' | tail -n 1 | sed -n "s/.*$2=\([0-9][0-9]*\).*/\1/p"
+}
+
+# 检查目标行（证明 `--repo DIR` 被真正采纳，而不是静默回落到别处）
+b54_target_of() { # $1=脚本输出 → stdout=INFO 检查目标 的值
+  printf '%s\n' "$1" | sed -n 's/^INFO  检查目标 = //p' | head -n 1
+}
+
+# TC-B-4（AC-5① / AC-3）：**只在 DoD 节范围内**计数。全文件计数会被别处的 `git branch`
+#   污染 ⇒ 即使 S8 行的条款被静默删除，全文件断言仍绿（假绿）。故必须限定节范围。
+CASE="TC-B-4（AC-5①·DoD 节关键词计数）"
+printf '\n===== %s：DoD 节内 `删除分支` / `git branch` 计数 ≥1（防条款被静默删除）=====\n' "${CASE}"
+B54_DOD="$(sed -n '/^## 5\. 阶段交付物清单/,/^## 6\./p' "${WF54}" 2>/dev/null || true)"
+B54_DOD_N="$(printf '%s\n' "${B54_DOD}" | sed -e '/^$/d' | grep -c '' || true)"
+B54_DEL="$(b54_count_text "${B54_DOD}" '删除分支')"
+B54_GB="$(b54_count_text "${B54_DOD}" 'git branch')"
+printf '        · DoD 节范围锚 = `## 5. 阶段交付物清单` → `## 6.`；实测非空行数 = %s（期望 ≥1，否则锚失效）\n' "${B54_DOD_N}"
+printf '        · DoD 节内 `删除分支` 命中行数 = %s（期望 ≥1）\n' "${B54_DEL}"
+printf '        · DoD 节内 `git branch` 命中行数 = %s（期望 ≥1）\n' "${B54_GB}"
+if [ "${B54_DOD_N}" -ge 1 ] && [ "${B54_DEL}" -ge 1 ] && [ "${B54_GB}" -ge 1 ]; then
+  ok "TC-B-4（AC-5①）DoD 节内「删除分支」=${B54_DEL}、「git branch」=${B54_GB}（节非空 ${B54_DOD_N} 行；两计数均 ≥1）"
+else
+  ko "TC-B-4（AC-5①）DoD 节关键词缺失或为 0 → 实际值：节非空行数=${B54_DOD_N}、「删除分支」=${B54_DEL}、「git branch」=${B54_GB}"
+fi
+
+# TC-B-5（AC-5② / AC-2）：临时 git 仓库两场景。
+#   (a) 只有 main        ⇒ 输出含 `[OK]`、无 `[WARN]`、SUMMARY total=1 non_main=0、rc=0
+#   (b) 再增一分支 tmp-extra ⇒ 输出含 `[WARN]`、无 `[OK]`、SUMMARY total=2 non_main=1、rc=0
+#   （b）是关键：**证明 `[WARN]` 分支可达**，否则「warn-only 恒 rc=0」会掩盖「永远不打 WARN」。
+#   另断言脚本内 `ls-remote` / `fetch` / `gh` 合计 0 命中（离线），且**同一探针**在对照片 ≥1（防恒真）。
+CASE="TC-B-5（AC-5②·临时仓库 WARN 非恒真）"
+printf '\n===== %s：临时 git 仓库 (a) 仅 main ⇒ [OK] ｜ (b) 增一分支 ⇒ [WARN]（两场景均 rc=0）=====\n' "${CASE}"
+B54_TMP="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-b54.XXXXXX" 2>/dev/null || true)"
+if [ -z "${B54_TMP}" ] || [ ! -d "${B54_TMP}" ]; then
+  ko "TC-B-5（AC-5②）无法创建临时目录（mktemp -d 失败；实际值 B54_TMP=[${B54_TMP}]）"
+else
+  B54_REPO="${B54_TMP}/repo"
+  mkdir -p "${B54_REPO}"
+  B54_INIT_RC=0
+  git -C "${B54_REPO}" init -q -b main >/dev/null 2>&1 || B54_INIT_RC=$?
+  B54_CMT_RC=0
+  if [ "${B54_INIT_RC}" -eq 0 ]; then
+    git -C "${B54_REPO}" -c commit.gpgsign=false -c user.name=neg-b54 -c user.email=neg-b54@example.invalid \
+      commit -q --allow-empty -m 'neg-b54 init' >/dev/null 2>&1 || B54_CMT_RC=$?
+  fi
+  if [ "${B54_INIT_RC}" -ne 0 ] || [ "${B54_CMT_RC}" -ne 0 ]; then
+    ko "TC-B-5（AC-5②）临时仓库构造失败 → 无法判定（实际值：git init rc=${B54_INIT_RC}、git commit rc=${B54_CMT_RC}）；不静默跳过"
+  else
+    # ---- 场景 (a)：只有 main
+    B54_A_RC=0
+    B54_A="$(bash "${HYG54}" --repo "${B54_REPO}" 2>/dev/null)" || B54_A_RC=$?
+    B54_A_OK="$(b54_count_text "${B54_A}" '[OK]')"
+    B54_A_WARN="$(b54_count_text "${B54_A}" '[WARN]')"
+    B54_A_TOTAL="$(b54_summary_field "${B54_A}" total)"
+    B54_A_NM="$(b54_summary_field "${B54_A}" non_main)"
+    B54_A_TARGET="$(b54_target_of "${B54_A}")"
+    # ---- 场景 (b)：增一分支 tmp-extra（驱动脚本**同一入口** --repo）
+    B54_ADD_RC=0
+    git -C "${B54_REPO}" checkout -q -b tmp-extra >/dev/null 2>&1 || B54_ADD_RC=$?
+    B54_B_RC=0
+    B54_B="$(bash "${HYG54}" --repo "${B54_REPO}" 2>/dev/null)" || B54_B_RC=$?
+    B54_B_OK="$(b54_count_text "${B54_B}" '[OK]')"
+    B54_B_WARN="$(b54_count_text "${B54_B}" '[WARN]')"
+    B54_B_TOTAL="$(b54_summary_field "${B54_B}" total)"
+    B54_B_NM="$(b54_summary_field "${B54_B}" non_main)"
+    B54_B_TARGET="$(b54_target_of "${B54_B}")"
+    B54_BRANCHES="$(git -C "${B54_REPO}" for-each-ref --format='%(refname:short)' refs/heads/ 2>/dev/null | tr '\n' ' ')"
+    # ---- 离线断言：脚本内三关键字合计 0 命中（含对照片自证探针有鉴别力）
+    B54_REMOTE_N=$(($(b54_count_file "${HYG54}" 'ls-remote') + $(b54_count_file "${HYG54}" 'fetch') + $(b54_count_file "${HYG54}" 'gh')))
+    B54_HYG_N="$(b54_count_file "${HYG54}" '' || true)"
+    B54_CTRL='git ls-remote --heads origin'
+    B54_CTRL="${B54_CTRL}
+git fetch origin --prune"
+    B54_CTRL="${B54_CTRL}
+gh pr list --state open"
+    B54_CTRL_N=$(($(b54_count_text "${B54_CTRL}" 'ls-remote') + $(b54_count_text "${B54_CTRL}" 'fetch') + $(b54_count_text "${B54_CTRL}" 'gh')))
+    printf '        · (a) 仅 main：rc=%s ｜ `[OK]` 行=%s ｜ `[WARN]` 行=%s ｜ SUMMARY total=%s non_main=%s ｜ 检查目标=[%s]\n' \
+      "${B54_A_RC}" "${B54_A_OK}" "${B54_A_WARN}" "${B54_A_TOTAL}" "${B54_A_NM}" "${B54_A_TARGET}"
+    printf '        · (b) 增分支后（HEAD 分支=%s；refs/heads/=[%s]；checkout rc=%s）：rc=%s ｜ `[OK]` 行=%s ｜ `[WARN]` 行=%s ｜ SUMMARY total=%s non_main=%s ｜ 检查目标=[%s]\n' \
+      "$(git -C "${B54_REPO}" rev-parse --abbrev-ref HEAD 2>/dev/null)" "${B54_BRANCHES}" "${B54_ADD_RC}" \
+      "${B54_B_RC}" "${B54_B_OK}" "${B54_B_WARN}" "${B54_B_TOTAL}" "${B54_B_NM}" "${B54_B_TARGET}"
+    printf '        · 离线探针：脚本内 ls-remote+fetch+gh 合计 = %s（期望 0；脚本源 %s 行）｜ 对照片同一探针合计 = %s（期望 ≥1，探针鉴别力）\n' \
+      "${B54_REMOTE_N}" "${B54_HYG_N}" "${B54_CTRL_N}"
+    if [ "${B54_A_RC}" -eq 0 ] && [ "${B54_A_OK}" -ge 1 ] && [ "${B54_A_WARN}" -eq 0 ] &&
+      [ "${B54_A_TOTAL}" = "1" ] && [ "${B54_A_NM}" = "0" ] && [ "${B54_A_TARGET}" = "${B54_REPO}" ] &&
+      [ "${B54_ADD_RC}" -eq 0 ] &&
+      [ "${B54_B_RC}" -eq 0 ] && [ "${B54_B_OK}" -eq 0 ] && [ "${B54_B_WARN}" -ge 1 ] &&
+      [ "${B54_B_TOTAL}" = "2" ] && [ "${B54_B_NM}" = "1" ] && [ "${B54_B_TARGET}" = "${B54_REPO}" ] &&
+      [ "${B54_HYG_N}" -ge 1 ] && [ "${B54_REMOTE_N}" -eq 0 ] && [ "${B54_CTRL_N}" -ge 1 ]; then
+      ok "TC-B-5（AC-5②）(a) 仅 main → [OK] total=1 non_main=0 rc=${B54_A_RC}；(b) 增分支 → [WARN] total=2 non_main=1 rc=${B54_B_RC}（两场景均断言；--repo 目标=临时仓库；脚本内 ls-remote/fetch/gh 合计 ${B54_REMOTE_N} 命中，探针对照片 ${B54_CTRL_N} 命中）"
+    else
+      ko "TC-B-5（AC-5②）临时仓库场景断言失败 → 实际值：a{rc=${B54_A_RC},[OK]=${B54_A_OK},[WARN]=${B54_A_WARN},total=${B54_A_TOTAL},non_main=${B54_A_NM},target=[${B54_A_TARGET}]} b{rc=${B54_B_RC},[OK]=${B54_B_OK},[WARN]=${B54_B_WARN},total=${B54_B_TOTAL},non_main=${B54_B_NM},target=[${B54_B_TARGET}],checkout_rc=${B54_ADD_RC}} offline{script_hits=${B54_REMOTE_N},script_lines=${B54_HYG_N},control_hits=${B54_CTRL_N}}"
+    fi
+  fi
+  rm -rf "${B54_TMP}"
+fi
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
@@ -1903,6 +2037,7 @@ printf '      TC-26-1~3（Issue #26 威胁矩阵：`:行号` ↔ 现行实现 + 
 printf '      TC-Y-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
 printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 ② → AC-2 / §11.1 删 1 行 → AC-3 / 引用行 5、7 两侧 → AC-8 恰 6）\n'
 printf '      TC-F-4/F-5（Issue #47 提交后自动格式化纪律：workflow.md 五项 + git-conventions.md porcelain 计数 ≥1；AGENTS.global.md 反向 0 命中且探针非恒真）\n'
+printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分支`/`git branch` 计数 ≥1；临时仓库仅 main ⇒ [OK] / 增一分支 ⇒ [WARN]，两场景均 rc=0；脚本内 ls-remote/fetch/gh 合计 0 命中且探针对照片 ≥1）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
