@@ -43,21 +43,21 @@ flowchart LR
 
 | Task | 内容 | 依赖 | 状态 | 负责人 | 验收人 | 分支/提交 | 产出 |
 | ------ | ------ | ------ | ------ | -------- | -------- | ----------- | ------ |
-| **TT-1** | `:1326` 的 `timeout 90 gh …` 改用 `<repo>/scripts/run-with-timeout.sh 90 gh …`（保留 90 秒预算与既有语义：超时 124 / 未超时透传） | — | todo | `coder` | `pr-reviewer` | `chore/45-timeout-skip` | 改后脚本 |
-| **TT-2** | **消除静默**：该处 stderr 不再无条件 `2>/dev/null`（捕获后在失败时打印） | TT-1 | todo | `coder` | `pr-reviewer` | 同上 | 同一脚本 |
-| **TT-3** | `SUMMARY` 增 `skipped=N`（**行尾追加**）；**每处跳过必须打印原因**；**`skipped>0 → exit 2`**；**并同步 `docs/agents/testing-gates.md:175`**（本 Issue 落地后该「跨平台跳过差异」示例**过时** → 删去数字只留机制说明 + **勘误 `111 → 114`**）→ 改后 `sync-standard.sh` + 复检 `drift` | TT-2 | todo | `coder` | `test-acceptor` | 同上 | 脚本 + 文档 |
-| **TT-4** | **双环境对照复跑**（AC-6）+ **基线对照**（改前 `110/4 跳过` → 改后 `114/0`）+ 证据回写本文件 §5 | TT-1..3 | todo | `coder` | `test-acceptor` | 同上 | 证据 |
+| **TT-1** | `:1326` 的 `timeout 90 gh …` 改用 `<repo>/scripts/run-with-timeout.sh 90 gh …`（保留 90 秒预算与既有语义：超时 124 / 未超时透传） | — | **done** | `coder` | `pr-reviewer` | `chore/45-timeout-skip` @ `fd6200c` | 改后脚本 |
+| **TT-2** | **消除静默**：该处 stderr 不再无条件 `2>/dev/null`（捕获后在失败时打印） | TT-1 | **done** | `coder` | `pr-reviewer` | 同上 @ `c8ce77a` | 同一脚本 |
+| **TT-3** | `SUMMARY` 增 `skipped=N`（**行尾追加**）；**每处跳过必须打印原因**；**`skipped>0 → exit 2`**；**并同步 `docs/agents/testing-gates.md:175`**（本 Issue 落地后该「跨平台跳过差异」示例**过时** → 按 S3 裁定 #2(A) **删去数字只留机制说明，不写 114**）→ 改后 `sync-standard.sh` + 复检 `drift` | TT-2 | **done** | `coder` | `test-acceptor` | 同上 @ `9cf35c3` | 脚本 + 文档 |
+| **TT-4** | **双环境对照复跑**（AC-6）+ **基线对照**（改前 `110/4 跳过` → 改后 `114/0`）+ 证据回写本文件 §5 | TT-1..3 | todo（本 Issue 交由 TT-4 卡片） | `coder` | `test-acceptor` | 同上 | 证据 |
 
 ## 4. AC ↔ 测试用例 ↔ 任务 映射
 
 | AC | TC | 门禁类型 | 实现任务 | 状态 | 证据 |
 | ---- | ---- | ---------- | ---------- | ------ | ------ |
-| AC-1 | TC-T-1 | 机械 grep | TT-1 | todo | |
-| AC-2 | TC-T-2 | 功能 + SUMMARY | TT-1 / TT-3 | todo | |
-| AC-3 | TC-T-2 | 功能 + 退出码 | TT-3 | todo | |
-| AC-4 | TC-T-3 | 功能（失败可见） | TT-2 | todo | |
-| AC-5 | TC-T-4 | **负例（防恒真）** | TT-1 / TT-2 | todo | |
-| AC-6 | TC-T-5 | 跨环境一致 | TT-1..3 / TT-4 | todo | |
+| AC-1 | TC-T-1 | 机械 grep | TT-1 | **done** | 唯一命令命中 = **0**（`scripts/*.sh` 已无裸 `timeout `） |
+| AC-2 | TC-T-2 | 功能 + SUMMARY | TT-1 / TT-3 | **done** | `LC_ALL=C bash scripts/negative-tests.sh` → 跳过行 = **0**（正则 `^[[:space:]]*· .*跳过`） |
+| AC-3 | TC-T-2 | 功能 + 退出码 | TT-3 | **done** | `SUMMARY  passed=114 failed=0 skipped=0` 且 rc=**0**；真实尾行源码抽取对照：FAIL=1/SKIPPED=2 → 1，FAIL=0/SKIPPED=2 → **2**，FAIL=3 → 1 |
+| AC-4 | TC-T-3 | 功能（失败可见） | TT-2 | **done（机制级）** | 源码抽取 + 必败 `gh` stub（rc=127）→ 输出 `! 取正文失败（gh issue view 3）：rc=127；stderr 首行=…`；BODYF 为空 |
+| AC-5 | TC-T-4 | **负例（防恒真）** | TT-1 / TT-2 | 部分（机制级） | 必败 `gh` 已证「失败可见且非零语义可见」；**裁 `PATH` 移走包装**的完整复跑归 **TT-4** |
+| AC-6 | TC-T-5 | 跨环境一致 | TT-1..3 / TT-4 | NOT_VERIFIED（TT-4） | 本卡片未跑双环境（时间预算）；归 TT-4 |
 
 **覆盖率口径**：**无生产代码** → 行/分支覆盖率 **N/A**；替代口径 = **6 条 AC ↔ 5 条 TC 全映射（无孤儿）** + **AC-5 负例**。
 
@@ -69,9 +69,14 @@ flowchart LR
 | ------ | ------ | ------ | ------ | -------- |
 | 2026-09-15 | **基线采集**（改前，供 AC-6/台账） | `LC_ALL=C bash scripts/negative-tests.sh`（干净、`b2c2912`） | **rc=0**，`passed=110 failed=0`，**跳过 4 条**（`TC-Y-6b/8b/10a/10b`） | 主 Agent |
 | 2026-09-15 | 锚点定位（写死供实现） | `grep -n '\btimeout ' scripts/negative-tests.sh` / `grep -n 'NEGATIVE TESTS SUMMARY'` | 裸 `timeout` 在 **`:1326`**；`SUMMARY` printf 在 **`:1687`（单行）**；4 处跳过分支在 `:1402/:1425/:1456/:1468` | 主 Agent |
-| | AC-1 机械判据 | 见 AC-1 唯一命令 | 待 S5 | |
-| | 双环境对照 | 见 TC-T-5 | 待 S5 | |
-| | `drift` 复检（TT-3 改文档后） | `bash scripts/check-standard-drift.sh` | 待 S5 | |
+| 2026-09-15 | AC-1 机械判据（TT-1） | 见 AC-1 唯一命令 | **命中 = 0**（rc=1 from grep = 无命中） | coder |
+| 2026-09-15 | `bash -n` 语法 | `bash -n scripts/negative-tests.sh` | **OK（rc=0）** | coder |
+| 2026-09-15 | 全量负例套件（TT-1..3） | `LC_ALL=C bash scripts/negative-tests.sh`（**干净树**，3m03s） | 首次：`passed=112 failed=2 skipped=0` **rc=1**（TC-X-7/X-8 —— **因果已定位**：文档已改但**尚未 `sync`** → `drift` 红 → TC-X-7/8 依设计失败）；`sync` 后复跑：**rc=0**，`passed=114 failed=0 skipped=0`，跳过行 **0**，FAIL 行 **0** | coder |
+| 2026-09-15 | 4 条此前恒跳过的 TC | `grep -E '^\[(PASS|FAIL)\].*TC-Y-(6b\|8b\|10a\|10b)'` | **4/4 `[PASS]`**（TC-Y-6b / TC-Y-8b / TC-Y-10a / TC-Y-10b，macOS 首次真正执行） | coder |
+| 2026-09-15 | 跨 Issue 闸门 locale-robust | `bash scripts/check-locale-robust.sh` | **rc=0**，`violations=0`（passed=5 failed=0 scanned=13） | coder |
+| 2026-09-15 | `sync` + `drift` 复检（TT-3 改文档后） | `bash scripts/sync-standard.sh` → `bash scripts/check-standard-drift.sh` | sync rc=0（1/13 文件）；drift **OK（13 个文件与真源一致）rc=0** | coder |
+| 2026-09-15 | AC-3 退出码语义（源码抽取对照） | 抽取**真实尾行**（`:1713`+）以 FAIL/SKIPPED 组合执行 | FAIL=0,SKIPPED=0→**0**；FAIL=1,SKIPPED=2→**1**；FAIL=0,SKIPPED=2→**2**；FAIL=3→**1** | coder |
+| | 双环境对照（AC-6 / TC-T-5） | 见 TC-T-5 | 待 TT-4 | |
 
 ## 6. 评审与验收记录
 
@@ -94,6 +99,7 @@ flowchart LR
 | 时间 | 变更 | 原因 |
 |------|------|------|
 | 2026-09-15 | 创建任务文档（S4）：AC 摘要 / 依赖图 / 任务清单（含验收人）/ AC↔TC↔任务映射 / 基线采集与锚点定位 / 评审记录 / 评分台账 | Issue 立案 + S2 修净至 v2 + S3 业主批准 |
+| 2026-09-15 | **TT-1/TT-2/TT-3 落地**：`fd6200c`（TT-1 包装）/ `c8ce77a`（TT-2 非静默）/ `9cf35c3`（TT-3 skipped + exit 2 + 文档）；§3/§4/§5 回写证据；本行所在提交 = 任务文档回写 | coder 执行 TT-1..TT-3（S5） |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
 
