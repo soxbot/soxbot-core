@@ -128,7 +128,7 @@ flowchart LR
 ## 5. 门禁执行记录
 
 | 时间 | 门禁 | 命令 | 结果 | 覆盖率 | 执行人 |
-|------|------|------|------|--------|--------|
+| ------ | ------ | ------ | ------ | -------- | -------- |
 | 2026-09-13 | S4 门禁落地 | 骨架未建（T0a） | 待执行 | - | 主 Agent |
 | 2026-09-14 | 台账收口（#35） | `bash scripts/check-task-ledger.sh`（--online） | **PASS**（passed=13 failed=0） | 不适用（本 Issue 无生产代码） | 主 Agent |
 | 2026-09-14 | 台账收口（#35） | `bash scripts/negative-tests.sh` | **PASS**（passed=106 failed=0；含 TC-Y-1~13） | 不适用 | 主 Agent |
@@ -223,3 +223,59 @@ flowchart LR
 - [ ] 验收评级 ≥ B
 - [ ] PR 评审干净
 - [ ] **全部子 Issue 终态后关闭本 Epic（R7）**
+
+## 11. 评审 findings 处置记录
+
+### 11.1 第 1 轮（glm-5.3）
+
+| # | 级别 | 处置 |
+| --- | ------ | ------ |
+| F1 | **blocker** | ✅ 已消解：新增 **§4.11 门禁测量规格**（harness = 合成事件源 + 单调时钟 + 落盘；每指标给定样本量/warmup/统计口径/判定式；传输矩阵 = stdio + UDS；"无残留任务"用 `debug.tasks` 活动任务数=0 机械判定；"无丢失"用序号连续性断言）+ **§4.2 conformance 用例清单 C-1~C-6** |
+| F2 | **blocker** | ✅ 已消解：附录登记实测环境——**本地 = llama.cpp 0.3.0（已装）+ `~/models/Qwen3.6-35B-...Q5_K_M.gguf`（已就位）**，**云 = jingyuan（`JINGYUAN_API_KEY` 已设置）**；"新增前置"改为对应条目，AC-4 可执行 |
+| F3 | **blocker** | ✅ 已消解：新增 **§4.12 非交互审批语义**——`-a/--approve` 提前进 M1a；`-p` 默认策略 `deny-bash`（拒绝后换方案并写入交付契约第 3 项，**不静默绕过**）；冒烟脚本用 `-a` 并在报告声明；补 TC-AC5-4/5 |
+| F4 | major | ✅ 已消解：§4.4 增**上下文文件发现规则表**（文件集/搜索范围/优先级/缺失行为/长度上限）+ TC-AC3-3；TC-AC3-2 改**黄金前缀 byte-identical 快照**；`/view-prompt` 纳入斜杠子集 |
+| F5 | major | ✅ 已消解：§4.4 增加**能力变体模拟测试**（同 schema + 不同 Capabilities → 工具定义段 byte-identical）；显式声明 **SP5 在 M1a 的可判定子集 = 前缀稳定，cache hit 量化 → M1b**，并回写 ADR-012 |
+| F6 | major | ✅ 已消解：§4.2 新增**预留表**（`orchestration` 字段 / `agent.*` 事件定义与透传 / **未知事件类型语义**（conformance C-4）/ 事件流落盘 + `events.resume` 预留 / 单节点图结构）+ TC-F11-6 结构测试 |
+| F7 | major | ✅ 已消解：§4.3 增**边缘语义表**（flock 选型 + stale 判定 + attach 重试窗口 3s/100ms + **恢复语义 = 会话可恢复、Run 不自动续跑** + status 含活动任务数）+ TC-AC1-2 改为第二客户端 attach、新增 TC-AC1-5/6 |
+| F8 | major | ✅ 已消解：新增 **AC-11 多会话并存** + TC-AC11-1/2/3；`concurrency.*` 配置键进 §4.10 schema；AC-1 的 status 增"活动任务数" |
+| F9 | major | ✅ 已消解：§4.6 增**安全边界声明**——bash **不受路径沙箱约束、审批是唯一闸门**（M1b 再加越界检测），并入 §7 风险表（高/中） |
+| F10 | major | ✅ 已消解：新增 **§4.10 数据模型与迁移**（SQLite+JSONL、`schema_version`、N-1 兼容规则、迁移 + 备份 + 回滚 + 导出兜底、落盘时机）+ `config.json` 的 M1a 子集 schema + TC-F11-4 |
+| F11 | major | ✅ 已消解：补 6 类失败路径用例（TC-F11-1~6）与 TC-AC4-5、TC-AC7-2、TC-AC11-2/3；§4.11 明确 `--init` 的"可用"判据与**冒烟断言点 + 所用模型 + 5 分钟预算** |
+| F12 | major | ✅ 已消解：§8 增**覆盖率排除清单**（protobuf 生成绑定 / derive 产物 / 平台样板）及理由，并声明"一经确认即锁定，新增需重新申请" |
+| F13 | major | ✅ 已消解：T0 拆为 **T0a（骨架）+ T0b（会话状态内存模型 ADR）**；T0b 产出**新 ADR**（候选对比 + 选定标准 + 最小原型证据），验收人 = **独立评审**，并入 Checklist 独立项与波次 1 |
+| F14 | major | ✅ 已消解：新增 **T12「agent 执行循环与 Run 状态机」**（装配→provider→工具→迭代→交付；取消级联；异常汇聚），依赖 T4/T5/T6，验收人 `test-acceptor`；并补 **§6.1 Task↔子 Issue 映射 + 子 Issue 独立走完整流程 + Epic 关闭时序** |
+| F15 | major | ✅ 已消解：§4.7 统一 **7 态**（含 `producing`），明确 `queued`/`waiting-input` 推迟到 M1b；AC-6 与图一致；TC-AC6-1 按 7 态走查 |
+| F16 | major | ✅ 已消解：新增 **§6.2 需回写文档**，登记 ADR-012 的 M1a/M1b/M1c 与 SP5 分期；本 Issue 引用之 |
+| F17 | minor | ✅ 已消解：§0/§1 措辞改为"查代码/改文件/跑命令"；§2.2 显式把 `web`/`fetch` 归 M1b |
+| F18 | minor | ✅ 已消解：§4.5 明确 **M1a 凭据仅 `$ENV_VAR`**，keychain → M1b（§2.2 亦列） |
+| F19 | minor | ✅ 已消解：§7 增**体量/工期风险**（引 ADR-001 的 ~105,700 行实测）、**TUI CJK 宽度与 resize 风险**；新增 **§4.13 结构化日志**（JSONL、位置、轮转、脱敏）+ TC-F11-5 |
+| F20 | minor | ✅ 已消解：新增 **§2.3 M1a 相对 cli-surface 的子集声明**（逐项列出含/不含与归属期次） |
+| N1 | nit | ✅ 已消解：§4.12 统一审批键为 **y/a/n**，并声明 M1a 不含 `e`（→M1b） |
+| N2 | nit | ✅ 已消解：§3 AC 表改为 **Given / When / Then** 结构 |
+
+### 11.2 第 2 轮针对性复核（glm-5.3）处置
+
+| # | 级别 | 处置 |
+| --- | ------ | ------ |
+| R1 | **major** | ✅ 已消解：新增 **TC-AC3-4**（同一 schema + 两组不同 `Capabilities` 过滤 → **工具定义段 byte-identical**），并在 AC-3 判据中引用——SP5 在 M1a 的判定部分（ADR-012 v3 登记为"M1a 可判定"）现在有门禁证据 |
+| R2 | minor | ✅ 已消解：TC-AC5-4/5 的"对应 AC"由 `AC-5/AC-12` 更正为 **`AC-5/AC-7`**（与用例内容一致） |
+| R3 | minor | ✅ 已消解：§4.10 回滚行的兜底导出改用 **`--export <in> [out]`**（pi 既有参数，`cli-surface §6`）——**不新增 CLI 子命令**，与 scope 铁律一致 |
+| R4 | minor | ✅ 已消解：§4.2 的 **C-6 定值帧上限 = 4 MiB**，期望改为可机械判定 |
+| R5 | minor | ✅ 已消解：`core-usage.md §4` 增**状态分期注记**（M1a = 7 态；queued/waiting-input → M1b）——文档侧已提交 |
+| N1 | nit | ✅ 已消解：§1 目标 3 措辞更正为"**本地/局域网 provider**" |
+| N2 | nit | ✅ 已消解：§2.3 的 runtime 行补 **start**（五子命令） |
+| N3 | nit | ✅ 已消解：§4.3 状态图对 `attaching → running` 加注释（**此处 running 指客户端就绪**，与 runtime 的 running 区分） |
+
+## 12. 环境事实（实测，2026-09-13）
+
+| 项 | 值 |
+| ---- | ----- |
+| 系统 | macOS 26.6.2（M5 Max / 18 核 / 128GB） |
+| Rust | rustc / cargo 1.96.0 |
+| 其他 | Xcode 26.6 / Swift 6.3.3 / Homebrew 6.0.21 |
+| **本地推理栈** | **llama.cpp 0.3.0**（`/opt/homebrew/bin/llama-server` 等全套） |
+| **本地模型** | `~/models/Qwen3.6-35B-Claude-4.7/Qwen3.6-35B-A3B-Claude-4.7-Opus-Reasoning-Distilled.Q5_K_M.gguf` |
+| **云 provider** | **jingyuan**（`JINGYUAN_API_KEY` 已设置，经 `$ENV_VAR` 注入） |
+| 凭据策略 | M1a 仅 `$ENV_VAR`（禁明文，R13）；keychain → M1b |
+| 已有 | Developer ID 证书（`OneDotNet LtD (3P689D2R6H)`）；公证凭据缺失（不影响本期） |
+| **本 Issue 新增前置** | **无**——本地栈与模型已就位、云 key 已设置，无需新装任何东西 |
