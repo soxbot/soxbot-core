@@ -83,7 +83,16 @@ flowchart LR
 
 | 项 | 命令 | 结果 |
 | --- | --- | --- |
-| ⏳ 待 S5 回填 | — | — |
+| **[TB-1] 分支/tag 终态** | `git branch` / `git branch -r` / `git tag` | 本地 = **`main` + 本工作分支**；远端 = **仅 `origin/main`**；`archive/fix-17-post-merge-remediation` → **`bd03f9f`**（**本地 + 远端**） |
+| **[TB-1] 过期引用清理** | `git remote prune origin` | `* [pruned] origin/chore/47-autoformat-discipline` ✅ |
+| **[TB-1] 基线推送**（**过程发现**） | `git push origin main` | `07377d4..a67da32`；随后 `origin/main...main` = **0/0**（详见 §7 第 5 条） |
+| **[TB-2] 离线判据** | `grep -c` 于 `check-branch-hygiene.sh` | `ls-remote`=**0**、`fetch`=**0**、`gh`=**0**（主 Agent 独立复跑） |
+| **[TB-2] 三场景（恒 rc=0）** | 本仓 / 临时仓（仅 main）/ 临时仓（+1 分支） | `[WARN]`(rc=0) / `[OK]`(rc=0) / `[WARN]`(rc=0)；**两场景输出不同 ⇒ 非恒真**（主 Agent 独立复跑） |
+| **[TB-2] 静态** | `bash -n` / `shellcheck -S warning` / `check-locale-robust.sh` | OK / **0 告警** / `violations=0`（`scanned=15`，含本文件） |
+| **[TB-3] AC-3 关键词（改后）** | `awk '/^## 5\. 阶段交付物清单/,/^## 6\./' docs/agents/workflow.md \| grep -c …` | `删除分支`=**1**（基线 **0**）、`git branch`=**1**（基线 **0**）⇒ 断言**非恒真** |
+| **[TB-3] 映射面同步** | `bash scripts/sync-standard.sh` → `bash scripts/check-standard-drift.sh` | 同步 **1/13**；`drift` = **OK rc=0**（AC-4） |
+| **[TB-4] 双 locale 全量** | `LC_ALL=C bash scripts/run-with-timeout.sh 600 bash scripts/negative-tests.sh`（默认 locale 同） | **rc=0** ｜ **`passed=122 failed=0 skipped=0`**（基线 **120** → **+2** = 恰为新增用例数）；判定行：`[PASS] TC-B-4（删除分支=1、git branch=1、节非空 12 行）` ｜ `[PASS] TC-B-5（(a) [OK] total=1 non_main=0 rc=0；(b) [WARN] total=2 non_main=1 rc=0；脚本内 0 命中 vs 对照片 3 命中）`（**主 Agent 独立复跑**） |
+| **[TB-4] 自动格式化处置**（#47 纪律） | `pi-lens` 在 `c1cccd7` **之后**重排 TC-B-5 块 | **单独提交 `de1d2b6`**，注明「自动格式化，语义等价」；机械口径：行数 **2053/2053**、**去空白与续行符后 token 序列完全相等**、3 个 hunk（1998/2005/2013）**全在本 Issue 新增块 1893..2026 内**、`bash -n` OK、套件判定行与 `c1cccd7` 一致 |
 
 ## 6. 评审与验收记录
 
@@ -102,7 +111,7 @@ flowchart LR
 
 | 阶段 | 执行者 | 记录 |
 | --- | --- | --- |
-| **S5 实现** | — | ⏳ 待执行 |
+| **S5 实现** | 主 Agent（TB-1/TB-3）+ `coder`（TB-2/TB-4） | 提交：`b52ebc3`（任务文档/基线）/ **`c965d39`（TB-2，177 行，仅 1 文件）** / **`0cc961b`（TB-3，S8 行）** / **`c1cccd7`（TB-4，+135 行，仅 `negative-tests.sh`）** / **`de1d2b6`（pi-lens 自动格式化，语义等价）**；TB-1 远端动作（tag + 删 5 分支 + prune）已完成并验证；**主 Agent 独立复跑 TB-2/TB-4 全部关键断言**（禁用串 0 命中、恒 rc=0、两场景非恒真、双 locale **122/0/0**、两条 TC-B 判定行 PASS）；`sync` 1/13 → `drift` rc=0 |
 | **S6 验收** | — | ⏳ 待执行 |
 | **S7 评审** | — | ⏳ 待执行 |
 | **S8 归档** | — | ⏳ 待执行 |
@@ -115,12 +124,15 @@ flowchart LR
 | 2 | v1 把 `chore/8-standard-sync` 的合并 PR 写成 **#8**（实为 **#11**；`#8` 是 Issue 号） | 证据失实（major） | ✅ v3 更正 |
 | 3 | v1 的"内容已入主线"判据（**逐 hunk 比对**）**实测不可执行**（`apply --check --reverse` 对 4 分支全 rc=1） | 方法错误（major） | ✅ v2 改为**权威判据**（PR 记录 + `is-ancestor`） |
 | 4 | v1 称 #47 的 10 个 style 提交中「6 个无任何 ref」——**两个口径都对不上**（实际 **7 提交 / 5 事件**） | 计数错误（minor） | ✅ v3 更正，并预判删除后 **9/10** |
+| 5 | **执行 TB-1 前发现：本地 `main` 领先远端 1 个提交 `a67da32`**（#47 的 pi-lens 自动格式化提交，**符合 #47 纪律的"单独提交 + 语义等价"，但漏了 `git push`**）——远端停在 `07377d4`。若未发现，#54 的 PR 会**混入该无关提交** | 仓库状态偏差（**非 #54 引入**，属 #47 收尾遗漏） | ✅ **按 #49 先例先推基线**（`07377d4..a67da32`）再动分支；已复检 `0/0`。**这正是本 Issue 主题的实例**：`git-conventions.md §2` 的清理纪律缺**机械核验点**——连「main 是否已推送」都只能靠人眼发现（见 §9.6） |
+| 6 | **TB-4 的 `coder` 声称「提交后 `git status` 为空」，我复跑时实测 **1 行**（`M scripts/negative-tests.sh`）** | 现象复现（**非子代理过错**） | ✅ 归因：`pi-lens` 在 `c1cccd7` **之后**重排（#47 已记录的既知现象；coder 检查时确为空）。**按 #47 纪律处置**：token 级等价判定 → 单独提交 `de1d2b6` + 全量套件实证判定行不变。**另**：该脏树使套件以 **`rc=2`（干净树前置）** 退出——属该前置**有效性**的旁证 |
 
 ## 8. 变更日志
 
 | 日期 | 变更 | 依据 |
 | --- | --- | --- |
 | 2026-09-15 | 建立本文件（S4：AC/事实基线/依赖图/任务表/AC↔TC 映射/基线/评审链/自请登记）；分支 `chore/54-branch-hygiene`（`main` = `a67da32`）；基线采集完成（`drift` OK、`negative 120/0/0`、S8 行 `:273`） | Issue #54 v3 + S3 照准 |
+| 2026-09-15 | **S5 完成**：TB-1（tag `bd03f9f` + 删本地 4 + 远端 1 + `prune`；**顺带发现并修复 main 漏推 `a67da32`**）/ TB-2（`c965d39`）/ TB-3（`0cc961b` + `sync` 1/13 + `drift` OK）/ TB-4（`c1cccd7` + 自动格式化单独提交 `de1d2b6`）；双 locale **122/0/0**；**主 Agent 独立复跑 TB-2/TB-4 全部关键断言** | Issue #54 §5/§6 计划 |
 
 ## 9. 已知限制与暴露的问题（如实登记）
 
@@ -129,6 +141,9 @@ flowchart LR
 3. **TB-1 含不可逆动作**：删除远端 `fix/17` 后，其 10 个未合并提交在远端不再可达（**归档 tag 须同时推送到远端**才能真正兜底——这是本 Issue 执行时必须显式做的一步，已记入 §5.2/S8 报告）。
 4. **绕过 `negative-tests.sh` 的清理不可检出**：若有人直接 `git branch -D` 而不跑脚本，本 Issue 无拦截能力（同 §9.1 的边界）。
 5. **实现者分工**：TB-1/TB-3 由主 Agent 执行（远端写操作 + `docs/agents/**` 禁改），`coder` 只做 TB-2/TB-4。
+6. **「main 是否已推送」无机械核验点（本次实测暴露）**：`git-conventions.md §2` 已有「S5 前查当前分支 ≠ main」「S8 前查存在关联 PR」等执行点，但**没有**「S8 归档后确认 `main` 已推送（`git rev-list --left-right --count origin/main...main` = `0 0`）」——#47 的收尾提交 `a67da32` 就是这样**本地滞留**的（详见 §7 第 5 条）。**强化方案须另立 Issue**（本 Issue 只登记，不扩面）。
+7. **`check-branch-hygiene.sh` 的目标解析歧义（TB-2 报告 R-1）**：默认以**当前工作目录**判定目标仓库，仅在 cwd 不在任何 git 仓库时回落脚本所在仓库 ⇒ 在**别的** git 仓库内直接调用会静默检查那个仓库。缓解：首行打印 `INFO  检查目标 = …` 供人工核对；TB-4 用例已用 `--repo` 显式指定。另：`--help`/异常路径**未用黑盒用例覆盖**（已知测试缺口）。
+8. **TC-B-4 的作用域残余（TB-4 报告，主 Agent 采纳登记）**：AC-5① 的关键词计数按任务指定**只限定在 DoD 节**（`## 5.`→`## 6.`），**不是精确到 S8 行** ⇒ 若将来该节**他处**出现 `git branch`，则删掉 S8 行内的两项仍可能**保持绿**。现状：节内两关键词各 **1 次**（均来自本 Issue 的 S8 行）⇒ 当前非恒真；**收窄到行级须另立 Issue**（与 #47 §9.6 的 AC-6 残余同类）。
 
 ## 10. 排除项（Out of scope）
 
