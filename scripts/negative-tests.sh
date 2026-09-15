@@ -30,6 +30,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PASS=0
 FAIL=0
+SKIPPED=0
 FAILED_CASES=""
 
 ok() {
@@ -41,6 +42,14 @@ ko() {
   FAIL=$((FAIL + 1))
   FAILED_CASES="${FAILED_CASES} $1"
   printf '[FAIL] %s\n' "$1"
+}
+
+# TT-3：**每处跳过必须打印原因并计入 SKIPPED**（消除静默降级；AC-2/AC-3）
+#   行格式保持 `        · <用例> 跳过（<原因>）` —— 与 testing-gates.md 的跳过行正则
+#   `^[[:space:]]*· .*跳过` 及 AC-2 的跳过行计数口径一致。
+skipped() { # $1=用例编号/说明 $2=原因（可诊断信息，如 rc 与 stderr 首行）
+  SKIPPED=$((SKIPPED + 1))
+  printf '        · %s 跳过（%s）\n' "$1" "$2"
 }
 
 assert_eq() { # $1=期望 $2=实际 $3=用例说明
@@ -1323,7 +1332,24 @@ CTL="$ROOT_DIR/scripts/check-task-ledger.sh"
 RETIRE="$ROOT_DIR/scripts/retire-epic3-sections.sh"
 LEDG="$ROOT_DIR/docs/tasks/issue-3.md"
 BODYF=""
-if timeout 90 gh issue view 3 --json body -q .body >"$T_Y/body.md" 2>/dev/null; then BODYF="$T_Y/body.md"; fi
+# 可移植超时包装（Issue #13 的 AC-D1/D4 产物）：本机 macOS 无 GNU `timeout`（裸调用 rc=127），
+# 故一律经 `scripts/run-with-timeout.sh`（超时 → 124 / 未超时 → 原样透传）。预算保持 90 秒。
+# TT-2：**不再无条件丢弃 stderr** —— 用 `2>&1 >文件`（先复制 fd2 到命令替换管道，再把 fd1
+# 重定向到文件）把 stderr 捕获到变量、stdout 原样落入 body.md（两者**不混流**）。
+WT_Y="${ROOT_DIR}/scripts/run-with-timeout.sh"
+BODY_RC=0
+BODY_ERR="$("${WT_Y}" 90 gh issue view 3 --json body -q .body 2>&1 >"${T_Y}/body.md")" || BODY_RC=$?
+if [ "${BODY_RC}" -eq 0 ]; then
+  BODYF="${T_Y}/body.md"
+else
+  printf '        ! 取正文失败（gh issue view 3）：rc=%s；stderr 首行=%s\n' \
+    "${BODY_RC}" "$(printf '%s\n' "${BODY_ERR}" | head -n 1)"
+fi
+# TT-3：跳过原因的可诊断文案（rc + stderr 首行）；4 处跳过分支共用，避免各自静默
+BODY_WHY="未能取得正文：rc=${BODY_RC}"
+if [ -n "${BODY_ERR}" ]; then
+  BODY_WHY="未能取得正文：rc=${BODY_RC}；stderr 首行=$(printf '%s\n' "${BODY_ERR}" | head -n 1)"
+fi
 
 out_y="$("$CTL" 2>&1)"
 rc_y=$?
@@ -1399,7 +1425,7 @@ if [ -n "$BODYF" ]; then
     ko "TC-Y-6b 退役替换非幂等（引用行=${n_ref2}，期望 4）"
   fi
 else
-  printf '        · TC-Y-6b 跳过（未能取得正文）\n'
+  skipped "TC-Y-6b" "${BODY_WHY}"
 fi
 
 CASE="TC-Y-8（离线降级语义）"
@@ -1422,7 +1448,7 @@ if [ -n "$BODYF" ]; then
     ko "TC-Y-8b --offline 降级语义不符（rc=${rc8b}）"
   fi
 else
-  printf '        · TC-Y-8b 跳过（未能取得正文）\n'
+  skipped "TC-Y-8b" "${BODY_WHY}"
 fi
 
 CASE="TC-Y-9（防自指污染）"
@@ -1453,7 +1479,7 @@ if [ -n "$BODYF" ]; then
     ko "TC-Y-10a 非零但未指到 AC-Y-1"
   fi
 else
-  printf '        · TC-Y-10a 跳过（未能取得正文）\n'
+  skipped "TC-Y-10a" "${BODY_WHY}"
 fi
 CASE="TC-Y-10b（防锚过宽）"
 if [ -n "$BODYF" ]; then
@@ -1465,7 +1491,7 @@ if [ -n "$BODYF" ]; then
     ko "TC-Y-10b 锚过宽回归：**TUI… 行使 AC-Y-1 非零"
   fi
 else
-  printf '        · TC-Y-10b 跳过（未能取得正文）\n'
+  skipped "TC-Y-10b" "${BODY_WHY}"
 fi
 
 CASE="TC-Y-11（负例·内容迁移存活）"
@@ -1684,8 +1710,12 @@ if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
 # SUMMARY 必须是**最后一行输出**（AC-17-3 的 `tail -1` 口径）——固定契约，勿在其后追加输出。
-printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s\n' "$PASS" "$FAIL"
+printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s skipped=%s\n' "${PASS}" "${FAIL}" "${SKIPPED}"
 if [ "$FAIL" -ne 0 ]; then
   exit 1
+fi
+# TT-3 / AC-3：skipped>0 → exit 2（fail-closed，与 FAIL 的 exit 1 区分）
+if [ "$SKIPPED" -ne 0 ]; then
+  exit 2
 fi
 exit 0
