@@ -162,8 +162,8 @@ flowchart LR
 **可复跑命令**（两条都必须执行，互为对照）：
 
 ```console
-$ bash <脚本>            # 本机默认 locale（macOS 为 en_US.UTF-8）
-$ LC_ALL=C bash <脚本>   # C locale
+bash <脚本>            # 本机默认 locale（macOS 为 en_US.UTF-8）
+LC_ALL=C bash <脚本>   # C locale
 ```
 
 **判定口径**（机械可判；不得只看汇总计数）：
