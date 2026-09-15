@@ -85,6 +85,7 @@ flowchart LR
 | 2026-09-15 | **双 locale 对照**（TC-L-2/3） | 默认 locale 与 `LC_ALL=C` 各跑 `negative-tests.sh` | **判定行 IDENTICAL（110）**、**跳过行 IDENTICAL（4）**；两者均 **rc=0 / `passed=110 failed=0`** | 主 Agent |
 | 2026-09-15 | `gate.sh` 判据（两种 locale） | `bash scripts/gate.sh locale-robust` | **[PASS] locale-robust**，`GATE SUMMARY passed=1 failed=0 not_implemented=0` | 主 Agent |
 | 2026-09-15 | **AC-7 逐 TC 比对**（修正口径：`(verdict, TC)` 元组） | 基线 `b565db3`（一致全局副本）vs 改后 | **`LC_ALL=C`：110/110 元组序列完全相等**（唯一差异是 `TC-14-11` 消息里的 `.sh` 计数 12→13，**两侧均 `[PASS]`**）｜**默认 locale：64 ⊂ 110**（改前 `:874` 中止）｜改后两侧相等 | 主 Agent |
+| 2026-09-15 | **AC-4 三脚本双 locale**（S6 验收官独立补跑） | `check-task-ledger.sh` / `run-issue13-acs.sh` / `run-epic7-acs.sh` 各双 locale 各跑一次 | `check-task-ledger`：rc=0/0，判定行 IDENTICAL（`passed=13 failed=0`）｜`run-issue13-acs`：rc=0/0，判定行 IDENTICAL（`passed=10 failed=0`）｜`run-epic7-acs`（隔离模式 `PI_AGENT_DIR=<tmp> --write-real-home --no-sessions`）：rc=1/1，判定行 **IDENTICAL**（`passed=19 failed=1 skipped=3`；其中 `E10-2` 的 FAIL **与基线 `b565db3` 同口径 diff 为空 → 既存、非本分支回归**，见 §9） | `test-acceptor` |
 | 2026-09-15 | `gate.sh all`（环境事实） | `bash scripts/gate.sh all` | `[FAIL] coverage`（**既存环境问题**：本机无 nightly，`issue-4.md §10.1` 已记录；本 Issue 未触碰 coverage 路径）；`locale-robust` 已纳入 `GATE SUMMARY`（9 个判据） | 主 Agent |
 
 ## 6. 评审与验收记录
@@ -95,7 +96,7 @@ flowchart LR
 | S2 issue-reviewer · **第 2 轮**（极窄） | `issue-reviewer` | **需修改**：0 blocker / **1 major** / 2 minor（F1/F2/F3 已修净；N1 系 v2 自引入） | Issue #43 评论 #3 |
 | S3 业主批准 | 业主 | **批准**（2026-09-14「按照建议继续」）+ 次序裁定 `#43 → #45 → #39` + `gate.sh` 接入 | Issue #43 评论 #4 |
 | S4 门禁 + 任务拆分 | 主 Agent | **本文件**（AC 可追溯、门禁可执行、基线已采集） | 本节 |
-| S6 验收测试 | `test-acceptor` | 评级：- | |
+| S6 验收测试 | `test-acceptor`（glm-5.3，**非实现者**） | **通过 · 评级 B（93/100）**：blocker 0 / major 0 / minor 3（M-1/M-2/M-3 已在 S7 前处置）；**未发现投机取巧** | Issue #43 评论 #6 |
 | S7 PR 评审 | `pr-reviewer` | | |
 
 ## 7. 评分台账
@@ -119,6 +120,7 @@ flowchart LR
 | 2026-09-15 | **TL-2 缺陷修正**（`e5071ef`）：工作区检查由 FAIL 降为 `[WARN]` —— 原写法使 `locale-robust` 在 `negative-tests` 的**按设计为脏的临时 worktree** 中恒红，致 `gate.sh` 三态计数移位、**TC-AC3-2 断言失效**；降级后套件恢复 **110/0** | 主 Agent 自查（TL-4 采证时发现） |
 | 2026-09-15 | **Issue 升 v5**：AC-7 判据精化为 **`(verdict, TC 标识)` 元组**（默认 locale 侧用**子集**关系，因改前 `:874` 中止而不完整）+ **不比较消息正文**；新增 **§1.7 环境事实** | 上述两项自查发现 |
 | 2026-09-15 | **TL-4 完成**：双 locale 对照（判定/跳过行均 IDENTICAL）+ 基线存档 + **逐 TC 元组比对**（C 侧 110/110 相等；默认侧 64⊂110）+ `gate.sh locale-robust` 双 locale PASS | S5-3 |
+| 2026-09-15 | **S6 验收通过（评级 B / 93）**：AC-1..AC-7 全部独立复验；三重非恒真注入通过（含「弱化扫描器判据 → 负例转红」与「注入真实违规 + 脏树 → 仍 FAIL/rc=1」）；两处修正经判**非削弱**；3 项 minor（M-1/M-2/M-3）已按「无未修缺陷」处置 | S6 报告（Issue 评论）|
 
 ## 9. 已知限制（如实登记，**不掩饰**）
 
@@ -130,6 +132,8 @@ flowchart LR
 | **`gate.sh` 接入牵动已关闭 Issue 的契约产物** | `locale-robust` 判据需同步 **Issue #4 §4.3「逐门禁判据表」**，而 #4 已 CLOSED | TL-5 内**留痕**（#4 登记评论 + 正文注记）；S3 已裁定按接入执行 |
 | **自指闭环依赖扫描器自身书写规范** | `check-locale-robust.sh` 自身落入扫描范围 | AC-1 明确**不得豁免**；TL-2 要求其源码**全 `${VAR}`**（其正则字面量 `$` 后随 ASCII，不触发自扫） |
 | **`docs/agents/testing-gates.md` 在标准映射面内** | TL-3 改它后需 `sync-standard.sh` 同步全局副本，否则 `drift` 报红 | TL-4 收口时执行同步并复检 `drift = OK` |
+| **AC-7 基线的复现须用 `PI_AGENT_DIR` 隔离（否则假红，M-2）** | 「改前」证据需**基线时点的全局副本**：若全局副本已被本分支 `sync` 更新，基线 worktree 的 `drift`（被 #32 检查器 AC-11 调用）会因「全局=新版 / 仓库内源=旧版」而**假红** → 连带 `TC-X-7`/`TC-X-8` 假红（实测 `108 passed / 2 failed`）。**正确复现法**：`PI_AGENT_DIR=<tmp>` + 用**基线版** `sync-standard.sh` 安装到该临时目录（**真实 `~/.pi/agent` 全程不动**）→ 恢复 **110/0** | 已按 S6 建议补记本行；**跨人复跑请照此** |
+| **相邻既存缺陷（`E10-2`，M-3；不属本 Issue）** | `scripts/run-epic7-acs.sh` 的 `E10-2` 在**隔离模式**（`--write-real-home --no-sessions`）下 FAIL，输出「未得到数字：       1」（疑 `expect_count` 对 `wc -l` 前导空格解析、或隔离目录结构差异）。**归属已判**：基线 `b565db3` 同口径**判定行与本分支 diff 为空**，且 `git diff b565db3..HEAD -- scripts/run-epic7-acs.sh` 该用例相关行**仅空白格式差异**（`>> "$X"` → `>>"$X"`）→ **既存、非本分支回归、非 locale 问题** | 按 **R7** 已在 **Issue #45** 留登记评论（同脚本家族的相邻发现）；**如需独立处置可 spin-out**（一句即可） |
 | **`gate.sh all` 的 `coverage` 判据 FAIL（既存、环境性）** | 本机**无 nightly**（仅 stable/1.96.0）→ `cargo llvm-cov` 执行失败；`issue-4.md §10.1` 已记录「C，仅限 T0a」。**与本 Issue 无关**（只新增一条判据，未触碰 coverage 路径） | 如实登记；**不得**为使 `GATES SUMMARY` 好看而改判据或改 coverage 路径 |
 | **`locale-robust` 的「工作区状态」仅 WARN** | 原「硬断言干净」会使本判据在 `negative-tests` 的**按设计为脏的临时 worktree**（TC-AC3-2 用 `stub_gate` 改写 `gate.sh`）中**恒红**，并令 `gate.sh` 三态计数移位 → TC-AC3-2 失效 | 已修正（`e5071ef`）为 `[WARN]`；**判定只由 AC-1（violations）与 AC-5（负例）决定** |
 | **AC-7 不能比较「完整输出」或「消息正文」** | 输出含随机临时路径与 HEAD；消息正文含环境数值（如 `TC-14-11` 的 `.sh` 计数 12→13，两侧均 `[PASS]`） | 已精化（Issue v5）：比较 **`(verdict, TC 标识)` 元组**；默认 locale 侧用**子集**关系 |
