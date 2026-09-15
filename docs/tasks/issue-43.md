@@ -53,7 +53,7 @@ flowchart LR
 | Task | 内容 | 依赖 | 状态 | 负责人 | 验收人 | 分支/提交 | 产出 |
 | ------ | ------ | ------ | ------ | -------- | -------- | ----------- | ------ |
 | **TL-1** | `scripts/*.sh` 全量 `${VAR}` 定界（**81 处**：`negative-tests` 39 / `run-epic7-acs` 18 / `run-issue13-acs` 8 / `check-task-ledger` 16） | — | todo | `coder` | `pr-reviewer` | `chore/43-locale-robust` | 改后 4 个脚本（**纯机械，逐文件复查 diff**） |
-| **TL-2** | 新建 `scripts/check-locale-robust.sh`：扫描器（AC-1）+ 负例（AC-5）+ **自身全 `${VAR}` 书写**（自指闭环）+ 顺带断言工作区干净 | TL-1 | todo | `coder` | `test-acceptor` | 同上 | 门禁脚本（可执行位） |
+| **TL-2** | 新建 `scripts/check-locale-robust.sh`：扫描器（AC-1）+ 负例（AC-5）+ **自身全 `${VAR}` 书写**（自指闭环）+ **工作区状态仅 `[WARN]` 提示（不参与判定）** | TL-1 | todo | `coder` | `test-acceptor` | 同上 | 门禁脚本（可执行位） |
 | **TL-3** | `docs/agents/testing-gates.md` 增「双 locale 一致性」强制条款（含两条可复跑命令） | TL-2 | todo | `coder` | `pr-reviewer` | 同上 | 文档 |
 | **TL-5** | `gate.sh` 接入：`GATES_ALL` 增 `locale-robust` + `run_locale_robust()` + 判据串；**同步 Issue #4 §4.3 判据表**（#4 已 CLOSED → 登记评论 + 正文注记留痕） | TL-3 | todo | `coder` | `pr-reviewer` | 同上 | 改后 `gate.sh` + #4 留痕 |
 | **TL-4** | 双 locale 对照复跑 + **基线存档** + **逐 TC diff** + `gate.sh all` 回归（TC-L-2/3/6） | TL-1..3, TL-5 | todo | `coder` | `test-acceptor` | 同上 | 证据（回写本文件 §5） |
@@ -81,9 +81,11 @@ flowchart LR
 | 2026-09-14 | **基线采集**（S4，供 AC-7） | `LC_ALL=C bash scripts/negative-tests.sh`（干净、`b565db3`） | **rc=0**，`passed=110 failed=0`；**跳过 4 条**（`TC-Y-6b/8b/10a/10b`，本机无 GNU `timeout`，见 #45） | 主 Agent |
 | 2026-09-14 | **基线采集**（ledger） | `LC_ALL=C bash scripts/check-task-ledger.sh` | **rc=0**，`passed=13 failed=0` | 主 Agent |
 | 2026-09-14 | **基线采集**（默认 locale，证明缺陷存在） | `bash scripts/negative-tests.sh` | **rc=1**（`:874 NL_OUT�: unbound variable`） | 主 Agent |
-| | 扫描器（改后） | `bash scripts/check-locale-robust.sh` | 待 S5 | |
-| | 双 locale 对照 | 见 TC-L-2/3 | 待 S5 | |
-| | `gate.sh` 回归 | `bash scripts/gate.sh all` | 待 S5（接入后须纳入 `GATE SUMMARY`） | |
+| 2026-09-15 | 扫描器（改后） | `bash scripts/check-locale-robust.sh` | **rc=0，`passed=5 failed=0 scanned=13 violations=0`**（含自身、无豁免）；脏树下亦 **rc=0**（工作区状态降为 `[WARN]`） | 主 Agent |
+| 2026-09-15 | **双 locale 对照**（TC-L-2/3） | 默认 locale 与 `LC_ALL=C` 各跑 `negative-tests.sh` | **判定行 IDENTICAL（110）**、**跳过行 IDENTICAL（4）**；两者均 **rc=0 / `passed=110 failed=0`** | 主 Agent |
+| 2026-09-15 | `gate.sh` 判据（两种 locale） | `bash scripts/gate.sh locale-robust` | **[PASS] locale-robust**，`GATE SUMMARY passed=1 failed=0 not_implemented=0` | 主 Agent |
+| 2026-09-15 | **AC-7 逐 TC 比对**（修正口径：`(verdict, TC)` 元组） | 基线 `b565db3`（一致全局副本）vs 改后 | **`LC_ALL=C`：110/110 元组序列完全相等**（唯一差异是 `TC-14-11` 消息里的 `.sh` 计数 12→13，**两侧均 `[PASS]`**）｜**默认 locale：64 ⊂ 110**（改前 `:874` 中止）｜改后两侧相等 | 主 Agent |
+| 2026-09-15 | `gate.sh all`（环境事实） | `bash scripts/gate.sh all` | `[FAIL] coverage`（**既存环境问题**：本机无 nightly，`issue-4.md §10.1` 已记录；本 Issue 未触碰 coverage 路径）；`locale-robust` 已纳入 `GATE SUMMARY`（9 个判据） | 主 Agent |
 
 ## 6. 评审与验收记录
 
@@ -108,6 +110,15 @@ flowchart LR
 |------|------|------|
 | 2026-09-14 | 创建任务文档（S4）：AC 摘要 / 依赖图（含 TL-5）/ 任务清单（含验收人）/ AC↔TC↔任务映射 / 门禁记录（含基线）/ 评审记录 / 评分台账 | Issue 立案 + S3 业主批准 |
 | 2026-09-14 | 记录**环境事实**（§9）：`/usr/bin/git` 因 Xcode 许可未接受不可用 → 门禁命令需 PATH 前置 CLT 的 bin | 会话中环境突变，已现场诊断并留痕 |
+| 2026-09-15 | **TL-1 完成**（`ec6451a`）：81 处 `${VAR}` 定界；**默认 locale 下 `negative-tests.sh` 由 rc=1 变 rc=0**（头号证据） | S5-1（`coder` 产出、主 Agent 独立复核） |
+| 2026-09-15 | **TL-2 完成**（`0259bb1`）：新增 `check-locale-robust.sh`（扫描器含自身 + 负例 + 自指闭环） | S5-1 |
+| 2026-09-15 | **重排提交** `41d8b4c`：pi-lens 在 coder 提交后重排 4 个脚本 → 逐命令比对（差异仅路径/HEAD）确认**行为等价**后单独提交 | 自动格式化与已验证产物对齐 |
+| 2026-09-15 | **TL-3 完成**（`88b63e0`）：`testing-gates.md` §8「门禁须跨 locale 一致」；已 sync、`drift OK` | S5-2 |
+| 2026-09-15 | **TL-5 完成**（`36e7a04`）：`gate.sh` 接入 `locale-robust`（9 个判据；`EXPECTED_GATE_COUNT` 8→9） | S5-2 |
+| 2026-09-15 | **重排提交** `d254f37`：pi-lens markdownlint 修正 `testing-gates.md`（MD014，去 console 块 `$ ` 前缀）→ 重新 `sync`，`drift OK` | 自动格式化（标准映射面内） |
+| 2026-09-15 | **TL-2 缺陷修正**（`e5071ef`）：工作区检查由 FAIL 降为 `[WARN]` —— 原写法使 `locale-robust` 在 `negative-tests` 的**按设计为脏的临时 worktree** 中恒红，致 `gate.sh` 三态计数移位、**TC-AC3-2 断言失效**；降级后套件恢复 **110/0** | 主 Agent 自查（TL-4 采证时发现） |
+| 2026-09-15 | **Issue 升 v5**：AC-7 判据精化为 **`(verdict, TC 标识)` 元组**（默认 locale 侧用**子集**关系，因改前 `:874` 中止而不完整）+ **不比较消息正文**；新增 **§1.7 环境事实** | 上述两项自查发现 |
+| 2026-09-15 | **TL-4 完成**：双 locale 对照（判定/跳过行均 IDENTICAL）+ 基线存档 + **逐 TC 元组比对**（C 侧 110/110 相等；默认侧 64⊂110）+ `gate.sh locale-robust` 双 locale PASS | S5-3 |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
 
@@ -119,6 +130,9 @@ flowchart LR
 | **`gate.sh` 接入牵动已关闭 Issue 的契约产物** | `locale-robust` 判据需同步 **Issue #4 §4.3「逐门禁判据表」**，而 #4 已 CLOSED | TL-5 内**留痕**（#4 登记评论 + 正文注记）；S3 已裁定按接入执行 |
 | **自指闭环依赖扫描器自身书写规范** | `check-locale-robust.sh` 自身落入扫描范围 | AC-1 明确**不得豁免**；TL-2 要求其源码**全 `${VAR}`**（其正则字面量 `$` 后随 ASCII，不触发自扫） |
 | **`docs/agents/testing-gates.md` 在标准映射面内** | TL-3 改它后需 `sync-standard.sh` 同步全局副本，否则 `drift` 报红 | TL-4 收口时执行同步并复检 `drift = OK` |
+| **`gate.sh all` 的 `coverage` 判据 FAIL（既存、环境性）** | 本机**无 nightly**（仅 stable/1.96.0）→ `cargo llvm-cov` 执行失败；`issue-4.md §10.1` 已记录「C，仅限 T0a」。**与本 Issue 无关**（只新增一条判据，未触碰 coverage 路径） | 如实登记；**不得**为使 `GATES SUMMARY` 好看而改判据或改 coverage 路径 |
+| **`locale-robust` 的「工作区状态」仅 WARN** | 原「硬断言干净」会使本判据在 `negative-tests` 的**按设计为脏的临时 worktree**（TC-AC3-2 用 `stub_gate` 改写 `gate.sh`）中**恒红**，并令 `gate.sh` 三态计数移位 → TC-AC3-2 失效 | 已修正（`e5071ef`）为 `[WARN]`；**判定只由 AC-1（violations）与 AC-5（负例）决定** |
+| **AC-7 不能比较「完整输出」或「消息正文」** | 输出含随机临时路径与 HEAD；消息正文含环境数值（如 `TC-14-11` 的 `.sh` 计数 12→13，两侧均 `[PASS]`） | 已精化（Issue v5）：比较 **`(verdict, TC 标识)` 元组**；默认 locale 侧用**子集**关系 |
 
 ## 10. 排除项
 
