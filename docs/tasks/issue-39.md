@@ -48,9 +48,9 @@ flowchart LR
 
 | Task | 内容 | 依赖 | 状态 | 负责人 | 验收人 | 分支/提交 | 产出 |
 | ------ | ------ | ------ | ------ | -------- | -------- | ----------- | ------ |
-| **TZ-1** | `docs/tasks/issue-3.md` 新增 **§11**（`### 11.1` ← 正文 423–449；`### 11.2` ← 正文 464–477）与 **§12**（← 正文 450–463）。**数据行逐字保留**；**仅节标题行**按 §11.1/§11.2/§12 重新编号（AC-3 的锚点要求）；如遇文内对旧节号的交叉引用，**报告不擅改** | — | todo | `coder` | `pr-reviewer` | `chore/39-issue3-migration` | 改后台账 |
+| **TZ-1** | `docs/tasks/issue-3.md` 新增 **§11**（`### 11.1` ← 正文 423–449；`### 11.2` ← 正文 464–477）与 **§12**（← 正文 450–463）。**数据行逐字保留**；**仅节标题行**按 §11.1/§11.2/§12 重新编号（AC-3 的锚点要求）；如遇文内对旧节号的交叉引用，**报告不擅改** | — | **done** | `coder` | `pr-reviewer` | `chore/39-issue3-migration`（提交 ①，见 §8） | 改后台账（39 数据行，22/8/9 逐字一致） |
 | **TZ-2** | Epic #3 正文：423–449 → 引用行 ①、450–463 → 引用行 ②、464–477 **整段删除**（**先快照落盘**；发布后校验**发布产物**） | TZ-1 | todo | **主 Agent** | 自检 | — | 退役后正文 |
-| **TZ-3** | 新建 `scripts/check-issue3-migration.sh`（**AC-1..AC-8**；`--online` 默认取**实时发布产物**；**`--body PATH`** 供副本判定；`--offline` 显式降级 → AC-1/AC-2/AC-7 记 `NOT_VERIFIED` **且不得作 S5/S6 证据**）；fail-closed；逐条打印取值 | TZ-2 | todo | `coder` | `test-acceptor` | 同上 | 判定脚本 |
+| **TZ-3** | 新建 `scripts/check-issue3-migration.sh`（**AC-1..AC-8**；`--online` 默认取**实时发布产物**；**`--body PATH`** 供副本判定；`--offline` 显式降级 → AC-1/AC-2/AC-7 记 `NOT_VERIFIED` **且不得作 S5/S6 证据**）；fail-closed；逐条打印取值 | TZ-2 | **done** | `coder` | `test-acceptor` | 同上（提交 ②，见 §8） | 判定脚本（含 AC-8 配套一致性子检查；AC-5/AC-6 显式 `[OUT_OF_SCOPE]`） |
 | **TZ-5** | `scripts/check-task-ledger.sh`（#35 交付）的 `AC-Y-1` 与 `scripts/negative-tests.sh` 的 `TC-Y-6b`：引用行期望值 **`4 → 6`**（**脚本内注明构成 `#35×4 + #39×2`**） | TZ-2 | todo | `coder` | `test-acceptor` | 同上 | 门禁演进 |
 | **TZ-4** | `scripts/negative-tests.sh` 增负例 **`TC-Z-2` / `TC-Z-3` / `TC-Z-7`**；**顺带**（承接 #45 nit M-1）：诊断行标签含**包装路径**（可选，不做须在 PR 说明） | TZ-3, TZ-5 | todo | `coder` | `test-acceptor` | 同上 | 负例 + 诊断改进 |
 
@@ -58,14 +58,14 @@ flowchart LR
 
 | AC | TC | 门禁类型 | 实现任务 | 状态 | 证据 |
 | ---- | ---- | ---------- | ---------- | ------ | ------ |
-| AC-1 | TC-Z-1 | 判定脚本 | TZ-2 / TZ-3 | todo | |
-| AC-2 | TC-Z-1 | 判定脚本（含**逐字比对**） | TZ-2 / TZ-3 | todo | |
-| AC-3 | TC-Z-1（+ TC-Z-3 负例） | 判定脚本 | TZ-1 / TZ-3 | todo | |
-| AC-4 | TC-Z-1 | 判定脚本 | TZ-1 / TZ-3 | todo | |
-| AC-5 | TC-Z-2 / TC-Z-3 | **负例（fail-closed）** | TZ-3 | todo | |
-| AC-6 | TC-Z-5 | drift 门禁 | TZ-1 / TZ-3 | todo | |
-| AC-7 | TC-Z-6 | **脚本内置重放** | TZ-3 | todo | |
-| **AC-8** | TC-Z-1 / **TC-Z-7（两侧破坏）** | 门禁演进 + 负例 | TZ-5 / TZ-4 | todo | |
+| AC-1 | TC-Z-1 | 判定脚本 | TZ-2 / TZ-3 | **脚本就绪**（TZ-2 未执行：现状 AC-1=1/1/1 → FAIL，正确） | §5 行 3/4：`AC-1: §9锚点=1 附录锚点=1 第2轮锚点=1 [FAIL]` → 副本 `0/0/0 [PASS]` |
+| AC-2 | TC-Z-1 | 判定脚本（含**逐字比对**） | TZ-2 / TZ-3 | **脚本就绪**（现状引用行=0 → FAIL；副本=2 且逐字一致 → PASS） | §5 行 4：`AC-2: 引用行=2；与 §2.1 两行逐字一致=1 [PASS]` |
+| AC-3 | TC-Z-1（+ TC-Z-3 负例） | 判定脚本 | TZ-1 / TZ-3 | **达标**（22 / 8 / 9 ≥ 下界） | §5 行 2/4：`11.1 数据行=22；11.2 数据行=8；§12 数据行=9 [PASS]` |
+| AC-4 | TC-Z-1 | 判定脚本 | TZ-1 / TZ-3 | **达标**（占位词 = 0） | §5 行 4：`占位词（待填/待办/TODO）=0+0+0=0 [PASS]` |
+| AC-5 | TC-Z-2 / TC-Z-3 | **负例（fail-closed）** | TZ-4（+ TZ-3 自验） | **TZ-3 自验已注入 3 类破坏均 rc=1**（正式负例归 TZ-4） | §5 行 7 |
+| AC-6 | TC-Z-5 | drift 门禁 | TZ-4 / S5（**不在判定脚本内**） | 脚本显式 `[OUT_OF_SCOPE]` 声明 | §5 行 4 输出末两条 INFO |
+| AC-7 | TC-Z-6 | **脚本内置重放** | TZ-3 | **达标**（重放后引用行 = 2） | §5 行 4：`AC-7: 重放后引用行=2 [PASS]` |
+| **AC-8** | TC-Z-1 / **TC-Z-7（两侧破坏）** | 门禁演进 + 负例 | TZ-5 / TZ-4（+ TZ-3 配套子检查） | **TZ-5 前必红**（常量 4≠6）；模拟常量=6 后 rc=0 | §5 行 3/4/5：`正文全量引用行=4/6；配套常量=4/4 → FAIL`；模拟同步 → `[PASS] passed=6` |
 
 ## 5. 门禁执行记录
 
@@ -76,10 +76,15 @@ flowchart LR
 | 2026-09-15 | **基线采集（改前）** | `gh issue view 3 --json body` → 三锚点各 **1**；引用行 **4**；正文 **477** 行；数据行 22/9/8 | 记录（见 §3 行号 423–449 / 450–463 / 464–477） | 主 Agent |
 | 2026-09-15 | **基线（issue-3.md）** | `grep -nE '^## ' docs/tasks/issue-3.md` | §1–**§10**（§11/§12 尚不存在） | 主 Agent |
 | 2026-09-15 | **基线（门禁期望值）** | `grep -n 'b_ref' scripts/check-task-ledger.sh`；`grep -n 'n_ref2' scripts/negative-tests.sh` | 均为 `= 4`（待 TZ-5 演进为 `= 6`） | 主 Agent |
-| | 判定脚本（AC-1..AC-8） | `bash scripts/check-issue3-migration.sh` | 待 S5 | |
-| | 负例（3 条） | 见 TC-Z-2/3/7 | 待 S5 | |
-| | `drift` 不劣化（AC-6） | `bash scripts/check-standard-drift.sh`（前后各一次） | 待 S5 | |
-| | 受影响的既有门禁 | `check-task-ledger.sh` / `negative-tests.sh` | 待 S5（期望值 4→6 后须全绿） | |
+| 2026-09-15 | **TZ-1 迁移自验（逐小节数据行）** | `diff` 源正文（427–448 / 468–475 / 454–462）vs 台账 §11.1/§11.2/§12 数据行 | **逐字一致**：22 / 8 / 9（共 39 行）；`sort` 后集合相等 | `coder` |
+| 2026-09-15 | **TZ-1 计数自验** | 节区内 `^\|` + 显式排除表头与分隔行；三锚点计数（`grep -cE`，三个行首锚点择一） | `all=24/10/11 sep=1/1/1 hdr=1/1/1 → **data=22/8/9**`；锚点计数 = 3 | `coder` |
+| 2026-09-15 | **TZ-3 语法 + 现状判定** | `bash -n scripts/check-issue3-migration.sh`；`bash scripts/check-issue3-migration.sh`（`--online`） | `bash -n` rc=0；现状 **rc=1**（AC-1=1/1/1 FAIL、AC-2=0 FAIL、AC-8=4≠6 FAIL；AC-3/4/7 PASS）——「迁移未发生」的正确判定 | `coder` |
+| 2026-09-15 | **TZ-3 迁移后副本判定** | `bash scripts/check-issue3-migration.sh --offline --body /tmp/post_migration_body.md`（副本 = 正文 1–422 + §2.1 两行引用） | rc=1：AC-1/2/3/4/7 **PASS**，**唯 AC-8 配套常量（4≠6）FAIL**（TZ-5 前必红） | `coder` |
+| 2026-09-15 | **TZ-3 迁移后副本 + 常量同步（模拟 TZ-5）** | 同上，另以 `LEDGER_GATE_PATH`/`NEGTESTS_GATE_PATH` 注入常量 4→6 的**临时副本** | **rc=0**（`passed=6 failed=0`）——证明脚本**非恒真 / 非恒假** | `coder` |
+| 2026-09-15 | **TZ-3 fail-closed 自验** | `env PATH=/usr/bin:/bin bash …`（无 gh）；`--offline` 无 `--body`；`--body` 不存在 / 为空；未知参数 | rc=2 / rc=2 / NOT_VERIFIED×3 + 离线声明（rc=1，因常量未同步）/ rc=2 —— 全部符合契约 | `coder` |
+| 2026-09-15 | **TZ-3 负例自验（AC-5 形态，正式负例归 TZ-4）** | ① 副本删引用行② → ② 台账 §11.1 删 1 行 → ③ §12 单元格改「待填」 | 三次 **rc=1**，FAIL 分别指名 AC-2 / AC-3（21<22）/ AC-4 | `coder` |
+| 2026-09-15 | **受影响的既有门禁（#43 / #35）** | `bash scripts/check-locale-robust.sh`；`bash scripts/check-task-ledger.sh` | **PASS**：`violations=0`（扫描 14 个 `*.sh`，含新脚本）；`passed=13 failed=0`（`AC-Y-1` 仍按 4，TZ-5 将演进为 6） | `coder` |
+| 2026-09-15 | **`negative-tests.sh`（#45）** | `bash scripts/negative-tests.sh` | 需**净树**（脏树按设计 rc=2）→ 提交后复跑，结果记于 §9 | `coder` |
 
 ## 6. 评审与验收记录
 
@@ -101,8 +106,10 @@ flowchart LR
 ## 8. 变更日志
 
 | 时间 | 变更 | 原因 |
-|------|------|------|
+| ------ | ------ | ------ |
 | 2026-09-15 | 创建任务文档（S4）：AC-1..AC-8 / 依赖图（含 TZ-5 与"瞬时红窗"）/ 任务清单（TZ-2 标注主 Agent 执行）/ AC↔TC↔任务映射 / 基线采集 / 评审记录 / 评分台账 | Issue 立案 + S2 修净至 v2 + S3 业主批准 |
+| 2026-09-15 | **TZ-1 落地**（提交 ①）：`docs/tasks/issue-3.md` 追加 §11（11.1 / 11.2）+ §12，39 条数据行逐字迁入；发现 4 处过时自指（**报告，不擅改**，见 §9） | Issue #39 §2.1 S1 |
+| 2026-09-15 | **TZ-3 落地**（提交 ②）：新增 `scripts/check-issue3-migration.sh`（AC-1..AC-4 / AC-7 / AC-8 + AC-8 配套一致性子检查；AC-5/AC-6 显式 `[OUT_OF_SCOPE]`）；fail-closed 与离线降级契约对齐 `check-task-ledger.sh` | Issue #39 §2.1 S3 |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
 
@@ -113,6 +120,10 @@ flowchart LR
 | **迁移内容的内部交叉引用可能过时** | 迁入的正文文本可能含对旧节号（如"§9"/"本附录"）的自指 | 要求 TZ-1 **逐字保留**、**如发现过时自指则报告不擅改**（改与不改属内容改写，须业主裁定） |
 | **本 Issue 修改 #35 交付的门禁常量** | `check-task-ledger.sh` 的 `AC-Y-1`、`negative-tests.sh` 的 `TC-Y-6b`：`4 → 6` | S3 已裁定**接受**；须在**脚本内注明构成**（`#35×4 + #39×2`）并在 PR 说明**判据演进理由** |
 | **`docs/tasks/**` 不在标准映射面** | 故 AC-6 用「不劣化」口径（`standard-map.txt` 不含 `docs/tasks/**`） | 无需 `sync`；AC-6 以退出码比较为准 |
+| **markdownlint 自动格式化会改写表格分隔行** | pi-lens 的 markdown autofix 在本文件**每次写入后**自动执行：`|---|------|------|` → `| --- | ------ | ------ |`（实测：用 `sed` 恢复紧凑写法后被**再次改写**），并删尾部空行。受影响的**只有**新增 §11.1/§11.2/§12 的 **3 条分隔行 + 尾部空行**；**39 条数据行逐字不变**（`diff` 已证） | 副作用：原始 `^\| ` 计数由 23/9/10 变为 **24/10/11**（宽松分隔行也匹配 `^\| `）；数据行口径仍 **22/8/9** ⇒ 判定脚本 **AC-3 显式排除表头与分隔行**（紧凑/宽松两种写法都排除），计数不受影响。**如需逐字保留分隔行**，须关闭该 autofix 或由主 Agent 合并后回写（属内容改写，请业主裁定） |
+| **TZ-3 的 AC-8「配套一致性」子检查在 TZ-5 前必红** | 常量仍为 4（`check-task-ledger.sh` 的 `b_ref` / `negative-tests.sh` 的 `n_ref2`）≠ 6 ⇒ 迁移后副本判定 rc=1 | 预期内（见「瞬时红窗」）；TZ-5 落地即转绿（已用临时副本模拟常量=6：`passed=6 failed=0`） |
+| **AC-5 / AC-6 不在判定脚本内** | 负例（删引用行 / 删台账 1 行）归 TZ-4 的 `TC-Z-2/TC-Z-3/TC-Z-7`；AC-6 须同工作区、迁移提交前后各一次跑 drift（归因窗口） | 判定脚本以 `[OUT_OF_SCOPE]` 行**显式声明**，不静默省略 |
+| **迁移文本含 4 处过时自指（已报告，未改）** | `F2` 行「附录登记实测环境」、`F12` 行「§8 增覆盖率排除清单」、`F14` 行「§6.1 …」、`F16` 行「新增 §6.2 需回写文档」——其中 §6.1/§6.2/§8 已由 **#35** 退役、附录已由本 Issue 改为 §12 | **逐字保留**（迁移不校订）；改与不改属内容改写，**须业主裁定** |
 | **判定脚本的"实时正文"依赖网络/`gh`** | `--online` 需 `gh issue view 3`（网络 + 认证）；离线须走 `--offline --body PATH` 且**降级为 NOT_VERIFIED** | 契约已在 §3 AC / §5 TC 中与 #35 的 `check-task-ledger.sh` 逐字对齐 |
 
 ## 10. 排除项
