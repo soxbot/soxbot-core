@@ -52,7 +52,7 @@ flowchart LR
 
 | AC | TC | 门禁类型 | 实现任务 | 状态 | 证据 |
 | ---- | ---- | ---------- | ---------- | ------ | ------ |
-| AC-1 | TC-T-1 | 机械 grep | TT-1 | **done** | 唯一命令命中 = **0**（`scripts/*.sh` 已无裸 `timeout `） |
+| AC-1 | TC-T-1 | 机械 grep | TT-1 | **done** | 唯一命令命中 = **0**（`scripts/*.sh` 已无裸 `timeout`） |
 | AC-2 | TC-T-2 | 功能 + SUMMARY | TT-1 / TT-3 | **done** | `LC_ALL=C bash scripts/negative-tests.sh` → 跳过行 = **0**（正则 `^[[:space:]]*· .*跳过`） |
 | AC-3 | TC-T-2 | 功能 + 退出码 | TT-3 | **done** | `SUMMARY  passed=114 failed=0 skipped=0` 且 rc=**0**；真实尾行源码抽取对照：FAIL=1/SKIPPED=2 → 1，FAIL=0/SKIPPED=2 → **2**，FAIL=3 → 1 |
 | AC-4 | TC-T-3 | 功能（失败可见） | TT-2 | **done（机制级）** | 源码抽取 + 必败 `gh` stub（rc=127）→ 输出 `! 取正文失败（gh issue view 3）：rc=127；stderr 首行=…`；BODYF 为空 |
@@ -72,7 +72,7 @@ flowchart LR
 | 2026-09-15 | AC-1 机械判据（TT-1） | 见 AC-1 唯一命令 | **命中 = 0**（rc=1 from grep = 无命中） | coder |
 | 2026-09-15 | `bash -n` 语法 | `bash -n scripts/negative-tests.sh` | **OK（rc=0）** | coder |
 | 2026-09-15 | 全量负例套件（TT-1..3） | `LC_ALL=C bash scripts/negative-tests.sh`（**干净树**，3m03s） | 首次：`passed=112 failed=2 skipped=0` **rc=1**（TC-X-7/X-8 —— **因果已定位**：文档已改但**尚未 `sync`** → `drift` 红 → TC-X-7/8 依设计失败）；`sync` 后复跑：**rc=0**，`passed=114 failed=0 skipped=0`，跳过行 **0**，FAIL 行 **0** | coder |
-| 2026-09-15 | 4 条此前恒跳过的 TC | `grep -E '^\[(PASS|FAIL)\].*TC-Y-(6b\|8b\|10a\|10b)'` | **4/4 `[PASS]`**（TC-Y-6b / TC-Y-8b / TC-Y-10a / TC-Y-10b，macOS 首次真正执行） | coder |
+| 2026-09-15 | 4 条此前恒跳过的 TC | `grep -E '^\[(PASS | FAIL)\].*TC-Y-(6b\|8b\|10a\|10b)'` | **4/4 `[PASS]`**（TC-Y-6b / TC-Y-8b / TC-Y-10a / TC-Y-10b，macOS 首次真正执行） | coder |
 | 2026-09-15 | 跨 Issue 闸门 locale-robust | `bash scripts/check-locale-robust.sh` | **rc=0**，`violations=0`（passed=5 failed=0 scanned=13） | coder |
 | 2026-09-15 | `sync` + `drift` 复检（TT-3 改文档后） | `bash scripts/sync-standard.sh` → `bash scripts/check-standard-drift.sh` | sync rc=0（1/13 文件）；drift **OK（13 个文件与真源一致）rc=0** | coder |
 | 2026-09-15 | AC-3 退出码语义（源码抽取对照） | 抽取**真实尾行**（`:1713`+）以 FAIL/SKIPPED 组合执行 | FAIL=0,SKIPPED=0→**0**；FAIL=1,SKIPPED=2→**1**；FAIL=0,SKIPPED=2→**2**；FAIL=3→**1** | coder |
