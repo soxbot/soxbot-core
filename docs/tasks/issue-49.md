@@ -75,7 +75,7 @@ flowchart LR
 | 2026-09-15 | **基线③：`expect_count` 定义与调用点** | `grep -n 'expect_count' scripts/run-epic7-acs.sh` | 定义 **`:138`**；**唯一调用点 `:281`**（= E10-2） | 主 Agent |
 | 2026-09-15 | **基线④：默认模式（改前，AC-3① 对照）** | `bash scripts/run-with-timeout.sh 420 bash scripts/run-epic7-acs.sh --no-sessions` | **rc=1 / `passed=11 failed=4 skipped=7`**；4 个失败 = `E1 漂移检查` / `E7-1 gate.sh standard` / `E8(b) 计数` / `E1 复跑`；**两次跑摘要相同（稳定）**；机制 = **未给 `--write-real-home` 即无步骤 0 安装** ⇒ **设计内基线、非本 Issue 引入** | 主 Agent |
 | 2026-09-15 | **基线⑤：隔离 + `--write-real-home`（改前，AC-2/AC-3② 对照）** | `PI_AGENT_DIR=$(mktemp -d) … --write-real-home --no-sessions` | **rc=1 / `passed=19 failed=1 skipped=3`**；**唯一失败 = `[FAIL] E10-2 篡改后命中 ≥1（未得到数字：       1）`**；判定行（**含缩进口径**）= **20**（19 PASS + 1 FAIL）、SKIP = 3 | 主 Agent |
-| 2026-09-15 | **AC-6（机械判据）** | `grep -nE 'wc -l' scripts/run-epic7-acs.sh \| grep -vc "tr -d"` | **0**（全部带剥离；共 **7 处** `tr -d`：单引号 3 = `expect_count` 内 / 双引号 4 = 调用点）✅ | 主 Agent |
+| 2026-09-15 | **AC-6（机械判据）** | `grep -nE 'wc -l' scripts/run-epic7-acs.sh \| grep -vc "tr -d"` | **0**（全部带剥离；**可执行防护 5 处**（`expect_count` 内 1 = `:145` + 调用点 4 = `:203/:204/:206/:286`）+ 注释引述 2 处（`:37`/`:140`））✅ | 主 Agent |
 | 2026-09-15 | **AC-2 / AC-3②（隔离，改后）** | `PI_AGENT_DIR=$(mktemp -d) … --write-real-home --no-sessions` | **rc=0 / `passed=20 failed=0 skipped=3`**（改前 19/1/3 → **`E10-2` 已 PASS**）；**除 `E10-2` 外 19 条判定行 `diff` = 空（IDENTICAL）** ✅ | 主 Agent |
 | 2026-09-15 | **AC-3①（默认模式，同环境同口径）** | 改前版（`8eda3a6` worktree）vs 改后版，各跑 `--no-sessions` | **两者均 `rc=0 / passed=15 failed=0 skipped=7`，判定行 `diff` = 空（IDENTICAL）** ✅（`E10-2` 在默认模式恒 SKIP ⇒ 本修复**不外溢**） | 主 Agent |
 | 2026-09-15 | **AC-4（负例，决定性）** | 丢穿 worktree 内**同时还原两层**空白剥离（`expect_count` 内 + 调用点）→ 隔离复跑 | **rc=1**，`  [FAIL] E10-2 篡改后命中 ≥1（未得到数字：       1）`（**与改前现象逐字一致**）⇒ 因果成立、**负例非恒真** ✅ | 主 Agent |
@@ -91,6 +91,7 @@ flowchart LR
 | S3 业主批准 | 业主 | **批准**（2026-09-15「批准」）；待确认 #1 = **维持 B**（`negative-tests.sh:1251` 登记 Out of scope、可 spin-out） | Issue #49 评论 #4 |
 | **S5 实施**（TE-2/TE-3） | `coder`（TE-2 `9152c20`）+ **主 Agent**（补 TE-3 全部证据） | 同环境对照：默认 `15/0/7` IDENTICAL；隔离 `20/0/3`（`E10-2` 转 PASS）+ 除 `E10-2` 外 19 条 IDENTICAL；**负例（两层还原）→ `E10-2` FAIL**；AC-6 = 0；drift 复位后 rc=0 | 本文件 §5 |
 | S6 验收测试 | `test-acceptor`（glm-5.3，**非实现者**） | **通过 · 评级 B（89/100）**：blocker 0 / major 0 / **minor 3**（F-1 分支未 push、F-2 PR 将夹带非本 Issue 提交、F-3 AC-6 拦不住"删检查"）+ nit 1（F-4 代码块形式）；**无投机取巧**（逐条有证据；6 条 AC 全部独立复证，含**自做的同环境前后对照**与**两层防护矩阵**） | Issue #49 评论 #6 |
+| S7 PR 评审 | `pr-reviewer`（glm-5.3，**独立于作者**） | **APPROVE**：0 blocker / 0 major / **2 minor**（M-1 防护计数归属失实——**已订正**；M-2 = F-3 已知残余、不阻塞）+ 1 nit（N-1 花括号化，已登记）。评审官**独立跑了改前（`a2149ab`）worktree 的两种模式**，并自做负例矩阵；diff 恰 2 文件 / 5 提交、**不夹带 `a2149ab`** | PR #51 评论 |
 | **S4 基线采集中自查** | 主 Agent | **发现两处口径缺陷 → Issue 升 v4**：① AC-3 的判定行口径**沿用无缩进版**（本脚本判定行**带 2 空格缩进**）→ 订正；② 登记**改前双模式基线**（含默认模式 4 个**设计内**失败） | 本文件 §5 / Issue §1.5 v4 |
 | S6 验收测试 | `test-acceptor` | 评级：- | |
 | S7 PR 评审 | `pr-reviewer` | | |
@@ -114,6 +115,7 @@ flowchart LR
 | 2026-09-15 | **TE-2 落地**（`9152c20`）：`expect_count` 与 4 处管道 `wc -l` 全部改为在 `wc -l` 之后追加 `tr -d '[:space:]'`（**7 处**；**未改任何阈值/判据语义**）；**TE-3 的证据由主 Agent 补跑**（coder 的产出文件仅 1 行、未交证据）：AC-6 = 0、AC-2/3② 隔离 `20/0/3` 且除 `E10-2` 外 19 条 IDENTICAL、AC-3① 同环境 IDENTICAL、**AC-4 负例（两层还原）E10-2 FAIL**、AC-5 drift 复位后 rc=0 | S5（`coder` 实现 + 主 Agent 补证） |
 | 2026-09-15 | **漂移复位（环境）**：`~/.pi/agent/agents/{issue-reviewer,test-acceptor,pr-reviewer}.md` 的 `thinking: high` 曾被改为 `low`（非本 Issue 脚本所为）→ `sync-standard.sh` 复位，`drift rc=0` | 环境发现（见 §9） |
 | 2026-09-15 | **S6 验收通过（评级 B / 89）**：6 条 AC 独立复证；F-1/F-2 已处置（先推 `a2149ab` 上 main、再推本分支 → PR 只含 #49 提交）；F-3 登记为已知残余 + 改进项；F-4 已在台账补围栏代码块 | S6 报告（Issue 评论） |
+| 2026-09-15 | **S7 PR 评审 APPROVE（0 blocker / 0 major / 2 minor / 1 nit）**：M-1（防护计数归属失实）**合并前订正**；M-2 = S6 F-3 已知残余（不阻塞、可 spin-out）；N-1 花括号化已如实登记 | PR #51 评论 |
 | 2026-09-15 | **Issue 升 v4**：AC-3 判定行口径订正（`^[[:space:]]*\[(PASS\|FAIL)\]`）+ 登记改前双模式基线（默认模式 4 个失败属设计内） | S4 采基线时发现的口径缺陷（S2/S2b 均未抓出） |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
@@ -124,6 +126,7 @@ flowchart LR
 | **`~/.pi/agent` 漂移事件（v5 新增，环境发现）** | 3 个 agent 文件的 `thinking:` 由 **`high` → `low`**（今天 16:38，逐文件间隔 6 秒 ⇒ 疑似**脚本/循环写入**）。**归因**：① **不是** #49 的脚本——实测其「篡改负例」**只追加** `$AGENT_DIR/docs/agents/workflow.md` 与 `$AGENT_DIR/AGENTS.md`（`printf '<!-- tamper' …`），**完全不碰 `thinking:`**；② 仓库侧 `.pi/agents/*.md` **被跟踪且在映射面**（`standard-map.txt:12-15`），且提交 **`69cb093`** 明确「**锁定 … thinking high**」⇒ 全局侧的 `low` 属**未提交漂移** | 已按设计流程 `sync-standard.sh` **复位**（备份目录真实存在）→ `drift rc=0`。**⚠️ 风险登记**：若该写入方**再次**把 `thinking` 降为 `low`，(a) 会**再次**让依赖 drift 的门禁变红；(b) 更严重的是**静默降低评审角色的思考强度**（`issue-reviewer`/`test-acceptor`/`pr-reviewer` 全在其中）→ 建议业主与工具侧排查写入方 |
 | **AC-6（连同 AC-2/AC-3②）拦不住「删检查」（F-3，S6 实测）** | 验收官实测：**删除 `E10-2` 判定行**后 → `rc=0 / passed=19 failed=0 skipped=3`，而 **AC-2/AC-3②/AC-6 三条机械判据仍全绿**（防线目前是**流程性**的：diff 审查 + 台账钉死 `20/0/3`）。**本 Issue 实际交付未发生该绕过**（diff **零删除**，已逐块核） | **登记为已知残余 + 后续改进项**（可选做法：把「隔离模式判定行**恰 20 条**且含 `E10-2 … PASS`」钉进机械判据，或对判定行清单取哈希）；**若业主认为须处置，可 spin-out** |
 | **基线表述更正（F-1/F-2，S6）** | v5 台账与任务书写「分支已 push、基线 `a2149ab`」**与实况不符**：远端 main 当时 = **`61d5edd`**，`a2149ab` 是**本地**提交（#39 的 1 行 markdownlint 格式收尾，**属 #39 而非 #49**） | ✅ 已补：**先把 `a2149ab` 推上 main**（格式修复、已验证），**再 push 本分支** ⇒ **PR diff 只含 #49 的提交**（F-2 的"夹带"消除） |
+| **N-1（S7 nit）：一处花括号化超出「只加剥离与注释」的表述** | `:145` 的 `eval "$__cmd"` → `eval "${__cmd}"`（**bash 语义恒等**，属写代码时的顺带规范化） | 与「最小改动」的表述有细微出入；**无功能影响**。已如实登记；S6/S7 均判定**无投机取巧**（`git diff` 逐块核：零阈值/判据语义变更） |
 | **本修复是「两层防护」（v5 新增，负例须注意）** | `tr -d '[:space:]'` 共 **7 处**：`expect_count` **内**（单引号 3）+ **调用点命令内**（双引号 4）⇒ 只还原**一层**时 `E10-2` **仍会 PASS**（我的首次负例即因此**无效**） | **AC-4 的负例必须同时还原两层**方有判别力（已实测：两层还原 → `E10-2` FAIL 且报文与改前逐字一致） |
 | **判定行有 2 空格缩进** | 实测 `[FAIL] E1 …` | 口径已写死为 `^[[:space:]]*\[(PASS\|FAIL)\]`（v4 订正）；**SKIP 不计** |
 | **该脚本不在 `gate.sh` 的 `GATES_ALL` 内** | 属**人工/验收触发**门禁，无例行执行 | 已在 Issue §1.6 F4 如实登记；**本 Issue 不改 `gate.sh`** |
