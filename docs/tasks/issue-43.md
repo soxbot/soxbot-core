@@ -1,13 +1,14 @@
 # Issue #43 — fix(scripts): shell 门禁在 macOS + UTF-8 locale 下因「`$VAR` 紧邻全角字符」被并入变量名而中止
 
 - 类型：bug（**无生产代码**；仅 shell 脚本 + 文档）
-- 状态：in_progress
-- 分支：`chore/43-locale-robust`
+- 状态：**done**（S8 归档 2026-09-15）
+- 分支：`chore/43-locale-robust`（**已合并并删除**；merge commit `deccc90`，2026-09-15T01:35:45Z）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/43>
 - 设计文档（真源）：**见 Issue 正文**（§1 事实/§3 AC/§4 设计/§5 测试计划/§6 任务拆分）
 - 版本：`0.1.0-dev`（基线 `b565db3`）——**本 Issue 为 bug 修复，是否递增 `z` 由 S8 复核裁定**（`git-conventions §5.2`）
-- 评级：-（A/B/C/D）
-- 评分：100/100
+- 版本裁定（S8）：**不递增、不打 tag** —— 本 Issue 仅改仓库脚本 + 文档，**不改任何产物/产品能力**；且仓库**当前 `tags = 0`**（尚无任何 tag，版本源 = `Cargo.toml` 的 `0.1.0-dev`）→ 版本随 **Epic #3（M1a）批次**演进，`z` 递增与首个 tag 的节奏自该批次开始。合并后 `main` = `deccc90`
+- 评级：**B**
+- 评分：**93/100**（S6 `test-acceptor` 口径；项目 `§7` 扣分台账 = **0**（无投机取巧事件））
 
 > **本地真相源（R5）**：本文件与 Issue #43 正文必须一致；任一侧改动须同步回写。
 
@@ -98,6 +99,10 @@ flowchart LR
 | S4 门禁 + 任务拆分 | 主 Agent | **本文件**（AC 可追溯、门禁可执行、基线已采集） | 本节 |
 | S6 验收测试 | `test-acceptor`（glm-5.3，**非实现者**） | **通过 · 评级 B（93/100）**：blocker 0 / major 0 / minor 3（M-1/M-2/M-3 已在 S7 前处置）；**未发现投机取巧** | Issue #43 评论 #6 |
 | S7 PR 评审 | `pr-reviewer`（glm-5.3，**独立于作者**） | **APPROVE**：0 blocker / 0 major / **1 minor（F1，Issue 正文）** / 2 nit（F2/F3）——**均已修净**（`02b4ee8`；Issue 升 **v6**） | PR #46 评论 |
+| 2026-09-15 | **S7b 极窄复评 APPROVE（0/0/0/0）**：F1/F2/F3 修净（含 F2 的四路行为实测）；无新回归（`TC-AC3-2` 双 locale PASS 证明 fail-closed 未造成假红） | PR #46 评论 |
+| 2026-09-15 | **S8 合并归档**：PR #46 squash 为 **`deccc90`**；**#43 关闭**；分支删除；post-merge 门禁全绿；本文件标记 `done`（含 pi-lens 的 markdownlint 格式修正） | S8 Checklist 完成 |
+| S7b 极窄复评 | `pr-reviewer`（独立于作者） | **APPROVE（0/0/0/0）**：F1/F2/F3 修净（**F2 四路实测**：干净 rc=0｜脏树仅 WARN rc=0｜坏 git shim → rc=1+FAIL｜无 git → rc=1+FAIL）；**无新回归**（双 locale 均 110/0、`TC-AC3-2` 双 locale PASS） | PR #46 评论 |
+| **S8 合并归档** | 主 Agent | **合并 `deccc90`**（squash + 删分支）；**#43 已关闭**（01:35:46Z）；post-merge：`drift OK` / scanner 5-0-13-0 / **negative-tests 双 locale 均 110-0** / ledger 13-0 / `gate.sh locale-robust` PASS | PR #46 |
 | S7 PR 评审 | `pr-reviewer` | | |
 
 ## 7. 评分台账
