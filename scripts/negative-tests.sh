@@ -1419,10 +1419,11 @@ fi
 if [ -n "$BODYF" ]; then
   bash "$RETIRE" --in "$BODYF" --out "$T_Y/ret2.md" >/dev/null 2>&1
   n_ref2="$(grep -cE '^> \*\*.*：见 docs/tasks/issue-3\.md' "$T_Y/ret2.md")"
-  if [ "$n_ref2" = "4" ]; then
-    ok "TC-Y-6b 退役替换幂等（对已退役正文再执行 → 引用行仍为 4）"
+  # 引用行期望值随退役推进增长：4（#35 时点）→ 6（#35×4 + #39×2，Issue #39 TZ-5）
+  if [ "$n_ref2" = "6" ]; then
+    ok "TC-Y-6b 退役替换幂等（对已退役正文再执行 → 引用行仍为 6）"
   else
-    ko "TC-Y-6b 退役替换非幂等（引用行=${n_ref2}，期望 4）"
+    ko "TC-Y-6b 退役替换非幂等（引用行=${n_ref2}，期望 6）"
   fi
 else
   skipped "TC-Y-6b" "${BODY_WHY}"
