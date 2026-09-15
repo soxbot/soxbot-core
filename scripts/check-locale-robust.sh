@@ -49,7 +49,7 @@ usage() {
 
 选项:
   --scan-dir DIR   指定待扫描目录（默认 <repo>/scripts）
-  --scan-only      仅扫描并打印结果（跳过工作区干净检查与负例；供负例递归自测使用）
+  --scan-only      仅扫描并打印结果（跳过工作区状态提示与负例；供负例递归自测使用）
   --no-negcase     跳过负例自测（AC-5 将不被验证）
   --help, -h       打印本帮助
 
@@ -57,7 +57,7 @@ usage() {
   AC-1  待扫描目录下 *.sh 中「`$IDENT` 紧跟 ord(c) > 127 的字符」出现次数 = 0
         （含本脚本自身，不豁免）
   AC-5  对临时副本注入一处违规 → 扫描器非零退出并指名（文件:行号）
-  前置  工作区干净（`git status --porcelain` 为空）
+  提示  工作区状态（`git status --porcelain`；**不参与判定**，仅 WARN）
 USAGE
 }
 
@@ -200,19 +200,22 @@ fi
 
 printf 'INFO  判据模式（C locale 字节级 ERE） = %s\n' "${PATTERN}"
 
-# ---- 前置：工作区干净（Issue #43 §5 F8） ----
+# ---- 工作区状态（**仅提示，不参与判定**；Issue #43 TL-2 修法 2026-09-15） ----
+# 原因：本脚本会被「按设计在脏树 / 临时 worktree 内运行既有门禁」的用例调用
+#        （如 negative-tests 的 TC-AC3-2 会用 stub_gate 改写 gate.sh 后跑 gate.sh all）。
+#        若把「脏树」判为 FAIL，则 locale-robust 在那些场景下恒红，并使 gate.sh 三态计数移位。
+#        故降级为 WARN：判定只由 AC-1（violations）与 AC-5（负例）决定。
 if ! command -v git >/dev/null 2>&1; then
-  bad '工作区干净检查：git 不可用 → fail-closed（无法判定工作区状态）'
+  printf '[WARN] 工作区状态：git 不可用，跳过脏树提示（不影响判定）\n'
 else
   DIRTY=""
   if ! DIRTY="$(cd "${ROOT}" && git status --porcelain 2>&1)"; then
-    printf 'ERROR: git status 执行失败：\n%s\n' "${DIRTY}" >&2
-    bad '工作区干净检查：git status 执行失败 → fail-closed'
+    printf '[WARN] 工作区状态：git status 执行失败，跳过脏树提示（不影响判定）\n'
   elif [ -n "${DIRTY}" ]; then
     printf 'DIRTY（git status --porcelain）:\n%s\n' "${DIRTY}"
-    bad '工作区干净检查：工作区不干净 → 既有门禁按设计返回 rc=2，请先提交/清理后复跑（勿误读为 locale 假红）'
+    printf '[WARN] 工作区状态：不干净 —— 既有门禁（negative-tests / check-task-ledger）按设计会返回 rc=2，请先提交/清理后复跑（勿误读为 locale 假红）\n'
   else
-    ok '工作区干净检查：git status --porcelain 为空'
+    printf '[WARN] 工作区状态：干净\n'
   fi
 fi
 
