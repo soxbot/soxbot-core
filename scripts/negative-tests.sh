@@ -1325,8 +1325,17 @@ LEDG="$ROOT_DIR/docs/tasks/issue-3.md"
 BODYF=""
 # 可移植超时包装（Issue #13 的 AC-D1/D4 产物）：本机 macOS 无 GNU `timeout`（裸调用 rc=127），
 # 故一律经 `scripts/run-with-timeout.sh`（超时 → 124 / 未超时 → 原样透传）。预算保持 90 秒。
-WT_Y="$ROOT_DIR/scripts/run-with-timeout.sh"
-if "$WT_Y" 90 gh issue view 3 --json body -q .body >"$T_Y/body.md" 2>/dev/null; then BODYF="$T_Y/body.md"; fi
+# TT-2：**不再无条件丢弃 stderr** —— 用 `2>&1 >文件`（先复制 fd2 到命令替换管道，再把 fd1
+# 重定向到文件）把 stderr 捕获到变量、stdout 原样落入 body.md（两者**不混流**）。
+WT_Y="${ROOT_DIR}/scripts/run-with-timeout.sh"
+BODY_RC=0
+BODY_ERR="$("${WT_Y}" 90 gh issue view 3 --json body -q .body 2>&1 >"${T_Y}/body.md")" || BODY_RC=$?
+if [ "${BODY_RC}" -eq 0 ]; then
+  BODYF="${T_Y}/body.md"
+else
+  printf '        ! 取正文失败（gh issue view 3）：rc=%s；stderr 首行=%s\n' \
+    "${BODY_RC}" "$(printf '%s\n' "${BODY_ERR}" | head -n 1)"
+fi
 
 out_y="$("$CTL" 2>&1)"
 rc_y=$?
