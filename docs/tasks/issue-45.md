@@ -1,13 +1,13 @@
 # Issue #45 — fix(scripts): `negative-tests` 在 macOS 上因裸 `timeout` 不可用而静默跳过 4 条 TC
 
 - 类型：bug（**无生产代码**；仓库门禁脚本 + 一处文档同步）
-- 状态：in_progress
-- 分支：`chore/45-timeout-skip`
+- 状态：**done**（S8 归档 2026-09-15）
+- 分支：`chore/45-timeout-skip`（**已合并并删除**；merge commit `d0692c1`，2026-09-15T03:38:18Z）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/45>
 - 设计文档（真源）：**见 Issue 正文**（§1 事实 / §3 AC-1..AC-6 / §4 设计 / §5 测试计划 / §6 任务拆分）
-- 版本：`0.1.0-dev`（基线 `b2c2912`）——bug 修复，是否递增 `z` 由 **S8** 裁定（与 #43 的裁定口径保持一致：倾向**不递增**）
-- 评级：-（A/B/C/D）
-- 评分：100/100
+- 版本：`0.1.0-dev`（基线 `b2c2912`）——bug 修复，是否递增 `z` 由 **S8** 裁定（与 #43 的裁定口径保持一致：倾向**不递增**）。**S8 裁定：不递增、不打 tag** —— 本 Issue 仅改仓库门禁脚本 + 文档，**不改任何产物/产品能力**；且仓库当前 `tags = 0`。合并后 `main` = `d0692c1`
+- 评级：**A**
+- 评分：**96/100**（S6 `test-acceptor` 口径；项目 `§7` 扣分台账 = **0**（无投机取巧事件））
 
 > **本地真相源（R5）**：本文件与 Issue #45 正文必须一致（正文现为 **v2**）。
 
@@ -86,6 +86,8 @@ flowchart LR
 | S3 业主批准 | 业主 | **批准**（2026-09-15「继续」）+ 待确认 #1 = **A**（`skipped>0` → exit 2）、#2 = **A**（删数字只留机制说明） | Issue #45 评论 #3 |
 | S4 门禁 + 任务拆分 | 主 Agent | **本文件**（AC 可追溯、门禁可执行、基线已采集） | 本节 |
 | S6 验收测试 | `test-acceptor`（glm-5.3，**非实现者**） | **通过 · 评级 A（96/100）**：blocker 0 / major 0 / minor 0 / **nit 3**（M-1/M-2 登记 + 指定载体，M-3 已修）；**未发现投机取巧**（R3 重点：Run C 移走包装 → `failed=3 skipped=4` → **rc=1** 而非 2 ⇒ **真失败不会被降格为「跳过」**） | Issue #45 评论 #5 |
+| S7 PR 评审 | `pr-reviewer`（glm-5.3，**独立于作者**） | **APPROVE（干净）**：0 blocker / 0 major / 0 minor / **5 nit**（均非阻塞）——含**退出码矩阵直测**（`(3,4)→1`、`(0,4)→2`、`(0,0)→0`）、**会计恒等** 107+3+4=114、`TC-17-7` 行号关系未破坏、双环境判定行各 114 行 `diff` 为空；nit 3/4 于 S8 归档时顺带处置 | PR #48 评论 |
+| **S8 合并归档** | 主 Agent | **合并 `d0692c1`**（squash + 删分支）；**#45 已关闭**（03:38:19Z）；post-merge：`drift OK` / scanner `violations=0` / **`negative-tests` 114-0-0**（新基线） | PR #48 |
 | S6 验收测试 | `test-acceptor` | 评级：- | |
 | S7 PR 评审 | `pr-reviewer` | | |
 
@@ -106,6 +108,8 @@ flowchart LR
 | 2026-09-15 | **TT-3 完成**（`9cf35c3`）：`SUMMARY` **行尾**追加 `skipped=%s`（单行、行号关系不变）；4 处跳过经统一 helper 打印原因并计数；**`skipped>0 → exit 2`**（FAIL 优先 exit 1）；**同步 `testing-gates.md` 过时示例**（按 S3 裁定删数字只留机制）+ `sync` + `drift OK` | S5 |
 | 2026-09-15 | **TT-4 完成（主 Agent 采证）**：改后 **114/0/0**（跳过 0）｜**AC-6 双环境元组相等**｜**注入实验** rc=2 / `skipped=4` / 原因可见（AC-2/3/4）｜AC-1 = 0｜跨 Issue 闸门 `violations=0`｜`drift OK` | S5-4 |
 | 2026-09-15 | **S6 验收通过（评级 A / 96）**：AC-1..AC-6 逐条独立复核；**4 次自行注入**全部被抓（locale 闸门 / 裸 timeout / 跳过可见 rc=2 / 移走包装 rc=1）；`exit 2` 不吞 FAIL；3 条 nit 已处置（M-1 文案精度、M-2 Issue 措辞教训、M-3 台账口径） | S6 报告（Issue 评论） |
+| 2026-09-15 | **S7 PR 评审 APPROVE（干净，0/0/0/5 nit）**：退出码矩阵直测证明 `FAIL>0` 优先 `exit 1`；AC-1 判据非恒真（改回裸 `timeout` 即命中）；`TC-17-7` 未破坏；双环境判定行一致 | PR #48 评论 |
+| 2026-09-15 | **S8 合并归档**：PR #48 squash 为 **`d0692c1`**；**#45 关闭**；分支删除；post-merge 门禁全绿（`drift OK`、scanner 0、**negative-tests 114/0/0**）；本文件标记 `done`（头部评级/评分回填为 **A/96**——S7 nit-3）；顺带精简 `testing-gates.md` 汇总计数行措辞（S7 nit-4）+ `sync` 复检 | S8 Checklist 完成 |
 | 2026-09-15 | **TT-1/TT-2/TT-3 落地**：`fd6200c`（TT-1 包装）/ `c8ce77a`（TT-2 非静默）/ `9cf35c3`（TT-3 skipped + exit 2 + 文档）；§3/§4/§5 回写证据；本行所在提交 = 任务文档回写 | coder 执行 TT-1..TT-3（S5） |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
