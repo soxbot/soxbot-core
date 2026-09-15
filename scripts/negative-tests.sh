@@ -1995,14 +1995,14 @@ else
     B54_B_TARGET="$(b54_target_of "${B54_B}")"
     B54_BRANCHES="$(git -C "${B54_REPO}" for-each-ref --format='%(refname:short)' refs/heads/ 2>/dev/null | tr '\n' ' ')"
     # ---- 离线断言：脚本内三关键字合计 0 命中（含对照片自证探针有鉴别力）
-    B54_REMOTE_N=$(( $(b54_count_file "${HYG54}" 'ls-remote') + $(b54_count_file "${HYG54}" 'fetch') + $(b54_count_file "${HYG54}" 'gh') ))
+    B54_REMOTE_N=$(($(b54_count_file "${HYG54}" 'ls-remote') + $(b54_count_file "${HYG54}" 'fetch') + $(b54_count_file "${HYG54}" 'gh')))
     B54_HYG_N="$(b54_count_file "${HYG54}" '' || true)"
     B54_CTRL='git ls-remote --heads origin'
     B54_CTRL="${B54_CTRL}
 git fetch origin --prune"
     B54_CTRL="${B54_CTRL}
 gh pr list --state open"
-    B54_CTRL_N=$(( $(b54_count_text "${B54_CTRL}" 'ls-remote') + $(b54_count_text "${B54_CTRL}" 'fetch') + $(b54_count_text "${B54_CTRL}" 'gh') ))
+    B54_CTRL_N=$(($(b54_count_text "${B54_CTRL}" 'ls-remote') + $(b54_count_text "${B54_CTRL}" 'fetch') + $(b54_count_text "${B54_CTRL}" 'gh')))
     printf '        · (a) 仅 main：rc=%s ｜ `[OK]` 行=%s ｜ `[WARN]` 行=%s ｜ SUMMARY total=%s non_main=%s ｜ 检查目标=[%s]\n' \
       "${B54_A_RC}" "${B54_A_OK}" "${B54_A_WARN}" "${B54_A_TOTAL}" "${B54_A_NM}" "${B54_A_TARGET}"
     printf '        · (b) 增分支后（HEAD 分支=%s；refs/heads/=[%s]；checkout rc=%s）：rc=%s ｜ `[OK]` 行=%s ｜ `[WARN]` 行=%s ｜ SUMMARY total=%s non_main=%s ｜ 检查目标=[%s]\n' \
@@ -2010,12 +2010,12 @@ gh pr list --state open"
       "${B54_B_RC}" "${B54_B_OK}" "${B54_B_WARN}" "${B54_B_TOTAL}" "${B54_B_NM}" "${B54_B_TARGET}"
     printf '        · 离线探针：脚本内 ls-remote+fetch+gh 合计 = %s（期望 0；脚本源 %s 行）｜ 对照片同一探针合计 = %s（期望 ≥1，探针鉴别力）\n' \
       "${B54_REMOTE_N}" "${B54_HYG_N}" "${B54_CTRL_N}"
-    if [ "${B54_A_RC}" -eq 0 ] && [ "${B54_A_OK}" -ge 1 ] && [ "${B54_A_WARN}" -eq 0 ] \
-      && [ "${B54_A_TOTAL}" = "1" ] && [ "${B54_A_NM}" = "0" ] && [ "${B54_A_TARGET}" = "${B54_REPO}" ] \
-      && [ "${B54_ADD_RC}" -eq 0 ] \
-      && [ "${B54_B_RC}" -eq 0 ] && [ "${B54_B_OK}" -eq 0 ] && [ "${B54_B_WARN}" -ge 1 ] \
-      && [ "${B54_B_TOTAL}" = "2" ] && [ "${B54_B_NM}" = "1" ] && [ "${B54_B_TARGET}" = "${B54_REPO}" ] \
-      && [ "${B54_HYG_N}" -ge 1 ] && [ "${B54_REMOTE_N}" -eq 0 ] && [ "${B54_CTRL_N}" -ge 1 ]; then
+    if [ "${B54_A_RC}" -eq 0 ] && [ "${B54_A_OK}" -ge 1 ] && [ "${B54_A_WARN}" -eq 0 ] &&
+      [ "${B54_A_TOTAL}" = "1" ] && [ "${B54_A_NM}" = "0" ] && [ "${B54_A_TARGET}" = "${B54_REPO}" ] &&
+      [ "${B54_ADD_RC}" -eq 0 ] &&
+      [ "${B54_B_RC}" -eq 0 ] && [ "${B54_B_OK}" -eq 0 ] && [ "${B54_B_WARN}" -ge 1 ] &&
+      [ "${B54_B_TOTAL}" = "2" ] && [ "${B54_B_NM}" = "1" ] && [ "${B54_B_TARGET}" = "${B54_REPO}" ] &&
+      [ "${B54_HYG_N}" -ge 1 ] && [ "${B54_REMOTE_N}" -eq 0 ] && [ "${B54_CTRL_N}" -ge 1 ]; then
       ok "TC-B-5（AC-5②）(a) 仅 main → [OK] total=1 non_main=0 rc=${B54_A_RC}；(b) 增分支 → [WARN] total=2 non_main=1 rc=${B54_B_RC}（两场景均断言；--repo 目标=临时仓库；脚本内 ls-remote/fetch/gh 合计 ${B54_REMOTE_N} 命中，探针对照片 ${B54_CTRL_N} 命中）"
     else
       ko "TC-B-5（AC-5②）临时仓库场景断言失败 → 实际值：a{rc=${B54_A_RC},[OK]=${B54_A_OK},[WARN]=${B54_A_WARN},total=${B54_A_TOTAL},non_main=${B54_A_NM},target=[${B54_A_TARGET}]} b{rc=${B54_B_RC},[OK]=${B54_B_OK},[WARN]=${B54_B_WARN},total=${B54_B_TOTAL},non_main=${B54_B_NM},target=[${B54_B_TARGET}],checkout_rc=${B54_ADD_RC}} offline{script_hits=${B54_REMOTE_N},script_lines=${B54_HYG_N},control_hits=${B54_CTRL_N}}"
