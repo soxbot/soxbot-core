@@ -2024,6 +2024,229 @@ gh pr list --state open"
   rm -rf "${B54_TMP}"
 fi
 
+# ════════════ TC-N-1 / TC-N-2：Issue #53「报告落盘 / 固定字段自报」条款（文档机械断言）════════════
+# 背景（Issue #53 §1 / AC-6）：#53 把两条纪律写入**四锚**（A/B/C/D）——
+#   ① 报告落盘证据必须可核（`行数`/`字节`/`wc -l -c`/`对账`/`补交`/`lines=`/`bytes=`）；
+#   ② **不得以他人转述替代证据**（新增 / 直接可取的 `artifact 路径`）。
+#   AC-6① 要求把「条款存在」钉成**区间内关键词计数**断言（防条款被后续编辑**静默删除**）；
+#   AC-6② 要求该探针**自证有鉴别力**（对照片必须 0 命中、真值必须 ≥1，二者必须不同）
+#        且 **fail-closed**（锚标题缺失 / 区间为空 ⇒ 立即 FAIL，绝不把「区间空 ⇒ 计数 0」
+#        误判成通过，也不静默跳过）。
+#
+# ★★ 区间抽取**一律用 `sed -n '/起/,/止/p'`，禁止 `awk '/起/,/止/'` ★★
+#   当终止锚也能匹配起始行时（例如起 `^### X`、止 `^### `），BSD awk 会在**首行同时匹配两端**
+#   ⇒ 区间退化为 1 行，关键词计数假 0（假红/假绿皆可能）。sed 无此行为（本机实测）。
+#   故本处锚点字符串内**不得出现 `/`**（sed 以 `/` 为定界符）。
+#
+# 三条纪律（与 TC-F-4/F-5、TC-B-4/B-5 同款）：
+#   1) 变量引用一律 `${VAR}` 定界（scripts/check-locale-robust.sh）；
+#   2) 探针自证鉴别力（对照片 0 命中 + 真值 ≥1 + 两者必须不同）；
+#   3) 计数为 0 / 文件缺失 / 锚缺失时**打印实际值**并判 FAIL，绝不静默降级。
+# 位置说明：本文件按 Issue 顺序追加分组，故 #53 紧随 #54（TC-B）之后、SUMMARY 之前。
+WF53="${ROOT_DIR}/docs/agents/workflow.md"
+TG53="${ROOT_DIR}/docs/agents/testing-gates.md"
+IG53="${ROOT_DIR}/docs/agents/issue-guide.md"
+
+# 对照片特征串：**必然不存在**于本仓库任何流程文档（用于 TC-N-2① 的「无」侧）
+N53_ABSENT='__N53_ABSENT_PROBE__'
+
+# 非法 / 非数值 → 0（判定在外层，绝不静默）
+n53_num() { # $1=任意字符串 → stdout=非负整数
+  case "${1:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "$1" ;;
+  esac
+}
+
+n53_count_file() { # $1=文件 $2=ERE → stdout=命中行数（文件缺失 → 0）
+  local n
+  n="$(grep -c -E -- "$2" "$1" 2>/dev/null || true)"
+  n53_num "${n}"
+}
+
+n53_count_text() { # $1=文本 $2=字面子串（-F）→ stdout=命中行数
+  local n
+  n="$(printf '%s\n' "$1" | grep -c -F -- "$2" 2>/dev/null || true)"
+  n53_num "${n}"
+}
+
+n53_nonempty() { # $1=文本 → stdout=非空行数（空文本 → 0，不会因 printf 的换行假计 1 行）
+  local n
+  n="$(printf '%s\n' "$1" | sed -e '/^$/d' | grep -c '' || true)"
+  n53_num "${n}"
+}
+
+n53_field() { # $1=N53PROBE 机器行所在输出 $2=字段名（title/region/ctrl/keysum/zeros）→ stdout=数值
+  printf '%s\n' "$1" | sed -n "s/.*${2}=\([0-9][0-9]*\).*/\1/p" | tail -n 1
+}
+
+# 单锚探针：stdout = 诊断行 + 末尾机器行 `N53PROBE name=… title=… region=… ctrl=… keysum=… zeros=… rc=…`
+#   rc=0 ⇒ 标题锚存在 ∧ 区间非空 ∧ 每个关键词计数 ≥1 ∧ 对照片 0 命中 ∧ 关键词项数 ≥1
+n53_probe() { # $1=锚名 $2=文件 $3=标题锚(ERE) $4=起始锚(ERE) $5=终止锚(ERE) $6=关键词（每行一个）
+  local name="$1" file="$2" title="$3" start="$4" end="$5" keys="$6"
+  local title_n region region_n ctrl_n kw n keysum zeros kw_n bad kwhits
+  bad=0
+  keysum=0
+  zeros=0
+  kw_n=0
+  kwhits=""
+  if [ ! -f "${file}" ]; then
+    printf '        · 锚 %s FAIL：锚缺失（文件不存在：%s）\n' "${name}" "${file}"
+    printf 'N53PROBE name=%s title=0 region=0 ctrl=0 keysum=0 zeros=0 kw_n=0 rc=1\n' "${name}"
+    return 1
+  fi
+  title_n="$(n53_count_file "${file}" "${title}")"
+  # ★ 区间抽取：sed（**不是** awk；见上文陷阱说明）
+  region="$(sed -n "/${start}/,/${end}/p" "${file}" 2>/dev/null || true)"
+  region_n="$(n53_nonempty "${region}")"
+  ctrl_n="$(n53_count_text "${region}" "${N53_ABSENT}")"
+  # 关键词按**行**读（`wc -l -c` 含空格 ⇒ 不可按空白拆分）
+  while IFS= read -r kw; do
+    [ -n "${kw}" ] || continue
+    kw_n=$((kw_n + 1))
+    n="$(n53_count_text "${region}" "${kw}")"
+    kwhits="${kwhits}${kw}=${n} "
+    keysum=$((keysum + n))
+    if [ "${n}" -lt 1 ]; then
+      zeros=$((zeros + 1))
+    fi
+  done <<N53_KW_EOF
+${keys}
+N53_KW_EOF
+  printf '        · 锚 %s：标题锚命中=%s ｜ 区间非空行数=%s ｜ 关键词项数=%s ｜ 关键词计数：%s\n' \
+    "${name}" "${title_n}" "${region_n}" "${kw_n}" "${kwhits}"
+  printf '        · 锚 %s：对照片 `%s` 同区间命中=%s（期望 0）\n' "${name}" "${N53_ABSENT}" "${ctrl_n}"
+  # fail-closed：文件/标题锚/区间/关键词项任一缺失 ⇒ FAIL（绝不把「区间空 ⇒ 计数 0」当通过）
+  if [ "${title_n}" -lt 1 ]; then
+    printf '        · 锚 %s FAIL：锚缺失（标题锚 [%s] 在 %s 命中 %s 次）\n' "${name}" "${title}" "${file}" "${title_n}"
+    bad=1
+  fi
+  if [ "${region_n}" -lt 1 ]; then
+    printf '        · 锚 %s FAIL：锚缺失/区间为空（[%s] → [%s] 非空行 %s 行）\n' "${name}" "${start}" "${end}" "${region_n}"
+    bad=1
+  fi
+  if [ "${kw_n}" -lt 1 ]; then
+    printf '        · 锚 %s FAIL：关键词清单为空（0 项 ⇒ 断言会恒真，必须 FAIL）\n' "${name}"
+    bad=1
+  fi
+  if [ "${zeros}" -gt 0 ]; then
+    printf '        · 锚 %s FAIL：关键词计数为 0 的有 %s 项（真实计数见上）\n' "${name}" "${zeros}"
+    bad=1
+  fi
+  if [ "${ctrl_n}" -ne 0 ]; then
+    printf '        · 锚 %s FAIL：对照片 `%s` 命中 %s 次（期望 0 ⇒ 探针恒真）\n' "${name}" "${N53_ABSENT}" "${ctrl_n}"
+    bad=1
+  fi
+  printf 'N53PROBE name=%s title=%s region=%s ctrl=%s keysum=%s zeros=%s kw_n=%s rc=%s\n' \
+    "${name}" "${title_n}" "${region_n}" "${ctrl_n}" "${keysum}" "${zeros}" "${kw_n}" "${bad}"
+  if [ "${bad}" -ne 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+# 四锚：A/B 在 workflow.md，C 在 testing-gates.md，D 在 issue-guide.md（D 的终止锚不存在 ⇒ 取到文件尾）
+N53_NAMES=(A B C D)
+N53_FILES=("${WF53}" "${WF53}" "${TG53}" "${IG53}")
+N53_TITLE_A=('^### 子代理条目预算' '^### S7 PR 评审' '^## 6\. 验收报告格式' '^### 10\.3')
+N53_START_A=('^### 子代理条目预算' '^### S7 PR 评审' '^## 6\. 验收报告格式' '^### 10\.3')
+N53_END_A=('^### 提交后自动格式化的处置' '^### S8 合并归档' '^## 7\.' '^## 11\.')
+N53_KW_A='行数
+字节
+wc -l -c
+对账
+补交
+lines=
+bytes='
+N53_KW_B='落盘
+行数'
+N53_KW_D='转述
+artifact 路径'
+N53_KEYS_LISTS=("${N53_KW_A}" "${N53_KW_B}" "${N53_KW_B}" "${N53_KW_D}")
+N53_SED_C=(
+  "sed -n '/^### 子代理条目预算/,/^### 提交后自动格式化的处置/p' docs/agents/workflow.md"
+  "sed -n '/^### S7 PR 评审/,/^### S8 合并归档/p' docs/agents/workflow.md"
+  "sed -n '/^## 6\. 验收报告格式/,/^## 7\./p' docs/agents/testing-gates.md"
+  "sed -n '/^### 10\.3/,/^## 11\./p' docs/agents/issue-guide.md"
+)
+
+CASE="TC-N-1（Issue #53·AC-6①·四锚存在 + 关键词计数）"
+printf '\n===== %s：四锚标题存在 + 区间内关键词计数全部 ≥1（防条款被静默删除）=====\n' "${CASE}"
+printf '        · 区间抽取一律 `sed -n ...`（**禁 awk**；awk 在「终止锚也能匹配起始行」时会退化为 1 行）：\n'
+N53_I=0
+while [ "${N53_I}" -lt 4 ]; do
+  printf '          %s: %s\n' "${N53_NAMES[${N53_I}]}" "${N53_SED_C[${N53_I}]}"
+  N53_I=$((N53_I + 1))
+done
+N53_N=4
+N53_FAILN=0
+N53_I=0
+while [ "${N53_I}" -lt "${N53_N}" ]; do
+  N53_RC=0
+  N53_OUT="$(n53_probe "${N53_NAMES[${N53_I}]}" "${N53_FILES[${N53_I}]}" "${N53_TITLE_A[${N53_I}]}" \
+    "${N53_START_A[${N53_I}]}" "${N53_END_A[${N53_I}]}" "${N53_KEYS_LISTS[${N53_I}]}")" || N53_RC=$?
+  printf '%s\n' "${N53_OUT}"
+  N53_TITLE_R[${N53_I}]="$(n53_field "${N53_OUT}" title)"
+  N53_REGION_R[${N53_I}]="$(n53_field "${N53_OUT}" region)"
+  N53_CTRL_R[${N53_I}]="$(n53_field "${N53_OUT}" ctrl)"
+  N53_KEYS_R[${N53_I}]="$(n53_field "${N53_OUT}" keysum)"
+  N53_ZEROS_R[${N53_I}]="$(n53_field "${N53_OUT}" zeros)"
+  N53_KWN_R[${N53_I}]="$(n53_field "${N53_OUT}" kw_n)"
+  N53_RCS_R[${N53_I}]="${N53_RC}"
+  if [ "${N53_RC}" -ne 0 ]; then
+    N53_FAILN=$((N53_FAILN + 1))
+  fi
+  N53_I=$((N53_I + 1))
+done
+N53_DESC="A{title=${N53_TITLE_R[0]},region=${N53_REGION_R[0]},kw=${N53_KWN_R[0]},keysum=${N53_KEYS_R[0]},zeros=${N53_ZEROS_R[0]},rc=${N53_RCS_R[0]}} B{title=${N53_TITLE_R[1]},region=${N53_REGION_R[1]},kw=${N53_KWN_R[1]},keysum=${N53_KEYS_R[1]},zeros=${N53_ZEROS_R[1]},rc=${N53_RCS_R[1]}} C{title=${N53_TITLE_R[2]},region=${N53_REGION_R[2]},kw=${N53_KWN_R[2]},keysum=${N53_KEYS_R[2]},zeros=${N53_ZEROS_R[2]},rc=${N53_RCS_R[2]}} D{title=${N53_TITLE_R[3]},region=${N53_REGION_R[3]},kw=${N53_KWN_R[3]},keysum=${N53_KEYS_R[3]},zeros=${N53_ZEROS_R[3]},rc=${N53_RCS_R[3]}}"
+if [ "${N53_FAILN}" -eq 0 ]; then
+  ok "TC-N-1（AC-6①）四锚标题存在 + 区间关键词计数全部 ≥1（A:7 项/B:2 项/C:2 项/D:2 项；失败锚数=${N53_FAILN}；实测 ${N53_DESC}）"
+else
+  ko "TC-N-1（AC-6①）锚存在性/关键词计数失败（失败锚数=${N53_FAILN}）→ 各锚实际值：${N53_DESC}"
+fi
+
+CASE="TC-N-2（Issue #53·AC-6②·探针鉴别力自证 + fail-closed）"
+printf '\n===== %s：对照片 0 命中 / 真值 ≥1（有鉴别力）｜锚缺失即判 FAIL（fail-closed 自证）=====\n' "${CASE}"
+N53_N2_BAD=0
+N53_I=0
+while [ "${N53_I}" -lt "${N53_N}" ]; do
+  printf '        · 锚 %s：对照片 `%s` 命中=%s ｜ 真值关键词合计命中=%s ｜ 关键词项数=%s ⇒ 区分度(%s vs %s)%s\n' \
+    "${N53_NAMES[${N53_I}]}" "${N53_ABSENT}" "${N53_CTRL_R[${N53_I}]}" "${N53_KEYS_R[${N53_I}]}" "${N53_KWN_R[${N53_I}]}" \
+    "${N53_CTRL_R[${N53_I}]}" "${N53_KEYS_R[${N53_I}]}" "$([ "${N53_CTRL_R[${N53_I}]}" != "${N53_KEYS_R[${N53_I}]}" ] && printf '（不同 ⇒ 有鉴别力）' || printf '（相同 ⇒ 无鉴别力）')"
+  # ① 对照片必须 0；② 真值必须 ≥1 且必须与对照片**不同**（否则探针恒真/恒假）；③ 关键词项数 ≥1
+  if [ "${N53_CTRL_R[${N53_I}]}" -ne 0 ] || [ "${N53_KEYS_R[${N53_I}]}" -lt 1 ] ||
+    [ "${N53_CTRL_R[${N53_I}]}" = "${N53_KEYS_R[${N53_I}]}" ] || [ "${N53_KWN_R[${N53_I}]}" -lt 1 ]; then
+    N53_N2_BAD=$((N53_N2_BAD + 1))
+  fi
+  N53_I=$((N53_I + 1))
+done
+N53_CTRLSUM_N=0
+N53_I=0
+while [ "${N53_I}" -lt "${N53_N}" ]; do
+  N53_CTRLSUM_N=$((N53_CTRLSUM_N + N53_CTRL_R[${N53_I}]))
+  N53_I=$((N53_I + 1))
+done
+# ③ fail-closed 自证：对**不存在的锚**调用同一探针 ⇒ 必须 rc≠0 且打印「锚缺失」
+#   （若探针把「区间为空」当作「计数 0 ⇒ 通过」，这里就会 rc=0 ⇒ 自证失败）
+N53_FC_RC=0
+N53_FC_OUT="$(n53_probe 'N53-FC' "${WF53}" '^### __N53_ABSENT_ANCHOR__' '^### __N53_ABSENT_ANCHOR__' '^### S8 合并归档' '行数')" || N53_FC_RC=$?
+printf '%s\n' "${N53_FC_OUT}"
+N53_FC_HIT="$(n53_count_text "${N53_FC_OUT}" '锚缺失')"
+printf '        · fail-closed 自证实际值：不存在的锚 → rc=%s（期望 ≠0）｜ 输出含「锚缺失」的行数=%s（期望 ≥1）\n' \
+  "${N53_FC_RC}" "${N53_FC_HIT}"
+if [ "${N53_FC_RC}" -eq 0 ] || [ "${N53_FC_HIT}" -lt 1 ]; then
+  N53_N2_BAD=$((N53_N2_BAD + 1))
+fi
+# 四锚自身未通过 ⇒ 鉴别力/区分度断言无意义，一律计 FAIL（不静默）
+if [ "${N53_FAILN}" -ne 0 ]; then
+  N53_N2_BAD=$((N53_N2_BAD + 1))
+fi
+if [ "${N53_N2_BAD}" -eq 0 ]; then
+  ok "TC-N-2（AC-6②）探针有鉴别力（对照片合计命中=${N53_CTRLSUM_N}=0，四锚真值合计=${N53_KEYS_R[0]}+${N53_KEYS_R[1]}+${N53_KEYS_R[2]}+${N53_KEYS_R[3]} 均 ≥1 且与 0 不同）+ fail-closed 自证成立（不存在锚 → rc=${N53_FC_RC}≠0 且打印「锚缺失」${N53_FC_HIT} 行）"
+else
+  ko "TC-N-2（AC-6②）失败（失败项数=${N53_N2_BAD}）→ 对照片合计命中=${N53_CTRLSUM_N}（期望 0）；四锚 ctrl/keysum= A{${N53_CTRL_R[0]}/${N53_KEYS_R[0]}} B{${N53_CTRL_R[1]}/${N53_KEYS_R[1]}} C{${N53_CTRL_R[2]}/${N53_KEYS_R[2]}} D{${N53_CTRL_R[3]}/${N53_KEYS_R[3]}}；fail-closed 自证 rc=${N53_FC_RC}「锚缺失」行=${N53_FC_HIT}；四锚 TC-N-1 失败数=${N53_FAILN}"
+fi
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
@@ -2038,6 +2261,7 @@ printf '      TC-Y-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 
 printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 ② → AC-2 / §11.1 删 1 行 → AC-3 / 引用行 5、7 两侧 → AC-8 恰 6）\n'
 printf '      TC-F-4/F-5（Issue #47 提交后自动格式化纪律：workflow.md 五项 + git-conventions.md porcelain 计数 ≥1；AGENTS.global.md 反向 0 命中且探针非恒真）\n'
 printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分支`/`git branch` 计数 ≥1；临时仓库仅 main ⇒ [OK] / 增一分支 ⇒ [WARN]，两场景均 rc=0；脚本内 ls-remote/fetch/gh 合计 0 命中且探针对照片 ≥1）\n'
+printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
