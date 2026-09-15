@@ -192,3 +192,4 @@ gh pr merge <PR-ID> --repo <owner>/<repo> --squash --delete-branch
 - 禁止提交密钥、凭证、真实用户数据（含测试夹具中的真实数据）。
 - **禁止用 `git commit -m "..."` 写含反引号 / `$()` 的提交说明**：shell 会把它当**命令替换**执行，导致说明被替换为空（Issue #8 的 PA-2 实例：`` `gate.sh ci-check` `` → 语句不通且**已推送**）。**提交说明一律写入文件后用 `git commit -F <file>`**。
 - **禁止 `git add -A` / `git commit -a`**：提交必须使用**显式路径列表**（`git add <path>...`）。**根因**：编辑器 / linter 会在回合外自动改写文件，`add -A` 会把**未经审阅的格式化改动**裹入提交，导致提交说明与改动不符（Issue #6 期间实际发生 5 次，均由事后 `git show --stat` 核对发现）。若确有回合外改写，**须单独一次提交**并在说明中注明"自动格式化，语义等价"。
+- **提交后工作区必须为空**：每次 `git commit` 之后跑 `git status --porcelain`；**非空即视为漏提交的变更**，必须按 [`workflow.md`](workflow.md) 的「提交后自动格式化的处置」纪律处置（**比对等价 → 重新验证 → 单独提交**；涉及标准映射面时还须重新 `sync` 并复检 `drift`）。
