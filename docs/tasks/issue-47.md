@@ -1,13 +1,13 @@
 # Issue #47 — chore(workflow): 明确「自动格式化发生在 `git commit` 之后」的处置纪律（提交后必检 `git status`）
 
 - 类型：chore（**流程/文档 + 1 个负例**）
-- 状态：in_progress（S4 起）
-- 分支：`chore/47-autoformat-discipline`（自 `main` = `1a1c59f`）
+- 状态：**done**（S8 归档 2026-09-15）
+- 分支：`chore/47-autoformat-discipline`（**已合并并删除**；merge commit **`4ccd6dc`**，2026-09-15T14:16:11Z）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/47>
 - 设计文档（真源）：**见 Issue 正文**（**v3**：§1 事实 / §2 范围 / §3 AC-1..AC-6 / §4 设计 / §5 测试计划 / §6 任务拆分）
 - 版本：`0.1.0-dev`（基线 `1a1c59f`）——纯文档 + 负例；**S3 已裁定：不递增、不打 tag**（随 **Epic #3（M1a）** 批次演进；与 `docs/tasks/issue-43.md:9` 先例一致）
-- 评级：-（待 S6）
-- 评分：-（待 S6）
+- 评级：**B**
+- 评分：**89/100**（S6 `test-acceptor` 口径；项目 `§7` 扣分台账 = **0**（无投机取巧事件））
 
 > **本地真相源（R5）**：本文件与 Issue #47 正文必须一致（正文现为 **v3**）。
 
@@ -109,8 +109,8 @@ flowchart LR
 | --- | --- | --- |
 | **S5 实现** | 主 Agent（TF-1/TF-2/TF-4）+ `coder`（TF-3） | 提交：`3484c01`（任务文档）/ `09bd43e`（TF-1）/ `c6f0d5b`（TF-2）/ **`5692da0`（TF-3，+87 行，仅 `scripts/negative-tests.sh`，0 删除）**；**先 commit 再 sync** → `sync` 同步 2/13 → `drift` rc=0 → **`git status` 0 行**（本 Issue 新纪律当场应用） |
 | **S6 验收** | `test-acceptor`（glm-5.3，非实现者） | **通过 · 评级 B（89/100）**：0 blocker / 0 major / **1 minor（D-1）** / 3 nit（N-1/N-2/N-3）；**无投机取巧**；**两次全量套件级注入**（临时 worktree + 隔离 `PI_AGENT_DIR`）：注入 A（整条条款缺失）→ `rc=1 passed=118 failed=2`（TC-F-4 + TC-F-5，后者为探针自检 fail-closed）；注入 B（正文混入 `AGENTS.global.md`）→ `rc=1 passed=119 failed=1`（**恰 TC-F-5**）|
-| S7 评审 | `pr-reviewer` | （待填） |
-| S8 归档 | 主 Agent | （待填） |
+| **S7 评审** | `pr-reviewer`（glm-5.3，独立于作者） | **APPROVE（干净，合并就绪）**：0 blocker / 0 major / 1 minor（=D-1，已登记、判非 blocker）/ 3 nit（已登记）；**最小必修集 = 无**。首次派发**因超时失败**（主 Agent 预算错误，见 §7 第 8 条），重派后 **≈12 分钟**完成（预算 30 分钟）；**补第三种注入范围**（只删「机械口径」块）⇒ `rc=1 passed=119 **failed=1**` **恰 TC-F-5**、TC-F-4 保持 PASS、**无连带假红** ⇒ 与 S6（`failed=2`）、主 Agent（`failed=1`）构成**三方矩阵**，证明两断言**均非恒真且响应精确**；**PR 描述数字逐条吻合，无夸大/漏报** |
+| **S8 归档** | 主 Agent | **合并 `4ccd6dc`**（squash + 删分支）；**#47 已关闭**（14:16:12Z）；post-merge：`negative-tests`(LC_ALL=C) **120/0/0** ｜ `drift` **OK** ｜ `locale-robust` **violations=0**；本文件标记 `done`（评级/评分 **B/89**） |
 
 ## 7. 评分台账 / 自请登记（**不掩饰**）
 
@@ -128,6 +128,10 @@ flowchart LR
 | 7 | 我复跑的注入 (a) 得 `failed=1`，与 S6 报的 `failed=2` 不一致 | 口径差异（注入范围） | ✅ 已在 §9.5 按**两种范围分别给数**并说明机制；S6 报告**未交代其注入范围**，属其报告粒度不足（并入第 6 条） |
 | | | | |
 
+| 8 | **S7 首次派发的预算错误（主 Agent）**：我给 `pr-reviewer` 派了 **4–5 条长时子命令**（2 次全量套件各 ~3.5 分钟 + 它自造注入再一次全量 + drift/locale）却**按默认 30 分钟**上限派发 ⇒ **子进程超时失败（1800000ms）**，**无结论产出**。**违反的恰是本仓 `workflow.md` 自己写的条款**：「长时子命令计入预算——任务若含多次长时子命令，必须在派发时按总墙钟估算并给出每步上限」。它还**留下临时 worktree `/private/tmp/wt47rev`**（超时致清理中断） | 派发错误（流程） | ✅ 清理残留 worktree（`worktree remove --force` + `prune`）并核对**仓库 tracked 文件零改动**；**重派 S7b**：显式逐条墙钟预算（全量 1 次 ≤5 分钟 / drift+locale ≤2 分钟 / 注入 1 次 ≤10 分钟 / 分析 ≤12 分钟）+「**第 20 分钟停止启动新命令、第 30 分钟必须落盘**」纪律 + `timeoutMs` 提到 **40 分钟** + 要求它清理自有产物 ⇒ 12 分钟完成 |
+| 9 | S7 报告自称「本报告 ≥100 行实测」，实际产出文件 **64 行** | 自报数字小出入（报告实质完整） | ✅ 如实登记；报告含 Findings 表 / 原始证据 / 逐条 AC / 结论，**不影响其结论**（对比 S6 artifact 仅 14–16 行，本次已属完整） |
+| | | | |
+
 **根因（一句话）**：**证据靠记忆而非重跑**——恰是本 Issue 所要防的"静默偏差"的同一病理。
 
 ## 8. 变更日志
@@ -136,6 +140,9 @@ flowchart LR
 | --- | --- | --- |
 | 2026-09-15 | 建立本文件（S4：AC/依赖图/任务表/AC↔TC 映射/基线/评审链/自请登记）；分支 `chore/47-autoformat-discipline` | Issue #47 v3 + S3 照准 |
 | 2026-09-15 | **S5 完成**：TF-1（`09bd43e`）TF-2（`c6f0d5b`）TF-3（`5692da0`，+87 行仅 `negative-tests.sh`）；`sync` 2/13 → `drift` rc=0；双 locale `negative-tests` **120/0/0**；主 Agent 独立复现 4 场景注入（非恒真） | Issue #47 §5/§6 计划 |
+| 2026-09-15 | **S6 通过（B/89）**：D-1/N-1/N-2/N-3 处置（N-1 按注入范围双口径订正）；登记 S6 报告 artifact 缺陷（两次自称 >240 行、实际 14–16 行）；PR #52 建立 | S6 报告（Issue 评论） |
+| 2026-09-15 | **S7 首次派发超时失败**（主 Agent 预算错误，见 §7 第 8 条）→ 清理残留 worktree → **重派 S7b：APPROVE（干净）**，最小必修集 = 无 | S7b 报告（Issue 评论） |
+| 2026-09-15 | **S8 归档**：PR #52 squash 为 **`4ccd6dc`**；**#47 关闭**；post-merge 门禁全绿；本文件标记 `done` | S8 Checklist 完成 |
 
 ## 9. 已知限制与暴露的问题（如实登记）
 
