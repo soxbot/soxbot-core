@@ -102,7 +102,7 @@ flowchart LR
 | 时间 | 变更 | 原因 |
 |------|------|------|
 | 2026-09-15 | 创建任务文档（S4）：AC-1..AC-6 / 依赖图 / TE-1..3（TE-1 已完成）/ AC↔TC↔任务映射 / **五条基线**（含双模式与缩进口径）/ 评审记录 / 评分台账 | Issue 立案 + S2/S2b 修净至 v4 + S3 业主批准 |
-| 2026-09-15 | **TE-2 落地**（`9152c20`）：`expect_count` 与 4 处管道 `wc -l` 全部改 `| tr -d '[:space:]'`（**7 处**；**未改任何阈值/判据语义**）；**TE-3 的证据由主 Agent 补跑**（coder 的产出文件仅 1 行、未交证据）：AC-6 = 0、AC-2/3② 隔离 `20/0/3` 且除 `E10-2` 外 19 条 IDENTICAL、AC-3① 同环境 IDENTICAL、**AC-4 负例（两层还原）E10-2 FAIL**、AC-5 drift 复位后 rc=0 | S5（`coder` 实现 + 主 Agent 补证） |
+| 2026-09-15 | **TE-2 落地**（`9152c20`）：`expect_count` 与 4 处管道 `wc -l` 全部改为在 `wc -l` 之后追加 `tr -d '[:space:]'`（**7 处**；**未改任何阈值/判据语义**）；**TE-3 的证据由主 Agent 补跑**（coder 的产出文件仅 1 行、未交证据）：AC-6 = 0、AC-2/3② 隔离 `20/0/3` 且除 `E10-2` 外 19 条 IDENTICAL、AC-3① 同环境 IDENTICAL、**AC-4 负例（两层还原）E10-2 FAIL**、AC-5 drift 复位后 rc=0 | S5（`coder` 实现 + 主 Agent 补证） |
 | 2026-09-15 | **漂移复位（环境）**：`~/.pi/agent/agents/{issue-reviewer,test-acceptor,pr-reviewer}.md` 的 `thinking: high` 曾被改为 `low`（非本 Issue 脚本所为）→ `sync-standard.sh` 复位，`drift rc=0` | 环境发现（见 §9） |
 | 2026-09-15 | **Issue 升 v4**：AC-3 判定行口径订正（`^[[:space:]]*\[(PASS\|FAIL)\]`）+ 登记改前双模式基线（默认模式 4 个失败属设计内） | S4 采基线时发现的口径缺陷（S2/S2b 均未抓出） |
 
