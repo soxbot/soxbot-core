@@ -34,6 +34,7 @@
 #   * 会话类命令外加 `scripts/run-with-timeout.sh`（退出码 124→判 FAIL，不改变判定语义）；
 #   * **AC-E9 收紧**：Epic 原文以 `echo $?` 结尾 → **自身恒真**（`echo` 恒退出 0，任何情形都通过）。
 #     本脚本改为对 `test` 判定取退出码：删掉任一机制文件即 FAIL。
+#   * **计数取值剥离空白（Issue #49 TE-2）**：凡以管道喂入 `wc -l` 的计数一律 `| wc -l | tr -d '[:space:]'` 后再判定（BSD 填充定宽 / GNU 不填充 → 两者均可判；不改变任何判据语义/阈值）。
 #   * **全局对象统一取 `$AGENT_DIR`**（= `${PI_AGENT_DIR:-$HOME/.pi/agent}`）：未设 `PI_AGENT_DIR`
 #     时即 Epic 原文的 `~/.pi/agent`（**终态口径**，判定不变）；设为主时用于**隔离模式**，
 #     使「篡改对象」与「判定对象」同口径（二轮 N3 修复）。
@@ -135,9 +136,13 @@ expect_nonzero() { # $1=名称 $2=命令 $3=（可选）输出特征正则
   ok "$__name"
 }
 # 期望「计数 ≥ 阈值」
+# Issue #49 TE-2：**取值处先剥离空白**。BSD 的管道计数（`wc` 的 `-l`）会填充为定宽，GNU 不填充；
+#   实测（Issue §1 E3）：`… | wc -l | cat -et` → `1$`（7 个前导空格），而 `… | wc -l | tr -d '[:space:]'` → `1`。
+#   原 `case "${__v}" in ''|*[!0-9]*)` 会把 BSD 填充后的 `1` 误判为「非数字」⇒ 假红；
+#   剥离空白后 BSD/GNU 输出**均可判**（判据语义与阈值不变）。
 expect_count() { # $1=名称 $2=命令（输出为数字） $3=阈值
   local __name="$1" __cmd="$2" __min="$3" __v
-  __v="$( (eval "$__cmd") 2>/dev/null | tail -n 1)"
+  __v="$( (eval "${__cmd}") 2>/dev/null | tail -n 1 | tr -d '[:space:]')"
   case "$__v" in '' | *[!0-9]*)
     bad "${__name}（未得到数字：${__v}）"
     return
@@ -195,10 +200,10 @@ expect_zero 'E1 漂移检查为零' 'cd "$ROOT_DIR" && bash scripts/check-standa
 expect_zero 'E2 四路径存在' 'test -f "$AGENT_DIR/AGENTS.md" && test -d "$AGENT_DIR/docs/agents" && test -f "$AGENT_DIR/docs/principles/red-lines.md" && test -d "$AGENT_DIR/agents"'
 expect_zero 'E5 drift-check 两处声明' 'cd "$ROOT_DIR" && test "$(grep -c "drift-check" AGENTS.md)" -ge 1 && test "$(grep -c "drift-check" docs/README.md)" -ge 1'
 expect_zero 'E7-1 gate.sh standard' 'cd "$ROOT_DIR" && bash scripts/gate.sh standard'
-expect_zero 'E8(a) 映射左列源文件齐' 'cd "$ROOT_DIR" && test "$(grep -v "^#" scripts/standard-map.txt | grep . | cut -f1 | while read f; do test -f "$f" || echo MISSING; done | wc -l)" -eq 0'
-expect_zero 'E8(b) 计数+逐对一致' 'cd "$ROOT_DIR" && n=$(grep -c "\.pi/agents" scripts/standard-map.txt) && m=$(ls .pi/agents/*.md | wc -l) && test "$n" -ge 1 && test "$m" -eq "$n" && for f in .pi/agents/*.md; do cmp -s "$f" "$AGENT_DIR/agents/$(basename $f)" || exit 1; done'
+expect_zero 'E8(a) 映射左列源文件齐' 'cd "$ROOT_DIR" && test "$(grep -v "^#" scripts/standard-map.txt | grep . | cut -f1 | while read f; do test -f "$f" || echo MISSING; done | wc -l | tr -d "[:space:]")" -eq 0'
+expect_zero 'E8(b) 计数+逐对一致' 'cd "$ROOT_DIR" && n=$(grep -c "\.pi/agents" scripts/standard-map.txt) && m=$(ls .pi/agents/*.md | wc -l | tr -d "[:space:]") && test "$n" -ge 1 && test "$m" -eq "$n" && for f in .pi/agents/*.md; do cmp -s "$f" "$AGENT_DIR/agents/$(basename $f)" || exit 1; done'
 expect_zero 'E9 机制去重' 'cd "$ROOT_DIR" && c=0 && for f in install-global-workflow.sh sync-standard.sh; do test -f "scripts/$f" && c=$((c+1)); done && test "$c" -le 1'
-expect_zero 'E10 去项目化（命中 0）' 'test "$(grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l)" -eq 0'
+expect_zero 'E10 去项目化（命中 0）' 'test "$(grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l | tr -d "[:space:]")" -eq 0'
 expect_zero 'E11 承载表逐行绑定' 'cd "$ROOT_DIR" && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=$(grep -E "^\| *$id *\|" docs/tasks/issue-14.md) || exit 1; grep -qE "TC-14-[0-9]+" <<<"$line" || exit 1; grep -qE "已实现|已验收|豁免" <<<"$line" || exit 1; ! grep -qE "待填|待办" <<<"$line" || exit 1; done'
 expect_zero 'E12 仓库 AGENTS.md 去重' 'cd "$ROOT_DIR" && test "$(grep -cE "^\| R[0-9]" AGENTS.md)" -eq 0 && test "$(grep -cE "^\| S[0-9]" AGENTS.md)" -eq 0 && for h in "会话模式" "Git 身份与远端" "铁律" "版本号" "workflow.md"; do grep -q "$h" AGENTS.md || exit 1; done'
 
@@ -278,7 +283,7 @@ if [ "$WRITE_REAL" = 1 ]; then
       bad "E7-2 gate.sh rc=${__g}（命令不可用）"
     else ok "E7-2 篡改副本后 gate 非零（rc=${__g}，且漂移判据确实被违反）"; fi
   fi
-  expect_count 'E10-2 篡改后命中 ≥1' 'grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l' 1
+  expect_count 'E10-2 篡改后命中 ≥1' 'grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l | tr -d "[:space:]"' 1
 else
   skip 'E7-2 篡改副本后 gate 非零' '未给 --write-real-home'
   skip 'E10-2 篡改后命中 ≥1' '未给 --write-real-home'
