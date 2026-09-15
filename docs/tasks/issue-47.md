@@ -108,7 +108,7 @@ flowchart LR
 | 阶段 | 执行者 | 记录 |
 | --- | --- | --- |
 | **S5 实现** | 主 Agent（TF-1/TF-2/TF-4）+ `coder`（TF-3） | 提交：`3484c01`（任务文档）/ `09bd43e`（TF-1）/ `c6f0d5b`（TF-2）/ **`5692da0`（TF-3，+87 行，仅 `scripts/negative-tests.sh`，0 删除）**；**先 commit 再 sync** → `sync` 同步 2/13 → `drift` rc=0 → **`git status` 0 行**（本 Issue 新纪律当场应用） |
-| **S6 验收** | `test-acceptor`（glm-5.3，非实现者） | **通过 · 评级 B（89/100）**：0 blocker / 0 major / **1 minor（D-1）** / 3 nit（N-1/N-2/N-3）；**无投机取巧**；**两次全量套件级注入**（临时 worktree + 隔离 `PI_AGENT_DIR`）：注入 A（整条条款缺失）→ `rc=1 passed=118 failed=2`（TC-F-4 + TC-F-5，后者为探针自检 fail-closed）；注入 B（正文混入 `AGENTS.global.md`）→ `rc=1 passed=119 failed=1`（**恰 TC-F-5**）|
+| **S6 验收** | `test-acceptor`（glm-5.3，非实现者） | **通过 · 评级 B（89/100）**：0 blocker / 0 major / **1 minor（D-1）** / 3 nit（N-1/N-2/N-3）；**无投机取巧**；**两次全量套件级注入**（临时 worktree + 隔离 `PI_AGENT_DIR`）：注入 A（整条条款缺失）→ `rc=1 passed=118 failed=2`（TC-F-4 + TC-F-5，后者为探针自检 fail-closed）；注入 B（正文混入 `AGENTS.global.md`）→ `rc=1 passed=119 failed=1`（**恰 TC-F-5**） |
 | **S7 评审** | `pr-reviewer`（glm-5.3，独立于作者） | **APPROVE（干净，合并就绪）**：0 blocker / 0 major / 1 minor（=D-1，已登记、判非 blocker）/ 3 nit（已登记）；**最小必修集 = 无**。首次派发**因超时失败**（主 Agent 预算错误，见 §7 第 8 条），重派后 **≈12 分钟**完成（预算 30 分钟）；**补第三种注入范围**（只删「机械口径」块）⇒ `rc=1 passed=119 **failed=1**` **恰 TC-F-5**、TC-F-4 保持 PASS、**无连带假红** ⇒ 与 S6（`failed=2`）、主 Agent（`failed=1`）构成**三方矩阵**，证明两断言**均非恒真且响应精确**；**PR 描述数字逐条吻合，无夸大/漏报** |
 | **S8 归档** | 主 Agent | **合并 `4ccd6dc`**（squash + 删分支）；**#47 已关闭**（14:16:12Z）；post-merge：`negative-tests`(LC_ALL=C) **120/0/0** ｜ `drift` **OK** ｜ `locale-robust` **violations=0**；本文件标记 `done`（评级/评分 **B/89**） |
 
