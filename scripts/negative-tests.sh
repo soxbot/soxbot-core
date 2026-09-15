@@ -1342,8 +1342,10 @@ BODY_ERR="$("${WT_Y}" 90 gh issue view 3 --json body -q .body 2>&1 >"${T_Y}/body
 if [ "${BODY_RC}" -eq 0 ]; then
   BODYF="${T_Y}/body.md"
 else
-  printf '        ! 取正文失败（gh issue view 3）：rc=%s；stderr 首行=%s\n' \
-    "${BODY_RC}" "$(printf '%s\n' "${BODY_ERR}" | head -n 1)"
+  # 承接 #45 S6 nit M-1：失败者可能是**包装**（run-with-timeout 缺失/超时）而非 gh，
+  # 故标签含**包装路径**（不再固定写 `gh issue view 3`），与同行 stderr 首行共同归因。
+  printf '        ! 取正文失败（%s 90 gh issue view 3）：rc=%s；stderr 首行=%s\n' \
+    "${WT_Y}" "${BODY_RC}" "$(printf '%s\n' "${BODY_ERR}" | head -n 1)"
 fi
 # TT-3：跳过原因的可诊断文案（rc + stderr 首行）；4 处跳过分支共用，避免各自静默
 BODY_WHY="未能取得正文：rc=${BODY_RC}"
@@ -1696,6 +1698,112 @@ x_expect_fail "TC-X-12" "§6 差异登记注被删除" '^\[FAIL\] AC-6d② '
 
 rm -rf "$T_X"
 
+# ════════════ TC-Z-2 / TC-Z-3 / TC-Z-7：Issue #39 Epic #3 正文迁移负例（TZ-4）════════════
+# 判据主体：scripts/check-issue3-migration.sh（AC-1..AC-8；支持 `--body PATH` / `--ledger PATH` /
+#           `--offline`）与 scripts/check-task-ledger.sh（AC-Y-1 的引用行期望值 = **6**）。
+#
+# 三条硬纪律（与 TC-X 同源，防「负例恒真」）：
+#   1) **既断言非零、又断言指名**：只断言 rc != 0 **不够** —— 判据在**前置不满足**时返回
+#      rc=2（fail-closed），那会让负例恒真。故每条破坏注入都同时要求「期望的 `AC-x … [FAIL]`」
+#      出现（rc=2 时输出为「前置不满足…」→ grep 落空 → 判 ko，不会假通过）。
+#   2) **副本破坏只在 mktemp 目录内**：真实仓库文件与 Epic #3 发布产物均不被修改。
+#   3) **两侧破坏**：TC-Z-7 对引用行「减 1（6 → 5）」与「加 1（6 → 7）」**两侧**都注入，
+#      证明「恰 6」既防**遗漏**也防**冒充**。
+CASE="TC-Z-2/TC-Z-3/TC-Z-7（Issue #39 正文迁移负例）"
+T_Z="$(mktemp -d)" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 2
+}
+CIM_Z="${ROOT_DIR}/scripts/check-issue3-migration.sh"
+CTL_Z="${ROOT_DIR}/scripts/check-task-ledger.sh"
+LEDG_Z="${ROOT_DIR}/docs/tasks/issue-3.md"
+WT_Z="${ROOT_DIR}/scripts/run-with-timeout.sh"
+# 引用行 ②（§12 环境事实）逐字：删掉它即「引用行遗漏」的破坏注入。
+REF2_Z='> **环境事实（实测）**：见 docs/tasks/issue-3.md §12。'
+BODY_Z=""
+BODY_Z_RC=0
+BODY_Z_ERR="$("${WT_Z}" 90 gh issue view 3 --json body -q .body 2>&1 >"${T_Z}/body.md")" || BODY_Z_RC=$?
+if [ "${BODY_Z_RC}" -eq 0 ]; then
+  BODY_Z="${T_Z}/body.md"
+else
+  printf '        ! 取正文失败（%s 90 gh issue view 3）：rc=%s；stderr 首行=%s\n' \
+    "${WT_Z}" "${BODY_Z_RC}" "$(printf '%s\n' "${BODY_Z_ERR}" | head -n 1)"
+fi
+BODY_Z_WHY="未能取得正文：rc=${BODY_Z_RC}"
+if [ -n "${BODY_Z_ERR}" ]; then
+  BODY_Z_WHY="未能取得正文：rc=${BODY_Z_RC}；stderr 首行=$(printf '%s\n' "${BODY_Z_ERR}" | head -n 1)"
+fi
+
+# --- TC-Z-2（AC-2 负例）：正文副本删掉引用行 ② → 必须非零且指 AC-2 ---------------
+CASE="TC-Z-2（删引用行 ② → AC-2）"
+if [ -n "${BODY_Z}" ]; then
+  grep -vF "${REF2_Z}" "${BODY_Z}" >"${T_Z}/b2.md"
+  if "${CIM_Z}" --offline --body "${T_Z}/b2.md" >"${T_Z}/o2.txt" 2>&1; then
+    ko "TC-Z-2 负例恒真：删掉引用行 ② 后 check-issue3-migration.sh 仍判通过"
+  elif grep -q 'AC-2:.*\[FAIL\]' "${T_Z}/o2.txt"; then
+    ok "TC-Z-2 删引用行 ② → 判定非零且 AC-2 检出（引用行形态计数 ≠ 2）"
+  else
+    ko "TC-Z-2 非零但未指到 AC-2（疑似 rc=2 前置不满足 → 负例恒真）"
+    sed -e 's/^/        | /' "${T_Z}/o2.txt"
+  fi
+else
+  skipped "TC-Z-2" "${BODY_Z_WHY}"
+fi
+
+# --- TC-Z-3（AC-3 负例）：台账副本 §11.1 删 1 行数据行 → 必须非零且指 AC-3 ---------
+# 判据面在**台账**（§11.1 数据行下界 22），故破坏注入走 `--ledger`（正文不参与）。
+CASE="TC-Z-3（§11.1 删 1 行数据行 → AC-3）"
+# shellcheck disable=SC2016  # awk 单引号内的 `$0` 为 awk 语义（有意，非 shell 展开）
+awk 'BEGIN { d = 0 } { if (d == 0 && $0 ~ /^\| F1 \|/) { d = 1; next } print }' \
+  "${LEDG_Z}" >"${T_Z}/l3.md"
+if "${CIM_Z}" --offline --ledger "${T_Z}/l3.md" >"${T_Z}/o3.txt" 2>&1; then
+  ko "TC-Z-3 负例恒真：§11.1 删 1 行数据行（22 → 21）后判定脚本仍判通过"
+elif grep -q 'AC-3:.*\[FAIL\]' "${T_Z}/o3.txt"; then
+  ok "TC-Z-3 §11.1 删 1 行数据行（22 → 21）→ 判定非零且 AC-3 检出（逐小节下界）"
+else
+  ko "TC-Z-3 非零但未指到 AC-3（疑似 rc=2 前置不满足 → 负例恒真）"
+  sed -e 's/^/        | /' "${T_Z}/o3.txt"
+fi
+
+# --- TC-Z-7①（AC-8 负例·遗漏侧）：引用行 6 → 5 → check-task-ledger.sh 必须非零 ---
+CASE="TC-Z-7①（引用行 6 → 5·遗漏侧）"
+if [ -n "${BODY_Z}" ]; then
+  grep -vF "${REF2_Z}" "${BODY_Z}" >"${T_Z}/b7a.md"
+  rc_z7a=0
+  "${CTL_Z}" --body "${T_Z}/b7a.md" >"${T_Z}/o7a.txt" 2>&1 || rc_z7a=$?
+  if [ "${rc_z7a}" -eq 0 ]; then
+    ko "TC-Z-7① 负例恒真：引用行 6 → 5 后 check-task-ledger.sh 仍判通过"
+  elif grep -q 'AC-Y-1:.*\[FAIL\]' "${T_Z}/o7a.txt"; then
+    ok "TC-Z-7① 引用行 6 → 5（遗漏）→ 判定非零（rc=${rc_z7a}）且 AC-Y-1 检出"
+  else
+    ko "TC-Z-7① 非零但未指到 AC-Y-1（疑似 rc=2 前置不满足 → 负例恒真）"
+    sed -e 's/^/        | /' "${T_Z}/o7a.txt"
+  fi
+else
+  skipped "TC-Z-7①" "${BODY_Z_WHY}"
+fi
+
+# --- TC-Z-7②（AC-8 负例·冒充侧）：引用行 6 → 7 → check-task-ledger.sh 必须非零 ---
+CASE="TC-Z-7②（引用行 6 → 7·冒充侧）"
+if [ -n "${BODY_Z}" ]; then
+  cp "${BODY_Z}" "${T_Z}/b7b.md"
+  printf '%s\n' '> **负例注入（冒充引用行，TC-Z-7②）**：见 docs/tasks/issue-3.md §9。' >>"${T_Z}/b7b.md"
+  rc_z7b=0
+  "${CTL_Z}" --body "${T_Z}/b7b.md" >"${T_Z}/o7b.txt" 2>&1 || rc_z7b=$?
+  if [ "${rc_z7b}" -eq 0 ]; then
+    ko "TC-Z-7② 负例恒真：引用行 6 → 7 后 check-task-ledger.sh 仍判通过"
+  elif grep -q 'AC-Y-1:.*\[FAIL\]' "${T_Z}/o7b.txt"; then
+    ok "TC-Z-7② 引用行 6 → 7（冒充）→ 判定非零（rc=${rc_z7b}）且 AC-Y-1 检出"
+  else
+    ko "TC-Z-7② 非零但未指到 AC-Y-1（疑似 rc=2 前置不满足 → 负例恒真）"
+    sed -e 's/^/        | /' "${T_Z}/o7b.txt"
+  fi
+else
+  skipped "TC-Z-7②" "${BODY_Z_WHY}"
+fi
+
+rm -rf "${T_Z}"
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
@@ -1707,6 +1815,7 @@ printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路�
 printf '      TC-23-1~4（Issue #23 备份记录诚实性：全新安装不记悬空 backup_dir / 覆盖式备份真实存在且含副本 / 摘要与清单一致 / 防恒真负例）\n'
 printf '      TC-26-1~3（Issue #26 威胁矩阵：`:行号` ↔ 现行实现 + 脚本基准 sha256 + 矩阵自锚；均含防恒真对照）\n'
 printf '      TC-Y-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
+printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 ② → AC-2 / §11.1 删 1 行 → AC-3 / 引用行 5、7 两侧 → AC-8 恰 6）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi

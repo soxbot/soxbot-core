@@ -52,7 +52,7 @@ flowchart LR
 | **TZ-2** | Epic #3 正文：423–449 → 引用行 ①、450–463 → 引用行 ②、464–477 **整段删除**（**先快照落盘**；发布后校验**发布产物**） | TZ-1 | todo | **主 Agent** | 自检 | — | 退役后正文 |
 | **TZ-3** | 新建 `scripts/check-issue3-migration.sh`（**AC-1..AC-8**；`--online` 默认取**实时发布产物**；**`--body PATH`** 供副本判定；`--offline` 显式降级 → AC-1/AC-2/AC-7 记 `NOT_VERIFIED` **且不得作 S5/S6 证据**）；fail-closed；逐条打印取值 | TZ-2 | **done** | `coder` | `test-acceptor` | 同上（提交 ②，见 §8） | 判定脚本（含 AC-8 配套一致性子检查；AC-5/AC-6 显式 `[OUT_OF_SCOPE]`） |
 | **TZ-5** | `scripts/check-task-ledger.sh`（#35 交付）的 `AC-Y-1` 与 `scripts/negative-tests.sh` 的 `TC-Y-6b`：引用行期望值 **`4 → 6`**（**脚本内注明构成 `#35×4 + #39×2`**） | TZ-2 | todo | `coder` | `test-acceptor` | 同上 | 门禁演进 |
-| **TZ-4** | `scripts/negative-tests.sh` 增负例 **`TC-Z-2` / `TC-Z-3` / `TC-Z-7`**；**顺带**（承接 #45 nit M-1）：诊断行标签含**包装路径**（可选，不做须在 PR 说明） | TZ-3, TZ-5 | todo | `coder` | `test-acceptor` | 同上 | 负例 + 诊断改进 |
+| **TZ-4** | `scripts/negative-tests.sh` 增负例 **`TC-Z-2` / `TC-Z-3` / `TC-Z-7`**；**顺带**（承接 #45 nit M-1）：诊断行标签含**包装路径**（可选，不做须在 PR 说明） | TZ-3, TZ-5 | **done** | `coder` | `test-acceptor` | `chore/39-issue3-migration`（TZ-4 提交，与任务文档同一提交；见 §8） | 负例 `TC-Z-2/3/7`（套件 118 passed）+ M-1 诊断标签含包装路径 |
 
 ## 4. AC ↔ 测试用例 ↔ 任务 映射
 
@@ -62,10 +62,10 @@ flowchart LR
 | AC-2 | TC-Z-1 | 判定脚本（含**逐字比对**） | TZ-2 / TZ-3 | **脚本就绪**（现状引用行=0 → FAIL；副本=2 且逐字一致 → PASS） | §5 行 4：`AC-2: 引用行=2；与 §2.1 两行逐字一致=1 [PASS]` |
 | AC-3 | TC-Z-1（+ TC-Z-3 负例） | 判定脚本 | TZ-1 / TZ-3 | **达标**（22 / 8 / 9 ≥ 下界） | §5 行 2/4：`11.1 数据行=22；11.2 数据行=8；§12 数据行=9 [PASS]` |
 | AC-4 | TC-Z-1 | 判定脚本 | TZ-1 / TZ-3 | **达标**（占位词 = 0） | §5 行 4：`占位词（待填/待办/TODO）=0+0+0=0 [PASS]` |
-| AC-5 | TC-Z-2 / TC-Z-3 | **负例（fail-closed）** | TZ-4（+ TZ-3 自验） | **TZ-3 自验已注入 3 类破坏均 rc=1**（正式负例归 TZ-4） | §5 行 7 |
+| AC-5 | TC-Z-2 / TC-Z-3 | **负例（fail-closed）** | TZ-4（+ TZ-3 自验） | **已固化**：TC-Z-2（删引用行 ② → AC-2）/ TC-Z-3（§11.1 删 1 行 → 21<22 → AC-3），两条均 rc=1；另 TC-Z-7 两侧破坏 rc=1×2 | §5 行 13（套件 TC-Z-2/TC-Z-3 判定行） |
 | AC-6 | TC-Z-5 | drift 门禁 | TZ-4 / S5（**不在判定脚本内**） | 脚本显式 `[OUT_OF_SCOPE]` 声明 | §5 行 4 输出末两条 INFO |
 | AC-7 | TC-Z-6 | **脚本内置重放** | TZ-3 | **达标**（重放后引用行 = 2） | §5 行 4：`AC-7: 重放后引用行=2 [PASS]` |
-| **AC-8** | TC-Z-1 / **TC-Z-7（两侧破坏）** | 门禁演进 + 负例 | TZ-5 / TZ-4（+ TZ-3 配套子检查） | **TZ-5 前必红**（常量 4≠6）；模拟常量=6 后 rc=0 | §5 行 3/4/5：`正文全量引用行=4/6；配套常量=4/4 → FAIL`；模拟同步 → `[PASS] passed=6` |
+| **AC-8** | TC-Z-1 / **TC-Z-7（两侧破坏）** | 门禁演进 + 负例 | TZ-5 / TZ-4（+ TZ-3 配套子检查） | **TZ-5 后转绿**（常量=6）：TC-Z-7① 引用行 6→5（遗漏）/ ② 6→7（冒充）→ **两次均 rc=1 且 AC-Y-1 FAIL**（「恰 6」两侧锁定） | §5 行 5/13/14：`替换行=5 / =7 → AC-Y-1 [FAIL]`；配套常量 6/6 → PASS |
 
 ## 5. 门禁执行记录
 
@@ -85,6 +85,10 @@ flowchart LR
 | 2026-09-15 | **TZ-3 负例自验（AC-5 形态，正式负例归 TZ-4）** | ① 副本删引用行② → ② 台账 §11.1 删 1 行 → ③ §12 单元格改「待填」 | 三次 **rc=1**，FAIL 分别指名 AC-2 / AC-3（21<22）/ AC-4 | `coder` |
 | 2026-09-15 | **受影响的既有门禁（#43 / #35）** | `bash scripts/check-locale-robust.sh`；`bash scripts/check-task-ledger.sh` | **PASS**：`violations=0`（扫描 14 个 `*.sh`，含新脚本）；`passed=13 failed=0`（`AC-Y-1` 仍按 4，TZ-5 将演进为 6） | `coder` |
 | 2026-09-15 | **`negative-tests.sh`（#45，净树复跑）** | `bash scripts/negative-tests.sh` | **PASS**：`passed=114 failed=0 skipped=0` rc=0（脏树时按设计 rc=2，故提交后复跑） | `coder` |
+| 2026-09-15 | **TZ-4 语法 + 套件（净树复跑）** | `bash -n scripts/negative-tests.sh`；`LC_ALL=C bash scripts/negative-tests.sh` | `bash -n` **rc=0**；套件 **rc=0 / `passed=118 failed=0 skipped=0`**（114 → +4：TC-Z-2 / TC-Z-3 / TC-Z-7① / TC-Z-7②），**跳过 0** | `coder` |
+| 2026-09-15 | **TZ-4 新增三 TC 判定行（原文）** | 同上（套件输出） | `[PASS] TC-Z-2 删引用行 ② → 判定非零且 AC-2 检出（引用行形态计数 ≠ 2）`／`[PASS] TC-Z-3 §11.1 删 1 行数据行（22 → 21）→ 判定非零且 AC-3 检出（逐小节下界）`／`[PASS] TC-Z-7① 引用行 6 → 5（遗漏）→ 判定非零（rc=1）且 AC-Y-1 检出`／`[PASS] TC-Z-7② 引用行 6 → 7（冒充）→ 判定非零（rc=1）且 AC-Y-1 检出` | `coder` |
+| 2026-09-15 | **TZ-4 受影响门禁** | `bash scripts/check-locale-robust.sh`；`bash scripts/check-task-ledger.sh` | locale：**rc=0 / `passed=5 failed=0 scanned=14 violations=0`**（新增代码全量 `${VAR}` 定界）；台账：**rc=0 / `passed=13 failed=0`**（TZ-5 后仍绿） | `coder` |
+| 2026-09-15 | **TZ-4 顺带项 M-1 验证** | 模拟「包装缺失」（`run-with-timeout.sh` 路径不存在）触发 TC-Y 块诊断行 | `! 取正文失败（/nonexistent/run-with-timeout.sh 90 gh issue view 3）：rc=127；stderr 首行=/bin/bash: … No such file or directory`（**标签含包装路径**，归因精确） | `coder` |
 
 ## 6. 评审与验收记录
 
@@ -111,6 +115,7 @@ flowchart LR
 | 2026-09-15 | **TZ-1 落地**（提交 ①）：`docs/tasks/issue-3.md` 追加 §11（11.1 / 11.2）+ §12，39 条数据行逐字迁入；发现 4 处过时自指（**报告，不擅改**，见 §9） | Issue #39 §2.1 S1 |
 | 2026-09-15 | **TZ-3 落地**（提交 ②）：新增 `scripts/check-issue3-migration.sh`（AC-1..AC-4 / AC-7 / AC-8 + AC-8 配套一致性子检查；AC-5/AC-6 显式 `[OUT_OF_SCOPE]`）；fail-closed 与离线降级契约对齐 `check-task-ledger.sh` | Issue #39 §2.1 S3 |
 | 2026-09-15 | **TZ-1 / TZ-3 提交落盘**：`docs/tasks/issue-3.md` + 任务文档 → 提交 ①（`d91c485`）；`scripts/check-issue3-migration.sh` → 提交 ②；净树复跑门禁：`negative-tests` 114/0、`check-task-ledger` 13/0、`locale-robust` violations=0、`drift` rc=0 | Issue #39 §6 TZ-1 / TZ-3 |
+| 2026-09-15 | **TZ-4 落地**：`scripts/negative-tests.sh` 追加 `TC-Z-2`（删引用行 ② → AC-2）/ `TC-Z-3`（§11.1 删 1 行 → AC-3）/ `TC-Z-7①/②`（引用行 5、7 两侧 → AC-8 恰 6）+ 用例索引打印行；**只追加、不改既有断言语义**。承接 #45 S6 nit **M-1**：TC-Y 块「取正文失败」诊断标签改为含**包装路径**（`%s 90 gh issue view 3` + `${WT_Y}`）。净树复跑：套件 118/0/0、locale violations=0、台账 13/0 | Issue #39 §2.1 S4 / §6 TZ-4；S3 D2 =「修」 |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
 
