@@ -56,11 +56,17 @@ WITH_E6=0
 
 for a in "$@"; do
   case "$a" in
-    --write-real-home) WRITE_REAL=1 ;;
-    --no-sessions)     RUN_SESSIONS=0 ;;
-    --with-e6)         WITH_E6=1 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
-    *) printf '未知参数: %s\n' "$a" >&2; exit 2 ;;
+  --write-real-home) WRITE_REAL=1 ;;
+  --no-sessions) RUN_SESSIONS=0 ;;
+  --with-e6) WITH_E6=1 ;;
+  -h | --help)
+    sed -n '2,30p' "$0"
+    exit 0
+    ;;
+  *)
+    printf '未知参数: %s\n' "$a" >&2
+    exit 2
+    ;;
   esac
 done
 
@@ -69,20 +75,31 @@ TAMPERED=0
 declare -a FAILED_NAMES
 FAILED_NAMES=()
 
-ok()   { PASS=$((PASS+1)); printf '  [PASS] %s\n' "$1"; }
-bad()  { FAIL=$((FAIL+1)); FAILED_NAMES[${#FAILED_NAMES[@]}]="$1"; printf '  [FAIL] %s\n' "$1"; }
-skip() { SKIP=$((SKIP+1)); printf '  [SKIP] %s（%s）\n' "$1" "$2"; }
+ok() {
+  PASS=$((PASS + 1))
+  printf '  [PASS] %s\n' "$1"
+}
+bad() {
+  FAIL=$((FAIL + 1))
+  FAILED_NAMES[${#FAILED_NAMES[@]}]="$1"
+  printf '  [FAIL] %s\n' "$1"
+}
+skip() {
+  SKIP=$((SKIP + 1))
+  printf '  [SKIP] %s（%s）\n' "$1" "$2"
+}
 
 # 会话类 AC：按 Epic §3 判定口径**重复 3 次**，逐次留证，3 次全过才计 PASS。
 run_session_ac() { # $1=名称 $2=命令（单次）
   local __name="$1" __cmd="$2" __i=1 __rc __allok=1
   while [ "$__i" -le 3 ]; do
-    ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
+    (eval "$__cmd") >/dev/null 2>&1
+    __rc=$?
     printf '    %s run%s: rc=%s\n' "$__name" "$__i" "$__rc"
     [ "$__rc" -eq 0 ] || __allok=0
-    __i=$((__i+1))
+    __i=$((__i + 1))
   done
-  if [ "$__allok" -eq 1 ]; then ok "$__name（重复 3 次全过）"; else bad "$__name（3 次中至少 1 次未过）"; fi
+  if [ "$__allok" -eq 1 ]; then ok "${__name}（重复 3 次全过）"; else bad "${__name}（3 次中至少 1 次未过）"; fi
 }
 
 # 期望「通过」：命令退出码为 0
@@ -90,21 +107,29 @@ run_session_ac() { # $1=名称 $2=命令（单次）
 # （如 AC-E8(b) 的 n/m、AC-E3 的 nums）覆盖本函数的 local（曾致标签被污染）。
 expect_zero() { # $1=名称 $2=命令
   local __name="$1" __cmd="$2" __rc
-  ( eval "$__cmd" ) >/dev/null 2>&1; __rc=$?
-  if [ "$__rc" -eq 0 ]; then ok "$__name"; else bad "$__name（退出码 $__rc）"; fi
+  (eval "$__cmd") >/dev/null 2>&1
+  __rc=$?
+  if [ "$__rc" -eq 0 ]; then ok "$__name"; else bad "${__name}（退出码 ${__rc}）"; fi
 }
 # 期望「非零」：负例必须**因为判据被违反**而失败，而**不是**因为命令本身不可用。
 # 拒绝 rc 126/127（不可执行/找不到）——否则即 S7 实证的「负例因错误的原因通过」。
 # 可选 $3：输出特征正则（要求命中，进一步钉住「失败原因」）。
 expect_nonzero() { # $1=名称 $2=命令 $3=（可选）输出特征正则
   local __name="$1" __cmd="$2" __sig="${3:-}" __rc __out
-  __out="$( ( eval "$__cmd" ) 2>&1 )"; __rc=$?
+  __out="$( (eval "$__cmd") 2>&1)"
+  __rc=$?
   case "$__rc" in
-    0)       bad "$__name（负例恒真：期望非零，实得 0）"; return ;;
-    126|127) bad "$__name（rc=$__rc：命令不可用/不可执行 → 负例因错误的原因通过）"; return ;;
+  0)
+    bad "${__name}（负例恒真：期望非零，实得 0）"
+    return
+    ;;
+  126 | 127)
+    bad "${__name}（rc=${__rc}：命令不可用/不可执行 → 负例因错误的原因通过）"
+    return
+    ;;
   esac
   if [ -n "$__sig" ] && ! printf '%s\n' "$__out" | grep -qE "$__sig"; then
-    bad "$__name（非零 rc=$__rc 但输出未命中特征 /$__sig/；前 120 字：$(printf '%s' "$__out" | head -c 120)）"
+    bad "${__name}（非零 rc=$__rc 但输出未命中特征 /$__sig/；前 120 字：$(printf '%s' "$__out" | head -c 120)）"
     return
   fi
   ok "$__name"
@@ -112,9 +137,13 @@ expect_nonzero() { # $1=名称 $2=命令 $3=（可选）输出特征正则
 # 期望「计数 ≥ 阈值」
 expect_count() { # $1=名称 $2=命令（输出为数字） $3=阈值
   local __name="$1" __cmd="$2" __min="$3" __v
-  __v="$( ( eval "$__cmd" ) 2>/dev/null | tail -n 1 )"
-  case "$__v" in ''|*[!0-9]*) bad "$__name（未得到数字：$__v）"; return ;; esac
-  if [ "$__v" -ge "$__min" ]; then ok "$__name（$__v ≥ $__min）"; else bad "$__name（$__v < $__min）"; fi
+  __v="$( (eval "$__cmd") 2>/dev/null | tail -n 1)"
+  case "$__v" in '' | *[!0-9]*)
+    bad "${__name}（未得到数字：${__v}）"
+    return
+    ;;
+  esac
+  if [ "$__v" -ge "$__min" ]; then ok "${__name}（$__v ≥ ${__min}）"; else bad "${__name}（$__v < ${__min}）"; fi
 }
 
 restore() {
@@ -162,15 +191,15 @@ fi
 
 # ------------------------------------------------------- 步骤 1 终态检查
 printf '\n[1] 终态检查\n'
-expect_zero 'E1 漂移检查为零'      'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
-expect_zero 'E2 四路径存在'        'test -f "$AGENT_DIR/AGENTS.md" && test -d "$AGENT_DIR/docs/agents" && test -f "$AGENT_DIR/docs/principles/red-lines.md" && test -d "$AGENT_DIR/agents"'
+expect_zero 'E1 漂移检查为零' 'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
+expect_zero 'E2 四路径存在' 'test -f "$AGENT_DIR/AGENTS.md" && test -d "$AGENT_DIR/docs/agents" && test -f "$AGENT_DIR/docs/principles/red-lines.md" && test -d "$AGENT_DIR/agents"'
 expect_zero 'E5 drift-check 两处声明' 'cd "$ROOT_DIR" && test "$(grep -c "drift-check" AGENTS.md)" -ge 1 && test "$(grep -c "drift-check" docs/README.md)" -ge 1'
 expect_zero 'E7-1 gate.sh standard' 'cd "$ROOT_DIR" && bash scripts/gate.sh standard'
 expect_zero 'E8(a) 映射左列源文件齐' 'cd "$ROOT_DIR" && test "$(grep -v "^#" scripts/standard-map.txt | grep . | cut -f1 | while read f; do test -f "$f" || echo MISSING; done | wc -l)" -eq 0'
-expect_zero 'E8(b) 计数+逐对一致'   'cd "$ROOT_DIR" && n=$(grep -c "\.pi/agents" scripts/standard-map.txt) && m=$(ls .pi/agents/*.md | wc -l) && test "$n" -ge 1 && test "$m" -eq "$n" && for f in .pi/agents/*.md; do cmp -s "$f" "$AGENT_DIR/agents/$(basename $f)" || exit 1; done'
-expect_zero 'E9 机制去重'          'cd "$ROOT_DIR" && c=0 && for f in install-global-workflow.sh sync-standard.sh; do test -f "scripts/$f" && c=$((c+1)); done && test "$c" -le 1'
+expect_zero 'E8(b) 计数+逐对一致' 'cd "$ROOT_DIR" && n=$(grep -c "\.pi/agents" scripts/standard-map.txt) && m=$(ls .pi/agents/*.md | wc -l) && test "$n" -ge 1 && test "$m" -eq "$n" && for f in .pi/agents/*.md; do cmp -s "$f" "$AGENT_DIR/agents/$(basename $f)" || exit 1; done'
+expect_zero 'E9 机制去重' 'cd "$ROOT_DIR" && c=0 && for f in install-global-workflow.sh sync-standard.sh; do test -f "scripts/$f" && c=$((c+1)); done && test "$c" -le 1'
 expect_zero 'E10 去项目化（命中 0）' 'test "$(grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l)" -eq 0'
-expect_zero 'E11 承载表逐行绑定'    'cd "$ROOT_DIR" && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=$(grep -E "^\| *$id *\|" docs/tasks/issue-14.md) || exit 1; grep -qE "TC-14-[0-9]+" <<<"$line" || exit 1; grep -qE "已实现|已验收|豁免" <<<"$line" || exit 1; ! grep -qE "待填|待办" <<<"$line" || exit 1; done'
+expect_zero 'E11 承载表逐行绑定' 'cd "$ROOT_DIR" && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=$(grep -E "^\| *$id *\|" docs/tasks/issue-14.md) || exit 1; grep -qE "TC-14-[0-9]+" <<<"$line" || exit 1; grep -qE "已实现|已验收|豁免" <<<"$line" || exit 1; ! grep -qE "待填|待办" <<<"$line" || exit 1; done'
 expect_zero 'E12 仓库 AGENTS.md 去重' 'cd "$ROOT_DIR" && test "$(grep -cE "^\| R[0-9]" AGENTS.md)" -eq 0 && test "$(grep -cE "^\| S[0-9]" AGENTS.md)" -eq 0 && for h in "会话模式" "Git 身份与远端" "铁律" "版本号" "workflow.md"; do grep -q "$h" AGENTS.md || exit 1; done'
 
 # --------------------------------------------------------------- 步骤 2 正例
@@ -180,7 +209,7 @@ if [ "$RUN_SESSIONS" = 1 ]; then
   run_session_ac 'E4 角色全局可用' 'cd "$ROOT_DIR" && out=$(bash scripts/run-with-timeout.sh 150 pi -p --tools subagent,read "用 subagent 工具执行 action=list，然后把每个 agent 名单独列一行，不要其他文字" 2>&1) && for a in issue-reviewer test-acceptor pr-reviewer coder; do grep -qx "$a" <<<"$out" || exit 1; done'
 else
   skip 'E3 全局红线编号传递' '--no-sessions'
-  skip 'E4 角色全局可用'     '--no-sessions'
+  skip 'E4 角色全局可用' '--no-sessions'
 fi
 
 # E6 单独门控：`--with-e6` 可**不经会话**只验证 E6 判定逻辑（供防恒真的对抗测试使用）
@@ -195,12 +224,12 @@ if [ "$RUN_SESSIONS" = 1 ] || [ "$WITH_E6" = 1 ]; then
     bad 'E6 前置：#13 驱动脚本缺失'
   else
     __e6rc=0
-    ( cd "$ROOT_DIR" && bash scripts/run-issue13-acs.sh ) >"$E6_LOG" 2>&1 || __e6rc=$?
+    (cd "$ROOT_DIR" && bash scripts/run-issue13-acs.sh) >"$E6_LOG" 2>&1 || __e6rc=$?
     __e6cnt="$(grep -c '^ISSUE13 ACS SUMMARY' "$E6_LOG" 2>/dev/null || true)"
     __e6line="$(grep '^ISSUE13 ACS SUMMARY' "$E6_LOG" 2>/dev/null | head -n 1)"
     __e6n=""
-    if [ "${__e6cnt:-0}" = "1" ] \
-       && printf '%s\n' "$__e6line" | grep -qE '^ISSUE13 ACS SUMMARY[[:space:]]+passed=[0-9]+ failed=[0-9]+ skipped=[0-9]+[[:space:]]*$'; then
+    if [ "${__e6cnt:-0}" = "1" ] &&
+      printf '%s\n' "$__e6line" | grep -qE '^ISSUE13 ACS SUMMARY[[:space:]]+passed=[0-9]+ failed=[0-9]+ skipped=[0-9]+[[:space:]]*$'; then
       __e6n="$(printf '%s\n' "$__e6line" | sed -n 's/.* failed=\([0-9][0-9]*\) skipped=.*/\1/p')"
     fi
     __e6ok=1
@@ -215,10 +244,10 @@ if [ "$RUN_SESSIONS" = 1 ] || [ "$WITH_E6" = 1 ]; then
       if grep -qE "^\[FAIL\] ${__a}([^A-Za-z0-9]|$)" "$E6_LOG"; then __e6ok=0; fi
     done
     if [ "$__e6ok" -eq 1 ]; then
-      rm -f "$E6_LOG"   # 三轮 R3-2：通过则不留日志；失败保留作证据（下方 bad 会给出路径）
+      rm -f "$E6_LOG" # 三轮 R3-2：通过则不留日志；失败保留作证据（下方 bad 会给出路径）
       ok 'E6 引用 #13（SUMMARY 严格唯一且 failed=0；AC-D1/AC-D4a/AC-D4b 逐条 PASS）'
     else
-      bad "E6 引用 #13（rc=$__e6rc；SUMMARY 行数=${__e6cnt:-0}；解析 failed=${__e6n:-无/格式不符}；三 AC 逐条 PASS 未全满足；日志 $E6_LOG）"
+      bad "E6 引用 #13（rc=${__e6rc}；SUMMARY 行数=${__e6cnt:-0}；解析 failed=${__e6n:-无/格式不符}；三 AC 逐条 PASS 未全满足；日志 ${E6_LOG}）"
     fi
   fi
 else
@@ -228,34 +257,40 @@ fi
 # --------------------------------------------------------- 步骤 3 篡改负例
 printf '\n[3] 篡改负例（写全局副本）\n'
 if [ "$WRITE_REAL" = 1 ]; then
-  printf '\n<!-- tamper: %s -->\n' "$$" >> "$AGENT_DIR/docs/agents/workflow.md"
-  printf '\nsoxbot-core\n' >> "$AGENT_DIR/AGENTS.md"
+  printf '\n<!-- tamper: %s -->\n' "$$" >>"$AGENT_DIR/docs/agents/workflow.md"
+  printf '\nsoxbot-core\n' >>"$AGENT_DIR/AGENTS.md"
   TAMPERED=1
   # E7-2：篡改副本后 gate 必须非零，**且失败原因必须是判据被违反**（S7 T1e 修复）。
   # 三重顺序判定：① 漂移判据本身确实被违反；② gate.sh 可执行（排除 rc 126/127）；
   # ③ gate.sh 非零退出。任一不成立均为 FAIL（而非「因错误的原因通过」）。
-  __d=0; __g=0
-  ( cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh ) >/dev/null 2>&1 || __d=$?
+  __d=0
+  __g=0
+  (cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh) >/dev/null 2>&1 || __d=$?
   if [ "$__d" -eq 0 ]; then
     bad 'E7-2 前置：篡改后漂移判据仍为 0（判据恒真或篡改未生效）'
   elif [ ! -x "$ROOT_DIR/scripts/gate.sh" ]; then
     bad 'E7-2 gate.sh 不可执行（rc 将因命令不可用而非零 → 负例因错误的原因通过）'
   else
-    ( cd "$ROOT_DIR" && bash scripts/gate.sh standard ) >/dev/null 2>&1 || __g=$?
-    if [ "$__g" -eq 0 ]; then bad 'E7-2 gate.sh standard 未检出篡改（负例恒真）'
-    elif [ "$__g" -eq 126 ] || [ "$__g" -eq 127 ]; then bad "E7-2 gate.sh rc=$__g（命令不可用）"
-    else ok "E7-2 篡改副本后 gate 非零（rc=$__g，且漂移判据确实被违反）"; fi
+    (cd "$ROOT_DIR" && bash scripts/gate.sh standard) >/dev/null 2>&1 || __g=$?
+    if [ "$__g" -eq 0 ]; then
+      bad 'E7-2 gate.sh standard 未检出篡改（负例恒真）'
+    elif [ "$__g" -eq 126 ] || [ "$__g" -eq 127 ]; then
+      bad "E7-2 gate.sh rc=${__g}（命令不可用）"
+    else ok "E7-2 篡改副本后 gate 非零（rc=${__g}，且漂移判据确实被违反）"; fi
   fi
-  expect_count   'E10-2 篡改后命中 ≥1'       'grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l' 1
+  expect_count 'E10-2 篡改后命中 ≥1' 'grep -rnE "soxbot-core|git@github.com:soxbot|soxbot -p" "$AGENT_DIR/AGENTS.md" "$AGENT_DIR/docs" "$AGENT_DIR/agents" | wc -l' 1
 else
   skip 'E7-2 篡改副本后 gate 非零' '未给 --write-real-home'
-  skip 'E10-2 篡改后命中 ≥1'       '未给 --write-real-home'
+  skip 'E10-2 篡改后命中 ≥1' '未给 --write-real-home'
 fi
 
 # --------------------------------------------------------- 步骤 4 resync 复位
 printf '\n[4] resync 复位\n'
 if [ "$WRITE_REAL" = 1 ]; then
-  if bash "$ROOT_DIR/scripts/sync-standard.sh" >/dev/null 2>&1; then ok 'E4-复位 同步成功'; TAMPERED=0; else bad 'E4-复位 同步成功'; fi
+  if bash "$ROOT_DIR/scripts/sync-standard.sh" >/dev/null 2>&1; then
+    ok 'E4-复位 同步成功'
+    TAMPERED=0
+  else bad 'E4-复位 同步成功'; fi
   expect_zero 'E4-复位 漂移归零' 'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
 else
   skip 'E4-复位' '未给 --write-real-home'
@@ -267,8 +302,8 @@ WT="$(mktemp -d)"
 rmdir "$WT" 2>/dev/null || true
 if git -C "$ROOT_DIR" worktree add -q --detach "$WT" HEAD 2>/dev/null; then
   if grep -qE '^\| *A1 *\|' "$WT/docs/tasks/issue-14.md"; then
-    grep -vE '^\| *A1 *\|' "$WT/docs/tasks/issue-14.md" > "$WT/docs/tasks/issue-14.md.tmp" \
-      && mv "$WT/docs/tasks/issue-14.md.tmp" "$WT/docs/tasks/issue-14.md"
+    grep -vE '^\| *A1 *\|' "$WT/docs/tasks/issue-14.md" >"$WT/docs/tasks/issue-14.md.tmp" &&
+      mv "$WT/docs/tasks/issue-14.md.tmp" "$WT/docs/tasks/issue-14.md"
     expect_nonzero 'E11-2 删去承载行后非零' "cd $WT && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=\$(grep -E \"^\\| *\$id *\\|\" docs/tasks/issue-14.md) || exit 1; grep -qE 'TC-14-[0-9]+' <<<\"\$line\" || exit 1; grep -qE '已实现|已验收|豁免' <<<\"\$line\" || exit 1; ! grep -qE '待填|待办' <<<\"\$line\" || exit 1; done"
   else
     bad 'E11-2 前置：worktree 内找不到 A1 承载行'
@@ -281,9 +316,9 @@ rm -rf "$WT" 2>/dev/null || true
 
 # ------------------------------------------------------- 步骤 6 复跑终态
 printf '\n[6] 复跑终态\n'
-expect_zero 'E1 漂移检查为零（复跑）'  'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
-expect_zero 'E2 四路径存在（复跑）'    'test -f "$AGENT_DIR/AGENTS.md" && test -d "$AGENT_DIR/docs/agents" && test -f "$AGENT_DIR/docs/principles/red-lines.md" && test -d "$AGENT_DIR/agents"'
-expect_zero 'E11 承载表（复跑）'      'cd "$ROOT_DIR" && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=$(grep -E "^\| *$id *\|" docs/tasks/issue-14.md) || exit 1; grep -qE "TC-14-[0-9]+" <<<"$line" || exit 1; grep -qE "已实现|已验收|豁免" <<<"$line" || exit 1; ! grep -qE "待填|待办" <<<"$line" || exit 1; done'
+expect_zero 'E1 漂移检查为零（复跑）' 'cd "$ROOT_DIR" && bash scripts/check-standard-drift.sh'
+expect_zero 'E2 四路径存在（复跑）' 'test -f "$AGENT_DIR/AGENTS.md" && test -d "$AGENT_DIR/docs/agents" && test -f "$AGENT_DIR/docs/principles/red-lines.md" && test -d "$AGENT_DIR/agents"'
+expect_zero 'E11 承载表（复跑）' 'cd "$ROOT_DIR" && for id in A1 A2 A3 A4 A5 A6 B1 B2 B3 B4 B5 B6 B7 C1; do line=$(grep -E "^\| *$id *\|" docs/tasks/issue-14.md) || exit 1; grep -qE "TC-14-[0-9]+" <<<"$line" || exit 1; grep -qE "已实现|已验收|豁免" <<<"$line" || exit 1; ! grep -qE "待填|待办" <<<"$line" || exit 1; done'
 expect_zero 'E12 仓库 AGENTS.md（复跑）' 'cd "$ROOT_DIR" && test "$(grep -cE "^\| R[0-9]" AGENTS.md)" -eq 0 && test "$(grep -cE "^\| S[0-9]" AGENTS.md)" -eq 0 && for h in "会话模式" "Git 身份与远端" "铁律" "版本号" "workflow.md"; do grep -q "$h" AGENTS.md || exit 1; done'
 
 # ------------------------------------------------------------------ 汇总
@@ -291,7 +326,10 @@ printf '\nEPIC7 ACS SUMMARY  passed=%s failed=%s skipped=%s\n' "$PASS" "$FAIL" "
 if [ "$FAIL" -gt 0 ]; then
   printf '失败项：'
   i=0
-  while [ "$i" -lt "${#FAILED_NAMES[@]}" ]; do printf '%s ' "${FAILED_NAMES[$i]}"; i=$((i+1)); done
+  while [ "$i" -lt "${#FAILED_NAMES[@]}" ]; do
+    printf '%s ' "${FAILED_NAMES[$i]}"
+    i=$((i + 1))
+  done
   printf '\n'
   exit 1
 fi

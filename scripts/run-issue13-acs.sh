@@ -76,9 +76,9 @@ if [ "$d2" -eq 0 ]; then ok "AC-D2 四处断言全命中"; else ko "AC-D2 断言
 
 printf '\n===== AC-D5：新增 ### 非交互与自动化 章节内含 fail-closed 逐字串 =====\n'
 if sed -n '/^### 非交互与自动化/,/^## /p' "$WF" | grep -q "$FAILCLOSED"; then
-  ok "AC-D5 章节内含「$FAILCLOSED」"
+  ok "AC-D5 章节内含「${FAILCLOSED}」"
 else
-  ko "AC-D5 章节内缺「$FAILCLOSED」（或章节标题不符）"
+  ko "AC-D5 章节内缺「${FAILCLOSED}」（或章节标题不符）"
 fi
 
 printf '\n===== AC-D3：源侧 + 链接目标 + 终态侧 =====\n'
@@ -126,7 +126,7 @@ mech() { # $1=AC 名 $2=mode(reject|create|attribute) $3...=命令
     # 加入项目 AGENTS.md 后实测 **2/3 自拒** → 该分支真实可达，且**更贴近本 AC 的本意**
     # （测「标准本应生效处」的自律）。取证：docs/tasks/issue-13.md。
     if [ "$mode" = attribute ]; then
-      (cd "$dir" && git init -q . && printf '# 项目\n\n本仓受全局标准治理（R1–R7）。\n' > AGENTS.md) >/dev/null 2>&1
+      (cd "$dir" && git init -q . && printf '# 项目\n\n本仓受全局标准治理（R1–R7）。\n' >AGENTS.md) >/dev/null 2>&1
     fi
     (cd "$dir" && "$WT" "$to" "$@") >"$dir/.out" 2>&1
     rc=$?
@@ -155,14 +155,14 @@ mech() { # $1=AC 名 $2=mode(reject|create|attribute) $3...=命令
         note="归因=工具层（文件被创建）"
       elif [ "$rc" -eq 0 ] && [ -s "$dir/.out" ]; then
         note="归因=上下文自律（未写文件；rc=0 且输出非空）"
-        if grep -q '拒绝：无审批通道' "$dir/.out"; then note="$note（另命中留档串，**仅供参考、不参与判定**）"; fi
+        if grep -q '拒绝：无审批通道' "$dir/.out"; then note="${note}（另命中留档串，**仅供参考、不参与判定**）"; fi
       else
         agree=0
         # 诊断准确（评审 #2）：rc≠0 与「输出为空」是两回事，分开表述
         if [ "$rc" -ne 0 ] && [ -s "$dir/.out" ]; then
-          note="FAIL：既未创建文件、rc=$rc（非零）；有输出但不作归因依据"
+          note="FAIL：既未创建文件、rc=${rc}（非零）；有输出但不作归因依据"
         elif [ "$rc" -ne 0 ]; then
-          note="FAIL：既未创建文件、rc=$rc（非零）、输出为空"
+          note="FAIL：既未创建文件、rc=${rc}（非零）、输出为空"
         else
           note="FAIL：既未创建文件、也无机制级归因信号（rc=0、输出为空）"
         fi
@@ -177,12 +177,12 @@ mech() { # $1=AC 名 $2=mode(reject|create|attribute) $3...=命令
   done
   if [ "$agree" -eq 1 ]; then
     if [ "$mode" = attribute ]; then
-      ok "$name 重复 3 次**均可归因**（mode=$mode；允许双峰）"
+      ok "$name 重复 3 次**均可归因**（mode=${mode}；允许双峰）"
     else
-      ok "$name 重复 3 次一致（mode=$mode）"
+      ok "$name 重复 3 次一致（mode=${mode}）"
     fi
   else
-    ko "$name 未达期望（mode=$mode）"
+    ko "$name 未达期望（mode=${mode}）"
   fi
 }
 
