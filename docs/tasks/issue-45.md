@@ -17,12 +17,12 @@
 
 | AC | 描述（摘要） | 状态 |
 | ---- | ------ | ------ |
-| AC-1 | **唯一判据命令**：`grep -n '\btimeout ' scripts/*.sh \| grep -v 'run-with-timeout' \| grep -v 'gtimeout' \| grep -vE ':[0-9]+:[[:space:]]*#'` → **命中 = 0** | todo |
-| AC-2 | macOS + `LC_ALL=C` + 干净树：**跳过行数 = 0** **或** `SUMMARY skipped=N` 且 N = 跳过行数 且每行跳过都有原因；**「静默跳过」必 FAIL** | todo |
-| AC-3 | `SUMMARY` 含 `skipped=N`（**行尾追加**，不改既有字段位置/格式）；**`skipped>0` → 套件退出码 = 2**（fail-closed，与 `FAIL` 的 exit 1 区分）；`skipped=0` → rc=0 | todo |
-| AC-4 | 该处 **stderr 不再被无条件丢弃**；失败可见（由 TC-T-3 承载） | todo |
-| AC-5 | **负例（防恒真）**：移走包装/裁剪 `PATH` → **失败可见且非零**（封死"改完仍静默"） | todo |
-| AC-6 | **双环境**（**两侧显式构造**：有 `timeout` 侧 = `PATH` 前置**透传假 `timeout`**；无侧 = `PATH` 裁剪）→ **判定行逐行一致**（跳过数均 0） | todo |
+| AC-1 | **唯一判据命令**：`grep -n '\btimeout ' scripts/*.sh \| grep -v 'run-with-timeout' \| grep -v 'gtimeout' \| grep -vE ':[0-9]+:[[:space:]]*#'` → **命中 = 0** | **review** |
+| AC-2 | macOS + `LC_ALL=C` + 干净树：**跳过行数 = 0** **或** `SUMMARY skipped=N` 且 N = 跳过行数 且每行跳过都有原因；**「静默跳过」必 FAIL** | **review** |
+| AC-3 | `SUMMARY` 含 `skipped=N`（**行尾追加**，不改既有字段位置/格式）；**`skipped>0` → 套件退出码 = 2**（fail-closed，与 `FAIL` 的 exit 1 区分）；`skipped=0` → rc=0 | **review** |
+| AC-4 | 该处 **stderr 不再被无条件丢弃**；失败可见（由 TC-T-3 承载） | **review** |
+| AC-5 | **负例（防恒真）**：移走包装/裁剪 `PATH` → **失败可见且非零**（封死"改完仍静默"） | **review** |
+| AC-6 | **双环境**（**两侧显式构造**：有 `timeout` 侧 = `PATH` 前置**透传假 `timeout`**；无侧 = `PATH` 裁剪）→ **判定行逐行一致**（跳过数均 0） | **review** |
 
 > **「判定行」定义**（AC-6/TC-T-5 用）：`^\[(PASS|FAIL)\]` 行 **+** 末行 `SUMMARY` 行；**排除**含 `mktemp` 随机路径与 `HEAD=<hash>` 的行。
 
@@ -46,7 +46,7 @@ flowchart LR
 | **TT-1** | `:1326` 的 `timeout 90 gh …` 改用 `<repo>/scripts/run-with-timeout.sh 90 gh …`（保留 90 秒预算与既有语义：超时 124 / 未超时透传） | — | **done** | `coder` | `pr-reviewer` | `chore/45-timeout-skip` @ `fd6200c` | 改后脚本 |
 | **TT-2** | **消除静默**：该处 stderr 不再无条件 `2>/dev/null`（捕获后在失败时打印） | TT-1 | **done** | `coder` | `pr-reviewer` | 同上 @ `c8ce77a` | 同一脚本 |
 | **TT-3** | `SUMMARY` 增 `skipped=N`（**行尾追加**）；**每处跳过必须打印原因**；**`skipped>0 → exit 2`**；**并同步 `docs/agents/testing-gates.md:175`**（本 Issue 落地后该「跨平台跳过差异」示例**过时** → 按 S3 裁定 #2(A) **删去数字只留机制说明，不写 114**）→ 改后 `sync-standard.sh` + 复检 `drift` | TT-2 | **done** | `coder` | `test-acceptor` | 同上 @ `9cf35c3` | 脚本 + 文档 |
-| **TT-4** | **双环境对照复跑**（AC-6）+ **基线对照**（改前 `110/4 跳过` → 改后 `114/0`）+ 证据回写本文件 §5 | TT-1..3 | todo（本 Issue 交由 TT-4 卡片） | `coder` | `test-acceptor` | 同上 | 证据 |
+| **TT-4** | **双环境对照复跑**（AC-6）+ **基线对照**（改前 `110/4 跳过` → 改后 `114/0`）+ 证据回写本文件 §5 | TT-1..3 | **done**（主 Agent 采证，见 §5/§8） | `coder` | `test-acceptor` | 同上 | 证据 |
 
 ## 4. AC ↔ 测试用例 ↔ 任务 映射
 
@@ -85,6 +85,7 @@ flowchart LR
 | S2 issue-reviewer（glm-5.3） | `issue-reviewer` | **需修改**：0 blocker / **2 major** / 3 minor / 1 nit（**兼容性实测通过**：唯一活断言 `TC-17-7` 比对源码行号 → 行尾追加安全） | Issue #45 评论 #2 |
 | S3 业主批准 | 业主 | **批准**（2026-09-15「继续」）+ 待确认 #1 = **A**（`skipped>0` → exit 2）、#2 = **A**（删数字只留机制说明） | Issue #45 评论 #3 |
 | S4 门禁 + 任务拆分 | 主 Agent | **本文件**（AC 可追溯、门禁可执行、基线已采集） | 本节 |
+| S6 验收测试 | `test-acceptor`（glm-5.3，**非实现者**） | **通过 · 评级 A（96/100）**：blocker 0 / major 0 / minor 0 / **nit 3**（M-1/M-2 登记 + 指定载体，M-3 已修）；**未发现投机取巧**（R3 重点：Run C 移走包装 → `failed=3 skipped=4` → **rc=1** 而非 2 ⇒ **真失败不会被降格为「跳过」**） | Issue #45 评论 #5 |
 | S6 验收测试 | `test-acceptor` | 评级：- | |
 | S7 PR 评审 | `pr-reviewer` | | |
 
@@ -104,6 +105,7 @@ flowchart LR
 | 2026-09-15 | **TT-2 完成**（`c8ce77a`）：stderr 捕获并打印（`BODY_ERR="$(… 2>&1 >"…body.md")"` + `BODY_WHY` 带 rc 与 stderr 首行） | S5 |
 | 2026-09-15 | **TT-3 完成**（`9cf35c3`）：`SUMMARY` **行尾**追加 `skipped=%s`（单行、行号关系不变）；4 处跳过经统一 helper 打印原因并计数；**`skipped>0 → exit 2`**（FAIL 优先 exit 1）；**同步 `testing-gates.md` 过时示例**（按 S3 裁定删数字只留机制）+ `sync` + `drift OK` | S5 |
 | 2026-09-15 | **TT-4 完成（主 Agent 采证）**：改后 **114/0/0**（跳过 0）｜**AC-6 双环境元组相等**｜**注入实验** rc=2 / `skipped=4` / 原因可见（AC-2/3/4）｜AC-1 = 0｜跨 Issue 闸门 `violations=0`｜`drift OK` | S5-4 |
+| 2026-09-15 | **S6 验收通过（评级 A / 96）**：AC-1..AC-6 逐条独立复核；**4 次自行注入**全部被抓（locale 闸门 / 裸 timeout / 跳过可见 rc=2 / 移走包装 rc=1）；`exit 2` 不吞 FAIL；3 条 nit 已处置（M-1 文案精度、M-2 Issue 措辞教训、M-3 台账口径） | S6 报告（Issue 评论） |
 | 2026-09-15 | **TT-1/TT-2/TT-3 落地**：`fd6200c`（TT-1 包装）/ `c8ce77a`（TT-2 非静默）/ `9cf35c3`（TT-3 skipped + exit 2 + 文档）；§3/§4/§5 回写证据；本行所在提交 = 任务文档回写 | coder 执行 TT-1..TT-3（S5） |
 
 ## 9. 已知限制（如实登记，**不掩饰**）
@@ -116,6 +118,8 @@ flowchart LR
 | **相邻缺陷（不属本 Issue）**：`run-epic7-acs.sh` 的 `E10-2` 在隔离模式下既存 FAIL | 经基线对照判**非 #43 回归**、非 locale 问题；疑 `expect_count` 对 `wc -l` 前导空格解析 | 已按 R7 登记在 **#45 评论**（**可 spin-out**），本 Issue 不修（不同脚本/机制） |
 | **`docs/agents/testing-gates.md` 在标准映射面内** | TT-3 改它后必须 `sync-standard.sh`，否则 `drift` 报红 | TT-3 已把「改后 sync + 复检 drift」写成要求 |
 | **该 4 条 TC 从未在 macOS 上执行过** | 真正执行后**可能暴露既有失败** | 已写入 Issue §7 与本节：**暴露即价值**；若暴露 → **另立 Issue 修**，**不得 revert 本修复以恢复"绿"** |
+| **（S6 nit M-1）失败诊断行标签在「包装缺失」场景归因不精确** | Run C（移走 `run-with-timeout.sh`）时打印 `取正文失败（gh issue view 3）：rc=127`，而实际失败者是 **wrapper 本身**（**同行 stderr 首行已显示真实根因** `…/run-with-timeout.sh: No such file or directory`） | **不改码**（S6 明示「无需修正闭环」，根因可定位）；**登记为后续顺带改进项**：由**下一个触及 `negative-tests.sh` 的 Issue（#39）**改成 `取正文失败（run-with-timeout 90 gh …）`——**R7 载体已指定** |
+| **（S6 nit M-2）AC-5 的子条款在「移走包装」场景不可逐字验证** | AC-5 原文要求「给出与 `TC-13-3` 一致的语义」，而 `TC-13-3` **自身因缺包装而 ko** → 该子条款不可逐字验证（核心要求「可见 + 非零 + 不静默」已实测满足） | **教训登记（Issue 措辞层）**：负例判据**不得依赖被测对象存在**；后续立案时避免同类写法（**不改本 Issue 正文**——已经 S2/S3 通过） |
 
 ## 10. 排除项
 
