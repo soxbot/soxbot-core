@@ -15,6 +15,7 @@
 **问题**：`scripts/sync-standard.sh` 处于 **sha256 + `:行号` 快照断言**之下。**pi-lens 的自动改写**（formatter 相位 shfmt / autofix 相位 markdownlint 等）会改 **sha256 + 行号** ⇒ **一次纯格式变更 = 一轮"全矩阵重核"**（**37 个契约口径行号引用 + `MX_SPEC` 36 条 + 1 处 sha256 + 1 处 `self-sha256` 自锚 = 75 个必改点**）。`#59` 已给出**当下处置纪律**（第 5 要素），本 Issue 处理**根因/脆弱面**。
 
 **目标（S3 裁定：方案 a + d）**：
+
 - **a**：用 **`.pi-lens.json`** 在本仓**关掉"改写我文件"的两个相位**（**formatter + autofix 两键都写**）⇒ 从**源头**消掉"纯格式事件"；
 - **d**：把 **sha256 基准**从"原始字节"改为"**格式不敏感**"（对**结构空白**归一化）⇒ 即使**将来又冒出别的改写源**（他人手改 / 新工具 / 我们忘了关），**基准也不再漂移**；
 - **b（语义锚）不选**（须改 `mx_check` + `MX_SPEC` 36 条，成本高）；**c（维持现状）不选**（#59 纪律只是兜底）。
@@ -81,6 +82,7 @@ flowchart LR
 ### 3.1 d 的设计约束（**写死，防"悄悄弱化"**）
 
 **(d) 的归一化只允许吃掉"结构空白"，不得吃掉"字面内容"**：
+
 - **允许归一化**：行首/行尾空白、空行、**行续 `\`+换行**、**`;` ≡ 换行**（等价切分）；
 - **禁止归一化**：**引号/heredoc 内部的空白**（`echo "a  b"` vs `echo "a b"` 是**语义变化**，必须仍被检出）；
 - ⇒ 实现上**必须**是"**引号感知的**空白归一化"（粗粒度引号状态机即可：`"` / `'` 配对 + `\` 转义）；**若实现者选择"简单挤空白"（`tr -s '[:space:]'`），即视为弱化检出力 ⇒ 直接不通过**。
@@ -178,12 +180,12 @@ $ write _lens_probe.md            # 破损 markdown 表格（第 4 行 `| --- |-
      ✅ Auto-fixed 1 issue(s) (markdownlint:1)
      Modified files: - _lens_probe.md
 $ cat -n _lens_probe.md
-     1	# TW-1 探针（破损 markdown 表格）
-     2	
-     3	| col A | col B |
-     4	| --- | --- |              ← 原 `| --- |--- |` 已被 markdownlint 规范化
-     5	| 1 | 2 |
-     6	| 3 | 4                    ← 第 6 行原带尾随空白（MD009），已被清除
+     1 # TW-1 探针（破损 markdown 表格）
+     2 
+     3 | col A | col B |
+     4 | --- | --- |              ← 原 `| --- |--- |` 已被 markdownlint 规范化
+     5 | 1 | 2 |
+     6 | 3 | 4                    ← 第 6 行原带尾随空白（MD009），已被清除
 $ shasum -a 256 _lens_probe.md
 ed44747b578dd42b092672ae9289372ca7861ba20be0dc3ed05d7ea8a45b748b  _lens_probe.md
 $ tail -2 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl
@@ -208,9 +210,9 @@ $ tail -8 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl | grep _lens_probe_
 probe 内容（含 shfmt 会规范化的 3 处偏离）：
 
 ```console
-     4	if [ "$x" = 1 ];then        ← `;then` 未加空格
-     5	echo "yes"                 ← body 无缩进
-     6	printf x; exit 2           ← 两条语句同行
+     4 if [ "$x" = 1 ];then        ← `;then` 未加空格
+     5 echo "yes"                 ← body 无缩进
+     6 printf x; exit 2           ← 两条语句同行
 ```
 
 **判定**：**未改写**。但**不能**据此说"基线也安全"——因为本机**没有 shfmt**（§5.3.0）⇒ **该结果与步骤 4 不可区分**（**非判别性**）。
@@ -224,12 +226,12 @@ $ write _lens_probe.md            # 与 1a **完全相同**的破损内容
   → tool result：
      ✓ Markdown clean          ← ★无 `applied autofix`、无 `Auto-fixed`（对照 1a 的 `✅ Auto-fixed 1 issue(s) (markdownlint:1)`）
 $ cat -n _lens_probe.md
-     1	# TW-1 探针（破损 markdown 表格）
-     2	
-     3	| col A | col B |
-     4	| --- |--- |              ← 破损**原样保留**
-     5	| 1 | 2 |
-     6	| 3 | 4                  ← 尾随空白**原样保留**
+     1 # TW-1 探针（破损 markdown 表格）
+     2 
+     3 | col A | col B |
+     4 | --- |--- |              ← 破损**原样保留**
+     5 | 1 | 2 |
+     6 | 3 | 4                  ← 尾随空白**原样保留**
 $ shasum -a 256 _lens_probe.md
 bf582e9fcb2fba3f1344674319fd30d5c888f718029ccf45cf424b5b9ac666ea  _lens_probe.md   ← 与 1a 的 ed44747b… 不同
 $ tail -1 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl
@@ -248,8 +250,8 @@ $ write _lens_probe.md            # 同一破损内容
      pi-lens applied autofix to /tmp/soxbot-63/_lens_probe.md. …
      ✅ Auto-fixed 1 issue(s) (markdownlint:1)          ← ★改写**照旧**
 $ cat -n _lens_probe.md
-     4	| --- | --- |              ← 又被规范化
-     6	| 3 | 4                    ← 尾随空白又被清除
+     4 | --- | --- |              ← 又被规范化
+     6 | 3 | 4                    ← 尾随空白又被清除
 $ shasum -a 256 _lens_probe.md
 ed44747b578dd42b092672ae9289372ca7861ba20be0dc3ed05d7ea8a45b748b  _lens_probe.md   ← 与 1a 后状态**同一哈希**
 $ tail -3 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl
