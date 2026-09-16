@@ -2249,6 +2249,300 @@ else
   ko "TC-N-2（AC-6②）失败（失败项数=${N53_N2_BAD}）→ 对照片合计命中=${N53_CTRLSUM_N}（期望 0）；四锚 ctrl/keysum= A{${N53_CTRL_R[0]}/${N53_KEYS_R[0]}} B{${N53_CTRL_R[1]}/${N53_KEYS_R[1]}} C{${N53_CTRL_R[2]}/${N53_KEYS_R[2]}} D{${N53_CTRL_R[3]}/${N53_KEYS_R[3]}}；fail-closed 自证 rc=${N53_FC_RC}「锚缺失」行=${N53_FC_HIT}；四锚 TC-N-1 失败数=${N53_FAILN}"
 fi
 
+# ════════════ TC-W-1 ~ TC-W-5：Issue #57「不写全局标准目录」守卫（AC-6①~⑤）════════════
+# 背景（Issue #57 §1/§4/§5）：两条防线 ——
+#   ① **运行时守卫** `scripts/sync-standard.sh`：链接工作区（`.git` 是文件，或 `--git-dir`
+#      ≠ `--git-common-dir`）+ `PI_AGENT_DIR` 非空未设 ⇒ **写盘前** fail-closed（rc=1、零写入、
+#      stderr 含指引关键词）；旁路 `SYNC_ALLOW_GLOBAL_WRITE=1` / `--allow-global-write` ⇒ rc=0；
+#      主工作区不误伤（rc=0）；`PI_AGENT_DIR=""`（显式空串）⇒ rc=1（视同未设置）。
+#   ② **静态守卫** `scripts/check-no-global-writes.sh`：判据 1（写向量 W ∧ 全局目录字面量 L ∧
+#      ¬PI_AGENT_DIR）/ 判据 2（`sync-standard.sh` 守卫关键词，防静默删除）/ 判据 3（隔离条款
+#      关键词，防文档退化）；退出码 **0/1/2 三者不得混同**（2 = 自身错误 fail-closed）。
+#
+# ★★ 安全铁律（**本组被测的正是「防误写全局目录」**）：凡运行 `sync-standard.sh` 的步骤，
+#    一律 `HOME=<mktemp -d>`（**隔离 HOME**）且**预建** `${HM}/.pi/agent`；真实 `~/.pi/agent`
+#    **绝不进入任何命令**（本组内既不读也不写真实 HOME）。注入一律在 `mktemp -d` 的副本内。
+#
+# ★★ 区间抽取一律 `sed -n '/起/,/止/p'`，禁 `awk`（BSD awk 在起止同匹配首行时会截断成 1 行）。
+#
+# 三条纪律（与 TC-F-4/F-5、TC-B-4/B-5、TC-N-1/N-2 同款）：
+#   1) 变量引用一律 `${VAR}` 定界（scripts/check-locale-robust.sh）；
+#   2) 探针**自证有鉴别力**：对照片 0 命中 / 真值 ≥1，且**移除注入即转绿**（否则恒真/恒假）；
+#   3) 计数为 0 / 目标缺失 / 锚缺失时**打印真实值**（rc、命中数、路径）并判 FAIL，绝不静默降级。
+#
+# 注入实现说明（TC-W-2）："副本内新增一行"以实现为**扫描面内新增一个单行 `*.sh`**，
+#   行号确定为 `:1`，从而可**精确断言**"指名 文件:行号"；反向对照 = 删除该文件（即移除注入）。
+N57_CHECKER="${ROOT_DIR}/scripts/check-no-global-writes.sh"
+N57_SYNC="${ROOT_DIR}/scripts/sync-standard.sh"
+N57_DOC="${ROOT_DIR}/docs/agents/standard-sync.md"
+N57_TMP="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n57.XXXXXX")"
+N57_WBAD=0
+
+n57_kw() { # $1=文件 $2=子串 → stdout=命中行数（grep -c 的 0 也照实返回）
+  local n
+  n="$(LC_ALL=C grep -c -e "$2" "$1" 2>/dev/null)" || n="${n:-0}"
+  printf '%s\n' "${n:-0}"
+}
+
+n57_field() { # $1=检查器输出 $2=字段（violations/checked/rc）→ stdout=数值（缺 → 空串）
+  printf '%s\n' "$1" | sed -n "s/.*NO-GLOBAL-WRITES SUMMARY .*${2}=\([0-9][0-9]*\).*/\1/p" | tail -n 1
+}
+
+n57_nument() { # $1=任意字符串 → stdout=非负整数（非数值/空 → 0；判定在外层，绝不静默）
+  case "${1:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "$1" ;;
+  esac
+}
+
+n57_make_copy() { # $1=目标根 → 建立检查器所需**最小完整副本**（scripts/ + docs/agents/standard-sync.md）
+  local d="$1"
+  mkdir -p "${d}/docs/agents" || return 1
+  cp -R "${ROOT_DIR}/scripts" "${d}/scripts" || return 1
+  cp "${N57_DOC}" "${d}/docs/agents/standard-sync.md" || return 1
+  return 0
+}
+
+n57_run_checker() { # $1=仓库根 → stdout=检查器全量输出（rc 由调用方以 `|| rc=$?` 捕获）
+  bash "$1/scripts/check-no-global-writes.sh" 2>&1
+}
+
+# ---------------------------------------------------------------- TC-W-1（AC-6⑤ 五场景）
+CASE="TC-W-1（AC-6⑤·运行时守卫五场景）"
+printf '\n===== %s：链接 wt + 未隔离 ⇒ rc=1 且零写入（四关键词齐）；两旁路 + 主工作区 ⇒ rc=0 且写入>0；PI_AGENT_DIR 空串 ⇒ rc=1 且零写入 =====\n' "${CASE}"
+N57_H="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n57home.XXXXXX")"
+N57_WT="${N57_TMP}/wt"
+N57_WT_ADD=0
+git -C "${ROOT_DIR}" worktree add --detach "${N57_WT}" HEAD >/dev/null 2>&1 || N57_WT_ADD=$?
+printf '        · 隔离 HOME=%s ｜ 链接工作区=%s（worktree add rc=%s）｜ 隔离 HOME 与真实 HOME 相同？=%s（必须 no）\n' \
+  "${N57_H}" "${N57_WT}" "${N57_WT_ADD}" "$([ "${N57_H}" = "${HOME:-}" ] && printf yes || printf no)"
+[ "${N57_WT_ADD}" -eq 0 ] || N57_WBAD=$((N57_WBAD + 1))
+[ "${N57_H}" = "${HOME:-}" ] && N57_WBAD=$((N57_WBAD + 1))
+# (a) 链接工作区 + PI_AGENT_DIR **未设**（`env -u` 强制未设，免被外层环境污染）
+N57_HA="${N57_H}/a"
+mkdir -p "${N57_HA}/.pi/agent"
+N57_OUT_A="${N57_TMP}/a.out"
+N57_RC_A=0
+env -u PI_AGENT_DIR HOME="${N57_HA}" bash "${N57_WT}/scripts/sync-standard.sh" >"${N57_OUT_A}" 2>&1 || N57_RC_A=$?
+N57_W_A="$(find "${N57_HA}/.pi/agent" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+N57_KW_A_PID="$(n57_kw "${N57_OUT_A}" 'PI_AGENT_DIR')"
+N57_KW_A_ISO="$(n57_kw "${N57_OUT_A}" '隔离')"
+N57_KW_A_WT="$(n57_kw "${N57_OUT_A}" 'worktree')"
+N57_KW_A_ENV="$(n57_kw "${N57_OUT_A}" 'SYNC_ALLOW_GLOBAL_WRITE')"
+N57_KW_A_HOME="$(n57_kw "${N57_OUT_A}" "${N57_H}")"
+printf '        · (a) 链接 wt + 未隔离 ⇒ rc=%s（期望 1）｜ 隔离 HOME 内条目=%s（期望 0）｜ 关键词命中 PI_AGENT_DIR=%s 隔离=%s worktree=%s SYNC_ALLOW_GLOBAL_WRITE=%s（均期望 ≥1）｜ 输出含隔离 HOME 前缀=%s（期望 ≥1 ⇒ 证明隔离 HOME 真的生效）\n' \
+  "${N57_RC_A}" "${N57_W_A}" "${N57_KW_A_PID}" "${N57_KW_A_ISO}" "${N57_KW_A_WT}" "${N57_KW_A_ENV}" "${N57_KW_A_HOME}"
+if [ "${N57_RC_A}" -ne 1 ] || [ "${N57_W_A}" -ne 0 ] || [ "${N57_KW_A_PID}" -lt 1 ] || [ "${N57_KW_A_ISO}" -lt 1 ] ||
+  [ "${N57_KW_A_WT}" -lt 1 ] || [ "${N57_KW_A_ENV}" -lt 1 ] || [ "${N57_KW_A_HOME}" -lt 1 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+fi
+# (b) 环境变量旁路
+N57_HB="${N57_H}/b"
+mkdir -p "${N57_HB}/.pi/agent"
+N57_OUT_B="${N57_TMP}/b.out"
+N57_RC_B=0
+env -u PI_AGENT_DIR HOME="${N57_HB}" SYNC_ALLOW_GLOBAL_WRITE=1 bash "${N57_WT}/scripts/sync-standard.sh" >"${N57_OUT_B}" 2>&1 || N57_RC_B=$?
+N57_W_B="$(find "${N57_HB}/.pi/agent" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+printf '        · (b) 环境变量旁路 SYNC_ALLOW_GLOBAL_WRITE=1 ⇒ rc=%s（期望 0）｜ 隔离 HOME 内写入条目=%s（期望 >0）\n' "${N57_RC_B}" "${N57_W_B}"
+if [ "${N57_RC_B}" -ne 0 ] || [ "${N57_W_B}" -lt 1 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+fi
+# (c) 命令行旁路
+N57_HC="${N57_H}/c"
+mkdir -p "${N57_HC}/.pi/agent"
+N57_OUT_C="${N57_TMP}/c.out"
+N57_RC_C=0
+env -u PI_AGENT_DIR HOME="${N57_HC}" bash "${N57_WT}/scripts/sync-standard.sh" --allow-global-write >"${N57_OUT_C}" 2>&1 || N57_RC_C=$?
+N57_W_C="$(find "${N57_HC}/.pi/agent" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+printf '        · (c) 命令行旁路 --allow-global-write ⇒ rc=%s（期望 0）｜ 隔离 HOME 内写入条目=%s（期望 >0）\n' "${N57_RC_C}" "${N57_W_C}"
+if [ "${N57_RC_C}" -ne 0 ] || [ "${N57_W_C}" -lt 1 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+fi
+# (d) **主工作区**（本仓库 `$ROOT_DIR`）不加旁路 ⇒ rc=0（日常语义不误伤；仅写隔离 HOME）
+N57_HD="${N57_H}/d"
+mkdir -p "${N57_HD}/.pi/agent"
+N57_OUT_D="${N57_TMP}/d.out"
+N57_RC_D=0
+env -u PI_AGENT_DIR HOME="${N57_HD}" bash "${N57_SYNC}" >"${N57_OUT_D}" 2>&1 || N57_RC_D=$?
+N57_W_D="$(find "${N57_HD}/.pi/agent" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+printf '        · (d) 主工作区（%s）不加旁路 ⇒ rc=%s（期望 0）｜ 隔离 HOME 内写入条目=%s（期望 >0）\n' "${N57_SYNC}" "${N57_RC_D}" "${N57_W_D}"
+if [ "${N57_RC_D}" -ne 0 ] || [ "${N57_W_D}" -lt 1 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+fi
+# (e) PI_AGENT_DIR 显式空串（第三态：视同未设置）
+N57_HE="${N57_H}/e"
+mkdir -p "${N57_HE}/.pi/agent"
+N57_OUT_E="${N57_TMP}/e.out"
+N57_RC_E=0
+env HOME="${N57_HE}" PI_AGENT_DIR="" bash "${N57_WT}/scripts/sync-standard.sh" >"${N57_OUT_E}" 2>&1 || N57_RC_E=$?
+N57_W_E="$(find "${N57_HE}/.pi/agent" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+N57_KW_E_PID="$(n57_kw "${N57_OUT_E}" 'PI_AGENT_DIR')"
+printf '        · (e) PI_AGENT_DIR=""（显式空串）⇒ rc=%s（期望 1）｜ 隔离 HOME 内条目=%s（期望 0）｜ 关键词 PI_AGENT_DIR=%s（期望 ≥1）\n' \
+  "${N57_RC_E}" "${N57_W_E}" "${N57_KW_E_PID}"
+if [ "${N57_RC_E}" -ne 1 ] || [ "${N57_W_E}" -ne 0 ] || [ "${N57_KW_E_PID}" -lt 1 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+fi
+if [ "${N57_WBAD}" -eq 0 ]; then
+  ok "TC-W-1（AC-6⑤）五场景全部符合：a{rc=${N57_RC_A},写入=${N57_W_A},kw=${N57_KW_A_PID}/${N57_KW_A_ISO}/${N57_KW_A_WT}/${N57_KW_A_ENV},隔离HOME命中=${N57_KW_A_HOME}} b{rc=${N57_RC_B},写入=${N57_W_B}} c{rc=${N57_RC_C},写入=${N57_W_C}} d{rc=${N57_RC_D},写入=${N57_W_D}} e{rc=${N57_RC_E},写入=${N57_W_E}}（真实 HOME 全程未参与）"
+else
+  ko "TC-W-1（AC-6⑤）失败项数=${N57_WBAD} → 实际值：wt_add_rc=${N57_WT_ADD} ｜ a{rc=${N57_RC_A},写入=${N57_W_A},kw=${N57_KW_A_PID}/${N57_KW_A_ISO}/${N57_KW_A_WT}/${N57_KW_A_ENV},home=${N57_KW_A_HOME}} ｜ b{rc=${N57_RC_B},写入=${N57_W_B}} ｜ c{rc=${N57_RC_C},写入=${N57_W_C}} ｜ d{rc=${N57_RC_D},写入=${N57_W_D}} ｜ e{rc=${N57_RC_E},写入=${N57_W_E}} ｜ 隔离HOME=${N57_H} ｜ 诊断输出=${N57_TMP}/[abcde].out"
+fi
+N57_WT_RM=0
+git -C "${ROOT_DIR}" worktree remove --force "${N57_WT}" >/dev/null 2>&1 || N57_WT_RM=$?
+git -C "${ROOT_DIR}" worktree prune >/dev/null 2>&1 || true
+printf '        · 清理：worktree remove rc=%s ｜ prune 已执行 ｜ wt 目录残留=%s（期望 0）\n' \
+  "${N57_WT_RM}" "$([ -d "${N57_WT}" ] && printf 1 || printf 0)"
+
+# ---------------------------------------------------------------- TC-W-2（AC-6① 判据 1 注入）
+CASE="TC-W-2（AC-6①·判据 1 注入 + 反向转绿）"
+printf '\n===== %s：副本扫描面新增一行 `printf x > ~/.pi/agent/hack` ⇒ rc=1 且指名 文件:行号；移除该行 ⇒ rc=0 =====\n' "${CASE}"
+N57_C2="${N57_TMP}/copy2"
+N57_C2_MK=0
+n57_make_copy "${N57_C2}" || N57_C2_MK=$?
+N57_C2_OUT0=""
+N57_C2_RC0=0
+N57_C2_OUT0="$(n57_run_checker "${N57_C2}")" || N57_C2_RC0=$?
+N57_C2_V0="$(n57_nument "$(n57_field "${N57_C2_OUT0}" violations)")"
+N57_C2_K0="$(n57_nument "$(n57_field "${N57_C2_OUT0}" checked)")"
+N57_INJ="${N57_C2}/scripts/zz-n57-injected.sh"
+printf '%s\n' 'printf x > ~/.pi/agent/hack' >"${N57_INJ}"
+N57_C2_OUT1=""
+N57_C2_RC1=0
+N57_C2_OUT1="$(n57_run_checker "${N57_C2}")" || N57_C2_RC1=$?
+N57_C2_V1="$(n57_nument "$(n57_field "${N57_C2_OUT1}" violations)")"
+N57_C2_K1="$(n57_nument "$(n57_field "${N57_C2_OUT1}" checked)")"
+N57_C2_NAMED="$(n57_nument "$(printf '%s\n' "${N57_C2_OUT1}" | LC_ALL=C grep -c -F 'zz-n57-injected.sh:1: 判据1违规' || true)")"
+printf '        · 注入行内容=%s ｜ 注入位置=%s\n' 'printf x > ~/.pi/agent/hack' "${N57_INJ}"
+rm -f "${N57_INJ}"
+N57_C2_OUT2=""
+N57_C2_RC2=0
+N57_C2_OUT2="$(n57_run_checker "${N57_C2}")" || N57_C2_RC2=$?
+N57_C2_V2="$(n57_nument "$(n57_field "${N57_C2_OUT2}" violations)")"
+N57_C2_K2="$(n57_nument "$(n57_field "${N57_C2_OUT2}" checked)")"
+printf '        · 对照片（未注入）rc=%s violations=%s checked=%s（期望 0/0/≥1）｜ 注入后 rc=%s violations=%s checked=%s（期望 1/≥1/对照片+1）｜ 指名 `zz-n57-injected.sh:1: 判据1违规` 命中=%s（期望 ≥1）｜ 移除注入后 rc=%s violations=%s checked=%s（期望 0/0/=对照片 ⇒ 反向转绿）\n' \
+  "${N57_C2_RC0}" "${N57_C2_V0}" "${N57_C2_K0}" "${N57_C2_RC1}" "${N57_C2_V1}" "${N57_C2_K1}" "${N57_C2_NAMED}" "${N57_C2_RC2}" "${N57_C2_V2}" "${N57_C2_K2}"
+if [ "${N57_C2_MK}" -ne 0 ] || [ "${N57_C2_RC0}" -ne 0 ] || [ "${N57_C2_V0}" -ne 0 ] || [ "${N57_C2_K0}" -lt 1 ] ||
+  [ "${N57_C2_RC1}" -ne 1 ] || [ "${N57_C2_V1}" -lt 1 ] || [ "${N57_C2_K1}" -ne "$((N57_C2_K0 + 1))" ] || [ "${N57_C2_NAMED}" -lt 1 ] ||
+  [ "${N57_C2_RC2}" -ne 0 ] || [ "${N57_C2_V2}" -ne 0 ] || [ "${N57_C2_K2}" -ne "${N57_C2_K0}" ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+  ko "TC-W-2（AC-6①）判据 1 注入未按预期（副本构建 rc=${N57_C2_MK}）→ 实际值：对照片{rc=${N57_C2_RC0},violations=${N57_C2_V0},checked=${N57_C2_K0}} 注入后{rc=${N57_C2_RC1},violations=${N57_C2_V1},checked=${N57_C2_K1}} 指名=${N57_C2_NAMED} 移除后{rc=${N57_C2_RC2},violations=${N57_C2_V2},checked=${N57_C2_K2}} ｜ 副本=${N57_C2}"
+else
+  ok "TC-W-2（AC-6①）判据 1 注入生效且反向转绿：对照片 rc=${N57_C2_RC0}/violations=${N57_C2_V0}/checked=${N57_C2_K0} ⇒ 注入后 rc=${N57_C2_RC1}/violations=${N57_C2_V1}/checked=${N57_C2_K1} 且指名命中=${N57_C2_NAMED} ⇒ 移除后 rc=${N57_C2_RC2}/violations=${N57_C2_V2}/checked=${N57_C2_K2}（探针有鉴别力，非恒真）"
+fi
+
+# ---------------------------------------------------------------- TC-W-3（AC-6② 判据 2 注入）
+CASE="TC-W-3（AC-6②·判据 2 注入）"
+printf '\n===== %s：副本的 sync-standard.sh 删掉 SYNC_ALLOW_GLOBAL_WRITE ⇒ 检查器 rc=1；还原 ⇒ rc=0 =====\n' "${CASE}"
+N57_C3="${N57_TMP}/copy3"
+N57_C3_MK=0
+n57_make_copy "${N57_C3}" || N57_C3_MK=$?
+N57_C3_SYNC="${N57_C3}/scripts/sync-standard.sh"
+N57_C3_M0="$(n57_kw "${N57_C3_SYNC}" 'SYNC_ALLOW_GLOBAL_WRITE')"
+N57_C3_OUT0=""
+N57_C3_RC0=0
+N57_C3_OUT0="$(n57_run_checker "${N57_C3}")" || N57_C3_RC0=$?
+N57_C3_V0="$(n57_nument "$(n57_field "${N57_C3_OUT0}" violations)")"
+LC_ALL=C sed -e 's/SYNC_ALLOW_GLOBAL_WRITE/__N57_REDACTED__/g' "${N57_C3_SYNC}" >"${N57_TMP}/w3.tmp" || true
+cp "${N57_TMP}/w3.tmp" "${N57_C3_SYNC}"
+N57_C3_M1="$(n57_kw "${N57_C3_SYNC}" 'SYNC_ALLOW_GLOBAL_WRITE')"
+N57_C3_OUT1=""
+N57_C3_RC1=0
+N57_C3_OUT1="$(n57_run_checker "${N57_C3}")" || N57_C3_RC1=$?
+N57_C3_V1="$(n57_nument "$(n57_field "${N57_C3_OUT1}" violations)")"
+N57_C3_MARK="$(n57_nument "$(printf '%s\n' "${N57_C3_OUT1}" | LC_ALL=C grep -c -F '判据2违规' || true)")"
+cp "${N57_SYNC}" "${N57_C3_SYNC}"
+N57_C3_OUT2=""
+N57_C3_RC2=0
+N57_C3_OUT2="$(n57_run_checker "${N57_C3}")" || N57_C3_RC2=$?
+N57_C3_V2="$(n57_nument "$(n57_field "${N57_C3_OUT2}" violations)")"
+printf '        · 标记数 SYNC_ALLOW_GLOBAL_WRITE 删除前=%s（期望 ≥1）→ 删除后=%s（期望 0）｜ rc 基线=%s（violations=%s）→ 注入后=%s（期望 1，且 **不得** 为 2）violations=%s 判据2违规命中=%s ｜ 还原后 rc=%s violations=%s\n' \
+  "${N57_C3_M0}" "${N57_C3_M1}" "${N57_C3_RC0}" "${N57_C3_V0}" "${N57_C3_RC1}" "${N57_C3_V1}" "${N57_C3_MARK}" "${N57_C3_RC2}" "${N57_C3_V2}"
+if [ "${N57_C3_MK}" -ne 0 ] || [ "${N57_C3_RC0}" -ne 0 ] || [ "${N57_C3_V0}" -ne 0 ] || [ "${N57_C3_M0}" -lt 1 ] || [ "${N57_C3_M1}" -ne 0 ] ||
+  [ "${N57_C3_RC1}" -ne 1 ] || [ "${N57_C3_V1}" -lt 1 ] || [ "${N57_C3_MARK}" -lt 1 ] || [ "${N57_C3_RC2}" -ne 0 ] || [ "${N57_C3_V2}" -ne 0 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+  ko "TC-W-3（AC-6②）判据 2 注入未按预期（副本构建 rc=${N57_C3_MK}）→ 实际值：标记数 ${N57_C3_M0}→${N57_C3_M1} ｜ rc ${N57_C3_RC0}/注入后 ${N57_C3_RC1}/还原后 ${N57_C3_RC2} ｜ violations=${N57_C3_V1} 判据2命中=${N57_C3_MARK} ｜ 副本=${N57_C3}"
+else
+  ok "TC-W-3（AC-6②）判据 2 注入转红且还原转绿：标记数 ${N57_C3_M0}→${N57_C3_M1} ⇒ rc=${N57_C3_RC1}（≠2，未与自身错误混同）violations=${N57_C3_V1} 判据2违规命中=${N57_C3_MARK}；还原 ⇒ rc=${N57_C3_RC2} violations=${N57_C3_V2}"
+fi
+
+# ---------------------------------------------------------------- TC-W-4（AC-6③ 判据 3 注入）
+CASE="TC-W-4（AC-6③·判据 3 注入）"
+printf '\n===== %s：副本的 docs/agents/standard-sync.md 删掉 `隔离` ⇒ 检查器 rc=1；还原 ⇒ rc=0 =====\n' "${CASE}"
+N57_C4="${N57_TMP}/copy4"
+N57_C4_MK=0
+n57_make_copy "${N57_C4}" || N57_C4_MK=$?
+N57_C4_DOC="${N57_C4}/docs/agents/standard-sync.md"
+N57_C4_M0="$(n57_kw "${N57_C4_DOC}" '隔离')"
+N57_C4_OUT0=""
+N57_C4_RC0=0
+N57_C4_OUT0="$(n57_run_checker "${N57_C4}")" || N57_C4_RC0=$?
+N57_C4_V0="$(n57_nument "$(n57_field "${N57_C4_OUT0}" violations)")"
+LC_ALL=C sed -e 's/隔离//g' "${N57_C4_DOC}" >"${N57_TMP}/w4.tmp" || true
+cp "${N57_TMP}/w4.tmp" "${N57_C4_DOC}"
+N57_C4_M1="$(n57_kw "${N57_C4_DOC}" '隔离')"
+N57_C4_W1="$(n57_kw "${N57_C4_DOC}" 'worktree')"
+N57_C4_OUT1=""
+N57_C4_RC1=0
+N57_C4_OUT1="$(n57_run_checker "${N57_C4}")" || N57_C4_RC1=$?
+N57_C4_V1="$(n57_nument "$(n57_field "${N57_C4_OUT1}" violations)")"
+N57_C4_MARK="$(n57_nument "$(printf '%s\n' "${N57_C4_OUT1}" | LC_ALL=C grep -c -F '判据3违规' || true)")"
+cp "${N57_DOC}" "${N57_C4_DOC}"
+N57_C4_OUT2=""
+N57_C4_RC2=0
+N57_C4_OUT2="$(n57_run_checker "${N57_C4}")" || N57_C4_RC2=$?
+N57_C4_V2="$(n57_nument "$(n57_field "${N57_C4_OUT2}" violations)")"
+printf '        · `隔离` 计数 删除前=%s（期望 ≥1）→ 删除后=%s（期望 0；`worktree` 仍=%s ⇒ 只破坏一项）｜ rc 基线=%s（violations=%s）→ 注入后=%s（期望 1）violations=%s 判据3违规命中=%s ｜ 还原后 rc=%s violations=%s\n' \
+  "${N57_C4_M0}" "${N57_C4_M1}" "${N57_C4_W1}" "${N57_C4_RC0}" "${N57_C4_V0}" "${N57_C4_RC1}" "${N57_C4_V1}" "${N57_C4_MARK}" "${N57_C4_RC2}" "${N57_C4_V2}"
+if [ "${N57_C4_MK}" -ne 0 ] || [ "${N57_C4_RC0}" -ne 0 ] || [ "${N57_C4_V0}" -ne 0 ] || [ "${N57_C4_M0}" -lt 1 ] || [ "${N57_C4_M1}" -ne 0 ] || [ "${N57_C4_W1}" -lt 1 ] ||
+  [ "${N57_C4_RC1}" -ne 1 ] || [ "${N57_C4_V1}" -lt 1 ] || [ "${N57_C4_MARK}" -lt 1 ] || [ "${N57_C4_RC2}" -ne 0 ] || [ "${N57_C4_V2}" -ne 0 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+  ko "TC-W-4（AC-6③）判据 3 注入未按预期（副本构建 rc=${N57_C4_MK}）→ 实际值：$(隔离) ${N57_C4_M0}→${N57_C4_M1} $(worktree)=${N57_C4_W1} ｜ rc ${N57_C4_RC0}/注入后 ${N57_C4_RC1}/还原后 ${N57_C4_RC2} ｜ violations=${N57_C4_V1} 判据3命中=${N57_C4_MARK} ｜ 副本=${N57_C4}"
+else
+  ok "TC-W-4（AC-6③）判据 3 注入转红且还原转绿：$(隔离) 计数 ${N57_C4_M0}→${N57_C4_M1}（$(worktree) 仍 ${N57_C4_W1}）⇒ rc=${N57_C4_RC1} violations=${N57_C4_V1} 判据3违规命中=${N57_C4_MARK}；还原 ⇒ rc=${N57_C4_RC2} violations=${N57_C4_V2}"
+fi
+
+# ---------------------------------------------------------------- TC-W-5（AC-6④ fail-closed ⇒ rc=2）
+CASE="TC-W-5（AC-6④·fail-closed ⇒ rc=2，不得与违规 rc=1 混同）"
+printf '\n===== %s：检查器置于无 `../scripts` 的位置 / 副本移除判据 3 目标文档 ⇒ 必须 rc=2（**不是** 1，且不计入 failed）=====\n' "${CASE}"
+N57_BARE="${N57_TMP}/bare"
+mkdir -p "${N57_BARE}"
+cp "${N57_CHECKER}" "${N57_BARE}/check-no-global-writes.sh"
+N57_BARE_SRCDIR=0
+[ -d "${N57_TMP}/scripts" ] && N57_BARE_SRCDIR=1
+N57_BARE_OUT=""
+N57_BARE_RC=0
+N57_BARE_OUT="$(bash "${N57_BARE}/check-no-global-writes.sh" 2>&1)" || N57_BARE_RC=$?
+N57_BARE_HIT="$(n57_nument "$(printf '%s\n' "${N57_BARE_OUT}" | LC_ALL=C grep -c -F '扫描面缺失' || true)")"
+N57_C5="${N57_TMP}/copy5"
+N57_C5_MK=0
+n57_make_copy "${N57_C5}" || N57_C5_MK=$?
+N57_C5_DOC="${N57_C5}/docs/agents/standard-sync.md"
+rm -f "${N57_C5_DOC}"
+N57_C5_OUT=""
+N57_C5_RC=0
+N57_C5_OUT="$(n57_run_checker "${N57_C5}")" || N57_C5_RC=$?
+N57_C5_V="$(n57_nument "$(n57_field "${N57_C5_OUT}" violations)")"
+N57_C5_K="$(n57_nument "$(n57_field "${N57_C5_OUT}" checked)")"
+N57_C5_HIT="$(n57_nument "$(printf '%s\n' "${N57_C5_OUT}" | LC_ALL=C grep -c -F 'fail-closed' || true)")"
+printf '        · (i) 无 `../scripts`（父目录 %s 内 scripts 目录存在？=%s，期望 0）⇒ rc=%s（期望 2，且 ≠1）｜ 输出含「扫描面缺失」=%s（期望 ≥1）\n' \
+  "${N57_TMP}" "${N57_BARE_SRCDIR}" "${N57_BARE_RC}" "${N57_BARE_HIT}"
+printf '        · (ii) 判据 3 目标文档缺失（%s，构建 rc=%s）⇒ rc=%s（期望 2，且 ≠1）｜ violations=%s（期望 0 ⇒ 证明 rc=2 由 fail-closed 而非违规产生）｜ checked=%s ｜ 输出含 fail-closed=%s（期望 ≥1）\n' \
+  "${N57_C5_DOC}" "${N57_C5_MK}" "${N57_C5_RC}" "${N57_C5_V}" "${N57_C5_K}" "${N57_C5_HIT}"
+if [ "${N57_BARE_SRCDIR}" -ne 0 ] || [ "${N57_BARE_RC}" -ne 2 ] || [ "${N57_BARE_HIT}" -lt 1 ] ||
+  [ "${N57_C5_MK}" -ne 0 ] || [ "${N57_C5_RC}" -ne 2 ] || [ "${N57_C5_V}" -ne 0 ] || [ "${N57_C5_HIT}" -lt 1 ]; then
+  N57_WBAD=$((N57_WBAD + 1))
+  ko "TC-W-5（AC-6④）fail-closed 未按预期 → 实际值：bare{父含 scripts=${N57_BARE_SRCDIR},rc=${N57_BARE_RC},扫描面缺失命中=${N57_BARE_HIT}} 副本{构建 rc=${N57_C5_MK},rc=${N57_C5_RC},violations=${N57_C5_V},checked=${N57_C5_K},fail-closed 命中=${N57_C5_HIT}} ｜ bare=%s/check-no-global-writes.sh 副本=${N57_C5}"
+else
+  ok "TC-W-5（AC-6④）fail-closed 成立且与违规不混同：无 ../scripts ⇒ rc=${N57_BARE_RC}（≠1）「扫描面缺失」命中=${N57_BARE_HIT}；判据 3 目标缺失 ⇒ rc=${N57_C5_RC}（≠1）violations=${N57_C5_V}（=0 ⇒ 非违规导致）checked=${N57_C5_K} fail-closed 命中=${N57_C5_HIT}"
+fi
+
+if [ "${N57_WBAD}" -eq 0 ]; then
+  rm -rf "${N57_TMP}" "${N57_H}" 2>/dev/null || true
+  printf '        · TC-W 组失败项数=0 ⇒ 已清理临时目录（%s 与隔离 HOME %s）；真实 ~/.pi/agent 未参与任何命令\n' "${N57_TMP}" "${N57_H}"
+else
+  printf '        · TC-W 组失败项数=%s ⇒ 保留临时目录供诊断：%s（隔离 HOME：%s）；真实 ~/.pi/agent 未参与任何命令\n' "${N57_WBAD}" "${N57_TMP}" "${N57_H}"
+fi
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
@@ -2264,6 +2558,7 @@ printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 �
 printf '      TC-F-4/F-5（Issue #47 提交后自动格式化纪律：workflow.md 五项 + git-conventions.md porcelain 计数 ≥1；AGENTS.global.md 反向 0 命中且探针非恒真）\n'
 printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分支`/`git branch` 计数 ≥1；临时仓库仅 main ⇒ [OK] / 增一分支 ⇒ [WARN]，两场景均 rc=0；脚本内 ls-remote/fetch/gh 合计 0 命中且探针对照片 ≥1）\n'
 printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
+printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
