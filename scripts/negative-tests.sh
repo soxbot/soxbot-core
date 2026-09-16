@@ -2860,12 +2860,12 @@ printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 �
 printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定 / §5.1 驱动脚本）\n'
 printf '      TC-23-1~4（Issue #23 备份记录诚实性：全新安装不记悬空 backup_dir / 覆盖式备份真实存在且含副本 / 摘要与清单一致 / 防恒真负例）\n'
 printf '      TC-26-1~3（Issue #26 威胁矩阵：`:行号` ↔ 现行实现 + 脚本基准 sha256 + 矩阵自锚；均含防恒真对照）\n'
-printf '      TC-S-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
+printf '      TC-Y-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
 printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 ② → AC-2 / §11.1 删 1 行 → AC-3 / 引用行 5、7 两侧 → AC-8 恰 6）\n'
 printf '      TC-F-4/F-5（Issue #47 提交后自动格式化纪律：workflow.md 五项 + git-conventions.md porcelain 计数 ≥1；AGENTS.global.md 反向 0 命中且探针非恒真）\n'
 printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分支`/`git branch` 计数 ≥1；临时仓库仅 main ⇒ [OK] / 增一分支 ⇒ [WARN]，两场景均 rc=0；脚本内 ls-remote/fetch/gh 合计 0 命中且探针对照片 ≥1）\n'
 printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
-printf '      TC-S-1/Y-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
+printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
