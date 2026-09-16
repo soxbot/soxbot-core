@@ -2363,10 +2363,19 @@ N57_HD="${N57_H}/d"
 mkdir -p "${N57_HD}/.pi/agent"
 N57_OUT_D="${N57_TMP}/d.out"
 N57_RC_D=0
+# F-1（S6）：ROOT_DIR 若本身是**链接工作区**（`.git` 是文件），则本场景期望**反过来**——
+#   守卫**应当**拒绝（rc=1、零写入）。原实现内嵌「ROOT_DIR = 主工作区」假设 ⇒ worktree 内跑套件会假红。
+N57_D_IS_WT=0
+[ -f "${ROOT_DIR}/.git" ] && N57_D_IS_WT=1
 env -u PI_AGENT_DIR HOME="${N57_HD}" bash "${N57_SYNC}" >"${N57_OUT_D}" 2>&1 || N57_RC_D=$?
 N57_W_D="$(find "${N57_HD}/.pi/agent" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
-printf '        · (d) 主工作区（%s）不加旁路 ⇒ rc=%s（期望 0）｜ 隔离 HOME 内写入条目=%s（期望 >0）\n' "${N57_SYNC}" "${N57_RC_D}" "${N57_W_D}"
-if [ "${N57_RC_D}" -ne 0 ] || [ "${N57_W_D}" -lt 1 ]; then
+printf '        · (d) 主工作区（%s）不加旁路 ⇒ rc=%s（隔离 HOME 内写入条目=%s）｜ ROOT_DIR 是链接工作区？=%s（=1 时本场景期望 rc=1/写入 0）\n' "${N57_SYNC}" "${N57_RC_D}" "${N57_W_D}" "${N57_D_IS_WT}"
+if [ "${N57_D_IS_WT}" -eq 1 ]; then
+  if [ "${N57_RC_D}" -ne 1 ] || [ "${N57_W_D}" -ne 0 ]; then
+    N57_WBAD=$((N57_WBAD + 1))
+    printf '        · (d) FAIL：ROOT_DIR 为链接工作区 ⇒ 期望守卫拒绝（rc=1/写入 0），实际 rc=%s/写入=%s\n' "${N57_RC_D}" "${N57_W_D}"
+  fi
+elif [ "${N57_RC_D}" -ne 0 ] || [ "${N57_W_D}" -lt 1 ]; then
   N57_WBAD=$((N57_WBAD + 1))
 fi
 # (e) PI_AGENT_DIR 显式空串（第三态：视同未设置）
@@ -2500,9 +2509,9 @@ printf '        · `隔离` 计数 删除前=%s（期望 ≥1）→ 删除后=%s
 if [ "${N57_C4_MK}" -ne 0 ] || [ "${N57_C4_RC0}" -ne 0 ] || [ "${N57_C4_V0}" -ne 0 ] || [ "${N57_C4_M0}" -lt 1 ] || [ "${N57_C4_M1}" -ne 0 ] || [ "${N57_C4_W1}" -lt 1 ] ||
   [ "${N57_C4_RC1}" -ne 1 ] || [ "${N57_C4_V1}" -lt 1 ] || [ "${N57_C4_MARK}" -lt 1 ] || [ "${N57_C4_RC2}" -ne 0 ] || [ "${N57_C4_V2}" -ne 0 ]; then
   N57_WBAD=$((N57_WBAD + 1))
-  ko "TC-W-4（AC-6③）判据 3 注入未按预期（副本构建 rc=${N57_C4_MK}）→ 实际值：$(隔离) ${N57_C4_M0}→${N57_C4_M1} $(worktree)=${N57_C4_W1} ｜ rc ${N57_C4_RC0}/注入后 ${N57_C4_RC1}/还原后 ${N57_C4_RC2} ｜ violations=${N57_C4_V1} 判据3命中=${N57_C4_MARK} ｜ 副本=${N57_C4}"
+  ko "TC-W-4（AC-6③）判据 3 注入未按预期（副本构建 rc=${N57_C4_MK}）→ 实际值：隔离 ${N57_C4_M0}→${N57_C4_M1} worktree=${N57_C4_W1} ｜ rc ${N57_C4_RC0}/注入后 ${N57_C4_RC1}/还原后 ${N57_C4_RC2} ｜ violations=${N57_C4_V1} 判据3命中=${N57_C4_MARK} ｜ 副本=${N57_C4}"
 else
-  ok "TC-W-4（AC-6③）判据 3 注入转红且还原转绿：$(隔离) 计数 ${N57_C4_M0}→${N57_C4_M1}（$(worktree) 仍 ${N57_C4_W1}）⇒ rc=${N57_C4_RC1} violations=${N57_C4_V1} 判据3违规命中=${N57_C4_MARK}；还原 ⇒ rc=${N57_C4_RC2} violations=${N57_C4_V2}"
+  ok "TC-W-4（AC-6③）判据 3 注入转红且还原转绿：隔离 计数 ${N57_C4_M0}→${N57_C4_M1}（worktree 仍 ${N57_C4_W1}）⇒ rc=${N57_C4_RC1} violations=${N57_C4_V1} 判据3违规命中=${N57_C4_MARK}；还原 ⇒ rc=${N57_C4_RC2} violations=${N57_C4_V2}"
 fi
 
 # ---------------------------------------------------------------- TC-W-5（AC-6④ fail-closed ⇒ rc=2）

@@ -132,6 +132,13 @@ scan_file() { # $1 = 文件路径（可读）
   if [ -z "${cand}" ]; then
     return 0
   fi
+  # F-3（S6）：先剥离「fd 重定向」与「重定向到 /dev/null」——它们不是"写全局目录"。
+  #   例：`cat ~/.pi/agent/f 2>/dev/null`（纯读）不应被判违规；
+  #   而 `cp x ~/.pi/agent/ 2>/dev/null` 仍因 `cp` 命中 W ⇒ 不削弱判据。
+  cand="$(printf '%s\n' "${cand}" | LC_ALL=C sed -E 's/[0-9]?>&[0-9-]+//g; s/[0-9]?>[[:space:]]*\/dev\/null//g' || true)"
+  if [ -z "${cand}" ]; then
+    return 0
+  fi
   hits="$(printf '%s\n' "${cand}" | LC_ALL=C grep -E "${W_ERE}" || true)"
   if [ -z "${hits}" ]; then
     return 0
