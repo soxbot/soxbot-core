@@ -14,13 +14,16 @@
 #             ① 含**全局目录字面量** L（见下）
 #             ② 含**写向量** W（见下）
 #             ③ **不含** `PI_AGENT_DIR`（= 该行没有隔离意识）
-#            ⇒ 违规，逐条打印 `文件:行号: 原因`。
+#            ⇒ 违规，逐条打印 `文件:行号: 原因`（= **直接命中**）。
+#   [判据 1b]（Issue #60）**同文件间接命中**：同一文件内**先赋值携带 L、再在写向量位置
+#             引用该变量**（两遍线性扫描 + 声明式文法 + any-kill；规则见下方「判据 1b」
+#             注释块）⇒ 违规，报文标注**经变量 N 间接**并给 `文件:行号`（与直接命中可区分）。
 #     L（精确定义，ERE；按**子串**匹配、不要求词边界）：
 #         `\$HOME/\.pi/agent` | `~/\.pi/agent` | `/Users/[^/]*/\.pi/agent`
 #         ⇒ `$HOME/.pi/agents/...` 亦命中（`.pi/agents` 同属全局目录面）；
 #         ⇒ 注意 `scripts/standard-map.txt` 里的 `.pi/agents/...` 是**映射条目**、
 #            不是脚本，**不在扫描面内**（扫描面只有 `*.sh`）。
-#     W（精确定义，ERE；**逐项**排除误判）：
+#     W（精确定义，ERE；**逐项**排除误判；W = `W_REDIR_ERE` | `W_WORD_ERE`，避免两份真源）：
 #         · 重定向 `>` / `>>`：`(^|[^-!=<])>>?([^=]|$)`
 #           —— 前一字符为 `-`/`!`/`=`/`<` 时**不认**（避开 `if [ "${A}" != "${B}" ]`
 #              / `[[ a < b ]]` / `=>` / `->` 之类非写入写法）；
@@ -31,6 +34,18 @@
 #           `(^|[^A-Za-z0-9_.-])(tee|cp|mv|rm|mkdir|install)([^A-Za-z0-9_-]|$)`
 #     **判据 1 是文本级**：间接写法（先赋值给变量、再拼接后写入）可能**漏检**
 #     —— 基线 0 违规成立，但**不能证明**"不存在任何写全局目录的路径"（静态判据固有边界）。
+#     判据 1b 正是为**同文件**的「赋值 + 写向量」两行写法补的判定（Issue #60）。
+#
+#   ★★ 判据 1 / 1b **共同不覆盖**的形态（**明确排除**；本清单**未穷尽**，不得读作"已穷尽"）：
+#     1. `for NAME in …`（循环变量不是赋值形态）
+#     2. `read NAME`（读入不是赋值形态）
+#     3. **命令替换 / 子 shell 内赋值**（`D="$(…)"`、`(D="$HOME/.pi/agent")`）
+#     4. **前缀拆分**（`X="$HOME"; D="$X/.pi/agent"` —— 每一行都**不含完整的 L**）
+#     5. **函数参数传递**（`f "$D"` → 函数体 `> "$1/f"`）
+#     6. `eval` / **动态构造**（`n=pi; D="$HOME/.$n/agent"`）
+#     7. **heredoc**（`cat > "$D/f" <<'EOF'` 之外的动态目标、heredoc 内动态拼接）
+#     8. **跨文件传递**（A.sh 赋值 → B.sh 写入）
+#     ⇒ 基线 `violations=0` 只说明**本判据面内**无命中，**不证明**"不存在任何写全局目录的路径"。
 #   [判据 2] `scripts/sync-standard.sh` 必须**同时**含 `危险上下文`、
 #            `SYNC_ALLOW_GLOBAL_WRITE`、`--allow-global-write`
 #            ⇒ 缺任一即违规（防**静默删除**运行时守卫）。
@@ -70,7 +85,14 @@ DOC_FILE="${ROOT}/docs/agents/standard-sync.md"
 # 判据 1 的字面量集合 L 与写向量集合 W（**仅在 grep 求值时**用 LC_ALL=C；不导出）
 # shellcheck disable=SC2016  # 单引号内的 `\$HOME` 是**字面量**（grep -E 匹配源码文本，不得展开）
 L_ERE='\$HOME/\.pi/agent|~/\.pi/agent|/Users/[^/]*/\.pi/agent'
-W_ERE='(^|[^-!=<])>>?([^=]|$)|(^|[^A-Za-z0-9_.-])(tee|cp|mv|rm|mkdir|install)([^A-Za-z0-9_-]|$)'
+# W 的**命令词**部分：`W_WORD_ERE`（判据 1）与 `W_ARG_ERE`（判据 1b 的「W 词**实参区间**」，
+# 区间止于 `;`/`&&`/`||`/`|`）均由 `W_WORD_NAMES` 派生 ⇒ **单一真源**；W 词名清单亦见本行上方。
+# W 词**名**（单一真源；`W_WORD_ERE` 与 `W_ARG_ERE` 均由它派生，避免两份真源）
+W_WORD_NAMES='tee|cp|mv|rm|mkdir|install'
+W_WORD_ERE='(^|[^A-Za-z0-9_.-])('"${W_WORD_NAMES}"')([^A-Za-z0-9_-]|$)'
+# W 词的**实参区间**（判据 1b 用）：命令名之后到 `;` / `&&` / `||` / `|` 之间的部分
+W_ARG_ERE='(^|[^A-Za-z0-9_.-])('"${W_WORD_NAMES}"')([[:space:]]+[^;&|]*)'
+W_ERE='(^|[^-!=<])>>?([^=]|$)|'"${W_WORD_ERE}"
 
 VIOLATIONS=0
 CHECKED=0
@@ -87,10 +109,15 @@ usage() {
 
 判据:
   1  扫描面 <ROOT>/scripts/**/*.sh 中，某行同含「全局目录字面量 L」与「写向量 W」
-     且**不含** PI_AGENT_DIR ⇒ 违规，打印 `文件:行号: 原因`
+     且**不含** PI_AGENT_DIR ⇒ 违规，打印 `文件:行号: 原因`（**直接命中**）
      L = $HOME/.pi/agent | ~/.pi/agent | /Users/*/.pi/agent
      W = `>`/`>>`（前一字符为 -/!/=/< 或后随 = 时不认）、tee、cp、mv、rm、mkdir、install
          （命令词要求词边界，避免 scp/mvn/reinstall 误伤）
+  1b 同文件**间接命中**（Issue #60）：先赋值携带 L、再在写向量位置引用该变量
+     （两遍线性扫描：文法 `NAME=<值含 L>` / `export|local|readonly|declare [-a] NAME=<值含 L>`
+      / **多跳**引用已携带变量；**any-kill**）⇒ 违规，报文标注「经变量 N 间接」
+     **不覆盖**（清单未穷尽）：for/read、命令替换/子 shell 内赋值、前缀拆分、函数参数传递、
+     eval/动态构造、heredoc、跨文件传递
   2  scripts/sync-standard.sh 必须同时含 危险上下文 / SYNC_ALLOW_GLOBAL_WRITE / --allow-global-write
   3  docs/agents/standard-sync.md 必须含 隔离 / worktree / PI_AGENT_DIR（各 >= 1）
 
@@ -112,10 +139,230 @@ summary_and_exit() { # $1=violations $2=checked $3=rc
   exit "${3}"
 }
 
+# ============================================================================
+# 判据 1b（Issue #60）：**同文件间接写法** —— 两遍线性扫描 + 声明式文法 + any-kill
+#
+#   第 1 遍（收集「携带 L 的变量名」集合 C；逐行线性）：**仅**下列赋值形态使 NAME 进入 C：
+#     ① 裸赋值 `NAME=<值含 L>`
+#     ② 前缀声明 `export|local|readonly|declare [-a] NAME=<值含 L>`
+#     ③ **多跳**：RHS 引用**已在 C 内**的变量（`"$A"` / `${A}`）⇒ NAME 亦进入 C
+#   其余一切对 NAME 的赋值 ⇒ 视为 **kill**（any-kill，最保守）：NAME **立即**从 C 移除；
+#     并且该行被记入「kill 名单」，**收集结束后对全文件再减一次** ⇒ 本文件内**任一次** kill
+#     赋值都使该名字**最终不在 C 内**（与文件内**先后顺序无关**）——正是为了防
+#     「重赋值后安全写」与「同名跨函数碰撞」两类**假红**（S2 F-1）。
+#     · `unset NAME` **不视为赋值**（不影响 C）；
+#     · **不区分作用域**：函数内 `local NAME=` 亦 kill **全文件**的该名字（同名跨作用域不区分）；
+#     · 一行内**多个**赋值（`export A=1 B="$HOME/.pi/agent"`）⇒ 形态**不认识** ⇒
+#       **既不加入也不 kill**（保守跳过）；
+#     · 赋值行含 `PI_AGENT_DIR`（**隔离意识**，**沿用判据 1 的条件 ③**）⇒ **不加入**集合，
+#       并按**保守 kill** 处理（= 「隔离化重绑定」：该名字在本文件内不再视为携带 L）。
+#       ★ 代价（如实声明）：`D="${PI_AGENT_DIR:-$HOME/.pi/agent}"; > "$D/f"` 这类**隔离化**写法
+#         **不**判违规（本仓 `sync-standard.sh` / `run-epic7-acs.sh` 即此形态）；不这样排除
+#         ⇒ 本仓基线立刻变红（假红，与 AC-3 冲突），且它们已有**运行时**守卫兜底。
+#     · 只认**行首**（可含前导空白）赋值 ⇒ `if …; then D=…` 之类**不作赋值**。
+#
+#   第 2 遍（判定写入；逐行线性）：C 内变量名出现在**写向量**的目标位 / 参数位 ⇒ 违规：
+#     ① 重定向**目标位**：`> "$N"`、`> "${N}"`、`>> "$N/…"`（目标前导引号可有）；
+#     ② **W 词实参区间**：`tee|cp|mv|rm|mkdir|install` 之后到 `;`/`&&`/`||`/`|` 之间的**实参**里
+#        出现 `$N` / `${N}`（★S7 R-1：原为**行级共现**，会把 `rm x && echo "${D}"` 误报 ⇒ 已绑定到实参区间）。
+#     仅当**写向量所在行**不含 `PI_AGENT_DIR`（沿用判据 1 的条件 ③）且非注释行时判违规；
+#     两遍均跳过注释行；第 2 遍沿用判据 1 的**与序**（剥 fd 重定向 / 重定向到 /dev/null）。
+#     同一行命中多个变量名时**只记 1 条**（与判据 1 的「逐行」口径一致）。
+#
+#   ★ 保守性（宁可少报，不引入假红）：变量名**引用**要求词边界（`$D` **不**匹配 `$DATA`）；
+#     凡标记为「不认识」的形态一律**不加入**集合（只可能少报，不会多报）。
+# ============================================================================
+CARRY_NL=$'\n'
+CARRY_LIST=""
+KILL_LIST=""
+
+carry_has() { # $1=变量名 ⇒ rc=0 表示在集合内
+  case "${CARRY_LIST}" in
+  *"${CARRY_NL}""${1}""${CARRY_NL}"*) return 0 ;;
+  esac
+  return 1
+}
+
+carry_add() { # $1=变量名（幂等）
+  if ! carry_has "${1}"; then
+    CARRY_LIST="${CARRY_LIST}${CARRY_NL}${1}${CARRY_NL}"
+  fi
+  return 0
+}
+
+carry_del() { # $1=变量名（any-kill：立即移除；不在集合内则无操作）
+  if carry_has "${1}"; then
+    CARRY_LIST="${CARRY_LIST//${CARRY_NL}${1}${CARRY_NL}/${CARRY_NL}}"
+  fi
+  return 0
+}
+
+kill_note() { # $1=变量名（记入 kill 名单：本文件内**任一次** kill 赋值 ⇒ 最终不携带 L）
+  case "${KILL_LIST}" in
+  *"${CARRY_NL}""${1}""${CARRY_NL}"*) return 0 ;;
+  esac
+  KILL_LIST="${KILL_LIST}${CARRY_NL}${1}${CARRY_NL}"
+  return 0
+}
+
+carry_flush_kills() { # any-kill 的**最保守**收尾：kill 名单对全文件再减一次（与顺序无关）
+  local rest="${KILL_LIST}" nm
+  while [ -n "${rest}" ]; do
+    rest="${rest#"${CARRY_NL}"}"
+    nm="${rest%%"${CARRY_NL}"*}"
+    rest="${rest#*"${CARRY_NL}"}"
+    if [ -n "${nm}" ]; then
+      carry_del "${nm}"
+    fi
+  done
+  return 0
+}
+
+carry_refs_in_set() { # $1=文本 ⇒ rc=0 表示引用了集合 C 内的某个变量（`$A` / `${A}`，带词边界）
+  local txt="${1}" rest="${CARRY_LIST}" nm ref_ere
+  while [ -n "${rest}" ]; do
+    rest="${rest#"${CARRY_NL}"}"
+    nm="${rest%%"${CARRY_NL}"*}"
+    rest="${rest#*"${CARRY_NL}"}"
+    if [ -z "${nm}" ]; then
+      continue
+    fi
+    ref_ere='[$]([{]'"${nm}"'[}]|'"${nm}"'([^A-Za-z0-9_]|$))'
+    if [[ ${txt} =~ ${ref_ere} ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 判据 1b · 第 1 遍：维护集合 C（每个文件扫描前重置；**必在 carry_judge 之前调用**）
+carry_collect() { # $1 = 文件路径（可读）
+  local f="${1}" line trimmed name rhs
+  CARRY_LIST=""
+  KILL_LIST=""
+  while IFS= read -r line || [ -n "${line}" ]; do
+    # 空白行 / 注释行 ⇒ **不参与**集合维护（注释里常出现 `D="$HOME/.pi/agent"` 之类的举例）
+    case "${line}" in
+    *[![:space:]]*) ;;
+    *) continue ;;
+    esac
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    case "${trimmed}" in
+    \#*) continue ;;
+    esac
+    # 赋值文法（**写死**）：② 前缀声明 / ① 裸赋值；其余形态**不认识** ⇒ 跳过
+    # ★S7 R-3：**裸声明无 `=`**（`local D` / `readonly D` / `export D` / `declare D`）⇒ any-kill：
+    #   该名字在此作用域被置空（甚至局部化）⇒ 后续 `> "$D/f"` 写的是空路径，**不是**全局目录 ⇒ 必须移出集合。
+    if [[ ${trimmed} =~ ^(export|local|readonly|declare)([[:space:]]+-[aA])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)$ ]]; then
+      carry_del "${BASH_REMATCH[3]}"
+      kill_note "${BASH_REMATCH[3]}"
+      continue
+    fi
+    if [[ ${trimmed} =~ ^(export|local|readonly|declare)([[:space:]]+-[aA])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+      name="${BASH_REMATCH[3]}"
+    elif [[ ${trimmed} =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+      name="${BASH_REMATCH[1]}"
+    else
+      continue
+    fi
+    rhs="${trimmed#*=}"
+    # 隔离意识（**沿用判据 1 条件 ③**）：赋值行含 `PI_AGENT_DIR` ⇒ **不加入**，并保守 kill
+    case "${trimmed}" in
+    *PI_AGENT_DIR*)
+      carry_del "${name}"
+      kill_note "${name}"
+      continue
+      ;;
+    esac
+    # 一行内多赋值（`A=1 B=2`）⇒ 形态不认识 ⇒ 既不加入也不 kill
+    # ★S7 R-2：原用 `case` 模式（三个连续字符类）在本机 bash **不命中** ⇒ 守卫从未生效；
+    #   改用 ERE（`[[ =~ ]]`，实测命中）⇒ 这才是"多赋值不参与集合"的本意。
+    if [[ ${rhs} =~ [[:space:]][A-Za-z_][A-Za-z0-9_]*= ]]; then
+      continue
+    fi
+    if [[ ${rhs} =~ ${L_ERE} ]]; then
+      carry_add "${name}"
+    elif carry_refs_in_set "${rhs}"; then
+      carry_add "${name}"
+    else
+      carry_del "${name}"
+      kill_note "${name}"
+    fi
+  done <"${f}"
+  carry_flush_kills
+  return 0
+}
+
+# 判据 1b · 第 2 遍：判定「集合 C 内变量名出现在写向量位置」（读 carry_collect 的结果）
+carry_judge() { # $1 = 文件路径（可读）
+  local f="${1}" rc=0 wl line content lineno rest nm ref_ere redir_ere
+  if [ -z "${CARRY_LIST}" ]; then
+    return 0
+  fi
+  wl="$(LC_ALL=C grep -nE "${W_ERE}" "${f}" 2>/dev/null)" || rc=$?
+  if [ "${rc}" -gt 1 ]; then
+    fail_closed "判据 1b 无法判定：grep rc=${rc}（文件不可读或正则引擎错误）=> ${f}"
+    return 0
+  fi
+  if [ -z "${wl}" ]; then
+    return 0
+  fi
+  # 与判据 1 相同的**与序**：去注释行 ⇒ 去含 PI_AGENT_DIR 的行 ⇒ 剥 fd 重定向 / /dev/null
+  wl="$(printf '%s\n' "${wl}" | LC_ALL=C grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+  if [ -z "${wl}" ]; then
+    return 0
+  fi
+  wl="$(printf '%s\n' "${wl}" | LC_ALL=C grep -v 'PI_AGENT_DIR' || true)"
+  if [ -z "${wl}" ]; then
+    return 0
+  fi
+  wl="$(printf '%s\n' "${wl}" | LC_ALL=C sed -E 's/[0-9]?>&[0-9-]+//g; s/[0-9]?>[[:space:]]*\/dev\/null//g' || true)"
+  if [ -z "${wl}" ]; then
+    return 0
+  fi
+  while IFS= read -r line; do
+    if [ -z "${line}" ]; then
+      continue
+    fi
+    lineno="${line%%:*}"
+    content="${line#*:}"
+    rest="${CARRY_LIST}"
+    while [ -n "${rest}" ]; do
+      rest="${rest#"${CARRY_NL}"}"
+      nm="${rest%%"${CARRY_NL}"*}"
+      rest="${rest#*"${CARRY_NL}"}"
+      if [ -z "${nm}" ]; then
+        continue
+      fi
+      # 引用必须带**词边界**：`$D` 不匹配 `$DATA`；花括号形态 `${D}`
+      ref_ere='[$]([{]'"${nm}"'[}]|'"${nm}"'([^A-Za-z0-9_]|$))'
+      # ① 重定向**目标位**（`> "$N"` / `> "${N}"` / `>> "$N/…"`；前导引号可有）
+      redir_ere='(^|[^-!=<])>>?[[:space:]]*"?'"${ref_ere}"
+      if [[ ${content} =~ ${redir_ere} ]]; then
+        printf '%s:%s: 判据1b违规：经变量 %s **间接**写入全局目录字面量（同文件赋值携带 L + 本行重定向目标位；未含 PI_AGENT_DIR ⇒ 未隔离）\n' \
+          "${f}" "${lineno}" "${nm}"
+        VIOLATIONS=$((VIOLATIONS + 1))
+        break
+      fi
+      # ② W 词**实参区间**（`cp "$N" …` / `mkdir -p "$N/…"`；区间止于 `;`/`&&`/`||`/`|`）
+      if [[ ${content} =~ ${W_ARG_ERE} ]] && [[ ${BASH_REMATCH[3]} =~ ${ref_ere} ]]; then
+        printf '%s:%s: 判据1b违规：经变量 %s **间接**写入全局目录字面量（同文件赋值携带 L + 本行 W 词参数位；未含 PI_AGENT_DIR ⇒ 未隔离）\n' \
+          "${f}" "${lineno}" "${nm}"
+        VIOLATIONS=$((VIOLATIONS + 1))
+        break
+      fi
+    done
+  done <<<"${wl}"
+  return 0
+}
+
 # 判据 1：逐行筛「L ∧ ¬PI_AGENT_DIR ∧ W」⇒ 打印 `文件:行号: 原因`
 scan_file() { # $1 = 文件路径（可读）
   local f="${1}"
   local rc=0 cand hits hit
+  # ---- 判据 1b：同文件间接写法（独立两遍线性扫描；与判据 1 互不影响）----
+  carry_collect "${f}"
+  carry_judge "${f}"
   cand="$(LC_ALL=C grep -nE "${L_ERE}" "${f}" 2>/dev/null)" || rc=$?
   if [ "${rc}" -gt 1 ]; then
     fail_closed "判据 1 无法判定：grep rc=${rc}（文件不可读或正则引擎错误）=> ${f}"
