@@ -50,6 +50,20 @@ scripts/gate.sh standard                 # 门禁形式（见 §4）
 
 `PI_AGENT_DIR` 可覆盖全局目录；`STANDARD_MAP` 可覆盖映射表（三处口径一致：`sync` / `check` / `gate`）。
 
+### 3.1 隔离要求（强制；#57 的守卫）
+
+`sync-standard.sh` 在**链接工作区**（`git worktree` 等：`.git` 是**文件**，或 `git rev-parse --git-dir` ≠ `git rev-parse --git-common-dir`）中运行时，
+**若 `PI_AGENT_DIR` 未显式设为非空值** ⇒ **拒绝写入真实 `~/.pi/agent` 并非零退出**（并打印如何隔离的指引）。
+
+**为什么**：`~/.pi/agent` 是**所有项目共用**的全局标准；而**注入/实验**常在临时 `worktree` 内进行，一旦忘记隔离就会**污染全局副本**（2026-09-15 已实际发生一次，见 Issue #54 的事故记录）。
+
+**正确做法**：`PI_AGENT_DIR=$(mktemp -d) bash scripts/sync-standard.sh`（或任何隔离目录）。
+**子代理、注入实验、任何 `worktree` 内的同步，都必须显式设置该变量。**
+
+- **旁路**：确需在 `worktree` 内写真实目录时，显式 `SYNC_ALLOW_GLOBAL_WRITE=1` 或 `--allow-global-write`（**须有明确理由**）。
+- **边界**：`PI_AGENT_DIR=""`（空串）**视同未设置**（`${PI_AGENT_DIR:-…}` 对空串回落默认值）；**主工作区**（非链接工作区）行为**不变**（日常同步照旧）；**非 git 上下文**由既有检查先行 fail-closed。
+- **持续门禁**：`scripts/check-no-global-writes.sh` 检查本仓 `scripts/**` 是否出现「写向量 + 全局目录字面量」且未经 `PI_AGENT_DIR` 间接的硬编码，并纳入 `gate.sh standard`。
+
 **`--list-orphans` 的只读语义**（#17 F-4 登记）：差集 = 上一版 manifest 有、本版映射无的文件。该模式**只列出**，
 **不删除、不写盘**，且**无论是否存在差集都在写盘阶段之前退出**（存在差集时以非零退出，向调用方表示"有待清理项"）。
 需要真正清理时**不加**该开关，走常规同步（差集清理发生在写盘阶段）。
