@@ -1,8 +1,8 @@
 # Issue #59 — chore(workflow): 「自动格式化落在快照断言文件上」的处置纪律（#47 的机械口径需扩到哈希/行号断言）
 
 - 类型：chore（**流程/文档 + 负例**）
-- 状态：**in progress**（**S5 完成、S6 通过 A/94；S7 判 REQUEST_CHANGES（3 minor + 2 nit，均为文字/台账层）并已修净 → 待窄复核**）
-- 分支：`chore/59-autoformat-snapshot-discipline`（基于 `main` = **`84dfa8e`**）
+- 状态：**done**（S8 归档 2026-09-16）
+- 分支：`chore/59-autoformat-snapshot-discipline`（**已合并并删除**；merge commit **`c569a2b`**（`c569a2b0807433c11368b292ccd4f67937a85dfc`，2026-09-16T14:32:11+08:00）；PR **#61**）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/59>
 - 设计文档（真源）：**见 Issue 正文**（**v3.1**：§1 背景与证据（含 §1.3 本机观测标注）/ §2 修订记录 / §3 范围 / §4 AC-1..AC-5 + 前置定义（锚 A、K/K2/K3）/ §5 设计 / §6 测试计划 / §7 任务拆分 / §8 风险 / 立案自查 11 项）
 - 版本：`0.1.0-dev`（基线 `84dfa8e`）——纯文档 + 负例；**S3 已裁定：不递增、不打版本 tag（决策 1）**
@@ -118,7 +118,7 @@ flowchart LR
 | **S5 实现** | 主 Agent（TY-1/TY-3）+ `coder`（TY-2） | 提交：**`1a8bdae`（TY-1：第 5 要素 + 五要件，13 词全 ≥1）**、**`a281c85`（TY-2：+295 行，仅 `negative-tests.sh`，`TC-S-1`/`TC-S-2`）**、**`ae4e31d`（命名碰撞修正：`TC-Y-*` → `TC-S-*`）**；`sync` **1/13** → `drift` **rc=0**；双 locale 全量 **`131/0/0`**（基线 129 → **+2**）；**主 Agent 独立复跑**（13 词计数、两条判定行、`bash -n`/`shellcheck`/`locale-robust`） |
 | **S6 验收** | `test-acceptor`（glm-5.3，**非实现者**） | ✅ **通过 · 评级 A（94/100）**（0 blocker / 0 major / **2 minor** / 0 nit；扣分 = 2×3 = −6）。报告 artifact `lines=153 bytes=15539`（**主 Agent 实测一致**）。**全量实跑 3 次**（3m22s/3m25s/3m20s）。**AC 逐条**：AC-1 五要件逐字齐 + 13 词区间内全 ≥1（`grep -o` 合计 34，与我测的 keysum=34 互洽）；AC-2 指向 `threat-matrix.md:25` 的 sf256 基准与 `TC-26-*`；AC-3 `drift` rc=0；AC-4 `131/0/0` + CASE 级无碰撞（`TC-Y`=11 全属 #35、`TC-S`=2）；AC-5 反向 `AG[0/0/0]` vs `WF[1/2/1]` + 文件缺失显式 FAIL + 两路 fail-closed 自证。**★两次端到端注入均单点转红、无连带**：**A**（worktree 内删 3 个 K 关键词 `MX_SPEC`/`self-sha256`/`同提交`，隔离 sync + 提交后全量）⇒ **130/1，恰为 `TC-S-1`**（zeros=3 逐词打印），`TC-S-2` 保持绿；**B**（把「优先级与时序」正文行追加进 `AGENTS.global.md`）⇒ **130/1，恰为 `TC-S-2`**，`TC-S-1` 保持绿。注入过程顺带实测了**脏真源 fail-closed**（未提交注入 ⇒ 拒跑）。反投机/完整性全绿；备份数 **26 → 26 不变**；实验全在 `/tmp` worktree（已清理），主工作区受版本控制文件零改动。**findings 处置**：**minor 1**（改名提交 `ae4e31d` **过度替换**——把**块外** #35 的 roster 行 `TC-Y-1~13` 误改为 `TC-S-1~13`）⇒ **已修 `f4ee0fa`**（还原）并**订正我"块外不动"的不实说明**；**minor 2**（#59 roster 行只改一半 `TC-S-1/Y-2`）⇒ **已修**（`TC-S-1/S-2`）；两处均**只改 printf 文本**，不动断言/判定行/计数 ⇒ 修后复跑 `131/0/0` 且两条 `[PASS]` |
 | **S7 评审** | `pr-reviewer`（glm-5.3，**独立于 PR 作者**） | **REQUEST_CHANGES**（0 blocker / 0 major / **3 minor** / 2 nit；报告 artifact `lines=54 bytes=12385`）→ **修后窄复核**。**设计审查结论（核心）：语义自洽、可放行**——(i)「同一专用提交」与要素 3「单独一次提交」**兼容**（要素 3 禁的是与无关工作混裹）；(ii)「不产生提交」与要素 3 正面冲突，但 ⑤ 的「**以本要素为准**」是显式 *lex specialis* 覆盖、**足以豁免**且经 K3 机械可判；闭环陷阱**已如实内联标注**"（本机观测，环境相关）"且未用作 AC 判据；与 `git-conventions §7`/`standard-sync.md` **无重复**（引用而非复制）。**独立注入（与 S6 不同词集）**：删 `重核`×3+`适用对象`×1 ⇒ **`130/1` 恰 `[FAIL] TC-S-1`（zeros=2）**，`TC-S-2`/`TC-26-*`/`TC-F-4` 全绿 ⇒ **无连带**；**S6 两处 minor 修复到位**（`:2863`=`TC-Y-1~13`、`:2868`=`TC-S-1/S-2`、CASE 级 11/2）。**三处必修（文字/台账层）**：① PR 描述提交数 6→**7** 并补登 `d88831f`；② 本文件头部陈旧 ⇒ **已订正**；③ PR 描述 AC-4 的"双 locale 全量"须限定或补跑 ⇒ **主 Agent 已实跑默认 locale 全量**。**nit**：④ §7 编号乱序 ⇒ 已重排；⑤ `git-conventions §7` 缺第 5 要素豁免的交叉引用 ⇒ 已补 |
-| **S8 归档** | — | ⏳ 待执行 |
+| **S8 归档** | 主 Agent | **PR #61 squash 合并为 `c569a2b`**（2026-09-16T14:32:11+08:00）；**#59 自动 CLOSED**；本地/远端分支均删（远端**仅 `origin/main`**）；post-merge 门禁：`drift` **OK（13/13）**、全量（`LC_ALL=C`）**`passed=131 failed=0 skipped=0` rc=0**（`TC-S-1`/`TC-S-2` PASS）；第 5 要素在 main 生效（口诀 + K3 三串均在位）；真实 `~/.pi/agent` 备份数 **27**（本 Issue 2 次合法 `sync`，时间戳可核）；工作区 0 行；**版本不递增**（S3 决策 1） |
 
 ## 7. 评分台账 / 自请登记（**不掩饰**）
 
@@ -137,6 +137,8 @@ flowchart LR
 
 | 日期 | 变更 | 依据 |
 | --- | --- | --- |
+| 2026-09-16 | **S7b 窄复核 APPROVE（最小必修集 = ∅）**；评审官并自纠一处勘误（映射面行号：`git-conventions.md` 实为**第 9 行**）、如实归因备份目录 26→27 为**我的合法 sync** | S7b 报告（Issue 评论） |
+| 2026-09-16 | **S8 归档**：PR #61 squash → **`c569a2b`**；**#59 CLOSED**；远端仅 `main`；post-merge `drift` OK + 全量 **131/0/0**；本文件标记 `done`（评级/评分 **A/94**）；版本**不递增** | S8 Checklist 完成 |
 | 2026-09-16 | **S7 REQUEST_CHANGES → 修净**：三处文字/台账必修（PR 提交数、头部陈旧、双 locale 表述）+ 2 nit（§7 编号、`git-conventions §7` 交叉引用）全部处置 | S7 报告（Issue 评论） |
 | 2026-09-16 | **S6 通过（A/94）**：两次端到端注入均**单点转红无连带**（A ⇒ 恰 `TC-S-1`；B ⇒ 恰 `TC-S-2`）；minor ×2（改名过度替换 + roster 半改）已修 `f4ee0fa` 并订正不实自述 | S6 报告（Issue 评论） |
 | 2026-09-16 | **S5 完成**：TY-1（`1a8bdae`，第 5 要素/五要件，13 词全 ≥1）/ TY-2（`a281c85`，+295 行，`TC-S-1`/`TC-S-2`）/ 命名碰撞修正（`ae4e31d`）；`sync` 1/13 + `drift` rc=0；双 locale **131/0/0** | Issue #59 §6/§7 计划 |
