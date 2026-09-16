@@ -85,8 +85,13 @@ DOC_FILE="${ROOT}/docs/agents/standard-sync.md"
 # 判据 1 的字面量集合 L 与写向量集合 W（**仅在 grep 求值时**用 LC_ALL=C；不导出）
 # shellcheck disable=SC2016  # 单引号内的 `\$HOME` 是**字面量**（grep -E 匹配源码文本，不得展开）
 L_ERE='\$HOME/\.pi/agent|~/\.pi/agent|/Users/[^/]*/\.pi/agent'
-# W 的**命令词**部分（判据 1b 的「W 词参数位」判定复用同一 ERE，避免两份真源）
-W_WORD_ERE='(^|[^A-Za-z0-9_.-])(tee|cp|mv|rm|mkdir|install)([^A-Za-z0-9_-]|$)'
+# W 的**命令词**部分：`W_WORD_ERE`（判据 1）与 `W_ARG_ERE`（判据 1b 的「W 词**实参区间**」，
+# 区间止于 `;`/`&&`/`||`/`|`）均由 `W_WORD_NAMES` 派生 ⇒ **单一真源**；W 词名清单亦见本行上方。
+# W 词**名**（单一真源；`W_WORD_ERE` 与 `W_ARG_ERE` 均由它派生，避免两份真源）
+W_WORD_NAMES='tee|cp|mv|rm|mkdir|install'
+W_WORD_ERE='(^|[^A-Za-z0-9_.-])('"${W_WORD_NAMES}"')([^A-Za-z0-9_-]|$)'
+# W 词的**实参区间**（判据 1b 用）：命令名之后到 `;` / `&&` / `||` / `|` 之间的部分
+W_ARG_ERE='(^|[^A-Za-z0-9_.-])('"${W_WORD_NAMES}"')([[:space:]]+[^;&|]*)'
 W_ERE='(^|[^-!=<])>>?([^=]|$)|'"${W_WORD_ERE}"
 
 VIOLATIONS=0
@@ -158,7 +163,8 @@ summary_and_exit() { # $1=violations $2=checked $3=rc
 #
 #   第 2 遍（判定写入；逐行线性）：C 内变量名出现在**写向量**的目标位 / 参数位 ⇒ 违规：
 #     ① 重定向**目标位**：`> "$N"`、`> "${N}"`、`>> "$N/…"`（目标前导引号可有）；
-#     ② **W 词参数位**：`tee|cp|mv|rm|mkdir|install` 的参数中出现 `$N` / `${N}`。
+#     ② **W 词实参区间**：`tee|cp|mv|rm|mkdir|install` 之后到 `;`/`&&`/`||`/`|` 之间的**实参**里
+#        出现 `$N` / `${N}`（★S7 R-1：原为**行级共现**，会把 `rm x && echo "${D}"` 误报 ⇒ 已绑定到实参区间）。
 #     仅当**写向量所在行**不含 `PI_AGENT_DIR`（沿用判据 1 的条件 ③）且非注释行时判违规；
 #     两遍均跳过注释行；第 2 遍沿用判据 1 的**与序**（剥 fd 重定向 / 重定向到 /dev/null）。
 #     同一行命中多个变量名时**只记 1 条**（与判据 1 的「逐行」口径一致）。
@@ -245,6 +251,13 @@ carry_collect() { # $1 = 文件路径（可读）
     \#*) continue ;;
     esac
     # 赋值文法（**写死**）：② 前缀声明 / ① 裸赋值；其余形态**不认识** ⇒ 跳过
+    # ★S7 R-3：**裸声明无 `=`**（`local D` / `readonly D` / `export D` / `declare D`）⇒ any-kill：
+    #   该名字在此作用域被置空（甚至局部化）⇒ 后续 `> "$D/f"` 写的是空路径，**不是**全局目录 ⇒ 必须移出集合。
+    if [[ ${trimmed} =~ ^(export|local|readonly|declare)([[:space:]]+-[aA])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)$ ]]; then
+      carry_del "${BASH_REMATCH[3]}"
+      kill_note "${BASH_REMATCH[3]}"
+      continue
+    fi
     if [[ ${trimmed} =~ ^(export|local|readonly|declare)([[:space:]]+-[aA])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)= ]]; then
       name="${BASH_REMATCH[3]}"
     elif [[ ${trimmed} =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
@@ -262,9 +275,11 @@ carry_collect() { # $1 = 文件路径（可读）
       ;;
     esac
     # 一行内多赋值（`A=1 B=2`）⇒ 形态不认识 ⇒ 既不加入也不 kill
-    case "${rhs}" in
-    *[[:space:]][A-Za-z_][A-Za-z0-9_]*=*) continue ;;
-    esac
+    # ★S7 R-2：原用 `case` 模式（三个连续字符类）在本机 bash **不命中** ⇒ 守卫从未生效；
+    #   改用 ERE（`[[ =~ ]]`，实测命中）⇒ 这才是"多赋值不参与集合"的本意。
+    if [[ ${rhs} =~ [[:space:]][A-Za-z_][A-Za-z0-9_]*= ]]; then
+      continue
+    fi
     if [[ ${rhs} =~ ${L_ERE} ]]; then
       carry_add "${name}"
     elif carry_refs_in_set "${rhs}"; then
@@ -329,8 +344,8 @@ carry_judge() { # $1 = 文件路径（可读）
         VIOLATIONS=$((VIOLATIONS + 1))
         break
       fi
-      # ② W 词**参数位**（`cp "$N" …` / `mkdir -p "$N/…"`）
-      if [[ ${content} =~ ${W_WORD_ERE} ]] && [[ ${content} =~ ${ref_ere} ]]; then
+      # ② W 词**实参区间**（`cp "$N" …` / `mkdir -p "$N/…"`；区间止于 `;`/`&&`/`||`/`|`）
+      if [[ ${content} =~ ${W_ARG_ERE} ]] && [[ ${BASH_REMATCH[3]} =~ ${ref_ere} ]]; then
         printf '%s:%s: 判据1b违规：经变量 %s **间接**写入全局目录字面量（同文件赋值携带 L + 本行 W 词参数位；未含 PI_AGENT_DIR ⇒ 未隔离）\n' \
           "${f}" "${lineno}" "${nm}"
         VIOLATIONS=$((VIOLATIONS + 1))
