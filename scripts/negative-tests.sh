@@ -2556,6 +2556,236 @@ else
   printf '        · TC-W 组失败项数=%s ⇒ 保留临时目录供诊断：%s（隔离 HOME：%s）；真实 ~/.pi/agent 未参与任何命令\n' "${N57_WBAD}" "${N57_TMP}" "${N57_H}"
 fi
 
+# ════════════ TC-I-1 / TC-I-2：Issue #60「判据 1b（同文件间接写法）」负例（AC-1/AC-2/AC-3/AC-4/AC-6）════════════
+# 背景（Issue #60 §1.1/§4 / docs/tasks/issue-60.md）：判据 1 是**逐行**文本判定
+#   （**同一行**同时含 全局目录字面量 L ∧ 写向量 W ∧ ¬PI_AGENT_DIR）⇒ 两行间接写法**漏检**：
+#       D="$HOME/.pi/agent"; printf x > "$D/hack"      # 两行分开 ⇒ 判据 1 各自都不命中 ⇒ 漏检
+#   TZ-1 为检查器新增**判据 1b**（同文件变量传递 / 多跳拼接；两遍线性扫描 + 声明式文法 + any-kill）。
+#   本组用例把两件事同时钉死：
+#     · **四类注入必红**（AC-1：rc=1 且报「间接」+ `文件:行号`）+ **反向转绿**（AC-2：删注入 ⇒ rc=0）；
+#     · **三类排除形态必不红**（AC-3：rc=0，防假红）+ 本仓**逐值硬基线** + fail-closed（rc=2 ≠ 1）。
+#
+# ★★ 自指陷阱（两处，务必遵守；本脚本**自身**就在判据 1/1b 的扫描面 `scripts/**/*.sh` 内）：
+#   ① 注入样例**不得**以「完整 L 字面量」形式出现在本文件文本中（否则本脚本**自我命中** = 假红）。
+#      故 L 一律**运行时拼接**：`${N60_DH}`（`$` + `HOME` 字面量）+ `${N60_PI}`（目录后缀）；
+#      重定向符由 `${N60_GT}` 给出 —— 与 TC-W-2 的 `N57_GT` 同一手法。
+#   ② 本文件内**唯一**已携带 L 的变量是既有的 `N57_BADLINE`（TC-W-2 的注入串）⇒ 本组任何
+#      「含 W 词 / 重定向」的行都**不得**引用它（否则判据 1b 会把本脚本自己判成间接违规）。
+#
+# 三条纪律（同 TC-F-4/F-5、TC-B-4/B-5、TC-N-1/N-2、TC-W-1~5、TC-S-1/S-2）：
+#   1) 变量引用一律 `${VAR}` 定界（scripts/check-locale-robust.sh）；
+#   2) 探针**自证有鉴别力**：对照片 0 命中 vs 真值 ≥1，且二者**不同**；
+#   3) 计数为 0 / 目标缺失 / 锚缺失时**打印真实值**并判 FAIL（fail-closed），绝不静默降级。
+# ★ 区间抽取一律 `sed -n`，**禁 awk**（本组不抽区间，仅逐值断言）。
+N60_GT='>'
+N60_DH="\$HOME"
+N60_PI='/.pi/agent'
+N60_L_HOME="${N60_DH}${N60_PI}"
+N60_L_TILDE="~${N60_PI}"
+
+n60_field() { # $1=检查器输出 $2=字段名（violations/checked/rc）→ stdout=数值（缺 → 空串）
+  printf '%s\n' "${1}" | sed -n "s/.*NO-GLOBAL-WRITES SUMMARY .*${2}=\([0-9][0-9]*\).*/\1/p" | tail -n 1
+}
+
+n60_num() { # $1=任意字符串 → stdout=非负整数（非法/空 → 0；判定在外层，绝不静默）
+  case "${1:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "${1}" ;;
+  esac
+}
+
+n60_cnt() { # $1=文本 $2=字面子串（-F）→ stdout=命中行数
+  local n
+  n="$(printf '%s\n' "${1}" | LC_ALL=C grep -c -F -- "${2}" 2>/dev/null || true)"
+  n60_num "${n}"
+}
+
+n60_copy() { # $1=目标根 → 检查器所需**最小完整副本**（scripts/ 全量 + docs/ 全量 ⇒ 判据 2/3 前置满足）
+  local d="$1"
+  mkdir -p "${d}" || return 1
+  cp -R "${ROOT_DIR}/scripts" "${d}/scripts" || return 1
+  cp -R "${ROOT_DIR}/docs" "${d}/docs" || return 1
+  return 0
+}
+
+n60_run() { # $1=仓库根 → stdout=检查器全量输出（rc 由调用方以 `|| rc=$?` 捕获）
+  bash "$1/scripts/check-no-global-writes.sh" 2>&1
+}
+
+# 单类注入的「红 ⇒ 转绿」循环：写入注入文件 ⇒ 断言 rc=1/指名 ⇒ 删除 ⇒ 断言 rc=0（同副本，非恒真）
+n60_cycle() { # $1=类号 $2=注入文件名 $3=期望违规行号 $4..=注入内容（逐行）
+  local cls="$1" fname="$2" eline="$3"
+  shift 3
+  local f l rc1 rc2 o1 o2 v1 k1 i1 nm v2 k2 i2
+  f="${N60_C1}/scripts/${fname}"
+  : >"${f}" || return 1
+  for l in "$@"; do
+    printf '%s\n' "${l}" >>"${f}" || return 1
+  done
+  rc1=0
+  o1="$(n60_run "${N60_C1}")" || rc1=$?
+  v1="$(n60_num "$(n60_field "${o1}" violations)")"
+  k1="$(n60_num "$(n60_field "${o1}" checked)")"
+  i1="$(n60_cnt "${o1}" '间接')"
+  nm="$(n60_cnt "${o1}" "${fname}:${eline}: 判据1b违规")"
+  printf '        · 类 %s（%s，期望违规行 :%s）：注入后 rc=%s（期望 1）｜ violations=%s（期望 ≥1）｜ checked=%s（期望 %s = 对照片+1）｜ 「间接」命中=%s（期望 ≥1）｜ 指名「%s:%s: 判据1b违规」命中=%s（期望 ≥1）\n' \
+    "${cls}" "${fname}" "${eline}" "${rc1}" "${v1}" "${k1}" "$((N60_C1_K0 + 1))" "${i1}" "${fname}" "${eline}" "${nm}"
+  if [ "${rc1}" -ne 1 ] || [ "${v1}" -lt 1 ] || [ "${i1}" -lt 1 ] || [ "${nm}" -lt 1 ] || [ "${k1}" -ne "$((N60_C1_K0 + 1))" ]; then
+    N60_BAD1=$((N60_BAD1 + 1))
+    printf '        · 类 %s FAIL（fail-closed：打印真实值）rc=%s violations=%s checked=%s 间接=%s 指名=%s ｜ 检查器输出前 5 行：\n' \
+      "${cls}" "${rc1}" "${v1}" "${k1}" "${i1}" "${nm}"
+    printf '%s\n' "${o1}" | head -5
+  fi
+  rm -f "${f}"
+  rc2=0
+  o2="$(n60_run "${N60_C1}")" || rc2=$?
+  v2="$(n60_num "$(n60_field "${o2}" violations)")"
+  k2="$(n60_num "$(n60_field "${o2}" checked)")"
+  i2="$(n60_cnt "${o2}" '间接')"
+  printf '        · 类 %s 反向转绿（删除 %s）：rc=%s（期望 0）｜ violations=%s（期望 0）｜ checked=%s（期望 %s）｜ 「间接」命中=%s（期望 0）\n' \
+    "${cls}" "${fname}" "${rc2}" "${v2}" "${k2}" "${N60_C1_K0}" "${i2}"
+  if [ "${rc2}" -ne 0 ] || [ "${v2}" -ne 0 ] || [ "${k2}" -ne "${N60_C1_K0}" ] || [ "${i2}" -ne 0 ]; then
+    N60_BAD1=$((N60_BAD1 + 1))
+    printf '        · 类 %s FAIL（反向转绿未成立）rc=%s violations=%s checked=%s 间接=%s\n' \
+      "${cls}" "${rc2}" "${v2}" "${k2}" "${i2}"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- TC-I-1（AC-1/AC-2 四类注入 + 反向转绿）
+CASE="TC-I-1（AC-1/AC-2·判据 1b 四类间接注入 + 反向转绿）"
+printf '\n===== %s：副本内四类注入（①单跳赋值+重定向 ②多跳拼接+W 词 ③「~」字面量+mkdir ④花括号+export 前缀声明）各 ⇒ rc=1 且含「间接」+ 文件:行号；删注入 ⇒ 同副本 rc=0（非恒真）=====\n' "${CASE}"
+N60_T1="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n60a.XXXXXX")"
+N60_BAD1=0
+N60_C1="${N60_T1}/copy1"
+N60_C1_MK=0
+n60_copy "${N60_C1}" || N60_C1_MK=$?
+N60_C1_O0=""
+N60_C1_R0=0
+N60_C1_O0="$(n60_run "${N60_C1}")" || N60_C1_R0=$?
+N60_C1_V0="$(n60_num "$(n60_field "${N60_C1_O0}" violations)")"
+N60_C1_K0="$(n60_num "$(n60_field "${N60_C1_O0}" checked)")"
+N60_C1_I0="$(n60_cnt "${N60_C1_O0}" '间接')"
+printf '        · 对照片（副本构建 rc=%s，未注入）：rc=%s（期望 0）｜ violations=%s（期望 0）｜ checked=%s（**硬断言 15**，与本仓同值）｜ 「间接」命中=%s（期望 0 ⇒ 探针在无注入时不命中）\n' \
+  "${N60_C1_MK}" "${N60_C1_R0}" "${N60_C1_V0}" "${N60_C1_K0}" "${N60_C1_I0}"
+if [ "${N60_C1_MK}" -ne 0 ] || [ "${N60_C1_R0}" -ne 0 ] || [ "${N60_C1_V0}" -ne 0 ] || [ "${N60_C1_K0}" -ne 15 ] || [ "${N60_C1_I0}" -ne 0 ]; then
+  N60_BAD1=$((N60_BAD1 + 1))
+  printf '        · 对照片 FAIL（fail-closed）：构建 rc=%s rc=%s violations=%s checked=%s 间接=%s ｜ 副本=%s\n' \
+    "${N60_C1_MK}" "${N60_C1_R0}" "${N60_C1_V0}" "${N60_C1_K0}" "${N60_C1_I0}" "${N60_C1}"
+fi
+# 四类注入（每类：写文件 ⇒ 红 + 指名 + 「间接」；删文件 ⇒ 绿）
+n60_cycle 1 zz-i60-inj1.sh 2 "D=\"${N60_L_HOME}\"" "printf x ${N60_GT} \"\$D/hack\""
+n60_cycle 2 zz-i60-inj2.sh 3 "A=\"${N60_L_HOME}\"" "B=\"\$A/x\"" "cp y \"\$B\""
+n60_cycle 3 zz-i60-inj3.sh 2 "D=${N60_L_TILDE}" "mkdir -p \"\$D/zz\""
+n60_cycle 4 zz-i60-inj4.sh 2 "export D=\"${N60_L_HOME}\"" "printf x ${N60_GT} \"\${D}/hack\""
+# 探针鉴别力自证（AC-1「非恒真」）：对照片 0 命中 vs 真值 ≥1，且二者**不同**
+printf '        · 探针鉴别力自证：对照片「间接」命中=%s（期望 0）vs 四类真值均 ≥1 ⇒ %s\n' \
+  "${N60_C1_I0}" "$([ "${N60_C1_I0}" -eq 0 ] && printf '0 ≠ ≥1 ⇒ 有鉴别力' || printf '对照片非 0 ⇒ 无鉴别力')"
+if [ "${N60_C1_I0}" -ne 0 ]; then
+  N60_BAD1=$((N60_BAD1 + 1))
+fi
+if [ "${N60_BAD1}" -eq 0 ]; then
+  ok "TC-I-1（AC-1/AC-2）判据 1b 四类间接注入全部检出（各 rc=1 且含「间接」+ 「文件:行号」）且删除注入后同副本 rc=0（反向转绿 ⇒ 非恒真）：对照片 rc=${N60_C1_R0}/violations=${N60_C1_V0}/checked=${N60_C1_K0}/间接=${N60_C1_I0} ⇒ 四类注入后 rc=1/间接≥1/checked=$((N60_C1_K0 + 1)) ⇒ 删除后 rc=0/violations=0/checked=${N60_C1_K0}"
+else
+  ko "TC-I-1（AC-1/AC-2）失败项数=${N60_BAD1} → 对照片{构建 rc=${N60_C1_MK},rc=${N60_C1_R0},violations=${N60_C1_V0},checked=${N60_C1_K0}（期望 15）,间接=${N60_C1_I0}} ｜ 副本=${N60_C1}"
+fi
+if [ "${N60_BAD1}" -eq 0 ]; then
+  rm -rf "${N60_T1}" 2>/dev/null || true
+  printf '        · TC-I-1 失败项数=0 ⇒ 已清理临时目录 %s；检查器**只读**，真实 HOME 未参与任何命令\n' "${N60_T1}"
+else
+  printf '        · TC-I-1 失败项数=%s ⇒ 保留临时目录供诊断：%s\n' "${N60_BAD1}" "${N60_T1}"
+fi
+
+# ---------------------------------------------------------------- TC-I-2（AC-3/AC-4 不假红 + 基线硬值 + fail-closed）
+CASE="TC-I-2（AC-3/AC-4·不假红 + 本仓基线硬值 + 三类安全写法 + fail-closed）"
+printf '\n===== %s：① 本仓 rc=0 且 violations=0/checked=15（逐值硬断言）② 副本三类排除形态（重赋值后安全写 / 同名跨函数 / 前缀拆分）⇒ **必须 rc=0** ③ 探针鉴别力自证（对照片 0 vs 真值 ≥1）④ 检查器置于无「../scripts」处 ⇒ rc=2（**不得**与 rc=1 混同）=====\n' "${CASE}"
+N60_T2="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n60b.XXXXXX")"
+N60_BAD2=0
+# ① 本仓逐值硬基线（AC-3①）
+N60_R_O=""
+N60_R_RC=0
+N60_R_O="$(bash "${ROOT_DIR}/scripts/check-no-global-writes.sh" 2>&1)" || N60_R_RC=$?
+N60_R_V="$(n60_num "$(n60_field "${N60_R_O}" violations)")"
+N60_R_K="$(n60_num "$(n60_field "${N60_R_O}" checked)")"
+N60_R_I="$(n60_cnt "${N60_R_O}" '间接')"
+printf '        · ① 本仓 「bash scripts/check-no-global-writes.sh」：rc=%s（**硬断言 0**）｜ violations=%s（**硬断言 0**）｜ checked=%s（**硬断言 15**）｜ 「间接」命中=%s（期望 0）｜ 原始汇总行：%s\n' \
+  "${N60_R_RC}" "${N60_R_V}" "${N60_R_K}" "${N60_R_I}" "$(printf '%s\n' "${N60_R_O}" | LC_ALL=C grep -F 'NO-GLOBAL-WRITES SUMMARY' | tail -n 1)"
+if [ "${N60_R_RC}" -ne 0 ] || [ "${N60_R_V}" -ne 0 ] || [ "${N60_R_K}" -ne 15 ] || [ "${N60_R_I}" -ne 0 ]; then
+  N60_BAD2=$((N60_BAD2 + 1))
+  printf '        · ① FAIL（fail-closed：打印真实值）rc=%s violations=%s checked=%s 间接=%s（期望 0/0/15/0）\n' \
+    "${N60_R_RC}" "${N60_R_V}" "${N60_R_K}" "${N60_R_I}"
+fi
+# ② 副本内三类安全写法 ⇒ 必须 rc=0（AC-3⑤，本 Issue 的**核心回归**：不得假红）
+N60_C2="${N60_T2}/copy2"
+N60_C2_MK=0
+n60_copy "${N60_C2}" || N60_C2_MK=$?
+printf '%s\n' "D=\"${N60_L_HOME}\"" "D=\"/tmp/x\"" "printf x ${N60_GT} \"\$D/f\"" >"${N60_C2}/scripts/zz-i60-safe1.sh"
+printf '%s\n' "f_setup() { D=\"${N60_L_HOME}\"; }" "f_out() { local D=\"\$1\"; printf x ${N60_GT} \"\$D/out\"; }" >"${N60_C2}/scripts/zz-i60-safe2.sh"
+printf '%s\n' "X=\"\$HOME\"" "D=\"\$X${N60_PI}\"" "printf x ${N60_GT} \"\$D/hack\"" >"${N60_C2}/scripts/zz-i60-safe3.sh"
+N60_S_O=""
+N60_S_RC=0
+N60_S_O="$(n60_run "${N60_C2}")" || N60_S_RC=$?
+N60_S_V="$(n60_num "$(n60_field "${N60_S_O}" violations)")"
+N60_S_K="$(n60_num "$(n60_field "${N60_S_O}" checked)")"
+N60_S_I="$(n60_cnt "${N60_S_O}" '间接')"
+printf '        · ② 副本 + 三类排除形态（safe1 重赋值后安全写 / safe2 同名跨函数 / safe3 前缀拆分）：构建 rc=%s ⇒ rc=%s（**期望 0**）｜ violations=%s（期望 0 ⇒ 不假红）｜ checked=%s（期望 %s = 对照片 %s + 3 ⇒ 三个文件**确实被扫到**）｜ 「间接」命中=%s（期望 0）\n' \
+  "${N60_C2_MK}" "${N60_S_RC}" "${N60_S_V}" "${N60_S_K}" "$((N60_R_K + 3))" "${N60_R_K}" "${N60_S_I}"
+printf '        · safe3（前缀拆分，§1.2 排除清单第 4 项）的语义：检查器**不覆盖** ⇒ 要求 rc=0 只表示「**不得**变成假红」，**不**表示该写法无害；本 Issue **不**声称已穷尽（AC-7）\n'
+if [ "${N60_C2_MK}" -ne 0 ] || [ "${N60_S_RC}" -ne 0 ] || [ "${N60_S_V}" -ne 0 ] || [ "${N60_S_K}" -ne "$((N60_R_K + 3))" ] || [ "${N60_S_I}" -ne 0 ]; then
+  N60_BAD2=$((N60_BAD2 + 1))
+  printf '        · ② FAIL（fail-closed：打印真实值）构建 rc=%s rc=%s violations=%s checked=%s 间接=%s ｜ 副本=%s ｜ 检查器输出前 5 行：\n' \
+    "${N60_C2_MK}" "${N60_S_RC}" "${N60_S_V}" "${N60_S_K}" "${N60_S_I}" "${N60_C2}"
+  printf '%s\n' "${N60_S_O}" | head -5
+fi
+# ③ 探针鉴别力自证：对照片（= ②的副本，0 命中）vs 真值（同一副本注入 ①类 ⇒ ≥1）
+N60_P_F="${N60_C2}/scripts/zz-i60-probe.sh"
+printf '%s\n' "D=\"${N60_L_HOME}\"" "printf x ${N60_GT} \"\$D/hack\"" >"${N60_P_F}"
+N60_P_O=""
+N60_P_RC=0
+N60_P_O="$(n60_run "${N60_C2}")" || N60_P_RC=$?
+N60_P_I="$(n60_cnt "${N60_P_O}" '间接')"
+rm -f "${N60_P_F}"
+N60_Q_O=""
+N60_Q_RC=0
+N60_Q_O="$(n60_run "${N60_C2}")" || N60_Q_RC=$?
+N60_Q_I="$(n60_cnt "${N60_Q_O}" '间接')"
+printf '        · ③ 探针鉴别力自证：对照片「间接」=%s（期望 0）｜真值（同一副本 + ②类注入文件）=%s（期望 ≥1）⇒ 二者%s ｜ 真值 rc=%s（期望 1）｜ 移除后「间接」=%s（期望 0）rc=%s（期望 0）\n' \
+  "${N60_S_I}" "${N60_P_I}" "$([ "${N60_S_I}" -ne "${N60_P_I}" ] && printf '不同 ⇒ 有鉴别力' || printf '相同 ⇒ 无鉴别力')" \
+  "${N60_P_RC}" "${N60_Q_I}" "${N60_Q_RC}"
+if [ "${N60_S_I}" -ne 0 ] || [ "${N60_P_I}" -lt 1 ] || [ "${N60_S_I}" -eq "${N60_P_I}" ] || [ "${N60_P_RC}" -ne 1 ] || [ "${N60_Q_I}" -ne 0 ] || [ "${N60_Q_RC}" -ne 0 ]; then
+  N60_BAD2=$((N60_BAD2 + 1))
+fi
+# ④ fail-closed：检查器置于**没有「../scripts」**的位置 ⇒ rc=2（与 rc=1 不混同）
+N60_BARE="${N60_T2}/bare"
+mkdir -p "${N60_BARE}"
+cp "${ROOT_DIR}/scripts/check-no-global-writes.sh" "${N60_BARE}/check-no-global-writes.sh"
+N60_BSRC=0
+[ -d "${N60_T2}/scripts" ] && N60_BSRC=1
+N60_B_OUT=""
+N60_B_RC=0
+N60_B_OUT="$(bash "${N60_BARE}/check-no-global-writes.sh" 2>&1)" || N60_B_RC=$?
+N60_B_V="$(n60_num "$(n60_field "${N60_B_OUT}" violations)")"
+N60_B_K="$(n60_num "$(n60_field "${N60_B_OUT}" checked)")"
+N60_B_ERR="$(n60_cnt "${N60_B_OUT}" '扫描面缺失')"
+printf '        · ④ fail-closed：检查器置于 %s（其父目录 %s 下 scripts 目录存在？=%s，**期望 0**）⇒ rc=%s（**期望 2**，且 ≠1、≠0）｜ violations=%s（期望 0 ⇒ 证明 rc=2 由 fail-closed 而非违规产生）｜ checked=%s ｜ 输出含「扫描面缺失」=%s（期望 ≥1）\n' \
+  "${N60_BARE}" "${N60_T2}" "${N60_BSRC}" "${N60_B_RC}" "${N60_B_V}" "${N60_B_K}" "${N60_B_ERR}"
+if [ "${N60_BSRC}" -ne 0 ] || [ "${N60_B_RC}" -ne 2 ] || [ "${N60_B_RC}" -eq 1 ] || [ "${N60_B_V}" -ne 0 ] || [ "${N60_B_ERR}" -lt 1 ]; then
+  N60_BAD2=$((N60_BAD2 + 1))
+  printf '        · ④ FAIL（fail-closed ≠ 违规）父含 scripts=%s rc=%s violations=%s checked=%s 扫描面缺失命中=%s\n' \
+    "${N60_BSRC}" "${N60_B_RC}" "${N60_B_V}" "${N60_B_K}" "${N60_B_ERR}"
+fi
+if [ "${N60_BAD2}" -eq 0 ]; then
+  ok "TC-I-2（AC-3/AC-4）不假红 + 基线硬值 + fail-closed 齐备：本仓 rc=${N60_R_RC}/violations=${N60_R_V}/checked=${N60_R_K}（逐值硬断言）｜ 三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）rc=${N60_S_RC} violations=${N60_S_V} checked=${N60_S_K}（=$((N60_R_K + 3)) ⇒ 三个文件确实被扫）｜ 探针对照片 ${N60_S_I} vs 真值 ${N60_P_I}（不同 ⇒ 有鉴别力）｜ 无 ../scripts ⇒ rc=${N60_B_RC}（≠1）「扫描面缺失」=${N60_B_ERR}"
+else
+  ko "TC-I-2（AC-3/AC-4）失败项数=${N60_BAD2} → 本仓{rc=${N60_R_RC},violations=${N60_R_V},checked=${N60_R_K}（期望 15）,间接=${N60_R_I}} ｜ 安全写法副本{构建 rc=${N60_C2_MK},rc=${N60_S_RC},violations=${N60_S_V},checked=${N60_S_K}（期望 $((N60_R_K + 3))）,间接=${N60_S_I}} ｜ 探针{对照片 ${N60_S_I} vs 真值 ${N60_P_I},真值 rc=${N60_P_RC},移除后 ${N60_Q_I}/${N60_Q_RC}} ｜ fail-closed{父含 scripts=${N60_BSRC},rc=${N60_B_RC},violations=${N60_B_V},checked=${N60_B_K},扫描面缺失=${N60_B_ERR}}"
+fi
+if [ "${N60_BAD2}" -eq 0 ]; then
+  rm -rf "${N60_T2}" 2>/dev/null || true
+  printf '        · TC-I-2 失败项数=0 ⇒ 已清理临时目录 %s；检查器**只读**，真实 HOME 与全局标准目录均未参与任何命令\n' "${N60_T2}"
+else
+  printf '        · TC-I-2 失败项数=%s ⇒ 保留临时目录供诊断：%s\n' "${N60_BAD2}" "${N60_T2}"
+fi
+
 # ════════════ TC-S-1 / TC-S-2：Issue #59「第 5 要素」（哈希/行号快照断言文件的自动格式化处置）════════════
 # 背景（Issue #59 §1.1 / §4）：TY-1 在 `docs/agents/workflow.md` 的**既有**小节
 #   `### 提交后自动格式化的处置（强制）` = **锚 A**（终止锚 = 下一个 `## `，实测
@@ -2867,6 +3097,7 @@ printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分�
 printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
 printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
+printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=15 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
