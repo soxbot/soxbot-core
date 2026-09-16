@@ -2556,6 +2556,300 @@ else
   printf '        · TC-W 组失败项数=%s ⇒ 保留临时目录供诊断：%s（隔离 HOME：%s）；真实 ~/.pi/agent 未参与任何命令\n' "${N57_WBAD}" "${N57_TMP}" "${N57_H}"
 fi
 
+# ════════════ TC-S-1 / TC-S-2：Issue #59「第 5 要素」（哈希/行号快照断言文件的自动格式化处置）════════════
+# 背景（Issue #59 §1.1 / §4）：TY-1 在 `docs/agents/workflow.md` 的**既有**小节
+#   `### 提交后自动格式化的处置（强制）` = **锚 A**（终止锚 = 下一个 `## `，实测
+#   `## 5. 阶段交付物清单（DoD）`）内**追加第 5 要素**（快照断言文件上的两种处置 + 优先级/时序）。
+#   AC-4：把「条款存在」钉成 **锚 A 区间内的关键词计数** —— K 七词 + K2 四词 + K3 三串 = **13 项**，
+#         每词 ≥1 才 PASS（**改前基线 13 项全为 0** ⇒ 断言非恒真）；并**自证探针有鉴别力**
+#         （对照片 0 命中）且 **fail-closed**（文件缺失 / 锚缺失 / 区间为空 / 词项为空 ⇒ 立即 FAIL，
+#         绝不把「区间空 ⇒ 计数 0」当通过，也不静默跳过）。
+#   AC-5：**反向**断言 —— 条款正文**不得**进 `docs/agents/AGENTS.global.md`（K3 三串 0 命中），
+#         且同一组特征串在 `workflow.md`（含锚 A 区间内）必须 ≥1（否则「0 命中」无鉴别力）。
+#
+# ★★ 区间抽取**一律** `sed -n '/起/,/止/p'`，**禁** `awk '/起/,/止/'`：终止锚也能匹配起始行时
+#    （例如起 `^### X`、止 `^## `）BSD awk 会把区间截断成 1 行 ⇒ 计数假 0（本仓实测过 1 行 vs 21 行）。
+#    故锚点字符串内**不得出现 `/`**（sed 以 `/` 为定界符）。
+#
+# 三条纪律（与 TC-F-4/F-5、TC-N-1/N-2 同款）：
+#   1) 变量引用一律 `${VAR}` 定界（scripts/check-locale-robust.sh）；
+#   2) 探针须**自证有鉴别力**（对照片 0 命中 vs 真值 ≥1，且二者必须不同）；
+#   3) 计数为 0 / 文件缺失 / 锚缺失 / 区间为空时**打印真实值**并判 FAIL，绝不静默降级。
+# 位置说明：本文件按 Issue 顺序追加分组，故 #59 紧随 #57（TC-W）之后、SUMMARY 之前。
+WF59="${ROOT_DIR}/docs/agents/workflow.md"
+AG59="${ROOT_DIR}/docs/agents/AGENTS.global.md"
+
+# 锚 A（第 5 要素所在小节）与终止锚（下一个 `## `）
+N59_TITLE='^### 提交后自动格式化的处置'
+N59_START='^### 提交后自动格式化的处置'
+N59_END='^## 5\. 阶段交付物清单'
+# 对照片特征串：**必然不存在**于本仓库任何流程文档（用于「探针有鉴别力」的「无」侧）
+N59_ABSENT='__N59_ABSENT_PROBE__'
+# fail-closed 自证用：**不存在**的文件 / **不存在**的锚
+N59_NOFILE="${ROOT_DIR}/docs/agents/__N59_ABSENT_FILE__.md"
+N59_NOANCHOR='^### __N59_ABSENT_ANCHOR__'
+
+# K（7 词）/ K2（4 词）/ K3（3 串）——**每行一个**（含 `-` 与空格的串不做词拆分）
+N59_K='快照断言
+sha256
+行号
+同提交
+重核
+self-sha256
+MX_SPEC'
+N59_K2='适用对象
+快照断言
+threat-matrix
+TC-26'
+N59_K3='以本要素为准
+同一专用提交
+不产生提交'
+
+n59_num() { # $1=任意字符串 → stdout=非负整数（非法/空 → 0；判定在外层，绝不静默）
+  case "${1:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "${1}" ;;
+  esac
+}
+
+n59_count_file() { # $1=文件 $2=ERE → stdout=命中行数（文件缺失 → 0）
+  local n
+  n="$(grep -c -E -- "${2}" "${1}" 2>/dev/null || true)"
+  n59_num "${n}"
+}
+
+n59_count_file_lit() { # $1=文件 $2=字面子串（-F）→ stdout=命中行数（文件缺失 → 0）
+  local n
+  n="$(grep -c -F -- "${2}" "${1}" 2>/dev/null || true)"
+  n59_num "${n}"
+}
+
+n59_count_text() { # $1=文本 $2=字面子串（-F）→ stdout=命中行数
+  local n
+  n="$(printf '%s\n' "${1}" | grep -c -F -- "${2}" 2>/dev/null || true)"
+  n59_num "${n}"
+}
+
+n59_nonempty() { # $1=文本 → stdout=非空行数（空文本 → 0）
+  local n
+  n="$(printf '%s\n' "${1}" | sed -e '/^$/d' | grep -c '' || true)"
+  n59_num "${n}"
+}
+
+n59_region() { # $1=文件 $2=起始锚 $3=终止锚 → stdout=区间文本（★ sed，**禁 awk**）
+  sed -n "/${2}/,/${3}/p" "${1}" 2>/dev/null || true
+}
+
+n59_field() { # $1=探针输出 $2=数值字段名（title/end/region/ctrl/keysum/zeros/kw_n/rc）→ stdout=数值
+  printf '%s\n' "${1}" | sed -n "s/.*${2}=\([0-9][0-9]*\).*/\1/p" | tail -n 1
+}
+
+n59_hits() { # $1=探针输出 → stdout=`hits=` 字段原文（每词真实计数，失败诊断用）
+  printf '%s\n' "${1}" | sed -n 's/.*hits=\(.*\) rc=[0-9][0-9]*.*/\1/p' | tail -n 1
+}
+
+# 单组探针：stdout = 诊断行（含**每个词的真实计数**）+ 机器行
+#   `N59PROBE group=… title=… end=… region=… ctrl=… keysum=… zeros=… kw_n=… hits=… rc=…`
+#   rc=0 ⇒ 文件存在 ∧ 标题锚存在 ∧ 终止锚存在 ∧ 区间非空 ∧ 每词 ≥1 ∧ 对照片 0 命中 ∧ 词项 ≥1
+n59_probe() { # $1=组名 $2=关键词清单（每行一个）[$3=文件 $4=标题锚 $5=起始锚 $6=终止锚]
+  local name="${1}" keys="${2}" file="${3:-${WF59}}" title="${4:-${N59_TITLE}}" start="${5:-${N59_START}}" end="${6:-${N59_END}}"
+  local title_n end_n region region_n ctrl_n kw n keysum zeros kw_n bad kwhits zeros_list
+  bad=0
+  keysum=0
+  zeros=0
+  kw_n=0
+  kwhits=""
+  zeros_list=""
+  if [ ! -f "${file}" ]; then
+    printf '        · 组 %s FAIL：锚缺失（文件不存在：%s）\n' "${name}" "${file}"
+    printf 'N59PROBE group=%s title=0 end=0 region=0 ctrl=0 keysum=0 zeros=0 kw_n=0 hits= rc=1\n' "${name}"
+    return 1
+  fi
+  title_n="$(n59_count_file "${file}" "${title}")"
+  end_n="$(n59_count_file "${file}" "${end}")"
+  # ★ 区间抽取：sed（**不是** awk；见上文陷阱说明）
+  region="$(n59_region "${file}" "${start}" "${end}")"
+  region_n="$(n59_nonempty "${region}")"
+  ctrl_n="$(n59_count_text "${region}" "${N59_ABSENT}")"
+  while IFS= read -r kw; do
+    [ -n "${kw}" ] || continue
+    kw_n=$((kw_n + 1))
+    n="$(n59_count_text "${region}" "${kw}")"
+    kwhits="${kwhits}${kw}=${n} "
+    keysum=$((keysum + n))
+    if [ "${n}" -lt 1 ]; then
+      zeros=$((zeros + 1))
+      zeros_list="${zeros_list}${kw} "
+    fi
+  done <<N59_KW_EOF
+${keys}
+N59_KW_EOF
+  printf '        · 组 %s：标题锚命中=%s ｜ 终止锚命中=%s ｜ 区间非空行数=%s ｜ 词项=%s ｜ **每词真实计数**：%s\n' \
+    "${name}" "${title_n}" "${end_n}" "${region_n}" "${kw_n}" "${kwhits}"
+  printf '        · 组 %s：对照片 `%s` 同区间命中=%s（期望 0）\n' "${name}" "${N59_ABSENT}" "${ctrl_n}"
+  if [ "${title_n}" -lt 1 ]; then
+    printf '        · 组 %s FAIL：锚缺失（标题锚 [%s] 在 %s 命中 %s 次）\n' "${name}" "${title}" "${file}" "${title_n}"
+    bad=1
+  fi
+  if [ "${end_n}" -lt 1 ]; then
+    printf '        · 组 %s FAIL：锚缺失（终止锚 [%s] 在 %s 命中 %s 次 ⇒ 区间会一路取到文件尾）\n' "${name}" "${end}" "${file}" "${end_n}"
+    bad=1
+  fi
+  if [ "${region_n}" -lt 1 ]; then
+    printf '        · 组 %s FAIL：锚缺失/区间为空（[%s] → [%s] 非空行 %s 行）\n' "${name}" "${start}" "${end}" "${region_n}"
+    bad=1
+  fi
+  if [ "${kw_n}" -lt 1 ]; then
+    printf '        · 组 %s FAIL：词清单为空（0 项 ⇒ 断言会恒真，必须 FAIL）\n' "${name}"
+    bad=1
+  fi
+  if [ "${zeros}" -gt 0 ]; then
+    printf '        · 组 %s FAIL：计数为 0 的词 %s 项：%s（真实计数见上）\n' "${name}" "${zeros}" "${zeros_list}"
+    bad=1
+  fi
+  if [ "${ctrl_n}" -ne 0 ]; then
+    printf '        · 组 %s FAIL：对照片 `%s` 命中 %s 次（期望 0 ⇒ 探针恒真）\n' "${name}" "${N59_ABSENT}" "${ctrl_n}"
+    bad=1
+  fi
+  printf 'N59PROBE group=%s title=%s end=%s region=%s ctrl=%s keysum=%s zeros=%s kw_n=%s hits=%s rc=%s\n' \
+    "${name}" "${title_n}" "${end_n}" "${region_n}" "${ctrl_n}" "${keysum}" "${zeros}" "${kw_n}" "${kwhits}" "${bad}"
+  if [ "${bad}" -ne 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+CASE="TC-S-1（AC-4·锚 A 区间 K/K2/K3 共 13 词计数 ≥1）"
+printf '\n===== %s：锚 A 标题 + 终止锚存在 ｜ 区间内 K(7)+K2(4)+K3(3)=13 词各 ≥1 ｜ 对照片 0 命中 =====\n' "${CASE}"
+printf "        · 区间抽取（★ 一律 sed，**禁 awk**）：sed -n '/%s/,/%s/p' docs/agents/workflow.md\n" "${N59_START}" "${N59_END}"
+N59_GNAMES=(K K2 K3)
+N59_GKEYS=("${N59_K}" "${N59_K2}" "${N59_K3}")
+N59_GEXPECT=(7 4 3)
+N59_GN=3
+N59_GI=0
+N59_TITLE_N=0
+N59_END_N=0
+N59_REGION_N=0
+N59_KWN=0
+N59_KEYSUM=0
+N59_ZEROS=0
+N59_CTRL=0
+N59_BADRC=0
+N59_HITS_ALL=""
+while [ "${N59_GI}" -lt "${N59_GN}" ]; do
+  N59_GRC=0
+  N59_GOUT="$(n59_probe "${N59_GNAMES[${N59_GI}]}" "${N59_GKEYS[${N59_GI}]}")" || N59_GRC=$?
+  printf '%s\n' "${N59_GOUT}"
+  N59_GT="$(n59_field "${N59_GOUT}" title)"
+  N59_GE="$(n59_field "${N59_GOUT}" end)"
+  N59_GR="$(n59_field "${N59_GOUT}" region)"
+  N59_GC="$(n59_field "${N59_GOUT}" ctrl)"
+  N59_GK="$(n59_field "${N59_GOUT}" keysum)"
+  N59_GZ="$(n59_field "${N59_GOUT}" zeros)"
+  N59_GW="$(n59_field "${N59_GOUT}" kw_n)"
+  N59_GEXP="${N59_GEXPECT[${N59_GI}]}"
+  N59_HITS_ALL="${N59_HITS_ALL}${N59_GNAMES[${N59_GI}]}{$(n59_hits "${N59_GOUT}")}"
+  if [ "${N59_GI}" -eq 0 ]; then
+    N59_TITLE_N="${N59_GT}"
+    N59_END_N="${N59_GE}"
+    N59_REGION_N="${N59_GR}"
+  fi
+  N59_KWN=$((N59_KWN + N59_GW))
+  N59_KEYSUM=$((N59_KEYSUM + N59_GK))
+  N59_ZEROS=$((N59_ZEROS + N59_GZ))
+  N59_CTRL=$((N59_CTRL + N59_GC))
+  if [ "${N59_GRC}" -ne 0 ] || [ "${N59_GW}" -ne "${N59_GEXP}" ]; then
+    N59_BADRC=$((N59_BADRC + 1))
+  fi
+  N59_GI=$((N59_GI + 1))
+  N59_HITS_ALL="${N59_HITS_ALL} "
+done
+# 「13 词」= **去重后 13 个词**（K7 + K2 4 + K3 3 = **14 个条目**；`快照断言` 在 K 与 K2 中**各计一次**
+#   ⇒ 条目数 14、去重数 13）。两者**均硬断言**，不用任何一边掩盖另一边。
+N59_ENTRIES_EXP=14
+N59_UNIQUE_EXP=13
+N59_UNIQUE_N="$(printf '%s\n%s\n%s\n' "${N59_K}" "${N59_K2}" "${N59_K3}" | sed -e '/^$/d' | LC_ALL=C sort -u | grep -c '' || true)"
+N59_UNIQUE_N="$(n59_num "${N59_UNIQUE_N}")"
+N59_DESC="title=${N59_TITLE_N} end=${N59_END_N} region=${N59_REGION_N} kw_n=${N59_KWN}(期望 ${N59_ENTRIES_EXP}=7+4+3) uniq=${N59_UNIQUE_N}(期望 ${N59_UNIQUE_EXP}) keysum=${N59_KEYSUM} zeros=${N59_ZEROS} ctrl=${N59_CTRL}(期望 0) bad_rc=${N59_BADRC}(期望 0)｜${N59_HITS_ALL}"
+printf '        · 合计：%s\n' "${N59_DESC}"
+if [ "${N59_BADRC}" -ne 0 ] || [ "${N59_KWN}" -ne "${N59_ENTRIES_EXP}" ] || [ "${N59_UNIQUE_N}" -ne "${N59_UNIQUE_EXP}" ] ||
+  [ "${N59_ZEROS}" -ne 0 ] || [ "${N59_CTRL}" -ne 0 ] ||
+  [ "${N59_TITLE_N}" -lt 1 ] || [ "${N59_END_N}" -lt 1 ] || [ "${N59_REGION_N}" -lt 1 ]; then
+  ko "TC-S-1（AC-4）锚 A 区间 K/K2/K3 词计数未按预期（fail-closed）→ 实际值：${N59_DESC}"
+else
+  ok "TC-S-1（AC-4）锚 A 存在（标题 ${N59_TITLE_N} / 终止 ${N59_END_N}）且区间 ${N59_REGION_N} 行内 K7+K2-4+K3-3 = ${N59_ENTRIES_EXP} 条目（去重 ${N59_UNIQUE_N}=13 词）全部 ≥1（计数合计 ${N59_KEYSUM}）；对照片「${N59_ABSENT}」命中 ${N59_CTRL}=0 ⇒ 非恒真；组失败数=${N59_BADRC}"
+fi
+
+CASE="TC-S-2（AC-5·反向断言 + 探针鉴别力自证 + fail-closed 自证）"
+printf '\n===== %s：K3 三串在 docs/agents/AGENTS.global.md 必须 0 命中；同串在 workflow.md 必须 ≥1；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」=====\n' "${CASE}"
+N59_Y2_BAD=0
+N59_AG_EXIST=0
+[ -f "${AG59}" ] && N59_AG_EXIST=1
+N59_AG_TOTAL=0
+N59_WF_TOTAL=0
+N59_AG_LIST=""
+N59_WF_LIST=""
+printf '        · 反向断言目标文件 `%s` 存在=%s（期望 1）；**文件不存在时计数必然退化为 0（假绿）** ⇒ 显式判 FAIL\n' "${AG59}" "${N59_AG_EXIST}"
+if [ "${N59_AG_EXIST}" -ne 1 ]; then
+  N59_Y2_BAD=$((N59_Y2_BAD + 1))
+fi
+N59_K3_ARR=()
+N59_K3_N=0
+while IFS= read -r N59_ONE; do
+  [ -n "${N59_ONE}" ] || continue
+  N59_K3_ARR[${N59_K3_N}]="${N59_ONE}"
+  N59_K3_N=$((N59_K3_N + 1))
+done <<N59_K3_EOF
+${N59_K3}
+N59_K3_EOF
+N59_REGION_A="$(n59_region "${WF59}" "${N59_START}" "${N59_END}")"
+N59_K3I=0
+while [ "${N59_K3I}" -lt "${N59_K3_N}" ]; do
+  N59_STR="${N59_K3_ARR[${N59_K3I}]}"
+  N59_AGH="$(n59_count_file_lit "${AG59}" "${N59_STR}")"
+  N59_WFH="$(n59_count_file_lit "${WF59}" "${N59_STR}")"
+  N59_WFRH="$(n59_count_text "${N59_REGION_A}" "${N59_STR}")"
+  N59_AG_TOTAL=$((N59_AG_TOTAL + N59_AGH))
+  N59_WF_TOTAL=$((N59_WF_TOTAL + N59_WFH))
+  N59_AG_LIST="${N59_AG_LIST}${N59_STR}=${N59_AGH} "
+  N59_WF_LIST="${N59_WF_LIST}${N59_STR}=${N59_WFH} "
+  printf '        · 特征串 `%s`：AGENTS.global.md 命中=%s（期望 0）｜ workflow.md 命中=%s（期望 ≥1）｜ 其中锚 A 区间内=%s（期望 ≥1）\n' \
+    "${N59_STR}" "${N59_AGH}" "${N59_WFH}" "${N59_WFRH}"
+  if [ "${N59_AGH}" -ne 0 ] || [ "${N59_WFH}" -lt 1 ] || [ "${N59_WFRH}" -lt 1 ]; then
+    N59_Y2_BAD=$((N59_Y2_BAD + 1))
+  fi
+  N59_K3I=$((N59_K3I + 1))
+done
+N59_DISC="$(printf 'AGENTS.global.md 合计=%s（期望 0）vs workflow.md 合计=%s（期望 ≥3）⇒ %s' \
+  "${N59_AG_TOTAL}" "${N59_WF_TOTAL}" "$([ "${N59_AG_TOTAL}" != "${N59_WF_TOTAL}" ] && printf '不同 ⇒ 有鉴别力' || printf '相同 ⇒ 无鉴别力')")"
+printf '        · 探针鉴别力自证：%s\n' "${N59_DISC}"
+printf '        · 逐串实测：AG[%s] WF[%s]\n' "${N59_AG_LIST}" "${N59_WF_LIST}"
+if [ "${N59_AG_TOTAL}" -ne 0 ] || [ "${N59_WF_TOTAL}" -lt 3 ] || [ "${N59_AG_TOTAL}" = "${N59_WF_TOTAL}" ]; then
+  N59_Y2_BAD=$((N59_Y2_BAD + 1))
+fi
+# fail-closed 自证①：**文件不存在** ⇒ 同一探针必须 rc≠0 且打印「锚缺失」（否则「0 命中」可被缺失文件伪造）
+N59_FC1_RC=0
+N59_FC1_OUT="$(n59_probe 'Y59-FC-FILE' "${N59_K3}" "${N59_NOFILE}")" || N59_FC1_RC=$?
+printf '%s\n' "${N59_FC1_OUT}"
+N59_FC1_HIT="$(n59_count_text "${N59_FC1_OUT}" '锚缺失')"
+# fail-closed 自证②：**锚不存在** ⇒ 同上，并须打印「区间为空」（区间不得退化为「计数 0 ⇒ 通过」）
+N59_FC2_RC=0
+N59_FC2_OUT="$(n59_probe 'Y59-FC-ANCHOR' "${N59_K3}" "${WF59}" "${N59_NOANCHOR}" "${N59_NOANCHOR}" "${N59_END}")" || N59_FC2_RC=$?
+printf '%s\n' "${N59_FC2_OUT}"
+N59_FC2_HIT="$(n59_count_text "${N59_FC2_OUT}" '锚缺失')"
+N59_FC2_EMPTY="$(n59_count_text "${N59_FC2_OUT}" '区间为空')"
+printf '        · fail-closed 自证实际值：文件不存在（%s）→ rc=%s（期望 ≠0）「锚缺失」行=%s（期望 ≥1）｜ 锚不存在（%s）→ rc=%s（期望 ≠0）「锚缺失」=%s（≥1）「区间为空」=%s（≥1）\n' \
+  "${N59_NOFILE}" "${N59_FC1_RC}" "${N59_FC1_HIT}" "${N59_NOANCHOR}" "${N59_FC2_RC}" "${N59_FC2_HIT}" "${N59_FC2_EMPTY}"
+if [ "${N59_FC1_RC}" -eq 0 ] || [ "${N59_FC1_HIT}" -lt 1 ] || [ "${N59_FC2_RC}" -eq 0 ] ||
+  [ "${N59_FC2_HIT}" -lt 1 ] || [ "${N59_FC2_EMPTY}" -lt 1 ]; then
+  N59_Y2_BAD=$((N59_Y2_BAD + 1))
+fi
+if [ "${N59_Y2_BAD}" -eq 0 ]; then
+  ok "TC-S-2（AC-5）K3 三串未进 AGENTS.global.md（合计命中 ${N59_AG_TOTAL}=0）且同串在 workflow.md 合计 ${N59_WF_TOTAL}（≥3）⇒ 探针有鉴别力；fail-closed 自证成立（文件不存在 rc=${N59_FC1_RC}≠0「锚缺失」${N59_FC1_HIT} 行；锚不存在 rc=${N59_FC2_RC}≠0「锚缺失」${N59_FC2_HIT} 行「区间为空」${N59_FC2_EMPTY} 行）"
+else
+  ko "TC-S-2（AC-5）失败（失败项数=${N59_Y2_BAD}）→ 文件存在=${N59_AG_EXIST}；${N59_DISC}；逐串 AG[${N59_AG_LIST}] WF[${N59_WF_LIST}]；fail-closed 自证 rc=${N59_FC1_RC}/${N59_FC2_RC}「锚缺失」=${N59_FC1_HIT}/${N59_FC2_HIT}「区间为空」=${N59_FC2_EMPTY}"
+fi
+
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
@@ -2571,6 +2865,7 @@ printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 �
 printf '      TC-F-4/F-5（Issue #47 提交后自动格式化纪律：workflow.md 五项 + git-conventions.md porcelain 计数 ≥1；AGENTS.global.md 反向 0 命中且探针非恒真）\n'
 printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分支`/`git branch` 计数 ≥1；临时仓库仅 main ⇒ [OK] / 增一分支 ⇒ [WARN]，两场景均 rc=0；脚本内 ls-remote/fetch/gh 合计 0 命中且探针对照片 ≥1）\n'
 printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
+printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
