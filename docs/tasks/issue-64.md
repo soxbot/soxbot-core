@@ -194,8 +194,6 @@ NEGATIVE TESTS SUMMARY  passed=133 failed=0 skipped=0
 | **S6**（`test-acceptor`） | **✅ 完成（B/83）** | 见上方 S6 行（替代模型 `MiniMax-M2.7` + 效力披露 + 主 Agent 对 D-1 的订正） |
 | **S7**（`pr-reviewer` · **glm-5.3**） | **✅ APPROVE** | 0 blocker / 0 major / **1 minor** / 2 nit ⇒ **全部整改**（`9e9ca4f`）。minor：§9.2 陈旧现在时（切分不引号感知 ⇒ 误 kill）与 (G) 改判决矛盾 ⇒ **已修**，并**顺带清 §9.4「S5 须复测」等同病种残留**；nit：PR 描述措辞 + Issue 正文 §5 的 (G) 指针 ⇒ 已处理。评审官亲跑：四注入各 `rc=1` / 三安全各 `rc=0` / 基线 `0-15-0`（0.554s）/ **AC-4 反向两形态 `rc=1`** / **`d00d125` 独立机械判等（`cmp` 逐字节相同）** / 双 locale `142/0/0` |
 | **S8**（主 Agent） | **✅ 归档** | 合并前**通读 #64 全部 11 条评论**；squash 合并 **`de0cd07`**（PR #66）；分支已删；**不递增版本、不打 tag**（S3 裁定） |
-| **S7**（`pr-reviewer`） | 待做 | — |
-| **S8**（主 Agent） | 待做 | — |
 
 ## 7. 评分台账 / 自请登记（**不掩饰**）
 
