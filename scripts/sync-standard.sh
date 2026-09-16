@@ -47,7 +47,8 @@ for arg in "$@"; do
   --list-orphans) LIST_ORPHANS=1 ;;
   *)
     if [ "${arg}" = "--allow-global-write" ]; then continue; fi
-    printf '用法: %s [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write]\n' "$0" >&2; exit 2
+    printf '用法: %s [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write]\n' "$0" >&2
+    exit 2
     ;;
   esac
 done

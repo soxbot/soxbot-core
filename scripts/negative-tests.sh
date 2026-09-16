@@ -1207,43 +1207,43 @@ rm -rf "$T23"
 # 以下期望表内的 `$v`/`$backup/`/`$CHANGED` 等必须保持**字面量**（与脚本源码逐字比对），
 # 故用单引号包裹 —— SC2016 在此为**有意为之**，非缺陷。
 # shellcheck disable=SC2016
-MX_SPEC='63|check_rel()
-65-67|-z "$v"
-93-99|nlink()
-101|assert_inside_agent()
-120|assert_ancestor_inside()
-136|rm_owned()
-138|[ -f "$f" ]
-139|assert_inside_agent "$f"
-149-151|manifest_dsts()
-164|manifest 条目（uninstall）
-205-207|read -r src dst
-211|check_rel "$src"
-212|check_rel "$dst"
-223|120000
-227|-L "$S"
-231|grep -qxF "$dst" "$SEEN"
-254|-d "$D"
-266|cmp -s "$S" "$D"
-287|Z9 差集
-298|LIST_ORPHANS
-377|standard-backup
-383-384|$backup/
-390|备份·孤儿
-394-395|$backup/
-408|Z9 清理
-417|-L "$D"
-421|#17 F-5
-425|nlink "$D"
-429|assert_ancestor_inside "$D"
-431|assert_inside_agent "$D"
-436|mktemp
-440|cp "$S" "$tmp"
-445|mv -f "$tmp" "$D"
-447|done <"$CHANGED"
-466|HEAD:$src
-352-353|allow_global_write
-363|危险上下文'
+MX_SPEC='64|check_rel()
+66-68|-z "$v"
+94-100|nlink()
+102|assert_inside_agent()
+121|assert_ancestor_inside()
+137|rm_owned()
+139|[ -f "$f" ]
+140|assert_inside_agent "$f"
+150-152|manifest_dsts()
+165|manifest 条目（uninstall）
+206-208|read -r src dst
+212|check_rel "$src"
+213|check_rel "$dst"
+224|120000
+228|-L "$S"
+232|grep -qxF "$dst" "$SEEN"
+255|-d "$D"
+267|cmp -s "$S" "$D"
+288|Z9 差集
+299|LIST_ORPHANS
+378|standard-backup
+384-385|$backup/
+391|备份·孤儿
+395-396|$backup/
+409|Z9 清理
+418|-L "$D"
+422|#17 F-5
+426|nlink "$D"
+430|assert_ancestor_inside "$D"
+432|assert_inside_agent "$D"
+437|mktemp
+441|cp "$S" "$tmp"
+446|mv -f "$tmp" "$D"
+448|done <"$CHANGED"
+467|HEAD:$src
+353-354|allow_global_write
+364|危险上下文'
 MX_FILE="${ROOT_DIR}/docs/principles/threat-matrix.md"
 mx_check() { # $1=matrix $2=script → 输出 "MISMATCH=n UNCOVERED=n STALE=n BASE=0|1"
   local mx="$1" sc="$2" r ln en sub refs total mism=0 unc=0 stale=0 base=0 decl act
@@ -1283,7 +1283,7 @@ fi
 
 CASE="TC-26-2（补充·防恒真）"
 mxb="$(mktemp -d)"
-sed 's/:417\([^0-9-]\)/:418\1/g' "$MX_FILE" >"$mxb/bad.md"
+sed 's/:418\([^0-9-]\)/:419\1/g' "$MX_FILE" >"$mxb/bad.md"
 mxb_out="$(mx_check "$mxb/bad.md" "$SYNC")"
 rm -rf "$mxb"
 if [ "$mxb_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then
@@ -1316,7 +1316,7 @@ fi
 
 CASE="TC-26-3-S1（补充·防恒真）"
 mxb2="$(mktemp -d)"
-sed 's/`check_rel:211`/`check_rel:999`/' "$MX_FILE" >"$mxb2/tampered.md"
+sed 's/`check_rel:212`/`check_rel:999`/' "$MX_FILE" >"$mxb2/tampered.md"
 mxs2="$(mx_self "$mxb2/tampered.md")"
 rm -rf "$mxb2"
 if [ "$mxs2" = "OK" ]; then
