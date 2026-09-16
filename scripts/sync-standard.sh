@@ -333,10 +333,10 @@ fi
 # 判据：① `PI_AGENT_DIR` 未设置/空串（判定用 `[ -z "${PI_AGENT_DIR:-}" ]`；**不用** `[ -v ]`——
 #        bash 3.2 无此一元运算符；空串经 `${VAR:-}` 回落真实目录 ⇒ 视同**未设置**）；
 #        ② 目标 = 真实全局目录（即 `${HOME}/.pi/agent`）；③ 处于链接工作区 / 非 git 上下文（无法判定）。
-# 旁路（**显式声明意图**，两种写法等价）：`SYNC_ALLOW_GLOBAL_WRITE=1` 或 `--allow-global-write`。
+# 旁路（**显式声明意图**；S7 F-3 收紧）：环境变量**必须恰为 `1`**（`=1`；`no`/`false`/`0` 等**不**放行），或命令行 `--allow-global-write`。
 # 用例：`scripts/negative-tests.sh` 的 TC-W-1（**TN-4 待补，本 Issue #57**）。
 allow_global_write=0
-if [ -n "${SYNC_ALLOW_GLOBAL_WRITE:-}" ] && [ "${SYNC_ALLOW_GLOBAL_WRITE}" != "0" ]; then
+if [ "${SYNC_ALLOW_GLOBAL_WRITE:-}" = "1" ]; then
   allow_global_write=1
 fi
 # 命令行旁路**就地**扫描：刻意不加进文件头部的参数解析循环（避免无谓行号漂移 → 威胁矩阵 §1 基准）
