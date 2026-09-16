@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# ============================================================================
+# check-no-global-writes.sh —— 「不写全局标准目录」**静态守卫**（Issue #57 / AC-3）。
+#
+# 背景：`~/.pi/agent`（可用 PI_AGENT_DIR 覆盖）是**所有项目共用**的全局标准副本。
+#   2026-09-15 的 #54 事故：评审官在临时 worktree 内做注入实验时**丢失 PI_AGENT_DIR**
+#   ⇒ 误写真实全局目录。`scripts/sync-standard.sh` 已有**运行时**守卫
+#   （危险上下文 fail-closed，见 docs/agents/standard-sync.md §3.1）；本脚本是
+#   **静态**补强：在门禁里**只读**扫描源码，看还有没有「绕过隔离、直接写死全局目录
+#   字面量」的写法，并防止「运行时守卫/ 隔离条款被静默删除」。
+#
+# 判据（全部只读；**不写任何文件**，无临时文件）：
+#   [判据 1] 扫描面 `${ROOT}/scripts/**/*.sh` 中，某**行**同时满足
+#             ① 含**全局目录字面量** L（见下）
+#             ② 含**写向量** W（见下）
+#             ③ **不含** `PI_AGENT_DIR`（= 该行没有隔离意识）
+#            ⇒ 违规，逐条打印 `文件:行号: 原因`。
+#     L（精确定义，ERE；按**子串**匹配、不要求词边界）：
+#         `\$HOME/\.pi/agent` | `~/\.pi/agent` | `/Users/[^/]*/\.pi/agent`
+#         ⇒ `$HOME/.pi/agents/...` 亦命中（`.pi/agents` 同属全局目录面）；
+#         ⇒ 注意 `scripts/standard-map.txt` 里的 `.pi/agents/...` 是**映射条目**、
+#            不是脚本，**不在扫描面内**（扫描面只有 `*.sh`）。
+#     W（精确定义，ERE；**逐项**排除误判）：
+#         · 重定向 `>` / `>>`：`(^|[^-!=<])>>?([^=]|$)`
+#           —— 前一字符为 `-`/`!`/`=`/`<` 时**不认**（避开 `if [ "${A}" != "${B}" ]`
+#              / `[[ a < b ]]` / `=>` / `->` 之类非写入写法）；
+#           —— 后随 `=` 时**不认**（避开 `>=`）。
+#           —— 说明（S6 F-3 后已更新）：`2>/dev/null`、`>&[0-9]` 这类 **fd 重定向在 W 过滤前被剥离**
+#              （它们不是"写全局目录"）；而 `cp x ~/.pi/agent/ 2>/dev/null` 仍因 `cp` 命中 W ⇒ 不削弱判据。
+#         · 命令词（**要求词边界**，避免 `scp`/`mvn`/`reinstall`/`rm-xxx` 误伤）：
+#           `(^|[^A-Za-z0-9_.-])(tee|cp|mv|rm|mkdir|install)([^A-Za-z0-9_-]|$)`
+#     **判据 1 是文本级**：间接写法（先赋值给变量、再拼接后写入）可能**漏检**
+#     —— 基线 0 违规成立，但**不能证明**"不存在任何写全局目录的路径"（静态判据固有边界）。
+#   [判据 2] `scripts/sync-standard.sh` 必须**同时**含 `危险上下文`、
+#            `SYNC_ALLOW_GLOBAL_WRITE`、`--allow-global-write`
+#            ⇒ 缺任一即违规（防**静默删除**运行时守卫）。
+#   [判据 3] `docs/agents/standard-sync.md` 必须含 `隔离`、`worktree`、`PI_AGENT_DIR`
+#            各 ≥1 ⇒ 缺任一即违规（防**文档条款退化**）。
+#
+# 退出码（**三者不得混同**；fail-closed 优先于违规：两者同时存在 → 2）：
+#   0 = 无违规；1 = **检出违规**；2 = **自身错误（fail-closed）**
+#   （扫描面缺失/为空/不可读、判据 2/3 的**目标文件**缺失或不可读、`grep` 自身失败、
+#     非法参数、"扫描面未含本脚本"等契约不成立……）。
+#   任何**非 `--help`** 的退出路径都会打印机器可读汇总行（fail-closed 也打印，rc=2）：
+#       `NO-GLOBAL-WRITES SUMMARY violations=N checked=M rc=K`
+#   `checked=M` = **实际逐行扫描**的 `*.sh` 数 = 扫描面文件数 − 自身排除数（恰为 1）。
+#   判据 2/3 属**全文件级**：违规行的行号记 `0`；命中时记**首现行号**。
+#
+# ★自指陷阱（**只排除自身这一个路径**）：本脚本位于 `scripts/` 内、且源码里**必然**
+#   出现 L 与 W 的字面量 ⇒ 会自我误报。故**仅**把「规范化为绝对路径后 == 本脚本自身
+#   路径」的**这一个**文件排除，并在输出里**显式打印该排除事实**；**不做**任何宽口径
+#   排除（例如"排除所有 `check-*.sh`"），否则守卫可被绕过。契约：自身排除数必须**恰为 1**
+#   （≠1 ⇒ fail-closed rc=2）。
+#
+# 前置：需要**整树副本**完整（ROOT = 本脚本所在目录的上一级，须同时存在
+#   `scripts/` 与 `docs/agents/standard-sync.md`）；只复制 `scripts/` 会因判据 3 目标
+#   缺失而 fail-closed（rc=2，**不是** 1）——这是**有意**的严格性。
+#
+# 纯本地：不调用 gh、不联网。bash 兼容性：只用 bash 3.2 可用特性（macOS /bin/bash）。
+# ============================================================================
+set -euo pipefail
+
+SELF_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
+ROOT="$(cd -P "${SELF_DIR}/.." >/dev/null && pwd)"
+SELF="${SELF_DIR}/$(basename "${BASH_SOURCE[0]}")"
+SCAN_DIR="${ROOT}/scripts"
+SYNC_FILE="${ROOT}/scripts/sync-standard.sh"
+DOC_FILE="${ROOT}/docs/agents/standard-sync.md"
+
+# 判据 1 的字面量集合 L 与写向量集合 W（**仅在 grep 求值时**用 LC_ALL=C；不导出）
+# shellcheck disable=SC2016  # 单引号内的 `\$HOME` 是**字面量**（grep -E 匹配源码文本，不得展开）
+L_ERE='\$HOME/\.pi/agent|~/\.pi/agent|/Users/[^/]*/\.pi/agent'
+W_ERE='(^|[^-!=<])>>?([^=]|$)|(^|[^A-Za-z0-9_.-])(tee|cp|mv|rm|mkdir|install)([^A-Za-z0-9_-]|$)'
+
+VIOLATIONS=0
+CHECKED=0
+SELF_EXCLUDED=0
+ERR=0
+
+usage() {
+  cat <<'USAGE'
+用法: bash scripts/check-no-global-writes.sh [选项]
+
+选项:
+  --help, -h   打印本帮助（**不执行扫描**，rc=0）
+  （无其他选项；无法识别的参数 ⇒ rc=2 自身错误）
+
+判据:
+  1  扫描面 <ROOT>/scripts/**/*.sh 中，某行同含「全局目录字面量 L」与「写向量 W」
+     且**不含** PI_AGENT_DIR ⇒ 违规，打印 `文件:行号: 原因`
+     L = $HOME/.pi/agent | ~/.pi/agent | /Users/*/.pi/agent
+     W = `>`/`>>`（前一字符为 -/!/=/< 或后随 = 时不认）、tee、cp、mv、rm、mkdir、install
+         （命令词要求词边界，避免 scp/mvn/reinstall 误伤）
+  2  scripts/sync-standard.sh 必须同时含 危险上下文 / SYNC_ALLOW_GLOBAL_WRITE / --allow-global-write
+  3  docs/agents/standard-sync.md 必须含 隔离 / worktree / PI_AGENT_DIR（各 >= 1）
+
+退出码:
+  0 = 无违规；1 = 检出违规；2 = 自身错误（fail-closed）——**不得混同**
+  汇总行（所有非 --help 路径均打印）:
+    NO-GLOBAL-WRITES SUMMARY violations=N checked=M rc=K
+  自身排除: 仅排除「规范化为绝对路径后 == 本脚本」的这一个文件，且输出中显式说明。
+USAGE
+}
+
+fail_closed() {
+  printf 'ERROR: %s\n' "${1}" >&2
+  ERR=$((ERR + 1))
+}
+
+summary_and_exit() { # $1=violations $2=checked $3=rc
+  printf 'NO-GLOBAL-WRITES SUMMARY violations=%s checked=%s rc=%s\n' "${1}" "${2}" "${3}"
+  exit "${3}"
+}
+
+# 判据 1：逐行筛「L ∧ ¬PI_AGENT_DIR ∧ W」⇒ 打印 `文件:行号: 原因`
+scan_file() { # $1 = 文件路径（可读）
+  local f="${1}"
+  local rc=0 cand hits hit
+  cand="$(LC_ALL=C grep -nE "${L_ERE}" "${f}" 2>/dev/null)" || rc=$?
+  if [ "${rc}" -gt 1 ]; then
+    fail_closed "判据 1 无法判定：grep rc=${rc}（文件不可读或正则引擎错误）=> ${f}"
+    return 0
+  fi
+  if [ -z "${cand}" ]; then
+    return 0
+  fi
+  # 注释行不可能写盘 ⇒ 先行剔除（防「注释里提到路径 + 含 > 或 <mktemp -d> 之类」的假红）
+  cand="$(printf '%s\n' "${cand}" | LC_ALL=C grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+  if [ -z "${cand}" ]; then
+    return 0
+  fi
+  cand="$(printf '%s\n' "${cand}" | LC_ALL=C grep -v 'PI_AGENT_DIR' || true)"
+  if [ -z "${cand}" ]; then
+    return 0
+  fi
+  # F-3（S6）：先剥离「fd 重定向」与「重定向到 /dev/null」——它们不是"写全局目录"。
+  #   例：`cat ~/.pi/agent/f 2>/dev/null`（纯读）不应被判违规；
+  #   而 `cp x ~/.pi/agent/ 2>/dev/null` 仍因 `cp` 命中 W ⇒ 不削弱判据。
+  cand="$(printf '%s\n' "${cand}" | LC_ALL=C sed -E 's/[0-9]?>&[0-9-]+//g; s/[0-9]?>[[:space:]]*\/dev\/null//g' || true)"
+  if [ -z "${cand}" ]; then
+    return 0
+  fi
+  hits="$(printf '%s\n' "${cand}" | LC_ALL=C grep -E "${W_ERE}" || true)"
+  if [ -z "${hits}" ]; then
+    return 0
+  fi
+  while IFS= read -r hit; do
+    [ -n "${hit}" ] || continue
+    printf '%s:%s: 判据1违规：同一行含全局目录字面量 + 写向量，且未含 PI_AGENT_DIR（未隔离）\n' \
+      "${f}" "${hit%%:*}"
+    VIOLATIONS=$((VIOLATIONS + 1))
+  done <<<"${hits}"
+  return 0
+}
+
+# 判据 2/3：全文件级必需标记（缺一即违规）
+check_required_markers() { # $1=文件 $2=判据名 $3..=必需标记串
+  local f="${1}" label="${2}"
+  shift 2
+  local m n
+  if [ ! -r "${f}" ]; then
+    fail_closed "${label} 无法判定：目标文件缺失或不可读 => ${f}（fail-closed：不可判定 != 无违规）"
+    return 0
+  fi
+  for m in "$@"; do
+    if LC_ALL=C grep -qF -- "${m}" "${f}" 2>/dev/null; then
+      n="$(LC_ALL=C grep -nF -- "${m}" "${f}" 2>/dev/null | head -1 | cut -d: -f1 || true)"
+      printf 'INFO %s OK：%s 含必需标记（首现 :%s）\n' "${label}" "${f}" "${n}"
+    else
+      printf '%s:0: %s违规：缺失必需标记（疑似被静默删除/退化）\n' "${f}" "${label}"
+      VIOLATIONS=$((VIOLATIONS + 1))
+    fi
+  done
+  return 0
+}
+
+# ---- 参数解析（非法参数 ⇒ 自身错误 rc=2） ----
+for arg in "$@"; do
+  case "${arg}" in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    printf 'ERROR: 非法参数：%s（只支持 --help/-h）\n' "${arg}" >&2
+    usage >&2
+    summary_and_exit 0 0 2
+    ;;
+  esac
+done
+
+printf 'INFO ROOT=%s\n' "${ROOT}"
+printf 'INFO 扫描面=%s/**/*.sh\n' "${SCAN_DIR}"
+printf 'INFO 判据2 目标=%s\n' "${SYNC_FILE}"
+printf 'INFO 判据3 目标=%s\n' "${DOC_FILE}"
+printf 'INFO 自指处理：仅排除「规范化路径 == 本脚本」的一个文件 => %s\n' "${SELF}"
+
+# ---- 判据 1 ----
+if [ ! -d "${SCAN_DIR}" ]; then
+  fail_closed "扫描面缺失/不是目录：${SCAN_DIR}（fail-closed rc=2，非违规 rc=1）"
+else
+  FILES="$(LC_ALL=C find "${SCAN_DIR}" -type f -name '*.sh' 2>/dev/null | LC_ALL=C sort || true)"
+  if [ -z "${FILES}" ]; then
+    fail_closed "扫描面为空：${SCAN_DIR}/**/*.sh 未找到任何文件（fail-closed rc=2）"
+  else
+    while IFS= read -r f; do
+      [ -n "${f}" ] || continue
+      if [ ! -r "${f}" ]; then
+        fail_closed "扫描面文件不可读：${f}（fail-closed rc=2）"
+        continue
+      fi
+      canon="$(cd -P "$(dirname "${f}")" >/dev/null && pwd)/$(basename "${f}")"
+      if [ "${canon}" = "${SELF}" ]; then
+        SELF_EXCLUDED=$((SELF_EXCLUDED + 1))
+        printf 'INFO 自身排除（自指陷阱，仅此一个路径）：%s\n' "${canon}"
+        continue
+      fi
+      CHECKED=$((CHECKED + 1))
+      scan_file "${f}"
+    done <<<"${FILES}"
+  fi
+fi
+
+if [ "${SELF_EXCLUDED}" -ne 1 ]; then
+  fail_closed "自身排除数 = ${SELF_EXCLUDED}（契约要求恰为 1）：扫描面未含本脚本名，或使用了宽口径排除 => 拒绝判定"
+fi
+if [ "${CHECKED}" -lt 1 ]; then
+  fail_closed "逐行扫描文件数 = ${CHECKED}（契约要求 >= 1）=> 扫描面无效"
+fi
+printf 'INFO 判据1 扫描完成：checked=%s（另有 1 个自身排除，未计入 checked）\n' "${CHECKED}"
+
+# ---- 判据 2：运行时守卫未被静默删除 ----
+check_required_markers "${SYNC_FILE}" "判据2" '危险上下文' 'SYNC_ALLOW_GLOBAL_WRITE' '--allow-global-write'
+
+# ---- 判据 3：隔离条款未退化 ----
+check_required_markers "${DOC_FILE}" "判据3" '隔离' 'worktree' 'PI_AGENT_DIR'
+
+# ---- 汇总（fail-closed 优先） ----
+RC=0
+if [ "${ERR}" -ne 0 ]; then
+  RC=2
+elif [ "${VIOLATIONS}" -ne 0 ]; then
+  RC=1
+fi
+printf 'INFO 判定：violations=%s errors=%s（自身错误）=> rc=%s（0=无违规 1=违规 2=自身错误）\n' \
+  "${VIOLATIONS}" "${ERR}" "${RC}"
+summary_and_exit "${VIOLATIONS}" "${CHECKED}" "${RC}"

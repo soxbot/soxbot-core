@@ -68,7 +68,7 @@ gate_criteria() {
   smoke) printf '冒烟脚本 + Epic §4.11 的断言点齐备（T13 起）' ;;
   perf) printf 'Epic §4.11 的四类指标测量 harness 齐备（T11/T2 起）' ;;
   e2e) printf '端到端脚本 + 目标文件 diff 断言（T13 起）' ;;
-  standard) printf '映射表 + 漂移检查脚本可运行（scripts/standard-map.txt + scripts/check-standard-drift.sh）' ;;
+  standard) printf '映射表 + 漂移检查脚本可运行（scripts/standard-map.txt + scripts/check-standard-drift.sh）+ 静态守卫 scripts/check-no-global-writes.sh（#57）' ;;
   locale-robust) printf 'scripts/check-locale-robust.sh 可运行且 violations=0（扫描器含自身、负例通过）' ;;
   *) printf '未登记的判据' ;;
   esac
@@ -308,6 +308,11 @@ probe_standard() {
     printf '漂移检查脚本不可执行 scripts/check-standard-drift.sh\n'
     return 1
   }
+  # #57 AC-4：静态守卫必须存在且可执行（防静默删除）
+  [ -x "${ROOT_DIR}/scripts/check-no-global-writes.sh" ] || {
+    printf '静态守卫不可执行 scripts/check-no-global-writes.sh（#57 AC-4）\n'
+    return 1
+  }
   n="$(grep -cvE '^[[:space:]]*(#|$)' "$map" || true)"
   if [ "${n:-0}" -lt 1 ]; then
     printf '映射表无有效条目 → fail-closed\n'
@@ -332,6 +337,11 @@ run_standard() {
     printf '  [FAIL] 覆盖数不一致：映射条目 %s，实际检查 %s → fail-closed\n' "${expect:-?}" "${got:-?}"
     return 1
   fi
+  # #57 AC-4：静态守卫（不写全局标准目录）——退出码语义 0/1/2，任一非 0 即门禁失败
+  out="$("${ROOT_DIR}/scripts/check-no-global-writes.sh" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || return "$rc"
   return 0
 }
 
