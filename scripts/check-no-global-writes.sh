@@ -59,8 +59,8 @@
 # ============================================================================
 set -euo pipefail
 
-SELF_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" > /dev/null && pwd)"
-ROOT="$(cd -P "${SELF_DIR}/.." > /dev/null && pwd)"
+SELF_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
+ROOT="$(cd -P "${SELF_DIR}/.." >/dev/null && pwd)"
 SELF="${SELF_DIR}/$(basename "${BASH_SOURCE[0]}")"
 SCAN_DIR="${ROOT}/scripts"
 SYNC_FILE="${ROOT}/scripts/sync-standard.sh"
@@ -136,7 +136,7 @@ scan_file() { # $1 = 文件路径（可读）
     printf '%s:%s: 判据1违规：同一行含全局目录字面量 + 写向量，且未含 PI_AGENT_DIR（未隔离）\n' \
       "${f}" "${hit%%:*}"
     VIOLATIONS=$((VIOLATIONS + 1))
-  done <<< "${hits}"
+  done <<<"${hits}"
   return 0
 }
 
@@ -196,7 +196,7 @@ else
         fail_closed "扫描面文件不可读：${f}（fail-closed rc=2）"
         continue
       fi
-      canon="$(cd -P "$(dirname "${f}")" > /dev/null && pwd)/$(basename "${f}")"
+      canon="$(cd -P "$(dirname "${f}")" >/dev/null && pwd)/$(basename "${f}")"
       if [ "${canon}" = "${SELF}" ]; then
         SELF_EXCLUDED=$((SELF_EXCLUDED + 1))
         printf 'INFO 自身排除（自指陷阱，仅此一个路径）：%s\n' "${canon}"
@@ -204,7 +204,7 @@ else
       fi
       CHECKED=$((CHECKED + 1))
       scan_file "${f}"
-    done <<< "${FILES}"
+    done <<<"${FILES}"
   fi
 fi
 
