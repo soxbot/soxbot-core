@@ -1227,21 +1227,23 @@ MX_SPEC='63|check_rel()
 266|cmp -s "$S" "$D"
 287|Z9 差集
 298|LIST_ORPHANS
-333|standard-backup
-339-340|$backup/
-346|备份·孤儿
-350-351|$backup/
-364|Z9 清理
-373|-L "$D"
-377|#17 F-5
-381|nlink "$D"
-385|assert_ancestor_inside "$D"
-387|assert_inside_agent "$D"
-392|mktemp
-396|cp "$S" "$tmp"
-401|mv -f "$tmp" "$D"
-403|done <"$CHANGED"
-422|HEAD:$src'
+377|standard-backup
+383-384|$backup/
+390|备份·孤儿
+394-395|$backup/
+408|Z9 清理
+417|-L "$D"
+421|#17 F-5
+425|nlink "$D"
+429|assert_ancestor_inside "$D"
+431|assert_inside_agent "$D"
+436|mktemp
+440|cp "$S" "$tmp"
+445|mv -f "$tmp" "$D"
+447|done <"$CHANGED"
+466|HEAD:$src
+352-353|allow_global_write
+363|危险上下文'
 MX_FILE="${ROOT_DIR}/docs/principles/threat-matrix.md"
 mx_check() { # $1=matrix $2=script → 输出 "MISMATCH=n UNCOVERED=n STALE=n BASE=0|1"
   local mx="$1" sc="$2" r ln en sub refs total mism=0 unc=0 stale=0 base=0 decl act
@@ -1281,7 +1283,7 @@ fi
 
 CASE="TC-26-2（补充·防恒真）"
 mxb="$(mktemp -d)"
-sed 's/:373\([^0-9-]\)/:374\1/g' "$MX_FILE" >"$mxb/bad.md"
+sed 's/:417\([^0-9-]\)/:418\1/g' "$MX_FILE" >"$mxb/bad.md"
 mxb_out="$(mx_check "$mxb/bad.md" "$SYNC")"
 rm -rf "$mxb"
 if [ "$mxb_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then

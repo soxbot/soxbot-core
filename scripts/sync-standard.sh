@@ -22,7 +22,7 @@
 #     或 `--list-orphans` 仅列出并以非 0 退出；**差集清理在"无变更早退"之前执行**
 #   · **B7**：去项目化替换清单见 scripts/standard-replacements.txt
 #
-# 用法: sync-standard.sh [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans]
+# 用法: sync-standard.sh [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write]
 #
 # fail-closed：映射表缺失/无有效条目/条目非法/真源缺失/真源不在 HEAD/真源为符号链接/
 #              真源有未提交改动（默认）/存在外来同名文件（A3）→ 非零退出
@@ -46,8 +46,8 @@ for arg in "$@"; do
   --uninstall) UNINSTALL=1 ;;
   --list-orphans) LIST_ORPHANS=1 ;;
   *)
-    printf '用法: %s [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans]\n' "$0" >&2
-    exit 2
+    if [ "${arg}" = "--allow-global-write" ]; then continue; fi
+    printf '用法: %s [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write]\n' "$0" >&2; exit 2
     ;;
   esac
 done
@@ -216,7 +216,7 @@ while IFS="$TAB" read -r src dst || [ -n "${src:-}" ]; do
     exit 1
   }
   git -C "$ROOT" cat-file -e "HEAD:$src" 2>/dev/null || {
-    printf 'ERROR: 真源不在 HEAD 中（未提交或未跟踪）→ 生成物无法溯源: %q\n' "$src" >&2
+    printf 'ERROR: 真源不在 HEAD 中（git 无法判定：非 git 上下文，或未提交/未跟踪）→ 生成物无法溯源: %q\n' "$src" >&2
     exit 1
   }
   mode="$(git -C "$ROOT" ls-files -s -- "$src" | awk '{print $1}')"
@@ -323,6 +323,50 @@ if [ "$DRY" -eq 1 ]; then
   done <"$ORPHANS"
   printf '[dry-run] 待变更 %s 个、待清理差集 %s 个（共 %s 个映射条目）；未写盘\n' "$changed" "$n_orphans" "$total"
   exit 0
+fi
+
+# ---------------------------------------------------------------- 危险上下文守卫（Issue #57）
+# 语境：`AGENT_DIR` 的默认目标是**真实全局标准目录**（`$HOME/.pi/agent`，所有项目共用）；
+# 在**链接工作区**（`git worktree`/submodule：`.git` 是**文件**，或 `--git-dir` ≠ `--git-common-dir`）
+# 内运行的脚本副本极易**丢失 `PI_AGENT_DIR`**（#54 的 S7 实测事故）⇒ 在**任何写盘动作之前** fail-closed。
+# 判据：① `PI_AGENT_DIR` 未设置/空串（判定用 `[ -z "${PI_AGENT_DIR:-}" ]`；**不用** `[ -v ]`——
+#        bash 3.2 无此一元运算符；空串经 `${VAR:-}` 回落真实目录 ⇒ 视同**未设置**）；
+#        ② 目标 = 真实全局目录（即 `${HOME}/.pi/agent`）；③ 处于链接工作区 / 非 git 上下文（无法判定）。
+# 旁路（**显式声明意图**，两种写法等价）：`SYNC_ALLOW_GLOBAL_WRITE=1` 或 `--allow-global-write`。
+# 用例：`scripts/negative-tests.sh` 的 TC-W-1（**TN-4 待补，本 Issue #57**）。
+allow_global_write=0
+if [ -n "${SYNC_ALLOW_GLOBAL_WRITE:-}" ] && [ "${SYNC_ALLOW_GLOBAL_WRITE}" != "0" ]; then
+  allow_global_write=1
+fi
+# 命令行旁路**就地**扫描：刻意不加进文件头部的参数解析循环（避免无谓行号漂移 → 威胁矩阵 §1 基准）
+for _guard_arg in "$@"; do
+  case "${_guard_arg}" in
+  --allow-global-write) allow_global_write=1 ;;
+  esac
+done
+guard_real_dir="${HOME:-}/.pi/agent"
+guard_target="${AGENT_DIR}"
+case "${guard_target}" in
+*/) guard_target="${guard_target%/}" ;;
+esac
+if [ "${allow_global_write}" -eq 0 ] && [ "${guard_target}" = "${guard_real_dir}" ] &&
+  { [ -z "${PI_AGENT_DIR:-}" ] || [ "${PI_AGENT_DIR:-}" = "${guard_real_dir}" ]; }; then
+  guard_git_dir="$(git -C "${ROOT}" rev-parse --git-dir 2>/dev/null)" || guard_git_dir=""
+  guard_common_dir="$(git -C "${ROOT}" rev-parse --git-common-dir 2>/dev/null)" || guard_common_dir=""
+  guard_ctx=""
+  if [ -z "${guard_git_dir}" ]; then
+    guard_ctx="非 git 上下文（git rev-parse 失败 → 无法判定是否 git worktree；无法判定 ⇒ fail-closed）"
+  elif [ -f "${ROOT}/.git" ] || [ "${guard_git_dir}" != "${guard_common_dir}" ]; then
+    guard_ctx="链接工作区（git worktree / submodule：.git 是文件，或 git-dir ≠ git-common-dir）"
+  fi
+  if [ -n "${guard_ctx}" ]; then
+    printf 'ERROR: 危险上下文（%s）——拒绝写入全局标准目录；请先隔离。\n' "${guard_ctx}" >&2
+    printf '  目标目录   : %s\n' "${AGENT_DIR}" >&2
+    printf '  判据       : PI_AGENT_DIR 未设置（或为空串）⇒ 目标回落真实全局目录 %s\n' "${guard_real_dir}" >&2
+    printf '  隔离指引   : PI_AGENT_DIR="%s" bash %s   （或 HOME="%s" bash %s）\n' "\$(mktemp -d)" "$0" "\$(mktemp -d)" "$0" >&2
+    printf '  确需写全局 : 显式旁路 SYNC_ALLOW_GLOBAL_WRITE=1（或 --allow-global-write）——请先确认意图\n' >&2
+    exit 1
+  fi
 fi
 
 # ---------------------------------------------------------------- 备份（先全部备份）
