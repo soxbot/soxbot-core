@@ -1,7 +1,7 @@
 # Issue #63 — chore(principles): 快照断言脆弱面收窄（**方案 a + d**；a 的一手配置实测已完成）
 
 - 类型：chore（**配置 + 脚本 + 断言**）
-- 状态：**S4 完成**（2026-09-14；基线已实测采集，等待 S5 实现）
+- 状态：**S5 进行中**（2026-09-14 S4 完成基线实测；2026-09-16 **TW-1 完成**，见 §5.3；TW-2 / TW-3 待做）
 - 分支：`chore/63-pi-lens-snapshot-hardening`（基线 `e0db2e4` = `main`；**在独立 git worktree 中进行**，因 `#64` 的验收仍待跑）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/63>
 - 设计文档（真源）：**见 Issue 正文 v3.4**（§1 背景与证据（**全实测**）/ §2 修订记录（v1→v3.4）/ §3 范围 / §4 AC-0a·0b·1·2·3·4 / §5 设计（四方案 a/b/c/d + mermaid）/ §6 测试计划 / §7 任务拆分 / §8 风险 / 立案自查 11 项）
@@ -72,7 +72,7 @@ flowchart LR
 
 | Task | 内容 | 对应 AC | 实现者 | 验收 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| **TW-1** | **端到端实测"两键同写"**（写 `.pi-lens.json` 后，`sync-standard.sh` 的 deferred 改写是否真的不再发生）+ 补齐 **AC-1 的四方案量化表**（含**必改点数**） | AC-1 | `coder` | `pr-reviewer` | 待 S5 |
+| **TW-1** | **端到端实测"两键同写"**（写 `.pi-lens.json` 后，`sync-standard.sh` 的 deferred 改写是否真的不再发生）+ 补齐 **AC-1 的四方案量化表**（含**必改点数**） | AC-1 | `coder` | `pr-reviewer` | **完成**（2026-09-16；实测证据见 §5.3，量化表见 §5.2.1） |
 | **TW-2** | **实施 a**（提交 `.pi-lens.json`，两键）+ **实施 d**（把 sha256 基准改为**格式不敏感**；**须保检出力**，见 AC-2） | AC-2 | `coder` | `pr-reviewer` | 待 S5 |
 | **TW-3** | **★同提交重核**（`#47`/`#57` 纪律）：`threat-matrix.md` 的基准 sha256 / `MX_SPEC` / `TC-26-*` / `docs/tasks/issue-63.md` | AC-2 / AC-4 | 主 Agent（`docs/**`）+ `coder` | `pr-reviewer` | 待 S5 |
 
@@ -122,16 +122,202 @@ $ LC_ALL=C bash scripts/run-with-timeout.sh 900 bash scripts/negative-tests.sh |
 NEGATIVE TESTS SUMMARY  passed=133 failed=0 skipped=0
 ```
 
-### 5.2 改后（**S5 填写**）
+### 5.2 改后（**S5 填写**；TW-1 = 只测量、不改产线，故多数行留给 TW-2 / TW-3）
 
 | 项 | 期望 | 实测 | 判定 |
 | --- | --- | --- | --- |
-| `.pi-lens.json` 生效 | 两相位均停（端到端） | 待填 | — |
-| 必改点数 | a ⇒ **0**（两键前提）；d ⇒ 基准不再随格式漂移 | 待填 | — |
-| 四类注入（含 ★④） | ①–④ 各被检出 | 待填 | — |
-| `drift` / `sync` | OK / 已 sync | 待填 | — |
-| 全量负例（双 locale） | `133+N`/0/0 | 待填 | — |
-| `gate.sh standard` | PASS | 待填 | — |
+| `.pi-lens.json` 生效（**autofix 相位**） | 两键都写 ⇒ 改写停 | **已端到端实测：停**（§5.3 步骤 2；对照步骤 1a / 3） | ✅ |
+| `.pi-lens.json` 生效（**formatter 相位**） | 两键都写 ⇒ 改写停 | **本机不可观测**：`shfmt` 未安装（`command -v shfmt` 空）+ 仓内无 `.editorconfig` ⇒ 该相位在本环境对 `.sh` 无作用；步骤 1b/4 的"未改写"因此**非判别性** | ⚠️ **未证实** |
+| 必改点数（**a ⇒ 0**，两键前提） | 0 | **autofix 半已证**（同上）；**formatter 半未证实** ⇒ `a = 0` **不得当作已证** | ⚠️ **部分** |
+| 必改点数（c/b/d/b+d） | c=75 / b≈2 / d 单独≈74 / b+d≈0 | 引 §1.1 / §1.3 基线数字，见 §5.2.1（本 Task 未实施故未测） | 📋 出表 |
+| 四类注入（含 ★④） | ①–④ 各被检出 | — | 待 TW-2 |
+| `drift` / `sync` | OK / 已 sync | — | 待 TW-2 / TW-3 |
+| 全量负例（双 locale） | `133+N`/0/0 | TW-1 **未改产线文件** ⇒ 仍为 §5.1 的 `133/0/0`（§5.3.7 复跑记录） | ✅（未变） |
+| `gate.sh standard` | PASS | —（`gate.sh all` 含负数套件 + 覆盖；TW-1 只跑 3 个无副作用检查器，见 §5.3.7） | 待 TW-2 |
+
+#### 5.2.1 AC-1 四方案量化表（**TW-1 补齐**；必改点数字与 §1.1 / §1.3 一致）
+
+**必改点定义**：一次**纯格式**事件（不改语义）之后必须同提交修改的点数 = **37** 契约口径 `:行号` 引用（反引号限定、排 `check-standard-drift.sh:`）+ **36** `negative-tests.sh` 的 `MX_SPEC` + **1** `threat-matrix.md` 的 sha256 基准 + **1** `self-sha256` 自锚 = **75**。
+
+| 方案 | 收益 | 成本（人时 · 风险） | 对现有机械断言的影响 | 可逆性 | **格式化事件后必改点数** | 本会话实测支撑 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **c 现状** | 0（不动） | 0 · 风险：每次格式事件人工重核（#59 纪律兜底），静默失效无信号 | 不改 | n/a | **75** | §1.1 / §5.1 基线（脚本 482 行、sha256 `9f9392a5…`） |
+| **a 项目级关两相位** | 从**源头**消掉"纯格式事件"（本仓） | 0.5 人时 · 风险：依赖 pi-lens 行为与版本（升级可能失效）；**只对读该配置的 pi-lens 生效** | 不改 `TC-26-*` 判据（只是不再触发） | 删 `.pi-lens.json` 即回滚；`git revert` 单文件 | **0**（**前提：`format.enabled` + `autofix.enabled` 两键都写**） | ★**autofix 相位已端到端证实**（§5.3 步骤 2 vs 1a vs 3）；**formatter 相位在本机不可观测**（shfmt 缺失）⇒ **0 点仍属"推定"（文档证据）** |
+| **b 语义锚** | 锚不再依赖行号这一脆弱间接量 | 高 · 风险：改造面大（`mx_check` + `MX_SPEC` 36 条 + 一轮全矩阵重核），可分批 | **改** `TC-26-1/2/3/3-S1` 的**实现形式**（不得降检出力，绑 AC-2①） | `git revert`（可逐步） | **≈ 2**（sha256 基准 + `self-sha256` 自锚**仍在**） | 未实施 ⇒ 数字引 §1.3 / §5（F-4），本会话未测 |
+| **d 格式不敏感哈希** | 纯格式化不再改 sha256 基准 | 中 · 风险：须定义**引号感知**归一化并证明不弱化检出力（简单挤空白 = 直接不通过） | **改** `TC-26-1` 的 `BASE` 计算口径 | `git revert` | **≈ 74**（= 75 − 1：只消除 sha256 基准 1 点；行号 37 + `MX_SPEC` 36 + 自锚 1 在纯格式下仍必改） | 未实施 ⇒ 数字引 §1.3（M-3 订正），本会话未测 |
+| **b + d 叠加** | 锚不依赖行号 **且** 基准不随格式漂移 | 高 + 中 · 风险：两者叠加的改造面最大 | 同 b 与 d | `git revert` | **≈ 0** | 未实施 ⇒ 数字引 §1.3，本会话未测 |
+
+> **对本表的诚实标注**："`a = 0`" 只有 **autofix 相位**这一半是本会话**端到端实测**；**formatter 相位**这一半在本机**不可观测**（`shfmt` 不在 PATH、pi-lens 无受管 shfmt、仓内无 `.editorconfig`），故 `a = 0` **整体仍是推定**。详见 §5.3.6。
+
+### 5.3 ★TW-1 端到端实测证据（2026-09-16；worktree `/tmp/soxbot-63`，基线 `a2594b1`，分支 `chore/63-pi-lens-snapshot-hardening`）
+
+**范围纪律**：本 Task **只测量**，**未改任何产线代码**（`scripts/**`、`docs/principles/**` 逐字节未动）；探针与 `.pi-lens.json` 用后即删（§5.3.5 `git status` 为空）。
+
+#### 5.3.0 环境事实（实测）
+
+```console
+$ command -v shfmt                 # （无输出 ⇒ 未安装）
+$ ls .editorconfig                  # ls: .editorconfig: No such file or directory
+$ command -v markdownlint           # （无输出；pi-lens 自带受管网关）
+$ ls ~/.pi-lens/tools/node_modules/.bin | tr '\n' ' '
+bash-language-server biome ... markdownlint-cli2 prettier ...
+$ grep -n 'id: "shfmt"' -A6 ~/.pi/agent/npm/node_modules/pi-lens/dist/clients/installer/index.js
+800:        id: "shfmt",
+804:        installStrategy: "github",       # 受管工具（mvdan/sh），但本机未安装
+$ cat ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl  # ★pi-lens 自己的变更回执（本报告的一手证据源）
+```
+
+**判读**：本环境**没有 shfmt 二进制**（PATH / pi-lens 受管目录都没有）⇒ pi-lens 的 **formatter 相位对 `.sh` 在本机不可能产出改写**（`formatters.js` 的 `shfmtFormatter.detect = managedToolDetect("shfmt", …, which("shfmt"))`）。这直接决定了步骤 1b / 4 的**判别力**（见 §5.3.6）。
+
+#### 5.3.1 步骤 1a —— 基线（无 `.pi-lens.json`）：**autofix 相位改写 md 探针**
+
+```console
+$ write _lens_probe.md            # 破损 markdown 表格（第 4 行 `| --- |--- |`、第 6 行尾随空白、第 3/5 行 `| col A | col B |`）
+  → tool result：
+     pi-lens applied autofix to /tmp/soxbot-63/_lens_probe.md. …
+     ✅ Auto-fixed 1 issue(s) (markdownlint:1)
+     Modified files: - _lens_probe.md
+$ cat -n _lens_probe.md
+     1	# TW-1 探针（破损 markdown 表格）
+     2	
+     3	| col A | col B |
+     4	| --- | --- |              ← 原 `| --- |--- |` 已被 markdownlint 规范化
+     5	| 1 | 2 |
+     6	| 3 | 4                    ← 第 6 行原带尾随空白（MD009），已被清除
+$ shasum -a 256 _lens_probe.md
+ed44747b578dd42b092672ae9289372ca7861ba20be0dc3ed05d7ea8a45b748b  _lens_probe.md
+$ tail -2 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl
+{"seq":1,…,"turnIndex":5,"source":"agent-write","filePath":"/tmp/soxbot-63/_lens_probe.md",…}
+{"seq":2,…,"turnIndex":5,"source":"autofix","filePath":"/tmp/soxbot-63/_lens_probe.md","fileSeq":2}   ← ★pi-lens 自证：发生了一次 autofix 写
+```
+
+**判定**：**改写发生**（autofix 相位，同 tool result 内立即）；`change-log` 里 `agent-write` **紧跟** `autofix` 回执。
+
+#### 5.3.2 步骤 1b —— 基线：sh 探针（formatter 相位，deferred）**跨轮回看**
+
+```console
+$ shasum -a 256 _lens_probe_shfmt.sh                 # ROUND-1（刚写完，未跨轮）
+7b2c4f6b85566c0a1b7df356806ce33cdc2565a23a23e7a5186ca5918e75912d  _lens_probe_shfmt.sh
+
+$ shasum -a 256 _lens_probe_shfmt.sh                 # ROUND-2（跨轮回看）
+7b2c4f6b85566c0a1b7df356806ce33cdc2565a23a23e7a5186ca5918e75912d  _lens_probe_shfmt.sh   ← ★逐字节未变
+$ tail -8 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl | grep _lens_probe_shfmt
+{"seq":3,…,"turnIndex":6,"source":"agent-write","filePath":"/tmp/soxbot-63/_lens_probe_shfmt.sh","fileSeq":1,…}   ← 只有 agent-write，**无 format 回执**
+```
+
+probe 内容（含 shfmt 会规范化的 3 处偏离）：
+
+```console
+     4	if [ "$x" = 1 ];then        ← `;then` 未加空格
+     5	echo "yes"                 ← body 无缩进
+     6	printf x; exit 2           ← 两条语句同行
+```
+
+**判定**：**未改写**。但**不能**据此说"基线也安全"——因为本机**没有 shfmt**（§5.3.0）⇒ **该结果与步骤 4 不可区分**（**非判别性**）。
+
+#### 5.3.3 步骤 2 —— **两键同写**：`{"format":{"enabled":false},"autofix":{"enabled":false}}` ⇒ **autofix 被停**
+
+```console
+$ cat .pi-lens.json
+{ "format": { "enabled": false }, "autofix": { "enabled": false } }
+$ write _lens_probe.md            # 与 1a **完全相同**的破损内容
+  → tool result：
+     ✓ Markdown clean          ← ★无 `applied autofix`、无 `Auto-fixed`（对照 1a 的 `✅ Auto-fixed 1 issue(s) (markdownlint:1)`）
+$ cat -n _lens_probe.md
+     1	# TW-1 探针（破损 markdown 表格）
+     2	
+     3	| col A | col B |
+     4	| --- |--- |              ← 破损**原样保留**
+     5	| 1 | 2 |
+     6	| 3 | 4                  ← 尾随空白**原样保留**
+$ shasum -a 256 _lens_probe.md
+bf582e9fcb2fba3f1344674319fd30d5c888f718029ccf45cf424b5b9ac666ea  _lens_probe.md   ← 与 1a 的 ed44747b… 不同
+$ tail -1 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl
+{"seq":5,…,"turnIndex":20,"source":"agent-write","filePath":"/tmp/soxbot-63/_lens_probe.md","fileSeq":3,…}   ← ★**没有**后续 `autofix` 回执
+```
+
+**判定**：✅ **两键同写 ⇒ autofix 相位改写被停**（三重独立证据：tool result 文案、`cat -n` 逐字、pi-lens 自己的 `change-log` 缺少 `autofix` 回执）。
+
+#### 5.3.4 步骤 3 —— ★对照（**只**写 `format` 键）：autofix **仍然发生**
+
+```console
+$ cat .pi-lens.json
+{ "format": { "enabled": false } }
+$ write _lens_probe.md            # 同一破损内容
+  → tool result：
+     pi-lens applied autofix to /tmp/soxbot-63/_lens_probe.md. …
+     ✅ Auto-fixed 1 issue(s) (markdownlint:1)          ← ★改写**照旧**
+$ cat -n _lens_probe.md
+     4	| --- | --- |              ← 又被规范化
+     6	| 3 | 4                    ← 尾随空白又被清除
+$ shasum -a 256 _lens_probe.md
+ed44747b578dd42b092672ae9289372ca7861ba20be0dc3ed05d7ea8a45b748b  _lens_probe.md   ← 与 1a 后状态**同一哈希**
+$ tail -3 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl
+{"seq":7,…,"turnIndex":23,"source":"agent-write","filePath":"/tmp/soxbot-63/_lens_probe.md","fileSeq":4,…}
+{"seq":8,…,"turnIndex":23,"source":"autofix","filePath":"/tmp/soxbot-63/_lens_probe.md","fileSeq":5}   ← ★autofix 回执**回来了**
+```
+
+**判定**：✅ **两相位独立**、**只写一个键不够** —— 这正是 §1.2 裁定 #2 与 AC-1 "`a = 0` 须两键前提"的**端到端机械证据**。
+
+#### 5.3.5 步骤 4 —— ★对"`a` 能阻止 `sync-standard.sh` 被自动改写"的端到端追问
+
+在两键关闭状态下，写 `_lens_probe_sync.sh` = `scripts/sync-standard.sh` **前 60 行副本** + **故意**追加一处 shfmt 可规范化写法（`];then` / 无缩进 body / `printf x; exit 2` 同行）：
+
+```console
+$ head -60 scripts/sync-standard.sh > _lens_probe_sync.sh   # + 追加探针块
+$ bash -n _lens_probe_sync.sh && echo "syntax OK"
+syntax OK
+$ wc -l _lens_probe_sync.sh
+      67 _lens_probe_sync.sh
+$ shasum -a 256 _lens_probe_sync.sh     # PRE-IMAGE
+28db2f3019400f25ec894502c7714e31aec503fe6e74fc8f7987bcf1eae3000b  _lens_probe_sync.sh
+
+# ---- 下一轮（跨轮回看）----
+$ shasum -a 256 _lens_probe_sync.sh     # POST-IMAGE（跨轮后）
+28db2f3019400f25ec894502c7714e31aec503fe6e74fc8f7987bcf1eae3000b  _lens_probe_sync.sh   ← ★逐字节未变
+$ grep -n '];then\|printf x; exit 2\|^echo "dev"' _lens_probe_sync.sh
+64:if [ "$x" = 1 ];then
+65:echo "dev"
+66:printf x; exit 2                    ← 偏离**全部保留**
+$ tail -1 ~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl
+{"seq":10,…,"turnIndex":25,"source":"agent-write","filePath":"/tmp/soxbot-63/_lens_probe_sync.sh","fileSeq":1,…}   ← 无 `format` 回执
+```
+
+#### 5.3.6 结果矩阵与**判别力标注**（★必读：哪一条真能证明什么）
+
+| 步骤 | `.pi-lens.json` | 探针 | tool result（逐字） | `cat -n` 结果 | `change-log.jsonl` | 判定 | **判别力** |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1a | 无 | `_lens_probe.md` | `✅ Auto-fixed 1 issue(s) (markdownlint:1)` | 被规范化（`ed44747b…`） | seq1 `agent-write` → seq2 `autofix` | **改写发生** | ✅ 判别 |
+| 1b | 无 | `_lens_probe_shfmt.sh` | `✓ Shell clean` | 跨轮**未变** | seq3 `agent-write`，无 `format` 回执 | 未改写 | ❌ **非判别**（本机无 shfmt） |
+| 2 | **两键** | `_lens_probe.md` | `✓ Markdown clean` | 破损**保持**（`bf582e9f…`） | seq5 `agent-write`，**无 autofix 回执** | **改写被停** | ✅ **判别**（对 1a） |
+| 3 | **仅 format** | `_lens_probe.md` | `✅ Auto-fixed … (markdownlint:1)` | 被规范化（`ed44747b…`） | seq7 → seq8 `autofix` | **仍改写** | ✅ **判别**（对 2） |
+| 4 | **两键** | `_lens_probe_sync.sh` | `✓ Shell clean` | 跨轮**未变**（`28db2f30…`） | seq10 `agent-write`，无 `format` 回执 | 未改写 | ❌ **非判别**（本机无 shfmt） |
+
+**★结论（按判别力分层，不得越级引用）**：
+
+1. **已端到端证实**：`.pi-lens.json` 的 `autofix.enabled:false` 能停 **autofix 相位**（步骤 2 vs 1a）；**且** `format.enabled:false` **单独**写**不够**（步骤 3）。⇒ 两相位**独立**、`a` 必须**两键都写**，这一条有**判别性**证据。
+2. **未能证实**：`format.enabled:false` 对 **formatter 相位**的效果 —— 本机 **无 shfmt 二进制**、**无 `.editorconfig`**，formatter 相位对 `.sh` 根本不会产出改写 ⇒ 步骤 1b / 4 的"未改写"**不能**作为 `format` 键有效的证据（基线同样"未改写"）。
+3. 故 **`a = 0` 仍属"推定"**（文档 `features.md` + §1.3 的 4 档对照），**本会话不能宣称为已证**；`sync-standard.sh` 副本未被改写一事，是"**与**两键配置**一致**"，**不是**"**由**两键配置**造成**"。
+4. `git show 8a05de0`（`printf …; exit 2` → 拆两行）仍是**仓内历史证据**（可复跑），但它发生在本机当前无 shfmt 的状态之前，**不能**与本会话的实测混为一谈。
+
+#### 5.3.7 步骤 5 —— 收尾与门禁复跑（TW-1 只跑无副作用检查器）
+
+```console
+$ rm -f _lens_probe.md _lens_probe_shfmt.sh _lens_probe_sync.sh .pi-lens.json
+$ git status --porcelain
+                      # （空 = 只剩本次文档改动）
+$ ls _lens_probe* .pi-lens.json
+ls: _lens_probe*: No such file or directory
+ls: .pi-lens.json: No such file or directory
+```
+
+门禁复跑记录（命令 / 结果）见 §5.3.8 与本次提交说明；三条检查器在本 Task 后仍应保持 §5.1 基线值。
+
+#### 5.3.8 本次实测的执行元信息（**可复跑性**）
+
+- 全部命令均在 `/tmp/soxbot-63`（git worktree，基线 `a2594b1`）内执行；探针写在该 worktree 内（pi-lens 按**该 worktree 的配置**处理）。
+- 一手证据源：`~/.pi-lens/projects/tmp-soxbot-63/change-log.jsonl`（pi-lens 每次**写文件**（含 autofix / format）都落一条回执），`~/.pi-lens/extension.log`（formatter/cwd 决策日志）。
+- **格式事件后工作树变脏**的处置：本次**未发生**产线文件被改写（`git status` 仅剩文档改动）⇒**无需** `#47` 第 5 要素的采纳/丢弃动作。
 
 ## 6. 评审与验收记录
 
@@ -171,12 +357,13 @@ NEGATIVE TESTS SUMMARY  passed=133 failed=0 skipped=0
 | 2026-09-14 | S2f → v3.4 | 2 minor（表头同步 / "0 点"标推定为 TW-1 责任） | — |
 | 2026-09-14 | S3 | 业主**照准**（`a + d` / 两键都关 / 不递增） | — |
 | 2026-09-14 | S4 | **独立 worktree** + 本文件 + 基线实测 | 本次提交 |
+| 2026-09-16 | S5 / TW-1 | **端到端两键实测**（§5.3：md autofix 判别性证据 + 独立性对照 + sync 副本跨轮）+ **AC-1 四方案量化表**（§5.2.1）；**未改产线** | `docs(tasks): Issue #63 TW-1 端到端两键实测 + AC-1 四方案量化(#63)` |
 
 ## 9. 已知限制与暴露的问题（**如实登记**）
 
 1. **a 的效果边界**：`.pi-lens.json` 只对**尊重该配置的 pi-lens**生效（**别的工具/他人环境不会读它**）⇒ **a 不能覆盖"非 pi-lens 来源的改写"**；这正是要 **d** 叠加的原因。
 2. **d 的检出力边界**：归一化只能吃掉**结构空白**；**引号内空白是语义**（AC-2 ★④ 强制要求检出）⇒ 实现必须是**引号感知**的；`$()` / heredoc / `[[ ]]` / `case` **不感知**（残余，须声明，**不得**写"已穷尽"）。
-3. **必改点 0（方案 a）以"两键都写"为前提**，且**尚未端到端实证**（TW-1 负责）——**在此之前不得把 0 点当作已证**。
+3. **必改点 0（方案 a）以"两键都写"为前提**；**TW-1 已实测（§5.3）**：**autofix 相位**这一半**已端到端证实**（两键 ⇒ 停；仅 `format` 键 ⇒ 仍改写），但 **formatter 相位**这一半**在本机不可观测**（无 `shfmt`、无 `.editorconfig`）⇒ **`a = 0` 整体仍不得当作已证**（推定 + 半个实测）。
 4. **AC-0b 的"按文件只关格式化"不存在**（实测）⇒ **本 Issue 只能整仓**关格式化。
 5. **`sync-standard.sh` 在映射面** ⇒ 任何改动**必须 `sync` + `drift` 复核**；`d` 若改动基准**约定**，`threat-matrix.md` 的 sha256 行与 `self-sha256` 自锚**须同提交重核**（`#47`/`#57` 纪律）。
 6. **本项目会话的 pi-lens 行为**：`format.mode` 默认 `deferred`（`agent_end`）⇒ **"提交后工作树变脏"是已知机制**（`#47` 第 5 要素已给处置纪律）；本 Issue 的 a 正是为**消灭该机制在"我文件"上的作用**。
