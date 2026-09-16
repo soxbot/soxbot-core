@@ -2556,7 +2556,7 @@ else
   printf '        · TC-W 组失败项数=%s ⇒ 保留临时目录供诊断：%s（隔离 HOME：%s）；真实 ~/.pi/agent 未参与任何命令\n' "${N57_WBAD}" "${N57_TMP}" "${N57_H}"
 fi
 
-# ════════════ TC-Y-1 / TC-Y-2：Issue #59「第 5 要素」（哈希/行号快照断言文件的自动格式化处置）════════════
+# ════════════ TC-S-1 / TC-S-2：Issue #59「第 5 要素」（哈希/行号快照断言文件的自动格式化处置）════════════
 # 背景（Issue #59 §1.1 / §4）：TY-1 在 `docs/agents/workflow.md` 的**既有**小节
 #   `### 提交后自动格式化的处置（强制）` = **锚 A**（终止锚 = 下一个 `## `，实测
 #   `## 5. 阶段交付物清单（DoD）`）内**追加第 5 要素**（快照断言文件上的两种处置 + 优先级/时序）。
@@ -2719,7 +2719,7 @@ N59_KW_EOF
   return 0
 }
 
-CASE="TC-Y-1（AC-4·锚 A 区间 K/K2/K3 共 13 词计数 ≥1）"
+CASE="TC-S-1（AC-4·锚 A 区间 K/K2/K3 共 13 词计数 ≥1）"
 printf '\n===== %s：锚 A 标题 + 终止锚存在 ｜ 区间内 K(7)+K2(4)+K3(3)=13 词各 ≥1 ｜ 对照片 0 命中 =====\n' "${CASE}"
 printf "        · 区间抽取（★ 一律 sed，**禁 awk**）：sed -n '/%s/,/%s/p' docs/agents/workflow.md\n" "${N59_START}" "${N59_END}"
 N59_GNAMES=(K K2 K3)
@@ -2775,12 +2775,12 @@ printf '        · 合计：%s\n' "${N59_DESC}"
 if [ "${N59_BADRC}" -ne 0 ] || [ "${N59_KWN}" -ne "${N59_ENTRIES_EXP}" ] || [ "${N59_UNIQUE_N}" -ne "${N59_UNIQUE_EXP}" ] ||
   [ "${N59_ZEROS}" -ne 0 ] || [ "${N59_CTRL}" -ne 0 ] ||
   [ "${N59_TITLE_N}" -lt 1 ] || [ "${N59_END_N}" -lt 1 ] || [ "${N59_REGION_N}" -lt 1 ]; then
-  ko "TC-Y-1（AC-4）锚 A 区间 K/K2/K3 词计数未按预期（fail-closed）→ 实际值：${N59_DESC}"
+  ko "TC-S-1（AC-4）锚 A 区间 K/K2/K3 词计数未按预期（fail-closed）→ 实际值：${N59_DESC}"
 else
-  ok "TC-Y-1（AC-4）锚 A 存在（标题 ${N59_TITLE_N} / 终止 ${N59_END_N}）且区间 ${N59_REGION_N} 行内 K7+K2-4+K3-3 = ${N59_ENTRIES_EXP} 条目（去重 ${N59_UNIQUE_N}=13 词）全部 ≥1（计数合计 ${N59_KEYSUM}）；对照片「${N59_ABSENT}」命中 ${N59_CTRL}=0 ⇒ 非恒真；组失败数=${N59_BADRC}"
+  ok "TC-S-1（AC-4）锚 A 存在（标题 ${N59_TITLE_N} / 终止 ${N59_END_N}）且区间 ${N59_REGION_N} 行内 K7+K2-4+K3-3 = ${N59_ENTRIES_EXP} 条目（去重 ${N59_UNIQUE_N}=13 词）全部 ≥1（计数合计 ${N59_KEYSUM}）；对照片「${N59_ABSENT}」命中 ${N59_CTRL}=0 ⇒ 非恒真；组失败数=${N59_BADRC}"
 fi
 
-CASE="TC-Y-2（AC-5·反向断言 + 探针鉴别力自证 + fail-closed 自证）"
+CASE="TC-S-2（AC-5·反向断言 + 探针鉴别力自证 + fail-closed 自证）"
 printf '\n===== %s：K3 三串在 docs/agents/AGENTS.global.md 必须 0 命中；同串在 workflow.md 必须 ≥1；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」=====\n' "${CASE}"
 N59_Y2_BAD=0
 N59_AG_EXIST=0
@@ -2845,9 +2845,9 @@ if [ "${N59_FC1_RC}" -eq 0 ] || [ "${N59_FC1_HIT}" -lt 1 ] || [ "${N59_FC2_RC}" 
   N59_Y2_BAD=$((N59_Y2_BAD + 1))
 fi
 if [ "${N59_Y2_BAD}" -eq 0 ]; then
-  ok "TC-Y-2（AC-5）K3 三串未进 AGENTS.global.md（合计命中 ${N59_AG_TOTAL}=0）且同串在 workflow.md 合计 ${N59_WF_TOTAL}（≥3）⇒ 探针有鉴别力；fail-closed 自证成立（文件不存在 rc=${N59_FC1_RC}≠0「锚缺失」${N59_FC1_HIT} 行；锚不存在 rc=${N59_FC2_RC}≠0「锚缺失」${N59_FC2_HIT} 行「区间为空」${N59_FC2_EMPTY} 行）"
+  ok "TC-S-2（AC-5）K3 三串未进 AGENTS.global.md（合计命中 ${N59_AG_TOTAL}=0）且同串在 workflow.md 合计 ${N59_WF_TOTAL}（≥3）⇒ 探针有鉴别力；fail-closed 自证成立（文件不存在 rc=${N59_FC1_RC}≠0「锚缺失」${N59_FC1_HIT} 行；锚不存在 rc=${N59_FC2_RC}≠0「锚缺失」${N59_FC2_HIT} 行「区间为空」${N59_FC2_EMPTY} 行）"
 else
-  ko "TC-Y-2（AC-5）失败（失败项数=${N59_Y2_BAD}）→ 文件存在=${N59_AG_EXIST}；${N59_DISC}；逐串 AG[${N59_AG_LIST}] WF[${N59_WF_LIST}]；fail-closed 自证 rc=${N59_FC1_RC}/${N59_FC2_RC}「锚缺失」=${N59_FC1_HIT}/${N59_FC2_HIT}「区间为空」=${N59_FC2_EMPTY}"
+  ko "TC-S-2（AC-5）失败（失败项数=${N59_Y2_BAD}）→ 文件存在=${N59_AG_EXIST}；${N59_DISC}；逐串 AG[${N59_AG_LIST}] WF[${N59_WF_LIST}]；fail-closed 自证 rc=${N59_FC1_RC}/${N59_FC2_RC}「锚缺失」=${N59_FC1_HIT}/${N59_FC2_HIT}「区间为空」=${N59_FC2_EMPTY}"
 fi
 
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
@@ -2860,12 +2860,12 @@ printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 �
 printf '      TC-13-1~8（Issue #13 非交互安全语义：超时包装三路径 / AC-D2 四串 / AC-D5 章节串 / AC-D3 生成侧 / 承载表绑定 / §5.1 驱动脚本）\n'
 printf '      TC-23-1~4（Issue #23 备份记录诚实性：全新安装不记悬空 backup_dir / 覆盖式备份真实存在且含副本 / 摘要与清单一致 / 防恒真负例）\n'
 printf '      TC-26-1~3（Issue #26 威胁矩阵：`:行号` ↔ 现行实现 + 脚本基准 sha256 + 矩阵自锚；均含防恒真对照）\n'
-printf '      TC-Y-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
+printf '      TC-S-1~13（Issue #35 M1a 任务台账收口：台账唯一真源 / 正文退役 / 状态与列语义对账 / 自指污染与锚过宽的七种破坏注入）\n'
 printf '      TC-Z-2/3/7（Issue #39 Epic #3 正文迁移负例：删引用行 ② → AC-2 / §11.1 删 1 行 → AC-3 / 引用行 5、7 两侧 → AC-8 恰 6）\n'
 printf '      TC-F-4/F-5（Issue #47 提交后自动格式化纪律：workflow.md 五项 + git-conventions.md porcelain 计数 ≥1；AGENTS.global.md 反向 0 命中且探针非恒真）\n'
 printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分支`/`git branch` 计数 ≥1；临时仓库仅 main ⇒ [OK] / 增一分支 ⇒ [WARN]，两场景均 rc=0；脚本内 ls-remote/fetch/gh 合计 0 命中且探针对照片 ≥1）\n'
 printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
-printf '      TC-Y-1/Y-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
+printf '      TC-S-1/Y-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
