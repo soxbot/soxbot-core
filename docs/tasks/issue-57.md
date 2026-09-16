@@ -93,9 +93,9 @@ flowchart LR
 | 项 | 命令 | 结果 |
 | --- | --- | --- |
 | 标准漂移 | `bash scripts/check-standard-drift.sh` | **rc=0**（13/13 与真源一致） |
-| 负例套件 | `LC_ALL=C bash scripts/run-with-timeout.sh 600 bash scripts/negative-tests.sh`（**干净树**） | **rc=0 ｜ `passed=124 failed=0 skipped=0`**（含 `TC-26-1`/`TC-26-2` 矩阵用例） |
+| 负例套件 | `LC_ALL=C bash scripts/run-with-timeout.sh 600 bash scripts/negative-tests.sh`（**干净树**） | **rc=0 ｜ `passed=124 failed=0 skipped=0`**；矩阵用例基线：`[PASS] TC-26-1 矩阵 §1 的 :行号 全部指到现行实现（关键字相符）且基准 sha256 匹配`、`[PASS] TC-26-2 校验器非恒真：人为错行引用被识破（MISMATCH=0 UNCOVERED=1 STALE=1 BASE=1）` |
 | 脚本指纹 | `shasum -a 256 scripts/sync-standard.sh` | **`faded5b4f…99a5`**（与矩阵声明的基准一致） |
-| 矩阵自校验锚 | 按 §2 第 7 条（替换 64 位字段为 0 后算全文 SHA-256） | 声明 `354ecb2b…cc8d4`（**待 S5 复算确认**） |
+| 矩阵自校验锚 | 按 §2 第 7 条口径（把 `self-sha256 =` 行内 64 位十六进制整体替换为 64 个 `0` 后对全文算 SHA-256） | 声明 `354ecb2b94028524…` = **复算值** ⇒ **`SELF-SHA256 OK`**（主 Agent 已验） |
 | 判据 1 基线 | `grep -rn '\.pi/agent' scripts/ --include=*.sh \| grep -v 'PI_AGENT_DIR' \| sort`（**10 行**） | **命中写向量 W = 0** ⇒ 守卫基线 **0 违规**（断言非恒真） |
 | 门禁计数 | `grep -E 'GATES_ALL\|EXPECTED_GATE_COUNT' scripts/gate.sh` | **9 / 9** |
 | 映射面 | `grep -vc '^#' scripts/standard-map.txt` | **13 条**；`threat-matrix` **不在**内（⇒ 无需 sync；改动后只跑矩阵用例即可） |
