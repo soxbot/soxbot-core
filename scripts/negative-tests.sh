@@ -2395,7 +2395,7 @@ printf '        · 清理：worktree remove rc=%s ｜ prune 已执行 ｜ wt 目
 
 # ---------------------------------------------------------------- TC-W-2（AC-6① 判据 1 注入）
 CASE="TC-W-2（AC-6①·判据 1 注入 + 反向转绿）"
-printf '\n===== %s：副本扫描面新增一行 `printf x > ~/.pi/agent/hack` ⇒ rc=1 且指名 文件:行号；移除该行 ⇒ rc=0 =====\n' "${CASE}"
+printf '\n===== %s：副本扫描面新增一行「向全局目录写文件」的注入 ⇒ rc=1 且指名 文件:行号；移除该行 ⇒ rc=0 =====\n' "${CASE}"
 N57_C2="${N57_TMP}/copy2"
 N57_C2_MK=0
 n57_make_copy "${N57_C2}" || N57_C2_MK=$?
@@ -2405,14 +2405,18 @@ N57_C2_OUT0="$(n57_run_checker "${N57_C2}")" || N57_C2_RC0=$?
 N57_C2_V0="$(n57_nument "$(n57_field "${N57_C2_OUT0}" violations)")"
 N57_C2_K0="$(n57_nument "$(n57_field "${N57_C2_OUT0}" checked)")"
 N57_INJ="${N57_C2}/scripts/zz-n57-injected.sh"
-printf '%s\n' 'printf x > ~/.pi/agent/hack' >"${N57_INJ}"
+# ★ 注入串必须**间接构造**：本脚本自身也在判据 1 的扫描面内，
+#   若同一行同时出现「重定向符」与「全局目录字面量」，检查器会**自我命中**（假红）。
+N57_GT='>'
+N57_BADLINE="printf x ${N57_GT} ~/.pi/agent/hack"
+printf '%s\n' "${N57_BADLINE}" >"${N57_INJ}"
 N57_C2_OUT1=""
 N57_C2_RC1=0
 N57_C2_OUT1="$(n57_run_checker "${N57_C2}")" || N57_C2_RC1=$?
 N57_C2_V1="$(n57_nument "$(n57_field "${N57_C2_OUT1}" violations)")"
 N57_C2_K1="$(n57_nument "$(n57_field "${N57_C2_OUT1}" checked)")"
 N57_C2_NAMED="$(n57_nument "$(printf '%s\n' "${N57_C2_OUT1}" | LC_ALL=C grep -c -F 'zz-n57-injected.sh:1: 判据1违规' || true)")"
-printf '        · 注入行内容=%s ｜ 注入位置=%s\n' 'printf x > ~/.pi/agent/hack' "${N57_INJ}"
+printf '        · 注入行内容=%s ｜ 注入位置=%s\n' "${N57_BADLINE}" "${N57_INJ}"
 rm -f "${N57_INJ}"
 N57_C2_OUT2=""
 N57_C2_RC2=0

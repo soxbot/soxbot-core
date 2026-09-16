@@ -123,6 +123,11 @@ scan_file() { # $1 = 文件路径（可读）
   if [ -z "${cand}" ]; then
     return 0
   fi
+  # 注释行不可能写盘 ⇒ 先行剔除（防「注释里提到路径 + 含 > 或 <mktemp -d> 之类」的假红）
+  cand="$(printf '%s\n' "${cand}" | LC_ALL=C grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+  if [ -z "${cand}" ]; then
+    return 0
+  fi
   cand="$(printf '%s\n' "${cand}" | LC_ALL=C grep -v 'PI_AGENT_DIR' || true)"
   if [ -z "${cand}" ]; then
     return 0
