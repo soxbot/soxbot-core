@@ -202,9 +202,9 @@ kill_note() { # $1=变量名（记入 kill 名单：本文件内**任一次** ki
 carry_flush_kills() { # any-kill 的**最保守**收尾：kill 名单对全文件再减一次（与顺序无关）
   local rest="${KILL_LIST}" nm
   while [ -n "${rest}" ]; do
-    rest="${rest#${CARRY_NL}}"
-    nm="${rest%%${CARRY_NL}*}"
-    rest="${rest#*${CARRY_NL}}"
+    rest="${rest#"${CARRY_NL}"}"
+    nm="${rest%%"${CARRY_NL}"*}"
+    rest="${rest#*"${CARRY_NL}"}"
     if [ -n "${nm}" ]; then
       carry_del "${nm}"
     fi
@@ -215,9 +215,9 @@ carry_flush_kills() { # any-kill 的**最保守**收尾：kill 名单对全文�
 carry_refs_in_set() { # $1=文本 ⇒ rc=0 表示引用了集合 C 内的某个变量（`$A` / `${A}`，带词边界）
   local txt="${1}" rest="${CARRY_LIST}" nm ref_ere
   while [ -n "${rest}" ]; do
-    rest="${rest#${CARRY_NL}}"
-    nm="${rest%%${CARRY_NL}*}"
-    rest="${rest#*${CARRY_NL}}"
+    rest="${rest#"${CARRY_NL}"}"
+    nm="${rest%%"${CARRY_NL}"*}"
+    rest="${rest#*"${CARRY_NL}"}"
     if [ -z "${nm}" ]; then
       continue
     fi
@@ -313,9 +313,9 @@ carry_judge() { # $1 = 文件路径（可读）
     content="${line#*:}"
     rest="${CARRY_LIST}"
     while [ -n "${rest}" ]; do
-      rest="${rest#${CARRY_NL}}"
-      nm="${rest%%${CARRY_NL}*}"
-      rest="${rest#*${CARRY_NL}}"
+      rest="${rest#"${CARRY_NL}"}"
+      nm="${rest%%"${CARRY_NL}"*}"
+      rest="${rest#*"${CARRY_NL}"}"
       if [ -z "${nm}" ]; then
         continue
       fi
