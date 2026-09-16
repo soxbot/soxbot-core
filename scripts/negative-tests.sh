@@ -2868,10 +2868,10 @@ printf '\n===== %s：夹具＝先行赋值 + `rm /tmp/x; mkdir -p "$D/zz"`（变
 n64_case zz-i64-a1.sh 2 "D=\"${N60_L_HOME}\"" "rm /tmp/x; mkdir -p \"\$D/zz\""
 printf '        · 对照片（无注入）rc=%s violations=%s checked=%s ｜ 注入后 rc=%s violations=%s checked=%s（期望 %s）「间接」=%s 指名「zz-i64-a1.sh:2: 判据1b违规」=%s ｜ 反向转绿（删注入）rc=%s violations=%s checked=%s\n' \
   "${N64_B_RC}" "${N64_B_V}" "${N64_K0}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_K}" "$((N64_K0 + 1))" "${N64_P_I}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}" "${N64_Q_K}"
-if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq 15 ] \
-  && [ "${N64_P_RC}" -eq 1 ] && [ "${N64_P_V}" -ge 1 ] && [ "${N64_P_I}" -ge 1 ] && [ "${N64_P_NM}" -ge 1 ] \
-  && [ "${N64_P_K}" -eq "$((N64_K0 + 1))" ] \
-  && [ "${N64_Q_RC}" -eq 0 ] && [ "${N64_Q_V}" -eq 0 ] && [ "${N64_Q_K}" -eq "${N64_K0}" ]; then
+if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq 15 ] &&
+  [ "${N64_P_RC}" -eq 1 ] && [ "${N64_P_V}" -ge 1 ] && [ "${N64_P_I}" -ge 1 ] && [ "${N64_P_NM}" -ge 1 ] &&
+  [ "${N64_P_K}" -eq "$((N64_K0 + 1))" ] &&
+  [ "${N64_Q_RC}" -eq 0 ] && [ "${N64_Q_V}" -eq 0 ] && [ "${N64_Q_K}" -eq "${N64_K0}" ]; then
   ok "${CASE}：对照片 rc=0/violations=0/checked=${N64_K0}；注入后 rc=1/violations=${N64_P_V}/checked=${N64_P_K}（=对照片+1 ⇒ 该文件确实被扫）且含「间接」（${N64_P_I}）与指名「zz-i64-a1.sh:2: 判据1b违规」（${N64_P_NM}）；删注入 ⇒ rc=0/violations=0/checked=${N64_Q_K}（反向转绿 ⇒ 非恒真；改前基线此处 rc=0＝F-3 漏检）"
 else
   ko "${CASE} 失败 → 对照片{构建 rc=${N64_MK},rc=${N64_B_RC},v=${N64_B_V},k=${N64_K0}} 注入后{rc=${N64_P_RC},v=${N64_P_V},k=${N64_P_K},ind=${N64_P_I},named=${N64_P_NM},direct=${N64_P_DIRECT}} 反向{rc=${N64_Q_RC},v=${N64_Q_V},k=${N64_Q_K}} ｜ 副本=${N64_T2}"
@@ -2882,16 +2882,21 @@ n64_cleanup
 CASE="TC-64-2（AC-1 反例·无 L 变量 ⇒ rc=0；对照片＝携带 L 的赋值 + 变量在**第 1 个** W 词实参 ⇒ rc=1 ⇒ 有鉴别力）"
 printf '\n===== %s =====\n' "${CASE}"
 n64_case zz-i64-a2.sh 2 'E=/tmp/x' 'rm /tmp/x; mkdir -p /tmp/zz'
-N64_A2_RC="${N64_P_RC}"; N64_A2_V="${N64_P_V}"; N64_A2_K="${N64_P_K}"; N64_A2_NM="${N64_P_NM}"
+N64_A2_RC="${N64_P_RC}"
+N64_A2_V="${N64_P_V}"
+N64_A2_K="${N64_P_K}"
+N64_A2_NM="${N64_P_NM}"
 n64_cleanup
 n64_case zz-i64-a2.sh 2 "D=\"${N60_L_HOME}\"" 'mkdir -p "$D/zz"; rm /tmp/x'
-N64_B2_RC="${N64_P_RC}"; N64_B2_V="${N64_P_V}"; N64_B2_I="${N64_P_I}"
+N64_B2_RC="${N64_P_RC}"
+N64_B2_V="${N64_P_V}"
+N64_B2_I="${N64_P_I}"
 n64_cleanup
 printf '        · 反例（无 L 变量，**不含**携带 L 的赋值）rc=%s violations=%s checked=%s ｜ 对照片（同一 W 词行 + 携带 L 的赋值且被引用）rc=%s violations=%s 「间接」=%s ⇒ 两值%s\n' \
   "${N64_A2_RC}" "${N64_A2_V}" "${N64_A2_K}" "${N64_B2_RC}" "${N64_B2_V}" "${N64_B2_I}" \
   "$([ "${N64_A2_RC}" -ne "${N64_B2_RC}" ] && printf '不同 ⇒ 有鉴别力' || printf '相同 ⇒ 无鉴别力')"
-if [ "${N64_A2_RC}" -eq 0 ] && [ "${N64_A2_V}" -eq 0 ] && [ "${N64_A2_NM}" -eq 0 ] \
-  && [ "${N64_B2_RC}" -eq 1 ] && [ "${N64_B2_V}" -ge 1 ] && [ "${N64_B2_I}" -ge 1 ]; then
+if [ "${N64_A2_RC}" -eq 0 ] && [ "${N64_A2_V}" -eq 0 ] && [ "${N64_A2_NM}" -eq 0 ] &&
+  [ "${N64_B2_RC}" -eq 1 ] && [ "${N64_B2_V}" -ge 1 ] && [ "${N64_B2_I}" -ge 1 ]; then
   ok "${CASE}：反例 rc=0/violations=0/checked=${N64_A2_K} 且**无**任何「判据1b违规」（指名命中=${N64_A2_NM}）；对照片 rc=1/violations=${N64_B2_V}/「间接」=${N64_B2_I} ⇒ 绿的成因是「无携带 L 的变量」而非检查器恒绿（$([ "${N64_A2_RC}" -ne "${N64_B2_RC}" ] && printf '两值不同' || printf '两值相同'))"
 else
   ko "${CASE} 失败 → 反例{rc=${N64_A2_RC},v=${N64_A2_V},k=${N64_A2_K},named=${N64_A2_NM}} 对照片{rc=${N64_B2_RC},v=${N64_B2_V},ind=${N64_B2_I}}"
@@ -2901,16 +2906,22 @@ fi
 CASE="TC-64-3（AC-2 正例·行内内联裸声明 f() { local D; … } ⇒ rc=0；对照片＝删去内联声明 ⇒ rc=1 ⇒ 有鉴别力）"
 printf '\n===== %s：注：夹具**必含先行赋值行**（否则 D 不进集合 C ⇒ 恒绿、不可判别；本组已实测登记）=====\n' "${CASE}"
 n64_case zz-i64-b1.sh 2 "D=\"${N60_L_HOME}\"" 'f() { local D; printf x > "$D/f"; }'
-N64_B1_RC="${N64_P_RC}"; N64_B1_V="${N64_P_V}"; N64_B1_K="${N64_P_K}"; N64_B1_NM="${N64_P_NM}"; N64_B1_IND="${N64_P_I}"
+N64_B1_RC="${N64_P_RC}"
+N64_B1_V="${N64_P_V}"
+N64_B1_K="${N64_P_K}"
+N64_B1_NM="${N64_P_NM}"
+N64_B1_IND="${N64_P_I}"
 n64_cleanup
 n64_case zz-i64-b1.sh 2 "D=\"${N60_L_HOME}\"" 'printf x > "$D/f"'
-N64_C1_RC="${N64_P_RC}"; N64_C1_V="${N64_P_V}"; N64_C1_NM="${N64_P_NM}"
+N64_C1_RC="${N64_P_RC}"
+N64_C1_V="${N64_P_V}"
+N64_C1_NM="${N64_P_NM}"
 n64_cleanup
 printf '        · 正例（含内联裸声明）rc=%s violations=%s checked=%s 「间接」=%s ｜ 对照片（无内联声明）rc=%s violations=%s 指名「zz-i64-b1.sh:2: 判据1b违规」=%s ⇒ 两值%s\n' \
   "${N64_B1_RC}" "${N64_B1_V}" "${N64_B1_K}" "${N64_B1_IND}" "${N64_C1_RC}" "${N64_C1_V}" "${N64_C1_NM}" \
   "$([ "${N64_B1_RC}" -ne "${N64_C1_RC}" ] && printf '不同 ⇒ 有鉴别力' || printf '相同 ⇒ 无鉴别力')"
-if [ "${N64_B1_RC}" -eq 0 ] && [ "${N64_B1_V}" -eq 0 ] && [ "${N64_B1_NM}" -eq 0 ] && [ "${N64_B1_IND}" -eq 0 ] \
-  && [ "${N64_C1_RC}" -eq 1 ] && [ "${N64_C1_V}" -ge 1 ] && [ "${N64_C1_NM}" -ge 1 ]; then
+if [ "${N64_B1_RC}" -eq 0 ] && [ "${N64_B1_V}" -eq 0 ] && [ "${N64_B1_NM}" -eq 0 ] && [ "${N64_B1_IND}" -eq 0 ] &&
+  [ "${N64_C1_RC}" -eq 1 ] && [ "${N64_C1_V}" -ge 1 ] && [ "${N64_C1_NM}" -ge 1 ]; then
   ok "${CASE}：正例 rc=0/violations=0/checked=${N64_B1_K}/「间接」=0（F-1 假红已收窄；改前基线此处 rc=1）；对照片 rc=1/violations=${N64_C1_V} 且指名「zz-i64-b1.sh:2: 判据1b违规」（${N64_C1_NM}）⇒ 绿的成因是「行内内联裸声明使该名字移出集合 C」而非恒绿"
 else
   ko "${CASE} 失败 → 正例{rc=${N64_B1_RC},v=${N64_B1_V},k=${N64_B1_K},ind=${N64_B1_IND}} 对照片{rc=${N64_C1_RC},v=${N64_C1_V},named=${N64_C1_NM}}"
@@ -2920,16 +2931,22 @@ fi
 CASE="TC-64-4（AC-2 反例·无内联声明 ⇒ rc=1 且指名 + 「间接」；对照片＝加上内联裸声明 ⇒ rc=0 ⇒ 非恒真）"
 printf '\n===== %s =====\n' "${CASE}"
 n64_case zz-i64-b2.sh 2 "D=\"${N60_L_HOME}\"" 'printf x > "$D/f"'
-N64_D1_RC="${N64_P_RC}"; N64_D1_V="${N64_P_V}"; N64_D1_I="${N64_P_I}"; N64_D1_NM="${N64_P_NM}"; N64_D1_DIRECT="${N64_P_DIRECT}"; N64_D1_Q="${N64_Q_RC}"
+N64_D1_RC="${N64_P_RC}"
+N64_D1_V="${N64_P_V}"
+N64_D1_I="${N64_P_I}"
+N64_D1_NM="${N64_P_NM}"
+N64_D1_DIRECT="${N64_P_DIRECT}"
+N64_D1_Q="${N64_Q_RC}"
 n64_cleanup
 n64_case zz-i64-b2.sh 2 "D=\"${N60_L_HOME}\"" 'f() { local D; printf x > "$D/f"; }'
-N64_D2_RC="${N64_P_RC}"; N64_D2_V="${N64_P_V}"
+N64_D2_RC="${N64_P_RC}"
+N64_D2_V="${N64_P_V}"
 n64_cleanup
 printf '        · 反例（无内联声明）rc=%s violations=%s 「间接」=%s 指名「判据1b违规（重定向目标位）」=%s（判据1直接命中=%s）｜ 对照片（加内联声明）rc=%s violations=%s ⇒ 两值%s ｜ 反向转绿（删注入）rc=%s\n' \
   "${N64_D1_RC}" "${N64_D1_V}" "${N64_D1_I}" "${N64_D1_NM}" "${N64_D1_DIRECT}" "${N64_D2_RC}" "${N64_D2_V}" \
   "$([ "${N64_D1_RC}" -ne "${N64_D2_RC}" ] && printf '不同' || printf '相同')" "${N64_D1_Q}"
-if [ "${N64_D1_RC}" -eq 1 ] && [ "${N64_D1_V}" -ge 1 ] && [ "${N64_D1_I}" -ge 1 ] && [ "${N64_D1_NM}" -ge 1 ] \
-  && [ "${N64_D2_RC}" -eq 0 ] && [ "${N64_D2_V}" -eq 0 ] && [ "${N64_D1_Q}" -eq 0 ]; then
+if [ "${N64_D1_RC}" -eq 1 ] && [ "${N64_D1_V}" -ge 1 ] && [ "${N64_D1_I}" -ge 1 ] && [ "${N64_D1_NM}" -ge 1 ] &&
+  [ "${N64_D2_RC}" -eq 0 ] && [ "${N64_D2_V}" -eq 0 ] && [ "${N64_D1_Q}" -eq 0 ]; then
   ok "${CASE}：反例 rc=1/violations=${N64_D1_V} 且含「间接」（${N64_D1_I}）与指名「判据1b违规（重定向目标位）」（${N64_D1_NM}）；对照片（加内联声明）rc=0/violations=0 ⇒ 红转绿的成因是内联声明（非恒真）；删注入 ⇒ rc=${N64_D1_Q}"
 else
   ko "${CASE} 失败 → 反例{rc=${N64_D1_RC},v=${N64_D1_V},ind=${N64_D1_I},named=${N64_D1_NM},direct=${N64_D1_DIRECT}} 对照片{rc=${N64_D2_RC},v=${N64_D2_V}} 反向{rc=${N64_D1_Q}}"
@@ -2939,16 +2956,21 @@ fi
 CASE="TC-64-5（AC-3② F-2 **维持登记**·行为断言：echo rm \"\$D\" ⇒ 当前 rc=1；对照片＝echo x \"\$D\"（实参无 W 词）rc=0 ⇒ 非恒真）"
 printf '\n===== %s：★这是**已登记的边界**（词名当实参 ⇒ 按文本级 W 词命中），**非期望语义**；本 Issue 按 S3 裁定**维持登记**，此例仅断言“当前行为”以防静默变化 =====\n' "${CASE}"
 n64_case zz-i64-c1.sh 2 "D=\"${N60_L_HOME}\"" 'echo rm "$D"'
-N64_E1_RC="${N64_P_RC}"; N64_E1_V="${N64_P_V}"; N64_E1_I="${N64_P_I}"; N64_E1_NM="${N64_P_NM}"
+N64_E1_RC="${N64_P_RC}"
+N64_E1_V="${N64_P_V}"
+N64_E1_I="${N64_P_I}"
+N64_E1_NM="${N64_P_NM}"
 n64_cleanup
 n64_case zz-i64-c1.sh 2 "D=\"${N60_L_HOME}\"" 'echo x "$D"'
-N64_E2_RC="${N64_P_RC}"; N64_E2_V="${N64_P_V}"; N64_E2_I="${N64_P_I}"
+N64_E2_RC="${N64_P_RC}"
+N64_E2_V="${N64_P_V}"
+N64_E2_I="${N64_P_I}"
 n64_cleanup
 printf '        · 行为断言（`echo rm "$D"`，词名在引号内）rc=%s violations=%s 「间接」=%s 指名=%s ｜ 对照片（`echo x "$D"`，实参里**无** W 词）rc=%s violations=%s 「间接」=%s ⇒ 两值%s\n' \
   "${N64_E1_RC}" "${N64_E1_V}" "${N64_E1_I}" "${N64_E1_NM}" "${N64_E2_RC}" "${N64_E2_V}" "${N64_E2_I}" \
   "$([ "${N64_E1_RC}" -ne "${N64_E2_RC}" ] && printf '不同 ⇒ 有鉴别力' || printf '相同 ⇒ 无鉴别力')"
-if [ "${N64_E1_RC}" -eq 1 ] && [ "${N64_E1_V}" -ge 1 ] && [ "${N64_E1_I}" -ge 1 ] && [ "${N64_E1_NM}" -ge 1 ] \
-  && [ "${N64_E2_RC}" -eq 0 ] && [ "${N64_E2_V}" -eq 0 ]; then
+if [ "${N64_E1_RC}" -eq 1 ] && [ "${N64_E1_V}" -ge 1 ] && [ "${N64_E1_I}" -ge 1 ] && [ "${N64_E1_NM}" -ge 1 ] &&
+  [ "${N64_E2_RC}" -eq 0 ] && [ "${N64_E2_V}" -eq 0 ]; then
   ok "${CASE}：行为断言成立（当前 rc=1/violations=${N64_E1_V}/「间接」=${N64_E1_I}/指名=${N64_E1_NM}；**已登记边界，非期望语义**）；对照片 rc=0/violations=0 ⇒ 红的成因是实参里的 W 词（两值不同 ⇒ 探针有鉴别力）"
 else
   ko "${CASE} 行为已变化（**需 S3/S7 复审**）→ 真值{rc=${N64_E1_RC},v=${N64_E1_V},ind=${N64_E1_I},named=${N64_E1_NM}} 对照片{rc=${N64_E2_RC},v=${N64_E2_V},ind=${N64_E2_I}}"
@@ -2958,16 +2980,21 @@ fi
 CASE="TC-64-6（切分守卫 ⑥：引号内含 local D **文本** + 同文件**经 D 的真实写** ⇒ **必须仍 rc=1**，防误杀导致新漏检）"
 printf '\n===== %s：夹具＝先行赋值 + `echo "a; local D; b"`（引号内陷阱文本）+ `rm -rf "$D/x"`；对照片＝同一陷阱文本但**删去真实写** ⇒ rc=0 =====\n' "${CASE}"
 n64_case zz-i64-d1.sh 3 "D=\"${N60_L_HOME}\"" 'echo "a; local D; b"' 'rm -rf "$D/x"'
-N64_F1_RC="${N64_P_RC}"; N64_F1_V="${N64_P_V}"; N64_F1_I="${N64_P_I}"; N64_F1_NM="${N64_P_NM}"
+N64_F1_RC="${N64_P_RC}"
+N64_F1_V="${N64_P_V}"
+N64_F1_I="${N64_P_I}"
+N64_F1_NM="${N64_P_NM}"
 n64_cleanup
 n64_case zz-i64-d1.sh 2 "D=\"${N60_L_HOME}\"" 'echo "a; local D; b"'
-N64_F2_RC="${N64_P_RC}"; N64_F2_V="${N64_P_V}"; N64_F2_NM="${N64_P_NM}"
+N64_F2_RC="${N64_P_RC}"
+N64_F2_V="${N64_P_V}"
+N64_F2_NM="${N64_P_NM}"
 n64_cleanup
 printf '        · 真值（陷阱文本 + 经 D 的真实写）rc=%s violations=%s 「间接」=%s 指名「zz-i64-d1.sh:3: 判据1b违规」=%s ｜ 对照片（仅陷阱文本、无真实写）rc=%s violations=%s 指名=%s ⇒ 两值%s（**不得**同为 0）\n' \
   "${N64_F1_RC}" "${N64_F1_V}" "${N64_F1_I}" "${N64_F1_NM}" "${N64_F2_RC}" "${N64_F2_V}" "${N64_F2_NM}" \
   "$([ "${N64_F1_RC}" -ne "${N64_F2_RC}" ] && printf '不同 ⇒ 有鉴别力' || printf '相同 ⇒ 无鉴别力')"
-if [ "${N64_F1_RC}" -eq 1 ] && [ "${N64_F1_V}" -ge 1 ] && [ "${N64_F1_I}" -ge 1 ] && [ "${N64_F1_NM}" -ge 1 ] \
-  && [ "${N64_F2_RC}" -eq 0 ] && [ "${N64_F2_V}" -eq 0 ] && [ "${N64_F2_NM}" -eq 0 ]; then
+if [ "${N64_F1_RC}" -eq 1 ] && [ "${N64_F1_V}" -ge 1 ] && [ "${N64_F1_I}" -ge 1 ] && [ "${N64_F1_NM}" -ge 1 ] &&
+  [ "${N64_F2_RC}" -eq 0 ] && [ "${N64_F2_V}" -eq 0 ] && [ "${N64_F2_NM}" -eq 0 ]; then
   ok "${CASE}：真值 rc=1/violations=${N64_F1_V}/「间接」=${N64_F1_I}/指名=${N64_F1_NM}（引号内陷阱文本**未**造成误杀 ⇒ 未出现新漏检）；对照片（无真实写）rc=0 ⇒ 红由真实写引起（两值不同 ⇒ 非恒真）"
 else
   ko "${CASE} 失败（**疑似误杀 ⇒ 新漏检**）→ 真值{rc=${N64_F1_RC},v=${N64_F1_V},ind=${N64_F1_I},named=${N64_F1_NM}} 对照片{rc=${N64_F2_RC},v=${N64_F2_V},named=${N64_F2_NM}} ｜ 副本=${N64_T2}"
@@ -2977,16 +3004,22 @@ fi
 CASE="TC-64-7（(G) 残余 E1 **行为断言**：引号内含 { local D 文本 ⇒ **已知漏检 rc=0**；对照片＝同一结构但陷阱文本声明的是**别的名字** ⇒ rc=1 ⇒ 非恒真）"
 printf '\n===== %s：★这是**已声明的 (G) 残余**（引号内 `{ local NAME` 文本被当作行内裸声明 ⇒ 误 kill ⇒ 同文件经该变量的真实写被抑制）⇒ **已知漏检，非期望语义**；本 Issue 按头注释 ①(a) 条登记，此例仅断言“当前行为”以防静默变化 =====\n' "${CASE}"
 n64_case zz-i64-e1.sh 3 "D=\"${N60_L_HOME}\"" 'echo "{ local D"' 'rm -rf "$D/x"'
-N64_G1_RC="${N64_P_RC}"; N64_G1_V="${N64_P_V}"; N64_G1_NM="${N64_P_NM}"; N64_G1_IND="${N64_P_I}"
+N64_G1_RC="${N64_P_RC}"
+N64_G1_V="${N64_P_V}"
+N64_G1_NM="${N64_P_NM}"
+N64_G1_IND="${N64_P_I}"
 n64_cleanup
 n64_case zz-i64-e1.sh 3 "D=\"${N60_L_HOME}\"" 'echo "{ local E"' 'rm -rf "$D/x"'
-N64_G2_RC="${N64_P_RC}"; N64_G2_V="${N64_P_V}"; N64_G2_NM="${N64_P_NM}"; N64_G2_IND="${N64_P_I}"
+N64_G2_RC="${N64_P_RC}"
+N64_G2_V="${N64_P_V}"
+N64_G2_NM="${N64_P_NM}"
+N64_G2_IND="${N64_P_I}"
 n64_cleanup
 printf '        · 行为断言（陷阱文本声明**携带变量 D**）rc=%s violations=%s 「间接」=%s 指名=%s（**已知漏检**）｜ 对照片（陷阱文本声明**别的名字 E**、保留同一真实写）rc=%s violations=%s 「间接」=%s 指名=%s ⇒ 两值%s ✓ 有鉴别力\n' \
   "${N64_G1_RC}" "${N64_G1_V}" "${N64_G1_IND}" "${N64_G1_NM}" "${N64_G2_RC}" "${N64_G2_V}" "${N64_G2_IND}" "${N64_G2_NM}" \
   "$([ "${N64_G1_RC}" -ne "${N64_G2_RC}" ] && printf '不同' || printf '相同')"
-if [ "${N64_G1_RC}" -eq 0 ] && [ "${N64_G1_V}" -eq 0 ] && [ "${N64_G1_NM}" -eq 0 ] \
-  && [ "${N64_G2_RC}" -eq 1 ] && [ "${N64_G2_V}" -ge 1 ] && [ "${N64_G2_NM}" -ge 1 ]; then
+if [ "${N64_G1_RC}" -eq 0 ] && [ "${N64_G1_V}" -eq 0 ] && [ "${N64_G1_NM}" -eq 0 ] &&
+  [ "${N64_G2_RC}" -eq 1 ] && [ "${N64_G2_V}" -ge 1 ] && [ "${N64_G2_NM}" -ge 1 ]; then
   ok "${CASE}：行为断言成立（陷阱夹具 rc=0/violations=0 且无任何判据1b指名 —— **已声明的 (G) 残余、已知漏检，非期望语义**）；对照片（声明别的名字）rc=1/violations=${N64_G2_V}/指名=${N64_G2_NM} ⇒ 两值不同、探针有鉴别力 ⇒ 非恒真"
 else
   ko "${CASE} 行为已变化（**需 S3/S7 复审并同步头注释**）→ 陷阱夹具{rc=${N64_G1_RC},v=${N64_G1_V},ind=${N64_G1_IND},named=${N64_G1_NM}} 对照片{rc=${N64_G2_RC},v=${N64_G2_V},ind=${N64_G2_IND},named=${N64_G2_NM}}"
@@ -2996,16 +3029,22 @@ fi
 CASE="TC-64-8（(G) 残余 E2 **行为断言**：heredoc 体内含 { local D ⇒ **已知漏检 rc=0**；对照片＝陷阱文本声明别的名字 ⇒ rc=1 ⇒ 非恒真）"
 printf '\n===== %s：★同为**已声明的 (G) 残余**（heredoc 体不被解析 ⇒ 其内 `{ local NAME` 文本仍可误 kill）⇒ **已知漏检，非期望语义** =====\n' "${CASE}"
 n64_case zz-i64-f1.sh 5 "D=\"${N60_L_HOME}\"" 'cat <<EOF' '{ local D' 'EOF' 'rm -rf "$D/x"'
-N64_H1_RC="${N64_P_RC}"; N64_H1_V="${N64_P_V}"; N64_H1_NM="${N64_P_NM}"; N64_H1_IND="${N64_P_I}"
+N64_H1_RC="${N64_P_RC}"
+N64_H1_V="${N64_P_V}"
+N64_H1_NM="${N64_P_NM}"
+N64_H1_IND="${N64_P_I}"
 n64_cleanup
 n64_case zz-i64-f1.sh 5 "D=\"${N60_L_HOME}\"" 'cat <<EOF' '{ local E' 'EOF' 'rm -rf "$D/x"'
-N64_H2_RC="${N64_P_RC}"; N64_H2_V="${N64_P_V}"; N64_H2_NM="${N64_P_NM}"; N64_H2_IND="${N64_P_I}"
+N64_H2_RC="${N64_P_RC}"
+N64_H2_V="${N64_P_V}"
+N64_H2_NM="${N64_P_NM}"
+N64_H2_IND="${N64_P_I}"
 n64_cleanup
 printf '        · 行为断言（heredoc 体内声明**携带变量 D**）rc=%s violations=%s 「间接」=%s 指名=%s（**已知漏检**）｜ 对照片（体内声明**别的名字 E**、保留同一真实写）rc=%s violations=%s 「间接」=%s 指名=%s ⇒ 两值%s ✓ 有鉴别力\n' \
   "${N64_H1_RC}" "${N64_H1_V}" "${N64_H1_IND}" "${N64_H1_NM}" "${N64_H2_RC}" "${N64_H2_V}" "${N64_H2_IND}" "${N64_H2_NM}" \
   "$([ "${N64_H1_RC}" -ne "${N64_H2_RC}" ] && printf '不同' || printf '相同')"
-if [ "${N64_H1_RC}" -eq 0 ] && [ "${N64_H1_V}" -eq 0 ] && [ "${N64_H1_NM}" -eq 0 ] \
-  && [ "${N64_H2_RC}" -eq 1 ] && [ "${N64_H2_V}" -ge 1 ] && [ "${N64_H2_NM}" -ge 1 ]; then
+if [ "${N64_H1_RC}" -eq 0 ] && [ "${N64_H1_V}" -eq 0 ] && [ "${N64_H1_NM}" -eq 0 ] &&
+  [ "${N64_H2_RC}" -eq 1 ] && [ "${N64_H2_V}" -ge 1 ] && [ "${N64_H2_NM}" -ge 1 ]; then
   ok "${CASE}：行为断言成立（陷阱夹具 rc=0/violations=0 且无任何判据1b指名 —— **已声明的 (G) 残余、已知漏检，非期望语义**）；对照片（体内声明别的名字）rc=1/violations=${N64_H2_V}/指名=${N64_H2_NM} ⇒ 两值不同 ⇒ 非恒真"
 else
   ko "${CASE} 行为已变化（**需 S3/S7 复审并同步头注释**）→ 陷阱夹具{rc=${N64_H1_RC},v=${N64_H1_V},ind=${N64_H1_IND},named=${N64_H1_NM}} 对照片{rc=${N64_H2_RC},v=${N64_H2_V},ind=${N64_H2_IND},named=${N64_H2_NM}}"
@@ -3028,8 +3067,8 @@ n64_probe "${N64_C9}"
 printf '        · 本仓（无注入）rc=%s violations=%s checked=%s 「间接」=%s ｜ 本组副本对照片（无注入）构建 rc=%s rc=%s violations=%s checked=%s ⇒ 逐值%s（与 TC-I-2① 同口径；此处为本组**自包含**的必要对照）\n' \
   "${N64_REPO_RC}" "${N64_REPO_V}" "${N64_REPO_K}" "${N64_REPO_I}" "${N64_MK9}" "${N64_RC}" "${N64_V}" "${N64_K}" \
   "$([ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq 15 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq 15 ] && printf '齐备' || printf '不齐备（见 FAIL）')"
-if [ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq 15 ] && [ "${N64_REPO_I}" -eq 0 ] \
-  && [ "${N64_MK9}" -eq 0 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq 15 ]; then
+if [ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq 15 ] && [ "${N64_REPO_I}" -eq 0 ] &&
+  [ "${N64_MK9}" -eq 0 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq 15 ]; then
   ok "${CASE}：本仓 rc=0/violations=0/checked=15/「间接」=0（逐值硬断言）且本组副本对照片同值（rc=0/violations=0/checked=${N64_K}）⇒ 本组新增用例未污染基线（AC-4 反向）"
 else
   ko "${CASE} 失败 → 本仓{rc=${N64_REPO_RC},v=${N64_REPO_V},k=${N64_REPO_K},ind=${N64_REPO_I}} 副本{构建 rc=${N64_MK9},rc=${N64_RC},v=${N64_V},k=${N64_K}}"
