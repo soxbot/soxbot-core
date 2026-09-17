@@ -57,7 +57,7 @@ flowchart LR
 | TT-1 | `.proto`（envelope / 握手 / 会话 / Run / 审批 / 事件 / **预留 5 项**）+ `build.rs` + prost **精确锁定 `=0.14.4`** + **protoc 版本登记** | — | `coder` | 主 Agent | review | `proto/soxbot/v1/*.proto`（**4 个**）+ `crates/protocol/build.rs` + 版本证据（见 §5.3） |
 | TT-2 | 帧层：编码器 + **流式**解码器 + 错误码**闭合枚举** + 上限拒绝；**删除 `crates/protocol/src/lib.rs` 的 `#![allow(dead_code)]`**；**D-1**（`optional ErrorCode` + `None ⇒ DECODE_ERROR` 规则） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/frame.rs`（**新建**）+ D-1 修正（`proto/soxbot/v1/{common,server}.proto`）+ `lib.rs`（`pub mod frame` / `resolve_error_code` / 删 `allow(dead_code)`）+ 证据（§5.4） |
 | TT-3 | 版本协商：**判定表** + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应；**D-3 最小修复**（`build.rs` clippy）；**TC-T1-13/14**（`seq` 单调性 / `events.resume` ⇒ `UNSUPPORTED`） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/negotiate.rs`（**新建**）+ 单测 + `build.rs` 一行修复 + 证据（§5.5） |
-| TT-4 | conformance C-1~C-6 + **最小对端** | TT-2, TT-3 | `coder` | 主 Agent | todo | 目标 `crates/protocol/tests/conformance.rs`（目标名 `conformance`）+ 用例文件 **`tests/conformance/c-<n>-*.rs`（根，沿用 gate 既有约定）** + `crates/protocol/examples/loopback-server.rs` |
+| TT-4 | conformance C-1~C-6 + **最小对端** | TT-2, TT-3 | `coder` | 主 Agent | review | 目标 `crates/protocol/tests/conformance.rs`（目标名 `conformance`，`#[path]` **真实 include** 6 个用例文件 + 最小对端）+ 用例文件 **`tests/conformance/c-<n>-*.rs`（根，沿用 gate 既有约定）** + `crates/protocol/examples/loopback-server.rs` + 证据（**§5.6**）；**已提前确证 `gate.sh conformance` 真跑绿**（§5.6-②） |
 | TT-5 | 接门禁：`gate.sh conformance` **真跑** + **负例**（失败 stub ⇒ rc≠0）；**保留 `probe_conformance` 既有路径判据（不改约定）**；核对 `EXPECTED_GATE_COUNT=9` | TT-4 | `coder`（脚本）/ 主 Agent | 主 Agent | todo | `scripts/gate.sh` 改动 + 负例 |
 | TT-6 | 性能证据 harness（§4.6-B）+ 实测输出 | TT-2 | `coder` | 主 Agent | todo | `crates/protocol/tests/perf_framing.rs`（**crate 级**；根 `tests/` 的 perf 门禁归 **T11**） |
 | TT-7 | 覆盖率 + **固定日期 nightly** 安装与登记 | TT-2~TT-5 | 主 Agent | 主 Agent | todo | nightly 版本记录 + 覆盖率产物 |
@@ -70,10 +70,10 @@ flowchart LR
 | AC-1 | TC-T1-1 | 单元 | TT-1 | in_progress |
 | AC-2 | TC-T1-2 / 3 / 4 | 单元 | TT-2 | **review**（§5.4：4 个分片模式 ×100 轮 + 粘包 ×100 轮 + 往返全绿） |
 | AC-3 | TC-T1-5 / 6 | 单元 | TT-2 | **review**（§5.4：含分配窗口断言与四类畸形输入） |
-| AC-4 | TC-T1-7 / 8 / 9 / 10 | 协议一致性 / 单元 | TT-3, TT-4 | **review**（§5.5：判定表三行 + **81 组合网格穷尽** + **20 例畸形**全绿；**协议一致性侧（C-1/C-2 经 socket）归 TT-4**） |
-| AC-5 | TC-T1-11 / 12 | 协议一致性 | TT-4 | todo |
+| AC-4 | TC-T1-7 / 8 / 9 / 10 | 协议一致性 / 单元 | TT-3, TT-4 | **review**（§5.5：判定表三行 + **81 组合网格穷尽** + **20 例畸形**全绿；**协议一致性侧（C-1/C-2 经 socket）已由 TT-4 交付**——见 §5.6-④） |
+| AC-5 | TC-T1-11 / 12 | 协议一致性 | TT-4 | **review**（§5.6-④：C-3 经 UDS + 机械断言 `UNKNOWN_SURVIVED=false`；C-4 未知事件被忽略且**其后已知事件仍被处理**、连接不断） |
 | AC-6 | TC-T1-13 / 14 / 15 | 单元 | TT-1, TT-2, TT-3 | **review**（TC-T1-15 见 §5.3；**TC-T1-13/14 见 §5.5**；IDL 侧 5 项预留全成立） |
-| AC-7 | TC-T1-16 / 17 | 协议一致性 | TT-4, TT-5 | todo |
+| AC-7 | TC-T1-16 / 17 | 协议一致性 | TT-4, TT-5 | **review**（TC-T1-16 已由 TT-4 交付：真跑 6 条 + `bash scripts/gate.sh conformance` rc=0 + 汇总行 `passed=6 failed=0` + **两次突变均检出**，见 §5.6-②/③；**TC-T1-17 仍待 TT-5**，且 §5.6-⑤ 已实测出 `negative-tests.sh` 的 TC-AC3-2-S1 期望需随 T1 重构） |
 | AC-8 | TC-T1-18 | 覆盖率 | TT-7 | todo |
 | （仓库级守卫） | TC-T1-19 | 单元 | 全 | todo |
 | （证据，非 AC） | TC-T1-20 | 证据（非门禁） | TT-6 | todo |
@@ -335,6 +335,102 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 | 依赖 | `git show --stat HEAD -- Cargo.toml Cargo.lock` | 输出 **0 行** ⇒ **无新增依赖** |
 
 
+### 5.6 S5 · TT-4 实测证据（2026-09-14；worktree `/tmp/soxbot-67`；基线 `dfbfe3a`；证据目录 `/tmp/tt4-evidence/`）
+
+**① 交付物（逐个文件 → 行为）**：
+
+| # | 文件（**逐个**） | 行为 |
+|---|------------------|------|
+| A-1 | `tests/conformance/c-1-version-match-handshake.rs` | C-1：UDS 真实握手（版本匹配）⇒ `handshake.ack{degraded=false, runtime_id, capabilities = 交集排序去重}`；再用 `events.resume` 作**活性探针** ⇒ `UNSUPPORTED`（⇒ 连接未断） |
+| A-2 | `tests/conformance/c-2-version-mismatch-rejected.rs` | C-2：`major` 不等（`9.9` / `0.0`）⇒ `handshake.rejected{PROTOCOL_VERSION_MISMATCH, 原样回显, 双方版本, hint 含双方版本}` + **读到 EOF**（致命 ⇒ 关连接）；同一条内另核**畸形串**（`1.x`）⇒ `PROTOCOL_VERSION_MALFORMED` **同构**且关连接 |
+| A-3 | `tests/conformance/c-3-unknown-field-ignored.rs` | C-3：未知**字段**（`tag=2` / `tag=100`，varint 42）⇒ **不报错** + 已知字段（`seq` + `session_id`）正确 + **再编码字节回到已知字段字节**（`UNKNOWN_SURVIVED=false`，不保留）；UDS 上未知字段帧 + 后继消息 ⇒ **连接不断** |
+| A-4 | `tests/conformance/c-4-unknown-event-type-ignored.rs` | C-4：未知**事件类型**（`body` 未设置，字段号 99）⇒ 该帧 1 条 `Ok`（`body=None`、`seq` 保留）+ 路由结论 `Ignored`；**其后已知事件仍被处理**；UDS 上未知事件帧 + 后继消息 ⇒ 连接不断（应答对应**它自己**那帧：`detail` 含 `42`） |
+| A-5 | `tests/conformance/c-5-frame-fragmentation-sticky.rs` | C-5：帧层分片 `{1,3,7,随机}` **各 100 轮** + 粘包 **100 轮**（每轮恰 6 条、顺序一致、内容相等、收口 `Ok`）；UDS 上**把长度前缀切成 3+1 字节**分两次写 ⇒ 正常握手；**一次写 2 帧** ⇒ 解出 2 条且应答 `seq` **严格 +1** |
+| A-6 | `tests/conformance/c-6-oversize-frame-rejected.rs` | C-6：只喂 4 字节长度前缀（`MAX+1` / `2×MAX` / `0xFFFF_FFFF`）⇒ `FRAME_TOO_LARGE`（致命）+ **窗口内 payload 分配 = 0** + 容量 = 0 + 终止后同错；**正对照**（`length = MAX` ⇒ 分配 ≥ MAX，反空断言）；UDS 上超限前缀 ⇒ **结构化错误**（`code = FRAME_TOO_LARGE`、`detail` 含上限）+ **关连接** |
+| B | `crates/protocol/tests/conformance.rs` | **目标名 `conformance`**（`run_conformance` = `cargo test --workspace --test conformance` 命中）；以 `#[path]` **真实 include** 6 个用例文件（路径相对该文件 = **仓库根**）+ 最小对端 `../examples/loopback-server.rs`（**同一份实现**既是对端又是被测件）⇒ **任一路径写错即编译失败**；汇总行 `CONFORMANCE SUMMARY passed=6 failed=0` 经 `std::io::stdout()` **直写**（绕过 libtest 的线程局部捕获 ⇒ 裸跑 `cargo test` 也可见） |
+| C | `crates/protocol/examples/loopback-server.rs` | 最小对端：**只依赖 `soxbot-protocol` + `std`**（不依赖 `core` / `runtime`）；UDS（临时唯一目录 + `Drop` 清理）；握手**三分支** + 未知事件忽略 + `events.resume ⇒ 结构化 UNSUPPORTED`；**确定性** = 先绑定后起线程（连接无竞态）+ 有界重连（**不裸 sleep**）+ 读写时限 + 非阻塞轮询 + 停止位 + 最长存活 |
+
+**② 门禁与判据（命令 / rc / 真实输出）**：
+
+| 项 | 命令 | 结果 |
+|----|------|------|
+| **真跑 6 条（门禁原命令）** | `cargo test --workspace --test conformance` | **rc=0** ｜ `9 passed / 0 failed`；6 条用例名 = `c1::tc_t1_7_*` / `c2::tc_t1_8_*` / `c3::tc_t1_11_*` / `c4::tc_t1_12_*` / `c5::tc_t1_3_*` / `c6::tc_t1_5_*`；**汇总行 `CONFORMANCE SUMMARY passed=6 failed=0`** |
+| **门禁入口** | `bash scripts/gate.sh conformance` | **rc=0** ｜ probe 结论 `一致性用例集 C-1~C-6 齐备（tests/conformance/）` + `[PASS] conformance` + `GATE SUMMARY  passed=1 failed=0 not_implemented=0` |
+| 最小对端（**真跑**） | `cargo run -q -p soxbot-protocol --example loopback-server -- --self-test` | **rc=0** ｜ 4 行自检输出（含 `LOOPBACK SELF-TEST passed=1 failed=0`；socket = `/tmp/soxbot-tt4-self-test-<pid>-0/s.sock`） |
+| 最小对端（测试入口） | `cargo test -p soxbot-protocol --examples` | **rc=0** ｜ `1 passed`（`self_checks::loopback_server_cli_branches_are_green`，覆盖 CLI 三分支） |
+| 构建 / clippy / 格式 | `cargo build -p soxbot-protocol` ／ `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` ／ `cargo fmt --all -- --check` | **0 ／ 0 ／ 0** ｜ clippy 仅 1 行 `Finished`；fmt 输出 **0 行**；**无新增 `#[allow]`、无 `unsafe`、无新增依赖** |
+| 单元门禁 | `bash scripts/gate.sh unit` | **rc=0** ｜ `[PASS] unit` + `GATE SUMMARY  passed=1 failed=0 not_implemented=0` |
+| 全 workspace | `cargo test --workspace` | **rc=0** ｜ **54 passed / 0 failed**（基线 45 ⇒ **+9** = conformance 目标，**无回归**） |
+| 工作区 / 残留 | `git status --porcelain` ／ `ls -d /tmp/soxbot-tt4-*` | **0 行** ／ **0 项**（socket 文件 + 临时目录均被 `Drop` 清理） |
+
+**③ ★反假绿（两次突变 ⇒ 证明用例**真被执行**）**：
+
+| 突变 | 改法（临时，**已改回并逐字核对**） | 结果 |
+|------|-----------------------------------|------|
+| **M-1 断言突变** | `c-1` 的期望 `runtime_id` 改为 `"mutated-wrong-runtime-id"` | `cargo test --workspace --test conformance` ⇒ **rc=101**；`CONFORMANCE SUMMARY passed=5 failed=1`；失败用例名 = `c1::tc_t1_7_c1_version_match_handshake_over_uds`（+ 汇总用例）；改回后 sha256 **与改前逐字相等**（`db176b0d…`）且 rc=0 |
+| **M-2 对端失败 stub** | 在**最小对端**的 `ClientRoute::Unsupported` 臂内插入"一律不应答"（`return Ok(true)`） | **rc=101**；`passed=2 failed=4`；C-1 ／ C-3 ／ C-4 ／ C-5 **经 socket** 检出（报错 = `Resource temporarily unavailable (os error 35)`，即**读时限生效、不挂起**）；改回后 sha256 **逐字相等**（`16f1d5e8…`）且 rc=0 |
+
+> M-2 的意义：只有**真实**经过了 UDS 往返，对端**不应答**才会被检出 ⇒ 不存在"断言只看载荷层"的假绿。
+
+**④ AC↔TC 证据（TT-4 范围内；用例名可与 `cargo test --workspace --test conformance` 输出逐字比对）**：
+
+| TC | 用例（真实执行） | 判定要点（机械量） |
+|----|------------------|--------------------|
+| **TC-T1-7**（AC-4 · C-1） | `c1::tc_t1_7_c1_version_match_handshake_over_uds` | `degraded=false` + `reason` 空串 + `runtime_id` = 对端发布值 + `capabilities` = 交集且**排序去重**（重复项 / 客户端独有 / 服务端独有均不入应答）；活性探针 ⇒ 连接未断 |
+| **TC-T1-8**（AC-4 · C-2） | `c2::tc_t1_8_c2_version_mismatch_rejected_over_uds` | 三例（`9.9` / `0.0` / 畸形 `1.x`）均**显式拒绝**：码逐个核对（MISMATCH ／ MALFORMED）+ `hint` **同时含双方版本** + `is_fatal()` + **读到 EOF**（关连接） |
+| **TC-T1-11**（AC-5 · C-3） | `c3::tc_t1_11_c3_unknown_field_is_ignored_over_uds` | 2 个未知字段样本：不报错 + 已知字段全对 + **再编码字节 = 已知字段字节**（不保留）+ 路由不受影响 + UDS 连接不断 |
+| **TC-T1-12**（AC-5 · C-4） | `c4::tc_t1_12_c4_unknown_event_type_is_ignored_over_uds` | 恰 2 条结果（**不丢帧**）+ 未知帧 `body=None` 且 `seq` 保留 + 路由 `Ignored` + 其后已知事件内容／顺序正确 + UDS 连接不断 |
+| **TC-T1-3 + TC-T1-4**（AC-2 · C-5） | `c5::tc_t1_3_c5_frame_fragmentation_and_sticky_packets` | 4 类分片 × 100 轮 + 粘包 × 100 轮（每轮恰 6 条、逐条相等）+ 线上**跨写前缀**与**一次写 2 帧**+ 应答 `seq` 严格 +1 |
+| **TC-T1-5**（AC-3 · C-6） | `c6::tc_t1_5_c6_oversize_frame_rejected_over_uds` | 3 个超限长度：`FRAME_TOO_LARGE` + **分配 = 0** + 容量 = 0 + 终止同错；**正对照**（合法 MAX ⇒ 分配 ≥ MAX）；线上结构化错误 + 关连接 |
+| **TC-T1-16**（AC-7） | `tc_t1_16_conformance_summary` + `tc_t1_16_minimal_peer_cli_branches_over_uds` + `loopback::self_checks::loopback_server_cli_branches_are_green` | 6 条同跑 ⇒ 汇总行 `passed=6 failed=0`；最小对端 CLI 三分支（`--self-test` ／ `<socket-path>` 服务模式 ／ 缺参数用法错误）在真实 UDS 上被执行 |
+
+**⑤ ★TT-4 落地使**负例套件**的一条期望失效（**已实测，未自行修改脚本** ⇒ 归属 TT-5）**：
+
+`scripts/negative-tests.sh` 的 **TC-AC3-2-S1（补充）** 假设"T0a 期 conformance 未实现"：
+
+| 观测点 | 该用例的断言 | **实测**（从 HEAD 建临时 worktree，忠实复现） | 判定 |
+|--------|--------------|-----------------------------------------------|------|
+| `BEFORE_ONE`（未打桩） | `passed=0 failed=0 not_implemented=1` | **`passed=1 failed=0 not_implemented=0`**（rc=0；probe 齐备 + `[PASS] conformance`） | **2 条断言失败** |
+| `AFTER_ONE`（仅 probe 恒真桩） | `passed=0 failed=1 not_implemented=0` | **`passed=1 failed=0 not_implemented=0`**（rc=0；执行体**真实且通过** ⇒ 不再是 failed） | **2 条断言失败** |
+
+* **成因**：用例的**意图**是"probe 恒真 + 执行体真实失败 ⇒ 计为 `failed`（与 `not_implemented` 区分）"；T0a 期该意图靠"用例文件不存在 ⇒ run 必然失败"成立，**T1 交付后该前提消失**。
+* **不得**简化处置（只把期望改成 `1 0 0` 会让该用例**变成空断言** ⇒ 弱化负例）。**保留意图的正确改法**：打桩后**再注入一个失败的 conformance 用例**（或在 worktree 内追加失败用例）⇒ 期望 `passed=0 failed=1 not_implemented=0` 仍可判定。
+* **TT-4 未改** `scripts/negative-tests.sh`（门禁资产，按任务口径**不改 gate 资产，只报告**）；另：该套件要求**工作区干净**（worktree 从 HEAD 建），故本回合的实测用的是**我自建**的临时 worktree（已 `remove --force` + `prune`）。
+* 另：TC-AC3-2（**全门禁**负例）**不受影响**（打桩前后均 `passed±1 ／ not_implemented∓1 ／ failed 不变` ⇒ 断言仍成立）。
+
+**⑥ 连接关系（哪个目标执行哪些文件）**：
+
+```text
+cargo test --workspace --test conformance
+  └── 目标 crates/protocol/tests/conformance.rs（目标名 = conformance）
+        ├── #[path] ../../../tests/conformance/c-1-version-match-handshake.rs → mod c1
+        │      └── 执行： c1::tc_t1_7_c1_version_match_handshake_over_uds  +  汇总器的 c1::run()
+        ├── #[path] ../../../tests/conformance/c-2-version-mismatch-rejected.rs → mod c2
+        ├── #[path] ../../../tests/conformance/c-3-unknown-field-ignored.rs → mod c3
+        ├── #[path] ../../../tests/conformance/c-4-unknown-event-type-ignored.rs → mod c4
+        ├── #[path] ../../../tests/conformance/c-5-frame-fragmentation-sticky.rs → mod c5
+        ├── #[path] ../../../tests/conformance/c-6-oversize-frame-rejected.rs → mod c6
+        ├── #[path] ../examples/loopback-server.rs → mod loopback（**最小对端**：C-1~C-6 的 UDS 服务端）
+        ├── mod harness（check / check_eq / line：直写 stdout 的汇总行）
+        ├── #[test] tc_t1_16_conformance_summary（六条同跑 + CONFORMANCE SUMMARY）
+        └── #[test] tc_t1_16_minimal_peer_cli_branches_over_uds（最小对端 CLI 三分支）
+
+cargo test -p soxbot-protocol --examples
+  └── examples/loopback-server.rs（自身 #[cfg(test)] self_checks；同文件被上面 #[path] 复用）
+```
+
+* 同一份 `loopback-server.rs` **同时**是 example 目标与 conformance 目标的模块 ⇒ **不复制**两份对端实现（避免漂移）；其 `main` 用 `#[cfg(not(test))]` 排除（被 include 时 `main` 会成为死代码；**不得**用 `#[allow(dead_code)]`）。
+
+**⑦ 纪律核验（逐条，可复跑）**：
+
+| 项 | 命令 | 结果 |
+|----|------|------|
+| `scripts/**` 零改动 | `git show --stat --name-only HEAD` | ✅ 仅 **8** 个新文件（`crates/protocol/examples/` + `crates/protocol/tests/` + `tests/conformance/`）；`scripts/` ／ `docs/agents/**` ／ `.pi/agents/**` ／ 根 `Cargo.toml` ／ `Cargo.lock` 改动 **0** |
+| 无新增 `#[allow]` | `grep -rnE '^\s*#!?\[allow'` 三处新资产 | ✅ **0**（唯一命中在文档句里） |
+| 无 `unsafe` | `grep -rnE 'unsafe[[:space:]]*\{\|unsafe (impl\|fn\|trait)'` | ✅ **0** |
+| 无新增依赖 | `git show HEAD -- Cargo.toml Cargo.lock` | ✅ 输出 **0 行** |
+| 未 push ／ 未建 PR | — | ✅ 仅本地提交 |
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -370,7 +466,8 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 | 2026-09-14 | **S4** | 建分支/worktree + 门禁基线实测 + 本文件 | 本次提交 |
 | 2026-09-14 | **S5 · TT-1** | IDL（4 个 `.proto`，含 **envelope + 全集消息 + 预留 5 项**）+ `build.rs` 生成链 + prost **精确锁定 `=0.14.4`** + **protoc 硬前置与三要素落盘**（§5.3） | `52c8cf2` |
 | 2026-09-14 | **S5 · TT-2** | **D-1**（`optional ErrorCode` ×2 + `None ⇒ DECODE_ERROR` 规则）+ **帧层**（`frame.rs`：编码器 / 流式解码器 / 7 变体闭合错误码 / 4 MiB 上限拒绝）+ 删 `#![allow(dead_code)]` + 13 个新用例与证据（§5.4 / §10.2） | `ce00274` |
-| 2026-09-14 | **S5 · TT-3** | **D-3 最小修复**（`build.rs` ⇒ `std::slice::from_ref`，clippy rc=0）+ **版本协商**（`negotiate.rs`：判定表 3 行 / `capabilities` 交集 / `degraded` + 一条 `warning` / 畸形唯一响应）+ **TC-T1-13/14**（`seq` 严格 +1 与缺口检出 / `events.resume` ⇒ `UNSUPPORTED`）+ 8 个新用例与证据（§5.5 / §10.3） | 本次提交 |
+| 2026-09-14 | **S5 · TT-3** | **D-3 最小修复**（`build.rs` ⇒ `std::slice::from_ref`，clippy rc=0）+ **版本协商**（`negotiate.rs`：判定表 3 行 / `capabilities` 交集 / `degraded` + 一条 `warning` / 畸形唯一响应）+ **TC-T1-13/14**（`seq` 严格 +1 与缺口检出 / `events.resume` ⇒ `UNSUPPORTED`）+ 8 个新用例与证据（§5.5 / §10.3） | `6598be6` |
+| 2026-09-14 | **S5 · TT-4** | **conformance C-1~C-6**（6 个用例文件，**根 `tests/conformance/`**）+ **目标 `crates/protocol/tests/conformance.rs`**（`#[path]` **真实 include** 6 文件 + 最小对端 ⇒ 任一路径写错即编译失败）+ **最小对端 `crates/protocol/examples/loopback-server.rs`**（仅协议层、UDS、确定性）+ 汇总行 `CONFORMANCE SUMMARY passed=6 failed=0` + **两次突变自证**（断言突变 / 对端失败 stub）+ `gate.sh conformance` **真跑 rc=0**；**发现**（未自行改脚本）：`negative-tests.sh` 的 TC-AC3-2-S1 期望需随 T1 重构（见 §5.6-⑤ / §10.4-31） | 本次提交 |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
@@ -420,6 +517,18 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 24. **`EventSeq` 在 `u64::MAX` 饱和**（`saturating_add`）：不溢出 panic（契约上不留 panic 路径）；代价是极端值处"严格 +1"不再成立（M1a 不可达，已登记）。
 25. **`negotiate` 只覆盖"版本 + 能力"**：`client_id` 不参与判定（与 `client.proto` 注释一致）；`session.*` / `run.*` / `approval.*` 的业务语义归 T2/T3/T8（本层不改，仅给路由结论）。
 
+### 10.4 TT-4 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
+
+26. **对端在致命帧错误时先回一帧结构化 `error` 再关连接（P-1）**：§4.2.2 只要求"致命 ⇒ 必须关连接"，**未禁止**回执；回执使 C-6 的"给出结构化错误"可经 socket **机械判读**（备选：不回执直接关，本回合**未采用**）。若 S6 认为"致命不静默回执"为准 ⇒ 需改口径（本实现应停并回喂）。
+27. **对端串行处理连接（P-2）**：accept 与单连接处理均非阻塞轮询（1ms）+ 停止位 + 最长存活 30s ⇒ 测试收尾确定、无线程泄漏；代价是**不做并发**（§4.5 明确本 Issue 无并发/共享状态面；每连接一个解码器）。
+28. **已定义请求不应答（P-3）**：`session.*` / `run.*` / `approval.answer` / `debug.tasks` 在本对端**无业务语义**（归 T2/T3/T8）⇒ 只保持连接；"连接不断"的机械判读靠 **`events.resume` 的结构化回执**（有 M1a 定义好的应答）。
+29. **连接级 IO 错误不终止监听循环（P-4）**：对端提前关闭等不致命；线程 **panic** 仍经 `JoinHandle::join` 上报（`shutdown()` 返回 `Err`）。
+30. **失败路径的时限代价**：`IO_DEADLINE = 10s` ⇒ **每条被检出失败**的 socket 断言最多等 10s（M-2 突变实测整套 40s）；正常路径 rc=0 时整套 **0.02s**。确定（不挂起）、只影响失败路径；若验收嫌慢，可在 TT-5 调小阈值（属实现参数，非判据）。
+31. **★负例套件 TC-AC3-2-S1 的期望已被 T1 落地失效（已实测，见 §5.6-⑤）**：TT-4 **未自行改** `scripts/negative-tests.sh`（门禁资产）；**正确改法**（保留该用例意图）= 打桩后再注入失败的 conformance 用例，使 `passed=0 failed=1 not_implemented=0` 仍可判定；**不可**只把期望改成 `1 0 0`（会使该负例变成**空断言**）。归属 **TT-5**。
+32. **C-3 的"未知字段"样本必须选 IDL 未定义的编号**：本回合用 `tag=2`（TC-T1-11 口径）与 `tag=100`（≥60，`reserved 60 to 99` 之后 ⇒ 永不复用）；**反例已实测**：`tag=16` = `run_cancel`（消息类型，wire type 2），按 varint 编写会得 `DECODE_ERROR` ⇒ 故"未知字段"不能用已定义编号（已在用例注释中登记，留痕）。
+33. **汇总行可见性靠 `std::io::stdout()` 直写**（`harness::line`）：`println!` 会被 libtest 的线程局部输出捕获吞掉（裸跑 `cargo test` 看不到）⇒ 直写 + 行首行尾换行，保证 `CONFORMANCE SUMMARY …` **整行可机械解析**。
+34. **`tests/README.md` 仍写"占位"**：本回合**未改**（属文档作业、归 **TT-8**）；该文件关于 `tests/conformance/` 的"T0a 不创建"说明已与现状不符。
+
 ## 11. 评审 findings 处置记录（唯一真源）
 
 | 轮 | 编号 | 级别 | 处置 |
@@ -453,8 +562,8 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 - 生成链：`crates/protocol/build.rs`（新建；产物入 `OUT_DIR/protobuf/`、**不入库**；`protoc` 为构建期硬前置）
 - 帧层：`crates/protocol/src/frame.rs`（**TT-2 已交付**：`encode` / `try_encode` / `FrameDecoder::{feed, finish, is_idle, payload_capacity, payload_allocated_bytes}` / `FrameError`（7 变体 + `is_fatal` + `error_code`）/ `MAX_FRAME_BYTES` = `4*1024*1024` / `Frame` = `v1::Envelope` / `FrameOutcome`）；协商：`crates/protocol/src/negotiate.rs`（**TT-3 已交付**：`PROTOCOL_VERSION` / `ProtocolVersion::{RELEASED, parse}` / `decision_row` + `DecisionRow`（3 行）/ `ServerEndpoint` / `Negotiation`（3 形态）+ `response` / `warning_event` / `effective_capabilities` / `EventSeq` + `SeqCheck` / `route_client_message` + `ClientRoute` / `events_resume_reply`）
 - 既有起点：`crates/protocol/src/lib.rs`（**TT-2 后：+ `pub mod frame` + `resolve_error_code`（D-1 规则）+ D-1 用例×1，并删除 `#![allow(dead_code)]`**；`ALLOWED_INTERNAL_DEPS: [&str; 0]` 契约不变；TT-1 的 `pub mod v1` / `error_code_name` / TC-T1-15 用例×2 未被改稿）
-- conformance：目标 `crates/protocol/tests/conformance.rs`；用例文件 `tests/conformance/c-<n>-*.rs`（**根**）
-- 最小对端：`crates/protocol/examples/loopback-server.rs`
+- conformance：目标 `crates/protocol/tests/conformance.rs`（**TT-4 已交付**：`#[path]` 真实 include 6 个用例文件 + 最小对端；汇总行 `CONFORMANCE SUMMARY passed=6 failed=0`）；用例文件 `tests/conformance/c-<n>-*.rs`（**根**，**6 个已交付**）
+- 最小对端：`crates/protocol/examples/loopback-server.rs`（**TT-4 已交付**：仅 `soxbot-protocol` + `std`；UDS；握手三分支 / 未知事件忽略 / `events.resume ⇒ UNSUPPORTED`）
 - 性能证据：`crates/protocol/tests/perf_framing.rs`
 - 门禁改动点：`scripts/gate.sh` 的 `probe_conformance()`（**路径判据不改**）/ `run_conformance()`（已是 `cargo test --workspace --test conformance`）
 
