@@ -781,3 +781,20 @@ cargo test -p soxbot-protocol --examples
 | T5-3 | 按 **§5.2 判据**核对：`passed=6 failed=0 not_implemented=3`，且 `not_implemented` 集合**恰为 `{smoke, perf, e2e}`**（机械提取，非目测） |
 | T5-4 | 跑**全套负例**（干净树 + 冷 target）⇒ 必须**全绿**，记录新总数（>142）与 **双 locale**（默认 + `LC_ALL=C`） |
 | T5-5 | `EXPECTED_GATE_COUNT=9` **不变**（不得因接门禁而改） |
+
+## 19. 主 Agent 独立复核（S5 · TT-5）
+
+| 复核项 | 我的实测 | 判定 |
+|---|---|---|
+| 提交范围 | `git diff --name-only b320a54~1..HEAD` ⇒ `scripts/negative-tests.sh` / `scripts/gate.sh` / `docs/tasks/issue-67.md` | ✅ 无越界 |
+| `run_ci_check` 改动面 | diff 仅 **1 处真实替换**（`grep -q -F` → `grep -qE '^[[:space:]]*#!\[allow\(dead_code\)\]'`）+ 说明注释；**`EXPECTED_GATE_COUNT=9` 未变**；无新增 `#[allow]`/`unsafe` | ✅ 只动授权区域 |
+| **★双向负例（亲验）** | ① **仅注释提及**该字符串 ⇒ `ci-check` **rc=0**（假阳已锁）；② **注入真属性行且无 TODO** ⇒ **rc=1**（`unpaired=1`） | ✅ 两个方向都对 |
+| **不降检出力** | `files=14 todo_marker=14 unpaired=0`（修前 `15/14/1`）⇒ **14 个真属性仍被检出** | ✅ 未削弱 |
+| **★§5.2 判据** | 干净树 `gate.sh all` ⇒ **`passed=6 failed=0 not_implemented=3`**；**NI 集合机械提取**（gate 自打 `NOT IMPLEMENTED: <name>` 行）= **`{smoke, perf, e2e}`**（恰 3 个）；三项各自 `not_implemented=1`、`conformance` 单独 `[PASS]` | ✅ **判据达成** |
+| **★负例套件（亲跑双 locale）** | 默认 **`162/0/0` rc=0**；`LC_ALL=C` **`162/0/0` rc=0**；`[FAIL]` 行 **0**（修前 `142/6/0` rc=1） | ✅ |
+| T5-1 意图保留 | diff 明写「**不写死分期**」「**不得**把期望改成今天观测到的值充数」；打桩目标**从基线机械提取**；`TC-AC3-2-S1` 期望 `0/1/0` **保持不变**（出现数 2→3：保留 + 扩展） | ✅ 非空断言 |
+| shellcheck | main vs 分支：**同两条**（`SC1090` / `SC2034(out23b)`），仅**行号位移**（878/1183 → 1197/1502）；TT-5 diff 内 0 命中 | ✅ 零新增 |
+
+**主 Agent 自记（本轮我自己的两处失误）**：
+1. 我第一次提取 `not_implemented` 集合用的模式写错（找 `[NOT IMPL]`，实际格式是 `NOT IMPLEMENTED: <name>`）⇒ **误以为"无法机械提取"**；实为**我的模式错**（已用正确模式复验：集合恰为 `{smoke,perf,e2e}`）；
+2. 我一贯用"行号"指认那两条既有 shellcheck 告警 ⇒ **行号会随文件增长位移**；正确做法是**按码 + 变量名机械比对**（本轮已改为该做法）。
