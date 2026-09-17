@@ -807,6 +807,49 @@ mod tests {
         assert!(decoder.is_idle());
     }
 
+    /// **TC-T1-6 补充（TT-7b / AC-8 分支项）**：`finish()` 的**防御性合取项**
+    /// `self.payload.len() == self.payload_target` 的 **False 侧**（`header_len == 0` 但 payload 未齐）
+    /// 必须**机械可判**：收口为 `TRUNCATED_FRAME`（**不得**静默 `Ok(())`、**不得** panic）。
+    ///
+    /// **口径注（TT-7b 实测结论，见 `docs/tasks/issue-67.md` §10.6-51）**：该内部状态**不可由公共 API
+    /// 构造** —— `feed` 的不变式是「`header_len == 0` ⟹ `payload_target == 0` 且 payload 为空」，
+    /// 故合取项第二侧在公共路径上恒真（其 False 侧计数值实测恒为 `0`，证据见 §5.8-B-⑧）。
+    /// 本用例因此是**白盒**防御性守卫测试（直接构造内部状态）；公共路径侧的等价断言见
+    /// `tc_t1_6_truncated_frame`（半 length / 半 payload / 补齐后正常解出三向对照）。
+    #[test]
+    fn tc_t1_6_finish_guard_is_decisive_for_inconsistent_internal_state() {
+        // ① 内部状态不一致（表象"空闲"但 payload 未齐）⇒ 合取项第二侧为 false ⇒ 必须判截断
+        let mut inconsistent = FrameDecoder::new();
+        inconsistent.header_len = 0;
+        inconsistent.payload = vec![0x08, 0x01];
+        inconsistent.payload_target = 4;
+        assert!(
+            !inconsistent.is_idle(),
+            "内部状态不一致（header_len=0 而 payload 未齐）⇒ is_idle() 必须为 false"
+        );
+        assert_eq!(
+            inconsistent.finish(),
+            Err(FrameError::TruncatedFrame),
+            "防御性守卫必须收口为 TRUNCATED_FRAME"
+        );
+        assert!(
+            inconsistent.poisoned.is_some(),
+            "守卫命中 ⇒ 解码器必须终止（其后不再有第二态）"
+        );
+        assert_eq!(
+            inconsistent.finish(),
+            Err(FrameError::TruncatedFrame),
+            "终止后返回同一错误"
+        );
+
+        // ② 对照：真正空闲（header_len == 0 且 payload.len() == payload_target）⇒ `Ok(())`
+        let mut idle = FrameDecoder::new();
+        idle.header_len = 0;
+        idle.payload_target = 0;
+        assert!(idle.is_idle(), "空闲态 ⇒ is_idle() 必须为 true");
+        assert_eq!(idle.finish(), Ok(()), "空闲不是截断");
+    }
+
     /// **§4.2.2 闭合枚举（AC-3 配套）**：恰 7 变体、名称/IDL 码双射、致命列逐条；
     /// 穷尽 `match` 由模块级 `#![deny(clippy::wildcard_enum_match_arm)]` 在编译期保证。
     #[test]

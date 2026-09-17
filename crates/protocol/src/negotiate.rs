@@ -739,7 +739,13 @@ mod tests {
         );
         assert_eq!(rejected.client_version, "2.0");
         assert_eq!(rejected.server_version, PROTOCOL_VERSION);
-        assert!(rejected.hint.contains("2.0") && rejected.hint.contains("1.0"));
+        // ★ TT-7b 裁定②（**测试脚手架自身产生的不可覆盖分支**）：原为
+        // `assert!(rejected.hint.contains("2.0") && rejected.hint.contains("1.0"))`。
+        // 绿测试下 `&&` 的 **False 侧永远取不到**（要取到就必须让断言失败）⇒ 那是**测试脚手架**
+        // 自带的不可覆盖分支，与生产逻辑无关。拆成两条：**断言强度不变**（两个条件仍各自被断言）、
+        // 且失败诊断更精确（能直接看出是哪一个版本串缺失）。
+        assert!(rejected.hint.contains("2.0"));
+        assert!(rejected.hint.contains("1.0"));
 
         // `major` 不等 + `minor` 不等 ⇒ 同一形态（行 1 覆盖"任意 minor"）。
         let negotiated = negotiate(&handshake("2.5", &["tools"]), &server);
@@ -786,9 +792,14 @@ mod tests {
             }
         };
         assert!(!reason.is_empty(), "degraded 分支必须给出可操作 reason");
+        // ★ TT-7b 裁定②：同 `tc_t1_8` 的理由 —— 复合断言的 `&&` False 侧在绿测试下不可达（测试脚手架分支）。
         assert!(
-            reason.contains("1.2") && reason.contains(PROTOCOL_VERSION),
-            "reason 必须含双方版本串：{reason}"
+            reason.contains("1.2"),
+            "reason 必须含客户端版本串：{reason}"
+        );
+        assert!(
+            reason.contains(PROTOCOL_VERSION),
+            "reason 必须含服务端版本串：{reason}"
         );
         assert!(
             negotiated.is_degraded(),
@@ -876,7 +887,9 @@ mod tests {
             "对照例必须为 MISMATCH"
         );
         assert_eq!(mismatch.server_version, PROTOCOL_VERSION);
-        assert!(mismatch.hint.contains("2.0") && mismatch.hint.contains(PROTOCOL_VERSION));
+        // ★ TT-7b 裁定②：同 `tc_t1_8` 的理由 —— 复合断言的 `&&` False 侧在绿测试下不可达（测试脚手架分支）。
+        assert!(mismatch.hint.contains("2.0"));
+        assert!(mismatch.hint.contains(PROTOCOL_VERSION));
 
         for raw in malformed {
             // ① 解析层：一律 `Malformed`（无 panic；这是"畸形是正常输入"的机械证明）。
@@ -952,6 +965,164 @@ mod tests {
         assert_eq!(
             ProtocolVersion::parse("0.0"),
             Ok(ProtocolVersion { major: 0, minor: 0 })
+        );
+    }
+
+    /// **TC-T1-10 补充（TT-7b / AC-8 分支项）**：版本串解析的**三条生产分支位置**
+    /// （`parse` 的 `if minor.contains('.')` / `parse_decimal` 的
+    /// `if raw.is_empty() \|\| !raw.bytes().all(..is_ascii_digit())`）**两侧都要取到**，
+    /// 且结果在**公共 API 层面可判定**（`Reject { code = PROTOCOL_VERSION_MALFORMED }`，
+    /// `client_version` 原样回显）—— 不只停在 `parse` 的内部返回值上。
+    ///
+    /// **分支归属（逐条）**：
+    ///
+    /// | 入参 | 取到的侧 | 分支位置 |
+    /// |---|---|---|
+    /// | `"1.2.3"` / `"1.2.3.4"` / `"1.0.0.0"` | True | `parse` 的 `minor.contains('.')` |
+    /// | `"1.2"` / `"1.0"`（合法） | **False** | 同上（多段判定为假 ⇒ 继续解析） |
+    /// | `""` / `"."` | True | `parse_decimal` 的 `raw.is_empty()`（`\|\|` **左侧**） |
+    /// | `"1.x"` / `"x.1"` / `"1. "` | True | `parse_decimal` 的 `!all(is_ascii_digit)`（`\|\|` **右侧**） |
+    /// | `"1.0"`（合法） | **False** | 同上（`\|\|` 两侧同时为假 ⇒ 走解析成功路径） |
+    ///
+    /// **口径注（TT-7b 实测结论，见 `docs/tasks/issue-67.md` §5.8-B-⑧ / §10.6-50）**：这三条生产分支
+    /// 在本次补齐**之前**即已两两侧覆盖（`git` 基线状态实测 `True/False` 计数均 > 0：`:80` = 4/138、
+    /// `:105` 左 = 4/252、`:105` 右 = 24/228）⇒ 本用例的分支覆盖 **delta = 0**；它的价值是**层间可观测性
+    /// 回归**（畸形串在协商层必须同构 Reject）+ **分支归属的显式证明**（把"哪侧由哪类入参取到"写成表）。
+    #[test]
+    fn tc_t1_10_malformed_forms_beyond_the_20_form_list_are_rejected() {
+        let extra: [&str; 8] = [
+            "1.2.3",   // 多段（3 段；与清单内 "1.0.0" 同族、值不同）
+            "1.2.3.4", // 多段（4 段）
+            "1.0.0.0", // 多段（4 段，minor 含多个 '.'）
+            "1.x",     // minor 非数字（major 合法）
+            "x.1",     // major 非数字（minor 合法）
+            ".",       // 只有一个分隔符（两段皆空段 ⇒ `is_empty()` 侧）
+            "1. ",     // major 合法 + minor 空白（⇒ `!all(is_ascii_digit)` 侧）
+            "1..",     // 段内空段 + minor 空段
+        ];
+        for raw in extra {
+            assert_eq!(
+                ProtocolVersion::parse(raw),
+                Err(VersionError::Malformed),
+                "{raw:?} 必须判为畸形（解析规则：恰两段十进制）"
+            );
+        }
+
+        // ① 协商层（**公共 API 可观测**）：畸形串 ⇒ `Reject { code = PROTOCOL_VERSION_MALFORMED }`，
+        //    且 `client_version` **原样回显** —— 逐条标注它取到哪条生产分支的哪一侧。
+        let server = ServerEndpoint::released("runtime-1", vec!["tools".to_string()]);
+        let by_branch: [(&str, &str); 5] = [
+            ("1.2.3", ":80 minor.contains('.') 的 **True** 侧（多段）"),
+            (
+                "1.2.3.4",
+                ":80 minor.contains('.') 的 **True** 侧（多段，4 段）",
+            ),
+            (
+                "",
+                ":105 的 `||` **左侧** raw.is_empty() 的 True 侧（空串）",
+            ),
+            (
+                ".",
+                ":105 的 `||` **左侧** raw.is_empty() 的 True 侧（双空段）",
+            ),
+            (
+                "1.x",
+                ":105 的 `||` **右侧** !all(is_ascii_digit) 的 True 侧（非数字）",
+            ),
+        ];
+        for (raw, branch) in by_branch {
+            let rejection = rejected(&negotiate(&handshake(raw, &["tools"]), &server));
+            assert_eq!(
+                rejection.code,
+                Some(v1::ErrorCode::ProtocolVersionMalformed as i32),
+                "{raw:?}（{branch}）必须 Reject 且码为 PROTOCOL_VERSION_MALFORMED"
+            );
+            assert_eq!(
+                rejection.client_version, raw,
+                "{branch}：畸形串必须原样回显"
+            );
+            assert_eq!(
+                rejection.server_version, PROTOCOL_VERSION,
+                "{branch}：服务端版本串必须原样给出"
+            );
+            assert_eq!(
+                variant_index(&negotiate(&handshake(raw, &["tools"]), &server)),
+                REJECT,
+                "{branch}：响应形态必须唯一（Reject）"
+            );
+        }
+
+        // ② 对照（反退化 / **False 侧**）：合法两段串必须**走判定表**（`minor.contains('.')` 为假、
+        //    `is_empty() \|\| !all(is_ascii_digit)` 两侧同时为假）⇒ 不是"一律拒绝"的空断言。
+        assert_eq!(
+            ProtocolVersion::parse("1.2"),
+            Ok(ProtocolVersion { major: 1, minor: 2 })
+        );
+        assert_eq!(ProtocolVersion::parse("1.0"), Ok(ProtocolVersion::RELEASED));
+        assert_eq!(
+            variant_index(&negotiate(&handshake("1.0", &["tools"]), &server)),
+            ACCEPT,
+            "合法串必须走判定表行 2（Accept），而不是畸形路径"
+        );
+    }
+
+    /// **TC-T1-13 补充（TT-7b / AC-8 分支项）**：`is_continuous` 的真值表**两侧**
+    /// （True = 连续 / False = 缺口）在**可观测层面**逐条覆盖，并与调用点
+    /// `EventSeq::observe` 的 `if is_continuous(expected, actual)`（= 生产分支位置 `:419`）的结论同源对照。
+    ///
+    /// **分支归属（逐条）**：
+    ///
+    /// | 输入 | 取到 `:419` 的哪一侧 | 可观测结果 |
+    /// |---|---|---|
+    /// | `observe(FIRST)` / `observe(FIRST + 1)`（严格 +1） | **True** | `SeqCheck::Continuous` |
+    /// | `observe(FIRST + 1)`（越过一个序号，模拟丢帧） | **False** | `SeqCheck::Gap { expected, actual }` |
+    /// | `is_continuous` 真值表（含 `0 == 0` / `u64::MAX` 边界） | 两侧 | `bool` |
+    ///
+    /// **口径注（TT-7b 实测结论，见 §5.8-B-⑧ / §10.6-50）**：`:419` 两侧在补齐前即已覆盖
+    /// （`True = 4` / `False = 2`）⇒ 本用例分支 **delta = 0**；价值是**边界真值表 + 同源一致性**回归。
+    #[test]
+    fn tc_t1_13_is_continuous_truth_table_and_observe_are_consistent() {
+        let cases: [(u64, u64, bool); 6] = [
+            (EventSeq::FIRST, EventSeq::FIRST, true), // 首个序号恰好到达
+            (0, 0, true),                             // 0 == 0（判定式只比数值）
+            (u64::MAX, u64::MAX, true),               // 上界：饱和域内仍严格判定
+            (1, 2, false),                            // 正向缺口（丢帧）
+            (2, 1, false),                            // 反向跳号（乱序 / 重放）
+            (0, u64::MAX, false),                     // 极端不匹配
+        ];
+        for (expected, actual, want) in cases {
+            assert_eq!(
+                is_continuous(expected, actual),
+                want,
+                "is_continuous({expected}, {actual}) 必须为 {want}"
+            );
+        }
+
+        // 同源一致性：`EventSeq::new()` 的 next = FIRST ⇒ observe(FIRST) 连续、observe(FIRST + 1) 为缺口。
+        // 分支归属：`:419` 的 **True 侧**（连续）—— 两次严格 +1。
+        let mut fresh = EventSeq::new();
+        assert_eq!(fresh.observe(EventSeq::FIRST), SeqCheck::Continuous);
+        assert_eq!(
+            fresh.observe(EventSeq::FIRST + 1),
+            SeqCheck::Continuous,
+            "严格 +1 必须连续（:419 True 侧）"
+        );
+        // 分支归属：`:419` 的 **False 侧**（缺口）—— 越过一个序号（模拟丢帧），并断言 `Gap` 的
+        // `expected/actual` 可判定（不是只看 `is_gap()` 的布尔）。
+        let mut gapped = EventSeq::new();
+        assert_eq!(
+            gapped.observe(EventSeq::FIRST + 1),
+            SeqCheck::Gap {
+                expected: EventSeq::FIRST,
+                actual: EventSeq::FIRST + 1
+            },
+            "越过一个序号必须检出缺口（:419 False 侧）且给出 expected vs actual"
+        );
+        // 附带：缺口**只报一次**（以 `actual + 1` 续上）⇒ 紧接着的自增序号必须连续（防重复刷屏）。
+        assert_eq!(
+            gapped.observe(EventSeq::FIRST + 2),
+            SeqCheck::Continuous,
+            "缺口报过一次后必须续上（不是连续报同一缺口）"
         );
     }
 
