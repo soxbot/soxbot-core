@@ -62,7 +62,7 @@ flowchart LR
 | TT-6 | 性能证据 harness（§4.6-B）+ 实测输出 | TT-2 | `coder` | 主 Agent | review | `crates/protocol/tests/perf_framing.rs`（**crate 级**、**519 行**、3 个用例；**★ 证据非判据、预算不进 rc**；22 轮 × 1000 帧、丢前 2 轮；实测 **`WITHIN_BUDGET`**：最坏轮 p99 **0.667 µs**（预算 3000 µs）、编码吞吐最小 **5,335,695 帧/s**（预算 20,000）；日志 `target/perf-protocol-2026-09-17.log`）+ 证据（**§5.8-A**） |
 | TT-7 | 覆盖率 + **固定日期 nightly** 安装与登记 | TT-2~TT-5 | 主 Agent | 主 Agent | review | `nightly-2026-09-10-aarch64-apple-darwin`（`rustc 1.100.0-nightly (a36d05efa 2026-09-09)`，2026-09-17 装，**仅覆盖率门禁**；`rust-toolchain.toml` **未改**）+ 行 **99.10%（stable）/ 99.34%（nightly）✅**、分支 **87.50% ❌ <90%**（**如实登记，未放宽阈值/未扩大排除**）+ 报告落盘 + 证据（**§5.8-B** / **§10.6**）；另发现 **跨工具链共用覆盖率 target dir ⇒ 报表污染**（§10.6-48） |
 | TT-7b | **AC-8 分支项补齐**（TT-7 的后续）：逐条**精确定位**缺口（`llvm-cov show --format=text` 取 `True/False` 计数并按 `(行:列)` 合并 ⇒ **权威值**）⇒**生产分支 3 处**（`:80` 多段 / `:105` 的 `\|\|` 两侧 / `:419` `is_continuous` 两侧）补**可观测**断言 + `frame.rs:317` 白盒守卫用例 + **测试脚手架 3 处 `assert!(a && b)` 拆分**（不可覆盖分支的处置与理由见 §10.6-51）；**未**改阈值 / 未改统计口径 / 未动排除清单 / **生产段 hunk = 0** | TT-7 | `coder` | 主 Agent | review | `crates/protocol/src/negotiate.rs`（**只加测试** + 脚手架断言拆分）+ `crates/protocol/src/frame.rs`（**只加测试**）+ 证据（**§5.8-B-⑧** / §10.6-50~53） |
-| TT-8 | 文档：`docs/schema/messages/protocol-v1.md` + Epic §4.2 **图文一致**核对 | TT-1~TT-5 | 主 Agent | `issue-reviewer` | todo | schema 文档 + 一致性核对记录 |
+| TT-8 | 文档：`docs/schema/messages/protocol-v1.md` + Epic §4.2 **图文一致**核对 | TT-1~TT-5 | 主 Agent | `issue-reviewer` | **review** | schema 文档 + 一致性核对记录 |
 
 ## 4. AC ↔ TC ↔ 任务 映射
 
@@ -1129,3 +1129,4 @@ TOTAL                            1874                10    99.47%         119   
 | **门禁（永久纪律）** | `gate.sh all` ⇒ **`passed=6 failed=0 not_implemented=3`**，NI 集合**恰为 `{e2e, perf, smoke}`**；`cargo test --workspace` rc=0 | ✅ |
 | 文档 | §10.6-50/51/52 三条登记齐（含**反面样本**与**"不得改生产形状提覆盖率"纪律**）；表格 **60 / 0 不符 / 1119 行** | ✅ |
 | 污染目录 hygiene | `target/llvm-cov-target` **已清除**（§10.6-48 纪律） | ✅ |
+| 2026-09-17 | **S5 · TT-8** | `docs/schema/messages/protocol-v1.md` 新建（消息/事件 Schema + 编号分配图 + 版本与兼容策略 + Epic §4.2 **一致性核对表**含差异 D-1 `Warning` / D-2 枚举风格不对称）；任务台账 TT-8 → review | 本次提交 |
