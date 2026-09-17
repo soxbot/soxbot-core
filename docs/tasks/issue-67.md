@@ -60,7 +60,7 @@ flowchart LR
 | TT-4 | conformance C-1~C-6 + **最小对端** | TT-2, TT-3 | `coder` | 主 Agent | review | 目标 `crates/protocol/tests/conformance.rs`（目标名 `conformance`，`#[path]` **真实 include** 6 个用例文件 + 最小对端）+ 用例文件 **`tests/conformance/c-<n>-*.rs`（根，沿用 gate 既有约定）** + `crates/protocol/examples/loopback-server.rs` + 证据（**§5.6**）；**已提前确证 `gate.sh conformance` 真跑绿**（§5.6-②） |
 | TT-5 | 接门禁 + 负例：（a）`gate.sh conformance` **真跑**；（b）**负例**：6 条因 T1 落地而失效的断言**按原意重构** + 新增 `TC-T1-17` + 新增 `TC-AC3-4`；（c）**门禁判据机械核对**（`gate.sh all`）；（d）修净 `ci-check` 假阳（`run_ci_check` 属性侧锚定；**经主 Agent 裁定授权**）；核对 `EXPECTED_GATE_COUNT=9` 不变 | TT-4 | `coder`（脚本）/ 主 Agent | 主 Agent | review | `scripts/negative-tests.sh`（6 条断言重构 + `TC-T1-17` + `TC-AC3-4`）+ `scripts/gate.sh::run_ci_check` 两行（属性侧锚定）+ 证据（**§5.7**） |
 | TT-6 | 性能证据 harness（§4.6-B）+ 实测输出 | TT-2 | `coder` | 主 Agent | review | `crates/protocol/tests/perf_framing.rs`（**crate 级**、**519 行**、3 个用例；**★ 证据非判据、预算不进 rc**；22 轮 × 1000 帧、丢前 2 轮；实测 **`WITHIN_BUDGET`**：最坏轮 p99 **0.667 µs**（预算 3000 µs）、编码吞吐最小 **5,335,695 帧/s**（预算 20,000）；日志 `target/perf-protocol-2026-09-17.log`）+ 证据（**§5.8-A**） |
-| TT-7 | 覆盖率 + **固定日期 nightly** 安装与登记 | TT-2~TT-5 | 主 Agent | 主 Agent | review | `nightly-2026-09-10-aarch64-apple-darwin`（`rustc 1.100.0-nightly (a36d05efa 2026-09-09)`，2026-09-17 装，**仅覆盖率门禁**；`rust-toolchain.toml` **未改**）+ 行 **99.10%（stable）/ 98.10%（nightly）✅**、分支 **87.50% ❌ <90%**（**如实登记，未放宽阈值/未扩大排除**）+ 报告落盘 + 证据（**§5.8-B** / **§10.6**） |
+| TT-7 | 覆盖率 + **固定日期 nightly** 安装与登记 | TT-2~TT-5 | 主 Agent | 主 Agent | review | `nightly-2026-09-10-aarch64-apple-darwin`（`rustc 1.100.0-nightly (a36d05efa 2026-09-09)`，2026-09-17 装，**仅覆盖率门禁**；`rust-toolchain.toml` **未改**）+ 行 **99.10%（stable）/ 99.34%（nightly）✅**、分支 **87.50% ❌ <90%**（**如实登记，未放宽阈值/未扩大排除**）+ 报告落盘 + 证据（**§5.8-B** / **§10.6**）；另发现 **跨工具链共用覆盖率 target dir ⇒ 报表污染**（§10.6-48） |
 | TT-8 | 文档：`docs/schema/messages/protocol-v1.md` + Epic §4.2 **图文一致**核对 | TT-1~TT-5 | 主 Agent | `issue-reviewer` | todo | schema 文档 + 一致性核对记录 |
 
 ## 4. AC ↔ TC ↔ 任务 映射
@@ -617,9 +617,21 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 | 项 | 工具链 | 命令（**rc 均 0**） | 行 | 分支 | 判定 |
 |---|---|---|---|---|---|
 | 行覆盖（仓库既有口径） | stable `1.96.0` | `cargo llvm-cov --workspace --html --output-dir target/coverage-tt67/line --ignore-filename-regex "$REGEX"` ＋ `cargo llvm-cov report --summary-only --ignore-filename-regex "$REGEX"` | **1448 行 / 缺 13 = 99.10%**（区域 99.13%） | `0/0`（stable **无**分支数据） | **≥95% ✅** |
-| **行 + 分支** | `nightly-2026-09-10` | `cargo +nightly-2026-09-10 llvm-cov --workspace --branch --html --output-dir target/coverage-tt67/branch --ignore-filename-regex "$REGEX"` ＋ 同工具链 `report --summary-only` | **1524 行 / 缺 29 = 98.10%** | **56 条 / 缺 7 = 87.50%** | 行 **✅**；**分支 ❌ <90%** |
+| **行 + 分支** | `nightly-2026-09-10` | `cargo +nightly-2026-09-10 llvm-cov --workspace --branch --html --output-dir target/coverage-tt67/branch --ignore-filename-regex "$REGEX"` ＋ 同工具链 `report --summary-only` | **1505 行 / 缺 10 = 99.34%**（区域 99.43%） | **56 条 / 缺 7 = 87.50%** | 行 **✅**；**分支 ❌ <90%** |
 
-> ⚠️ **两工具链的行数不可直接比较**（1448 vs 1524；nightly 行级插桩粒度不同：`protocol/src/frame.rs` 486→510、`negotiate.rs` 674→718）。**两个行数都 ≥95%**。
+> `⚠️` **两工具链的行数不可直接比较**（`1448` vs `1505`；行级插桩粒度不同：`protocol/src/frame.rs` 486→505、`negotiate.rs` 674→704）。**两个行数都 ≥95%**。
+>
+> ★ **上表 nightly 行数字已按「干净采集」修正**：首轮 nightly 采集（当时 `target/llvm-cov-target` 残留 stable 数据）得 `1524 行 / 缺 29 = 98.10%`（**污染态**）；`rm -rf target/llvm-cov-target` 后重采得 **`1505 行 / 缺 10 = 99.34%`**（第三列）。**分支两次完全一致（56/7 = 87.50% ⇒ 结论稳健）**。
+>
+> ★★ **跨工具链污染（TT-7 实测发现，**必须记账**）**：`cargo llvm-cov` 的覆盖率数据默认共用 `target/llvm-cov-target` ⇒ **先 nightly 采集、再跑 stable `gate.sh coverage`** 时出现**混合/不一致**报表。实测（`/tmp/tt67-evidence/10-gate-all-post-commit.log`）：
+>
+> ```text
+> TOTAL  2246  83  96.30%  ...  1524  89  94.16%  ...  56  56  0.00%
+> ```
+>
+> 即 **行 94.16%（低于 95% 阈值）+ 分支 `0.00%` + 文件集含 test target/生成物**，而 `gate.sh coverage` **仍打印 `[PASS] coverage`**（其判据只是「工具可运行 + 报告落盘」，**不校验百分比**）⇒ **低于阈值的数字可静默通过门禁**。
+> ⇒ **纪律**：任何 AC-8 意义上的覆盖率测量**必须**先 `rm -rf target/llvm-cov-target`（或对两个工具链用**不同的** target dir），再**只**用一种工具链采集。本轮两个「干净」数字（本表）即按此执行；清干净后重跑 `gate.sh coverage` **恢复 99.10%**（证据 `12-gate-coverage-clean-stable.log`）。
+> ⇒ **不受污染影响者**：§5.8-B-④ 的正则对照（`07*` 系列）**全部**在 nightly 之前、用**同一种（stable）**工具链完成 ⇒ 结论（末尾 `|` 旁路过滤）**无混淆**。
 
 **③ ★分支覆盖缺口（**87.50% < 90%**，如实报告；**未**放宽阈值、**未**扩大排除）**：
 
@@ -630,7 +642,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 | `cli/src/lib.rs` | 0 / 4 | 100.00% |
 | **TOTAL** | **7 / 56** | **87.50%** |
 
-缺口**全部**落在 `crates/protocol` 的两个源文件；JSON 双确认：`totals.branches = {count:56, covered:49, notcovered:7, percent:87.5}`（证据 `08-cov-branch-export.json`）。
+缺口**全部**落在 `crates/protocol` 的两个源文件；JSON 双确认：`totals.branches = {count:56, covered:49, notcovered:7, percent:87.5}`（**干净态**证据 `13-branch-clean-export.json`；污染态 `08-cov-branch-export.json` **同值 87.5**）。
 
 **候选行号**（**口径注**：取自分支 HTML 的 `Branch (行:列)` 标注；该渲染按「实例化」逐列显示，对**不适用**的实例化同样打印红色 `0` ⇒ 行号仅为**候选**，`missed` 的**权威值**以工具汇总为准——`cli/src/lib.rs:38` 即为例证：HTML 标红但该文件汇总为 **0 missed**）：
 
@@ -671,7 +683,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 | 行/区域/函数报告（stable 口径） | `target/coverage-tt67/line/html/index.html` |
 | **行 + 分支**报告（nightly `--branch`） | `target/coverage-tt67/branch/html/index.html` |
 | `gate.sh coverage` 自身产物 | `target/coverage/html/index.html` |
-| 汇总/对照/导出证据 | `/tmp/tt67-evidence/07-cov-line-summary.txt`、`08-cov-branch-summary.txt`、`08-cov-branch-export.json`、`07a..07f-ctrl-*.txt` |
+| 汇总/对照/导出证据 | **干净态**：`12-gate-coverage-clean-stable.log`（stable 99.10%）、`13-branch-clean-summary.txt`（nightly 行 99.34% / 分支 87.50%）、`13-branch-clean-export.json`、`13-branch-clean-run.log`；**污染态（反证）**：`10-gate-all-post-commit.log`；正则对照：`07-cov-line-summary.txt`、`07a..07f-ctrl-*.txt`；TT-6：`09-perf-protocol-2026-09-17.log` |
 | TT-6 性能日志 | `target/perf-protocol-2026-09-17.log` |
 
 **⑥ AC ↔ TC 证据（TT-6 / TT-7 范围内）**：
@@ -679,7 +691,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 | TC | 实现位置 | 证据 |
 |---|---|---|
 | **TC-T1-20**（**证据，非 AC**） | `crates/protocol/tests/perf_framing.rs`（3 个用例） | ② 逐轮数字 + `overall=WITHIN_BUDGET`；rc=0（**不参与门禁 rc**，§4.6-B） |
-| **TC-T1-18**（AC-8） | nightly 安装登记 + 覆盖率报告 | 行 **≥95% ✅**（stable 99.10% / nightly 98.10%）；分支 **87.50% ❌ <90%**（③）；报告落盘 ⑤ |
+| **TC-T1-18**（AC-8） | nightly 安装登记 + 覆盖率报告 | 行 **≥95% ✅**（stable 99.10% / nightly 99.34%）；分支 **87.50% ❌ <90%**（③）；报告落盘 ⑤ |
 | （门禁印证） | `bash scripts/run-with-timeout.sh 900 bash scripts/gate.sh all` | 见 ⑦ |
 
 **⑦ `gate.sh all`（★§5.2 永久纪律，**每任务收口必跑**）**：
@@ -739,7 +751,7 @@ GATE SUMMARY  passed=6 failed=0 not_implemented=3
 | 2026-09-17 | **S5 · TT-5** | **负例修复 + 门禁判据核对**：6 条因 T1 落地面失效的断言**按原意重构**（`TC-AC3-2` 目标由基线**机械选定** + 集合迁移断言；`TC-AC3-2-S1` 打桩后**注入失败用例**重建前提，期望 `0/1/0` **逐字未改**）+ **新增 `TC-T1-17`**（注入失败 conformance 用例 ⇒ `gate.sh conformance` rc≠0 且 `failed=1`；恢复 sha256 逐字还原后 rc=0）+ **新增 `TC-AC3-4`**（ci-check 属性侧锚定三组回归锁）+ **修净 `ci-check` 假阳**（`gate.sh::run_ci_check` 属性侧锚定，经主 Agent 裁定授权；`15/14/1 → 14/14/0`）+ **`gate.sh all` 机械核对**（`passed=6 failed=0 not_implemented=3`，集合恰 `{smoke,perf,e2e}`）+ 双 locale 全套负例 `162/0/0` + **双向非空证明**（旧断言失败存档 + 两次突变转红）+ **新增永久纪律**（§5.2 / §5.7-⑥）；证据 **§5.7** | 本次提交 |
 
 | 2026-09-17 | **S5 · TT-6** | **性能证据 harness**：`crates/protocol/tests/perf_framing.rs`（合成事件源 / `Instant` / 22 轮 × 1000 帧、丢前 2 轮 / **每轮各自** p50+p99+吞吐 / 实测计时器量子）——**预算判据不进 rc**（结构性断言进 rc、并带非空证明），实测 **`WITHIN_BUDGET`**（p99 最坏 **0.667 µs**、编码吞吐最小 **5,335,695 帧/s**，余量 ≥ 267×）；**未接** `gate.sh perf`（归 T11/T2）；**未** `#[ignore]`（理由见 §5.8-A-⑤）；证据 **§5.8-A** / 残余 **§10.6** | 本次提交 |
-| 2026-09-17 | **S5 · TT-7** | **覆盖率 + 固定日期 nightly**：装 **`nightly-2026-09-10-aarch64-apple-darwin`**（`rustc 1.100.0-nightly (a36d05efa 2026-09-09)` + `llvm-tools`；**未动** `rust-toolchain.toml`）；行 **99.10%**（stable，1448 行）/ **98.10%**（nightly，1524 行）✅；分支 **56 条缺 7 = 87.50% < 90% ❌**（如实登记：`negotiate.rs` 6/24、`frame.rs` 1/28；可选方案见 §10.6-41）；**排除清单沿用锁定三类、未新增**；实际正则 `/protobuf/\|/OUT_DIR/\|\.pb\.rs$` **已打印并做四组效果对照**（末尾 `\|` ⇒ 过滤整体旁路、假 FAIL 89.33%，见 §5.8-B-④ / §10.6-45）；证据 **§5.8-B** | 本次提交 |
+| 2026-09-17 | **S5 · TT-7** | **覆盖率 + 固定日期 nightly**：装 **`nightly-2026-09-10-aarch64-apple-darwin`**（`rustc 1.100.0-nightly (a36d05efa 2026-09-09)` + `llvm-tools`；**未动** `rust-toolchain.toml`）；行 **99.10%**（stable，1448 行）/ **99.34%**（nightly，1505 行）✅；分支 **56 条缺 7 = 87.50% < 90% ❌**（如实登记：`negotiate.rs` 6/24、`frame.rs` 1/28；可选方案见 §10.6-41）；**排除清单沿用锁定三类、未新增**；实际正则 `/protobuf/\|/OUT_DIR/\|\.pb\.rs$` **已打印并做五组效果对照**（末尾 `\|` ⇒ 过滤整体旁路、假 FAIL 89.33%，见 §5.8-B-④ / §10.6-45）；**新发现**：跨工具链共用覆盖率 target dir ⇒ 报表污染（行 94.16% / 分支 0.00%，却仍 `[PASS] coverage`）⇒ 纪律见 §5.8-B-② / §10.6-48；证据 **§5.8-B** | 本次提交 |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
@@ -818,8 +830,9 @@ GATE SUMMARY  passed=6 failed=0 not_implemented=3
 44. **排除清单三条条目今日「不产生可观测差异」**（§5.8-B-④ 对照表前两行）：生成绑定位于 `target/…`，已被 cargo-llvm-cov 的默认排除覆盖 ⇒ 今日的 99.10% / 87.50% **不依赖**条目 ①。**不得**读作「清单无用」：① 清单是**锁定真源**（变更须重申请，R6）；② 一旦生成物路径变化或 test target 被纳入报表，条目 ① 即为唯一防线。
 45. **`--ignore-filename-regex` 末尾 `|` 会「过滤整体旁路」**（实测：行覆盖 **99.10% → 89.33%**、文件集 **14 → 25**，含生成物与 test target）⇒ 运维纪律见 §5.8-B-④。**残余**：机制细节（在 cargo-llvm-cov 侧还是 llvm-cov 侧）**未定位**；仅登记**现象 + 双向对照**（两组不同正则得到**逐字相同**的结果 ⇒ 与前置模式无关；`\.rs$` 正常排除全部作反证 ⇒ 不是「全排除后回退」）。
 46. **nightly 是「固定日期」工具链，但**不进** `rust-toolchain.toml`** ⇒ 复跑分支覆盖必须**手工** `rustup toolchain install nightly-2026-09-10 --component llvm-tools-preview`（版本串/安装日期见 §5.8-B-①）。**残余**：`gate.sh coverage` **默认仍用 stable**（其 `run_coverage()` 只探测「是否 nightly」并打印提示），故**分支数字不会自动出现**在门禁输出里 —— 须按 §5.8-B-② 手工跑 nightly。
-47. **stable 与 nightly 的行数不可直接比较**（1448 vs 1524）⇒ 后续引用**必须带工具链**；AC-8 的「行 ≥95%」本任务给出**两个数**（均达标）。
-48. **性能证据的代表性边界**（§5.8-A-⑦）：合成源 ≤4 KiB、单一消息类型、**无分片**；Epic §4.11 的**端到端**四类指标（含首事件延迟 30ms）属 **T2/T11**，本 Issue **不宣称**端到端达标（§4.6-B 的分工）。
+47. **stable 与 nightly 的行数不可直接比较**（干净态 1448 vs 1505；首轮污染态误得 1524）⇒ 后续引用**必须带工具链**；AC-8 的「行 ≥95%」本任务给出**两个数**（均达标）。
+48. **★跨工具链共用覆盖率数据目录 ⇒ 报表污染（TT-7 实测发现）**：`cargo llvm-cov` 默认共用 `target/llvm-cov-target`；**先 nightly 采集、再 stable `gate.sh coverage`** 时实测得到 `TOTAL … 1524 行 / 缺 89 = 94.16%、分支 56/56 = 0.00%`（文件集含 test target 与生成物），而 **`gate.sh coverage` 仍 `[PASS]`**（其判据不校验百分比）⇒ **低于 95% 的数字可静默通过门禁**。**规避（本轮已执行）**：测量前 `rm -rf target/llvm-cov-target`（或两工具链用**不同** target dir），并以**干净态**数字为准（stable 99.10% / nightly 99.34%；分支 87.50%）。**残余**：污染**机制**未定位（stable 采集是否复用 nightly profraw/对象未查明）；本任务**未改** `gate.sh`（判据变更须走门禁流程），仅登记现象 + 规避纪律。
+49. **性能证据的代表性边界**（§5.8-A-⑦）：合成源 ≤4 KiB、单一消息类型、**无分片**；Epic §4.11 的**端到端**四类指标（含首事件延迟 30ms）属 **T2/T11**，本 Issue **不宣称**端到端达标（§4.6-B 的分工）。
 
 ## 11. 评审 findings 处置记录（唯一真源）
 
