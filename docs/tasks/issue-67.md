@@ -1130,3 +1130,33 @@ TOTAL                            1874                10    99.47%         119   
 | **门禁（永久纪律）** | `gate.sh all` ⇒ **`passed=6 failed=0 not_implemented=3`**，NI 集合**恰为 `{e2e, perf, smoke}`**；`cargo test --workspace` rc=0 | ✅ |
 | 文档 | §10.6-50/51/52 三条登记齐（含**反面样本**与**"不得改生产形状提覆盖率"纪律**）；表格 **60 / 0 不符 / 1119 行** | ✅ |
 | 污染目录 hygiene | `target/llvm-cov-target` **已清除**（§10.6-48 纪律） | ✅ |
+
+## 22. S6 验收（`test-acceptor` · glm-5.3 · 独立）与处置
+
+**对象**：`feat/67-protocol-t1` @ `82081a7`（验收时点）｜**耗时** ≈35 分钟｜**报告**：`/tmp/s6-67-report.md`（237 行）
+
+### 22.1 验收结论：**B（89/100）⇒ 可进入 S7**
+
+| 节 | 验收内容 | 结果 |
+|---|---|---|
+| A | `gate.sh all` 三元组 + NI 集合；`cargo test --workspace` | ✅ `passed=6 failed=0 not_implemented=3`，NI **恰为 `{smoke, perf, e2e}`**；60/0 |
+| B | conformance + **自做突变** | ✅ 6/6；它把 `MAX_FRAME_BYTES` 4→8 MiB ⇒ **rc=1 + `[conformance] C-6 FAIL`** ⇒ sha256 逐字还原 ⇒ rc=0（**门禁可红**） |
+| C | 负例套件**双 locale** | ✅ 两次均 `162/0/0`；TC-T1-17 / TC-AC3-4 在跑且非空断言 |
+| D | 覆盖率（干净态 nightly `--branch`）+ **真覆盖 vs 分母操纵** | ✅ 行 **99.38%** / 分支 **100%**；生产段 hunk **全在 `mod tests` 内**；生产分支 True/False 双侧非零；排除清单 **0 改动** |
+| E | 性能证据（非判据） | ✅ `WITHIN_BUDGET`（p99 0.667µs / 3000µs；吞吐 6.28M / 20k） |
+| F | **AC 逐条审计 8/8** + **R3 反投机** | ✅ 全通过；**零命中**（无阈值放宽/无排除扩大/无空断言/无跳过/无假绿/生产码未改形状；登记项全部如实） |
+
+**扣分台账**：① `gate.sh coverage` 不断言阈值 −4｜② `tests/README.md` 陈旧 −3｜③ AC-1 无仓库内可复跑资产 −2｜④ §4.6-B 计时器分辨率声明与实测不符 −2。
+
+### 22.2 主 Agent 处置（**不把可修项留到 S7**）
+
+| 项 | 处置 | 证据 |
+|---|---|---|
+| ① **覆盖率门禁不断言阈值** | **待业主裁定**（属**门禁判据变更**，本 Issue 不擅改） | 已多次上报（§20.2 / 本 §22）；验收人亦建议优先裁处 |
+| ② `tests/README.md` 陈旧 | ✅ **重写**：写明 `conformance/` 已落地 c-1..c-6、**probe/run 两侧接口语义**、以及「**用例文件必须被目标真实 include**」的反假绿要求；`e2e/` 标注 T13 未创建 | `16a0fa2` |
+| ③ AC-1 无仓库内可复跑资产 | ✅ **新增 `scripts/check-proto-repro.sh`**（三条判据：两次独立构建 hash 相等 / 改字段名 hash 必变 / 逐字还原核对 + 三要素打印）；**亲跑 rc=0** | 实测输出：`c2ffbaaf…` 两值相等；变异值 `181793e3…`；`prost v0.14.4` / `libprotoc 36.0` |
+| ④ §4.6-B 分辨率声明 | ✅ **Issue 正文 → v7**：1ns 系**理论值**，**以 harness 实测（41.67ns）为准**；两者均 ≪ 3ms 预算 ⇒ 结论不变 | Issue #67 v7 |
+
+**复检**：加脚本后 `gate.sh all` 仍 **`passed=6 failed=0 not_implemented=3`**（NI 集合不变）；`locale-robust` rc=0；`no-global-writes` `violations=0 checked=16`；`drift` **OK(13)**。
+
+**主 Agent 自记**：新脚本首版**静默退出**（`cargo tree` 树形前缀导致锚定失配 + `set -euo pipefail` 下 `grep` 未命中）⇒ 已改为**非锚定 + `|| true` + 显式 FAIL**。教训：`set -e` 下的**命令替换**失败**没有可读信息**，必须显式判空。
