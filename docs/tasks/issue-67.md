@@ -232,7 +232,7 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 | 格式 | `cargo fmt --all -- --check` | **rc=0**（输出 **0 行**） |
 | 单元门禁 | `bash scripts/gate.sh unit` | **rc=0** ｜ `[PASS] unit` ｜ `GATE SUMMARY  passed=1 failed=0 not_implemented=0` |
 | 工作区 | `git status --porcelain` | **0 行**（提交后复跑） |
-| 覆盖率（行/区域） | `cargo llvm-cov -p soxbot-protocol --lib --ignore-filename-regex '/protobuf/|/OUT_DIR/|\.pb\.rs$' --summary-only` | `negotiate.rs` 行 **98.37%** / 区域 **98.42%** / 函数 **100%**；**生产代码（文件 1–553 行）区域/行 100%**；crate TOTAL 行 **99.04%** |
+| 覆盖率（行/区域） | `cargo llvm-cov -p soxbot-protocol --lib --ignore-filename-regex '/protobuf/\|/OUT_DIR/\|\.pb\.rs$' --summary-only` | `negotiate.rs` 行 **98.37%** / 区域 **98.42%** / 函数 **100%**；**生产代码（文件 1–553 行）区域/行 100%**；crate TOTAL 行 **99.04%** |
 
 **③ AC↔TC 证据（TT-3 范围内，逐条；用例名可与 `cargo test -p soxbot-protocol` 输出逐字比对）**：
 
