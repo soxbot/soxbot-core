@@ -9,9 +9,20 @@
 #                          方向断言（内部边数不变）——防「静默忽略未知依赖」的假阴
 #   TC-AC2-5（补充·fail-closed）`path` 依赖但不属 workspace 成员 → 判为「未分类」且非零
 #   TC-AC2-6（补充·组合）  外部依赖 + 内部违规同时存在 → **只报内部违规**（外部不污染）
-#   TC-AC3-2  注入「必通过桩」（未实现门禁的判据探测 + 执行体恒真）→ 汇总计数
-#             必须变为 passed+1 / not_implemented-1（证明三态计数真实工作，
-#             不是"恒非零哑巴"）
+#   TC-AC3-2  注入「必通过桩」（**基线机械选定的**未实现门禁的判据探测 + 执行体恒真）
+#             → 汇总计数必须变为 passed+1 / not_implemented-1（证明三态计数真实工作，
+#             不是"恒非零哑巴"）。★**目标门禁不写死分期**：从基线 `gate.sh all` 输出
+#             机械提取 `NOT IMPLEMENTED` 集合取首项（T1 起 conformance 已实现 ⇒ 固定
+#             对它打桩会让 delta 断言退化为空断言）；若该集合为空 ⇒ 判 FAIL 并要求随
+#             分期重新设计（**不得**把期望改成"今天观测到的值"充数）。
+#   TC-AC3-2-S1（补充）  仅 probe 恒真 + **执行体真实失败** ⇒ 必须计为 `failed`
+#             （与 not_implemented 区分）。T0a 期靠"conformance 用例文件不存在 ⇒ run
+#             必然失败"成立；T1 交付后该前提消失 ⇒ 改为**注入一个必定失败的
+#             conformance 用例**重建前提（期望值 `0/1/0` 因此**保持不变**，不是把
+#             期望改成观测值）。
+#   TC-T1-17  conformance 门禁负例（Issue #67 / AC-7）：注入必定失败的 conformance
+#             用例 ⇒ `gate.sh conformance` 必须 rc≠0 且摘要含 `failed=1`；恢复（逐字
+#             sha256 核对）后必须 rc=0 ⇒ 证明新门禁**非恒真**。
 #   TC-AC3-3  人为令 cargo test 失败 → `gate.sh unit` 必须计为 failed（与
 #             not_implemented 区分）
 #
@@ -108,24 +119,80 @@ reset_worktree() {
   git -C "$WT" clean -fd >/dev/null 2>&1 || true
 }
 
-# 把某个门禁的「判据探测」与「执行体」同时替换为恒真桩（TC-AC3-2 / 补充用例）
+# 把某个门禁的「判据探测」（可含「执行体」）替换为恒真桩（TC-AC3-2 / 补充用例）
+# ★目标门禁由**调用方按基线机械选定**（见 TC-AC3-2），本函数**不写死** conformance。
+# $1=gate.sh 路径 $2=门禁名（如 smoke / perf / e2e / conformance） $3=probe|probe+run
 # 注意：awk 重定向会丢掉可执行位 → 必须显式补回，否则 gate.sh 退出码 126（假失败）
-stub_gate() { # $1=gate.sh 路径 $2=probe|probe+run
-  local file="$1" mode="$2"
-  awk -v mode="$mode" '
-    /^probe_conformance\(\) \{$/ {
-      print "probe_conformance() { printf \"STUB-PROBE: 恒真桩（TC-AC3-2）\\n\"; return 0; }"
+stub_gate() {
+  local file="$1" gate="$2" mode="$3" fn
+  fn="${gate//-/_}"
+  awk -v fn="${fn}" -v mode="${mode}" '
+    $0 == "probe_" fn "() {" {
+      print "probe_" fn "() { printf \"STUB-PROBE: 恒真桩（TC-AC3-2: " fn "）\\n\"; return 0; }"
       skip = 1; next
     }
-    mode == "probe+run" && /^run_conformance\(\) \{$/ {
-      print "run_conformance() { printf \"STUB-RUN: 恒真桩（TC-AC3-2）\\n\"; return 0; }"
+    mode == "probe+run" && $0 == "run_" fn "() {" {
+      print "run_" fn "() { printf \"STUB-RUN: 恒真桩（TC-AC3-2: " fn "）\\n\"; return 0; }"
       skip = 1; next
     }
-    skip == 1 && /^\}$/ { skip = 0; next }
+    skip == 1 && $0 == "}" { skip = 0; next }
     skip == 0 { print }
-  ' "$file" >"${file}.stub" || return 1
+  ' "${file}" >"${file}.stub" || return 1
   chmod +x "${file}.stub"
-  mv "${file}.stub" "$file"
+  mv "${file}.stub" "${file}"
+}
+
+# 从 `gate.sh all` 输出**机械提取**集合（不目测）—— 供 TC-AC3-2 做「集合迁移」断言，
+# 而不必把与分期绑定的计数值写死。返回空格分隔、已排序去重的门禁名（空集时为空串）。
+ni_set() { # $1=gate.sh 输出 → `^NOT IMPLEMENTED: <gate>` 的门禁名
+  printf '%s\n' "$1" | sed -n 's/^NOT IMPLEMENTED: \([^ ][^ ]*\).*/\1/p' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
+}
+passed_set() { # $1=gate.sh 输出 → `^\[PASS\] <gate>` 的门禁名
+  printf '%s\n' "$1" | sed -n 's/^\[PASS\] \([^ ][^ ]*\).*/\1/p' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
+}
+set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
+  printf '%s\n' "$1" | wc -w | tr -d '[:space:]'
+}
+
+# ---------- TC-AC3-2-S1 / TC-T1-17 共用：向**临时 worktree** 注入一个必定失败的
+# conformance 用例（真实进入 `cargo test --workspace --test conformance` 的编译单元）。
+# * 注入点 `tests/conformance/c-1-*.rs` —— 被 `crates/protocol/tests/conformance.rs`
+#   以 `#[path]` 真实 include ⇒ 新 `#[test]` 会被 libtest **收集并执行**（不是被忽略的裸文件）；
+# * **不用** `#[ignore]` / 跳测：失败必须真实发生（`cargo test` rc≠0）；
+# * 每次调用都打印「注入前 / 注入后」计数与注入体原文 ⇒ **自证注入真的生效**；
+# * 恢复靠 `reset_worktree`（`git checkout -- .`）⇒ 调用方自行做 sha256 逐字核对。
+CONF_INJECT_REL="tests/conformance/c-1-version-match-handshake.rs"
+CONF_INJECT_MARK="tc_t1_17_injected_failing_case"
+
+inject_conformance_failure() {
+  local target="${WT}/${CONF_INJECT_REL}" before_marks after_marks before_tests after_tests
+  if [ ! -f "${target}" ]; then
+    printf 'ERROR: 注入目标不存在（%s）→ fail-closed\n' "${CONF_INJECT_REL}"
+    return 1
+  fi
+  before_marks="$(grep -c "${CONF_INJECT_MARK}" "${target}" || true)"
+  before_tests="$(grep -cE '^[[:space:]]*#\[test\]' "${target}" || true)"
+  printf '        · 注入前 %s：标记命中=%s（期望 0）｜#[test] 数=%s｜sha256=%s\n' \
+    "${CONF_INJECT_REL}" "${before_marks}" "${before_tests}" "$(shasum -a 256 "${target}" | awk '{print $1}')"
+  cat >>"${target}" <<'INJECT_T1_17'
+
+#[test]
+fn tc_t1_17_injected_failing_case() {
+    panic!("TC-T1-17 注入的必定失败 conformance 用例（负例自证；仅存在于临时 worktree）");
+}
+INJECT_T1_17
+  after_marks="$(grep -c "${CONF_INJECT_MARK}" "${target}" || true)"
+  after_tests="$(grep -cE '^[[:space:]]*#\[test\]' "${target}" || true)"
+  printf '        · 注入后 %s：标记命中=%s（期望 ≥1）｜#[test] 数=%s（期望 = 注入前 +1）｜sha256=%s\n' \
+    "${CONF_INJECT_REL}" "${after_marks}" "${after_tests}" "$(shasum -a 256 "${target}" | awk '{print $1}')"
+  printf '        · 注入体（尾 6 行原文）：\n'
+  tail -n 6 "${target}" | sed -e 's/^/          /'
+  if [ "${after_marks}" -lt 1 ] || [ "${after_tests}" -le "${before_tests}" ]; then
+    printf 'ERROR: 注入未生效（标记命中=%s，#[test] 数 %s → %s）→ fail-closed\n' \
+      "${after_marks}" "${before_tests}" "${after_tests}"
+    return 1
+  fi
+  return 0
 }
 
 # ============================================================ TC-AC2-2（负向）
@@ -284,40 +351,149 @@ reset_worktree
 BEFORE_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_BEFORE=$?
 BEFORE_SUMMARY="$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
+BEFORE_NI="$(ni_set "$BEFORE_ALL")"
+BEFORE_PASSED="$(passed_set "$BEFORE_ALL")"
 printf '        打桩前: %s（gate.sh all 退出码 %s）\n' "$BEFORE_SUMMARY" "$RC_BEFORE"
+printf '        打桩前集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$BEFORE_NI" "$BEFORE_PASSED"
 if [ "$RC_BEFORE" -ne 0 ]; then
-  ok "$CASE 打桩前 all 非零（T0a 存在 4 类未实现门禁）"
+  ok "$CASE 打桩前 all 非零（存在尚未实现的门禁 ⇒ not_implemented 集合非空）"
 else
   ko "$CASE 打桩前 all 竟为零（未实现门禁未被判为 not_implemented）"
 fi
-
-stub_gate "${WT}/scripts/gate.sh" "probe+run"
+# ★目标门禁**不写死分期**：从基线输出机械提取 `NOT IMPLEMENTED` 集合取首项作为打桩对象。
+#   （T1 起 conformance 已实现 ⇒ 若仍固定对它打桩，delta 断言会因「前后一样」退化为空断言。）
+TARGET_GATE="$(printf '%s\n' "$BEFORE_NI" | awk '{print $1}')"
+if [ -z "$TARGET_GATE" ]; then
+  ko "$CASE 基线 not_implemented 集合为空 ⇒ 本用例前提（存在未实现门禁）不成立，须随分期重新设计（**不得**把期望改成当前观测值充数）"
+else
+  ok "$CASE 打桩目标由基线机械选定：${TARGET_GATE}（取自 not_implemented 集合首项）"
+  case " $BEFORE_PASSED " in
+  *" $TARGET_GATE "*) ko "$CASE 目标 $TARGET_GATE 同时出现在 passed 集合内（集合提取不可信）" ;;
+  *) ok "$CASE 目标 $TARGET_GATE 不在 passed 集合内（打桩前它确为未实现）" ;;
+  esac
+fi
+stub_gate "${WT}/scripts/gate.sh" "$TARGET_GATE" "probe+run"
 if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
-  printf '        · 恒真桩已注入（probe + run）✓\n'
+  printf '        · 恒真桩已注入（%s 的 probe + run）✓\n' "$TARGET_GATE"
 else
   ko "$CASE 桩注入失败（补丁未生效，后续断言不可信）"
 fi
 AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_AFTER=$?
 AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
+AFTER_NI="$(ni_set "$AFTER_ALL")"
+AFTER_PASSED="$(passed_set "$AFTER_ALL")"
 printf '        打桩后: %s（gate.sh all 退出码 %s）\n' "$AFTER_SUMMARY" "$RC_AFTER"
-printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|\[PASS\] conformance' | sed -e 's/^/        | /'
+printf '        打桩后集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$AFTER_NI" "$AFTER_PASSED"
+printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|^\[PASS\]|^\[FAIL\]' | sed -e 's/^/        | /'
 assert_eq "$(($(summary_count "$BEFORE_ALL" passed) + 1))" "$(summary_count "$AFTER_ALL" passed)" "passed（+1）"
 assert_eq "$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))" "$(summary_count "$AFTER_ALL" not_implemented)" "not_implemented（-1）"
 assert_eq "$(summary_count "$BEFORE_ALL" failed)" "$(summary_count "$AFTER_ALL" failed)" "failed（不变）"
+# ★集合迁移（防「数字巧合」：例如某门禁由 passed→failed 也能凑出计数变化）
+case " $AFTER_PASSED " in
+*" $TARGET_GATE "*) ok "$CASE $TARGET_GATE 已迁入 passed 集合（not_implemented ⇒ PASS）" ;;
+*) ko "$CASE $TARGET_GATE 未迁入 passed 集合（集合 = [$AFTER_PASSED]）" ;;
+esac
+case " $AFTER_NI " in
+*" $TARGET_GATE "*) ko "$CASE $TARGET_GATE 仍在 not_implemented 集合内（桩未生效）" ;;
+*) ok "$CASE $TARGET_GATE 已从 not_implemented 集合移除" ;;
+esac
+# ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
+assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
+assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
 reset_worktree
 
-# ---------------------------------------- TC-AC3-2 补充：仅探针恒真 → failed
+# ------------------------- TC-AC3-2 补充：仅探针恒真 + 执行体真实失败 → 计为 failed
 CASE="TC-AC3-2-S1（补充）"
-printf '\n===== %s：仅探针恒真、执行体真实 → 必须计为 failed（与 not_implemented 区分）=====\n' "$CASE"
+printf '\n===== %s：仅探针恒真、执行体真实失败 → 必须计为 failed（与 not_implemented 区分）=====\n' "$CASE"
 reset_worktree
-BEFORE_ONE="$(cd "$WT" && ./scripts/gate.sh conformance 2>&1)"
-stub_gate "${WT}/scripts/gate.sh" "probe"
-AFTER_ONE="$(cd "$WT" && ./scripts/gate.sh conformance 2>&1)"
-printf '        打桩前: %s\n' "$(printf '%s\n' "$BEFORE_ONE" | grep '^GATE SUMMARY' | tail -n 1)"
-printf '        打桩后: %s\n' "$(printf '%s\n' "$AFTER_ONE" | grep '^GATE SUMMARY' | tail -n 1)"
-assert_summary "$BEFORE_ONE" 0 0 1
+BEFORE_ONE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_BEFORE_ONE=$?
+printf '        打桩前: %s（rc=%s）\n' "$(printf '%s\n' "$BEFORE_ONE" | grep '^GATE SUMMARY' | tail -n 1)" "$RC_BEFORE_ONE"
+# 基线 = 「该门禁已实现且执行通过」的三态签名（passed=1 failed=0 not_implemented=0）——
+# 这是**单门禁已实现且跑绿**的定义值，与「当前有几个门禁已实现」的分期无关。
+if [ "$RC_BEFORE_ONE" -eq 0 ] && printf '%s\n' "$BEFORE_ONE" | grep -q '^\[PASS\] conformance'; then
+  ok "$CASE 基线：conformance 门禁已实现且执行通过（rc=0 + [PASS] conformance）"
+else
+  ko "$CASE 基线：conformance 门禁未实现或未通过（rc=${RC_BEFORE_ONE}）⇒ 本用例前提不成立"
+fi
+assert_summary "$BEFORE_ONE" 1 0 0
+# ★意图保留（Issue #67 §18.2 纪律 2）：probe 打桩为恒真**之后**，必须重建「执行体真实失败」的
+#   前提 ⇒ 注入一个必定失败的 conformance 用例。**不得**把期望 `0/1/0` 改成观测值。
+stub_gate "${WT}/scripts/gate.sh" "conformance" "probe"
+if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && ! grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
+  printf '        · 仅探针恒真桩已注入（执行体 run_conformance 保持真实）✓\n'
+else
+  ko "$CASE 桩注入失败或误改执行体（probe 恒真 / run 必须保持真实）"
+fi
+if inject_conformance_failure; then
+  ok "$CASE 已注入必定失败的 conformance 用例（执行体真实失败的前提已重建）"
+else
+  ko "$CASE 注入必定失败的 conformance 用例失败（前提未重建，后续断言不可信）"
+fi
+AFTER_ONE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_AFTER_ONE=$?
+printf '        打桩+注入后: %s（rc=%s）\n' "$(printf '%s\n' "$AFTER_ONE" | grep '^GATE SUMMARY' | tail -n 1)" "$RC_AFTER_ONE"
+if printf '%s\n' "$AFTER_ONE" | grep -q "$CONF_INJECT_MARK"; then
+  ok "$CASE 失败来源 = 注入用例本身（输出含 ${CONF_INJECT_MARK}）"
+else
+  ko "$CASE 输出未提及注入用例（失败来源不明 ⇒ 可能不是「执行体真实失败」）"
+fi
 assert_summary "$AFTER_ONE" 0 1 0
+reset_worktree
+
+# ============================================================ TC-T1-17（负向）
+CASE="TC-T1-17"
+printf '\n===== %s：注入失败的 conformance 用例 → gate.sh conformance 必须非零；恢复后归零 =====\n' "$CASE"
+reset_worktree
+CONF_SHA_BEFORE="$(shasum -a 256 "${WT}/${CONF_INJECT_REL}" | awk '{print $1}')"
+CONF_SHA_HEAD="$(git -C "$WT" show "HEAD:${CONF_INJECT_REL}" | shasum -a 256 | awk '{print $1}')"
+printf '        恢复基线 sha256：工作树=%s｜HEAD=%s\n' "$CONF_SHA_BEFORE" "$CONF_SHA_HEAD"
+if [ "$CONF_SHA_BEFORE" = "$CONF_SHA_HEAD" ]; then
+  ok "$CASE 注入前工作树文件与 HEAD 逐字一致（sha256 相等 ⇒ 恢复判据可信）"
+else
+  ko "$CASE 注入前工作树文件与 HEAD 不一致（sha256 不等 ⇒ 恢复判据不可信）"
+fi
+CONF_BASE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_CONF_BASE=$?
+printf '        注入前: rc=%s｜%s\n' "$RC_CONF_BASE" "$(printf '%s\n' "$CONF_BASE" | grep '^GATE SUMMARY' | tail -n 1)"
+if [ "$RC_CONF_BASE" -eq 0 ]; then
+  ok "$CASE 注入前 gate.sh conformance rc=0（门禁基线为绿 ⇒ 恢复后的对照可信）"
+else
+  ko "$CASE 注入前 gate.sh conformance rc=${RC_CONF_BASE}（基线非绿 ⇒ 恢复后归零不构成证据）"
+fi
+assert_summary "$CONF_BASE" 1 0 0
+if inject_conformance_failure; then
+  ok "$CASE 已注入必定失败的 conformance 用例（自证见上：标记命中 0→1、#[test] 计数 +1）"
+else
+  ko "$CASE 注入失败（前提未建立，后续断言不可信）"
+fi
+CONF_INJ="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_CONF_INJ=$?
+printf '        注入后: rc=%s｜%s\n' "$RC_CONF_INJ" "$(printf '%s\n' "$CONF_INJ" | grep '^GATE SUMMARY' | tail -n 1)"
+printf '%s\n' "$CONF_INJ" | grep -E "^\[FAIL\] conformance|^NOT IMPLEMENTED|$CONF_INJECT_MARK|CONFORMANCE SUMMARY passed=|^test result:" | sed -e 's/^/        | /'
+if [ "$RC_CONF_INJ" -ne 0 ]; then
+  ok "$CASE 注入后 gate.sh conformance rc=${RC_CONF_INJ}（≠0 ⇒ 门禁对失败用例真实转红）"
+else
+  ko "$CASE 注入后 gate.sh conformance 竟 rc=0（门禁恒真／假绿）"
+fi
+assert_summary "$CONF_INJ" 0 1 0
+# 恢复：`reset_worktree`（git checkout）⇒ **逐字还原**（sha256 必须与注入前相等、标记残留必须为 0）
+reset_worktree
+CONF_SHA_AFTER="$(shasum -a 256 "${WT}/${CONF_INJECT_REL}" | awk '{print $1}')"
+CONF_MARK_AFTER="$(grep -c "$CONF_INJECT_MARK" "${WT}/${CONF_INJECT_REL}" || true)"
+printf '        恢复后 sha256=%s（期望 = 注入前 %s）｜残留标记=%s（期望 0）\n' "$CONF_SHA_AFTER" "$CONF_SHA_BEFORE" "$CONF_MARK_AFTER"
+assert_eq "$CONF_SHA_BEFORE" "$CONF_SHA_AFTER" "恢复后 sha256 逐字还原"
+assert_eq "0" "$CONF_MARK_AFTER" "恢复后注入标记残留数"
+CONF_RESTORE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_CONF_RESTORE=$?
+printf '        恢复后: rc=%s｜%s\n' "$RC_CONF_RESTORE" "$(printf '%s\n' "$CONF_RESTORE" | grep '^GATE SUMMARY' | tail -n 1)"
+if [ "$RC_CONF_RESTORE" -eq 0 ] && printf '%s\n' "$CONF_RESTORE" | grep -q '^\[PASS\] conformance'; then
+  ok "$CASE 恢复后 gate.sh conformance rc=0（注入红 / 恢复绿 ⇒ 非恒真）"
+else
+  ko "$CASE 恢复后 gate.sh conformance rc=${RC_CONF_RESTORE}（未归绿）"
+fi
+assert_summary "$CONF_RESTORE" 1 0 0
 reset_worktree
 
 # ============================================================ TC-AC3-3（负向）
@@ -3371,7 +3547,7 @@ fi
 
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
-printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
+printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-T1-17（conformance 门禁负例）/ TC-AC3-3 /\n'
 printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
