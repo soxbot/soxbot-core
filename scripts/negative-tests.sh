@@ -25,6 +25,12 @@
 #             sha256 核对）后必须 rc=0 ⇒ 证明新门禁**非恒真**。
 #   TC-AC3-3  人为令 cargo test 失败 → `gate.sh unit` 必须计为 failed（与
 #             not_implemented 区分）
+#   TC-AC3-4（补充）ci-check 的 allow 配对判定**只认真属性行**：同一文件、同一
+#             字符串，三组前缀形态必须可分 —— (i) 真属性行且无 TODO ⇒ rc≠0；
+#             (ii) 仅注释提及且无 TODO ⇒ rc=0（本次假阳的回归锁）；
+#             (iii) 真属性行 + TODO ⇒ rc=0。对应真源修法：`gate.sh::run_ci_check`
+#             的属性侧锚定为 `^[[:space:]]*#!\[allow\(dead_code\)\]`（TODO 侧保持
+#             子串 —— `TODO(remove-allow)` 本身就是注释约定，锚定会漏检）。
 #
 # 全部在**临时 git worktree** 中执行（不污染工作区）；结束断言原工作区
 # `git status --porcelain` 为空。
@@ -529,6 +535,138 @@ if printf '%s\n' "$OUT_AC3" | grep -q '^NOT IMPLEMENTED'; then
 else
   ok "$CASE 失败未被误判为 not_implemented（三态可区分）"
 fi
+reset_worktree
+
+# ============================================================ TC-AC3-4（负向）
+CASE="TC-AC3-4"
+printf '\n===== %s：ci-check 的 allow 配对判定只认「真属性行」——注释提及不得误判（§18 假阳回归锁）=====\n' "$CASE"
+# 口径（scripts/gate.sh::run_ci_check）：
+#   · 属性侧 = **锚定真属性行** `^[[:space:]]*#!\[allow\(dead_code\)\]`；
+#   · TODO 侧 = **子串**（`TODO(remove-allow)` 本身就是**注释约定**，无法锚定到代码构造）。
+# 三组共用**同一文件 + 同一字符串**，只改「前缀形态」⇒ 行为必须可分（否则属恒真/恒假）。
+AC34_REL="crates/protocol/src/frame.rs"
+AC34_FILE="${WT}/${AC34_REL}"
+AC34_ATTR_RE='^[[:space:]]*#!\[allow\(dead_code\)\]'
+AC34_SUB_RE='#!\[allow\(dead_code\)\]'
+AC34_TODO_RE='TODO\(remove-allow\)'
+
+ac34_hits() { # $1=文件 $2=正则 → 命中行数（无命中 ⇒ 0）
+  grep -cE "$2" "$1" 2>/dev/null || true
+}
+ac34_triple() { # $1=ci-check 输出 $2=字段名 → 数值
+  printf '%s\n' "$1" | grep 'ALLOW-LIST  files=' | tail -n 1 | sed -n "s/.*$2=\([0-9][0-9]*\).*/\1/p"
+}
+ac34_ci() { # 在 worktree 内跑 ci-check ⇒ 写全局 AC34_RC / AC34_OUT
+  AC34_OUT="$(cd "$WT" && ./scripts/gate.sh ci-check 2>&1)"
+  AC34_RC=$?
+}
+ac34_prepend() { # $1=文件 $2=要前置的文本（`\n` 会被解释为换行）
+  local tmp="$1.ac34tmp"
+  printf '%b' "$2" >"${tmp}" || return 1
+  cat "$1" >>"${tmp}" || return 1
+  mv "${tmp}" "$1"
+}
+
+reset_worktree
+AC34_SHA_BASE="$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')"
+printf '        靶文件 = %s（sha256 基线 = %s）\n' "$AC34_REL" "$AC34_SHA_BASE"
+printf '        注入前命中数：锚定属性=%s（期望 0）｜未锚定子串=%s（期望 0）｜TODO=%s（期望 0）\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")"
+if [ "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" = "0" ] && [ "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" = "0" ] &&
+  [ "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" = "0" ]; then
+  ok "$CASE 靶文件注入前既无该属性也无 TODO（三组注入的对照前提成立）"
+else
+  ko "$CASE 靶文件已含属性/子串/TODO ⇒ 对照前提不成立（应换靶文件）"
+fi
+ac34_ci
+AC34_BASE_RC=$AC34_RC
+AC34_BASE_FILES="$(ac34_triple "$AC34_OUT" files)"
+AC34_BASE_TODO="$(ac34_triple "$AC34_OUT" todo_marker)"
+AC34_BASE_UNPAIRED="$(ac34_triple "$AC34_OUT" unpaired)"
+printf '        基线（未注入）：rc=%s｜files/todo/unpaired=%s/%s/%s\n' \
+  "$AC34_BASE_RC" "$AC34_BASE_FILES" "$AC34_BASE_TODO" "$AC34_BASE_UNPAIRED"
+if [ "$AC34_BASE_RC" -eq 0 ] && [ "$AC34_BASE_UNPAIRED" = "0" ] && [ -n "$AC34_BASE_FILES" ]; then
+  ok "$CASE 基线（未注入）：ci-check rc=0 且 unpaired=0（三组注入的对照可信）"
+else
+  ko "$CASE 基线（未注入）：ci-check rc=${AC34_BASE_RC} / unpaired=${AC34_BASE_UNPAIRED} ⇒ 对照不可信"
+fi
+
+# ---- (i) 真属性行 + **无** TODO ⇒ 必须仍 rc=1（不得降低检出力）
+ac34_prepend "${AC34_FILE}" '#![allow(dead_code)]\n'
+printf '        (i) 注入后命中数：锚定属性=%s（期望 1）｜未锚定子串=%s（期望 1）｜TODO=%s（期望 0）｜注入首行原文=[%s]\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" "$(sed -n '1p' "${AC34_FILE}")"
+ac34_ci
+AC34_I_RC=$AC34_RC
+printf '        (i) ci-check rc=%s｜files/todo/unpaired=%s/%s/%s\n' "$AC34_I_RC" \
+  "$(ac34_triple "$AC34_OUT" files)" "$(ac34_triple "$AC34_OUT" todo_marker)" "$(ac34_triple "$AC34_OUT" unpaired)"
+if [ "$AC34_I_RC" -ne 0 ]; then
+  ok "$CASE (i) 真属性且无 TODO ⇒ ci-check rc=${AC34_I_RC}（非零，检出力未削弱）"
+else
+  ko "$CASE (i) 真属性且无 TODO 竟 rc=0（检出力被削弱）"
+fi
+assert_eq "$((AC34_BASE_FILES + 1))" "$(ac34_triple "$AC34_OUT" files)" "(i) allow 检出数（基线 +1）"
+assert_eq "$((AC34_BASE_UNPAIRED + 1))" "$(ac34_triple "$AC34_OUT" unpaired)" "(i) unpaired（基线 +1）"
+if printf '%s\n' "$AC34_OUT" | grep -qF "${AC34_REL}"; then
+  ok "$CASE (i) 失败指名靶文件 ${AC34_REL}"
+else
+  ko "$CASE (i) 未指名靶文件（${AC34_REL}）"
+fi
+reset_worktree
+assert_eq "$AC34_SHA_BASE" "$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')" "(i) 恢复后 sha256 逐字还原"
+
+# ---- (ii) 仅**注释提及**该字符串且无 TODO ⇒ 必须 rc=0（★本次假阳的回归锁）
+ac34_prepend "${AC34_FILE}" '//! 注：曾含 #![allow(dead_code)]（**仅注释提及**；TC-AC3-4 注入）\n'
+printf '        (ii) 注入后命中数：锚定属性=%s（期望 0）｜未锚定子串=%s（期望 1 ⇒ 字符串确实存在）｜TODO=%s（期望 0）｜注入首行原文=[%s]\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" "$(sed -n '1p' "${AC34_FILE}")"
+ac34_ci
+AC34_II_RC=$AC34_RC
+printf '        (ii) ci-check rc=%s｜files/todo/unpaired=%s/%s/%s\n' "$AC34_II_RC" \
+  "$(ac34_triple "$AC34_OUT" files)" "$(ac34_triple "$AC34_OUT" todo_marker)" "$(ac34_triple "$AC34_OUT" unpaired)"
+if [ "$AC34_II_RC" -eq 0 ]; then
+  ok "$CASE (ii) 仅注释提及 ⇒ ci-check rc=0（假阳已消除；同文件同字符串而 (i) 为 rc=${AC34_I_RC} ⇒ 判据有鉴别力）"
+else
+  ko "$CASE (ii) 仅注释提及 ⇒ ci-check rc=${AC34_II_RC}（仍假阳）"
+fi
+assert_eq "$AC34_BASE_FILES" "$(ac34_triple "$AC34_OUT" files)" "(ii) allow 检出数（= 基线：注释不计入）"
+assert_eq "$AC34_BASE_UNPAIRED" "$(ac34_triple "$AC34_OUT" unpaired)" "(ii) unpaired（= 基线）"
+if printf '%s\n' "$AC34_OUT" | grep -qF "${AC34_REL}"; then
+  ko "$CASE (ii) 靶文件仍被列入 ALLOW-LIST（注释被误判为真属性）"
+else
+  ok "$CASE (ii) 靶文件未被列入 ALLOW-LIST（注释不被当作真属性）"
+fi
+reset_worktree
+assert_eq "$AC34_SHA_BASE" "$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')" "(ii) 恢复后 sha256 逐字还原"
+
+# ---- (iii) 真属性 + TODO ⇒ rc=0（合法配对不得误判）
+ac34_prepend "${AC34_FILE}" '#![allow(dead_code)]\n// TODO(remove-allow): TC-AC3-4 注入的配对标记\n'
+printf '        (iii) 注入后命中数：锚定属性=%s（期望 1）｜未锚定子串=%s（期望 1）｜TODO=%s（期望 1）｜注入首行原文=[%s]｜次行原文=[%s]\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" "$(sed -n '1p' "${AC34_FILE}")" "$(sed -n '2p' "${AC34_FILE}")"
+ac34_ci
+AC34_III_RC=$AC34_RC
+printf '        (iii) ci-check rc=%s｜files/todo/unpaired=%s/%s/%s\n' "$AC34_III_RC" \
+  "$(ac34_triple "$AC34_OUT" files)" "$(ac34_triple "$AC34_OUT" todo_marker)" "$(ac34_triple "$AC34_OUT" unpaired)"
+if [ "$AC34_III_RC" -eq 0 ]; then
+  ok "$CASE (iii) 真属性 + TODO（配对）⇒ ci-check rc=0（合法配对不误判）"
+else
+  ko "$CASE (iii) 真属性 + TODO ⇒ ci-check rc=${AC34_III_RC}（合法配对被误判）"
+fi
+assert_eq "$((AC34_BASE_FILES + 1))" "$(ac34_triple "$AC34_OUT" files)" "(iii) allow 检出数（基线 +1：真属性仍被检出）"
+assert_eq "$((AC34_BASE_TODO + 1))" "$(ac34_triple "$AC34_OUT" todo_marker)" "(iii) todo_marker（基线 +1）"
+assert_eq "$AC34_BASE_UNPAIRED" "$(ac34_triple "$AC34_OUT" unpaired)" "(iii) unpaired（= 基线）"
+if printf '%s\n' "$AC34_OUT" | grep -qF "${AC34_REL}"; then
+  ok "$CASE (iii) 靶文件被列入 ALLOW-LIST（真属性被看见）"
+else
+  ko "$CASE (iii) 靶文件未列入 ALLOW-LIST（真属性被漏检）"
+fi
+reset_worktree
+AC34_SHA_AFTER="$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')"
+printf '        三组恢复后：sha256=%s（期望 = 基线 %s）｜残留「属性/子串」命中数=%s（期望 0）｜残留 tmp 文件数=%s（期望 0）\n' \
+  "$AC34_SHA_AFTER" "$AC34_SHA_BASE" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" "$(find "${WT}" -name '*.ac34tmp' | wc -l | tr -d '[:space:]')"
+assert_eq "$AC34_SHA_BASE" "$AC34_SHA_AFTER" "(iii) 恢复后 sha256 逐字还原"
+assert_eq "0" "$(git -C "$WT" status --porcelain | wc -l | tr -d '[:space:]')" "恢复后临时 worktree 无残留改动"
 reset_worktree
 
 # ---------------------------------------------- TC-AC4-2 补充：清单漂移必非零
@@ -3548,7 +3686,7 @@ fi
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
 printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-T1-17（conformance 门禁负例）/ TC-AC3-3 /\n'
-printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
+printf '      TC-AC4-2-S1（补充）/ TC-AC3-4（补充·ci-check 属性侧锚定）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
 printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 更正 / 只读 / fail-closed / 唯一临时名）\n'
