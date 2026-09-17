@@ -268,7 +268,14 @@ run_ci_check() {
     [ -n "$f" ] || continue
     has_allow=0
     has_todo=0
-    grep -q -F '#![allow(dead_code)]' "$f" && has_allow=1
+    # 属性侧：**锚定为真实属性行**（Issue #67 · TT-5 修法；§18 假阳回归锁）。
+    #   原实现用**未锚定子串** `grep -q -F` ⇒ **文档注释里“提到”该字符串**也会被当成真属性。
+    #   实测假阳：`crates/protocol/src/lib.rs:9` 的注释（TT-2 删属性时留下的说明）⇒ has_allow=1
+    #   而无 TODO ⇒ 误判“标注不成对” ⇒ 干净树上 ci-check rc=1（§18 已登记）。
+    grep -qE '^[[:space:]]*#!\[allow\(dead_code\)\]' "$f" && has_allow=1
+    # TODO 侧：**保持子串匹配（故意不锚定）** —— `TODO(remove-allow)` 本身就是**注释约定**，
+    #   其载体是任意注释形式（`//` / `//!` / `///` 前缀 + 续行），不构成可锚定的代码构造；
+    #   硬把两侧做成“对称锚定”会**漏检**合法的配对标记 ⇒ 削弱 M1a 收口判据。
     grep -q -F 'TODO(remove-allow)' "$f" && has_todo=1
     if [ "$has_allow" -eq 1 ]; then
       allow_count=$((allow_count + 1))

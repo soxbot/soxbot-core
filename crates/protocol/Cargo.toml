@@ -1,6 +1,8 @@
-# soxbot-protocol（T0a-1 骨架）
+# soxbot-protocol（T0a-1 骨架 + T1 IDL 生成链）
 #
 # 依赖白名单（Issue #4 §4.2）：protocol 无内部依赖（协议层不得依赖实现层）。
+# T1（Issue #67）只新增**外部**依赖：prost / prost-build，**精确锁定** `=0.14.4`
+#   —— 精确锁定是 AC-1「两次独立构建生成物 sha256 逐一相等」的前提（版本漂移会改变生成物）。
 [package]
 name = "soxbot-protocol"
 version.workspace = true
@@ -12,3 +14,7 @@ description = "Shell 契约协议：IDL、帧编解码、版本协商（骨架�
 workspace = true
 
 [dependencies]
+prost = "=0.14.4"
+
+[build-dependencies]
+prost-build = "=0.14.4"

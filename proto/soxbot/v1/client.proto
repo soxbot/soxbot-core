@@ -1,0 +1,84 @@
+// proto/soxbot/v1/client.proto —— 客户端 → 服务端 消息负载（Issue #67 · TT-1 / Epic #3 §4.2）
+//
+// ★ 本文件**只定义结构**；语义实现归 T2/T3/T8（Issue #67 §4.2.4）。
+// ★ 字段编号只增不改；删除须 `reserved` 编号 + 名字。
+syntax = "proto3";
+
+package soxbot.v1;
+
+import "soxbot/v1/common.proto";
+
+// 握手（必含：`protocol_version` / `capabilities` / `client_id`；ADR-005 决策 4）。
+message Handshake {
+  // `major.minor`（本 Issue 发布值 "1.0"）。不匹配 `^\d+\.\d+$` ⇒ `PROTOCOL_VERSION_MALFORMED`。
+  string protocol_version = 1;
+  // 客户端能力清单；服务端会话有效能力 = 客户端声明 ∩ 服务端支持（未知/缺失不导致拒绝）。
+  repeated string capabilities = 2;
+  // 客户端标识（日志/追踪用；不参与协商判定）。
+  string client_id = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// 会话管理（Epic §4.2 消息集：`session.create`）。
+message SessionCreate {
+  // 空串 ⇒ 由服务端生成（T3 细化）。
+  string session_id = 1;
+  string title = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// 会话管理：`session.list`。
+message SessionList {
+  bool include_archived = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// 会话管理：`session.get`。
+message SessionGet {
+  string session_id = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// 会话管理：`session.resume`（**进程内**恢复会话；与"事件流续传" `events.resume` 不是同一物）。
+message SessionResume {
+  string session_id = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// `run.start`：自然语言即 Run（Epic §4.2 消息集）。
+message RunStart {
+  string goal = 1;
+  string session_id = 2;
+  // 预留 ①（Epic §4.2「`run.start` 与 `Run` 结构各留一个可选字段」）：M1a 不解析。
+  Orchestration orchestration = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// `run.cancel`：取消（级联）。
+message RunCancel {
+  string run_id = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// `approval.answer`：内联审批应答（`allow | deny | allow_session`）。
+message ApprovalAnswer {
+  string approval_id = 1;
+  ApprovalDecision decision = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `debug.tasks`：**活动任务计数**（Epic AC-2/AC-11 的机械判定依据）。
+message DebugTasks {
+  // 空串 ⇒ 全会话范围（T2 细化）。
+  string run_id = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// 预留 ④（Epic §4.2「事件流落盘 + 回放」）：断线续传（M7；Epic §4.2 写 M7，Issue #67 §10-3）。
+//
+// M1a 收到即回**结构化** `UNSUPPORTED`（显式拒绝，**不静默忽略、不崩**）。
+message EventsResume {
+  // 从该序号**之后**续传（服务端事件流单调序号，见 `Envelope.seq`）。
+  uint64 since_seq = 1;
+  reserved 2 to 15; // 扩展位
+}

@@ -9,11 +9,28 @@
 #                          方向断言（内部边数不变）——防「静默忽略未知依赖」的假阴
 #   TC-AC2-5（补充·fail-closed）`path` 依赖但不属 workspace 成员 → 判为「未分类」且非零
 #   TC-AC2-6（补充·组合）  外部依赖 + 内部违规同时存在 → **只报内部违规**（外部不污染）
-#   TC-AC3-2  注入「必通过桩」（未实现门禁的判据探测 + 执行体恒真）→ 汇总计数
-#             必须变为 passed+1 / not_implemented-1（证明三态计数真实工作，
-#             不是"恒非零哑巴"）
+#   TC-AC3-2  注入「必通过桩」（**基线机械选定的**未实现门禁的判据探测 + 执行体恒真）
+#             → 汇总计数必须变为 passed+1 / not_implemented-1（证明三态计数真实工作，
+#             不是"恒非零哑巴"）。★**目标门禁不写死分期**：从基线 `gate.sh all` 输出
+#             机械提取 `NOT IMPLEMENTED` 集合取首项（T1 起 conformance 已实现 ⇒ 固定
+#             对它打桩会让 delta 断言退化为空断言）；若该集合为空 ⇒ 判 FAIL 并要求随
+#             分期重新设计（**不得**把期望改成"今天观测到的值"充数）。
+#   TC-AC3-2-S1（补充）  仅 probe 恒真 + **执行体真实失败** ⇒ 必须计为 `failed`
+#             （与 not_implemented 区分）。T0a 期靠"conformance 用例文件不存在 ⇒ run
+#             必然失败"成立；T1 交付后该前提消失 ⇒ 改为**注入一个必定失败的
+#             conformance 用例**重建前提（期望值 `0/1/0` 因此**保持不变**，不是把
+#             期望改成观测值）。
+#   TC-T1-17  conformance 门禁负例（Issue #67 / AC-7）：注入必定失败的 conformance
+#             用例 ⇒ `gate.sh conformance` 必须 rc≠0 且摘要含 `failed=1`；恢复（逐字
+#             sha256 核对）后必须 rc=0 ⇒ 证明新门禁**非恒真**。
 #   TC-AC3-3  人为令 cargo test 失败 → `gate.sh unit` 必须计为 failed（与
 #             not_implemented 区分）
+#   TC-AC3-4（补充）ci-check 的 allow 配对判定**只认真属性行**：同一文件、同一
+#             字符串，三组前缀形态必须可分 —— (i) 真属性行且无 TODO ⇒ rc≠0；
+#             (ii) 仅注释提及且无 TODO ⇒ rc=0（本次假阳的回归锁）；
+#             (iii) 真属性行 + TODO ⇒ rc=0。对应真源修法：`gate.sh::run_ci_check`
+#             的属性侧锚定为 `^[[:space:]]*#!\[allow\(dead_code\)\]`（TODO 侧保持
+#             子串 —— `TODO(remove-allow)` 本身就是注释约定，锚定会漏检）。
 #
 # 全部在**临时 git worktree** 中执行（不污染工作区）；结束断言原工作区
 # `git status --porcelain` 为空。
@@ -71,6 +88,13 @@ summary_count() { # $1=输出 $2=计数名
   printf '%s\n' "$1" | grep '^GATE SUMMARY' | tail -n 1 | sed -n "s/.*$2=\([0-9][0-9]*\).*/\1/p"
 }
 
+# ── ★基线计数（**从仓库推导，不写死**）：`check-no-global-writes.sh` 的 checked 口径
+#    （该脚本 :61 写死）＝ 扫描面 `scripts/**/*.sh` 文件数 − 自身排除数（恰为 1）。
+#    动机（Issue #67 的 S6/S7 教训）：**写死数字**会在「scripts/ 下增删 .sh」时**必然失效**
+#    —— 本 Issue 已因此踩过两次：① 门禁分期计数（TC-AC3-2，TT-5 修）；② 脚本计数（TC-I-1/TC-I-2/TC-64-1/TC-64-9）。
+BASELINE_NW_FILES="$(LC_ALL=C find "${ROOT_DIR}/scripts" -type f -name '*.sh' 2>/dev/null | LC_ALL=C wc -l | tr -d ' ')"
+BASELINE_CHECKED="$((BASELINE_NW_FILES - 1))"
+
 deps_count() { # $1=check-deps.sh 输出 → 解析到的依赖总数（含外部依赖）
   printf '%s\n' "$1" | sed -n 's/.*dependencies=\([0-9][0-9]*\).*/\1/p' | tail -n 1
 }
@@ -108,24 +132,85 @@ reset_worktree() {
   git -C "$WT" clean -fd >/dev/null 2>&1 || true
 }
 
-# 把某个门禁的「判据探测」与「执行体」同时替换为恒真桩（TC-AC3-2 / 补充用例）
+# 把某个门禁的「判据探测」（可含「执行体」）替换为恒真桩（TC-AC3-2 / 补充用例）
+# ★目标门禁由**调用方按基线机械选定**（见 TC-AC3-2），本函数**不写死** conformance。
+# $1=gate.sh 路径 $2=门禁名（如 smoke / perf / e2e / conformance） $3=probe|probe+run
 # 注意：awk 重定向会丢掉可执行位 → 必须显式补回，否则 gate.sh 退出码 126（假失败）
-stub_gate() { # $1=gate.sh 路径 $2=probe|probe+run
-  local file="$1" mode="$2"
-  awk -v mode="$mode" '
-    /^probe_conformance\(\) \{$/ {
-      print "probe_conformance() { printf \"STUB-PROBE: 恒真桩（TC-AC3-2）\\n\"; return 0; }"
+stub_gate() {
+  local file="$1" gate="$2" mode="$3" fn
+  fn="${gate//-/_}"
+  awk -v fn="${fn}" -v mode="${mode}" '
+    $0 == "probe_" fn "() {" {
+      print "probe_" fn "() { printf \"STUB-PROBE: 恒真桩（TC-AC3-2: " fn "）\\n\"; return 0; }"
       skip = 1; next
     }
-    mode == "probe+run" && /^run_conformance\(\) \{$/ {
-      print "run_conformance() { printf \"STUB-RUN: 恒真桩（TC-AC3-2）\\n\"; return 0; }"
+    mode == "probe+run" && $0 == "run_" fn "() {" {
+      print "run_" fn "() { printf \"STUB-RUN: 恒真桩（TC-AC3-2: " fn "）\\n\"; return 0; }"
       skip = 1; next
     }
-    skip == 1 && /^\}$/ { skip = 0; next }
+    skip == 1 && $0 == "}" { skip = 0; next }
     skip == 0 { print }
-  ' "$file" >"${file}.stub" || return 1
+  ' "${file}" >"${file}.stub" || return 1
   chmod +x "${file}.stub"
-  mv "${file}.stub" "$file"
+  mv "${file}.stub" "${file}"
+}
+
+# 从 `gate.sh all` 输出**机械提取**集合（不目测）—— 供 TC-AC3-2 做「集合迁移」断言，
+# 而不必把与分期绑定的计数值写死。返回空格分隔、已排序去重的门禁名（空集时为空串）。
+# ★必须过滤出**门禁名形态**（`^[a-z][a-z0-9-]*$`）：`gate.sh all` 的输出里还混有
+#   **子门禁/子扫描器**的 `[PASS]` 行（如 `locale-robust` 内部 `check-locale-robust.sh`
+#   打印的 `[PASS] 负例非恒真：…` / `[PASS] 扫描器（AC-1）：…`，以及
+#   `check-task-ledger.sh` 的 `[PASS] TC-Y-*`）⇒ 不过滤会把集合大小算多，
+#   进而使「计数 == 集合大小」断言假红（已实测）。
+ni_set() { # $1=gate.sh 输出 → `^NOT IMPLEMENTED: <gate>` 的门禁名
+  printf '%s\n' "$1" | sed -n 's/^NOT IMPLEMENTED: \([^ ][^ ]*\).*/\1/p' | grep -E '^[a-z][a-z0-9-]*$' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
+}
+passed_set() { # $1=gate.sh 输出 → `^\[PASS\] <gate>` 的门禁名
+  printf '%s\n' "$1" | sed -n 's/^\[PASS\] \([^ ][^ ]*\).*/\1/p' | grep -E '^[a-z][a-z0-9-]*$' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
+}
+set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
+  printf '%s\n' "$1" | wc -w | tr -d '[:space:]'
+}
+
+# ---------- TC-AC3-2-S1 / TC-T1-17 共用：向**临时 worktree** 注入一个必定失败的
+# conformance 用例（真实进入 `cargo test --workspace --test conformance` 的编译单元）。
+# * 注入点 `tests/conformance/c-1-*.rs` —— 被 `crates/protocol/tests/conformance.rs`
+#   以 `#[path]` 真实 include ⇒ 新 `#[test]` 会被 libtest **收集并执行**（不是被忽略的裸文件）；
+# * **不用** `#[ignore]` / 跳测：失败必须真实发生（`cargo test` rc≠0）；
+# * 每次调用都打印「注入前 / 注入后」计数与注入体原文 ⇒ **自证注入真的生效**；
+# * 恢复靠 `reset_worktree`（`git checkout -- .`）⇒ 调用方自行做 sha256 逐字核对。
+CONF_INJECT_REL="tests/conformance/c-1-version-match-handshake.rs"
+CONF_INJECT_MARK="tc_t1_17_injected_failing_case"
+
+inject_conformance_failure() {
+  local target="${WT}/${CONF_INJECT_REL}" before_marks after_marks before_tests after_tests
+  if [ ! -f "${target}" ]; then
+    printf 'ERROR: 注入目标不存在（%s）→ fail-closed\n' "${CONF_INJECT_REL}"
+    return 1
+  fi
+  before_marks="$(grep -c "${CONF_INJECT_MARK}" "${target}" || true)"
+  before_tests="$(grep -cE '^[[:space:]]*#\[test\]' "${target}" || true)"
+  printf '        · 注入前 %s：标记命中=%s（期望 0）｜#[test] 数=%s｜sha256=%s\n' \
+    "${CONF_INJECT_REL}" "${before_marks}" "${before_tests}" "$(shasum -a 256 "${target}" | awk '{print $1}')"
+  cat >>"${target}" <<'INJECT_T1_17'
+
+#[test]
+fn tc_t1_17_injected_failing_case() {
+    panic!("TC-T1-17 注入的必定失败 conformance 用例（负例自证；仅存在于临时 worktree）");
+}
+INJECT_T1_17
+  after_marks="$(grep -c "${CONF_INJECT_MARK}" "${target}" || true)"
+  after_tests="$(grep -cE '^[[:space:]]*#\[test\]' "${target}" || true)"
+  printf '        · 注入后 %s：标记命中=%s（期望 ≥1）｜#[test] 数=%s（期望 = 注入前 +1）｜sha256=%s\n' \
+    "${CONF_INJECT_REL}" "${after_marks}" "${after_tests}" "$(shasum -a 256 "${target}" | awk '{print $1}')"
+  printf '        · 注入体（尾 6 行原文）：\n'
+  tail -n 6 "${target}" | sed -e 's/^/          /'
+  if [ "${after_marks}" -lt 1 ] || [ "${after_tests}" -le "${before_tests}" ]; then
+    printf 'ERROR: 注入未生效（标记命中=%s，#[test] 数 %s → %s）→ fail-closed\n' \
+      "${after_marks}" "${before_tests}" "${after_tests}"
+    return 1
+  fi
+  return 0
 }
 
 # ============================================================ TC-AC2-2（负向）
@@ -284,40 +369,149 @@ reset_worktree
 BEFORE_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_BEFORE=$?
 BEFORE_SUMMARY="$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
+BEFORE_NI="$(ni_set "$BEFORE_ALL")"
+BEFORE_PASSED="$(passed_set "$BEFORE_ALL")"
 printf '        打桩前: %s（gate.sh all 退出码 %s）\n' "$BEFORE_SUMMARY" "$RC_BEFORE"
+printf '        打桩前集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$BEFORE_NI" "$BEFORE_PASSED"
 if [ "$RC_BEFORE" -ne 0 ]; then
-  ok "$CASE 打桩前 all 非零（T0a 存在 4 类未实现门禁）"
+  ok "$CASE 打桩前 all 非零（存在尚未实现的门禁 ⇒ not_implemented 集合非空）"
 else
   ko "$CASE 打桩前 all 竟为零（未实现门禁未被判为 not_implemented）"
 fi
-
-stub_gate "${WT}/scripts/gate.sh" "probe+run"
+# ★目标门禁**不写死分期**：从基线输出机械提取 `NOT IMPLEMENTED` 集合取首项作为打桩对象。
+#   （T1 起 conformance 已实现 ⇒ 若仍固定对它打桩，delta 断言会因「前后一样」退化为空断言。）
+TARGET_GATE="$(printf '%s\n' "$BEFORE_NI" | awk '{print $1}')"
+if [ -z "$TARGET_GATE" ]; then
+  ko "$CASE 基线 not_implemented 集合为空 ⇒ 本用例前提（存在未实现门禁）不成立，须随分期重新设计（**不得**把期望改成当前观测值充数）"
+else
+  ok "$CASE 打桩目标由基线机械选定：${TARGET_GATE}（取自 not_implemented 集合首项）"
+  case " $BEFORE_PASSED " in
+  *" $TARGET_GATE "*) ko "$CASE 目标 $TARGET_GATE 同时出现在 passed 集合内（集合提取不可信）" ;;
+  *) ok "$CASE 目标 $TARGET_GATE 不在 passed 集合内（打桩前它确为未实现）" ;;
+  esac
+fi
+stub_gate "${WT}/scripts/gate.sh" "$TARGET_GATE" "probe+run"
 if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
-  printf '        · 恒真桩已注入（probe + run）✓\n'
+  printf '        · 恒真桩已注入（%s 的 probe + run）✓\n' "$TARGET_GATE"
 else
   ko "$CASE 桩注入失败（补丁未生效，后续断言不可信）"
 fi
 AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_AFTER=$?
 AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
+AFTER_NI="$(ni_set "$AFTER_ALL")"
+AFTER_PASSED="$(passed_set "$AFTER_ALL")"
 printf '        打桩后: %s（gate.sh all 退出码 %s）\n' "$AFTER_SUMMARY" "$RC_AFTER"
-printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|\[PASS\] conformance' | sed -e 's/^/        | /'
+printf '        打桩后集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$AFTER_NI" "$AFTER_PASSED"
+printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|^\[PASS\]|^\[FAIL\]' | sed -e 's/^/        | /'
 assert_eq "$(($(summary_count "$BEFORE_ALL" passed) + 1))" "$(summary_count "$AFTER_ALL" passed)" "passed（+1）"
 assert_eq "$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))" "$(summary_count "$AFTER_ALL" not_implemented)" "not_implemented（-1）"
 assert_eq "$(summary_count "$BEFORE_ALL" failed)" "$(summary_count "$AFTER_ALL" failed)" "failed（不变）"
+# ★集合迁移（防「数字巧合」：例如某门禁由 passed→failed 也能凑出计数变化）
+case " $AFTER_PASSED " in
+*" $TARGET_GATE "*) ok "$CASE $TARGET_GATE 已迁入 passed 集合（not_implemented ⇒ PASS）" ;;
+*) ko "$CASE $TARGET_GATE 未迁入 passed 集合（集合 = [$AFTER_PASSED]）" ;;
+esac
+case " $AFTER_NI " in
+*" $TARGET_GATE "*) ko "$CASE $TARGET_GATE 仍在 not_implemented 集合内（桩未生效）" ;;
+*) ok "$CASE $TARGET_GATE 已从 not_implemented 集合移除" ;;
+esac
+# ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
+assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
+assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
 reset_worktree
 
-# ---------------------------------------- TC-AC3-2 补充：仅探针恒真 → failed
+# ------------------------- TC-AC3-2 补充：仅探针恒真 + 执行体真实失败 → 计为 failed
 CASE="TC-AC3-2-S1（补充）"
-printf '\n===== %s：仅探针恒真、执行体真实 → 必须计为 failed（与 not_implemented 区分）=====\n' "$CASE"
+printf '\n===== %s：仅探针恒真、执行体真实失败 → 必须计为 failed（与 not_implemented 区分）=====\n' "$CASE"
 reset_worktree
-BEFORE_ONE="$(cd "$WT" && ./scripts/gate.sh conformance 2>&1)"
-stub_gate "${WT}/scripts/gate.sh" "probe"
-AFTER_ONE="$(cd "$WT" && ./scripts/gate.sh conformance 2>&1)"
-printf '        打桩前: %s\n' "$(printf '%s\n' "$BEFORE_ONE" | grep '^GATE SUMMARY' | tail -n 1)"
-printf '        打桩后: %s\n' "$(printf '%s\n' "$AFTER_ONE" | grep '^GATE SUMMARY' | tail -n 1)"
-assert_summary "$BEFORE_ONE" 0 0 1
+BEFORE_ONE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_BEFORE_ONE=$?
+printf '        打桩前: %s（rc=%s）\n' "$(printf '%s\n' "$BEFORE_ONE" | grep '^GATE SUMMARY' | tail -n 1)" "$RC_BEFORE_ONE"
+# 基线 = 「该门禁已实现且执行通过」的三态签名（passed=1 failed=0 not_implemented=0）——
+# 这是**单门禁已实现且跑绿**的定义值，与「当前有几个门禁已实现」的分期无关。
+if [ "$RC_BEFORE_ONE" -eq 0 ] && printf '%s\n' "$BEFORE_ONE" | grep -q '^\[PASS\] conformance'; then
+  ok "$CASE 基线：conformance 门禁已实现且执行通过（rc=0 + [PASS] conformance）"
+else
+  ko "$CASE 基线：conformance 门禁未实现或未通过（rc=${RC_BEFORE_ONE}）⇒ 本用例前提不成立"
+fi
+assert_summary "$BEFORE_ONE" 1 0 0
+# ★意图保留（Issue #67 §18.2 纪律 2）：probe 打桩为恒真**之后**，必须重建「执行体真实失败」的
+#   前提 ⇒ 注入一个必定失败的 conformance 用例。**不得**把期望 `0/1/0` 改成观测值。
+stub_gate "${WT}/scripts/gate.sh" "conformance" "probe"
+if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && ! grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
+  printf '        · 仅探针恒真桩已注入（执行体 run_conformance 保持真实）✓\n'
+else
+  ko "$CASE 桩注入失败或误改执行体（probe 恒真 / run 必须保持真实）"
+fi
+if inject_conformance_failure; then
+  ok "$CASE 已注入必定失败的 conformance 用例（执行体真实失败的前提已重建）"
+else
+  ko "$CASE 注入必定失败的 conformance 用例失败（前提未重建，后续断言不可信）"
+fi
+AFTER_ONE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_AFTER_ONE=$?
+printf '        打桩+注入后: %s（rc=%s）\n' "$(printf '%s\n' "$AFTER_ONE" | grep '^GATE SUMMARY' | tail -n 1)" "$RC_AFTER_ONE"
+if printf '%s\n' "$AFTER_ONE" | grep -q "$CONF_INJECT_MARK"; then
+  ok "$CASE 失败来源 = 注入用例本身（输出含 ${CONF_INJECT_MARK}）"
+else
+  ko "$CASE 输出未提及注入用例（失败来源不明 ⇒ 可能不是「执行体真实失败」）"
+fi
 assert_summary "$AFTER_ONE" 0 1 0
+reset_worktree
+
+# ============================================================ TC-T1-17（负向）
+CASE="TC-T1-17"
+printf '\n===== %s：注入失败的 conformance 用例 → gate.sh conformance 必须非零；恢复后归零 =====\n' "$CASE"
+reset_worktree
+CONF_SHA_BEFORE="$(shasum -a 256 "${WT}/${CONF_INJECT_REL}" | awk '{print $1}')"
+CONF_SHA_HEAD="$(git -C "$WT" show "HEAD:${CONF_INJECT_REL}" | shasum -a 256 | awk '{print $1}')"
+printf '        恢复基线 sha256：工作树=%s｜HEAD=%s\n' "$CONF_SHA_BEFORE" "$CONF_SHA_HEAD"
+if [ "$CONF_SHA_BEFORE" = "$CONF_SHA_HEAD" ]; then
+  ok "$CASE 注入前工作树文件与 HEAD 逐字一致（sha256 相等 ⇒ 恢复判据可信）"
+else
+  ko "$CASE 注入前工作树文件与 HEAD 不一致（sha256 不等 ⇒ 恢复判据不可信）"
+fi
+CONF_BASE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_CONF_BASE=$?
+printf '        注入前: rc=%s｜%s\n' "$RC_CONF_BASE" "$(printf '%s\n' "$CONF_BASE" | grep '^GATE SUMMARY' | tail -n 1)"
+if [ "$RC_CONF_BASE" -eq 0 ]; then
+  ok "$CASE 注入前 gate.sh conformance rc=0（门禁基线为绿 ⇒ 恢复后的对照可信）"
+else
+  ko "$CASE 注入前 gate.sh conformance rc=${RC_CONF_BASE}（基线非绿 ⇒ 恢复后归零不构成证据）"
+fi
+assert_summary "$CONF_BASE" 1 0 0
+if inject_conformance_failure; then
+  ok "$CASE 已注入必定失败的 conformance 用例（自证见上：标记命中 0→1、#[test] 计数 +1）"
+else
+  ko "$CASE 注入失败（前提未建立，后续断言不可信）"
+fi
+CONF_INJ="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_CONF_INJ=$?
+printf '        注入后: rc=%s｜%s\n' "$RC_CONF_INJ" "$(printf '%s\n' "$CONF_INJ" | grep '^GATE SUMMARY' | tail -n 1)"
+printf '%s\n' "$CONF_INJ" | grep -E "^\[FAIL\] conformance|^NOT IMPLEMENTED|$CONF_INJECT_MARK|CONFORMANCE SUMMARY passed=|^test result:" | sed -e 's/^/        | /'
+if [ "$RC_CONF_INJ" -ne 0 ]; then
+  ok "$CASE 注入后 gate.sh conformance rc=${RC_CONF_INJ}（≠0 ⇒ 门禁对失败用例真实转红）"
+else
+  ko "$CASE 注入后 gate.sh conformance 竟 rc=0（门禁恒真／假绿）"
+fi
+assert_summary "$CONF_INJ" 0 1 0
+# 恢复：`reset_worktree`（git checkout）⇒ **逐字还原**（sha256 必须与注入前相等、标记残留必须为 0）
+reset_worktree
+CONF_SHA_AFTER="$(shasum -a 256 "${WT}/${CONF_INJECT_REL}" | awk '{print $1}')"
+CONF_MARK_AFTER="$(grep -c "$CONF_INJECT_MARK" "${WT}/${CONF_INJECT_REL}" || true)"
+printf '        恢复后 sha256=%s（期望 = 注入前 %s）｜残留标记=%s（期望 0）\n' "$CONF_SHA_AFTER" "$CONF_SHA_BEFORE" "$CONF_MARK_AFTER"
+assert_eq "$CONF_SHA_BEFORE" "$CONF_SHA_AFTER" "恢复后 sha256 逐字还原"
+assert_eq "0" "$CONF_MARK_AFTER" "恢复后注入标记残留数"
+CONF_RESTORE="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh conformance 2>&1)"
+RC_CONF_RESTORE=$?
+printf '        恢复后: rc=%s｜%s\n' "$RC_CONF_RESTORE" "$(printf '%s\n' "$CONF_RESTORE" | grep '^GATE SUMMARY' | tail -n 1)"
+if [ "$RC_CONF_RESTORE" -eq 0 ] && printf '%s\n' "$CONF_RESTORE" | grep -q '^\[PASS\] conformance'; then
+  ok "$CASE 恢复后 gate.sh conformance rc=0（注入红 / 恢复绿 ⇒ 非恒真）"
+else
+  ko "$CASE 恢复后 gate.sh conformance rc=${RC_CONF_RESTORE}（未归绿）"
+fi
+assert_summary "$CONF_RESTORE" 1 0 0
 reset_worktree
 
 # ============================================================ TC-AC3-3（负向）
@@ -353,6 +547,138 @@ if printf '%s\n' "$OUT_AC3" | grep -q '^NOT IMPLEMENTED'; then
 else
   ok "$CASE 失败未被误判为 not_implemented（三态可区分）"
 fi
+reset_worktree
+
+# ============================================================ TC-AC3-4（负向）
+CASE="TC-AC3-4"
+printf '\n===== %s：ci-check 的 allow 配对判定只认「真属性行」——注释提及不得误判（§18 假阳回归锁）=====\n' "$CASE"
+# 口径（scripts/gate.sh::run_ci_check）：
+#   · 属性侧 = **锚定真属性行** `^[[:space:]]*#!\[allow\(dead_code\)\]`；
+#   · TODO 侧 = **子串**（`TODO(remove-allow)` 本身就是**注释约定**，无法锚定到代码构造）。
+# 三组共用**同一文件 + 同一字符串**，只改「前缀形态」⇒ 行为必须可分（否则属恒真/恒假）。
+AC34_REL="crates/protocol/src/frame.rs"
+AC34_FILE="${WT}/${AC34_REL}"
+AC34_ATTR_RE='^[[:space:]]*#!\[allow\(dead_code\)\]'
+AC34_SUB_RE='#!\[allow\(dead_code\)\]'
+AC34_TODO_RE='TODO\(remove-allow\)'
+
+ac34_hits() { # $1=文件 $2=正则 → 命中行数（无命中 ⇒ 0）
+  grep -cE "$2" "$1" 2>/dev/null || true
+}
+ac34_triple() { # $1=ci-check 输出 $2=字段名 → 数值
+  printf '%s\n' "$1" | grep 'ALLOW-LIST  files=' | tail -n 1 | sed -n "s/.*$2=\([0-9][0-9]*\).*/\1/p"
+}
+ac34_ci() { # 在 worktree 内跑 ci-check ⇒ 写全局 AC34_RC / AC34_OUT
+  AC34_OUT="$(cd "$WT" && ./scripts/gate.sh ci-check 2>&1)"
+  AC34_RC=$?
+}
+ac34_prepend() { # $1=文件 $2=要前置的文本（`\n` 会被解释为换行）
+  local tmp="$1.ac34tmp"
+  printf '%b' "$2" >"${tmp}" || return 1
+  cat "$1" >>"${tmp}" || return 1
+  mv "${tmp}" "$1"
+}
+
+reset_worktree
+AC34_SHA_BASE="$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')"
+printf '        靶文件 = %s（sha256 基线 = %s）\n' "$AC34_REL" "$AC34_SHA_BASE"
+printf '        注入前命中数：锚定属性=%s（期望 0）｜未锚定子串=%s（期望 0）｜TODO=%s（期望 0）\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")"
+if [ "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" = "0" ] && [ "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" = "0" ] &&
+  [ "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" = "0" ]; then
+  ok "$CASE 靶文件注入前既无该属性也无 TODO（三组注入的对照前提成立）"
+else
+  ko "$CASE 靶文件已含属性/子串/TODO ⇒ 对照前提不成立（应换靶文件）"
+fi
+ac34_ci
+AC34_BASE_RC=$AC34_RC
+AC34_BASE_FILES="$(ac34_triple "$AC34_OUT" files)"
+AC34_BASE_TODO="$(ac34_triple "$AC34_OUT" todo_marker)"
+AC34_BASE_UNPAIRED="$(ac34_triple "$AC34_OUT" unpaired)"
+printf '        基线（未注入）：rc=%s｜files/todo/unpaired=%s/%s/%s\n' \
+  "$AC34_BASE_RC" "$AC34_BASE_FILES" "$AC34_BASE_TODO" "$AC34_BASE_UNPAIRED"
+if [ "$AC34_BASE_RC" -eq 0 ] && [ "$AC34_BASE_UNPAIRED" = "0" ] && [ -n "$AC34_BASE_FILES" ]; then
+  ok "$CASE 基线（未注入）：ci-check rc=0 且 unpaired=0（三组注入的对照可信）"
+else
+  ko "$CASE 基线（未注入）：ci-check rc=${AC34_BASE_RC} / unpaired=${AC34_BASE_UNPAIRED} ⇒ 对照不可信"
+fi
+
+# ---- (i) 真属性行 + **无** TODO ⇒ 必须仍 rc=1（不得降低检出力）
+ac34_prepend "${AC34_FILE}" '#![allow(dead_code)]\n'
+printf '        (i) 注入后命中数：锚定属性=%s（期望 1）｜未锚定子串=%s（期望 1）｜TODO=%s（期望 0）｜注入首行原文=[%s]\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" "$(sed -n '1p' "${AC34_FILE}")"
+ac34_ci
+AC34_I_RC=$AC34_RC
+printf '        (i) ci-check rc=%s｜files/todo/unpaired=%s/%s/%s\n' "$AC34_I_RC" \
+  "$(ac34_triple "$AC34_OUT" files)" "$(ac34_triple "$AC34_OUT" todo_marker)" "$(ac34_triple "$AC34_OUT" unpaired)"
+if [ "$AC34_I_RC" -ne 0 ]; then
+  ok "$CASE (i) 真属性且无 TODO ⇒ ci-check rc=${AC34_I_RC}（非零，检出力未削弱）"
+else
+  ko "$CASE (i) 真属性且无 TODO 竟 rc=0（检出力被削弱）"
+fi
+assert_eq "$((AC34_BASE_FILES + 1))" "$(ac34_triple "$AC34_OUT" files)" "(i) allow 检出数（基线 +1）"
+assert_eq "$((AC34_BASE_UNPAIRED + 1))" "$(ac34_triple "$AC34_OUT" unpaired)" "(i) unpaired（基线 +1）"
+if printf '%s\n' "$AC34_OUT" | grep -qF "${AC34_REL}"; then
+  ok "$CASE (i) 失败指名靶文件 ${AC34_REL}"
+else
+  ko "$CASE (i) 未指名靶文件（${AC34_REL}）"
+fi
+reset_worktree
+assert_eq "$AC34_SHA_BASE" "$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')" "(i) 恢复后 sha256 逐字还原"
+
+# ---- (ii) 仅**注释提及**该字符串且无 TODO ⇒ 必须 rc=0（★本次假阳的回归锁）
+ac34_prepend "${AC34_FILE}" '//! 注：曾含 #![allow(dead_code)]（**仅注释提及**；TC-AC3-4 注入）\n'
+printf '        (ii) 注入后命中数：锚定属性=%s（期望 0）｜未锚定子串=%s（期望 1 ⇒ 字符串确实存在）｜TODO=%s（期望 0）｜注入首行原文=[%s]\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" "$(sed -n '1p' "${AC34_FILE}")"
+ac34_ci
+AC34_II_RC=$AC34_RC
+printf '        (ii) ci-check rc=%s｜files/todo/unpaired=%s/%s/%s\n' "$AC34_II_RC" \
+  "$(ac34_triple "$AC34_OUT" files)" "$(ac34_triple "$AC34_OUT" todo_marker)" "$(ac34_triple "$AC34_OUT" unpaired)"
+if [ "$AC34_II_RC" -eq 0 ]; then
+  ok "$CASE (ii) 仅注释提及 ⇒ ci-check rc=0（假阳已消除；同文件同字符串而 (i) 为 rc=${AC34_I_RC} ⇒ 判据有鉴别力）"
+else
+  ko "$CASE (ii) 仅注释提及 ⇒ ci-check rc=${AC34_II_RC}（仍假阳）"
+fi
+assert_eq "$AC34_BASE_FILES" "$(ac34_triple "$AC34_OUT" files)" "(ii) allow 检出数（= 基线：注释不计入）"
+assert_eq "$AC34_BASE_UNPAIRED" "$(ac34_triple "$AC34_OUT" unpaired)" "(ii) unpaired（= 基线）"
+if printf '%s\n' "$AC34_OUT" | grep -qF "${AC34_REL}"; then
+  ko "$CASE (ii) 靶文件仍被列入 ALLOW-LIST（注释被误判为真属性）"
+else
+  ok "$CASE (ii) 靶文件未被列入 ALLOW-LIST（注释不被当作真属性）"
+fi
+reset_worktree
+assert_eq "$AC34_SHA_BASE" "$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')" "(ii) 恢复后 sha256 逐字还原"
+
+# ---- (iii) 真属性 + TODO ⇒ rc=0（合法配对不得误判）
+ac34_prepend "${AC34_FILE}" '#![allow(dead_code)]\n// TODO(remove-allow): TC-AC3-4 注入的配对标记\n'
+printf '        (iii) 注入后命中数：锚定属性=%s（期望 1）｜未锚定子串=%s（期望 1）｜TODO=%s（期望 1）｜注入首行原文=[%s]｜次行原文=[%s]\n' \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_ATTR_RE")" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" \
+  "$(ac34_hits "${AC34_FILE}" "$AC34_TODO_RE")" "$(sed -n '1p' "${AC34_FILE}")" "$(sed -n '2p' "${AC34_FILE}")"
+ac34_ci
+AC34_III_RC=$AC34_RC
+printf '        (iii) ci-check rc=%s｜files/todo/unpaired=%s/%s/%s\n' "$AC34_III_RC" \
+  "$(ac34_triple "$AC34_OUT" files)" "$(ac34_triple "$AC34_OUT" todo_marker)" "$(ac34_triple "$AC34_OUT" unpaired)"
+if [ "$AC34_III_RC" -eq 0 ]; then
+  ok "$CASE (iii) 真属性 + TODO（配对）⇒ ci-check rc=0（合法配对不误判）"
+else
+  ko "$CASE (iii) 真属性 + TODO ⇒ ci-check rc=${AC34_III_RC}（合法配对被误判）"
+fi
+assert_eq "$((AC34_BASE_FILES + 1))" "$(ac34_triple "$AC34_OUT" files)" "(iii) allow 检出数（基线 +1：真属性仍被检出）"
+assert_eq "$((AC34_BASE_TODO + 1))" "$(ac34_triple "$AC34_OUT" todo_marker)" "(iii) todo_marker（基线 +1）"
+assert_eq "$AC34_BASE_UNPAIRED" "$(ac34_triple "$AC34_OUT" unpaired)" "(iii) unpaired（= 基线）"
+if printf '%s\n' "$AC34_OUT" | grep -qF "${AC34_REL}"; then
+  ok "$CASE (iii) 靶文件被列入 ALLOW-LIST（真属性被看见）"
+else
+  ko "$CASE (iii) 靶文件未列入 ALLOW-LIST（真属性被漏检）"
+fi
+reset_worktree
+AC34_SHA_AFTER="$(shasum -a 256 "${AC34_FILE}" | awk '{print $1}')"
+printf '        三组恢复后：sha256=%s（期望 = 基线 %s）｜残留「属性/子串」命中数=%s（期望 0）｜残留 tmp 文件数=%s（期望 0）\n' \
+  "$AC34_SHA_AFTER" "$AC34_SHA_BASE" "$(ac34_hits "${AC34_FILE}" "$AC34_SUB_RE")" "$(find "${WT}" -name '*.ac34tmp' | wc -l | tr -d '[:space:]')"
+assert_eq "$AC34_SHA_BASE" "$AC34_SHA_AFTER" "(iii) 恢复后 sha256 逐字还原"
+assert_eq "0" "$(git -C "$WT" status --porcelain | wc -l | tr -d '[:space:]')" "恢复后临时 worktree 无残留改动"
 reset_worktree
 
 # ---------------------------------------------- TC-AC4-2 补充：清单漂移必非零
@@ -2668,7 +2994,7 @@ N60_C1_K0="$(n60_num "$(n60_field "${N60_C1_O0}" checked)")"
 N60_C1_I0="$(n60_cnt "${N60_C1_O0}" '间接')"
 printf '        · 对照片（副本构建 rc=%s，未注入）：rc=%s（期望 0）｜ violations=%s（期望 0）｜ checked=%s（**硬断言 15**，与本仓同值）｜ 「间接」命中=%s（期望 0 ⇒ 探针在无注入时不命中）\n' \
   "${N60_C1_MK}" "${N60_C1_R0}" "${N60_C1_V0}" "${N60_C1_K0}" "${N60_C1_I0}"
-if [ "${N60_C1_MK}" -ne 0 ] || [ "${N60_C1_R0}" -ne 0 ] || [ "${N60_C1_V0}" -ne 0 ] || [ "${N60_C1_K0}" -ne 15 ] || [ "${N60_C1_I0}" -ne 0 ]; then
+if [ "${N60_C1_MK}" -ne 0 ] || [ "${N60_C1_R0}" -ne 0 ] || [ "${N60_C1_V0}" -ne 0 ] || [ "${N60_C1_K0}" -ne "${BASELINE_CHECKED}" ] || [ "${N60_C1_I0}" -ne 0 ]; then
   N60_BAD1=$((N60_BAD1 + 1))
   printf '        · 对照片 FAIL（fail-closed）：构建 rc=%s rc=%s violations=%s checked=%s 间接=%s ｜ 副本=%s\n' \
     "${N60_C1_MK}" "${N60_C1_R0}" "${N60_C1_V0}" "${N60_C1_K0}" "${N60_C1_I0}" "${N60_C1}"
@@ -2687,7 +3013,7 @@ fi
 if [ "${N60_BAD1}" -eq 0 ]; then
   ok "TC-I-1（AC-1/AC-2）判据 1b 四类间接注入全部检出（各 rc=1 且含「间接」+ 「文件:行号」）且删除注入后同副本 rc=0（反向转绿 ⇒ 非恒真）：对照片 rc=${N60_C1_R0}/violations=${N60_C1_V0}/checked=${N60_C1_K0}/间接=${N60_C1_I0} ⇒ 四类注入后 rc=1/间接≥1/checked=$((N60_C1_K0 + 1)) ⇒ 删除后 rc=0/violations=0/checked=${N60_C1_K0}"
 else
-  ko "TC-I-1（AC-1/AC-2）失败项数=${N60_BAD1} → 对照片{构建 rc=${N60_C1_MK},rc=${N60_C1_R0},violations=${N60_C1_V0},checked=${N60_C1_K0}（期望 15）,间接=${N60_C1_I0}} ｜ 副本=${N60_C1}"
+  ko "TC-I-1（AC-1/AC-2）失败项数=${N60_BAD1} → 对照片{构建 rc=${N60_C1_MK},rc=${N60_C1_R0},violations=${N60_C1_V0},checked=${N60_C1_K0}（期望 ${BASELINE_CHECKED}）,间接=${N60_C1_I0}} ｜ 副本=${N60_C1}"
 fi
 if [ "${N60_BAD1}" -eq 0 ]; then
   rm -rf "${N60_T1}" 2>/dev/null || true
@@ -2698,7 +3024,7 @@ fi
 
 # ---------------------------------------------------------------- TC-I-2（AC-3/AC-4 不假红 + 基线硬值 + fail-closed）
 CASE="TC-I-2（AC-3/AC-4·不假红 + 本仓基线硬值 + 三类安全写法 + fail-closed）"
-printf '\n===== %s：① 本仓 rc=0 且 violations=0/checked=15（逐值硬断言）② 副本三类排除形态（重赋值后安全写 / 同名跨函数 / 前缀拆分）⇒ **必须 rc=0** ③ 探针鉴别力自证（对照片 0 vs 真值 ≥1）④ 检查器置于无「../scripts」处 ⇒ rc=2（**不得**与 rc=1 混同）=====\n' "${CASE}"
+printf '\n===== %s：① 本仓 rc=0 且 violations=0/checked=基线值（逐值硬断言）② 副本三类排除形态（重赋值后安全写 / 同名跨函数 / 前缀拆分）⇒ **必须 rc=0** ③ 探针鉴别力自证（对照片 0 vs 真值 ≥1）④ 检查器置于无「../scripts」处 ⇒ rc=2（**不得**与 rc=1 混同）=====\n' "${CASE}"
 N60_T2="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n60b.XXXXXX")"
 N60_BAD2=0
 # ① 本仓逐值硬基线（AC-3①）
@@ -2710,7 +3036,7 @@ N60_R_K="$(n60_num "$(n60_field "${N60_R_O}" checked)")"
 N60_R_I="$(n60_cnt "${N60_R_O}" '间接')"
 printf '        · ① 本仓 「bash scripts/check-no-global-writes.sh」：rc=%s（**硬断言 0**）｜ violations=%s（**硬断言 0**）｜ checked=%s（**硬断言 15**）｜ 「间接」命中=%s（期望 0）｜ 原始汇总行：%s\n' \
   "${N60_R_RC}" "${N60_R_V}" "${N60_R_K}" "${N60_R_I}" "$(printf '%s\n' "${N60_R_O}" | LC_ALL=C grep -F 'NO-GLOBAL-WRITES SUMMARY' | tail -n 1)"
-if [ "${N60_R_RC}" -ne 0 ] || [ "${N60_R_V}" -ne 0 ] || [ "${N60_R_K}" -ne 15 ] || [ "${N60_R_I}" -ne 0 ]; then
+if [ "${N60_R_RC}" -ne 0 ] || [ "${N60_R_V}" -ne 0 ] || [ "${N60_R_K}" -ne "${BASELINE_CHECKED}" ] || [ "${N60_R_I}" -ne 0 ]; then
   N60_BAD2=$((N60_BAD2 + 1))
   printf '        · ① FAIL（fail-closed：打印真实值）rc=%s violations=%s checked=%s 间接=%s（期望 0/0/15/0）\n' \
     "${N60_R_RC}" "${N60_R_V}" "${N60_R_K}" "${N60_R_I}"
@@ -2777,7 +3103,7 @@ fi
 if [ "${N60_BAD2}" -eq 0 ]; then
   ok "TC-I-2（AC-3/AC-4）不假红 + 基线硬值 + fail-closed 齐备：本仓 rc=${N60_R_RC}/violations=${N60_R_V}/checked=${N60_R_K}（逐值硬断言）｜ 三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）rc=${N60_S_RC} violations=${N60_S_V} checked=${N60_S_K}（=$((N60_R_K + 3)) ⇒ 三个文件确实被扫）｜ 探针对照片 ${N60_S_I} vs 真值 ${N60_P_I}（不同 ⇒ 有鉴别力）｜ 无 ../scripts ⇒ rc=${N60_B_RC}（≠1）「扫描面缺失」=${N60_B_ERR}"
 else
-  ko "TC-I-2（AC-3/AC-4）失败项数=${N60_BAD2} → 本仓{rc=${N60_R_RC},violations=${N60_R_V},checked=${N60_R_K}（期望 15）,间接=${N60_R_I}} ｜ 安全写法副本{构建 rc=${N60_C2_MK},rc=${N60_S_RC},violations=${N60_S_V},checked=${N60_S_K}（期望 $((N60_R_K + 3))）,间接=${N60_S_I}} ｜ 探针{对照片 ${N60_S_I} vs 真值 ${N60_P_I},真值 rc=${N60_P_RC},移除后 ${N60_Q_I}/${N60_Q_RC}} ｜ fail-closed{父含 scripts=${N60_BSRC},rc=${N60_B_RC},violations=${N60_B_V},checked=${N60_B_K},扫描面缺失=${N60_B_ERR}}"
+  ko "TC-I-2（AC-3/AC-4）失败项数=${N60_BAD2} → 本仓{rc=${N60_R_RC},violations=${N60_R_V},checked=${N60_R_K}（期望 ${BASELINE_CHECKED}）,间接=${N60_R_I}} ｜ 安全写法副本{构建 rc=${N60_C2_MK},rc=${N60_S_RC},violations=${N60_S_V},checked=${N60_S_K}（期望 $((N60_R_K + 3))）,间接=${N60_S_I}} ｜ 探针{对照片 ${N60_S_I} vs 真值 ${N60_P_I},真值 rc=${N60_P_RC},移除后 ${N60_Q_I}/${N60_Q_RC}} ｜ fail-closed{父含 scripts=${N60_BSRC},rc=${N60_B_RC},violations=${N60_B_V},checked=${N60_B_K},扫描面缺失=${N60_B_ERR}}"
 fi
 if [ "${N60_BAD2}" -eq 0 ]; then
   rm -rf "${N60_T2}" 2>/dev/null || true
@@ -2868,7 +3194,7 @@ printf '\n===== %s：夹具＝先行赋值 + `rm /tmp/x; mkdir -p "$D/zz"`（变
 n64_case zz-i64-a1.sh 2 "D=\"${N60_L_HOME}\"" "rm /tmp/x; mkdir -p \"\$D/zz\""
 printf '        · 对照片（无注入）rc=%s violations=%s checked=%s ｜ 注入后 rc=%s violations=%s checked=%s（期望 %s）「间接」=%s 指名「zz-i64-a1.sh:2: 判据1b违规」=%s ｜ 反向转绿（删注入）rc=%s violations=%s checked=%s\n' \
   "${N64_B_RC}" "${N64_B_V}" "${N64_K0}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_K}" "$((N64_K0 + 1))" "${N64_P_I}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}" "${N64_Q_K}"
-if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq 15 ] &&
+if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq "${BASELINE_CHECKED}" ] &&
   [ "${N64_P_RC}" -eq 1 ] && [ "${N64_P_V}" -ge 1 ] && [ "${N64_P_I}" -ge 1 ] && [ "${N64_P_NM}" -ge 1 ] &&
   [ "${N64_P_K}" -eq "$((N64_K0 + 1))" ] &&
   [ "${N64_Q_RC}" -eq 0 ] && [ "${N64_Q_V}" -eq 0 ] && [ "${N64_Q_K}" -eq "${N64_K0}" ]; then
@@ -3051,7 +3377,7 @@ else
 fi
 
 # ---------------------------------------------------------------- TC-64-9（AC-4 反向·基线硬值）
-CASE="TC-64-9（AC-4 反向·本仓（无注入）violations=0/checked=15/rc=0 逐值硬断言 + 本组副本对照片同值）"
+CASE="TC-64-9（AC-4 反向·本仓（无注入）violations=0/checked=${BASELINE_CHECKED}/rc=0 逐值硬断言 + 本组副本对照片同值）"
 printf '\n===== %s =====\n' "${CASE}"
 N64_REPO_O=""
 N64_REPO_RC=0
@@ -3066,10 +3392,10 @@ n60_copy "${N64_C9}" || N64_MK9=$?
 n64_probe "${N64_C9}"
 printf '        · 本仓（无注入）rc=%s violations=%s checked=%s 「间接」=%s ｜ 本组副本对照片（无注入）构建 rc=%s rc=%s violations=%s checked=%s ⇒ 逐值%s（与 TC-I-2① 同口径；此处为本组**自包含**的必要对照）\n' \
   "${N64_REPO_RC}" "${N64_REPO_V}" "${N64_REPO_K}" "${N64_REPO_I}" "${N64_MK9}" "${N64_RC}" "${N64_V}" "${N64_K}" \
-  "$([ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq 15 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq 15 ] && printf '齐备' || printf '不齐备（见 FAIL）')"
-if [ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq 15 ] && [ "${N64_REPO_I}" -eq 0 ] &&
-  [ "${N64_MK9}" -eq 0 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq 15 ]; then
-  ok "${CASE}：本仓 rc=0/violations=0/checked=15/「间接」=0（逐值硬断言）且本组副本对照片同值（rc=0/violations=0/checked=${N64_K}）⇒ 本组新增用例未污染基线（AC-4 反向）"
+  "$([ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq "${BASELINE_CHECKED}" ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq "${BASELINE_CHECKED}" ] && printf '齐备' || printf '不齐备（见 FAIL）')"
+if [ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq "${BASELINE_CHECKED}" ] && [ "${N64_REPO_I}" -eq 0 ] &&
+  [ "${N64_MK9}" -eq 0 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq "${BASELINE_CHECKED}" ]; then
+  ok "${CASE}：本仓 rc=0/violations=0/checked=${BASELINE_CHECKED}/「间接」=0（逐值硬断言）且本组副本对照片同值（rc=0/violations=0/checked=${N64_K}）⇒ 本组新增用例未污染基线（AC-4 反向）"
 else
   ko "${CASE} 失败 → 本仓{rc=${N64_REPO_RC},v=${N64_REPO_V},k=${N64_REPO_K},ind=${N64_REPO_I}} 副本{构建 rc=${N64_MK9},rc=${N64_RC},v=${N64_V},k=${N64_K}}"
 fi
@@ -3371,8 +3697,8 @@ fi
 
 printf '用例：TC-AC2-2 / TC-AC2-3（补充·正向）/ TC-AC2-4（补充·防假阴）/ TC-AC2-5（补充·fail-closed）/\n'
 printf '      TC-X-1/2/7/8/9/10/11/12（Issue #32 分期术语一致性判定负例：具体 FAIL + rc==1；含正向对照与自指污染防护）\n'
-printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-AC3-3 /\n'
-printf '      TC-AC4-2-S1（补充）/ 工作区清洁\n'
+printf '      TC-AC2-6（补充·组合）/ TC-AC3-2 / TC-AC3-2-S1（补充）/ TC-T1-17（conformance 门禁负例）/ TC-AC3-3 /\n'
+printf '      TC-AC4-2-S1（补充）/ TC-AC3-4（补充·ci-check 属性侧锚定）/ 工作区清洁\n'
 printf '      TC-8-1~18（Issue #8 标准同步与漂移检查；含 S7 findings 的 B1/M1/M2/m1/m2 专项）\n'
 printf '      TC-14-1~14（A1–A6 / B1–B7 / C1）+ TC-14-F1~F3（S6）+ F8~F10（S7）\n'
 printf '      TC-17-1~7（Issue #17 S7 复审整改：nlink 平台无关 / B6 更正 / 只读 / fail-closed / 唯一临时名）\n'
@@ -3386,8 +3712,8 @@ printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分�
 printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
 printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
-printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=15 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
-printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=15 逐值硬断言）\n'
+printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=基线值 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
+printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
