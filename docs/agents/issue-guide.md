@@ -225,6 +225,11 @@ flowchart TD
 - 标题：`<type>(<scope>): <中文标题>`，例如 `feat(scheduler): 增加任务重试与退避策略`。
 - 标签：`epic` / `feature` / `bug`；可叠加 `security`、`performance`、`ui`、`breaking`。
 - 与 `docs/tasks/issue-{ID}.md` 的 `{ID}` 必须等于 Issue 编号。
+- **用例编号（TC）命名**（业主 2026-09-14 批准，源起 Issue #67 S3 待确认项 1）：
+  - **单 Issue / Epic 本体**：`TC-<AC>-<n>`（例 `TC-AC3-2`）；
+  - **子 Issue**（Epic 拆分出的任务）：当 Epic 级 `TC-<AC>-<n>` **已被占用**或与本 Issue 的 AC 编号**会撞号**时，使用 **`TC-<Task>-<n>`**（例 `TC-T1-7`，`<Task>` 取任务台账中的 Task 名，如 `T1`）；
+  - **新增前缀前必须盘点全局占用**（仓库全文 + 全部 Issue/PR 正文与评论），并在 Issue 内**声明「已核空闲」并给出命令与结果**；
+  - 子 Issue 若承载 Epic 的 TC，**必须给出逐条映射**（Epic 编号 → 本 Issue 编号），并单独标注「**整套同跑**」的门禁入口用例（例：`TC-AC2-1` 的整套入口 → 子 Issue 的 `TC-T1-16`）。
 
 ## 8. GitHub 模板
 
