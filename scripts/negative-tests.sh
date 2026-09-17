@@ -1201,6 +1201,7 @@ if [ -s "$NL17" ]; then
   printf 'x\n' >"$T17/a"
   ln "$T17/a" "$T17/b"
   NL_OUT="$(
+    # shellcheck source=/dev/null  # 有意：运行时 source 生成的脚本（#69 TG-6 修 SC1090）
     . "$NL17"
     nlink "$T17/b"
   )"
@@ -1513,7 +1514,7 @@ n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)
 if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
   ok "TC-23-2 覆盖式同步：所记目录存在且含被覆盖文件的副本（AC-BK-2）"
 else
-  ko "TC-23-2 覆盖式同步未记有效备份（rc=${rc23b}，d='$d23b'，备份内篡改副本=${n23b:-0}）"
+  ko "TC-23-2 覆盖式同步未记有效备份（rc=${rc23b}，d='$d23b'，备份内篡改副本=${n23b:-0}） ｜ 同步输出首行=$(printf '%s\n' "$out23b" | head -n 1)"
 fi
 
 A23c="$T23/dangling"
