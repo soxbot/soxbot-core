@@ -1008,3 +1008,22 @@ GATE SUMMARY  passed=6 failed=0 not_implemented=3
 **主 Agent 自记（本轮我自己的两处失误）**：
 1. 我第一次提取 `not_implemented` 集合用的模式写错（找 `[NOT IMPL]`，实际格式是 `NOT IMPLEMENTED: <name>`）⇒ **误以为"无法机械提取"**；实为**我的模式错**（已用正确模式复验：集合恰为 `{smoke,perf,e2e}`）；
 2. 我一贯用"行号"指认那两条既有 shellcheck 告警 ⇒ **行号会随文件增长位移**；正确做法是**按码 + 变量名机械比对**（本轮已改为该做法）。
+
+## 20. 主 Agent 独立复核（S5 · TT-6 / TT-7）+ 裁定
+
+### 20.1 复核（亲跑；rc 不接管道）
+
+| 复核项 | 我的实测 | 判定 |
+|---|---|---|
+| 提交范围 | `git diff --name-only ad3422e..HEAD` ⇒ 仅 `crates/protocol/tests/perf_framing.rs` + 本文件；**`scripts/` 改动 = 0** | ✅ |
+| **TT-6 性能（我复跑）** | `cargo test -p soxbot-protocol --release --test perf_framing -- --nocapture` ⇒ rc=0 / 3 passed；`parse_p99 worst=0.375us`（budget 3000us）、`encode_fps min=11,230,655`（budget 20000）、`20/20 轮各自达标`、`overall=WITHIN_BUDGET`；用例**自述"证据非判据、不进 rc"** | ✅ 实现达标（余量约 8000×） |
+| **★覆盖率（我复采，独立 target + nightly + `--branch`）** | **`TOTAL … Lines 1505 / 缺 10 / 99.34% … Branches 56 / 缺 7 / 87.50%`** —— 与实现者报告**逐字一致** | ✅ 数字可信；**分支 <90% ⇒ AC-8 未达** |
+| 缺口性质 | 全在 `crates/protocol`：`negotiate.rs` 6/24（候选 `:80` 多段串 / `:105` 空段或非数字的 `\|\|` 短路 / `:419` `is_continuous`）、`frame.rs` 1/28 | ✅ 均为**生产码错误路径** ⇒ **可被测试覆盖** |
+| **★门禁缺口（实现者上报，我复核成立）** | `gate_criteria() coverage` = **"cargo llvm-cov 可运行并产出报告"**（**只验工具可用性**）；`run_coverage()` 只有**提示**"nightly 可用 `--branch`（**本门禁默认不加该参数**）" ⇒ **门禁既不采集分支、也不断言阈值** ⇒ **低于阈值的数字可静默通过** | ⚠️ **与业主批准的 §9「分支 ≥90% 仅由 `gate.sh coverage` 门禁强制、不豁免」不一致** ⇒ **待业主裁定**（改判据文本属门禁变更，须业主批准） |
+| 跨工具链污染 | 实现者发现并已按干净态重采（首轮 98.10% → 99.34%）；污染态证据保留 | ✅ 已按"单一来源"纪律修正 |
+
+### 20.2 裁定
+
+1. **TT-7b（立即执行）**：**补测试**覆盖上述 7 条分支（多段版本串 / 空段 / 非数字 / `is_continuous` 两侧 / `frame.rs` 那 1 条），**仅加测试**：**不得**放宽阈值、**不得**扩大排除清单（已锁定三类，R6）、**不得**改统计口径；复测须用**干净态**（独立 target 或 `rm -rf target/llvm-cov-target`）+ nightly `--branch`，并**打印复采命令与 TOTAL 行**。
+2. **AC-8 状态**：分支项在 TT-7b 达标前 **未达** ⇒ **T1 不得收口**（S6 会如实判）。
+3. **门禁阈值强制（待业主）**：`gate.sh coverage` 是否改为**真正断言** 行 ≥95% / 分支 ≥90%（含负例：低于阈值 ⇒ 门禁转红）—— 属**门禁判据变更**，**须业主批准后**另行执行；**本 Issue 不擅自改**。
