@@ -511,3 +511,29 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 ### 16.3 主 Agent 自记（本回合自己的失误）
 
 - **第三次**踩「`$?` 取自管道（`grep`/`head`/`tail`）」：`printf 'clippy rc=%s' "$?"` 打出 **0**（真实结论靠错误原文成立）。**纪律**：报 rc 一律 `cmd > log 2>&1; rc=$?`（**不接管道**），或显式用 `PIPESTATUS`。
+
+## 17. 主 Agent 独立复核（S5 · TT-3）+ 裁定
+
+### 17.1 复核（亲跑）
+
+| 项 | 命令（rc **不接管道**） | 结果 |
+|---|---|---|
+| 提交范围 | `git show --stat 6598be6` | ✅ **4 files, +1466/−9**（`negotiate.rs` 1312 行新建） |
+| **D-3（clippy 全绿）** | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings > log; rc=$?` | ✅ **rc=0**（输出 1 行）——**修前 build script 编不过 ⇒ 整体不可用，现恢复** |
+| 单测 | `cargo test -p soxbot-protocol` | ✅ **25 passed / 0 failed**（negotiate 8 个新用例） |
+| 判定表穷尽 | `grep -cE '^\s*_\s*=>'` | ✅ **0**（无兜底分支）；实现为 `parse → decision_row` 的**三闭合变体** |
+| **网格穷尽断言** | `grep -c '54, 9, 18'` | ✅ 存在：**3⁴ = 81 组合**，分布 `[54, 9, 18]` —— **与手算一致**（Reject 6×9=54；Accept 3×3=9；AcceptDegraded 3×6=18；合计 81） |
+| 生产段无 `unwrap`/`panic` | 行号分布 | ✅ **生产段（1–553）0 处**；11 处全在 `#[cfg(test)]`（554+）的断言里 |
+| 无真实 `unsafe` | `grep -n unsafe` | ✅ 唯一命中是**文档句**（"无 `unsafe`（workspace forbid）"） |
+| 关键行为 | 逐条 grep | ✅ `tc_t1_7/8/9/10/13/14` 齐全；`warning`×28、`is_continuous`×6、`UNSUPPORTED`×8、`MALFORMED`×7 |
+| 门禁 | `bash scripts/gate.sh unit > log; rc=$?` | ✅ **rc=0** ｜ `passed=1 failed=0 not_implemented=0` ｜ 工作区 **0 行** |
+
+### 17.2 裁定
+
+| # | 事项 | 裁定 | 理由 |
+|---|------|------|------|
+| **D-4** | **前导零版本串**：`"01.0"` 按 `^\d+\.\d+$` 合法 ⇒ 数值等价 ⇒ **Accept**（实现者主动上报，未擅自改设计） | **维持规格**（不改设计），**正文登记为已知宽松边界（v6）**：写明理由（避免"字符串不等但语义相等"的**假拒绝**）、结果**确定唯一**（**非第三态**）、已有用例断言；**若 M2+ 需严格口径 ⇒ 另立 Issue 收紧** | 实现**忠于规格**；"按数值比较"避免假拒绝是正当工程判断；且**已用用例固定行为** ⇒ 无静默 |
+
+### 17.3 运维注记（实现者发现，**非门禁缺陷**）
+
+- `cargo llvm-cov` 的 `--ignore-filename-regex` **末尾多一个 `|`** 会**静默取消排除**（匹配空串）；`scripts/gate.sh` 已正确剥离 ⇒ **属运维注记**，TT-7（覆盖率）作业时须注意。
