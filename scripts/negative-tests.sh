@@ -150,11 +150,16 @@ stub_gate() {
 
 # 从 `gate.sh all` 输出**机械提取**集合（不目测）—— 供 TC-AC3-2 做「集合迁移」断言，
 # 而不必把与分期绑定的计数值写死。返回空格分隔、已排序去重的门禁名（空集时为空串）。
+# ★必须过滤出**门禁名形态**（`^[a-z][a-z0-9-]*$`）：`gate.sh all` 的输出里还混有
+#   **子门禁/子扫描器**的 `[PASS]` 行（如 `locale-robust` 内部 `check-locale-robust.sh`
+#   打印的 `[PASS] 负例非恒真：…` / `[PASS] 扫描器（AC-1）：…`，以及
+#   `check-task-ledger.sh` 的 `[PASS] TC-Y-*`）⇒ 不过滤会把集合大小算多，
+#   进而使「计数 == 集合大小」断言假红（已实测）。
 ni_set() { # $1=gate.sh 输出 → `^NOT IMPLEMENTED: <gate>` 的门禁名
-  printf '%s\n' "$1" | sed -n 's/^NOT IMPLEMENTED: \([^ ][^ ]*\).*/\1/p' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
+  printf '%s\n' "$1" | sed -n 's/^NOT IMPLEMENTED: \([^ ][^ ]*\).*/\1/p' | grep -E '^[a-z][a-z0-9-]*$' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
 }
 passed_set() { # $1=gate.sh 输出 → `^\[PASS\] <gate>` 的门禁名
-  printf '%s\n' "$1" | sed -n 's/^\[PASS\] \([^ ][^ ]*\).*/\1/p' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
+  printf '%s\n' "$1" | sed -n 's/^\[PASS\] \([^ ][^ ]*\).*/\1/p' | grep -E '^[a-z][a-z0-9-]*$' | sort -u | tr '\n' ' ' | sed -e 's/ *$//'
 }
 set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
   printf '%s\n' "$1" | wc -w | tr -d '[:space:]'
