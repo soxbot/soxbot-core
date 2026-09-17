@@ -347,3 +347,33 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 | **D-1** | `ErrorCode code` 的 proto3 隐式 0 默认 ⇒ "缺失" 与 `EMPTY_FRAME` 在线上**不可区分** | **改为 `optional`（显式存在性）**；保持枚举**闭合 7 值**；规则：`None` ⇒ **协议错误**（`DECODE_ERROR` 语义），**不得**按真实码处理 | 隐式 0 会**静默**把"缺失"别名成真实码（违反"不静默"）；`optional` 给出存在性且**不新增第 8 值**（"闭合"与"无第三态"同时成立）。已同步 Issue 正文 **v4** |
 | **D-2** | `orchestration` 做成 message（`Orchestration{mode}`）而非标量 | **接受** | M4 多 agent 编排免破坏性变更（与 Epic §4.2 预留 ① 的目的吻合） |
 | **D-3** | 新增 `Warning` 消息 + `Envelope.warning = 40`（Epic §4.2 消息集未列） | **接受**（并已把 `warning` **补列**进 Issue §4.2.4） | §4.2.3 与图 4-2 **要求** AcceptDegraded 必发 `warning` ⇒ 属 Issue 文档缺口，非实现越界 |
+
+## 16. 主 Agent 独立复核（S5 · TT-2）+ 三项偏差裁定
+
+### 16.1 独立复核（**不复用实现者转述**）
+
+| 复核项 | 命令 | 结果 |
+|---|---|---|
+| 提交范围 | `git show --stat ce00274` | ✅ **5 files, +1112/−12**（`frame.rs` 917 行新文件） |
+| 范围守卫 | `git show --stat --name-only` | ✅ `scripts/**`、`docs/agents/**`、`.pi/agents/**` 改动 **0** |
+| **D-1 语义级证据** | 我自建 `CARGO_TARGET_DIR` 构建 → `shasum` | ✅ 生成物 hash **`c2ffbaaf…`**（与其交付态**逐字一致**）；`optional ErrorCode code` ×2；生成物 `Option<i32>` ×2 |
+| **上限校验先于收集（★核心）** | 读 `frame.rs` 结构 | ✅ 校验在 **`:271`**、payload 收集在 **`:283/:286`**（**先判后收**）；**`:694`** 即"**只喂 4 字节长度**即得 `FRAME_TOO_LARGE`"的确定性判据 |
+| 分配窗口实测 | `cargo test -p soxbot-protocol tc_t1_5 -- --nocapture --test-threads=1` | ✅ 4/4 拒绝例 **payload 分配 = 0 字节**；**正对照 A**（合法 MAX 帧 ⇒ **4194304 字节**）⇒ **断言非空** ✅ |
+| 单测 | `cargo test -p soxbot-protocol` | ✅ **17 passed / 0 failed**（12 新用例，含 4 种分片各 100 轮） |
+| `allow(dead_code)` | `grep -rn` | ✅ crate 级属性**已删**（唯一命中是**说明其已删**的文档行） |
+| 无新增 `#[allow]` | `grep -n '#\[allow' frame.rs` | ✅ **0 条真实属性**（唯一命中在解释 `forbid` 语义的**文档行**内） |
+| `build.rs` clippy | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | ⚠️ **`build.rs:127`**（**TT-1 引入**，`cloned_ref_to_slice_refs`）⇒ build script 编不过 ⇒ **整个 clippy 跑不起来**（**不在 9 项门禁内**，故不阻塞） |
+
+**⇒ 结论**：TT-2 的**关键断言（先判后收、只喂 4 字节即拒、分配 = 0 且有正对照、17 测试全绿）经独立复跑全部成立**；自述**未见夸大**。
+
+### 16.2 裁定
+
+| # | 偏差 | 裁定 | 理由 |
+|---|---|---|---|
+| **D-1′**（★动到规格） | 我要求的「`#[global_allocator]` 计数分配器」**在本仓不可实施**：`#[global_allocator]` 只能由 `unsafe impl GlobalAlloc` 提供，而 `Cargo.toml:22` 是 **`unsafe_code = "forbid"`**（`forbid` **不可**被 `#[allow]` 覆盖，实测 ⇒ `error: implementation of an unsafe method`） | **接受其不可能性**，判据改为**两条独立**：**① 结构性**（校验先于收集；判据 = 只喂 4 字节即得 `FRAME_TOO_LARGE`，**确定性**）；**② 分配点自记 + `capacity` 交叉核验**（沿用 Issue #6 §4.3 先例）+ **必须带正对照**（合法 MAX 帧 ⇒ 分配 = MAX，**防空断言**）。Issue 正文 → **v5** | **判据强度不降**：① 是确定性的、② 保留实证计数、③ **新增正对照**（原口径反而**没有**正对照）。⇒ **元教训**：`issue-guide §10` 第 1 项要求"测量方法前置登记"，本 Issue 做到了，但**没有验证该方法在本仓可实施** ⇒ 自查须加一句：**测量方法必须通过可实施性验证（本仓 lint/工具链约束下真的能跑）** |
+| **D-2** | `feed -> Vec<Result<Frame, FrameError>>`（任务示例为 `Result<Vec<Frame>, FrameError>`） | **接受** | §4.2.2 的语义是**逐帧** `Result`，且"**非致命错误后其后帧继续解出**"要求**不丢字节、不丢错误** —— 只有逐帧结果序列能同时表达；已有用例 `tc_t1_3_decode_error_is_non_fatal_and_stream_stays_aligned` 断言该行为 |
+| **D-3** | `build.rs:127` clippy 命中（TT-1 收入） | **授权最小真实修复**（`std::slice::from_ref`），**不许**用 `#[allow]` 抑制；在 TT-3 一并做 | 属**我们自己**的新代码（非 main 既有），且它导致 `cargo clippy` **整体跑不起来**；修它是恢复一个有用的检查，不是"为过门禁而放宽" |
+
+### 16.3 主 Agent 自记（本回合自己的失误）
+
+- **第三次**踩「`$?` 取自管道（`grep`/`head`/`tail`）」：`printf 'clippy rc=%s' "$?"` 打出 **0**（真实结论靠错误原文成立）。**纪律**：报 rc 一律 `cmd > log 2>&1; rc=$?`（**不接管道**），或显式用 `PIPESTATUS`。
