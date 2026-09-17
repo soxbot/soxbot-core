@@ -1,0 +1,218 @@
+# Issue #69 — 门禁判定器精度审计（子串判定分类 / 覆盖率阈值强制 / 正则与扫描面断言 / shellcheck 既有告警）
+
+> **Issue**：https://github.com/soxbot/soxbot-core/issues/69 （`chore(scripts)`，**无标签**，沿用门禁类先例 #57/#59/#62/#64）
+> **父 Epic**：无（跨 Epic 的门禁基础设施维护）｜**门槛真源**：`docs/tasks/issue-3.md §9`（业主 S3 批准）
+> **来源**：Issue #67（T1）S5–S7 暴露的 **5 类"判定器与文档/意图不一致"** 实例
+
+- 状态：**S4 完成**（门禁基线已实测，等待 S5 实现）
+- 分支：`chore/69-gate-judgment-audit`（**worktree** `/tmp/soxbot-69`；基线 `e33b3f5` = `main`）
+- 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
+
+---
+
+## 1. 目标与 AC 摘要
+
+**一句话**：给门禁判定层做**可证伪的精度审计** —— 用**固定提取面**盘出 `scripts/*.sh` 里全部判定构造并按**三类 + 契约常量**分类，对 4 处已知失效点加机械守卫，使**门禁红绿与事实重新绑定**。
+
+| AC | 判据要点（**全部确定性量**） | TC |
+|----|------------------------------|-----|
+| **AC-1** | **N == TG-1 定稿命令输出行数**；审计表行数 == N；**`H ∖ (C ∪ K) = ∅`**；每文件命中数（含 0）；**四项证据齐**：① 超集自证 ② 族计数+并集 N ③ 空边界声明（§4.6）④ **金丝雀反向探针** | TC-G-1 / **TC-G-11** |
+| **AC-2** | A 类（位置/构造锚定）**成对双向负例**：注入真构造 ⇒ 红；仅散文提及 ⇒ 不误判 | TC-G-2 |
+| **AC-3** | C 类（仓库依赖计数）**无字面量数值比较**；增删对象 ⇒ 期望随动；**契约常量清单**逐条给"为何是规格"，且与 `-eq <数字>` 全量对照的差集一致 | TC-G-3 |
+| **AC-4** | **行 ≥95%（stable）+ 分支 ≥90%（nightly `--branch`）**，各自干净态；**低于阈值 ⇒ rc≠0**（负例注入下限 **M_line ≥ 63 行** / **M_branch ≥ 7 分支**，且负例**打印实测百分比并断言 < 阈值**）；缺 `--branch` 数据 ⇒ **fail-closed** | TC-G-4 / 5 / 6 |
+| **AC-5** | `coverage_ignore_regex()` 是**唯一**构造点；**末位 `\|` 剥离** + 断言（非空 + 与剥离后比较） | TC-G-7 |
+| **AC-6** | 报表文件集 **⊆ `git ls-files 'crates/*/src/*.rs'`**（实测 **14**），且不含 `/target/`、`crates/*/tests/`、`*.pb.rs` | TC-G-8 |
+| **AC-7** | `EXPECTED_GATE_COUNT=9` **未改**；三元组 `6/0/3` + NI 集合不变；负例双 locale 全绿；`drift` OK(13) | TC-G-9 |
+| **AC-8** | shellcheck（**`-S warning`**，0.11.0）按 **S3 裁定 A（修 2 条，不接入门禁）** 处置；告警集与裁定一致 | TC-G-10 |
+
+> **量化误差声明**：全部判据为**离散/确定性量**（分类计数、rc、集合包含、百分比整数比较）；**无时钟测量** ⇒ **无量化误差**。
+
+## 2. 依赖图（任务级，TG）
+
+```mermaid
+flowchart LR
+    TG1["TG-1 提取面定稿 + 审计表<br/>（四项证据含金丝雀）"] --> TG2["TG-2 A 类锚定"]
+    TG1 --> TG3["TG-3 C 类推导"]
+    TG1 --> TG4["TG-4 覆盖率阈值强制"]
+    TG1 --> TG5["TG-5 正则末位 | 守卫"]
+    TG2 --> TG7["TG-7 文档回写"]
+    TG3 --> TG7
+    TG4 --> TG7
+    TG5 --> TG7
+    TG6["TG-6 shellcheck 修 2 条（S3 裁定 A）"] --> TG7
+```
+
+**关键路径**：`TG-1 → TG-4 → TG-7`（**TG-4 为核心风险面**）。
+
+## 3. 任务清单
+
+> 状态枚举：`todo` / `in_progress` / `blocked` / `review` / `done`。
+
+| Task | 内容 | 依赖 | 负责人 | 验收人 | 状态 | 产出 |
+|------|------|------|--------|--------|------|------|
+| TG-1 | **提取面定稿**（七族候选 → 定稿命令）+ **审计表** + **四项证据**（① 超集自证 ② 族计数+N ③ 空边界声明 ④ **★金丝雀反向探针**）；补全 **S2e F-3/F-4** 的待补项 | — | 主 Agent | `issue-reviewer` | todo | 审计表 + 定稿命令 + 四项证据落盘 |
+| TG-2 | **A 类（位置/构造锚定）修复** + 成对双向负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 A 类未锚定项） |
+| TG-3 | **C 类（仓库依赖计数）改为从仓库推导** + 增删对象负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 C 类写死项） |
+| TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | todo | `gate.sh::probe_coverage/run_coverage` + 负例 |
+| TG-5 | **排除正则末位 `\|` 守卫**（唯一构造点 + 断言） | TG-1 | `coder` | 主 Agent | todo | `coverage_ignore_regex()` + 负例 |
+| TG-6 | **shellcheck 修 2 条**（`SC1090:1204` / `SC2034 out23b:1509`；**不接入门禁**） | S3 裁定 | 主 Agent | 主 Agent | todo | `scripts/negative-tests.sh` 两处 + 登记 |
+| TG-7 | 文档回写（`docs/agents/testing-gates.md` 的判据与负例纪律）+ 审计表定稿 | TG-2~TG-6 | 主 Agent | `issue-reviewer` | todo | 文档 |
+
+## 4. AC ↔ TC ↔ 任务 映射
+
+| AC | TC | 门禁类型 | 实现任务 | 状态 |
+|----|----|----------|----------|------|
+| AC-1 | TC-G-1 / TC-G-11 | 功能 / 负例 | TG-1 | todo |
+| AC-2 | TC-G-2 | 负例 | TG-2 | todo |
+| AC-3 | TC-G-3 | 负例 | TG-3 | todo |
+| AC-4 | TC-G-4 / 5 / 6 | 负例 | TG-4 | todo |
+| AC-5 | TC-G-7 | 功能 | TG-5 | todo |
+| AC-6 | TC-G-8 | 负例 | TG-4 | todo |
+| AC-7 | TC-G-9 | 功能 | 全 | todo |
+| AC-8 | TC-G-10 | 功能 | TG-6 | todo |
+
+> **编号前缀 `TC-G-*`**（已核全局空闲：仓库 `TC-G-[0-9]` 0、全部 Issue 正文/评论 0、全部 PR 0）。
+
+## 5. 门禁执行记录
+
+### 5.1 S4 基线实测（2026-09-17；worktree `/tmp/soxbot-69` @ `e33b3f5`，工作区 0 行）
+
+| 项 | 命令 | 结果 |
+|----|------|------|
+| 全量门禁 | `run-with-timeout.sh 900 bash scripts/gate.sh all` | **rc=1** ｜ **`GATE SUMMARY passed=6 failed=0 not_implemented=3`** |
+| NI 集合（机械提取） | `grep -oE '^NOT IMPLEMENTED: [a-z0-9-]+' \| sed 's/.*: //' \| sort` | **`{e2e, perf, smoke}`** |
+| 负例套件（默认） | `run-with-timeout.sh 900 bash scripts/negative-tests.sh` | **rc=0** ｜ **`162/0/0`** |
+| 负例套件（`LC_ALL=C`） | 同上 + `LC_ALL=C` | **rc=0** ｜ **`162/0/0`** |
+| `drift` | `bash scripts/check-standard-drift.sh` | **OK(13)** |
+| **覆盖率（stable，行）** | 独立 `CARGO_TARGET_DIR` + `cargo llvm-cov --workspace --summary-only --ignore-filename-regex "<正则>"` | **Lines 1542 / 缺 13 = `99.16%`**（**≥95% ✅**） |
+| **覆盖率（nightly，行+分支）** | 同上 + `cargo +nightly-2026-09-10 … --branch` | Lines 1614 / 缺 10 = **99.38%**；**Branches 44 / 缺 0 = `100.00%`**（**≥90% ✅**） |
+| 排除正则（原文） | `coverage_ignore_regex()` 口径 | `/protobuf/\|/OUT_DIR/\|\.pb\.rs$`（**3 条**，**未增删**） |
+| 规模 | — | `scripts/*.sh` **17**；`check-*.sh` **10**；`docs/tasks` **28**；`EXPECTED_GATE_COUNT=9`；`crates/*/src/*.rs` **14** |
+| **★核心基线** | `grep -cE '\b(95\|90)\b' scripts/gate.sh` | **0** ⇒ **覆盖率门禁如今不断言任何阈值**（这正是本 Issue 要修的第 1 号失效点） |
+| 七族候选族计数 | 见 §13 坐标 | **F1=285 / F2=611 / F3=73 / F4=10 / F5=8 / F6=23 / F7=2**；**并集 N = 980** |
+| shellcheck | `shellcheck -S warning scripts/*.sh` | **2 条**：`negative-tests.sh:1204 SC1090` / `:1509 SC2034 out23b`（**既有**，非本 Issue 引入） |
+| 环境 | — | rustc **1.96.0** ｜ cargo-llvm-cov **0.9.0** ｜ protoc **36.0** ｜ **nightly-2026-09-10 已装** ｜ shellcheck **0.11.0** |
+
+### 5.2 本 Issue 的门禁判据（**写死**）
+
+| 判据 | 值 |
+|------|-----|
+| `GATE SUMMARY` | **`passed=6 failed=0 not_implemented=3`**（**9 项构成不变**） |
+| `not_implemented` 集合 | **必须恰好 `{smoke, perf, e2e}`** |
+| `failed` | **= 0** |
+| 负例套件 | **≥ 基线 `162/0/0`**（新增 TC-G 用例后 >162），**双 locale**、`failed=0` |
+| `drift` | **OK(13)** |
+| **覆盖率（新增判据）** | **行 ≥95%（stable）且 分支 ≥90%（nightly）**；缺仪器 ⇒ **fail-closed** |
+| `EXPECTED_GATE_COUNT` | **= 9**（不变） |
+
+> **★永久纪律（沿用 Issue #67 §5.2）**：**每个 TG 收口必须跑 `gate.sh all` 并断言 `failed=0` + NI 集合**，**不得只跑 `gate.sh unit`**。
+> **★纪律 3（同源）**：**改动 `scripts/` 下 `.sh` 文件集（增/删）后，必须重跑负例套件**。
+
+### 5.3 两段式覆盖率的**可行性前提**（S3 风险表的缓解条件）
+
+| 维度 | 工具链 | 基线实测 | 阈值 | 结论 |
+|------|--------|----------|------|------|
+| **行** | **stable**（§9 原文） | **99.16%** | ≥95% | ✅ **在阈值上**（余量 4.16pp） |
+| **分支** | **nightly + `--branch`**（§9 原文） | **100.00%** | ≥90% | ✅ **在阈值上**（余量 10pp） |
+
+⇒ **阈值强制不会把门禁弄红**（S3 风险 P1 的缓解条件成立）；TG-4 前须**复采**确认未回退。
+
+## 6. 评审与验收记录
+
+| 阶段 | 执行者 | 结论 |
+|------|--------|------|
+| S2 | `issue-reviewer`（glm-5.3） | **需修改**：0 blocker / **5 major**（盘查面未闭集 / 盘查命令未登记 / AC-3 判据不可执行 + `EXPECTED_GATE_COUNT` 冲突 / 预期集合命令未登记 / **行覆盖口径擅改**）/ 4 minor / 1 nit |
+| S2b | 同上 | **需修改**：**1 blocker**（ERE 用**字符类** ⇒ 漏真算子 **309** 行 + 误匹配普通选项 **141** 行）/ 2 major（预期集合 pathspec 失配；阈值负例注入规模未登记）/ 3 minor / 1 nit |
+| S2c | 同上 | **需修改**：**1 blocker**（F2 自称覆盖 `test` 但 **ERE 无 `test` 记号** ⇒ 8 行真调用永不入表）/ 1 major（`cmp`/`diff` 未入族）/ 3 minor |
+| S2d | 同上 | **需修改**：**1 blocker**（F6 只匹配 `-s/-q/--quiet` ⇒ **`check-coverage-ignore.sh:44` 的 `if diff -u`（覆盖率门禁唯一 PASS/FAIL 判定）在面外**）/ 3 major / 2 minor；**并给出收敛方案 (a)+(b)** |
+| S2e | 同上 | **需修改**：2 major（§4.2 闭集口径行未同步；**自证表历史陈述被我全局替换改假**）/ 1 minor / 1 nit；判定"**类未完全关闭**" |
+| **S2f** | 同上 | ✅ **产物干净**（0/0/0/1 nit）**+ 明确宣布「声明 ≠ 产物」类已关闭**（依据：(a) 断言改绑 + (b) 金丝雀探针；评审官**另找第 18 类构造未找到**） |
+| **S3** | **业主** | ✅ **照准五项**（口径保持 §9 两段式 / shellcheck 修 2 条不接入 / 阈值不达标即门禁红 / 不接入门禁 / **金丝雀探针为 TG-1 第 4 项强制证据**） |
+| S6 / S7 | — | 待做 |
+
+## 7. 评分台账
+
+- 基线分：**100**
+- 扣分台账：
+
+| 时间 | 阶段 | 事由 | 扣分 | 记录人 |
+|------|------|------|------|--------|
+| 2026-09-17 | S1–S3 | **作者（主 Agent）自查与评审暴露的流程缺陷**（非投机取巧）：① 正文钉死实现产物（ERE）⇒ **3 轮同型复发**；② **全局替换把真历史陈述改假**；③ 表格行被机械修整行转义 ⇒ 列数检查**真空通过**；④ 文件行数用 `split` 口径（**第 4 次**）——**全部由评审链拦下并处置**，按"如实登记"记 **0 扣分**（无隐藏、无伪造、无降低门禁） | **0** | 主 Agent |
+
+## 8. 变更日志
+
+| 日期 | 阶段 | 内容 | 提交 |
+|------|------|------|------|
+| 2026-09-17 | S1 | 立案（**215 行**；8 AC / 9 TC / 7 TG；含立案自查 11 项） | — |
+| 2026-09-17 | S2 → v2 | 处置 5 major + 4 minor + 1 nit（250 行；盘查面改**命令定义** + **固定 ERE** + **契约常量排除清单** + **两段式口径**） | — |
+| 2026-09-17 | S2b → v3 | 处置 1 blocker + 2 major（**ERE 重设计为四族并集** + pathspec 修正 14 + 注入规模下限） | — |
+| 2026-09-17 | S2c → v4 | 处置 1 blocker + 1 major（**新增 F5 `test` / F6 内容探针** ⇒ N=971；**方法钉死 + 定稿归 TG-1 + 自证**） | — |
+| 2026-09-17 | S2d → v5 | 处置 1 blocker + 3 major（**F6 改任意 `cmp`/`diff` + F7 `kill -0`** ⇒ **N=980**；**采纳收敛方案 (a)+(b)：金丝雀反向探针**） | — |
+| 2026-09-17 | S2e → v6c | 处置 2 major + 登记 F-3/F-4（闭集口径行同步；**恢复被全局替换改假的历史陈述**；行数口径更正 295） | — |
+| 2026-09-17 | **S2f** | ✅ **产物干净 + 类已关闭** | — |
+| 2026-09-17 | **S3 + S4** | 业主照准五项；建分支/worktree + 门禁基线实测 + 本文件 | 本次提交 |
+
+## 9. 已确认的关键门槛（业主 S3 批准）
+
+| 项 | 值 |
+|----|-----|
+| 覆盖率测量口径 | **行 ≥95%（stable）/ 分支 ≥90%（nightly `--branch`）**——**保持 `docs/tasks/issue-3.md §9` 两段式**，各自干净态 |
+| 阈值不达标 | **门禁红（fail-closed）**；缺仪器/缺 `--branch` 数据 ⇒ 同样红 + 安装指引 |
+| shellcheck 2 条既有告警 | **修 2 条**（`negative-tests.sh:1204` / `:1509`）；**不接入门禁** |
+| 门禁构成 | **9 项不变**（`EXPECTED_GATE_COUNT=9`）；如需接入 shellcheck ⇒ **另立 Issue** |
+| **★金丝雀反向探针** | **TG-1 第 4 项强制证据**（17 类已知判定构造注入 ⇒ 断言定稿命令逐个命中；**并注入面外动作断言不入面**） |
+| 不可改项 | **阈值不改、排除清单不扩**（R6）；探针只写**临时** `scripts/canary-*.sh` |
+
+## 10. 已知限制与残余（**如实登记，不得读作"已穷尽"**）
+
+1. **提取面是"文本级"的**：不解析 shell 语法 ⇒ 候选必然含非判定点（注释、示例、`[ -f ]` 存在性检查本身）；由分类与**契约常量清单**消解。**残余**：文本级 ERE 无法保证 100% 完备 ⇒ 故有**金丝雀探针**（把空边界变成**可证伪测试**）+ **§4.6 空边界声明**。
+2. **§4.6 空边界为"当前 0"**：`egrep/fgrep`、内建 `hash` **调用**（词形 8 处**全在** `check-proto-repro.sh` 的注释/日志/变量名）、`-nt/-ot/-ef`、`getopts`、`(( … ))` 作条件 —— **今日 0 ≠ 永不出现**，故**逐条附验证命令**；**若出现须扩面**。
+3. **`$((…))` 算术展开 145 处不是判定**（计数命令已登记）⇒ 不入面；**勿与条件位 `(( … ))` 混淆**。
+4. **TG-1 待补（S2e F-3/F-4 登记）**：① **动作类条件补 3 类**（`git` 动作子命令 8 行 / 仓库脚本条件位调用 9 行 / `awk` 失败处理 1 行）——**不在 H**，不影响 `H∖(C∪K)=∅`，但"按类登记"须完整；② **空边界补行**：`until` / `select` / `expr` / `read -t` / `wait -n` / `flock -n` / `[[ -v ]]` / `sort -c` / `shasum -c`（**实测全 0**）。
+5. **覆盖率两段式的耗时**：stable 行 + nightly 分支**各一次采集**（各自干净态）⇒ 门禁耗时上升；**不接 CI**（R1）。
+6. **跨工具链污染**（Issue #67 §10.6-48 登记）：`target/llvm-cov-target` 共用会污染报表 ⇒ TG-4 必须用**独立 target dir** 或先 `rm -rf`。**机制未定位**。
+7. **`gate.sh coverage` 的判据一旦加阈值**：**未来的覆盖率回退会被门禁拦住**（这是目的），但**误伤风险**由 §5.3 的"先测后改 + 复采"缓解。
+8. **shellcheck 不接入 ⇒ 其告警仍不被门禁拦截**（S3 裁定 A 的直接后果，**已登记为已知边界**）；若将来接入 ⇒ 牵动 `EXPECTED_GATE_COUNT=9` 与 §5.2 判据 ⇒ **另立 Issue**。
+
+## 11. 评审 findings 处置记录（唯一真源）
+
+| 轮 | 编号 | 级别 | 处置 |
+|----|------|------|------|
+| S2 | F1–F5 | major | 盘查面改**命令定义**（`git ls-files 'scripts/*.sh'` = 17）；**固定 ERE 逐字登记**；AC-3 改**仅对 C 类**检查 + **契约常量排除清单**（消解 `EXPECTED_GATE_COUNT=9` 冲突）；**预期集合命令登记**；**两段式口径回到 §9** |
+| S2 | F6–F9 | minor/nit | 引用真源改 `docs/tasks/issue-3.md §9`；shellcheck 口径钉死 `-S warning`；**AC-4/AC-6 负例解耦**；措辞收敛 |
+| S2b | **N1** | **blocker** | **ERE 字符类 bug** ⇒ 改为**族并集**（并实测：旧 792 中 **141 全误匹配**、**309 真漏**） |
+| S2b | N2 / N3 | major | 预期集合命令改 `crates/*/src/*.rs`（**14**，实测）；**注入规模下限**（`M_line ≥ 63` / `M_branch ≥ 7`，公式登记） |
+| S2b | N4–N7 | minor/nit | 交叉引用 §4.4；判据改**单向** `H∖(C∪K)=∅`；登记"文件×命中数"命令；**表数逐版精确** |
+| S2c | **F-1** | **blocker** | **新增 F5（内建 `test`，8 行）** ⇒ 计数 285/611/73/10/**8**/15 |
+| S2c | F-2 | major | **新增 F6（`cmp`/`diff` 探针，15 行）** |
+| S2c | F-3–F-5 | minor | 分支基数改 **44**（≥5，取 7 保守）；表数更正；**§4.6 空边界表** + 逐条验证命令 |
+| **S2d** | **F-S2d-1** | **blocker** | **F6 改「任意 `cmp`/`diff` 调用」** ⇒ **`check-coverage-ignore.sh:44` 入面**；**新增 F7（`kill -0`）** ⇒ **N=980** |
+| S2d | F-S2d-2 | major | **断言改绑 TG-1 定稿命令**（删"与候选逐字一致"）⇒ 变更通道打开 |
+| S2d | F-S2d-3 | major | 动作类**按类登记**（`gh` 4 / `bash` 12；**`git diff` 归 F6**）；`kill -0` 入 F7 |
+| S2d | F-S2d-4 | major | **陈旧口径全扫**（`四族`×5 / `N=960`×1 / 族计数串×1 + 另 3 处）⇒ 改净；**残留仅 1 行历史演进句** |
+| S2d | F-S2d-5/6 | minor | `exit !found` 位置改 `sync-standard.sh:289`；`$((…))` **145** + 计数命令 |
+| S2e | F-1 | major | §4.2「闭集口径」行**整行重写**与 AC-1 对齐 |
+| S2e | F-2 | major | **恢复被我的全局替换改假的历史陈述** ⇒ `四族∖六族(v4) = 0`（评审官实测为**真**） |
+| S2e | F-3/F-4 | minor/nit | **已登记进 §4.3/§4.6（TG-1 待补）** |
+| **S2f** | — | — | ✅ **干净 + 「声明≠产物」类已关闭** |
+
+## 12. 环境事实（实测 2026-09-17）
+
+| 项 | 值 | 本 Issue 需要 | 结论 |
+|----|-----|---------------|------|
+| Rust | `rustc/cargo 1.96.0`（`rust-toolchain.toml` pin） | stable（**行覆盖率用**） | ✅ 就位 |
+| **固定日期 nightly** | `nightly-2026-09-10-aarch64-apple-darwin`（Issue #67 TT-7 装，`llvm-tools` 齐） | **分支覆盖率** | ✅ **已装** |
+| `cargo-llvm-cov` | **0.9.0** | 覆盖率 | ✅ 就位 |
+| `shellcheck` | **0.11.0**（口径 **`-S warning`**） | TG-6 | ✅ 就位 |
+| `protoc` | 36.0 | （本 Issue 不需要） | — |
+| 系统 | macOS 26.6.2 / Apple M5 Max / 18 核 | 覆盖率耗时 | ✅ |
+| **新增前置** | **无**——nightly / cargo-llvm-cov / shellcheck **均已就位** | — | ✅ |
+
+## 13. 关键坐标（供 S5 引用）
+
+- **提取面（七族候选）**：F1 `(^|[^[:alnum:]_])grep([[:space:]]|$)`=**285**｜F2 `\[\[?[[:space:]]|(^|[^[:alnum:]_-])-(eq|ne|lt|gt|ge|le)([^[:alnum:]_]|$)`=**611**｜F3 `(^|[[:space:]])case[[:space:]].*[[:space:]]in([[:space:]]|$)`=**73**｜F4 `command[[:space:]]+-v|type[[:space:]]+-[pP]`=**10**｜F5 `(^|[;|&(]|&&|\|\||then|do|else|elif|if|while|!)[[:space:]]+test[[:space:]]`=**8**｜F6 `(^|[^[:alnum:]_-])(cmp|diff)([[:space:]]|$)`=**23**｜F7 `(^|[^[:alnum:]_-])kill[[:space:]]+-0|kill[[:space:]]+-s[[:space:]]+0`=**2** ⇒ **并集 N = 980**
+- **§9 的 4 处失效点坐标**：`gate.sh::gate_criteria()` 的 `coverage` 分支（**判据仅"工具可运行"**）；`gate.sh::coverage_ignore_regex()`（`:134-135`，**已含 `sed -e 's/|*$//'` 剥离**）；`gate.sh::run_coverage()`（**扫描面未断言**）；负例套件的**写死基线**模式（History：Issue #67 §22b）
+- **关键行**：`check-coverage-ignore.sh:44`（`if diff -u`，覆盖率门禁的 **PASS/FAIL 核心判定**）｜`run-with-timeout.sh:59`（`if ! kill -0`）｜`sync-standard.sh:289`（`exit !found`）
+- **覆盖率**：stable 行报告 + nightly 分支报告（TG-4 须**各自独立 `CARGO_TARGET_DIR`**）；排除正则 `/protobuf/|/OUT_DIR/|\.pb\.rs$`（载体 `scripts/coverage-ignore.txt`，**3 条，未改**）
+- **shellcheck 2 条**：`scripts/negative-tests.sh:1204`（SC1090）/ `:1509`（SC2034 `out23b`）
+- **门禁**：`EXPECTED_GATE_COUNT=9`（`gate.sh:35`）；`GATES_ALL` = `unit coverage conformance smoke perf e2e ci-check standard locale-robust`
