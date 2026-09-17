@@ -328,7 +328,7 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 | 项 | 命令（在 worktree 根执行） | 结果 |
 |----|------|------|
 | 无新增 `#[allow]` | `grep -c '#\[allow' crates/protocol/src/negotiate.rs` | **0**（模块级只用 `#![deny(clippy::wildcard_enum_match_arm)]`） |
-| 无 `unsafe`（代码） | `grep -cE 'unsafe[[:space:]]*\{|unsafe (impl\|fn\|trait)' crates/protocol/src/negotiate.rs` | **0**（`unsafe` 一词全文件只出现 **1** 次，在模块文档"无 `unsafe`"说明句里，非代码） |
+| 无 `unsafe`（代码） | `grep -cE 'unsafe[[:space:]]*\{\|unsafe (impl\|fn\|trait)' crates/protocol/src/negotiate.rs` | **0**（`unsafe` 一词全文件只出现 **1** 次，在模块文档"无 `unsafe`"说明句里，非代码） |
 | 生产代码无 `unwrap()` / `expect()` / `panic!` | `awk 'NR<554 && (/unwrap\(/ \|\| /expect\(/ \|\| /panic!/)' crates/protocol/src/negotiate.rs` | **0 处代码**（命中的 2 行均为**文档注释**中描述"解析路径不用这些"的说明句） |
 | 无 `_ =>` 兜底 | 通读 + `#![deny(clippy::wildcard_enum_match_arm)]` 编译期强制 | 生产代码 **0 处**（`decision_row` 对 4 个布尔组合逐一枚举，不用通配） |
 | 范围守卫 | `git show --stat --name-only HEAD` | `scripts/**` / `docs/agents/**` / `.pi/agents/**` / 根 `Cargo.toml` / `Cargo.lock` 改动 **0** |
