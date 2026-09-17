@@ -2,7 +2,9 @@
 //!
 //! 依赖方向（Issue #4 §4.2）：**protocol 无内部依赖**——协议层不得依赖实现层。
 //!
-//! 实现进度：TT-1 = `.proto` 唯一 IDL + 生成链；TT-2 = 帧层（[`frame`]）+ D-1（`optional` 错误码规则）。
+//! 实现进度：TT-1 = `.proto` 唯一 IDL + 生成链；TT-2 = 帧层（[`frame`]）+ D-1（`optional` 错误码规则）；
+//! TT-3 = 版本协商（[`negotiate`]：判定表 / `capabilities` 交集 / `degraded` 语义 / 畸形串唯一响应
+//! + 事件流 `seq` 严格 +1 与 `events.resume` ⇒ `UNSUPPORTED`）。
 //!
 //! 注：T0a 骨架期的 `#![allow(dead_code)]` 已按 Issue #4 §4.5（M1a 收口）**删除**（TT-2）。
 
@@ -17,6 +19,12 @@ pub const ALLOWED_INTERNAL_DEPS: [&str; 0] = [];
 
 /// 帧层（编码器 / **流式**解码器 / 闭合错误码 / 4 MiB 上限拒绝）——Issue #67 · TT-2。
 pub mod frame;
+
+/// 版本协商（**判定表 + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应**）——Issue #67 · TT-3。
+///
+/// 另含 AC-6 的两项运行时契约：事件流 `seq` **严格 +1**（缺口可机械检出）与
+/// `events.resume` ⇒ **非致命** `UNSUPPORTED`。
+pub mod negotiate;
 
 /// IDL 绑定（`proto/soxbot/v1/*.proto`，**唯一真相源**）。
 ///

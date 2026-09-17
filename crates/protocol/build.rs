@@ -124,7 +124,10 @@ fn main() {
     config.out_dir(&out_dir);
     // 只有**一个** protobuf package（`soxbot.v1`）⇒ prost-build 把多个 .proto 合并为
     // 单个产物 `soxbot.v1.rs`（文件名取自 package，不是文件名），`src/lib.rs` 只需 include 一次。
-    if let Err(err) = config.compile_protos(&protos, &[include_dir.clone()]) {
+    // `std::slice::from_ref` 取代 `&[include_dir.clone()]`（D-3：TT-1 引入的 `cloned_ref_to_slice_refs`
+    // clippy 命中 ⇒ build script 编不过 ⇒ 整个 `cargo clippy` 跑不起来；此处为**最小真实修复**，
+    // 不用 `#[allow]` 抑制）。语义完全不变：仍是「单元素 include 目录切片」。
+    if let Err(err) = config.compile_protos(&protos, std::slice::from_ref(&include_dir)) {
         fail(&format!(
             "prost-build 生成失败（protoc = {}，版本 = {version}）：{err}；IDL 目录 = {}；生成目录 = {}",
             protoc.display(),

@@ -5,7 +5,7 @@
 > **粒度例外（Epic 已登记）**：`>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否`
 > **ADR**：ADR-005（Protobuf 唯一真相源 / 长度前缀帧 / 显式降级或拒绝 / conformance 套件）
 
-- 状态：**S4 完成**；**S5 进行中**（TT-1 已交付待验收；**TT-2 已交付待验收**——证据见 §5.3 / §5.4）
+- 状态：**S4 完成**；**S5 进行中**（TT-1 已交付待验收；**TT-2 已交付待验收**——证据见 §5.3 / §5.4；**TT-3 已交付待验收**——证据见 §5.5）
 - 分支：`feat/67-protocol-t1`（**worktree** `/tmp/soxbot-67`；基线 `e25c192` = `main`）
 - 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
 
@@ -56,7 +56,7 @@ flowchart LR
 |------|------|------|--------|--------|------|------|
 | TT-1 | `.proto`（envelope / 握手 / 会话 / Run / 审批 / 事件 / **预留 5 项**）+ `build.rs` + prost **精确锁定 `=0.14.4`** + **protoc 版本登记** | — | `coder` | 主 Agent | review | `proto/soxbot/v1/*.proto`（**4 个**）+ `crates/protocol/build.rs` + 版本证据（见 §5.3） |
 | TT-2 | 帧层：编码器 + **流式**解码器 + 错误码**闭合枚举** + 上限拒绝；**删除 `crates/protocol/src/lib.rs` 的 `#![allow(dead_code)]`**；**D-1**（`optional ErrorCode` + `None ⇒ DECODE_ERROR` 规则） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/frame.rs`（**新建**）+ D-1 修正（`proto/soxbot/v1/{common,server}.proto`）+ `lib.rs`（`pub mod frame` / `resolve_error_code` / 删 `allow(dead_code)`）+ 证据（§5.4） |
-| TT-3 | 版本协商：**判定表** + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应 | TT-1 | `coder` | 主 Agent | todo | `crates/protocol/src/negotiate.rs` + 单测 |
+| TT-3 | 版本协商：**判定表** + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应；**D-3 最小修复**（`build.rs` clippy）；**TC-T1-13/14**（`seq` 单调性 / `events.resume` ⇒ `UNSUPPORTED`） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/negotiate.rs`（**新建**）+ 单测 + `build.rs` 一行修复 + 证据（§5.5） |
 | TT-4 | conformance C-1~C-6 + **最小对端** | TT-2, TT-3 | `coder` | 主 Agent | todo | 目标 `crates/protocol/tests/conformance.rs`（目标名 `conformance`）+ 用例文件 **`tests/conformance/c-<n>-*.rs`（根，沿用 gate 既有约定）** + `crates/protocol/examples/loopback-server.rs` |
 | TT-5 | 接门禁：`gate.sh conformance` **真跑** + **负例**（失败 stub ⇒ rc≠0）；**保留 `probe_conformance` 既有路径判据（不改约定）**；核对 `EXPECTED_GATE_COUNT=9` | TT-4 | `coder`（脚本）/ 主 Agent | 主 Agent | todo | `scripts/gate.sh` 改动 + 负例 |
 | TT-6 | 性能证据 harness（§4.6-B）+ 实测输出 | TT-2 | `coder` | 主 Agent | todo | `crates/protocol/tests/perf_framing.rs`（**crate 级**；根 `tests/` 的 perf 门禁归 **T11**） |
@@ -70,9 +70,9 @@ flowchart LR
 | AC-1 | TC-T1-1 | 单元 | TT-1 | in_progress |
 | AC-2 | TC-T1-2 / 3 / 4 | 单元 | TT-2 | **review**（§5.4：4 个分片模式 ×100 轮 + 粘包 ×100 轮 + 往返全绿） |
 | AC-3 | TC-T1-5 / 6 | 单元 | TT-2 | **review**（§5.4：含分配窗口断言与四类畸形输入） |
-| AC-4 | TC-T1-7 / 8 / 9 / 10 | 协议一致性 / 单元 | TT-3, TT-4 | todo |
+| AC-4 | TC-T1-7 / 8 / 9 / 10 | 协议一致性 / 单元 | TT-3, TT-4 | **review**（§5.5：判定表三行 + **81 组合网格穷尽** + **20 例畸形**全绿；**协议一致性侧（C-1/C-2 经 socket）归 TT-4**） |
 | AC-5 | TC-T1-11 / 12 | 协议一致性 | TT-4 | todo |
-| AC-6 | TC-T1-13 / 14 / 15 | 单元 | TT-1, TT-2 | in_progress |
+| AC-6 | TC-T1-13 / 14 / 15 | 单元 | TT-1, TT-2, TT-3 | **review**（TC-T1-15 见 §5.3；**TC-T1-13/14 见 §5.5**；IDL 侧 5 项预留全成立） |
 | AC-7 | TC-T1-16 / 17 | 协议一致性 | TT-4, TT-5 | todo |
 | AC-8 | TC-T1-18 | 覆盖率 | TT-7 | todo |
 | （仓库级守卫） | TC-T1-19 | 单元 | 全 | todo |
@@ -212,6 +212,129 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 
 **⑤ `#![allow(dead_code)]` 删除的核验**：`grep -c 'allow(dead_code)' crates/protocol/src/lib.rs` ⇒ **0**；`cargo build` / `cargo test` / `cargo clippy` **均无 dead_code warning**（TT-1 骨架项 `CRATE_NAME` / `PLACEHOLDER_VERSION` / `ALLOWED_INTERNAL_DEPS` 均为 `pub`，不构成死代码）；`ALLOWED_INTERNAL_DEPS: [&str; 0]` **保持不变**；未新增 `#[allow]`。
 
+### 5.5 S5 · TT-3 实测证据（2026-09-14；worktree `/tmp/soxbot-67`；基线 `9218aa1`；证据目录 `/tmp/tt3-evidence/`）
+
+**① D-3 最小修夶（§16.2 裁定：授权真实修复，不得用 `#[allow]` 抑制）**：`crates/protocol/build.rs` 的 `&[include_dir.clone()]` ⇒ `std::slice::from_ref(&include_dir)`（语义不变：仍是单元素切片）。
+
+| 阶段 | 命令 | rc | 关键输出 |
+|------|------|-----|----------|
+| **修前** | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | **101** | `error: this call to `clone` can be replaced with `std::slice::from_ref` → build.rs:127:54`；`error: could not compile `soxbot-protocol` (build script) due to 1 previous error`（⇒ build script 编不过，整个 clippy 跑不起来） |
+| **修后** | 同上 | **0** | `Compiling soxbot-protocol` ｜ `Finished`（无 warning） |
+
+**② 门禁与判据（逐条命令 / rc / 真实输出）**：
+
+| 项 | 命令 | 结果 |
+|----|------|------|
+| 构建 | `cargo build -p soxbot-protocol` | **rc=0**（无 warning） |
+| clippy（含 build script） | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | **rc=0**（**D-3 修好后首次全绿**） |
+| 单测 | `cargo test -p soxbot-protocol` | **rc=0** ｜ `test result: ok. 25 passed; 0 failed; 0 ignored`（25 = TT-3 新增 8 + TT-2 既有 17） |
+| 全 workspace | `cargo test --workspace` | **rc=0** ｜ **45 passed / 0 failed**（无回归） |
+| 格式 | `cargo fmt --all -- --check` | **rc=0**（输出 **0 行**） |
+| 单元门禁 | `bash scripts/gate.sh unit` | **rc=0** ｜ `[PASS] unit` ｜ `GATE SUMMARY  passed=1 failed=0 not_implemented=0` |
+| 工作区 | `git status --porcelain` | **0 行**（提交后复跑） |
+| 覆盖率（行/区域） | `cargo llvm-cov -p soxbot-protocol --lib --ignore-filename-regex '/protobuf/|/OUT_DIR/|\.pb\.rs$' --summary-only` | `negotiate.rs` 行 **98.37%** / 区域 **98.42%** / 函数 **100%**；**生产代码（文件 1–553 行）区域/行 100%**；crate TOTAL 行 **99.04%** |
+
+**③ AC↔TC 证据（TT-3 范围内，逐条；用例名可与 `cargo test -p soxbot-protocol` 输出逐字比对）**：
+
+| TC | 用例名 | 判定要点（机械量） |
+|----|--------|----------------------|
+| TC-T1-7（AC-4 / C-1） | `negotiate::tests::tc_t1_7_version_match_accepts_with_sorted_deduplicated_capabilities` | `Accept`；线上 `handshake.ack { degraded = false, reason = "" , runtime_id = "runtime-test-1", capabilities }`；capabilities = 交集且**已排序去重**（再排序去重后逐元素相等）；客户端独有 / 服务端独有 / 重复项均不入应答；**客户端声明为空也 Accept**（缺失能力不导致拒绝）；`RELEASED.to_string() == PROTOCOL_VERSION` |
+| TC-T1-8（AC-4 / C-2） | `negotiate::tests::tc_t1_8_major_mismatch_rejects_with_both_versions_in_hint_and_closes` | 客户端 `2.0` / `2.5` / `0.0` vs 服务端 `1.0` ⇒ 均 `Reject`；码 = `PROTOCOL_VERSION_MISMATCH`；`hint` **同时含** `"2.0"` 与 `"1.0"`；`error.is_fatal()` = true 且 `must_close_connection()` = true（⇒ **指示关连接**）；线上 `handshake.rejected { code = Some(5), client_version, server_version, hint }` |
+| TC-T1-9（AC-4） | `negotiate::tests::tc_t1_9_minor_drift_degrades_with_reason_and_exactly_one_warning` | 客户端 `1.2` vs 服务端 `1.0` ⇒ `AcceptDegraded`；`is_degraded()` = true；`reason` 非空且含双方版本串；`warning_event()` **恰好 1 条**（`into_iter().count() == 1`，body = `Warning`，正文 = reason，可被 `EventSeq` 盖为 seq=1）；线上 `handshake.ack.degraded == true`；反向（`1.0` vs 服务端 `1.2`）同为行 3 |
+| TC-T1-10（AC-4） | `negotiate::tests::tc_t1_10_malformed_versions_all_report_protocol_version_malformed` | **20 例**畸形（含任务登记的 7 例：`""` / `"1"` / `"1.0.0"` / `"a.b"` / `".1"` / `"1."` / `" 1.0"`；扩展：尾空白 / `"1..0"` / `"+1.0"` / `"-1.0"` / `"1,0"` / 尾换行 / 非 ASCII 数字 / `"1.0-rc1"` / `"v1.0"` / `"0x1.0"` / major 溢出 `u64` / minor 溢出 `u64`）⇒ **全部** `PROTOCOL_VERSION_MALFORMED`；`client_version` **原样回显**；与 major 不等**同构**（同一 `handshake.rejected` 分支，仅 `code` 不同）；**畸形的 `code` 恰为 4**（不落进 Accept/AcceptDegraded）；溢出例不 panic |
+| （AC-4 穷尽性证明） | `negotiate::tests::decision_table_is_exhaustive_and_mutually_exclusive` | `major ∈ {0,1,2} × minor ∈ {0,1,2}` × 双方 = **3⁴ = 81** 组合：每组合**恰好命中一行**（三行匹配计数 == 1）；与判定表的**独立重述**逐格一致；分布**精确** = `[MajorMismatch 54, ExactMatch 9, MinorDrift 18]`（和 81、三行均 > 0）；行 ⇒ 错误码（Accept 两行 ⇒ `None`）；端到端 `negotiate` 与行一一对应 |
+| TC-T1-13（AC-6） | `negotiate::tests::tc_t1_13_event_seq_is_strictly_increasing_and_gaps_are_detectable` | 连续 5 条 ⇒ `[1,2,3,4,5]`（`windows(2)` 逐对差恰为 1）；**丢帧机械检出**：`observe(4)`（期望 3）⇒ `Gap { expected: 3, actual: 4 }` 且 `expected != actual`（判定式 `is_continuous`）；**缺口只报一次**（以 `actual + 1` 续上，其后 `observe(5)` = `Continuous`）；反向跳号 `observe(3)`（期望 6）⇒ `Gap { 6, 3 }`；`u64::MAX` 饱和不 panic |
+| TC-T1-14（AC-6） | `negotiate::tests::tc_t1_14_events_resume_returns_unsupported_and_connection_continues` | `events.resume { since_seq: 42 }` ⇒ `route_client_message` = `Unsupported`（**不得**落入 `Ignored`）；应答 = `Envelope.error`，经 D-1 的 `resolve_error_code` 得 `UNSUPPORTED`，`detail` 含 `42`；**非致命**（`FrameError::Unsupported.is_fatal() == false`）⇒ 其后 `session.list` 仍 `Accepted`（连接可继续）；`body = None`（未知 oneof）⇒ `Ignored`（不崩） |
+| （AC-4 配套） | `negotiate::tests::effective_capabilities_is_sorted_deduplicated_intersection_and_idempotent` | 交集**排序去重**、幂等、空集两侧、未知能力不入集（且不导致拒绝） |
+
+**④ 覆盖率（真实输出）**：
+
+```text
+Filename                      Regions  Missed   Cover   Functions  Missed  Executed   Lines   Missed   Cover
+negotiate.rs                      951      15  98.42%          49       0   100.00%     674       11  98.37%
+lib.rs                            295       2  99.32%           7       0   100.00%     201        1  99.50%
+frame.rs                          828       2  99.76%          39       0   100.00%     486        1  99.79%
+TOTAL                            2074      19  99.08%          95       0   100.00%    1361       13  99.04%
+```
+
+**未覆盖区域逐行归因（已核）**：`negotiate.rs` 的 11 个未覆盖行**全部**在 `#[cfg(test)] mod tests`（自第 555 行起）内的 `panic!` 守卫臂（如 `Some(other) => panic!("期望 handshake.ack，实际 = …")`）—— 它们**不应该**被执行（被执行才说明断言失败），因此是"断言非空"的证据，而**不是**测试缺口。⇒ **生产代码（1–553 行）行 / 区域 / 函数覆盖均为 100%**。
+
+**④-b 工作区口径（与 AC-8 的测量口径一致；gate.sh 的实际正则）**：
+
+```text
+$ cargo llvm-cov --workspace --lib --ignore-filename-regex '/protobuf/|/OUT_DIR/|\.pb\.rs$' --summary-only
+TOTAL     Regions 2173 / Missed 19 (99.13%) ｜ Functions 115 / Missed 0 (100.00%) ｜ Lines 1441 / Missed 13 (99.10%)
+```
+
+⇒ **工作区行覆盖率 99.10% ≥ 95%**（含 TT-3 新代码；缺口全为既有测试的 `panic!` 守卫臂）。
+
+> ⚠️ **手工复测口径警告（重要，已核；`gate.sh` 本身无缺陷）**：`cargo-llvm-cov` 的 `--ignore-filename-regex` 若带**尾随 `|`**（即直接取 `grep … | tr '\n' '|'` 的**原始**输出）会**静默不套用排除**（rc=0、**无任何警告**）⇒ 0% 覆盖的生成绑定（`soxbot.v1.rs`，70 行）被计入 ⇒ TOTAL 行 **94.51% < 95%**（**假阴性**，实测：正则 `/protobuf/|` ⇒ 不排除；`/protobuf/|/OUT_DIR/` ⇒ 排除）。
+> **`gate.sh` 安全**：`coverage_ignore_regex()` 已用 `sed -e 's/|*$//'` 剥掉尾随 `|`（实测产出 = `/protobuf/|/OUT_DIR/|\.pb\.rs$`）⇒ 门禁不需要改。本条仅为后续（TT-7 / 任何手工复测）的**操作纪律**。
+
+**⑤ 协商 API 形状（完整签名，供 TT-4 对接）**：
+
+```rust
+pub const PROTOCOL_VERSION: &str = "1.0";
+
+pub struct ProtocolVersion { pub major: u64, pub minor: u64 }
+pub const ProtocolVersion::RELEASED: ProtocolVersion            // = { major: 1, minor: 0 }
+impl ProtocolVersion { pub fn parse(raw: &str) -> Result<Self, VersionError> }
+impl core::fmt::Display for ProtocolVersion                      // "major.minor"
+
+pub enum VersionError { Malformed }                              // 闭合单变体（只有一种失败）
+pub enum DecisionRow { MajorMismatch, ExactMatch, MinorDrift }    // 恰三行
+impl DecisionRow { pub const ALL: [Self; 3]; pub const fn error(&self) -> Option<FrameError> }
+pub const fn decision_row(client: ProtocolVersion, server: ProtocolVersion) -> DecisionRow
+
+pub struct ServerEndpoint { pub version: ProtocolVersion, pub runtime_id: String, pub capabilities: Vec<String> }
+impl ServerEndpoint { pub fn released(runtime_id: impl Into<String>, capabilities: Vec<String>) -> Self }
+
+pub enum Negotiation {                                           // 闭合三形态
+    Accept { runtime_id: String, capabilities: Vec<String> },
+    AcceptDegraded { runtime_id: String, capabilities: Vec<String>, reason: String },
+    Reject { error: FrameError, client_version: String, server_version: String, hint: String },
+}
+impl Negotiation {
+    pub const fn is_degraded(&self) -> bool;
+    pub const fn must_close_connection(&self) -> bool;
+    pub fn capabilities(&self) -> &[String];
+    pub const fn rejected_error(&self) -> Option<FrameError>;
+    pub fn response(&self) -> v1::Envelope;        // handshake.ack / handshake.rejected（seq = 0）
+    pub fn warning_event(&self) -> Option<v1::Envelope>;   // AcceptDegraded ⇒ 恰 Some(1)；seq 由 EventSeq 盖章
+}
+pub fn negotiate(client: &v1::Handshake, server: &ServerEndpoint) -> Negotiation
+pub fn effective_capabilities(client: &[String], server: &[String]) -> Vec<String>
+
+pub struct EventSeq { /* next: u64 */ }                          // 默认 = 从 1 起
+impl EventSeq {
+    pub const FIRST: u64 = 1;
+    pub const fn new() -> Self;
+    pub const fn next_expected(&self) -> u64;
+    pub fn stamp(&mut self, event: &mut v1::Envelope) -> u64;
+    pub fn observe(&mut self, actual: u64) -> SeqCheck;
+}
+pub enum SeqCheck { Continuous, Gap { expected: u64, actual: u64 } }
+pub const fn is_continuous(expected: u64, actual: u64) -> bool
+
+pub enum ClientRoute { Handshake, Accepted, Unsupported, Ignored }
+pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute
+pub fn unsupported_error(message: impl Into<String>, detail: impl Into<String>) -> v1::Error
+pub fn unsupported_error_envelope(seq: u64, message: impl Into<String>, detail: impl Into<String>) -> v1::Envelope
+pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
+```
+
+**⑥ 纪律核验（逐条，可复跑）**：
+
+| 项 | 命令（在 worktree 根执行） | 结果 |
+|----|------|------|
+| 无新增 `#[allow]` | `grep -c '#\[allow' crates/protocol/src/negotiate.rs` | **0**（模块级只用 `#![deny(clippy::wildcard_enum_match_arm)]`） |
+| 无 `unsafe`（代码） | `grep -cE 'unsafe[[:space:]]*\{|unsafe (impl\|fn\|trait)' crates/protocol/src/negotiate.rs` | **0**（`unsafe` 一词全文件只出现 **1** 次，在模块文档"无 `unsafe`"说明句里，非代码） |
+| 生产代码无 `unwrap()` / `expect()` / `panic!` | `awk 'NR<554 && (/unwrap\(/ \|\| /expect\(/ \|\| /panic!/)' crates/protocol/src/negotiate.rs` | **0 处代码**（命中的 2 行均为**文档注释**中描述"解析路径不用这些"的说明句） |
+| 无 `_ =>` 兜底 | 通读 + `#![deny(clippy::wildcard_enum_match_arm)]` 编译期强制 | 生产代码 **0 处**（`decision_row` 对 4 个布尔组合逐一枚举，不用通配） |
+| 范围守卫 | `git show --stat --name-only HEAD` | `scripts/**` / `docs/agents/**` / `.pi/agents/**` / 根 `Cargo.toml` / `Cargo.lock` 改动 **0** |
+| 依赖 | `git show --stat HEAD -- Cargo.toml Cargo.lock` | 输出 **0 行** ⇒ **无新增依赖** |
+
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -246,7 +369,8 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 | 2026-09-14 | S3 + 标准回写 | 业主照准；`issue-guide §7` 登记 `TC-<Task>-<n>` 约定（真源 + sync + drift） | `e25c192` |
 | 2026-09-14 | **S4** | 建分支/worktree + 门禁基线实测 + 本文件 | 本次提交 |
 | 2026-09-14 | **S5 · TT-1** | IDL（4 个 `.proto`，含 **envelope + 全集消息 + 预留 5 项**）+ `build.rs` 生成链 + prost **精确锁定 `=0.14.4`** + **protoc 硬前置与三要素落盘**（§5.3） | `52c8cf2` |
-| 2026-09-14 | **S5 · TT-2** | **D-1**（`optional ErrorCode` ×2 + `None ⇒ DECODE_ERROR` 规则）+ **帧层**（`frame.rs`：编码器 / 流式解码器 / 7 变体闭合错误码 / 4 MiB 上限拒绝）+ 删 `#![allow(dead_code)]` + 13 个新用例与证据（§5.4 / §10.2） | 本次提交 |
+| 2026-09-14 | **S5 · TT-2** | **D-1**（`optional ErrorCode` ×2 + `None ⇒ DECODE_ERROR` 规则）+ **帧层**（`frame.rs`：编码器 / 流式解码器 / 7 变体闭合错误码 / 4 MiB 上限拒绝）+ 删 `#![allow(dead_code)]` + 13 个新用例与证据（§5.4 / §10.2） | `ce00274` |
+| 2026-09-14 | **S5 · TT-3** | **D-3 最小修复**（`build.rs` ⇒ `std::slice::from_ref`，clippy rc=0）+ **版本协商**（`negotiate.rs`：判定表 3 行 / `capabilities` 交集 / `degraded` + 一条 `warning` / 畸形唯一响应）+ **TC-T1-13/14**（`seq` 严格 +1 与缺口检出 / `events.resume` ⇒ `UNSUPPORTED`）+ 8 个新用例与证据（§5.5 / §10.3） | 本次提交 |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
@@ -284,7 +408,17 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 15. **“零字节 EOF”不判截断**：`feed(&[])` 后 `finish()` 返回 `Ok(())`（无半帧 ⇒ 不属“中途”）；TC-T1-6 原设计“EOF 落在 length 中途”自 1 字节起（0 字节作为**对照**断言）。
 16. **致命错误后解码器**终止**（`poisoned`）：不再消费输入、`feed`/`finish` 恒返回**同一**错误**（可判定、不挂起、无第二态）。这会阻止“忘关连接后继续喂数据”造成的垃圾行为；调用方仍应以 `is_fatal()` 为准关连接（Issue §4.2.2）。
 17. **`encode` 不校验上限（按 §4.2.1 定值实现）/ `try_encode` 校验**：两者产物**逐字节相同**，仅错误策略不同；需要“编码侧对称拒绝”时用 `try_encode`（已断言同界）。`encode` 对 > `u32` 表示范围的极端 payload 会取 `u32::MAX` 上限值（不可达：prost 无法产出 4 GiB 级单消息；不引入 panic）。
-18. **既有 `build.rs:127` 命中 `clippy::cloned_ref_to_slice_refs`（TT-1 代码，`91034fd` 已存在）**：任务原文的 clippy 命令 ⇒ **rc=101**；本会话**未擅自修改**（属 TT-1 已交付产物，不自行扩大范围）也未放宽 lint。**待定归属**：修 `build.rs`（一行：`std::slice::from_ref(&include_dir)`）由主 Agent 决定放在 TT-1 收口还是否则。排除该条后 clippy **rc=0**（TT-2 新代码干净）。
+18. **既有 `build.rs:127` 命中 `clippy::cloned_ref_to_slice_refs`（TT-1 代码，`91034fd` 已存在）**：任务原文的 clippy 命令 ⇒ **rc=101**；TT-2 会话**未擅自修改**（属 TT-1 已交付产物，不自行扩大范围）也未放宽 lint。**→ 已由 §16.2 裁定 D-3，在 TT-3 收口**：`std::slice::from_ref(&include_dir)`（一行、语义不变、**不用 `#[allow]`**）⇒ clippy **rc=0**（证据 §5.5-①）。
+
+### 10.3 TT-3 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
+
+19. **前导零版本串按数值判定**：解析规则为"恰两段十进制"，故 `"01.0"` / `"1.00"` 是**合法**版本串（数值 = (1,0)），与服务端 `"1.0"` 判为 **Accept**。依据是 Issue §4.2.3 的解析规则本身（正则**允许前导零**）+ 判定表比的是 major/minor **数值**，**非** Agent 裁量；已由用例机械锁定。**若主 Agent 认为应把前导零也归入畸形 ⇒ 需改设计口径（本实现应停并回喂）**。
+20. **巨型版本段（> `u64`）判为畸形**：如 `"18446744073709551616.0"`——正则上"匹配"但**不可表示**；本层统一返回 `PROTOCOL_VERSION_MALFORMED`（**确定性、不 panic、不溢出**）。这是"正则 vs 可表示性"的消解口选择（不静默截断/溢出）。
+21. **分支覆盖率本回合未测（环境前置缺失，非本任务范围）**：`cargo llvm-cov --branch` 属 **unstable**，本机 `rustup toolchain list` = `stable` + `1.96.0`，**nightly 未安装**（§12 已登记为 **TT-7** 前置）。本回合用**区域覆盖率**作代理：`negotiate.rs` 生产代码（1–553 行）**区域 / 行 / 函数均 100%**；文件级 98.37% 行 / 98.42% 区域的缺口**全部**在测试的 `panic!` 守卫臂（不应被执行）。**残留**：branch 指标未拿到数值，最终 `≥90%` 的判定须待 TT-7 装 nightly 后复测。
+22. **方向不符 / M4 预留事件从客户端发来 ⇒ `Unsupported`**：`route_client_message` 把**服务端→客户端**方向的 `oneof` 成员（`handshake.ack` / `error` / `warning` / …）与 `agent.*`（M4 预留）一律归 `ClientRoute::Unsupported`（显式结构化拒绝、**非致命**、连接继续），而非新增第四种"方向错误"态——目的是保持**闭合四态**且不引入第三语义。
+23. **`response()` / `warning_event()` 的 `seq = 0` 是占位**：应答与 `warning` 属**事件流**的均由调用方用 `EventSeq::stamp` 盖章（TC-T1-9 已断言可盖为 1）。本层**不碰 socket**（收发归 TT-4 的最小对端）——"降级必发 warning"仅到**载荷**层为止。
+24. **`EventSeq` 在 `u64::MAX` 饱和**（`saturating_add`）：不溢出 panic（契约上不留 panic 路径）；代价是极端值处"严格 +1"不再成立（M1a 不可达，已登记）。
+25. **`negotiate` 只覆盖"版本 + 能力"**：`client_id` 不参与判定（与 `client.proto` 注释一致）；`session.*` / `run.*` / `approval.*` 的业务语义归 T2/T3/T8（本层不改，仅给路由结论）。
 
 ## 11. 评审 findings 处置记录（唯一真源）
 
@@ -317,7 +451,7 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 
 - IDL：`proto/soxbot/v1/*.proto`（新建，**已交付 4 个**：`envelope` / `client` / `server` / `common`）；单一 package `soxbot.v1` ⇒ prost-build 合并为**单个**生成物
 - 生成链：`crates/protocol/build.rs`（新建；产物入 `OUT_DIR/protobuf/`、**不入库**；`protoc` 为构建期硬前置）
-- 帧层：`crates/protocol/src/frame.rs`（**TT-2 已交付**：`encode` / `try_encode` / `FrameDecoder::{feed, finish, is_idle, payload_capacity, payload_allocated_bytes}` / `FrameError`（7 变体 + `is_fatal` + `error_code`）/ `MAX_FRAME_BYTES` = `4*1024*1024` / `Frame` = `v1::Envelope` / `FrameOutcome`）；协商：`crates/protocol/src/negotiate.rs`（新建，**待 TT-3**）
+- 帧层：`crates/protocol/src/frame.rs`（**TT-2 已交付**：`encode` / `try_encode` / `FrameDecoder::{feed, finish, is_idle, payload_capacity, payload_allocated_bytes}` / `FrameError`（7 变体 + `is_fatal` + `error_code`）/ `MAX_FRAME_BYTES` = `4*1024*1024` / `Frame` = `v1::Envelope` / `FrameOutcome`）；协商：`crates/protocol/src/negotiate.rs`（**TT-3 已交付**：`PROTOCOL_VERSION` / `ProtocolVersion::{RELEASED, parse}` / `decision_row` + `DecisionRow`（3 行）/ `ServerEndpoint` / `Negotiation`（3 形态）+ `response` / `warning_event` / `effective_capabilities` / `EventSeq` + `SeqCheck` / `route_client_message` + `ClientRoute` / `events_resume_reply`）
 - 既有起点：`crates/protocol/src/lib.rs`（**TT-2 后：+ `pub mod frame` + `resolve_error_code`（D-1 规则）+ D-1 用例×1，并删除 `#![allow(dead_code)]`**；`ALLOWED_INTERNAL_DEPS: [&str; 0]` 契约不变；TT-1 的 `pub mod v1` / `error_code_name` / TC-T1-15 用例×2 未被改稿）
 - conformance：目标 `crates/protocol/tests/conformance.rs`；用例文件 `tests/conformance/c-<n>-*.rs`（**根**）
 - 最小对端：`crates/protocol/examples/loopback-server.rs`
