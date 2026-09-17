@@ -88,6 +88,13 @@ summary_count() { # $1=输出 $2=计数名
   printf '%s\n' "$1" | grep '^GATE SUMMARY' | tail -n 1 | sed -n "s/.*$2=\([0-9][0-9]*\).*/\1/p"
 }
 
+# ── ★基线计数（**从仓库推导，不写死**）：`check-no-global-writes.sh` 的 checked 口径
+#    （该脚本 :61 写死）＝ 扫描面 `scripts/**/*.sh` 文件数 − 自身排除数（恰为 1）。
+#    动机（Issue #67 的 S6/S7 教训）：**写死数字**会在「scripts/ 下增删 .sh」时**必然失效**
+#    —— 本 Issue 已因此踩过两次：① 门禁分期计数（TC-AC3-2，TT-5 修）；② 脚本计数（TC-I-1/TC-I-2/TC-64-1/TC-64-9）。
+BASELINE_NW_FILES="$(LC_ALL=C find "${ROOT_DIR}/scripts" -type f -name '*.sh' 2>/dev/null | LC_ALL=C wc -l | tr -d ' ')"
+BASELINE_CHECKED="$((BASELINE_NW_FILES - 1))"
+
 deps_count() { # $1=check-deps.sh 输出 → 解析到的依赖总数（含外部依赖）
   printf '%s\n' "$1" | sed -n 's/.*dependencies=\([0-9][0-9]*\).*/\1/p' | tail -n 1
 }
@@ -2987,7 +2994,7 @@ N60_C1_K0="$(n60_num "$(n60_field "${N60_C1_O0}" checked)")"
 N60_C1_I0="$(n60_cnt "${N60_C1_O0}" '间接')"
 printf '        · 对照片（副本构建 rc=%s，未注入）：rc=%s（期望 0）｜ violations=%s（期望 0）｜ checked=%s（**硬断言 15**，与本仓同值）｜ 「间接」命中=%s（期望 0 ⇒ 探针在无注入时不命中）\n' \
   "${N60_C1_MK}" "${N60_C1_R0}" "${N60_C1_V0}" "${N60_C1_K0}" "${N60_C1_I0}"
-if [ "${N60_C1_MK}" -ne 0 ] || [ "${N60_C1_R0}" -ne 0 ] || [ "${N60_C1_V0}" -ne 0 ] || [ "${N60_C1_K0}" -ne 15 ] || [ "${N60_C1_I0}" -ne 0 ]; then
+if [ "${N60_C1_MK}" -ne 0 ] || [ "${N60_C1_R0}" -ne 0 ] || [ "${N60_C1_V0}" -ne 0 ] || [ "${N60_C1_K0}" -ne "${BASELINE_CHECKED}" ] || [ "${N60_C1_I0}" -ne 0 ]; then
   N60_BAD1=$((N60_BAD1 + 1))
   printf '        · 对照片 FAIL（fail-closed）：构建 rc=%s rc=%s violations=%s checked=%s 间接=%s ｜ 副本=%s\n' \
     "${N60_C1_MK}" "${N60_C1_R0}" "${N60_C1_V0}" "${N60_C1_K0}" "${N60_C1_I0}" "${N60_C1}"
@@ -3006,7 +3013,7 @@ fi
 if [ "${N60_BAD1}" -eq 0 ]; then
   ok "TC-I-1（AC-1/AC-2）判据 1b 四类间接注入全部检出（各 rc=1 且含「间接」+ 「文件:行号」）且删除注入后同副本 rc=0（反向转绿 ⇒ 非恒真）：对照片 rc=${N60_C1_R0}/violations=${N60_C1_V0}/checked=${N60_C1_K0}/间接=${N60_C1_I0} ⇒ 四类注入后 rc=1/间接≥1/checked=$((N60_C1_K0 + 1)) ⇒ 删除后 rc=0/violations=0/checked=${N60_C1_K0}"
 else
-  ko "TC-I-1（AC-1/AC-2）失败项数=${N60_BAD1} → 对照片{构建 rc=${N60_C1_MK},rc=${N60_C1_R0},violations=${N60_C1_V0},checked=${N60_C1_K0}（期望 15）,间接=${N60_C1_I0}} ｜ 副本=${N60_C1}"
+  ko "TC-I-1（AC-1/AC-2）失败项数=${N60_BAD1} → 对照片{构建 rc=${N60_C1_MK},rc=${N60_C1_R0},violations=${N60_C1_V0},checked=${N60_C1_K0}（期望 ${BASELINE_CHECKED}）,间接=${N60_C1_I0}} ｜ 副本=${N60_C1}"
 fi
 if [ "${N60_BAD1}" -eq 0 ]; then
   rm -rf "${N60_T1}" 2>/dev/null || true
@@ -3017,7 +3024,7 @@ fi
 
 # ---------------------------------------------------------------- TC-I-2（AC-3/AC-4 不假红 + 基线硬值 + fail-closed）
 CASE="TC-I-2（AC-3/AC-4·不假红 + 本仓基线硬值 + 三类安全写法 + fail-closed）"
-printf '\n===== %s：① 本仓 rc=0 且 violations=0/checked=15（逐值硬断言）② 副本三类排除形态（重赋值后安全写 / 同名跨函数 / 前缀拆分）⇒ **必须 rc=0** ③ 探针鉴别力自证（对照片 0 vs 真值 ≥1）④ 检查器置于无「../scripts」处 ⇒ rc=2（**不得**与 rc=1 混同）=====\n' "${CASE}"
+printf '\n===== %s：① 本仓 rc=0 且 violations=0/checked=基线值（逐值硬断言）② 副本三类排除形态（重赋值后安全写 / 同名跨函数 / 前缀拆分）⇒ **必须 rc=0** ③ 探针鉴别力自证（对照片 0 vs 真值 ≥1）④ 检查器置于无「../scripts」处 ⇒ rc=2（**不得**与 rc=1 混同）=====\n' "${CASE}"
 N60_T2="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n60b.XXXXXX")"
 N60_BAD2=0
 # ① 本仓逐值硬基线（AC-3①）
@@ -3029,7 +3036,7 @@ N60_R_K="$(n60_num "$(n60_field "${N60_R_O}" checked)")"
 N60_R_I="$(n60_cnt "${N60_R_O}" '间接')"
 printf '        · ① 本仓 「bash scripts/check-no-global-writes.sh」：rc=%s（**硬断言 0**）｜ violations=%s（**硬断言 0**）｜ checked=%s（**硬断言 15**）｜ 「间接」命中=%s（期望 0）｜ 原始汇总行：%s\n' \
   "${N60_R_RC}" "${N60_R_V}" "${N60_R_K}" "${N60_R_I}" "$(printf '%s\n' "${N60_R_O}" | LC_ALL=C grep -F 'NO-GLOBAL-WRITES SUMMARY' | tail -n 1)"
-if [ "${N60_R_RC}" -ne 0 ] || [ "${N60_R_V}" -ne 0 ] || [ "${N60_R_K}" -ne 15 ] || [ "${N60_R_I}" -ne 0 ]; then
+if [ "${N60_R_RC}" -ne 0 ] || [ "${N60_R_V}" -ne 0 ] || [ "${N60_R_K}" -ne "${BASELINE_CHECKED}" ] || [ "${N60_R_I}" -ne 0 ]; then
   N60_BAD2=$((N60_BAD2 + 1))
   printf '        · ① FAIL（fail-closed：打印真实值）rc=%s violations=%s checked=%s 间接=%s（期望 0/0/15/0）\n' \
     "${N60_R_RC}" "${N60_R_V}" "${N60_R_K}" "${N60_R_I}"
@@ -3096,7 +3103,7 @@ fi
 if [ "${N60_BAD2}" -eq 0 ]; then
   ok "TC-I-2（AC-3/AC-4）不假红 + 基线硬值 + fail-closed 齐备：本仓 rc=${N60_R_RC}/violations=${N60_R_V}/checked=${N60_R_K}（逐值硬断言）｜ 三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）rc=${N60_S_RC} violations=${N60_S_V} checked=${N60_S_K}（=$((N60_R_K + 3)) ⇒ 三个文件确实被扫）｜ 探针对照片 ${N60_S_I} vs 真值 ${N60_P_I}（不同 ⇒ 有鉴别力）｜ 无 ../scripts ⇒ rc=${N60_B_RC}（≠1）「扫描面缺失」=${N60_B_ERR}"
 else
-  ko "TC-I-2（AC-3/AC-4）失败项数=${N60_BAD2} → 本仓{rc=${N60_R_RC},violations=${N60_R_V},checked=${N60_R_K}（期望 15）,间接=${N60_R_I}} ｜ 安全写法副本{构建 rc=${N60_C2_MK},rc=${N60_S_RC},violations=${N60_S_V},checked=${N60_S_K}（期望 $((N60_R_K + 3))）,间接=${N60_S_I}} ｜ 探针{对照片 ${N60_S_I} vs 真值 ${N60_P_I},真值 rc=${N60_P_RC},移除后 ${N60_Q_I}/${N60_Q_RC}} ｜ fail-closed{父含 scripts=${N60_BSRC},rc=${N60_B_RC},violations=${N60_B_V},checked=${N60_B_K},扫描面缺失=${N60_B_ERR}}"
+  ko "TC-I-2（AC-3/AC-4）失败项数=${N60_BAD2} → 本仓{rc=${N60_R_RC},violations=${N60_R_V},checked=${N60_R_K}（期望 ${BASELINE_CHECKED}）,间接=${N60_R_I}} ｜ 安全写法副本{构建 rc=${N60_C2_MK},rc=${N60_S_RC},violations=${N60_S_V},checked=${N60_S_K}（期望 $((N60_R_K + 3))）,间接=${N60_S_I}} ｜ 探针{对照片 ${N60_S_I} vs 真值 ${N60_P_I},真值 rc=${N60_P_RC},移除后 ${N60_Q_I}/${N60_Q_RC}} ｜ fail-closed{父含 scripts=${N60_BSRC},rc=${N60_B_RC},violations=${N60_B_V},checked=${N60_B_K},扫描面缺失=${N60_B_ERR}}"
 fi
 if [ "${N60_BAD2}" -eq 0 ]; then
   rm -rf "${N60_T2}" 2>/dev/null || true
@@ -3187,7 +3194,7 @@ printf '\n===== %s：夹具＝先行赋值 + `rm /tmp/x; mkdir -p "$D/zz"`（变
 n64_case zz-i64-a1.sh 2 "D=\"${N60_L_HOME}\"" "rm /tmp/x; mkdir -p \"\$D/zz\""
 printf '        · 对照片（无注入）rc=%s violations=%s checked=%s ｜ 注入后 rc=%s violations=%s checked=%s（期望 %s）「间接」=%s 指名「zz-i64-a1.sh:2: 判据1b违规」=%s ｜ 反向转绿（删注入）rc=%s violations=%s checked=%s\n' \
   "${N64_B_RC}" "${N64_B_V}" "${N64_K0}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_K}" "$((N64_K0 + 1))" "${N64_P_I}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}" "${N64_Q_K}"
-if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq 15 ] &&
+if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq "${BASELINE_CHECKED}" ] &&
   [ "${N64_P_RC}" -eq 1 ] && [ "${N64_P_V}" -ge 1 ] && [ "${N64_P_I}" -ge 1 ] && [ "${N64_P_NM}" -ge 1 ] &&
   [ "${N64_P_K}" -eq "$((N64_K0 + 1))" ] &&
   [ "${N64_Q_RC}" -eq 0 ] && [ "${N64_Q_V}" -eq 0 ] && [ "${N64_Q_K}" -eq "${N64_K0}" ]; then
@@ -3370,7 +3377,7 @@ else
 fi
 
 # ---------------------------------------------------------------- TC-64-9（AC-4 反向·基线硬值）
-CASE="TC-64-9（AC-4 反向·本仓（无注入）violations=0/checked=15/rc=0 逐值硬断言 + 本组副本对照片同值）"
+CASE="TC-64-9（AC-4 反向·本仓（无注入）violations=0/checked=${BASELINE_CHECKED}/rc=0 逐值硬断言 + 本组副本对照片同值）"
 printf '\n===== %s =====\n' "${CASE}"
 N64_REPO_O=""
 N64_REPO_RC=0
@@ -3385,10 +3392,10 @@ n60_copy "${N64_C9}" || N64_MK9=$?
 n64_probe "${N64_C9}"
 printf '        · 本仓（无注入）rc=%s violations=%s checked=%s 「间接」=%s ｜ 本组副本对照片（无注入）构建 rc=%s rc=%s violations=%s checked=%s ⇒ 逐值%s（与 TC-I-2① 同口径；此处为本组**自包含**的必要对照）\n' \
   "${N64_REPO_RC}" "${N64_REPO_V}" "${N64_REPO_K}" "${N64_REPO_I}" "${N64_MK9}" "${N64_RC}" "${N64_V}" "${N64_K}" \
-  "$([ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq 15 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq 15 ] && printf '齐备' || printf '不齐备（见 FAIL）')"
-if [ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq 15 ] && [ "${N64_REPO_I}" -eq 0 ] &&
-  [ "${N64_MK9}" -eq 0 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq 15 ]; then
-  ok "${CASE}：本仓 rc=0/violations=0/checked=15/「间接」=0（逐值硬断言）且本组副本对照片同值（rc=0/violations=0/checked=${N64_K}）⇒ 本组新增用例未污染基线（AC-4 反向）"
+  "$([ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq "${BASELINE_CHECKED}" ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq "${BASELINE_CHECKED}" ] && printf '齐备' || printf '不齐备（见 FAIL）')"
+if [ "${N64_REPO_RC}" -eq 0 ] && [ "${N64_REPO_V}" -eq 0 ] && [ "${N64_REPO_K}" -eq "${BASELINE_CHECKED}" ] && [ "${N64_REPO_I}" -eq 0 ] &&
+  [ "${N64_MK9}" -eq 0 ] && [ "${N64_RC}" -eq 0 ] && [ "${N64_V}" -eq 0 ] && [ "${N64_K}" -eq "${BASELINE_CHECKED}" ]; then
+  ok "${CASE}：本仓 rc=0/violations=0/checked=${BASELINE_CHECKED}/「间接」=0（逐值硬断言）且本组副本对照片同值（rc=0/violations=0/checked=${N64_K}）⇒ 本组新增用例未污染基线（AC-4 反向）"
 else
   ko "${CASE} 失败 → 本仓{rc=${N64_REPO_RC},v=${N64_REPO_V},k=${N64_REPO_K},ind=${N64_REPO_I}} 副本{构建 rc=${N64_MK9},rc=${N64_RC},v=${N64_V},k=${N64_K}}"
 fi
@@ -3705,8 +3712,8 @@ printf '      TC-B-4/B-5（Issue #54 本地分支卫生：DoD 节内 `删除分�
 printf '      TC-N-1/N-2（Issue #53 报告落盘与自报条款：四锚 sed 区间关键词计数全部 ≥1；对照片恒 0 命中 ⇒ 探针有鉴别力；锚缺失/区间为空 ⇒ fail-closed 判 FAIL）\n'
 printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文件的自动格式化处置）：锚 A 区间 K7+K2-4+K3-3=13 词各 ≥1 且打印每词真实计数；对照片 0 命中 ⇒ 非恒真；AGENTS.global.md 反向 0 命中且同串在 workflow.md ≥1 ⇒ 有鉴别力；文件/锚缺失 ⇒ rc≠0 且打印「锚缺失」）\n'
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
-printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=15 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
-printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=15 逐值硬断言）\n'
+printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=基线值 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
+printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
