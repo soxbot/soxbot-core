@@ -1,0 +1,97 @@
+// proto/soxbot/v1/common.proto —— 公共枚举与数据结构（Issue #67 · TT-1 / Epic #3 §4.2）
+//
+// ★ 唯一真相源：`.proto` 是 shell 契约的**唯一**定义（ADR-005 决策 1）；绑定由构建期生成，产物不入库。
+// ★ 字段编号纪律（Issue #67 §4.3）：编号**只增不改**；删除字段必须同时 `reserved` **编号与名字**。
+//   本文件内 `reserved N to M;` 是**编号分配图**：把 M4/M1b 的扩展位显式圈出，避免未来撞号。
+syntax = "proto3";
+
+package soxbot.v1;
+
+// 错误码 —— **闭合枚举**（Issue #67 §4.2.2 的穷尽表：7 个码即全集）。
+//
+// 为什么首值（0）是 `EMPTY_FRAME` 而不是 `ERROR_CODE_UNSPECIFIED`：
+//   proto3 强制「首个枚举值必须为 0」。若引入 `UNSPECIFIED = 0`，枚举就多出**第三态**，
+//   与 §4.2.2「无第三态」/ 立案自查 #4「机械穷尽」相冲突（解码侧也无法写出"无 `_ =>` 兜底"的穷尽 match）。
+//   故 7 个码**原样**映射为 0..6；解码侧（TT-2）对 i32 上的未知取值一律映射为 `DECODE_ERROR`（见 TT-2/TT-4）。
+enum ErrorCode {
+  EMPTY_FRAME = 0;
+  FRAME_TOO_LARGE = 1;
+  TRUNCATED_FRAME = 2;
+  DECODE_ERROR = 3;
+  PROTOCOL_VERSION_MALFORMED = 4;
+  PROTOCOL_VERSION_MISMATCH = 5;
+  UNSUPPORTED = 6;
+}
+
+// Run 生命周期（`run.state.changed` 载荷）。非错误码枚举 ⇒ 保留 `UNSPECIFIED` 首值，
+// 避免"字段未设置"被静默当成某个**已实现**状态。
+enum RunStatus {
+  RUN_STATUS_UNSPECIFIED = 0;
+  RUN_STATUS_PENDING = 1;
+  RUN_STATUS_RUNNING = 2;
+  RUN_STATUS_SUCCEEDED = 3;
+  RUN_STATUS_FAILED = 4;
+  RUN_STATUS_CANCELLED = 5;
+}
+
+// 图节点种类（预留 ⑤：`Run`/`Node` 按图建模）。M1a 只产生单节点。
+enum NodeKind {
+  NODE_KIND_UNSPECIFIED = 0;
+  NODE_KIND_RUN = 1;
+  NODE_KIND_AGENT = 2;
+  NODE_KIND_TOOL = 3;
+}
+
+// `approval.answer` 的三种应答（Epic §4.2 消息集：`allow | deny | allow_session`）。
+//
+// 首值为 `UNSPECIFIED`（**不是** `ALLOW`）：proto3 下未设置 = 0，若把 0 定为 ALLOW，
+// 则"客户端忘了填"会等价于"批准"——这是审批语义里的**危险默认**。
+enum ApprovalDecision {
+  APPROVAL_DECISION_UNSPECIFIED = 0;
+  APPROVAL_DECISION_ALLOW = 1;
+  APPROVAL_DECISION_DENY = 2;
+  APPROVAL_DECISION_ALLOW_SESSION = 3;
+}
+
+// 预留 ①（Epic §4.2「`orchestration` 字段」）：多 agent 编排的**占位结构**。
+//
+// 设计取舍：做成 message（而非 string）⇒ M4 细化时**只增字段**，不必改动持有它的
+// `run.start` / `Run` 的字段编号，满足"免破坏性变更"。M1a **只定义不解释**（视为不透明）。
+message Orchestration {
+  // 编排模式标识；取值由 M4 定义，M1a 不校验、不分支。
+  string mode = 1;
+  reserved 2 to 15; // M4 扩展位
+}
+
+// 预留 ⑤（Epic §4.2「单节点图结构」/ Epic TC-F11-6）：`Run` 按**图**建模（节点 + 边 + 父子）。
+//
+// M1a 只会产生**单节点**，但结构上可挂边与父子 ⇒ M1b 无需重写任务模型。
+message Run {
+  string id = 1;
+  string goal = 2;
+  RunStatus status = 3;
+  repeated Node nodes = 4;
+  repeated Edge edges = 5;
+  // 预留 ①：与 `run.start.orchestration` 是**两个**独立预留位（Issue #67 §4.2.5 第 ① 行要求"各一"）。
+  Orchestration orchestration = 6;
+  reserved 7 to 15; // M1b/M4 扩展位
+}
+
+// 图节点。`parent_id` / `child_ids` 是**冗余但一致**的父子表示（便于单点渲染与向上回溯）；
+// 根节点的 `parent_id` 为空串。M1a：恰好 1 个节点、`child_ids` 为空。
+message Node {
+  string id = 1;
+  // 父节点 id；空串 = 根节点（**不设** `optional`，空串即"无父"）。
+  string parent_id = 2;
+  // 直接子节点 id 列表（与各子节点自己的 `parent_id` 互为反向边，由 T2 保证一致）。
+  repeated string child_ids = 3;
+  NodeKind kind = 4;
+  reserved 5 to 15; // M1b 扩展位
+}
+
+// 图的有向边（`nodes` + `edges` + 父子 = Epic §4.2 预留 ⑤ 的三要素）。
+message Edge {
+  string from = 1;
+  string to = 2;
+  reserved 3 to 15; // M1b 扩展位
+}

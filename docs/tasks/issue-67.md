@@ -5,7 +5,7 @@
 > **粒度例外（Epic 已登记）**：`>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否`
 > **ADR**：ADR-005（Protobuf 唯一真相源 / 长度前缀帧 / 显式降级或拒绝 / conformance 套件）
 
-- 状态：**S4 完成**（门禁基线已实测，等待 S5 实现）
+- 状态：**S4 完成**；**S5 进行中**（TT-1 已交付，待主 Agent 验收；证据见 §5.3）
 - 分支：`feat/67-protocol-t1`（**worktree** `/tmp/soxbot-67`；基线 `e25c192` = `main`）
 - 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
 
@@ -54,7 +54,7 @@ flowchart LR
 
 | Task | 内容 | 依赖 | 负责人 | 验收人 | 状态 | 产出 |
 |------|------|------|--------|--------|------|------|
-| TT-1 | `.proto`（envelope / 握手 / 会话 / Run / 审批 / 事件 / **预留 5 项**）+ `build.rs` + prost **精确锁定 `=0.14.4`** + **protoc 版本登记** | — | `coder` | 主 Agent | todo | `proto/soxbot/v1/*.proto` + 生成链 + 版本证据 |
+| TT-1 | `.proto`（envelope / 握手 / 会话 / Run / 审批 / 事件 / **预留 5 项**）+ `build.rs` + prost **精确锁定 `=0.14.4`** + **protoc 版本登记** | — | `coder` | 主 Agent | review | `proto/soxbot/v1/*.proto`（**4 个**）+ `crates/protocol/build.rs` + 版本证据（见 §5.3） |
 | TT-2 | 帧层：编码器 + **流式**解码器 + 错误码**闭合枚举** + 上限拒绝；**删除 `crates/protocol/src/lib.rs` 的 `#![allow(dead_code)]`** | TT-1 | `coder` | 主 Agent | todo | `crates/protocol/src/frame.rs` + 单测 |
 | TT-3 | 版本协商：**判定表** + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应 | TT-1 | `coder` | 主 Agent | todo | `crates/protocol/src/negotiate.rs` + 单测 |
 | TT-4 | conformance C-1~C-6 + **最小对端** | TT-2, TT-3 | `coder` | 主 Agent | todo | 目标 `crates/protocol/tests/conformance.rs`（目标名 `conformance`）+ 用例文件 **`tests/conformance/c-<n>-*.rs`（根，沿用 gate 既有约定）** + `crates/protocol/examples/loopback-server.rs` |
@@ -67,16 +67,20 @@ flowchart LR
 
 | AC | TC | 门禁类型 | 实现任务 | 状态 |
 |----|----|----------|----------|------|
-| AC-1 | TC-T1-1 | 单元 | TT-1 | todo |
+| AC-1 | TC-T1-1 | 单元 | TT-1 | in_progress |
 | AC-2 | TC-T1-2 / 3 / 4 | 单元 | TT-2 | todo |
 | AC-3 | TC-T1-5 / 6 | 单元 | TT-2 | todo |
 | AC-4 | TC-T1-7 / 8 / 9 / 10 | 协议一致性 / 单元 | TT-3, TT-4 | todo |
 | AC-5 | TC-T1-11 / 12 | 协议一致性 | TT-4 | todo |
-| AC-6 | TC-T1-13 / 14 / 15 | 单元 | TT-1, TT-2 | todo |
+| AC-6 | TC-T1-13 / 14 / 15 | 单元 | TT-1, TT-2 | in_progress |
 | AC-7 | TC-T1-16 / 17 | 协议一致性 | TT-4, TT-5 | todo |
 | AC-8 | TC-T1-18 | 覆盖率 | TT-7 | todo |
 | （仓库级守卫） | TC-T1-19 | 单元 | 全 | todo |
 | （证据，非 AC） | TC-T1-20 | 证据（非门禁） | TT-6 | todo |
+
+> **TT-1 交付后（2026-09-14，S5）的状态口径（防读作“全部完成”）**：
+> * **AC-1 = `in_progress`**：生成链已产出（`proto/soxbot/v1/*.proto` + `build.rs`），三要素（`.proto` 内容 hash / `prost=0.14.4` / `protoc libprotoc 36.0`）与**两次独立构建的 hash 对照**、变异测试已**手工实测落盘**（§5.3）；**未做**：把该对照固化为仓库内可复跑的机械用例（不自行扩大范围，归属建议交 S6 定案：TT-5 或 TT-7）。
+> * **AC-6 = `in_progress`**：**IDL 侧 5 项全部成立且已被 TC-T1-15 断言**（`orchestration` ×2 / `agent.*` ×3 / **无 `unknown` 陷阱** / `events.resume` / `Run`+`Node`+`Edge` 图）；**未做**：`seq` 严格 +1 的**机械检出**（TC-T1-13）与 `events.resume ⇒ UNSUPPORTED`（TC-T1-14）依赖帧层与协商层 ⇒ 属 **TT-2 / TT-3 / TT-4**。
 
 **Epic 级 TC 的承载（逐条，`issue-guide §7` 新约定要求）**：
 
@@ -114,6 +118,42 @@ flowchart LR
 | `drift` | **OK(13)** |
 | 性能证据（非判据） | 落盘 + S6 过目；超预算 ⇒ 登记 **Epic #3 风险行** |
 
+### 5.3 S5 · TT-1 实测证据（2026-09-14；worktree `/tmp/soxbot-67` @ `543b47e`，证据目录 `/tmp/tt1-evidence/`）
+
+**三要素（AC-1 要求的“跨机可复现的前提”）**：
+
+| 要素 | 实测值 | 命令 |
+|------|--------|------|
+| `protoc` | **`libprotoc 36.0`**；路径 `/opt/homebrew/bin/protoc` | `protoc --version` ｜ `command -v protoc` |
+| `prost` / `prost-build` | **`0.14.4` / `0.14.4`**（`Cargo.toml` 写 `=0.14.4`；`Cargo.lock` 解析值同） | `cargo tree -p soxbot-protocol` |
+| IDL 内容 hash | 4 个 `.proto` 各自 sha256（下表）+ 合并串 sha256 = `1f00c9a6be7a168aa1d21000bfe693a9e0f6b31281fe2376ae6def6af3b38b9e` | `shasum -a 256 proto/soxbot/v1/*.proto` |
+
+单个 `.proto` sha256：`client.proto` = `8ba38c90…`；`common.proto` = `7e9d8085…`；`envelope.proto` = `9781f70d…`；`server.proto` = `b1c73b72…`（全 64 位值见证据文件 `proto-hashes.txt`）。
+
+**门禁与判据（逐条命令 / rc / 输出）**：
+
+| 项 | 命令 | 结果 |
+|----|------|------|
+| 构建 | `cargo build -p soxbot-protocol` | **rc=0**（无 warning） |
+| 可复现（AC-1 雏形） | 两次**独立** `CARGO_TARGET_DIR=$(mktemp -d)` 构建 → dump `OUT_DIR/protobuf/*.rs` → sha256 逐一比对 | **两次相等**：`152fe9c33ec46ba59e96933cde6f5114e11a9c1ab1f59ebff59a19a1baa59ff0`（生成物 `soxbot.v1.rs`，1 个文件） |
+| 生成“是活的” | 改一处字段名 `client_id` → `client_id_renamed`（**同一** target dir 增量重建，验证 `cargo:rerun-if-changed`） | hash **变化**：`d5b371ab3625b2b448feaabe1071387dc753abab769bbbdfbb14a129391b95ee`；**改回后回到** `152fe9c3…` |
+| 单测/集成 | `cargo test --workspace` | **rc=0**（全绿） |
+| 单元门禁 | `bash scripts/gate.sh unit` | **rc=0** ｜ `GATE SUMMARY passed=1 failed=0 not_implemented=0` |
+| 格式 | `cargo fmt --all -- --check` | **rc=0**（rustfmt 1.9.0-stable） |
+| 依赖方向守卫 | `bash scripts/gate.sh ci-check` | **rc=0**（外部依赖 `prost`/`prost-build` 不参与内部白名单断言；`ALLOWED_INTERNAL_DEPS` 仍为空） |
+| **反常前置（反证）** | `PROTOC=/nonexistent/protoc cargo build -p soxbot-protocol` | **冷 target dir：rc=101**；**热 target dir：rc=101**（`rerun-if-env-changed=PROTOC` 生效）｜ panic 文本含安装命令（`brew install protobuf`） |
+
+**AC↔TC 证据（TT-1 范围内）**：
+
+| TC | 实现位置 | 证据 |
+|----|----------|------|
+| AC-1 / TC-T1-1 | `proto/soxbot/v1/*.proto` + `crates/protocol/build.rs` | 上表可复现三行（手工实测；**机械复跑脚本未入库**，见 §4 口径注） |
+| AC-6 / TC-T1-15（IDL 侧） | `crates/protocol/src/lib.rs::tests::tc_t1_15_*`（2 个用例） | `cargo test -p soxbot-protocol` ⇒ 4 passed（含预留 5 项逐项断言 + 错误码枚举**编译期**闭合证明 `error_code_name` 穷尽 match） |
+
+**错误码闭合的机械证明方式**：`proto` 侧 `ErrorCode` 为 **7 值**（`EMPTY_FRAME = 0` … `UNSUPPORTED = 6`，**不设** `UNSPECIFIED` 第三态）；Rust 侧 `pub const fn error_code_name(code: v1::ErrorCode)` 用**穷尽 `match`（无 `_ =>` 兜底）** 做名称映射 ⇒ 错误码增/删会在**编译期**失败。单一取舍（0 = `EMPTY_FRAME`）已登记于 §10。
+
+**生成物落点与覆盖率排除的对齐**：产物写 `OUT_DIR/protobuf/soxbot.v1.rs`（**不入库**）；子目录名 `protobuf` 使**已登记**的排除清单 ①（`scripts/coverage-ignore.txt` 的 `/protobuf/`）直接适用——**未新增**排除项。
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -147,6 +187,7 @@ flowchart LR
 | 2026-09-14 | S2c | **正文干净** ⇒ 准入 S3 | — |
 | 2026-09-14 | S3 + 标准回写 | 业主照准；`issue-guide §7` 登记 `TC-<Task>-<n>` 约定（真源 + sync + drift） | `e25c192` |
 | 2026-09-14 | **S4** | 建分支/worktree + 门禁基线实测 + 本文件 | 本次提交 |
+| 2026-09-14 | **S5 · TT-1** | IDL（4 个 `.proto`，含 **envelope + 全集消息 + 预留 5 项**）+ `build.rs` 生成链 + prost **精确锁定 `=0.14.4`** + **protoc 硬前置与三要素落盘**（§5.3） | 本次提交 |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
@@ -169,6 +210,14 @@ flowchart LR
 6. **`DRAIN` 等 Runtime 语义不在本 Issue**（T2）；本 Issue 的"最小对端"只是 conformance 的可判定出口；
 7. **`tests/perf_framing.rs` 为 crate 级证据**，与根 `tests/` 的 perf **门禁**（T11）不是同一物。
 
+### 10.1 TT-1 新增的取舍与残余（S5）
+
+8. **`ErrorCode` 首值 = `EMPTY_FRAME`（=0）**：proto3 强制枚举首值为 0。为满足 §4.2.2「闭合、无第三态」，**不引入** `UNSPECIFIED`；代价是「`Error.code` 未设置」与 `EMPTY_FRAME` **同值**——语义上二者均不应由 T2 产生/消费（帧层错误由 TT-2 的 `FrameError` 独立承载）。若 S6/评审不接受，**须改设计**（回到 8 值枚举）而不是在实现里堆兜底分支。
+9. **`orchestration` 做成 message（非 string）**：为实现「M4 免破坏性变更」，定义为占位结构 `Orchestration { mode }`，M4 细化只增字段；`run.start.orchestration` 与 `Run.orchestration` 是**两个**独立预留位（§4.2.5 第 ① 行要求“各一”）。
+10. **AC-1 的机械复跑脚本未入库**：本会话按任务口径**只采集证据**（§5.3）；把「两次独立构建 hash 相等 + 变异必变」固化为仓库内可复跑用例的归属（TT-5 / TT-7）**未自行决定**，交 S6 定案。
+11. **生成产物不入库 ⇒ 每台构建机都需 `protoc 36.0`**（已实测硬前置：`PROTOC=/nonexistent/protoc` ⇒ rc=101，冷/热 target dir 均然）；禁止 CI ⇒ 可复现性靠三要素（`.proto` hash + `prost 0.14.4` + `protoc 36.0`）登记。
+12. **`Warning` 消息为本 Issue 新增**（`Envelope.warning = 40`）：§4.2.3 要求 AcceptDegraded **必须**多一条 `warning` 事件，而 §4.2.4 的发布消息集未列该项 ⇒ 已按其要求补上（非扩大范围；若 S6 判为多余，可删字段 40 并 `reserved 40`）。
+
 ## 11. 评审 findings 处置记录（唯一真源）
 
 | 轮 | 编号 | 级别 | 处置 |
@@ -190,7 +239,7 @@ flowchart LR
 | 项 | 值 | 本 Issue 需要 | 结论 |
 |----|-----|---------------|------|
 | Rust | `rustc/cargo 1.96.0`（`rust-toolchain.toml` pin） | stable 编译 | ✅ 就位 |
-| **`protoc`** | `/opt/homebrew/bin/protoc`，**libprotoc 36.0** | **TT-1 硬前置**（prost-build 0.14.4 实测要求） | ✅ 就位（**须登记 + 随证据落盘**） |
+| **`protoc`** | `/opt/homebrew/bin/protoc`，**libprotoc 36.0** | **TT-1 硬前置**（prost-build 0.14.4 实测要求） | ✅ 就位（**S5 已实测并登记**：§5.3 三要素 + 冷/热 target dir 均为 rc=101 的反证） |
 | **固定日期 nightly** | **未安装** | TT-7（分支覆盖率 ≥90%） | ⚠️ **本 Issue 新增前置**：安装并登记（**不动** `rust-toolchain.toml`） |
 | `cargo-llvm-cov` | 0.9.0 | TT-7 | ✅ 就位 |
 | 系统 | macOS 26.6.2 / Apple M5 Max / 18 核 | 性能证据 | ✅ 就位 |
@@ -198,9 +247,10 @@ flowchart LR
 
 ## 13. 关键坐标（供 S5 / S6 引用）
 
-- IDL：`proto/soxbot/v1/*.proto`（新建）；生成链：`crates/protocol/build.rs`（新建，产物入 `OUT_DIR`、**不入库**）
+- IDL：`proto/soxbot/v1/*.proto`（新建，**已交付 4 个**：`envelope` / `client` / `server` / `common`）；单一 package `soxbot.v1` ⇒ prost-build 合并为**单个**生成物
+- 生成链：`crates/protocol/build.rs`（新建；产物入 `OUT_DIR/protobuf/`、**不入库**；`protoc` 为构建期硬前置）
 - 帧层：`crates/protocol/src/frame.rs`（新建）；协商：`crates/protocol/src/negotiate.rs`（新建）
-- 既有起点：`crates/protocol/src/lib.rs`（33 行；含 `ALLOWED_INTERNAL_DEPS: [&str; 0]` 契约 + `#![allow(dead_code)]` **须在 TT-2 删除**）
+- 既有起点：`crates/protocol/src/lib.rs`（**33 → 230 行**：仅新增 `pub mod v1`（`include!` 生成绑定）+ `error_code_name`（穷尽映射）+ TC-T1-15 用例×2；`ALLOWED_INTERNAL_DEPS: [&str; 0]` 契约不变；`#![allow(dead_code)]` **仍保留**）
 - conformance：目标 `crates/protocol/tests/conformance.rs`；用例文件 `tests/conformance/c-<n>-*.rs`（**根**）
 - 最小对端：`crates/protocol/examples/loopback-server.rs`
 - 性能证据：`crates/protocol/tests/perf_framing.rs`

@@ -1,0 +1,62 @@
+// proto/soxbot/v1/envelope.proto —— **唯一信封**（Issue #67 · TT-1 / Epic #3 §4.2）
+//
+// 一帧 = 一个 `Envelope`（帧格式 = `[u32 BE length][protobuf payload]`，Issue #67 §4.2.1）。
+// 本文件是 IDL 的**根**：客户端/服务端两侧消息全部经 `oneof body` 承载。
+syntax = "proto3";
+
+package soxbot.v1;
+
+import "soxbot/v1/client.proto";
+import "soxbot/v1/server.proto";
+
+// 唯一信封。
+//
+// ★ 未知 body 的语义（Epic §4.2 预留 ③ / ADR-005 决策 6）：未来版本新增的 `oneof` 成员，
+//   在当前版本解码后表现为 `body` **未设置**（`None`）——**不报错**，客户端**忽略该帧并继续**。
+//   故本 IDL **刻意不设** `unknown` / `bytes` / `Any` **兜底成员**：兜底成员会把"未知"变成
+//   "已知的第三态"，反而掩盖未知语义、并诱使实现产生 `_ =>` 兜底分支（立案自查 #4 禁止）。
+message Envelope {
+  // 服务端**事件流**单调序号（严格 +1；缺口可机械检出 —— Issue #67 TC-T1-13）。
+  // 客户端请求可为 0（请求不参与事件流序号空间）。
+  uint64 seq = 1;
+
+  // 消息体：恒为下述成员之一（一帧一消息；M1a 不做压缩、不做多路复用）。
+  oneof body {
+    // ── 客户端 → 服务端：10..19（奇偶与方向分组，见 reserved 块）──
+    Handshake handshake = 10; // 版本 + 能力协商
+    SessionCreate session_create = 11;
+    SessionList session_list = 12;
+    SessionGet session_get = 13;
+    SessionResume session_resume = 14;
+    RunStart run_start = 15; // 自然语言即 Run（含预留 ① `orchestration`）
+    RunCancel run_cancel = 16;
+    ApprovalAnswer approval_answer = 17;
+    DebugTasks debug_tasks = 18; // 活动任务计数
+    EventsResume events_resume = 19; // 预留 ④：M1a 收到即回 `UNSUPPORTED`
+
+    // ── 服务端 → 客户端：30..40 ──
+    HandshakeAck handshake_ack = 30;
+    HandshakeRejected handshake_rejected = 31;
+    SessionMessageDelta session_message_delta = 32;
+    ToolCallStarted tool_call_started = 33;
+    ToolCallFinished tool_call_finished = 34;
+    ApprovalRequested approval_requested = 35;
+    RunStateChanged run_state_changed = 36;
+    ArtifactCreated artifact_created = 37;
+    BudgetUpdated budget_updated = 38;
+    Error error = 39;
+    Warning warning = 40; // AcceptDegraded 的非静默提示（§4.2.3 / 图 4-2）
+
+    // ── 预留 ②：agent.* 事件（M4；M1a 只定义不产生）：50..52 ──
+    AgentSpawned agent_spawned = 50;
+    AgentMessage agent_message = 51;
+    AgentCompleted agent_completed = 52;
+  }
+
+  // 编号分配图（只增不改；下列区间**永不复用**）：
+  reserved 2 to 9;    // `seq` 之后、请求区之前的预留位
+  reserved 20 to 29;  // 客户端方向预留位
+  reserved 41 to 49;  // 服务端方向预留位
+  reserved 53 to 59;  // `agent.*` 之后的预留位
+  reserved 60 to 99;  // 未来事件预留位
+}

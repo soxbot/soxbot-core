@@ -1,0 +1,144 @@
+// proto/soxbot/v1/server.proto —— 服务端 → 客户端 消息负载（Issue #67 · TT-1 / Epic #3 §4.2）
+//
+// ★ 本文件**只定义结构**；语义实现归 T2/T6/T10（Issue #67 §4.2.4）。
+// ★ 字段编号只增不改；删除须 `reserved` 编号 + 名字。
+syntax = "proto3";
+
+package soxbot.v1;
+
+import "soxbot/v1/common.proto";
+
+// 握手成功应答（Accept / AcceptDegraded 共用同一形态；`degraded` 区分，**响应形态唯一**）。
+message HandshakeAck {
+  // true ⇔ AcceptDegraded（major 等、minor 不等）：服务端**必须**另发一条 `Warning`（不得静默）。
+  bool degraded = 1;
+  // `degraded=true` 时的可操作原因（`degraded=false` 时为空串）。
+  string reason = 2;
+  string runtime_id = 3;
+  // 会话有效能力 = 客户端声明 ∩ 服务端支持（**排序去重**后进应答；T2/T3 保证）。
+  repeated string capabilities = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// 握手拒绝（Reject；`major` 不等 **或** 版本串畸形 —— 两者**同构**，Issue #67 §4.2.3）。
+message HandshakeRejected {
+  // 取值仅三选：`PROTOCOL_VERSION_MISMATCH`（major 不等）/ `PROTOCOL_VERSION_MALFORMED`（畸形）
+  // / `UNSUPPORTED`（保留给未来"服务端不支持该能力"的显式拒绝）。
+  ErrorCode code = 1;
+  // 原样回显客户端版本串（畸形时亦回显，便于定位）。
+  string client_version = 2;
+  string server_version = 3;
+  // **可操作**提示（须含双方版本字符串）。
+  string hint = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// 流式文本增量。
+message SessionMessageDelta {
+  string session_id = 1;
+  string run_id = 2;
+  string message_id = 3;
+  // 增量片段（非全量）。
+  string text = 4;
+  // 该消息是否结束。
+  bool done = 5;
+  reserved 6 to 15; // 扩展位
+}
+
+// 工具调用开始。
+message ToolCallStarted {
+  string run_id = 1;
+  string call_id = 2;
+  string tool = 3;
+  // 参数以 JSON 字符串承载（工具 schema 不在协议层，避免协议随工具演化）。
+  string args_json = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// 工具调用结束。
+message ToolCallFinished {
+  string call_id = 1;
+  bool ok = 2;
+  string result_json = 3;
+  // `ok=false` 时的错误说明（`ok=true` 时为空串）。
+  string error = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// 审批请求（应答由客户端发 `ApprovalAnswer`）。
+message ApprovalRequested {
+  string approval_id = 1;
+  string run_id = 2;
+  string tool = 3;
+  string summary = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// Run 状态变化。
+message RunStateChanged {
+  string run_id = 1;
+  RunStatus status = 2;
+  string detail = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// 产物产生。
+message ArtifactCreated {
+  string artifact_id = 1;
+  string run_id = 2;
+  string path = 3;
+  string media_type = 4;
+  uint64 bytes = 5;
+  reserved 6 to 15; // 扩展位
+}
+
+// 预算更新。
+message BudgetUpdated {
+  string run_id = 1;
+  uint64 tokens_used = 2;
+  uint64 tokens_limit = 3;
+  // 微美元（整数，避免浮点漂移）。
+  uint64 cost_micros = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// 结构化错误（**非致命**码如 `DECODE_ERROR` / `UNSUPPORTED` 之后连接继续，见 §4.2.2 的"致命"列）。
+message Error {
+  ErrorCode code = 1;
+  string message = 2;
+  string detail = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// AcceptDegraded 的**非静默**提示（Issue #67 §4.2.3 / 图 4-2：降级分支必须多一条 warning 事件）。
+message Warning {
+  string message = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 预留 ②（Epic §4.2「`agent.*` 事件类型」）：M4 多 agent 编排；M1a **只定义、不产生**
+// （M1a 只会出现单个 agent）。"透传"指这些**已定义**事件的转发，与 AC-5 的**未知**字段/事件被忽略不是同一件事。
+// ─────────────────────────────────────────────────────────────────────────────
+
+message AgentSpawned {
+  string agent_id = 1;
+  // 空串 = 根 agent。
+  string parent_agent_id = 2;
+  string role = 3;
+  string goal = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+message AgentMessage {
+  string agent_id = 1;
+  string text = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+message AgentCompleted {
+  string agent_id = 1;
+  bool ok = 2;
+  string summary = 3;
+  reserved 4 to 15; // 扩展位
+}
