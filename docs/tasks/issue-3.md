@@ -77,7 +77,7 @@ flowchart LR
 | ------ | ------ | ------ | ------ | -------- | -------- | ---------- | ---------- | ------ | ------ |
 | T0a | workspace 与 crate 骨架 + 门禁基础设施 | — | done | 主 Agent | 主 Agent（已闭：S6 由 #4 承载，评级 A） | **[#4](https://github.com/soxbot/soxbot-core/issues/4)** | — | 可编译 workspace + 门禁脚本 | critical: true |
 | T0b | ★ 会话状态内存模型 ADR | T0a | done | 主 Agent | 独立评审（业主 / 第二方） | **[#6](https://github.com/soxbot/soxbot-core/issues/6)** | — | 新 ADR + 原型证据 | critical: true |
-| T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 1） | — | `protocol` crate + C-1~C-6 + 固定日期 nightly 的安装与版本记录（**仅覆盖率门禁**使用） | 粒度例外：>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否 |
+| T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | in_progress | 主 Agent | 主 Agent | **[#67](https://github.com/soxbot/soxbot-core/issues/67)** | — | `protocol` crate + C-1~C-6 + 固定日期 nightly 的安装与版本记录（**仅覆盖率门禁**使用） | 粒度例外：>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否 |
 | T2 | Runtime：生命周期、单实例、**IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）**、stale 判定、attach 重试、日志、恢复语义 | T1 | blocked | 主 Agent | 主 Agent | 待建（波次 1） | — | `runtime` crate | 粒度例外：>1 次 coder 会话；理由=生命周期与单实例、IPC 事件分发、会话级队列与全局信号量三块强耦合；是否在波次内再拆=否 |
 | T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a, T0b | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/session` | critical: true |
 | T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/prompt` | critical: true |
@@ -273,10 +273,26 @@ flowchart LR
 | ---- | ----- |
 | 系统 | macOS 26.6.2（M5 Max / 18 核 / 128GB） |
 | Rust | rustc / cargo 1.96.0 |
-| 其他 | Xcode 26.6 / Swift 6.3.3 / Homebrew 6.0.21 |
+| 其他 | Xcode 26.6 / Swift 6.3.3 / Homebrew 6.0.21 —— ⚠️ **2026-09-14 重核发现不准**（当前仅 CommandLineTools，见 §12.1） |
 | **本地推理栈** | **llama.cpp 0.3.0**（`/opt/homebrew/bin/llama-server` 等全套） |
 | **本地模型** | `~/models/Qwen3.6-35B-Claude-4.7/Qwen3.6-35B-A3B-Claude-4.7-Opus-Reasoning-Distilled.Q5_K_M.gguf` |
 | **云 provider** | **jingyuan**（`JINGYUAN_API_KEY` 已设置，经 `$ENV_VAR` 注入） |
 | 凭据策略 | M1a 仅 `$ENV_VAR`（禁明文，R13）；keychain → M1b |
 | 已有 | Developer ID 证书（`OneDotNet LtD (3P689D2R6H)`）；公证凭据缺失（不影响本期） |
 | **本 Issue 新增前置** | **无**——本地栈与模型已就位、云 key 已设置，无需新装任何东西 |
+
+### 12.1 重核（2026-09-14；Epic #3 S0 要求"S4 前须重核 §12"）
+
+| 项 | §12（2026-09-13） | **今日实测（2026-09-14）** | 判定 |
+| ---- | ---- | ---- | ---- |
+| 系统 | macOS 26.6.2 / M5 Max / 18 核 | 26.6.2 / Apple M5 Max / 18 核 | ✅ 一致 |
+| Rust | 1.96.0 | rustc/cargo 1.96.0；rust-toolchain.toml pin 1.96.0 + rustfmt/clippy/llvm-tools-preview | ✅ 一致（且已 pin） |
+| **Xcode** | Xcode 26.6 / Swift 6.3.3 | **xcode-select -p = /Library/Developer/CommandLineTools；xcodebuild 报 "requires Xcode"** | ⚠️ **§12 不准**（仅 CLT）：**M1a 无影响**（纯 Rust，无 Swift 目标）；**M2 起（原生 UI）必须补装 Xcode** |
+| 本地推理栈 | llama.cpp 0.3.0 | ✅ /opt/homebrew/bin/llama-server → Cellar/llama.cpp/0.3.0 | ✅ 一致 |
+| 本地模型 | ~/models/Qwen3.6-35B-….Q5_K_M.gguf | ✅ 存在（**23 GB**） | ✅ 一致 |
+| 云 provider | jingyuan（key 已设） | ✅ JINGYUAN_API_KEY 已设（68 字符） | ✅ 一致 |
+| **固定日期 nightly** | §12 未记录 | **未安装**（rustup 仅 stable/1.96.0）；cargo-llvm-cov 已装 | ⚠️ **分支覆盖率门禁（≥90 百分比）的硬前置** ⇒ 列为 **T1 交付项**（Epic §3 T1 行原文已含"固定日期 nightly 的安装与版本记录"） |
+| 仓库起点 | — | workspace 6 crate（13 个 .rs / 439 行骨架）；tests/ 仅占位 README；gate.sh **9 项**（EXPECTED_GATE_COUNT=9 自校验）；drift OK | ✅ T1/T2 起点就绪 |
+
+**⇒ 结论**：**无阻塞项**；两处需订正（Xcode、nightly），其中 nightly 已并入 **T1 的交付范围**（见 Issue #67 §9）。
+
