@@ -295,4 +295,3 @@ flowchart LR
 | 仓库起点 | — | workspace 6 crate（13 个 .rs / 439 行骨架）；tests/ 仅占位 README；gate.sh **9 项**（EXPECTED_GATE_COUNT=9 自校验）；drift OK | ✅ T1/T2 起点就绪 |
 
 **⇒ 结论**：**无阻塞项**；两处需订正（Xcode、nightly），其中 nightly 已并入 **T1 的交付范围**（见 Issue #67 §9）。
-
