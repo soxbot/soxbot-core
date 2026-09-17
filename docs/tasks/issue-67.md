@@ -255,3 +255,27 @@ flowchart LR
 - 最小对端：`crates/protocol/examples/loopback-server.rs`
 - 性能证据：`crates/protocol/tests/perf_framing.rs`
 - 门禁改动点：`scripts/gate.sh` 的 `probe_conformance()`（**路径判据不改**）/ `run_conformance()`（已是 `cargo test --workspace --test conformance`）
+
+## 14. 主 Agent 独立复核（S5 · TT-1；**不复用实现者转述**）
+
+| 复核项 | 命令（在 `/tmp/soxbot-67`） | 结果 |
+|--------|------------------------------|------|
+| 提交范围 | `git show --stat 52c8cf2` | ✅ **9 files, +1106/−8**，与实现者所述一致；`Cargo.lock` 亦在列 |
+| 生成物不入库 | `git ls-files \| grep -c 'protobuf\|\.pb\.rs'` | ✅ **0** |
+| 契约未被破坏 | `grep -c 'allow(dead_code)'` / `ALLOWED_INTERNAL_DEPS: [&str; 0]` | ✅ 各 **1**（保留）；标准映射面被改 **0**、`scripts/` 被改 **0** |
+| **AC-1 雏形（★关键）** | 两次 `CARGO_TARGET_DIR=$(mktemp -d) cargo build -p soxbot-protocol` → `shasum -a 256` | ✅ **两值相等 `152fe9c33ec46ba5…`**，且与实现者报告**逐字一致** |
+| **protoc 反证** | `PROTOC=/nonexistent/protoc cargo build`（rc 取自命令本身） | ✅ **rc=101** |
+| `build.rs` 无 `unwrap()` | `grep -nE '\.(unwrap\|expect)\('` | ✅ **0**（唯一命中在**文档注释** L9）；`panic!` 路径在 L19（可操作提示） |
+| 预留 5 项在 IDL | `grep -rl` 逐项 | ✅ `orchestration`（3 文件）/ `agent.*`（envelope）/ `events.resume`+`since_seq` / `parent_id`+`child_ids`+`Edge` |
+| 错误码闭合 | `sed -n '/enum ErrorCode/,/^}/p'` | ✅ **恰 7 值**（`EMPTY_FRAME=0` … `UNSUPPORTED=6`） |
+| 单测 / 门禁 | `cargo test -p soxbot-protocol` ｜ `gate.sh unit` | ✅ **4 passed / 0 failed** ｜ `GATE SUMMARY passed=1 failed=0 not_implemented=0` |
+
+**⇒ 结论**：TT-1 的**关键断言（AC-1 雏形 hash、protoc 硬前置、契约未破坏）经独立复跑全部成立**；实现者报告**未见夸大**。
+
+## 15. S5 期设计裁定（主 Agent；需 S6/S7 复核）
+
+| # | 事项 | 裁定 | 理由 |
+|---|------|------|------|
+| **D-1** | `ErrorCode code` 的 proto3 隐式 0 默认 ⇒ "缺失" 与 `EMPTY_FRAME` 在线上**不可区分** | **改为 `optional`（显式存在性）**；保持枚举**闭合 7 值**；规则：`None` ⇒ **协议错误**（`DECODE_ERROR` 语义），**不得**按真实码处理 | 隐式 0 会**静默**把"缺失"别名成真实码（违反"不静默"）；`optional` 给出存在性且**不新增第 8 值**（"闭合"与"无第三态"同时成立）。已同步 Issue 正文 **v4** |
+| **D-2** | `orchestration` 做成 message（`Orchestration{mode}`）而非标量 | **接受** | M4 多 agent 编排免破坏性变更（与 Epic §4.2 预留 ① 的目的吻合） |
+| **D-3** | 新增 `Warning` 消息 + `Envelope.warning = 40`（Epic §4.2 消息集未列） | **接受**（并已把 `warning` **补列**进 Issue §4.2.4） | §4.2.3 与图 4-2 **要求** AcceptDegraded 必发 `warning` ⇒ 属 Issue 文档缺口，非实现越界 |
