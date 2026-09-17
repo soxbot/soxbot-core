@@ -23,7 +23,7 @@
 
 | 字段 | 编号 | 语义 |
 |---|---|---|
-| `seq` | 1 | 服务端**事件流**单调序号（严格 +1；缺口可机械检出）；**客户端请求可为 0**（请求不参与事件流序号空间） |
+| `seq` | 1 | 服务端**事件流**单调序号（严格 +1；缺口可机械检出）；**客户端请求可为 0**（请求不参与事件流序号空间）；**起始值 = 1**（`EventSeq::FIRST = 1`）；**所有服务端事件（含 `Error` / `Warning`）均占用 `seq`** ⇒ 事件流连续，不因错误而跳号 |
 | `oneof body` | 10–19 / 30–40 / 50–52 | 见下节消息表 |
 
 **编号分配图（只增不改；下列区间永不复用）**
@@ -44,17 +44,19 @@
 
 ### 3.1 客户端 → 服务端
 
+> **字段要点为摘要**：**完整字段与编号以 `.proto` 为准**（下表用于评审与客户端实现的快速对照）。
+
 | 编号 | 消息 | 字段要点 | 语义实现于 |
 |---|---|---|---|
 | 10 | `Handshake` | `protocol_version`、`client_id`、`capabilities` | T1（协商）/ T2 |
-| 11 | `SessionCreate` | — | T3 |
-| 12 | `SessionList` | — | T3 |
+| 11 | `SessionCreate` | `session_id`、`title` | T3 |
+| 12 | `SessionList` | `include_archived` | T3 |
 | 13 | `SessionGet` | — | T3 |
 | 14 | `SessionResume` | — | T3 |
 | 15 | `RunStart` | `goal`、**`orchestration`（预留 ①）** | T12 |
-| 16 | `RunCancel` | — | T12（级联） |
-| 17 | `ApprovalAnswer` | `decision` ∈ {ALLOW, DENY, ALLOW_SESSION} | T8 |
-| 18 | `DebugTasks` | — | T2（**活动任务计数** = AC-2/AC-11 的机械判定依据） |
+| 16 | `RunCancel` | `run_id` | T12（级联） |
+| 17 | `ApprovalAnswer` | `approval_id`、`decision` ∈ {ALLOW, DENY, ALLOW_SESSION} | T8 |
+| 18 | `DebugTasks` | `run_id` | T2（**活动任务计数** = AC-2/AC-11 的机械判定依据） |
 | 19 | `EventsResume` | `since_seq`（**预留 ④**） | M7；**M1a 收到即回 `UNSUPPORTED`**（非致命） |
 
 ### 3.2 服务端 → 客户端
@@ -63,7 +65,7 @@
 |---|---|---|---|
 | 30 | `HandshakeAck` | `degraded`、`reason`、`runtime_id`、`capabilities` | T1 / T2 |
 | 31 | `HandshakeRejected` | **`optional ErrorCode code`**、`client_version`、`server_version`、`hint` | T1 |
-| 32 | `SessionMessageDelta` | 流式增量 | T2 / T7 |
+| 32 | `SessionMessageDelta` | `session_id` / `run_id` / `message_id` / `text` / `done` | T2 / T7 |
 | 33 | `ToolCallStarted` | 工具名 + 参数（**可能含路径/命令 ⇒ 日志脱敏**） | T6 |
 | 34 | `ToolCallFinished` | 结果/错误 | T6 |
 | 35 | `ApprovalRequested` | 待批动作 | T8 |
@@ -86,10 +88,11 @@
 | 核对项 | 结果 |
 |---|---|
 | Epic §4.2 客户端→服务端 9 类（`handshake` / `session.*`×4 / `run.start` / `run.cancel` / `approval.answer` / `debug.tasks`） | ✅ **全部落地**（编号 10–18；`session.*` 拆为 4 条独立消息） |
-| Epic §4.2 服务端→客户端 9 类（`session.message.delta` / `tool.call.*`×2 / `approval.requested` / `run.state.changed` / `artifact.created` / `budget.updated` / `error` + 握手应答） | ✅ **全部落地**（编号 30–39） |
-| **预留 5 项** | ✅ ①`orchestration`（`RunStart.orchestration` + `Run.orchestration`）②`agent.*`（50–52）③未知事件语义（§2 兜底成员说明 + conformance C-4）④`events.resume`（19）+ 事件 `seq`（1）⑤`Run`/`Node`/`Edge` 图结构（§6） |
+| Epic §4.2 服务端→客户端 9 类（`session.message.delta` / `tool.call.*`×2 / `approval.requested` / `run.state.changed` / `artifact.created` / `budget.updated` / `error` + 握手应答） | ✅ **全部落地**（编号 30–39；**其中「握手应答」= `HandshakeAck`(30) + `HandshakeRejected`(31) 两条**，客户端侧 `session.*` 已注拆 4 条） |
+| **预留 5 项** | ✅ ①`orchestration`（`RunStart.orchestration` + `Run.orchestration`）②`agent.*`（50–52）③未知事件语义（§2 兜底成员说明 + conformance C-4；**注**：Epic 原文字面为「忽略并**透传**」——本协议语义是**忽略且不保留**，「透传」一词**只用于已定义事件**，见 §7）④`events.resume`（19）+ 事件 `seq`（1）⑤`Run`/`Node`/`Edge` 图结构（§6） |
 | **差异 D-1（新增消息）** | ➕ `Warning`（编号 40）：**必需的补充** —— Epic §4.2.3 与图 4-2 要求 `AcceptDegraded` 必发一条 `warning` 事件，而 §4.2.4 的消息表**未列**。已在 Issue #67 正文 **v4** 显式补列并登记。 |
 | **差异 D-2（枚举风格不对称）** | `ErrorCode` **无 `UNSPECIFIED`**（0 = `EMPTY_FRAME`），而 `RunStatus` / `NodeKind` / `ApprovalDecision` **均有 `*_UNSPECIFIED = 0`**。**理由**：`ErrorCode` 的"**闭合 7 值**"是 Issue #67 §4.2.2 的成文契约（且其"未设置"语义由 **`optional` 显式存在性**承担，避免引入第 8 个值）；其余三者为 proto3 惯例。**属有意不对称，已登记备评审挑战。** |
+| **差异 D-3（字段重定位）** | Epic §4.2「握手（**必含**）：`protocol_version`、`runtime_id`、`capabilities`」，而 IDL 的 `Handshake` 为 `protocol_version` / `capabilities` / **`client_id`**（**无 `runtime_id`**）—— **`runtime_id` 移至 `HandshakeAck.runtime_id`**。**属有意的重定位，非遗漏**：客户端在握手前**无法预知**服务端 id，须由服务端在同一应答中给出；客户端以 `client_id` 自标识（Issue #67 §4.2.3 裁定）。 |
 | 行为侧一致性 | ✅ C-1~C-6 六条 conformance 全绿（含 C-3 未知字段被忽略、C-4 未知事件被忽略且连接不断）；`Probe` 判据与执行集合一致（TT-4/AC-7） |
 
 ## 5. 枚举
@@ -130,11 +133,11 @@ erDiagram
 |---|---|---|---|
 | 不等 | （任意） | **Reject** | `HandshakeRejected{code=PROTOCOL_VERSION_MISMATCH, client_version, server_version, hint}` 后**关连接** |
 | 相等 | 相等 | **Accept** | `HandshakeAck{degraded=false, runtime_id, capabilities}` |
-| 相等 | 不等 | **AcceptDegraded** | `HandshakeAck{degraded=true, reason, …}` + **一条 `Warning` 事件** |
+| 相等 | 不等 | **AcceptDegraded** | `HandshakeAck{degraded=true, reason, …}` + **一条 `Warning` 事件（该 `Warning` 必为该连接 `HandshakeAck` 之后的下一事件）** |
 
 - 版本串解析规则：**`^\d+\.\d+$`**（两段十进制）；**畸形** ⇒ `PROTOCOL_VERSION_MALFORMED`，其响应**与 Reject 结构同构**（仅 `code` 不同）⇒ 响应形态唯一。
 - **已知宽松边界**：规则字面**允许前导零** ⇒ `"01.0"` 与 `"1.0"` **数值等价** ⇒ 判为 **Accept**（**不是**畸形、**不是** Reject）。理由：避免"字符串不等但语义相等"的**假拒绝**；结果仍**确定唯一**。若 M2+ 跨语言客户端需要严格口径（拒绝前导零）⇒ **另立 Issue 收紧**。
-- `capabilities`：字符串集合；有效能力 = 客户端声明 **∩** 服务端支持（**排序去重**后进应答）；**未知/缺失能力不导致拒绝**（M1a 无"必需能力"概念）。
+- `capabilities`：字符串集合；有效能力 = 客户端声明 **∩** 服务端支持（**排序去重**后进应答）；**未知/缺失能力不导致拒绝**（M1a 无"必需能力"概念）。**M1a 不固定能力名集合**（客户端可声明任意字符串，服务端以自身支持清单作答）⇒ 规范化能力名与清单登记 **归 T2/M2**（本 Issue 只定义**协商语义**，不定义清单）。
 
 **演进规则（proto3）**
 
@@ -168,4 +171,5 @@ erDiagram
 1. **改 `.proto`** ⇒ 同步本文件（编号分配图 + 消息表 + 一致性核对表）；
 2. **Schema 变更**（含新增消息/字段/枚举值）**必须**在对应 Issue 中声明并经 `issue-reviewer` 评审（[`docs/schema/README.md`](../README.md) 硬性要求 2）；
 3. **破坏性变更**（删字段、改类型/语义）**必须**提供迁移与回滚说明（本条同 2；M1a 尚无持久化数据，等效迁移 = `PROTOCOL_VERSION` 与 `.proto` 包名同步推进）；
+5. **硬性要求 ⑤（索引/约束变更的性能影响）对本 Schema 判定为 N/A**：消息 Schema 不涉及数据库索引/约束；其性能面由**帧上限（4 MiB 定值）+ conformance C-5/C-6 + 性能证据**（Issue #67 §4.6-B）覆盖。
 4. 生成绑定**不入库**（`build.rs` + `prost` 写入 `OUT_DIR`）；构建前置 **`protoc`**（本机 `libprotoc 36.0`）与依赖版本 **精确锁定**（`prost`/`prost-build` `=0.14.4`）——三者（`.proto` 内容 hash + prost 版 + `protoc --version`）须随生成证据落盘（Issue #67 AC-1）。
