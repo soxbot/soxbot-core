@@ -646,3 +646,42 @@ cargo test -p soxbot-protocol --examples
 ### 17.3 运维注记（实现者发现，**非门禁缺陷**）
 
 - `cargo llvm-cov` 的 `--ignore-filename-regex` **末尾多一个 `|`** 会**静默取消排除**（匹配空串）；`scripts/gate.sh` 已正确剥离 ⇒ **属运维注记**，TT-7（覆盖率）作业时须注意。
+
+## 18. 主 Agent 独立复核（S5 · TT-4）+ 新发现（负例套件 6 条断言失效）
+
+### 18.1 复核（亲跑）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 提交范围 | `git show --stat 51bfdbf 8e5a359` | ✅ 8 新增文件（`tests/conformance/c-1..c-6`、目标 `conformance.rs`、对端 `loopback-server.rs`）+ 任务文档；**`scripts/**` 与标准面改动 = 0** |
+| 6 个用例文件存在 | `find tests/conformance -name 'c-<n>-*.rs'` | ✅ 1–6 **各 1 个**（`probe_conformance()` 的判据满足） |
+| **★反假绿（执行性证明）** | 我向 `c1::run` **注入 `Err`** ⇒ `cargo test --workspace --test conformance` | ✅ **rc=101**，失败点 = `c1::tc_t1_7_...FAILED` + `tc_t1_16_conformance_summary FAILED` ⇒ **根用例文件确被真实 include/执行**（还原后 rc=0） |
+| 汇总行非硬编码 | 读 `conformance.rs:131-135` | ✅ `format!("...passed={passed} failed={}", failures.len())` + **`assert!(failures.is_empty())`** ⇒ **算出来的**，且失败**必然**使目标失败 |
+| 门禁 | `bash scripts/gate.sh conformance > log; rc=$?` | ✅ **rc=0** ｜ `CONFORMANCE SUMMARY passed=6 failed=0` + `[PASS] conformance` + `passed=1 failed=0 not_implemented=0` |
+
+### 18.2 ★新发现：T1 落地使 `scripts/negative-tests.sh` **6 条断言失效**（实现者上报 4 条；实测 **6** 条）
+
+**我的实测**：`bash scripts/negative-tests.sh`（干净树）⇒ **rc=1**、**`NEGATIVE TESTS SUMMARY passed=142 failed=6 skipped=0`**（S4 基线为 `142/0/0`）。
+
+| 用例 | 失败断言 | 成因 |
+|---|---|---|
+| `TC-AC3-2` | `passed` 期望 `[6]` 实际 `[5]`；`not_implemented` 期望 `[2]` 实际 `[3]` | 该用例用 `stub_gate` 改写 `gate.sh` 后跑 `gate.sh all`，**期望数字写死了 T1 之前的门禁分期** |
+| `TC-AC3-2-S1`（补充） | `passed` 期望 `[0]` 实际 `[1]`（另 3 条同理） | 该用例意图 = "**probe 恒真 + 执行体真实失败 ⇒ 计为 `failed`**"；T0a 期靠"conformance 用例文件不存在 ⇒ run 必然失败"成立，**T1 交付后前提消失** |
+
+**影响面**：`negative-tests.sh` **不在 9 项门禁内**（`GATES_ALL` 无它；`gate.sh` 内引用 = 0），故**不阻塞门禁**；但它是**反空断言资产**，被 `check-issue3-migration.sh` / `check-locale-robust.sh` / `check-task-ledger.sh` 引用 ⇒ **变红必须修净**，否则 S6 的"负例套件绿"证据不成立。
+
+**★修复纪律（写死，防"改成空断言"）**：
+1. **禁止**只把期望数字改成今天观测到的值（那样用例将不再检验任何东西）；
+2. `TC-AC3-2-S1`：**probe 打桩为恒真后，必须再注入一个失败的 conformance 用例** ⇒ 用例继续检验"执行体失败被计为 `failed`"；
+3. `TC-AC3-2`：期望应**从"未打桩基线观测"推导**（或改用状态稳定的目标），不得写死与当前分期绑定的数字；
+4. 修后须给出**修前/修后双向证据**（旧断言在旧前提下的失败 + 新断言在注入破坏下仍能失败 ⇒ **非空断言**）。
+
+### 18.3 TT-5 范围（据 18.2 扩展）
+
+| 项 | 内容 |
+|---|---|
+| T5-1 | **`scripts/negative-tests.sh` 6 条失效断言修复**（按 §18.2 的四条纪律，**保留意图**） |
+| T5-2 | **`TC-T1-17`（conformance 门禁负例）**：注入失败的 conformance 用例 ⇒ `gate.sh conformance` **必须 rc≠0**；恢复后 rc=0（证明新门禁**非恒真**） |
+| T5-3 | 按 **§5.2 判据**核对：`passed=6 failed=0 not_implemented=3`，且 `not_implemented` 集合**恰为 `{smoke, perf, e2e}`**（机械提取，非目测） |
+| T5-4 | 跑**全套负例**（干净树 + 冷 target）⇒ 必须**全绿**，记录新总数（>142）与 **双 locale**（默认 + `LC_ALL=C`） |
+| T5-5 | `EXPECTED_GATE_COUNT=9` **不变**（不得因接门禁而改） |
