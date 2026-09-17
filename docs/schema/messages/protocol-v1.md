@@ -23,7 +23,7 @@
 
 | 字段 | 编号 | 语义 |
 |---|---|---|
-| `seq` | 1 | 服务端**事件流**单调序号（严格 +1；缺口可机械检出）；**客户端请求可为 0**（请求不参与事件流序号空间）；**起始值 = 1**（`EventSeq::FIRST = 1`）；**所有服务端事件（含 `Error` / `Warning`）均占用 `seq`** ⇒ 事件流连续，不因错误而跳号 |
+| `seq` | 1 | 服务端**事件流**单调序号（严格 +1；缺口可机械检出）；**客户端请求可为 0**（请求不参与事件流序号空间）；**起始值 = 1**（`EventSeq::FIRST = 1`）；**所有服务端事件（含 `Error` / `Warning`）均占用 `seq`** ⇒ 事件流连续，不因错误而跳号；**但握手应答（`HandshakeAck` 30 / `HandshakeRejected` 31）为 `seq = 0`，不参与事件流序号空间**（`negotiate.rs` 应答构造与 `loopback-server.rs` 均如此，实测） |
 | `oneof body` | 10–19 / 30–40 / 50–52 | 见下节消息表 |
 
 **编号分配图（只增不改；下列区间永不复用）**
@@ -42,18 +42,18 @@
 
 ## 3. 消息表
 
-### 3.1 客户端 → 服务端
+> **字段要点为摘要**：下表用于评审与客户端实现的快速对照；**完整字段与编号一律以 `.proto` 为准**（§4 的核对表给出可验证引用）。
 
-> **字段要点为摘要**：**完整字段与编号以 `.proto` 为准**（下表用于评审与客户端实现的快速对照）。
+### 3.1 客户端 → 服务端
 
 | 编号 | 消息 | 字段要点 | 语义实现于 |
 |---|---|---|---|
 | 10 | `Handshake` | `protocol_version`、`client_id`、`capabilities` | T1（协商）/ T2 |
 | 11 | `SessionCreate` | `session_id`、`title` | T3 |
 | 12 | `SessionList` | `include_archived` | T3 |
-| 13 | `SessionGet` | — | T3 |
-| 14 | `SessionResume` | — | T3 |
-| 15 | `RunStart` | `goal`、**`orchestration`（预留 ①）** | T12 |
+| 13 | `SessionGet` | `session_id` | T3 |
+| 14 | `SessionResume` | `session_id` | T3 |
+| 15 | `RunStart` | **`session_id`**、`goal`、**`orchestration`（预留 ①）** | T12 |
 | 16 | `RunCancel` | `run_id` | T12（级联） |
 | 17 | `ApprovalAnswer` | `approval_id`、`decision` ∈ {ALLOW, DENY, ALLOW_SESSION} | T8 |
 | 18 | `DebugTasks` | `run_id` | T2（**活动任务计数** = AC-2/AC-11 的机械判定依据） |
@@ -171,5 +171,5 @@ erDiagram
 1. **改 `.proto`** ⇒ 同步本文件（编号分配图 + 消息表 + 一致性核对表）；
 2. **Schema 变更**（含新增消息/字段/枚举值）**必须**在对应 Issue 中声明并经 `issue-reviewer` 评审（[`docs/schema/README.md`](../README.md) 硬性要求 2）；
 3. **破坏性变更**（删字段、改类型/语义）**必须**提供迁移与回滚说明（本条同 2；M1a 尚无持久化数据，等效迁移 = `PROTOCOL_VERSION` 与 `.proto` 包名同步推进）；
-5. **硬性要求 ⑤（索引/约束变更的性能影响）对本 Schema 判定为 N/A**：消息 Schema 不涉及数据库索引/约束；其性能面由**帧上限（4 MiB 定值）+ conformance C-5/C-6 + 性能证据**（Issue #67 §4.6-B）覆盖。
 4. 生成绑定**不入库**（`build.rs` + `prost` 写入 `OUT_DIR`）；构建前置 **`protoc`**（本机 `libprotoc 36.0`）与依赖版本 **精确锁定**（`prost`/`prost-build` `=0.14.4`）——三者（`.proto` 内容 hash + prost 版 + `protoc --version`）须随生成证据落盘（Issue #67 AC-1）。
+5. **硬性要求 ⑤（索引/约束变更的性能影响）对本 Schema 判定为 N/A**：消息 Schema 不涉及数据库索引/约束；其性能面由**帧上限（4 MiB 定值）+ conformance C-5/C-6 + 性能证据**（Issue #67 §4.6-B）覆盖。
