@@ -1129,4 +1129,4 @@ TOTAL                            1874                10    99.47%         119   
 | **门禁（永久纪律）** | `gate.sh all` ⇒ **`passed=6 failed=0 not_implemented=3`**，NI 集合**恰为 `{e2e, perf, smoke}`**；`cargo test --workspace` rc=0 | ✅ |
 | 文档 | §10.6-50/51/52 三条登记齐（含**反面样本**与**"不得改生产形状提覆盖率"纪律**）；表格 **60 / 0 不符 / 1119 行** | ✅ |
 | 污染目录 hygiene | `target/llvm-cov-target` **已清除**（§10.6-48 纪律） | ✅ |
-| 2026-09-17 | **S5 · TT-8** | `docs/schema/messages/protocol-v1.md` 新建（消息/事件 Schema + 编号分配图 + 版本与兼容策略 + Epic §4.2 **一致性核对表**含差异 D-1 `Warning` / D-2 枚举风格不对称）；任务台账 TT-8 → review | 本次提交 |
+\| 2026-09-17 \| **S5 · TT-8** \| `docs/schema/messages/protocol-v1.md` 新建（消息/事件 Schema + 编号分配图 + 版本与兼容策略 + Epic §4.2 **一致性核对表**含差异 D-1 `Warning` / D-2 枚举风格不对称）；任务台账 TT-8 → review \| 本次提交 \|
