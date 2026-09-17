@@ -2,8 +2,9 @@
 //!
 //! 依赖方向（Issue #4 §4.2）：**protocol 无内部依赖**——协议层不得依赖实现层。
 //!
-//! 骨架占位：协议实现属 T1（Epic #3 §6.1），本 crate 在 T0a 只建立结构。
-#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
+//! 实现进度：TT-1 = `.proto` 唯一 IDL + 生成链；TT-2 = 帧层（[`frame`]）+ D-1（`optional` 错误码规则）。
+//!
+//! 注：T0a 骨架期的 `#![allow(dead_code)]` 已按 Issue #4 §4.5（M1a 收口）**删除**（TT-2）。
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
@@ -13,6 +14,9 @@ pub const PLACEHOLDER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// 依赖方向契约（Issue #4 §4.2）：本 crate 允许的内部依赖集合（空）。
 pub const ALLOWED_INTERNAL_DEPS: [&str; 0] = [];
+
+/// 帧层（编码器 / **流式**解码器 / 闭合错误码 / 4 MiB 上限拒绝）——Issue #67 · TT-2。
+pub mod frame;
 
 /// IDL 绑定（`proto/soxbot/v1/*.proto`，**唯一真相源**）。
 ///
@@ -39,6 +43,26 @@ pub const fn error_code_name(code: v1::ErrorCode) -> &'static str {
         v1::ErrorCode::ProtocolVersionMalformed => "PROTOCOL_VERSION_MALFORMED",
         v1::ErrorCode::ProtocolVersionMismatch => "PROTOCOL_VERSION_MISMATCH",
         v1::ErrorCode::Unsupported => "UNSUPPORTED",
+    }
+}
+
+/// **D-1 规则**（Issue #67 v4 §4.2.3 / §4.2.2）：`optional ErrorCode` 字段的**可判定**读法。
+///
+/// IDL 侧已把承载错误码的字段（`Error.code` / `HandshakeRejected.code`）改为 `optional ErrorCode`
+/// ⇒ 生成绑定为 `Option<i32>`（显式存在性），**必须**经本函数读取：
+///
+/// * `None`（线上字段**未设置**）⇒ 视为**协议错误**，语义等同 [`v1::ErrorCode::DecodeError`]；
+///   **不得**按任何真实码处理 —— 特别是**不得**因 proto3 隐式 0 默认而被当作 `EMPTY_FRAME`；
+/// * `Some(raw)` 但 `raw ∉ {0..=6}`（未知取值）⇒ 同为协议错误（§4.2.2「无第三态」：i32 上的未知取值
+///   不给第二语义）；
+/// * `Some(raw)` 合法 ⇒ 该真实码。
+///
+/// 枚举本身仍为**闭合 7 值**（无 `UNSPECIFIED` 第三态，见 [`error_code_name`] 的穷尽 `match`）。
+#[must_use]
+pub fn resolve_error_code(code: Option<i32>) -> v1::ErrorCode {
+    match code {
+        Some(raw) => v1::ErrorCode::try_from(raw).unwrap_or(v1::ErrorCode::DecodeError),
+        None => v1::ErrorCode::DecodeError,
     }
 }
 
@@ -194,6 +218,85 @@ mod tests {
         assert_eq!(decoded.edges[0].to, "leaf");
         assert_eq!(decoded.nodes[0].child_ids, vec!["leaf".to_string()]);
         assert_eq!(decoded.nodes[1].parent_id, "root");
+    }
+
+    /// **D-1（AC-2 / AC-3 前置，TT-2）**：`optional ErrorCode` 的**存在性**语义 ——
+    /// “字段未设置”与“真实码 `EMPTY_FRAME`(=0)”在线上**可区分**，且 `None` ⇒ 协议错误（`DECODE_ERROR` 语义）。
+    ///
+    /// 依据：Issue #67 v4 §4.2.3（D-1 裁定）；本用例是该判定的**机械证明**（无独立 TC 编号，属 TT-2 新增）。
+    #[test]
+    fn d1_optional_error_code_presence_rule() {
+        use prost::Message;
+
+        // ① 线上存在性：`None` 往返后仍为 `None`（**不得**被解码成 `Some(0)` / `EMPTY_FRAME`）
+        let unset = v1::Error {
+            code: None,
+            message: "m".to_string(),
+            detail: String::new(),
+        };
+        let bytes = unset.encode_to_vec();
+        let decoded = v1::Error::decode(bytes.as_slice()).expect("Error 往返失败");
+        assert_eq!(decoded, unset);
+        assert_eq!(decoded.code, None, "未设置的 code 不得被别名成 Some(0)");
+
+        // ② 真实码 `EMPTY_FRAME`（= 0）**显式设置**时仍是 `Some(0)` ⇒ 与 ① 可区分（D-1 的核心）
+        let explicit_zero = v1::Error {
+            code: Some(v1::ErrorCode::EmptyFrame as i32),
+            message: "m".to_string(),
+            detail: String::new(),
+        };
+        let decoded =
+            v1::Error::decode(explicit_zero.encode_to_vec().as_slice()).expect("Error 往返失败");
+        assert_eq!(decoded.code, Some(0));
+        assert_ne!(
+            decoded.code, unset.code,
+            "“未设置”与“EMPTY_FRAME”必须可区分"
+        );
+
+        // ③ `HandshakeRejected.code` 同构（同一 D-1 修正覆盖两处承载字段）
+        let rejected = v1::HandshakeRejected {
+            code: Some(v1::ErrorCode::ProtocolVersionMismatch as i32),
+            client_version: "2.0".to_string(),
+            server_version: "1.0".to_string(),
+            hint: "h".to_string(),
+        };
+        let decoded = v1::HandshakeRejected::decode(rejected.encode_to_vec().as_slice())
+            .expect("HandshakeRejected 往返失败");
+        assert_eq!(decoded.code, Some(5));
+        let missing = v1::HandshakeRejected {
+            code: None,
+            client_version: "2.0".to_string(),
+            server_version: "1.0".to_string(),
+            hint: "h".to_string(),
+        };
+        let decoded = v1::HandshakeRejected::decode(missing.encode_to_vec().as_slice())
+            .expect("HandshakeRejected 往返失败");
+        assert_eq!(decoded.code, None);
+
+        // ④ 可判定规则：`None` ⇒ 协议错误（DECODE_ERROR 语义），不得按任何真实码处理
+        assert_eq!(resolve_error_code(None), v1::ErrorCode::DecodeError);
+        //    显式设置的真实码 ⇒ 原样（含首值 0）
+        assert_eq!(
+            resolve_error_code(Some(v1::ErrorCode::EmptyFrame as i32)),
+            v1::ErrorCode::EmptyFrame
+        );
+        assert_eq!(
+            resolve_error_code(Some(v1::ErrorCode::Unsupported as i32)),
+            v1::ErrorCode::Unsupported
+        );
+        //    未知取值（枚举外）⇒ 同样为协议错误，不给第二语义（§4.2.2「无第三态」）
+        assert_eq!(resolve_error_code(Some(7)), v1::ErrorCode::DecodeError);
+        assert_eq!(resolve_error_code(Some(-1)), v1::ErrorCode::DecodeError);
+        assert_eq!(
+            resolve_error_code(Some(i32::MIN)),
+            v1::ErrorCode::DecodeError
+        );
+
+        // ⑤ 枚举仍**闭合 7 值**：D-1 未新增 `UNSPECIFIED`
+        assert!(!v1::ErrorCode::is_valid(7));
+        for raw in 0..=6 {
+            assert!(v1::ErrorCode::is_valid(raw), "{raw} 应为合法错误码");
+        }
     }
 
     /// TC-T1-15（AC-6 配套，编译期）：错误码枚举**闭合**——名称映射穷尽、无兜底分支。

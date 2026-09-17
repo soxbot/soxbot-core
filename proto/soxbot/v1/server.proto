@@ -24,7 +24,13 @@ message HandshakeAck {
 message HandshakeRejected {
   // 取值仅三选：`PROTOCOL_VERSION_MISMATCH`（major 不等）/ `PROTOCOL_VERSION_MALFORMED`（畸形）
   // / `UNSUPPORTED`（保留给未来"服务端不支持该能力"的显式拒绝）。
-  ErrorCode code = 1;
+  //
+  // ★ **`optional`（显式存在性）**：D-1（Issue #67 v4 §4.2.3）。proto3 隐式 0 默认会把
+  //   "字段缺失"**静默**别名成 `EMPTY_FRAME`（枚举首值 = 0），违反"不静默"；`optional` 给出
+  //   存在性且**不新增**枚举值 ⇒"闭合 7 值"与"无第三态"同时成立。
+  //   规则（可判定）：`None`（未设置）⇒ 视为**协议错误**（语义等同 `DECODE_ERROR`），
+  //   **不得**按任何真实码处理；Rust 侧唯一入口 = `soxbot_protocol::resolve_error_code`。
+  optional ErrorCode code = 1;
   // 原样回显客户端版本串（畸形时亦回显，便于定位）。
   string client_version = 2;
   string server_version = 3;
@@ -104,7 +110,9 @@ message BudgetUpdated {
 
 // 结构化错误（**非致命**码如 `DECODE_ERROR` / `UNSUPPORTED` 之后连接继续，见 §4.2.2 的"致命"列）。
 message Error {
-  ErrorCode code = 1;
+  // ★ **`optional`（显式存在性）**：D-1（Issue #67 v4 §4.2.3）；理由与规则同 `HandshakeRejected.code`。
+  //   `None` ⇒ 协议错误（语义等同 `DECODE_ERROR`），不得按任何真实码处理。
+  optional ErrorCode code = 1;
   string message = 2;
   string detail = 3;
   reserved 4 to 15; // 扩展位

@@ -13,6 +13,10 @@ package soxbot.v1;
 //   proto3 强制「首个枚举值必须为 0」。若引入 `UNSPECIFIED = 0`，枚举就多出**第三态**，
 //   与 §4.2.2「无第三态」/ 立案自查 #4「机械穷尽」相冲突（解码侧也无法写出"无 `_ =>` 兜底"的穷尽 match）。
 //   故 7 个码**原样**映射为 0..6；解码侧（TT-2）对 i32 上的未知取值一律映射为 `DECODE_ERROR`（见 TT-2/TT-4）。
+//
+// ★ **承载字段用 `optional`（D-1，Issue #67 v4 §4.2.3）**：`ErrorCode` 作为**字段类型**出现的地方
+//   （`Error.code` / `HandshakeRejected.code`）一律写 `optional ErrorCode` ⇒ “字段未设置”与
+//   “真实码 `EMPTY_FRAME`”在线上**可区分**（消除隐式 0 默认的静默别名），且枚举仍为 7 值、无第三态。
 enum ErrorCode {
   EMPTY_FRAME = 0;
   FRAME_TOO_LARGE = 1;

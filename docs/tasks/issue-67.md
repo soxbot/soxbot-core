@@ -5,7 +5,7 @@
 > **粒度例外（Epic 已登记）**：`>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否`
 > **ADR**：ADR-005（Protobuf 唯一真相源 / 长度前缀帧 / 显式降级或拒绝 / conformance 套件）
 
-- 状态：**S4 完成**；**S5 进行中**（TT-1 已交付，待主 Agent 验收；证据见 §5.3）
+- 状态：**S4 完成**；**S5 进行中**（TT-1 已交付待验收；**TT-2 已交付待验收**——证据见 §5.3 / §5.4）
 - 分支：`feat/67-protocol-t1`（**worktree** `/tmp/soxbot-67`；基线 `e25c192` = `main`）
 - 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
 
@@ -55,7 +55,7 @@ flowchart LR
 | Task | 内容 | 依赖 | 负责人 | 验收人 | 状态 | 产出 |
 |------|------|------|--------|--------|------|------|
 | TT-1 | `.proto`（envelope / 握手 / 会话 / Run / 审批 / 事件 / **预留 5 项**）+ `build.rs` + prost **精确锁定 `=0.14.4`** + **protoc 版本登记** | — | `coder` | 主 Agent | review | `proto/soxbot/v1/*.proto`（**4 个**）+ `crates/protocol/build.rs` + 版本证据（见 §5.3） |
-| TT-2 | 帧层：编码器 + **流式**解码器 + 错误码**闭合枚举** + 上限拒绝；**删除 `crates/protocol/src/lib.rs` 的 `#![allow(dead_code)]`** | TT-1 | `coder` | 主 Agent | todo | `crates/protocol/src/frame.rs` + 单测 |
+| TT-2 | 帧层：编码器 + **流式**解码器 + 错误码**闭合枚举** + 上限拒绝；**删除 `crates/protocol/src/lib.rs` 的 `#![allow(dead_code)]`**；**D-1**（`optional ErrorCode` + `None ⇒ DECODE_ERROR` 规则） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/frame.rs`（**新建**）+ D-1 修正（`proto/soxbot/v1/{common,server}.proto`）+ `lib.rs`（`pub mod frame` / `resolve_error_code` / 删 `allow(dead_code)`）+ 证据（§5.4） |
 | TT-3 | 版本协商：**判定表** + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应 | TT-1 | `coder` | 主 Agent | todo | `crates/protocol/src/negotiate.rs` + 单测 |
 | TT-4 | conformance C-1~C-6 + **最小对端** | TT-2, TT-3 | `coder` | 主 Agent | todo | 目标 `crates/protocol/tests/conformance.rs`（目标名 `conformance`）+ 用例文件 **`tests/conformance/c-<n>-*.rs`（根，沿用 gate 既有约定）** + `crates/protocol/examples/loopback-server.rs` |
 | TT-5 | 接门禁：`gate.sh conformance` **真跑** + **负例**（失败 stub ⇒ rc≠0）；**保留 `probe_conformance` 既有路径判据（不改约定）**；核对 `EXPECTED_GATE_COUNT=9` | TT-4 | `coder`（脚本）/ 主 Agent | 主 Agent | todo | `scripts/gate.sh` 改动 + 负例 |
@@ -68,8 +68,8 @@ flowchart LR
 | AC | TC | 门禁类型 | 实现任务 | 状态 |
 |----|----|----------|----------|------|
 | AC-1 | TC-T1-1 | 单元 | TT-1 | in_progress |
-| AC-2 | TC-T1-2 / 3 / 4 | 单元 | TT-2 | todo |
-| AC-3 | TC-T1-5 / 6 | 单元 | TT-2 | todo |
+| AC-2 | TC-T1-2 / 3 / 4 | 单元 | TT-2 | **review**（§5.4：4 个分片模式 ×100 轮 + 粘包 ×100 轮 + 往返全绿） |
+| AC-3 | TC-T1-5 / 6 | 单元 | TT-2 | **review**（§5.4：含分配窗口断言与四类畸形输入） |
 | AC-4 | TC-T1-7 / 8 / 9 / 10 | 协议一致性 / 单元 | TT-3, TT-4 | todo |
 | AC-5 | TC-T1-11 / 12 | 协议一致性 | TT-4 | todo |
 | AC-6 | TC-T1-13 / 14 / 15 | 单元 | TT-1, TT-2 | in_progress |
@@ -80,7 +80,7 @@ flowchart LR
 
 > **TT-1 交付后（2026-09-14，S5）的状态口径（防读作“全部完成”）**：
 > * **AC-1 = `in_progress`**：生成链已产出（`proto/soxbot/v1/*.proto` + `build.rs`），三要素（`.proto` 内容 hash / `prost=0.14.4` / `protoc libprotoc 36.0`）与**两次独立构建的 hash 对照**、变异测试已**手工实测落盘**（§5.3）；**未做**：把该对照固化为仓库内可复跑的机械用例（不自行扩大范围，归属建议交 S6 定案：TT-5 或 TT-7）。
-> * **AC-6 = `in_progress`**：**IDL 侧 5 项全部成立且已被 TC-T1-15 断言**（`orchestration` ×2 / `agent.*` ×3 / **无 `unknown` 陷阱** / `events.resume` / `Run`+`Node`+`Edge` 图）；**未做**：`seq` 严格 +1 的**机械检出**（TC-T1-13）与 `events.resume ⇒ UNSUPPORTED`（TC-T1-14）依赖帧层与协商层 ⇒ 属 **TT-2 / TT-3 / TT-4**。
+> * **AC-6 = `in_progress`**：**IDL 侧 5 项全部成立且已被 TC-T1-15 断言**（`orchestration` ×2 / `agent.*` ×3 / **无 `unknown` 陷阱** / `events.resume` / `Run`+`Node`+`Edge` 图）；**未做**：`seq` 严格 +1 的**机械检出**（TC-T1-13）与 `events.resume ⇒ UNSUPPORTED`（TC-T1-14）依赖帧层与协商层 ⇒ 属 **TT-3 / TT-4**（TT-2 已交付帧层载体，见 §5.4）。
 
 **Epic 级 TC 的承载（逐条，`issue-guide §7` 新约定要求）**：
 
@@ -130,6 +130,8 @@ flowchart LR
 
 单个 `.proto` sha256：`client.proto` = `8ba38c90…`；`common.proto` = `7e9d8085…`；`envelope.proto` = `9781f70d…`；`server.proto` = `b1c73b72…`（全 64 位值见证据文件 `proto-hashes.txt`）。
 
+> ⚠️ **TT-2 后已失效的部分**：D-1 修正了 `common.proto` / `server.proto`，其内容 hash 已变为 `87eb2d9a…` / `f6b27488…`（`client.proto` / `envelope.proto` **未变**）；新值与**归因实验**见 **§5.4-①**。上表为 **TT-1 期**的历史记录，保留以留痕。也注意：上表的“合并串 sha256”与“生成物 hash `152fe9c3…`”均为 **D-1 前**的值。
+
 **门禁与判据（逐条命令 / rc / 输出）**：
 
 | 项 | 命令 | 结果 |
@@ -153,6 +155,62 @@ flowchart LR
 **错误码闭合的机械证明方式**：`proto` 侧 `ErrorCode` 为 **7 值**（`EMPTY_FRAME = 0` … `UNSUPPORTED = 6`，**不设** `UNSPECIFIED` 第三态）；Rust 侧 `pub const fn error_code_name(code: v1::ErrorCode)` 用**穷尽 `match`（无 `_ =>` 兜底）** 做名称映射 ⇒ 错误码增/删会在**编译期**失败。单一取舍（0 = `EMPTY_FRAME`）已登记于 §10。
 
 **生成物落点与覆盖率排除的对齐**：产物写 `OUT_DIR/protobuf/soxbot.v1.rs`（**不入库**）；子目录名 `protobuf` 使**已登记**的排除清单 ①（`scripts/coverage-ignore.txt` 的 `/protobuf/`）直接适用——**未新增**排除项。
+
+### 5.4 S5 · TT-2 实测证据（2026-09-14；worktree `/tmp/soxbot-67`；基线 `91034fd`；证据目录 `/tmp/tt2-evidence/`）
+
+**① D-1 的生成物 hash 归因实验**（四次构建，`prost` 默认输出 proto 注释为 doc 注释 ⇒ 注释也会改变生成物）：
+
+| 实验 | 输入 | 生成物 sha256 (`OUT_DIR/protobuf/soxbot.v1.rs`) | `pub code` 生成类型 |
+|------|------|------------------------------------------------|---------------------|
+| **A 基线（无 D-1）** | `91034fd` 原样 | `152fe9c33ec46ba59e96933cde6f5114e11a9c1ab1f59ebff59a19a1baa59ff0` | `i32` ×2 |
+| **D 仅 `optional`（去掉新增注释）** | `optional ErrorCode code = 1;` | `d4db8b7440a3ef2113f25ea80c3b78d6316a2eaf779fc12ea17652b76477c940` | **`::core::option::Option<i32>` ×2** |
+| **C 仅新增注释（不带 `optional`）** | 注释 + `ErrorCode code = 1;` | `cbba3783d3fd1100d5615f74456d48843cf79a387618e507ac933cd3a0871a31` | `i32` ×2（注释不改语义） |
+| **B 交付态（`optional` + 注释）** | 实际交付 | `c2ffbaaff7a8d1f0af4a2635a3f152b20127e245da1ae1f5ca5c856b98fdbbff` | `Option<i32>` ×2 |
+
+⇒ **D ≠ A 且 D 的 `pub code` 由 `i32` 变 `Option<i32>` ⇒ “`optional` 生效”有语义证据（不依赖 hash 解读）**；`ErrorCode` 枚举仍**恰 7 值**（`EMPTY_FRAME=0` … `UNSUPPORTED=6`，**未新增** `UNSPECIFIED`）。
+D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` = `f6b27488…`（`client.proto` = `8ba38c90…` 与 `envelope.proto` = `9781f70d…` **未变**，与 §5.3 一致）；注释使 IDL 内容 hash 变化但**不改变语义**（已用实验 C 隔离）。
+
+**② 门禁与判据（逐条命令 / rc / 真实输出）**：
+
+| 项 | 命令 | 结果 |
+|----|------|------|
+| 构建 | `cargo build -p soxbot-protocol` | **rc=0** |
+| 单测 | `cargo test -p soxbot-protocol` | **rc=0** ｜ `test result: ok. 17 passed; 0 failed; 0 ignored`（**17 = TT-2 新增 13 + TT-1 既有 4**） |
+| 全 workspace | `cargo test --workspace` | **rc=0** ｜ 37 passed / 0 failed |
+| 分配断言实测 | `cargo test -p soxbot-protocol tc_t1_5 -- --nocapture --test-threads=1` | 见下表 ③ |
+| clippy（任务原文命令） | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | **rc=101** —— **既有 `build.rs:127`（TT-1 代码）** 命中 `clippy::cloned_ref_to_slice_refs`（`91034fd` 已存在，`git show HEAD:crates/protocol/build.rs` 可证）；**未擅自修改、未放宽 lint** |
+| clippy（仅放行该既有 1 条） | 同上 + `-A clippy::cloned_ref_to_slice_refs` | **rc=0** ⇒ **TT-2 新代码 clippy 干净**（含模块级 `#![deny(clippy::wildcard_enum_match_arm)]`） |
+| 格式 | `cargo fmt --all -- --check` | **rc=0**（输出 0 行） |
+| 单元门禁 | `bash scripts/gate.sh unit` | **rc=0** ｜ `[PASS] unit` ｜ `GATE SUMMARY  passed=1 failed=0 not_implemented=0` |
+| 覆盖率（行/区域） | `cargo llvm-cov -p soxbot-protocol --lib --summary-only` | `frame.rs` 行 **99.79%**（1 行未覆盖 = 测试辅助函数的断言失败路径）、区域 99.76%、函数 **100%**；`lib.rs` 行 99.50% |
+
+**③ ★TC-T1-5 分配窗口实测（超限时 payload 分配 = 0）**：
+
+```text
+[TC-T1-5] length=0x00000000 ⇒ EmptyFrame（致命）；窗口内 payload 分配 = 0 字节；payload 缓冲容量 = 0
+[TC-T1-5] length=0x00400001 ⇒ FrameTooLarge（致命）；窗口内 payload 分配 = 0 字节；payload 缓冲容量 = 0
+[TC-T1-5] length=0x7fffffff ⇒ FrameTooLarge（致命）；窗口内 payload 分配 = 0 字节；payload 缓冲容量 = 0
+[TC-T1-5] length=0xffffffff ⇒ FrameTooLarge（致命）；窗口内 payload 分配 = 0 字节；payload 缓冲容量 = 0
+[TC-T1-5] 对照 A（反空断言）：length=MAX（恰好合法）⇒ payload 分配 = 4194304 字节（≥ MAX=4194304）
+[TC-T1-5] 对照 B：半 length（3 字节）⇒ payload 分配 = 0 字节
+[TC-T1-5] 对照 C：合法帧 payload=37 字节 ⇒ payload 分配 = 37 字节
+```
+
+⇒ 三组对照分别排除「计数器恒 0」「窗口起点前有分配」「合法路径不分配」三种假通过。**残留差异见 §10.2-13**。
+
+**④ AC↔TC 证据（TT-2 范围内，逐条）**：
+
+| TC | 用例名（可与 `cargo test -p soxbot-protocol` 输出逐字比对） | 判定要点 |
+|----|----------------------------------------------------------------|----------|
+| TC-T1-2（AC-2） | `frame::tests::tc_t1_2_roundtrip_including_boundaries` | 7 例样本（空字符串字段 / 全空内层消息 / UTF-8 2+3+4 字节 / D-1 `Some` / D-1 `None` / `seq=u64::MAX` / 预留 ①）+ **最大帧（payload 恰 = MAX）**往返；定值格式自检（`length == bytes.len()-4`）；**空 Envelope ⇒ 零长帧 ⇒ `EMPTY_FRAME`**（边界登记） |
+| TC-T1-3（AC-2） | `tc_t1_3_fragmentation_1_byte_100_rounds` / `_3_bytes_` / `_7_bytes_` / `_random_`（**4 个用例**，均 100 轮） | 每轮**恰好 7 条**、顺序一致、内容相等（`assert_frames`）、收口 `Ok`、无 panic |
+| TC-T1-4（AC-2） | `tc_t1_4_sticky_packets_100_rounds` | 一次喂入 7 帧 × **100 轮** ⇒ 恰好 7 条 |
+| TC-T1-5（AC-3） | `tc_t1_5_zero_length_and_frame_too_large` / `tc_t1_5_encoder_decoder_limit_symmetry` / `tc_t1_5_fatal_error_is_terminal` / `tc_t1_5_closed_error_code_enum_and_fatality` | `length ∈ {0, MAX+1, 0x7FFF_FFFF, 0xFFFF_FFFF}` ⇒ `EMPTY_FRAME` / `FRAME_TOO_LARGE`×3；**分配窗口 = 0**（③）；编码/解码同界；致命 ⇒ 终止；7 变体双射 + 致命列 |
+| TC-T1-6（AC-3） | `tc_t1_6_truncated_frame` | EOF 落 length 中途（1/2/3 字节）/ payload 中途 ⇒ `TRUNCATED_FRAME`；**零字节 ≠ 截断**（对照）；补数据后正常解出（对照）；纯定长输入无 sleep |
+| （AC-3 配套） | `frame::tests::tc_t1_3_decode_error_is_non_fatal_and_stream_stays_aligned` | `DECODE_ERROR` **非致命** ⇒ 同一输入内其后帧继续解出（粘包 + 逐字节两条路径） |
+| （D-1，TT-2 新增） | `tests::d1_optional_error_code_presence_rule` | `None` 往返后仍 `None`、`Some(0)` 可区分、`resolve_error_code(None) = DECODE_ERROR`、未知取值（7 / -1 / `i32::MIN`）同归协议错误、枚举仍闭合 7 值 |
+
+**⑤ `#![allow(dead_code)]` 删除的核验**：`grep -c 'allow(dead_code)' crates/protocol/src/lib.rs` ⇒ **0**；`cargo build` / `cargo test` / `cargo clippy` **均无 dead_code warning**（TT-1 骨架项 `CRATE_NAME` / `PLACEHOLDER_VERSION` / `ALLOWED_INTERNAL_DEPS` 均为 `pub`，不构成死代码）；`ALLOWED_INTERNAL_DEPS: [&str; 0]` **保持不变**；未新增 `#[allow]`。
 
 ## 6. 评审与验收记录
 
@@ -187,7 +245,8 @@ flowchart LR
 | 2026-09-14 | S2c | **正文干净** ⇒ 准入 S3 | — |
 | 2026-09-14 | S3 + 标准回写 | 业主照准；`issue-guide §7` 登记 `TC-<Task>-<n>` 约定（真源 + sync + drift） | `e25c192` |
 | 2026-09-14 | **S4** | 建分支/worktree + 门禁基线实测 + 本文件 | 本次提交 |
-| 2026-09-14 | **S5 · TT-1** | IDL（4 个 `.proto`，含 **envelope + 全集消息 + 预留 5 项**）+ `build.rs` 生成链 + prost **精确锁定 `=0.14.4`** + **protoc 硬前置与三要素落盘**（§5.3） | 本次提交 |
+| 2026-09-14 | **S5 · TT-1** | IDL（4 个 `.proto`，含 **envelope + 全集消息 + 预留 5 项**）+ `build.rs` 生成链 + prost **精确锁定 `=0.14.4`** + **protoc 硬前置与三要素落盘**（§5.3） | `52c8cf2` |
+| 2026-09-14 | **S5 · TT-2** | **D-1**（`optional ErrorCode` ×2 + `None ⇒ DECODE_ERROR` 规则）+ **帧层**（`frame.rs`：编码器 / 流式解码器 / 7 变体闭合错误码 / 4 MiB 上限拒绝）+ 删 `#![allow(dead_code)]` + 13 个新用例与证据（§5.4 / §10.2） | 本次提交 |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
@@ -217,6 +276,15 @@ flowchart LR
 10. **AC-1 的机械复跑脚本未入库**：本会话按任务口径**只采集证据**（§5.3）；把「两次独立构建 hash 相等 + 变异必变」固化为仓库内可复跑用例的归属（TT-5 / TT-7）**未自行决定**，交 S6 定案。
 11. **生成产物不入库 ⇒ 每台构建机都需 `protoc 36.0`**（已实测硬前置：`PROTOC=/nonexistent/protoc` ⇒ rc=101，冷/热 target dir 均然）；禁止 CI ⇒ 可复现性靠三要素（`.proto` hash + `prost 0.14.4` + `protoc 36.0`）登记。
 12. **`Warning` 消息为本 Issue 新增**（`Envelope.warning = 40`）：§4.2.3 要求 AcceptDegraded **必须**多一条 `warning` 事件，而 §4.2.4 的发布消息集未列该项 ⇒ 已按其要求补上（非扩大范围；若 S6 判为多余，可删字段 40 并 `reserved 40`）。
+
+### 10.2 TT-2 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
+
+13. **★`#[global_allocator]` 计数分配器不可用（与 TC-T1-5 原文的硬性差异）**：`#[global_allocator]` 只能由 `unsafe impl GlobalAlloc` 提供，而 `[workspace.lints.rust] unsafe_code = "forbid"`（crate 继承）**不可**被 `#[allow]` 覆盖——实测 `cargo test -p soxbot-protocol --no-run` ⇒ `error: implementation of an unsafe method` / `error: usage of an unsafe block`（rustc 命令行亦可见 `--forbid=unsafe_code`）。**处置**：沿用本仓库**既有先例**（`spikes/session-state-model/top1/src/ledger.rs` 模块级口径声明，Issue #6 §4.3）」**分配点自记 + `Vec::capacity()` 交叉核验**：`FrameDecoder::payload_allocated_bytes()`（payload 缓冲容量增长字节数，单调不减）+ 差分窗口 + 3 组对照（§5.4-③）。**残留差异**：该计数器只覆盖**由不可信 length 决定的 payload 缓冲**，不含进程全局其它分配（prost 解码内部 / 返回容器自身）——后者在超限路径上不会发生（未进入解码分支），但**没有全局分配器那样的旁路证明强度**；另：本计数为**每解码器**（非线程局部）⇒ 不需 `--test-threads=1`（比原口径更强，已实测两种模式均绿）。
+14. **`feed` 返回 `Vec<Result<Frame, FrameError>>`（而非任务示例的 `Result<Vec<Frame>, FrameError>`）**：对齐 Issue §4.2.2「解码函数返回类型 = `Result<Frame, FrameError>`」（即**逐帧**结果），并且**只有**这一形状能同时表达「`DECODE_ERROR` **非致命** ⇒ 同一输入内其后帧继续解出」和「致命 ⇒ 停止 + 终止」，不会丢失输入剩余字节或丢失非致命错误。代价：调用方需逐条读结果（已提供 `FrameOutcome` 别名与 `is_fatal()` 判定法）。
+15. **“零字节 EOF”不判截断**：`feed(&[])` 后 `finish()` 返回 `Ok(())`（无半帧 ⇒ 不属“中途”）；TC-T1-6 原设计“EOF 落在 length 中途”自 1 字节起（0 字节作为**对照**断言）。
+16. **致命错误后解码器**终止**（`poisoned`）：不再消费输入、`feed`/`finish` 恒返回**同一**错误**（可判定、不挂起、无第二态）。这会阻止“忘关连接后继续喂数据”造成的垃圾行为；调用方仍应以 `is_fatal()` 为准关连接（Issue §4.2.2）。
+17. **`encode` 不校验上限（按 §4.2.1 定值实现）/ `try_encode` 校验**：两者产物**逐字节相同**，仅错误策略不同；需要“编码侧对称拒绝”时用 `try_encode`（已断言同界）。`encode` 对 > `u32` 表示范围的极端 payload 会取 `u32::MAX` 上限值（不可达：prost 无法产出 4 GiB 级单消息；不引入 panic）。
+18. **既有 `build.rs:127` 命中 `clippy::cloned_ref_to_slice_refs`（TT-1 代码，`91034fd` 已存在）**：任务原文的 clippy 命令 ⇒ **rc=101**；本会话**未擅自修改**（属 TT-1 已交付产物，不自行扩大范围）也未放宽 lint。**待定归属**：修 `build.rs`（一行：`std::slice::from_ref(&include_dir)`）由主 Agent 决定放在 TT-1 收口还是否则。排除该条后 clippy **rc=0**（TT-2 新代码干净）。
 
 ## 11. 评审 findings 处置记录（唯一真源）
 
@@ -249,8 +317,8 @@ flowchart LR
 
 - IDL：`proto/soxbot/v1/*.proto`（新建，**已交付 4 个**：`envelope` / `client` / `server` / `common`）；单一 package `soxbot.v1` ⇒ prost-build 合并为**单个**生成物
 - 生成链：`crates/protocol/build.rs`（新建；产物入 `OUT_DIR/protobuf/`、**不入库**；`protoc` 为构建期硬前置）
-- 帧层：`crates/protocol/src/frame.rs`（新建）；协商：`crates/protocol/src/negotiate.rs`（新建）
-- 既有起点：`crates/protocol/src/lib.rs`（**33 → 230 行**：仅新增 `pub mod v1`（`include!` 生成绑定）+ `error_code_name`（穷尽映射）+ TC-T1-15 用例×2；`ALLOWED_INTERNAL_DEPS: [&str; 0]` 契约不变；`#![allow(dead_code)]` **仍保留**）
+- 帧层：`crates/protocol/src/frame.rs`（**TT-2 已交付**：`encode` / `try_encode` / `FrameDecoder::{feed, finish, is_idle, payload_capacity, payload_allocated_bytes}` / `FrameError`（7 变体 + `is_fatal` + `error_code`）/ `MAX_FRAME_BYTES` = `4*1024*1024` / `Frame` = `v1::Envelope` / `FrameOutcome`）；协商：`crates/protocol/src/negotiate.rs`（新建，**待 TT-3**）
+- 既有起点：`crates/protocol/src/lib.rs`（**TT-2 后：+ `pub mod frame` + `resolve_error_code`（D-1 规则）+ D-1 用例×1，并删除 `#![allow(dead_code)]`**；`ALLOWED_INTERNAL_DEPS: [&str; 0]` 契约不变；TT-1 的 `pub mod v1` / `error_code_name` / TC-T1-15 用例×2 未被改稿）
 - conformance：目标 `crates/protocol/tests/conformance.rs`；用例文件 `tests/conformance/c-<n>-*.rs`（**根**）
 - 最小对端：`crates/protocol/examples/loopback-server.rs`
 - 性能证据：`crates/protocol/tests/perf_framing.rs`
