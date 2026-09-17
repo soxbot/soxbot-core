@@ -77,7 +77,7 @@ flowchart LR
 | ------ | ------ | ------ | ------ | -------- | -------- | ---------- | ---------- | ------ | ------ |
 | T0a | workspace 与 crate 骨架 + 门禁基础设施 | — | done | 主 Agent | 主 Agent（已闭：S6 由 #4 承载，评级 A） | **[#4](https://github.com/soxbot/soxbot-core/issues/4)** | — | 可编译 workspace + 门禁脚本 | critical: true |
 | T0b | ★ 会话状态内存模型 ADR | T0a | done | 主 Agent | 独立评审（业主 / 第二方） | **[#6](https://github.com/soxbot/soxbot-core/issues/6)** | — | 新 ADR + 原型证据 | critical: true |
-| T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | in_progress | 主 Agent | 主 Agent | **[#67](https://github.com/soxbot/soxbot-core/issues/67)** | — | `protocol` crate + C-1~C-6 + 固定日期 nightly 的安装与版本记录（**仅覆盖率门禁**使用） | 粒度例外：>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否 |
+| T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | **done** | 主 Agent | 主 Agent | **[#67](https://github.com/soxbot/soxbot-core/issues/67)** | squash `74f53e2`（PR #68，S6 B/89 / S7 APPROVE） | `protocol` crate + C-1~C-6 + 固定日期 nightly 的安装与版本记录（**仅覆盖率门禁**使用） | 粒度例外：>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否 |
 | T2 | Runtime：生命周期、单实例、**IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）**、stale 判定、attach 重试、日志、恢复语义 | T1 | blocked | 主 Agent | 主 Agent | 待建（波次 1） | — | `runtime` crate | 粒度例外：>1 次 coder 会话；理由=生命周期与单实例、IPC 事件分发、会话级队列与全局信号量三块强耦合；是否在波次内再拆=否 |
 | T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a, T0b | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/session` | critical: true |
 | T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/prompt` | critical: true |
@@ -177,6 +177,7 @@ flowchart LR
 | 2026-09-13 | 子 Issue #4（T0a）S2 两轮通过（第 2 轮**干净**）→ 业主 S3 批准 | 波次 1 首项开工 |
 | 2026-09-14 | **任务台账收口（#35）**：正文 §6/§6.1/§6.2/§8 退役为引用；台账 §3 列语义（10 列）/状态/承载/门槛收口；新增判定脚本与负例 | 业主裁定 R-b=A（载体原则）；审计发现 M2/M3/M4 等 |
 | 2026-09-14 | **#3 S0 讨论 + T1 立案（S1）**：环境事实重核（§12.1，订正 Xcode/nightly）；T1 子 Issue **#67** 立案（8 AC / 20 TC / 8 TT） | 业主"开始 #3"⇒ 采纳 S0 五项建议（范围原样 / wave1={T1,T2} / 本地 provider 不阻塞 / 一任务一 Issue / 门禁 T1 起用） |
+| 2026-09-17 | **T1 闭合**：子 Issue **#67** 走完 S0→S8（S6 **B/89**、S7 **APPROVE**），squash 合并 **`74f53e2`**（PR #68）；协议契约（IDL/帧/协商/conformance + 覆盖率 行 99.38%/分支 100%）落地 | 波次 1 首项完成 ⇒ 下一步 **T2 Runtime** |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 

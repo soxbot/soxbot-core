@@ -1,13 +1,13 @@
 # Issue #67 — 协议 IDL + 帧编解码 + 版本协商 + conformance（T1 / Epic #3）
 
 > **父 Epic**：Epic #3（M1a 最小可用闭环）— 任务台账 `docs/tasks/issue-3.md §3` 的 **T1** 行。
-> **Issue**：https://github.com/soxbot/soxbot-core/issues/67 （`feat(protocol)`，标签 `feature`）
+> **Issue**：<https://github.com/soxbot/soxbot-core/issues/67> （`feat(protocol)`，标签 `feature`）
 > **粒度例外（Epic 已登记）**：`>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否`
 > **ADR**：ADR-005（Protobuf 唯一真相源 / 长度前缀帧 / 显式降级或拒绝 / conformance 套件）
 
-- 状态：**S4 完成**；**S5 进行中**（TT-1 已交付待验收；**TT-2 已交付待验收**——证据见 §5.3 / §5.4；**TT-3 已交付待验收**——证据见 §5.5）
-- 分支：`feat/67-protocol-t1`（**worktree** `/tmp/soxbot-67`；基线 `e25c192` = `main`）
-- 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
+- 状态：**done**（**S8 归档 2026-09-17**；合并 **squash `74f53e2`**，PR **#68**；分支已删、worktree 已撤）
+- 分支：`feat/67-protocol-t1`（基线 `e25c192`）——**已合并**（**squash `74f53e2`**，PR #68，2026-09-17）；分支/worktree 已清理
+- 评级：**B（89/100）**（S6 `test-acceptor` · glm-5.3 独立；S7 `pr-reviewer` **APPROVE**）｜评分台账见 §22
 
 ---
 
@@ -16,7 +16,7 @@
 **一句话**：把「客户端 ↔ Runtime 的话语」做成**机械可判的契约** —— `.proto` 唯一 IDL + 长度前缀帧 + 版本协商判定表 + **C-1~C-6 conformance 真正跑起来**（`gate.sh conformance` 从占位变可红），并让 **Epic §4.2 的 5 项预留**在 IDL 层成立。
 
 | AC | 判据要点（**全部确定性量，无量化误差**） | TC |
-|----|------------------------------------------|-----|
+| ---- | ------------------------------------------ | ----- |
 | **AC-1** | `.proto` 唯一真相源；**两次独立构建**（各自 `CARGO_TARGET_DIR=$(mktemp -d)`）生成物 sha256 逐一相等；改字段名 ⇒ hash 必变；**三要素落盘**（`.proto` hash + `prost =0.14.4` + `protoc 36.0`） | TC-T1-1 |
 | **AC-2** | round-trip 性质；分片 {1,3,7,随机} × 100 轮与粘包 × 100 轮 ⇒ 恰好 K 条、顺序一致、字节相等；无 panic | TC-T1-2/3/4 |
 | **AC-3** | `length=0` ⇒ `EMPTY_FRAME`；`>MAX` ⇒ `FRAME_TOO_LARGE` 且**载荷分配 = 0**（**测量窗口**：读满 4 字节 length 之后 → 返回 `Err` 之前，本线程分配）；EOF 中途 ⇒ `TRUNCATED_FRAME` | TC-T1-5/6 |
@@ -53,7 +53,7 @@ flowchart LR
 > 状态枚举：`todo` / `in_progress` / `blocked` / `review` / `done`。
 
 | Task | 内容 | 依赖 | 负责人 | 验收人 | 状态 | 产出 |
-|------|------|------|--------|--------|------|------|
+| ------ | ------ | ------ | -------- | -------- | ------ | ------ |
 | TT-1 | `.proto`（envelope / 握手 / 会话 / Run / 审批 / 事件 / **预留 5 项**）+ `build.rs` + prost **精确锁定 `=0.14.4`** + **protoc 版本登记** | — | `coder` | 主 Agent | review | `proto/soxbot/v1/*.proto`（**4 个**）+ `crates/protocol/build.rs` + 版本证据（见 §5.3） |
 | TT-2 | 帧层：编码器 + **流式**解码器 + 错误码**闭合枚举** + 上限拒绝；**删除 `crates/protocol/src/lib.rs` 的 `#![allow(dead_code)]`**；**D-1**（`optional ErrorCode` + `None ⇒ DECODE_ERROR` 规则） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/frame.rs`（**新建**）+ D-1 修正（`proto/soxbot/v1/{common,server}.proto`）+ `lib.rs`（`pub mod frame` / `resolve_error_code` / 删 `allow(dead_code)`）+ 证据（§5.4） |
 | TT-3 | 版本协商：**判定表** + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应；**D-3 最小修复**（`build.rs` clippy）；**TC-T1-13/14**（`seq` 单调性 / `events.resume` ⇒ `UNSUPPORTED`） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/negotiate.rs`（**新建**）+ 单测 + `build.rs` 一行修复 + 证据（§5.5） |
@@ -67,7 +67,7 @@ flowchart LR
 ## 4. AC ↔ TC ↔ 任务 映射
 
 | AC | TC | 门禁类型 | 实现任务 | 状态 |
-|----|----|----------|----------|------|
+| ---- | ---- | ---------- | ---------- | ------ |
 | AC-1 | TC-T1-1 | 单元 | TT-1 | in_progress |
 | AC-2 | TC-T1-2 / 3 / 4 | 单元 | TT-2 | **review**（§5.4：4 个分片模式 ×100 轮 + 粘包 ×100 轮 + 往返全绿） |
 | AC-3 | TC-T1-5 / 6 | 单元 | TT-2 | **review**（§5.4：含分配窗口断言与四类畸形输入） |
@@ -80,13 +80,14 @@ flowchart LR
 | （证据，非 AC） | TC-T1-20 | 证据（非门禁） | TT-6 | todo |
 
 > **TT-1 交付后（2026-09-14，S5）的状态口径（防读作“全部完成”）**：
-> * **AC-1 = `in_progress`**：生成链已产出（`proto/soxbot/v1/*.proto` + `build.rs`），三要素（`.proto` 内容 hash / `prost=0.14.4` / `protoc libprotoc 36.0`）与**两次独立构建的 hash 对照**、变异测试已**手工实测落盘**（§5.3）；**未做**：把该对照固化为仓库内可复跑的机械用例（不自行扩大范围，归属建议交 S6 定案：TT-5 或 TT-7）。
-> * **AC-6 = `in_progress`**：**IDL 侧 5 项全部成立且已被 TC-T1-15 断言**（`orchestration` ×2 / `agent.*` ×3 / **无 `unknown` 陷阱** / `events.resume` / `Run`+`Node`+`Edge` 图）；**未做**：`seq` 严格 +1 的**机械检出**（TC-T1-13）与 `events.resume ⇒ UNSUPPORTED`（TC-T1-14）依赖帧层与协商层 ⇒ 属 **TT-3 / TT-4**（TT-2 已交付帧层载体，见 §5.4）。
+>
+> - **AC-1 = `in_progress`**：生成链已产出（`proto/soxbot/v1/*.proto` + `build.rs`），三要素（`.proto` 内容 hash / `prost=0.14.4` / `protoc libprotoc 36.0`）与**两次独立构建的 hash 对照**、变异测试已**手工实测落盘**（§5.3）；**未做**：把该对照固化为仓库内可复跑的机械用例（不自行扩大范围，归属建议交 S6 定案：TT-5 或 TT-7）。
+> - **AC-6 = `in_progress`**：**IDL 侧 5 项全部成立且已被 TC-T1-15 断言**（`orchestration` ×2 / `agent.*` ×3 / **无 `unknown` 陷阱** / `events.resume` / `Run`+`Node`+`Edge` 图）；**未做**：`seq` 严格 +1 的**机械检出**（TC-T1-13）与 `events.resume ⇒ UNSUPPORTED`（TC-T1-14）依赖帧层与协商层 ⇒ 属 **TT-3 / TT-4**（TT-2 已交付帧层载体，见 §5.4）。
 
 **Epic 级 TC 的承载（逐条，`issue-guide §7` 新约定要求）**：
 
 | Epic TC | 本 Issue 载体 |
-|---|---|
+| --- | --- |
 | `TC-AC2-1`（conformance C-1~C-6） | C-1→`TC-T1-7`、C-2→`TC-T1-8`、C-3→`TC-T1-11`、C-4→`TC-T1-12`、C-5→`TC-T1-3`+`TC-T1-4`、C-6→`TC-T1-5`；**整套同跑入口 → `TC-T1-16`** |
 | `TC-AC9-1`（覆盖率） | `TC-T1-18` |
 | `TC-F11-6`（`Run`/`Node` 单节点图） | `TC-T1-15` |
@@ -96,7 +97,7 @@ flowchart LR
 ### 5.1 S4 基线实测（2026-09-14；worktree `/tmp/soxbot-67` @ `e25c192`，工作区 0 行）
 
 | 项 | 命令 | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | 全量门禁 | `run-with-timeout.sh 600 bash scripts/gate.sh all` | **rc=1** ｜ `GATE SUMMARY passed=5 failed=0 not_implemented=4` |
 | 已实现且绿 | 同上 | `unit` / `coverage` / `ci-check` / `standard` / `locale-robust` **5 项** |
 | 负例套件 | `run-with-timeout.sh 600 bash scripts/negative-tests.sh` | **rc=0** ｜ `NEGATIVE TESTS SUMMARY passed=142 failed=0 skipped=0` |
@@ -111,7 +112,7 @@ flowchart LR
 `scripts/gate.sh` 的 `summary_exit_code()` 原文为 `FAILED≠0 || NOT_IMPLEMENTED≠0 ⇒ 1` ⇒ **9 项全落地前 `gate.sh all` 不可能为绿**。故本 Issue 的判据**不是"全绿"**，而是：
 
 | 判据 | 值 |
-|------|-----|
+| ------ | ----- |
 | `GATE SUMMARY` | **`passed=6 failed=0 not_implemented=3`**（conformance 由 not_implemented ⇒ **PASS**） |
 | `not_implemented` 集合 | **必须恰好 = `{smoke, perf, e2e}`**（三项判据原文分别标注 T13/T11/T2 起）——**多一个即不通过** |
 | `failed` | **必须 = 0** |
@@ -128,7 +129,7 @@ flowchart LR
 **三要素（AC-1 要求的“跨机可复现的前提”）**：
 
 | 要素 | 实测值 | 命令 |
-|------|--------|------|
+| ------ | -------- | ------ |
 | `protoc` | **`libprotoc 36.0`**；路径 `/opt/homebrew/bin/protoc` | `protoc --version` ｜ `command -v protoc` |
 | `prost` / `prost-build` | **`0.14.4` / `0.14.4`**（`Cargo.toml` 写 `=0.14.4`；`Cargo.lock` 解析值同） | `cargo tree -p soxbot-protocol` |
 | IDL 内容 hash | 4 个 `.proto` 各自 sha256（下表）+ 合并串 sha256 = `1f00c9a6be7a168aa1d21000bfe693a9e0f6b31281fe2376ae6def6af3b38b9e` | `shasum -a 256 proto/soxbot/v1/*.proto` |
@@ -140,7 +141,7 @@ flowchart LR
 **门禁与判据（逐条命令 / rc / 输出）**：
 
 | 项 | 命令 | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | 构建 | `cargo build -p soxbot-protocol` | **rc=0**（无 warning） |
 | 可复现（AC-1 雏形） | 两次**独立** `CARGO_TARGET_DIR=$(mktemp -d)` 构建 → dump `OUT_DIR/protobuf/*.rs` → sha256 逐一比对 | **两次相等**：`152fe9c33ec46ba59e96933cde6f5114e11a9c1ab1f59ebff59a19a1baa59ff0`（生成物 `soxbot.v1.rs`，1 个文件） |
 | 生成“是活的” | 改一处字段名 `client_id` → `client_id_renamed`（**同一** target dir 增量重建，验证 `cargo:rerun-if-changed`） | hash **变化**：`d5b371ab3625b2b448feaabe1071387dc753abab769bbbdfbb14a129391b95ee`；**改回后回到** `152fe9c3…` |
@@ -166,7 +167,7 @@ flowchart LR
 **① D-1 的生成物 hash 归因实验**（四次构建，`prost` 默认输出 proto 注释为 doc 注释 ⇒ 注释也会改变生成物）：
 
 | 实验 | 输入 | 生成物 sha256 (`OUT_DIR/protobuf/soxbot.v1.rs`) | `pub code` 生成类型 |
-|------|------|------------------------------------------------|---------------------|
+| ------ | ------ | ------------------------------------------------ | --------------------- |
 | **A 基线（无 D-1）** | `91034fd` 原样 | `152fe9c33ec46ba59e96933cde6f5114e11a9c1ab1f59ebff59a19a1baa59ff0` | `i32` ×2 |
 | **D 仅 `optional`（去掉新增注释）** | `optional ErrorCode code = 1;` | `d4db8b7440a3ef2113f25ea80c3b78d6316a2eaf779fc12ea17652b76477c940` | **`::core::option::Option<i32>` ×2** |
 | **C 仅新增注释（不带 `optional`）** | 注释 + `ErrorCode code = 1;` | `cbba3783d3fd1100d5615f74456d48843cf79a387618e507ac933cd3a0871a31` | `i32` ×2（注释不改语义） |
@@ -178,7 +179,7 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 **② 门禁与判据（逐条命令 / rc / 真实输出）**：
 
 | 项 | 命令 | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | 构建 | `cargo build -p soxbot-protocol` | **rc=0** |
 | 单测 | `cargo test -p soxbot-protocol` | **rc=0** ｜ `test result: ok. 17 passed; 0 failed; 0 ignored`（**17 = TT-2 新增 13 + TT-1 既有 4**） |
 | 全 workspace | `cargo test --workspace` | **rc=0** ｜ 37 passed / 0 failed |
@@ -206,7 +207,7 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 **④ AC↔TC 证据（TT-2 范围内，逐条）**：
 
 | TC | 用例名（可与 `cargo test -p soxbot-protocol` 输出逐字比对） | 判定要点 |
-|----|----------------------------------------------------------------|----------|
+| ---- | ---------------------------------------------------------------- | ---------- |
 | TC-T1-2（AC-2） | `frame::tests::tc_t1_2_roundtrip_including_boundaries` | 7 例样本（空字符串字段 / 全空内层消息 / UTF-8 2+3+4 字节 / D-1 `Some` / D-1 `None` / `seq=u64::MAX` / 预留 ①）+ **最大帧（payload 恰 = MAX）**往返；定值格式自检（`length == bytes.len()-4`）；**空 Envelope ⇒ 零长帧 ⇒ `EMPTY_FRAME`**（边界登记） |
 | TC-T1-3（AC-2） | `tc_t1_3_fragmentation_1_byte_100_rounds` / `_3_bytes_` / `_7_bytes_` / `_random_`（**4 个用例**，均 100 轮） | 每轮**恰好 7 条**、顺序一致、内容相等（`assert_frames`）、收口 `Ok`、无 panic |
 | TC-T1-4（AC-2） | `tc_t1_4_sticky_packets_100_rounds` | 一次喂入 7 帧 × **100 轮** ⇒ 恰好 7 条 |
@@ -222,14 +223,14 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 **① D-3 最小修夶（§16.2 裁定：授权真实修复，不得用 `#[allow]` 抑制）**：`crates/protocol/build.rs` 的 `&[include_dir.clone()]` ⇒ `std::slice::from_ref(&include_dir)`（语义不变：仍是单元素切片）。
 
 | 阶段 | 命令 | rc | 关键输出 |
-|------|------|-----|----------|
-| **修前** | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | **101** | `error: this call to `clone` can be replaced with `std::slice::from_ref` → build.rs:127:54`；`error: could not compile `soxbot-protocol` (build script) due to 1 previous error`（⇒ build script 编不过，整个 clippy 跑不起来） |
+| ------ | ------ | ----- | ---------- |
+| **修前** | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | **101** | `error: this call to`clone` can be replaced with `std::slice::from_ref`→ build.rs:127:54`；`error: could not compile`soxbot-protocol`(build script) due to 1 previous error`（⇒ build script 编不过，整个 clippy 跑不起来） |
 | **修后** | 同上 | **0** | `Compiling soxbot-protocol` ｜ `Finished`（无 warning） |
 
 **② 门禁与判据（逐条命令 / rc / 真实输出）**：
 
 | 项 | 命令 | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | 构建 | `cargo build -p soxbot-protocol` | **rc=0**（无 warning） |
 | clippy（含 build script） | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | **rc=0**（**D-3 修好后首次全绿**） |
 | 单测 | `cargo test -p soxbot-protocol` | **rc=0** ｜ `test result: ok. 25 passed; 0 failed; 0 ignored`（25 = TT-3 新增 8 + TT-2 既有 17） |
@@ -242,7 +243,7 @@ D-1 后 `.proto` 内容 hash：`common.proto` = `87eb2d9a…`、`server.proto` =
 **③ AC↔TC 证据（TT-3 范围内，逐条；用例名可与 `cargo test -p soxbot-protocol` 输出逐字比对）**：
 
 | TC | 用例名 | 判定要点（机械量） |
-|----|--------|----------------------|
+| ---- | -------- | ---------------------- |
 | TC-T1-7（AC-4 / C-1） | `negotiate::tests::tc_t1_7_version_match_accepts_with_sorted_deduplicated_capabilities` | `Accept`；线上 `handshake.ack { degraded = false, reason = "" , runtime_id = "runtime-test-1", capabilities }`；capabilities = 交集且**已排序去重**（再排序去重后逐元素相等）；客户端独有 / 服务端独有 / 重复项均不入应答；**客户端声明为空也 Accept**（缺失能力不导致拒绝）；`RELEASED.to_string() == PROTOCOL_VERSION` |
 | TC-T1-8（AC-4 / C-2） | `negotiate::tests::tc_t1_8_major_mismatch_rejects_with_both_versions_in_hint_and_closes` | 客户端 `2.0` / `2.5` / `0.0` vs 服务端 `1.0` ⇒ 均 `Reject`；码 = `PROTOCOL_VERSION_MISMATCH`；`hint` **同时含** `"2.0"` 与 `"1.0"`；`error.is_fatal()` = true 且 `must_close_connection()` = true（⇒ **指示关连接**）；线上 `handshake.rejected { code = Some(5), client_version, server_version, hint }` |
 | TC-T1-9（AC-4） | `negotiate::tests::tc_t1_9_minor_drift_degrades_with_reason_and_exactly_one_warning` | 客户端 `1.2` vs 服务端 `1.0` ⇒ `AcceptDegraded`；`is_degraded()` = true；`reason` 非空且含双方版本串；`warning_event()` **恰好 1 条**（`into_iter().count() == 1`，body = `Warning`，正文 = reason，可被 `EventSeq` 盖为 seq=1）；线上 `handshake.ack.degraded == true`；反向（`1.0` vs 服务端 `1.2`）同为行 3 |
@@ -331,7 +332,7 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 **⑥ 纪律核验（逐条，可复跑）**：
 
 | 项 | 命令（在 worktree 根执行） | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | 无新增 `#[allow]` | `grep -c '#\[allow' crates/protocol/src/negotiate.rs` | **0**（模块级只用 `#![deny(clippy::wildcard_enum_match_arm)]`） |
 | 无 `unsafe`（代码） | `grep -cE 'unsafe[[:space:]]*\{\|unsafe (impl\|fn\|trait)' crates/protocol/src/negotiate.rs` | **0**（`unsafe` 一词全文件只出现 **1** 次，在模块文档"无 `unsafe`"说明句里，非代码） |
 | 生产代码无 `unwrap()` / `expect()` / `panic!` | `awk 'NR<554 && (/unwrap\(/ \|\| /expect\(/ \|\| /panic!/)' crates/protocol/src/negotiate.rs` | **0 处代码**（命中的 2 行均为**文档注释**中描述"解析路径不用这些"的说明句） |
@@ -339,13 +340,12 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 | 范围守卫 | `git show --stat --name-only HEAD` | `scripts/**` / `docs/agents/**` / `.pi/agents/**` / 根 `Cargo.toml` / `Cargo.lock` 改动 **0** |
 | 依赖 | `git show --stat HEAD -- Cargo.toml Cargo.lock` | 输出 **0 行** ⇒ **无新增依赖** |
 
-
 ### 5.6 S5 · TT-4 实测证据（2026-09-14；worktree `/tmp/soxbot-67`；基线 `dfbfe3a`；证据目录 `/tmp/tt4-evidence/`）
 
 **① 交付物（逐个文件 → 行为）**：
 
 | # | 文件（**逐个**） | 行为 |
-|---|------------------|------|
+| --- | ------------------ | ------ |
 | A-1 | `tests/conformance/c-1-version-match-handshake.rs` | C-1：UDS 真实握手（版本匹配）⇒ `handshake.ack{degraded=false, runtime_id, capabilities = 交集排序去重}`；再用 `events.resume` 作**活性探针** ⇒ `UNSUPPORTED`（⇒ 连接未断） |
 | A-2 | `tests/conformance/c-2-version-mismatch-rejected.rs` | C-2：`major` 不等（`9.9` / `0.0`）⇒ `handshake.rejected{PROTOCOL_VERSION_MISMATCH, 原样回显, 双方版本, hint 含双方版本}` + **读到 EOF**（致命 ⇒ 关连接）；同一条内另核**畸形串**（`1.x`）⇒ `PROTOCOL_VERSION_MALFORMED` **同构**且关连接 |
 | A-3 | `tests/conformance/c-3-unknown-field-ignored.rs` | C-3：未知**字段**（`tag=2` / `tag=100`，varint 42）⇒ **不报错** + 已知字段（`seq` + `session_id`）正确 + **再编码字节回到已知字段字节**（`UNKNOWN_SURVIVED=false`，不保留）；UDS 上未知字段帧 + 后继消息 ⇒ **连接不断** |
@@ -358,7 +358,7 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 **② 门禁与判据（命令 / rc / 真实输出）**：
 
 | 项 | 命令 | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | **真跑 6 条（门禁原命令）** | `cargo test --workspace --test conformance` | **rc=0** ｜ `9 passed / 0 failed`；6 条用例名 = `c1::tc_t1_7_*` / `c2::tc_t1_8_*` / `c3::tc_t1_11_*` / `c4::tc_t1_12_*` / `c5::tc_t1_3_*` / `c6::tc_t1_5_*`；**汇总行 `CONFORMANCE SUMMARY passed=6 failed=0`** |
 | **门禁入口** | `bash scripts/gate.sh conformance` | **rc=0** ｜ probe 结论 `一致性用例集 C-1~C-6 齐备（tests/conformance/）` + `[PASS] conformance` + `GATE SUMMARY  passed=1 failed=0 not_implemented=0` |
 | 最小对端（**真跑**） | `cargo run -q -p soxbot-protocol --example loopback-server -- --self-test` | **rc=0** ｜ 4 行自检输出（含 `LOOPBACK SELF-TEST passed=1 failed=0`；socket = `/tmp/soxbot-tt4-self-test-<pid>-0/s.sock`） |
@@ -371,7 +371,7 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 **③ ★反假绿（两次突变 ⇒ 证明用例**真被执行**）**：
 
 | 突变 | 改法（临时，**已改回并逐字核对**） | 结果 |
-|------|-----------------------------------|------|
+| ------ | ----------------------------------- | ------ |
 | **M-1 断言突变** | `c-1` 的期望 `runtime_id` 改为 `"mutated-wrong-runtime-id"` | `cargo test --workspace --test conformance` ⇒ **rc=101**；`CONFORMANCE SUMMARY passed=5 failed=1`；失败用例名 = `c1::tc_t1_7_c1_version_match_handshake_over_uds`（+ 汇总用例）；改回后 sha256 **与改前逐字相等**（`db176b0d…`）且 rc=0 |
 | **M-2 对端失败 stub** | 在**最小对端**的 `ClientRoute::Unsupported` 臂内插入"一律不应答"（`return Ok(true)`） | **rc=101**；`passed=2 failed=4`；C-1 ／ C-3 ／ C-4 ／ C-5 **经 socket** 检出（报错 = `Resource temporarily unavailable (os error 35)`，即**读时限生效、不挂起**）；改回后 sha256 **逐字相等**（`16f1d5e8…`）且 rc=0 |
 
@@ -380,7 +380,7 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 **④ AC↔TC 证据（TT-4 范围内；用例名可与 `cargo test --workspace --test conformance` 输出逐字比对）**：
 
 | TC | 用例（真实执行） | 判定要点（机械量） |
-|----|------------------|--------------------|
+| ---- | ------------------ | -------------------- |
 | **TC-T1-7**（AC-4 · C-1） | `c1::tc_t1_7_c1_version_match_handshake_over_uds` | `degraded=false` + `reason` 空串 + `runtime_id` = 对端发布值 + `capabilities` = 交集且**排序去重**（重复项 / 客户端独有 / 服务端独有均不入应答）；活性探针 ⇒ 连接未断 |
 | **TC-T1-8**（AC-4 · C-2） | `c2::tc_t1_8_c2_version_mismatch_rejected_over_uds` | 三例（`9.9` / `0.0` / 畸形 `1.x`）均**显式拒绝**：码逐个核对（MISMATCH ／ MALFORMED）+ `hint` **同时含双方版本** + `is_fatal()` + **读到 EOF**（关连接） |
 | **TC-T1-11**（AC-5 · C-3） | `c3::tc_t1_11_c3_unknown_field_is_ignored_over_uds` | 2 个未知字段样本：不报错 + 已知字段全对 + **再编码字节 = 已知字段字节**（不保留）+ 路由不受影响 + UDS 连接不断 |
@@ -398,10 +398,10 @@ pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope
 | `BEFORE_ONE`（未打桩） | `passed=0 failed=0 not_implemented=1` | **`passed=1 failed=0 not_implemented=0`**（rc=0；probe 齐备 + `[PASS] conformance`） | **2 条断言失败** |
 | `AFTER_ONE`（仅 probe 恒真桩） | `passed=0 failed=1 not_implemented=0` | **`passed=1 failed=0 not_implemented=0`**（rc=0；执行体**真实且通过** ⇒ 不再是 failed） | **2 条断言失败** |
 
-* **成因**：用例的**意图**是"probe 恒真 + 执行体真实失败 ⇒ 计为 `failed`（与 `not_implemented` 区分）"；T0a 期该意图靠"用例文件不存在 ⇒ run 必然失败"成立，**T1 交付后该前提消失**。
-* **不得**简化处置（只把期望改成 `1 0 0` 会让该用例**变成空断言** ⇒ 弱化负例）。**保留意图的正确改法**：打桩后**再注入一个失败的 conformance 用例**（或在 worktree 内追加失败用例）⇒ 期望 `passed=0 failed=1 not_implemented=0` 仍可判定。
-* **TT-4 未改** `scripts/negative-tests.sh`（门禁资产，按任务口径**不改 gate 资产，只报告**）；另：该套件要求**工作区干净**（worktree 从 HEAD 建），故本回合的实测用的是**我自建**的临时 worktree（已 `remove --force` + `prune`）。
-* 另：TC-AC3-2（**全门禁**负例）**不受影响**（打桩前后均 `passed±1 ／ not_implemented∓1 ／ failed 不变` ⇒ 断言仍成立）。
+- **成因**：用例的**意图**是"probe 恒真 + 执行体真实失败 ⇒ 计为 `failed`（与 `not_implemented` 区分）"；T0a 期该意图靠"用例文件不存在 ⇒ run 必然失败"成立，**T1 交付后该前提消失**。
+- **不得**简化处置（只把期望改成 `1 0 0` 会让该用例**变成空断言** ⇒ 弱化负例）。**保留意图的正确改法**：打桩后**再注入一个失败的 conformance 用例**（或在 worktree 内追加失败用例）⇒ 期望 `passed=0 failed=1 not_implemented=0` 仍可判定。
+- **TT-4 未改** `scripts/negative-tests.sh`（门禁资产，按任务口径**不改 gate 资产，只报告**）；另：该套件要求**工作区干净**（worktree 从 HEAD 建），故本回合的实测用的是**我自建**的临时 worktree（已 `remove --force` + `prune`）。
+- 另：TC-AC3-2（**全门禁**负例）**不受影响**（打桩前后均 `passed±1 ／ not_implemented∓1 ／ failed 不变` ⇒ 断言仍成立）。
 
 **⑥ 连接关系（哪个目标执行哪些文件）**：
 
@@ -424,12 +424,12 @@ cargo test -p soxbot-protocol --examples
   └── examples/loopback-server.rs（自身 #[cfg(test)] self_checks；同文件被上面 #[path] 复用）
 ```
 
-* 同一份 `loopback-server.rs` **同时**是 example 目标与 conformance 目标的模块 ⇒ **不复制**两份对端实现（避免漂移）；其 `main` 用 `#[cfg(not(test))]` 排除（被 include 时 `main` 会成为死代码；**不得**用 `#[allow(dead_code)]`）。
+- 同一份 `loopback-server.rs` **同时**是 example 目标与 conformance 目标的模块 ⇒ **不复制**两份对端实现（避免漂移）；其 `main` 用 `#[cfg(not(test))]` 排除（被 include 时 `main` 会成为死代码；**不得**用 `#[allow(dead_code)]`）。
 
 **⑦ 纪律核验（逐条，可复跑）**：
 
 | 项 | 命令 | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | `scripts/**` 零改动 | `git show --stat --name-only HEAD` | ✅ 仅 **8** 个新文件（`crates/protocol/examples/` + `crates/protocol/tests/` + `tests/conformance/`）；`scripts/` ／ `docs/agents/**` ／ `.pi/agents/**` ／ 根 `Cargo.toml` ／ `Cargo.lock` 改动 **0** |
 | 无新增 `#[allow]` | `grep -rnE '^\s*#!?\[allow'` 三处新资产 | ✅ **0**（唯一命中在文档句里） |
 | 无 `unsafe` | `grep -rnE 'unsafe[[:space:]]*\{\|unsafe (impl\|fn\|trait)'` | ✅ **0** |
@@ -441,7 +441,7 @@ cargo test -p soxbot-protocol --examples
 **① 交付清单（逐处改动 → 意图）**：
 
 | # | 文件 · 位置 | 改动 | 意图 |
-|---|-------------|------|------|
+| --- | ------------- | ------ | ------ |
 | 1 | `scripts/negative-tests.sh` · `stub_gate()` | 参数化：`$2=门禁名`（支持任意 `probe_<fn>` / `run_<fn>`），不再写死 conformance | 使 TC-AC3-2 能对**基线机械选定**的目标门禁打桩 |
 | 2 | 同上 · 新增 `ni_set()` / `passed_set()` / `set_size()` | 从 `gate.sh all` 输出**机械提取**门禁集合（过滤门禁名形态 `^[a-z][a-z0-9-]*$`） | 断言只用「集合 + 计数一致性」表达，不写死与分期绑定的数字 |
 | 3 | 同上 · 新增 `inject_conformance_failure()` | 向**临时 worktree** 的 `tests/conformance/c-1-*.rs` 追加一个**必定失败**的 `#[test]`；打印注入前后计数与原文自证 | 为 TC-AC3-2-S1 / TC-T1-17 重建「执行体真实失败」的前提（**不用** `#[ignore]` / 跳测） |
@@ -454,7 +454,7 @@ cargo test -p soxbot-protocol --examples
 **② 6 条失效断言的修前/修后对照（意图如何被保留）**：
 
 | 用例（断言） | 修前（`add3538` 实测，存档 `02-before-6-failures.txt`） | 修后 | 意图如何保有 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `TC-AC3-2` · `passed（+1）` | 期望 `[6]` 实际 `[5]` **FAIL** | 期望 = 基线观测值 + 1（实测 `7` vs `6` 仅在桩失效时出现 ⇒ 正常时 `6+1=7` 成立） | 期望改由**基线输出推导**（不再写死 `conformance 之前/之后的门禁分期`）；打桩目标也从基线 `NOT IMPLEMENTED` 集合**机械选取**（实测选中 `e2e`） |
 | `TC-AC3-2` · `not_implemented（-1）` | 期望 `[2]` 实际 `[3]` **FAIL** | 期望 = 基线 − 1（同上推导） | 同上；并新增「目标门禁**真实迁出** `not_implemented` 集合」断言 |
 | `TC-AC3-2-S1` · `passed` | 期望 `[0]` 实际 `[1]` **FAIL** | 期望 `[0]`（**未改**） | 打桩后再**注入失败用例**重建前提（T0a 期靠「用例文件不存在 ⇒ run 必然失败」） |
@@ -467,7 +467,7 @@ cargo test -p soxbot-protocol --examples
 **③ 门禁与判据（命令 / rc / 真实输出）**：
 
 | 项 | 命令 | 结果 |
-|----|------|------|
+| ---- | ------ | ------ |
 | **T5-3 判据（干净树）** | `bash scripts/run-with-timeout.sh 900 bash scripts/gate.sh all` | **rc=1**（`not_implemented=3` ⇒ `summary_exit_code()` 必然非零，**不得**读作失败）｜`GATE SUMMARY  passed=6 failed=0 not_implemented=3` ｜`^[FAIL]` 行数 = **0** |
 | **★集合机械提取（非目测）** | `sed -n 's/^NOT IMPLEMENTED: \([^ ][^ ]*\).*/\1/p'` ＋ `sort -u` | `not_implemented` 集合 = **`[e2e perf smoke]`**（排序后比较 == `{smoke, perf, e2e}` ⇒ **恰为该三项**）；`passed` 集合 = `[ci-check conformance coverage locale-robust standard unit]`（6 项） |
 | `ci-check`（修前 / 修后） | `bash scripts/gate.sh ci-check > log; rc=$?` | **修前 rc=1**｜`ALLOW-LIST  files=15  todo_marker=14  unpaired=1` ＋ `[FAIL] 标注不成对：crates/protocol/src/lib.rs（#![allow(dead_code)]=1 / TODO(remove-allow)=0）`；**修后 rc=0**｜`files=14  todo_marker=14  unpaired=0` |
@@ -481,7 +481,7 @@ cargo test -p soxbot-protocol --examples
 **④ 双向 / 非空断言证据（★证明不是「把期望改成观测值」）**：
 
 | 证据 | 做法 | 结果 |
-|---|---|---|
+| --- | --- | --- |
 | **旧断言在旧前提下确实失败** | `add3538` 干净树跑套件（`01-before-default.log`） | `NEGATIVE TESTS SUMMARY passed=142 failed=6`，6 条失败行逐字存档于 `02-before-6-failures.txt` |
 | **新断言在「注入破坏」下仍能失败**（突变 A） | 在**临时 worktree** 内对**真实** `negative-tests.sh` 施加一处突变：`stub_gate` 尾部插 `return 0`（恒真桩不生效）⇒ 提交后跑套件 | `[FAIL] TC-AC3-2 断言失败：passed（+1） 期望 [7] 实际 [6]`；`not_implemented（-1） 期望 [2] 实际 [3]`；`e2e 未迁入 passed 集合`；`e2e 仍在 not_implemented 集合内` ⇒ 4 类断言**全部转为红** |
 | **新断言在「注入破坏」下仍能失败**（突变 B） | 同上，改为 `inject_conformance_failure` 尾部插 `return 0`（不注入失败用例） | `[FAIL] TC-AC3-2-S1 输出未提及注入用例` / `passed 期望 [0] 实际 [1]` / `failed 期望 [1] 实际 [0]`；`[FAIL] TC-T1-17 注入后 gate.sh conformance 竟 rc=0（门禁恒真／假绿）`＋ `passed [0]≠[1]` / `failed [1]≠[0]` ⇒ **TC-AC3-2-S1 与 TC-T1-17 的核心断言均转为红** |
@@ -489,10 +489,10 @@ cargo test -p soxbot-protocol --examples
 **⑤ ci-check 假阳：归因留档（★本轮新发现，非 T5 引入）**：
 
 | 项 | 内容 |
-|----|------|
+| ---- | ------ |
 | 症状 | 干净树 `bash scripts/gate.sh ci-check` ⇒ **rc=1**，`unpaired=1`，指名 `crates/protocol/src/lib.rs` |
-| 根因 | `crates/protocol/src/lib.rs:9` 的**文档注释**逐字含 `#![allow(dead_code)]`（`//! 注：T0a 骨架期的 \`#![allow(dead_code)]\` 已按 Issue #4 §4.5（M1a 收口）**删除**（TT-2）。`）；而 `run_ci_check` 用**未锚定子串**匹配 ⇒ 注释被当成真属性 ⇒ 无 `TODO(remove-allow)` 配对 ⇒ 判「不成对」 |
-| 引入者 | **`ce00274`（TT-2）**：删真属性时新增该注释（`git log --oneline -S'骨架期的 \`#![allow(dead_code)\` 已按'` ⇒ `ce00274`）。字符串出现数 1→1 ⇒ `-S` 不报 ⇒ **静默回归** |
+| 根因 | `crates/protocol/src/lib.rs:9` 的**文档注释**逐字含 `#![allow(dead_code)]`（`//! 注：T0a 骨架期的 \`#![allow(dead_code)]\` 已按 Issue #4 §4.5（M1a 收口）**删除**（TT-2）。`）；而`run_ci_check` 用**未锚定子串**匹配 ⇒ 注释被当成真属性 ⇒ 无 `TODO(remove-allow)` 配对 ⇒ 判「不成对」 |
+| 引入者 | **`ce00274`（TT-2）**：删真属性时新增该注释（`git log --oneline -S'骨架期的 \`#![allow(dead_code)\` 已按'` ⇒ `ce00274`）。字符串出现数 1→1 ⇒`-S` 不报 ⇒ **静默回归** |
 | 为何未发现 | S4 基线（§5.1）ci-check **通过**（`e25c192:lib.rs:6` = 真属性 + `TODO(remove-allow)` 配对）；**TT-2/TT-3/TT-4 的收口证据只跑 `gate.sh unit`**（未跑 `gate.sh all` / `ci-check`）⇒ **连续 3 个任务未发现**（**主 Agent 已自承：TT 简报把门禁要求写窄了，属主 Agent 流程缺陷**） |
 | 修法 | 见 ①#8（属性侧锚定 + TODO 侧保持子串）。**TODO 侧不锚定的理由**：`TODO(remove-allow)` 本身就是**注释约定**，其载体是任意注释形式（`//` / `//!` / `///` + 续行），**不是**可锚定的代码构造；两侧强行「对称锚定」会**漏检**合法配对标记 ⇒ 削弱 M1a 收口判据 |
 | 检出力和 | 修前 `files/todo_marker/unpaired = 15/14/1`（rc=1）⇒ 修后 `14/14/0`（rc=0）：**14 个真属性仍被全部检出**，仅 1 个假阳消失（同一锚定正则直接数文件：命中 14 个；未锚定子串：15 个） |
@@ -507,7 +507,7 @@ cargo test -p soxbot-protocol --examples
 **⑦ AC ↔ TC 证据（TT-5 范围内）**：
 
 | TC | 实现位置 | 证据 |
-|----|----------|------|
+| ---- | ---------- | ------ |
 | **TC-T1-17**（AC-7） | `scripts/negative-tests.sh`（`inject_conformance_failure()` + `TC-T1-17`） | 注入失败 conformance 用例 ⇒ `cargo test --workspace --test conformance` `test result: FAILED. 9 passed; 1 failed`，面板被点名的用例 = `c1::tc_t1_17_injected_failing_case`；`gate.sh conformance` **rc=1** ＋ `GATE SUMMARY  passed=0 failed=1 not_implemented=0`；恢复后 sha256 **逐字相等**（`db176b0d3d331f58514484db7582230a8d606ae05c3f795a6abfbe520fba30e0`）、残留标记 `0` ⇒ rc=0 ＋ `passed=1 failed=0 not_implemented=0` |
 | TC-T1-16（AC-7，既有） | `crates/protocol/tests/conformance.rs` | 未改（TT-4 交付）；本轮仅以套件形式**回归**（`[PASS] conformance`） |
 | （门禁资产回归） | `TC-AC3-2` / `-S1` / `TC-AC3-4` | 见 ②③④ |
@@ -525,7 +525,7 @@ cargo test -p soxbot-protocol --examples
 **① 交付与规格对齐（§4.6-B 已登记规格，逐项）**：
 
 | 规格项（§4.6-B） | 实现 | 对齐证据 |
-|---|---|---|
+| --- | --- | --- |
 | 合成事件源（**不依赖模型/网络**） | 确定性 LCG（`wrapping_mul/add`）+ 文本尺寸阶梯 `{0,16,64,256,1024,4096}` 字节；只发 `Envelope{seq, body: SessionMessageDelta}` | `tc_t1_20_synthetic_source_is_deterministic_and_varied`（同种子逐字段相等；阶梯**六档全命中**；含空文本边界往返） |
 | 单调时钟 `Instant` | `std::time::Instant`（macOS 等价 `mach_absolute_time`） | 见 ④ 实测分辨率 |
 | 样本：1000 帧 × 20 轮、**前 2 轮丢弃**（共 22 轮） | `FRAMES_PER_ROUND=1000` / `ROUNDS_DISCARDED=2` / `ROUNDS_MEASURED=20` / `ROUNDS_TOTAL=22` | 日志逐轮 **22 行**（前 2 行 `DISCARDED`）；`PERF SUMMARY rounds_measured=20 rounds_discarded=2 frames=20000` |
@@ -537,7 +537,7 @@ cargo test -p soxbot-protocol --examples
 **② 实测数字（release；日志落盘 `target/perf-protocol-2026-09-17.log`）**：
 
 | 指标 | 实测 | 预算 | 判定 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 帧解析 p99（**最坏轮**） | **0.667 µs** | < 3000 µs | ✅ 余量 ≈ **4500×** |
 | 帧解析 p99（最好轮） | 0.375 µs | — | — |
 | 帧解析 p50（最坏轮） | 0.250 µs | — | — |
@@ -570,7 +570,7 @@ PERF VERDICT  overall=WITHIN_BUDGET (★ 证据非判据：本裁决**不进 rc*
 **③ rc 语义切分（★ 关键设计：防「证据非判据」退化成「空断言」）**：
 
 | 断言类别 | 内容 | 影响 rc？ |
-|---|---|---|
+| --- | --- | --- |
 | **结构性**（确定性） | 每轮恰 1000 帧、每帧恰 1 条结果、解码与合成源**逐字段相等**、整轮后解码器 `is_idle()`（无残留尾巴）、样本非空且**非全零**、`rounds_measured=20`、`ROUNDS_TOTAL=22`、计时器实测分辨率 > 0 | **是** |
 | **预算**（墙钟） | 每轮 p99 < 3ms、编码吞吐 ≥ 20,000 帧/s | **否**（只打印 `within_budget` / `overall`） |
 
@@ -585,7 +585,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 
 ★ **与 §4.6-B 已登记声明的偏差（**如实登记**）**：声明写「`Instant` 基于 `mach_absolute_time`（**分辨率 1ns**）」；**实测量子 = 41 ns**（= `1e9/24e6` = **41.67 ns**，即 Apple Silicon 的 **24 MHz timebase**，`Duration` 打印向下取整为 `41ns`）。⇒ 声明的「1ns」**不成立**；但**结论不变**：41.67ns 相对 3000 µs 预算的量化误差 ≈ **1.4e-5**（仍属「不可辨识」量级）。**处置**：不改判据、不改阈值；登记于 §10.6-42，建议 Epic §4.11 / §4.6-B 更正为「结算单位 1ns、**实际计时量子 41.67ns（24MHz timebase）**」。
 
-**⑤ 为何**不加** `#[ignore]`（对简报两个可选方案的取舍，如实登记）**：
+**⑤ 为何**不加**`#[ignore]`（对简报两个可选方案的取舍，如实登记）**：
 
 1. 简报指定复跑命令 `cargo test -p soxbot-protocol --release --test perf_framing -- --nocapture` **不含** `--ignored` ⇒ 若加 `#[ignore]`，该命令会「跑 0 个用例、**静默绿**」⇒ **证据失效**；
 2. `tests/perf_framing.rs` 本身**已是独立 target**（满足「不侵入 conformance 目标」）；再加 `#[ignore]` 只会让常规门禁**完全不执行**本 harness ⇒ ③ 的结构性断言**永不生效**（等于被删除）；
@@ -603,7 +603,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 **① 固定日期 nightly（已安装；**未改** `rust-toolchain.toml`）**：
 
 | 项 | 值 |
-|---|---|
+| --- | --- |
 | **精确版本串** | **`nightly-2026-09-10-aarch64-apple-darwin`** |
 | `rustc -vV` | `rustc 1.100.0-nightly (a36d05efa 2026-09-09)`；`commit-hash a36d05efab632d1ddf902b6a5c33b6d5d3b64131` |
 | **安装日期** | **2026-09-17**（TT-7） |
@@ -616,7 +616,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 **② 覆盖率数字（行 + 分支）**：
 
 | 项 | 工具链 | 命令（**rc 均 0**） | 行 | 分支 | 判定 |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | 行覆盖（仓库既有口径） | stable `1.96.0` | `cargo llvm-cov --workspace --html --output-dir target/coverage-tt67/line --ignore-filename-regex "$REGEX"` ＋ `cargo llvm-cov report --summary-only --ignore-filename-regex "$REGEX"` | **1448 行 / 缺 13 = 99.10%**（区域 99.13%） | `0/0`（stable **无**分支数据） | **≥95% ✅** |
 | **行 + 分支** | `nightly-2026-09-10` | `cargo +nightly-2026-09-10 llvm-cov --workspace --branch --html --output-dir target/coverage-tt67/branch --ignore-filename-regex "$REGEX"` ＋ 同工具链 `report --summary-only` | **1505 行 / 缺 10 = 99.34%**（区域 99.43%） | **56 条 / 缺 7 = 87.50%** | 行 **✅**；**分支 ❌ <90%** |
 
@@ -637,7 +637,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 **③ ★分支覆盖缺口（**87.50% < 90%**，如实报告；**未**放宽阈值、**未**扩大排除）**：
 
 | 文件 | 分支（missed / total） | 覆盖率 |
-|---|---|---|
+| --- | --- | --- |
 | `protocol/src/negotiate.rs` | **6 / 24** | **75.00%** |
 | `protocol/src/frame.rs` | **1 / 28** | 96.43% |
 | `cli/src/lib.rs` | 0 / 4 | 100.00% |
@@ -648,7 +648,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 **候选行号**（**口径注**：取自分支 HTML 的 `Branch (行:列)` 标注；该渲染按「实例化」逐列显示，对**不适用**的实例化同样打印红色 `0` ⇒ 行号仅为**候选**，`missed` 的**权威值**以工具汇总为准——`cli/src/lib.rs:38` 即为例证：HTML 标红但该文件汇总为 **0 missed**）：
 
 | 候选位置 | 代码 | 性质 |
-|---|---|---|
+| --- | --- | --- |
 | `negotiate.rs:80` | `if minor.contains('.')`（多段 ⇒ 畸形） | 生产码 |
 | `negotiate.rs:105` | `if raw.is_empty() \|\| !raw.bytes().all(..is_ascii_digit())`（空段/非数字） | 生产码 |
 | `negotiate.rs:419` | `if is_continuous(expected, actual)`（`SeqCheck` 连续/缺口） | 生产码 |
@@ -667,7 +667,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 **效果核验（五组对照，均 `cargo llvm-cov report --summary-only --ignore-filename-regex "<R>"`，rc=0）**：
 
 | 对照组 `<R>` | TOTAL 行 | 报表文件数 | 说明 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **实际正则**（上） | 1448 | 14 | 基线 |
 | `ZZZ_NO_MATCH`（空匹配）/ **不传该参数** | 1448 | 14 | 与基线**逐字相同** ⇒ 该正则**今日不产生可观测差异**（生成绑定在 `target/…` 下，已被 cargo-llvm-cov 的默认排除覆盖）；**清单仍逐字沿用、未增删**（变更须重申请，R6） |
 | `protocol/src/frame\.rs`（**真实存在**的排除项） | **962**（−486） | 13 | ✅ **正则管道确实生效**（`frame.rs` 整行从报表消失） |
@@ -680,7 +680,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 **⑤ 报告落盘（文件名 + 路径）**：
 
 | 产物 | 路径 |
-|---|---|
+| --- | --- |
 | 行/区域/函数报告（stable 口径） | `target/coverage-tt67/line/html/index.html` |
 | **行 + 分支**报告（nightly `--branch`） | `target/coverage-tt67/branch/html/index.html` |
 | `gate.sh coverage` 自身产物 | `target/coverage/html/index.html` |
@@ -690,7 +690,7 @@ timer: min_nonzero_delta=41ns (41ns) zero_delta_successors=4178/10000 probes ;
 **⑥ AC ↔ TC 证据（TT-6 / TT-7 范围内）**：
 
 | TC | 实现位置 | 证据 |
-|---|---|---|
+| --- | --- | --- |
 | **TC-T1-20**（**证据，非 AC**） | `crates/protocol/tests/perf_framing.rs`（3 个用例） | ② 逐轮数字 + `overall=WITHIN_BUDGET`；rc=0（**不参与门禁 rc**，§4.6-B） |
 | **TC-T1-18**（AC-8） | nightly 安装登记 + 覆盖率报告 | 行 **≥95% ✅**（stable 99.10% / nightly 99.34%）；分支 **87.50% ❌ <90%**（③）；报告落盘 ⑤ |
 | （门禁印证） | `bash scripts/run-with-timeout.sh 900 bash scripts/gate.sh all` | 见 ⑦ |
@@ -735,7 +735,7 @@ TOTAL                            1874                10    99.47%         119   
 **① before / after 对照（同一命令、同一正则、均为**干净态**）**：
 
 | 项 | before（TT-7，`1fb1983`） | after（TT-7b，本提交） | 判定 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 工具链 | `nightly-2026-09-10` | 同（**未改** `rust-toolchain.toml`） | — |
 | **行** | 1505 / 缺 10 = **99.34%** | **1614 / 缺 10 = 99.38%** | ✅ **≥95% 且未下降**（行数↑因新增用例） |
 | **分支** | 56 / 缺 7 = **87.50%** ❌ | **44 / 缺 0 = 100.00%** ✅ | ✅ **≥90%** |
@@ -748,7 +748,7 @@ TOTAL                            1874                10    99.47%         119   
 方法：`llvm-cov show --format=text`（`--branch`）逐**实例**输出 `Branch (行:列): [True: N, False: M]`，按 `(行:列)` **合并**同类实例；模型自验：三个文件的分支单元数恰为 `2 × 唯一区域数`（12×2=24 / 14×2=28 / 2×2=4）且缺数逐字等于工具汇总（6 / 1 / 0）⇒ **模型与工具汇总一致**（证据 `/tmp/tt7b/before-text.txt` / `after-text.txt`，聚合脚本见 `/tmp/tt7b-report.md` §2）。
 
 | 分支位置 | 性质 | before 合并计数（True / False） | 缺口？ | after |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `negotiate.rs:80` `if minor.contains('.')` | **生产** | **4 / 138**（两侧均有） | **否** | 12 / 149 |
 | `negotiate.rs:105` `\|\|` **左** `raw.is_empty()` | **生产** | **4 / 252** | **否** | 7 / 267 |
 | `negotiate.rs:105` `\|\|` **右** `!all(is_ascii_digit)` | **生产** | **24 / 228** | **否** | 29 / 238 |
@@ -766,7 +766,7 @@ TOTAL                            1874                10    99.47%         119   
 **③ 新增用例 → 覆盖哪条分支（逐条映射）**：
 
 | 新用例（文件） | 覆盖的分支位置 : 侧 | 断言的可判定结果 | 实测 delta |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `negotiate::tc_t1_10_malformed_forms_beyond_the_20_form_list_are_rejected` | `:80` **True** 侧（多段 `"1.2.3"` / `"1.2.3.4"` / `"1.0.0.0"`） | `parse ⇒ Err(Malformed)` + `negotiate ⇒ Reject{code=PROTOCOL_VERSION_MALFORMED}` | **0**（早已覆盖） |
 | 同上 | `:80` **False** 侧（合法 `"1.2"` / `"1.0"`） | `parse ⇒ Ok` + 判定表 `Accept`（行 2） | 0 |
 | 同上 | `:105` `\|\|` **左**侧 **True**（`""` / `"."`）与 **False**（合法串） | 同上（Reject 码 + 原样回显 + `Accept` 对照） | 0 |
@@ -778,7 +778,7 @@ TOTAL                            1874                10    99.47%         119   
 **④ 逐条门禁（均为**干净态**；`cmd > log 2>&1; rc=$?`）**：
 
 | 命令 | rc | 结果 |
-|---|---|---|
+| --- | --- | --- |
 | `cargo test --workspace` | 0 | **60 passed / 0 failed**（0 ignored） |
 | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings` | 0 | 无告警 |
 | `cargo fmt --all -- --check` | 0 | 无差异 |
@@ -788,18 +788,17 @@ TOTAL                            1874                10    99.47%         119   
 **⑤ 改动边界（**红线自证**）**：
 
 | 项 | 证据 |
-|---|---|
+| --- | --- |
 | 生产代码改动 | **0 hunk**：`git diff -U0` 两个 hunk 锚点分别为 `@@ .. mod tests {`（`frame.rs`）/ `@@ .. mod tests {`（`negotiate.rs`）；**无**生产段 hunk |
 | 阈值 | **未改**（90% / 95% 均为原值；`scripts/gate.sh` **未动**） |
 | 统计口径 | **未改**（工具、参数、`--ignore-filename-regex` **逐字相同**，见上方原文） |
 | 排除清单 | **未改**（`scripts/coverage-ignore.txt` **未动**；仍为锁定三类） |
 | 跳过/删除 | **0**（无新增 `#[ignore]`、无删除用例；`cargo test --workspace` 由 57 → **60** passed） |
 
-
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
-|------|--------|------|
+| ------ | -------- | ------ |
 | S2 | `issue-reviewer`（glm-5.3，独立） | **需修改**：0 blocker / **4 major**（F1 prost 不保留未知字段 ⇒ AC-5 不可满足；F2 `protoc` 硬前置未登记；F3 承载映射编号错；F4 预留 5 项枚举缺口）/ 8 minor / 2 nit |
 | S2b | `issue-reviewer`（glm-5.3） | **需修改**：**2 major**（M-1/M-2 = **v2 处置声明与发布产物不符 + 修复未传播**）/ 3 minor / 2 nit |
 | S2c | `issue-reviewer`（glm-5.3） | ✅ **正文干净**（0/0/0）⇒ 准入 S3；另 2 条**仅针对评论**（F-c1 行数口径 / F-c2 计数截断） |
@@ -821,7 +820,7 @@ TOTAL                            1874                10    99.47%         119   
 ## 8. 变更日志
 
 | 日期 | 阶段 | 内容 | 提交 |
-|------|------|------|------|
+| ------ | ------ | ------ | ------ |
 | 2026-09-14 | S1 | 立案（Issue #67，**322 行**；8 AC / 20 TC / 8 TT；含立案自查 11 项） | — |
 | 2026-09-14 | 作者自校 | 补漏 **Epic §4.2 预留第 5 项**（`Run`/`Node` 图结构），正文 4 处同步 | — |
 | 2026-09-14 | S2 → v2 | 处置 4 major + 8 minor + 2 nit（**347 行**） | — |
@@ -843,7 +842,7 @@ TOTAL                            1874                10    99.47%         119   
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
 | 项 | 值 |
-|----|-----|
+| ---- | ----- |
 | 子 Issue 用例编号 | **`TC-<Task>-<n>`**（撞号时；新增前缀须盘点全局占用并声明"已核空闲"）——已回写 `issue-guide §7` |
 | 帧层性能定性 | **证据，非判据**：落盘 + S6 过目；**超预算登记为 Epic #3 风险行**（不升格硬门禁） |
 | 帧上限 | **4 MiB 定值**（不得引入可配置开关） |
@@ -863,72 +862,72 @@ TOTAL                            1874                10    99.47%         119   
 
 ### 10.1 TT-1 新增的取舍与残余（S5）
 
-8. **`ErrorCode` 首值 = `EMPTY_FRAME`（=0）**：proto3 强制枚举首值为 0。为满足 §4.2.2「闭合、无第三态」，**不引入** `UNSPECIFIED`；代价是「`Error.code` 未设置」与 `EMPTY_FRAME` **同值**——语义上二者均不应由 T2 产生/消费（帧层错误由 TT-2 的 `FrameError` 独立承载）。若 S6/评审不接受，**须改设计**（回到 8 值枚举）而不是在实现里堆兜底分支。
-9. **`orchestration` 做成 message（非 string）**：为实现「M4 免破坏性变更」，定义为占位结构 `Orchestration { mode }`，M4 细化只增字段；`run.start.orchestration` 与 `Run.orchestration` 是**两个**独立预留位（§4.2.5 第 ① 行要求“各一”）。
-10. **AC-1 的机械复跑脚本未入库**：本会话按任务口径**只采集证据**（§5.3）；把「两次独立构建 hash 相等 + 变异必变」固化为仓库内可复跑用例的归属（TT-5 / TT-7）**未自行决定**，交 S6 定案。
-11. **生成产物不入库 ⇒ 每台构建机都需 `protoc 36.0`**（已实测硬前置：`PROTOC=/nonexistent/protoc` ⇒ rc=101，冷/热 target dir 均然）；禁止 CI ⇒ 可复现性靠三要素（`.proto` hash + `prost 0.14.4` + `protoc 36.0`）登记。
-12. **`Warning` 消息为本 Issue 新增**（`Envelope.warning = 40`）：§4.2.3 要求 AcceptDegraded **必须**多一条 `warning` 事件，而 §4.2.4 的发布消息集未列该项 ⇒ 已按其要求补上（非扩大范围；若 S6 判为多余，可删字段 40 并 `reserved 40`）。
+1. **`ErrorCode` 首值 = `EMPTY_FRAME`（=0）**：proto3 强制枚举首值为 0。为满足 §4.2.2「闭合、无第三态」，**不引入** `UNSPECIFIED`；代价是「`Error.code` 未设置」与 `EMPTY_FRAME` **同值**——语义上二者均不应由 T2 产生/消费（帧层错误由 TT-2 的 `FrameError` 独立承载）。若 S6/评审不接受，**须改设计**（回到 8 值枚举）而不是在实现里堆兜底分支。
+2. **`orchestration` 做成 message（非 string）**：为实现「M4 免破坏性变更」，定义为占位结构 `Orchestration { mode }`，M4 细化只增字段；`run.start.orchestration` 与 `Run.orchestration` 是**两个**独立预留位（§4.2.5 第 ① 行要求“各一”）。
+3. **AC-1 的机械复跑脚本未入库**：本会话按任务口径**只采集证据**（§5.3）；把「两次独立构建 hash 相等 + 变异必变」固化为仓库内可复跑用例的归属（TT-5 / TT-7）**未自行决定**，交 S6 定案。
+4. **生成产物不入库 ⇒ 每台构建机都需 `protoc 36.0`**（已实测硬前置：`PROTOC=/nonexistent/protoc` ⇒ rc=101，冷/热 target dir 均然）；禁止 CI ⇒ 可复现性靠三要素（`.proto` hash + `prost 0.14.4` + `protoc 36.0`）登记。
+5. **`Warning` 消息为本 Issue 新增**（`Envelope.warning = 40`）：§4.2.3 要求 AcceptDegraded **必须**多一条 `warning` 事件，而 §4.2.4 的发布消息集未列该项 ⇒ 已按其要求补上（非扩大范围；若 S6 判为多余，可删字段 40 并 `reserved 40`）。
 
 ### 10.2 TT-2 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
 
-13. **★`#[global_allocator]` 计数分配器不可用（与 TC-T1-5 原文的硬性差异）**：`#[global_allocator]` 只能由 `unsafe impl GlobalAlloc` 提供，而 `[workspace.lints.rust] unsafe_code = "forbid"`（crate 继承）**不可**被 `#[allow]` 覆盖——实测 `cargo test -p soxbot-protocol --no-run` ⇒ `error: implementation of an unsafe method` / `error: usage of an unsafe block`（rustc 命令行亦可见 `--forbid=unsafe_code`）。**处置**：沿用本仓库**既有先例**（`spikes/session-state-model/top1/src/ledger.rs` 模块级口径声明，Issue #6 §4.3）」**分配点自记 + `Vec::capacity()` 交叉核验**：`FrameDecoder::payload_allocated_bytes()`（payload 缓冲容量增长字节数，单调不减）+ 差分窗口 + 3 组对照（§5.4-③）。**残留差异**：该计数器只覆盖**由不可信 length 决定的 payload 缓冲**，不含进程全局其它分配（prost 解码内部 / 返回容器自身）——后者在超限路径上不会发生（未进入解码分支），但**没有全局分配器那样的旁路证明强度**；另：本计数为**每解码器**（非线程局部）⇒ 不需 `--test-threads=1`（比原口径更强，已实测两种模式均绿）。
-14. **`feed` 返回 `Vec<Result<Frame, FrameError>>`（而非任务示例的 `Result<Vec<Frame>, FrameError>`）**：对齐 Issue §4.2.2「解码函数返回类型 = `Result<Frame, FrameError>`」（即**逐帧**结果），并且**只有**这一形状能同时表达「`DECODE_ERROR` **非致命** ⇒ 同一输入内其后帧继续解出」和「致命 ⇒ 停止 + 终止」，不会丢失输入剩余字节或丢失非致命错误。代价：调用方需逐条读结果（已提供 `FrameOutcome` 别名与 `is_fatal()` 判定法）。
-15. **“零字节 EOF”不判截断**：`feed(&[])` 后 `finish()` 返回 `Ok(())`（无半帧 ⇒ 不属“中途”）；TC-T1-6 原设计“EOF 落在 length 中途”自 1 字节起（0 字节作为**对照**断言）。
-16. **致命错误后解码器**终止**（`poisoned`）：不再消费输入、`feed`/`finish` 恒返回**同一**错误**（可判定、不挂起、无第二态）。这会阻止“忘关连接后继续喂数据”造成的垃圾行为；调用方仍应以 `is_fatal()` 为准关连接（Issue §4.2.2）。
-17. **`encode` 不校验上限（按 §4.2.1 定值实现）/ `try_encode` 校验**：两者产物**逐字节相同**，仅错误策略不同；需要“编码侧对称拒绝”时用 `try_encode`（已断言同界）。`encode` 对 > `u32` 表示范围的极端 payload 会取 `u32::MAX` 上限值（不可达：prost 无法产出 4 GiB 级单消息；不引入 panic）。
-18. **既有 `build.rs:127` 命中 `clippy::cloned_ref_to_slice_refs`（TT-1 代码，`91034fd` 已存在）**：任务原文的 clippy 命令 ⇒ **rc=101**；TT-2 会话**未擅自修改**（属 TT-1 已交付产物，不自行扩大范围）也未放宽 lint。**→ 已由 §16.2 裁定 D-3，在 TT-3 收口**：`std::slice::from_ref(&include_dir)`（一行、语义不变、**不用 `#[allow]`**）⇒ clippy **rc=0**（证据 §5.5-①）。
+ 1. **★`#[global_allocator]` 计数分配器不可用（与 TC-T1-5 原文的硬性差异）**：`#[global_allocator]` 只能由 `unsafe impl GlobalAlloc` 提供，而 `[workspace.lints.rust] unsafe_code = "forbid"`（crate 继承）**不可**被 `#[allow]` 覆盖——实测 `cargo test -p soxbot-protocol --no-run` ⇒ `error: implementation of an unsafe method` / `error: usage of an unsafe block`（rustc 命令行亦可见 `--forbid=unsafe_code`）。**处置**：沿用本仓库**既有先例**（`spikes/session-state-model/top1/src/ledger.rs` 模块级口径声明，Issue #6 §4.3）」**分配点自记 + `Vec::capacity()` 交叉核验**：`FrameDecoder::payload_allocated_bytes()`（payload 缓冲容量增长字节数，单调不减）+ 差分窗口 + 3 组对照（§5.4-③）。**残留差异**：该计数器只覆盖**由不可信 length 决定的 payload 缓冲**，不含进程全局其它分配（prost 解码内部 / 返回容器自身）——后者在超限路径上不会发生（未进入解码分支），但**没有全局分配器那样的旁路证明强度**；另：本计数为**每解码器**（非线程局部）⇒ 不需 `--test-threads=1`（比原口径更强，已实测两种模式均绿）。
+ 2. **`feed` 返回 `Vec<Result<Frame, FrameError>>`（而非任务示例的 `Result<Vec<Frame>, FrameError>`）**：对齐 Issue §4.2.2「解码函数返回类型 = `Result<Frame, FrameError>`」（即**逐帧**结果），并且**只有**这一形状能同时表达「`DECODE_ERROR` **非致命** ⇒ 同一输入内其后帧继续解出」和「致命 ⇒ 停止 + 终止」，不会丢失输入剩余字节或丢失非致命错误。代价：调用方需逐条读结果（已提供 `FrameOutcome` 别名与 `is_fatal()` 判定法）。
+ 3. **“零字节 EOF”不判截断**：`feed(&[])` 后 `finish()` 返回 `Ok(())`（无半帧 ⇒ 不属“中途”）；TC-T1-6 原设计“EOF 落在 length 中途”自 1 字节起（0 字节作为**对照**断言）。
+ 4. **致命错误后解码器**终止**（`poisoned`）：不再消费输入、`feed`/`finish` 恒返回**同一**错误**（可判定、不挂起、无第二态）。这会阻止“忘关连接后继续喂数据”造成的垃圾行为；调用方仍应以 `is_fatal()` 为准关连接（Issue §4.2.2）。
+ 5. **`encode` 不校验上限（按 §4.2.1 定值实现）/ `try_encode` 校验**：两者产物**逐字节相同**，仅错误策略不同；需要“编码侧对称拒绝”时用 `try_encode`（已断言同界）。`encode` 对 > `u32` 表示范围的极端 payload 会取 `u32::MAX` 上限值（不可达：prost 无法产出 4 GiB 级单消息；不引入 panic）。
+ 6. **既有 `build.rs:127` 命中 `clippy::cloned_ref_to_slice_refs`（TT-1 代码，`91034fd` 已存在）**：任务原文的 clippy 命令 ⇒ **rc=101**；TT-2 会话**未擅自修改**（属 TT-1 已交付产物，不自行扩大范围）也未放宽 lint。**→ 已由 §16.2 裁定 D-3，在 TT-3 收口**：`std::slice::from_ref(&include_dir)`（一行、语义不变、**不用 `#[allow]`**）⇒ clippy **rc=0**（证据 §5.5-①）。
 
 ### 10.3 TT-3 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
 
-19. **前导零版本串按数值判定**：解析规则为"恰两段十进制"，故 `"01.0"` / `"1.00"` 是**合法**版本串（数值 = (1,0)），与服务端 `"1.0"` 判为 **Accept**。依据是 Issue §4.2.3 的解析规则本身（正则**允许前导零**）+ 判定表比的是 major/minor **数值**，**非** Agent 裁量；已由用例机械锁定。**若主 Agent 认为应把前导零也归入畸形 ⇒ 需改设计口径（本实现应停并回喂）**。
-20. **巨型版本段（> `u64`）判为畸形**：如 `"18446744073709551616.0"`——正则上"匹配"但**不可表示**；本层统一返回 `PROTOCOL_VERSION_MALFORMED`（**确定性、不 panic、不溢出**）。这是"正则 vs 可表示性"的消解口选择（不静默截断/溢出）。
-21. **分支覆盖率本回合未测（环境前置缺失，非本任务范围）**：`cargo llvm-cov --branch` 属 **unstable**，本机 `rustup toolchain list` = `stable` + `1.96.0`，**nightly 未安装**（§12 已登记为 **TT-7** 前置）。本回合用**区域覆盖率**作代理：`negotiate.rs` 生产代码（1–553 行）**区域 / 行 / 函数均 100%**；文件级 98.37% 行 / 98.42% 区域的缺口**全部**在测试的 `panic!` 守卫臂（不应被执行）。**残留**：branch 指标未拿到数值，最终 `≥90%` 的判定须待 TT-7 装 nightly 后复测。
-22. **方向不符 / M4 预留事件从客户端发来 ⇒ `Unsupported`**：`route_client_message` 把**服务端→客户端**方向的 `oneof` 成员（`handshake.ack` / `error` / `warning` / …）与 `agent.*`（M4 预留）一律归 `ClientRoute::Unsupported`（显式结构化拒绝、**非致命**、连接继续），而非新增第四种"方向错误"态——目的是保持**闭合四态**且不引入第三语义。
-23. **`response()` / `warning_event()` 的 `seq = 0` 是占位**：应答与 `warning` 属**事件流**的均由调用方用 `EventSeq::stamp` 盖章（TC-T1-9 已断言可盖为 1）。本层**不碰 socket**（收发归 TT-4 的最小对端）——"降级必发 warning"仅到**载荷**层为止。
-24. **`EventSeq` 在 `u64::MAX` 饱和**（`saturating_add`）：不溢出 panic（契约上不留 panic 路径）；代价是极端值处"严格 +1"不再成立（M1a 不可达，已登记）。
-25. **`negotiate` 只覆盖"版本 + 能力"**：`client_id` 不参与判定（与 `client.proto` 注释一致）；`session.*` / `run.*` / `approval.*` 的业务语义归 T2/T3/T8（本层不改，仅给路由结论）。
+ 1. **前导零版本串按数值判定**：解析规则为"恰两段十进制"，故 `"01.0"` / `"1.00"` 是**合法**版本串（数值 = (1,0)），与服务端 `"1.0"` 判为 **Accept**。依据是 Issue §4.2.3 的解析规则本身（正则**允许前导零**）+ 判定表比的是 major/minor **数值**，**非** Agent 裁量；已由用例机械锁定。**若主 Agent 认为应把前导零也归入畸形 ⇒ 需改设计口径（本实现应停并回喂）**。
+ 2. **巨型版本段（> `u64`）判为畸形**：如 `"18446744073709551616.0"`——正则上"匹配"但**不可表示**；本层统一返回 `PROTOCOL_VERSION_MALFORMED`（**确定性、不 panic、不溢出**）。这是"正则 vs 可表示性"的消解口选择（不静默截断/溢出）。
+ 3. **分支覆盖率本回合未测（环境前置缺失，非本任务范围）**：`cargo llvm-cov --branch` 属 **unstable**，本机 `rustup toolchain list` = `stable` + `1.96.0`，**nightly 未安装**（§12 已登记为 **TT-7** 前置）。本回合用**区域覆盖率**作代理：`negotiate.rs` 生产代码（1–553 行）**区域 / 行 / 函数均 100%**；文件级 98.37% 行 / 98.42% 区域的缺口**全部**在测试的 `panic!` 守卫臂（不应被执行）。**残留**：branch 指标未拿到数值，最终 `≥90%` 的判定须待 TT-7 装 nightly 后复测。
+ 4. **方向不符 / M4 预留事件从客户端发来 ⇒ `Unsupported`**：`route_client_message` 把**服务端→客户端**方向的 `oneof` 成员（`handshake.ack` / `error` / `warning` / …）与 `agent.*`（M4 预留）一律归 `ClientRoute::Unsupported`（显式结构化拒绝、**非致命**、连接继续），而非新增第四种"方向错误"态——目的是保持**闭合四态**且不引入第三语义。
+ 5. **`response()` / `warning_event()` 的 `seq = 0` 是占位**：应答与 `warning` 属**事件流**的均由调用方用 `EventSeq::stamp` 盖章（TC-T1-9 已断言可盖为 1）。本层**不碰 socket**（收发归 TT-4 的最小对端）——"降级必发 warning"仅到**载荷**层为止。
+ 6. **`EventSeq` 在 `u64::MAX` 饱和**（`saturating_add`）：不溢出 panic（契约上不留 panic 路径）；代价是极端值处"严格 +1"不再成立（M1a 不可达，已登记）。
+ 7. **`negotiate` 只覆盖"版本 + 能力"**：`client_id` 不参与判定（与 `client.proto` 注释一致）；`session.*` / `run.*` / `approval.*` 的业务语义归 T2/T3/T8（本层不改，仅给路由结论）。
 
 ### 10.4 TT-4 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
 
-26. **对端在致命帧错误时先回一帧结构化 `error` 再关连接（P-1）**：§4.2.2 只要求"致命 ⇒ 必须关连接"，**未禁止**回执；回执使 C-6 的"给出结构化错误"可经 socket **机械判读**（备选：不回执直接关，本回合**未采用**）。若 S6 认为"致命不静默回执"为准 ⇒ 需改口径（本实现应停并回喂）。
-27. **对端串行处理连接（P-2）**：accept 与单连接处理均非阻塞轮询（1ms）+ 停止位 + 最长存活 30s ⇒ 测试收尾确定、无线程泄漏；代价是**不做并发**（§4.5 明确本 Issue 无并发/共享状态面；每连接一个解码器）。
-28. **已定义请求不应答（P-3）**：`session.*` / `run.*` / `approval.answer` / `debug.tasks` 在本对端**无业务语义**（归 T2/T3/T8）⇒ 只保持连接；"连接不断"的机械判读靠 **`events.resume` 的结构化回执**（有 M1a 定义好的应答）。
-29. **连接级 IO 错误不终止监听循环（P-4）**：对端提前关闭等不致命；线程 **panic** 仍经 `JoinHandle::join` 上报（`shutdown()` 返回 `Err`）。
-30. **失败路径的时限代价**：`IO_DEADLINE = 10s` ⇒ **每条被检出失败**的 socket 断言最多等 10s（M-2 突变实测整套 40s）；正常路径 rc=0 时整套 **0.02s**。确定（不挂起）、只影响失败路径；若验收嫌慢，可在 TT-5 调小阈值（属实现参数，非判据）。
-31. **★负例套件 TC-AC3-2-S1 的期望已被 T1 落地失效（已实测，见 §5.6-⑤）**：TT-4 **未自行改** `scripts/negative-tests.sh`（门禁资产）；**正确改法**（保留该用例意图）= 打桩后再注入失败的 conformance 用例，使 `passed=0 failed=1 not_implemented=0` 仍可判定；**不可**只把期望改成 `1 0 0`（会使该负例变成**空断言**）。归属 **TT-5**。
-32. **C-3 的"未知字段"样本必须选 IDL 未定义的编号**：本回合用 `tag=2`（TC-T1-11 口径）与 `tag=100`（≥60，`reserved 60 to 99` 之后 ⇒ 永不复用）；**反例已实测**：`tag=16` = `run_cancel`（消息类型，wire type 2），按 varint 编写会得 `DECODE_ERROR` ⇒ 故"未知字段"不能用已定义编号（已在用例注释中登记，留痕）。
-33. **汇总行可见性靠 `std::io::stdout()` 直写**（`harness::line`）：`println!` 会被 libtest 的线程局部输出捕获吞掉（裸跑 `cargo test` 看不到）⇒ 直写 + 行首行尾换行，保证 `CONFORMANCE SUMMARY …` **整行可机械解析**。
-34. **`tests/README.md` 仍写"占位"**：本回合**未改**（属文档作业、归 **TT-8**）；该文件关于 `tests/conformance/` 的"T0a 不创建"说明已与现状不符。
+ 1. **对端在致命帧错误时先回一帧结构化 `error` 再关连接（P-1）**：§4.2.2 只要求"致命 ⇒ 必须关连接"，**未禁止**回执；回执使 C-6 的"给出结构化错误"可经 socket **机械判读**（备选：不回执直接关，本回合**未采用**）。若 S6 认为"致命不静默回执"为准 ⇒ 需改口径（本实现应停并回喂）。
+ 2. **对端串行处理连接（P-2）**：accept 与单连接处理均非阻塞轮询（1ms）+ 停止位 + 最长存活 30s ⇒ 测试收尾确定、无线程泄漏；代价是**不做并发**（§4.5 明确本 Issue 无并发/共享状态面；每连接一个解码器）。
+ 3. **已定义请求不应答（P-3）**：`session.*` / `run.*` / `approval.answer` / `debug.tasks` 在本对端**无业务语义**（归 T2/T3/T8）⇒ 只保持连接；"连接不断"的机械判读靠 **`events.resume` 的结构化回执**（有 M1a 定义好的应答）。
+ 4. **连接级 IO 错误不终止监听循环（P-4）**：对端提前关闭等不致命；线程 **panic** 仍经 `JoinHandle::join` 上报（`shutdown()` 返回 `Err`）。
+ 5. **失败路径的时限代价**：`IO_DEADLINE = 10s` ⇒ **每条被检出失败**的 socket 断言最多等 10s（M-2 突变实测整套 40s）；正常路径 rc=0 时整套 **0.02s**。确定（不挂起）、只影响失败路径；若验收嫌慢，可在 TT-5 调小阈值（属实现参数，非判据）。
+ 6. **★负例套件 TC-AC3-2-S1 的期望已被 T1 落地失效（已实测，见 §5.6-⑤）**：TT-4 **未自行改** `scripts/negative-tests.sh`（门禁资产）；**正确改法**（保留该用例意图）= 打桩后再注入失败的 conformance 用例，使 `passed=0 failed=1 not_implemented=0` 仍可判定；**不可**只把期望改成 `1 0 0`（会使该负例变成**空断言**）。归属 **TT-5**。
+ 7. **C-3 的"未知字段"样本必须选 IDL 未定义的编号**：本回合用 `tag=2`（TC-T1-11 口径）与 `tag=100`（≥60，`reserved 60 to 99` 之后 ⇒ 永不复用）；**反例已实测**：`tag=16` = `run_cancel`（消息类型，wire type 2），按 varint 编写会得 `DECODE_ERROR` ⇒ 故"未知字段"不能用已定义编号（已在用例注释中登记，留痕）。
+ 8. **汇总行可见性靠 `std::io::stdout()` 直写**（`harness::line`）：`println!` 会被 libtest 的线程局部输出捕获吞掉（裸跑 `cargo test` 看不到）⇒ 直写 + 行首行尾换行，保证 `CONFORMANCE SUMMARY …` **整行可机械解析**。
+ 9. **`tests/README.md` 仍写"占位"**：本回合**未改**（属文档作业、归 **TT-8**）；该文件关于 `tests/conformance/` 的"T0a 不创建"说明已与现状不符。
 
 ### 10.5 TT-5 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
 
-35. **`ci-check` 的 allow 配对判定修正属"真源修复"（经主 Agent 裁定授权，仅改 `run_ci_check` 内两行）**：属性侧锚定为**真属性行**（`^[[:space:]]*#!\[allow\(dead_code\)\]`），TODO 侧**保持子串**——理由是 `TODO(remove-allow)` 本身就是**注释约定**、其载体是任意注释形式（`//` / `//!` / `///` + 续行），**无可锚定的代码构造**；两侧"对称锚定"会**漏检**合法配对标记 ⇒ 削弱 M1a 收口判据。**残余（已声明的口径收窄）**：若真属性写成非常规形式（如 `#[cfg_attr(..., allow(dead_code))]`，或 `#![allow( dead_code )]` 带空格），锚定正则**不再命中**；本 Issue 的 M1a 收口判据仍以 `#![allow(dead_code)]` 定值为准，如需覆盖该形态应**另立 Issue 收紧**而非在原处堆正则。
-36. **`TC-AC3-4` 的注入靶文件为 `crates/protocol/src/frame.rs`**（当前既无该属性也无 `TODO(remove-allow)`）。注入是**纯文本扫描**（`ci-check` **不编译**），故把属性行前置到文件首行的注入形态**不保证 Rust 语法合法——这是有意的**（本用例检验**文本判定口径**，不是编译）。若该文件将来真加入 allow / TODO ⇒ 用例的"对照前提"断言会**转红并指名**，届时须换靶文件。
-37. **`TC-AC3-2` 的"集合迁移"断言仍依赖"存在未实现门禁"这一前提**：当 9 项门禁**全部落地**后，基线 `not_implemented` 集合为空 ⇒ 该用例**判 FAIL 并打印明确原因**（**不是** skip、**不是**把期望改成当时的观测值）。届时须随分期**重新设计**该负例（例如改为"对已实现门禁注入执行体失败 ⇒ passed−1 / failed+1"）。**本 Issue 期内该前提仍成立**（`{smoke, perf, e2e}` 三项未实现，实测集合 = `[e2e perf smoke]`）。
-38. **双向非空证明（突变 A / B）用的是"截断到 `TC-AC3-3` 之前"的突变副本**：为省时；被检验的**断言本体逐字来自真源**（突变只改被测函数体：`stub_gate` / `inject_conformance_failure` 尾部插 `return 0`），突变副本**不入库**、突变 worktree 用后即删。残余：未对"**整个套件**在单一突变下**全量**跑完"作证明（超出本任务范围）。
-39. **`gate.sh all` 的 `rc` 在 T1 期内恒为 1**（`not_implemented=3` ⇒ `summary_exit_code()` 原文）⇒ 本 Issue 的门禁判据**不含 rc**，以"摘要三元组 + `not_implemented` 集合"为准（§5.2）；其中 **`failed=0` 是硬条件**。**永久纪律**见 §5.2 与 §5.7-⑥。
-40. **`TC-AC3-2` / `TC-AC3-4` 的注入均在**临时 worktree**内进行**（`mktemp` + `git worktree add --detach`，退出时 `remove --force` + `prune`）；主工作区**零污染**（`git status --porcelain` = 0 行）。残余：若进程被强杀（如 `SIGKILL`），`cleanup` trap 不执行 ⇒ 可能残留临时 worktree（本次实测发生过一次，已 `prune` 清理）；这属**运行环境**问题、不影响判定。
+ 1. **`ci-check` 的 allow 配对判定修正属"真源修复"（经主 Agent 裁定授权，仅改 `run_ci_check` 内两行）**：属性侧锚定为**真属性行**（`^[[:space:]]*#!\[allow\(dead_code\)\]`），TODO 侧**保持子串**——理由是 `TODO(remove-allow)` 本身就是**注释约定**、其载体是任意注释形式（`//` / `//!` / `///` + 续行），**无可锚定的代码构造**；两侧"对称锚定"会**漏检**合法配对标记 ⇒ 削弱 M1a 收口判据。**残余（已声明的口径收窄）**：若真属性写成非常规形式（如 `#[cfg_attr(..., allow(dead_code))]`，或 `#![allow( dead_code )]` 带空格），锚定正则**不再命中**；本 Issue 的 M1a 收口判据仍以 `#![allow(dead_code)]` 定值为准，如需覆盖该形态应**另立 Issue 收紧**而非在原处堆正则。
+ 2. **`TC-AC3-4` 的注入靶文件为 `crates/protocol/src/frame.rs`**（当前既无该属性也无 `TODO(remove-allow)`）。注入是**纯文本扫描**（`ci-check` **不编译**），故把属性行前置到文件首行的注入形态**不保证 Rust 语法合法——这是有意的**（本用例检验**文本判定口径**，不是编译）。若该文件将来真加入 allow / TODO ⇒ 用例的"对照前提"断言会**转红并指名**，届时须换靶文件。
+ 3. **`TC-AC3-2` 的"集合迁移"断言仍依赖"存在未实现门禁"这一前提**：当 9 项门禁**全部落地**后，基线 `not_implemented` 集合为空 ⇒ 该用例**判 FAIL 并打印明确原因**（**不是** skip、**不是**把期望改成当时的观测值）。届时须随分期**重新设计**该负例（例如改为"对已实现门禁注入执行体失败 ⇒ passed−1 / failed+1"）。**本 Issue 期内该前提仍成立**（`{smoke, perf, e2e}` 三项未实现，实测集合 = `[e2e perf smoke]`）。
+ 4. **双向非空证明（突变 A / B）用的是"截断到 `TC-AC3-3` 之前"的突变副本**：为省时；被检验的**断言本体逐字来自真源**（突变只改被测函数体：`stub_gate` / `inject_conformance_failure` 尾部插 `return 0`），突变副本**不入库**、突变 worktree 用后即删。残余：未对"**整个套件**在单一突变下**全量**跑完"作证明（超出本任务范围）。
+ 5. **`gate.sh all` 的 `rc` 在 T1 期内恒为 1**（`not_implemented=3` ⇒ `summary_exit_code()` 原文）⇒ 本 Issue 的门禁判据**不含 rc**，以"摘要三元组 + `not_implemented` 集合"为准（§5.2）；其中 **`failed=0` 是硬条件**。**永久纪律**见 §5.2 与 §5.7-⑥。
+ 6. **`TC-AC3-2` / `TC-AC3-4` 的注入均在**临时 worktree**内进行**（`mktemp` + `git worktree add --detach`，退出时 `remove --force` + `prune`）；主工作区**零污染**（`git status --porcelain` = 0 行）。残余：若进程被强杀（如 `SIGKILL`），`cleanup` trap 不执行 ⇒ 可能残留临时 worktree（本次实测发生过一次，已 `prune` 清理）；这属**运行环境**问题、不影响判定。
 
 ### 10.6 TT-6 + TT-7 新增的取舍与残余（S5；**如实登记，不得读作「已穷尽」**）
 
-41. **★分支覆盖率 87.50% < 90%（AC-8 **未达**；**未**放宽阈值、**未**扩大排除）**：缺 7 条 / 共 56 条，全部在 `crates/protocol`（`negotiate.rs` 6/24、`frame.rs` 1/28；`cli/src/lib.rs` 0/4）。**候选**行号与性质见 §5.8-B-③（其中 `negotiate.rs:742/790/879` 落在 `#[cfg(test)]` 内，为 `assert!` 的 `&&` 短路侧；其余为生产码的边界/错误路径）。**可选方案（供主 Agent / 业主裁定；**均未执行**）**：① **补针对性单测**（生产码候选：`negotiate.rs` 多段串 / 空段 / `SeqCheck` 缺口；`frame.rs` `try_encode` 上限判断 / `is_idle` 短路）；② 若约定「分支阈值只统计非测试码」⇒ 需**改排除清单**（R6 要求业主重新申请+批准），**不得**由实现者自决；③ 登记 **Epic #3 风险行**并另立收紧任务。**共同约束：不得修改 90% 阈值、不得扩大排除清单**。
-42. **计时器量化误差的声明与实测不符（41.67ns vs 声明 1ns）**：见 §5.8-A-④。**结论不变**（相对 3ms 不可辨识，误差 ≈1.4e-5）；建议 Epic §4.11 / §4.6-B 更正措辞。**残余**：本任务**未改** Epic 正文（越权，须业主/主 Agent）。
-43. **行号级分支归属仅为「候选」**：工具的分支 HTML 按「实例化」渲染，对**不适用**实例同样打印红色 `0`（`cli/src/lib.rs:38` 即为例证——其文件汇总为 0 missed）。**权威值**取工具汇总（TOTAL 与逐文件行）；本文件的候选行号**不得**单独作为判据。
-44. **排除清单三条条目今日「不产生可观测差异」**（§5.8-B-④ 对照表前两行）：生成绑定位于 `target/…`，已被 cargo-llvm-cov 的默认排除覆盖 ⇒ 今日的 99.10% / 87.50% **不依赖**条目 ①。**不得**读作「清单无用」：① 清单是**锁定真源**（变更须重申请，R6）；② 一旦生成物路径变化或 test target 被纳入报表，条目 ① 即为唯一防线。
-45. **`--ignore-filename-regex` 末尾 `|` 会「过滤整体旁路」**（实测：行覆盖 **99.10% → 89.33%**、文件集 **14 → 25**，含生成物与 test target）⇒ 运维纪律见 §5.8-B-④。**残余**：机制细节（在 cargo-llvm-cov 侧还是 llvm-cov 侧）**未定位**；仅登记**现象 + 双向对照**（两组不同正则得到**逐字相同**的结果 ⇒ 与前置模式无关；`\.rs$` 正常排除全部作反证 ⇒ 不是「全排除后回退」）。
-46. **nightly 是「固定日期」工具链，但**不进** `rust-toolchain.toml`** ⇒ 复跑分支覆盖必须**手工** `rustup toolchain install nightly-2026-09-10 --component llvm-tools-preview`（版本串/安装日期见 §5.8-B-①）。**残余**：`gate.sh coverage` **默认仍用 stable**（其 `run_coverage()` 只探测「是否 nightly」并打印提示），故**分支数字不会自动出现**在门禁输出里 —— 须按 §5.8-B-② 手工跑 nightly。
-47. **stable 与 nightly 的行数不可直接比较**（干净态 1448 vs 1505；首轮污染态误得 1524）⇒ 后续引用**必须带工具链**；AC-8 的「行 ≥95%」本任务给出**两个数**（均达标）。
-48. **★跨工具链共用覆盖率数据目录 ⇒ 报表污染（TT-7 实测发现）**：`cargo llvm-cov` 默认共用 `target/llvm-cov-target`；**先 nightly 采集、再 stable `gate.sh coverage`** 时实测得到 `TOTAL … 1524 行 / 缺 89 = 94.16%、分支 56/56 = 0.00%`（文件集含 test target 与生成物），而 **`gate.sh coverage` 仍 `[PASS]`**（其判据不校验百分比）⇒ **低于 95% 的数字可静默通过门禁**。**规避（本轮已执行）**：测量前 `rm -rf target/llvm-cov-target`（或两工具链用**不同** target dir），并以**干净态**数字为准（stable 99.10% / nightly 99.34%；分支 87.50%）。**残余**：污染**机制**未定位（stable 采集是否复用 nightly profraw/对象未查明）；本任务**未改** `gate.sh`（判据变更须走门禁流程），仅登记现象 + 规避纪律。
-49. **性能证据的代表性边界**（§5.8-A-⑦）：合成源 ≤4 KiB、单一消息类型、**无分片**；Epic §4.11 的**端到端**四类指标（含首事件延迟 30ms）属 **T2/T11**，本 Issue **不宣称**端到端达标（§4.6-B 的分工）。（**TT-7b 复核**：本条与 48 一并保留为 TT-6/TT-7 的**长期登记项**，未被 TT-7b 改变；TT-7b 的复测已按 48 的纪律用**独立 target dir** 执行。）
-50. **★分支缺口定位的「候选 ⇒ 权威」纠正（TT-7b）**：§5.8-B-③ 的候选行号（`negotiate.rs:80` / `:105` / `:419`）来自分支 HTML 的 `Branch (行:列)` 渲染，该渲染对**不适用**实例同样标红（§10.6-43 已登记该口径局限）。TT-7b 改用 `llvm-cov show --format=text`（`--branch`）逐实例取 `True/False` 计数并按 `(行:列)` **合并**，得到**权威**结论（§5.8-B-⑧-②）：`negotiate.rs` 的 24 个分支单元 = 12 个区域 × 2（每区域 True 侧 + False 侧），**缺的 6 个单元全部是 `:742` / `:790` / `:879` 三处 `assert!(a && b)` 的 `&&` False 侧**（`True=1 / False=0`），而 `:80`（True 4 / False 138）、`:105` 左（4 / 252）、`:105` 右（24 / 228）、`:419`（4 / 2）**两侧本就都有计数**。**模型自验**：该合并模型对三个文件逐字复现工具汇总（24/18/6、28/27/1、4/4/0 ⇒ 56/49/7）⇒ 可作判据；**残余**：该模型是**由实测反推**的（每区域恰贡献 2 单元），工具未文档化该口径，改动工具版本后须重新验证。
-51. **★测试脚手架自带的不可覆盖分支（处置 + 理由；**不得读作「为达标改口径」**）**：`assert!(a && b)` 在**绿测试**下，`&&` 的 False 侧**永远取不到**（要取到就必须让断言失败）⇒ 那是**测试脚手架**产生的分支，与生产逻辑无关，也不承载任何被测语义。**处置（TT-7b 裁定②）**：把 `:742` / `:790` / `:879` 三处拆成两条独立断言 ⇒ **断言强度不变**（两个条件仍各自被断言）、**失败诊断更精确**（能直接看出缺哪个版本串）、`&&` 分支随之消失（**分母 56 → 44**）。**应读数的边界（诚实标注）**：该处置确实**改变了分支分母**，所以本 Issue 的 100.00% **不得**被读作「新增覆盖了全部生产分支」—— 新增用例对**生产分支**的覆盖 **delta = 0**（§5.8-B-⑧-③ 逐行证据），实质增量只有 `frame.rs:317` 那 **1 条**。
-52. **★纪律（TT-7b 确立）：不得以「改生产代码形状」提覆盖率（改分母 = 指标操纵）**：TT-7b 期间有过一次**探针实验**，把 `ProtocolVersion::parse` 改写为 `split_once` 形式（使 `:80` 的 `if minor.contains('.')` 分支**消失**）⇒ 分母 56→44、缺口归零。**结论：未采纳、已回退**（证据：`git diff -U0` 的两个 hunk 锚点均在 `mod tests {` 内 —— **生产段 hunk = 0**；`git show --stat` 只有两个测试文件被改；见 §5.8-B-⑧-⑤）。理由：生产条件的**增删**会改变分支分母，即便重构「看起来更干净」，以覆盖率为动机即属**指标操纵**（与 R6 同源：统计口径 / 排除清单变更须另走批准流程）；如重构确有价值 ⇒ **另立 Issue** 讨论，**不得**夹带进覆盖率任务。
-53. **`frame.rs:317` 第二合取项在公共 API 上不可达（白盒守卫用例，如实标注）**：`finish()` 的 `self.payload.len() == self.payload_target` 只在 `header_len == 0` 时才被求值，而 `feed` 的不变式是「`header_len == 0` ⟹ `payload_target == 0` 且 payload 为空」⇒ 该合取项在公共路径上**恒真**（补齐前实测 `False = 0`）。**处置**：`tc_t1_6_finish_guard_is_decisive_for_inconsistent_internal_state` 以**白盒**方式直接构造内部状态（`header_len = 0` 而 payload 未齐），断言 `finish()` 必须收口为 `TRUNCATED_FRAME`（不静默 `Ok(())`、不 panic）、且终止后返回同一错误。**边界（不得读作「公共路径已覆盖」）**：该用例测的是**防御性守卫**，不是公共可达路径；公共路径侧的三向对照仍在 `tc_t1_6_truncated_frame`（半 length / 半 payload / 补齐后正常解出）。**建议（**未执行**，属生产代码变更）**：`header_len == 0` 在不变式下已等价于 `is_idle()` ⇒ 可**另立 Issue** 讨论是否删冗余合取项（**不得**在本 Issue 以「减少分支分母」为动机执行，见 52）。
+ 1. **★分支覆盖率 87.50% < 90%（AC-8 **未达**；**未**放宽阈值、**未**扩大排除）**：缺 7 条 / 共 56 条，全部在 `crates/protocol`（`negotiate.rs` 6/24、`frame.rs` 1/28；`cli/src/lib.rs` 0/4）。**候选**行号与性质见 §5.8-B-③（其中 `negotiate.rs:742/790/879` 落在 `#[cfg(test)]` 内，为 `assert!` 的 `&&` 短路侧；其余为生产码的边界/错误路径）。**可选方案（供主 Agent / 业主裁定；**均未执行**）**：① **补针对性单测**（生产码候选：`negotiate.rs` 多段串 / 空段 / `SeqCheck` 缺口；`frame.rs` `try_encode` 上限判断 / `is_idle` 短路）；② 若约定「分支阈值只统计非测试码」⇒ 需**改排除清单**（R6 要求业主重新申请+批准），**不得**由实现者自决；③ 登记 **Epic #3 风险行**并另立收紧任务。**共同约束：不得修改 90% 阈值、不得扩大排除清单**。
+ 2. **计时器量化误差的声明与实测不符（41.67ns vs 声明 1ns）**：见 §5.8-A-④。**结论不变**（相对 3ms 不可辨识，误差 ≈1.4e-5）；建议 Epic §4.11 / §4.6-B 更正措辞。**残余**：本任务**未改** Epic 正文（越权，须业主/主 Agent）。
+ 3. **行号级分支归属仅为「候选」**：工具的分支 HTML 按「实例化」渲染，对**不适用**实例同样打印红色 `0`（`cli/src/lib.rs:38` 即为例证——其文件汇总为 0 missed）。**权威值**取工具汇总（TOTAL 与逐文件行）；本文件的候选行号**不得**单独作为判据。
+ 4. **排除清单三条条目今日「不产生可观测差异」**（§5.8-B-④ 对照表前两行）：生成绑定位于 `target/…`，已被 cargo-llvm-cov 的默认排除覆盖 ⇒ 今日的 99.10% / 87.50% **不依赖**条目 ①。**不得**读作「清单无用」：① 清单是**锁定真源**（变更须重申请，R6）；② 一旦生成物路径变化或 test target 被纳入报表，条目 ① 即为唯一防线。
+ 5. **`--ignore-filename-regex` 末尾 `|` 会「过滤整体旁路」**（实测：行覆盖 **99.10% → 89.33%**、文件集 **14 → 25**，含生成物与 test target）⇒ 运维纪律见 §5.8-B-④。**残余**：机制细节（在 cargo-llvm-cov 侧还是 llvm-cov 侧）**未定位**；仅登记**现象 + 双向对照**（两组不同正则得到**逐字相同**的结果 ⇒ 与前置模式无关；`\.rs$` 正常排除全部作反证 ⇒ 不是「全排除后回退」）。
+ 6. **nightly 是「固定日期」工具链，但**不进**`rust-toolchain.toml`** ⇒ 复跑分支覆盖必须**手工** `rustup toolchain install nightly-2026-09-10 --component llvm-tools-preview`（版本串/安装日期见 §5.8-B-①）。**残余**：`gate.sh coverage` **默认仍用 stable**（其 `run_coverage()` 只探测「是否 nightly」并打印提示），故**分支数字不会自动出现**在门禁输出里 —— 须按 §5.8-B-② 手工跑 nightly。
+ 7. **stable 与 nightly 的行数不可直接比较**（干净态 1448 vs 1505；首轮污染态误得 1524）⇒ 后续引用**必须带工具链**；AC-8 的「行 ≥95%」本任务给出**两个数**（均达标）。
+ 8. **★跨工具链共用覆盖率数据目录 ⇒ 报表污染（TT-7 实测发现）**：`cargo llvm-cov` 默认共用 `target/llvm-cov-target`；**先 nightly 采集、再 stable `gate.sh coverage`** 时实测得到 `TOTAL … 1524 行 / 缺 89 = 94.16%、分支 56/56 = 0.00%`（文件集含 test target 与生成物），而 **`gate.sh coverage` 仍 `[PASS]`**（其判据不校验百分比）⇒ **低于 95% 的数字可静默通过门禁**。**规避（本轮已执行）**：测量前 `rm -rf target/llvm-cov-target`（或两工具链用**不同** target dir），并以**干净态**数字为准（stable 99.10% / nightly 99.34%；分支 87.50%）。**残余**：污染**机制**未定位（stable 采集是否复用 nightly profraw/对象未查明）；本任务**未改** `gate.sh`（判据变更须走门禁流程），仅登记现象 + 规避纪律。
+ 9. **性能证据的代表性边界**（§5.8-A-⑦）：合成源 ≤4 KiB、单一消息类型、**无分片**；Epic §4.11 的**端到端**四类指标（含首事件延迟 30ms）属 **T2/T11**，本 Issue **不宣称**端到端达标（§4.6-B 的分工）。（**TT-7b 复核**：本条与 48 一并保留为 TT-6/TT-7 的**长期登记项**，未被 TT-7b 改变；TT-7b 的复测已按 48 的纪律用**独立 target dir** 执行。）
+10. **★分支缺口定位的「候选 ⇒ 权威」纠正（TT-7b）**：§5.8-B-③ 的候选行号（`negotiate.rs:80` / `:105` / `:419`）来自分支 HTML 的 `Branch (行:列)` 渲染，该渲染对**不适用**实例同样标红（§10.6-43 已登记该口径局限）。TT-7b 改用 `llvm-cov show --format=text`（`--branch`）逐实例取 `True/False` 计数并按 `(行:列)` **合并**，得到**权威**结论（§5.8-B-⑧-②）：`negotiate.rs` 的 24 个分支单元 = 12 个区域 × 2（每区域 True 侧 + False 侧），**缺的 6 个单元全部是 `:742` / `:790` / `:879` 三处 `assert!(a && b)` 的 `&&` False 侧**（`True=1 / False=0`），而 `:80`（True 4 / False 138）、`:105` 左（4 / 252）、`:105` 右（24 / 228）、`:419`（4 / 2）**两侧本就都有计数**。**模型自验**：该合并模型对三个文件逐字复现工具汇总（24/18/6、28/27/1、4/4/0 ⇒ 56/49/7）⇒ 可作判据；**残余**：该模型是**由实测反推**的（每区域恰贡献 2 单元），工具未文档化该口径，改动工具版本后须重新验证。
+11. **★测试脚手架自带的不可覆盖分支（处置 + 理由；**不得读作「为达标改口径」**）**：`assert!(a && b)` 在**绿测试**下，`&&` 的 False 侧**永远取不到**（要取到就必须让断言失败）⇒ 那是**测试脚手架**产生的分支，与生产逻辑无关，也不承载任何被测语义。**处置（TT-7b 裁定②）**：把 `:742` / `:790` / `:879` 三处拆成两条独立断言 ⇒ **断言强度不变**（两个条件仍各自被断言）、**失败诊断更精确**（能直接看出缺哪个版本串）、`&&` 分支随之消失（**分母 56 → 44**）。**应读数的边界（诚实标注）**：该处置确实**改变了分支分母**，所以本 Issue 的 100.00% **不得**被读作「新增覆盖了全部生产分支」—— 新增用例对**生产分支**的覆盖 **delta = 0**（§5.8-B-⑧-③ 逐行证据），实质增量只有 `frame.rs:317` 那 **1 条**。
+12. **★纪律（TT-7b 确立）：不得以「改生产代码形状」提覆盖率（改分母 = 指标操纵）**：TT-7b 期间有过一次**探针实验**，把 `ProtocolVersion::parse` 改写为 `split_once` 形式（使 `:80` 的 `if minor.contains('.')` 分支**消失**）⇒ 分母 56→44、缺口归零。**结论：未采纳、已回退**（证据：`git diff -U0` 的两个 hunk 锚点均在 `mod tests {` 内 —— **生产段 hunk = 0**；`git show --stat` 只有两个测试文件被改；见 §5.8-B-⑧-⑤）。理由：生产条件的**增删**会改变分支分母，即便重构「看起来更干净」，以覆盖率为动机即属**指标操纵**（与 R6 同源：统计口径 / 排除清单变更须另走批准流程）；如重构确有价值 ⇒ **另立 Issue** 讨论，**不得**夹带进覆盖率任务。
+13. **`frame.rs:317` 第二合取项在公共 API 上不可达（白盒守卫用例，如实标注）**：`finish()` 的 `self.payload.len() == self.payload_target` 只在 `header_len == 0` 时才被求值，而 `feed` 的不变式是「`header_len == 0` ⟹ `payload_target == 0` 且 payload 为空」⇒ 该合取项在公共路径上**恒真**（补齐前实测 `False = 0`）。**处置**：`tc_t1_6_finish_guard_is_decisive_for_inconsistent_internal_state` 以**白盒**方式直接构造内部状态（`header_len = 0` 而 payload 未齐），断言 `finish()` 必须收口为 `TRUNCATED_FRAME`（不静默 `Ok(())`、不 panic）、且终止后返回同一错误。**边界（不得读作「公共路径已覆盖」）**：该用例测的是**防御性守卫**，不是公共可达路径；公共路径侧的三向对照仍在 `tc_t1_6_truncated_frame`（半 length / 半 payload / 补齐后正常解出）。**建议（**未执行**，属生产代码变更）**：`header_len == 0` 在不变式下已等价于 `is_idle()` ⇒ 可**另立 Issue** 讨论是否删冗余合取项（**不得**在本 Issue 以「减少分支分母」为动机执行，见 52）。
 
 ## 11. 评审 findings 处置记录（唯一真源）
 
 | 轮 | 编号 | 级别 | 处置 |
-|----|------|------|------|
+| ---- | ------ | ------ | ------ |
 | S2 | F1 | major | AC-5 改回 Epic C-3 口径（**被忽略**；实测 `UNKNOWN_SURVIVED=false`）；TC-T1-11 改机械断言；§7 加 relay 不可行行（**注**：该行在 v2 未落地，**v3 补齐**——见 M-1） |
 | S2 | F2 | major | §2.1/AC-1/TT-1 落 `prost =0.14.4` + protoc 三要素（**§9/§7 行在 v2 未落地，v3 补齐**——见 M-2） |
 | S2 | F3 | major | §5 改为**逐条映射**（C-1…C-6 → 各自 TC；整套 → TC-T1-16；AC9-1 → TC-T1-18） |
@@ -944,7 +943,7 @@ TOTAL                            1874                10    99.47%         119   
 ## 12. 环境事实（实测 2026-09-14；Epic §12.1 重核）
 
 | 项 | 值 | 本 Issue 需要 | 结论 |
-|----|-----|---------------|------|
+| ---- | ----- | --------------- | ------ |
 | Rust | `rustc/cargo 1.96.0`（`rust-toolchain.toml` pin） | stable 编译 | ✅ 就位 |
 | **`protoc`** | `/opt/homebrew/bin/protoc`，**libprotoc 36.0** | **TT-1 硬前置**（prost-build 0.14.4 实测要求） | ✅ 就位（**S5 已实测并登记**：§5.3 三要素 + 冷/热 target dir 均为 rc=101 的反证） |
 | **固定日期 nightly** | **`nightly-2026-09-10-aarch64-apple-darwin`** = `rustc 1.100.0-nightly (a36d05efa 2026-09-09)`（2026-09-17 由 TT-7 装，`--profile minimal --component llvm-tools-preview`） | TT-7（分支覆盖率 ≥90%） | ✅ 就位（**仅覆盖率门禁**；`rust-toolchain.toml` **仍是 `1.96.0`、未改**；登记见 §5.8-B-①） |
@@ -967,7 +966,7 @@ TOTAL                            1874                10    99.47%         119   
 ## 14. 主 Agent 独立复核（S5 · TT-1；**不复用实现者转述**）
 
 | 复核项 | 命令（在 `/tmp/soxbot-67`） | 结果 |
-|--------|------------------------------|------|
+| -------- | ------------------------------ | ------ |
 | 提交范围 | `git show --stat 52c8cf2` | ✅ **9 files, +1106/−8**，与实现者所述一致；`Cargo.lock` 亦在列 |
 | 生成物不入库 | `git ls-files \| grep -c 'protobuf\|\.pb\.rs'` | ✅ **0** |
 | 契约未被破坏 | `grep -c 'allow(dead_code)'` / `ALLOWED_INTERNAL_DEPS: [&str; 0]` | ✅ 各 **1**（保留）；标准映射面被改 **0**、`scripts/` 被改 **0** |
@@ -983,7 +982,7 @@ TOTAL                            1874                10    99.47%         119   
 ## 15. S5 期设计裁定（主 Agent；需 S6/S7 复核）
 
 | # | 事项 | 裁定 | 理由 |
-|---|------|------|------|
+| --- | ------ | ------ | ------ |
 | **D-1** | `ErrorCode code` 的 proto3 隐式 0 默认 ⇒ "缺失" 与 `EMPTY_FRAME` 在线上**不可区分** | **改为 `optional`（显式存在性）**；保持枚举**闭合 7 值**；规则：`None` ⇒ **协议错误**（`DECODE_ERROR` 语义），**不得**按真实码处理 | 隐式 0 会**静默**把"缺失"别名成真实码（违反"不静默"）；`optional` 给出存在性且**不新增第 8 值**（"闭合"与"无第三态"同时成立）。已同步 Issue 正文 **v4** |
 | **D-2** | `orchestration` 做成 message（`Orchestration{mode}`）而非标量 | **接受** | M4 多 agent 编排免破坏性变更（与 Epic §4.2 预留 ① 的目的吻合） |
 | **D-3** | 新增 `Warning` 消息 + `Envelope.warning = 40`（Epic §4.2 消息集未列） | **接受**（并已把 `warning` **补列**进 Issue §4.2.4） | §4.2.3 与图 4-2 **要求** AcceptDegraded 必发 `warning` ⇒ 属 Issue 文档缺口，非实现越界 |
@@ -993,7 +992,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 16.1 独立复核（**不复用实现者转述**）
 
 | 复核项 | 命令 | 结果 |
-|---|---|---|
+| --- | --- | --- |
 | 提交范围 | `git show --stat ce00274` | ✅ **5 files, +1112/−12**（`frame.rs` 917 行新文件） |
 | 范围守卫 | `git show --stat --name-only` | ✅ `scripts/**`、`docs/agents/**`、`.pi/agents/**` 改动 **0** |
 | **D-1 语义级证据** | 我自建 `CARGO_TARGET_DIR` 构建 → `shasum` | ✅ 生成物 hash **`c2ffbaaf…`**（与其交付态**逐字一致**）；`optional ErrorCode code` ×2；生成物 `Option<i32>` ×2 |
@@ -1009,7 +1008,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 16.2 裁定
 
 | # | 偏差 | 裁定 | 理由 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **D-1′**（★动到规格） | 我要求的「`#[global_allocator]` 计数分配器」**在本仓不可实施**：`#[global_allocator]` 只能由 `unsafe impl GlobalAlloc` 提供，而 `Cargo.toml:22` 是 **`unsafe_code = "forbid"`**（`forbid` **不可**被 `#[allow]` 覆盖，实测 ⇒ `error: implementation of an unsafe method`） | **接受其不可能性**，判据改为**两条独立**：**① 结构性**（校验先于收集；判据 = 只喂 4 字节即得 `FRAME_TOO_LARGE`，**确定性**）；**② 分配点自记 + `capacity` 交叉核验**（沿用 Issue #6 §4.3 先例）+ **必须带正对照**（合法 MAX 帧 ⇒ 分配 = MAX，**防空断言**）。Issue 正文 → **v5** | **判据强度不降**：① 是确定性的、② 保留实证计数、③ **新增正对照**（原口径反而**没有**正对照）。⇒ **元教训**：`issue-guide §10` 第 1 项要求"测量方法前置登记"，本 Issue 做到了，但**没有验证该方法在本仓可实施** ⇒ 自查须加一句：**测量方法必须通过可实施性验证（本仓 lint/工具链约束下真的能跑）** |
 | **D-2** | `feed -> Vec<Result<Frame, FrameError>>`（任务示例为 `Result<Vec<Frame>, FrameError>`） | **接受** | §4.2.2 的语义是**逐帧** `Result`，且"**非致命错误后其后帧继续解出**"要求**不丢字节、不丢错误** —— 只有逐帧结果序列能同时表达；已有用例 `tc_t1_3_decode_error_is_non_fatal_and_stream_stays_aligned` 断言该行为 |
 | **D-3** | `build.rs:127` clippy 命中（TT-1 收入） | **授权最小真实修复**（`std::slice::from_ref`），**不许**用 `#[allow]` 抑制；在 TT-3 一并做 | 属**我们自己**的新代码（非 main 既有），且它导致 `cargo clippy` **整体跑不起来**；修它是恢复一个有用的检查，不是"为过门禁而放宽" |
@@ -1023,7 +1022,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 17.1 复核（亲跑）
 
 | 项 | 命令（rc **不接管道**） | 结果 |
-|---|---|---|
+| --- | --- | --- |
 | 提交范围 | `git show --stat 6598be6` | ✅ **4 files, +1466/−9**（`negotiate.rs` 1312 行新建） |
 | **D-3（clippy 全绿）** | `cargo clippy -p soxbot-protocol --all-targets -- -D warnings > log; rc=$?` | ✅ **rc=0**（输出 1 行）——**修前 build script 编不过 ⇒ 整体不可用，现恢复** |
 | 单测 | `cargo test -p soxbot-protocol` | ✅ **25 passed / 0 failed**（negotiate 8 个新用例） |
@@ -1049,7 +1048,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 18.1 复核（亲跑）
 
 | 项 | 命令 | 结果 |
-|---|---|---|
+| --- | --- | --- |
 | 提交范围 | `git show --stat 51bfdbf 8e5a359` | ✅ 8 新增文件（`tests/conformance/c-1..c-6`、目标 `conformance.rs`、对端 `loopback-server.rs`）+ 任务文档；**`scripts/**` 与标准面改动 = 0** |
 | 6 个用例文件存在 | `find tests/conformance -name 'c-<n>-*.rs'` | ✅ 1–6 **各 1 个**（`probe_conformance()` 的判据满足） |
 | **★反假绿（执行性证明）** | 我向 `c1::run` **注入 `Err`** ⇒ `cargo test --workspace --test conformance` | ✅ **rc=101**，失败点 = `c1::tc_t1_7_...FAILED` + `tc_t1_16_conformance_summary FAILED` ⇒ **根用例文件确被真实 include/执行**（还原后 rc=0） |
@@ -1061,13 +1060,14 @@ TOTAL                            1874                10    99.47%         119   
 **我的实测**：`bash scripts/negative-tests.sh`（干净树）⇒ **rc=1**、**`NEGATIVE TESTS SUMMARY passed=142 failed=6 skipped=0`**（S4 基线为 `142/0/0`）。
 
 | 用例 | 失败断言 | 成因 |
-|---|---|---|
+| --- | --- | --- |
 | `TC-AC3-2` | `passed` 期望 `[6]` 实际 `[5]`；`not_implemented` 期望 `[2]` 实际 `[3]` | 该用例用 `stub_gate` 改写 `gate.sh` 后跑 `gate.sh all`，**期望数字写死了 T1 之前的门禁分期** |
 | `TC-AC3-2-S1`（补充） | `passed` 期望 `[0]` 实际 `[1]`（另 3 条同理） | 该用例意图 = "**probe 恒真 + 执行体真实失败 ⇒ 计为 `failed`**"；T0a 期靠"conformance 用例文件不存在 ⇒ run 必然失败"成立，**T1 交付后前提消失** |
 
 **影响面**：`negative-tests.sh` **不在 9 项门禁内**（`GATES_ALL` 无它；`gate.sh` 内引用 = 0），故**不阻塞门禁**；但它是**反空断言资产**，被 `check-issue3-migration.sh` / `check-locale-robust.sh` / `check-task-ledger.sh` 引用 ⇒ **变红必须修净**，否则 S6 的"负例套件绿"证据不成立。
 
 **★修复纪律（写死，防"改成空断言"）**：
+
 1. **禁止**只把期望数字改成今天观测到的值（那样用例将不再检验任何东西）；
 2. `TC-AC3-2-S1`：**probe 打桩为恒真后，必须再注入一个失败的 conformance 用例** ⇒ 用例继续检验"执行体失败被计为 `failed`"；
 3. `TC-AC3-2`：期望应**从"未打桩基线观测"推导**（或改用状态稳定的目标），不得写死与当前分期绑定的数字；
@@ -1076,7 +1076,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 18.3 TT-5 范围（据 18.2 扩展）
 
 | 项 | 内容 |
-|---|---|
+| --- | --- |
 | T5-1 | **`scripts/negative-tests.sh` 6 条失效断言修复**（按 §18.2 的四条纪律，**保留意图**） |
 | T5-2 | **`TC-T1-17`（conformance 门禁负例）**：注入失败的 conformance 用例 ⇒ `gate.sh conformance` **必须 rc≠0**；恢复后 rc=0（证明新门禁**非恒真**） |
 | T5-3 | 按 **§5.2 判据**核对：`passed=6 failed=0 not_implemented=3`，且 `not_implemented` 集合**恰为 `{smoke, perf, e2e}`**（机械提取，非目测） |
@@ -1086,7 +1086,7 @@ TOTAL                            1874                10    99.47%         119   
 ## 19. 主 Agent 独立复核（S5 · TT-5）
 
 | 复核项 | 我的实测 | 判定 |
-|---|---|---|
+| --- | --- | --- |
 | 提交范围 | `git diff --name-only b320a54~1..HEAD` ⇒ `scripts/negative-tests.sh` / `scripts/gate.sh` / `docs/tasks/issue-67.md` | ✅ 无越界 |
 | `run_ci_check` 改动面 | diff 仅 **1 处真实替换**（`grep -q -F` → `grep -qE '^[[:space:]]*#!\[allow\(dead_code\)\]'`）+ 说明注释；**`EXPECTED_GATE_COUNT=9` 未变**；无新增 `#[allow]`/`unsafe` | ✅ 只动授权区域 |
 | **★双向负例（亲验）** | ① **仅注释提及**该字符串 ⇒ `ci-check` **rc=0**（假阳已锁）；② **注入真属性行且无 TODO** ⇒ **rc=1**（`unpaired=1`） | ✅ 两个方向都对 |
@@ -1097,6 +1097,7 @@ TOTAL                            1874                10    99.47%         119   
 | shellcheck | main vs 分支：**同两条**（`SC1090` / `SC2034(out23b)`），仅**行号位移**（878/1183 → 1197/1502）；TT-5 diff 内 0 命中 | ✅ 零新增 |
 
 **主 Agent 自记（本轮我自己的两处失误）**：
+
 1. 我第一次提取 `not_implemented` 集合用的模式写错（找 `[NOT IMPL]`，实际格式是 `NOT IMPLEMENTED: <name>`）⇒ **误以为"无法机械提取"**；实为**我的模式错**（已用正确模式复验：集合恰为 `{smoke,perf,e2e}`）；
 2. 我一贯用"行号"指认那两条既有 shellcheck 告警 ⇒ **行号会随文件增长位移**；正确做法是**按码 + 变量名机械比对**（本轮已改为该做法）。
 
@@ -1105,7 +1106,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 20.1 复核（亲跑；rc 不接管道）
 
 | 复核项 | 我的实测 | 判定 |
-|---|---|---|
+| --- | --- | --- |
 | 提交范围 | `git diff --name-only ad3422e..HEAD` ⇒ 仅 `crates/protocol/tests/perf_framing.rs` + 本文件；**`scripts/` 改动 = 0** | ✅ |
 | **TT-6 性能（我复跑）** | `cargo test -p soxbot-protocol --release --test perf_framing -- --nocapture` ⇒ rc=0 / 3 passed；`parse_p99 worst=0.375us`（budget 3000us）、`encode_fps min=11,230,655`（budget 20000）、`20/20 轮各自达标`、`overall=WITHIN_BUDGET`；用例**自述"证据非判据、不进 rc"** | ✅ 实现达标（余量约 8000×） |
 | **★覆盖率（我复采，独立 target + nightly + `--branch`）** | **`TOTAL … Lines 1505 / 缺 10 / 99.34% … Branches 56 / 缺 7 / 87.50%`** —— 与实现者报告**逐字一致** | ✅ 数字可信；**分支 <90% ⇒ AC-8 未达** |
@@ -1122,7 +1123,7 @@ TOTAL                            1874                10    99.47%         119   
 ## 21. 主 Agent 最终复核（S5 · TT-7b；AC-8 达标确认）
 
 | 复核项 | 我的实测 | 判定 |
-|---|---|---|
+| --- | --- | --- |
 | 提交范围 | `git show --stat 2bc673c` ⇒ `frame.rs +43` / `negotiate.rs +179/−6` / 本文件 `+93`；**`scripts/` 与标准面改动 = 0** | ✅ 只动测试 + 文档 |
 | **★生产码（字节级红线）** | 生产段 sha256：`negotiate.rs` <L554 `eb0cfcac5159f41f`（`1fb1983` 与 `HEAD` **同值**）、`frame.rs` <L355 `c11ca0c134baa02a`（**同值**） | ✅ **一字未改**（裁定③ 守住） |
 | **★覆盖率（工具官方汇总，干净态 nightly `--branch`）** | **行 1614 / 缺 10 = 99.38%**（≥95% ✅）｜**分支 44 / 缺 0 = 100.00%**（≥90% ✅）；`negotiate.rs` 12/0、`frame.rs` 28/0 | ✅ **AC-8 双项达标** |
@@ -1139,7 +1140,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 22.1 验收结论：**B（89/100）⇒ 可进入 S7**
 
 | 节 | 验收内容 | 结果 |
-|---|---|---|
+| --- | --- | --- |
 | A | `gate.sh all` 三元组 + NI 集合；`cargo test --workspace` | ✅ `passed=6 failed=0 not_implemented=3`，NI **恰为 `{smoke, perf, e2e}`**；60/0 |
 | B | conformance + **自做突变** | ✅ 6/6；它把 `MAX_FRAME_BYTES` 4→8 MiB ⇒ **rc=1 + `[conformance] C-6 FAIL`** ⇒ sha256 逐字还原 ⇒ rc=0（**门禁可红**） |
 | C | 负例套件**双 locale** | ✅ 两次均 `162/0/0`；TC-T1-17 / TC-AC3-4 在跑且非空断言 |
@@ -1152,7 +1153,7 @@ TOTAL                            1874                10    99.47%         119   
 ### 22.2 主 Agent 处置（**不把可修项留到 S7**）
 
 | 项 | 处置 | 证据 |
-|---|---|---|
+| --- | --- | --- |
 | ① **覆盖率门禁不断言阈值** | **待业主裁定**（属**门禁判据变更**，本 Issue 不擅改） | 已多次上报（§20.2 / 本 §22）；验收人亦建议优先裁处 |
 | ② `tests/README.md` 陈旧 | ✅ **重写**：写明 `conformance/` 已落地 c-1..c-6、**probe/run 两侧接口语义**、以及「**用例文件必须被目标真实 include**」的反假绿要求；`e2e/` 标注 T13 未创建 | `16a0fa2` |
 | ③ AC-1 无仓库内可复跑资产 | ✅ **新增 `scripts/check-proto-repro.sh`**（三条判据：两次独立构建 hash 相等 / 改字段名 hash 必变 / 逐字还原核对 + 三要素打印）；**亲跑 rc=0** | 实测输出：`c2ffbaaf…` 两值相等；变异值 `181793e3…`；`prost v0.14.4` / `libprotoc 36.0` |
@@ -1167,7 +1168,7 @@ TOTAL                            1874                10    99.47%         119   
 **时间线（诚实记录，避免误记"S6 证据不实"）**：
 
 | 时点 | 提交 | 负例套件 | 说明 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | S6 验收 | `82081a7` | **`162/0/0` ✅** | **当时 `scripts/check-proto-repro.sh` 尚未新增** ⇒ S6 的 162/0/0 **真实有效** |
 | 主 Agent S6 后补项 | `16a0fa2` | **`158/4/0` ❌** | 新增 `check-proto-repro.sh` ⇒ `scripts/*.sh` **16→17** ⇒ `check-no-global-writes` 的 `checked` **15→16**，而 `negative-tests.sh` 有 **8 处写死基线 15**（`TC-I-1` / `TC-I-2` / `TC-64-1` / `TC-64-9`）⇒ 4 条断言失败 |
 | S7 评审 | `abf01e6` | `158/4/0`（评审官**独立复现**） | **PR 描述的证据行 `162/0/0` 在该时点不可复现** ⇒ **S7 finding 成立（major）**；**PR 描述当时即不实**（我在新增脚本后写 PR 描述时**沿用旧数字、未复跑**）⇒ **我的错，如实登记** |
@@ -1184,3 +1185,14 @@ TOTAL                            1874                10    99.47%         119   
 > **★纪律 3（S7 期新增，源起本 Issue 的一次真实回归）**：**改动 `scripts/` 下的 `.sh` 文件集（增/删）后，必须重跑 `scripts/negative-tests.sh`**。
 > 理由：负例套件的**基线计数与脚本文件集绑定**（如 `check-no-global-writes` 的 `checked` = `scripts/**/*.sh` 数 − 1），写死数字在增删脚本时**必然失效**。
 > 本 Issue 已因此踩两次：① `TC-AC3-2` 的**门禁分期计数**（TT-5 修）；② `TC-I-1`/`TC-I-2`/`TC-64-1`/`TC-64-9` 的**脚本计数**（S7 期修，见 §22b）。**另**：`gate.sh all` **不含**负例套件 ⇒ 该套件红**不会**被 9 项门禁发现，必须**显式复跑**。
+
+## 23. S8 合并归档（主 Agent）
+
+| 项 | 内容 |
+| --- | --- |
+| **合并** | **squash `74f53e2`**（**PR #68**，2026-09-17）；分支 `feat/67-protocol-t1` **已删除**（本地+远端）；`/tmp/soxbot-67` worktree **已撤销** |
+| **合并前纪律** | **已通读 Issue #67 全部 21 条评论**（S2→S2c / S3 / S5 台账 / S6 / S7 / 各类上报与裁定） |
+| **验收链** | S2/S2b/S2c（正文干净）→ S3（业主照准）→ S5（TT-1~TT-8）→ **S6 B/89** → **S7 APPROVE** |
+| **版本号** | **本次不变更版本、不打 tag**；**★如实登记**：PR 描述初版曾写"（S3 裁定）"，但 **S3 并未裁定 #67 的版本号**（S3 只裁：前缀回写 / §4.6-B 取 B / 批准进 S4）⇒ **属无据归属**，已更正 PR 描述；**严格按 `git-conventions §5.2`（`z` 在"完成单个 Feature Issue"时递增）本 Issue 应递增 `0.1.0-dev ⇒ 0.1.1-dev`**，现沿用**前例**（#32/#39/#43/#45/#49/#64 均不递增，因 `0.1.0-dev` 未发布）⇒ **版本号裁定权归业主**，如需递增请指示 |
+| **S8 期额外修正** | ① §5.2 新增"改动 `scripts/` 下 `.sh` 文件集后必须重跑负例套件"纪律；② §22b 登记 S7 期回归与根治；③ 任务文档章节顺序修正 |
+| **Epic 台账** | `docs/tasks/issue-3.md` 的 **T1 行 → `done`**（子 Issue #67 已闭合） |
