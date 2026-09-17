@@ -58,7 +58,7 @@ flowchart LR
 | TT-2 | 帧层：编码器 + **流式**解码器 + 错误码**闭合枚举** + 上限拒绝；**删除 `crates/protocol/src/lib.rs` 的 `#![allow(dead_code)]`**；**D-1**（`optional ErrorCode` + `None ⇒ DECODE_ERROR` 规则） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/frame.rs`（**新建**）+ D-1 修正（`proto/soxbot/v1/{common,server}.proto`）+ `lib.rs`（`pub mod frame` / `resolve_error_code` / 删 `allow(dead_code)`）+ 证据（§5.4） |
 | TT-3 | 版本协商：**判定表** + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应；**D-3 最小修复**（`build.rs` clippy）；**TC-T1-13/14**（`seq` 单调性 / `events.resume` ⇒ `UNSUPPORTED`） | TT-1 | `coder` | 主 Agent | review | `crates/protocol/src/negotiate.rs`（**新建**）+ 单测 + `build.rs` 一行修复 + 证据（§5.5） |
 | TT-4 | conformance C-1~C-6 + **最小对端** | TT-2, TT-3 | `coder` | 主 Agent | review | 目标 `crates/protocol/tests/conformance.rs`（目标名 `conformance`，`#[path]` **真实 include** 6 个用例文件 + 最小对端）+ 用例文件 **`tests/conformance/c-<n>-*.rs`（根，沿用 gate 既有约定）** + `crates/protocol/examples/loopback-server.rs` + 证据（**§5.6**）；**已提前确证 `gate.sh conformance` 真跑绿**（§5.6-②） |
-| TT-5 | 接门禁：`gate.sh conformance` **真跑** + **负例**（失败 stub ⇒ rc≠0）；**保留 `probe_conformance` 既有路径判据（不改约定）**；核对 `EXPECTED_GATE_COUNT=9` | TT-4 | `coder`（脚本）/ 主 Agent | 主 Agent | todo | `scripts/gate.sh` 改动 + 负例 |
+| TT-5 | 接门禁 + 负例：（a）`gate.sh conformance` **真跑**；（b）**负例**：6 条因 T1 落地而失效的断言**按原意重构** + 新增 `TC-T1-17` + 新增 `TC-AC3-4`；（c）**门禁判据机械核对**（`gate.sh all`）；（d）修净 `ci-check` 假阳（`run_ci_check` 属性侧锚定；**经主 Agent 裁定授权**）；核对 `EXPECTED_GATE_COUNT=9` 不变 | TT-4 | `coder`（脚本）/ 主 Agent | 主 Agent | review | `scripts/negative-tests.sh`（6 条断言重构 + `TC-T1-17` + `TC-AC3-4`）+ `scripts/gate.sh::run_ci_check` 两行（属性侧锚定）+ 证据（**§5.7**） |
 | TT-6 | 性能证据 harness（§4.6-B）+ 实测输出 | TT-2 | `coder` | 主 Agent | todo | `crates/protocol/tests/perf_framing.rs`（**crate 级**；根 `tests/` 的 perf 门禁归 **T11**） |
 | TT-7 | 覆盖率 + **固定日期 nightly** 安装与登记 | TT-2~TT-5 | 主 Agent | 主 Agent | todo | nightly 版本记录 + 覆盖率产物 |
 | TT-8 | 文档：`docs/schema/messages/protocol-v1.md` + Epic §4.2 **图文一致**核对 | TT-1~TT-5 | 主 Agent | `issue-reviewer` | todo | schema 文档 + 一致性核对记录 |
@@ -73,7 +73,7 @@ flowchart LR
 | AC-4 | TC-T1-7 / 8 / 9 / 10 | 协议一致性 / 单元 | TT-3, TT-4 | **review**（§5.5：判定表三行 + **81 组合网格穷尽** + **20 例畸形**全绿；**协议一致性侧（C-1/C-2 经 socket）已由 TT-4 交付**——见 §5.6-④） |
 | AC-5 | TC-T1-11 / 12 | 协议一致性 | TT-4 | **review**（§5.6-④：C-3 经 UDS + 机械断言 `UNKNOWN_SURVIVED=false`；C-4 未知事件被忽略且**其后已知事件仍被处理**、连接不断） |
 | AC-6 | TC-T1-13 / 14 / 15 | 单元 | TT-1, TT-2, TT-3 | **review**（TC-T1-15 见 §5.3；**TC-T1-13/14 见 §5.5**；IDL 侧 5 项预留全成立） |
-| AC-7 | TC-T1-16 / 17 | 协议一致性 | TT-4, TT-5 | **review**（TC-T1-16 已由 TT-4 交付：真跑 6 条 + `bash scripts/gate.sh conformance` rc=0 + 汇总行 `passed=6 failed=0` + **两次突变均检出**，见 §5.6-②/③；**TC-T1-17 仍待 TT-5**，且 §5.6-⑤ 已实测出 `negative-tests.sh` 的 TC-AC3-2-S1 期望需随 T1 重构） |
+| AC-7 | TC-T1-16 / 17 | 协议一致性 | TT-4, TT-5 | **review**（TC-T1-16 已由 TT-4 交付：真跑 6 条 + `bash scripts/gate.sh conformance` rc=0 + 汇总行 `passed=6 failed=0` + **两次突变均检出**，见 §5.6-②/③；**TC-T1-17 已由 TT-5 交付**：注入失败用例 ⇒ `gate.sh conformance` rc=1 且 `failed=1`、恢复后 rc=0 且 sha256 逐字还原 —— 见 **§5.7-③/⑦**） |
 | AC-8 | TC-T1-18 | 覆盖率 | TT-7 | todo |
 | （仓库级守卫） | TC-T1-19 | 单元 | 全 | todo |
 | （证据，非 AC） | TC-T1-20 | 证据（非门禁） | TT-6 | todo |
@@ -114,9 +114,13 @@ flowchart LR
 | `GATE SUMMARY` | **`passed=6 failed=0 not_implemented=3`**（conformance 由 not_implemented ⇒ **PASS**） |
 | `not_implemented` 集合 | **必须恰好 = `{smoke, perf, e2e}`**（三项判据原文分别标注 T13/T11/T2 起）——**多一个即不通过** |
 | `failed` | **必须 = 0** |
-| 负例套件 | 不低于基线 `142/0/0`（新增 T1 用例后应 **>142**，且 `failed=0`） |
+| 负例套件 | 不低于基线 `142/0/0`（新增 T1 用例后应 **>142**，且 `failed=0`；**实测 = `162/0/0`，见 §5.7-③**） |
 | `drift` | **OK(13)** |
 | 性能证据（非判据） | 落盘 + S6 过目；超预算 ⇒ 登记 **Epic #3 风险行** |
+
+> **★永久纪律（TT-5 新增，2026-09-17）**：**每个 TT 收口必须跑 `bash scripts/gate.sh all`，并断言 `failed=0` + `not_implemented` 集合（机械提取后逐一核对）——不得只跑 `gate.sh unit`。**
+>
+> 理由（如实登记）：`ci-check` 的假阳**由 TT-2（`ce00274`）引入**，而 TT-2 / TT-3 / TT-4 的收口证据**只跑了 `gate.sh unit`**（单门禁三态摘要恒为 `1/0/0`，**看不见其它门禁**）⇒ **连续 3 个任务未发现**；TT-5 按本判据核对 `gate.sh all` 才暴露并修复（证据 **§5.7-⑤ / §5.7-⑥**）。主 Agent 自承：TT 简报把门禁要求写窄了，属主 Agent 流程缺陷（非实现者）。
 
 ### 5.3 S5 · TT-1 实测证据（2026-09-14；worktree `/tmp/soxbot-67` @ `543b47e`，证据目录 `/tmp/tt1-evidence/`）
 
@@ -431,6 +435,88 @@ cargo test -p soxbot-protocol --examples
 | 无新增依赖 | `git show HEAD -- Cargo.toml Cargo.lock` | ✅ 输出 **0 行** |
 | 未 push ／ 未建 PR | — | ✅ 仅本地提交 |
 
+### 5.7 S5 · TT-5 实测证据（2026-09-17；worktree `/tmp/soxbot-67`；基线 `add3538` → 交付 `b320a54` / `f64fc05` / `51b0d0d`；证据目录 `/tmp/tt5-evidence/`）
+
+**① 交付清单（逐处改动 → 意图）**：
+
+| # | 文件 · 位置 | 改动 | 意图 |
+|---|-------------|------|------|
+| 1 | `scripts/negative-tests.sh` · `stub_gate()` | 参数化：`$2=门禁名`（支持任意 `probe_<fn>` / `run_<fn>`），不再写死 conformance | 使 TC-AC3-2 能对**基线机械选定**的目标门禁打桩 |
+| 2 | 同上 · 新增 `ni_set()` / `passed_set()` / `set_size()` | 从 `gate.sh all` 输出**机械提取**门禁集合（过滤门禁名形态 `^[a-z][a-z0-9-]*$`） | 断言只用「集合 + 计数一致性」表达，不写死与分期绑定的数字 |
+| 3 | 同上 · 新增 `inject_conformance_failure()` | 向**临时 worktree** 的 `tests/conformance/c-1-*.rs` 追加一个**必定失败**的 `#[test]`；打印注入前后计数与原文自证 | 为 TC-AC3-2-S1 / TC-T1-17 重建「执行体真实失败」的前提（**不用** `#[ignore]` / 跳测） |
+| 4 | 同上 · `TC-AC3-2` 用例体 | 打桩目标改由基线 `NOT IMPLEMENTED` 集合**首项**决定；新增「集合迁移」与「计数 == 集合大小」断言；若该集合为空 ⇒ **判 FAIL** | 保住「未实现门禁打桩后 ⇒ passed+1 / not_implemented−1」的原意，且**不写死分期数字** |
+| 5 | 同上 · `TC-AC3-2-S1` 用例体 | 先断言基线为「单门禁已实现且跑绿」三态签名（`1/0/0` + `[PASS] conformance`），**打桩 probe 之后注入失败用例**；期望 `0/1/0` **保持不变** | 保住「probe 恒真 + 执行体真实失败 ⇒ 计为 `failed`」的原意 |
+| 6 | 同上 · 新增 `TC-T1-17`（负例） | 注入失败 conformance 用例 ⇒ `gate.sh conformance` **必须 rc≠0 且 `failed=1`**；恢复（sha256 逐字核对）后 **必须 rc=0** | AC-7 的门禁负例：证明新门禁**非恒真** |
+| 7 | 同上 · 新增 `TC-AC3-4`（负例，(i)(ii)(iii) 三组） | 同一文件、同一字符串，只改**前缀形态**：真属性无 TODO ⇒ rc≠0；仅注释提及 ⇒ rc=0；真属性 + TODO ⇒ rc=0 | 真源修法（#8）的**假阳回归锁** + 「14 个真属性仍被检出」的检出力和证明 |
+| 8 | `scripts/gate.sh` · **仅** `run_ci_check()` 内两行 | 属性侧：`grep -q -F '#![allow(dead_code)]'` ⇒ `grep -qE '^[[:space:]]*#!\[allow(dead_code)\]'`；TODO 侧**保持子串** | 修真源：只有**真属性行**才计入 allow，注释「提及」不再误判（`EXPECTED_GATE_COUNT=9` / 成对性逻辑 / `GATE_ALLOW_LIST_STRICT` 语义**均未改**） |
+
+**② 6 条失效断言的修前/修后对照（意图如何被保留）**：
+
+| 用例（断言） | 修前（`add3538` 实测，存档 `02-before-6-failures.txt`） | 修后 | 意图如何保有 |
+|---|---|---|---|
+| `TC-AC3-2` · `passed（+1）` | 期望 `[6]` 实际 `[5]` **FAIL** | 期望 = 基线观测值 + 1（实测 `7` vs `6` 仅在桩失效时出现 ⇒ 正常时 `6+1=7` 成立） | 期望改由**基线输出推导**（不再写死 `conformance 之前/之后的门禁分期`）；打桩目标也从基线 `NOT IMPLEMENTED` 集合**机械选取**（实测选中 `e2e`） |
+| `TC-AC3-2` · `not_implemented（-1）` | 期望 `[2]` 实际 `[3]` **FAIL** | 期望 = 基线 − 1（同上推导） | 同上；并新增「目标门禁**真实迁出** `not_implemented` 集合」断言 |
+| `TC-AC3-2-S1` · `passed` | 期望 `[0]` 实际 `[1]` **FAIL** | 期望 `[0]`（**未改**） | 打桩后再**注入失败用例**重建前提（T0a 期靠「用例文件不存在 ⇒ run 必然失败」） |
+| `TC-AC3-2-S1` · `not_implemented` | 期望 `[1]` 实际 `[0]` **FAIL** | **基线断言**改为 `1/0/0`（= 「单门禁已实现且跑绿」的**定义值**，与分期无关）+ 新增 `[PASS] conformance` 文本断言 | 原基线断言的前提（T0a 期 conformance 未实现）已**永久消失** ⇒ 改为断言「已实现且绿」这一**正向事实**（若门禁回退仍会红），而非把期望改成观测值 |
+| `TC-AC3-2-S1` · `failed` | 期望 `[1]` 实际 `[0]` **FAIL** | 期望 `[1]`（**未改**） | 同 `passed` 行的注入修法 |
+| （同上第二条 `passed` 断言） | 期望 `[0]` 实际 `[1]` **FAIL** | 期望 `[0]`（**未改**） | 同上 |
+
+> **纪律核验**：修后**未出现**「把期望改成今天观测到的值」——`TC-AC3-2-S1` 的 `0/1/0` 三个期望**逐字未改**；`TC-AC3-2` 的两个期望改为**基线推导式**且新增集合断言。**非空证明见 ④**。
+
+**③ 门禁与判据（命令 / rc / 真实输出）**：
+
+| 项 | 命令 | 结果 |
+|----|------|------|
+| **T5-3 判据（干净树）** | `bash scripts/run-with-timeout.sh 900 bash scripts/gate.sh all` | **rc=1**（`not_implemented=3` ⇒ `summary_exit_code()` 必然非零，**不得**读作失败）｜`GATE SUMMARY  passed=6 failed=0 not_implemented=3` ｜`^[FAIL]` 行数 = **0** |
+| **★集合机械提取（非目测）** | `sed -n 's/^NOT IMPLEMENTED: \([^ ][^ ]*\).*/\1/p'` ＋ `sort -u` | `not_implemented` 集合 = **`[e2e perf smoke]`**（排序后比较 == `{smoke, perf, e2e}` ⇒ **恰为该三项**）；`passed` 集合 = `[ci-check conformance coverage locale-robust standard unit]`（6 项） |
+| `ci-check`（修前 / 修后） | `bash scripts/gate.sh ci-check > log; rc=$?` | **修前 rc=1**｜`ALLOW-LIST  files=15  todo_marker=14  unpaired=1` ＋ `[FAIL] 标注不成对：crates/protocol/src/lib.rs（#![allow(dead_code)]=1 / TODO(remove-allow)=0）`；**修后 rc=0**｜`files=14  todo_marker=14  unpaired=0` |
+| 负例套件（默认 locale，干净树） | `bash scripts/run-with-timeout.sh 900 bash scripts/negative-tests.sh` | ****rc=0**** ｜ `NEGATIVE TESTS SUMMARY  passed=**162** failed=0 skipped=0`（修前 `142/6/0`） |
+| 负例套件（`LC_ALL=C`，干净树） | `LC_ALL=C bash scripts/run-with-timeout.sh 900 bash scripts/negative-tests.sh` | ****rc=0**** ｜ `NEGATIVE TESTS SUMMARY  passed=**162** failed=0 skipped=0` |
+| 单元门禁 | `bash scripts/gate.sh unit` | **rc=0** ｜ `[PASS] unit` ｜ `GATE SUMMARY  passed=1 failed=0 not_implemented=0` |
+| 全 workspace | `cargo test --workspace` | **rc=0** ｜ **54 passed / 0 failed**（= §5.6 的 54 ⇒ **无回归**） |
+| 台账门禁 | `bash scripts/check-task-ledger.sh` | **rc=0** ｜ `LEDGER CHECK SUMMARY  passed=13 failed=0` |
+| 工作区 | `git status --porcelain` | **0 行** |
+
+**④ 双向 / 非空断言证据（★证明不是「把期望改成观测值」）**：
+
+| 证据 | 做法 | 结果 |
+|---|---|---|
+| **旧断言在旧前提下确实失败** | `add3538` 干净树跑套件（`01-before-default.log`） | `NEGATIVE TESTS SUMMARY passed=142 failed=6`，6 条失败行逐字存档于 `02-before-6-failures.txt` |
+| **新断言在「注入破坏」下仍能失败**（突变 A） | 在**临时 worktree** 内对**真实** `negative-tests.sh` 施加一处突变：`stub_gate` 尾部插 `return 0`（恒真桩不生效）⇒ 提交后跑套件 | `[FAIL] TC-AC3-2 断言失败：passed（+1） 期望 [7] 实际 [6]`；`not_implemented（-1） 期望 [2] 实际 [3]`；`e2e 未迁入 passed 集合`；`e2e 仍在 not_implemented 集合内` ⇒ 4 类断言**全部转为红** |
+| **新断言在「注入破坏」下仍能失败**（突变 B） | 同上，改为 `inject_conformance_failure` 尾部插 `return 0`（不注入失败用例） | `[FAIL] TC-AC3-2-S1 输出未提及注入用例` / `passed 期望 [0] 实际 [1]` / `failed 期望 [1] 实际 [0]`；`[FAIL] TC-T1-17 注入后 gate.sh conformance 竟 rc=0（门禁恒真／假绿）`＋ `passed [0]≠[1]` / `failed [1]≠[0]` ⇒ **TC-AC3-2-S1 与 TC-T1-17 的核心断言均转为红** |
+
+**⑤ ci-check 假阳：归因留档（★本轮新发现，非 T5 引入）**：
+
+| 项 | 内容 |
+|----|------|
+| 症状 | 干净树 `bash scripts/gate.sh ci-check` ⇒ **rc=1**，`unpaired=1`，指名 `crates/protocol/src/lib.rs` |
+| 根因 | `crates/protocol/src/lib.rs:9` 的**文档注释**逐字含 `#![allow(dead_code)]`（`//! 注：T0a 骨架期的 \`#![allow(dead_code)]\` 已按 Issue #4 §4.5（M1a 收口）**删除**（TT-2）。`）；而 `run_ci_check` 用**未锚定子串**匹配 ⇒ 注释被当成真属性 ⇒ 无 `TODO(remove-allow)` 配对 ⇒ 判「不成对」 |
+| 引入者 | **`ce00274`（TT-2）**：删真属性时新增该注释（`git log --oneline -S'骨架期的 \`#![allow(dead_code)\` 已按'` ⇒ `ce00274`）。字符串出现数 1→1 ⇒ `-S` 不报 ⇒ **静默回归** |
+| 为何未发现 | S4 基线（§5.1）ci-check **通过**（`e25c192:lib.rs:6` = 真属性 + `TODO(remove-allow)` 配对）；**TT-2/TT-3/TT-4 的收口证据只跑 `gate.sh unit`**（未跑 `gate.sh all` / `ci-check`）⇒ **连续 3 个任务未发现**（**主 Agent 已自承：TT 简报把门禁要求写窄了，属主 Agent 流程缺陷**） |
+| 修法 | 见 ①#8（属性侧锚定 + TODO 侧保持子串）。**TODO 侧不锚定的理由**：`TODO(remove-allow)` 本身就是**注释约定**，其载体是任意注释形式（`//` / `//!` / `///` + 续行），**不是**可锚定的代码构造；两侧强行「对称锚定」会**漏检**合法配对标记 ⇒ 削弱 M1a 收口判据 |
+| 检出力和 | 修前 `files/todo_marker/unpaired = 15/14/1`（rc=1）⇒ 修后 `14/14/0`（rc=0）：**14 个真属性仍被全部检出**，仅 1 个假阳消失（同一锚定正则直接数文件：命中 14 个；未锚定子串：15 个） |
+| `todo_marker=14` 的口径与命令 | 口径：扫描面 = `git ls-files -co --exclude-standard -- '*.rs'`（含未跟踪、排除被忽略）；对每个 `.rs` 文件用 `grep -q -F 'TODO(remove-allow)'`（**子串、未锚定**）判 `has_todo` ⇒ 计数为**命中文件数**（非命中行数、非出现次数）。命令：`git ls-files -co --exclude-standard -- '*.rs'` 取文件清单 → 逐文件 `grep -q -F 'TODO(remove-allow)'` 判命中 → `wc -l` ⇒ **14** |
+
+**⑥ ★永久纪律（本轮新增，写入本文件与 §5.2）**：
+
+> **每个 TT 收口必须跑 `bash scripts/gate.sh all` 并断言 `failed=0` + `not_implemented` 集合（机械提取后逐一核对）——不得只跑 `gate.sh unit`。**
+>
+> 理由（如实登记）：本次 `ci-check` 假阳**由 TT-2（`ce00274`）引入**，而 TT-2/TT-3/TT-4 的收口证据**只跑了 `gate.sh unit`**（单门禁、三态摘要恒为 `1/0/0`，**看不见任何其它门禁**）⇒ 连续 3 个任务未发现，直到 TT-5 按 §5.2 核对 `gate.sh all` 才暴露。
+
+**⑦ AC ↔ TC 证据（TT-5 范围内）**：
+
+| TC | 实现位置 | 证据 |
+|----|----------|------|
+| **TC-T1-17**（AC-7） | `scripts/negative-tests.sh`（`inject_conformance_failure()` + `TC-T1-17`） | 注入失败 conformance 用例 ⇒ `cargo test --workspace --test conformance` `test result: FAILED. 9 passed; 1 failed`，面板被点名的用例 = `c1::tc_t1_17_injected_failing_case`；`gate.sh conformance` **rc=1** ＋ `GATE SUMMARY  passed=0 failed=1 not_implemented=0`；恢复后 sha256 **逐字相等**（`db176b0d3d331f58514484db7582230a8d606ae05c3f795a6abfbe520fba30e0`）、残留标记 `0` ⇒ rc=0 ＋ `passed=1 failed=0 not_implemented=0` |
+| TC-T1-16（AC-7，既有） | `crates/protocol/tests/conformance.rs` | 未改（TT-4 交付）；本轮仅以套件形式**回归**（`[PASS] conformance`） |
+| （门禁资产回归） | `TC-AC3-2` / `-S1` / `TC-AC3-4` | 见 ②③④ |
+
+**⑧ 残余与偏差（如实）**：
+
+- `gate.sh all` 的 **rc 恒为 1**（`not_implemented=3` ⇒ `summary_exit_code()` 原文），本 Issue 判据**不含 rc**，以摘要三元组 + 集合为准（§5.2）。
+- 突变证明用的是**提前退出**（截断到 `TC-AC3-3` 之前）的突变脚本副本：仅为省时；被检验的**断言本体逐字为真源**（突变仅改被测函数体），且**不进入**交付物。
+- 负例套件**新增用例数**与 `passed` 总数见 ③；`EXPECTED_GATE_COUNT=9` **未改**（`git show --stat` 可核）。
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -468,6 +554,7 @@ cargo test -p soxbot-protocol --examples
 | 2026-09-14 | **S5 · TT-2** | **D-1**（`optional ErrorCode` ×2 + `None ⇒ DECODE_ERROR` 规则）+ **帧层**（`frame.rs`：编码器 / 流式解码器 / 7 变体闭合错误码 / 4 MiB 上限拒绝）+ 删 `#![allow(dead_code)]` + 13 个新用例与证据（§5.4 / §10.2） | `ce00274` |
 | 2026-09-14 | **S5 · TT-3** | **D-3 最小修复**（`build.rs` ⇒ `std::slice::from_ref`，clippy rc=0）+ **版本协商**（`negotiate.rs`：判定表 3 行 / `capabilities` 交集 / `degraded` + 一条 `warning` / 畸形唯一响应）+ **TC-T1-13/14**（`seq` 严格 +1 与缺口检出 / `events.resume` ⇒ `UNSUPPORTED`）+ 8 个新用例与证据（§5.5 / §10.3） | `6598be6` |
 | 2026-09-14 | **S5 · TT-4** | **conformance C-1~C-6**（6 个用例文件，**根 `tests/conformance/`**）+ **目标 `crates/protocol/tests/conformance.rs`**（`#[path]` **真实 include** 6 文件 + 最小对端 ⇒ 任一路径写错即编译失败）+ **最小对端 `crates/protocol/examples/loopback-server.rs`**（仅协议层、UDS、确定性）+ 汇总行 `CONFORMANCE SUMMARY passed=6 failed=0` + **两次突变自证**（断言突变 / 对端失败 stub）+ `gate.sh conformance` **真跑 rc=0**；**发现**（未自行改脚本）：`negative-tests.sh` 的 TC-AC3-2-S1 期望需随 T1 重构（见 §5.6-⑤ / §10.4-31） | 本次提交 |
+| 2026-09-17 | **S5 · TT-5** | **负例修复 + 门禁判据核对**：6 条因 T1 落地面失效的断言**按原意重构**（`TC-AC3-2` 目标由基线**机械选定** + 集合迁移断言；`TC-AC3-2-S1` 打桩后**注入失败用例**重建前提，期望 `0/1/0` **逐字未改**）+ **新增 `TC-T1-17`**（注入失败 conformance 用例 ⇒ `gate.sh conformance` rc≠0 且 `failed=1`；恢复 sha256 逐字还原后 rc=0）+ **新增 `TC-AC3-4`**（ci-check 属性侧锚定三组回归锁）+ **修净 `ci-check` 假阳**（`gate.sh::run_ci_check` 属性侧锚定，经主 Agent 裁定授权；`15/14/1 → 14/14/0`）+ **`gate.sh all` 机械核对**（`passed=6 failed=0 not_implemented=3`，集合恰 `{smoke,perf,e2e}`）+ 双 locale 全套负例 `162/0/0` + **双向非空证明**（旧断言失败存档 + 两次突变转红）+ **新增永久纪律**（§5.2 / §5.7-⑥）；证据 **§5.7** | 本次提交 |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
@@ -528,6 +615,15 @@ cargo test -p soxbot-protocol --examples
 32. **C-3 的"未知字段"样本必须选 IDL 未定义的编号**：本回合用 `tag=2`（TC-T1-11 口径）与 `tag=100`（≥60，`reserved 60 to 99` 之后 ⇒ 永不复用）；**反例已实测**：`tag=16` = `run_cancel`（消息类型，wire type 2），按 varint 编写会得 `DECODE_ERROR` ⇒ 故"未知字段"不能用已定义编号（已在用例注释中登记，留痕）。
 33. **汇总行可见性靠 `std::io::stdout()` 直写**（`harness::line`）：`println!` 会被 libtest 的线程局部输出捕获吞掉（裸跑 `cargo test` 看不到）⇒ 直写 + 行首行尾换行，保证 `CONFORMANCE SUMMARY …` **整行可机械解析**。
 34. **`tests/README.md` 仍写"占位"**：本回合**未改**（属文档作业、归 **TT-8**）；该文件关于 `tests/conformance/` 的"T0a 不创建"说明已与现状不符。
+
+### 10.5 TT-5 新增的取舍与残余（S5；**如实登记，不得读作"已穷尽"**）
+
+35. **`ci-check` 的 allow 配对判定修正属"真源修复"（经主 Agent 裁定授权，仅改 `run_ci_check` 内两行）**：属性侧锚定为**真属性行**（`^[[:space:]]*#!\[allow\(dead_code\)\]`），TODO 侧**保持子串**——理由是 `TODO(remove-allow)` 本身就是**注释约定**、其载体是任意注释形式（`//` / `//!` / `///` + 续行），**无可锚定的代码构造**；两侧"对称锚定"会**漏检**合法配对标记 ⇒ 削弱 M1a 收口判据。**残余（已声明的口径收窄）**：若真属性写成非常规形式（如 `#[cfg_attr(..., allow(dead_code))]`，或 `#![allow( dead_code )]` 带空格），锚定正则**不再命中**；本 Issue 的 M1a 收口判据仍以 `#![allow(dead_code)]` 定值为准，如需覆盖该形态应**另立 Issue 收紧**而非在原处堆正则。
+36. **`TC-AC3-4` 的注入靶文件为 `crates/protocol/src/frame.rs`**（当前既无该属性也无 `TODO(remove-allow)`）。注入是**纯文本扫描**（`ci-check` **不编译**），故把属性行前置到文件首行的注入形态**不保证 Rust 语法合法——这是有意的**（本用例检验**文本判定口径**，不是编译）。若该文件将来真加入 allow / TODO ⇒ 用例的"对照前提"断言会**转红并指名**，届时须换靶文件。
+37. **`TC-AC3-2` 的"集合迁移"断言仍依赖"存在未实现门禁"这一前提**：当 9 项门禁**全部落地**后，基线 `not_implemented` 集合为空 ⇒ 该用例**判 FAIL 并打印明确原因**（**不是** skip、**不是**把期望改成当时的观测值）。届时须随分期**重新设计**该负例（例如改为"对已实现门禁注入执行体失败 ⇒ passed−1 / failed+1"）。**本 Issue 期内该前提仍成立**（`{smoke, perf, e2e}` 三项未实现，实测集合 = `[e2e perf smoke]`）。
+38. **双向非空证明（突变 A / B）用的是"截断到 `TC-AC3-3` 之前"的突变副本**：为省时；被检验的**断言本体逐字来自真源**（突变只改被测函数体：`stub_gate` / `inject_conformance_failure` 尾部插 `return 0`），突变副本**不入库**、突变 worktree 用后即删。残余：未对"**整个套件**在单一突变下**全量**跑完"作证明（超出本任务范围）。
+39. **`gate.sh all` 的 `rc` 在 T1 期内恒为 1**（`not_implemented=3` ⇒ `summary_exit_code()` 原文）⇒ 本 Issue 的门禁判据**不含 rc**，以"摘要三元组 + `not_implemented` 集合"为准（§5.2）；其中 **`failed=0` 是硬条件**。**永久纪律**见 §5.2 与 §5.7-⑥。
+40. **`TC-AC3-2` / `TC-AC3-4` 的注入均在**临时 worktree**内进行**（`mktemp` + `git worktree add --detach`，退出时 `remove --force` + `prune`）；主工作区**零污染**（`git status --porcelain` = 0 行）。残余：若进程被强杀（如 `SIGKILL`），`cleanup` trap 不执行 ⇒ 可能残留临时 worktree（本次实测发生过一次，已 `prune` 清理）；这属**运行环境**问题、不影响判定。
 
 ## 11. 评审 findings 处置记录（唯一真源）
 
