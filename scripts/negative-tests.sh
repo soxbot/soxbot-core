@@ -969,12 +969,15 @@ PI_AGENT_DIR="$AG14" "$SYNC14" >"$T14/install.log" 2>&1
 rc14=$?
 
 # TC-14-1 manifest 基线（相对路径 + sha256 + repo_head）
+# ★期望值**现算**（AC-3②）：manifest 应列出的文件数 = standard-map.txt 的条目数（**禁止写死字面量**）。
+#   守卫：映射读不到（=0）⇒ 直接 FAIL，避免 0==0 的**假绿**。
+n14exp=$(grep -cve '^[[:space:]]*$' -e '^[[:space:]]*#' "$ROOT_DIR/scripts/standard-map.txt" 2>/dev/null || printf 0)
 n1=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AG14/.standard-version" 2>/dev/null)
 h1=$(grep -c '^repo_head=' "$AG14/.standard-version" 2>/dev/null)
-if [ "$rc14" -eq 0 ] && [ "${n1:-0}" -ge 13 ] && [ "${h1:-0}" -eq 1 ]; then
-  ok "TC-14-1 manifest 基线（$n1 个文件 + repo_head）"
+if [ "$rc14" -eq 0 ] && [ "${n14exp:-0}" -ge 1 ] && [ "${n1:-0}" -eq "${n14exp:-0}" ] && [ "${h1:-0}" -eq 1 ]; then
+  ok "TC-14-1 manifest 基线（$n1 个文件 = 映射条目 $n14exp + repo_head）"
 else
-  ko "TC-14-1 manifest 基线（rc=$rc14 n=${n1:-?} h=${h1:-?}）"
+  ko "TC-14-1 manifest 基线（rc=$rc14 n=${n1:-?} 现算期望=$n14exp h=${h1:-?}）"
 fi
 
 # TC-14-4 版本唯一来源 = 源仓 HEAD
@@ -1129,10 +1132,11 @@ PI_AGENT_DIR="$AGF3" "$SYNC14" >/dev/null 2>&1
 rm -f "$AGF3/.standard-version"
 PI_AGENT_DIR="$AGF3" "$SYNC14" >"$T14/f3.log" 2>&1
 n3=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AGF3/.standard-version" 2>/dev/null)
-if [ -f "$AGF3/.standard-version" ] && [ "${n3:-0}" -ge 13 ]; then
-  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条）"
+# ★期望值**现算**（AC-3②，与 TC-14-1 同源）；守卫同上：映射读不到 ⇒ FAIL。
+if [ -f "$AGF3/.standard-version" ] && [ "${n14exp:-0}" -ge 1 ] && [ "${n3:-0}" -eq "${n14exp:-0}" ]; then
+  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条 = 映射条目 $n14exp）"
 else
-  ko "TC-14-F3 manifest 未重建（n=${n3:-0}）"
+  ko "TC-14-F3 manifest 未重建（n=${n3:-0} 现算期望=${n14exp:-?}）"
 fi
 
 # TC-14-F8（S7 blocker）硬链接 dst → 拒绝覆盖且外部内容未变
