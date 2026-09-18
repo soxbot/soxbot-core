@@ -3822,6 +3822,92 @@ reset_worktree
 assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-4b 组结束后本仓工作区仍无改动（判据测试不落污染）"
 printf '用例：TC-G-4b（Issue #69 TG-4b 覆盖率判据负例解耦：行阈值边界成对 / nightly 分支阈值成对 + 缺分支仪器 fail-closed / stable 不伪装已评估 / 缺 JSON fail-closed / 扫描面污染拦截与反向对照 / 判据文本与阈值常量同源）\n'
 
+# ---------------------------------------------- TC-G-5（TG-5）：排除正则空分支守卫（唯一构造点 + 断言）
+# 判据 = coverage_ignore_regex()（@@唯一构造点）。危险形态：正则含**空分支**（前导/末位/连续 '|'）
+# ⇒ 匹配**空串** ⇒ `--ignore-filename-regex` 排除**全部**文件 ⇒ 覆盖率**假绿**。
+# 旧实现 `tr '\n' '|' | sed 's/|*$//'` **只治末位**；本组用**反向对照**证明新守卫非恒真。
+CASE="TC-G-5"
+printf '\n===== %s：排除正则空分支守卫（前导/末位/连续 | ⇒ fail-closed；旧实现同输入会漏）=====\n' "$CASE"
+reset_worktree
+g5fn="${TMP_BASE}/g5fn.sh"
+sed -n '/^coverage_ignore_regex() {/,/^}/p' "$WT/scripts/gate.sh" >"$g5fn"
+printf '        判据函数行数=%s（提取自 gate.sh）\n' "$(wc -l <"$g5fn" | tr -d '[:space:]')"
+assert_eq "1" "$(grep -c '^coverage_ignore_regex() {' "$WT/scripts/gate.sh")" "TG-5 构造点唯一（定义恰 1 处）"
+assert_eq "1" "$(grep -c 'regex="\$(coverage_ignore_regex)"' "$WT/scripts/gate.sh")" "TG-5 调用点唯一（恰 1 处）"
+if grep -A2 'regex="\$(coverage_ignore_regex)"' "$WT/scripts/gate.sh" | grep -q 'fail-closed'; then
+  ok "$CASE 调用点对构造失败 fail-closed 阻断（不落入「空集」分支继续）"
+else
+  ko "$CASE 调用点未阻断构造失败（可能把假绿当通过）"
+fi
+g5_run() { # $1=清单内容 → 打印 "RC=<n>" 与判据输出
+  local d out
+  d="$(mktemp -d "${TMP_BASE}/g5.XXXXXX")"
+  printf '%s' "$1" >"${d}/coverage-ignore.txt"
+  out="$(bash -c 'SCRIPT_DIR="$1"; . "$2"; coverage_ignore_regex; printf "%s" "RC=$?"' _ "$d" "$g5fn" 2>&1)"
+  rm -rf "$d"
+  printf '%s\n' "$out"
+}
+g5_rc() { printf '%s\n' "$1" | sed -n 's/.*RC=//p' | tail -1; }
+g5_old() { # 旧实现（tr+sed 只治末位）—— 用于反向对照
+  local d
+  d="$(mktemp -d "${TMP_BASE}/g5old.XXXXXX")"
+  printf '%s' "$1" >"${d}/l.txt"
+  grep -v '^[[:space:]]*#' "${d}/l.txt" | grep -v '^[[:space:]]*$' | tr '\n' '|' | sed -e 's/|*$//'
+  rm -rf "$d"
+}
+# (i) 真实清单：新构造点必须与旧实现**逐字一致**（合法输入无行为变更）+ 无末位/前导空分支
+# 注意：必须喂**清单原文**（不能先 tr 成单行——单行内含 '|' 本身即空分支 ⇒ 会被正确拒绝）
+g5_real="$(g5_run "$(cat "$WT/scripts/coverage-ignore.txt")")"
+g5_expect="$(g5_old "$(cat "$WT/scripts/coverage-ignore.txt")")"
+assert_eq "0" "$(g5_rc "$g5_real")" "TG-5 (i) 真实清单构造 rc=0"
+assert_eq "$g5_expect" "$(printf '%s' "$g5_real" | sed 's/RC=.*//' | sed -e 's/[[:space:]]*$//')" "TG-5 (i) 真实清单：新构造点与旧实现逐字一致（无行为变更）"
+case "$g5_expect" in '|'*|*'|'|*'||'*) ko "TG-5 (i) 真实清单正则含空分支（$g5_expect）" ;; *) ok "TG-5 (i) 真实清单正则无前导/末位/连续空分支（判据非恒真：旧实现会漏这些）" ;; esac
+# (ii) 行首 '|' ⇒ fail-closed（旧实现放出 |foo/|/keep/ ⇒ 空分支泄漏）
+g5_a="$(g5_run '|foo/
+/keep/
+')"
+if [ "$(g5_rc "$g5_a")" = "1" ] && printf '%s' "$g5_a" | grep -q '空分支'; then
+  ok "$CASE (ii) 行首 '|' ⇒ fail-closed rc=1 且打印「空分支」"
+else
+  ko "$CASE (ii) 行首 '|' 未被拦截（rc=$(g5_rc "$g5_a")）"
+fi
+g5_old_a="$(g5_old '|foo/
+/keep/
+')"
+case "$g5_old_a" in '|'*) ok "$CASE (ii) 反向对照：旧实现同一输入仍放出 [$g5_old_a]（含空分支）⇒ 新守卫非恒真、确有增益" ;; *) ko "$CASE (ii) 反向对照失败：旧实现在该输入上竟无空分支" ;; esac
+# (iii) 行内尾部 '|' + 后续行 ⇒ 连续空分支 ⇒ fail-closed
+g5_b="$(g5_run '/a|
+/b/
+')"
+if [ "$(g5_rc "$g5_b")" = "1" ] && printf '%s' "$g5_b" | grep -q '空分支'; then
+  ok "$CASE (iii) 行内尾部 '|' + 后续行 ⇒ 连续空分支 ⇒ fail-closed rc=1"
+else
+  ko "$CASE (iii) 连续空分支未被拦截（rc=$(g5_rc "$g5_b")）"
+fi
+# (iv) 末位 '|' 单独成行 ⇒ fail-closed（旧实现会「静默吞掉」该 '|'）
+g5_c="$(g5_run '/a/
+|
+')"
+if [ "$(g5_rc "$g5_c")" = "1" ]; then
+  ok "$CASE (iv) 末位单独 '|' 行 ⇒ fail-closed rc=1（不静默吞掉用户输入）"
+else
+  ko "$CASE (iv) 末位单独 '|' 行未被拦截（rc=$(g5_rc "$g5_c")）"
+fi
+# (v) 全空/注释 ⇒ 空集 rc=0（边界保留：调用方按「不传该参数」处理）+ 反向对照：旧实现同样为空
+g5_d="$(g5_run '# 注释
+
+   -- 这里不是注释
+')"
+assert_eq "0" "$(g5_rc "$g5_d")" "TG-5 (v) 全空/注释 ⇒ rc=0（空集边界保留）"
+if printf '%s' "$g5_d" | sed 's/RC=.*//' | grep -q '/'; then
+  ko "TG-5 (v) 注释行被误当正则收入"
+else
+  ok "$CASE (v) 注释/空行未收入正则（与 Issue #4 §4.4 一致）"
+fi
+reset_worktree
+assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-5 组结束后本仓工作区仍无改动"
+printf '用例：TC-G-5（Issue #69 TG-5 排除正则空分支守卫：构造点/调用点唯一 + 调用点 fail-closed + 真实清单与旧实现逐字一致 + 行首/行内尾部/末位空分支三类 fail-closed + 旧实现反向对照证明非恒真 + 空集边界保留）\n'
+
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi

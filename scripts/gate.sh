@@ -135,8 +135,28 @@ probe_coverage() {
 
 coverage_ignore_regex() {
   # 有效行 = 去掉空行与 '#' 注释行（Issue #4 §4.4：每行一个正则）
-  grep -v '^[[:space:]]*#' "${SCRIPT_DIR}/coverage-ignore.txt" 2>/dev/null |
-    grep -v '^[[:space:]]*$' | tr '\n' '|' | sed -e 's/|*$//'
+  # TG-5（**唯一构造点**）：空分支守卫。旧实现 `tr '\n' '|' | sed 's/|*$//'` **只清洗末位**，
+  # 行首含 '|'（如 `|foo/`）或行内尾部带 '|' 再拼下一行时会产生**空分支**（如 `|foo/|bar/`、`a||b`）
+  # —— 空分支匹配**空串** ⇒ `--ignore-filename-regex` 会排除**全部**文件 ⇒ 覆盖率**假绿**（最危险的失效形态）。
+  # 因此：逐行累积 + 逐行判空；构造出空分支即 **fail-closed**（不静默修补、不放过）。
+  local out="" line body
+  if [ -f "${SCRIPT_DIR}/coverage-ignore.txt" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      body="${line#"${line%%[![:space:]]*}"}"        # 仅用于判定：去前导空白
+      case "$body" in '' | '#'*) continue ;; esac        # 空行 / 注释行跳过（与 Issue #4 §4.4 一致）
+      case "$out" in '' ) out="$line" ;; * ) out="${out}|${line}" ;; esac
+    done <"${SCRIPT_DIR}/coverage-ignore.txt"
+  fi
+  # 空分支守卫：前导 / 末位 / 连续 '|' 均使正则匹配空串 ⇒ 一律 fail-closed
+  case "$out" in
+    '') : ;;                                            # 空集：交调用方按「不传该参数」处理
+    '|'* | *'|' | *'||'*)
+      printf 'coverage: **fail-closed**：排除清单构造出**空分支**正则 → [%s]（前导/末位/连续 '\''|'\'' 均匹配空串 ⇒ 会排除全部文件）\n' "$out" >&2
+      return 1 ;;
+    *)
+      printf '%s' "$out" ;;
+  esac
+  return 0
 }
 
 coverage_enforce_thresholds() {
@@ -203,7 +223,11 @@ coverage_enforce_thresholds() {
 run_coverage() {
   local out_dir="${ROOT_DIR}/target/coverage"
   local regex
-  regex="$(coverage_ignore_regex)"
+  # TG-5：构造失败（空分支）必须**阻断门禁**，不得落入「空集」分支而继续（那会把假绿当通过）
+  regex="$(coverage_ignore_regex)" || {
+    printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'
+    return 1
+  }
   rm -rf "$out_dir"
   mkdir -p "$out_dir"
   printf 'coverage: 排除清单有效正则 = [%s]（载体 scripts/coverage-ignore.txt；Issue #4 §4.4）\n' "${regex:-<空>}"
