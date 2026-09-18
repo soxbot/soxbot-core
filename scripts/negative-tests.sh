@@ -3861,7 +3861,7 @@ g5_real="$(g5_run "$(cat "$WT/scripts/coverage-ignore.txt")")"
 g5_expect="$(g5_old "$(cat "$WT/scripts/coverage-ignore.txt")")"
 assert_eq "0" "$(g5_rc "$g5_real")" "TG-5 (i) 真实清单构造 rc=0"
 assert_eq "$g5_expect" "$(printf '%s' "$g5_real" | sed 's/RC=.*//' | sed -e 's/[[:space:]]*$//')" "TG-5 (i) 真实清单：新构造点与旧实现逐字一致（无行为变更）"
-case "$g5_expect" in '|'*|*'|'|*'||'*) ko "TG-5 (i) 真实清单正则含空分支（$g5_expect）" ;; *) ok "TG-5 (i) 真实清单正则无前导/末位/连续空分支（判据非恒真：旧实现会漏这些）" ;; esac
+case "$g5_expect" in '|'*|*'|'|*'||'*) ko "TG-5 (i) 真实清单正则含空分支（${g5_expect}）" ;; *) ok "TG-5 (i) 真实清单正则无前导/末位/连续空分支（判据非恒真：旧实现会漏这些）" ;; esac
 # (ii) 行首 '|' ⇒ fail-closed（旧实现放出 |foo/|/keep/ ⇒ 空分支泄漏）
 g5_a="$(g5_run '|foo/
 /keep/
