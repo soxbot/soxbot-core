@@ -4,7 +4,7 @@
 > **父 Epic**：无（跨 Epic 的门禁基础设施维护）｜**门槛真源**：`docs/tasks/issue-3.md §9`（业主 S3 批准）
 > **来源**：Issue #67（T1）S5–S7 暴露的 **5 类"判定器与文档/意图不一致"** 实例
 
-- 状态：**S5 进行中**（截至 `e251d60`）：**TG-1a ✅**｜**★TG-1b1 ✅**｜**TG-6 ✅**｜**★TG-4a ✅**｜**★TG-4b ✅**｜**★TG-5 ✅**；**TG-1b2 ⏸ 阻塞：待裁定 D-1/D-2/D-3（§5.7）**；余 **TG-2/3 / TG-7**
+- 状态：**S5 进行中**（截至 `730405d`）：**TG-1a ✅**｜**★TG-1b1 ✅**｜**TG-6 ✅**｜**★TG-4a ✅**｜**★TG-4b ✅**｜**★TG-5 ✅**｜**TG-1b2 长套件 ✅**；**⏸ 待裁：D-1/D-2/D-3（§5.7 分类）＋G-1/G-2（§5.8 分支段）**；余 TG-2/3、TG-7
 - 分支：`chore/69-gate-judgment-audit`（**worktree** `/tmp/soxbot-69`；基线 `e33b3f5` = `main`）
 - 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
 
@@ -54,7 +54,7 @@ flowchart LR
 |------|------|------|--------|--------|------|------|
 | TG-1 | **提取面定稿**（七族候选 → 定稿命令）+ **审计表** + **四项证据**（① 超集自证 ② 族计数+N ③ 空边界声明 ④ **★金丝雀反向探针**）；补全 **S2e F-3/F-4** 的待补项 | — | 主 Agent | `issue-reviewer` | **TG-1a ✅ + TG-1b1 ✅**（`e15daa7`）｜**TG-1b2 待做** | 审计表 + 定稿命令 + 四项证据落盘 |
 | **TG-1a** | **（TG-1 第一片，刻意做小）提取面脚本 + 四项证据中的 ①②③④**：新建 `scripts/gate-judgment-audit.sh`（定稿提取命令 + 超集自证 + 族计数/并集 N + 每文件命中数 + `--canary` 金丝雀反向探针）；**不跑长套件、不写审计表文档** | — | `coder` | 主 Agent | **done** | `scripts/gate-judgment-audit.sh`（`aa3a26d`）+ 本地证据日志 |
-| **TG-1b** | **（TG-1 第二片）** 审计表文档（`H` 全量逐行 + 三类分类 + `H∖(C∪K)=∅`）+ **§4.6 空边界声明回写**（逐条验证命令 + 实测值 + 扩容路径）+ **长套件复跑**（`gate.sh all` / 负例套件 / 双段覆盖率） | TG-1a | 主 Agent | `issue-reviewer` | **TG-1b1 ✅**（`e15daa7`）｜**TG-1b2 ⏸ 阻塞：待裁定 D-1/D-2/D-3（见 §5.7）** | 审计表 + §4.6 表 + 门禁日志 |
+| **TG-1b** | **（TG-1 第二片）** 审计表文档（`H` 全量逐行 + 三类分类 + `H∖(C∪K)=∅`）+ **§4.6 空边界声明回写**（逐条验证命令 + 实测值 + 扩容路径）+ **长套件复跑**（`gate.sh all` / 负例套件 / 双段覆盖率） | TG-1a | 主 Agent | `issue-reviewer` | **TG-1b1 ✅**（`e15daa7`）｜**TG-1b2**：长套件复跑 ✅（§5.8）｜分类部分 **⏸ 待裁定 D-1/D-2/D-3（§5.7）**｜分支段 **⏸ 待裁定 G-1（§5.8）** | 审计表 + §4.6 表 + 门禁日志 |
 | TG-2 | **A 类（位置/构造锚定）修复** + 成对双向负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 A 类未锚定项） |
 | TG-3 | **C 类（仓库依赖计数）改为从仓库推导** + 增删对象负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 C 类写死项） |
 | TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | **done（TG-4a `2c3c9e2` + TG-4b `63eda14`）** | `gate.sh::probe_coverage/run_coverage` + 负例 |
@@ -205,6 +205,47 @@ $ grep -nE '(^|[^[:alnum:]_-])-(eq|ne|lt|gt|ge|le)[[:space:]]+[0-9]+' scripts/*.
 
 > **本片未实现的理由（如实）**：按字面实现会把 A/B 类行判为"未归类"，导致断言**必然失败**；用"跳过 A/B"的方式绕过则该断言**退化为恒真**——两者都属于**弱化门禁**（R3 禁止）。故**停在裁定前**，不以猜测代替规格。
 
+### 5.8 TG-1b2 长套件复跑（**已完成部分**；双段覆盖率遇环境边界）
+
+**环境**：worktree `/tmp/soxbot-69` @ `730405d`，工作区 **0 行**（干净态前提）｜nightly 工具链存在：`rustc 1.100.0-nightly (330d31712 2026-09-17)`
+
+#### ① 长套件（本次实测，总耗时 578s）
+
+| # | 命令 | rc | 结果 |
+|---|---|---|---|
+| 1 | `scripts/gate.sh all` | 1（**NI 设计值**） | `passed=6 failed=0 not_implemented=3`（NI = `{e2e,perf,smoke}`）｜6 项 PASS：`unit / coverage / conformance / ci-check / standard / locale-robust` |
+| 2 | `scripts/negative-tests.sh` | 0 | `passed=180 failed=0 skipped=0` |
+| 3 | `LC_ALL=C scripts/negative-tests.sh` | 0 | `passed=180 failed=0 skipped=0` |
+
+⇒ **负例基线 180 双 locale 全绿**；`gate.sh all` 无 failed。
+
+#### ② 双段覆盖率
+
+| 段 | 命令 | 结果 |
+|---|---|---|
+| **稳定段（行 ≥95%）** | `scripts/gate.sh coverage`（随 `all`） | ✅ **行覆盖 99.16% ≥ 下限 95%**｜扫描面断言 ✓（计入 14 个 `.rs` ⊆ git 跟踪 14 个） |
+| **nightly 段（分支 ≥90%）** | `RUSTUP_TOOLCHAIN=nightly scripts/gate.sh coverage` | ⛔ **`NOT IMPLEMENTED`（rc=1）**，未进入编译 ⇒ **本环境不可评估** |
+
+#### ③ 根因（已定位，非推测）
+
+```console
+$ RUSTUP_TOOLCHAIN=nightly rustup component list --installed
+cargo/clippy/rust-docs/rust-std/rustc/rustfmt…        ← **无 llvm-tools**
+$ RUSTUP_TOOLCHAIN=nightly cargo llvm-cov --version
+cargo-llvm-cov 0.9.0                                  ← 工具本身可用
+```
+
+`scripts/gate.sh:117 probe_coverage()` 第 123 行：`rustup component list --installed | grep -q '^llvm-tools'` ⇒ **nightly 工具链缺 `llvm-tools-preview`** ⇒ 探针 `return 1` ⇒ 三态语义①「判据未满足 ⇒ `NOT IMPLEMENTED` + 非零」。
+
+⇒ **门禁行为正确**（**未伪造 PASS**，rc≠0 阻断）；但 **TG-4a 的分支阈值 90% 在本环境无法端到端验证**（TG-4b 已用受控 JSON 覆盖判定逻辑，属单元级证据）。
+
+#### ④ 待业主裁定（**全局写入，我不得自行执行**）
+
+| # | 事项 | 选项 |
+|---|---|---|
+| **G-1** | nightly 分支段是否补装 | **(甲)** 批准执行 `rustup component add llvm-tools-preview --toolchain nightly`（**全局写入**，需显式批准）⇒ 之后可端到端评分支段；**(乙)** **不补装**，把「nightly 分支段在本环境不可评估」登记为**已知边界**（AC-4 的分支侧证据止于 TG-4b 受控 JSON），**不得**因此判 AC-4 完全满足 |
+| **G-2** | 上文「早期记录曾出现 nightly 分支 100.00%」 | 该数字**本次未能复现**（当前 nightly 无 llvm-tools）⇒ 请裁定作废该历史数字，或提供当时的复现命令 |
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -248,6 +289,7 @@ $ grep -nE '(^|[^[:alnum:]_-])-(eq|ne|lt|gt|ge|le)[[:space:]]+[0-9]+' scripts/*.
 | 2026-09-17 | **S5 / ★TG-1b1** | **门禁判定提取面审计表**落盘 `docs/agents/gate-judgment-audit.md`（九族 F1–F9 语义/正则/命中、四项证据、差异登记、§4.6 空边界结论、维护约定）；**现测 N=1056**（旧面 1051，差 0；canary 17/17）；`e15daa7` |
 | 2026-09-17 | **台账订正** | TG-1b 行状态精确化为「TG-1b1 ✅ / TG-1b2 待做」；**登记 AC↔`TC-G-*` 计划编号与实现编号不一致（AC 可追溯性警示，TG-7 必办）** |
 | 2026-09-17 | **S5 / TG-1b2 前置** | **发现 Issue 规格自相矛盾**（`H∖(C∪K)=∅` 与 §4.3「三类 A/B/C + K」不相容）＋ **K 清单"对照为空"实测规模 282 行**（主体为退出码/零基约定）⇒ 新增 §5.7 阻塞项与 D-1/D-2/D-3 待裁；**按 R3 不以猜测实现** |
+| 2026-09-17 | **S5 / TG-1b2（部分）** | **长套件复跑**：`gate.sh all` `6/0/3`（rc=1=NI 设计值）｜负例套件双 locale **各 180/0/0**｜稳定段 **行覆盖 99.16% ≥95%** + 扫描面 ✓14⊆14；**nightly 分支段 NI**（根因：nightly 缺 `llvm-tools-preview`，探针 `gate.sh:123`）⇒ §5.8 + **G-1/G-2 待裁** |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
