@@ -4,7 +4,7 @@
 > **父 Epic**：无（跨 Epic 的门禁基础设施维护）｜**门槛真源**：`docs/tasks/issue-3.md §9`（业主 S3 批准）
 > **来源**：Issue #67（T1）S5–S7 暴露的 **5 类"判定器与文档/意图不一致"** 实例
 
-- 状态：**S5 进行中**（截至 `63eda14`）：**TG-1a ✅**｜**TG-6 ✅**｜**★TG-4a ✅**（阈值强制 + fail-closed + 扫描面）｜**★TG-4b ✅**（负例解耦，**基线 162→173**）；**TG-1b1**（审计表）本会话多次尝试未产出；**TG-1b2 / TG-2/3/5 / TG-7** 待做
+- 状态：**S5 进行中**（截至 `4c9139e`）：**TG-1a ✅**｜**TG-6 ✅**｜**★TG-4a ✅**｜**★TG-4b ✅**｜**★TG-5 ✅**（含 locale 修复）；**TG-1b1**（审计表）本会话多次尝试未产出；**TG-1b2 / TG-2/3 / TG-7** 待做
 - 分支：`chore/69-gate-judgment-audit`（**worktree** `/tmp/soxbot-69`；基线 `e33b3f5` = `main`）
 - 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
 
@@ -56,7 +56,7 @@ flowchart LR
 | TG-2 | **A 类（位置/构造锚定）修复** + 成对双向负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 A 类未锚定项） |
 | TG-3 | **C 类（仓库依赖计数）改为从仓库推导** + 增删对象负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 C 类写死项） |
 | TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | **done（TG-4a `2c3c9e2`）**；TG-4b 待做 | `gate.sh::probe_coverage/run_coverage` + 负例 |
-| TG-5 | **排除正则末位 `\|` 守卫**（唯一构造点 + 断言） | TG-1 | `coder` | 主 Agent | todo | `coverage_ignore_regex()` + 负例 |
+| TG-5 | **排除正则末位 `\|` 守卫**（唯一构造点 + 断言） | TG-1 | `coder` | 主 Agent | **done（`a6a8934` + 修复 `4c9139e`）** | `coverage_ignore_regex()` + 负例 |
 | TG-6 | **shellcheck 修 2 条**（`SC1090:1204` / `SC2034 out23b:1509`；**不接入门禁**） | S3 裁定 | 主 Agent | 主 Agent | **done**（`23d280d`） | `scripts/negative-tests.sh` 两处 + 登记 |
 | TG-7 | 文档回写（`docs/agents/testing-gates.md` 的判据与负例纪律）+ 审计表定稿 | TG-2~TG-6 | 主 Agent | `issue-reviewer` | todo | 文档 |
 
@@ -83,8 +83,8 @@ flowchart LR
 |----|------|------|
 | 全量门禁 | `run-with-timeout.sh 900 bash scripts/gate.sh all` | **rc=1** ｜ **`GATE SUMMARY passed=6 failed=0 not_implemented=3`** |
 | NI 集合（机械提取） | `grep -oE '^NOT IMPLEMENTED: [a-z0-9-]+' \| sed 's/.*: //' \| sort` | **`{e2e, perf, smoke}`** |
-| 负例套件（默认） | `run-with-timeout.sh 900 bash scripts/negative-tests.sh` | **rc=0** ｜ **`173/0/0`**（TG-4b 后新基线；TG-6 时为 162） |
-| 负例套件（`LC_ALL=C`） | 同上 + `LC_ALL=C` | **rc=0** ｜ **`173/0/0`** |
+| 负例套件（默认） | `run-with-timeout.sh 900 bash scripts/negative-tests.sh` | **rc=0** ｜ **`180/0/0`**（TG-5 后新基线；TG-4b 173／TG-6 162） |
+| 负例套件（`LC_ALL=C`） | 同上 + `LC_ALL=C` | **rc=0** ｜ **`180/0/0`** |
 | `drift` | `bash scripts/check-standard-drift.sh` | **OK(13)** |
 | **覆盖率（stable，行）** | 独立 `CARGO_TARGET_DIR` + `cargo llvm-cov --workspace --summary-only --ignore-filename-regex "<正则>"` | **Lines 1542 / 缺 13 = `99.16%`**（**≥95% ✅**） |
 | **覆盖率（nightly，行+分支）** | 同上 + `cargo +nightly-2026-09-10 … --branch` | Lines 1614 / 缺 10 = **99.38%**；**Branches 44 / 缺 0 = `100.00%`**（**≥90% ✅**） |
@@ -102,7 +102,7 @@ flowchart LR
 | `GATE SUMMARY` | **`passed=6 failed=0 not_implemented=3`**（**9 项构成不变**） |
 | `not_implemented` 集合 | **必须恰好 `{smoke, perf, e2e}`** |
 | `failed` | **= 0** |
-| 负例套件 | **≥ 基线 `173/0/0`**（TG-4b 起；新增用例只增不减），**双 locale**、`failed=0` |
+| 负例套件 | **≥ 基线 `180/0/0`**（TG-5 起；新增用例只增不减），**双 locale**、`failed=0` |
 | `drift` | **OK(13)** |
 | **覆盖率（新增判据）** | **行 ≥95%（stable）且 分支 ≥90%（nightly）**；缺仪器 ⇒ **fail-closed** |
 | `EXPECTED_GATE_COUNT` | **= 9**（不变） |
@@ -166,6 +166,7 @@ flowchart LR
 - **边界**：分支阈值仅 nightly 生效；stable 下**明确打印"未评估"**并登记 §10-8（不伪装已评估）。**TG-4b**（负例解耦：行 M≥63／分支 M≥7／扫描面污染态）未做。
 - **自我纠错（纪律）**：扫描面负例清理时 `rm -rf crates/cli/tests` **连带删除既有 `crates/cli/tests/cli_entry.rs`** ⇒ 当场 `git checkout --` 恢复。**规则：清理临时污染禁止 `rm -rf` 可能含既有资产的目录。**
 - **TG-4b（`63eda14`，+108 行）**：**覆盖率判据负例解耦**——以**受控 JSON** 驱动 `coverage_enforce_thresholds()`（不进 llvm-cov、不重插桩）⇒ 11 条断言、**4 组成对反向对照**（行 94.90%⇒FAIL vs 95.00%⇒PASS；nightly 分支 89.90%⇒FAIL vs 90.00%⇒PASS；扫描面污染⇒FAIL vs 去污染⇒PASS；stable 打印"未评估"且不误报）＋ 缺 JSON／缺分支仪器 **fail-closed** ＋ **判据文本与阈值常量同源**。**负例套件新基线 `173/0/0`（原 162），双 locale 各 `173/0/0`**；`gate.sh all` 仍 **`6/0/3`**（门禁总数不变）。
+- **TG-5（`a6a8934` + 修复 `4c9139e`）**：**排除正则空分支守卫**。`coverage_ignore_regex()`（**唯一构造点**）由「`tr`+`sed` 隐式清洗（**只治末位**）」改为**逐行累积 + 逐行判空**；对**前导/末位/连续 `|`**（空分支 ⇒ 匹配空串 ⇒ `--ignore-filename-regex` 排除**全部**文件 ⇒ **假绿**）一律 **fail-closed**（不静默修补）；调用点亦显式阻断（原写法构造失败时会**落入「空集」分支继续**）。**真实清单零行为变更**（仍 `/protobuf/|/OUT_DIR/|\.pb\.rs$`，与旧实现逐字一致）。负例 TC-G-5：构造点/调用点**唯一性** + 三类空分支 + **旧实现反向对照**（同输入仍放出 `|foo/|/keep/`）⇒ **判据非恒真**。**负例基线 173 → 180**（双 locale 各 `180/0/0`）。**★门禁抓出我新引入的 locale 缺陷**（`（$g5_expect）` 中变量名被全角吞并）⇒ `4c9139e` 修为 `${g5_expect}`；`gate.sh all` 复验 **`6/0/3`**。
 
 ## 6. 评审与验收记录
 
@@ -205,6 +206,8 @@ flowchart LR
 | 2026-09-17 | TG-6 | **shellcheck 2 条既有告警真修**（`source=/dev/null` 指令 + `out23b` 进诊断）⇒ `-S warning` **0 告警**；负例双 locale `162/0/0`；`23d280d` |
 | 2026-09-17 | **S5 / ★TG-4a** | **覆盖率判据改为阈值强制**（行 ≥95%／nightly 分支 ≥90%）+ **缺仪器 fail-closed** + **扫描面 ⊆ `crates/*/src/*.rs`**；`gate.sh` 70+/4−；五组自证 + 三套件复跑全绿；`2c3c9e2` |
 | 2026-09-17 | **S5 / ★TG-4b** | **覆盖率判据负例解耦**（受控 JSON 驱动，11 条断言、4 组成对对照、缺仪器 fail-closed、文档与常量同源）；**负例基线 162 → 173**（双 locale 各 173/0/0）；`gate.sh all` 仍 6/0/3；`63eda14` |
+| 2026-09-17 | **S5 / ★TG-5** | **排除正则空分支守卫**（唯一构造点 + fail-closed；真实清单零行为变更）；TC-G-5 六断言含**旧实现反向对照**；**负例基线 173 → 180**；`a6a8934` |
+| 2026-09-17 | **S5 / TG-5 修复** | **locale-robust 抓出我新引入的 `（$g5_expect）`**（变量名被全角吞并）⇒ `4c9139e` 修为 `${g5_expect}`；`gate.sh all` 复验 **`6/0/3`**；**纪律：报告中的输出必须是本次实测** |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
