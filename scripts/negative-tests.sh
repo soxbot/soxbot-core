@@ -1137,7 +1137,7 @@ n3=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AGF3/.standard-version" 2>/de
 #   守卫：映射读不到（=0）⇒ 直接 FAIL，避免 0==0 的**假绿**。
 n3exp=$(grep -cve '^[[:space:]]*$' -e '^[[:space:]]*#' "$ROOT_DIR/scripts/standard-map.txt" 2>/dev/null || printf 0)
 if [ -f "$AGF3/.standard-version" ] && [ "${n3exp:-0}" -ge 1 ] && [ "${n3:-0}" -eq "${n3exp:-0}" ]; then
-  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条 = 映射条目 $n3exp）"
+  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条 = 映射条目 ${n3exp}）"
 else
   ko "TC-14-F3 manifest 未重建（n=${n3:-0} 现算期望=${n3exp:-?}）"
 fi
