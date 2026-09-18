@@ -4,7 +4,7 @@
 > **父 Epic**：无（跨 Epic 的门禁基础设施维护）｜**门槛真源**：`docs/tasks/issue-3.md §9`（业主 S3 批准）
 > **来源**：Issue #67（T1）S5–S7 暴露的 **5 类"判定器与文档/意图不一致"** 实例
 
-- 状态：**S5 进行中**（截至 `23d280d`）：**TG-1a ✅**（定稿脚本 `aa3a26d` + 四项证据 + 主 Agent 金丝雀反向自证）；**TG-6 ✅**（shellcheck 2 条真修 `23d280d`）；**TG-1b 已拆两片**：**TG-1b1**（审计表 `docs/agents/gate-judgment-audit.md`）— **本会话 5 次尝试未产出**（`coder` 通道零产出，含换模型 1 次，详见 #69 评论 12）；**TG-1b2**（§4.6 空边界 / 长套件复跑 / S5 台账）待做
+- 状态：**S5 进行中**（截至 `2c3c9e2`）：**TG-1a ✅**（`aa3a26d`）｜**TG-6 ✅**（`23d280d`）｜**★TG-4a ✅**（`2c3c9e2`：覆盖率阈值强制 + fail-closed + 扫描面断言）；**TG-1b1**（审计表）本会话 6 次尝试未产出；**TG-1b2 / TG-4b / TG-2/3/5 / TG-7** 待做
 - 分支：`chore/69-gate-judgment-audit`（**worktree** `/tmp/soxbot-69`；基线 `e33b3f5` = `main`）
 - 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
 
@@ -55,7 +55,7 @@ flowchart LR
 | **TG-1b** | **（TG-1 第二片）** 审计表文档（`H` 全量逐行 + 三类分类 + `H∖(C∪K)=∅`）+ **§4.6 空边界声明回写**（逐条验证命令 + 实测值 + 扩容路径）+ **长套件复跑**（`gate.sh all` / 负例套件 / 双段覆盖率） | TG-1a | 主 Agent | `issue-reviewer` | todo | 审计表 + §4.6 表 + 门禁日志 |
 | TG-2 | **A 类（位置/构造锚定）修复** + 成对双向负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 A 类未锚定项） |
 | TG-3 | **C 类（仓库依赖计数）改为从仓库推导** + 增删对象负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 C 类写死项） |
-| TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | todo | `gate.sh::probe_coverage/run_coverage` + 负例 |
+| TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | **done（TG-4a `2c3c9e2`）**；TG-4b 待做 | `gate.sh::probe_coverage/run_coverage` + 负例 |
 | TG-5 | **排除正则末位 `\|` 守卫**（唯一构造点 + 断言） | TG-1 | `coder` | 主 Agent | todo | `coverage_ignore_regex()` + 负例 |
 | TG-6 | **shellcheck 修 2 条**（`SC1090:1204` / `SC2034 out23b:1509`；**不接入门禁**） | S3 裁定 | 主 Agent | 主 Agent | **done**（`23d280d`） | `scripts/negative-tests.sh` 两处 + 登记 |
 | TG-7 | 文档回写（`docs/agents/testing-gates.md` 的判据与负例纪律）+ 审计表定稿 | TG-2~TG-6 | 主 Agent | `issue-reviewer` | todo | 文档 |
@@ -154,6 +154,18 @@ flowchart LR
 - **纪律复发（如实登记）**：首次复跑套件于**脏树**得 **`rc=2`/无汇总**（套件按设计 **fail-closed**）⇒ **先提交再复跑**即全绿。**规则**：改门禁资产后**"先提交 → 再跑套件"**。
 - **边界**：shellcheck **未接入 9 项门禁**（S3 裁定 A 的直接后果）⇒ 其告警不被门禁拦截（见 §10-8）；如需接入 ⇒ 另立 Issue。
 
+### 5.6 TG-4a 门禁执行记录（2026-09-17；worktree `/tmp/soxbot-69` @ `2c3c9e2`）
+
+- **改动**：`scripts/gate.sh` **70+/4−** —— 覆盖率判据由"报告落盘即通过"改为**阈值强制 + fail-closed + 扫描面断言**（**§9 第 1 号失效点闭合**）。
+- **常量**：`COV_LINE_THRESHOLD=95`｜`COV_BRANCH_THRESHOLD=90`（**仅 nightly**）。
+- **数据源**：`cargo llvm-cov report --json --summary-only` → `totals.lines/branches.percent`（**不用文本表**：实测 `--summary-only` 下 TOTAL 行仅 **13 字段**、第 3 个 `Cover`（分支）被裁掉）。
+- **fail-closed**：无 JSON／数值不可解析／nightly 下 `branches.count<1` ⇒ **FAIL**。
+- **扫描面**：计入 `.rs` ⊆ `git ls-files 'crates/*/src/*.rs'`（**14 ⊆ 14**）。
+- **独立自证（主 Agent）**：① 正常 `rc=0`（行 99.16%）② 阈值 99.99 ⇒ `rc=1` ③ cargo stub ⇒ `rc=1` fail-closed ④ 注入 `crates/ghost/src/phantom.rs` ⇒ `rc=1` 点名 ⑤ 端到端 `gate.sh coverage` `rc=0`。
+- **套件（干净树）**：`gate.sh all` **`6/0/3`**｜负例默认 `162/0/0` + `LC_ALL=C` `162/0/0`｜分支 shellcheck `-S warning` **0 告警**。
+- **边界**：分支阈值仅 nightly 生效；stable 下**明确打印"未评估"**并登记 §10-8（不伪装已评估）。**TG-4b**（负例解耦：行 M≥63／分支 M≥7／扫描面污染态）未做。
+- **自我纠错（纪律）**：扫描面负例清理时 `rm -rf crates/cli/tests` **连带删除既有 `crates/cli/tests/cli_entry.rs`** ⇒ 当场 `git checkout --` 恢复。**规则：清理临时污染禁止 `rm -rf` 可能含既有资产的目录。**
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -190,6 +202,7 @@ flowchart LR
 | 2026-09-17 | **S3 + S4** | 业主照准五项；建分支/worktree + 门禁基线实测 + 本文件 | 本次提交 |
 | 2026-09-17 | **S5 / TG-1a** | **提取面定稿脚本 + 四项证据（①②③④）**：新建 `scripts/gate-judgment-audit.sh`；候选七族 → 定稿九族（三处差异全为加宽，逐条理由随输出）；超集自证 0；**新 N=1012**（18 文件口径）；金丝雀 17/17 + 面外 0 + **反向自证两次 FAIL**；未跑长套件（TG-1b 承接） | `aa3a26d` |
 | 2026-09-17 | TG-6 | **shellcheck 2 条既有告警真修**（`source=/dev/null` 指令 + `out23b` 进诊断）⇒ `-S warning` **0 告警**；负例双 locale `162/0/0`；`23d280d` |
+| 2026-09-17 | **S5 / ★TG-4a** | **覆盖率判据改为阈值强制**（行 ≥95%／nightly 分支 ≥90%）+ **缺仪器 fail-closed** + **扫描面 ⊆ `crates/*/src/*.rs`**；`gate.sh` 70+/4−；五组自证 + 三套件复跑全绿；`2c3c9e2` |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
