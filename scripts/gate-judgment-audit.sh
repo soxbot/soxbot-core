@@ -203,9 +203,112 @@ CANARY_OUT
   return "$fail"
 }
 
+# ── --classify：TG-1b2 分类器（§5.14 / §5.18 / §5.19；断言 ③ 与 ⑤）─────────
+# 把每个「数字比较处」归入 K/C 类，并断言：
+#   ⑤ 未归类 == 0（反恒真，§5.12.1）   ③ C 类行内无字面量数值比较 == 0（AC-3①）
+# ★安全：awk 一律经 run-with-timeout.sh 包裹（移植期曾因 RSTART/RLENGTH 全局覆盖致无限循环）。
+classify_k6() {
+  printf '%s' 'check-phasing-consistency.sh|c1_tri|eq|3;check-phasing-consistency.sh|c1_m1|eq|1;check-phasing-consistency.sh|c5_m1a|ge|2;check-phasing-consistency.sh|c6d_note|eq|1;negative-tests.sh|n18|ge|2;negative-tests.sh|NL_OUT|eq|2;negative-tests.sh|NL_LINES|eq|1;negative-tests.sh|f17|eq|1;negative-tests.sh|N53_I|lt|4;negative-tests.sh|N59_WF_TOTAL|lt|3;negative-tests.sh|N59_AG_TOTAL|ne|0;negative-tests.sh|h1|eq|1;negative-tests.sh|rc13_2b|eq|7;run-with-timeout.sh|grace|lt|2;sync-standard.sh|D|gt|1;run-epic7-acs.sh|c|le|1'
+}
+
+classify_awk() {
+  cat <<'GJA_CLASSIFY_AWK'
+# TG-1b2 分类器 · awk 版（移植自 /tmp/kclass.py：§5.18 规则集）
+# 用法：awk -v k6="<登记表>" -f kclass.awk FILE FILE     （同一文件传两次：第 1 遍收集赋值，第 2 遍判定）
+# 输出：file:line:var:-op lit:class
+BEGIN {
+  FS = ":"
+  n = split(k6, e, ";")
+  for (i = 1; i <= n; i++) {
+    split(e[i], parts, "|")
+    K6[parts[1] SUBSEP parts[2] SUBSEP parts[3] SUBSEP parts[4]] = 1
+  }
+}
+# ── 第 1 遍：收集本文件的变量赋值，标记"由仓库枚举/计数赋值"者 ──
+FNR == NR {
+  if (match($0, /^[ \t]*(local[ \t]+|export[ \t]+|readonly[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=/)) {
+    m = substr($0, RSTART, RLENGTH)
+    sub(/^[ \t]*(local[ \t]+|export[ \t]+|readonly[ \t]+)?/, "", m)
+    sub(/=/, "", m)
+    rhs = substr($0, RSTART + RLENGTH)
+    if (rhs ~ /(git ls-files|ls |find |grep -c|grep -o|wc -l|wc -c|git rev-parse|git worktree|cargo |shellcheck )/ &&
+        rhs ~ /(crates\/|docs\/|scripts\/|AGENTS\.md|ls-files)/) C[m] = 1
+  }
+  next
+}
+# ── 第 2 遍：判定每个数字比较处 ──
+{
+  nb = split(FILENAME, bb, "/"); base = bb[nb]   # ★basename 必须在读到文件后计算（BEGIN 里 FILENAME 为空）
+  if ($0 ~ /^[ \t]*#/) next
+  rest = $0
+  while (match(rest, /-(eq|ne|lt|gt|ge|le)[ \t]+[0-9]+/)) {
+    os = RSTART; ol = RLENGTH          # ★必须先存：RSTART/RLENGTH 是全局变量，后续 match() 会覆盖
+    seg = substr(rest, os, ol)
+    pre = substr(rest, 1, os - 1)
+    match(seg, /-[a-z]+/);            op  = substr(seg, RSTART + 1, RLENGTH - 1)
+    match(seg, /[0-9]+/);             lit = substr(seg, RSTART, RLENGTH) + 0
+    var = "(无名)"; p = pre
+    while (match(p, /\$\{?[A-Za-z_][A-Za-z0-9_]*/)) {
+      var = substr(p, RSTART, RLENGTH); sub(/^\$\{?/, "", var)
+      p = substr(p, RSTART + RLENGTH)
+    }
+    v = tolower(var)
+    if (C[var]) {
+      cls = ((op == "ge" && lit == 1) || (op == "gt" && lit == 0) ||
+             (op == "ne" && lit == 0) || (op == "eq" && lit == 0)) ? "C-guard" : "C-VIOLATION"
+    }
+    else if (lit == 124 || lit == 126 || lit == 127 || lit == 141) cls = "K1b"
+    else if (v ~ /(^|_)(rc|ret|status|code|fail|ok|bad|err)/ && (lit == 0 || lit == 1 || lit == 2)) cls = "K1"
+    else if (v ~ /(^has_|_ok$|ok$|_seen$|_used$|_only$|^dry$|^scan_only$|^run_negcase$|^uninstall$|^list_orphans$|^self_excluded$|^with_sync$|^agree$|^res$|^nightly$|^has_todo$|^has_allow$|^n59_ag_exist$|allok$|^hit$|^manifest_missing$|^n57_d_is_wt$)/ &&
+             (op == "eq" || op == "ne") && lit == 1) cls = "K4"
+    else if (var == "(无名)" && (op == "lt" || op == "le" || op == "ge" || op == "gt") && lit >= 2) cls = "K2p"
+    else if (v ~ /^(i|j|k|n|idx|__i)$/ && (op == "le" || op == "lt" || op == "ge" || op == "gt")) cls = "K5"
+    else if ((op == "eq" && lit == 0) || (op == "ne" && lit == 0) || (op == "gt" && lit == 0) ||
+             (op == "ge" && lit == 1) || (op == "lt" && lit == 1)) cls = "K2"
+    else if ((base SUBSEP var SUBSEP op SUBSEP lit) in K6) cls = "K6"
+    else cls = "UNCLASSIFIED"
+    printf "%s:%d:%s:-%s %d:%s\n", FILENAME, FNR, var, op, lit, cls
+    rest = substr(rest, os + ol)      # ★用保存的偏移推进，不得用被覆盖后的 RSTART/RLENGTH
+  }
+}
+GJA_CLASSIFY_AWK
+}
+
+classify() {
+  local dir awkf outf f k6 rc=0
+  dir="$(cd "$(dirname "$0")" && pwd)"
+  awkf="$(mktemp)" || return 1
+  outf="$(mktemp)" || { rm -f "$awkf"; return 1; }
+  classify_awk >"$awkf"
+  k6="$(classify_k6)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    "$dir/run-with-timeout.sh" 30 awk -v k6="$k6" -f "$awkf" "$f" "$f" >>"$outf" || {
+      printf 'FAIL  分类：%s（超时或 awk 失败）\n' "$f"
+      rc=1
+    }
+  done < <(surface_files)
+  if ! awk -F: '
+        { c[$NF]++; t++ }
+        END {
+          printf "分类分布：K2=%d K1=%d K4=%d K6=%d K5=%d K1b=%d K2p=%d C-guard=%d 总=%d\n", \
+                 c["K2"], c["K1"], c["K4"], c["K6"], c["K5"], c["K1b"], c["K2p"], c["C-guard"], t
+          printf "ASSERT-5 未归类=%d（须 0）\n", c["UNCLASSIFIED"]
+          printf "ASSERT-3 C违规=%d（须 0）\n", c["C-VIOLATION"]
+          exit ((c["UNCLASSIFIED"] + c["C-VIOLATION"]) > 0) ? 1 : 0
+        }' "$outf"; then
+    printf 'FAIL  分类断言不通过（未归类或 C 违规 > 0）；明细（前 20）：\n'
+    awk -F: '$NF == "UNCLASSIFIED" || $NF == "C-VIOLATION"' "$outf" | head -20
+    rc=1
+  fi
+  rm -f "$awkf" "$outf"
+  return "$rc"
+}
+
 rc=0
 case "${1:-}" in
   --canary) canary || rc=1 ;;
+  --classify) classify || rc=1 ;;
   "") main || rc=1 ;;
   -h | --help) usage ;;
   *)
