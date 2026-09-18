@@ -57,7 +57,7 @@ flowchart LR
 | TG-3 | **C 类（仓库依赖计数）改为从仓库推导** + 增删对象负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 C 类写死项） |
 | TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | todo | `gate.sh::probe_coverage/run_coverage` + 负例 |
 | TG-5 | **排除正则末位 `\|` 守卫**（唯一构造点 + 断言） | TG-1 | `coder` | 主 Agent | todo | `coverage_ignore_regex()` + 负例 |
-| TG-6 | **shellcheck 修 2 条**（`SC1090:1204` / `SC2034 out23b:1509`；**不接入门禁**） | S3 裁定 | 主 Agent | 主 Agent | todo | `scripts/negative-tests.sh` 两处 + 登记 |
+| TG-6 | **shellcheck 修 2 条**（`SC1090:1204` / `SC2034 out23b:1509`；**不接入门禁**） | S3 裁定 | 主 Agent | 主 Agent | **done**（`23d280d`） | `scripts/negative-tests.sh` 两处 + 登记 |
 | TG-7 | 文档回写（`docs/agents/testing-gates.md` 的判据与负例纪律）+ 审计表定稿 | TG-2~TG-6 | 主 Agent | `issue-reviewer` | todo | 文档 |
 
 ## 4. AC ↔ TC ↔ 任务 映射
@@ -71,7 +71,7 @@ flowchart LR
 | AC-5 | TC-G-7 | 功能 | TG-5 | todo |
 | AC-6 | TC-G-8 | 负例 | TG-4 | todo |
 | AC-7 | TC-G-9 | 功能 | 全 | todo |
-| AC-8 | TC-G-10 | 功能 | TG-6 | todo |
+| AC-8 | TC-G-10 | 功能 | TG-6 | **done**（shellcheck `-S warning` 0 告警） |
 
 > **编号前缀 `TC-G-*`**（已核全局空闲：仓库 `TC-G-[0-9]` 0、全部 Issue 正文/评论 0、全部 PR 0）。
 
@@ -147,6 +147,13 @@ flowchart LR
 
 > **N 变更说明（R5 登记）**：§13 的 **N=980** 是**17 文件**口径；本片盘查面为 **18 文件**（**含脚本自身，不排除**）⇒ 旧面 1007、定稿面 **1012**。**新 N = 1012**（审计表行数须以此为准）。差值分解：`+27`（脚本自身命中候选七族）、`+1`（F5 加宽）、`+1`（F8）、`+3`（F9）。
 
+### 5.5 TG-6 门禁执行记录（2026-09-17；worktree `/tmp/soxbot-69` @ `23d280d`）
+
+- **改动**：`scripts/negative-tests.sh` **2+/1−**（**真修，非 `disable`**）：① `:1204` 有意运行时 source ⇒ 加 `# shellcheck source=/dev/null`；② `:1509` `out23b` 捕获未用 ⇒ **用进 `TC-23-2` 失败诊断**（诊断更有用）。
+- **证据**：`shellcheck -S warning` **rc=0 / 0 告警**（原 2）｜`bash -n` OK｜负例**默认 `162/0/0` + `LC_ALL=C` `162/0/0`**（无回归）｜`gate.sh all` **`6/0/3`**（NI `{e2e,perf,smoke}`）｜`git status --porcelain` **0 行**｜提交 `23d280d`，已推。
+- **纪律复发（如实登记）**：首次复跑套件于**脏树**得 **`rc=2`/无汇总**（套件按设计 **fail-closed**）⇒ **先提交再复跑**即全绿。**规则**：改门禁资产后**"先提交 → 再跑套件"**。
+- **边界**：shellcheck **未接入 9 项门禁**（S3 裁定 A 的直接后果）⇒ 其告警不被门禁拦截（见 §10-8）；如需接入 ⇒ 另立 Issue。
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -182,6 +189,7 @@ flowchart LR
 | 2026-09-17 | **S2f** | ✅ **产物干净 + 类已关闭** | — |
 | 2026-09-17 | **S3 + S4** | 业主照准五项；建分支/worktree + 门禁基线实测 + 本文件 | 本次提交 |
 | 2026-09-17 | **S5 / TG-1a** | **提取面定稿脚本 + 四项证据（①②③④）**：新建 `scripts/gate-judgment-audit.sh`；候选七族 → 定稿九族（三处差异全为加宽，逐条理由随输出）；超集自证 0；**新 N=1012**（18 文件口径）；金丝雀 17/17 + 面外 0 + **反向自证两次 FAIL**；未跑长套件（TG-1b 承接） | `aa3a26d` |
+| 2026-09-17 | TG-6 | **shellcheck 2 条既有告警真修**（`source=/dev/null` 指令 + `out23b` 进诊断）⇒ `-S warning` **0 告警**；负例双 locale `162/0/0`；`23d280d` |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
