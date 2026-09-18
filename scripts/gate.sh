@@ -32,6 +32,10 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}" || exit 2
 
 GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-robust"
+
+# —— 覆盖率门禁阈值（Issue #69 TG-4：判据从"工具可运行"改为"阈值强制 + 缺仪器 fail-closed"）——
+COV_LINE_THRESHOLD=95     # 行覆盖率下限 %（stable/nightly 均强制）
+COV_BRANCH_THRESHOLD=90   # 分支覆盖率下限 %（仅 nightly：本门禁在 nightly 下加 --branch）
 EXPECTED_GATE_COUNT=9
 
 PASSED=0
@@ -44,7 +48,7 @@ usage() {
 
   all          跑全部门禁 → 输出 GATE SUMMARY（有失败/未实现则退出码非零）
   unit         cargo test --workspace（判据：存在 ≥1 测试目标）
-  coverage     cargo llvm-cov 产出报告到 target/coverage/（判据：cargo llvm-cov 可运行）
+  coverage     cargo llvm-cov 产出报告到 target/coverage/（判据：行覆盖 ≥95%，nightly 另加分支 ≥90%；缺仪器/缺数值 fail-closed）
   conformance  协议一致性用例集 C-1~C-6（T1 起）
   smoke        冒烟脚本 + Epic §4.11 断言点（T13 起）
   perf         Epic §4.11 四类指标测量 harness（T11/T2 起）
@@ -62,7 +66,7 @@ USAGE
 gate_criteria() {
   case "$1" in
   unit) printf 'cargo test --workspace 可运行（存在 ≥1 测试目标）' ;;
-  coverage) printf 'cargo llvm-cov 可运行并产出报告' ;;
+  coverage) printf '行覆盖 ≥%s%%（nightly 另加分支 ≥%s%%）+ 扫描面 ⊆ git ls-files crates/*/src/*.rs；缺仪器 fail-closed' "$COV_LINE_THRESHOLD" "$COV_BRANCH_THRESHOLD" ;;
   ci-check) printf 'gate.sh 自带，无需外部产物' ;;
   conformance) printf '一致性用例集 C-1~C-6 全部存在（T1 起）' ;;
   smoke) printf '冒烟脚本 + Epic §4.11 的断言点齐备（T13 起）' ;;
@@ -135,6 +139,67 @@ coverage_ignore_regex() {
     grep -v '^[[:space:]]*$' | tr '\n' '|' | sed -e 's/|*$//'
 }
 
+coverage_enforce_thresholds() {
+  # TG-4：覆盖率门禁判据 = 阈值强制 + 缺仪器 fail-closed（Issue #69 §9 第 1 号失效点）
+  # 返回 0 = 通过；非 0 = FAIL。任何"取不到数值/取不到扫描面"的情形一律 FAIL（fail-closed）。
+  local json totals nightly=0 pct_lines pct_branch bcount scanned git_files bad n_git n_scan
+  rustc --version 2>/dev/null | grep -q nightly && nightly=1
+  # 数据源选 JSON totals（不用文本表：--summary-only 下分支列会被裁掉 ⇒ 取不到分支覆盖）
+  json="$(cargo llvm-cov report --json --summary-only 2>/dev/null)" || json=""
+  if [ -z "$json" ]; then
+    printf 'coverage: **fail-closed**：取不到 JSON 汇总（缺仪器/缺报告）→ FAIL\n'
+    return 1
+  fi
+  totals="$(printf '%s' "$json" | grep -o '"totals":{.*' | grep -o '"lines":{[^}]*}' | head -1)"
+  pct_lines="$(printf '%s' "$totals" | grep -o '"percent":[0-9.]*' | cut -d: -f2)"
+  case "$pct_lines" in
+    '' | *[!0-9.]*) printf 'coverage: **fail-closed**：行覆盖数值不可解析 → FAIL\n'; return 1 ;;
+  esac
+  if ! awk -v v="$pct_lines" -v m="$COV_LINE_THRESHOLD" 'BEGIN { exit !(v + 0 >= m + 0) }'; then
+    printf 'coverage: **行覆盖 %.2f%% < 下限 %s%% → FAIL**\n' "$pct_lines" "$COV_LINE_THRESHOLD"
+    return 1
+  fi
+  printf 'coverage: 行覆盖 %.2f%%（下限 %s%%）✓\n' "$pct_lines" "$COV_LINE_THRESHOLD"
+  totals="$(printf '%s' "$json" | grep -o '"totals":{.*' | grep -o '"branches":{[^}]*}' | head -1)"
+  pct_branch="$(printf '%s' "$totals" | grep -o '"percent":[0-9.]*' | cut -d: -f2)"
+  bcount="$(printf '%s' "$totals" | grep -o '"count":[0-9]*' | cut -d: -f2)"
+  if [ "$nightly" -eq 1 ]; then
+    if [ "${bcount:-0}" -lt 1 ] || [ -z "$pct_branch" ]; then
+      printf 'coverage: **fail-closed**：nightly 模式分支仪器缺失（branches.count=%s）→ FAIL\n' "${bcount:-0}"
+      return 1
+    fi
+    if ! awk -v v="$pct_branch" -v m="$COV_BRANCH_THRESHOLD" 'BEGIN { exit !(v + 0 >= m + 0) }'; then
+      printf 'coverage: **分支覆盖 %.2f%% < 下限 %s%% → FAIL**\n' "$pct_branch" "$COV_BRANCH_THRESHOLD"
+      return 1
+    fi
+    printf 'coverage: 分支覆盖 %.2f%%（下限 %s%%）✓\n' "$pct_branch" "$COV_BRANCH_THRESHOLD"
+  else
+    printf 'coverage: 提示：非 nightly ⇒ 分支阈值 %s%% 未评估（已知边界，见 Issue #69 §10-8）\n' "$COV_BRANCH_THRESHOLD"
+  fi
+  # 扫描面断言：llvm-cov 计入的 .rs 集合 ⊆ git 跟踪的 crates/*/src/*.rs
+  git_files="$(git -C "$ROOT_DIR" ls-files 'crates/*/src/*.rs' | LC_ALL=C sort -u)"
+  n_git="$(printf '%s\n' "$git_files" | grep -c . || true)"
+  if [ "${n_git:-0}" -lt 1 ]; then
+    printf 'coverage: **fail-closed**：扫描面基准为空（git ls-files crates/*/src/*.rs）→ FAIL\n'
+    return 1
+  fi
+  scanned="$(printf '%s' "$json" | grep -o '"filename":"[^"]*[.]rs"' |
+    sed -e 's/.*"filename":"//' -e 's/"$//' -e 's|.*/crates/|crates/|' | LC_ALL=C sort -u)"
+  if [ -z "$scanned" ]; then
+    printf 'coverage: **fail-closed**：取不到计入文件面（report --json 失败）→ FAIL\n'
+    return 1
+  fi
+  bad="$(LC_ALL=C comm -23 <(printf '%s\n' "$scanned") <(printf '%s\n' "$git_files"))"
+  if [ -n "$bad" ]; then
+    printf 'coverage: **扫描面断言失败**：下列计入文件不在 git 跟踪的 crates/*/src/*.rs 内 → FAIL\n'
+    printf '%s\n' "$bad" | sed 's/^/          /'
+    return 1
+  fi
+  n_scan="$(printf '%s\n' "$scanned" | grep -c .)"
+  printf 'coverage: 扫描面断言 ✓（计入 %s 个 .rs ⊆ git 跟踪 %s 个）\n' "$n_scan" "$n_git"
+  return 0
+}
+
 run_coverage() {
   local out_dir="${ROOT_DIR}/target/coverage"
   local regex
@@ -153,8 +218,9 @@ run_coverage() {
     return 1
   fi
   printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
-  cargo llvm-cov report --summary-only ||
-    printf 'coverage: 警告：汇总数字打印失败（判据仍以报告落盘为准）\n'
+  cargo llvm-cov report --summary-only || printf 'coverage: 警告：汇总数字打印失败\n'
+  # TG-4：阈值强制 + 缺仪器 fail-closed（取代原"报告落盘即通过"）
+  coverage_enforce_thresholds || return 1
   if rustc --version 2>/dev/null | grep -q nightly; then
     printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
   else
