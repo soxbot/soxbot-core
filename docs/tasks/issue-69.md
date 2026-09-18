@@ -55,7 +55,7 @@ flowchart LR
 | **TG-1b** | **（TG-1 第二片）** 审计表文档（`H` 全量逐行 + 三类分类 + `H∖(C∪K)=∅`）+ **§4.6 空边界声明回写**（逐条验证命令 + 实测值 + 扩容路径）+ **长套件复跑**（`gate.sh all` / 负例套件 / 双段覆盖率） | TG-1a | 主 Agent | `issue-reviewer` | todo | 审计表 + §4.6 表 + 门禁日志 |
 | TG-2 | **A 类（位置/构造锚定）修复** + 成对双向负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 A 类未锚定项） |
 | TG-3 | **C 类（仓库依赖计数）改为从仓库推导** + 增删对象负例 | TG-1 | `coder` | 主 Agent | todo | `scripts/**` 改动（若有 C 类写死项） |
-| TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | **done（TG-4a `2c3c9e2`）**；TG-4b 待做 | `gate.sh::probe_coverage/run_coverage` + 负例 |
+| TG-4 | **覆盖率门禁阈值强制**：行 stable ≥95% / 分支 nightly ≥90% / **缺仪器 fail-closed** / **扫描面断言** / **负例解耦** | TG-1 | 主 Agent | `issue-reviewer` | **done（TG-4a `2c3c9e2` + TG-4b `63eda14`）** | `gate.sh::probe_coverage/run_coverage` + 负例 |
 | TG-5 | **排除正则末位 `\|` 守卫**（唯一构造点 + 断言） | TG-1 | `coder` | 主 Agent | **done（`a6a8934` + 修复 `4c9139e`）** | `coverage_ignore_regex()` + 负例 |
 | TG-6 | **shellcheck 修 2 条**（`SC1090:1204` / `SC2034 out23b:1509`；**不接入门禁**） | S3 裁定 | 主 Agent | 主 Agent | **done**（`23d280d`） | `scripts/negative-tests.sh` 两处 + 登记 |
 | TG-7 | 文档回写（`docs/agents/testing-gates.md` 的判据与负例纪律）+ 审计表定稿 | TG-2~TG-6 | 主 Agent | `issue-reviewer` | todo | 文档 |
