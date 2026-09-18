@@ -3715,6 +3715,113 @@ printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=基线值 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
+
+# ---------------------------------------------- TC-G-4b（TG-4b）：覆盖率判据负例解耦
+# 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，
+# 不进 llvm-cov（不重插桩）⇒ 可确定性复现；每类**必配反向对照**以证明判据有鉴别力（非恒真）。
+CASE="TC-G-4b"
+printf '\n===== %s：覆盖率判据（行阈值 / nightly 分支阈值 / 缺仪器 fail-closed / 扫描面断言）负例解耦 =====\n' "$CASE"
+reset_worktree
+g4b_ln="$(sed -n 's/^COV_LINE_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
+g4b_br="$(sed -n 's/^COV_BRANCH_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
+g4b_fn="${TMP_BASE}/covfn.sh"
+sed -n '/^coverage_enforce_thresholds() {/,/^}/p' "$WT/scripts/gate.sh" >"$g4b_fn"
+printf '        常量（取自 gate.sh 真源）行=%s 分支=%s ｜ 判据函数行数=%s\n' "${g4b_ln:-未取到}" "${g4b_br:-未取到}" "$(wc -l <"$g4b_fn" | tr -d '[:space:]')"
+assert_eq "95" "$g4b_ln" "行阈值常量 = 95（#69 TG-4a 设计值）"
+assert_eq "90" "$g4b_br" "分支阈值常量 = 90（#69 TG-4a 设计值）"
+# 常量被引用的证据：文档文本必须**引用常量**（而非复制数字），避免判定与文档脱钩
+if grep -q '\$COV_LINE_THRESHOLD' "$WT/scripts/gate.sh" && grep -q '\$COV_BRANCH_THRESHOLD' "$WT/scripts/gate.sh"; then
+  ok "$CASE 判据文本引用阈值常量（\$COV_LINE_THRESHOLD / \$COV_BRANCH_THRESHOLD ⇒ 文档与判定同源）"
+else
+  ko "$CASE 判据文本未引用阈值常量（文档与判定可能脱钩）"
+fi
+if grep -q "行覆盖 ≥${g4b_ln}%" "$WT/scripts/gate.sh"; then
+  ok "$CASE --help 判据文本含真实常量值（≥${g4b_ln}%）；常量变更而未改文档可被抓出"
+else
+  ko "$CASE --help 判据文本与常量不一致（未含 ≥${g4b_ln}%）"
+fi
+
+g4b_json() { # $1=行% $2=分支% $3=分支count $4=ghost|空
+  local extra=""
+  [ "$4" = "ghost" ] && extra=',{"filename":"'"$WT"'/crates/ghost/src/phantom.rs","summary":{}}'
+  printf '{"data":[{"files":[{"filename":"%s/crates/cli/src/lib.rs","summary":{}}%s],"totals":{"lines":{"count":100,"covered":90,"percent":%s},"branches":{"count":%s,"percent":%s}}}]}' \
+    "$WT" "$extra" "$1" "$3" "$2"
+}
+g4b_run() { # $1=行% $2=分支% $3=bcount $4=extra $5=nightly|stable $6=cargo_ok|empty
+  local nl=""
+  [ "$5" = "nightly" ] && nl="1"
+  bash -c '
+    ROOT_DIR="$1"; COV_LINE_THRESHOLD="$2"; COV_BRANCH_THRESHOLD="$3"; NL="$4"; JSON="$5"; FN="$6"; MODE="$7"
+    rustc() { if [ -n "$NL" ]; then printf "rustc 1.99.0-nightly\n"; else printf "rustc 1.85.0\n"; fi; }
+    cargo() { if [ "$MODE" = "empty" ]; then return 1; fi; printf "%s" "$JSON"; }
+    . "$FN"
+    coverage_enforce_thresholds; printf "RC=%s\n" "$?"
+  ' _ "$WT" "$g4b_ln" "$g4b_br" "$nl" "$(g4b_json "$1" "$2" "$3" "$4")" "$g4b_fn" "$6" 2>&1
+}
+g4b_rc() { printf '%s\n' "$1" | sed -n 's/^RC=//p' | tail -1; }
+
+# (i) 行阈值：低于下限 ⇒ FAIL；恰等于下限 ⇒ PASS（成对 ⇒ 边界有鉴别力）
+o="$(g4b_run 94.9 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q '行覆盖 94.90% < 下限 95%'; then
+  ok "$CASE (i) 行覆盖 94.90% < 下限 95% ⇒ rc=1 且打印比较式"
+else
+  ko "$CASE (i) 行覆盖低于下限未 FAIL（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 95.0 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "0" ]; then
+  ok "$CASE (i) 反向对照：行覆盖 95.00% = 下限 ⇒ rc=0（阈值判定非恒真）"
+else
+  ko "$CASE (i) 行覆盖等于下限却 FAIL（rc=$(g4b_rc "$o")）"
+fi
+# (ii) nightly 分支阈值：低于下限 ⇒ FAIL；等于 ⇒ PASS；无分支仪器 ⇒ fail-closed
+o="$(g4b_run 99.0 89.9 10 '' nightly ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q '分支覆盖 89.90% < 下限 90%'; then
+  ok "$CASE (ii) nightly：分支 89.90% < 90% ⇒ rc=1 且打印比较式"
+else
+  ko "$CASE (ii) nightly 分支低于下限未 FAIL（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 90.0 10 '' nightly ok)"
+if [ "$(g4b_rc "$o")" = "0" ]; then
+  ok "$CASE (ii) 反向对照：nightly 分支 90.00% = 下限 ⇒ rc=0"
+else
+  ko "$CASE (ii) nightly 分支等于下限却 FAIL（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 0 0 '' nightly ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'fail-closed.*分支仪器缺失'; then
+  ok "$CASE (ii) nightly 但 branches.count=0（缺仪器）⇒ fail-closed rc=1"
+else
+  ko "$CASE (ii) nightly 缺分支仪器未 fail-closed（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "0" ] && printf '%s' "$o" | grep -q '非 nightly ⇒ 分支阈值 90% 未评估'; then
+  ok "$CASE (ii) stable：分支阈值明确打印「未评估」（不伪装已评估）、且不误报 FAIL"
+else
+  ko "$CASE (ii) stable 下分支阈值行为不符合登记边界（rc=$(g4b_rc "$o")）"
+fi
+# (iii) 缺仪器 fail-closed：取不到 JSON ⇒ FAIL（不因「无数据」而通过）
+o="$(g4b_run 99.0 99.0 10 '' stable empty)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'fail-closed.*取不到 JSON 汇总'; then
+  ok "$CASE (iii) 取不到 JSON 汇总 ⇒ fail-closed rc=1（缺仪器不通过）"
+else
+  ko "$CASE (iii) 缺仪器未 fail-closed（rc=$(g4b_rc "$o")）"
+fi
+# (iv) 扫描面断言：混入非 git 跟踪文件 ⇒ FAIL 且点名；同 JSON 去掉污染 ⇒ PASS（成对）
+o="$(g4b_run 99.0 0 0 ghost stable ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'crates/ghost/src/phantom.rs'; then
+  ok "$CASE (iv) 扫描面：计入面含非跟踪文件 ⇒ rc=1 且点名该文件"
+else
+  ko "$CASE (iv) 扫描面未拦截非跟踪文件（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "0" ] && printf '%s' "$o" | grep -q '扫描面断言 ✓'; then
+  ok "$CASE (iv) 反向对照：同一 JSON 去除污染 ⇒ rc=0 + 打印扫描面通过（断言非恒真）"
+else
+  ko "$CASE (iv) 干净扫描面却未通过（rc=$(g4b_rc "$o")）"
+fi
+reset_worktree
+assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-4b 组结束后本仓工作区仍无改动（判据测试不落污染）"
+printf '用例：TC-G-4b（Issue #69 TG-4b 覆盖率判据负例解耦：行阈值边界成对 / nightly 分支阈值成对 + 缺分支仪器 fail-closed / stable 不伪装已评估 / 缺 JSON fail-closed / 扫描面污染拦截与反向对照 / 判据文本与阈值常量同源）\n'
+
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
