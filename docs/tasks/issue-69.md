@@ -4,7 +4,7 @@
 > **父 Epic**：无（跨 Epic 的门禁基础设施维护）｜**门槛真源**：`docs/tasks/issue-3.md §9`（业主 S3 批准）
 > **来源**：Issue #67（T1）S5–S7 暴露的 **5 类"判定器与文档/意图不一致"** 实例
 
-- 状态：**S5 进行中**（截至 `f6a339e`）：**TG-1a ✅｜TG-1b1 ✅｜TG-4a ✅｜TG-4b ✅｜TG-5 ✅｜TG-6 ✅｜TG-1b2 长套件 ✅｜TG-7 前置 §5.9+§5.10 ✅｜★裁定已登记 §5.11 ✅**；**下一步：TG-1b2 分类器（K 按类登记 + `H∖(A∪B∪C∪K)=∅` 断言）→ TG-2/TG-3 → TG-7**
+- 状态：**S5 进行中**（截至 `f6a339e`）：**TG-1a ✅｜TG-1b1 ✅｜TG-4a ✅｜TG-4b ✅｜TG-5 ✅｜TG-6 ✅｜TG-1b2 长套件 ✅｜TG-7 前置 §5.9+§5.10 ✅｜★裁定已登记 §5.11 ✅**；｜**TG-1b2 前置 §5.12（K 按类归组）✅**｜下一步：TG-1b2 分类器（K 按类登记 + `H∖(A∪B∪C∪K)=∅` 断言）→ TG-2/TG-3 → TG-7**
 - 分支：`chore/69-gate-judgment-audit`（**worktree** `/tmp/soxbot-69`；基线 `e33b3f5` = `main`）
 - 评级：**待 S6** ｜ 评分：**待 S6**（台账见 §7）
 
@@ -330,6 +330,85 @@ cargo-llvm-cov 0.9.0                                  ← 工具本身可用
 3. **TG-2**（A 类成对双向负例）／**TG-3**（C 类改仓库推导，按 D-3 确认范围）／**TG-7**（按 P-2/P-3 统一编号 ＋ 断言补齐/改指向 ＋ 回写 `docs/agents/testing-gates.md`）。
 4. 长套件复跑（`gate.sh all` / 负例双 locale / 覆盖率）随每次 `scripts/*.sh` 改动重跑，基线见 §5.8。
 
+### 5.12 TG-1b2 前置：K 清单「按类登记」机械归组（D-2 甲；只读分析，**不动脚本 ⇒ N 不漂移**）
+
+**口径**：对 `git ls-files 'scripts/*.sh'`（18 个文件）全量枚举「与数字比较」处 `-(eq|ne|lt|gt|ge|le) <数字>`；「C 候选」= 被比较变量在本文件由**仓库枚举/计数**赋值（`git ls-files` / `ls` / `find` / `grep -c` / `wc -l` 且含仓库路径）。
+
+| 类 | 判定口径 | 出现次数 | 处置 |
+|---|---|---|---|
+| **C 候选** | 变量由仓库枚举/计数赋值（脚本数/文件数/用例数/集合大小，**D-3 确认范围**） | **1** | **TG-3**：改「现算」或登记为 C；其行内**不得**出现字面量数值比较 |
+| **K1** 退出码/状态约定 | 变量名含 `rc/ret/status/code` 且字面量 ∈ {0,1,2,7,124,126,127} | **114** | K 类登记（「为何是规格」= shell/工具退出码约定） |
+| **K2** 零基/存在性约定 | 形态 ∈ {`-eq 0`, `-ne 0`, `-gt 0`, `-ge 1`, `-lt 1`} | **345** | K 类登记（「无违规=0」/「至少一项」） |
+| **K3** 其他字面量 | 其余（具体业务取值/边界） | **54** | **须逐条登记**「为何是规格」；若判为仓库相关则移入 C |
+| | **合计** | **427** | 字面量分布：`0`×256, `1`×144, `2`×12, `3`×4, `124`×3, `13`×2, `8`×1, `5`×1 |
+
+**K3 逐条登记清单（TG-1b2 待办，机械生成）**：
+
+| # | 位置 | 变量 | 比较 | 原行（截断） |
+|---|---|---|---|---|
+| 1 | `scripts/check-branch-hygiene.sh:155` | `(无名)` | `-lt 2` | `if [ "$#" -lt 2 ]; then` |
+| 2 | `scripts/check-deps.sh:220` | `has_path` | `-ne 1` | `if [ "$has_path" -ne 1 ]; then` |
+| 3 | `scripts/check-deps.sh:228` | `has_path` | `-eq 1` | `elif [ "$has_path" -eq 1 ]; then` |
+| 4 | `scripts/check-deps.sh:231` | `has_external_source` | `-eq 1` | `elif [ "$has_external_source" -eq 1 ]; then` |
+| 5 | `scripts/check-locale-robust.sh:163` | `(无名)` | `-lt 2` | `if [ "$#" -lt 2 ]; then` |
+| 6 | `scripts/check-locale-robust.sh:192` | `SCAN_ONLY` | `-eq 1` | `if [ "${SCAN_ONLY}" -eq 1 ]; then` |
+| 7 | `scripts/check-locale-robust.sh:233` | `RUN_NEGCASE` | `-eq 1` | `if [ "${RUN_NEGCASE}" -eq 1 ]; then` |
+| 8 | `scripts/check-no-global-writes.sh:349` | `rc` | `-gt 1` | `if [ "${rc}" -gt 1 ]; then` |
+| 9 | `scripts/check-no-global-writes.sh:409` | `hit` | `-eq 1` | `if [ "${hit}" -eq 1 ]; then` |
+| 10 | `scripts/check-no-global-writes.sh:428` | `rc` | `-gt 1` | `if [ "${rc}" -gt 1 ]; then` |
+| 11 | `scripts/check-no-global-writes.sh:532` | `SELF_EXCLUDED` | `-ne 1` | `if [ "${SELF_EXCLUDED}" -ne 1 ]; then` |
+| 12 | `scripts/check-phasing-consistency.sh:252` | `i` | `-le 8` | `[ "$i" -le 8 ] \|\| break` |
+| 13 | `scripts/check-phasing-consistency.sh:278` | `c1_tri` | `-eq 3` | `[ "$c1_tri" -eq 3 ] && ok "AC-1① M1[abc] 行数=3" \|\| bad "AC-1① M1[abc] 行数=${c1_tri}（期望 3）"` |
+| 14 | `scripts/check-phasing-consistency.sh:279` | `c1_m1` | `-eq 1` | `[ "$c1_m1" -eq 1 ] && ok "AC-1② 裸 M1 行数=1" \|\| bad "AC-1② 裸 M1 行数=${c1_m1}（期望 1）"` |
+| 15 | `scripts/check-phasing-consistency.sh:331` | `c5_m1a` | `-ge 2` | `[ "$c5_m1a" -ge 2 ] && ok "AC-5② adr-014 M1a=${c5_m1a}（>=2）" \|\| bad "AC-5② adr-014 M1a=${c5_m1a}（期望 >=2）"` |
+| 16 | `scripts/check-phasing-consistency.sh:544` | `c6d_note` | `-eq 1` | `[ "$c6d_note" -eq 1 ] && ok "AC-6d② §6 差异登记串命中=1" \|\| bad "AC-6d② §6 差异登记串命中=${c6d_note}（期望 1）"` |
+| 17 | `scripts/gate-judgment-audit.sh:158` | `n` | `-lt 5` | `[ "$n" -lt 5 ]` |
+| 18 | `scripts/gate.sh:186` | `nightly` | `-eq 1` | `if [ "$nightly" -eq 1 ]; then` |
+| 19 | `scripts/gate.sh:370` | `has_allow` | `-eq 1` | `if [ "$has_allow" -eq 1 ]; then` |
+| 20 | `scripts/gate.sh:374` | `has_todo` | `-eq 1` | `[ "$has_todo" -eq 1 ] && todo_count=$((todo_count + 1))` |
+| 21 | `scripts/negative-tests.sh:949` | `n18` | `-ge 2` | `if [ "$n18" -ge 2 ]; then` |
+| 22 | `scripts/negative-tests.sh:974` | `n1` | `-ge 13` | `if [ "$rc14" -eq 0 ] && [ "${n1:-0}" -ge 13 ] && [ "${h1:-0}" -eq 1 ]; then` |
+| 23 | `scripts/negative-tests.sh:974` | `h1` | `-eq 1` | `if [ "$rc14" -eq 0 ] && [ "${n1:-0}" -ge 13 ] && [ "${h1:-0}" -eq 1 ]; then` |
+| 24 | `scripts/negative-tests.sh:1132` | `n3` | `-ge 13` | `if [ -f "$AGF3/.standard-version" ] && [ "${n3:-0}" -ge 13 ]; then` |
+| 25 | `scripts/negative-tests.sh:1209` | `NL_LINES` | `-eq 1` | `if [ "$NL_LINES" -eq 1 ] && [ "$NL_OUT" -eq 2 ] 2>/dev/null; then` |
+| 26 | `scripts/negative-tests.sh:1209` | `NL_OUT` | `-eq 2` | `if [ "$NL_LINES" -eq 1 ] && [ "$NL_OUT" -eq 2 ] 2>/dev/null; then` |
+| 27 | `scripts/negative-tests.sh:1333` | `f17` | `-eq 1` | `if [ -n "$sum17" ] && [ -n "$list17" ] && [ "$sum17" -gt "$list17" ] && [ "$f17" -eq 1 ] && [ "$bind17" -eq 0 ` |
+| 28 | `scripts/negative-tests.sh:2506` | `N53_I` | `-lt 4` | `while [ "${N53_I}" -lt 4 ]; do` |
+| 29 | `scripts/negative-tests.sh:2700` | `N57_D_IS_WT` | `-eq 1` | `if [ "${N57_D_IS_WT}" -eq 1 ]; then` |
+| 30 | `scripts/negative-tests.sh:3639` | `N59_AG_EXIST` | `-ne 1` | `if [ "${N59_AG_EXIST}" -ne 1 ]; then` |
+| 31 | `scripts/negative-tests.sh:3673` | `N59_WF_TOTAL` | `-lt 3` | `if [ "${N59_AG_TOTAL}" -ne 0 ] \|\| [ "${N59_WF_TOTAL}" -lt 3 ] \|\| [ "${N59_AG_TOTAL}" = "${N59_WF_TOTAL}" ]; th` |
+| 32 | `scripts/run-epic7-acs.sh:96` | `__i` | `-le 3` | `while [ "$__i" -le 3 ]; do` |
+| 33 | `scripts/run-epic7-acs.sh:103` | `__allok` | `-eq 1` | `if [ "$__allok" -eq 1 ]; then ok "${__name}（重复 3 次全过）"; else bad "${__name}（3 次中至少 1 次未过）"; fi` |
+| 34 | `scripts/run-epic7-acs.sh:205` | `c` | `-le 1` | `expect_zero 'E9 机制去重' 'cd "$ROOT_DIR" && c=0 && for f in install-global-workflow.sh sync-standard.sh; do test ` |
+| 35 | `scripts/run-epic7-acs.sh:251` | `__e6ok` | `-eq 1` | `if [ "$__e6ok" -eq 1 ]; then` |
+| 36 | `scripts/run-epic7-acs.sh:282` | `__g` | `-eq 126` | `elif [ "$__g" -eq 126 ] \|\| [ "$__g" -eq 127 ]; then` |
+| 37 | `scripts/run-epic7-acs.sh:282` | `__g` | `-eq 127` | `elif [ "$__g" -eq 126 ] \|\| [ "$__g" -eq 127 ]; then` |
+| 38 | `scripts/run-issue13-acs.sh:57` | `WITH_SYNC` | `-eq 1` | `if [ "$WITH_SYNC" -eq 1 ]; then` |
+| 39 | `scripts/run-issue13-acs.sh:115` | `i` | `-le 3` | `while [ "$i" -le 3 ]; do` |
+| 40 | `scripts/run-issue13-acs.sh:141` | `res` | `-ne 1` | `if [ "$res" -ne 1 ]; then agree=0; fi` |
+| 41 | `scripts/run-issue13-acs.sh:154` | `res` | `-eq 1` | `if [ "$res" -eq 1 ]; then` |
+| 42 | `scripts/run-issue13-acs.sh:178` | `agree` | `-eq 1` | `if [ "$agree" -eq 1 ]; then` |
+| 43 | `scripts/run-with-timeout.sh:27` | `(无名)` | `-lt 2` | `if [ "$#" -lt 2 ]; then` |
+| 44 | `scripts/run-with-timeout.sh:70` | `grace` | `-lt 2` | `while [ "$grace" -lt 2 ] && kill -0 "$child" 2>/dev/null; do` |
+| 45 | `scripts/sync-standard.sh:156` | `UNINSTALL` | `-eq 1` | `if [ "$UNINSTALL" -eq 1 ]; then` |
+| 46 | `scripts/sync-standard.sh:166` | `DRY` | `-eq 1` | `if [ "$DRY" -eq 1 ]; then` |
+| 47 | `scripts/sync-standard.sh:176` | `DRY` | `-eq 1` | `if [ "$DRY" -eq 1 ]; then` |
+| 48 | `scripts/sync-standard.sh:299` | `LIST_ORPHANS` | `-eq 1` | `if [ "$LIST_ORPHANS" -eq 1 ]; then` |
+| 49 | `scripts/sync-standard.sh:318` | `DRY` | `-eq 1` | `if [ "$DRY" -eq 1 ]; then` |
+| 50 | `scripts/sync-standard.sh:426` | `D` | `-gt 1` | `if [ -f "$D" ] && [ "$(nlink "$D")" -gt 1 ]; then` |
+| 51 | `scripts/sync-standard.sh:455` | `backup_used` | `-eq 1` | `if [ "$backup_used" -eq 1 ]; then` |
+| 52 | `scripts/sync-standard.sh:471` | `manifest_missing` | `-eq 1` | `if [ "$manifest_missing" -eq 1 ] && [ "$changed" -eq 0 ] && [ "$n_orphans" -eq 0 ]; then` |
+| 53 | `scripts/sync-standard.sh:474` | `backup_used` | `-eq 1` | `if [ "$backup_used" -eq 1 ]; then` |
+| 54 | `scripts/sync-standard.sh:480` | `dirty_seen` | `-eq 1` | `if [ "$dirty_seen" -eq 1 ]; then` |
+
+**C 候选清单（TG-3 输入）**：
+
+| # | 位置 | 变量 | 比较 |
+|---|---|---|---|
+| 1 | `scripts/negative-tests.sh:1514` | `n23b` | `-ge 1` |
+
+> **说明**：本表为**归组草稿**（机械口径）。TG-1b2 落地时，K 登记表以**类规则 + 例外行**形式写入分类器；断言 `H ∖ (A ∪ B ∪ C ∪ K) = ∅` 与「C 类行内无字面量数值比较」由此表驱动。**本步未改任何脚本 ⇒ 审计 N 仍为 1056。**
+
 ## 6. 评审与验收记录
 
 | 阶段 | 执行者 | 结论 |
@@ -377,6 +456,7 @@ cargo-llvm-cov 0.9.0                                  ← 工具本身可用
 | 2026-09-17 | **S5 / TG-7 前置＋订正** | 机械生成 **§5.9 映射**（AC↔计划编号↔实际断言块）：已实现仅 `TC-G-4b`/`TC-G-5`，计划 9 个 ⇒ **6 条 AC 无实际断言**；**实测 `计划∩已实现=∅`**；**订正先前错误断言**「AC-4 计划 `TC-G-5` 碰撞」⇒ 真实缺陷为 **AC-5 计划 `TC-G-7` ≠ 实现 `TC-G-5`**；建议 P-2/P-3/P-4 |
 | 2026-09-17 | **S5 / TG-7 前置之二** | 新增 **§5.10 AC→实际证据机制逐条定位**：AC-5/6/7/8 证据**已存在**（AC-6/7/8 **无编号** ⇒ §5.9「缺口」中 3 条实为编号问题）；**新发现 AC-4 口径差异**（AC-4 要「注入 M_line≥63 / M_branch≥7」，TG-4b 为受控 JSON）⇒ **待裁 D-4** |
 | 2026-09-17 | **S3-等价裁定登记** | 业主「按推荐继续」⇒ **§5.11 登记 D-1甲/D-2甲/D-3确认/D-4甲/G-1乙/G-2作废/P-2/P-3/P-4**；**据此修订 AC-1 判据式（4 筐）／AC-4（受控 JSON 合格+分支段记边界）／AC-5（编号 TC-G-5）／AC-8（指向 TG-6）**；新增 §5.11.1 执行顺序 |
+| 2026-09-17 | **S5 / TG-1b2 前置** | 新增 **§5.12 K 清单按类机械归组**（只读脚本，**N 不漂移**）：全量 427 次数字比较（脚本内；注释行 1 次另计）⇒ **C 候选 1**（`n23b`）/ **K1 退出码 114** / **K2 零基·存在性 345** / **K3 待逐条登记 54**（清单已列出） |
 
 ## 9. 已确认的关键门槛（业主 S3 批准）
 
