@@ -15,18 +15,16 @@
 
 ```mermaid
 flowchart TD
-    A["日常改动"] --> C["classify-change.sh 选受影响门禁"]
-    C --> D["跑该门禁集合"] --> E{"全绿?"}
+    A["日常改动"] --> C["classify-change.sh 选门禁"] --> D["跑该门禁集合"] --> E{"全绿?"}
     E -->|否| A
     E -->|是| F["提交"] --> G{"发布触发?"}
     G -->|否| A
-    G -->|是| H["release-gate.sh 五步（全量门禁 + TC 回放 + 契约检查 + 独立评审）"]
-    H --> L["版本号 + tag + Release Note"]
+    G -->|是| H["release-gate.sh 五步（全量门禁 + TC 回放 + 契约检查 + 独立评审）"] --> L["版本号 + tag + Release Note"]
 ```
 
 **核心原则**：流程开销随**发布风险**增长，不随**改动次数**增长。
 轻轨省的是**流程开销**，不是**验证**——把验证从"每次改动"挪到"发布前集中一次"，
-代价由**定期全量门禁**与**发布前冻结期**对冲（见 §2.6）。
+代价由**定期全量门禁**与**发布前冻结期**对冲（见 §2.5）。
 
 ## 2. 轻轨（A）
 
@@ -54,10 +52,9 @@ flowchart TD
 
 ### 2.5 记账与定期全量门禁
 
-- **免 Issue，但逐条记账**到 `docs/tasks/fastlane.md`（日期 / commit / 一行说明）。
+- **免 Issue，但逐条记账**到 `docs/tasks/fastlane.md`（日期 / commit / 一行说明）；**发布门必须有 Release Note**（见 §3.2）。
 - **定期全量门禁（不得省略）**：每个 Epic 收口、或每日，跑一次 `bash scripts/gate.sh all`。
-  轻轨把完整验证推到发布前，这是本模型唯一的"漂移探测"机制（对冲问题暴露点后移）。
-- **发布门必须有 Release Note**（见 §3.2）。
+  这是本模型唯一的"漂移探测"机制（对冲问题暴露点后移）。
 
 ## 3. 发布门（B）
 
@@ -184,13 +181,11 @@ Release Note 即本批的唯一文档产出。
 - 任务追踪：[task-tracking.md](task-tracking.md)
 - Git / Commit / PR / 版本号：[git-conventions.md](git-conventions.md)
 - 红线与禁止事项（标准安装面）：[../../principles/red-lines.md](../../principles/red-lines.md)
-- **教训与事故记录**：[appendix/lessons.md](appendix/lessons.md)
-- **校准依据（子代理预算 / 超时实测）**：[appendix/tuning.md](appendix/tuning.md)
+- **教训** / **子代理校准依据**：[appendix/lessons.md](appendix/lessons.md)、[appendix/tuning.md](appendix/tuning.md)
 
 ## 9. 非交互与自动化
 
-> 本节的条款串是 **Issue #13 的逐字契约**，机械断言见 `scripts/negative-tests.sh` 的 TC-13-4 / TC-13-5；
-> **改词会使契约失效**——如需调整应先立 Issue 并同提交更新断言。
+> 本节条款串是 **Issue #13 的逐字契约**（断言 `TC-13-4` / `TC-13-5`）：**改词即使契约失效**，须先立 Issue。
 
 ### 非交互与自动化（契约条款）
 
@@ -201,5 +196,3 @@ Release Note 即本批的唯一文档产出。
 - **例外（只读列举类会话）**：`subagent action=list` 等列举类会话**允许以登记工具集**启动；
   登记工具集 = `subagent,read`。
 - **逃生（唯一）**：`-nc`（不加载上下文文件）；**使用时必须在关联 Issue 留痕**。
-
-只读列举类会话的登记工具集与 `-nc` 留痕要求**按项目自定**。
