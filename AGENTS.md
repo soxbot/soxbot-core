@@ -2,7 +2,8 @@
 
 > **本项目入口 = 项目自撰的工作流 + 项目落地值**。
 > 全局 `~/.pi/agent/AGENTS.md` 自本轮起**只定义框架与元规则**（会话模式 / 语言 / 身份与远端 / 版本号惯例 / 文档目录约定 / 标准同步机制 / 非交互只读启动）——**它不再强制任何阶段、门禁、评审或 Issue 流程**。
-> **本项目（sox.bot）是重流程项目**：工作流**由本文件定义**，并**选用**通用模板 [docs/agents/templates/](docs/agents/templates/)（S0–S8 工作流、角色与模型、Issue 规范、测试门禁、任务追踪、Git 约定）；模板**未在本文件登记即不生效**。
+> **本项目（sox.bot）采用双轨流程**：日常改动走**轻轨**，部署前走**发布门**。
+> 流程**由本文件登记 + 模板 [docs/agents/templates/](docs/agents/templates/) 定义**；模板**未在本文件登记即不生效**。
 
 ## 0. 会话模式（最高优先级）
 
@@ -12,17 +13,31 @@
 - **每次会话开始**：先执行 `gh issue list --state open` 检查 open Issue；发现孤儿/半成品 Issue 先向业主报告并提处理建议。
 - **逃生通道（唯一）**：`-nc`（不加载上下文文件）；**使用时必须在关联 Issue 留痕**，未留痕视为绕过约定。
 
-## 1. 本项目工作流（S0 → S8，本项目自定）
+## 1. 本项目工作流（双轨：轻轨 / 发布门）
 
-本项目**沿用全档流程**（阶段名与门禁以模板 [workflow.md](docs/agents/templates/workflow.md) 为准）：
+本项目**采用双轨模型**（完整规则见 [workflow.md](docs/agents/templates/workflow.md)）：
 
-`S0 需求讨论 → S1 立案（Issue + 设计 + 测试计划）→ S2 Issue 评审（issue-reviewer）→ S3 业主过审 → S4 拆任务 + 落地门禁 → S5 并行实现（coder × N）→ S6 验收测试（test-acceptor，评级 ≥ B）→ S7 PR 评审（pr-reviewer）→ S8 合并归档 + 关闭 Issue`
+| 轨道 | 适用 | 流程 | 子代理 | 业主批准 |
+| --- | --- | --- | --- | --- |
+| **A 轻轨**（默认） | 一切日常开发改动 | 改 → `scripts/classify-change.sh` 选门禁 → 跑该门禁 → 提交 | **0** | 否 |
+| **B 发布门**（部署前） | 发布批次 / 部署 / 打 tag | `scripts/release-gate.sh` 五步 | 1 | **是**（唯一批准点） |
 
-- 阶段定义、失败回流、并行编排：[workflow.md](docs/agents/templates/workflow.md)
-- 角色与模型：[roles.md](docs/agents/templates/roles.md)
-- Issue 立案规范：[issue-guide.md](docs/agents/templates/issue-guide.md)
-- 任务追踪（`docs/tasks/issue-{ID}.md`）：[task-tracking.md](docs/agents/templates/task-tracking.md)
+**触发布出门**（三者任一）：`release/*` 分支 / 打 tag 之前 / 业主明示。
+
+- 轻轨**不新增门禁**，只选择既有门禁的子集；**受影响门禁由脚本机械选择**，不得自行判断。
+- 轻轨的覆盖率口径：**有对应测试 + 不得下降**；发布门才恢复 95%/90% 硬阈值。
+- 轻轨记账载体：`docs/tasks/fastlane.md`；发布门产出：`docs/tasks/release-<版本>.md`。
+- **定期全量门禁（不得省略）**：每个 Epic 收口或每日跑一次 `bash scripts/gate.sh all`。
+
+配套文档：
+
+- 阶段定义、失败回流：[workflow.md](docs/agents/templates/workflow.md)
+- 角色与模型（按轨道挂载）：[roles.md](docs/agents/templates/roles.md)
+- Issue 立案规范（仅发布门 / 大设计讨论）：[issue-guide.md](docs/agents/templates/issue-guide.md)
+- 任务追踪（流水账 / Release Note）：[task-tracking.md](docs/agents/templates/task-tracking.md)
 - 测试门禁与验收口径：[testing-gates.md](docs/agents/templates/testing-gates.md)
+- **教训与事故记录（按需读取）**：[appendix/lessons.md](docs/agents/templates/appendix/lessons.md)
+- **子代理预算与编排（按需读取）**：[appendix/tuning.md](docs/agents/templates/appendix/tuning.md)
 - 本项目自己的门禁判据表（唯一真相源）：[docs/principles/](docs/principles/README.md) 与 `scripts/gate.sh`
 
 ## 2. Git 身份与远端
@@ -46,9 +61,9 @@ email  : liangbo@onedotnet.com
 | R1 | **禁止 GitHub Actions / 任何 CI pipeline**；仓库内不得存在 `.github/workflows/`（仓库级机械断言见 `scripts/gate.sh ci-check`） |
 | R2 | **禁止 Co-authored-by 及任何共同作者**；提交身份 = §2 的 `user.name` / `user.email` |
 | R3 | **禁止为尽快收口而跳过、弱化、伪造门禁 / 测试 / 评审** |
-| R4 | **无 Issue 不动代码**（本项目自定纪律）：每个改动先有 GitHub Issue |
-| R5 | 远端唯一真相是 GitHub Issue / PR；本地唯一真相是 `docs/tasks/issue-{ID}.md`，两者同步 |
-| R6 | **Issue 必须闭合**：做完即关；不允许孤儿 Issue、不允许做一半 |
+| R4 | **发布门前必须有 Release Note；日常改动免 Issue**（本项目自定纪律）：轻轨改动逐条记账到 `docs/tasks/fastlane.md`，发布门必须有 `docs/tasks/release-<版本>.md` |
+| R5 | 远端唯一真相是 GitHub Issue / PR；本地唯一真相是 `docs/tasks/`（流水账 + Release Note + 可选 Issue 台账），两者同步 |
+| R6 | **有 Issue 时必须闭合**：做完即关；不允许孤儿 Issue、不允许做一半（轻轨免 Issue，不适用本条） |
 
 判定证据与展开：[red-lines.md](docs/principles/red-lines.md)。
 
@@ -62,12 +77,18 @@ email  : liangbo@onedotnet.com
 
 递增：`x` 不兼容变更；`y` 完成一个 Epic / 发布批次；`z` 完成单个 Feature 或 Bug Issue。语义见 [git-conventions.md](docs/agents/templates/git-conventions.md#5-版本号)。
 
+> **与双轨模型的关系**：版本号在**发布门**递增，轻轨提交**不**动版本号。
+
 ## 6. 文档地图
 
 | 主题 | 位置 |
 | ------ | ------ |
 | 文档总索引 | [docs/README.md](docs/README.md) |
-| 工作流（本项目的 S0–S8） | [docs/agents/templates/workflow.md](docs/agents/templates/workflow.md) |
+| 工作流（双轨：轻轨 / 发布门） | [docs/agents/templates/workflow.md](docs/agents/templates/workflow.md) |
+| 教训与事故记录（按需读） | [docs/agents/templates/appendix/lessons.md](docs/agents/templates/appendix/lessons.md) |
+| 子代理预算与编排（按需读） | [docs/agents/templates/appendix/tuning.md](docs/agents/templates/appendix/tuning.md) |
+| 轻轨流水账 | [docs/tasks/fastlane.md](docs/tasks/fastlane.md) |
+| Release Note 模板 | [docs/tasks/_TEMPLATE-release.md](docs/tasks/_TEMPLATE-release.md) |
 | 角色与模型 | [docs/agents/templates/roles.md](docs/agents/templates/roles.md) |
 | Issue 立案规范与模板 | [docs/agents/templates/issue-guide.md](docs/agents/templates/issue-guide.md) |
 | 测试门禁与验收评分 | [docs/agents/templates/testing-gates.md](docs/agents/templates/testing-gates.md) |
@@ -80,12 +101,25 @@ email  : liangbo@onedotnet.com
 | Issue / PR 模板（**非 Actions**） | [.github/](.github/ISSUE_TEMPLATE/) |
 | 全局框架与元规则（所有项目生效） | `$PI_AGENT_DIR/AGENTS.md`（默认 `~/.pi/agent/AGENTS.md`；**源** `docs/agents/AGENTS.global.md`，一致性判据 `scripts/check-standard-drift.sh` / `scripts/gate.sh standard`，**drift-check 为准入判据**） |
 
-## 7. 迭代 Checklist（主 Agent 自检）
+## 7. Checklist（主 Agent 自检，按轨道）
 
-**进入迭代前**：Issue 已立案 → 已过 `issue-reviewer` → 业主已批准 → 门禁已落地 → 任务已拆到 `docs/tasks/issue-{ID}.md` → 已建分支（非 `main`）。
+**轻轨（A）每次提交前**：
 
-**退出迭代前**：单测覆盖 ≥95% 且 AC 全覆盖 → 验收评级 ≥ B → PR 评审干净 → 合并前已通读关联 Issue 全部评论 → Issue 关闭 → `docs/tasks` 与 Issue 状态一致 → 版本号已按 §5 更新 → **标准源改动已 `sync` 且 `gate.sh standard` 通过**。
+- `bash scripts/classify-change.sh` 已跑，受影响门禁集合已取得 → 该集合**逐条全绿**；
+- 若 `contract_check=1` → `bash scripts/check-contract-compat.sh` rc=0；
+- `docs/tasks/fastlane.md` 已追加一行（含 commit 与受影响门禁）；
+- 安全 / 资源类机械脚本绿；未改 `main` 直推（分支非 `main`）。
+
+**发布门（B）通过前**：
+
+- `docs/tasks/release-<版本>.md` 已按模板填写；
+- `bash scripts/release-gate.sh` 输出 `failed=0`；`not_implemented` 已由业主明示接受；
+- 独立评审（MANUAL 步）完成且无未决 finding；
+- 本批期间定期全量门禁记录已附；覆盖率恢复硬阈值；
+- 合并 / 打 tag 前已通读关联 Issue 全部评论；版本号已按 §5 递增；
+- **标准源改动已 `sync` 且 `gate.sh standard` rc=0**；
+- 合并后分支已删除（远端仅 `main` 与 `release/*`）。
 
 ## 8. 非交互与自动化
 
-自动化与门禁一律只读启动；写操作需显式审批通道——细则见 [workflow.md](docs/agents/templates/workflow.md)。
+自动化与门禁一律只读启动；写操作需显式审批通道——细则见 [workflow.md](docs/agents/templates/workflow.md#9-非交互与自动化)。

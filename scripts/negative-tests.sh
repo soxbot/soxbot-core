@@ -2135,8 +2135,10 @@ rm -rf "${T_Z}"
 # ════════════ TC-F-4 / TC-F-5：Issue #47 提交后自动格式化纪律（文档机械断言）════════════
 # 背景（Issue #47 §1）：pi-lens 的自动重排 / 自动修正会发生在 `git commit` **之后**，
 #   制造「被验证产物 ≠ 被提交产物」的静默偏差。TF-1 / TF-2 已把处置纪律写入
-#   `docs/agents/templates/workflow.md`（独立小标题「### 提交后自动格式化的处置（强制）」）与
+#   `docs/agents/templates/appendix/lessons.md`（小节「## 1. 提交后自动格式化的处置」）与
 #   `docs/agents/templates/git-conventions.md`（§7「提交后工作区必须为空」）。
+#   ★ Issue #70（双轨化）：原载体 `workflow.md` 已将条款正文下沉到 appendix/lessons.md，
+#     本组断言改指**新载体**（条款仍然存在、强度不变）；workflow.md 仅保留链接引用。
 #   AC-5：把「条款存在」钉成**关键词计数**断言（防条款被后续编辑**静默删除**）。
 #   AC-6：**反向**断言 —— 条款正文**不得**进 `docs/agents/AGENTS.global.md`
 #         （该文件是**仓库真源**，只以链接引用 workflow.md；生成物是全局副本 ~/.pi/agent/AGENTS.md）。
@@ -2149,7 +2151,9 @@ rm -rf "${T_Z}"
 CASE="TC-F-4（AC-5·关键词计数）"
 printf '\n===== %s：两处条款关键词计数（防条款被静默删除）=====\n' "${CASE}"
 
-WF47="${ROOT_DIR}/docs/agents/templates/workflow.md"
+# Issue #70（双轨化）后：相关条款自 workflow.md **迁入** appendix/lessons.md；
+# 故本条改指条款的**新载体**（断言强度不变；workflow.md 已不再承载条款正文）。
+WF47="${ROOT_DIR}/docs/agents/templates/appendix/lessons.md"
 GC47="${ROOT_DIR}/docs/agents/templates/git-conventions.md"
 AG47="${ROOT_DIR}/docs/agents/AGENTS.global.md"
 
@@ -2188,18 +2192,18 @@ f47_scan() { # $1=文件 $2=关键字（每行一个）→ stdout "关键字=计
 F47_WF_SCAN="$(f47_scan "${WF47}" "${F47_WF_KEYS}")"
 F47_WF_ZERO="$(printf '%s\n' "${F47_WF_SCAN}" | grep -v -E '=[1-9][0-9]*$' || true)"
 F47_GC_N="$(f47_count "${GC47}" 'git status --porcelain')"
-printf '        · workflow.md 实际计数：\n'
+printf '        · appendix/lessons.md 实际计数：\n'
 printf '%s\n' "${F47_WF_SCAN}" | sed -e 's/^/          /'
 printf '        · git-conventions.md 「git status --porcelain」实际计数：%s\n' "${F47_GC_N}"
 if [ -z "${F47_WF_ZERO}" ] && [ "${F47_GC_N}" -ge 1 ]; then
-  ok "TC-F-4（AC-5）两处条款关键词计数全部 ≥1（workflow.md 五项；git-conventions.md porcelain=${F47_GC_N}）"
+  ok "TC-F-4（AC-5）两处条款关键词计数全部 ≥1（appendix/lessons.md 五项；git-conventions.md porcelain=${F47_GC_N}）"
 else
-  ko "TC-F-4（AC-5）条款关键词缺失或为 0 → 实际计数：workflow.md[$(printf '%s' "${F47_WF_ZERO}" | tr '\n' ' ')] git-conventions.md porcelain=${F47_GC_N}"
+  ko "TC-F-4（AC-5）条款关键词缺失或为 0 → 实际计数：appendix/lessons.md[$(printf '%s' "${F47_WF_ZERO}" | tr '\n' ' ')] git-conventions.md porcelain=${F47_GC_N}"
 fi
 
 # TC-F-5：反向断言（AC-6）—— 条款正文不得进 AGENTS.global.md。
 # 防恒真（两条）：
-#   (a) 同一组特征串在 workflow.md 上必须 ≥1（否则探针无鉴别力，「0 命中」无意义）；
+#   (a) 同一组特征串在条款新载体 appendix/lessons.md 上必须 ≥1（否则探针无鉴别力「0 命中」无意义）；
 #   (b) **[ -f "${AG47}" ] 显式存在性检查**——文件缺失时所有计数退化为 0，若只比计数，
 #       反向断言会**假绿（fail-open）**；故真源文件必须存在。
 CASE="TC-F-5（AC-6·反向断言）"
@@ -2210,12 +2214,12 @@ F47_WF_SAME="$(f47_scan "${WF47}" "${F47_AG_KEYS}")"
 F47_WF_LOW="$(printf '%s\n' "${F47_WF_SAME}" | grep -v -E '=[1-9][0-9]*$' || true)"
 printf '        · AGENTS.global.md 实际计数（期望全 0）：\n'
 printf '%s\n' "${F47_AG_SCAN}" | sed -e 's/^/          /'
-printf '        · 同组特征串在 workflow.md 实际计数（期望全 ≥1，探针鉴别力）：\n'
+printf '        · 同组特征串在 appendix/lessons.md 实际计数（期望全 ≥1，探针鉴别力）：\n'
 printf '%s\n' "${F47_WF_SAME}" | sed -e 's/^/          /'
 if [ -f "${AG47}" ] && [ -z "${F47_AG_HIT}" ] && [ -z "${F47_WF_LOW}" ]; then
-  ok "TC-F-5（AC-6）条款正文未进 AGENTS.global.md（特征串 0 命中；同组串在 workflow.md 均 ≥1 ⇒ 探针非恒真）"
+  ok "TC-F-5（AC-6）条款正文未进 AGENTS.global.md（特征串 0 命中；同组串在 appendix/lessons.md 均 ≥1 ⇒ 探针非恒真）"
 else
-  ko "TC-F-5（AC-6）反向断言失败 → AGENTS.global.md 存在=$([ -f "${AG47}" ] && printf yes || printf no)；实际命中[$(printf '%s' "${F47_AG_HIT}" | tr '\n' ' ')]；探针在 workflow.md 未命中[$(printf '%s' "${F47_WF_LOW}" | tr '\n' ' ')]"
+  ko "TC-F-5（AC-6）反向断言失败 → AGENTS.global.md 存在=$([ -f "${AG47}" ] && printf yes || printf no)；实际命中[$(printf '%s' "${F47_AG_HIT}" | tr '\n' ' ')]；探针在 appendix/lessons.md 未命中[$(printf '%s' "${F47_WF_LOW}" | tr '\n' ' ')]"
 fi
 
 # ════════════ TC-B-4 / TC-B-5：Issue #54 本地分支卫生（文档机械断言 + 临时仓库 WARN 非恒真）════════════
@@ -2267,11 +2271,11 @@ b54_target_of() { # $1=脚本输出 → stdout=INFO 检查目标 的值
 #   污染 ⇒ 即使 S8 行的条款被静默删除，全文件断言仍绿（假绿）。故必须限定节范围。
 CASE="TC-B-4（AC-5①·DoD 节关键词计数）"
 printf '\n===== %s：DoD 节内 `删除分支` / `git branch` 计数 ≥1（防条款被静默删除）=====\n' "${CASE}"
-B54_DOD="$(sed -n '/^## 5\. 阶段交付物清单/,/^## 6\./p' "${WF54}" 2>/dev/null || true)"
+B54_DOD="$(sed -n '/^## 7\. 交付物清单/,/^## 8\./p' "${WF54}" 2>/dev/null || true)"
 B54_DOD_N="$(printf '%s\n' "${B54_DOD}" | sed -e '/^$/d' | grep -c '' || true)"
 B54_DEL="$(b54_count_text "${B54_DOD}" '删除分支')"
 B54_GB="$(b54_count_text "${B54_DOD}" 'git branch')"
-printf '        · DoD 节范围锚 = `## 5. 阶段交付物清单` → `## 6.`；实测非空行数 = %s（期望 ≥1，否则锚失效）\n' "${B54_DOD_N}"
+printf '        · DoD 节范围锚 = `## 7. 交付物清单` → `## 8.`；实测非空行数 = %s（期望 ≥1，否则锚失效）\n' "${B54_DOD_N}"
 printf '        · DoD 节内 `删除分支` 命中行数 = %s（期望 ≥1）\n' "${B54_DEL}"
 printf '        · DoD 节内 `git branch` 命中行数 = %s（期望 ≥1）\n' "${B54_GB}"
 if [ "${B54_DOD_N}" -ge 1 ] && [ "${B54_DEL}" -ge 1 ] && [ "${B54_GB}" -ge 1 ]; then
@@ -2373,7 +2377,10 @@ fi
 # 位置说明：本文件按 Issue 顺序追加分组，故 #53 紧随 #54（TC-B）之后、SUMMARY 之前。
 WF53="${ROOT_DIR}/docs/agents/templates/workflow.md"
 TG53="${ROOT_DIR}/docs/agents/templates/testing-gates.md"
-IG53="${ROOT_DIR}/docs/agents/templates/issue-guide.md"
+# Issue #70：转述证据条款自 issue-guide.md §10.3 迁入 appendix/lessons.md §4
+# （锚 D 不再指向 issue-guide.md，故 IG53 变量已随之下线）。
+TN53="${ROOT_DIR}/docs/agents/templates/appendix/tuning.md"
+LS53="${ROOT_DIR}/docs/agents/templates/appendix/lessons.md"
 
 # 对照片特征串：**必然不存在**于本仓库任何流程文档（用于 TC-N-2① 的「无」侧）
 N53_ABSENT='__N53_ABSENT_PROBE__'
@@ -2473,12 +2480,14 @@ N53_KW_EOF
   return 0
 }
 
-# 四锚：A/B 在 workflow.md，C 在 testing-gates.md，D 在 issue-guide.md（D 的终止锚不存在 ⇒ 取到文件尾）
+# 四锚：A（报告落盘 / 自报口径）与 B（落盘条款）在 appendix/tuning.md，
+#       C 在 testing-gates.md，D 在 appendix/lessons.md（D 的终止锚不存在 ⇒ 取到文件尾）
+# Issue #70：A/B 原在 workflow.md，随双轨化迁入 tuning.md（本处改指新载体，断言强度不变）。
 N53_NAMES=(A B C D)
-N53_FILES=("${WF53}" "${WF53}" "${TG53}" "${IG53}")
-N53_TITLE_A=('^### 子代理条目预算' '^### S7 PR 评审' '^## 6\. 验收报告格式' '^### 10\.3')
-N53_START_A=('^### 子代理条目预算' '^### S7 PR 评审' '^## 6\. 验收报告格式' '^### 10\.3')
-N53_END_A=('^### 提交后自动格式化的处置' '^### S8 合并归档' '^## 7\.' '^## 11\.')
+N53_FILES=("${TN53}" "${TN53}" "${TG53}" "${LS53}")
+N53_TITLE_A=('^## 3\.' '^## 3\.' '^## 6\. 验收报告' '^## 4\. 不得以他人转述替代证据')
+N53_START_A=('^## 3\.' '^## 3\.' '^## 6\. 验收报告' '^## 4\. 不得以他人转述替代证据')
+N53_END_A=('^## 4\.' '^## 4\.' '^## 7\.' '^## 5\.')
 N53_KW_A='行数
 字节
 wc -l -c
@@ -2492,10 +2501,10 @@ N53_KW_D='转述
 artifact 路径'
 N53_KEYS_LISTS=("${N53_KW_A}" "${N53_KW_B}" "${N53_KW_B}" "${N53_KW_D}")
 N53_SED_C=(
-  "sed -n '/^### 子代理条目预算/,/^### 提交后自动格式化的处置/p' docs/agents/templates/workflow.md"
-  "sed -n '/^### S7 PR 评审/,/^### S8 合并归档/p' docs/agents/templates/workflow.md"
-  "sed -n '/^## 6\. 验收报告格式/,/^## 7\./p' docs/agents/templates/testing-gates.md"
-  "sed -n '/^### 10\.3/,/^## 11\./p' docs/agents/templates/issue-guide.md"
+  "sed -n '/^## 3\./,/^## 4\./p' docs/agents/templates/appendix/tuning.md"
+  "sed -n '/^## 3\./,/^## 4\./p' docs/agents/templates/appendix/tuning.md"
+  "sed -n '/^## 6\. 验收报告/,/^## 7\./p' docs/agents/templates/testing-gates.md"
+  "sed -n '/^## 4\./,/^## 5\./p' docs/agents/templates/appendix/lessons.md"
 )
 
 CASE="TC-N-1（Issue #53·AC-6①·四锚存在 + 关键词计数）"
@@ -3421,13 +3430,14 @@ rm -rf "${N64_T9}" 2>/dev/null || true
 #   2) 探针须**自证有鉴别力**（对照片 0 命中 vs 真值 ≥1，且二者必须不同）；
 #   3) 计数为 0 / 文件缺失 / 锚缺失 / 区间为空时**打印真实值**并判 FAIL，绝不静默降级。
 # 位置说明：本文件按 Issue 顺序追加分组，故 #59 紧随 #57（TC-W）之后、SUMMARY 之前。
-WF59="${ROOT_DIR}/docs/agents/templates/workflow.md"
+WF59="${ROOT_DIR}/docs/agents/templates/appendix/lessons.md"
 AG59="${ROOT_DIR}/docs/agents/AGENTS.global.md"
 
 # 锚 A（第 5 要素所在小节）与终止锚（下一个 `## `）
-N59_TITLE='^### 提交后自动格式化的处置'
-N59_START='^### 提交后自动格式化的处置'
-N59_END='^## 5\. 阶段交付物清单'
+# Issue #70：该小节自 workflow.md `### 提交后自动格式化的处置（强制）` 迁入 lessons.md `## 1.`。
+N59_TITLE='^## 1\. 提交后自动格式化的处置'
+N59_START='^## 1\. 提交后自动格式化的处置'
+N59_END='^## 2\.'
 # 对照片特征串：**必然不存在**于本仓库任何流程文档（用于「探针有鉴别力」的「无」侧）
 N59_ABSENT='__N59_ABSENT_PROBE__'
 # fail-closed 自证用：**不存在**的文件 / **不存在**的锚

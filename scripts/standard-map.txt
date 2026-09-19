@@ -7,6 +7,8 @@ docs/agents/templates/issue-guide.md	docs/agents/issue-guide.md
 docs/agents/templates/testing-gates.md	docs/agents/testing-gates.md
 docs/agents/templates/task-tracking.md	docs/agents/task-tracking.md
 docs/agents/templates/git-conventions.md	docs/agents/git-conventions.md
+docs/agents/templates/appendix/lessons.md	docs/agents/appendix/lessons.md
+docs/agents/templates/appendix/tuning.md	docs/agents/appendix/tuning.md
 docs/agents/templates/standard-sync.md	docs/agents/standard-sync.md
 docs/principles/red-lines.md	docs/principles/red-lines.md
 .pi/agents/coder.md	agents/coder.md
