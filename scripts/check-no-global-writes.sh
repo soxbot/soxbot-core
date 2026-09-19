@@ -207,8 +207,9 @@ CARRY_NL=$'\n'
 CARRY_TAB=$'\t'
 CARRY_LIST=""    # 收集段**即时**维护（顺序即行序）；判定段**不用**它
 CARRY_EVENTS=""  # 序贯事件：`<行号><TAB><add|kill><TAB><名字>`，按行序追加
-CARRY_ADDED=""   # 曾**进入过**集合的名字 ⇒ 判定段的候选集
 CARRY_LINE=0      # 收集段当前行号（1 起）
+J_SET=""         # 判定段：**行序重放**得到的活跃集合（每个事件只处理一次）
+J_REST=""        # 判定段：尚未应用的事件（按行号递增）
 
 carry_has() { # $1=变量名 ⇒ rc=0 表示在集合内
   case "${CARRY_LIST}" in
@@ -226,10 +227,6 @@ carry_add() { # $1=变量名（幂等）
   if ! carry_has "${1}"; then
     CARRY_LIST="${CARRY_LIST}${CARRY_NL}${1}${CARRY_NL}"
   fi
-  case "${CARRY_ADDED}" in
-  *"${CARRY_NL}""${1}""${CARRY_NL}"*) ;;
-  *) CARRY_ADDED="${CARRY_ADDED}${CARRY_NL}${1}${CARRY_NL}" ;;
-  esac
   carry_event "${1}" add
   return 0
 }
@@ -240,25 +237,49 @@ carry_kill() { # $1=变量名（any-kill：从集合移除 + 记序贯事件）
   return 0
 }
 
-# ★Issue #65：**行序成员查询** —— 取该名字在「≤ 给定行」范围内的**最后一个**事件。
-carry_in_set_at() { # $1=名字 $2=行号 ⇒ rc=0 表示截至该行（含）该名字最后一个事件是 add
-  local want="${1}" lim="${2}" rest="${CARRY_EVENTS}" rec ln ty nm st=1
-  while [ -n "${rest}" ]; do
-    rec="${rest%%"${CARRY_NL}"*}"
-    rest="${rest#*"${CARRY_NL}"}"
-    [ -n "${rec}" ] || continue
+# ★Issue #65：**行序重放** —— 判定段把事件按行号**递增**地套到活跃集合上。
+#   关键：每个事件**只处理一次**（指针单调前进）⇒ 近线性，不会退化为「写行 × 事件」二次扫描。
+J_in_set() { # $1=变量名 ⇒ rc=0 表示在**当前**活跃集合内
+  case "${J_SET}" in
+  *"${CARRY_NL}""${1}""${CARRY_NL}"*) return 0 ;;
+  esac
+  return 1
+}
+
+J_add() { # $1=变量名（幂等）
+  if ! J_in_set "${1}"; then
+    J_SET="${J_SET}${CARRY_NL}${1}${CARRY_NL}"
+  fi
+  return 0
+}
+
+J_del() { # $1=变量名
+  if J_in_set "${1}"; then
+    J_SET="${J_SET//${CARRY_NL}${1}${CARRY_NL}/${CARRY_NL}}"
+  fi
+  return 0
+}
+
+carry_replay_upto() { # $1=行号 ⇒ 应用所有「行号 ≤ 该行」的事件（含本行）
+  local lim="${1}" rec ln ty nm
+  while [ -n "${J_REST}" ]; do
+    rec="${J_REST%%"${CARRY_NL}"*}"
     ln="${rec%%"${CARRY_TAB}"*}"
+    if [ -z "${ln}" ]; then
+      J_REST="${J_REST#*"${CARRY_NL}"}"
+      continue
+    fi
+    [ "${ln}" -le "${lim}" ] 2>/dev/null || break
     ty="${rec#*"${CARRY_TAB}"}"
     nm="${ty#*"${CARRY_TAB}"}"
     ty="${ty%%"${CARRY_TAB}"*}"
-    if [ "${nm}" = "${want}" ] && [ "${ln}" -le "${lim}" ] 2>/dev/null; then
-      case "${ty}" in
-      add) st=0 ;;
-      kill) st=1 ;;
-      esac
-    fi
+    case "${ty}" in
+    add) J_add "${nm}" ;;
+    kill) J_del "${nm}" ;;
+    esac
+    J_REST="${J_REST#*"${CARRY_NL}"}"
   done
-  return "${st}"
+  return 0
 }
 
 carry_del() { # $1=变量名（any-kill：立即移除；不在集合内则无操作）
@@ -290,7 +311,6 @@ carry_collect() { # $1 = 文件路径（可读）
   local f="${1}" line trimmed name rhs
   CARRY_LIST=""
   CARRY_EVENTS=""
-  CARRY_ADDED=""
   CARRY_LINE=0
   while IFS= read -r line || [ -n "${line}" ]; do
     CARRY_LINE=$((CARRY_LINE + 1))
@@ -363,9 +383,11 @@ carry_collect() { # $1 = 文件路径（可读）
 carry_judge() { # $1 = 文件路径（可读）
   local f="${1}" rc=0 wl line content lineno rest nm ref_ere redir_ere
   local w_rest w_name w_args hit
-  if [ -z "${CARRY_ADDED}" ]; then
+  if [ -z "${CARRY_EVENTS}" ]; then
     return 0
   fi
+  J_SET=""
+  J_REST="${CARRY_EVENTS}"
   wl="$(LC_ALL=C grep -nE "${W_ERE}" "${f}" 2>/dev/null)" || rc=$?
   if [ "${rc}" -gt 1 ]; then
     fail_closed "判据 1b 无法判定：grep rc=${rc}（文件不可读或正则引擎错误）=> ${f}"
@@ -393,17 +415,17 @@ carry_judge() { # $1 = 文件路径（可读）
     fi
     lineno="${line%%:*}"
     content="${line#*:}"
-    rest="${CARRY_ADDED}"
+    # ★Issue #65：先按**行序**重放（含本行）⇒ J_SET 即「本行时刻」的活跃集合
+    carry_replay_upto "${lineno}"
+    if [ -z "${J_SET}" ]; then
+      continue
+    fi
+    rest="${J_SET}"
     while [ -n "${rest}" ]; do
       rest="${rest#"${CARRY_NL}"}"
       nm="${rest%%"${CARRY_NL}"*}"
       rest="${rest#*"${CARRY_NL}"}"
       if [ -z "${nm}" ]; then
-        continue
-      fi
-      # ★Issue #65：按**本行**判定 membership —— 该名字最后一个 ≤ 本行的事件是 kill
-      #   ⇒ 本行**不携带 L** ⇒ 跳过（否则会引入「重赋值后安全写」类假红）
-      if ! carry_in_set_at "${nm}" "${lineno}"; then
         continue
       fi
       # 引用必须带**词边界**：`$D` 不匹配 `$DATA`；花括号形态 `${D}`
