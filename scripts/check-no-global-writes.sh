@@ -146,10 +146,14 @@ summary_and_exit() { # $1=violations $2=checked $3=rc
 #     ① 裸赋值 `NAME=<值含 L>`
 #     ② 前缀声明 `export|local|readonly|declare [-a] NAME=<值含 L>`
 #     ③ **多跳**：RHS 引用**已在 C 内**的变量（`"$A"` / `${A}`）⇒ NAME 亦进入 C
-#   其余一切对 NAME 的赋值 ⇒ 视为 **kill**（any-kill，最保守）：NAME **立即**从 C 移除；
-#     并且该行被记入「kill 名单」，**收集结束后对全文件再减一次** ⇒ 本文件内**任一次** kill
-#     赋值都使该名字**最终不在 C 内**（与文件内**先后顺序无关**）——正是为了防
-#     「重赋值后安全写」与「同名跨函数碰撞」两类**假红**（S2 F-1）。
+#   其余一切对 NAME 的赋值 ⇒ 视为 **kill**（any-kill）：NAME 从 C 移除。
+#     ★Issue #65：kill 与 add 是**序贯事件**，按**行序**取该名字**最后一个事件**判定。
+#       故 `local D`（kill）之后的 `D="$HOME/.pi/agent"`（add）**会把 D 加回** C，
+#       其后的 `mkdir -p "$D/zz"` **必须被检出**（旧版「kill 名单收集结束后对全文件再减一次」
+#       的**与序无关**实现漏检了它 —— 真实全局写被静默放过）。
+#     ★判定段改为逐**写行**查询 membership（`carry_in_set_at <名字> <行号>`），
+#       **不再**用「最终集合」扫全文件 ⇒ 既修漏检，又**不**把
+#       「重赋值后安全写」「同名跨函数碰撞」重新判红（S2 F-1 的结论**保持**）。
 #     · `unset NAME` **不视为赋值**（不影响 C）；
 #     · **不区分作用域**：函数内 `local NAME=` 亦 kill **全文件**的该名字（同名跨作用域不区分）；
 #     · 一行内**多个**赋值（`export A=1 B="$HOME/.pi/agent"`）⇒ 形态**不认识** ⇒
@@ -182,6 +186,11 @@ summary_and_exit() { # $1=violations $2=checked $3=rc
 #       (b) **未纳入** `;` / `&&` / `||` 分隔的**行内裸声明**（如 `D=…; local D`）⇒ **不**识别；
 #           与**改前（HEAD）行为一致** ⇒ **非**本 Issue 新回归；
 #       (c) `$()` / `[[ ]]` / `case` / heredoc **一律不感知**（本判据是**文本级**判定，不是 shell 解析器）。
+#       (d) **作用域仍不区分**（Issue #65 复核）：判定按**行序**而非作用域 ⇒ 若函数 A 内
+#           `local D`，而后函数 B 内经 `$D` 写全局，只要 B 的**写行晚于** A 的 `local D` 行，
+#           仍会判违规（**假红残余**，与改前一致）；反之若某写行**早于**任何 add 行 ⇒
+#           **不判**（#65 的行序语义，正是修掉「写在前、add 在后」的假红）。
+#           **跨文件**一律不感知（判据 1b 本就是 per-file）。
 #     ⇒ 结论：F-1 / F-3 已收窄，且**未**引入“引号内分隔符 ⇒ 误 kill”（那是通用切分的代价）。
 #
 #   第 2 遍（判定写入；逐行线性）：C 内变量名出现在**写向量**的目标位 / 参数位 ⇒ 违规：
@@ -200,8 +209,12 @@ summary_and_exit() { # $1=violations $2=checked $3=rc
 #     凡标记为「不认识」的形态一律**不加入**集合（只可能少报，不会多报）。
 # ============================================================================
 CARRY_NL=$'\n'
-CARRY_LIST=""
-KILL_LIST=""
+CARRY_TAB=$'\t'
+CARRY_LIST=""    # 收集段**即时**维护（顺序即行序）；判定段**不用**它
+CARRY_EVENTS=""  # 序贯事件：`<行号><TAB><add|kill><TAB><名字>`，按行序追加
+CARRY_LINE=0      # 收集段当前行号（1 起）
+J_SET=""         # 判定段：**行序重放**得到的活跃集合（每个事件只处理一次）
+J_REST=""        # 判定段：尚未应用的事件（按行号递增）
 
 carry_has() { # $1=变量名 ⇒ rc=0 表示在集合内
   case "${CARRY_LIST}" in
@@ -210,10 +223,67 @@ carry_has() { # $1=变量名 ⇒ rc=0 表示在集合内
   return 1
 }
 
+carry_event() { # $1=名字 $2=add|kill ⇒ 按行序追加一个序贯事件
+  CARRY_EVENTS="${CARRY_EVENTS}${CARRY_LINE}${CARRY_TAB}${2}${CARRY_TAB}${1}${CARRY_NL}"
+  return 0
+}
+
 carry_add() { # $1=变量名（幂等）
   if ! carry_has "${1}"; then
     CARRY_LIST="${CARRY_LIST}${CARRY_NL}${1}${CARRY_NL}"
   fi
+  carry_event "${1}" add
+  return 0
+}
+
+carry_kill() { # $1=变量名（any-kill：从集合移除 + 记序贯事件）
+  carry_del "${1}"
+  carry_event "${1}" kill
+  return 0
+}
+
+# ★Issue #65：**行序重放** —— 判定段把事件按行号**递增**地套到活跃集合上。
+#   关键：每个事件**只处理一次**（指针单调前进）⇒ 近线性，不会退化为「写行 × 事件」二次扫描。
+J_in_set() { # $1=变量名 ⇒ rc=0 表示在**当前**活跃集合内
+  case "${J_SET}" in
+  *"${CARRY_NL}""${1}""${CARRY_NL}"*) return 0 ;;
+  esac
+  return 1
+}
+
+J_add() { # $1=变量名（幂等）
+  if ! J_in_set "${1}"; then
+    J_SET="${J_SET}${CARRY_NL}${1}${CARRY_NL}"
+  fi
+  return 0
+}
+
+J_del() { # $1=变量名
+  if J_in_set "${1}"; then
+    J_SET="${J_SET//${CARRY_NL}${1}${CARRY_NL}/${CARRY_NL}}"
+  fi
+  return 0
+}
+
+carry_replay_upto() { # $1=行号 ⇒ 应用所有「行号 ≤ 该行」的事件（含本行）
+  local lim="${1}" rec ln ty nm
+  while [ -n "${J_REST}" ]; do
+    rec="${J_REST%%"${CARRY_NL}"*}"
+    ln="${rec%%"${CARRY_TAB}"*}"
+    if [ -z "${ln}" ]; then
+      J_REST="${J_REST#*"${CARRY_NL}"}"
+      continue
+    fi
+    [ "${ln}" -le "${lim}" ] 2>/dev/null || break
+    ty="${rec#*"${CARRY_TAB}"}"
+    nm="${ty#*"${CARRY_TAB}"}"
+    ty="${ty%%"${CARRY_TAB}"*}"
+    case "${ty}" in
+    add) J_add "${nm}" ;;
+    kill) J_del "${nm}" ;;
+    esac
+    J_REST="${J_REST#*"${CARRY_NL}"}"
+  done
   return 0
 }
 
@@ -221,27 +291,6 @@ carry_del() { # $1=变量名（any-kill：立即移除；不在集合内则无�
   if carry_has "${1}"; then
     CARRY_LIST="${CARRY_LIST//${CARRY_NL}${1}${CARRY_NL}/${CARRY_NL}}"
   fi
-  return 0
-}
-
-kill_note() { # $1=变量名（记入 kill 名单：本文件内**任一次** kill 赋值 ⇒ 最终不携带 L）
-  case "${KILL_LIST}" in
-  *"${CARRY_NL}""${1}""${CARRY_NL}"*) return 0 ;;
-  esac
-  KILL_LIST="${KILL_LIST}${CARRY_NL}${1}${CARRY_NL}"
-  return 0
-}
-
-carry_flush_kills() { # any-kill 的**最保守**收尾：kill 名单对全文件再减一次（与顺序无关）
-  local rest="${KILL_LIST}" nm
-  while [ -n "${rest}" ]; do
-    rest="${rest#"${CARRY_NL}"}"
-    nm="${rest%%"${CARRY_NL}"*}"
-    rest="${rest#*"${CARRY_NL}"}"
-    if [ -n "${nm}" ]; then
-      carry_del "${nm}"
-    fi
-  done
   return 0
 }
 
@@ -266,8 +315,10 @@ carry_refs_in_set() { # $1=文本 ⇒ rc=0 表示引用了集合 C 内的某个�
 carry_collect() { # $1 = 文件路径（可读）
   local f="${1}" line trimmed name rhs
   CARRY_LIST=""
-  KILL_LIST=""
+  CARRY_EVENTS=""
+  CARRY_LINE=0
   while IFS= read -r line || [ -n "${line}" ]; do
+    CARRY_LINE=$((CARRY_LINE + 1))
     # 空白行 / 注释行 ⇒ **不参与**集合维护（注释里常出现 `D="$HOME/.pi/agent"` 之类的举例）
     case "${line}" in
     *[![:space:]]*) ;;
@@ -291,16 +342,14 @@ carry_collect() { # $1 = 文件路径（可读）
       case "${trimmed}" in
       *local* | *declare* | *export* | *readonly*)
         if [[ ${trimmed} =~ (^|[^A-Za-z0-9_])\{[[:space:]]*(local|declare|export|readonly)([[:space:]]+-[aA])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*) ]]; then
-          carry_del "${BASH_REMATCH[4]}"
-          kill_note "${BASH_REMATCH[4]}"
+          carry_kill "${BASH_REMATCH[4]}"
         fi
         ;;
       esac
       ;;
     esac
     if [[ ${trimmed} =~ ^(export|local|readonly|declare)([[:space:]]+-[aA])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)$ ]]; then
-      carry_del "${BASH_REMATCH[3]}"
-      kill_note "${BASH_REMATCH[3]}"
+      carry_kill "${BASH_REMATCH[3]}"
       continue
     fi
     if [[ ${trimmed} =~ ^(export|local|readonly|declare)([[:space:]]+-[aA])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)= ]]; then
@@ -314,8 +363,7 @@ carry_collect() { # $1 = 文件路径（可读）
     # 隔离意识（**沿用判据 1 条件 ③**）：赋值行含 `PI_AGENT_DIR` ⇒ **不加入**，并保守 kill
     case "${trimmed}" in
     *PI_AGENT_DIR*)
-      carry_del "${name}"
-      kill_note "${name}"
+      carry_kill "${name}"
       continue
       ;;
     esac
@@ -330,11 +378,9 @@ carry_collect() { # $1 = 文件路径（可读）
     elif carry_refs_in_set "${rhs}"; then
       carry_add "${name}"
     else
-      carry_del "${name}"
-      kill_note "${name}"
+      carry_kill "${name}"
     fi
   done <"${f}"
-  carry_flush_kills
   return 0
 }
 
@@ -342,9 +388,11 @@ carry_collect() { # $1 = 文件路径（可读）
 carry_judge() { # $1 = 文件路径（可读）
   local f="${1}" rc=0 wl line content lineno rest nm ref_ere redir_ere
   local w_rest w_name w_args hit
-  if [ -z "${CARRY_LIST}" ]; then
+  if [ -z "${CARRY_EVENTS}" ]; then
     return 0
   fi
+  J_SET=""
+  J_REST="${CARRY_EVENTS}"
   wl="$(LC_ALL=C grep -nE "${W_ERE}" "${f}" 2>/dev/null)" || rc=$?
   if [ "${rc}" -gt 1 ]; then
     fail_closed "判据 1b 无法判定：grep rc=${rc}（文件不可读或正则引擎错误）=> ${f}"
@@ -372,7 +420,12 @@ carry_judge() { # $1 = 文件路径（可读）
     fi
     lineno="${line%%:*}"
     content="${line#*:}"
-    rest="${CARRY_LIST}"
+    # ★Issue #65：先按**行序**重放（含本行）⇒ J_SET 即「本行时刻」的活跃集合
+    carry_replay_upto "${lineno}"
+    if [ -z "${J_SET}" ]; then
+      continue
+    fi
+    rest="${J_SET}"
     while [ -n "${rest}" ]; do
       rest="${rest#"${CARRY_NL}"}"
       nm="${rest%%"${CARRY_NL}"*}"
