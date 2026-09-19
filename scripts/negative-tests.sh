@@ -981,12 +981,15 @@ PI_AGENT_DIR="$AG14" "$SYNC14" >"$T14/install.log" 2>&1
 rc14=$?
 
 # TC-14-1 manifest 基线（相对路径 + sha256 + repo_head）
+# ★期望值**现算**（AC-3②）：manifest 应列出的文件数 = standard-map.txt 的条目数（**禁止写死字面量**）。
+#   守卫：映射读不到（=0）⇒ 直接 FAIL，避免 0==0 的**假绿**。
+n14exp=$(grep -cve '^[[:space:]]*$' -e '^[[:space:]]*#' "$ROOT_DIR/scripts/standard-map.txt" 2>/dev/null || printf 0)
 n1=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AG14/.standard-version" 2>/dev/null)
 h1=$(grep -c '^repo_head=' "$AG14/.standard-version" 2>/dev/null)
-if [ "$rc14" -eq 0 ] && [ "${n1:-0}" -ge 13 ] && [ "${h1:-0}" -eq 1 ]; then
-  ok "TC-14-1 manifest 基线（$n1 个文件 + repo_head）"
+if [ "$rc14" -eq 0 ] && [ "${n14exp:-0}" -ge 1 ] && [ "${n1:-0}" -eq "${n14exp:-0}" ] && [ "${h1:-0}" -eq 1 ]; then
+  ok "TC-14-1 manifest 基线（$n1 个文件 = 映射条目 ${n14exp:-未取到} + repo_head）"
 else
-  ko "TC-14-1 manifest 基线（rc=$rc14 n=${n1:-?} h=${h1:-?}）"
+  ko "TC-14-1 manifest 基线（rc=$rc14 n=${n1:-?} 现算期望=${n14exp:-未取到} h=${h1:-?}）"
 fi
 
 # TC-14-4 版本唯一来源 = 源仓 HEAD
@@ -1141,10 +1144,14 @@ PI_AGENT_DIR="$AGF3" "$SYNC14" >/dev/null 2>&1
 rm -f "$AGF3/.standard-version"
 PI_AGENT_DIR="$AGF3" "$SYNC14" >"$T14/f3.log" 2>&1
 n3=$(awk -F'\t' '$1=="file"{c++} END{print c+0}' "$AGF3/.standard-version" 2>/dev/null)
-if [ -f "$AGF3/.standard-version" ] && [ "${n3:-0}" -ge 13 ]; then
-  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条）"
+# ★期望值**现算**（AC-3②，与 TC-14-1 同源）——**就地重算**，不依赖前面区块的变量
+#   （`set -u` 下引用他处变量会在某些执行路径上变成未绑定展开 ⇒ 未绑定即中止；此处不承担该风险）
+#   守卫：映射读不到（=0）⇒ 直接 FAIL，避免 0==0 的**假绿**。
+n3exp=$(grep -cve '^[[:space:]]*$' -e '^[[:space:]]*#' "$ROOT_DIR/scripts/standard-map.txt" 2>/dev/null || printf 0)
+if [ -f "$AGF3/.standard-version" ] && [ "${n3exp:-0}" -ge 1 ] && [ "${n3:-0}" -eq "${n3exp:-0}" ]; then
+  ok "TC-14-F3 manifest 缺失 → 已重建（$n3 条 = 映射条目 ${n3exp}）"
 else
-  ko "TC-14-F3 manifest 未重建（n=${n3:-0}）"
+  ko "TC-14-F3 manifest 未重建（n=${n3:-0} 现算期望=${n3exp:-?}）"
 fi
 
 # TC-14-F8（S7 blocker）硬链接 dst → 拒绝覆盖且外部内容未变
@@ -1213,6 +1220,7 @@ if [ -s "$NL17" ]; then
   printf 'x\n' >"$T17/a"
   ln "$T17/a" "$T17/b"
   NL_OUT="$(
+    # shellcheck source=/dev/null  # 有意：运行时 source 生成的脚本（#69 TG-6 修 SC1090）
     . "$NL17"
     nlink "$T17/b"
   )"
@@ -3517,7 +3525,7 @@ N65_T1="$(date +%s)"
 N65_DT=$((N65_T1 - N65_T0))
 printf '        · 完整副本构建 rc=%s ｜ 检查器耗时 %ss（上限 5s）\n' "${N65_C4_MK}" "${N65_DT}"
 if [ "${N65_C4_MK}" -eq 0 ] && [ "${N65_DT}" -le 5 ]; then
-  ok "${CASE}：完整副本耗时 ${N65_DT}s ≤ 5s（行序重放为“每个事件只处理一次”的 lockstep ⇒ 近线性）"
+  ok "${CASE}：完整副本 ≤ 5s（行序重放为「每个事件只处理一次」的 lockstep ⇒ 近线性）"
 else
   ko "${CASE} 失败 → 构建 rc=${N65_C4_MK} 耗时 ${N65_DT}s（>5s ⇒ 行序判定退化为二次扫描）"
 fi
@@ -3838,6 +3846,463 @@ printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-cl
 printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=基线值 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
 printf '      TC-65-1~4（Issue #65 判据 1b 的 kill **序贯语义**：裸声明（local/declare/readonly/export）之后的携带-L 赋值必须**重新入集** ⇒ 各 rc=1 且指名 :3；镜像例（kill 在 add 之后）⇒ rc=0 且对照片 rc=1（⇒ 非恒真、未把镜像例改红）；四种裸声明形态全维回归；性能 lockstep 近线性 ≤5s）\n'
+
+# ════════════════ TC-G-2：Issue #69 AC-2「A 类形态」成对双向负例（逐条）════════════════
+# 分类器 = **仓内** `scripts/gate-judgment-audit.sh --forms` / `--forms-stdin`（TG-2 已把 A/B
+#   形态规则**正式入仓**）⇒ 本组断言的是**仓内分类器的实际行为**，不再是内嵌副本（残余 1 已关闭）。
+# ★D-5（真缺陷；样例 `check-deps.sh:81`）：`-[fdes]` 原判据过宽 ⇒ `sed -e 's/…/'` / `grep -e PAT`
+#   的**选项**被误判为文件测试。仓内 `FR_FTEST` 已收紧为「**条件位置**」；本组把**过宽原判据**
+#   从仓内常量 `FR_LOOSE` **读出**（单一真相源，缺失即 FAIL）并在同一反向集上做**成对对照**。
+#
+# 四条断言（逐条打印实测值；指名到 `文件:行号`）：
+#   ① 每形态**正向**（6 行夹具：4 个 A 形态 + 2 个 B 形态）⇒ 分类串必须 == `A A A A B B`
+#   ② 每形态**反向**（8 行夹具：4 条注释/散文 + 3 条 D-5 形态 + 1 条 B 散文）⇒ **0 行**判 A/B
+#   ③ **D-5 成对对照**：过宽原判据在同一反向集上命中 ≥2 行（收紧版 0 行）⇒ 收紧必要且有效
+#   ④ **逐条回放**（AC-2 的「A 类清单每一条」）：仓内 A 类清单（`--forms` 产出，**唯一来源**）
+#      每一条：**原文 ⇒ 判 A**（无漏检）且 **加 `# ` 前缀 ⇒ 不判 A**（无误判）
+#
+# ★非恒真证据方式（**已变更，如实登记**）：规则入仓后测试无法再"逐规则禁用"
+#   ⇒ 改以 **成对双方向**（① 真构造 ⇒ A ／ ② 散文 ⇒ 非 A）＋ **④ 逐条回放** ＋ ③ D-5 对照
+#   共同构成判别力证据：**恒真**分类器会在 ② 失败；**恒假**分类器会在 ①④ 失败。
+FR_AUDIT="${ROOT_DIR}/scripts/gate-judgment-audit.sh"
+G2_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-g2.XXXXXX")"
+G2_POS="${G2_T}/pos.txt"
+G2_NEG="${G2_T}/neg.txt"
+cat >"${G2_POS}" <<'G2POS'
+if [ -x "${ROOT_DIR}/scripts/check-no-global-writes.sh" ]; then
+if [ ! -f "${IGNORE_FILE}" ]; then
+if diff -u "$E" "$A" >/dev/null 2>&1; then
+case "${BRANCH}" in
+if command -v rustc >/dev/null 2>&1; then
+if kill -0 "${PID}" 2>/dev/null; then
+G2POS
+cat >"${G2_NEG}" <<'G2NEG'
+# 见 scripts/gate.sh 的判据（散文提及 ⇒ 不得判 A）
+# if [ -f "$X" ]; then 的说明（注释 ⇒ 不得判 A）
+# 用 diff -u 比对（注释 ⇒ 不得判 A）
+# case x in（注释 ⇒ 不得判 A）
+sed -e 's/x/y/' "$f"
+grep -e PATTERN "$f"
+[ -n "$x" ] && sed -e 's/a/b/'
+# command -v 用于探测（注释 ⇒ 不得判 B）
+G2NEG
+fr_classes() { # $1=文件 ⇒ stdout=每行一个分类（剔除 SUMMARY）
+  bash "${FR_AUDIT}" --forms-stdin <"${1}" 2>/dev/null | LC_ALL=C grep -v '^JUDGMENT FORMS SUMMARY' || true
+}
+CASE="TC-G-2（AC-2·A 类形态成对双向：真构造 ⇒ 检出并指名；散文/注释提及 ⇒ 不误判）"
+printf '\n===== %s：分类器 = 仓内 --forms-stdin；① 每形态正向 ② 每形态反向 ③ D-5 成对对照（过宽原判据自 FR_LOOSE 读出）④ 逐条回放（A 类清单每一条：原文⇒A、注释化⇒非A）=====\n' "${CASE}"
+# ③ 的过宽侧改走**仓内** `--forms-loose`（两侧同源 ⇒ 单一真相源；原为 sed 抽常量 + 本地 grep）
+FR_POS_EXPECT="A A A A B B"
+FR_POS_GOT="$(fr_classes "${G2_POS}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+FR_NEG_RAW="$(fr_classes "${G2_NEG}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+FR_NEG_AB="$(fr_classes "${G2_NEG}" | LC_ALL=C grep -c '^[AB]$' || true)"
+G2_LOOSE_RAW="$(bash "${FR_AUDIT}" --forms-loose <"${G2_NEG}" 2>/dev/null | LC_ALL=C grep -c '^A$' || true)"
+G2_LOOSE_HITS="$(n57_nument "${G2_LOOSE_RAW:-}")"
+printf '        · ① 每形态正向（6 行）⇒ [%s]（期望 [%s]）｜ ② 每形态反向（8 行）⇒ [%s]，判 A/B 的 %s 行（期望 0）｜ ③ D-5 成对对照：过宽原判据（仓内 --forms-loose）在同一反向集上判 A 的 %s 行（期望 ≥2）\n' \
+  "${FR_POS_GOT}" "${FR_POS_EXPECT}" "${FR_NEG_RAW}" "${FR_NEG_AB}" "${G2_LOOSE_HITS}"
+if [ "${FR_POS_GOT}" = "${FR_POS_EXPECT}" ] && [ "${FR_NEG_AB}" -eq 0 ] && [ "${G2_LOOSE_HITS}" -ge 2 ]; then
+  ok "${CASE}：① 四个 A 形态与两个 B 形态**各就各位**（[${FR_POS_GOT}]，经**仓内**分类器判定）；② 仅**注释/散文**提及 ⇒ 0 误判（[${FR_NEG_RAW}]）；③ **D-5 成对对照成立且两侧同源** —— 仓内 「--forms-loose」（过宽原判据）判 A 的 ${G2_LOOSE_HITS} 行 vs 仓内 「--forms-stdin」（收紧版）0 行 ⇒ 收紧**必要且有效**"
+else
+  ko "${CASE} 失败 → ①[${FR_POS_GOT}] 期望[${FR_POS_EXPECT}] ｜ ②[${FR_NEG_RAW}]（判 A/B ${FR_NEG_AB} 行，期望 0）｜ ③过宽判据（仓内 --forms-loose）判 A=${G2_LOOSE_HITS}（期望 ≥2）｜ 夹具=${G2_T}"
+fi
+
+# ④ 逐条回放：仓内 A 类清单（唯一来源 = --forms）
+FR_FACE_RC=0
+FR_FACE_OUT="$(bash "${FR_AUDIT}" --forms 2>/dev/null)" || FR_FACE_RC=$?
+FR_A_LIST="$(printf '%s\n' "${FR_FACE_OUT}" | LC_ALL=C grep -E ':A$' || true)"
+FR_B_LIST="$(printf '%s\n' "${FR_FACE_OUT}" | LC_ALL=C grep -E ':B$' || true)"
+FR_A_N="$(printf '%s\n' "${FR_A_LIST}" | LC_ALL=C grep -c . || true)"
+FR_B_N="$(printf '%s\n' "${FR_B_LIST}" | LC_ALL=C grep -c . || true)"
+FR_T1="${G2_T}/a-raw.txt"
+FR_T2="${G2_T}/a-comment.txt"
+: >"${FR_T1}"
+: >"${FR_T2}"
+while IFS= read -r fr_it; do
+  [ -n "${fr_it}" ] || continue
+  fr_rest="${fr_it%:*}"
+  fr_ln="${fr_rest##*:}"
+  fr_f="${fr_rest%:*}"
+  fr_text="$(LC_ALL=C sed -n "${fr_ln}p" "${fr_f}")"
+  printf '%s\n' "${fr_text}" >>"${FR_T1}"
+  printf '# %s\n' "${fr_text}" >>"${FR_T2}"
+done <<<"${FR_A_LIST}"
+FR_REPLAY_A="$(fr_classes "${FR_T1}" | LC_ALL=C grep -c '^A$' || true)"
+FR_REPLAY_AB="$(fr_classes "${FR_T2}" | LC_ALL=C grep -c '^[AB]$' || true)"
+FR_A_SAMPLE="$(printf '%s\n' "${FR_A_LIST}" | head -n 3 | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+printf '        · ④ A 类清单（--forms 产出）＝%s 条（样例：%s）｜ B 类＝%s 条 ｜ 逐条回放：原文判 A 的 %s/%s（期望全中）｜ 加井号前缀后判 A/B 的 %s 行（期望 0）\n' \
+  "${FR_A_N}" "${FR_A_SAMPLE}" "${FR_B_N}" "${FR_REPLAY_A}" "${FR_A_N}" "${FR_REPLAY_AB}"
+if [ "${FR_FACE_RC}" -eq 0 ] && [ "${FR_A_N}" -ge 1 ] && [ "${FR_REPLAY_A}" -eq "${FR_A_N}" ] && [ "${FR_REPLAY_AB}" -eq 0 ]; then
+  ok "${CASE} ④ 逐条回放：A 类清单 **${FR_A_N} 条**（B 类 ${FR_B_N} 条）**全部**满足「原文 ⇒ A」（${FR_REPLAY_A}/${FR_A_N}）且「加井号前缀 ⇒ 非 A」（${FR_REPLAY_AB} 行，期望 0）⇒ **逐条**双向均成立（含收窄后的 D-5 形态：真实源码行不得被漏检、注释化后不得误判）"
+else
+  ko "${CASE} ④ 逐条回放失败 → --forms rc=${FR_FACE_RC} ｜ A=${FR_A_N}（期望 ≥1）｜ 原文判 A=${FR_REPLAY_A}（期望 =${FR_A_N}）｜ 注释化后判 A/B=${FR_REPLAY_AB}（期望 0）｜ 临时目录=${G2_T}"
+fi
+rm -rf "${G2_T}" 2>/dev/null || true
+printf '用例：TC-G-2（Issue #69 AC-2 A 类形态成对双向：分类器=**仓内** --forms-stdin；① 每形态正向 6 行 ⇒ `A A A A B B` ② 每形态反向 8 行 ⇒ 0 判 A/B ③ D-5 成对对照（过宽原判据 ≥2 行 vs 收紧版 0 行）④ **逐条回放**：仓内 A 类清单每一条 原文⇒A、加 `# ` 前缀⇒非 A）\n'
+
+# ════════════════ TC-G-1：Issue #69 AC-1「N 一致性 + 四项证据齐 + 限定子空间」════════════════
+# ★把「N/面漂移必须回写」从**人工纪律**变成**机器断言**：审计表记载值 == 脚本实测值。
+#   （此前 N 已漂移 5 次—1066→1177→1201→1210→1251—全靠人记得回写；本组使它一次忘记即红。）
+# ★S6 验收缺陷 B 修法：断言范围由「仅合计」**扩展为逐族逐项**——
+#   §3 逐族 F1–F9、§4① 旧面/定稿面/差、§4② 合计+N、§4③ 文件数+合计，全部逐项比对。
+# ★S6 验收缺陷 A 修法：**把 `--classify`（裁定「丙」限定子空间 ③⑤）接入机器守卫**——
+#   它此前不在任何门禁/复现清单内 ⇒ 静默腐烂至 rc=1 而无人知。
+G1_AUD="${ROOT_DIR}/scripts/gate-judgment-audit.sh"
+G1_DOC="${ROOT_DIR}/docs/agents/gate-judgment-audit.md"
+G1_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-g1.XXXXXX")"
+CASE="TC-G-1（AC-1：审计表 N/文件数/族合计/**逐族 F1–F9**/§4① 三项 == 脚本实测；四项证据 ①②③④ 齐；**--classify 子空间 rc=0**）"
+printf '\n===== %s =====\n' "${CASE}"
+g1_out="$(bash "${G1_AUD}" 2>&1)"
+g1_n_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^并集 N（sort -u 去重计数）=[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+g1_f_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^文件数 = *\([0-9][0-9]*\)；.*/\1/p' | head -n 1)"
+g1_s_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^F[1-9] = *\([0-9][0-9]*\).*/\1/p' | LC_ALL=C awk '{s += $1} END {print s + 0}')"
+g1_fams_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^\(F[1-9]\) = *\([0-9][0-9]*\).*/\1=\2/p' | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_face_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^旧面（§13 七族候选）行数 *= *\([0-9][0-9]*\).*/\1/p' | head -n 1) $(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^定稿面（F1–F9）行数 *= *\([0-9][0-9]*\).*/\1/p' | head -n 1) $(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^旧面 ∖ 定稿面（comm -23）= *\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+g1_n_doc="$(LC_ALL=C sed -n 's/.*并集 N = \([0-9][0-9]*\).*/\1/p' "${G1_DOC}" | head -n 1)"
+g1_f_doc="$(LC_ALL=C sed -n 's/.*文件 \([0-9][0-9]*\) 个.*/\1/p' "${G1_DOC}" | head -n 1)"
+g1_s_doc="$(LC_ALL=C sed -n 's/.*族计数合计 \*\*\([0-9][0-9]*\)\*\*.*/\1/p' "${G1_DOC}" | head -n 1)"
+g1_fams_doc="$(LC_ALL=C awk -F'|' '/^[|] \*\*F[1-9]\*\*/ {for (i = NF; i >= 1; i--) if ($i ~ /^ *\*\*[0-9][0-9]*\*\* *$/) {v = $i; gsub(/[^0-9]/, "", v); printf "F%s=%s ", substr($2, 5, 1), v; break}}' "${G1_DOC}" | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_face_doc="$(LC_ALL=C sed -n 's/.*旧面 \*\*\([0-9][0-9]*\)\*\* ／ 定稿面 \*\*\([0-9][0-9]*\)\*\* ／ \*\*差 = \([0-9][0-9]*\)\*\*.*/\1 \2 \3/p' "${G1_DOC}" | head -n 1)"
+g1_ev1="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '① 超集自证' || true)"
+g1_ev2="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '② 族计数' || true)"
+g1_ev3="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '③ 每文件命中数' || true)"
+bash "${G1_AUD}" --canary >/dev/null 2>&1
+g1_ev4_rc=$?
+g1_cls_out="$(bash "${G1_AUD}" --classify 2>&1)"
+g1_cls_rc=$?
+g1_cls_u="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-5 未归类=\([0-9][0-9]*\)（须 0）$/\1/p' | head -n 1)"
+g1_cls_c="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-3 C违规=\([0-9][0-9]*\)（须 0）$/\1/p' | head -n 1)"
+# ★S7 Finding #1 加固：K6 **覆盖项集合**必须与审计表 §4.1 登记集合**逐项相等**
+#   （否则「往 K6 加一条即把 C-VIOLATION 洗成规格」是一条**无机器问责的单向通道**）
+g1_ovr_s_list="$(bash "${G1_AUD}" --classify-override 2>/dev/null | LC_ALL=C grep -v '^JUDGMENT ' | LC_ALL=C grep . | LC_ALL=C sort -u)"
+g1_ovr_d_list="$(LC_ALL=C sed -n 's/^| `\([^`]*\)` | .*$/\1/p' "${G1_DOC}" | LC_ALL=C grep -E '^-?[a-z-]+\.sh:' | LC_ALL=C sort -u)"
+g1_ovr_n="$(printf '%s\n' "${g1_ovr_s_list}" | LC_ALL=C grep -c . || true)"
+g1_ovr_dn="$(printf '%s\n' "${g1_ovr_d_list}" | LC_ALL=C grep -c . || true)"
+g1_ovr_script="$(printf '%s\n' "${g1_ovr_s_list}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_ovr_doc="$(printf '%s\n' "${g1_ovr_d_list}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+# 非恒真控制：抽取器对**合成文档行**必须读出 999/888/777 + 逐族 F1=111 + §4① 222/333/4
+g1_probe="${G1_T}/doc-probe.md"
+printf '| 现测规模 | **文件 999 个**｜族计数合计 **888**｜**并集 N = 777**（重叠 46 行） |\n| **F1** | x | y | **111** |\n| **①** | z | 旧面 **222** ／ 定稿面 **333** ／ **差 = 4** ✅ |\n' >"${g1_probe}"
+g1_p_n="$(LC_ALL=C sed -n 's/.*并集 N = \([0-9][0-9]*\).*/\1/p' "${g1_probe}")"
+g1_p_f="$(LC_ALL=C sed -n 's/.*文件 \([0-9][0-9]*\) 个.*/\1/p' "${g1_probe}")"
+g1_p_s="$(LC_ALL=C sed -n 's/.*族计数合计 \*\*\([0-9][0-9]*\)\*\*.*/\1/p' "${g1_probe}")"
+g1_p_fams="$(LC_ALL=C awk -F'|' '/^[|] \*\*F[1-9]\*\*/ {for (i = NF; i >= 1; i--) if ($i ~ /^ *\*\*[0-9][0-9]*\*\* *$/) {v = $i; gsub(/[^0-9]/, "", v); printf "F%s=%s ", substr($2, 5, 1), v; break}}' "${g1_probe}" | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_p_face="$(LC_ALL=C sed -n 's/.*旧面 \*\*\([0-9][0-9]*\)\*\* ／ 定稿面 \*\*\([0-9][0-9]*\)\*\* ／ \*\*差 = \([0-9][0-9]*\)\*\*.*/\1 \2 \3/p' "${g1_probe}" | head -n 1)"
+printf '        · 审计表记载 N=%s 文件=%s 合计=%s ｜ 脚本实测 N=%s 文件=%s 合计=%s ｜ 逐族 表[%s] vs 实测[%s] ｜ §4① 表[%s] vs 实测[%s]\n' \
+  "${g1_n_doc}" "${g1_f_doc}" "${g1_s_doc}" "${g1_n_live}" "${g1_f_live}" "${g1_s_live}" "${g1_fams_doc}" "${g1_fams_live}" "${g1_face_doc}" "${g1_face_live}"
+printf '        · 证据①②③ 各 %s/%s/%s 条 ｜ 证据④ --canary rc=%s ｜ **--classify** rc=%s（未归类=%s C违规=%s，须 0）｜ ★**K6 覆盖项 %s 条** 脚本[%s] vs 表§4.1[%s] ｜ 抽取器合成对照 %s/%s/%s/逐族%s/§4①%s\n' \
+  "${g1_ev1}" "${g1_ev2}" "${g1_ev3}" "${g1_ev4_rc}" "${g1_cls_rc}" "${g1_cls_u}" "${g1_cls_c}" "${g1_ovr_n}" "${g1_ovr_script}" "${g1_ovr_doc}" "${g1_p_n}" "${g1_p_f}" "${g1_p_s}" "${g1_p_fams}" "${g1_p_face}"
+if [ -n "${g1_n_doc}" ] && [ -n "${g1_n_live}" ] && [ "${g1_n_doc}" = "${g1_n_live}" ] &&
+  [ -n "${g1_f_doc}" ] && [ -n "${g1_f_live}" ] && [ "${g1_f_doc}" = "${g1_f_live}" ] &&
+  [ -n "${g1_s_doc}" ] && [ -n "${g1_s_live}" ] && [ "${g1_s_doc}" = "${g1_s_live}" ] &&
+  [ -n "${g1_fams_doc}" ] && [ "${g1_fams_doc}" = "${g1_fams_live}" ] &&
+  [ -n "${g1_face_doc}" ] && [ "${g1_face_doc}" = "${g1_face_live}" ] &&
+  [ "${g1_ev1}" -ge 1 ] && [ "${g1_ev2}" -ge 1 ] && [ "${g1_ev3}" -ge 1 ] && [ "${g1_ev4_rc}" -eq 0 ] &&
+  [ "${g1_cls_rc}" -eq 0 ] && [ "${g1_cls_u}" = "0" ] && [ "${g1_cls_c}" = "0" ] &&
+  [ "${g1_ovr_n}" -ge 1 ] && [ "${g1_ovr_n}" = "${g1_ovr_dn}" ] &&
+  [ -n "${g1_ovr_script}" ] && [ "${g1_ovr_script}" = "${g1_ovr_doc}" ] &&
+  [ "${g1_p_n}" = "777" ] && [ "${g1_p_f}" = "999" ] && [ "${g1_p_s}" = "888" ] &&
+  [ "${g1_p_fams}" = "F1=111" ] && [ "${g1_p_face}" = "222 333 4" ]; then
+  ok "${CASE}：**审计表与脚本逐项同源** —— N=${g1_n_doc}、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc}、**逐族 [${g1_fams_doc}]**、§4① [${g1_face_doc}] **全部一致**；四项证据齐（①②③ 均在输出、④ --canary rc=0）；★**「--classify」限定子空间（裁定丙 ③⑤）rc=0**（未归类=${g1_cls_u}、C违规=${g1_cls_c}）且**已接入本断言 ⇒ 再不会静默腐烂**；★**K6 覆盖项集合与审计表 §4.1 逐项相等**（${g1_ovr_n} 条）⇒ 「登记覆盖启发式」这条**单向通道已被机器问责**（新增覆盖而未登记即红）；抽取器合成对照 777/999/888/F1=111/222 333 4 通过 ⇒ 比较**非恒真**"
+else
+  ko "${CASE} 失败 → 表 N=${g1_n_doc} vs 实测 ${g1_n_live} ｜ 表 文件=${g1_f_doc} vs ${g1_f_live} ｜ 表 合计=${g1_s_doc} vs ${g1_s_live} ｜ 逐族 表[${g1_fams_doc}] vs 实测[${g1_fams_live}] ｜ §4① 表[${g1_face_doc}] vs 实测[${g1_face_live}] ｜ 证据 ①②③=${g1_ev1}/${g1_ev2}/${g1_ev3} ④rc=${g1_ev4_rc} ｜ --classify rc=${g1_cls_rc} 未归类=${g1_cls_u} C违规=${g1_cls_c} ｜ K6 覆盖项 脚本[${g1_ovr_script}] vs 表[${g1_ovr_doc}] ｜ 抽取器对照=${g1_p_n}/${g1_p_f}/${g1_p_s}/${g1_p_fams}/${g1_p_face}"
+fi
+rm -rf "${G1_T}" 2>/dev/null || true
+printf '用例：TC-G-1（Issue #69 AC-1 逐项一致性：审计表 N/文件数/族合计/§3 逐族 F1–F9/§4① 旧面·定稿面·差 == 脚本实测（★漂移未回写即红）；四项证据 ①②③④ 齐；**--classify 限定子空间 rc=0 且已接入守卫**；抽取器合成对照非恒真）\n'
+
+# ════════════════ TC-G-11：Issue #69 AC-1 证据④「金丝雀反向探针」+ D1/D2/D3 潜在漏面 ════════════
+# D1/D2/D3 = §4.6/§5.6 登记的**潜在漏面**（F5 行首 `test`、F8 `(( ))`、F9 `until`）：
+#   三者必须由金丝雀**以行首形态**命中（行首是 D1 的原始失效条件：`^` 分支曾要求 `test` 前有空白）。
+CASE="TC-G-11（AC-1 证据④：金丝雀 17/17 + 面外 0 + D1/D2/D3 以**行首**形态命中）"
+printf '\n===== %s =====\n' "${CASE}"
+g11_out="$(bash "${ROOT_DIR}/scripts/gate-judgment-audit.sh" --canary 2>&1)"
+g11_rc=$?
+g11_concl="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -oE '命中 [0-9]+/[0-9]+；面外命中 [0-9]+' | head -n 1)"
+g11_hit="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行' || true)"
+g11_fail="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^FAIL' || true)"
+g11_d1="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行4   test' || true)"
+g11_d2="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行16  (( ))' || true)"
+g11_d3="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行17  until' || true)"
+g11_s1="$(LC_ALL=C grep -cE '^test -f "\$path"$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+g11_s2="$(LC_ALL=C grep -cE '^\(\( n > 0 \)\)$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+g11_s3="$(LC_ALL=C grep -cE '^until read -r line; do :; done$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+printf '        · 金丝雀 rc=%s ｜ 结论「%s」｜ PASS 行 %s 条 / FAIL %s 条 ｜ D1（行首 test）PASS=%s 夹具行首=%s ｜ D2（(( ))）PASS=%s 夹具行首=%s ｜ D3（until）PASS=%s 夹具行首=%s\n' \
+  "${g11_rc}" "${g11_concl}" "${g11_hit}" "${g11_fail}" "${g11_d1}" "${g11_s1}" "${g11_d2}" "${g11_s2}" "${g11_d3}" "${g11_s3}"
+if [ "${g11_rc}" -eq 0 ] && [ "${g11_concl}" = "命中 17/17；面外命中 0" ] && [ "${g11_hit}" -eq 17 ] && [ "${g11_fail}" -eq 0 ] &&
+  [ "${g11_d1}" -eq 1 ] && [ "${g11_d2}" -eq 1 ] && [ "${g11_d3}" -eq 1 ] &&
+  [ "${g11_s1}" -eq 1 ] && [ "${g11_s2}" -eq 1 ] && [ "${g11_s3}" -eq 1 ]; then
+  ok "${CASE}：金丝雀**双向**成立（17/17 命中、面外动作 **0** 命中、rc=0）⇒ 探针既有正向检出又有反向排除；★D1/D2/D3 三个**潜在漏面**由**行首形态**夹具命中（PASS 行4/16/17 且夹具源行确在行首）⇒ 登记的空边界已转为**可复跑的反向探针**"
+else
+  ko "${CASE} 失败 → rc=${g11_rc} 结论「${g11_concl}」PASS=${g11_hit} FAIL=${g11_fail} ｜ D1 PASS=${g11_d1}/夹具=${g11_s1} ｜ D2 PASS=${g11_d2}/夹具=${g11_s2} ｜ D3 PASS=${g11_d3}/夹具=${g11_s3}"
+fi
+printf '用例：TC-G-11（Issue #69 AC-1 证据④ 金丝雀反向探针：17/17 命中 + 面外 0（双向）；D1 行首 test / D2 (( )) / D3 until 三个潜在漏面以行首形态命中）\n'
+
+# ════════════════ TC-G-3：Issue #69 AC-3「C 类仓库依赖计数为派生值」════════════════
+CASE="TC-G-3（AC-3：C 类计数**派生**自活的扫描面——无硬编码、增删对象即随动）"
+printf '\n===== %s =====\n' "${CASE}"
+G3_SH="${ROOT_DIR}/scripts/check-no-global-writes.sh"
+g3_out="$(bash "${G3_SH}" 2>&1)"
+g3_rc=$?
+g3_line="$(printf '%s\n' "${g3_out}" | LC_ALL=C grep '^NO-GLOBAL-WRITES SUMMARY ' | tail -n 1)"
+g3_viol="$(printf '%s\n' "${g3_line}" | LC_ALL=C sed -n 's/.*violations=\([0-9][0-9]*\) .*/\1/p')"
+g3_checked="$(printf '%s\n' "${g3_line}" | LC_ALL=C sed -n 's/.*checked=\([0-9][0-9]*\) .*/\1/p')"
+g3_files="$(LC_ALL=C find "${ROOT_DIR}/scripts" -type f -name '*.sh' 2>/dev/null | LC_ALL=C wc -l | tr -d ' ')"
+g3_expect=$((g3_files - 1))
+g3_init="$(LC_ALL=C grep -c '^CHECKED=0$' "${G3_SH}" || true)"
+g3_step="$(LC_ALL=C grep -c 'CHECKED=\$((CHECKED + 1))' "${G3_SH}" || true)"
+g3_hard="$(LC_ALL=C grep -c '^CHECKED=[0-9][0-9]*$' "${G3_SH}" || true)"
+g3_face="$(LC_ALL=C grep -c 'find "\${SCAN_DIR}" -type f -name .\*\.sh.' "${G3_SH}" || true)"
+printf '        · 实测 violations=%s checked=%s rc=%s ｜ 派生期望 = 活的扫描面 %s 个 *.sh − 1（自身排除）= %s ｜ CHECKED 初值赋值 %s 处、累加 %s 处、硬编码常量赋值 %s 处（期望 1/1/1：唯一常量是初值 0）｜ 扫描面为活 find：%s\n' \
+  "${g3_viol}" "${g3_checked}" "${g3_rc}" "${g3_files}" "${g3_expect}" "${g3_init}" "${g3_step}" "${g3_hard}" "${g3_face}"
+if [ "${g3_rc}" -eq 0 ] && [ "${g3_viol}" = "0" ] && [ -n "${g3_checked}" ] && [ "${g3_checked}" = "${g3_expect}" ] &&
+  [ "${g3_files}" -ge 2 ] && [ "${g3_init}" -eq 1 ] && [ "${g3_step}" -eq 1 ] && [ "${g3_hard}" -eq 1 ] && [ "${g3_face}" -eq 1 ]; then
+  ok "${CASE}：\`checked=${g3_checked}\` **逐字等于**活的派生期望（扫描面 ${g3_files} 个 \`*.sh\` − 1 自身排除）⇒ **增删脚本即随动、无字面量数值比较**；\`CHECKED\` 仅有初值常量赋值 1 处（\`=0\`）＋ 循环累加 1 处 ⇒ **无硬编码计数**；扫描面为**活 find**（非写死清单）⇒ 非恒真"
+else
+  ko "${CASE} 失败 → rc=${g3_rc} violations=${g3_viol} checked=${g3_checked}（期望 ${g3_expect}）｜ 初值=${g3_init} 累加=${g3_step} 硬编码=${g3_hard}（期望 1/1/1）｜ 活 find=${g3_face}"
+fi
+printf '用例：TC-G-3（Issue #69 AC-3 C 类计数派生性：checked == 活的扫描面文件数−1（无硬编码、增删随动）+ CHECKED 仅初值常量/累加各 1 处 + 扫描面为活 find）\n'
+
+# ════════════════ TC-G-8：Issue #69 AC-6「覆盖率扫描面 ⊆ 跟踪源码」════════════════
+CASE="TC-G-8（AC-6：扫描面 ⊆ git 跟踪源码 + 排除清单不误伤真实文件）"
+printf '\n===== %s =====\n' "${CASE}"
+G8_GATE="${ROOT_DIR}/scripts/gate.sh"
+G8_IGN="${ROOT_DIR}/scripts/coverage-ignore.txt"
+g8_face="$(LC_ALL=C grep -c "ls-files 'crates/\*/src/\*.rs'" "${G8_GATE}" || true)"
+g8_comm="$(LC_ALL=C grep -c 'comm -23' "${G8_GATE}" || true)"
+g8_pb="$(LC_ALL=C grep -c 'pb\\.rs' "${G8_IGN}" || true)"
+g8_n="$(git -C "${ROOT_DIR}" ls-files 'crates/*/src/*.rs' | LC_ALL=C wc -l | tr -d ' ')"
+g8_out="$(git -C "${ROOT_DIR}" ls-files 'crates/*/src/*.rs' | LC_ALL=C grep -cE '(/target/|^crates/[^/]+/tests/|\.pb\.rs$)' || true)"
+g8_pat="$(LC_ALL=C grep -m 1 'pb' "${G8_IGN}")"
+g8_hit_pb="$(printf '%s\n' 'crates/core/src/x.pb.rs' | LC_ALL=C grep -cE "${g8_pat}" || true)"
+g8_hit_ok="$(printf '%s\n' 'crates/core/src/x.rs' | LC_ALL=C grep -cE "${g8_pat}" || true)"
+printf '        · 扫描面字面量（ls-files crates/*/src/*.rs）%s 处 ｜ comm -23 %s 处 ｜ 排除清单含 pb 模式 %s 处 ｜ 实测跟踪源码 %s 个：其中落在 /target/ 或 crates/*/tests/ 或 *.pb.rs 的 **%s 个**（期望 0）｜ 排除模式判别力：x.pb.rs 命中 %s（期望 1）/ x.rs 命中 %s（期望 0）\n' \
+  "${g8_face}" "${g8_comm}" "${g8_pb}" "${g8_n}" "${g8_out}" "${g8_hit_pb}" "${g8_hit_ok}"
+if [ "${g8_face}" -ge 1 ] && [ "${g8_comm}" -ge 1 ] && [ "${g8_pb}" -ge 1 ] && [ "${g8_n}" -ge 1 ] && [ "${g8_out}" -eq 0 ] &&
+  [ "${g8_hit_pb}" -eq 1 ] && [ "${g8_hit_ok}" -eq 0 ]; then
+  ok "${CASE}：扫描面字面量 + \`comm -23\` 子集判定均在位；实测 **${g8_n} 个**跟踪 \`crates/*/src/*.rs\` **无一**落在 \`/target/\`、\`crates/*/tests/\`、\`*.pb.rs\`（0 个）⇒ 子集关系在**活的仓库**上成立；排除模式对合成路径**有判别力**（\`x.pb.rs\` 命中 / \`x.rs\` 不命中）⇒ 非恒真（★**活覆盖率报告**的 \`14 ⊆ 14\` 证据见 §5.10：需 \`cargo llvm-cov\`，本组只断言可静态复现的不变量）"
+else
+  ko "${CASE} 失败 → 扫描面字面量=${g8_face} comm=${g8_comm} pb=${g8_pb} ｜ 跟踪源码=${g8_n} 越界=${g8_out}（期望 0）｜ 排除模式判别力 pb=${g8_hit_pb}（期望 1）/ rs=${g8_hit_ok}（期望 0）"
+fi
+printf '用例：TC-G-8（Issue #69 AC-6 覆盖率扫描面：gate.sh 含 git 跟踪扫描面字面量与 comm -23 子集判定；实测跟踪 crates/*/src/*.rs 无一落在 /target/、crates/*/tests/、*.pb.rs；排除模式对合成路径有判别力）\n'
+
+# ════════════════ TC-G-9：Issue #69 AC-7「门禁常量未改」════════════════
+CASE="TC-G-9（AC-7：EXPECTED_GATE_COUNT 与 GATES_ALL 自洽、门禁集合未改、每条均有判据）"
+printf '\n===== %s =====\n' "${CASE}"
+G9_GATE="${ROOT_DIR}/scripts/gate.sh"
+g9_decl="$(LC_ALL=C sed -n 's/^EXPECTED_GATE_COUNT=\([0-9][0-9]*\).*/\1/p' "${G9_GATE}" | head -n 1)"
+g9_all="$(LC_ALL=C sed -n 's/^GATES_ALL="\(.*\)"$/\1/p' "${G9_GATE}" | head -n 1)"
+g9_n="$(printf '%s\n' "${g9_all}" | LC_ALL=C wc -w | tr -d ' ')"
+g9_set="$(printf '%s\n' "${g9_all}" | LC_ALL=C tr ' ' '\n' | LC_ALL=C sort | LC_ALL=C tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g9_crit_missing=0
+for g9_g in ${g9_all}; do
+  LC_ALL=C grep -qE "^  ${g9_g}\)" "${G9_GATE}" || g9_crit_missing=$((g9_crit_missing + 1))
+done
+# ★真对照（替换原「10 词字符串数出 10」的弱自证）：GATES_ALL 与 gate_criteria 分支数
+#   是**两个独立来源**，若新增门禁而漏登记判据分支 ⇒ 二者不等 ⇒ 转红。
+g9_branches="$(LC_ALL=C grep -cE "^  [a-z0-9-]+\)" "${G9_GATE}" || true)"
+g9_p="$([ "${g9_branches}" -eq "${g9_n}" ] && printf 'independent' || printf 'mismatch')" 
+printf '        · 声明 EXPECTED_GATE_COUNT=%s ｜ GATES_ALL 实际 %s 个 ｜ 集合=[%s] ｜ 缺判据分支的门禁 %s 个（期望 0）｜ ★独立来源对照：gate_criteria 分支数 %s vs GATES_ALL 词数 %s ⇒ %s（期望 independent）\n' \
+  "${g9_decl}" "${g9_n}" "${g9_set}" "${g9_crit_missing}" "${g9_branches}" "${g9_n}" "${g9_p}"
+if [ "${g9_decl}" = "9" ] && [ "${g9_n}" = "${g9_decl}" ] &&
+  [ "${g9_set}" = "ci-check conformance coverage e2e locale-robust perf smoke standard unit" ] &&
+  [ "${g9_crit_missing}" -eq 0 ] && [ "${g9_branches}" -eq "${g9_n}" ] && [ "${g9_p}" = "independent" ]; then
+  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；★**独立来源对照成立**：gate_criteria 分支数 == GATES_ALL 词数（两个独立来源互证 ⇒ 新增门禁而未登记判据即红，非弱自证）（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
+else
+  ko "${CASE} 失败 → 声明=${g9_decl}（期望 9）实际=${g9_n} 集合=[${g9_set}] 缺判据=${g9_crit_missing}（期望 0）计数器对照=${g9_p}（期望 10）"
+fi
+printf '用例：TC-G-9（Issue #69 AC-7 门禁常量未改：EXPECTED_GATE_COUNT=9 与 GATES_ALL 词数自洽 + 门禁集合未改 + 每门禁均有 gate_criteria 分支 + 计数器判别力对照）\n'
+
+# ---------------------------------------------- TC-G-4b（TG-4b）：覆盖率判据负例解耦
+# 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，
+# 不进 llvm-cov（不重插桩）⇒ 可确定性复现；每类**必配反向对照**以证明判据有鉴别力（非恒真）。
+CASE="TC-G-4b"
+printf '\n===== %s：覆盖率判据（行阈值 / nightly 分支阈值 / 缺仪器 fail-closed / 扫描面断言）负例解耦 =====\n' "$CASE"
+reset_worktree
+g4b_ln="$(sed -n 's/^COV_LINE_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
+g4b_br="$(sed -n 's/^COV_BRANCH_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
+g4b_fn="${TMP_BASE}/covfn.sh"
+sed -n '/^coverage_enforce_thresholds() {/,/^}/p' "$WT/scripts/gate.sh" >"$g4b_fn"
+printf '        常量（取自 gate.sh 真源）行=%s 分支=%s ｜ 判据函数行数=%s\n' "${g4b_ln:-未取到}" "${g4b_br:-未取到}" "$(wc -l <"$g4b_fn" | tr -d '[:space:]')"
+assert_eq "95" "$g4b_ln" "行阈值常量 = 95（#69 TG-4a 设计值）"
+assert_eq "90" "$g4b_br" "分支阈值常量 = 90（#69 TG-4a 设计值）"
+# 常量被引用的证据：文档文本必须**引用常量**（而非复制数字），避免判定与文档脱钩
+if grep -q '\$COV_LINE_THRESHOLD' "$WT/scripts/gate.sh" && grep -q '\$COV_BRANCH_THRESHOLD' "$WT/scripts/gate.sh"; then
+  ok "$CASE 判据文本引用阈值常量（\$COV_LINE_THRESHOLD / \$COV_BRANCH_THRESHOLD ⇒ 文档与判定同源）"
+else
+  ko "$CASE 判据文本未引用阈值常量（文档与判定可能脱钩）"
+fi
+if grep -q "行覆盖 ≥${g4b_ln}%" "$WT/scripts/gate.sh"; then
+  ok "$CASE --help 判据文本含真实常量值（≥${g4b_ln}%）；常量变更而未改文档可被抓出"
+else
+  ko "$CASE --help 判据文本与常量不一致（未含 ≥${g4b_ln}%）"
+fi
+
+g4b_json() { # $1=行% $2=分支% $3=分支count $4=ghost|空
+  local extra=""
+  [ "$4" = "ghost" ] && extra=',{"filename":"'"$WT"'/crates/ghost/src/phantom.rs","summary":{}}'
+  printf '{"data":[{"files":[{"filename":"%s/crates/cli/src/lib.rs","summary":{}}%s],"totals":{"lines":{"count":100,"covered":90,"percent":%s},"branches":{"count":%s,"percent":%s}}}]}' \
+    "$WT" "$extra" "$1" "$3" "$2"
+}
+g4b_run() { # $1=行% $2=分支% $3=bcount $4=extra $5=nightly|stable $6=cargo_ok|empty
+  local nl=""
+  [ "$5" = "nightly" ] && nl="1"
+  bash -c '
+    ROOT_DIR="$1"; COV_LINE_THRESHOLD="$2"; COV_BRANCH_THRESHOLD="$3"; NL="$4"; JSON="$5"; FN="$6"; MODE="$7"
+    rustc() { if [ -n "$NL" ]; then printf "rustc 1.99.0-nightly\n"; else printf "rustc 1.85.0\n"; fi; }
+    cargo() { if [ "$MODE" = "empty" ]; then return 1; fi; printf "%s" "$JSON"; }
+    . "$FN"
+    coverage_enforce_thresholds; printf "RC=%s\n" "$?"
+  ' _ "$WT" "$g4b_ln" "$g4b_br" "$nl" "$(g4b_json "$1" "$2" "$3" "$4")" "$g4b_fn" "$6" 2>&1
+}
+g4b_rc() { printf '%s\n' "$1" | sed -n 's/^RC=//p' | tail -1; }
+
+# (i) 行阈值：低于下限 ⇒ FAIL；恰等于下限 ⇒ PASS（成对 ⇒ 边界有鉴别力）
+o="$(g4b_run 94.9 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q '行覆盖 94.90% < 下限 95%'; then
+  ok "$CASE (i) 行覆盖 94.90% < 下限 95% ⇒ rc=1 且打印比较式"
+else
+  ko "$CASE (i) 行覆盖低于下限未 FAIL（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 95.0 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "0" ]; then
+  ok "$CASE (i) 反向对照：行覆盖 95.00% = 下限 ⇒ rc=0（阈值判定非恒真）"
+else
+  ko "$CASE (i) 行覆盖等于下限却 FAIL（rc=$(g4b_rc "$o")）"
+fi
+# (ii) nightly 分支阈值：低于下限 ⇒ FAIL；等于 ⇒ PASS；无分支仪器 ⇒ fail-closed
+o="$(g4b_run 99.0 89.9 10 '' nightly ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q '分支覆盖 89.90% < 下限 90%'; then
+  ok "$CASE (ii) nightly：分支 89.90% < 90% ⇒ rc=1 且打印比较式"
+else
+  ko "$CASE (ii) nightly 分支低于下限未 FAIL（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 90.0 10 '' nightly ok)"
+if [ "$(g4b_rc "$o")" = "0" ]; then
+  ok "$CASE (ii) 反向对照：nightly 分支 90.00% = 下限 ⇒ rc=0"
+else
+  ko "$CASE (ii) nightly 分支等于下限却 FAIL（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 0 0 '' nightly ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'fail-closed.*分支仪器缺失'; then
+  ok "$CASE (ii) nightly 但 branches.count=0（缺仪器）⇒ fail-closed rc=1"
+else
+  ko "$CASE (ii) nightly 缺分支仪器未 fail-closed（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "0" ] && printf '%s' "$o" | grep -q '非 nightly ⇒ 分支阈值 90% 未评估'; then
+  ok "$CASE (ii) stable：分支阈值明确打印「未评估」（不伪装已评估）、且不误报 FAIL"
+else
+  ko "$CASE (ii) stable 下分支阈值行为不符合登记边界（rc=$(g4b_rc "$o")）"
+fi
+# (iii) 缺仪器 fail-closed：取不到 JSON ⇒ FAIL（不因「无数据」而通过）
+o="$(g4b_run 99.0 99.0 10 '' stable empty)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'fail-closed.*取不到 JSON 汇总'; then
+  ok "$CASE (iii) 取不到 JSON 汇总 ⇒ fail-closed rc=1（缺仪器不通过）"
+else
+  ko "$CASE (iii) 缺仪器未 fail-closed（rc=$(g4b_rc "$o")）"
+fi
+# (iv) 扫描面断言：混入非 git 跟踪文件 ⇒ FAIL 且点名；同 JSON 去掉污染 ⇒ PASS（成对）
+o="$(g4b_run 99.0 0 0 ghost stable ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'crates/ghost/src/phantom.rs'; then
+  ok "$CASE (iv) 扫描面：计入面含非跟踪文件 ⇒ rc=1 且点名该文件"
+else
+  ko "$CASE (iv) 扫描面未拦截非跟踪文件（rc=$(g4b_rc "$o")）"
+fi
+o="$(g4b_run 99.0 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "0" ] && printf '%s' "$o" | grep -q '扫描面断言 ✓'; then
+  ok "$CASE (iv) 反向对照：同一 JSON 去除污染 ⇒ rc=0 + 打印扫描面通过（断言非恒真）"
+else
+  ko "$CASE (iv) 干净扫描面却未通过（rc=$(g4b_rc "$o")）"
+fi
+reset_worktree
+assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-4b 组结束后本仓工作区仍无改动（判据测试不落污染）"
+printf '用例：TC-G-4b（Issue #69 TG-4b 覆盖率判据负例解耦：行阈值边界成对 / nightly 分支阈值成对 + 缺分支仪器 fail-closed / stable 不伪装已评估 / 缺 JSON fail-closed / 扫描面污染拦截与反向对照 / 判据文本与阈值常量同源）\n'
+
+# ---------------------------------------------- TC-G-5（TG-5）：排除正则空分支守卫（唯一构造点 + 断言）
+# 判据 = coverage_ignore_regex()（@@唯一构造点）。危险形态：正则含**空分支**（前导/末位/连续 '|'）
+# ⇒ 匹配**空串** ⇒ `--ignore-filename-regex` 排除**全部**文件 ⇒ 覆盖率**假绿**。
+# 旧实现 `tr '\n' '|' | sed 's/|*$//'` **只治末位**；本组用**反向对照**证明新守卫非恒真。
+CASE="TC-G-5"
+printf '\n===== %s：排除正则空分支守卫（前导/末位/连续 | ⇒ fail-closed；旧实现同输入会漏）=====\n' "$CASE"
+reset_worktree
+g5fn="${TMP_BASE}/g5fn.sh"
+sed -n '/^coverage_ignore_regex() {/,/^}/p' "$WT/scripts/gate.sh" >"$g5fn"
+printf '        判据函数行数=%s（提取自 gate.sh）\n' "$(wc -l <"$g5fn" | tr -d '[:space:]')"
+assert_eq "1" "$(grep -c '^coverage_ignore_regex() {' "$WT/scripts/gate.sh")" "TG-5 构造点唯一（定义恰 1 处）"
+assert_eq "1" "$(grep -c 'regex="\$(coverage_ignore_regex)"' "$WT/scripts/gate.sh")" "TG-5 调用点唯一（恰 1 处）"
+if grep -A2 'regex="\$(coverage_ignore_regex)"' "$WT/scripts/gate.sh" | grep -q 'fail-closed'; then
+  ok "$CASE 调用点对构造失败 fail-closed 阻断（不落入「空集」分支继续）"
+else
+  ko "$CASE 调用点未阻断构造失败（可能把假绿当通过）"
+fi
+g5_run() { # $1=清单内容 → 打印 "RC=<n>" 与判据输出
+  local d out
+  d="$(mktemp -d "${TMP_BASE}/g5.XXXXXX")"
+  printf '%s' "$1" >"${d}/coverage-ignore.txt"
+  out="$(bash -c 'SCRIPT_DIR="$1"; . "$2"; coverage_ignore_regex; printf "%s" "RC=$?"' _ "$d" "$g5fn" 2>&1)"
+  rm -rf "$d"
+  printf '%s\n' "$out"
+}
+g5_rc() { printf '%s\n' "$1" | sed -n 's/.*RC=//p' | tail -1; }
+g5_old() { # 旧实现（tr+sed 只治末位）—— 用于反向对照
+  local d
+  d="$(mktemp -d "${TMP_BASE}/g5old.XXXXXX")"
+  printf '%s' "$1" >"${d}/l.txt"
+  grep -v '^[[:space:]]*#' "${d}/l.txt" | grep -v '^[[:space:]]*$' | tr '\n' '|' | sed -e 's/|*$//'
+  rm -rf "$d"
+}
+# (i) 真实清单：新构造点必须与旧实现**逐字一致**（合法输入无行为变更）+ 无末位/前导空分支
+# 注意：必须喂**清单原文**（不能先 tr 成单行——单行内含 '|' 本身即空分支 ⇒ 会被正确拒绝）
+g5_real="$(g5_run "$(cat "$WT/scripts/coverage-ignore.txt")")"
+g5_expect="$(g5_old "$(cat "$WT/scripts/coverage-ignore.txt")")"
+assert_eq "0" "$(g5_rc "$g5_real")" "TG-5 (i) 真实清单构造 rc=0"
+assert_eq "$g5_expect" "$(printf '%s' "$g5_real" | sed 's/RC=.*//' | sed -e 's/[[:space:]]*$//')" "TG-5 (i) 真实清单：新构造点与旧实现逐字一致（无行为变更）"
+case "$g5_expect" in '|'*|*'|'|*'||'*) ko "TG-5 (i) 真实清单正则含空分支（${g5_expect}）" ;; *) ok "TG-5 (i) 真实清单正则无前导/末位/连续空分支（判据非恒真：旧实现会漏这些）" ;; esac
+# (ii) 行首 '|' ⇒ fail-closed（旧实现放出 |foo/|/keep/ ⇒ 空分支泄漏）
+g5_a="$(g5_run '|foo/
+/keep/
+')"
+if [ "$(g5_rc "$g5_a")" = "1" ] && printf '%s' "$g5_a" | grep -q '空分支'; then
+  ok "$CASE (ii) 行首 '|' ⇒ fail-closed rc=1 且打印「空分支」"
+else
+  ko "$CASE (ii) 行首 '|' 未被拦截（rc=$(g5_rc "$g5_a")）"
+fi
+g5_old_a="$(g5_old '|foo/
+/keep/
+')"
+case "$g5_old_a" in '|'*) ok "$CASE (ii) 反向对照：旧实现同一输入仍放出 [$g5_old_a]（含空分支）⇒ 新守卫非恒真、确有增益" ;; *) ko "$CASE (ii) 反向对照失败：旧实现在该输入上竟无空分支" ;; esac
+# (iii) 行内尾部 '|' + 后续行 ⇒ 连续空分支 ⇒ fail-closed
+g5_b="$(g5_run '/a|
+/b/
+')"
+if [ "$(g5_rc "$g5_b")" = "1" ] && printf '%s' "$g5_b" | grep -q '空分支'; then
+  ok "$CASE (iii) 行内尾部 '|' + 后续行 ⇒ 连续空分支 ⇒ fail-closed rc=1"
+else
+  ko "$CASE (iii) 连续空分支未被拦截（rc=$(g5_rc "$g5_b")）"
+fi
+# (iv) 末位 '|' 单独成行 ⇒ fail-closed（旧实现会「静默吞掉」该 '|'）
+g5_c="$(g5_run '/a/
+|
+')"
+if [ "$(g5_rc "$g5_c")" = "1" ]; then
+  ok "$CASE (iv) 末位单独 '|' 行 ⇒ fail-closed rc=1（不静默吞掉用户输入）"
+else
+  ko "$CASE (iv) 末位单独 '|' 行未被拦截（rc=$(g5_rc "$g5_c")）"
+fi
+# (v) 全空/注释 ⇒ 空集 rc=0（边界保留：调用方按「不传该参数」处理）+ 反向对照：旧实现同样为空
+g5_d="$(g5_run '# 注释
+
+   -- 这里不是注释
+')"
+assert_eq "0" "$(g5_rc "$g5_d")" "TG-5 (v) 全空/注释 ⇒ rc=0（空集边界保留）"
+if printf '%s' "$g5_d" | sed 's/RC=.*//' | grep -q '/'; then
+  ko "TG-5 (v) 注释行被误当正则收入"
+else
+  ok "$CASE (v) 注释/空行未收入正则（与 Issue #4 §4.4 一致）"
+fi
+reset_worktree
+assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-5 组结束后本仓工作区仍无改动"
+printf '用例：TC-G-5（Issue #69 TG-5 排除正则空分支守卫：构造点/调用点唯一 + 调用点 fail-closed + 真实清单与旧实现逐字一致 + 行首/行内尾部/末位空分支三类 fail-closed + 旧实现反向对照证明非恒真 + 空集边界保留）\n'
+
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi

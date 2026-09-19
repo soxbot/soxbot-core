@@ -28,6 +28,7 @@
 | [roles.md](agents/roles.md) | Sub-Agent 角色定义、模型配置、权限边界、升级（上报）协议 |
 | [issue-guide.md](agents/issue-guide.md) | Issue 分类判定、必填章节、Epic/Feature/Bug 模板、图表规范、评审报告格式 |
 | [testing-gates.md](agents/testing-gates.md) | 验收测试门禁清单、单测覆盖率要求、验收品质维度与 A/B/C/D 评分、扣分机制 |
+| [gate-judgment-audit.md](agents/gate-judgment-audit.md) | **门禁判定提取面审计表**（Issue #69/TG-1b）：九族 F1–F9 判定语义与正则、四项自证证据、差异登记、§4.6 空边界结论 |
 | [task-tracking.md](agents/task-tracking.md) | `docs/tasks/issue-{ID}.md` 结构、状态机、依赖与并行度规则 |
 | [git-conventions.md](agents/git-conventions.md) | 分支、Commit、PR、Merge、版本号与 Tag 规则 |
 

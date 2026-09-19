@@ -96,10 +96,10 @@ is_sensitive() {
     case "${pat}" in
     */)
       # 前缀匹配：`proto/` ⇒ `proto/*`
-      case "${path}" in ${pat}*) return 0 ;; esac
+      case "${path}" in "${pat}"*) return 0 ;; esac
       ;;
     *'*'*)
-      case "${path}" in ${pat}) return 0 ;; esac
+      case "${path}" in "${pat}") return 0 ;; esac
       ;;
     *)
       [ "${path}" = "${pat}" ] && return 0
