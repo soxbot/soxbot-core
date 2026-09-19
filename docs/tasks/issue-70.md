@@ -1,11 +1,12 @@
 # Issue #70 — chore(process): 流程双轨化——轻轨（日常）+ 发布门（部署前）
 
 - 类型：chore
-- 状态：in_progress
+- 状态：done
 - 分支：chore/70-process-dual-track
 - GitHub Issue：https://github.com/soxbot/soxbot-core/issues/70
 - 设计文档：见 Issue 正文（§4 设计）+ Issue 评论「不可逆面清单」
-- 版本：未发布（本 Issue 不打 tag）
+- 版本：未打 tag（本 Issue 为流程改造，非发布批次）
+- 合并：4ff013a（`main`，--no-ff 合并 chore/70-process-dual-track，分支已删除）
 - 评级：-（A/B/C/D）
 - 评分：100/100
 

@@ -22,6 +22,8 @@
 | 2026-09-19 | c6a88f0 | 负例断言改指条款新载体（内容未变） | locale-robust | 绿 |
 | 2026-09-19 | 0641a1f | testing-gates §6 补关键词落点 | standard | 绿 |
 | 2026-09-19 | dc77e92 | workflow 精简至 198 行 | standard | 绿 |
+| 2026-09-19 | a867b61 | 发现项引用 #71/#72 | standard | 绿 |
+| 2026-09-19 | 4ff013a | 合并到 main（--no-ff），分支已删除 | standard, drift | 绿 |
 
 > **说明（避免与 Issue 台账双记）**：Issue #70 的提交同时出现在本流水账与 `issue-70.md`：
 > 本表是 **commit 粒度**的轻轨记账（受影响门禁 + 结果），`issue-70.md` 是 **AC/TC/门禁**粒度的 Issue 台账。
