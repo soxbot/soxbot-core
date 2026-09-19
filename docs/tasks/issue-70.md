@@ -1,0 +1,112 @@
+# Issue #70 — chore(process): 流程双轨化——轻轨（日常）+ 发布门（部署前）
+
+- 类型：chore
+- 状态：in_progress
+- 分支：chore/70-process-dual-track
+- GitHub Issue：https://github.com/soxbot/soxbot-core/issues/70
+- 设计文档：见 Issue 正文（§4 设计）+ Issue 评论「不可逆面清单」
+- 版本：未发布（本 Issue 不打 tag）
+- 评级：-（A/B/C/D）
+- 评分：100/100
+
+## 1. 目标与 AC 摘要
+
+| AC | 描述 | 状态 |
+|----|------|------|
+| AC-1 | `classify-change.sh` 输出受影响门禁与轨道判定，不可逆面必判"需契约检查" | todo |
+| AC-2 | 不可逆面清单只定义在脚本常量，可 `--print-sensitive` 打印 | todo |
+| AC-3 | `check-contract-compat.sh` 二值判定（无改动 rc=0 / 破坏性 diff rc≠0） | todo |
+| AC-4 | `release-gate.sh` 串联全量门禁，失败 rc≠0；支持 `--dry-run` | todo |
+| AC-5 | `workflow.md` 双轨重写，≤ 200 行，项目专属路径零命中 | todo |
+| AC-6 | 教训落 `appendix/lessons.md`、`appendix/tuning.md`，正文只留指针 | todo |
+| AC-7 | `testing-gates.md` 轨道列 + 覆盖率两档 + 判定命令列 | todo |
+| AC-8 | `roles.md` 角色按轨道挂载，轻轨默认 0 子代理 | todo |
+| AC-9 | `issue-guide.md` 教训迁出、报告骨架合并为一套 | todo |
+| AC-10 | `task-tracking.md` 弱化为 `fastlane.md` + `release-{版本}.md` | todo |
+| AC-11 | 项目 `AGENTS.md` R4 改写 + 双轨登记 | todo |
+| AC-12 | `standard-map.txt` 更新，sync 后 drift rc=0 | todo |
+| AC-13 | 自举验证记录 | todo |
+
+## 2. 依赖图
+
+```mermaid
+flowchart LR
+    T1["T1 classify-change"] --> T2["T2 contract-compat"]
+    T2 --> T3["T3 release-gate"]
+    T1 --> T4["T4 workflow 双轨"]
+    T4 --> T5["T5 appendix"]
+    T4 --> T6["T6 testing-gates"]
+    T3 --> T6
+    T5 --> T7["T7 roles/issue-guide/task-tracking"]
+    T4 --> T8["T8 项目 AGENTS.md"]
+    T4 --> T9["T9 map + sync + drift"]
+    T5 --> T9
+    T6 --> T9
+    T7 --> T9
+    T8 --> T9
+```
+
+## 3. 任务清单
+
+| Task | 内容 | 依赖 | 状态 | 负责人 | 分支/提交 | 产出 | 备注 |
+|------|------|------|------|--------|-----------|------|------|
+| T1 | `classify-change.sh`（不可逆面常量 + `--self-test` + `--print-sensitive`） | - | todo | 主 Agent | | scripts/classify-change.sh | |
+| T2 | `check-contract-compat.sh`（proto 字段号机械扫描 + 兼容说明检查 + conformance 回放） | T1 | todo | 主 Agent | | scripts/check-contract-compat.sh | |
+| T3 | `release-gate.sh`（串全量门禁 + `--dry-run` + `--inject-fail`） | T1,T2 | todo | 主 Agent | | scripts/release-gate.sh | |
+| T4 | `workflow.md` 双轨重写（≤200 行） | T1 | todo | 主 Agent | | docs/agents/templates/workflow.md | |
+| T5 | `appendix/lessons.md` + `appendix/tuning.md` | T4 | todo | 主 Agent | | docs/agents/templates/appendix/*.md | |
+| T6 | `testing-gates.md`（轨道列 + 覆盖率两档 + 判定命令列） | T3,T4 | todo | 主 Agent | | docs/agents/templates/testing-gates.md | |
+| T7 | `roles.md` + `issue-guide.md` + `task-tracking.md` | T5 | todo | 主 Agent | | 同上三文件 | |
+| T8 | 项目 `AGENTS.md` R4 改写 + 双轨登记 | T4 | todo | 主 Agent | | AGENTS.md | |
+| T9 | `standard-map.txt` + sync + drift + `gate standard` | T4-T8 | todo | 主 Agent | | scripts/standard-map.txt | |
+
+## 4. AC ↔ 测试用例 ↔ 任务 映射
+
+| AC | TC | 门禁类型 | 实现任务 | 状态 | 证据 |
+|----|----|----------|----------|------|------|
+| AC-1 | TC-AC1-1 | 单元（脚本自检） | T1 | todo | |
+| AC-2 | TC-AC2-1 | 静态断言 | T1 | todo | |
+| AC-3 | TC-AC3-1 | 单元（脚本自检） | T2 | todo | |
+| AC-4 | TC-AC4-1 | 功能（门禁编排） | T3 | todo | |
+| AC-5 | TC-AC5-1 | 静态断言 | T4 | todo | |
+| AC-6 | TC-AC5-1 | 静态断言（同 TC） | T5 | todo | |
+| AC-7 | TC-AC7-1 | 静态断言 | T6 | todo | |
+| AC-8 | TC-AC8-1 | 静态断言 | T7 | todo | |
+| AC-9 | TC-AC9-1 | 静态断言 | T7 | todo | |
+| AC-10 | TC-AC10-1 | 静态断言 | T7 | todo | |
+| AC-11 | TC-AC11-1 | 静态断言 | T8 | todo | |
+| AC-12 | TC-AC12-1 | 集成（标准同步闭环） | T9 | todo | |
+| AC-13 | TC-AC13-1 | 端到端（自举） | T9 | todo | |
+
+## 5. 门禁执行记录
+
+| 时间 | 门禁 | 命令 | 结果 | 覆盖率 | 执行人 |
+|------|------|------|------|--------|--------|
+| | 单元测试 | `gate.sh unit` | todo | | 主 Agent |
+| | 标准同步 | `gate.sh standard` | todo | | 主 Agent |
+| | locale 一致性 | `gate.sh locale-robust` | todo | | 主 Agent |
+| | 契约兼容 | `check-contract-compat.sh` | todo | | 主 Agent |
+| | 全量 | `gate.sh all` | todo | | 主 Agent |
+
+## 6. 评审与验收记录
+
+| 阶段 | 执行人 | 结论 | 链接 |
+| ------ | -------- | ------ | ------ |
+| S2 issue-reviewer（glm-5.3） | — | 本 Issue 为双轨模型试点，按新模型**不强制** S2（理由：无产品代码改动，AC 全部机械可判） | |
+| S3 业主批准 | 业主 | 已批准（会话内「开始实现」） | https://github.com/soxbot/soxbot-core/issues/70 |
+| S6 验收测试 | 待定 | 评级：- | |
+| S7 PR 评审 | 待定 | | |
+
+> 说明：本 Issue 是**最后一个在旧模型下立案**、但**按新模型执行**的 Issue（自举）。其「不强制 S2」本身即为新模型条款的首次行使，已在 Issue 评论留痕。
+
+## 7. 评分台账
+
+| 时间 | 阶段 | 事由 | 扣分 | 记录人 |
+|------|------|------|------|--------|
+| — | — | 无扣分事件 | 0 | 主 Agent |
+
+## 8. 变更日志
+
+| 时间 | 变更 | 原因 |
+|------|------|------|
+| 2026-09-19 | 创建任务文档（S4） | Issue #70 立案 |
