@@ -101,6 +101,10 @@ flowchart LR
 | 2026-09-19 | locale 门禁 | `gate.sh locale-robust` | rc=0（violations=0，18 脚本） | n/a | 主 Agent |
 | 2026-09-19 | 契约兼容 | `check-contract-compat.sh` | rc=0 | n/a | 主 Agent |
 | 2026-09-19 | 发布门 | `release-gate.sh --inject-fail --skip-negative` | rc=1（failed=3 ⇒ 阻塞正确） | n/a | 主 Agent |
+| 2026-09-19 | 发布门判定矩阵 | `bash scripts/release-gate.sh --self-test` | rc=0（5/5） | n/a | 主 Agent |
+| 2026-09-19 | 契约兼容（真实） | `bash scripts/check-contract-compat.sh` | rc=0 | n/a | 主 Agent |
+| 2026-09-19 | 全量 TC 回放 | `bash scripts/negative-tests.sh` | **failed=18**（基线 20）——详见 §9 | n/a | 主 Agent |
+| 2026-09-19 | 标准同步 | `bash scripts/sync-standard.sh` + `check-standard-drift.sh` | rc=0（15 文件一致） | n/a | 主 Agent |
 
 ## 6. 评审与验收记录
 
@@ -124,3 +128,63 @@ flowchart LR
 | 时间 | 变更 | 原因 |
 |------|------|------|
 | 2026-09-19 | 创建任务文档（S4） | Issue #70 立案 |
+| 2026-09-19 | T1~T9 完成 + 台账填写 | 见 §3 / §4 |
+| 2026-09-19 | 发现并收口 9 例新增 TC 失败 | 见 §9 / §10 |
+
+## 9. 自举验证记录（AC-13）
+
+本 Issue 是**最后一个在旧模型下立案、按新模型执行**的 Issue（试点）。实际走过的轨道：
+
+| 步骤 | 命令 | 结果 |
+| --- | --- | --- |
+| 1 变更分级 | `bash scripts/classify-change.sh` | `contract_check=1`（触及 `docs/agents/**` 不可逆面） |
+| 2 契约兼容 | `bash scripts/check-contract-compat.sh` | rc=0（治理类不可逆面 ⇒ 无需兼容说明） |
+| 3 受影响门禁 | `bash scripts/gate.sh locale-robust` / `ci-check` / `standard` | 均 rc=0 |
+| 4 全量门禁 | `bash scripts/gate.sh all` | `passed=6 failed=0 not_implemented=3`（同改动前，无回归） |
+| 5 标准同步 | `sync-standard.sh` → `check-standard-drift.sh` | rc=0（15 文件一致） |
+| 6 全量 TC 回放 | `bash scripts/negative-tests.sh` | **failed=18**（基线 20 ⇒ 无新增，并修好 2 例） |
+| 7 发布门（干跑） | `bash scripts/release-gate.sh --dry-run` | rc=0（**未打 tag、未发布**） |
+
+**自举结论**：「轻轨 + 发布门干跑」在本 Issue 上跑通；**未打 tag，故不算发布**。
+
+### 9.1 基线对照（关键诚实结论）
+
+为判定“失败究竟是本次引入还是既有”，在改动前提交 `a3d08c6` 上开了临时 worktree 跑同一套回放：
+
+| 版本 | passed | failed |
+| --- | --- | --- |
+| 基线 `a3d08c6`（改动前） | 142 | **20**（既有红） |
+| 本分支 | **144** | **18** |
+
+**逐例对照**：本分支的 18 例 = 基线 20 例 **减去** `TC-X-7`/`TC-X-8`（本次一并修好），
+**无任何新增失败**。中途曾引入 9 例（TC-13-4/5、TC-F-4/5、TC-B-4、TC-N-1/2、TC-S-1/2），
+已逐例定位并收口（见 §10.2），未采用“改期望值”的做法。
+
+## 10. 发现（Finding，均**不在本 Issue 范围内**，不在本 Issue 内夹带）
+
+### 10.1 既有红：全量 TC 回放 18 例失败（**未跟踪**）
+
+**事实**：`scripts/negative-tests.sh` 在 `main` 上**本为红**（改动前即 20 例）；本次降至 18 例。
+
+**分组**：`TC-8-*`（4）/ `TC-14-*`（4）/ `TC-17-*`（4）/ `TC-23-2` / `TC-26-3` / `TC-W-2~5`（4）。
+
+**影响（严重）**：发布门的第 4 步（全量 TC 回放）**当前无法转绿** ⇒ **发布门永远不能通过**。
+这是本 Issue 暴露出的、比双轨化本身更优先的问题。
+
+**已核**：开放 Issue `#63` / `#65` / `#69` 正文**均未提及**这 18 例中的任何一个 ⇒ **属未跟踪的孤儿失败**。
+
+**建议**（待业主拍板）：单独立案收口；若业主认为其中部分属噪声，应先改门禁语义并同提交登记理由，
+**不得以“反正早就红了”为由持续忽略**。
+
+### 10.2 本次引入并已收口的 9 例（记录根因，供同类改动参考）
+
+根因两类：
+
+1. **逐字契约串丢失**（TC-13-4/TC-13-5）：`workflow.md` §9 重写时未保留 Issue #13 的逐字串。
+   处置：**恢复逐字串**（不改断言——断言承载真实契约）。
+2. **条款正文迁移后断言未跟随**（TC-F-4/5、TC-B-4、TC-N-1/2、TC-S-1/2）：
+   断言仍指向 `workflow.md`，而条款已下沉到 `appendix/`。
+   处置：**改指新载体**，并在测试注释中登记「原载体 → 新载体」；关键词清单与 fail-closed 自证**不放松**。
+
+**教训**：“把内容从 A 移到 B”**不是**纯重构——它会打断所有指向 A 的断言。
+移前应先列出引用面（`grep` 断言文件），移后逐条跟随。
