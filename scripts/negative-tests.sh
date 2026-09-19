@@ -3973,9 +3973,12 @@ g1_cls_u="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-5 未归�
 g1_cls_c="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-3 C违规=\([0-9][0-9]*\)（须 0）$/\1/p' | head -n 1)"
 # ★S7 Finding #1 加固：K6 **覆盖项集合**必须与审计表 §4.1 登记集合**逐项相等**
 #   （否则「往 K6 加一条即把 C-VIOLATION 洗成规格」是一条**无机器问责的单向通道**）
-g1_ovr_script="$(bash "${G1_AUD}" --classify-override 2>/dev/null | LC_ALL=C grep -v '^JUDGMENT ' | LC_ALL=C grep . | LC_ALL=C sort -u | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
-g1_ovr_doc="$(LC_ALL=C sed -n 's/^| `\([^`]*\)` | .*$/\1/p' "${G1_DOC}" | LC_ALL=C grep -E '^-?[a-z-]+\.sh:' | LC_ALL=C sort -u | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
-g1_ovr_n="$(printf '%s\n' "${g1_ovr_script}" | LC_ALL=C wc -w | tr -d ' ')"
+g1_ovr_s_list="$(bash "${G1_AUD}" --classify-override 2>/dev/null | LC_ALL=C grep -v '^JUDGMENT ' | LC_ALL=C grep . | LC_ALL=C sort -u)"
+g1_ovr_d_list="$(LC_ALL=C sed -n 's/^| `\([^`]*\)` | .*$/\1/p' "${G1_DOC}" | LC_ALL=C grep -E '^-?[a-z-]+\.sh:' | LC_ALL=C sort -u)"
+g1_ovr_n="$(printf '%s\n' "${g1_ovr_s_list}" | LC_ALL=C grep -c . || true)"
+g1_ovr_dn="$(printf '%s\n' "${g1_ovr_d_list}" | LC_ALL=C grep -c . || true)"
+g1_ovr_script="$(printf '%s\n' "${g1_ovr_s_list}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_ovr_doc="$(printf '%s\n' "${g1_ovr_d_list}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
 # 非恒真控制：抽取器对**合成文档行**必须读出 999/888/777 + 逐族 F1=111 + §4① 222/333/4
 g1_probe="${G1_T}/doc-probe.md"
 printf '| 现测规模 | **文件 999 个**｜族计数合计 **888**｜**并集 N = 777**（重叠 46 行） |\n| **F1** | x | y | **111** |\n| **①** | z | 旧面 **222** ／ 定稿面 **333** ／ **差 = 4** ✅ |\n' >"${g1_probe}"
@@ -3995,7 +3998,8 @@ if [ -n "${g1_n_doc}" ] && [ -n "${g1_n_live}" ] && [ "${g1_n_doc}" = "${g1_n_li
   [ -n "${g1_face_doc}" ] && [ "${g1_face_doc}" = "${g1_face_live}" ] &&
   [ "${g1_ev1}" -ge 1 ] && [ "${g1_ev2}" -ge 1 ] && [ "${g1_ev3}" -ge 1 ] && [ "${g1_ev4_rc}" -eq 0 ] &&
   [ "${g1_cls_rc}" -eq 0 ] && [ "${g1_cls_u}" = "0" ] && [ "${g1_cls_c}" = "0" ] &&
-  [ "${g1_ovr_n}" -ge 1 ] && [ -n "${g1_ovr_script}" ] && [ "${g1_ovr_script}" = "${g1_ovr_doc}" ] &&
+  [ "${g1_ovr_n}" -ge 1 ] && [ "${g1_ovr_n}" = "${g1_ovr_dn}" ] &&
+  [ -n "${g1_ovr_script}" ] && [ "${g1_ovr_script}" = "${g1_ovr_doc}" ] &&
   [ "${g1_p_n}" = "777" ] && [ "${g1_p_f}" = "999" ] && [ "${g1_p_s}" = "888" ] &&
   [ "${g1_p_fams}" = "F1=111" ] && [ "${g1_p_face}" = "222 333 4" ]; then
   ok "${CASE}：**审计表与脚本逐项同源** —— N=${g1_n_doc}、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc}、**逐族 [${g1_fams_doc}]**、§4① [${g1_face_doc}] **全部一致**；四项证据齐（①②③ 均在输出、④ --canary rc=0）；★**「--classify」限定子空间（裁定丙 ③⑤）rc=0**（未归类=${g1_cls_u}、C违规=${g1_cls_c}）且**已接入本断言 ⇒ 再不会静默腐烂**；★**K6 覆盖项集合与审计表 §4.1 逐项相等**（${g1_ovr_n} 条）⇒ 「登记覆盖启发式」这条**单向通道已被机器问责**（新增覆盖而未登记即红）；抽取器合成对照 777/999/888/F1=111/222 333 4 通过 ⇒ 比较**非恒真**"
