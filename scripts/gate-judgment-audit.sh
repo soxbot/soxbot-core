@@ -107,6 +107,24 @@ forms_face() {
   return 0
 }
 
+# --forms-loose：用 **D-5 过宽原判据**（FR_LOOSE）分类 stdin（A|-）+ SUMMARY
+#   用途：① 诊断「收紧前排除了哪些行」 ② 供 TC-G-2 ③ 做**两侧都走仓内分类器**的成对对照
+#   （同时使 FR_LOOSE 成为**被真正使用**的常量，消除 SC2034）
+forms_loose() {
+  local line a=0 n=0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    if [[ ${line} =~ ${FR_LOOSE} ]]; then
+      printf 'A\n'
+      a=$((a + 1))
+    else
+      printf -- '-\n'
+      n=$((n + 1))
+    fi
+  done
+  printf 'JUDGMENT FORMS-LOOSE SUMMARY  a=%s neither=%s rc=0\n' "${a}" "${n}"
+  return 0
+}
+
 # --forms-stdin：stdin 每行 ⇒ 一行分类（A|B|-）+ SUMMARY（供测试做逐条/成对断言）
 forms_stdin() {
   local line a=0 b=0 n=0
@@ -151,6 +169,7 @@ usage() {
   scripts/gate-judgment-audit.sh --canary   证据 ④ 金丝雀反向探针（临时目录，跑完即删）
   scripts/gate-judgment-audit.sh --forms    A/B 形态分类（**A 类清单唯一来源**）：逐行 `file:line:A|B` + SUMMARY
   scripts/gate-judgment-audit.sh --forms-stdin   stdin 每行 ⇒ 一行分类（A|B|-）+ SUMMARY（供逐条/成对断言）
+  scripts/gate-judgment-audit.sh --forms-loose   stdin 每行 ⇒ 用 **D-5 过宽原判据**分类（A|-）+ SUMMARY（成对对照/诊断）
 USAGE
 }
 
@@ -286,8 +305,30 @@ CANARY_OUT
 # 把每个「数字比较处」归入 K/C 类，并断言：
 #   ⑤ 未归类 == 0（反恒真，§5.12.1）   ③ C 类行内无字面量数值比较 == 0（AC-3①）
 # ★安全：awk 一律经 run-with-timeout.sh 包裹（移植期曾因 RSTART/RLENGTH 全局覆盖致无限循环）。
+# ── K6 登记表：**契约常量**（格式 `<basename>|<变量>|<op>|<字面量>`，';' 分隔）──────────
+#  登记 = 声明「该比较是**规格**，不是"仓库计数与被比较的裸数值"」。每条须能回答「为何是规格」。
+#  既有 17 条（§5.17 登记，理由见 docs/tasks/issue-69.md §5.1）：check-phasing-consistency.sh 的
+#   c1_tri/c1_m1/c5_m1a/c6d_note（判据文本）；negative-tests.sh 的 n18/NL_OUT/NL_LINES/f17/N53_I/
+#   N59_WF_TOTAL/N59_AG_TOTAL/h1/rc13_2b（负例期望）；run-with-timeout.sh 的 grace；sync-standard.sh 的 D；
+#   run-epic7-acs.sh 的 c。
+#  ★S6 验收缺陷 A 后补 15 条（均为**负例期望规格**或**性能规格**，非仓库规模断言）：
+#   negative-tests.sh|N65_DT|le|5        性能规格：TC-65-4「完整副本 + 行序判定」≤5s（退化为二次即红）
+#   negative-tests.sh|G2_LOOSE_HITS|ge|2 D-5 成对对照规格：**过宽原判据**在同一反向集上须命中 ≥2 行
+#   negative-tests.sh|g11_hit|eq|17      金丝雀夹具规格：17 类判定构造须各就各位
+#   negative-tests.sh|g11_d1|eq|1        ↑ D1（行首 test）在 canary 中命中恰 1 次
+#   negative-tests.sh|g11_d2|eq|1        ↑ D2（`(( ))` 条件）命中恰 1 次
+#   negative-tests.sh|g11_d3|eq|1        ↑ D3（行首 until）命中恰 1 次
+#   negative-tests.sh|g11_s1|eq|1        夹具源行规格：D1 行首形态在夹具源中**恰 1 行**（防形态被改走样）
+#   negative-tests.sh|g11_s2|eq|1        ↑ D2；negative-tests.sh|g11_s3|eq|1  ↑ D3
+#   negative-tests.sh|g3_files|ge|2      非真空规格：活的扫描面至少 2 个 *.sh（否则派生断言恒真）
+#   negative-tests.sh|g3_init|eq|1       代码结构规格：CHECKED 初值常量赋值恰 1 处
+#   negative-tests.sh|g3_step|eq|1       ↑ 累加式恰 1 处；negative-tests.sh|g3_hard|eq|1 ↑ 硬编码恰 1 处（仅初值）
+#   negative-tests.sh|g3_face|eq|1       ↑ 扫描面为"活 find"恰 1 处
+#   negative-tests.sh|g8_hit_pb|eq|1     判别力规格：合成 `*.pb.rs` 须被排除模式命中（`*.rs` 不得命中）
+#
+#  ★登记优先于启发式：显式登记可覆盖 C 启发式误判（被数对象是夹具/字面量而非仓库规模时）。
 classify_k6() {
-  printf '%s' 'check-phasing-consistency.sh|c1_tri|eq|3;check-phasing-consistency.sh|c1_m1|eq|1;check-phasing-consistency.sh|c5_m1a|ge|2;check-phasing-consistency.sh|c6d_note|eq|1;negative-tests.sh|n18|ge|2;negative-tests.sh|NL_OUT|eq|2;negative-tests.sh|NL_LINES|eq|1;negative-tests.sh|f17|eq|1;negative-tests.sh|N53_I|lt|4;negative-tests.sh|N59_WF_TOTAL|lt|3;negative-tests.sh|N59_AG_TOTAL|ne|0;negative-tests.sh|h1|eq|1;negative-tests.sh|rc13_2b|eq|7;run-with-timeout.sh|grace|lt|2;sync-standard.sh|D|gt|1;run-epic7-acs.sh|c|le|1'
+  printf '%s' 'check-phasing-consistency.sh|c1_tri|eq|3;check-phasing-consistency.sh|c1_m1|eq|1;check-phasing-consistency.sh|c5_m1a|ge|2;check-phasing-consistency.sh|c6d_note|eq|1;negative-tests.sh|n18|ge|2;negative-tests.sh|NL_OUT|eq|2;negative-tests.sh|NL_LINES|eq|1;negative-tests.sh|f17|eq|1;negative-tests.sh|N53_I|lt|4;negative-tests.sh|N59_WF_TOTAL|lt|3;negative-tests.sh|N59_AG_TOTAL|ne|0;negative-tests.sh|h1|eq|1;negative-tests.sh|rc13_2b|eq|7;run-with-timeout.sh|grace|lt|2;sync-standard.sh|D|gt|1;run-epic7-acs.sh|c|le|1;negative-tests.sh|N65_DT|le|5;negative-tests.sh|G2_LOOSE_HITS|ge|2;negative-tests.sh|g11_hit|eq|17;negative-tests.sh|g11_d1|eq|1;negative-tests.sh|g11_d2|eq|1;negative-tests.sh|g11_d3|eq|1;negative-tests.sh|g11_s1|eq|1;negative-tests.sh|g11_s2|eq|1;negative-tests.sh|g11_s3|eq|1;negative-tests.sh|g3_files|ge|2;negative-tests.sh|g3_init|eq|1;negative-tests.sh|g3_step|eq|1;negative-tests.sh|g3_hard|eq|1;negative-tests.sh|g3_face|eq|1;negative-tests.sh|g8_hit_pb|eq|1'
 }
 
 classify_awk() {
@@ -312,6 +353,9 @@ FNR == NR {
     rhs = substr($0, RSTART + RLENGTH)
     if (rhs ~ /(git ls-files|ls |find |grep -c|grep -o|wc -l|wc -c|git rev-parse|git worktree|cargo |shellcheck )/ &&
         rhs ~ /(crates\/|docs\/|scripts\/|AGENTS\.md|ls-files)/) C[m] = 1
+    # ★K4 派生（S6 缺陷 A 修法）：**裸赋 0/1** 的变量即布尔标志 —— 消除对"标志名白名单"的依赖，
+    #   而白名单正是本模式静默腐烂的结构性根因（每加一个 flag 都要手工登记）。
+    if (rhs ~ /^[ \t]*[01][ \t]*(#.*)?$/) BOOL[m] = 1
   }
   next
 }
@@ -331,20 +375,28 @@ FNR == NR {
       var = substr(p, RSTART, RLENGTH); sub(/^\$\{?/, "", var)
       p = substr(p, RSTART + RLENGTH)
     }
+    # 位置参数（${3} / $1）也参与判定：命名成 argvN，使其可被归类（S6 缺陷 A 修法）
+    if (var == "(无名)" && pre ~ /\$\{?[0-9]/) {
+      match(pre, /\$\{?[0-9]+/); var = substr(pre, RSTART, RLENGTH)
+      gsub(/[${}]/, "", var); var = "argv" var
+    }
     v = tolower(var)
-    if (C[var]) {
+    # ★K6（显式登记）**优先于**一切启发式（含 C 判定）：规格声明可覆盖启发式误报。
+    #   例：`g11_s1 -eq 1`、`g8_hit_pb -eq 1` 被 C 启发式误判（其被数对象是夹具/字面量，非仓库规模）。
+    if ((base SUBSEP var SUBSEP op SUBSEP lit) in K6) cls = "K6"
+    else if (C[var]) {
       cls = ((op == "ge" && lit == 1) || (op == "gt" && lit == 0) ||
              (op == "ne" && lit == 0) || (op == "eq" && lit == 0)) ? "C-guard" : "C-VIOLATION"
     }
     else if (lit == 124 || lit == 126 || lit == 127 || lit == 141) cls = "K1b"
     else if (v ~ /(^|_)(rc|ret|status|code|fail|ok|bad|err)/ && (lit == 0 || lit == 1 || lit == 2)) cls = "K1"
+    else if ((BOOL[var] || v ~ /^argv[0-9]+$/) && (op == "eq" || op == "ne") && (lit == 0 || lit == 1)) cls = "K4"
     else if (v ~ /(^has_|_ok$|ok$|_seen$|_used$|_only$|^dry$|^scan_only$|^run_negcase$|^uninstall$|^list_orphans$|^self_excluded$|^with_sync$|^agree$|^res$|^nightly$|^has_todo$|^has_allow$|^n59_ag_exist$|allok$|^hit$|^manifest_missing$|^n57_d_is_wt$)/ &&
              (op == "eq" || op == "ne") && lit == 1) cls = "K4"
     else if (var == "(无名)" && (op == "lt" || op == "le" || op == "ge" || op == "gt") && lit >= 2) cls = "K2p"
     else if (v ~ /^(i|j|k|n|idx|__i)$/ && (op == "le" || op == "lt" || op == "ge" || op == "gt")) cls = "K5"
     else if ((op == "eq" && lit == 0) || (op == "ne" && lit == 0) || (op == "gt" && lit == 0) ||
              (op == "ge" && lit == 1) || (op == "lt" && lit == 1)) cls = "K2"
-    else if ((base SUBSEP var SUBSEP op SUBSEP lit) in K6) cls = "K6"
     else cls = "UNCLASSIFIED"
     printf "%s:%d:%s:-%s %d:%s\n", FILENAME, FNR, var, op, lit, cls
     rest = substr(rest, os + ol)      # ★用保存的偏移推进，不得用被覆盖后的 RSTART/RLENGTH
@@ -367,7 +419,10 @@ classify() {
       rc=1
     }
   done < <(surface_files)
-  printf '限定（丙）：本模式仅强制【数字比较子空间】内的 ③⑤（427 行）；'
+  # ★缺陷 D 修法：行数**现测派生**（原为硬编码「427 行」——与本 Issue 要消灭的"写死计数"同型）
+  local total
+  total="$(LC_ALL=C wc -l <"$outf" | tr -d ' ')"
+  printf '限定（丙）：本模式仅强制【数字比较子空间】内的 ③⑤（现测 %s 行）；' "${total}"
   printf '全face 分类覆盖率未达 100%%，未覆盖形态与规模见 docs/tasks/issue-69.md §5.24 —— 本模式不宣称全face 通过\n'
   if ! awk -F: '
         { c[$NF]++; t++ }
@@ -392,6 +447,7 @@ case "${1:-}" in
   --classify) classify || rc=1 ;;
   --forms) forms_face || rc=1 ;;
   --forms-stdin) forms_stdin || rc=1 ;;
+  --forms-loose) forms_loose || rc=1 ;;
   "") main || rc=1 ;;
   -h | --help) usage ;;
   *)

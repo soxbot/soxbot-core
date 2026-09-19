@@ -3525,7 +3525,7 @@ N65_T1="$(date +%s)"
 N65_DT=$((N65_T1 - N65_T0))
 printf '        · 完整副本构建 rc=%s ｜ 检查器耗时 %ss（上限 5s）\n' "${N65_C4_MK}" "${N65_DT}"
 if [ "${N65_C4_MK}" -eq 0 ] && [ "${N65_DT}" -le 5 ]; then
-  ok "${CASE}：完整副本耗时 ${N65_DT}s ≤ 5s（行序重放为“每个事件只处理一次”的 lockstep ⇒ 近线性）"
+  ok "${CASE}：完整副本 ≤ 5s（行序重放为「每个事件只处理一次」的 lockstep ⇒ 近线性）"
 else
   ko "${CASE} 失败 → 构建 rc=${N65_C4_MK} 耗时 ${N65_DT}s（>5s ⇒ 行序判定退化为二次扫描）"
 fi
@@ -3891,19 +3891,19 @@ fr_classes() { # $1=文件 ⇒ stdout=每行一个分类（剔除 SUMMARY）
 }
 CASE="TC-G-2（AC-2·A 类形态成对双向：真构造 ⇒ 检出并指名；散文/注释提及 ⇒ 不误判）"
 printf '\n===== %s：分类器 = 仓内 --forms-stdin；① 每形态正向 ② 每形态反向 ③ D-5 成对对照（过宽原判据自 FR_LOOSE 读出）④ 逐条回放（A 类清单每一条：原文⇒A、注释化⇒非A）=====\n' "${CASE}"
-FR_LOOSE_REPO="$(LC_ALL=C sed -n "s/^FR_LOOSE='\(.*\)'$/\1/p" "${FR_AUDIT}" | head -n 1)"
+# ③ 的过宽侧改走**仓内** `--forms-loose`（两侧同源 ⇒ 单一真相源；原为 sed 抽常量 + 本地 grep）
 FR_POS_EXPECT="A A A A B B"
 FR_POS_GOT="$(fr_classes "${G2_POS}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
 FR_NEG_RAW="$(fr_classes "${G2_NEG}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
 FR_NEG_AB="$(fr_classes "${G2_NEG}" | LC_ALL=C grep -c '^[AB]$' || true)"
-G2_LOOSE_RAW="$([ -n "${FR_LOOSE_REPO}" ] && LC_ALL=C grep -cE "${FR_LOOSE_REPO}" "${G2_NEG}" || true)"
+G2_LOOSE_RAW="$(bash "${FR_AUDIT}" --forms-loose <"${G2_NEG}" 2>/dev/null | LC_ALL=C grep -c '^A$' || true)"
 G2_LOOSE_HITS="$(n57_nument "${G2_LOOSE_RAW:-}")"
-printf '        · ① 每形态正向（6 行）⇒ [%s]（期望 [%s]）｜ ② 每形态反向（8 行）⇒ [%s]，判 A/B 的 %s 行（期望 0）｜ ③ D-5 成对对照：过宽原判据（自 FR_LOOSE 读出，长度 %s）在同一反向集上命中 %s 行（期望 ≥2）\n' \
-  "${FR_POS_GOT}" "${FR_POS_EXPECT}" "${FR_NEG_RAW}" "${FR_NEG_AB}" "${#FR_LOOSE_REPO}" "${G2_LOOSE_HITS}"
-if [ -n "${FR_LOOSE_REPO}" ] && [ "${FR_POS_GOT}" = "${FR_POS_EXPECT}" ] && [ "${FR_NEG_AB}" -eq 0 ] && [ "${G2_LOOSE_HITS}" -ge 2 ]; then
-  ok "${CASE}：① 四个 A 形态与两个 B 形态**各就各位**（[${FR_POS_GOT}]，经**仓内**分类器判定）；② 仅**注释/散文**提及 ⇒ 0 误判（[${FR_NEG_RAW}]）；③ **D-5 成对对照成立** —— 过宽原判据在反向集命中 ${G2_LOOSE_HITS} 行、收紧版 0 行 ⇒ 收紧**必要且有效**"
+printf '        · ① 每形态正向（6 行）⇒ [%s]（期望 [%s]）｜ ② 每形态反向（8 行）⇒ [%s]，判 A/B 的 %s 行（期望 0）｜ ③ D-5 成对对照：过宽原判据（仓内 --forms-loose）在同一反向集上判 A 的 %s 行（期望 ≥2）\n' \
+  "${FR_POS_GOT}" "${FR_POS_EXPECT}" "${FR_NEG_RAW}" "${FR_NEG_AB}" "${G2_LOOSE_HITS}"
+if [ "${FR_POS_GOT}" = "${FR_POS_EXPECT}" ] && [ "${FR_NEG_AB}" -eq 0 ] && [ "${G2_LOOSE_HITS}" -ge 2 ]; then
+  ok "${CASE}：① 四个 A 形态与两个 B 形态**各就各位**（[${FR_POS_GOT}]，经**仓内**分类器判定）；② 仅**注释/散文**提及 ⇒ 0 误判（[${FR_NEG_RAW}]）；③ **D-5 成对对照成立且两侧同源** —— 仓内 `--forms-loose`（过宽原判据）判 A 的 ${G2_LOOSE_HITS} 行 vs 仓内 `--forms-stdin`（收紧版）0 行 ⇒ 收紧**必要且有效**"
 else
-  ko "${CASE} 失败 → FR_LOOSE 读出长度=${#FR_LOOSE_REPO}（期望 ≥1）｜ ①[${FR_POS_GOT}] 期望[${FR_POS_EXPECT}] ｜ ②[${FR_NEG_RAW}]（判 A/B ${FR_NEG_AB} 行，期望 0）｜ ③过宽判据命中=${G2_LOOSE_HITS}（期望 ≥2）｜ 夹具=${G2_T}"
+  ko "${CASE} 失败 → ①[${FR_POS_GOT}] 期望[${FR_POS_EXPECT}] ｜ ②[${FR_NEG_RAW}]（判 A/B ${FR_NEG_AB} 行，期望 0）｜ ③过宽判据（仓内 --forms-loose）判 A=${G2_LOOSE_HITS}（期望 ≥2）｜ 夹具=${G2_T}"
 fi
 
 # ④ 逐条回放：仓内 A 类清单（唯一来源 = --forms）
@@ -3939,45 +3939,65 @@ fi
 rm -rf "${G2_T}" 2>/dev/null || true
 printf '用例：TC-G-2（Issue #69 AC-2 A 类形态成对双向：分类器=**仓内** --forms-stdin；① 每形态正向 6 行 ⇒ `A A A A B B` ② 每形态反向 8 行 ⇒ 0 判 A/B ③ D-5 成对对照（过宽原判据 ≥2 行 vs 收紧版 0 行）④ **逐条回放**：仓内 A 类清单每一条 原文⇒A、加 `# ` 前缀⇒非 A）\n'
 
-# ════════════════ TC-G-1：Issue #69 AC-1「N 一致性 + 四项证据齐」════════════════
-# ★把「N 漂移必须回写」从**人工纪律**变成**机器断言**：审计表记载值 == 脚本实测值。
-#   （此前 N 已漂移 4 次—1066→1177→1201→1210—全靠人记得回写；本组使它一次忘记即红。）
+# ════════════════ TC-G-1：Issue #69 AC-1「N 一致性 + 四项证据齐 + 限定子空间」════════════════
+# ★把「N/面漂移必须回写」从**人工纪律**变成**机器断言**：审计表记载值 == 脚本实测值。
+#   （此前 N 已漂移 5 次—1066→1177→1201→1210→1251—全靠人记得回写；本组使它一次忘记即红。）
+# ★S6 验收缺陷 B 修法：断言范围由「仅合计」**扩展为逐族逐项**——
+#   §3 逐族 F1–F9、§4① 旧面/定稿面/差、§4② 合计+N、§4③ 文件数+合计，全部逐项比对。
+# ★S6 验收缺陷 A 修法：**把 `--classify`（裁定「丙」限定子空间 ③⑤）接入机器守卫**——
+#   它此前不在任何门禁/复现清单内 ⇒ 静默腐烂至 rc=1 而无人知。
 G1_AUD="${ROOT_DIR}/scripts/gate-judgment-audit.sh"
 G1_DOC="${ROOT_DIR}/docs/agents/gate-judgment-audit.md"
 G1_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-g1.XXXXXX")"
-CASE="TC-G-1（AC-1：审计表记载的 N / 文件数 / 族计数合计 == 脚本实测；四项证据 ①②③④ 齐）"
+CASE="TC-G-1（AC-1：审计表 N/文件数/族合计/**逐族 F1–F9**/§4① 三项 == 脚本实测；四项证据 ①②③④ 齐；**--classify 子空间 rc=0**）"
 printf '\n===== %s =====\n' "${CASE}"
 g1_out="$(bash "${G1_AUD}" 2>&1)"
 g1_n_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^并集 N（sort -u 去重计数）=[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
 g1_f_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^文件数 = *\([0-9][0-9]*\)；.*/\1/p' | head -n 1)"
 g1_s_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^F[1-9] = *\([0-9][0-9]*\).*/\1/p' | LC_ALL=C awk '{s += $1} END {print s + 0}')"
+g1_fams_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^\(F[1-9]\) = *\([0-9][0-9]*\).*/\1=\2/p' | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_face_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^旧面（§13 七族候选）行数 *= *\([0-9][0-9]*\).*/\1/p' | head -n 1) $(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^定稿面（F1–F9）行数 *= *\([0-9][0-9]*\).*/\1/p' | head -n 1) $(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^旧面 ∖ 定稿面（comm -23）= *\([0-9][0-9]*\).*/\1/p' | head -n 1)"
 g1_n_doc="$(LC_ALL=C sed -n 's/.*并集 N = \([0-9][0-9]*\).*/\1/p' "${G1_DOC}" | head -n 1)"
 g1_f_doc="$(LC_ALL=C sed -n 's/.*文件 \([0-9][0-9]*\) 个.*/\1/p' "${G1_DOC}" | head -n 1)"
 g1_s_doc="$(LC_ALL=C sed -n 's/.*族计数合计 \*\*\([0-9][0-9]*\)\*\*.*/\1/p' "${G1_DOC}" | head -n 1)"
+g1_fams_doc="$(LC_ALL=C awk -F'|' '/^[|] \*\*F[1-9]\*\*/ {for (i = NF; i >= 1; i--) if ($i ~ /^ *\*\*[0-9][0-9]*\*\* *$/) {v = $i; gsub(/[^0-9]/, "", v); printf "F%s=%s ", substr($2, 5, 1), v; break}}' "${G1_DOC}" | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_face_doc="$(LC_ALL=C sed -n 's/.*旧面 \*\*\([0-9][0-9]*\)\*\* ／ 定稿面 \*\*\([0-9][0-9]*\)\*\* ／ \*\*差 = \([0-9][0-9]*\)\*\*.*/\1 \2 \3/p' "${G1_DOC}" | head -n 1)"
 g1_ev1="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '① 超集自证' || true)"
 g1_ev2="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '② 族计数' || true)"
 g1_ev3="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '③ 每文件命中数' || true)"
 bash "${G1_AUD}" --canary >/dev/null 2>&1
 g1_ev4_rc=$?
-# 非恒真控制：三段抽取器对**合成文档行**必须读出 999/888/777（证明抽取器真在读取，而非返回常数）
+g1_cls_out="$(bash "${G1_AUD}" --classify 2>&1)"
+g1_cls_rc=$?
+g1_cls_u="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-5 未归类=\([0-9][0-9]*\)（须 0）$/\1/p' | head -n 1)"
+g1_cls_c="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-3 C违规=\([0-9][0-9]*\)（须 0）$/\1/p' | head -n 1)"
+# 非恒真控制：抽取器对**合成文档行**必须读出 999/888/777 + 逐族 F1=111 + §4① 222/333/4
 g1_probe="${G1_T}/doc-probe.md"
-printf '| 现测规模 | **文件 999 个**｜族计数合计 **888**｜**并集 N = 777**（重叠 46 行） |\n' >"${g1_probe}"
+printf '| 现测规模 | **文件 999 个**｜族计数合计 **888**｜**并集 N = 777**（重叠 46 行） |\n| **F1** | x | y | **111** |\n| **①** | z | 旧面 **222** ／ 定稿面 **333** ／ **差 = 4** ✅ |\n' >"${g1_probe}"
 g1_p_n="$(LC_ALL=C sed -n 's/.*并集 N = \([0-9][0-9]*\).*/\1/p' "${g1_probe}")"
 g1_p_f="$(LC_ALL=C sed -n 's/.*文件 \([0-9][0-9]*\) 个.*/\1/p' "${g1_probe}")"
 g1_p_s="$(LC_ALL=C sed -n 's/.*族计数合计 \*\*\([0-9][0-9]*\)\*\*.*/\1/p' "${g1_probe}")"
-printf '        · 审计表记载 N=%s 文件=%s 合计=%s ｜ 脚本实测 N=%s 文件=%s 合计=%s ｜ 证据①②③ 各 %s/%s/%s 条 ｜ 证据④ --canary rc=%s ｜ 抽取器合成对照 %s/%s/%s（期望 777/999/888）\n' \
-  "${g1_n_doc}" "${g1_f_doc}" "${g1_s_doc}" "${g1_n_live}" "${g1_f_live}" "${g1_s_live}" "${g1_ev1}" "${g1_ev2}" "${g1_ev3}" "${g1_ev4_rc}" "${g1_p_n}" "${g1_p_f}" "${g1_p_s}"
+g1_p_fams="$(LC_ALL=C awk -F'|' '/^[|] \*\*F[1-9]\*\*/ {for (i = NF; i >= 1; i--) if ($i ~ /^ *\*\*[0-9][0-9]*\*\* *$/) {v = $i; gsub(/[^0-9]/, "", v); printf "F%s=%s ", substr($2, 5, 1), v; break}}' "${g1_probe}" | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_p_face="$(LC_ALL=C sed -n 's/.*旧面 \*\*\([0-9][0-9]*\)\*\* ／ 定稿面 \*\*\([0-9][0-9]*\)\*\* ／ \*\*差 = \([0-9][0-9]*\)\*\*.*/\1 \2 \3/p' "${g1_probe}" | head -n 1)"
+printf '        · 审计表记载 N=%s 文件=%s 合计=%s ｜ 脚本实测 N=%s 文件=%s 合计=%s ｜ 逐族 表[%s] vs 实测[%s] ｜ §4① 表[%s] vs 实测[%s]\n' \
+  "${g1_n_doc}" "${g1_f_doc}" "${g1_s_doc}" "${g1_n_live}" "${g1_f_live}" "${g1_s_live}" "${g1_fams_doc}" "${g1_fams_live}" "${g1_face_doc}" "${g1_face_live}"
+printf '        · 证据①②③ 各 %s/%s/%s 条 ｜ 证据④ --canary rc=%s ｜ **--classify** rc=%s（未归类=%s C违规=%s，须 0）｜ 抽取器合成对照 %s/%s/%s/逐族%s/§4①%s\n' \
+  "${g1_ev1}" "${g1_ev2}" "${g1_ev3}" "${g1_ev4_rc}" "${g1_cls_rc}" "${g1_cls_u}" "${g1_cls_c}" "${g1_p_n}" "${g1_p_f}" "${g1_p_s}" "${g1_p_fams}" "${g1_p_face}"
 if [ -n "${g1_n_doc}" ] && [ -n "${g1_n_live}" ] && [ "${g1_n_doc}" = "${g1_n_live}" ] &&
   [ -n "${g1_f_doc}" ] && [ -n "${g1_f_live}" ] && [ "${g1_f_doc}" = "${g1_f_live}" ] &&
   [ -n "${g1_s_doc}" ] && [ -n "${g1_s_live}" ] && [ "${g1_s_doc}" = "${g1_s_live}" ] &&
+  [ -n "${g1_fams_doc}" ] && [ "${g1_fams_doc}" = "${g1_fams_live}" ] &&
+  [ -n "${g1_face_doc}" ] && [ "${g1_face_doc}" = "${g1_face_live}" ] &&
   [ "${g1_ev1}" -ge 1 ] && [ "${g1_ev2}" -ge 1 ] && [ "${g1_ev3}" -ge 1 ] && [ "${g1_ev4_rc}" -eq 0 ] &&
-  [ "${g1_p_n}" = "777" ] && [ "${g1_p_f}" = "999" ] && [ "${g1_p_s}" = "888" ]; then
-  ok "${CASE}：**审计表与脚本同源** —— N=${g1_n_doc}（表）== ${g1_n_live}（实测）、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc} 三项**全部一致**；四项证据齐（①②③ 均在输出、④ \`--canary\` rc=0）；★**N 漂移未回写 ⇒ 本断言即红**（人工纪律已转为机器判据）；抽取器合成对照 777/999/888 通过 ⇒ 比较**非恒真**"
+  [ "${g1_cls_rc}" -eq 0 ] && [ "${g1_cls_u}" = "0" ] && [ "${g1_cls_c}" = "0" ] &&
+  [ "${g1_p_n}" = "777" ] && [ "${g1_p_f}" = "999" ] && [ "${g1_p_s}" = "888" ] &&
+  [ "${g1_p_fams}" = "F1=111" ] && [ "${g1_p_face}" = "222 333 4" ]; then
+  ok "${CASE}：**审计表与脚本逐项同源** —— N=${g1_n_doc}、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc}、**逐族 [${g1_fams_doc}]**、§4① [${g1_face_doc}] **全部一致**；四项证据齐（①②③ 均在输出、④ --canary rc=0）；★**`--classify` 限定子空间（裁定丙 ③⑤）rc=0**（未归类=${g1_cls_u}、C违规=${g1_cls_c}）且**已接入本断言 ⇒ 再不会静默腐烂**；抽取器合成对照 777/999/888/F1=111/222 333 4 通过 ⇒ 比较**非恒真**"
 else
-  ko "${CASE} 失败 → 表 N=${g1_n_doc} vs 实测 ${g1_n_live} ｜ 表 文件=${g1_f_doc} vs ${g1_f_live} ｜ 表 合计=${g1_s_doc} vs ${g1_s_live} ｜ 证据 ①②③=${g1_ev1}/${g1_ev2}/${g1_ev3} ④rc=${g1_ev4_rc} ｜ 抽取器对照=${g1_p_n}/${g1_p_f}/${g1_p_s}（期望 777/999/888）"
+  ko "${CASE} 失败 → 表 N=${g1_n_doc} vs 实测 ${g1_n_live} ｜ 表 文件=${g1_f_doc} vs ${g1_f_live} ｜ 表 合计=${g1_s_doc} vs ${g1_s_live} ｜ 逐族 表[${g1_fams_doc}] vs 实测[${g1_fams_live}] ｜ §4① 表[${g1_face_doc}] vs 实测[${g1_face_live}] ｜ 证据 ①②③=${g1_ev1}/${g1_ev2}/${g1_ev3} ④rc=${g1_ev4_rc} ｜ --classify rc=${g1_cls_rc} 未归类=${g1_cls_u} C违规=${g1_cls_c} ｜ 抽取器对照=${g1_p_n}/${g1_p_f}/${g1_p_s}/${g1_p_fams}/${g1_p_face}"
 fi
 rm -rf "${G1_T}" 2>/dev/null || true
-printf '用例：TC-G-1（Issue #69 AC-1 N 一致性：审计表记载 N/文件数/族计数合计 == 脚本实测（★N 漂移未回写即红）；四项证据 ①②③④ 齐；抽取器合成对照非恒真）\n'
+printf '用例：TC-G-1（Issue #69 AC-1 逐项一致性：审计表 N/文件数/族合计/§3 逐族 F1–F9/§4① 旧面·定稿面·差 == 脚本实测（★漂移未回写即红）；四项证据 ①②③④ 齐；**--classify 限定子空间 rc=0 且已接入守卫**；抽取器合成对照非恒真）\n'
 
 # ════════════════ TC-G-11：Issue #69 AC-1 证据④「金丝雀反向探针」+ D1/D2/D3 潜在漏面 ════════════
 # D1/D2/D3 = §4.6/§5.6 登记的**潜在漏面**（F5 行首 `test`、F8 `(( ))`、F9 `until`）：
