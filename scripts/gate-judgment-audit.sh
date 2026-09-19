@@ -46,6 +46,83 @@ F8='(^|[;|&(]|&&|\|\||then|do|else|elif|if|while|until)[[:space:]]*\(\('
 F9='(^|[[:space:];|&(])until([[:space:]]|$)'
 FIN="${F1}|${F2}|${F3}|${F4}|${F5}|${F6}|${F7}|${F8}|${F9}"
 
+# ── ★A/B 形态规则（Issue #69 TG-2，收紧版；`--forms` 专用）──────────────────
+#   A = 断言**绑定具体仓库构造**（四形态之一）；B = **能力/进程存活探测**（不绑定构造）。
+#   ★D-5（真缺陷；样例 `check-deps.sh:81`）：`-[fdes]` 原判据过宽 ⇒ `sed -e 's/…/'` /
+#     `grep -e PAT` 的**选项**被误判为文件测试。FR_FTEST 收紧为「**条件位置**」：
+#     `-[fdes]` 必须出现在 `[` / `[[` / `test` / `!` 的**同一表达式内**（其间不得出现 `]`）。
+FR_PATH='(^|[^[:alnum:]_-])(scripts|crates|docs|proto)/|(^|[^[:alnum:]_-])(AGENTS\.md|Cargo\.toml)([^[:alnum:]_]|$)'
+FR_FTEST='(^|[^[:alnum:]_])(\[|\[\[|!|test)[[:space:]]+[^]]*-[fdes]([[:space:]]|$)'
+FR_F6='(^|[^[:alnum:]_-])(cmp|diff)([[:space:]]|$)'
+FR_F3='(^|[[:space:]])case[[:space:]].*[[:space:]]in([[:space:]]|$)'
+FR_B='(^|[^[:alnum:]_-])(command[[:space:]]+-v|type[[:space:]]+-[pP])|(^|[^[:alnum:]_-])kill[[:space:]]+(-0|-s[[:space:]]+0)'
+# D-5 的**过宽原判据**（仅供测试做成对对照，**不**参与分类）
+FR_LOOSE='(^|[^[:alnum:]_-])-[fdes]([[:space:]]|$)'
+
+# 单行分类：置全局 FR_CLS（A|B|-）。注释行与空行一律 `-`（§5.23 的 P1：注释不参与判定）。
+fr_class_line() { # $1=行文本
+  local line="${1}" trimmed
+  trimmed="${line#"${line%%[![:space:]]*}"}"
+  case "${trimmed}" in
+  \#* | '')
+    FR_CLS='-'
+    return 0
+    ;;
+  esac
+  if [[ ${line} =~ ${FR_PATH} ]] || [[ ${line} =~ ${FR_FTEST} ]] ||
+    [[ ${line} =~ ${FR_F6} ]] || [[ ${line} =~ ${FR_F3} ]]; then
+    FR_CLS='A'
+  elif [[ ${line} =~ ${FR_B} ]]; then
+    FR_CLS='B'
+  else
+    FR_CLS='-'
+  fi
+  return 0
+}
+
+# --forms：对**定稿面**（F1–F9）逐行分类，输出 `file:lineno:A|B` + SUMMARY
+forms_face() {
+  local rec f ln content a=0 b=0 n=0 files
+  files="$(surface_files | LC_ALL=C wc -l | tr -d ' ')"
+  while IFS= read -r rec; do
+    [ -n "${rec}" ] || continue
+    f="${rec%%:*}"
+    rec="${rec#*:}"
+    ln="${rec%%:*}"
+    content="${rec#*:}"
+    fr_class_line "${content}"
+    case "${FR_CLS}" in
+    A)
+      a=$((a + 1))
+      printf '%s:%s:A\n' "${f}" "${ln}"
+      ;;
+    B)
+      b=$((b + 1))
+      printf '%s:%s:B\n' "${f}" "${ln}"
+      ;;
+    *) n=$((n + 1)) ;;
+    esac
+  done <<<"$(surface_files | extract "${FIN}")"
+  printf 'JUDGMENT FORMS SUMMARY  a=%s b=%s neither=%s files=%s rc=0\n' "${a}" "${b}" "${n}" "${files}"
+  return 0
+}
+
+# --forms-stdin：stdin 每行 ⇒ 一行分类（A|B|-）+ SUMMARY（供测试做逐条/成对断言）
+forms_stdin() {
+  local line a=0 b=0 n=0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    fr_class_line "${line}"
+    printf '%s\n' "${FR_CLS}"
+    case "${FR_CLS}" in
+    A) a=$((a + 1)) ;;
+    B) b=$((b + 1)) ;;
+    *) n=$((n + 1)) ;;
+    esac
+  done
+  printf 'JUDGMENT FORMS SUMMARY  a=%s b=%s neither=%s rc=0\n' "${a}" "${b}" "${n}"
+  return 0
+}
+
 # 盘查面文件列表（git 跟踪的全部 scripts/*.sh）
 surface_files() { git ls-files 'scripts/*.sh'; }
 
@@ -72,6 +149,8 @@ usage() {
 用法：
   scripts/gate-judgment-audit.sh            证据 ①②③ + 差异登记
   scripts/gate-judgment-audit.sh --canary   证据 ④ 金丝雀反向探针（临时目录，跑完即删）
+  scripts/gate-judgment-audit.sh --forms    A/B 形态分类（**A 类清单唯一来源**）：逐行 `file:line:A|B` + SUMMARY
+  scripts/gate-judgment-audit.sh --forms-stdin   stdin 每行 ⇒ 一行分类（A|B|-）+ SUMMARY（供逐条/成对断言）
 USAGE
 }
 
@@ -311,6 +390,8 @@ rc=0
 case "${1:-}" in
   --canary) canary || rc=1 ;;
   --classify) classify || rc=1 ;;
+  --forms) forms_face || rc=1 ;;
+  --forms-stdin) forms_stdin || rc=1 ;;
   "") main || rc=1 ;;
   -h | --help) usage ;;
   *)

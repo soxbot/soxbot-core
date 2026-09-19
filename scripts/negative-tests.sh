@@ -3847,54 +3847,27 @@ printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四�
 printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
 printf '      TC-65-1~4（Issue #65 判据 1b 的 kill **序贯语义**：裸声明（local/declare/readonly/export）之后的携带-L 赋值必须**重新入集** ⇒ 各 rc=1 且指名 :3；镜像例（kill 在 add 之后）⇒ rc=0 且对照片 rc=1（⇒ 非恒真、未把镜像例改红）；四种裸声明形态全维回归；性能 lockstep 近线性 ≤5s）\n'
 
-# ════════════════ TC-G-2：Issue #69 AC-2「A 类形态」成对双向负例 ════════════════
-# 依赖缺口（§5.26 前置）：A 形态规则**未入仓**（全 face 分类经业主裁定「丙」未落地）⇒ 本组
-#   **内嵌收紧版形态规则**（自足、不依赖 `--classify`），并把缺陷 D-5 的修法**钉成判据**。
-#   ★如实声明：本组验证的是**规则规格**（内嵌副本），而非仓内分类器的实际行为 ——
-#     规则落到 `gate-judgment-audit.sh` 之前，AC-2 的「逐条」覆盖**不成立**（见台账 §5.28 残余）。
+# ════════════════ TC-G-2：Issue #69 AC-2「A 类形态」成对双向负例（逐条）════════════════
+# 分类器 = **仓内** `scripts/gate-judgment-audit.sh --forms` / `--forms-stdin`（TG-2 已把 A/B
+#   形态规则**正式入仓**）⇒ 本组断言的是**仓内分类器的实际行为**，不再是内嵌副本（残余 1 已关闭）。
 # ★D-5（真缺陷；样例 `check-deps.sh:81`）：`-[fdes]` 原判据过宽 ⇒ `sed -e 's/…/'` / `grep -e PAT`
-#   的**选项**被误判为文件测试。本组收紧为「**条件位置**」：`-[fdes]` 必须出现在
-#   `[` / `[[` / `test` / `!` 的同一表达式内（其间不得出现 `]`）⇒ 选项位置不再命中；
-#   并**成对**给出「过宽原判据在同一负例上会命中」的对照（证明收紧**必要且有效**，非恒真）。
+#   的**选项**被误判为文件测试。仓内 `FR_FTEST` 已收紧为「**条件位置**」；本组把**过宽原判据**
+#   从仓内常量 `FR_LOOSE` **读出**（单一真相源，缺失即 FAIL）并在同一反向集上做**成对对照**。
 #
-# 形态规则（收紧版，逐字）：
-G2_PATH='(^|[^[:alnum:]_-])(scripts|crates|docs|proto)/|(^|[^[:alnum:]_-])(AGENTS\.md|Cargo\.toml)([^[:alnum:]_]|$)'
-G2_FTEST='(^|[^[:alnum:]_])(\[|\[\[|!|test)[[:space:]]+[^]]*-[fdes]([[:space:]]|$)'
-G2_F6='(^|[^[:alnum:]_-])(cmp|diff)([[:space:]]|$)'
-G2_F3='(^|[[:space:]])case[[:space:]].*[[:space:]]in([[:space:]]|$)'
-G2_B='(^|[^[:alnum:]_-])(command[[:space:]]+-v|type[[:space:]]+-[pP])|(^|[^[:alnum:]_-])kill[[:space:]]+(-0|-s[[:space:]]+0)'
-G2_LOOSE='(^|[^[:alnum:]_-])-[fdes]([[:space:]]|$)' # D-5 的**过宽原判据**（仅用于成对对照）
-
-g2_forms() { # $1=文件 ⇒ stdout=`<行号>:A|B`（注释行跳过；A 优先于 B）
-  local f="${1}" ln=0 line trimmed
-  while IFS= read -r line || [ -n "${line}" ]; do
-    ln=$((ln + 1))
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    case "${trimmed}" in
-    \#*) continue ;;
-    esac
-    if [[ ${line} =~ ${G2_PATH} ]] || [[ ${line} =~ ${G2_FTEST} ]] ||
-      [[ ${line} =~ ${G2_F6} ]] || [[ ${line} =~ ${G2_F3} ]]; then
-      printf '%s:A\n' "${ln}"
-    elif [[ ${line} =~ ${G2_B} ]]; then
-      printf '%s:B\n' "${ln}"
-    fi
-  done <"${f}"
-  return 0
-}
-
-g2_count() { # $1=文件 $2=类（A|B）⇒ stdout=非负整数
-  local n
-  n="$(g2_forms "${1}" | LC_ALL=C grep -c ":${2}$" || true)"
-  printf '%s\n' "${n:-0}"
-  return 0
-}
-
-CASE="TC-G-2（AC-2·A 类形态成对双向：真构造 ⇒ 检出并指名；散文/注释提及 ⇒ 不误判）"
-printf '\n===== %s：4 个 A 形态（仓库路径字面量 / 条件位文件测试 / cmp·diff / case 头）＋ B 形态（能力·存活探测）各 1 组夹具；负例含「注释提及」4 条与 D-5 的 3 条（sed -e / grep -e / 同行有 ] 屏障）=====\n' "${CASE}"
+# 四条断言（逐条打印实测值；指名到 `文件:行号`）：
+#   ① 每形态**正向**（6 行夹具：4 个 A 形态 + 2 个 B 形态）⇒ 分类串必须 == `A A A A B B`
+#   ② 每形态**反向**（8 行夹具：4 条注释/散文 + 3 条 D-5 形态 + 1 条 B 散文）⇒ **0 行**判 A/B
+#   ③ **D-5 成对对照**：过宽原判据在同一反向集上命中 ≥2 行（收紧版 0 行）⇒ 收紧必要且有效
+#   ④ **逐条回放**（AC-2 的「A 类清单每一条」）：仓内 A 类清单（`--forms` 产出，**唯一来源**）
+#      每一条：**原文 ⇒ 判 A**（无漏检）且 **加 `# ` 前缀 ⇒ 不判 A**（无误判）
+#
+# ★非恒真证据方式（**已变更，如实登记**）：规则入仓后测试无法再"逐规则禁用"
+#   ⇒ 改以 **成对双方向**（① 真构造 ⇒ A ／ ② 散文 ⇒ 非 A）＋ **④ 逐条回放** ＋ ③ D-5 对照
+#   共同构成判别力证据：**恒真**分类器会在 ② 失败；**恒假**分类器会在 ①④ 失败。
+FR_AUDIT="${ROOT_DIR}/scripts/gate-judgment-audit.sh"
 G2_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-g2.XXXXXX")"
-G2_POS="${G2_T}/pos.sh"
-G2_NEG="${G2_T}/neg.sh"
+G2_POS="${G2_T}/pos.txt"
+G2_NEG="${G2_T}/neg.txt"
 cat >"${G2_POS}" <<'G2POS'
 if [ -x "${ROOT_DIR}/scripts/check-no-global-writes.sh" ]; then
 if [ ! -f "${IGNORE_FILE}" ]; then
@@ -3913,46 +3886,58 @@ grep -e PATTERN "$f"
 [ -n "$x" ] && sed -e 's/a/b/'
 # command -v 用于探测（注释 ⇒ 不得判 B）
 G2NEG
-G2_POS_EXPECT="1:A 2:A 3:A 4:A 5:B 6:B"
-G2_POS_GOT="$(g2_forms "${G2_POS}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
-G2_NEG_GOT="$(g2_forms "${G2_NEG}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
-G2_LOOSE_RAW="$(LC_ALL=C grep -cE "${G2_LOOSE}" "${G2_NEG}" || true)"
+fr_classes() { # $1=文件 ⇒ stdout=每行一个分类（剔除 SUMMARY）
+  bash "${FR_AUDIT}" --forms-stdin <"${1}" 2>/dev/null | LC_ALL=C grep -v '^JUDGMENT FORMS SUMMARY' || true
+}
+CASE="TC-G-2（AC-2·A 类形态成对双向：真构造 ⇒ 检出并指名；散文/注释提及 ⇒ 不误判）"
+printf '\n===== %s：分类器 = 仓内 --forms-stdin；① 每形态正向 ② 每形态反向 ③ D-5 成对对照（过宽原判据自 FR_LOOSE 读出）④ 逐条回放（A 类清单每一条：原文⇒A、注释化⇒非A）=====\n' "${CASE}"
+FR_LOOSE_REPO="$(LC_ALL=C sed -n "s/^FR_LOOSE='\(.*\)'$/\1/p" "${FR_AUDIT}" | head -n 1)"
+FR_POS_EXPECT="A A A A B B"
+FR_POS_GOT="$(fr_classes "${G2_POS}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+FR_NEG_RAW="$(fr_classes "${G2_NEG}" | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+FR_NEG_AB="$(fr_classes "${G2_NEG}" | LC_ALL=C grep -c '^[AB]$' || true)"
+G2_LOOSE_RAW="$([ -n "${FR_LOOSE_REPO}" ] && LC_ALL=C grep -cE "${FR_LOOSE_REPO}" "${G2_NEG}" || true)"
 G2_LOOSE_HITS="$(n57_nument "${G2_LOOSE_RAW:-}")"
-printf '        · 正向夹具逐行分类＝[%s]（期望 [%s]）｜ 反向夹具＝[%s]（期望 []）｜ D-5 成对对照：**过宽原判据**在同一反向夹具上命中 %s 行（期望 ≥2；收紧版 0 行）\n' \
-  "${G2_POS_GOT}" "${G2_POS_EXPECT}" "${G2_NEG_GOT}" "${G2_LOOSE_HITS}"
-if [ "${G2_POS_GOT}" = "${G2_POS_EXPECT}" ] && [ -z "${G2_NEG_GOT}" ] && [ "${G2_LOOSE_HITS}" -ge 2 ]; then
-  ok "${CASE}：① 四个 A 形态与两个 B 形态**各就各位**且**指名行号**（[${G2_POS_GOT}]）；② 同位置仅**注释/散文**提及 ⇒ 0 误判（[]）；③ **D-5 成对对照成立** —— 过宽原判据在负例上命中 ${G2_LOOSE_HITS} 行、收紧版 0 行 ⇒ 收紧**必要且有效**"
+printf '        · ① 每形态正向（6 行）⇒ [%s]（期望 [%s]）｜ ② 每形态反向（8 行）⇒ [%s]，判 A/B 的 %s 行（期望 0）｜ ③ D-5 成对对照：过宽原判据（自 FR_LOOSE 读出，长度 %s）在同一反向集上命中 %s 行（期望 ≥2）\n' \
+  "${FR_POS_GOT}" "${FR_POS_EXPECT}" "${FR_NEG_RAW}" "${FR_NEG_AB}" "${#FR_LOOSE_REPO}" "${G2_LOOSE_HITS}"
+if [ -n "${FR_LOOSE_REPO}" ] && [ "${FR_POS_GOT}" = "${FR_POS_EXPECT}" ] && [ "${FR_NEG_AB}" -eq 0 ] && [ "${G2_LOOSE_HITS}" -ge 2 ]; then
+  ok "${CASE}：① 四个 A 形态与两个 B 形态**各就各位**（[${FR_POS_GOT}]，经**仓内**分类器判定）；② 仅**注释/散文**提及 ⇒ 0 误判（[${FR_NEG_RAW}]）；③ **D-5 成对对照成立** —— 过宽原判据在反向集命中 ${G2_LOOSE_HITS} 行、收紧版 0 行 ⇒ 收紧**必要且有效**"
 else
-  ko "${CASE} 失败 → 正向[${G2_POS_GOT}] 期望[${G2_POS_EXPECT}] ｜ 反向[${G2_NEG_GOT}] 期望[] ｜ 过宽判据命中=${G2_LOOSE_HITS}（期望 ≥2）｜ 夹具=${G2_T}"
+  ko "${CASE} 失败 → FR_LOOSE 读出长度=${#FR_LOOSE_REPO}（期望 ≥1）｜ ①[${FR_POS_GOT}] 期望[${FR_POS_EXPECT}] ｜ ②[${FR_NEG_RAW}]（判 A/B ${FR_NEG_AB} 行，期望 0）｜ ③过宽判据命中=${G2_LOOSE_HITS}（期望 ≥2）｜ 夹具=${G2_T}"
 fi
 
-# 非恒真控制（§5.12.1）：**每个形态规则各自禁用 ⇒ 计数必须下降**（否则该规则无判别力 ⇒ FAIL）
-G2_DISC_BAD=0
-G2_BASE_A="$(g2_count "${G2_POS}" A)"
-G2_BASE_B="$(g2_count "${G2_POS}" B)"
-G2_DISC_ROW=""
-for g2_r in G2_PATH G2_FTEST G2_F6 G2_F3; do
-  g2_save="${!g2_r}"
-  printf -v "${g2_r}" '%s' '$^'
-  g2_a="$(g2_count "${G2_POS}" A)"
-  printf -v "${g2_r}" '%s' "${g2_save}"
-  G2_DISC_ROW="${G2_DISC_ROW}${g2_r}=${g2_a}(降$((G2_BASE_A - g2_a))) "
-  [ "$((G2_BASE_A - g2_a))" -ge 1 ] || G2_DISC_BAD=$((G2_DISC_BAD + 1))
-done
-g2_save="${G2_B}"
-printf -v G2_B '%s' '$^'
-g2_b="$(g2_count "${G2_POS}" B)"
-printf -v G2_B '%s' "${g2_save}"
-G2_DISC_ROW="${G2_DISC_ROW}G2_B=${g2_b}(降$((G2_BASE_B - g2_b)))"
-[ "$((G2_BASE_B - g2_b))" -ge 1 ] || G2_DISC_BAD=$((G2_DISC_BAD + 1))
-printf '        · 基线 A=%s B=%s ｜ 逐规则禁用后：%s\n' "${G2_BASE_A}" "${G2_BASE_B}" "${G2_DISC_ROW}"
-if [ "${G2_BASE_A}" -eq 4 ] && [ "${G2_BASE_B}" -eq 2 ] && [ "${G2_DISC_BAD}" -eq 0 ]; then
-  ok "${CASE} 非恒真：基线 A=${G2_BASE_A}/B=${G2_BASE_B}；四个 A 规则与 B 规则**各自禁用后计数均下降**（${G2_DISC_ROW}）⇒ 每条规则都**确有判别力**（无恒真规则）"
+# ④ 逐条回放：仓内 A 类清单（唯一来源 = --forms）
+FR_FACE_RC=0
+FR_FACE_OUT="$(bash "${FR_AUDIT}" --forms 2>/dev/null)" || FR_FACE_RC=$?
+FR_A_LIST="$(printf '%s\n' "${FR_FACE_OUT}" | LC_ALL=C grep -E ':A$' || true)"
+FR_B_LIST="$(printf '%s\n' "${FR_FACE_OUT}" | LC_ALL=C grep -E ':B$' || true)"
+FR_A_N="$(printf '%s\n' "${FR_A_LIST}" | LC_ALL=C grep -c . || true)"
+FR_B_N="$(printf '%s\n' "${FR_B_LIST}" | LC_ALL=C grep -c . || true)"
+FR_T1="${G2_T}/a-raw.txt"
+FR_T2="${G2_T}/a-comment.txt"
+: >"${FR_T1}"
+: >"${FR_T2}"
+while IFS= read -r fr_it; do
+  [ -n "${fr_it}" ] || continue
+  fr_rest="${fr_it%:*}"
+  fr_ln="${fr_rest##*:}"
+  fr_f="${fr_rest%:*}"
+  fr_text="$(LC_ALL=C sed -n "${fr_ln}p" "${fr_f}")"
+  printf '%s\n' "${fr_text}" >>"${FR_T1}"
+  printf '# %s\n' "${fr_text}" >>"${FR_T2}"
+done <<<"${FR_A_LIST}"
+FR_REPLAY_A="$(fr_classes "${FR_T1}" | LC_ALL=C grep -c '^A$' || true)"
+FR_REPLAY_AB="$(fr_classes "${FR_T2}" | LC_ALL=C grep -c '^[AB]$' || true)"
+FR_A_SAMPLE="$(printf '%s\n' "${FR_A_LIST}" | head -n 3 | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+printf '        · ④ A 类清单（--forms 产出）＝%s 条（样例：%s）｜ B 类＝%s 条 ｜ 逐条回放：原文判 A 的 %s/%s（期望全中）｜ 加井号前缀后判 A/B 的 %s 行（期望 0）\n' \
+  "${FR_A_N}" "${FR_A_SAMPLE}" "${FR_B_N}" "${FR_REPLAY_A}" "${FR_A_N}" "${FR_REPLAY_AB}"
+if [ "${FR_FACE_RC}" -eq 0 ] && [ "${FR_A_N}" -ge 1 ] && [ "${FR_REPLAY_A}" -eq "${FR_A_N}" ] && [ "${FR_REPLAY_AB}" -eq 0 ]; then
+  ok "${CASE} ④ 逐条回放：A 类清单 **${FR_A_N} 条**（B 类 ${FR_B_N} 条）**全部**满足「原文 ⇒ A」（${FR_REPLAY_A}/${FR_A_N}）且「加井号前缀 ⇒ 非 A」（${FR_REPLAY_AB} 行，期望 0）⇒ **逐条**双向均成立（含收窄后的 D-5 形态：真实源码行不得被漏检、注释化后不得误判）"
 else
-  ko "${CASE} 非恒真控制失败 → 基线 A=${G2_BASE_A}（期望 4）B=${G2_BASE_B}（期望 2）｜ 无判别力的规则数=${G2_DISC_BAD}（期望 0）｜ ${G2_DISC_ROW}"
+  ko "${CASE} ④ 逐条回放失败 → --forms rc=${FR_FACE_RC} ｜ A=${FR_A_N}（期望 ≥1）｜ 原文判 A=${FR_REPLAY_A}（期望 =${FR_A_N}）｜ 注释化后判 A/B=${FR_REPLAY_AB}（期望 0）｜ 临时目录=${G2_T}"
 fi
 rm -rf "${G2_T}" 2>/dev/null || true
-printf '用例：TC-G-2（Issue #69 AC-2 A 类形态成对双向：4 形态 + B 形态各 1 组夹具、① 真构造⇒检出且指名 ② 仅注释/散文提及⇒0 误判；D-5 成对对照（过宽原判据命中 ≥2 行 vs 收紧版 0 行）；非恒真控制（逐规则禁用 ⇒ 计数下降））\n'
+printf '用例：TC-G-2（Issue #69 AC-2 A 类形态成对双向：分类器=**仓内** --forms-stdin；① 每形态正向 6 行 ⇒ `A A A A B B` ② 每形态反向 8 行 ⇒ 0 判 A/B ③ D-5 成对对照（过宽原判据 ≥2 行 vs 收紧版 0 行）④ **逐条回放**：仓内 A 类清单每一条 原文⇒A、加 `# ` 前缀⇒非 A）\n'
 
 # ---------------------------------------------- TC-G-4b（TG-4b）：覆盖率判据负例解耦
 # 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，
