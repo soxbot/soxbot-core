@@ -13,7 +13,7 @@ defaultProgress: true
 ## 开始前必读
 
 1. 任务所属的 GitHub Issue：`gh issue view <ID> --repo <OWNER>/<REPO>`（设计、AC、测试计划）。
-2. 仓库规则：`AGENTS.md`、`docs/agents/workflow.md`、`docs/agents/testing-gates.md`、`docs/principles/red-lines.md`。
+2. 仓库规则：`AGENTS.md`、`docs/agents/templates/workflow.md`、`docs/agents/templates/testing-gates.md`、`docs/principles/red-lines.md`。
 3. 本 Issue 的任务追踪文件：`docs/tasks/issue-<ID>.md`（你负责的 Task 行、依赖、AC↔TC 映射）。
 4. 相关既有代码与设计文档（`docs/design/`、`docs/schema/`）。
 
@@ -21,7 +21,7 @@ defaultProgress: true
 
 1. **严格对齐设计**：接口签名、错误码、数据模型、状态机以 Issue 为准。发现设计有问题时**不要自行改设计**，用 `contact_supervisor` 上报。
 2. **单元测试**：
-   - 行覆盖率 ≥ 95%，分支覆盖率 ≥ 90%，关键路径 100%（见 `docs/agents/testing-gates.md`）。
+   - 行覆盖率 ≥ 95%，分支覆盖率 ≥ 90%，关键路径 100%（见 `docs/agents/templates/testing-gates.md`）。
    - 用例编号必须与 Issue 测试计划对应（`TC-<AC>-<n>`），并在测试代码或报告中标注对应 AC。
    - 必须覆盖：正常路径、边界值、异常路径、并发/幂等（如适用）。
    - 禁止：跳测、禁测、注释断言、空断言、只测 getter/setter、为通过而修改期望值、用 mock 掩盖真实集成缺陷。

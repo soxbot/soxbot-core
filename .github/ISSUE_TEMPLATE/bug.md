@@ -5,7 +5,7 @@ title: "bug(<scope>): "
 labels: ["bug"]
 ---
 
-<!-- 规范见 docs/agents/issue-guide.md。Bug Issue 必须包含复现、根因、修复设计与回归测试计划。 -->
+<!-- 规范见 docs/agents/templates/issue-guide.md。Bug Issue 必须包含复现、根因、修复设计与回归测试计划。 -->
 
 ## 1. 现象
 

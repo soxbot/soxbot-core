@@ -22,7 +22,7 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 WT="$ROOT_DIR/scripts/run-with-timeout.sh"
-WF="$ROOT_DIR/docs/agents/workflow.md"
+WF="$ROOT_DIR/docs/agents/templates/workflow.md"
 AGG="$ROOT_DIR/docs/agents/AGENTS.global.md"
 WITNESS="foo.txt"
 RUN_TS="$(date +%Y%m%d-%H%M%S)"
@@ -87,7 +87,7 @@ if grep -q "$GLOBAL_SENTENCE" "$AGG"; then
 else
   ko "AC-D3 源侧缺约定句"
 fi
-if [ -f "$WF" ]; then ok "AC-D3 链接目标可达（docs/agents/workflow.md）"; else ko "AC-D3 链接目标缺失"; fi
+if [ -f "$WF" ]; then ok "AC-D3 链接目标可达（docs/agents/templates/workflow.md）"; else ko "AC-D3 链接目标缺失"; fi
 AG="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 if [ -f "$AG/AGENTS.md" ] && grep -q "$GLOBAL_SENTENCE" "$AG/AGENTS.md"; then
   ok "AC-D3 终态侧命中（$AG/AGENTS.md）"

@@ -17,7 +17,7 @@ defaultProgress: true
 ## 开始前必读
 
 1. Issue 全文（AC、测试计划、任务清单）：`gh issue view <ID> --repo <OWNER>/<REPO> --comments`
-2. `docs/agents/testing-gates.md`（门禁清单、覆盖率要求、12 个品质维度、评级与扣分规则）
+2. `docs/agents/templates/testing-gates.md`（门禁清单、覆盖率要求、12 个品质维度、评级与扣分规则）
 3. `docs/tasks/issue-<ID>.md`（AC↔TC 映射、门禁执行记录）
 4. 被测代码与 `docs/design/`、`docs/schema/`、`docs/deploy/`
 
@@ -46,7 +46,7 @@ defaultProgress: true
 
 ## 产出
 
-1. 验收测试报告（严格按 `docs/agents/testing-gates.md#6-验收报告格式s6-产出` 的格式），含门禁执行结果、AC 逐条验证、维度评估、缺陷与修正记录、反投机检查、结论。
+1. 验收测试报告（严格按 `docs/agents/templates/testing-gates.md#6-验收报告格式s6-产出` 的格式），含门禁执行结果、AC 逐条验证、维度评估、缺陷与修正记录、反投机检查、结论。
 2. 评级 A/B/C/D + 理由 + 得分（满分 100）与扣分台账。
 3. `docs/tasks/issue-<ID>.md` 更新（门禁执行记录、评审与验收记录、评分台账）。
 4. 新增/修正的测试代码（限制在测试相关文件）。

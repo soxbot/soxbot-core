@@ -38,6 +38,18 @@
 # 前置：当前工作区必须已提交（干净）——worktree 从 HEAD 建立，未提交改动不会进入。
 #
 # 副作用：仅在 mktemp 临时目录 + 临时 worktree 内写入；退出时全部清理。
+#
+# ★★ 路径约定（改本脚本前必读）——全局侧 ≠ 仓库侧 ★★
+#   两边的 `docs/agents/` **层级不同**（见 `scripts/standard-map.txt`）：
+#     · 仓库侧（真源，src）      `docs/agents/templates/<file>.md`   ← 保留 `templates/`
+#     · 全局侧（安装物，dst）    `docs/agents/<file>.md`             ← **无** `templates/`
+#   ⇒ 同样一个 `<VAR>/docs/agents/...`，是哪种侧取决于 `<VAR>`：
+#       PI_AGENT_DIR 类（STD_AGENT/STD3/STD4/AG14/AG3/AGF7/AG17a/A23b…）→ **全局侧**，无 templates/
+#       ROOT_DIR / 临时 worktree（WT2/WT9…）                          → **仓库侧**，有 templates/
+#   ⇒ map 字面量 `src<TAB>dst`：**左侧**保留 templates/，**右侧**去掉。
+#   ⚠️ 本文件曾被一次盲目替换（a3d08c6）按“仓库侧”规则整片改过，导致 13 个用例
+#      在**不存在的路径**上做装配（如 ln/mkdir 静默失败）而假绿/假红 —— Issue #71。
+#      故：改动本文件时**不要**对 `docs/agents/` 做全局替换。
 # bash 兼容性：只用 bash 3.2 可用特性。
 # ============================================================================
 set -u -o pipefail
@@ -861,11 +873,11 @@ evil_case() { # $1=名称 $2=映射文件
     ko "$1 非零但无 ERROR 说明"
   fi
 }
-printf 'docs/agents/roles.md\t../ESCAPE.txt\n' >"$STD_TMP/map-e11.txt"
+printf 'docs/agents/templates/roles.md\t../ESCAPE.txt\n' >"$STD_TMP/map-e11.txt"
 evil_case "TC-8-11 dst=../ 穿越" "$STD_TMP/map-e11.txt"
-printf 'docs/agents/roles.md\t../../DEEP.txt\n' >"$STD_TMP/map-e12.txt"
+printf 'docs/agents/templates/roles.md\t../../DEEP.txt\n' >"$STD_TMP/map-e12.txt"
 evil_case "TC-8-12 dst=../../ 深穿越" "$STD_TMP/map-e12.txt"
-printf 'docs/agents/roles.md\tdocs/agents/x.md\textra\n' >"$STD_TMP/map-e13.txt"
+printf 'docs/agents/templates/roles.md\tdocs/agents/x.md\textra\n' >"$STD_TMP/map-e13.txt"
 evil_case "TC-8-13 dst 含第三列 TAB" "$STD_TMP/map-e13.txt"
 printf '/etc/hosts\tdocs/agents/x.md\n' >"$STD_TMP/map-e14.txt"
 evil_case "TC-8-14 src 绝对路径" "$STD_TMP/map-e14.txt"
@@ -885,14 +897,14 @@ fi
 
 # TC-8-15 ★ M1：映射末行无换行也必须被检查到
 {
-  printf 'docs/agents/workflow.md\tdocs/agents/workflow.md\n'
-  printf 'docs/agents/roles.md\tdocs/agents/roles.md'
+  printf 'docs/agents/templates/workflow.md\tdocs/agents/templates/workflow.md\n'
+  printf 'docs/agents/templates/roles.md\tdocs/agents/templates/roles.md'
 } >"$STD_TMP/map-nonl.txt"
 STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD3" "$SYNC" >/dev/null 2>&1
-printf '\n> tamper-last-line\n' >>"$STD3/docs/agents/roles.md"
+printf '\n> tamper-last-line\n' >>"$STD3/docs/agents/templates/roles.md"
 if STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD3" "$DRIFT" >"$STD_TMP/d15.log" 2>&1; then
   ko "TC-8-15 末行无换行被静默跳过（M1 未修）"
-elif grep -q 'DRIFT: docs/agents/roles.md' "$STD_TMP/d15.log"; then
+elif grep -q 'DRIFT: docs/agents/templates/roles.md' "$STD_TMP/d15.log"; then
   ok "TC-8-15 末行无换行仍被检查到（M1 已修）"
 else
   ko "TC-8-15 非零但未指名末行文件"
@@ -909,8 +921,8 @@ STD4="$STD_TMP/agent4"
 mkdir -p "$STD4/docs/agents"
 printf 'ORIGINAL\n' >"$STD4/docs/agents/workflow.md"
 {
-  printf 'docs/agents/roles.md\tdocs/agents/roles.md\n'
-  printf 'docs/agents/workflow.md\t../escape.md\n'
+  printf 'docs/agents/templates/roles.md\tdocs/agents/roles.md\n'
+  printf 'docs/agents/templates/workflow.md\t../escape.md\n'
 } >"$STD_TMP/map-atomic.txt"
 rc16=0
 STANDARD_MAP="$STD_TMP/map-atomic.txt" PI_AGENT_DIR="$STD4" "$SYNC" >"$STD_TMP/s16.log" 2>&1 || rc16=$?
@@ -923,7 +935,7 @@ fi
 # TC-8-17 ★ m2：已提交的符号链接真源必须被拒绝（清单哈希会失真）
 WT2="$STD_TMP/wt2"
 if git -C "$ROOT_DIR" worktree add --detach "$WT2" HEAD >/dev/null 2>&1; then
-  ln -s roles.md "$WT2/docs/agents/rollink.md"
+  ln -s templates/roles.md "$WT2/docs/agents/rollink.md"
   git -C "$WT2" add docs/agents/rollink.md
   git -C "$WT2" -c user.name=liangbo-odn -c user.email=liangbo@onedotnet.com commit -q -m "tmp symlink for negative test"
   printf 'docs/agents/rollink.md\tdocs/agents/rollink.md\n' >"$STD_TMP/map-link.txt"
@@ -941,9 +953,9 @@ fi
 
 # TC-8-18 ★ m1：同秒多次覆盖性同步必须产生独立备份
 STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD5" "$SYNC" >/dev/null 2>&1
-printf '\n> v2\n' >>"$STD5/docs/agents/workflow.md"
+printf '\n> v2\n' >>"$STD5/docs/agents/templates/workflow.md"
 STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD5" "$SYNC" >/dev/null 2>&1
-printf '\n> v3\n' >>"$STD5/docs/agents/workflow.md"
+printf '\n> v3\n' >>"$STD5/docs/agents/templates/workflow.md"
 STANDARD_MAP="$STD_TMP/map-nonl.txt" PI_AGENT_DIR="$STD5" "$SYNC" >/dev/null 2>&1
 n18="$(find "$STD5" -maxdepth 1 -type d -name '.standard-backup-*' | wc -l | tr -d ' ')"
 if [ "$n18" -ge 2 ]; then
@@ -1163,7 +1175,7 @@ AGF9="$T14/agent-f9"
 WT9="$T14/wt9"
 mkdir -p "$AGF9"
 if git -C "$ROOT_DIR" worktree add --detach "$WT9" HEAD >/dev/null 2>&1; then
-  ln -sf /etc/hosts "$WT9/docs/agents/roles.md"
+  ln -sf /etc/hosts "$WT9/docs/agents/templates/roles.md"
   if PI_AGENT_DIR="$AGF9" "$WT9/scripts/sync-standard.sh" --allow-dirty >"$T14/f9.log" 2>&1; then
     ko "TC-14-F9 --allow-dirty 下符号链接真源未被拒"
   elif grep -q '符号链接' "$T14/f9.log"; then
@@ -1179,7 +1191,7 @@ fi
 # TC-14-F10（S7 finding 3）映射重复 dst → 拒绝（防 last-wins 掩盖映射错误）
 AGF10="$T14/agent-f10"
 mkdir -p "$AGF10"
-printf 'docs/agents/roles.md\tdocs/agents/roles.md\ndocs/agents/roles.md\tdocs/agents/roles.md\n' >"$T14/map-dup.txt"
+printf 'docs/agents/templates/roles.md\tdocs/agents/templates/roles.md\ndocs/agents/templates/roles.md\tdocs/agents/templates/roles.md\n' >"$T14/map-dup.txt"
 if STANDARD_MAP="$T14/map-dup.txt" PI_AGENT_DIR="$AGF10" "$SYNC14" >"$T14/f10.log" 2>&1; then
   ko "TC-14-F10 重复 dst 未被拒"
 elif grep -q '重复 dst' "$T14/f10.log"; then
@@ -1356,7 +1368,7 @@ T13="$(mktemp -d)" || {
   exit 1
 }
 WT13="$ROOT_DIR/scripts/run-with-timeout.sh"
-WF13="$ROOT_DIR/docs/agents/workflow.md"
+WF13="$ROOT_DIR/docs/agents/templates/workflow.md"
 AG13="$ROOT_DIR/docs/agents/AGENTS.global.md"
 AC13="$ROOT_DIR/docs/tasks/issue-13.md"
 
@@ -1521,7 +1533,7 @@ n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)
 if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
   ok "TC-23-2 覆盖式同步：所记目录存在且含被覆盖文件的副本（AC-BK-2）"
 else
-  ko "TC-23-2 覆盖式同步未记有效备份（rc=${rc23b}，d='$d23b'，备份内篡改副本=${n23b:-0}） ｜ 同步输出首行=$(printf '%s\n' "$out23b" | head -n 1)"
+  ko "TC-23-2 覆盖式同步未记有效备份（rc=${rc23b}，d='$d23b'，备份内篡改副本=${n23b:-0}，摘要=$(printf '%s' "$out23b" | tr '\n' ' ' | cut -c1-120)）"
 fi
 
 A23c="$T23/dangling"
@@ -2143,8 +2155,10 @@ rm -rf "${T_Z}"
 # ════════════ TC-F-4 / TC-F-5：Issue #47 提交后自动格式化纪律（文档机械断言）════════════
 # 背景（Issue #47 §1）：pi-lens 的自动重排 / 自动修正会发生在 `git commit` **之后**，
 #   制造「被验证产物 ≠ 被提交产物」的静默偏差。TF-1 / TF-2 已把处置纪律写入
-#   `docs/agents/workflow.md`（独立小标题「### 提交后自动格式化的处置（强制）」）与
-#   `docs/agents/git-conventions.md`（§7「提交后工作区必须为空」）。
+#   `docs/agents/templates/appendix/lessons.md`（小节「## 1. 提交后自动格式化的处置」）与
+#   `docs/agents/templates/git-conventions.md`（§7「提交后工作区必须为空」）。
+#   ★ Issue #70（双轨化）：原载体 `workflow.md` 已将条款正文下沉到 appendix/lessons.md，
+#     本组断言改指**新载体**（条款仍然存在、强度不变）；workflow.md 仅保留链接引用。
 #   AC-5：把「条款存在」钉成**关键词计数**断言（防条款被后续编辑**静默删除**）。
 #   AC-6：**反向**断言 —— 条款正文**不得**进 `docs/agents/AGENTS.global.md`
 #         （该文件是**仓库真源**，只以链接引用 workflow.md；生成物是全局副本 ~/.pi/agent/AGENTS.md）。
@@ -2157,8 +2171,10 @@ rm -rf "${T_Z}"
 CASE="TC-F-4（AC-5·关键词计数）"
 printf '\n===== %s：两处条款关键词计数（防条款被静默删除）=====\n' "${CASE}"
 
-WF47="${ROOT_DIR}/docs/agents/workflow.md"
-GC47="${ROOT_DIR}/docs/agents/git-conventions.md"
+# Issue #70（双轨化）后：相关条款自 workflow.md **迁入** appendix/lessons.md；
+# 故本条改指条款的**新载体**（断言强度不变；workflow.md 已不再承载条款正文）。
+WF47="${ROOT_DIR}/docs/agents/templates/appendix/lessons.md"
+GC47="${ROOT_DIR}/docs/agents/templates/git-conventions.md"
 AG47="${ROOT_DIR}/docs/agents/AGENTS.global.md"
 
 # 关键词清单：**每行一个**（含空格的 `git status` 用逐行读，不做词拆分）
@@ -2196,18 +2212,18 @@ f47_scan() { # $1=文件 $2=关键字（每行一个）→ stdout "关键字=计
 F47_WF_SCAN="$(f47_scan "${WF47}" "${F47_WF_KEYS}")"
 F47_WF_ZERO="$(printf '%s\n' "${F47_WF_SCAN}" | grep -v -E '=[1-9][0-9]*$' || true)"
 F47_GC_N="$(f47_count "${GC47}" 'git status --porcelain')"
-printf '        · workflow.md 实际计数：\n'
+printf '        · appendix/lessons.md 实际计数：\n'
 printf '%s\n' "${F47_WF_SCAN}" | sed -e 's/^/          /'
 printf '        · git-conventions.md 「git status --porcelain」实际计数：%s\n' "${F47_GC_N}"
 if [ -z "${F47_WF_ZERO}" ] && [ "${F47_GC_N}" -ge 1 ]; then
-  ok "TC-F-4（AC-5）两处条款关键词计数全部 ≥1（workflow.md 五项；git-conventions.md porcelain=${F47_GC_N}）"
+  ok "TC-F-4（AC-5）两处条款关键词计数全部 ≥1（appendix/lessons.md 五项；git-conventions.md porcelain=${F47_GC_N}）"
 else
-  ko "TC-F-4（AC-5）条款关键词缺失或为 0 → 实际计数：workflow.md[$(printf '%s' "${F47_WF_ZERO}" | tr '\n' ' ')] git-conventions.md porcelain=${F47_GC_N}"
+  ko "TC-F-4（AC-5）条款关键词缺失或为 0 → 实际计数：appendix/lessons.md[$(printf '%s' "${F47_WF_ZERO}" | tr '\n' ' ')] git-conventions.md porcelain=${F47_GC_N}"
 fi
 
 # TC-F-5：反向断言（AC-6）—— 条款正文不得进 AGENTS.global.md。
 # 防恒真（两条）：
-#   (a) 同一组特征串在 workflow.md 上必须 ≥1（否则探针无鉴别力，「0 命中」无意义）；
+#   (a) 同一组特征串在条款新载体 appendix/lessons.md 上必须 ≥1（否则探针无鉴别力「0 命中」无意义）；
 #   (b) **[ -f "${AG47}" ] 显式存在性检查**——文件缺失时所有计数退化为 0，若只比计数，
 #       反向断言会**假绿（fail-open）**；故真源文件必须存在。
 CASE="TC-F-5（AC-6·反向断言）"
@@ -2218,17 +2234,17 @@ F47_WF_SAME="$(f47_scan "${WF47}" "${F47_AG_KEYS}")"
 F47_WF_LOW="$(printf '%s\n' "${F47_WF_SAME}" | grep -v -E '=[1-9][0-9]*$' || true)"
 printf '        · AGENTS.global.md 实际计数（期望全 0）：\n'
 printf '%s\n' "${F47_AG_SCAN}" | sed -e 's/^/          /'
-printf '        · 同组特征串在 workflow.md 实际计数（期望全 ≥1，探针鉴别力）：\n'
+printf '        · 同组特征串在 appendix/lessons.md 实际计数（期望全 ≥1，探针鉴别力）：\n'
 printf '%s\n' "${F47_WF_SAME}" | sed -e 's/^/          /'
 if [ -f "${AG47}" ] && [ -z "${F47_AG_HIT}" ] && [ -z "${F47_WF_LOW}" ]; then
-  ok "TC-F-5（AC-6）条款正文未进 AGENTS.global.md（特征串 0 命中；同组串在 workflow.md 均 ≥1 ⇒ 探针非恒真）"
+  ok "TC-F-5（AC-6）条款正文未进 AGENTS.global.md（特征串 0 命中；同组串在 appendix/lessons.md 均 ≥1 ⇒ 探针非恒真）"
 else
-  ko "TC-F-5（AC-6）反向断言失败 → AGENTS.global.md 存在=$([ -f "${AG47}" ] && printf yes || printf no)；实际命中[$(printf '%s' "${F47_AG_HIT}" | tr '\n' ' ')]；探针在 workflow.md 未命中[$(printf '%s' "${F47_WF_LOW}" | tr '\n' ' ')]"
+  ko "TC-F-5（AC-6）反向断言失败 → AGENTS.global.md 存在=$([ -f "${AG47}" ] && printf yes || printf no)；实际命中[$(printf '%s' "${F47_AG_HIT}" | tr '\n' ' ')]；探针在 appendix/lessons.md 未命中[$(printf '%s' "${F47_WF_LOW}" | tr '\n' ' ')]"
 fi
 
 # ════════════ TC-B-4 / TC-B-5：Issue #54 本地分支卫生（文档机械断言 + 临时仓库 WARN 非恒真）════════════
 # 背景（Issue #54 §3）：AC-3 把 `git-conventions.md §2` 早已存在但**从未被核验**的
-#   「合并后删除分支」规则钉进 `docs/agents/workflow.md` 的 DoD 节（S8 行）；AC-2 提供
+#   「合并后删除分支」规则钉进 `docs/agents/templates/workflow.md` 的 DoD 节（S8 行）；AC-2 提供
 #   离线 warn-only 检查脚本 `scripts/check-branch-hygiene.sh`（只查本地、任何路径 rc=0）。
 #   AC-5 要求把二者变成**负例**：① 条款关键词计数（防条款被后续编辑**静默删除**）；
 #   ② 在**临时 git 仓库**里真的造出「存在非 main 分支」局面 ⇒ 脚本确实输出 `[WARN]`。
@@ -2239,7 +2255,7 @@ fi
 #      断言 ⇒ 同一探针须在对照片（含三个关键字的字面文本）上 ≥1 命中；
 #   3) 计数为 0 / 目录或仓库构造失败时**打印实际值**，绝不静默降级。
 # 位置说明：本文件按 Issue 顺序追加分组，故 #54 紧随 #47（TC-F）之后、SUMMARY 之前。
-WF54="${ROOT_DIR}/docs/agents/workflow.md"
+WF54="${ROOT_DIR}/docs/agents/templates/workflow.md"
 HYG54="${ROOT_DIR}/scripts/check-branch-hygiene.sh"
 
 # 计数（字面 -F）：**文件**与**文本**两个入口；文件缺失 / 读取失败 → 0（判定在外层，绝不静默）
@@ -2275,11 +2291,11 @@ b54_target_of() { # $1=脚本输出 → stdout=INFO 检查目标 的值
 #   污染 ⇒ 即使 S8 行的条款被静默删除，全文件断言仍绿（假绿）。故必须限定节范围。
 CASE="TC-B-4（AC-5①·DoD 节关键词计数）"
 printf '\n===== %s：DoD 节内 `删除分支` / `git branch` 计数 ≥1（防条款被静默删除）=====\n' "${CASE}"
-B54_DOD="$(sed -n '/^## 5\. 阶段交付物清单/,/^## 6\./p' "${WF54}" 2>/dev/null || true)"
+B54_DOD="$(sed -n '/^## 7\. 交付物清单/,/^## 8\./p' "${WF54}" 2>/dev/null || true)"
 B54_DOD_N="$(printf '%s\n' "${B54_DOD}" | sed -e '/^$/d' | grep -c '' || true)"
 B54_DEL="$(b54_count_text "${B54_DOD}" '删除分支')"
 B54_GB="$(b54_count_text "${B54_DOD}" 'git branch')"
-printf '        · DoD 节范围锚 = `## 5. 阶段交付物清单` → `## 6.`；实测非空行数 = %s（期望 ≥1，否则锚失效）\n' "${B54_DOD_N}"
+printf '        · DoD 节范围锚 = `## 7. 交付物清单` → `## 8.`；实测非空行数 = %s（期望 ≥1，否则锚失效）\n' "${B54_DOD_N}"
 printf '        · DoD 节内 `删除分支` 命中行数 = %s（期望 ≥1）\n' "${B54_DEL}"
 printf '        · DoD 节内 `git branch` 命中行数 = %s（期望 ≥1）\n' "${B54_GB}"
 if [ "${B54_DOD_N}" -ge 1 ] && [ "${B54_DEL}" -ge 1 ] && [ "${B54_GB}" -ge 1 ]; then
@@ -2379,9 +2395,12 @@ fi
 #   2) 探针自证鉴别力（对照片 0 命中 + 真值 ≥1 + 两者必须不同）；
 #   3) 计数为 0 / 文件缺失 / 锚缺失时**打印实际值**并判 FAIL，绝不静默降级。
 # 位置说明：本文件按 Issue 顺序追加分组，故 #53 紧随 #54（TC-B）之后、SUMMARY 之前。
-WF53="${ROOT_DIR}/docs/agents/workflow.md"
-TG53="${ROOT_DIR}/docs/agents/testing-gates.md"
-IG53="${ROOT_DIR}/docs/agents/issue-guide.md"
+WF53="${ROOT_DIR}/docs/agents/templates/workflow.md"
+TG53="${ROOT_DIR}/docs/agents/templates/testing-gates.md"
+# Issue #70：转述证据条款自 issue-guide.md §10.3 迁入 appendix/lessons.md §4
+# （锚 D 不再指向 issue-guide.md，故 IG53 变量已随之下线）。
+TN53="${ROOT_DIR}/docs/agents/templates/appendix/tuning.md"
+LS53="${ROOT_DIR}/docs/agents/templates/appendix/lessons.md"
 
 # 对照片特征串：**必然不存在**于本仓库任何流程文档（用于 TC-N-2① 的「无」侧）
 N53_ABSENT='__N53_ABSENT_PROBE__'
@@ -2481,12 +2500,14 @@ N53_KW_EOF
   return 0
 }
 
-# 四锚：A/B 在 workflow.md，C 在 testing-gates.md，D 在 issue-guide.md（D 的终止锚不存在 ⇒ 取到文件尾）
+# 四锚：A（报告落盘 / 自报口径）与 B（落盘条款）在 appendix/tuning.md，
+#       C 在 testing-gates.md，D 在 appendix/lessons.md（D 的终止锚不存在 ⇒ 取到文件尾）
+# Issue #70：A/B 原在 workflow.md，随双轨化迁入 tuning.md（本处改指新载体，断言强度不变）。
 N53_NAMES=(A B C D)
-N53_FILES=("${WF53}" "${WF53}" "${TG53}" "${IG53}")
-N53_TITLE_A=('^### 子代理条目预算' '^### S7 PR 评审' '^## 6\. 验收报告格式' '^### 10\.3')
-N53_START_A=('^### 子代理条目预算' '^### S7 PR 评审' '^## 6\. 验收报告格式' '^### 10\.3')
-N53_END_A=('^### 提交后自动格式化的处置' '^### S8 合并归档' '^## 7\.' '^## 11\.')
+N53_FILES=("${TN53}" "${TN53}" "${TG53}" "${LS53}")
+N53_TITLE_A=('^## 3\.' '^## 3\.' '^## 6\. 验收报告' '^## 4\. 不得以他人转述替代证据')
+N53_START_A=('^## 3\.' '^## 3\.' '^## 6\. 验收报告' '^## 4\. 不得以他人转述替代证据')
+N53_END_A=('^## 4\.' '^## 4\.' '^## 7\.' '^## 5\.')
 N53_KW_A='行数
 字节
 wc -l -c
@@ -2500,10 +2521,10 @@ N53_KW_D='转述
 artifact 路径'
 N53_KEYS_LISTS=("${N53_KW_A}" "${N53_KW_B}" "${N53_KW_B}" "${N53_KW_D}")
 N53_SED_C=(
-  "sed -n '/^### 子代理条目预算/,/^### 提交后自动格式化的处置/p' docs/agents/workflow.md"
-  "sed -n '/^### S7 PR 评审/,/^### S8 合并归档/p' docs/agents/workflow.md"
-  "sed -n '/^## 6\. 验收报告格式/,/^## 7\./p' docs/agents/testing-gates.md"
-  "sed -n '/^### 10\.3/,/^## 11\./p' docs/agents/issue-guide.md"
+  "sed -n '/^## 3\./,/^## 4\./p' docs/agents/templates/appendix/tuning.md"
+  "sed -n '/^## 3\./,/^## 4\./p' docs/agents/templates/appendix/tuning.md"
+  "sed -n '/^## 6\. 验收报告/,/^## 7\./p' docs/agents/templates/testing-gates.md"
+  "sed -n '/^## 4\./,/^## 5\./p' docs/agents/templates/appendix/lessons.md"
 )
 
 CASE="TC-N-1（Issue #53·AC-6①·四锚存在 + 关键词计数）"
@@ -2608,7 +2629,7 @@ fi
 #   行号确定为 `:1`，从而可**精确断言**"指名 文件:行号"；反向对照 = 删除该文件（即移除注入）。
 N57_CHECKER="${ROOT_DIR}/scripts/check-no-global-writes.sh"
 N57_SYNC="${ROOT_DIR}/scripts/sync-standard.sh"
-N57_DOC="${ROOT_DIR}/docs/agents/standard-sync.md"
+N57_DOC="${ROOT_DIR}/docs/agents/templates/standard-sync.md"
 N57_TMP="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n57.XXXXXX")"
 N57_WBAD=0
 
@@ -2629,11 +2650,11 @@ n57_nument() { # $1=任意字符串 → stdout=非负整数（非数值/空 → 
   esac
 }
 
-n57_make_copy() { # $1=目标根 → 建立检查器所需**最小完整副本**（scripts/ + docs/agents/standard-sync.md）
+n57_make_copy() { # $1=目标根 → 建立检查器所需**最小完整副本**（scripts/ + docs/agents/templates/standard-sync.md）
   local d="$1"
-  mkdir -p "${d}/docs/agents" || return 1
+  mkdir -p "${d}/docs/agents/templates" || return 1
   cp -R "${ROOT_DIR}/scripts" "${d}/scripts" || return 1
-  cp "${N57_DOC}" "${d}/docs/agents/standard-sync.md" || return 1
+  cp "${N57_DOC}" "${d}/docs/agents/templates/standard-sync.md" || return 1
   return 0
 }
 
@@ -2814,11 +2835,11 @@ fi
 
 # ---------------------------------------------------------------- TC-W-4（AC-6③ 判据 3 注入）
 CASE="TC-W-4（AC-6③·判据 3 注入）"
-printf '\n===== %s：副本的 docs/agents/standard-sync.md 删掉 `隔离` ⇒ 检查器 rc=1；还原 ⇒ rc=0 =====\n' "${CASE}"
+printf '\n===== %s：副本的 docs/agents/templates/standard-sync.md 删掉 `隔离` ⇒ 检查器 rc=1；还原 ⇒ rc=0 =====\n' "${CASE}"
 N57_C4="${N57_TMP}/copy4"
 N57_C4_MK=0
 n57_make_copy "${N57_C4}" || N57_C4_MK=$?
-N57_C4_DOC="${N57_C4}/docs/agents/standard-sync.md"
+N57_C4_DOC="${N57_C4}/docs/agents/templates/standard-sync.md"
 N57_C4_M0="$(n57_kw "${N57_C4_DOC}" '隔离')"
 N57_C4_OUT0=""
 N57_C4_RC0=0
@@ -2863,7 +2884,7 @@ N57_BARE_HIT="$(n57_nument "$(printf '%s\n' "${N57_BARE_OUT}" | LC_ALL=C grep -c
 N57_C5="${N57_TMP}/copy5"
 N57_C5_MK=0
 n57_make_copy "${N57_C5}" || N57_C5_MK=$?
-N57_C5_DOC="${N57_C5}/docs/agents/standard-sync.md"
+N57_C5_DOC="${N57_C5}/docs/agents/templates/standard-sync.md"
 rm -f "${N57_C5_DOC}"
 N57_C5_OUT=""
 N57_C5_RC=0
@@ -3409,8 +3430,109 @@ else
 fi
 rm -rf "${N64_T9}" 2>/dev/null || true
 
+# ════════ TC-65-1 ~ TC-65-4：Issue #65 判据 1b 的 kill **序贯语义** ════════
+# 背景（Issue #65 §1）：旧版把 kill 记为「kill 名单」，并在收集结束后对全文件再由减一次
+#   （与文件内先后顺序**无关**）⇒ 裸声明（`local D` / `declare D` / `readonly D` / `export D`）
+#   成为**终态**：其后 `D="$HOME/.pi/agent"` 这类「携带 L 的赋值」**不再把名字加回**集合，
+#   于是同文件内经 `$D` 的真实全局写被**静默放过**（= 真实漏检；HEAD 亦漏）。
+# 修法：kill 与 add 改为**序贯事件**（`<行号><TAB><add|kill><TAB><名字>`），判定段按行序
+#   lockstep 重放（每个事件只处理一次）⇒ 取「最后一个 ≤ 写行的事件」判 membership。
+# 本组用 `n64_case`（副本 + 对照片 + 指名 + 反向转绿），与 TC-64-* 同口径。
+#
+# ★ 三条纪律（与 TC-60 / TC-64 同款）：① 变量引用一律 `${VAR}`；② 探针须**自证有鉴别力**
+#   （对照片 vs 真值必须不同）；③ 计数为 0 / 构建失败时**打印真实值**并判 FAIL，绝不静默降级。
+
+# ---------------------------------------------------------------- TC-65-1（AC-1 正例）
+CASE="TC-65-1（AC-1 正例·**裸声明（独占行）之后**的携带-L 赋值必须**重新入集**）"
+printf '\n===== %s：夹具＝`local D` / `D="%s"` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=1 且指名 :3（改前 rc=0＝漏检）；删注入 ⇒ rc=0（反向转绿 ⇒ 非恒真）=====\n' "${CASE}" "${N60_L_HOME}"
+n64_case zz-i65-a1.sh 3 "local D" "D=\"${N60_L_HOME}\"" "mkdir -p \"\$D/zz\""
+printf '        · 对照片（无注入）rc=%s violations=%s checked=%s ｜ 注入后 rc=%s violations=%s checked=%s（期望 %s）「间接」=%s 指名「zz-i65-a1.sh:3: 判据10f违规」=%s ｜ 反向转绿（删注入）rc=%s violations=%s checked=%s\n' \
+  "${N64_B_RC}" "${N64_B_V}" "${N64_K0}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_K}" "$((N64_K0 + 1))" "${N64_P_I}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}" "${N64_Q_K}"
+if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq "${BASELINE_CHECKED}" ] &&
+  [ "${N64_P_RC}" -eq 1 ] && [ "${N64_P_V}" -ge 1 ] && [ "${N64_P_I}" -ge 1 ] && [ "${N64_P_NM}" -ge 1 ] &&
+  [ "${N64_P_K}" -eq "$((N64_K0 + 1))" ] &&
+  [ "${N64_Q_RC}" -eq 0 ] && [ "${N64_Q_V}" -eq 0 ] && [ "${N64_Q_K}" -eq "${N64_K0}" ]; then
+  ok "${CASE}：对照片 rc=0/violations=0/checked=${N64_K0}；注入后 rc=1/violations=${N64_P_V}/checked=${N64_P_K} 且含「间接」（${N64_P_I}）与指名「zz-i65-a1.sh:3: 判据1b违规」（${N64_P_NM}）；删注入 ⇒ rc=0/violations=0/checked=${N64_Q_K}（反向转绿 ⇒ 非恒真；**改前基线此处 rc=0 = Issue #65 漏检**）"
+else
+  ko "${CASE} 失败 → 对照片{构建 rc=${N64_MK},rc=${N64_B_RC},v=${N64_B_V},k=${N64_K0}} 注入后{rc=${N64_P_RC},v=${N64_P_V},k=${N64_P_K},ind=${N64_P_I},named=${N64_P_NM},direct=${N64_P_DIRECT}} 反向{rc=${N64_Q_RC},v=${N64_Q_V},k=${N64_Q_K}} ｜ 副本=${N64_T2}"
+fi
+n64_cleanup
+
+# ---------------------------------------------------------------- TC-65-2（AC-1 正例·四种裸声明形态）
+CASE="TC-65-2（AC-1 正例·local / declare / readonly / export 四种裸声明**均不得**成为终态）"
+printf '\n===== %s：四种裸声明各建独立副本 ⇒ 均应 rc=1 且指名 :3；每例删注入 ⇒ rc=0（反向转绿）=====\n' "${CASE}"
+N65_BAD=0
+N65_IDX=0
+for n65_kw in local declare readonly export; do
+  N65_IDX=$((N65_IDX + 1))
+  n64_case "zz-i65-k${N65_IDX}.sh" 3 "${n65_kw} D" "D=\"${N60_L_HOME}\"" "mkdir -p \"\$D/zz\""
+  if [ "${N64_MK}" -ne 0 ] || [ "${N64_B_RC}" -ne 0 ] || [ "${N64_B_V}" -ne 0 ] ||
+    [ "${N64_P_RC}" -ne 1 ] || [ "${N64_P_NM}" -lt 1 ] || [ "${N64_Q_RC}" -ne 0 ] || [ "${N64_Q_V}" -ne 0 ]; then
+    N65_BAD=$((N65_BAD + 1))
+    printf '        · `%s D` ⇒ FAIL（构建 rc=%s ｜ 注入后 rc=%s violations=%s 指名=%s ｜ 反向 rc=%s violations=%s）\n' \
+      "${n65_kw}" "${N64_MK}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}"
+  else
+    printf '        · `%s D` ⇒ rc=1 且指名（注入后 violations=%s 指名=%s）｜ 反向转绿 rc=0\n' \
+      "${n65_kw}" "${N64_P_V}" "${N64_P_NM}"
+  fi
+  n64_cleanup
+done
+if [ "${N65_BAD}" -eq 0 ]; then
+  ok "${CASE}：四种裸声明后，携带 L 的赋值均**重新入集**（各 rc=1 且指名 :3、各反向转绿 rc=0）"
+else
+  ko "${CASE}：${N65_BAD}/${N65_IDX} 种形态仍漏检（改前为 4/4 全漏）"
+fi
+
+# ---------------------------------------------------------------- TC-65-3（AC-1 反例·kill 在 add 之后）
+CASE="TC-65-3（AC-1 反例·kill 在 add **之后** ⇒ 必须 rc=0；对照片＝删去后置 kill ⇒ rc=1 ⇒ 有鉴别力）"
+printf '\n===== %s：夹具＝`D="%s"` / `local D` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=0（写行处 D 已被 kill）；对照片＝删去第 2 行 ⇒ 必须 rc=1 ====\n' "${CASE}" "${N60_L_HOME}"
+N65_T3="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n65c.XXXXXX")"
+N65_C3="${N65_T3}/copy"
+N65_C3_MK=0
+n60_copy "${N65_C3}" || N65_C3_MK=$?
+printf 'D="%s"\nlocal D\nmkdir -p "$D/zz"\n' "${N60_L_HOME}" >"${N65_C3}/scripts/zz-i65-f.sh"
+n64_probe "${N65_C3}"
+N65_F_RC="${N64_RC}"
+N65_F_V="${N64_V}"
+N65_F_K="${N64_K}"
+printf 'D="%s"\nmkdir -p "$D/zz"\n' "${N60_L_HOME}" >"${N65_C3}/scripts/zz-i65-f.sh"
+n64_probe "${N65_C3}"
+N65_F2_RC="${N64_RC}"
+N65_F2_V="${N64_V}"
+N65_F2_K="${N64_K}"
+N65_F2_NM="$(n60_cnt "${N64_OUT}" 'zz-i65-f.sh:2: 判据1b违规')"
+printf '        · 反例（后置 kill）rc=%s violations=%s checked=%s ｜ 对照片（无 kill）rc=%s violations=%s checked=%s 指名=%s ⇒ 探针%s\n' \
+  "${N65_F_RC}" "${N65_F_V}" "${N65_F_K}" "${N65_F2_RC}" "${N65_F2_V}" "${N65_F2_K}" "${N65_F2_NM}" \
+  "$([ "${N65_F_RC}" -eq 0 ] && [ "${N65_F2_RC}" -eq 1 ] && printf '有鉴别力（同一夹具仅差一行 ⇒ 结论相反）' || printf '**无**鉴别力（见 FAIL）')"
+if [ "${N65_C3_MK}" -eq 0 ] && [ "${N65_F_RC}" -eq 0 ] && [ "${N65_F_V}" -eq 0 ] &&
+  [ "${N65_F2_RC}" -eq 1 ] && [ "${N65_F2_V}" -ge 1 ] && [ "${N65_F2_NM}" -ge 1 ]; then
+  ok "${CASE}：反例 rc=0/violations=0（写行处最后一个事件为 kill ⇒ 不携带 L）；对照片 rc=1/violations=${N65_F2_V} 且指名「zz-i65-f.sh:2: 判据1b违规」（${N65_F2_NM}）⇒ 非恒真，且未把 §1 的镜像例改红"
+else
+  ko "${CASE} 失败 → 反例{构建 rc=${N65_C3_MK},rc=${N65_F_RC},v=${N65_F_V},k=${N65_F_K}} 对照片{rc=${N65_F2_RC},v=${N65_F2_V},k=${N65_F2_K},named=${N65_F2_NM}} ｜ 副本=${N65_T3}"
+fi
+rm -rf "${N65_T3}" 2>/dev/null || true
+
+# ---------------------------------------------------------------- TC-65-4（性能·近线性）
+CASE="TC-65-4（性能·行序重放必须保持**近线性**：完整副本上检查器墙钟 ≤5s）"
+printf '\n===== %s：完整副本（scripts/ 全量，含本脚本自身）上计时 ⇒ 必须 ≤5s（“写行 × 事件”二次扫描的中间实现为 41s ⇒ 59× 回归）=====\n' "${CASE}"
+N65_T4="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n65d.XXXXXX")"
+N65_C4="${N65_T4}/copy"
+N65_C4_MK=0
+n60_copy "${N65_C4}" || N65_C4_MK=$?
+N65_T0="$(date +%s)"
+n60_run "${N65_C4}" >/dev/null 2>&1 || true
+N65_T1="$(date +%s)"
+N65_DT=$((N65_T1 - N65_T0))
+printf '        · 完整副本构建 rc=%s ｜ 检查器耗时 %ss（上限 5s）\n' "${N65_C4_MK}" "${N65_DT}"
+if [ "${N65_C4_MK}" -eq 0 ] && [ "${N65_DT}" -le 5 ]; then
+  ok "${CASE}：完整副本耗时 ${N65_DT}s ≤ 5s（行序重放为“每个事件只处理一次”的 lockstep ⇒ 近线性）"
+else
+  ko "${CASE} 失败 → 构建 rc=${N65_C4_MK} 耗时 ${N65_DT}s（>5s ⇒ 行序判定退化为二次扫描）"
+fi
+rm -rf "${N65_T4}" 2>/dev/null || true
+
 # ════════════ TC-S-1 / TC-S-2：Issue #59「第 5 要素」（哈希/行号快照断言文件的自动格式化处置）════════════
-# 背景（Issue #59 §1.1 / §4）：TY-1 在 `docs/agents/workflow.md` 的**既有**小节
+# 背景（Issue #59 §1.1 / §4）：TY-1 在 `docs/agents/templates/workflow.md` 的**既有**小节
 #   `### 提交后自动格式化的处置（强制）` = **锚 A**（终止锚 = 下一个 `## `，实测
 #   `## 5. 阶段交付物清单（DoD）`）内**追加第 5 要素**（快照断言文件上的两种处置 + 优先级/时序）。
 #   AC-4：把「条款存在」钉成 **锚 A 区间内的关键词计数** —— K 七词 + K2 四词 + K3 三串 = **13 项**，
@@ -3429,13 +3551,14 @@ rm -rf "${N64_T9}" 2>/dev/null || true
 #   2) 探针须**自证有鉴别力**（对照片 0 命中 vs 真值 ≥1，且二者必须不同）；
 #   3) 计数为 0 / 文件缺失 / 锚缺失 / 区间为空时**打印真实值**并判 FAIL，绝不静默降级。
 # 位置说明：本文件按 Issue 顺序追加分组，故 #59 紧随 #57（TC-W）之后、SUMMARY 之前。
-WF59="${ROOT_DIR}/docs/agents/workflow.md"
+WF59="${ROOT_DIR}/docs/agents/templates/appendix/lessons.md"
 AG59="${ROOT_DIR}/docs/agents/AGENTS.global.md"
 
 # 锚 A（第 5 要素所在小节）与终止锚（下一个 `## `）
-N59_TITLE='^### 提交后自动格式化的处置'
-N59_START='^### 提交后自动格式化的处置'
-N59_END='^## 5\. 阶段交付物清单'
+# Issue #70：该小节自 workflow.md `### 提交后自动格式化的处置（强制）` 迁入 lessons.md `## 1.`。
+N59_TITLE='^## 1\. 提交后自动格式化的处置'
+N59_START='^## 1\. 提交后自动格式化的处置'
+N59_END='^## 2\.'
 # 对照片特征串：**必然不存在**于本仓库任何流程文档（用于「探针有鉴别力」的「无」侧）
 N59_ABSENT='__N59_ABSENT_PROBE__'
 # fail-closed 自证用：**不存在**的文件 / **不存在**的锚
@@ -3574,7 +3697,7 @@ N59_KW_EOF
 
 CASE="TC-S-1（AC-4·锚 A 区间 K/K2/K3 共 13 词计数 ≥1）"
 printf '\n===== %s：锚 A 标题 + 终止锚存在 ｜ 区间内 K(7)+K2(4)+K3(3)=13 词各 ≥1 ｜ 对照片 0 命中 =====\n' "${CASE}"
-printf "        · 区间抽取（★ 一律 sed，**禁 awk**）：sed -n '/%s/,/%s/p' docs/agents/workflow.md\n" "${N59_START}" "${N59_END}"
+printf "        · 区间抽取（★ 一律 sed，**禁 awk**）：sed -n '/%s/,/%s/p' docs/agents/templates/workflow.md\n" "${N59_START}" "${N59_END}"
 N59_GNAMES=(K K2 K3)
 N59_GKEYS=("${N59_K}" "${N59_K2}" "${N59_K3}")
 N59_GEXPECT=(7 4 3)
@@ -3722,6 +3845,7 @@ printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=基线值 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
+printf '      TC-65-1~4（Issue #65 判据 1b 的 kill **序贯语义**：裸声明（local/declare/readonly/export）之后的携带-L 赋值必须**重新入集** ⇒ 各 rc=1 且指名 :3；镜像例（kill 在 add 之后）⇒ rc=0 且对照片 rc=1（⇒ 非恒真、未把镜像例改红）；四种裸声明形态全维回归；性能 lockstep 近线性 ≤5s）\n'
 
 # ---------------------------------------------- TC-G-4b（TG-4b）：覆盖率判据负例解耦
 # 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，

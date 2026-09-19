@@ -30,29 +30,46 @@ git config user.email "<GIT_EMAIL>"
 
 ## 2. 分支模型
 
-分支模型（**已确认**）：`main` 禁止直推，一个 Issue 一个分支，合并后删除远端分支。
+分支模型：**`main` 禁止直推**；改动在分支上提交后合并；**合并后删除分支**。
+**合并的前置条件随轨道不同**（轻轨见 §2.1；发布批次见 §2.2）。
 
 | 分支 | 用途 | 命名 |
 | ------ | ------ | ------ |
-| `main` | 稳定主线，只接受经过 S6/S7 的合并 | `main` |
-| 功能分支 | Feature / Epic 子 Issue | `feat/<issue-id>-<slug>` |
+| `main` | 稳定主线；**只接受已满足对应轨道合并前置的合并** | `main` |
+| 轻轨分支 | 日常改动（短生命周期，无 Issue 亦可） | `<type>/<slug>`（有 Issue 时 `<type>/<id>-<slug>`） |
+| 发布分支 | 发布批次 | `release/<版本>` |
+| 功能分支 | 有 Issue / Epic 的结构化改动 | `feat/<issue-id>-<slug>` |
 | 缺陷分支 | Bug 修复 | `fix/<issue-id>-<slug>` |
 | 测试分支 | 仅测试与门禁建设 | `test/<issue-id>-<slug>` |
 | 文档/杂项 | 文档、脚本、依赖维护 | `chore/<issue-id>-<slug>` |
 
 规则：
 
-- 分支名全部小写 kebab-case，`<issue-id>` 为纯数字。
-- 一个 Issue 一个分支（Epic 可在其子 Issue 上各开分支，或共用 `epic/<id>-<slug>` 下派生子分支）。
-- 分支生命周期结束于 PR 合并，合并后删除远端分支。
+- 分支名全部小写 kebab-case；有 Issue 时 `<issue-id>` 为纯数字，无 Issue 的轻轨改动用描述性 `<slug>`。
+- 分支生命周期结束于合并，合并后删除分支（本地与远端均不留）。
 
-**可核验执行点（2026-09-13 事故后新增；规则本身早已存在，缺的是核验）**：
+### 2.1 轻轨的提交与合并
+
+轻轨改动**必须**在自己分支上提交；**合并到 `main` 不需要评审**，前置条件只有两条：
+
+1. **受影响门禁全绿**——集合由 `scripts/classify-change.sh` **机械选定**，不得挑选；
+2. **`docs/tasks/fastlane.md` 已记账**（该次提交一行）。
+
+**为何不直推 `main`**：`main` 同一时间只能在一个工作树签出，而并行会话各用独立 worktree
+（见 [appendix/tuning.md §4](appendix/tuning.md#4-并行与编排派发子代理时)「写入隔离」）——
+保留“分支 + 合并”才能让并行改动互不阻塞。
+
+### 2.2 发布批次的合并
+
+发布批次走 `release/<版本>` 分支，合并前置 = **发布门通过**（见 [workflow.md §3](workflow.md#3-发布门b)）。
+
+**可核验执行点**（规则早已存在，缺的是核验；2026-09-13 事故后新增）：
 
 | 时点 | 检查 | 命令 |
 | ------ | ------ | ------ |
-| **S5 开始前** | 当前分支 **≠ `main`** | `git rev-parse --abbrev-ref HEAD` |
-| 每次推送前 | 目标分支 = 本 Issue 分支 | `git rev-parse --abbrev-ref @{u}` |
-| **S8 归档前** | **存在关联 PR** | `gh pr list --head <branch> --state all` |
+| 轻轨提交前 | 当前分支 **≠ `main`** | `git rev-parse --abbrev-ref HEAD` |
+| 轻轨合并前 | 受影响门禁全绿 + `fastlane.md` 已记账 | `bash scripts/classify-change.sh` 并逐条复跑该集合 |
+| 发布批次合并前 | 发布门通过 | `bash scripts/release-gate.sh` |
 
 > **事故记录（PA-1）**：Issue #6 的 T0b 全部变更（20+ 提交）**未建分支、未开 PR，直接推送 `main`**，违反本 §2 与 §7。**教训：规则缺失与规则不被遵守是两类问题**——对后者加"再写一遍规则"无效，必须加**机械可核验的执行点**。
 

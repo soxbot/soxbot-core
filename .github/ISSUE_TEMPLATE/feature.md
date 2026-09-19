@@ -5,7 +5,7 @@ title: "feat(<scope>): "
 labels: ["feature"]
 ---
 
-<!-- 规范见 docs/agents/issue-guide.md，必填章节不得删除。图表使用 Mermaid，可直接渲染。 -->
+<!-- 规范见 docs/agents/templates/issue-guide.md，必填章节不得删除。图表使用 Mermaid，可直接渲染。 -->
 
 ## 1. 背景与目标
 
