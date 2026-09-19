@@ -3436,7 +3436,7 @@ rm -rf "${N64_T9}" 2>/dev/null || true
 
 # ---------------------------------------------------------------- TC-65-1（AC-1 正例）
 CASE="TC-65-1（AC-1 正例·**裸声明（独占行）之后**的携带-L 赋值必须**重新入集**）"
-printf '\n===== %s：夹具＝`local D` / `D="\$HOME/.pi/agent"` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=1 且指名 :3（改前 rc=0＝漏检）；删注入 ⇒ rc=0（反向转绿 ⇒ 非恒真）=====\n' "${CASE}"
+printf '\n===== %s：夹具＝`local D` / `D="%s"` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=1 且指名 :3（改前 rc=0＝漏检）；删注入 ⇒ rc=0（反向转绿 ⇒ 非恒真）=====\n' "${CASE}" "${N60_L_HOME}"
 n64_case zz-i65-a1.sh 3 "local D" "D=\"${N60_L_HOME}\"" "mkdir -p \"\$D/zz\""
 printf '        · 对照片（无注入）rc=%s violations=%s checked=%s ｜ 注入后 rc=%s violations=%s checked=%s（期望 %s）「间接」=%s 指名「zz-i65-a1.sh:3: 判据10f违规」=%s ｜ 反向转绿（删注入）rc=%s violations=%s checked=%s\n' \
   "${N64_B_RC}" "${N64_B_V}" "${N64_K0}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_K}" "$((N64_K0 + 1))" "${N64_P_I}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}" "${N64_Q_K}"
@@ -3477,7 +3477,7 @@ fi
 
 # ---------------------------------------------------------------- TC-65-3（AC-1 反例·kill 在 add 之后）
 CASE="TC-65-3（AC-1 反例·kill 在 add **之后** ⇒ 必须 rc=0；对照片＝删去后置 kill ⇒ rc=1 ⇒ 有鉴别力）"
-printf '\n===== %s：夹具＝`D="\$HOME/.pi/agent"` / `local D` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=0（写行处 D 已被 kill）；对照片＝删去第 2 行 ⇒ 必须 rc=1 ====\n' "${CASE}"
+printf '\n===== %s：夹具＝`D="%s"` / `local D` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=0（写行处 D 已被 kill）；对照片＝删去第 2 行 ⇒ 必须 rc=1 ====\n' "${CASE}" "${N60_L_HOME}"
 N65_T3="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n65c.XXXXXX")"
 N65_C3="${N65_T3}/copy"
 N65_C3_MK=0
