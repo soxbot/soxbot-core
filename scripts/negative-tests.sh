@@ -3422,6 +3422,107 @@ else
 fi
 rm -rf "${N64_T9}" 2>/dev/null || true
 
+# ════════ TC-65-1 ~ TC-65-4：Issue #65 判据 1b 的 kill **序贯语义** ════════
+# 背景（Issue #65 §1）：旧版把 kill 记为「kill 名单」，并在收集结束后对全文件再由减一次
+#   （与文件内先后顺序**无关**）⇒ 裸声明（`local D` / `declare D` / `readonly D` / `export D`）
+#   成为**终态**：其后 `D="$HOME/.pi/agent"` 这类「携带 L 的赋值」**不再把名字加回**集合，
+#   于是同文件内经 `$D` 的真实全局写被**静默放过**（= 真实漏检；HEAD 亦漏）。
+# 修法：kill 与 add 改为**序贯事件**（`<行号><TAB><add|kill><TAB><名字>`），判定段按行序
+#   lockstep 重放（每个事件只处理一次）⇒ 取「最后一个 ≤ 写行的事件」判 membership。
+# 本组用 `n64_case`（副本 + 对照片 + 指名 + 反向转绿），与 TC-64-* 同口径。
+#
+# ★ 三条纪律（与 TC-60 / TC-64 同款）：① 变量引用一律 `${VAR}`；② 探针须**自证有鉴别力**
+#   （对照片 vs 真值必须不同）；③ 计数为 0 / 构建失败时**打印真实值**并判 FAIL，绝不静默降级。
+
+# ---------------------------------------------------------------- TC-65-1（AC-1 正例）
+CASE="TC-65-1（AC-1 正例·**裸声明（独占行）之后**的携带-L 赋值必须**重新入集**）"
+printf '\n===== %s：夹具＝`local D` / `D="\$HOME/.pi/agent"` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=1 且指名 :3（改前 rc=0＝漏检）；删注入 ⇒ rc=0（反向转绿 ⇒ 非恒真）=====\n' "${CASE}"
+n64_case zz-i65-a1.sh 3 "local D" "D=\"${N60_L_HOME}\"" "mkdir -p \"\$D/zz\""
+printf '        · 对照片（无注入）rc=%s violations=%s checked=%s ｜ 注入后 rc=%s violations=%s checked=%s（期望 %s）「间接」=%s 指名「zz-i65-a1.sh:3: 判据10f违规」=%s ｜ 反向转绿（删注入）rc=%s violations=%s checked=%s\n' \
+  "${N64_B_RC}" "${N64_B_V}" "${N64_K0}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_K}" "$((N64_K0 + 1))" "${N64_P_I}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}" "${N64_Q_K}"
+if [ "${N64_B_RC}" -eq 0 ] && [ "${N64_B_V}" -eq 0 ] && [ "${N64_K0}" -eq "${BASELINE_CHECKED}" ] &&
+  [ "${N64_P_RC}" -eq 1 ] && [ "${N64_P_V}" -ge 1 ] && [ "${N64_P_I}" -ge 1 ] && [ "${N64_P_NM}" -ge 1 ] &&
+  [ "${N64_P_K}" -eq "$((N64_K0 + 1))" ] &&
+  [ "${N64_Q_RC}" -eq 0 ] && [ "${N64_Q_V}" -eq 0 ] && [ "${N64_Q_K}" -eq "${N64_K0}" ]; then
+  ok "${CASE}：对照片 rc=0/violations=0/checked=${N64_K0}；注入后 rc=1/violations=${N64_P_V}/checked=${N64_P_K} 且含「间接」（${N64_P_I}）与指名「zz-i65-a1.sh:3: 判据1b违规」（${N64_P_NM}）；删注入 ⇒ rc=0/violations=0/checked=${N64_Q_K}（反向转绿 ⇒ 非恒真；**改前基线此处 rc=0 = Issue #65 漏检**）"
+else
+  ko "${CASE} 失败 → 对照片{构建 rc=${N64_MK},rc=${N64_B_RC},v=${N64_B_V},k=${N64_K0}} 注入后{rc=${N64_P_RC},v=${N64_P_V},k=${N64_P_K},ind=${N64_P_I},named=${N64_P_NM},direct=${N64_P_DIRECT}} 反向{rc=${N64_Q_RC},v=${N64_Q_V},k=${N64_Q_K}} ｜ 副本=${N64_T2}"
+fi
+n64_cleanup
+
+# ---------------------------------------------------------------- TC-65-2（AC-1 正例·四种裸声明形态）
+CASE="TC-65-2（AC-1 正例·local / declare / readonly / export 四种裸声明**均不得**成为终态）"
+printf '\n===== %s：四种裸声明各建独立副本 ⇒ 均应 rc=1 且指名 :3；每例删注入 ⇒ rc=0（反向转绿）=====\n' "${CASE}"
+N65_BAD=0
+N65_IDX=0
+for n65_kw in local declare readonly export; do
+  N65_IDX=$((N65_IDX + 1))
+  n64_case "zz-i65-k${N65_IDX}.sh" 3 "${n65_kw} D" "D=\"${N60_L_HOME}\"" "mkdir -p \"\$D/zz\""
+  if [ "${N64_MK}" -ne 0 ] || [ "${N64_B_RC}" -ne 0 ] || [ "${N64_B_V}" -ne 0 ] ||
+    [ "${N64_P_RC}" -ne 1 ] || [ "${N64_P_NM}" -lt 1 ] || [ "${N64_Q_RC}" -ne 0 ] || [ "${N64_Q_V}" -ne 0 ]; then
+    N65_BAD=$((N65_BAD + 1))
+    printf '        · `%s D` ⇒ FAIL（构建 rc=%s ｜ 注入后 rc=%s violations=%s 指名=%s ｜ 反向 rc=%s violations=%s）\n' \
+      "${n65_kw}" "${N64_MK}" "${N64_P_RC}" "${N64_P_V}" "${N64_P_NM}" "${N64_Q_RC}" "${N64_Q_V}"
+  else
+    printf '        · `%s D` ⇒ rc=1 且指名（注入后 violations=%s 指名=%s）｜ 反向转绿 rc=0\n' \
+      "${n65_kw}" "${N64_P_V}" "${N64_P_NM}"
+  fi
+  n64_cleanup
+done
+if [ "${N65_BAD}" -eq 0 ]; then
+  ok "${CASE}：四种裸声明后，携带 L 的赋值均**重新入集**（各 rc=1 且指名 :3、各反向转绿 rc=0）"
+else
+  ko "${CASE}：${N65_BAD}/${N65_IDX} 种形态仍漏检（改前为 4/4 全漏）"
+fi
+
+# ---------------------------------------------------------------- TC-65-3（AC-1 反例·kill 在 add 之后）
+CASE="TC-65-3（AC-1 反例·kill 在 add **之后** ⇒ 必须 rc=0；对照片＝删去后置 kill ⇒ rc=1 ⇒ 有鉴别力）"
+printf '\n===== %s：夹具＝`D="\$HOME/.pi/agent"` / `local D` / `mkdir -p "\$D/zz"` ⇒ 必须 rc=0（写行处 D 已被 kill）；对照片＝删去第 2 行 ⇒ 必须 rc=1 ====\n' "${CASE}"
+N65_T3="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n65c.XXXXXX")"
+N65_C3="${N65_T3}/copy"
+N65_C3_MK=0
+n60_copy "${N65_C3}" || N65_C3_MK=$?
+printf 'D="%s"\nlocal D\nmkdir -p "$D/zz"\n' "${N60_L_HOME}" >"${N65_C3}/scripts/zz-i65-f.sh"
+n64_probe "${N65_C3}"
+N65_F_RC="${N64_RC}"
+N65_F_V="${N64_V}"
+N65_F_K="${N64_K}"
+printf 'D="%s"\nmkdir -p "$D/zz"\n' "${N60_L_HOME}" >"${N65_C3}/scripts/zz-i65-f.sh"
+n64_probe "${N65_C3}"
+N65_F2_RC="${N64_RC}"
+N65_F2_V="${N64_V}"
+N65_F2_K="${N64_K}"
+N65_F2_NM="$(n60_cnt "${N64_OUT}" 'zz-i65-f.sh:2: 判据1b违规')"
+printf '        · 反例（后置 kill）rc=%s violations=%s checked=%s ｜ 对照片（无 kill）rc=%s violations=%s checked=%s 指名=%s ⇒ 探针%s\n' \
+  "${N65_F_RC}" "${N65_F_V}" "${N65_F_K}" "${N65_F2_RC}" "${N65_F2_V}" "${N65_F2_K}" "${N65_F2_NM}" \
+  "$([ "${N65_F_RC}" -eq 0 ] && [ "${N65_F2_RC}" -eq 1 ] && printf '有鉴别力（同一夹具仅差一行 ⇒ 结论相反）' || printf '**无**鉴别力（见 FAIL）')"
+if [ "${N65_C3_MK}" -eq 0 ] && [ "${N65_F_RC}" -eq 0 ] && [ "${N65_F_V}" -eq 0 ] &&
+  [ "${N65_F2_RC}" -eq 1 ] && [ "${N65_F2_V}" -ge 1 ] && [ "${N65_F2_NM}" -ge 1 ]; then
+  ok "${CASE}：反例 rc=0/violations=0（写行处最后一个事件为 kill ⇒ 不携带 L）；对照片 rc=1/violations=${N65_F2_V} 且指名「zz-i65-f.sh:2: 判据1b违规」（${N65_F2_NM}）⇒ 非恒真，且未把 §1 的镜像例改红"
+else
+  ko "${CASE} 失败 → 反例{构建 rc=${N65_C3_MK},rc=${N65_F_RC},v=${N65_F_V},k=${N65_F_K}} 对照片{rc=${N65_F2_RC},v=${N65_F2_V},k=${N65_F2_K},named=${N65_F2_NM}} ｜ 副本=${N65_T3}"
+fi
+rm -rf "${N65_T3}" 2>/dev/null || true
+
+# ---------------------------------------------------------------- TC-65-4（性能·近线性）
+CASE="TC-65-4（性能·行序重放必须保持**近线性**：完整副本上检查器墙钟 ≤5s）"
+printf '\n===== %s：完整副本（scripts/ 全量，含本脚本自身）上计时 ⇒ 必须 ≤5s（“写行 × 事件”二次扫描的中间实现为 41s ⇒ 59× 回归）=====\n' "${CASE}"
+N65_T4="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-n65d.XXXXXX")"
+N65_C4="${N65_T4}/copy"
+N65_C4_MK=0
+n60_copy "${N65_C4}" || N65_C4_MK=$?
+N65_T0="$(date +%s)"
+n60_run "${N65_C4}" >/dev/null 2>&1 || true
+N65_T1="$(date +%s)"
+N65_DT=$((N65_T1 - N65_T0))
+printf '        · 完整副本构建 rc=%s ｜ 检查器耗时 %ss（上限 5s）\n' "${N65_C4_MK}" "${N65_DT}"
+if [ "${N65_C4_MK}" -eq 0 ] && [ "${N65_DT}" -le 5 ]; then
+  ok "${CASE}：完整副本耗时 ${N65_DT}s ≤ 5s（行序重放为“每个事件只处理一次”的 lockstep ⇒ 近线性）"
+else
+  ko "${CASE} 失败 → 构建 rc=${N65_C4_MK} 耗时 ${N65_DT}s（>5s ⇒ 行序判定退化为二次扫描）"
+fi
+rm -rf "${N65_T4}" 2>/dev/null || true
+
 # ════════════ TC-S-1 / TC-S-2：Issue #59「第 5 要素」（哈希/行号快照断言文件的自动格式化处置）════════════
 # 背景（Issue #59 §1.1 / §4）：TY-1 在 `docs/agents/templates/workflow.md` 的**既有**小节
 #   `### 提交后自动格式化的处置（强制）` = **锚 A**（终止锚 = 下一个 `## `，实测
@@ -3736,6 +3837,7 @@ printf '      TC-S-1/S-2（Issue #59 第 5 要素（哈希/行号快照断言文
 printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-closed/双旁路/主工作区/空串；判据1 注入转红 + 反向转绿；判据2/3 注入转红；扫描面缺失/文档缺失 ⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=基线值 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
+printf '      TC-65-1~4（Issue #65 判据 1b 的 kill **序贯语义**：裸声明（local/declare/readonly/export）之后的携带-L 赋值必须**重新入集** ⇒ 各 rc=1 且指名 :3；镜像例（kill 在 add 之后）⇒ rc=0 且对照片 rc=1（⇒ 非恒真、未把镜像例改红）；四种裸声明形态全维回归；性能 lockstep 近线性 ≤5s）\n'
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
