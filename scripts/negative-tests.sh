@@ -3901,7 +3901,7 @@ G2_LOOSE_HITS="$(n57_nument "${G2_LOOSE_RAW:-}")"
 printf '        · ① 每形态正向（6 行）⇒ [%s]（期望 [%s]）｜ ② 每形态反向（8 行）⇒ [%s]，判 A/B 的 %s 行（期望 0）｜ ③ D-5 成对对照：过宽原判据（仓内 --forms-loose）在同一反向集上判 A 的 %s 行（期望 ≥2）\n' \
   "${FR_POS_GOT}" "${FR_POS_EXPECT}" "${FR_NEG_RAW}" "${FR_NEG_AB}" "${G2_LOOSE_HITS}"
 if [ "${FR_POS_GOT}" = "${FR_POS_EXPECT}" ] && [ "${FR_NEG_AB}" -eq 0 ] && [ "${G2_LOOSE_HITS}" -ge 2 ]; then
-  ok "${CASE}：① 四个 A 形态与两个 B 形态**各就各位**（[${FR_POS_GOT}]，经**仓内**分类器判定）；② 仅**注释/散文**提及 ⇒ 0 误判（[${FR_NEG_RAW}]）；③ **D-5 成对对照成立且两侧同源** —— 仓内 `--forms-loose`（过宽原判据）判 A 的 ${G2_LOOSE_HITS} 行 vs 仓内 `--forms-stdin`（收紧版）0 行 ⇒ 收紧**必要且有效**"
+  ok "${CASE}：① 四个 A 形态与两个 B 形态**各就各位**（[${FR_POS_GOT}]，经**仓内**分类器判定）；② 仅**注释/散文**提及 ⇒ 0 误判（[${FR_NEG_RAW}]）；③ **D-5 成对对照成立且两侧同源** —— 仓内 「--forms-loose」（过宽原判据）判 A 的 ${G2_LOOSE_HITS} 行 vs 仓内 「--forms-stdin」（收紧版）0 行 ⇒ 收紧**必要且有效**"
 else
   ko "${CASE} 失败 → ①[${FR_POS_GOT}] 期望[${FR_POS_EXPECT}] ｜ ②[${FR_NEG_RAW}]（判 A/B ${FR_NEG_AB} 行，期望 0）｜ ③过宽判据（仓内 --forms-loose）判 A=${G2_LOOSE_HITS}（期望 ≥2）｜ 夹具=${G2_T}"
 fi
@@ -3992,7 +3992,7 @@ if [ -n "${g1_n_doc}" ] && [ -n "${g1_n_live}" ] && [ "${g1_n_doc}" = "${g1_n_li
   [ "${g1_cls_rc}" -eq 0 ] && [ "${g1_cls_u}" = "0" ] && [ "${g1_cls_c}" = "0" ] &&
   [ "${g1_p_n}" = "777" ] && [ "${g1_p_f}" = "999" ] && [ "${g1_p_s}" = "888" ] &&
   [ "${g1_p_fams}" = "F1=111" ] && [ "${g1_p_face}" = "222 333 4" ]; then
-  ok "${CASE}：**审计表与脚本逐项同源** —— N=${g1_n_doc}、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc}、**逐族 [${g1_fams_doc}]**、§4① [${g1_face_doc}] **全部一致**；四项证据齐（①②③ 均在输出、④ --canary rc=0）；★**`--classify` 限定子空间（裁定丙 ③⑤）rc=0**（未归类=${g1_cls_u}、C违规=${g1_cls_c}）且**已接入本断言 ⇒ 再不会静默腐烂**；抽取器合成对照 777/999/888/F1=111/222 333 4 通过 ⇒ 比较**非恒真**"
+  ok "${CASE}：**审计表与脚本逐项同源** —— N=${g1_n_doc}、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc}、**逐族 [${g1_fams_doc}]**、§4① [${g1_face_doc}] **全部一致**；四项证据齐（①②③ 均在输出、④ --canary rc=0）；★**「--classify」限定子空间（裁定丙 ③⑤）rc=0**（未归类=${g1_cls_u}、C违规=${g1_cls_c}）且**已接入本断言 ⇒ 再不会静默腐烂**；抽取器合成对照 777/999/888/F1=111/222 333 4 通过 ⇒ 比较**非恒真**"
 else
   ko "${CASE} 失败 → 表 N=${g1_n_doc} vs 实测 ${g1_n_live} ｜ 表 文件=${g1_f_doc} vs ${g1_f_live} ｜ 表 合计=${g1_s_doc} vs ${g1_s_live} ｜ 逐族 表[${g1_fams_doc}] vs 实测[${g1_fams_live}] ｜ §4① 表[${g1_face_doc}] vs 实测[${g1_face_live}] ｜ 证据 ①②③=${g1_ev1}/${g1_ev2}/${g1_ev3} ④rc=${g1_ev4_rc} ｜ --classify rc=${g1_cls_rc} 未归类=${g1_cls_u} C违规=${g1_cls_c} ｜ 抽取器对照=${g1_p_n}/${g1_p_f}/${g1_p_s}/${g1_p_fams}/${g1_p_face}"
 fi
