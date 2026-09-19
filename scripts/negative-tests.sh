@@ -3992,9 +3992,9 @@ g11_fail="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^FAIL' || true)"
 g11_d1="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行4   test' || true)"
 g11_d2="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行16  (( ))' || true)"
 g11_d3="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行17  until' || true)"
-g11_s1="$(LC_ALL=C grep -c '^test -f "\$path"$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
-g11_s2="$(LC_ALL=C grep -c '^(\(\( n > 0 \)\))$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
-g11_s3="$(LC_ALL=C grep -c '^until read -r line; do :; done$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+g11_s1="$(LC_ALL=C grep -cE '^test -f "\$path"$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+g11_s2="$(LC_ALL=C grep -cE '^\(\( n > 0 \)\)$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+g11_s3="$(LC_ALL=C grep -cE '^until read -r line; do :; done$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
 printf '        · 金丝雀 rc=%s ｜ 结论「%s」｜ PASS 行 %s 条 / FAIL %s 条 ｜ D1（行首 test）PASS=%s 夹具行首=%s ｜ D2（(( ))）PASS=%s 夹具行首=%s ｜ D3（until）PASS=%s 夹具行首=%s\n' \
   "${g11_rc}" "${g11_concl}" "${g11_hit}" "${g11_fail}" "${g11_d1}" "${g11_s1}" "${g11_d2}" "${g11_s2}" "${g11_d3}" "${g11_s3}"
 if [ "${g11_rc}" -eq 0 ] && [ "${g11_concl}" = "命中 17/17；面外命中 0" ] && [ "${g11_hit}" -eq 17 ] && [ "${g11_fail}" -eq 0 ] &&
