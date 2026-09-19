@@ -38,6 +38,18 @@
 # 前置：当前工作区必须已提交（干净）——worktree 从 HEAD 建立，未提交改动不会进入。
 #
 # 副作用：仅在 mktemp 临时目录 + 临时 worktree 内写入；退出时全部清理。
+#
+# ★★ 路径约定（改本脚本前必读）——全局侧 ≠ 仓库侧 ★★
+#   两边的 `docs/agents/` **层级不同**（见 `scripts/standard-map.txt`）：
+#     · 仓库侧（真源，src）      `docs/agents/templates/<file>.md`   ← 保留 `templates/`
+#     · 全局侧（安装物，dst）    `docs/agents/<file>.md`             ← **无** `templates/`
+#   ⇒ 同样一个 `<VAR>/docs/agents/...`，是哪种侧取决于 `<VAR>`：
+#       PI_AGENT_DIR 类（STD_AGENT/STD3/STD4/AG14/AG3/AGF7/AG17a/A23b…）→ **全局侧**，无 templates/
+#       ROOT_DIR / 临时 worktree（WT2/WT9…）                          → **仓库侧**，有 templates/
+#   ⇒ map 字面量 `src<TAB>dst`：**左侧**保留 templates/，**右侧**去掉。
+#   ⚠️ 本文件曾被一次盲目替换（a3d08c6）按“仓库侧”规则整片改过，导致 13 个用例
+#      在**不存在的路径**上做装配（如 ln/mkdir 静默失败）而假绿/假红 —— Issue #71。
+#      故：改动本文件时**不要**对 `docs/agents/` 做全局替换。
 # bash 兼容性：只用 bash 3.2 可用特性。
 # ============================================================================
 set -u -o pipefail
@@ -747,10 +759,10 @@ else
 fi
 
 # TC-8-2 篡改全局副本 → 必须非零且指名文件
-printf '\n> tampered-by-negative-test\n' >>"$STD_AGENT/docs/agents/templates/workflow.md"
+printf '\n> tampered-by-negative-test\n' >>"$STD_AGENT/docs/agents/workflow.md"
 if PI_AGENT_DIR="$STD_AGENT" "$DRIFT" >"$STD_TMP/d2.log" 2>&1; then
   ko "TC-8-2 篡改必须被检出"
-elif grep -q 'DRIFT: docs/agents/templates/workflow.md' "$STD_TMP/d2.log"; then
+elif grep -q 'DRIFT: docs/agents/workflow.md' "$STD_TMP/d2.log"; then
   ok "TC-8-2 篡改必须被检出（且指名文件）"
 else
   ko "TC-8-2 篡改被检出但未指名文件"
@@ -907,14 +919,14 @@ fi
 # TC-8-16 ★ M2：拒绝同步必须原子（校验先于写盘）
 STD4="$STD_TMP/agent4"
 mkdir -p "$STD4/docs/agents"
-printf 'ORIGINAL\n' >"$STD4/docs/agents/templates/workflow.md"
+printf 'ORIGINAL\n' >"$STD4/docs/agents/workflow.md"
 {
-  printf 'docs/agents/templates/roles.md\tdocs/agents/templates/roles.md\n'
+  printf 'docs/agents/templates/roles.md\tdocs/agents/roles.md\n'
   printf 'docs/agents/templates/workflow.md\t../escape.md\n'
 } >"$STD_TMP/map-atomic.txt"
 rc16=0
 STANDARD_MAP="$STD_TMP/map-atomic.txt" PI_AGENT_DIR="$STD4" "$SYNC" >"$STD_TMP/s16.log" 2>&1 || rc16=$?
-if [ "$rc16" -ne 0 ] && [ "$(cat "$STD4/docs/agents/templates/workflow.md")" = "ORIGINAL" ]; then
+if [ "$rc16" -ne 0 ] && [ "$(cat "$STD4/docs/agents/workflow.md")" = "ORIGINAL" ]; then
   ok "TC-8-16 拒绝同步是原子的（校验先于写盘）"
 else
   ko "TC-8-16 非原子：拒绝前已改写文件（rc=${rc16}）"
@@ -923,7 +935,7 @@ fi
 # TC-8-17 ★ m2：已提交的符号链接真源必须被拒绝（清单哈希会失真）
 WT2="$STD_TMP/wt2"
 if git -C "$ROOT_DIR" worktree add --detach "$WT2" HEAD >/dev/null 2>&1; then
-  ln -s roles.md "$WT2/docs/agents/rollink.md"
+  ln -s templates/roles.md "$WT2/docs/agents/rollink.md"
   git -C "$WT2" add docs/agents/rollink.md
   git -C "$WT2" -c user.name=liangbo-odn -c user.email=liangbo@onedotnet.com commit -q -m "tmp symlink for negative test"
   printf 'docs/agents/rollink.md\tdocs/agents/rollink.md\n' >"$STD_TMP/map-link.txt"
@@ -1013,10 +1025,10 @@ else
 fi
 
 # TC-14-6 写入前自动备份（含被覆盖内容）
-printf 'tamper-for-backup\n' >>"$AG14/docs/agents/templates/workflow.md"
+printf 'tamper-for-backup\n' >>"$AG14/docs/agents/workflow.md"
 PI_AGENT_DIR="$AG14" "$SYNC14" >/dev/null 2>&1
 bdir=$(find "$AG14" -maxdepth 1 -type d -name '.standard-backup-*' 2>/dev/null | sort | tail -n 1)
-if [ -n "$bdir" ] && grep -q 'tamper-for-backup' "$bdir/docs/agents/templates/workflow.md" 2>/dev/null; then
+if [ -n "$bdir" ] && grep -q 'tamper-for-backup' "$bdir/docs/agents/workflow.md" 2>/dev/null; then
   ok "TC-14-6 写入前自动备份（含被覆盖内容）"
 else
   ko "TC-14-6 备份未含被覆盖内容"
@@ -1035,10 +1047,10 @@ fi
 # TC-14-3 A3 外来同名文件 → fail-closed 拒绝且不覆盖
 AG3="$T14/agent3"
 mkdir -p "$AG3/docs/agents"
-printf 'FOREIGN\n' >"$AG3/docs/agents/templates/roles.md"
+printf 'FOREIGN\n' >"$AG3/docs/agents/roles.md"
 PI_AGENT_DIR="$AG3" "$SYNC14" >"$T14/a3.log" 2>&1
 rc3=$?
-if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/docs/agents/templates/roles.md")" = FOREIGN ]; then
+if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/docs/agents/roles.md")" = FOREIGN ]; then
   ok "TC-14-3 外来同名文件 fail-closed 拒绝、不覆盖（A3）"
 else
   ko "TC-14-3 A3 未拒绝（rc=${rc3}）"
@@ -1112,8 +1124,8 @@ OUT7="$T14/outside-f7"
 mkdir -p "$AGF7" "$OUT7"
 PI_AGENT_DIR="$AGF7" "$SYNC14" >/dev/null 2>&1
 printf 'ORIGINAL-OUTSIDE\n' >"$OUT7/victim.md"
-rm -f "$AGF7/docs/agents/templates/workflow.md"
-ln -s "$OUT7/victim.md" "$AGF7/docs/agents/templates/workflow.md"
+rm -f "$AGF7/docs/agents/workflow.md"
+ln -s "$OUT7/victim.md" "$AGF7/docs/agents/workflow.md"
 PI_AGENT_DIR="$AGF7" "$SYNC14" >"$T14/f7.log" 2>&1
 rcf7=$?
 if [ "$rcf7" -ne 0 ] && [ "$(cat "$OUT7/victim.md")" = ORIGINAL-OUTSIDE ]; then
@@ -1141,8 +1153,8 @@ OUT8="$T14/outside-f8"
 mkdir -p "$AGF8" "$OUT8"
 PI_AGENT_DIR="$AGF8" "$SYNC14" >/dev/null 2>&1
 printf 'ORIGINAL-HARDLINK\n' >"$OUT8/victim.md"
-rm -f "$AGF8/docs/agents/templates/roles.md"
-ln "$OUT8/victim.md" "$AGF8/docs/agents/templates/roles.md"
+rm -f "$AGF8/docs/agents/roles.md"
+ln "$OUT8/victim.md" "$AGF8/docs/agents/roles.md"
 PI_AGENT_DIR="$AGF8" "$SYNC14" >"$T14/f8.log" 2>&1
 rcf8=$?
 if [ "$rcf8" -ne 0 ] && [ "$(cat "$OUT8/victim.md")" = ORIGINAL-HARDLINK ]; then
@@ -1218,13 +1230,13 @@ OUT17a="$T17/outside-hardlink"
 mkdir -p "$AG17a" "$OUT17a"
 PI_AGENT_DIR="$AG17a" "$SYNC17" >/dev/null 2>&1
 # 抗空过（防"因无关原因失败也算通过"）：前置安装必须真的产出目标文件，否则本用例结论不成立
-if [ ! -f "$AG17a/docs/agents/templates/roles.md" ]; then
+if [ ! -f "$AG17a/docs/agents/roles.md" ]; then
   ko "TC-17-1b 前置安装未产出目标文件（脏工作区等）→ 不视为通过"
   ko "TC-17-1c 前置安装不成立 → 结论不成立"
 else
   printf 'ORIGINAL-17\n' >"$OUT17a/victim.md"
-  rm -f "$AG17a/docs/agents/templates/roles.md"
-  ln "$OUT17a/victim.md" "$AG17a/docs/agents/templates/roles.md"
+  rm -f "$AG17a/docs/agents/roles.md"
+  ln "$OUT17a/victim.md" "$AG17a/docs/agents/roles.md"
   PI_AGENT_DIR="$AG17a" "$SYNC17" >"$T17/hardlink.log" 2>&1
   rc17a=$?
   # 拒绝原因必须**指名硬链接**（不能只因其它原因非零就算通过）
@@ -1234,7 +1246,7 @@ else
     ko "TC-17-1b 硬链接守卫未生效或原因不符（rc=${rc17a}，log=$(head -1 "$T17/hardlink.log" | cut -c1-60)）"
   fi
   # 且不得写穿：目标内容必须仍是外部文件内容（角色文件未被覆盖）
-  if [ "$(cat "$AG17a/docs/agents/templates/roles.md" 2>/dev/null)" = ORIGINAL-17 ]; then
+  if [ "$(cat "$AG17a/docs/agents/roles.md" 2>/dev/null)" = ORIGINAL-17 ]; then
     ok "TC-17-1c 硬链接目标未被覆盖（外部 inode 未写穿）"
   else
     ko "TC-17-1c 硬链接目标被覆盖（写穿共享 inode）"
@@ -1280,12 +1292,12 @@ fi
 
 # TC-17-5（A5 / F-5）外来**目录**占位 dst → fail-closed、零写入、无临时残留
 AG17d="$T17/agent-dirplace"
-mkdir -p "$AG17d/docs/agents/templates/roles.md"
+mkdir -p "$AG17d/docs/agents/roles.md"
 PI_AGENT_DIR="$AG17d" "$SYNC17" >"$T17/dirplace.log" 2>&1
 rc17d=$?
 files17d="$(find "$AG17d" -type f | wc -l | tr -d ' ')"
 resid17d="$(find "$AG17d" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
-if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/docs/agents/templates/roles.md" ] &&
+if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/docs/agents/roles.md" ] &&
   grep -q '目录' "$T17/dirplace.log"; then
   ok "TC-17-5 目录占位 dst → 指名 fail-closed（rc=${rc17d}，写入=${files17d}，残留=${resid17d}）"
 else
@@ -1298,7 +1310,7 @@ if ! grep -qF 'tmp="$D.tmp.' "$SYNC17" && grep -qF 'mktemp "$(dirname "$D")/' "$
   mkdir -p "$AG17t"
   PI_AGENT_DIR="$AG17t" "$SYNC17" >/dev/null 2>&1
   resid17t="$(find "$AG17t" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
-  if [ "$resid17t" -eq 0 ] && [ -f "$AG17t/docs/agents/templates/roles.md" ]; then
+  if [ "$resid17t" -eq 0 ] && [ -f "$AG17t/docs/agents/roles.md" ]; then
     ok "TC-17-6 临时文件名唯一化（mktemp O_EXCL）+ 同步成功且无残留"
   else
     ko "TC-17-6 同步后残留临时文件 $resid17t 个（F-8）"
@@ -1505,15 +1517,15 @@ fi
 A23b="$T23/overwrite"
 mkdir -p "$A23b"
 PI_AGENT_DIR="$A23b" "$SYNC" >/dev/null 2>&1
-printf '\n篡改注入\n' >>"$A23b/docs/agents/templates/roles.md" # 制造"将被覆盖"的变更项
+printf '\n篡改注入\n' >>"$A23b/docs/agents/roles.md" # 制造"将被覆盖"的变更项
 out23b="$(PI_AGENT_DIR="$A23b" "$SYNC" 2>&1)"
 rc23b=$?
 d23b="$(grep '^backup_dir=' "$A23b/.standard-version" 2>/dev/null | cut -d= -f2-)"
-n23b="$(grep -c '篡改注入' "$d23b/docs/agents/templates/roles.md" 2>/dev/null || true)"
+n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)"
 if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
   ok "TC-23-2 覆盖式同步：所记目录存在且含被覆盖文件的副本（AC-BK-2）"
 else
-  ko "TC-23-2 覆盖式同步未记有效备份（rc=${rc23b}，d='$d23b'，备份内篡改副本=${n23b:-0}）"
+  ko "TC-23-2 覆盖式同步未记有效备份（rc=${rc23b}，d='$d23b'，备份内篡改副本=${n23b:-0}，摘要=$(printf '%s' "$out23b" | tr '\n' ' ' | cut -c1-120)）"
 fi
 
 A23c="$T23/dangling"
@@ -2632,7 +2644,7 @@ n57_nument() { # $1=任意字符串 → stdout=非负整数（非数值/空 → 
 
 n57_make_copy() { # $1=目标根 → 建立检查器所需**最小完整副本**（scripts/ + docs/agents/templates/standard-sync.md）
   local d="$1"
-  mkdir -p "${d}/docs/agents" || return 1
+  mkdir -p "${d}/docs/agents/templates" || return 1
   cp -R "${ROOT_DIR}/scripts" "${d}/scripts" || return 1
   cp "${N57_DOC}" "${d}/docs/agents/templates/standard-sync.md" || return 1
   return 0
