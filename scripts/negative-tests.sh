@@ -3939,6 +3939,145 @@ fi
 rm -rf "${G2_T}" 2>/dev/null || true
 printf '用例：TC-G-2（Issue #69 AC-2 A 类形态成对双向：分类器=**仓内** --forms-stdin；① 每形态正向 6 行 ⇒ `A A A A B B` ② 每形态反向 8 行 ⇒ 0 判 A/B ③ D-5 成对对照（过宽原判据 ≥2 行 vs 收紧版 0 行）④ **逐条回放**：仓内 A 类清单每一条 原文⇒A、加 `# ` 前缀⇒非 A）\n'
 
+# ════════════════ TC-G-1：Issue #69 AC-1「N 一致性 + 四项证据齐」════════════════
+# ★把「N 漂移必须回写」从**人工纪律**变成**机器断言**：审计表记载值 == 脚本实测值。
+#   （此前 N 已漂移 4 次—1066→1177→1201→1210—全靠人记得回写；本组使它一次忘记即红。）
+G1_AUD="${ROOT_DIR}/scripts/gate-judgment-audit.sh"
+G1_DOC="${ROOT_DIR}/docs/agents/gate-judgment-audit.md"
+G1_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-g1.XXXXXX")"
+CASE="TC-G-1（AC-1：审计表记载的 N / 文件数 / 族计数合计 == 脚本实测；四项证据 ①②③④ 齐）"
+printf '\n===== %s =====\n' "${CASE}"
+g1_out="$(bash "${G1_AUD}" 2>&1)"
+g1_n_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^并集 N（sort -u 去重计数）=[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+g1_f_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^文件数 = *\([0-9][0-9]*\)；.*/\1/p' | head -n 1)"
+g1_s_live="$(printf '%s\n' "${g1_out}" | LC_ALL=C sed -n 's/^F[1-9] = *\([0-9][0-9]*\).*/\1/p' | LC_ALL=C awk '{s += $1} END {print s + 0}')"
+g1_n_doc="$(LC_ALL=C sed -n 's/.*并集 N = \([0-9][0-9]*\).*/\1/p' "${G1_DOC}" | head -n 1)"
+g1_f_doc="$(LC_ALL=C sed -n 's/.*文件 \([0-9][0-9]*\) 个.*/\1/p' "${G1_DOC}" | head -n 1)"
+g1_s_doc="$(LC_ALL=C sed -n 's/.*族计数合计 \*\*\([0-9][0-9]*\)\*\*.*/\1/p' "${G1_DOC}" | head -n 1)"
+g1_ev1="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '① 超集自证' || true)"
+g1_ev2="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '② 族计数' || true)"
+g1_ev3="$(printf '%s\n' "${g1_out}" | LC_ALL=C grep -c '③ 每文件命中数' || true)"
+bash "${G1_AUD}" --canary >/dev/null 2>&1
+g1_ev4_rc=$?
+# 非恒真控制：三段抽取器对**合成文档行**必须读出 999/888/777（证明抽取器真在读取，而非返回常数）
+g1_probe="${G1_T}/doc-probe.md"
+printf '| 现测规模 | **文件 999 个**｜族计数合计 **888**｜**并集 N = 777**（重叠 46 行） |\n' >"${g1_probe}"
+g1_p_n="$(LC_ALL=C sed -n 's/.*并集 N = \([0-9][0-9]*\).*/\1/p' "${g1_probe}")"
+g1_p_f="$(LC_ALL=C sed -n 's/.*文件 \([0-9][0-9]*\) 个.*/\1/p' "${g1_probe}")"
+g1_p_s="$(LC_ALL=C sed -n 's/.*族计数合计 \*\*\([0-9][0-9]*\)\*\*.*/\1/p' "${g1_probe}")"
+printf '        · 审计表记载 N=%s 文件=%s 合计=%s ｜ 脚本实测 N=%s 文件=%s 合计=%s ｜ 证据①②③ 各 %s/%s/%s 条 ｜ 证据④ --canary rc=%s ｜ 抽取器合成对照 %s/%s/%s（期望 777/999/888）\n' \
+  "${g1_n_doc}" "${g1_f_doc}" "${g1_s_doc}" "${g1_n_live}" "${g1_f_live}" "${g1_s_live}" "${g1_ev1}" "${g1_ev2}" "${g1_ev3}" "${g1_ev4_rc}" "${g1_p_n}" "${g1_p_f}" "${g1_p_s}"
+if [ -n "${g1_n_doc}" ] && [ -n "${g1_n_live}" ] && [ "${g1_n_doc}" = "${g1_n_live}" ] &&
+  [ -n "${g1_f_doc}" ] && [ -n "${g1_f_live}" ] && [ "${g1_f_doc}" = "${g1_f_live}" ] &&
+  [ -n "${g1_s_doc}" ] && [ -n "${g1_s_live}" ] && [ "${g1_s_doc}" = "${g1_s_live}" ] &&
+  [ "${g1_ev1}" -ge 1 ] && [ "${g1_ev2}" -ge 1 ] && [ "${g1_ev3}" -ge 1 ] && [ "${g1_ev4_rc}" -eq 0 ] &&
+  [ "${g1_p_n}" = "777" ] && [ "${g1_p_f}" = "999" ] && [ "${g1_p_s}" = "888" ]; then
+  ok "${CASE}：**审计表与脚本同源** —— N=${g1_n_doc}（表）== ${g1_n_live}（实测）、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc} 三项**全部一致**；四项证据齐（①②③ 均在输出、④ \`--canary\` rc=0）；★**N 漂移未回写 ⇒ 本断言即红**（人工纪律已转为机器判据）；抽取器合成对照 777/999/888 通过 ⇒ 比较**非恒真**"
+else
+  ko "${CASE} 失败 → 表 N=${g1_n_doc} vs 实测 ${g1_n_live} ｜ 表 文件=${g1_f_doc} vs ${g1_f_live} ｜ 表 合计=${g1_s_doc} vs ${g1_s_live} ｜ 证据 ①②③=${g1_ev1}/${g1_ev2}/${g1_ev3} ④rc=${g1_ev4_rc} ｜ 抽取器对照=${g1_p_n}/${g1_p_f}/${g1_p_s}（期望 777/999/888）"
+fi
+rm -rf "${G1_T}" 2>/dev/null || true
+printf '用例：TC-G-1（Issue #69 AC-1 N 一致性：审计表记载 N/文件数/族计数合计 == 脚本实测（★N 漂移未回写即红）；四项证据 ①②③④ 齐；抽取器合成对照非恒真）\n'
+
+# ════════════════ TC-G-11：Issue #69 AC-1 证据④「金丝雀反向探针」+ D1/D2/D3 潜在漏面 ════════════
+# D1/D2/D3 = §4.6/§5.6 登记的**潜在漏面**（F5 行首 `test`、F8 `(( ))`、F9 `until`）：
+#   三者必须由金丝雀**以行首形态**命中（行首是 D1 的原始失效条件：`^` 分支曾要求 `test` 前有空白）。
+CASE="TC-G-11（AC-1 证据④：金丝雀 17/17 + 面外 0 + D1/D2/D3 以**行首**形态命中）"
+printf '\n===== %s =====\n' "${CASE}"
+g11_out="$(bash "${ROOT_DIR}/scripts/gate-judgment-audit.sh" --canary 2>&1)"
+g11_rc=$?
+g11_concl="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -oE '命中 [0-9]+/[0-9]+；面外命中 [0-9]+' | head -n 1)"
+g11_hit="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行' || true)"
+g11_fail="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^FAIL' || true)"
+g11_d1="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行4   test' || true)"
+g11_d2="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行16  (( ))' || true)"
+g11_d3="$(printf '%s\n' "${g11_out}" | LC_ALL=C grep -c '^PASS  行17  until' || true)"
+g11_s1="$(LC_ALL=C grep -c '^test -f "\$path"$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+g11_s2="$(LC_ALL=C grep -c '^(\(\( n > 0 \)\))$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+g11_s3="$(LC_ALL=C grep -c '^until read -r line; do :; done$' "${ROOT_DIR}/scripts/gate-judgment-audit.sh" || true)"
+printf '        · 金丝雀 rc=%s ｜ 结论「%s」｜ PASS 行 %s 条 / FAIL %s 条 ｜ D1（行首 test）PASS=%s 夹具行首=%s ｜ D2（(( ))）PASS=%s 夹具行首=%s ｜ D3（until）PASS=%s 夹具行首=%s\n' \
+  "${g11_rc}" "${g11_concl}" "${g11_hit}" "${g11_fail}" "${g11_d1}" "${g11_s1}" "${g11_d2}" "${g11_s2}" "${g11_d3}" "${g11_s3}"
+if [ "${g11_rc}" -eq 0 ] && [ "${g11_concl}" = "命中 17/17；面外命中 0" ] && [ "${g11_hit}" -eq 17 ] && [ "${g11_fail}" -eq 0 ] &&
+  [ "${g11_d1}" -eq 1 ] && [ "${g11_d2}" -eq 1 ] && [ "${g11_d3}" -eq 1 ] &&
+  [ "${g11_s1}" -eq 1 ] && [ "${g11_s2}" -eq 1 ] && [ "${g11_s3}" -eq 1 ]; then
+  ok "${CASE}：金丝雀**双向**成立（17/17 命中、面外动作 **0** 命中、rc=0）⇒ 探针既有正向检出又有反向排除；★D1/D2/D3 三个**潜在漏面**由**行首形态**夹具命中（PASS 行4/16/17 且夹具源行确在行首）⇒ 登记的空边界已转为**可复跑的反向探针**"
+else
+  ko "${CASE} 失败 → rc=${g11_rc} 结论「${g11_concl}」PASS=${g11_hit} FAIL=${g11_fail} ｜ D1 PASS=${g11_d1}/夹具=${g11_s1} ｜ D2 PASS=${g11_d2}/夹具=${g11_s2} ｜ D3 PASS=${g11_d3}/夹具=${g11_s3}"
+fi
+printf '用例：TC-G-11（Issue #69 AC-1 证据④ 金丝雀反向探针：17/17 命中 + 面外 0（双向）；D1 行首 test / D2 (( )) / D3 until 三个潜在漏面以行首形态命中）\n'
+
+# ════════════════ TC-G-3：Issue #69 AC-3「C 类仓库依赖计数为派生值」════════════════
+CASE="TC-G-3（AC-3：C 类计数**派生**自活的扫描面——无硬编码、增删对象即随动）"
+printf '\n===== %s =====\n' "${CASE}"
+G3_SH="${ROOT_DIR}/scripts/check-no-global-writes.sh"
+g3_out="$(bash "${G3_SH}" 2>&1)"
+g3_rc=$?
+g3_line="$(printf '%s\n' "${g3_out}" | LC_ALL=C grep '^NO-GLOBAL-WRITES SUMMARY ' | tail -n 1)"
+g3_viol="$(printf '%s\n' "${g3_line}" | LC_ALL=C sed -n 's/.*violations=\([0-9][0-9]*\) .*/\1/p')"
+g3_checked="$(printf '%s\n' "${g3_line}" | LC_ALL=C sed -n 's/.*checked=\([0-9][0-9]*\) .*/\1/p')"
+g3_files="$(LC_ALL=C find "${ROOT_DIR}/scripts" -type f -name '*.sh' 2>/dev/null | LC_ALL=C wc -l | tr -d ' ')"
+g3_expect=$((g3_files - 1))
+g3_init="$(LC_ALL=C grep -c '^CHECKED=0$' "${G3_SH}" || true)"
+g3_step="$(LC_ALL=C grep -c 'CHECKED=\$((CHECKED + 1))' "${G3_SH}" || true)"
+g3_hard="$(LC_ALL=C grep -c '^CHECKED=[0-9][0-9]*$' "${G3_SH}" || true)"
+g3_face="$(LC_ALL=C grep -c 'find "\${SCAN_DIR}" -type f -name .\*\.sh.' "${G3_SH}" || true)"
+printf '        · 实测 violations=%s checked=%s rc=%s ｜ 派生期望 = 活的扫描面 %s 个 *.sh − 1（自身排除）= %s ｜ CHECKED 初值赋值 %s 处、累加 %s 处、硬编码常量赋值 %s 处（期望 1/1/1：唯一常量是初值 0）｜ 扫描面为活 find：%s\n' \
+  "${g3_viol}" "${g3_checked}" "${g3_rc}" "${g3_files}" "${g3_expect}" "${g3_init}" "${g3_step}" "${g3_hard}" "${g3_face}"
+if [ "${g3_rc}" -eq 0 ] && [ "${g3_viol}" = "0" ] && [ -n "${g3_checked}" ] && [ "${g3_checked}" = "${g3_expect}" ] &&
+  [ "${g3_files}" -ge 2 ] && [ "${g3_init}" -eq 1 ] && [ "${g3_step}" -eq 1 ] && [ "${g3_hard}" -eq 1 ] && [ "${g3_face}" -eq 1 ]; then
+  ok "${CASE}：\`checked=${g3_checked}\` **逐字等于**活的派生期望（扫描面 ${g3_files} 个 \`*.sh\` − 1 自身排除）⇒ **增删脚本即随动、无字面量数值比较**；\`CHECKED\` 仅有初值常量赋值 1 处（\`=0\`）＋ 循环累加 1 处 ⇒ **无硬编码计数**；扫描面为**活 find**（非写死清单）⇒ 非恒真"
+else
+  ko "${CASE} 失败 → rc=${g3_rc} violations=${g3_viol} checked=${g3_checked}（期望 ${g3_expect}）｜ 初值=${g3_init} 累加=${g3_step} 硬编码=${g3_hard}（期望 1/1/1）｜ 活 find=${g3_face}"
+fi
+printf '用例：TC-G-3（Issue #69 AC-3 C 类计数派生性：checked == 活的扫描面文件数−1（无硬编码、增删随动）+ CHECKED 仅初值常量/累加各 1 处 + 扫描面为活 find）\n'
+
+# ════════════════ TC-G-8：Issue #69 AC-6「覆盖率扫描面 ⊆ 跟踪源码」════════════════
+CASE="TC-G-8（AC-6：扫描面 ⊆ git 跟踪源码 + 排除清单不误伤真实文件）"
+printf '\n===== %s =====\n' "${CASE}"
+G8_GATE="${ROOT_DIR}/scripts/gate.sh"
+G8_IGN="${ROOT_DIR}/scripts/coverage-ignore.txt"
+g8_face="$(LC_ALL=C grep -c "ls-files 'crates/\*/src/\*.rs'" "${G8_GATE}" || true)"
+g8_comm="$(LC_ALL=C grep -c 'comm -23' "${G8_GATE}" || true)"
+g8_pb="$(LC_ALL=C grep -c 'pb\\.rs' "${G8_IGN}" || true)"
+g8_n="$(git -C "${ROOT_DIR}" ls-files 'crates/*/src/*.rs' | LC_ALL=C wc -l | tr -d ' ')"
+g8_out="$(git -C "${ROOT_DIR}" ls-files 'crates/*/src/*.rs' | LC_ALL=C grep -cE '(/target/|^crates/[^/]+/tests/|\.pb\.rs$)' || true)"
+g8_pat="$(LC_ALL=C grep -m 1 'pb' "${G8_IGN}")"
+g8_hit_pb="$(printf '%s\n' 'crates/core/src/x.pb.rs' | LC_ALL=C grep -cE "${g8_pat}" || true)"
+g8_hit_ok="$(printf '%s\n' 'crates/core/src/x.rs' | LC_ALL=C grep -cE "${g8_pat}" || true)"
+printf '        · 扫描面字面量（ls-files crates/*/src/*.rs）%s 处 ｜ comm -23 %s 处 ｜ 排除清单含 pb 模式 %s 处 ｜ 实测跟踪源码 %s 个：其中落在 /target/ 或 crates/*/tests/ 或 *.pb.rs 的 **%s 个**（期望 0）｜ 排除模式判别力：x.pb.rs 命中 %s（期望 1）/ x.rs 命中 %s（期望 0）\n' \
+  "${g8_face}" "${g8_comm}" "${g8_pb}" "${g8_n}" "${g8_out}" "${g8_hit_pb}" "${g8_hit_ok}"
+if [ "${g8_face}" -ge 1 ] && [ "${g8_comm}" -ge 1 ] && [ "${g8_pb}" -ge 1 ] && [ "${g8_n}" -ge 1 ] && [ "${g8_out}" -eq 0 ] &&
+  [ "${g8_hit_pb}" -eq 1 ] && [ "${g8_hit_ok}" -eq 0 ]; then
+  ok "${CASE}：扫描面字面量 + \`comm -23\` 子集判定均在位；实测 **${g8_n} 个**跟踪 \`crates/*/src/*.rs\` **无一**落在 \`/target/\`、\`crates/*/tests/\`、\`*.pb.rs\`（0 个）⇒ 子集关系在**活的仓库**上成立；排除模式对合成路径**有判别力**（\`x.pb.rs\` 命中 / \`x.rs\` 不命中）⇒ 非恒真（★**活覆盖率报告**的 \`14 ⊆ 14\` 证据见 §5.10：需 \`cargo llvm-cov\`，本组只断言可静态复现的不变量）"
+else
+  ko "${CASE} 失败 → 扫描面字面量=${g8_face} comm=${g8_comm} pb=${g8_pb} ｜ 跟踪源码=${g8_n} 越界=${g8_out}（期望 0）｜ 排除模式判别力 pb=${g8_hit_pb}（期望 1）/ rs=${g8_hit_ok}（期望 0）"
+fi
+printf '用例：TC-G-8（Issue #69 AC-6 覆盖率扫描面：gate.sh 含 git 跟踪扫描面字面量与 comm -23 子集判定；实测跟踪 crates/*/src/*.rs 无一落在 /target/、crates/*/tests/、*.pb.rs；排除模式对合成路径有判别力）\n'
+
+# ════════════════ TC-G-9：Issue #69 AC-7「门禁常量未改」════════════════
+CASE="TC-G-9（AC-7：EXPECTED_GATE_COUNT 与 GATES_ALL 自洽、门禁集合未改、每条均有判据）"
+printf '\n===== %s =====\n' "${CASE}"
+G9_GATE="${ROOT_DIR}/scripts/gate.sh"
+g9_decl="$(LC_ALL=C sed -n 's/^EXPECTED_GATE_COUNT=\([0-9][0-9]*\).*/\1/p' "${G9_GATE}" | head -n 1)"
+g9_all="$(LC_ALL=C sed -n 's/^GATES_ALL="\(.*\)"$/\1/p' "${G9_GATE}" | head -n 1)"
+g9_n="$(printf '%s\n' "${g9_all}" | LC_ALL=C wc -w | tr -d ' ')"
+g9_set="$(printf '%s\n' "${g9_all}" | LC_ALL=C tr ' ' '\n' | LC_ALL=C sort | LC_ALL=C tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g9_crit_missing=0
+for g9_g in ${g9_all}; do
+  LC_ALL=C grep -qE "^  ${g9_g}\)" "${G9_GATE}" || g9_crit_missing=$((g9_crit_missing + 1))
+done
+g9_p="$(printf '%s\n' 'unit coverage conformance smoke perf e2e ci-check standard locale-robust extra' | LC_ALL=C wc -w | tr -d ' ')"
+printf '        · 声明 EXPECTED_GATE_COUNT=%s ｜ GATES_ALL 实际 %s 个 ｜ 集合=[%s] ｜ 缺判据分支的门禁 %s 个（期望 0）｜ 计数器判别力对照：10 项字符串 ⇒ %s（期望 10）\n' \
+  "${g9_decl}" "${g9_n}" "${g9_set}" "${g9_crit_missing}" "${g9_p}"
+if [ "${g9_decl}" = "9" ] && [ "${g9_n}" = "${g9_decl}" ] &&
+  [ "${g9_set}" = "ci-check conformance coverage e2e locale-robust perf smoke standard unit" ] &&
+  [ "${g9_crit_missing}" -eq 0 ] && [ "${g9_p}" = "10" ]; then
+  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；计数器对 10 项字符串给出 10 ⇒ 比较**非恒真**（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
+else
+  ko "${CASE} 失败 → 声明=${g9_decl}（期望 9）实际=${g9_n} 集合=[${g9_set}] 缺判据=${g9_crit_missing}（期望 0）计数器对照=${g9_p}（期望 10）"
+fi
+printf '用例：TC-G-9（Issue #69 AC-7 门禁常量未改：EXPECTED_GATE_COUNT=9 与 GATES_ALL 词数自洽 + 门禁集合未改 + 每门禁均有 gate_criteria 分支 + 计数器判别力对照）\n'
+
 # ---------------------------------------------- TC-G-4b（TG-4b）：覆盖率判据负例解耦
 # 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，
 # 不进 llvm-cov（不重插桩）⇒ 可确定性复现；每类**必配反向对照**以证明判据有鉴别力（非恒真）。
