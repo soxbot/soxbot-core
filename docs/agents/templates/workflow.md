@@ -40,7 +40,7 @@ flowchart TD
 2. `bash scripts/classify-change.sh` → 得 `track` / `contract_check` / `gates`。
 3. 跑 `gates` 给出的门禁集合（**逐条**，不得挑选）。
 4. 若 `contract_check=1` → `bash scripts/check-contract-compat.sh`（见 §4）。
-5. 提交（Commit 规范见 [git-conventions.md](git-conventions.md)）。
+5. **提交并落地**：轻轨改动**合并到 `main` 不需要评审**——前置条件与分支规则见 [git-conventions.md §2.1](git-conventions.md#21-轻轨的提交与合并)。
 
 > **参考实现**：`scripts/{classify-change,check-contract-compat,release-gate}.sh` 是本仓参考实现。
 > 消费方要么沿用、要么按**同样契约**自行实现（机械判定 + 二值退出码 + 固定格式摘要行）。
