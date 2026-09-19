@@ -3971,6 +3971,11 @@ g1_cls_out="$(bash "${G1_AUD}" --classify 2>&1)"
 g1_cls_rc=$?
 g1_cls_u="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-5 未归类=\([0-9][0-9]*\)（须 0）$/\1/p' | head -n 1)"
 g1_cls_c="$(printf '%s\n' "${g1_cls_out}" | LC_ALL=C sed -n 's/^ASSERT-3 C违规=\([0-9][0-9]*\)（须 0）$/\1/p' | head -n 1)"
+# ★S7 Finding #1 加固：K6 **覆盖项集合**必须与审计表 §4.1 登记集合**逐项相等**
+#   （否则「往 K6 加一条即把 C-VIOLATION 洗成规格」是一条**无机器问责的单向通道**）
+g1_ovr_script="$(bash "${G1_AUD}" --classify-override 2>/dev/null | LC_ALL=C grep -v '^JUDGMENT ' | LC_ALL=C grep . | LC_ALL=C sort -u | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_ovr_doc="$(LC_ALL=C sed -n 's/^| `\([^`]*\)` | .*$/\1/p' "${G1_DOC}" | LC_ALL=C grep -E '^-?[a-z-]+\.sh:' | LC_ALL=C sort -u | tr '\n' ' ' | LC_ALL=C sed 's/[[:space:]]*$//')"
+g1_ovr_n="$(printf '%s\n' "${g1_ovr_script}" | LC_ALL=C wc -w | tr -d ' ')"
 # 非恒真控制：抽取器对**合成文档行**必须读出 999/888/777 + 逐族 F1=111 + §4① 222/333/4
 g1_probe="${G1_T}/doc-probe.md"
 printf '| 现测规模 | **文件 999 个**｜族计数合计 **888**｜**并集 N = 777**（重叠 46 行） |\n| **F1** | x | y | **111** |\n| **①** | z | 旧面 **222** ／ 定稿面 **333** ／ **差 = 4** ✅ |\n' >"${g1_probe}"
@@ -3981,8 +3986,8 @@ g1_p_fams="$(LC_ALL=C awk -F'|' '/^[|] \*\*F[1-9]\*\*/ {for (i = NF; i >= 1; i--
 g1_p_face="$(LC_ALL=C sed -n 's/.*旧面 \*\*\([0-9][0-9]*\)\*\* ／ 定稿面 \*\*\([0-9][0-9]*\)\*\* ／ \*\*差 = \([0-9][0-9]*\)\*\*.*/\1 \2 \3/p' "${g1_probe}" | head -n 1)"
 printf '        · 审计表记载 N=%s 文件=%s 合计=%s ｜ 脚本实测 N=%s 文件=%s 合计=%s ｜ 逐族 表[%s] vs 实测[%s] ｜ §4① 表[%s] vs 实测[%s]\n' \
   "${g1_n_doc}" "${g1_f_doc}" "${g1_s_doc}" "${g1_n_live}" "${g1_f_live}" "${g1_s_live}" "${g1_fams_doc}" "${g1_fams_live}" "${g1_face_doc}" "${g1_face_live}"
-printf '        · 证据①②③ 各 %s/%s/%s 条 ｜ 证据④ --canary rc=%s ｜ **--classify** rc=%s（未归类=%s C违规=%s，须 0）｜ 抽取器合成对照 %s/%s/%s/逐族%s/§4①%s\n' \
-  "${g1_ev1}" "${g1_ev2}" "${g1_ev3}" "${g1_ev4_rc}" "${g1_cls_rc}" "${g1_cls_u}" "${g1_cls_c}" "${g1_p_n}" "${g1_p_f}" "${g1_p_s}" "${g1_p_fams}" "${g1_p_face}"
+printf '        · 证据①②③ 各 %s/%s/%s 条 ｜ 证据④ --canary rc=%s ｜ **--classify** rc=%s（未归类=%s C违规=%s，须 0）｜ ★**K6 覆盖项 %s 条** 脚本[%s] vs 表§4.1[%s] ｜ 抽取器合成对照 %s/%s/%s/逐族%s/§4①%s\n' \
+  "${g1_ev1}" "${g1_ev2}" "${g1_ev3}" "${g1_ev4_rc}" "${g1_cls_rc}" "${g1_cls_u}" "${g1_cls_c}" "${g1_ovr_n}" "${g1_ovr_script}" "${g1_ovr_doc}" "${g1_p_n}" "${g1_p_f}" "${g1_p_s}" "${g1_p_fams}" "${g1_p_face}"
 if [ -n "${g1_n_doc}" ] && [ -n "${g1_n_live}" ] && [ "${g1_n_doc}" = "${g1_n_live}" ] &&
   [ -n "${g1_f_doc}" ] && [ -n "${g1_f_live}" ] && [ "${g1_f_doc}" = "${g1_f_live}" ] &&
   [ -n "${g1_s_doc}" ] && [ -n "${g1_s_live}" ] && [ "${g1_s_doc}" = "${g1_s_live}" ] &&
@@ -3990,11 +3995,12 @@ if [ -n "${g1_n_doc}" ] && [ -n "${g1_n_live}" ] && [ "${g1_n_doc}" = "${g1_n_li
   [ -n "${g1_face_doc}" ] && [ "${g1_face_doc}" = "${g1_face_live}" ] &&
   [ "${g1_ev1}" -ge 1 ] && [ "${g1_ev2}" -ge 1 ] && [ "${g1_ev3}" -ge 1 ] && [ "${g1_ev4_rc}" -eq 0 ] &&
   [ "${g1_cls_rc}" -eq 0 ] && [ "${g1_cls_u}" = "0" ] && [ "${g1_cls_c}" = "0" ] &&
+  [ "${g1_ovr_n}" -ge 1 ] && [ -n "${g1_ovr_script}" ] && [ "${g1_ovr_script}" = "${g1_ovr_doc}" ] &&
   [ "${g1_p_n}" = "777" ] && [ "${g1_p_f}" = "999" ] && [ "${g1_p_s}" = "888" ] &&
   [ "${g1_p_fams}" = "F1=111" ] && [ "${g1_p_face}" = "222 333 4" ]; then
-  ok "${CASE}：**审计表与脚本逐项同源** —— N=${g1_n_doc}、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc}、**逐族 [${g1_fams_doc}]**、§4① [${g1_face_doc}] **全部一致**；四项证据齐（①②③ 均在输出、④ --canary rc=0）；★**「--classify」限定子空间（裁定丙 ③⑤）rc=0**（未归类=${g1_cls_u}、C违规=${g1_cls_c}）且**已接入本断言 ⇒ 再不会静默腐烂**；抽取器合成对照 777/999/888/F1=111/222 333 4 通过 ⇒ 比较**非恒真**"
+  ok "${CASE}：**审计表与脚本逐项同源** —— N=${g1_n_doc}、文件数 ${g1_f_doc}、族计数合计 ${g1_s_doc}、**逐族 [${g1_fams_doc}]**、§4① [${g1_face_doc}] **全部一致**；四项证据齐（①②③ 均在输出、④ --canary rc=0）；★**「--classify」限定子空间（裁定丙 ③⑤）rc=0**（未归类=${g1_cls_u}、C违规=${g1_cls_c}）且**已接入本断言 ⇒ 再不会静默腐烂**；★**K6 覆盖项集合与审计表 §4.1 逐项相等**（${g1_ovr_n} 条）⇒ 「登记覆盖启发式」这条**单向通道已被机器问责**（新增覆盖而未登记即红）；抽取器合成对照 777/999/888/F1=111/222 333 4 通过 ⇒ 比较**非恒真**"
 else
-  ko "${CASE} 失败 → 表 N=${g1_n_doc} vs 实测 ${g1_n_live} ｜ 表 文件=${g1_f_doc} vs ${g1_f_live} ｜ 表 合计=${g1_s_doc} vs ${g1_s_live} ｜ 逐族 表[${g1_fams_doc}] vs 实测[${g1_fams_live}] ｜ §4① 表[${g1_face_doc}] vs 实测[${g1_face_live}] ｜ 证据 ①②③=${g1_ev1}/${g1_ev2}/${g1_ev3} ④rc=${g1_ev4_rc} ｜ --classify rc=${g1_cls_rc} 未归类=${g1_cls_u} C违规=${g1_cls_c} ｜ 抽取器对照=${g1_p_n}/${g1_p_f}/${g1_p_s}/${g1_p_fams}/${g1_p_face}"
+  ko "${CASE} 失败 → 表 N=${g1_n_doc} vs 实测 ${g1_n_live} ｜ 表 文件=${g1_f_doc} vs ${g1_f_live} ｜ 表 合计=${g1_s_doc} vs ${g1_s_live} ｜ 逐族 表[${g1_fams_doc}] vs 实测[${g1_fams_live}] ｜ §4① 表[${g1_face_doc}] vs 实测[${g1_face_live}] ｜ 证据 ①②③=${g1_ev1}/${g1_ev2}/${g1_ev3} ④rc=${g1_ev4_rc} ｜ --classify rc=${g1_cls_rc} 未归类=${g1_cls_u} C违规=${g1_cls_c} ｜ K6 覆盖项 脚本[${g1_ovr_script}] vs 表[${g1_ovr_doc}] ｜ 抽取器对照=${g1_p_n}/${g1_p_f}/${g1_p_s}/${g1_p_fams}/${g1_p_face}"
 fi
 rm -rf "${G1_T}" 2>/dev/null || true
 printf '用例：TC-G-1（Issue #69 AC-1 逐项一致性：审计表 N/文件数/族合计/§3 逐族 F1–F9/§4① 旧面·定稿面·差 == 脚本实测（★漂移未回写即红）；四项证据 ①②③④ 齐；**--classify 限定子空间 rc=0 且已接入守卫**；抽取器合成对照非恒真）\n'
@@ -4086,13 +4092,16 @@ g9_crit_missing=0
 for g9_g in ${g9_all}; do
   LC_ALL=C grep -qE "^  ${g9_g}\)" "${G9_GATE}" || g9_crit_missing=$((g9_crit_missing + 1))
 done
-g9_p="$(printf '%s\n' 'unit coverage conformance smoke perf e2e ci-check standard locale-robust extra' | LC_ALL=C wc -w | tr -d ' ')"
-printf '        · 声明 EXPECTED_GATE_COUNT=%s ｜ GATES_ALL 实际 %s 个 ｜ 集合=[%s] ｜ 缺判据分支的门禁 %s 个（期望 0）｜ 计数器判别力对照：10 项字符串 ⇒ %s（期望 10）\n' \
-  "${g9_decl}" "${g9_n}" "${g9_set}" "${g9_crit_missing}" "${g9_p}"
+# ★真对照（替换原「10 词字符串数出 10」的弱自证）：GATES_ALL 与 gate_criteria 分支数
+#   是**两个独立来源**，若新增门禁而漏登记判据分支 ⇒ 二者不等 ⇒ 转红。
+g9_branches="$(LC_ALL=C grep -cE "^  [a-z0-9-]+\)" "${G9_GATE}" || true)"
+g9_p="$([ "${g9_branches}" -eq "${g9_n}" ] && printf 'independent' || printf 'mismatch')" 
+printf '        · 声明 EXPECTED_GATE_COUNT=%s ｜ GATES_ALL 实际 %s 个 ｜ 集合=[%s] ｜ 缺判据分支的门禁 %s 个（期望 0）｜ ★独立来源对照：gate_criteria 分支数 %s vs GATES_ALL 词数 %s ⇒ %s（期望 independent）\n' \
+  "${g9_decl}" "${g9_n}" "${g9_set}" "${g9_crit_missing}" "${g9_branches}" "${g9_n}" "${g9_p}"
 if [ "${g9_decl}" = "9" ] && [ "${g9_n}" = "${g9_decl}" ] &&
   [ "${g9_set}" = "ci-check conformance coverage e2e locale-robust perf smoke standard unit" ] &&
-  [ "${g9_crit_missing}" -eq 0 ] && [ "${g9_p}" = "10" ]; then
-  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；计数器对 10 项字符串给出 10 ⇒ 比较**非恒真**（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
+  [ "${g9_crit_missing}" -eq 0 ] && [ "${g9_branches}" -eq "${g9_n}" ] && [ "${g9_p}" = "independent" ]; then
+  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；★**独立来源对照成立**：gate_criteria 分支数 == GATES_ALL 词数（两个独立来源互证 ⇒ 新增门禁而未登记判据即红，非弱自证）（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
 else
   ko "${CASE} 失败 → 声明=${g9_decl}（期望 9）实际=${g9_n} 集合=[${g9_set}] 缺判据=${g9_crit_missing}（期望 0）计数器对照=${g9_p}（期望 10）"
 fi

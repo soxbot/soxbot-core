@@ -107,6 +107,32 @@ forms_face() {
   return 0
 }
 
+# --classify-override：打印 **K6 覆盖项**（K6 命中且被 C 启发式认定者）的 `file:var:-op lit` 清单
+#   与 --classify **共用同一 awk 程序与同一 K6 表**（单一真相源）⇒ 二者不可能语义分歧。
+#   用途：让「登记覆盖启发式」这件事**必须被登记到审计表**（否则 TC-G-1 的集合相等断言转红）。
+classify_override() {
+  local dir awkf outf k6 f n out
+  dir="$(cd "$(dirname "$0")" && pwd)"
+  awkf="$(mktemp)" || return 1
+  outf="$(mktemp)" || { rm -f "$awkf"; return 1; }
+  classify_awk >"$awkf"
+  k6="$(classify_k6)"
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    "${dir}/run-with-timeout.sh" 30 awk -v k6="${k6}" -f "${awkf}" "${f}" "${f}" >>"${outf}" || {
+      printf 'FAIL  分类：%s（超时或 awk 失败）\n' "${f}"
+      rm -f "${awkf}" "${outf}"
+      return 1
+    }
+  done < <(surface_files)
+  out="$(LC_ALL=C awk -F: '$NF == "K6o" {b = $1; sub(/^scripts\//, "", b); print b ":" $3 ":" $(NF - 1)}' "${outf}" | LC_ALL=C sort -u)"
+  n="$(printf '%s\n' "${out}" | LC_ALL=C grep -c . || true)"
+  printf '%s\n' "${out}" | LC_ALL=C grep . || true
+  printf 'JUDGMENT CLASSIFY-OVERRIDE SUMMARY  overrides=%s；须与 docs/agents/gate-judgment-audit.md 的 §4.1 登记集合逐项相等\n' "${n}"
+  rm -f "${awkf}" "${outf}"
+  return 0
+}
+
 # --forms-loose：用 **D-5 过宽原判据**（FR_LOOSE）分类 stdin（A|-）+ SUMMARY
 #   用途：① 诊断「收紧前排除了哪些行」 ② 供 TC-G-2 ③ 做**两侧都走仓内分类器**的成对对照
 #   （同时使 FR_LOOSE 成为**被真正使用**的常量，消除 SC2034）
@@ -170,6 +196,7 @@ usage() {
   scripts/gate-judgment-audit.sh --forms    A/B 形态分类（**A 类清单唯一来源**）：逐行 `file:line:A|B` + SUMMARY
   scripts/gate-judgment-audit.sh --forms-stdin   stdin 每行 ⇒ 一行分类（A|B|-）+ SUMMARY（供逐条/成对断言）
   scripts/gate-judgment-audit.sh --forms-loose   stdin 每行 ⇒ 用 **D-5 过宽原判据**分类（A|-）+ SUMMARY（成对对照/诊断）
+  scripts/gate-judgment-audit.sh --classify-override  K6 **覆盖项**清单（可问责面；须与审计表 §4.1 相等）
 USAGE
 }
 
@@ -223,10 +250,10 @@ D1  F5：前缀后的 [[:space:]]+ 改为 [[:space:]]*
 D2  新增 F8：(( )) 作条件
     理由：Issue #69 §4.6 将「(( … )) 作条件」登记为空边界并写明「出现须扩面」；
           算术条件是对数值事实的分支判定（与 F2 的 -eq/-ge/-lt 同类）。
-          实测本仓库当前 0 行（$((…)) 算术展开不匹配 F8）。方向：加宽。
+          实测本仓库当前 4 行（真实判定 1 = 金丝雀夹具；另 3 为本脚本 awk 程序文本 `if ((`）。方向：加宽。
 D3  新增 F9：until 命令位置
     理由：Issue #69 §4.6 将 until 列为待补验证命令项；TC-G-11 金丝雀要求命中。
-          until <cond> 的循环条件即判定点。实测本仓库当前 0 行。方向：加宽。
+          until <cond> 的循环条件即判定点。实测本仓库当前 4 行（真实判定 1 = 金丝雀夹具；另 3 为注解/散文文本）。方向：加宽。
 DIFFS
 
   return "$rc"
@@ -307,7 +334,7 @@ CANARY_OUT
 # ★安全：awk 一律经 run-with-timeout.sh 包裹（移植期曾因 RSTART/RLENGTH 全局覆盖致无限循环）。
 # ── K6 登记表：**契约常量**（格式 `<basename>|<变量>|<op>|<字面量>`，';' 分隔）──────────
 #  登记 = 声明「该比较是**规格**，不是"仓库计数与被比较的裸数值"」。每条须能回答「为何是规格」。
-#  既有 17 条（§5.17 登记，理由见 docs/tasks/issue-69.md §5.1）：check-phasing-consistency.sh 的
+#  既有 16 条（§5.17 登记，理由见 docs/tasks/issue-69.md §5.1）：check-phasing-consistency.sh 的
 #   c1_tri/c1_m1/c5_m1a/c6d_note（判据文本）；negative-tests.sh 的 n18/NL_OUT/NL_LINES/f17/N53_I/
 #   N59_WF_TOTAL/N59_AG_TOTAL/h1/rc13_2b（负例期望）；run-with-timeout.sh 的 grace；sync-standard.sh 的 D；
 #   run-epic7-acs.sh 的 c。
@@ -383,7 +410,10 @@ FNR == NR {
     v = tolower(var)
     # ★K6（显式登记）**优先于**一切启发式（含 C 判定）：规格声明可覆盖启发式误报。
     #   例：`g11_s1 -eq 1`、`g8_hit_pb -eq 1` 被 C 启发式误判（其被数对象是夹具/字面量，非仓库规模）。
-    if ((base SUBSEP var SUBSEP op SUBSEP lit) in K6) cls = "K6"
+    # ★登记命中且该变量被 C 启发式认定 ⇒ 记为 **K6o（override）**：
+    #   使「显式登记覆盖启发式」成为**可观测对象**，从而可被机器问责（见 --classify-override
+    #   与 TC-G-1 的集合相等断言）——否则它是一个**单向通过通道**（登记即可洗白，无人转红）。
+    if ((base SUBSEP var SUBSEP op SUBSEP lit) in K6) cls = (C[var] ? "K6o" : "K6")
     else if (C[var]) {
       cls = ((op == "ge" && lit == 1) || (op == "gt" && lit == 0) ||
              (op == "ne" && lit == 0) || (op == "eq" && lit == 0)) ? "C-guard" : "C-VIOLATION"
@@ -427,8 +457,9 @@ classify() {
   if ! awk -F: '
         { c[$NF]++; t++ }
         END {
-          printf "分类分布：K2=%d K1=%d K4=%d K6=%d K5=%d K1b=%d K2p=%d C-guard=%d 总=%d\n", \
-                 c["K2"], c["K1"], c["K4"], c["K6"], c["K5"], c["K1b"], c["K2p"], c["C-guard"], t
+          printf "分类分布：K2=%d K1=%d K4=%d K6=%d K6o=%d K5=%d K1b=%d K2p=%d C-guard=%d 总=%d\n", \
+                 c["K2"], c["K1"], c["K4"], c["K6"], c["K6o"], c["K5"], c["K1b"], c["K2p"], c["C-guard"], t
+          printf "K6 覆盖项（override，须与审计表登记集合逐项相等）：%d 条\n", c["K6o"]
           printf "ASSERT-5 未归类=%d（须 0）\n", c["UNCLASSIFIED"]
           printf "ASSERT-3 C违规=%d（须 0）\n", c["C-VIOLATION"]
           exit ((c["UNCLASSIFIED"] + c["C-VIOLATION"]) > 0) ? 1 : 0
@@ -445,6 +476,7 @@ rc=0
 case "${1:-}" in
   --canary) canary || rc=1 ;;
   --classify) classify || rc=1 ;;
+  --classify-override) classify_override || rc=1 ;;
   --forms) forms_face || rc=1 ;;
   --forms-stdin) forms_stdin || rc=1 ;;
   --forms-loose) forms_loose || rc=1 ;;
