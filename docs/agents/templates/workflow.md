@@ -47,15 +47,10 @@ flowchart TD
 > **参考实现**：`scripts/{classify-change,check-contract-compat,release-gate}.sh` 是本仓参考实现。
 > 消费方要么沿用、要么按**同样契约**自行实现（机械判定 + 二值退出码 + 固定格式摘要行）。
 
-### 2.3 轻轨不新造门禁
+### 2.3 轻轨的门禁与覆盖率口径
 
-轻轨只是在**既有门禁**中做子集选择，不引入新门禁、不放松阈值。
-门禁清单、判定命令与覆盖率口径见 [testing-gates.md](testing-gates.md)。
-
-### 2.4 轻轨的覆盖率口径
-
-新增 / 修改代码**必须**有对应测试；覆盖率**不得下降**（打印数字，**不阻塞**）。
-发布门才恢复硬阈值（见 §3）。
+轻轨只在**既有门禁**中做子集选择，**不引入新门禁、不放松阈值**；门禁清单与判定命令见 [testing-gates.md](testing-gates.md)。
+覆盖率：新增 / 修改代码**必须**有对应测试且**不得下降**（打印数字，**不阻塞**）；发布门才恢复硬阈值（§3）。
 
 ### 2.5 记账与定期全量门禁
 
@@ -112,10 +107,7 @@ Release Note 即本批的唯一文档产出。
 
 ### 3.5 输出与判定
 
-```text
-RELEASE GATE SUMMARY  version=<v> passed=N failed=M not_implemented=K manual=L skipped=S
-```
-
+摘要行：`RELEASE GATE SUMMARY version=<v> passed=N failed=M not_implemented=K manual=L skipped=S`。
 `failed > 0` ⇒ 阻塞；`--strict` 且 `not_implemented > 0` ⇒ 阻塞。
 
 ## 4. 不可逆面（契约类）改动
@@ -183,12 +175,15 @@ RELEASE GATE SUMMARY  version=<v> passed=N failed=M not_implemented=K manual=L s
 
 ## 8. 相关文档
 
+> **链接约定**（真源在仓库，故按**仓库布局**写相对链接）：同级 / 下层用相对链接；项目侧产物（根 `AGENTS.md`、
+> `.github/`、`docs/tasks/`）一律写**纯文本路径**。安装布局缺陷见 [appendix/lessons.md §9](appendix/lessons.md#9-已知缺陷标准安装布局比真源浅一层)。
+
 - 角色与模型：[roles.md](roles.md)
 - 测试门禁、覆盖率与评分：[testing-gates.md](testing-gates.md)
 - Issue 写法与模板（有 Issue 的项目）：[issue-guide.md](issue-guide.md)
 - 任务追踪：[task-tracking.md](task-tracking.md)
 - Git / Commit / PR / 版本号：[git-conventions.md](git-conventions.md)
-- 红线与禁止事项：[../../principles/red-lines.md](../../principles/red-lines.md)
+- 红线与禁止事项（标准安装面）：[../../principles/red-lines.md](../../principles/red-lines.md)
 - **教训与事故记录**：[appendix/lessons.md](appendix/lessons.md)
 - **校准依据（子代理预算 / 超时实测）**：[appendix/tuning.md](appendix/tuning.md)
 
