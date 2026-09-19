@@ -288,6 +288,8 @@ classify() {
       rc=1
     }
   done < <(surface_files)
+  printf '限定（丙）：本模式仅强制【数字比较子空间】内的 ③⑤（427 行）；'
+  printf '全face 分类覆盖率未达 100%%，未覆盖形态与规模见 docs/tasks/issue-69.md §5.24 —— 本模式不宣称全face 通过\n'
   if ! awk -F: '
         { c[$NF]++; t++ }
         END {
