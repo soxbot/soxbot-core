@@ -262,7 +262,7 @@ fi
 # --------------------------------------------------------- 步骤 3 篡改负例
 printf '\n[3] 篡改负例（写全局副本）\n'
 if [ "$WRITE_REAL" = 1 ]; then
-  printf '\n<!-- tamper: %s -->\n' "$$" >>"$AGENT_DIR/docs/agents/workflow.md"
+  printf '\n<!-- tamper: %s -->\n' "$$" >>"$AGENT_DIR/docs/agents/templates/workflow.md"
   printf '\nsoxbot-core\n' >>"$AGENT_DIR/AGENTS.md"
   TAMPERED=1
   # E7-2：篡改副本后 gate 必须非零，**且失败原因必须是判据被违反**（S7 T1e 修复）。

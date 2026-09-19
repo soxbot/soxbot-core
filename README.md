@@ -216,7 +216,7 @@ scripts/
 ## 7. 规则入口
 
 - 铁律与文档地图：[AGENTS.md](AGENTS.md)
-- 工作流：[docs/agents/workflow.md](docs/agents/workflow.md)
-- 测试门禁与评分：[docs/agents/testing-gates.md](docs/agents/testing-gates.md)
+- 工作流：[docs/agents/templates/workflow.md](docs/agents/templates/workflow.md)
+- 测试门禁与评分：[docs/agents/templates/testing-gates.md](docs/agents/templates/testing-gates.md)
 - 红线：[docs/principles/red-lines.md](docs/principles/red-lines.md)
 - 任务追踪：[docs/tasks/issue-4.md](docs/tasks/issue-4.md)

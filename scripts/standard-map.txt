@@ -1,13 +1,13 @@
 # 标准同步映射：左侧=仓库真源(相对仓库根)，右侧=全局生成物(相对 PI_AGENT_DIR，默认 ~/.pi/agent)
 # 注：项目根 AGENTS.md 与全局 AGENTS.md 是**两种不同文档**——全局侧的源是 docs/agents/AGENTS.global.md（见本表第 1 行）。
 docs/agents/AGENTS.global.md	AGENTS.md
-docs/agents/workflow.md	docs/agents/workflow.md
-docs/agents/roles.md	docs/agents/roles.md
-docs/agents/issue-guide.md	docs/agents/issue-guide.md
-docs/agents/testing-gates.md	docs/agents/testing-gates.md
-docs/agents/task-tracking.md	docs/agents/task-tracking.md
-docs/agents/git-conventions.md	docs/agents/git-conventions.md
-docs/agents/standard-sync.md	docs/agents/standard-sync.md
+docs/agents/templates/workflow.md	docs/agents/workflow.md
+docs/agents/templates/roles.md	docs/agents/roles.md
+docs/agents/templates/issue-guide.md	docs/agents/issue-guide.md
+docs/agents/templates/testing-gates.md	docs/agents/testing-gates.md
+docs/agents/templates/task-tracking.md	docs/agents/task-tracking.md
+docs/agents/templates/git-conventions.md	docs/agents/git-conventions.md
+docs/agents/templates/standard-sync.md	docs/agents/standard-sync.md
 docs/principles/red-lines.md	docs/principles/red-lines.md
 .pi/agents/coder.md	agents/coder.md
 .pi/agents/issue-reviewer.md	agents/issue-reviewer.md

@@ -10,7 +10,7 @@
 #     旧实现会**静默跳过**最后一条，使该文件永久逃出漂移检测
 #   · 覆盖数会打印出来，供 gate.sh 与映射条目数交叉断言 —— S7/M1
 #
-# 详见 docs/agents/standard-sync.md。
+# 详见 docs/agents/templates/standard-sync.md。
 # 映射表可用 STANDARD_MAP 覆盖（与 sync-standard.sh / gate.sh 同口径）。
 # bash 兼容性：只用 bash 3.2 可用特性（macOS /bin/bash）。
 # ============================================================================

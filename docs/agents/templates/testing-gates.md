@@ -181,5 +181,5 @@ LC_ALL=C bash <脚本>   # C locale
 
 **依据（Issue #43 §1.6 逃逸分析）**：该缺陷长期存在却未被发现 —— 既往门禁证据**全部在 `LC_ALL=C`
 （或 Linux）下采集**（如 `docs/tasks/issue-26.md` 的 `89/0` 未标注 locale）→ **采集环境单一，缺陷被环境掩盖**；
-且当时 `docs/agents/testing-gates.md`**未要求**跨 locale 一致 → **无契约即无门禁**。
+且当时 `docs/agents/templates/testing-gates.md`**未要求**跨 locale 一致 → **无契约即无门禁**。
 本条款把"偶然性暴露"变为"机制性拦截"；机械拦截点 = `scripts/check-locale-robust.sh`（`gate.sh locale-robust` 判据）。

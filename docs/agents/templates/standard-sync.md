@@ -9,13 +9,13 @@
 
 | 真源（仓库内） | 生成物（用户级全局，默认 `~/.pi/agent/`） |
 | ------ | ------ |
-| `docs/agents/workflow.md` | `docs/agents/workflow.md` |
-| `docs/agents/roles.md` | `docs/agents/roles.md` |
-| `docs/agents/issue-guide.md` | `docs/agents/issue-guide.md` |
-| `docs/agents/testing-gates.md` | `docs/agents/testing-gates.md` |
-| `docs/agents/task-tracking.md` | `docs/agents/task-tracking.md` |
-| `docs/agents/git-conventions.md` | `docs/agents/git-conventions.md` |
-| `docs/agents/standard-sync.md`（本文件） | `docs/agents/standard-sync.md` |
+| `docs/agents/templates/workflow.md` | `docs/agents/workflow.md` |
+| `docs/agents/templates/roles.md` | `docs/agents/roles.md` |
+| `docs/agents/templates/issue-guide.md` | `docs/agents/issue-guide.md` |
+| `docs/agents/templates/testing-gates.md` | `docs/agents/testing-gates.md` |
+| `docs/agents/templates/task-tracking.md` | `docs/agents/task-tracking.md` |
+| `docs/agents/templates/git-conventions.md` | `docs/agents/git-conventions.md` |
+| `docs/agents/templates/standard-sync.md`（本文件） | `docs/agents/standard-sync.md` |
 | `docs/agents/AGENTS.global.md` | `AGENTS.md` |
 | `docs/principles/red-lines.md` | `docs/principles/red-lines.md` |
 | `.pi/agents/*.md`（4 个角色） | `agents/*.md` |

@@ -6,7 +6,7 @@
 
 | 目录 | 用途 | 状态 |
 | ------ | ------ | ------ |
-| [agents/](agents/) | AI Agent 工作流、角色、Issue 规范、测试门禁、任务追踪、Git 约定 | 已建立 |
+| [agents/](agents/) | 全局框架真源 `AGENTS.global.md` + [`templates/`](agents/templates/)（通用工作流模板：角色、Issue 规范、测试门禁、任务追踪、Git 约定） | 已建立 |
 | [design/](design/) | 架构设计、模块设计、接口设计、关键时序与状态机；[decisions/](design/decisions/README.md) 为架构决策记录（ADR） | ADR 已建立，其余待填充 |
 | [design/product/](design/product/README.md) | **产品设计**：术语表、CLI/TUI 契约、主流程与交付契约、画像、入口职责、角色矩阵 | 已建立 |
 | [principles/](principles/) | 设计原则、红线与禁止事项、编码规范、评审准则 | 部分建立 |

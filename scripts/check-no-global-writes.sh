@@ -5,7 +5,7 @@
 # 背景：`~/.pi/agent`（可用 PI_AGENT_DIR 覆盖）是**所有项目共用**的全局标准副本。
 #   2026-09-15 的 #54 事故：评审官在临时 worktree 内做注入实验时**丢失 PI_AGENT_DIR**
 #   ⇒ 误写真实全局目录。`scripts/sync-standard.sh` 已有**运行时**守卫
-#   （危险上下文 fail-closed，见 docs/agents/standard-sync.md §3.1）；本脚本是
+#   （危险上下文 fail-closed，见 docs/agents/templates/standard-sync.md §3.1）；本脚本是
 #   **静态**补强：在门禁里**只读**扫描源码，看还有没有「绕过隔离、直接写死全局目录
 #   字面量」的写法，并防止「运行时守卫/ 隔离条款被静默删除」。
 #
@@ -49,7 +49,7 @@
 #   [判据 2] `scripts/sync-standard.sh` 必须**同时**含 `危险上下文`、
 #            `SYNC_ALLOW_GLOBAL_WRITE`、`--allow-global-write`
 #            ⇒ 缺任一即违规（防**静默删除**运行时守卫）。
-#   [判据 3] `docs/agents/standard-sync.md` 必须含 `隔离`、`worktree`、`PI_AGENT_DIR`
+#   [判据 3] `docs/agents/templates/standard-sync.md` 必须含 `隔离`、`worktree`、`PI_AGENT_DIR`
 #            各 ≥1 ⇒ 缺任一即违规（防**文档条款退化**）。
 #
 # 退出码（**三者不得混同**；fail-closed 优先于违规：两者同时存在 → 2）：
@@ -68,7 +68,7 @@
 #   （≠1 ⇒ fail-closed rc=2）。
 #
 # 前置：需要**整树副本**完整（ROOT = 本脚本所在目录的上一级，须同时存在
-#   `scripts/` 与 `docs/agents/standard-sync.md`）；只复制 `scripts/` 会因判据 3 目标
+#   `scripts/` 与 `docs/agents/templates/standard-sync.md`）；只复制 `scripts/` 会因判据 3 目标
 #   缺失而 fail-closed（rc=2，**不是** 1）——这是**有意**的严格性。
 #
 # 纯本地：不调用 gh、不联网。bash 兼容性：只用 bash 3.2 可用特性（macOS /bin/bash）。
@@ -80,7 +80,7 @@ ROOT="$(cd -P "${SELF_DIR}/.." >/dev/null && pwd)"
 SELF="${SELF_DIR}/$(basename "${BASH_SOURCE[0]}")"
 SCAN_DIR="${ROOT}/scripts"
 SYNC_FILE="${ROOT}/scripts/sync-standard.sh"
-DOC_FILE="${ROOT}/docs/agents/standard-sync.md"
+DOC_FILE="${ROOT}/docs/agents/templates/standard-sync.md"
 
 # 判据 1 的字面量集合 L 与写向量集合 W（**仅在 grep 求值时**用 LC_ALL=C；不导出）
 # shellcheck disable=SC2016  # 单引号内的 `\$HOME` 是**字面量**（grep -E 匹配源码文本，不得展开）
@@ -119,7 +119,7 @@ usage() {
      **不覆盖**（清单未穷尽）：for/read、命令替换/子 shell 内赋值、前缀拆分、函数参数传递、
      eval/动态构造、heredoc、跨文件传递
   2  scripts/sync-standard.sh 必须同时含 危险上下文 / SYNC_ALLOW_GLOBAL_WRITE / --allow-global-write
-  3  docs/agents/standard-sync.md 必须含 隔离 / worktree / PI_AGENT_DIR（各 >= 1）
+  3  docs/agents/templates/standard-sync.md 必须含 隔离 / worktree / PI_AGENT_DIR（各 >= 1）
 
 退出码:
   0 = 无违规；1 = 检出违规；2 = 自身错误（fail-closed）——**不得混同**
