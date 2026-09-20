@@ -1,0 +1,955 @@
+//! agent 执行循环与 Run 状态机（T12 核心，裁定 #3/#4/#5/#6/#8）。
+//!
+//! 循环：发送 → 流式透传 + 工具调用聚合 → `finish_reason` 分流：
+//! `stop` ⇒ Succeeded；`tool_calls` ⇒ 逐个执行（Registry+沙箱+审批）→
+//! 结果入史 → 下一轮；`length` ⇒ Failed（截断）。**工具执行错误入史不致命**
+//! （§4.9：agent 换方案）；仅循环级故障才 Failed/Cancelled。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::prompt::ToolDef;
+use crate::provider::capability::{RequestNeed, estimate_tokens, plan_request};
+use crate::provider::client::{
+    ChatMessage, ChatRequest, ChatTransport, StreamEvent, ToolCallAccumulator,
+};
+use crate::provider::config::SelectedModel;
+use crate::provider::error::ProviderError;
+use crate::session::model::Role;
+use crate::tools::approval::ApprovalGate;
+use crate::tools::bash_tool::BashConfig;
+use crate::tools::registry::{Registry, ToolContext};
+use crate::tools::sandbox::PathSandbox;
+
+use super::events::{RunEvent, RunOutcome};
+use super::report::RunReport;
+
+/// 单次 Run 的工具轮次上限（M1a 裁定 #3：防失控；超出 ⇒ 可操作失败）。
+pub const MAX_TOOL_ROUNDS: usize = 25;
+
+/// agent 执行循环（各依赖由调用方注入——T9/T11 装配）。
+pub struct AgentLoop<'a> {
+    /// 系统前缀（T4 六层装配的层 1–5 join）。
+    pub system: &'a str,
+    pub model: &'a SelectedModel,
+    pub transport: &'a dyn ChatTransport,
+    pub registry: &'a Registry,
+    pub sandbox: &'a PathSandbox,
+    pub gate: &'a dyn ApprovalGate,
+    pub bash_config: &'a BashConfig,
+    /// 工具轮次上限（默认 [`MAX_TOOL_ROUNDS`]；测试可调小）。
+    pub max_tool_rounds: usize,
+}
+
+impl<'a> AgentLoop<'a> {
+    /// 以默认轮次上限构造。
+    pub fn new(
+        system: &'a str,
+        model: &'a SelectedModel,
+        transport: &'a dyn ChatTransport,
+        registry: &'a Registry,
+        sandbox: &'a PathSandbox,
+        gate: &'a dyn ApprovalGate,
+        bash_config: &'a BashConfig,
+    ) -> Self {
+        Self {
+            system,
+            model,
+            transport,
+            registry,
+            sandbox,
+            gate,
+            bash_config,
+            max_tool_rounds: MAX_TOOL_ROUNDS,
+        }
+    }
+
+    /// 执行一次 Run（含失败/取消——返回 RunReport，不返回 Result）。
+    pub fn run(
+        &self,
+        goal: &str,
+        cancel: &AtomicBool,
+        on_event: &mut dyn FnMut(&RunEvent),
+    ) -> RunReport {
+        let mut messages = vec![
+            ChatMessage::new(Role::System, self.system),
+            ChatMessage::new(Role::User, goal),
+        ];
+        let mut final_text = String::new();
+        let mut rounds = 0usize;
+        let mut artifacts: Vec<PathBuf> = Vec::new();
+        let mut executed = 0usize;
+        let limit = self.model.caps.context_window;
+
+        // 能力校验先行（TC-AC4-4/5 语义经循环生效；阻断 ⇒ 直接失败）。
+        let plan = match plan_request(
+            self.model,
+            estimate_tokens(&[self.system, goal]),
+            RequestNeed {
+                wants_tools: true,
+                wants_reasoning: false,
+                max_output_tokens: self.model.caps.max_tokens,
+            },
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.finish(
+                    RunOutcome::Failed(e.to_string()),
+                    &mut final_text,
+                    rounds,
+                    artifacts,
+                    executed,
+                    on_event,
+                );
+            }
+        };
+
+        let outcome;
+        loop {
+            // 取消检查点（裁定 #4：每轮开始）。
+            if cancel.load(Ordering::SeqCst) {
+                outcome = RunOutcome::Cancelled;
+                break;
+            }
+            rounds += 1;
+            if rounds > self.max_tool_rounds {
+                outcome = RunOutcome::Failed(format!(
+                    "工具轮次超出上限（{}）——任务超出单轮工具预算，请拆分目标后重试",
+                    self.max_tool_rounds
+                ));
+                break;
+            }
+            on_event(&RunEvent::RoundStarted(rounds));
+            // 用量上报（裁定 #6：AC-12 数据源；used 随轮次增长）。
+            let input_est = estimate_tokens(
+                &messages
+                    .iter()
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>(),
+            );
+            on_event(&RunEvent::Usage {
+                used: input_est + estimate_tokens(&[final_text.as_str()]),
+                limit,
+            });
+
+            let request = ChatRequest {
+                messages: messages.clone(),
+                tools: self.registry.defs().into_iter().cloned().collect(),
+                max_output_tokens: self.model.caps.max_tokens,
+            };
+            let mut stream = match self.transport.stream(self.model, &request, plan.use_tools) {
+                Ok(s) => s,
+                Err(e) => {
+                    outcome = RunOutcome::Failed(e.to_string());
+                    break;
+                }
+            };
+            let mut round_text = String::new();
+            let mut acc = ToolCallAccumulator::new();
+            let mut finish_reason: Option<String> = None;
+            let mut stream_error: Option<ProviderError> = None;
+            for ev in stream.by_ref() {
+                let ev = match ev {
+                    Ok(e) => e,
+                    Err(e) => {
+                        stream_error = Some(e);
+                        break;
+                    }
+                };
+                match &ev {
+                    StreamEvent::TextDelta(t) => {
+                        round_text.push_str(t);
+                        final_text.push_str(t);
+                        on_event(&RunEvent::TextDelta(t.clone()));
+                    }
+                    StreamEvent::ReasoningDelta(t) => {
+                        on_event(&RunEvent::ReasoningDelta(t.clone()))
+                    }
+                    StreamEvent::ToolCallDelta { .. } => acc.feed(&ev),
+                    StreamEvent::Done { finish_reason: fr } => {
+                        // [DONE] 哨兵也产出 Done{None}——只认真实 finish_reason（防覆盖）。
+                        if fr.is_some() {
+                            finish_reason = fr.clone();
+                        }
+                    }
+                }
+            }
+            if let Some(e) = stream_error {
+                // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
+                outcome = RunOutcome::Failed(e.to_string());
+                break;
+            }
+
+            let is_tool_round = finish_reason.as_deref() == Some("tool_calls");
+            if !is_tool_round {
+                // stop / 未知原因 ⇒ 完成；length ⇒ 截断失败（不静默截断，§4.9）。
+                outcome = match finish_reason.as_deref() {
+                    Some("length") => RunOutcome::Failed(
+                        "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens"
+                            .to_string(),
+                    ),
+                    _ => RunOutcome::Succeeded,
+                };
+                break;
+            }
+
+            // 工具轮：聚合 → 执行 → 结果入史（裁定 #8：工具错误入史不致命）。
+            let calls = acc.finish();
+            if calls.is_empty() {
+                outcome = RunOutcome::Failed(
+                    "模型声明工具调用但未产出可解析的调用（协议错误）".to_string(),
+                );
+                break;
+            }
+            messages.push(ChatMessage::assistant_with_calls(
+                std::mem::take(&mut round_text),
+                calls.clone(),
+            ));
+            let mut cancelled_mid = false;
+            for call in &calls {
+                if cancel.load(Ordering::SeqCst) {
+                    cancelled_mid = true;
+                    break;
+                }
+                on_event(&RunEvent::ToolStarted {
+                    name: call.name.clone(),
+                });
+                let args: serde_json::Value =
+                    serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+                let ctx = ToolContext::new(self.sandbox, self.gate, self.bash_config);
+                let result = self.registry.execute(&call.name, &args, &ctx);
+                let ok = result.is_ok();
+                executed += 1;
+                on_event(&RunEvent::ToolFinished {
+                    name: call.name.clone(),
+                    ok,
+                });
+                if ok {
+                    Self::record_artifact(&call.name, &args, self.sandbox, &mut artifacts);
+                }
+                let content = match result {
+                    Ok(text) => text,
+                    Err(e) => serde_json::to_string(&e)
+                        .unwrap_or_else(|_| format!("{{\"error\":\"{e}\"}}")),
+                };
+                messages.push(ChatMessage::tool_result(&call.id, content));
+            }
+            if cancelled_mid {
+                outcome = RunOutcome::Cancelled;
+                break;
+            }
+        }
+        self.finish(
+            outcome,
+            &mut final_text,
+            rounds,
+            artifacts,
+            executed,
+            on_event,
+        )
+    }
+
+    /// fs_write/fs_edit 成功 ⇒ 记录产物绝对路径（契约②；越界失败不记录）。
+    fn record_artifact(
+        name: &str,
+        args: &serde_json::Value,
+        sandbox: &PathSandbox,
+        artifacts: &mut Vec<PathBuf>,
+    ) {
+        if name != "fs_write" && name != "fs_edit" {
+            return;
+        }
+        if let Some(p) = args.get("path").and_then(|v| v.as_str())
+            && let Ok(resolved) = sandbox.ensure_inside(std::path::Path::new(p))
+            && !artifacts.contains(&resolved)
+        {
+            artifacts.push(resolved);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        &self,
+        outcome: RunOutcome,
+        final_text: &mut String,
+        rounds: usize,
+        artifacts: Vec<PathBuf>,
+        executed: usize,
+        on_event: &mut dyn FnMut(&RunEvent),
+    ) -> RunReport {
+        on_event(&RunEvent::Finished(outcome.clone()));
+        let failure = match &outcome {
+            RunOutcome::Failed(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        RunReport {
+            bash_denials: self
+                .gate
+                .denials()
+                .into_iter()
+                .map(|d| format!("`{}`——{}", d.command, d.reason))
+                .collect(),
+            outcome,
+            final_text: std::mem::take(final_text),
+            rounds,
+            artifacts,
+            tool_calls_executed: executed,
+            failure,
+        }
+    }
+}
+
+/// 工具定义计数（Registry 视图的便捷透传；测试与 T10 统计用）。
+pub fn tool_def_count(registry: &Registry) -> usize {
+    let defs: Vec<ToolDef> = registry.defs().into_iter().cloned().collect();
+    defs.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::client::{ChatStream, ToolCallRequest};
+    use crate::tools::approval::AllowAllGate;
+    use std::sync::atomic::AtomicUsize;
+
+    /// 脚本化 transport：按轮次回放 SSE 文本（走真实解析路径），记录请求。
+    struct ScriptedTransport {
+        rounds: Vec<String>,
+        served: AtomicUsize,
+        seen: std::sync::Mutex<Vec<ChatRequest>>,
+    }
+
+    impl ScriptedTransport {
+        fn new(rounds: Vec<String>) -> Self {
+            Self {
+                rounds,
+                served: AtomicUsize::new(0),
+                seen: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ChatTransport for ScriptedTransport {
+        fn stream(
+            &self,
+            _sel: &SelectedModel,
+            request: &ChatRequest,
+            _use_tools: bool,
+        ) -> Result<ChatStream, ProviderError> {
+            self.seen.lock().expect("seen").push(request.clone());
+            let idx = self.served.fetch_add(1, Ordering::SeqCst);
+            let body = self
+                .rounds
+                .get(idx)
+                .cloned()
+                .ok_or_else(|| ProviderError::Network {
+                    url: "script://mock".into(),
+                    detail: format!("脚本轮次耗尽（请求第 {} 轮）", idx + 1),
+                })?;
+            Ok(ChatStream::from_sse_text(
+                crate::provider::config::Api::OpenAiCompletions,
+                &body,
+            ))
+        }
+    }
+
+    fn sse_content(t: &str) -> String {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices": [{"delta": {"content": t}}]})
+        )
+    }
+
+    fn sse_tool_call(index: u32, id: Option<&str>, name: Option<&str>, args: &str) -> String {
+        let mut call = serde_json::json!({"index": index, "function": {"arguments": args}});
+        if let Some(id) = id {
+            call["id"] = serde_json::json!(id);
+        }
+        if let Some(name) = name {
+            call["function"]["name"] = serde_json::json!(name);
+        }
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices": [{"delta": {"tool_calls": [call]}}]})
+        )
+    }
+
+    fn sse_done(reason: &str) -> String {
+        format!(
+            "data: {}\ndata: [DONE]\n\n",
+            serde_json::json!({"choices": [{"delta": {}, "finish_reason": reason}]})
+        )
+    }
+
+    fn fixture() -> (tempfile::TempDir, crate::tools::sandbox::PathSandbox) {
+        let d = tempfile::tempdir().expect("tmpdir");
+        let s = crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
+        (d, s)
+    }
+
+    fn sel() -> SelectedModel {
+        SelectedModel {
+            provider: "mock".into(),
+            model: "mock-model".into(),
+            api: crate::provider::config::Api::OpenAiCompletions,
+            base_url: "http://mock".into(),
+            api_key: None,
+            caps: crate::provider::config::ModelDef {
+                name: Some("Mock".into()),
+                reasoning: false,
+                context_window: 100_000,
+                max_tokens: 4_096,
+                supports_tools: true,
+            },
+        }
+    }
+
+    /// 事件收集器（Arc 共享句柄 + 调用端闭包——避免匿名闭包的生命周期问题）。
+    #[derive(Clone, Default)]
+    struct EventCollector(std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>>);
+
+    impl EventCollector {
+        fn new() -> Self {
+            Self(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+        }
+        fn push(&self, ev: &RunEvent) {
+            self.0.lock().expect("seen").push(ev.clone());
+        }
+        fn events(&self) -> Vec<RunEvent> {
+            self.0.lock().expect("seen").clone()
+        }
+    }
+
+    /// 纯文本首轮完成（裁定 #3：finish_reason=stop ⇒ Succeeded）。
+    #[test]
+    fn pure_text_first_round_succeeds() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("你好"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统前缀",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("打招呼", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.final_text, "你好");
+        assert_eq!(report.rounds, 1);
+        assert_eq!(report.tool_calls_executed, 0);
+        let ev = collector.events();
+        assert_eq!(ev[0], RunEvent::RoundStarted(1));
+        assert!(matches!(
+            ev[1],
+            RunEvent::Usage {
+                used: _,
+                limit: 100_000
+            }
+        ));
+        assert_eq!(
+            *ev.last().expect("末事件"),
+            RunEvent::Finished(RunOutcome::Succeeded)
+        );
+    }
+
+    /// 单工具轮：聚合→执行→结果入史→次轮 stop（TC 主路径）。
+    #[test]
+    fn single_tool_round_executes_and_continues() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "产物"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("call-1"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("已写入"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("写个文件", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.rounds, 2);
+        assert_eq!(report.tool_calls_executed, 1);
+        assert_eq!(
+            report.artifacts,
+            vec![sandbox.root().join("a.txt")],
+            "产物路径 = canonical root 下的绝对路径"
+        );
+        // 第二轮请求应带 assistant.tool_calls + tool 结果（wire 形状在 client 层测）
+        let requests = transport.seen.lock().expect("seen");
+        assert_eq!(requests.len(), 2);
+        let hist = &requests[1].messages;
+        assert!(
+            hist.iter()
+                .any(|m| m.role == Role::Assistant && !m.tool_calls.is_empty())
+        );
+        let tool_msg = hist
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("tool 消息");
+        assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call-1"));
+        assert!(tool_msg.content.contains("已写入"));
+        // 事件序列
+        let ev = collector.events();
+        let started = ev
+            .iter()
+            .any(|e| matches!(e, RunEvent::ToolStarted { name } if name == "fs_write"));
+        let finished = ev
+            .iter()
+            .any(|e| matches!(e, RunEvent::ToolFinished { ok: true, .. }));
+        assert!(started && finished, "{ev:?}");
+    }
+
+    /// 聚合器：多片段 args 按 index 归并、跨 index 多调用保序（裁定 #1）。
+    #[test]
+    fn accumulator_merges_fragments_by_index() {
+        let mut acc = ToolCallAccumulator::new();
+        acc.feed(&StreamEvent::ToolCallDelta {
+            index: 0,
+            id: Some("a".into()),
+            name: Some("fs_read".into()),
+            args_delta: "{\"pa".into(),
+        });
+        acc.feed(&StreamEvent::ToolCallDelta {
+            index: 0,
+            id: None,
+            name: None,
+            args_delta: "th\":\"x\"}".into(),
+        });
+        acc.feed(&StreamEvent::ToolCallDelta {
+            index: 1,
+            id: Some("b".into()),
+            name: Some("fs_list".into()),
+            args_delta: "{\"path\":\".\"}".into(),
+        });
+        let calls = acc.finish();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].id, "a");
+        assert_eq!(calls[0].arguments, "{\"path\":\"x\"}");
+        assert_eq!(calls[1].name, "fs_list");
+    }
+
+    /// 工具越界 ⇒ 错误入史不致命（裁定 #8，§4.9 agent 换方案）。
+    #[test]
+    fn tool_error_feeds_back_not_fatal() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "/etc/passwd", "content": "x"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("已换方案"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("越界写入", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded, "工具错误不致命");
+        assert_eq!(report.tool_calls_executed, 1);
+        assert!(report.artifacts.is_empty(), "越界不记产物");
+        let requests = transport.seen.lock().expect("seen");
+        let tool_msg = requests[1]
+            .messages
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("tool");
+        assert!(
+            tool_msg.content.contains("path_outside_workspace"),
+            "{tool_msg:?}"
+        );
+        let ev = collector.events();
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, RunEvent::ToolFinished { ok: false, .. }))
+        );
+    }
+
+    /// bash 被审批拒绝 ⇒ 台账进 RunReport（契约③原料，TC-AC5-4 贯通）。
+    #[test]
+    fn bash_denial_lands_in_report() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"command": "echo hi"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("bash"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("改用 fs 完成"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        // 台账在 LedgerGate（ApprovalStack 装饰）——裸 DenyBashGate 无台账（T8 设计）。
+        let stack = crate::tools::approval::ApprovalStack::from_flags(true, false, |_| {
+            crate::tools::approval::PromptAnswer::Deny
+        });
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            stack.gate(),
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("跑命令", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.bash_denials.len(), 1, "拒绝必须可见：{report:?}");
+        assert!(report.bash_denials[0].contains("echo hi"));
+    }
+
+    /// 轮次上限 ⇒ Failed + 可操作文案（裁定 #3；小上限注入验证）。
+    #[test]
+    fn round_limit_fails_with_actionable_message() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "x"});
+        let tool_round = format!(
+            "{}{}",
+            sse_tool_call(0, Some("c"), Some("fs_write"), &args.to_string()),
+            sse_done("tool_calls")
+        );
+        let transport = ScriptedTransport::new(vec![tool_round; 5]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.max_tool_rounds = 2;
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("死循环任务", &cancel, &mut on_event);
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert!(report.failure.expect("失败原因").contains("拆分目标"));
+    }
+
+    /// 取消检查点：次轮前取消 ⇒ Cancelled 且已产出保留（裁定 #4）。
+    #[test]
+    fn cancel_between_rounds_preserves_partial_output() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "x"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}{}",
+                sse_content("部分产出"),
+                sse_tool_call(0, Some("c"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("不应到达"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let gate_cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let report = {
+            // 工具开始执行时置位取消（级联检查点验证；已产出部分保留）
+            let mut wrapped = |ev: &RunEvent| {
+                if matches!(ev, RunEvent::ToolStarted { .. }) {
+                    gate_cancel.store(true, Ordering::SeqCst);
+                }
+                sink.push(ev);
+            };
+            loop_.run("可取消任务", &gate_cancel, &mut wrapped)
+        };
+        assert_eq!(report.outcome, RunOutcome::Cancelled);
+        assert!(report.final_text.contains("部分产出"), "已产出部分保留");
+        let ev = collector.events();
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, RunEvent::Finished(RunOutcome::Cancelled)))
+        );
+    }
+
+    /// finish_reason=length ⇒ Failed（不静默截断，§4.9）。
+    #[test]
+    fn length_truncation_fails() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_content("太长"),
+            sse_done("length")
+        )]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("超长任务", &cancel, &mut on_event);
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert!(report.failure.expect("原因").contains("截断"));
+    }
+
+    /// 能力阻断经循环生效（TC-AC4-4/5 贯通）：contextWindow 不足 ⇒ Failed。
+    #[test]
+    fn capability_block_fails_fast() {
+        let (_d, sandbox) = fixture();
+        let mut model = sel();
+        model.caps.context_window = 10; // 目标必然超限
+        let transport = ScriptedTransport::new(vec![]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统前缀很长很长很长",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run(
+            "一个足够长的目标导致上下文估算超出极小的窗口限制",
+            &cancel,
+            &mut on_event,
+        );
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert!(
+            report
+                .failure
+                .clone()
+                .expect("原因")
+                .contains("contextWindow"),
+            "{report:?}"
+        );
+    }
+
+    /// provider 错误 ⇒ Failed（脚本轮次耗尽模拟）。
+    #[test]
+    fn provider_error_fails() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "x"});
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_tool_call(0, Some("c"), Some("fs_write"), &args.to_string()),
+            sse_done("tool_calls")
+        )]); // 第二轮脚本耗尽 ⇒ Network 错误
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("两轮任务", &cancel, &mut on_event);
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert!(report.failure.expect("原因").contains("脚本轮次耗尽"));
+    }
+
+    /// 用量事件：used 随轮次单调不减（裁定 #6，AC-12 数据源）。
+    #[test]
+    fn usage_is_monotonic_and_limited() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "x"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("ok"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let usages = std::sync::Mutex::new(Vec::new());
+        let mut on_event = |ev: &RunEvent| {
+            if let RunEvent::Usage { used, limit } = ev {
+                usages.lock().expect("u").push((*used, *limit));
+            }
+        };
+        let report = loop_.run("写文件", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let u = usages.lock().expect("u");
+        assert_eq!(u.len(), 2, "每轮一次用量");
+        assert!(u[0].0 <= u[1].0, "单调不减：{u:?}");
+        assert!(u.iter().all(|(_, l)| *l == 100_000));
+    }
+
+    /// 一轮多调用：两个调用都执行、两个结果入史（裁定 #3 多调用支持）。
+    #[test]
+    fn multiple_calls_in_one_round() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "x"});
+        let list_args = serde_json::json!({"path": "."});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}{}",
+                sse_tool_call(0, Some("c0"), Some("fs_write"), &args.to_string()),
+                sse_tool_call(1, Some("c1"), Some("fs_list"), &list_args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("完成"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("两件事", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.tool_calls_executed, 2);
+        assert_eq!(report.artifacts, vec![sandbox.root().join("a.txt")]);
+        let requests = transport.seen.lock().expect("seen");
+        let tool_msgs: Vec<_> = requests[1]
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .collect();
+        assert_eq!(tool_msgs.len(), 2, "两个结果各一条：{tool_msgs:?}");
+        assert_eq!(tool_msgs[0].tool_call_id.as_deref(), Some("c0"));
+        assert_eq!(tool_msgs[1].tool_call_id.as_deref(), Some("c1"));
+    }
+
+    /// 空聚合（声明工具调用但无解析产物）⇒ Failed（协议错误，裁定 #3）。
+    #[test]
+    fn declared_but_unparseable_calls_fail() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 只给 index 槽不给 name ⇒ finish 丢弃 ⇒ 空
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_tool_call(0, Some("c"), None, "{}"),
+            sse_done("tool_calls")
+        )]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("坏协议", &cancel, &mut on_event);
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert!(report.failure.expect("原因").contains("协议错误"));
+    }
+
+    /// ToolCallRequest 可序列化（wire/history 复用）。
+    #[test]
+    fn tool_call_request_serializes() {
+        let c = ToolCallRequest {
+            id: "x".into(),
+            name: "fs_read".into(),
+            arguments: "{\"path\":\"a\"}".into(),
+        };
+        let v = serde_json::to_value(&c).expect("序列化");
+        assert_eq!(v["id"], "x");
+        assert_eq!(v["name"], "fs_read");
+    }
+}
