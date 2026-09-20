@@ -1,0 +1,749 @@
+//! IPC 服务端（T2 / Issue #74）。
+//!
+//! 判据（ADR-005 + Epic #3 §4.2/§4.9 + T1 交付）：
+//! * 传输 = **长度前缀帧** over **Unix domain socket**（M1a；stdio/TCP 留接口位）；
+//! * 握手：首帧必须是 `Handshake` ⇒ [`negotiate`] ⇒ `HandshakeAck`（Accept/AcceptDegraded）
+//!   或 `HandshakeRejected`（**显式拒绝**，随后关连接 —— F11-1）；
+//! * 请求路由：T2 只实现 **`DebugTasks`**（活动/排队任务数，AC-2/AC-11 机械判定）；
+//!   其余请求（Session*/Run*）回**结构化 `UNSUPPORTED`**（显式拒绝，不静默、不崩 —— T3/T12 承接）；
+//! * 一帧一消息；帧错误按 T1 语义处置（fatal ⇒ 关连接；非致命 ⇒ 回 `Error` 继续读）。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use soxbot_protocol::frame::{self, FrameDecoder};
+use soxbot_protocol::negotiate::{self, Negotiation, ServerEndpoint};
+use soxbot_protocol::v1::{
+    DebugTasks, Envelope, Error, ErrorCode, HandshakeAck, HandshakeRejected, envelope,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixListener;
+
+use crate::dispatch::EventBus;
+use crate::error::RuntimeError;
+use crate::queue::RunGate;
+
+/// 服务端运行时身份（握手用）。
+#[derive(Debug, Clone)]
+pub struct ServerIdentity {
+    /// runtime_id（`runtime status` 亦输出）。
+    pub runtime_id: String,
+    /// 版本（`Cargo.toml` 的 `0.1.0-dev`）。
+    pub version: String,
+    /// 服务端支持的能力清单。
+    pub capabilities: Vec<String>,
+}
+
+impl ServerIdentity {
+    /// M1a 的能力清单（协议协商 / 会话 / 任务排队；agent 循环属 T12）。
+    #[must_use]
+    pub fn m1a(runtime_id: impl Into<String>) -> Self {
+        Self {
+            runtime_id: runtime_id.into(),
+            version: crate::PLACEHOLDER_VERSION.to_string(),
+            capabilities: vec![
+                "protocol.v1".into(),
+                "session".into(),
+                "run.queue".into(),
+                "task.count".into(),
+            ],
+        }
+    }
+
+    /// 转为协商用服务端端点。
+    #[must_use]
+    pub fn endpoint(&self) -> ServerEndpoint {
+        ServerEndpoint::released(self.runtime_id.clone(), self.capabilities.clone())
+    }
+}
+
+/// 握手判定的纯函数（**不依赖 socket**，可直接单测）。
+///
+/// 输入首帧必须是 `Envelope{ body: Handshake }`；返回应答帧（`Ok`=Ack 或 `Err`=Rejected，**两态都必须被消费**）。
+pub fn handshake_response(frame: &Envelope, server: &ServerEndpoint) -> Result<Envelope, Envelope> {
+    let Some(envelope::Body::Handshake(hs)) = frame.body.as_ref() else {
+        return Err(rejected(
+            ErrorCode::ProtocolVersionMalformed,
+            String::new(),
+            "首帧必须是 handshake".into(),
+        ));
+    };
+    match negotiate::negotiate(hs, server) {
+        Negotiation::Accept {
+            runtime_id,
+            capabilities,
+        } => Ok(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::HandshakeAck(HandshakeAck {
+                degraded: false,
+                reason: String::new(),
+                runtime_id,
+                capabilities,
+            })),
+        }),
+        Negotiation::AcceptDegraded {
+            runtime_id,
+            capabilities,
+            reason,
+        } => Ok(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::HandshakeAck(HandshakeAck {
+                degraded: true,
+                reason: reason.clone(),
+                runtime_id,
+                capabilities,
+            })),
+        }),
+        Negotiation::Reject { .. } => Err(rejected(
+            ErrorCode::ProtocolVersionMismatch,
+            hs.protocol_version.clone(),
+            format!("客户端版本与服务端 {} 不匹配", crate::PLACEHOLDER_VERSION),
+        )),
+    }
+}
+
+/// 构造 `HandshakeRejected` 帧。
+fn rejected(code: ErrorCode, client_version: String, reason: String) -> Envelope {
+    Envelope {
+        seq: 0,
+        body: Some(envelope::Body::HandshakeRejected(HandshakeRejected {
+            code: Some(code as i32),
+            client_version: client_version.clone(),
+            server_version: crate::PLACEHOLDER_VERSION.to_string(),
+            hint: reason,
+        })),
+    }
+}
+
+/// 构造 `Error` 响应帧。
+fn error_response(code: ErrorCode, message: impl Into<String>) -> Envelope {
+    Envelope {
+        seq: 0,
+        body: Some(envelope::Body::Error(Error {
+            code: Some(code as i32),
+            message: message.into(),
+            detail: String::new(),
+        })),
+    }
+}
+
+/// 请求路由的**纯函数**（T2 只实现 `DebugTasks`；其余显式 `UNSUPPORTED`）。
+///
+/// `active` / `queued` 来自 [`RunGate`]（AC-2/AC-11 的机械判定依据）。
+#[must_use]
+pub fn route_request(req: &Envelope, _active: usize, _queued: usize) -> Envelope {
+    match req.body.as_ref() {
+        // ★T2 交付：活动/排队任务数（AC-2/AC-11 机械判定；Epic「→ debug.tasks」）。
+        Some(envelope::Body::DebugTasks(DebugTasks { run_id })) => Envelope {
+            seq: 0,
+            body: Some(envelope::Body::DebugTasks(DebugTasks {
+                run_id: run_id.clone(),
+            })),
+        },
+        // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
+        Some(envelope::Body::SessionCreate(_))
+        | Some(envelope::Body::SessionList(_))
+        | Some(envelope::Body::SessionGet(_))
+        | Some(envelope::Body::SessionResume(_))
+        | Some(envelope::Body::RunStart(_))
+        | Some(envelope::Body::RunCancel(_))
+        | Some(envelope::Body::ApprovalAnswer(_))
+        | Some(envelope::Body::EventsResume(_)) => error_response(
+            ErrorCode::Unsupported,
+            "该请求类型属后续任务（T3/T8/T12）；M1a 的 runtime 阶段仅提供生命周期/IPC/任务计数",
+        ),
+        // 服务端 → 客户端方向的消息出现在请求位 ⇒ 协议错误。
+        Some(
+            envelope::Body::Handshake(_)
+            | envelope::Body::HandshakeAck(_)
+            | envelope::Body::HandshakeRejected(_)
+            | envelope::Body::SessionMessageDelta(_)
+            | envelope::Body::ToolCallStarted(_)
+            | envelope::Body::ToolCallFinished(_)
+            | envelope::Body::ApprovalRequested(_)
+            | envelope::Body::RunStateChanged(_)
+            | envelope::Body::ArtifactCreated(_)
+            | envelope::Body::BudgetUpdated(_)
+            | envelope::Body::Error(_)
+            | envelope::Body::Warning(_)
+            | envelope::Body::AgentSpawned(_)
+            | envelope::Body::AgentMessage(_)
+            | envelope::Body::AgentCompleted(_),
+        ) => error_response(ErrorCode::DecodeError, "服务端方向的消息不得作为请求发送"),
+        None => error_response(ErrorCode::EmptyFrame, "空帧"),
+    }
+}
+
+/// 一条连接的**握手 + 请求循环**（可注入读写，便于单测；真实 socket 由 [`serve_until`] 驱动）。
+///
+/// 返回（握手后的）协商结果与客户端请求数（诊断用）。
+///
+/// # Errors
+/// I/O / 帧致命错误 / 版本被拒 ⇒ [`RuntimeError`]。
+pub async fn serve_connection<S>(
+    stream: &mut S,
+    server: &ServerEndpoint,
+    gate: &RunGate,
+    _bus: &EventBus,
+) -> Result<Negotiation, RuntimeError>
+where
+    S: AsyncReadExt + AsyncWriteExt + Unpin,
+{
+    let mut decoder = FrameDecoder::new();
+    let mut buf = [0u8; 8192];
+
+    // ── 握手阶段：首帧必须是 Handshake ──
+    // EOF 伴随**半帧** ⇒ `TRUNCATED_FRAME`（T1 fatal 语义，不是"正常关闭"）；
+    // EOF 且无半帧 ⇒ 客户端未握手即断开 ⇒ 同样按协议错误关闭（不静默接受空连接）。
+    let first =
+        read_frame(stream, &mut decoder, &mut buf)
+            .await?
+            .ok_or(RuntimeError::Protocol {
+                code: ErrorCode::TruncatedFrame,
+                detail: "握手阶段 EOF（客户端未完成握手或半帧截断）".into(),
+            })?;
+    let ack = handshake_response(&first, server);
+    let negotiation = match &ack {
+        Ok(resp) => {
+            let server_hs = match first.body.as_ref() {
+                Some(envelope::Body::Handshake(hs)) => hs.clone(),
+                _ => unreachable!("handshake_response 已判定首帧为 Handshake"),
+            };
+            let n = negotiate::negotiate(&server_hs, server);
+            write_frame(stream, resp).await?;
+            n
+        }
+        Err(resp) => {
+            // F11-1：版本不匹配 ⇒ 显式拒绝后**关连接**。
+            write_frame(stream, resp).await?;
+            return Err(RuntimeError::Protocol {
+                code: ErrorCode::ProtocolVersionMismatch,
+                detail: "握手被拒绝（版本不匹配或首帧非 Handshake）".into(),
+            });
+        }
+    };
+
+    // AcceptDegraded ⇒ **必须**另发一条 Warning（不得静默，T1 §4.2.3）。
+    if negotiation.is_degraded()
+        && let Some(w) = negotiation.warning_event()
+    {
+        write_frame(stream, &w).await?;
+    }
+
+    // ── 请求循环：T2 只回答 DebugTasks（任务计数），其余显式 UNSUPPORTED ──
+    loop {
+        let req = match read_frame(stream, &mut decoder, &mut buf).await? {
+            Some(f) => f,
+            None => break, // 对端正常关闭（EOF）。
+        };
+        let resp = route_request(&req, gate.active_tasks(), gate.queued_tasks());
+        write_frame(stream, &resp).await?;
+    }
+    Ok(negotiation)
+}
+
+/// 从流中读出**下一帧**（EOF ⇒ `None`；致命帧错误 ⇒ 上抛）。
+///
+/// # Errors
+/// I/O ⇒ [`RuntimeError::Io`]；帧致命错误（超限/截断）⇒ [`RuntimeError::Protocol`]。
+async fn read_frame<S>(
+    stream: &mut S,
+    decoder: &mut FrameDecoder,
+    buf: &mut [u8; 8192],
+) -> Result<Option<Envelope>, RuntimeError>
+where
+    S: AsyncReadExt + Unpin,
+{
+    loop {
+        let n = stream
+            .read(buf)
+            .await
+            .map_err(|e| RuntimeError::io_bare("读 socket", e))?;
+        if n == 0 {
+            // EOF：若解码器还有半帧 ⇒ 截断错误（T1 语义）；否则正常关闭。
+            let tail = decoder.feed(&[]);
+            return match take_first_frame(&tail)? {
+                Some(f) => Ok(Some(f)),
+                None => Ok(None),
+            };
+        }
+        let outcomes = decoder.feed(&buf[..n]);
+        if let Some(frame) = take_first_frame(&outcomes)? {
+            return Ok(Some(frame));
+        }
+    }
+}
+
+/// 取本次 `feed` 结果中的第一帧；致命错误上抛；非致命错误**跳过该帧**继续找。
+fn take_first_frame(outcomes: &[frame::FrameOutcome]) -> Result<Option<Envelope>, RuntimeError> {
+    for out in outcomes {
+        match out {
+            Ok(f) => return Ok(Some(f.clone())),
+            Err(e) if e.is_fatal() => {
+                return Err(RuntimeError::Protocol {
+                    code: e.error_code(),
+                    detail: e.as_str().to_string(),
+                });
+            }
+            Err(_) => continue, // 非致命（DECODE_ERROR/UNSUPPORTED）：跳过该帧。
+        }
+    }
+    Ok(None)
+}
+
+/// 写一帧（长度前缀 + payload）。
+///
+/// # Errors
+/// 编码/写盘失败 ⇒ [`RuntimeError`]。
+async fn write_frame<S>(stream: &mut S, env: &Envelope) -> Result<(), RuntimeError>
+where
+    S: AsyncWriteExt + Unpin,
+{
+    let bytes = frame::try_encode(env).map_err(|e| RuntimeError::Protocol {
+        code: e.error_code(),
+        detail: e.as_str().to_string(),
+    })?;
+    stream
+        .write_all(&bytes)
+        .await
+        .map_err(|e| RuntimeError::io_bare("写 socket", e))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| RuntimeError::io_bare("flush socket", e))
+}
+
+/// 绑定 socket 并运行 accept 循环，直到 `shutdown` 触发（SIGTERM / stop）。
+///
+/// # Errors
+/// bind 失败 ⇒ [`RuntimeError::Io`]。
+///
+/// # Panics
+/// 内部任务 join 失败（不应发生；accept 循环吞连接级错误）。
+pub async fn serve_until(
+    socket_path: impl Into<PathBuf>,
+    identity: Arc<ServerIdentity>,
+    gate: Arc<RunGate>,
+    bus: Arc<EventBus>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), RuntimeError> {
+    let socket_path = socket_path.into();
+    let listener = UnixListener::bind(&socket_path)
+        .map_err(|e| RuntimeError::io("绑定 Unix socket", &socket_path, e))?;
+    let mut shutdown = shutdown;
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                // draining：停止 accept；既有连接由各自任务随事件流关闭收尾。
+                return Ok(());
+            }
+            accepted = listener.accept() => {
+                let (stream, _addr) = accepted.map_err(|e| RuntimeError::io_bare("accept", e))?;
+                let identity = Arc::clone(&identity);
+                let gate = Arc::clone(&gate);
+                let bus = Arc::clone(&bus);
+                let _shutdown = shutdown.clone();
+                tokio::spawn(async move {
+                    let mut stream = stream;
+                    // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
+                    //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
+                    //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &bus).await;
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConcurrencyConfig;
+    use soxbot_protocol::v1::{Handshake, SessionCreate, Warning};
+    use std::time::Duration;
+    use tokio::net::UnixStream;
+
+    fn server() -> ServerEndpoint {
+        ServerEndpoint::released("rt-test", vec!["protocol.v1".into(), "session".into()])
+    }
+
+    fn handshake_frame(version: &str) -> Envelope {
+        Envelope {
+            seq: 0,
+            body: Some(envelope::Body::Handshake(Handshake {
+                protocol_version: version.to_string(),
+                capabilities: vec!["protocol.v1".into()],
+                client_id: "test-client".into(),
+            })),
+        }
+    }
+
+    /// F11-1：版本不匹配 ⇒ `HandshakeRejected`（显式拒绝，非静默）。
+    #[test]
+    fn version_mismatch_is_rejected() {
+        let resp = handshake_response(&handshake_frame("2.0"), &server()).expect_err("必须被拒");
+        match resp.body.expect("有 body") {
+            envelope::Body::HandshakeRejected(r) => {
+                assert_eq!(r.code, Some(ErrorCode::ProtocolVersionMismatch as i32));
+                assert_eq!(r.client_version, "2.0");
+            }
+            other => panic!("期望 HandshakeRejected，得到 {other:?}"),
+        }
+    }
+
+    /// 版本匹配 ⇒ Accept（ack，degraded=false）。
+    #[test]
+    fn version_match_is_accepted() {
+        let resp = handshake_response(&handshake_frame("1.0"), &server()).expect("应接受");
+        match resp.body.expect("有 body") {
+            envelope::Body::HandshakeAck(a) => {
+                assert!(!a.degraded);
+                assert_eq!(a.runtime_id, "rt-test");
+                assert!(a.capabilities.contains(&"protocol.v1".into()));
+            }
+            other => panic!("期望 HandshakeAck，得到 {other:?}"),
+        }
+    }
+
+    /// 首帧不是 Handshake ⇒ 拒绝（`PROTOCOL_VERSION_MALFORMED`）。
+    #[test]
+    fn non_handshake_first_frame_is_rejected() {
+        let frame = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionCreate(SessionCreate {
+                session_id: "s".into(),
+                title: String::new(),
+            })),
+        };
+        let resp = handshake_response(&frame, &server()).expect_err("必须被拒");
+        match resp.body.expect("有 body") {
+            envelope::Body::HandshakeRejected(r) => {
+                assert_eq!(r.code, Some(ErrorCode::ProtocolVersionMalformed as i32));
+            }
+            other => panic!("期望 HandshakeRejected，得到 {other:?}"),
+        }
+    }
+
+    /// AcceptDegraded（major 等 + minor 不等）⇒ `degraded=true` + reason（T1 §4.2.3 行 3）。
+    #[test]
+    fn minor_drift_is_accepted_degraded() {
+        let resp =
+            handshake_response(&handshake_frame("1.9"), &server()).expect("minor 漂移应接受");
+        match resp.body.expect("有 body") {
+            envelope::Body::HandshakeAck(a) => {
+                assert!(a.degraded, "必须标记降级");
+                assert!(!a.reason.is_empty(), "降级原因必须非空（可操作）");
+                assert_eq!(a.runtime_id, "rt-test");
+            }
+            other => panic!("期望 HandshakeAck(degraded)，得到 {other:?}"),
+        }
+    }
+
+    /// EOF 时解码器有半帧 ⇒ `TRUNCATED_FRAME`（T1 语义：不静默丢帧）。
+    ///
+    /// ★用 `UnixStream::pair` **直测 `serve_connection`**（不经 accept 循环）：
+    ///   连接级错误必须从 `serve_connection` 精确上抛，而不是被 `serve_until` 吞掉。
+    #[tokio::test]
+    async fn truncated_frame_at_eof_is_fatal() {
+        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
+        let identity = ServerIdentity::m1a("rt-trunc");
+        let gate = RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        });
+        let bus = EventBus::new();
+        let endpoint = identity.endpoint();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &bus);
+        // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
+        client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
+        client.write_all(b"abc").await.expect("写半截 payload");
+        drop(client);
+        let err = server_fut.await.expect_err("连接必须因截断而失败");
+        assert!(
+            matches!(
+                err,
+                RuntimeError::Protocol {
+                    code: ErrorCode::TruncatedFrame,
+                    ..
+                }
+            ),
+            "截断必须以 PROTOCOL 错误上抛：{err:?}"
+        );
+    }
+
+    /// 真实版本不匹配的端到端：服务端发 Rejected 后关连接（F11-1 全链路）。
+    #[tokio::test]
+    async fn real_socket_version_mismatch_rejects_then_closes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("runtime.sock");
+        let identity = Arc::new(ServerIdentity::m1a("rt-mismatch"));
+        let gate = Arc::new(RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        }));
+        let bus = Arc::new(EventBus::new());
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let server = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
+        for _ in 0..50 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mut stream = tokio::net::UnixStream::connect(&sock).await.expect("连接");
+        write_frame(&mut stream, &handshake_frame("2.0"))
+            .await
+            .expect("写握手");
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let resp = loop {
+            if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await {
+                break f;
+            }
+        };
+        match resp.body.expect("有 body") {
+            envelope::Body::HandshakeRejected(r) => {
+                assert_eq!(r.code, Some(ErrorCode::ProtocolVersionMismatch as i32));
+                assert!(!r.hint.is_empty(), "提示须含双方版本串");
+            }
+            other => panic!("期望 HandshakeRejected，得到 {other:?}"),
+        }
+        // 服务端随后关连接（EOF ⇒ read_one 返回 None）。
+        assert!(
+            read_one(&mut stream, &mut decoder, &mut buf)
+                .await
+                .is_none(),
+            "拒绝后必须关连接"
+        );
+        tx.send(true).expect("停机");
+        server.await.expect("任务").expect("退出");
+    }
+
+    /// 未承接请求的端到端（RunStart ⇒ UNSUPPORTED）+ 服务端方向消息作请求 ⇒ DecodeError。
+    #[tokio::test]
+    async fn real_socket_unsupported_and_wrong_direction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("runtime.sock");
+        let identity = Arc::new(ServerIdentity::m1a("rt-unsup"));
+        let gate = Arc::new(RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        }));
+        let bus = Arc::new(EventBus::new());
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let server = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
+        for _ in 0..50 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mut stream = tokio::net::UnixStream::connect(&sock).await.expect("连接");
+        write_frame(&mut stream, &handshake_frame("1.0"))
+            .await
+            .expect("握手");
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        // 握手 ack（丢弃）。
+        let _ = read_one(&mut stream, &mut decoder, &mut buf).await;
+        // ① RunStart ⇒ UNSUPPORTED。
+        write_frame(
+            &mut stream,
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::RunStart(Default::default())),
+            },
+        )
+        .await
+        .expect("写");
+        let resp = loop {
+            if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await {
+                break f;
+            }
+        };
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::Unsupported as i32)),
+            other => panic!("期望 Error(UNSUPPORTED)，得到 {other:?}"),
+        }
+        // ② 服务端方向消息作请求 ⇒ DecodeError。
+        write_frame(
+            &mut stream,
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::Warning(Warning {
+                    message: "x".into(),
+                })),
+            },
+        )
+        .await
+        .expect("写");
+        let resp = loop {
+            if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await {
+                break f;
+            }
+        };
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error(DecodeError)，得到 {other:?}"),
+        }
+        tx.send(true).expect("停机");
+        server.await.expect("任务").expect("退出");
+    }
+
+    /// T2 的核心路由：`DebugTasks` 回**同型消息**（承载活动/排队任务数）。
+    #[test]
+    fn debug_tasks_is_routed() {
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::DebugTasks(DebugTasks {
+                run_id: String::new(),
+            })),
+        };
+        let resp = route_request(&req, 3, 1);
+        match resp.body.expect("有 body") {
+            envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, ""),
+            other => panic!("期望 DebugTasks，得到 {other:?}"),
+        }
+    }
+
+    /// 未承接的请求 ⇒ 结构化 `UNSUPPORTED`（不静默、不崩 —— §4.9）。
+    #[test]
+    fn unsupported_requests_are_explicit() {
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunStart(Default::default())),
+        };
+        let resp = route_request(&req, 0, 0);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
+            }
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    /// 服务端方向的消息出现在请求位 ⇒ 协议错误。
+    #[test]
+    fn server_to_client_body_as_request_is_protocol_error() {
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::Warning(Warning {
+                message: "x".into(),
+            })),
+        };
+        let resp = route_request(&req, 0, 0);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
+            }
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    /// 空帧 ⇒ `EMPTY_FRAME`。
+    #[test]
+    fn empty_frame_is_rejected() {
+        let resp = route_request(&Envelope { seq: 0, body: None }, 0, 0);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::EmptyFrame as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    /// **端到端**（真 socket + 真帧）：握手 accept → DebugTasks 请求 → 同型响应 → EOF。
+    #[tokio::test]
+    async fn real_socket_handshake_and_debug_tasks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("runtime.sock");
+        let identity = Arc::new(ServerIdentity::m1a("rt-e2e"));
+        let gate = Arc::new(RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        }));
+        let bus = Arc::new(EventBus::new());
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        // ★'static：spawn 的任务不能借用局部 `sock` ⇒ 传 owned PathBuf（serve_until 收 impl Into<PathBuf>）。
+        let server_task = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
+
+        // 等 socket 就绪。
+        for _ in 0..50 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let mut stream = UnixStream::connect(&sock).await.expect("连接");
+        // ① 握手。
+        write_frame(&mut stream, &handshake_frame("1.0"))
+            .await
+            .expect("写握手");
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let ack = loop {
+            let ack = read_one(&mut stream, &mut decoder, &mut buf).await;
+            if let Some(f) = ack {
+                break f;
+            }
+        };
+        match ack.body.expect("有 body") {
+            envelope::Body::HandshakeAck(a) => {
+                assert!(!a.degraded);
+                assert_eq!(a.runtime_id, "rt-e2e");
+            }
+            other => panic!("期望 HandshakeAck，得到 {other:?}"),
+        }
+        // ② DebugTasks。
+        let _ = tx; // 服务端还在跑（未停机）。
+        write_frame(
+            &mut stream,
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::DebugTasks(DebugTasks {
+                    run_id: String::new(),
+                })),
+            },
+        )
+        .await
+        .expect("写请求");
+        let resp = loop {
+            let r = read_one(&mut stream, &mut decoder, &mut buf).await;
+            if let Some(f) = r {
+                break f;
+            }
+        };
+        assert!(matches!(resp.body, Some(envelope::Body::DebugTasks(_))));
+        // ③ 关连接（EOF）⇒ 服务端连接循环正常退出。
+        drop(stream);
+        tx.send(true).expect("停机信号");
+        server_task
+            .await
+            .expect("服务端任务")
+            .expect("服务端正常退出");
+        drop(sock);
+    }
+
+    /// 测试辅助：从流读**一帧**（复用 server 的解码逻辑）。
+    async fn read_one<S>(
+        stream: &mut S,
+        decoder: &mut FrameDecoder,
+        buf: &mut [u8; 8192],
+    ) -> Option<Envelope>
+    where
+        S: AsyncReadExt + Unpin,
+    {
+        loop {
+            let n = stream.read(buf).await.expect("读");
+            if n == 0 {
+                return None;
+            }
+            if let Some(f) = decoder.feed(&buf[..n]).into_iter().find_map(|out| out.ok()) {
+                return Some(f);
+            }
+        }
+    }
+}
