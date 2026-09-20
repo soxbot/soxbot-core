@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(j.session_id(), "abc");
         assert_eq!(j.schema_version(), CURRENT_SCHEMA_VERSION);
         assert_eq!(j.next_seq(), 1);
-        assert!(j.repaired_torn_tail() == false);
+        assert!(!j.repaired_torn_tail());
         let raw = std::fs::read_to_string(&p).expect("读");
         assert!(raw.starts_with("{\"type\":\"header\","), "{raw}");
         assert!(raw.ends_with('\n'));
