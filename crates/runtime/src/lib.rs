@@ -14,6 +14,7 @@ pub mod lock;
 pub mod logging;
 pub mod paths;
 pub mod queue;
+pub mod server;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
