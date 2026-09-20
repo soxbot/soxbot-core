@@ -2,8 +2,13 @@
 //!
 //! 依赖方向（Issue #4 §4.2）：**runtime → core / protocol / host**。
 //!
-//! 骨架占位：实现属 T2（Epic #3 §6.1）。
-#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
+//! T2（Epic #3 / Issue #74）交付：单机单实例（`flock` + socket 双保险）、生命周期状态机、
+//! IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）、`runtime status`、
+//! 日志（脱敏）与崩溃恢复语义。判据来源 = Epic #3 §4.3「边缘语义（必须写死）」。
+
+pub mod config;
+pub mod error;
+pub mod paths;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

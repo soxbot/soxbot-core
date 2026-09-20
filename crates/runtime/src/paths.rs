@@ -1,0 +1,211 @@
+//! 运行时目录与文件路径（T2 / Issue #74）。
+//!
+//! 默认根目录 `~/.soxbot/`（`config.json` 的 `sessionDir` / `logging.dir` 亦以此为基准，见 Epic #3 §4.10）。
+//!
+//! **可测性设计**：`SOXBOT_HOME` 可覆盖根目录（集成测用它做隔离）。
+//! ⚠️ edition 2024 把 `std::env::set_var` 标记为 `unsafe`，而本工作区 `unsafe_code = "forbid"`
+//! ⇒ **测试不得改环境变量**。因此环境解析被拆成纯函数 [`RuntimePaths::resolve_with`]，
+//! 测试直接传值；只有 [`RuntimePaths::resolve`] 读真实环境。
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use crate::error::RuntimeError;
+
+/// `SOXBOT_HOME`：覆盖运行时根目录（测试隔离 / 多实例实验）。
+pub const HOME_ENV: &str = "SOXBOT_HOME";
+
+/// 默认根目录名（相对 `$HOME`）。
+pub const DEFAULT_ROOT_DIR: &str = ".soxbot";
+
+/// 锁文件名（E1/E2）。
+pub const LOCK_FILE_NAME: &str = "runtime.lock";
+
+/// Unix domain socket 文件名（ADR-005）。
+pub const SOCKET_FILE_NAME: &str = "runtime.sock";
+
+/// 运行时相关路径集合。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimePaths {
+    root: PathBuf,
+}
+
+impl RuntimePaths {
+    /// 用显式根目录构造（测试/调用方自定）。
+    pub fn from_root(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// 读**真实环境**解析根目录：`SOXBOT_HOME` > `$HOME/.soxbot`。
+    ///
+    /// # Errors
+    /// 两者都缺失/为空 ⇒ [`RuntimeError::Config`]（不猜、不落当前目录）。
+    pub fn resolve() -> Result<Self, RuntimeError> {
+        let soxbot_home = std::env::var_os(HOME_ENV);
+        let home = std::env::var_os("HOME");
+        Self::resolve_with(soxbot_home.as_deref(), home.as_deref())
+    }
+
+    /// 纯函数版环境解析（**测试入口**，不改环境变量）。
+    ///
+    /// # Errors
+    /// `soxbot_home` 与 `home` 均为 `None`/空串 ⇒ [`RuntimeError::Config`]。
+    pub fn resolve_with(
+        soxbot_home: Option<&OsStr>,
+        home: Option<&OsStr>,
+    ) -> Result<Self, RuntimeError> {
+        if let Some(v) = soxbot_home.filter(|v| !v.is_empty()) {
+            return Ok(Self::from_root(PathBuf::from(v)));
+        }
+        match home.filter(|v| !v.is_empty()) {
+            Some(h) => Ok(Self::from_root(PathBuf::from(h).join(DEFAULT_ROOT_DIR))),
+            None => Err(RuntimeError::config(format!(
+                "{HOME_ENV} 与 HOME 均为空：无法确定运行时目录（不回落当前目录）"
+            ))),
+        }
+    }
+
+    /// 根目录。
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 锁文件（E1：`flock` 独占锁的载体）。
+    #[must_use]
+    pub fn lock_file(&self) -> PathBuf {
+        self.root.join(LOCK_FILE_NAME)
+    }
+
+    /// Unix domain socket（ADR-005 桌面 daemon 形态）。
+    #[must_use]
+    pub fn socket(&self) -> PathBuf {
+        self.root.join(SOCKET_FILE_NAME)
+    }
+
+    /// 会话目录（`config.json:sessionDir` 的默认值基准）。
+    #[must_use]
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.root.join("sessions")
+    }
+
+    /// 日志目录（`config.json:logging.dir` 的默认值基准）。
+    #[must_use]
+    pub fn log_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    /// 确保根目录存在。
+    ///
+    /// # Errors
+    /// 创建失败 ⇒ [`RuntimeError::Io`]。
+    pub fn ensure_root(&self) -> Result<(), RuntimeError> {
+        std::fs::create_dir_all(&self.root)
+            .map_err(|e| RuntimeError::io("创建运行时目录", &self.root, e))
+    }
+
+    /// 把配置里的路径展开为绝对路径（支持前导 `~`）。
+    ///
+    /// `raw` 为绝对路径 ⇒ 原样；以 `~/` 开头 ⇒ 以 `home` 替换；其余 ⇒ 相对**根目录**。
+    #[must_use]
+    pub fn expand(&self, raw: &str, home: Option<&OsStr>) -> PathBuf {
+        // edition 2024 let-chains（clippy::collapsible_if）：同一层表达「有 ~ 前缀 且 有 home」。
+        if let Some(rest) = raw.strip_prefix("~/")
+            && let Some(h) = home.filter(|v| !v.is_empty())
+        {
+            return PathBuf::from(h).join(rest);
+        }
+        let p = PathBuf::from(raw);
+        if p.is_absolute() {
+            p
+        } else {
+            self.root.join(p)
+        }
+    }
+}
+
+/// 去掉路径前导的 `~/`（供 [`RuntimePaths::expand`] 与 `config` 共用）。
+///
+/// 返回 `None` 表示 `raw` 不带 `~/` 前缀（调用方按绝对/相对语义自行处理）。
+#[must_use]
+pub fn strip_tilde_prefix(raw: &str) -> Option<&str> {
+    raw.strip_prefix("~/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soxbot_home_wins_over_home() {
+        let p =
+            RuntimePaths::resolve_with(Some(OsStr::new("/tmp/iso")), Some(OsStr::new("/Users/x")))
+                .expect("应当解析成功");
+        assert_eq!(p.root(), Path::new("/tmp/iso"));
+    }
+
+    #[test]
+    fn falls_back_to_home_dot_soxbot() {
+        let p =
+            RuntimePaths::resolve_with(None, Some(OsStr::new("/Users/x"))).expect("应当解析成功");
+        assert_eq!(p.root(), Path::new("/Users/x/.soxbot"));
+    }
+
+    #[test]
+    fn empty_values_are_treated_as_absent() {
+        let p = RuntimePaths::resolve_with(Some(OsStr::new("")), Some(OsStr::new("/Users/x")))
+            .expect("空串应视为缺失");
+        assert_eq!(p.root(), Path::new("/Users/x/.soxbot"));
+    }
+
+    /// fail-closed：既不猜 `$HOME` 也不落当前目录。
+    #[test]
+    fn missing_both_is_config_error() {
+        let err = RuntimePaths::resolve_with(None, None).expect_err("必须报错");
+        assert!(matches!(err, RuntimeError::Config { .. }));
+        assert!(err.to_string().contains(HOME_ENV));
+        assert!(RuntimePaths::resolve_with(Some(OsStr::new("")), Some(OsStr::new(""))).is_err());
+    }
+
+    #[test]
+    fn derives_lock_socket_dirs_from_root() {
+        let p = RuntimePaths::from_root("/tmp/iso");
+        assert_eq!(p.lock_file(), Path::new("/tmp/iso/runtime.lock"));
+        assert_eq!(p.socket(), Path::new("/tmp/iso/runtime.sock"));
+        assert_eq!(p.sessions_dir(), Path::new("/tmp/iso/sessions"));
+        assert_eq!(p.log_dir(), Path::new("/tmp/iso/logs"));
+    }
+
+    #[test]
+    fn ensure_root_creates_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = RuntimePaths::from_root(dir.path().join("nested/soxbot"));
+        p.ensure_root().expect("应当创建成功");
+        assert!(p.root().is_dir());
+        // 幂等：再调一次不失败。
+        p.ensure_root().expect("幂等");
+    }
+
+    #[test]
+    fn expand_handles_tilde_absolute_and_relative() {
+        let p = RuntimePaths::from_root("/tmp/iso");
+        let home = OsStr::new("/Users/x");
+        assert_eq!(
+            p.expand("~/.soxbot/sessions", Some(home)),
+            Path::new("/Users/x/.soxbot/sessions")
+        );
+        assert_eq!(p.expand("/abs/path", Some(home)), Path::new("/abs/path"));
+        assert_eq!(
+            p.expand("rel/path", Some(home)),
+            Path::new("/tmp/iso/rel/path")
+        );
+    }
+
+    /// 无 HOME 时 `~/x` 不得静默变成相对路径 —— 落回根目录下的 `~` 目录（可判定、不猜）。
+    #[test]
+    fn expand_without_home_does_not_silently_guess() {
+        let p = RuntimePaths::from_root("/tmp/iso");
+        let got = p.expand("~/x", None);
+        assert_eq!(got, Path::new("/tmp/iso/~/x"));
+    }
+}
