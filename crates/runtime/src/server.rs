@@ -57,8 +57,7 @@ impl ServerIdentity {
 
 /// 握手判定的纯函数（**不依赖 socket**，可直接单测）。
 ///
-/// 输入首帧必须是 `Envelope{ body: Handshake }`；返回应答帧（Ack 或 Rejected）。
-#[must_use]
+/// 输入首帧必须是 `Envelope{ body: Handshake }`；返回应答帧（`Ok`=Ack 或 `Err`=Rejected，**两态都必须被消费**）。
 pub fn handshake_response(frame: &Envelope, server: &ServerEndpoint) -> Result<Envelope, Envelope> {
     let Some(envelope::Body::Handshake(hs)) = frame.body.as_ref() else {
         return Err(rejected(
@@ -558,10 +557,12 @@ mod tests {
             if n == 0 {
                 return None;
             }
-            for out in decoder.feed(&buf[..n]) {
-                if let Ok(f) = out {
-                    return Some(f);
-                }
+            if let Some(f) = decoder
+                .feed(&buf[..n])
+                .into_iter()
+                .find_map(|out| out.ok())
+            {
+                return Some(f);
             }
         }
     }
