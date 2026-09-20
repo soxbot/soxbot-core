@@ -82,7 +82,7 @@ flowchart LR
 | T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a, T0b | **done** | 主 Agent | 主 Agent | **[#75](https://github.com/soxbot/soxbot-core/issues/75)** | 分支已删；合并 **75b2872**（--no-ff）；5 模块 / 61 单测 / 覆盖率 95.89% | `core/session` | critical: true |
 | T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | **done** | 主 Agent | 主 Agent | **[#76](https://github.com/soxbot/soxbot-core/issues/76)** | 分支已删；合并 **6ad8393**（--no-ff）；4 模块 / 80 单测 / 覆盖率 96.19% | `core/prompt` | critical: true |
 | T5 | Provider（云 + 本地 llama.cpp） | T0a | **done** | 主 Agent | 主 Agent | **[#77](https://github.com/soxbot/soxbot-core/issues/77)** | 分支已删；合并 **a166926**（--no-ff）；5 模块 / +39 测试（core 100 全绿）/ 覆盖率 95.95% | `core/provider` | — |
-| T6 | 工具与路径沙箱 + 审批钩子 | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `host` + `core/tools` | — |
+| T6 | 工具与路径沙箱 + 审批钩子 | T0a | **done** | 主 Agent | 主 Agent | **[#78](https://github.com/soxbot/soxbot-core/issues/78)** | 分支已删；合并见 fastlane；host 侧接线属 T8（裁定①）；+60 测试（core 160 全绿）/ 覆盖率 95.66% | `core/tools` | — |
 | T7 | TUI 7 态 + 流式 + **排队一行提示** + 用量一行 | T1, T2 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `shell-tui` | 粒度例外：>1 次 coder 会话；理由=7 态机 / 流式渲染 / 排队提示 / 用量一行共用同一渲染循环；是否在波次内再拆=否 |
 | T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 审批闭环 | — |
 | T9 | CLI 面与 `--init` | T2, T7, T8 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `cli` crate | 粒度例外：>1 次 coder 会话；理由=CLI 面与 `--init` 幂等向导共用同一入口；是否在波次内再拆=否 |
@@ -113,7 +113,7 @@ flowchart LR
 | AC-2 | TC-AC2-1~5（含 conformance C-1~C-6） | 协议一致性 / 性能 | T1, T2, T11 | todo | |
 | AC-3 | TC-AC3-1~4 | 集成 / 功能 / 单元 | T3, T4 | **done**（#75 TC-AC3-1 + #76 TC-AC3-2/3/4：黄金前缀快照 / 发现规则 / 能力变体；`/view-prompt` 命令接线属 T7） | |
 | AC-4 | TC-AC4-1~5 | e2e / 功能 | T5 | **core 侧 done**（#77：models.json/R13/能力校验 TC-AC4-4~5 语义/流式+mock 全链路）；TC-AC4-1/2 e2e → T13；TC-AC4-3 `/model` → T7 | |
-| AC-5 | TC-AC5-1~5 | 功能 / 安全 | T6, T8 | todo | |
+| AC-5 | TC-AC5-1~5 | 功能 / 安全 | T6, T8 | **core 侧 done**（#78：TC-AC5-1/2/4/5 语义全落地 + TC-AC5-3 trait 语义；交互弹窗与 `-a` CLI 装配 → T8） | |
 | AC-6 | TC-AC6-1~2 | 真机 | T7 | todo | |
 | AC-7 | TC-AC7-1~4 | 功能 / e2e / 真机 | T9 | todo | |
 | AC-8 | TC-AC8-1~2 | 功能 | T10, T12 | todo | |
