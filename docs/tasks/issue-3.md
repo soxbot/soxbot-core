@@ -80,7 +80,7 @@ flowchart LR
 | T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | **done** | 主 Agent | 主 Agent | **[#67](https://github.com/soxbot/soxbot-core/issues/67)** | squash `74f53e2`（PR #68，S6 B/89 / S7 APPROVE） | `protocol` crate + C-1~C-6 + 固定日期 nightly 的安装与版本记录（**仅覆盖率门禁**使用） | 粒度例外：>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否 |
 | T2 | Runtime：生命周期、单实例、**IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）**、stale 判定、attach 重试、日志、恢复语义 | T1 | **done** | 主 Agent | 主 Agent | **[#74](https://github.com/soxbot/soxbot-core/issues/74)** | 分支已删；合并 **`3896225`**（--no-ff）；9 模块 / 76 单测 / 覆盖率 95.54% | `runtime` crate | 粒度例外：>1 次 coder 会话；理由=生命周期与单实例、IPC 事件分发、会话级队列与全局信号量三块强耦合；是否在波次内再拆=否 |
 | T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a, T0b | **done** | 主 Agent | 主 Agent | **[#75](https://github.com/soxbot/soxbot-core/issues/75)** | 分支已删；合并 **75b2872**（--no-ff）；5 模块 / 61 单测 / 覆盖率 95.89% | `core/session` | critical: true |
-| T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/prompt` | critical: true |
+| T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | **done** | 主 Agent | 主 Agent | **[#76](https://github.com/soxbot/soxbot-core/issues/76)** | 分支已删；合并见 fastlane；4 模块 / 80 单测 / 覆盖率 96.19% | `core/prompt` | critical: true |
 | T5 | Provider（云 + 本地 llama.cpp） | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/provider` | — |
 | T6 | 工具与路径沙箱 + 审批钩子 | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `host` + `core/tools` | — |
 | T7 | TUI 7 态 + 流式 + **排队一行提示** + 用量一行 | T1, T2 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `shell-tui` | 粒度例外：>1 次 coder 会话；理由=7 态机 / 流式渲染 / 排队提示 / 用量一行共用同一渲染循环；是否在波次内再拆=否 |
@@ -111,7 +111,7 @@ flowchart LR
 | ---- | ---- | ---------- | ---------- | ------ | ------ |
 | AC-1 | TC-AC1-1~6 | 真机 | T2 | **done**（#74；#75 补 E5 恢复语义：recover ⇒ interrupted 且 session.get 可见）
 | AC-2 | TC-AC2-1~5（含 conformance C-1~C-6） | 协议一致性 / 性能 | T1, T2, T11 | todo | |
-| AC-3 | TC-AC3-1~4 | 集成 / 功能 / 单元 | T3, T4 | **T3 部分 done**（#75：TC-AC3-1 持久化+恢复；TC-AC3-2~4 属 T4 装配） | |
+| AC-3 | TC-AC3-1~4 | 集成 / 功能 / 单元 | T3, T4 | **done**（#75 TC-AC3-1 + #76 TC-AC3-2/3/4：黄金前缀快照 / 发现规则 / 能力变体；`/view-prompt` 命令接线属 T7） | |
 | AC-4 | TC-AC4-1~5 | e2e / 功能 | T5 | todo | |
 | AC-5 | TC-AC5-1~5 | 功能 / 安全 | T6, T8 | todo | |
 | AC-6 | TC-AC6-1~2 | 真机 | T7 | todo | |

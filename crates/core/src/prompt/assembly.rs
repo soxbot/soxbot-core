@@ -1,0 +1,603 @@
+//! 六层装配器（Epic #3 §4.4：顺序固定；缓存前缀 = 层 1–5）。
+//!
+//! 硬性要求（AC-3）：
+//! 1. **TC-AC3-2**：同配置两次装配，[`AssembledPrompt::prefix_text`] byte-identical
+//!    （黄金前缀快照钉死层 1–4 的字节形状）；
+//! 2. **TC-AC3-4**：跨能力变体（不同 [`Capabilities`]），**工具定义段 byte-identical**——
+//!    可用性标记**不进前缀字节**，只落在 [`AssembledPrompt::available_tool_groups`] 元数据。
+//!
+//! 层 6（用户/本轮）易变，置末尾且不计入前缀。
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use super::builtin::{BASE_PROMPT_VERSION, M1A_TOOL_GROUPS, ROLE, base_prompt};
+use super::discovery::{ContextFile, discover_context_files};
+
+/// 主机能力（数据化，§4.4 层 2）。
+///
+/// M1a 只有工具组可用性。**任何会随可用性变化的信息都不得写入前缀字节**——
+/// 能力段固定列出全集（schema 平台一致），可用性只进 [`AssembledPrompt`] 元数据。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// 可用工具组名（M1a：`bash` / `fs` / `search` 的子集）。
+    pub tool_groups: BTreeSet<String>,
+}
+
+/// 工具定义的数据形状（T6 由 `core::tools` 提供实例；装配侧只认本形状）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDef {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema（渲染用 serde_json 紧凑序列化，键序稳定）。
+    pub parameters_schema: serde_json::Value,
+}
+
+/// 装配段（含来源，`/view-prompt` 的数据基础）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub kind: SegmentKind,
+    /// 来源标注（`builtin:*` / 文件绝对路径（含注记））。
+    pub source: String,
+    pub content: String,
+}
+
+/// 层序（§4.4 写死；改动 = 前缀字节漂移 = 破坏黄金快照，须显式升版基座）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentKind {
+    BaseSystemPrompt,
+    Capabilities,
+    Role,
+    Skills,
+    ContextFiles,
+    UserTurn,
+}
+
+impl SegmentKind {
+    /// 层号与标签（前缀段头格式的一部分）。
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            SegmentKind::BaseSystemPrompt => ("1", "base system prompt"),
+            SegmentKind::Capabilities => ("2", "host capabilities"),
+            SegmentKind::Role => ("3", "role"),
+            SegmentKind::Skills => ("4", "skills"),
+            SegmentKind::ContextFiles => ("5", "project context files"),
+            SegmentKind::UserTurn => ("6", "user/turn"),
+        }
+    }
+}
+
+/// 装配配置（「固定配置」的形状：同配置 ⇒ 同前缀）。
+#[derive(Debug, Clone)]
+pub struct AssemblyConfig<'a> {
+    pub capabilities: &'a Capabilities,
+    pub tools: &'a [ToolDef],
+    /// 项目根（发现规则的 cwd 起点）。
+    pub project_root: &'a Path,
+    /// home 目录（用户级 `~/.soxbot/AGENTS.md`；`None` ⇒ 跳过用户级）。
+    pub home: Option<&'a Path>,
+    /// 层 6 用户输入（易变；不计入前缀）。
+    pub user_turn: Option<&'a str>,
+    /// 上下文文件总长上限（字节；超限按优先级截断并提示）。
+    pub context_limit: usize,
+}
+
+impl AssemblyConfig<'_> {
+    /// 上下文总长默认上限 256 KiB（Issue #76 裁定 #3）。
+    pub const DEFAULT_CONTEXT_LIMIT: usize = 256 * 1024;
+}
+
+/// 装配结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssembledPrompt {
+    /// 全部段（层 1–5，层 6 若有）。
+    pub segments: Vec<Segment>,
+    /// **缓存前缀**（层 1–5 文本；同配置 byte-identical 的判据对象）。
+    pub prefix_text: String,
+    /// 最终文本（前缀 + 层 6）。
+    pub final_text: String,
+    /// 可用性元数据（**不进前缀字节**；`/view-prompt` 标注；按名排序）。
+    pub available_tool_groups: Vec<String>,
+    /// 发现注记（读取失败、截断摘要；不进前缀字节）。
+    pub notes: Vec<String>,
+}
+
+/// 按固定六层装配。同配置 ⇒ 同前缀（TC-AC3-2）。
+pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
+    let mut notes = Vec::new();
+    let files = discover_context_files(config.project_root, config.home, &mut notes);
+    let context = render_context_files(&files, config.context_limit, &mut notes);
+
+    let mut segments = vec![
+        Segment {
+            kind: SegmentKind::BaseSystemPrompt,
+            source: format!("builtin:base@v{BASE_PROMPT_VERSION}"),
+            content: base_prompt(),
+        },
+        Segment {
+            kind: SegmentKind::Capabilities,
+            source: "builtin:host-capabilities".into(),
+            content: capabilities_content(config.tools),
+        },
+        Segment {
+            kind: SegmentKind::Role,
+            source: "builtin:role".into(),
+            content: format!("角色：{ROLE}（M1a 固定）"),
+        },
+        Segment {
+            kind: SegmentKind::Skills,
+            source: "builtin:skills".into(),
+            content: "技能：（M1a 空——占位，层序保留）".into(),
+        },
+        Segment {
+            kind: SegmentKind::ContextFiles,
+            source: "discovery:AGENTS.md 规则表".into(),
+            content: context,
+        },
+    ];
+    let prefix_text = render_prefix(&segments);
+    let mut final_text = prefix_text.clone();
+    if let Some(turn) = config.user_turn {
+        let seg = Segment {
+            kind: SegmentKind::UserTurn,
+            source: "builtin:user-turn".into(),
+            content: turn.to_string(),
+        };
+        final_text.push('\n');
+        final_text.push_str(&render_segment(&seg));
+        segments.push(seg);
+    }
+    AssembledPrompt {
+        available_tool_groups: config.capabilities.tool_groups.iter().cloned().collect(),
+        segments,
+        prefix_text,
+        final_text,
+        notes,
+    }
+}
+
+impl AssembledPrompt {
+    /// `/view-prompt` 导出：装配结果 + 各段来源 + 可用性/注记标注。
+    ///
+    /// 层 6 与元数据明确分隔在「不计入缓存前缀」区（TC-AC3 判据的可判定出口）。
+    pub fn view(&self) -> String {
+        let mut out = format!(
+            "== soxbot 指令装配视图 ==\n前缀 {} 字节（层 1–5；缓存判据：同配置 byte-identical）\n",
+            self.prefix_text.len()
+        );
+        for s in self
+            .segments
+            .iter()
+            .filter(|s| s.kind != SegmentKind::UserTurn)
+        {
+            let (idx, label) = s.kind.label();
+            let _ = writeln!(out, "\n[{idx}/6] {label} ← 来源: {}", s.source);
+            out.push_str(&s.content);
+            out.push('\n');
+        }
+        out.push_str("\n── 以下不计入缓存前缀 ──\n");
+        for s in self
+            .segments
+            .iter()
+            .filter(|s| s.kind == SegmentKind::UserTurn)
+        {
+            let _ = writeln!(out, "[6/6] user/turn ← 来源: {}", s.source);
+            out.push_str(&s.content);
+            out.push('\n');
+        }
+        let groups = if self.available_tool_groups.is_empty() {
+            "（无）".to_string()
+        } else {
+            self.available_tool_groups.join("、")
+        };
+        let _ = writeln!(out, "可用性元数据: {groups}");
+        if !self.notes.is_empty() {
+            let _ = writeln!(out, "发现注记: {}", self.notes.join("；"));
+        }
+        out
+    }
+}
+
+/// 前缀渲染：层 1–5 依序，段头 `== [n/6] label ==`。
+fn render_prefix(segments: &[Segment]) -> String {
+    segments
+        .iter()
+        .filter(|s| s.kind != SegmentKind::UserTurn)
+        .map(render_segment)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_segment(s: &Segment) -> String {
+    let (idx, label) = s.kind.label();
+    format!("== [{idx}/6] {label} ==\n{}", s.content)
+}
+
+/// 能力段：全集固定列出（不随可用性变化）+ 工具定义段（TC-AC3-4 的判据对象）。
+fn capabilities_content(tools: &[ToolDef]) -> String {
+    format!(
+        "工具组：{}（全集固定列出；实际可用性属元数据，不进入本前缀）\n{}",
+        M1A_TOOL_GROUPS.join("、"),
+        tools_section(tools)
+    )
+}
+
+/// 工具定义段：按 `name` 字典序排序（与注册顺序无关，防装配漂移；Issue #76 裁定 #5）。
+fn tools_section(tools: &[ToolDef]) -> String {
+    let mut sorted: Vec<&ToolDef> = tools.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    if sorted.is_empty() {
+        return "工具定义：（无）".into();
+    }
+    let mut out = String::from("工具定义（schema 平台一致；按名称排序；可用性不在此段）：");
+    for t in sorted {
+        let schema = serde_json::to_string(&t.parameters_schema).unwrap_or_else(|_| "{}".into());
+        let _ = write!(
+            out,
+            "\n### tool {}\n{}\n参数：{schema}",
+            t.name, t.description
+        );
+    }
+    out
+}
+
+/// 上下文段渲染（含截断；规则表：超限截断并提示，不静默）。
+///
+/// 裁定 #3：按优先级**先丢最前**（用户级 → 最外层）整文件丢弃；
+/// 最高优先级单文件独超 ⇒ 就地截断 + 显式标记；摘要行进装配文本。
+fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<String>) -> String {
+    if files.is_empty() {
+        return "（无上下文文件）".into();
+    }
+    // 自最高优先级（最内层）向低整文件保留；装不下的低优先级文件按原顺序丢弃最前。
+    enum Piece<'a> {
+        Whole(&'a ContextFile),
+        Cut(&'a ContextFile, usize, usize), // (文件, 保留字节, 原字节)
+    }
+    let mut kept: Vec<Piece<'_>> = Vec::new();
+    let mut budget = limit;
+    let mut truncated = 0usize;
+    for f in files.iter().rev() {
+        let size = f.content.len();
+        if size <= budget {
+            budget -= size;
+            kept.push(Piece::Whole(f));
+        } else if kept.is_empty() {
+            // 最高优先级单文件独超 ⇒ 就地截断（提示）。
+            let mut cut = limit.min(size);
+            while cut > 0 && !f.content.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            kept.push(Piece::Cut(f, cut, size));
+            truncated = 1;
+            break;
+        } else {
+            break;
+        }
+    }
+    kept.reverse(); // 恢复原顺序：用户级最前、外→内
+    let skipped = files.len() - kept.len();
+
+    let mut out = String::new();
+    for (i, piece) in kept.iter().enumerate() {
+        match piece {
+            Piece::Whole(f) => {
+                let _ = write!(out, "### 上下文文件 {}：{}", i + 1, f.path.display());
+                if let Some(note) = &f.note {
+                    let _ = write!(out, "（{note}）");
+                }
+                out.push('\n');
+                out.push_str(&f.content);
+            }
+            Piece::Cut(f, cut, orig) => {
+                let _ = writeln!(
+                    out,
+                    "### 上下文文件 {}：{}（已截断）",
+                    i + 1,
+                    f.path.display()
+                );
+                out.push_str(&f.content[..*cut]);
+                let _ = writeln!(
+                    out,
+                    "\n…[soxbot] 已截断（原 {orig} 字节，上限 {limit} 字节）"
+                );
+            }
+        }
+    }
+    if skipped > 0 || truncated > 0 {
+        let _ = write!(
+            out,
+            "\n> [soxbot] 上下文超限（上限 {limit} 字节）：跳过 {skipped} 个文件"
+        );
+        if truncated > 0 {
+            out.push_str("；就地截断 1 个");
+        }
+        out.push('\n');
+        notes.push(format!(
+            "上下文文件超限：跳过 {skipped} 个，截断 {truncated} 个（上限 {limit} 字节）"
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// 固定项目布局：git root + 一层子目录，cwd = 子目录。
+    fn fixture(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(d.path().join(".git")).expect("git root");
+        for (rel, content) in files {
+            let p = d.path().join(rel);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).expect("父目录");
+            }
+            fs::write(p, content).expect("写文件");
+        }
+        let root = d.path().to_path_buf();
+        (d, root)
+    }
+
+    fn config<'a>(
+        root: &'a Path,
+        caps: &'a Capabilities,
+        tools: &'a [ToolDef],
+        turn: Option<&'a str>,
+    ) -> AssemblyConfig<'a> {
+        AssemblyConfig {
+            capabilities: caps,
+            tools,
+            project_root: root,
+            home: None,
+            user_turn: turn,
+            context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+        }
+    }
+
+    /// TC-AC3-2（其一）：同配置两次装配，前缀 byte-identical。
+    #[test]
+    fn same_config_assembles_byte_identical_prefix() {
+        let (_d, root) = fixture(&[("AGENTS.md", "项目规则甲\n")]);
+        let caps = Capabilities::default();
+        let tools = vec![tool("fs"), tool("bash")];
+        let cfg = config(&root, &caps, &tools, Some("本轮输入"));
+        let a = assemble(&cfg);
+        let b = assemble(&cfg);
+        assert_eq!(a, b, "同配置两次装配必须全等（含前缀与段列表）");
+        assert!(a.prefix_text.contains("项目规则甲"));
+    }
+
+    /// TC-AC3-2（其二）：黄金前缀快照——层 1–4 的字节形状被字面量钉死。
+    /// ⚠ 改 `base_prompt` / 段头格式 / 常量渲染，必须同步更新本快照并升 `BASE_PROMPT_VERSION`。
+    #[test]
+    fn golden_prefix_literal_snapshot() {
+        let (_d, root) = fixture(&[]); // 无上下文文件 ⇒ 层 5 为占位
+        let caps = Capabilities::default();
+        let cfg = config(&root, &caps, &[], None);
+        let p = assemble(&cfg);
+        let expected = "\
+== [1/6] base system prompt ==
+【Soxbot 基座提示 v1】
+你是 Soxbot——运行在用户终端里的编码助手。
+职责：阅读与修改用户工作区内的代码；调用工具完成任务；无法完成时明确上报，不静默猜测。
+边界：
+- 文件操作受 workspace 白名单约束；bash 命令需用户逐条审批——审批是唯一防线。
+- 被拒绝后必须换方案或明确上报，不得静默跳过。
+- 本提示为版本化基座；项目上下文与用户输入在其后按固定层序追加。
+== [2/6] host capabilities ==
+工具组：bash、fs、search（全集固定列出；实际可用性属元数据，不进入本前缀）
+工具定义：（无）
+== [3/6] role ==
+角色：general（M1a 固定）
+== [4/6] skills ==
+技能：（M1a 空——占位，层序保留）
+== [5/6] project context files ==
+（无上下文文件）";
+        assert_eq!(p.prefix_text, expected, "黄金前缀漂移——升版或修正");
+    }
+
+    /// §4.4：六层顺序固定；层 6 仅在提供用户输入时出现且居末。
+    #[test]
+    fn layer_order_is_fixed() {
+        let (_d, root) = fixture(&[("AGENTS.md", "规则\n")]);
+        let caps = Capabilities::default();
+        let cfg = config(&root, &caps, &[], Some("你好"));
+        let p = assemble(&cfg);
+        let kinds: Vec<SegmentKind> = p.segments.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                SegmentKind::BaseSystemPrompt,
+                SegmentKind::Capabilities,
+                SegmentKind::Role,
+                SegmentKind::Skills,
+                SegmentKind::ContextFiles,
+                SegmentKind::UserTurn,
+            ]
+        );
+    }
+
+    /// 发现规则经装配落位：外→内、用户级最前（经 prefix 顺序断言）。
+    #[test]
+    fn discovery_order_reflected_in_prefix() {
+        let home = tempfile::tempdir().expect("home");
+        fs::create_dir_all(home.path().join(".soxbot")).expect("soxbot");
+        fs::write(home.path().join(".soxbot/AGENTS.md"), "用户级\n").expect("用户级");
+        let (_d, root) = fixture(&[("AGENTS.md", "外层\n"), ("sub/AGENTS.md", "内层\n")]);
+        let caps = Capabilities::default();
+        let cfg = AssemblyConfig {
+            capabilities: &caps,
+            tools: &[],
+            project_root: &root.join("sub"),
+            home: Some(home.path()),
+            user_turn: None,
+            context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+        };
+        let p = assemble(&cfg);
+        let (u, o, i) = (
+            p.prefix_text.find("用户级").expect("用户级"),
+            p.prefix_text.find("外层").expect("外层"),
+            p.prefix_text.find("内层").expect("内层"),
+        );
+        assert!(u < o && o < i, "用户级最前，其后由外向内（{u}<{o}<{i}）");
+    }
+
+    /// 裁定 #3（其一）：超限按优先级先丢最前，整文件丢弃 + 摘要提示行。
+    #[test]
+    fn over_limit_drops_lowest_priority_files_and_notifies() {
+        let (_d, root) = fixture(&[
+            ("AGENTS.md", "AAAAA\n"),          // 6 字节，最外层
+            ("sub/AGENTS.md", "BBBBB\n"),      // 6 字节
+            ("sub/deep/AGENTS.md", "CCCCC\n"), // 6 字节，最内层（最高优先级）
+        ]);
+        let caps = Capabilities::default();
+        let cfg = AssemblyConfig {
+            capabilities: &caps,
+            tools: &[],
+            project_root: &root.join("sub/deep"),
+            home: None,
+            user_turn: None,
+            context_limit: 12, // 只装得下两个 6 字节文件
+        };
+        let p = assemble(&cfg);
+        let ctx = &p.segments[4].content;
+        assert!(!ctx.contains("AAAAA"), "最低优先级（最外层）先丢：{ctx}");
+        assert!(ctx.contains("BBBBB") && ctx.contains("CCCCC"), "{ctx}");
+        assert!(ctx.contains("跳过 1 个文件"), "摘要提示行：{ctx}");
+        assert!(
+            p.notes.iter().any(|n| n.contains("超限")),
+            "元数据注记：{:?}",
+            p.notes
+        );
+    }
+
+    /// 裁定 #3（其二）：最高优先级单文件独超 ⇒ 就地截断 + 显式标记。
+    #[test]
+    fn single_oversized_file_is_truncated_in_place() {
+        let (_d, root) = fixture(&[("AGENTS.md", "甲乙丙丁戊己庚辛")]); // 24 字节（8 汉字 × 3B，无尾换行）
+        let caps = Capabilities::default();
+        let cfg = AssemblyConfig {
+            capabilities: &caps,
+            tools: &[],
+            project_root: &root,
+            home: None,
+            user_turn: None,
+            context_limit: 9, // 3 个汉字（9 字节）后截断
+        };
+        let p = assemble(&cfg);
+        let ctx = &p.segments[4].content;
+        assert!(ctx.contains("甲乙丙"), "截断点前内容保留：{ctx}");
+        assert!(!ctx.contains("己庚辛"), "截断点后内容丢弃：{ctx}");
+        assert!(
+            ctx.contains("已截断（原 24 字节，上限 9 字节）"),
+            "显式标记：{ctx}"
+        );
+        assert!(ctx.contains("就地截断 1 个"), "{ctx}");
+    }
+
+    /// 层 6：易变，置末尾，不计入前缀。
+    #[test]
+    fn user_turn_is_outside_prefix() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let without = assemble(&config(&root, &caps, &[], None));
+        let with = assemble(&config(&root, &caps, &[], Some("帮我修 bug")));
+        assert_eq!(with.prefix_text, without.prefix_text, "层 6 不进前缀");
+        assert!(with.final_text.ends_with("帮我修 bug"), "层 6 置末尾");
+        assert_eq!(
+            with.segments.last().expect("有层 6").kind,
+            SegmentKind::UserTurn
+        );
+    }
+
+    /// TC-AC3-4：跨能力变体——前缀 byte-identical（可用性只在元数据），且元数据确实不同。
+    #[test]
+    fn capability_variants_keep_prefix_identical_and_metadata_distinct() {
+        let (_d, root) = fixture(&[]);
+        let caps_rich = Capabilities {
+            tool_groups: ["fs".to_string(), "search".to_string()]
+                .into_iter()
+                .collect(),
+        };
+        let caps_bare = Capabilities::default();
+        let tools = vec![tool("fs"), tool("bash")]; // 故意乱序：fs 在前
+        let a = assemble(&config(&root, &caps_rich, &tools, None));
+        let b = assemble(&config(&root, &caps_bare, &tools, None));
+        assert_eq!(a.prefix_text, b.prefix_text, "可用性标记不进前缀字节");
+        // 工具定义段 byte-identical（两份前缀中的同名段逐字节一致——由前缀全等保证），
+        // 并验证排序：bash 在 fs 前（字典序，与传入顺序无关）。
+        let (bash, fs) = (
+            a.prefix_text.find("### tool bash").expect("bash"),
+            a.prefix_text.find("### tool fs").expect("fs"),
+        );
+        assert!(bash < fs, "工具定义段按名称排序（{bash}<{fs}）");
+        assert_ne!(
+            a.available_tool_groups, b.available_tool_groups,
+            "元数据必须反映可用性差异（防测试恒真）"
+        );
+        assert_eq!(
+            a.available_tool_groups,
+            vec!["fs".to_string(), "search".to_string()]
+        );
+    }
+
+    /// `/view-prompt` 导出：各段来源齐全；层 6 与元数据在「不计入前缀」区。
+    #[test]
+    fn view_export_lists_sources_and_excludes_turn_from_prefix_section() {
+        let (_d, root) = fixture(&[("AGENTS.md", "规则\n")]);
+        let caps = Capabilities {
+            tool_groups: ["bash".to_string()].into_iter().collect(),
+        };
+        let p = assemble(&config(&root, &caps, &[], Some("本轮")));
+        let v = p.view();
+        assert!(
+            v.contains("[1/6] base system prompt ← 来源: builtin:base@v1"),
+            "{v}"
+        );
+        assert!(
+            v.contains("[2/6] host capabilities ← 来源: builtin:host-capabilities"),
+            "{v}"
+        );
+        assert!(v.contains("[3/6] role ← 来源: builtin:role"), "{v}");
+        assert!(v.contains("[4/6] skills ← 来源: builtin:skills"), "{v}");
+        assert!(
+            v.contains("[5/6] project context files ← 来源: discovery:AGENTS.md 规则表"),
+            "{v}"
+        );
+        let sep = v.find("── 以下不计入缓存前缀 ──").expect("分隔线");
+        let turn = v.find("[6/6] user/turn").expect("层 6");
+        let meta = v.find("可用性元数据: bash").expect("可用性");
+        assert!(sep < turn && turn < meta, "层 6 与元数据都在分隔线之后");
+        assert!(v.contains("前缀 "), "含前缀字节数：{v}");
+    }
+
+    /// 读取失败注记经装配透出（不算静默：/view-prompt 可见，前缀不含该文件）。
+    #[test]
+    fn unreadable_context_surfaces_note_not_prefix() {
+        let (_d, root) = fixture(&[]);
+        fs::create_dir(root.join("AGENTS.md")).expect("目录冒充文件");
+        let caps = Capabilities::default();
+        let p = assemble(&config(&root, &caps, &[], None));
+        assert!(
+            p.notes.iter().any(|n| n.contains("读取失败")),
+            "{:?}",
+            p.notes
+        );
+        assert!(p.prefix_text.contains("（无上下文文件）"), "坏文件不进前缀");
+    }
+
+    fn tool(name: &str) -> ToolDef {
+        ToolDef {
+            name: name.to_string(),
+            description: format!("{name} 的描述"),
+            parameters_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            }),
+        }
+    }
+}
