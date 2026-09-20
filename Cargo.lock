@@ -983,8 +983,11 @@ dependencies = [
 name = "soxbot-cli"
 version = "0.1.0-dev"
 dependencies = [
+ "serde_json",
  "soxbot-protocol",
  "soxbot-runtime",
+ "soxbot-shell-tui",
+ "tempfile",
 ]
 
 [[package]]
