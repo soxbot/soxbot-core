@@ -81,7 +81,7 @@ flowchart LR
 | T2 | Runtime：生命周期、单实例、**IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）**、stale 判定、attach 重试、日志、恢复语义 | T1 | **done** | 主 Agent | 主 Agent | **[#74](https://github.com/soxbot/soxbot-core/issues/74)** | 分支已删；合并 **`3896225`**（--no-ff）；9 模块 / 76 单测 / 覆盖率 95.54% | `runtime` crate | 粒度例外：>1 次 coder 会话；理由=生命周期与单实例、IPC 事件分发、会话级队列与全局信号量三块强耦合；是否在波次内再拆=否 |
 | T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a, T0b | **done** | 主 Agent | 主 Agent | **[#75](https://github.com/soxbot/soxbot-core/issues/75)** | 分支已删；合并 **75b2872**（--no-ff）；5 模块 / 61 单测 / 覆盖率 95.89% | `core/session` | critical: true |
 | T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | **done** | 主 Agent | 主 Agent | **[#76](https://github.com/soxbot/soxbot-core/issues/76)** | 分支已删；合并 **6ad8393**（--no-ff）；4 模块 / 80 单测 / 覆盖率 96.19% | `core/prompt` | critical: true |
-| T5 | Provider（云 + 本地 llama.cpp） | T0a | **done** | 主 Agent | 主 Agent | **[#77](https://github.com/soxbot/soxbot-core/issues/77)** | 分支已删；合并见 fastlane；5 模块 / +39 测试（core 100 全绿）/ 覆盖率 95.95% | `core/provider` | — |
+| T5 | Provider（云 + 本地 llama.cpp） | T0a | **done** | 主 Agent | 主 Agent | **[#77](https://github.com/soxbot/soxbot-core/issues/77)** | 分支已删；合并 **a166926**（--no-ff）；5 模块 / +39 测试（core 100 全绿）/ 覆盖率 95.95% | `core/provider` | — |
 | T6 | 工具与路径沙箱 + 审批钩子 | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `host` + `core/tools` | — |
 | T7 | TUI 7 态 + 流式 + **排队一行提示** + 用量一行 | T1, T2 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `shell-tui` | 粒度例外：>1 次 coder 会话；理由=7 态机 / 流式渲染 / 排队提示 / 用量一行共用同一渲染循环；是否在波次内再拆=否 |
 | T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 审批闭环 | — |
