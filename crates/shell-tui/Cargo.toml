@@ -13,3 +13,6 @@ workspace = true
 
 [dependencies]
 soxbot-protocol = { path = "../protocol" }
+# T7（Issue #79）：终端事件/AlternateScreen/resize；unicode-width 处理 CJK 宽度（§4.12 风险表）
+crossterm = "=0.29.0"
+unicode-width = "=0.2.2"

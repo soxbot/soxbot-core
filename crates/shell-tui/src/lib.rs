@@ -1,9 +1,20 @@
-//! `soxbot-shell-tui`：终端界面（7 态状态机、流式渲染、输入）。
+//! `soxbot-shell-tui`：终端界面（7 态状态机、流式渲染、排队/用量一行，T7）。
 //!
-//! 依赖方向（Issue #4 §4.2）：**shell-tui → protocol**。
+//! 分层（裁定 #1）：`state`/`render`/`slash` 全为**纯逻辑**（单测在此层）；
+//! `backend` 是 crossterm 薄壳（不单测，真机走查 TC-AC6-1/2 属 T13 批次）。
 //!
-//! 骨架占位：实现属 T7（Epic #3 §6.1）。
-#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
+//! - 7 态严格按 §4.7 图（12 条边）+ Esc 级联取消补边（裁定 #2/#3）；
+//! - 排队一行提示（AC-11 承接）与用量一行（AC-12）走**旁路事件**，不设独立状态；
+//! - 斜杠命令 12 个全解析（§4.7 子集），TUI 内建 `/quit`，其余交上层接线（T9/T12）。
+
+/// 模块名（Issue #4 §4.1 的目录约定）。
+pub const NAME: &str = "tui";
+
+pub mod backend;
+pub mod event;
+pub mod render;
+pub mod slash;
+pub mod state;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
@@ -17,6 +28,8 @@ pub const ALLOWED_INTERNAL_DEPS: [&str; 1] = [soxbot_protocol::CRATE_NAME];
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::TuiEvent;
+    use crate::state::{StateMachine, TuiState};
 
     /// TC-AC1-2：骨架 crate 可编译、可测试，且身份与占位版本符合 Issue #4 §4.1 约定。
     #[test]
@@ -29,5 +42,34 @@ mod tests {
     #[test]
     fn tc_ac2_1_shell_tui_deps() {
         assert_eq!(ALLOWED_INTERNAL_DEPS, ["soxbot-protocol"]);
+    }
+
+    /// TC-AC1-2：模块名按 Issue #4 §4.1 登记。
+    #[test]
+    fn tc_ac1_2_module_name() {
+        assert_eq!(NAME, "tui");
+    }
+
+    /// 分层冒烟：状态机 + 渲染 + 解析协同（一次完整对话帧内容）。
+    #[test]
+    fn facade_smoke_full_turn() {
+        let mut m = StateMachine::new();
+        m.handle(TuiEvent::Queued { position: 1 }).expect("排队");
+        m.handle(TuiEvent::UserSubmitted).expect("开跑");
+        m.handle(TuiEvent::Usage {
+            used: 110_000,
+            limit: 128_000,
+        })
+        .expect("用量");
+        m.handle(TuiEvent::RunCompleted).expect("完成");
+        // 排队行只在排队时出现；开跑后消失（裁定 #4）
+        assert!(m.queued_notice.is_none());
+        assert_eq!(m.state(), TuiState::Done);
+        assert!(render::status_line(TuiState::Done).contains("完成"));
+        assert!(render::usage_line(110_000, 128_000).contains("⚠ 接近上下文上限"));
+        assert_eq!(
+            slash::parse("/quit").expect("解析"),
+            slash::ParsedInput::Command(slash::SlashAction::Quit)
+        );
     }
 }
