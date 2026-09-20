@@ -51,3 +51,4 @@
 > 轻轨的"受影响门禁"集合（`locale-robust, ci-check`）**不包含**全量负例回放，
 > 故本 Issue 另外手工跑了双 locale 全量（166/0/0）。
 | 2026-09-20 | 3c49095…30c0f38（合并 3896225） | T2（#74）runtime 9 模块（paths/error/config/lock/lifecycle/server/dispatch/queue/logging）+76 单测+覆盖率 95.54% | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
+| 2026-09-20 | b8ee0d0…30170d2 | T3（#75）core/session 5 模块（model/error/journal/store/migrate）+61 单测+覆盖率 95.89%；E5/E7/迁移三态/撕裂尾全覆盖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
