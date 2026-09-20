@@ -84,7 +84,7 @@ flowchart LR
 | T5 | Provider（云 + 本地 llama.cpp） | T0a | **done** | 主 Agent | 主 Agent | **[#77](https://github.com/soxbot/soxbot-core/issues/77)** | 分支已删；合并 **a166926**（--no-ff）；5 模块 / +39 测试（core 100 全绿）/ 覆盖率 95.95% | `core/provider` | — |
 | T6 | 工具与路径沙箱 + 审批钩子 | T0a | **done** | 主 Agent | 主 Agent | **[#78](https://github.com/soxbot/soxbot-core/issues/78)** | 分支已删；合并 **3a0f6bb**（--no-ff）；host 侧接线属 T8（裁定①）；+60 测试（core 160 全绿）/ 覆盖率 95.66% | `core/tools` | — |
 | T7 | TUI 7 态 + 流式 + **排队一行提示** + 用量一行 | T1, T2 | **done** | 主 Agent | 主 Agent | **[#79](https://github.com/soxbot/soxbot-core/issues/79)** | 分支已删；合并 **faee3da**（--no-ff）；+27 测试（shell-tui）/ 覆盖率 95.61%；粒度例外未动用（单会话完成） | `shell-tui` | 粒度例外：>1 次 coder 会话；理由=7 态机 / 流式渲染 / 排队提示 / 用量一行共用同一渲染循环；是否在波次内再拆=否 |
-| T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 审批闭环 | — |
+| T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | **done** | 主 Agent | 主 Agent | **[#80](https://github.com/soxbot/soxbot-core/issues/80)** | 分支已删；合并见 fastlane；+10 测试；真机 y/a/n → T13；CLI flag 接线 → T9 | 审批闭环 | — |
 | T9 | CLI 面与 `--init` | T2, T7, T8 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `cli` crate | 粒度例外：>1 次 coder 会话；理由=CLI 面与 `--init` 幂等向导共用同一入口；是否在波次内再拆=否 |
 | T12 | ★ agent 执行循环与 Run 状态机 | T4, T5, T6 | blocked | 主 Agent | test-acceptor | 待建（波次 3） | — | `core/agent` | critical: true；粒度例外：>1 次 coder 会话；理由=装配→provider→工具→迭代→交付的单循环，拆开无法独立验证；是否在波次内再拆=否 |
 | T10 | 最小交付契约（成功 + 失败） | T12 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 交付输出 | critical: true |
