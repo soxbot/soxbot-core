@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod error;
+pub mod lock;
 pub mod paths;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
