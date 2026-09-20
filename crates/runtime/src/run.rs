@@ -1,0 +1,328 @@
+//! `-p` 单次 Run 组合层（T10，裁定 #3/#4/#5）：config → models → 沙箱 →
+//! 审批 → agent 循环 → 交付契约。
+//!
+//! runtime 是组合层（cli → runtime → core）：cli 不直接依赖 core（白名单），
+//! 本模块把 T12 的 `AgentLoop` 与 T10 的契约格式化组装为单一入口。
+//!
+//! **拓扑裁定（#83 裁定 #3）**：M1a 的 `-p` 单次 Run **进程内执行**，不经
+//! daemon serve loop（daemon 全功能属后续；§4.3 attach 语义保留于 TUI 启动
+//! 序列）。workspace root 由调用方传入（cli = 进程 cwd，裁定 #6）。
+
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+use soxbot_core::agent::contract::format_contract;
+use soxbot_core::agent::{AgentLoop, RunOutcome};
+use soxbot_core::prompt::base_prompt;
+use soxbot_core::provider::client::{AnthropicMessages, ChatTransport, OpenAiCompletions};
+use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
+use soxbot_core::tools::approval::ApprovalStack;
+use soxbot_core::tools::bash_tool::BashConfig;
+use soxbot_core::tools::registry::Registry;
+use soxbot_core::tools::sandbox::PathSandbox;
+
+use crate::config::Config;
+use crate::paths::RuntimePaths;
+
+/// 事件类型重导出（cli 白名单内消费——不直接依赖 core）。
+pub use soxbot_core::agent::RunEvent;
+
+/// 一次 `-p` 执行的结果：契约文本 + 是否成功（cli 据此定退出码）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOnceOutcome {
+    /// 交付契约全文（含 ①②③；失败/取消同样完整——"失败也要交付"）。
+    pub contract: String,
+    /// Run 是否成功（失败/取消 ⇒ false）。
+    pub ok: bool,
+}
+
+/// 生产入口：按 config/models 真实加载并分派 transport（裁定 #5）。
+///
+/// workspace = 进程 cwd（裁定 #6）。
+///
+/// # Errors
+/// 前置失败（models.json 加载、select、env key 缺失等）——**调用方应把错误
+/// 交给 [`failure_contract`] 格式化**，不失约（"失败也要交付"）。
+pub fn run_once(
+    config: &Config,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    goal: &str,
+    auto_approve: bool,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(&RunEvent),
+) -> Result<RunOnceOutcome, String> {
+    // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
+    let models = ModelsConfig::load(&paths.root().join("models.json"))
+        .map_err(|e| format!("models.json 加载失败：{e}"))?;
+    let env = |name: &str| std::env::var(name).ok();
+    let sel = models
+        .select(&config.default_provider, &config.default_model, &env)
+        .map_err(|e| format!("模型选择失败：{e}"))?;
+    let transport: Box<dyn ChatTransport> = match sel.api {
+        soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
+        soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
+    };
+    Ok(run_once_with_selected(
+        config,
+        workspace,
+        goal,
+        auto_approve,
+        cancel,
+        &sel,
+        transport.as_ref(),
+        on_event,
+    ))
+}
+
+/// models.json 路径（`<SOXBOT_HOME>/models.json`——T5 裁定 #8，与 `--init` 同源）。
+#[must_use]
+pub fn models_path(home_root: &Path) -> std::path::PathBuf {
+    home_root.join("models.json")
+}
+
+/// 注入入口（测试/mock；生产走 [`run_once`]）：调用方提供 SelectedModel 与
+/// transport，workspace 显式传入。
+#[allow(clippy::too_many_arguments)]
+pub fn run_once_with_selected(
+    _config: &Config,
+    workspace: &Path,
+    goal: &str,
+    auto_approve: bool,
+    cancel: &AtomicBool,
+    sel: &SelectedModel,
+    transport: &dyn ChatTransport,
+    on_event: &mut dyn FnMut(&RunEvent),
+) -> RunOnceOutcome {
+    let sandbox = match PathSandbox::new(workspace) {
+        Ok(s) => s,
+        Err(e) => return failure_contract(&e.to_string()),
+    };
+    let registry = Registry::build();
+    // -p ⇒ 非交互（deny-bash 默认；-a ⇒ AutoApprove）。§4.12。
+    let stack = ApprovalStack::from_flags(true, auto_approve, |_| {
+        soxbot_core::tools::approval::PromptAnswer::Deny
+    });
+    let bash_config = BashConfig::default();
+    let prefix = base_prompt(); // 先绑定再借用（临时值生命周期）
+    let loop_ = AgentLoop::new(
+        &prefix,
+        sel,
+        transport,
+        &registry,
+        &sandbox,
+        stack.gate(),
+        &bash_config,
+    );
+    let report = loop_.run(goal, cancel, on_event);
+    let ok = report.outcome == RunOutcome::Succeeded;
+    RunOnceOutcome {
+        contract: format_contract(&report),
+        ok,
+    }
+}
+
+/// 前置失败的契约输出（裁定 #5：前置失败同样不失约）。
+#[must_use]
+pub fn failure_contract(reason: &str) -> RunOnceOutcome {
+    let report = soxbot_core::agent::RunReport {
+        outcome: RunOutcome::Failed(reason.to_string()),
+        final_text: String::new(),
+        rounds: 0,
+        artifacts: Vec::new(),
+        tool_calls_executed: 0,
+        bash_denials: Vec::new(),
+        failure: Some(reason.to_string()),
+    };
+    RunOnceOutcome {
+        contract: format_contract(&report),
+        ok: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soxbot_core::provider::client::ChatStream;
+    use soxbot_core::provider::config::{Api, ModelDef};
+    use std::sync::atomic::AtomicUsize;
+
+    fn config() -> Config {
+        Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("黄金形状配置")
+    }
+
+    fn sel() -> SelectedModel {
+        SelectedModel {
+            provider: "mock".into(),
+            model: "m1".into(),
+            api: Api::OpenAiCompletions,
+            base_url: "http://mock".into(),
+            api_key: None,
+            caps: ModelDef {
+                name: None,
+                reasoning: false,
+                context_window: 100_000,
+                max_tokens: 4_096,
+                supports_tools: true,
+            },
+        }
+    }
+
+    /// 脚本化 transport（同 T12 测试形状——真实 SSE 解析路径）。
+    struct Scripted {
+        rounds: Vec<String>,
+        served: AtomicUsize,
+    }
+
+    impl ChatTransport for Scripted {
+        fn stream(
+            &self,
+            _sel: &SelectedModel,
+            _request: &soxbot_core::provider::client::ChatRequest,
+            _use_tools: bool,
+        ) -> Result<ChatStream, soxbot_core::provider::error::ProviderError> {
+            let idx = self
+                .served
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let body = self.rounds.get(idx).cloned().ok_or_else(|| {
+                soxbot_core::provider::error::ProviderError::Network {
+                    url: "script://mock".into(),
+                    detail: "脚本轮次耗尽".into(),
+                }
+            })?;
+            Ok(ChatStream::from_sse_text(Api::OpenAiCompletions, &body))
+        }
+    }
+
+    fn sse_content(t: &str) -> String {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices": [{"delta": {"content": t}}]})
+        )
+    }
+
+    fn sse_done(reason: &str) -> String {
+        format!(
+            "data: {}\ndata: [DONE]\n\n",
+            serde_json::json!({"choices": [{"delta": {}, "finish_reason": reason}]})
+        )
+    }
+
+    /// TC-AC8-1（经组合层）：成功 Run ⇒ ok=true + 契约 3 项齐全。
+    #[test]
+    fn tc_ac8_1_run_once_success_contract() {
+        let cfg = config();
+        let model = sel();
+        let transport = Scripted {
+            rounds: vec![format!(
+                "{}{}",
+                sse_content("已修复登录 bug"),
+                sse_done("stop")
+            )],
+            served: AtomicUsize::new(0),
+        };
+        let ws = tempfile::tempdir().expect("tmpdir");
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once_with_selected(
+            &cfg,
+            ws.path(),
+            "修复登录 bug",
+            false,
+            &cancel,
+            &model,
+            &transport,
+            &mut on_event,
+        );
+        assert!(out.ok);
+        assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
+        assert!(out.contract.contains("② 产物：（无产物）"));
+        assert!(out.contract.contains("③ 未完成/风险：（无）"));
+    }
+
+    /// TC-AC8-2（经组合层）：失败 Run ⇒ ok=false + 契约完整（失败也要交付）。
+    #[test]
+    fn tc_ac8_2_run_once_failure_contract() {
+        let cfg = config();
+        let model = sel();
+        // 脚本耗尽 ⇒ 第 1 轮后 provider 错误 ⇒ Failed
+        let transport = Scripted {
+            rounds: vec![],
+            served: AtomicUsize::new(0),
+        };
+        let ws = tempfile::tempdir().expect("tmpdir");
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once_with_selected(
+            &cfg,
+            ws.path(),
+            "必然失败",
+            false,
+            &cancel,
+            &model,
+            &transport,
+            &mut on_event,
+        );
+        assert!(!out.ok);
+        assert!(out.contract.contains("① 结论：Run 失败："), "{out:?}");
+        assert!(out.contract.contains("② 产物：（无产物）"));
+        assert!(
+            out.contract.contains("③ 未完成/风险：失败原因："),
+            "{out:?}"
+        );
+    }
+
+    /// 前置失败契约：env key 缺失等 ⇒ 失败契约（不触网、不失约）。
+    #[test]
+    fn preflight_failure_contract() {
+        let out = failure_contract("模型选择失败：$SOXBOT_API_KEY 未设置");
+        assert!(!out.ok);
+        assert!(out.contract.contains("① 结论：Run 失败："));
+        assert!(out.contract.contains("SOXBOT_API_KEY"));
+    }
+
+    /// 取消经组合层：Cancelled ⇒ ok=false + 取消说明。
+    #[test]
+    fn cancelled_via_composition() {
+        let cfg = config();
+        let model = sel();
+        let transport = Scripted {
+            rounds: vec![format!("{}{}", sse_content("部分"), sse_done("stop"))],
+            served: AtomicUsize::new(0),
+        };
+        let ws = tempfile::tempdir().expect("tmpdir");
+        let cancel = AtomicBool::new(true); // 预先置位
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once_with_selected(
+            &cfg,
+            ws.path(),
+            "任务",
+            false,
+            &cancel,
+            &model,
+            &transport,
+            &mut on_event,
+        );
+        assert!(!out.ok);
+        assert!(out.contract.contains("Run 已取消"), "{out:?}");
+        assert!(out.contract.contains("② 产物：（无产物）"));
+    }
+
+    /// models_path：SOXBOT_HOME/models.json（T5 裁定 #8，与 --init 同源）。
+    #[test]
+    fn models_path_layout() {
+        assert_eq!(models_path(Path::new("/h")), Path::new("/h/models.json"));
+    }
+}

@@ -2,12 +2,12 @@
 //!
 //! 行为矩阵（裁定 #5/#6/#7）：`--init` 幂等生成；`-p` 装配后明确「执行循环未接线
 //! （T12）」exit 3（不伪造 3 项契约、不静默成功）；`runtime start/status` 接 T2
-//! lifecycle、`stop/restart/logs` 报「T10 接线」exit 3；默认进入 TUI（自动拉起
+//! lifecycle、`stop/restart/logs` 报「daemon 全功能任务」exit 3；默认进入 TUI（自动拉起
 //! Runtime）；`--version` 打印占位值。
 
 use soxbot_cli::{
-    BootstrapAction, Command, EXIT_RUN_NOT_WIRED, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args,
-    run_init, tui_bootstrap, version_line,
+    BootstrapAction, Command, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args, run_init,
+    tui_bootstrap, version_line,
 };
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
@@ -61,22 +61,54 @@ fn cmd_init() {
     }
 }
 
-/// `-p`：装配侧完成（策略/配置），执行循环属 T12/T10——明确告知，exit 3。
+/// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
+/// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
 fn cmd_run_print(goal: &str, auto_approve: bool) {
-    let mode = soxbot_cli::args::parse_args(["-p", goal, if auto_approve { "-a" } else { "--" }])
-        .ok()
-        .map(|_| ());
-    let _ = mode; // 解析层已验证；此处 goal/auto_approve 已就绪
-    let label = if auto_approve {
-        "以 -a 运行（bash 自动允许）"
-    } else {
-        "非交互模式（bash 默认拒绝）"
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            let out = soxbot_runtime::run::failure_contract(&e.to_string());
+            println!("{}", out.contract);
+            std::process::exit(1);
+        }
     };
-    eprintln!("soxbot -p：目标「{goal}」");
-    eprintln!("  审批策略：{label}");
-    eprintln!("  执行循环未接线（agent 循环属 T12、runtime 接线属 T10）——本次未调用任何模型。");
-    eprintln!("  完成接线后此处将执行并输出 3 项交付契约（TC-AC7-3 e2e → T13）。");
-    std::process::exit(EXIT_RUN_NOT_WIRED);
+    let config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
+        Ok(c) => c,
+        Err(e) => {
+            let out = soxbot_runtime::run::failure_contract(&format!(
+                "config.json 加载失败：{e}（先运行 soxbot --init）"
+            ));
+            println!("{}", out.contract);
+            std::process::exit(1);
+        }
+    };
+    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
+        if let soxbot_runtime::run::RunEvent::TextDelta(t) = ev {
+            print!("{t}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
+    };
+    match soxbot_runtime::run::run_once(
+        &config,
+        &paths,
+        &workspace,
+        goal,
+        auto_approve,
+        &cancel,
+        &mut on_event,
+    ) {
+        Ok(outcome) => {
+            println!("\n{}", outcome.contract);
+            std::process::exit(if outcome.ok { 0 } else { 1 });
+        }
+        Err(e) => {
+            let out = soxbot_runtime::run::failure_contract(&e);
+            println!("\n{}", out.contract);
+            std::process::exit(1);
+        }
+    }
 }
 
 /// `runtime <sub>`：start/status 接 T2 lifecycle；stop/restart/logs → T10。
@@ -131,7 +163,7 @@ fn cmd_runtime(sub: RuntimeSub) {
         },
         RuntimeSub::Stop | RuntimeSub::Restart | RuntimeSub::Logs => {
             eprintln!(
-                "soxbot runtime：`{}` 的 stop/restart/logs 语义属 T10（lifecycle 尚无对应 API）——本次未执行。",
+                "soxbot runtime：`{}` 的 stop/restart/logs 属 daemon 全功能任务（lifecycle 尚无对应 API）——本次未执行。",
                 match sub {
                     RuntimeSub::Stop => "stop",
                     RuntimeSub::Restart => "restart",

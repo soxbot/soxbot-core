@@ -61,27 +61,47 @@ fn tc_ac7_1_binary_init_creates_then_idempotent() {
     );
 }
 
-/// TC-AC7-3（装配侧）：`-p` 诚实退出 3（执行循环未接线，不伪造契约输出）。
+/// TC-AC7-3（二进制级）+ TC-AC8-2：「失败也要交付」——`-p` 在无 key 环境
+/// 走完 config/models/select 前置链后，产出**失败契约**（exit 1，①②③ 齐全）。
 #[test]
-fn tc_ac7_3_binary_run_print_not_wired_exit_3() {
+fn tc_ac7_3_binary_run_print_failure_contract() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    // 先 --init（config + models 就位；apiKey=$SOXBOT_API_KEY 引用）
+    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行 --init 失败");
+    assert!(init.status.success(), "init 应成功：{init:?}");
+    // -p：env 无 SOXBOT_API_KEY ⇒ select 前置失败 ⇒ 失败契约（不触网）
     let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
         .args(["-p", "修复登录 bug"])
+        .env("SOXBOT_HOME", tmp.path())
+        .env_remove("SOXBOT_API_KEY")
         .output()
         .expect("运行 soxbot -p 失败");
-    assert_eq!(output.status.code(), Some(3), "未接线应退出 3");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("未接线"), "{stderr}");
-    assert!(stderr.contains("T12"), "{stderr}");
-    // -a 语义在 stderr 中声明
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "前置失败应退出 1：{output:?}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("── 交付契约 ──"), "{stdout}");
+    assert!(stdout.contains("① 结论：Run 失败："), "{stdout}");
+    assert!(stdout.contains("② 产物：（无产物）"), "{stdout}");
+    assert!(stdout.contains("③ 未完成/风险："), "{stdout}");
+    assert!(
+        stdout.contains("SOXBOT_API_KEY"),
+        "应指引缺失的 env：{stdout}"
+    );
+    // -a 旗标同路径可用（策略装配不因 flag 改变前置失败语义）
     let with_a = Command::new(env!("CARGO_BIN_EXE_soxbot"))
         .args(["-p", "跑测试", "-a"])
+        .env("SOXBOT_HOME", tmp.path())
+        .env_remove("SOXBOT_API_KEY")
         .output()
         .expect("运行 soxbot -p -a 失败");
-    assert_eq!(with_a.status.code(), Some(3));
-    assert!(
-        String::from_utf8_lossy(&with_a.stderr).contains("-a"),
-        "-a 应在策略声明中出现"
-    );
+    assert_eq!(with_a.status.code(), Some(1));
 }
 
 /// 负例 fail-closed：未知 flag → 2；runtime stop（未接线）→ 3 + T10 指引。
@@ -102,7 +122,7 @@ fn binary_negatives_fail_closed() {
         .expect("运行 runtime stop 失败");
     assert_eq!(stop.status.code(), Some(3), "未接线子命令应退出 3");
     assert!(
-        String::from_utf8_lossy(&stop.stderr).contains("T10"),
+        String::from_utf8_lossy(&stop.stderr).contains("daemon 全功能任务"),
         "{stop:?}"
     );
 }
