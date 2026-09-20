@@ -87,7 +87,7 @@ flowchart LR
 | T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | **done** | 主 Agent | 主 Agent | **[#80](https://github.com/soxbot/soxbot-core/issues/80)** | 分支已删；合并 **2b2b3db**（--no-ff）；+10 测试；真机 y/a/n → T13；CLI flag 接线 → T9 | 审批闭环 | — |
 | T9 | CLI 面与 `--init` | T2, T7, T8 | **done** | 主 Agent | 主 Agent | **[#81](https://github.com/soxbot/soxbot-core/issues/81)** | 分支已删；合并 **8555fab**（--no-ff）；+17 测试（cli）/ 覆盖率 95.11%；白名单 7→8 边（cli→shell-tui）；真机 TUI 走查 → T13；粒度例外未动用 | `cli` crate | 粒度例外：>1 次 coder 会话；理由=CLI 面与 `--init` 幂等向导共用同一入口；是否在波次内再拆=否 |
 | T12 | ★ agent 执行循环与 Run 状态机 | T4, T5, T6 | **done** | 主 Agent | test-acceptor | **[#82](https://github.com/soxbot/soxbot-core/issues/82)** | 分支已删；合并 **68710b8**（--no-ff）；+23 测试（core 188）/ 覆盖率 95.30%；粒度例外未动用；验收角色按业主轻轨裁定自验（test-acceptor 未动用） | `core/agent` | critical: true；粒度例外：>1 次 coder 会话；理由=装配→provider→工具→迭代→交付的单循环，拆开无法独立验证；是否在波次内再拆=否 |
-| T10 | 最小交付契约（成功 + 失败） | T12 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 交付输出 | critical: true |
+| T10 | 最小交付契约（成功 + 失败） | T12 | **done** | 主 Agent | 主 Agent | **[#83](https://github.com/soxbot/soxbot-core/issues/83)** | 分支已删；合并见 fastlane；+11 测试（工作区 363）/ 覆盖率 95.19%；-p 真执行全通 | 交付输出 | critical: true |
 | T11 | 门禁落地（§4.11 规格） | 贯穿 | in_progress | 主 Agent | 主 Agent | #4（骨架，已闭）；**完整门禁 → 波次 4 子 Issue** | — | `tests/` + 脚本 | 贯穿（gating T13）；粒度例外：>1 次 coder 会话；理由=门禁 harness 五类脚本与报告共用同一测量规格；是否在波次内再拆=否 |
 | T13 | 端到端验收（独立执行） | T1–T12 | blocked | test-acceptor | 业主 | 待建（波次 4） | — | 验收报告 + README | critical: true |
 | T14 | 门禁证据落文档：SP1/SP5 的实测结论与测量方法写入对应 ADR / docs（`adr-012` 决策 1 要求） | T11 | blocked | 主 Agent | issue-reviewer | 待建（波次 4） | — | 证据段落 | — |
@@ -116,7 +116,7 @@ flowchart LR
 | AC-5 | TC-AC5-1~5 | 功能 / 安全 | T6, T8 | **core 侧 done**（#78：TC-AC5-1/2/4/5 语义全落地 + TC-AC5-3 trait 语义；交互弹窗与 `-a` CLI 装配 → T8） | |
 | AC-6 | TC-AC6-1~2 | 真机 | T7 | **核心侧 done**（#79：7 态迁移表 + 7 态文案互异 + Esc 级联取消机测代理）；**真机走查 → T13**（无闪烁/resize 实机行为） | |
 | AC-7 | TC-AC7-1~4 | 功能 / e2e / 真机 | T9 | **装配侧 done**（#81：TC-AC7-1 幂等二进制级 ✓；TC-AC7-3 装配侧 exit 3 诚实声明；TC-AC7-4 bootstrap 机测代理）；TC-AC7-2「可用」e2e 与真机 TUI → T13 | |
-| AC-8 | TC-AC8-1~2 | 功能 | T10, T12 | **原料就绪**（#82：RunReport 供结论/产物/风险三源；T10 格式化成功+失败路径） | |
+| AC-8 | TC-AC8-1~2 | 功能 | T10, T12 | **done**（#82 原料 + #83 契约：成功/失败/取消均 3 项齐全；TC-AC8-2 已产出产物保留断言 ✅） | |
 | AC-9 | TC-AC9-1~2 | 功能 | T11 | todo | |
 | AC-10 | TC-AC10-1 | 冒烟 | T11, T13 | todo | |
 | AC-11 | TC-AC11-1~3 | 功能 | T2, T7 | **done**（#74，任务计数/排队/取消语义；T7 承接 UI 呈现）

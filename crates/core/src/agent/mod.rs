@@ -13,10 +13,12 @@
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "agent";
 
+pub mod contract;
 pub mod events;
 pub mod report;
 pub mod run;
 
+pub use contract::{build_contract, format_contract};
 pub use events::{RunEvent, RunOutcome};
 pub use report::RunReport;
 pub use run::{AgentLoop, MAX_TOOL_ROUNDS};

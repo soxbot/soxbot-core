@@ -14,6 +14,8 @@ pub mod lock;
 pub mod logging;
 pub mod paths;
 pub mod queue;
+/// `-p` 单次 Run 组合层（T10）：config→models→沙箱→审批→循环→交付契约。
+pub mod run;
 pub mod server;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。

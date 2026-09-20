@@ -193,9 +193,10 @@ fn to_wire_openai(m: &ChatMessage) -> WireMessage<'_> {
 }
 
 impl ChatStream {
-    /// 测试通道：直接从 SSE 文本构造（走真实解析路径；仅 cfg(test) 可见）。
-    #[cfg(test)]
-    pub(crate) fn from_sse_text(api: Api, body: &str) -> ChatStream {
+    /// 测试支持：直接从 SSE 文本构造流（走真实解析路径）。
+    ///
+    /// 供本 crate 与组合层（runtime/cli）的 mock 测试使用——生产代码不应调用。
+    pub fn from_sse_text(api: Api, body: &str) -> ChatStream {
         ChatStream {
             inner: Box::new(BufReader::new(std::io::Cursor::new(body.to_string()))),
             api,
