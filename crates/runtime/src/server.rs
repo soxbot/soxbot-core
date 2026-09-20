@@ -448,7 +448,6 @@ mod tests {
         let endpoint = identity.endpoint();
         let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &bus);
         // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
-        use tokio::io::AsyncWriteExt;
         client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
         client.write_all(b"abc").await.expect("写半截 payload");
         drop(client);
@@ -478,7 +477,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let mut stream = tokio::net::UnixStream::connect(&sock).await.expect("连接");
-        use tokio::io::AsyncWriteExt;
         write_frame(&mut stream, &handshake_frame("2.0")).await.expect("写握手");
         let mut decoder = FrameDecoder::new();
         let mut buf = [0u8; 8192];
