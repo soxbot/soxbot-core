@@ -1,6 +1,7 @@
 # soxbot-cli（T0a-1 骨架）
 #
-# 依赖白名单（Issue #4 §4.2）：cli = [protocol, runtime]
+# 依赖白名单（Issue #4 §4.2 骨架清单 → T9 #81 实际面）：cli = [protocol, runtime, shell-tui]
+# （shell-tui 边为「默认启动 TUI」所需；core 仍不经由 cli——runtime 是组合层）
 # 可执行入口名：soxbot（`soxbot --version` → 占位值 0.1.0-dev）
 [package]
 name = "soxbot-cli"
@@ -19,3 +20,9 @@ path = "src/main.rs"
 [dependencies]
 soxbot-protocol = { path = "../protocol" }
 soxbot-runtime = { path = "../runtime" }
+soxbot-shell-tui = { path = "../shell-tui" }
+
+[dev-dependencies]
+# T9 #81：init 结构键断言与 tmpdir（外部依赖不参与内部边断言）
+serde_json = "=1.0.151"
+tempfile = "=3.27.0"

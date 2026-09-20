@@ -27,7 +27,7 @@
 #   soxbot-core      = [soxbot-host]
 #   soxbot-runtime   = [soxbot-core, soxbot-host, soxbot-protocol]
 #   soxbot-shell-tui = [soxbot-protocol]
-#   soxbot-cli       = [soxbot-protocol, soxbot-runtime]
+#   soxbot-cli       = [soxbot-protocol, soxbot-runtime, soxbot-shell-tui]   （T9 #81：默认启动 TUI）
 #
 # 违规 → 非零退出并逐条指出违规（反向边 / 跨层跳跃 / 白名单外内部依赖 /
 #                缺少白名单依赖 / 白名单未登记的内部 crate / 未分类依赖）。
@@ -65,7 +65,7 @@ allowed_deps_for() {
   soxbot-core) printf 'soxbot-host' ;;
   soxbot-runtime) printf 'soxbot-core soxbot-host soxbot-protocol' ;;
   soxbot-shell-tui) printf 'soxbot-protocol' ;;
-  soxbot-cli) printf 'soxbot-protocol soxbot-runtime' ;;
+  soxbot-cli) printf 'soxbot-protocol soxbot-runtime soxbot-shell-tui' ;;
   esac
 }
 
