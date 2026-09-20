@@ -56,4 +56,4 @@
 | 2026-09-20 | ade62fc（合并 a166926） | T5（#77）core/provider 5 模块（mod/config/error/capability/client）+39 测试；R13 fail-closed/能力校验双轨/SSE 双 api mock 全链路；新增外部依赖 ureq =3.4.2 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | 2cdeaf2（合并 3a0f6bb） | T6（#78）core/tools 8 文件（mod/sandbox/approval/error/fs_tools/search_tools/bash_tool/registry）+60 测试；路径沙箱/审批双策略/fnmatch 引擎/§4.6 声明测试；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | e2582aa（合并 faee3da） | T7（#79）shell-tui 6 文件（state/event/render/slash/backend/lib）+27 测试；7 态机/Esc 级联/排队用量旁路行/fnmatch 无关——12 斜杠命令解析；新依赖 crossterm =0.29.0 + unicode-width =0.2.2 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
-| 2026-09-20 | $(git rev-parse --short HEAD) | T8（#80）core/tools/approval 扩展（InteractiveGate/ApprovalMode/LedgerGate/ApprovalStack）+ shell-tui/approval（提示渲染/键位）+10 测试；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
+| 2026-09-20 | 0a68087（合并 2b2b3db） | T8（#80）core/tools/approval 扩展（InteractiveGate/ApprovalMode/LedgerGate/ApprovalStack）+ shell-tui/approval（提示渲染/键位）+10 测试；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
