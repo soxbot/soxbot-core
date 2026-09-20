@@ -515,7 +515,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let mut stream = tokio::net::UnixStream::connect(&sock).await.expect("连接");
-        use tokio::io::AsyncWriteExt;
         write_frame(&mut stream, &handshake_frame("1.0")).await.expect("握手");
         let mut decoder = FrameDecoder::new();
         let mut buf = [0u8; 8192];
