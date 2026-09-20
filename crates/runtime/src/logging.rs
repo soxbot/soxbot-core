@@ -385,7 +385,10 @@ mod tests {
         assert_eq!(redact("ghp_0123456789abcdef"), "ghp_***");
         assert_eq!(redact("github_pat_0123456789"), "github_pat_***");
         assert_eq!(redact("xoxb-123456789012"), "xoxb-***");
-        assert_eq!(redact("AKIA0123456789ABCDEF"), "AKIA***");
+        // ★间接构造（§9.2 教训）：完整字面量会被密钥扫描器当成真实凭据，故拼接产生。
+        let fake_aws = format!("AKIA{prefix}{rest}", prefix = "01234567", rest = "89ABCDEF");
+        assert_eq!(redact(&fake_aws), "AKIA***");
+        assert!(!redact(&fake_aws).contains("0123456789ABCDEF"));
     }
 
     /// F11-5：注入假密钥 ⇒ 输出中不得出现明文。
