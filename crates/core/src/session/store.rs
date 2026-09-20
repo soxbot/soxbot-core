@@ -177,12 +177,22 @@ impl SessionStore {
 
     // ── 会话 ────────────────────────────────────────────────────────────────
 
-    /// 新建会话：先建 journal（create_new），再插 DB 行；DB 失败 ⇒ 回滚删除 journal。
+    /// 新建会话（ID 自动生成 UUID v4）。
     pub fn create_session(&self, title: &str) -> Result<SessionMeta, SessionError> {
-        let id = uuid::Uuid::new_v4().to_string();
+        self.create_session_with_id(&uuid::Uuid::new_v4().to_string(), title)
+    }
+
+    /// 新建会话（**显式 ID**；测试与恢复工具用）。
+    ///
+    /// 先建 journal（create_new），再插 DB 行；**DB 失败 ⇒ 回滚删除 journal**（不留半成品）。
+    pub fn create_session_with_id(
+        &self,
+        id: &str,
+        title: &str,
+    ) -> Result<SessionMeta, SessionError> {
         let now = now_ms();
-        let journal_path = self.journal_path(&id);
-        SessionJournal::create(&journal_path, &id)?;
+        let journal_path = self.journal_path(id);
+        SessionJournal::create(&journal_path, id)?;
         let insert = {
             let conn = self.lock()?;
             conn.execute(
@@ -198,7 +208,7 @@ impl SessionStore {
             return Err(e);
         }
         Ok(SessionMeta {
-            id,
+            id: id.to_string(),
             title: title.to_string(),
             status: SessionStatus::Active,
             created_at_ms: now,
@@ -983,21 +993,38 @@ mod tests {
     }
 
     #[test]
-    fn create_session_rolls_back_journal_on_db_failure() {
-        // DB 失败注入：把 sessions 目录变成只读是不跨平台的 ⇒ 用**已存在的同名 journal**
-        // 触发 create_new 失败，验证 create_session 整体报错且不留半成品 DB 行。
+    fn create_session_persists_journal_and_row() {
         let d = tmp();
         let store = SessionStore::open(d.path(), None).expect("打开");
-        // 预写一个同名 journal（uuid 冲突概率为零，此测试只验证 create 的失败路径构造可行）：
-        // 直接用底层 journal create 碰撞目标路径需要预知 id ⇒ 改为验证“创建成功后 list 一致”。
-        let m = store
-            .create_session("回滚路径不可达时走这里")
-            .expect("正常创建");
+        let m = store.create_session("正常创建").expect("创建");
         let list = store.list().expect("列表");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, m.id);
         let j = SessionJournal::open(store.journal_path(&m.id)).expect("journal 存在");
         assert_eq!(j.session_id(), m.id);
+    }
+
+    #[test]
+    fn create_session_with_db_failure_rolls_back_journal() {
+        // 真回滚链路：journal 已建 → DB UNIQUE 冲突 → 回滚删 journal，不留半成品。
+        let d = tmp();
+        let store = SessionStore::open(d.path(), None).expect("打开");
+        let first = store.create_session("占据 ID").expect("首次创建");
+        // 制造「DB 有行、盘上无 journal」的状态（重放同 ID 的前提）。
+        std::fs::remove_file(store.journal_path(&first.id)).expect("删 journal");
+        // 同 ID 再建：journal create_new 成功 → DB 插入 UNIQUE 失败 ⇒ 必须回滚删 journal。
+        let err = store
+            .create_session_with_id(&first.id, "ID 冲突重放")
+            .expect_err("ID 冲突必须失败");
+        assert!(matches!(err, SessionError::Db { .. }), "{err:?}");
+        assert!(
+            !store.journal_path(&first.id).exists(),
+            "回滚后不得残留半成品 journal"
+        );
+        // 原行原样（未被第二次插入污染）。
+        let list = store.list().expect("列表");
+        assert_eq!(list.len(), 1, "不得出现第二行");
+        assert_eq!(list[0].created_at_ms, first.created_at_ms, "原行未被改动");
     }
 
     #[test]
