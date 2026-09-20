@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use soxbot_protocol::frame::{self, FrameDecoder};
 use soxbot_protocol::negotiate::{self, Negotiation, ServerEndpoint};
-use soxbot_protocol::v1::{envelope, DebugTasks, Envelope, ErrorCode, Error, HandshakeAck, HandshakeRejected};
+use soxbot_protocol::v1::{
+    DebugTasks, Envelope, Error, ErrorCode, HandshakeAck, HandshakeRejected, envelope,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
@@ -193,12 +195,13 @@ where
     // ── 握手阶段：首帧必须是 Handshake ──
     // EOF 伴随**半帧** ⇒ `TRUNCATED_FRAME`（T1 fatal 语义，不是"正常关闭"）；
     // EOF 且无半帧 ⇒ 客户端未握手即断开 ⇒ 同样按协议错误关闭（不静默接受空连接）。
-    let first = read_frame(stream, &mut decoder, &mut buf)
-        .await?
-        .ok_or(RuntimeError::Protocol {
-            code: ErrorCode::TruncatedFrame,
-            detail: "握手阶段 EOF（客户端未完成握手或半帧截断）".into(),
-        })?;
+    let first =
+        read_frame(stream, &mut decoder, &mut buf)
+            .await?
+            .ok_or(RuntimeError::Protocol {
+                code: ErrorCode::TruncatedFrame,
+                detail: "握手阶段 EOF（客户端未完成握手或半帧截断）".into(),
+            })?;
     let ack = handshake_response(&first, server);
     let negotiation = match &ack {
         Ok(resp) => {
@@ -222,9 +225,10 @@ where
 
     // AcceptDegraded ⇒ **必须**另发一条 Warning（不得静默，T1 §4.2.3）。
     if negotiation.is_degraded()
-        && let Some(w) = negotiation.warning_event() {
-            write_frame(stream, &w).await?;
-        }
+        && let Some(w) = negotiation.warning_event()
+    {
+        write_frame(stream, &w).await?;
+    }
 
     // ── 请求循环：T2 只回答 DebugTasks（任务计数），其余显式 UNSUPPORTED ──
     loop {
@@ -251,7 +255,10 @@ where
     S: AsyncReadExt + Unpin,
 {
     loop {
-        let n = stream.read(buf).await.map_err(|e| RuntimeError::io_bare("读 socket", e))?;
+        let n = stream
+            .read(buf)
+            .await
+            .map_err(|e| RuntimeError::io_bare("读 socket", e))?;
         if n == 0 {
             // EOF：若解码器还有半帧 ⇒ 截断错误（T1 语义）；否则正常关闭。
             let tail = decoder.feed(&[]);
@@ -351,10 +358,10 @@ pub async fn serve_until(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ConcurrencyConfig;
+    use soxbot_protocol::v1::{Handshake, SessionCreate, Warning};
     use std::time::Duration;
     use tokio::net::UnixStream;
-    use soxbot_protocol::v1::{Handshake, SessionCreate, Warning};
-    use crate::config::ConcurrencyConfig;
 
     fn server() -> ServerEndpoint {
         ServerEndpoint::released("rt-test", vec!["protocol.v1".into(), "session".into()])
@@ -420,7 +427,8 @@ mod tests {
     /// AcceptDegraded（major 等 + minor 不等）⇒ `degraded=true` + reason（T1 §4.2.3 行 3）。
     #[test]
     fn minor_drift_is_accepted_degraded() {
-        let resp = handshake_response(&handshake_frame("1.9"), &server()).expect("minor 漂移应接受");
+        let resp =
+            handshake_response(&handshake_frame("1.9"), &server()).expect("minor 漂移应接受");
         match resp.body.expect("有 body") {
             envelope::Body::HandshakeAck(a) => {
                 assert!(a.degraded, "必须标记降级");
@@ -453,7 +461,13 @@ mod tests {
         drop(client);
         let err = server_fut.await.expect_err("连接必须因截断而失败");
         assert!(
-            matches!(err, RuntimeError::Protocol { code: ErrorCode::TruncatedFrame, .. }),
+            matches!(
+                err,
+                RuntimeError::Protocol {
+                    code: ErrorCode::TruncatedFrame,
+                    ..
+                }
+            ),
             "截断必须以 PROTOCOL 错误上抛：{err:?}"
         );
     }
@@ -473,15 +487,21 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let server = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
         for _ in 0..50 {
-            if sock.exists() { break; }
+            if sock.exists() {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let mut stream = tokio::net::UnixStream::connect(&sock).await.expect("连接");
-        write_frame(&mut stream, &handshake_frame("2.0")).await.expect("写握手");
+        write_frame(&mut stream, &handshake_frame("2.0"))
+            .await
+            .expect("写握手");
         let mut decoder = FrameDecoder::new();
         let mut buf = [0u8; 8192];
         let resp = loop {
-            if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await { break f; }
+            if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await {
+                break f;
+            }
         };
         match resp.body.expect("有 body") {
             envelope::Body::HandshakeRejected(r) => {
@@ -491,7 +511,12 @@ mod tests {
             other => panic!("期望 HandshakeRejected，得到 {other:?}"),
         }
         // 服务端随后关连接（EOF ⇒ read_one 返回 None）。
-        assert!(read_one(&mut stream, &mut decoder, &mut buf).await.is_none(), "拒绝后必须关连接");
+        assert!(
+            read_one(&mut stream, &mut decoder, &mut buf)
+                .await
+                .is_none(),
+            "拒绝后必须关连接"
+        );
         tx.send(true).expect("停机");
         server.await.expect("任务").expect("退出");
     }
@@ -511,27 +536,55 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let server = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
         for _ in 0..50 {
-            if sock.exists() { break; }
+            if sock.exists() {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let mut stream = tokio::net::UnixStream::connect(&sock).await.expect("连接");
-        write_frame(&mut stream, &handshake_frame("1.0")).await.expect("握手");
+        write_frame(&mut stream, &handshake_frame("1.0"))
+            .await
+            .expect("握手");
         let mut decoder = FrameDecoder::new();
         let mut buf = [0u8; 8192];
         // 握手 ack（丢弃）。
         let _ = read_one(&mut stream, &mut decoder, &mut buf).await;
         // ① RunStart ⇒ UNSUPPORTED。
-        write_frame(&mut stream, &Envelope { seq: 0, body: Some(envelope::Body::RunStart(Default::default())) })
-            .await.expect("写");
-        let resp = loop { if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await { break f; } };
+        write_frame(
+            &mut stream,
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::RunStart(Default::default())),
+            },
+        )
+        .await
+        .expect("写");
+        let resp = loop {
+            if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await {
+                break f;
+            }
+        };
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::Unsupported as i32)),
             other => panic!("期望 Error(UNSUPPORTED)，得到 {other:?}"),
         }
         // ② 服务端方向消息作请求 ⇒ DecodeError。
-        write_frame(&mut stream, &Envelope { seq: 0, body: Some(envelope::Body::Warning(Warning { message: "x".into() })) })
-            .await.expect("写");
-        let resp = loop { if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await { break f; } };
+        write_frame(
+            &mut stream,
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::Warning(Warning {
+                    message: "x".into(),
+                })),
+            },
+        )
+        .await
+        .expect("写");
+        let resp = loop {
+            if let Some(f) = read_one(&mut stream, &mut decoder, &mut buf).await {
+                break f;
+            }
+        };
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error(DecodeError)，得到 {other:?}"),
@@ -626,7 +679,9 @@ mod tests {
 
         let mut stream = UnixStream::connect(&sock).await.expect("连接");
         // ① 握手。
-        write_frame(&mut stream, &handshake_frame("1.0")).await.expect("写握手");
+        write_frame(&mut stream, &handshake_frame("1.0"))
+            .await
+            .expect("写握手");
         let mut decoder = FrameDecoder::new();
         let mut buf = [0u8; 8192];
         let ack = loop {
@@ -648,7 +703,9 @@ mod tests {
             &mut stream,
             &Envelope {
                 seq: 0,
-                body: Some(envelope::Body::DebugTasks(DebugTasks { run_id: String::new() })),
+                body: Some(envelope::Body::DebugTasks(DebugTasks {
+                    run_id: String::new(),
+                })),
             },
         )
         .await
@@ -663,7 +720,10 @@ mod tests {
         // ③ 关连接（EOF）⇒ 服务端连接循环正常退出。
         drop(stream);
         tx.send(true).expect("停机信号");
-        server_task.await.expect("服务端任务").expect("服务端正常退出");
+        server_task
+            .await
+            .expect("服务端任务")
+            .expect("服务端正常退出");
         drop(sock);
     }
 
@@ -681,11 +741,7 @@ mod tests {
             if n == 0 {
                 return None;
             }
-            if let Some(f) = decoder
-                .feed(&buf[..n])
-                .into_iter()
-                .find_map(|out| out.ok())
-            {
+            if let Some(f) = decoder.feed(&buf[..n]).into_iter().find_map(|out| out.ok()) {
                 return Some(f);
             }
         }

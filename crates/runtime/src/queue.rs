@@ -7,8 +7,8 @@
 //! * **队列必须可见**：排队时给出"为什么在等"的提示（`Queued` 事件），不得静默阻塞；
 //! * **活动任务数**（E6 / AC-2 / AC-11 的机械判定依据）随占用/释放即时变化。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::sync::Semaphore;
 
@@ -170,7 +170,11 @@ mod tests {
         assert_eq!(gate.active_tasks(), 1);
         assert_eq!(gate.queued_tasks(), 0);
         drop(p);
-        assert_eq!(gate.active_tasks(), 0, "AC-2：取消/结束后活动任务数必须归零");
+        assert_eq!(
+            gate.active_tasks(),
+            0,
+            "AC-2：取消/结束后活动任务数必须归零"
+        );
     }
 
     /// `max_concurrent_runs=1`：第二个必须**排队**且收到可见提示（AC-11）。

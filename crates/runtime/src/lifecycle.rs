@@ -183,11 +183,7 @@ pub fn start(
 }
 
 /// 取得锁之后的 daemon 侧收尾：清理残留 socket 文件（E5：上次崩溃可能未清理）。
-fn finish_daemon_start(
-    lock: ExclusiveLock,
-    socket_path: &Path,
-    stale: bool,
-) -> StartOutcome {
+fn finish_daemon_start(lock: ExclusiveLock, socket_path: &Path, stale: bool) -> StartOutcome {
     // 残留 socket 文件会阻碍 bind（`AddrInUse`）⇒ 取得锁后由本进程清理是安全的：
     // 持有锁 ⇒ 没有其他 daemon 会 bind 这个 socket。
     if socket_path.exists() {
@@ -204,8 +200,8 @@ fn finish_daemon_start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn temp_paths() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -234,8 +230,7 @@ mod tests {
     fn held_and_reachable_becomes_attach() {
         let (_d, lock, sock) = temp_paths();
         let _guard = lock::try_acquire(&lock).expect("占用锁");
-        let out = start(&lock, &sock, |_| SocketProbe::Reachable, |_| {})
-            .expect("应当成功");
+        let out = start(&lock, &sock, |_| SocketProbe::Reachable, |_| {}).expect("应当成功");
         match out {
             StartOutcome::Attach { socket } => assert_eq!(socket, sock),
             other => panic!("期望 Attach，得到 {other:?}"),
@@ -249,10 +244,15 @@ mod tests {
         let _guard = lock::try_acquire(&lock).expect("占用锁");
         let sleeps = Arc::new(AtomicUsize::new(0));
         let s2 = Arc::clone(&sleeps);
-        let err = start(&lock, &sock, |_| SocketProbe::NotReady, move |d| {
-            assert_eq!(d, ATTACH_RETRY_INTERVAL, "间隔必须写死为 100ms");
-            s2.fetch_add(1, Ordering::SeqCst);
-        })
+        let err = start(
+            &lock,
+            &sock,
+            |_| SocketProbe::NotReady,
+            move |d| {
+                assert_eq!(d, ATTACH_RETRY_INTERVAL, "间隔必须写死为 100ms");
+                s2.fetch_add(1, Ordering::SeqCst);
+            },
+        )
         .expect_err("窗口耗尽必须报错");
         assert!(matches!(err, RuntimeError::LockHeldSocketNotReady { .. }));
         let msg = err.to_string();
@@ -269,14 +269,19 @@ mod tests {
         let _guard = lock::try_acquire(&lock).expect("占用锁");
         let hits = Arc::new(AtomicUsize::new(0));
         let h2 = Arc::clone(&hits);
-        let out = start(&lock, &sock, move |_| {
-            // 前 2 次未就绪，第 3 次可达（对方 starting 完成）。
-            if h2.fetch_add(1, Ordering::SeqCst) < 2 {
-                SocketProbe::NotReady
-            } else {
-                SocketProbe::Reachable
-            }
-        }, |_| {})
+        let out = start(
+            &lock,
+            &sock,
+            move |_| {
+                // 前 2 次未就绪，第 3 次可达（对方 starting 完成）。
+                if h2.fetch_add(1, Ordering::SeqCst) < 2 {
+                    SocketProbe::NotReady
+                } else {
+                    SocketProbe::Reachable
+                }
+            },
+            |_| {},
+        )
         .expect("应当成功");
         assert!(matches!(out, StartOutcome::Attach { .. }));
         assert_eq!(hits.load(Ordering::SeqCst), 3);
@@ -289,7 +294,9 @@ mod tests {
         std::fs::write(&lock, b"leftover").expect("制造残留锁文件");
         let out = start(&lock, &sock, |_| SocketProbe::Absent, |_| {}).expect("应当成功");
         match out {
-            StartOutcome::BecameDaemon { stale, .. } => assert!(stale, "stale 必须上报给调用方记 warning"),
+            StartOutcome::BecameDaemon { stale, .. } => {
+                assert!(stale, "stale 必须上报给调用方记 warning")
+            }
             other => panic!("期望 BecameDaemon，得到 {other:?}"),
         }
     }
@@ -301,7 +308,10 @@ mod tests {
         std::fs::write(&sock, b"stale socket").expect("制造残留 socket");
         let out = start(&lock, &sock, |_| SocketProbe::Absent, |_| {}).expect("应当成功");
         assert!(out.became_daemon());
-        assert!(!sock.exists(), "残留 socket 必须被清理（否则 bind AddrInUse）");
+        assert!(
+            !sock.exists(),
+            "残留 socket 必须被清理（否则 bind AddrInUse）"
+        );
     }
 
     /// 状态名覆盖（`runtime status` 输出用）。

@@ -171,9 +171,7 @@ impl Config {
             ));
         }
         if self.concurrency.per_session_max == 0 {
-            return Err(RuntimeError::config(
-                "concurrency.per_session_max 必须 ≥ 1",
-            ));
+            return Err(RuntimeError::config("concurrency.per_session_max 必须 ≥ 1"));
         }
         if self.concurrency.per_session_max > self.concurrency.max_concurrent_runs {
             return Err(RuntimeError::config(format!(
@@ -308,7 +306,9 @@ mod tests {
             .replace("\"max_concurrent_runs\": 1", "\"max_concurrent_runs\": 2")
             .replace("\"per_session_max\": 1", "\"per_session_max\": 3");
         let c = Config::from_json(&json).expect("解析应成功");
-        let err = c.validate().expect_err("per_session_max > 全局上限必须被拒绝");
+        let err = c
+            .validate()
+            .expect_err("per_session_max > 全局上限必须被拒绝");
         assert!(err.to_string().contains("per_session_max"), "{}", err);
     }
 
@@ -323,7 +323,10 @@ mod tests {
     #[test]
     fn empty_provider_or_model_is_rejected() {
         // ★逐键显式替换（不做循环内拼串）：本仓已有「replace 静默无效」教训（§9.2）。
-        let no_provider = GOLDEN.replace("\"defaultProvider\": \"jingyuan\"", "\"defaultProvider\": \"\"");
+        let no_provider = GOLDEN.replace(
+            "\"defaultProvider\": \"jingyuan\"",
+            "\"defaultProvider\": \"\"",
+        );
         let c = Config::from_json(&no_provider).expect("解析应成功");
         assert!(c.validate().is_err(), "defaultProvider 为空必须被拒绝");
 
@@ -358,7 +361,10 @@ mod tests {
     #[test]
     fn unknown_approval_mode_is_rejected() {
         let json = GOLDEN.replace("\"mode\": \"ask\"", "\"mode\": \"yolo\"");
-        assert!(Config::from_json(&json).is_err(), "未知审批模式必须报错（§4.12 只登记两态）");
+        assert!(
+            Config::from_json(&json).is_err(),
+            "未知审批模式必须报错（§4.12 只登记两态）"
+        );
     }
 
     #[test]

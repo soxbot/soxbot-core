@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::LogLevel;
 use crate::error::RuntimeError;
@@ -23,7 +23,12 @@ pub const MASK: &str = "***";
 ///
 /// 这是**第一道防线**（按键名）；[`redact`] 的模式掩码是**第二道**（按值形态）。
 const SENSITIVE_KEYS: [&str; 6] = [
-    "api_key", "apikey", "token", "secret", "password", "authorization",
+    "api_key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "authorization",
 ];
 
 /// 键名是否敏感（大小写不敏感、忽略 `-`/`_` 差异）。
@@ -61,7 +66,13 @@ pub fn redact(input: &str) -> String {
     out = mask_bearer(&out);
     // 3) 键值对
     for k in [
-        "api_key", "apiKey", "API_KEY", "token", "secret", "password", "authorization",
+        "api_key",
+        "apiKey",
+        "API_KEY",
+        "token",
+        "secret",
+        "password",
+        "authorization",
     ] {
         out = mask_kv(&out, k);
     }
@@ -133,9 +144,7 @@ fn mask_kv(input: &str, key: &str) -> String {
     while i < bytes.len() {
         if lower_bytes[i..].starts_with(nb) {
             // 键名整词：前一个字符不是 [A-Za-z0-9_]。
-            let prev_ok = i == 0
-                || !bytes[i - 1].is_ascii_alphanumeric()
-                && bytes[i - 1] != b'_';
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
             let after = i + nb.len();
             // 后随 `=` / `:` / 引号（允许中间空白）。
             let mut j = after;
@@ -153,7 +162,9 @@ fn mask_kv(input: &str, key: &str) -> String {
                     q @ (b'"' | b'\'') => {
                         // 引号串：值到下一个同类引号。
                         let qchar = q as char;
-                        let close = input[j + 1..].find(qchar).map_or(input.len(), |x| j + 1 + x);
+                        let close = input[j + 1..]
+                            .find(qchar)
+                            .map_or(input.len(), |x| j + 1 + x);
                         out.push_str(MASK);
                         if close < input.len() {
                             out.push(qchar);
@@ -173,9 +184,13 @@ fn mask_kv(input: &str, key: &str) -> String {
                         let after = &input[vstart..];
                         let vlen = after.find(char::is_whitespace).unwrap_or(after.len());
                         let value = &after[..vlen];
-                        if value.eq_ignore_ascii_case("bearer") || value.eq_ignore_ascii_case("basic") {
+                        if value.eq_ignore_ascii_case("bearer")
+                            || value.eq_ignore_ascii_case("basic")
+                        {
                             out.push_str(value);
-                        } else if let Some(q) = value.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                        } else if let Some(q) =
+                            value.chars().next().filter(|c| *c == '"' || *c == '\'')
+                        {
                             // 值本身带引号（如 token="abcd"）⇒ 掩到闭引号。
                             let close = value[1..].find(q).map_or(value.len(), |x| 1 + x);
                             out.push(q);
@@ -217,7 +232,8 @@ impl Logger {
     /// # Errors
     /// 目录创建 / 文件打开失败 ⇒ [`RuntimeError::Io`]。
     pub fn new(log_dir: &Path, runtime_id: &str, level: LogLevel) -> Result<Self, RuntimeError> {
-        std::fs::create_dir_all(log_dir).map_err(|e| RuntimeError::io("创建日志目录", log_dir, e))?;
+        std::fs::create_dir_all(log_dir)
+            .map_err(|e| RuntimeError::io("创建日志目录", log_dir, e))?;
         let path = log_dir.join(format!("runtime-{runtime_id}.jsonl"));
         let file = OpenOptions::new()
             .create(true)
@@ -291,7 +307,12 @@ impl Logger {
     ///
     /// # Errors
     /// 同 [`Logger::log`]。
-    pub fn info(&self, component: &str, event: &str, fields: &[(&str, Value)]) -> Result<(), RuntimeError> {
+    pub fn info(
+        &self,
+        component: &str,
+        event: &str,
+        fields: &[(&str, Value)],
+    ) -> Result<(), RuntimeError> {
         self.log(LogLevel::Info, component, event, fields)
     }
 
@@ -299,7 +320,12 @@ impl Logger {
     ///
     /// # Errors
     /// 同 [`Logger::log`]。
-    pub fn warn(&self, component: &str, event: &str, fields: &[(&str, Value)]) -> Result<(), RuntimeError> {
+    pub fn warn(
+        &self,
+        component: &str,
+        event: &str,
+        fields: &[(&str, Value)],
+    ) -> Result<(), RuntimeError> {
         self.log(LogLevel::Warn, component, event, fields)
     }
 
@@ -307,7 +333,12 @@ impl Logger {
     ///
     /// # Errors
     /// 同 [`Logger::log`]。
-    pub fn error(&self, component: &str, event: &str, fields: &[(&str, Value)]) -> Result<(), RuntimeError> {
+    pub fn error(
+        &self,
+        component: &str,
+        event: &str,
+        fields: &[(&str, Value)],
+    ) -> Result<(), RuntimeError> {
         self.log(LogLevel::Error, component, event, fields)
     }
 }
@@ -358,7 +389,10 @@ mod tests {
 
     #[test]
     fn redacts_bearer_tokens() {
-        assert_eq!(redact("Authorization: Bearer abc.def ghi"), "Authorization: Bearer *** ghi");
+        assert_eq!(
+            redact("Authorization: Bearer abc.def ghi"),
+            "Authorization: Bearer *** ghi"
+        );
         assert_eq!(redact("bearer x1y2z3"), "bearer ***");
     }
 
@@ -430,7 +464,10 @@ mod tests {
             .warn(
                 "queue",
                 "run.queued",
-                &[("api_key", json!("sk-1234567890")), ("reason", json!("全局许可被占"))],
+                &[
+                    ("api_key", json!("sk-1234567890")),
+                    ("reason", json!("全局许可被占")),
+                ],
             )
             .expect("写日志");
         let raw = std::fs::read_to_string(logger.path()).expect("读日志");
@@ -447,7 +484,11 @@ mod tests {
         // 第二条：warn 级别 + api_key 已脱敏（F11-5）。
         let second: Value = serde_json::from_str(lines[1]).expect("JSONL");
         assert_eq!(second["level"], json!("warn"));
-        assert_eq!(second["api_key"], json!("***"), "敏感键必须整体掩码（第一道防线）");
+        assert_eq!(
+            second["api_key"],
+            json!("***"),
+            "敏感键必须整体掩码（第一道防线）"
+        );
         assert!(!raw.contains("sk-1234567890"), "明文不得出现在日志文件");
         assert!(!raw.contains("JINGYUAN"), "任何形迹不得残留");
     }
@@ -474,5 +515,4 @@ mod tests {
         );
         assert_eq!(logger.runtime_id(), "abc123");
     }
-
 }

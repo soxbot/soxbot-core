@@ -8,7 +8,7 @@
 use std::sync::Mutex;
 
 use soxbot_protocol::negotiate::EventSeq;
-use soxbot_protocol::v1::{envelope, Envelope};
+use soxbot_protocol::v1::{Envelope, envelope};
 use tokio::sync::mpsc;
 
 use crate::error::RuntimeError;
@@ -87,7 +87,10 @@ impl EventBus {
     /// # Errors
     /// 同 [`EventBus::publish`]。
     pub fn publish_body(&self, body: envelope::Body) -> Result<u64, RuntimeError> {
-        self.publish(Envelope { seq: 0, body: Some(body) })
+        self.publish(Envelope {
+            seq: 0,
+            body: Some(body),
+        })
     }
 
     /// 当前序号（最后已发布；`EventSeq::next_expected()` − 1，未发布过 ⇒ 0）。
@@ -147,7 +150,8 @@ mod tests {
         let mut r2 = bus.attach();
         assert_eq!(bus.client_count(), 2);
         for i in 0..3 {
-            bus.publish(event_state_changed(&format!("run-{i}"))).expect("发布");
+            bus.publish(event_state_changed(&format!("run-{i}")))
+                .expect("发布");
         }
         for (rx, name) in [(&mut r1, "c1"), (&mut r2, "c2")] {
             for i in 0..3 {
