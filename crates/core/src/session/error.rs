@@ -257,10 +257,49 @@ mod tests {
         let io_err = std::io::Error::other("boom");
         let e = SessionError::io("写日志", "/tmp/x", io_err);
         assert!(e.source().is_some());
+        // Db 变体的 source 链（与 Io 分开覆盖）。
+        let e_db = SessionError::db(
+            "插入会话行",
+            rusqlite::Error::InvalidColumnType(0, "x".into(), rusqlite::types::Type::Null),
+        );
+        assert!(e_db.source().is_some());
         let e2 = SessionError::NotFound {
             entity: "会话",
             id: "x".into(),
         };
         assert!(e2.source().is_none(), "无底层错误的变体 source 必须为 None");
+    }
+
+    #[test]
+    fn display_arms_render_op_path_and_next_step() {
+        // Io 臂（含路径与操作描述）。
+        let io = SessionError::io(
+            "创建会话文件",
+            "/tmp/s.jsonl",
+            std::io::Error::other("denied"),
+        );
+        let m = io.to_string();
+        assert!(
+            m.contains("创建会话文件") && m.contains("/tmp/s.jsonl"),
+            "{m}"
+        );
+        // Db 臂（含操作与兑底建议）。
+        let db = SessionError::db(
+            "插入会话行",
+            rusqlite::Error::InvalidColumnType(0, "x".into(), rusqlite::types::Type::Null),
+        );
+        let m = db.to_string();
+        assert!(m.contains("插入会话行") && m.contains("备份"), "{m}");
+        // CorruptRow 臂（表名 + 主键 + 恢复建议）。
+        let row = SessionError::CorruptRow {
+            table: "sessions",
+            id: "abc".into(),
+            detail: "未知状态".into(),
+        };
+        let m = row.to_string();
+        assert!(
+            m.contains("sessions") && m.contains("abc") && m.contains("备份"),
+            "{m}"
+        );
     }
 }

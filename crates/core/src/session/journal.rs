@@ -148,26 +148,30 @@ impl SessionJournal {
         }
 
         // seq 连续性：非头行从 1 起严格 +1（本文件只由本实现写入，断裂⇒损坏）。
+        // 非头行三变体全部携带 seq ⇒ 用穷尽匹配，不存在「缺 seq」路径。
         let mut next_seq = 1u64;
         for (idx, line) in lines.iter().enumerate().skip(1) {
             let line_no = idx + 1;
-            match line.seq() {
-                Some(s) if s == next_seq => next_seq += 1,
-                Some(s) => {
+            let seq = match line {
+                JournalLine::Message { seq, .. }
+                | JournalLine::Event { seq, .. }
+                | JournalLine::RunState { seq, .. } => *seq,
+                JournalLine::Header { .. } => {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
                         line: line_no,
-                        detail: format!("seq 断裂：期望 {next_seq}，实际 {s}"),
+                        detail: "重复的头行（头必须且只能是第一行）".into(),
                     });
                 }
-                None => {
-                    return Err(SessionError::CorruptJournal {
-                        path: path.clone(),
-                        line: line_no,
-                        detail: "非头行缺少 seq".into(),
-                    });
-                }
+            };
+            if seq != next_seq {
+                return Err(SessionError::CorruptJournal {
+                    path: path.clone(),
+                    line: line_no,
+                    detail: format!("seq 断裂：期望 {next_seq}，实际 {seq}"),
+                });
             }
+            next_seq += 1;
         }
 
         Ok(Self {
@@ -446,6 +450,21 @@ mod tests {
         assert!(raw.ends_with('\n'));
     }
 
+    /// 全部只读访问器一次走完（防「写了没测」的 accessor 漏覆盖）。
+    #[test]
+    fn accessors_expose_journal_state() {
+        let (_d, p) = tmp();
+        let mut j = SessionJournal::create(&p, "acc").expect("创建");
+        j.append_message(Role::User, "x").expect("追加");
+        assert_eq!(j.lines().len(), 2, "头 + 1 条消息");
+        assert_eq!(j.session_id(), "acc");
+        assert_eq!(j.schema_version(), CURRENT_SCHEMA_VERSION);
+        assert!(j.created_at_ms() > 0);
+        assert_eq!(j.next_seq(), 2);
+        assert_eq!(j.path(), p.as_path());
+        assert!(!j.repaired_torn_tail());
+    }
+
     #[test]
     fn create_refuses_existing_file() {
         let (_d, p) = tmp();
@@ -561,10 +580,10 @@ mod tests {
         std::fs::write(&p, evil).expect("写坏文件");
 
         let err = SessionJournal::open(&p).expect_err("中间坏行必须报错");
-        match err {
-            SessionError::CorruptJournal { line, .. } => assert_eq!(line, 2, "坏行在第 2 行"),
-            other => panic!("期望 CorruptJournal，得到 {other:?}"),
-        }
+        assert!(
+            matches!(err, SessionError::CorruptJournal { line: 2, .. }),
+            "坏行在第 2 行：{err:?}"
+        );
     }
 
     #[test]

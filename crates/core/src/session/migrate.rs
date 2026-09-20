@@ -181,6 +181,46 @@ mod tests {
     use super::*;
     use crate::session::model::CURRENT_SCHEMA_VERSION;
 
+    /// Debug 实现必须可格式化（迁移日志/诊断的可达性）。
+    #[test]
+    fn migration_step_debug_renders_fields() {
+        let step = MigrationStep {
+            from: 0,
+            to: 1,
+            name: "test:标记表".into(),
+            apply: |_conn| Ok(()),
+        };
+        let dbg = format!("{step:?}");
+        assert!(dbg.contains("MigrationStep"), "{dbg}");
+        assert!(dbg.contains("from: 0") && dbg.contains("to: 1"), "{dbg}");
+        assert!(dbg.contains("test:标记表"), "{dbg}");
+    }
+
+    /// 防御性版本超前检查（ensure_schema 前置已拦，这里直调内层函数钉住 fail-closed）。
+    #[test]
+    fn migrate_schema_rejects_version_newer_than_current() {
+        let conn = Connection::open_in_memory().expect("内存库");
+        let err = super::migrate_schema(
+            conn,
+            Path::new("/tmp/defensive.db"),
+            None,
+            &[],
+            CURRENT_SCHEMA_VERSION + 3,
+        )
+        .expect_err("版本超前必须拒绝");
+        assert!(
+            matches!(
+                err,
+                SessionError::SchemaTooNew {
+                    found: 4,
+                    current: 1,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
     /// 迁移失败时数据库文件必须与迁移前逐字节一致（备份还原语义）。
     #[test]
     fn restore_semantics_are_documented_in_error() {

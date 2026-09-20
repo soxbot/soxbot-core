@@ -90,15 +90,7 @@ impl SessionStore {
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .map_err(|e| SessionError::db("读取 journal_mode", e))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(SessionError::Io {
-                op: format!(
-                    "WAL 未生效（journal_mode={mode}）；请检查文件系统（如网络盘不支持 WAL）"
-                ),
-                path: db_path.to_path_buf(),
-                source: std::io::Error::other("journal_mode is not wal"),
-            });
-        }
+        ensure_wal_mode(&mode, db_path)?;
         conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(|e| SessionError::db("设置 synchronous", e))?;
         conn.pragma_update(None, "foreign_keys", "ON")
@@ -599,6 +591,18 @@ impl SessionStore {
     }
 }
 
+/// WAL 生效断言（静默降级 = 假持久化；独立成函数以便测试注入非法模式串）。
+fn ensure_wal_mode(mode: &str, db_path: &Path) -> Result<(), SessionError> {
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(SessionError::Io {
+            op: format!("WAL 未生效（journal_mode={mode}）；请检查文件系统（如网络盘不支持 WAL）"),
+            path: db_path.to_path_buf(),
+            source: std::io::Error::other("journal_mode is not wal"),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1040,5 +1044,153 @@ mod tests {
                 "interrupted"
             ]
         );
+    }
+
+    /// WAL 守卫（提取后可注入非法模式串）：静默降级 = 假持久化，必须报错。
+    #[test]
+    fn wal_guard_rejects_non_wal_mode() {
+        let err = ensure_wal_mode("delete", Path::new("/tmp/x.db")).expect_err("非 WAL 必须拒绝");
+        let msg = err.to_string();
+        assert!(msg.contains("journal_mode=delete"), "{msg}");
+        assert!(
+            msg.contains("网络盘") || msg.contains("文件系统"),
+            "必须给排查方向：{msg}"
+        );
+        assert!(
+            ensure_wal_mode("WAL", Path::new("/tmp/x.db")).is_ok(),
+            "大小写不敏感"
+        );
+    }
+
+    /// 目录访问器 + db/journal 路径约定（`<dir>/index.db`、`<dir>/<id>.jsonl`）。
+    #[test]
+    fn paths_and_accessors_follow_convention() {
+        let d = tmp();
+        let store = SessionStore::open(d.path(), None).expect("打开");
+        assert_eq!(store.sessions_dir(), d.path());
+        assert_eq!(SessionStore::db_path(d.path()), d.path().join("index.db"));
+        let m = store.create_session("路径约定").expect("创建");
+        assert_eq!(
+            store.journal_path(&m.id),
+            d.path().join(format!("{}.jsonl", m.id))
+        );
+    }
+
+    /// meta.schema_version 行丢失 ⇒ CorruptRow（fail-closed，不猜版本）。
+    #[test]
+    fn missing_schema_version_row_is_corrupt_row() {
+        let d = tmp();
+        let dir = d.path().to_path_buf();
+        {
+            SessionStore::open(&dir, None).expect("建库");
+        }
+        {
+            let conn = Connection::open(SessionStore::db_path(&dir)).expect("旁路开库");
+            conn.execute("DELETE FROM meta WHERE key='schema_version'", [])
+                .expect("删版本行");
+        }
+        let err = SessionStore::open(&dir, None).expect_err("版本行缺失必须报错");
+        assert!(
+            matches!(err, SessionError::CorruptRow { table: "meta", .. }),
+            "{err:?}"
+        );
+    }
+
+    /// 会话状态串被外部改坏 ⇒ list/get 均 CorruptRow（不猜状态）。
+    #[test]
+    fn corrupted_session_status_is_corrupt_row_in_list_and_get() {
+        let d = tmp();
+        let dir = d.path().to_path_buf();
+        let id = {
+            let store = SessionStore::open(&dir, None).expect("打开");
+            store.create_session("受害者").expect("创建").id
+        };
+        {
+            let conn = Connection::open(SessionStore::db_path(&dir)).expect("旁路开库");
+            conn.execute(
+                "UPDATE sessions SET status='frozen' WHERE id=?1",
+                params![id],
+            )
+            .expect("改坏状态");
+        }
+        let store = SessionStore::open(&dir, None).expect("重开（状态坏不影响 open）");
+        let err = store.list().expect_err("list 必须报错");
+        assert!(
+            matches!(
+                err,
+                SessionError::CorruptRow {
+                    table: "sessions",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let err = store.get(&id).expect_err("get 必须报错");
+        assert!(
+            matches!(
+                err,
+                SessionError::CorruptRow {
+                    table: "sessions",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// Run 状态串被外部改坏 ⇒ get / mark_run 均 CorruptRow。
+    #[test]
+    fn corrupted_run_state_is_corrupt_row_in_get_and_mark() {
+        let d = tmp();
+        let dir = d.path().to_path_buf();
+        let (sid, rid) = {
+            let store = SessionStore::open(&dir, None).expect("打开");
+            let s = store.create_session("Run 受害者").expect("创建");
+            let r = store.start_run(&s.id).expect("发起");
+            (s.id, r.id)
+        };
+        {
+            let conn = Connection::open(SessionStore::db_path(&dir)).expect("旁路开库");
+            conn.execute("UPDATE runs SET state='flying' WHERE id=?1", params![rid])
+                .expect("改坏状态");
+        }
+        let store = SessionStore::open(&dir, None)
+            .expect("重开（flying 不在 unfinished 集 ⇒ recover 不碰）");
+        let err = store.get(&sid).expect_err("get 必须报错");
+        assert!(
+            matches!(err, SessionError::CorruptRow { table: "runs", .. }),
+            "{err:?}"
+        );
+        let err = store
+            .mark_run(&rid, RunState::Failed)
+            .expect_err("mark_run 必须报错");
+        assert!(
+            matches!(err, SessionError::CorruptRow { table: "runs", .. }),
+            "{err:?}"
+        );
+    }
+
+    /// 连接锁中毒（持有方曾 panic）⇒ Db 错误而非二次 panic。
+    #[test]
+    fn poisoned_lock_maps_to_db_error() {
+        let d = tmp();
+        let store = SessionStore::open(d.path(), None).expect("打开");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = store.conn.lock().expect("持锁");
+            panic!("持锁期间崩溃（制造中毒）");
+        }));
+        assert!(result.is_err(), "panic 必须发生才能制造中毒");
+        let err = store.list().expect_err("中毒后必须报 Db 错");
+        assert!(
+            matches!(
+                err,
+                SessionError::Db {
+                    op: "获取连接锁",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("中毒"), "{err}");
     }
 }

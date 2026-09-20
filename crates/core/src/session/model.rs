@@ -338,6 +338,7 @@ mod tests {
     #[test]
     fn session_status_roundtrip() {
         assert_eq!(SessionStatus::Active.as_str(), "active");
+        assert_eq!(SessionStatus::Archived.as_str(), "archived");
         assert_eq!(
             SessionStatus::parse("archived").ok(),
             Some(SessionStatus::Archived)
