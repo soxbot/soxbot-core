@@ -53,3 +53,4 @@
 | 2026-09-20 | 3c49095…30c0f38（合并 3896225） | T2（#74）runtime 9 模块（paths/error/config/lock/lifecycle/server/dispatch/queue/logging）+76 单测+覆盖率 95.54% | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | b8ee0d0…30170d2（合并 75b2872） | T3（#75）core/session 5 模块（model/error/journal/store/migrate）+61 单测+覆盖率 95.89%；E5/E7/迁移三态/撕裂尾全覆盖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | 3162639（合并 6ad8393） | T4（#76）core/prompt 4 模块（mod/builtin/discovery/assembly）+19 测试；六层装配/发现规则表写死/黄金前缀快照/能力变体 byte-identical | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
+| 2026-09-20 | ade62fc | T5（#77）core/provider 5 模块（mod/config/error/capability/client）+39 测试；R13 fail-closed/能力校验双轨/SSE 双 api mock 全链路；新增外部依赖 ureq =3.4.2 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
