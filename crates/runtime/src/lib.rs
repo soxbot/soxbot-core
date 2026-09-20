@@ -7,6 +7,7 @@
 //! 日志（脱敏）与崩溃恢复语义。判据来源 = Epic #3 §4.3「边缘语义（必须写死）」。
 
 pub mod config;
+pub mod dispatch;
 pub mod error;
 pub mod lifecycle;
 pub mod lock;
