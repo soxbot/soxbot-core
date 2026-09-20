@@ -10,6 +10,7 @@
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "tui";
 
+pub mod approval;
 pub mod backend;
 pub mod event;
 pub mod render;

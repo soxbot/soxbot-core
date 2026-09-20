@@ -45,6 +45,206 @@ impl ApprovalGate for DenyBashGate {
     }
 }
 
+/// 交互提示的三选一应答（§4.12 裁定 #1；M1a 不含 `e` 编辑 → M1b）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptAnswer {
+    /// `y`：允许一次。
+    AllowOnce,
+    /// `a`：本会话总是允许（置位后后续 bash 不再提示）。
+    AlwaysAllow,
+    /// `n`：拒绝本条。
+    Deny,
+}
+
+/// 交互闸门：提示闭包 + 会话级 always-allow 标志（裁定 #2）。
+///
+/// 提示闭包由 UI 层注入（真机键盘交互 → T13；测试用脚本化闭包）；
+/// `always_allow` 用 `AtomicBool` 满足 `ApprovalGate: Send+Sync`。
+pub struct InteractiveGate<P> {
+    prompt: P,
+    always_allow: std::sync::atomic::AtomicBool,
+}
+
+impl<P> InteractiveGate<P>
+where
+    P: Fn(&str) -> PromptAnswer,
+{
+    pub fn new(prompt: P) -> Self {
+        Self {
+            prompt,
+            always_allow: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// 会话级「总是允许」是否已置位。
+    pub fn always_allow_enabled(&self) -> bool {
+        self.always_allow.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl<P> crate::tools::approval::ApprovalGate for InteractiveGate<P>
+where
+    P: Fn(&str) -> PromptAnswer + Send + Sync,
+{
+    fn approve_bash(&self, command: &str) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow; // 本会话总是允许：不再提示（裁定 #2）
+        }
+        match (self.prompt)(command) {
+            PromptAnswer::AllowOnce => Decision::Allow,
+            PromptAnswer::AlwaysAllow => {
+                self.always_allow.store(true, O::SeqCst);
+                Decision::Allow
+            }
+            PromptAnswer::Deny => Decision::Deny {
+                reason: "用户在审批提示中拒绝了该命令（换方案或明确上报）".to_string(),
+            },
+        }
+    }
+}
+
+/// 一次拒绝的台账记录（裁定 #4：交付契约第 3 项的原料）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DenialRecord {
+    pub command: String,
+    pub reason: String,
+}
+
+/// 装饰器：包装任意闸门，记录每次拒绝并**原样透传**（不吞不缓）。
+pub struct LedgerGate {
+    inner: Box<dyn ApprovalGate>,
+    denials: std::sync::Mutex<Vec<DenialRecord>>,
+}
+
+impl LedgerGate {
+    pub fn wrap(inner: Box<dyn ApprovalGate>) -> Self {
+        Self {
+            inner,
+            denials: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 拒绝台账快照。
+    pub fn denials(&self) -> Vec<DenialRecord> {
+        self.denials.lock().expect("台账锁").clone()
+    }
+}
+
+impl ApprovalGate for LedgerGate {
+    fn approve_bash(&self, command: &str) -> Decision {
+        match self.inner.approve_bash(command) {
+            Decision::Deny { reason } => {
+                self.denials.lock().expect("台账锁").push(DenialRecord {
+                    command: command.to_string(),
+                    reason: reason.clone(),
+                });
+                Decision::Deny { reason }
+            }
+            allow => allow,
+        }
+    }
+}
+
+/// 审批模式（裁定 #3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalMode {
+    /// 交互 TUI：内联三选一（y/a/n）。
+    Interactive,
+    /// `-a`：本进程内 bash 自动允许。
+    AutoApprove,
+    /// 非交互默认：bash 一律拒绝（fail-closed，§4.12）。
+    DenyBash,
+}
+
+/// flag → 模式（裁定 #3 优先级：`auto_approve` 覆盖一切；否则 `non_interactive`
+/// ⇒ DenyBash；否则 Interactive）。
+pub fn approval_mode_from_flags(non_interactive: bool, auto_approve: bool) -> ApprovalMode {
+    if auto_approve {
+        ApprovalMode::AutoApprove
+    } else if non_interactive {
+        ApprovalMode::DenyBash
+    } else {
+        ApprovalMode::Interactive
+    }
+}
+
+impl ApprovalMode {
+    /// 报告声明文案（TC-AC5-5：「以 -a 运行」）。
+    pub fn label(&self) -> &'static str {
+        match self {
+            ApprovalMode::Interactive => "交互模式（bash 内联审批）",
+            ApprovalMode::AutoApprove => "以 -a 运行（bash 自动允许）",
+            ApprovalMode::DenyBash => "非交互模式（bash 默认拒绝）",
+        }
+    }
+}
+
+/// 审批栈（T8 核心，裁定 #4）：策略解析 + 拒绝台账 + 交付契约第 3 项。
+///
+/// T9 用 `from_flags` 构造；T12 经 `gate()` 送入工具执行、Run 结束时取
+/// `contract_lines()` 写入交付契约第 3 项。
+pub struct ApprovalStack {
+    mode: ApprovalMode,
+    gate: LedgerGate,
+}
+
+impl ApprovalStack {
+    pub fn new(
+        mode: ApprovalMode,
+        prompt: impl Fn(&str) -> PromptAnswer + Send + Sync + 'static,
+    ) -> Self {
+        let inner: Box<dyn ApprovalGate> = match mode {
+            ApprovalMode::Interactive => Box::new(InteractiveGate::new(prompt)),
+            ApprovalMode::AutoApprove => Box::new(AllowAllGate),
+            ApprovalMode::DenyBash => Box::new(DenyBashGate),
+        };
+        Self {
+            mode,
+            gate: LedgerGate::wrap(inner),
+        }
+    }
+
+    /// CLI flags 一步构造（T9 消费）。
+    pub fn from_flags(
+        non_interactive: bool,
+        auto_approve: bool,
+        prompt: impl Fn(&str) -> PromptAnswer + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(
+            approval_mode_from_flags(non_interactive, auto_approve),
+            prompt,
+        )
+    }
+
+    pub fn mode(&self) -> ApprovalMode {
+        self.mode
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        self.mode.label()
+    }
+
+    /// 送入工具执行的闸门视图。
+    pub fn gate(&self) -> &dyn ApprovalGate {
+        &self.gate
+    }
+
+    /// 拒绝台账快照。
+    pub fn denials(&self) -> Vec<DenialRecord> {
+        self.gate.denials()
+    }
+
+    /// 交付契约第 3 项行（无拒绝 ⇒ 空 vec；§4.6：拒绝不得静默跳过）。
+    pub fn contract_lines(&self) -> Vec<String> {
+        self.gate
+            .denials()
+            .into_iter()
+            .map(|d| format!("bash 审批被拒：`{}`——{}", d.command, d.reason))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +294,135 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Decision>();
         assert_send_sync::<Box<dyn ApprovalGate>>();
+    }
+
+    // ── T8（Issue #80）：交互三选一 / 策略装配 / 拒绝台账 ──
+
+    /// 提示计数器（脚本化闭包用）。
+    type CountedPrompt<'a> = (
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        Box<dyn Fn(&str) -> PromptAnswer + 'a>,
+    );
+
+    /// 裁定 #1：from_flags 优先级矩阵（auto_approve 覆盖一切）。
+    #[test]
+    fn flags_priority_matrix() {
+        use approval_mode_from_flags as f;
+        assert_eq!(f(true, true), ApprovalMode::AutoApprove);
+        assert_eq!(f(false, true), ApprovalMode::AutoApprove);
+        assert_eq!(f(true, false), ApprovalMode::DenyBash);
+        assert_eq!(f(false, false), ApprovalMode::Interactive);
+    }
+
+    /// TC-AC5-5：AutoApprove label 含「-a」（报告声明）。
+    #[test]
+    fn tc_ac5_5_auto_approve_label_declares_flag() {
+        assert!(ApprovalMode::AutoApprove.label().contains("-a"));
+        assert!(ApprovalMode::DenyBash.label().contains("默认拒绝"));
+        assert!(ApprovalMode::Interactive.label().contains("内联"));
+    }
+
+    /// 交互三选一：y 放行一次；n 拒绝且理由可操作；a 置位后第二命令免提示
+    /// （提示计数恒 1，裁定 #2）。
+    #[test]
+    fn interactive_gate_three_way_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let answers: &[(&str, PromptAnswer)] = &[
+            ("echo one", PromptAnswer::AllowOnce),
+            ("echo deny-me", PromptAnswer::Deny),
+            ("echo two", PromptAnswer::AlwaysAllow),
+        ];
+        let idx = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let idx2 = std::sync::Arc::clone(&idx);
+        let calls2 = std::sync::Arc::clone(&calls);
+        let gate = InteractiveGate::new(move |_cmd: &str| {
+            calls2.fetch_add(1, Ordering::SeqCst);
+            let i = idx2.fetch_add(1, Ordering::SeqCst);
+            answers[i.min(answers.len() - 1)].1
+        });
+        assert_eq!(gate.approve_bash("echo one"), Decision::Allow);
+        assert!(!gate.always_allow_enabled());
+        // n 拒绝
+        let d = gate.approve_bash("echo deny-me");
+        let Decision::Deny { reason } = d else {
+            panic!("必须拒绝");
+        };
+        assert!(reason.contains("拒绝"), "{reason}");
+        // a 置位：后续免提示
+        assert_eq!(gate.approve_bash("echo two"), Decision::Allow);
+        assert!(gate.always_allow_enabled());
+        assert_eq!(gate.approve_bash("echo three"), Decision::Allow);
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "置位后不再弹提示");
+    }
+
+    /// LedgerGate：Allow 不记录；Deny 记录且原样透传（裁定 #4）。
+    #[test]
+    fn ledger_gate_records_denials_transparently() {
+        let stack_allow = ApprovalStack::new(ApprovalMode::AutoApprove, |_| PromptAnswer::Deny);
+        assert_eq!(stack_allow.gate().approve_bash("echo ok"), Decision::Allow);
+        assert!(stack_allow.denials().is_empty(), "放行不记录");
+
+        let stack_deny = ApprovalStack::new(ApprovalMode::DenyBash, |_| PromptAnswer::Deny);
+        let d = stack_deny.gate().approve_bash("curl evil.example");
+        assert!(matches!(d, Decision::Deny { .. }), "拒绝必须透传");
+        assert_eq!(stack_deny.denials().len(), 1);
+        assert_eq!(stack_deny.denials()[0].command, "curl evil.example");
+    }
+
+    /// TC-AC5-4：-p ⇒ DenyBash + 台账 + 交付契约第 3 项行非空。
+    #[test]
+    fn tc_ac5_4_deny_bash_stack_feeds_contract() {
+        let stack = ApprovalStack::from_flags(true, false, |_| PromptAnswer::Deny);
+        assert_eq!(stack.mode(), ApprovalMode::DenyBash);
+        let d = stack.gate().approve_bash("rm -rf /");
+        assert!(matches!(d, Decision::Deny { .. }));
+        let lines = stack.contract_lines();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("rm -rf /"), "{lines:?}");
+        assert!(
+            lines[0].contains("交付契约")
+                || lines[0].contains("换方案")
+                || lines[0].contains("拒绝"),
+            "{lines:?}"
+        );
+    }
+
+    /// TC-AC5-5（装配侧）：-p -a ⇒ 自动放行 + 零拒绝 + label 声明。
+    #[test]
+    fn tc_ac5_5_auto_approve_stack_allows_and_declares() {
+        let stack = ApprovalStack::from_flags(true, true, |_| PromptAnswer::Deny);
+        assert_eq!(stack.mode(), ApprovalMode::AutoApprove);
+        assert_eq!(stack.gate().approve_bash("make test"), Decision::Allow);
+        assert!(stack.denials().is_empty());
+        assert!(stack.mode_label().contains("-a"));
+    }
+
+    /// TC-AC5-3（装配侧）：交互 + 脚本化 n ⇒ 拒绝透传进台账。
+    #[test]
+    fn tc_ac5_3_interactive_deny_records_and_passes_through() {
+        let stack = ApprovalStack::from_flags(false, false, |_| PromptAnswer::Deny);
+        assert_eq!(stack.mode(), ApprovalMode::Interactive);
+        assert!(matches!(
+            stack.gate().approve_bash("echo hi"),
+            Decision::Deny { .. }
+        ));
+        assert_eq!(stack.denials().len(), 1);
+    }
+
+    /// 交互 + a：置位后同一 stack 后续命令免提示放行。
+    #[test]
+    fn interactive_stack_always_allow_session_scope() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls2 = std::sync::Arc::clone(&calls);
+        let stack = ApprovalStack::from_flags(false, false, move |_cmd: &str| {
+            calls2.fetch_add(1, Ordering::SeqCst);
+            PromptAnswer::AlwaysAllow
+        });
+        assert_eq!(stack.gate().approve_bash("echo 1"), Decision::Allow);
+        assert_eq!(stack.gate().approve_bash("echo 2"), Decision::Allow);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "a 置位后免提示");
+        assert!(stack.denials().is_empty());
     }
 }
