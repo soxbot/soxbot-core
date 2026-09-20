@@ -14,18 +14,18 @@
 
 | AC | 描述 | 状态 |
 | ---- | ------ | ------ |
-| AC-1 | Runtime 生命周期（单实例 / stale lock / attach / 恢复语义） | todo |
-| AC-2 | 协议往返（§4.11 测量规格：首事件 <30ms、吞吐丢失=0、取消 ≤100ms 且活动任务数=0、conformance C-1~C-6） | todo |
-| AC-3 | 会话与上下文装配（发现规则 / byte-identical / `/view-prompt`） | todo |
-| AC-4 | Provider（云 jingyuan + 本地 llama.cpp / 能力校验） | todo |
-| AC-5 | 工具与沙箱（fs/search 越界拒绝；bash 审批唯一闸门） | todo |
-| AC-6 | TUI 7 态状态机 | todo |
+| AC-1 | Runtime 生命周期（单实例 / stale lock / attach / 恢复语义） | **done**（#74 T2） |
+| AC-2 | 协议往返（§4.11 测量规格：首事件 <30ms、吞吐丢失=0、取消 ≤100ms 且活动任务数=0、conformance C-1~C-6） | **done**（T1，conformance C-1~C-6 全绿） |
+| AC-3 | 会话与上下文装配（发现规则 / byte-identical / `/view-prompt`） | **done**（#75 T3 + #76 T4） |
+| AC-4 | Provider（云 jingyuan + 本地 llama.cpp / 能力校验） | **core 侧 done**（#77；e2e 真云/真 llama.cpp → T13） |
+| AC-5 | 工具与沙箱（fs/search 越界拒绝；bash 审批唯一闸门） | **core 侧 done**（#78；交互/`-a` 装配 → T8） |
+| AC-6 | TUI 7 态状态机 | **core 侧 done**（#79；真机走查 → T13） |
 | AC-7 | CLI（`--init` 幂等且可用 / `-p` / `-a` / 默认启动 TUI） | todo |
 | AC-8 | 最小交付契约 3 项（含失败路径） | todo |
 | AC-9 | 覆盖率与 AC↔TC 映射 | todo |
 | AC-10 | 端到端冒烟（≤5 分钟） | todo |
-| AC-11 | 多会话并存（两客户端互不串扰 + 排队可见） | todo |
-| AC-12 | 上下文用量一行可见 | todo |
+| AC-11 | 多会话并存（两客户端互不串扰 + 排队可见） | **done**（#74 T2 语义；UI 呈现承接 #79） |
+| AC-12 | 上下文用量一行可见 | **渲染侧 done**（#79；数据源接线 → T12） |
 
 ### 1.1 M1a 相对 `cli-surface` 的子集（期次镜像）
 
@@ -83,7 +83,7 @@ flowchart LR
 | T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | **done** | 主 Agent | 主 Agent | **[#76](https://github.com/soxbot/soxbot-core/issues/76)** | 分支已删；合并 **6ad8393**（--no-ff）；4 模块 / 80 单测 / 覆盖率 96.19% | `core/prompt` | critical: true |
 | T5 | Provider（云 + 本地 llama.cpp） | T0a | **done** | 主 Agent | 主 Agent | **[#77](https://github.com/soxbot/soxbot-core/issues/77)** | 分支已删；合并 **a166926**（--no-ff）；5 模块 / +39 测试（core 100 全绿）/ 覆盖率 95.95% | `core/provider` | — |
 | T6 | 工具与路径沙箱 + 审批钩子 | T0a | **done** | 主 Agent | 主 Agent | **[#78](https://github.com/soxbot/soxbot-core/issues/78)** | 分支已删；合并 **3a0f6bb**（--no-ff）；host 侧接线属 T8（裁定①）；+60 测试（core 160 全绿）/ 覆盖率 95.66% | `core/tools` | — |
-| T7 | TUI 7 态 + 流式 + **排队一行提示** + 用量一行 | T1, T2 | **done** | 主 Agent | 主 Agent | **[#79](https://github.com/soxbot/soxbot-core/issues/79)** | 分支已删；合并见 fastlane；+27 测试（shell-tui）/ 覆盖率 95.61%；粒度例外未动用（单会话完成） | `shell-tui` | 粒度例外：>1 次 coder 会话；理由=7 态机 / 流式渲染 / 排队提示 / 用量一行共用同一渲染循环；是否在波次内再拆=否 |
+| T7 | TUI 7 态 + 流式 + **排队一行提示** + 用量一行 | T1, T2 | **done** | 主 Agent | 主 Agent | **[#79](https://github.com/soxbot/soxbot-core/issues/79)** | 分支已删；合并 **faee3da**（--no-ff）；+27 测试（shell-tui）/ 覆盖率 95.61%；粒度例外未动用（单会话完成） | `shell-tui` | 粒度例外：>1 次 coder 会话；理由=7 态机 / 流式渲染 / 排队提示 / 用量一行共用同一渲染循环；是否在波次内再拆=否 |
 | T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | 审批闭环 | — |
 | T9 | CLI 面与 `--init` | T2, T7, T8 | blocked | 主 Agent | 主 Agent | 待建（波次 3） | — | `cli` crate | 粒度例外：>1 次 coder 会话；理由=CLI 面与 `--init` 幂等向导共用同一入口；是否在波次内再拆=否 |
 | T12 | ★ agent 执行循环与 Run 状态机 | T4, T5, T6 | blocked | 主 Agent | test-acceptor | 待建（波次 3） | — | `core/agent` | critical: true；粒度例外：>1 次 coder 会话；理由=装配→provider→工具→迭代→交付的单循环，拆开无法独立验证；是否在波次内再拆=否 |
