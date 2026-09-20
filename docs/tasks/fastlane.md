@@ -50,3 +50,4 @@
 > 两者都**由全量回放当场捕获**——说明「先跑全量再谈完成」是有效的，也说明
 > 轻轨的"受影响门禁"集合（`locale-robust, ci-check`）**不包含**全量负例回放，
 > 故本 Issue 另外手工跑了双 locale 全量（166/0/0）。
+| 2026-09-20 | 3c49095…8df59ee | T2（#74）runtime 9 模块（paths/error/config/lock/lifecycle/server/dispatch/queue/logging）+76 单测+覆盖率 95.54% | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
