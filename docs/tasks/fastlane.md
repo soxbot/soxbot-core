@@ -54,3 +54,4 @@
 | 2026-09-20 | b8ee0d0…30170d2（合并 75b2872） | T3（#75）core/session 5 模块（model/error/journal/store/migrate）+61 单测+覆盖率 95.89%；E5/E7/迁移三态/撕裂尾全覆盖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | 3162639（合并 6ad8393） | T4（#76）core/prompt 4 模块（mod/builtin/discovery/assembly）+19 测试；六层装配/发现规则表写死/黄金前缀快照/能力变体 byte-identical | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | ade62fc（合并 a166926） | T5（#77）core/provider 5 模块（mod/config/error/capability/client）+39 测试；R13 fail-closed/能力校验双轨/SSE 双 api mock 全链路；新增外部依赖 ureq =3.4.2 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
+| 2026-09-20 | 2cdeaf2 | T6（#78）core/tools 8 文件（mod/sandbox/approval/error/fs_tools/search_tools/bash_tool/registry）+60 测试；路径沙箱/审批双策略/fnmatch 引擎/§4.6 声明测试；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
