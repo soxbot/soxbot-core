@@ -87,7 +87,7 @@ flowchart LR
 | T8 | 审批（交互 + 非交互 `-a`） | T6, T7 | **done** | 主 Agent | 主 Agent | **[#80](https://github.com/soxbot/soxbot-core/issues/80)** | 分支已删；合并 **2b2b3db**（--no-ff）；+10 测试；真机 y/a/n → T13；CLI flag 接线 → T9 | 审批闭环 | — |
 | T9 | CLI 面与 `--init` | T2, T7, T8 | **done** | 主 Agent | 主 Agent | **[#81](https://github.com/soxbot/soxbot-core/issues/81)** | 分支已删；合并 **8555fab**（--no-ff）；+17 测试（cli）/ 覆盖率 95.11%；白名单 7→8 边（cli→shell-tui）；真机 TUI 走查 → T13；粒度例外未动用 | `cli` crate | 粒度例外：>1 次 coder 会话；理由=CLI 面与 `--init` 幂等向导共用同一入口；是否在波次内再拆=否 |
 | T12 | ★ agent 执行循环与 Run 状态机 | T4, T5, T6 | **done** | 主 Agent | test-acceptor | **[#82](https://github.com/soxbot/soxbot-core/issues/82)** | 分支已删；合并 **68710b8**（--no-ff）；+23 测试（core 188）/ 覆盖率 95.30%；粒度例外未动用；验收角色按业主轻轨裁定自验（test-acceptor 未动用） | `core/agent` | critical: true；粒度例外：>1 次 coder 会话；理由=装配→provider→工具→迭代→交付的单循环，拆开无法独立验证；是否在波次内再拆=否 |
-| T10 | 最小交付契约（成功 + 失败） | T12 | **done** | 主 Agent | 主 Agent | **[#83](https://github.com/soxbot/soxbot-core/issues/83)** | 分支已删；合并见 fastlane；+11 测试（工作区 363）/ 覆盖率 95.19%；-p 真执行全通 | 交付输出 | critical: true |
+| T10 | 最小交付契约（成功 + 失败） | T12 | **done** | 主 Agent | 主 Agent | **[#83](https://github.com/soxbot/soxbot-core/issues/83)** | 分支已删；合并 **bc3e92d**（--no-ff）；+11 测试（工作区 363）/ 覆盖率 95.19%；-p 真执行全通 | 交付输出 | critical: true |
 | T11 | 门禁落地（§4.11 规格） | 贯穿 | in_progress | 主 Agent | 主 Agent | #4（骨架，已闭）；**完整门禁 → 波次 4 子 Issue** | — | `tests/` + 脚本 | 贯穿（gating T13）；粒度例外：>1 次 coder 会话；理由=门禁 harness 五类脚本与报告共用同一测量规格；是否在波次内再拆=否 |
 | T13 | 端到端验收（独立执行） | T1–T12 | blocked | test-acceptor | 业主 | 待建（波次 4） | — | 验收报告 + README | critical: true |
 | T14 | 门禁证据落文档：SP1/SP5 的实测结论与测量方法写入对应 ADR / docs（`adr-012` 决策 1 要求） | T11 | blocked | 主 Agent | issue-reviewer | 待建（波次 4） | — | 证据段落 | — |
