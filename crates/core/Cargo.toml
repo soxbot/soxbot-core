@@ -17,6 +17,8 @@ rusqlite = { version = "=0.40.2", features = ["bundled"] }
 serde = { version = "=1", features = ["derive"] }
 serde_json = "=1.0.151"
 uuid = { version = "=1.26.1", features = ["v4"] }
+# T5（Issue #77）：同步 HTTP 客户端（core 不引 tokio）；rustls 免 openssl；json feature 供 send_json；SSE 手解析
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "json"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

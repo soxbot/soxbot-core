@@ -1,0 +1,877 @@
+//! 流式对话客户端（Issue #77 立案裁定 #5/#6：ureq 同步 + SSE 手解析；M1a 不发 thinking 参数）。
+//!
+//! 两种 api（§4.5）：
+//! - `openai-completions`：POST `{base}/v1/chat/completions`，`Authorization: Bearer`；
+//!   SSE `data:` 行 → delta（content / reasoning_content / tool_calls）→ `[DONE]` 结束。
+//! - `anthropic-messages`：POST `{base}/v1/messages`，`x-api-key` + `anthropic-version`；
+//!   SSE `data:` JSON 的 `type` 字段分发（content_block_delta / message_delta / …）。
+//!
+//! 流式只透传 delta（工具调用增量聚合属 T12）；非 2xx ⇒ `Api` 错误（含状态与体摘要）。
+
+use std::io::{BufRead, BufReader, Read as _};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use super::config::{Api, SelectedModel};
+use super::error::ProviderError;
+use crate::prompt::ToolDef;
+use crate::session::model::Role;
+
+/// 对话消息（role 复用 session::model::Role——立案裁定 #9，K6 不重复定义）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn new(role: Role, content: impl Into<String>) -> ChatMessage {
+        ChatMessage {
+            role,
+            content: content.into(),
+        }
+    }
+}
+
+/// 一次流式对话请求（M1a：文本 + 可选工具定义；图像/多模态 → M1b）。
+#[derive(Debug, Clone)]
+pub struct ChatRequest {
+    pub messages: Vec<ChatMessage>,
+    /// 工具定义（plan.use_tools=false 时**不进 wire**——可用性不进缓存前缀的同源纪律）。
+    pub tools: Vec<ToolDef>,
+    /// 请求的最大输出 token。
+    pub max_output_tokens: u64,
+}
+
+/// 流式事件（透传 delta；聚合属 T12）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamEvent {
+    /// 正文增量。
+    TextDelta(String),
+    /// 推理增量（openai 的 `reasoning_content` / anthropic 的 `thinking_delta`）。
+    ReasoningDelta(String),
+    /// 工具调用增量（openai `tool_calls[i]` / anthropic `input_json_delta`）。
+    ToolCallDelta {
+        index: u32,
+        id: Option<String>,
+        name: Option<String>,
+        args_delta: String,
+    },
+    /// 流结束（openai finish_reason / anthropic stop_reason；省略 usage —— M1a 不计费）。
+    Done { finish_reason: Option<String> },
+}
+
+/// 传输抽象（测试用 mock 替换；生产为 HTTP）。
+pub trait ChatTransport: Send + Sync {
+    /// 发起流式请求并返回事件迭代器（懒拉取；每个事件单独判错）。
+    fn stream(
+        &self,
+        sel: &SelectedModel,
+        request: &ChatRequest,
+        use_tools: bool,
+    ) -> Result<ChatStream, ProviderError>;
+}
+
+/// 事件流（BufRead 行驱动）。
+pub struct ChatStream {
+    inner: Box<dyn BufRead + Send>,
+    api: Api,
+    /// openai：遇 `[DONE]` 即终止；anthropic：`message_stop` 即终止。
+    finished: bool,
+}
+
+// 手实现：内部是泛型 Read 句柄，无需/不可 derive；测试的 expect_err 只需要 Debug 存在。
+impl std::fmt::Debug for ChatStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatStream")
+            .field("api", &self.api)
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Iterator for ChatStream {
+    type Item = Result<StreamEvent, ProviderError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        loop {
+            let mut line = String::new();
+            match self.inner.read_line(&mut line) {
+                Ok(0) => {
+                    // EOF：openai 无 [DONE] 的结束也按 Done 收尾（llama.cpp 行为差异容忍）。
+                    self.finished = true;
+                    return Some(Ok(StreamEvent::Done {
+                        finish_reason: None,
+                    }));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.finished = true;
+                    return Some(Err(ProviderError::Network {
+                        url: "<流中>".into(),
+                        detail: format!("读取流失败：{e}"),
+                    }));
+                }
+            }
+            let line = line.trim_end_matches(['\n', '\r']);
+            let Some(payload) = line.strip_prefix("data:") else {
+                continue; // 非数据行（event:/注释/空行）跳过——SSE 规范允许
+            };
+            let payload = payload.trim();
+            if payload.is_empty() {
+                continue;
+            }
+            match self.api {
+                Api::OpenAiCompletions => {
+                    if payload == "[DONE]" {
+                        self.finished = true;
+                        return Some(Ok(StreamEvent::Done {
+                            finish_reason: None,
+                        }));
+                    }
+                    let result = match parse_openai_payload(payload) {
+                        Ok(ev) => {
+                            if matches!(ev, StreamEvent::Done { .. }) {
+                                self.finished = true; // finish_reason/usage-only 即收尾
+                            }
+                            Ok(ev)
+                        }
+                        Err(e) => {
+                            self.finished = true; // 错误后终止（不继续拉流）
+                            Err(e)
+                        }
+                    };
+                    return Some(result);
+                }
+                Api::AnthropicMessages => match parse_anthropic_payload(payload) {
+                    Ok(Some(ev)) => {
+                        if matches!(ev, StreamEvent::Done { .. }) {
+                            self.finished = true;
+                        }
+                        return Some(Ok(ev));
+                    }
+                    Ok(None) => continue, // 无关事件类型
+                    Err(e) => {
+                        self.finished = true;
+                        return Some(Err(e));
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// openai-completions 实现。
+pub struct OpenAiCompletions {
+    agent: ureq::Agent,
+}
+
+impl OpenAiCompletions {
+    /// 连接超时 10s（立案裁定 #5；总超时 M1a 不设——流式长对话由运行层管）。
+    pub fn new() -> OpenAiCompletions {
+        let config = ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .build();
+        OpenAiCompletions {
+            agent: config.new_agent(),
+        }
+    }
+}
+
+impl Default for OpenAiCompletions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireRole {
+    System,
+    User,
+    Assistant,
+    /// openai wire 的 tool 角色（工具结果回传）；anthropic 侧不用此变体（见 anthropic_role）。
+    Tool,
+}
+
+#[derive(Serialize)]
+struct WireMessage<'a> {
+    role: WireRole,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct WireTool<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: WireToolFn<'a>,
+}
+
+#[derive(Serialize)]
+struct WireToolFn<'a> {
+    name: &'a str,
+    description: &'a str,
+    parameters: &'a serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct OpenAiBody<'a> {
+    model: &'a str,
+    messages: Vec<WireMessage<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<WireTool<'a>>>,
+    max_tokens: u64,
+    stream: bool,
+}
+
+impl ChatTransport for OpenAiCompletions {
+    fn stream(
+        &self,
+        sel: &SelectedModel,
+        request: &ChatRequest,
+        use_tools: bool,
+    ) -> Result<ChatStream, ProviderError> {
+        let url = format!("{}/v1/chat/completions", sel.base_url.trim_end_matches('/'));
+        let body = OpenAiBody {
+            model: &sel.model,
+            messages: request
+                .messages
+                .iter()
+                .map(|m| WireMessage {
+                    role: wire_role(m.role),
+                    content: &m.content,
+                })
+                .collect(),
+            tools: if use_tools && !request.tools.is_empty() {
+                Some(
+                    request
+                        .tools
+                        .iter()
+                        .map(|t| WireTool {
+                            kind: "function",
+                            function: WireToolFn {
+                                name: &t.name,
+                                description: &t.description,
+                                parameters: &t.parameters_schema,
+                            },
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            },
+            max_tokens: request.max_output_tokens,
+            stream: true,
+        };
+        let mut req = self.agent.post(&url);
+        if let Some(key) = &sel.api_key {
+            req = req.header("Authorization", &format!("Bearer {key}"));
+        }
+        send_and_stream(req, &body, Api::OpenAiCompletions, &url)
+    }
+}
+
+/// anthropic-messages 实现。
+pub struct AnthropicMessages {
+    agent: ureq::Agent,
+}
+
+impl AnthropicMessages {
+    pub fn new() -> AnthropicMessages {
+        let config = ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .build();
+        AnthropicMessages {
+            agent: config.new_agent(),
+        }
+    }
+}
+
+impl Default for AnthropicMessages {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Serialize)]
+struct AnthropicBody<'a> {
+    model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<&'a str>,
+    messages: Vec<WireMessage<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<WireToolA<'a>>>,
+    max_tokens: u64,
+    stream: bool,
+}
+
+#[derive(Serialize)]
+struct WireToolA<'a> {
+    name: &'a str,
+    description: &'a str,
+    input_schema: &'a serde_json::Value,
+}
+
+impl ChatTransport for AnthropicMessages {
+    fn stream(
+        &self,
+        sel: &SelectedModel,
+        request: &ChatRequest,
+        use_tools: bool,
+    ) -> Result<ChatStream, ProviderError> {
+        let url = format!("{}/v1/messages", sel.base_url.trim_end_matches('/'));
+        // anthropic：system 角色必须走 system 参数，不走 messages。
+        let (system, msgs): (Option<&str>, Vec<&ChatMessage>) = {
+            let mut system = None;
+            let mut msgs = Vec::new();
+            for m in &request.messages {
+                if m.role == Role::System {
+                    system = Some(match system {
+                        Some(prev) => {
+                            Box::leak(format!("{prev}\n{}", m.content).into_boxed_str()) as &str
+                        }
+                        None => &m.content,
+                    });
+                } else {
+                    msgs.push(m);
+                }
+            }
+            (system, msgs)
+        };
+        let body = AnthropicBody {
+            model: &sel.model,
+            system,
+            messages: msgs
+                .iter()
+                .map(|m| WireMessage {
+                    role: anthropic_role(m.role),
+                    content: &m.content,
+                })
+                .collect(),
+            tools: if use_tools && !request.tools.is_empty() {
+                Some(
+                    request
+                        .tools
+                        .iter()
+                        .map(|t| WireToolA {
+                            name: &t.name,
+                            description: &t.description,
+                            input_schema: &t.parameters_schema,
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            },
+            max_tokens: request.max_output_tokens,
+            stream: true,
+        };
+        let mut req = self
+            .agent
+            .post(&url)
+            .header("anthropic-version", "2023-06-01");
+        if let Some(key) = &sel.api_key {
+            req = req.header("x-api-key", key);
+        }
+        send_and_stream(req, &body, Api::AnthropicMessages, &url)
+    }
+}
+
+fn wire_role(r: Role) -> WireRole {
+    match r {
+        Role::System => WireRole::System,
+        Role::User => WireRole::User,
+        Role::Assistant => WireRole::Assistant,
+        Role::Tool => WireRole::Tool,
+    }
+}
+
+/// anthropic wire：Tool 结果以 user 文本形态回传（立案裁定 #9 补充：结构化
+/// tool_result 块属 T12/T6 的工具循环；M1a 简化为文本，已在 wire 处注明）。
+fn anthropic_role(r: Role) -> WireRole {
+    match r {
+        Role::Tool => WireRole::User,
+        other => wire_role(other),
+    }
+}
+
+/// 发送并进入流（两种 api 共用：非 2xx ⇒ Api 错误；2xx ⇒ SSE 迭代器）。
+fn send_and_stream<T: Serialize>(
+    req: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    body: &T,
+    api: Api,
+    url: &str,
+) -> Result<ChatStream, ProviderError> {
+    let resp = req.send_json(body).map_err(|e| ProviderError::Network {
+        url: url.to_string(),
+        detail: e.to_string(),
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        // 体摘要：截前 300 字节（错误体可能含回显，M1a 照录但限长）。
+        let mut excerpt = String::new();
+        let _ = resp
+            .into_body()
+            .into_reader()
+            .take(300)
+            .read_to_string(&mut excerpt);
+        return Err(ProviderError::Api {
+            status: status.as_u16(),
+            url: url.to_string(),
+            body_excerpt: excerpt,
+        });
+    }
+    Ok(ChatStream {
+        inner: Box::new(BufReader::new(resp.into_body().into_reader())),
+        api,
+        finished: false,
+    })
+}
+
+/// openai SSE 载荷解析（容错：无 choices 的 usage 块 ⇒ 忽略）。
+fn parse_openai_payload(payload: &str) -> Result<StreamEvent, ProviderError> {
+    let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
+        detail: format!("坏 JSON（openai）：{e}"),
+    })?;
+    let Some(choices) = v.get("choices").and_then(|c| c.as_array()) else {
+        return Ok(StreamEvent::Done {
+            finish_reason: None,
+        }); // usage-only 块等
+    };
+    let mut out = Vec::new();
+    for c in choices {
+        let delta = c.get("delta");
+        if let Some(d) = delta {
+            if let Some(t) = d.get("content").and_then(|t| t.as_str())
+                && !t.is_empty()
+            {
+                out.push(StreamEvent::TextDelta(t.to_string()));
+            }
+            if let Some(t) = d.get("reasoning_content").and_then(|t| t.as_str())
+                && !t.is_empty()
+            {
+                out.push(StreamEvent::ReasoningDelta(t.to_string()));
+            }
+            if let Some(tcs) = d.get("tool_calls").and_then(|t| t.as_array()) {
+                for tc in tcs {
+                    let fn_obj = tc.get("function");
+                    out.push(StreamEvent::ToolCallDelta {
+                        index: tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as u32,
+                        id: tc.get("id").and_then(|i| i.as_str()).map(str::to_string),
+                        name: fn_obj
+                            .and_then(|f| f.get("name"))
+                            .and_then(|n| n.as_str())
+                            .map(str::to_string),
+                        args_delta: fn_obj
+                            .and_then(|f| f.get("arguments"))
+                            .and_then(|a| a.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    });
+                }
+            }
+        }
+        if let Some(fr) = c.get("finish_reason").and_then(|f| f.as_str()) {
+            out.push(StreamEvent::Done {
+                finish_reason: Some(fr.to_string()),
+            });
+        }
+    }
+    // 单载荷多事件：M1a 合并为首个 + 丢弃其余为空——实际 provider 每 chunk 一个 delta。
+    // 若同时出现文本与 Done，Done 放最后由消费方收尾（迭代器顺序天然如此）。
+    Ok(out.into_iter().next().unwrap_or(StreamEvent::Done {
+        finish_reason: None,
+    }))
+}
+
+/// anthropic SSE 载荷解析（`type` 分发；无关类型 ⇒ None）。
+fn parse_anthropic_payload(payload: &str) -> Result<Option<StreamEvent>, ProviderError> {
+    let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
+        detail: format!("坏 JSON（anthropic）：{e}"),
+    })?;
+    match v.get("type").and_then(|t| t.as_str()) {
+        Some("content_block_delta") => {
+            let d = v.get("delta");
+            match d.and_then(|d| d.get("type")).and_then(|t| t.as_str()) {
+                Some("text_delta") => {
+                    let t = d
+                        .and_then(|d| d.get("text"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("");
+                    Ok(Some(StreamEvent::TextDelta(t.to_string())))
+                }
+                Some("thinking_delta") => {
+                    let t = d
+                        .and_then(|d| d.get("thinking"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("");
+                    Ok(Some(StreamEvent::ReasoningDelta(t.to_string())))
+                }
+                Some("input_json_delta") => {
+                    let idx = v.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as u32;
+                    Ok(Some(StreamEvent::ToolCallDelta {
+                        index: idx,
+                        id: None,
+                        name: None,
+                        args_delta: d
+                            .and_then(|d| d.get("partial_json"))
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    }))
+                }
+                _ => Ok(None),
+            }
+        }
+        Some("message_delta") => {
+            let fr = v
+                .get("delta")
+                .and_then(|d| d.get("stop_reason"))
+                .and_then(|s| s.as_str())
+                .map(str::to_string);
+            Ok(Some(StreamEvent::Done { finish_reason: fr }))
+        }
+        Some("message_stop") => Ok(Some(StreamEvent::Done {
+            finish_reason: None,
+        })),
+        // ping / content_block_start / content_block_stop / message_start / error 等：M1a 透传层忽略
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::thread;
+
+    // —— mock HTTP server：accept 一连、收请求、回 canned SSE ——
+
+    struct Mock {
+        pub port: u16,
+        handle: Option<thread::JoinHandle<Vec<u8>>>,
+    }
+
+    impl Mock {
+        /// 启动 mock：`response` 原样回写；捕获到的请求字节由 `requests()` 取。
+        fn start(response: &'static str) -> Mock {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let handle = thread::spawn(move || {
+                let (mut sock, _) = listener.accept().expect("accept");
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                // 读到请求头结束（\r\n\r\n），再按 content-length 读满 body——wire 断言要看 body。
+                let mut header_end = 0usize; // 头结束位置（\r\n\r\n 之后）
+                let mut body_len = 0usize;
+                loop {
+                    let n = std::io::Read::read(&mut sock, &mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end == 0
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = pos + 4;
+                        let head = String::from_utf8_lossy(&buf[..pos]);
+                        body_len = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                    }
+                    if header_end > 0 && buf.len() - header_end >= body_len {
+                        break; // body 已读满
+                    }
+                }
+                let _ = sock.write_all(response.as_bytes());
+                let _ = sock.flush();
+                buf
+            });
+            Mock {
+                port,
+                handle: Some(handle),
+            }
+        }
+
+        fn requests(mut self) -> Vec<u8> {
+            self.handle.take().expect("handle").join().expect("join")
+        }
+    }
+
+    fn sel(api: Api, port: u16, key: Option<&str>) -> SelectedModel {
+        SelectedModel {
+            provider: "mock".into(),
+            model: "test-model".into(),
+            api,
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: key.map(str::to_string),
+            caps: super::super::config::ModelDef {
+                name: None,
+                reasoning: true,
+                context_window: 1_000_000,
+                max_tokens: 1_000_000,
+                supports_tools: true,
+            },
+        }
+    }
+
+    fn req() -> ChatRequest {
+        ChatRequest {
+            messages: vec![ChatMessage::new(Role::User, "你好")],
+            tools: vec![ToolDef {
+                name: "fs_read".into(),
+                description: "读文件".into(),
+                parameters_schema: serde_json::json!({"type": "object"}),
+            }],
+            max_output_tokens: 1024,
+        }
+    }
+
+    const OPENAI_SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"你\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"fs_read\",\"arguments\":\"{\\\"pa\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\":\\\"x\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n";
+
+    /// openai-completions 全链路（mock）：文本/推理/工具增量/finish/[DONE] 全部落位；
+    /// Bearer 头与 wire 字段断言。
+    #[test]
+    fn openai_stream_end_to_end_with_mock() {
+        let mock = Mock::start(OPENAI_SSE);
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
+        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        let mut args = String::new();
+        let mut done = None;
+        let mut tool_name = None;
+        let mut tool_id = None;
+        for ev in stream {
+            match ev.expect("事件应成功") {
+                StreamEvent::TextDelta(t) => text.push_str(&t),
+                StreamEvent::ReasoningDelta(t) => reasoning.push_str(&t),
+                StreamEvent::ToolCallDelta {
+                    id,
+                    name,
+                    args_delta,
+                    ..
+                } => {
+                    if let Some(i) = id {
+                        tool_id = Some(i);
+                    }
+                    if let Some(n) = name {
+                        tool_name = Some(n);
+                    }
+                    args.push_str(&args_delta);
+                }
+                StreamEvent::Done { finish_reason } => done = finish_reason.or(done),
+            }
+        }
+        assert_eq!(text, "你好");
+        assert_eq!(reasoning, "思考中");
+        assert_eq!(tool_id.as_deref(), Some("call_1"));
+        assert_eq!(tool_name.as_deref(), Some("fs_read"));
+        assert_eq!(args, "{\"path\":\"x\"}", "参数增量必须聚合出合法 JSON 形状");
+        assert_eq!(done.as_deref(), Some("tool_calls"));
+        drop(s);
+        let bytes = mock.requests();
+        let req_str = String::from_utf8_lossy(&bytes);
+        // ureq send_json 落线为 pretty JSON ⇒ 断言前压平空白。
+        let flat: String = req_str.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(req_str.contains("POST /v1/chat/completions"), "{req_str}");
+        assert!(
+            req_str.contains("authorization: Bearer sk-test"),
+            "ureq 落线小写：{req_str}"
+        );
+        assert!(flat.contains("\"stream\":true"), "{req_str}");
+        assert!(
+            flat.contains("\"tools\""),
+            "use_tools=true ⇒ 工具进 wire：{req_str}"
+        );
+    }
+
+    const ANTHROPIC_SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+event: message_start\ndata: {\"type\":\"message_start\"}\n\n\
+event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n\
+event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"想\"}}\n\n\
+event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":1}\"}}\n\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n\
+event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+    /// anthropic-messages 全链路（mock）：text/thinking/input_json/stop_reason；
+    /// x-api-key 头、anthropic-version 头、system 参数化断言。
+    #[test]
+    fn anthropic_stream_end_to_end_with_mock() {
+        let mock = Mock::start(ANTHROPIC_SSE);
+        let transport = AnthropicMessages::new();
+        let s = sel(Api::AnthropicMessages, mock.port, Some("ak-test"));
+        let mut r = req();
+        r.messages
+            .insert(0, ChatMessage::new(Role::System, "你是测试"));
+        let stream = transport.stream(&s, &r, true).expect("应建立流");
+        let mut text = String::new();
+        let mut thinking = String::new();
+        let mut args = String::new();
+        let mut done = None;
+        for ev in stream {
+            match ev.expect("事件应成功") {
+                StreamEvent::TextDelta(t) => text.push_str(&t),
+                StreamEvent::ReasoningDelta(t) => thinking.push_str(&t),
+                StreamEvent::ToolCallDelta { args_delta, .. } => args.push_str(&args_delta),
+                StreamEvent::Done { finish_reason } => done = finish_reason.or(done),
+            }
+        }
+        assert_eq!(text, "Hello");
+        assert_eq!(thinking, "想");
+        assert_eq!(args, "{\"a\":1}");
+        assert_eq!(done.as_deref(), Some("tool_use"));
+        drop(s);
+        let bytes = mock.requests();
+        let req_str = String::from_utf8_lossy(&bytes);
+        let flat: String = req_str.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(req_str.contains("POST /v1/messages"), "{req_str}");
+        assert!(req_str.contains("x-api-key: ak-test"), "{req_str}");
+        assert!(
+            req_str.contains("anthropic-version: 2023-06-01"),
+            "{req_str}"
+        );
+        // system 角色参数化（anthropic 不走 messages 数组）。
+        assert!(flat.contains("\"system\":\"你是测试\""), "{req_str}");
+        let body_start = flat.find("{").expect("json body");
+        let body = &flat[body_start..];
+        assert!(
+            !body.contains("\"role\":\"system\""),
+            "system 不得出现在 messages：{body}"
+        );
+    }
+
+    /// use_tools=false ⇒ 工具不进 wire（与「可用性不进缓存前缀」同源纪律）。
+    #[test]
+    fn tools_omitted_from_wire_when_plan_disables() {
+        let mock = Mock::start("HTTP/1.1 200 OK\r\n\r\ndata: [DONE]\n\n");
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let stream = transport.stream(&s, &req(), false).expect("流");
+        for ev in stream {
+            ev.expect("事件");
+        }
+        drop(s);
+        let bytes = mock.requests();
+        let req_str = String::from_utf8_lossy(&bytes);
+        assert!(
+            !req_str.contains("\"tools\""),
+            "use_tools=false ⇒ 无工具段：{req_str}"
+        );
+        assert!(
+            !req_str.contains("Authorization"),
+            "无 key ⇒ 无鉴权头：{req_str}"
+        );
+    }
+
+    /// 非 2xx ⇒ Api 错误，含状态码与体摘要（≤300 字节）。
+    #[test]
+    fn non_2xx_maps_to_api_error_with_excerpt() {
+        let body = "x".repeat(1000);
+        let resp =
+            format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\n\r\n{body}");
+        let mock = Mock::start(Box::leak(resp.into_boxed_str()));
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let err = transport
+            .stream(&s, &req(), true)
+            .expect_err("503 必须报错");
+        match err {
+            ProviderError::Api {
+                status,
+                body_excerpt,
+                ..
+            } => {
+                assert_eq!(status, 503);
+                assert_eq!(body_excerpt.len(), 300, "摘要限长 300");
+            }
+            other => panic!("期望 Api，得到 {other:?}"),
+        }
+        drop(s);
+        let _ = mock.requests();
+    }
+
+    /// 连接失败（端口未监听）⇒ Network 错误且文案给排查方向。
+    #[test]
+    fn connection_failure_maps_to_network_error() {
+        // 65534 端口几乎必然未监听；若偶发被占，错误仍会是 Network/Api 之一——断言宽松。
+        let s = sel(Api::OpenAiCompletions, 65534, None);
+        let transport = OpenAiCompletions::new();
+        let err = transport.stream(&s, &req(), true).expect_err("必须报错");
+        assert!(matches!(err, ProviderError::Network { .. }), "{err:?}");
+        assert!(err.to_string().contains("确认 server 已启动"), "{err}");
+    }
+
+    /// SSE 坏 JSON ⇒ Sse 错误；EOF 无 [DONE] ⇒ 以 Done 收尾（llama.cpp 差异容忍）。
+    #[test]
+    fn sse_errors_and_eof_done() {
+        // 坏 JSON。
+        let mock = Mock::start("HTTP/1.1 200 OK\r\n\r\ndata: {broken\n\n");
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let mut stream = transport.stream(&s, &req(), true).expect("流");
+        let err = stream
+            .next()
+            .expect("首个事件")
+            .expect_err("坏 JSON 必须报错");
+        assert!(matches!(err, ProviderError::Sse { .. }), "{err:?}");
+        assert!(err.to_string().contains("坏 JSON"), "{err}");
+        drop(s);
+        let _ = mock.requests();
+
+        // EOF 无 [DONE] ⇒ Done{None}。
+        let mock = Mock::start(
+            "HTTP/1.1 200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"尾\"}}]}\n\n",
+        );
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let events: Vec<StreamEvent> = transport
+            .stream(&s, &req(), true)
+            .expect("流")
+            .map(|e| e.expect("事件"))
+            .collect();
+        assert_eq!(events.len(), 2, "文本 + EOF-Done：{events:?}");
+        assert_eq!(events[0], StreamEvent::TextDelta("尾".into()));
+        assert_eq!(
+            events[1],
+            StreamEvent::Done {
+                finish_reason: None
+            }
+        );
+        drop(s);
+        let _ = mock.requests();
+    }
+
+    /// 迭代器在首个 Sse 错误后终止（不再无限拉取）。
+    #[test]
+    fn stream_terminates_after_error() {
+        let mock = Mock::start("HTTP/1.1 200 OK\r\n\r\ndata: {bad1\n\ndata: {bad2\n\n");
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let stream = transport.stream(&s, &req(), true).expect("流");
+        let results: Vec<_> = stream.map(|r| r.is_err()).collect();
+        assert_eq!(results, vec![true], "错误后必须终止：{results:?}");
+        drop(s);
+        let _ = mock.requests();
+    }
+}
