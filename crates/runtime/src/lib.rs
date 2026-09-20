@@ -10,6 +10,7 @@ pub mod config;
 pub mod error;
 pub mod lifecycle;
 pub mod lock;
+pub mod logging;
 pub mod paths;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
