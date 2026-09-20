@@ -1,0 +1,389 @@
+//! 会话数据模型：元数据、消息/事件/Run 记录与 JSONL 行型。
+//!
+//! ★ 版本纪律（Epic #3 §4.10）：
+//! - 库表（`meta.schema_version`）与会话文件头（`schema_version`）各带版本号；
+//! - 新版本**必须能读 N-1**（读取路径只增不改）；破坏性变更走显式迁移（`migrate.rs`）；
+//! - 版本**新于**当前实现 ⇒ 显式报错（fail-closed，不猜测）。
+//!
+//! ★ `seq` 双轨：本文件中 `seq` 是**会话文件内**的行序号（journal 局部单调），
+//!   与 runtime `EventBus` 的**全局**事件序号（T2）**无关**——两者不得混用。
+
+use serde::{Deserialize, Serialize};
+
+/// 当前实现支持的 schema 版本（M1a 首发 = 1）。
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// 消息角色（JSONL/DB 统一小写序列化）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+    System,
+    Tool,
+}
+
+impl Role {
+    /// DB 存储用小写串（与 serde 序列化保持一致，防两套口径）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::System => "system",
+            Self::Tool => "tool",
+        }
+    }
+
+    /// 从小写串解析（DB 读取路径）；未知值报错不猜测。
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "user" => Ok(Self::User),
+            "assistant" => Ok(Self::Assistant),
+            "system" => Ok(Self::System),
+            "tool" => Ok(Self::Tool),
+            other => Err(format!(
+                "未知角色 {other:?}（合法：user/assistant/system/tool）"
+            )),
+        }
+    }
+}
+
+/// Run 状态机（Epic #3 §4.3）：`queued → running → completed|cancelled|failed`；
+/// **崩溃恢复**时 `queued|running ⇒ interrupted`（E5：Run 不自动续跑）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    Queued,
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+    Interrupted,
+}
+
+impl RunState {
+    /// DB 存储用小写串。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    /// 从小写串解析（DB 读取路径）；未知值报错不猜测。
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "queued" => Ok(Self::Queued),
+            "running" => Ok(Self::Running),
+            "completed" => Ok(Self::Completed),
+            "cancelled" => Ok(Self::Cancelled),
+            "failed" => Ok(Self::Failed),
+            "interrupted" => Ok(Self::Interrupted),
+            other => Err(format!(
+                "未知 Run 状态 {other:?}（合法：queued/running/completed/cancelled/failed/interrupted）"
+            )),
+        }
+    }
+
+    /// 是否属于「未完成」态（崩溃恢复的标记对象；E5）。
+    #[must_use]
+    pub fn is_unfinished(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
+/// 会话状态（M1a 只有 active；archived 为 schema 预留）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionStatus {
+    Active,
+    Archived,
+}
+
+impl SessionStatus {
+    /// DB 存储用小写串。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+        }
+    }
+
+    /// 从小写串解析（DB 读取路径）。
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "active" => Ok(Self::Active),
+            "archived" => Ok(Self::Archived),
+            other => Err(format!("未知会话状态 {other:?}（合法：active/archived）")),
+        }
+    }
+}
+
+/// 会话元数据（DB `sessions` 行的内存映像）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMeta {
+    /// 会话 ID（UUID v4）。
+    pub id: String,
+    /// 标题（可空串）。
+    pub title: String,
+    /// 状态。
+    pub status: SessionStatus,
+    /// 创建时间（Unix 毫秒）。
+    pub created_at_ms: i64,
+    /// 最近更新时间（Unix 毫秒）。
+    pub updated_at_ms: i64,
+    /// 已落盘消息数（`append_message` 递增）。
+    pub message_count: u64,
+}
+
+/// Run 记录（DB `runs` 行的内存映像）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRecord {
+    /// Run ID（UUID v4）。
+    pub id: String,
+    /// 所属会话 ID。
+    pub session_id: String,
+    /// 当前状态。
+    pub state: RunState,
+    /// 创建时间（Unix 毫秒）。
+    pub created_at_ms: i64,
+    /// 最近状态变更时间（Unix 毫秒）。
+    pub updated_at_ms: i64,
+}
+
+/// 消息记录（journal 行 `type=message`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageRecord {
+    /// 会话内行序号。
+    pub seq: u64,
+    /// 时间（Unix 毫秒）。
+    pub ts_ms: i64,
+    /// 角色。
+    pub role: Role,
+    /// 文本内容（M1a 纯文本；多模态走 schema 版本演进）。
+    pub text: String,
+}
+
+/// 事件记录（journal 行 `type=event`；payload 保持开放 JSON，读取路径只增不改）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventRecord {
+    /// 会话内行序号。
+    pub seq: u64,
+    /// 时间（Unix 毫秒）。
+    pub ts_ms: i64,
+    /// 事件种类（如 `tool.call.started`）。
+    pub kind: String,
+    /// 开放负载。
+    pub payload: serde_json::Value,
+}
+
+/// 会话视图（`get`/`resume` 的返回）：元数据 + 回放消息 + Run 列表。
+///
+/// ★ Run 不自动续跑：`runs` 中可能出现 `interrupted`（E5），调用方如实呈现。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionView {
+    /// 元数据。
+    pub meta: SessionMeta,
+    /// 回放的消息（按 seq 升序）。
+    pub messages: Vec<MessageRecord>,
+    /// Run 列表（按创建时间升序；含 interrupted）。
+    pub runs: Vec<RunRecord>,
+}
+
+/// 会话文件的一行（`#[serde(tag)]` 内部标签：`type` 字段判别）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum JournalLine {
+    /// 首行头（**必须**是第一行）：schema 版本 + 会话身份。
+    Header {
+        /// schema 版本。
+        schema_version: u32,
+        /// 会话 ID（须与文件名/DB 一致）。
+        session_id: String,
+        /// 创建时间（Unix 毫秒）。
+        created_at_ms: i64,
+    },
+    /// 消息。
+    Message {
+        /// 会话内行序号。
+        seq: u64,
+        /// 时间（Unix 毫秒）。
+        ts_ms: i64,
+        /// 角色。
+        role: Role,
+        /// 文本。
+        text: String,
+    },
+    /// 事件。
+    Event {
+        /// 会话内行序号。
+        seq: u64,
+        /// 时间（Unix 毫秒）。
+        ts_ms: i64,
+        /// 种类。
+        kind: String,
+        /// 开放负载。
+        payload: serde_json::Value,
+    },
+    /// Run 状态变更（历史日志；当前态以 DB 为准）。
+    RunState {
+        /// 会话内行序号。
+        seq: u64,
+        /// 时间（Unix 毫秒）。
+        ts_ms: i64,
+        /// Run ID。
+        run_id: String,
+        /// 变更后的状态。
+        state: RunState,
+    },
+}
+
+impl JournalLine {
+    /// 该行的会话内序号（Header 无序号 ⇒ `None`）。
+    #[must_use]
+    pub fn seq(&self) -> Option<u64> {
+        match self {
+            Self::Header { .. } => None,
+            Self::Message { seq, .. } | Self::Event { seq, .. } | Self::RunState { seq, .. } => {
+                Some(*seq)
+            }
+        }
+    }
+}
+
+/// Run 状态的稳定小写名集合（状态名钉住测试 + 白名单单一来源）。
+#[must_use]
+pub fn run_state_names() -> [&'static str; 6] {
+    [
+        RunState::Queued.as_str(),
+        RunState::Running.as_str(),
+        RunState::Completed.as_str(),
+        RunState::Cancelled.as_str(),
+        RunState::Failed.as_str(),
+        RunState::Interrupted.as_str(),
+    ]
+}
+
+/// 当前 Unix 毫秒时间（系统时钟早于 1970 ⇒ 0，不 panic）。
+#[must_use]
+pub fn now_ms() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_schema_version_is_one() {
+        assert_eq!(CURRENT_SCHEMA_VERSION, 1, "M1a 首发 = 1；改动必须走迁移");
+    }
+
+    #[test]
+    fn role_roundtrip_is_lowercase() {
+        for (r, s) in [
+            (Role::User, "user"),
+            (Role::Assistant, "assistant"),
+            (Role::System, "system"),
+            (Role::Tool, "tool"),
+        ] {
+            assert_eq!(r.as_str(), s);
+            assert_eq!(Role::parse(s).ok(), Some(r));
+            assert_eq!(
+                serde_json::to_string(&r).expect("序列化"),
+                format!("\"{s}\"")
+            );
+        }
+        assert!(Role::parse("bot").is_err(), "未知角色必须报错不猜测");
+    }
+
+    #[test]
+    fn run_state_roundtrip_and_unfinished_set() {
+        for (st, s) in [
+            (RunState::Queued, "queued"),
+            (RunState::Running, "running"),
+            (RunState::Completed, "completed"),
+            (RunState::Cancelled, "cancelled"),
+            (RunState::Failed, "failed"),
+            (RunState::Interrupted, "interrupted"),
+        ] {
+            assert_eq!(st.as_str(), s);
+            assert_eq!(RunState::parse(s).ok(), Some(st));
+        }
+        assert!(RunState::parse("flying").is_err());
+        assert!(RunState::Queued.is_unfinished() && RunState::Running.is_unfinished());
+        for done in [
+            RunState::Completed,
+            RunState::Cancelled,
+            RunState::Failed,
+            RunState::Interrupted,
+        ] {
+            assert!(!done.is_unfinished(), "{done:?} 是终态");
+        }
+    }
+
+    #[test]
+    fn session_status_roundtrip() {
+        assert_eq!(SessionStatus::Active.as_str(), "active");
+        assert_eq!(
+            SessionStatus::parse("archived").ok(),
+            Some(SessionStatus::Archived)
+        );
+        assert!(SessionStatus::parse("frozen").is_err());
+    }
+
+    #[test]
+    fn journal_line_tagged_roundtrip() {
+        let line = JournalLine::Message {
+            seq: 7,
+            ts_ms: 1234,
+            role: Role::User,
+            text: "你好".into(),
+        };
+        let json = serde_json::to_string(&line).expect("序列化");
+        assert!(
+            json.contains("\"type\":\"message\""),
+            "内部标签必须是 type 字段：{json}"
+        );
+        let back: JournalLine = serde_json::from_str(&json).expect("反序列化必须还原同型行");
+        assert_eq!(back, line);
+        assert_eq!(back.seq(), Some(7));
+        assert_eq!(
+            JournalLine::Header {
+                schema_version: 1,
+                session_id: "s".into(),
+                created_at_ms: 0
+            }
+            .seq(),
+            None
+        );
+    }
+
+    #[test]
+    fn unknown_line_type_is_rejected() {
+        let json = r#"{"type":"quantum","seq":1,"ts_ms":0}"#;
+        let err = serde_json::from_str::<JournalLine>(json).unwrap_err();
+        assert!(err.to_string().contains("unknown variant") || err.to_string().contains("quantum"));
+    }
+
+    #[test]
+    fn now_ms_is_monotonic_enough() {
+        let a = now_ms();
+        let b = now_ms();
+        assert!(b >= a, "时间必须单调不减：{a} -> {b}");
+        assert!(a > 1_700_000_000_000, "应当是合理的当代时间戳：{a}");
+    }
+}

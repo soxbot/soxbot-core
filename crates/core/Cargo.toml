@@ -13,3 +13,10 @@ workspace = true
 
 [dependencies]
 soxbot-host = { path = "../host" }
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
+serde = { version = "=1", features = ["derive"] }
+serde_json = "=1.0.151"
+uuid = { version = "=1.26.1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

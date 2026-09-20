@@ -1,7 +1,29 @@
-//! `core::session`：会话与上下文（持久化 / 恢复 / 指令分层装配的宿主）。
+//! `core::session`：会话存储层（SQLite 索引 + JSONL 会话文件，T3 / Epic #3 §4.10）。
 //!
-//! 骨架占位：实现属 T3（Epic #3 §6.1）。
-#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
+//! 结构：
+//! - [`model`]：数据模型与 JSONL 行型（`CURRENT_SCHEMA_VERSION`）；
+//! - [`error`]：`SessionError`（可操作文案）；
+//! - [`journal`]：会话文件（append-only，撕裂尾修复）；
+//! - [`store`]：`SessionStore`（WAL 索引 / create/list/get/resume/latest / Run 状态机 / E5 recover）；
+//! - [`migrate`]：schema 版本检测、备份、迁移、回滚记录。
+//!
+//! 语义锚点：**E5** 崩溃恢复（Run 不自动续跑，interrupted 可见）；**E7** 落盘时机
+//! （增量 append + `flush_for_drain`）。
+
+pub mod error;
+pub mod journal;
+pub mod migrate;
+pub mod model;
+pub mod store;
+
+pub use error::SessionError;
+pub use journal::SessionJournal;
+pub use migrate::MigrationStep;
+pub use model::{
+    CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageRecord, Role, RunRecord, RunState,
+    SessionMeta, SessionStatus, SessionView, run_state_names,
+};
+pub use store::SessionStore;
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "session";
@@ -14,5 +36,22 @@ mod tests {
     #[test]
     fn tc_ac1_2_module_name() {
         assert_eq!(NAME, "session");
+    }
+
+    /// 版本常量与再导出一致（防两处定义漂移）。
+    #[test]
+    fn reexports_are_stable() {
+        assert_eq!(CURRENT_SCHEMA_VERSION, 1);
+        assert_eq!(
+            run_state_names(),
+            [
+                "queued",
+                "running",
+                "completed",
+                "cancelled",
+                "failed",
+                "interrupted"
+            ]
+        );
     }
 }
