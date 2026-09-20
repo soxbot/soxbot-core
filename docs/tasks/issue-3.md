@@ -78,7 +78,7 @@ flowchart LR
 | T0a | workspace 与 crate 骨架 + 门禁基础设施 | — | done | 主 Agent | 主 Agent（已闭：S6 由 #4 承载，评级 A） | **[#4](https://github.com/soxbot/soxbot-core/issues/4)** | — | 可编译 workspace + 门禁脚本 | critical: true |
 | T0b | ★ 会话状态内存模型 ADR | T0a | done | 主 Agent | 独立评审（业主 / 第二方） | **[#6](https://github.com/soxbot/soxbot-core/issues/6)** | — | 新 ADR + 原型证据 | critical: true |
 | T1 | 协议：IDL + 帧编解码 + 版本协商 + conformance | T0a | **done** | 主 Agent | 主 Agent | **[#67](https://github.com/soxbot/soxbot-core/issues/67)** | squash `74f53e2`（PR #68，S6 B/89 / S7 APPROVE） | `protocol` crate + C-1~C-6 + 固定日期 nightly 的安装与版本记录（**仅覆盖率门禁**使用） | 粒度例外：>1 次 coder 会话；理由=协议 / 编解码 / conformance 与版本协商三块同源耦合；是否在波次内再拆=否 |
-| T2 | Runtime：生命周期、单实例、**IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）**、stale 判定、attach 重试、日志、恢复语义 | T1 | **done** | 主 Agent | 主 Agent | **[#74](https://github.com/soxbot/soxbot-core/issues/74)** | 分支 `feat/74-runtime-lifecycle-ipc-queue`；9 模块 / 76 单测 / 覆盖率 95.54% | `runtime` crate | 粒度例外：>1 次 coder 会话；理由=生命周期与单实例、IPC 事件分发、会话级队列与全局信号量三块强耦合；是否在波次内再拆=否 |
+| T2 | Runtime：生命周期、单实例、**IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）**、stale 判定、attach 重试、日志、恢复语义 | T1 | **done** | 主 Agent | 主 Agent | **[#74](https://github.com/soxbot/soxbot-core/issues/74)** | 分支已删；合并 **`3896225`**（--no-ff）；9 模块 / 76 单测 / 覆盖率 95.54% | `runtime` crate | 粒度例外：>1 次 coder 会话；理由=生命周期与单实例、IPC 事件分发、会话级队列与全局信号量三块强耦合；是否在波次内再拆=否 |
 | T3 | 会话：SQLite+JSONL、schema 版本与迁移 | T0a, T0b | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/session` | critical: true |
 | T4 | 指令装配 + 发现规则 + `/view-prompt` | T3 | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/prompt` | critical: true |
 | T5 | Provider（云 + 本地 llama.cpp） | T0a | blocked | 主 Agent | 主 Agent | 待建（波次 2） | — | `core/provider` | — |
