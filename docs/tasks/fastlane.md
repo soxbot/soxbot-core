@@ -59,4 +59,4 @@
 | 2026-09-20 | 0a68087（合并 2b2b3db） | T8（#80）core/tools/approval 扩展（InteractiveGate/ApprovalMode/LedgerGate/ApprovalStack）+ shell-tui/approval（提示渲染/键位）+10 测试；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | c5a1ed5（合并 8555fab） | T9（#81）cli 5 文件（args/init/bootstrap/lib/main）+17 测试；init 幂等/白名单 7→8 边（cli→shell-tui）/runtime 子命令接 T2/诚实 exit 3；零新外部依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | c0144d1（合并 68710b8） | T12（#82）client.rs wire 补全 + agent 4 文件（events/report/run/mod）+23 测试；聚合器/双 api 工具轮 wire/取消级联/用量事件；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
-| 2026-09-20 | bc3e92d（合并 bc3e92d） | T10（#83）agent/contract + runtime/run + cli 接线 +11 测试；契约 3 项/失败交付/-p 真执行；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
+| 2026-09-20 | 2b8ec76（合并 bc3e92d） | T10（#83）agent/contract + runtime/run + cli 接线 +11 测试；契约 3 项/失败交付/-p 真执行；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
