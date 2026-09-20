@@ -1,10 +1,25 @@
-//! `core::agent`：agent 执行循环与 Run 状态机。
+//! `core::agent`：agent 执行循环与 Run 状态机（T12，Epic #3 §4.4/§4.9）。
 //!
-//! 骨架占位：实现属 T12（Epic #3 §6.1）。
-#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
+//! 循环：发送 → 流式透传 + 工具调用聚合（provider 层 `ToolCallAccumulator`）→
+//! `finish_reason` 分流（stop ⇒ 完成 / tool_calls ⇒ 执行工具入史续轮 /
+//! length ⇒ 截断失败）。**工具执行错误入史不致命**（§4.9：agent 换方案）；
+//! 仅循环级故障（provider/轮次上限/取消）才 Failed/Cancelled。
+//!
+//! - Run 状态机：`Running → Succeeded | Failed | Cancelled`（AtomicBool 取消
+//!   检查点：每轮开始 + 每个工具执行前——§4.9 级联取消、已产出部分保留）；
+//! - `RunEvent` 回调流：T7 TUI 与 T10 契约消费；`Usage` 事件为 AC-12 数据源；
+//! - `RunReport`：T10 最小交付契约 3 项的原料（结论/产物/风险）。
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "agent";
+
+pub mod events;
+pub mod report;
+pub mod run;
+
+pub use events::{RunEvent, RunOutcome};
+pub use report::RunReport;
+pub use run::{AgentLoop, MAX_TOOL_ROUNDS};
 
 #[cfg(test)]
 mod tests {
@@ -14,5 +29,11 @@ mod tests {
     #[test]
     fn tc_ac1_2_module_name() {
         assert_eq!(NAME, "agent");
+    }
+
+    /// 常量口径：轮次上限 25（M1a 裁定 #3）。
+    #[test]
+    fn max_tool_rounds_is_25() {
+        assert_eq!(MAX_TOOL_ROUNDS, 25);
     }
 }

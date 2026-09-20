@@ -18,11 +18,27 @@ use super::error::ProviderError;
 use crate::prompt::ToolDef;
 use crate::session::model::Role;
 
+/// 完整工具调用请求（delta 聚合产物，T12 裁定 #1）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolCallRequest {
+    pub id: String,
+    pub name: String,
+    /// JSON 字符串（原样聚合；解析由执行方负责）。
+    pub arguments: String,
+}
+
 /// 对话消息（role 复用 session::model::Role——立案裁定 #9，K6 不重复定义）。
+///
+/// T12 扩展：`tool_call_id`（tool 结果关联）与 `tool_calls`（assistant 发起的
+/// 调用）；serde 侧仅 openai/anthropic wire 按需携带（T5 既有测试字节不变）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatMessage {
     pub role: Role,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallRequest>,
 }
 
 impl ChatMessage {
@@ -30,7 +46,84 @@ impl ChatMessage {
         ChatMessage {
             role,
             content: content.into(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
         }
+    }
+
+    /// 工具结果消息（关联调用 id）。
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> ChatMessage {
+        ChatMessage {
+            role: Role::Tool,
+            content: content.into(),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_calls: Vec::new(),
+        }
+    }
+
+    /// 带工具调用的 assistant 消息（多轮历史回放）。
+    pub fn assistant_with_calls(
+        content: impl Into<String>,
+        tool_calls: Vec<ToolCallRequest>,
+    ) -> ChatMessage {
+        ChatMessage {
+            role: Role::Assistant,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls,
+        }
+    }
+}
+
+/// 工具调用增量聚合器（T5 留白 → T12 裁定 #1）：按 index 归并碎片。
+#[derive(Debug, Default)]
+pub struct ToolCallAccumulator {
+    slots: std::collections::BTreeMap<u32, PartialToolCall>,
+}
+
+#[derive(Debug, Default)]
+struct PartialToolCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+impl ToolCallAccumulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 喂入单个流事件（非 ToolCallDelta 忽略）。
+    pub fn feed(&mut self, ev: &StreamEvent) {
+        if let StreamEvent::ToolCallDelta {
+            index,
+            id,
+            name,
+            args_delta,
+        } = ev
+        {
+            let slot = self.slots.entry(*index).or_default();
+            if let Some(id) = id {
+                slot.id = id.clone();
+            }
+            if let Some(name) = name {
+                slot.name = name.clone();
+            }
+            slot.args.push_str(args_delta);
+        }
+    }
+
+    /// 收尾：按 index 序输出完整调用（无名槽位丢弃——残缺调用不可执行）。
+    pub fn finish(self) -> Vec<ToolCallRequest> {
+        self.slots
+            .into_iter()
+            .filter(|(_, p)| !p.name.is_empty())
+            .map(|(_, p)| ToolCallRequest {
+                id: p.id,
+                name: p.name,
+                arguments: p.args,
+            })
+            .collect()
     }
 }
 
@@ -71,6 +164,44 @@ pub trait ChatTransport: Send + Sync {
         request: &ChatRequest,
         use_tools: bool,
     ) -> Result<ChatStream, ProviderError>;
+}
+
+#[cfg(test)]
+fn to_wire_openai(m: &ChatMessage) -> WireMessage<'_> {
+    WireMessage {
+        role: wire_role(m.role),
+        content: &m.content,
+        tool_call_id: m.tool_call_id.as_deref(),
+        tool_calls: if m.tool_calls.is_empty() {
+            None
+        } else {
+            Some(
+                m.tool_calls
+                    .iter()
+                    .map(|c| WireToolCall {
+                        id: &c.id,
+                        kind: "function",
+                        function: WireToolCallFn {
+                            name: &c.name,
+                            arguments: &c.arguments,
+                        },
+                    })
+                    .collect(),
+            )
+        },
+    }
+}
+
+impl ChatStream {
+    /// 测试通道：直接从 SSE 文本构造（走真实解析路径；仅 cfg(test) 可见）。
+    #[cfg(test)]
+    pub(crate) fn from_sse_text(api: Api, body: &str) -> ChatStream {
+        ChatStream {
+            inner: Box::new(BufReader::new(std::io::Cursor::new(body.to_string()))),
+            api,
+            finished: false,
+        }
+    }
 }
 
 /// 事件流（BufRead 行驱动）。
@@ -203,6 +334,25 @@ enum WireRole {
 struct WireMessage<'a> {
     role: WireRole,
     content: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<WireToolCall<'a>>>,
+}
+
+/// assistant 发起的工具调用（openai wire 正式形状，T12 裁定 #2）。
+#[derive(Serialize)]
+struct WireToolCall<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: WireToolCallFn<'a>,
+}
+
+#[derive(Serialize)]
+struct WireToolCallFn<'a> {
+    name: &'a str,
+    arguments: &'a str,
 }
 
 #[derive(Serialize)]
@@ -245,6 +395,24 @@ impl ChatTransport for OpenAiCompletions {
                 .map(|m| WireMessage {
                     role: wire_role(m.role),
                     content: &m.content,
+                    tool_call_id: m.tool_call_id.as_deref(),
+                    tool_calls: if m.tool_calls.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            m.tool_calls
+                                .iter()
+                                .map(|c| WireToolCall {
+                                    id: &c.id,
+                                    kind: "function",
+                                    function: WireToolCallFn {
+                                        name: &c.name,
+                                        arguments: &c.arguments,
+                                    },
+                                })
+                                .collect(),
+                        )
+                    },
                 })
                 .collect(),
             tools: if use_tools && !request.tools.is_empty() {
@@ -304,7 +472,7 @@ struct AnthropicBody<'a> {
     model: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<&'a str>,
-    messages: Vec<WireMessage<'a>>,
+    messages: Vec<WireMessageA<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<WireToolA<'a>>>,
     max_tokens: u64,
@@ -316,6 +484,69 @@ struct WireToolA<'a> {
     name: &'a str,
     description: &'a str,
     input_schema: &'a serde_json::Value,
+}
+
+/// anthropic 消息（role + 灵活内容：字符串或块数组）。
+#[derive(Serialize)]
+struct WireMessageA<'a> {
+    role: WireRole,
+    content: AnthropicContent<'a>,
+}
+
+/// anthropic 消息内容：纯文本（T5 既有形态）或块数组（工具轮，T12 裁定 #2）。
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AnthropicContent<'a> {
+    Plain(&'a str),
+    Blocks(Vec<AnthropicBlock<'a>>),
+}
+
+/// anthropic 内容块（内部 tag = "type"）。
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum AnthropicBlock<'a> {
+    #[serde(rename = "text")]
+    Text { text: &'a str },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: &'a str,
+        name: &'a str,
+        input: serde_json::Value,
+    },
+    #[serde(rename = "tool_result")]
+    ToolResult {
+        tool_use_id: &'a str,
+        content: &'a str,
+    },
+}
+
+/// ChatMessage → anthropic 内容（纯文本轮维持字符串；工具轮升块数组）。
+fn anthropic_content(m: &ChatMessage) -> AnthropicContent<'_> {
+    if !m.tool_calls.is_empty() {
+        let mut blocks: Vec<AnthropicBlock<'_>> = Vec::new();
+        if !m.content.is_empty() {
+            blocks.push(AnthropicBlock::Text { text: &m.content });
+        }
+        for c in &m.tool_calls {
+            let input: serde_json::Value = serde_json::from_str(&c.arguments)
+                .unwrap_or(serde_json::Value::Object(Default::default()));
+            blocks.push(AnthropicBlock::ToolUse {
+                id: &c.id,
+                name: &c.name,
+                input,
+            });
+        }
+        return AnthropicContent::Blocks(blocks);
+    }
+    if m.role == Role::Tool
+        && let Some(id) = &m.tool_call_id
+    {
+        return AnthropicContent::Blocks(vec![AnthropicBlock::ToolResult {
+            tool_use_id: id,
+            content: &m.content,
+        }]);
+    }
+    AnthropicContent::Plain(&m.content)
 }
 
 impl ChatTransport for AnthropicMessages {
@@ -349,9 +580,9 @@ impl ChatTransport for AnthropicMessages {
             system,
             messages: msgs
                 .iter()
-                .map(|m| WireMessage {
+                .map(|m| WireMessageA {
                     role: anthropic_role(m.role),
-                    content: &m.content,
+                    content: anthropic_content(m),
                 })
                 .collect(),
             tools: if use_tools && !request.tools.is_empty() {
@@ -547,6 +778,99 @@ fn parse_anthropic_payload(payload: &str) -> Result<Option<StreamEvent>, Provide
 
 #[cfg(test)]
 mod tests {
+    /// openai wire：assistant.tool_calls / tool.tool_call_id 正式形状（T12 裁定 #2）。
+    #[test]
+    fn openai_wire_carries_tool_protocol() {
+        let assistant = ChatMessage::assistant_with_calls(
+            "我用工具",
+            vec![ToolCallRequest {
+                id: "t1".into(),
+                name: "fs_read".into(),
+                arguments: "{\"path\":\"a\"}".into(),
+            }],
+        );
+        let tool = ChatMessage::tool_result("t1", "文件内容");
+        let plain = ChatMessage::new(Role::User, "普通");
+        let body = OpenAiBody {
+            model: "m",
+            messages: vec![
+                to_wire_openai(&assistant),
+                to_wire_openai(&tool),
+                to_wire_openai(&plain),
+            ],
+            tools: None,
+            max_tokens: 8,
+            stream: true,
+        };
+        let v = serde_json::to_value(&body).expect("序列化");
+        let msgs = v["messages"].as_array().expect("数组");
+        assert_eq!(msgs[0]["tool_calls"][0]["id"], "t1");
+        assert_eq!(msgs[0]["tool_calls"][0]["type"], "function");
+        assert_eq!(msgs[0]["tool_calls"][0]["function"]["name"], "fs_read");
+        assert_eq!(
+            msgs[0]["tool_calls"][0]["function"]["arguments"],
+            "{\"path\":\"a\"}"
+        );
+        assert!(msgs[0].get("tool_call_id").is_none());
+        assert_eq!(msgs[1]["role"], "tool");
+        assert_eq!(msgs[1]["tool_call_id"], "t1");
+        assert!(msgs[1].get("tool_calls").is_none());
+        assert!(msgs[2].get("tool_call_id").is_none());
+        assert!(msgs[2].get("tool_calls").is_none());
+    }
+
+    /// anthropic wire：纯文本=字符串；工具轮=块数组（tool_use/tool_result）（裁定 #2）。
+    #[test]
+    fn anthropic_wire_blocks_vs_plain() {
+        let plain = ChatMessage::new(Role::User, "你好");
+        assert!(matches!(
+            anthropic_content(&plain),
+            AnthropicContent::Plain("你好")
+        ));
+        let caller = ChatMessage::assistant_with_calls(
+            "调用",
+            vec![ToolCallRequest {
+                id: "u1".into(),
+                name: "bash".into(),
+                arguments: "{\"command\":\"echo hi\"}".into(),
+            }],
+        );
+        match anthropic_content(&caller) {
+            AnthropicContent::Blocks(blocks) => {
+                let v = serde_json::to_value(&blocks).expect("块序列化");
+                assert_eq!(v[0]["type"], "text");
+                assert_eq!(v[0]["text"], "调用");
+                assert_eq!(v[1]["type"], "tool_use");
+                assert_eq!(v[1]["id"], "u1");
+                assert_eq!(v[1]["input"]["command"], "echo hi");
+            }
+            _ => panic!("工具轮应为 Blocks"),
+        }
+        let result = ChatMessage::tool_result("u1", "hi");
+        match anthropic_content(&result) {
+            AnthropicContent::Blocks(blocks) => {
+                let v = serde_json::to_value(&blocks).expect("块序列化");
+                assert_eq!(v[0]["type"], "tool_result");
+                assert_eq!(v[0]["tool_use_id"], "u1");
+                assert_eq!(v[0]["content"], "hi");
+            }
+            _ => panic!("工具结果应为 Blocks"),
+        }
+    }
+
+    /// 聚合器负例：无名槽位丢弃（残缺调用不可执行）。
+    #[test]
+    fn accumulator_drops_nameless_slots() {
+        let mut acc = ToolCallAccumulator::new();
+        acc.feed(&StreamEvent::ToolCallDelta {
+            index: 0,
+            id: Some("x".into()),
+            name: None,
+            args_delta: "{}".into(),
+        });
+        assert!(acc.finish().is_empty());
+    }
+
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;

@@ -19,6 +19,11 @@ pub enum Decision {
 pub trait ApprovalGate: Send + Sync {
     /// bash 命令执行前回调；返回 `Deny` 时命令**绝不执行**。
     fn approve_bash(&self, command: &str) -> Decision;
+
+    /// 拒绝台账快照（T12 RunReport 消费；默认空——仅 [`LedgerGate`] 覆写）。
+    fn denials(&self) -> Vec<DenialRecord> {
+        Vec::new()
+    }
 }
 
 /// `-a`（非交互全自动）语义：放行一切 bash（TC-AC5-5）。
@@ -143,6 +148,10 @@ impl ApprovalGate for LedgerGate {
             }
             allow => allow,
         }
+    }
+
+    fn denials(&self) -> Vec<DenialRecord> {
+        self.denials.lock().expect("台账锁").clone()
     }
 }
 
