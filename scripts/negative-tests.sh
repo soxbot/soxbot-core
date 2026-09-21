@@ -1551,7 +1551,8 @@ rm -rf "$T23"
 # **#63 方案 b（语义锚）**：引用从「`:行号`」改为「`⟦关键字#N⟧`」= 脚本中**第 N 个**含字面
 # `关键字` 的行——**纯格式化（空白/换行变化）不再使锚层失效**（行号无关）；
 # sha256 全文基准与矩阵自锚**保留**（残余必改点 2，见矩阵 §1 前导与 AC-1 量化）。
-# 期望表：`关键字#N|该行必须包含的子串`（claim 为空 ⇒ 纯存在性断言；**两侧均不得含 `|`**）。
+# 期望表：`关键字#N|该行必须包含的子串`（claim 为空 ⇒ 纯存在性断言；**两侧均不得含 `|`**；
+# claim 为**子串断言**——含前缀误命中可能〔如 -gt 1 命中 -gt 100〕，与旧行号方案同弱或更强，兜底为 BASE）。
 # 与矩阵**双向耦合**（双因子结构保留）：矩阵锚集 ↔ 本表锚集**双射**（UNCOVERED/STALE）；
 # 锚解析到的行必须含 claim（MISMATCH）。矩阵篡改 #N ⇒ 双射破 ⇒ 检出（TC-26-2）。
 # 以下期望表内的 `$v`/`$backup/`/`$CHANGED` 等必须保持**字面量**（与脚本源码逐字比对），
@@ -1602,7 +1603,9 @@ mx_check() { # $1=matrix $2=script → 输出 "MISMATCH=n UNCOVERED=n STALE=n BA
   local mx="$1" sc="$2" r e a kw n nth claim refs mism=0 unc=0 stale=0 base=0 decl act
   # ★隔离口径（Issue §4 前置定义）：锚集比对一律 LC_ALL=C——UTF-8 collation 会把
   # `Z9 清理` 与 `Z9 差集` 判等（ICU 忽略异部首汉字差异），sort -u 即静默折叠锚（#63 实测教训）。
-  refs="$(sed -n '/^## 1\./,/^\*\*图例\*\*/p' "$mx" | LC_ALL=C grep -oE '⟦[^⟧]+⟧' |
+  # 提取域 = 全文（pr-review #1：§4 锚实例同入锚层校验；§2.6/前导的格式样例
+  # `⟦关键字#N⟧` 由下方 grep -v 精确滤除——实测全文域与 §1 域锚集相等且多护 §4）。
+  refs="$(LC_ALL=C grep -oE '⟦[^⟧]+⟧' "$mx" |
     sed 's/^⟦//;s/⟧$//' | LC_ALL=C grep -v '^关键字#N$' | LC_ALL=C sort -u)"
   while IFS= read -r r; do
     [ -n "$r" ] || continue
