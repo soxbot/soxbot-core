@@ -360,7 +360,7 @@ mod tests {
 
     /// TC-AC3-2（其一）：同配置两次装配，前缀 byte-identical。
     #[test]
-    fn same_config_assembles_byte_identical_prefix() {
+    fn tc_ac3_2_same_config_assembles_byte_identical_prefix() {
         let (_d, root) = fixture(&[("AGENTS.md", "项目规则甲\n")]);
         let caps = Capabilities::default();
         let tools = vec![tool("fs"), tool("bash")];
@@ -516,7 +516,7 @@ mod tests {
 
     /// TC-AC3-4：跨能力变体——前缀 byte-identical（可用性只在元数据），且元数据确实不同。
     #[test]
-    fn capability_variants_keep_prefix_identical_and_metadata_distinct() {
+    fn tc_ac3_4_capability_variants_keep_prefix_identical_and_metadata_distinct() {
         let (_d, root) = fixture(&[]);
         let caps_rich = Capabilities {
             tool_groups: ["fs".to_string(), "search".to_string()]

@@ -31,12 +31,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}" || exit 2
 
-GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-robust"
+GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-robust mapping"
 
 # —— 覆盖率门禁阈值（Issue #69 TG-4：判据从"工具可运行"改为"阈值强制 + 缺仪器 fail-closed"）——
 COV_LINE_THRESHOLD=95     # 行覆盖率下限 %（stable/nightly 均强制）
 COV_BRANCH_THRESHOLD=90   # 分支覆盖率下限 %（仅 nightly：本门禁在 nightly 下加 --branch）
-EXPECTED_GATE_COUNT=9
+EXPECTED_GATE_COUNT=10
 
 PASSED=0
 FAILED=0
@@ -74,6 +74,7 @@ gate_criteria() {
   e2e) printf '端到端脚本 + 目标文件 diff 断言（T13 起）' ;;
   standard) printf '映射表 + 漂移检查脚本可运行（scripts/standard-map.txt + scripts/check-standard-drift.sh）+ 静态守卫 scripts/check-no-global-writes.sh（#57）' ;;
   locale-robust) printf 'scripts/check-locale-robust.sh 可运行且 violations=0（扫描器含自身、负例通过）' ;;
+  mapping) printf 'AC↔TC 映射机械核验：每个 AC ≥1 用例 + 编号一致 + 负例自检（T11 #84，AC-9-2）' ;;
   *) printf '未登记的判据' ;;
   esac
 }
@@ -168,6 +169,13 @@ coverage_enforce_thresholds() {
   json="$(cargo llvm-cov report --json --summary-only 2>/dev/null)" || json=""
   if [ -z "$json" ]; then
     printf 'coverage: **fail-closed**：取不到 JSON 汇总（缺仪器/缺报告）→ FAIL\n'
+    return 1
+  fi
+  # AC-9-1：报告落盘（target/coverage/coverage.json 非空断言——T11 #84）
+  mkdir -p "${ROOT_DIR}/target/coverage"
+  printf '%s' "$json" > "${ROOT_DIR}/target/coverage/coverage.json"
+  if [ ! -s "${ROOT_DIR}/target/coverage/coverage.json" ]; then
+    printf 'coverage: **fail-closed**：报告落盘失败（coverage.json 为空）→ FAIL\n'
     return 1
   fi
   totals="$(printf '%s' "$json" | grep -o '"totals":{.*' | grep -o '"lines":{[^}]*}' | head -1)"
@@ -454,6 +462,20 @@ probe_locale_robust() {
 
 run_locale_robust() {
   bash "${SCRIPT_DIR}/check-locale-robust.sh"
+}
+
+probe_mapping() {
+  local s="${SCRIPT_DIR}/check-ac-tc-mapping.sh"
+  if [ ! -f "$s" ]; then
+    printf '门禁脚本缺失：scripts/check-ac-tc-mapping.sh（T11 #84；AC-9-2）\n'
+    return 1
+  fi
+  printf '门禁脚本就绪：scripts/check-ac-tc-mapping.sh（每 AC ≥1 用例 + 负例自检）\n'
+  return 0
+}
+
+run_mapping() {
+  bash "${SCRIPT_DIR}/check-ac-tc-mapping.sh"
 }
 
 execute_gate() {
