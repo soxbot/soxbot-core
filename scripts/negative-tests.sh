@@ -1631,12 +1631,6 @@ EOF
   decl="$(grep -oE 'sha256 `[0-9a-f]{64}`' "$mx" | grep -oE '[0-9a-f]{64}' | head -1)"
   act="$(shasum -a 256 "$sc" | awk '{print $1}')"
   if [ -n "$decl" ] && [ "$decl" = "$act" ]; then base=1; fi
-  if [ -n "${MXDEBUG:-}" ]; then
-    MXD_N=$(( ${MXD_N:-0} + 1 ))
-    printf '%s\n' "$refs" > "/tmp/mxd_${MXD_N}_refs.txt"
-    printf '%s\n' "$MX_SPEC" | cut -d'|' -f1 | sort -u > "/tmp/mxd_${MXD_N}_spec.txt"
-    printf 'call=%s refs=%s spec=%s mx=%s\n' "$MXD_N" "$(grep -c . "/tmp/mxd_${MXD_N}_refs.txt")" "$(grep -c . "/tmp/mxd_${MXD_N}_spec.txt")" "$mx" >> /tmp/mxd_calls.log
-  fi
   printf 'MISMATCH=%s UNCOVERED=%s STALE=%s BASE=%s\n' "$mism" "$unc" "$stale" "$base"
 }
 
