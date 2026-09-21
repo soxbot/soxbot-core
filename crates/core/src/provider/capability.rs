@@ -144,7 +144,7 @@ mod tests {
 
     /// 阻断其二：输入估算 + 输出 > contextWindow ⇒ Capability 错误，不静默截断（TC-AC4-5）。
     #[test]
-    fn context_window_exceeded_is_blocking_not_silent() {
+    fn tc_ac4_5_context_window_exceeded_is_blocking_not_silent() {
         let s = sel(true, true, 1_000, 1_000); // maxTokens 抬高，隔离 contextWindow 维度
         // 输入估算 900 + 输出 200 = 1100 > 1000。
         let err = plan_request(&s, 900, need(false, false, 200)).expect_err("必须阻断");
@@ -175,7 +175,7 @@ mod tests {
 
     /// 降级其二：要工具但模型 supportsTools=false ⇒ 降级 + 明确提示（TC-AC4-4）。
     #[test]
-    fn tools_want_degrades_with_notice() {
+    fn tc_ac4_4_tools_want_degrades_with_notice() {
         let s = sel(true, false, 100_000, 4_096);
         let plan = plan_request(&s, 10, need(true, false, 100)).expect("降级不是错误");
         assert!(!plan.use_tools);
