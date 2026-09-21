@@ -18,7 +18,7 @@
 #
 # 未实现门禁的探测口径（T0a 约定；对应 crate / 脚本落地时必须同步更新探测，
 # 因为探测属"门禁实现"的一部分，判据本身不得放宽）：
-#   conformance → tests/conformance/c-{1..6}-*.rs 六个用例文件
+#   conformance → crates/protocol/tests/conformance/c-{1..6}-*.rs 六个用例文件
 #   smoke       → scripts/smoke.sh
 #   perf        → scripts/perf.sh + bench/ 目录非空
 #   e2e         → scripts/e2e.sh + tests/e2e/ 目录非空
@@ -264,15 +264,15 @@ run_coverage() {
 }
 
 probe_conformance() {
-  local missing=0 case_dir="${ROOT_DIR}/tests/conformance" n
+  local missing=0 case_dir="${ROOT_DIR}/crates/protocol/tests/conformance" n
   for n in 1 2 3 4 5 6; do
     if ! find "$case_dir" -type f -name "c-${n}-*.rs" 2>/dev/null | head -n 1 | grep -q .; then
-      printf '一致性用例 C-%s 缺失（约定路径：tests/conformance/c-%s-*.rs）\n' "$n" "$n"
+      printf '一致性用例 C-%s 缺失（约定路径：crates/protocol/tests/conformance/c-%s-*.rs）\n' "$n" "$n"
       missing=1
     fi
   done
   [ "$missing" -eq 0 ] || return 1
-  printf '一致性用例集 C-1~C-6 齐备（tests/conformance/）\n'
+  printf '一致性用例集 C-1~C-6 齐备（crates/protocol/tests/conformance/）\n'
   return 0
 }
 

@@ -186,12 +186,12 @@ set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
 
 # ---------- TC-AC3-2-S1 / TC-T1-17 共用：向**临时 worktree** 注入一个必定失败的
 # conformance 用例（真实进入 `cargo test --workspace --test conformance` 的编译单元）。
-# * 注入点 `tests/conformance/c-1-*.rs` —— 被 `crates/protocol/tests/conformance.rs`
+# * 注入点 `crates/protocol/tests/conformance/c-1-*.rs` —— 被 `crates/protocol/tests/conformance.rs`
 #   以 `#[path]` 真实 include ⇒ 新 `#[test]` 会被 libtest **收集并执行**（不是被忽略的裸文件）；
 # * **不用** `#[ignore]` / 跳测：失败必须真实发生（`cargo test` rc≠0）；
 # * 每次调用都打印「注入前 / 注入后」计数与注入体原文 ⇒ **自证注入真的生效**；
 # * 恢复靠 `reset_worktree`（`git checkout -- .`）⇒ 调用方自行做 sha256 逐字核对。
-CONF_INJECT_REL="tests/conformance/c-1-version-match-handshake.rs"
+CONF_INJECT_REL="crates/protocol/tests/conformance/c-1-version-match-handshake.rs"
 CONF_INJECT_MARK="tc_t1_17_injected_failing_case"
 
 inject_conformance_failure() {

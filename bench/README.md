@@ -1,0 +1,14 @@
+# bench/ —— §4.11 性能指标落位（T13，#85）
+
+门禁入口：`scripts/perf.sh`（默认快路径；`--full` 追加 30s 全样本）。
+
+| §4.11 指标 | 落位 | 执行 | 判据 |
+|---|---|---|---|
+| 首事件延迟（<30ms） | `crates/runtime/tests/measure_s4_11.rs` | `cargo test -p soxbot-runtime --test measure_s4_11` | N=20 丢前 2，中位数 <30ms |
+| 事件吞吐·量级 | `crates/runtime/tests/measure_s4_11.rs` | 同上 | 1000 events，缺口=0 |
+| 事件吞吐·**30s 全样本** | `crates/runtime/tests/throughput_30s.rs` | `cargo test -p soxbot-runtime --test throughput_30s -- --ignored` | 30000 events @1000/s，缺口=0，时长 ≥29s |
+| 取消时效（≤100ms 且 active=0） | `crates/runtime/tests/measure_s4_11.rs` | 同上 | N=20 丢前 2，中位数 ≤100ms |
+| 帧层性能（T1 补充） | `crates/protocol/tests/perf_framing.rs` | `cargo test -p soxbot-protocol --test perf_framing` | 1000 帧 ×20 轮，p99<3ms |
+| 并发客户端 | `docs/design/e2e-walkthrough.md`（TC-AC11-4） | 真机走查（验收批次） | 互不串扰 + 排队可见提示 |
+
+**裁定（#84）**：M1a Run 事件传输骨架 = `EventBus`（bus 级 publish→recv）；agent→delta 端到端与 daemon 真执行 → T13/验收批次。

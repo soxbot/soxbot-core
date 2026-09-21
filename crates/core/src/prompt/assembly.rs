@@ -448,7 +448,7 @@ mod tests {
 
     /// 裁定 #3（其一）：超限按优先级先丢最前，整文件丢弃 + 摘要提示行。
     #[test]
-    fn over_limit_drops_lowest_priority_files_and_notifies() {
+    fn tc_f11_3_over_limit_drops_lowest_priority_and_notifies() {
         let (_d, root) = fixture(&[
             ("AGENTS.md", "AAAAA\n"),          // 6 字节，最外层
             ("sub/AGENTS.md", "BBBBB\n"),      // 6 字节
