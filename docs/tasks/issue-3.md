@@ -89,7 +89,7 @@ flowchart LR
 | T12 | ★ agent 执行循环与 Run 状态机 | T4, T5, T6 | **done** | 主 Agent | test-acceptor | **[#82](https://github.com/soxbot/soxbot-core/issues/82)** | 分支已删；合并 **68710b8**（--no-ff）；+23 测试（core 188）/ 覆盖率 95.30%；粒度例外未动用；验收角色按业主轻轨裁定自验（test-acceptor 未动用） | `core/agent` | critical: true；粒度例外：>1 次 coder 会话；理由=装配→provider→工具→迭代→交付的单循环，拆开无法独立验证；是否在波次内再拆=否 |
 | T10 | 最小交付契约（成功 + 失败） | T12 | **done** | 主 Agent | 主 Agent | **[#83](https://github.com/soxbot/soxbot-core/issues/83)** | 分支已删；合并 **bc3e92d**（--no-ff）；+11 测试（工作区 363）/ 覆盖率 95.19%；-p 真执行全通 | 交付输出 | critical: true |
 | T11 | 门禁落地（§4.11 规格） | 贯穿 | **done** | 主 Agent | 主 Agent | **[#84](https://github.com/soxbot/soxbot-core/issues/84)**（波次 4 子 Issue 已兑现） | 分支已删；合并 **69b7918**（--no-ff）；+6 测试（工作区 366）/ Run 级测量 3 项 + AC-9 机械核验 + gate 7/0/3 | `tests/` + 脚本 | 贯穿（gating T13）；粒度例外：>1 次 coder 会话；理由=门禁 harness 五类脚本与报告共用同一测量规格；是否在波次内再拆=否 |
-| T13 | 端到端验收（独立执行） | T1–T12 | **done（可本地部分）** | test-acceptor | 业主 | **[#85](https://github.com/soxbot/soxbot-core/issues/85)** | 分支已删；合并见 fastlane；gate **10/0/0**；30s 全样本缺口=0（bench/evidence）；真机/真云执行 → 验收批次（手册 docs/design/e2e-walkthrough.md） | 验收报告 + README | critical: true |
+| T13 | 端到端验收（独立执行） | T1–T12 | **done（可本地部分）** | test-acceptor | 业主 | **[#85](https://github.com/soxbot/soxbot-core/issues/85)** | 分支已删；合并 **f889609**（--no-ff）；gate **10/0/0**；30s 全样本缺口=0（bench/evidence）；真机/真云执行 → 验收批次（手册 docs/design/e2e-walkthrough.md） | 验收报告 + README | critical: true |
 | T14 | 门禁证据落文档：SP1/SP5 的实测结论与测量方法写入对应 ADR / docs（`adr-012` 决策 1 要求） | T11 | blocked | 主 Agent | issue-reviewer | 待建（波次 4） | — | 证据段落 | — |
 
 **列语义（写死）**：
