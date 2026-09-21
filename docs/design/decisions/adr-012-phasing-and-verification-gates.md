@@ -13,6 +13,7 @@
 | **v3** | **M1 内部拆为 M1a/M1b/M1c**（M1a 最小可用闭环、M1b 可靠干活、M1c 可扩展自用，见 [Issue #3](https://github.com/soxbot/soxbot-core/issues/3)）；**SP5 分期**（前缀稳定 → M1a；cache hit 率与成本量化 → M1b）；**SP1 口径**（M1a 以 Rust↔Rust 实测过阈值，跨语言一致性验证 → M2 前） | Issue #3 立案（S1）+ 业主决议 |
 | **v4（当前）** | **Issue #2 的执行时点确定：`M1a 收口后、M2 之前`**——#2 决定 ADR-006 的 **L2（预览渲染路径）**，是 M3+ 媒体类 Studio（Office Desk 之后的 Drawer / Sound / Director）的前置；不阻塞 M1a。排期已同步到 Issue #2 评论与本 ADR | 业主批准（2026-09-13） |
 | **v5** | **M1a/M1b/M1c 三行登记**（M1 改汇总行）+ 关联补 `adr-014` + 悬空 SP2 引用改指 Issue #2 | 业主裁定 R-a=A（2026-09-14）+ 拆解审计（见本 Issue） |
+| **v6（当前）** | **SP1/SP5 M1a 实测证据落档**（决策 1「spike 结论必须落文档」）：新增「M1a 实测证据」节——SP1 三判据全过（Rust↔Rust 口径不变）+ SP5 前缀 byte-identical 可判定过；背压与 cache-hit 量化按口径留 M1b | [Epic #3](https://github.com/soxbot/soxbot-core/issues/3) T11/#84、T13/#85、T14/#86 |
 
 ## 背景
 
@@ -53,6 +54,41 @@
 | **M5** | **Director Studio**（时间线）+ Sound Studio | SP3 通过；预览与导出逐帧一致 |
 | **M6** | Windows 外壳 | L1/L2 跨平台真实性验证 |
 | **M7** | 移动端 attach（先局域网） | attach/重连续作可用；能力差异表达清晰 |
+
+## M1a 实测证据（SP1 / SP5，T14）
+
+> 决策 1 要求「spike 结论必须落文档（作为对应 ADR 的验证证据）」。以下为 M1a 口径的
+> **实测结论**（判据全部来自本 ADR Spike 清单表）与**测量方法**。执行批次：#84（T11）、
+> #85（T13）。
+
+### SP1 协议往返 —— **通过（Rust↔Rust 口径）**
+
+| 判据（Spike 清单） | 实测结果 | 判定 |
+| --- | --- | --- |
+| 首事件延迟 < 30ms | N=20 丢前 2，**中位数 < 30ms**（EventBus publish→recv，合成事件源不依赖模型） | ✅ |
+| 1000 events/s 无丢失 | 量级判定 1000 events 缺口=0；**30s 全样本 30000/30000、缺口=0（30.0005s）** | ✅ |
+| 取消后 100ms 内停止且活动任务数=0 | N=20 丢前 2，**中位数 ≤ 100ms** 且 active=0 / queued=0（RunPermit 释放语义；M1a 无独立 cancel API，daemon cancel 路由 → M1b） | ✅ |
+
+- **口径声明（v3 不变）**：M1a 以 **Rust↔Rust** 实测过阈值；**跨语言一致性验证 → M2 前**。
+- **背压行为**：M1a 事件通道为 unbounded（无背压语义），daemon 多客户端背压 → M1b——**不构成 SP1 M1a 口径失败**（清单判据为延迟/吞吐/取消三项，均过）。
+- **UDS 往返真实性**：conformance C-1~C-6（版本握手/拒绝、未知字段与事件、分片粘包、超大帧）经**真实 UDS 字节协议**执行（loopback 对端），非桩。
+
+**测量方法**：Epic #3 §4.11（合成事件源、单调时钟、N=20 丢前 2、`MissedTickBehavior::Skip` 防超发）。
+**Harness 落位**：`bench/README.md`（指标↔测试文件映射表）。**复现**：`scripts/perf.sh`（`--full` 含 30s 全样本）。
+**证据落盘**：`bench/evidence-throughput-30s.md`（30000/30000、缺口=0、30.0005s 实测记录）。
+
+### SP5 提示缓存稳定性 —— **通过（M1a 可判定口径）**
+
+| 判据（Spike 清单） | 实测结果 | 判定 |
+| --- | --- | --- |
+| 前缀稳定（M1a 可判定） | 同配置两次装配 **byte-identical**（黄金快照钉死层 1–4 字节形状）；跨能力变体前缀 **byte-identical** 且元数据互异 | ✅ |
+| cache hit 率与成本差异可量化 | → **M1b**（v3 分期口径不变） | 留白 |
+
+**落位**：`crates/core/src/prompt/assembly.rs`（TC-AC3-2/3/4 机测：黄金前缀快照、超预算压缩不静默、能力变体）；`tc_f11_3`（超预算压缩+提示）。
+
+### 批次门禁状态（证据可信度）
+
+`gate.sh all` **10/0/0**（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust/mapping 全 PASS）；工作区 372 测试全绿；clippy 0；行覆盖 95.26%。
 
 ## 理由
 

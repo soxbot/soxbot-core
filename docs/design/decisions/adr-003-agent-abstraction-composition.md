@@ -89,4 +89,4 @@ struct Capabilities {
 
 - `RolePreset` 的 schema 设计（与协议 IDL 的关系）。
 - 能力校验失败的用户可见语义（尤其移动端引导至远端 runner）。
-- prompt 装配的前缀稳定性（SP5，见 adr-012）。
+- ~~prompt 装配的前缀稳定性（SP5）~~ **已验证（M1a，2026-09-20）**：同配置/跨能力变体前缀 byte-identical（黄金快照机测钉死），实测结论见 [adr-012「M1a 实测证据」](adr-012-phasing-and-verification-gates.md)；cache hit 率与成本量化 → M1b。
