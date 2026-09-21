@@ -1545,91 +1545,112 @@ else
   ok "TC-23-4 判定非恒真：悬空 backup_dir 被识破（AC-BK-4）"
 fi
 rm -rf "$T23"
-# ── TC-26-1/26-2：威胁矩阵 §1 的 `:行号` 引用 ↔ 现行实现（Issue #26 §2 第 6 条）──────
+# ── TC-26-1/26-2：威胁矩阵 §1 的语义锚引用 ↔ 现行实现（Issue #26 §2 第 6 条；#63 方案 b 重构）──
 # 背景：#36（b1503c5）与本 PR 上一提交相隔 6 秒合并，即令矩阵 15 处引用**静默失效、零报警**。
-# 本 TC 把「引用行仍含所声称守卫的关键字」变成**机械门禁**；行号漂移即 FAIL。
-# 期望表：引用（行或行区间）| 该行必须包含的子串（**子串内不得含 `|`**）。
-# 与矩阵**双向耦合**：矩阵新增/改动引用而未更新此表 → UNCOVERED/STALE；此表陈旧 → STALE。
+# 本 TC 把「引用行仍含所声称守卫的关键字」变成**机械门禁**。
+# **#63 方案 b（语义锚）**：引用从「`:行号`」改为「`⟦关键字#N⟧`」= 脚本中**第 N 个**含字面
+# `关键字` 的行——**纯格式化（空白/换行变化）不再使锚层失效**（行号无关）；
+# sha256 全文基准与矩阵自锚**保留**（残余必改点 2，见矩阵 §1 前导与 AC-1 量化）。
+# 期望表：`关键字#N|该行必须包含的子串`（claim 为空 ⇒ 纯存在性断言；**两侧均不得含 `|`**）。
+# 与矩阵**双向耦合**（双因子结构保留）：矩阵锚集 ↔ 本表锚集**双射**（UNCOVERED/STALE）；
+# 锚解析到的行必须含 claim（MISMATCH）。矩阵篡改 #N ⇒ 双射破 ⇒ 检出（TC-26-2）。
 # 以下期望表内的 `$v`/`$backup/`/`$CHANGED` 等必须保持**字面量**（与脚本源码逐字比对），
 # 故用单引号包裹 —— SC2016 在此为**有意为之**，非缺陷。
 # shellcheck disable=SC2016
-MX_SPEC='64|check_rel()
-66-68|-z "$v"
-94-100|nlink()
-102|assert_inside_agent()
-121|assert_ancestor_inside()
-137|rm_owned()
-139|[ -f "$f" ]
-140|assert_inside_agent "$f"
-150-152|manifest_dsts()
-165|manifest 条目（uninstall）
-206-208|read -r src dst
-212|check_rel "$src"
-213|check_rel "$dst"
-224|120000
-228|-L "$S"
-232|grep -qxF "$dst" "$SEEN"
-255|-d "$D"
-267|cmp -s "$S" "$D"
-288|Z9 差集
-299|LIST_ORPHANS
-378|standard-backup
-384-385|$backup/
-391|备份·孤儿
-395-396|$backup/
-409|Z9 清理
-418|-L "$D"
-422|#17 F-5
-426|nlink "$D"
-430|assert_ancestor_inside "$D"
-432|assert_inside_agent "$D"
-437|mktemp
-441|cp "$S" "$tmp"
-446|mv -f "$tmp" "$D"
-448|done <"$CHANGED"
-467|HEAD:$src
-353-354|allow_global_write
-364|危险上下文'
+MX_SPEC='check_rel() {#1|$3=报错附注
+-z "$v"#1|if [ -z
+nlink() {#1|单值整数
+assert_inside_agent() {#1|其父目录须已存在
+assert_ancestor_inside() {#1|祖先可能尚未创建
+rm_owned() {#1|绝对路径
+[ -f "$f" ]#1|return 0
+assert_inside_agent "$f"#1|return 1
+manifest_dsts() {#1|
+manifest 条目（uninstall）#1||| exit 1
+[ -n "${src:-}" ]#1|IFS="$TAB"
+check_rel "$src"#1||| exit 1
+'"'"'dst'"'"' "行: $src"#1|check_rel "$dst"
+"120000"#1|"$mode" =
+-L "$S"#1|if
+grep -qxF "$dst" "$SEEN"#1|if
+[ -d "$D" ]#1|if
+[ -d "$D" ]#2|#17 F-5
+! cmp -s "$S" "$D"#1|[ -f "$D" ]
+manifest 条目（Z9 差集）#1||| exit 1
+[ "$LIST_ORPHANS" -eq 1 ]#1|if
+.standard-backup-#1|$ts-$$
+mkdir -p "$backup/#1|$(dirname "$dst")
+mkdir -p "$backup/#2|$(dirname "$dst")
+manifest 条目（备份·孤儿）#1||| exit 1
+manifest 条目（Z9 清理）#1||| exit 1
+-L "$D"#1|if
+nlink "$D"#1|-gt 1
+assert_ancestor_inside "$D"#1||| exit 1
+assert_inside_agent "$D"#2||| exit 1
+mktemp "$(dirname "$D")#1|.sync-tmp.XXXXXXXX
+cp "$S" "$tmp"#1|if !
+mv -f "$tmp" "$D"#1|
+done <"$CHANGED"#3|
+show "HEAD:$src"#1|shasum -a 256
+[ "${allow_global_write}" -eq 0 ]#1|guard_target
+危险上下文（%s）#1|拒绝写入全局标准目录'
 MX_FILE="${ROOT_DIR}/docs/principles/threat-matrix.md"
 mx_check() { # $1=matrix $2=script → 输出 "MISMATCH=n UNCOVERED=n STALE=n BASE=0|1"
-  local mx="$1" sc="$2" r ln en sub refs total mism=0 unc=0 stale=0 base=0 decl act
-  refs="$(grep -oE '`[^`]*`' "$mx" | grep -v 'check-standard-drift\.sh:' |
-    grep -oE ':[0-9]+(-[0-9]+)?(/[0-9]+(-[0-9]+)?)*' |
-    sed 's/^://' | tr '/' '\n' | sort -u)"
-  total="$(wc -l <"$sc")"
-  for r in $refs; do
-    printf '%s\n' "$MX_SPEC" | cut -d'|' -f1 | grep -qxF "$r" || unc=$((unc + 1))
-  done
-  while IFS='|' read -r r sub; do
+  # #63 方案 b：锚 = `关键字#N` ⇒ 脚本中第 N 个**含字面关键字**的行；claim 非空时该行必须含 claim。
+  # 双因子保留：矩阵锚集 ↔ 本表锚集**双射**（UNCOVERED/STALE）；锚解析行内容 ↔ claim（MISMATCH）。
+  # 锚字段（首 `|` 之前）不得含 `|`；claim 可含 `|`（只按首管道切分）。
+  local mx="$1" sc="$2" r e a kw n nth claim refs mism=0 unc=0 stale=0 base=0 decl act
+  # ★隔离口径（Issue §4 前置定义）：锚集比对一律 LC_ALL=C——UTF-8 collation 会把
+  # `Z9 清理` 与 `Z9 差集` 判等（ICU 忽略异部首汉字差异），sort -u 即静默折叠锚（#63 实测教训）。
+  refs="$(sed -n '/^## 1\./,/^\*\*图例\*\*/p' "$mx" | LC_ALL=C grep -oE '⟦[^⟧]+⟧' |
+    sed 's/^⟦//;s/⟧$//' | LC_ALL=C grep -v '^关键字#N$' | LC_ALL=C sort -u)"
+  while IFS= read -r r; do
     [ -n "$r" ] || continue
-    printf '%s\n' "$refs" | grep -qxF "$r" || stale=$((stale + 1))
-    ln="${r%%-*}"
-    en="${r##*-}"
-    if [ "$en" -gt "$total" ]; then
+    printf '%s\n' "$MX_SPEC" | cut -d'|' -f1 | LC_ALL=C grep -qxF -- "$r" || unc=$((unc + 1))
+  done <<EOF
+$refs
+EOF
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    a="${e%%|*}"
+    claim="${e#*|}"
+    printf '%s\n' "$refs" | LC_ALL=C grep -qxF -- "$a" || stale=$((stale + 1))
+    kw="${a%#*}"
+    n="${a##*#}"
+    nth="$(LC_ALL=C grep -Fn -- "$kw" "$sc" | sed -n "${n}p")"
+    if [ -z "$nth" ]; then
       mism=$((mism + 1))
       continue
     fi
-    if ! sed -n "${ln}p" "$sc" | grep -qF -- "$sub"; then mism=$((mism + 1)); fi
+    if [ -n "$claim" ] && ! printf '%s\n' "$nth" | cut -d: -f2- | LC_ALL=C grep -qF -- "$claim"; then
+      mism=$((mism + 1))
+    fi
   done <<EOF
 $MX_SPEC
 EOF
   decl="$(grep -oE 'sha256 `[0-9a-f]{64}`' "$mx" | grep -oE '[0-9a-f]{64}' | head -1)"
   act="$(shasum -a 256 "$sc" | awk '{print $1}')"
   if [ -n "$decl" ] && [ "$decl" = "$act" ]; then base=1; fi
+  if [ -n "${MXDEBUG:-}" ]; then
+    MXD_N=$(( ${MXD_N:-0} + 1 ))
+    printf '%s\n' "$refs" > "/tmp/mxd_${MXD_N}_refs.txt"
+    printf '%s\n' "$MX_SPEC" | cut -d'|' -f1 | sort -u > "/tmp/mxd_${MXD_N}_spec.txt"
+    printf 'call=%s refs=%s spec=%s mx=%s\n' "$MXD_N" "$(grep -c . "/tmp/mxd_${MXD_N}_refs.txt")" "$(grep -c . "/tmp/mxd_${MXD_N}_spec.txt")" "$mx" >> /tmp/mxd_calls.log
+  fi
   printf 'MISMATCH=%s UNCOVERED=%s STALE=%s BASE=%s\n' "$mism" "$unc" "$stale" "$base"
 }
 
 CASE="TC-26-1"
 mx_out="$(mx_check "$MX_FILE" "$SYNC")"
 if [ "$mx_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then
-  ok "TC-26-1 矩阵 §1 的 :行号 全部指到现行实现（关键字相符）且基准 sha256 匹配"
+  ok "TC-26-1 矩阵 §1 语义锚全部解析到现行实现（锚集双射 + 行声明相符）且基准 sha256 匹配"
 else
-  ko "TC-26-1 矩阵引用与实现不符（${mx_out}）——改 scripts/sync-standard.sh 须同提交重核矩阵（§2 第 6 条）"
+  ko "TC-26-1 矩阵锚与实现不符（${mx_out}）——改 scripts/sync-standard.sh 语义面须同提交重核矩阵（§2 第 6 条）"
 fi
 
 CASE="TC-26-2（补充·防恒真）"
 mxb="$(mktemp -d)"
-sed 's/:418\([^0-9-]\)/:419\1/g' "$MX_FILE" >"$mxb/bad.md"
+sed 's/⟦nlink "$D"#1⟧/⟦nlink "$D"#2⟧/' "$MX_FILE" >"$mxb/bad.md"
 mxb_out="$(mx_check "$mxb/bad.md" "$SYNC")"
 rm -rf "$mxb"
 if [ "$mxb_out" = "MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1" ]; then
@@ -1662,7 +1683,7 @@ fi
 
 CASE="TC-26-3-S1（补充·防恒真）"
 mxb2="$(mktemp -d)"
-sed 's/`check_rel:212`/`check_rel:999`/' "$MX_FILE" >"$mxb2/tampered.md"
+sed 's/⟦check_rel "$src"#1⟧/⟦check_rel "$src"#9⟧/' "$MX_FILE" >"$mxb2/tampered.md"
 mxs2="$(mx_self "$mxb2/tampered.md")"
 rm -rf "$mxb2"
 if [ "$mxs2" = "OK" ]; then
