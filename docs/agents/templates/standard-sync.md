@@ -9,18 +9,22 @@
 
 | 真源（仓库内） | 生成物（用户级全局，默认 `~/.pi/agent/`） |
 | ------ | ------ |
-| `docs/agents/templates/workflow.md` | `docs/agents/workflow.md` |
-| `docs/agents/templates/roles.md` | `docs/agents/roles.md` |
-| `docs/agents/templates/issue-guide.md` | `docs/agents/issue-guide.md` |
-| `docs/agents/templates/testing-gates.md` | `docs/agents/testing-gates.md` |
-| `docs/agents/templates/task-tracking.md` | `docs/agents/task-tracking.md` |
-| `docs/agents/templates/git-conventions.md` | `docs/agents/git-conventions.md` |
-| `docs/agents/templates/standard-sync.md`（本文件） | `docs/agents/standard-sync.md` |
+| `docs/agents/templates/workflow.md` | `docs/agents/templates/workflow.md` |
+| `docs/agents/templates/roles.md` | `docs/agents/templates/roles.md` |
+| `docs/agents/templates/issue-guide.md` | `docs/agents/templates/issue-guide.md` |
+| `docs/agents/templates/testing-gates.md` | `docs/agents/templates/testing-gates.md` |
+| `docs/agents/templates/task-tracking.md` | `docs/agents/templates/task-tracking.md` |
+| `docs/agents/templates/git-conventions.md` | `docs/agents/templates/git-conventions.md` |
+| `docs/agents/templates/standard-sync.md`（本文件） | `docs/agents/templates/standard-sync.md` |
 | `docs/agents/AGENTS.global.md` | `AGENTS.md` |
 | `docs/principles/red-lines.md` | `docs/principles/red-lines.md` |
 | `.pi/agents/*.md`（4 个角色） | `agents/*.md` |
 
 映射表（唯一清单）：[`scripts/standard-map.txt`](../../scripts/standard-map.txt)（TAB 分隔；`#` 开头为注释）。
+
+> **布局约定（#72 方案 a，2026-09-20）**：安装布局与真源**同深度**——`templates/` 段在安装侧**保留**，
+> 使跨层相对链接（如 `../../principles/red-lines.md`）在两种布局下**均可达**。
+> 迁移：改映射表后先 `sync-standard.sh --uninstall`（旧布局）再重新安装。
 
 **全局 `AGENTS.md` 也有源**：**源 = `docs/agents/AGENTS.global.md` → 生成物 = `AGENTS.md`**（见上表首行）。
 项目根 `AGENTS.md` **不是**该映射的目标——它是"项目增量 + 引用"（去重后不重复通用条款正文，见 Epic #7 §4.1 Z5(a)）。
