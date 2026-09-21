@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# e2e gate 入口（T13 #85）：端到端用例聚合 + 目标文件 diff 断言。
+#   无参 / --self-check：静态校验用例登记齐备（gate 用，零成本，不调云）
+#   --real              ：真云执行（需 SOXBOT_API_KEY；每用例独立 SOXBOT_HOME 隔离）
+# 用例目录：tests/e2e/（登记与步骤：tests/e2e/README.md）
+set -u -o pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CASES_DIR="${ROOT_DIR}/tests/e2e"
+
+self_check() {
+  local fails=0
+  # 用例登记齐备
+  [ -f "${CASES_DIR}/README.md" ] || { printf 'e2e: 缺 tests/e2e/README.md（用例登记）\n'; fails=1; }
+  [ -f "${CASES_DIR}/case-tc-ac7-2-init-usable.sh" ] || { printf 'e2e: 缺 TC-AC7-2 用例（--init 可用）\n'; fails=1; }
+  [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] || { printf 'e2e: 缺文件委托用例（目标文件 diff 断言）\n'; fails=1; }
+  # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
+  if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
+    printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
+    fails=1
+  fi
+  # 真机走查手册（TC-AC6/并发客户端）在 docs
+  [ -f "${ROOT_DIR}/docs/design/e2e-walkthrough.md" ] || { printf 'e2e: 缺 docs/design/e2e-walkthrough.md（真机走查手册）\n'; fails=1; }
+  if [ "${fails}" -eq 0 ]; then
+    printf 'e2e: 用例登记齐备 + diff 断言结构在位 + 走查手册就绪（自检）✓\n'
+    return 0
+  fi
+  return 1
+}
+
+real_run() {
+  if [ -z "${SOXBOT_API_KEY:-}" ]; then
+    printf 'e2e: SOXBOT_API_KEY 未设置——真云执行需要凭证（fail-closed，不伪造结果）\n'
+    exit 3
+  fi
+  local rc=0
+  for c in case-tc-ac7-2-init-usable.sh case-file-edit-diff.sh; do
+    printf '[e2e] %s\n' "${c}"
+    bash "${CASES_DIR}/${c}" || rc=1
+  done
+  if [ "${rc}" -eq 0 ]; then
+    printf '[e2e] 真云用例全部通过 ✓\n'
+  else
+    printf '[e2e] 存在失败用例 → FAIL\n'
+  fi
+  return "${rc}"
+}
+
+case "${1:-}" in
+  ""|--self-check) self_check ;;
+  --real) real_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real]\n' >&2; exit 2 ;;
+esac

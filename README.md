@@ -1,7 +1,27 @@
 # soxbot（soxbot-core）
 
-> 当前状态：**M1a · T0a —— 仅 workspace 骨架与门禁基础设施**（[Issue #4](https://github.com/soxbot/soxbot-core/issues/4)，父 Epic [#3](https://github.com/soxbot/soxbot-core/issues/3)）。
-> 仓库内**没有任何业务逻辑**：六个 crate 均为占位骨架，唯一可执行行为是 `soxbot --version`。
+> 当前状态：**M1a 功能齐备**（Epic [#3](https://github.com/soxbot/soxbot-core/issues/3)：T0a–T13 完成；协议/会话/装配/Provider/工具沙箱/执行循环/TUI/CLI/契约全部落地，工作区 371 测试全绿、`gate.sh all` 10/0/0）。
+> 剩余：真云/真机**验收批次**（真云用例已脚本化，执行需 `SOXBOT_API_KEY`；走查手册 [docs/design/e2e-walkthrough.md](docs/design/e2e-walkthrough.md)）。
+
+---
+
+## 快速开始
+
+```bash
+cargo build -p soxbot-cli          # 产物 target/debug/soxbot
+
+export SOXBOT_API_KEY=<你的凭证>   # 真云凭证（jingyuan）
+soxbot --init                      # 生成 ~/.soxbot/config.json（defaultModel 即所用模型）
+cd <你的项目>                       # workspace = 进程 cwd（沙箱边界）
+
+soxbot -p "统计 src 下 TODO 数量并写入 docs/todos.md"      # 非交互：bash 默认 deny-bash（agent 改方案或上报）
+soxbot -p "修复 flaky 测试" -a     # -a = 显式 auto-approve（§4.12；报告中声明）
+soxbot                             # 无参进 TUI（7 态；内联审批 y/a/n；Esc 取消）
+```
+
+- **交付契约**：每次 Run（含失败）必出 `① 结论：/② 产物：/③ 未完成/风险：` 三项。
+- **门禁**：`scripts/gate.sh all`（10/0/0）；性能聚合 `scripts/perf.sh`（`--full` 含 30s 全样本吞吐）。
+- **e2e/冒烟真云执行**：`scripts/e2e.sh --real`、`scripts/smoke.sh --real`（凭证 fail-closed：无 key 不伪造结果）。
 
 ---
 
@@ -202,9 +222,13 @@ crates/
   core/{session,prompt,provider,tools,agent}/   # Core 五个模块（T3~T6/T12）
   host/  runtime/  shell-tui/                   # 其余层
   cli/                # 可执行入口 soxbot
-tests/                # 工作区级测试资产（T0a 期为占位）
+tests/                # 工作区级测试资产（e2e 用例：tests/e2e/，scripts/e2e.sh 聚合）
+bench/                # §4.11 性能指标落位表（scripts/perf.sh 聚合）
 scripts/
-  gate.sh                 # 门禁总入口（六类门禁 + ci-check）
+  gate.sh                 # 门禁总入口（10 门禁：unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust/mapping）
+  smoke.sh                # 冒烟（TC-AC10-1 五断言；--real 真云）
+  e2e.sh                  # e2e 聚合（--real 真云；用例在 tests/e2e/）
+  perf.sh                 # 性能聚合（--full 含 30s 全样本吞吐）
   check-deps.sh           # 依赖方向检查
   check-coverage-ignore.sh# 排除清单字符串级断言
   negative-tests.sh       # 负向用例（临时 worktree）

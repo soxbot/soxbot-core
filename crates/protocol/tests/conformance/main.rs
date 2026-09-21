@@ -1,25 +1,33 @@
 //! **conformance 测试目标**（目标名 **必须** 为 `conformance`）—— Issue #67 · TT-4 / AC-7 / TC-T1-16。
 //!
+//! # 布局（T13 #85 起：**目录式集成测试**）
+//!
+//! 原 `tests/conformance.rs` 平铺 target + 包外 `#[path]` 会被 rust-analyzer 判 E0583
+//! （其 VFS/目标模型不收录 cargo 包之外的文件；rustc 实际可编译）。改为 cargo 原生
+//! **目录式 target**（`tests/conformance/main.rs`），用例文件为同目录兄弟文件——
+//! rustc 与 rust-analyzer 双兼容，语义不变。
+//!
 //! # 门禁对接（**不改 `gate.sh`**）
 //!
-//! * `scripts/gate.sh` 的 `probe_conformance()` 判据 = `tests/conformance/c-<n>-*.rs`（**仓库根**）六个文件；
+//! * `scripts/gate.sh` 的 `probe_conformance()` 判据 = `crates/protocol/tests/conformance/c-<n>-*.rs` 六个文件；
 //! * `scripts/gate.sh` 的 `run_conformance()` 判据 = `cargo test --workspace --test conformance`（**目标名**）；
 //! * 两者都**已被本交付满足**（未改动 `gate.sh`）。
 //!
 //! # ★ 反"假绿"（本目标**真实 include 并执行**用例文件，不是"文件存在但从未跑"）
 //!
-//! | 本目标 include 的东西 | 路径（相对本文件 ⇒ 仓库根） | 谁执行 |
+//! | 本目标 include 的东西 | 路径（相对本文件） | 谁执行 |
 //! |---|---|---|
-//! | C-1 用例文件 | `../../../tests/conformance/c-1-version-match-handshake.rs` | `c1::tc_t1_7_*` + 汇总 `c1::run()` |
-//! | C-2 用例文件 | `../../../tests/conformance/c-2-version-mismatch-rejected.rs` | `c2::tc_t1_8_*` + 汇总 `c2::run()` |
-//! | C-3 用例文件 | `../../../tests/conformance/c-3-unknown-field-ignored.rs` | `c3::tc_t1_11_*` + 汇总 `c3::run()` |
-//! | C-4 用例文件 | `../../../tests/conformance/c-4-unknown-event-type-ignored.rs` | `c4::tc_t1_12_*` + 汇总 `c4::run()` |
-//! | C-5 用例文件 | `../../../tests/conformance/c-5-frame-fragmentation-sticky.rs` | `c5::tc_t1_3_*` + 汇总 `c5::run()` |
-//! | C-6 用例文件 | `../../../tests/conformance/c-6-oversize-frame-rejected.rs` | `c6::tc_t1_5_*` + 汇总 `c6::run()` |
-//! | 最小对端（example） | `../examples/loopback-server.rs` | C-1~C-6 的 UDS 往返 + `loopback::self_checks` |
+//! | C-1 用例文件 | `c-1-version-match-handshake.rs`（同目录） | `c1::tc_t1_7_*` + 汇总 `c1::run()` |
+//! | C-2 用例文件 | `c-2-version-mismatch-rejected.rs`（同目录） | `c2::tc_t1_8_*` + 汇总 `c2::run()` |
+//! | C-3 用例文件 | `c-3-unknown-field-ignored.rs`（同目录） | `c3::tc_t1_11_*` + 汇总 `c3::run()` |
+//! | C-4 用例文件 | `c-4-unknown-event-type-ignored.rs`（同目录） | `c4::tc_t1_12_*` + 汇总 `c4::run()` |
+//! | C-5 用例文件 | `c-5-frame-fragmentation-sticky.rs`（同目录） | `c5::tc_t1_3_*` + 汇总 `c5::run()` |
+//! | C-6 用例文件 | `c-6-oversize-frame-rejected.rs`（同目录） | `c6::tc_t1_5_*` + 汇总 `c6::run()` |
+//! | 最小对端（example） | `../../examples/loopback-server.rs` | C-1~C-6 的 UDS 往返 + `loopback::self_checks` |
 //!
-//! 每一行都以 `#[path]` **真实引入编译单元**：任一路径写错 ⇒ **编译失败**（不是静默跳过）；
-//! 任一条例断言被改错 ⇒ **本目标失败**（`cargo test` rc≠0）。
+//! 每一行都以 `#[path]` **真实引入编译单元**（文件名含连字符，必须显式 `#[path]`）：
+//! 任一路径写错 ⇒ **编译失败**（不是静默跳过）；任一条例断言被改错 ⇒ **本目标失败**
+//! （`cargo test` rc≠0）。
 //!
 //! # 汇总行（供 S6 / TT-5 机械判读）
 //!
@@ -36,31 +44,37 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 /// C-1：版本**匹配**握手 ⇒ 成功（`runtime_id` + 能力清单）。
-#[path = "../../../tests/conformance/c-1-version-match-handshake.rs"]
+#[path = "c-1-version-match-handshake.rs"]
 mod c1;
 
 /// C-2：版本**不匹配** ⇒ 显式拒绝 + 可操作提示（含双方版本）+ 关连接。
-#[path = "../../../tests/conformance/c-2-version-mismatch-rejected.rs"]
+#[path = "c-2-version-mismatch-rejected.rs"]
 mod c2;
 
+/// TC-F11-1（T13 #85）：协议版本不匹配 ⇒ 显式拒绝——与 C-2 同语义，经 C-2 机测覆盖。
+#[test]
+fn tc_f11_1_version_mismatch_rejected_via_c2() {
+    c2::run().expect("C-2 语义（= TC-F11-1）应通过");
+}
+
 /// C-3：未知**字段** ⇒ 不报错、字段被忽略（不保留）、已知字段正确、连接不断。
-#[path = "../../../tests/conformance/c-3-unknown-field-ignored.rs"]
+#[path = "c-3-unknown-field-ignored.rs"]
 mod c3;
 
 /// C-4：未知**事件类型** ⇒ 客户端忽略并继续，连接不断，其后已知事件仍被处理。
-#[path = "../../../tests/conformance/c-4-unknown-event-type-ignored.rs"]
+#[path = "c-4-unknown-event-type-ignored.rs"]
 mod c4;
 
 /// C-5：**帧分片与粘包** ⇒ 长度前缀正确切分、消息完整。
-#[path = "../../../tests/conformance/c-5-frame-fragmentation-sticky.rs"]
+#[path = "c-5-frame-fragmentation-sticky.rs"]
 mod c5;
 
 /// C-6：**超大帧**（> 4 MiB）⇒ 拒绝并给出结构化错误。
-#[path = "../../../tests/conformance/c-6-oversize-frame-rejected.rs"]
+#[path = "c-6-oversize-frame-rejected.rs"]
 mod c6;
 
 /// 最小对端（`crates/protocol/examples/loopback-server.rs`）—— 同一份实现对端 / 被测件共用。
-#[path = "../examples/loopback-server.rs"]
+#[path = "../../examples/loopback-server.rs"]
 mod loopback;
 
 /// 一致性套件的公共断言助手（**不 panic 的断言** ⇒ 汇总器可统计失败数）。

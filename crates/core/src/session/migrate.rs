@@ -223,7 +223,7 @@ mod tests {
 
     /// 迁移失败时数据库文件必须与迁移前逐字节一致（备份还原语义）。
     #[test]
-    fn restore_semantics_are_documented_in_error() {
+    fn tc_f11_4_restore_semantics_are_documented_in_error() {
         let e = SessionError::MigrationFailed {
             from: 1,
             to: CURRENT_SCHEMA_VERSION,

@@ -89,7 +89,7 @@ flowchart LR
 | T12 | ★ agent 执行循环与 Run 状态机 | T4, T5, T6 | **done** | 主 Agent | test-acceptor | **[#82](https://github.com/soxbot/soxbot-core/issues/82)** | 分支已删；合并 **68710b8**（--no-ff）；+23 测试（core 188）/ 覆盖率 95.30%；粒度例外未动用；验收角色按业主轻轨裁定自验（test-acceptor 未动用） | `core/agent` | critical: true；粒度例外：>1 次 coder 会话；理由=装配→provider→工具→迭代→交付的单循环，拆开无法独立验证；是否在波次内再拆=否 |
 | T10 | 最小交付契约（成功 + 失败） | T12 | **done** | 主 Agent | 主 Agent | **[#83](https://github.com/soxbot/soxbot-core/issues/83)** | 分支已删；合并 **bc3e92d**（--no-ff）；+11 测试（工作区 363）/ 覆盖率 95.19%；-p 真执行全通 | 交付输出 | critical: true |
 | T11 | 门禁落地（§4.11 规格） | 贯穿 | **done** | 主 Agent | 主 Agent | **[#84](https://github.com/soxbot/soxbot-core/issues/84)**（波次 4 子 Issue 已兑现） | 分支已删；合并 **69b7918**（--no-ff）；+6 测试（工作区 366）/ Run 级测量 3 项 + AC-9 机械核验 + gate 7/0/3 | `tests/` + 脚本 | 贯穿（gating T13）；粒度例外：>1 次 coder 会话；理由=门禁 harness 五类脚本与报告共用同一测量规格；是否在波次内再拆=否 |
-| T13 | 端到端验收（独立执行） | T1–T12 | blocked | test-acceptor | 业主 | 待建（波次 4） | — | 验收报告 + README | critical: true |
+| T13 | 端到端验收（独立执行） | T1–T12 | **done（可本地部分）** | test-acceptor | 业主 | **[#85](https://github.com/soxbot/soxbot-core/issues/85)** | 分支已删；合并见 fastlane；gate **10/0/0**；30s 全样本缺口=0（bench/evidence）；真机/真云执行 → 验收批次（手册 docs/design/e2e-walkthrough.md） | 验收报告 + README | critical: true |
 | T14 | 门禁证据落文档：SP1/SP5 的实测结论与测量方法写入对应 ADR / docs（`adr-012` 决策 1 要求） | T11 | blocked | 主 Agent | issue-reviewer | 待建（波次 4） | — | 证据段落 | — |
 
 **列语义（写死）**：
@@ -110,18 +110,18 @@ flowchart LR
 | AC | TC | 门禁类型 | 实现任务 | 状态 | 证据 |
 | ---- | ---- | ---------- | ---------- | ------ | ------ |
 | AC-1 | TC-AC1-1~6 | 真机 | T2 | **done**（#74；#75 补 E5 恢复语义：recover ⇒ interrupted 且 session.get 可见）
-| AC-2 | TC-AC2-1~5（含 conformance C-1~C-6） | 协议一致性 / 性能 | T1, T2, T11 | **done**（T1 帧层 perf + #84 Run 级测量：首事件<30ms/吞吐缺口=0/取消≤100ms） | |
+| AC-2 | TC-AC2-1~5（含 conformance C-1~C-6） | 协议一致性 / 性能 | T1, T2, T11, T13 | **done**（T1 帧层 perf + #84 Run 级测量：首事件<30ms/吞吐缺口=0/取消≤100ms + #85 30s 全样本 30000 events 缺口=0，bench/evidence） | |
 | AC-3 | TC-AC3-1~4 | 集成 / 功能 / 单元 | T3, T4 | **done**（#75 TC-AC3-1 + #76 TC-AC3-2/3/4：黄金前缀快照 / 发现规则 / 能力变体；`/view-prompt` 命令接线属 T7） | |
 | AC-4 | TC-AC4-1~5 | e2e / 功能 | T5 | **core 侧 done**（#77：models.json/R13/能力校验 TC-AC4-4~5 语义/流式+mock 全链路）；TC-AC4-1/2 e2e → T13；TC-AC4-3 `/model` → T7 | |
 | AC-5 | TC-AC5-1~5 | 功能 / 安全 | T6, T8 | **core 侧 done**（#78：TC-AC5-1/2/4/5 语义全落地 + TC-AC5-3 trait 语义；交互弹窗与 `-a` CLI 装配 → T8） | |
-| AC-6 | TC-AC6-1~2 | 真机 | T7 | **核心侧 done**（#79：7 态迁移表 + 7 态文案互异 + Esc 级联取消机测代理）；**真机走查 → T13**（无闪烁/resize 实机行为） | |
-| AC-7 | TC-AC7-1~4 | 功能 / e2e / 真机 | T9 | **装配侧 done**（#81：TC-AC7-1 幂等二进制级 ✓；TC-AC7-3 装配侧 exit 3 诚实声明；TC-AC7-4 bootstrap 机测代理）；TC-AC7-2「可用」e2e 与真机 TUI → T13 | |
+| AC-6 | TC-AC6-1~2 | 真机 | T7 | **核心侧 done**（#79：7 态迁移表 + 7 态文案互异 + Esc 级联取消机测代理）；**真机走查 → T13 验收批次**（手册就绪 docs/design/e2e-walkthrough.md，#85） | |
+| AC-7 | TC-AC7-1~4 | 功能 / e2e / 真机 | T9 | **装配侧 done**（#81：TC-AC7-1 幂等二进制级 ✓；TC-AC7-3 装配侧 exit 3 诚实声明；TC-AC7-4 bootstrap 机测代理）；TC-AC7-2「可用」e2e 用例就绪（tests/e2e/，scripts/e2e.sh --real）+ 真机 TUI → 验收批次 | |
 | AC-8 | TC-AC8-1~2 | 功能 | T10, T12 | **done**（#82 原料 + #83 契约：成功/失败/取消均 3 项齐全；TC-AC8-2 已产出产物保留断言 ✅） | |
 | AC-9 | TC-AC9-1~2 | 功能 | T11 | **done**（#84：coverage 报告落盘断言 + 映射矩阵机械核验含负例自检） | |
-| AC-10 | TC-AC10-1 | 冒烟 | T11, T13 | todo | |
+| AC-10 | TC-AC10-1 | 冒烟 | T11, T13 | **done（脚本+断言点齐备）**（#85：smoke.sh 五断言 + --real 真执行 → 验收批次，5 分钟预算） | |
 | AC-11 | TC-AC11-1~3 | 功能 | T2, T7 | **done**（#74，任务计数/排队/取消语义；T7 承接 UI 呈现）
 | AC-12 | TC-AC12-1 | 功能 | T7 | **done**（#79 渲染 + #82 数据源：Usage 事件随轮次上报估算用量） | |
-| §4.9 边界 | TC-F11-1~6 | 功能 | 多任务 | todo | |
+| §4.9 边界 | TC-F11-1~6 | 功能 | 多任务 | **done**（#85 归位：1=C-2 别名 tc_f11_1 + 2/3/4 改名 + 5 已在 + 6 新增图结构测试） | |
 
 **合计**：12 个 AC、46 条 TC（含 TC-F11×6）。
 

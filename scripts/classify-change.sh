@@ -116,7 +116,7 @@ gates_for_path() {
   crates/* | proto/* | tests/* | Cargo.toml | Cargo.lock) acc="${acc} unit coverage" ;;
   esac
   case "${path}" in
-  proto/* | crates/protocol/* | tests/conformance/*) acc="${acc} conformance" ;;
+  proto/* | crates/protocol/* | crates/protocol/tests/conformance/*) acc="${acc} conformance" ;;
   esac
   case "${path}" in
   *.sh | scripts/*) acc="${acc} locale-robust" ;;
