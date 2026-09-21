@@ -62,3 +62,4 @@
 | 2026-09-20 | 2b8ec76（合并 bc3e92d） | T10（#83）agent/contract + runtime/run + cli 接线 +11 测试；契约 3 项/失败交付/-p 真执行；零新依赖 | unit, coverage, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | 49193d3（合并 69b7918） | T11（#84）measure_s4_11（首事件/吞吐/取消）+ check-ac-tc-mapping（含负例）+ gate mapping 注册（7/0/3）+ coverage.json 落盘 +6 测试；零新依赖 | unit, coverage, mapping, ci-check, check-deps, locale-robust | 绿 |
 | 2026-09-20 | df987c5（合并 f889609） | T13（#85）smoke/e2e/perf 三 gate 落地（10/0/0）+ 30s 全样本吞吐真测（缺口=0）+ TC-F11 归位 + 走查手册 + README + conformance 目录式布局（E0583 类别消除） | unit, coverage, conformance, smoke, e2e, perf, mapping, ci-check, check-deps, locale-robust | 绿 |
+| 2026-09-20 | PENDING86 | T14（#86）SP1/SP5 实测证据落档（adr-012 v6 + adr-003/005 收口）；文档-only | conformance, standard, ci-check, mapping, check-deps | 绿 |
