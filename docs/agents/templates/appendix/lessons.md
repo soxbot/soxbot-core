@@ -245,7 +245,8 @@
 3. **实证**：本机实测（macOS BSD sort 2.3-Apple）：
    `printf 'Z9 清理\nZ9 差集\n' | LC_ALL=en_US.UTF-8 sort -u` ⇒ **1 行**（「Z9 清理」≡「Z9 差集」被判等折叠）；
    `LC_ALL=C sort -u` ⇒ **2 行**（保真）。#87 实施纪律因此明文：**集合比对一律 `LC_ALL=C`**
-   （`docs/tasks/issue-87.md` TW-1 实施纪律）；本仓负例套件内全部集合比对 `sort` 均带 `LC_ALL=C` 前缀。
+   （`docs/tasks/issue-87.md` TW-1 实施纪律）；套件存量为复核事实（#89 口径）：
+   `grep -n 'sort' scripts/negative-tests.sh | grep -v 'LC_ALL=C sort'` 得 9 行，剔除注释行（:1742）与 sed 模式串内文本（:4110）后，**命令位裸 `sort` 共 7 处**——:180/:183（`ni_set`/`passed_set` 去重）、:939/:941（`sort -z` 快照清单）、:983/:1167（备份目录选择）、:1426（`snap17`）——**均作用于纯 ASCII 面（门禁名/路径/文件名）**，collation 折叠无从发生（193/0/0 双 locale 判定行 diff 为空佐证无害）；新增比对仍须遵守强制动作 ②。
 4. **强制动作**：① 凡 `sort` / `comm` / `uniq` 参与**集合语义**（去重、差集、相等、计数），一律 `LC_ALL=C`
    （`comm` 两侧输入必须同 locale）；② 集合断言**先定序再比对**，禁止裸 `sort` 进断言管道；
    ③ 门禁级跨 locale 一致性另有机器判据（见 [testing-gates.md §8](../testing-gates.md)）——本条针对**集合语义**，
