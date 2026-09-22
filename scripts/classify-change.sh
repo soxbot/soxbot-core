@@ -79,7 +79,7 @@ usage() {
   --files "a b c"   直接指定改动文件列表（默认从 git 推导；self-test 用）
   --base REF        比较基线（默认 main）
   --print-sensitive 打印不可逆面清单（单一真相源）后退出
-  --self-test       跑四例自检（清单内 / 清单外 / 纯文档 / 无改动）后退出
+  --self-test       跑五例自检（清单内 / 清单外 / 纯文档 / 无改动 / scripts 面）后退出
   --help, -h        打印本帮助
 
 输出:
@@ -286,7 +286,7 @@ if [ "${MODE}" = "run" ]; then
 fi
 
 # ---------------------------------------------------------------- self-test（AC-1）
-# 四例：①清单内 ②清单外 ③纯文档 ④无改动。逐例比对 contract_check 与 gates。
+# 五例：①清单内 ②清单外 ③纯文档 ④无改动 ⑤scripts 面。逐例比对 contract_check 与 gates。
 assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 gates $5=期望 files
   local name="${1}" list="${2}" want_cc="${3}" want_gates="${4}" want_files="${5}"
   local out cc gates files
@@ -304,11 +304,12 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
   fi
 }
 
-printf 'INFO  self-test：四例逐项比对\n'
+printf 'INFO  self-test：五例逐项比对\n'
 assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'unit,coverage,conformance,ci-check' '1'
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check' '1'
 assert_case '④无改动' '' '0' 'none' '0'
+assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check,negative' '1'
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"
