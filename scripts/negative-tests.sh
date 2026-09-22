@@ -11,10 +11,13 @@
 #   TC-AC2-6（补充·组合）  外部依赖 + 内部违规同时存在 → **只报内部违规**（外部不污染）
 #   TC-AC3-2  注入「必通过桩」（**基线机械选定的**未实现门禁的判据探测 + 执行体恒真）
 #             → 汇总计数必须变为 passed+1 / not_implemented-1（证明三态计数真实工作，
-#             不是"恒非零哑巴"）。★**目标门禁不写死分期**：从基线 `gate.sh all` 输出
-#             机械提取 `NOT IMPLEMENTED` 集合取首项（T1 起 conformance 已实现 ⇒ 固定
-#             对它打桩会让 delta 断言退化为空断言）；若该集合为空 ⇒ 判 FAIL 并要求随
-#             分期重新设计（**不得**把期望改成"今天观测到的值"充数）。
+#             不是"恒非零哑巴"）。★**可注入面 = 合成 NI 门禁**（Issue #87 TW-1 T5）：
+#             T13 conformance 目录式迁移后基线已无 not_implemented 门禁 ⇒ 先向临时
+#             worktree 的 gate.sh 注入合成 NI 门禁 synth-ni（GATES_ALL 声明 + 分期计数
+#             配套 +1，但其判据文件不存在 ⇒ NOT IMPLEMENTED，精确复刻「门禁声明了但
+#             判据缺失/被移除」的分期事故），再从基线输出机械提取 NI 集合首项打桩；
+#             若该集合为空 ⇒ 判 FAIL 并要求随分期重新设计（**不得**把期望改成"今天
+#             观测到的值"充数）。
 #   TC-AC3-2-S1（补充）  仅 probe 恒真 + **执行体真实失败** ⇒ 必须计为 `failed`
 #             （与 not_implemented 区分）。T0a 期靠"conformance 用例文件不存在 ⇒ run
 #             必然失败"成立；T1 交付后该前提消失 ⇒ 改为**注入一个必定失败的
@@ -181,6 +184,78 @@ passed_set() { # $1=gate.sh 输出 → `^\[PASS\] <gate>` 的门禁名
 }
 set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
   printf '%s\n' "$1" | wc -w | tr -d '[:space:]'
+}
+
+# ── TC-AC3-2 专用：向**临时 worktree** 的 gate.sh 注入「合成 NI 门禁」synth-ni ────
+# （Issue #87 TW-1 T5 注入式重设计）T13 conformance 目录式迁移后，基线已无 not_implemented
+# 门禁 ⇒ 原「取 NI 集合首项打桩」的注入面消失。本函数在 worktree 内重建可注入面——精确复刻
+# 「门禁**声明了**但**判据缺失/被移除**」的真实分期事故形态：
+#   ① GATES_ALL 追加 synth-ni（声明进集合）；② EXPECTED_GATE_COUNT 10→11（分期配套改动，
+#     模拟合法分期提交；缺此步 run_all 会先撞「内部一致性 fail-closed」而污染 delta 场景）；
+#   ③ 注入 probe_synth_ni/run_synth_ni：probe 探测**不存在的判据文件**
+#     scripts/synth-gate-criteria.txt ⇒ NOT IMPLEMENTED（gate_criteria 落未登记 `*)` 分支，
+#     打印「未登记的判据」）；run 在判据未满足时必须拒绝执行（与真实门禁三态语义一致，
+#     恒真桩注入后才允许通过）。
+# 三处改点全部自证生效（fail-closed）+ sha256 前后对照；恢复靠调用方 reset_worktree。
+inject_synth_ni_gate() {
+  local file="$1" snip before_sha after_sha decl gates probe_hits run_hits
+  before_sha="$(shasum -a 256 "$file" | awk '{print $1}')"
+  snip="${TMP_BASE}/synth-ni.snip"
+  cat >"$snip" <<'SYNTH_NI_PROBES'
+probe_synth_ni() {
+  # 合成 NI 门禁（TC-AC3-2 注入，仅存在于临时 worktree）：GATES_ALL 声明了本门禁，
+  # 但其判据（scripts/synth-gate-criteria.txt）不存在 ⇒ probe 失败 ⇒ NOT IMPLEMENTED。
+  if [ -f "${ROOT_DIR}/scripts/synth-gate-criteria.txt" ]; then
+    printf '合成门禁判据齐备（异常：临时 worktree 不应存在该文件）\n'
+    return 0
+  fi
+  printf '合成门禁判据文件缺失：%s\n' "${ROOT_DIR}/scripts/synth-gate-criteria.txt"
+  return 1
+}
+
+run_synth_ni() {
+  # 判据未满足 ⇒ 不得执行（恒真桩注入后才允许通过 —— 与真实门禁的三态语义一致）
+  printf '合成门禁执行体被调用（TC-AC3-2 场景下 probe 未通过时不应到达此处）\n'
+  return 1
+}
+
+SYNTH_NI_PROBES
+  awk -v snip="$snip" '
+    !d1 && /^GATES_ALL=/ { sub(/locale-robust mapping"$/, "locale-robust mapping synth-ni\""); d1 = 1 }
+    !d2 && /^EXPECTED_GATE_COUNT=10$/ { sub(/=10$/, "=11"); d2 = 1 }
+    !d3 && /^execute_gate\(\) \{/ {
+      while ((getline l < snip) > 0) print l
+      close(snip)
+      d3 = 1
+    }
+    { print }
+    END { exit !(d1 && d2 && d3) }
+  ' "$file" >"$file.new" || { rm -f "$file.new" "$snip"; printf 'ERROR: 合成 NI 门禁注入未命中全部三处改点 → fail-closed\n' >&2; return 1; }
+  chmod +x "$file.new"
+  mv "$file.new" "$file"
+  rm -f "$snip"
+  after_sha="$(shasum -a 256 "$file" | awk '{print $1}')"
+  decl="$(LC_ALL=C sed -n 's/^EXPECTED_GATE_COUNT=\([0-9][0-9]*\).*/\1/p' "$file")"
+  gates="$(LC_ALL=C sed -n 's/^GATES_ALL="\(.*\)"$/\1/p' "$file")"
+  probe_hits="$(LC_ALL=C grep -c '^probe_synth_ni() {' "$file" || true)"
+  run_hits="$(LC_ALL=C grep -c '^run_synth_ni() {' "$file" || true)"
+  printf '        · 合成 NI 门禁注入 gate.sh：sha256 %s → %s（声明 + 分期配套 + 判据体三处改点）\n' "${before_sha:0:12}" "${after_sha:0:12}"
+  printf '        · 自证：EXPECTED_GATE_COUNT=%s（期望 11）｜ GATES_ALL 尾项=%s（期望 synth-ni）｜ probe_synth_ni=%s 处 / run_synth_ni=%s 处（各期望 1）\n' \
+    "$decl" "${gates##* }" "$probe_hits" "$run_hits"
+  if [ "$decl" != "11" ] || [ "${gates##* }" != "synth-ni" ]; then
+    printf 'ERROR: 合成 NI 门禁注入未生效（声明 / 分期配套改点漂移）→ fail-closed\n' >&2
+    return 1
+  fi
+  # 判定行一条一 claim（--classify 可归类；复合 || 串会被判 UNCLASSIFIED，#87 TW-1 T4 口径）
+  if [ "$probe_hits" -ne 1 ]; then
+    printf 'ERROR: 合成 NI 门禁注入未生效（probe_synth_ni 判据体缺失）→ fail-closed\n' >&2
+    return 1
+  fi
+  if [ "$run_hits" -ne 1 ]; then
+    printf 'ERROR: 合成 NI 门禁注入未生效（run_synth_ni 判据体缺失）→ fail-closed\n' >&2
+    return 1
+  fi
+  return 0
 }
 
 # ── 夹具路径解析函数（Issue #87 TW-1 T1；#72 方案 a 同深度双口径）─────────────
@@ -411,9 +486,19 @@ fi
 reset_worktree
 
 # ============================================================ TC-AC3-2（负向）
+# ★注入式重设计（Issue #87 TW-1 T5）：T13 conformance 目录式迁移后，基线已**无 not_implemented
+#   门禁** ⇒ 原「取基线 NI 集合首项打桩」的注入面消失；且空 TARGET_GATE 曾令下方两个
+#   case 匹配语句在空集上空转误判（模式 `*"  "*` 恰匹配空门禁名拼接 ⇒ 次生 2 行假红）。
+#   现改为：先向临时 worktree 注入**合成 NI 门禁 synth-ni**（声明了但判据缺失 ⇒ NOT
+#   IMPLEMENTED，见 inject_synth_ni_gate），再机械提取 NI 集合首项打桩 ⇒ delta（NI→PASS
+#   迁移）场景可机械重建。断言面一条不删：打桩前非零 / 目标机械选定 / 目标不在 passed /
+#   桩注入生效 / passed+1 / not_implemented-1 / failed 不变 / 迁入 passed / 移出 NI /
+#   计数==集合大小×2。空 TARGET_GATE 情形只报一条 ko——其余 delta 断言全部收拢进
+#   else 分支（空门禁名不再进入任何 case 匹配）。
 CASE="TC-AC3-2"
-printf '\n===== %s：注入「必通过桩」→ 汇总三态计数真实变化（临时 worktree）=====\n' "$CASE"
+printf '\n===== %s：注入合成 NI 门禁 → 恒真桩 → 汇总三态计数真实变化（临时 worktree）=====\n' "$CASE"
 reset_worktree
+inject_synth_ni_gate "${WT}/scripts/gate.sh"
 BEFORE_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_BEFORE=$?
 BEFORE_SUMMARY="$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
@@ -427,7 +512,8 @@ else
   ko "$CASE 打桩前 all 竟为零（未实现门禁未被判为 not_implemented）"
 fi
 # ★目标门禁**不写死分期**：从基线输出机械提取 `NOT IMPLEMENTED` 集合取首项作为打桩对象。
-#   （T1 起 conformance 已实现 ⇒ 若仍固定对它打桩，delta 断言会因「前后一样」退化为空断言。）
+#   （合成 NI 注入保证集合非空；若为空说明注入面失效 ⇒ 判 FAIL 并要求随分期重新设计，
+#   **不得**把期望改成当前观测值充数。）
 TARGET_GATE="$(printf '%s\n' "$BEFORE_NI" | awk '{print $1}')"
 if [ -z "$TARGET_GATE" ]; then
   ko "$CASE 基线 not_implemented 集合为空 ⇒ 本用例前提（存在未实现门禁）不成立，须随分期重新设计（**不得**把期望改成当前观测值充数）"
@@ -437,36 +523,45 @@ else
   *" $TARGET_GATE "*) ko "$CASE 目标 $TARGET_GATE 同时出现在 passed 集合内（集合提取不可信）" ;;
   *) ok "$CASE 目标 $TARGET_GATE 不在 passed 集合内（打桩前它确为未实现）" ;;
   esac
+  stub_gate "${WT}/scripts/gate.sh" "$TARGET_GATE" "probe+run"
+  if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
+    printf '        · 恒真桩已注入（%s 的 probe + run）✓\n' "$TARGET_GATE"
+  else
+    ko "$CASE 桩注入失败（补丁未生效，后续断言不可信）"
+  fi
+  AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
+  RC_AFTER=$?
+  AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
+  AFTER_NI="$(ni_set "$AFTER_ALL")"
+  AFTER_PASSED="$(passed_set "$AFTER_ALL")"
+  printf '        打桩后: %s（gate.sh all 退出码 %s）\n' "$AFTER_SUMMARY" "$RC_AFTER"
+  printf '        打桩后集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$AFTER_NI" "$AFTER_PASSED"
+  printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|^\[PASS\]|^\[FAIL\]' | sed -e 's/^/        | /'
+  # ★delta 断言（T5 起改为 if/ok/ko 直陈：成功路径计入 [PASS] 台账，失败路径语义不变）
+  if [ "$(($(summary_count "$BEFORE_ALL" passed) + 1))" = "$(summary_count "$AFTER_ALL" passed)" ]; then
+    ok "$CASE 三态计数真实变化：passed $(summary_count "$BEFORE_ALL" passed) → $(summary_count "$AFTER_ALL" passed)（+1：恒真桩把唯一 NI 门禁判为通过）"
+  else
+    ko "$CASE 断言失败：passed（+1）期望 [$(($(summary_count "$BEFORE_ALL" passed) + 1))] 实际 [$(summary_count "$AFTER_ALL" passed)]"
+  fi
+  if [ "$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))" = "$(summary_count "$AFTER_ALL" not_implemented)" ]; then
+    ok "$CASE 三态计数真实变化：not_implemented $(summary_count "$BEFORE_ALL" not_implemented) → $(summary_count "$AFTER_ALL" not_implemented)（-1：与 passed +1 成对，无数字巧合）"
+  else
+    ko "$CASE 断言失败：not_implemented（-1）期望 [$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))] 实际 [$(summary_count "$AFTER_ALL" not_implemented)]"
+  fi
+  assert_eq "$(summary_count "$BEFORE_ALL" failed)" "$(summary_count "$AFTER_ALL" failed)" "failed（不变）"
+  # ★集合迁移（防「数字巧合」：例如某门禁由 passed→failed 也能凑出计数变化）
+  case " $AFTER_PASSED " in
+  *" $TARGET_GATE "*) ok "$CASE $TARGET_GATE 已迁入 passed 集合（not_implemented ⇒ PASS）" ;;
+  *) ko "$CASE $TARGET_GATE 未迁入 passed 集合（集合 = [$AFTER_PASSED]）" ;;
+  esac
+  case " $AFTER_NI " in
+  *" $TARGET_GATE "*) ko "$CASE $TARGET_GATE 仍在 not_implemented 集合内（桩未生效）" ;;
+  *) ok "$CASE $TARGET_GATE 已从 not_implemented 集合移除" ;;
+  esac
+  # ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
+  assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
+  assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
 fi
-stub_gate "${WT}/scripts/gate.sh" "$TARGET_GATE" "probe+run"
-if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
-  printf '        · 恒真桩已注入（%s 的 probe + run）✓\n' "$TARGET_GATE"
-else
-  ko "$CASE 桩注入失败（补丁未生效，后续断言不可信）"
-fi
-AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
-RC_AFTER=$?
-AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
-AFTER_NI="$(ni_set "$AFTER_ALL")"
-AFTER_PASSED="$(passed_set "$AFTER_ALL")"
-printf '        打桩后: %s（gate.sh all 退出码 %s）\n' "$AFTER_SUMMARY" "$RC_AFTER"
-printf '        打桩后集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$AFTER_NI" "$AFTER_PASSED"
-printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|^\[PASS\]|^\[FAIL\]' | sed -e 's/^/        | /'
-assert_eq "$(($(summary_count "$BEFORE_ALL" passed) + 1))" "$(summary_count "$AFTER_ALL" passed)" "passed（+1）"
-assert_eq "$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))" "$(summary_count "$AFTER_ALL" not_implemented)" "not_implemented（-1）"
-assert_eq "$(summary_count "$BEFORE_ALL" failed)" "$(summary_count "$AFTER_ALL" failed)" "failed（不变）"
-# ★集合迁移（防「数字巧合」：例如某门禁由 passed→failed 也能凑出计数变化）
-case " $AFTER_PASSED " in
-*" $TARGET_GATE "*) ok "$CASE $TARGET_GATE 已迁入 passed 集合（not_implemented ⇒ PASS）" ;;
-*) ko "$CASE $TARGET_GATE 未迁入 passed 集合（集合 = [$AFTER_PASSED]）" ;;
-esac
-case " $AFTER_NI " in
-*" $TARGET_GATE "*) ko "$CASE $TARGET_GATE 仍在 not_implemented 集合内（桩未生效）" ;;
-*) ok "$CASE $TARGET_GATE 已从 not_implemented 集合移除" ;;
-esac
-# ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
-assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
-assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
 reset_worktree
 
 # ------------------------- TC-AC3-2 补充：仅探针恒真 + 执行体真实失败 → 计为 failed
