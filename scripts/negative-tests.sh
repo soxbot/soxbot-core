@@ -39,17 +39,16 @@
 #
 # 副作用：仅在 mktemp 临时目录 + 临时 worktree 内写入；退出时全部清理。
 #
-# ★★ 路径约定（改本脚本前必读）——全局侧 ≠ 仓库侧 ★★
-#   两边的 `docs/agents/` **层级不同**（见 `scripts/standard-map.txt`）：
-#     · 仓库侧（真源，src）      `docs/agents/templates/<file>.md`   ← 保留 `templates/`
-#     · 全局侧（安装物，dst）    `docs/agents/<file>.md`             ← **无** `templates/`
-#   ⇒ 同样一个 `<VAR>/docs/agents/...`，是哪种侧取决于 `<VAR>`：
-#       PI_AGENT_DIR 类（STD_AGENT/STD3/STD4/AG14/AG3/AGF7/AG17a/A23b…）→ **全局侧**，无 templates/
-#       ROOT_DIR / 临时 worktree（WT2/WT9…）                          → **仓库侧**，有 templates/
-#   ⇒ map 字面量 `src<TAB>dst`：**左侧**保留 templates/，**右侧**去掉。
+# ★★ 路径约定（改本脚本前必读）——夹具路径一律从 map **机械派生** ★★
+#   （Issue #87 TW-1 T1 修订；#72 方案 a：安装布局与真源**同深度**——`templates/` 段在**两侧**都保留，
+#    `AGENTS.global.md → AGENTS.md`、`.pi/agents/* → agents/*` 等例外逐字随表。）
+#   ⇒ 夹具埋障/装配点**禁止硬编码**全局侧路径，一律经下方 `map_dst`/`map_src` 从
+#     `scripts/standard-map.txt` 右/左列派生 ⇒ 布局再变时夹具随 map 自动跟随，
+#     消除 Issue #87 族(a) 的结构性根因（12 条夹具沉在 #72 之前的旧布局路径上静默失效）。
 #   ⚠️ 本文件曾被一次盲目替换（a3d08c6）按“仓库侧”规则整片改过，导致 13 个用例
-#      在**不存在的路径**上做装配（如 ln/mkdir 静默失败）而假绿/假红 —— Issue #71。
-#      故：改动本文件时**不要**对 `docs/agents/` 做全局替换。
+#      在**不存在的路径**上做装配（如 ln/mkdir 静默失败）而假绿/假红 —— Issue #71；
+#      Issue #87 族(a) 以同型机制复发（#72 改布局后夹具未跟 map）。故立规如上，
+#      且改本文件时仍**不要**对 `docs/agents/` 做全局替换。
 # bash 兼容性：只用 bash 3.2 可用特性。
 # ============================================================================
 set -u -o pipefail
@@ -183,6 +182,43 @@ passed_set() { # $1=gate.sh 输出 → `^\[PASS\] <gate>` 的门禁名
 set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
   printf '%s\n' "$1" | wc -w | tr -d '[:space:]'
 }
+
+# ── 夹具路径解析函数（Issue #87 TW-1 T1；#72 方案 a 同深度双口径）─────────────
+#   dst/src 均从 `scripts/standard-map.txt`（字面量 `src<TAB>dst`）**机械派生**，禁止硬编码：
+#     map_dst <仓库侧 src>  → 全局侧 dst（右列；同深度 ⇒ templates/ 两侧一致，AGENTS.md 型例外随表）
+#     map_src <全局侧 dst>  → 仓库侧 src（反查）
+#   表中无此条目 ⇒ rc=1（fail-closed，拒绝伪造路径）。启动期正反例自证（#71 前科：
+#   夹具在不存在的路径上装配 ⇒ 假绿/假红——故解析坏了**立即**失败，不留哑巴夹具）。
+STD_MAP_TXT="${ROOT_DIR}/scripts/standard-map.txt"
+map_dst() { # $1=仓库侧 src 相对路径 → 打印全局侧 dst
+  local d
+  d="$(awk -F'\t' -v s="$1" '$1 == s { print $2; exit }' "$STD_MAP_TXT")"
+  [ -n "$d" ] || return 1
+  printf '%s\n' "$d"
+}
+map_src() { # $1=全局侧 dst 相对路径 → 打印仓库侧 src
+  local s
+  s="$(awk -F'\t' -v d="$1" '$2 == d { print $1; exit }' "$STD_MAP_TXT")"
+  [ -n "$s" ] || return 1
+  printf '%s\n' "$s"
+}
+# 正例（同深度：templates/ 两侧一致）×2 + 反查正例 + 反例（未知 src 必须失败）
+G_DST_WF="$(map_dst docs/agents/templates/workflow.md)" || {
+  printf 'negative-tests: ERROR map_dst 正例（workflow）失败 → standard-map.txt 不可读或条目漂移\n' >&2
+  exit 2
+}
+G_DST_ROLES="$(map_dst docs/agents/templates/roles.md)" || {
+  printf 'negative-tests: ERROR map_dst 正例（roles）失败\n' >&2
+  exit 2
+}
+[ "$(map_src "$G_DST_WF")" = "docs/agents/templates/workflow.md" ] || {
+  printf 'negative-tests: ERROR map_src 反查失败\n' >&2
+  exit 2
+}
+if map_dst docs/agents/__no_such_negtest__.md >/dev/null 2>&1; then
+  printf 'negative-tests: ERROR map_dst 反例未失败（未知 src 被伪造成路径）\n' >&2
+  exit 2
+fi
 
 # ---------- TC-AC3-2-S1 / TC-T1-17 共用：向**临时 worktree** 注入一个必定失败的
 # conformance 用例（真实进入 `cargo test --workspace --test conformance` 的编译单元）。
@@ -759,10 +795,12 @@ else
 fi
 
 # TC-8-2 篡改全局副本 → 必须非零且指名文件
-printf '\n> tampered-by-negative-test\n' >>"$STD_AGENT/docs/agents/workflow.md"
+# ★埋障点 = map 右列（机械派生）：#72 方案 a 后 dst 同深度（templates/ 保留）；
+#   旧布局路径 `docs/agents/workflow.md` 已非安装物，篡改它 = 埋在真空 ⇒ 静默失效（#87 族a）。
+printf '\n> tampered-by-negative-test\n' >>"$STD_AGENT/$G_DST_WF"
 if PI_AGENT_DIR="$STD_AGENT" "$DRIFT" >"$STD_TMP/d2.log" 2>&1; then
   ko "TC-8-2 篡改必须被检出"
-elif grep -q 'DRIFT: docs/agents/workflow.md' "$STD_TMP/d2.log"; then
+elif grep -qF "DRIFT: $G_DST_WF" "$STD_TMP/d2.log"; then
   ok "TC-8-2 篡改必须被检出（且指名文件）"
 else
   ko "TC-8-2 篡改被检出但未指名文件"
@@ -1028,10 +1066,11 @@ else
 fi
 
 # TC-14-6 写入前自动备份（含被覆盖内容）
-printf 'tamper-for-backup\n' >>"$AG14/docs/agents/workflow.md"
+# ★埋障点/备份副本检查点均从 map 派生（$G_DST_WF）——备份目录内布局与安装布局同构
+printf 'tamper-for-backup\n' >>"$AG14/$G_DST_WF"
 PI_AGENT_DIR="$AG14" "$SYNC14" >/dev/null 2>&1
 bdir=$(find "$AG14" -maxdepth 1 -type d -name '.standard-backup-*' 2>/dev/null | sort | tail -n 1)
-if [ -n "$bdir" ] && grep -q 'tamper-for-backup' "$bdir/docs/agents/workflow.md" 2>/dev/null; then
+if [ -n "$bdir" ] && grep -q 'tamper-for-backup' "$bdir/$G_DST_WF" 2>/dev/null; then
   ok "TC-14-6 写入前自动备份（含被覆盖内容）"
 else
   ko "TC-14-6 备份未含被覆盖内容"
@@ -1049,11 +1088,11 @@ fi
 
 # TC-14-3 A3 外来同名文件 → fail-closed 拒绝且不覆盖
 AG3="$T14/agent3"
-mkdir -p "$AG3/docs/agents"
-printf 'FOREIGN\n' >"$AG3/docs/agents/roles.md"
+mkdir -p "$AG3/$(dirname "$G_DST_ROLES")"   # 外来同名文件的父目录 = map 派生 dst 的父目录
+printf 'FOREIGN\n' >"$AG3/$G_DST_ROLES"     # ★A3 埋障点 = map 右列（旧路径非 dst ⇒ 同步恒成功，#87 族a）
 PI_AGENT_DIR="$AG3" "$SYNC14" >"$T14/a3.log" 2>&1
 rc3=$?
-if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/docs/agents/roles.md")" = FOREIGN ]; then
+if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/$G_DST_ROLES")" = FOREIGN ]; then
   ok "TC-14-3 外来同名文件 fail-closed 拒绝、不覆盖（A3）"
 else
   ko "TC-14-3 A3 未拒绝（rc=${rc3}）"
@@ -1127,8 +1166,8 @@ OUT7="$T14/outside-f7"
 mkdir -p "$AGF7" "$OUT7"
 PI_AGENT_DIR="$AGF7" "$SYNC14" >/dev/null 2>&1
 printf 'ORIGINAL-OUTSIDE\n' >"$OUT7/victim.md"
-rm -f "$AGF7/docs/agents/workflow.md"
-ln -s "$OUT7/victim.md" "$AGF7/docs/agents/workflow.md"
+rm -f "$AGF7/$G_DST_WF"                    # ★被换成符号链接的目标 = map 右列 dst
+ln -s "$OUT7/victim.md" "$AGF7/$G_DST_WF"
 PI_AGENT_DIR="$AGF7" "$SYNC14" >"$T14/f7.log" 2>&1
 rcf7=$?
 if [ "$rcf7" -ne 0 ] && [ "$(cat "$OUT7/victim.md")" = ORIGINAL-OUTSIDE ]; then
@@ -1160,8 +1199,8 @@ OUT8="$T14/outside-f8"
 mkdir -p "$AGF8" "$OUT8"
 PI_AGENT_DIR="$AGF8" "$SYNC14" >/dev/null 2>&1
 printf 'ORIGINAL-HARDLINK\n' >"$OUT8/victim.md"
-rm -f "$AGF8/docs/agents/roles.md"
-ln "$OUT8/victim.md" "$AGF8/docs/agents/roles.md"
+rm -f "$AGF8/$G_DST_ROLES"                 # ★硬链接目标 = map 右列 dst
+ln "$OUT8/victim.md" "$AGF8/$G_DST_ROLES"
 PI_AGENT_DIR="$AGF8" "$SYNC14" >"$T14/f8.log" 2>&1
 rcf8=$?
 if [ "$rcf8" -ne 0 ] && [ "$(cat "$OUT8/victim.md")" = ORIGINAL-HARDLINK ]; then
@@ -1238,13 +1277,14 @@ OUT17a="$T17/outside-hardlink"
 mkdir -p "$AG17a" "$OUT17a"
 PI_AGENT_DIR="$AG17a" "$SYNC17" >/dev/null 2>&1
 # 抗空过（防"因无关原因失败也算通过"）：前置安装必须真的产出目标文件，否则本用例结论不成立
-if [ ! -f "$AG17a/docs/agents/roles.md" ]; then
+# ★目标 = map 右列 dst（机械派生）——#72 后 roles.md 落 docs/agents/templates/ 下
+if [ ! -f "$AG17a/$G_DST_ROLES" ]; then
   ko "TC-17-1b 前置安装未产出目标文件（脏工作区等）→ 不视为通过"
   ko "TC-17-1c 前置安装不成立 → 结论不成立"
 else
   printf 'ORIGINAL-17\n' >"$OUT17a/victim.md"
-  rm -f "$AG17a/docs/agents/roles.md"
-  ln "$OUT17a/victim.md" "$AG17a/docs/agents/roles.md"
+  rm -f "$AG17a/$G_DST_ROLES"
+  ln "$OUT17a/victim.md" "$AG17a/$G_DST_ROLES"
   PI_AGENT_DIR="$AG17a" "$SYNC17" >"$T17/hardlink.log" 2>&1
   rc17a=$?
   # 拒绝原因必须**指名硬链接**（不能只因其它原因非零就算通过）
@@ -1254,7 +1294,7 @@ else
     ko "TC-17-1b 硬链接守卫未生效或原因不符（rc=${rc17a}，log=$(head -1 "$T17/hardlink.log" | cut -c1-60)）"
   fi
   # 且不得写穿：目标内容必须仍是外部文件内容（角色文件未被覆盖）
-  if [ "$(cat "$AG17a/docs/agents/roles.md" 2>/dev/null)" = ORIGINAL-17 ]; then
+  if [ "$(cat "$AG17a/$G_DST_ROLES" 2>/dev/null)" = ORIGINAL-17 ]; then
     ok "TC-17-1c 硬链接目标未被覆盖（外部 inode 未写穿）"
   else
     ko "TC-17-1c 硬链接目标被覆盖（写穿共享 inode）"
@@ -1300,12 +1340,12 @@ fi
 
 # TC-17-5（A5 / F-5）外来**目录**占位 dst → fail-closed、零写入、无临时残留
 AG17d="$T17/agent-dirplace"
-mkdir -p "$AG17d/docs/agents/roles.md"
+mkdir -p "$AG17d/$G_DST_ROLES"   # ★目录占位点 = map 右列 dst（旧路径非 dst ⇒ 同步恒成功，#87 族a）
 PI_AGENT_DIR="$AG17d" "$SYNC17" >"$T17/dirplace.log" 2>&1
 rc17d=$?
 files17d="$(find "$AG17d" -type f | wc -l | tr -d ' ')"
 resid17d="$(find "$AG17d" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
-if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/docs/agents/roles.md" ] &&
+if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/$G_DST_ROLES" ] &&
   grep -q '目录' "$T17/dirplace.log"; then
   ok "TC-17-5 目录占位 dst → 指名 fail-closed（rc=${rc17d}，写入=${files17d}，残留=${resid17d}）"
 else
@@ -1313,12 +1353,14 @@ else
 fi
 
 # TC-17-6（A6 / F-8）临时文件名必须唯一不可预测（mktemp），不得再用 PID 拼接的可预测名；且无残留
+# ★改**断言**而非埋障（#87 逐条处方）：本用例断言「同步成功且 roles.md 落在其应在的位置」——
+#   #72 方案 a 后该位置即 map 右列（docs/agents/templates/roles.md），断言随之随 map 派生，语义不变。
 if ! grep -qF 'tmp="$D.tmp.' "$SYNC17" && grep -qF 'mktemp "$(dirname "$D")/' "$SYNC17"; then
   AG17t="$T17/agent-tmpname"
   mkdir -p "$AG17t"
   PI_AGENT_DIR="$AG17t" "$SYNC17" >/dev/null 2>&1
   resid17t="$(find "$AG17t" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
-  if [ "$resid17t" -eq 0 ] && [ -f "$AG17t/docs/agents/roles.md" ]; then
+  if [ "$resid17t" -eq 0 ] && [ -f "$AG17t/$G_DST_ROLES" ]; then
     ok "TC-17-6 临时文件名唯一化（mktemp O_EXCL）+ 同步成功且无残留"
   else
     ko "TC-17-6 同步后残留临时文件 $resid17t 个（F-8）"
@@ -1525,11 +1567,11 @@ fi
 A23b="$T23/overwrite"
 mkdir -p "$A23b"
 PI_AGENT_DIR="$A23b" "$SYNC" >/dev/null 2>&1
-printf '\n篡改注入\n' >>"$A23b/docs/agents/roles.md" # 制造"将被覆盖"的变更项
+printf '\n篡改注入\n' >>"$A23b/$G_DST_ROLES" # 制造"将被覆盖"的变更项（★埋障点 = map 右列 dst，#87 族a）
 out23b="$(PI_AGENT_DIR="$A23b" "$SYNC" 2>&1)"
 rc23b=$?
 d23b="$(grep '^backup_dir=' "$A23b/.standard-version" 2>/dev/null | cut -d= -f2-)"
-n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)"
+n23b="$(grep -c '篡改注入' "$d23b/$G_DST_ROLES" 2>/dev/null || true)"
 if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
   ok "TC-23-2 覆盖式同步：所记目录存在且含被覆盖文件的副本（AC-BK-2）"
 else
