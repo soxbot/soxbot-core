@@ -50,11 +50,17 @@ flowchart TD
 轻轨只在**既有门禁**中做子集选择，**不引入新门禁、不放松阈值**；门禁清单与判定命令见 [testing-gates.md](testing-gates.md)。
 覆盖率：新增 / 修改代码**必须**有对应测试且**不得下降**（打印数字，**不阻塞**）；发布门才恢复硬阈值（§3）。
 
+**条件触发门禁（Issue #87 方案 C）**：`negative`（全量负例回放，`scripts/negative-tests.sh`）只由
+`classify-change.sh` 对 `scripts/**` 变更机械触发（非 scripts 变更不触发），**不进** `gate.sh all` 的 GATES_ALL。
+该套件有**干净树守卫** ⇒ 触发时须在**已提交树**上跑（次序：改 → 提交 → 复跑受影响门禁含 `negative`）。
+
 ### 2.5 记账与定期全量门禁
 
 - **免 Issue，但逐条记账**到 `docs/tasks/fastlane.md`（日期 / commit / 一行说明）；**发布门必须有 Release Note**（见 §3.2）。
 - **定期全量门禁（不得省略）**：每个 Epic 收口、或每日，跑一次 `bash scripts/gate.sh all`。
   这是本模型唯一的"漂移探测"机制（对冲问题暴露点后移）。
+- **全量门禁补跑负例（Issue #87 方案 C）**：定期全量门禁时**补跑**一次 `bash scripts/negative-tests.sh`
+  （`negative` **不在** `gate.sh all` 集合内，须单独跑；全套分钟级；须在已提交树上跑——套件有干净树守卫）。
 
 ## 3. 发布门（B）
 
