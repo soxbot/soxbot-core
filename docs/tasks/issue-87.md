@@ -27,15 +27,15 @@
 
 | # | 任务 | 验收判据 |
 | --- | --- | --- |
-| T7 | `classify-change.sh` GATE_ORDER 增 `negative`（仅 `scripts/**` 变更触发） | 对 scripts 变更输出含 negative；对非 scripts 变更不含 |
-| T8 | M6 同步点核对表逐项勾：gate.sh usage（如适用）、release-gate.sh 计划文案、workflow.md、testing-gates.md | 文档与实际调度一致 |
-| T9 | lessons.md 登记 4 条实证教训（heredoc 引号 / 私有 import 不被 glob 继承 / AC-Y-8 字段口径 / `sort` collation 折叠）→ `sync-standard.sh` → `gate.sh standard` PASS | sync 15/15、drift rc=0 |
-| T10 | 全量门禁补跑演练 + `gate.sh all` 10/0/0 维持 | 不新增判据、计数不变 |
+| T7 | `classify-change.sh` GATE_ORDER 增 `negative`（仅 `scripts/**` 变更触发） | 对 scripts 变更输出含 negative；对非 scripts 变更不含 ✅（0836c4d：真实未暂存变更演练 A1 scripts/gate.sh → gates=locale-robust,ci-check,negative / A2 README.md → gates=ci-check；`--files` 另证 scripts/negative-tests.sh 含、tools/foo.sh（scripts 外 .sh）不含；审计面零漂移 N=1338） |
+| T8 | M6 同步点核对表逐项勾：gate.sh usage（如适用）、release-gate.sh 计划文案、workflow.md、testing-gates.md | 文档与实际调度一致 ✅（5ecd7c7 + bbeae08：① gate.sh usage 增 negative 轻轨注记（不改 GATES_ALL，计数 10）；② release-gate.sh 第 4 步 PLAN 文案与实跑一致→不改；③ workflow.md §2.3/§2.5 增补；④ testing-gates.md §1 表改双轨口径行；⑤ AGENTS.md 无逐门禁清单→不适用） |
+| T9 | lessons.md 登记 4 条实证教训（heredoc 引号 / 私有 import 不被 glob 继承 / AC-Y-8 字段口径 / `sort` collation 折叠）→ `sync-standard.sh` → `gate.sh standard` PASS | sync 15/15、drift rc=0 ✅（bbeae08：lessons.md §10 四条均含本机实证（sort 折叠 Z9 例 en_US.UTF-8 ⇒ 1 行 vs C ⇒ 2 行）；sync 首轮 3/15 更新、复跑「无变更，共 15 个文件」；`gate.sh standard` PASS；`check-standard-drift.sh` rc=0；仓内零副本改动） |
+| T10 | 全量门禁补跑演练 + `gate.sh all` 10/0/0 维持 | 不新增判据、计数不变 ✅（`gate.sh all` → `GATE SUMMARY passed=10 failed=0 not_implemented=0`；negative-tests 全套 `passed=193 failed=0 skipped=0` @bbeae08，终认证见验收记录） |
 
 ## 验收记录（S6 test-acceptor）
 
 - [x] TW-1：全套 `passed=193 failed=0 skipped=0`（HEAD=4321575）；三件套：①复埋障 3 红精确命中 ②锚扰动三重失配+NI 层拦截 ③合成 NI 四象限
-- [ ] TW-2：GATE_ORDER 触发/不触发对照 + 文档一致性
+- [x] TW-2：GATE_ORDER 触发/不触发对照 + 文档一致性（0836c4d/5ecd7c7/bbeae08；AC-2 演练 A1/A2 双向 ✅，AC-2 计数面 `gate.sh all` 10/0/0 维持 ✅，AC-3 release-gate 第 4 步文案核对一致 ✅，AC-4 锚未触碰——TC-G-9 分支数仍 10 且全套 193/0/0 复跑零波及 ✅）
 - [ ] 评级：≥B
 
 ## 状态
@@ -44,7 +44,7 @@
 - [x] S3 业主过审（同意默认：C/A/A）
 - [x] S4 建分支 `chore/87-negative-gate`
 - [x] S5 TW-1 实现（T1–T6 全绿：5595ea8/389dde3/b568b42/3a0f22d/4321575）
-- [ ] S5 TW-2 实现
+- [x] S5 TW-2 实现（T7–T10 全绿：0836c4d/5ecd7c7/bbeae08 + 收口台账提交）
 - [ ] S6 验收
 - [ ] S7 PR 评审
 - [ ] S8 合并 + 关 Issue
