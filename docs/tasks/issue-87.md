@@ -34,9 +34,12 @@
 
 ## 验收记录（S6 test-acceptor）
 
-- [x] TW-1：全套 `passed=193 failed=0 skipped=0`（HEAD=4321575）；三件套：①复埋障 3 红精确命中 ②锚扰动三重失配+NI 层拦截 ③合成 NI 四象限
-- [x] TW-2：GATE_ORDER 触发/不触发对照 + 文档一致性（0836c4d/5ecd7c7/bbeae08；AC-2 演练 A1/A2 双向 ✅，AC-2 计数面 `gate.sh all` 10/0/0 维持 ✅，AC-3 release-gate 第 4 步文案核对一致 ✅，AC-4 锚未触碰——TC-G-9 分支数仍 10 且全套 193/0/0 复跑零波及 ✅）
-- [ ] 评级：≥B
+> 完整报告：`docs/tasks/issue-87-acceptance.md`（12 维评级表 + 扣分台账 + 证据清单；全部结论 = 2026-09-24 验收官独立复跑）。
+
+- [x] TW-1：全套独立复跑 `passed=193 failed=0 skipped=0`（默认 locale 与 LC_ALL=C 双侧，判定行 diff 为空）；四族 21 条逐条转绿、断言零弱化（4321575 delta 断言属加强）；非恒真②锚扰动**独立重演**（fake-gate ⇒ NI 拦截 rc=2 + TC-G-9 三重失配）
+- [x] TW-2：AC-2 双向演练（--files 四向 + --base HEAD 未暂存双向）+ `gate.sh all` 10/0/0 + gate.sh 逻辑零改动；AC-3 release-gate 零改动作实一致；AC-4 锚安全；standard/drift/sync/审计面 N=1338 全复跑绿
+- [x] 评级：**B（89/100）**——4 项非阻塞 finding（F-1 遗留 worktree probe87 / F-2 台账演练口径 / F-3 lessons 声明过宽 / F-4 基线复现耦合全局标准态），详见报告 §5；**允许进入 PR 阶段**
+- 基线锚口径：main@5d9244c 复现 22≠21 已归因为环境耦合（全局标准目录已同步至分支态 ⇒ TC-X-7/8 假红 + 族(d) 1 行翻绿；四族等价集不变，非本分支回归）
 
 ## 状态
 
@@ -45,6 +48,6 @@
 - [x] S4 建分支 `chore/87-negative-gate`
 - [x] S5 TW-1 实现（T1–T6 全绿：5595ea8/389dde3/b568b42/3a0f22d/4321575）
 - [x] S5 TW-2 实现（T7–T10 全绿：0836c4d/5ecd7c7/bbeae08 + 收口台账提交）
-- [ ] S6 验收
+- [x] S6 验收（B 89/100，`docs/tasks/issue-87-acceptance.md`；双 locale 全量 193/0/0）
 - [ ] S7 PR 评审
 - [ ] S8 合并 + 关 Issue
