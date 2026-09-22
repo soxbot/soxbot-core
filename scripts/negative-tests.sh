@@ -1066,7 +1066,7 @@ else
 fi
 
 # TC-14-6 写入前自动备份（含被覆盖内容）
-# ★埋障点/备份副本检查点均从 map 派生（$G_DST_WF）——备份目录内布局与安装布局同构
+# ★埋障点/备份副本检查点均从 map 派生（G_DST_WF，map 右列）——备份目录内布局与安装布局同构
 printf 'tamper-for-backup\n' >>"$AG14/$G_DST_WF"
 PI_AGENT_DIR="$AG14" "$SYNC14" >/dev/null 2>&1
 bdir=$(find "$AG14" -maxdepth 1 -type d -name '.standard-backup-*' 2>/dev/null | sort | tail -n 1)
