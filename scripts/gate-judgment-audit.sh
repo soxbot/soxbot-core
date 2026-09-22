@@ -353,9 +353,16 @@ CANARY_OUT
 #   negative-tests.sh|g3_face|eq|1       ↑ 扫描面为"活 find"恰 1 处
 #   negative-tests.sh|g8_hit_pb|eq|1     判别力规格：合成 `*.pb.rs` 须被排除模式命中（`*.rs` 不得命中）
 #
+#  ★#87 TW-1 T4 后补 3 条（未归类清零；均为规格/夹具，非仓库规模断言）：
+#   negative-tests.sh|D|gt|1         夹具源行规格：TC-26 语义锚期望表（MX_SPEC）中 nlink 单值整数锚的
+#                                    claim 子串「gt 1」——被数对象是夹具字面量，非仓库计数
+#   smoke.sh|waited|ge|300           性能规格：smoke 冒烟 5 分钟预算看门狗（SMOKE_ASSERT_5_TIMEOUT_5MIN，
+#                                    超时即杀即败；300 秒为预算常量，与 run-with-timeout.sh|grace 同型）
+#   smoke.sh|waited|le|300           ↑ 同一预算的收尾断言（轮询耗时不得超过 300）
+#
 #  ★登记优先于启发式：显式登记可覆盖 C 启发式误判（被数对象是夹具/字面量而非仓库规模时）。
 classify_k6() {
-  printf '%s' 'check-phasing-consistency.sh|c1_tri|eq|3;check-phasing-consistency.sh|c1_m1|eq|1;check-phasing-consistency.sh|c5_m1a|ge|2;check-phasing-consistency.sh|c6d_note|eq|1;negative-tests.sh|n18|ge|2;negative-tests.sh|NL_OUT|eq|2;negative-tests.sh|NL_LINES|eq|1;negative-tests.sh|f17|eq|1;negative-tests.sh|N53_I|lt|4;negative-tests.sh|N59_WF_TOTAL|lt|3;negative-tests.sh|N59_AG_TOTAL|ne|0;negative-tests.sh|h1|eq|1;negative-tests.sh|rc13_2b|eq|7;run-with-timeout.sh|grace|lt|2;sync-standard.sh|D|gt|1;run-epic7-acs.sh|c|le|1;negative-tests.sh|N65_DT|le|5;negative-tests.sh|G2_LOOSE_HITS|ge|2;negative-tests.sh|g11_hit|eq|17;negative-tests.sh|g11_d1|eq|1;negative-tests.sh|g11_d2|eq|1;negative-tests.sh|g11_d3|eq|1;negative-tests.sh|g11_s1|eq|1;negative-tests.sh|g11_s2|eq|1;negative-tests.sh|g11_s3|eq|1;negative-tests.sh|g3_files|ge|2;negative-tests.sh|g3_init|eq|1;negative-tests.sh|g3_step|eq|1;negative-tests.sh|g3_hard|eq|1;negative-tests.sh|g3_face|eq|1;negative-tests.sh|g8_hit_pb|eq|1'
+  printf '%s' 'check-phasing-consistency.sh|c1_tri|eq|3;check-phasing-consistency.sh|c1_m1|eq|1;check-phasing-consistency.sh|c5_m1a|ge|2;check-phasing-consistency.sh|c6d_note|eq|1;negative-tests.sh|n18|ge|2;negative-tests.sh|NL_OUT|eq|2;negative-tests.sh|NL_LINES|eq|1;negative-tests.sh|f17|eq|1;negative-tests.sh|N53_I|lt|4;negative-tests.sh|N59_WF_TOTAL|lt|3;negative-tests.sh|N59_AG_TOTAL|ne|0;negative-tests.sh|h1|eq|1;negative-tests.sh|rc13_2b|eq|7;run-with-timeout.sh|grace|lt|2;sync-standard.sh|D|gt|1;run-epic7-acs.sh|c|le|1;negative-tests.sh|N65_DT|le|5;negative-tests.sh|G2_LOOSE_HITS|ge|2;negative-tests.sh|g11_hit|eq|17;negative-tests.sh|g11_d1|eq|1;negative-tests.sh|g11_d2|eq|1;negative-tests.sh|g11_d3|eq|1;negative-tests.sh|g11_s1|eq|1;negative-tests.sh|g11_s2|eq|1;negative-tests.sh|g11_s3|eq|1;negative-tests.sh|g3_files|ge|2;negative-tests.sh|g3_init|eq|1;negative-tests.sh|g3_step|eq|1;negative-tests.sh|g3_hard|eq|1;negative-tests.sh|g3_face|eq|1;negative-tests.sh|g8_hit_pb|eq|1;negative-tests.sh|D|gt|1;negative-tests.sh|probe_hits|ne|1;negative-tests.sh|run_hits|ne|1;smoke.sh|waited|ge|300;smoke.sh|waited|le|300'
 }
 
 classify_awk() {

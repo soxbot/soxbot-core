@@ -53,7 +53,10 @@ scripts/sync-standard.sh
 '
 
 # 判定器认识的**轻轨门禁**子集（release 专属的 smoke/perf/e2e 由 release-gate.sh 负责）。
-GATE_ORDER='unit coverage conformance locale-robust standard ci-check'
+# `negative`（Issue #87 方案 C）：全量负例回放（scripts/negative-tests.sh），仅 scripts/** 变更触发
+#   （非 scripts 变更不触发）；**不进** gate.sh all 的 GATES_ALL（全量门禁计数维持 10）。
+#   运行说明：negative-tests.sh 有干净树守卫 ⇒ 触发时须在**已提交树**上跑（先提交、后复跑）。
+GATE_ORDER='unit coverage conformance locale-robust standard ci-check negative'
 
 PASSED=0
 FAILED=0
@@ -119,7 +122,10 @@ gates_for_path() {
   proto/* | crates/protocol/* | crates/protocol/tests/conformance/*) acc="${acc} conformance" ;;
   esac
   case "${path}" in
-  *.sh | scripts/*) acc="${acc} locale-robust" ;;
+  # negative（Issue #87 方案 C）：仅 scripts/** 触发（scripts 下非 .sh 文件也算触及脚本面）；
+  #   *.sh 在 scripts 外的仍只挂 locale-robust，不带 negative。
+  scripts/*) acc="${acc} locale-robust negative" ;;
+  *.sh) acc="${acc} locale-robust" ;;
   esac
   case "${path}" in
   docs/agents/* | .pi/agents/* | AGENTS.md) acc="${acc} standard" ;;

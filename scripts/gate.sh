@@ -57,6 +57,10 @@ usage() {
   standard     全局标准副本与仓库真源无漂移（Issue #8；scripts/check-standard-drift.sh）
   locale-robust 脚本中「$VAR 紧邻非 ASCII 字符」零命中 + 负例非恒真（Issue #43；scripts/check-locale-robust.sh）
 
+  （轻轨注，Issue #87 方案 C）negative（全量负例回放 scripts/negative-tests.sh）**不是本脚本的子命令**：
+    轻轨轨道由 classify-change.sh 对 scripts/** 变更条件触发（**不进** all 集合，GATE 全量计数维持 10）；
+    发布门第 4 步另有全量 TC 回放；该套件有干净树守卫 ⇒ 触发时须在已提交树上跑。
+
 判据表（唯一真相源）: Issue #4 §4.3；测量规格: Epic #3 §4.11
 allow 清单强制模式: GATE_ALLOW_LIST_STRICT=1 scripts/gate.sh ci-check
 USAGE

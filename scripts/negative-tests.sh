@@ -11,10 +11,13 @@
 #   TC-AC2-6（补充·组合）  外部依赖 + 内部违规同时存在 → **只报内部违规**（外部不污染）
 #   TC-AC3-2  注入「必通过桩」（**基线机械选定的**未实现门禁的判据探测 + 执行体恒真）
 #             → 汇总计数必须变为 passed+1 / not_implemented-1（证明三态计数真实工作，
-#             不是"恒非零哑巴"）。★**目标门禁不写死分期**：从基线 `gate.sh all` 输出
-#             机械提取 `NOT IMPLEMENTED` 集合取首项（T1 起 conformance 已实现 ⇒ 固定
-#             对它打桩会让 delta 断言退化为空断言）；若该集合为空 ⇒ 判 FAIL 并要求随
-#             分期重新设计（**不得**把期望改成"今天观测到的值"充数）。
+#             不是"恒非零哑巴"）。★**可注入面 = 合成 NI 门禁**（Issue #87 TW-1 T5）：
+#             T13 conformance 目录式迁移后基线已无 not_implemented 门禁 ⇒ 先向临时
+#             worktree 的 gate.sh 注入合成 NI 门禁 synth-ni（GATES_ALL 声明 + 分期计数
+#             配套 +1，但其判据文件不存在 ⇒ NOT IMPLEMENTED，精确复刻「门禁声明了但
+#             判据缺失/被移除」的分期事故），再从基线输出机械提取 NI 集合首项打桩；
+#             若该集合为空 ⇒ 判 FAIL 并要求随分期重新设计（**不得**把期望改成"今天
+#             观测到的值"充数）。
 #   TC-AC3-2-S1（补充）  仅 probe 恒真 + **执行体真实失败** ⇒ 必须计为 `failed`
 #             （与 not_implemented 区分）。T0a 期靠"conformance 用例文件不存在 ⇒ run
 #             必然失败"成立；T1 交付后该前提消失 ⇒ 改为**注入一个必定失败的
@@ -39,17 +42,16 @@
 #
 # 副作用：仅在 mktemp 临时目录 + 临时 worktree 内写入；退出时全部清理。
 #
-# ★★ 路径约定（改本脚本前必读）——全局侧 ≠ 仓库侧 ★★
-#   两边的 `docs/agents/` **层级不同**（见 `scripts/standard-map.txt`）：
-#     · 仓库侧（真源，src）      `docs/agents/templates/<file>.md`   ← 保留 `templates/`
-#     · 全局侧（安装物，dst）    `docs/agents/<file>.md`             ← **无** `templates/`
-#   ⇒ 同样一个 `<VAR>/docs/agents/...`，是哪种侧取决于 `<VAR>`：
-#       PI_AGENT_DIR 类（STD_AGENT/STD3/STD4/AG14/AG3/AGF7/AG17a/A23b…）→ **全局侧**，无 templates/
-#       ROOT_DIR / 临时 worktree（WT2/WT9…）                          → **仓库侧**，有 templates/
-#   ⇒ map 字面量 `src<TAB>dst`：**左侧**保留 templates/，**右侧**去掉。
+# ★★ 路径约定（改本脚本前必读）——夹具路径一律从 map **机械派生** ★★
+#   （Issue #87 TW-1 T1 修订；#72 方案 a：安装布局与真源**同深度**——`templates/` 段在**两侧**都保留，
+#    `AGENTS.global.md → AGENTS.md`、`.pi/agents/* → agents/*` 等例外逐字随表。）
+#   ⇒ 夹具埋障/装配点**禁止硬编码**全局侧路径，一律经下方 `map_dst`/`map_src` 从
+#     `scripts/standard-map.txt` 右/左列派生 ⇒ 布局再变时夹具随 map 自动跟随，
+#     消除 Issue #87 族(a) 的结构性根因（12 条夹具沉在 #72 之前的旧布局路径上静默失效）。
 #   ⚠️ 本文件曾被一次盲目替换（a3d08c6）按“仓库侧”规则整片改过，导致 13 个用例
-#      在**不存在的路径**上做装配（如 ln/mkdir 静默失败）而假绿/假红 —— Issue #71。
-#      故：改动本文件时**不要**对 `docs/agents/` 做全局替换。
+#      在**不存在的路径**上做装配（如 ln/mkdir 静默失败）而假绿/假红 —— Issue #71；
+#      Issue #87 族(a) 以同型机制复发（#72 改布局后夹具未跟 map）。故立规如上，
+#      且改本文件时仍**不要**对 `docs/agents/` 做全局替换。
 # bash 兼容性：只用 bash 3.2 可用特性。
 # ============================================================================
 set -u -o pipefail
@@ -183,6 +185,115 @@ passed_set() { # $1=gate.sh 输出 → `^\[PASS\] <gate>` 的门禁名
 set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
   printf '%s\n' "$1" | wc -w | tr -d '[:space:]'
 }
+
+# ── TC-AC3-2 专用：向**临时 worktree** 的 gate.sh 注入「合成 NI 门禁」synth-ni ────
+# （Issue #87 TW-1 T5 注入式重设计）T13 conformance 目录式迁移后，基线已无 not_implemented
+# 门禁 ⇒ 原「取 NI 集合首项打桩」的注入面消失。本函数在 worktree 内重建可注入面——精确复刻
+# 「门禁**声明了**但**判据缺失/被移除**」的真实分期事故形态：
+#   ① GATES_ALL 追加 synth-ni（声明进集合）；② EXPECTED_GATE_COUNT 10→11（分期配套改动，
+#     模拟合法分期提交；缺此步 run_all 会先撞「内部一致性 fail-closed」而污染 delta 场景）；
+#   ③ 注入 probe_synth_ni/run_synth_ni：probe 探测**不存在的判据文件**
+#     scripts/synth-gate-criteria.txt ⇒ NOT IMPLEMENTED（gate_criteria 落未登记 `*)` 分支，
+#     打印「未登记的判据」）；run 在判据未满足时必须拒绝执行（与真实门禁三态语义一致，
+#     恒真桩注入后才允许通过）。
+# 三处改点全部自证生效（fail-closed）+ sha256 前后对照；恢复靠调用方 reset_worktree。
+inject_synth_ni_gate() {
+  local file="$1" snip before_sha after_sha decl gates probe_hits run_hits
+  before_sha="$(shasum -a 256 "$file" | awk '{print $1}')"
+  snip="${TMP_BASE}/synth-ni.snip"
+  cat >"$snip" <<'SYNTH_NI_PROBES'
+probe_synth_ni() {
+  # 合成 NI 门禁（TC-AC3-2 注入，仅存在于临时 worktree）：GATES_ALL 声明了本门禁，
+  # 但其判据（scripts/synth-gate-criteria.txt）不存在 ⇒ probe 失败 ⇒ NOT IMPLEMENTED。
+  if [ -f "${ROOT_DIR}/scripts/synth-gate-criteria.txt" ]; then
+    printf '合成门禁判据齐备（异常：临时 worktree 不应存在该文件）\n'
+    return 0
+  fi
+  printf '合成门禁判据文件缺失：%s\n' "${ROOT_DIR}/scripts/synth-gate-criteria.txt"
+  return 1
+}
+
+run_synth_ni() {
+  # 判据未满足 ⇒ 不得执行（恒真桩注入后才允许通过 —— 与真实门禁的三态语义一致）
+  printf '合成门禁执行体被调用（TC-AC3-2 场景下 probe 未通过时不应到达此处）\n'
+  return 1
+}
+
+SYNTH_NI_PROBES
+  awk -v snip="$snip" '
+    !d1 && /^GATES_ALL=/ { sub(/locale-robust mapping"$/, "locale-robust mapping synth-ni\""); d1 = 1 }
+    !d2 && /^EXPECTED_GATE_COUNT=10$/ { sub(/=10$/, "=11"); d2 = 1 }
+    !d3 && /^execute_gate\(\) \{/ {
+      while ((getline l < snip) > 0) print l
+      close(snip)
+      d3 = 1
+    }
+    { print }
+    END { exit !(d1 && d2 && d3) }
+  ' "$file" >"$file.new" || { rm -f "$file.new" "$snip"; printf 'ERROR: 合成 NI 门禁注入未命中全部三处改点 → fail-closed\n' >&2; return 1; }
+  chmod +x "$file.new"
+  mv "$file.new" "$file"
+  rm -f "$snip"
+  after_sha="$(shasum -a 256 "$file" | awk '{print $1}')"
+  decl="$(LC_ALL=C sed -n 's/^EXPECTED_GATE_COUNT=\([0-9][0-9]*\).*/\1/p' "$file")"
+  gates="$(LC_ALL=C sed -n 's/^GATES_ALL="\(.*\)"$/\1/p' "$file")"
+  probe_hits="$(LC_ALL=C grep -c '^probe_synth_ni() {' "$file" || true)"
+  run_hits="$(LC_ALL=C grep -c '^run_synth_ni() {' "$file" || true)"
+  printf '        · 合成 NI 门禁注入 gate.sh：sha256 %s → %s（声明 + 分期配套 + 判据体三处改点）\n' "${before_sha:0:12}" "${after_sha:0:12}"
+  printf '        · 自证：EXPECTED_GATE_COUNT=%s（期望 11）｜ GATES_ALL 尾项=%s（期望 synth-ni）｜ probe_synth_ni=%s 处 / run_synth_ni=%s 处（各期望 1）\n' \
+    "$decl" "${gates##* }" "$probe_hits" "$run_hits"
+  if [ "$decl" != "11" ] || [ "${gates##* }" != "synth-ni" ]; then
+    printf 'ERROR: 合成 NI 门禁注入未生效（声明 / 分期配套改点漂移）→ fail-closed\n' >&2
+    return 1
+  fi
+  # 判定行一条一 claim（--classify 可归类；复合 || 串会被判 UNCLASSIFIED，#87 TW-1 T4 口径）
+  if [ "$probe_hits" -ne 1 ]; then
+    printf 'ERROR: 合成 NI 门禁注入未生效（probe_synth_ni 判据体缺失）→ fail-closed\n' >&2
+    return 1
+  fi
+  if [ "$run_hits" -ne 1 ]; then
+    printf 'ERROR: 合成 NI 门禁注入未生效（run_synth_ni 判据体缺失）→ fail-closed\n' >&2
+    return 1
+  fi
+  return 0
+}
+
+# ── 夹具路径解析函数（Issue #87 TW-1 T1；#72 方案 a 同深度双口径）─────────────
+#   dst/src 均从 `scripts/standard-map.txt`（字面量 `src<TAB>dst`）**机械派生**，禁止硬编码：
+#     map_dst <仓库侧 src>  → 全局侧 dst（右列；同深度 ⇒ templates/ 两侧一致，AGENTS.md 型例外随表）
+#     map_src <全局侧 dst>  → 仓库侧 src（反查）
+#   表中无此条目 ⇒ rc=1（fail-closed，拒绝伪造路径）。启动期正反例自证（#71 前科：
+#   夹具在不存在的路径上装配 ⇒ 假绿/假红——故解析坏了**立即**失败，不留哑巴夹具）。
+STD_MAP_TXT="${ROOT_DIR}/scripts/standard-map.txt"
+map_dst() { # $1=仓库侧 src 相对路径 → 打印全局侧 dst
+  local d
+  d="$(awk -F'\t' -v s="$1" '$1 == s { print $2; exit }' "$STD_MAP_TXT")"
+  [ -n "$d" ] || return 1
+  printf '%s\n' "$d"
+}
+map_src() { # $1=全局侧 dst 相对路径 → 打印仓库侧 src
+  local s
+  s="$(awk -F'\t' -v d="$1" '$2 == d { print $1; exit }' "$STD_MAP_TXT")"
+  [ -n "$s" ] || return 1
+  printf '%s\n' "$s"
+}
+# 正例（同深度：templates/ 两侧一致）×2 + 反查正例 + 反例（未知 src 必须失败）
+G_DST_WF="$(map_dst docs/agents/templates/workflow.md)" || {
+  printf 'negative-tests: ERROR map_dst 正例（workflow）失败 → standard-map.txt 不可读或条目漂移\n' >&2
+  exit 2
+}
+G_DST_ROLES="$(map_dst docs/agents/templates/roles.md)" || {
+  printf 'negative-tests: ERROR map_dst 正例（roles）失败\n' >&2
+  exit 2
+}
+[ "$(map_src "$G_DST_WF")" = "docs/agents/templates/workflow.md" ] || {
+  printf 'negative-tests: ERROR map_src 反查失败\n' >&2
+  exit 2
+}
+if map_dst docs/agents/__no_such_negtest__.md >/dev/null 2>&1; then
+  printf 'negative-tests: ERROR map_dst 反例未失败（未知 src 被伪造成路径）\n' >&2
+  exit 2
+fi
 
 # ---------- TC-AC3-2-S1 / TC-T1-17 共用：向**临时 worktree** 注入一个必定失败的
 # conformance 用例（真实进入 `cargo test --workspace --test conformance` 的编译单元）。
@@ -375,9 +486,19 @@ fi
 reset_worktree
 
 # ============================================================ TC-AC3-2（负向）
+# ★注入式重设计（Issue #87 TW-1 T5）：T13 conformance 目录式迁移后，基线已**无 not_implemented
+#   门禁** ⇒ 原「取基线 NI 集合首项打桩」的注入面消失；且空 TARGET_GATE 曾令下方两个
+#   case 匹配语句在空集上空转误判（模式 `*"  "*` 恰匹配空门禁名拼接 ⇒ 次生 2 行假红）。
+#   现改为：先向临时 worktree 注入**合成 NI 门禁 synth-ni**（声明了但判据缺失 ⇒ NOT
+#   IMPLEMENTED，见 inject_synth_ni_gate），再机械提取 NI 集合首项打桩 ⇒ delta（NI→PASS
+#   迁移）场景可机械重建。断言面一条不删：打桩前非零 / 目标机械选定 / 目标不在 passed /
+#   桩注入生效 / passed+1 / not_implemented-1 / failed 不变 / 迁入 passed / 移出 NI /
+#   计数==集合大小×2。空 TARGET_GATE 情形只报一条 ko——其余 delta 断言全部收拢进
+#   else 分支（空门禁名不再进入任何 case 匹配）。
 CASE="TC-AC3-2"
-printf '\n===== %s：注入「必通过桩」→ 汇总三态计数真实变化（临时 worktree）=====\n' "$CASE"
+printf '\n===== %s：注入合成 NI 门禁 → 恒真桩 → 汇总三态计数真实变化（临时 worktree）=====\n' "$CASE"
 reset_worktree
+inject_synth_ni_gate "${WT}/scripts/gate.sh"
 BEFORE_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_BEFORE=$?
 BEFORE_SUMMARY="$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
@@ -391,7 +512,8 @@ else
   ko "$CASE 打桩前 all 竟为零（未实现门禁未被判为 not_implemented）"
 fi
 # ★目标门禁**不写死分期**：从基线输出机械提取 `NOT IMPLEMENTED` 集合取首项作为打桩对象。
-#   （T1 起 conformance 已实现 ⇒ 若仍固定对它打桩，delta 断言会因「前后一样」退化为空断言。）
+#   （合成 NI 注入保证集合非空；若为空说明注入面失效 ⇒ 判 FAIL 并要求随分期重新设计，
+#   **不得**把期望改成当前观测值充数。）
 TARGET_GATE="$(printf '%s\n' "$BEFORE_NI" | awk '{print $1}')"
 if [ -z "$TARGET_GATE" ]; then
   ko "$CASE 基线 not_implemented 集合为空 ⇒ 本用例前提（存在未实现门禁）不成立，须随分期重新设计（**不得**把期望改成当前观测值充数）"
@@ -401,36 +523,45 @@ else
   *" $TARGET_GATE "*) ko "$CASE 目标 $TARGET_GATE 同时出现在 passed 集合内（集合提取不可信）" ;;
   *) ok "$CASE 目标 $TARGET_GATE 不在 passed 集合内（打桩前它确为未实现）" ;;
   esac
+  stub_gate "${WT}/scripts/gate.sh" "$TARGET_GATE" "probe+run"
+  if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
+    printf '        · 恒真桩已注入（%s 的 probe + run）✓\n' "$TARGET_GATE"
+  else
+    ko "$CASE 桩注入失败（补丁未生效，后续断言不可信）"
+  fi
+  AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
+  RC_AFTER=$?
+  AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
+  AFTER_NI="$(ni_set "$AFTER_ALL")"
+  AFTER_PASSED="$(passed_set "$AFTER_ALL")"
+  printf '        打桩后: %s（gate.sh all 退出码 %s）\n' "$AFTER_SUMMARY" "$RC_AFTER"
+  printf '        打桩后集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$AFTER_NI" "$AFTER_PASSED"
+  printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|^\[PASS\]|^\[FAIL\]' | sed -e 's/^/        | /'
+  # ★delta 断言（T5 起改为 if/ok/ko 直陈：成功路径计入 [PASS] 台账，失败路径语义不变）
+  if [ "$(($(summary_count "$BEFORE_ALL" passed) + 1))" = "$(summary_count "$AFTER_ALL" passed)" ]; then
+    ok "$CASE 三态计数真实变化：passed $(summary_count "$BEFORE_ALL" passed) → $(summary_count "$AFTER_ALL" passed)（+1：恒真桩把唯一 NI 门禁判为通过）"
+  else
+    ko "$CASE 断言失败：passed（+1）期望 [$(($(summary_count "$BEFORE_ALL" passed) + 1))] 实际 [$(summary_count "$AFTER_ALL" passed)]"
+  fi
+  if [ "$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))" = "$(summary_count "$AFTER_ALL" not_implemented)" ]; then
+    ok "$CASE 三态计数真实变化：not_implemented $(summary_count "$BEFORE_ALL" not_implemented) → $(summary_count "$AFTER_ALL" not_implemented)（-1：与 passed +1 成对，无数字巧合）"
+  else
+    ko "$CASE 断言失败：not_implemented（-1）期望 [$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))] 实际 [$(summary_count "$AFTER_ALL" not_implemented)]"
+  fi
+  assert_eq "$(summary_count "$BEFORE_ALL" failed)" "$(summary_count "$AFTER_ALL" failed)" "failed（不变）"
+  # ★集合迁移（防「数字巧合」：例如某门禁由 passed→failed 也能凑出计数变化）
+  case " $AFTER_PASSED " in
+  *" $TARGET_GATE "*) ok "$CASE $TARGET_GATE 已迁入 passed 集合（not_implemented ⇒ PASS）" ;;
+  *) ko "$CASE $TARGET_GATE 未迁入 passed 集合（集合 = [$AFTER_PASSED]）" ;;
+  esac
+  case " $AFTER_NI " in
+  *" $TARGET_GATE "*) ko "$CASE $TARGET_GATE 仍在 not_implemented 集合内（桩未生效）" ;;
+  *) ok "$CASE $TARGET_GATE 已从 not_implemented 集合移除" ;;
+  esac
+  # ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
+  assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
+  assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
 fi
-stub_gate "${WT}/scripts/gate.sh" "$TARGET_GATE" "probe+run"
-if grep -q 'STUB-PROBE' "${WT}/scripts/gate.sh" && grep -q 'STUB-RUN' "${WT}/scripts/gate.sh"; then
-  printf '        · 恒真桩已注入（%s 的 probe + run）✓\n' "$TARGET_GATE"
-else
-  ko "$CASE 桩注入失败（补丁未生效，后续断言不可信）"
-fi
-AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
-RC_AFTER=$?
-AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
-AFTER_NI="$(ni_set "$AFTER_ALL")"
-AFTER_PASSED="$(passed_set "$AFTER_ALL")"
-printf '        打桩后: %s（gate.sh all 退出码 %s）\n' "$AFTER_SUMMARY" "$RC_AFTER"
-printf '        打桩后集合（机械提取）：not_implemented=[%s] passed=[%s]\n' "$AFTER_NI" "$AFTER_PASSED"
-printf '%s\n' "$AFTER_ALL" | grep -E 'STUB-PROBE|STUB-RUN|^\[PASS\]|^\[FAIL\]' | sed -e 's/^/        | /'
-assert_eq "$(($(summary_count "$BEFORE_ALL" passed) + 1))" "$(summary_count "$AFTER_ALL" passed)" "passed（+1）"
-assert_eq "$(($(summary_count "$BEFORE_ALL" not_implemented) - 1))" "$(summary_count "$AFTER_ALL" not_implemented)" "not_implemented（-1）"
-assert_eq "$(summary_count "$BEFORE_ALL" failed)" "$(summary_count "$AFTER_ALL" failed)" "failed（不变）"
-# ★集合迁移（防「数字巧合」：例如某门禁由 passed→failed 也能凑出计数变化）
-case " $AFTER_PASSED " in
-*" $TARGET_GATE "*) ok "$CASE $TARGET_GATE 已迁入 passed 集合（not_implemented ⇒ PASS）" ;;
-*) ko "$CASE $TARGET_GATE 未迁入 passed 集合（集合 = [$AFTER_PASSED]）" ;;
-esac
-case " $AFTER_NI " in
-*" $TARGET_GATE "*) ko "$CASE $TARGET_GATE 仍在 not_implemented 集合内（桩未生效）" ;;
-*) ok "$CASE $TARGET_GATE 已从 not_implemented 集合移除" ;;
-esac
-# ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
-assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
-assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
 reset_worktree
 
 # ------------------------- TC-AC3-2 补充：仅探针恒真 + 执行体真实失败 → 计为 failed
@@ -759,10 +890,12 @@ else
 fi
 
 # TC-8-2 篡改全局副本 → 必须非零且指名文件
-printf '\n> tampered-by-negative-test\n' >>"$STD_AGENT/docs/agents/workflow.md"
+# ★埋障点 = map 右列（机械派生）：#72 方案 a 后 dst 同深度（templates/ 保留）；
+#   旧布局路径 `docs/agents/workflow.md` 已非安装物，篡改它 = 埋在真空 ⇒ 静默失效（#87 族a）。
+printf '\n> tampered-by-negative-test\n' >>"$STD_AGENT/$G_DST_WF"
 if PI_AGENT_DIR="$STD_AGENT" "$DRIFT" >"$STD_TMP/d2.log" 2>&1; then
   ko "TC-8-2 篡改必须被检出"
-elif grep -q 'DRIFT: docs/agents/workflow.md' "$STD_TMP/d2.log"; then
+elif grep -qF "DRIFT: $G_DST_WF" "$STD_TMP/d2.log"; then
   ok "TC-8-2 篡改必须被检出（且指名文件）"
 else
   ko "TC-8-2 篡改被检出但未指名文件"
@@ -1028,10 +1161,11 @@ else
 fi
 
 # TC-14-6 写入前自动备份（含被覆盖内容）
-printf 'tamper-for-backup\n' >>"$AG14/docs/agents/workflow.md"
+# ★埋障点/备份副本检查点均从 map 派生（G_DST_WF，map 右列）——备份目录内布局与安装布局同构
+printf 'tamper-for-backup\n' >>"$AG14/$G_DST_WF"
 PI_AGENT_DIR="$AG14" "$SYNC14" >/dev/null 2>&1
 bdir=$(find "$AG14" -maxdepth 1 -type d -name '.standard-backup-*' 2>/dev/null | sort | tail -n 1)
-if [ -n "$bdir" ] && grep -q 'tamper-for-backup' "$bdir/docs/agents/workflow.md" 2>/dev/null; then
+if [ -n "$bdir" ] && grep -q 'tamper-for-backup' "$bdir/$G_DST_WF" 2>/dev/null; then
   ok "TC-14-6 写入前自动备份（含被覆盖内容）"
 else
   ko "TC-14-6 备份未含被覆盖内容"
@@ -1049,11 +1183,11 @@ fi
 
 # TC-14-3 A3 外来同名文件 → fail-closed 拒绝且不覆盖
 AG3="$T14/agent3"
-mkdir -p "$AG3/docs/agents"
-printf 'FOREIGN\n' >"$AG3/docs/agents/roles.md"
+mkdir -p "$AG3/$(dirname "$G_DST_ROLES")"   # 外来同名文件的父目录 = map 派生 dst 的父目录
+printf 'FOREIGN\n' >"$AG3/$G_DST_ROLES"     # ★A3 埋障点 = map 右列（旧路径非 dst ⇒ 同步恒成功，#87 族a）
 PI_AGENT_DIR="$AG3" "$SYNC14" >"$T14/a3.log" 2>&1
 rc3=$?
-if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/docs/agents/roles.md")" = FOREIGN ]; then
+if [ "$rc3" -ne 0 ] && [ "$(cat "$AG3/$G_DST_ROLES")" = FOREIGN ]; then
   ok "TC-14-3 外来同名文件 fail-closed 拒绝、不覆盖（A3）"
 else
   ko "TC-14-3 A3 未拒绝（rc=${rc3}）"
@@ -1127,8 +1261,8 @@ OUT7="$T14/outside-f7"
 mkdir -p "$AGF7" "$OUT7"
 PI_AGENT_DIR="$AGF7" "$SYNC14" >/dev/null 2>&1
 printf 'ORIGINAL-OUTSIDE\n' >"$OUT7/victim.md"
-rm -f "$AGF7/docs/agents/workflow.md"
-ln -s "$OUT7/victim.md" "$AGF7/docs/agents/workflow.md"
+rm -f "$AGF7/$G_DST_WF"                    # ★被换成符号链接的目标 = map 右列 dst
+ln -s "$OUT7/victim.md" "$AGF7/$G_DST_WF"
 PI_AGENT_DIR="$AGF7" "$SYNC14" >"$T14/f7.log" 2>&1
 rcf7=$?
 if [ "$rcf7" -ne 0 ] && [ "$(cat "$OUT7/victim.md")" = ORIGINAL-OUTSIDE ]; then
@@ -1160,8 +1294,8 @@ OUT8="$T14/outside-f8"
 mkdir -p "$AGF8" "$OUT8"
 PI_AGENT_DIR="$AGF8" "$SYNC14" >/dev/null 2>&1
 printf 'ORIGINAL-HARDLINK\n' >"$OUT8/victim.md"
-rm -f "$AGF8/docs/agents/roles.md"
-ln "$OUT8/victim.md" "$AGF8/docs/agents/roles.md"
+rm -f "$AGF8/$G_DST_ROLES"                 # ★硬链接目标 = map 右列 dst
+ln "$OUT8/victim.md" "$AGF8/$G_DST_ROLES"
 PI_AGENT_DIR="$AGF8" "$SYNC14" >"$T14/f8.log" 2>&1
 rcf8=$?
 if [ "$rcf8" -ne 0 ] && [ "$(cat "$OUT8/victim.md")" = ORIGINAL-HARDLINK ]; then
@@ -1238,13 +1372,14 @@ OUT17a="$T17/outside-hardlink"
 mkdir -p "$AG17a" "$OUT17a"
 PI_AGENT_DIR="$AG17a" "$SYNC17" >/dev/null 2>&1
 # 抗空过（防"因无关原因失败也算通过"）：前置安装必须真的产出目标文件，否则本用例结论不成立
-if [ ! -f "$AG17a/docs/agents/roles.md" ]; then
+# ★目标 = map 右列 dst（机械派生）——#72 后 roles.md 落 docs/agents/templates/ 下
+if [ ! -f "$AG17a/$G_DST_ROLES" ]; then
   ko "TC-17-1b 前置安装未产出目标文件（脏工作区等）→ 不视为通过"
   ko "TC-17-1c 前置安装不成立 → 结论不成立"
 else
   printf 'ORIGINAL-17\n' >"$OUT17a/victim.md"
-  rm -f "$AG17a/docs/agents/roles.md"
-  ln "$OUT17a/victim.md" "$AG17a/docs/agents/roles.md"
+  rm -f "$AG17a/$G_DST_ROLES"
+  ln "$OUT17a/victim.md" "$AG17a/$G_DST_ROLES"
   PI_AGENT_DIR="$AG17a" "$SYNC17" >"$T17/hardlink.log" 2>&1
   rc17a=$?
   # 拒绝原因必须**指名硬链接**（不能只因其它原因非零就算通过）
@@ -1254,7 +1389,7 @@ else
     ko "TC-17-1b 硬链接守卫未生效或原因不符（rc=${rc17a}，log=$(head -1 "$T17/hardlink.log" | cut -c1-60)）"
   fi
   # 且不得写穿：目标内容必须仍是外部文件内容（角色文件未被覆盖）
-  if [ "$(cat "$AG17a/docs/agents/roles.md" 2>/dev/null)" = ORIGINAL-17 ]; then
+  if [ "$(cat "$AG17a/$G_DST_ROLES" 2>/dev/null)" = ORIGINAL-17 ]; then
     ok "TC-17-1c 硬链接目标未被覆盖（外部 inode 未写穿）"
   else
     ko "TC-17-1c 硬链接目标被覆盖（写穿共享 inode）"
@@ -1300,12 +1435,12 @@ fi
 
 # TC-17-5（A5 / F-5）外来**目录**占位 dst → fail-closed、零写入、无临时残留
 AG17d="$T17/agent-dirplace"
-mkdir -p "$AG17d/docs/agents/roles.md"
+mkdir -p "$AG17d/$G_DST_ROLES"   # ★目录占位点 = map 右列 dst（旧路径非 dst ⇒ 同步恒成功，#87 族a）
 PI_AGENT_DIR="$AG17d" "$SYNC17" >"$T17/dirplace.log" 2>&1
 rc17d=$?
 files17d="$(find "$AG17d" -type f | wc -l | tr -d ' ')"
 resid17d="$(find "$AG17d" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
-if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/docs/agents/roles.md" ] &&
+if [ "$rc17d" -ne 0 ] && [ "$files17d" -eq 0 ] && [ "$resid17d" -eq 0 ] && [ -d "$AG17d/$G_DST_ROLES" ] &&
   grep -q '目录' "$T17/dirplace.log"; then
   ok "TC-17-5 目录占位 dst → 指名 fail-closed（rc=${rc17d}，写入=${files17d}，残留=${resid17d}）"
 else
@@ -1313,12 +1448,14 @@ else
 fi
 
 # TC-17-6（A6 / F-8）临时文件名必须唯一不可预测（mktemp），不得再用 PID 拼接的可预测名；且无残留
+# ★改**断言**而非埋障（#87 逐条处方）：本用例断言「同步成功且 roles.md 落在其应在的位置」——
+#   #72 方案 a 后该位置即 map 右列（docs/agents/templates/roles.md），断言随之随 map 派生，语义不变。
 if ! grep -qF 'tmp="$D.tmp.' "$SYNC17" && grep -qF 'mktemp "$(dirname "$D")/' "$SYNC17"; then
   AG17t="$T17/agent-tmpname"
   mkdir -p "$AG17t"
   PI_AGENT_DIR="$AG17t" "$SYNC17" >/dev/null 2>&1
   resid17t="$(find "$AG17t" \( -name '*.tmp.*' -o -name '.sync-tmp.*' \) -print | wc -l | tr -d ' ')"
-  if [ "$resid17t" -eq 0 ] && [ -f "$AG17t/docs/agents/roles.md" ]; then
+  if [ "$resid17t" -eq 0 ] && [ -f "$AG17t/$G_DST_ROLES" ]; then
     ok "TC-17-6 临时文件名唯一化（mktemp O_EXCL）+ 同步成功且无残留"
   else
     ko "TC-17-6 同步后残留临时文件 $resid17t 个（F-8）"
@@ -1525,11 +1662,11 @@ fi
 A23b="$T23/overwrite"
 mkdir -p "$A23b"
 PI_AGENT_DIR="$A23b" "$SYNC" >/dev/null 2>&1
-printf '\n篡改注入\n' >>"$A23b/docs/agents/roles.md" # 制造"将被覆盖"的变更项
+printf '\n篡改注入\n' >>"$A23b/$G_DST_ROLES" # 制造"将被覆盖"的变更项（★埋障点 = map 右列 dst，#87 族a）
 out23b="$(PI_AGENT_DIR="$A23b" "$SYNC" 2>&1)"
 rc23b=$?
 d23b="$(grep '^backup_dir=' "$A23b/.standard-version" 2>/dev/null | cut -d= -f2-)"
-n23b="$(grep -c '篡改注入' "$d23b/docs/agents/roles.md" 2>/dev/null || true)"
+n23b="$(grep -c '篡改注入' "$d23b/$G_DST_ROLES" 2>/dev/null || true)"
 if [ "$rc23b" -eq 0 ] && [ -n "$d23b" ] && [ -d "$d23b" ] && [ "${n23b:-0}" -ge 1 ]; then
   ok "TC-23-2 覆盖式同步：所记目录存在且含被覆盖文件的副本（AC-BK-2）"
 else
@@ -4103,6 +4240,9 @@ fi
 printf '用例：TC-G-8（Issue #69 AC-6 覆盖率扫描面：gate.sh 含 git 跟踪扫描面字面量与 comm -23 子集判定；实测跟踪 crates/*/src/*.rs 无一落在 /target/、crates/*/tests/、*.pb.rs；排除模式对合成路径有判别力）\n'
 
 # ════════════════ TC-G-9：Issue #69 AC-7「门禁常量未改」════════════════
+# ★锚更新纪律（Issue #87 TW-1 T2 / AC-4）：期望值与白名单是**独立硬锚**（不从 gate.sh 动态派生，
+#   否则退化为 gate.sh 自检复读、掏空「门禁集合未改」检出力）；**改门禁集合的提交必须同提交更新
+#   此锚与判据表**（#84 加 mapping 漏同步正是本用例要防的事在自身重演）。
 CASE="TC-G-9（AC-7：EXPECTED_GATE_COUNT 与 GATES_ALL 自洽、门禁集合未改、每条均有判据）"
 printf '\n===== %s =====\n' "${CASE}"
 G9_GATE="${ROOT_DIR}/scripts/gate.sh"
@@ -4120,14 +4260,14 @@ g9_branches="$(LC_ALL=C grep -cE "^  [a-z0-9-]+\)" "${G9_GATE}" || true)"
 g9_p="$([ "${g9_branches}" -eq "${g9_n}" ] && printf 'independent' || printf 'mismatch')" 
 printf '        · 声明 EXPECTED_GATE_COUNT=%s ｜ GATES_ALL 实际 %s 个 ｜ 集合=[%s] ｜ 缺判据分支的门禁 %s 个（期望 0）｜ ★独立来源对照：gate_criteria 分支数 %s vs GATES_ALL 词数 %s ⇒ %s（期望 independent）\n' \
   "${g9_decl}" "${g9_n}" "${g9_set}" "${g9_crit_missing}" "${g9_branches}" "${g9_n}" "${g9_p}"
-if [ "${g9_decl}" = "9" ] && [ "${g9_n}" = "${g9_decl}" ] &&
-  [ "${g9_set}" = "ci-check conformance coverage e2e locale-robust perf smoke standard unit" ] &&
+if [ "${g9_decl}" = "10" ] && [ "${g9_n}" = "${g9_decl}" ] &&
+  [ "${g9_set}" = "ci-check conformance coverage e2e locale-robust mapping perf smoke standard unit" ] &&
   [ "${g9_crit_missing}" -eq 0 ] && [ "${g9_branches}" -eq "${g9_n}" ] && [ "${g9_p}" = "independent" ]; then
-  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；★**独立来源对照成立**：gate_criteria 分支数 == GATES_ALL 词数（两个独立来源互证 ⇒ 新增门禁而未登记判据即红，非弱自证）（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
+  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust/mapping）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；★**独立来源对照成立**：gate_criteria 分支数 == GATES_ALL 词数（两个独立来源互证 ⇒ 新增门禁而未登记判据即红，非弱自证）（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
 else
-  ko "${CASE} 失败 → 声明=${g9_decl}（期望 9）实际=${g9_n} 集合=[${g9_set}] 缺判据=${g9_crit_missing}（期望 0）计数器对照=${g9_p}（期望 10）"
+  ko "${CASE} 失败 → 声明=${g9_decl}（期望 10）实际=${g9_n} 集合=[${g9_set}] 缺判据=${g9_crit_missing}（期望 0）计数器对照=${g9_p}（期望 independent）"
 fi
-printf '用例：TC-G-9（Issue #69 AC-7 门禁常量未改：EXPECTED_GATE_COUNT=9 与 GATES_ALL 词数自洽 + 门禁集合未改 + 每门禁均有 gate_criteria 分支 + 计数器判别力对照）\n'
+printf '用例：TC-G-9（Issue #69 AC-7 门禁常量未改：EXPECTED_GATE_COUNT=10 与 GATES_ALL 词数自洽 + 门禁集合未改（含 #84 mapping）+ 每门禁均有 gate_criteria 分支 + 计数器判别力对照）\n'
 
 # ---------------------------------------------- TC-G-4b（TG-4b）：覆盖率判据负例解耦
 # 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，
