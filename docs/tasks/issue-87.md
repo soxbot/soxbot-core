@@ -19,7 +19,7 @@
 | T3 | (c1) | TC-G-1 审计表回写（表 N/文件数/逐族 F1–F9/§4① 与实测对齐，同提交） | TC-G-1 中审计表侧断言转绿 |
 | T4 | (c2) | `gate-judgment-audit.sh --classify` 未归类 3 行处置：分类器补形态或 override 登记（与审计表 §4.1 同步） | `--classify` rc=0、未归类=0 |
 | T5 | (d) | TC-AC3-2 注入式重设计：重建可注入面（合成 NI 门禁/空 TARGET_GATE case 匹配缺陷修复），**不删断言** | 7 行全部转绿；注入合成 NI 后 delta 断言必红（非恒真证据） |
-| T6 | 汇总 | 全套 `passed=193 failed=0 skipped=0`（AC-1 退出判据） | HEAD 上复跑达标 |
+| T6 | 汇总 | 全套 `passed=193 failed=0 skipped=0`（AC-1 退出判据） | ✅ 193/0/0 @4321575 |
 
 **实施纪律**：`negative-tests.sh` 有干净树守卫——**先提交再跑全套**；全套 ~6–7 分钟；集合比对一律 `LC_ALL=C`。
 
@@ -34,7 +34,7 @@
 
 ## 验收记录（S6 test-acceptor）
 
-- [ ] TW-1：全套 failed=0 证据 + 非恒真证据三件套（T1/T2/T5）
+- [x] TW-1：全套 `passed=193 failed=0 skipped=0`（HEAD=4321575）；三件套：①复埋障 3 红精确命中 ②锚扰动三重失配+NI 层拦截 ③合成 NI 四象限
 - [ ] TW-2：GATE_ORDER 触发/不触发对照 + 文档一致性
 - [ ] 评级：≥B
 
@@ -43,7 +43,7 @@
 - [x] S2 评审（81f0f0c3，2B/6M/5m/2nit 已整改）
 - [x] S3 业主过审（同意默认：C/A/A）
 - [x] S4 建分支 `chore/87-negative-gate`
-- [ ] S5 TW-1 实现
+- [x] S5 TW-1 实现（T1–T6 全绿：5595ea8/389dde3/b568b42/3a0f22d/4321575）
 - [ ] S5 TW-2 实现
 - [ ] S6 验收
 - [ ] S7 PR 评审
