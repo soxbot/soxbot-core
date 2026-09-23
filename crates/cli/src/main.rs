@@ -242,8 +242,7 @@ fn cmd_tui() {
     let _ = term.draw(&m, &sb, &line);
 
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<soxbot_runtime::run::RunEvent>();
-    let (outcome_tx, outcome_rx) =
-        std::sync::mpsc::channel::<Option<String>>();
+    let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
     let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
     // 审批应答桥（#94）：run 线程闭包经 Arc<Mutex<Option<Receiver>>> 单次取应答通道。
@@ -413,7 +412,11 @@ fn cmd_tui() {
                     }
                 } else {
                     // 行编辑委托纯逻辑层（#94）
-                    if soxbot_shell_tui::input::apply_key(&mut line, Key::Char(c)) == soxbot_shell_tui::input::EditOutcome::Quit { break 'outer }
+                    if soxbot_shell_tui::input::apply_key(&mut line, Key::Char(c))
+                        == soxbot_shell_tui::input::EditOutcome::Quit
+                    {
+                        break 'outer;
+                    }
                 }
             }
             Key::Backspace => {
@@ -431,9 +434,7 @@ fn cmd_tui() {
                 got = true;
             }
             // 兜底 = run 线程已退出（线程 send 契约后才返回，退出 ⇒ 必已送达）。
-            let thread_done = running
-                .as_ref()
-                .is_none_or(|(_, h)| h.is_finished());
+            let thread_done = running.as_ref().is_none_or(|(_, h)| h.is_finished());
             if got || thread_done {
                 awaiting_contract = false;
                 pending_ack = Some(std::time::Instant::now());

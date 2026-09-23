@@ -17,23 +17,13 @@ use soxbot_shell_tui::state::StateMachine;
 
 /// 终端后端抽象（生产 = crossterm `Terminal`；测试 = Mock）。
 pub trait TermBackend {
-    fn draw(
-        &mut self,
-        m: &StateMachine,
-        stream: &StreamBuffer,
-        line: &str,
-    ) -> std::io::Result<()>;
+    fn draw(&mut self, m: &StateMachine, stream: &StreamBuffer, line: &str) -> std::io::Result<()>;
     fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>>;
     fn leave(&mut self) -> std::io::Result<()>;
 }
 
 impl TermBackend for Terminal {
-    fn draw(
-        &mut self,
-        m: &StateMachine,
-        stream: &StreamBuffer,
-        line: &str,
-    ) -> std::io::Result<()> {
+    fn draw(&mut self, m: &StateMachine, stream: &StreamBuffer, line: &str) -> std::io::Result<()> {
         Terminal::draw(self, m, stream, line)
     }
     fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
@@ -46,12 +36,12 @@ impl TermBackend for Terminal {
 
 /// run 驱动（生产 = `run_once` 装配；测试 = Mock）。
 pub type RunFn = dyn Fn(
-    &str,
-    bool,
-    &std::sync::atomic::AtomicBool,
-    &mut dyn FnMut(&RunEvent),
-    Option<PromptHook>,
-) -> Result<RunOnceOutcome, String>
+        &str,
+        bool,
+        &std::sync::atomic::AtomicBool,
+        &mut dyn FnMut(&RunEvent),
+        Option<PromptHook>,
+    ) -> Result<RunOnceOutcome, String>
     + Send
     + Sync;
 
@@ -83,7 +73,9 @@ pub fn run_tui(
     let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
     // 审批应答桥：run 线程闭包经 Arc<Mutex<Option<Receiver>>> 单次取应答通道。
     let ans_rx_bridge: std::sync::Arc<
-        std::sync::Mutex<Option<std::sync::mpsc::Receiver<soxbot_core::tools::approval::PromptAnswer>>>,
+        std::sync::Mutex<
+            Option<std::sync::mpsc::Receiver<soxbot_core::tools::approval::PromptAnswer>>,
+        >,
     > = std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
 
     let mut running: Option<(
@@ -109,7 +101,7 @@ pub fn run_tui(
                             | soxbot_shell_tui::event::TuiEvent::RunFailed
                     ) {
                         eprintln!("[diag] finished seen");
-                    awaiting_contract = true;
+                        awaiting_contract = true;
                     }
                 }
                 crate::tui_bridge::UiAction::Multi(v) => {
@@ -227,7 +219,8 @@ pub fn run_tui(
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
                         }
                         'a' | 'A' => {
-                            let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::AlwaysAllow);
+                            let _ =
+                                atx.send(soxbot_core::tools::approval::PromptAnswer::AlwaysAllow);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
                         }
                         'n' | 'N' => {
@@ -237,7 +230,11 @@ pub fn run_tui(
                         _ => approval_wait = Some(atx), // 非 y/a/n 不消费
                     }
                 } else {
-                    if soxbot_shell_tui::input::apply_key(&mut line, Key::Char(c)) == soxbot_shell_tui::input::EditOutcome::Quit { break 'outer }
+                    if soxbot_shell_tui::input::apply_key(&mut line, Key::Char(c))
+                        == soxbot_shell_tui::input::EditOutcome::Quit
+                    {
+                        break 'outer;
+                    }
                 }
             }
             Key::Backspace => {
@@ -263,10 +260,11 @@ pub fn run_tui(
         }
         // 5) done/failed 展示后回 idle（1.2s 短暂展示，裁定 #3 双通道）
         if let Some(t) = pending_ack
-            && t.elapsed() >= Duration::from_millis(1200) {
-                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
-                pending_ack = None;
-            }
+            && t.elapsed() >= Duration::from_millis(1200)
+        {
+            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
+            pending_ack = None;
+        }
         let _ = backend.draw(&m, &sb, &line);
     }
     let _ = backend.leave();
@@ -293,11 +291,7 @@ mod tests {
         fn new(keys: Vec<Key>, exit_when_idle: bool) -> Self {
             Self::with_gate(keys, exit_when_idle, false)
         }
-        fn with_gate(
-            keys: Vec<Key>,
-            exit_when_idle: bool,
-            gate_y_on_approval: bool,
-        ) -> Self {
+        fn with_gate(keys: Vec<Key>, exit_when_idle: bool, gate_y_on_approval: bool) -> Self {
             Self {
                 keys: std::sync::Mutex::new(keys.into_iter().collect()),
                 frames: std::sync::Mutex::new(Vec::new()),
@@ -310,11 +304,7 @@ mod tests {
             self.frames.lock().unwrap().last().cloned()
         }
         fn frames_contain(&self, kw: &str) -> bool {
-            self.frames
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|f| f.contains(kw))
+            self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
         }
     }
     impl TermBackend for MockBackend {
@@ -379,10 +369,7 @@ mod tests {
             "logging": { "level": "info", "dir": "/tmp/n94-test-home/logs" }
         }"#;
         (
-            Arc::new(
-                Config::from_json_validated(cfg_json)
-                    .expect("测试配置应合法"),
-            ),
+            Arc::new(Config::from_json_validated(cfg_json).expect("测试配置应合法")),
             Arc::new(RuntimePaths::from_root(std::path::PathBuf::from(
                 "/tmp/n94-test-home",
             ))),
@@ -407,20 +394,31 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |goal, _auto, _cancel, on_event, _ask| {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(goal, "你好");
-            on_event(&RunEvent::Usage { used: 291, limit: 1000 });
+            on_event(&RunEvent::Usage {
+                used: 291,
+                limit: 1000,
+            });
             on_event(&RunEvent::TextDelta("你好！".into()));
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             // UI 以 idle 帧 + 线程退出判定收尾（exit_when_idle），无需显式放行。
             Ok(RunOnceOutcome {
                 ok: true,
-                contract: "── 交付契约 ──\n① 结论：你好！\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
+                contract:
+                    "── 交付契约 ──\n① 结论：你好！\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
+                        .into(),
             })
         });
         let exit = run_tui(&mut backend, config, paths, workspace, runner);
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
         assert!(backend.frames_contain("思考中"), "thinking 态应出现");
-        assert!(backend.frames_contain("结论：你好！"), "契约应上屏：{:?}", backend.last_frame());
+        assert!(
+            backend.frames_contain("结论：你好！"),
+            "契约应上屏：{:?}",
+            backend.last_frame()
+        );
         assert!(backend.frames_contain("待命"), "回 idle 应出现");
     }
 
@@ -428,7 +426,10 @@ mod tests {
     #[test]
     fn esc_cancels_running_task() {
         let mut backend = MockBackend::new(
-            text_keys("任务").into_iter().chain([Key::Enter, Key::Esc]).collect(),
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter, Key::Esc])
+                .collect(),
             true,
         );
         let (config, paths, workspace) = deps();
@@ -436,7 +437,9 @@ mod tests {
             while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Cancelled,
+            ));
             Ok(RunOnceOutcome {
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
@@ -445,14 +448,21 @@ mod tests {
         let exit = run_tui(&mut backend, config, paths, workspace, runner);
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("失败"), "取消应级联 failed 态");
-        assert!(backend.frames_contain("Run 已取消"), "取消契约应上屏：{:?}", backend.last_frame());
+        assert!(
+            backend.frames_contain("Run 已取消"),
+            "取消契约应上屏：{:?}",
+            backend.last_frame()
+        );
     }
 
     /// 审批 y 路径：bash 提问 → approval 态 → y → 工具继续 → 完成。
     #[test]
     fn approval_yes_path() {
         let mut backend = MockBackend::with_gate(
-            text_keys("run").into_iter().chain([Key::Enter, Key::Char('y')]).collect(),
+            text_keys("run")
+                .into_iter()
+                .chain([Key::Enter, Key::Char('y')])
+                .collect(),
             true,
             true,
         );
@@ -460,23 +470,36 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, on_event, ask| {
             // 先 ToolStarted（真实形状：bash 审批前必有工具调用，否则
             // Thinking 态下 ApprovalRequired 为非法迁移被吞 ⇒ 死锁）。
-            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+            });
             let answer = match ask.as_deref() {
                 Some(h) => h("ls -la"),
                 None => soxbot_core::tools::approval::PromptAnswer::Deny,
             };
-            assert_eq!(answer, soxbot_core::tools::approval::PromptAnswer::AllowOnce);
+            assert_eq!(
+                answer,
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            );
             on_event(&RunEvent::TextDelta("已执行。".into()));
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             Ok(RunOnceOutcome {
                 ok: true,
-                contract: "── 交付契约 ──\n① 结论：完成\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
+                contract:
+                    "── 交付契约 ──\n① 结论：完成\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
+                        .into(),
             })
         });
         let exit = run_tui(&mut backend, config, paths, workspace, runner);
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("等待审批"), "approval 态应出现");
-        assert!(backend.frames_contain("完成"), "y 放行后应完成：{:?}", backend.last_frame());
+        assert!(
+            backend.frames_contain("完成"),
+            "y 放行后应完成：{:?}",
+            backend.last_frame()
+        );
     }
 
     /// 斜杠 /quit：不经 run 驱动直接退出。
@@ -498,6 +521,9 @@ mod tests {
         });
         let exit = run_tui(&mut backend, config, paths, workspace, runner);
         assert_eq!(exit, TuiExit::Quit);
-        assert!(!invoked.load(std::sync::atomic::Ordering::SeqCst), "/quit 不得触发 run");
+        assert!(
+            !invoked.load(std::sync::atomic::Ordering::SeqCst),
+            "/quit 不得触发 run"
+        );
     }
 }

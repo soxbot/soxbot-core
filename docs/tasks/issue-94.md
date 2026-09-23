@@ -13,3 +13,11 @@ cargo test workspace 0 FAILED、clippy 0 告警、build 干净。tui_without_tty
 
 ## 验收记录
 （TC-3 = 业主重跑 7 态走查，即本 Issue 与 #91 R3 的联合验收）
+
+## Coverage 门整改（业主批 C：测量口径，2026-09-25）
+
+- **现状**：#94 新增 TUI 回路（交互 IO + 线程）使 coverage 降至 93.13% < 95% 门。
+- **业主裁定 C**：IO 薄壳与进程入口装配层划出测量面（不降 95% 阈值本身）。
+- **落地**：scripts/coverage-ignore.txt §③+ 增两条（`shell-tui/src/backend.rs` crossterm IO 薄壳——模块注释自 T7 声明真机走查验证；`cli/src/main.rs` 进程入口装配层——逻辑已下沉 lib：tui_bridge/input/tui_session/render::build_frame 均有测试）。
+- **伴生门禁缺陷修复**：gate.sh `coverage_enforce_thresholds` 的 JSON 数据源未带排除正则（HTML 与 JSON 口径分裂、排除清单形同虚设）→ 增 `$1` 透传 + `cargo llvm-cov report --ignore-filename-regex`；审计面 1338→1339（F2+1）同提交回写审计表。
+- **结果**：coverage **95.61% ≥ 95%** ✅（gate.sh coverage PASS）。
