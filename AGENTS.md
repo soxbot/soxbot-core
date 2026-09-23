@@ -106,6 +106,7 @@ email  : liangbo@onedotnet.com
 **轻轨（A）每次提交前**：
 
 - `bash scripts/classify-change.sh` 已跑，受影响门禁集合已取得 → 该集合**逐条全绿**；
+  （若集合含 `negative`：先提交再跑——其干净树守卫 exit 2，次序为「改 → 提交 → 复跑」，见 workflow.md §2.3）
 - 若 `contract_check=1` → `bash scripts/check-contract-compat.sh` rc=0；
 - `docs/tasks/fastlane.md` 已追加一行（含 commit 与受影响门禁）；
 - 安全 / 资源类机械脚本绿；未改 `main` 直推（分支非 `main`）。
