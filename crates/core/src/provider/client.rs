@@ -198,6 +198,7 @@ impl ChatStream {
     /// 供本 crate 与组合层（runtime/cli）的 mock 测试使用——生产代码不应调用。
     pub fn from_sse_text(api: Api, body: &str) -> ChatStream {
         ChatStream {
+            pending: std::collections::VecDeque::new(),
             inner: Box::new(BufReader::new(std::io::Cursor::new(body.to_string()))),
             api,
             finished: false,
@@ -211,6 +212,8 @@ pub struct ChatStream {
     api: Api,
     /// openai：遇 `[DONE]` 即终止；anthropic：`message_stop` 即终止。
     finished: bool,
+    /// 单载荷多事件缓冲（#92：tool_calls 与 finish_reason 同块时按序交付，不得丢弃）。
+    pending: std::collections::VecDeque<StreamEvent>,
 }
 
 // 手实现：内部是泛型 Read 句柄，无需/不可 derive；测试的 expect_err 只需要 Debug 存在。
@@ -229,6 +232,12 @@ impl Iterator for ChatStream {
     fn next(&mut self) -> Option<Self::Item> {
         if self.finished {
             return None;
+        }
+        if let Some(ev) = self.pending.pop_front() {
+            if matches!(ev, StreamEvent::Done { .. }) {
+                self.finished = true;
+            }
+            return Some(Ok(ev));
         }
         loop {
             let mut line = String::new();
@@ -265,19 +274,25 @@ impl Iterator for ChatStream {
                             finish_reason: None,
                         }));
                     }
-                    let result = match parse_openai_payload(payload) {
-                        Ok(ev) => {
-                            if matches!(ev, StreamEvent::Done { .. }) {
-                                self.finished = true; // finish_reason/usage-only 即收尾
+                    // #92：解析出全部事件（同块多事件按序入队）；空载荷（role-only/usage-only）
+                    // ⇒ continue 继续读流，**不得制造假 Done**（否则真 finish_reason 被吞、
+                    // 工具调用收尾丢失）。[DONE]/EOF 仍是唯一收尾源。
+                    match parse_openai_events(payload) {
+                        Ok(evs) => {
+                            self.pending.extend(evs);
+                            if let Some(ev) = self.pending.pop_front() {
+                                if matches!(ev, StreamEvent::Done { .. }) {
+                                    self.finished = true;
+                                }
+                                return Some(Ok(ev));
                             }
-                            Ok(ev)
+                            continue;
                         }
                         Err(e) => {
                             self.finished = true; // 错误后终止（不继续拉流）
-                            Err(e)
+                            return Some(Err(e));
                         }
-                    };
-                    return Some(result);
+                    }
                 }
                 Api::AnthropicMessages => match parse_anthropic_payload(payload) {
                     Ok(Some(ev)) => {
@@ -663,18 +678,18 @@ fn send_and_stream<T: Serialize>(
         inner: Box::new(BufReader::new(resp.into_body().into_reader())),
         api,
         finished: false,
+        pending: std::collections::VecDeque::new(),
     })
 }
 
-/// openai SSE 载荷解析（容错：无 choices 的 usage 块 ⇒ 忽略）。
-fn parse_openai_payload(payload: &str) -> Result<StreamEvent, ProviderError> {
+/// openai SSE 载荷解析（#92：返回**全部**事件按序；无事件载荷（role-only/usage-only）⇒ 空 Vec，
+/// 由 `[DONE]`/EOF 收尾——禁止制造假 Done 吞掉后续 finish_reason）。
+fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
     let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
         detail: format!("坏 JSON（openai）：{e}"),
     })?;
     let Some(choices) = v.get("choices").and_then(|c| c.as_array()) else {
-        return Ok(StreamEvent::Done {
-            finish_reason: None,
-        }); // usage-only 块等
+        return Ok(Vec::new()); // usage-only 块等：跳过，由 [DONE]/EOF 收尾
     };
     let mut out = Vec::new();
     for c in choices {
@@ -715,11 +730,8 @@ fn parse_openai_payload(payload: &str) -> Result<StreamEvent, ProviderError> {
             });
         }
     }
-    // 单载荷多事件：M1a 合并为首个 + 丢弃其余为空——实际 provider 每 chunk 一个 delta。
-    // 若同时出现文本与 Done，Done 放最后由消费方收尾（迭代器顺序天然如此）。
-    Ok(out.into_iter().next().unwrap_or(StreamEvent::Done {
-        finish_reason: None,
-    }))
+    // #92：全部事件按序交付（同块 tool_calls + finish_reason ⇒ 两事件，Done 在后）。
+    Ok(out)
 }
 
 /// anthropic SSE 载荷解析（`type` 分发；无关类型 ⇒ None）。
@@ -1029,6 +1041,48 @@ data: [DONE]\n\n";
             flat.contains("\"tools\""),
             "use_tools=true ⇒ 工具进 wire：{req_str}"
         );
+    }
+
+    /// #92 回归（真实网关 jingyuan/glm-5.3 字节形状）：
+    /// role-only 块不得提前收尾；同块 tool_calls+finish_reason 两事件按序；usage-only 跳过。
+    #[test]
+    fn openai_stream_role_only_chunk_must_not_terminate_early() {
+        const SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"修\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"fs_edit\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n\
+data: {\"usage\":{\"total_tokens\":9}}\n\n\
+data: [DONE]\n\n";
+        let mock = Mock::start(SSE);
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
+        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let mut order: Vec<String> = Vec::new();
+        let mut done_reason = None;
+        for ev in stream {
+            match ev.expect("事件应成功") {
+                StreamEvent::TextDelta(t) => order.push(format!("text:{t}")),
+                StreamEvent::ToolCallDelta { id, name, .. } => {
+                    order.push(format!("tool:{}:{}", id.as_deref().unwrap_or(""), name.as_deref().unwrap_or("")));
+                }
+                StreamEvent::Done { finish_reason } => {
+                    done_reason = finish_reason;
+                    order.push("done".into());
+                }
+                StreamEvent::ReasoningDelta(_) => order.push("reasoning".into()),
+            }
+        }
+        // 事件序：text → tool_call → done（role-only 与 usage-only 块不产生事件、不收尾）；
+        // Done 必须携带真实 finish_reason="tool_calls"（而非 None）。
+        assert_eq!(
+            order,
+            vec!["text:修".to_string(), "tool:c1:fs_edit".to_string(), "done".to_string()],
+            "事件序与不提前收尾：{order:?}"
+        );
+        assert_eq!(done_reason.as_deref(), Some("tool_calls"));
+        drop(s);
+        // 用例预期两次上游往返：工具执行后回环——mock 只收到首请求即足够（流层断言为主）。
+        assert!(!mock.requests().is_empty(), "应至少收到首请求");
     }
 
     const ANTHROPIC_SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
