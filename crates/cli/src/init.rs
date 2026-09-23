@@ -77,7 +77,7 @@ fn models_json() -> String {
   "providers": {
     "jingyuan": {
       "api": "openai-completions",
-      "baseUrl": "https://gateway.jingyuan.ai/v1",
+      "baseUrl": "https://gateway.jingyuan.ai",
       "apiKey": "$SOXBOT_API_KEY",
       "models": {
         "glm-5.3": {
@@ -155,7 +155,7 @@ mod tests {
         let v: Value = serde_json::from_str(&models_text).expect("合法 JSON");
         let provider = &v["providers"]["jingyuan"];
         assert_eq!(provider["api"], "openai-completions");
-        assert_eq!(provider["baseUrl"], "https://gateway.jingyuan.ai/v1");
+        assert_eq!(provider["baseUrl"], "https://gateway.jingyuan.ai");
         let key = provider["apiKey"].as_str().expect("apiKey");
         assert!(key.starts_with('$'), "R13：必须是 $ENV_VAR 引用：{key}");
         let model = &provider["models"]["glm-5.3"];
