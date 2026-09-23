@@ -1,0 +1,10 @@
+  SMOKE_ASSERT_4_MODEL ✓（defaultModel=glm-5.3 非空且本次运行按其选择）
+  SMOKE_ASSERT_5_TIMEOUT_5MIN ✓（用时 7s ≤ 300s）
+[smoke] 存在失败断言（run.log 摘录如下）
+
+── 交付契约 ──
+① 结论：Run 失败：远端返回 HTTP 401（https://open.bigmodel.cn/api/anthropic/v1/messages）：{"error":{"message":"令牌已过期或验证不正确","type":"401"}}
+② 产物：（无产物）
+③ 未完成/风险：失败原因：远端返回 HTTP 401（https://open.bigmodel.cn/api/anthropic/v1/messages）：{"error":{"message":"令牌已过期或验证不正确","type":"401"}}
+
+scripts/smoke.sh: line 1: tmp: unbound variable
