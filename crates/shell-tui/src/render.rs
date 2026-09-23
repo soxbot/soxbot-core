@@ -118,7 +118,9 @@ pub fn build_frame(
     }
     lines.push(pad_to_width(&status_line(state), width.saturating_sub(1)));
     lines.push(pad_to_width(&format!("> {line}█"), width.saturating_sub(1)));
-    lines.join("\n")
+    // ★ raw mode 下终端不做 \n→\r\n 翻译（ONLCR 关闭）——行分隔必须显式 \r\n，
+    //   否则每行写完列位置不归零 ⇒ 内容沿列方向堆积成「多列马赛克」（#94 走查实证）。
+    lines.join("\r\n")
 }
 
 /// 流式缓冲：token 增量累积 + 尾部跟随（裁定 #7）。
