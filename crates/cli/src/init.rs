@@ -70,20 +70,21 @@ fn config_json(paths: &RuntimePaths) -> String {
 }
 
 /// 生成 models.json 内容（T5 schema；R13：`apiKey` 必须是 `$ENV_VAR` 引用；
-/// 默认 provider=jingyuan / model=glm-5.3，端点为 GLM 开放平台 Anthropic 兼容地址）。
+/// 默认 provider=jingyuan / model=glm-5.3，端点为 jingyuan 网关（OpenAI completions 兼容；
+/// 容量与 pi 实用配置对齐，#91 业主裁定「不用 bigmodel.cn，直接用 jingyuan 的」））。
 fn models_json() -> String {
     r#"{
   "providers": {
     "jingyuan": {
-      "api": "anthropic-messages",
-      "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+      "api": "openai-completions",
+      "baseUrl": "https://gateway.jingyuan.ai/v1",
       "apiKey": "$SOXBOT_API_KEY",
       "models": {
         "glm-5.3": {
           "name": "GLM-5.3",
           "reasoning": true,
-          "contextWindow": 200000,
-          "maxTokens": 8192
+          "contextWindow": 1000000,
+          "maxTokens": 38400
         }
       }
     }
@@ -153,8 +154,8 @@ mod tests {
         let models_text = std::fs::read_to_string(paths.root().join("models.json")).expect("读回");
         let v: Value = serde_json::from_str(&models_text).expect("合法 JSON");
         let provider = &v["providers"]["jingyuan"];
-        assert_eq!(provider["api"], "anthropic-messages");
-        assert!(!provider["baseUrl"].as_str().expect("baseUrl").is_empty());
+        assert_eq!(provider["api"], "openai-completions");
+        assert_eq!(provider["baseUrl"], "https://gateway.jingyuan.ai/v1");
         let key = provider["apiKey"].as_str().expect("apiKey");
         assert!(key.starts_with('$'), "R13：必须是 $ENV_VAR 引用：{key}");
         let model = &provider["models"]["glm-5.3"];
