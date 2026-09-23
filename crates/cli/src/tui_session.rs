@@ -100,8 +100,7 @@ pub fn run_tui(
                         soxbot_shell_tui::event::TuiEvent::RunCompleted
                             | soxbot_shell_tui::event::TuiEvent::RunFailed
                     ) {
-                        eprintln!("[diag] finished seen");
-                        awaiting_contract = true;
+                            awaiting_contract = true;
                     }
                 }
                 crate::tui_bridge::UiAction::Multi(v) => {
@@ -245,9 +244,7 @@ pub fn run_tui(
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
         if awaiting_contract {
             let mut got = false;
-            eprintln!("[diag] pull tick");
             while let Ok(Some(contract)) = outcome_rx.try_recv() {
-                eprintln!("[diag] contract pulled");
                 sb.push(&format!("\n{contract}"));
                 got = true;
             }
@@ -346,7 +343,10 @@ mod tests {
             if self.exit_when_idle {
                 let mut t = self.idle_ticks.lock().unwrap();
                 *t += 1;
-                if *t > 30 {
+                // 空转时让出 CPU（插桩下线程启动/事件到达需要真实时间）；
+                // 200 帧 × 2ms ≈ 400ms——run 线程在此之前必已完成 emit+send。
+                std::thread::sleep(Duration::from_millis(2));
+                if *t > 200 {
                     return Ok(Some(Key::CtrlC)); // 契约/收尾已上屏，安全退出
                 }
             }
