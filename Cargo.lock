@@ -984,6 +984,7 @@ name = "soxbot-cli"
 version = "0.1.0-dev"
 dependencies = [
  "serde_json",
+ "soxbot-core",
  "soxbot-protocol",
  "soxbot-runtime",
  "soxbot-shell-tui",

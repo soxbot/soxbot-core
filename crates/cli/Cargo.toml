@@ -19,6 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 soxbot-protocol = { path = "../protocol" }
+soxbot-core = { path = "../core" }
 soxbot-runtime = { path = "../runtime" }
 soxbot-shell-tui = { path = "../shell-tui" }
 

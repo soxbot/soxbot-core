@@ -1,18 +1,19 @@
 //! crossterm 薄后端（裁定 #1/#4/#8）：终端初始化/事件循环/绘制。
 //!
-//! **不单测**——核心逻辑全部在 `state`/`render`/`slash` 纯逻辑层覆盖；
-//! 本模块只做 IO 转接，真机行为由 TC-AC6-1/2 真机走查（T13 批次）验证。
+//! 行编辑**由调用方驱动**（#94）：backend 只回单键事件，输入行缓冲与
+//! 提交解析在 `main`（slash::parse）——raw mode 无回显，draw 负责渲染输入行。
 //!
 //! 帧布局（行式，自上而下）：
 //! 1. 流式/结果区（尾部跟随，宽度自适应）
 //! 2. 排队行（仅排队时）
 //! 3. 用量行（有用量数据时）
 //! 4. 状态行（7 态）
-//! 5. 输入行
+//! 5. 输入行（缓冲 + 块光标）
 
 use std::io::{Stdout, Write as _};
+use std::time::Duration;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -20,20 +21,18 @@ use crossterm::{ExecutableCommand as _, QueueableCommand as _};
 
 use crate::event::TuiEvent;
 use crate::state::StateMachine;
-use crate::{render, slash::ParsedInput};
+use crate::render;
 
-/// 输入行解析结果（backend → 调用方）。
-pub enum InputOutcome {
-    /// 用户提交：斜杠命令或对话文本。
-    Submitted(ParsedInput),
-    /// Esc 取消（运行态）——调用方应发 `TuiEvent::Cancelled`。
-    Cancel,
-    /// 退出（/quit 或 Ctrl+C）。
-    Quit,
-    /// resize——调用方应重绘（宽度已变）。
+/// 单键事件（#94：backend 只回键，行编辑/语义在调用方）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Backspace,
+    Esc,
+    CtrlC,
     Resize,
-    /// 无实质事件（其他键/空输入）。
-    None,
+    Other,
 }
 
 /// 终端会话（AlternateScreen + raw mode；Drop 兜底还原）。
@@ -51,7 +50,12 @@ impl Terminal {
     }
 
     /// 画一帧：流式尾部 + 旁路提示行 + 状态行 + 输入行。
-    pub fn draw(&mut self, m: &StateMachine, stream: &render::StreamBuffer) -> std::io::Result<()> {
+    pub fn draw(
+        &mut self,
+        m: &StateMachine,
+        stream: &render::StreamBuffer,
+        line: &str,
+    ) -> std::io::Result<()> {
         let width = crossterm::terminal::size()
             .map(|(w, _)| w as usize)
             .unwrap_or(80);
@@ -70,6 +74,8 @@ impl Terminal {
         }
         frame.push_str(&render::status_line(m.state()));
         frame.push_str("\n> ");
+        frame.push_str(line);
+        frame.push('█');
         self.out.queue(crossterm::cursor::MoveTo(0, 0))?;
         self.out.queue(crossterm::terminal::Clear(
             crossterm::terminal::ClearType::All,
@@ -78,29 +84,30 @@ impl Terminal {
         self.out.flush()
     }
 
-    /// 读取一个输入事件（阻塞）。
-    pub fn read_input(&self) -> std::io::Result<InputOutcome> {
-        loop {
-            let Event::Key(KeyEvent {
-                code, modifiers, ..
-            }) = crossterm::event::read()?
-            else {
-                if matches!(crossterm::event::poll(std::time::Duration::ZERO), Ok(true)) {
-                    continue;
-                }
-                // 非 Key 事件（含 resize）：提示调用方重绘
-                if let Event::Resize(_, _) = crossterm::event::read()? {
-                    return Ok(InputOutcome::Resize);
-                }
-                continue;
-            };
-            return Ok(match (code, modifiers) {
-                (KeyCode::Esc, _) => InputOutcome::Cancel,
-                (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => InputOutcome::Quit,
-                (KeyCode::Enter, _) => InputOutcome::None, // 行输入由调用方 read_line 完成
-                _ => InputOutcome::None,
-            });
+    /// 非阻塞读一个键事件（#94：poll 化——主循环需同时泵运行事件通道）。
+    ///
+    /// 无事件 ⇒ `None`。仅按 `KeyEventKind::Press` 过滤（部分终端会补发 Release）。
+    pub fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
+        if !crossterm::event::poll(timeout)? {
+            return Ok(None);
         }
+        Ok(match crossterm::event::read()? {
+            Event::Key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+                ..
+            }) => match (code, modifiers) {
+                (KeyCode::Esc, _) => Some(Key::Esc),
+                (KeyCode::Enter, _) => Some(Key::Enter),
+                (KeyCode::Backspace, _) => Some(Key::Backspace),
+                (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlC),
+                (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => Some(Key::Char(c)),
+                _ => Some(Key::Other),
+            },
+            Event::Resize(_, _) => Some(Key::Resize),
+            _ => None,
+        })
     }
 
     /// 离开 AlternateScreen + 关 raw mode。
@@ -143,7 +150,7 @@ mod tests {
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
-        t.draw(&m, &sb).expect("构帧 + 写出不 panic");
+        t.draw(&m, &sb, "正在输入").expect("构帧 + 写出不 panic");
     }
 
     /// user_submitted() 便捷构造等价 UserSubmitted。
