@@ -1,0 +1,15 @@
+[e2e] case-tc-ac7-2-init-usable.sh
+soxbot init @ /var/folders/tj/_l1mg8gd6pj58x9p_pgjph9m0000gn/T/tmp.sFsyyNhNVH/home
+  created                      /var/folders/tj/_l1mg8gd6pj58x9p_pgjph9m0000gn/T/tmp.sFsyyNhNVH/home/config.json
+  created                      /var/folders/tj/_l1mg8gd6pj58x9p_pgjph9m0000gn/T/tmp.sFsyyNhNVH/home/models.json
+下一步：export SOXBOT_API_KEY=<你的密钥> 后运行 `soxbot`
+[tc-ac7-2] 以生成配置直接启动（无手工编辑）；-a 显式声明备用（本用例无 bash 依赖）
+  TC-AC7-2 ✓（--init 后直接对话成功，无需手工编辑）
+[e2e] case-file-edit-diff.sh
+soxbot init @ /var/folders/tj/_l1mg8gd6pj58x9p_pgjph9m0000gn/T/tmp.wCbj5cdNRq/home
+  created                      /var/folders/tj/_l1mg8gd6pj58x9p_pgjph9m0000gn/T/tmp.wCbj5cdNRq/home/config.json
+  created                      /var/folders/tj/_l1mg8gd6pj58x9p_pgjph9m0000gn/T/tmp.wCbj5cdNRq/home/models.json
+下一步：export SOXBOT_API_KEY=<你的密钥> 后运行 `soxbot`
+[file-edit-diff] 以 -a（显式 auto-approve，§4.12）运行；不使用管道应答
+  E2E_ASSERT_FILE_DIFF ✓（目标文件 diff 命中预期 + 契约在位）
+[e2e] 真云用例全部通过 ✓

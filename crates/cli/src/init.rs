@@ -71,7 +71,7 @@ fn config_json(paths: &RuntimePaths) -> String {
 
 /// 生成 models.json 内容（T5 schema；R13：`apiKey` 必须是 `$ENV_VAR` 引用；
 /// 默认 provider=jingyuan / model=glm-5.3，端点为 jingyuan 网关（OpenAI completions 兼容；
-/// 容量与 pi 实用配置对齐，#91 业主裁定「不用 bigmodel.cn，直接用 jingyuan 的」））。
+/// 容量与 pi 实用配置对齐，#91 业主裁定「不用 bigmodel.cn，直接用 jingyuan 的」）。
 fn models_json() -> String {
     r#"{
   "providers": {
