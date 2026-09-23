@@ -242,6 +242,8 @@ fn cmd_tui() {
     let _ = term.draw(&m, &sb, &line);
 
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<soxbot_runtime::run::RunEvent>();
+    let (outcome_tx, outcome_rx) =
+        std::sync::mpsc::channel::<Option<String>>();
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
     let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
     // 审批应答桥（#94）：run 线程闭包经 Arc<Mutex<Option<Receiver>>> 单次取应答通道。
@@ -251,11 +253,15 @@ fn cmd_tui() {
         >,
     > = std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
 
-    let mut running: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
+    let mut running: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )> = None;
     let mut approval_wait: Option<
         std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
     > = None;
     let mut pending_ack: Option<std::time::Instant> = None;
+    let mut awaiting_contract = false;
 
     'outer: loop {
         // 1) 运行事件 → 7 态机
@@ -283,8 +289,8 @@ fn cmd_tui() {
                             soxbot_shell_tui::event::TuiEvent::RunFailed
                         }
                     });
-                    running = None; // 线程收尾（ Finished 已入账）
-                    pending_ack = Some(std::time::Instant::now());
+                    // running 保留（含线程句柄）：#94 契约送达判定用 is_finished。
+                    awaiting_contract = true;
                 }
                 _ => {} // RoundStarted/ReasoningDelta/ToolFinished：不改 7 态
             }
@@ -313,7 +319,7 @@ fn cmd_tui() {
                 if approval_wait.take().is_some() {
                     let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
-                } else if let Some(c) = &running {
+                } else if let Some((c, _)) = &running {
                     c.store(true, std::sync::atomic::Ordering::SeqCst);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
                 } else {
@@ -340,14 +346,15 @@ fn cmd_tui() {
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        running = Some(std::sync::Arc::clone(&cancel));
+                        let cancel_thread = std::sync::Arc::clone(&cancel);
                         let tx = ev_tx.clone();
+                        let outcome_tx = outcome_tx.clone();
                         let atx = ask_tx.clone();
                         let bridge = std::sync::Arc::clone(&ans_rx_bridge);
                         let config = std::sync::Arc::clone(&config);
                         let paths = std::sync::Arc::clone(&paths);
                         let workspace = std::sync::Arc::clone(&workspace);
-                        std::thread::spawn(move || {
+                        let handle = std::thread::spawn(move || {
                             let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
                                 let _ = tx.send(ev.clone());
                             };
@@ -361,17 +368,24 @@ fn cmd_tui() {
                                     None => soxbot_core::tools::approval::PromptAnswer::Deny,
                                 }
                             };
-                            let _r = soxbot_runtime::run::run_once(
+                            let r = soxbot_runtime::run::run_once(
                                 &config,
                                 &paths,
                                 &workspace,
                                 &goal,
                                 false,
-                                &cancel,
+                                &cancel_thread,
                                 &mut on_event,
                                 Some(std::sync::Arc::new(ask)),
                             );
+                            // 交付契约（①②③）走专用 outcome 通道（#94：与 RunEvent
+                            // 队列解耦——Finished 后 UI 主动拉取，杜绝时序竞态）。
+                            let _ = outcome_tx.send(match r {
+                                Ok(o) => Some(o.contract),
+                                Err(e) => Some(format!("Run 前置失败：{e}")),
+                            });
                         });
+                        running = Some((cancel, handle));
                     }
                     Err(e) => sb.push(&format!("输入解析失败：{e}\n")),
                 }
@@ -402,6 +416,24 @@ fn cmd_tui() {
                 line.pop();
             }
             Key::Other | Key::Resize => {}
+        }
+        // 4.5) 契约拉取（#94）： Finished 后持续拉取 outcome 通道直至收到（10s 兑底）。
+        if awaiting_contract {
+            let mut got = false;
+            while let Ok(Some(contract)) = outcome_rx.try_recv() {
+                sb.push(&format!("\n{contract}"));
+                got = true;
+            }
+            eprintln!("[diag] pull got={got} awaiting={awaiting_contract}");
+            // 兜底 = run 线程已退出（线程 send 契约后才返回，退出 ⇒ 必已送达）。
+            let thread_done = running
+                .as_ref()
+                .is_none_or(|(_, h)| h.is_finished());
+            if got || thread_done {
+                awaiting_contract = false;
+                pending_ack = Some(std::time::Instant::now());
+                running = None;
+            }
         }
         // 5) done/failed 展示后回 idle（1.2s 短暂展示，裁定 #3 双通道）
         if let Some(t) = pending_ack

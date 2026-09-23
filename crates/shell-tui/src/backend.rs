@@ -69,7 +69,9 @@ impl Terminal {
         let (width, height) = crossterm::terminal::size()
             .map(|(w, h)| (w as usize, h as usize))
             .unwrap_or((80, 24));
-        let width = width.max(20);
+        // winsize 异常（pty 未设/极小窗）兜底：最小可用布局（#94 走查实证）。
+        let width = width.max(40);
+        let height = height.max(12);
         let body_lines = height.saturating_sub(4).max(1); // 流式区行数（余下给旁路/状态/输入行）
         let mut lines: Vec<String> = Vec::new();
         let text = stream.text();
@@ -102,8 +104,10 @@ impl Terminal {
         ));
         let frame = lines.join("\n");
         if Some(&frame) == self.last_frame.as_ref() {
+            if std::env::var("SOXBOT_TUI_DIAG").is_ok() { eprintln!("[draw] skip"); }
             return Ok(()); // 无变化不重绘
         }
+        if std::env::var("SOXBOT_TUI_DIAG").is_ok() { eprintln!("[draw] emit len={}", frame.len()); }
         self.last_frame = Some(frame.clone());
         self.out.queue(crossterm::terminal::BeginSynchronizedUpdate)?;
         self.out.queue(crossterm::cursor::MoveTo(0, 0))?;
