@@ -20,3 +20,11 @@
 
 ## AC 核对
 AC-1 ✅ / AC-2 ✅ / **AC-4 ✅**（401 契约三项齐全即真云失败路径实证）/ AC-5 部分（归档 ✅；fastlane 随 S8）/ **AC-3 ⏳（R3 待业主）**
+
+## S6 验收记录（test-acceptor，2026-09-25，独立复跑）
+
+- **#92 评级 A（92/100）**：根因声明独立反证属实（旧 `unwrap_or(Done{None})` 提前收尾确凿）；AC-1/2/3/4 全有直测（验收官另加 3 条精确序列断言 `crates/core/tests/issue92_stream_accept.rs`，对旧实现必红）；workspace 374/0、clippy 0、negative 193/0/0、gate all 10/0/0、coverage 95.24%。扣分 −8（D12 覆盖面 −5 已闭环 / 注释过誉 −3），无遗留隐患。
+- **#91 R1/R2 独立复跑（真云）**：smoke --real 五断言绿（40s）✅、e2e --real 全用例绿 ✅——与实现台账双源一致。
+- **AC-4 ✅**：401 fail-closed 契约三项（evidence/smoke-real-first-401.log 历史证据核对）。
+- **AC-3（R3 真机 TUI 走查）⏳ 待业主在场**——本 Issue 不关闭，待 R3 完成后收口。
+- 过程合规：7 笔提交身份合规；#91 范围修订与 #92 快通道留痕可追溯。
