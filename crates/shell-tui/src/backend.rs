@@ -78,7 +78,8 @@ impl Terminal {
             return Ok(()); // 无变化不重绘
         }
         self.last_frame = Some(frame.clone());
-        self.out.queue(crossterm::terminal::BeginSynchronizedUpdate)?;
+        self.out
+            .queue(crossterm::terminal::BeginSynchronizedUpdate)?;
         self.out.queue(crossterm::cursor::MoveTo(0, 0))?;
         write!(self.out, "{frame}")?;
         self.out.queue(crossterm::terminal::Clear(

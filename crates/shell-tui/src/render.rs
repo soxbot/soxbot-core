@@ -105,10 +105,16 @@ pub fn build_frame(
         }
     }
     if let Some(position) = queued {
-        lines.push(pad_to_width(&queued_line(position), width.saturating_sub(1)));
+        lines.push(pad_to_width(
+            &queued_line(position),
+            width.saturating_sub(1),
+        ));
     }
     if let Some((used, limit)) = usage {
-        lines.push(pad_to_width(&usage_line(used, limit), width.saturating_sub(1)));
+        lines.push(pad_to_width(
+            &usage_line(used, limit),
+            width.saturating_sub(1),
+        ));
     }
     lines.push(pad_to_width(&status_line(state), width.saturating_sub(1)));
     lines.push(pad_to_width(&format!("> {line}█"), width.saturating_sub(1)));

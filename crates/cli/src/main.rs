@@ -289,6 +289,7 @@ fn cmd_tui() {
                             soxbot_shell_tui::event::TuiEvent::RunFailed
                         }
                     });
+                    eprintln!("[diag] finished seen");
                     // running 保留（含线程句柄）：#94 契约送达判定用 is_finished。
                     awaiting_contract = true;
                 }
@@ -423,7 +424,9 @@ fn cmd_tui() {
         // 4.5) 契约拉取（#94）： Finished 后持续拉取 outcome 通道直至收到（10s 兑底）。
         if awaiting_contract {
             let mut got = false;
+            eprintln!("[diag] pull tick");
             while let Ok(Some(contract)) = outcome_rx.try_recv() {
+                eprintln!("[diag] contract pulled");
                 sb.push(&format!("\n{contract}"));
                 got = true;
             }

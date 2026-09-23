@@ -31,20 +31,18 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             }
         }
         RunEvent::ToolStarted { .. } => UiAction::Transition(TuiEvent::ToolCalled),
-        RunEvent::Usage { used, limit } => {
-            UiAction::Transition(TuiEvent::Usage {
-                used: *used,
-                limit: *limit,
-            })
-        }
+        RunEvent::Usage { used, limit } => UiAction::Transition(TuiEvent::Usage {
+            used: *used,
+            limit: *limit,
+        }),
         RunEvent::Finished(outcome) => UiAction::Transition(match outcome {
             soxbot_core::agent::RunOutcome::Succeeded => TuiEvent::RunCompleted,
             soxbot_core::agent::RunOutcome::Failed(_)
             | soxbot_core::agent::RunOutcome::Cancelled => TuiEvent::RunFailed,
         }),
-        RunEvent::RoundStarted(_)
-        | RunEvent::ReasoningDelta(_)
-        | RunEvent::ToolFinished { .. } => UiAction::Ignored,
+        RunEvent::RoundStarted(_) | RunEvent::ReasoningDelta(_) | RunEvent::ToolFinished { .. } => {
+            UiAction::Ignored
+        }
     }
 }
 
@@ -55,10 +53,7 @@ mod tests {
     /// 文本增量：tool 态先产生产出迁移再入流（两动作按序）。
     #[test]
     fn text_delta_in_tool_state_yields_produce_then_push() {
-        let a = translate_run_event(
-            &RunEvent::TextDelta("hi".into()),
-            &TuiState::Tool,
-        );
+        let a = translate_run_event(&RunEvent::TextDelta("hi".into()), &TuiState::Tool);
         match a {
             UiAction::Multi(v) => {
                 assert_eq!(v.len(), 2);
@@ -72,10 +67,7 @@ mod tests {
     /// 文本增量：非 tool 态只入流（thinking 流式不迁移）。
     #[test]
     fn text_delta_in_thinking_state_pushes_only() {
-        let a = translate_run_event(
-            &RunEvent::TextDelta("hi".into()),
-            &TuiState::Thinking,
-        );
+        let a = translate_run_event(&RunEvent::TextDelta("hi".into()), &TuiState::Thinking);
         assert_eq!(a, UiAction::Push("hi".into()));
     }
 
@@ -83,7 +75,10 @@ mod tests {
     #[test]
     fn tool_usage_finished_and_ignored_map() {
         assert_eq!(
-            translate_run_event(&RunEvent::ToolStarted { name: "x".into() }, &TuiState::Thinking),
+            translate_run_event(
+                &RunEvent::ToolStarted { name: "x".into() },
+                &TuiState::Thinking
+            ),
             UiAction::Transition(TuiEvent::ToolCalled)
         );
         assert_eq!(
@@ -91,11 +86,17 @@ mod tests {
             UiAction::Transition(TuiEvent::Usage { used: 1, limit: 2 })
         );
         assert_eq!(
-            translate_run_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded), &TuiState::Producing),
+            translate_run_event(
+                &RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded),
+                &TuiState::Producing
+            ),
             UiAction::Transition(TuiEvent::RunCompleted)
         );
         assert_eq!(
-            translate_run_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled), &TuiState::Producing),
+            translate_run_event(
+                &RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled),
+                &TuiState::Producing
+            ),
             UiAction::Transition(TuiEvent::RunFailed)
         );
         assert_eq!(
@@ -107,7 +108,13 @@ mod tests {
             UiAction::Ignored
         );
         assert_eq!(
-            translate_run_event(&RunEvent::ToolFinished { name: "x".into(), ok: true }, &TuiState::Tool),
+            translate_run_event(
+                &RunEvent::ToolFinished {
+                    name: "x".into(),
+                    ok: true
+                },
+                &TuiState::Tool
+            ),
             UiAction::Ignored
         );
     }

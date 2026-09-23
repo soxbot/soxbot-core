@@ -33,7 +33,12 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
             line.pop();
             EditOutcome::Edited
         }
-        Key::Enter => EditOutcome::Submitted(slash::parse(line)),
+        Key::Enter => {
+            // 提交即消费行缓冲（submitted 文本不残留，#94 走查发现）。
+            let out = EditOutcome::Submitted(slash::parse(line));
+            line.clear();
+            out
+        }
         Key::Esc => {
             line.clear();
             EditOutcome::Cancel
@@ -70,7 +75,10 @@ mod tests {
         let mut line = String::from("x");
         assert_eq!(apply_key(&mut line, Key::Esc), EditOutcome::Cancel);
         assert!(line.is_empty());
-        assert_eq!(apply_key(&mut line, Key::Char('\u{3}')), EditOutcome::Edited);
+        assert_eq!(
+            apply_key(&mut line, Key::Char('\u{3}')),
+            EditOutcome::Edited
+        );
         assert!(line.is_empty(), "控制字符不得入缓冲");
         assert_eq!(apply_key(&mut line, Key::Other), EditOutcome::None);
         assert_eq!(apply_key(&mut line, Key::Resize), EditOutcome::None);
@@ -81,9 +89,7 @@ mod tests {
     fn submit_parses_slash_and_empty() {
         let mut line = String::from("/quit");
         match apply_key(&mut line, Key::Enter) {
-            EditOutcome::Submitted(Ok(slash::ParsedInput::Command(
-                slash::SlashAction::Quit,
-            ))) => {}
+            EditOutcome::Submitted(Ok(slash::ParsedInput::Command(slash::SlashAction::Quit))) => {}
             other => panic!("{other:?}"),
         }
         let mut empty = String::from("   ");

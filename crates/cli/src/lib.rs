@@ -10,6 +10,7 @@ pub mod args;
 pub mod bootstrap;
 pub mod init;
 pub mod tui_bridge;
+pub mod tui_session;
 
 pub use args::{ArgsError, Command, RuntimeSub, parse_args};
 pub use bootstrap::{BootstrapAction, tui_bootstrap};
