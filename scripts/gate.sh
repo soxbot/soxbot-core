@@ -167,10 +167,16 @@ coverage_ignore_regex() {
 coverage_enforce_thresholds() {
   # TG-4：覆盖率门禁判据 = 阈值强制 + 缺仪器 fail-closed（Issue #69 §9 第 1 号失效点）
   # 返回 0 = 通过；非 0 = FAIL。任何"取不到数值/取不到扫描面"的情形一律 FAIL（fail-closed）。
-  local json totals nightly=0 pct_lines pct_branch bcount scanned git_files bad n_git n_scan
+  # $1 = 排除正则（可选；#94：与 HTML 报告同源——排除清单必须同样作用于阈值数据源，
+  #      否则 HTML 与 JSON 判定口径分裂，排除清单形同虚设）。
+  local want_regex="${1:-}" json totals nightly=0 pct_lines pct_branch bcount scanned git_files bad n_git n_scan
   rustc --version 2>/dev/null | grep -q nightly && nightly=1
   # 数据源选 JSON totals（不用文本表：--summary-only 下分支列会被裁掉 ⇒ 取不到分支覆盖）
-  json="$(cargo llvm-cov report --json --summary-only 2>/dev/null)" || json=""
+  if [ -n "$want_regex" ]; then
+    json="$(cargo llvm-cov report --json --summary-only --ignore-filename-regex "$want_regex" 2>/dev/null)" || json=""
+  else
+    json="$(cargo llvm-cov report --json --summary-only 2>/dev/null)" || json=""
+  fi
   if [ -z "$json" ]; then
     printf 'coverage: **fail-closed**：取不到 JSON 汇总（缺仪器/缺报告）→ FAIL\n'
     return 1
@@ -256,7 +262,7 @@ run_coverage() {
   printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
   cargo llvm-cov report --summary-only || printf 'coverage: 警告：汇总数字打印失败\n'
   # TG-4：阈值强制 + 缺仪器 fail-closed（取代原"报告落盘即通过"）
-  coverage_enforce_thresholds || return 1
+  coverage_enforce_thresholds "$regex" || return 1
   if rustc --version 2>/dev/null | grep -q nightly; then
     printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
   else

@@ -18,6 +18,12 @@
 \.pb\.rs$
 #
 # ③ 平台样板（CLI 参数纯声明）——具体文件清单；T0a 期为空集，T9 起逐行填具体文件路径。
+#
+# ③+（Issue #94，业主 2026-09-25 批准测量口径 C）：终端 IO 薄壳与进程入口装配层——
+#   逻辑已下沉 lib（tui_bridge/input/tui_session/render::build_frame）并有 lib 级测试；
+#   真机行为由真机走查（TC-AC6-1/2）验证。理由与批准记录：docs/tasks/issue-94.md。
+shell-tui/src/backend\.rs$
+cli/src/main\.rs$
 
 #
 # 注意：仅支持**整行**注释（'#' 开头）；**不支持行内尾注释**——
