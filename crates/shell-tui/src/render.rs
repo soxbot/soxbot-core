@@ -84,40 +84,78 @@ pub fn pad_to_width(line: &str, width: usize) -> String {
 
 /// 组帧（#94，纯逻辑）：流式区垂直截断 + 旁路/状态/输入行 + 列补齐。
 /// `queued: Option<usize>` / `usage: Option<(u64,u64)>` 为旁路行入参。
-pub fn build_frame(
-    text: &str,
-    queued: Option<usize>,
-    usage: Option<(u64, u64)>,
-    state: TuiState,
-    line: &str,
-    width: usize,
-    height: usize,
-) -> String {
-    let width = width.max(40);
-    let height = height.max(12);
-    let body_lines = height.saturating_sub(4).max(1);
+/// 帧参数上下文（#97：底部锚定布局的数据面）。
+pub struct FrameCtx<'a> {
+    /// 流式/对话文本（可含 \n）。
+    pub text: &'a str,
+    pub state: TuiState,
+    /// 当前输入行缓冲。
+    pub line: &'a str,
+    /// 排队位（M1b 接入；None=无）。
+    pub queued: Option<usize>,
+    /// 用量 (used, limit)（None=未上报）。
+    pub usage: Option<(u64, u64)>,
+    /// 当前执行中的工具名（None=无）。
+    pub current_tool: Option<&'a str>,
+    /// 工作目录（~ 缩写后）。
+    pub cwd: &'a str,
+    /// 渠道/模型（如 `jingyuan/glm-5.3`）。
+    pub provider_model: &'a str,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// 组帧（#97，纯逻辑，**底部锚定**）：状态区（横线/输入/横线/工具 skill/目录渠道/用量）
+/// 恒在底部，流式区取剩余高度垂直截断（尾部跟随）；每行按显示列截断+补齐（清残影，
+/// CJK 不劈字）；行分隔显式 \r\n（raw mode 无 ONLCR，#94 走查实证）。
+pub fn build_frame(ctx: &FrameCtx) -> String {
+    let width = ctx.width.max(40);
+    let height = ctx.height.max(12);
+    // 底部保留行：横线/输入/横线/工具 skill/目录渠道/用量 = 6
+    let reserved = 6usize;
+    let body_lines = height.saturating_sub(reserved).max(1);
+    let sep: String = "─".repeat(width.saturating_sub(1));
     let mut lines: Vec<String> = Vec::new();
-    if !text.is_empty() {
-        let all: Vec<&str> = text.split('\n').collect();
+    if !ctx.text.is_empty() {
+        let all: Vec<&str> = ctx.text.split('\n').collect();
         let start = all.len().saturating_sub(body_lines);
         for l in &all[start..] {
             lines.push(pad_to_width(l, width.saturating_sub(1)));
         }
     }
-    if let Some(position) = queued {
-        lines.push(pad_to_width(
-            &queued_line(position),
-            width.saturating_sub(1),
-        ));
+    if let Some(position) = ctx.queued {
+        lines.push(pad_to_width(&queued_line(position), width.saturating_sub(1)));
     }
-    if let Some((used, limit)) = usage {
-        lines.push(pad_to_width(
-            &usage_line(used, limit),
-            width.saturating_sub(1),
-        ));
+    lines.push(pad_to_width(&sep, width));
+    lines.push(pad_to_width(&format!("> {}█", ctx.line), width.saturating_sub(1)));
+    lines.push(pad_to_width(&sep, width));
+    let tool = ctx
+        .current_tool
+        .map(|t| format!("⚙ 工具: {t}"))
+        .unwrap_or_else(|| "⚙ 工具: 待命".into());
+    lines.push(pad_to_width(
+        &format!("{tool}  · skill: 斜杠命令 12（/help）"),
+        width.saturating_sub(1),
+    ));
+    lines.push(pad_to_width(
+        &format!("📁 {}  ·  {}", ctx.cwd, ctx.provider_model),
+        width.saturating_sub(1),
+    ));
+    let usage_row = match ctx.usage {
+        Some((used, limit)) => usage_line(used, limit),
+        None => "⏳ 上下文 —/—（—%）".into(),
+    };
+    lines.push(pad_to_width(&usage_row, width.saturating_sub(1)));
+    if std::env::var("SOXBOT_FRAME_DIAG").is_ok() {
+        eprintln!(
+            "[frame-diag] text.len={} out.has结论={}",
+            ctx.text.len(),
+            lines.iter().any(|l| l.contains("结论"))
+        );
+        for (i, l) in lines.iter().enumerate() {
+            eprintln!("[frame-diag] L{i}: {l:?}");
+        }
     }
-    lines.push(pad_to_width(&status_line(state), width.saturating_sub(1)));
-    lines.push(pad_to_width(&format!("> {line}█"), width.saturating_sub(1)));
     // ★ raw mode 下终端不做 \n→\r\n 翻译（ONLCR 关闭）——行分隔必须显式 \r\n，
     //   否则每行写完列位置不归零 ⇒ 内容沿列方向堆积成「多列马赛克」（#94 走查实证）。
     lines.join("\r\n")
@@ -253,35 +291,66 @@ mod tests {
 mod frame_tests {
     use super::*;
 
-    /// #94：垂直截断——流式区只保留尾部 body_lines 行，状态/输入行恒在末尾。
-    #[test]
-    fn build_frame_truncates_vertically_and_keeps_status_input() {
-        let text = "l1\nl2\nl3\nl4\nl5\nl6";
-        let f = build_frame(text, None, None, TuiState::Idle, "abc", 40, 10);
-        let lines: Vec<&str> = f.split('\n').collect();
-        // height=10 ⇒ body_lines=6 ⇒ 全部 6 行都在；状态行/输入行在最后
-        assert_eq!(lines.len(), 8, "{lines:?}");
-        assert!(lines[6].contains("待命"));
-        assert!(lines[7].contains("> abc█"));
-    }
-
-    /// #94：超高流式内容裁掉头部，尾部保留（含 CJK 不劈字）。
-    #[test]
-    fn build_frame_keeps_tail_and_cjk_intact() {
-        let text = "头部丢弃\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12";
-        let f = build_frame(text, None, None, TuiState::Producing, "", 40, 10);
-        assert!(!f.contains("头部丢弃"), "头部必须被垂直截断");
-        assert!(f.contains("l12"));
-        for l in f.split('\n') {
-            assert!(l.chars().count() <= 40, "行不得超宽：{l:?}");
+    fn ctx(text: &str, width: usize, height: usize) -> FrameCtx<'_> {
+        FrameCtx {
+            text,
+            state: TuiState::Idle,
+            line: "",
+            queued: None,
+            usage: Some((291, 1000)),
+            current_tool: None,
+            cwd: "~/soxbot",
+            provider_model: "jingyuan/glm-5.3",
+            width,
+            height,
         }
     }
 
-    /// #94：宽度异常兜底（width<40/height<12 仍产出可用帧）。
+    /// #97 AC-1：横线/输入/横线/三状态行恒在底部（不随流式出屏），行数恒等于 height。
+    #[test]
+    fn bottom_status_block_always_present() {
+        let f = build_frame(&ctx("l1\nl2\nl3", 80, 24));
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        assert_eq!(lines.len(), 24, "帧行数恒等于 height：{lines:?}");
+        assert!(lines[lines.len() - 6].starts_with("─"), "上横线");
+        assert!(lines[lines.len() - 5].starts_with("> "), "输入行");
+        assert!(lines[lines.len() - 4].starts_with("─"), "下横线");
+        assert!(
+            lines[lines.len() - 3].contains("工具") && lines[lines.len() - 3].contains("skill"),
+            "状态1 工具/skill"
+        );
+        assert!(
+            lines[lines.len() - 2].contains("~/soxbot")
+                && lines[lines.len() - 2].contains("jingyuan/glm-5.3"),
+            "状态2 目录+渠道模型"
+        );
+        assert!(lines[lines.len() - 1].contains("上下文"), "状态3 用量");
+    }
+
+    /// #97 AC-2/AC-3：垂直截断不顶飞状态区（CJK 不劈字）；工具名实时显示。
+    #[test]
+    fn vertical_truncation_and_tool_display() {
+        let text = (1..=30)
+            .map(|i| format!("line{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut c = ctx(&text, 80, 24);
+        c.current_tool = Some("bash");
+        let f = build_frame(&c);
+        assert!(!f.contains("line1"), "头部应被垂直截断");
+        assert!(f.contains("line30"), "尾部保留");
+        assert!(f.contains("⚙ 工具: bash"), "当前工具名");
+        let mut c2 = ctx("", 80, 24);
+        c2.current_tool = None;
+        assert!(build_frame(&c2).contains("⚙ 工具: 待命"));
+    }
+
+    /// #97：宽度/高度异常兑底（小窗仍产出完整状态区）。
     #[test]
     fn build_frame_guards_degenerate_size() {
-        let f = build_frame("x", None, None, TuiState::Idle, "", 5, 3);
+        let f = build_frame(&ctx("x", 5, 3));
         assert!(f.contains("> █"));
         assert!(f.contains("待命"));
+        assert!(f.contains("上下文"));
     }
 }

@@ -21,7 +21,6 @@ use crossterm::{ExecutableCommand as _, QueueableCommand as _};
 
 use crate::event::TuiEvent;
 use crate::render;
-use crate::state::StateMachine;
 
 /// 单键事件（#94：backend 只回键，行编辑/语义在调用方）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,25 +55,16 @@ impl Terminal {
     }
 
     /// 画一帧：组帧逻辑在 render::build_frame（纯逻辑可测）；本函数只做 IO 落屏。
-    pub fn draw(
-        &mut self,
-        m: &StateMachine,
-        stream: &render::StreamBuffer,
-        line: &str,
-    ) -> std::io::Result<()> {
-        let (width, height) = crossterm::terminal::size()
+    /// 终端尺寸（width, height）。
+    pub fn size(&self) -> (usize, usize) {
+        crossterm::terminal::size()
             .map(|(w, h)| (w as usize, h as usize))
-            .unwrap_or((80, 24));
-        let frame = render::build_frame(
-            stream.text(),
-            m.queued_notice,
-            m.usage,
-            m.state(),
-            line,
-            width,
-            height,
-        );
-        if Some(&frame) == self.last_frame.as_ref() {
+            .unwrap_or((80, 24))
+    }
+
+    pub fn draw(&mut self, ctx: &render::FrameCtx) -> std::io::Result<()> {
+        let frame = render::build_frame(ctx);
+        if Some(frame.clone()) == self.last_frame {
             return Ok(()); // 无变化不重绘
         }
         self.last_frame = Some(frame.clone());
@@ -157,7 +147,19 @@ mod tests {
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
-        t.draw(&m, &sb, "正在输入").expect("构帧 + 写出不 panic");
+        let ctx = render::FrameCtx {
+            text: sb.text(),
+            state: m.state(),
+            line: "正在输入",
+            queued: None,
+            usage: Some((110_000, 128_000)),
+            current_tool: None,
+            cwd: "~/soxbot",
+            provider_model: "jingyuan/glm-5.3",
+            width: 80,
+            height: 24,
+        };
+        t.draw(&ctx).expect("构帧 + 写出不 panic");
     }
 
     /// user_submitted() 便捷构造等价 UserSubmitted。

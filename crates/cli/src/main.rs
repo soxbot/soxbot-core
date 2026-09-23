@@ -11,9 +11,7 @@ use soxbot_cli::{
 };
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
-use soxbot_shell_tui::backend::{Key, Terminal};
-use soxbot_shell_tui::render::StreamBuffer;
-use soxbot_shell_tui::state::StateMachine;
+use soxbot_shell_tui::backend::Terminal;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -215,7 +213,7 @@ fn cmd_tui() {
             std::process::exit(1);
         }
     }
-    // TUI 循环（#94）：行编辑 + run_once 对话驱动 + 7 态点亮。
+    // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
     let mut term = match Terminal::enter() {
         Ok(t) => t,
         Err(e) => {
@@ -232,223 +230,73 @@ fn cmd_tui() {
             std::process::exit(1);
         }
     };
-    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let config = std::sync::Arc::new(config);
-    let paths = std::sync::Arc::new(paths);
-    let workspace = std::sync::Arc::new(workspace);
-    let mut m = StateMachine::new();
-    let mut sb = StreamBuffer::new();
-    let mut line = String::new();
-    let _ = term.draw(&m, &sb, &line);
-
-    let (ev_tx, ev_rx) = std::sync::mpsc::channel::<soxbot_runtime::run::RunEvent>();
-    let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+    let workspace =
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let (config, paths, workspace) = (
+        std::sync::Arc::new(config),
+        std::sync::Arc::new(paths),
+        std::sync::Arc::<std::path::Path>::from(workspace),
+    );
+    // cwd 显示（~ 缩写）与渠道/模型静态信息。
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
+    let info = soxbot_cli::tui_session::TuiInfo {
+        cwd: cwd_disp,
+        provider_model: format!(
+            "{}/{}",
+            config.default_provider, config.default_model
+        ),
+    };
+    // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
-    let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-    // 审批应答桥（#94）：run 线程闭包经 Arc<Mutex<Option<Receiver>>> 单次取应答通道。
-    let ans_rx_bridge: std::sync::Arc<
-        std::sync::Mutex<
-            Option<std::sync::mpsc::Receiver<soxbot_core::tools::approval::PromptAnswer>>,
-        >,
-    > = std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
-
-    let mut running: Option<(
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-        std::thread::JoinHandle<()>,
-    )> = None;
-    let mut approval_wait: Option<
-        std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
-    > = None;
-    let mut pending_ack: Option<std::time::Instant> = None;
-    let mut awaiting_contract = false;
-
-    'outer: loop {
-        // 1) 运行事件 → 7 态机
-        while let Ok(ev) = ev_rx.try_recv() {
-            match ev {
-                soxbot_runtime::run::RunEvent::TextDelta(t) => {
-                    if m.state() == soxbot_shell_tui::state::TuiState::Tool {
-                        let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ProducingStarted);
-                    }
-                    sb.push(&t);
-                }
-                soxbot_runtime::run::RunEvent::ToolStarted { .. } => {
-                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ToolCalled);
-                }
-                soxbot_runtime::run::RunEvent::Usage { used, limit } => {
-                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Usage { used, limit });
-                }
-                soxbot_runtime::run::RunEvent::Finished(outcome) => {
-                    let _ = m.handle(match outcome {
-                        soxbot_core::agent::RunOutcome::Succeeded => {
-                            soxbot_shell_tui::event::TuiEvent::RunCompleted
-                        }
-                        soxbot_core::agent::RunOutcome::Failed(_)
-                        | soxbot_core::agent::RunOutcome::Cancelled => {
-                            soxbot_shell_tui::event::TuiEvent::RunFailed
-                        }
-                    });
-                    eprintln!("[diag] finished seen");
-                    // running 保留（含线程句柄）：#94 契约送达判定用 is_finished。
-                    awaiting_contract = true;
-                }
-                _ => {} // RoundStarted/ReasoningDelta/ToolFinished：不改 7 态
-            }
+    let (ans_tx, ans_rx) =
+        std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+    let ans_rx_bridge =
+        std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+    let hook: soxbot_core::tools::approval::PromptHook =
+        std::sync::Arc::new(move |cmd: &str| {
+        let _ = ask_tx.send(cmd.to_string());
+        let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+        match rx {
+            Some(rx) => rx
+                .recv()
+                .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+            None => soxbot_core::tools::approval::PromptAnswer::Deny,
         }
-        // 2) 审批提问 → approval 态
-        while let Ok(q) = ask_rx.try_recv() {
-            sb.push(&format!(
-                "⚠ bash 审批：{q}\n  y=允许一次  a=本会话允许  n=拒绝\n"
-            ));
-            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
-            approval_wait = Some(ans_tx.clone());
-        }
-        // 3) 键盘
-        let key = match term.poll_key(std::time::Duration::from_millis(30)) {
-            Ok(Some(k)) => k,
-            Ok(None) => Key::Other, // 无键：直接走帧重绘
-            Err(e) => {
-                let _ = term.leave();
-                eprintln!("soxbot: 终端读取失败：{e}");
-                std::process::exit(1);
-            }
-        };
-        match key {
-            Key::CtrlC => break 'outer,
-            Key::Esc => {
-                if approval_wait.take().is_some() {
-                    let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
-                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
-                } else if let Some((c, _)) = &running {
-                    c.store(true, std::sync::atomic::Ordering::SeqCst);
-                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
-                } else {
-                    line.clear();
-                }
-            }
-            Key::Enter => {
-                if approval_wait.is_some() {
-                    continue; // 审批态：仅 y/a/n 作答
-                }
-                if running.is_some() {
-                    continue; // 运行中不接受新提交（queued 属 M1b）
-                }
-                let parsed = match soxbot_shell_tui::input::apply_key(&mut line, Key::Enter) {
-                    soxbot_shell_tui::input::EditOutcome::Submitted(p) => p,
-                    _ => continue,
-                };
-                match parsed {
-                    Ok(soxbot_shell_tui::slash::ParsedInput::Empty) => {}
-                    Ok(soxbot_shell_tui::slash::ParsedInput::Command(
-                        soxbot_shell_tui::slash::SlashAction::Quit,
-                    )) => break 'outer,
-                    Ok(soxbot_shell_tui::slash::ParsedInput::Command(other)) => {
-                        sb.push(&format!("（/{other:?} M1b 起可用；/quit 退出）\n"));
-                    }
-                    Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
-                        let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
-                        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let cancel_thread = std::sync::Arc::clone(&cancel);
-                        let tx = ev_tx.clone();
-                        let outcome_tx = outcome_tx.clone();
-                        let atx = ask_tx.clone();
-                        let bridge = std::sync::Arc::clone(&ans_rx_bridge);
-                        let config = std::sync::Arc::clone(&config);
-                        let paths = std::sync::Arc::clone(&paths);
-                        let workspace = std::sync::Arc::clone(&workspace);
-                        let handle = std::thread::spawn(move || {
-                            let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
-                                let _ = tx.send(ev.clone());
-                            };
-                            let ask = move |cmd: &str| {
-                                let _ = atx.send(cmd.to_string());
-                                let rx = bridge.lock().ok().and_then(|mut g| g.take());
-                                match rx {
-                                    Some(rx) => rx.recv().unwrap_or(
-                                        soxbot_core::tools::approval::PromptAnswer::Deny,
-                                    ),
-                                    None => soxbot_core::tools::approval::PromptAnswer::Deny,
-                                }
-                            };
-                            let r = soxbot_runtime::run::run_once(
-                                &config,
-                                &paths,
-                                &workspace,
-                                &goal,
-                                false,
-                                &cancel_thread,
-                                &mut on_event,
-                                Some(std::sync::Arc::new(ask)),
-                            );
-                            // 交付契约（①②③）走专用 outcome 通道（#94：与 RunEvent
-                            // 队列解耦——Finished 后 UI 主动拉取，杜绝时序竞态）。
-                            let _ = outcome_tx.send(match r {
-                                Ok(o) => Some(o.contract),
-                                Err(e) => Some(format!("Run 前置失败：{e}")),
-                            });
-                        });
-                        running = Some((cancel, handle));
-                    }
-                    Err(e) => sb.push(&format!("输入解析失败：{e}\n")),
-                }
-            }
-            Key::Char(c) => {
-                if let Some(atx) = approval_wait.take() {
-                    match c {
-                        'y' | 'Y' => {
-                            let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::AllowOnce);
-                            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
-                        }
-                        'a' | 'A' => {
-                            let _ =
-                                atx.send(soxbot_core::tools::approval::PromptAnswer::AlwaysAllow);
-                            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
-                        }
-                        'n' | 'N' => {
-                            let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
-                            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalDenied);
-                        }
-                        _ => approval_wait = Some(atx), // 非 y/a/n 不消费
-                    }
-                } else {
-                    // 行编辑委托纯逻辑层（#94）
-                    if soxbot_shell_tui::input::apply_key(&mut line, Key::Char(c))
-                        == soxbot_shell_tui::input::EditOutcome::Quit
-                    {
-                        break 'outer;
-                    }
-                }
-            }
-            Key::Backspace => {
-                let _ = soxbot_shell_tui::input::apply_key(&mut line, Key::Backspace);
-            }
-            Key::Other | Key::Resize => {}
-        }
-        // 4.5) 契约拉取（#94）： Finished 后持续拉取 outcome 通道直至收到（10s 兑底）。
-        if awaiting_contract {
-            let mut got = false;
-            eprintln!("[diag] pull tick");
-            while let Ok(Some(contract)) = outcome_rx.try_recv() {
-                eprintln!("[diag] contract pulled");
-                sb.push(&format!("\n{contract}"));
-                got = true;
-            }
-            // 兜底 = run 线程已退出（线程 send 契约后才返回，退出 ⇒ 必已送达）。
-            let thread_done = running.as_ref().is_none_or(|(_, h)| h.is_finished());
-            if got || thread_done {
-                awaiting_contract = false;
-                pending_ack = Some(std::time::Instant::now());
-                running = None;
-            }
-        }
-        // 5) done/failed 展示后回 idle（1.2s 短暂展示，裁定 #3 双通道）
-        if let Some(t) = pending_ack
-            && t.elapsed() >= std::time::Duration::from_millis(1200)
-        {
-            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
-            pending_ack = None;
-        }
-        let _ = term.draw(&m, &sb, &line);
+    });
+    let on_ask = Some(hook);
+    let (config_r, paths_r, workspace_r) = (
+        std::sync::Arc::clone(&config),
+        std::sync::Arc::clone(&paths),
+        std::sync::Arc::clone(&workspace),
+    );
+    let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = std::sync::Arc::new(
+        move |goal, auto_approve, cancel, on_event, on_ask| {
+            soxbot_runtime::run::run_once(
+                &config_r,
+                &paths_r,
+                &workspace_r,
+                goal,
+                auto_approve,
+                cancel,
+                on_event,
+                on_ask,
+            )
+        },
+    );
+    let exit = soxbot_cli::tui_session::run_tui(
+        &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
+        config,
+        paths,
+        workspace,
+        info,
+        runner,
+        on_ask,
+        &ask_rx,
+        &ans_tx,
+    );
+    if let soxbot_cli::tui_session::TuiExit::Error(e) = exit {
+        eprintln!("soxbot: {e}");
+        std::process::exit(1);
     }
-    let _ = term.leave();
 }
