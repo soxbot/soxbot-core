@@ -3,6 +3,7 @@
 //! 全部函数返回文本，供 `backend`（crossterm 薄壳）画到终端——单测在此层完成
 //! （TC-AC6-1 的机测代理：7 态显示正确性）。CJK 宽度用 unicode-width（裁定 #4/#7）。
 
+use unicode_width::UnicodeWidthChar as _;
 use unicode_width::UnicodeWidthStr as _;
 
 use crate::state::TuiState;
@@ -54,6 +55,31 @@ pub fn format_k(v: u64) -> String {
     } else {
         v.to_string()
     }
+}
+
+/// 按**显示列**截断一行（CJK=2 列；不劈字符）——#94 排版修正。
+pub fn truncate_cols(line: &str, max_cols: usize) -> String {
+    let mut out = String::new();
+    let mut cols = 0usize;
+    for ch in line.chars() {
+        let w = ch.width().unwrap_or(1).max(1);
+        if cols + w > max_cols {
+            break;
+        }
+        cols += w;
+        out.push(ch);
+    }
+    out
+}
+
+/// 截断并**补空格到整行宽**（清上一帧同位置残影；#94）。
+pub fn pad_to_width(line: &str, width: usize) -> String {
+    let mut s = truncate_cols(line, width);
+    let cur = s.width();
+    if cur < width {
+        s.push_str(&" ".repeat(width - cur));
+    }
+    s
 }
 
 /// 流式缓冲：token 增量累积 + 尾部跟随（裁定 #7）。
