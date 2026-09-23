@@ -13,6 +13,7 @@ pub const NAME: &str = "tui";
 pub mod approval;
 pub mod backend;
 pub mod event;
+pub mod input;
 pub mod render;
 pub mod slash;
 pub mod state;

@@ -333,8 +333,10 @@ fn cmd_tui() {
                 if running.is_some() {
                     continue; // 运行中不接受新提交（queued 属 M1b）
                 }
-                let parsed = soxbot_shell_tui::slash::parse(&line);
-                line.clear();
+                let parsed = match soxbot_shell_tui::input::apply_key(&mut line, Key::Enter) {
+                    soxbot_shell_tui::input::EditOutcome::Submitted(p) => p,
+                    _ => continue,
+                };
                 match parsed {
                     Ok(soxbot_shell_tui::slash::ParsedInput::Empty) => {}
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
@@ -408,12 +410,13 @@ fn cmd_tui() {
                         }
                         _ => approval_wait = Some(atx), // 非 y/a/n 不消费
                     }
-                } else if !c.is_control() {
-                    line.push(c);
+                } else {
+                    // 行编辑委托纯逻辑层（#94）
+                    if soxbot_shell_tui::input::apply_key(&mut line, Key::Char(c)) == soxbot_shell_tui::input::EditOutcome::Quit { break 'outer }
                 }
             }
             Key::Backspace => {
-                line.pop();
+                let _ = soxbot_shell_tui::input::apply_key(&mut line, Key::Backspace);
             }
             Key::Other | Key::Resize => {}
         }
@@ -424,7 +427,6 @@ fn cmd_tui() {
                 sb.push(&format!("\n{contract}"));
                 got = true;
             }
-            eprintln!("[diag] pull got={got} awaiting={awaiting_contract}");
             // 兜底 = run 线程已退出（线程 send 契约后才返回，退出 ⇒ 必已送达）。
             let thread_done = running
                 .as_ref()

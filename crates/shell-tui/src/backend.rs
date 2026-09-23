@@ -55,11 +55,7 @@ impl Terminal {
         })
     }
 
-    /// 画一帧：流式区（垂直截断）+ 旁路行 + 状态行 + 输入行。
-    ///
-    /// #94 排版修正：①帧按终端高度**垂直截断**（状态/输入行永不被顶出屏）；
-    /// ②每行按显示列补齐（清同位残影，CJK 不劈字）；③帧去重（无变化不重绘，防闪烁）；
-    /// ④Begin/EndSynchronizedUpdate 同步上屏。
+    /// 画一帧：组帧逻辑在 render::build_frame（纯逻辑可测）；本函数只做 IO 落屏。
     pub fn draw(
         &mut self,
         m: &StateMachine,
@@ -69,45 +65,18 @@ impl Terminal {
         let (width, height) = crossterm::terminal::size()
             .map(|(w, h)| (w as usize, h as usize))
             .unwrap_or((80, 24));
-        // winsize 异常（pty 未设/极小窗）兜底：最小可用布局（#94 走查实证）。
-        let width = width.max(40);
-        let height = height.max(12);
-        let body_lines = height.saturating_sub(4).max(1); // 流式区行数（余下给旁路/状态/输入行）
-        let mut lines: Vec<String> = Vec::new();
-        let text = stream.text();
-        if !text.is_empty() {
-            let all: Vec<&str> = text.split('\n').collect();
-            let start = all.len().saturating_sub(body_lines);
-            for l in &all[start..] {
-                lines.push(render::pad_to_width(l, width.saturating_sub(1)));
-            }
-        }
-        if let Some(position) = m.queued_notice {
-            lines.push(render::pad_to_width(
-                &render::queued_line(position),
-                width.saturating_sub(1),
-            ));
-        }
-        if let Some((used, limit)) = m.usage {
-            lines.push(render::pad_to_width(
-                &render::usage_line(used, limit),
-                width.saturating_sub(1),
-            ));
-        }
-        lines.push(render::pad_to_width(
-            &render::status_line(m.state()),
-            width.saturating_sub(1),
-        ));
-        lines.push(render::pad_to_width(
-            &format!("> {line}█"),
-            width.saturating_sub(1),
-        ));
-        let frame = lines.join("\n");
+        let frame = render::build_frame(
+            stream.text(),
+            m.queued_notice,
+            m.usage,
+            m.state(),
+            line,
+            width,
+            height,
+        );
         if Some(&frame) == self.last_frame.as_ref() {
-            if std::env::var("SOXBOT_TUI_DIAG").is_ok() { eprintln!("[draw] skip"); }
             return Ok(()); // 无变化不重绘
         }
-        if std::env::var("SOXBOT_TUI_DIAG").is_ok() { eprintln!("[draw] emit len={}", frame.len()); }
         self.last_frame = Some(frame.clone());
         self.out.queue(crossterm::terminal::BeginSynchronizedUpdate)?;
         self.out.queue(crossterm::cursor::MoveTo(0, 0))?;

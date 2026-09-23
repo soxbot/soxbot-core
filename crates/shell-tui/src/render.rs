@@ -82,6 +82,39 @@ pub fn pad_to_width(line: &str, width: usize) -> String {
     s
 }
 
+/// 组帧（#94，纯逻辑）：流式区垂直截断 + 旁路/状态/输入行 + 列补齐。
+/// `queued: Option<usize>` / `usage: Option<(u64,u64)>` 为旁路行入参。
+pub fn build_frame(
+    text: &str,
+    queued: Option<usize>,
+    usage: Option<(u64, u64)>,
+    state: TuiState,
+    line: &str,
+    width: usize,
+    height: usize,
+) -> String {
+    let width = width.max(40);
+    let height = height.max(12);
+    let body_lines = height.saturating_sub(4).max(1);
+    let mut lines: Vec<String> = Vec::new();
+    if !text.is_empty() {
+        let all: Vec<&str> = text.split('\n').collect();
+        let start = all.len().saturating_sub(body_lines);
+        for l in &all[start..] {
+            lines.push(pad_to_width(l, width.saturating_sub(1)));
+        }
+    }
+    if let Some(position) = queued {
+        lines.push(pad_to_width(&queued_line(position), width.saturating_sub(1)));
+    }
+    if let Some((used, limit)) = usage {
+        lines.push(pad_to_width(&usage_line(used, limit), width.saturating_sub(1)));
+    }
+    lines.push(pad_to_width(&status_line(state), width.saturating_sub(1)));
+    lines.push(pad_to_width(&format!("> {line}█"), width.saturating_sub(1)));
+    lines.join("\n")
+}
+
 /// 流式缓冲：token 增量累积 + 尾部跟随（裁定 #7）。
 #[derive(Debug, Clone, Default)]
 pub struct StreamBuffer {
@@ -205,5 +238,42 @@ mod tests {
         let mut b = StreamBuffer::new();
         b.push("0123456789");
         assert_eq!(b.tail_by_width(4), "6789");
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    /// #94：垂直截断——流式区只保留尾部 body_lines 行，状态/输入行恒在末尾。
+    #[test]
+    fn build_frame_truncates_vertically_and_keeps_status_input() {
+        let text = "l1\nl2\nl3\nl4\nl5\nl6";
+        let f = build_frame(text, None, None, TuiState::Idle, "abc", 40, 10);
+        let lines: Vec<&str> = f.split('\n').collect();
+        // height=10 ⇒ body_lines=6 ⇒ 全部 6 行都在；状态行/输入行在最后
+        assert_eq!(lines.len(), 8, "{lines:?}");
+        assert!(lines[6].contains("待命"));
+        assert!(lines[7].contains("> abc█"));
+    }
+
+    /// #94：超高流式内容裁掉头部，尾部保留（含 CJK 不劈字）。
+    #[test]
+    fn build_frame_keeps_tail_and_cjk_intact() {
+        let text = "头部丢弃\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12";
+        let f = build_frame(text, None, None, TuiState::Producing, "", 40, 10);
+        assert!(!f.contains("头部丢弃"), "头部必须被垂直截断");
+        assert!(f.contains("l12"));
+        for l in f.split('\n') {
+            assert!(l.chars().count() <= 40, "行不得超宽：{l:?}");
+        }
+    }
+
+    /// #94：宽度异常兜底（width<40/height<12 仍产出可用帧）。
+    #[test]
+    fn build_frame_guards_degenerate_size() {
+        let f = build_frame("x", None, None, TuiState::Idle, "", 5, 3);
+        assert!(f.contains("> █"));
+        assert!(f.contains("待命"));
     }
 }
