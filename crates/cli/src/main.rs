@@ -11,9 +11,8 @@ use soxbot_cli::{
 };
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
-use soxbot_shell_tui::backend::{InputOutcome, Terminal};
+use soxbot_shell_tui::backend::{Key, Terminal};
 use soxbot_shell_tui::render::StreamBuffer;
-use soxbot_shell_tui::slash::ParsedInput;
 use soxbot_shell_tui::state::StateMachine;
 
 fn main() {
@@ -98,6 +97,7 @@ fn cmd_run_print(goal: &str, auto_approve: bool) {
         auto_approve,
         &cancel,
         &mut on_event,
+        None,
     ) {
         Ok(outcome) => {
             println!("\n{}", outcome.contract);
@@ -215,7 +215,7 @@ fn cmd_tui() {
             std::process::exit(1);
         }
     }
-    // 最小 TUI 循环：7 态渲染 + 输入解析（对话执行属 T12——在帧内明确提示）。
+    // TUI 循环（#94）：行编辑 + run_once 对话驱动 + 7 态点亮。
     let mut term = match Terminal::enter() {
         Ok(t) => t,
         Err(e) => {
@@ -223,29 +223,184 @@ fn cmd_tui() {
             std::process::exit(1);
         }
     };
-    let m = StateMachine::new();
+    // config 校验（与 -p 同源）：失败 ⇒ 还原终端后早退（fail-closed）。
+    let config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = term.leave();
+            eprintln!("soxbot: config.json 加载失败：{e}（先运行 soxbot --init）");
+            std::process::exit(1);
+        }
+    };
+    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let config = std::sync::Arc::new(config);
+    let paths = std::sync::Arc::new(paths);
+    let workspace = std::sync::Arc::new(workspace);
+    let mut m = StateMachine::new();
     let mut sb = StreamBuffer::new();
-    let _ = term.draw(&m, &sb);
-    loop {
-        match term.read_input() {
-            Ok(InputOutcome::Quit | InputOutcome::Cancel) => break,
-            Ok(InputOutcome::Resize) => {
-                let _ = term.draw(&m, &sb);
-            }
-            Ok(InputOutcome::Submitted(parsed)) => {
-                if parsed == ParsedInput::Command(soxbot_shell_tui::slash::SlashAction::Quit) {
-                    break;
+    let mut line = String::new();
+    let _ = term.draw(&m, &sb, &line);
+
+    let (ev_tx, ev_rx) = std::sync::mpsc::channel::<soxbot_runtime::run::RunEvent>();
+    let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+    let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+    // 审批应答桥（#94）：run 线程闭包经 Arc<Mutex<Option<Receiver>>> 单次取应答通道。
+    let ans_rx_bridge: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<soxbot_core::tools::approval::PromptAnswer>>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+
+    let mut running: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
+    let mut approval_wait: Option<std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>> = None;
+    let mut pending_ack: Option<std::time::Instant> = None;
+
+    'outer: loop {
+        // 1) 运行事件 → 7 态机
+        while let Ok(ev) = ev_rx.try_recv() {
+            match ev {
+                soxbot_runtime::run::RunEvent::TextDelta(t) => {
+                    if m.state() == soxbot_shell_tui::state::TuiState::Tool {
+                        let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ProducingStarted);
+                    }
+                    sb.push(&t);
                 }
-                sb.push("（对话执行循环属 T12——当前版本仅骨架 UI）\n");
-                let _ = term.draw(&m, &sb);
+                soxbot_runtime::run::RunEvent::ToolStarted { .. } => {
+                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ToolCalled);
+                }
+                soxbot_runtime::run::RunEvent::Usage { used, limit } => {
+                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Usage { used, limit });
+                }
+                soxbot_runtime::run::RunEvent::Finished(outcome) => {
+                    let _ = m.handle(match outcome {
+                        soxbot_core::agent::RunOutcome::Succeeded => {
+                            soxbot_shell_tui::event::TuiEvent::RunCompleted
+                        }
+                        soxbot_core::agent::RunOutcome::Failed(_) | soxbot_core::agent::RunOutcome::Cancelled => {
+                            soxbot_shell_tui::event::TuiEvent::RunFailed
+                        }
+                    });
+                    running = None; // 线程收尾（ Finished 已入账）
+                    pending_ack = Some(std::time::Instant::now());
+                }
+                _ => {} // RoundStarted/ReasoningDelta/ToolFinished：不改 7 态
             }
-            Ok(InputOutcome::None) => {}
+        }
+        // 2) 审批提问 → approval 态
+        while let Ok(q) = ask_rx.try_recv() {
+            sb.push(&format!("⚠ bash 审批：{q}\n  y=允许一次  a=本会话允许  n=拒绝\n"));
+            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
+            approval_wait = Some(ans_tx.clone());
+        }
+        // 3) 键盘
+        let key = match term.poll_key(std::time::Duration::from_millis(30)) {
+            Ok(Some(k)) => k,
+            Ok(None) => Key::Other, // 无键：直接走帧重绘
             Err(e) => {
                 let _ = term.leave();
                 eprintln!("soxbot: 终端读取失败：{e}");
                 std::process::exit(1);
             }
-        }
+        };
+        match key {
+                Key::CtrlC => break 'outer,
+                Key::Esc => {
+                    if approval_wait.take().is_some() {
+                        let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
+                        let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
+                    } else if let Some(c) = &running {
+                        c.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
+                    } else {
+                        line.clear();
+                    }
+                }
+                Key::Enter => {
+                    if approval_wait.is_some() {
+                        continue; // 审批态：仅 y/a/n 作答
+                    }
+                    if running.is_some() {
+                        continue; // 运行中不接受新提交（queued 属 M1b）
+                    }
+                    let parsed = soxbot_shell_tui::slash::parse(&line);
+                    line.clear();
+                    match parsed {
+                        Ok(soxbot_shell_tui::slash::ParsedInput::Empty) => {}
+                        Ok(soxbot_shell_tui::slash::ParsedInput::Command(
+                            soxbot_shell_tui::slash::SlashAction::Quit,
+                        )) => break 'outer,
+                        Ok(soxbot_shell_tui::slash::ParsedInput::Command(other)) => {
+                            sb.push(&format!("（/{other:?} M1b 起可用；/quit 退出）\n"));
+                        }
+                        Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
+                            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            running = Some(std::sync::Arc::clone(&cancel));
+                            let tx = ev_tx.clone();
+                            let atx = ask_tx.clone();
+                            let bridge = std::sync::Arc::clone(&ans_rx_bridge);
+                            let config = std::sync::Arc::clone(&config);
+                            let paths = std::sync::Arc::clone(&paths);
+                            let workspace = std::sync::Arc::clone(&workspace);
+                            std::thread::spawn(move || {
+                                let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
+                                    let _ = tx.send(ev.clone());
+                                };
+                                let ask = move |cmd: &str| {
+                                    let _ = atx.send(cmd.to_string());
+                                    let rx = bridge.lock().ok().and_then(|mut g| g.take());
+                                    match rx {
+                                        Some(rx) => rx
+                                            .recv()
+                                            .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                                        None => soxbot_core::tools::approval::PromptAnswer::Deny,
+                                    }
+                                };
+                                let _r = soxbot_runtime::run::run_once(
+                                    &config,
+                                    &paths,
+                                    &workspace,
+                                    &goal,
+                                    false,
+                                    &cancel,
+                                    &mut on_event,
+                                    Some(std::sync::Arc::new(ask)),
+                                );
+                            });
+                        }
+                        Err(e) => sb.push(&format!("输入解析失败：{e}\n")),
+                    }
+                }
+                Key::Char(c) => {
+                    if let Some(atx) = approval_wait.take() {
+                        match c {
+                            'y' | 'Y' => {
+                                let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::AllowOnce);
+                                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
+                            }
+                            'a' | 'A' => {
+                                let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::AlwaysAllow);
+                                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
+                            }
+                            'n' | 'N' => {
+                                let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
+                                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalDenied);
+                            }
+                            _ => approval_wait = Some(atx), // 非 y/a/n 不消费
+                        }
+                    } else if !c.is_control() {
+                        line.push(c);
+                    }
+                }
+                Key::Backspace => {
+                    line.pop();
+                }
+                Key::Other | Key::Resize => {}
+            }
+        // 5) done/failed 展示后回 idle（1.2s 短暂展示，裁定 #3 双通道）
+        if let Some(t) = pending_ack
+            && t.elapsed() >= std::time::Duration::from_millis(1200) {
+                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
+                pending_ack = None;
+            }
+        let _ = term.draw(&m, &sb, &line);
     }
     let _ = term.leave();
 }

@@ -43,6 +43,7 @@ pub struct RunOnceOutcome {
 /// # Errors
 /// 前置失败（models.json 加载、select、env key 缺失等）——**调用方应把错误
 /// 交给 [`failure_contract`] 格式化**，不失约（"失败也要交付"）。
+#[allow(clippy::too_many_arguments)]
 pub fn run_once(
     config: &Config,
     paths: &RuntimePaths,
@@ -51,6 +52,7 @@ pub fn run_once(
     auto_approve: bool,
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(&RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
 ) -> Result<RunOnceOutcome, String> {
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
@@ -72,6 +74,7 @@ pub fn run_once(
         &sel,
         transport.as_ref(),
         on_event,
+        on_ask,
     ))
 }
 
@@ -93,16 +96,24 @@ pub fn run_once_with_selected(
     sel: &SelectedModel,
     transport: &dyn ChatTransport,
     on_event: &mut dyn FnMut(&RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
         Err(e) => return failure_contract(&e.to_string()),
     };
     let registry = Registry::build();
-    // -p ⇒ 非交互（deny-bash 默认；-a ⇒ AutoApprove）。§4.12。
-    let stack = ApprovalStack::from_flags(true, auto_approve, |_| {
-        soxbot_core::tools::approval::PromptAnswer::Deny
-    });
+    // 钩子语义（#94）：有 on_ask ⇒ Interactive 模式（TUI y/a/n 桥接）；
+    // 无 ⇒ 旧行为（-p 非交互 deny-bash 默认；-a ⇒ AutoApprove）。§4.12。
+    let stack = match on_ask {
+        Some(hook) => ApprovalStack::new(
+            soxbot_core::tools::approval::ApprovalMode::Interactive,
+            move |cmd: &str| hook(cmd),
+        ),
+        None => ApprovalStack::from_flags(true, auto_approve, |_| {
+            soxbot_core::tools::approval::PromptAnswer::Deny
+        }),
+    };
     let bash_config = BashConfig::default();
     let prefix = base_prompt(); // 先绑定再借用（临时值生命周期）
     let loop_ = AgentLoop::new(
@@ -245,6 +256,7 @@ mod tests {
             &model,
             &transport,
             &mut on_event,
+            None,
         );
         assert!(out.ok);
         assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
@@ -274,6 +286,7 @@ mod tests {
             &model,
             &transport,
             &mut on_event,
+            None,
         );
         assert!(!out.ok);
         assert!(out.contract.contains("① 结论：Run 失败："), "{out:?}");
@@ -314,6 +327,7 @@ mod tests {
             &model,
             &transport,
             &mut on_event,
+            None,
         );
         assert!(!out.ok);
         assert!(out.contract.contains("Run 已取消"), "{out:?}");

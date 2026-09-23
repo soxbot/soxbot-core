@@ -1063,7 +1063,11 @@ data: [DONE]\n\n";
             match ev.expect("事件应成功") {
                 StreamEvent::TextDelta(t) => order.push(format!("text:{t}")),
                 StreamEvent::ToolCallDelta { id, name, .. } => {
-                    order.push(format!("tool:{}:{}", id.as_deref().unwrap_or(""), name.as_deref().unwrap_or("")));
+                    order.push(format!(
+                        "tool:{}:{}",
+                        id.as_deref().unwrap_or(""),
+                        name.as_deref().unwrap_or("")
+                    ));
                 }
                 StreamEvent::Done { finish_reason } => {
                     done_reason = finish_reason;
@@ -1076,7 +1080,11 @@ data: [DONE]\n\n";
         // Done 必须携带真实 finish_reason="tool_calls"（而非 None）。
         assert_eq!(
             order,
-            vec!["text:修".to_string(), "tool:c1:fs_edit".to_string(), "done".to_string()],
+            vec![
+                "text:修".to_string(),
+                "tool:c1:fs_edit".to_string(),
+                "done".to_string()
+            ],
             "事件序与不提前收尾：{order:?}"
         );
         assert_eq!(done_reason.as_deref(), Some("tool_calls"));

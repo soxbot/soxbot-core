@@ -61,6 +61,9 @@ pub enum PromptAnswer {
     Deny,
 }
 
+/// 审批提问钩子（#94：TUI 桥接）——返回 None 的调用方保持 DenyBash 语义。
+pub type PromptHook = std::sync::Arc<dyn Fn(&str) -> PromptAnswer + Send + Sync>;
+
 /// 交互闸门：提示闭包 + 会话级 always-allow 标志（裁定 #2）。
 ///
 /// 提示闭包由 UI 层注入（真机键盘交互 → T13；测试用脚本化闭包）；
