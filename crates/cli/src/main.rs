@@ -230,8 +230,7 @@ fn cmd_tui() {
             std::process::exit(1);
         }
     };
-    let workspace =
-        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let (config, paths, workspace) = (
         std::sync::Arc::new(config),
         std::sync::Arc::new(paths),
@@ -242,19 +241,13 @@ fn cmd_tui() {
     let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
     let info = soxbot_cli::tui_session::TuiInfo {
         cwd: cwd_disp,
-        provider_model: format!(
-            "{}/{}",
-            config.default_provider, config.default_model
-        ),
+        provider_model: format!("{}/{}", config.default_provider, config.default_model),
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
-    let (ans_tx, ans_rx) =
-        std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-    let ans_rx_bridge =
-        std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
-    let hook: soxbot_core::tools::approval::PromptHook =
-        std::sync::Arc::new(move |cmd: &str| {
+    let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+    let ans_rx_bridge = std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+    let hook: soxbot_core::tools::approval::PromptHook = std::sync::Arc::new(move |cmd: &str| {
         let _ = ask_tx.send(cmd.to_string());
         let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
         match rx {
@@ -270,8 +263,8 @@ fn cmd_tui() {
         std::sync::Arc::clone(&paths),
         std::sync::Arc::clone(&workspace),
     );
-    let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = std::sync::Arc::new(
-        move |goal, auto_approve, cancel, on_event, on_ask| {
+    let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
+        std::sync::Arc::new(move |goal, auto_approve, cancel, on_event, on_ask| {
             soxbot_runtime::run::run_once(
                 &config_r,
                 &paths_r,
@@ -282,8 +275,7 @@ fn cmd_tui() {
                 on_event,
                 on_ask,
             )
-        },
-    );
+        });
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,

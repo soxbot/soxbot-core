@@ -113,21 +113,48 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     let height = ctx.height.max(12);
     // 底部保留行：横线/输入/横线/工具 skill/目录渠道/用量 = 6
     let reserved = 6usize;
-    let body_lines = height.saturating_sub(reserved).max(1);
+    let _body_lines = height.saturating_sub(reserved).max(1);
     let sep: String = "─".repeat(width.saturating_sub(1));
+    // #97 补全清单：输入以 / 开头 ⇒ 前缀过滤 12 命令（插在输入行上方）
+    let completions: Vec<String> = if ctx.line.starts_with('/') && !ctx.line.is_empty() {
+        crate::slash::COMMANDS
+            .iter()
+            .filter(|c| c.starts_with(ctx.line))
+            .map(|c| format!("  {c}"))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let reserved_total = reserved + completions.len();
+    let body_lines = height.saturating_sub(reserved_total).max(1);
     let mut lines: Vec<String> = Vec::new();
+    // 流式区：垂直截断取尾部，**顶部补空行钉底**（状态区恒在屏底，#97 走查）
+    let mut stream: Vec<String> = Vec::new();
     if !ctx.text.is_empty() {
         let all: Vec<&str> = ctx.text.split('\n').collect();
         let start = all.len().saturating_sub(body_lines);
         for l in &all[start..] {
-            lines.push(pad_to_width(l, width.saturating_sub(1)));
+            stream.push(pad_to_width(l, width.saturating_sub(1)));
         }
     }
+    for _ in 0..body_lines.saturating_sub(stream.len()) {
+        lines.push(pad_to_width("", width));
+    }
+    lines.extend(stream);
     if let Some(position) = ctx.queued {
-        lines.push(pad_to_width(&queued_line(position), width.saturating_sub(1)));
+        lines.push(pad_to_width(
+            &queued_line(position),
+            width.saturating_sub(1),
+        ));
     }
     lines.push(pad_to_width(&sep, width));
-    lines.push(pad_to_width(&format!("> {}█", ctx.line), width.saturating_sub(1)));
+    for c in &completions {
+        lines.push(pad_to_width(c, width.saturating_sub(1)));
+    }
+    lines.push(pad_to_width(
+        &format!("> {}█", ctx.line),
+        width.saturating_sub(1),
+    ));
     lines.push(pad_to_width(&sep, width));
     let tool = ctx
         .current_tool
@@ -146,16 +173,6 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         None => "⏳ 上下文 —/—（—%）".into(),
     };
     lines.push(pad_to_width(&usage_row, width.saturating_sub(1)));
-    if std::env::var("SOXBOT_FRAME_DIAG").is_ok() {
-        eprintln!(
-            "[frame-diag] text.len={} out.has结论={}",
-            ctx.text.len(),
-            lines.iter().any(|l| l.contains("结论"))
-        );
-        for (i, l) in lines.iter().enumerate() {
-            eprintln!("[frame-diag] L{i}: {l:?}");
-        }
-    }
     // ★ raw mode 下终端不做 \n→\r\n 翻译（ONLCR 关闭）——行分隔必须显式 \r\n，
     //   否则每行写完列位置不归零 ⇒ 内容沿列方向堆积成「多列马赛克」（#94 走查实证）。
     lines.join("\r\n")
@@ -330,15 +347,18 @@ mod frame_tests {
     /// #97 AC-2/AC-3：垂直截断不顶飞状态区（CJK 不劈字）；工具名实时显示。
     #[test]
     fn vertical_truncation_and_tool_display() {
-        let text = (1..=30)
-            .map(|i| format!("line{i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = format!(
+            "头部丢弃\n{}",
+            (2..=30)
+                .map(|i| format!("标记{i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
         let mut c = ctx(&text, 80, 24);
         c.current_tool = Some("bash");
         let f = build_frame(&c);
-        assert!(!f.contains("line1"), "头部应被垂直截断");
-        assert!(f.contains("line30"), "尾部保留");
+        assert!(!f.contains("头部丢弃"), "头部应被垂直截断");
+        assert!(f.contains("标记30"), "尾部保留");
         assert!(f.contains("⚙ 工具: bash"), "当前工具名");
         let mut c2 = ctx("", 80, 24);
         c2.current_tool = None;
@@ -352,5 +372,23 @@ mod frame_tests {
         assert!(f.contains("> █"));
         assert!(f.contains("待命"));
         assert!(f.contains("上下文"));
+    }
+
+    /// #97 补全清单：`/` 列全部 12 命令；前缀过滤；非 / 不出现。
+    #[test]
+    fn slash_completion_listing() {
+        let mut c = ctx("", 80, 24);
+        c.line = "/";
+        let f = build_frame(&c);
+        for cmd in crate::slash::COMMANDS {
+            assert!(f.contains(cmd), "应列出 {cmd}");
+        }
+        let mut c2 = ctx("", 80, 24);
+        c2.line = "/mo";
+        let f2 = build_frame(&c2);
+        assert!(f2.contains("/model"), "前缀命中 /model");
+        assert!(!f2.contains("/quit"), "非前缀不出现");
+        let f3 = build_frame(&ctx("", 80, 24));
+        assert!(!f3.contains("/model"), "非 / 输入不出现清单");
     }
 }
