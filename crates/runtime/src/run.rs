@@ -42,6 +42,58 @@ pub struct RunOnceOutcome {
 ///
 /// # Errors
 /// 前置失败（models.json 加载、select、env key 缺失等）——**调用方应把错误
+/// #99-T2：四值审批策略（CLI 面词汇；映射到 core [`ApprovalMode`]）。
+///
+/// S3 决策 A（级联定序）：显式 `--approval-policy` > `-a` > `--no-approve`；
+/// TUI 交互默认 `Ask`（决策 ③）。经 runtime 白名单重导出，cli 不直依赖 core。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalPolicy {
+    /// bash 全自动允许（≡ M1a `-a`）。
+    Auto,
+    /// 交互内联审批（TUI 默认）。
+    Ask,
+    /// bash 一律拒绝（≡ M1a `-p` 默认）。
+    Deny,
+    /// 只读放行、写类拒绝（T3 判定表；落地前 fail-closed 全拒）。
+    DenyReadonly,
+}
+
+impl ApprovalPolicy {
+    /// 映射到 core 审批模式。
+    #[must_use]
+    pub fn to_mode(self) -> soxbot_core::tools::approval::ApprovalMode {
+        match self {
+            Self::Auto => soxbot_core::tools::approval::ApprovalMode::AutoApprove,
+            Self::Ask => soxbot_core::tools::approval::ApprovalMode::Interactive,
+            Self::Deny => soxbot_core::tools::approval::ApprovalMode::DenyBash,
+            Self::DenyReadonly => soxbot_core::tools::approval::ApprovalMode::DenyReadonly,
+        }
+    }
+
+    /// 由 core 模式回映射（args 解析经 `policy_from_flags` 后回填）。
+    #[must_use]
+    pub fn from_mode(mode: soxbot_core::tools::approval::ApprovalMode) -> Self {
+        match mode {
+            soxbot_core::tools::approval::ApprovalMode::AutoApprove => Self::Auto,
+            soxbot_core::tools::approval::ApprovalMode::Interactive => Self::Ask,
+            soxbot_core::tools::approval::ApprovalMode::DenyBash => Self::Deny,
+            soxbot_core::tools::approval::ApprovalMode::DenyReadonly => Self::DenyReadonly,
+        }
+    }
+
+    /// 解析字面值（`--approval-policy <v>`；未知值 ⇒ None ⇒ args 层报错）。
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "ask" => Some(Self::Ask),
+            "deny" => Some(Self::Deny),
+            "deny-readonly" => Some(Self::DenyReadonly),
+            _ => None,
+        }
+    }
+}
+
 /// 交给 [`failure_contract`] 格式化**，不失约（"失败也要交付"）。
 #[allow(clippy::too_many_arguments)]
 pub fn run_once(
@@ -49,7 +101,7 @@ pub fn run_once(
     paths: &RuntimePaths,
     workspace: &Path,
     goal: &str,
-    auto_approve: bool,
+    policy: ApprovalPolicy,
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
@@ -69,7 +121,7 @@ pub fn run_once(
         config,
         workspace,
         goal,
-        auto_approve,
+        policy,
         cancel,
         &sel,
         transport.as_ref(),
@@ -91,7 +143,7 @@ pub fn run_once_with_selected(
     _config: &Config,
     workspace: &Path,
     goal: &str,
-    auto_approve: bool,
+    policy: ApprovalPolicy,
     cancel: &AtomicBool,
     sel: &SelectedModel,
     transport: &dyn ChatTransport,
@@ -103,14 +155,14 @@ pub fn run_once_with_selected(
         Err(e) => return failure_contract(&e.to_string()),
     };
     let registry = Registry::build();
-    // 钩子语义（#94）：有 on_ask ⇒ Interactive 模式（TUI y/a/n 桥接）；
-    // 无 ⇒ 旧行为（-p 非交互 deny-bash 默认；-a ⇒ AutoApprove）。§4.12。
+    // 钩子语义（#94）：有 on_ask ⇒ Interactive 模式（TUI y/a/n 桥接；决策 ③：
+    // TUI 交互默认 Ask，旗标族仅接 -p 面）；无 ⇒ 四值 policy 决定（#99-T2）。
     let stack = match on_ask {
         Some(hook) => ApprovalStack::new(
             soxbot_core::tools::approval::ApprovalMode::Interactive,
             move |cmd: &str| hook(cmd),
         ),
-        None => ApprovalStack::from_flags(true, auto_approve, |_| {
+        None => ApprovalStack::new(policy.to_mode(), |_| {
             soxbot_core::tools::approval::PromptAnswer::Deny
         }),
     };
@@ -251,7 +303,7 @@ mod tests {
             &cfg,
             ws.path(),
             "修复登录 bug",
-            false,
+            ApprovalPolicy::Deny,
             &cancel,
             &model,
             &transport,
@@ -281,7 +333,7 @@ mod tests {
             &cfg,
             ws.path(),
             "必然失败",
-            false,
+            ApprovalPolicy::Deny,
             &cancel,
             &model,
             &transport,
@@ -322,7 +374,7 @@ mod tests {
             &cfg,
             ws.path(),
             "任务",
-            false,
+            ApprovalPolicy::Deny,
             &cancel,
             &model,
             &transport,

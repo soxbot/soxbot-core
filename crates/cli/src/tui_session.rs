@@ -41,7 +41,7 @@ impl TermBackend for Terminal {
 /// run 驱动（生产 = `run_once` 装配；测试 = Mock）。
 pub type RunFn = dyn Fn(
         &str,
-        bool,
+        soxbot_runtime::ApprovalPolicy,
         &std::sync::atomic::AtomicBool,
         &mut dyn FnMut(&RunEvent),
         Option<PromptHook>,
@@ -259,7 +259,7 @@ pub fn run_tui(
                             let mut on_event = |ev: &RunEvent| {
                                 let _ = tx.send(ev.clone());
                             };
-                            let r = runner(&goal, false, &cancel_thread, &mut on_event, on_ask);
+                            let r = runner(&goal, soxbot_runtime::ApprovalPolicy::Ask, &cancel_thread, &mut on_event, on_ask);
                             // 交付契约走专用 outcome 通道（#94：与 RunEvent 队列解耦）。
                             let _ = outcome_t.send(match r {
                                 Ok(o) => Some(o.contract),
@@ -338,7 +338,7 @@ pub fn run_tui(
                     let mut on_event = |ev: &RunEvent| {
                         let _ = tx.send(ev.clone());
                     };
-                    let r = runner(&next, false, &cancel_thread, &mut on_event, on_ask);
+                    let r = runner(&next, soxbot_runtime::ApprovalPolicy::Ask, &cancel_thread, &mut on_event, on_ask);
                     let _ = outcome_t.send(match r {
                         Ok(o) => Some(o.contract),
                         Err(e) => Some(format!("Run 前置失败：{e}")),

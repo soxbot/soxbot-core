@@ -167,6 +167,9 @@ pub enum ApprovalMode {
     AutoApprove,
     /// 非交互默认：bash 一律拒绝（fail-closed，§4.12）。
     DenyBash,
+    /// #99-T2 `--approval-policy deny-readonly`：只读放行、写类拒绝。
+    /// T3 判定表落地前 fail-closed：bash 一律拒绝（宁严勿漏，§4.12）。
+    DenyReadonly,
 }
 
 /// flag → 模式（裁定 #3 优先级：`auto_approve` 覆盖一切；否则 `non_interactive`
@@ -181,6 +184,40 @@ pub fn approval_mode_from_flags(non_interactive: bool, auto_approve: bool) -> Ap
     }
 }
 
+/// #99-T2 四值策略映射（S3 决策 A：级联定序，与 argv 顺序无关）。
+///
+/// 优先级链：显式 `--approval-policy` > `-a/--approve` > `--no-approve` > 默认
+/// （交互=Interactive；`-p` 非交互=DenyBash）。「同级同给⇒取先出现者」仅适用
+/// **同一旗标重复给值**（args 层处理）；跨旗标同给按链级联覆盖并告警（fail-loud）。
+#[must_use]
+pub fn policy_from_flags(
+    explicit: Option<ApprovalMode>,
+    auto_approve: bool,
+    no_approve: bool,
+    non_interactive: bool,
+) -> (ApprovalMode, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mode = if let Some(m) = explicit {
+        if auto_approve {
+            warnings.push("--approval-policy 已显式给出：-a/--approve 被覆盖".into());
+        }
+        if no_approve {
+            warnings.push("--approval-policy 已显式给出：--no-approve 被覆盖".into());
+        }
+        m
+    } else if auto_approve {
+        if no_approve {
+            warnings.push("-a/--approve 与 --no-approve 同给：-a 级联优先（决策 A）".into());
+        }
+        ApprovalMode::AutoApprove
+    } else if no_approve || non_interactive {
+        ApprovalMode::DenyBash
+    } else {
+        ApprovalMode::Interactive
+    };
+    (mode, warnings)
+}
+
 impl ApprovalMode {
     /// 报告声明文案（TC-AC5-5：「以 -a 运行」）。
     pub fn label(&self) -> &'static str {
@@ -188,6 +225,7 @@ impl ApprovalMode {
             ApprovalMode::Interactive => "交互模式（bash 内联审批）",
             ApprovalMode::AutoApprove => "以 -a 运行（bash 自动允许）",
             ApprovalMode::DenyBash => "非交互模式（bash 默认拒绝）",
+            ApprovalMode::DenyReadonly => "只读模式（写类拒绝；判定表 T3）",
         }
     }
 }
@@ -210,6 +248,8 @@ impl ApprovalStack {
             ApprovalMode::Interactive => Box::new(InteractiveGate::new(prompt)),
             ApprovalMode::AutoApprove => Box::new(AllowAllGate),
             ApprovalMode::DenyBash => Box::new(DenyBashGate),
+            // #99-T3 接口位：判定表落地前 fail-closed 全拒（含只读）——宁严勿漏。
+            ApprovalMode::DenyReadonly => Box::new(DenyBashGate),
         };
         Self {
             mode,
@@ -327,6 +367,43 @@ mod tests {
     }
 
     /// TC-AC5-5：AutoApprove label 含「-a」（报告声明）。
+    /// TC-A4-1（#99-T2）：policy_from_flags 级联定序逐格（S3 决策 A）。
+    #[test]
+    fn tc_a4_1_policy_from_flags_cascade() {
+        use ApprovalMode::*;
+        // 默认：交互 ask。
+        let (m, w) = policy_from_flags(None, false, false, false);
+        assert_eq!(m, Interactive);
+        assert!(w.is_empty());
+        // -p 默认 deny（TC-AC5-4 回归）。
+        let (m, w) = policy_from_flags(None, false, false, true);
+        assert_eq!(m, DenyBash);
+        assert!(w.is_empty());
+        // -a ⇒ auto（TC-AC5-5 回归）。
+        let (m, w) = policy_from_flags(None, true, false, false);
+        assert_eq!(m, AutoApprove);
+        assert!(w.is_empty());
+        // 显式 > -a（级联覆盖 + 告警）。
+        let (m, w) = policy_from_flags(Some(DenyBash), true, false, true);
+        assert_eq!(m, DenyBash);
+        assert!(w.iter().any(|x| x.contains("-a")));
+        // 显式 > --no-approve。
+        let (m, w) = policy_from_flags(Some(Interactive), false, true, false);
+        assert_eq!(m, Interactive);
+        assert!(w.iter().any(|x| x.contains("--no-approve")));
+        // -a 级联优先 --no-approve（决策 A 核心：与顺序无关）。
+        let (m, w) = policy_from_flags(None, true, true, false);
+        assert_eq!(m, AutoApprove);
+        assert!(w.iter().any(|x| x.contains("级联")));
+        // --no-approve ⇒ deny。
+        let (m, w) = policy_from_flags(None, false, true, false);
+        assert_eq!(m, DenyBash);
+        assert!(w.is_empty());
+        // -a 压过非交互默认。
+        let (m, _) = policy_from_flags(None, true, false, true);
+        assert_eq!(m, AutoApprove);
+    }
+
     #[test]
     fn tc_ac5_5_auto_approve_label_declares_flag() {
         assert!(ApprovalMode::AutoApprove.label().contains("-a"));

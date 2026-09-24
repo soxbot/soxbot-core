@@ -25,7 +25,7 @@ fn main() {
     match command {
         Command::Version => println!("{}", version_line()),
         Command::Init => cmd_init(),
-        Command::RunPrint { goal, auto_approve } => cmd_run_print(&goal, auto_approve),
+        Command::RunPrint { goal, policy } => cmd_run_print(&goal, policy),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Tui => cmd_tui(),
     }
@@ -60,7 +60,7 @@ fn cmd_init() {
 
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
-fn cmd_run_print(goal: &str, auto_approve: bool) {
+fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -92,7 +92,7 @@ fn cmd_run_print(goal: &str, auto_approve: bool) {
         &paths,
         &workspace,
         goal,
-        auto_approve,
+        policy,
         &cancel,
         &mut on_event,
         None,
@@ -271,13 +271,13 @@ fn cmd_tui() {
         std::sync::Arc::clone(&workspace),
     );
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
-        std::sync::Arc::new(move |goal, auto_approve, cancel, on_event, on_ask| {
+        std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
             soxbot_runtime::run::run_once(
                 &config_r,
                 &paths_r,
                 &workspace_r,
                 goal,
-                auto_approve,
+                policy,
                 cancel,
                 on_event,
                 on_ask,
