@@ -1,7 +1,7 @@
 # Issue #99 — feat(m1b-a): queued/waiting-input + approval-policy + 越界检测 + 技能热重载
 
 - 类型：feature
-- 状态：S4 拆分完成（S3 已过审 2026-09-24 全案按建议；S5 实现启动）
+- 状态：**done**（PR #102 合并 d8f0eb7）S4 拆分完成（S3 已过审 2026-09-24 全案按建议；S5 实现启动）
 - 分支：feat/99-state-approval
 - GitHub Issue：https://github.com/soxbot/soxbot-core/issues/99
 - 设计文档：见 Issue 正文 §4（9 态图/映射表/组合矩阵//reload 时序）+ ADR-012 M1b 行
