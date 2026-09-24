@@ -229,6 +229,57 @@ mod tests {
             parse_args(["-p", "任务", "--approval-policy"]),
             Err(ArgsError::MissingPolicyValue)
         ));
+        // 重复给值：取先出现者（警告走 stderr，结果取 auto）。
+        assert_eq!(
+            parse_args(["-p", "任务", "--approval-policy", "auto", "--approval-policy", "deny"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::Auto
+            })
+        );
+        // 错误 Display 文案（面板可读性；各行覆盖）。
+        assert!(parse_args(["-p"])
+            .unwrap_err()
+            .to_string()
+            .contains("需要一个目标"));
+        assert!(parse_args(["runtime"])
+            .unwrap_err()
+            .to_string()
+            .contains("runtime 需要子命令"));
+        assert!(parse_args(["runtime", "wat"])
+            .unwrap_err()
+            .to_string()
+            .contains("未知 runtime 子命令"));
+        assert!(parse_args(["-p", "x", "--wat"])
+            .unwrap_err()
+            .to_string()
+            .contains("未知参数"));
+        assert!(parse_args(["-p", "x", "--approval-policy"])
+            .unwrap_err()
+            .to_string()
+            .contains("缺值"));
+        assert!(parse_args(["-p", "x", "--approval-policy=oops"])
+            .unwrap_err()
+            .to_string()
+            .contains("值非法"));
+        // = 形式重复：取先出现者（警告走 stderr）。
+        assert_eq!(
+            parse_args(["-p", "任务", "--approval-policy=auto", "--approval-policy=deny"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::Auto
+            })
+        );
+        // runtime 子命令多余参数 ⇒ UnknownFlag。
+        assert!(matches!(
+            parse_args(["runtime", "start", "extra"]),
+            Err(ArgsError::UnknownFlag(_))
+        ));
+        // = 形式非法值。
+        assert!(matches!(
+            parse_args(["-p", "任务", "--approval-policy=oops"]),
+            Err(ArgsError::UnknownPolicyValue(_))
+        ));
         assert_eq!(
             parse_args(["runtime", "start"]),
             Ok(Command::Runtime(RuntimeSub::Start))

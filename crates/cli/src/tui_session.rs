@@ -390,10 +390,25 @@ mod tests {
         exit_when_idle: bool,
         /// 审批门控：true ⇒ y 键等帧里出现「等待审批」才放行（模拟真人看到提示再按）。
         gate_y_on_approval: bool,
+        /// #99-T3：答案门——y/a/n/Esc 首键挂到指定帧出现（测试确定性）。
+        answer_gate: Option<String>,
+        served_answer: std::sync::atomic::AtomicBool,
     }
     impl MockBackend {
         fn new(keys: Vec<Key>, exit_when_idle: bool) -> Self {
             Self::with_gate(keys, exit_when_idle, false)
+        }
+        /// 答案门构造：首枚作答键挂到 `frame_kw` 帧出现（消竞态）。
+        fn with_answer_gate(keys: Vec<Key>, exit_when_idle: bool, frame_kw: &str) -> Self {
+            Self {
+                keys: std::sync::Mutex::new(keys.into_iter().collect()),
+                frames: std::sync::Mutex::new(Vec::new()),
+                idle_ticks: std::sync::Mutex::new(0),
+                exit_when_idle,
+                gate_y_on_approval: false,
+                answer_gate: Some(frame_kw.to_string()),
+                served_answer: std::sync::atomic::AtomicBool::new(false),
+            }
         }
         fn with_gate(keys: Vec<Key>, exit_when_idle: bool, gate_y_on_approval: bool) -> Self {
             Self {
@@ -402,6 +417,8 @@ mod tests {
                 idle_ticks: std::sync::Mutex::new(0),
                 exit_when_idle,
                 gate_y_on_approval,
+                answer_gate: None,
+                served_answer: std::sync::atomic::AtomicBool::new(false),
             }
         }
         fn last_frame(&self) -> Option<String> {
@@ -434,19 +451,43 @@ mod tests {
                 }
             }
             let mut q = self.keys.lock().unwrap();
-            if let Some(k) = q.front()
-                && self.gate_y_on_approval
-                && matches!(k, Key::Char('y'))
-                && !self
-                    .frames
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f.contains("等待审批"))
-            {
-                return Ok(None); // y 等 approval 态出现（模拟真人节奏）
-            }
-            if let Some(k) = q.pop_front() {
+            if let Some(k) = q.front() {
+                // 答案门：首枚作答键挂到 answer_gate 帧出现（一次性，消竞态）。
+                let answer_gated = self.answer_gate.is_some()
+                    && matches!(k, Key::Char('y') | Key::Char('a') | Key::Char('n') | Key::Esc)
+                    && !self
+                        .served_answer
+                        .load(std::sync::atomic::Ordering::SeqCst);
+                if answer_gated {
+                    let gate_open = self
+                        .answer_gate
+                        .as_ref()
+                        .is_some_and(|kw| {
+                            self.frames
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|f| f.contains(kw))
+                        });
+                    if !gate_open {
+                        return Ok(None);
+                    }
+                    self.served_answer
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                // 旧 y 门：approval_yes 既有语义（y 挂到等待审批帧出现）。
+                if self.gate_y_on_approval
+                    && matches!(k, Key::Char('y'))
+                    && !self
+                        .frames
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.contains("等待审批"))
+                {
+                    return Ok(None); // y 等 approval 态出现（模拟真人节奏）
+                }
+                let k = q.pop_front().expect("front 已判非空");
                 return Ok(Some(k));
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -593,6 +634,215 @@ mod tests {
         // Esc 级联的帧断言受时序影响——确定性面：runner 收到 cancel（内部 assert）+ 正常退出。
     }
 
+    /// TC-A6-1（T4/T6）：/reload 热重载臂——diff 报告入流 + 计数联动。
+    #[test]
+    fn reload_arm_reports_and_updates_count() {
+        let mut backend = MockBackend::new(
+            [Key::Char('/'), Key::Char('r'), Key::Char('e'), Key::Char('l')]
+                .into_iter()
+                .chain([Key::Char('o'), Key::Char('a'), Key::Char('d'), Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
+            Some(Arc::new(|_cmd: &str| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            }));
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths, workspace, info, runner, on_ask, &ask_rx, &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("/reload："),
+            "reload 报告应入帧：diff 摘要（AC-6）"
+        );
+    }
+
+    /// M1a 未接线命令回显（T5 顺带覆盖 other 臂）。
+    #[test]
+    fn unknown_slash_command_echoes_hint() {
+        let mut backend = MockBackend::new(
+            [Key::Char('/'), Key::Char('n'), Key::Char('e'), Key::Char('w'), Key::Enter].into(),
+            true,
+        );
+        let (config, paths, workspace, info) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths, workspace, info, runner, None, &ask_rx, &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("M1b 起可用"), "未接线命令应回显提示");
+    }
+
+    /// TC-A2/T3：ask 桥全链（⚠ 显示 → approval 态 → 'a' 本会话允许）。
+    #[test]
+    fn ask_bridge_always_allow_path() {
+        let mut backend = MockBackend::with_answer_gate(
+            text_keys("任务").into_iter().chain([Key::Enter, Key::Char('a')]).collect(),
+            true,
+            "bash 审批",
+        );
+        let (config, paths, workspace, info) = deps();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
+            let _ = ask_tx.send(cmd.to_string());
+            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+            match rx {
+                Some(rx) => rx
+                    .recv()
+                    .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                None => soxbot_core::tools::approval::PromptAnswer::Deny,
+            }
+        });
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            if let Some(h) = &on_ask {
+                let _ = h("rm -rf /tmp/escalate");
+            }
+            on_event(&RunEvent::ToolFinished {
+                name: "bash".into(),
+                ok: true,
+            });
+            // 真实形状：工具后终答（TextDelta）⇒ Tool→Producing→Done。
+            on_event(&RunEvent::TextDelta("已执行。".into()));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths, workspace, info, runner, Some(hook), &ask_rx, &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
+        // 确定性面（与 approval_yes 同口径）：AlwaysAllow 放行 ⇒ run 走完 ⇒ 契约上屏。
+        assert!(backend.frames_contain("结论：ok"), "AlwaysAllow 放行后契约应上屏");
+    }
+
+    /// TC-A2/T3：ask 桥 n 拒绝路径（ApprovalDenied → 换方案继续）。
+    #[test]
+    fn ask_bridge_deny_path() {
+        let mut backend = MockBackend::with_answer_gate(
+            text_keys("任务").into_iter().chain([Key::Enter, Key::Char('n')]).collect(),
+            true,
+            "bash 审批",
+        );
+        let (config, paths, workspace, info) = deps();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
+            let _ = ask_tx.send(cmd.to_string());
+            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+            match rx {
+                Some(rx) => rx
+                    .recv()
+                    .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                None => soxbot_core::tools::approval::PromptAnswer::Deny,
+            }
+        });
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            if let Some(h) = &on_ask {
+                let _ = h("rm -rf /tmp/escalate");
+            }
+            on_event(&RunEvent::ToolFinished {
+                name: "bash".into(),
+                ok: true,
+            });
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths, workspace, info, runner, Some(hook), &ask_rx, &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
+        assert!(
+            backend.frames_contain("结论：ok"),
+            "拒绝后 run 仍走完（换方案）并交付契约"
+        );
+    }
+
+    /// T3：审批态 Esc ⇒ 拒绝并级联取消；空闲 Esc ⇒ 清行（不误触）。
+    #[test]
+    fn esc_in_approval_denies_and_cancels() {
+        let mut backend = MockBackend::with_answer_gate(
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter, Key::Esc, Key::Esc])
+                .collect(),
+            true,
+            "bash 审批",
+        );
+        let (config, paths, workspace, info) = deps();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
+            let _ = ask_tx.send(cmd.to_string());
+            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+            match rx {
+                Some(rx) => rx
+                    .recv()
+                    .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                None => soxbot_core::tools::approval::PromptAnswer::Deny,
+            }
+        });
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            if let Some(h) = &on_ask {
+                let _ = h("rm -rf /tmp/escalate");
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Cancelled,
+            ));
+            Ok(RunOnceOutcome {
+                ok: false,
+                contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths, workspace, info, runner, Some(hook), &ask_rx, &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("Run 已取消"), "取消契约应入流");
+    }
+
     /// TC-A1-1（T5）：运行中输入入队 → 上一任务结束后自动出队（保留原顺序）。
     #[test]
     fn queued_input_auto_dequeues_in_order() {
@@ -683,6 +933,10 @@ mod tests {
         let goals2 = Arc::clone(&goals);
         let runner: Arc<RunFn> = Arc::new(move |goal, _auto, cancel, on_event, _ask| {
             goals2.lock().unwrap().push(goal.to_string());
+            on_event(&RunEvent::Usage {
+                used: 100,
+                limit: 1000,
+            });
             if goal == "任务" {
                 // 有界等待取消（#94 时序教训：禁无限阻塞）。
                 for _ in 0..500 {
@@ -698,6 +952,10 @@ mod tests {
                     ok: false,
                     contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
                 });
+            }
+            if goal == "你好" {
+                // 出队任务的失败路径（Run 前置失败契约，T6 覆盖）。
+                return Err("前置失败".into());
             }
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
@@ -727,8 +985,8 @@ mod tests {
             "Esc 取消不清队：回 idle 后自动出队执行（AC-1/T5 保留语义）"
         );
         assert!(
-            backend.frames_contain("完成[你好]"),
-            "取消后出队任务的契约应入流"
+            backend.frames_contain("Run 前置失败"),
+            "出队任务的前置失败契约应入流"
         );
     }
 

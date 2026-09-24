@@ -417,3 +417,94 @@ mod tests {
         assert!(text.ends_with('\n'));
     }
 }
+
+#[cfg(test)]
+mod m1b_state_event_tests {
+    use super::*;
+
+    /// TC-A7-1（T1/T6）：9 态词汇全链一致——as_str/parse 往返 + 负例拒绝。
+    #[test]
+    fn agent_state_round_trip_and_rejects() {
+        let names = agent_state_names();
+        assert_eq!(names.len(), 9);
+        let expected = [
+            "idle", "thinking", "tool", "approval", "producing", "done", "failed", "queued",
+            "waiting_input",
+        ];
+        assert_eq!(names, expected);
+        for name in expected {
+            let st = AgentState::parse(name).expect("合法名应可解析");
+            assert_eq!(st.as_str(), name, "往返一致：{name}");
+        }
+        // 负例：daemon 词汇 / 连字符 / 未知——一律拒绝（防两套词汇混用）。
+        for bad in ["running", "waiting-input", "queued ", "", "IDLE"] {
+            assert!(AgentState::parse(bad).is_err(), "{bad:?} 应被拒绝");
+        }
+        // 旁路态判定：唯 queued。
+        assert!(AgentState::Queued.is_bypass());
+        assert!(!AgentState::Idle.is_bypass());
+        assert!(!AgentState::WaitingInput.is_bypass());
+    }
+
+    /// TC-A7-1（T1/T6）：事件契约 to_journal/from_journal 双向 + fail-closed 负例。
+    #[test]
+    fn agent_event_journal_round_trip_and_rejects() {
+        // queued：合法/position=0 拒。
+        let q = AgentEvent::Queued { position: 2 };
+        let (kind, payload) = q.to_journal().expect("queued 合法");
+        assert_eq!(kind, EVENT_QUEUED);
+        assert_eq!(payload["position"], 2);
+        assert_eq!(
+            AgentEvent::from_journal(kind, &payload).expect("queued 回读"),
+            q
+        );
+        assert!(AgentEvent::Queued { position: 0 }
+            .to_journal()
+            .is_err());
+        // ask_user：1–3 问合法；0/4 问/空白问拒。
+        let a = AgentEvent::AskUser {
+            questions: vec!["继续用 rx 版本吗？".into()],
+        };
+        let (kind, payload) = a.to_journal().expect("ask 合法");
+        assert_eq!(kind, EVENT_ASK_USER);
+        assert_eq!(
+            AgentEvent::from_journal(kind, &payload).expect("回读"),
+            a
+        );
+        assert!(AgentEvent::AskUser { questions: vec![] }
+            .to_journal()
+            .is_err());
+        assert!(AgentEvent::AskUser {
+            questions: ["1".into(), "2".into(), "3".into(), "4".into()]
+                .to_vec()
+        }
+        .to_journal()
+        .is_err());
+        assert!(AgentEvent::AskUser {
+            questions: vec!["   ".into()]
+        }
+        .to_journal()
+        .is_err());
+        // waiting_input：计数 1–3；0/4 拒。
+        let w = AgentEvent::WaitingInput { questions: 3 };
+        let (kind, payload) = w.to_journal().expect("waiting 合法");
+        assert_eq!(kind, EVENT_WAITING_INPUT);
+        assert_eq!(
+            AgentEvent::from_journal(kind, &payload).expect("回读"),
+            w
+        );
+        assert!(AgentEvent::WaitingInput { questions: 0 }
+            .to_journal()
+            .is_err());
+        // from_journal 负例：缺字段 / 未知 kind / 非字符串问题项。
+        assert!(AgentEvent::from_journal(EVENT_QUEUED, &serde_json::json!({})).is_err());
+        assert!(AgentEvent::from_journal(EVENT_ASK_USER, &serde_json::json!({})).is_err());
+        assert!(AgentEvent::from_journal(
+            EVENT_ASK_USER,
+            &serde_json::json!({ "questions": [1, 2] })
+        )
+        .is_err());
+        assert!(AgentEvent::from_journal("tool.call.started", &serde_json::json!({})).is_err());
+        assert!(AgentEvent::from_journal(EVENT_WAITING_INPUT, &serde_json::json!({ "questions": 9 })).is_err());
+    }
+}

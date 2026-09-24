@@ -154,6 +154,7 @@ fn split_segments(cmd: &str) -> Vec<&str> {
                 while i < bytes.len() && bytes[i] != q {
                     i += 1;
                 }
+                i += 1; // 跳过闭合引号（否则死循环重入本臂，吞掉后续扫描）
             }
             b';' | b'|' | b'&' => {
                 // `&&`/`||` 整体消费。
@@ -203,6 +204,7 @@ fn has_file_redirect(segment: &str) -> bool {
                 while i < bytes.len() && bytes[i] != q {
                     i += 1;
                 }
+                i += 1; // 跳过闭合引号（否则死循环重入本臂，吞掉后续扫描）
             }
             b'>' => {
                 // fd 复制（`N>&M` / `>&M`）不算文件重定向；其余 `>` ⇒ 文件重定向。
@@ -313,6 +315,35 @@ mod tests {
             assert!(a.write_class, "{cmd} 应为写类：{a:?}");
             assert!(a.out_of_scope, "{cmd} 应标越界：{a:?}");
         }
+        // 读类边界：sed 无 -i / git 只读子命令 / 管道只读链。
+        for cmd in ["sed s/a/b f.txt", "git log --oneline", "find . -name x"] {
+            assert!(!assess_bash(cmd).write_class, "{cmd} 应为只读");
+        }
+        // cd 无目标 / cd 界内：不标越界。
+        assert!(!assess_bash("cd").out_of_scope);
+        assert!(!assess_bash("cd build && ls").out_of_scope);
+        // 多段：只读段 + 写段混合。
+        let a = assess_bash("ls; rm x");
+        assert!(a.write_class && !a.out_of_scope);
+        // 引号内 `>` 不算重定向（粗粒度接受面）。
+        let a = assess_bash("grep \"a>b\" file");
+        assert!(!a.write_class, "引号内 > 不触发：{a:?}");
+        // fd 变体：>&2 / 2>/dev/null 区分。
+        assert!(!assess_bash("ls >&2").write_class);
+        assert!(assess_bash("ls 2>/dev/null").write_class);
+        // is_outside_workspace 公开口径（workspace 无关的字符串判定）。
+        assert!(is_outside_workspace("/etc/hosts", std::path::Path::new("/ws")));
+        assert!(!is_outside_workspace("out.txt", std::path::Path::new("/ws")));
+        // 引号段跳过后仍能定位段外重定向。
+        let a = assess_bash("echo \"x\" > out.txt");
+        assert!(a.write_class, "引号后的重定向应命中：{a:?}");
+        // 空段（连续分隔符）容忍；fd 复制 + 文件重定向混合。
+        let a = assess_bash("ls;;rm x");
+        assert!(a.write_class && !a.out_of_scope, "空段不误判越界：{a:?}");
+        let a = assess_bash("ls 2>&1 > x.txt");
+        assert!(a.write_class && !a.out_of_scope, "fd 复制 + 界内重定向：{a:?}");
+        // 空串 fail-closed。
+        assert!(assess_bash("   ").write_class);
         // 界内写：写类但非越界。
         let a = assess_bash("rm -rf build");
         assert!(a.write_class && !a.out_of_scope, "界内写：{a:?}");

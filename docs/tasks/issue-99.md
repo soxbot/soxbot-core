@@ -19,10 +19,10 @@ A-1 `-a≡auto`（四值 `auto|ask|deny|deny-readonly`）· A-2 waiting-input=�
 |------|------|------|------|--------|------|
 | T1 | 状态机 9 态扩展（迁移表 + 违例负向） | - | done | coder+主 | contract.rs 243 行；core 209 测 |
 | T2 | 审批四值策略 + 映射/优先级表 + args 解析 | - | done | 主（子代理超时收割） | TC-A4-1 八格 + args 矩阵 |
-| T3 | 越界判定表 + fail-closed 兜底 | T2 | todo | coder | bash_tool 负向套件 |
+| T3 | 越界判定表 + fail-closed 兜底 | T2 | done | 主 | bash_assess + 闸门接线 + TC-A5/A8 |
 | T4 | 技能发现模块 + /reload 接线 | - | done | coder+主（逃逸收割） | skills.rs + TC-A6-2 |
 | T5 | 排队宿主（容量 16/保留语义/出队驱动） | T1 | done | 主 | TC-A1-1/2 回环 |
-| T6 | 全量门禁 + conformance + coverage | T1/T3/T4/T5 | todo | coder | gate all 绿 |
+| T6 | 全量门禁 + conformance + coverage | T1/T3/T4/T5 | done | 主 | gate all 10/0/0 · coverage 95.80% |
 
 ## AC ↔ 测试用例映射
 

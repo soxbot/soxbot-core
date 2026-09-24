@@ -524,6 +524,74 @@ mod tests {
         ));
     }
 
+    /// #99-T3 补格：InteractiveGate assessed——always_allow 早退 + 越界标注。
+    #[test]
+    fn interactive_assessed_paths() {
+        use super::super::bash_assess::BashAssessment;
+        use std::sync::Arc;
+        // always_allow 置位后：assessed 直接 Allow（不再提示）。
+        let g = InteractiveGate::new(|cmd: &str| {
+            if cmd.contains("首次") {
+                PromptAnswer::AlwaysAllow
+            } else {
+                PromptAnswer::Deny
+            }
+        });
+        let _ = g.approve_bash("首次");
+        assert!(g.always_allow_enabled());
+        let out = BashAssessment {
+            write_class: true,
+            out_of_scope: true,
+        };
+        assert!(matches!(
+            g.approve_bash_assessed("任意", &out),
+            Decision::Allow
+        ));
+        // 越界标注路径：提示词带 [越界写] 前缀（fail-loud 用户可见）。
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen2 = Arc::clone(&seen);
+        let g2 = InteractiveGate::new(move |cmd: &str| {
+            *seen2.lock().expect("seen 锁") = cmd.to_string();
+            PromptAnswer::Deny
+        });
+        let _ = g2.approve_bash_assessed("rm x", &out);
+        assert!(
+            seen.lock().expect("seen 锁").contains("[越界写]"),
+            "提示应带越界标注：{:?}",
+            seen.lock().expect("seen 锁")
+        );
+    }
+
+    /// #99-T3 补格：deny-readonly 越界写拒绝（reason 含越界写）+ Stack 装配臂。
+    #[test]
+    fn deny_readonly_out_of_scope_and_stack_arm() {
+        use super::super::bash_assess::assess_bash;
+        let ro = DenyReadonlyGate;
+        let out = assess_bash("echo hi > /etc/hosts");
+        assert!(out.out_of_scope);
+        match ro.approve_bash_assessed("echo hi > /etc/hosts", &out) {
+            Decision::Deny { reason } => assert!(reason.contains("越界写"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        // Stack 装配臂：DenyReadonly 模式经 stack 构造生效。
+        let stack = ApprovalStack::new(ApprovalMode::DenyReadonly, |_| PromptAnswer::Deny);
+        assert_eq!(stack.mode(), ApprovalMode::DenyReadonly);
+    }
+
+
+    #[test]
+    fn deny_readonly_without_assessment_fails_closed() {
+        assert!(matches!(
+            DenyReadonlyGate.approve_bash("ls"),
+            Decision::Deny { .. }
+        ));
+        assert!(ApprovalMode::DenyReadonly
+            .label()
+            .contains("只读"));
+        let (m, _) = policy_from_flags(Some(ApprovalMode::DenyReadonly), false, false, false);
+        assert_eq!(m, ApprovalMode::DenyReadonly);
+    }
+
     /// TC-A4-1（#99-T2）：policy_from_flags 级联定序逐格（S3 决策 A）。
     #[test]
     fn tc_a4_1_policy_from_flags_cascade() {
