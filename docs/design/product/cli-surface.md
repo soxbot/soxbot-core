@@ -172,7 +172,7 @@
 └─ AGENTS.md                    # 上下文文件（与现有 AI 指令约定一致）
 ```
 
-**凭据**：**优先 OS Keychain**；`models.json` 的 `apiKey` 只允许写 **`$ENV_VAR` 引用**或 keychain 键名，**禁止明文**（红线 R13）。
+**凭据**：存储引导优先 OS Keychain；**解析顺序 ENV > keychain**（M1b 业主裁定 2026-09-24，C-1：M1a `$ENV_VAR` 语义不回退）；`models.json` 的 `apiKey` 只允许写 **`$ENV_VAR` 引用**或 keychain 键名（`keychain://<service>/<account>`，M1b 值域文法见 #101），**禁止明文**（红线 R13）。
 
 ## 9. 映射到 roadmap
 

@@ -1,18 +1,35 @@
-# Issue #99 — ��M1b）
+# Issue #99 — feat(m1b-a): queued/waiting-input + approval-policy + 越界检测 + 技能热重载
 
 - 类型：feature
-- 状态：todo（S1 立案完成；待 S2 issue-reviewer 评审 → S3 业主过审 → S4 拆任务）
-- 分支：待 S4（`feat/99-<slug>`）
+- 状态：S4 拆分完成（S3 已过审 2026-09-24 全案按建议；S5 实现启动）
+- 分支：feat/99-state-approval
 - GitHub Issue：https://github.com/soxbot/soxbot-core/issues/99
-- 设计文档：见 Issue 正文（§4）+ ADR-012 v3（M1b 行）+ cli-surface §183 + core-usage L138
-- 版本：待 S4 定
+- 设计文档：见 Issue 正文 §4（9 态图/映射表/组合矩阵//reload 时序）+ ADR-012 M1b 行
+- 版本：0.2.0（M1b 批次，Epic 完成后 y 位落定）
 - 评级：-
 - 评分：100/100
 
+## S3 裁定（业主 2026-09-24「全案建议」）
+
+A-1 `-a≡auto`（四值 `auto|ask|deny|deny-readonly`）· A-2 waiting-input=澄清问题态 · A-3 最小技能发现进本批
+
 ## 任务清单
 
-| Task | 内容 | 依赖 | 状态 |
-|------|------|------|------|
-| （S4 拆分） | | | todo |
+| Task | 内容 | 依赖 | 状态 | 负责人 | 产出 |
+|------|------|------|------|--------|------|
+| T1 | 状态机 9 态扩展（迁移表 + 违例负向） | - | todo | coder | contract/state 测试 |
+| T2 | 审批四值策略 + 映射/优先级表 + args 解析 | - | todo | coder | approval 测试 |
+| T3 | 越界判定表 + fail-closed 兜底 | T2 | todo | coder | bash_tool 负向套件 |
+| T4 | 技能发现模块 + /reload 接线 | - | todo | coder | skills 单测 + render 断言 |
+| T5 | 排队宿主（容量 16/保留语义/出队驱动） | T1 | todo | coder | Mock 回环用例 |
+| T6 | 全量门禁 + conformance + coverage | T1/T3/T4/T5 | todo | coder | gate all 绿 |
 
-> AC/设计/测试计划以 Issue 正文为真源；本文件在 S4 拆任务时填充完整。
+## AC ↔ 测试用例映射
+
+见 Issue 正文 §5（TC-A1-1 … TC-A8-1；TC-A 前缀已核空闲）。覆盖率：总体 ≥95%，关键路径（迁移表/审批判定/越界判定）100%。
+
+## 门禁执行记录
+
+| 时间 | 门禁 | 结果 | 执行人 |
+|------|------|------|--------|
+| （S5/S6 填写） | | | |
