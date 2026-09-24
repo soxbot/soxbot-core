@@ -84,6 +84,11 @@ pub fn run_tui(
     let mut sb = StreamBuffer::new();
     let mut line = String::new();
     let mut current_tool: Option<String> = None;
+    // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
+    let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(
+        &soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref()),
+    );
+    let mut skill_count = skill_lib.skills().len();
     fn make_ctx<'a>(
         m: &'a StateMachine,
         sb: &'a StreamBuffer,
@@ -91,6 +96,7 @@ pub fn run_tui(
         current_tool: Option<&'a str>,
         info: &'a TuiInfo,
         size: (usize, usize),
+        skill_count: usize,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: sb.text(),
@@ -101,13 +107,13 @@ pub fn run_tui(
             current_tool,
             cwd: &info.cwd,
             provider_model: &info.provider_model,
-            skill_count: info.skill_count,
+            skill_count,
             width: size.0,
             height: size.1,
         }
     }
     {
-        let ctx = make_ctx(&m, &sb, &line, None, &info, backend.size());
+        let ctx = make_ctx(&m, &sb, &line, None, &info, backend.size(), skill_count);
         let _ = backend.draw(&ctx);
     }
 
@@ -205,6 +211,25 @@ pub fn run_tui(
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                         soxbot_shell_tui::slash::SlashAction::Quit,
                     )) => break 'outer,
+                    Ok(soxbot_shell_tui::slash::ParsedInput::Command(
+                        soxbot_shell_tui::slash::SlashAction::Reload,
+                    )) => {
+                        // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
+                        let roots = soxbot_core::prompt::SkillRoots::from_layout(
+                            paths.root(),
+                            workspace.as_ref(),
+                        );
+                        let report = skill_lib.reload(&roots);
+                        skill_count = report.count;
+                        sb.push(&format!(
+                            "/reload：{}（错误 {} 项）\n",
+                            report.summary(),
+                            report.errors.len()
+                        ));
+                        for e in &report.errors {
+                            sb.push(&format!("  ⚠ {e}\n"));
+                        }
+                    }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(other)) => {
                         sb.push(&format!("（/{other:?} M1b 起可用；/quit 退出）\n"));
                     }
@@ -294,6 +319,7 @@ pub fn run_tui(
             current_tool.as_deref(),
             &info,
             backend.size(),
+            skill_count,
         );
         let _ = backend.draw(&ctx);
     }
