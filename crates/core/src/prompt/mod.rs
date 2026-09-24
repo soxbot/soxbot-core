@@ -1,19 +1,27 @@
 //! `core::prompt`：指令分层装配、上下文发现规则与 `/view-prompt` 数据侧（Epic #3 §4.4）。
 //!
-//! 六层顺序写死：1 基座提示 → 2 主机能力 → 3 角色 → 4 技能占位 → 5 项目上下文 → 6 用户/本轮。
+//! 六层顺序写死：1 基座提示 → 2 主机能力 → 3 角色 → 4 技能 → 5 项目上下文 → 6 用户/本轮。
 //! 缓存前缀 = 层 1–5：同配置 byte-identical（TC-AC3-2，黄金快照钉死）；
 //! 跨能力变体时工具定义段 byte-identical（TC-AC3-4，可用性标记只进元数据）。
-//! 发现规则表见 [`discovery`] 模块文档（★ 写死，缺失静默、超限截断并提示）。
+//! 发现规则表见 [`discovery`] 模块文档（★ 写死，缺失静默、超限截断并提示）；
+//! 层 4 技能段自 M1b 起为**发现驱动**（[`skills`] 模块，Issue #99 决策 A-3，`/reload` 热重载）。
+//!
+//! [`skills`]: self::skills
 
 mod assembly;
 mod builtin;
 mod discovery;
+mod skills;
 
 pub use assembly::{
     AssembledPrompt, AssemblyConfig, Capabilities, Segment, SegmentKind, ToolDef, assemble,
 };
 pub use builtin::{BASE_PROMPT_VERSION, M1A_TOOL_GROUPS, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
+pub use skills::{
+    ReloadReport, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillRoots, SkillSource,
+    discover as discover_skills, segment_content as skills_segment_content,
+};
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "prompt";
@@ -31,7 +39,7 @@ mod tests {
     /// 门面重导出稳定性（下游只认此处签名；构造各公开类型证明可达）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(BASE_PROMPT_VERSION, 1);
+        assert_eq!(BASE_PROMPT_VERSION, 2);
         assert_eq!(ROLE, "general");
         assert_eq!(M1A_TOOL_GROUPS, ["bash", "fs", "search"]);
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
@@ -57,6 +65,23 @@ mod tests {
             note: None,
         };
         assert!(cf.note.is_none());
-        assert!(base_prompt().starts_with("【Soxbot 基座提示 v1】"));
+        assert!(base_prompt().starts_with("【Soxbot 基座提示 v2】"));
+        // 技能面（Issue #99 A-3）：重导出可达 + 段文本与库/发现互通。
+        assert_eq!(SKILL_FILE, "SKILL.md");
+        assert_eq!(SKILLS_DIR_REL, ".soxbot/skills");
+        let scan = discover_skills(&SkillRoots::default());
+        assert!(scan.skills.is_empty() && scan.errors.is_empty());
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        assert_eq!(lib.count(), 0);
+        let _report = ReloadReport::default();
+        let _src: SkillSource = SkillSource::User;
+        let skill = Skill {
+            id: "x".into(),
+            source: _src,
+            path: std::path::PathBuf::from("/p/SKILL.md"),
+            content: "c".into(),
+        };
+        assert_eq!(skill.label(), "user/x");
+        assert!(skills_segment_content(&[skill]).starts_with("技能：共 1 个"));
     }
 }

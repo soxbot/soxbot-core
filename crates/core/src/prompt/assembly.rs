@@ -14,6 +14,7 @@ use std::path::Path;
 
 use super::builtin::{BASE_PROMPT_VERSION, M1A_TOOL_GROUPS, ROLE, base_prompt};
 use super::discovery::{ContextFile, discover_context_files};
+use super::skills::{Skill, segment_content};
 
 /// 主机能力（数据化，§4.4 层 2）。
 ///
@@ -77,6 +78,9 @@ pub struct AssemblyConfig<'a> {
     pub project_root: &'a Path,
     /// home 目录（用户级 `~/.soxbot/AGENTS.md`；`None` ⇒ 跳过用户级）。
     pub home: Option<&'a Path>,
+    /// 层 4 技能（发现驱动；Issue #99 决策 A-3，`/reload` 后以 [`SkillLibrary::skills`]
+    /// 重入本配置即完成段重建）。
+    pub skills: &'a [Skill],
     /// 层 6 用户输入（易变；不计入前缀）。
     pub user_turn: Option<&'a str>,
     /// 上下文文件总长上限（字节；超限按优先级截断并提示）。
@@ -128,7 +132,7 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         Segment {
             kind: SegmentKind::Skills,
             source: "builtin:skills".into(),
-            content: "技能：（M1a 空——占位，层序保留）".into(),
+            content: segment_content(config.skills),
         },
         Segment {
             kind: SegmentKind::ContextFiles,
@@ -353,6 +357,7 @@ mod tests {
             tools,
             project_root: root,
             home: None,
+            skills: &[],
             user_turn: turn,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         }
@@ -381,7 +386,7 @@ mod tests {
         let p = assemble(&cfg);
         let expected = "\
 == [1/6] base system prompt ==
-【Soxbot 基座提示 v1】
+【Soxbot 基座提示 v2】
 你是 Soxbot——运行在用户终端里的编码助手。
 职责：阅读与修改用户工作区内的代码；调用工具完成任务；无法完成时明确上报，不静默猜测。
 边界：
@@ -394,7 +399,7 @@ mod tests {
 == [3/6] role ==
 角色：general（M1a 固定）
 == [4/6] skills ==
-技能：（M1a 空——占位，层序保留）
+技能：（无——未发现有效技能；放置 <id>/SKILL.md 后 /reload 生效）
 == [5/6] project context files ==
 （无上下文文件）";
         assert_eq!(p.prefix_text, expected, "黄金前缀漂移——升版或修正");
@@ -434,6 +439,7 @@ mod tests {
             tools: &[],
             project_root: &root.join("sub"),
             home: Some(home.path()),
+            skills: &[],
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         };
@@ -460,6 +466,7 @@ mod tests {
             tools: &[],
             project_root: &root.join("sub/deep"),
             home: None,
+            skills: &[],
             user_turn: None,
             context_limit: 12, // 只装得下两个 6 字节文件
         };
@@ -485,6 +492,7 @@ mod tests {
             tools: &[],
             project_root: &root,
             home: None,
+            skills: &[],
             user_turn: None,
             context_limit: 9, // 3 个汉字（9 字节）后截断
         };
@@ -555,7 +563,7 @@ mod tests {
         let p = assemble(&config(&root, &caps, &[], Some("本轮")));
         let v = p.view();
         assert!(
-            v.contains("[1/6] base system prompt ← 来源: builtin:base@v1"),
+            v.contains("[1/6] base system prompt ← 来源: builtin:base@v2"),
             "{v}"
         );
         assert!(
@@ -588,6 +596,96 @@ mod tests {
             p.notes
         );
         assert!(p.prefix_text.contains("（无上下文文件）"), "坏文件不进前缀");
+    }
+
+    /// Issue #99 A-3：层 4 技能段由发现驱动——给定列表逐条进入前缀（含层标签）。
+    #[test]
+    fn skills_segment_is_discovery_driven() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let skills = vec![
+            Skill {
+                id: "docx".into(),
+                source: crate::prompt::skills::SkillSource::User,
+                path: std::path::PathBuf::from("/h/.soxbot/skills/docx/SKILL.md"),
+                content: "文档技能\n".into(),
+            },
+            Skill {
+                id: "repo".into(),
+                source: crate::prompt::skills::SkillSource::Workspace,
+                path: std::path::PathBuf::from("/w/.soxbot/skills/repo/SKILL.md"),
+                content: "仓库技能\n".into(),
+            },
+        ];
+        let cfg = AssemblyConfig {
+            capabilities: &caps,
+            tools: &[],
+            project_root: &root,
+            home: None,
+            skills: &skills,
+            user_turn: None,
+            context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+        };
+        let p = assemble(&cfg);
+        assert!(
+            p.prefix_text.contains(
+                "== [4/6] skills ==\n技能：共 2 个（user 1 + workspace 1；/reload 热重载）"
+            ),
+            "{}",
+            p.prefix_text
+        );
+        assert!(
+            p.prefix_text.contains("### skill docx（user）\n文档技能"),
+            "{}",
+            p.prefix_text
+        );
+        assert!(
+            p.prefix_text
+                .contains("### skill repo（workspace）\n仓库技能"),
+            "{}",
+            p.prefix_text
+        );
+        assert_eq!(
+            p.segments[3].source, "builtin:skills",
+            "段身份不变（重建的是内容，不是来源标注）"
+        );
+    }
+
+    /// 重建一致性：以 SkillLibrary 重扫结果重入装配 ⇒ 层 4 段与 segment_content
+    /// byte-identical（/reload 后段重建的判据；TC-A6-1 数据侧闭环）。
+    #[test]
+    fn tc_a6_1_reload_then_assemble_matches_segment_content() {
+        let d = tempfile::tempdir().expect("tmp");
+        let ws_root = d.path().join(".soxbot/skills");
+        let dir = ws_root.join("deploy");
+        std::fs::create_dir_all(&dir).expect("技能目录");
+        std::fs::write(dir.join("SKILL.md"), "发布说明怎么写\n").expect("SKILL.md");
+        let roots = crate::prompt::skills::SkillRoots {
+            user: None,
+            workspace: Some(ws_root),
+        };
+        let mut lib = crate::prompt::skills::SkillLibrary::discover(&roots);
+        assert_eq!(lib.count(), 1);
+        let report = lib.reload(&roots); // 无变化重载：库仍可用
+        assert_eq!(report.count, 1);
+        let (_d2, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let cfg = AssemblyConfig {
+            capabilities: &caps,
+            tools: &[],
+            project_root: &root,
+            home: None,
+            skills: lib.skills(),
+            user_turn: None,
+            context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+        };
+        let p = assemble(&cfg);
+        assert_eq!(
+            p.segments[3].content,
+            super::super::skills::segment_content(lib.skills()),
+            "层 4 段 = segment_content（无缓存副本，重载即重建）"
+        );
+        assert!(p.prefix_text.contains("### skill deploy（workspace）"));
     }
 
     fn tool(name: &str) -> ToolDef {

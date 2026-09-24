@@ -61,7 +61,9 @@ pub fn execute(
     }
 
     // ★ §4.6：bash 不做路径沙箱校验（可越界）；审批是唯一闸门。
-    match gate.approve_bash(cmd) {
+    // #99-T3：附读写/越界评估（策略闸门据此放行/拒绝/提示留痕）。
+    let assessment = crate::tools::bash_assess::assess_bash(cmd);
+    match gate.approve_bash_assessed(cmd, &assessment) {
         crate::tools::approval::Decision::Deny { reason } => {
             return Err(ToolError::new(
                 ToolErrorCode::BashDenied,

@@ -97,6 +97,8 @@ pub struct FrameCtx<'a> {
     pub usage: Option<(u64, u64)>,
     /// 当前执行中的工具名（None=无）。
     pub current_tool: Option<&'a str>,
+    /// 已装载技能数（`/reload` 计数联动，TC-A6-2；M1b 起数据化，替代 M1a 静态文案）。
+    pub skill_count: usize,
     /// 工作目录（~ 缩写后）。
     pub cwd: &'a str,
     /// 渠道/模型（如 `jingyuan/glm-5.3`）。
@@ -161,7 +163,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         .map(|t| format!("⚙ 工具: {t}"))
         .unwrap_or_else(|| "⚙ 工具: 待命".into());
     lines.push(pad_to_width(
-        &format!("{tool}  · skill: 斜杠命令 12（/help）"),
+        &format!("{tool}  · skill: {}", ctx.skill_count),
         width.saturating_sub(1),
     ));
     lines.push(pad_to_width(
@@ -316,6 +318,7 @@ mod frame_tests {
             queued: None,
             usage: Some((291, 1000)),
             current_tool: None,
+            skill_count: 0,
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
             width,
@@ -390,5 +393,20 @@ mod frame_tests {
         assert!(!f2.contains("/quit"), "非前缀不出现");
         let f3 = build_frame(&ctx("", 80, 24));
         assert!(!f3.contains("/model"), "非 / 输入不出现清单");
+    }
+
+    /// TC-A6-2：状态栏 skill 计数联动——计数变化 ⇒ 帧文案变化（render 纯逻辑断言）。
+    #[test]
+    fn tc_a6_2_status_bar_skill_count_linkage() {
+        let mut c0 = ctx("", 80, 24);
+        c0.skill_count = 0;
+        let f0 = build_frame(&c0);
+        assert!(f0.contains("skill: 0"), "0 技能也显式计数：{f0}");
+        let mut c3 = ctx("", 80, 24);
+        c3.skill_count = 3;
+        let f3 = build_frame(&c3);
+        assert!(f3.contains("skill: 3"), "计数入帧：{f3}");
+        assert!(!f3.contains("skill: 0"), "旧计数不得残留：{f3}");
+        assert_ne!(f0, f3, "计数变化必须联动到帧（防静态文案回潮）");
     }
 }

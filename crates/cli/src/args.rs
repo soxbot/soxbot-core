@@ -1,4 +1,8 @@
 //! CLI 解析（裁定 #2：手写，零新依赖——子命令与旗标少）。
+//!
+//! #99-T2：`--approval-policy <auto|ask|deny|deny-readonly>` 与 `--no-approve`
+//! 加入 `-p` 面；优先级链与告警见 core `policy_from_flags`（S3 决策 A）。
+use soxbot_runtime::ApprovalPolicy;
 
 /// `runtime` 子命令（§4.3 CLI 面）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,8 +19,11 @@ pub enum RuntimeSub {
 pub enum Command {
     /// `--init`：生成配置（幂等）。
     Init,
-    /// `-p "<goal>"` [-a]：非交互执行（装配侧；执行循环 → T12）。
-    RunPrint { goal: String, auto_approve: bool },
+    /// `-p "<goal>"` [-a] [--no-approve] [--approval-policy <v>]：非交互执行。
+    RunPrint {
+        goal: String,
+        policy: ApprovalPolicy,
+    },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
     /// 默认（无参）：启动 TUI（自动拉起 Runtime）。
@@ -32,6 +39,10 @@ pub enum ArgsError {
     MissingGoal,
     MissingRuntimeSub,
     UnknownRuntimeSub(String),
+    /// `--approval-policy` 缺值。
+    MissingPolicyValue,
+    /// `--approval-policy` 值非法（值域：auto|ask|deny|deny-readonly）。
+    UnknownPolicyValue(String),
 }
 
 impl std::fmt::Display for ArgsError {
@@ -51,6 +62,16 @@ impl std::fmt::Display for ArgsError {
             ArgsError::UnknownRuntimeSub(s) => write!(
                 f,
                 "未知 runtime 子命令：{s}——可用：start | status | stop | restart | logs"
+            ),
+            ArgsError::MissingPolicyValue => {
+                write!(
+                    f,
+                    "--approval-policy 缺值——可用：auto|ask|deny|deny-readonly"
+                )
+            }
+            ArgsError::UnknownPolicyValue(v) => write!(
+                f,
+                "--approval-policy 值非法：{v}——可用：auto|ask|deny|deny-readonly"
             ),
         }
     }
@@ -80,16 +101,52 @@ where
                 return Err(ArgsError::MissingGoal);
             };
             let mut auto_approve = false;
-            for rest in it {
-                if rest.as_str() == "-a" {
-                    auto_approve = true;
-                } else {
-                    return Err(ArgsError::UnknownFlag(rest.clone()));
+            let mut no_approve = false;
+            // 同旗标重复给值 ⇒ 取先出现者 + 告警（S3 决策 A 的「同级」语义）。
+            let mut explicit: Option<ApprovalPolicy> = None;
+            while let Some(rest) = it.next() {
+                match rest.as_str() {
+                    "-a" => auto_approve = true,
+                    "--no-approve" => no_approve = true,
+                    "--approval-policy" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::MissingPolicyValue);
+                        };
+                        let Some(p) = ApprovalPolicy::parse(v) else {
+                            return Err(ArgsError::UnknownPolicyValue(v.clone()));
+                        };
+                        if explicit.is_some() {
+                            eprintln!("警告：--approval-policy 重复给值，取先出现者；忽略 {v}");
+                        } else {
+                            explicit = Some(p);
+                        }
+                    }
+                    v if v.starts_with("--approval-policy=") => {
+                        let value = &v["--approval-policy=".len()..];
+                        let Some(p) = ApprovalPolicy::parse(value) else {
+                            return Err(ArgsError::UnknownPolicyValue(value.into()));
+                        };
+                        if explicit.is_some() {
+                            eprintln!("警告：--approval-policy 重复给值，取先出现者；忽略 {value}");
+                        } else {
+                            explicit = Some(p);
+                        }
+                    }
+                    other => return Err(ArgsError::UnknownFlag(other.to_string())),
                 }
+            }
+            let (mode, warnings) = soxbot_core::tools::approval::policy_from_flags(
+                explicit.map(ApprovalPolicy::to_mode),
+                auto_approve,
+                no_approve,
+                true, // -p 面恒非交互
+            );
+            for w in &warnings {
+                eprintln!("警告：{w}");
             }
             Ok(Command::RunPrint {
                 goal: goal.clone(),
-                auto_approve,
+                policy: ApprovalPolicy::from_mode(mode),
             })
         }
         "runtime" => {
@@ -125,16 +182,104 @@ mod tests {
             parse_args(["-p", "修复登录 bug"]),
             Ok(Command::RunPrint {
                 goal: "修复登录 bug".into(),
-                auto_approve: false
+                policy: ApprovalPolicy::Deny
             })
         );
         assert_eq!(
             parse_args(["-p", "跑测试", "-a"]),
             Ok(Command::RunPrint {
                 goal: "跑测试".into(),
-                auto_approve: true
+                policy: ApprovalPolicy::Auto
             })
         );
+        assert_eq!(
+            parse_args(["-p", "任务", "--no-approve"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::Deny
+            })
+        );
+        assert_eq!(
+            parse_args(["-p", "任务", "--approval-policy", "deny-readonly"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::DenyReadonly
+            })
+        );
+        assert_eq!(
+            parse_args(["-p", "任务", "--approval-policy=auto"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::Auto
+            })
+        );
+        // 显式策略级联覆盖 -a（决策 A）。
+        assert_eq!(
+            parse_args(["-p", "任务", "-a", "--approval-policy", "deny"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::Deny
+            })
+        );
+        assert!(matches!(
+            parse_args(["-p", "任务", "--approval-policy", "yolo"]),
+            Err(ArgsError::UnknownPolicyValue(_))
+        ));
+        assert!(matches!(
+            parse_args(["-p", "任务", "--approval-policy"]),
+            Err(ArgsError::MissingPolicyValue)
+        ));
+        // 重复给值：取先出现者（警告走 stderr，结果取 auto）。
+        assert_eq!(
+            parse_args(["-p", "任务", "--approval-policy", "auto", "--approval-policy", "deny"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::Auto
+            })
+        );
+        // 错误 Display 文案（面板可读性；各行覆盖）。
+        assert!(parse_args(["-p"])
+            .unwrap_err()
+            .to_string()
+            .contains("需要一个目标"));
+        assert!(parse_args(["runtime"])
+            .unwrap_err()
+            .to_string()
+            .contains("runtime 需要子命令"));
+        assert!(parse_args(["runtime", "wat"])
+            .unwrap_err()
+            .to_string()
+            .contains("未知 runtime 子命令"));
+        assert!(parse_args(["-p", "x", "--wat"])
+            .unwrap_err()
+            .to_string()
+            .contains("未知参数"));
+        assert!(parse_args(["-p", "x", "--approval-policy"])
+            .unwrap_err()
+            .to_string()
+            .contains("缺值"));
+        assert!(parse_args(["-p", "x", "--approval-policy=oops"])
+            .unwrap_err()
+            .to_string()
+            .contains("值非法"));
+        // = 形式重复：取先出现者（警告走 stderr）。
+        assert_eq!(
+            parse_args(["-p", "任务", "--approval-policy=auto", "--approval-policy=deny"]),
+            Ok(Command::RunPrint {
+                goal: "任务".into(),
+                policy: ApprovalPolicy::Auto
+            })
+        );
+        // runtime 子命令多余参数 ⇒ UnknownFlag。
+        assert!(matches!(
+            parse_args(["runtime", "start", "extra"]),
+            Err(ArgsError::UnknownFlag(_))
+        ));
+        // = 形式非法值。
+        assert!(matches!(
+            parse_args(["-p", "任务", "--approval-policy=oops"]),
+            Err(ArgsError::UnknownPolicyValue(_))
+        ));
         assert_eq!(
             parse_args(["runtime", "start"]),
             Ok(Command::Runtime(RuntimeSub::Start))

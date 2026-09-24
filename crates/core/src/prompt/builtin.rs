@@ -1,10 +1,13 @@
-//! 内置装配层：基座提示（版本化）、角色与技能占位（Epic #3 §4.4 层 1/3/4）。
+//! 内置装配层：基座提示（版本化）、角色与技能段（Epic #3 §4.4 层 1/3/4）。
 //!
 //! 层内容变更必须递增 [`BASE_PROMPT_VERSION`]，并同步更新
 //! `assembly::tests` 的黄金前缀快照（TC-AC3-2 的字节钉子）。
 
 /// 基座提示版本号（首行进入前缀字节；任何内容变更 = 缓存全失效，须显式升版）。
-pub const BASE_PROMPT_VERSION: u32 = 1;
+///
+/// v2（Issue #99 决策 A-3）：层 4 skills 段由静态占位改为**发现驱动**
+/// （`core::prompt::skills`），含 0 技能占位行文本变更 ⇒ 前缀字节变化 ⇒ 升版。
+pub const BASE_PROMPT_VERSION: u32 = 2;
 
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";

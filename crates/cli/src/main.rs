@@ -25,7 +25,7 @@ fn main() {
     match command {
         Command::Version => println!("{}", version_line()),
         Command::Init => cmd_init(),
-        Command::RunPrint { goal, auto_approve } => cmd_run_print(&goal, auto_approve),
+        Command::RunPrint { goal, policy } => cmd_run_print(&goal, policy),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Tui => cmd_tui(),
     }
@@ -60,7 +60,7 @@ fn cmd_init() {
 
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
-fn cmd_run_print(goal: &str, auto_approve: bool) {
+fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -92,7 +92,7 @@ fn cmd_run_print(goal: &str, auto_approve: bool) {
         &paths,
         &workspace,
         goal,
-        auto_approve,
+        policy,
         &cancel,
         &mut on_event,
         None,
@@ -239,9 +239,16 @@ fn cmd_tui() {
     // cwd 显示（~ 缩写）与渠道/模型静态信息。
     let home = std::env::var("HOME").unwrap_or_default();
     let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
+    // #99 T4：初始技能计数（fail-loud 语义在 /reload 报告；此处仅取计数）。
+    let skill_roots =
+        soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref());
+    let skill_count = soxbot_core::prompt::discover_skills(&skill_roots)
+        .skills
+        .len();
     let info = soxbot_cli::tui_session::TuiInfo {
         cwd: cwd_disp,
         provider_model: format!("{}/{}", config.default_provider, config.default_model),
+        skill_count,
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
@@ -264,13 +271,13 @@ fn cmd_tui() {
         std::sync::Arc::clone(&workspace),
     );
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
-        std::sync::Arc::new(move |goal, auto_approve, cancel, on_event, on_ask| {
+        std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
             soxbot_runtime::run::run_once(
                 &config_r,
                 &paths_r,
                 &workspace_r,
                 goal,
-                auto_approve,
+                policy,
                 cancel,
                 on_event,
                 on_ask,

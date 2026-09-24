@@ -20,6 +20,17 @@ pub trait ApprovalGate: Send + Sync {
     /// bash 命令执行前回调；返回 `Deny` 时命令**绝不执行**。
     fn approve_bash(&self, command: &str) -> Decision;
 
+    /// #99-T3：带读写/越界评估的审批（默认退化 [`Self::approve_bash`]——
+    /// M1a 闸门语义零变化；策略闸门按需覆写）。
+    fn approve_bash_assessed(
+        &self,
+        command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        let _ = assessment;
+        self.approve_bash(command)
+    }
+
     /// 拒绝台账快照（T12 RunReport 消费；默认空——仅 [`LedgerGate`] 覆写）。
     fn denials(&self) -> Vec<DenialRecord> {
         Vec::new()
@@ -33,6 +44,54 @@ pub struct AllowAllGate;
 impl ApprovalGate for AllowAllGate {
     fn approve_bash(&self, _command: &str) -> Decision {
         Decision::Allow
+    }
+
+    /// AC-8：auto + 越界写 ⇒ 提示后放行（留痕见 [`LedgerGate`] notes）。
+    fn approve_bash_assessed(
+        &self,
+        _command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        if assessment.out_of_scope {
+            eprintln!("提示：越界写命令在 auto 策略下自动放行（已留痕）");
+        }
+        Decision::Allow
+    }
+}
+
+/// #99-T3 `deny-readonly` 语义：只读放行、写类拒绝（含未知 fail-closed）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DenyReadonlyGate;
+
+impl ApprovalGate for DenyReadonlyGate {
+    fn approve_bash(&self, _command: &str) -> Decision {
+        // 无评估上下文 ⇒ fail-closed 全拒（宁严勿漏，§4.12）。
+        Decision::Deny {
+            reason: "deny-readonly 策略：无法评估读写类（fail-closed）。                     请改用 fs/search 工具完成目标，或换方案"
+                .to_string(),
+        }
+    }
+
+    fn approve_bash_assessed(
+        &self,
+        _command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        if assessment.write_class {
+            let why = if assessment.out_of_scope {
+                "越界写"
+            } else {
+                "写类"
+            };
+            Decision::Deny {
+                reason: format!(
+                    "deny-readonly 策略：{why}命令被拒绝。\
+                     请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项"
+                ),
+            }
+        } else {
+            Decision::Allow
+        }
     }
 }
 
@@ -110,6 +169,23 @@ where
             },
         }
     }
+
+    /// #99-T3：越界写在前缀加标注（fail-loud 提示，用户可见）。
+    fn approve_bash_assessed(
+        &self,
+        command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow;
+        }
+        if assessment.out_of_scope {
+            let annotated = format!("[越界写] {command}");
+            return self.approve_bash(&annotated);
+        }
+        self.approve_bash(command)
+    }
 }
 
 /// 一次拒绝的台账记录（裁定 #4：交付契约第 3 项的原料）。
@@ -123,6 +199,8 @@ pub struct DenialRecord {
 pub struct LedgerGate {
     inner: Box<dyn ApprovalGate>,
     denials: std::sync::Mutex<Vec<DenialRecord>>,
+    /// #99-T3：越界放行留痕（AC-8「提示后放行留痕」的台账侧）。
+    notes: std::sync::Mutex<Vec<String>>,
 }
 
 impl LedgerGate {
@@ -130,12 +208,20 @@ impl LedgerGate {
         Self {
             inner,
             denials: std::sync::Mutex::new(Vec::new()),
+            notes: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     /// 拒绝台账快照。
     pub fn denials(&self) -> Vec<DenialRecord> {
         self.denials.lock().expect("台账锁").clone()
+    }
+}
+
+impl LedgerGate {
+    /// 越界放行留痕快照（AC-8；空 = 无越界放行）。
+    pub fn notes(&self) -> Vec<String> {
+        self.notes.lock().expect("留痕锁").clone()
     }
 }
 
@@ -156,6 +242,32 @@ impl ApprovalGate for LedgerGate {
     fn denials(&self) -> Vec<DenialRecord> {
         self.denials.lock().expect("台账锁").clone()
     }
+
+    /// #99-T3：评估面透传 + 越界放行留痕（AC-8）。
+    fn approve_bash_assessed(
+        &self,
+        command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        let decision = self.inner.approve_bash_assessed(command, assessment);
+        if assessment.out_of_scope
+            && let Decision::Allow = decision {
+                self.notes
+                    .lock()
+                    .expect("留痕锁")
+                    .push(format!("越界写已放行并留痕：{command}"));
+            }
+        match decision {
+            Decision::Deny { reason } => {
+                self.denials.lock().expect("台账锁").push(DenialRecord {
+                    command: command.to_string(),
+                    reason: reason.clone(),
+                });
+                Decision::Deny { reason }
+            }
+            allow => allow,
+        }
+    }
 }
 
 /// 审批模式（裁定 #3）。
@@ -167,6 +279,9 @@ pub enum ApprovalMode {
     AutoApprove,
     /// 非交互默认：bash 一律拒绝（fail-closed，§4.12）。
     DenyBash,
+    /// #99-T2 `--approval-policy deny-readonly`：只读放行、写类拒绝。
+    /// T3 判定表落地前 fail-closed：bash 一律拒绝（宁严勿漏，§4.12）。
+    DenyReadonly,
 }
 
 /// flag → 模式（裁定 #3 优先级：`auto_approve` 覆盖一切；否则 `non_interactive`
@@ -181,6 +296,40 @@ pub fn approval_mode_from_flags(non_interactive: bool, auto_approve: bool) -> Ap
     }
 }
 
+/// #99-T2 四值策略映射（S3 决策 A：级联定序，与 argv 顺序无关）。
+///
+/// 优先级链：显式 `--approval-policy` > `-a/--approve` > `--no-approve` > 默认
+/// （交互=Interactive；`-p` 非交互=DenyBash）。「同级同给⇒取先出现者」仅适用
+/// **同一旗标重复给值**（args 层处理）；跨旗标同给按链级联覆盖并告警（fail-loud）。
+#[must_use]
+pub fn policy_from_flags(
+    explicit: Option<ApprovalMode>,
+    auto_approve: bool,
+    no_approve: bool,
+    non_interactive: bool,
+) -> (ApprovalMode, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mode = if let Some(m) = explicit {
+        if auto_approve {
+            warnings.push("--approval-policy 已显式给出：-a/--approve 被覆盖".into());
+        }
+        if no_approve {
+            warnings.push("--approval-policy 已显式给出：--no-approve 被覆盖".into());
+        }
+        m
+    } else if auto_approve {
+        if no_approve {
+            warnings.push("-a/--approve 与 --no-approve 同给：-a 级联优先（决策 A）".into());
+        }
+        ApprovalMode::AutoApprove
+    } else if no_approve || non_interactive {
+        ApprovalMode::DenyBash
+    } else {
+        ApprovalMode::Interactive
+    };
+    (mode, warnings)
+}
+
 impl ApprovalMode {
     /// 报告声明文案（TC-AC5-5：「以 -a 运行」）。
     pub fn label(&self) -> &'static str {
@@ -188,6 +337,7 @@ impl ApprovalMode {
             ApprovalMode::Interactive => "交互模式（bash 内联审批）",
             ApprovalMode::AutoApprove => "以 -a 运行（bash 自动允许）",
             ApprovalMode::DenyBash => "非交互模式（bash 默认拒绝）",
+            ApprovalMode::DenyReadonly => "只读模式（写类拒绝；判定表 T3）",
         }
     }
 }
@@ -210,6 +360,8 @@ impl ApprovalStack {
             ApprovalMode::Interactive => Box::new(InteractiveGate::new(prompt)),
             ApprovalMode::AutoApprove => Box::new(AllowAllGate),
             ApprovalMode::DenyBash => Box::new(DenyBashGate),
+            // #99-T3：deny-readonly 真闸门（判定表见 bash_assess；未知 fail-closed）。
+            ApprovalMode::DenyReadonly => Box::new(DenyReadonlyGate),
         };
         Self {
             mode,
@@ -327,6 +479,156 @@ mod tests {
     }
 
     /// TC-AC5-5：AutoApprove label 含「-a」（报告声明）。
+    /// TC-A8-1（#99-T3）：auto + 越界写 ⇒ 提示后放行 + LedgerGate 留痕；
+    /// deny-readonly 三格（只读 Allow / 写类 Deny / 未知 Deny）。
+    #[test]
+    fn tc_a8_1_auto_out_of_scope_allow_with_note() {
+        use super::super::bash_assess::{assess_bash, BashAssessment};
+        // auto + 越界写：Allow（提示走 stderr）+ 留痕。
+        let ledger = LedgerGate::wrap(Box::new(AllowAllGate));
+        let a = assess_bash("echo hi > /etc/hosts");
+        assert!(a.out_of_scope);
+        assert!(matches!(
+            ledger.approve_bash_assessed("echo hi > /etc/hosts", &a),
+            Decision::Allow
+        ));
+        assert!(
+            ledger.notes().iter().any(|n| n.contains("越界写已放行")),
+            "留痕应记录：{:?}",
+            ledger.notes()
+        );
+        // 界内写：Allow 且无留痕。
+        let in_scope = assess_bash("rm -rf build");
+        assert!(matches!(
+            ledger.approve_bash_assessed("rm -rf build", &in_scope),
+            Decision::Allow
+        ));
+        assert_eq!(ledger.notes().len(), 1, "界内写不留痕");
+        // deny-readonly：只读 Allow；写类/未知 Deny。
+        let ro = DenyReadonlyGate;
+        assert!(matches!(
+            ro.approve_bash_assessed("cat foo.txt", &assess_bash("cat foo.txt")),
+            Decision::Allow
+        ));
+        assert!(matches!(
+            ro.approve_bash_assessed("rm -rf x", &assess_bash("rm -rf x")),
+            Decision::Deny { .. }
+        ));
+        let unknown = BashAssessment {
+            write_class: true,
+            out_of_scope: false,
+        };
+        assert!(matches!(
+            ro.approve_bash_assessed("someunknownutil", &unknown),
+            Decision::Deny { .. }
+        ));
+    }
+
+    /// #99-T3 补格：InteractiveGate assessed——always_allow 早退 + 越界标注。
+    #[test]
+    fn interactive_assessed_paths() {
+        use super::super::bash_assess::BashAssessment;
+        use std::sync::Arc;
+        // always_allow 置位后：assessed 直接 Allow（不再提示）。
+        let g = InteractiveGate::new(|cmd: &str| {
+            if cmd.contains("首次") {
+                PromptAnswer::AlwaysAllow
+            } else {
+                PromptAnswer::Deny
+            }
+        });
+        let _ = g.approve_bash("首次");
+        assert!(g.always_allow_enabled());
+        let out = BashAssessment {
+            write_class: true,
+            out_of_scope: true,
+        };
+        assert!(matches!(
+            g.approve_bash_assessed("任意", &out),
+            Decision::Allow
+        ));
+        // 越界标注路径：提示词带 [越界写] 前缀（fail-loud 用户可见）。
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen2 = Arc::clone(&seen);
+        let g2 = InteractiveGate::new(move |cmd: &str| {
+            *seen2.lock().expect("seen 锁") = cmd.to_string();
+            PromptAnswer::Deny
+        });
+        let _ = g2.approve_bash_assessed("rm x", &out);
+        assert!(
+            seen.lock().expect("seen 锁").contains("[越界写]"),
+            "提示应带越界标注：{:?}",
+            seen.lock().expect("seen 锁")
+        );
+    }
+
+    /// #99-T3 补格：deny-readonly 越界写拒绝（reason 含越界写）+ Stack 装配臂。
+    #[test]
+    fn deny_readonly_out_of_scope_and_stack_arm() {
+        use super::super::bash_assess::assess_bash;
+        let ro = DenyReadonlyGate;
+        let out = assess_bash("echo hi > /etc/hosts");
+        assert!(out.out_of_scope);
+        match ro.approve_bash_assessed("echo hi > /etc/hosts", &out) {
+            Decision::Deny { reason } => assert!(reason.contains("越界写"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        // Stack 装配臂：DenyReadonly 模式经 stack 构造生效。
+        let stack = ApprovalStack::new(ApprovalMode::DenyReadonly, |_| PromptAnswer::Deny);
+        assert_eq!(stack.mode(), ApprovalMode::DenyReadonly);
+    }
+
+
+    #[test]
+    fn deny_readonly_without_assessment_fails_closed() {
+        assert!(matches!(
+            DenyReadonlyGate.approve_bash("ls"),
+            Decision::Deny { .. }
+        ));
+        assert!(ApprovalMode::DenyReadonly
+            .label()
+            .contains("只读"));
+        let (m, _) = policy_from_flags(Some(ApprovalMode::DenyReadonly), false, false, false);
+        assert_eq!(m, ApprovalMode::DenyReadonly);
+    }
+
+    /// TC-A4-1（#99-T2）：policy_from_flags 级联定序逐格（S3 决策 A）。
+    #[test]
+    fn tc_a4_1_policy_from_flags_cascade() {
+        use ApprovalMode::*;
+        // 默认：交互 ask。
+        let (m, w) = policy_from_flags(None, false, false, false);
+        assert_eq!(m, Interactive);
+        assert!(w.is_empty());
+        // -p 默认 deny（TC-AC5-4 回归）。
+        let (m, w) = policy_from_flags(None, false, false, true);
+        assert_eq!(m, DenyBash);
+        assert!(w.is_empty());
+        // -a ⇒ auto（TC-AC5-5 回归）。
+        let (m, w) = policy_from_flags(None, true, false, false);
+        assert_eq!(m, AutoApprove);
+        assert!(w.is_empty());
+        // 显式 > -a（级联覆盖 + 告警）。
+        let (m, w) = policy_from_flags(Some(DenyBash), true, false, true);
+        assert_eq!(m, DenyBash);
+        assert!(w.iter().any(|x| x.contains("-a")));
+        // 显式 > --no-approve。
+        let (m, w) = policy_from_flags(Some(Interactive), false, true, false);
+        assert_eq!(m, Interactive);
+        assert!(w.iter().any(|x| x.contains("--no-approve")));
+        // -a 级联优先 --no-approve（决策 A 核心：与顺序无关）。
+        let (m, w) = policy_from_flags(None, true, true, false);
+        assert_eq!(m, AutoApprove);
+        assert!(w.iter().any(|x| x.contains("级联")));
+        // --no-approve ⇒ deny。
+        let (m, w) = policy_from_flags(None, false, true, false);
+        assert_eq!(m, DenyBash);
+        assert!(w.is_empty());
+        // -a 压过非交互默认。
+        let (m, _) = policy_from_flags(None, true, false, true);
+        assert_eq!(m, AutoApprove);
+    }
+
     #[test]
     fn tc_ac5_5_auto_approve_label_declares_flag() {
         assert!(ApprovalMode::AutoApprove.label().contains("-a"));
