@@ -89,6 +89,8 @@ pub fn run_tui(
         &soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref()),
     );
     let mut skill_count = skill_lib.skills().len();
+    // #99 T5：排队宿主（容量 16，红线 Q3；满 ⇒ 拒绝 fail-loud；回 idle 后自动出队）。
+    let mut run_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     fn make_ctx<'a>(
         m: &'a StateMachine,
         sb: &'a StreamBuffer,
@@ -200,7 +202,16 @@ pub fn run_tui(
                     continue; // 审批态：仅 y/a/n 作答
                 }
                 if running.is_some() {
-                    continue; // 运行中不接受新提交（queued 属 M1b）
+                    // #99 T5：运行中输入入队（AC-1；容量 16，满 ⇒ 拒绝 fail-loud）。
+                    if run_queue.len() >= 16 {
+                        sb.push("队列已满（16），该输入被拒绝\n");
+                    } else {
+                        run_queue.push_back(std::mem::take(&mut line));
+                        let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Queued {
+                            position: run_queue.len(),
+                        });
+                    }
+                    continue;
                 }
                 let parsed = match soxbot_shell_tui::input::apply_key(&mut line, Key::Enter) {
                     soxbot_shell_tui::input::EditOutcome::Submitted(p) => p,
@@ -311,6 +322,31 @@ pub fn run_tui(
         {
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
             pending_ack = None;
+            // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
+            if let Some(next) = run_queue.pop_front() {
+                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let cancel_thread = Arc::clone(&cancel);
+                let tx = ev_tx.clone();
+                let outcome_t = outcome_tx.clone();
+                let _config = Arc::clone(&config);
+                let _paths = Arc::clone(&paths);
+                let _workspace = Arc::clone(&workspace);
+                let runner = Arc::clone(&runner);
+                let on_ask = on_ask.clone();
+                let handle = std::thread::spawn(move || {
+                    let mut on_event = |ev: &RunEvent| {
+                        let _ = tx.send(ev.clone());
+                    };
+                    let r = runner(&next, false, &cancel_thread, &mut on_event, on_ask);
+                    let _ = outcome_t.send(match r {
+                        Ok(o) => Some(o.contract),
+                        Err(e) => Some(format!("Run 前置失败：{e}")),
+                    });
+                });
+                running = Some((cancel, handle));
+                awaiting_contract = true;
+            }
         }
         let ctx = make_ctx(
             &m,

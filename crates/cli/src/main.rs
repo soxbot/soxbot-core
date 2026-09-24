@@ -6,8 +6,8 @@
 //! Runtime）；`--version` 打印占位值。
 
 use soxbot_cli::{
-    BootstrapAction, Command, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args, run_init,
-    tui_bootstrap, version_line,
+    parse_args, run_init, tui_bootstrap, version_line, BootstrapAction, Command, RuntimeSub,
+    EXIT_RUNTIME_NOT_WIRED,
 };
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
@@ -240,11 +240,11 @@ fn cmd_tui() {
     let home = std::env::var("HOME").unwrap_or_default();
     let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
     // #99 T4：初始技能计数（fail-loud 语义在 /reload 报告；此处仅取计数）。
-    let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(
-        paths.root(),
-        workspace.as_ref(),
-    );
-    let skill_count = soxbot_core::prompt::discover_skills(&skill_roots).skills.len();
+    let skill_roots =
+        soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref());
+    let skill_count = soxbot_core::prompt::discover_skills(&skill_roots)
+        .skills
+        .len();
     let info = soxbot_cli::tui_session::TuiInfo {
         cwd: cwd_disp,
         provider_model: format!("{}/{}", config.default_provider, config.default_model),
