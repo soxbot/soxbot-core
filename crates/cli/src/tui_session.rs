@@ -581,6 +581,129 @@ mod tests {
         // Esc 级联的帧断言受时序影响——确定性面：runner 收到 cancel（内部 assert）+ 正常退出。
     }
 
+    /// TC-A1-1（T5）：运行中输入入队 → 上一任务结束后自动出队（保留原顺序）。
+    #[test]
+    fn queued_input_auto_dequeues_in_order() {
+        let mut backend = MockBackend::new(
+            text_keys("你好")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("第二"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
+            Some(Arc::new(|_cmd: &str| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            }));
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _auto, _cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            if goal == "你好" {
+                // 让 UI 有时间收第二批输入并入队（时序教训：事件间停顿）。
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                ok: true,
+                contract: format!(
+                    "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
+                ),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths, workspace, info, runner, on_ask, &ask_rx, &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert_eq!(
+            goals.lock().unwrap().as_slice(),
+            ["你好", "第二"],
+            "出队保持原顺序，两个任务都被执行"
+        );
+        // 排队提示在第一轮运行期间入帧（第二轮输入先于其结束到达）。
+        assert!(
+            backend.frames_contain("排队中"),
+            "运行中输入应显示排队行（AC-1）"
+        );
+        assert!(
+            backend.frames_contain("完成[第二]"),
+            "出队任务的交付契约应入流（AC-1）"
+        );
+    }
+
+    /// TC-A1-2（T5）：运行中 Esc 取消 ⇒ 队列保留，回 idle 后自动出队执行。
+    #[test]
+    fn esc_preserves_queue_and_dequeues_after_cancel() {
+        let mut backend = MockBackend::new(
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter, Key::Esc])
+                .chain(text_keys("你好"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
+            Some(Arc::new(|_cmd: &str| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            }));
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _auto, cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            if goal == "任务" {
+                // 有界等待取消（#94 时序教训：禁无限阻塞）。
+                for _ in 0..500 {
+                    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                on_event(&RunEvent::Finished(
+                    soxbot_core::agent::RunOutcome::Cancelled,
+                ));
+                return Ok(RunOnceOutcome {
+                    ok: false,
+                    contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
+                });
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                ok: true,
+                contract: format!(
+                    "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
+                ),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths, workspace, info, runner, on_ask, &ask_rx, &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert_eq!(
+            goals.lock().unwrap().as_slice(),
+            ["任务", "你好"],
+            "Esc 取消不清队：回 idle 后自动出队执行（AC-1/T5 保留语义）"
+        );
+        assert!(
+            backend.frames_contain("完成[你好]"),
+            "取消后出队任务的契约应入流"
+        );
+    }
+
     /// 审批 y 路径：bash 提问 → approval 态 → y → 工具继续 → 完成。
     #[test]
     fn approval_yes_path() {
