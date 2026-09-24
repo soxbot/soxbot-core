@@ -64,6 +64,8 @@ pub struct TuiInfo {
     pub cwd: String,
     /// 渠道/模型（如 `jingyuan/glm-5.3`）。
     pub provider_model: String,
+    /// 技能计数（#99 T4：来自 skills::discover；/reload 后更新）。
+    pub skill_count: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,6 +101,7 @@ pub fn run_tui(
             current_tool,
             cwd: &info.cwd,
             provider_model: &info.provider_model,
+            skill_count: info.skill_count,
             width: size.0,
             height: size.1,
         }
@@ -405,6 +408,7 @@ mod tests {
             TuiInfo {
                 cwd: "~/soxbot".into(),
                 provider_model: "jingyuan/glm-5.3".into(),
+                skill_count: 12,
             },
         )
     }

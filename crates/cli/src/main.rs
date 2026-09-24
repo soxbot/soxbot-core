@@ -239,9 +239,16 @@ fn cmd_tui() {
     // cwd 显示（~ 缩写）与渠道/模型静态信息。
     let home = std::env::var("HOME").unwrap_or_default();
     let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
+    // #99 T4：初始技能计数（fail-loud 语义在 /reload 报告；此处仅取计数）。
+    let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(
+        paths.root(),
+        workspace.as_ref(),
+    );
+    let skill_count = soxbot_core::prompt::discover_skills(&skill_roots).skills.len();
     let info = soxbot_cli::tui_session::TuiInfo {
         cwd: cwd_disp,
         provider_model: format!("{}/{}", config.default_provider, config.default_model),
+        skill_count,
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
