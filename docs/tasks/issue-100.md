@@ -1,18 +1,24 @@
-# Issue #100 — ��M1b）
+# Issue #100 — M1b 批次 B（Run 图多节点编排 + Artifact 库 + 会话恢复 journal 重放）
 
 - 类型：feature
-- 状态：todo（S1 立案完成；待 S2 issue-reviewer 评审 → S3 业主过审 → S4 拆任务）
-- 分支：待 S4（`feat/100-<slug>`）
+- 状态：**in-progress**（S4 整改完成 · 任务已拆分 · S5 实现中）
+- 分支：`feat/100-run-graph`
 - GitHub Issue：https://github.com/soxbot/soxbot-core/issues/100
-- 设计文档：见 Issue 正文（§4）+ ADR-012 v3（M1b 行）+ cli-surface §183 + core-usage L138
-- 版本：待 S4 定
+- 设计文档：见 Issue 正文（§4，含 §4.5 传播矩阵）+ ADR-012 v6（M1b 行，D-4 措辞已同步）+ cli-surface + core-usage L138
+- 版本：随 Epic #98 收口统一抬（M1a 惯例）
 - 评级：-
 - 评分：100/100
 
 ## 任务清单
 
-| Task | 内容 | 依赖 | 状态 |
-|------|------|------|------|
-| （S4 拆分） | | | todo |
+| Task | 内容 | 依赖 | 状态 | 负责人 | 产出 |
+| ---- | ---- | ---- | ---- | ------ | ---- |
+| T1 | protocol orchestration 定形：mode 保持 string + 值域 sequential + 未知 fail-closed + conformance 更新（AC-2） | - | todo | coder | protocol crate + TC-B2-1 |
+| T2 | core Run 图结构 + 非法图校验（环/悬空 edge/重复 id/自引用，fail-closed）（AC-8） | T1 | todo | coder | 图模型 + TC-B8-1 |
+| T3 | runtime 拓扑驱动：入度调度（sequential 单飞行）+ 失败/取消传播矩阵 + 审批继承（AC-1/AC-7） | T2 | todo | coder | run.rs 扩展 + TC-B1-1/2 + TC-B7-1/2 |
+| T4 | Artifact 库：原位文件 + 库内索引（哈希/版本/missing）+ artifact:// 段值白名单（AC-3/AC-4） | T2 | todo | coder | session/artifact.rs + TC-B3-1/2 + TC-B4-1 |
+| T5 | journal 重放器 + resume：状态恢复一致 + 显式续跑闸门 + 未知事件 fail-closed + M1a 兼容（AC-5/AC-6） | T3 | todo | coder | session/resume.rs + TC-B5-1/2 + TC-B6-1 |
+| T6 | TUI 节点计数呈现（{done}/{total} render 纯逻辑）（§4.6） | T3 | todo | coder | render.rs + TC-B10-1 |
+| T7 | 门禁收口：gate all（coverage ≥95%）+ conformance + 负向套件（AC-9） | T1–T6 | todo | coder | gate all 绿 |
 
-> AC/设计/测试计划以 Issue 正文为真源；本文件在 S4 拆任务时填充完整。
+> AC/设计/测试计划以 Issue 正文为真源（S4 定稿版）；四裁定 D-1..D-4 与 F-1…F-16 清零见 Issue S4 评论（2026-09-24）。
