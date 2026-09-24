@@ -1,7 +1,7 @@
 # Issue #3 — M1a 最小可用闭环（协议 + Runtime + 会话 + 模型 + 工具 + TUI）
 
 - 类型：epic
-- 状态：in_progress（S4 门禁与任务拆分）
+- 状态：done（S8 收官：T0a–T14 全 done + #91 真环境验收全过 + #97 走查通过；2026-09 业主确认）
 - 分支：待各子 Issue 创建时确定（`feat/<子IssueID>-<slug>` / `chore/<子IssueID>-<slug>`）
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/3>
 - 里程碑：M1a · 最小可用闭环

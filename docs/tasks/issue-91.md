@@ -1,11 +1,11 @@
 # Issue #91 — Epic #3 真环境验收批次
 
-> 状态：S5 执行完成（R1/R2 真云绿；R3 真机走查待业主在场）；S3 依据 = 业主「使用 SOXAI_API_KEY」→ 后续裁定「不用 bigmodel.cn 直接用 jingyuan 的」（两轮留痕于 Issue 评论）
+> 状态：**done**（R1/R2 真云绿 + R3 业主 7 态走查确认通过 ⇒ 2026-09 收官关闭）；S3 依据 = 业主「使用 SOXAI_API_KEY」→ 后续裁定「不用 bigmodel.cn 直接用 jingyuan 的」（两轮留痕于 Issue 评论）
 
 ## 执行记录
 
 | 项 | 结果 | 证据 |
-|----|------|------|
+| ---- | ------ | ------ |
 | R2 smoke --real 第 1 跑（SOXAI_API_KEY 别名） | **fail-closed 401**（open.bigmodel.cn 拒绝：令牌过期/无效）；交付契约三项齐全 ⇒ AC-4 真云失败路径证据 | docs/tasks/evidence-issue-91/smoke-real-first-401.log |
 | 凭证裁定 | 业主：不用 bigmodel.cn，直接用 jingyuan ⇒ 网关 `gateway.jingyuan.ai/v1`（openai-completions），钥匙=`JINGYUAN_API_KEY` | Issue 评论留痕 |
 | 模板修正 1 | init.rs jingyuan：api→openai-completions、baseUrl→gateway、容量对齐 pi 实用配置；TC-AC7-1 断言演进 | `6c1424b` |
