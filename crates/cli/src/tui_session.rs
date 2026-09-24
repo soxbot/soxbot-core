@@ -90,7 +90,6 @@ pub fn run_tui(
         info: &'a TuiInfo,
         size: (usize, usize),
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
-        eprintln!("[diag] make_ctx text.len={}", sb.text().len());
         soxbot_shell_tui::render::FrameCtx {
             text: sb.text(),
             state: m.state(),
@@ -221,13 +220,7 @@ pub fn run_tui(
                             let mut on_event = |ev: &RunEvent| {
                                 let _ = tx.send(ev.clone());
                             };
-                            let r = runner(
-                                &goal,
-                                false,
-                                &cancel_thread,
-                                &mut on_event,
-                                on_ask,
-                            );
+                            let r = runner(&goal, false, &cancel_thread, &mut on_event, on_ask);
                             // 交付契约走专用 outcome 通道（#94：与 RunEvent 队列解耦）。
                             let _ = outcome_t.send(match r {
                                 Ok(o) => Some(o.contract),
@@ -273,14 +266,11 @@ pub fn run_tui(
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
         if awaiting_contract {
             let mut got = false;
-            eprintln!("[diag] pull start");
             while let Ok(Some(contract)) = outcome_rx.try_recv() {
-                eprintln!("[diag] contract pulled len={}", contract.len());
                 sb.push(&format!("\n{contract}"));
                 got = true;
             }
             let thread_done = running.as_ref().is_none_or(|(_, h)| h.is_finished());
-            eprintln!("[diag] pull end got={got} thread_done={thread_done}");
             if got || thread_done {
                 awaiting_contract = false;
                 pending_ack = Some(std::time::Instant::now());
@@ -461,8 +451,17 @@ mod tests {
                         .into(),
             })
         });
-        let exit = run_tui(&mut backend, config, paths, workspace, info,
-            runner, on_ask,&ask_rx, &ans_tx);
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+        );
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
         // 帧级断言受线程时序影响（真机行为由 PTY/走查验证）——此处只断言确定性面。
@@ -500,8 +499,17 @@ mod tests {
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
             })
         });
-        let exit = run_tui(&mut backend, config, paths, workspace, info,
-            runner, on_ask,&ask_rx, &ans_tx);
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+        );
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
         // Esc 级联的帧断言受时序影响——确定性面：runner 收到 cancel（内部 assert）+ 正常退出。
@@ -553,8 +561,17 @@ mod tests {
                         .into(),
             })
         });
-        let exit = run_tui(&mut backend, config, paths, workspace, info,
-            runner, on_ask,&ask_rx, &ans_tx);
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+        );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("等待审批"), "approval 态应出现");
         assert!(
@@ -588,8 +605,17 @@ mod tests {
                 contract: String::new(),
             })
         });
-        let exit = run_tui(&mut backend, config, paths, workspace, info,
-            runner, on_ask,&ask_rx, &ans_tx);
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+        );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
             !invoked.load(std::sync::atomic::Ordering::SeqCst),
