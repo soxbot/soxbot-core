@@ -6,8 +6,8 @@
 //! Runtime）；`--version` 打印占位值。
 
 use soxbot_cli::{
-    parse_args, run_init, tui_bootstrap, version_line, BootstrapAction, Command, RuntimeSub,
-    EXIT_RUNTIME_NOT_WIRED,
+    BootstrapAction, Command, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args, run_init,
+    tui_bootstrap, version_line,
 };
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;

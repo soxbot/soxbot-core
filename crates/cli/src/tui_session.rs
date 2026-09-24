@@ -259,7 +259,13 @@ pub fn run_tui(
                             let mut on_event = |ev: &RunEvent| {
                                 let _ = tx.send(ev.clone());
                             };
-                            let r = runner(&goal, soxbot_runtime::ApprovalPolicy::Ask, &cancel_thread, &mut on_event, on_ask);
+                            let r = runner(
+                                &goal,
+                                soxbot_runtime::ApprovalPolicy::Ask,
+                                &cancel_thread,
+                                &mut on_event,
+                                on_ask,
+                            );
                             // 交付契约走专用 outcome 通道（#94：与 RunEvent 队列解耦）。
                             let _ = outcome_t.send(match r {
                                 Ok(o) => Some(o.contract),
@@ -338,7 +344,13 @@ pub fn run_tui(
                     let mut on_event = |ev: &RunEvent| {
                         let _ = tx.send(ev.clone());
                     };
-                    let r = runner(&next, soxbot_runtime::ApprovalPolicy::Ask, &cancel_thread, &mut on_event, on_ask);
+                    let r = runner(
+                        &next,
+                        soxbot_runtime::ApprovalPolicy::Ask,
+                        &cancel_thread,
+                        &mut on_event,
+                        on_ask,
+                    );
                     let _ = outcome_t.send(match r {
                         Ok(o) => Some(o.contract),
                         Err(e) => Some(format!("Run 前置失败：{e}")),
@@ -620,7 +632,15 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths, workspace, info, runner, on_ask, &ask_rx, &ans_tx,
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -690,7 +710,15 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths, workspace, info, runner, on_ask, &ask_rx, &ans_tx,
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(

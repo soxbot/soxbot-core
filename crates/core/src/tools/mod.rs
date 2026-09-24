@@ -19,6 +19,7 @@
 pub const NAME: &str = "tools";
 
 pub mod approval;
+pub mod bash_assess;
 pub mod bash_tool;
 pub mod error;
 pub mod fs_tools;

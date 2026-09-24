@@ -283,7 +283,6 @@ mod tests {
         assert_eq!(format_k(0), "0");
     }
 
-
     /// StreamBuffer：增量累积 + 尾部跟随（CJK 不劈字）。
     #[test]
     fn stream_buffer_tail_follows_and_keeps_cjk_chars() {

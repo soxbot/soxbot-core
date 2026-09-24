@@ -20,7 +20,10 @@ pub enum Command {
     /// `--init`：生成配置（幂等）。
     Init,
     /// `-p "<goal>"` [-a] [--no-approve] [--approval-policy <v>]：非交互执行。
-    RunPrint { goal: String, policy: ApprovalPolicy },
+    RunPrint {
+        goal: String,
+        policy: ApprovalPolicy,
+    },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
     /// 默认（无参）：启动 TUI（自动拉起 Runtime）。
@@ -61,7 +64,10 @@ impl std::fmt::Display for ArgsError {
                 "未知 runtime 子命令：{s}——可用：start | status | stop | restart | logs"
             ),
             ArgsError::MissingPolicyValue => {
-                write!(f, "--approval-policy 缺值——可用：auto|ask|deny|deny-readonly")
+                write!(
+                    f,
+                    "--approval-policy 缺值——可用：auto|ask|deny|deny-readonly"
+                )
             }
             ArgsError::UnknownPolicyValue(v) => write!(
                 f,

@@ -1,0 +1,323 @@
+//! bash 命令读写/越界评估（#99-T3，Issue §4.2 判定规则表）。
+//!
+//! **定位**：检测层而非沙箱层（红线 F9：bash 审批是唯一闸门，检测为其提供
+//! 判据）。`deny-readonly` 策略据此放行只读、拒绝写类；`auto` 据此对越界写
+//! 提示并留痕（AC-8）。
+//!
+//! **fail-closed 口径**（Issue §4.2 决策 A-5）：未知/无法解析的命令一律按写类
+//! 处理；`out_of_scope` 仅在 `write_class` 之上判定（读类不受越界影响——F9：
+//! bash 读不做路径沙箱约束）。
+//!
+//! **接受面**：负向 TC 锁定下表向量；表外向量不承诺（登记于 Issue §4.5）。
+//!   写类：重定向 `>`/`>>`（fd 复制 `N>&M` 除外）、`tee`、写类命令位、
+//!         `sed -i`、`git` 写子命令、未知命令、无法解析（引号不平衡）。
+//!   越界：写目标绝对路径 / `..` 段 / `~` / `$VAR` 展开 / `$()`·反引号子壳 /
+//!         `cd` 到界外后接写类。
+
+use std::path::Path;
+
+/// bash 命令评估结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BashAssessment {
+    /// 写类（含未知/无法解析的 fail-closed 兜底）。
+    pub write_class: bool,
+    /// 越界写（工作目录外写目标；仅在 `write_class` 之上判定）。
+    pub out_of_scope: bool,
+}
+
+/// 已知只读命令（命令位白名单——不在表内一律按写类，fail-closed）。
+const READ_COMMANDS: &[&str] = &[
+    "ls", "cat", "grep", "find", "head", "tail", "wc", "diff", "sort", "uniq", "which", "file",
+    "stat", "du", "df", "ps", "env", "date", "pwd", "whoami", "id", "uname", "hostname", "jq",
+    "awk", "cut", "tr", "bc", "true", "false", "test", "echo", "printf", "sleep", "basename",
+    "dirname", "realpath", "readlink", "less", "more", "tree", "rg", "fd", "xxd", "od", "md5",
+    "shasum", "sha256sum", "md5sum",
+];
+
+/// `git` 只读子命令；其余子命令按写类（fail-closed）。
+const GIT_READ_SUBS: &[&str] = &[
+    "status", "log", "diff", "show", "branch", "remote", "rev-parse", "blame", "describe",
+    "ls-files", "shortlog", "tag", "config --get", "help",
+];
+
+/// 写类命令（命中即写类；与白名单互补）。
+const WRITE_COMMANDS: &[&str] = &[
+    "rm", "rmdir", "mv", "cp", "install", "mkdir", "touch", "chmod", "chown", "chgrp", "ln", "dd",
+    "truncate", "shred", "mkfs", "rsync", "scp", "tee", "brew", "cargo", "npm", "pip", "git",
+];
+
+/// 评估一条 bash 命令（纯字符串分析；workspace 无关）。
+#[must_use]
+pub fn assess_bash(command: &str) -> BashAssessment {
+    let trimmed = command.trim();
+    // fail-closed：空 / 引号不平衡 / 无法解析 ⇒ 写类。
+    if trimmed.is_empty()
+        || !trimmed.matches('\'').count().is_multiple_of(2)
+        || !trimmed.matches('"').count().is_multiple_of(2)
+    {
+        return BashAssessment {
+            write_class: true,
+            out_of_scope: false,
+        };
+    }
+    let mut write_class = false;
+    let mut out_of_scope = false;
+    let mut cd_out = false;
+    // 按 shell 分隔符切段；每段首词 = 命令位。
+    for segment in split_segments(trimmed) {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        let head = tokens[0].trim_start_matches('(').trim_end_matches(';');
+        // 重定向扫描（fd 复制 `N>&M` 除外）。
+        if has_file_redirect(seg) {
+            write_class = true;
+            if redirect_target_out_of_scope(seg) {
+                out_of_scope = true;
+            }
+        }
+        // 命令位分类（fail-closed：白名单外 ⇒ 写类）。
+        let is_write_cmd = if head == "git" {
+            !tokens
+                .get(1)
+                .is_some_and(|sub| GIT_READ_SUBS.contains(sub))
+        } else if head == "sed" {
+            tokens.iter().any(|t| *t == "-i" || t.starts_with("--in-place"))
+        } else if READ_COMMANDS.contains(&head) {
+            false
+        } else {
+            // WRITE_COMMANDS 或未知命令 ⇒ 写类（fail-closed 白名单口径）。
+            true
+        };
+        if is_write_cmd {
+            write_class = true;
+            // 写目标越界检查：写类命令的首个非旗标参数。
+            if head == "tee" || (WRITE_COMMANDS.contains(&head) && head != "git") || head == "sed"
+            {
+                for t in tokens.iter().skip(1) {
+                    if t.starts_with('-') {
+                        continue;
+                    }
+                    if scope_is_outside(t) {
+                        out_of_scope = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if head == "tee" {
+            write_class = true;
+        }
+        // `cd` 出界标记（后续段的写类按越界计）。
+        if head == "cd"
+            && let Some(dest) = tokens.get(1)
+                && scope_is_outside(dest) {
+                    cd_out = true;
+                }
+        // 子壳（`$(` 或反引号）：写类命令带子壳 ⇒ 越界（展开不可静态判定）。
+        if write_class && (seg.contains("$(") || seg.contains('`')) {
+            out_of_scope = true;
+        }
+        // 未展开 `$VAR` 出现在写类命令参数位 ⇒ 越界（路径不可静态判定）。
+        if write_class
+            && tokens
+                .iter()
+                .skip(1)
+                .any(|t| t.starts_with('$') && !is_fd_dup(t))
+        {
+            out_of_scope = true;
+        }
+        let _ = head; // head 已消费
+    }
+    if write_class && cd_out {
+        out_of_scope = true;
+    }
+    BashAssessment {
+        write_class,
+        out_of_scope,
+    }
+}
+
+/// 按 `;` `&&` `||` `|` 切段（引号内的分隔符不切——粗粒度，接受面已登记）。
+fn split_segments(cmd: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let bytes = cmd.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+            }
+            b';' | b'|' | b'&' => {
+                // `&&`/`||` 整体消费。
+                if i + 1 < bytes.len() && bytes[i + 1] == bytes[i] {
+                    segments.push(&cmd[start..i]);
+                    i += 2;
+                    start = i;
+                } else if bytes[i] == b';' || bytes[i] == b'|' {
+                    segments.push(&cmd[start..i]);
+                    i += 1;
+                    start = i;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    segments.push(&cmd[start..]);
+    segments
+}
+
+/// 纯 fd 复制（`2>&1`、`&>2` 形态）不算文件重定向。
+fn is_fd_dup(token: &str) -> bool {
+    let t = token.strip_prefix('&').unwrap_or(token);
+    if let Some(pos) = t.find('>') {
+        let (l, r) = (&t[..pos], &t[pos + 1..]);
+        let r = r.strip_prefix('&').unwrap_or(r);
+        !l.is_empty()
+            && l.bytes().all(|c| c.is_ascii_digit())
+            && !r.is_empty()
+            && r.bytes().all(|c| c.is_ascii_digit())
+    } else {
+        false
+    }
+}
+
+/// 段内存在文件重定向（`>`/`>>`，fd 复制除外）。
+fn has_file_redirect(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+            }
+            b'>' => {
+                // fd 复制（`N>&M` / `>&M`）不算文件重定向；其余 `>` ⇒ 文件重定向。
+                let next_amp = i + 1 < bytes.len() && bytes[i + 1] == b'&';
+                if !next_amp {
+                    return true;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// 重定向目标是否越界（`>` 后同 token 余部或下一 token）。
+fn redirect_target_out_of_scope(segment: &str) -> bool {
+    for token in segment.split_whitespace() {
+        if is_fd_dup(token) {
+            continue;
+        }
+        if let Some(pos) = token.find('>') {
+            let target = token[pos + 1..]
+                .trim_start_matches('>')
+                .trim_start_matches('&');
+            if !target.is_empty() {
+                return scope_is_outside(target);
+            }
+        }
+    }
+    // 目标独立成 token：找 `>` token 的下一个。
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    for (i, token) in tokens.iter().enumerate() {
+        if (*token == ">" || *token == ">>")
+            && let Some(next) = tokens.get(i + 1)
+        {
+            return scope_is_outside(next);
+        }
+    }
+    false
+}
+
+/// 目标是否越界（绝对路径 / `..` / `~` / `$VAR`）。
+fn scope_is_outside(target: &str) -> bool {
+    let t = target.trim_matches(|c| c == '"' || c == '\'');
+    t.starts_with('/') || t.starts_with('~') || t.starts_with('$') || t.split('/').any(|p| p == "..")
+}
+
+/// 工作目录越界判定（保留 PathSandbox 语义锚点；当前为字符串分析口径）。
+#[must_use]
+pub fn is_outside_workspace(target: &str, workspace: &Path) -> bool {
+    let _ = workspace; // 字符串口径不依赖 workspace 实路径（T3 判定表登记）
+    scope_is_outside(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TC-A5-1（T3）：只读对照——读类放行、写类命中。
+    #[test]
+    fn tc_a5_1_read_vs_write_cells() {
+        // 只读：白名单命令。
+        for cmd in ["ls", "cat foo.txt", "grep -r pattern .", "git status", "cat /etc/hostname"] {
+            let a = assess_bash(cmd);
+            assert!(!a.write_class, "{cmd} 应为只读：{a:?}");
+            assert!(!a.out_of_scope, "{cmd} 不应标越界：{a:?}");
+        }
+        // 写类：重定向 / tee / 写命令 / git 写子命令 / sed -i。
+        for cmd in [
+            "echo hi > out.txt",
+            "echo hi >> out.txt",
+            "tee f.txt",
+            "rm -rf build",
+            "touch a b",
+            "mkdir -p x/y",
+            "git commit -m x",
+            "git push",
+            "sed -i s/a/b f.txt",
+        ] {
+            let a = assess_bash(cmd);
+            assert!(a.write_class, "{cmd} 应为写类：{a:?}");
+        }
+        // fd 复制不算文件重定向：`cmd 2>&1` 仍按命令本体分类。
+        let a = assess_bash("ls 2>&1");
+        assert!(!a.write_class, "ls 2>&1 应为只读：{a:?}");
+    }
+
+    /// TC-A5-2（T3）：未知命令按写类（fail-closed）；越界向量逐格。
+    #[test]
+    fn tc_a5_2_fail_closed_and_out_of_scope() {
+        // 未知命令 ⇒ 写类（fail-closed）。
+        assert!(assess_bash("someunknownutil --flag").write_class);
+        // 无法解析（引号不平衡）⇒ 写类。
+        assert!(assess_bash("echo \"unclosed").write_class);
+        // 越界：绝对路径 / .. / ~ / $VAR / $() 子壳 / cd 出界后写。
+        for cmd in [
+            "echo hi > /etc/hosts",
+            "echo hi > ../x.txt",
+            "echo hi > ~/x.txt",
+            "echo hi > $HOME/x.txt",
+            "rm -rf /tmp/x",
+            "cp a /etc/hosts",
+            "cd /tmp && touch x",
+            "tee $(pwd)/f.txt",
+        ] {
+            let a = assess_bash(cmd);
+            assert!(a.write_class, "{cmd} 应为写类：{a:?}");
+            assert!(a.out_of_scope, "{cmd} 应标越界：{a:?}");
+        }
+        // 界内写：写类但非越界。
+        let a = assess_bash("rm -rf build");
+        assert!(a.write_class && !a.out_of_scope, "界内写：{a:?}");
+        // 读类带绝对路径：只读放行（F9：bash 读不受沙箱约束）。
+        let a = assess_bash("cat /etc/hostname");
+        assert!(!a.write_class && !a.out_of_scope);
+    }
+}
