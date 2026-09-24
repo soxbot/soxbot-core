@@ -9,6 +9,7 @@
 pub mod config;
 pub mod dispatch;
 pub mod error;
+pub mod graph;
 pub mod lifecycle;
 pub mod lock;
 pub mod logging;
@@ -16,6 +17,7 @@ pub mod paths;
 pub mod queue;
 /// `-p` 单次 Run 组合层（T10）：config→models→沙箱→审批→循环→交付契约。
 pub mod run;
+pub use graph::{GraphError, RunGraph};
 pub use run::ApprovalPolicy;
 pub mod server;
 
