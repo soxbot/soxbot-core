@@ -74,6 +74,26 @@ pub fn resolve_error_code(code: Option<i32>) -> v1::ErrorCode {
     }
 }
 
+/// M1b 编排模式值域（#100 D-2 业主裁定）：**仅 `sequential`**；`parallel` → M4（ADR-014 不动）。
+pub const ORCHESTRATION_MODE_SEQUENTIAL: &str = "sequential";
+
+/// 校验编排模式（**fail-closed**，#100 AC-2）：值域外（含空串）一律拒绝。
+///
+/// `orchestration` 字段整体未设置（`None`）= M1a 单节点默认 ⇒ 由调用方放行，
+/// 本函数只裁决**已设置**的 `mode` 字符串。
+///
+/// # Errors
+/// 值域外返回含合法值域说明的错误（调用方转为 `UNSUPPORTED`/Run 失败，不得静默降级）。
+pub fn parse_orchestration_mode(mode: &str) -> Result<(), String> {
+    if mode == ORCHESTRATION_MODE_SEQUENTIAL {
+        Ok(())
+    } else {
+        Err(format!(
+            "未知编排模式 {mode:?}（M1b 值域：sequential；parallel → M4，ADR-014）"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
