@@ -1,7 +1,7 @@
 # Issue #100 — M1b 批次 B（Run 图多节点编排 + Artifact 库 + 会话恢复 journal 重放）
 
 - 类型：feature
-- 状态：**in-progress**（S4 整改完成 · 任务已拆分 · S5 实现中）
+- 状态：**done**（PR #103 合并 caebc0c · S6 A− 91/100 · S7 PASS）
 - 分支：`feat/100-run-graph`
 - GitHub Issue：https://github.com/soxbot/soxbot-core/issues/100
 - 设计文档：见 Issue 正文（§4，含 §4.5 传播矩阵）+ ADR-012 v6（M1b 行，D-4 措辞已同步）+ cli-surface + core-usage L138
