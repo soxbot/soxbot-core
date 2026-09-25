@@ -427,6 +427,9 @@ fn run_graph_impl(
         .map(|n| n.id.clone())
         .collect();
     let mut terminal = RunOutcome::Succeeded;
+    let total = graph.len();
+    let done_init = kept.len(); // 续跑复用节点计入已完成（T6 计数口径）
+    let mut done = done_init;
     // 事件纪律：节点级 AgentLoop 的 Finished 不外透；图级 Finished 恰一次（收尾）。
     let mut node_events = |e: &RunEvent| {
         if !matches!(e, RunEvent::Finished(_)) {
@@ -447,7 +450,11 @@ fn run_graph_impl(
             terminal = RunOutcome::Failed(format!("节点 {id} 不在图内（内部不变量破坏）"));
             break;
         };
-        node_events(&RunEvent::NodeStarted { node_id: id.clone() });
+        node_events(&RunEvent::NodeStarted {
+            node_id: id.clone(),
+            done,
+            total,
+        });
         // 有效目标：树父契约前缀 + 自身 goal（AC-1 子结果回填父上下文）。
         let mut effective = node.goal.clone();
         if let Some(parent) = graph.parent(&id)
@@ -468,9 +475,14 @@ fn run_graph_impl(
         );
         let ok = outcome.ok;
         results.insert(id.clone(), outcome.contract);
+        if ok {
+            done += 1;
+        }
         node_events(&RunEvent::NodeFinished {
             node_id: id.clone(),
             ok,
+            done,
+            total,
         });
         if ok {
             statuses.insert(id.clone(), NodeAccounting::Succeeded);

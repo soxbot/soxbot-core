@@ -155,6 +155,7 @@ mod tests {
             usage: Some((110_000, 128_000)),
             current_tool: None,
             skill_count: 0,
+            nodes_progress: None,
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
             width: 80,

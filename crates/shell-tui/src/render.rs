@@ -99,6 +99,8 @@ pub struct FrameCtx<'a> {
     pub current_tool: Option<&'a str>,
     /// 已装载技能数（`/reload` 计数联动，TC-A6-2；M1b 起数据化，替代 M1a 静态文案）。
     pub skill_count: usize,
+    /// 节点进度（#100-T6；None = 无编排/单节点，不显示计数段）。
+    pub nodes_progress: Option<(usize, usize)>,
     /// 工作目录（~ 缩写后）。
     pub cwd: &'a str,
     /// 渠道/模型（如 `jingyuan/glm-5.3`）。
@@ -162,8 +164,12 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         .current_tool
         .map(|t| format!("⚙ 工具: {t}"))
         .unwrap_or_else(|| "⚙ 工具: 待命".into());
+    let nodes_seg = match ctx.nodes_progress {
+        Some((done, total)) => format!("  · nodes {done}/{total}"),
+        None => String::new(),
+    };
     lines.push(pad_to_width(
-        &format!("{tool}  · skill: {}", ctx.skill_count),
+        &format!("{tool}  · skill: {}{nodes_seg}", ctx.skill_count),
         width.saturating_sub(1),
     ));
     lines.push(pad_to_width(
@@ -319,11 +325,24 @@ mod frame_tests {
             usage: Some((291, 1000)),
             current_tool: None,
             skill_count: 0,
+            nodes_progress: None,
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
             width,
             height,
         }
+    }
+
+    /// TC-B10-1（#100 §4.6）：节点计数行——Some 显示 nodes {done}/{total}；None 不显示。
+    #[test]
+    fn tc_b10_1_nodes_progress_line() {
+        let mut c = ctx("流", 80, 24);
+        c.nodes_progress = Some((2, 4));
+        let f = build_frame(&c);
+        assert!(f.contains("nodes 2/4"), "计数段缺失：{f}");
+        // None（单节点/M1a 形态）⇒ 无计数段。
+        let f2 = build_frame(&ctx("流", 80, 24));
+        assert!(!f2.contains("nodes "), "无编排不得显示计数段：{f2}");
     }
 
     /// #97 AC-1：横线/输入/横线/三状态行恒在底部（不随流式出屏），行数恒等于 height。

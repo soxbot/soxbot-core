@@ -106,6 +106,7 @@ pub fn run_tui(
             line,
             queued: m.queued_notice,
             usage: m.usage,
+            nodes_progress: m.node_progress,
             current_tool,
             cwd: &info.cwd,
             provider_model: &info.provider_model,

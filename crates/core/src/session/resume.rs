@@ -82,7 +82,10 @@ impl fmt::Display for ResumeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownEvent { kind, seq } => {
-                write!(f, "journal 含未知事件 kind={kind:?}（seq={seq}）——fail-closed 拒绝重放（F-7）；前向兼容走 migrate")
+                write!(
+                    f,
+                    "journal 含未知事件 kind={kind:?}（seq={seq}）——fail-closed 拒绝重放（F-7）；前向兼容走 migrate"
+                )
             }
             Self::BadPayload { kind, seq, detail } => {
                 write!(f, "事件 {kind:?}（seq={seq}）负载残缺：{detail}")
@@ -155,10 +158,7 @@ pub fn replay(events: &[EventRecord]) -> Result<ResumeState, ResumeError> {
                     .get("goal_hash")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned);
-                let status = ev
-                    .payload
-                    .get("status")
-                    .and_then(serde_json::Value::as_str);
+                let status = ev.payload.get("status").and_then(serde_json::Value::as_str);
                 // 相位判定：ok ⇒ Succeeded；否则按 status 细分（缺省 Failed）。
                 // skipped 节点无 Started 先驱亦合法（跳过语义）。
                 let phase = if ok {
@@ -261,7 +261,10 @@ mod tests {
         );
         // 错误信息含 kind 与 seq（用户可定位）。
         let err = replay(&events).expect_err("必败").to_string();
-        assert!(err.contains("agent.spawned.v9") && err.contains("2"), "{err}");
+        assert!(
+            err.contains("agent.spawned.v9") && err.contains("2"),
+            "{err}"
+        );
         // 空流 = M1a 形态空快照（合法）。
         assert_eq!(replay(&[]).expect("空流合法").mode, ReplayMode::SingleNode);
     }
@@ -314,7 +317,10 @@ mod tests {
         assert!(idempotent_reuse(&same, "有效目标"));
         assert!(!idempotent_reuse(&same, "漂移目标"));
         assert!(!idempotent_reuse(
-            &NodeReplay { goal_hash: None, ..same.clone() },
+            &NodeReplay {
+                goal_hash: None,
+                ..same.clone()
+            },
             "有效目标"
         ));
         // 负载残缺 ⇒ fail-closed。

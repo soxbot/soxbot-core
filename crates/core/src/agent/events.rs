@@ -26,10 +26,19 @@ pub enum RunEvent {
     ToolFinished { name: String, ok: bool },
     /// 用量上报（AC-12 数据源；used 为累计估算）。
     Usage { used: u64, limit: u64 },
-    /// 节点开始执行（#100-T3 拓扑驱动；多节点编排）。
-    NodeStarted { node_id: String },
+    /// 节点开始执行（#100-T3 拓扑驱动；多节点编排）。done/total 供 TUI 计数（T6）。
+    NodeStarted {
+        node_id: String,
+        done: usize,
+        total: usize,
+    },
     /// 节点执行结束（ok=false ⇒ 失败或被传播跳过；无 NodeStarted 的 NodeFinished = 跳过语义）。
-    NodeFinished { node_id: String, ok: bool },
+    NodeFinished {
+        node_id: String,
+        ok: bool,
+        done: usize,
+        total: usize,
+    },
     /// Run 结束（每次 Run 恰好一次）。
     Finished(RunOutcome),
 }

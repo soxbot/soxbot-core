@@ -43,15 +43,50 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         RunEvent::RoundStarted(_) | RunEvent::ReasoningDelta(_) | RunEvent::ToolFinished { .. } => {
             UiAction::Ignored
         }
-        // #100-T3：节点生命周期事件——T6 接状态栏节点计数（{done}/{total}）时改翻译；
-        // 当前 M1b T3 面不迁移 7 态，显式 Ignored（不静默丢帧：仍过路由层）。
-        RunEvent::NodeStarted { .. } | RunEvent::NodeFinished { .. } => UiAction::Ignored,
+        // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
+        RunEvent::NodeStarted { done, total, .. } | RunEvent::NodeFinished { done, total, .. } => {
+            UiAction::Transition(TuiEvent::NodeProgress {
+                done: *done,
+                total: *total,
+            })
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TC-B10-1（#100-T6）：节点事件 ⇒ NodeProgress 迁移（不迁移 7 态——旁路信息）。
+    #[test]
+    fn node_events_translate_to_progress() {
+        let st = TuiState::Thinking;
+        let a = translate_run_event(
+            &RunEvent::NodeFinished {
+                node_id: "b".into(),
+                ok: true,
+                done: 2,
+                total: 4,
+            },
+            &st,
+        );
+        assert_eq!(
+            a,
+            UiAction::Transition(TuiEvent::NodeProgress { done: 2, total: 4 })
+        );
+        let a2 = translate_run_event(
+            &RunEvent::NodeStarted {
+                node_id: "c".into(),
+                done: 2,
+                total: 4,
+            },
+            &st,
+        );
+        assert_eq!(
+            a2,
+            UiAction::Transition(TuiEvent::NodeProgress { done: 2, total: 4 })
+        );
+    }
 
     /// 文本增量：tool 态先产生产出迁移再入流（两动作按序）。
     #[test]
