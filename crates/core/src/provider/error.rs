@@ -11,6 +11,8 @@ pub enum ProviderError {
     CredentialRefused { path: PathBuf, detail: String },
     /// `$ENV` 引用的变量不存在。
     EnvVarMissing { var: String, provider: String },
+    /// keychain 存储不可用（#101-T3 fail-loud：锁定/权限/IO——不静默降级）。
+    Keychain { detail: String },
     /// 阻断性能力校验失败（maxTokens / contextWindow 超限；不静默截断）。
     Capability { model: String, detail: String },
     /// 连接/传输失败。
@@ -40,6 +42,9 @@ impl std::fmt::Display for ProviderError {
                 f,
                 "环境变量 {var} 未设置（provider「{provider}」的 apiKey 引用它）——请先 export 或改用其他 provider"
             ),
+            ProviderError::Keychain { detail } => {
+                write!(f, "keychain 不可用（fail-loud）：{detail}")
+            }
             ProviderError::Capability { model, detail } => {
                 write!(f, "能力校验不通过（模型「{model}」）：{detail}")
             }

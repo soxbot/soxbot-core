@@ -10,6 +10,7 @@ pub mod capability;
 pub mod client;
 pub mod config;
 pub mod error;
+pub mod keychain;
 
 pub use capability::{Plan, RequestNeed, estimate_tokens, plan_request};
 pub use client::{

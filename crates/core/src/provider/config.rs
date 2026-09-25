@@ -190,11 +190,24 @@ impl ModelsConfig {
     }
 
     /// 选择 provider+model 并解析凭据（立案裁定 #7：env 闭包注入，测试零竞态）。
+    /// M1a 原签名（无 keychain——行为零变化；C-1 回退链仅在有 store 时启用）。
     pub fn select(
         &self,
         provider: &str,
         model: &str,
         env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<SelectedModel, ProviderError> {
+        self.select_with_store(provider, model, env, None)
+    }
+
+    /// #101-T3（C-1）：`$NAME` 解析顺序 **ENV > keychain**（同名回退，M1a 语义不回退）。
+    /// keychain **不可用 fail-loud**（Err 向上）；条目缺失视为回退链末位。
+    pub fn select_with_store(
+        &self,
+        provider: &str,
+        model: &str,
+        env: &dyn Fn(&str) -> Option<String>,
+        store: Option<&dyn crate::provider::keychain::CredentialStore>,
     ) -> Result<SelectedModel, ProviderError> {
         let p = self
             .providers
@@ -220,17 +233,30 @@ impl ModelsConfig {
             None => None,
             Some(r) => {
                 let var = r.trim_start_matches('$');
-                let v = env(var).ok_or_else(|| ProviderError::EnvVarMissing {
+                // C-1：ENV 非空命中即用（M1a 语义）；空值/缺失 ⇒ keychain 回退（有 store 时）。
+                let from_env = env(var).filter(|v| !v.is_empty());
+                let resolved = match from_env {
+                    Some(v) => Some(v),
+                    None => match store {
+                        None => None,
+                        Some(kc) => {
+                            match kc.get(crate::provider::keychain::SERVICE_DEFAULT, var) {
+                                Ok(found) => found,
+                                Err(e) => {
+                                    return Err(ProviderError::Keychain {
+                                        detail: format!(
+                                            "读取 {var}（provider {provider}）：{e}"
+                                        ),
+                                    })
+                                }
+                            }
+                        }
+                    },
+                };
+                Some(resolved.ok_or_else(|| ProviderError::EnvVarMissing {
                     var: var.to_string(),
                     provider: provider.to_string(),
-                })?;
-                if v.is_empty() {
-                    return Err(ProviderError::EnvVarMissing {
-                        var: var.to_string(),
-                        provider: provider.to_string(),
-                    });
-                }
-                Some(v)
+                })?)
             }
         };
         Ok(SelectedModel {
@@ -264,6 +290,55 @@ pub fn default_models_path(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::keychain::{
+        CredentialStore, KeychainError, MemoryKeychain, SERVICE_DEFAULT,
+    };
+
+    /// TC-C2-2（#101 AC-2/C-1）：ENV > keychain 优先级 + fail-loud + M1a 零变化。
+    #[test]
+    fn tc_c2_2_env_over_keychain_priority() {
+        let cfg = parse_ok(VALID);
+        let kc = MemoryKeychain::new();
+        kc.set(SERVICE_DEFAULT, "JINGYUAN_KEY", "kc-secret").unwrap();
+        // a) ENV 命中 ⇒ keychain 不可见（C-1 优先级）。
+        let env = env_of(&[("JINGYUAN_KEY", "env-secret")]);
+        let sel = cfg
+            .select_with_store("jingyuan", "glm-5.3", &env, Some(&kc))
+            .expect("ENV 命中");
+        assert_eq!(sel.api_key.as_deref(), Some("env-secret"));
+        // b) ENV 缺 ⇒ keychain 回退。
+        let env_empty = env_of(&[]);
+        let sel2 = cfg
+            .select_with_store("jingyuan", "glm-5.3", &env_empty, Some(&kc))
+            .expect("keychain 回退");
+        assert_eq!(sel2.api_key.as_deref(), Some("kc-secret"));
+        // c) 双缺 ⇒ EnvVarMissing。
+        let kc_blank = MemoryKeychain::new();
+        let e = cfg
+            .select_with_store("jingyuan", "glm-5.3", &env_empty, Some(&kc_blank))
+            .unwrap_err();
+        assert!(matches!(e, ProviderError::EnvVarMissing { .. }));
+        // d) keychain 不可用 ⇒ fail-loud（Keychain 变体，不静默降级）。
+        struct LockedStore;
+        impl CredentialStore for LockedStore {
+            fn get(&self, _s: &str, _a: &str) -> Result<Option<String>, KeychainError> {
+                Err(KeychainError::Security("keychain locked（模拟）".into()))
+            }
+            fn set(&self, _s: &str, _a: &str, _p: &str) -> Result<(), KeychainError> {
+                Err(KeychainError::Security("unused".into()))
+            }
+            fn delete(&self, _s: &str, _a: &str) -> Result<(), KeychainError> {
+                Err(KeychainError::Security("unused".into()))
+            }
+        }
+        let e2 = cfg
+            .select_with_store("jingyuan", "glm-5.3", &env_empty, Some(&LockedStore))
+            .unwrap_err();
+        assert!(matches!(e2, ProviderError::Keychain { .. }), "{e2:?}");
+        // e) 原 select() 签名（无 store）⇒ M1a 行为零变化。
+        let e3 = cfg.select("jingyuan", "glm-5.3", &env_empty).unwrap_err();
+        assert!(matches!(e3, ProviderError::EnvVarMissing { .. }));
+    }
 
     fn parse_ok(json: &str) -> ModelsConfig {
         ModelsConfig::parse(json, Path::new("test.json")).expect("解析应成功")
