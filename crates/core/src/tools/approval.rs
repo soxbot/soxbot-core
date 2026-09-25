@@ -31,6 +31,15 @@ pub trait ApprovalGate: Send + Sync {
         self.approve_bash(command)
     }
 
+    /// #101-T1（C-2 fail-closed）：网络外发审批（host 已小写化、URL 完整）。
+    /// **默认拒绝**：未显式覆写的闸门一律不放行（与 [`DenyBashGate`] 同构）。
+    fn approve_net(&self, host: &str, url: &str) -> Decision {
+        let _ = (host, url);
+        Decision::Deny {
+            reason: "网络外发默认拒绝（fail-closed）：当前闸门未显式放行 net 工具".to_string(),
+        }
+    }
+
     /// 拒绝台账快照（T12 RunReport 消费；默认空——仅 [`LedgerGate`] 覆写）。
     fn denials(&self) -> Vec<DenialRecord> {
         Vec::new()
@@ -55,6 +64,11 @@ impl ApprovalGate for AllowAllGate {
         if assessment.out_of_scope {
             eprintln!("提示：越界写命令在 auto 策略下自动放行（已留痕）");
         }
+        Decision::Allow
+    }
+
+    /// #101-T1：auto（-a）语义 = 全自动放行（与 bash assessed 越界放行同口径）。
+    fn approve_net(&self, _host: &str, _url: &str) -> Decision {
         Decision::Allow
     }
 }
@@ -170,6 +184,24 @@ where
         }
     }
 
+    /// #101-T1：net 外发与 bash 同一提示语义（always_allow 短路 + 提示 URL）。
+    fn approve_net(&self, _host: &str, url: &str) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow;
+        }
+        match (self.prompt)(url) {
+            PromptAnswer::AllowOnce => Decision::Allow,
+            PromptAnswer::AlwaysAllow => {
+                self.always_allow.store(true, O::SeqCst);
+                Decision::Allow
+            }
+            PromptAnswer::Deny => Decision::Deny {
+                reason: "用户在审批提示中拒绝了该网络外发（换方案或明确上报）".to_string(),
+            },
+        }
+    }
+
     /// #99-T3：越界写在前缀加标注（fail-loud 提示，用户可见）。
     fn approve_bash_assessed(
         &self,
@@ -262,6 +294,19 @@ impl ApprovalGate for LedgerGate {
             Decision::Deny { reason } => {
                 self.denials.lock().expect("台账锁").push(DenialRecord {
                     command: command.to_string(),
+                    reason: reason.clone(),
+                });
+                Decision::Deny { reason }
+            }
+            allow => allow,
+        }
+    }
+    /// #101-T1：net 拒绝同样入台账（command 字段记 URL）。
+    fn approve_net(&self, host: &str, url: &str) -> Decision {
+        match self.inner.approve_net(host, url) {
+            Decision::Deny { reason } => {
+                self.denials.lock().expect("台账锁").push(DenialRecord {
+                    command: url.to_string(),
                     reason: reason.clone(),
                 });
                 Decision::Deny { reason }

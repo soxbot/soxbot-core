@@ -28,6 +28,12 @@ pub enum ToolErrorCode {
     BashDenied,
     /// bash 执行失败（spawn 失败/超时被杀/信号终止）。
     BashFailed,
+    /// net 外发被审批闸门拒绝（#101 C-2 fail-closed）。
+    NetDenied,
+    /// net 域名策略第二层拒绝（#101 AC-1 deny_domains）。
+    DomainDenied,
+    /// net 请求失败（超时/网络/状态异常/超限——AC-7 降级语义）。
+    NetFailed,
 }
 
 /// 工具错误：`code` 稳定 + `message` 可操作。

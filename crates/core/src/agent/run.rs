@@ -37,6 +37,8 @@ pub struct AgentLoop<'a> {
     pub sandbox: &'a PathSandbox,
     pub gate: &'a dyn ApprovalGate,
     pub bash_config: &'a BashConfig,
+    /// net 配置（#101-T1：默认禁用——不注册不执行；T4 接真实 config）。
+    pub net_config: crate::tools::net_tools::NetConfig,
     /// 工具轮次上限（默认 [`MAX_TOOL_ROUNDS`]；测试可调小）。
     pub max_tool_rounds: usize,
 }
@@ -60,6 +62,7 @@ impl<'a> AgentLoop<'a> {
             sandbox,
             gate,
             bash_config,
+            net_config: crate::tools::net_tools::NetConfig::default(),
             max_tool_rounds: MAX_TOOL_ROUNDS,
         }
     }
@@ -134,7 +137,16 @@ impl<'a> AgentLoop<'a> {
 
             let request = ChatRequest {
                 messages: messages.clone(),
-                tools: self.registry.defs().into_iter().cloned().collect(),
+                // #101-T1 禁用不注册：net 关闭时不把 fetch/web 传给 prompt。
+                tools: self
+                    .registry
+                    .defs()
+                    .into_iter()
+                    .filter(|d| {
+                        self.net_config.enabled || !crate::tools::net_tools::is_net_tool(d.name.as_str())
+                    })
+                    .cloned()
+                    .collect(),
                 max_output_tokens: self.model.caps.max_tokens,
             };
             let mut stream = match self.transport.stream(self.model, &request, plan.use_tools) {
@@ -216,7 +228,8 @@ impl<'a> AgentLoop<'a> {
                 });
                 let args: serde_json::Value =
                     serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-                let ctx = ToolContext::new(self.sandbox, self.gate, self.bash_config);
+                let ctx =
+                    ToolContext::new(self.sandbox, self.gate, self.bash_config, &self.net_config);
                 let result = self.registry.execute(&call.name, &args, &ctx);
                 let ok = result.is_ok();
                 executed += 1;

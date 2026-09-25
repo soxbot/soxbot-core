@@ -13,7 +13,7 @@
 
 | Task | 内容 | 依赖 | 状态 | 负责人 | 产出 |
 | ---- | ---- | ---- | ---- | ------ | ---- |
-| T1 | net_tools 新建：web/fetch 注册 + 外发审批闸门（approve_net fail-closed）+ 域名策略 + 禁用不注册（AC-1，F13） | - | todo | 主 | net_tools.rs + TC-C1-1/2 |
+| T1 | net_tools 新建：web/fetch 注册 + 外发审批闸门（approve_net fail-closed）+ 域名策略 + 禁用不注册（AC-1，F13） | - | done | 主 | net_tools.rs（fetch+web+NetConfig+pct 工具）+ ApprovalGate::approve_net 默认拒 + AllowAll/Interactive/Ledger 三覆写 + ToolContext.net + AgentLoop 禁用过滤 + TC-C1-1/2 + host_of/pct 测 |
 | T2 | fetch 可靠性：超时/重试/降级矩阵 + 真网 e2e + 禁网负向（AC-7，F9，F14） | T1 | todo | 主 | TC-C1-3/4 + TC-C7-1 |
 | T3 | keychain provider：trait + macOS 实现 + ENV>keychain 解析（C-1）+ 值域白名单（AC-2，F4） | - | todo | 主 | provider/keychain.rs + TC-C2-1/2 |
 | T4 | config schema：全量 schema 化 + 拒启字段定位 + 未知键容忍（AC-3，F6） | - | todo | 主 | runtime/config 扩展 + TC-C3-1/2 |
