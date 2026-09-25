@@ -20,7 +20,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// 非密码学内容指纹：FNV-1a 64，16 位小写 hex。
-fn content_hash(bytes: &[u8]) -> String {
+///
+/// 库内共用（Artifact 指纹 / T5 幂等键目标指纹）：同实现防两套口径。
+#[must_use]
+pub fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
         h ^= u64::from(*b);
@@ -61,7 +64,10 @@ impl fmt::Display for ArtifactError {
             Self::BadScheme(s) => write!(f, "artifact 引用方案非法：{s:?}（须 artifact://）"),
             Self::BadShape(s) => write!(f, "artifact 引用段数非法：{s:?}（须 4 段）"),
             Self::BadSegment { segment } => {
-                write!(f, "artifact 引用段越界：{segment:?}（白名单 [A-Za-z0-9._-]，拒 .. 与空段）")
+                write!(
+                    f,
+                    "artifact 引用段越界：{segment:?}（白名单 [A-Za-z0-9._-]，拒 .. 与空段）"
+                )
             }
             Self::NotFound(r) => write!(f, "artifact 未登记：{r}"),
             Self::Missing(r) => write!(f, "artifact 已失效（missing）：{r}"),
@@ -231,7 +237,7 @@ impl ArtifactStore {
         let abs = workspace.join(path_in_ws);
         let bytes = std::fs::read(&abs)
             .map_err(|e| ArtifactError::Io(format!("{}: {e}", abs.display())))?;
-        let hash = content_hash(&bytes);
+        let hash = fnv1a_hex(&bytes);
         let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let reference_str = reference.to_string();
         if let Some(&i) = self.by_ref.get(&reference_str) {
@@ -242,7 +248,8 @@ impl ArtifactStore {
             e.version += 1;
             e.missing = false;
         } else {
-            self.by_ref.insert(reference_str.clone(), self.entries.len());
+            self.by_ref
+                .insert(reference_str.clone(), self.entries.len());
             self.entries.push(ArtifactEntry {
                 reference: reference_str,
                 session: reference.session.clone(),
@@ -299,7 +306,7 @@ impl ArtifactStore {
                     report.missing += 1;
                 }
                 Ok(bytes) => {
-                    if content_hash(&bytes) != e.hash {
+                    if fnv1a_hex(&bytes) != e.hash {
                         e.missing = true;
                         report.hash_mismatch += 1;
                     } else {
@@ -367,9 +374,7 @@ mod tests {
         assert_eq!(store.len(), 1);
 
         // 读取闭环：解析给回原位相对路径。
-        let entry = store
-            .resolve(&r.to_string(), root)
-            .expect("闭环可解析");
+        let entry = store.resolve(&r.to_string(), root).expect("闭环可解析");
         assert_eq!(entry.path, Path::new("out/report.md"));
         assert_eq!(entry.version, 1);
         assert!(!entry.missing);
@@ -383,7 +388,7 @@ mod tests {
             .expect("重登记");
         let e2 = store.resolve(&r.to_string(), root).expect("仍可解析");
         assert_eq!(e2.version, 2);
-        assert_ne!(e2.hash, content_hash("# 报告 v1".as_bytes()));
+        assert_ne!(e2.hash, fnv1a_hex("# 报告 v1".as_bytes()));
     }
 
     /// TC-B3-2（F-11）：段值穿越负向逐格 + 合法段放行。
@@ -414,7 +419,10 @@ mod tests {
             "artifact://s/r/n/x/y",
         ] {
             assert!(
-                matches!(ArtifactRef::parse(bad), Err(ArtifactError::BadSegment { .. }) | Err(ArtifactError::BadShape(_))),
+                matches!(
+                    ArtifactRef::parse(bad),
+                    Err(ArtifactError::BadSegment { .. }) | Err(ArtifactError::BadShape(_))
+                ),
                 "{bad} 必须被拒"
             );
         }
@@ -440,11 +448,7 @@ mod tests {
         let ra = ArtifactRef::new("s1", "r1", "n1", "a.txt").expect("段合法");
         let rb = ArtifactRef::new("s1", "r2", "n2", "b.txt").expect("段合法");
         let rc = ArtifactRef::new("s2", "r3", "n3", "c.txt").expect("段合法");
-        for (r, p) in [
-            (&ra, "out/a.txt"),
-            (&rb, "out/b.txt"),
-            (&rc, "out/c.txt"),
-        ] {
+        for (r, p) in [(&ra, "out/a.txt"), (&rb, "out/b.txt"), (&rc, "out/c.txt")] {
             store.register(r, Path::new(p), root).expect("登记");
         }
         // 会话检索（AC-4）：s1 两条，跨会话不串。
@@ -478,14 +482,18 @@ mod tests {
         assert_eq!(reloaded.len(), 2);
         assert_eq!(reloaded.by_session("s1").len(), 2);
         // 首用语义：索引不存在 = 空库。
-        assert!(ArtifactStore::load(&root.join("none.json")).expect("首用空库").is_empty());
+        assert!(
+            ArtifactStore::load(&root.join("none.json"))
+                .expect("首用空库")
+                .is_empty()
+        );
     }
 
     /// 指纹确定性：同内容同指纹、异内容异指纹（失效检测的根基）。
     #[test]
     fn content_hash_is_deterministic() {
-        assert_eq!(content_hash(b"AAAA"), content_hash(b"AAAA"));
-        assert_ne!(content_hash(b"AAAA"), content_hash(b"AAAB"));
-        assert_eq!(content_hash(b"").len(), 16);
+        assert_eq!(fnv1a_hex(b"AAAA"), fnv1a_hex(b"AAAA"));
+        assert_ne!(fnv1a_hex(b"AAAA"), fnv1a_hex(b"AAAB"));
+        assert_eq!(fnv1a_hex(b"").len(), 16);
     }
 }

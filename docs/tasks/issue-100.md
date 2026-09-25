@@ -17,7 +17,7 @@
 | T2 | Run 图结构 + 非法图校验（环/悬空 edge/重复 id/自引用/树互证，fail-closed）（AC-8） | T1 | done | 主 | runtime/src/graph.rs（树×DAG 双结构解耦）+ TC-B8-1 六测 + server.rs 路由补臂 |
 | T3 | runtime 拓扑驱动：入度调度（sequential 单飞行）+ 失败/取消传播矩阵 + 审批继承（AC-1/AC-7） | T2 | done | 主 | run_graph_with_selected + NodeAccounting 台账 + RunEvent 节点变体 + Node.goal=5 + TC-B1-1/2 + TC-B7-1/2 |
 | T4 | Artifact 库：原位文件 + 库内索引（哈希/版本/missing）+ artifact:// 段值白名单（AC-3/AC-4） | T2 | done | 主 | session/artifact.rs（FNV-1a 64 指纹·登记/解析/审计/清理/持久化）+ TC-B3-1/2 + TC-B4-1（驱动接线随 T5/T7） |
-| T5 | journal 重放器 + resume：状态恢复一致 + 显式续跑闸门 + 未知事件 fail-closed + M1a 兼容（AC-5/AC-6） | T3 | todo | coder | session/resume.rs + TC-B5-1/2 + TC-B6-1 |
+| T5 | journal 重放器 + resume：状态恢复一致 + 显式续跑闸门 + 未知事件 fail-closed + M1a 兼容（AC-5/AC-6） | T3 | done | 主 | session/resume.rs（fail-closed 白名单）+ run_graph_resume_with_selected（指纹不动点·裁决即回填）+ TC-B5-1/2 + TC-B6-1 |
 | T6 | TUI 节点计数呈现（{done}/{total} render 纯逻辑）（§4.6） | T3 | todo | coder | render.rs + TC-B10-1 |
 | T7 | 门禁收口：gate all（coverage ≥95%）+ conformance + 负向套件（AC-9） | T1–T6 | todo | coder | gate all 绿 |
 

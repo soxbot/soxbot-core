@@ -292,7 +292,58 @@ pub fn run_graph_with_selected(
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
 ) -> RunGraphOutcome {
-    use std::collections::{HashMap, VecDeque};
+    run_graph_impl(
+        config, workspace, graph, policy, cancel, sel, transport, on_event, on_ask, None,
+    )
+}
+
+/// 显式续跑（#100-T5，D-1 业主裁定：**唯一执行入口**——重放被动，续跑才动）。
+///
+/// 复用判定（§4.4 幂等键 = node_id + 目标指纹）：重放态 Succeeded 且指纹一致
+/// ⇒ 跳过执行、契约原样复用（不发节点事件）；漂移 / 未完成（Failed/Skipped/
+/// Cancelled/Started 中断现场）⇒ 重执行。树父契约参与子有效目标 ⇒ 父降级则子
+/// 连带降级（上下文漂移不可复用）。
+#[allow(clippy::too_many_arguments)]
+pub fn run_graph_resume_with_selected(
+    config: &Config,
+    workspace: &Path,
+    graph: &RunGraph,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    sel: &SelectedModel,
+    transport: &dyn ChatTransport,
+    on_event: &mut dyn FnMut(&RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    replayed: &soxbot_core::session::resume::ResumeState,
+) -> RunGraphOutcome {
+    run_graph_impl(
+        config,
+        workspace,
+        graph,
+        policy,
+        cancel,
+        sel,
+        transport,
+        on_event,
+        on_ask,
+        Some(replayed),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_graph_impl(
+    config: &Config,
+    workspace: &Path,
+    graph: &RunGraph,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    sel: &SelectedModel,
+    transport: &dyn ChatTransport,
+    on_event: &mut dyn FnMut(&RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    resume: Option<&soxbot_core::session::resume::ResumeState>,
+) -> RunGraphOutcome {
+    use std::collections::{HashMap, HashSet, VecDeque};
     let mut statuses: HashMap<String, NodeAccounting> = graph
         .nodes()
         .iter()
@@ -304,10 +355,75 @@ pub fn run_graph_with_selected(
         .iter()
         .map(|n| (n.id.clone(), graph.in_degree(&n.id)))
         .collect();
+    // ── D-1 预置：指纹不动点决策（父契约参与子有效目标 ⇒ 迭代至稳定）──
+    let mut kept: HashSet<String> = HashSet::new();
+    if let Some(rs) = resume {
+        let mut decided: HashMap<String, bool> = HashMap::new();
+        loop {
+            let mut progressed = false;
+            for n in graph.nodes() {
+                if decided.contains_key(&n.id) {
+                    continue;
+                }
+                let Some(nr) = rs.nodes.get(&n.id) else {
+                    continue; // 重放无记录（新节点）⇒ 等不到，最后归 Pending 重执行
+                };
+                if nr.phase != soxbot_core::session::resume::NodePhase::Succeeded {
+                    decided.insert(n.id.clone(), false); // 未完成 ⇒ 重执行
+                    progressed = true;
+                    continue;
+                }
+                let parent = graph.parent(&n.id);
+                if parent.is_some_and(|p| !decided.contains_key(p)) {
+                    continue; // 父未决 ⇒ 下轮再裁
+                }
+                let parent_kept = parent.is_none_or(|p| decided.get(p) == Some(&true));
+                if !parent_kept {
+                    decided.insert(n.id.clone(), false); // 父降级 ⇒ 子上下文漂移
+                    progressed = true;
+                    continue;
+                }
+                let effective = match parent.and_then(|p| results.get(p)) {
+                    Some(c) => {
+                        let p = parent.unwrap_or_default();
+                        format!("「父节点 {p} 结果」\n{c}\n\n{}", n.goal)
+                    }
+                    None => n.goal.clone(),
+                };
+                let reuse =
+                    soxbot_core::session::resume::idempotent_reuse(nr, &effective);
+                // 裁决即回填：子节点有效目标依赖父契约（声明序 = 树序 ⇒ 同轮可见）。
+                if reuse {
+                    if let Some(c) = &nr.result {
+                        results.insert(n.id.clone(), c.clone());
+                    }
+                    statuses.insert(n.id.clone(), NodeAccounting::Succeeded);
+                }
+                decided.insert(n.id.clone(), reuse);
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+        for (id, keep) in &decided {
+            if *keep {
+                kept.insert(id.clone());
+            }
+        }
+        // kept 节点不执行：其 DAG 后继入度照减（级联就绪）。
+        for id in &kept {
+            for child in graph.successors(id) {
+                if let Some(d) = in_deg.get_mut(&child) {
+                    *d = d.saturating_sub(1);
+                }
+            }
+        }
+    }
     let mut ready: VecDeque<String> = graph
         .nodes()
         .iter()
-        .filter(|n| in_deg[&n.id] == 0)
+        .filter(|n| in_deg[&n.id] == 0 && !kept.contains(&n.id))
         .map(|n| n.id.clone())
         .collect();
     let mut terminal = RunOutcome::Succeeded;
@@ -727,6 +843,10 @@ mod tests {
         }
     }
 
+    fn ws_helper() -> tempfile::TempDir {
+        tempfile::tempdir().expect("tmpdir")
+    }
+
     fn graph_harness() -> (Config, SelectedModel) {
         let config = config();
         let sel = sel();
@@ -927,5 +1047,140 @@ mod tests {
         assert_eq!(outcome.statuses["b"], NodeAccounting::Cancelled);
         assert_eq!(outcome.statuses["c"], NodeAccounting::Cancelled);
         assert_eq!(rec.seen.lock().expect("测试互斥锁").len(), 1, "b 未启动");
+    }
+
+    /// TC-B5-1（AC-5 + D-1）：重放被动零执行 + 显式续跑幂等复用（指纹一致跳过/
+    /// 中断现场续跑）。journal 事件由本测试模拟持久层写入（生产接线随 T7）。
+    #[test]
+    fn tc_b5_1_resume_replay_and_explicit_continue() {
+        use soxbot_core::session::model::EventRecord;
+        use soxbot_core::session::resume::{goal_hash_of, replay};
+        let (config, sel) = graph_harness();
+        let graph = RunGraph::build(
+            &[
+                gnode("a", "", &["b"], "目标甲"),
+                gnode("b", "a", &["c"], "目标乙"),
+                gnode("c", "b", &[], "目标丙"),
+            ],
+            &[gedge("a", "b"), gedge("b", "c")],
+        )
+        .expect("链式合法");
+        // ① 完整执行一遍，收集结果契约。
+        let rec = std::sync::Arc::new(Recording {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail_at: vec![],
+            served: AtomicUsize::new(0),
+        });
+        let cancel = AtomicBool::new(false);
+        let transport = rec.clone();
+        let outcome = run_graph_with_selected(
+            &config,
+            ws_helper().path(),
+            &graph,
+            ApprovalPolicy::Deny,
+            &cancel,
+            &sel,
+            transport.as_ref(),
+            &mut |_| {},
+            None,
+        );
+        assert_eq!(outcome.status, RunOutcome::Succeeded);
+        let ca = outcome.results["a"].clone();
+        let cb = outcome.results["b"].clone();
+        // ② 模拟持久层：节点事件写 journal（含有效目标指纹）。
+        let mk = |seq: u64, kind: &str, node_id: &str, ok: bool, contract: Option<&str>, gh: Option<String>| EventRecord {
+            seq,
+            ts_ms: 0,
+            kind: kind.into(),
+            payload: serde_json::json!({
+                "node_id": node_id,
+                "ok": ok,
+                "contract": contract,
+                "goal_hash": gh,
+            }),
+        };
+        let ea = goal_hash_of("目标甲");
+        let eb = goal_hash_of(&format!("「父节点 a 结果」\n{ca}\n\n目标乙"));
+        let ec = goal_hash_of(&format!("「父节点 b 结果」\n{cb}\n\n目标丙"));
+        // ③ 完整 journal 重放 → 全 Succeeded → 显式续跑 ⇒ 幂等键全一致 ⇒ 零执行、契约复用。
+        let journal_full = vec![
+            mk(1, "node.started", "a", false, None, None),
+            mk(2, "node.finished", "a", true, Some(&ca), Some(ea.clone())),
+            mk(3, "node.started", "b", false, None, None),
+            mk(4, "node.finished", "b", true, Some(&cb), Some(eb.clone())),
+            mk(5, "node.started", "c", false, None, None),
+            mk(6, "node.finished", "c", true, Some(&outcome.results["c"]), Some(ec.clone())),
+        ];
+        let state = replay(&journal_full).expect("完整重放");
+        let rec2 = std::sync::Arc::new(Recording {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail_at: vec![],
+            served: AtomicUsize::new(0),
+        });
+        let ws2 = tempfile::tempdir().expect("tmpdir");
+        let cancel2 = AtomicBool::new(false);
+        let transport2 = rec2.clone();
+        let outcome2 = run_graph_resume_with_selected(
+            &config,
+            ws2.path(),
+            &graph,
+            ApprovalPolicy::Deny,
+            &cancel2,
+            &sel,
+            transport2.as_ref(),
+            &mut |_| {},
+            None,
+            &state,
+        );
+        assert_eq!(outcome2.status, RunOutcome::Succeeded);
+        assert_eq!(
+            rec2.seen.lock().expect("测试互斥锁").len(),
+            0,
+            "幂等键全一致 ⇒ 零执行（D-1 结构闸门）"
+        );
+        assert_eq!(outcome2.results["a"], ca, "契约原样复用");
+        // ④ 中断现场：a 完成 + b 仅 Started（无 finish）→ 重放 → 显式续跑
+        //    ⇒ a 幂等复用（零请求）、b/c 重执行且 b 的上下文来自重放契约。
+        let journal_interrupted = vec![
+            mk(1, "node.started", "a", false, None, None),
+            mk(2, "node.finished", "a", true, Some(&ca), Some(ea.clone())),
+            mk(3, "node.started", "b", false, None, None),
+        ];
+        let state_i = replay(&journal_interrupted).expect("中断重放");
+        assert_eq!(state_i.nodes["b"].phase, soxbot_core::session::resume::NodePhase::Started);
+        let rec3 = std::sync::Arc::new(Recording {
+            seen: std::sync::Mutex::new(Vec::new()),
+            fail_at: vec![],
+            served: AtomicUsize::new(0),
+        });
+        let ws3 = tempfile::tempdir().expect("tmpdir");
+        let cancel3 = AtomicBool::new(false);
+        let transport3 = rec3.clone();
+        let outcome3 = run_graph_resume_with_selected(
+            &config,
+            ws3.path(),
+            &graph,
+            ApprovalPolicy::Deny,
+            &cancel3,
+            &sel,
+            transport3.as_ref(),
+            &mut |_| {},
+            None,
+            &state_i,
+        );
+        assert_eq!(outcome3.status, RunOutcome::Succeeded);
+        let seen3 = rec3.seen.lock().expect("测试互斥锁");
+        assert_eq!(seen3.len(), 2, "a 复用零请求；b/c 重执行");
+        assert!(
+            seen3[0].contains("「父节点 a 结果」") && seen3[0].contains(&ca) && seen3[0].contains("目标乙"),
+            "b 上下文来自重放契约：{}",
+            seen3[0]
+        );
+        assert_eq!(outcome3.results["a"], ca, "a 契约复用不变");
+        assert_eq!(
+            outcome3.statuses["a"],
+            NodeAccounting::Succeeded,
+            "kept 记账为 Succeeded"
+        );
     }
 }

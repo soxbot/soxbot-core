@@ -15,6 +15,7 @@ pub mod error;
 pub mod journal;
 pub mod migrate;
 pub mod model;
+pub mod resume;
 pub mod store;
 
 pub use error::SessionError;

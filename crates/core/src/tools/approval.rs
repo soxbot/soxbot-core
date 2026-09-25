@@ -251,12 +251,13 @@ impl ApprovalGate for LedgerGate {
     ) -> Decision {
         let decision = self.inner.approve_bash_assessed(command, assessment);
         if assessment.out_of_scope
-            && let Decision::Allow = decision {
-                self.notes
-                    .lock()
-                    .expect("留痕锁")
-                    .push(format!("越界写已放行并留痕：{command}"));
-            }
+            && let Decision::Allow = decision
+        {
+            self.notes
+                .lock()
+                .expect("留痕锁")
+                .push(format!("越界写已放行并留痕：{command}"));
+        }
         match decision {
             Decision::Deny { reason } => {
                 self.denials.lock().expect("台账锁").push(DenialRecord {
@@ -483,7 +484,7 @@ mod tests {
     /// deny-readonly 三格（只读 Allow / 写类 Deny / 未知 Deny）。
     #[test]
     fn tc_a8_1_auto_out_of_scope_allow_with_note() {
-        use super::super::bash_assess::{assess_bash, BashAssessment};
+        use super::super::bash_assess::{BashAssessment, assess_bash};
         // auto + 越界写：Allow（提示走 stderr）+ 留痕。
         let ledger = LedgerGate::wrap(Box::new(AllowAllGate));
         let a = assess_bash("echo hi > /etc/hosts");
@@ -578,16 +579,13 @@ mod tests {
         assert_eq!(stack.mode(), ApprovalMode::DenyReadonly);
     }
 
-
     #[test]
     fn deny_readonly_without_assessment_fails_closed() {
         assert!(matches!(
             DenyReadonlyGate.approve_bash("ls"),
             Decision::Deny { .. }
         ));
-        assert!(ApprovalMode::DenyReadonly
-            .label()
-            .contains("只读"));
+        assert!(ApprovalMode::DenyReadonly.label().contains("只读"));
         let (m, _) = policy_from_flags(Some(ApprovalMode::DenyReadonly), false, false, false);
         assert_eq!(m, ApprovalMode::DenyReadonly);
     }
