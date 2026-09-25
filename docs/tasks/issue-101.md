@@ -1,18 +1,24 @@
-# Issue #101 — ��M1b）
+# Issue #101 — M1b 批次 C（web/fetch + keychain + config schema + SP5 量化 + daemon cancel/背压）
 
 - 类型：feature
-- 状态：todo（S1 立案完成；待 S2 issue-reviewer 评审 → S3 业主过审 → S4 拆任务）
-- 分支：待 S4（`feat/101-<slug>`）
+- 状态：**in-progress**（S4 整改完成 · 任务已拆分 · S5 实现中）
+- 分支：`feat/101-net-keychain`
 - GitHub Issue：https://github.com/soxbot/soxbot-core/issues/101
-- 设计文档：见 Issue 正文（§4）+ ADR-012 v3（M1b 行）+ cli-surface §183 + core-usage L138
-- 版本：待 S4 定
+- 设计文档：见 Issue 正文（§4，含 §4.5 失败/降级矩阵）+ ADR-012 M1b 行 + cli-surface §8（C-1 措辞同步）
+- 版本：随 Epic #98 收口统一抬（M1a 惯例）
 - 评级：-
 - 评分：100/100
 
 ## 任务清单
 
-| Task | 内容 | 依赖 | 状态 |
-|------|------|------|------|
-| （S4 拆分） | | | todo |
+| Task | 内容 | 依赖 | 状态 | 负责人 | 产出 |
+| ---- | ---- | ---- | ---- | ------ | ---- |
+| T1 | net_tools 新建：web/fetch 注册 + 外发审批闸门（approve_net fail-closed）+ 域名策略 + 禁用不注册（AC-1，F13） | - | todo | 主 | net_tools.rs + TC-C1-1/2 |
+| T2 | fetch 可靠性：超时/重试/降级矩阵 + 真网 e2e + 禁网负向（AC-7，F9，F14） | T1 | todo | 主 | TC-C1-3/4 + TC-C7-1 |
+| T3 | keychain provider：trait + macOS 实现 + ENV>keychain 解析（C-1）+ 值域白名单（AC-2，F4） | - | todo | 主 | provider/keychain.rs + TC-C2-1/2 |
+| T4 | config schema：全量 schema 化 + 拒启字段定位 + 未知键容忍（AC-3，F6） | - | todo | 主 | runtime/config 扩展 + TC-C3-1/2 |
+| T5 | daemon cancel 路由 + 背压（有界通道 + 策略 + 丢弃可观测 + 量化判据）（AC-5/6，F7，C-3 复验） | - | todo | 主 | server.rs 扩展 + TC-C5-1 + TC-C6-1 |
+| T6 | SP5 量化：真云前置探针 + cache hit/成本 bench 落档（AC-4，F8） | T4 | todo | 主 | bench/ 报告 + TC-C4-1 |
+| T7 | 门禁收口：gate all（coverage ≥95%）+ conformance + 负向套件（AC-8） | T1–T6 | todo | 主 | gate all 绿 |
 
-> AC/设计/测试计划以 Issue 正文为真源；本文件在 S4 拆任务时填充完整。
+> AC/设计/测试计划以 Issue 正文为真源（S4 定稿版）；三裁定 C-1..C-3 与 F1–F14 清零见 Issue S4 评论（2026-09-24）。
