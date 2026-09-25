@@ -10,6 +10,7 @@
 //! 语义锚点：**E5** 崩溃恢复（Run 不自动续跑，interrupted 可见）；**E7** 落盘时机
 //! （增量 append + `flush_for_drain`）。
 
+pub mod artifact;
 pub mod error;
 pub mod journal;
 pub mod migrate;
