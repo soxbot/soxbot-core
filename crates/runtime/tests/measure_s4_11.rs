@@ -69,7 +69,11 @@ async fn first_event_latency_median_under_30ms() {
 #[tokio::test]
 async fn throughput_1000_events_zero_loss() {
     const N: u64 = 1000;
-    let bus = EventBus::new();
+    // #101-T5：零丢失测量需大容量（背压语义由 dispatch::tests::tc_c6_1 覆盖）。
+    let bus = soxbot_runtime::dispatch::EventBus::with_backpressure(
+        10_000,
+        soxbot_runtime::dispatch::BackpressurePolicy::DropOldest,
+    );
     let mut rx = bus.attach();
     for i in 1..=N {
         bus.publish_body(delta_body(i))

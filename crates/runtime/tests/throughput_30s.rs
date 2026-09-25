@@ -11,7 +11,6 @@
 //! ```
 
 use soxbot_protocol::v1;
-use soxbot_runtime::dispatch::EventBus;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
@@ -34,7 +33,11 @@ async fn throughput_30s_full_sample_zero_loss() {
     const DURATION_SECS: u64 = 30;
     const TOTAL: u64 = TARGET_RATE_PER_S * DURATION_SECS; // 30000
 
-    let bus = EventBus::new();
+    // #101-T5：总线有界背压化 ⇒ 本测试测吞吐（零丢失意图）需大容量构造。
+    let bus = soxbot_runtime::dispatch::EventBus::with_backpressure(
+        50_000,
+        soxbot_runtime::dispatch::BackpressurePolicy::DropOldest,
+    );
     let mut rx = bus.attach();
 
     // 注入端：1ms 间隔逐条发布；MissedTickBehavior::Skip 保证**速率不超发**

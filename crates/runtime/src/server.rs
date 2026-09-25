@@ -20,6 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
 use crate::dispatch::EventBus;
+use crate::cancel::CancelRegistry;
 use crate::error::RuntimeError;
 use crate::queue::RunGate;
 
@@ -131,7 +132,12 @@ fn error_response(code: ErrorCode, message: impl Into<String>) -> Envelope {
 ///
 /// `active` / `queued` 来自 [`RunGate`]（AC-2/AC-11 的机械判定依据）。
 #[must_use]
-pub fn route_request(req: &Envelope, _active: usize, _queued: usize) -> Envelope {
+pub fn route_request(
+    req: &Envelope,
+    _active: usize,
+    _queued: usize,
+    cancel: &CancelRegistry,
+) -> Envelope {
     match req.body.as_ref() {
         // ★T2 交付：活动/排队任务数（AC-2/AC-11 机械判定；Epic「→ debug.tasks」）。
         Some(envelope::Body::DebugTasks(DebugTasks { run_id })) => Envelope {
@@ -141,16 +147,32 @@ pub fn route_request(req: &Envelope, _active: usize, _queued: usize) -> Envelope
             })),
         },
         // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
+        // ★T5 交付（#101 AC-5）：cancel 路由——命中活动任务 ⇒ 回执（执行任务收到
+        //   取消信号后释放 RunPermit ⇒ 活动数归零）；未知 id ⇒ 显式 Unsupported。
+        Some(envelope::Body::RunCancel(rc)) => {
+            if cancel.cancel(&rc.run_id) {
+                Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::RunCancel(soxbot_protocol::v1::RunCancel {
+                        run_id: rc.run_id.clone(),
+                    })),
+                }
+            } else {
+                error_response(
+                    ErrorCode::Unsupported,
+                    format!("无活动可取消任务：{}", rc.run_id),
+                )
+            }
+        }
         Some(envelope::Body::SessionCreate(_))
         | Some(envelope::Body::SessionList(_))
         | Some(envelope::Body::SessionGet(_))
         | Some(envelope::Body::SessionResume(_))
         | Some(envelope::Body::RunStart(_))
-        | Some(envelope::Body::RunCancel(_))
         | Some(envelope::Body::ApprovalAnswer(_))
         | Some(envelope::Body::EventsResume(_)) => error_response(
             ErrorCode::Unsupported,
-            "该请求类型属后续任务（T3/T8/T12）；M1a 的 runtime 阶段仅提供生命周期/IPC/任务计数",
+            "该请求类型属后续任务（T3/T8/T12）；M1b 的 runtime 阶段提供生命周期/IPC/任务计数/取消",
         ),
         // 服务端 → 客户端方向的消息出现在请求位 ⇒ 协议错误。
         Some(
@@ -186,6 +208,7 @@ pub async fn serve_connection<S>(
     stream: &mut S,
     server: &ServerEndpoint,
     gate: &RunGate,
+    cancel: &CancelRegistry,
     _bus: &EventBus,
 ) -> Result<Negotiation, RuntimeError>
 where
@@ -238,7 +261,7 @@ where
             Some(f) => f,
             None => break, // 对端正常关闭（EOF）。
         };
-        let resp = route_request(&req, gate.active_tasks(), gate.queued_tasks());
+        let resp = route_request(&req, gate.active_tasks(), gate.queued_tasks(), cancel);
         write_frame(stream, &resp).await?;
     }
     Ok(negotiation)
@@ -326,6 +349,7 @@ pub async fn serve_until(
     socket_path: impl Into<PathBuf>,
     identity: Arc<ServerIdentity>,
     gate: Arc<RunGate>,
+    cancel: Arc<CancelRegistry>,
     bus: Arc<EventBus>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), RuntimeError> {
@@ -343,6 +367,7 @@ pub async fn serve_until(
                 let (stream, _addr) = accepted.map_err(|e| RuntimeError::io_bare("accept", e))?;
                 let identity = Arc::clone(&identity);
                 let gate = Arc::clone(&gate);
+                let cancel = Arc::clone(&cancel);
                 let bus = Arc::clone(&bus);
                 let _shutdown = shutdown.clone();
                 tokio::spawn(async move {
@@ -350,7 +375,8 @@ pub async fn serve_until(
                     // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
                     //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
                     //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &bus).await;
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus)
+                        .await;
                 });
             }
         }
@@ -455,8 +481,9 @@ mod tests {
             queue_policy: crate::config::QueuePolicy::Fifo,
         });
         let bus = EventBus::new();
+        let cancel = CancelRegistry::new();
         let endpoint = identity.endpoint();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &bus);
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus);
         // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
         client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
         client.write_all(b"abc").await.expect("写半截 payload");
@@ -487,7 +514,8 @@ mod tests {
         }));
         let bus = Arc::new(EventBus::new());
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let server = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
+        let cancel = Arc::new(CancelRegistry::new());
+        let server = tokio::spawn(serve_until(sock.clone(), identity, gate, cancel, bus, rx));
         for _ in 0..50 {
             if sock.exists() {
                 break;
@@ -536,7 +564,8 @@ mod tests {
         }));
         let bus = Arc::new(EventBus::new());
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let server = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
+        let cancel = Arc::new(CancelRegistry::new());
+        let server = tokio::spawn(serve_until(sock.clone(), identity, gate, cancel, bus, rx));
         for _ in 0..50 {
             if sock.exists() {
                 break;
@@ -604,7 +633,7 @@ mod tests {
                 run_id: String::new(),
             })),
         };
-        let resp = route_request(&req, 3, 1);
+        let resp = route_request(&req, 3, 1, &CancelRegistry::new());
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, ""),
             other => panic!("期望 DebugTasks，得到 {other:?}"),
@@ -618,8 +647,40 @@ mod tests {
             seq: 0,
             body: Some(envelope::Body::RunStart(Default::default())),
         };
-        let resp = route_request(&req, 0, 0);
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new());
         match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
+            }
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    /// ★T5（#101 AC-5）：RunCancel 路由——命中活动任务 ⇒ 回执；未知 id ⇒ Unsupported。
+    #[test]
+    fn run_cancel_route_hits_and_misses() {
+        let registry = CancelRegistry::new();
+        let _rx = registry.register("run-live");
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunCancel(soxbot_protocol::v1::RunCancel {
+                run_id: "run-live".into(),
+            })),
+        };
+        let resp = route_request(&req, 1, 0, &registry);
+        match resp.body.expect("有 body") {
+            envelope::Body::RunCancel(rc) => assert_eq!(rc.run_id, "run-live"),
+            other => panic!("期望 RunCancel 回执，得到 {other:?}"),
+        }
+        assert_eq!(registry.active(), 0, "取消后注销");
+        let miss = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunCancel(soxbot_protocol::v1::RunCancel {
+                run_id: "run-ghost".into(),
+            })),
+        };
+        let resp2 = route_request(&miss, 0, 0, &registry);
+        match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
             }
@@ -636,7 +697,7 @@ mod tests {
                 message: "x".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0);
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new());
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
@@ -648,7 +709,7 @@ mod tests {
     /// 空帧 ⇒ `EMPTY_FRAME`。
     #[test]
     fn empty_frame_is_rejected() {
-        let resp = route_request(&Envelope { seq: 0, body: None }, 0, 0);
+        let resp = route_request(&Envelope { seq: 0, body: None }, 0, 0, &CancelRegistry::new());
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::EmptyFrame as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -669,7 +730,8 @@ mod tests {
         let bus = Arc::new(EventBus::new());
         let (tx, rx) = tokio::sync::watch::channel(false);
         // ★'static：spawn 的任务不能借用局部 `sock` ⇒ 传 owned PathBuf（serve_until 收 impl Into<PathBuf>）。
-        let server_task = tokio::spawn(serve_until(sock.clone(), identity, gate, bus, rx));
+        let cancel = Arc::new(CancelRegistry::new());
+        let server_task = tokio::spawn(serve_until(sock.clone(), identity, gate, cancel, bus, rx));
 
         // 等 socket 就绪。
         for _ in 0..50 {
