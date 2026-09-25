@@ -22,6 +22,8 @@ pub struct NetConfig {
     pub timeout_secs: u64,
     /// 响应体字节上限（AC-7；超出即明确错误）。
     pub max_body_bytes: usize,
+    /// 传输层错误重试次数（AC-7/F9：≤2 次；GET 幂等；策略/审批/状态/超限不重试）。
+    pub max_retries: u32,
 }
 
 impl Default for NetConfig {
@@ -31,6 +33,7 @@ impl Default for NetConfig {
             deny_domains: Vec::new(),
             timeout_secs: 30,
             max_body_bytes: 2_000_000,
+            max_retries: 2,
         }
     }
 }
@@ -41,6 +44,7 @@ pub static NET_OFF: NetConfig = NetConfig {
     deny_domains: Vec::new(),
     timeout_secs: 30,
     max_body_bytes: 2_000_000,
+    max_retries: 2,
 };
 
 /// net 工具名判定（AgentLoop prompt 过滤「禁用不注册」用）。
@@ -141,15 +145,31 @@ pub fn fetch(cfg: &NetConfig, gate: &dyn ApprovalGate, p: FetchParams) -> Result
         .timeout_global(Some(std::time::Duration::from_secs(cfg.timeout_secs.max(1))))
         .build();
     let agent = config.new_agent();
-    let resp = agent
-        .get(&url)
-        .call()
-        .map_err(|e| {
-            ToolError::new(
+    // AC-7/F9 重试环：仅传输层错误（超时/连接）重试 ≤max_retries 次；GET 幂等；
+    // 策略/审批拒绝、状态异常、体超限不重试（各自即时降级）。
+    let mut resp = None;
+    let mut last_err = String::new();
+    for _attempt in 0..=cfg.max_retries {
+        match agent.get(&url).call() {
+            Ok(r) => {
+                resp = Some(r);
+                break;
+            }
+            Err(e) => last_err = format!("{e}"),
+        }
+    }
+    let resp = match resp {
+        Some(r) => r,
+        None => {
+            return Err(ToolError::new(
                 ToolErrorCode::NetFailed,
-                format!("fetch 失败（超时/网络/降级，AC-7）：{e}"),
-            )
-        })?;
+                format!(
+                    "fetch 失败（重试 {} 次后降级，AC-7）：{last_err}",
+                    cfg.max_retries
+                ),
+            ))
+        }
+    };
     if !(200..300).contains(&resp.status().as_u16()) {
         return Err(ToolError::new(
             ToolErrorCode::NetFailed,
@@ -386,5 +406,156 @@ mod tests {
         let enc = pct_encode(src.as_bytes());
         assert!(!enc.contains(' ') && !enc.contains('错'));
         assert_eq!(pct_decode(&enc), src);
+    }
+
+    // ── T2（#101 AC-7/F9/F14）：可靠性矩阵与真网门禁 ──
+
+    use std::io::{Read as _, Write as _};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AO};
+
+    /// 测试用迷你 HTTP 服务器：**每连接独立线程**执行 behavior（阻塞型 behavior
+    /// 不得拖住 accept 环——TC-C7-1 超时重试依赖并发 accept）。
+    fn spawn_http(
+        behavior: impl Fn(usize, &mut TcpStream) + Send + Sync + 'static,
+    ) -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h2 = hits.clone();
+        let bh = Arc::new(behavior);
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut st) = conn else { break };
+                let n = h2.fetch_add(1, AO::SeqCst);
+                let bh2 = bh.clone();
+                std::thread::spawn(move || bh2(n, &mut st));
+            }
+        });
+        (addr, hits)
+    }
+
+    fn read_request(st: &mut TcpStream) {
+        let mut buf = [0u8; 2048];
+        let _ = st.read(&mut buf); // 吞掉请求头避免 RST
+    }
+
+    fn write_response(st: &mut TcpStream, status_line: &str, body: &[u8], extra: &str) {
+        let head = format!(
+            "{status_line}\r\nContent-Length: {}\r\nContent-Type: text/plain{extra}\r\n\r\n",
+            body.len()
+        );
+        let _ = st.write_all(head.as_bytes());
+        let _ = st.write_all(body);
+        let _ = st.flush();
+    }
+
+    fn enabled_cfg(timeout: u64, cap: usize) -> NetConfig {
+        NetConfig {
+            enabled: true,
+            timeout_secs: timeout,
+            max_body_bytes: cap,
+            ..NetConfig::default()
+        }
+    }
+
+    /// TC-C7-1（#101 AC-7/F9）：传输失败重试环 + 状态/超限不重试 + 成功路径。
+    #[test]
+    fn tc_c7_1_retry_and_degrade_matrix() {
+        let gate = AllowAllGate;
+        // a) 连接拒绝 ⇒ 重试 2 次后降级（端口 1 无监听，即时失败）。
+        let e = fetch(
+            &enabled_cfg(2, 1_000_000),
+            &gate,
+            FetchParams { url: "http://127.0.0.1:1/x".into() },
+        )
+        .expect_err("必须降级");
+        assert!(e.message.contains("重试 2 次"), "{}", e.message);
+        // b) 404 ⇒ 状态异常即时降级、不重试（hits==1）。
+        let (addr, hits) = spawn_http(|_n, st| {
+            read_request(st);
+            write_response(st, "HTTP/1.1 404 Not Found", b"nope", "");
+        });
+        let e2 = fetch(
+            &enabled_cfg(3, 1_000_000),
+            &gate,
+            FetchParams { url: format!("http://{addr}/missing") },
+        )
+        .expect_err("404 必须降级");
+        assert!(e2.message.contains("HTTP 状态异常：404"), "{}", e2.message);
+        assert_eq!(hits.load(AO::SeqCst), 1, "状态异常不得重试");
+        // c) 永不响应 ⇒ 超时重试（hits==3 = 1 初次 + 2 重试）。
+        let (addr3, hits3) = spawn_http(|_n, _st| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        });
+        let e3 = fetch(
+            &enabled_cfg(1, 1_000_000),
+            &gate,
+            FetchParams { url: format!("http://{addr3}/slow") },
+        )
+        .expect_err("超时必须降级");
+        assert!(e3.message.contains("重试 2 次"), "{}", e3.message);
+        assert_eq!(hits3.load(AO::SeqCst), 3, "超时应重试 2 次（1+2）");
+        // d) 体超限 ⇒ 即时降级不重试（hits==1）。
+        let big = vec![b'x'; 3_000_000];
+        let (addr4, hits4) = spawn_http(move |n, st| {
+            if n == 0 {
+                read_request(st);
+                write_response(st, "HTTP/1.1 200 OK", &big, "");
+            }
+        });
+        let e4 = fetch(
+            &enabled_cfg(5, 1_000_000),
+            &gate,
+            FetchParams { url: format!("http://{addr4}/big") },
+        )
+        .expect_err("超限必须降级");
+        assert!(e4.message.contains("超上限"), "{}", e4.message);
+        assert_eq!(hits4.load(AO::SeqCst), 1, "超限不得重试");
+        // e) 200 成功路径。
+        let (addr5, hits5) = spawn_http(|_n, st| {
+            read_request(st);
+            write_response(st, "HTTP/1.1 200 OK", b"hello-fetch", "");
+        });
+        let ok = fetch(
+            &enabled_cfg(3, 1_000_000),
+            &gate,
+            FetchParams { url: format!("http://{addr5}/ok") },
+        )
+        .expect("200 必须成功");
+        assert!(ok.contains("hello-fetch"), "{ok}");
+        assert_eq!(hits5.load(AO::SeqCst), 1);
+    }
+
+    /// TC-C1-3（#101 F14，真网 e2e——`cargo test -- --ignored tc_c1_3` 显式执行）。
+    #[test]
+    #[ignore = "真网门禁：需外网可达（沿用 #91 真云批模式）"]
+    fn tc_c1_3_real_net_fetch() {
+        let gate = AllowAllGate;
+        let ok = fetch(
+            &enabled_cfg(15, 1_000_000),
+            &gate,
+            FetchParams { url: "https://example.com".into() },
+        )
+        .expect("真网 fetch");
+        assert!(ok.contains("Example Domain"), "{ok}");
+    }
+
+    /// TC-C1-4（#101 F14，禁网负向——`-- --ignored tc_c1_4` 显式执行）：
+    /// 不可路由地址 ⇒ 超时窗口内明确降级错误（不挂死）。
+    #[test]
+    #[ignore = "真网门禁：需网络栈（行为=明确错误非挂死）"]
+    fn tc_c1_4_offline_negative() {
+        let gate = AllowAllGate;
+        let started = std::time::Instant::now();
+        let e = fetch(
+            &enabled_cfg(2, 1_000_000),
+            &gate,
+            FetchParams { url: "http://10.255.255.1:81/x".into() },
+        )
+        .expect_err("不可路由必须降级");
+        assert!(e.message.contains("重试"), "{}", e.message);
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "不得挂死");
     }
 }
