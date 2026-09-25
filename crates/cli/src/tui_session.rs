@@ -455,21 +455,15 @@ mod tests {
             if let Some(k) = q.front() {
                 // 答案门：首枚作答键挂到 answer_gate 帧出现（一次性，消竞态）。
                 let answer_gated = self.answer_gate.is_some()
-                    && matches!(k, Key::Char('y') | Key::Char('a') | Key::Char('n') | Key::Esc)
-                    && !self
-                        .served_answer
-                        .load(std::sync::atomic::Ordering::SeqCst);
+                    && matches!(
+                        k,
+                        Key::Char('y') | Key::Char('a') | Key::Char('n') | Key::Esc
+                    )
+                    && !self.served_answer.load(std::sync::atomic::Ordering::SeqCst);
                 if answer_gated {
-                    let gate_open = self
-                        .answer_gate
-                        .as_ref()
-                        .is_some_and(|kw| {
-                            self.frames
-                                .lock()
-                                .unwrap()
-                                .iter()
-                                .any(|f| f.contains(kw))
-                        });
+                    let gate_open = self.answer_gate.as_ref().is_some_and(|kw| {
+                        self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
+                    });
                     if !gate_open {
                         return Ok(None);
                     }
@@ -639,10 +633,15 @@ mod tests {
     #[test]
     fn reload_arm_reports_and_updates_count() {
         let mut backend = MockBackend::new(
-            [Key::Char('/'), Key::Char('r'), Key::Char('e'), Key::Char('l')]
-                .into_iter()
-                .chain([Key::Char('o'), Key::Char('a'), Key::Char('d'), Key::Enter])
-                .collect(),
+            [
+                Key::Char('/'),
+                Key::Char('r'),
+                Key::Char('e'),
+                Key::Char('l'),
+            ]
+            .into_iter()
+            .chain([Key::Char('o'), Key::Char('a'), Key::Char('d'), Key::Enter])
+            .collect(),
             true,
         );
         let (config, paths, workspace, info) = deps();
@@ -663,7 +662,15 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths, workspace, info, runner, on_ask, &ask_rx, &ans_tx,
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -676,7 +683,14 @@ mod tests {
     #[test]
     fn unknown_slash_command_echoes_hint() {
         let mut backend = MockBackend::new(
-            [Key::Char('/'), Key::Char('n'), Key::Char('e'), Key::Char('w'), Key::Enter].into(),
+            [
+                Key::Char('/'),
+                Key::Char('n'),
+                Key::Char('e'),
+                Key::Char('w'),
+                Key::Enter,
+            ]
+            .into(),
             true,
         );
         let (config, paths, workspace, info) = deps();
@@ -690,7 +704,15 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths, workspace, info, runner, None, &ask_rx, &ans_tx,
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("M1b 起可用"), "未接线命令应回显提示");
@@ -700,7 +722,10 @@ mod tests {
     #[test]
     fn ask_bridge_always_allow_path() {
         let mut backend = MockBackend::with_answer_gate(
-            text_keys("任务").into_iter().chain([Key::Enter, Key::Char('a')]).collect(),
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter, Key::Char('a')])
+                .collect(),
             true,
             "bash 审批",
         );
@@ -720,7 +745,9 @@ mod tests {
             }
         });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
-            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+            });
             if let Some(h) = &on_ask {
                 let _ = h("rm -rf /tmp/escalate");
             }
@@ -739,19 +766,33 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths, workspace, info, runner, Some(hook), &ask_rx, &ans_tx,
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            Some(hook),
+            &ask_rx,
+            &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
         // 确定性面（与 approval_yes 同口径）：AlwaysAllow 放行 ⇒ run 走完 ⇒ 契约上屏。
-        assert!(backend.frames_contain("结论：ok"), "AlwaysAllow 放行后契约应上屏");
+        assert!(
+            backend.frames_contain("结论：ok"),
+            "AlwaysAllow 放行后契约应上屏"
+        );
     }
 
     /// TC-A2/T3：ask 桥 n 拒绝路径（ApprovalDenied → 换方案继续）。
     #[test]
     fn ask_bridge_deny_path() {
         let mut backend = MockBackend::with_answer_gate(
-            text_keys("任务").into_iter().chain([Key::Enter, Key::Char('n')]).collect(),
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter, Key::Char('n')])
+                .collect(),
             true,
             "bash 审批",
         );
@@ -771,7 +812,9 @@ mod tests {
             }
         });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
-            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+            });
             if let Some(h) = &on_ask {
                 let _ = h("rm -rf /tmp/escalate");
             }
@@ -788,7 +831,15 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths, workspace, info, runner, Some(hook), &ask_rx, &ans_tx,
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            Some(hook),
+            &ask_rx,
+            &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -825,7 +876,9 @@ mod tests {
             }
         });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
-            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+            });
             if let Some(h) = &on_ask {
                 let _ = h("rm -rf /tmp/escalate");
             }
@@ -838,7 +891,15 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths, workspace, info, runner, Some(hook), &ask_rx, &ans_tx,
+            &mut backend,
+            config,
+            paths,
+            workspace,
+            info,
+            runner,
+            Some(hook),
+            &ask_rx,
+            &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("Run 已取消"), "取消契约应入流");

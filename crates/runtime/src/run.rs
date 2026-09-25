@@ -12,12 +12,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use crate::graph::RunGraph;
 use soxbot_core::agent::contract::format_contract;
 use soxbot_core::agent::{AgentLoop, RunOutcome};
 use soxbot_core::prompt::base_prompt;
 use soxbot_core::provider::client::{AnthropicMessages, ChatTransport, OpenAiCompletions};
 use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
-use crate::graph::RunGraph;
 use soxbot_core::tools::approval::ApprovalStack;
 use soxbot_core::tools::bash_tool::BashConfig;
 use soxbot_core::tools::registry::Registry;
@@ -242,7 +242,6 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
     }
 }
 
-
 // ═══ #100-T3：多节点拓扑驱动（sequential 单飞行，D-2；parallel → M4）═══
 
 /// 节点记账状态（#100 §4.5 传播矩阵；T5 resume 消费）。
@@ -390,8 +389,7 @@ fn run_graph_impl(
                     }
                     None => n.goal.clone(),
                 };
-                let reuse =
-                    soxbot_core::session::resume::idempotent_reuse(nr, &effective);
+                let reuse = soxbot_core::session::resume::idempotent_reuse(nr, &effective);
                 // 裁决即回填：子节点有效目标依赖父契约（声明序 = 树序 ⇒ 同轮可见）。
                 if reuse {
                     if let Some(c) = &nr.result {
@@ -531,9 +529,7 @@ fn run_graph_impl(
         }
     }
     if matches!(terminal, RunOutcome::Succeeded)
-        && statuses
-            .values()
-            .any(|st| *st == NodeAccounting::Cancelled)
+        && statuses.values().any(|st| *st == NodeAccounting::Cancelled)
     {
         terminal = RunOutcome::Cancelled;
     }
@@ -820,10 +816,7 @@ mod tests {
                 .find(|m| m.role == soxbot_core::session::model::Role::User)
                 .map(|m| m.content.clone())
                 .unwrap_or_default();
-            self.seen
-                .lock()
-                .expect("测试互斥锁")
-                .push(last_user);
+            self.seen.lock().expect("测试互斥锁").push(last_user);
             if self.fail_at.contains(&idx) {
                 return Err(soxbot_core::provider::error::ProviderError::Network {
                     url: "recording://mock".into(),
@@ -944,7 +937,12 @@ mod tests {
                 gnode("c", "a", &[], "右目标"),
                 gnode("d", "a", &[], "汇目标"),
             ],
-            &[gedge("a", "b"), gedge("a", "c"), gedge("b", "d"), gedge("c", "d")],
+            &[
+                gedge("a", "b"),
+                gedge("a", "c"),
+                gedge("b", "d"),
+                gedge("c", "d"),
+            ],
         )
         .expect("菱形合法");
         let rec = std::sync::Arc::new(Recording {
@@ -970,8 +968,17 @@ mod tests {
         let seen = rec.seen.lock().expect("测试互斥锁").clone();
         assert_eq!(seen.len(), 4);
         assert!(seen[0].contains("根目标"));
-        assert!(seen[3].contains("「父节点 a 结果」"), "d 回填树父 a：{}", seen[3]);
-        assert!(outcome.statuses.values().all(|st| *st == NodeAccounting::Succeeded));
+        assert!(
+            seen[3].contains("「父节点 a 结果」"),
+            "d 回填树父 a：{}",
+            seen[3]
+        );
+        assert!(
+            outcome
+                .statuses
+                .values()
+                .all(|st| *st == NodeAccounting::Succeeded)
+        );
     }
 
     /// TC-B7-1：节点失败 ⇒ 未执行 Skipped + 树回卷祖先 Failed + Run=Failed（§4.5 行 1）。
@@ -1007,9 +1014,17 @@ mod tests {
             None,
         );
         assert!(matches!(outcome.status, RunOutcome::Failed(_)));
-        assert_eq!(outcome.statuses["a"], NodeAccounting::Failed, "树回卷：a 改记 Failed");
+        assert_eq!(
+            outcome.statuses["a"],
+            NodeAccounting::Failed,
+            "树回卷：a 改记 Failed"
+        );
         assert_eq!(outcome.statuses["b"], NodeAccounting::Failed);
-        assert_eq!(outcome.statuses["c"], NodeAccounting::Skipped, "下游沿边传播");
+        assert_eq!(
+            outcome.statuses["c"],
+            NodeAccounting::Skipped,
+            "下游沿边传播"
+        );
         // a、b 各执行一次；c 未执行（无请求）。
         assert_eq!(rec.seen.lock().expect("测试互斥锁").len(), 2);
         // 失败节点的契约仍留痕（"失败也要交付"）。
@@ -1055,7 +1070,11 @@ mod tests {
             None,
         );
         assert_eq!(outcome.status, RunOutcome::Cancelled);
-        assert_eq!(outcome.statuses["a"], NodeAccounting::Succeeded, "已完成节点保留");
+        assert_eq!(
+            outcome.statuses["a"],
+            NodeAccounting::Succeeded,
+            "已完成节点保留"
+        );
         assert_eq!(outcome.statuses["b"], NodeAccounting::Cancelled);
         assert_eq!(outcome.statuses["c"], NodeAccounting::Cancelled);
         assert_eq!(rec.seen.lock().expect("测试互斥锁").len(), 1, "b 未启动");
@@ -1100,7 +1119,12 @@ mod tests {
         let ca = outcome.results["a"].clone();
         let cb = outcome.results["b"].clone();
         // ② 模拟持久层：节点事件写 journal（含有效目标指纹）。
-        let mk = |seq: u64, kind: &str, node_id: &str, ok: bool, contract: Option<&str>, gh: Option<String>| EventRecord {
+        let mk = |seq: u64,
+                  kind: &str,
+                  node_id: &str,
+                  ok: bool,
+                  contract: Option<&str>,
+                  gh: Option<String>| EventRecord {
             seq,
             ts_ms: 0,
             kind: kind.into(),
@@ -1121,7 +1145,14 @@ mod tests {
             mk(3, "node.started", "b", false, None, None),
             mk(4, "node.finished", "b", true, Some(&cb), Some(eb.clone())),
             mk(5, "node.started", "c", false, None, None),
-            mk(6, "node.finished", "c", true, Some(&outcome.results["c"]), Some(ec.clone())),
+            mk(
+                6,
+                "node.finished",
+                "c",
+                true,
+                Some(&outcome.results["c"]),
+                Some(ec.clone()),
+            ),
         ];
         let state = replay(&journal_full).expect("完整重放");
         let rec2 = std::sync::Arc::new(Recording {
@@ -1159,7 +1190,10 @@ mod tests {
             mk(3, "node.started", "b", false, None, None),
         ];
         let state_i = replay(&journal_interrupted).expect("中断重放");
-        assert_eq!(state_i.nodes["b"].phase, soxbot_core::session::resume::NodePhase::Started);
+        assert_eq!(
+            state_i.nodes["b"].phase,
+            soxbot_core::session::resume::NodePhase::Started
+        );
         let rec3 = std::sync::Arc::new(Recording {
             seen: std::sync::Mutex::new(Vec::new()),
             fail_at: vec![],
@@ -1184,7 +1218,9 @@ mod tests {
         let seen3 = rec3.seen.lock().expect("测试互斥锁");
         assert_eq!(seen3.len(), 2, "a 复用零请求；b/c 重执行");
         assert!(
-            seen3[0].contains("「父节点 a 结果」") && seen3[0].contains(&ca) && seen3[0].contains("目标乙"),
+            seen3[0].contains("「父节点 a 结果」")
+                && seen3[0].contains(&ca)
+                && seen3[0].contains("目标乙"),
             "b 上下文来自重放契约：{}",
             seen3[0]
         );
