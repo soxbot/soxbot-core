@@ -12,7 +12,9 @@ use super::approval::{ApprovalGate, Decision};
 use super::error::{ToolError, ToolErrorCode};
 
 /// 网络工具配置（T4 接 config schema；默认禁用 = fail-closed）。
-#[derive(Debug, Clone)]
+/// serde camelCase（#101-T4：config.json `net` 段直接内嵌本类型；缺字段走 Default）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NetConfig {
     /// 是否启用 net 工具（默认 false：不注册 + 执行报错）。
     pub enabled: bool,

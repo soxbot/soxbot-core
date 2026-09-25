@@ -95,10 +95,10 @@ impl CredentialStore for MemoryKeychain {
         if password.is_empty() {
             return Err(KeychainError::ValueDomain("password 不能为空".into()));
         }
-        self.map
-            .lock()
-            .expect("keychain 锁")
-            .insert((service.to_string(), account.to_string()), password.to_string());
+        self.map.lock().expect("keychain 锁").insert(
+            (service.to_string(), account.to_string()),
+            password.to_string(),
+        );
         Ok(())
     }
 
@@ -130,14 +130,7 @@ impl CredentialStore for MacKeychain {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, KeychainError> {
         check_value_domain("service", service)?;
         check_value_domain("account", account)?;
-        let out = Self::run(&[
-            "find-generic-password",
-            "-s",
-            service,
-            "-a",
-            account,
-            "-w",
-        ])?;
+        let out = Self::run(&["find-generic-password", "-s", service, "-a", account, "-w"])?;
         match out.status.code() {
             Some(0) => {
                 let pw = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
@@ -225,10 +218,7 @@ mod tests {
     fn tc_c2_1_value_domain() {
         let kc = MemoryKeychain::new();
         for bad in ["", "sox bot", "a/b", "a;b", "$(x)", &"x".repeat(129)] {
-            assert!(
-                kc.set(bad, "a", "v").is_err(),
-                "service「{bad}」必须被拒"
-            );
+            assert!(kc.set(bad, "a", "v").is_err(), "service「{bad}」必须被拒");
             assert!(
                 kc.set("soxbot", bad, "v").is_err(),
                 "account「{bad}」必须被拒"
@@ -247,11 +237,20 @@ mod tests {
         let account = format!("tc-c2-1-{}", std::process::id());
         let _ = kc.delete(service, &account); // 残留清理
         kc.set(service, &account, "pw-secret-123").unwrap();
-        assert_eq!(kc.get(service, &account).unwrap(), Some("pw-secret-123".into()));
+        assert_eq!(
+            kc.get(service, &account).unwrap(),
+            Some("pw-secret-123".into())
+        );
         kc.set(service, &account, "pw-updated").unwrap(); // -U 更新
-        assert_eq!(kc.get(service, &account).unwrap(), Some("pw-updated".into()));
+        assert_eq!(
+            kc.get(service, &account).unwrap(),
+            Some("pw-updated".into())
+        );
         kc.delete(service, &account).unwrap();
         assert_eq!(kc.get(service, &account).unwrap(), None);
-        assert!(matches!(kc.delete(service, &account).unwrap_err(), KeychainError::NotFound));
+        assert!(matches!(
+            kc.delete(service, &account).unwrap_err(),
+            KeychainError::NotFound
+        ));
     }
 }
