@@ -146,17 +146,6 @@ pub fn tool_defs() -> Vec<ToolDef> {
             }),
         ),
         (
-            "web",
-            "网络检索：返回前 5 条（标题+链接）；走审批与域名策略（同 fetch）",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "检索词"}
-                },
-                "required": ["query"]
-            }),
-        ),
-        (
             "search_grep",
             "字面子串搜索（行级，输出 文件:行号:行内容；case_insensitive 可选；正则 → M1b）",
             serde_json::json!({
@@ -167,6 +156,17 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "case_insensitive": {"type": "boolean", "description": "忽略大小写（默认 false）"}
                 },
                 "required": ["path", "pattern"]
+            }),
+        ),
+        (
+            "web",
+            "网络检索：返回前 5 条（标题+链接）；走审批与域名策略（同 fetch）",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索词"}
+                },
+                "required": ["query"]
             }),
         ),
     ];
@@ -182,6 +182,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
 /// 8 工具名（分发与未知工具提示共用）。
 pub const TOOL_NAMES: [&str; 10] = [
     "bash",
+    "fetch",
     "fs_edit",
     "fs_list",
     "fs_read",
@@ -190,7 +191,6 @@ pub const TOOL_NAMES: [&str; 10] = [
     "search_glob",
     "search_grep",
     "web",
-    "fetch",
 ];
 
 /// 分发执行：name → 参数解析 → 工具函数。
@@ -319,11 +319,12 @@ mod tests {
         ToolContext::new(s, gate, cfg, &net_tools::NET_OFF)
     }
 
-    /// 8 工具定义：名称/字典序/形状齐全（裁定 #9，T4 衔接）。
+    /// 10 工具定义（#101-T1 起 net 二工具）：名称/字典序/形状齐全（裁定 #9）。
     #[test]
     fn tool_defs_sorted_and_complete() {
         let defs = tool_defs();
-        assert_eq!(defs.len(), 8);
+        // 无计数耦合：以 TOOL_NAMES 常量为真源（#101-T1 教训：硬编码 8 被扩容打破）。
+        assert_eq!(defs.len(), TOOL_NAMES.len());
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, TOOL_NAMES.to_vec());
         let mut sorted = names.clone();
@@ -344,7 +345,7 @@ mod tests {
     #[test]
     fn registry_index_and_defs() {
         let r = Registry::build();
-        assert_eq!(r.defs().len(), 8);
+        assert_eq!(r.defs().len(), TOOL_NAMES.len());
         assert!(r.get("fs_read").is_some());
         assert!(r.get("nope").is_none());
         let names: Vec<&str> = r.defs().iter().map(|d| d.name.as_str()).collect();

@@ -19,6 +19,6 @@
 | T4 | config schema：全量 schema 化 + 拒启字段定位 + 未知键容忍（AC-3，F6） | - | todo | 主 | runtime/config 扩展 + TC-C3-1/2 |
 | T5 | daemon cancel 路由 + 背压（有界通道 + 策略 + 丢弃可观测 + 量化判据）（AC-5/6，F7，C-3 复验） | - | todo | 主 | server.rs 扩展 + TC-C5-1 + TC-C6-1 |
 | T6 | SP5 量化：真云前置探针 + cache hit/成本 bench 落档（AC-4，F8） | T4 | todo | 主 | bench/ 报告 + TC-C4-1 |
-| T7 | 门禁收口：gate all（coverage ≥95%）+ conformance + 负向套件（AC-8） | T1–T6 | todo | 主 | gate all 绿 |
+| T1-fix | 修正：registry 两测试硬编码 8 工具数 + TOOL_NAMES/defs 字典序错位（T1 提交 bd48ad3 复跑暴露） | T1 | done | 主 | 无计数耦合断言（对照 TOOL_NAMES.len()）+ 字典序复位 | | T7 | 门禁收口：gate all（coverage ≥95%）+ conformance + 负向套件（AC-8） | T1–T6 | todo | 主 | gate all 绿 |
 
 > AC/设计/测试计划以 Issue 正文为真源（S4 定稿版）；三裁定 C-1..C-3 与 F1–F14 清零见 Issue S4 评论（2026-09-24）。
