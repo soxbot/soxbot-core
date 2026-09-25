@@ -57,6 +57,8 @@ pub struct StateMachine {
     pub queued_notice: Option<usize>,
     /// 最近一次用量上报（渲染层显示用量行）。
     pub usage: Option<(u64, u64)>,
+    /// 节点进度（#100-T6；None = 无编排/单节点）。
+    pub node_progress: Option<(usize, usize)>,
 }
 
 impl StateMachine {
@@ -66,6 +68,7 @@ impl StateMachine {
             state: TuiState::Idle,
             queued_notice: None,
             usage: None,
+            node_progress: None,
         }
     }
 
@@ -86,6 +89,10 @@ impl StateMachine {
                 self.usage = Some((used, limit));
                 return Ok(());
             }
+            TuiEvent::NodeProgress { done, total } => {
+                self.node_progress = Some((done, total));
+                return Ok(());
+            }
             _ => {}
         }
         let next = self.transition(self.state, event.clone())?;
@@ -95,6 +102,10 @@ impl StateMachine {
             TuiState::Thinking | TuiState::Tool | TuiState::Approval | TuiState::Producing
         ) {
             self.queued_notice = None;
+        }
+        // 新 Run 启动即清上一轮节点进度（T6：计数属于单次 Run）。
+        if next == TuiState::Thinking && self.state == TuiState::Idle {
+            self.node_progress = None;
         }
         self.state = next;
         Ok(())

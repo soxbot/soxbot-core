@@ -491,8 +491,9 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::ApprovalAnswer(_)
             | Body::DebugTasks(_),
         ) => ClientRoute::Accepted,
-        // 服务端 → 客户端方向的消息由**客户端**发来（方向不符），以及 M4 预留的 `agent.*`
-        // 事件：M1a 均**未实现** ⇒ 显式结构化 `UNSUPPORTED`（不静默忽略、不崩）。
+        // 服务端 → 客户端方向的消息由**客户端**发来（方向不符；含 M1b 节点生命周期事件
+        // `node.started`/`node.finished` —— 客户端不发送），以及 M4 预留的 `agent.*`
+        // 事件：均**未实现**发送方向 ⇒ 显式结构化 `UNSUPPORTED`（不静默忽略、不崩）。
         Some(
             Body::HandshakeAck(_)
             | Body::HandshakeRejected(_)
@@ -505,6 +506,8 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::BudgetUpdated(_)
             | Body::Error(_)
             | Body::Warning(_)
+            | Body::NodeStarted(_)
+            | Body::NodeFinished(_)
             | Body::AgentSpawned(_)
             | Body::AgentMessage(_)
             | Body::AgentCompleted(_),

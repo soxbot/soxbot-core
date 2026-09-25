@@ -31,6 +31,8 @@ pub enum TuiEvent {
     Queued { position: usize },
     /// 用量上报（T12 桥接）：**不改变状态**（裁定 #5），渲染层显示用量行。
     Usage { used: u64, limit: u64 },
+    /// 节点进度（#100-T6 桥接）：**不改变状态**，渲染层显示节点计数行。
+    NodeProgress { done: usize, total: usize },
 }
 
 #[cfg(test)]

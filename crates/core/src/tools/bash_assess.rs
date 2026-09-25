@@ -27,17 +27,73 @@ pub struct BashAssessment {
 
 /// 已知只读命令（命令位白名单——不在表内一律按写类，fail-closed）。
 const READ_COMMANDS: &[&str] = &[
-    "ls", "cat", "grep", "find", "head", "tail", "wc", "diff", "sort", "uniq", "which", "file",
-    "stat", "du", "df", "ps", "env", "date", "pwd", "whoami", "id", "uname", "hostname", "jq",
-    "awk", "cut", "tr", "bc", "true", "false", "test", "echo", "printf", "sleep", "basename",
-    "dirname", "realpath", "readlink", "less", "more", "tree", "rg", "fd", "xxd", "od", "md5",
-    "shasum", "sha256sum", "md5sum",
+    "ls",
+    "cat",
+    "grep",
+    "find",
+    "head",
+    "tail",
+    "wc",
+    "diff",
+    "sort",
+    "uniq",
+    "which",
+    "file",
+    "stat",
+    "du",
+    "df",
+    "ps",
+    "env",
+    "date",
+    "pwd",
+    "whoami",
+    "id",
+    "uname",
+    "hostname",
+    "jq",
+    "awk",
+    "cut",
+    "tr",
+    "bc",
+    "true",
+    "false",
+    "test",
+    "echo",
+    "printf",
+    "sleep",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+    "less",
+    "more",
+    "tree",
+    "rg",
+    "fd",
+    "xxd",
+    "od",
+    "md5",
+    "shasum",
+    "sha256sum",
+    "md5sum",
 ];
 
 /// `git` 只读子命令；其余子命令按写类（fail-closed）。
 const GIT_READ_SUBS: &[&str] = &[
-    "status", "log", "diff", "show", "branch", "remote", "rev-parse", "blame", "describe",
-    "ls-files", "shortlog", "tag", "config --get", "help",
+    "status",
+    "log",
+    "diff",
+    "show",
+    "branch",
+    "remote",
+    "rev-parse",
+    "blame",
+    "describe",
+    "ls-files",
+    "shortlog",
+    "tag",
+    "config --get",
+    "help",
 ];
 
 /// 写类命令（命中即写类；与白名单互补）。
@@ -80,11 +136,11 @@ pub fn assess_bash(command: &str) -> BashAssessment {
         }
         // 命令位分类（fail-closed：白名单外 ⇒ 写类）。
         let is_write_cmd = if head == "git" {
-            !tokens
-                .get(1)
-                .is_some_and(|sub| GIT_READ_SUBS.contains(sub))
+            !tokens.get(1).is_some_and(|sub| GIT_READ_SUBS.contains(sub))
         } else if head == "sed" {
-            tokens.iter().any(|t| *t == "-i" || t.starts_with("--in-place"))
+            tokens
+                .iter()
+                .any(|t| *t == "-i" || t.starts_with("--in-place"))
         } else if READ_COMMANDS.contains(&head) {
             false
         } else {
@@ -94,8 +150,7 @@ pub fn assess_bash(command: &str) -> BashAssessment {
         if is_write_cmd {
             write_class = true;
             // 写目标越界检查：写类命令的首个非旗标参数。
-            if head == "tee" || (WRITE_COMMANDS.contains(&head) && head != "git") || head == "sed"
-            {
+            if head == "tee" || (WRITE_COMMANDS.contains(&head) && head != "git") || head == "sed" {
                 for t in tokens.iter().skip(1) {
                     if t.starts_with('-') {
                         continue;
@@ -113,9 +168,10 @@ pub fn assess_bash(command: &str) -> BashAssessment {
         // `cd` 出界标记（后续段的写类按越界计）。
         if head == "cd"
             && let Some(dest) = tokens.get(1)
-                && scope_is_outside(dest) {
-                    cd_out = true;
-                }
+            && scope_is_outside(dest)
+        {
+            cd_out = true;
+        }
         // 子壳（`$(` 或反引号）：写类命令带子壳 ⇒ 越界（展开不可静态判定）。
         if write_class && (seg.contains("$(") || seg.contains('`')) {
             out_of_scope = true;
@@ -250,7 +306,10 @@ fn redirect_target_out_of_scope(segment: &str) -> bool {
 /// 目标是否越界（绝对路径 / `..` / `~` / `$VAR`）。
 fn scope_is_outside(target: &str) -> bool {
     let t = target.trim_matches(|c| c == '"' || c == '\'');
-    t.starts_with('/') || t.starts_with('~') || t.starts_with('$') || t.split('/').any(|p| p == "..")
+    t.starts_with('/')
+        || t.starts_with('~')
+        || t.starts_with('$')
+        || t.split('/').any(|p| p == "..")
 }
 
 /// 工作目录越界判定（保留 PathSandbox 语义锚点；当前为字符串分析口径）。
@@ -268,7 +327,13 @@ mod tests {
     #[test]
     fn tc_a5_1_read_vs_write_cells() {
         // 只读：白名单命令。
-        for cmd in ["ls", "cat foo.txt", "grep -r pattern .", "git status", "cat /etc/hostname"] {
+        for cmd in [
+            "ls",
+            "cat foo.txt",
+            "grep -r pattern .",
+            "git status",
+            "cat /etc/hostname",
+        ] {
             let a = assess_bash(cmd);
             assert!(!a.write_class, "{cmd} 应为只读：{a:?}");
             assert!(!a.out_of_scope, "{cmd} 不应标越界：{a:?}");
@@ -332,8 +397,14 @@ mod tests {
         assert!(!assess_bash("ls >&2").write_class);
         assert!(assess_bash("ls 2>/dev/null").write_class);
         // is_outside_workspace 公开口径（workspace 无关的字符串判定）。
-        assert!(is_outside_workspace("/etc/hosts", std::path::Path::new("/ws")));
-        assert!(!is_outside_workspace("out.txt", std::path::Path::new("/ws")));
+        assert!(is_outside_workspace(
+            "/etc/hosts",
+            std::path::Path::new("/ws")
+        ));
+        assert!(!is_outside_workspace(
+            "out.txt",
+            std::path::Path::new("/ws")
+        ));
         // 引号段跳过后仍能定位段外重定向。
         let a = assess_bash("echo \"x\" > out.txt");
         assert!(a.write_class, "引号后的重定向应命中：{a:?}");
@@ -341,7 +412,10 @@ mod tests {
         let a = assess_bash("ls;;rm x");
         assert!(a.write_class && !a.out_of_scope, "空段不误判越界：{a:?}");
         let a = assess_bash("ls 2>&1 > x.txt");
-        assert!(a.write_class && !a.out_of_scope, "fd 复制 + 界内重定向：{a:?}");
+        assert!(
+            a.write_class && !a.out_of_scope,
+            "fd 复制 + 界内重定向：{a:?}"
+        );
         // 空串 fail-closed。
         assert!(assess_bash("   ").write_class);
         // 界内写：写类但非越界。

@@ -36,6 +36,9 @@ enum RunStatus {
   RUN_STATUS_SUCCEEDED = 3;
   RUN_STATUS_FAILED = 4;
   RUN_STATUS_CANCELLED = 5;
+  // M1b 批次 B（#100 §4.5 传播矩阵）：下游节点被传播跳过 / Run 因澄清挂起。
+  RUN_STATUS_SKIPPED = 6;
+  RUN_STATUS_SUSPENDED = 7;
 }
 
 // 图节点种类（预留 ⑤：`Run`/`Node` 按图建模）。M1a 只产生单节点。
@@ -62,7 +65,8 @@ enum ApprovalDecision {
 // 设计取舍：做成 message（而非 string）⇒ M4 细化时**只增字段**，不必改动持有它的
 // `run.start` / `Run` 的字段编号，满足"免破坏性变更"。M1a **只定义不解释**（视为不透明）。
 message Orchestration {
-  // 编排模式标识；取值由 M4 定义，M1a 不校验、不分支。
+  // 编排模式标识；**M1b 值域 = `sequential`**（D-2：parallel → M4）。
+  // 运行时 fail-closed：未知值拒绝执行（校验在 Rust 侧，字段保持 string 不改类型 ⇒ 无 wire 迁移）。
   string mode = 1;
   reserved 2 to 15; // M4 扩展位
 }
@@ -90,7 +94,9 @@ message Node {
   // 直接子节点 id 列表（与各子节点自己的 `parent_id` 互为反向边，由 T2 保证一致）。
   repeated string child_ids = 3;
   NodeKind kind = 4;
-  reserved 5 to 15; // M1b 扩展位
+  // 节点目标（自然语言即 Run 的节点级载荷；M1b Run 节点必填）。
+  string goal = 5;
+  reserved 6 to 15; // M1b 扩展位
 }
 
 // 图的有向边（`nodes` + `edges` + 父子 = Epic §4.2 预留 ⑤ 的三要素）。

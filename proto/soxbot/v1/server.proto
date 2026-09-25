@@ -89,6 +89,22 @@ message RunStateChanged {
 }
 
 // 产物产生。
+// M1b 批次 B（#100 §4.3）：节点生命周期事件（journal 扩展，append-only）。
+message NodeStarted {
+  string run_id = 1;
+  string node_id = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+message NodeFinished {
+  string run_id = 1;
+  string node_id = 2;
+  // ok=false 时按 status 细分 failed/cancelled/skipped。
+  bool ok = 3;
+  RunStatus status = 4;
+  reserved 5 to 15; // 扩展位
+}
+
 message ArtifactCreated {
   string artifact_id = 1;
   string run_id = 2;

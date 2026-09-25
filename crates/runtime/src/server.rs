@@ -166,6 +166,8 @@ pub fn route_request(req: &Envelope, _active: usize, _queued: usize) -> Envelope
             | envelope::Body::BudgetUpdated(_)
             | envelope::Body::Error(_)
             | envelope::Body::Warning(_)
+            | envelope::Body::NodeStarted(_)
+            | envelope::Body::NodeFinished(_)
             | envelope::Body::AgentSpawned(_)
             | envelope::Body::AgentMessage(_)
             | envelope::Body::AgentCompleted(_),

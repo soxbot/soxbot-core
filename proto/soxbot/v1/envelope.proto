@@ -46,6 +46,9 @@ message Envelope {
     BudgetUpdated budget_updated = 38;
     Error error = 39;
     Warning warning = 40; // AcceptDegraded 的非静默提示（§4.2.3 / 图 4-2）
+    // M1b 批次 B（#100 §4.3）：节点生命周期（journal 扩展）。
+    NodeStarted node_started = 41;
+    NodeFinished node_finished = 42;
 
     // ── 预留 ②：agent.* 事件（M4；M1a 只定义不产生）：50..52 ──
     AgentSpawned agent_spawned = 50;
@@ -56,7 +59,7 @@ message Envelope {
   // 编号分配图（只增不改；下列区间**永不复用**）：
   reserved 2 to 9;    // `seq` 之后、请求区之前的预留位
   reserved 20 to 29;  // 客户端方向预留位
-  reserved 41 to 49;  // 服务端方向预留位
+  reserved 43 to 49;  // 服务端方向预留位（41/42 已用于节点生命周期）
   reserved 53 to 59;  // `agent.*` 之后的预留位
   reserved 60 to 99;  // 未来事件预留位
 }
