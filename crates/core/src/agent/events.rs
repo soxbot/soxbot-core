@@ -26,6 +26,10 @@ pub enum RunEvent {
     ToolFinished { name: String, ok: bool },
     /// 用量上报（AC-12 数据源；used 为累计估算）。
     Usage { used: u64, limit: u64 },
+    /// 节点开始执行（#100-T3 拓扑驱动；多节点编排）。
+    NodeStarted { node_id: String },
+    /// 节点执行结束（ok=false ⇒ 失败或被传播跳过；无 NodeStarted 的 NodeFinished = 跳过语义）。
+    NodeFinished { node_id: String, ok: bool },
     /// Run 结束（每次 Run 恰好一次）。
     Finished(RunOutcome),
 }

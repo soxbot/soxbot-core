@@ -94,7 +94,9 @@ message Node {
   // 直接子节点 id 列表（与各子节点自己的 `parent_id` 互为反向边，由 T2 保证一致）。
   repeated string child_ids = 3;
   NodeKind kind = 4;
-  reserved 5 to 15; // M1b 扩展位
+  // 节点目标（自然语言即 Run 的节点级载荷；M1b Run 节点必填）。
+  string goal = 5;
+  reserved 6 to 15; // M1b 扩展位
 }
 
 // 图的有向边（`nodes` + `edges` + 父子 = Epic §4.2 预留 ⑤ 的三要素）。

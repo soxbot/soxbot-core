@@ -202,6 +202,7 @@ mod tests {
                 parent_id: String::new(),
                 child_ids: Vec::new(),
                 kind: v1::NodeKind::Run as i32,
+                goal: "g".to_string(),
             }],
             edges: Vec::new(),
             orchestration: None,
@@ -223,12 +224,14 @@ mod tests {
                     parent_id: String::new(),
                     child_ids: vec!["leaf".to_string()],
                     kind: v1::NodeKind::Run as i32,
+                    goal: "g".to_string(),
                 },
                 v1::Node {
                     id: "leaf".to_string(),
                     parent_id: "root".to_string(),
                     child_ids: Vec::new(),
                     kind: v1::NodeKind::Agent as i32,
+                    goal: "g".to_string(),
                 },
             ],
             edges: vec![v1::Edge {

@@ -16,6 +16,7 @@ fn tc_f11_6_run_node_graph_structure() {
         parent_id: String::new(), // 空串 = 根（不设 optional，见 proto 注释）
         child_ids: vec![],        // M1a：空
         kind: v1::NodeKind::Run as i32,
+        goal: "结构验证".to_string(),
     };
     let run = v1::Run {
         id: "r-1".to_string(),
@@ -36,6 +37,7 @@ fn tc_f11_6_run_node_graph_structure() {
         parent_id: root.id.clone(), // 子指向父
         child_ids: vec![],
         kind: v1::NodeKind::Agent as i32,
+        goal: "子目标".to_string(),
     };
     let mut multi = root.clone();
     multi.child_ids.push(child.id.clone()); // 父记录子（反向边一致）

@@ -79,6 +79,7 @@ impl std::error::Error for GraphError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunGraph {
     nodes: Vec<v1::Node>,
+    edges: Vec<v1::Edge>,
     index: HashMap<String, usize>,
     /// 边导出直接子节点（保持声明 `child_ids` 顺序）。
     children: HashMap<String, Vec<String>>,
@@ -244,6 +245,7 @@ impl RunGraph {
         }
         Ok(Self {
             nodes: nodes.to_vec(),
+            edges: edges.to_vec(),
             index,
             children,
             parents,
@@ -288,6 +290,23 @@ impl RunGraph {
         self.in_degree.get(id).copied().unwrap_or(0)
     }
 
+    /// 边导出直接后继（DAG 调度传播面；声明序去重——与树 `children` 解耦）。
+    #[must_use]
+    pub fn successors(&self, id: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for e in self.edges_iter() {
+            if e.from == id && !out.contains(&e.to) {
+                out.push(e.to.clone());
+            }
+        }
+        out
+    }
+
+    /// 边迭代（build 时快照的声明序）。
+    fn edges_iter(&self) -> impl Iterator<Item = &v1::Edge> {
+        self.edges.iter()
+    }
+
     /// 节点数。
     #[must_use]
     pub fn len(&self) -> usize {
@@ -323,6 +342,7 @@ mod tests {
             parent_id: parent.into(),
             child_ids: children.iter().map(|s| (*s).into()).collect(),
             kind: v1::NodeKind::Run as i32,
+            goal: String::new(),
         }
     }
 

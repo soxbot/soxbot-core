@@ -43,6 +43,9 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         RunEvent::RoundStarted(_) | RunEvent::ReasoningDelta(_) | RunEvent::ToolFinished { .. } => {
             UiAction::Ignored
         }
+        // #100-T3：节点生命周期事件——T6 接状态栏节点计数（{done}/{total}）时改翻译；
+        // 当前 M1b T3 面不迁移 7 态，显式 Ignored（不静默丢帧：仍过路由层）。
+        RunEvent::NodeStarted { .. } | RunEvent::NodeFinished { .. } => UiAction::Ignored,
     }
 }
 
