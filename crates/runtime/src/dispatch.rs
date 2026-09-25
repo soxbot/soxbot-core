@@ -22,8 +22,7 @@ use crate::error::RuntimeError;
 pub const DEFAULT_EVENT_CAPACITY: usize = 256;
 
 /// 背压策略（AC-6：慢消费者不拖垮服务端；F7 策略可配置）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackpressurePolicy {
     /// 丢最旧（保留最新；丢弃计数可观测）。
     #[default]
@@ -31,7 +30,6 @@ pub enum BackpressurePolicy {
     /// 断开慢消费者（摘除其出口 ⇒ 客户端读到 EOF）。
     Disconnect,
 }
-
 
 /// 单客户端出口：ring（未投递）+ 有界通道（在途）双缓冲。
 #[derive(Debug)]
@@ -181,7 +179,13 @@ impl EventBus {
             if sink.dead.load(Ordering::SeqCst) {
                 return false;
             }
-            sink.deliver(&event, self.policy, self.capacity, &self.dropped_total, &self.disconnect_total)
+            sink.deliver(
+                &event,
+                self.policy,
+                self.capacity,
+                &self.dropped_total,
+                &self.disconnect_total,
+            )
         });
         Ok(n)
     }
@@ -320,7 +324,10 @@ mod tests {
         }
         let elapsed = t0.elapsed();
         // F7：慢消费者在场 ⇒ 发布端不被拖垮（50 次 ≪ 5ms/次）。
-        assert!(elapsed < std::time::Duration::from_millis(250), "{elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "{elapsed:?}"
+        );
         // AC-6：丢弃可观测（50 发：通道 4 + ring 4 ⇒ 丢 42）。
         assert_eq!(bus.dropped_events(), 42, "丢弃计数");
         assert_eq!(bus.disconnect_count(), 0, "drop-oldest 不断开");
@@ -330,12 +337,19 @@ mod tests {
             let e = rx.try_recv().expect("在途事件");
             assert_eq!(e.seq, i + 1);
         }
-        bus.publish(event_state_changed("run-latest")).expect("发布");
-        let seqs: Vec<u64> = (0..4).filter_map(|_| rx.try_recv().ok()).map(|e| e.seq).collect();
+        bus.publish(event_state_changed("run-latest"))
+            .expect("发布");
+        let seqs: Vec<u64> = (0..4)
+            .filter_map(|_| rx.try_recv().ok())
+            .map(|e| e.seq)
+            .collect();
         // 通道容量 4 ⇒ 恰送出 ring 最旧 4 条（FIFO 保序）；seq 51 留在 ring（有界内存语义）。
         assert_eq!(seqs, vec![47, 48, 49, 50], "ring 最旧先出（FIFO）");
         bus.publish(event_state_changed("run-52")).expect("发布");
-        let seqs2: Vec<u64> = (0..2).filter_map(|_| rx.try_recv().ok()).map(|e| e.seq).collect();
+        let seqs2: Vec<u64> = (0..2)
+            .filter_map(|_| rx.try_recv().ok())
+            .map(|e| e.seq)
+            .collect();
         assert_eq!(seqs2, vec![51, 52], "滞留的最新事件随后送达");
     }
 
@@ -343,7 +357,10 @@ mod tests {
     /// 健康客户端**全量送达**（AC-11；并发读使其在突发期不成为慢消费者）。
     #[tokio::test]
     async fn tc_c6_1_disconnect_policy_removes_slow_consumer() {
-        let bus = Arc::new(EventBus::with_backpressure(4, BackpressurePolicy::Disconnect));
+        let bus = Arc::new(EventBus::with_backpressure(
+            4,
+            BackpressurePolicy::Disconnect,
+        ));
         let mut healthy = bus.attach();
         let slow = bus.attach();
         std::mem::forget(slow); // 慢消费者：从不消费（接收端仍存活）。
@@ -356,7 +373,8 @@ mod tests {
             n
         });
         for i in 0..9 {
-            bus.publish(event_state_changed(&format!("run-{i}"))).expect("发布");
+            bus.publish(event_state_changed(&format!("run-{i}")))
+                .expect("发布");
             // current-thread runtime：让位 reader 调度（真实客户端形态——健康端持续读）。
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }

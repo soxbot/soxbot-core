@@ -19,8 +19,8 @@ use soxbot_protocol::v1::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
-use crate::dispatch::EventBus;
 use crate::cancel::CancelRegistry;
+use crate::dispatch::EventBus;
 use crate::error::RuntimeError;
 use crate::queue::RunGate;
 
@@ -709,7 +709,12 @@ mod tests {
     /// 空帧 ⇒ `EMPTY_FRAME`。
     #[test]
     fn empty_frame_is_rejected() {
-        let resp = route_request(&Envelope { seq: 0, body: None }, 0, 0, &CancelRegistry::new());
+        let resp = route_request(
+            &Envelope { seq: 0, body: None },
+            0,
+            0,
+            &CancelRegistry::new(),
+        );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::EmptyFrame as i32)),
             other => panic!("期望 Error，得到 {other:?}"),

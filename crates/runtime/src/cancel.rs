@@ -34,12 +34,7 @@ impl CancelRegistry {
 
     /// 取消：信号广播 + 注销。返回是否确有活动任务被取消。
     pub fn cancel(&self, run_id: &str) -> bool {
-        let Some(tx) = self
-            .inner
-            .lock()
-            .expect("取消注册表锁")
-            .remove(run_id)
-        else {
+        let Some(tx) = self.inner.lock().expect("取消注册表锁").remove(run_id) else {
             return false;
         };
         let _ = tx.send(true);

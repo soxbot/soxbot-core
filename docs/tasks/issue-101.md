@@ -18,7 +18,7 @@
 | T3 | keychain provider：trait + macOS 实现 + ENV>keychain 解析（C-1）+ 值域白名单（AC-2，F4） | - | done | 主 | keychain.rs（CredentialStore trait + Memory/Mac 双实现，security CLI 零依赖）+ select_with_store（ENV 非空命中即用/空值缺失回退/不可用 fail-loud Keychain 变体）+ F4 白名单 + TC-C2-1/2（3 测）+ 真机 keychain 往返实测过 |
 | T4 | config schema：全量 schema 化 + 拒启字段定位 + 未知键容忍（AC-3，F6） | - | done | 主 | Config 扩展（net 段直嵌 core NetConfig serde camelCase + useKeychain）+ json_schema()/json_schema_pretty() 全量导出（--print-config-schema 旗标落地）+ from_json_with_warnings 未知键告警（F6 容忍不拒启）+ validate 补 net 段 fail-closed（timeout≥1/maxRetries≤2/denyDomains 值域）+ TC-C3-1/2 + 向后兼容测 |
 | T5 | daemon cancel 路由 + 背压（有界通道 + 策略 + 丢弃可观测 + 量化判据）（AC-5/6，F7，C-3 复验） | - | done | 主 | cancel.rs（CancelRegistry watch 注册表）+ route_request RunCancel 臂（命中回执/未知 Unsupported）+ serve_connection/serve_until 签名扩展 + dispatch.rs 背压重构（ring+channel 双缓冲有界/发布端永不阻塞/drop-oldest 保最新 FIFO/disconnect 摘除/丢弃+断开计数可观测）+ config 背压段（capacity/policy kebab 枚举 + schema）+ TC-C5-1（N=20 中位数 ≤100ms）+ TC-C6-1 双测 + bench 容量适配（measure/throughput 零丢失意图大容量化） |
-| T6 | SP5 量化：真云前置探针 + cache hit/成本 bench 落档（AC-4，F8） | T4 | todo | 主 | bench/ 报告 + TC-C4-1 |
+| T6 | SP5 量化：真云前置探针 + cache hit/成本 bench 落档（AC-4，F8） | T4 | done | 主 | sp5_cache_probe.rs（真云探针·非流式直调零生产面改动）+ 实测 14.7s 落档 bench/sp5-cache-hit-evidence.md：机制层全通（usage 解析/比率/变体对比）；命中率 0%=网关面不暴露缓存（provider 能力项如实记录）；设计纪律（工具段 suffix 追加）+ README 行 |
 | T1-fix | 修正：registry 两测试硬编码 8 工具数 + TOOL_NAMES/defs 字典序错位（T1 提交 bd48ad3 复跑暴露） | T1 | done | 主 | 无计数耦合断言（对照 TOOL_NAMES.len()）+ 字典序复位 | | T7 | 门禁收口：gate all（coverage ≥95%）+ conformance + 负向套件（AC-8） | T1–T6 | todo | 主 | gate all 绿 |
 
 > AC/设计/测试计划以 Issue 正文为真源（S4 定稿版）；三裁定 C-1..C-3 与 F1–F14 清零见 Issue S4 评论（2026-09-24）。

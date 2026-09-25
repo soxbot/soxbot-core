@@ -199,8 +199,7 @@ impl Config {
                 )));
             }
             for d in &self.net.deny_domains {
-                if d.is_empty()
-                    || d.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
+                if d.is_empty() || d.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
                 {
                     return Err(RuntimeError::config(format!(
                         "net.denyDomains 条目「{d}」非法（不得为空/含空白或斜杠）"
@@ -507,10 +506,7 @@ mod tests {
     /// TC-C3-2（#101 F6）：未知键容忍 + 告警浮出；无未知键 ⇒ 零告警。
     #[test]
     fn tc_c3_2_unknown_key_warns_not_rejects() {
-        let json = GOLDEN.replace(
-            "\"logging\"",
-            "\"futureSection\": { \"x\": 1 },\"logging\"",
-        );
+        let json = GOLDEN.replace("\"logging\"", "\"futureSection\": { \"x\": 1 },\"logging\"");
         let (c, warnings) = Config::from_json_with_warnings(&json).expect("未知键必须容忍");
         assert_eq!(c.default_provider, "jingyuan");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -525,12 +521,23 @@ mod tests {
         let schema = Config::json_schema();
         let props = schema["properties"].as_object().expect("schema properties");
         for k in [
-            "schema_version", "defaultProvider", "defaultModel", "defaultThinkingLevel",
-            "sessionDir", "approval", "concurrency", "logging", "net", "useKeychain",
+            "schema_version",
+            "defaultProvider",
+            "defaultModel",
+            "defaultThinkingLevel",
+            "sessionDir",
+            "approval",
+            "concurrency",
+            "logging",
+            "net",
+            "useKeychain",
         ] {
             assert!(props.contains_key(k), "schema 缺键 {k}");
         }
-        assert_eq!(schema["properties"]["net"]["properties"]["maxRetries"]["maximum"], 2);
+        assert_eq!(
+            schema["properties"]["net"]["properties"]["maxRetries"]["maximum"],
+            2
+        );
         // 向后兼容：GOLDEN 无 net/useKeychain ⇒ 默认禁用（M1a 行为不变）。
         let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
         assert!(!c.net.enabled);
