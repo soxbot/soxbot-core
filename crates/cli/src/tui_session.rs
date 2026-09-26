@@ -719,7 +719,7 @@ mod tests {
             &ans_tx,
         );
         assert_eq!(exit, TuiExit::Quit);
-        assert!(backend.frames_contain("M1b 起可用"), "未接线命令应回显提示");
+        assert!(backend.frames_contain("本批接线中"), "未接线命令应回显提示");
     }
 
     /// TC-A2/T3：ask 桥全链（⚠ 显示 → approval 态 → 'a' 本会话允许）。
