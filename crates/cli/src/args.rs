@@ -217,6 +217,98 @@ where
 mod tests {
     use super::*;
 
+    /// #106-T7：dispatch 臂矩阵——version/init/schema/policy/runtime/负例（进程内）。
+    #[test]
+    fn dispatch_arms_matrix() {
+        use soxbot_runtime::ApprovalPolicy;
+        assert_eq!(parse_args(["--version"]), Ok(Command::Version));
+        assert_eq!(parse_args(["-V"]), Ok(Command::Version));
+        assert_eq!(parse_args(["--init"]), Ok(Command::Init));
+        assert_eq!(
+            parse_args(["--init", "多余"]),
+            Err(ArgsError::UnknownFlag("多余".into()))
+        );
+        assert_eq!(
+            parse_args(["--print-config-schema"]),
+            Ok(Command::PrintConfigSchema)
+        );
+        assert_eq!(
+            parse_args(["--print-config-schema", "多余"]),
+            Err(ArgsError::UnknownFlag("多余".into()))
+        );
+        assert_eq!(parse_args(["-p"]), Err(ArgsError::MissingGoal));
+        assert_eq!(
+            parse_args(["-p", "目标", "-a"]),
+            Ok(Command::RunPrint {
+                goal: "目标".into(),
+                policy: ApprovalPolicy::Auto,
+                role: None,
+            })
+        );
+        assert_eq!(
+            parse_args(["-p", "目标", "--no-approve"]),
+            Ok(Command::RunPrint {
+                goal: "目标".into(),
+                policy: ApprovalPolicy::Deny,
+                role: None,
+            })
+        );
+        assert_eq!(
+            parse_args(["-p", "目标", "--approval-policy"]),
+            Err(ArgsError::MissingPolicyValue)
+        );
+        assert_eq!(
+            parse_args(["--wat"]),
+            Err(ArgsError::UnknownFlag("--wat".into()))
+        );
+    }
+
+    /// #106-T6：--role 解析面——裸启 / 等号形 / -p 循环内首值优先 / 缺值 fail-closed。
+    #[test]
+    fn role_flag_parse_matrix() {
+        assert_eq!(
+            parse_args(["--role", "architect"]),
+            Ok(Command::Tui { role: Some("architect".into()) })
+        );
+        assert_eq!(
+            parse_args(["--role=architect"]),
+            Ok(Command::Tui { role: Some("architect".into()) })
+        );
+        assert_eq!(
+            parse_args(["--role"]),
+            Err(ArgsError::UnknownFlag("--role 缺值".into()))
+        );
+        assert_eq!(
+            parse_args(["-p", "目标", "--role", "architect"]),
+            Ok(Command::RunPrint {
+                goal: "目标".into(),
+                policy: ApprovalPolicy::Deny,
+                role: Some("architect".into()),
+            })
+        );
+    }
+
+    /// #106-T6：-p 循环内 --role 重复给值 ⇒ 首值优先（S3 同级语义）。
+    #[test]
+    fn role_flag_duplicate_first_wins() {
+        assert_eq!(
+            parse_args(["-p", "目标", "--role", "a", "--role", "b"]),
+            Ok(Command::RunPrint {
+                goal: "目标".into(),
+                policy: ApprovalPolicy::Deny,
+                role: Some("a".into()),
+            })
+        );
+        assert_eq!(
+            parse_args(["-p", "目标", "--role=a", "--role", "b"]),
+            Ok(Command::RunPrint {
+                goal: "目标".into(),
+                policy: ApprovalPolicy::Deny,
+                role: Some("a".into()),
+            })
+        );
+    }
+
     /// 全矩阵：主路径（裁定 #2）。
     #[test]
     fn primary_paths_parse() {

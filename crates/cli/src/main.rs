@@ -231,6 +231,13 @@ fn cmd_tui(role: Option<String>) {
             std::process::exit(1);
         }
     }
+    // #106-T6：--role 启动校验 fail-closed（未知角色不进 TUI）——置于终端初始化**之前**（fail-fast：不开 raw mode 就拒绝）。
+    if let Some(name) = &role
+        && let Err(e) = soxbot_core::prompt::load_role(paths.root(), name)
+    {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
     // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
     let mut term = match Terminal::enter() {
         Ok(t) => t,
@@ -292,13 +299,6 @@ fn cmd_tui(role: Option<String>) {
     let session_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let cell_r = std::sync::Arc::clone(&session_cell);
-    // #106-T6：--role 启动校验 fail-closed（未知角色不进 TUI）。
-    if let Some(name) = &role
-        && let Err(e) = soxbot_core::prompt::load_role(paths.root(), name)
-    {
-        eprintln!("{e}");
-        std::process::exit(2);
-    }
     let role_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(role));
     let role_r = std::sync::Arc::clone(&role_cell);

@@ -1624,6 +1624,222 @@ mod tests {
         assert_eq!(*role_cell.lock().expect("cell"), None, "off 清空");
     }
 
+    /// #106-T7 扫臂：/hotkeys /changelog /session /tree 深支（无会话→列表→节点图）。
+    #[test]
+    fn slash_arm_deep_sweep() {
+        let mut backend = MockBackend::new(
+            text_keys("/hotkeys")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/changelog"))
+                .chain([Key::Enter])
+                .chain(text_keys("/session"))
+                .chain([Key::Enter])
+                .chain(text_keys("/tree"))
+                .chain([Key::Enter])
+                .chain(text_keys("目标"))
+                .chain([Key::Enter])
+                .chain(text_keys("/session"))
+                .chain([Key::Enter])
+                .chain(text_keys("/tree"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info) = deps();
+        // 预置会话库：s1（带节点事件 + 终态）+ s2（空）——/session 列表与 /tree 节点图的真态。
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let m1 = store.create_session("s1").expect("建 s1");
+        let sid = m1.id.clone();
+        store
+            .append_message(&sid, soxbot_core::session::model::Role::User, "你好")
+            .expect("写消息");
+        store
+            .append_event(
+                &sid,
+                "node.finished",
+                serde_json::json!({ "node_id": "n1", "ok": true }),
+            )
+            .expect("写节点事件");
+        store
+            .append_event(&sid, "run.finished", serde_json::json!({}))
+            .expect("写终态");
+        let m2 = store.create_session("s2").expect("建 s2");
+        store
+            .append_message(&m2.id, soxbot_core::session::model::Role::User, "第二会话")
+            .expect("写 s2 消息");
+        let session_cell = Arc::new(std::sync::Mutex::new(None));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let cell_t = session_cell.clone();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, on_event, _ask| {
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            *cell_t.lock().expect("cell") = Some(sid.clone());
+            Ok(RunOnceOutcome {
+                session_id: sid.clone(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：完成\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell,
+            role_cell,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("快捷键：Enter 发送"), "hotkeys");
+        assert!(backend.frames_contain("本批（M1c-A）"), "changelog 版本行");
+        assert!(backend.frames_contain("（无活动会话）"), "无会话诚实（/session 与 /tree）");
+        assert!(backend.frames_contain("标题：s1"), "/session 单会话详察（当前会话）");
+        assert!(backend.frames_contain("节点图（1）"), "tree 节点图行数");
+        assert!(backend.frames_contain("✓ n1"), "节点 ✓ 标记");
+        assert!(backend.frames_contain("终态：run.finished"), "tree 终态行");
+    }
+
+    /// #106-T7 扫臂2：诚实支——空回车 / /fork 用法与消息不足 / /export 拒覆写 / /cancel 带参。
+    #[test]
+    fn slash_arm_honest_branches() {
+        let mut backend = MockBackend::new(
+            text_keys("")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/fork abc").into_iter())
+                .chain([Key::Enter])
+                .chain(text_keys("/fork 99").into_iter())
+                .chain([Key::Enter])
+                .chain(text_keys("/quit").into_iter())
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info) = deps();
+        // 预置活动会话（fork 深支需要journal 与消息语义）。
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let m1 = store.create_session("主会话").expect("建会话");
+        let sid = m1.id.clone();
+        store
+            .append_message(&sid, soxbot_core::session::model::Role::User, "你好")
+            .expect("写消息");
+        let session_cell = Arc::new(std::sync::Mutex::new(Some(sid)));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell,
+            role_cell,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("（/fork [n]：n=前 n 条消息；缺省全量）"),
+            "非数字 n ⇒ 用法回显"
+        );
+        assert!(
+            backend.frames_contain("（/fork 99：消息不足——已按全量复制）"),
+            "n 超过消息数 ⇒ 全量复制诚实回显"
+        );
+    }
+
+    /// #106-T7 扫臂：审批键面——y=AllowOnce / n=Deny 经桥回注 runner（契约回显）。
+    #[test]
+    fn approval_keys_allow_once_and_deny() {
+        use soxbot_core::tools::approval::PromptAnswer;
+        let mut backend = MockBackend::with_answer_gate(
+            text_keys("目标")
+                .into_iter()
+                .chain([Key::Enter, Key::Char('y')])
+                .chain(text_keys("目标"))
+                .chain([Key::Enter, Key::Char('n')])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+            "bash 审批",
+        );
+        let (config, paths, workspace, info) = deps();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
+            let _ = ask_tx.send(cmd.to_string());
+            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+            match rx {
+                Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
+                None => PromptAnswer::Deny,
+            }
+        });
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            let answer = if let Some(h) = &on_ask {
+                h("rm -rf /tmp/escalate")
+            } else {
+                PromptAnswer::Deny
+            };
+            on_event(&RunEvent::ToolFinished { name: "bash".into(), ok: true });
+            on_event(&RunEvent::TextDelta("已执行。".into()));
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            let verdict = match answer {
+                PromptAnswer::AllowOnce => "答：AllowOnce",
+                PromptAnswer::AlwaysAllow => "答：AlwaysAllow",
+                PromptAnswer::Deny => "答：Deny",
+            };
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: format!("── 交付契约 ──\n① 结论：{verdict}\n"),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None::<String>)),
+            workspace,
+            info,
+            runner,
+            Some(hook),
+            &ask_rx,
+            &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
+        assert!(backend.frames_contain("答：AllowOnce"), "y 键放行回注");
+        assert!(backend.frames_contain("答：Deny"), "n 键拒绝回注");
+    }
+
     /// #106-T5：/runs（队列可见性）+ /cancel 无运行诚实回显。
     #[test]
     fn runs_and_cancel_echo_state() {

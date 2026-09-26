@@ -1018,6 +1018,115 @@ data: [DONE]\n\n";
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// #106-T6：in_session + role——prefix 追加式段进请求体（基座在前、角色在后）。
+    #[test]
+    fn run_once_in_session_role_prefix_in_body() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            loop {
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
+                    break;
+                }
+            }
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+            buf
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-106-t6-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        // 角色文件（lib roles 值域内名字）。
+        let roles_dir = root.join("roles");
+        std::fs::create_dir_all(&roles_dir).expect("建 roles");
+        std::fs::write(roles_dir.join("architect.md"), "你是架构师。").expect("写角色");
+        let paths = RuntimePaths::from_root(&root);
+        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("角色").expect("建会话");
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-106-t6-ws");
+        std::fs::create_dir_all(&ws).expect("建 ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once_in_session(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "继续",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &meta.id,
+            &mut on_event,
+            None,
+            Some("你是架构师。"), // #106-T6：role_prompt 参=内容（runner 层负责 load_role）
+        )
+        .expect("续跑成功");
+        assert!(out.ok, "{}", out.contract);
+        let bytes = server.join().expect("mock");
+        let body = String::from_utf8_lossy(&bytes);
+        let base = soxbot_core::prompt::base_prompt();
+        let bp = base.lines().next().expect("基座首行");
+        let bi = body.find(bp).expect("基座进请求体");
+        let ri = body.find("你是架构师。").expect("角色进请求体");
+        assert!(bi < ri, "基座在前、角色在后（prefix 追加式）");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #101-C-1（补盖）：useKeychain=true 真分支——缺凭据链 ⇒ fail-closed 不静默成功。
+    #[test]
+    fn run_once_keychain_branch_fails_closed_without_credential() {
+        let root = std::env::temp_dir().join(format!("soxbot-106-kc-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9/v1","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.use_keychain = true; // 真分支：select_with_store + MacKeychain 回退链
+        let ws = std::env::temp_dir().join("soxbot-106-kc-ws");
+        std::fs::create_dir_all(&ws).expect("建 ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "目标",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None,
+        );
+        assert!(
+            r.is_err() || !r.expect("有结果").ok,
+            "缺凭据 ⇒ 不得静默成功（fail-closed）"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     fn sel() -> SelectedModel {
         SelectedModel {
             provider: "mock".into(),

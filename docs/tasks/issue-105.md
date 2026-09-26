@@ -12,7 +12,7 @@
 | S1 | 立案：Epic #105 + 本台账（范围/AC/设计/待确认项） | - | done | 主 | 本文件 + #105 |
 | S2 | 标准同步检查 | S1 | done | 主 | check-standard-drift.sh OK（15 文件一致，rc=0） |
 | S3 | 业主三提案照准 + 批次子 Issue 立案 | S2 | done | 业主+主 | Epic #105 S3 留痕评论 · #106/#107/#108 |
-| 批 A | 会话与角色面——**#106**（S4 定稿 + S5 进行中：T1 解析面✓ + **S4 前提修正**：生产 journal 未接线实锤 ⇒ 补 T0✓（run_once 包裹持久化 + session_id 回填，runtime 106/0）· T2 fork/clone/name 接线进行中） | S3 | S5-T2 | - | #106 S4/S5 评论 · bac4fef |
+| 批 A | 会话与角色面——**#106**（S4 定稿 + S5 全链 T0–T6✓：T0 journal 生产接线 · T1 解析面 12→23 · T2 会话族 cell+store · T3 树导入导出 · T5 /runs /cancel · T6 /role 全链+校验前移 fail-fast · **T7 门禁**：gate all 9/1——coverage 94.68%<95% 系**结构性缺口**（测试代码计入分母；cfg(test) 无法文件级排除＝清单②同款局限），**R6 排除清单扩围申请待业主裁决**；计数修正：490→488 去双 #[test] 重复运行） | S3 | S5-T7（待业主 R6 裁决） | - | #106 S5/S7 评论 · gate all 9/1（coverage 红单项详见 #106 T7 评论） |
 | 批 B | 子命令族与技能包管理——**#107** | S3 | todo | - | - |
 | 批 C | MCP + 机器面 + 移交收口——**#108** | S3 | todo | - | - |
 
