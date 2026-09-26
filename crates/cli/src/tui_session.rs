@@ -1716,11 +1716,11 @@ mod tests {
             text_keys("")
                 .into_iter()
                 .chain([Key::Enter])
-                .chain(text_keys("/fork abc").into_iter())
+                .chain(text_keys("/fork abc"))
                 .chain([Key::Enter])
-                .chain(text_keys("/fork 99").into_iter())
+                .chain(text_keys("/fork 99"))
                 .chain([Key::Enter])
-                .chain(text_keys("/quit").into_iter())
+                .chain(text_keys("/quit"))
                 .chain([Key::Enter])
                 .collect(),
             false,

@@ -8,6 +8,7 @@
 
 pub mod cancel;
 pub mod config;
+pub mod config_ops;
 pub mod dispatch;
 pub mod error;
 pub mod graph;

@@ -6,9 +6,10 @@
 //! Runtime）；`--version` 打印占位值。
 
 use soxbot_cli::{
-    BootstrapAction, Command, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args, run_init,
-    tui_bootstrap, version_line,
+    BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args,
+    run_init, tui_bootstrap, version_line,
 };
+use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
 use soxbot_shell_tui::backend::Terminal;
@@ -28,6 +29,7 @@ fn main() {
         Command::PrintConfigSchema => cmd_print_config_schema(),
         Command::RunPrint { goal, policy, role } => cmd_run_print(&goal, policy, role),
         Command::Runtime(sub) => cmd_runtime(sub),
+        Command::Config(action) => cmd_config(action),
         Command::Tui { role } => cmd_tui(role),
     }
 }
@@ -122,6 +124,80 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Optio
         Err(e) => {
             let out = soxbot_runtime::run::failure_contract(&e);
             println!("\n{}", out.contract);
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `config <sub>`（#107-T1）：操作逻辑居 `runtime::config_ops`（cli 不引 serde_json）。
+fn cmd_config(action: ConfigAction) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot config: {e}");
+            std::process::exit(1);
+        }
+    };
+    match action {
+        ConfigAction::Get(key) => match config_ops::get(&paths, &key) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot config get: {e}");
+                std::process::exit(1);
+            }
+        },
+        ConfigAction::Set(key, value) => match config_ops::set(&paths, &key, &value) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot config set: {e}");
+                std::process::exit(1);
+            }
+        },
+        ConfigAction::List => match config_ops::list(&paths) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot config list: {e}");
+                std::process::exit(1);
+            }
+        },
+        ConfigAction::Path => println!("{}", config_ops::config_path(&paths).display()),
+        ConfigAction::Edit => cmd_config_edit(&paths),
+    }
+}
+
+/// `config edit`：`$EDITOR` 编辑后全量复验（未设 EDITOR 诚实拒——S4 定稿）。
+fn cmd_config_edit(paths: &RuntimePaths) {
+    let editor = std::env::var("EDITOR").ok().filter(|s| !s.trim().is_empty());
+    let Some(editor) = editor else {
+        eprintln!(
+            "soxbot config edit: 未设置 EDITOR——请 export EDITOR=<编辑器>，或改用 config set"
+        );
+        std::process::exit(1);
+    };
+    let path = config_ops::config_path(paths);
+    let status = std::process::Command::new(&editor).arg(&path).status();
+    match status {
+        Ok(st) if st.success() => match config_ops::validate_file(paths) {
+            Ok(warnings) => {
+                for w in warnings {
+                    eprintln!("警告：{w}");
+                }
+                println!("config edit：编辑完成，复验通过");
+            }
+            Err(e) => {
+                eprintln!("soxbot config edit: 编辑后复验失败：{e}");
+                std::process::exit(1);
+            }
+        },
+        Ok(st) => {
+            eprintln!(
+                "soxbot config edit: 编辑器 {editor} 非零退出（{}）",
+                st.code().unwrap_or(1)
+            );
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("soxbot config edit: 启动 {editor} 失败：{e}");
             std::process::exit(1);
         }
     }

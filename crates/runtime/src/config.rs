@@ -211,7 +211,7 @@ impl Config {
     }
 
     /// 已知键清单（F6 未知键告警的对照面；**不含即告警**，不拒启）。
-    fn known_keys() -> serde_json::Map<String, serde_json::Value> {
+    pub(crate) fn known_keys() -> serde_json::Map<String, serde_json::Value> {
         let props = |inner: &[(&str, &str)]| {
             inner
                 .iter()

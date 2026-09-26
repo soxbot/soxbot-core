@@ -29,10 +29,27 @@ pub enum Command {
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
+    /// `config <get|set|list|path|edit>`（#107-T1；操作逻辑居 runtime::config_ops——cli 零新依赖）。
+    Config(ConfigAction),
     /// 默认（无参）或 `--role <name>`：启动 TUI（自动拉起 Runtime）。
     Tui { role: Option<String> },
     /// `--version` / `-V`。
     Version,
+}
+
+/// `config` 子命令动作（#107-T1 S4 定稿：get/set/list/path/edit）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigAction {
+    /// 读取点路径叶值（JSON 形输出；schema 外键 fail-closed）。
+    Get(String),
+    /// 写入点路径（JSON 字面量优先，失败按字面字符串）；先复验后原子落盘。
+    Set(String, String),
+    /// 全量键值平铺 + 警告段。
+    List,
+    /// 打印 config.json 绝对路径。
+    Path,
+    /// `$EDITOR` 编辑后复验（未设 EDITOR 诚实拒）。
+    Edit,
 }
 
 /// 解析错误（可操作文案由 Display 给出）。
@@ -209,6 +226,42 @@ where
             }
             Ok(Command::Runtime(sub))
         }
+        "config" => {
+            let Some(sub) = it.next() else {
+                return Err(ArgsError::UnknownFlag(
+                    "config 需要子命令：get|set|list|path|edit".into(),
+                ));
+            };
+            let action = match sub.as_str() {
+                "get" => {
+                    let Some(key) = it.next() else {
+                        return Err(ArgsError::UnknownFlag("config get 需要键名".into()));
+                    };
+                    ConfigAction::Get(key.clone())
+                }
+                "set" => {
+                    let Some(key) = it.next() else {
+                        return Err(ArgsError::UnknownFlag("config set 需要键名".into()));
+                    };
+                    let Some(value) = it.next() else {
+                        return Err(ArgsError::UnknownFlag("config set 需要值".into()));
+                    };
+                    ConfigAction::Set(key.clone(), value.clone())
+                }
+                "list" => ConfigAction::List,
+                "path" => ConfigAction::Path,
+                "edit" => ConfigAction::Edit,
+                other => {
+                    return Err(ArgsError::UnknownFlag(format!(
+                        "config 子命令未知：{other}（可用 get|set|list|path|edit）"
+                    )))
+                }
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Config(action))
+        }
         other => Err(ArgsError::UnknownFlag(other.to_string())),
     }
 }
@@ -261,6 +314,54 @@ mod tests {
             parse_args(["--wat"]),
             Err(ArgsError::UnknownFlag("--wat".into()))
         );
+    }
+
+    /// #107-T1：config 子命令解析面——五动作 + 负例（缺子命令/未知/缺键/缺值/多余参）。
+    #[test]
+    fn config_action_parse_matrix() {
+        assert_eq!(
+            parse_args(["config", "get", "defaultModel"]),
+            Ok(Command::Config(ConfigAction::Get("defaultModel".into())))
+        );
+        assert_eq!(
+            parse_args(["config", "set", "defaultModel", "gpt-x"]),
+            Ok(Command::Config(ConfigAction::Set(
+                "defaultModel".into(),
+                "gpt-x".into()
+            )))
+        );
+        assert_eq!(
+            parse_args(["config", "list"]),
+            Ok(Command::Config(ConfigAction::List))
+        );
+        assert_eq!(
+            parse_args(["config", "path"]),
+            Ok(Command::Config(ConfigAction::Path))
+        );
+        assert_eq!(
+            parse_args(["config", "edit"]),
+            Ok(Command::Config(ConfigAction::Edit))
+        );
+        assert!(parse_args(["config"])
+            .unwrap_err()
+            .to_string()
+            .contains("需要子命令"));
+        assert!(parse_args(["config", "wat"])
+            .unwrap_err()
+            .to_string()
+            .contains("子命令未知"));
+        assert!(parse_args(["config", "get"])
+            .unwrap_err()
+            .to_string()
+            .contains("需要键名"));
+        assert!(parse_args(["config", "set", "k"])
+            .unwrap_err()
+            .to_string()
+            .contains("需要值"));
+        assert!(parse_args(["config", "list", "多余"])
+            .unwrap_err()
+            .to_string()
+            .contains("多余"));
     }
 
     /// #106-T6：--role 解析面——裸启 / 等号形 / -p 循环内首值优先 / 缺值 fail-closed。
