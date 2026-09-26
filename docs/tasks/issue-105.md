@@ -12,7 +12,7 @@
 | S1 | 立案：Epic #105 + 本台账（范围/AC/设计/待确认项） | - | done | 主 | 本文件 + #105 |
 | S2 | 标准同步检查 | S1 | done | 主 | check-standard-drift.sh OK（15 文件一致，rc=0） |
 | S3 | 业主三提案照准 + 批次子 Issue 立案 | S2 | done | 业主+主 | Epic #105 S3 留痕评论 · #106/#107/#108 |
-| 批 A | 会话与角色面——**#106**（S4 定稿：SlashAction 12→23 · 语义矩阵 11 命令 · fork_session API · --role 装配闭合 · TC-D1-1~7 · AC 五条定稿） | S3 | S4-done | - | #106 S4 评论 |
+| 批 A | 会话与角色面——**#106**（S4 定稿 + S5 进行中：T1 解析面✓ + **S4 前提修正**：生产 journal 未接线实锤 ⇒ 补 T0✓（run_once 包裹持久化 + session_id 回填，runtime 106/0）· T2 fork/clone/name 接线进行中） | S3 | S5-T2 | - | #106 S4/S5 评论 · bac4fef |
 | 批 B | 子命令族与技能包管理——**#107** | S3 | todo | - | - |
 | 批 C | MCP + 机器面 + 移交收口——**#108** | S3 | todo | - | - |
 
