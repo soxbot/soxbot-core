@@ -17,9 +17,10 @@ use super::error::SessionError;
 use super::journal::SessionJournal;
 use super::migrate::MigrationStep;
 use super::model::{
-    CURRENT_SCHEMA_VERSION, EventRecord, MessageRecord, Role, RunRecord, RunState, SessionMeta,
-    SessionStatus, SessionView, now_ms,
+    CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageRecord, Role, RunRecord, RunState,
+    SessionMeta, SessionStatus, SessionView, now_ms,
 };
+use crate::provider::client::ChatMessage;
 
 /// 会话存储门面（`Connection` 非 `Sync` ⇒ `Mutex` 包裹；M1a 单守护进程低并发）。
 #[derive(Debug)]
@@ -459,6 +460,86 @@ impl SessionStore {
         })
     }
 
+    /// 会话消息 → ChatMessage（#106-T2 会话连续性：续跑历史来源）。
+    pub fn load_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, SessionError> {
+        let j = SessionJournal::open(self.journal_path(session_id))?;
+        Ok(j
+            .messages()
+            .into_iter()
+            .map(|m| ChatMessage::new(m.role, m.text))
+            .collect())
+    }
+
+    /// 前缀复制（#106-T2 /fork /clone）：`upto`=journal **seq 上限（含）**；None=全量
+    ///（/clone 特例）。新会话 title = 源 title +「（fork）」；seq 重编号（顺序不变）。
+    pub fn fork_session(
+        &self,
+        session_id: &str,
+        upto: Option<u64>,
+    ) -> Result<SessionMeta, SessionError> {
+        let src_meta = self.meta_of(session_id)?;
+        let src = SessionJournal::open(self.journal_path(session_id))?;
+        let new_title = format!("{}（fork）", src_meta.title);
+        let dest_meta = self.create_session(&new_title)?;
+        let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
+        let mut msg_count = 0usize;
+        for line in src.lines() {
+            match line {
+                JournalLine::Message { role, text, .. } => {
+                    dest.append_message(*role, text)?;
+                    msg_count += 1;
+                }
+                JournalLine::Event { kind, payload, .. } => {
+                    dest.append_event(kind, payload.clone())?;
+                }
+                JournalLine::RunState { run_id, state, .. } => {
+                    dest.append_run_state(run_id, *state)?;
+                }
+                JournalLine::Header { .. } => {}
+            }
+            // seq 上限裁剪：当前行 seq > upto ⇒ 停（lines 顺序即 seq 序）。
+            let seq = match line {
+                JournalLine::Message { seq, .. }
+                | JournalLine::Event { seq, .. }
+                | JournalLine::RunState { seq, .. } => Some(*seq),
+                JournalLine::Header { .. } => None,
+            };
+            if let (Some(cap), Some(sq)) = (upto, seq)
+                && sq >= cap
+            {
+                break;
+            }
+        }
+        // DB 计数同步（create_session 落 0；复制后以实数为准）。
+        {
+            let conn = self.lock()?;
+            conn.execute(
+                "UPDATE sessions SET message_count=?2, updated_at_ms=?3 WHERE id=?1",
+                params![dest_meta.id, msg_count as i64, now_ms()],
+            )
+            .map_err(|e| SessionError::db("fork 计数同步", e))?;
+        }
+        Ok(dest_meta)
+    }
+
+    /// 重命名（#106-T2 /name）：title 持久化 + updated_at 前移；未知 id ⇒ NotFound。
+    pub fn rename_session(&self, session_id: &str, title: &str) -> Result<(), SessionError> {
+        let conn = self.lock()?;
+        let n = conn
+            .execute(
+                "UPDATE sessions SET title=?2, updated_at_ms=?3 WHERE id=?1",
+                params![session_id, title, now_ms()],
+            )
+            .map_err(|e| SessionError::db("重命名会话", e))?;
+        if n == 0 {
+            return Err(SessionError::NotFound {
+                entity: "会话".into(),
+                id: session_id.into(),
+            });
+        }
+        Ok(())
+    }
+
     fn meta_of(&self, session_id: &str) -> Result<SessionMeta, SessionError> {
         let conn = self.lock()?;
         let row = conn
@@ -610,6 +691,61 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    /// #106-T2：load_messages 往返（store 级 append → ChatMessage 续跑历史）。
+    #[test]
+    fn load_messages_roundtrip() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("历史往返").expect("建会话");
+        store.append_message(&meta.id, Role::User, "第一问").expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "第一答")
+            .expect("写");
+        let hist = store.load_messages(&meta.id).expect("读历史");
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].role, Role::User);
+        assert_eq!(hist[0].content, "第一问");
+        assert_eq!(hist[1].role, Role::Assistant);
+        assert_eq!(hist[1].content, "第一答");
+    }
+
+    /// #106-T2：fork_session——全量/前缀裁剪 + title（fork）+ 新 id + 计数同步。
+    #[test]
+    fn fork_session_prefix_and_count() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("源会话").expect("建");
+        store.append_message(&meta.id, Role::User, "问一").expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "答一")
+            .expect("写");
+        store.append_message(&meta.id, Role::User, "问二").expect("写");
+        // 全量（upto=None）。
+        let full = store.fork_session(&meta.id, None).expect("fork 全量");
+        assert_ne!(full.id, meta.id, "fork 必须新 id");
+        assert!(full.title.contains("（fork）"), "{}", full.title);
+        let view = store.get(&full.id).expect("读全量");
+        assert_eq!(view.messages.len(), 3, "全量复制 3 条");
+        assert_eq!(view.messages[2].text, "问二");
+        // 前缀（upto=seq 1 ⇒ 仅首条）。
+        let half = store.fork_session(&meta.id, Some(1)).expect("fork 前缀");
+        let v2 = store.get(&half.id).expect("读前缀");
+        assert_eq!(v2.messages.len(), 1, "seq≤1 仅首条");
+        assert_eq!(v2.messages[0].text, "问一");
+    }
+
+    /// #106-T2：rename_session——持久化 + 未知 id fail-closed（NotFound）。
+    #[test]
+    fn rename_session_persists_and_fails_closed() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("旧名").expect("建");
+        store.rename_session(&meta.id, "新名").expect("改名");
+        assert_eq!(store.get(&meta.id).expect("读").meta.title, "新名");
+        let e = store.rename_session("no-such-id", "x").expect_err("未知 id");
+        assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
     }
 
     fn step_v0_to_v1() -> MigrationStep {
