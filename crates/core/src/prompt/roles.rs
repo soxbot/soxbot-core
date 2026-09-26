@@ -44,9 +44,7 @@ pub fn list_roles(home: &Path) -> Vec<String> {
 /// 载入角色内容（追加式 system 段全文）；未知/非法 fail-closed + 可用清单。
 pub fn load_role(home: &Path, name: &str) -> Result<String, String> {
     if !valid_name(name) {
-        return Err(format!(
-            "角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"
-        ));
+        return Err(format!("角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"));
     }
     let path = roles_dir(home).join(format!("{name}.md"));
     std::fs::read_to_string(&path).map_err(|_| {
@@ -98,6 +96,9 @@ mod tests {
         std::fs::write(roles_dir(home.path()).join("b.md"), "").expect("写");
         std::fs::write(roles_dir(home.path()).join("a.md"), "").expect("写");
         std::fs::write(roles_dir(home.path()).join("c.txt"), "").expect("非 md 忽略");
-        assert_eq!(list_roles(home.path()), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            list_roles(home.path()),
+            vec!["a".to_string(), "b".to_string()]
+        );
     }
 }

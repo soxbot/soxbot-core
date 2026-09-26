@@ -196,6 +196,7 @@ fn make_journal_sink(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_once(
     config: &Config,
     paths: &RuntimePaths,
@@ -205,6 +206,7 @@ pub fn run_once(
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    role_prompt: Option<&str>,
 ) -> Result<RunOnceOutcome, String> {
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
@@ -269,6 +271,7 @@ pub fn run_once(
         &[], // T0 新会话：无续跑历史（本轮 goal 由 loop 自行入栈）
         &mut on_event_journal,
         on_ask,
+        role_prompt,
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -302,6 +305,7 @@ pub fn run_once_in_session(
     session_id: &str,
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    role_prompt: Option<&str>,
 ) -> Result<RunOnceOutcome, String> {
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
@@ -356,6 +360,7 @@ pub fn run_once_in_session(
         &history,
         &mut on_event_journal,
         on_ask,
+        role_prompt,
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -394,6 +399,8 @@ pub fn run_once_with_selected(
     history: &[ChatMessage],
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    // 角色追加式 system 段（#106-T6；None = 无角色）。
+    role_prompt: Option<&str>,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
@@ -412,7 +419,11 @@ pub fn run_once_with_selected(
         }),
     };
     let bash_config = BashConfig::default();
-    let prefix = base_prompt(); // 先绑定再借用（临时值生命周期）
+    // #106-T6：角色追加式段（与 /role 同一入口语义）。
+    let prefix = match role_prompt {
+        Some(r) => format!("{}\n\n{}", base_prompt(), r),
+        None => base_prompt(),
+    }; // 先绑定再借用（临时值生命周期）
     let mut loop_ = AgentLoop::new(
         &prefix,
         sel,
@@ -682,6 +693,7 @@ fn run_graph_impl(
             &[], // 图节点独立（拓扑驱动，无跨节点历史）
             &mut node_events,
             on_ask.clone(),
+            None, // 图节点角色传播：移交登记（批 C）
         );
         let ok = outcome.ok;
         results.insert(id.clone(), outcome.contract);
@@ -798,6 +810,7 @@ mod tests {
             &[], // 测试：无历史
             &mut on_event,
             None,
+            None,
         );
         assert!(!out.ok, "沙箱不可用应产出失败契约");
         assert!(
@@ -830,6 +843,7 @@ mod tests {
             &cancel,
             &mut on_event,
             None,
+            None, // 角色（#106-T6）
         );
         // 死端口 ⇒ 循环失败 ⇒ Err（前置失败契约由调用方兜底）。
         assert!(r.is_err(), "死端口应失败：{:?}", r);
@@ -907,6 +921,7 @@ data: [DONE]\n\n";
             &cancel,
             &mut on_event,
             None,
+            None, // 角色（#106-T6）
         );
         let out = r.expect("mock 全链应成功");
         assert!(out.ok, "mock SSE 应成功：{}", out.contract);
@@ -983,6 +998,7 @@ data: [DONE]\n\n";
             &meta.id,
             &mut on_event,
             None,
+            None, // 角色（#106-T6）
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -1086,6 +1102,7 @@ data: [DONE]\n\n";
             &[], // 测试：无历史
             &mut on_event,
             None,
+            None,
         );
         assert!(out.ok);
         assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
@@ -1116,6 +1133,7 @@ data: [DONE]\n\n";
             &transport,
             &[], // 测试：无历史
             &mut on_event,
+            None,
             None,
         );
         assert!(!out.ok);
@@ -1158,6 +1176,7 @@ data: [DONE]\n\n";
             &transport,
             &[], // 测试：无历史
             &mut on_event,
+            None,
             None,
         );
         assert!(!out.ok);

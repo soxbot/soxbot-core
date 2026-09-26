@@ -21,15 +21,16 @@ pub enum Command {
     Init,
     /// `--print-config-schema`：导出 config.json 全量 schema（#101-T4 AC-3）。
     PrintConfigSchema,
-    /// `-p "<goal>"` [-a] [--no-approve] [--approval-policy <v>]：非交互执行。
+    /// `-p "<goal>"` [-a] [--no-approve] [--approval-policy <v>] [--role <name>]：非交互执行。
     RunPrint {
         goal: String,
         policy: ApprovalPolicy,
+        role: Option<String>,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
-    /// 默认（无参）：启动 TUI（自动拉起 Runtime）。
-    Tui,
+    /// 默认（无参）或 `--role <name>`：启动 TUI（自动拉起 Runtime）。
+    Tui { role: Option<String> },
     /// `--version` / `-V`。
     Version,
 }
@@ -88,8 +89,22 @@ where
     let argv: Vec<String> = args.into_iter().map(|a| a.as_ref().to_string()).collect();
     let mut it = argv.iter().peekable();
     let Some(first) = it.next() else {
-        return Ok(Command::Tui); // 无参 = 默认 TUI
+        return Ok(Command::Tui { role: None }); // 无参 = 默认 TUI
     };
+    // --role 进 TUI（`soxbot --role <name>`；TUI 面角色在斜杠 /role 运行时切换）。
+    if first == "--role" {
+        let Some(v) = it.next() else {
+            return Err(ArgsError::UnknownFlag("--role 缺值".into()));
+        };
+        return Ok(Command::Tui {
+            role: Some(v.to_string()),
+        });
+    }
+    if let Some(v) = first.strip_prefix("--role=") {
+        return Ok(Command::Tui {
+            role: Some(v.to_string()),
+        });
+    }
     match first.as_str() {
         "--version" | "-V" => Ok(Command::Version),
         "--init" => {
@@ -112,10 +127,29 @@ where
             let mut no_approve = false;
             // 同旗标重复给值 ⇒ 取先出现者 + 告警（S3 决策 A 的「同级」语义）。
             let mut explicit: Option<ApprovalPolicy> = None;
+            let mut role: Option<String> = None;
             while let Some(rest) = it.next() {
                 match rest.as_str() {
                     "-a" => auto_approve = true,
                     "--no-approve" => no_approve = true,
+                    "--role" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag("--role 缺值".into()));
+                        };
+                        if role.is_some() {
+                            eprintln!("警告：--role 重复给值，取先出现者；忽略 {v}");
+                        } else {
+                            role = Some(v.to_string());
+                        }
+                    }
+                    v if v.starts_with("--role=") => {
+                        let value = v["--role=".len()..].to_string();
+                        if role.is_some() {
+                            eprintln!("警告：--role 重复给值，取先出现者；忽略 {value}");
+                        } else {
+                            role = Some(value);
+                        }
+                    }
                     "--approval-policy" => {
                         let Some(v) = it.next() else {
                             return Err(ArgsError::MissingPolicyValue);
@@ -155,6 +189,7 @@ where
             Ok(Command::RunPrint {
                 goal: goal.clone(),
                 policy: ApprovalPolicy::from_mode(mode),
+                role,
             })
         }
         "runtime" => {
@@ -190,35 +225,40 @@ mod tests {
             parse_args(["-p", "修复登录 bug"]),
             Ok(Command::RunPrint {
                 goal: "修复登录 bug".into(),
-                policy: ApprovalPolicy::Deny
+                policy: ApprovalPolicy::Deny,
+                role: None,
             })
         );
         assert_eq!(
             parse_args(["-p", "跑测试", "-a"]),
             Ok(Command::RunPrint {
                 goal: "跑测试".into(),
-                policy: ApprovalPolicy::Auto
+                policy: ApprovalPolicy::Auto,
+                role: None,
             })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--no-approve"]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
-                policy: ApprovalPolicy::Deny
+                policy: ApprovalPolicy::Deny,
+                role: None,
             })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--approval-policy", "deny-readonly"]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
-                policy: ApprovalPolicy::DenyReadonly
+                policy: ApprovalPolicy::DenyReadonly,
+                role: None,
             })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--approval-policy=auto"]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
-                policy: ApprovalPolicy::Auto
+                policy: ApprovalPolicy::Auto,
+                role: None,
             })
         );
         // 显式策略级联覆盖 -a（决策 A）。
@@ -226,7 +266,8 @@ mod tests {
             parse_args(["-p", "任务", "-a", "--approval-policy", "deny"]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
-                policy: ApprovalPolicy::Deny
+                policy: ApprovalPolicy::Deny,
+                role: None,
             })
         );
         assert!(matches!(
@@ -242,7 +283,8 @@ mod tests {
             parse_args(["-p", "任务", "--approval-policy", "auto", "--approval-policy", "deny"]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
-                policy: ApprovalPolicy::Auto
+                policy: ApprovalPolicy::Auto,
+                role: None,
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
@@ -275,7 +317,8 @@ mod tests {
             parse_args(["-p", "任务", "--approval-policy=auto", "--approval-policy=deny"]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
-                policy: ApprovalPolicy::Auto
+                policy: ApprovalPolicy::Auto,
+                role: None,
             })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
@@ -298,7 +341,7 @@ mod tests {
         );
         assert_eq!(
             parse_args(Vec::<String>::new()),
-            Ok(Command::Tui),
+            Ok(Command::Tui { role: None }),
             "无参 = 默认 TUI"
         );
         assert_eq!(parse_args(["--version"]), Ok(Command::Version));

@@ -74,6 +74,7 @@ pub fn run_tui(
     config: Arc<Config>,
     paths: Arc<RuntimePaths>,
     session_cell: Arc<std::sync::Mutex<Option<String>>>,
+    role_cell: Arc<std::sync::Mutex<Option<String>>>,
     workspace: Arc<std::path::Path>,
     info: TuiInfo,
     runner: Arc<RunFn>,
@@ -494,6 +495,36 @@ pub fn run_tui(
                                     }
                                 }
                             }
+                            SA::Role => {
+                                // #106-T6：/role [name|off|（空）]——运行时切换；与 --role 同语义闭合。
+                                if args.is_empty() {
+                                    let cur = role_cell.lock().expect("角色 cell").clone();
+                                    let avail = soxbot_core::prompt::list_roles(paths.root());
+                                    sb.push(&format!(
+                                        "当前角色：{}\n可用：{}\n（/role <name> 切换；/role off 关闭）\n",
+                                        cur.as_deref().unwrap_or("（无）"),
+                                        if avail.is_empty() {
+                                            "（无）".to_string()
+                                        } else {
+                                            avail.join(" ")
+                                        }
+                                    ));
+                                } else if args == "off" {
+                                    *role_cell.lock().expect("角色 cell") = None;
+                                    sb.push("已关闭角色（回 base prompt）\n");
+                                } else {
+                                    match soxbot_core::prompt::load_role(paths.root(), &args) {
+                                        Ok(_) => {
+                                            *role_cell.lock().expect("角色 cell") =
+                                                Some(args.clone());
+                                            sb.push(&format!(
+                                                "已切换角色：{args}（下一轮生效）\n"
+                                            ));
+                                        }
+                                        Err(e) => sb.push(&format!("{e}\n")),
+                                    }
+                                }
+                            }
                             SA::Runs => {
                                 // #106-T5：ADR-014 队列可见性——TUI 即执行器，报本进程真态。
                                 sb.push(&format!(
@@ -862,6 +893,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -879,7 +911,9 @@ mod tests {
     fn esc_cancels_running_task() {
         let mut backend = MockBackend::new(
             text_keys("任务")
+                
                 .into_iter()
+                
                 .chain([Key::Enter, Key::Esc])
                 .collect(),
             true,
@@ -913,6 +947,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -934,7 +969,9 @@ mod tests {
                 Key::Char('e'),
                 Key::Char('l'),
             ]
+            
             .into_iter()
+            
             .chain([Key::Char('o'), Key::Char('a'), Key::Char('d'), Key::Enter])
             .collect(),
             true,
@@ -961,6 +998,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
@@ -1006,6 +1044,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1022,7 +1061,9 @@ mod tests {
     fn ask_bridge_always_allow_path() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
+                
                 .into_iter()
+                
                 .chain([Key::Enter, Key::Char('a')])
                 .collect(),
             true,
@@ -1070,6 +1111,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1091,7 +1133,9 @@ mod tests {
     fn ask_bridge_deny_path() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
+                
                 .into_iter()
+                
                 .chain([Key::Enter, Key::Char('n')])
                 .collect(),
             true,
@@ -1137,6 +1181,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1157,7 +1202,9 @@ mod tests {
     fn esc_in_approval_denies_and_cancels() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
+                
                 .into_iter()
+                
                 .chain([Key::Enter, Key::Esc, Key::Esc])
                 .collect(),
             true,
@@ -1199,6 +1246,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1215,7 +1263,9 @@ mod tests {
     fn queued_input_auto_dequeues_in_order() {
         let mut backend = MockBackend::new(
             text_keys("你好")
+                
                 .into_iter()
+                
                 .chain([Key::Enter])
                 .chain(text_keys("第二"))
                 .chain([Key::Enter])
@@ -1254,6 +1304,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1283,7 +1334,9 @@ mod tests {
     fn esc_preserves_queue_and_dequeues_after_cancel() {
         let mut backend = MockBackend::new(
             text_keys("任务")
+                
                 .into_iter()
+                
                 .chain([Key::Enter, Key::Esc])
                 .chain(text_keys("你好"))
                 .chain([Key::Enter])
@@ -1343,6 +1396,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1367,7 +1421,9 @@ mod tests {
     fn approval_yes_path() {
         let mut backend = MockBackend::with_gate(
             text_keys("run")
+                
                 .into_iter()
+                
                 .chain([Key::Enter, Key::Char('y')])
                 .collect(),
             true,
@@ -1412,6 +1468,7 @@ mod tests {
             config,
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1429,22 +1486,23 @@ mod tests {
     }
 
     /// 斜杠 /quit：不经 run 驱动直接退出。
-    #[test]
     /// #106-T2：会话族斜杠——/name 持久化 · /session 回显 · /fork 切 cell（新会话续跑）。
     #[test]
     fn session_slash_family_flow() {
         let mut backend = MockBackend::new(
             text_keys("/name 测试标题")
+                
                 .into_iter()
+                
                 .chain([Key::Enter])
                 .chain(text_keys("/session"))
-                .into_iter()
+                
                 .chain([Key::Enter])
                 .chain(text_keys("/fork 1"))
-                .into_iter()
+                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                .into_iter()
+                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1458,6 +1516,7 @@ mod tests {
             .append_message(&meta.id, soxbot_core::session::model::Role::User, "问一")
             .expect("写历史");
         let session_cell = Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1473,6 +1532,7 @@ mod tests {
             config,
             paths,
             session_cell.clone(),
+            role_cell.clone(),
             workspace,
             info,
             runner,
@@ -1500,24 +1560,39 @@ mod tests {
         assert_eq!(forked.messages[0].text, "问一");
     }
 
-    /// #106-T5：/runs（队列可见性）+ /cancel 无运行诚实回显。
+    /// #106-T6：/role——切换（下一轮生效）/off/未知 fail-closed 列清单。
     #[test]
-    fn runs_and_cancel_echo_state() {
+    fn role_slash_switch_and_fail_closed() {
         let mut backend = MockBackend::new(
-            text_keys("/runs")
+            text_keys("/role")
+                
                 .into_iter()
+                
                 .chain([Key::Enter])
-                .chain(text_keys("/cancel"))
-                .into_iter()
+                .chain(text_keys("/role architect"))
+                
+                .chain([Key::Enter])
+                .chain(text_keys("/role nope"))
+                
+                .chain([Key::Enter])
+                .chain(text_keys("/role off"))
+                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                .into_iter()
+                
                 .chain([Key::Enter])
                 .collect(),
             false,
         );
         let (config, paths, workspace, info) = deps();
+        std::fs::create_dir_all(paths.root().join("roles")).expect("建 roles");
+        std::fs::write(
+            paths.root().join("roles").join("architect.md"),
+            "你是架构师。",
+        )
+        .expect("写角色");
         let session_cell = Arc::new(std::sync::Mutex::new(None));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1533,6 +1608,59 @@ mod tests {
             config,
             paths,
             session_cell,
+            role_cell.clone(),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("可用：architect"), "空态列清单");
+        assert!(backend.frames_contain("已切换角色：architect"), "切换回显");
+        assert!(backend.frames_contain("角色不存在：nope"), "未知 fail-closed");
+        assert!(backend.frames_contain("已关闭角色"), "off");
+        assert_eq!(*role_cell.lock().expect("cell"), None, "off 清空");
+    }
+
+    /// #106-T5：/runs（队列可见性）+ /cancel 无运行诚实回显。
+    #[test]
+    fn runs_and_cancel_echo_state() {
+        let mut backend = MockBackend::new(
+            text_keys("/runs")
+                
+                .into_iter()
+                
+                .chain([Key::Enter])
+                .chain(text_keys("/cancel"))
+                
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info) = deps();
+        let session_cell = Arc::new(std::sync::Mutex::new(None));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell,
+            role_cell,
             workspace,
             info,
             runner,
@@ -1552,16 +1680,18 @@ mod tests {
         let export_path = dir.path().join("out.jsonl");
         let mut backend = MockBackend::new(
             text_keys("/tree")
+                
                 .into_iter()
+                
                 .chain([Key::Enter])
                 .chain(text_keys(&format!("/export {}", export_path.display())))
-                .into_iter()
+                
                 .chain([Key::Enter])
                 .chain(text_keys(&format!("/import {}", export_path.display())))
-                .into_iter()
+                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                .into_iter()
+                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1574,6 +1704,7 @@ mod tests {
             .append_message(&meta.id, soxbot_core::session::model::Role::User, "内容")
             .expect("写");
         let session_cell = Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1589,6 +1720,7 @@ mod tests {
             config,
             paths,
             session_cell.clone(),
+            role_cell.clone(),
             workspace,
             info,
             runner,
@@ -1614,6 +1746,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn slash_quit_exits_without_runner() {
         let mut backend = MockBackend::new(
             text_keys("/quit").into_iter().chain([Key::Enter]).collect(),
@@ -1641,6 +1774,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,

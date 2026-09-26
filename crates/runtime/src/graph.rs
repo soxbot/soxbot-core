@@ -523,7 +523,7 @@ mod tests {
         assert!(e.contains("悬空 edge") && e.contains("\"z\""), "{e}");
         let e = GraphError::DanglingAdjacency {
             node_id: "a".into(),
-            field: "child_ids".into(),
+            field: "child_ids",
             target: "z".into(),
         }
         .to_string();
