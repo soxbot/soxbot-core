@@ -506,7 +506,7 @@ impl SessionStore {
             .map_err(|e| SessionError::db("重命名会话", e))?;
         if n == 0 {
             return Err(SessionError::NotFound {
-                entity: "会话".into(),
+                entity: "会话",
                 id: session_id.into(),
             });
         }

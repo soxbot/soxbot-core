@@ -9,10 +9,12 @@
 //! [`skills`]: self::skills
 
 mod assembly;
+mod roles;
 mod builtin;
 mod discovery;
 mod skills;
 
+pub use roles::{list_roles, load_role};
 pub use assembly::{
     AssembledPrompt, AssemblyConfig, Capabilities, Segment, SegmentKind, ToolDef, assemble,
 };
