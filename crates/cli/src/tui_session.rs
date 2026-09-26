@@ -494,6 +494,29 @@ pub fn run_tui(
                                     }
                                 }
                             }
+                            SA::Runs => {
+                                // #106-T5：ADR-014 队列可见性——TUI 即执行器，报本进程真态。
+                                sb.push(&format!(
+                                    "运行中 {} · 排队 {}（TUI 单飞；daemon 面见 `soxbot runtime`）\n",
+                                    if running.is_some() { 1 } else { 0 },
+                                    run_queue.len(),
+                                ));
+                            }
+                            SA::Cancel => {
+                                // #106-T5：取消当前运行（§4.9 级联；单飞语义——run id 参数仅记入回显）。
+                                match &running {
+                                    Some((cancel, _)) => {
+                                        if !args.is_empty() {
+                                            sb.push(&format!(
+                                                "（/cancel {args}：TUI 单飞——取消当前运行）\n"
+                                            ));
+                                        }
+                                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        sb.push("已请求取消（已产出部分保留）\n");
+                                    }
+                                    None => sb.push("（无运行中任务）\n"),
+                                }
+                            }
                             other => {
                                 sb.push(&format!(
                                     "（/{other:?} 本批接线中；/quit 退出）\n"
@@ -1475,6 +1498,51 @@ mod tests {
         assert!(forked.meta.title.contains("（fork）"), "{}", forked.meta.title);
         assert_eq!(forked.messages.len(), 1, "前 1 条消息复制");
         assert_eq!(forked.messages[0].text, "问一");
+    }
+
+    /// #106-T5：/runs（队列可见性）+ /cancel 无运行诚实回显。
+    #[test]
+    fn runs_and_cancel_echo_state() {
+        let mut backend = MockBackend::new(
+            text_keys("/runs")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/cancel"))
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .into_iter()
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info) = deps();
+        let session_cell = Arc::new(std::sync::Mutex::new(None));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("运行中 0 · 排队 0"), "队列可见性");
+        assert!(backend.frames_contain("无运行中任务"), "取消空态诚实");
     }
 
     /// #106-T3：/export → /import 往返（cell 切换）+ /tree 空记录诚实回显。
