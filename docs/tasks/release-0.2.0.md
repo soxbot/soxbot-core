@@ -40,14 +40,20 @@ bash scripts/release-gate.sh --version 0.2.0
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-（gate 运行后回填）
+RELEASE GATE SUMMARY  version=0.2.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
+
+GATE-ALL 内含：unit 1/0 · coverage **95.03%** ✓ · conformance/smoke/perf/e2e/ci-check/standard/locale-robust/mapping 全绿；CONTRACT 2/0；NEGATIVE **193/0**。
+
+> 插曲（已修复入账）：首次发布门运行暴露两处盲区——① cli→soxbot-core 组合根边未登记白名单（M1a #94 即存在；gate.sh all 不回放负例，首次全量回放暴露）⇒ 白名单登记 + cli 侧 TC-AC2-1 镜像四元对齐；② 五 crate 骨架身份测试冻结版本字面量 `0.1.0-dev` ⇒ 全量解冻改 `env!(CARGO_PKG_VERSION)` 自同步（24643eb + e18b6af）。
 
 ## 4. MANUAL 步（独立评审登记）
 
 - 执行方式：主代理代行（pi-subagents 0.71.0 车道回归不可用——三批一致偏离，已登记）。
 - 结论：批 A/B/C 独立验收全部通过（A− 92/91/90），无未决 finding；机械断言（R1 无 CI/身份单一/无 Co-authored-by/依赖白名单/零 unsafe/零 dbg!·todo!）三轮 PR 终审全绿。
 - 真机走查：#[ignore] 套件 6/6 过（keychain 真机往返/真网 fetch/禁网负向/SP5 探针 15s/throughput_30s 零丢失）+ 真云回归 `e2e --real` 与 `smoke --real` 全过（glm-5.3）。
+- **结论落盘产出**：`docs/tasks/issue-99-acceptance.md`（A− 92）· `issue-100-acceptance.md`（A− 91）· `issue-101-acceptance.md`（A− 90）· 本文件（发布门 + 真机走查记录）——MANUAL 完成。
 
 ## 5. 遗留（不阻塞本版）
 
