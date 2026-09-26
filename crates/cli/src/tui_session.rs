@@ -373,6 +373,127 @@ pub fn run_tui(
                                     env!("CARGO_PKG_VERSION")
                                 ));
                             }
+                            SA::Tree => {
+                                // #106-T3：journal 事件只读渲染（node.* 终态 + run 终态）。
+                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                match (cur, &store) {
+                                    (Some(id), Some(store)) => {
+                                        match soxbot_core::session::SessionJournal::open(
+                                            store.journal_path(&id),
+                                        ) {
+                                            Ok(j) => {
+                                                let evs = j.events();
+                                                let mut lines = Vec::new();
+                                                for e in &evs {
+                                                    if e.kind == "node.finished" {
+                                                        let nid = e
+                                                            .payload
+                                                            .get("node_id")
+                                                            .and_then(|v| v.as_str())
+                                                            .unwrap_or("?");
+                                                        let ok = e
+                                                            .payload
+                                                            .get("ok")
+                                                            .and_then(|v| v.as_bool())
+                                                            .unwrap_or(false);
+                                                        lines.push(format!(
+                                                            "  {} {nid}",
+                                                            if ok { "✓" } else { "✗" }
+                                                        ));
+                                                    }
+                                                }
+                                                if lines.is_empty() {
+                                                    sb.push(
+                                                        "（无节点记录——单飞任务用 /session 看状态）\n",
+                                                    );
+                                                } else {
+                                                    sb.push(&format!(
+                                                        "节点图（{}）:\n{}\n",
+                                                        lines.len(),
+                                                        lines.join("\n")
+                                                    ));
+                                                }
+                                                let tail = evs.iter().rev().find(|e| {
+                                                    matches!(
+                                                        e.kind.as_str(),
+                                                        "run.finished" | "run.failed" | "run.cancelled"
+                                                    )
+                                                });
+                                                if let Some(e) = tail {
+                                                    sb.push(&format!("终态：{}\n", e.kind));
+                                                }
+                                            }
+                                            Err(e) => sb.push(&format!("journal 打开失败：{e}\n")),
+                                        }
+                                    }
+                                    (None, _) => sb.push("（无活动会话）\n"),
+                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                }
+                            }
+                            SA::Export => {
+                                // #106-T3：journal 文件级导出（缺省名；已存在拒覆写）。
+                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                match (cur, &store) {
+                                    (Some(id), Some(store)) => {
+                                        let default_name =
+                                            format!("soxbot-session-{}.jsonl", &id[..8.min(id.len())]);
+                                        let target = if args.is_empty() {
+                                            std::path::PathBuf::from(default_name)
+                                        } else {
+                                            std::path::PathBuf::from(&args)
+                                        };
+                                        if target.exists() {
+                                            sb.push(&format!(
+                                                "导出拒绝：{} 已存在（不覆写）\n",
+                                                target.display()
+                                            ));
+                                        } else {
+                                            match std::fs::copy(
+                                                store.journal_path(&id),
+                                                &target,
+                                            ) {
+                                                Ok(n) => sb.push(&format!(
+                                                    "已导出 {}（{n} 字节）\n",
+                                                    target.display()
+                                                )),
+                                                Err(e) => {
+                                                    sb.push(&format!("导出失败：{e}\n"))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    (None, _) => sb.push("（无活动会话）\n"),
+                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                }
+                            }
+                            SA::Import => {
+                                // #106-T3：外部 journal → 新会话（fail-closed：坏文件拒收）→ cell 切换。
+                                if args.is_empty() {
+                                    sb.push("（/import <路径>：必填）\n");
+                                } else {
+                                    match &store {
+                                        Some(store) => {
+                                            match store.import_journal(
+                                                std::path::Path::new(&args),
+                                                "导入会话",
+                                            ) {
+                                                Ok(m) => {
+                                                    *session_cell.lock().expect("会话 cell") =
+                                                        Some(m.id.clone());
+                                                    sb.push(&format!(
+                                                        "已导入 → 会话 {}（后续对话在此续）\n",
+                                                        &m.id[..8.min(m.id.len())]
+                                                    ));
+                                                }
+                                                Err(e) => sb.push(&format!(
+                                                    "导入拒绝（fail-closed）：{e}\n"
+                                                )),
+                                            }
+                                        }
+                                        None => sb.push("（会话库不可用）\n"),
+                                    }
+                                }
+                            }
                             other => {
                                 sb.push(&format!(
                                     "（/{other:?} 本批接线中；/quit 退出）\n"
@@ -1354,6 +1475,75 @@ mod tests {
         assert!(forked.meta.title.contains("（fork）"), "{}", forked.meta.title);
         assert_eq!(forked.messages.len(), 1, "前 1 条消息复制");
         assert_eq!(forked.messages[0].text, "问一");
+    }
+
+    /// #106-T3：/export → /import 往返（cell 切换）+ /tree 空记录诚实回显。
+    #[test]
+    fn tree_export_import_flow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let export_path = dir.path().join("out.jsonl");
+        let mut backend = MockBackend::new(
+            text_keys("/tree")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys(&format!("/export {}", export_path.display())))
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys(&format!("/import {}", export_path.display())))
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .into_iter()
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info) = deps();
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("导出源").expect("建会话");
+        store
+            .append_message(&meta.id, soxbot_core::session::model::Role::User, "内容")
+            .expect("写");
+        let session_cell = Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell.clone(),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 导出文件存在且含源内容。
+        let raw = std::fs::read_to_string(&export_path).expect("导出文件在盘");
+        assert!(raw.contains("内容"), "{raw}");
+        // 导入 → cell 切新会话，消息复制。
+        let new_id = session_cell
+            .lock()
+            .expect("cell")
+            .clone()
+            .expect("导入后 cell 必有会话");
+        assert_ne!(new_id, meta.id, "导入必须新会话");
+        assert_eq!(
+            store.get(&new_id).expect("读").messages.len(),
+            1,
+            "导入消息复制"
+        );
     }
 
     fn slash_quit_exits_without_runner() {

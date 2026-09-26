@@ -482,34 +482,7 @@ impl SessionStore {
         let new_title = format!("{}（fork）", src_meta.title);
         let dest_meta = self.create_session(&new_title)?;
         let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
-        let mut msg_count = 0usize;
-        for line in src.lines() {
-            match line {
-                JournalLine::Message { role, text, .. } => {
-                    dest.append_message(*role, text)?;
-                    msg_count += 1;
-                }
-                JournalLine::Event { kind, payload, .. } => {
-                    dest.append_event(kind, payload.clone())?;
-                }
-                JournalLine::RunState { run_id, state, .. } => {
-                    dest.append_run_state(run_id, *state)?;
-                }
-                JournalLine::Header { .. } => {}
-            }
-            // seq 上限裁剪：当前行 seq > upto ⇒ 停（lines 顺序即 seq 序）。
-            let seq = match line {
-                JournalLine::Message { seq, .. }
-                | JournalLine::Event { seq, .. }
-                | JournalLine::RunState { seq, .. } => Some(*seq),
-                JournalLine::Header { .. } => None,
-            };
-            if let (Some(cap), Some(sq)) = (upto, seq)
-                && sq >= cap
-            {
-                break;
-            }
-        }
+        let msg_count = copy_journal_lines(&src, &mut dest, upto)?;
         // DB 计数同步（create_session 落 0；复制后以实数为准）。
         {
             let conn = self.lock()?;
@@ -538,6 +511,30 @@ impl SessionStore {
             });
         }
         Ok(())
+    }
+
+    /// 外部 journal 导入为**新会话**（#106-T3 /import）：文件级校验（SessionJournal::open
+    /// 解析失败/撕裂中段 ⇒ fail-closed）+ 全量行复制（seq 重编号）；title 沿用源内
+    /// 消息不可得 ⇒ 调用方给 title（缺省「导入会话」）。行序/种类保持（开放 kind 不白名单——
+    /// journal 行种类由解析器把关，与 resume 重放的 F-7 白名单分层）。
+    pub fn import_journal(
+        &self,
+        path: &Path,
+        title: &str,
+    ) -> Result<SessionMeta, SessionError> {
+        let src = SessionJournal::open(path)?;
+        let dest_meta = self.create_session(title)?;
+        let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
+        let msg_count = copy_journal_lines(&src, &mut dest, None)?;
+        {
+            let conn = self.lock()?;
+            conn.execute(
+                "UPDATE sessions SET message_count=?2, updated_at_ms=?3 WHERE id=?1",
+                params![dest_meta.id, msg_count as i64, now_ms()],
+            )
+            .map_err(|e| SessionError::db("导入计数同步", e))?;
+        }
+        Ok(dest_meta)
     }
 
     fn meta_of(&self, session_id: &str) -> Result<SessionMeta, SessionError> {
@@ -684,6 +681,44 @@ fn ensure_wal_mode(mode: &str, db_path: &Path) -> Result<(), SessionError> {
     Ok(())
 }
 
+/// journal 行复制（#106-T2/T3）：fork 与 import 共用——顺序保持、seq 重编号；
+/// `upto`=seq 上限（含）裁剪；Header 不复制（dest 有自己的头）。返回复制消息数。
+fn copy_journal_lines(
+    src: &SessionJournal,
+    dest: &mut SessionJournal,
+    upto: Option<u64>,
+) -> Result<usize, SessionError> {
+    let mut msg_count = 0usize;
+    for line in src.lines() {
+        match line {
+            JournalLine::Message { role, text, .. } => {
+                dest.append_message(*role, text)?;
+                msg_count += 1;
+            }
+            JournalLine::Event { kind, payload, .. } => {
+                dest.append_event(kind, payload.clone())?;
+            }
+            JournalLine::RunState { run_id, state, .. } => {
+                dest.append_run_state(run_id, *state)?;
+            }
+            JournalLine::Header { .. } => {}
+        }
+        // seq 上限裁剪：当前行 seq ≥ upto ⇒ 停（lines 顺序即 seq 序）。
+        let seq = match line {
+            JournalLine::Message { seq, .. }
+            | JournalLine::Event { seq, .. }
+            | JournalLine::RunState { seq, .. } => Some(*seq),
+            JournalLine::Header { .. } => None,
+        };
+        if let (Some(cap), Some(sq)) = (upto, seq)
+            && sq >= cap
+        {
+            break;
+        }
+    }
+    Ok(msg_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,6 +769,34 @@ mod tests {
         let v2 = store.get(&half.id).expect("读前缀");
         assert_eq!(v2.messages.len(), 1, "seq≤1 仅首条");
         assert_eq!(v2.messages[0].text, "问一");
+    }
+
+    /// #106-T3：import_journal——外部文件 → 新会话（往返 + 撕裂/坏行 fail-closed）。
+    #[test]
+    fn import_journal_roundtrip_and_fail_closed() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        // 源：真实 store 会话 → 导出文件（原样字节）。
+        let meta = store.create_session("源").expect("建");
+        store.append_message(&meta.id, Role::User, "导入问").expect("写");
+        store
+            .append_event(&meta.id, "run.finished", serde_json::json!({}))
+            .expect("写事件");
+        let src_path = dir.path().join("export.jsonl");
+        std::fs::copy(store.journal_path(&meta.id), &src_path).expect("导出字节");
+        // 导入 → 新会话，消息/事件齐。
+        let imp = store.import_journal(&src_path, "导入会话").expect("导入");
+        assert_ne!(imp.id, meta.id, "导入必须新 id");
+        let view = store.get(&imp.id).expect("读导入");
+        assert_eq!(view.messages.len(), 1);
+        assert_eq!(view.messages[0].text, "导入问");
+        // 坏文件（半行）⇒ fail-closed。
+        let bad = dir.path().join("bad.jsonl");
+        std::fs::write(&bad, "{\"type\":\"header\"...截断").expect("写坏文件");
+        assert!(
+            store.import_journal(&bad, "x").is_err(),
+            "坏文件必须拒绝"
+        );
     }
 
     /// #106-T2：rename_session——持久化 + 未知 id fail-closed（NotFound）。
