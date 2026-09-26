@@ -222,9 +222,11 @@ pub fn run_tui(
                     Ok(soxbot_shell_tui::slash::ParsedInput::Empty) => {}
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                         soxbot_shell_tui::slash::SlashAction::Quit,
+                        _,
                     )) => break 'outer,
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                         soxbot_shell_tui::slash::SlashAction::Reload,
+                        _,
                     )) => {
                         // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
                         let roots = soxbot_core::prompt::SkillRoots::from_layout(
@@ -242,8 +244,10 @@ pub fn run_tui(
                             sb.push(&format!("  ⚠ {e}\n"));
                         }
                     }
-                    Ok(soxbot_shell_tui::slash::ParsedInput::Command(other)) => {
-                        sb.push(&format!("（/{other:?} M1b 起可用；/quit 退出）\n"));
+                    Ok(soxbot_shell_tui::slash::ParsedInput::Command(other, _args)) => {
+                        // M1c 批 A S5：/fork /clone /name /session /tree /export /import /runs
+                        // /cancel /hotkeys /changelog 逐命令接线（T2–T6）；未接线前诚实回显。
+                        sb.push(&format!("（/{other:?} 本批接线中；/quit 退出）\n"));
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
