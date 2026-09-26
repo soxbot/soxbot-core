@@ -276,23 +276,46 @@ fn cmd_tui() {
         std::sync::Arc::clone(&paths),
         std::sync::Arc::clone(&workspace),
     );
+    // #106-T2：会话 cell——首轮 fresh（T0 建会话），后续轮在既会话续（连续性）。
+    let session_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let cell_r = std::sync::Arc::clone(&session_cell);
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
         std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
-            soxbot_runtime::run::run_once(
-                &config_r,
-                &paths_r,
-                &workspace_r,
-                goal,
-                policy,
-                cancel,
-                on_event,
-                on_ask,
-            )
+            let cur = cell_r.lock().expect("会话 cell").clone();
+            let out = match cur {
+                Some(id) => soxbot_runtime::run::run_once_in_session(
+                    &config_r,
+                    &paths_r,
+                    &workspace_r,
+                    goal,
+                    policy,
+                    cancel,
+                    &id,
+                    on_event,
+                    on_ask,
+                ),
+                None => soxbot_runtime::run::run_once(
+                    &config_r,
+                    &paths_r,
+                    &workspace_r,
+                    goal,
+                    policy,
+                    cancel,
+                    on_event,
+                    on_ask,
+                ),
+            }?;
+            if !out.session_id.is_empty() {
+                *cell_r.lock().expect("会话 cell") = Some(out.session_id.clone());
+            }
+            Ok(out)
         });
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,
         paths,
+        std::sync::Arc::clone(&session_cell),
         workspace,
         info,
         runner,

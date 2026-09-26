@@ -73,6 +73,7 @@ pub fn run_tui(
     backend: &mut dyn TermBackend,
     config: Arc<Config>,
     paths: Arc<RuntimePaths>,
+    session_cell: Arc<std::sync::Mutex<Option<String>>>,
     workspace: Arc<std::path::Path>,
     info: TuiInfo,
     runner: Arc<RunFn>,
@@ -89,6 +90,15 @@ pub fn run_tui(
         &soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref()),
     );
     let mut skill_count = skill_lib.skills().len();
+    // #106-T2：会话库句柄（斜杠会话族）——打不开不阻塞聊天（诚实回显，op 级 fail-closed）。
+    let store: Option<soxbot_core::session::SessionStore> =
+        match soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                sb.push(&format!("⚠ 会话库不可用（会话族斜杠停用）：{e}\n"));
+                None
+            }
+        };
     // #99 T5：排队宿主（容量 16，红线 Q3；满 ⇒ 拒绝 fail-loud；回 idle 后自动出队）。
     let mut run_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     fn make_ctx<'a>(
@@ -244,10 +254,131 @@ pub fn run_tui(
                             sb.push(&format!("  ⚠ {e}\n"));
                         }
                     }
-                    Ok(soxbot_shell_tui::slash::ParsedInput::Command(other, _args)) => {
-                        // M1c 批 A S5：/fork /clone /name /session /tree /export /import /runs
-                        // /cancel /hotkeys /changelog 逐命令接线（T2–T6）；未接线前诚实回显。
-                        sb.push(&format!("（/{other:?} 本批接线中；/quit 退出）\n"));
+                    Ok(soxbot_shell_tui::slash::ParsedInput::Command(other, args)) => {
+                        use soxbot_shell_tui::slash::SlashAction as SA;
+                        // #106-T2：/fork /clone /name /session /hotkeys /changelog 接线；
+                        // /tree /export /import /runs /cancel → T3/T5。
+                        match other {
+                            SA::Fork | SA::Clone => {
+                                let is_clone = matches!(other, SA::Clone);
+                                let mut return_cleanup = false;
+                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                match (cur, &store) {
+                                    (Some(id), Some(store)) => {
+                                        let upto: Option<u64> = if is_clone || args.is_empty() {
+                                            None
+                                        } else {
+                                            match args.parse::<usize>() {
+                                                Ok(n) if n >= 1 => {
+                                                    let seq = store.get(&id).ok().and_then(|v| {
+                                                        v.messages.get(n - 1).map(|m| m.seq)
+                                                    });
+                                                    match seq {
+                                                        Some(s) => Some(s),
+                                                        None => {
+                                                            sb.push(&format!(
+                                                                "（/fork {n}：消息不足——已按全量复制）\n"
+                                                            ));
+                                                            None
+                                                        }
+                                                    }
+                                                }
+                                                _ => {
+                                                    sb.push(
+                                                        "（/fork [n]：n=前 n 条消息；缺省全量）\n",
+                                                    );
+                                                    return_cleanup = true;
+                                                    None
+                                                }
+                                            }
+                                        };
+                                        if return_cleanup {
+                                            // 用法回显已推送——不执行 fork。
+                                        } else {
+                                            match store.fork_session(&id, upto) {
+                                                Ok(m) => {
+                                                    *session_cell.lock().expect("会话 cell") =
+                                                        Some(m.id.clone());
+                                                    sb.push(&format!(
+                                                        "{}：新会话 {}（后续对话在此续）\n",
+                                                        if is_clone { "/clone" } else { "/fork" },
+                                                        &m.id[..8.min(m.id.len())]
+                                                    ));
+                                                }
+                                                Err(e) => {
+                                                    sb.push(&format!("fork 失败：{e}\n"))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    (None, _) => {
+                                        sb.push("（无活动会话——先发一轮对话再 fork）\n");
+                                    }
+                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                }
+                            }
+                            SA::Name => {
+                                if args.is_empty() {
+                                    sb.push("（/name <新标题>：多词可用）\n");
+                                } else {
+                                    let cur = session_cell.lock().expect("会话 cell").clone();
+                                    match (cur, &store) {
+                                        (Some(id), Some(store)) => {
+                                            match store.rename_session(&id, &args) {
+                                                Ok(()) => {
+                                                    sb.push(&format!("已改名：{args}\n"))
+                                                }
+                                                Err(e) => {
+                                                    sb.push(&format!("改名失败：{e}\n"))
+                                                }
+                                            }
+                                        }
+                                        (None, _) => {
+                                            sb.push("（无活动会话——先发一轮对话）\n")
+                                        }
+                                        (_, None) => sb.push("（会话库不可用）\n"),
+                                    }
+                                }
+                            }
+                            SA::Session => {
+                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                match (cur, &store) {
+                                    (Some(id), Some(store)) => match store.get(&id) {
+                                        Ok(v) => {
+                                            sb.push(&format!(
+                                                "会话 {}\n标题：{}\n状态：{}（消息 {} 条）\n上下文：{}/{} tokens\n",
+                                                &v.meta.id[..8.min(v.meta.id.len())],
+                                                if v.meta.title.is_empty() { "（未命名）" } else { &v.meta.title },
+                                                match v.meta.status {
+                                                    soxbot_core::session::model::SessionStatus::Active => "active",
+                                                    soxbot_core::session::model::SessionStatus::Archived => "archived",
+                                                },
+                                                v.meta.message_count,
+                                                m.usage.map_or(0, |(u, _)| u),
+                                                m.usage.map_or(0, |(_, l)| l),
+                                            ));
+                                        }
+                                        Err(e) => sb.push(&format!("会话读取失败：{e}\n")),
+                                    },
+                                    (None, _) => sb.push("（无活动会话）\n"),
+                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                }
+                            }
+                            SA::Hotkeys => {
+                                sb.push("快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n");
+                            }
+                            SA::Changelog => {
+                                sb.push(&format!(
+                                    "soxbot {}\n— 本批（M1c-A）：会话族 /fork /clone /name /session /hotkeys /changelog 接线 + 会话连续性\n— 0.2.0：M1b 可靠干活（Run 图 · Artifact · 审批面 · web/fetch · keychain · cancel/背压）\n— 0.1.0：M1a 最小可用闭环\n",
+                                    env!("CARGO_PKG_VERSION")
+                                ));
+                            }
+                            other => {
+                                sb.push(&format!(
+                                    "（/{other:?} 本批接线中；/quit 退出）\n"
+                                ));
+                            }
+                        }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
@@ -260,6 +391,7 @@ pub fn run_tui(
                         let _workspace = Arc::clone(&workspace);
                         let runner = Arc::clone(&runner);
                         let on_ask = on_ask.clone(); // 按提交克隆（外层参数保留）
+                        let cell_t = Arc::clone(&session_cell);
                         let handle = std::thread::spawn(move || {
                             let mut on_event = |ev: &RunEvent| {
                                 let _ = tx.send(ev.clone());
@@ -273,7 +405,12 @@ pub fn run_tui(
                             );
                             // 交付契约走专用 outcome 通道（#94：与 RunEvent 队列解耦）。
                             let _ = outcome_t.send(match r {
-                                Ok(o) => Some(o.contract),
+                                Ok(o) => {
+                                    if !o.session_id.is_empty() {
+                                        *cell_t.lock().expect("会话 cell") = Some(o.session_id.clone());
+                                    }
+                                    Some(o.contract)
+                                }
                                 Err(e) => Some(format!("Run 前置失败：{e}")),
                             });
                         });
@@ -345,6 +482,7 @@ pub fn run_tui(
                 let _workspace = Arc::clone(&workspace);
                 let runner = Arc::clone(&runner);
                 let on_ask = on_ask.clone();
+                let cell_t = Arc::clone(&session_cell);
                 let handle = std::thread::spawn(move || {
                     let mut on_event = |ev: &RunEvent| {
                         let _ = tx.send(ev.clone());
@@ -357,7 +495,12 @@ pub fn run_tui(
                         on_ask,
                     );
                     let _ = outcome_t.send(match r {
-                        Ok(o) => Some(o.contract),
+                        Ok(o) => {
+                            if !o.session_id.is_empty() {
+                                *cell_t.lock().expect("会话 cell") = Some(o.session_id.clone());
+                            }
+                            Some(o.contract)
+                        }
                         Err(e) => Some(format!("Run 前置失败：{e}")),
                     });
                 });
@@ -574,6 +717,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -624,6 +768,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -672,6 +817,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -715,6 +861,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -778,6 +925,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -844,6 +992,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -905,6 +1054,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -959,6 +1109,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1047,6 +1198,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1115,6 +1267,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
@@ -1133,6 +1286,76 @@ mod tests {
 
     /// 斜杠 /quit：不经 run 驱动直接退出。
     #[test]
+    /// #106-T2：会话族斜杠——/name 持久化 · /session 回显 · /fork 切 cell（新会话续跑）。
+    #[test]
+    fn session_slash_family_flow() {
+        let mut backend = MockBackend::new(
+            text_keys("/name 测试标题")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/session"))
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/fork 1"))
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .into_iter()
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info) = deps();
+        // 预置既有会话 + 历史（cell 指向它——模拟首轮已跑）。
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("原始").expect("建会话");
+        store
+            .append_message(&meta.id, soxbot_core::session::model::Role::User, "问一")
+            .expect("写历史");
+        let session_cell = Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell.clone(),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // /name 持久化。
+        assert_eq!(
+            store.get(&meta.id).expect("读").meta.title,
+            "测试标题",
+            "改名必须落库"
+        );
+        // /fork：cell 切到新会话（带（fork）后缀 title）。
+        let new_id = session_cell
+            .lock()
+            .expect("cell")
+            .clone()
+            .expect("fork 后 cell 必有会话");
+        assert_ne!(new_id, meta.id, "fork 必须切新会话");
+        let forked = store.get(&new_id).expect("读新会话");
+        assert!(forked.meta.title.contains("（fork）"), "{}", forked.meta.title);
+        assert_eq!(forked.messages.len(), 1, "前 1 条消息复制");
+        assert_eq!(forked.messages[0].text, "问一");
+    }
+
     fn slash_quit_exits_without_runner() {
         let mut backend = MockBackend::new(
             text_keys("/quit").into_iter().chain([Key::Enter]).collect(),
@@ -1160,6 +1383,7 @@ mod tests {
             &mut backend,
             config,
             paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
             workspace,
             info,
             runner,
