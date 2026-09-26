@@ -105,6 +105,153 @@ fn tc_ac7_3_binary_run_print_failure_contract() {
     assert_eq!(with_a.status.code(), Some(1));
 }
 
+/// #106-T6/T7：--role fail-closed（TUI 入口）——未知角色 exit 2（不进 TUI）。
+#[test]
+fn tc_t6_role_fail_closed_tui_exit_2() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("init");
+    assert!(init.status.success());
+    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--role")
+        .arg("nope")
+        .env("SOXBOT_HOME", tmp.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("运行 soxbot --role nope");
+    assert_eq!(out.status.code(), Some(2), "未知角色须 exit 2：{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("nope"), "stderr 须点名未知角色：{err}");
+}
+
+/// #106-T6/T7：--role 合法名通过启动校验 ⇒ 走到终端初始化（无 tty ⇒ 诚实失败 exit 1）。
+#[test]
+fn tc_t6_role_ok_tui_reaches_terminal_init() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("init");
+    assert!(init.status.success());
+    let roles = tmp.path().join("roles");
+    std::fs::create_dir_all(&roles).expect("建 roles");
+    std::fs::write(roles.join("architect.md"), "你是架构师。").expect("写角色");
+    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--role")
+        .arg("architect")
+        .env("SOXBOT_HOME", tmp.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("运行 soxbot --role architect");
+    assert_eq!(out.status.code(), Some(1), "无 tty 终端初始化诚实失败：{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("终端初始化失败"),
+        "须为终端初始化失败（校验已过）：{err}"
+    );
+}
+
+/// #106-T6/T7：--role fail-closed（-p 入口）——未知角色 exit 2。
+#[test]
+fn tc_t6_role_fail_closed_print_exit_2() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("init");
+    assert!(init.status.success());
+    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("-p")
+        .arg("目标")
+        .arg("--role")
+        .arg("nope")
+        .env("SOXBOT_HOME", tmp.path())
+        .env_remove("SOXBOT_API_KEY")
+        .output()
+        .expect("运行 soxbot -p --role nope");
+    assert_eq!(out.status.code(), Some(2), "未知角色须 exit 2：{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("nope"), "stderr 须点名未知角色：{err}");
+}
+
+/// #106-T7：裸 TUI 无 tty ⇒ cmd_tui 接线走到终端初始化失败（诚实 exit 1，前置说明用 -p）。
+#[test]
+fn tc_t6_bare_tui_terminal_init_fails_honest() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("init");
+    assert!(init.status.success());
+    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .env("SOXBOT_HOME", tmp.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("运行裸 soxbot（TUI）");
+    assert_eq!(out.status.code(), Some(1), "无 tty 诚实失败：{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("终端初始化失败") && err.contains("-p"),
+        "失败须指路 -p：{err}"
+    );
+}
+
+/// #106-T7：runtime 子命令诚实面——status 未运行 exit 0；stop/logs 未实现诚实 exit 3。
+#[test]
+fn tc_t6_runtime_subcommands_honest() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("init");
+    assert!(init.status.success());
+    let status = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .args(["runtime", "status"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("runtime status");
+    assert!(status.status.success(), "status 未运行应 exit 0：{status:?}");
+    let out = String::from_utf8_lossy(&status.stdout);
+    assert!(out.contains("未运行"), "status 诚实输出：{out}");
+    for sub in ["stop", "logs"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+            .args(["runtime", sub])
+            .env("SOXBOT_HOME", tmp.path())
+            .output()
+            .expect("runtime 子命令");
+        assert_eq!(o.status.code(), Some(3), "{sub} 未实现诚实 exit 3：{o:?}");
+        let oout = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(oout.contains("未执行"), "{sub} 须诚实说明未执行：{oout}");
+    }
+}
+
+/// #106-T7：--print-config-schema 输出 JSON（exit 0，首字符 `{`）。
+#[test]
+fn tc_t6_print_config_schema_is_json() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        .arg("--print-config-schema")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("schema");
+    assert!(out.status.success(), "schema 应 exit 0：{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.trim_start().starts_with('{'), "须为 JSON：{stdout}");
+    let parsed: Result<serde_json::Value, _> = serde_json::from_str(&stdout);
+    assert!(parsed.is_ok(), "schema 须可解析");
+}
+
 /// 负例 fail-closed：未知 flag → 2；runtime stop（未接线）→ 3 + T10 指引。
 #[test]
 fn binary_negatives_fail_closed() {

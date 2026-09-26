@@ -26,9 +26,9 @@ fn main() {
         Command::Version => println!("{}", version_line()),
         Command::Init => cmd_init(),
         Command::PrintConfigSchema => cmd_print_config_schema(),
-        Command::RunPrint { goal, policy } => cmd_run_print(&goal, policy),
+        Command::RunPrint { goal, policy, role } => cmd_run_print(&goal, policy, role),
         Command::Runtime(sub) => cmd_runtime(sub),
-        Command::Tui => cmd_tui(),
+        Command::Tui { role } => cmd_tui(role),
     }
 }
 
@@ -66,7 +66,7 @@ fn cmd_init() {
 
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
-fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy) {
+fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Option<String>) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -93,6 +93,17 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy) {
             let _ = std::io::Write::flush(&mut std::io::stdout());
         }
     };
+    // #106-T6：--role fail-closed（未知角色 ⇒ 退出 2 + 可用清单）。
+    let role_prompt = match &role {
+        Some(name) => match soxbot_core::prompt::load_role(paths.root(), name) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
     match soxbot_runtime::run::run_once(
         &config,
         &paths,
@@ -102,6 +113,7 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy) {
         &cancel,
         &mut on_event,
         None,
+        role_prompt.as_deref(),
     ) {
         Ok(outcome) => {
             println!("\n{}", outcome.contract);
@@ -180,7 +192,7 @@ fn cmd_runtime(sub: RuntimeSub) {
 }
 
 /// 默认：进入 TUI（TC-AC7-4——自动拉起 Runtime；交互循环真机走查 → T13）。
-fn cmd_tui() {
+fn cmd_tui(role: Option<String>) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -218,6 +230,13 @@ fn cmd_tui() {
             eprintln!("soxbot: {msg}");
             std::process::exit(1);
         }
+    }
+    // #106-T6：--role 启动校验 fail-closed（未知角色不进 TUI）——置于终端初始化**之前**（fail-fast：不开 raw mode 就拒绝）。
+    if let Some(name) = &role
+        && let Err(e) = soxbot_core::prompt::load_role(paths.root(), name)
+    {
+        eprintln!("{e}");
+        std::process::exit(2);
     }
     // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
     let mut term = match Terminal::enter() {
@@ -276,23 +295,57 @@ fn cmd_tui() {
         std::sync::Arc::clone(&paths),
         std::sync::Arc::clone(&workspace),
     );
+    // #106-T2：会话 cell——首轮 fresh（T0 建会话），后续轮在既会话续（连续性）。
+    let session_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let cell_r = std::sync::Arc::clone(&session_cell);
+    let role_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(role));
+    let role_r = std::sync::Arc::clone(&role_cell);
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
         std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
-            soxbot_runtime::run::run_once(
-                &config_r,
-                &paths_r,
-                &workspace_r,
-                goal,
-                policy,
-                cancel,
-                on_event,
-                on_ask,
-            )
+            let cur = cell_r.lock().expect("会话 cell").clone();
+            // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
+            let role_prompt = match role_r.lock().expect("角色 cell").clone() {
+                Some(name) => Some(soxbot_core::prompt::load_role(paths_r.root(), &name)?),
+                None => None,
+            };
+            let out = match cur {
+                Some(id) => soxbot_runtime::run::run_once_in_session(
+                    &config_r,
+                    &paths_r,
+                    &workspace_r,
+                    goal,
+                    policy,
+                    cancel,
+                    &id,
+                    on_event,
+                    on_ask,
+                    role_prompt.as_deref(),
+                ),
+                None => soxbot_runtime::run::run_once(
+                    &config_r,
+                    &paths_r,
+                    &workspace_r,
+                    goal,
+                    policy,
+                    cancel,
+                    on_event,
+                    on_ask,
+                    role_prompt.as_deref(),
+                ),
+            }?;
+            if !out.session_id.is_empty() {
+                *cell_r.lock().expect("会话 cell") = Some(out.session_id.clone());
+            }
+            Ok(out)
         });
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,
         paths,
+        std::sync::Arc::clone(&session_cell),
+        std::sync::Arc::clone(&role_cell),
         workspace,
         info,
         runner,

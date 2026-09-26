@@ -184,4 +184,33 @@ mod tests {
         assert!(try_acquire(&path).expect("应当成功").acquired());
         assert!(path.exists());
     }
+
+    /// #106-T7 补盖：三态——Held（占用中再取）/ StaleTakenOver（残留接管）/ release 幂等错误面。
+    #[test]
+    fn lock_three_states_and_release() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let path = dir.path().join("runtime.lock");
+        // 1) 干净取得。
+        let first = match try_acquire(&path).expect("首取") {
+            LockOutcome::Acquired(lock) => lock,
+            other => panic!("干净启动 ⇒ Acquired，实得 {other:?}"),
+        };
+        // 2) 持有中再取 ⇒ Held（不阻塞、fail-fast）。
+        assert!(matches!(try_acquire(&path), Ok(LockOutcome::Held)));
+        // 3) 释放后重取 ⇒ 取得。
+        first.release().expect("释放");
+        // release 只解 flock 不删文件 ⇒ 重取=残留接管（StaleTakenOver）——E2 设计语义，合法取得。
+        let second = match try_acquire(&path).expect("重取") {
+            LockOutcome::Acquired(lock) | LockOutcome::StaleTakenOver(lock) => lock,
+            LockOutcome::Held => panic!("释放后不得 Held"),
+        };
+        second.release().expect("再释放");
+        // 4) 残留锁文件（无存活进程语义的文件内容）⇒ StaleTakenOver 直接接管。
+        std::fs::write(&path, b"999999\n").expect("写残留");
+        match try_acquire(&path).expect("三取") {
+            LockOutcome::StaleTakenOver(lock) => lock.release().ok(),
+            LockOutcome::Acquired(lock) => lock.release().ok(),
+            LockOutcome::Held => panic!("无存活进程不得 Held"),
+        };
+    }
 }

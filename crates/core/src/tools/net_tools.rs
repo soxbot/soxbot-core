@@ -470,7 +470,6 @@ mod tests {
     }
 
     /// TC-C7-1（#101 AC-7/F9）：传输失败重试环 + 状态/超限不重试 + 成功路径。
-    #[test]
     /// T7 补盖：resolve_ddg_href（uddg 还原 + 非 DDG 原样透传）。
     #[test]
     fn ddg_href_restore_and_passthrough() {

@@ -72,7 +72,7 @@ mod tests {
         assert!(render::usage_line(110_000, 128_000).contains("⚠ 接近上下文上限"));
         assert_eq!(
             slash::parse("/quit").expect("解析"),
-            slash::ParsedInput::Command(slash::SlashAction::Quit)
+            slash::ParsedInput::Command(slash::SlashAction::Quit, String::new())
         );
     }
 }

@@ -74,10 +74,22 @@ impl<'a> AgentLoop<'a> {
         cancel: &AtomicBool,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
-        let mut messages = vec![
-            ChatMessage::new(Role::System, self.system),
-            ChatMessage::new(Role::User, goal),
-        ];
+        self.run_with_history(goal, &[], cancel, on_event)
+    }
+
+    /// 续跑（#106-T2 会话连续性）：`history` 注入 System 与本轮 User 之间
+    ///（journal 消息重放面——/fork /clone 换会话后续轮的历史来源）。
+    pub fn run_with_history(
+        &self,
+        goal: &str,
+        history: &[ChatMessage],
+        cancel: &AtomicBool,
+        on_event: &mut dyn FnMut(&RunEvent),
+    ) -> RunReport {
+        let mut messages = Vec::with_capacity(history.len() + 2);
+        messages.push(ChatMessage::new(Role::System, self.system));
+        messages.extend(history.iter().cloned());
+        messages.push(ChatMessage::new(Role::User, goal));
         let mut final_text = String::new();
         let mut rounds = 0usize;
         let mut artifacts: Vec<PathBuf> = Vec::new();
@@ -85,9 +97,12 @@ impl<'a> AgentLoop<'a> {
         let limit = self.model.caps.context_window;
 
         // 能力校验先行（TC-AC4-4/5 语义经循环生效；阻断 ⇒ 直接失败）。
+        let mut est: Vec<&str> = vec![self.system];
+        est.extend(history.iter().map(|m| m.content.as_str()));
+        est.push(goal);
         let plan = match plan_request(
             self.model,
-            estimate_tokens(&[self.system, goal]),
+            estimate_tokens(&est),
             RequestNeed {
                 wants_tools: true,
                 wants_reasoning: false,

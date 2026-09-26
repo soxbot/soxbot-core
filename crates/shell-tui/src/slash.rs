@@ -1,4 +1,8 @@
-//! 斜杠命令解析（§4.7 子集 12 个，裁定 #6）：输入行 → `SlashAction`。
+//! 斜杠命令解析：输入行 → `(SlashAction, args)`。
+//!
+//! M1a §4.7 子集 12 个（裁定 #6）；M1c 批 A（#106 S4）扩至 **23**（会话族/任务面/诊断面）。
+//! 带参命令（/fork /name /cancel /export /import /resume 等）以 **raw 余串** 携带参数
+//!（`Command(action, args)`，args=trim 后余串，可空）——多词标题/路径不丢真。
 //!
 //! TUI 内建处理 `/quit`；其余 Action 交上层 handler（T9/T12 接线，M1a 未接线
 //! 命令回显提示）。未知命令 ⇒ 错误 + 可用清单。
@@ -18,6 +22,19 @@ pub enum SlashAction {
     Logs,
     Reload,
     ViewPrompt,
+    // ── M1c 批 A（#106 S4）新增 11 ──
+    Fork,
+    Clone,
+    Name,
+    Session,
+    Tree,
+    Export,
+    Import,
+    Runs,
+    Cancel,
+    Hotkeys,
+    Changelog,
+    Role,
 }
 
 impl SlashAction {
@@ -36,6 +53,18 @@ impl SlashAction {
             SlashAction::Logs => "/logs",
             SlashAction::Reload => "/reload",
             SlashAction::ViewPrompt => "/view-prompt",
+            SlashAction::Fork => "/fork",
+            SlashAction::Clone => "/clone",
+            SlashAction::Name => "/name",
+            SlashAction::Session => "/session",
+            SlashAction::Tree => "/tree",
+            SlashAction::Export => "/export",
+            SlashAction::Import => "/import",
+            SlashAction::Runs => "/runs",
+            SlashAction::Cancel => "/cancel",
+            SlashAction::Hotkeys => "/hotkeys",
+            SlashAction::Changelog => "/changelog",
+            SlashAction::Role => "/role",
         }
     }
 }
@@ -43,16 +72,16 @@ impl SlashAction {
 /// 解析结果：非斜杠输入 = 普通对话文本。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedInput {
-    /// 斜杠命令。
-    Command(SlashAction),
+    /// 斜杠命令 + 参数（raw 余串，trim 后可空——/name 多词标题不丢真）。
+    Command(SlashAction, String),
     /// 普通对话文本（trim 后非空）。
     Text(String),
     /// 空输入（纯空白）——调用方直接忽略。
     Empty,
 }
 
-/// 12 命令清单（提示用）。
-pub const COMMANDS: [&str; 12] = [
+/// 23 命令清单（提示用）。
+pub const COMMANDS: [&str; 24] = [
     "/new",
     "/resume",
     "/model",
@@ -65,6 +94,18 @@ pub const COMMANDS: [&str; 12] = [
     "/logs",
     "/reload",
     "/view-prompt",
+    "/fork",
+    "/clone",
+    "/name",
+    "/session",
+    "/tree",
+    "/export",
+    "/import",
+    "/runs",
+    "/cancel",
+    "/hotkeys",
+    "/changelog",
+    "/role",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -77,6 +118,8 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         return Ok(ParsedInput::Text(trimmed.to_string()));
     }
     let cmd = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    // raw 余串：命令首词之后（trim），保留多词（/name 一课三改 /export 相对路径）。
+    let args = trimmed[cmd.len()..].trim().to_string();
     let action = match cmd {
         "/new" => SlashAction::New,
         "/resume" => SlashAction::Resume,
@@ -90,6 +133,18 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/logs" => SlashAction::Logs,
         "/reload" => SlashAction::Reload,
         "/view-prompt" => SlashAction::ViewPrompt,
+        "/fork" => SlashAction::Fork,
+        "/clone" => SlashAction::Clone,
+        "/name" => SlashAction::Name,
+        "/session" => SlashAction::Session,
+        "/tree" => SlashAction::Tree,
+        "/export" => SlashAction::Export,
+        "/import" => SlashAction::Import,
+        "/runs" => SlashAction::Runs,
+        "/cancel" => SlashAction::Cancel,
+        "/hotkeys" => SlashAction::Hotkeys,
+        "/changelog" => SlashAction::Changelog,
+        "/role" => SlashAction::Role,
         other => {
             return Err(format!(
                 "未知命令：{other}——可用：{}（Esc 取消；输入直接回车为对话）",
@@ -97,16 +152,16 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
             ));
         }
     };
-    Ok(ParsedInput::Command(action))
+    Ok(ParsedInput::Command(action, args))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 12 命令全解析（裁定 #6）。
+    /// 23 命令全解析（M1c 批 A 扩展）。
     #[test]
-    fn all_twelve_commands_parse() {
+    fn all_commands_parse() {
         let want = [
             (SlashAction::New, "/new"),
             (SlashAction::Resume, "/resume"),
@@ -120,15 +175,48 @@ mod tests {
             (SlashAction::Logs, "/logs"),
             (SlashAction::Reload, "/reload"),
             (SlashAction::ViewPrompt, "/view-prompt"),
+            (SlashAction::Fork, "/fork"),
+            (SlashAction::Clone, "/clone"),
+            (SlashAction::Name, "/name"),
+            (SlashAction::Session, "/session"),
+            (SlashAction::Tree, "/tree"),
+            (SlashAction::Export, "/export"),
+            (SlashAction::Import, "/import"),
+            (SlashAction::Runs, "/runs"),
+            (SlashAction::Cancel, "/cancel"),
+            (SlashAction::Hotkeys, "/hotkeys"),
+            (SlashAction::Changelog, "/changelog"),
+            (SlashAction::Role, "/role"),
         ];
         for (action, lit) in want {
             assert_eq!(
                 parse(lit).expect("命令"),
-                ParsedInput::Command(action.clone())
+                ParsedInput::Command(action.clone(), String::new())
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 12);
+        assert_eq!(COMMANDS.len(), 24);
+    }
+
+    /// 带参命令：raw 余串保留多词（/name 标题 /export 相对路径）。
+    #[test]
+    fn args_carry_raw_remainder() {
+        assert_eq!(
+            parse("/fork 5").expect("fork"),
+            ParsedInput::Command(SlashAction::Fork, "5".into())
+        );
+        assert_eq!(
+            parse("/name 一课三改 v2").expect("name"),
+            ParsedInput::Command(SlashAction::Name, "一课三改 v2".into())
+        );
+        assert_eq!(
+            parse("/cancel run-42").expect("cancel"),
+            ParsedInput::Command(SlashAction::Cancel, "run-42".into())
+        );
+        assert_eq!(
+            parse("  /export  ./out/journal.jsonl  ").expect("export"),
+            ParsedInput::Command(SlashAction::Export, "./out/journal.jsonl".into())
+        );
     }
 
     /// 容错：前后空白与尾随参数（取首个词）。
@@ -136,11 +224,11 @@ mod tests {
     fn whitespace_and_args_tolerated() {
         assert_eq!(
             parse("  /quit  ").expect("空白容错"),
-            ParsedInput::Command(SlashAction::Quit)
+            ParsedInput::Command(SlashAction::Quit, String::new())
         );
         assert_eq!(
             parse("/model sonnet").expect("带参数"),
-            ParsedInput::Command(SlashAction::Model)
+            ParsedInput::Command(SlashAction::Model, "sonnet".into())
         );
     }
 

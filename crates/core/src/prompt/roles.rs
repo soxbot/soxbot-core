@@ -1,0 +1,104 @@
+//! 角色文件面（#106-T6）：`<home>/roles/<name>.md` 追加式 system 段。
+//!
+//! 值域同 F4 口径（`[A-Za-z0-9._-]{1,64}`）——防 `..`/分隔符路径穿越；
+//! 未知角色 fail-closed 并列可用清单（管理=直接编辑 roles/ 目录，cli-surface 裁定）。
+
+use std::path::Path;
+
+/// 角色名值域校验（F4 口径）。
+#[must_use]
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && name != "."
+        && name != ".."
+}
+
+/// 角色目录：`<home>/roles`。
+#[must_use]
+pub fn roles_dir(home: &Path) -> std::path::PathBuf {
+    home.join("roles")
+}
+
+/// 可用角色清单（stem 排序；目录缺失 = 空）。
+#[must_use]
+pub fn list_roles(home: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(roles_dir(home)) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "md")
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                out.push(stem.to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 载入角色内容（追加式 system 段全文）；未知/非法 fail-closed + 可用清单。
+pub fn load_role(home: &Path, name: &str) -> Result<String, String> {
+    if !valid_name(name) {
+        return Err(format!("角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"));
+    }
+    let path = roles_dir(home).join(format!("{name}.md"));
+    std::fs::read_to_string(&path).map_err(|_| {
+        let avail = list_roles(home);
+        format!(
+            "角色不存在：{name}——可用：{}（管理=直接编辑 {}/roles/<name>.md）",
+            if avail.is_empty() {
+                "（无）".to_string()
+            } else {
+                avail.join(" ")
+            },
+            home.display()
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_roundtrip_and_missing_lists_available() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(roles_dir(home.path()).join("architect.md"), "你是架构师。")
+            .expect("写角色");
+        let c = load_role(home.path(), "architect").expect("载入");
+        assert_eq!(c, "你是架构师。");
+        let e = load_role(home.path(), "nope").expect_err("未知角色");
+        assert!(e.contains("architect") && e.contains("可用"), "{e}");
+    }
+
+    #[test]
+    fn name_validation_rejects_traversal() {
+        let home = tempfile::tempdir().expect("tempdir");
+        for bad in ["..", "a/b", "a\\b", "", ".hidden/.md", &"x".repeat(65)] {
+            assert!(load_role(home.path(), bad).is_err(), "必须拒绝：{bad}");
+        }
+        // 合法形态放行（文件不存在 → NotFound 类错误而非值域错）。
+        let e = load_role(home.path(), "ok-name_1.md").expect_err("不存在但值域合法");
+        assert!(e.contains("角色不存在"), "{e}");
+    }
+
+    #[test]
+    fn list_roles_sorted_and_empty_safe() {
+        let home = tempfile::tempdir().expect("tempdir");
+        assert!(list_roles(home.path()).is_empty(), "目录缺失 = 空");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(roles_dir(home.path()).join("b.md"), "").expect("写");
+        std::fs::write(roles_dir(home.path()).join("a.md"), "").expect("写");
+        std::fs::write(roles_dir(home.path()).join("c.txt"), "").expect("非 md 忽略");
+        assert_eq!(
+            list_roles(home.path()),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+}

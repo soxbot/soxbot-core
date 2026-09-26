@@ -229,7 +229,6 @@ mod tests {
     }
 
     /// 真机 keychain 门禁（`-- --ignored tc_c2_1_mac` 显式执行；macOS 真机）。
-    #[test]
     /// T7 补盖：Mac `get` NotFound 路径**实跑**（随机服务名 ⇒ security 退出码 44 ⇒ Ok(None)；
     /// 零写入——find-generic-password 只读，故无需 #[ignore]；非 macOS 跳过）。
     #[test]
