@@ -46,7 +46,7 @@
 | -------- | ------ | ---------- |
 | **M1** | （汇总）M1a + M1b + M1c | M1 = M1a ∪ M1b ∪ M1c |
 | **M1a** | 最小可用闭环（协议 + Runtime + 会话 + Provider + 工具 + 审批 + TUI + CLI 子集） | 12 AC 全绿；覆盖率 行≥95%（stable）/ 分支≥90%（**测量口径定案见 `docs/tasks/issue-4.md §10.1`**）；SP1（Rust↔Rust）与 SP5（前缀 byte-identical）通过；交付契约 3 项；端到端**冒烟**（一次真实小活，≤5 分钟） |
-| **M1b** | 可靠干活 | Run 图 + Artifact 库 + 完整审批 + web/fetch；SP5 的 cache hit 率与成本量化；keychain 凭据；完整 config schema；会话恢复重放（**session.resume journal replay**；协议 `events.resume` 保持 UNSUPPORTED 至 M7——业主裁定 2026-09-24 D-4，防撞词） |
+| **M1b** | 可靠干活 | Run 图 + Artifact 库 + 完整审批（含技能热重载 `/reload`，方案 b）+ web/fetch；SP5 的 cache hit 率与成本量化；keychain 凭据；完整 config schema；会话恢复重放（**session.resume journal replay**；协议 `events.resume` 保持 UNSUPPORTED 至 M7——业主裁定 2026-09-24 D-4，防撞词）；daemon cancel（≤100ms）+ EventBus 背压。**✅ 已收官（2026-09-24，Epic #98）**：三批次 #99/#100/#101 全闭（验收 A− 92/91/90，PR #102/#103/#104 合并）；gate all 10/0 · coverage ≥95% · clippy 0 · 真云回归 e2e/smoke `--real` 绿 |
 | **M1c** | 可扩展自用 | 技能 + MCP + 角色（`/role`）+ `soxbot install` / `doctor` + 其余 CLI 面（§5/§6/§7 全含）+ `--mode json\|rpc` + 完整 `/session` 形态 |
 | **M2** | GUI 外壳（macOS/Swift）+ 一条流式对话 + 一次审批 | 原生打包/签名/公证基线通过；4 端 UI 分层落地 |
 | **M3** | `artifact/` + **Office Desk**（生成文档 + 预览） | SP4 通过；"投影"范式验证成功 |
