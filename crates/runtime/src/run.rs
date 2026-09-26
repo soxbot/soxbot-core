@@ -28,6 +28,7 @@ use crate::paths::RuntimePaths;
 
 /// 事件类型重导出（cli 白名单内消费——不直接依赖 core）。
 pub use soxbot_core::agent::RunEvent;
+use soxbot_core::provider::client::ChatMessage;
 
 /// 一次 `-p` 执行的结果：契约文本 + 是否成功（cli 据此定退出码）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +139,63 @@ mod policy_tests {
 
 /// 交给 [`failure_contract`] 格式化**，不失约（"失败也要交付"）。
 #[allow(clippy::too_many_arguments)]
+/// journal 事件汇（#106-T0/T2）：RunEvent → journal 事件映射（写失败计数，不静默）。
+/// **store 级 append**（每次调用重开 journal ⇒ seq 恒真——双句柄独立计数会断裂，教训）。
+/// 映射边界：TextDelta/ReasoningDelta/Usage 不落盘（流式体量；批 C 流式 usage 面再议）。
+fn make_journal_sink(
+    store: std::sync::Arc<soxbot_core::session::SessionStore>,
+    session_id: String,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> impl FnMut(&RunEvent) {
+    move |ev: &RunEvent| {
+        use soxbot_core::agent::RunEvent as E;
+        let rec: Option<(&str, serde_json::Value)> = match ev {
+            E::RoundStarted(n) => Some(("round.started", serde_json::json!({ "round": n }))),
+            E::ToolStarted { name } => {
+                Some(("tool.call.started", serde_json::json!({ "name": name })))
+            }
+            E::ToolFinished { name, ok } => Some((
+                "tool.call.finished",
+                serde_json::json!({ "name": name, "ok": ok }),
+            )),
+            E::NodeStarted {
+                node_id,
+                done,
+                total,
+            } => Some((
+                "node.started",
+                serde_json::json!({ "node_id": node_id, "done": done, "total": total }),
+            )),
+            E::NodeFinished {
+                node_id,
+                ok,
+                done,
+                total,
+            } => Some((
+                "node.finished",
+                serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }),
+            )),
+            E::Finished(outcome) => match outcome {
+                soxbot_core::agent::RunOutcome::Succeeded => {
+                    Some(("run.finished", serde_json::json!({})))
+                }
+                soxbot_core::agent::RunOutcome::Failed(r) => {
+                    Some(("run.failed", serde_json::json!({ "reason": r })))
+                }
+                soxbot_core::agent::RunOutcome::Cancelled => {
+                    Some(("run.cancelled", serde_json::json!({})))
+                }
+            },
+            _ => None,
+        };
+        if let Some((kind, payload)) = rec
+            && store.append_event(&session_id, kind, payload).is_err()
+        {
+            dropped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
 pub fn run_once(
     config: &Config,
     paths: &RuntimePaths,
@@ -190,59 +248,14 @@ pub fn run_once(
         Ok(m) => m,
         Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
     };
-    let mut journal =
-        match soxbot_core::session::SessionJournal::open(store.journal_path(&meta.id)) {
-            Ok(j) => j,
-            Err(e) => return Ok(failure_contract(&format!("journal 打开失败：{e}"))),
-        };
-    if let Err(e) = journal.append_message(soxbot_core::session::model::Role::User, goal) {
+    let store = std::sync::Arc::new(store);
+    if let Err(e) = store.append_message(&meta.id, soxbot_core::session::model::Role::User, goal) {
         return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
     }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let dropped2 = dropped.clone();
+    let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
     let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
-        use soxbot_core::agent::RunEvent as E;
-        let rec: Option<(&str, serde_json::Value)> = match ev {
-            E::RoundStarted(n) => Some(("round.started", serde_json::json!({ "round": n }))),
-            E::ToolStarted { name } => {
-                Some(("tool.call.started", serde_json::json!({ "name": name })))
-            }
-            E::ToolFinished { name, ok } => Some((
-                "tool.call.finished",
-                serde_json::json!({ "name": name, "ok": ok }),
-            )),
-            E::NodeStarted {
-                node_id,
-                done,
-                total,
-            } => Some((
-                "node.started",
-                serde_json::json!({ "node_id": node_id, "done": done, "total": total }),
-            )),
-            E::NodeFinished {
-                node_id,
-                ok,
-                done,
-                total,
-            } => Some((
-                "node.finished",
-                serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }),
-            )),
-            E::Finished(outcome) => match outcome {
-                soxbot_core::agent::RunOutcome::Succeeded => Some(("run.finished", serde_json::json!({}))),
-                soxbot_core::agent::RunOutcome::Failed(r) => {
-                    Some(("run.failed", serde_json::json!({ "reason": r })))
-                }
-                soxbot_core::agent::RunOutcome::Cancelled => Some(("run.cancelled", serde_json::json!({}))),
-            },
-            // 流式增量/用量：不落盘（边界见上）。
-            _ => None,
-        };
-        if let Some((kind, payload)) = rec {
-            if journal.append_event(kind, payload).is_err() {
-                dropped2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
+        sink(ev);
         on_event(ev); // 原回调透传（TUI/计数面不受影响）
     };
     let outcome = run_once_with_selected(
@@ -253,6 +266,7 @@ pub fn run_once(
         cancel,
         &sel,
         transport.as_ref(),
+        &[], // T0 新会话：无续跑历史（本轮 goal 由 loop 自行入栈）
         &mut on_event_journal,
         on_ask,
     );
@@ -262,15 +276,100 @@ pub fn run_once(
             eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {}）——不静默", meta.id);
         }
     }
-    // 助手侧落盘：交付契约即最终产物（含 ①②③）。
-    let mut journal = journal;
+    // 助手侧落盘：交付契约即最终产物（含 ①②③）——store 级（DB 计数同步）。
     if let Err(e) =
-        journal.append_message(soxbot_core::session::model::Role::Assistant, &outcome.contract)
+        store.append_message(&meta.id, soxbot_core::session::model::Role::Assistant, &outcome.contract)
     {
         eprintln!("⚠ journal：助手契约落盘失败（会话 {}）——{e}", meta.id);
     }
     Ok(RunOnceOutcome {
         session_id: meta.id,
+        ..outcome
+    })
+}
+
+/// 既有会话续跑（#106-T2 会话连续性）：装载 journal 历史 → loop 注入 → 本轮落盘。
+/// fail-closed：未知会话拒启（不静默新建）；历史=journal 消息重放面（工具消息不落盘，
+/// T0 边界延续——跨轮记忆为 user/assistant 文本）。
+#[allow(clippy::too_many_arguments)]
+pub fn run_once_in_session(
+    config: &Config,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    goal: &str,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    session_id: &str,
+    on_event: &mut dyn FnMut(&RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+) -> Result<RunOnceOutcome, String> {
+    let models = ModelsConfig::load(&paths.root().join("models.json"))
+        .map_err(|e| format!("models.json 加载失败：{e}"))?;
+    let env = |name: &str| std::env::var(name).ok();
+    let sel = if config.use_keychain {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        models
+            .select_with_store(
+                &config.default_provider,
+                &config.default_model,
+                &env,
+                Some(&kc),
+            )
+            .map_err(|e| format!("模型选择失败：{e}"))?
+    } else {
+        models
+            .select(&config.default_provider, &config.default_model, &env)
+            .map_err(|e| format!("模型选择失败：{e}"))?
+    };
+    let transport: Box<dyn ChatTransport> = match sel.api {
+        soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
+        soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
+    };
+    let sessions_dir = paths.root().join("sessions");
+    let store = std::sync::Arc::new(
+        soxbot_core::session::SessionStore::open(&sessions_dir, None)
+            .map_err(|e| format!("会话索引打开失败：{e}"))?,
+    );
+    // 存在性校验（fail-closed）+ 历史装载。
+    store.get(session_id).map_err(|e| format!("会话打开失败：{e}"))?;
+    let history = store
+        .load_messages(session_id)
+        .map_err(|e| format!("历史装载失败：{e}"))?;
+    if let Err(e) = store.append_message(session_id, soxbot_core::session::model::Role::User, goal)
+    {
+        return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
+    }
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut sink = make_journal_sink(store.clone(), session_id.to_string(), dropped.clone());
+    let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
+        sink(ev);
+        on_event(ev);
+    };
+    let outcome = run_once_with_selected(
+        config,
+        workspace,
+        goal,
+        policy,
+        cancel,
+        &sel,
+        transport.as_ref(),
+        &history,
+        &mut on_event_journal,
+        on_ask,
+    );
+    {
+        let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
+        if n > 0 {
+            eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {session_id}）——不静默");
+        }
+    }
+    if let Err(e) =
+        store.append_message(session_id, soxbot_core::session::model::Role::Assistant, &outcome.contract)
+    {
+        eprintln!("⚠ journal：助手契约落盘失败（会话 {session_id}）——{e}");
+    }
+    Ok(RunOnceOutcome {
+        session_id: session_id.to_string(),
         ..outcome
     })
 }
@@ -292,6 +391,7 @@ pub fn run_once_with_selected(
     cancel: &AtomicBool,
     sel: &SelectedModel,
     transport: &dyn ChatTransport,
+    history: &[ChatMessage],
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
 ) -> RunOnceOutcome {
@@ -324,7 +424,8 @@ pub fn run_once_with_selected(
     );
     // #101-T4：config.json `net` 段 → AgentLoop（缺省全禁用 = fail-closed）。
     loop_.net_config = config.net.clone();
-    let report = loop_.run(goal, cancel, on_event);
+    // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
+    let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
     RunOnceOutcome {
         contract: format_contract(&report),
@@ -578,6 +679,7 @@ fn run_graph_impl(
             cancel,
             sel,
             transport,
+            &[], // 图节点独立（拓扑驱动，无跨节点历史）
             &mut node_events,
             on_ask.clone(),
         );
@@ -693,6 +795,7 @@ mod tests {
             &cancel,
             &model,
             &transport,
+            &[], // 测试：无历史
             &mut on_event,
             None,
         );
@@ -819,6 +922,86 @@ data: [DONE]\n\n";
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// #106-T2：会话连续性——in_session 续跑把 journal 历史注入请求（mock 请求体断言）。
+    #[test]
+    fn run_once_in_session_feeds_history() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            loop {
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                // 读到请求头结束即收（历史在 body——再读一拍确保收全）。
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
+                    break;
+                }
+            }
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+            buf
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-106-t2-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        // 既有会话：预置历史消息。
+        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("连续性").expect("建会话");
+        store
+            .append_message(&meta.id, soxbot_core::session::model::Role::User, "背景：项目用 Rust")
+            .expect("写历史");
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-106-t2-ws");
+        std::fs::create_dir_all(&ws).expect("建 ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once_in_session(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "继续",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &meta.id,
+            &mut on_event,
+            None,
+        )
+        .expect("续跑成功");
+        assert!(out.ok, "{}", out.contract);
+        assert_eq!(out.session_id, meta.id, "续跑必须同会话");
+        let bytes = server.join().expect("mock");
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(
+            body.contains("背景：项目用 Rust"),
+            "历史必须进请求体：{body}"
+        );
+        // journal 现含：预置历史 + 本轮 user + 助手契约。
+        let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
+            .expect("journal 在盘");
+        assert!(raw.contains("继续"), "本轮 user 在盘");
+        assert!(raw.contains("交付契约"), "契约在盘");
+        assert!(raw.contains("\"run.finished\""), "终态事件在盘");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     fn sel() -> SelectedModel {
         SelectedModel {
             provider: "mock".into(),
@@ -900,6 +1083,7 @@ data: [DONE]\n\n";
             &cancel,
             &model,
             &transport,
+            &[], // 测试：无历史
             &mut on_event,
             None,
         );
@@ -930,6 +1114,7 @@ data: [DONE]\n\n";
             &cancel,
             &model,
             &transport,
+            &[], // 测试：无历史
             &mut on_event,
             None,
         );
@@ -971,6 +1156,7 @@ data: [DONE]\n\n";
             &cancel,
             &model,
             &transport,
+            &[], // 测试：无历史
             &mut on_event,
             None,
         );
