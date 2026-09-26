@@ -29,10 +29,12 @@ pub fn version_line() -> String {
 }
 
 /// 依赖方向契约（Issue #4 §4.2 骨架清单 → T9 #81 实际面）。
-pub const ALLOWED_INTERNAL_DEPS: [&str; 3] = [
+/// cli=组合根：core 边自 M1a #94 即存在，0.2.0 发布门登记入白名单（check-deps.sh 同源）。
+pub const ALLOWED_INTERNAL_DEPS: [&str; 4] = [
     soxbot_protocol::CRATE_NAME,
     soxbot_runtime::CRATE_NAME,
     soxbot_shell_tui::CRATE_NAME,
+    soxbot_core::CRATE_NAME,
 ];
 
 /// `-p` 的退出码：装配完成但执行循环未接线（T12/T10）——不静默成功（裁定 #5）。
@@ -49,16 +51,24 @@ mod tests {
     #[test]
     fn tc_ac1_2_skeleton_identity() {
         assert_eq!(CRATE_NAME, "soxbot-cli");
-        assert_eq!(PLACEHOLDER_VERSION, "0.1.0-dev");
-        assert_eq!(version_line(), "soxbot 0.1.0-dev");
+        // 版本自同步（env!）——测试只锚定「与编译期包版本一致」，不冻结字面量（0.2.0 抬升教训）。
+        assert_eq!(PLACEHOLDER_VERSION, env!("CARGO_PKG_VERSION"));
+        assert!(!PLACEHOLDER_VERSION.is_empty());
+        assert_eq!(version_line(), format!("soxbot {PLACEHOLDER_VERSION}"));
     }
 
-    /// TC-AC2-1：依赖方向契约——cli = [protocol, runtime, shell-tui]（T9 #81 扩展）。
+    /// TC-AC2-1：依赖方向契约——cli = [protocol, runtime, shell-tui, core]
+    ///（T9 #81 三元 + 0.2.0 发布门登记 core 组合根边，与 check-deps.sh 白名单同源）。
     #[test]
     fn tc_ac2_1_cli_deps() {
         assert_eq!(
             ALLOWED_INTERNAL_DEPS,
-            ["soxbot-protocol", "soxbot-runtime", "soxbot-shell-tui"]
+            [
+                "soxbot-protocol",
+                "soxbot-runtime",
+                "soxbot-shell-tui",
+                "soxbot-core"
+            ]
         );
     }
 }

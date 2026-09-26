@@ -9,7 +9,8 @@ use std::process::Command;
 /// TC-AC1-2：`soxbot --version` 退出码 0 且 stdout 为 `soxbot <占位版本>`。
 #[test]
 fn tc_ac1_2_binary_prints_placeholder_version() {
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0-dev");
+    // 版本自同步（env!）——不冻结字面量（0.2.0 抬升教训：占位版本已转正为 workspace 版本）。
+    assert!(!env!("CARGO_PKG_VERSION").is_empty());
     let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
         .arg("--version")
         .output()

@@ -38,7 +38,8 @@ mod tests {
     #[test]
     fn tc_ac1_2_skeleton_identity() {
         assert_eq!(CRATE_NAME, "soxbot-core");
-        assert_eq!(PLACEHOLDER_VERSION, "0.1.0-dev");
+        // 版本自同步（env!）——不冻结字面量（0.2.0 抬升教训，五 crate 同批解冻）。
+        assert_eq!(PLACEHOLDER_VERSION, env!("CARGO_PKG_VERSION"));
     }
 
     /// TC-AC2-1：依赖方向契约——core 的唯一内部依赖是 host。
