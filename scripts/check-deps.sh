@@ -65,7 +65,9 @@ allowed_deps_for() {
   soxbot-core) printf 'soxbot-host' ;;
   soxbot-runtime) printf 'soxbot-core soxbot-host soxbot-protocol' ;;
   soxbot-shell-tui) printf 'soxbot-protocol' ;;
-  soxbot-cli) printf 'soxbot-protocol soxbot-runtime soxbot-shell-tui' ;;
+  # cli=组合根（M1a #94 f5c225c 起 run_once/TUI 会话直驱 core AgentLoop）；白名单登记于
+  # 0.2.0 发布门（首次全量负例回放暴露：gate.sh all 不回放负例（Issue #87 方案 C），边早已存在）。
+  soxbot-cli) printf 'soxbot-protocol soxbot-runtime soxbot-shell-tui soxbot-core' ;;
   esac
 }
 
