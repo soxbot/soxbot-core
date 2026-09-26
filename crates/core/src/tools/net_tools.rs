@@ -234,9 +234,24 @@ pub fn web(cfg: &NetConfig, gate: &dyn ApprovalGate, p: WebParams) -> Result<Str
     }
     let url = format!("https://html.duckduckgo.com/html/?q={}", pct_encode(q.as_bytes()));
     let page = fetch(cfg, gate, FetchParams { url })?;
+    let rows = parse_ddg_results(&page);
+    if rows.is_empty() {
+        return Err(ToolError::new(
+            ToolErrorCode::NetFailed,
+            "web 检索无结果（解析 0 条——降级语义，AC-7）",
+        ));
+    }
     let mut out = String::new();
-    let mut n = 0usize;
-    // 极简锚点抽取：result__a 链接（DDG html lite 稳定形态）。
+    for (i, (title, link)) in rows.iter().enumerate() {
+        out.push_str(&format!("{}. {title}\n   {link}\n", i + 1));
+    }
+    Ok(out)
+}
+
+/// DDG html lite 结果抽取（**纯函数**：锚点 `class="result__a"` 段 → (标题, 还原后链接)，
+/// 最多 5 条——解析与传输解耦，独立可测）。
+fn parse_ddg_results(page: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
     for seg in page.split(r#"class="result__a""#).skip(1) {
         let Some(href_i) = seg.find("href=\"") else { continue };
         let rest = &seg[href_i + 6..];
@@ -249,20 +264,12 @@ pub fn web(cfg: &NetConfig, gate: &dyn ApprovalGate, p: WebParams) -> Result<Str
         if title.is_empty() || href.is_empty() {
             continue;
         }
-        let link = resolve_ddg_href(href);
-        n += 1;
-        out.push_str(&format!("{n}. {title}\n   {link}\n"));
-        if n >= 5 {
+        rows.push((title, resolve_ddg_href(href)));
+        if rows.len() >= 5 {
             break;
         }
     }
-    if n == 0 {
-        return Err(ToolError::new(
-            ToolErrorCode::NetFailed,
-            "web 检索无结果（解析 0 条——降级语义，AC-7）",
-        ));
-    }
-    Ok(out)
+    rows
 }
 
 /// DDG 跳转链还原：`//duckduckgo.com/l/?uddg=<enc>` → 真实 URL；其余原样。
@@ -463,6 +470,69 @@ mod tests {
     }
 
     /// TC-C7-1（#101 AC-7/F9）：传输失败重试环 + 状态/超限不重试 + 成功路径。
+    #[test]
+    /// T7 补盖：resolve_ddg_href（uddg 还原 + 非 DDG 原样透传）。
+    #[test]
+    fn ddg_href_restore_and_passthrough() {
+        assert_eq!(
+            resolve_ddg_href("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%20b&rut=x"),
+            "https://example.com/a b"
+        );
+        assert_eq!(
+            resolve_ddg_href("//duckduckgo.com/l/?rut=x&uddg=a%2Bb"),
+            "a+b"
+        );
+        assert_eq!(
+            resolve_ddg_href("https://direct.example.com/"),
+            "https://direct.example.com/",
+            "非跳转链接原样透传"
+        );
+    }
+
+    /// T7 补盖：decode_entities（六实体全覆盖）。
+    #[test]
+    fn decode_entities_matrix() {
+        assert_eq!(
+            decode_entities("a&amp;b&lt;c&gt;d&quot;e&#x27;f&#39;g"),
+            "a&b<c>d\"e'f'g"
+        );
+    }
+
+    /// T7 补盖：denies（精确 + 子域 + 大小写归一 + 放行）。
+    #[test]
+    fn denies_matrix() {
+        let cfg = NetConfig {
+            enabled: true,
+            deny_domains: vec!["evil.com".into(), "banned.io".into()],
+            timeout_secs: 5,
+            max_body_bytes: 1024,
+            max_retries: 1,
+        };
+        assert!(cfg.denies("evil.com"), "精确命中");
+        assert!(cfg.denies("sub.evil.com"), "子域命中");
+        assert!(cfg.denies("EVIL.COM"), "大小写归一");
+        assert!(cfg.denies("x.BANNED.io"), "子域+大小写");
+        assert!(!cfg.denies("evildomain.com"), "非子域不命中（前缀陷阱）");
+        assert!(!cfg.denies("safe.com"), "放行");
+    }
+
+    /// T7 补盖：parse_ddg_results 纯函数（混合跳转/直链/噪声段 + 5 条截断）。
+    #[test]
+    fn ddg_results_parse_fixture() {
+        let html = r#"<div><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.io%2Fx&amp;rut=1">A &amp; B</a></div>
+<span>noise</span>
+<a class="result__a" href="https://direct.io/">直链</a>
+<a class="result__a" href="">空链丢弃</a>
+"#;
+        let rows = parse_ddg_results(html);
+        assert_eq!(rows.len(), 2, "噪声段与空链丢弃");
+        assert_eq!(rows[0], ("A & B".into(), "https://a.io/x".into()));
+        assert_eq!(rows[1], ("直链".into(), "https://direct.io/".into()));
+        // 截断：>5 条只取 5。
+        let many = r#"class="result__a""#.to_string() + &"<a class=\"result__a\" href=\"https://x.io/\">t</a>".repeat(7);
+        assert_eq!(parse_ddg_results(&many).len(), 5);
+    }
+
     #[test]
     fn tc_c7_1_retry_and_degrade_matrix() {
         let gate = AllowAllGate;

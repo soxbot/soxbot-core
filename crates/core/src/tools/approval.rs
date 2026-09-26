@@ -756,6 +756,54 @@ mod tests {
     }
 
     /// TC-AC5-3（装配侧）：交互 + 脚本化 n ⇒ 拒绝透传进台账。
+    /// T7 补盖：未覆写 `approve_net` 的最小闸门 ⇒ 默认 fail-closed 拒绝（#101-T1 C-2）。
+    #[test]
+    fn default_gate_net_is_fail_closed() {
+        struct BareGate;
+        impl ApprovalGate for BareGate {
+            fn approve_bash(&self, _c: &str) -> Decision {
+                Decision::Allow
+            }
+        }
+        let d = BareGate.approve_net("host.example", "https://host.example/x");
+        match d {
+            Decision::Deny { reason } => assert!(reason.contains("默认拒绝"), "{reason}"),
+            other => panic!("默认必须 Deny，得到 {other:?}"),
+        }
+    }
+
+    /// T7 补盖：Interactive `approve_net` 三态（AllowOnce/AlwaysAllow 短路/Deny）。
+    #[test]
+    fn interactive_gate_net_matrix() {
+        use crate::tools::approval::PromptAnswer;
+        // AllowOnce ⇒ 放行；随后 Deny ⇒ 拒（提示收到的是 URL）。
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen2 = seen.clone();
+        let g = InteractiveGate::new(move |url: &str| {
+            *seen2.lock().expect("断言锁") = url.to_string();
+            PromptAnswer::AllowOnce
+        });
+        assert!(matches!(g.approve_net("h", "https://x/a"), Decision::Allow));
+        assert_eq!(seen.lock().expect("断言锁").as_str(), "https://x/a");
+        let g2 = InteractiveGate::new(|_u: &str| PromptAnswer::Deny);
+        assert!(matches!(g2.approve_net("h", "https://x/b"), Decision::Deny { .. }));
+        // AlwaysAllow ⇒ 放行 + 置位；后续不再提示（第二次进提示闭包即 panic）。
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls2 = calls.clone();
+        let g3 = InteractiveGate::new(move |_u: &str| {
+            use std::sync::atomic::Ordering as O;
+            if calls2.fetch_add(1, O::SeqCst) == 0 {
+                PromptAnswer::AlwaysAllow
+            } else {
+                panic!("AlwaysAllow 置位后不得再提示");
+            }
+        });
+        // 先用 bash 审批置位（approve_net 复用同一 always_allow 位）。
+        let _ = g3.approve_bash("ls");
+        assert!(matches!(g3.approve_net("h", "https://x/c"), Decision::Allow));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "仅首调进入提示");
+    }
+
     #[test]
     fn tc_ac5_3_interactive_deny_records_and_passes_through() {
         let stack = ApprovalStack::from_flags(false, false, |_| PromptAnswer::Deny);

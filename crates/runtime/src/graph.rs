@@ -510,6 +510,30 @@ mod tests {
     }
 
     /// AC-8 环：二元环 / 三元环报出成员；菱形不误报。
+    /// T7 补盖：GraphError Display 契约（逐变体钉住消息面——调试输出可见性）。
+    #[test]
+    fn graph_error_display_matrix() {
+        let e = GraphError::EmptyNodeId.to_string();
+        assert!(e.contains("空节点 id"), "{e}");
+        let e = GraphError::DuplicateNode { node_id: "a".into() }.to_string();
+        assert!(e.contains("重复 node_id") && e.contains("\"a\""), "{e}");
+        let e = GraphError::SelfReference { node_id: "a".into() }.to_string();
+        assert!(e.contains("自引用") && e.contains("\"a\""), "{e}");
+        let e = GraphError::DanglingEdge { from: "a".into(), to: "z".into() }.to_string();
+        assert!(e.contains("悬空 edge") && e.contains("\"z\""), "{e}");
+        let e = GraphError::DanglingAdjacency {
+            node_id: "a".into(),
+            field: "child_ids".into(),
+            target: "z".into(),
+        }
+        .to_string();
+        assert!(e.contains("child_ids") && e.contains("不存在的节点"), "{e}");
+        let e = GraphError::ChildListMismatch { node_id: "a".into() }.to_string();
+        assert!(e.contains("三方不一致"), "{e}");
+        let e = GraphError::Cycle { node_ids: vec!["a".into(), "b".into()] }.to_string();
+        assert!(e.contains("环含节点") && e.contains("a"), "{e}");
+    }
+
     #[test]
     fn tc_b8_1_cycle() {
         // 三方一致（b 声明 a 为子、a 为根）——环由拓扑纯构成，Kahn 判定兜底。

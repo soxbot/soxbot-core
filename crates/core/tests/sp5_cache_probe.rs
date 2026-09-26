@@ -10,7 +10,7 @@
 //! - 执行：`cargo test -p soxbot-core --test sp5_cache_probe -- --ignored --nocapture`
 //!   （前置：`JINGYUAN_API_KEY` 在 env；网关 gateway.jingyuan.ai/v1）。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 const BASE: &str = "https://gateway.jingyuan.ai/v1/chat/completions";
@@ -30,7 +30,8 @@ fn stable_prefix() -> String {
 
 /// 工具段文本（能力变体用：suffix 追加 / prefix 前插两种形态）。
 fn tools_block() -> String {
-    "可用工具：bash（审批闸门）/fs_edit/fs_read/fs_write/search_grep/fetch/web（外发审批）。\n".repeat(8)
+    "可用工具：bash（审批闸门）/fs_edit/fs_read/fs_write/search_grep/fetch/web（外发审批）。\n"
+        .repeat(8)
 }
 
 /// 非流式调用：返回（usage 对象，正文）。凭据缺失 ⇒ panic（真云门禁前置）。
@@ -51,11 +52,7 @@ fn call(messages: Value) -> (Value, String) {
             "stream": false,
         }))
         .expect("网关可达");
-    assert!(
-        resp.status().is_success(),
-        "网关非 2xx：{}",
-        resp.status()
-    );
+    assert!(resp.status().is_success(), "网关非 2xx：{}", resp.status());
     let body: Value = resp.into_body().read_json().expect("响应 JSON");
     let usage = body
         .get("usage")
@@ -110,9 +107,18 @@ fn tc_c4_1_sp5_cache_hit_quantification() {
     println!("\n═══ SP5 cache-hit 量化（evidence 落档用）═══");
     println!("模型 {MODEL} @ gateway.jingyuan.ai（非流式直调）");
     println!("① 预热      : prompt={pw} cached={cw}");
-    println!("② 同前缀复用: prompt={ph} cached={ch} ⇒ 命中率 {:.1}%", hit_ratio * 100.0);
-    println!("③ suffix 工具段: prompt={ps} cached={cs} ⇒ 命中率 {:.1}%", suffix_ratio * 100.0);
-    println!("④ prefix 工具段: prompt={pp} cached={cp} ⇒ 命中率 {:.1}%", prefix_ratio * 100.0);
+    println!(
+        "② 同前缀复用: prompt={ph} cached={ch} ⇒ 命中率 {:.1}%",
+        hit_ratio * 100.0
+    );
+    println!(
+        "③ suffix 工具段: prompt={ps} cached={cs} ⇒ 命中率 {:.1}%",
+        suffix_ratio * 100.0
+    );
+    println!(
+        "④ prefix 工具段: prompt={pp} cached={cp} ⇒ 命中率 {:.1}%",
+        prefix_ratio * 100.0
+    );
     println!("═══ 设计含义：工具段/能力块应 **suffix 追加**（保前缀命中），前插即全量重算 ═══");
 
     // 机制层断言：字段在位且比率可计算（AC-4「可量化」）。

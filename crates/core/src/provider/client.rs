@@ -987,6 +987,82 @@ data: [DONE]\n\n";
 
     /// openai-completions 全链路（mock）：文本/推理/工具增量/finish/[DONE] 全部落位；
     /// Bearer 头与 wire 字段断言。
+    /// T7 补盖：assistant 历史消息携带 tool_calls ⇒ wire 映射（419-429 面）+ ChatStream Debug。
+    #[test]
+    fn openai_wire_history_tool_calls_and_stream_debug() {
+        let mock = Mock::start(OPENAI_SSE);
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
+        let mut r = req();
+        r.messages.push(ChatMessage {
+            role: Role::Assistant,
+            content: String::new(),
+            tool_call_id: None,
+            tool_calls: vec![ToolCallRequest {
+                id: "call_9".into(),
+                name: "fs_read".into(),
+                arguments: "{\"path\":\"y\"}".into(),
+            }],
+        });
+        let stream = transport.stream(&s, &r, true).expect("应建立流");
+        // Debug 契约（手实现不 derive——至少形状与字段名可见）。
+        let dbg = format!("{stream:?}");
+        assert!(dbg.contains("ChatStream") && dbg.contains("finished"), "{dbg}");
+        for ev in stream {
+            let _ = ev.expect("事件应成功"); // 消费完即可——wire 才是本测断言点
+        }
+        drop(s);
+        let bytes = mock.requests();
+        let flat: String =
+            String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(flat.contains("tool_calls") && flat.contains("call_9"), "{flat}");
+        assert!(flat.contains("fs_read"), "{flat}");
+    }
+
+    /// T7 补盖：流中**过早 EOF**（Content-Length 虚高）⇒ Network 错误（非静默截断）。
+    #[test]
+    fn stream_premature_eof_maps_to_network_error() {
+        static TRUNCATED: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 5000\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"部分\"}}]}\n\n";
+        let mock = Mock::start(TRUNCATED);
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
+        let stream = transport.stream(&s, &req(), false).expect("应建立流");
+        let mut saw_network_err = false;
+        for ev in stream {
+            if let Err(e) = ev {
+                let msg = e.to_string();
+                assert!(msg.contains("流"), "错误消息应指向流中读取：{msg}");
+                saw_network_err = true;
+                break;
+            }
+        }
+        assert!(saw_network_err, "过早 EOF 必须产生 Network 错误");
+    }
+
+    /// T7 补盖：坏 JSON 载荷 ⇒ 流终止并报协议错（#92 收尾纪律：错误后不再拉流）。
+    #[test]
+    fn malformed_sse_payload_terminates_stream() {
+        static BROKEN: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {not-json}\n\n\
+data: [DONE]\n\n";
+        let mock = Mock::start(BROKEN);
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
+        let stream = transport.stream(&s, &req(), false).expect("应建立流");
+        let mut n_err = 0;
+        let mut n_after_err = 0;
+        for ev in stream {
+            match ev {
+                Err(_) => n_err += 1,
+                Ok(_) if n_err > 0 => n_after_err += 1, // 错误后不得再有事件
+                Ok(_) => {}
+            }
+        }
+        assert_eq!(n_err, 1, "恰好一次协议错：{n_err}");
+        assert_eq!(n_after_err, 0, "错误后流必须终止");
+    }
+
     #[test]
     fn openai_stream_end_to_end_with_mock() {
         let mock = Mock::start(OPENAI_SSE);

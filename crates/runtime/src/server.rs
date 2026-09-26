@@ -722,6 +722,64 @@ mod tests {
     }
 
     /// **端到端**（真 socket + 真帧）：握手 accept → DebugTasks 请求 → 同型响应 → EOF。
+    /// T7 补盖：serve_until accept 循环 + 停机 select（socket 级冒烟——覆盖 accept/spawn/
+    /// shutdown 分支；既有测试只直驱 serve_connection）。
+    #[tokio::test]
+    async fn serve_until_accepts_handshake_then_shuts_down() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let sock = dir.path().join("serve-until.sock");
+        let identity = Arc::new(ServerIdentity::m1a("rt-until"));
+        let gate = Arc::new(RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        }));
+        let cancel = Arc::new(CancelRegistry::new());
+        let bus = Arc::new(EventBus::new());
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let srv = tokio::spawn(serve_until(
+            sock.clone(),
+            identity,
+            gate,
+            cancel,
+            bus,
+            rx,
+        ));
+        // accept 路径活性：连接 + 握手 ⇒ HandshakeAck（current-thread 下 spawn 尚未调度
+        // ⇒ socket 可能未绑；有界重连环消除竞态）。
+        let mut c = None;
+        for _ in 0..100 {
+            if let Ok(st) = UnixStream::connect(&sock).await {
+                c = Some(st);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut c = c.expect("1s 内 socket 必须就绪");
+        write_frame(&mut c, &handshake_frame("1.0"))
+            .await
+            .expect("写握手帧");
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let ack = tokio::time::timeout(Duration::from_secs(2), read_one(&mut c, &mut decoder, &mut buf))
+            .await
+            .expect("握手回执超时")
+            .expect("握手回执");
+        assert!(
+            matches!(ack.body, Some(envelope::Body::HandshakeAck(_))),
+            "应有 HandshakeAck，得到 {:?}",
+            ack.body
+        );
+        drop(c);
+        // 停机信号 ⇒ accept 循环 Ok 返回（draining）。
+        tx.send(true).expect("停机信号");
+        tokio::time::timeout(Duration::from_secs(2), srv)
+            .await
+            .expect("停机及时退出")
+            .expect("任务不 panic")
+            .expect("serve_until Ok");
+    }
+
     #[tokio::test]
     async fn real_socket_handshake_and_debug_tasks() {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -230,7 +230,22 @@ mod tests {
 
     /// 真机 keychain 门禁（`-- --ignored tc_c2_1_mac` 显式执行；macOS 真机）。
     #[test]
+    /// T7 补盖：Mac `get` NotFound 路径**实跑**（随机服务名 ⇒ security 退出码 44 ⇒ Ok(None)；
+    /// 零写入——find-generic-password 只读，故无需 #[ignore]；非 macOS 跳过）。
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn tc_c2_2_mac_get_notfound_reads_only() {
+        use crate::provider::keychain::{CredentialStore, MacKeychain};
+        let svc = format!("soxbot-cov-probe-{}", std::process::id());
+        let k = MacKeychain;
+        let got = k.get(&svc, "acc").expect("NotFound 必须映射 Ok(None)");
+        assert!(got.is_none(), "不存在的条目 ⇒ None");
+    }
+
+    /// 真机 keychain 门禁（`-- --ignored tc_c2_1_mac` 显式执行；macOS 真机）。
+    #[test]
     #[ignore = "真机门禁：写真实用户 keychain（唯一测试条目，跑后清理）"]
+    #[cfg(target_os = "macos")]
     fn tc_c2_1_mac_keychain_real() {
         let kc = MacKeychain;
         let service = "soxbot-selftest";
