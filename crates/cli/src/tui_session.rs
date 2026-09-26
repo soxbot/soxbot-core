@@ -563,6 +563,7 @@ mod tests {
             ));
             // UI 以 idle 帧 + 线程退出判定收尾（exit_when_idle），无需显式放行。
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract:
                     "── 交付契约 ──\n① 结论：你好！\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -614,6 +615,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Cancelled,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
             })
@@ -661,6 +663,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -703,6 +706,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract: String::new(),
             })
@@ -765,6 +769,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -830,6 +835,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -890,6 +896,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Cancelled,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
             })
@@ -941,6 +948,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract: format!(
                     "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -1015,6 +1023,7 @@ mod tests {
                     soxbot_core::agent::RunOutcome::Cancelled,
                 ));
                 return Ok(RunOnceOutcome {
+                session_id: String::new(),
                     ok: false,
                     contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
                 });
@@ -1027,6 +1036,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract: format!(
                     "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -1094,6 +1104,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract:
                     "── 交付契约 ──\n① 结论：完成\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -1140,6 +1151,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
+                session_id: String::new(),
                 ok: true,
                 contract: String::new(),
             })

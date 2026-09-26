@@ -36,6 +36,9 @@ pub struct RunOnceOutcome {
     pub contract: String,
     /// Run 是否成功（失败/取消 ⇒ false）。
     pub ok: bool,
+    /// 会话 ID（#106-T0 生产 journal 接线）。前置失败（模型加载/选择）= 空串——
+    /// 无会话可记；`run_once_with_selected` 直调 = 空串（无持久化包裹，测试/mock 用）。
+    pub session_id: String,
 }
 
 /// 生产入口：按 config/models 真实加载并分派 transport（裁定 #5）。
@@ -169,7 +172,80 @@ pub fn run_once(
         soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
     };
-    Ok(run_once_with_selected(
+
+    // ── #106-T0（M1c 批 A）：生产 journal 接线 ──
+    // 此前 core 侧仅有 SessionJournal/SessionStore API 与重放机制（#100-T5 以模拟
+    // 持久层测试），生产 run 从未写盘（~/.soxbot/sessions 不存在）——批 A 会话族
+    //（/fork /clone /name /session /tree /export /import）以此为地基。
+    // fail-loud：索引/journal 打不开 ⇒ 前置失败（项目纪律：不静默降级）。
+    // 事件映射边界：TextDelta/ReasoningDelta/Usage 不落盘（流式体量；批 C 流式
+    // usage 面再议）；事件级写失败计数并以 stderr 告警（不污染 stdout 契约）。
+    let sessions_dir = paths.root().join("sessions");
+    let store = match soxbot_core::session::SessionStore::open(&sessions_dir, None) {
+        Ok(s) => s,
+        Err(e) => return Ok(failure_contract(&format!("会话索引打开失败：{e}"))),
+    };
+    let title: String = goal.lines().next().unwrap_or(goal).chars().take(40).collect();
+    let meta = match store.create_session(&title) {
+        Ok(m) => m,
+        Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
+    };
+    let mut journal =
+        match soxbot_core::session::SessionJournal::open(store.journal_path(&meta.id)) {
+            Ok(j) => j,
+            Err(e) => return Ok(failure_contract(&format!("journal 打开失败：{e}"))),
+        };
+    if let Err(e) = journal.append_message(soxbot_core::session::model::Role::User, goal) {
+        return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
+    }
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dropped2 = dropped.clone();
+    let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
+        use soxbot_core::agent::RunEvent as E;
+        let rec: Option<(&str, serde_json::Value)> = match ev {
+            E::RoundStarted(n) => Some(("round.started", serde_json::json!({ "round": n }))),
+            E::ToolStarted { name } => {
+                Some(("tool.call.started", serde_json::json!({ "name": name })))
+            }
+            E::ToolFinished { name, ok } => Some((
+                "tool.call.finished",
+                serde_json::json!({ "name": name, "ok": ok }),
+            )),
+            E::NodeStarted {
+                node_id,
+                done,
+                total,
+            } => Some((
+                "node.started",
+                serde_json::json!({ "node_id": node_id, "done": done, "total": total }),
+            )),
+            E::NodeFinished {
+                node_id,
+                ok,
+                done,
+                total,
+            } => Some((
+                "node.finished",
+                serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }),
+            )),
+            E::Finished(outcome) => match outcome {
+                soxbot_core::agent::RunOutcome::Succeeded => Some(("run.finished", serde_json::json!({}))),
+                soxbot_core::agent::RunOutcome::Failed(r) => {
+                    Some(("run.failed", serde_json::json!({ "reason": r })))
+                }
+                soxbot_core::agent::RunOutcome::Cancelled => Some(("run.cancelled", serde_json::json!({}))),
+            },
+            // 流式增量/用量：不落盘（边界见上）。
+            _ => None,
+        };
+        if let Some((kind, payload)) = rec {
+            if journal.append_event(kind, payload).is_err() {
+                dropped2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        on_event(ev); // 原回调透传（TUI/计数面不受影响）
+    };
+    let outcome = run_once_with_selected(
         config,
         workspace,
         goal,
@@ -177,9 +253,26 @@ pub fn run_once(
         cancel,
         &sel,
         transport.as_ref(),
-        on_event,
+        &mut on_event_journal,
         on_ask,
-    ))
+    );
+    {
+        let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
+        if n > 0 {
+            eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {}）——不静默", meta.id);
+        }
+    }
+    // 助手侧落盘：交付契约即最终产物（含 ①②③）。
+    let mut journal = journal;
+    if let Err(e) =
+        journal.append_message(soxbot_core::session::model::Role::Assistant, &outcome.contract)
+    {
+        eprintln!("⚠ journal：助手契约落盘失败（会话 {}）——{e}", meta.id);
+    }
+    Ok(RunOnceOutcome {
+        session_id: meta.id,
+        ..outcome
+    })
 }
 
 /// models.json 路径（`<SOXBOT_HOME>/models.json`——T5 裁定 #8，与 `--init` 同源）。
@@ -236,6 +329,7 @@ pub fn run_once_with_selected(
     RunOnceOutcome {
         contract: format_contract(&report),
         ok,
+        session_id: String::new(),
     }
 }
 
@@ -254,6 +348,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
     RunOnceOutcome {
         contract: format_contract(&report),
         ok: false,
+        session_id: String::new(),
     }
 }
 
@@ -635,6 +730,92 @@ mod tests {
         );
         // 死端口 ⇒ 循环失败 ⇒ Err（前置失败契约由调用方兜底）。
         assert!(r.is_err(), "死端口应失败：{:?}", r);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #106-T0：生产 journal 接线——run_once 全链（本地 mock HTTP）落盘断言：
+    /// sessions/<id>/journal.jsonl 存在 + 用户目标/交付契约/run.finished 三要素在文件。
+    #[test]
+    fn run_once_persists_session_journal() {
+        use std::io::{Read as _, Write as _};
+        // 本地 mock：accept 一连 → 读满请求 → 回 canned SSE（stop 收尾）。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = 0usize;
+            let mut body_len = 0usize;
+            loop {
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end == 0
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = pos + 4;
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    body_len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                }
+                if header_end > 0 && buf.len() - header_end >= body_len {
+                    break;
+                }
+            }
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+        });
+        // 临时 HOME：models.json 指向本地 mock（config() 的 mock/m1 与之对齐）。
+        let root =
+            std::env::temp_dir().join(format!("soxbot-106-t0-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-106-t0-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace（沙箱要求存在）");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "写一首俳句",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+        );
+        let out = r.expect("mock 全链应成功");
+        assert!(out.ok, "mock SSE 应成功：{}", out.contract);
+        assert!(!out.session_id.is_empty(), "T0 必须回填 session_id");
+        // store 布局=平铺：sessions/<id>.jsonl（journal_path 约定）。
+        let jpath = root.join("sessions").join(format!("{}.jsonl", out.session_id));
+        let raw = std::fs::read_to_string(&jpath)
+            .unwrap_or_else(|e| panic!("journal 必须落盘 {jpath:?}：{e}"));
+        assert!(raw.contains("写一首俳句"), "用户消息在盘：{raw}");
+        assert!(raw.contains("交付契约"), "助手契约在盘：{raw}");
+        assert!(raw.contains("\"run.finished\""), "run 终态事件在盘：{raw}");
+        server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
     }
 
