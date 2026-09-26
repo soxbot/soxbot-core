@@ -1,7 +1,7 @@
 # Issue #101 — M1b 批次 C（web/fetch + keychain + config schema + SP5 量化 + daemon cancel/背压）
 
 - 类型：feature
-- 状态：**in-progress**（S4 整改完成 · 任务已拆分 · S5 实现中）
+- 状态：**done**（T1–T7 全链闭环 · S6 验收 A− 90/100 · PR #104 合并 `a8cc8ee` · #101 已闭归档 · 分支已删；遗留 4 项显式登记于验收档 §四）
 - 分支：`feat/101-net-keychain`
 - GitHub Issue：https://github.com/soxbot/soxbot-core/issues/101
 - 设计文档：见 Issue 正文（§4，含 §4.5 失败/降级矩阵）+ ADR-012 M1b 行 + cli-surface §8（C-1 措辞同步）
