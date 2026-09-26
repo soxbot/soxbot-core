@@ -10,5 +10,6 @@
 | 取消时效（≤100ms 且 active=0） | `crates/runtime/tests/measure_s4_11.rs` | 同上 | N=20 丢前 2，中位数 ≤100ms |
 | 帧层性能（T1 补充） | `crates/protocol/tests/perf_framing.rs` | `cargo test -p soxbot-protocol --test perf_framing` | 1000 帧 ×20 轮，p99<3ms |
 | 并发客户端 | `docs/design/e2e-walkthrough.md`（TC-AC11-4） | 真机走查（验收批次） | 互不串扰 + 排队可见提示 |
+| SP5 cache-hit/成本量化（#101 AC-4） | `crates/core/tests/sp5_cache_probe.rs` | `cargo test -p soxbot-core --test sp5_cache_probe -- --ignored --nocapture` | 真云探针（JINGYUAN_API_KEY）；机制层可量化必达；命中数值落档 `bench/sp5-cache-hit-evidence.md`（当前网关面不暴露缓存 ⇒ 0%，如实记录） |
 
 **裁定（#84）**：M1a Run 事件传输骨架 = `EventBus`（bus 级 publish→recv）；agent→delta 端到端与 daemon 真执行 → T13/验收批次。

@@ -19,6 +19,8 @@ pub enum RuntimeSub {
 pub enum Command {
     /// `--init`：生成配置（幂等）。
     Init,
+    /// `--print-config-schema`：导出 config.json 全量 schema（#101-T4 AC-3）。
+    PrintConfigSchema,
     /// `-p "<goal>"` [-a] [--no-approve] [--approval-policy <v>]：非交互执行。
     RunPrint {
         goal: String,
@@ -50,7 +52,7 @@ impl std::fmt::Display for ArgsError {
         match self {
             ArgsError::UnknownFlag(a) => write!(
                 f,
-                "未知参数：{a}——可用：--init / -p \"<目标>\" [-a] / runtime <start|status|stop|restart|logs> / --version；无参默认启动 TUI"
+                "未知参数：{a}——可用：--init / --print-config-schema / -p \"<目标>\" [-a] / runtime <start|status|stop|restart|logs> / --version；无参默认启动 TUI"
             ),
             ArgsError::MissingGoal => {
                 write!(f, "-p 需要一个目标参数：soxbot -p \"<目标>\" [-a]")
@@ -95,6 +97,12 @@ where
                 return Err(ArgsError::UnknownFlag(extra.clone()));
             }
             Ok(Command::Init)
+        }
+        "--print-config-schema" => {
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::PrintConfigSchema)
         }
         "-p" => {
             let Some(goal) = it.next() else {

@@ -149,9 +149,22 @@ pub fn run_once(
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
     let env = |name: &str| std::env::var(name).ok();
-    let sel = models
-        .select(&config.default_provider, &config.default_model, &env)
-        .map_err(|e| format!("模型选择失败：{e}"))?;
+    // #101-T3/T4（C-1）：useKeychain=true 时走 ENV > keychain 回退链；false = M1a 行为。
+    let sel = if config.use_keychain {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        models
+            .select_with_store(
+                &config.default_provider,
+                &config.default_model,
+                &env,
+                Some(&kc),
+            )
+            .map_err(|e| format!("模型选择失败：{e}"))?
+    } else {
+        models
+            .select(&config.default_provider, &config.default_model, &env)
+            .map_err(|e| format!("模型选择失败：{e}"))?
+    };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
@@ -179,7 +192,7 @@ pub fn models_path(home_root: &Path) -> std::path::PathBuf {
 /// transport，workspace 显式传入。
 #[allow(clippy::too_many_arguments)]
 pub fn run_once_with_selected(
-    _config: &Config,
+    config: &Config,
     workspace: &Path,
     goal: &str,
     policy: ApprovalPolicy,
@@ -207,7 +220,7 @@ pub fn run_once_with_selected(
     };
     let bash_config = BashConfig::default();
     let prefix = base_prompt(); // 先绑定再借用（临时值生命周期）
-    let loop_ = AgentLoop::new(
+    let mut loop_ = AgentLoop::new(
         &prefix,
         sel,
         transport,
@@ -216,6 +229,8 @@ pub fn run_once_with_selected(
         stack.gate(),
         &bash_config,
     );
+    // #101-T4：config.json `net` 段 → AgentLoop（缺省全禁用 = fail-closed）。
+    loop_.net_config = config.net.clone();
     let report = loop_.run(goal, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
     RunOnceOutcome {

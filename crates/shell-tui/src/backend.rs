@@ -147,6 +147,7 @@ mod tests {
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
+        // pi-lens-ignore: E0063
         let ctx = render::FrameCtx {
             text: sb.text(),
             state: m.state(),

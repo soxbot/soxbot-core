@@ -1,4 +1,4 @@
-//! 工具注册表：8 个 `ToolDef` 实例（T4 裁定 #6 落地）+ 分发执行。
+//! 工具注册表：10 个 `ToolDef` 实例（#101-T1 起 net 二工具）（T4 裁定 #6 落地）+ 分发执行。
 //!
 //! - `tool_defs()`：字典序输出（与 T4「工具段按 name 字典序」纪律一致）；
 //! - `execute(name, args, ctx)`：单一分发入口（T12 agent 循环消费）；
@@ -10,6 +10,7 @@ use crate::prompt::ToolDef;
 
 use super::approval::{ApprovalGate, DenyBashGate};
 use super::bash_tool::{self, BashConfig};
+use super::net_tools::{self, NetConfig};
 use super::error::{ToolError, ToolErrorCode};
 use super::fs_tools::{self, EditParams, parse_params};
 use super::sandbox::PathSandbox;
@@ -22,6 +23,8 @@ pub struct ToolContext<'a> {
     /// 提供时用 `DenyBashGate`。
     pub gate: &'a dyn ApprovalGate,
     pub bash_config: &'a BashConfig,
+    /// net 配置（#101-T1：默认 `NET_OFF` 禁用；C-2 fail-closed）。
+    pub net: &'a NetConfig,
 }
 
 impl<'a> ToolContext<'a> {
@@ -30,24 +33,26 @@ impl<'a> ToolContext<'a> {
         sandbox: &'a PathSandbox,
         gate: &'a dyn ApprovalGate,
         bash_config: &'a BashConfig,
+        net: &'a NetConfig,
     ) -> Self {
         Self {
             sandbox,
             gate,
             bash_config,
+            net,
         }
     }
 
-    /// 默认策略（DenyBash）便捷构造——fail-closed（裁定 #5）。
+    /// 默认策略（DenyBash）便捷构造——fail-closed（裁定 #5）；net 默认禁用（#101-T1）。
     pub fn with_default_gate(sandbox: &'a PathSandbox, bash_config: &'a BashConfig) -> Self {
-        Self::new(sandbox, &DenyBashGate, bash_config)
+        Self::new(sandbox, &DenyBashGate, bash_config, &net_tools::NET_OFF)
     }
 }
 
 /// JSON Schema 片段常量（裁定 #9：字面量，形状与参数结构一一对应）。
 const S_PATH: &str = r#""path":{"type":"string","description":"workspace 内相对或绝对路径"}"#;
 
-/// 8 工具的 `ToolDef` 实例，**字典序**（bash < fs_edit < fs_list < fs_read < fs_write
+/// 10 工具的 `ToolDef` 实例，**字典序**（bash < fs_edit < fs_list < fs_read < fs_write
 /// < search_find < search_glob < search_grep）。
 pub fn tool_defs() -> Vec<ToolDef> {
     let defs = [
@@ -60,6 +65,17 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "command": {"type": "string", "description": "完整 shell 命令（sh 语法）"}
                 },
                 "required": ["command"]
+            }),
+        ),
+        (
+            "fetch",
+            "抓取网页文本：仅 http/https；外发默认需审批（fail-closed）+ 域名策略第二层；超时/大小上限受配置约束",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "完整 URL（http/https）"}
+                },
+                "required": ["url"]
             }),
         ),
         (
@@ -142,6 +158,17 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 "required": ["path", "pattern"]
             }),
         ),
+        (
+            "web",
+            "网络检索：返回前 5 条（标题+链接）；走审批与域名策略（同 fetch）",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索词"}
+                },
+                "required": ["query"]
+            }),
+        ),
     ];
     defs.into_iter()
         .map(|(name, description, schema)| ToolDef {
@@ -153,8 +180,9 @@ pub fn tool_defs() -> Vec<ToolDef> {
 }
 
 /// 8 工具名（分发与未知工具提示共用）。
-pub const TOOL_NAMES: [&str; 8] = [
+pub const TOOL_NAMES: [&str; 10] = [
     "bash",
+    "fetch",
     "fs_edit",
     "fs_list",
     "fs_read",
@@ -162,6 +190,7 @@ pub const TOOL_NAMES: [&str; 8] = [
     "search_find",
     "search_glob",
     "search_grep",
+    "web",
 ];
 
 /// 分发执行：name → 参数解析 → 工具函数。
@@ -171,6 +200,16 @@ pub fn execute(
     ctx: &ToolContext,
 ) -> Result<String, ToolError> {
     match name {
+        "fetch" => net_tools::fetch(
+            ctx.net,
+            ctx.gate,
+            parse_params::<net_tools::FetchParams>("fetch", r#"{"url": "https://…"}"#, args)?,
+        ),
+        "web" => net_tools::web(
+            ctx.net,
+            ctx.gate,
+            parse_params::<net_tools::WebParams>("web", r#"{"query": "…"}"#, args)?,
+        ),
         "bash" => bash_tool::execute(
             ctx.sandbox,
             ctx.gate,
@@ -224,7 +263,7 @@ pub fn execute(
     }
 }
 
-/// 按名称索引的注册表视图（T12 查工具用；构建即校验 8 工具齐全且无重名）。
+/// 按名称索引的注册表视图（T12 查工具用；构建即校验 10 工具齐全且无重名）。
 pub struct Registry {
     defs: BTreeMap<String, ToolDef>,
 }
@@ -277,14 +316,15 @@ mod tests {
         gate: &'a dyn ApprovalGate,
         cfg: &'a BashConfig,
     ) -> ToolContext<'a> {
-        ToolContext::new(s, gate, cfg)
+        ToolContext::new(s, gate, cfg, &net_tools::NET_OFF)
     }
 
-    /// 8 工具定义：名称/字典序/形状齐全（裁定 #9，T4 衔接）。
+    /// 10 工具定义（#101-T1 起 net 二工具）：名称/字典序/形状齐全（裁定 #9）。
     #[test]
     fn tool_defs_sorted_and_complete() {
         let defs = tool_defs();
-        assert_eq!(defs.len(), 8);
+        // 无计数耦合：以 TOOL_NAMES 常量为真源（#101-T1 教训：硬编码 8 被扩容打破）。
+        assert_eq!(defs.len(), TOOL_NAMES.len());
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, TOOL_NAMES.to_vec());
         let mut sorted = names.clone();
@@ -305,7 +345,7 @@ mod tests {
     #[test]
     fn registry_index_and_defs() {
         let r = Registry::build();
-        assert_eq!(r.defs().len(), 8);
+        assert_eq!(r.defs().len(), TOOL_NAMES.len());
         assert!(r.get("fs_read").is_some());
         assert!(r.get("nope").is_none());
         let names: Vec<&str> = r.defs().iter().map(|d| d.name.as_str()).collect();
@@ -367,7 +407,7 @@ mod tests {
     fn default_gate_is_fail_closed() {
         let (_d, s) = fixture();
         let cfg = BashConfig::default();
-        let c = ToolContext::with_default_gate(&s, &cfg);
+        let c = ToolContext::with_default_gate(&s, &cfg); // net 默认禁用（NET_OFF）
         let err =
             execute("bash", &serde_json::json!({"command": "echo hi"}), &c).expect_err("默认必拒");
         assert_eq!(err.code, ToolErrorCode::BashDenied);

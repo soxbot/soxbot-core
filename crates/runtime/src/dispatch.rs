@@ -1,11 +1,16 @@
-//! 事件分发（T2 / Issue #74）。
+//! 事件分发（T2 / Issue #74；T5 背压改造 / Issue #101 AC-6·F7）。
 //!
 //! 判据：
 //! * 事件流**单调序号**（`Envelope.seq` 严格 +1；缺口可机械检出 —— 复用 T1 的 [`EventSeq`]）；
 //! * **多客户端**互不串扰（AC-11）：每客户端独立订阅，事件按序送达；
-//! * 取消/断线不得影响其他客户端的事件流（发送失败只影响该客户端）。
+//! * 取消/断线不得影响其他客户端的事件流（发送失败只影响该客户端）；
+//! * **#101-T5（AC-6/F7）：有界背压**——每客户端 ring+channel 双缓冲**有界**；发布端
+//!   `try_send` **永不阻塞**；策略 `drop-oldest`（保最新）| `disconnect`（摘除慢消费者）；
+//!   丢弃/断开**计数可观测**（AC-6「入 op-log 面」）。
 
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use soxbot_protocol::negotiate::EventSeq;
 use soxbot_protocol::v1::{Envelope, envelope};
@@ -13,17 +18,79 @@ use tokio::sync::mpsc;
 
 use crate::error::RuntimeError;
 
-/// 单个客户端的事件出口（服务端 → 客户端）。
-pub type EventSink = mpsc::UnboundedSender<Envelope>;
+/// 默认每客户端未投递上限（ring 容量；总内存界 ≤ 2×cap：ring + channel）。
+pub const DEFAULT_EVENT_CAPACITY: usize = 256;
 
-/// 事件总线：**序号唯一真相源** + 按客户端分发。
-///
-/// 设计：序号在**入队时**统一加盖（[`EventSeq`]），保证所有客户端看到同一全局顺序；
-/// 每客户端一个无界通道（M1a 事件量小；背压属 T12 的 Run 级语义）。
+/// 背压策略（AC-6：慢消费者不拖垮服务端；F7 策略可配置）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackpressurePolicy {
+    /// 丢最旧（保留最新；丢弃计数可观测）。
+    #[default]
+    DropOldest,
+    /// 断开慢消费者（摘除其出口 ⇒ 客户端读到 EOF）。
+    Disconnect,
+}
+
+/// 单客户端出口：ring（未投递）+ 有界通道（在途）双缓冲。
+#[derive(Debug)]
+struct ClientSink {
+    tx: mpsc::Sender<Envelope>,
+    pending: Mutex<VecDeque<Envelope>>,
+    dropped: AtomicUsize,
+    dead: AtomicBool,
+}
+
+impl ClientSink {
+    /// 投递一个事件（**永不阻塞**；**FIFO 保序**）。返回客户端是否仍然存活。
+    ///
+    /// 统一路径：先入 ring ⇒ 从**最旧**端向通道排水（通道有空位就送）⇒ 仍溢出 ⇒ 策略。
+    /// （先直发再排水会乱序：直发的新事件可能越过 ring 里的旧事件。）
+    fn deliver(
+        &self,
+        event: &Envelope,
+        policy: BackpressurePolicy,
+        cap: usize,
+        dropped_total: &AtomicUsize,
+        disconnect_total: &AtomicUsize,
+    ) -> bool {
+        let mut q = self.pending.lock().expect("事件 ring 锁");
+        q.push_back(event.clone());
+        // 排水：通道有空位 ⇒ 最旧先出（消费者跟上时 ring 恒空 ⇒ 等价快路径）。
+        while let Some(front) = q.front() {
+            match self.tx.try_send(front.clone()) {
+                Ok(()) => {
+                    q.pop_front();
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => return false,
+                Err(_) => break, // Full：消费者慢，事件留在 ring。
+            }
+        }
+        // 仍溢出 ⇒ 策略处置（AC-6：丢弃/断开计数可观测）。
+        while q.len() > cap {
+            if policy == BackpressurePolicy::DropOldest {
+                q.pop_front();
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+                dropped_total.fetch_add(1, Ordering::SeqCst);
+            } else {
+                // Disconnect：摘除慢消费者；其 rx 读到 EOF。
+                disconnect_total.fetch_add(1, Ordering::SeqCst);
+                self.dead.store(true, Ordering::SeqCst);
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// 事件总线：**序号唯一真相源** + 按客户端分发（有界背压）。
 #[derive(Debug)]
 pub struct EventBus {
     seq: Mutex<EventSeq>,
-    clients: Mutex<Vec<EventSink>>,
+    clients: Mutex<Vec<Arc<ClientSink>>>,
+    policy: BackpressurePolicy,
+    capacity: usize,
+    dropped_total: AtomicUsize,
+    disconnect_total: AtomicUsize,
 }
 
 impl Default for EventBus {
@@ -33,22 +100,38 @@ impl Default for EventBus {
 }
 
 impl EventBus {
-    /// 新建（序号从 1 开始）。
+    /// 新建（默认容量与 drop-oldest 策略；序号从 1 开始）。
     #[must_use]
     pub fn new() -> Self {
+        Self::with_backpressure(DEFAULT_EVENT_CAPACITY, BackpressurePolicy::DropOldest)
+    }
+
+    /// 指定背压参数构造（F7：策略可配置；容量下限 1）。
+    #[must_use]
+    pub fn with_backpressure(capacity: usize, policy: BackpressurePolicy) -> Self {
         Self {
             seq: Mutex::new(EventSeq::new()),
             clients: Mutex::new(Vec::new()),
+            policy,
+            capacity: capacity.max(1),
+            dropped_total: AtomicUsize::new(0),
+            disconnect_total: AtomicUsize::new(0),
         }
     }
 
-    /// 注册一个客户端（断开时其发送端 `close` ⇒ 总线自动清理）。
-    ///
-    /// 返回该客户端的接收端。
+    /// 注册一个客户端（返回有界接收端；慢消费者由背压策略处置，不拖垮发布端）。
     #[must_use]
-    pub fn attach(&self) -> mpsc::UnboundedReceiver<Envelope> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.clients.lock().expect("事件总线锁").push(tx);
+    pub fn attach(&self) -> mpsc::Receiver<Envelope> {
+        let (tx, rx) = mpsc::channel(self.capacity);
+        self.clients
+            .lock()
+            .expect("事件总线锁")
+            .push(Arc::new(ClientSink {
+                tx,
+                pending: Mutex::new(VecDeque::new()),
+                dropped: AtomicUsize::new(0),
+                dead: AtomicBool::new(false),
+            }));
         rx
     }
 
@@ -58,9 +141,31 @@ impl EventBus {
         self.clients.lock().expect("事件总线锁").len()
     }
 
-    /// 发布一个事件：加盖**全局单调序号**后分发给所有客户端。
-    ///
-    /// 已断开的客户端（发送端已关闭）在分发时被移除（不吞错：移除会记入返回值）。
+    /// 背压策略（配置回读）。
+    #[must_use]
+    pub fn policy(&self) -> BackpressurePolicy {
+        self.policy
+    }
+
+    /// 每客户端容量（配置回读）。
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// 全局丢弃事件总数（drop-oldest；AC-6/F7 可观测）。
+    #[must_use]
+    pub fn dropped_events(&self) -> usize {
+        self.dropped_total.load(Ordering::SeqCst)
+    }
+
+    /// 断开慢消费者次数（disconnect 策略；可观测）。
+    #[must_use]
+    pub fn disconnect_count(&self) -> usize {
+        self.disconnect_total.load(Ordering::SeqCst)
+    }
+
+    /// 发布一个事件：加盖**全局单调序号**后分发给所有客户端（永不阻塞）。
     ///
     /// # Errors
     /// 序号状态被污染（理论上不可能：Mutex 内 [`EventSeq::stamp`] 只在未初始化时失败）⇒ [`RuntimeError`]。
@@ -69,16 +174,19 @@ impl EventBus {
         let n = seq.stamp(&mut event);
         drop(seq);
         let mut clients = self.clients.lock().expect("事件总线锁");
-        let before = clients.len();
-        clients.retain(|tx| !tx.is_closed());
-        let removed = before - clients.len();
-        if removed > 0 {
-            // 断线客户端清理（可见于日志面；此处不打日志避免循环依赖，返回值供上层记）。
-        }
-        for tx in clients.iter() {
-            // 发送失败（对端已关）⇒ 下一轮 retain 清理；不影响其他客户端（AC-11 互不串扰）。
-            let _ = tx.send(event.clone());
-        }
+        // 逐客户端投递；死亡（断开/策略摘除）的在本轮清除（AC-11 互不串扰）。
+        clients.retain(|sink| {
+            if sink.dead.load(Ordering::SeqCst) {
+                return false;
+            }
+            sink.deliver(
+                &event,
+                self.policy,
+                self.capacity,
+                &self.dropped_total,
+                &self.disconnect_total,
+            )
+        });
         Ok(n)
     }
 
@@ -105,6 +213,7 @@ impl EventBus {
 mod tests {
     use super::*;
     use soxbot_protocol::v1::{RunStateChanged, RunStatus, Warning};
+    use std::time::Instant;
 
     fn event_warning(text: &str) -> Envelope {
         Envelope {
@@ -173,7 +282,7 @@ mod tests {
         let bus = EventBus::new();
         let mut r1 = bus.attach();
         {
-            let _r2 = bus.attach(); // 该客户端随后被丢弃（发送端关闭）。
+            let _r2 = bus.attach(); // 该客户端随后被丢弃（接收端关闭）。
         }
         bus.publish(event_warning("x")).expect("发布");
         let e = r1.recv().await.expect("c1 仍应收到");
@@ -197,5 +306,82 @@ mod tests {
         assert_eq!(n, 1);
         let e = rx.recv().await.expect("事件");
         assert_eq!(e.seq, 1);
+    }
+
+    // ── T5（#101 AC-6/F7）：有界背压 ──
+
+    /// TC-C6-1（#101 AC-6）：慢消费者（不读）⇒ drop-oldest 保最新 + 丢弃计数 +
+    /// **发布端永不阻塞**（F7 量化：单次发布 < 5ms）+ 排水后最新事件可达。
+    #[tokio::test]
+    async fn tc_c6_1_drop_oldest_slow_consumer() {
+        let bus = EventBus::with_backpressure(4, BackpressurePolicy::DropOldest);
+        assert_eq!(bus.capacity(), 4);
+        let mut rx = bus.attach();
+        let t0 = Instant::now();
+        for i in 0..50 {
+            bus.publish(event_state_changed(&format!("run-{i}")))
+                .expect("发布");
+        }
+        let elapsed = t0.elapsed();
+        // F7：慢消费者在场 ⇒ 发布端不被拖垮（50 次 ≪ 5ms/次）。
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "{elapsed:?}"
+        );
+        // AC-6：丢弃可观测（50 发：通道 4 + ring 4 ⇒ 丢 42）。
+        assert_eq!(bus.dropped_events(), 42, "丢弃计数");
+        assert_eq!(bus.disconnect_count(), 0, "drop-oldest 不断开");
+        assert_eq!(bus.client_count(), 1);
+        // 排水验证：读空通道 4 条 ⇒ 再发 1 条触发 ring 排水 ⇒ 收到的是**最新**事件。
+        for i in 0..4 {
+            let e = rx.try_recv().expect("在途事件");
+            assert_eq!(e.seq, i + 1);
+        }
+        bus.publish(event_state_changed("run-latest"))
+            .expect("发布");
+        let seqs: Vec<u64> = (0..4)
+            .filter_map(|_| rx.try_recv().ok())
+            .map(|e| e.seq)
+            .collect();
+        // 通道容量 4 ⇒ 恰送出 ring 最旧 4 条（FIFO 保序）；seq 51 留在 ring（有界内存语义）。
+        assert_eq!(seqs, vec![47, 48, 49, 50], "ring 最旧先出（FIFO）");
+        bus.publish(event_state_changed("run-52")).expect("发布");
+        let seqs2: Vec<u64> = (0..2)
+            .filter_map(|_| rx.try_recv().ok())
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(seqs2, vec![51, 52], "滞留的最新事件随后送达");
+    }
+
+    /// TC-C6-1（#101 AC-6/F7）：disconnect 策略 ⇒ 慢消费者被摘除（EOF）+ 计数可观测 +
+    /// 健康客户端**全量送达**（AC-11；并发读使其在突发期不成为慢消费者）。
+    #[tokio::test]
+    async fn tc_c6_1_disconnect_policy_removes_slow_consumer() {
+        let bus = Arc::new(EventBus::with_backpressure(
+            4,
+            BackpressurePolicy::Disconnect,
+        ));
+        let mut healthy = bus.attach();
+        let slow = bus.attach();
+        std::mem::forget(slow); // 慢消费者：从不消费（接收端仍存活）。
+        // 健康客户端并发持续读（真实客户端形态：不会因突发被误断）。
+        let reader = tokio::spawn(async move {
+            let mut n = 0usize;
+            while healthy.recv().await.is_some() {
+                n += 1;
+            }
+            n
+        });
+        for i in 0..9 {
+            bus.publish(event_state_changed(&format!("run-{i}")))
+                .expect("发布");
+            // current-thread runtime：让位 reader 调度（真实客户端形态——健康端持续读）。
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert_eq!(bus.disconnect_count(), 1, "慢消费者被断开");
+        assert_eq!(bus.client_count(), 1, "摘除后仅剩健康客户端");
+        drop(bus); // 触发健康端 EOF ⇒ reader 收尾。
+        let delivered = reader.await.expect("reader");
+        assert_eq!(delivered, 9, "健康客户端必须全量送达（AC-11）");
     }
 }

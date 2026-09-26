@@ -51,7 +51,10 @@ impl fmt::Display for GraphError {
                 write!(f, "非法图：重复 node_id {node_id:?}")
             }
             Self::SelfReference { node_id } => {
-                write!(f, "非法图：节点 {node_id:?} 自引用（边自环或 parent_id 指向自身）")
+                write!(
+                    f,
+                    "非法图：节点 {node_id:?} 自引用（边自环或 parent_id 指向自身）"
+                )
             }
             Self::DanglingEdge { from, to } => {
                 write!(f, "非法图：悬空 edge {from:?} → {to:?}（端点不存在）")
@@ -61,10 +64,16 @@ impl fmt::Display for GraphError {
                 field,
                 target,
             } => {
-                write!(f, "非法图：节点 {node_id:?} 的 {field} 引用不存在的节点 {target:?}")
+                write!(
+                    f,
+                    "非法图：节点 {node_id:?} 的 {field} 引用不存在的节点 {target:?}"
+                )
             }
             Self::ChildListMismatch { node_id } => {
-                write!(f, "非法图：节点 {node_id:?} 的 child_ids/edges/parent_id 三方不一致")
+                write!(
+                    f,
+                    "非法图：节点 {node_id:?} 的 child_ids/edges/parent_id 三方不一致"
+                )
             }
             Self::Cycle { node_ids } => {
                 write!(f, "非法图：环含节点 {node_ids:?}")
@@ -192,7 +201,7 @@ impl RunGraph {
                     return Err(GraphError::DanglingEdge {
                         from: edge.from.clone(),
                         to: edge.to.clone(),
-                    })
+                    });
                 }
             }
         }
@@ -218,7 +227,7 @@ impl RunGraph {
                         return Err(GraphError::DanglingEdge {
                             from: edge.from.clone(),
                             to: edge.to.clone(),
-                        })
+                        });
                     }
                 }
             }
@@ -229,7 +238,9 @@ impl RunGraph {
                 .filter(|n| work[&n.id] > 0)
                 .map(|n| n.id.clone())
                 .collect();
-            return Err(GraphError::Cycle { node_ids: remaining });
+            return Err(GraphError::Cycle {
+                node_ids: remaining,
+            });
         }
         // ⑥ 邻接索引（children 保持声明序；roots 保持声明序）。
         let mut children: HashMap<String, Vec<String>> = HashMap::new();
@@ -358,7 +369,11 @@ mod tests {
     fn tc_b8_1_valid_chain_and_diamond() {
         // 链：a → b → c（根 a）。
         let chain = RunGraph::build(
-            &[node("a", "", &["b"]), node("b", "a", &["c"]), node("c", "b", &[])],
+            &[
+                node("a", "", &["b"]),
+                node("b", "a", &["c"]),
+                node("c", "b", &[]),
+            ],
             &[edge("a", "b"), edge("b", "c")],
         )
         .expect("链式合法");
@@ -377,17 +392,19 @@ mod tests {
                 node("c", "a", &[]),
                 node("d", "a", &[]),
             ],
-            &[edge("a", "b"), edge("a", "c"), edge("b", "d"), edge("c", "d")],
+            &[
+                edge("a", "b"),
+                edge("a", "c"),
+                edge("b", "d"),
+                edge("c", "d"),
+            ],
         )
         .expect("菱形合法（非环）");
         assert_eq!(diamond.in_degree("d"), 2);
         assert_eq!(diamond.roots(), ["a"]);
         // 多根森林合法。
-        let forest = RunGraph::build(
-            &[node("r1", "", &[]), node("r2", "", &[])],
-            &[],
-        )
-        .expect("森林合法");
+        let forest =
+            RunGraph::build(&[node("r1", "", &[]), node("r2", "", &[])], &[]).expect("森林合法");
         assert_eq!(forest.roots(), ["r1", "r2"]);
     }
 
@@ -397,21 +414,26 @@ mod tests {
         let dup = RunGraph::build(&[node("a", "", &[]), node("a", "", &[])], &[]);
         assert_eq!(
             dup,
-            Err(GraphError::DuplicateNode { node_id: "a".into() })
+            Err(GraphError::DuplicateNode {
+                node_id: "a".into()
+            })
         );
-        assert!(RunGraph::build(&[node("", "", &[])], &[])
-            == Err(GraphError::EmptyNodeId));
+        assert!(RunGraph::build(&[node("", "", &[])], &[]) == Err(GraphError::EmptyNodeId));
         // 边自环。
         let loop_edge = RunGraph::build(&[node("a", "", &[])], &[edge("a", "a")]);
         assert_eq!(
             loop_edge,
-            Err(GraphError::SelfReference { node_id: "a".into() })
+            Err(GraphError::SelfReference {
+                node_id: "a".into()
+            })
         );
         // 父指自身。
         let parent_self = RunGraph::build(&[node("a", "a", &[])], &[]);
         assert_eq!(
             parent_self,
-            Err(GraphError::SelfReference { node_id: "a".into() })
+            Err(GraphError::SelfReference {
+                node_id: "a".into()
+            })
         );
     }
 
@@ -455,7 +477,9 @@ mod tests {
         let no_back = RunGraph::build(&[node("a", "", &["b"]), node("b", "", &[])], &[]);
         assert_eq!(
             no_back,
-            Err(GraphError::ChildListMismatch { node_id: "a".into() })
+            Err(GraphError::ChildListMismatch {
+                node_id: "a".into()
+            })
         );
         // 树一致但无边：新语义下合法（聚合树与执行 DAG 独立；执行面由调度器消费 edges）。
         assert!(RunGraph::build(&[node("a", "", &["b"]), node("b", "a", &[])], &[]).is_ok());
@@ -466,17 +490,50 @@ mod tests {
         );
         assert_eq!(
             no_decl,
-            Err(GraphError::ChildListMismatch { node_id: "a".into() })
+            Err(GraphError::ChildListMismatch {
+                node_id: "a".into()
+            })
         );
         // child 的 parent_id 不指向声明者。
         let wrong_parent = RunGraph::build(
-            &[node("a", "", &["b"]), node("b", "c", &[]), node("c", "", &[])],
+            &[
+                node("a", "", &["b"]),
+                node("b", "c", &[]),
+                node("c", "", &[]),
+            ],
             &[edge("a", "b")],
         );
-        assert!(matches!(wrong_parent, Err(GraphError::ChildListMismatch { .. })));
+        assert!(matches!(
+            wrong_parent,
+            Err(GraphError::ChildListMismatch { .. })
+        ));
     }
 
     /// AC-8 环：二元环 / 三元环报出成员；菱形不误报。
+    /// T7 补盖：GraphError Display 契约（逐变体钉住消息面——调试输出可见性）。
+    #[test]
+    fn graph_error_display_matrix() {
+        let e = GraphError::EmptyNodeId.to_string();
+        assert!(e.contains("空节点 id"), "{e}");
+        let e = GraphError::DuplicateNode { node_id: "a".into() }.to_string();
+        assert!(e.contains("重复 node_id") && e.contains("\"a\""), "{e}");
+        let e = GraphError::SelfReference { node_id: "a".into() }.to_string();
+        assert!(e.contains("自引用") && e.contains("\"a\""), "{e}");
+        let e = GraphError::DanglingEdge { from: "a".into(), to: "z".into() }.to_string();
+        assert!(e.contains("悬空 edge") && e.contains("\"z\""), "{e}");
+        let e = GraphError::DanglingAdjacency {
+            node_id: "a".into(),
+            field: "child_ids".into(),
+            target: "z".into(),
+        }
+        .to_string();
+        assert!(e.contains("child_ids") && e.contains("不存在的节点"), "{e}");
+        let e = GraphError::ChildListMismatch { node_id: "a".into() }.to_string();
+        assert!(e.contains("三方不一致"), "{e}");
+        let e = GraphError::Cycle { node_ids: vec!["a".into(), "b".into()] }.to_string();
+        assert!(e.contains("环含节点") && e.contains("a"), "{e}");
+    }
+
     #[test]
     fn tc_b8_1_cycle() {
         // 三方一致（b 声明 a 为子、a 为根）——环由拓扑纯构成，Kahn 判定兜底。
@@ -508,7 +565,12 @@ mod tests {
                 node("c", "a", &[]),
                 node("d", "a", &[]),
             ],
-            &[edge("a", "b"), edge("a", "c"), edge("b", "d"), edge("c", "d")],
+            &[
+                edge("a", "b"),
+                edge("a", "c"),
+                edge("b", "d"),
+                edge("c", "d"),
+            ],
         );
         assert!(diamond.is_ok(), "菱形不是环");
     }
@@ -521,7 +583,9 @@ mod tests {
             mode: "sequential".into(),
         };
         assert_eq!(validate_orchestration(Some(&seq)), Ok(()));
-        let par = v1::Orchestration { mode: "parallel".into() };
+        let par = v1::Orchestration {
+            mode: "parallel".into(),
+        };
         let err = validate_orchestration(Some(&par)).expect_err("parallel → M4");
         assert!(err.contains("sequential"));
     }

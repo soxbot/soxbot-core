@@ -23,6 +23,7 @@ pub mod bash_assess;
 pub mod bash_tool;
 pub mod error;
 pub mod fs_tools;
+pub mod net_tools;
 pub mod registry;
 pub mod sandbox;
 pub mod search_tools;

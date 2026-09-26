@@ -25,10 +25,16 @@ fn main() {
     match command {
         Command::Version => println!("{}", version_line()),
         Command::Init => cmd_init(),
+        Command::PrintConfigSchema => cmd_print_config_schema(),
         Command::RunPrint { goal, policy } => cmd_run_print(&goal, policy),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Tui => cmd_tui(),
     }
+}
+
+/// `--print-config-schema`（#101-T4）：导出 config.json 全量 schema（文档回写消费）。
+fn cmd_print_config_schema() {
+    println!("{}", soxbot_runtime::config::Config::json_schema_pretty());
 }
 
 /// `--init`：幂等生成，逐文件打印结果。

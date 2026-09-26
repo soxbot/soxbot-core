@@ -36,6 +36,12 @@ pub struct Config {
     pub concurrency: ConcurrencyConfig,
     /// 日志配置（Epic §4.13）。
     pub logging: LoggingConfig,
+    /// net 工具配置（#101-T4：缺省全禁用 = fail-closed；camelCase 直对齐 core）。
+    #[serde(default)]
+    pub net: soxbot_core::tools::net_tools::NetConfig,
+    /// keychain 凭据回退（C-1：解析顺序固定 ENV > keychain；缺省 false = M1a 行为）。
+    #[serde(default)]
+    pub use_keychain: bool,
 }
 
 /// 审批模式（§4.12）。
@@ -179,7 +185,108 @@ impl Config {
                 self.concurrency.per_session_max, self.concurrency.max_concurrent_runs
             )));
         }
+        // #101-T4（AC-3）：net 段 fail-closed 校验（字段路径进错误文案）。
+        if self.net.enabled {
+            if self.net.timeout_secs == 0 {
+                return Err(RuntimeError::config(
+                    "net.timeoutSecs 必须 ≥ 1（0 会让每次 fetch 立即超时）",
+                ));
+            }
+            if self.net.max_retries > 2 {
+                return Err(RuntimeError::config(format!(
+                    "net.maxRetries 必须 ≤ 2（S4 §4.2 上限），得到 {}",
+                    self.net.max_retries
+                )));
+            }
+            for d in &self.net.deny_domains {
+                if d.is_empty() || d.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
+                {
+                    return Err(RuntimeError::config(format!(
+                        "net.denyDomains 条目「{d}」非法（不得为空/含空白或斜杠）"
+                    )));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// 已知键清单（F6 未知键告警的对照面；**不含即告警**，不拒启）。
+    fn known_keys() -> serde_json::Map<String, serde_json::Value> {
+        let props = |inner: &[(&str, &str)]| {
+            inner
+                .iter()
+                .map(|(k, t)| ((*k).to_string(), serde_json::json!({ "type": t })))
+                .collect::<serde_json::Map<String, serde_json::Value>>()
+        };
+        serde_json::json!({
+            "schema_version": {"type":"integer"}, "defaultProvider": {"type":"string"},
+            "defaultModel": {"type":"string"}, "defaultThinkingLevel": {"type":"string"},
+            "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
+            "approval": {"type":"object","properties": props(&[("mode","enum")])},
+            "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
+            "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
+            "net": {"type":"object","properties": props(&[("enabled","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer")])}
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+    }
+
+    /// #101-T4（AC-3/F6）：解析 + 校验 + **未知键告警**（容忍不拒启，前向兼容）。
+    ///
+    /// # Errors
+    /// 同 [`Self::from_json_validated`]。
+    pub fn from_json_with_warnings(json: &str) -> Result<(Self, Vec<String>), RuntimeError> {
+        let value: serde_json::Value = serde_json::from_str(json)
+            .map_err(|e| RuntimeError::config(format!("解析失败：{e}")))?;
+        let mut warnings = Vec::new();
+        let known = Self::known_keys();
+        if let Some(obj) = value.as_object() {
+            for k in obj.keys() {
+                if !known.contains_key(k) {
+                    warnings.push(format!("未知顶层键「{k}」——已忽略（前向兼容，仅告警）"));
+                }
+            }
+        }
+        let c = Self::from_json_validated(json)?;
+        Ok((c, warnings))
+    }
+
+    /// schema 美化文本（cli `--print-config-schema` 消费；cli 不引 serde_json——零新依赖纪律）。
+    #[must_use]
+    pub fn json_schema_pretty() -> String {
+        serde_json::to_string_pretty(&Self::json_schema())
+            .expect("schema 序列化不可失败（Value 静态构造）")
+    }
+
+    /// 全量配置 schema 导出（AC-3「schema 化」；`--print-config-schema` 消费）。
+    #[must_use]
+    pub fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "$comment": "soxbot config.json schema（M1a 子集 + M1b 批C 扩展）——键名以 Epic #3 §4.10 逐字为准（schema_version snake_case，其余 camelCase；concurrency 三键为 snake_case 特例）",
+            "type": "object",
+            "required": ["schema_version", "defaultProvider", "defaultModel", "defaultThinkingLevel", "sessionDir", "approval", "concurrency", "logging"],
+            "properties": {
+                "schema_version": {"type": "integer", "const": 1, "description": "schema 版本（M1a=1）"},
+                "defaultProvider": {"type": "string", "description": "默认 provider（models.json 键名；非空）"},
+                "defaultModel": {"type": "string", "description": "默认模型（非空）"},
+                "defaultThinkingLevel": {"type": "string", "description": "默认思考档位"},
+                "sessionDir": {"type": "string", "description": "会话目录（支持前导 ~）"},
+                "useKeychain": {"type": "boolean", "default": false, "description": "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）"},
+                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["ask", "deny-bash"], "description": "审批模式（§4.12 两态）"}}},
+                "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
+                    "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": "全局同时 Run 数上限"},
+                    "per_session_max": {"type": "integer", "minimum": 1, "description": "单会话上限（≤ 全局）"},
+                    "queue_policy": {"enum": ["fifo"], "description": "M1a 仅 fifo"}}},
+                "logging": {"type": "object", "required": ["level", "dir"], "properties": {"level": {"enum": ["trace","debug","info","warn","error"]}, "dir": {"type": "string"}}},
+                "net": {"type": "object", "default": {"enabled": false}, "description": "#101-T1/T2：web/fetch 工具（缺省全禁用 = fail-closed）", "properties": {
+                    "enabled": {"type": "boolean", "default": false, "description": "启用后 fetch/web 进注册表（外发仍需审批，C-2）"},
+                    "denyDomains": {"type": "array", "items": {"type": "string"}, "default": [], "description": "域名策略第二层（后缀匹配，先于审批）"},
+                    "timeoutSecs": {"type": "integer", "minimum": 1, "default": 30},
+                    "maxBodyBytes": {"type": "integer", "default": 2000000},
+                    "maxRetries": {"type": "integer", "maximum": 2, "default": 2, "description": "传输层重试上限（AC-7/F9）"}}}
+            }
+        })
     }
 
     /// 解析 + 校验（推荐入口）。
@@ -365,6 +472,76 @@ mod tests {
             Config::from_json(&json).is_err(),
             "未知审批模式必须报错（§4.12 只登记两态）"
         );
+    }
+
+    /// TC-C3-1（#101 AC-3）：net 段非法值 fail-closed + 字段路径进文案。
+    #[test]
+    fn tc_c3_1_net_section_rejected_with_field_path() {
+        for (bad, expect) in [
+            ("\"timeoutSecs\": 30", "net.timeoutSecs"),
+            ("\"maxRetries\": 2", "net.maxRetries"),
+        ] {
+            let _ = (bad, expect); // 占位防误删（下面逐 case 构造）
+        }
+        let timeout0 = GOLDEN.replace(
+            "\"logging\"",
+            "\"net\": { \"enabled\": true, \"timeoutSecs\": 0 },\"logging\"",
+        );
+        let e = Config::from_json_validated(&timeout0).expect_err("timeout 0 必须拒");
+        assert!(e.to_string().contains("net.timeoutSecs"), "{e}");
+        let retries3 = GOLDEN.replace(
+            "\"logging\"",
+            "\"net\": { \"enabled\": true, \"maxRetries\": 3 },\"logging\"",
+        );
+        let e2 = Config::from_json_validated(&retries3).expect_err("maxRetries 3 必须拒");
+        assert!(e2.to_string().contains("net.maxRetries"), "{e2}");
+        let bad_domain = GOLDEN.replace(
+            "\"logging\"",
+            "\"net\": { \"enabled\": true, \"denyDomains\": [\"a b.com\"] },\"logging\"",
+        );
+        let e3 = Config::from_json_validated(&bad_domain).expect_err("非法域名必须拒");
+        assert!(e3.to_string().contains("net.denyDomains"), "{e3}");
+    }
+
+    /// TC-C3-2（#101 F6）：未知键容忍 + 告警浮出；无未知键 ⇒ 零告警。
+    #[test]
+    fn tc_c3_2_unknown_key_warns_not_rejects() {
+        let json = GOLDEN.replace("\"logging\"", "\"futureSection\": { \"x\": 1 },\"logging\"");
+        let (c, warnings) = Config::from_json_with_warnings(&json).expect("未知键必须容忍");
+        assert_eq!(c.default_provider, "jingyuan");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("futureSection"), "{warnings:?}");
+        let (_, none) = Config::from_json_with_warnings(GOLDEN).expect("黄金配置");
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    /// #101-T4：schema 导出含全部已知键（含 net/useKeychain）+ 向后兼容（旧配置缺新段 ⇒ 默认禁用）。
+    #[test]
+    fn tc_c3_2_schema_and_backward_compat() {
+        let schema = Config::json_schema();
+        let props = schema["properties"].as_object().expect("schema properties");
+        for k in [
+            "schema_version",
+            "defaultProvider",
+            "defaultModel",
+            "defaultThinkingLevel",
+            "sessionDir",
+            "approval",
+            "concurrency",
+            "logging",
+            "net",
+            "useKeychain",
+        ] {
+            assert!(props.contains_key(k), "schema 缺键 {k}");
+        }
+        assert_eq!(
+            schema["properties"]["net"]["properties"]["maxRetries"]["maximum"],
+            2
+        );
+        // 向后兼容：GOLDEN 无 net/useKeychain ⇒ 默认禁用（M1a 行为不变）。
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert!(!c.net.enabled);
+        assert!(!c.use_keychain);
     }
 
     #[test]

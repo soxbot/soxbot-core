@@ -31,6 +31,15 @@ pub trait ApprovalGate: Send + Sync {
         self.approve_bash(command)
     }
 
+    /// #101-T1（C-2 fail-closed）：网络外发审批（host 已小写化、URL 完整）。
+    /// **默认拒绝**：未显式覆写的闸门一律不放行（与 [`DenyBashGate`] 同构）。
+    fn approve_net(&self, host: &str, url: &str) -> Decision {
+        let _ = (host, url);
+        Decision::Deny {
+            reason: "网络外发默认拒绝（fail-closed）：当前闸门未显式放行 net 工具".to_string(),
+        }
+    }
+
     /// 拒绝台账快照（T12 RunReport 消费；默认空——仅 [`LedgerGate`] 覆写）。
     fn denials(&self) -> Vec<DenialRecord> {
         Vec::new()
@@ -55,6 +64,11 @@ impl ApprovalGate for AllowAllGate {
         if assessment.out_of_scope {
             eprintln!("提示：越界写命令在 auto 策略下自动放行（已留痕）");
         }
+        Decision::Allow
+    }
+
+    /// #101-T1：auto（-a）语义 = 全自动放行（与 bash assessed 越界放行同口径）。
+    fn approve_net(&self, _host: &str, _url: &str) -> Decision {
         Decision::Allow
     }
 }
@@ -170,6 +184,24 @@ where
         }
     }
 
+    /// #101-T1：net 外发与 bash 同一提示语义（always_allow 短路 + 提示 URL）。
+    fn approve_net(&self, _host: &str, url: &str) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow;
+        }
+        match (self.prompt)(url) {
+            PromptAnswer::AllowOnce => Decision::Allow,
+            PromptAnswer::AlwaysAllow => {
+                self.always_allow.store(true, O::SeqCst);
+                Decision::Allow
+            }
+            PromptAnswer::Deny => Decision::Deny {
+                reason: "用户在审批提示中拒绝了该网络外发（换方案或明确上报）".to_string(),
+            },
+        }
+    }
+
     /// #99-T3：越界写在前缀加标注（fail-loud 提示，用户可见）。
     fn approve_bash_assessed(
         &self,
@@ -262,6 +294,19 @@ impl ApprovalGate for LedgerGate {
             Decision::Deny { reason } => {
                 self.denials.lock().expect("台账锁").push(DenialRecord {
                     command: command.to_string(),
+                    reason: reason.clone(),
+                });
+                Decision::Deny { reason }
+            }
+            allow => allow,
+        }
+    }
+    /// #101-T1：net 拒绝同样入台账（command 字段记 URL）。
+    fn approve_net(&self, host: &str, url: &str) -> Decision {
+        match self.inner.approve_net(host, url) {
+            Decision::Deny { reason } => {
+                self.denials.lock().expect("台账锁").push(DenialRecord {
+                    command: url.to_string(),
                     reason: reason.clone(),
                 });
                 Decision::Deny { reason }
@@ -711,6 +756,54 @@ mod tests {
     }
 
     /// TC-AC5-3（装配侧）：交互 + 脚本化 n ⇒ 拒绝透传进台账。
+    /// T7 补盖：未覆写 `approve_net` 的最小闸门 ⇒ 默认 fail-closed 拒绝（#101-T1 C-2）。
+    #[test]
+    fn default_gate_net_is_fail_closed() {
+        struct BareGate;
+        impl ApprovalGate for BareGate {
+            fn approve_bash(&self, _c: &str) -> Decision {
+                Decision::Allow
+            }
+        }
+        let d = BareGate.approve_net("host.example", "https://host.example/x");
+        match d {
+            Decision::Deny { reason } => assert!(reason.contains("默认拒绝"), "{reason}"),
+            other => panic!("默认必须 Deny，得到 {other:?}"),
+        }
+    }
+
+    /// T7 补盖：Interactive `approve_net` 三态（AllowOnce/AlwaysAllow 短路/Deny）。
+    #[test]
+    fn interactive_gate_net_matrix() {
+        use crate::tools::approval::PromptAnswer;
+        // AllowOnce ⇒ 放行；随后 Deny ⇒ 拒（提示收到的是 URL）。
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen2 = seen.clone();
+        let g = InteractiveGate::new(move |url: &str| {
+            *seen2.lock().expect("断言锁") = url.to_string();
+            PromptAnswer::AllowOnce
+        });
+        assert!(matches!(g.approve_net("h", "https://x/a"), Decision::Allow));
+        assert_eq!(seen.lock().expect("断言锁").as_str(), "https://x/a");
+        let g2 = InteractiveGate::new(|_u: &str| PromptAnswer::Deny);
+        assert!(matches!(g2.approve_net("h", "https://x/b"), Decision::Deny { .. }));
+        // AlwaysAllow ⇒ 放行 + 置位；后续不再提示（第二次进提示闭包即 panic）。
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls2 = calls.clone();
+        let g3 = InteractiveGate::new(move |_u: &str| {
+            use std::sync::atomic::Ordering as O;
+            if calls2.fetch_add(1, O::SeqCst) == 0 {
+                PromptAnswer::AlwaysAllow
+            } else {
+                panic!("AlwaysAllow 置位后不得再提示");
+            }
+        });
+        // 先用 bash 审批置位（approve_net 复用同一 always_allow 位）。
+        let _ = g3.approve_bash("ls");
+        assert!(matches!(g3.approve_net("h", "https://x/c"), Decision::Allow));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "仅首调进入提示");
+    }
+
     #[test]
     fn tc_ac5_3_interactive_deny_records_and_passes_through() {
         let stack = ApprovalStack::from_flags(false, false, |_| PromptAnswer::Deny);
