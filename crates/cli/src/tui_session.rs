@@ -68,6 +68,84 @@ pub struct TuiInfo {
     pub skill_count: usize,
 }
 
+/// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
+/// 错误清单 fail-loud 回显（不吞）。
+fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
+    let skills = lib.skills();
+    let mut out = format!("技能：共 {} 个\n", skills.len());
+    for s in skills {
+        let desc = s.content.lines().next().unwrap_or("").trim();
+        let desc = if desc.is_empty() {
+            "（无描述）"
+        } else {
+            desc
+        };
+        out.push_str(&format!("  {}——{desc}\n", s.label()));
+    }
+    let errs = lib.errors();
+    if !errs.is_empty() {
+        out.push_str(&format!("错误 {} 项：\n", errs.len()));
+        for e in errs {
+            out.push_str(&format!("  ⚠ {e}\n"));
+        }
+    }
+    out
+}
+
+/// `/login <account> <key>` 核心（#107-T6 TC-D2-8）：F4 预检 → keychain set →
+/// 回显 C-1 终局（ENV 非空命中 ⇒ 此条目不生效——诚实告知优先级）。
+fn login_to(
+    store: &dyn soxbot_core::provider::keychain::CredentialStore,
+    account: &str,
+    key: &str,
+) -> String {
+    use soxbot_core::provider::keychain::{SERVICE_DEFAULT, valid_credential_part};
+    if !valid_credential_part(account) {
+        return "✘ account 值域违规（F4：[A-Za-z0-9._-]{1,128}）\n".into();
+    }
+    if key.is_empty() {
+        return "✘ 缺 key——用法：/login <account> <key>\n".into();
+    }
+    match store.set(SERVICE_DEFAULT, account, key) {
+        Ok(()) => format!(
+            "✔ 已写入 keychain：{account}（service={SERVICE_DEFAULT}）\n注意：ENV 优先级高于 keychain（C-1）——若对应 ENV 变量非空，此条目不生效。\n"
+        ),
+        Err(e) => format!("✘ keychain 写入失败：{e}\n"),
+    }
+}
+
+/// `/logout <account>` 核心（#107-T6 TC-D2-8）：delete；NotFound ⇒ 诚实回显（非报错栈）。
+fn logout_from(
+    store: &dyn soxbot_core::provider::keychain::CredentialStore,
+    account: &str,
+) -> String {
+    use soxbot_core::provider::keychain::{KeychainError, SERVICE_DEFAULT, valid_credential_part};
+    if !valid_credential_part(account) {
+        return "✘ account 值域违规（F4：[A-Za-z0-9._-]{1,128}）\n".into();
+    }
+    match store.delete(SERVICE_DEFAULT, account) {
+        Ok(()) => format!("✔ 已删除 keychain 条目：{account}\n"),
+        Err(KeychainError::NotFound) => {
+            format!("（{account} 无 keychain 条目——未删除任何内容）\n")
+        }
+        Err(e) => format!("✘ keychain 删除失败：{e}\n"),
+    }
+}
+
+/// 技能根装配（#107-T5 S4：旗治理构造）——`--no-skills` 全空（发现禁用）；
+/// 否则 from_layout（用户级+工作区级）+ `--skill` 附加根（可重复，追加扫描）。
+pub fn build_skill_roots(
+    paths: &RuntimePaths,
+    workspace: &std::path::Path,
+    flags: &crate::args::SkillFlags,
+) -> soxbot_core::prompt::SkillRoots {
+    if flags.no_skills {
+        return soxbot_core::prompt::SkillRoots::default();
+    }
+    soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace)
+        .with_extra(flags.extra.iter().map(std::path::PathBuf::from).collect())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_tui(
     backend: &mut dyn TermBackend,
@@ -81,15 +159,15 @@ pub fn run_tui(
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     ask_rx: &std::sync::mpsc::Receiver<String>,
     ans_tx: &std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
+    // 技能根（#107-T5：旗治理构造；discover 与 /reload 同源）。
+    skill_roots: soxbot_core::prompt::SkillRoots,
 ) -> TuiExit {
     let mut m = StateMachine::new();
     let mut sb = StreamBuffer::new();
     let mut line = String::new();
     let mut current_tool: Option<String> = None;
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
-    let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(
-        &soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref()),
-    );
+    let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
     // #106-T2：会话库句柄（斜杠会话族）——打不开不阻塞聊天（诚实回显，op 级 fail-closed）。
     let store: Option<soxbot_core::session::SessionStore> =
@@ -240,11 +318,7 @@ pub fn run_tui(
                         _,
                     )) => {
                         // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
-                        let roots = soxbot_core::prompt::SkillRoots::from_layout(
-                            paths.root(),
-                            workspace.as_ref(),
-                        );
-                        let report = skill_lib.reload(&roots);
+                        let report = skill_lib.reload(&skill_roots);
                         skill_count = report.count;
                         sb.push(&format!(
                             "/reload：{}（错误 {} 项）\n",
@@ -306,9 +380,7 @@ pub fn run_tui(
                                                         &m.id[..8.min(m.id.len())]
                                                     ));
                                                 }
-                                                Err(e) => {
-                                                    sb.push(&format!("fork 失败：{e}\n"))
-                                                }
+                                                Err(e) => sb.push(&format!("fork 失败：{e}\n")),
                                             }
                                         }
                                     }
@@ -326,17 +398,11 @@ pub fn run_tui(
                                     match (cur, &store) {
                                         (Some(id), Some(store)) => {
                                             match store.rename_session(&id, &args) {
-                                                Ok(()) => {
-                                                    sb.push(&format!("已改名：{args}\n"))
-                                                }
-                                                Err(e) => {
-                                                    sb.push(&format!("改名失败：{e}\n"))
-                                                }
+                                                Ok(()) => sb.push(&format!("已改名：{args}\n")),
+                                                Err(e) => sb.push(&format!("改名失败：{e}\n")),
                                             }
                                         }
-                                        (None, _) => {
-                                            sb.push("（无活动会话——先发一轮对话）\n")
-                                        }
+                                        (None, _) => sb.push("（无活动会话——先发一轮对话）\n"),
                                         (_, None) => sb.push("（会话库不可用）\n"),
                                     }
                                 }
@@ -417,7 +483,9 @@ pub fn run_tui(
                                                 let tail = evs.iter().rev().find(|e| {
                                                     matches!(
                                                         e.kind.as_str(),
-                                                        "run.finished" | "run.failed" | "run.cancelled"
+                                                        "run.finished"
+                                                            | "run.failed"
+                                                            | "run.cancelled"
                                                     )
                                                 });
                                                 if let Some(e) = tail {
@@ -436,8 +504,10 @@ pub fn run_tui(
                                 let cur = session_cell.lock().expect("会话 cell").clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
-                                        let default_name =
-                                            format!("soxbot-session-{}.jsonl", &id[..8.min(id.len())]);
+                                        let default_name = format!(
+                                            "soxbot-session-{}.jsonl",
+                                            &id[..8.min(id.len())]
+                                        );
                                         let target = if args.is_empty() {
                                             std::path::PathBuf::from(default_name)
                                         } else {
@@ -449,17 +519,12 @@ pub fn run_tui(
                                                 target.display()
                                             ));
                                         } else {
-                                            match std::fs::copy(
-                                                store.journal_path(&id),
-                                                &target,
-                                            ) {
+                                            match std::fs::copy(store.journal_path(&id), &target) {
                                                 Ok(n) => sb.push(&format!(
                                                     "已导出 {}（{n} 字节）\n",
                                                     target.display()
                                                 )),
-                                                Err(e) => {
-                                                    sb.push(&format!("导出失败：{e}\n"))
-                                                }
+                                                Err(e) => sb.push(&format!("导出失败：{e}\n")),
                                             }
                                         }
                                     }
@@ -517,12 +582,50 @@ pub fn run_tui(
                                         Ok(_) => {
                                             *role_cell.lock().expect("角色 cell") =
                                                 Some(args.clone());
-                                            sb.push(&format!(
-                                                "已切换角色：{args}（下一轮生效）\n"
-                                            ));
+                                            sb.push(&format!("已切换角色：{args}（下一轮生效）\n"));
                                         }
                                         Err(e) => sb.push(&format!("{e}\n")),
                                     }
+                                }
+                            }
+                            SA::Skills => {
+                                // #107-T5：台账 = discover 同源平铺（层×id×描述首行）+ 计数。
+                                sb.push(&skills_ledger(&skill_lib));
+                            }
+                            SA::Login => {
+                                // #107-T6：keychain set（F4 预检 + C-1 终局回显）——macOS 门店。
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let parts: Vec<&str> = args.split_whitespace().collect();
+                                    match parts.as_slice() {
+                                        [account, key] => {
+                                            let kc = soxbot_core::provider::keychain::MacKeychain;
+                                            sb.push(&login_to(&kc, account, key));
+                                        }
+                                        _ => sb.push("用法：/login <account> <key>\n"),
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    let _ = args;
+                                    sb.push("（本机无 keychain 集成——凭据请走 ENV 变量）\n");
+                                }
+                            }
+                            SA::Logout => {
+                                // #107-T6：delete；NotFound 诚实回显——macOS 门店。
+                                #[cfg(target_os = "macos")]
+                                {
+                                    if args.is_empty() {
+                                        sb.push("用法：/logout <account>\n");
+                                    } else {
+                                        let kc = soxbot_core::provider::keychain::MacKeychain;
+                                        sb.push(&logout_from(&kc, args.trim()));
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    let _ = args;
+                                    sb.push("（本机无 keychain 集成——凭据请走 ENV 变量）\n");
                                 }
                             }
                             SA::Runs => {
@@ -549,9 +652,7 @@ pub fn run_tui(
                                 }
                             }
                             other => {
-                                sb.push(&format!(
-                                    "（/{other:?} 本批接线中；/quit 退出）\n"
-                                ));
+                                sb.push(&format!("（/{other:?} 本批接线中；/quit 退出）\n"));
                             }
                         }
                     }
@@ -582,7 +683,8 @@ pub fn run_tui(
                             let _ = outcome_t.send(match r {
                                 Ok(o) => {
                                     if !o.session_id.is_empty() {
-                                        *cell_t.lock().expect("会话 cell") = Some(o.session_id.clone());
+                                        *cell_t.lock().expect("会话 cell") =
+                                            Some(o.session_id.clone());
                                     }
                                     Some(o.contract)
                                 }
@@ -900,6 +1002,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
@@ -911,9 +1014,7 @@ mod tests {
     fn esc_cancels_running_task() {
         let mut backend = MockBackend::new(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Esc])
                 .collect(),
             true,
@@ -954,6 +1055,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // Esc 级联的帧断言受时序影响——确定性面：runner 收到 cancel（内部 assert）+ 正常退出。
@@ -969,9 +1071,7 @@ mod tests {
                 Key::Char('e'),
                 Key::Char('l'),
             ]
-            
             .into_iter()
-            
             .chain([Key::Char('o'), Key::Char('a'), Key::Char('d'), Key::Enter])
             .collect(),
             true,
@@ -1006,6 +1106,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -1051,6 +1152,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("本批接线中"), "未接线命令应回显提示");
@@ -1061,9 +1163,7 @@ mod tests {
     fn ask_bridge_always_allow_path() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Char('a')])
                 .collect(),
             true,
@@ -1118,6 +1218,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -1133,9 +1234,7 @@ mod tests {
     fn ask_bridge_deny_path() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Char('n')])
                 .collect(),
             true,
@@ -1188,6 +1287,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -1202,9 +1302,7 @@ mod tests {
     fn esc_in_approval_denies_and_cancels() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Esc, Key::Esc])
                 .collect(),
             true,
@@ -1253,6 +1351,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("Run 已取消"), "取消契约应入流");
@@ -1263,9 +1362,7 @@ mod tests {
     fn queued_input_auto_dequeues_in_order() {
         let mut backend = MockBackend::new(
             text_keys("你好")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("第二"))
                 .chain([Key::Enter])
@@ -1311,6 +1408,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -1334,9 +1432,7 @@ mod tests {
     fn esc_preserves_queue_and_dequeues_after_cancel() {
         let mut backend = MockBackend::new(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Esc])
                 .chain(text_keys("你好"))
                 .chain([Key::Enter])
@@ -1403,6 +1499,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -1421,9 +1518,7 @@ mod tests {
     fn approval_yes_path() {
         let mut backend = MockBackend::with_gate(
             text_keys("run")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Char('y')])
                 .collect(),
             true,
@@ -1475,6 +1570,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // approval 态的帧断言受时序影响——answer 断言在 runner 内。
@@ -1491,18 +1587,13 @@ mod tests {
     fn session_slash_family_flow() {
         let mut backend = MockBackend::new(
             text_keys("/name 测试标题")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/session"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/fork 1"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1539,6 +1630,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // /name 持久化。
@@ -1555,7 +1647,11 @@ mod tests {
             .expect("fork 后 cell 必有会话");
         assert_ne!(new_id, meta.id, "fork 必须切新会话");
         let forked = store.get(&new_id).expect("读新会话");
-        assert!(forked.meta.title.contains("（fork）"), "{}", forked.meta.title);
+        assert!(
+            forked.meta.title.contains("（fork）"),
+            "{}",
+            forked.meta.title
+        );
         assert_eq!(forked.messages.len(), 1, "前 1 条消息复制");
         assert_eq!(forked.messages[0].text, "问一");
     }
@@ -1565,21 +1661,15 @@ mod tests {
     fn role_slash_switch_and_fail_closed() {
         let mut backend = MockBackend::new(
             text_keys("/role")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/role architect"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/role nope"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/role off"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1615,11 +1705,15 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("可用：architect"), "空态列清单");
         assert!(backend.frames_contain("已切换角色：architect"), "切换回显");
-        assert!(backend.frames_contain("角色不存在：nope"), "未知 fail-closed");
+        assert!(
+            backend.frames_contain("角色不存在：nope"),
+            "未知 fail-closed"
+        );
         assert!(backend.frames_contain("已关闭角色"), "off");
         assert_eq!(*role_cell.lock().expect("cell"), None, "off 清空");
     }
@@ -1678,7 +1772,9 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let cell_t = session_cell.clone();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, on_event, _ask| {
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             *cell_t.lock().expect("cell") = Some(sid.clone());
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
@@ -1698,12 +1794,19 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("快捷键：Enter 发送"), "hotkeys");
         assert!(backend.frames_contain("本批（M1c-A）"), "changelog 版本行");
-        assert!(backend.frames_contain("（无活动会话）"), "无会话诚实（/session 与 /tree）");
-        assert!(backend.frames_contain("标题：s1"), "/session 单会话详察（当前会话）");
+        assert!(
+            backend.frames_contain("（无活动会话）"),
+            "无会话诚实（/session 与 /tree）"
+        );
+        assert!(
+            backend.frames_contain("标题：s1"),
+            "/session 单会话详察（当前会话）"
+        );
         assert!(backend.frames_contain("节点图（1）"), "tree 节点图行数");
         assert!(backend.frames_contain("✓ n1"), "节点 ✓ 标记");
         assert!(backend.frames_contain("终态：run.finished"), "tree 终态行");
@@ -1716,11 +1819,11 @@ mod tests {
             text_keys("")
                 .into_iter()
                 .chain([Key::Enter])
-                .chain(text_keys("/fork abc").into_iter())
+                .chain(text_keys("/fork abc"))
                 .chain([Key::Enter])
-                .chain(text_keys("/fork 99").into_iter())
+                .chain(text_keys("/fork 99"))
                 .chain([Key::Enter])
-                .chain(text_keys("/quit").into_iter())
+                .chain(text_keys("/quit"))
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1740,7 +1843,9 @@ mod tests {
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 ok: true,
@@ -1759,6 +1864,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -1801,15 +1907,22 @@ mod tests {
             }
         });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
-            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+            });
             let answer = if let Some(h) = &on_ask {
                 h("rm -rf /tmp/escalate")
             } else {
                 PromptAnswer::Deny
             };
-            on_event(&RunEvent::ToolFinished { name: "bash".into(), ok: true });
+            on_event(&RunEvent::ToolFinished {
+                name: "bash".into(),
+                ok: true,
+            });
             on_event(&RunEvent::TextDelta("已执行。".into()));
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             let verdict = match answer {
                 PromptAnswer::AllowOnce => "答：AllowOnce",
                 PromptAnswer::AlwaysAllow => "答：AlwaysAllow",
@@ -1833,6 +1946,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -1845,15 +1959,11 @@ mod tests {
     fn runs_and_cancel_echo_state() {
         let mut backend = MockBackend::new(
             text_keys("/runs")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/cancel"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1883,6 +1993,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("运行中 0 · 排队 0"), "队列可见性");
@@ -1896,18 +2007,13 @@ mod tests {
         let export_path = dir.path().join("out.jsonl");
         let mut backend = MockBackend::new(
             text_keys("/tree")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys(&format!("/export {}", export_path.display())))
-                
                 .chain([Key::Enter])
                 .chain(text_keys(&format!("/import {}", export_path.display())))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1943,6 +2049,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // 导出文件存在且含源内容。
@@ -1998,11 +2105,75 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
             !invoked.load(std::sync::atomic::Ordering::SeqCst),
             "/quit 不得触发 run"
         );
+    }
+
+    /// #107-T5：/skills 台账——discover 同源平铺（层×id×描述首行）+ 计数。
+    #[test]
+    fn t5_skills_ledger_rows() {
+        let empty = skills_ledger(&soxbot_core::prompt::SkillLibrary::discover(
+            &soxbot_core::prompt::SkillRoots::default(),
+        ));
+        assert!(empty.contains("共 0 个"));
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-t5-ledger-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let skill_dir = dir.join("deploy");
+        std::fs::create_dir_all(&skill_dir).expect("建技能目录");
+        std::fs::write(skill_dir.join("SKILL.md"), "发布说明怎么写\n").expect("写 SKILL.md");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: vec![dir.clone()],
+        };
+        let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
+        let ledger = skills_ledger(&lib);
+        assert!(ledger.contains("共 1 个"), "{ledger}");
+        assert!(ledger.contains("extra/deploy"), "{ledger}");
+        assert!(ledger.contains("发布说明怎么写"), "{ledger}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #107-T6 TC-D2-8：/login //logout——MemoryKeychain 往返+F4 拒+NotFound 诚实+C-1 终局回显。
+    #[test]
+    fn t6_login_logout_memory_keychain() {
+        use soxbot_core::provider::keychain::SERVICE_DEFAULT;
+        use soxbot_core::provider::keychain::{CredentialStore, MemoryKeychain};
+        let kc = MemoryKeychain::new();
+        // 缺 key 拒。
+        assert!(login_to(&kc, "acct", "").starts_with("✘"));
+        // F4 拒（空格/中文/超长）。
+        assert!(login_to(&kc, "bad account", "k").contains("F4"));
+        assert!(login_to(&kc, "坏账户", "k").contains("F4"));
+        assert!(login_to(&kc, &"a".repeat(129), "k").contains("F4"));
+        // 往返 + C-1 终局回显。
+        let echo = login_to(&kc, "acct", "sec");
+        assert!(echo.contains("C-1"), "{echo}");
+        assert_eq!(
+            kc.get(SERVICE_DEFAULT, "acct").expect("get").as_deref(),
+            Some("sec")
+        );
+        // set 覆写（更新语义）。
+        login_to(&kc, "acct", "sec2");
+        assert_eq!(
+            kc.get(SERVICE_DEFAULT, "acct").expect("get").as_deref(),
+            Some("sec2")
+        );
+        // delete 往返 + NotFound 诚实。
+        assert!(logout_from(&kc, "acct").contains("已删除"));
+        assert!(logout_from(&kc, "acct").contains("无 keychain 条目"));
+        // logout 侧 F4 拒。
+        assert!(logout_from(&kc, "bad account").contains("F4"));
     }
 }

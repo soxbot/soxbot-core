@@ -663,6 +663,7 @@ mod tests {
         let roots = crate::prompt::skills::SkillRoots {
             user: None,
             workspace: Some(ws_root),
+            extra: Vec::new(),
         };
         let mut lib = crate::prompt::skills::SkillLibrary::discover(&roots);
         assert_eq!(lib.count(), 1);

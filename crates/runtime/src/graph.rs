@@ -515,11 +515,21 @@ mod tests {
     fn graph_error_display_matrix() {
         let e = GraphError::EmptyNodeId.to_string();
         assert!(e.contains("空节点 id"), "{e}");
-        let e = GraphError::DuplicateNode { node_id: "a".into() }.to_string();
+        let e = GraphError::DuplicateNode {
+            node_id: "a".into(),
+        }
+        .to_string();
         assert!(e.contains("重复 node_id") && e.contains("\"a\""), "{e}");
-        let e = GraphError::SelfReference { node_id: "a".into() }.to_string();
+        let e = GraphError::SelfReference {
+            node_id: "a".into(),
+        }
+        .to_string();
         assert!(e.contains("自引用") && e.contains("\"a\""), "{e}");
-        let e = GraphError::DanglingEdge { from: "a".into(), to: "z".into() }.to_string();
+        let e = GraphError::DanglingEdge {
+            from: "a".into(),
+            to: "z".into(),
+        }
+        .to_string();
         assert!(e.contains("悬空 edge") && e.contains("\"z\""), "{e}");
         let e = GraphError::DanglingAdjacency {
             node_id: "a".into(),
@@ -528,9 +538,15 @@ mod tests {
         }
         .to_string();
         assert!(e.contains("child_ids") && e.contains("不存在的节点"), "{e}");
-        let e = GraphError::ChildListMismatch { node_id: "a".into() }.to_string();
+        let e = GraphError::ChildListMismatch {
+            node_id: "a".into(),
+        }
+        .to_string();
         assert!(e.contains("三方不一致"), "{e}");
-        let e = GraphError::Cycle { node_ids: vec!["a".into(), "b".into()] }.to_string();
+        let e = GraphError::Cycle {
+            node_ids: vec!["a".into(), "b".into()],
+        }
+        .to_string();
         assert!(e.contains("环含节点") && e.contains("a"), "{e}");
     }
 

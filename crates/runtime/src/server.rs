@@ -737,14 +737,7 @@ mod tests {
         let cancel = Arc::new(CancelRegistry::new());
         let bus = Arc::new(EventBus::new());
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let srv = tokio::spawn(serve_until(
-            sock.clone(),
-            identity,
-            gate,
-            cancel,
-            bus,
-            rx,
-        ));
+        let srv = tokio::spawn(serve_until(sock.clone(), identity, gate, cancel, bus, rx));
         // accept 路径活性：连接 + 握手 ⇒ HandshakeAck（current-thread 下 spawn 尚未调度
         // ⇒ socket 可能未绑；有界重连环消除竞态）。
         let mut c = None;
@@ -761,10 +754,13 @@ mod tests {
             .expect("写握手帧");
         let mut decoder = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        let ack = tokio::time::timeout(Duration::from_secs(2), read_one(&mut c, &mut decoder, &mut buf))
-            .await
-            .expect("握手回执超时")
-            .expect("握手回执");
+        let ack = tokio::time::timeout(
+            Duration::from_secs(2),
+            read_one(&mut c, &mut decoder, &mut buf),
+        )
+        .await
+        .expect("握手回执超时")
+        .expect("握手回执");
         assert!(
             matches!(ack.body, Some(envelope::Body::HandshakeAck(_))),
             "应有 HandshakeAck，得到 {:?}",

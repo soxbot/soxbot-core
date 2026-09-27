@@ -49,13 +49,19 @@ pub trait CredentialStore: Send + Sync {
 /// 默认 service 名（models.json `$NAME` 回退查找用；C-1 同名解析）。
 pub const SERVICE_DEFAULT: &str = "soxbot";
 
-/// F4 值域白名单：`[A-Za-z0-9._-]{1,128}`（同 artifact 段值口径）。
-fn check_value_domain(kind: &str, part: &str) -> Result<(), KeychainError> {
-    let ok = !part.is_empty()
+/// F4 值域预检（#107-T6 斜杠凭据面：set/delete 前置回显；store 侧仍复验——双保险）。
+#[must_use]
+pub fn valid_credential_part(part: &str) -> bool {
+    !part.is_empty()
         && part.len() <= 128
         && part
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// F4 值域白名单：`[A-Za-z0-9._-]{1,128}`（同 artifact 段值口径）。
+fn check_value_domain(kind: &str, part: &str) -> Result<(), KeychainError> {
+    let ok = valid_credential_part(part);
     if ok {
         Ok(())
     } else {

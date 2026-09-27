@@ -17,8 +17,10 @@ pub enum RuntimeSub {
 /// 解析结果（T9 面；执行循环属 T12/T10）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// `--init`：生成配置（幂等）。
-    Init,
+    /// `--init [--force] [--from-pi]`：生成/覆写/迁移配置（幂等基线不变）。
+    Init { force: bool, from_pi: bool },
+    /// `doctor [--export]`：环境自检 + 诊断包（#107-T4）。
+    Doctor { export: bool },
     /// `--print-config-schema`：导出 config.json 全量 schema（#101-T4 AC-3）。
     PrintConfigSchema,
     /// `-p "<goal>"` [-a] [--no-approve] [--approval-policy <v>] [--role <name>]：非交互执行。
@@ -26,13 +28,53 @@ pub enum Command {
         goal: String,
         policy: ApprovalPolicy,
         role: Option<String>,
+        /// 技能面旗（#107-T5）。
+        skills: SkillFlags,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
-    /// 默认（无参）或 `--role <name>`：启动 TUI（自动拉起 Runtime）。
-    Tui { role: Option<String> },
+    /// `config <get|set|list|path|edit>`（#107-T1；操作逻辑居 runtime::config_ops——cli 零新依赖）。
+    Config(ConfigAction),
+    /// `install <source>`（#107-T2/T3；三源执行居 runtime::installer）。
+    Install { source: String },
+    /// `update <--all|--skills|--models|--self>`（#107-T3）。
+    Update { target: UpdateTarget },
+    /// 默认（无参）/ `--role <name>` / `--no-skills` / `--skill <path>`：启动 TUI。
+    Tui {
+        role: Option<String>,
+        /// 技能面旗（#107-T5）。
+        skills: SkillFlags,
+    },
     /// `--version` / `-V`。
     Version,
+}
+
+/// `config` 子命令动作（#107-T1 S4 定稿：get/set/list/path/edit）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigAction {
+    /// 读取点路径叶值（JSON 形输出；schema 外键 fail-closed）。
+    Get(String),
+    /// 写入点路径（JSON 字面量优先，失败按字面字符串）；先复验后原子落盘。
+    Set(String, String),
+    /// 全量键值平铺 + 警告段。
+    List,
+    /// 打印 config.json 绝对路径。
+    Path,
+    /// `$EDITOR` 编辑后复验（未设 EDITOR 诚实拒）。
+    Edit,
+}
+
+/// `update` 目标（#107-T3：--all|--skills|--models|--self；缺目标 fail-closed）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateTarget {
+    /// 全部：skills 重拉 + models 回显 + self 回显。
+    All,
+    /// 按 registry 重拉已安装技能。
+    Skills,
+    /// models.json 诚实回显（不覆写）。
+    Models,
+    /// self：版本 + 升级指引，零下载零执行。
+    SelfUp,
 }
 
 /// 解析错误（可操作文案由 Display 给出）。
@@ -81,6 +123,55 @@ impl std::fmt::Display for ArgsError {
 }
 
 /// 解析参数（裁定 #2；第一个主 token 决定模式）。
+/// 技能面旗（#107-T5 S4：`--skill <path>` 可重复=附加根；`--no-skills`=禁用发现）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillFlags {
+    /// `--no-skills`：SkillRoots 全空（发现禁用）。
+    pub no_skills: bool,
+    /// 附加根清单（追加于 user/workspace 之后）。
+    pub extra: Vec<String>,
+}
+
+/// TUI 入口旗解析（#107-T5）：首 token 已定为 TUI 面；旗可任意组合，未知旗一律拒
+/// （行为收紧登记：旧版 `--role` 后的未知旗被静默吞）。
+fn parse_tui_flags(
+    first: &str,
+    it: &mut std::iter::Peekable<std::slice::Iter<'_, String>>,
+) -> Result<(Option<String>, SkillFlags), ArgsError> {
+    let mut role: Option<String> = None;
+    let mut flags = SkillFlags::default();
+    let mut tokens: Vec<String> = vec![first.to_string()];
+    tokens.extend(it.cloned());
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = tokens[i].clone();
+        match t.as_str() {
+            "--role" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag("--role 缺值".into()));
+                };
+                role = Some(v.clone());
+            }
+            s if s.starts_with("--role=") => role = Some(s["--role=".len()..].to_string()),
+            "--no-skills" => flags.no_skills = true,
+            "--skill" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag("--skill 缺值".into()));
+                };
+                flags.extra.push(v.clone());
+            }
+            s if s.starts_with("--skill=") => {
+                flags.extra.push(s["--skill=".len()..].to_string());
+            }
+            other => return Err(ArgsError::UnknownFlag(other.to_string())),
+        }
+        i += 1;
+    }
+    Ok((role, flags))
+}
+
 pub fn parse_args<I>(args: I) -> Result<Command, ArgsError>
 where
     I: IntoIterator,
@@ -89,29 +180,42 @@ where
     let argv: Vec<String> = args.into_iter().map(|a| a.as_ref().to_string()).collect();
     let mut it = argv.iter().peekable();
     let Some(first) = it.next() else {
-        return Ok(Command::Tui { role: None }); // 无参 = 默认 TUI
+        return Ok(Command::Tui {
+            role: None,
+            skills: SkillFlags::default(),
+        }); // 无参 = 默认 TUI
     };
-    // --role 进 TUI（`soxbot --role <name>`；TUI 面角色在斜杠 /role 运行时切换）。
-    if first == "--role" {
-        let Some(v) = it.next() else {
-            return Err(ArgsError::UnknownFlag("--role 缺值".into()));
-        };
-        return Ok(Command::Tui {
-            role: Some(v.to_string()),
-        });
-    }
-    if let Some(v) = first.strip_prefix("--role=") {
-        return Ok(Command::Tui {
-            role: Some(v.to_string()),
-        });
+    // TUI 入口旗（#107-T5）：--role / --no-skills / --skill 可任意组合进 TUI。
+    if matches!(first.as_str(), "--role" | "--no-skills" | "--skill")
+        || first.starts_with("--role=")
+        || first.starts_with("--skill=")
+    {
+        let (role, skills) = parse_tui_flags(first, &mut it)?;
+        return Ok(Command::Tui { role, skills });
     }
     match first.as_str() {
         "--version" | "-V" => Ok(Command::Version),
         "--init" => {
-            if let Some(extra) = it.next() {
-                return Err(ArgsError::UnknownFlag(extra.clone()));
+            let mut force = false;
+            let mut from_pi = false;
+            for extra in it.by_ref() {
+                match extra.as_str() {
+                    "--force" => force = true,
+                    "--from-pi" => from_pi = true,
+                    other => return Err(ArgsError::UnknownFlag(other.to_string())),
+                }
             }
-            Ok(Command::Init)
+            Ok(Command::Init { force, from_pi })
+        }
+        "doctor" => {
+            let mut export = false;
+            for extra in it.by_ref() {
+                match extra.as_str() {
+                    "--export" => export = true,
+                    other => return Err(ArgsError::UnknownFlag(other.to_string())),
+                }
+            }
+            Ok(Command::Doctor { export })
         }
         "--print-config-schema" => {
             if let Some(extra) = it.next() {
@@ -128,10 +232,18 @@ where
             // 同旗标重复给值 ⇒ 取先出现者 + 告警（S3 决策 A 的「同级」语义）。
             let mut explicit: Option<ApprovalPolicy> = None;
             let mut role: Option<String> = None;
+            let mut skills = SkillFlags::default();
             while let Some(rest) = it.next() {
                 match rest.as_str() {
                     "-a" => auto_approve = true,
                     "--no-approve" => no_approve = true,
+                    "--no-skills" => skills.no_skills = true,
+                    "--skill" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag("--skill 缺值".into()));
+                        };
+                        skills.extra.push(v.clone());
+                    }
                     "--role" => {
                         let Some(v) = it.next() else {
                             return Err(ArgsError::UnknownFlag("--role 缺值".into()));
@@ -190,6 +302,7 @@ where
                 goal: goal.clone(),
                 policy: ApprovalPolicy::from_mode(mode),
                 role,
+                skills,
             })
         }
         "runtime" => {
@@ -209,6 +322,77 @@ where
             }
             Ok(Command::Runtime(sub))
         }
+        "install" => {
+            let Some(source) = it.next() else {
+                return Err(ArgsError::UnknownFlag(
+                    "install 需要源（path:|git:|npm:）".into(),
+                ));
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Install {
+                source: source.clone(),
+            })
+        }
+        "update" => {
+            let Some(flag) = it.next() else {
+                return Err(ArgsError::UnknownFlag(
+                    "update 需要目标：--all|--skills|--models|--self".into(),
+                ));
+            };
+            let target = match flag.as_str() {
+                "--all" => UpdateTarget::All,
+                "--skills" => UpdateTarget::Skills,
+                "--models" => UpdateTarget::Models,
+                "--self" => UpdateTarget::SelfUp,
+                other => {
+                    return Err(ArgsError::UnknownFlag(format!(
+                        "update 目标未知：{other}（可用 --all|--skills|--models|--self）"
+                    )));
+                }
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Update { target })
+        }
+        "config" => {
+            let Some(sub) = it.next() else {
+                return Err(ArgsError::UnknownFlag(
+                    "config 需要子命令：get|set|list|path|edit".into(),
+                ));
+            };
+            let action = match sub.as_str() {
+                "get" => {
+                    let Some(key) = it.next() else {
+                        return Err(ArgsError::UnknownFlag("config get 需要键名".into()));
+                    };
+                    ConfigAction::Get(key.clone())
+                }
+                "set" => {
+                    let Some(key) = it.next() else {
+                        return Err(ArgsError::UnknownFlag("config set 需要键名".into()));
+                    };
+                    let Some(value) = it.next() else {
+                        return Err(ArgsError::UnknownFlag("config set 需要值".into()));
+                    };
+                    ConfigAction::Set(key.clone(), value.clone())
+                }
+                "list" => ConfigAction::List,
+                "path" => ConfigAction::Path,
+                "edit" => ConfigAction::Edit,
+                other => {
+                    return Err(ArgsError::UnknownFlag(format!(
+                        "config 子命令未知：{other}（可用 get|set|list|path|edit）"
+                    )));
+                }
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Config(action))
+        }
         other => Err(ArgsError::UnknownFlag(other.to_string())),
     }
 }
@@ -223,7 +407,13 @@ mod tests {
         use soxbot_runtime::ApprovalPolicy;
         assert_eq!(parse_args(["--version"]), Ok(Command::Version));
         assert_eq!(parse_args(["-V"]), Ok(Command::Version));
-        assert_eq!(parse_args(["--init"]), Ok(Command::Init));
+        assert_eq!(
+            parse_args(["--init"]),
+            Ok(Command::Init {
+                force: false,
+                from_pi: false,
+            })
+        );
         assert_eq!(
             parse_args(["--init", "多余"]),
             Err(ArgsError::UnknownFlag("多余".into()))
@@ -243,6 +433,7 @@ mod tests {
                 goal: "目标".into(),
                 policy: ApprovalPolicy::Auto,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         assert_eq!(
@@ -251,6 +442,7 @@ mod tests {
                 goal: "目标".into(),
                 policy: ApprovalPolicy::Deny,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         assert_eq!(
@@ -258,8 +450,209 @@ mod tests {
             Err(ArgsError::MissingPolicyValue)
         );
         assert_eq!(
+            parse_args(["--init", "--force"]),
+            Ok(Command::Init {
+                force: true,
+                from_pi: false,
+            })
+        );
+        assert_eq!(
+            parse_args(["--init", "--from-pi"]),
+            Ok(Command::Init {
+                force: false,
+                from_pi: true,
+            })
+        );
+        assert_eq!(
+            parse_args(["--init", "--force", "--from-pi"]),
+            Ok(Command::Init {
+                force: true,
+                from_pi: true,
+            })
+        );
+        assert_eq!(
+            parse_args(["doctor"]),
+            Ok(Command::Doctor { export: false })
+        );
+        assert_eq!(
+            parse_args(["doctor", "--export"]),
+            Ok(Command::Doctor { export: true })
+        );
+        assert_eq!(
             parse_args(["--wat"]),
             Err(ArgsError::UnknownFlag("--wat".into()))
+        );
+    }
+
+    /// #107-T5 TC-D2-7：TUI 技能旗面——可重复附加根/禁用发现/等号形/缺值拒/收紧登记。
+    #[test]
+    fn tui_skill_flags_matrix() {
+        assert_eq!(
+            parse_args(["--skill", "a", "--skill", "b"]),
+            Ok(Command::Tui {
+                role: None,
+                skills: SkillFlags {
+                    no_skills: false,
+                    extra: vec!["a".into(), "b".into()],
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(["--skill=dir"]),
+            Ok(Command::Tui {
+                role: None,
+                skills: SkillFlags {
+                    no_skills: false,
+                    extra: vec!["dir".into()],
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(["--no-skills", "--role", "r"]),
+            Ok(Command::Tui {
+                role: Some("r".into()),
+                skills: SkillFlags {
+                    no_skills: true,
+                    extra: vec![],
+                },
+            })
+        );
+        assert_eq!(
+            parse_args(["--skill"]),
+            Err(ArgsError::UnknownFlag("--skill 缺值".into()))
+        );
+        // 行为收紧（登记 #107）：TUI 旗循环内未知旗一律拒（旧版静默吞）。
+        assert_eq!(
+            parse_args(["--role", "r", "--wat"]),
+            Err(ArgsError::UnknownFlag("--wat".into()))
+        );
+        assert_eq!(
+            parse_args(["-p", "目标", "--skill", "d", "--no-skills"]),
+            Ok(Command::RunPrint {
+                goal: "目标".into(),
+                policy: ApprovalPolicy::Deny,
+                role: None,
+                skills: SkillFlags {
+                    no_skills: true,
+                    extra: vec!["d".into()],
+                },
+            })
+        );
+    }
+
+    /// #107-T1：config 子命令解析面——五动作 + 负例（缺子命令/未知/缺键/缺值/多余参）。
+    #[test]
+    fn config_action_parse_matrix() {
+        assert_eq!(
+            parse_args(["config", "get", "defaultModel"]),
+            Ok(Command::Config(ConfigAction::Get("defaultModel".into())))
+        );
+        assert_eq!(
+            parse_args(["config", "set", "defaultModel", "gpt-x"]),
+            Ok(Command::Config(ConfigAction::Set(
+                "defaultModel".into(),
+                "gpt-x".into()
+            )))
+        );
+        assert_eq!(
+            parse_args(["config", "list"]),
+            Ok(Command::Config(ConfigAction::List))
+        );
+        assert_eq!(
+            parse_args(["config", "path"]),
+            Ok(Command::Config(ConfigAction::Path))
+        );
+        assert_eq!(
+            parse_args(["config", "edit"]),
+            Ok(Command::Config(ConfigAction::Edit))
+        );
+        assert!(
+            parse_args(["config"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要子命令")
+        );
+        assert!(
+            parse_args(["config", "wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("子命令未知")
+        );
+        assert!(
+            parse_args(["config", "get"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要键名")
+        );
+        assert!(
+            parse_args(["config", "set", "k"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要值")
+        );
+        assert!(
+            parse_args(["config", "list", "多余"])
+                .unwrap_err()
+                .to_string()
+                .contains("多余")
+        );
+    }
+
+    /// #107-T2：install 源解析面——path 源 + 缺源/多余参负例（git/npm 值域在 installer 测）。
+    #[test]
+    fn install_source_parse_matrix() {
+        assert_eq!(
+            parse_args(["install", "path:/tmp/sk"]),
+            Ok(Command::Install {
+                source: "path:/tmp/sk".into()
+            })
+        );
+        assert!(
+            parse_args(["install"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要源")
+        );
+        assert!(
+            parse_args(["install", "path:/x", "多余"])
+                .unwrap_err()
+                .to_string()
+                .contains("多余")
+        );
+    }
+
+    /// #107-T3：update 目标解析——四 flag + 缺目标/未知/多余参负例。
+    #[test]
+    fn update_target_parse_matrix() {
+        assert_eq!(
+            parse_args(["update", "--skills"]),
+            Ok(Command::Update {
+                target: UpdateTarget::Skills
+            })
+        );
+        assert_eq!(
+            parse_args(["update", "--all"]),
+            Ok(Command::Update {
+                target: UpdateTarget::All
+            })
+        );
+        assert!(
+            parse_args(["update"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要目标")
+        );
+        assert!(
+            parse_args(["update", "--wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("目标未知")
+        );
+        assert!(
+            parse_args(["update", "--self", "多余"])
+                .unwrap_err()
+                .to_string()
+                .contains("多余")
         );
     }
 
@@ -268,11 +661,17 @@ mod tests {
     fn role_flag_parse_matrix() {
         assert_eq!(
             parse_args(["--role", "architect"]),
-            Ok(Command::Tui { role: Some("architect".into()) })
+            Ok(Command::Tui {
+                role: Some("architect".into()),
+                skills: SkillFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["--role=architect"]),
-            Ok(Command::Tui { role: Some("architect".into()) })
+            Ok(Command::Tui {
+                role: Some("architect".into()),
+                skills: SkillFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["--role"]),
@@ -284,6 +683,7 @@ mod tests {
                 goal: "目标".into(),
                 policy: ApprovalPolicy::Deny,
                 role: Some("architect".into()),
+                skills: SkillFlags::default(),
             })
         );
     }
@@ -297,6 +697,7 @@ mod tests {
                 goal: "目标".into(),
                 policy: ApprovalPolicy::Deny,
                 role: Some("a".into()),
+                skills: SkillFlags::default(),
             })
         );
         assert_eq!(
@@ -305,6 +706,7 @@ mod tests {
                 goal: "目标".into(),
                 policy: ApprovalPolicy::Deny,
                 role: Some("a".into()),
+                skills: SkillFlags::default(),
             })
         );
     }
@@ -312,13 +714,20 @@ mod tests {
     /// 全矩阵：主路径（裁定 #2）。
     #[test]
     fn primary_paths_parse() {
-        assert_eq!(parse_args(["--init"]), Ok(Command::Init));
+        assert_eq!(
+            parse_args(["--init"]),
+            Ok(Command::Init {
+                force: false,
+                from_pi: false,
+            })
+        );
         assert_eq!(
             parse_args(["-p", "修复登录 bug"]),
             Ok(Command::RunPrint {
                 goal: "修复登录 bug".into(),
                 policy: ApprovalPolicy::Deny,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         assert_eq!(
@@ -327,6 +736,7 @@ mod tests {
                 goal: "跑测试".into(),
                 policy: ApprovalPolicy::Auto,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         assert_eq!(
@@ -335,6 +745,7 @@ mod tests {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::Deny,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         assert_eq!(
@@ -343,6 +754,7 @@ mod tests {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::DenyReadonly,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         assert_eq!(
@@ -351,6 +763,7 @@ mod tests {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::Auto,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         // 显式策略级联覆盖 -a（决策 A）。
@@ -360,6 +773,7 @@ mod tests {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::Deny,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         assert!(matches!(
@@ -372,45 +786,71 @@ mod tests {
         ));
         // 重复给值：取先出现者（警告走 stderr，结果取 auto）。
         assert_eq!(
-            parse_args(["-p", "任务", "--approval-policy", "auto", "--approval-policy", "deny"]),
+            parse_args([
+                "-p",
+                "任务",
+                "--approval-policy",
+                "auto",
+                "--approval-policy",
+                "deny"
+            ]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::Auto,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
-        assert!(parse_args(["-p"])
-            .unwrap_err()
-            .to_string()
-            .contains("需要一个目标"));
-        assert!(parse_args(["runtime"])
-            .unwrap_err()
-            .to_string()
-            .contains("runtime 需要子命令"));
-        assert!(parse_args(["runtime", "wat"])
-            .unwrap_err()
-            .to_string()
-            .contains("未知 runtime 子命令"));
-        assert!(parse_args(["-p", "x", "--wat"])
-            .unwrap_err()
-            .to_string()
-            .contains("未知参数"));
-        assert!(parse_args(["-p", "x", "--approval-policy"])
-            .unwrap_err()
-            .to_string()
-            .contains("缺值"));
-        assert!(parse_args(["-p", "x", "--approval-policy=oops"])
-            .unwrap_err()
-            .to_string()
-            .contains("值非法"));
+        assert!(
+            parse_args(["-p"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要一个目标")
+        );
+        assert!(
+            parse_args(["runtime"])
+                .unwrap_err()
+                .to_string()
+                .contains("runtime 需要子命令")
+        );
+        assert!(
+            parse_args(["runtime", "wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("未知 runtime 子命令")
+        );
+        assert!(
+            parse_args(["-p", "x", "--wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("未知参数")
+        );
+        assert!(
+            parse_args(["-p", "x", "--approval-policy"])
+                .unwrap_err()
+                .to_string()
+                .contains("缺值")
+        );
+        assert!(
+            parse_args(["-p", "x", "--approval-policy=oops"])
+                .unwrap_err()
+                .to_string()
+                .contains("值非法")
+        );
         // = 形式重复：取先出现者（警告走 stderr）。
         assert_eq!(
-            parse_args(["-p", "任务", "--approval-policy=auto", "--approval-policy=deny"]),
+            parse_args([
+                "-p",
+                "任务",
+                "--approval-policy=auto",
+                "--approval-policy=deny"
+            ]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::Auto,
                 role: None,
+                skills: SkillFlags::default(),
             })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
@@ -433,7 +873,10 @@ mod tests {
         );
         assert_eq!(
             parse_args(Vec::<String>::new()),
-            Ok(Command::Tui { role: None }),
+            Ok(Command::Tui {
+                role: None,
+                skills: SkillFlags::default(),
+            }),
             "无参 = 默认 TUI"
         );
         assert_eq!(parse_args(["--version"]), Ok(Command::Version));

@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use crate::graph::RunGraph;
 use soxbot_core::agent::contract::format_contract;
 use soxbot_core::agent::{AgentLoop, RunOutcome};
-use soxbot_core::prompt::base_prompt;
+use soxbot_core::prompt::{SkillLibrary, SkillRoots, base_prompt, skills_segment_content};
 use soxbot_core::provider::client::{AnthropicMessages, ChatTransport, OpenAiCompletions};
 use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
 use soxbot_core::tools::approval::ApprovalStack;
@@ -207,6 +207,8 @@ pub fn run_once(
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     role_prompt: Option<&str>,
+    // 技能根（#107-T5：构造受旗治理；发现非空 ⇒ -p 系统提示追加技能段）。
+    skills: &SkillRoots,
 ) -> Result<RunOnceOutcome, String> {
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
@@ -245,7 +247,13 @@ pub fn run_once(
         Ok(s) => s,
         Err(e) => return Ok(failure_contract(&format!("会话索引打开失败：{e}"))),
     };
-    let title: String = goal.lines().next().unwrap_or(goal).chars().take(40).collect();
+    let title: String = goal
+        .lines()
+        .next()
+        .unwrap_or(goal)
+        .chars()
+        .take(40)
+        .collect();
     let meta = match store.create_session(&title) {
         Ok(m) => m,
         Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
@@ -272,6 +280,7 @@ pub fn run_once(
         &mut on_event_journal,
         on_ask,
         role_prompt,
+        skills,
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -280,9 +289,11 @@ pub fn run_once(
         }
     }
     // 助手侧落盘：交付契约即最终产物（含 ①②③）——store 级（DB 计数同步）。
-    if let Err(e) =
-        store.append_message(&meta.id, soxbot_core::session::model::Role::Assistant, &outcome.contract)
-    {
+    if let Err(e) = store.append_message(
+        &meta.id,
+        soxbot_core::session::model::Role::Assistant,
+        &outcome.contract,
+    ) {
         eprintln!("⚠ journal：助手契约落盘失败（会话 {}）——{e}", meta.id);
     }
     Ok(RunOnceOutcome {
@@ -306,6 +317,8 @@ pub fn run_once_in_session(
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     role_prompt: Option<&str>,
+    // 技能根（#107-T5：同 run_once）。
+    skills: &SkillRoots,
 ) -> Result<RunOnceOutcome, String> {
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
@@ -335,7 +348,9 @@ pub fn run_once_in_session(
             .map_err(|e| format!("会话索引打开失败：{e}"))?,
     );
     // 存在性校验（fail-closed）+ 历史装载。
-    store.get(session_id).map_err(|e| format!("会话打开失败：{e}"))?;
+    store
+        .get(session_id)
+        .map_err(|e| format!("会话打开失败：{e}"))?;
     let history = store
         .load_messages(session_id)
         .map_err(|e| format!("历史装载失败：{e}"))?;
@@ -361,6 +376,7 @@ pub fn run_once_in_session(
         &mut on_event_journal,
         on_ask,
         role_prompt,
+        skills,
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -368,9 +384,11 @@ pub fn run_once_in_session(
             eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {session_id}）——不静默");
         }
     }
-    if let Err(e) =
-        store.append_message(session_id, soxbot_core::session::model::Role::Assistant, &outcome.contract)
-    {
+    if let Err(e) = store.append_message(
+        session_id,
+        soxbot_core::session::model::Role::Assistant,
+        &outcome.contract,
+    ) {
         eprintln!("⚠ journal：助手契约落盘失败（会话 {session_id}）——{e}");
     }
     Ok(RunOnceOutcome {
@@ -388,6 +406,23 @@ pub fn models_path(home_root: &Path) -> std::path::PathBuf {
 /// 注入入口（测试/mock；生产走 [`run_once`]）：调用方提供 SelectedModel 与
 /// transport，workspace 显式传入。
 #[allow(clippy::too_many_arguments)]
+/// 系统提示组装（#107-T5 过渡形；批C assemble 六段整合由此整体替换）：
+/// 基座 + 角色（#106-T6）+ 技能段（#99 层4；发现非空才追加——零技能零变化）。
+fn compose_system_prompt(role: Option<&str>, lib: &SkillLibrary) -> String {
+    let mut s = base_prompt().to_string();
+    if let Some(r) = role {
+        s.push_str("\n\n");
+        s.push_str(r);
+    }
+    let sk = lib.skills();
+    if !sk.is_empty() {
+        s.push_str("\n\n");
+        s.push_str(&skills_segment_content(sk));
+    }
+    s
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn run_once_with_selected(
     config: &Config,
     workspace: &Path,
@@ -401,6 +436,8 @@ pub fn run_once_with_selected(
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     // 角色追加式 system 段（#106-T6；None = 无角色）。
     role_prompt: Option<&str>,
+    // 技能根（#107-T5：构造受旗治理）。
+    skills: &SkillRoots,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
@@ -419,11 +456,9 @@ pub fn run_once_with_selected(
         }),
     };
     let bash_config = BashConfig::default();
-    // #106-T6：角色追加式段（与 /role 同一入口语义）。
-    let prefix = match role_prompt {
-        Some(r) => format!("{}\n\n{}", base_prompt(), r),
-        None => base_prompt(),
-    }; // 先绑定再借用（临时值生命周期）
+    // #106-T6 角色 + #107-T5 技能段：compose 过渡形（批C assemble 六段整合替换点）。
+    let skill_lib = SkillLibrary::discover(skills);
+    let prefix = compose_system_prompt(role_prompt, &skill_lib); // 先绑定再借用（临时值生命周期）
     let mut loop_ = AgentLoop::new(
         &prefix,
         sel,
@@ -693,7 +728,8 @@ fn run_graph_impl(
             &[], // 图节点独立（拓扑驱动，无跨节点历史）
             &mut node_events,
             on_ask.clone(),
-            None, // 图节点角色传播：移交登记（批 C）
+            None,                   // 图节点角色传播：移交登记（批 C）
+            &SkillRoots::default(), // 图面无旗入口（S4 双口范围外；批C assemble 统一）
         );
         let ok = outcome.ok;
         results.insert(id.clone(), outcome.contract);
@@ -811,6 +847,7 @@ mod tests {
             &mut on_event,
             None,
             None,
+            &SkillRoots::default(),
         );
         assert!(!out.ok, "沙箱不可用应产出失败契约");
         assert!(
@@ -844,6 +881,7 @@ mod tests {
             &mut on_event,
             None,
             None, // 角色（#106-T6）
+            &SkillRoots::default(),
         );
         // 死端口 ⇒ 循环失败 ⇒ Err（前置失败契约由调用方兜底）。
         assert!(r.is_err(), "死端口应失败：{:?}", r);
@@ -896,8 +934,7 @@ data: [DONE]\n\n";
             let _ = sock.flush();
         });
         // 临时 HOME：models.json 指向本地 mock（config() 的 mock/m1 与之对齐）。
-        let root =
-            std::env::temp_dir().join(format!("soxbot-106-t0-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("soxbot-106-t0-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("建临时根");
         std::fs::write(
             root.join("models.json"),
@@ -922,12 +959,15 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None, // 角色（#106-T6）
+            &SkillRoots::default(),
         );
         let out = r.expect("mock 全链应成功");
         assert!(out.ok, "mock SSE 应成功：{}", out.contract);
         assert!(!out.session_id.is_empty(), "T0 必须回填 session_id");
         // store 布局=平铺：sessions/<id>.jsonl（journal_path 约定）。
-        let jpath = root.join("sessions").join(format!("{}.jsonl", out.session_id));
+        let jpath = root
+            .join("sessions")
+            .join(format!("{}.jsonl", out.session_id));
         let raw = std::fs::read_to_string(&jpath)
             .unwrap_or_else(|e| panic!("journal 必须落盘 {jpath:?}：{e}"));
         assert!(raw.contains("写一首俳句"), "用户消息在盘：{raw}");
@@ -977,11 +1017,15 @@ data: [DONE]\n\n";
         .expect("写 models.json");
         let paths = RuntimePaths::from_root(&root);
         // 既有会话：预置历史消息。
-        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
-            .expect("开库");
+        let store =
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库");
         let meta = store.create_session("连续性").expect("建会话");
         store
-            .append_message(&meta.id, soxbot_core::session::model::Role::User, "背景：项目用 Rust")
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                "背景：项目用 Rust",
+            )
             .expect("写历史");
         let cfg = config();
         let ws = std::env::temp_dir().join("soxbot-106-t2-ws");
@@ -999,6 +1043,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None, // 角色（#106-T6）
+            &SkillRoots::default(),
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -1060,8 +1105,8 @@ data: [DONE]\n\n";
         std::fs::create_dir_all(&roles_dir).expect("建 roles");
         std::fs::write(roles_dir.join("architect.md"), "你是架构师。").expect("写角色");
         let paths = RuntimePaths::from_root(&root);
-        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
-            .expect("开库");
+        let store =
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库");
         let meta = store.create_session("角色").expect("建会话");
         let cfg = config();
         let ws = std::env::temp_dir().join("soxbot-106-t6-ws");
@@ -1079,6 +1124,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             Some("你是架构师。"), // #106-T6：role_prompt 参=内容（runner 层负责 load_role）
+            &SkillRoots::default(),
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -1119,6 +1165,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            &SkillRoots::default(),
         );
         assert!(
             r.is_err() || !r.expect("有结果").ok,
@@ -1212,6 +1259,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            &SkillRoots::default(),
         );
         assert!(out.ok);
         assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
@@ -1244,6 +1292,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            &SkillRoots::default(),
         );
         assert!(!out.ok);
         assert!(out.contract.contains("① 结论：Run 失败："), "{out:?}");
@@ -1287,6 +1336,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            &SkillRoots::default(),
         );
         assert!(!out.ok);
         assert!(out.contract.contains("Run 已取消"), "{out:?}");
@@ -1740,5 +1790,39 @@ data: [DONE]\n\n";
             NodeAccounting::Succeeded,
             "kept 记账为 Succeeded"
         );
+    }
+
+    /// #107-T5 TC-D2-7：compose 过渡形——基座+角色+技能段（非空才追加）。
+    #[test]
+    fn t5_compose_system_prompt_segments() {
+        use soxbot_core::prompt::{SkillLibrary, SkillRoots};
+        let base = soxbot_core::prompt::base_prompt();
+        // 零技能零角色 = 纯基座（零变化基线）。
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        assert_eq!(compose_system_prompt(None, &lib), base);
+        // 角色。
+        assert_eq!(
+            compose_system_prompt(Some("ROLE段"), &lib),
+            format!("{base}\n\nROLE段")
+        );
+        // 技能（fixture 附加根）。
+        let d = tempfile::tempdir().expect("tmp");
+        let dir = d.path().join("deploy");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("SKILL.md"), "发布说明怎么写\n").expect("SKILL.md");
+        let roots = SkillRoots {
+            user: None,
+            workspace: None,
+            extra: vec![d.path().to_path_buf()],
+        };
+        let lib = SkillLibrary::discover(&roots);
+        let with_skill = compose_system_prompt(None, &lib);
+        assert!(with_skill.starts_with(&base));
+        assert!(with_skill.contains("发布说明怎么写"), "技能段应追加");
+        // 角色+技能叠加序：基座→角色→技能。
+        let both = compose_system_prompt(Some("R"), &lib);
+        let rpos = both.find("R").expect("role");
+        let spos = both.find("发布说明怎么写").expect("skill");
+        assert!(rpos < spos, "角色段应先于技能段");
     }
 }

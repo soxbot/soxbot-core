@@ -38,6 +38,8 @@ pub enum SkillSource {
     User,
     /// 工作区级 `<workspace>/.soxbot/skills/`。
     Workspace,
+    /// 命令行附加根（#107-T5 `--skill <path>`；可重复，扫描于 user/workspace 之后）。
+    Extra,
 }
 
 impl SkillSource {
@@ -47,6 +49,7 @@ impl SkillSource {
         match self {
             SkillSource::User => "user",
             SkillSource::Workspace => "workspace",
+            SkillSource::Extra => "extra",
         }
     }
 }
@@ -78,6 +81,8 @@ pub struct SkillRoots {
     pub user: Option<PathBuf>,
     /// 工作区级根（生产 = `<workspace>/.soxbot/skills`；`None` = 跳过工作区级）。
     pub workspace: Option<PathBuf>,
+    /// 命令行附加根（#107-T5 `--skill <path>`；Default = 空；追加于 user/workspace 之后）。
+    pub extra: Vec<PathBuf>,
 }
 
 impl SkillRoots {
@@ -88,7 +93,15 @@ impl SkillRoots {
         Self {
             user: Some(soxbot_root.join("skills")),
             workspace: Some(workspace.join(SKILLS_DIR_REL)),
+            extra: Vec::new(),
         }
+    }
+
+    /// 追加命令行附加根（#107-T5；链式构造，`--skill <path>` 可重复）。
+    #[must_use]
+    pub fn with_extra(mut self, roots: Vec<PathBuf>) -> Self {
+        self.extra = roots;
+        self
     }
 }
 
@@ -112,6 +125,15 @@ pub fn discover(roots: &SkillRoots) -> Scan {
         && Some(ws) != roots.user.as_deref()
     {
         scan_root(ws, SkillSource::Workspace, &mut scan);
+    }
+    // 附加根（#107-T5）：与 user/workspace 同径 ⇒ 跳过（防同目录双计）。
+    for r in &roots.extra {
+        if Some(r.as_path()) == roots.user.as_deref()
+            || Some(r.as_path()) == roots.workspace.as_deref()
+        {
+            continue;
+        }
+        scan_root(r, SkillSource::Extra, &mut scan);
     }
     scan
 }
@@ -346,6 +368,7 @@ mod tests {
         let roots = SkillRoots {
             user: Some(user_root),
             workspace: Some(ws_root),
+            extra: Vec::new(),
         };
         let scan = discover(&roots);
         assert!(scan.errors.is_empty(), "{:?}", scan.errors);
@@ -374,6 +397,7 @@ mod tests {
         let scan2 = discover(&SkillRoots {
             user: None,
             workspace: Some(ws.path().join(SKILLS_DIR_REL)),
+            extra: Vec::new(),
         });
         assert!(scan2.skills.is_empty());
         assert!(scan2.errors.is_empty());
@@ -388,6 +412,7 @@ mod tests {
         let scan = discover(&SkillRoots {
             user: Some(root.clone()),
             workspace: None,
+            extra: Vec::new(),
         });
         assert!(scan.skills.is_empty());
         assert_eq!(scan.errors.len(), 1);
@@ -412,6 +437,7 @@ mod tests {
         let scan = discover(&SkillRoots {
             user: Some(root.path().to_path_buf()),
             workspace: None,
+            extra: Vec::new(),
         });
         assert_eq!(scan.skills.len(), 1, "好技能不受影响");
         assert_eq!(scan.skills[0].id, "good");
@@ -440,6 +466,7 @@ mod tests {
         let scan = discover(&SkillRoots {
             user: Some(root.path().to_path_buf()),
             workspace: None,
+            extra: Vec::new(),
         });
         assert_eq!(scan.skills.len(), 1, "只收合法技能：{:?}", scan.skills);
         assert_eq!(scan.skills[0].id, "good");
@@ -477,6 +504,7 @@ mod tests {
         let scan = discover(&SkillRoots {
             user: Some(root.clone()),
             workspace: Some(same),
+            extra: Vec::new(),
         });
         assert_eq!(scan.skills.len(), 1, "同径只扫一次：{:?}", scan.skills);
         assert_eq!(scan.skills[0].source, SkillSource::User);
@@ -493,6 +521,7 @@ mod tests {
         let roots = SkillRoots {
             user: Some(root.clone()),
             workspace: None,
+            extra: Vec::new(),
         };
         let mut lib = SkillLibrary::discover(&roots);
         assert_eq!(lib.count(), 3);
@@ -539,6 +568,7 @@ mod tests {
         let roots = SkillRoots {
             user: Some(root.clone()),
             workspace: None,
+            extra: Vec::new(),
         };
         let mut lib = SkillLibrary::discover(&roots);
         assert_eq!(lib.count(), 1);
@@ -576,6 +606,7 @@ mod tests {
         let roots = SkillRoots {
             user: Some(home.path().join("skills")),
             workspace: Some(ws.path().join(SKILLS_DIR_REL)),
+            extra: Vec::new(),
         };
         let mut lib = SkillLibrary::discover(&roots);
         assert_eq!(lib.count(), 2, "同 id 双层并存：{:?}", lib.skills());
@@ -655,6 +686,7 @@ mod tests {
         let scan = discover(&SkillRoots {
             user: Some(root.path().to_path_buf()),
             workspace: None,
+            extra: Vec::new(),
         });
         assert_eq!(
             scan.skills.len(),

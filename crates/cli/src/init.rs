@@ -17,12 +17,16 @@ pub enum InitFileOutcome {
     Created(PathBuf),
     /// 已存在 ⇒ 跳过（不覆盖）。
     Skipped(PathBuf),
+    /// 已存在且 `--force` ⇒ 先存 `.bak` 再覆写模板。
+    Forced(PathBuf),
 }
 
 impl InitFileOutcome {
     pub fn path(&self) -> &Path {
         match self {
-            InitFileOutcome::Created(p) | InitFileOutcome::Skipped(p) => p,
+            InitFileOutcome::Created(p)
+            | InitFileOutcome::Skipped(p)
+            | InitFileOutcome::Forced(p) => p,
         }
     }
 
@@ -30,6 +34,7 @@ impl InitFileOutcome {
         match self {
             InitFileOutcome::Created(_) => "created",
             InitFileOutcome::Skipped(_) => "skipped（已存在，不覆盖）",
+            InitFileOutcome::Forced(_) => "forced（--force 覆写，原文件存 .bak）",
         }
     }
 }
@@ -99,6 +104,14 @@ fn models_json() -> String {
 /// # Errors
 /// 目录创建/写入失败；自校验失败（模板 bug ⇒ 立即暴露）。
 pub fn run_init(paths: &RuntimePaths) -> Result<InitReport, String> {
+    run_init_with(paths, false)
+}
+
+/// init 执行（`--force`：已存在文件先存 `.bak` 再覆写模板——显式告知，不静默）。
+///
+/// # Errors
+/// 目录创建/写盘失败；模板自校验失败。
+pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, String> {
     paths
         .ensure_root()
         .map_err(|e| format!("创建运行时目录失败：{e}"))?;
@@ -114,7 +127,16 @@ pub fn run_init(paths: &RuntimePaths) -> Result<InitReport, String> {
         (paths.root().join("models.json"), models_json()),
     ] {
         if path.exists() {
-            outcomes.push(InitFileOutcome::Skipped(path));
+            if force {
+                let bak = path.with_extension("json.bak");
+                std::fs::copy(&path, &bak)
+                    .map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
+                std::fs::write(&path, content)
+                    .map_err(|e| format!("覆写 {} 失败：{e}", path.display()))?;
+                outcomes.push(InitFileOutcome::Forced(path));
+            } else {
+                outcomes.push(InitFileOutcome::Skipped(path));
+            }
         } else {
             std::fs::write(&path, content)
                 .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
@@ -122,6 +144,53 @@ pub fn run_init(paths: &RuntimePaths) -> Result<InitReport, String> {
         }
     }
     Ok(InitReport { outcomes })
+}
+
+/// `--init --from-pi`：规划层居 `runtime::pi_migrate`（serde_json 只在 runtime——
+/// cli 零新依赖纪律）；本函数持写盘语义（skip/force/`.bak`，与 init 同）。
+/// sessionDir/logDir 由本侧按 paths 注入规划占位。
+///
+/// # Errors
+/// pi 规划失败（缺失/解析/自校验）；写盘失败。
+pub fn migrate_from_pi(
+    paths: &RuntimePaths,
+    pi_home: &Path,
+    force: bool,
+) -> Result<(InitReport, Vec<String>), String> {
+    let plan = soxbot_runtime::pi_migrate::plan_from_pi(pi_home).map_err(|e| e.to_string())?;
+    let session_dir = paths.root().join("sessions").display().to_string();
+    let log_dir = paths.root().join("logs").display().to_string();
+    paths
+        .ensure_root()
+        .map_err(|e| format!("创建运行时目录失败：{e}"))?;
+    let mut outcomes = Vec::new();
+    for (name, content) in plan.files {
+        let content = content
+            .replace("__SESSION_DIR__", &session_dir)
+            .replace("__LOG_DIR__", &log_dir);
+        if name == "config.json" {
+            Config::from_json_validated(&content)
+                .map_err(|e| format!("生成的 config.json 未通过自校验：{e}"))?;
+        }
+        let path = paths.root().join(&name);
+        if path.exists() {
+            if force {
+                let bak = path.with_extension("json.bak");
+                std::fs::copy(&path, &bak)
+                    .map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
+                std::fs::write(&path, content)
+                    .map_err(|e| format!("覆写 {} 失败：{e}", path.display()))?;
+                outcomes.push(InitFileOutcome::Forced(path));
+            } else {
+                outcomes.push(InitFileOutcome::Skipped(path));
+            }
+        } else {
+            std::fs::write(&path, content)
+                .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+            outcomes.push(InitFileOutcome::Created(path));
+        }
+    }
+    Ok((InitReport { outcomes }, plan.warnings))
 }
 
 #[cfg(test)]
@@ -193,5 +262,86 @@ mod tests {
         for o in &report.outcomes {
             assert!(o.path().starts_with(paths.root()), "{}", o.path().display());
         }
+    }
+
+    /// TC-D2-6：--force——.bak 备份 + Forced 结果 + 模板回填。
+    #[test]
+    fn t4_init_force_backup() {
+        let (dir, paths) = tmp_paths();
+        run_init(&paths).expect("首次");
+        let cfg_path = paths.root().join("config.json");
+        std::fs::write(&cfg_path, "{ \"user-edit\": true }").expect("用户改");
+        let report = run_init_with(&paths, true).expect("force");
+        assert!(
+            report
+                .outcomes
+                .iter()
+                .all(|o| matches!(o, InitFileOutcome::Forced(_)))
+        );
+        let bak = cfg_path.with_extension("json.bak");
+        assert!(bak.exists());
+        assert!(
+            std::fs::read_to_string(bak)
+                .expect("bak")
+                .contains("user-edit")
+        );
+        // 回填后仍是合法模板。
+        assert!(
+            Config::from_json_validated(&std::fs::read_to_string(&cfg_path).expect("读")).is_ok()
+        );
+        drop(dir);
+    }
+
+    /// TC-D2-6：--from-pi——pi 形（数组 models/compat/input/\v1 尾）映射 + 不搬密钥 + 警告。
+    #[test]
+    fn t4_migrate_from_pi_fixture() {
+        let (dir, paths) = tmp_paths();
+        let pi = dir.path().join("pi-home");
+        std::fs::create_dir_all(&pi).expect("建 pi home");
+        std::fs::write(
+            pi.join("settings.json"),
+            r#"{"defaultProvider":"pi-p","defaultModel":"m1","defaultThinkingLevel":"low"}"#,
+        )
+        .expect("写 settings");
+        std::fs::write(
+            pi.join("models.json"),
+            r#"{"providers":{"pi-p":{"baseUrl":"https://gw.example/v1","api":"openai-completions","compat":{"x":true},"apiKey":"$PI_VAR","models":[{"id":"m1","name":"M One","contextWindow":10,"maxTokens":2,"reasoning":true,"input":["text"]}]}}}"#,
+        )
+        .expect("写 pi models");
+        let (report, warnings) = migrate_from_pi(&paths, &pi, false).expect("migrate");
+        assert_eq!(report.outcomes.len(), 2);
+        let cfg_s = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            cfg_s.contains("\"pi-p\"") && cfg_s.contains("\"m1\"") && cfg_s.contains("\"low\"")
+        );
+        let models_s = std::fs::read_to_string(paths.root().join("models.json")).expect("读");
+        assert!(models_s.contains("\"https://gw.example\""), "剥 /v1 尾");
+        assert!(!models_s.contains("/v1"));
+        assert!(models_s.contains("\"$PI_VAR\""), "密钥引用透传");
+        assert!(models_s.contains("\"M One\""), "数组→对象按 id");
+        assert!(warnings.iter().any(|w| w.contains("/v1")));
+        assert!(warnings.iter().any(|w| w.contains("compat/input")));
+        drop(dir);
+    }
+
+    /// TC-D2-6：明文 apiKey 跳过（不搬密钥）+ pi 缺失诚实拒。
+    #[test]
+    fn t4_migrate_rejects() {
+        let (dir, paths) = tmp_paths();
+        let pi = dir.path().join("pi-home");
+        std::fs::create_dir_all(&pi).expect("建");
+        std::fs::write(pi.join("settings.json"), "{}").expect("写 settings");
+        std::fs::write(
+            pi.join("models.json"),
+            r#"{"providers":{"bad":{"baseUrl":"https://x","api":"a","apiKey":"sk-literal","models":[]}}}"#,
+        )
+        .expect("写 models");
+        let (_report, warnings) = migrate_from_pi(&paths, &pi, false).expect("migrate 走通");
+        assert!(warnings.iter().any(|w| w.contains("不搬密钥")));
+        let models_s = std::fs::read_to_string(paths.root().join("models.json")).expect("读");
+        assert!(!models_s.contains("sk-literal"));
+        // pi 缺失。
+        assert!(migrate_from_pi(&paths, &dir.path().join("nope"), false).is_err());
+        drop(dir);
     }
 }

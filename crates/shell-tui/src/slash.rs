@@ -35,6 +35,11 @@ pub enum SlashAction {
     Hotkeys,
     Changelog,
     Role,
+    // ── M1c 批 B（#107-T5）──
+    Skills,
+    // ── M1c 批 B（#107-T6）──
+    Login,
+    Logout,
 }
 
 impl SlashAction {
@@ -65,6 +70,9 @@ impl SlashAction {
             SlashAction::Hotkeys => "/hotkeys",
             SlashAction::Changelog => "/changelog",
             SlashAction::Role => "/role",
+            SlashAction::Skills => "/skills",
+            SlashAction::Login => "/login",
+            SlashAction::Logout => "/logout",
         }
     }
 }
@@ -81,7 +89,7 @@ pub enum ParsedInput {
 }
 
 /// 23 命令清单（提示用）。
-pub const COMMANDS: [&str; 24] = [
+pub const COMMANDS: [&str; 27] = [
     "/new",
     "/resume",
     "/model",
@@ -106,6 +114,9 @@ pub const COMMANDS: [&str; 24] = [
     "/hotkeys",
     "/changelog",
     "/role",
+    "/skills",
+    "/login",
+    "/logout",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -145,6 +156,9 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/hotkeys" => SlashAction::Hotkeys,
         "/changelog" => SlashAction::Changelog,
         "/role" => SlashAction::Role,
+        "/skills" => SlashAction::Skills,
+        "/login" => SlashAction::Login,
+        "/logout" => SlashAction::Logout,
         other => {
             return Err(format!(
                 "未知命令：{other}——可用：{}（Esc 取消；输入直接回车为对话）",
@@ -187,6 +201,9 @@ mod tests {
             (SlashAction::Hotkeys, "/hotkeys"),
             (SlashAction::Changelog, "/changelog"),
             (SlashAction::Role, "/role"),
+            (SlashAction::Skills, "/skills"),
+            (SlashAction::Login, "/login"),
+            (SlashAction::Logout, "/logout"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -195,7 +212,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 24);
+        assert_eq!(COMMANDS.len(), 27);
     }
 
     /// 带参命令：raw 余串保留多词（/name 标题 /export 相对路径）。

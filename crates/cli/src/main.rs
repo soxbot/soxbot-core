@@ -6,9 +6,10 @@
 //! Runtime）；`--version` 打印占位值。
 
 use soxbot_cli::{
-    BootstrapAction, Command, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args, run_init,
-    tui_bootstrap, version_line,
+    BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
+    UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
 };
+use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
 use soxbot_shell_tui::backend::Terminal;
@@ -24,11 +25,20 @@ fn main() {
     };
     match command {
         Command::Version => println!("{}", version_line()),
-        Command::Init => cmd_init(),
+        Command::Init { force, from_pi } => cmd_init(force, from_pi),
+        Command::Doctor { export } => cmd_doctor(export),
         Command::PrintConfigSchema => cmd_print_config_schema(),
-        Command::RunPrint { goal, policy, role } => cmd_run_print(&goal, policy, role),
+        Command::RunPrint {
+            goal,
+            policy,
+            role,
+            skills,
+        } => cmd_run_print(&goal, policy, role, skills),
         Command::Runtime(sub) => cmd_runtime(sub),
-        Command::Tui { role } => cmd_tui(role),
+        Command::Config(action) => cmd_config(action),
+        Command::Install { source } => cmd_install(&source),
+        Command::Update { target } => cmd_update(target),
+        Command::Tui { role, skills } => cmd_tui(role, skills),
     }
 }
 
@@ -38,7 +48,7 @@ fn cmd_print_config_schema() {
 }
 
 /// `--init`：幂等生成，逐文件打印结果。
-fn cmd_init() {
+fn cmd_init(force: bool, from_pi: bool) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -46,17 +56,39 @@ fn cmd_init() {
             std::process::exit(1);
         }
     };
-    match run_init(&paths) {
-        Ok(report) => {
-            println!("soxbot init @ {}", paths.root().display());
-            for o in &report.outcomes {
-                println!("  {:<28} {}", o.verb(), o.path().display());
-            }
-            if report.all_skipped() {
-                println!("（全部已存在：幂等跳过，未覆盖任何文件）");
-            }
-            println!("下一步：export SOXBOT_API_KEY=<你的密钥> 后运行 `soxbot`");
+    let print_report = |report: &InitReport| {
+        println!("soxbot init @ {}", paths.root().display());
+        for o in &report.outcomes {
+            println!("  {:<36} {}", o.verb(), o.path().display());
         }
+        if report.all_skipped() {
+            println!("（全部已存在：幂等跳过，未覆盖任何文件）");
+        }
+    };
+    if from_pi {
+        let pi_home = match std::env::var("HOME") {
+            Ok(h) => std::path::PathBuf::from(h).join(".pi/agent"),
+            Err(_) => {
+                eprintln!("soxbot init: HOME 未设置——无法定位 pi 配置（~/.pi/agent）");
+                std::process::exit(1);
+            }
+        };
+        match migrate_from_pi(&paths, &pi_home, force) {
+            Ok((report, warnings)) => {
+                print_report(&report);
+                for w in &warnings {
+                    eprintln!("警告：{w}");
+                }
+            }
+            Err(e) => {
+                eprintln!("soxbot --init --from-pi: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    match run_init_with(&paths, force) {
+        Ok(report) => print_report(&report),
         Err(e) => {
             eprintln!("soxbot init: {e}");
             std::process::exit(1);
@@ -64,9 +96,40 @@ fn cmd_init() {
     }
 }
 
+/// `doctor [--export]`（#107-T4）：只读逐项自检；任一 ✘ ⇒ exit 1（机器可用）。
+fn cmd_doctor(export: bool) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot doctor: {e}");
+            std::process::exit(1);
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| paths.root().to_path_buf());
+    let lines = soxbot_runtime::doctor::run(&paths, &version_line(), &cwd);
+    println!("{}", soxbot_runtime::doctor::render(&lines));
+    if export {
+        match soxbot_runtime::doctor::export(&paths, &version_line(), &cwd) {
+            Ok(dir) => println!("诊断包已落盘：{}", dir.display()),
+            Err(e) => {
+                eprintln!("soxbot doctor: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if lines.iter().any(|l| !l.ok) {
+        std::process::exit(1);
+    }
+}
+
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
-fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Option<String>) {
+fn cmd_run_print(
+    goal: &str,
+    policy: soxbot_runtime::ApprovalPolicy,
+    role: Option<String>,
+    skills: soxbot_cli::SkillFlags,
+) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -86,6 +149,8 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Optio
         }
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
+    let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
         if let soxbot_runtime::run::RunEvent::TextDelta(t) = ev {
@@ -114,6 +179,7 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Optio
         &mut on_event,
         None,
         role_prompt.as_deref(),
+        &skill_roots,
     ) {
         Ok(outcome) => {
             println!("\n{}", outcome.contract);
@@ -125,6 +191,163 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Optio
             std::process::exit(1);
         }
     }
+}
+
+/// `config <sub>`（#107-T1）：操作逻辑居 `runtime::config_ops`（cli 不引 serde_json）。
+fn cmd_config(action: ConfigAction) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot config: {e}");
+            std::process::exit(1);
+        }
+    };
+    match action {
+        ConfigAction::Get(key) => match config_ops::get(&paths, &key) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot config get: {e}");
+                std::process::exit(1);
+            }
+        },
+        ConfigAction::Set(key, value) => match config_ops::set(&paths, &key, &value) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot config set: {e}");
+                std::process::exit(1);
+            }
+        },
+        ConfigAction::List => match config_ops::list(&paths) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot config list: {e}");
+                std::process::exit(1);
+            }
+        },
+        ConfigAction::Path => println!("{}", config_ops::config_path(&paths).display()),
+        ConfigAction::Edit => cmd_config_edit(&paths),
+    }
+}
+
+/// `config edit`：`$EDITOR` 编辑后全量复验（未设 EDITOR 诚实拒——S4 定稿）。
+fn cmd_config_edit(paths: &RuntimePaths) {
+    let editor = std::env::var("EDITOR")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let Some(editor) = editor else {
+        eprintln!(
+            "soxbot config edit: 未设置 EDITOR——请 export EDITOR=<编辑器>，或改用 config set"
+        );
+        std::process::exit(1);
+    };
+    let path = config_ops::config_path(paths);
+    let status = std::process::Command::new(&editor).arg(&path).status();
+    match status {
+        Ok(st) if st.success() => match config_ops::validate_file(paths) {
+            Ok(warnings) => {
+                for w in warnings {
+                    eprintln!("警告：{w}");
+                }
+                println!("config edit：编辑完成，复验通过");
+            }
+            Err(e) => {
+                eprintln!("soxbot config edit: 编辑后复验失败：{e}");
+                std::process::exit(1);
+            }
+        },
+        Ok(st) => {
+            eprintln!(
+                "soxbot config edit: 编辑器 {editor} 非零退出（{}）",
+                st.code().unwrap_or(1)
+            );
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("soxbot config edit: 启动 {editor} 失败：{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `install <source>`（#107-T2/T3）：统一走 `install_from`（path 落位 / git clone / npm pack）。
+fn cmd_install(source: &str) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot install: {e}");
+            std::process::exit(1);
+        }
+    };
+    match soxbot_runtime::installer::install_from(&paths, source, now_secs()) {
+        Ok(rep) => println!(
+            "安装完成：{name} → {dest}（{kind} 源，{files} 个文件；已入 registry）",
+            name = rep.name,
+            dest = rep.dest.display(),
+            kind = rep.kind,
+            files = rep.files
+        ),
+        Err(e) => {
+            eprintln!("soxbot install: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `update <target>`（#107-T3）：skills 重拉 / models 诚实回显 / self 零执行。
+fn cmd_update(target: UpdateTarget) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot update: {e}");
+            std::process::exit(1);
+        }
+    };
+    let self_lines = || {
+        println!("{}", version_line());
+        println!("self 更新属包管理器职责：brew upgrade soxbot / cargo install soxbot-cli");
+        println!("（本命令零下载、零执行——S4 定稿边界）");
+    };
+    match target {
+        UpdateTarget::Skills | UpdateTarget::All => {
+            match soxbot_runtime::installer::update_skills(&paths, now_secs()) {
+                Ok(lines) => {
+                    for l in lines {
+                        println!("{l}");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("soxbot update: {e}");
+                    std::process::exit(1);
+                }
+            }
+            if target == UpdateTarget::All {
+                match soxbot_runtime::installer::models_summary(&paths) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("soxbot update: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                self_lines();
+            }
+        }
+        UpdateTarget::Models => match soxbot_runtime::installer::models_summary(&paths) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot update: {e}");
+                std::process::exit(1);
+            }
+        },
+        UpdateTarget::SelfUp => self_lines(),
+    }
+}
+
+/// 纪元秒（registry installed_at 用；时钟异常回退 0——仅 trace 字段）。
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// `runtime <sub>`：start/status 接 T2 lifecycle；stop/restart/logs → T10。
@@ -192,7 +415,7 @@ fn cmd_runtime(sub: RuntimeSub) {
 }
 
 /// 默认：进入 TUI（TC-AC7-4——自动拉起 Runtime；交互循环真机走查 → T13）。
-fn cmd_tui(role: Option<String>) {
+fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -264,9 +487,8 @@ fn cmd_tui(role: Option<String>) {
     // cwd 显示（~ 缩写）与渠道/模型静态信息。
     let home = std::env::var("HOME").unwrap_or_default();
     let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
-    // #99 T4：初始技能计数（fail-loud 语义在 /reload 报告；此处仅取计数）。
-    let skill_roots =
-        soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref());
+    // #107-T5：技能根旗治理构造（--no-skills 全空；--skill 附加根）；计数/同源同一根。
+    let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     let skill_count = soxbot_core::prompt::discover_skills(&skill_roots)
         .skills
         .len();
@@ -302,6 +524,7 @@ fn cmd_tui(role: Option<String>) {
     let role_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(role));
     let role_r = std::sync::Arc::clone(&role_cell);
+    let skill_roots_r = skill_roots.clone();
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
         std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
             let cur = cell_r.lock().expect("会话 cell").clone();
@@ -322,6 +545,7 @@ fn cmd_tui(role: Option<String>) {
                     on_event,
                     on_ask,
                     role_prompt.as_deref(),
+                    &skill_roots_r,
                 ),
                 None => soxbot_runtime::run::run_once(
                     &config_r,
@@ -333,6 +557,7 @@ fn cmd_tui(role: Option<String>) {
                     on_event,
                     on_ask,
                     role_prompt.as_deref(),
+                    &skill_roots_r,
                 ),
             }?;
             if !out.session_id.is_empty() {
@@ -352,6 +577,7 @@ fn cmd_tui(role: Option<String>) {
         on_ask,
         &ask_rx,
         &ans_tx,
+        skill_roots,
     );
     if let soxbot_cli::tui_session::TuiExit::Error(e) = exit {
         eprintln!("soxbot: {e}");

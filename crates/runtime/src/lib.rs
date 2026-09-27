@@ -8,13 +8,17 @@
 
 pub mod cancel;
 pub mod config;
+pub mod config_ops;
 pub mod dispatch;
+pub mod doctor;
 pub mod error;
 pub mod graph;
+pub mod installer;
 pub mod lifecycle;
 pub mod lock;
 pub mod logging;
 pub mod paths;
+pub mod pi_migrate;
 pub mod queue;
 /// `-p` 单次 Run 组合层（T10）：config→models→沙箱→审批→循环→交付契约。
 pub mod run;
