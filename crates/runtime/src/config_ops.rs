@@ -289,6 +289,28 @@ mod tests {
         assert!(validate_file(&paths).is_ok(), "set 后复验必须通过");
     }
 
+    /// #108-R6 补测：叶下钻缺段 ⇒ 提示可用同级键（sibs 信息面）。
+    #[test]
+    fn t1_config_deep_missing_seg_lists_siblings() {
+        let (_dir, paths) = setup();
+        let e = get(&paths, "logging.nope").expect_err("对象内缺键拒");
+        assert!(format!("{e}").contains("可用键"), "{e}");
+        let e = get(&paths, "logging.level.deep").expect_err("叶下钻拒");
+        assert!(format!("{e}").contains("非对象值"), "{e}");
+    }
+
+    /// #108-R6 补测：未知键告警渲染（get 面附加警告段——F6 容忍不拒启）。
+    #[test]
+    fn t1_config_unknown_key_warns_in_get_output() {
+        let (_dir, paths) = setup();
+        let body = template(paths.root());
+        let with_unknown =
+            body.replace("{\n  \"schema_version\": 1,", "{\n  \"zzUnknown\": 1,\n  \"schema_version\": 1,");
+        std::fs::write(config_path(&paths), with_unknown).expect("写 config");
+        let out = get(&paths, "defaultModel").expect("get 应容忍未知键");
+        assert!(out.contains("警告："), "应渲染警告段：{out}");
+    }
+
     /// TC-D2-1：fail-closed——未知顶层键/空段/叶下钻/缺键，全部拒绝并列可用键。
     #[test]
     fn t1_config_get_unknown_fails_closed() {

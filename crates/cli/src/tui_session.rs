@@ -1115,6 +1115,48 @@ mod tests {
         );
     }
 
+    /// #108-R6 补测：斜杠守卫臂一趟走查（fork/export 无会话·import 拒·logout 用法·cancel 无任务）。
+    #[test]
+    fn slash_guard_arms_walkthrough() {
+        let mut keys: Vec<Key> = Vec::new();
+        for cmd in ["/fork", "/export", "/import /nonexistent-soxbot-import-x", "/logout", "/cancel q9"] {
+            keys.extend(text_keys(cmd));
+            keys.push(Key::Enter);
+        }
+        keys.push(Key::CtrlC);
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("无活动会话"), "fork/export 无会话守卫");
+        assert!(backend.frames_contain("导入拒绝"), "import fail-closed 守卫");
+        assert!(backend.frames_contain("用法：/logout"), "logout 用法守卫");
+        assert!(backend.frames_contain("无运行中任务"), "cancel 无任务守卫");
+    }
+
     /// M1a 未接线命令回显（T5 顺带覆盖 other 臂）。
     #[test]
     fn unknown_slash_command_echoes_hint() {

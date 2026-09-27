@@ -282,6 +282,54 @@ mod tests {
         assert!(lines.iter().any(|l| !l.ok && l.name == "models.json"));
     }
 
+    /// #108-R6 补测：R13 空变量名（`$` 后无变量名）⇒ ✘ 明示。
+    #[test]
+    fn t4_doctor_r13_empty_var_name() {
+        let (_d, paths) = setup();
+        std::fs::write(
+            config_ops::config_path(&paths),
+            template_config(paths.root()),
+        )
+        .expect("写 config");
+        std::fs::write(
+            paths.root().join("models.json"),
+            r#"{"providers":{"p":{"api":"openai-completions","baseUrl":"https://x","apiKey":"$","models":{}}}}"#,
+        )
+        .expect("写 models");
+        let lines = run(&paths, "v", paths.root());
+        let cred = lines.iter().find(|l| l.name.contains("凭据")).expect("凭据行");
+        assert!(!cred.ok, "空变量名必须 ✘：{cred:?}");
+        assert!(cred.detail.contains("变量名为空"), "{cred:?}");
+    }
+
+    /// #108-R6 补测：models.json providers 空/段缺失 ⇒ ✘ 明示。
+    #[test]
+    fn t4_doctor_models_json_providers_empty_or_missing() {
+        let (_d, paths) = setup();
+        std::fs::write(
+            config_ops::config_path(&paths),
+            template_config(paths.root()),
+        )
+        .expect("写 config");
+        std::fs::write(
+            paths.root().join("models.json"),
+            r#"{"providers":{}}"#,
+        )
+        .expect("写空 providers");
+        let lines = run(&paths, "v", paths.root());
+        assert!(
+            lines.iter().any(|l| l.detail.contains("providers 为空")),
+            "{lines:?}"
+        );
+        // 无 providers 键（文件在但段缺）⇒「段缺失或非对象」。
+        std::fs::write(paths.root().join("models.json"), r#"{}"#).expect("写无段 models");
+        let lines = run(&paths, "v", paths.root());
+        assert!(
+            lines.iter().any(|l| l.detail.contains("providers 段缺失")),
+            "{lines:?}"
+        );
+    }
+
     /// TC-D2-5：R13 违规（明文 apiKey）判 ✘。
     #[test]
     fn t4_doctor_r13_violation() {

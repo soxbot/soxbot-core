@@ -989,6 +989,38 @@ mod tests {
         .expect("黄金形状配置")
     }
 
+    /// #108-R6 补测：journal sink 映射臂全走查（ToolFinished/NodeStarted/NodeFinished）。
+    #[test]
+    fn journal_sink_maps_event_arms() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::RoundStarted(1));
+        sink(&RunEvent::ToolStarted {
+            name: "fs_write".into(),
+        });
+        sink(&RunEvent::ToolFinished {
+            name: "fs_write".into(),
+            ok: true,
+        });
+        sink(&RunEvent::NodeStarted {
+            node_id: "n1".into(),
+            done: 0,
+            total: 2,
+        });
+        sink(&RunEvent::NodeFinished {
+            node_id: "n1".into(),
+            ok: true,
+            done: 2,
+            total: 2,
+        });
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "零丢弃");
+    }
+
     /// #99-T2：run_once_with_selected 失败路径——沙箱不可用 ⇒ 失败契约（不失约）。
     #[test]
     fn sandbox_failure_yields_failure_contract() {

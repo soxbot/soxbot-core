@@ -1098,6 +1098,15 @@ mod tests {
 
     /// #108-T3 TC-D3-3/4：--mcp 旗面矩阵——形/可重复/互斥双向/F4 name/缺值缺形。
     #[test]
+    /// #108-R6 补测：--mode 旗面双口错误分支（TUI 面仅收 tui；-p 面未知值拒）。
+    #[test]
+    fn t_r6_mode_face_rejections() {
+        let e = parse_args(["--mode=json"]).expect_err("TUI 面拒非 tui");
+        assert!(matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("仅 -p 面")), "{e:?}");
+        let e = parse_args(["-p", "目标", "--mode", "bogus"]).expect_err("-p 面未知值拒");
+        assert!(matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("未知值")), "{e:?}");
+    }
+
     fn t3_mcp_flags_matrix() {
         use crate::args::parse_args;
         // TUI 入口：--mcp 可重复 + = 形。
