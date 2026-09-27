@@ -573,6 +573,36 @@ mod tests {
         assert!(!cfg.denies("safe.com"), "放行");
     }
 
+    /// #108-T8 波4：fetch 空校验 + host_of 空 host + ddg 畸形段 continue 臂矩阵。
+    #[test]
+    fn t8_fetch_and_parse_virgin_arms() {
+        let gate = AllowAllGate;
+        // fetch：url 空白（enabled 路径下的空参校验）。
+        let e = fetch(
+            &enabled_cfg(1, 1_000),
+            &gate,
+            FetchParams {
+                url: "   ".into(),
+            },
+        )
+        .expect_err("空 url 拒");
+        assert!(e.message.contains("url 不能为空"), "{}", e.message);
+        // host_of：authority 缺失 ⇒「缺少 host」；authority 在但 host 段空 ⇒「host 为空」。
+        let e = host_of("https:///x").expect_err("无 authority 拒");
+        assert!(e.message.contains("缺少 host"), "{e:?}");
+        let e = host_of("https://:8080/x").expect_err("空 host 拒");
+        assert!(e.message.contains("host 为空"), "{e:?}");
+        // parse_ddg_results：段=标记之间文本 ⇒ 畸形尾段逐一 continue（不 panic、不计入）。
+        let m = r#"class="result__a""#;
+        let malformed = format!(
+            "prefix{m} seg-no-href {m} href=\"unterm-eof{m} href=\"a\" tail-no-gt-eof{m} href=\"a\">title-till-eof"
+        );
+        let rows = parse_ddg_results(&malformed);
+        assert!(rows.is_empty(), "畸形段全丢弃：{rows:?}");
+        // 段语义注记：尾段无终结符会被后继锚点"补全"（算法链吸语义）——
+        // 隔离判定须以"整页"为单位（此处 4 continue 臂已达测点）。
+    }
+
     /// T7 补盖：parse_ddg_results 纯函数（混合跳转/直链/噪声段 + 5 条截断）。
     #[test]
     fn ddg_results_parse_fixture() {
