@@ -32,8 +32,8 @@ fn load(paths: &RuntimePaths) -> Result<(Value, Vec<String>), RuntimeError> {
             path.display()
         ))
     })?;
-    let value: Value = serde_json::from_str(&raw)
-        .map_err(|e| RuntimeError::config(format!("解析失败：{e}")))?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|e| RuntimeError::config(format!("解析失败：{e}")))?;
     let (_cfg, warnings) = Config::from_json_with_warnings(&raw)?;
     Ok((value, warnings))
 }
@@ -48,7 +48,9 @@ fn known_top_keys() -> Vec<String> {
 /// 点路径切分（fail-closed：空键/空段一律拒绝）。
 fn split_path(key: &str) -> Result<Vec<&str>, RuntimeError> {
     if key.trim().is_empty() {
-        return Err(RuntimeError::config("键名为空（用法：config get <点路径>）"));
+        return Err(RuntimeError::config(
+            "键名为空（用法：config get <点路径>）",
+        ));
     }
     let segs: Vec<&str> = key.split('.').collect();
     if segs.iter().any(|s| s.trim().is_empty()) {
@@ -88,11 +90,8 @@ fn parent_object_mut<'a>(
             .expect("contains_key 已断言，get_mut 不可失败");
         cur = next;
     }
-    cur.as_object_mut().ok_or_else(|| {
-        RuntimeError::config(format!(
-            "键路径「{key}」的父级不是对象（不能写入）"
-        ))
-    })
+    cur.as_object_mut()
+        .ok_or_else(|| RuntimeError::config(format!("键路径「{key}」的父级不是对象（不能写入）")))
 }
 
 /// `config get <点路径>`：读取并以 JSON 形式输出叶值。
@@ -166,7 +165,10 @@ pub fn set(paths: &RuntimePaths, key: &str, raw_value: &str) -> Result<String, R
         .map_err(|e| RuntimeError::config(format!("写临时文件 {} 失败：{e}", tmp.display())))?;
     std::fs::rename(&tmp, &path)
         .map_err(|e| RuntimeError::config(format!("原子替换 {} 失败：{e}", path.display())))?;
-    Ok(render_warnings(format!("「{key}」已更新（复验通过）"), &warnings))
+    Ok(render_warnings(
+        format!("「{key}」已更新（复验通过）"),
+        &warnings,
+    ))
 }
 
 /// `config list`：全量键值平铺（点路径 = 值，排序确定）+ 警告段。
@@ -267,12 +269,18 @@ mod tests {
         assert!(got.starts_with("\"glm-5.3\""), "叶值 JSON 形：{got}");
         // set 字符串（裸字面量按字符串落）。
         set(&paths, "defaultModel", "gpt-x").expect("set 字符串");
-        assert!(get(&paths, "defaultModel").expect("get 回读").contains("gpt-x"));
+        assert!(
+            get(&paths, "defaultModel")
+                .expect("get 回读")
+                .contains("gpt-x")
+        );
         // set 数字（JSON 字面量优先）。
         set(&paths, "concurrency.max_concurrent_runs", "4").expect("set 数字");
-        assert!(get(&paths, "concurrency.max_concurrent_runs")
-            .expect("get 数字")
-            .contains("4"));
+        assert!(
+            get(&paths, "concurrency.max_concurrent_runs")
+                .expect("get 数字")
+                .contains("4")
+        );
         // list 平铺含更新值与并发键。
         let listed = list(&paths).expect("list");
         assert!(listed.contains("defaultModel = \"gpt-x\""), "{listed}");

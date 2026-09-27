@@ -167,7 +167,9 @@ fn cmd_config(action: ConfigAction) {
 
 /// `config edit`：`$EDITOR` 编辑后全量复验（未设 EDITOR 诚实拒——S4 定稿）。
 fn cmd_config_edit(paths: &RuntimePaths) {
-    let editor = std::env::var("EDITOR").ok().filter(|s| !s.trim().is_empty());
+    let editor = std::env::var("EDITOR")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let Some(editor) = editor else {
         eprintln!(
             "soxbot config edit: 未设置 EDITOR——请 export EDITOR=<编辑器>，或改用 config set"

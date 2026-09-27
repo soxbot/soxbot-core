@@ -254,7 +254,7 @@ where
                 other => {
                     return Err(ArgsError::UnknownFlag(format!(
                         "config 子命令未知：{other}（可用 get|set|list|path|edit）"
-                    )))
+                    )));
                 }
             };
             if let Some(extra) = it.next() {
@@ -342,26 +342,36 @@ mod tests {
             parse_args(["config", "edit"]),
             Ok(Command::Config(ConfigAction::Edit))
         );
-        assert!(parse_args(["config"])
-            .unwrap_err()
-            .to_string()
-            .contains("需要子命令"));
-        assert!(parse_args(["config", "wat"])
-            .unwrap_err()
-            .to_string()
-            .contains("子命令未知"));
-        assert!(parse_args(["config", "get"])
-            .unwrap_err()
-            .to_string()
-            .contains("需要键名"));
-        assert!(parse_args(["config", "set", "k"])
-            .unwrap_err()
-            .to_string()
-            .contains("需要值"));
-        assert!(parse_args(["config", "list", "多余"])
-            .unwrap_err()
-            .to_string()
-            .contains("多余"));
+        assert!(
+            parse_args(["config"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要子命令")
+        );
+        assert!(
+            parse_args(["config", "wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("子命令未知")
+        );
+        assert!(
+            parse_args(["config", "get"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要键名")
+        );
+        assert!(
+            parse_args(["config", "set", "k"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要值")
+        );
+        assert!(
+            parse_args(["config", "list", "多余"])
+                .unwrap_err()
+                .to_string()
+                .contains("多余")
+        );
     }
 
     /// #106-T6：--role 解析面——裸启 / 等号形 / -p 循环内首值优先 / 缺值 fail-closed。
@@ -369,11 +379,15 @@ mod tests {
     fn role_flag_parse_matrix() {
         assert_eq!(
             parse_args(["--role", "architect"]),
-            Ok(Command::Tui { role: Some("architect".into()) })
+            Ok(Command::Tui {
+                role: Some("architect".into())
+            })
         );
         assert_eq!(
             parse_args(["--role=architect"]),
-            Ok(Command::Tui { role: Some("architect".into()) })
+            Ok(Command::Tui {
+                role: Some("architect".into())
+            })
         );
         assert_eq!(
             parse_args(["--role"]),
@@ -473,7 +487,14 @@ mod tests {
         ));
         // 重复给值：取先出现者（警告走 stderr，结果取 auto）。
         assert_eq!(
-            parse_args(["-p", "任务", "--approval-policy", "auto", "--approval-policy", "deny"]),
+            parse_args([
+                "-p",
+                "任务",
+                "--approval-policy",
+                "auto",
+                "--approval-policy",
+                "deny"
+            ]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::Auto,
@@ -481,33 +502,50 @@ mod tests {
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
-        assert!(parse_args(["-p"])
-            .unwrap_err()
-            .to_string()
-            .contains("需要一个目标"));
-        assert!(parse_args(["runtime"])
-            .unwrap_err()
-            .to_string()
-            .contains("runtime 需要子命令"));
-        assert!(parse_args(["runtime", "wat"])
-            .unwrap_err()
-            .to_string()
-            .contains("未知 runtime 子命令"));
-        assert!(parse_args(["-p", "x", "--wat"])
-            .unwrap_err()
-            .to_string()
-            .contains("未知参数"));
-        assert!(parse_args(["-p", "x", "--approval-policy"])
-            .unwrap_err()
-            .to_string()
-            .contains("缺值"));
-        assert!(parse_args(["-p", "x", "--approval-policy=oops"])
-            .unwrap_err()
-            .to_string()
-            .contains("值非法"));
+        assert!(
+            parse_args(["-p"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要一个目标")
+        );
+        assert!(
+            parse_args(["runtime"])
+                .unwrap_err()
+                .to_string()
+                .contains("runtime 需要子命令")
+        );
+        assert!(
+            parse_args(["runtime", "wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("未知 runtime 子命令")
+        );
+        assert!(
+            parse_args(["-p", "x", "--wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("未知参数")
+        );
+        assert!(
+            parse_args(["-p", "x", "--approval-policy"])
+                .unwrap_err()
+                .to_string()
+                .contains("缺值")
+        );
+        assert!(
+            parse_args(["-p", "x", "--approval-policy=oops"])
+                .unwrap_err()
+                .to_string()
+                .contains("值非法")
+        );
         // = 形式重复：取先出现者（警告走 stderr）。
         assert_eq!(
-            parse_args(["-p", "任务", "--approval-policy=auto", "--approval-policy=deny"]),
+            parse_args([
+                "-p",
+                "任务",
+                "--approval-policy=auto",
+                "--approval-policy=deny"
+            ]),
             Ok(Command::RunPrint {
                 goal: "任务".into(),
                 policy: ApprovalPolicy::Auto,

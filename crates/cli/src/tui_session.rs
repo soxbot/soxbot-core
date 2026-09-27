@@ -306,9 +306,7 @@ pub fn run_tui(
                                                         &m.id[..8.min(m.id.len())]
                                                     ));
                                                 }
-                                                Err(e) => {
-                                                    sb.push(&format!("fork 失败：{e}\n"))
-                                                }
+                                                Err(e) => sb.push(&format!("fork 失败：{e}\n")),
                                             }
                                         }
                                     }
@@ -326,17 +324,11 @@ pub fn run_tui(
                                     match (cur, &store) {
                                         (Some(id), Some(store)) => {
                                             match store.rename_session(&id, &args) {
-                                                Ok(()) => {
-                                                    sb.push(&format!("已改名：{args}\n"))
-                                                }
-                                                Err(e) => {
-                                                    sb.push(&format!("改名失败：{e}\n"))
-                                                }
+                                                Ok(()) => sb.push(&format!("已改名：{args}\n")),
+                                                Err(e) => sb.push(&format!("改名失败：{e}\n")),
                                             }
                                         }
-                                        (None, _) => {
-                                            sb.push("（无活动会话——先发一轮对话）\n")
-                                        }
+                                        (None, _) => sb.push("（无活动会话——先发一轮对话）\n"),
                                         (_, None) => sb.push("（会话库不可用）\n"),
                                     }
                                 }
@@ -417,7 +409,9 @@ pub fn run_tui(
                                                 let tail = evs.iter().rev().find(|e| {
                                                     matches!(
                                                         e.kind.as_str(),
-                                                        "run.finished" | "run.failed" | "run.cancelled"
+                                                        "run.finished"
+                                                            | "run.failed"
+                                                            | "run.cancelled"
                                                     )
                                                 });
                                                 if let Some(e) = tail {
@@ -436,8 +430,10 @@ pub fn run_tui(
                                 let cur = session_cell.lock().expect("会话 cell").clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
-                                        let default_name =
-                                            format!("soxbot-session-{}.jsonl", &id[..8.min(id.len())]);
+                                        let default_name = format!(
+                                            "soxbot-session-{}.jsonl",
+                                            &id[..8.min(id.len())]
+                                        );
                                         let target = if args.is_empty() {
                                             std::path::PathBuf::from(default_name)
                                         } else {
@@ -449,17 +445,12 @@ pub fn run_tui(
                                                 target.display()
                                             ));
                                         } else {
-                                            match std::fs::copy(
-                                                store.journal_path(&id),
-                                                &target,
-                                            ) {
+                                            match std::fs::copy(store.journal_path(&id), &target) {
                                                 Ok(n) => sb.push(&format!(
                                                     "已导出 {}（{n} 字节）\n",
                                                     target.display()
                                                 )),
-                                                Err(e) => {
-                                                    sb.push(&format!("导出失败：{e}\n"))
-                                                }
+                                                Err(e) => sb.push(&format!("导出失败：{e}\n")),
                                             }
                                         }
                                     }
@@ -517,9 +508,7 @@ pub fn run_tui(
                                         Ok(_) => {
                                             *role_cell.lock().expect("角色 cell") =
                                                 Some(args.clone());
-                                            sb.push(&format!(
-                                                "已切换角色：{args}（下一轮生效）\n"
-                                            ));
+                                            sb.push(&format!("已切换角色：{args}（下一轮生效）\n"));
                                         }
                                         Err(e) => sb.push(&format!("{e}\n")),
                                     }
@@ -549,9 +538,7 @@ pub fn run_tui(
                                 }
                             }
                             other => {
-                                sb.push(&format!(
-                                    "（/{other:?} 本批接线中；/quit 退出）\n"
-                                ));
+                                sb.push(&format!("（/{other:?} 本批接线中；/quit 退出）\n"));
                             }
                         }
                     }
@@ -582,7 +569,8 @@ pub fn run_tui(
                             let _ = outcome_t.send(match r {
                                 Ok(o) => {
                                     if !o.session_id.is_empty() {
-                                        *cell_t.lock().expect("会话 cell") = Some(o.session_id.clone());
+                                        *cell_t.lock().expect("会话 cell") =
+                                            Some(o.session_id.clone());
                                     }
                                     Some(o.contract)
                                 }
@@ -911,9 +899,7 @@ mod tests {
     fn esc_cancels_running_task() {
         let mut backend = MockBackend::new(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Esc])
                 .collect(),
             true,
@@ -969,9 +955,7 @@ mod tests {
                 Key::Char('e'),
                 Key::Char('l'),
             ]
-            
             .into_iter()
-            
             .chain([Key::Char('o'), Key::Char('a'), Key::Char('d'), Key::Enter])
             .collect(),
             true,
@@ -1061,9 +1045,7 @@ mod tests {
     fn ask_bridge_always_allow_path() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Char('a')])
                 .collect(),
             true,
@@ -1133,9 +1115,7 @@ mod tests {
     fn ask_bridge_deny_path() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Char('n')])
                 .collect(),
             true,
@@ -1202,9 +1182,7 @@ mod tests {
     fn esc_in_approval_denies_and_cancels() {
         let mut backend = MockBackend::with_answer_gate(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Esc, Key::Esc])
                 .collect(),
             true,
@@ -1263,9 +1241,7 @@ mod tests {
     fn queued_input_auto_dequeues_in_order() {
         let mut backend = MockBackend::new(
             text_keys("你好")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("第二"))
                 .chain([Key::Enter])
@@ -1334,9 +1310,7 @@ mod tests {
     fn esc_preserves_queue_and_dequeues_after_cancel() {
         let mut backend = MockBackend::new(
             text_keys("任务")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Esc])
                 .chain(text_keys("你好"))
                 .chain([Key::Enter])
@@ -1421,9 +1395,7 @@ mod tests {
     fn approval_yes_path() {
         let mut backend = MockBackend::with_gate(
             text_keys("run")
-                
                 .into_iter()
-                
                 .chain([Key::Enter, Key::Char('y')])
                 .collect(),
             true,
@@ -1491,18 +1463,13 @@ mod tests {
     fn session_slash_family_flow() {
         let mut backend = MockBackend::new(
             text_keys("/name 测试标题")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/session"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/fork 1"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1555,7 +1522,11 @@ mod tests {
             .expect("fork 后 cell 必有会话");
         assert_ne!(new_id, meta.id, "fork 必须切新会话");
         let forked = store.get(&new_id).expect("读新会话");
-        assert!(forked.meta.title.contains("（fork）"), "{}", forked.meta.title);
+        assert!(
+            forked.meta.title.contains("（fork）"),
+            "{}",
+            forked.meta.title
+        );
         assert_eq!(forked.messages.len(), 1, "前 1 条消息复制");
         assert_eq!(forked.messages[0].text, "问一");
     }
@@ -1565,21 +1536,15 @@ mod tests {
     fn role_slash_switch_and_fail_closed() {
         let mut backend = MockBackend::new(
             text_keys("/role")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/role architect"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/role nope"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/role off"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1619,7 +1584,10 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("可用：architect"), "空态列清单");
         assert!(backend.frames_contain("已切换角色：architect"), "切换回显");
-        assert!(backend.frames_contain("角色不存在：nope"), "未知 fail-closed");
+        assert!(
+            backend.frames_contain("角色不存在：nope"),
+            "未知 fail-closed"
+        );
         assert!(backend.frames_contain("已关闭角色"), "off");
         assert_eq!(*role_cell.lock().expect("cell"), None, "off 清空");
     }
@@ -1678,7 +1646,9 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let cell_t = session_cell.clone();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, on_event, _ask| {
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             *cell_t.lock().expect("cell") = Some(sid.clone());
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
@@ -1702,8 +1672,14 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("快捷键：Enter 发送"), "hotkeys");
         assert!(backend.frames_contain("本批（M1c-A）"), "changelog 版本行");
-        assert!(backend.frames_contain("（无活动会话）"), "无会话诚实（/session 与 /tree）");
-        assert!(backend.frames_contain("标题：s1"), "/session 单会话详察（当前会话）");
+        assert!(
+            backend.frames_contain("（无活动会话）"),
+            "无会话诚实（/session 与 /tree）"
+        );
+        assert!(
+            backend.frames_contain("标题：s1"),
+            "/session 单会话详察（当前会话）"
+        );
         assert!(backend.frames_contain("节点图（1）"), "tree 节点图行数");
         assert!(backend.frames_contain("✓ n1"), "节点 ✓ 标记");
         assert!(backend.frames_contain("终态：run.finished"), "tree 终态行");
@@ -1740,7 +1716,9 @@ mod tests {
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 ok: true,
@@ -1801,15 +1779,22 @@ mod tests {
             }
         });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
-            on_event(&RunEvent::ToolStarted { name: "bash".into() });
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+            });
             let answer = if let Some(h) = &on_ask {
                 h("rm -rf /tmp/escalate")
             } else {
                 PromptAnswer::Deny
             };
-            on_event(&RunEvent::ToolFinished { name: "bash".into(), ok: true });
+            on_event(&RunEvent::ToolFinished {
+                name: "bash".into(),
+                ok: true,
+            });
             on_event(&RunEvent::TextDelta("已执行。".into()));
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             let verdict = match answer {
                 PromptAnswer::AllowOnce => "答：AllowOnce",
                 PromptAnswer::AlwaysAllow => "答：AlwaysAllow",
@@ -1845,15 +1830,11 @@ mod tests {
     fn runs_and_cancel_echo_state() {
         let mut backend = MockBackend::new(
             text_keys("/runs")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/cancel"))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
@@ -1896,18 +1877,13 @@ mod tests {
         let export_path = dir.path().join("out.jsonl");
         let mut backend = MockBackend::new(
             text_keys("/tree")
-                
                 .into_iter()
-                
                 .chain([Key::Enter])
                 .chain(text_keys(&format!("/export {}", export_path.display())))
-                
                 .chain([Key::Enter])
                 .chain(text_keys(&format!("/import {}", export_path.display())))
-                
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
-                
                 .chain([Key::Enter])
                 .collect(),
             false,
