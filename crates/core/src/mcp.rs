@@ -491,6 +491,30 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+    /// #108-T8 波9：extract_text 纯函数矩阵（串接/注记/空结果/缺 text 项）。
+    #[test]
+    fn t8_extract_text_matrix() {
+        use serde_json::json;
+        // text 串接（多项换行 join）。
+        let r = extract_text(&json!({"content":[
+            {"type":"text","text":"甲"},{"type":"text","text":"乙"}
+        ]}));
+        assert_eq!(r, "甲\n乙");
+        // 非 text 计数注记（诚实不吞）。
+        let r = extract_text(&json!({"content":[
+            {"type":"text","text":"正文"},{"type":"image","source":"x"}
+        ]}));
+        assert!(r.contains("正文") && r.contains("另有 1 项非文本内容"), "{r}");
+        // 空数组 / 缺 content ⇒（空结果）。
+        assert_eq!(extract_text(&json!({"content":[]})), "（空结果）");
+        assert_eq!(extract_text(&json!({})), "（空结果）");
+        // text 项缺 text 字段 ⇒ 项被略过（其余照常）。
+        let r = extract_text(&json!({"content":[
+            {"type":"text"},{"type":"text","text":"有货"}
+        ]}));
+        assert_eq!(r, "有货");
+    }
+
     /// 内存脚本传输（TC-D3-1/2/7 的进程外替身——零新依赖）。
     struct MockTransport {
         script: VecDeque<String>,

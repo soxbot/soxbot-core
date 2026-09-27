@@ -472,6 +472,28 @@ mod tests {
         assert_eq!(recs[0].command, "https://evil.example/x", "command=URL");
     }
 
+    /// #108-T8 波9：approve_net 的 AlwaysAllow 短路（置位 + 后续不再提示）。
+    #[test]
+    fn t8_interactive_net_always_allow() {
+        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asks_c = asks.clone();
+        let g = InteractiveGate::new(move |_u: &str| {
+            asks_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            PromptAnswer::AlwaysAllow
+        });
+        assert!(!g.always_allow_enabled(), "初始未置位");
+        let d = g.approve_net("a.example", "https://a.example/1");
+        assert!(matches!(d, Decision::Allow), "首问即 AlwaysAllow ⇒ Allow：{d:?}");
+        assert!(g.always_allow_enabled(), "置位后");
+        let d2 = g.approve_net("b.example", "https://b.example/2");
+        assert!(matches!(d2, Decision::Allow), "再问短路 Allow：{d2:?}");
+        assert_eq!(
+            asks.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "提示恰一次（短路后不再问）"
+        );
+    }
+
     /// AllowAllGate 恒放行（`-a` 语义）。
     #[test]
     fn allow_all_gate_allows() {

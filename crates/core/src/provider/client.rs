@@ -860,6 +860,19 @@ fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderEr
 
 #[cfg(test)]
 mod tests {
+    /// #108-T8 波9：anthropic message_stop ⇒ Done{None}；ping/content_block_* ⇒ 空（透传层忽略）。
+    #[test]
+    fn t8_anthropic_stop_and_passthrough_arms() {
+        let evs = parse_anthropic_payload(r#"{"type":"message_stop"}"#).expect("应成");
+        assert_eq!(evs.len(), 1, "恰一 Done");
+        assert!(matches!(&evs[0], StreamEvent::Done { finish_reason: None }), "{:?}", evs[0]);
+        for kind in ["ping", "content_block_start", "content_block_stop"] {
+            let payload = format!(r#"{{"type":"{kind}"}}"#);
+            let evs = parse_anthropic_payload(&payload).expect("应成");
+            assert!(evs.is_empty(), "{kind} 忽略：{evs:?}");
+        }
+    }
+
     /// #108-T5 TC-D3-7：openai usage-only 块 ⇒ Usage 事件（诚实提取·不造 Done）。
     #[test]
     fn t5_openai_usage_only_chunk() {
