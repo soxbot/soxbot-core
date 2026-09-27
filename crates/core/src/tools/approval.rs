@@ -459,6 +459,19 @@ impl ApprovalStack {
 mod tests {
     use super::*;
 
+    /// #108-T8 波6：net 拒绝同样入台账（#101-T1 口径——command 字段记 URL）。
+    #[test]
+    fn t8_net_deny_enters_ledger() {
+        let ledger = LedgerGate::wrap(Box::new(InteractiveGate::new(|_u: &str| {
+            PromptAnswer::Deny
+        })));
+        let d = ledger.approve_net("evil.example", "https://evil.example/x");
+        assert!(matches!(d, Decision::Deny { .. }), "应拒：{d:?}");
+        let recs = ledger.denials();
+        assert_eq!(recs.len(), 1, "恰一条");
+        assert_eq!(recs[0].command, "https://evil.example/x", "command=URL");
+    }
+
     /// AllowAllGate 恒放行（`-a` 语义）。
     #[test]
     fn allow_all_gate_allows() {

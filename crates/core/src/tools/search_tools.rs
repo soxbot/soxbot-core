@@ -274,6 +274,15 @@ fn finish_list(
 mod tests {
     use super::*;
 
+    /// #108-T8 波6：walk 不存在目录 ⇒ read_dir 失败臂（遍历失败 fail-closed）。
+    #[test]
+    fn t8_walk_missing_dir_errors() {
+        let mut out = Vec::new();
+        let e = walk(std::path::Path::new("/nonexistent-soxbot-t8-zz"), &mut out)
+            .expect_err("不存在目录必须拒");
+        assert!(e.message.contains("遍历失败"), "{}", e.message);
+    }
+
     fn fixture() -> (tempfile::TempDir, PathSandbox) {
         let d = tempfile::tempdir().expect("tmpdir");
         let s = PathSandbox::new(d.path()).expect("沙箱");

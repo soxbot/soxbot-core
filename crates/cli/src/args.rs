@@ -1148,6 +1148,28 @@ mod tests {
             panic!("应 RunPrint");
         };
         assert_eq!(role.as_deref(), Some("甲"), "取先出现者");
+        // doctor 子命令未知附加旗。
+        let e = parse_args(["doctor", "--bogus"]).expect_err("doctor extras 拒");
+        assert!(format!("{e:?}").contains("--bogus"), "{e:?}");
+        // TUI 面：--mode 整体不收（实错信息=仅 -p 面）。
+        let e = parse_args(["--mode", "bogus"]).expect_err("TUI 面 --mode 拒");
+        assert!(format!("{e:?}").contains("仅 -p 面"), "{e:?}");
+        // -p 面：--mode= 形未知值（与空格形分臂）。
+        let e = parse_args(["-p", "x", "--mode=bogus"]).expect_err("=-形 --mode 拒");
+        assert!(format!("{e:?}").contains("--mode 未知值"), "{e:?}");
+        // = 形 --role 重复给值（警告 + 取先）。
+        // TUI 面 =-形：重复时后值覆盖（与 -p 面「取先+警告」不同语义——分臂实证）。
+        let cmd = parse_args(["--role=丙", "--role=丁"]).expect("=-形重复应成");
+        let Command::Tui { role, .. } = cmd else {
+            panic!("应 Tui");
+        };
+        assert_eq!(role.as_deref(), Some("丁"), "TUI =-形后值覆盖");
+        // -p 面 =-形重复：警告 + 取先（403 警告臂）。
+        let cmd = parse_args(["-p", "x", "--role=戊", "--role=己"]).expect("-p =-形重复应成");
+        let Command::RunPrint { role, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(role.as_deref(), Some("戊"), "-p =-形取先");
     }
 
     /// #108-R6 补测：--mode 旗面双口错误分支（TUI 面仅收 tui；-p 面未知值拒）。
