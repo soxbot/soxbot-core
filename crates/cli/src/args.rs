@@ -31,6 +31,8 @@ pub enum Command {
     Runtime(RuntimeSub),
     /// `config <get|set|list|path|edit>`（#107-T1；操作逻辑居 runtime::config_ops——cli 零新依赖）。
     Config(ConfigAction),
+    /// `install <source>`（#107-T2；三源解析居 runtime::installer，git/npm 执行面 T3）。
+    Install { source: String },
     /// 默认（无参）或 `--role <name>`：启动 TUI（自动拉起 Runtime）。
     Tui { role: Option<String> },
     /// `--version` / `-V`。
@@ -226,6 +228,19 @@ where
             }
             Ok(Command::Runtime(sub))
         }
+        "install" => {
+            let Some(source) = it.next() else {
+                return Err(ArgsError::UnknownFlag(
+                    "install 需要源（path:|git:|npm:）".into(),
+                ));
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Install {
+                source: source.clone(),
+            })
+        }
         "config" => {
             let Some(sub) = it.next() else {
                 return Err(ArgsError::UnknownFlag(
@@ -368,6 +383,29 @@ mod tests {
         );
         assert!(
             parse_args(["config", "list", "多余"])
+                .unwrap_err()
+                .to_string()
+                .contains("多余")
+        );
+    }
+
+    /// #107-T2：install 源解析面——path 源 + 缺源/多余参负例（git/npm 值域在 installer 测）。
+    #[test]
+    fn install_source_parse_matrix() {
+        assert_eq!(
+            parse_args(["install", "path:/tmp/sk"]),
+            Ok(Command::Install {
+                source: "path:/tmp/sk".into()
+            })
+        );
+        assert!(
+            parse_args(["install"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要源")
+        );
+        assert!(
+            parse_args(["install", "path:/x", "多余"])
                 .unwrap_err()
                 .to_string()
                 .contains("多余")

@@ -12,6 +12,7 @@ pub mod config_ops;
 pub mod dispatch;
 pub mod error;
 pub mod graph;
+pub mod installer;
 pub mod lifecycle;
 pub mod lock;
 pub mod logging;

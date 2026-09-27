@@ -30,6 +30,7 @@ fn main() {
         Command::RunPrint { goal, policy, role } => cmd_run_print(&goal, policy, role),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
+        Command::Install { source } => cmd_install(&source),
         Command::Tui { role } => cmd_tui(role),
     }
 }
@@ -200,6 +201,49 @@ fn cmd_config_edit(paths: &RuntimePaths) {
         }
         Err(e) => {
             eprintln!("soxbot config edit: 启动 {editor} 失败：{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `install <source>`（#107-T2）：path 源落位；git/npm 执行面 T3——诚实回显 exit 3。
+fn cmd_install(source: &str) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot install: {e}");
+            std::process::exit(1);
+        }
+    };
+    match soxbot_runtime::installer::parse_source(source) {
+        Ok(soxbot_runtime::installer::InstallSource::Path(_)) => {
+            match soxbot_runtime::installer::install_path(
+                &paths,
+                source,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            ) {
+                Ok(rep) => println!(
+                    "安装完成：{name} → {dest}（{kind} 源，{files} 个文件；已入 registry）",
+                    name = rep.name,
+                    dest = rep.dest.display(),
+                    kind = rep.kind,
+                    files = rep.files
+                ),
+                Err(e) => {
+                    eprintln!("soxbot install: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Ok(_) => {
+            eprintln!("soxbot install: git:/npm: 源执行面属 T3——未执行（path: 源已可用）");
+            std::process::exit(EXIT_RUNTIME_NOT_WIRED);
+        }
+        Err(e) => {
+            eprintln!("soxbot install: {e}");
             std::process::exit(1);
         }
     }
