@@ -743,6 +743,31 @@ mod tests {
         assert_eq!(hist[1].content, "第一答");
     }
 
+    /// #108-T8 波11：runs 行坏 state ⇒ CorruptRow（runs_of 臂·recover 臂为 SQL 滤后防御性不可达——诚实注记）。
+    #[test]
+    fn t8_run_corrupt_row_arms() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let sid = store.create_session("corrupt-seed").expect("建会话").id;
+        let db = Connection::open(SessionStore::db_path(dir.path())).expect("直连");
+        db.execute(
+            "INSERT INTO runs(id, session_id, state, created_at_ms, updated_at_ms)
+             VALUES ('r-bad', ?1, '不是合法状态', 1, 2)",
+            [sid.as_str()],
+        )
+        .expect("插坏行");
+        // 注：recover_unfinished 的 SELECT 先按 state IN ('queued','running') 过滤，
+        // 坏 state 行被 SQL 滤除——其 CorruptRow 臂为防御性不可达（诚实注记）。
+        let e2 = store.runs_of(&sid).expect_err("runs_of 应拒");
+        assert!(matches!(e2, SessionError::CorruptRow { table, .. } if table == "runs"), "{e2:?}");
+        // 洗白后 recover 正常收敛（Interrupted 标记臂）。
+        db.execute("UPDATE runs SET state='queued' WHERE id='r-bad'", [])
+            .expect("洗白");
+        let rec = store.recover_unfinished().expect("应收敛");
+        assert_eq!(rec.len(), 1, "恰一条被标 Interrupted");
+        assert_eq!(rec[0].state, RunState::Interrupted);
+    }
+
     /// #106-T2：fork_session——全量/前缀裁剪 + title（fork）+ 新 id + 计数同步。
     #[test]
     fn fork_session_prefix_and_count() {

@@ -753,6 +753,24 @@ done
         );
     }
 
+    /// #108-T8 波11：pool.call 未知 server 臂 + shutdown 幂等。
+    #[test]
+    fn t8_pool_missing_and_shutdown() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let script = sh_fixture(dir.path(), "fake.sh", FAKE_SERVER);
+        let (mut pool, _) = McpPool::spawn_all(&[McpServerSpec {
+            name: "srv".into(),
+            path: script.to_string_lossy().into_owned(),
+            args: vec![],
+        }])
+        .expect("连接");
+        // 未知名 ⇒ 协议违规拒（fail-closed；「server 连接缺失」臂需注册条目与连接断耦——防御层）。
+        let err = pool.call("mcp_srv_无此名", &json!({})).expect_err("应错");
+        assert!(format!("{err}").contains("未注册 MCP 工具"), "{err}");
+        pool.shutdown();
+        pool.shutdown(); // 幂等 reap
+    }
+
     /// #108-T2：重复 server name ⇒ 诚实拒（S4）；秒退 server ⇒ connect 失败诚实面（已 reap）。
     #[test]
     fn t2_mcp_dup_and_unreachable() {
