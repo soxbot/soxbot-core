@@ -34,7 +34,8 @@ fn main() {
             role,
             skills,
             mcp,
-        } => cmd_run_print(&goal, policy, role, skills, mcp),
+            mode,
+        } => cmd_run_print(&goal, policy, role, skills, mcp, mode),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
@@ -157,6 +158,7 @@ fn cmd_run_print(
     role: Option<String>,
     skills: soxbot_cli::SkillFlags,
     mcp: soxbot_cli::McpFlags,
+    mode: soxbot_cli::RunMode,
 ) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
@@ -189,8 +191,19 @@ fn cmd_run_print(
         }
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
+    // #108-T4：输出面——json=事件流+契约（锁定）；rpc=envelope 帧（daemon 同源·机器可读）。
+    let rpc = mode == soxbot_cli::RunMode::Rpc;
+    let mut projector = soxbot_runtime::run::RpcProjector::new();
     let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
-        if let soxbot_runtime::run::RunEvent::TextDelta(t) = ev {
+        if rpc {
+            let bytes = projector.push(ev);
+            if !bytes.is_empty() {
+                use std::io::Write as _;
+                let mut out = std::io::stdout();
+                let _ = out.write_all(&bytes);
+                let _ = out.flush();
+            }
+        } else if let soxbot_runtime::run::RunEvent::TextDelta(t) = ev {
             print!("{t}");
             let _ = std::io::Write::flush(&mut std::io::stdout());
         }
@@ -220,12 +233,28 @@ fn cmd_run_print(
         mcp_pool.as_ref(),
     ) {
         Ok(outcome) => {
-            println!("\n{}", outcome.contract);
+            if rpc {
+                use std::io::Write as _;
+                let bytes = projector.finished(outcome.ok, "");
+                let mut out = std::io::stdout();
+                let _ = out.write_all(&bytes);
+                let _ = out.flush();
+            } else {
+                println!("\n{}", outcome.contract);
+            }
             std::process::exit(if outcome.ok { 0 } else { 1 });
         }
         Err(e) => {
-            let out = soxbot_runtime::run::failure_contract(&e);
-            println!("\n{}", out.contract);
+            if rpc {
+                use std::io::Write as _;
+                let bytes = projector.error(&e);
+                let mut out = std::io::stdout();
+                let _ = out.write_all(&bytes);
+                let _ = out.flush();
+            } else {
+                let out = soxbot_runtime::run::failure_contract(&e);
+                println!("\n{}", out.contract);
+            }
             std::process::exit(1);
         }
     }

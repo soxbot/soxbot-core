@@ -32,6 +32,8 @@ pub enum Command {
         skills: SkillFlags,
         /// MCP 旗面（#108-T3）。
         mcp: McpFlags,
+        /// 输出面（#108-T4；缺省 json=现行为零变化）。
+        mode: RunMode,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
@@ -136,6 +138,17 @@ pub struct SkillFlags {
     pub extra: Vec<String>,
 }
 
+/// 输出面（#108-T4 S4：`--mode <json|rpc>` 仅 -p 面；`--mode tui` 仅 TUI 入口；
+/// 与口互斥 fail-closed；缺省 json=现行为零变化）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunMode {
+    /// 事件流 stdout + 契约（现 RunPrint 投影语义——锁定）。
+    #[default]
+    Json,
+    /// daemon 同源 envelope 帧（`[u32 BE length][protobuf]`·`soxbot_protocol::frame`）。
+    Rpc,
+}
+
 /// MCP 旗面（#108-T3 S4：`--mcp <name=path>` 可重复=多 server；`--no-mcp`=整体禁用；
 /// 二者互斥 fail-closed；name 走 F4 值域）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -223,6 +236,25 @@ fn parse_tui_flags(
             }
             s if s.starts_with("--mcp=") => mcp_push(&mut mcp, &s["--mcp=".len()..])?,
             "--no-mcp" => mcp_disable(&mut mcp)?,
+            "--mode" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag("--mode 缺值".into()));
+                };
+                if v != "tui" {
+                    return Err(ArgsError::UnknownFlag(format!(
+                        "--mode {v} 仅 -p 面（TUI 入口只收 tui）"
+                    )));
+                }
+            }
+            s if s.starts_with("--mode=") => {
+                let raw = &s["--mode=".len()..];
+                if raw != "tui" {
+                    return Err(ArgsError::UnknownFlag(format!(
+                        "--mode {raw} 仅 -p 面（TUI 入口只收 tui）"
+                    )));
+                }
+            }
             other => return Err(ArgsError::UnknownFlag(other.to_string())),
         }
         i += 1;
@@ -247,10 +279,11 @@ where
     // TUI 入口旗（#107-T5）：--role / --no-skills / --skill 可任意组合进 TUI。
     if matches!(
         first.as_str(),
-        "--role" | "--no-skills" | "--skill" | "--mcp" | "--no-mcp"
+        "--role" | "--no-skills" | "--skill" | "--mcp" | "--no-mcp" | "--mode"
     ) || first.starts_with("--role=")
         || first.starts_with("--skill=")
         || first.starts_with("--mcp=")
+        || first.starts_with("--mode=")
     {
         let (role, skills, mcp) = parse_tui_flags(first, &mut it)?;
         return Ok(Command::Tui { role, skills, mcp });
@@ -296,6 +329,7 @@ where
             let mut role: Option<String> = None;
             let mut skills = SkillFlags::default();
             let mut mcp = McpFlags::default();
+            let mut out_mode = RunMode::Json;
             while let Some(rest) = it.next() {
                 match rest.as_str() {
                     "-a" => auto_approve = true,
@@ -317,6 +351,42 @@ where
                         mcp_push(&mut mcp, &v["--mcp=".len()..])?;
                     }
                     "--no-mcp" => mcp_disable(&mut mcp)?,
+                    "--mode" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag("--mode 缺值".into()));
+                        };
+                        out_mode = match v.as_str() {
+                            "json" => RunMode::Json,
+                            "rpc" => RunMode::Rpc,
+                            "tui" => {
+                                return Err(ArgsError::UnknownFlag(
+                                    "--mode tui 与 -p 互斥（-p 面只收 json|rpc）".into(),
+                                ));
+                            }
+                            other => {
+                                return Err(ArgsError::UnknownFlag(format!(
+                                    "--mode 未知值：{other}（json|rpc）"
+                                )));
+                            }
+                        };
+                    }
+                    v if v.starts_with("--mode=") => {
+                        let raw = &v["--mode=".len()..];
+                        out_mode = match raw {
+                            "json" => RunMode::Json,
+                            "rpc" => RunMode::Rpc,
+                            "tui" => {
+                                return Err(ArgsError::UnknownFlag(
+                                    "--mode tui 与 -p 互斥（-p 面只收 json|rpc）".into(),
+                                ));
+                            }
+                            other => {
+                                return Err(ArgsError::UnknownFlag(format!(
+                                    "--mode 未知值：{other}（json|rpc）"
+                                )));
+                            }
+                        };
+                    }
                     "--role" => {
                         let Some(v) = it.next() else {
                             return Err(ArgsError::UnknownFlag("--role 缺值".into()));
@@ -377,6 +447,7 @@ where
                 role,
                 skills,
                 mcp,
+                mode: out_mode,
             })
         }
         "runtime" => {
@@ -509,6 +580,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert_eq!(
@@ -519,6 +591,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert_eq!(
@@ -616,6 +689,7 @@ mod tests {
                     extra: vec!["d".into()],
                 },
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
     }
@@ -767,6 +841,7 @@ mod tests {
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
     }
@@ -782,6 +857,7 @@ mod tests {
                 role: Some("a".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert_eq!(
@@ -792,6 +868,7 @@ mod tests {
                 role: Some("a".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
     }
@@ -814,6 +891,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert_eq!(
@@ -824,6 +902,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert_eq!(
@@ -834,6 +913,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert_eq!(
@@ -844,6 +924,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert_eq!(
@@ -854,6 +935,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         // 显式策略级联覆盖 -a（决策 A）。
@@ -865,6 +947,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         assert!(matches!(
@@ -891,6 +974,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
@@ -944,6 +1028,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
+                mode: RunMode::Json,
             })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
@@ -1048,5 +1133,39 @@ mod tests {
         assert!(parse_args(["--mcp", "a="]).is_err());
         // 未知旗仍拒（收紧面延续）。
         assert!(parse_args(["-p", "x", "--mcpa=b"]).is_err());
+    }
+
+    /// #108-T4 TC-D3-5：--mode 矩阵——json/rpc 缺省/互斥口/TUI 面限定。
+    #[test]
+    fn t4_mode_flags_matrix() {
+        use crate::args::{RunMode, parse_args};
+        // 缺省 json（现行为零变化）。
+        let cmd = parse_args(["-p", "目标"]).expect("应成");
+        let Command::RunPrint { mode, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(mode, RunMode::Json);
+        // 显式 json/rpc。
+        let cmd = parse_args(["-p", "目标", "--mode", "json"]).expect("应成");
+        let Command::RunPrint { mode, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(mode, RunMode::Json);
+        let cmd = parse_args(["-p", "目标", "--mode=rpc"]).expect("应成");
+        let Command::RunPrint { mode, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(mode, RunMode::Rpc);
+        // --mode tui 与 -p 互斥。
+        assert!(parse_args(["-p", "目标", "--mode", "tui"]).is_err());
+        assert!(parse_args(["-p", "目标", "--mode=tui"]).is_err());
+        // 未知值拒。
+        assert!(parse_args(["-p", "目标", "--mode", "yaml"]).is_err());
+        assert!(parse_args(["-p", "目标", "--mode"]).is_err());
+        // TUI 入口：--mode tui 成；json/rpc 拒。
+        let cmd = parse_args(["--mode", "tui"]).expect("应成");
+        assert!(matches!(cmd, Command::Tui { .. }));
+        assert!(parse_args(["--mode", "json"]).is_err());
+        assert!(parse_args(["--mode", "rpc"]).is_err());
     }
 }

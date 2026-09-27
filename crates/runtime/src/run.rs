@@ -429,6 +429,149 @@ fn compose_system_prompt(role: Option<&str>, lib: &SkillLibrary) -> String {
     s
 }
 
+/// #108-T4：RunEvent → v1 envelope 投影器（`--mode rpc`；daemon 同源——body 30..42 区间）。
+///
+/// 投影语义（诚实边界，登记于 #108）：
+/// - `TextDelta` ⇒ `SessionMessageDelta{text, done:false}`（**终态由 RunStateChanged 承载**，
+///   delta 不预测结束）；
+/// - `ReasoningDelta`/`RoundStarted` ⇒ **无对应体 ⇒ 跳过**（不出帧——推理流不冒充消息文本）；
+/// - `ToolStarted/Finished` ⇒ `ToolCallStarted/Finished`（call_id=工具名——单飞串行语义下可关联；
+///   result_json 恒空串，错误详情指出会话 journal）；
+/// - `Usage` ⇒ `BudgetUpdated`；`NodeStarted/Finished` ⇒ 41/42 体；`Finished` ⇒ `RunStateChanged`；
+/// - `run_id`/`session_id` 恒空串（-p 单流自关联；会话 id 仅在 json 契约面承载）。
+pub struct RpcProjector {
+    seq: u64,
+}
+
+impl RpcProjector {
+    /// 新投影器（seq 自 1 起——事件流单调 +1，TC-T1-13 同源）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self { seq: 0 }
+    }
+
+    /// 投影一事件；无对应体 ⇒ 空输出（调用方零写盘）。
+    #[must_use]
+    pub fn push(&mut self, ev: &RunEvent) -> Vec<u8> {
+        let Some(body) = self.project(ev) else {
+            return Vec::new();
+        };
+        self.emit(body)
+    }
+
+    /// 终帧：Run 结束（ok ⇒ SUCCEEDED；!ok ⇒ FAILED；detail 供人读）。
+    #[must_use]
+    pub fn finished(&mut self, ok: bool, detail: &str) -> Vec<u8> {
+        let status = if ok {
+            soxbot_protocol::v1::RunStatus::Succeeded
+        } else {
+            soxbot_protocol::v1::RunStatus::Failed
+        };
+        self.emit(soxbot_protocol::v1::envelope::Body::RunStateChanged(
+            soxbot_protocol::v1::RunStateChanged {
+                run_id: String::new(),
+                status: status.into(),
+                detail: detail.to_string(),
+            },
+        ))
+    }
+
+    /// 错误帧：run 前置失败（fail-closed——机器可读，替代 json 契约）。
+    #[must_use]
+    pub fn error(&mut self, message: &str) -> Vec<u8> {
+        self.emit(soxbot_protocol::v1::envelope::Body::Error(
+            soxbot_protocol::v1::Error {
+                code: None,
+                message: message.to_string(),
+                detail: String::new(),
+            },
+        ))
+    }
+
+    fn emit(&mut self, body: soxbot_protocol::v1::envelope::Body) -> Vec<u8> {
+        self.seq += 1;
+        let env = soxbot_protocol::v1::Envelope {
+            seq: self.seq,
+            body: Some(body),
+        };
+        soxbot_protocol::frame::encode(&env)
+    }
+
+    fn project(&mut self, ev: &RunEvent) -> Option<soxbot_protocol::v1::envelope::Body> {
+        use soxbot_protocol::v1;
+        use soxbot_protocol::v1::envelope::Body;
+        Some(match ev {
+            RunEvent::TextDelta(t) => Body::SessionMessageDelta(v1::SessionMessageDelta {
+                session_id: String::new(),
+                run_id: String::new(),
+                message_id: String::new(),
+                text: t.clone(),
+                done: false,
+            }),
+            RunEvent::ToolStarted { name } => Body::ToolCallStarted(v1::ToolCallStarted {
+                run_id: String::new(),
+                call_id: name.clone(),
+                tool: name.clone(),
+                args_json: String::new(),
+            }),
+            RunEvent::ToolFinished { name, ok } => Body::ToolCallFinished(v1::ToolCallFinished {
+                call_id: name.clone(),
+                ok: *ok,
+                result_json: String::new(),
+                error: if *ok {
+                    String::new()
+                } else {
+                    "（错误详情见会话 journal）".into()
+                },
+            }),
+            RunEvent::Usage { used, limit } => Body::BudgetUpdated(v1::BudgetUpdated {
+                run_id: String::new(),
+                tokens_used: *used,
+                tokens_limit: *limit,
+                ..Default::default()
+            }),
+            RunEvent::NodeStarted { node_id, .. } => Body::NodeStarted(v1::NodeStarted {
+                run_id: String::new(),
+                node_id: node_id.clone(),
+            }),
+            RunEvent::NodeFinished { node_id, ok, .. } => Body::NodeFinished(v1::NodeFinished {
+                run_id: String::new(),
+                node_id: node_id.clone(),
+                ok: *ok,
+                status: if *ok {
+                    v1::RunStatus::Succeeded
+                } else {
+                    v1::RunStatus::Failed
+                }
+                .into(),
+            }),
+            RunEvent::Finished(out) => {
+                let status = match out {
+                    RunOutcome::Succeeded => v1::RunStatus::Succeeded,
+                    RunOutcome::Failed(_) => v1::RunStatus::Failed,
+                    RunOutcome::Cancelled => v1::RunStatus::Cancelled,
+                };
+                Body::RunStateChanged(v1::RunStateChanged {
+                    run_id: String::new(),
+                    status: status.into(),
+                    detail: match out {
+                        RunOutcome::Failed(d) => d.clone(),
+                        _ => String::new(),
+                    },
+                })
+            }
+            // 无对应体 ⇒ 跳过（诚实不出帧）。
+            RunEvent::RoundStarted(_) | RunEvent::ReasoningDelta(_) => return None,
+        })
+    }
+}
+
+impl Default for RpcProjector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Registry 装配缝（#108-T3）：None ⇒ 原生十工具；Some ⇒ 桥接 MCP 外部条目。
 fn assemble_registry(mcp: Option<&std::sync::Arc<McpPool>>) -> (Registry, Vec<String>) {
     match mcp {
@@ -1862,6 +2005,71 @@ data: [DONE]\n\n";
         assert!(w0.is_empty());
         assert_eq!(reg0.defs().len(), TOOL_NAMES.len());
         assert!(reg0.get("mcp_srv_echo").is_none());
+    }
+
+    /// #108-T4 TC-D3-5/6：rpc 投影——映射面+seq 单调+帧往返（daemon 同源断言）。
+    #[test]
+    fn t4_rpc_projector_maps_and_frames() {
+        use soxbot_protocol::frame::FrameDecoder;
+        let mut p = RpcProjector::new();
+        // 无对应体 ⇒ 空（RoundStarted/ReasoningDelta）。
+        assert!(p.push(&RunEvent::RoundStarted(1)).is_empty());
+        assert!(p.push(&RunEvent::ReasoningDelta("思考".into())).is_empty());
+        // TextDelta ⇒ SessionMessageDelta；帧可解码回同体（同源断言）。
+        let bytes = p.push(&RunEvent::TextDelta("你好".into()));
+        assert!(!bytes.is_empty());
+        let mut dec = FrameDecoder::default();
+        let outs = dec.feed(&bytes);
+        assert_eq!(outs.len(), 1);
+        let Ok(env) = &outs[0] else {
+            panic!("应完整帧");
+        };
+        assert_eq!(env.seq, 1);
+        let Some(soxbot_protocol::v1::envelope::Body::SessionMessageDelta(d)) = env.body.as_ref()
+        else {
+            panic!("应 SessionMessageDelta");
+        };
+        assert_eq!(d.text, "你好");
+        assert!(!d.done);
+        // 工具面 + Usage + 节点 + 终态：seq 单调。
+        let _ = p.push(&RunEvent::ToolStarted {
+            name: "fs_read".into(),
+        });
+        let _ = p.push(&RunEvent::ToolFinished {
+            name: "fs_read".into(),
+            ok: false,
+        });
+        let _ = p.push(&RunEvent::Usage {
+            used: 9,
+            limit: 100,
+        });
+        let _ = p.push(&RunEvent::NodeStarted {
+            node_id: "n1".into(),
+            done: 0,
+            total: 1,
+        });
+        let _ = p.push(&RunEvent::NodeFinished {
+            node_id: "n1".into(),
+            ok: true,
+            done: 1,
+            total: 1,
+        });
+        let tail = p.push(&RunEvent::Finished(RunOutcome::Succeeded));
+        let mut dec2 = FrameDecoder::default();
+        let outs2 = dec2.feed(&tail);
+        let Ok(env2) = &outs2[0] else {
+            panic!("应完整帧");
+        };
+        assert_eq!(env2.seq, 7, "seq 单调 +1（跳过事件不占号）");
+        let Some(soxbot_protocol::v1::envelope::Body::RunStateChanged(st)) = env2.body.as_ref()
+        else {
+            panic!("应 RunStateChanged");
+        };
+        assert_eq!(st.status, soxbot_protocol::v1::RunStatus::Succeeded as i32);
+        // finished/error 帧面。
+        let fin = p.finished(true, "");
+        let err = p.error("前置失败");
+        assert!(!fin.is_empty() && !err.is_empty());
     }
 
     /// #107-T5 TC-D2-7：compose 过渡形——基座+角色+技能段（非空才追加）。
