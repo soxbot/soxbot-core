@@ -245,7 +245,13 @@ pub fn run_once(
         Ok(s) => s,
         Err(e) => return Ok(failure_contract(&format!("会话索引打开失败：{e}"))),
     };
-    let title: String = goal.lines().next().unwrap_or(goal).chars().take(40).collect();
+    let title: String = goal
+        .lines()
+        .next()
+        .unwrap_or(goal)
+        .chars()
+        .take(40)
+        .collect();
     let meta = match store.create_session(&title) {
         Ok(m) => m,
         Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
@@ -280,9 +286,11 @@ pub fn run_once(
         }
     }
     // 助手侧落盘：交付契约即最终产物（含 ①②③）——store 级（DB 计数同步）。
-    if let Err(e) =
-        store.append_message(&meta.id, soxbot_core::session::model::Role::Assistant, &outcome.contract)
-    {
+    if let Err(e) = store.append_message(
+        &meta.id,
+        soxbot_core::session::model::Role::Assistant,
+        &outcome.contract,
+    ) {
         eprintln!("⚠ journal：助手契约落盘失败（会话 {}）——{e}", meta.id);
     }
     Ok(RunOnceOutcome {
@@ -335,7 +343,9 @@ pub fn run_once_in_session(
             .map_err(|e| format!("会话索引打开失败：{e}"))?,
     );
     // 存在性校验（fail-closed）+ 历史装载。
-    store.get(session_id).map_err(|e| format!("会话打开失败：{e}"))?;
+    store
+        .get(session_id)
+        .map_err(|e| format!("会话打开失败：{e}"))?;
     let history = store
         .load_messages(session_id)
         .map_err(|e| format!("历史装载失败：{e}"))?;
@@ -368,9 +378,11 @@ pub fn run_once_in_session(
             eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {session_id}）——不静默");
         }
     }
-    if let Err(e) =
-        store.append_message(session_id, soxbot_core::session::model::Role::Assistant, &outcome.contract)
-    {
+    if let Err(e) = store.append_message(
+        session_id,
+        soxbot_core::session::model::Role::Assistant,
+        &outcome.contract,
+    ) {
         eprintln!("⚠ journal：助手契约落盘失败（会话 {session_id}）——{e}");
     }
     Ok(RunOnceOutcome {
@@ -896,8 +908,7 @@ data: [DONE]\n\n";
             let _ = sock.flush();
         });
         // 临时 HOME：models.json 指向本地 mock（config() 的 mock/m1 与之对齐）。
-        let root =
-            std::env::temp_dir().join(format!("soxbot-106-t0-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("soxbot-106-t0-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("建临时根");
         std::fs::write(
             root.join("models.json"),
@@ -927,7 +938,9 @@ data: [DONE]\n\n";
         assert!(out.ok, "mock SSE 应成功：{}", out.contract);
         assert!(!out.session_id.is_empty(), "T0 必须回填 session_id");
         // store 布局=平铺：sessions/<id>.jsonl（journal_path 约定）。
-        let jpath = root.join("sessions").join(format!("{}.jsonl", out.session_id));
+        let jpath = root
+            .join("sessions")
+            .join(format!("{}.jsonl", out.session_id));
         let raw = std::fs::read_to_string(&jpath)
             .unwrap_or_else(|e| panic!("journal 必须落盘 {jpath:?}：{e}"));
         assert!(raw.contains("写一首俳句"), "用户消息在盘：{raw}");
@@ -977,11 +990,15 @@ data: [DONE]\n\n";
         .expect("写 models.json");
         let paths = RuntimePaths::from_root(&root);
         // 既有会话：预置历史消息。
-        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
-            .expect("开库");
+        let store =
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库");
         let meta = store.create_session("连续性").expect("建会话");
         store
-            .append_message(&meta.id, soxbot_core::session::model::Role::User, "背景：项目用 Rust")
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                "背景：项目用 Rust",
+            )
             .expect("写历史");
         let cfg = config();
         let ws = std::env::temp_dir().join("soxbot-106-t2-ws");
@@ -1060,8 +1077,8 @@ data: [DONE]\n\n";
         std::fs::create_dir_all(&roles_dir).expect("建 roles");
         std::fs::write(roles_dir.join("architect.md"), "你是架构师。").expect("写角色");
         let paths = RuntimePaths::from_root(&root);
-        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
-            .expect("开库");
+        let store =
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库");
         let meta = store.create_session("角色").expect("建会话");
         let cfg = config();
         let ws = std::env::temp_dir().join("soxbot-106-t6-ws");
