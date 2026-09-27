@@ -768,6 +768,32 @@ mod tests {
         assert_eq!(rec[0].state, RunState::Interrupted);
     }
 
+    /// #108-T8 波12：NotFound 双臂（会话/Run）+ journal 重放 RunState 臂。
+    #[test]
+    fn t8_notfound_arms_and_runstate_replay() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let e = store.get("no-such-session").expect_err("会话应 NotFound");
+        assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
+        let e2 = store.run_of("no-such-run").expect_err("Run 应 NotFound");
+        assert!(matches!(e2, SessionError::NotFound { .. }), "{e2:?}");
+        // 源会话：Message+Event+RunState 三类行（start_run/mark_run 落 journal）⇒ 重放全臂。
+        let meta = store.create_session("重放源").expect("建");
+        store
+            .append_message(&meta.id, Role::User, "重放问")
+            .expect("写");
+        store
+            .append_event(&meta.id, "run.started", serde_json::json!({}))
+            .expect("写事件");
+        let run = store.start_run(&meta.id).expect("起 run");
+        store.mark_run(&run.id, RunState::Completed).expect("终态");
+        let src_path = dir.path().join("export.jsonl");
+        std::fs::copy(store.journal_path(&meta.id), &src_path).expect("导出字节");
+        let imp = store.import_journal(&src_path, "重放导入").expect("导入");
+        let view = store.get(&imp.id).expect("读导入");
+        assert_eq!(view.messages.len(), 1, "重放消息");
+    }
+
     /// #106-T2：fork_session——全量/前缀裁剪 + title（fork）+ 新 id + 计数同步。
     #[test]
     fn fork_session_prefix_and_count() {

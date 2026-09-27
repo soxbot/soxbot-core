@@ -295,6 +295,37 @@ mod tests {
         assert_eq!(out.len(), RESULTS_LIMIT * 10, "恰在上限停");
     }
 
+    /// #108-T8 波12：find/glob 截断旗（200 上限）+ 无匹配诚实面。
+    #[test]
+    fn t8_find_glob_truncate_and_empty() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        for i in 0..(RESULTS_LIMIT + 5) {
+            std::fs::write(dir.path().join(format!("f{i}.txt")), "x").expect("写候选");
+        }
+        let sandbox = crate::tools::sandbox::PathSandbox::new(dir.path()).expect("沙箱");
+        // find 截断旗（hits 达上限）。
+        let out = find(
+            &sandbox,
+            FindParams { path: ".".into(), pattern: "*.txt".into() },
+        )
+        .expect("find 应成");
+        assert!(out.contains("已截断"), "{out}");
+        // glob 截断旗。
+        let out = glob(
+            &sandbox,
+            GlobParams { path: ".".into(), pattern: "*.txt".into() },
+        )
+        .expect("glob 应成");
+        assert!(out.contains("已截断"), "{out}");
+        // 无匹配 ⇒ 诚实空面。
+        let out = find(
+            &sandbox,
+            FindParams { path: ".".into(), pattern: "*.nomatch".into() },
+        )
+        .expect("find 应成");
+        assert!(out.contains("无匹配"), "{out}");
+    }
+
     fn fixture() -> (tempfile::TempDir, PathSandbox) {
         let d = tempfile::tempdir().expect("tmpdir");
         let s = PathSandbox::new(d.path()).expect("沙箱");
