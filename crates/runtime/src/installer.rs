@@ -276,10 +276,7 @@ fn fresh_tmp(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "soxbot-{tag}-{}-{n}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("soxbot-{tag}-{}-{n}", std::process::id()))
 }
 
 /// 二进制可用性探测（spawn `--version`；Err = PATH 中不可见——诚实拒）。

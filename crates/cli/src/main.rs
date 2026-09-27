@@ -6,8 +6,9 @@
 //! Runtime）；`--version` 打印占位值。
 
 use soxbot_cli::{
-    BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, UpdateTarget,
-    parse_args, run_init, tui_bootstrap, version_line,
+    BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
+    UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap,
+    version_line,
 };
 use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
@@ -25,7 +26,8 @@ fn main() {
     };
     match command {
         Command::Version => println!("{}", version_line()),
-        Command::Init => cmd_init(),
+        Command::Init { force, from_pi } => cmd_init(force, from_pi),
+        Command::Doctor { export } => cmd_doctor(export),
         Command::PrintConfigSchema => cmd_print_config_schema(),
         Command::RunPrint { goal, policy, role } => cmd_run_print(&goal, policy, role),
         Command::Runtime(sub) => cmd_runtime(sub),
@@ -42,7 +44,7 @@ fn cmd_print_config_schema() {
 }
 
 /// `--init`：幂等生成，逐文件打印结果。
-fn cmd_init() {
+fn cmd_init(force: bool, from_pi: bool) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -50,21 +52,69 @@ fn cmd_init() {
             std::process::exit(1);
         }
     };
-    match run_init(&paths) {
-        Ok(report) => {
-            println!("soxbot init @ {}", paths.root().display());
-            for o in &report.outcomes {
-                println!("  {:<28} {}", o.verb(), o.path().display());
-            }
-            if report.all_skipped() {
-                println!("（全部已存在：幂等跳过，未覆盖任何文件）");
-            }
-            println!("下一步：export SOXBOT_API_KEY=<你的密钥> 后运行 `soxbot`");
+    let print_report = |report: &InitReport| {
+        println!("soxbot init @ {}", paths.root().display());
+        for o in &report.outcomes {
+            println!("  {:<36} {}", o.verb(), o.path().display());
         }
+        if report.all_skipped() {
+            println!("（全部已存在：幂等跳过，未覆盖任何文件）");
+        }
+    };
+    if from_pi {
+        let pi_home = match std::env::var("HOME") {
+            Ok(h) => std::path::PathBuf::from(h).join(".pi/agent"),
+            Err(_) => {
+                eprintln!("soxbot init: HOME 未设置——无法定位 pi 配置（~/.pi/agent）");
+                std::process::exit(1);
+            }
+        };
+        match migrate_from_pi(&paths, &pi_home, force) {
+            Ok((report, warnings)) => {
+                print_report(&report);
+                for w in &warnings {
+                    eprintln!("警告：{w}");
+                }
+            }
+            Err(e) => {
+                eprintln!("soxbot --init --from-pi: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    match run_init_with(&paths, force) {
+        Ok(report) => print_report(&report),
         Err(e) => {
             eprintln!("soxbot init: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// `doctor [--export]`（#107-T4）：只读逐项自检；任一 ✘ ⇒ exit 1（机器可用）。
+fn cmd_doctor(export: bool) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot doctor: {e}");
+            std::process::exit(1);
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| paths.root().to_path_buf());
+    let lines = soxbot_runtime::doctor::run(&paths, &version_line(), &cwd);
+    println!("{}", soxbot_runtime::doctor::render(&lines));
+    if export {
+        match soxbot_runtime::doctor::export(&paths, &version_line(), &cwd) {
+            Ok(dir) => println!("诊断包已落盘：{}", dir.display()),
+            Err(e) => {
+                eprintln!("soxbot doctor: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if lines.iter().any(|l| !l.ok) {
+        std::process::exit(1);
     }
 }
 

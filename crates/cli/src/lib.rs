@@ -14,7 +14,7 @@ pub mod tui_session;
 
 pub use args::{ArgsError, Command, ConfigAction, RuntimeSub, UpdateTarget, parse_args};
 pub use bootstrap::{BootstrapAction, tui_bootstrap};
-pub use init::{InitFileOutcome, InitReport, run_init};
+pub use init::{InitFileOutcome, InitReport, migrate_from_pi, run_init, run_init_with};
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

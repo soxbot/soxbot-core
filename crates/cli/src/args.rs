@@ -17,8 +17,13 @@ pub enum RuntimeSub {
 /// 解析结果（T9 面；执行循环属 T12/T10）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// `--init`：生成配置（幂等）。
-    Init,
+    /// `--init [--force] [--from-pi]`：生成/覆写/迁移配置（幂等基线不变）。
+    Init {
+        force: bool,
+        from_pi: bool,
+    },
+    /// `doctor [--export]`：环境自检 + 诊断包（#107-T4）。
+    Doctor { export: bool },
     /// `--print-config-schema`：导出 config.json 全量 schema（#101-T4 AC-3）。
     PrintConfigSchema,
     /// `-p "<goal>"` [-a] [--no-approve] [--approval-policy <v>] [--role <name>]：非交互执行。
@@ -142,10 +147,26 @@ where
     match first.as_str() {
         "--version" | "-V" => Ok(Command::Version),
         "--init" => {
-            if let Some(extra) = it.next() {
-                return Err(ArgsError::UnknownFlag(extra.clone()));
+            let mut force = false;
+            let mut from_pi = false;
+            for extra in it.by_ref() {
+                match extra.as_str() {
+                    "--force" => force = true,
+                    "--from-pi" => from_pi = true,
+                    other => return Err(ArgsError::UnknownFlag(other.to_string())),
+                }
             }
-            Ok(Command::Init)
+            Ok(Command::Init { force, from_pi })
+        }
+        "doctor" => {
+            let mut export = false;
+            for extra in it.by_ref() {
+                match extra.as_str() {
+                    "--export" => export = true,
+                    other => return Err(ArgsError::UnknownFlag(other.to_string())),
+                }
+            }
+            Ok(Command::Doctor { export })
         }
         "--print-config-schema" => {
             if let Some(extra) = it.next() {
@@ -328,7 +349,10 @@ mod tests {
         use soxbot_runtime::ApprovalPolicy;
         assert_eq!(parse_args(["--version"]), Ok(Command::Version));
         assert_eq!(parse_args(["-V"]), Ok(Command::Version));
-        assert_eq!(parse_args(["--init"]), Ok(Command::Init));
+        assert_eq!(parse_args(["--init"]), Ok(Command::Init {
+            force: false,
+            from_pi: false,
+        }));
         assert_eq!(
             parse_args(["--init", "多余"]),
             Err(ArgsError::UnknownFlag("多余".into()))
@@ -361,6 +385,35 @@ mod tests {
         assert_eq!(
             parse_args(["-p", "目标", "--approval-policy"]),
             Err(ArgsError::MissingPolicyValue)
+        );
+        assert_eq!(
+            parse_args(["--init", "--force"]),
+            Ok(Command::Init {
+                force: true,
+                from_pi: false,
+            })
+        );
+        assert_eq!(
+            parse_args(["--init", "--from-pi"]),
+            Ok(Command::Init {
+                force: false,
+                from_pi: true,
+            })
+        );
+        assert_eq!(
+            parse_args(["--init", "--force", "--from-pi"]),
+            Ok(Command::Init {
+                force: true,
+                from_pi: true,
+            })
+        );
+        assert_eq!(
+            parse_args(["doctor"]),
+            Ok(Command::Doctor { export: false })
+        );
+        assert_eq!(
+            parse_args(["doctor", "--export"]),
+            Ok(Command::Doctor { export: true })
         );
         assert_eq!(
             parse_args(["--wat"]),
@@ -537,7 +590,10 @@ mod tests {
     /// 全矩阵：主路径（裁定 #2）。
     #[test]
     fn primary_paths_parse() {
-        assert_eq!(parse_args(["--init"]), Ok(Command::Init));
+        assert_eq!(parse_args(["--init"]), Ok(Command::Init {
+            force: false,
+            from_pi: false,
+        }));
         assert_eq!(
             parse_args(["-p", "修复登录 bug"]),
             Ok(Command::RunPrint {
