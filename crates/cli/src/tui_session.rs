@@ -1157,6 +1157,120 @@ mod tests {
         assert!(backend.frames_contain("无运行中任务"), "cancel 无任务守卫");
     }
 
+    /// #108-T8 波5：斜杠命令安全臂马拉松（store=None 语境——F4 预检臂不触真钥匙串）。
+    #[test]
+    fn t8_slash_safe_arms_marathon() {
+        let mut keys: Vec<Key> = Vec::new();
+        for cmd in [
+            "/skills",
+            "/runs",
+            "/nodes",
+            "/export",
+            "/import",
+            "/login",
+            "/login BAD SPACE key",
+            "/login onlyone",
+            "/logout",
+            "/logout BAD SPACE",
+        ] {
+            keys.extend(text_keys(cmd));
+            keys.push(Key::Enter);
+        }
+        keys.push(Key::CtrlC);
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("技能：共"), "/skills 台账");
+        assert!(backend.frames_contain("运行中 0 · 排队 0"), "/runs 真态");
+        assert!(backend.frames_contain("用法：/login"), "login 用法守卫");
+        assert!(backend.frames_contain("值域违规"), "login/logout F4 预检");
+        assert!(backend.frames_contain("/import <路径>：必填"), "import 缺参守卫");
+    }
+
+    /// #108-T8 波5：store 武装——export 拒/成双臂 + nodes 空态 + import Ok 切换臂。
+    #[test]
+    fn t8_store_armed_export_import_nodes() {
+        // run_tui 内生库 = paths.root()/sessions（同径开库·同 journal 文件）。
+        let store = soxbot_core::session::SessionStore::open(
+            std::path::PathBuf::from("/tmp/n94-test-home").join("sessions"),
+            None,
+        )
+        .expect("开库");
+        let meta = store.create_session("t8").expect("建会话");
+        let sid = meta.id.clone();
+        drop(store); // 释放 flock——run_tui 内生 open 需独占
+        let exp_path = std::path::PathBuf::from("/tmp/n94-test-home/a-t8-export.jsonl");
+        let _ = std::fs::remove_file(&exp_path); // 预清理：重跑/并行防陈影
+        let mut keys: Vec<Key> = Vec::new();
+        let exp = format!("/export {}", exp_path.display());
+        for cmd in [exp.as_str(), exp.as_str(), "/tree"] {
+            keys.extend(text_keys(cmd));
+            keys.push(Key::Enter);
+        }
+        let imp = format!("/import {}", exp_path.display());
+        keys.extend(text_keys(&imp));
+        keys.push(Key::Enter);
+        keys.push(Key::CtrlC);
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(Some(sid))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("已导出"), "首导成功");
+        assert!(backend.frames_contain("导出拒绝"), "重导不覆写");
+        assert!(
+            backend.frames_contain("无节点记录") || backend.frames_contain("节点图"),
+            "tree 空态或图（create_session 可能落 genesis 事件）"
+        );
+        assert!(backend.frames_contain("已导入 → 会话"), "import Ok 切换");
+    }
+
     /// M1a 未接线命令回显（T5 顺带覆盖 other 臂）。
     #[test]
     fn unknown_slash_command_echoes_hint() {
