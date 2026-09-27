@@ -16,6 +16,8 @@ if [ "${1:-}" = "--full" ]; then
   cargo test -q -p soxbot-runtime --test measure_s4_11
   printf '[perf] 30s 全样本吞吐（throughput_30s --ignored）\n'
   cargo test -q -p soxbot-runtime --test throughput_30s -- --ignored --nocapture
+  printf '[perf] 慢消费者 p99 基线对照（f7_slow_consumer_p99 --ignored）\n'
+  cargo test -q -p soxbot-runtime --test f7_slow_consumer_p99 -- --ignored --nocapture
 else
   printf '[perf] 快路径：帧层 + Run 级三项（30s 全样本用 --full）\n'
   cargo test -q -p soxbot-protocol --test perf_framing
