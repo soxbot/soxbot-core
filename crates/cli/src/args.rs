@@ -31,8 +31,10 @@ pub enum Command {
     Runtime(RuntimeSub),
     /// `config <get|set|list|path|edit>`（#107-T1；操作逻辑居 runtime::config_ops——cli 零新依赖）。
     Config(ConfigAction),
-    /// `install <source>`（#107-T2；三源解析居 runtime::installer，git/npm 执行面 T3）。
+    /// `install <source>`（#107-T2/T3；三源执行居 runtime::installer）。
     Install { source: String },
+    /// `update <--all|--skills|--models|--self>`（#107-T3）。
+    Update { target: UpdateTarget },
     /// 默认（无参）或 `--role <name>`：启动 TUI（自动拉起 Runtime）。
     Tui { role: Option<String> },
     /// `--version` / `-V`。
@@ -52,6 +54,19 @@ pub enum ConfigAction {
     Path,
     /// `$EDITOR` 编辑后复验（未设 EDITOR 诚实拒）。
     Edit,
+}
+
+/// `update` 目标（#107-T3：--all|--skills|--models|--self；缺目标 fail-closed）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateTarget {
+    /// 全部：skills 重拉 + models 回显 + self 回显。
+    All,
+    /// 按 registry 重拉已安装技能。
+    Skills,
+    /// models.json 诚实回显（不覆写）。
+    Models,
+    /// self：版本 + 升级指引，零下载零执行。
+    SelfUp,
 }
 
 /// 解析错误（可操作文案由 Display 给出）。
@@ -241,6 +256,28 @@ where
                 source: source.clone(),
             })
         }
+        "update" => {
+            let Some(flag) = it.next() else {
+                return Err(ArgsError::UnknownFlag(
+                    "update 需要目标：--all|--skills|--models|--self".into(),
+                ));
+            };
+            let target = match flag.as_str() {
+                "--all" => UpdateTarget::All,
+                "--skills" => UpdateTarget::Skills,
+                "--models" => UpdateTarget::Models,
+                "--self" => UpdateTarget::SelfUp,
+                other => {
+                    return Err(ArgsError::UnknownFlag(format!(
+                        "update 目标未知：{other}（可用 --all|--skills|--models|--self）"
+                    )));
+                }
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Update { target })
+        }
         "config" => {
             let Some(sub) = it.next() else {
                 return Err(ArgsError::UnknownFlag(
@@ -406,6 +443,41 @@ mod tests {
         );
         assert!(
             parse_args(["install", "path:/x", "多余"])
+                .unwrap_err()
+                .to_string()
+                .contains("多余")
+        );
+    }
+
+    /// #107-T3：update 目标解析——四 flag + 缺目标/未知/多余参负例。
+    #[test]
+    fn update_target_parse_matrix() {
+        assert_eq!(
+            parse_args(["update", "--skills"]),
+            Ok(Command::Update {
+                target: UpdateTarget::Skills
+            })
+        );
+        assert_eq!(
+            parse_args(["update", "--all"]),
+            Ok(Command::Update {
+                target: UpdateTarget::All
+            })
+        );
+        assert!(
+            parse_args(["update"])
+                .unwrap_err()
+                .to_string()
+                .contains("需要目标")
+        );
+        assert!(
+            parse_args(["update", "--wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("目标未知")
+        );
+        assert!(
+            parse_args(["update", "--self", "多余"])
                 .unwrap_err()
                 .to_string()
                 .contains("多余")

@@ -6,8 +6,8 @@
 //! Runtime）；`--version` 打印占位值。
 
 use soxbot_cli::{
-    BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, parse_args,
-    run_init, tui_bootstrap, version_line,
+    BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, RuntimeSub, UpdateTarget,
+    parse_args, run_init, tui_bootstrap, version_line,
 };
 use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
@@ -31,6 +31,7 @@ fn main() {
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
+        Command::Update { target } => cmd_update(target),
         Command::Tui { role } => cmd_tui(role),
     }
 }
@@ -206,7 +207,7 @@ fn cmd_config_edit(paths: &RuntimePaths) {
     }
 }
 
-/// `install <source>`（#107-T2）：path 源落位；git/npm 执行面 T3——诚实回显 exit 3。
+/// `install <source>`（#107-T2/T3）：统一走 `install_from`（path 落位 / git clone / npm pack）。
 fn cmd_install(source: &str) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
@@ -215,38 +216,76 @@ fn cmd_install(source: &str) {
             std::process::exit(1);
         }
     };
-    match soxbot_runtime::installer::parse_source(source) {
-        Ok(soxbot_runtime::installer::InstallSource::Path(_)) => {
-            match soxbot_runtime::installer::install_path(
-                &paths,
-                source,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-            ) {
-                Ok(rep) => println!(
-                    "安装完成：{name} → {dest}（{kind} 源，{files} 个文件；已入 registry）",
-                    name = rep.name,
-                    dest = rep.dest.display(),
-                    kind = rep.kind,
-                    files = rep.files
-                ),
-                Err(e) => {
-                    eprintln!("soxbot install: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        Ok(_) => {
-            eprintln!("soxbot install: git:/npm: 源执行面属 T3——未执行（path: 源已可用）");
-            std::process::exit(EXIT_RUNTIME_NOT_WIRED);
-        }
+    match soxbot_runtime::installer::install_from(&paths, source, now_secs()) {
+        Ok(rep) => println!(
+            "安装完成：{name} → {dest}（{kind} 源，{files} 个文件；已入 registry）",
+            name = rep.name,
+            dest = rep.dest.display(),
+            kind = rep.kind,
+            files = rep.files
+        ),
         Err(e) => {
             eprintln!("soxbot install: {e}");
             std::process::exit(1);
         }
     }
+}
+
+/// `update <target>`（#107-T3）：skills 重拉 / models 诚实回显 / self 零执行。
+fn cmd_update(target: UpdateTarget) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot update: {e}");
+            std::process::exit(1);
+        }
+    };
+    let self_lines = || {
+        println!("{}", version_line());
+        println!("self 更新属包管理器职责：brew upgrade soxbot / cargo install soxbot-cli");
+        println!("（本命令零下载、零执行——S4 定稿边界）");
+    };
+    match target {
+        UpdateTarget::Skills | UpdateTarget::All => {
+            match soxbot_runtime::installer::update_skills(&paths, now_secs()) {
+                Ok(lines) => {
+                    for l in lines {
+                        println!("{l}");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("soxbot update: {e}");
+                    std::process::exit(1);
+                }
+            }
+            if target == UpdateTarget::All {
+                match soxbot_runtime::installer::models_summary(&paths) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("soxbot update: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                self_lines();
+            }
+        }
+        UpdateTarget::Models => match soxbot_runtime::installer::models_summary(&paths) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("soxbot update: {e}");
+                std::process::exit(1);
+            }
+        },
+        UpdateTarget::SelfUp => self_lines(),
+    }
+}
+
+/// 纪元秒（registry installed_at 用；时钟异常回退 0——仅 trace 字段）。
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// `runtime <sub>`：start/status 接 T2 lifecycle；stop/restart/logs → T10。

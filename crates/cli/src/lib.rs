@@ -12,7 +12,7 @@ pub mod init;
 pub mod tui_bridge;
 pub mod tui_session;
 
-pub use args::{ArgsError, Command, ConfigAction, RuntimeSub, parse_args};
+pub use args::{ArgsError, Command, ConfigAction, RuntimeSub, UpdateTarget, parse_args};
 pub use bootstrap::{BootstrapAction, tui_bootstrap};
 pub use init::{InitFileOutcome, InitReport, run_init};
 
