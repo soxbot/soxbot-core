@@ -433,7 +433,7 @@ impl McpPool {
             .iter()
             .find(|c| c.lock().map(|g| g.name == entry.server).unwrap_or(false))
             .ok_or_else(|| McpError::Io(format!("server 连接缺失：{}", entry.server)))?;
-        let mut g = guard
+        let g = guard
             .lock()
             .map_err(|_| McpError::Io("连接锁中毒".into()))?;
         let result = g.call_raw(&entry.tool.name, args)?;
