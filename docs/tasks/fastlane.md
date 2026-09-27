@@ -77,3 +77,4 @@
 | 2026-09-25 | T8 波7（`3965d91`）：installer 三件（parse_source 矩阵扩·derive_name .. 败臂·install_path Git 源拒·update 坏条目双臂）——runtime 136/0 clippy0·coverage 94.31→**94.38**·余 0.62pt≈120 净行（server 59/installer 余/client 32/mcp 28/approval 余 27） | unit✓ |
 | 2026-09-25 | T8 波8（`cfe5d35`+`15ce115`）：server 双测（握手静默 EOF fatal 臂+首帧非 Handshake 拒绝上抛臂·socket-pair harness）+clippy unused-mut 自纠——runtime 138/0 clippy0·coverage 94.38→**94.39**（socket 测冲抵~90% 劣产——后续避 IO 沸水·回纯函数簇：mcp 452-484/client 853-857/approval notes） | unit✓ |
 | 2026-09-25 | T8 波9（`fb69520`）：纯函数簇三件（mcp extract_text 矩阵·client anthropic stop/passthrough 臂·approval Interactive net AlwaysAllow 短路 Atomic 正型）——core 269/0 clippy0·coverage 94.39→**94.46**·余 0.54pt≈105 净行 | unit✓ |
+| 2026-09-25 | T8 波10（`c9c02d1`）：散臂三件（client anthropic 坏 JSON Sse 拒·search walk 2000 候选早停·approval Allow 透传不记台账）——core 270/0 clippy0·coverage 94.46→**94.49**（复跑清 flake·同 T7 仪器化负载瞬态签名）·余 0.51pt≈100 净行 | unit✓ |
