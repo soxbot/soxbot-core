@@ -1097,6 +1097,59 @@ mod tests {
     }
 
     /// #108-T3 TC-D3-3/4：--mcp 旗面矩阵——形/可重复/互斥双向/F4 name/缺值缺形。
+    /// #108-T8：mcp_push/mcp_disable 错误臂矩阵（互斥双向·缺 =·空段·F4 值域·超长）。
+    #[test]
+    fn t8_mcp_push_error_arms_matrix() {
+        // 缺 =。
+        let e = parse_args(["--mcp", "a"]).expect_err("缺 = 拒");
+        assert!(format!("{e:?}").contains("name=path"), "{e:?}");
+        // 空 name。
+        let e = parse_args(["--mcp", "=p"]).expect_err("空 name 拒");
+        assert!(format!("{e:?}").contains("均不得为空"), "{e:?}");
+        // 空 path。
+        let e = parse_args(["--mcp", "a="]).expect_err("空 path 拒");
+        assert!(format!("{e:?}").contains("均不得为空"), "{e:?}");
+        // F4 值域（空格 + 非法字符）。
+        let e = parse_args(["--mcp", "bad name=/p"]).expect_err("F4 拒");
+        assert!(format!("{e:?}").contains("值域违规"), "{e:?}");
+        // 超长 name（>128）。
+        let long = format!("{}=/p", "x".repeat(129));
+        let e = parse_args(["--mcp", long.as_str()]).expect_err("超长拒");
+        assert!(format!("{e:?}").contains("值域违规"), "{e:?}");
+        // 互斥：先 --mcp 后 --no-mcp。
+        let e = parse_args(["--mcp", "a=/p", "--no-mcp"]).expect_err("互斥拒");
+        assert!(format!("{e:?}").contains("--no-mcp 与 --mcp 互斥"), "{e:?}");
+        // 互斥：先 --no-mcp 后 --mcp。
+        let e = parse_args(["--no-mcp", "--mcp", "a=/p"]).expect_err("互斥拒");
+        assert!(format!("{e:?}").contains("--mcp 与 --no-mcp 互斥"), "{e:?}");
+    }
+
+    /// #108-T8：缺值/未知旗/=-形/-重复 七臂矩阵（双面）。
+    #[test]
+    fn t8_missing_value_and_unknown_flag_arms() {
+        // TUI 面：--mode 缺值 + 未知旗。
+        let e = parse_args(["--mode"]).expect_err("--mode 缺值拒");
+        assert!(format!("{e:?}").contains("--mode 缺值"), "{e:?}");
+        let e = parse_args(["--bogus"]).expect_err("TUI 面未知旗拒");
+        assert!(format!("{e:?}").contains("--bogus"), "{e:?}");
+        // -p 面：--skill/--mcp/--role 缺值。
+        let e = parse_args(["-p", "x", "--skill"]).expect_err("--skill 缺值拒");
+        assert!(format!("{e:?}").contains("--skill 缺值"), "{e:?}");
+        let e = parse_args(["-p", "x", "--mcp"]).expect_err("--mcp 缺值拒");
+        assert!(format!("{e:?}").contains("--mcp 缺值"), "{e:?}");
+        let e = parse_args(["-p", "x", "--role"]).expect_err("--role 缺值拒");
+        assert!(format!("{e:?}").contains("--role 缺值"), "{e:?}");
+        // -p 面：--mcp= 形（mcp_push 经 = 值）。
+        let e = parse_args(["-p", "x", "--mcp=bad name=/p"]).expect_err("=-形 F4 拒");
+        assert!(format!("{e:?}").contains("值域违规"), "{e:?}");
+        // -p 面：--role 重复给值（eprintln 警告 + 取先）。
+        let cmd = parse_args(["-p", "x", "--role", "甲", "--role", "乙"]).expect("重复取先应成");
+        let Command::RunPrint { role, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(role.as_deref(), Some("甲"), "取先出现者");
+    }
+
     /// #108-R6 补测：--mode 旗面双口错误分支（TUI 面仅收 tui；-p 面未知值拒）。
     #[test]
     fn t_r6_mode_face_rejections() {
