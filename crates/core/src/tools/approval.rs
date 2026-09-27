@@ -786,7 +786,10 @@ mod tests {
         assert!(matches!(g.approve_net("h", "https://x/a"), Decision::Allow));
         assert_eq!(seen.lock().expect("断言锁").as_str(), "https://x/a");
         let g2 = InteractiveGate::new(|_u: &str| PromptAnswer::Deny);
-        assert!(matches!(g2.approve_net("h", "https://x/b"), Decision::Deny { .. }));
+        assert!(matches!(
+            g2.approve_net("h", "https://x/b"),
+            Decision::Deny { .. }
+        ));
         // AlwaysAllow ⇒ 放行 + 置位；后续不再提示（第二次进提示闭包即 panic）。
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls2 = calls.clone();
@@ -800,8 +803,15 @@ mod tests {
         });
         // 先用 bash 审批置位（approve_net 复用同一 always_allow 位）。
         let _ = g3.approve_bash("ls");
-        assert!(matches!(g3.approve_net("h", "https://x/c"), Decision::Allow));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "仅首调进入提示");
+        assert!(matches!(
+            g3.approve_net("h", "https://x/c"),
+            Decision::Allow
+        ));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "仅首调进入提示"
+        );
     }
 
     #[test]

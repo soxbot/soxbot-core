@@ -90,7 +90,9 @@ pub fn host_of(url: &str) -> Result<String, ToolError> {
     let after_scheme = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
-        .ok_or_else(|| ToolError::new(ToolErrorCode::InvalidParams, "URL 非法：仅允许 http/https"))?;
+        .ok_or_else(|| {
+            ToolError::new(ToolErrorCode::InvalidParams, "URL 非法：仅允许 http/https")
+        })?;
     let authority = after_scheme
         .split(['/', '?', '#'])
         .next()
@@ -113,7 +115,11 @@ pub fn host_of(url: &str) -> Result<String, ToolError> {
 }
 
 /// fetch：抓取 URL 文本（审批闸门 → 域名策略 → 限长读取 → 降级语义）。
-pub fn fetch(cfg: &NetConfig, gate: &dyn ApprovalGate, p: FetchParams) -> Result<String, ToolError> {
+pub fn fetch(
+    cfg: &NetConfig,
+    gate: &dyn ApprovalGate,
+    p: FetchParams,
+) -> Result<String, ToolError> {
     if !cfg.enabled {
         return Err(ToolError::new(
             ToolErrorCode::InvalidParams,
@@ -122,10 +128,7 @@ pub fn fetch(cfg: &NetConfig, gate: &dyn ApprovalGate, p: FetchParams) -> Result
     }
     let url = p.url.trim().to_string();
     if url.is_empty() {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            "url 不能为空",
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, "url 不能为空"));
     }
     let host = host_of(&url)?;
     // 第二层：域名策略（先于审批，省一次交互）。
@@ -144,7 +147,9 @@ pub fn fetch(cfg: &NetConfig, gate: &dyn ApprovalGate, p: FetchParams) -> Result
     }
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(cfg.timeout_secs.max(1))))
+        .timeout_global(Some(std::time::Duration::from_secs(
+            cfg.timeout_secs.max(1),
+        )))
         .build();
     let agent = config.new_agent();
     // AC-7/F9 重试环：仅传输层错误（超时/连接）重试 ≤max_retries 次；GET 幂等；
@@ -169,7 +174,7 @@ pub fn fetch(cfg: &NetConfig, gate: &dyn ApprovalGate, p: FetchParams) -> Result
                     "fetch 失败（重试 {} 次后降级，AC-7）：{last_err}",
                     cfg.max_retries
                 ),
-            ))
+            ));
         }
     };
     if !(200..300).contains(&resp.status().as_u16()) {
@@ -185,9 +190,7 @@ pub fn fetch(cfg: &NetConfig, gate: &dyn ApprovalGate, p: FetchParams) -> Result
         .into_reader()
         .take(cfg.max_body_bytes as u64 + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| {
-            ToolError::new(ToolErrorCode::NetFailed, format!("响应体读取失败：{e}"))
-        })?;
+        .map_err(|e| ToolError::new(ToolErrorCode::NetFailed, format!("响应体读取失败：{e}")))?;
     if buf.len() > cfg.max_body_bytes {
         return Err(ToolError::new(
             ToolErrorCode::NetFailed,
@@ -232,7 +235,10 @@ pub fn web(cfg: &NetConfig, gate: &dyn ApprovalGate, p: WebParams) -> Result<Str
             "query 不能为空",
         ));
     }
-    let url = format!("https://html.duckduckgo.com/html/?q={}", pct_encode(q.as_bytes()));
+    let url = format!(
+        "https://html.duckduckgo.com/html/?q={}",
+        pct_encode(q.as_bytes())
+    );
     let page = fetch(cfg, gate, FetchParams { url })?;
     let rows = parse_ddg_results(&page);
     if rows.is_empty() {
@@ -253,13 +259,21 @@ pub fn web(cfg: &NetConfig, gate: &dyn ApprovalGate, p: WebParams) -> Result<Str
 fn parse_ddg_results(page: &str) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     for seg in page.split(r#"class="result__a""#).skip(1) {
-        let Some(href_i) = seg.find("href=\"") else { continue };
+        let Some(href_i) = seg.find("href=\"") else {
+            continue;
+        };
         let rest = &seg[href_i + 6..];
-        let Some(href_end) = rest.find('"') else { continue };
+        let Some(href_end) = rest.find('"') else {
+            continue;
+        };
         let href = &rest[..href_end];
-        let Some(t_i) = rest[href_end..].find('>') else { continue };
+        let Some(t_i) = rest[href_end..].find('>') else {
+            continue;
+        };
         let title_raw = &rest[href_end + t_i + 1..];
-        let Some(t_end) = title_raw.find('<') else { continue };
+        let Some(t_end) = title_raw.find('<') else {
+            continue;
+        };
         let title = decode_entities(title_raw[..t_end].trim());
         if title.is_empty() || href.is_empty() {
             continue;
@@ -315,12 +329,14 @@ fn pct_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
         if b[i] == b'+' {
             out.push(b' ');
         } else {
@@ -342,8 +358,14 @@ mod tests {
     fn tc_c1_1_disabled_rejects() {
         let cfg = NetConfig::default();
         let gate = AllowAllGate;
-        let e = fetch(&cfg, &gate, FetchParams { url: "https://example.com".into() })
-            .expect_err("禁用必须拒");
+        let e = fetch(
+            &cfg,
+            &gate,
+            FetchParams {
+                url: "https://example.com".into(),
+            },
+        )
+        .expect_err("禁用必须拒");
         assert!(e.message.contains("未启用"), "{}", e.message);
         let e2 = web(&cfg, &gate, WebParams { query: "x".into() }).expect_err("禁用必须拒");
         assert!(e2.message.contains("未启用"), "{}", e2.message);
@@ -361,11 +383,23 @@ mod tests {
             ..NetConfig::default()
         };
         let gate = AllowAllGate;
-        let e = fetch(&cfg, &gate, FetchParams { url: "https://EXAMPLE.com/x".into() })
-            .expect_err("本域必须拒");
+        let e = fetch(
+            &cfg,
+            &gate,
+            FetchParams {
+                url: "https://EXAMPLE.com/x".into(),
+            },
+        )
+        .expect_err("本域必须拒");
         assert!(e.message.contains("域名被策略拒绝"), "{}", e.message);
-        let e2 = fetch(&cfg, &gate, FetchParams { url: "https://api.example.com/v1".into() })
-            .expect_err("子域必须拒");
+        let e2 = fetch(
+            &cfg,
+            &gate,
+            FetchParams {
+                url: "https://api.example.com/v1".into(),
+            },
+        )
+        .expect_err("子域必须拒");
         assert!(e2.message.contains("域名被策略拒绝"), "{}", e2.message);
         // 审批拒绝（第二层拦截）。
         struct DenyNetGate;
@@ -374,27 +408,48 @@ mod tests {
                 Decision::Allow
             }
             fn approve_net(&self, _h: &str, _u: &str) -> Decision {
-                Decision::Deny { reason: "策略测试".into() }
+                Decision::Deny {
+                    reason: "策略测试".into(),
+                }
             }
         }
         let open = NetConfig {
             enabled: true,
             ..NetConfig::default()
         };
-        let e3 = fetch(&open, &DenyNetGate, FetchParams { url: "https://ok.org/a".into() })
-            .expect_err("审批拒绝必须生效");
+        let e3 = fetch(
+            &open,
+            &DenyNetGate,
+            FetchParams {
+                url: "https://ok.org/a".into(),
+            },
+        )
+        .expect_err("审批拒绝必须生效");
         assert!(e3.message.contains("网络外发被审批拒绝"), "{}", e3.message);
         // URL fail-closed：scheme 白名单 + host 空。
         for bad_url in ["ftp://x/y", "https:///path", "notaurl"] {
-            let e4 = fetch(&open, &gate, FetchParams { url: bad_url.into() }).expect_err(bad_url);
+            let e4 = fetch(
+                &open,
+                &gate,
+                FetchParams {
+                    url: bad_url.into(),
+                },
+            )
+            .expect_err(bad_url);
             assert!(e4.message.contains("URL 非法"), "{bad_url}: {}", e4.message);
         }
         // InteractiveGate：net 走同一提示语义（Deny 分支）。
         let answered = AtomicBool::new(false);
         let ig = crate::tools::approval::InteractiveGate::new(|_c: &str| PromptAnswer::Deny);
         let _ = answered.load(Ordering::SeqCst);
-        let e5 = fetch(&open, &ig, FetchParams { url: "https://ok.org/b".into() })
-            .expect_err("交互拒绝必须生效");
+        let e5 = fetch(
+            &open,
+            &ig,
+            FetchParams {
+                url: "https://ok.org/b".into(),
+            },
+        )
+        .expect_err("交互拒绝必须生效");
         assert!(e5.message.contains("网络外发被审批拒绝"), "{}", e5.message);
     }
 
@@ -403,7 +458,10 @@ mod tests {
     fn host_of_matrix() {
         assert_eq!(host_of("https://Example.COM/p").unwrap(), "example.com");
         assert_eq!(host_of("http://u:p@host.io:8080/x").unwrap(), "host.io");
-        assert_eq!(host_of("https://[2606:4700::1]:443/").unwrap(), "2606:4700::1");
+        assert_eq!(
+            host_of("https://[2606:4700::1]:443/").unwrap(),
+            "2606:4700::1"
+        );
         assert_eq!(host_of("https://a.b").unwrap(), "a.b");
         assert!(host_of("https://").is_err());
     }
@@ -528,7 +586,8 @@ mod tests {
         assert_eq!(rows[0], ("A & B".into(), "https://a.io/x".into()));
         assert_eq!(rows[1], ("直链".into(), "https://direct.io/".into()));
         // 截断：>5 条只取 5。
-        let many = r#"class="result__a""#.to_string() + &"<a class=\"result__a\" href=\"https://x.io/\">t</a>".repeat(7);
+        let many = r#"class="result__a""#.to_string()
+            + &"<a class=\"result__a\" href=\"https://x.io/\">t</a>".repeat(7);
         assert_eq!(parse_ddg_results(&many).len(), 5);
     }
 
@@ -539,7 +598,9 @@ mod tests {
         let e = fetch(
             &enabled_cfg(2, 1_000_000),
             &gate,
-            FetchParams { url: "http://127.0.0.1:1/x".into() },
+            FetchParams {
+                url: "http://127.0.0.1:1/x".into(),
+            },
         )
         .expect_err("必须降级");
         assert!(e.message.contains("重试 2 次"), "{}", e.message);
@@ -551,7 +612,9 @@ mod tests {
         let e2 = fetch(
             &enabled_cfg(3, 1_000_000),
             &gate,
-            FetchParams { url: format!("http://{addr}/missing") },
+            FetchParams {
+                url: format!("http://{addr}/missing"),
+            },
         )
         .expect_err("404 必须降级");
         assert!(e2.message.contains("HTTP 状态异常：404"), "{}", e2.message);
@@ -563,7 +626,9 @@ mod tests {
         let e3 = fetch(
             &enabled_cfg(1, 1_000_000),
             &gate,
-            FetchParams { url: format!("http://{addr3}/slow") },
+            FetchParams {
+                url: format!("http://{addr3}/slow"),
+            },
         )
         .expect_err("超时必须降级");
         assert!(e3.message.contains("重试 2 次"), "{}", e3.message);
@@ -579,7 +644,9 @@ mod tests {
         let e4 = fetch(
             &enabled_cfg(5, 1_000_000),
             &gate,
-            FetchParams { url: format!("http://{addr4}/big") },
+            FetchParams {
+                url: format!("http://{addr4}/big"),
+            },
         )
         .expect_err("超限必须降级");
         assert!(e4.message.contains("超上限"), "{}", e4.message);
@@ -592,7 +659,9 @@ mod tests {
         let ok = fetch(
             &enabled_cfg(3, 1_000_000),
             &gate,
-            FetchParams { url: format!("http://{addr5}/ok") },
+            FetchParams {
+                url: format!("http://{addr5}/ok"),
+            },
         )
         .expect("200 必须成功");
         assert!(ok.contains("hello-fetch"), "{ok}");
@@ -607,7 +676,9 @@ mod tests {
         let ok = fetch(
             &enabled_cfg(15, 1_000_000),
             &gate,
-            FetchParams { url: "https://example.com".into() },
+            FetchParams {
+                url: "https://example.com".into(),
+            },
         )
         .expect("真网 fetch");
         assert!(ok.contains("Example Domain"), "{ok}");
@@ -623,10 +694,15 @@ mod tests {
         let e = fetch(
             &enabled_cfg(2, 1_000_000),
             &gate,
-            FetchParams { url: "http://10.255.255.1:81/x".into() },
+            FetchParams {
+                url: "http://10.255.255.1:81/x".into(),
+            },
         )
         .expect_err("不可路由必须降级");
         assert!(e.message.contains("重试"), "{}", e.message);
-        assert!(started.elapsed() < std::time::Duration::from_secs(15), "不得挂死");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "不得挂死"
+        );
     }
 }

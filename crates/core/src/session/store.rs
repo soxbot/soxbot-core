@@ -463,8 +463,7 @@ impl SessionStore {
     /// 会话消息 → ChatMessage（#106-T2 会话连续性：续跑历史来源）。
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, SessionError> {
         let j = SessionJournal::open(self.journal_path(session_id))?;
-        Ok(j
-            .messages()
+        Ok(j.messages()
             .into_iter()
             .map(|m| ChatMessage::new(m.role, m.text))
             .collect())
@@ -517,11 +516,7 @@ impl SessionStore {
     /// 解析失败/撕裂中段 ⇒ fail-closed）+ 全量行复制（seq 重编号）；title 沿用源内
     /// 消息不可得 ⇒ 调用方给 title（缺省「导入会话」）。行序/种类保持（开放 kind 不白名单——
     /// journal 行种类由解析器把关，与 resume 重放的 F-7 白名单分层）。
-    pub fn import_journal(
-        &self,
-        path: &Path,
-        title: &str,
-    ) -> Result<SessionMeta, SessionError> {
+    pub fn import_journal(&self, path: &Path, title: &str) -> Result<SessionMeta, SessionError> {
         let src = SessionJournal::open(path)?;
         let dest_meta = self.create_session(title)?;
         let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
@@ -734,7 +729,9 @@ mod tests {
         let dir = tmp();
         let store = SessionStore::open(dir.path(), None).expect("开库");
         let meta = store.create_session("历史往返").expect("建会话");
-        store.append_message(&meta.id, Role::User, "第一问").expect("写");
+        store
+            .append_message(&meta.id, Role::User, "第一问")
+            .expect("写");
         store
             .append_message(&meta.id, Role::Assistant, "第一答")
             .expect("写");
@@ -752,11 +749,15 @@ mod tests {
         let dir = tmp();
         let store = SessionStore::open(dir.path(), None).expect("开库");
         let meta = store.create_session("源会话").expect("建");
-        store.append_message(&meta.id, Role::User, "问一").expect("写");
+        store
+            .append_message(&meta.id, Role::User, "问一")
+            .expect("写");
         store
             .append_message(&meta.id, Role::Assistant, "答一")
             .expect("写");
-        store.append_message(&meta.id, Role::User, "问二").expect("写");
+        store
+            .append_message(&meta.id, Role::User, "问二")
+            .expect("写");
         // 全量（upto=None）。
         let full = store.fork_session(&meta.id, None).expect("fork 全量");
         assert_ne!(full.id, meta.id, "fork 必须新 id");
@@ -778,7 +779,9 @@ mod tests {
         let store = SessionStore::open(dir.path(), None).expect("开库");
         // 源：真实 store 会话 → 导出文件（原样字节）。
         let meta = store.create_session("源").expect("建");
-        store.append_message(&meta.id, Role::User, "导入问").expect("写");
+        store
+            .append_message(&meta.id, Role::User, "导入问")
+            .expect("写");
         store
             .append_event(&meta.id, "run.finished", serde_json::json!({}))
             .expect("写事件");
@@ -793,10 +796,7 @@ mod tests {
         // 坏文件（半行）⇒ fail-closed。
         let bad = dir.path().join("bad.jsonl");
         std::fs::write(&bad, "{\"type\":\"header\"...截断").expect("写坏文件");
-        assert!(
-            store.import_journal(&bad, "x").is_err(),
-            "坏文件必须拒绝"
-        );
+        assert!(store.import_journal(&bad, "x").is_err(), "坏文件必须拒绝");
     }
 
     /// #106-T2：rename_session——持久化 + 未知 id fail-closed（NotFound）。
@@ -807,7 +807,9 @@ mod tests {
         let meta = store.create_session("旧名").expect("建");
         store.rename_session(&meta.id, "新名").expect("改名");
         assert_eq!(store.get(&meta.id).expect("读").meta.title, "新名");
-        let e = store.rename_session("no-such-id", "x").expect_err("未知 id");
+        let e = store
+            .rename_session("no-such-id", "x")
+            .expect_err("未知 id");
         assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
     }
 

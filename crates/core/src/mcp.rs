@@ -256,7 +256,236 @@ pub fn spawn_server(path: &str, args: &[String]) -> Result<Child, McpError> {
         .spawn()
         .map_err(|e| McpError::Spawn(format!("{path}：{e}")))
 }
+// ═══ T2：池与桥接（#108：Registry 外部条目注册 + mcp_<server>_<tool> 路由）═══
 
+use crate::prompt::ToolDef;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+/// MCP server 连接：spawn 子进程 + 握手后客户端（Mutex 内单飞——stdio 无并发需求）。
+pub struct McpServerConn {
+    pub name: String,
+    child: Child,
+    client: Mutex<McpClient<ChildTransport>>,
+}
+
+impl McpServerConn {
+    /// 连接三步一次完成：spawn → initialize 握手 → tools/list。
+    /// 任一步失败 ⇒ 杀子进程并 reap 后返回错（零僵尸泄漏——fail-closed）。
+    ///
+    /// # Errors
+    /// spawn/握手/列举失败原样透传。
+    pub fn connect(
+        name: &str,
+        path: &str,
+        args: &[String],
+    ) -> Result<(Self, Vec<McpTool>), McpError> {
+        let mut child = spawn_server(path, args)?;
+        let transport = ChildTransport::from_child(&mut child);
+        let mut client = match transport {
+            Ok(t) => McpClient::new(t),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        let handshake = client.initialize().and_then(|_| client.list_tools());
+        match handshake {
+            Ok(tools) => Ok((
+                Self {
+                    name: name.to_string(),
+                    child,
+                    client: Mutex::new(client),
+                },
+                tools,
+            )),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(e)
+            }
+        }
+    }
+
+    /// 调用本 server 工具（原始 result——isError/抽取面归 `McpPool::call`）。
+    fn call_raw(&self, tool: &str, args: &Value) -> Result<Value, McpError> {
+        let mut guard = self
+            .client
+            .lock()
+            .map_err(|_| McpError::Io("客户端锁中毒".into()))?;
+        guard.call_tool(tool, args)
+    }
+
+    /// reap：kill + wait（Drop 兜底同路径——不留僵尸）。
+    pub fn shutdown(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for McpServerConn {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// server 规格（`--mcp <name=path>` 解析产物；args 预留——S4 范围仅裸路径）。
+#[derive(Debug, Clone)]
+pub struct McpServerSpec {
+    pub name: String,
+    pub path: String,
+    pub args: Vec<String>,
+}
+
+/// MCP 工具条目（前缀名 → 归属 + 原始描述）。
+struct McpEntry {
+    server: String,
+    tool: McpTool,
+}
+
+/// 多 server 池：注册面（`tool_defs`）+ 执行路由（`call`）。
+///
+/// S4 语义矩阵落地：tool 名前缀 `mcp_<server>_<tool>`（与 native 名**结构性隔离**——
+/// 前缀即防撞）；重复 server name ⇒ `Err`（诚实拒）；同 server 内重名工具（MCP 规范不允许，
+/// 防御性拒注册）+ 池内前缀重复 ⇒ **跳该项+警告，其余照常**。
+pub struct McpPool {
+    conns: Vec<Arc<Mutex<McpServerConn>>>,
+    entries: BTreeMap<String, McpEntry>,
+}
+
+impl McpPool {
+    /// 全部 spawn + 握手 + 列举。任一 server 失败 ⇒ 整体 `Err`（旗面 fail-closed：
+    /// 不可达即诚实拒，不做静默降级）。
+    ///
+    /// # Errors
+    /// 重复 server name 或任一 `McpServerConn::connect` 失败。
+    pub fn spawn_all(specs: &[McpServerSpec]) -> Result<(Self, Vec<String>), McpError> {
+        let mut warnings = Vec::new();
+        let mut conns: Vec<Arc<Mutex<McpServerConn>>> = Vec::new();
+        let mut entries: BTreeMap<String, McpEntry> = BTreeMap::new();
+        let mut seen_names: BTreeMap<&str, ()> = BTreeMap::new();
+        for spec in specs {
+            if seen_names.insert(spec.name.as_str(), ()).is_some() {
+                return Err(McpError::Protocol(format!(
+                    "重复 server name：{}（S4：诚实拒）",
+                    spec.name
+                )));
+            }
+            let (conn, tools) = McpServerConn::connect(&spec.name, &spec.path, &spec.args)?;
+            let conn = Arc::new(Mutex::new(conn));
+            for tool in tools {
+                let prefixed = format!("mcp_{}_{}", spec.name, tool.name);
+                if entries.contains_key(&prefixed) {
+                    warnings.push(format!(
+                        "MCP 工具前缀冲突，拒注册：{prefixed}（server={}）",
+                        spec.name
+                    ));
+                    continue;
+                }
+                entries.insert(
+                    prefixed,
+                    McpEntry {
+                        server: spec.name.clone(),
+                        tool,
+                    },
+                );
+            }
+            conns.push(conn);
+        }
+        Ok((Self { conns, entries }, warnings))
+    }
+
+    /// 注册面：native 桥接用 ToolDef（description 前缀 `[mcp:<server>]`；schema 缺省 ⇒ 通用对象）。
+    #[must_use]
+    pub fn tool_defs(&self) -> Vec<ToolDef> {
+        self.entries
+            .iter()
+            .map(|(prefixed, e)| ToolDef {
+                name: prefixed.clone(),
+                description: format!("[mcp:{}] {}", e.server, e.tool.description),
+                parameters_schema: if e.tool.input_schema.is_null() {
+                    json!({"type": "object"})
+                } else {
+                    e.tool.input_schema.clone()
+                },
+            })
+            .collect()
+    }
+
+    /// 前缀名是否已注册。
+    #[must_use]
+    pub fn has(&self, prefixed: &str) -> bool {
+        self.entries.contains_key(prefixed)
+    }
+
+    /// 执行路由：剥前缀 → 归属 server → tools/call → isError 面 + 文本抽取。
+    ///
+    /// # Errors
+    /// 未知工具/协议失败 ⇒ `McpError`；对端 `isError:true` ⇒ `McpError::Rpc`（文本为据）。
+    pub fn call(&self, prefixed: &str, args: &Value) -> Result<String, McpError> {
+        let entry = self
+            .entries
+            .get(prefixed)
+            .ok_or_else(|| McpError::Protocol(format!("未注册 MCP 工具：{prefixed}")))?;
+        let guard = self
+            .conns
+            .iter()
+            .find(|c| c.lock().map(|g| g.name == entry.server).unwrap_or(false))
+            .ok_or_else(|| McpError::Io(format!("server 连接缺失：{}", entry.server)))?;
+        let mut g = guard
+            .lock()
+            .map_err(|_| McpError::Io("连接锁中毒".into()))?;
+        let result = g.call_raw(&entry.tool.name, args)?;
+        let is_err = result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let text = extract_text(&result);
+        if is_err {
+            return Err(McpError::Rpc(-32000, text));
+        }
+        Ok(text)
+    }
+
+    /// 全员 reap（幂等；Drop 兜底）。
+    pub fn shutdown(&mut self) {
+        for c in &self.conns {
+            if let Ok(mut g) = c.lock() {
+                g.shutdown();
+            }
+        }
+    }
+}
+
+/// MCP result → 工具回显文本：`content[].type=="text"` 串接；非 text 项计数注记（诚实不吞）。
+#[must_use]
+pub fn extract_text(result: &Value) -> String {
+    let mut out = String::new();
+    let mut other = 0usize;
+    if let Some(items) = result.get("content").and_then(Value::as_array) {
+        for it in items {
+            if it.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(t) = it.get("text").and_then(Value::as_str) {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(t);
+                }
+            } else {
+                other += 1;
+            }
+        }
+    }
+    if other > 0 {
+        out.push_str(&format!("\n[另有 {other} 项非文本内容——本面只回显 text]"));
+    }
+    if out.is_empty() {
+        "（空结果）".into()
+    } else {
+        out
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +621,138 @@ mod tests {
         let list: Value = serde_json::from_str(&mock.sent[2]).expect("三行应为目标 JSON");
         assert_eq!(list["id"], 2);
         assert_eq!(list["method"], "tools/list");
+    }
+
+    // ═══ T2：池与桥接（真子进程 sh fixture——TC-D3-1/2 进程级闭合）═══
+
+    use crate::tools::registry::{Registry, TOOL_NAMES, ToolContext};
+
+    /// 写 sh fixture（最小 MCP stdio server）并赋执行权（tempdir 先例同 registry 测试）。
+    fn sh_fixture(dir: &std::path::Path, fname: &str, body: &str) -> std::path::PathBuf {
+        let p = dir.join(fname);
+        std::fs::write(&p, body).expect("写 fixture");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        p
+    }
+
+    const FAKE_SERVER: &str = r#"#!/bin/sh
+# TC fixture：最小 MCP stdio server（initialize/tools list/call echo）
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"回显"}]}}\n' "$id" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"mcp-echo-ok"}],"isError":false}}\n' "$id" ;;
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"fake-sh"}}}\n' "$id" ;;
+    *) : ;;
+  esac
+done
+"#;
+
+    const FAIL_SERVER: &str = r#"#!/bin/sh
+# TC fixture：isError:true 面
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"boom"}]}}\n' "$id" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"boom-detail"}],"isError":true}}\n' "$id" ;;
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"serverInfo":{"name":"fake-fail"}}}\n' "$id" ;;
+    *) : ;;
+  esac
+done
+"#;
+
+    /// #108-T2：池 spawn→defs→call 全链（真子进程）+ Registry 桥接路由。
+    #[test]
+    fn t2_mcp_pool_and_registry_bridge() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let script = sh_fixture(dir.path(), "fake.sh", FAKE_SERVER);
+        let (pool, warnings) = McpPool::spawn_all(&[McpServerSpec {
+            name: "srv".into(),
+            path: script.to_string_lossy().into_owned(),
+            args: vec![],
+        }])
+        .expect("连接");
+        assert!(warnings.is_empty());
+        // 注册面：前缀 + [mcp:] 描述 + schema 缺省通用对象。
+        let defs = pool.tool_defs();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].name, "mcp_srv_echo");
+        assert!(
+            defs[0].description.starts_with("[mcp:srv]"),
+            "{}",
+            defs[0].description
+        );
+        assert_eq!(defs[0].parameters_schema, json!({"type":"object"}));
+        assert!(pool.has("mcp_srv_echo"));
+        // 执行路由（池直呼）。
+        let out = pool
+            .call("mcp_srv_echo", &json!({"text":"x"}))
+            .expect("调用");
+        assert_eq!(out, "mcp-echo-ok");
+        // Registry 桥接：native 全量 + mcp 1；execute 路由 + 未知 MCP 名诚实拒。
+        let (reg, w2) = Registry::build_with_mcp(pool);
+        assert!(w2.is_empty());
+        assert_eq!(reg.defs().len(), TOOL_NAMES.len() + 1);
+        assert!(reg.get("mcp_srv_echo").is_some());
+        assert!(reg.get("fs_read").is_some());
+        let sandbox = crate::tools::sandbox::PathSandbox::new(dir.path()).expect("沙箱");
+        let bash_cfg = crate::tools::bash_tool::BashConfig::default();
+        let ctx = ToolContext::with_default_gate(&sandbox, &bash_cfg);
+        let out = reg.execute("mcp_srv_echo", &json!({}), &ctx).expect("路由");
+        assert_eq!(out, "mcp-echo-ok");
+        let err = reg
+            .execute("mcp_srv_无此工具", &json!({}), &ctx)
+            .expect_err("应错");
+        assert_eq!(err.code, crate::tools::error::ToolErrorCode::InvalidParams);
+        // 无池 Registry：mcp_ 前缀诚实拒。
+        let reg0 = Registry::build();
+        let err = reg0.execute("mcp_x_y", &json!({}), &ctx).expect_err("应错");
+        assert_eq!(err.code, crate::tools::error::ToolErrorCode::InvalidParams);
+    }
+
+    /// #108-T2：isError:true ⇒ McpFailed 原样带对端文本（fail-closed 诚实）。
+    #[test]
+    fn t2_mcp_is_error_face() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let script = sh_fixture(dir.path(), "fail.sh", FAIL_SERVER);
+        let (pool, _) = McpPool::spawn_all(&[McpServerSpec {
+            name: "f".into(),
+            path: script.to_string_lossy().into_owned(),
+            args: vec![],
+        }])
+        .expect("连接");
+        let err = pool.call("mcp_f_boom", &json!({})).expect_err("应错");
+        assert!(
+            matches!(err, McpError::Rpc(_, ref m) if m.contains("boom-detail")),
+            "{err}"
+        );
+    }
+
+    /// #108-T2：重复 server name ⇒ 诚实拒（S4）；秒退 server ⇒ connect 失败诚实面（已 reap）。
+    #[test]
+    fn t2_mcp_dup_and_unreachable() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let script = sh_fixture(dir.path(), "fake.sh", FAKE_SERVER);
+        let spec = |n: &str| McpServerSpec {
+            name: n.into(),
+            path: script.to_string_lossy().into_owned(),
+            args: vec![],
+        };
+        let Err(err) = McpPool::spawn_all(&[spec("a"), spec("a")]) else {
+            panic!("重复 server name 应诚实拒");
+        };
+        assert!(matches!(err, McpError::Protocol(_)), "{err}");
+        assert!(err.to_string().contains("重复 server name"));
+        // 秒退：spawn 成功但握手即 EOF ⇒ connect 失败（子进程已 kill+wait）。
+        let dead = sh_fixture(dir.path(), "dead.sh", "#!/bin/sh\nexit 7\n");
+        let Err(err) = McpPool::spawn_all(&[McpServerSpec {
+            name: "d".into(),
+            path: dead.to_string_lossy().into_owned(),
+            args: vec![],
+        }]) else {
+            panic!("秒退 server 连接应诚实失败");
+        };
+        assert!(!err.to_string().is_empty(), "{err}");
     }
 }

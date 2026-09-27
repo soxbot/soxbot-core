@@ -158,7 +158,8 @@ impl<'a> AgentLoop<'a> {
                     .defs()
                     .into_iter()
                     .filter(|d| {
-                        self.net_config.enabled || !crate::tools::net_tools::is_net_tool(d.name.as_str())
+                        self.net_config.enabled
+                            || !crate::tools::net_tools::is_net_tool(d.name.as_str())
                     })
                     .cloned()
                     .collect(),

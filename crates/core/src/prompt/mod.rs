@@ -9,17 +9,17 @@
 //! [`skills`]: self::skills
 
 mod assembly;
-mod roles;
 mod builtin;
 mod discovery;
+mod roles;
 mod skills;
 
-pub use roles::{list_roles, load_role};
 pub use assembly::{
     AssembledPrompt, AssemblyConfig, Capabilities, Segment, SegmentKind, ToolDef, assemble,
 };
 pub use builtin::{BASE_PROMPT_VERSION, M1A_TOOL_GROUPS, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
+pub use roles::{list_roles, load_role};
 pub use skills::{
     ReloadReport, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillRoots, SkillSource,
     discover as discover_skills, segment_content as skills_segment_content,

@@ -34,6 +34,8 @@ pub enum ToolErrorCode {
     DomainDenied,
     /// net 请求失败（超时/网络/状态异常/超限——AC-7 降级语义）。
     NetFailed,
+    /// MCP 桥接执行失败（#108-T2：对端 error/isError/协议违规/进程不可用）。
+    McpFailed,
 }
 
 /// 工具错误：`code` 稳定 + `message` 可操作。

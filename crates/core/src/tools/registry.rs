@@ -10,9 +10,9 @@ use crate::prompt::ToolDef;
 
 use super::approval::{ApprovalGate, DenyBashGate};
 use super::bash_tool::{self, BashConfig};
-use super::net_tools::{self, NetConfig};
 use super::error::{ToolError, ToolErrorCode};
 use super::fs_tools::{self, EditParams, parse_params};
+use super::net_tools::{self, NetConfig};
 use super::sandbox::PathSandbox;
 use super::search_tools::{self, FindParams, GlobParams, GrepParams};
 
@@ -266,17 +266,50 @@ pub fn execute(
 /// 按名称索引的注册表视图（T12 查工具用；构建即校验 10 工具齐全且无重名）。
 pub struct Registry {
     defs: BTreeMap<String, ToolDef>,
+    /// MCP 桥接池（#108-T2：None=未桥接——`mcp_` 前缀诚实拒）。
+    mcp: Option<std::sync::Arc<crate::mcp::McpPool>>,
 }
 
 impl Registry {
     /// 构建：`tool_defs()` 全量注册；重名不可能（字面量），但保留防线。
     pub fn build() -> Self {
+        Self {
+            defs: Self::native_defs(),
+            mcp: None,
+        }
+    }
+
+    /// MCP 桥接构建（#108-T2）：native 先入；`mcp_` 前缀与 native **结构性隔离**
+    /// （前缀即防撞）；防御线：真撞名则拒注册该项+警告（其余照常——S4）。
+    ///
+    /// # Panics
+    /// native 工具重名/缺失（字面量防线，同 `build`）。
+    pub fn build_with_mcp(pool: crate::mcp::McpPool) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut defs = Self::native_defs();
+        for d in pool.tool_defs() {
+            let n = d.name.clone();
+            if defs.insert(n.clone(), d).is_some() {
+                warnings.push(format!("MCP 工具与 native 冲突，拒注册：{n}"));
+            }
+        }
+        let pool = std::sync::Arc::new(pool);
+        (
+            Self {
+                defs,
+                mcp: Some(pool),
+            },
+            warnings,
+        )
+    }
+
+    fn native_defs() -> BTreeMap<String, ToolDef> {
         let defs: BTreeMap<String, ToolDef> = tool_defs()
             .into_iter()
             .map(|d| (d.name.clone(), d))
             .collect();
         assert_eq!(defs.len(), TOOL_NAMES.len(), "工具定义重名/缺失");
-        Self { defs }
+        defs
     }
 
     /// 字典序全量 ToolDef（T4 指令装配直接消费）。
@@ -289,13 +322,30 @@ impl Registry {
         self.defs.get(name)
     }
 
-    /// 分发执行（转发 `execute`）。
+    /// 分发执行：`mcp_` 前缀走桥接池（#108-T2），其余转发原生 `execute`。
     pub fn execute(
         &self,
         name: &str,
         args: &serde_json::Value,
         ctx: &ToolContext,
     ) -> Result<String, ToolError> {
+        if name.starts_with("mcp_") {
+            let Some(pool) = &self.mcp else {
+                return Err(ToolError::new(
+                    ToolErrorCode::InvalidParams,
+                    format!("MCP 未桥接（未提供 --mcp）：{name}"),
+                ));
+            };
+            if !pool.has(name) {
+                return Err(ToolError::new(
+                    ToolErrorCode::InvalidParams,
+                    format!("未注册 MCP 工具：{name}"),
+                ));
+            }
+            return pool
+                .call(name, args)
+                .map_err(|e| ToolError::new(ToolErrorCode::McpFailed, e.to_string()));
+        }
         execute(name, args, ctx)
     }
 }

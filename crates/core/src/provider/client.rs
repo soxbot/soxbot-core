@@ -1007,15 +1007,23 @@ data: [DONE]\n\n";
         let stream = transport.stream(&s, &r, true).expect("应建立流");
         // Debug 契约（手实现不 derive——至少形状与字段名可见）。
         let dbg = format!("{stream:?}");
-        assert!(dbg.contains("ChatStream") && dbg.contains("finished"), "{dbg}");
+        assert!(
+            dbg.contains("ChatStream") && dbg.contains("finished"),
+            "{dbg}"
+        );
         for ev in stream {
             let _ = ev.expect("事件应成功"); // 消费完即可——wire 才是本测断言点
         }
         drop(s);
         let bytes = mock.requests();
-        let flat: String =
-            String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_whitespace()).collect();
-        assert!(flat.contains("tool_calls") && flat.contains("call_9"), "{flat}");
+        let flat: String = String::from_utf8_lossy(&bytes)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            flat.contains("tool_calls") && flat.contains("call_9"),
+            "{flat}"
+        );
         assert!(flat.contains("fs_read"), "{flat}");
     }
 

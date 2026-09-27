@@ -239,18 +239,14 @@ impl ModelsConfig {
                     Some(v) => Some(v),
                     None => match store {
                         None => None,
-                        Some(kc) => {
-                            match kc.get(crate::provider::keychain::SERVICE_DEFAULT, var) {
-                                Ok(found) => found,
-                                Err(e) => {
-                                    return Err(ProviderError::Keychain {
-                                        detail: format!(
-                                            "读取 {var}（provider {provider}）：{e}"
-                                        ),
-                                    })
-                                }
+                        Some(kc) => match kc.get(crate::provider::keychain::SERVICE_DEFAULT, var) {
+                            Ok(found) => found,
+                            Err(e) => {
+                                return Err(ProviderError::Keychain {
+                                    detail: format!("读取 {var}（provider {provider}）：{e}"),
+                                });
                             }
-                        }
+                        },
                     },
                 };
                 Some(resolved.ok_or_else(|| ProviderError::EnvVarMissing {
@@ -299,7 +295,8 @@ mod tests {
     fn tc_c2_2_env_over_keychain_priority() {
         let cfg = parse_ok(VALID);
         let kc = MemoryKeychain::new();
-        kc.set(SERVICE_DEFAULT, "JINGYUAN_KEY", "kc-secret").unwrap();
+        kc.set(SERVICE_DEFAULT, "JINGYUAN_KEY", "kc-secret")
+            .unwrap();
         // a) ENV 命中 ⇒ keychain 不可见（C-1 优先级）。
         let env = env_of(&[("JINGYUAN_KEY", "env-secret")]);
         let sel = cfg
