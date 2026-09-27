@@ -7,8 +7,7 @@
 
 use soxbot_cli::{
     BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
-    UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap,
-    version_line,
+    UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
 };
 use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
@@ -29,12 +28,17 @@ fn main() {
         Command::Init { force, from_pi } => cmd_init(force, from_pi),
         Command::Doctor { export } => cmd_doctor(export),
         Command::PrintConfigSchema => cmd_print_config_schema(),
-        Command::RunPrint { goal, policy, role } => cmd_run_print(&goal, policy, role),
+        Command::RunPrint {
+            goal,
+            policy,
+            role,
+            skills,
+        } => cmd_run_print(&goal, policy, role, skills),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
         Command::Update { target } => cmd_update(target),
-        Command::Tui { role } => cmd_tui(role),
+        Command::Tui { role, skills } => cmd_tui(role, skills),
     }
 }
 
@@ -120,7 +124,12 @@ fn cmd_doctor(export: bool) {
 
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
-fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Option<String>) {
+fn cmd_run_print(
+    goal: &str,
+    policy: soxbot_runtime::ApprovalPolicy,
+    role: Option<String>,
+    skills: soxbot_cli::SkillFlags,
+) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -140,6 +149,8 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Optio
         }
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
+    let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
         if let soxbot_runtime::run::RunEvent::TextDelta(t) = ev {
@@ -168,6 +179,7 @@ fn cmd_run_print(goal: &str, policy: soxbot_runtime::ApprovalPolicy, role: Optio
         &mut on_event,
         None,
         role_prompt.as_deref(),
+        &skill_roots,
     ) {
         Ok(outcome) => {
             println!("\n{}", outcome.contract);
@@ -403,7 +415,7 @@ fn cmd_runtime(sub: RuntimeSub) {
 }
 
 /// 默认：进入 TUI（TC-AC7-4——自动拉起 Runtime；交互循环真机走查 → T13）。
-fn cmd_tui(role: Option<String>) {
+fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -475,9 +487,8 @@ fn cmd_tui(role: Option<String>) {
     // cwd 显示（~ 缩写）与渠道/模型静态信息。
     let home = std::env::var("HOME").unwrap_or_default();
     let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
-    // #99 T4：初始技能计数（fail-loud 语义在 /reload 报告；此处仅取计数）。
-    let skill_roots =
-        soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref());
+    // #107-T5：技能根旗治理构造（--no-skills 全空；--skill 附加根）；计数/同源同一根。
+    let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     let skill_count = soxbot_core::prompt::discover_skills(&skill_roots)
         .skills
         .len();
@@ -513,6 +524,7 @@ fn cmd_tui(role: Option<String>) {
     let role_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(role));
     let role_r = std::sync::Arc::clone(&role_cell);
+    let skill_roots_r = skill_roots.clone();
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
         std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
             let cur = cell_r.lock().expect("会话 cell").clone();
@@ -533,6 +545,7 @@ fn cmd_tui(role: Option<String>) {
                     on_event,
                     on_ask,
                     role_prompt.as_deref(),
+                    &skill_roots_r,
                 ),
                 None => soxbot_runtime::run::run_once(
                     &config_r,
@@ -544,6 +557,7 @@ fn cmd_tui(role: Option<String>) {
                     on_event,
                     on_ask,
                     role_prompt.as_deref(),
+                    &skill_roots_r,
                 ),
             }?;
             if !out.session_id.is_empty() {
@@ -563,6 +577,7 @@ fn cmd_tui(role: Option<String>) {
         on_ask,
         &ask_rx,
         &ans_tx,
+        skill_roots,
     );
     if let soxbot_cli::tui_session::TuiExit::Error(e) = exit {
         eprintln!("soxbot: {e}");

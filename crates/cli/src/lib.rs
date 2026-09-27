@@ -12,7 +12,9 @@ pub mod init;
 pub mod tui_bridge;
 pub mod tui_session;
 
-pub use args::{ArgsError, Command, ConfigAction, RuntimeSub, UpdateTarget, parse_args};
+pub use args::{
+    ArgsError, Command, ConfigAction, RuntimeSub, SkillFlags, UpdateTarget, parse_args,
+};
 pub use bootstrap::{BootstrapAction, tui_bootstrap};
 pub use init::{InitFileOutcome, InitReport, migrate_from_pi, run_init, run_init_with};
 

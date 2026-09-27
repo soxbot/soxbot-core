@@ -68,6 +68,44 @@ pub struct TuiInfo {
     pub skill_count: usize,
 }
 
+/// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
+/// 错误清单 fail-loud 回显（不吞）。
+fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
+    let skills = lib.skills();
+    let mut out = format!("技能：共 {} 个\n", skills.len());
+    for s in skills {
+        let desc = s.content.lines().next().unwrap_or("").trim();
+        let desc = if desc.is_empty() {
+            "（无描述）"
+        } else {
+            desc
+        };
+        out.push_str(&format!("  {}——{desc}\n", s.label()));
+    }
+    let errs = lib.errors();
+    if !errs.is_empty() {
+        out.push_str(&format!("错误 {} 项：\n", errs.len()));
+        for e in errs {
+            out.push_str(&format!("  ⚠ {e}\n"));
+        }
+    }
+    out
+}
+
+/// 技能根装配（#107-T5 S4：旗治理构造）——`--no-skills` 全空（发现禁用）；
+/// 否则 from_layout（用户级+工作区级）+ `--skill` 附加根（可重复，追加扫描）。
+pub fn build_skill_roots(
+    paths: &RuntimePaths,
+    workspace: &std::path::Path,
+    flags: &crate::args::SkillFlags,
+) -> soxbot_core::prompt::SkillRoots {
+    if flags.no_skills {
+        return soxbot_core::prompt::SkillRoots::default();
+    }
+    soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace)
+        .with_extra(flags.extra.iter().map(std::path::PathBuf::from).collect())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_tui(
     backend: &mut dyn TermBackend,
@@ -81,15 +119,15 @@ pub fn run_tui(
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     ask_rx: &std::sync::mpsc::Receiver<String>,
     ans_tx: &std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
+    // 技能根（#107-T5：旗治理构造；discover 与 /reload 同源）。
+    skill_roots: soxbot_core::prompt::SkillRoots,
 ) -> TuiExit {
     let mut m = StateMachine::new();
     let mut sb = StreamBuffer::new();
     let mut line = String::new();
     let mut current_tool: Option<String> = None;
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
-    let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(
-        &soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace.as_ref()),
-    );
+    let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
     // #106-T2：会话库句柄（斜杠会话族）——打不开不阻塞聊天（诚实回显，op 级 fail-closed）。
     let store: Option<soxbot_core::session::SessionStore> =
@@ -240,11 +278,7 @@ pub fn run_tui(
                         _,
                     )) => {
                         // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
-                        let roots = soxbot_core::prompt::SkillRoots::from_layout(
-                            paths.root(),
-                            workspace.as_ref(),
-                        );
-                        let report = skill_lib.reload(&roots);
+                        let report = skill_lib.reload(&skill_roots);
                         skill_count = report.count;
                         sb.push(&format!(
                             "/reload：{}（错误 {} 项）\n",
@@ -513,6 +547,10 @@ pub fn run_tui(
                                         Err(e) => sb.push(&format!("{e}\n")),
                                     }
                                 }
+                            }
+                            SA::Skills => {
+                                // #107-T5：台账 = discover 同源平铺（层×id×描述首行）+ 计数。
+                                sb.push(&skills_ledger(&skill_lib));
                             }
                             SA::Runs => {
                                 // #106-T5：ADR-014 队列可见性——TUI 即执行器，报本进程真态。
@@ -888,6 +926,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
@@ -940,6 +979,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // Esc 级联的帧断言受时序影响——确定性面：runner 收到 cancel（内部 assert）+ 正常退出。
@@ -990,6 +1030,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -1035,6 +1076,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("本批接线中"), "未接线命令应回显提示");
@@ -1100,6 +1142,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -1168,6 +1211,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -1231,6 +1275,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("Run 已取消"), "取消契约应入流");
@@ -1287,6 +1332,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -1377,6 +1423,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -1447,6 +1494,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // approval 态的帧断言受时序影响——answer 断言在 runner 内。
@@ -1506,6 +1554,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // /name 持久化。
@@ -1580,6 +1629,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("可用：architect"), "空态列清单");
@@ -1668,6 +1718,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("快捷键：Enter 发送"), "hotkeys");
@@ -1737,6 +1788,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -1818,6 +1870,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -1864,6 +1917,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("运行中 0 · 排队 0"), "队列可见性");
@@ -1919,6 +1973,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         // 导出文件存在且含源内容。
@@ -1974,11 +2029,43 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
             !invoked.load(std::sync::atomic::Ordering::SeqCst),
             "/quit 不得触发 run"
         );
+    }
+
+    /// #107-T5：/skills 台账——discover 同源平铺（层×id×描述首行）+ 计数。
+    #[test]
+    fn t5_skills_ledger_rows() {
+        let empty = skills_ledger(&soxbot_core::prompt::SkillLibrary::discover(
+            &soxbot_core::prompt::SkillRoots::default(),
+        ));
+        assert!(empty.contains("共 0 个"));
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-t5-ledger-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let skill_dir = dir.join("deploy");
+        std::fs::create_dir_all(&skill_dir).expect("建技能目录");
+        std::fs::write(skill_dir.join("SKILL.md"), "发布说明怎么写\n").expect("写 SKILL.md");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: vec![dir.clone()],
+        };
+        let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
+        let ledger = skills_ledger(&lib);
+        assert!(ledger.contains("共 1 个"), "{ledger}");
+        assert!(ledger.contains("extra/deploy"), "{ledger}");
+        assert!(ledger.contains("发布说明怎么写"), "{ledger}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

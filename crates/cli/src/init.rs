@@ -24,7 +24,9 @@ pub enum InitFileOutcome {
 impl InitFileOutcome {
     pub fn path(&self) -> &Path {
         match self {
-            InitFileOutcome::Created(p) | InitFileOutcome::Skipped(p) | InitFileOutcome::Forced(p) => p,
+            InitFileOutcome::Created(p)
+            | InitFileOutcome::Skipped(p)
+            | InitFileOutcome::Forced(p) => p,
         }
     }
 
@@ -270,12 +272,23 @@ mod tests {
         let cfg_path = paths.root().join("config.json");
         std::fs::write(&cfg_path, "{ \"user-edit\": true }").expect("用户改");
         let report = run_init_with(&paths, true).expect("force");
-        assert!(report.outcomes.iter().all(|o| matches!(o, InitFileOutcome::Forced(_))));
+        assert!(
+            report
+                .outcomes
+                .iter()
+                .all(|o| matches!(o, InitFileOutcome::Forced(_)))
+        );
         let bak = cfg_path.with_extension("json.bak");
         assert!(bak.exists());
-        assert!(std::fs::read_to_string(bak).expect("bak").contains("user-edit"));
+        assert!(
+            std::fs::read_to_string(bak)
+                .expect("bak")
+                .contains("user-edit")
+        );
         // 回填后仍是合法模板。
-        assert!(Config::from_json_validated(&std::fs::read_to_string(&cfg_path).expect("读")).is_ok());
+        assert!(
+            Config::from_json_validated(&std::fs::read_to_string(&cfg_path).expect("读")).is_ok()
+        );
         drop(dir);
     }
 
@@ -298,7 +311,9 @@ mod tests {
         let (report, warnings) = migrate_from_pi(&paths, &pi, false).expect("migrate");
         assert_eq!(report.outcomes.len(), 2);
         let cfg_s = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
-        assert!(cfg_s.contains("\"pi-p\"") && cfg_s.contains("\"m1\"") && cfg_s.contains("\"low\""));
+        assert!(
+            cfg_s.contains("\"pi-p\"") && cfg_s.contains("\"m1\"") && cfg_s.contains("\"low\"")
+        );
         let models_s = std::fs::read_to_string(paths.root().join("models.json")).expect("读");
         assert!(models_s.contains("\"https://gw.example\""), "剥 /v1 尾");
         assert!(!models_s.contains("/v1"));
