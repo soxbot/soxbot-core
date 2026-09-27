@@ -504,7 +504,7 @@ mod tests {
     /// #108-T8 波8：握手阶段静默 EOF（零字节即断）⇒ 握手 EOF fatal 臂。
     #[tokio::test]
     async fn handshake_silent_eof_is_fatal() {
-        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
+        let (client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
         let identity = ServerIdentity::m1a("rt-eof");
         let gate = RunGate::new(&ConcurrencyConfig {
             max_concurrent_runs: 1,
