@@ -470,6 +470,11 @@ mod tests {
         let recs = ledger.denials();
         assert_eq!(recs.len(), 1, "恰一条");
         assert_eq!(recs[0].command, "https://evil.example/x", "command=URL");
+        // Allow 透传臂：不记台账、原样放行。
+        let ledger2 = LedgerGate::wrap(Box::new(AllowAllGate));
+        let d = ledger2.approve_net("ok.example", "https://ok.example/y");
+        assert!(matches!(d, Decision::Allow), "应放行：{d:?}");
+        assert!(ledger2.denials().is_empty(), "放行不记台账");
     }
 
     /// #108-T8 波9：approve_net 的 AlwaysAllow 短路（置位 + 后续不再提示）。

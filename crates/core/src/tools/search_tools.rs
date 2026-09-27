@@ -283,6 +283,18 @@ mod tests {
         assert!(e.message.contains("遍历失败"), "{}", e.message);
     }
 
+    /// #108-T8 波10：walk 候选上限早停（防失控：候选 >= 2000 即返）。
+    #[test]
+    fn t8_walk_results_limit_early_stop() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        for i in 0..(RESULTS_LIMIT * 10 + 50) {
+            std::fs::write(dir.path().join(format!("f{i}.txt")), "x").expect("写候选");
+        }
+        let mut out = Vec::new();
+        walk(dir.path(), &mut out).expect("早停仍 Ok");
+        assert_eq!(out.len(), RESULTS_LIMIT * 10, "恰在上限停");
+    }
+
     fn fixture() -> (tempfile::TempDir, PathSandbox) {
         let d = tempfile::tempdir().expect("tmpdir");
         let s = PathSandbox::new(d.path()).expect("沙箱");

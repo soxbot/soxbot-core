@@ -871,6 +871,9 @@ mod tests {
             let evs = parse_anthropic_payload(&payload).expect("应成");
             assert!(evs.is_empty(), "{kind} 忽略：{evs:?}");
         }
+        // 坏 JSON ⇒ Sse 错误（fail-closed 不静默）。
+        let e = parse_anthropic_payload("not-json{").expect_err("坏 JSON 必拒");
+        assert!(format!("{e:?}").contains("坏 JSON（anthropic）"), "{e:?}");
     }
 
     /// #108-T5 TC-D3-7：openai usage-only 块 ⇒ Usage 事件（诚实提取·不造 Done）。
