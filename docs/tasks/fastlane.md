@@ -78,3 +78,4 @@
 | 2026-09-25 | T8 波8（`cfe5d35`+`15ce115`）：server 双测（握手静默 EOF fatal 臂+首帧非 Handshake 拒绝上抛臂·socket-pair harness）+clippy unused-mut 自纠——runtime 138/0 clippy0·coverage 94.38→**94.39**（socket 测冲抵~90% 劣产——后续避 IO 沸水·回纯函数簇：mcp 452-484/client 853-857/approval notes） | unit✓ |
 | 2026-09-25 | T8 波9（`fb69520`）：纯函数簇三件（mcp extract_text 矩阵·client anthropic stop/passthrough 臂·approval Interactive net AlwaysAllow 短路 Atomic 正型）——core 269/0 clippy0·coverage 94.39→**94.46**·余 0.54pt≈105 净行 | unit✓ |
 | 2026-09-25 | T8 波10（`c9c02d1`）：散臂三件（client anthropic 坏 JSON Sse 拒·search walk 2000 候选早停·approval Allow 透传不记台账）——core 270/0 clippy0·coverage 94.46→**94.49**（复跑清 flake·同 T7 仪器化负载瞬态签名）·余 0.51pt≈100 净行 | unit✓ |
+| 2026-09-25 | T8 波11（`9d8374c`）：mcp/store 双件（pool 未知名协议违规拒+shutdown 幂等·runs 坏 state CorruptRow runs_of 臂+洗白 Interrupted 收敛·recover 防御臂 SQL 滤后不可达诚实注记）——core 272/0 clippy0·coverage 94.49→**94.53**·余 0.47pt≈92 净行 | unit✓ |
