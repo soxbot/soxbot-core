@@ -327,6 +327,27 @@ mod tests {
         assert!(format!("{e}").contains("不存在"));
     }
 
+    /// #108-T8 波13：load fail-closed 双臂（缺文件/坏 JSON）+ set 深路 parent_object_mut 双臂。
+    #[test]
+    fn t8_config_load_fail_and_set_deep_arms() {
+        let (_dir, paths) = setup();
+        // 缺文件 ⇒ 读取失败（提示先 --init）。
+        std::fs::remove_file(config_path(&paths)).expect("删 config");
+        let e = get(&paths, "defaultModel").expect_err("缺文件应拒");
+        assert!(format!("{e}").contains("文件不存在"), "{e}");
+        // 坏 JSON ⇒ 解析失败。
+        std::fs::write(config_path(&paths), "{oops").expect("写坏 JSON");
+        let e = get(&paths, "defaultModel").expect_err("坏 JSON 应拒");
+        assert!(format!("{e}").contains("解析失败"), "{e}");
+        // 恢复模板 ⇒ set 深路 parent_object_mut 双臂（位归实证：叶缺键自动建段；
+        // 只有 parents 中间缺段/标量中间段才触发拒绝）。
+        std::fs::write(config_path(&paths), template(paths.root())).expect("写模板");
+        let e = set(&paths, "logging.zzz.w", "1").expect_err("中间缺段应拒");
+        assert!(format!("{e}").contains("可用键"), "{e}");
+        let e = set(&paths, "defaultModel.x.y", "1").expect_err("标量中间段应拒");
+        assert!(format!("{e}").contains("非对象值"), "{e}");
+    }
+
     /// TC-D2-1：set 原子性——任何失败不触碰原文件；先复验后落盘。
     #[test]
     fn t1_config_set_fails_closed_and_atomic() {

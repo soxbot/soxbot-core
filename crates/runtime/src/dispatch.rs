@@ -211,6 +211,14 @@ impl EventBus {
 
 #[cfg(test)]
 mod tests {
+    /// #108-T8 波13：EventBus::default 与 policy 回读（默认 drop-oldest）。
+    #[test]
+    fn t8_default_and_policy_getters() {
+        let bus = EventBus::default();
+        assert!(matches!(bus.policy(), BackpressurePolicy::DropOldest), "默认 drop-oldest");
+        assert_eq!(bus.client_count(), 0, "初始无客户端");
+    }
+
     use super::*;
     use soxbot_protocol::v1::{RunStateChanged, RunStatus, Warning};
     use std::time::Instant;

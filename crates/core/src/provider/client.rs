@@ -860,6 +860,19 @@ fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderEr
 
 #[cfg(test)]
 mod tests {
+    /// #108-T8 波13：anthropic_role Tool⇒User 映射 + openai finish_reason Done + 未知事件空透传。
+    #[test]
+    fn t8_anthropic_role_and_openai_arms() {
+        assert!(matches!(anthropic_role(Role::Tool), WireRole::User), "Tool 必须 映射 User");
+        let evs = parse_openai_events(r#"{"choices":[{"finish_reason":"stop"}]}"#).expect("应成");
+        assert!(
+            matches!(&evs[0], StreamEvent::Done { finish_reason: Some(fr) } if fr == "stop"),
+            "{evs:?}"
+        );
+        let evs = parse_openai_events(r#"{"type":"weird_unknown"}"#).expect("应成");
+        assert!(evs.is_empty(), "未知事件空透传：{evs:?}");
+    }
+
     /// #108-T8 波9：anthropic message_stop ⇒ Done{None}；ping/content_block_* ⇒ 空（透传层忽略）。
     #[test]
     fn t8_anthropic_stop_and_passthrough_arms() {

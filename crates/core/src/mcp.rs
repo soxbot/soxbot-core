@@ -686,6 +686,28 @@ while IFS= read -r line; do
 done
 "#;
 
+    const NO_TOOLS_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05"}}\n' "$id" ;;
+    *) : ;;
+  esac
+done
+"#;
+
+    const NO_NAME_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"description":"无名"}]}}\n' "$id" ;;
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05"}}\n' "$id" ;;
+    *) : ;;
+  esac
+done
+"#;
+
     /// #108-T2：池 spawn→defs→call 全链（真子进程）+ Registry 桥接路由。
     #[test]
     fn t2_mcp_pool_and_registry_bridge() {
@@ -751,6 +773,27 @@ done
             matches!(err, McpError::Rpc(_, ref m) if m.contains("boom-detail")),
             "{err}"
         );
+    }
+
+    /// #108-T8 波13：McpError Display 三变体 + tools/list 响应防御臂（缺 tools 数组/缺 name）。
+    #[test]
+    fn t8_display_and_list_tool_arms() {
+        assert!(format!("{}", McpError::Spawn("x".into())).contains("spawn 失败"));
+        assert!(format!("{}", McpError::Protocol("y".into())).contains("协议违规"));
+        assert!(format!("{}", McpError::Rpc(-32000, "z".into())).contains("对端错误"));
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let s1 = sh_fixture(dir.path(), "no-tools.sh", NO_TOOLS_SERVER);
+        let e = match McpServerConn::connect("nt", &s1.to_string_lossy(), &[]) {
+            Err(e) => e,
+            Ok(_) => panic!("缺 tools 数组必须拒"),
+        };
+        assert!(format!("{e}").contains("缺 tools 数组"), "{e}");
+        let s2 = sh_fixture(dir.path(), "no-name.sh", NO_NAME_SERVER);
+        let e = match McpServerConn::connect("nn", &s2.to_string_lossy(), &[]) {
+            Err(e) => e,
+            Ok(_) => panic!("缺 name 必须拒"),
+        };
+        assert!(format!("{e}").contains("缺 name"), "{e}");
     }
 
     /// #108-T8 波11：pool.call 未知 server 臂 + shutdown 幂等。
