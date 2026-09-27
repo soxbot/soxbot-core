@@ -80,3 +80,4 @@
 | 2026-09-25 | T8 波10（`c9c02d1`）：散臂三件（client anthropic 坏 JSON Sse 拒·search walk 2000 候选早停·approval Allow 透传不记台账）——core 270/0 clippy0·coverage 94.46→**94.49**（复跑清 flake·同 T7 仪器化负载瞬态签名）·余 0.51pt≈100 净行 | unit✓ |
 | 2026-09-25 | T8 波11（`9d8374c`）：mcp/store 双件（pool 未知名协议违规拒+shutdown 幂等·runs 坏 state CorruptRow runs_of 臂+洗白 Interrupted 收敛·recover 防御臂 SQL 滤后不可达诚实注记）——core 272/0 clippy0·coverage 94.49→**94.53**·余 0.47pt≈92 净行 | unit✓ |
 | 2026-09-25 | T8 波12（`bb606ea`）：search/store 双件（find/glob 截断旗+无匹配·NotFound 双臂+journal 重放 RunState 全臂）——core 274/0 clippy0·coverage 94.53→**94.58**（三跑 1→2→0 lock 抖动定谳环境性·flock 压力假设）·余 0.42pt≈78 净行 | unit✓ |
+| 2026-09-25 | T8 波13（`f3eafaa`）：散臂四件（config_ops load fail+set 深路·client anthropic_role/openai 臂·dispatch default/policy·mcp Display/list 防御臂）——runtime 140/0 core 276/0 clippy0·coverage 94.58→**94.72**（单波最大增幅+0.14）·lock 抖动 3/6 复发→强化隔离提案·余 0.28pt≈50 净行 | unit✓ |
