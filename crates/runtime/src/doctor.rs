@@ -12,7 +12,7 @@ use crate::config_ops;
 use crate::error::RuntimeError;
 use crate::paths::RuntimePaths;
 use serde_json::Value;
-use soxbot_core::prompt::{discover_skills, SkillRoots};
+use soxbot_core::prompt::{SkillRoots, discover_skills};
 use std::path::{Path, PathBuf};
 
 /// 单条自检结果（ok=false 仅结构性失败/R13 违规；凭据未命中属 ✔+明示）。
@@ -28,14 +28,7 @@ pub struct CheckLine {
 pub fn render(lines: &[CheckLine]) -> String {
     lines
         .iter()
-        .map(|l| {
-            format!(
-                "{} {}——{}",
-                if l.ok { "✔" } else { "✘" },
-                l.name,
-                l.detail
-            )
-        })
+        .map(|l| format!("{} {}——{}", if l.ok { "✔" } else { "✘" }, l.name, l.detail))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -102,9 +95,8 @@ fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
 /// 读取 models.json（Value）；缺失/坏 JSON 透传为错误行用。
 fn load_models(paths: &RuntimePaths) -> Result<Value, RuntimeError> {
     let path = paths.root().join("models.json");
-    let raw = std::fs::read_to_string(&path).map_err(|e| {
-        RuntimeError::config(format!("读取 {} 失败：{e}", path.display()))
-    })?;
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| RuntimeError::config(format!("读取 {} 失败：{e}", path.display())))?;
     serde_json::from_str(&raw).map_err(|e| RuntimeError::config(format!("解析失败：{e}")))
 }
 
@@ -137,7 +129,11 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
             detail: if warnings.is_empty() {
                 "解析与校验通过（无警告）".to_string()
             } else {
-                format!("解析通过，警告 {} 条：{}", warnings.len(), warnings.join("；"))
+                format!(
+                    "解析通过，警告 {} 条：{}",
+                    warnings.len(),
+                    warnings.join("；")
+                )
             },
         }),
         Err(e) => lines.push(CheckLine {
@@ -256,8 +252,11 @@ mod tests {
     #[test]
     fn t4_doctor_all_green() {
         let (_d, paths) = setup();
-        std::fs::write(config_ops::config_path(&paths), template_config(paths.root()))
-            .expect("写 config");
+        std::fs::write(
+            config_ops::config_path(&paths),
+            template_config(paths.root()),
+        )
+        .expect("写 config");
         std::fs::write(
             paths.root().join("models.json"),
             r#"{"providers":{"jingyuan":{"api":"openai-completions","baseUrl":"https://x","apiKey":"$SOXBOT_DOCTOR_NO_SUCH_VAR","models":{"glm-5.3":{"name":"G","reasoning":true,"contextWindow":1,"maxTokens":1}}}}}"#,
@@ -287,8 +286,11 @@ mod tests {
     #[test]
     fn t4_doctor_r13_violation() {
         let (_d, paths) = setup();
-        std::fs::write(config_ops::config_path(&paths), template_config(paths.root()))
-            .expect("写 config");
+        std::fs::write(
+            config_ops::config_path(&paths),
+            template_config(paths.root()),
+        )
+        .expect("写 config");
         std::fs::write(
             paths.root().join("models.json"),
             r#"{"providers":{"bad":{"api":"openai-completions","baseUrl":"https://x","apiKey":"sk-literal-secret","models":{}}}}"#,
@@ -307,8 +309,11 @@ mod tests {
     #[test]
     fn t4_doctor_export_redact() {
         let (_d, paths) = setup();
-        std::fs::write(config_ops::config_path(&paths), template_config(paths.root()))
-            .expect("写 config");
+        std::fs::write(
+            config_ops::config_path(&paths),
+            template_config(paths.root()),
+        )
+        .expect("写 config");
         std::fs::write(
             paths.root().join("models.json"),
             r#"{"providers":{"bad":{"api":"openai-completions","baseUrl":"https://x","apiKey":"sk-DO-NOT-LEAK-123","models":{}}}}"#,
