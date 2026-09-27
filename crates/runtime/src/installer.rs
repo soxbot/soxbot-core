@@ -582,6 +582,14 @@ mod tests {
         assert!(parse_source("npm:Bad_Name").is_err(), "npm 大写拒");
         assert!(parse_source("npm:_lead").is_err(), "npm 下划线开头拒");
         assert!(parse_source("npm:@scope").is_err(), "@scope 缺 /name 拒");
+        // #108-T8 波7：path 源边界 + npm 值域三臂。
+        assert!(parse_source("path:").is_err(), "path 源缺目录拒");
+        // 名推导在 derive_name：尾随 / 归一放行；.. 无文件名 ⇒ 推导败臂。
+        let src = parse_source("path:..").expect("parse 放行 ..");
+        assert!(derive_name(&src).is_err(), ".. 无法推导名拒");
+        assert!(parse_source("npm:a//b").is_err(), "npm 空段拒");
+        assert!(parse_source("npm:有中文").is_err(), "npm 非 ASCII 拒");
+        assert!(parse_source(&format!("npm:{}", "x".repeat(215))).is_err(), "npm 超长拒");
     }
 
     /// TC-D2-2：落位 fail-closed——缺目录/缺标记/保留名与非法名/越权名。
@@ -602,6 +610,8 @@ mod tests {
         // 非法名（含空格 → F4 拒）。
         let bad = write_skill_fixture(dir.path(), "bad name");
         assert!(install_path(&paths, &format!("path:{}", bad.display()), 1).is_err());
+        // #108-T8 波7：install_path 只收 path 源——Git 源拒。
+        assert!(install_path(&paths, "git:https://github.com/a/b.git", 1).is_err());
         // registry 应零写入（全部失败路径）。
         assert!(registry_load(&paths).expect("registry").is_empty());
     }
@@ -769,6 +779,20 @@ mod tests {
             1,
             "upsert 不重复"
         );
+    }
+
+    /// #108-T8 波7：update 循环坏条目臂——缺 name/kind/source 跳过 + 坏源 parse Err 落 ✘。
+    #[test]
+    fn t8_update_registry_bad_entries() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        let reg = r#"[{"name":"缺段者"},{"name":"坏源","kind":"path","source":"foo:bar"}]"#;
+        std::fs::create_dir_all(registry_path(&paths).parent().expect("父目录"))
+            .expect("建 registry 目录");
+        std::fs::write(registry_path(&paths), reg).expect("写坏 registry");
+        let lines = update_skills(&paths, 1).expect("update 本身不炸");
+        assert!(lines.iter().any(|l| l.contains("缺 name/kind/source")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("✘ 坏源")), "{lines:?}");
     }
 
     /// TC-D2-4/5：models 诚实回显（不覆写语义）+ 二进制缺失探测 + update 空 registry。
