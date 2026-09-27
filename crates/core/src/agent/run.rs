@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::prompt::ToolDef;
 use crate::provider::capability::{RequestNeed, estimate_tokens, plan_request};
 use crate::provider::client::{
-    ChatMessage, ChatRequest, ChatTransport, StreamEvent, ToolCallAccumulator,
+    ChatMessage, ChatRequest, ChatTransport, StreamEvent, StreamUsage, ToolCallAccumulator,
 };
 use crate::provider::config::SelectedModel;
 use crate::provider::error::ProviderError;
@@ -91,6 +91,8 @@ impl<'a> AgentLoop<'a> {
         messages.extend(history.iter().cloned());
         messages.push(ChatMessage::new(Role::User, goal));
         let mut final_text = String::new();
+        // #108-T5：跨轮真实用量累计（provider 真值优先；无 ⇒ 估算诚实回落）。
+        let mut cumulative_real: u64 = 0;
         let mut rounds = 0usize;
         let mut artifacts: Vec<PathBuf> = Vec::new();
         let mut executed = 0usize;
@@ -117,6 +119,8 @@ impl<'a> AgentLoop<'a> {
                     rounds,
                     artifacts,
                     executed,
+                    cumulative_real,
+                    limit,
                     on_event,
                 );
             }
@@ -145,10 +149,14 @@ impl<'a> AgentLoop<'a> {
                     .map(|m| m.content.as_str())
                     .collect::<Vec<_>>(),
             );
-            on_event(&RunEvent::Usage {
-                used: input_est + estimate_tokens(&[final_text.as_str()]),
-                limit,
-            });
+            // #108-T5：计费面收口——provider 真实 usage 优先（input+output）；无 ⇒ 估算诚实回落。
+            // provider 真实累计优先；无 ⇒ 估算诚实回落（不混算防重复计）。
+            let used = if cumulative_real > 0 {
+                cumulative_real
+            } else {
+                input_est + estimate_tokens(&[final_text.as_str()])
+            };
+            on_event(&RunEvent::Usage { used, limit });
 
             let request = ChatRequest {
                 messages: messages.clone(),
@@ -173,6 +181,7 @@ impl<'a> AgentLoop<'a> {
                 }
             };
             let mut round_text = String::new();
+            let mut stream_usage: Option<StreamUsage> = None;
             let mut acc = ToolCallAccumulator::new();
             let mut finish_reason: Option<String> = None;
             let mut stream_error: Option<ProviderError> = None;
@@ -194,6 +203,13 @@ impl<'a> AgentLoop<'a> {
                         on_event(&RunEvent::ReasoningDelta(t.clone()))
                     }
                     StreamEvent::ToolCallDelta { .. } => acc.feed(&ev),
+                    // #108-T5：流式真实用量暂存（merge 各分量取最大——anthropic 分块并集）。
+                    StreamEvent::Usage(u) => {
+                        stream_usage = Some(match stream_usage {
+                            Some(prev) => prev.merge(*u),
+                            None => *u,
+                        });
+                    }
                     StreamEvent::Done { finish_reason: fr } => {
                         // [DONE] 哨兵也产出 Done{None}——只认真实 finish_reason（防覆盖）。
                         if fr.is_some() {
@@ -202,6 +218,8 @@ impl<'a> AgentLoop<'a> {
                     }
                 }
             }
+            // #108-T5：本轮流式用量结转累计（错误路径亦结转已收部分——诚实）。
+            cumulative_real += stream_usage.take().map(|u| u.total()).unwrap_or(0);
             if let Some(e) = stream_error {
                 // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
                 outcome = RunOutcome::Failed(e.to_string());
@@ -274,6 +292,8 @@ impl<'a> AgentLoop<'a> {
             rounds,
             artifacts,
             executed,
+            cumulative_real,
+            limit,
             on_event,
         )
     }
@@ -304,8 +324,18 @@ impl<'a> AgentLoop<'a> {
         rounds: usize,
         artifacts: Vec<PathBuf>,
         executed: usize,
+        // #108-T5：终局真实用量（0=无真值——不发帧）。
+        cumulative_real: u64,
+        limit: u64,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
+        // #108-T5：终局真实用量上报（轮首估算之外的收口帧——真值优先）。
+        if cumulative_real > 0 {
+            on_event(&RunEvent::Usage {
+                used: cumulative_real,
+                limit,
+            });
+        }
         on_event(&RunEvent::Finished(outcome.clone()));
         let failure = match &outcome {
             RunOutcome::Failed(reason) => Some(reason.clone()),
@@ -492,6 +522,50 @@ mod tests {
     }
 
     /// 单工具轮：聚合→执行→结果入史→次轮 stop（TC 主路径）。
+    /// #108-T5 TC-D3-7（agent 面）：流式真实 usage ⇒ RunEvent::Usage 真值（150）非估算。
+    #[test]
+    fn t5_real_usage_feeds_accounting() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}{}",
+            sse_content("完成"),
+            "data: {\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50}}\n\n",
+            sse_done("stop")
+        )]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("目标", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let reals: Vec<u64> = collector
+            .events()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                RunEvent::Usage { used, .. } => Some(used),
+                _ => None,
+            })
+            .collect();
+        assert!(!reals.is_empty(), "应有 Usage 事件");
+        assert_eq!(
+            *reals.last().expect("有元素"),
+            150,
+            "终局真值 100+50 应上报"
+        );
+    }
+
     #[test]
     fn single_tool_round_executes_and_continues() {
         let (_d, sandbox) = fixture();

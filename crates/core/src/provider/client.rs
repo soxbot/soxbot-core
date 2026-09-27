@@ -151,8 +151,35 @@ pub enum StreamEvent {
         name: Option<String>,
         args_delta: String,
     },
-    /// 流结束（openai finish_reason / anthropic stop_reason；省略 usage —— M1a 不计费）。
+    /// 流结束（openai finish_reason / anthropic stop_reason）。
     Done { finish_reason: Option<String> },
+    /// 流式真实用量（#108-T5 计费面收口：usage-only 块/message_start/message_delta 解析；
+    /// 无 usage 块 ⇒ 不产生本事件——诚实零记录）。
+    Usage(StreamUsage),
+}
+
+/// 流式真实用量（provider 计费口径；input=output 前置读入）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+impl StreamUsage {
+    /// 合并（各分量取最大——anthropic 分块 input@start/output@delta ⇒ 并集；openai 单块自洽）。
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.max(other.input_tokens),
+            output_tokens: self.output_tokens.max(other.output_tokens),
+        }
+    }
+
+    /// 总 tokens（计费面 used 口径）。
+    #[must_use]
+    pub fn total(self) -> u64 {
+        self.input_tokens + self.output_tokens
+    }
 }
 
 /// 传输抽象（测试用 mock 替换；生产为 HTTP）。
@@ -295,13 +322,16 @@ impl Iterator for ChatStream {
                     }
                 }
                 Api::AnthropicMessages => match parse_anthropic_payload(payload) {
-                    Ok(Some(ev)) => {
-                        if matches!(ev, StreamEvent::Done { .. }) {
-                            self.finished = true;
+                    Ok(evs) => {
+                        self.pending.extend(evs);
+                        if let Some(ev) = self.pending.pop_front() {
+                            if matches!(ev, StreamEvent::Done { .. }) {
+                                self.finished = true;
+                            }
+                            return Some(Ok(ev));
                         }
-                        return Some(Ok(ev));
+                        continue; // 无关事件类型（usage 提取后无余事件等）
                     }
-                    Ok(None) => continue, // 无关事件类型
                     Err(e) => {
                         self.finished = true;
                         return Some(Err(e));
@@ -688,10 +718,21 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
     let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
         detail: format!("坏 JSON（openai）：{e}"),
     })?;
-    let Some(choices) = v.get("choices").and_then(|c| c.as_array()) else {
-        return Ok(Vec::new()); // usage-only 块等：跳过，由 [DONE]/EOF 收尾
-    };
     let mut out = Vec::new();
+    // #108-T5：usage 提取（usage-only 块或 choices 内嵌；无 usage ⇒ 无事件——诚实零记录）。
+    if let Some(u) = v.get("usage") {
+        let input = u.get("prompt_tokens").and_then(|t| t.as_u64());
+        let output = u.get("completion_tokens").and_then(|t| t.as_u64());
+        if let (Some(i), Some(o)) = (input, output) {
+            out.push(StreamEvent::Usage(StreamUsage {
+                input_tokens: i,
+                output_tokens: o,
+            }));
+        }
+    }
+    let Some(choices) = v.get("choices").and_then(|c| c.as_array()) else {
+        return Ok(out); // usage-only 块：usage 已提取，无 choices 事件；[DONE]/EOF 收尾
+    };
     for c in choices {
         let delta = c.get("delta");
         if let Some(d) = delta {
@@ -734,8 +775,8 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
     Ok(out)
 }
 
-/// anthropic SSE 载荷解析（`type` 分发；无关类型 ⇒ None）。
-fn parse_anthropic_payload(payload: &str) -> Result<Option<StreamEvent>, ProviderError> {
+/// anthropic SSE 载荷解析（`type` 分发；无关类型 ⇒ 空 Vec）。
+fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
     let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
         detail: format!("坏 JSON（anthropic）：{e}"),
     })?;
@@ -748,18 +789,18 @@ fn parse_anthropic_payload(payload: &str) -> Result<Option<StreamEvent>, Provide
                         .and_then(|d| d.get("text"))
                         .and_then(|t| t.as_str())
                         .unwrap_or("");
-                    Ok(Some(StreamEvent::TextDelta(t.to_string())))
+                    Ok(vec![StreamEvent::TextDelta(t.to_string())])
                 }
                 Some("thinking_delta") => {
                     let t = d
                         .and_then(|d| d.get("thinking"))
                         .and_then(|t| t.as_str())
                         .unwrap_or("");
-                    Ok(Some(StreamEvent::ReasoningDelta(t.to_string())))
+                    Ok(vec![StreamEvent::ReasoningDelta(t.to_string())])
                 }
                 Some("input_json_delta") => {
                     let idx = v.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as u32;
-                    Ok(Some(StreamEvent::ToolCallDelta {
+                    Ok(vec![StreamEvent::ToolCallDelta {
                         index: idx,
                         id: None,
                         name: None,
@@ -768,29 +809,127 @@ fn parse_anthropic_payload(payload: &str) -> Result<Option<StreamEvent>, Provide
                             .and_then(|t| t.as_str())
                             .unwrap_or("")
                             .to_string(),
-                    }))
+                    }])
                 }
-                _ => Ok(None),
+                _ => Ok(Vec::new()),
+            }
+        }
+        Some("message_start") => {
+            // #108-T5：input_tokens 在流首声明；无 usage 字段 ⇒ 无事件（诚实零记录）。
+            let input = v
+                .get("message")
+                .and_then(|m| m.get("usage"))
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(|t| t.as_u64());
+            match input {
+                Some(i) => Ok(vec![StreamEvent::Usage(StreamUsage {
+                    input_tokens: i,
+                    output_tokens: 0,
+                })]),
+                None => Ok(Vec::new()),
             }
         }
         Some("message_delta") => {
+            // #108-T5：output_tokens 随 message_delta 累计——Usage 先于 Done（事件序）。
+            let mut out = Vec::new();
+            if let Some(o) = v
+                .get("usage")
+                .and_then(|u| u.get("output_tokens"))
+                .and_then(|t| t.as_u64())
+            {
+                out.push(StreamEvent::Usage(StreamUsage {
+                    input_tokens: 0,
+                    output_tokens: o,
+                }));
+            }
             let fr = v
                 .get("delta")
                 .and_then(|d| d.get("stop_reason"))
                 .and_then(|s| s.as_str())
                 .map(str::to_string);
-            Ok(Some(StreamEvent::Done { finish_reason: fr }))
+            out.push(StreamEvent::Done { finish_reason: fr });
+            Ok(out)
         }
-        Some("message_stop") => Ok(Some(StreamEvent::Done {
+        Some("message_stop") => Ok(vec![StreamEvent::Done {
             finish_reason: None,
-        })),
-        // ping / content_block_start / content_block_stop / message_start / error 等：M1a 透传层忽略
-        _ => Ok(None),
+        }] as Vec<StreamEvent>),
+        // ping / content_block_start / content_block_stop / error 等：M1a 透传层忽略
+        _ => Ok(Vec::new()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// #108-T5 TC-D3-7：openai usage-only 块 ⇒ Usage 事件（诚实提取·不造 Done）。
+    #[test]
+    fn t5_openai_usage_only_chunk() {
+        let evs = parse_openai_events(
+            "{\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}",
+        )
+        .expect("应成");
+        assert_eq!(evs.len(), 1);
+        let Some(StreamEvent::Usage(u)) = evs.first() else {
+            panic!("应 Usage");
+        };
+        assert_eq!(u.input_tokens, 11);
+        assert_eq!(u.output_tokens, 7);
+        assert_eq!(u.total(), 18);
+    }
+
+    /// #108-T5 TC-D3-7：choices+usage 同块 ⇒ Usage 先于 choice 事件（事件序）。
+    #[test]
+    fn t5_openai_usage_before_choices() {
+        let evs = parse_openai_events(
+            "{\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":5}}",
+        )
+        .expect("应成");
+        assert_eq!(evs.len(), 2);
+        assert!(matches!(evs[0], StreamEvent::Usage(_)), "{:?}", evs[0]);
+        assert!(matches!(evs[1], StreamEvent::TextDelta(_)), "{:?}", evs[1]);
+    }
+
+    /// #108-T5 TC-D3-7：anthropic message_start(input)/message_delta(output) ⇒ Usage 对；
+    /// message_delta 保留 Done（stop_reason 不丢）。
+    #[test]
+    fn t5_anthropic_usage_events() {
+        let evs = parse_anthropic_payload(
+            "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":21,\"output_tokens\":0}}}",
+        )
+        .expect("应成");
+        assert_eq!(evs.len(), 1);
+        let Some(StreamEvent::Usage(u)) = evs.first() else {
+            panic!("应 Usage");
+        };
+        assert_eq!(u.input_tokens, 21);
+        let evs = parse_anthropic_payload(
+            "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":13}}",
+        )
+        .expect("应成");
+        assert_eq!(evs.len(), 2);
+        assert!(matches!(evs[0], StreamEvent::Usage(_)));
+        assert!(matches!(evs[1], StreamEvent::Done { .. }));
+        // merge 语义：start+delta ⇒ 并集。
+        let merged = StreamUsage {
+            input_tokens: 21,
+            output_tokens: 0,
+        }
+        .merge(StreamUsage {
+            input_tokens: 0,
+            output_tokens: 13,
+        });
+        assert_eq!(merged.total(), 34);
+    }
+
+    /// #108-T5 TC-D3-7：无 usage 块 ⇒ 零 Usage 事件（诚实零记录）。
+    #[test]
+    fn t5_no_usage_honest_zero() {
+        let evs = parse_openai_events(
+            "{\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":null}]}",
+        )
+        .expect("应成");
+        assert!(evs.iter().all(|e| !matches!(e, StreamEvent::Usage(_))));
+    }
+
     /// openai wire：assistant.tool_calls / tool.tool_call_id 正式形状（T12 裁定 #2）。
     #[test]
     fn openai_wire_carries_tool_protocol() {
@@ -1085,6 +1224,7 @@ data: [DONE]\n\n";
         let mut tool_id = None;
         for ev in stream {
             match ev.expect("事件应成功") {
+                StreamEvent::Usage(_) => panic!("此测无 usage 块——不应出现 Usage 事件"),
                 StreamEvent::TextDelta(t) => text.push_str(&t),
                 StreamEvent::ReasoningDelta(t) => reasoning.push_str(&t),
                 StreamEvent::ToolCallDelta {
@@ -1145,6 +1285,7 @@ data: [DONE]\n\n";
         let mut done_reason = None;
         for ev in stream {
             match ev.expect("事件应成功") {
+                StreamEvent::Usage(_) => panic!("此测无 usage 块——不应出现 Usage 事件"),
                 StreamEvent::TextDelta(t) => order.push(format!("text:{t}")),
                 StreamEvent::ToolCallDelta { id, name, .. } => {
                     order.push(format!(
@@ -1202,6 +1343,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let mut done = None;
         for ev in stream {
             match ev.expect("事件应成功") {
+                StreamEvent::Usage(_) => panic!("此测无 usage 块——不应出现 Usage 事件"),
                 StreamEvent::TextDelta(t) => text.push_str(&t),
                 StreamEvent::ReasoningDelta(t) => thinking.push_str(&t),
                 StreamEvent::ToolCallDelta { args_delta, .. } => args.push_str(&args_delta),
