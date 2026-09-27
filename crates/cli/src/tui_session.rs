@@ -92,6 +92,46 @@ fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     out
 }
 
+/// `/login <account> <key>` 核心（#107-T6 TC-D2-8）：F4 预检 → keychain set →
+/// 回显 C-1 终局（ENV 非空命中 ⇒ 此条目不生效——诚实告知优先级）。
+fn login_to(
+    store: &dyn soxbot_core::provider::keychain::CredentialStore,
+    account: &str,
+    key: &str,
+) -> String {
+    use soxbot_core::provider::keychain::{SERVICE_DEFAULT, valid_credential_part};
+    if !valid_credential_part(account) {
+        return "✘ account 值域违规（F4：[A-Za-z0-9._-]{1,128}）\n".into();
+    }
+    if key.is_empty() {
+        return "✘ 缺 key——用法：/login <account> <key>\n".into();
+    }
+    match store.set(SERVICE_DEFAULT, account, key) {
+        Ok(()) => format!(
+            "✔ 已写入 keychain：{account}（service={SERVICE_DEFAULT}）\n注意：ENV 优先级高于 keychain（C-1）——若对应 ENV 变量非空，此条目不生效。\n"
+        ),
+        Err(e) => format!("✘ keychain 写入失败：{e}\n"),
+    }
+}
+
+/// `/logout <account>` 核心（#107-T6 TC-D2-8）：delete；NotFound ⇒ 诚实回显（非报错栈）。
+fn logout_from(
+    store: &dyn soxbot_core::provider::keychain::CredentialStore,
+    account: &str,
+) -> String {
+    use soxbot_core::provider::keychain::{KeychainError, SERVICE_DEFAULT, valid_credential_part};
+    if !valid_credential_part(account) {
+        return "✘ account 值域违规（F4：[A-Za-z0-9._-]{1,128}）\n".into();
+    }
+    match store.delete(SERVICE_DEFAULT, account) {
+        Ok(()) => format!("✔ 已删除 keychain 条目：{account}\n"),
+        Err(KeychainError::NotFound) => {
+            format!("（{account} 无 keychain 条目——未删除任何内容）\n")
+        }
+        Err(e) => format!("✘ keychain 删除失败：{e}\n"),
+    }
+}
+
 /// 技能根装配（#107-T5 S4：旗治理构造）——`--no-skills` 全空（发现禁用）；
 /// 否则 from_layout（用户级+工作区级）+ `--skill` 附加根（可重复，追加扫描）。
 pub fn build_skill_roots(
@@ -551,6 +591,42 @@ pub fn run_tui(
                             SA::Skills => {
                                 // #107-T5：台账 = discover 同源平铺（层×id×描述首行）+ 计数。
                                 sb.push(&skills_ledger(&skill_lib));
+                            }
+                            SA::Login => {
+                                // #107-T6：keychain set（F4 预检 + C-1 终局回显）——macOS 门店。
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let parts: Vec<&str> = args.split_whitespace().collect();
+                                    match parts.as_slice() {
+                                        [account, key] => {
+                                            let kc = soxbot_core::provider::keychain::MacKeychain;
+                                            sb.push(&login_to(&kc, account, key));
+                                        }
+                                        _ => sb.push("用法：/login <account> <key>\n"),
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    let _ = args;
+                                    sb.push("（本机无 keychain 集成——凭据请走 ENV 变量）\n");
+                                }
+                            }
+                            SA::Logout => {
+                                // #107-T6：delete；NotFound 诚实回显——macOS 门店。
+                                #[cfg(target_os = "macos")]
+                                {
+                                    if args.is_empty() {
+                                        sb.push("用法：/logout <account>\n");
+                                    } else {
+                                        let kc = soxbot_core::provider::keychain::MacKeychain;
+                                        sb.push(&logout_from(&kc, args.trim()));
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    let _ = args;
+                                    sb.push("（本机无 keychain 集成——凭据请走 ENV 变量）\n");
+                                }
                             }
                             SA::Runs => {
                                 // #106-T5：ADR-014 队列可见性——TUI 即执行器，报本进程真态。
@@ -2067,5 +2143,37 @@ mod tests {
         assert!(ledger.contains("extra/deploy"), "{ledger}");
         assert!(ledger.contains("发布说明怎么写"), "{ledger}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #107-T6 TC-D2-8：/login //logout——MemoryKeychain 往返+F4 拒+NotFound 诚实+C-1 终局回显。
+    #[test]
+    fn t6_login_logout_memory_keychain() {
+        use soxbot_core::provider::keychain::SERVICE_DEFAULT;
+        use soxbot_core::provider::keychain::{CredentialStore, MemoryKeychain};
+        let kc = MemoryKeychain::new();
+        // 缺 key 拒。
+        assert!(login_to(&kc, "acct", "").starts_with("✘"));
+        // F4 拒（空格/中文/超长）。
+        assert!(login_to(&kc, "bad account", "k").contains("F4"));
+        assert!(login_to(&kc, "坏账户", "k").contains("F4"));
+        assert!(login_to(&kc, &"a".repeat(129), "k").contains("F4"));
+        // 往返 + C-1 终局回显。
+        let echo = login_to(&kc, "acct", "sec");
+        assert!(echo.contains("C-1"), "{echo}");
+        assert_eq!(
+            kc.get(SERVICE_DEFAULT, "acct").expect("get").as_deref(),
+            Some("sec")
+        );
+        // set 覆写（更新语义）。
+        login_to(&kc, "acct", "sec2");
+        assert_eq!(
+            kc.get(SERVICE_DEFAULT, "acct").expect("get").as_deref(),
+            Some("sec2")
+        );
+        // delete 往返 + NotFound 诚实。
+        assert!(logout_from(&kc, "acct").contains("已删除"));
+        assert!(logout_from(&kc, "acct").contains("无 keychain 条目"));
+        // logout 侧 F4 拒。
+        assert!(logout_from(&kc, "bad account").contains("F4"));
     }
 }
