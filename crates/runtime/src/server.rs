@@ -501,6 +501,58 @@ mod tests {
         );
     }
 
+    /// #108-T8 波8：握手阶段静默 EOF（零字节即断）⇒ 握手 EOF fatal 臂。
+    #[tokio::test]
+    async fn handshake_silent_eof_is_fatal() {
+        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
+        let identity = ServerIdentity::m1a("rt-eof");
+        let gate = RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        });
+        let bus = EventBus::new();
+        let cancel = CancelRegistry::new();
+        let endpoint = identity.endpoint();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus);
+        drop(client); // 一字节不发即断 ⇒ 握手阶段 EOF
+        let err = server_fut.await.expect_err("静默断开必须失败");
+        assert!(
+            matches!(&err, RuntimeError::Protocol { code: ErrorCode::TruncatedFrame, detail } if detail.contains("握手阶段 EOF")),
+            "握手 EOF 必须上抛：{err:?}"
+        );
+    }
+
+    /// #108-T8 波8：serve_connection 级「首帧非 Handshake」⇒ 握手拒绝上抛臂。
+    #[tokio::test]
+    async fn real_socket_first_frame_not_handshake_rejects() {
+        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
+        let identity = ServerIdentity::m1a("rt-nohs");
+        let gate = RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        });
+        let bus = EventBus::new();
+        let cancel = CancelRegistry::new();
+        let endpoint = identity.endpoint();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus);
+        // 首帧直接发 SessionCreate（非 Handshake）。
+        let frame = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionCreate(SessionCreate {
+                session_id: String::new(),
+                title: String::new(),
+            })),
+        };
+        write_frame(&mut client, &frame).await.expect("写帧");
+        let err = server_fut.await.expect_err("非握手首帧必须被拒");
+        assert!(
+            matches!(&err, RuntimeError::Protocol { code: ErrorCode::ProtocolVersionMismatch, detail } if detail.contains("握手被拒绝")),
+            "握手拒绝必须上抛：{err:?}"
+        );
+    }
+
     /// 真实版本不匹配的端到端：服务端发 Rejected 后关连接（F11-1 全链路）。
     #[tokio::test]
     async fn real_socket_version_mismatch_rejects_then_closes() {
