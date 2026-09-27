@@ -691,7 +691,7 @@ done
             .expect("调用");
         assert_eq!(out, "mcp-echo-ok");
         // Registry 桥接：native 全量 + mcp 1；execute 路由 + 未知 MCP 名诚实拒。
-        let (reg, w2) = Registry::build_with_mcp(pool);
+        let (reg, w2) = Registry::build_with_mcp(std::sync::Arc::new(pool));
         assert!(w2.is_empty());
         assert_eq!(reg.defs().len(), TOOL_NAMES.len() + 1);
         assert!(reg.get("mcp_srv_echo").is_some());

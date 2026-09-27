@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 use crate::graph::RunGraph;
 use soxbot_core::agent::contract::format_contract;
 use soxbot_core::agent::{AgentLoop, RunOutcome};
+use soxbot_core::mcp::McpPool;
 use soxbot_core::prompt::{SkillLibrary, SkillRoots, base_prompt, skills_segment_content};
 use soxbot_core::provider::client::{AnthropicMessages, ChatTransport, OpenAiCompletions};
 use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
@@ -209,6 +210,8 @@ pub fn run_once(
     role_prompt: Option<&str>,
     // 技能根（#107-T5：构造受旗治理；发现非空 ⇒ -p 系统提示追加技能段）。
     skills: &SkillRoots,
+    // MCP 桥接池（#108-T3：None=未桥接；Arc 共享——Registry 持引用）。
+    mcp: Option<&std::sync::Arc<McpPool>>,
 ) -> Result<RunOnceOutcome, String> {
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
@@ -281,6 +284,7 @@ pub fn run_once(
         on_ask,
         role_prompt,
         skills,
+        mcp,
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -319,6 +323,8 @@ pub fn run_once_in_session(
     role_prompt: Option<&str>,
     // 技能根（#107-T5：同 run_once）。
     skills: &SkillRoots,
+    // MCP 桥接池（#108-T3：同 run_once）。
+    mcp: Option<&std::sync::Arc<McpPool>>,
 ) -> Result<RunOnceOutcome, String> {
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
@@ -377,6 +383,7 @@ pub fn run_once_in_session(
         on_ask,
         role_prompt,
         skills,
+        mcp,
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -422,6 +429,14 @@ fn compose_system_prompt(role: Option<&str>, lib: &SkillLibrary) -> String {
     s
 }
 
+/// Registry 装配缝（#108-T3）：None ⇒ 原生十工具；Some ⇒ 桥接 MCP 外部条目。
+fn assemble_registry(mcp: Option<&std::sync::Arc<McpPool>>) -> (Registry, Vec<String>) {
+    match mcp {
+        Some(pool) => Registry::build_with_mcp(std::sync::Arc::clone(pool)),
+        None => (Registry::build(), Vec::new()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_once_with_selected(
     config: &Config,
@@ -438,12 +453,18 @@ pub fn run_once_with_selected(
     role_prompt: Option<&str>,
     // 技能根（#107-T5：构造受旗治理）。
     skills: &SkillRoots,
+    // MCP 桥接池（#108-T3：None=未桥接）。
+    mcp: Option<&std::sync::Arc<McpPool>>,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
         Err(e) => return failure_contract(&e.to_string()),
     };
-    let registry = Registry::build();
+    // MCP 桥接装配（#108-T3）：池在 ⇒ build_with_mcp（冲突警告 stderr 回显不吞——S4）。
+    let (registry, mcp_warnings) = assemble_registry(mcp);
+    for w in &mcp_warnings {
+        eprintln!("[mcp] 警告：{w}");
+    }
     // 钩子语义（#94）：有 on_ask ⇒ Interactive 模式（TUI y/a/n 桥接；决策 ③：
     // TUI 交互默认 Ask，旗标族仅接 -p 面）；无 ⇒ 四值 policy 决定（#99-T2）。
     let stack = match on_ask {
@@ -730,6 +751,7 @@ fn run_graph_impl(
             on_ask.clone(),
             None,                   // 图节点角色传播：移交登记（批 C）
             &SkillRoots::default(), // 图面无旗入口（S4 双口范围外；批C assemble 统一）
+            None, // 图面 MCP 同未接旗（#108-T3：None=未桥接；接入点批C assemble 统一）
         );
         let ok = outcome.ok;
         results.insert(id.clone(), outcome.contract);
@@ -848,6 +870,7 @@ mod tests {
             None,
             None,
             &SkillRoots::default(),
+            None,
         );
         assert!(!out.ok, "沙箱不可用应产出失败契约");
         assert!(
@@ -882,6 +905,7 @@ mod tests {
             None,
             None, // 角色（#106-T6）
             &SkillRoots::default(),
+            None,
         );
         // 死端口 ⇒ 循环失败 ⇒ Err（前置失败契约由调用方兜底）。
         assert!(r.is_err(), "死端口应失败：{:?}", r);
@@ -960,6 +984,7 @@ data: [DONE]\n\n";
             None,
             None, // 角色（#106-T6）
             &SkillRoots::default(),
+            None,
         );
         let out = r.expect("mock 全链应成功");
         assert!(out.ok, "mock SSE 应成功：{}", out.contract);
@@ -1044,6 +1069,7 @@ data: [DONE]\n\n";
             None,
             None, // 角色（#106-T6）
             &SkillRoots::default(),
+            None,
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -1125,6 +1151,7 @@ data: [DONE]\n\n";
             None,
             Some("你是架构师。"), // #106-T6：role_prompt 参=内容（runner 层负责 load_role）
             &SkillRoots::default(),
+            None,
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -1166,6 +1193,7 @@ data: [DONE]\n\n";
             None,
             None,
             &SkillRoots::default(),
+            None,
         );
         assert!(
             r.is_err() || !r.expect("有结果").ok,
@@ -1260,6 +1288,7 @@ data: [DONE]\n\n";
             None,
             None,
             &SkillRoots::default(),
+            None,
         );
         assert!(out.ok);
         assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
@@ -1293,6 +1322,7 @@ data: [DONE]\n\n";
             None,
             None,
             &SkillRoots::default(),
+            None,
         );
         assert!(!out.ok);
         assert!(out.contract.contains("① 结论：Run 失败："), "{out:?}");
@@ -1337,6 +1367,7 @@ data: [DONE]\n\n";
             None,
             None,
             &SkillRoots::default(),
+            None,
         );
         assert!(!out.ok);
         assert!(out.contract.contains("Run 已取消"), "{out:?}");
@@ -1790,6 +1821,47 @@ data: [DONE]\n\n";
             NodeAccounting::Succeeded,
             "kept 记账为 Succeeded"
         );
+    }
+
+    /// #108-T3：装配缝——Some ⇒ MCP 条目入注册表且 execute 路由（sh fixture 真子进程）。
+    #[test]
+    fn t3_assemble_registry_bridges_mcp() {
+        use soxbot_core::mcp::{McpPool, McpServerSpec};
+        use soxbot_core::tools::registry::{TOOL_NAMES, ToolContext};
+        use soxbot_core::tools::sandbox::PathSandbox;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let script = dir.path().join("fake.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"tools/list\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"回显\"}]}}\\n' \"$id\" ;;\n    *'\"tools/call\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"mcp-echo-ok\"}],\"isError\":false}}\\n' \"$id\" ;;\n    *'\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"serverInfo\":{\"name\":\"fake\"}}}\\n' \"$id\" ;;\n    *) : ;;\n  esac\ndone\n",
+        )
+        .expect("写 fixture");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let (pool, warnings) = McpPool::spawn_all(&[McpServerSpec {
+            name: "srv".into(),
+            path: script.to_string_lossy().into_owned(),
+            args: vec![],
+        }])
+        .expect("连接");
+        assert!(warnings.is_empty());
+        let pool = std::sync::Arc::new(pool);
+        let (reg, w2) = assemble_registry(Some(&pool));
+        assert!(w2.is_empty());
+        assert_eq!(reg.defs().len(), TOOL_NAMES.len() + 1);
+        assert!(reg.get("mcp_srv_echo").is_some());
+        let bash_cfg = soxbot_core::tools::bash_tool::BashConfig::default();
+        let sandbox = PathSandbox::new(dir.path()).expect("沙箱");
+        let ctx = ToolContext::with_default_gate(&sandbox, &bash_cfg);
+        let out = reg
+            .execute("mcp_srv_echo", &serde_json::json!({}), &ctx)
+            .expect("路由");
+        assert_eq!(out, "mcp-echo-ok");
+        // None ⇒ 原生面（零 MCP 条目）。
+        let (reg0, w0) = assemble_registry(None);
+        assert!(w0.is_empty());
+        assert_eq!(reg0.defs().len(), TOOL_NAMES.len());
+        assert!(reg0.get("mcp_srv_echo").is_none());
     }
 
     /// #107-T5 TC-D2-7：compose 过渡形——基座+角色+技能段（非空才追加）。

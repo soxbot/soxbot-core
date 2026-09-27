@@ -33,12 +33,13 @@ fn main() {
             policy,
             role,
             skills,
-        } => cmd_run_print(&goal, policy, role, skills),
+            mcp,
+        } => cmd_run_print(&goal, policy, role, skills, mcp),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
         Command::Update { target } => cmd_update(target),
-        Command::Tui { role, skills } => cmd_tui(role, skills),
+        Command::Tui { role, skills, mcp } => cmd_tui(role, skills, mcp),
     }
 }
 
@@ -122,6 +123,32 @@ fn cmd_doctor(export: bool) {
     }
 }
 
+/// #108-T3：旗面 → MCP 池（None=禁用/未给；spawn/握手失败 ⇒ 诚实 Err——fail-closed）。
+fn build_mcp_pool(
+    flags: &soxbot_cli::McpFlags,
+) -> Result<Option<std::sync::Arc<soxbot_core::mcp::McpPool>>, String> {
+    if flags.no_mcp || flags.servers.is_empty() {
+        return Ok(None);
+    }
+    let mut specs = Vec::new();
+    for s in &flags.servers {
+        let Some((name, path)) = s.split_once('=') else {
+            return Err(format!("--mcp 需要 name=path 形：{s}"));
+        };
+        specs.push(soxbot_core::mcp::McpServerSpec {
+            name: name.to_string(),
+            path: path.to_string(),
+            args: Vec::new(),
+        });
+    }
+    let (pool, warnings) =
+        soxbot_core::mcp::McpPool::spawn_all(&specs).map_err(|e| format!("MCP 连接失败：{e}"))?;
+    for w in &warnings {
+        eprintln!("[mcp] 警告：{w}");
+    }
+    Ok(Some(std::sync::Arc::new(pool)))
+}
+
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
 fn cmd_run_print(
@@ -129,6 +156,7 @@ fn cmd_run_print(
     policy: soxbot_runtime::ApprovalPolicy,
     role: Option<String>,
     skills: soxbot_cli::SkillFlags,
+    mcp: soxbot_cli::McpFlags,
 ) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
@@ -151,6 +179,15 @@ fn cmd_run_print(
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
+    // #108-T3：MCP 池（--no-mcp/未给 ⇒ None；连接失败 ⇒ 契约+exit 1——fail-closed）。
+    let mcp_pool = match build_mcp_pool(&mcp) {
+        Ok(p) => p,
+        Err(e) => {
+            let out = soxbot_runtime::run::failure_contract(&e);
+            println!("{}", out.contract);
+            std::process::exit(1);
+        }
+    };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
         if let soxbot_runtime::run::RunEvent::TextDelta(t) = ev {
@@ -180,6 +217,7 @@ fn cmd_run_print(
         None,
         role_prompt.as_deref(),
         &skill_roots,
+        mcp_pool.as_ref(),
     ) {
         Ok(outcome) => {
             println!("\n{}", outcome.contract);
@@ -415,7 +453,7 @@ fn cmd_runtime(sub: RuntimeSub) {
 }
 
 /// 默认：进入 TUI（TC-AC7-4——自动拉起 Runtime；交互循环真机走查 → T13）。
-fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags) {
+fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli::McpFlags) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -525,6 +563,12 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags) {
         std::sync::Arc::new(std::sync::Mutex::new(role));
     let role_r = std::sync::Arc::clone(&role_cell);
     let skill_roots_r = skill_roots.clone();
+    // #108-T3：MCP 池（旗面构造一次；整个 TUI 会话存活——Drop reap）。
+    let mcp_pool = build_mcp_pool(&mcp).unwrap_or_else(|e| {
+        eprintln!("soxbot: {e}");
+        std::process::exit(1);
+    });
+    let mcp_pool_r = mcp_pool.clone();
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
         std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
             let cur = cell_r.lock().expect("会话 cell").clone();
@@ -546,6 +590,7 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags) {
                     on_ask,
                     role_prompt.as_deref(),
                     &skill_roots_r,
+                    mcp_pool_r.as_ref(),
                 ),
                 None => soxbot_runtime::run::run_once(
                     &config_r,
@@ -558,6 +603,7 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags) {
                     on_ask,
                     role_prompt.as_deref(),
                     &skill_roots_r,
+                    mcp_pool_r.as_ref(),
                 ),
             }?;
             if !out.session_id.is_empty() {

@@ -30,6 +30,8 @@ pub enum Command {
         role: Option<String>,
         /// 技能面旗（#107-T5）。
         skills: SkillFlags,
+        /// MCP 旗面（#108-T3）。
+        mcp: McpFlags,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
@@ -44,6 +46,8 @@ pub enum Command {
         role: Option<String>,
         /// 技能面旗（#107-T5）。
         skills: SkillFlags,
+        /// MCP 旗面（#108-T3）。
+        mcp: McpFlags,
     },
     /// `--version` / `-V`。
     Version,
@@ -132,14 +136,59 @@ pub struct SkillFlags {
     pub extra: Vec<String>,
 }
 
+/// MCP 旗面（#108-T3 S4：`--mcp <name=path>` 可重复=多 server；`--no-mcp`=整体禁用；
+/// 二者互斥 fail-closed；name 走 F4 值域）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpFlags {
+    /// `--no-mcp`：MCP 面整体禁用（发现+桥接全跳）。
+    pub no_mcp: bool,
+    /// server 规格（`name=path` 原样保存；spawn 与握手在消费侧——cmd 层）。
+    pub servers: Vec<String>,
+}
+
+/// `--mcp <name=path>` 值校验并入列（#108-T3：`=` 必需·两端非空·name 走 F4 值域·
+/// 与 `--no-mcp` 互斥 fail-closed）。
+fn mcp_push(mcp: &mut McpFlags, val: &str) -> Result<(), ArgsError> {
+    if mcp.no_mcp {
+        return Err(ArgsError::UnknownFlag("--mcp 与 --no-mcp 互斥".into()));
+    }
+    let Some((name, path)) = val.split_once('=') else {
+        return Err(ArgsError::UnknownFlag(format!(
+            "--mcp 需要 name=path 形：{val}"
+        )));
+    };
+    if name.is_empty() || path.is_empty() {
+        return Err(ArgsError::UnknownFlag(format!(
+            "--mcp name/path 均不得为空：{val}"
+        )));
+    }
+    if !soxbot_core::provider::keychain::valid_credential_part(name) {
+        return Err(ArgsError::UnknownFlag(format!(
+            "--mcp name 值域违规（F4：[A-Za-z0-9._-]{{1,128}}）：{name}"
+        )));
+    }
+    mcp.servers.push(val.to_string());
+    Ok(())
+}
+
+/// `--no-mcp` 置位（与已列 server 互斥 fail-closed）。
+fn mcp_disable(mcp: &mut McpFlags) -> Result<(), ArgsError> {
+    if !mcp.servers.is_empty() {
+        return Err(ArgsError::UnknownFlag("--no-mcp 与 --mcp 互斥".into()));
+    }
+    mcp.no_mcp = true;
+    Ok(())
+}
+
 /// TUI 入口旗解析（#107-T5）：首 token 已定为 TUI 面；旗可任意组合，未知旗一律拒
 /// （行为收紧登记：旧版 `--role` 后的未知旗被静默吞）。
 fn parse_tui_flags(
     first: &str,
     it: &mut std::iter::Peekable<std::slice::Iter<'_, String>>,
-) -> Result<(Option<String>, SkillFlags), ArgsError> {
+) -> Result<(Option<String>, SkillFlags, McpFlags), ArgsError> {
     let mut role: Option<String> = None;
     let mut flags = SkillFlags::default();
+    let mut mcp = McpFlags::default();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
     let mut i = 0;
@@ -165,11 +214,20 @@ fn parse_tui_flags(
             s if s.starts_with("--skill=") => {
                 flags.extra.push(s["--skill=".len()..].to_string());
             }
+            "--mcp" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag("--mcp 缺值".into()));
+                };
+                mcp_push(&mut mcp, v)?;
+            }
+            s if s.starts_with("--mcp=") => mcp_push(&mut mcp, &s["--mcp=".len()..])?,
+            "--no-mcp" => mcp_disable(&mut mcp)?,
             other => return Err(ArgsError::UnknownFlag(other.to_string())),
         }
         i += 1;
     }
-    Ok((role, flags))
+    Ok((role, flags, mcp))
 }
 
 pub fn parse_args<I>(args: I) -> Result<Command, ArgsError>
@@ -183,15 +241,19 @@ where
         return Ok(Command::Tui {
             role: None,
             skills: SkillFlags::default(),
+            mcp: McpFlags::default(),
         }); // 无参 = 默认 TUI
     };
     // TUI 入口旗（#107-T5）：--role / --no-skills / --skill 可任意组合进 TUI。
-    if matches!(first.as_str(), "--role" | "--no-skills" | "--skill")
-        || first.starts_with("--role=")
+    if matches!(
+        first.as_str(),
+        "--role" | "--no-skills" | "--skill" | "--mcp" | "--no-mcp"
+    ) || first.starts_with("--role=")
         || first.starts_with("--skill=")
+        || first.starts_with("--mcp=")
     {
-        let (role, skills) = parse_tui_flags(first, &mut it)?;
-        return Ok(Command::Tui { role, skills });
+        let (role, skills, mcp) = parse_tui_flags(first, &mut it)?;
+        return Ok(Command::Tui { role, skills, mcp });
     }
     match first.as_str() {
         "--version" | "-V" => Ok(Command::Version),
@@ -233,6 +295,7 @@ where
             let mut explicit: Option<ApprovalPolicy> = None;
             let mut role: Option<String> = None;
             let mut skills = SkillFlags::default();
+            let mut mcp = McpFlags::default();
             while let Some(rest) = it.next() {
                 match rest.as_str() {
                     "-a" => auto_approve = true,
@@ -244,6 +307,16 @@ where
                         };
                         skills.extra.push(v.clone());
                     }
+                    "--mcp" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag("--mcp 缺值".into()));
+                        };
+                        mcp_push(&mut mcp, v)?;
+                    }
+                    v if v.starts_with("--mcp=") => {
+                        mcp_push(&mut mcp, &v["--mcp=".len()..])?;
+                    }
+                    "--no-mcp" => mcp_disable(&mut mcp)?,
                     "--role" => {
                         let Some(v) = it.next() else {
                             return Err(ArgsError::UnknownFlag("--role 缺值".into()));
@@ -303,6 +376,7 @@ where
                 policy: ApprovalPolicy::from_mode(mode),
                 role,
                 skills,
+                mcp,
             })
         }
         "runtime" => {
@@ -434,6 +508,7 @@ mod tests {
                 policy: ApprovalPolicy::Auto,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -443,6 +518,7 @@ mod tests {
                 policy: ApprovalPolicy::Deny,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -495,6 +571,7 @@ mod tests {
                     no_skills: false,
                     extra: vec!["a".into(), "b".into()],
                 },
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -505,6 +582,7 @@ mod tests {
                     no_skills: false,
                     extra: vec!["dir".into()],
                 },
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -515,6 +593,7 @@ mod tests {
                     no_skills: true,
                     extra: vec![],
                 },
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -536,6 +615,7 @@ mod tests {
                     no_skills: true,
                     extra: vec!["d".into()],
                 },
+                mcp: McpFlags::default(),
             })
         );
     }
@@ -664,6 +744,7 @@ mod tests {
             Ok(Command::Tui {
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -671,6 +752,7 @@ mod tests {
             Ok(Command::Tui {
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -684,6 +766,7 @@ mod tests {
                 policy: ApprovalPolicy::Deny,
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
     }
@@ -698,6 +781,7 @@ mod tests {
                 policy: ApprovalPolicy::Deny,
                 role: Some("a".into()),
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -707,6 +791,7 @@ mod tests {
                 policy: ApprovalPolicy::Deny,
                 role: Some("a".into()),
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
     }
@@ -728,6 +813,7 @@ mod tests {
                 policy: ApprovalPolicy::Deny,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -737,6 +823,7 @@ mod tests {
                 policy: ApprovalPolicy::Auto,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -746,6 +833,7 @@ mod tests {
                 policy: ApprovalPolicy::Deny,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -755,6 +843,7 @@ mod tests {
                 policy: ApprovalPolicy::DenyReadonly,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert_eq!(
@@ -764,6 +853,7 @@ mod tests {
                 policy: ApprovalPolicy::Auto,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         // 显式策略级联覆盖 -a（决策 A）。
@@ -774,6 +864,7 @@ mod tests {
                 policy: ApprovalPolicy::Deny,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         assert!(matches!(
@@ -799,6 +890,7 @@ mod tests {
                 policy: ApprovalPolicy::Auto,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
@@ -851,6 +943,7 @@ mod tests {
                 policy: ApprovalPolicy::Auto,
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
@@ -876,6 +969,7 @@ mod tests {
             Ok(Command::Tui {
                 role: None,
                 skills: SkillFlags::default(),
+                mcp: McpFlags::default(),
             }),
             "无参 = 默认 TUI"
         );
@@ -915,5 +1009,44 @@ mod tests {
         assert!(matches!(e, ArgsError::UnknownRuntimeSub(ref s) if s == "dance"));
         let e = parse_args(["--init", "extra"]).expect_err("--init 不收参数");
         assert!(matches!(e, ArgsError::UnknownFlag(_)));
+    }
+
+    /// #108-T3 TC-D3-3/4：--mcp 旗面矩阵——形/可重复/互斥双向/F4 name/缺值缺形。
+    #[test]
+    fn t3_mcp_flags_matrix() {
+        use crate::args::parse_args;
+        // TUI 入口：--mcp 可重复 + = 形。
+        let cmd = parse_args(["--mcp", "a=/x", "--mcp=b=/y"]).expect("应成");
+        let Command::Tui { mcp, .. } = cmd else {
+            panic!("应 TUI");
+        };
+        assert_eq!(mcp.servers, vec!["a=/x".to_string(), "b=/y".to_string()]);
+        assert!(!mcp.no_mcp);
+        // -p 口。
+        let cmd = parse_args(["-p", "目标", "--mcp", "s=/p"]).expect("应成");
+        let Command::RunPrint { mcp, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(mcp.servers.len(), 1);
+        // --no-mcp 单用。
+        let cmd = parse_args(["--no-mcp"]).expect("应成");
+        let Command::Tui { mcp, .. } = cmd else {
+            panic!("应 TUI");
+        };
+        assert!(mcp.no_mcp);
+        assert!(mcp.servers.is_empty());
+        // 互斥双向 fail-closed。
+        assert!(parse_args(["--mcp", "a=/x", "--no-mcp"]).is_err());
+        assert!(parse_args(["--no-mcp", "--mcp", "a=/x"]).is_err());
+        // F4 name 值域（空格/中文/空 name）。
+        assert!(parse_args(["--mcp", "a b=/x"]).is_err());
+        assert!(parse_args(["--mcp", "坏=/x"]).is_err());
+        assert!(parse_args(["--mcp", "=/x"]).is_err());
+        // 缺 = / 缺值 / 空 path。
+        assert!(parse_args(["--mcp", "/x"]).is_err());
+        assert!(parse_args(["--mcp"]).is_err());
+        assert!(parse_args(["--mcp", "a="]).is_err());
+        // 未知旗仍拒（收紧面延续）。
+        assert!(parse_args(["-p", "x", "--mcpa=b"]).is_err());
     }
 }

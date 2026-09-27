@@ -284,7 +284,7 @@ impl Registry {
     ///
     /// # Panics
     /// native 工具重名/缺失（字面量防线，同 `build`）。
-    pub fn build_with_mcp(pool: crate::mcp::McpPool) -> (Self, Vec<String>) {
+    pub fn build_with_mcp(pool: std::sync::Arc<crate::mcp::McpPool>) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
         let mut defs = Self::native_defs();
         for d in pool.tool_defs() {
@@ -293,7 +293,6 @@ impl Registry {
                 warnings.push(format!("MCP 工具与 native 冲突，拒注册：{n}"));
             }
         }
-        let pool = std::sync::Arc::new(pool);
         (
             Self {
                 defs,
