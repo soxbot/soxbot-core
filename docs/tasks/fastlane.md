@@ -109,3 +109,4 @@
 | 2026-09-28 | #111 批D 收口：六波全落（W1 六段整合/W2 十命令/W3 mcp三小项/W4 Cow+rpc e2e/W5 tempdir/W2b+W6 回补与真机走查）——gate all 10/0·coverage 95.00%·D1/D2/D3 全勾 | close✓ |
 | 2026-09-28 | #2-W0 前置：rpc_mode_e2e.rs 编辑器格式化（纯格式·语义零变化·本轮手动复跑 2/0 ✓） | gate:unit✓ |
 | 2026-09-28 | #2-W0 T0 落地：issue-guide §1 判定树+类型表纳入 spike（七条额外要求：feature 级评审/五项必填/采数前登记/禁自判/豁免须批/终态纪律/spikes 目录）+ §7 标签 + §8 模板表 + 新增 .github/ISSUE_TEMPLATE/spike.md（五项必填骨架）+ docs/tasks/issue-2.md 台账建档（波次表 T0–T10 + 业主待确认 3 项） | gate:standard,ci-check,unit,coverage（本笔后跑） |
+| 2026-09-29 | #2-W1a T1 场景固化+素材生成+核对（种子 20260929 落盘·S2 固定序列含向后×2/跨轨全覆盖·S3 25步@200ms；ffmpeg9 无 drawtext→Pillow 帧号烧录管线；实验定案 colr 原子不映射 primaries/transfer→x264 VUI 三标；3×10s 1080p60 all-intra·PCM 脉冲 k×800±1·SHA-256 台账；核对清单 24/24 全过） | gate:locale-robust✓ |

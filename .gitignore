@@ -35,3 +35,6 @@ tmp/
 coverage/
 .nyc_output/
 *.lcov
+
+# spike #2：媒体素材/采集产物不入 git（业主 2026-09-29 批准的归档策略：录屏/大文件不入库；脚本+清单+≤2MB 证据入库）
+spikes/media-render/assets/
