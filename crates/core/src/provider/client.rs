@@ -860,7 +860,53 @@ fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderEr
 
 #[cfg(test)]
 mod tests {
-    /// #108-T8 波13：anthropic_role Tool⇒User 映射 + openai finish_reason Done + 未知事件空透传。
+    /// #108-T8 波16：ToolCallAccumulator 跨帧 args 累积（id/name 置位 + delta 拼接）。
+    #[test]
+    fn t8_toolcall_args_accumulate() {
+        let mut acc = ToolCallAccumulator::default();
+        acc.feed(&StreamEvent::ToolCallDelta {
+            index: 0,
+            id: Some("t1".into()),
+            name: Some("fs_write".into()),
+            args_delta: r#"{"path":"x","#.into(),
+        });
+        acc.feed(&StreamEvent::ToolCallDelta {
+            index: 0,
+            id: None,
+            name: None,
+            args_delta: r#""content":"y"}"#.into(),
+        });
+        let calls = acc.finish();
+        assert_eq!(calls.len(), 1, "同 index 应合并");
+        assert_eq!(calls[0].id, "t1");
+        assert_eq!(calls[0].name, "fs_write");
+        assert_eq!(calls[0].arguments, r#"{"path":"x","content":"y"}"#);
+    }
+
+    /// #108-T8 波16：SSE 读取器空行 ⇒ continue（防御臂·mock 实流）。
+    #[test]
+    fn t8_openai_empty_data_line_skipped() {
+        static BODY: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"空行后\"}}]}\n\n\
+data: [DONE]\n\n";
+        let mock = Mock::start(BODY);
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
+        let stream = transport.stream(&s, &req(), false).expect("应建立流");
+        let mut got = false;
+        for ev in stream {
+            match ev {
+                Ok(StreamEvent::TextDelta(t)) if t.contains("空行后") => got = true,
+                Ok(StreamEvent::Done { .. }) => break,
+                Ok(_) => {}
+                Err(e) => panic!("空行不应报错：{e}"),
+            }
+        }
+        assert!(got, "空行后的 data 行应照常解析");
+    }
+
+    /// #108-T8 波13：anthropic Role::Tool 归一 + OpenAI finish/未知事件臂。
     #[test]
     fn t8_anthropic_role_and_openai_arms() {
         assert!(matches!(anthropic_role(Role::Tool), WireRole::User), "Tool 必须 映射 User");

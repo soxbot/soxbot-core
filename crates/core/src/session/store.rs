@@ -743,6 +743,20 @@ mod tests {
         assert_eq!(hist[1].content, "第一答");
     }
 
+    /// #108-T8 波16：runs_of 非空遍历（start_run 落行 ⇒ RunRecord 投影）。
+    #[test]
+    fn t8_runs_of_nonempty_projection() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let sid = store.create_session("runs-proj").expect("建会话").id;
+        let r = store.start_run(&sid).expect("起 Run");
+        let rows = store.runs_of(&sid).expect("枚举");
+        assert_eq!(rows.len(), 1, "应有 1 行");
+        assert_eq!(rows[0].id, r.id);
+        assert_eq!(rows[0].state, RunState::Queued, "start_run 落 queued");
+        assert_eq!(rows[0].session_id, sid);
+    }
+
     /// #108-T8 波11：runs 行坏 state ⇒ CorruptRow（runs_of 臂·recover 臂为 SQL 滤后防御性不可达——诚实注记）。
     #[test]
     fn t8_run_corrupt_row_arms() {

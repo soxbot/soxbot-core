@@ -467,6 +467,66 @@ mod tests {
         }
     }
 
+    /// #108-T8 波16：握手后路由回路（DebugTasks echo）+ 对端干净 EOF ⇒ Ok(negotiation)。
+    #[tokio::test]
+    async fn t8_socket_route_loop_and_clean_eof() {
+        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
+        let gate = RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        });
+        let bus = EventBus::new();
+        let cancel = CancelRegistry::new();
+        let endpoint = ServerIdentity::m1a("rt-t816").endpoint();
+        let task = tokio::spawn(async move {
+            serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus).await
+        });
+        write_frame(&mut client, &handshake_frame("1.0")).await.expect("写握手");
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let ack = read_frame(&mut client, &mut dec, &mut buf).await.expect("读 ack").expect("有帧");
+        assert!(matches!(ack.body, Some(envelope::Body::HandshakeAck(_))), "{ack:?}");
+        // 路由回路：DebugTasks 请求 ⇒ echo 响应。
+        let req = Envelope { seq: 1, body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks { run_id: "r1".into() })) };
+        write_frame(&mut client, &req).await.expect("写请求");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读响应").expect("有帧");
+        match resp.body.expect("有 body") {
+            envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, "r1", "echo"),
+            other => panic!("期望 DebugTasks echo，得到 {other:?}"),
+        }
+        // 干净 EOF ⇒ Ok(negotiation)。
+        drop(client);
+        task.await.expect("join").expect("干净 EOF 应 Ok");
+    }
+
+    /// #108-T8 波16：对端先弃读 ⇒ 服务端写响应 EPIPE ⇒ Io 上抛（写臂诚实失败）。
+    #[tokio::test]
+    async fn t8_socket_peer_gone_write_epipe() {
+        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
+        let gate = RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        });
+        let bus = EventBus::new();
+        let cancel = CancelRegistry::new();
+        let endpoint = ServerIdentity::m1a("rt-t816b").endpoint();
+        let task = tokio::spawn(async move {
+            serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus).await
+        });
+        write_frame(&mut client, &handshake_frame("1.0")).await.expect("写握手");
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        read_frame(&mut client, &mut dec, &mut buf).await.expect("读 ack");
+        // 发一请求后整体弃连接：服务端路由后写响应 ⇒ EPIPE。
+        let req = Envelope { seq: 1, body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks { run_id: "r2".into() })) };
+        write_frame(&mut client, &req).await.expect("写请求");
+        drop(client);
+        let err = task.await.expect("join").expect_err("对端已弃，写应失败");
+        assert!(matches!(err, RuntimeError::Io { .. }), "对端已弃，写应 Io 失败：{err:?}");
+    }
+
     /// EOF 时解码器有半帧 ⇒ `TRUNCATED_FRAME`（T1 语义：不静默丢帧）。
     ///
     /// ★用 `UnixStream::pair` **直测 `serve_connection`**（不经 accept 循环）：
