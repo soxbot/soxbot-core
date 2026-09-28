@@ -517,7 +517,8 @@ impl Default for AnthropicMessages {
 struct AnthropicBody<'a> {
     model: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<&'a str>,
+    /// #111-D2：Cow 消灭 Box::leak——单 system 借用零分配，多条合并走 Owned。
+    system: Option<std::borrow::Cow<'a, str>>,
     messages: Vec<WireMessageA<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<WireToolA<'a>>>,
@@ -604,16 +605,15 @@ impl ChatTransport for AnthropicMessages {
     ) -> Result<ChatStream, ProviderError> {
         let url = format!("{}/v1/messages", sel.base_url.trim_end_matches('/'));
         // anthropic：system 角色必须走 system 参数，不走 messages。
-        let (system, msgs): (Option<&str>, Vec<&ChatMessage>) = {
+        let (system, msgs): (Option<std::borrow::Cow<'_, str>>, Vec<&ChatMessage>) = {
             let mut system = None;
             let mut msgs = Vec::new();
             for m in &request.messages {
                 if m.role == Role::System {
                     system = Some(match system {
-                        Some(prev) => {
-                            Box::leak(format!("{prev}\n{}", m.content).into_boxed_str()) as &str
-                        }
-                        None => &m.content,
+                        // #111-D2：Cow 双态——首条借用零分配；后续 Owned 合并（原 Box::leak 每调用泄一段，已清）。
+                        Some(prev) => std::borrow::Cow::Owned(format!("{prev}\n{}", m.content)),
+                        None => std::borrow::Cow::Borrowed(m.content.as_str()),
                     });
                 } else {
                     msgs.push(m);
@@ -715,9 +715,10 @@ fn send_and_stream<T: Serialize>(
 /// openai SSE 载荷解析（#92：返回**全部**事件按序；无事件载荷（role-only/usage-only）⇒ 空 Vec，
 /// 由 `[DONE]`/EOF 收尾——禁止制造假 Done 吞掉后续 finish_reason）。
 fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
-    let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
-        detail: format!("坏 JSON（openai）：{e}"),
-    })?;
+    let v: serde_json::Value =
+        serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
+            detail: format!("坏 JSON（openai）：{e}"),
+        })?;
     let mut out = Vec::new();
     // #108-T5：usage 提取（usage-only 块或 choices 内嵌；无 usage ⇒ 无事件——诚实零记录）。
     if let Some(u) = v.get("usage") {
