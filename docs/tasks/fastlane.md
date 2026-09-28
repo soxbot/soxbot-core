@@ -108,3 +108,4 @@
 | 2026-09-28 | #111-D-W2b 覆盖回补（gate coverage 94.48→95.00 达线·随测入账补漏波）：dispatch 十臂走查 d_wired_arms_dispatch_sweep(/status/settings/logs/copy 空回复/compact/resume 列表/model/thinking/view-prompt/set 双臂) + system_prompt_view 直打(runtime·视图段头/角色覆盖) + copy_via_cmd 参数化(true/false/不存在 三臂) + store 不可用臂群(sessions 造文件 fail-closed·6 臂) + /reload 错误臂(extra 根指文件→错误清单)——cli 61/0 runtime 147/0 clippy0 | gate:unit,coverage✓ |
 | 2026-09-28 | #111 批D 收口：六波全落（W1 六段整合/W2 十命令/W3 mcp三小项/W4 Cow+rpc e2e/W5 tempdir/W2b+W6 回补与真机走查）——gate all 10/0·coverage 95.00%·D1/D2/D3 全勾 | close✓ |
 | 2026-09-28 | #2-W0 前置：rpc_mode_e2e.rs 编辑器格式化（纯格式·语义零变化·本轮手动复跑 2/0 ✓） | gate:unit✓ |
+| 2026-09-28 | #2-W0 T0 落地：issue-guide §1 判定树+类型表纳入 spike（七条额外要求：feature 级评审/五项必填/采数前登记/禁自判/豁免须批/终态纪律/spikes 目录）+ §7 标签 + §8 模板表 + 新增 .github/ISSUE_TEMPLATE/spike.md（五项必填骨架）+ docs/tasks/issue-2.md 台账建档（波次表 T0–T10 + 业主待确认 3 项） | gate:standard,ci-check,unit,coverage（本笔后跑） |

@@ -14,7 +14,9 @@ flowchart TD
     D -->|否| FEAT["Feature Issue<br/><code>feature</code>"]
     C -->|否| E{"是已有功能的小调整 / 补充？"}
     E -->|是| FEAT
-    E -->|否| DISCUSS["回到 S0 讨论，暂不立案"]
+    E -->|否| SP{"是技术验证（spike）：以实验/测量回答<br/>一个影响后续 ADR 决策的前置技术问题？"}
+    SP -->|是| SPIKE["Spike Issue<br/><code>spike</code>"]
+    SP -->|否| DISCUSS["回到 S0 讨论，暂不立案"]
 ```
 
 | 类型 | 判定要点 | 额外要求 |
@@ -23,6 +25,7 @@ flowchart TD
 | Feature | 单个 Issue 可完成的新功能或功能补充/小调整 | 必须有完整设计与测试计划 |
 | Bug | 业主报告的问题，或主 Agent 自测/评审发现的缺陷 | 必须有复现步骤、根因分析、修复设计、回归测试计划；必要时补"缺陷为何逃逸"分析 |
 | **chore** | 工程基础设施 / 骨架 / 工具链 / 门禁建设，**不产出业务功能** | 必须有**可机械判定**的 AC（命令 + 退出码）与 **fail-closed 的门禁约定**（既不得恒真、也不得恒非零） |
+| **spike** | **技术验证**：以实验/测量回答一个影响后续设计决策（ADR）的前置技术问题，**产出 = 结论 + 证据 + ADR 决议**，非交付功能 | ① 按 **feature 模板标准评审与批准**（同 S2/S6/S7 门禁）；② 标题必填五项：**假设 / 实验设计 / 通过标准 / 代码是否保留 / 覆盖率豁免声明**；③ 判定规则与阈值**必须在采数前登记**（机械穷尽、缺失即 Fail，登记时间戳可核）；④ 命中「报业主」类判定规则时**严禁 Agent 自行判定、调阈值或降级**；⑤ 覆盖率豁免**须业主批准**（R6 不允许自批）+ 等强度补偿证据；⑥ 终态 = 结论与证据落文档后关闭（§9.2.5）；⑦ 验证代码入 `spikes/`（不进 workspace 构建面） |
 
 > **`chore` 的来源**：由 Epic 拆分时产生，或由主 Agent 提议、业主确认；不进入业务功能赛道。
 
@@ -253,7 +256,7 @@ flowchart TD
 ## 7. 命名与标签约定
 
 - 标题：`<type>(<scope>): <中文标题>`，例如 `feat(scheduler): 增加任务重试与退避策略`。
-- 标签：`epic` / `feature` / `bug`；可叠加 `security`、`performance`、`ui`、`breaking`。
+- 标签：`epic` / `feature` / `bug` / `spike`；可叠加 `security`、`performance`、`ui`、`breaking`。
 - 与 `docs/tasks/issue-{ID}.md` 的 `{ID}` 必须等于 Issue 编号。
 - **用例编号（TC）命名**（业主 2026-09-14 批准，源起 Issue #67 S3 待确认项 1）：
   - **单 Issue / Epic 本体**：`TC-<AC>-<n>`（例 `TC-AC3-2`）；
@@ -270,6 +273,7 @@ flowchart TD
 | `.github/ISSUE_TEMPLATE/epic.md` | Epic 需求 |
 | `.github/ISSUE_TEMPLATE/feature.md` | Feature 需求（含小调整/补充） |
 | `.github/ISSUE_TEMPLATE/bug.md` | Bug 缺陷 |
+| `.github/ISSUE_TEMPLATE/spike.md` | Spike 技术验证（五项必填：假设 / 实验设计 / 通过标准 / 代码是否保留 / 覆盖率豁免声明） |
 | `.github/pull_request_template.md` | PR 正文模板 |
 
 > 上表为**项目根**相对路径（纯文本，不作相对链接）——本项目侧产物不在标准安装面内，
