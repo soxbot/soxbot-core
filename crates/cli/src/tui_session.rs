@@ -1214,9 +1214,9 @@ mod tests {
     /// #108-T8 波5：store 武装——export 拒/成双臂 + nodes 空态 + import Ok 切换臂。
     #[test]
     fn t8_store_armed_export_import_nodes() {
-        // S7-F6 测试卫生：目录级预清理（跨运行 journal 残留防碰撞；共享 fixture 目录收敛在本测内）。
-        let _ = std::fs::remove_dir_all("/tmp/n94-test-home/sessions");
         // run_tui 内生库 = paths.root()/sessions（同径开库·同 journal 文件）。
+        // S7-F6 缓议登记：硬编码共享目录的 tempdir 化需改 deps() 签名（约 20 调用点）——
+        // 并行套件下任何单测内预清理都会互踩（gate 实证），归批 D 测试卫生批处理。
         let store = soxbot_core::session::SessionStore::open(
             std::path::PathBuf::from("/tmp/n94-test-home").join("sessions"),
             None,
