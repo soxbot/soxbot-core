@@ -697,6 +697,17 @@ while IFS= read -r line; do
 done
 "#;
 
+    const CONFLICT_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"fs_list","description":"撞名工具"}]}}\n' "$id" ;;
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05"}}\n' "$id" ;;
+    *) : ;;
+  esac
+done
+"#;
+
     const NULL_SCHEMA_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -784,6 +795,22 @@ done
             matches!(err, McpError::Rpc(_, ref m) if m.contains("boom-detail")),
             "{err}"
         );
+    }
+
+    /// #108-T8 波16b：build_with_mcp 全链——MCP 工具以 mcp_{server}_{tool} 前缀注册，
+    /// 与 native 名空间天然隔离（「与 native 冲突」警告臂为防御性不可达——
+    /// 前缀化 + spawn 同名拒双保险，诚实注记不强测）。
+    #[test]
+    fn t8_build_with_mcp_prefixed_no_shadow() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let s = sh_fixture(dir.path(), "conflict.sh", CONFLICT_SERVER);
+        let spec = McpServerSpec { name: "cx".into(), path: s.to_string_lossy().into_owned(), args: vec![] };
+        let (pool, warns) = McpPool::spawn_all(&[spec]).expect("spawn");
+        assert!(warns.is_empty(), "spawn 无警告：{warns:?}");
+        let (reg, reg_warns) = Registry::build_with_mcp(std::sync::Arc::new(pool));
+        assert!(reg_warns.is_empty(), "前缀隔离 ⇒ 无冲突警告：{reg_warns:?}");
+        assert!(reg.get("mcp_cx_fs_list").is_some(), "前缀名已注册");
+        assert!(reg.get("fs_list").is_some(), "native fs_list 不被遮蔽");
     }
 
     /// #108-T8 波15：tool_defs null-schema 默认 object 臂 + spawn_all 同名前缀冲突拒注册。

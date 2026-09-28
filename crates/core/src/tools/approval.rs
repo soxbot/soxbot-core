@@ -477,6 +477,22 @@ mod tests {
         assert!(ledger2.denials().is_empty(), "放行不记台账");
     }
 
+    /// #108-T8 波16b：越界写 ⇒ 前缀 [越界写] 标注后走 approve_bash（用户可见 fail-loud）。
+    #[test]
+    fn t8_bash_out_of_scope_annotated() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_c = std::sync::Arc::clone(&seen);
+        let g = InteractiveGate::new(move |u: &str| {
+            *seen_c.lock().expect("锁") = u.to_string();
+            PromptAnswer::AllowOnce
+        });
+        let a = crate::tools::bash_assess::BashAssessment { write_class: true, out_of_scope: true };
+        let d = g.approve_bash_assessed("echo hi > /tmp/outside", &a);
+        assert!(matches!(d, Decision::Allow), "{d:?}");
+        let shown = seen.lock().expect("解锁").clone();
+        assert!(shown.starts_with("[越界写]"), "前缀标注用户可见：{shown}");
+    }
+
     /// #108-T8 波9：approve_net 的 AlwaysAllow 短路（置位 + 后续不再提示）。
     #[test]
     fn t8_interactive_net_always_allow() {

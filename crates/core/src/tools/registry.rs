@@ -529,6 +529,27 @@ mod tests {
         assert!(out.contains("a.rs"), "{out}");
     }
 
+    /// #108-T8 波16b：余下分发臂——fs_read/fetch/web（NET_OFF 快败即覆盖臂）+ 未知工具 fail-closed。
+    #[test]
+    fn t8_execute_remaining_arms() {
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        let c = ctx(&s, &gate, &cfg);
+        std::fs::write(s.root().join("r.txt"), "hello t8\n").expect("写");
+        let out = execute("fs_read", &serde_json::json!({"path": "r.txt"}), &c).expect("read");
+        assert!(out.contains("hello t8"), "{out}");
+        // NET_OFF ⇒ fetch/web 臂执行后诚实失败（离线确定性）。
+        let e = execute("fetch", &serde_json::json!({"url": "https://offline.invalid/x"}), &c)
+            .expect_err("NET_OFF 拒外发");
+        assert!(format!("{e}").contains("工具错误"), "Display 可读：{e}");
+        let e = execute("web", &serde_json::json!({"query": "t8"}), &c).expect_err("NET_OFF 拒外发");
+        assert!(format!("{e}").contains("工具错误"), "{e}");
+        // 未知工具 ⇒ InvalidParams fail-closed（ToolError::new + Display）。
+        let e = execute("nope_tool", &serde_json::json!({}), &c).expect_err("未知工具拒");
+        assert!(format!("{e}").contains("未知") || format!("{e}").contains("nope"), "{e}");
+    }
+
     /// Registry::execute 转发分发入口（T12 消费形状）。
     #[test]
     fn registry_execute_forwards() {
