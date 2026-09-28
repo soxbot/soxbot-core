@@ -46,7 +46,7 @@ bash scripts/release-gate.sh --version 0.3.0
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-（本文件写入后运行——原文回填于 §8 执行记录）
+RELEASE GATE SUMMARY  version=0.3.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
 ```
 
 **`not_implemented` 处置**：本批无 `not_implemented`（近三次 gate all 均为 10/0/0）。
@@ -94,6 +94,17 @@ bash scripts/release-gate.sh --version 0.3.0
 
 ## 8. 发布门执行记录
 
-```text
-（release-gate.sh 运行原文——见下方回填）
+```console
+bash scripts/release-gate.sh --version 0.3.0   # 运行于 c3d7d91（版本抬升提交）
 ```
+
+```text
+[PASS] PREFLIGHT: 工作区干净 + Release Note 在档（docs/tasks/release-0.3.0.md）
+[PASS] GATE-ALL: gate.sh all → 10/0（coverage 95.04% ≥95%）
+[PASS] CONTRACT: check-contract-compat.sh → passed=2 failed=0 warned=0（L4 conformance C-1~C-6 回放）
+[PASS] NEGATIVE: negative-tests.sh → passed=193 failed=0 skipped=0（全量 TC 回放）
+[MANUAL] 独立评审：S6 验收（A− 90）+ S7 终审/聚焦复审（产出 docs/tasks/issue-108-acceptance.md）——机械不可判不计入计数，完成记录见 §4
+RELEASE GATE SUMMARY  version=0.3.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+```
+
+- 退出码 rc=0（可发布）·三态：failed=0 · not_implemented=0（§3 处置勾选「无」成立）·manual=1（§4 已完成并落盘）
