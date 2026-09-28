@@ -477,6 +477,15 @@ mod tests {
         assert!(ledger2.denials().is_empty(), "放行不记台账");
     }
 
+    /// #108-T8 波16c：DenyBashGate 走 trait 默认 approve_bash_assessed——越界写标注臂。
+    #[test]
+    fn t8_default_bash_assessed_out_of_scope() {
+        let g = DenyBashGate;
+        let a = crate::tools::bash_assess::BashAssessment { write_class: true, out_of_scope: true };
+        let d = g.approve_bash_assessed("echo x > /tmp/outside", &a);
+        assert!(matches!(d, Decision::Deny { .. }), "DenyBashGate 恒拒：{d:?}");
+    }
+
     /// #108-T8 波16b：越界写 ⇒ 前缀 [越界写] 标注后走 approve_bash（用户可见 fail-loud）。
     #[test]
     fn t8_bash_out_of_scope_annotated() {

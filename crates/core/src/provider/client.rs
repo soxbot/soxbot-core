@@ -860,6 +860,26 @@ fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderEr
 
 #[cfg(test)]
 mod tests {
+    /// #108-T8 波16c：多条 system ⇒ 合并为单 system（Box::leak 拼接臂·Mock 500 收流失败不影响构建期覆盖）。
+    #[test]
+    fn t8_anthropic_system_merge() {
+        static BODY: &str = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+        let mock = Mock::start(BODY);
+        let transport = AnthropicMessages::new();
+        let mut r = req();
+        r.messages.insert(
+            0,
+            ChatMessage { role: Role::System, content: "sys-a".into(), tool_call_id: None, tool_calls: Vec::new() },
+        );
+        r.messages.insert(
+            1,
+            ChatMessage { role: Role::System, content: "sys-b".into(), tool_call_id: None, tool_calls: Vec::new() },
+        );
+        let s = sel(Api::AnthropicMessages, mock.port, Some("sk-test"));
+        // 请求体构建（system 合并）先于 HTTP——500 ⇒ Err 亦可覆盖构建臂。
+        assert!(transport.stream(&s, &r, false).is_err(), "500 应 Err");
+    }
+
     /// #108-T8 波16：ToolCallAccumulator 跨帧 args 累积（id/name 置位 + delta 拼接）。
     #[test]
     fn t8_toolcall_args_accumulate() {

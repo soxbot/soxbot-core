@@ -337,6 +337,8 @@ mod tests {
         std::fs::write(d.path().join("SKILL.md"), "x\n").expect("写");
         let out = glob(&sb, GlobParams { path: ".".into(), pattern: "SKILL*".into() }).expect("glob 应成");
         assert!(out.contains("SKILL.md"), "{out}");
+        let out = glob(&sb, GlobParams { path: ".".into(), pattern: "SKILL.md*".into() }).expect("尾星应成");
+        assert!(out.contains("SKILL.md"), "{out}");
         // walk 子目录递归。
         std::fs::create_dir_all(d.path().join("nested")).expect("建子目录");
         std::fs::write(d.path().join("nested/a.txt"), "deep needle\n").expect("写");
