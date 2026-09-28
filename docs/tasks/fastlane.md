@@ -87,4 +87,14 @@
 | 2026-09-28 | T8 波16b（`b3660a5`）：三件（registry 余臂 fs_read/fetch/web/未知工具·build_with_mcp 前缀隔离+冲突臂防御性不可达诚实注记·approval 越界写标注）——core 284/0·coverage 94.94→**94.98** | unit✓ |
 | 2026-09-28 | T8 波16c（`a844d85`）：三件（DenyBashGate 默认 impl 越界写臂·anthropic 多 system 合并·glob 尾星）——core 287/0·coverage **95.01% ✓ 达线**·gate all **10/0** | all✓ |
 | 2026-09-28 | S6 批C 验收（test-acceptor 代行）：**A− 90/100** 准予 S7（代行−5·fastlane 补账−2·计数偏差−1·达线余量−1·lock 抖动−1）·gate all 复跑 10/0·1200 单测/负例 193/0·coverage 两跑 95.01% 独立复算 | accept✓ |
-\n| 补记 | #108-T1（`651823b`）：MCP client 骨架（McpError 四面/Transport/ChildTransport/McpClient/spawn_server/TC-D3-1/2 五测）——core 255/0 | unit✓ |\n| 补记 | #108-T2（`a9c3e41`）：MCP tools 桥接（McpServerConn/McpPool/前缀防撞/tool_defs/call 路由/Registry::build_with_mcp/McpFailed/进程级三测）——core 258/0 | unit✓ |\n| 补记 | #108-T2（`e3099cc`）：clippy 归零（call 守卫去 mut） | clippy✓ |\n| 补记 | #108-T3（`2fc9948`）：--mcp/--no-mcp 旗面+双口接线（args/build_mcp_pool/RunPrint 口/TUI 口/assemble 缝/t3 双测）——runtime 128/0 cli 44/0 | unit✓ |\n| 补记 | #108-T4（`ae4a580`）：--mode json|rpc（RpcProjector 投影/frame::encode/RunMode/main 双出口/t4 双测）——runtime 129/0 cli 45/0 | unit✓ |\n| 补记 | #108-T7（`689f537`）：t3_mcp_flags_matrix 测试属性复位（裸 fn 锚吞 #[test] 复发） | unit✓ |\n| 2026-09-28 | S7-F4 补账：T1–T4 六笔实现提交记账缺口（pr-reviewer 0.71.0 机械核对发现·R4/R5 整改） | ledger✓ |\n
+| 补记 | #108-T1（`651823b`）：MCP client 骨架（McpError 四面/Transport/ChildTransport/McpClient/spawn_server/TC-D3-1/2 五测）——core 255/0 | unit✓ |
+| 补记 | #108-T2（`a9c3e41`）：MCP tools 桥接（McpServerConn/McpPool/前缀防撞/tool_defs/call 路由/Registry::build_with_mcp/McpFailed/进程级三测）——core 258/0 | unit✓ |
+| 补记 | #108-T2（`e3099cc`）：clippy 归零（call 守卫去 mut） | clippy✓ |
+| 补记 | #108-T3（`2fc9948`）：--mcp/--no-mcp 旗面+双口接线（args/build_mcp_pool/RunPrint 口/TUI 口/assemble 缝/t3 双测）——runtime 128/0 cli 44/0 | unit✓ |
+| 补记 | #108-T4（`ae4a580`）：--mode json|rpc（RpcProjector 投影/frame::encode/RunMode/main 双出口/t4 双测）——runtime 129/0 cli 45/0 | unit✓ |
+| 补记 | #108-T7（`689f537`）：t3_mcp_flags_matrix 测试属性复位（裸 fn 锚吞 #[test] 复发） | unit✓ |
+| 2026-09-28 | S7-F4 补账：T1–T4 六笔实现提交记账缺口（pr-reviewer 0.71.0 机械核对发现·R4/R5 整改） | ledger✓ |
+| 2026-09-28 | S7 清偿主体（`929286f`）：四 major——#1 MCP IO 超时 fail-closed（读线程+recv_timeout 10s·TC-D3-2 闭环·HANG 测 10.01s）#2 rpc 终态单帧 #3 rpc 前置失败 Error 帧 #4 fastlane 六笔补账·另 F5 断言实义化——core 287/0 cli 51/0 runtime 146/0 clippy0 | unit✓ |
+| 2026-09-28 | S7-F6 回退（`475abb6`）：撤单测内目录预清理——共享 fixture 并行互踩实证（gate 8/2）·tempdir 化需 deps() 签名变更归批 D 登记 | revert✓ |
+| 2026-09-28 | S7 覆盖率回补（`8fc48d1`）：fs_write 失败双臂（父目录为文件/写目标为目录）+ list symlink 标签 + 空目录——gate all 10/0·coverage 95.02%·commit 信息误含 mcp fixture 项（该编辑未落盘·详见次行） | coverage✓ |
+| 2026-09-28 | S7-F4 真清偿（本笔）：fastlane 字面 \n 单行还原 + 三笔整改提交补账 + mcp fixture 空行 skip 臂/带 schema 透传臂真落盘——核验后放行 | ledger✓ |

@@ -743,8 +743,9 @@ done
     const NULL_SCHEMA_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '\n'
   case "$line" in
-    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ok","description":"无 schema 工具"},{"name":"ok","description":"重名工具"}]}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ok","description":"无 schema 工具"},{"name":"ok","description":"重名工具"},{"name":"with-schema","description":"带 schema 工具","inputSchema":{"type":"object","properties":{"p":{"type":"string"}}}}]}}\n' "$id" ;;
     *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05"}}\n' "$id" ;;
     *) : ;;
   esac
@@ -886,6 +887,11 @@ done
         let defs = pool.tool_defs();
         let d = defs.iter().find(|d| d.name == "mcp_ns_ok").expect("应有 mcp_ns_ok");
         assert_eq!(d.parameters_schema, serde_json::json!({"type":"object"}), "null schema 默认 object");
+        let w = defs.iter().find(|d| d.name == "mcp_ns_with-schema").expect("应有 with-schema");
+        assert_eq!(
+            w.parameters_schema["properties"]["p"]["type"], "string",
+            "非空 schema 原样透传"
+        );
     }
 
     /// #108-T8 波13：McpError Display 三变体 + tools/list 响应防御臂（缺 tools 数组/缺 name）。
