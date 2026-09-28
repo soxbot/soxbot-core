@@ -2272,4 +2272,23 @@ data: [DONE]\n\n";
             "上下文段头应在"
         );
     }
+    /// #111-D2（W2 补盖）：system_prompt_view 直打——/view-prompt 数据侧 lib 级
+    /// （此前仅 PTY 真机走过；view=assemble().view() 与 run 前缀同源）。
+    #[test]
+    fn d_system_prompt_view_assembly() {
+        use soxbot_core::prompt::{SkillLibrary, SkillRoots};
+        let paths = RuntimePaths::from_root(std::env::temp_dir().join("soxbot-assemble-home"));
+        let ws = tempfile::tempdir().expect("tmp");
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let _ = lib;
+        let view = system_prompt_view(&paths, ws.path(), None, &SkillRoots::default(), None)
+            .expect("视图应成");
+        assert!(view.contains("soxbot 指令装配视图"), "{view}");
+        assert!(view.contains("[1/6]"), "六段段头应在：{view}");
+        assert!(view.contains("host capabilities"), "能力段应在：{view}");
+        // 角色覆盖进视图。
+        let vr = system_prompt_view(&paths, ws.path(), Some("走查角色"), &SkillRoots::default(), None)
+            .expect("视图应成");
+        assert!(vr.contains("走查角色"), "{vr}");
+    }
 }

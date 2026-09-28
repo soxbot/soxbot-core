@@ -228,27 +228,28 @@ fn last_assistant(
         .rfind(|m| m.role == soxbot_core::session::model::Role::Assistant)
 }
 
-/// `/copy` 执行侧：pbcopy 零依赖 shell-out（非 macOS/无二进制 ⇒ fail-loud）。
-fn copy_via_pbcopy(text: &str) -> Result<usize, String> {
+/// `/copy` 执行侧：剪贴板 shell-out（#111-D2 可测形——bin 参数化，生产传 "pbcopy"）。
+/// 非 macOS/无二进制/退出非零 ⇒ fail-loud。
+fn copy_via_cmd(bin: &str, text: &str) -> Result<usize, String> {
     use std::io::Write as _;
     let n = text.len();
-    let mut child = std::process::Command::new("pbcopy")
+    let mut child = std::process::Command::new(bin)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("pbcopy 启动失败（非 macOS？）：{e}"))?;
+        .map_err(|e| format!("{bin} 启动失败（非 macOS？）：{e}"))?;
     child
         .stdin
         .take()
-        .ok_or_else(|| "pbcopy stdin 不可用".to_string())?
+        .ok_or_else(|| format!("{bin} stdin 不可用"))?
         .write_all(text.as_bytes())
         .map_err(|e| format!("写入剪贴板失败：{e}"))?;
-    let st = child.wait().map_err(|e| format!("pbcopy 等待失败：{e}"))?;
+    let st = child.wait().map_err(|e| format!("{bin} 等待失败：{e}"))?;
     if st.success() {
         Ok(n)
     } else {
-        Err(format!("pbcopy 退出码非零：{st}"))
+        Err(format!("{bin} 退出码非零：{st}"))
     }
 }
 
@@ -897,7 +898,7 @@ pub fn run_tui(
                                 match (session_cell.lock().expect("会话 cell").clone(), &store) {
                                     (Some(id), Some(st)) => match st.load_messages(&id) {
                                         Ok(msgs) => match last_assistant(&msgs) {
-                                            Some(msg) => match copy_via_pbcopy(&msg.content) {
+                                            Some(msg) => match copy_via_cmd("pbcopy", &msg.content) {
                                                 Ok(n) => sb.push(&format!(
                                                     "✔ 已复制末条回复（{n} 字符）\n"
                                                 )),
@@ -2273,6 +2274,92 @@ mod tests {
         assert!(backend.frames_contain("终态：run.finished"), "tree 终态行");
     }
 
+    /// #111-D2（W2 补盖）：十命令 dispatch 臂 lib 级走查——helpers 已测，本测打**臂**：
+    /// /status /model<set> /thinking<set> /settings /logs /copy(空会话臂) /compact
+    /// /resume<列表臂> /view-prompt（单屏 Mock·逐臂断言帧文本）。
+    #[test]
+    fn d_wired_arms_dispatch_sweep() {
+        let mut keys: Vec<Key> = Vec::new();
+        for cmd in [
+            "/status",
+            "/settings",
+            "/logs",
+            "/copy",
+            "/compact",
+            "/resume",
+            "/model",
+            "/thinking",
+            "/view-prompt",
+            "/model glm-4.7",
+            "/thinking off",
+            "/quit",
+        ] {
+            keys.extend(text_keys(cmd));
+            keys.push(Key::Enter);
+        }
+        let mut backend = MockBackend::new(keys, false);
+        let (config, paths, workspace, info, deps_tmp) = deps();
+        // 预置活动会话（status/copy/compact 走有会话臂）。
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("走查").expect("建会话");
+        store
+            .append_message(&meta.id, soxbot_core::session::model::Role::User, "问")
+            .expect("写");
+        let sid = meta.id.clone();
+        drop(store); // flock 让位 run_tui 内生库
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome { session_id: String::new(), ok: true, contract: String::new() })
+        });
+        // set 臂走 config_ops::set——盘上 config.json 必须在档（deps 的 Arc<Config> 不落盘）。
+        let cfg_on_disk = format!(
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
+            deps_tmp.path().join("sessions").display(),
+            deps_tmp.path().join("logs").display()
+        );
+        std::fs::write(
+            soxbot_runtime::config_ops::config_path(&paths),
+            cfg_on_disk,
+        )
+        .expect("写盘 config");
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(Some(sid))),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        for probe in [
+            "── 状态 ──",
+            "消息：1 条",
+            "── 设置 ──",
+            "sox config set",
+            "日志",
+            "无助手回复可复制",
+            "/fork",
+            "最近会话",
+            "model：glm-5.3",
+            "thinking：off",
+            "不计入缓存前缀",
+            "下次启动生效",
+        ] {
+            assert!(backend.frames_contain(probe), "dispatch 臂应回显 {probe}");
+        }
+        // model/thinking set 后（新 Arc<Config> 不回读）查看臂仍显旧值（下次启动语义实证）。
+    }
+
     /// #106-T7 扫臂2：诚实支——空回车 / /fork 用法与消息不足 / /export 拒覆写 / /cancel 带参。
     #[test]
     fn slash_arm_honest_branches() {
@@ -2641,6 +2728,119 @@ mod tests {
         assert!(logout_from(&kc, "acct").contains("无 keychain 条目"));
         // logout 侧 F4 拒。
         assert!(logout_from(&kc, "bad account").contains("F4"));
+    }
+
+    /// #111-D2（W2 补盖）：/reload 错误臂——extra 根指向文件 ⇒ discover 错误清单非空。
+    #[test]
+    fn d_reload_error_arm() {
+        let mut keys: Vec<Key> = Vec::new();
+        keys.extend(text_keys("/reload"));
+        keys.push(Key::Enter);
+        keys.extend(text_keys("/quit"));
+        keys.push(Key::Enter);
+        let mut backend = MockBackend::new(keys, false);
+        let (config, paths, workspace, info, deps_tmp) = deps();
+        let _ = deps_tmp;
+        // extra 根指向**文件**：read_dir 失败 ⇒ 错误清单进 reload 报告（498-501 面）。
+        let bad_root = deps_tmp.path().join("bad-skill-root");
+        std::fs::write(&bad_root, "not-a-dir").expect("写文件");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: vec![bad_root],
+        };
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome { session_id: String::new(), ok: true, contract: String::new() })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            roots,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let text_has_err = backend.frames_contain("错误 1 项")
+            || backend.frames_contain("技能根目录不可读")
+            || backend.frames_contain("⚠");
+        assert!(text_has_err, "reload 错误臂应回显错误清单");
+    }
+
+    /// #111-D2（W2 补盖）：store 打不开 ⇒ 全部「会话库不可用」错误臂走查
+    /// （root/sessions 造成文件 ⇒ run_tui 内生 open fail-closed ⇒ store=None）。
+    #[test]
+    fn d_store_unavailable_arms() {
+        let mut keys: Vec<Key> = Vec::new();
+        for cmd in ["/new", "/resume", "/status", "/compact", "/copy", "/quit"] {
+            keys.extend(text_keys(cmd));
+            keys.push(Key::Enter);
+        }
+        let mut backend = MockBackend::new(keys, false);
+        let (config, paths, workspace, info, deps_tmp) = deps();
+        // sessions 造成**文件**（非目录）⇒ SessionStore::open 失败。
+        std::fs::create_dir_all(deps_tmp.path()).expect("root");
+        std::fs::write(deps_tmp.path().join("sessions"), "not-a-dir").expect("write");
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome { session_id: String::new(), ok: true, contract: String::new() })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("会话库不可用"),
+            "store 失败提示应在"
+        );
+        assert!(
+            backend.frames_contain("（会话库不可用）"),
+            "错误臂应回显"
+        );
+    }
+
+    /// #111-D2（W2 补盖）：copy_via_cmd 三臂——true(Ok)/false(非零 Err)/不存在(spawn Err)。
+    #[test]
+    fn d_copy_via_cmd_arms() {
+        // Ok 臂（true 吞 stdin 退 0）。
+        let ok = copy_via_cmd("true", "hello");
+        assert_eq!(ok, Ok(5), "{ok:?}");
+        // 非零退出臂。
+        let bad = copy_via_cmd("false", "hello");
+        assert!(
+            matches!(&bad, Err(m) if m.contains("退出码非零")),
+            "{bad:?}"
+        );
+        // spawn 失败臂（不存在的二进制）。
+        let missing = copy_via_cmd("soxbot-no-such-bin-xyz", "hello");
+        assert!(
+            matches!(&missing, Err(m) if m.contains("启动失败")),
+            "{missing:?}"
+        );
     }
 
     /// #111-D1 status_snapshot：无会话分支 + 有会话计数（真 store）。
