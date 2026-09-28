@@ -236,6 +236,46 @@ mod tests {
         (d, s)
     }
 
+    /// #108-T8·S7：fs_write 失败双臂（父目录为文件/写目标是目录）+ list symlink 标签 + 空目录。
+    #[test]
+    fn t8_fs_write_fail_arms_and_list_edge() {
+        let (d, sb) = fixture();
+        let gate = crate::tools::approval::AllowAllGate;
+        let cfg = crate::tools::bash_tool::BashConfig::default();
+        let ctx = crate::tools::registry::ToolContext::new(&sb, &gate, &cfg, &crate::tools::net_tools::NET_OFF);
+        // 父目录是既有文件 ⇒ create_dir_all 失败（fail-closed Io）。
+        std::fs::write(d.path().join("afile"), "x").expect("写文件");
+        let e = crate::tools::registry::execute(
+            "fs_write",
+            &serde_json::json!({"path": "afile/sub.txt", "content": "y"}),
+            &ctx,
+        )
+        .expect_err("父目录为文件应拒");
+        assert!(format!("{e}").contains("父目录"), "{e}");
+        // 写入目标本身是目录 ⇒ write 失败。
+        std::fs::create_dir(d.path().join("d")).expect("建目录");
+        let e = crate::tools::registry::execute(
+            "fs_write",
+            &serde_json::json!({"path": "d", "content": "y"}),
+            &ctx,
+        )
+        .expect_err("目录目标应拒");
+        assert!(format!("{e}").contains("失败"), "{e}");
+        // symlink 条目标签 + 空目录诚实面。
+        std::os::unix::fs::symlink("afile", d.path().join("lnk")).expect("symlink");
+        let out =
+            crate::tools::registry::execute("fs_list", &serde_json::json!({"path": "."}), &ctx)
+                .expect("list");
+        assert!(out.contains("link"), "symlink 标签：{out}");
+        let (empty, sb2) = fixture();
+        let ctx2 = crate::tools::registry::ToolContext::new(&sb2, &gate, &cfg, &crate::tools::net_tools::NET_OFF);
+        let _ = empty;
+        let out =
+            crate::tools::registry::execute("fs_list", &serde_json::json!({"path": "."}), &ctx2)
+                .expect("空目录 list");
+        assert!(out.contains("空目录"), "{out}");
+    }
+
     /// TC-AC5-1（fs 组）：write → read → list 基本回路。
     #[test]
     fn tc_ac5_1_write_read_list_roundtrip() {
