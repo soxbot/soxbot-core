@@ -132,6 +132,174 @@ fn logout_from(
     }
 }
 
+// ── #111-D1 接线收尾：斜杠命令助手（纯逻辑拆出·dispatch 臂薄壳）──
+
+/// `/status` 快照：会话/消息/模型/角色/技能面（读失败诚实标注，不吞）。
+fn status_snapshot(
+    session: Option<&str>,
+    store: Option<&soxbot_core::session::SessionStore>,
+    info: &TuiInfo,
+    role: Option<&str>,
+    skill_count: usize,
+) -> String {
+    let mut out = String::from("── 状态 ──\n");
+    match (session, store) {
+        (Some(id), Some(s)) => {
+            out.push_str(&format!("会话：{}\n", &id[..8.min(id.len())]));
+            match s.load_messages(id) {
+                Ok(msgs) => out.push_str(&format!("消息：{} 条\n", msgs.len())),
+                Err(e) => out.push_str(&format!("消息：（读取失败：{e}）\n")),
+            }
+        }
+        (Some(id), None) => {
+            out.push_str(&format!("会话：{}（会话库不可用——计数缺）\n", &id[..8.min(id.len())]));
+        }
+        (None, _) => out.push_str("会话：（未开启——发一轮对话自动创建）\n"),
+    }
+    out.push_str(&format!("模型：{}\n", info.provider_model));
+    out.push_str(&format!("角色：{}\n", role.unwrap_or("（无）")));
+    out.push_str(&format!("技能：{skill_count} 个\n"));
+    out
+}
+
+/// `/resume`：无参 ⇒ 列最近 5（updated_at 序）；有参 ⇒ id 前缀匹配唯一才切换
+/// （真 `store.resume` 恢复；命中多/零都诚实回显不动会话）。
+fn resume_or_list(
+    store: &soxbot_core::session::SessionStore,
+    arg: &str,
+) -> (String, Option<String>) {
+    let sessions = match store.list() {
+        Ok(v) => v,
+        Err(e) => return (format!("✘ 会话列表读取失败：{e}\n"), None),
+    };
+    if arg.is_empty() {
+        let mut out = String::from("最近会话（/resume <id前缀> 恢复）：\n");
+        if sessions.is_empty() {
+            out.push_str("（无会话）\n");
+            return (out, None);
+        }
+        for m in sessions.iter().take(5) {
+            let title = if m.title.is_empty() { "（无标题）" } else { &m.title };
+            out.push_str(&format!(
+                "  {} {title}（{} 条）\n",
+                &m.id[..8.min(m.id.len())],
+                m.message_count
+            ));
+        }
+        return (out, None);
+    }
+    let hits: Vec<&soxbot_core::session::SessionMeta> =
+        sessions.iter().filter(|m| m.id.starts_with(arg)).collect();
+    match hits.len() {
+        1 => match store.resume(hits[0].id.as_str()) {
+            Ok(_) => (
+                format!(
+                    "已切换：{}（{} 条消息，后续对话在此续）\n",
+                    &hits[0].id[..8.min(hits[0].id.len())],
+                    hits[0].message_count
+                ),
+                Some(hits[0].id.clone()),
+            ),
+            Err(e) => (format!("✘ 恢复失败：{e}\n"), None),
+        },
+        0 => (format!("（无前缀匹配会话：{arg}）\n"), None),
+        n => (format!("（前缀 {arg} 命中 {n} 个——加长前缀）\n"), None),
+    }
+}
+
+/// `/compact`（诚实口径）：压缩（LLM 摘要）未实现——给出现状 + 等效替代（/fork n）。
+fn compact_report(store: &soxbot_core::session::SessionStore, id: &str) -> String {
+    match store.load_messages(id) {
+        Ok(msgs) => format!(
+            "会话 {}：{} 条消息（{} 字符）。\n压缩（LLM 摘要）未实现——等效裁剪：/fork n（保留前 n 条开新会话，当前会话不动）。\n",
+            &id[..8.min(id.len())],
+            msgs.len(),
+            msgs.iter().map(|m| m.content.len()).sum::<usize>()
+        ),
+        Err(e) => format!("✘ 消息读取失败：{e}\n"),
+    }
+}
+
+/// 末条助手回复（`/copy` 数据侧；纯函数）。
+fn last_assistant(
+    msgs: &[soxbot_core::provider::client::ChatMessage],
+) -> Option<&soxbot_core::provider::client::ChatMessage> {
+    msgs.iter()
+        .rfind(|m| m.role == soxbot_core::session::model::Role::Assistant)
+}
+
+/// `/copy` 执行侧：pbcopy 零依赖 shell-out（非 macOS/无二进制 ⇒ fail-loud）。
+fn copy_via_pbcopy(text: &str) -> Result<usize, String> {
+    use std::io::Write as _;
+    let n = text.len();
+    let mut child = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("pbcopy 启动失败（非 macOS？）：{e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| "pbcopy stdin 不可用".to_string())?
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("写入剪贴板失败：{e}"))?;
+    let st = child.wait().map_err(|e| format!("pbcopy 等待失败：{e}"))?;
+    if st.success() {
+        Ok(n)
+    } else {
+        Err(format!("pbcopy 退出码非零：{st}"))
+    }
+}
+
+/// `/model` `/thinking` 设置侧：config_ops::set（schema+值域复验·原子写）——
+/// 当前进程内 Arc<Config> 不回读，语义=下次启动生效（回显明示）。
+fn config_set_key(paths: &RuntimePaths, key: &str, value: &str) -> String {
+    match soxbot_runtime::config_ops::set(paths, key, value) {
+        Ok(msg) => format!("✔ {msg}\n（下次启动生效）\n"),
+        Err(e) => format!("✘ {e}\n"),
+    }
+}
+
+/// `/settings` 摘要：配置路径 + 关键键值 + 修改入口提示。
+fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
+    format!(
+        "── 设置 ──\n配置文件：{}\nprovider：{}\nmodel：{}\nthinking：{}\nuseKeychain：{}\nnet.enabled：{}\n修改：sox config set <key> <value>（schema 复验·原子写）\n",
+        config_path.display(),
+        config.default_provider,
+        config.default_model,
+        config.default_thinking_level,
+        config.use_keychain,
+        config.net.enabled,
+    )
+}
+
+/// `/logs`：log_dir 文件清单（名+字节；缺失/空诚实）。
+fn logs_summary(paths: &RuntimePaths) -> String {
+    let dir = paths.log_dir();
+    match std::fs::read_dir(&dir) {
+        Ok(entries) => {
+            let mut files: Vec<_> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| {
+                    let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    (e.file_name().to_string_lossy().into_owned(), size)
+                })
+                .collect();
+            files.sort();
+            if files.is_empty() {
+                return format!("（日志目录为空：{}）\n", dir.display());
+            }
+            let mut out = format!("日志（{}）：\n", dir.display());
+            for (name, size) in files {
+                out.push_str(&format!("  {name}（{size} 字节）\n"));
+            }
+            out
+        }
+        Err(_) => format!("（日志目录不存在：{}——未产生运行日志）\n", dir.display()),
+    }
+}
+
 /// 技能根装配（#107-T5 S4：旗治理构造）——`--no-skills` 全空（发现禁用）；
 /// 否则 from_layout（用户级+工作区级）+ `--skill` 附加根（可重复，追加扫描）。
 pub fn build_skill_roots(
@@ -159,6 +327,8 @@ pub fn run_tui(
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     ask_rx: &std::sync::mpsc::Receiver<String>,
     ans_tx: &std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
+    // MCP 池（#111-D1：/view-prompt 与 runner 同源工具面；None=未桥接）。
+    mcp: Option<&std::sync::Arc<soxbot_core::mcp::McpPool>>,
     // 技能根（#107-T5：旗治理构造；discover 与 /reload 同源）。
     skill_roots: soxbot_core::prompt::SkillRoots,
 ) -> TuiExit {
@@ -651,8 +821,119 @@ pub fn run_tui(
                                     None => sb.push("（无运行中任务）\n"),
                                 }
                             }
-                            other => {
-                                sb.push(&format!("（/{other:?} 本批接线中；/quit 退出）\n"));
+                            SA::Quit | SA::Reload => {
+                                // 外层已拆 Quit（退出）/Reload（热重载）——防御兜底（fail-loud 不静默）。
+                                sb.push(&format!("（/{other:?} 应由外层处理——防御臂）\n"));
+                            }
+                            SA::New => match &store {
+                                Some(st) => match st.create_session("新会话") {
+                                    Ok(meta) => {
+                                        *session_cell.lock().expect("会话 cell") = Some(meta.id.clone());
+                                        sb.push(&format!(
+                                            "新会话 {}（后续对话在此续）\n",
+                                            &meta.id[..8.min(meta.id.len())]
+                                        ));
+                                    }
+                                    Err(e) => sb.push(&format!("✘ 创建失败：{e}\n")),
+                                },
+                                None => sb.push("（会话库不可用）\n"),
+                            },
+                            SA::Resume => match &store {
+                                Some(st) => {
+                                    let (echo, newid) = resume_or_list(st, &args);
+                                    sb.push(&echo);
+                                    if let Some(id) = newid {
+                                        *session_cell.lock().expect("会话 cell") = Some(id);
+                                    }
+                                }
+                                None => sb.push("（会话库不可用）\n"),
+                            },
+                            SA::Status => {
+                                let role = role_cell.lock().expect("角色 cell").clone();
+                                sb.push(&status_snapshot(
+                                    session_cell.lock().expect("会话 cell").as_deref(),
+                                    store.as_ref(),
+                                    &info,
+                                    role.as_deref(),
+                                    skill_count,
+                                ));
+                            }
+                            SA::Model => {
+                                if args.trim().is_empty() {
+                                    sb.push(&format!(
+                                        "model：{}（provider：{}；修改：/model <名称>）\n",
+                                        config.default_model, config.default_provider
+                                    ));
+                                } else {
+                                    sb.push(&config_set_key(&paths, "defaultModel", args.trim()));
+                                }
+                            }
+                            SA::Thinking => {
+                                if args.trim().is_empty() {
+                                    sb.push(&format!(
+                                        "thinking：{}（修改：/thinking <级别>）\n",
+                                        config.default_thinking_level
+                                    ));
+                                } else {
+                                    sb.push(&config_set_key(
+                                        &paths,
+                                        "defaultThinkingLevel",
+                                        args.trim(),
+                                    ));
+                                }
+                            }
+                            SA::Settings => sb.push(&settings_summary(
+                                &config,
+                                &soxbot_runtime::config_ops::config_path(&paths),
+                            )),
+                            SA::Compact => {
+                                match (session_cell.lock().expect("会话 cell").clone(), &store) {
+                                    (Some(id), Some(st)) => sb.push(&compact_report(st, &id)),
+                                    (None, _) => sb.push("（无活动会话）\n"),
+                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                }
+                            }
+                            SA::Copy => {
+                                match (session_cell.lock().expect("会话 cell").clone(), &store) {
+                                    (Some(id), Some(st)) => match st.load_messages(&id) {
+                                        Ok(msgs) => match last_assistant(&msgs) {
+                                            Some(msg) => match copy_via_pbcopy(&msg.content) {
+                                                Ok(n) => sb.push(&format!(
+                                                    "✔ 已复制末条回复（{n} 字符）\n"
+                                                )),
+                                                Err(e) => sb.push(&format!("✘ {e}\n")),
+                                            },
+                                            None => sb.push("（会话中无助手回复可复制）\n"),
+                                        },
+                                        Err(e) => sb.push(&format!("✘ 消息读取失败：{e}\n")),
+                                    },
+                                    (None, _) => sb.push("（无活动会话）\n"),
+                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                }
+                            }
+                            SA::Logs => sb.push(&logs_summary(&paths)),
+                            SA::ViewPrompt => {
+                                // 与 runner 同源：角色即时装载（fail-loud 回显）+ 同一 MCP 池。
+                                let result = (|| -> Result<String, String> {
+                                    let role_prompt = match role_cell.lock().expect("角色 cell").clone()
+                                    {
+                                        Some(name) => {
+                                            Some(soxbot_core::prompt::load_role(paths.root(), &name)?)
+                                        }
+                                        None => None,
+                                    };
+                                    soxbot_runtime::run::system_prompt_view(
+                                        &paths,
+                                        &workspace,
+                                        role_prompt.as_deref(),
+                                        &skill_roots,
+                                        mcp,
+                                    )
+                                })();
+                                sb.push(&match result {
+                                    Ok(v) => format!("{v}\n"),
+                                    Err(e) => format!("✘ {e}\n"),
+                                });
                             }
                         }
                     }
@@ -1002,6 +1283,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1055,6 +1337,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1106,6 +1389,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1148,6 +1432,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1201,6 +1486,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1261,6 +1547,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1273,7 +1560,7 @@ mod tests {
         assert!(backend.frames_contain("已导入 → 会话"), "import Ok 切换");
     }
 
-    /// M1a 未接线命令回显（T5 顺带覆盖 other 臂）。
+    /// #111-D1：/new 接线后真建会话（原 M1a fallback 臂随全接线退役）。
     #[test]
     fn unknown_slash_command_echoes_hint() {
         let mut backend = MockBackend::new(
@@ -1310,10 +1597,12 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
-        assert!(backend.frames_contain("本批接线中"), "未接线命令应回显提示");
+        // #111-D1：/new 已接线——真建会话（store 落盘 + 回显新 id）。
+        assert!(backend.frames_contain("新会话"), "/new 应真建会话并回显");
     }
 
     /// TC-A2/T3：ask 桥全链（⚠ 显示 → approval 态 → 'a' 本会话允许）。
@@ -1376,6 +1665,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1445,6 +1735,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1509,6 +1800,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1566,6 +1858,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1657,6 +1950,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1728,6 +2022,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1788,6 +2083,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1863,6 +2159,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -1952,6 +2249,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -2022,6 +2320,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -2104,6 +2403,7 @@ mod tests {
             Some(hook),
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -2151,6 +2451,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -2207,6 +2508,7 @@ mod tests {
             None,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -2263,6 +2565,7 @@ mod tests {
             on_ask,
             &ask_rx,
             &ans_tx,
+            None,
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
@@ -2333,5 +2636,135 @@ mod tests {
         assert!(logout_from(&kc, "acct").contains("无 keychain 条目"));
         // logout 侧 F4 拒。
         assert!(logout_from(&kc, "bad account").contains("F4"));
+    }
+
+    /// #111-D1 status_snapshot：无会话分支 + 有会话计数（真 store）。
+    #[test]
+    fn t_d_status_snapshot() {
+        let info = TuiInfo { cwd: "/w".into(), provider_model: "jingyuan/glm-5.3".into(), skill_count: 3 };
+        // 无会话。
+        let none = status_snapshot(None, None, &info, None, 3);
+        assert!(none.contains("会话：（未开启"), "{none}");
+        assert!(none.contains("模型：jingyuan/glm-5.3"), "{none}");
+        assert!(none.contains("角色：（无）"), "{none}");
+        assert!(none.contains("技能：3 个"), "{none}");
+        // 有会话（真 store：建会话 + 追问/答）。
+        let d = tempfile::tempdir().expect("tmp");
+        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
+        let meta = st.create_session("快照").expect("create");
+        st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问").expect("u");
+        st.append_message(&meta.id, soxbot_core::session::model::Role::Assistant, "答").expect("a");
+        let with = status_snapshot(Some(&meta.id), Some(&st), &info, Some("architect"), 3);
+        assert!(with.contains("消息：2 条"), "{with}");
+        assert!(with.contains("角色：architect"), "{with}");
+        // 库不可用分支。
+        let nobase = status_snapshot(Some(&meta.id), None, &info, None, 3);
+        assert!(nobase.contains("会话库不可用"), "{nobase}");
+    }
+
+    /// #111-D1 resume_or_list：无参列表 / 唯一前缀切换 / 零匹配。
+    #[test]
+    fn t_d_resume_or_list() {
+        let d = tempfile::tempdir().expect("tmp");
+        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
+        let m1 = st.create_session("甲").expect("create");
+        st.append_message(&m1.id, soxbot_core::session::model::Role::User, "hi").expect("u");
+        // 无参 → 列表头 + id 前缀在列。
+        let (list, none) = resume_or_list(&st, "");
+        assert!(list.contains("最近会话"), "{list}");
+        assert!(list.contains(&m1.id[..8]), "{list}");
+        assert!(none.is_none());
+        // 唯一前缀 → 切换（返回新 id）。
+        let (echo, switched) = resume_or_list(&st, &m1.id[..8]);
+        assert!(echo.contains("已切换"), "{echo}");
+        assert_eq!(switched.as_deref(), Some(m1.id.as_str()));
+        // 零匹配 → 诚实。
+        let (miss, none2) = resume_or_list(&st, "ffffffff");
+        assert!(miss.contains("无前缀匹配"), "{miss}");
+        assert!(none2.is_none());
+        // 前缀 1 字符命中可能多个——只断言不 panic 且文案二选一。
+        let (amb, none3) = resume_or_list(&st, "0");
+        assert!(amb.contains("已切换") || amb.contains("命中") || amb.contains("无前缀"), "{amb}");
+        assert!(none3.is_none() || amb.contains("已切换"));
+    }
+
+    /// #111-D1 compact_report：诚实口径（现状计数 + /fork 等效替代）。
+    #[test]
+    fn t_d_compact_report() {
+        let d = tempfile::tempdir().expect("tmp");
+        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
+        let meta = st.create_session("压").expect("create");
+        st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问题").expect("u");
+        let r = compact_report(&st, &meta.id);
+        assert!(r.contains("1 条消息"), "{r}");
+        assert!(r.contains("/fork"), "{r}");
+        assert!(r.contains("未实现"), "{r}");
+    }
+
+    /// #111-D1 last_assistant：取末条助手；无助手 → None。
+    #[test]
+    fn t_d_last_assistant() {
+        use soxbot_core::provider::client::ChatMessage;
+        use soxbot_core::session::model::Role;
+        let msgs = vec![
+            ChatMessage::new(Role::User, "q1"),
+            ChatMessage::new(Role::Assistant, "a1"),
+            ChatMessage::new(Role::User, "q2"),
+            ChatMessage::new(Role::Assistant, "a2"),
+        ];
+        assert_eq!(last_assistant(&msgs).map(|m| m.content.as_str()), Some("a2"));
+        let only_user = vec![ChatMessage::new(Role::User, "q")];
+        assert!(last_assistant(&only_user).is_none());
+        assert!(last_assistant(&[]).is_none());
+    }
+
+    /// #111-D1 config_set_key + settings_summary：真临时根（写配置→set→读回）。
+    #[test]
+    fn t_d_config_set_and_settings() {
+        use soxbot_runtime::config_ops;
+        let d = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(d.path().to_path_buf());
+        // 先落合法 config.json（缺文件 ⇒ set 前置失败路径一并不测——cli 侧已有）。
+        let cfg_json = format!(
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}},"net":{{"enabled":false}}}}"#,
+            d.path().join("sessions").display(),
+            d.path().join("logs").display()
+        );
+        std::fs::create_dir_all(d.path()).expect("root");
+        std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
+        let c = Config::from_json_validated(&cfg_json).expect("cfg");
+        // set 合法键。
+        let ok = config_set_key(&paths, "defaultModel", "glm-4.7");
+        assert!(ok.contains("✔"), "{ok}");
+        assert!(ok.contains("下次启动生效"), "{ok}");
+        let got = config_ops::get(&paths, "defaultModel").expect("get");
+        assert!(got.contains("glm-4.7"), "{got}");
+        // set 非法值 → ✘。
+        let bad = config_set_key(&paths, "defaultModel", "   ");
+        assert!(bad.starts_with("✘"), "{bad}");
+        // 摘要。
+        let summ = settings_summary(&c, &config_ops::config_path(&paths));
+        assert!(summ.contains("配置文件"), "{summ}");
+        assert!(summ.contains("sox config set"), "{summ}");
+    }
+
+    /// #111-D1 logs_summary：有文件（名+字节）/ 空目录 / 目录缺失 三态。
+    #[test]
+    fn t_d_logs_summary() {
+        let d = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(d.path().to_path_buf());
+        // 目录缺失。
+        let missing = logs_summary(&paths);
+        assert!(missing.contains("不存在"), "{missing}");
+        // 空目录。
+        std::fs::create_dir_all(paths.log_dir()).expect("mkdir");
+        assert!(logs_summary(&paths).contains("为空"));
+        // 有文件（排序确定）。
+        std::fs::write(paths.log_dir().join("b.log"), "12345").expect("w");
+        std::fs::write(paths.log_dir().join("a.log"), "12").expect("w");
+        let out = logs_summary(&paths);
+        assert!(out.contains("a.log（2 字节）"), "{out}");
+        assert!(out.contains("b.log（5 字节）"), "{out}");
+        assert!(out.find("a.log").expect("a") < out.find("b.log").expect("b"), "应字典序");
     }
 }

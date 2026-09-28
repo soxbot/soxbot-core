@@ -497,7 +497,14 @@ pub fn system_prompt_view(
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(&tool_defs),
     };
-    let cfg = system_assembly_config(&caps, role_prompt, &lib, workspace, paths.root(), &tool_defs);
+    let cfg = system_assembly_config(
+        &caps,
+        role_prompt,
+        &lib,
+        workspace,
+        paths.root(),
+        &tool_defs,
+    );
     let mut out = soxbot_core::prompt::assemble(&cfg).view();
     for w in &warnings {
         out.push_str(&format!("注记：MCP：{w}\n"));
@@ -703,7 +710,8 @@ pub fn run_once_with_selected(
     let skill_lib = SkillLibrary::discover(skills);
     let tool_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().cloned().collect();
-    let prefix = assemble_system_prompt(role_prompt, &skill_lib, workspace, soxbot_home, &tool_defs);
+    let prefix =
+        assemble_system_prompt(role_prompt, &skill_lib, workspace, soxbot_home, &tool_defs);
     let mut loop_ = AgentLoop::new(
         &prefix,
         sel,
@@ -1100,7 +1108,11 @@ mod tests {
             done: 2,
             total: 2,
         });
-        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "零丢弃");
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
     }
 
     /// #108-T8：journal sink 终态三子臂 + 透传 skip 臂（TextDelta/ReasoningDelta/Usage 不落盘）。
@@ -1113,19 +1125,24 @@ mod tests {
         let dropped = std::sync::Arc::new(AtomicUsize::new(0));
         let mut sink =
             make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
-        sink(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+        sink(&RunEvent::Finished(
+            soxbot_core::agent::RunOutcome::Succeeded,
+        ));
         sink(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Failed(
             "炸".into(),
         )));
-        sink(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled));
+        sink(&RunEvent::Finished(
+            soxbot_core::agent::RunOutcome::Cancelled,
+        ));
         // skip 臂：不落盘、不计数。
         sink(&RunEvent::TextDelta("δ".into()));
         sink(&RunEvent::ReasoningDelta("思".into()));
-        sink(&RunEvent::Usage {
-            used: 1,
-            limit: 9,
-        });
-        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "零丢弃");
+        sink(&RunEvent::Usage { used: 1, limit: 9 });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
     }
 
     /// #99-T2：run_once_with_selected 失败路径——沙箱不可用 ⇒ 失败契约（不失约）。
@@ -2250,7 +2267,9 @@ data: [DONE]\n\n";
         assert!(ps.contains("== [4/6] skills =="), "技能段头应在");
         assert!(ps.contains("发布说明怎么写"), "技能内容应在");
         // 层 5 上下文段恒在（空发现=空内容+段头）。
-        assert!(ps.contains("== [5/6] project context files =="), "上下文段头应在");
+        assert!(
+            ps.contains("== [5/6] project context files =="),
+            "上下文段头应在"
+        );
     }
 }
-

@@ -656,6 +656,7 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
         on_ask,
         &ask_rx,
         &ans_tx,
+        mcp_pool.as_ref(),
         skill_roots,
     );
     if let soxbot_cli::tui_session::TuiExit::Error(e) = exit {

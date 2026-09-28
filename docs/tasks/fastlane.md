@@ -100,3 +100,4 @@
 | 2026-09-28 | S7-F4 真清偿（本笔）：fastlane 字面 \n 单行还原 + 三笔整改提交补账 + mcp fixture 空行 skip 臂/带 schema 透传臂真落盘——核验后放行 | ledger✓ |
 | 2026-09-28 | #108 收口：S6 A− 90/100 → S7 有条件通过（4 major）→ 全清偿（MCP 超时/rpc 单帧/Error 帧/记账两轮）→ S7-r2 聚焦复审放行——gate all 10/0·coverage 95.03%·评审报告持久化验收档 | close✓ |
 | 2026-09-28 | #111-D-W1 六段整合：core AssemblyConfig+role_override(--role//role 进层3·source=role:override) + runtime compose_system_prompt(过渡形)→assemble_system_prompt(assemble 单一真源·tool_groups_of 组元数据·soxbot_home 入参) + system_prompt_view(/view-prompt 数据侧公开) + t5 测试重写(六段断言)——runtime 146/0 core 288/0 clippy0 | gate:compile,clippy,unit✓ |
+| 2026-09-28 | #111-D-W2 十命令接线：/new(真建会话)/resume(列表+前缀唯一切换)/status(快照)/model/thinking(config_ops set·下次启动生效明示)/settings(路径+键值)/copy(pbcopy fail-loud)/logs(三态)/compact(诚实口径:/fork 等效)/view-prompt(system_prompt_view 同源·mcp 入参入 run_tui) + 助手 8 fn + 测试 7 桩(含 fallback 臂退役/防御兜底臂)——cli 57/0 clippy0 | gate:unit,clippy✓ |
