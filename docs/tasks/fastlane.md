@@ -110,3 +110,4 @@
 | 2026-09-28 | #2-W0 前置：rpc_mode_e2e.rs 编辑器格式化（纯格式·语义零变化·本轮手动复跑 2/0 ✓） | gate:unit✓ |
 | 2026-09-28 | #2-W0 T0 落地：issue-guide §1 判定树+类型表纳入 spike（七条额外要求：feature 级评审/五项必填/采数前登记/禁自判/豁免须批/终态纪律/spikes 目录）+ §7 标签 + §8 模板表 + 新增 .github/ISSUE_TEMPLATE/spike.md（五项必填骨架）+ docs/tasks/issue-2.md 台账建档（波次表 T0–T10 + 业主待确认 3 项） | gate:standard,ci-check,unit,coverage（本笔后跑） |
 | 2026-09-29 | #2-W1a T1 场景固化+素材生成+核对（种子 20260929 落盘·S2 固定序列含向后×2/跨轨全覆盖·S3 25步@200ms；ffmpeg9 无 drawtext→Pillow 帧号烧录管线；实验定案 colr 原子不映射 primaries/transfer→x264 VUI 三标；3×10s 1080p60 all-intra·PCM 脉冲 k×800±1·SHA-256 台账；核对清单 24/24 全过） | gate:locale-robust✓ |
+| 2026-09-29 | #2-W1b T2 harness+自校验（measure.sh warmup 丢弃+快照逐样本落盘·metrics.py M1/M3/validate 双向一致·sample_cpu.py M4 pgid 树聚合+cputime 单调包络·mock_player.py 契约参考实现·README 契约与口径登记；负核数根因=sh 包裹层瞬态成员→exec+包络双修；自校验 17/17 含故意破坏→FAIL 捕获） | gate:locale-robust✓ |
