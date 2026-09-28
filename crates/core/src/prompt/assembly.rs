@@ -81,6 +81,8 @@ pub struct AssemblyConfig<'a> {
     /// 层 4 技能（发现驱动；Issue #99 决策 A-3，`/reload` 后以 [`SkillLibrary::skills`]
     /// 重入本配置即完成段重建）。
     pub skills: &'a [Skill],
+    /// 层 3 角色覆盖（#111-D2：`--role`/`/role` 运行时注入；`None` ⇒ builtin ROLE 段）。
+    pub role_override: Option<&'a str>,
     /// 层 6 用户输入（易变；不计入前缀）。
     pub user_turn: Option<&'a str>,
     /// 上下文文件总长上限（字节；超限按优先级截断并提示）。
@@ -126,8 +128,17 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         },
         Segment {
             kind: SegmentKind::Role,
-            source: "builtin:role".into(),
-            content: format!("角色：{ROLE}（M1a 固定）"),
+            // #111-D2：role_override（--role//role 运行时注入）优先；None ⇒ M1a 固定段。
+            source: if config.role_override.is_some() {
+                "role:override"
+            } else {
+                "builtin:role"
+            }
+            .into(),
+            content: config
+                .role_override
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("角色：{ROLE}（M1a 固定）")),
         },
         Segment {
             kind: SegmentKind::Skills,
@@ -360,6 +371,7 @@ mod tests {
             skills: &[],
             user_turn: turn,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+            role_override: None,
         }
     }
 
@@ -442,6 +454,7 @@ mod tests {
             skills: &[],
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+            role_override: None,
         };
         let p = assemble(&cfg);
         let (u, o, i) = (
@@ -469,6 +482,7 @@ mod tests {
             skills: &[],
             user_turn: None,
             context_limit: 12, // 只装得下两个 6 字节文件
+            role_override: None,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -495,6 +509,7 @@ mod tests {
             skills: &[],
             user_turn: None,
             context_limit: 9, // 3 个汉字（9 字节）后截断
+            role_override: None,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -625,6 +640,7 @@ mod tests {
             skills: &skills,
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+            role_override: None,
         };
         let p = assemble(&cfg);
         assert!(
@@ -679,6 +695,7 @@ mod tests {
             skills: lib.skills(),
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+            role_override: None,
         };
         let p = assemble(&cfg);
         assert_eq!(

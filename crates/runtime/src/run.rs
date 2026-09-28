@@ -16,7 +16,7 @@ use crate::graph::RunGraph;
 use soxbot_core::agent::contract::format_contract;
 use soxbot_core::agent::{AgentLoop, RunOutcome};
 use soxbot_core::mcp::McpPool;
-use soxbot_core::prompt::{SkillLibrary, SkillRoots, base_prompt, skills_segment_content};
+use soxbot_core::prompt::{SkillLibrary, SkillRoots};
 use soxbot_core::provider::client::{AnthropicMessages, ChatTransport, OpenAiCompletions};
 use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
 use soxbot_core::tools::approval::ApprovalStack;
@@ -285,6 +285,7 @@ pub fn run_once(
         role_prompt,
         skills,
         mcp,
+        paths.root(),
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -384,6 +385,7 @@ pub fn run_once_in_session(
         role_prompt,
         skills,
         mcp,
+        paths.root(),
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -413,20 +415,94 @@ pub fn models_path(home_root: &Path) -> std::path::PathBuf {
 /// 注入入口（测试/mock；生产走 [`run_once`]）：调用方提供 SelectedModel 与
 /// transport，workspace 显式传入。
 #[allow(clippy::too_many_arguments)]
-/// 系统提示组装（#107-T5 过渡形；批C assemble 六段整合由此整体替换）：
-/// 基座 + 角色（#106-T6）+ 技能段（#99 层4；发现非空才追加——零技能零变化）。
-fn compose_system_prompt(role: Option<&str>, lib: &SkillLibrary) -> String {
-    let mut s = base_prompt().to_string();
-    if let Some(r) = role {
-        s.push_str("\n\n");
-        s.push_str(r);
+/// 工具组元数据（#111-D2）：按工具名派生组归属（bash/fs/search/net/mcp）——
+/// 仅进 [`AssembledPrompt`] available_tool_groups 元数据，不进前缀字节。
+fn tool_groups_of(defs: &[soxbot_core::prompt::ToolDef]) -> std::collections::BTreeSet<String> {
+    let mut groups = std::collections::BTreeSet::new();
+    for d in defs {
+        let n = d.name.as_str();
+        let grp = if n == "bash" {
+            "bash"
+        } else if n.starts_with("fs_") {
+            "fs"
+        } else if n.starts_with("search_") {
+            "search"
+        } else if n == "fetch" || n == "web" {
+            "net"
+        } else if n.starts_with("mcp_") {
+            "mcp"
+        } else {
+            continue;
+        };
+        groups.insert(grp.to_string());
     }
-    let sk = lib.skills();
-    if !sk.is_empty() {
-        s.push_str("\n\n");
-        s.push_str(&skills_segment_content(sk));
+    groups
+}
+
+/// 装配配置工厂（#111-D2 六段整合单一真源）：run 与 `/view-prompt` 共用，
+/// 展示即实发。caps 先于 cfg 返回（cfg 借用 caps）。
+fn system_assembly_config<'a>(
+    caps: &'a soxbot_core::prompt::Capabilities,
+    role: Option<&'a str>,
+    lib: &'a SkillLibrary,
+    workspace: &'a Path,
+    soxbot_home: &'a Path,
+    tool_defs: &'a [soxbot_core::prompt::ToolDef],
+) -> soxbot_core::prompt::AssemblyConfig<'a> {
+    soxbot_core::prompt::AssemblyConfig {
+        capabilities: caps,
+        tools: tool_defs,
+        project_root: workspace,
+        home: Some(soxbot_home),
+        skills: lib.skills(),
+        user_turn: None,
+        context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+        role_override: role,
     }
-    s
+}
+
+/// 系统提示组装（#111-D2 六段整合）：core::prompt::assemble 单一真源——
+/// 整体替换 #107-T5 过渡形（基座+角色+技能裸拼接）。同配置 ⇒ 同前缀
+/// 由 TC-AC3-2 判据背书；`--role`/`/role` 经 role_override 进层 3。
+fn assemble_system_prompt(
+    role: Option<&str>,
+    lib: &SkillLibrary,
+    workspace: &Path,
+    soxbot_home: &Path,
+    tool_defs: &[soxbot_core::prompt::ToolDef],
+) -> String {
+    let caps = soxbot_core::prompt::Capabilities {
+        tool_groups: tool_groups_of(tool_defs),
+    };
+    let cfg = system_assembly_config(&caps, role, lib, workspace, soxbot_home, tool_defs);
+    soxbot_core::prompt::assemble(&cfg).final_text
+}
+
+/// `/view-prompt` 数据侧（#111-D1）：与 run 同源的装配视图（段来源+元数据注记）——
+/// 六段整合后展示即实发。`user_turn=None`（进入回合前的视图）。
+///
+/// # Errors
+/// 预留：当前装配无失败路径，恒 `Ok`（签名与 run 家族对齐，便于调用方统一 `?`）。
+pub fn system_prompt_view(
+    paths: &RuntimePaths,
+    workspace: &Path,
+    role_prompt: Option<&str>,
+    skills: &SkillRoots,
+    mcp: Option<&std::sync::Arc<McpPool>>,
+) -> Result<String, String> {
+    let lib = SkillLibrary::discover(skills);
+    let (registry, warnings) = assemble_registry(mcp);
+    let tool_defs: Vec<soxbot_core::prompt::ToolDef> =
+        registry.defs().into_iter().cloned().collect();
+    let caps = soxbot_core::prompt::Capabilities {
+        tool_groups: tool_groups_of(&tool_defs),
+    };
+    let cfg = system_assembly_config(&caps, role_prompt, &lib, workspace, paths.root(), &tool_defs);
+    let mut out = soxbot_core::prompt::assemble(&cfg).view();
+    for w in &warnings {
+        out.push_str(&format!("注记：MCP：{w}\n"));
+    }
+    Ok(out)
 }
 
 /// #108-T4：RunEvent → v1 envelope 投影器（`--mode rpc`；daemon 同源——body 30..42 区间）。
@@ -598,6 +674,8 @@ pub fn run_once_with_selected(
     skills: &SkillRoots,
     // MCP 桥接池（#108-T3：None=未桥接）。
     mcp: Option<&std::sync::Arc<McpPool>>,
+    // 用户级根（#111-D2：层5 用户级 AGENTS.md 发现起点；= RuntimePaths::root()）。
+    soxbot_home: &Path,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
@@ -620,9 +698,12 @@ pub fn run_once_with_selected(
         }),
     };
     let bash_config = BashConfig::default();
-    // #106-T6 角色 + #107-T5 技能段：compose 过渡形（批C assemble 六段整合替换点）。
+    // #106-T6 角色 + #107-T5 技能段 + #111-D2 六段整合：assemble 单一真源
+    // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。
     let skill_lib = SkillLibrary::discover(skills);
-    let prefix = compose_system_prompt(role_prompt, &skill_lib); // 先绑定再借用（临时值生命周期）
+    let tool_defs: Vec<soxbot_core::prompt::ToolDef> =
+        registry.defs().into_iter().cloned().collect();
+    let prefix = assemble_system_prompt(role_prompt, &skill_lib, workspace, soxbot_home, &tool_defs);
     let mut loop_ = AgentLoop::new(
         &prefix,
         sel,
@@ -894,7 +975,8 @@ fn run_graph_impl(
             on_ask.clone(),
             None,                   // 图节点角色传播：移交登记（批 C）
             &SkillRoots::default(), // 图面无旗入口（S4 双口范围外；批C assemble 统一）
-            None, // 图面 MCP 同未接旗（#108-T3：None=未桥接；接入点批C assemble 统一）
+            None, // 图面 MCP 同未接旗（#108-T3：None=未桥接；接入点批D assemble 统一）
+            &std::env::temp_dir().join("soxbot-assemble-home"),
         );
         let ok = outcome.ok;
         results.insert(id.clone(), outcome.contract);
@@ -1071,6 +1153,7 @@ mod tests {
             None,
             &SkillRoots::default(),
             None,
+            &std::env::temp_dir().join("soxbot-assemble-home"),
         );
         assert!(!out.ok, "沙箱不可用应产出失败契约");
         assert!(
@@ -1489,6 +1572,7 @@ data: [DONE]\n\n";
             None,
             &SkillRoots::default(),
             None,
+            &std::env::temp_dir().join("soxbot-assemble-home"),
         );
         assert!(out.ok);
         assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
@@ -1523,6 +1607,7 @@ data: [DONE]\n\n";
             None,
             &SkillRoots::default(),
             None,
+            &std::env::temp_dir().join("soxbot-assemble-home"),
         );
         assert!(!out.ok);
         assert!(out.contract.contains("① 结论：Run 失败："), "{out:?}");
@@ -1568,6 +1653,7 @@ data: [DONE]\n\n";
             None,
             &SkillRoots::default(),
             None,
+            &std::env::temp_dir().join("soxbot-assemble-home"),
         );
         assert!(!out.ok);
         assert!(out.contract.contains("Run 已取消"), "{out:?}");
@@ -2129,20 +2215,27 @@ data: [DONE]\n\n";
         assert!(!fin.is_empty() && !err.is_empty());
     }
 
-    /// #107-T5 TC-D2-7：compose 过渡形——基座+角色+技能段（非空才追加）。
+    /// #111-D2 TC-D2-7（重写）：六段整合——assemble 单一真源。
     #[test]
-    fn t5_compose_system_prompt_segments() {
+    fn t5_assemble_system_prompt_segments() {
         use soxbot_core::prompt::{SkillLibrary, SkillRoots};
         let base = soxbot_core::prompt::base_prompt();
-        // 零技能零角色 = 纯基座（零变化基线）。
         let lib = SkillLibrary::discover(&SkillRoots::default());
-        assert_eq!(compose_system_prompt(None, &lib), base);
-        // 角色。
-        assert_eq!(
-            compose_system_prompt(Some("ROLE段"), &lib),
-            format!("{base}\n\nROLE段")
-        );
-        // 技能（fixture 附加根）。
+        let ws = tempfile::tempdir().expect("tmp");
+        let home = tempfile::tempdir().expect("tmp");
+        let defs = soxbot_core::tools::registry::tool_defs();
+        // 六段基线：基座 + 能力段（工具定义）+ 固定角色段 + 技能/上下文段头。
+        let p = assemble_system_prompt(None, &lib, ws.path(), home.path(), &defs);
+        assert!(p.contains(&base), "层1基座应在");
+        assert!(p.contains("== [2/6] host capabilities =="), "能力段头应在");
+        assert!(p.contains("### tool bash"), "工具定义应在");
+        assert!(p.contains("== [3/6] role =="), "角色段头应在");
+        assert!(p.contains("角色："), "固定角色内容应在");
+        // 角色覆盖（--role//role）。
+        let pr = assemble_system_prompt(Some("ROLE段"), &lib, ws.path(), home.path(), &defs);
+        assert!(pr.contains("ROLE段"), "覆盖角色应在");
+        assert!(!pr.contains("（M1a 固定）"), "覆盖后固定角色不应在");
+        // 技能段（fixture 附加根）。
         let d = tempfile::tempdir().expect("tmp");
         let dir = d.path().join("deploy");
         std::fs::create_dir_all(&dir).expect("dir");
@@ -2153,13 +2246,11 @@ data: [DONE]\n\n";
             extra: vec![d.path().to_path_buf()],
         };
         let lib = SkillLibrary::discover(&roots);
-        let with_skill = compose_system_prompt(None, &lib);
-        assert!(with_skill.starts_with(&base));
-        assert!(with_skill.contains("发布说明怎么写"), "技能段应追加");
-        // 角色+技能叠加序：基座→角色→技能。
-        let both = compose_system_prompt(Some("R"), &lib);
-        let rpos = both.find("R").expect("role");
-        let spos = both.find("发布说明怎么写").expect("skill");
-        assert!(rpos < spos, "角色段应先于技能段");
+        let ps = assemble_system_prompt(None, &lib, ws.path(), home.path(), &defs);
+        assert!(ps.contains("== [4/6] skills =="), "技能段头应在");
+        assert!(ps.contains("发布说明怎么写"), "技能内容应在");
+        // 层 5 上下文段恒在（空发现=空内容+段头）。
+        assert!(ps.contains("== [5/6] project context files =="), "上下文段头应在");
     }
 }
+
