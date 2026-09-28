@@ -795,6 +795,23 @@ mod tests {
         assert!(lines.iter().any(|l| l.starts_with("✘ 坏源")), "{lines:?}");
     }
 
+    /// #108-T8 波15：registry 名空段校验臂 + models_summary providers 缺失臂。
+    #[test]
+    fn t8_name_empty_seg_and_models_no_providers() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        // npm @ 形空 scope ⇒ parse_source 内 check_npm_name fail-fast（无需真 npm）。
+        let reg = r#"[{"name":"n","kind":"npm","source":"npm:@/name"}]"#;
+        std::fs::create_dir_all(registry_path(&paths).parent().expect("父目录")).expect("建目录");
+        std::fs::write(registry_path(&paths), reg).expect("写 registry");
+        let lines = update_skills(&paths, 1).expect("update 不炸");
+        assert!(lines.iter().any(|l| l.contains("存在空段")), "{lines:?}");
+        // providers 段缺失 ⇒ models_summary 诚实行（models.json 存在但无 providers 段）。
+        std::fs::write(paths.root().join("models.json"), r#"{"foo":1}"#).expect("写 models");
+        let out = models_summary(&paths).expect("summary 不炸");
+        assert!(out.contains("providers 段缺失"), "{out}");
+    }
+
     /// #108-T8 波14：update Git/npm 源失败臂（clone 失败/pack 失败 ⇒ ✘ 行带对端 stderr）。
     #[test]
     fn t8_update_git_and_npm_failure_lines() {

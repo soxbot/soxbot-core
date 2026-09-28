@@ -697,6 +697,17 @@ while IFS= read -r line; do
 done
 "#;
 
+    const NULL_SCHEMA_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ok","description":"无 schema 工具"},{"name":"ok","description":"重名工具"}]}}\n' "$id" ;;
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05"}}\n' "$id" ;;
+    *) : ;;
+  esac
+done
+"#;
+
     const NO_NAME_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -773,6 +784,26 @@ done
             matches!(err, McpError::Rpc(_, ref m) if m.contains("boom-detail")),
             "{err}"
         );
+    }
+
+    /// #108-T8 波15：tool_defs null-schema 默认 object 臂 + spawn_all 同名前缀冲突拒注册。
+    #[test]
+    fn t8_null_schema_and_prefix_conflict() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let s = sh_fixture(dir.path(), "null-schema.sh", NULL_SCHEMA_SERVER);
+        let mk = || McpServerSpec {
+            name: "ns".into(),
+            path: s.to_string_lossy().into_owned(),
+            args: vec![],
+        };
+        let (pool, warns) = McpPool::spawn_all(&[mk()]).expect("spawn");
+        assert!(
+            warns.iter().any(|w| w.contains("前缀冲突") && w.contains("mcp_ns_ok")),
+            "同 server 重名工具应拒注册：{warns:?}"
+        );
+        let defs = pool.tool_defs();
+        let d = defs.iter().find(|d| d.name == "mcp_ns_ok").expect("应有 mcp_ns_ok");
+        assert_eq!(d.parameters_schema, serde_json::json!({"type":"object"}), "null schema 默认 object");
     }
 
     /// #108-T8 波13：McpError Display 三变体 + tools/list 响应防御臂（缺 tools 数组/缺 name）。

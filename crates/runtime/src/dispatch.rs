@@ -211,6 +211,16 @@ impl EventBus {
 
 #[cfg(test)]
 mod tests {
+    /// #108-T8 波15：dead-sink retain 剔除（drop 接收端后 publish 清理）。
+    #[test]
+    fn t8_dead_sink_retained_out() {
+        let bus = EventBus::new();
+        let rx = bus.attach();
+        drop(rx);
+        let _ = bus.publish_body(event_warning("t8-retains").body.expect("有 body"));
+        assert_eq!(bus.client_count(), 0, "dead sink 应被剔除");
+    }
+
     /// #108-T8 波13：EventBus::default 与 policy 回读（默认 drop-oldest）。
     #[test]
     fn t8_default_and_policy_getters() {

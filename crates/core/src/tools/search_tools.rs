@@ -295,6 +295,56 @@ mod tests {
         assert_eq!(out.len(), RESULTS_LIMIT * 10, "恰在上限停");
     }
 
+    /// #108-T8 波15：grep 防御矩阵（空 pattern/单文件二进制 NotUtf8/目录二进制跳过/
+    /// 不可读跳过/200 截断）+ glob 尾星匹配 + walk 子目录递归。
+    #[test]
+    fn t8_grep_defense_and_glob_walk_arms() {
+        let d = tempfile::tempdir().expect("tmpdir");
+        let sb = PathSandbox::new(d.path()).expect("沙箱");
+        // 空 pattern ⇒ InvalidParams。
+        let e = grep(&sb, GrepParams { path: ".".into(), pattern: String::new(), case_insensitive: false })
+            .expect_err("空 pattern 拒");
+        assert!(format!("{e}").contains("pattern 不能为空"), "{e}");
+        // 单文件二进制 ⇒ NotUtf8；目录扫描二进制 ⇒ 跳过。
+        std::fs::write(d.path().join("bin.dat"), [0xFFu8, 0xFE, 0x00]).expect("写二进制");
+        std::fs::write(d.path().join("t.txt"), "hello world\n").expect("写文本");
+        let e = grep(&sb, GrepParams { path: "bin.dat".into(), pattern: "x".into(), case_insensitive: false })
+            .expect_err("二进制拒");
+        assert!(format!("{e}").contains("UTF-8"), "{e}");
+        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "hello".into(), case_insensitive: false })
+            .expect("目录扫描应成");
+        assert!(out.contains("t.txt"), "{out}");
+        assert!(!out.contains("bin.dat"), "二进制应跳过：{out}");
+        // 不可读文件 ⇒ fs::read Err continue。
+        let secret = d.path().join("secret.txt");
+        std::fs::write(&secret, "needle hidden\n").expect("写");
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        }
+        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "needle".into(), case_insensitive: false })
+            .expect("含不可读文件扫描应成");
+        assert!(!out.contains("secret"), "不可读应跳过：{out}");
+        // 200 截断：205 文件各含 needle。
+        for i in 0..205 {
+            std::fs::write(d.path().join(format!("f{i:03}.txt")), format!("needle {i}\n")).expect("写");
+        }
+        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "needle".into(), case_insensitive: false })
+            .expect("截断扫描应成");
+        assert!(out.contains("已截断") || out.matches("needle").count() >= 200, "{out}");
+        // glob 尾星：SKILL* 命中 SKILL.md（尾 * 空匹配臂）。
+        std::fs::write(d.path().join("SKILL.md"), "x\n").expect("写");
+        let out = glob(&sb, GlobParams { path: ".".into(), pattern: "SKILL*".into() }).expect("glob 应成");
+        assert!(out.contains("SKILL.md"), "{out}");
+        // walk 子目录递归。
+        std::fs::create_dir_all(d.path().join("nested")).expect("建子目录");
+        std::fs::write(d.path().join("nested/a.txt"), "deep needle\n").expect("写");
+        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "deep".into(), case_insensitive: false })
+            .expect("递归应成");
+        assert!(out.contains("nested"), "{out}");
+    }
+
     /// #108-T8 波12：find/glob 截断旗（200 上限）+ 无匹配诚实面。
     #[test]
     fn t8_find_glob_truncate_and_empty() {
