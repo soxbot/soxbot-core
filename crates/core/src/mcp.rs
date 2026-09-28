@@ -64,7 +64,24 @@ pub trait McpTransport {
 }
 
 /// MCP IO 超时——TC-D3-2 fail-closed 错误面：挂死 server ⇒ 超时 Err，绝不永久阻塞调用方。
-const MCP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// MCP 读超时（#111-D2 可配置）：默认 10s；`SOXBOT_MCP_IO_TIMEOUT_MS` 覆盖
+/// （≤0/解析失败 ⇒ 回落默认——容错不 panic）。进程级一次解析。
+static MCP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn mcp_io_timeout() -> std::time::Duration {
+    parse_timeout_ms(std::env::var("SOXBOT_MCP_IO_TIMEOUT_MS").ok().as_deref())
+}
+
+/// 超时解析纯函数（`None`=未设 ⇒ 默认 10s；≤0/非数 ⇒ 回落默认——容错不 panic）。
+fn parse_timeout_ms(v: Option<&str>) -> std::time::Duration {
+    match v.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => match t.parse::<u64>() {
+            Ok(ms) if ms > 0 => std::time::Duration::from_millis(ms),
+            _ => MCP_IO_TIMEOUT,
+        },
+        None => MCP_IO_TIMEOUT,
+    }
+}
 
 /// 子进程 stdio 传输（stdin 写 / stdout 行读——读侧独立线程 + 超时通道，S7-F1）。
 pub struct ChildTransport {
@@ -121,12 +138,12 @@ impl McpTransport for ChildTransport {
     }
 
     fn read_line(&mut self) -> Result<String, McpError> {
-        match self.lines.recv_timeout(MCP_IO_TIMEOUT) {
+        match self.lines.recv_timeout(mcp_io_timeout()) {
             Ok(Ok(line)) => Ok(line),
             Ok(Err(e)) => Err(McpError::Io(format!("读取失败：{e}"))),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(McpError::Io(format!(
-                "MCP 读超时（{}s 无响应——fail-closed）",
-                MCP_IO_TIMEOUT.as_secs()
+                "MCP 读超时（{:?} 无响应——fail-closed）",
+                mcp_io_timeout()
             ))),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 Err(McpError::Io("对端关闭（EOF）".into()))
@@ -374,6 +391,8 @@ struct McpEntry {
 /// 防御性拒注册）+ 池内前缀重复 ⇒ **跳该项+警告，其余照常**。
 pub struct McpPool {
     conns: Vec<Arc<Mutex<McpServerConn>>>,
+    /// server name → 连接柄（#111-D2：call 路由 O(1)；conns 保留供 shutdown 全员 reap）。
+    conn_by_server: std::collections::HashMap<String, Arc<Mutex<McpServerConn>>>,
     entries: BTreeMap<String, McpEntry>,
 }
 
@@ -416,7 +435,16 @@ impl McpPool {
             }
             conns.push(conn);
         }
-        Ok((Self { conns, entries }, warnings))
+        let conn_by_server: std::collections::HashMap<String, Arc<Mutex<McpServerConn>>> = conns
+            .iter()
+            .map(|c| {
+                (
+                    c.lock().map(|g| g.name.clone()).unwrap_or_default(),
+                    Arc::clone(c),
+                )
+            })
+            .collect();
+        Ok((Self { conns, conn_by_server, entries }, warnings))
     }
 
     /// 注册面：native 桥接用 ToolDef（description 前缀 `[mcp:<server>]`；schema 缺省 ⇒ 通用对象）。
@@ -452,9 +480,8 @@ impl McpPool {
             .get(prefixed)
             .ok_or_else(|| McpError::Protocol(format!("未注册 MCP 工具：{prefixed}")))?;
         let guard = self
-            .conns
-            .iter()
-            .find(|c| c.lock().map(|g| g.name == entry.server).unwrap_or(false))
+            .conn_by_server
+            .get(&entry.server)
             .ok_or_else(|| McpError::Io(format!("server 连接缺失：{}", entry.server)))?;
         let g = guard
             .lock()
@@ -483,6 +510,9 @@ impl McpPool {
 
 /// MCP result → 工具回显文本：`content[].type=="text"` 串接；非 text 项计数注记（诚实不吞）。
 #[must_use]
+/// 单结果文本抽取上限（#111-D2：防错配 server 超长行；超出截断+注记）。
+const EXTRACT_TEXT_LIMIT: usize = 256 * 1024;
+
 pub fn extract_text(result: &Value) -> String {
     let mut out = String::new();
     let mut other = 0usize;
@@ -499,6 +529,16 @@ pub fn extract_text(result: &Value) -> String {
                 other += 1;
             }
         }
+    }
+    if out.len() > EXTRACT_TEXT_LIMIT {
+        let mut cut = EXTRACT_TEXT_LIMIT;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str(&format!(
+            "\n[文本超上限 {EXTRACT_TEXT_LIMIT} 字节——截断（防错配 server 超长行）]"
+        ));
     }
     if other > 0 {
         out.push_str(&format!("\n[另有 {other} 项非文本内容——本面只回显 text]"));
@@ -958,5 +998,34 @@ done
             panic!("秒退 server 连接应诚实失败");
         };
         assert!(!err.to_string().is_empty(), "{err}");
+    }
+    /// #111-D2：SOXBOT_MCP_IO_TIMEOUT_MS 解析矩阵（纯函数——不污染进程 env）。
+    #[test]
+    fn t_d_parse_timeout_ms() {
+        use std::time::Duration;
+        // 未设 ⇒ 默认 10s。
+        assert_eq!(parse_timeout_ms(None), Duration::from_secs(10));
+        assert_eq!(parse_timeout_ms(Some("")), Duration::from_secs(10));
+        // 合法覆盖。
+        assert_eq!(parse_timeout_ms(Some("2500")), Duration::from_millis(2500));
+        assert_eq!(parse_timeout_ms(Some(" 3000 ")), Duration::from_millis(3000));
+        // 非数/≤0 ⇒ 回落默认（容错不 panic）。
+        assert_eq!(parse_timeout_ms(Some("abc")), Duration::from_secs(10));
+        assert_eq!(parse_timeout_ms(Some("0")), Duration::from_secs(10));
+        assert_eq!(parse_timeout_ms(Some("-5")), Duration::from_secs(10));
+    }
+
+    /// #111-D2：extract_text 超上限截断（256KiB 防错配 server 超长行）。
+    #[test]
+    fn t_d_extract_text_truncation() {
+        let big = "x".repeat(300 * 1024);
+        let result = serde_json::json!({"content": [{"type": "text", "text": big}]});
+        let out = extract_text(&result);
+        assert!(out.len() < 300 * 1024 + 256, "应截断：{}", out.len());
+        assert!(out.contains("文本超上限"), "应有截断注记");
+        // 正常量级不受影响（含 256KiB 以下全保留）。
+        let ok = serde_json::json!({"content": [{"type": "text", "text": "y".repeat(250*1024)}]});
+        let out2 = extract_text(&ok);
+        assert!(out2.contains("y") && !out2.contains("超上限"), "限内不截断");
     }
 }
