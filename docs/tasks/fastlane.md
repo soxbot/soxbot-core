@@ -83,3 +83,7 @@
 | 2026-09-25 | T8 波13（`f3eafaa`）：散臂四件（config_ops load fail+set 深路·client anthropic_role/openai 臂·dispatch default/policy·mcp Display/list 防御臂）——runtime 140/0 core 276/0 clippy0·coverage 94.58→**94.72**（单波最大增幅+0.14）·lock 抖动 3/6 复发→强化隔离提案·余 0.28pt≈50 净行 | unit✓ |
 | 2026-09-25 | T8 波14（`45dfb94`）：installer 失败臂双测（update Git/npm 源失败⇒✘ 行带 stderr·假 npm 坏 tgz⇒tar 解包失败）——runtime 142/0 clippy0·coverage 94.72→**94.86**（+0.14·本轮无抖动）·余 0.14pt≈26 净行 | unit✓ |
 | 2026-09-28 | T8 波15（`a5912c8`）：四件（search grep 防御矩阵+glob尾星+递归·mcp null-schema+重名工具前缀冲突·dispatch dead-sink·installer @空scope+providers缺失）——runtime 144/0 core 278/0 clippy0·coverage 94.86→**94.92**·余 0.08pt≈15 净行·lock 抖动 1/2（复跑清） | unit✓ |
+| 2026-09-28 | T8 波16（`b0d7b59`）：六件（server 路由回路+干净EOF+EPIPE·store runs_of 投影·client ToolCallAccumulator+SSE空行·mcp fixture 空行）——runtime 146/0 core 281/0·coverage 94.92→**94.94** | unit✓ |
+| 2026-09-28 | T8 波16b（`b3660a5`）：三件（registry 余臂 fs_read/fetch/web/未知工具·build_with_mcp 前缀隔离+冲突臂防御性不可达诚实注记·approval 越界写标注）——core 284/0·coverage 94.94→**94.98** | unit✓ |
+| 2026-09-28 | T8 波16c（`a844d85`）：三件（DenyBashGate 默认 impl 越界写臂·anthropic 多 system 合并·glob 尾星）——core 287/0·coverage **95.01% ✓ 达线**·gate all **10/0** | all✓ |
+| 2026-09-28 | S6 批C 验收（test-acceptor 代行）：**A− 90/100** 准予 S7（代行−5·fastlane 补账−2·计数偏差−1·达线余量−1·lock 抖动−1）·gate all 复跑 10/0·1200 单测/负例 193/0·coverage 两跑 95.01% 独立复算 | accept✓ |
