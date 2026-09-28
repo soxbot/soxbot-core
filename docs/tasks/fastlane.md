@@ -107,3 +107,4 @@
 | 2026-09-28 | #111-D-W6 真机走查（业主选项②）：PTY 逐命令实键 /status /model /thinking /settings /logs /view-prompt /new /resume /compact 全过（10/10 证据断言·段头被 40 行屏裁属渲染窗口语义·键值/元数据段在证）+ rpc release 二进制真进程 3 帧（Budget/文本/SUCCEEDED）——WALK PASS | evidence:/tmp/pty_walk_transcript.txt |
 | 2026-09-28 | #111-D-W2b 覆盖回补（gate coverage 94.48→95.00 达线·随测入账补漏波）：dispatch 十臂走查 d_wired_arms_dispatch_sweep(/status/settings/logs/copy 空回复/compact/resume 列表/model/thinking/view-prompt/set 双臂) + system_prompt_view 直打(runtime·视图段头/角色覆盖) + copy_via_cmd 参数化(true/false/不存在 三臂) + store 不可用臂群(sessions 造文件 fail-closed·6 臂) + /reload 错误臂(extra 根指文件→错误清单)——cli 61/0 runtime 147/0 clippy0 | gate:unit,coverage✓ |
 | 2026-09-28 | #111 批D 收口：六波全落（W1 六段整合/W2 十命令/W3 mcp三小项/W4 Cow+rpc e2e/W5 tempdir/W2b+W6 回补与真机走查）——gate all 10/0·coverage 95.00%·D1/D2/D3 全勾 | close✓ |
+| 2026-09-28 | #2-W0 前置：rpc_mode_e2e.rs 编辑器格式化（纯格式·语义零变化·本轮手动复跑 2/0 ✓） | gate:unit✓ |

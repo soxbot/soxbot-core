@@ -133,7 +133,11 @@ fn rpc_mode_stdout_full_frame_stream() {
     for f in &frames {
         let env = f.as_ref().expect("帧应可解码（含终态）");
         seq += 1;
-        assert_eq!(env.seq, seq, "seq 应严格单调自 1：got {} want {seq}", env.seq);
+        assert_eq!(
+            env.seq, seq,
+            "seq 应严格单调自 1：got {} want {seq}",
+            env.seq
+        );
         match env.body.as_ref().expect("body 恒设置") {
             Body::BudgetUpdated(b) => {
                 saw_budget = true;
@@ -141,7 +145,10 @@ fn rpc_mode_stdout_full_frame_stream() {
                 assert_eq!(b.tokens_limit, 1_000_000);
             }
             Body::SessionMessageDelta(d) => {
-                assert!(!d.done, "流式增量 done=false（终态由 RunStateChanged 承载）");
+                assert!(
+                    !d.done,
+                    "流式增量 done=false（终态由 RunStateChanged 承载）"
+                );
                 if !d.text.is_empty() {
                     saw_delta_text = Some(d.text.clone());
                 }
@@ -190,10 +197,7 @@ fn rpc_mode_preflight_failure_emits_error_frame() {
     // （main.rs 前置链）⇒ stdout=人读契约行（与 TC-AC7-3 同源），非 Error 帧。
     // Error 帧语义专属「装配后」失败（MCP 池/运行中）。断言人读契约 + stderr 空。
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("MOCK_KEY"),
-        "应指引缺失 env：{stdout}"
-    );
+    assert!(stdout.contains("MOCK_KEY"), "应指引缺失 env：{stdout}");
     assert!(
         output.stderr.is_empty(),
         "stderr 应为空：{:?}",
