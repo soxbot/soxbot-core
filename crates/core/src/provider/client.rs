@@ -878,6 +878,14 @@ mod tests {
         let s = sel(Api::AnthropicMessages, mock.port, Some("sk-test"));
         // 请求体构建（system 合并）先于 HTTP——500 ⇒ Err 亦可覆盖构建臂。
         assert!(transport.stream(&s, &r, false).is_err(), "500 应 Err");
+        // S7-F5 断言实义化：合并体真实上发（system 参数含转义换行的两段拼接）。
+        let bytes = mock.requests();
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(
+            raw.contains("sys-a\\nsys-b"),
+            "system 合并体应上发：{}",
+            &raw[..raw.len().min(400)]
+        );
     }
 
     /// #108-T8 波16：ToolCallAccumulator 跨帧 args 累积（id/name 置位 + delta 拼接）。

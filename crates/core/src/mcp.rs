@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 
 /// MCP 规格版本（initialize 握手宣告；std io transport 基线）。
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -63,10 +63,13 @@ pub trait McpTransport {
     fn read_line(&mut self) -> Result<String, McpError>;
 }
 
-/// 子进程 stdio 传输（stdin 写 / stdout 行读）。
+/// MCP IO 超时——TC-D3-2 fail-closed 错误面：挂死 server ⇒ 超时 Err，绝不永久阻塞调用方。
+const MCP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 子进程 stdio 传输（stdin 写 / stdout 行读——读侧独立线程 + 超时通道，S7-F1）。
 pub struct ChildTransport {
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    lines: std::sync::mpsc::Receiver<std::io::Result<String>>,
 }
 
 impl ChildTransport {
@@ -83,10 +86,28 @@ impl ChildTransport {
             .stdout
             .take()
             .ok_or_else(|| McpError::Io("stdout 不可取（未以 piped 打开）".into()))?;
-        Ok(Self {
-            stdin,
-            stdout: BufReader::new(stdout),
-        })
+        // 读侧独立线程：阻塞 read_line 不再拖住调用方；超时由 recv_timeout 承载。
+        // 线程在 EOF/对端写错误/接收端 Drop 后退出；Drop 兜底 kill 子进程 ⇒ 线程必然终结。
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut buf = String::new();
+                match reader.read_line(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if tx.send(Ok(buf)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self { stdin, lines: rx })
     }
 }
 
@@ -100,15 +121,17 @@ impl McpTransport for ChildTransport {
     }
 
     fn read_line(&mut self) -> Result<String, McpError> {
-        let mut buf = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut buf)
-            .map_err(|e| McpError::Io(format!("读取失败：{e}")))?;
-        if n == 0 {
-            return Err(McpError::Io("对端关闭（EOF）".into()));
+        match self.lines.recv_timeout(MCP_IO_TIMEOUT) {
+            Ok(Ok(line)) => Ok(line),
+            Ok(Err(e)) => Err(McpError::Io(format!("读取失败：{e}"))),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(McpError::Io(format!(
+                "MCP 读超时（{}s 无响应——fail-closed）",
+                MCP_IO_TIMEOUT.as_secs()
+            ))),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(McpError::Io("对端关闭（EOF）".into()))
+            }
         }
-        Ok(buf)
     }
 }
 
@@ -697,6 +720,15 @@ while IFS= read -r line; do
 done
 "#;
 
+    const HANG_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) sleep 300 ;;
+    *) : ;;
+  esac
+done
+"#;
+
     const CONFLICT_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -794,6 +826,29 @@ done
         assert!(
             matches!(err, McpError::Rpc(_, ref m) if m.contains("boom-detail")),
             "{err}"
+        );
+    }
+
+    /// #108-T8·S7-F1：MCP IO 超时 fail-closed（TC-D3-2 条款闭环——挂死 server ⇒ ~10s Err 不永久阻塞）。
+    #[test]
+    fn t8_io_timeout_hang_server() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let s = sh_fixture(dir.path(), "hang.sh", HANG_SERVER);
+        let spec = McpServerSpec {
+            name: "hang".into(),
+            path: s.to_string_lossy().into_owned(),
+            args: vec![],
+        };
+        let t0 = std::time::Instant::now();
+        let err = match McpPool::spawn_all(&[spec]) {
+            Err(e) => e,
+            Ok(_) => panic!("挂死 server 必须超时拒"),
+        };
+        assert!(format!("{err:?}").contains("超时"), "{err:?}");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(30),
+            "读超时必须生效（不得永久阻塞）：{:?}",
+            t0.elapsed()
         );
     }
 

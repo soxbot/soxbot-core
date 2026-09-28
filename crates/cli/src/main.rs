@@ -185,8 +185,17 @@ fn cmd_run_print(
     let mcp_pool = match build_mcp_pool(&mcp) {
         Ok(p) => p,
         Err(e) => {
-            let out = soxbot_runtime::run::failure_contract(&e);
-            println!("{}", out.contract);
+            // S7-F3：rpc 面 stdout=帧流契约——前置失败走 Error 帧（契约行仅供人读面）。
+            if mode == soxbot_cli::RunMode::Rpc {
+                use std::io::Write as _;
+                let bytes = soxbot_runtime::run::RpcProjector::new().error(&e);
+                let mut stdout = std::io::stdout();
+                let _ = stdout.write_all(&bytes);
+                let _ = stdout.flush();
+            } else {
+                let out = soxbot_runtime::run::failure_contract(&e);
+                println!("{}", out.contract);
+            }
             std::process::exit(1);
         }
     };
@@ -233,13 +242,8 @@ fn cmd_run_print(
         mcp_pool.as_ref(),
     ) {
         Ok(outcome) => {
-            if rpc {
-                use std::io::Write as _;
-                let bytes = projector.finished(outcome.ok, "");
-                let mut out = std::io::stdout();
-                let _ = out.write_all(&bytes);
-                let _ = out.flush();
-            } else {
+            // S7-F2：终态唯一源=事件流 Finished 帧（含 Failed detail）——不再补空 detail 双帧。
+            if !rpc {
                 println!("\n{}", outcome.contract);
             }
             std::process::exit(if outcome.ok { 0 } else { 1 });
