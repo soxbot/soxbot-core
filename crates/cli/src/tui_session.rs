@@ -1198,33 +1198,40 @@ mod tests {
         }
     }
 
+    /// deps：每测试独立 tempdir（#111-D5：F6 清偿——不再共享 /tmp/n94-test-home，
+    /// 并行测试互踩根除）。TempDir 随元组返回，test 结束 drop 即清理。
     fn deps() -> (
         Arc<Config>,
         Arc<RuntimePaths>,
         Arc<std::path::Path>,
         TuiInfo,
+        tempfile::TempDir,
     ) {
-        let cfg_json = r#"{
-            "schema_version": 1,
-            "defaultProvider": "jingyuan",
-            "defaultModel": "glm-5.3",
-            "defaultThinkingLevel": "off",
-            "sessionDir": "/tmp/n94-test-home/sessions",
-            "approval": { "mode": "ask" },
-            "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
-            "logging": { "level": "info", "dir": "/tmp/n94-test-home/logs" }
-        }"#;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_json = format!(
+            r#"{{
+                "schema_version": 1,
+                "defaultProvider": "jingyuan",
+                "defaultModel": "glm-5.3",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "{}",
+                "approval": {{ "mode": "ask" }},
+                "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
+                "logging": {{ "level": "info", "dir": "{}" }}
+            }}"#,
+            tmp.path().join("sessions").display(),
+            tmp.path().join("logs").display()
+        );
         (
-            Arc::new(Config::from_json_validated(cfg_json).expect("测试配置应合法")),
-            Arc::new(RuntimePaths::from_root(std::path::PathBuf::from(
-                "/tmp/n94-test-home",
-            ))),
+            Arc::new(Config::from_json_validated(&cfg_json).expect("测试配置应合法")),
+            Arc::new(RuntimePaths::from_root(tmp.path().to_path_buf())),
             Arc::<std::path::Path>::from(std::path::PathBuf::from("/tmp")),
             TuiInfo {
                 cwd: "~/soxbot".into(),
                 provider_model: "jingyuan/glm-5.3".into(),
                 skill_count: 12,
             },
+            tmp,
         )
     }
 
@@ -1239,7 +1246,7 @@ mod tests {
             text_keys("你好").into_iter().chain([Key::Enter]).collect(),
             true,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1301,7 +1308,7 @@ mod tests {
                 .collect(),
             true,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1359,7 +1366,7 @@ mod tests {
             .collect(),
             true,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1409,7 +1416,7 @@ mod tests {
         }
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1463,7 +1470,7 @@ mod tests {
         }
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1500,19 +1507,18 @@ mod tests {
     /// #108-T8 波5：store 武装——export 拒/成双臂 + nodes 空态 + import Ok 切换臂。
     #[test]
     fn t8_store_armed_export_import_nodes() {
-        // run_tui 内生库 = paths.root()/sessions（同径开库·同 journal 文件）。
-        // S7-F6 缓议登记：硬编码共享目录的 tempdir 化需改 deps() 签名（约 20 调用点）——
-        // 并行套件下任何单测内预清理都会互踩（gate 实证），归批 D 测试卫生批处理。
+        // #111-D5（F6 真清偿）：deps() tempdir 化后，同径开库 = deps 根/sessions——
+        // 与 run_tui 内生库同径同 journal；并行互踩与陈影预清理一并退役。
+        let (config, paths, workspace, info, deps_tmp) = deps();
         let store = soxbot_core::session::SessionStore::open(
-            std::path::PathBuf::from("/tmp/n94-test-home").join("sessions"),
+            paths.root().join("sessions"),
             None,
         )
         .expect("开库");
         let meta = store.create_session("t8").expect("建会话");
         let sid = meta.id.clone();
         drop(store); // 释放 flock——run_tui 内生 open 需独占
-        let exp_path = std::path::PathBuf::from("/tmp/n94-test-home/a-t8-export.jsonl");
-        let _ = std::fs::remove_file(&exp_path); // 预清理：重跑/并行防陈影
+        let exp_path = deps_tmp.path().join("a-t8-export.jsonl");
         let mut keys: Vec<Key> = Vec::new();
         let exp = format!("/export {}", exp_path.display());
         for cmd in [exp.as_str(), exp.as_str(), "/tree"] {
@@ -1524,7 +1530,6 @@ mod tests {
         keys.push(Key::Enter);
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
-        let (config, paths, workspace, info) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1574,7 +1579,7 @@ mod tests {
             .into(),
             true,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1616,7 +1621,7 @@ mod tests {
             true,
             "bash 审批",
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1688,7 +1693,7 @@ mod tests {
             true,
             "bash 审批",
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1757,7 +1762,7 @@ mod tests {
             true,
             "bash 审批",
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1819,7 +1824,7 @@ mod tests {
                 .collect(),
             true,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1890,7 +1895,7 @@ mod tests {
                 .collect(),
             true,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -1976,7 +1981,7 @@ mod tests {
             true,
             true,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -2051,7 +2056,7 @@ mod tests {
                 .collect(),
             false,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         // 预置既有会话 + 历史（cell 指向它——模拟首轮已跑）。
         let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
             .expect("开库");
@@ -2128,7 +2133,7 @@ mod tests {
                 .collect(),
             false,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         std::fs::create_dir_all(paths.root().join("roles")).expect("建 roles");
         std::fs::write(
             paths.root().join("roles").join("architect.md"),
@@ -2197,7 +2202,7 @@ mod tests {
                 .collect(),
             false,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         // 预置会话库：s1（带节点事件 + 终态）+ s2（空）——/session 列表与 /tree 节点图的真态。
         let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
             .expect("开库");
@@ -2284,7 +2289,7 @@ mod tests {
                 .collect(),
             false,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         // 预置活动会话（fork 深支需要journal 与消息语义）。
         let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
             .expect("开库");
@@ -2350,7 +2355,7 @@ mod tests {
             true,
             "bash 审批",
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -2426,7 +2431,7 @@ mod tests {
                 .collect(),
             false,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let session_cell = Arc::new(std::sync::Mutex::new(None));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
@@ -2477,7 +2482,7 @@ mod tests {
                 .collect(),
             false,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
             .expect("开库");
         let meta = store.create_session("导出源").expect("建会话");
@@ -2535,7 +2540,7 @@ mod tests {
             text_keys("/quit").into_iter().chain([Key::Enter]).collect(),
             false,
         );
-        let (config, paths, workspace, info) = deps();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
