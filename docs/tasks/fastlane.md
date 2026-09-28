@@ -82,3 +82,4 @@
 | 2026-09-25 | T8 波12（`bb606ea`）：search/store 双件（find/glob 截断旗+无匹配·NotFound 双臂+journal 重放 RunState 全臂）——core 274/0 clippy0·coverage 94.53→**94.58**（三跑 1→2→0 lock 抖动定谳环境性·flock 压力假设）·余 0.42pt≈78 净行 | unit✓ |
 | 2026-09-25 | T8 波13（`f3eafaa`）：散臂四件（config_ops load fail+set 深路·client anthropic_role/openai 臂·dispatch default/policy·mcp Display/list 防御臂）——runtime 140/0 core 276/0 clippy0·coverage 94.58→**94.72**（单波最大增幅+0.14）·lock 抖动 3/6 复发→强化隔离提案·余 0.28pt≈50 净行 | unit✓ |
 | 2026-09-25 | T8 波14（`45dfb94`）：installer 失败臂双测（update Git/npm 源失败⇒✘ 行带 stderr·假 npm 坏 tgz⇒tar 解包失败）——runtime 142/0 clippy0·coverage 94.72→**94.86**（+0.14·本轮无抖动）·余 0.14pt≈26 净行 | unit✓ |
+| 2026-09-28 | T8 波15（`a5912c8`）：四件（search grep 防御矩阵+glob尾星+递归·mcp null-schema+重名工具前缀冲突·dispatch dead-sink·installer @空scope+providers缺失）——runtime 144/0 core 278/0 clippy0·coverage 94.86→**94.92**·余 0.08pt≈15 净行·lock 抖动 1/2（复跑清） | unit✓ |
