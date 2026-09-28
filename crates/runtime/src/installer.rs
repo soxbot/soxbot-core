@@ -795,6 +795,49 @@ mod tests {
         assert!(lines.iter().any(|l| l.starts_with("✘ 坏源")), "{lines:?}");
     }
 
+    /// #108-T8 波14：update Git/npm 源失败臂（clone 失败/pack 失败 ⇒ ✘ 行带对端 stderr）。
+    #[test]
+    fn t8_update_git_and_npm_failure_lines() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        let reg = r#"[
+            {"name":"g","kind":"git","source":"git:https://invalid.invalid/x.git"},
+            {"name":"n","kind":"npm","source":"npm:zzz-nonexistent-pkg-xyz-99"}
+        ]"#;
+        std::fs::create_dir_all(registry_path(&paths).parent().expect("父目录"))
+            .expect("建 registry 目录");
+        std::fs::write(registry_path(&paths), reg).expect("写 registry");
+        let lines = update_skills(&paths, 1).expect("update 本身不炸");
+        assert!(lines.iter().any(|l| l.contains("git clone 失败")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("npm pack 失败")), "{lines:?}");
+    }
+
+    /// #108-T8 波14：npm pack 产出坏 tgz ⇒ tar 解包失败臂。
+    #[test]
+    fn t8_npm_corrupt_tar() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        let fakebin = dir.path().join("fakebin");
+        std::fs::create_dir_all(&fakebin).expect("建 fakebin");
+        let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.0.0-fake; exit 0; fi\ndest=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--pack-destination\" ]; then dest=\"$2\"; shift 2; else shift; fi\ndone\nprintf 'not-a-gzip' > \"$dest/fake-1.0.0.tgz\"\n";
+        let npm = fakebin.join("npm");
+        std::fs::write(&npm, script).expect("写假 npm");
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let e = install_npm_with(
+            &paths,
+            "npm:fake-pkg",
+            "fake-pkg",
+            &npm.display().to_string(),
+            7,
+        )
+        .expect_err("坏 tgz 必拒");
+        assert!(format!("{e}").contains("tar 解包失败"), "{e}");
+    }
+
     /// TC-D2-4/5：models 诚实回显（不覆写语义）+ 二进制缺失探测 + update 空 registry。
     #[test]
     fn t3_models_echo_and_probe() {
