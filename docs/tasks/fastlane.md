@@ -98,3 +98,4 @@
 | 2026-09-28 | S7-F6 回退（`475abb6`）：撤单测内目录预清理——共享 fixture 并行互踩实证（gate 8/2）·tempdir 化需 deps() 签名变更归批 D 登记 | revert✓ |
 | 2026-09-28 | S7 覆盖率回补（`8fc48d1`）：fs_write 失败双臂（父目录为文件/写目标为目录）+ list symlink 标签 + 空目录——gate all 10/0·coverage 95.02%·commit 信息误含 mcp fixture 项（该编辑未落盘·详见次行） | coverage✓ |
 | 2026-09-28 | S7-F4 真清偿（本笔）：fastlane 字面 \n 单行还原 + 三笔整改提交补账 + mcp fixture 空行 skip 臂/带 schema 透传臂真落盘——核验后放行 | ledger✓ |
+| 2026-09-28 | #108 收口：S6 A− 90/100 → S7 有条件通过（4 major）→ 全清偿（MCP 超时/rpc 单帧/Error 帧/记账两轮）→ S7-r2 聚焦复审放行——gate all 10/0·coverage 95.03%·评审报告持久化验收档 | close✓ |
