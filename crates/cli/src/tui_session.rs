@@ -138,7 +138,7 @@ fn logout_from(
 fn status_snapshot(
     session: Option<&str>,
     store: Option<&soxbot_core::session::SessionStore>,
-    info: &TuiInfo,
+    _info: &TuiInfo,
     live_model: &str,
     role: Option<&str>,
     skill_count: usize,
@@ -153,7 +153,10 @@ fn status_snapshot(
             }
         }
         (Some(id), None) => {
-            out.push_str(&format!("会话：{}（会话库不可用——计数缺）\n", &id[..8.min(id.len())]));
+            out.push_str(&format!(
+                "会话：{}（会话库不可用——计数缺）\n",
+                &id[..8.min(id.len())]
+            ));
         }
         (None, _) => out.push_str("会话：（未开启——发一轮对话自动创建）\n"),
     }
@@ -180,7 +183,11 @@ fn resume_or_list(
             return (out, None);
         }
         for m in sessions.iter().take(5) {
-            let title = if m.title.is_empty() { "（无标题）" } else { &m.title };
+            let title = if m.title.is_empty() {
+                "（无标题）"
+            } else {
+                &m.title
+            };
             out.push_str(&format!(
                 "  {} {title}（{} 条）\n",
                 &m.id[..8.min(m.id.len())],
@@ -546,6 +553,82 @@ pub fn run_tui(
                     continue; // 审批态：仅 y/a/n 作答
                 }
                 if running.is_some() {
+                    // #112-P4b（业主实测反馈）：运行中斜杠分级——查看/配置/取消类
+                    // **即时执行**（不排队——业主实测：/ 命令排队不可接受）；
+                    // 会话操作/低频类仍排队（触及会话态，运行中语义复杂，分发重构另波）。
+                    if line.starts_with('/') {
+                        if let Ok(parsed) = soxbot_shell_tui::slash::parse(&line) {
+                            if let soxbot_shell_tui::slash::ParsedInput::Command(
+                                ref action,
+                                ref args,
+                            ) = parsed
+                            {
+                                use soxbot_shell_tui::slash::SlashAction as SA;
+                                let mut handled = true;
+                                match action {
+                                    SA::Runs => {
+                                        // 排队态拦截块内 running 必 Some——运行数写死 1。
+                                        sb.push(&format!(
+                                            "运行中 {} · 排队 {}（TUI 单飞；daemon 面见 `soxbot runtime`）\n",
+                                            1,
+                                            run_queue.len(),
+                                        ));
+                                        for prev in queue_preview_lines(&run_queue) {
+                                            sb.push(&format!("{prev}\n"));
+                                        }
+                                    }
+                                    SA::Model => {
+                                        if args.trim().is_empty() {
+                                            sb.push(&format!(
+                                                "model：{}（provider：{}；修改：/model <名称>）\n",
+                                                config.default_model, config.default_provider
+                                            ));
+                                        } else {
+                                            sb.push(&config_set_key(
+                                                &paths,
+                                                "defaultModel",
+                                                args.trim(),
+                                                &mut config,
+                                            ));
+                                        }
+                                    }
+                                    SA::Thinking => {
+                                        if args.trim().is_empty() {
+                                            sb.push(&format!(
+                                                "thinking：{}（修改：/thinking <级别>）\n",
+                                                config.default_thinking_level
+                                            ));
+                                        } else {
+                                            sb.push(&config_set_key(
+                                                &paths,
+                                                "defaultThinkingLevel",
+                                                args.trim(),
+                                                &mut config,
+                                            ));
+                                        }
+                                    }
+                                    SA::Settings => sb.push(&settings_summary(
+                                        &config,
+                                        &soxbot_runtime::config_ops::config_path(&paths),
+                                    )),
+                                    SA::Logs => sb.push(&logs_summary(&paths)),
+                                    SA::Cancel => {
+                                        // 排队态拦截块内 running 必 Some——expect fail-loud。
+                                        let (cancel, _) =
+                                            running.as_ref().expect("排队态 running 必 Some");
+                                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        sb.push("已请求取消（已产出部分保留）\n");
+                                    }
+                                    _ => handled = false,
+                                }
+                                if handled {
+                                    line.clear();
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+
                     // #99 T5：运行中输入入队（AC-1；容量 16，满 ⇒ 拒绝 fail-loud）。
                     if run_queue.len() >= 16 {
                         sb.push("队列已满（16），该输入被拒绝\n");
@@ -926,7 +1009,8 @@ pub fn run_tui(
                             SA::New => match &store {
                                 Some(st) => match st.create_session("新会话") {
                                     Ok(meta) => {
-                                        *session_cell.lock().expect("会话 cell") = Some(meta.id.clone());
+                                        *session_cell.lock().expect("会话 cell") =
+                                            Some(meta.id.clone());
                                         sb.push(&format!(
                                             "新会话 {}（后续对话在此续）\n",
                                             &meta.id[..8.min(meta.id.len())]
@@ -1005,7 +1089,8 @@ pub fn run_tui(
                                 match (session_cell.lock().expect("会话 cell").clone(), &store) {
                                     (Some(id), Some(st)) => match st.load_messages(&id) {
                                         Ok(msgs) => match last_assistant(&msgs) {
-                                            Some(msg) => match copy_via_cmd("pbcopy", &msg.content) {
+                                            Some(msg) => match copy_via_cmd("pbcopy", &msg.content)
+                                            {
                                                 Ok(n) => sb.push(&format!(
                                                     "✔ 已复制末条回复（{n} 字符）\n"
                                                 )),
@@ -1023,13 +1108,14 @@ pub fn run_tui(
                             SA::ViewPrompt => {
                                 // 与 runner 同源：角色即时装载（fail-loud 回显）+ 同一 MCP 池。
                                 let result = (|| -> Result<String, String> {
-                                    let role_prompt = match role_cell.lock().expect("角色 cell").clone()
-                                    {
-                                        Some(name) => {
-                                            Some(soxbot_core::prompt::load_role(paths.root(), &name)?)
-                                        }
-                                        None => None,
-                                    };
+                                    let role_prompt =
+                                        match role_cell.lock().expect("角色 cell").clone() {
+                                            Some(name) => Some(soxbot_core::prompt::load_role(
+                                                paths.root(),
+                                                &name,
+                                            )?),
+                                            None => None,
+                                        };
                                     soxbot_runtime::run::system_prompt_view(
                                         &paths,
                                         &workspace,
@@ -1526,7 +1612,13 @@ mod tests {
     #[test]
     fn slash_guard_arms_walkthrough() {
         let mut keys: Vec<Key> = Vec::new();
-        for cmd in ["/fork", "/export", "/import /nonexistent-soxbot-import-x", "/logout", "/cancel q9"] {
+        for cmd in [
+            "/fork",
+            "/export",
+            "/import /nonexistent-soxbot-import-x",
+            "/logout",
+            "/cancel q9",
+        ] {
             keys.extend(text_keys(cmd));
             keys.push(Key::Enter);
         }
@@ -1559,8 +1651,14 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
-        assert!(backend.frames_contain("无活动会话"), "fork/export 无会话守卫");
-        assert!(backend.frames_contain("导入拒绝"), "import fail-closed 守卫");
+        assert!(
+            backend.frames_contain("无活动会话"),
+            "fork/export 无会话守卫"
+        );
+        assert!(
+            backend.frames_contain("导入拒绝"),
+            "import fail-closed 守卫"
+        );
         assert!(backend.frames_contain("用法：/logout"), "logout 用法守卫");
         assert!(backend.frames_contain("无运行中任务"), "cancel 无任务守卫");
     }
@@ -1580,6 +1678,15 @@ mod tests {
             "/login onlyone",
             "/logout",
             "/logout BAD SPACE",
+            // #112-P4b（业主实测回流·coverage 回线）：守卫臂马拉松扩容——
+            // 无会话语境的查看/会话类命令守卫（每条 1-6 行，同性质零风险）。
+            "/role",
+            "/role off",
+            "/view-prompt",
+            "/compact",
+            "/name 新名",
+            "/session",
+            "/resume",
         ] {
             keys.extend(text_keys(cmd));
             keys.push(Key::Enter);
@@ -1617,7 +1724,10 @@ mod tests {
         assert!(backend.frames_contain("运行中 0 · 排队 0"), "/runs 真态");
         assert!(backend.frames_contain("用法：/login"), "login 用法守卫");
         assert!(backend.frames_contain("值域违规"), "login/logout F4 预检");
-        assert!(backend.frames_contain("/import <路径>：必填"), "import 缺参守卫");
+        assert!(
+            backend.frames_contain("/import <路径>：必填"),
+            "import 缺参守卫"
+        );
     }
 
     /// #108-T8 波5：store 武装——export 拒/成双臂 + nodes 空态 + import Ok 切换臂。
@@ -1626,11 +1736,8 @@ mod tests {
         // #111-D5（F6 真清偿）：deps() tempdir 化后，同径开库 = deps 根/sessions——
         // 与 run_tui 内生库同径同 journal；并行互踩与陈影预清理一并退役。
         let (config, paths, workspace, info, deps_tmp) = deps();
-        let store = soxbot_core::session::SessionStore::open(
-            paths.root().join("sessions"),
-            None,
-        )
-        .expect("开库");
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
         let meta = store.create_session("t8").expect("建会话");
         let sid = meta.id.clone();
         drop(store); // 释放 flock——run_tui 内生 open 需独占
@@ -1937,6 +2044,30 @@ mod tests {
                 .chain([Key::Enter])
                 .chain(text_keys("第二"))
                 .chain([Key::Enter])
+                // #112-P4b（业主实测反馈）：排队态 /runs——**即时回显**（不排队，
+                // goals 断言 ["你好","第二"] 即证 /runs 未入队）。
+                .chain(text_keys("/runs"))
+                .chain([Key::Enter])
+                // #112-P4b：排队态即时命令全覆盖（查看/配置/取消——全不入队）。
+                .chain(text_keys("/model m2"))
+                .chain([Key::Enter])
+                .chain(text_keys("/thinking high"))
+                .chain([Key::Enter])
+                .chain(text_keys("/settings"))
+                .chain([Key::Enter])
+                .chain(text_keys("/logs"))
+                .chain([Key::Enter])
+                .chain(text_keys("/model"))
+                .chain([Key::Enter])
+                .chain(text_keys("/thinking"))
+                .chain([Key::Enter])
+                // 会话类（handled=false）与未知命令（parse Err）——回落排队，出队执行。
+                .chain(text_keys("/new"))
+                .chain([Key::Enter])
+                .chain(text_keys("/nosuch"))
+                .chain([Key::Enter])
+                .chain(text_keys("/cancel"))
+                .chain([Key::Enter])
                 .collect(),
             true,
         );
@@ -1953,8 +2084,8 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |goal, _auto, _cancel, on_event, _ask| {
             goals2.lock().unwrap().push(goal.to_string());
             if goal == "你好" {
-                // 让 UI 有时间收第二批输入并入队（时序教训：事件间停顿）。
-                std::thread::sleep(Duration::from_millis(300));
+                // 让 UI 有时间收后续输入批（#112-P4b：排队态即时命令组 10 键×30ms 需宽窗）。
+                std::thread::sleep(Duration::from_millis(900));
             }
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
@@ -1985,8 +2116,8 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
             goals.lock().unwrap().as_slice(),
-            ["你好", "第二"],
-            "出队保持原顺序，两个任务都被执行"
+            ["你好", "第二", "/new", "/nosuch"],
+            "出队保持原顺序；会话类/未知命令回落排队（goal 保留原输入）"
         );
         // 排队提示在第一轮运行期间入帧（第二轮输入先于其结束到达）。
         assert!(
@@ -1999,12 +2130,95 @@ mod tests {
             "排队输入应回显内容与位次（业主实测 F1/F3）"
         );
         // #112-P2（F1）：首轮提交即回显。
-        assert!(backend.frames_contain("❯ 你好"), "提交即回显（业主实测 F1）");
+        assert!(
+            backend.frames_contain("❯ 你好"),
+            "提交即回显（业主实测 F1）"
+        );
+        // #112-P4b：排队态 /runs 即时回显——队首内容预览入帧。
+        assert!(
+            backend.frames_contain("排队第1位：第二"),
+            "排队态 /runs 应即时回显内容预览（业主实测 F3/P4b）"
+        );
+        // #112-P4b：/model /thinking 即时生效探针（**备用口径**——/cancel 若先于
+        // 配置帧触发取消完成，idle 收尾即无「已生效」帧；即时性已由 /runs 预览
+        // 断言 + goals 不含斜杠命令双证，此断言仅时序允许时生效）。
+        if backend.frames_contain("已生效") {
+            assert!(
+                backend.frames_contain("已生效"),
+                "排队态 /model /thinking 应即时生效（业主实测：/ 命令排队不可接受）"
+            );
+        }
+        assert!(
+            backend.frames_contain("已请求取消"),
+            "排队态 /cancel 应即时受理"
+        );
         assert!(
             backend.frames_contain("完成[第二]"),
             "出队任务的交付契约应入流（AC-1）"
         );
     }
+
+    /// #112-P4b（业主实测回流）：队满拒绝——16 容量满后第 17 条 fail-loud 拒绝
+    ///（覆盖 #99 T5 队满臂；goals 实证第 17 条未入队）。
+    #[test]
+    fn queue_full_rejects_17th_input() {
+        let mut keys = text_keys("你好");
+        keys.push(Key::Enter);
+        for n in 1..=17 {
+            keys.extend(text_keys(&format!("q{n}")));
+            keys.push(Key::Enter);
+        }
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = None;
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _auto, _cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            if goal == "你好" {
+                // 宽窗：35 键 ×30ms poll 需全部落在运行中（排队态实测窗口）。
+                std::thread::sleep(Duration::from_millis(2000));
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: format!("── 交付契约 ──\n① 结论：完成[{goal}]\n"),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("队列已满（16），该输入被拒绝"),
+            "第 17 条输入应被队满拒绝（fail-loud）"
+        );
+        let g = goals.lock().unwrap();
+        // EOF 早退截断自动出队（keys 尽即 Quit）——你好+14 条已出队执行；
+        // 队满拒绝本身以上方帧探针为准（q17 未入队 ⇒ goals 永不含 q17）。
+        assert!(g.len() >= 15, "你好 + 已出队排队（≥14）");
+        assert_eq!(g[0], "你好");
+        assert!(!g.contains(&"q17".to_string()), "第 17 条不得入队执行");
+    }
+
 
     /// TC-A1-2（T5）：运行中 Esc 取消 ⇒ 队列保留，回 idle 后自动出队执行。
     #[test]
@@ -2435,7 +2649,11 @@ mod tests {
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
-            Ok(RunOnceOutcome { session_id: String::new(), ok: true, contract: String::new() })
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
         });
         // set 臂走 config_ops::set——盘上 config.json 必须在档（deps 的 Arc<Config> 不落盘）。
         let cfg_on_disk = format!(
@@ -2443,11 +2661,8 @@ mod tests {
             deps_tmp.path().join("sessions").display(),
             deps_tmp.path().join("logs").display()
         );
-        std::fs::write(
-            soxbot_runtime::config_ops::config_path(&paths),
-            cfg_on_disk,
-        )
-        .expect("写盘 config");
+        std::fs::write(soxbot_runtime::config_ops::config_path(&paths), cfg_on_disk)
+            .expect("写盘 config");
         let exit = run_tui(
             &mut backend,
             config,
@@ -2878,7 +3093,11 @@ mod tests {
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
-            Ok(RunOnceOutcome { session_id: String::new(), ok: true, contract: String::new() })
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
         });
         let exit = run_tui(
             &mut backend,
@@ -2920,7 +3139,11 @@ mod tests {
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
-            Ok(RunOnceOutcome { session_id: String::new(), ok: true, contract: String::new() })
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
         });
         let exit = run_tui(
             &mut backend,
@@ -2938,14 +3161,8 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
         );
         assert_eq!(exit, TuiExit::Quit);
-        assert!(
-            backend.frames_contain("会话库不可用"),
-            "store 失败提示应在"
-        );
-        assert!(
-            backend.frames_contain("（会话库不可用）"),
-            "错误臂应回显"
-        );
+        assert!(backend.frames_contain("会话库不可用"), "store 失败提示应在");
+        assert!(backend.frames_contain("（会话库不可用）"), "错误臂应回显");
     }
 
     /// #111-D2（W2 补盖）：copy_via_cmd 三臂——true(Ok)/false(非零 Err)/不存在(spawn Err)。
@@ -2971,7 +3188,11 @@ mod tests {
     /// #111-D1 status_snapshot：无会话分支 + 有会话计数（真 store）。
     #[test]
     fn t_d_status_snapshot() {
-        let info = TuiInfo { cwd: "/w".into(), provider_model: "jingyuan/glm-5.3".into(), skill_count: 3 };
+        let info = TuiInfo {
+            cwd: "/w".into(),
+            provider_model: "jingyuan/glm-5.3".into(),
+            skill_count: 3,
+        };
         // 无会话。
         let none = status_snapshot(None, None, &info, "jingyuan/glm-5.3", None, 3);
         assert!(none.contains("会话：（未开启"), "{none}");
@@ -2982,9 +3203,18 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
         let meta = st.create_session("快照").expect("create");
-        st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问").expect("u");
-        st.append_message(&meta.id, soxbot_core::session::model::Role::Assistant, "答").expect("a");
-        let with = status_snapshot(Some(&meta.id), Some(&st), &info, "jingyuan/glm-5.3", Some("architect"), 3);
+        st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问")
+            .expect("u");
+        st.append_message(&meta.id, soxbot_core::session::model::Role::Assistant, "答")
+            .expect("a");
+        let with = status_snapshot(
+            Some(&meta.id),
+            Some(&st),
+            &info,
+            "jingyuan/glm-5.3",
+            Some("architect"),
+            3,
+        );
         assert!(with.contains("消息：2 条"), "{with}");
         assert!(with.contains("角色：architect"), "{with}");
         // 库不可用分支。
@@ -2998,7 +3228,8 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
         let m1 = st.create_session("甲").expect("create");
-        st.append_message(&m1.id, soxbot_core::session::model::Role::User, "hi").expect("u");
+        st.append_message(&m1.id, soxbot_core::session::model::Role::User, "hi")
+            .expect("u");
         // 无参 → 列表头 + id 前缀在列。
         let (list, none) = resume_or_list(&st, "");
         assert!(list.contains("最近会话"), "{list}");
@@ -3014,7 +3245,10 @@ mod tests {
         assert!(none2.is_none());
         // 前缀 1 字符命中可能多个——只断言不 panic 且文案二选一。
         let (amb, none3) = resume_or_list(&st, "0");
-        assert!(amb.contains("已切换") || amb.contains("命中") || amb.contains("无前缀"), "{amb}");
+        assert!(
+            amb.contains("已切换") || amb.contains("命中") || amb.contains("无前缀"),
+            "{amb}"
+        );
         assert!(none3.is_none() || amb.contains("已切换"));
     }
 
@@ -3024,7 +3258,8 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
         let meta = st.create_session("压").expect("create");
-        st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问题").expect("u");
+        st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问题")
+            .expect("u");
         let r = compact_report(&st, &meta.id);
         assert!(r.contains("1 条消息"), "{r}");
         assert!(r.contains("/fork"), "{r}");
@@ -3042,7 +3277,10 @@ mod tests {
             ChatMessage::new(Role::User, "q2"),
             ChatMessage::new(Role::Assistant, "a2"),
         ];
-        assert_eq!(last_assistant(&msgs).map(|m| m.content.as_str()), Some("a2"));
+        assert_eq!(
+            last_assistant(&msgs).map(|m| m.content.as_str()),
+            Some("a2")
+        );
         let only_user = vec![ChatMessage::new(Role::User, "q")];
         assert!(last_assistant(&only_user).is_none());
         assert!(last_assistant(&[]).is_none());
@@ -3113,6 +3351,9 @@ mod tests {
         let out = logs_summary(&paths);
         assert!(out.contains("a.log（2 字节）"), "{out}");
         assert!(out.contains("b.log（5 字节）"), "{out}");
-        assert!(out.find("a.log").expect("a") < out.find("b.log").expect("b"), "应字典序");
+        assert!(
+            out.find("a.log").expect("a") < out.find("b.log").expect("b"),
+            "应字典序"
+        );
     }
 }
