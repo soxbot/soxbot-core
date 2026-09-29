@@ -139,6 +139,7 @@ fn status_snapshot(
     session: Option<&str>,
     store: Option<&soxbot_core::session::SessionStore>,
     info: &TuiInfo,
+    live_model: &str,
     role: Option<&str>,
     skill_count: usize,
 ) -> String {
@@ -156,7 +157,7 @@ fn status_snapshot(
         }
         (None, _) => out.push_str("会话：（未开启——发一轮对话自动创建）\n"),
     }
-    out.push_str(&format!("模型：{}\n", info.provider_model));
+    out.push_str(&format!("模型：{}\n", live_model));
     out.push_str(&format!("角色：{}\n", role.unwrap_or("（无）")));
     out.push_str(&format!("技能：{skill_count} 个\n"));
     out
@@ -253,13 +254,31 @@ fn copy_via_cmd(bin: &str, text: &str) -> Result<usize, String> {
     }
 }
 
-/// `/model` `/thinking` 设置侧：config_ops::set（schema+值域复验·原子写）——
-/// 当前进程内 Arc<Config> 不回读，语义=下次启动生效（回显明示）。
-fn config_set_key(paths: &RuntimePaths, key: &str, value: &str) -> String {
+/// `/model` `/thinking` 设置侧：config_ops::set（schema+值域复验·原子写）→ **热生效**
+/// （#112-P1 业主裁决「所有切换立即生效」：盘上重读 → 内存 Arc 重绑——运行中 run 用
+/// 旧快照、下一轮新值；重读失败 fail-loud 降级明示，「下次启动生效」语义退役）。
+fn config_set_key(
+    paths: &RuntimePaths,
+    key: &str,
+    value: &str,
+    config: &mut Arc<Config>,
+) -> String {
     match soxbot_runtime::config_ops::set(paths, key, value) {
-        Ok(msg) => format!("✔ {msg}\n（下次启动生效）\n"),
+        Ok(msg) => match reload_config(paths, config) {
+            Ok(()) => format!("✔ {msg}\n（已生效）\n"),
+            Err(e) => format!("⚠ {msg}；热生效失败：{e}\n（下次启动生效）\n"),
+        },
         Err(e) => format!("✘ {e}\n"),
     }
+}
+
+/// 盘上 Config 重读 → 内存重绑（#112-P1 热生效基建；单一真源=盘上 config.json）。
+fn reload_config(paths: &RuntimePaths, config: &mut Arc<Config>) -> Result<(), String> {
+    *config = Arc::new(
+        soxbot_runtime::config::Config::load(&soxbot_runtime::config_ops::config_path(paths))
+            .map_err(|e| format!("配置重读失败：{e}"))?,
+    );
+    Ok(())
 }
 
 /// `/settings` 摘要：配置路径 + 关键键值 + 修改入口提示。
@@ -318,7 +337,7 @@ pub fn build_skill_roots(
 #[allow(clippy::too_many_arguments)]
 pub fn run_tui(
     backend: &mut dyn TermBackend,
-    config: Arc<Config>,
+    mut config: Arc<Config>,
     paths: Arc<RuntimePaths>,
     session_cell: Arc<std::sync::Mutex<Option<String>>>,
     role_cell: Arc<std::sync::Mutex<Option<String>>>,
@@ -360,6 +379,7 @@ pub fn run_tui(
         line: &'a str,
         current_tool: Option<&'a str>,
         info: &'a TuiInfo,
+        live_model: &'a str,
         size: (usize, usize),
         skill_count: usize,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
@@ -372,14 +392,24 @@ pub fn run_tui(
             nodes_progress: m.node_progress,
             current_tool,
             cwd: &info.cwd,
-            provider_model: &info.provider_model,
+            provider_model: live_model,
             skill_count,
             width: size.0,
             height: size.1,
         }
     }
     {
-        let ctx = make_ctx(&m, &sb, &line, None, &info, backend.size(), skill_count);
+        let model_str = format!("{}/{}", config.default_provider, config.default_model);
+        let ctx = make_ctx(
+            &m,
+            &sb,
+            &line,
+            None,
+            &info,
+            &model_str,
+            backend.size(),
+            skill_count,
+        );
         let _ = backend.draw(&ctx);
     }
 
@@ -893,6 +923,10 @@ pub fn run_tui(
                                     session_cell.lock().expect("会话 cell").as_deref(),
                                     store.as_ref(),
                                     &info,
+                                    &format!(
+                                        "{}/{}",
+                                        config.default_provider, config.default_model
+                                    ),
                                     role.as_deref(),
                                     skill_count,
                                 ));
@@ -904,7 +938,12 @@ pub fn run_tui(
                                         config.default_model, config.default_provider
                                     ));
                                 } else {
-                                    sb.push(&config_set_key(&paths, "defaultModel", args.trim()));
+                                    sb.push(&config_set_key(
+                                        &paths,
+                                        "defaultModel",
+                                        args.trim(),
+                                        &mut config,
+                                    ));
                                 }
                             }
                             SA::Thinking => {
@@ -918,6 +957,7 @@ pub fn run_tui(
                                         &paths,
                                         "defaultThinkingLevel",
                                         args.trim(),
+                                        &mut config,
                                     ));
                                 }
                             }
@@ -1105,12 +1145,14 @@ pub fn run_tui(
                 awaiting_contract = true;
             }
         }
+        let model_str = format!("{}/{}", config.default_provider, config.default_model);
         let ctx = make_ctx(
             &m,
             &sb,
             &line,
             current_tool.as_deref(),
             &info,
+            &model_str,
             backend.size(),
             skill_count,
         );
@@ -2329,6 +2371,7 @@ mod tests {
             "/thinking",
             "/view-prompt",
             "/model glm-4.7",
+            "/model",
             "/thinking off",
             "/quit",
         ] {
@@ -2391,11 +2434,13 @@ mod tests {
             "model：glm-5.3",
             "thinking：off",
             "不计入缓存前缀",
-            "下次启动生效",
+            "已生效",
+            // #112-P1 热生效实证：set 后查看臂显新值（原「下次启动生效」语义退役）。
+            "model：glm-4.7",
         ] {
             assert!(backend.frames_contain(probe), "dispatch 臂应回显 {probe}");
         }
-        // model/thinking set 后（新 Arc<Config> 不回读）查看臂仍显旧值（下次启动语义实证）。
+        // #112-P1 热生效：set 后（盘上重读→Arc 重绑）查看臂显新值（下次启动语义退役）。
     }
 
     /// #106-T7 扫臂2：诚实支——空回车 / /fork 用法与消息不足 / /export 拒覆写 / /cancel 带参。
@@ -2886,7 +2931,7 @@ mod tests {
     fn t_d_status_snapshot() {
         let info = TuiInfo { cwd: "/w".into(), provider_model: "jingyuan/glm-5.3".into(), skill_count: 3 };
         // 无会话。
-        let none = status_snapshot(None, None, &info, None, 3);
+        let none = status_snapshot(None, None, &info, "jingyuan/glm-5.3", None, 3);
         assert!(none.contains("会话：（未开启"), "{none}");
         assert!(none.contains("模型：jingyuan/glm-5.3"), "{none}");
         assert!(none.contains("角色：（无）"), "{none}");
@@ -2897,11 +2942,11 @@ mod tests {
         let meta = st.create_session("快照").expect("create");
         st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问").expect("u");
         st.append_message(&meta.id, soxbot_core::session::model::Role::Assistant, "答").expect("a");
-        let with = status_snapshot(Some(&meta.id), Some(&st), &info, Some("architect"), 3);
+        let with = status_snapshot(Some(&meta.id), Some(&st), &info, "jingyuan/glm-5.3", Some("architect"), 3);
         assert!(with.contains("消息：2 条"), "{with}");
         assert!(with.contains("角色：architect"), "{with}");
         // 库不可用分支。
-        let nobase = status_snapshot(Some(&meta.id), None, &info, None, 3);
+        let nobase = status_snapshot(Some(&meta.id), None, &info, "jingyuan/glm-5.3", None, 3);
         assert!(nobase.contains("会话库不可用"), "{nobase}");
     }
 
@@ -2975,16 +3020,18 @@ mod tests {
         );
         std::fs::create_dir_all(d.path()).expect("root");
         std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
-        let c = Config::from_json_validated(&cfg_json).expect("cfg");
-        // set 合法键。
-        let ok = config_set_key(&paths, "defaultModel", "glm-4.7");
+        let mut c = std::sync::Arc::new(Config::from_json_validated(&cfg_json).expect("cfg"));
+        // set 合法键 → 热生效（#112-P1：盘写+重读+内存重绑一次完成）。
+        let ok = config_set_key(&paths, "defaultModel", "glm-4.7", &mut c);
         assert!(ok.contains("✔"), "{ok}");
-        assert!(ok.contains("下次启动生效"), "{ok}");
+        assert!(ok.contains("已生效"), "{ok}");
+        assert_eq!(c.default_model, "glm-4.7", "热生效内存实证（Arc 重绑）");
         let got = config_ops::get(&paths, "defaultModel").expect("get");
         assert!(got.contains("glm-4.7"), "{got}");
-        // set 非法值 → ✘。
-        let bad = config_set_key(&paths, "defaultModel", "   ");
+        // set 非法值 → ✘ 且内存不动。
+        let bad = config_set_key(&paths, "defaultModel", "   ", &mut c);
         assert!(bad.starts_with("✘"), "{bad}");
+        assert_eq!(c.default_model, "glm-4.7", "非法 set 不动内存");
         // 摘要。
         let summ = settings_summary(&c, &config_ops::config_path(&paths));
         assert!(summ.contains("配置文件"), "{summ}");

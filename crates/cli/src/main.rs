@@ -583,8 +583,7 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
         }
     });
     let on_ask = Some(hook);
-    let (config_r, paths_r, workspace_r) = (
-        std::sync::Arc::clone(&config),
+    let (paths_r, workspace_r) = (
         std::sync::Arc::clone(&paths),
         std::sync::Arc::clone(&workspace),
     );
@@ -604,6 +603,14 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
     let mcp_pool_r = mcp_pool.clone();
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
         std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
+            // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
+            // 业主裁决：所有切换立即生效（「内存里更新个值的事情，干嘛要重启应用」）。
+            let config_r = std::sync::Arc::new(soxbot_runtime::config::Config::load(
+                &paths_r.root().join("config.json"),
+            )
+            .map_err(|e| {
+                format!("配置重读失败：{e}（config.json 损坏或被外部修改？修复后重试）")
+            })?);
             let cur = cell_r.lock().expect("会话 cell").clone();
             // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
             let role_prompt = match role_r.lock().expect("角色 cell").clone() {
