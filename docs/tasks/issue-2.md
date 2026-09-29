@@ -15,9 +15,10 @@
 | W1 | T2 | harness（`measure.sh` + `measure.test.sh` 统计自校验 + 环境快照自动化） | 主 Agent | ✅ 自校验 17/17 全过（mock 端到端 S1/S2/S3 + validate 双向一致） |
 | W2 | T3 | 路径 (i)：AVFoundation + Metal 最小预览（release；`CAMetalLayer`，MR-1.12） | 主 Agent | ✅ `2f6b332` |
 | W2 | T4 | 路径 (ii)：Rust+wgpu → 原生 surface 嵌入（release；解码栈 MR-1.11 钉死 VideoToolbox） | 主 Agent | ✅ `d7f5867` |
-| W3 | T5 | 场景一致性核对（A 类 MR 项 + MR-1.14 回调语义） | test-acceptor | ☐ |
-| W3 | T6 | 指标采集（120 判定样本 + 快照逐条关联；缺失作废重采） | 主 Agent | ☐ |
-| W3 | T7 | M5a 胶水行数（tokei，列明排除项）+ M5b 风险清单起草 | **业主终审 M5b** | ☐ |
+| W3 | T5 | 场景一致性核对（A 类 MR 项 + MR-1.14 回调语义） | test-acceptor | ✅ C 级 49/100（10 findings·9/12 过·报告 /tmp/t5-review-report.md；F1/F2 High 处置见 W3.5） |
+| W3 | T6 | 指标采集（120 判定样本 + 快照逐条关联；缺失作废重采） | 主 Agent | ☐ 基建就绪（1ac7c85）；cgevent 待业主授「无障碍」+「屏幕录制」TCC；self 模式可直接采 |
+| W3 | T7 | M5a 胶水行数（tokei，列明排除项）+ M5b 风险清单起草 | **业主终审 M5b** | ✅ 288/800 行（构成与排除项已登记·见 T7 记录节）·M5b 草案 6 条**待业主终审** |
+| W3.5 | 修正迭代 | T5 F1/F2 High + F3/F5 Medium 修复 + 遮挡门禁（主 Agent） | 主 Agent | ✅ 见 fastlane |
 | W3 | T8 | 报告 + ADR-006 L2 决议（命中规则 3 必须报业主，禁止 Agent 自判） | 主 Agent | ☐ |
 | W4 | T9 | 洁净环境复现校验（删全部构建产物从零复跑；禁止作者自证） | test-acceptor | ☐ |
 | W4 | T10 | 环境处置记录（ffmpeg / Rust crate 版本快照、依赖处置） | 主 Agent | ☐ |
@@ -29,6 +30,33 @@
 | 1 | **阈值数值**（§4.3：M1 ≤0.5% / M2 ≤1 帧 / M3 ≤50ms / M4 CPU ≤2.0 核·RSS ≤800MB / M5a ≤800 行） | ~~T6 采数前~~ | ✅ 已确认（业主 2026-09-29） |
 | 2 | **门禁豁免**（spikes/media-render 豁免 ≥95% 覆盖率 + 五条补偿证据） | ~~T3/T4 前~~ | ✅ 已批准（业主 2026-09-29·S3 口径） |
 | 3 | **证据归档策略**（§5.5：录屏不入 git / CSV·截图 ≤2MB 入库 / SHA-256 台账） | ~~T6 前~~ | ✅ 已确认（业主 2026-09-29） |
+
+## T7 记录：M5a 胶水构成（登记载体·test-acceptor 前置结论采纳）
+
+**胶水面**（路径(ii)，登记于 2026-09-29 采数前）：
+
+| 构成 | 文件 | 行数 | 说明 |
+| --- | --- | --- | --- |
+| Swift 宿主 | `player-wgpu/host/main.swift` | 246 | NSWindow/CAMetalLayer 装配·FFI 声明·事件转发·window.json 证据面 |
+| FFI 面 | `player-wgpu/engine/src/ffi.rs` | 42 | extern 声明（engine_new/start/signal/key/click/drag_end/resize/done/free + ffmpeg/VT/CV 桥） |
+| **合计** | | **288** | **阈值 800（业主已批）→ 达标** |
+
+**排除项**（此前仅在提交信息自称，现正式入登记载体）：
+
+| 排除 | 行数 | 依据 |
+| --- | --- | --- |
+| `player-wgpu/engine/c/engine_ffi.c` | 240 | ffmpeg 9 结构体知识封装（产品化按当时 ffmpeg API 重写并评审，无复用价值） |
+| `engine/src/{decoder,render,audio,artifacts,scenario,engine}.rs` | — | 复用引擎代码（解码/合成/时钟/产物），非胶水 |
+| `player-avfoundation/**` | — | 路径(i) 非 M5a 对象 |
+
+**M5b 风险清单草案（业主终审项·6 条）**：
+
+1. **wgpu 版本耦合**：零拷贝桥依赖 wgpu-hal metal `texture_from_raw` 与 `SurfaceTargetUnsafe::CoreAnimationLayer`——wgpu 大版本升级可能破坏（缓解：桥层隔离在 render.rs，升级面小）
+2. **遮挡敏感性**：wgpu surface 对被遮挡窗口报 `Occluded` 且零呈现（本轮实证）；(i) Metal 直呈不受影响——产品化需定策略（遮挡暂停 vs 持续呈现），ADR-006 报告必须载明
+3. **Space/多屏行为**：`canJoinAllSpaces` 为采数口径；产品化窗口策略需重审（1920×1080 基线在小屏受 AppKit 钳制→畸变）
+4. **音频时钟漂移**：cpal 回调样本计数为主时钟，与真实输出的长期偏差未测（spike 窗口 ≤60s 不暴露；产品化需漂移补偿设计）
+5. **ffmpeg 9 API 面**：C shim 封装 AVFrame/VT 解码知识，ffmpeg 升级需重审（字段改名/ABI）
+6. **shader 手写 709 数学**：BT.709 系数在 WGSL 手写（与(i) Metal 同系数）——产品化色彩管理需系统级校验（MR-1.17 记录不调整口径已覆盖 spike）
 
 ## 记账
 

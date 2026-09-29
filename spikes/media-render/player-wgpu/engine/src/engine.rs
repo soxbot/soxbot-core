@@ -33,6 +33,8 @@ pub struct Config {
     pub s2_injection: String,
     pub s3_injection: String,
     pub layer: *mut std::os::raw::c_void,
+    /// 宿主透传的 surface 证据字段（T5-F5：层色彩空间/drawable/backing_scale，MR-1.17 记录用）
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 struct State {
@@ -45,6 +47,8 @@ struct State {
     frames_emitted: u64,
     last_input_wall: u64,
     colorspace_written: bool,
+    surface_fail_logged: std::sync::atomic::AtomicBool,
+    clamp_diag_logged: std::sync::atomic::AtomicBool,
     first_presented_written: bool,
     confirm_armed: bool,
     cgevent_seq: i64,
@@ -84,6 +88,8 @@ pub struct Gpu {
 pub struct Engine {
     cfg: Config,
     doc: ScenarioDoc,
+    surface_fail_logged: std::sync::atomic::AtomicBool,
+    clamp_diag_logged: std::sync::atomic::AtomicBool,
     writer: Artifacts,
     state: Mutex<State>,
     pending: Mutex<Option<PendingSeek>>,
@@ -112,6 +118,8 @@ impl Engine {
         Ok(Arc::new(Self {
             cfg,
             doc,
+            surface_fail_logged: std::sync::atomic::AtomicBool::new(false),
+            clamp_diag_logged: std::sync::atomic::AtomicBool::new(false),
             writer,
             state: Mutex::new(State {
                 phase: Phase::Idle,
@@ -123,6 +131,8 @@ impl Engine {
                 frames_emitted: 0,
                 last_input_wall: 0,
                 colorspace_written: false,
+                surface_fail_logged: std::sync::atomic::AtomicBool::new(false),
+                clamp_diag_logged: std::sync::atomic::AtomicBool::new(false),
                 first_presented_written: false,
                 confirm_armed: false,
                 cgevent_seq: 0,
@@ -498,6 +508,16 @@ impl Engine {
         let Some(main_frame) = frames[0].clone() else {
             return; // 主区域无内容：不取 drawable（不计行）
         };
+        // T5-F1 修正：S1 合成范围钳制——媒体 pts ≥ loops×segment（60s）的帧属合成外内容，
+        // 不得呈现（否则 wrap 后第 7 循环帧计入 counted，钟差波动可致 M1 负值）。
+        // 钟领先墙钟的尾部（≤~半帧）保持静默至墙钟 60s 收尾（窗口语义 [首帧,+60s] 不变）。
+        if is_s1 && main_frame.pts >= self.doc.video.loops as f64 * self.doc.video.segment_seconds {
+            if !self.clamp_diag_logged.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                diag(&format!("[path2] S1 钳制命中(一次性诊断): pts={:.4} loops={} seg={}",
+                              main_frame.pts, self.doc.video.loops, self.doc.video.segment_seconds));
+            }
+            return;
+        }
 
         // seek 确认：主区域帧 pts ≥ target − 半帧
         let mut confirm_now = false;
@@ -534,7 +554,12 @@ impl Engine {
         let gpu = &shared.gpu;
         let frame = match gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) => f,
-            _ => return, // FIFO 忙/过期：本 vsync 无行
+            other => {
+                if !self.surface_fail_logged.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    diag(&format!("[path2] surface get_current_texture 失败(一次性诊断): {other:?}"));
+                }
+                return; // FIFO 忙/过期：本 vsync 无行
+            }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut enc = gpu
@@ -665,6 +690,12 @@ impl Engine {
             "import": "IOSurface→MTLTexture→wgpu-hal（零拷贝）",
             "surface_format": "Bgra8Unorm",
         });
+        // T5-F5 修正：宿主层色彩空间/绘制面证据（MR-1.17 记录不调整；与路径(i)字段对齐）
+        for k in ["surface_colorspace", "drawable_w", "drawable_h", "backing_scale"] {
+            if let Some(v) = self.cfg.extra.get(k) {
+                dict[k] = v.clone();
+            }
+        }
         unsafe {
             for (k, key) in [
                 ("cv_ycbcr_matrix", "matrix"),

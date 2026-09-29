@@ -70,10 +70,13 @@ func writeWindowJSON(_ view: NSView, _ dir: String) {
         rate = mode.refreshRate
     }
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+    // T6：遮挡自报（免 TCC 权威信号；与(ii)字段对齐）
+    let onScreen = win.occlusionState.contains(.visible)
     let obj: [String: Any] = [
         "x": Double(global.origin.x), "y": Double(global.origin.y),
         "w": Double(global.width), "h": Double(global.height),
-        "refresh_hz": rate, "frontmost": front, "display_id": Int(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0),
+        "refresh_hz": rate, "frontmost": front, "on_screen": onScreen,
+        "display_id": Int(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0),
     ]
     let url = URL(fileURLWithPath: dir).appendingPathComponent("window.json")
     let tmp = url.deletingLastPathComponent().appendingPathComponent(".window.json.tmp")
@@ -99,7 +102,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered, defer: false)
         window.title = "sox.spike — path(i) AVFoundation+Metal"
+        // T6 修正：窗口随活动空间（与(ii)同口径；非活动桌面时 wgpu 遮挡敏感但 (i) 也需同受控口径）
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.center()
+        // T5-F3：MR-1.12 基线 1920×1080 必须实际成立——选可见区容纳基线的屏幕居中
+        if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1920 && $0.visibleFrame.height >= 1080 }) {
+            let vf = fit.visibleFrame
+            window.setFrameOrigin(NSPoint(x: vf.midX - 960, y: vf.midY - 540))
+        }
         videoView = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080))
         let layer = videoView.metalLayer
         layer.device = device
@@ -119,6 +129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         videoView.layoutSubtreeIfNeeded()
         writeWindowJSON(videoView, cli.sampleDir)
+        // 周期重写 window.json（2s）：运行中可见性证据
+        let wdir = cli.sampleDir
+        Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self, self.videoView.window != nil else { return }
+            writeWindowJSON(self.videoView, wdir)
+        }
         renderer.startDisplayLink()             // 窗口就绪后启动 vsync 节拍（MR-1.13）
     }
 

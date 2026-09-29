@@ -40,10 +40,13 @@ func writeWindowJSON(_ view: NSView, _ dir: String) {
         rate = mode.refreshRate
     }
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+    // T6：遮挡自报（NSWindow.occlusionState 免 TCC 权威信号；wgpu 对遮挡窗口报 Occluded 零呈现）
+    let onScreen = win.occlusionState.contains(.visible)
     let obj: [String: Any] = [
         "x": Double(global.origin.x), "y": Double(global.origin.y),
         "w": Double(global.width), "h": Double(global.height),
-        "refresh_hz": rate, "frontmost": front, "display_id": Int(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0),
+        "refresh_hz": rate, "frontmost": front, "on_screen": onScreen,
+        "display_id": Int(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0),
     ]
     let url = URL(fileURLWithPath: dir).appendingPathComponent("window.json")
     let tmp = url.deletingLastPathComponent().appendingPathComponent(".window.json.tmp")
@@ -63,21 +66,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var dragActive = false
     var doneTimer: Timer?
 
-    init(engine: OpaquePointer?, window: NSWindow, sampleDir: String) {
+    init(engine: OpaquePointer?, window: NSWindow, sampleDir: String, view: SpikeVideoView) {
         self.engine = engine
         self.window = window
         self.sampleDir = sampleDir
-        let v = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080))
-        let layer = v.metalLayer
-        layer.pixelFormat = .bgra8Unorm
-        layer.framebufferOnly = true
-        layer.maximumDrawableCount = 3
-        layer.isOpaque = true
-        layer.drawableSize = CGSize(width: 1920, height: 1080)
-        v.wantsLayer = true
-        videoView = v
-        window.contentView = v
-        window.center()
+        // T6 宿主修正：单实例视图——AppBootstrap 创建并已配置（同层既接引擎又被窗口展示）；
+        // 双实例会致引擎渲染进孤儿 layer（窗口黑屏，M2 屏采失效）
+        videoView = view
+        window.contentView = view
+        // 定位由 AppBootstrap 择屏完成（此处不得 center，防拉回默认屏）
         super.init()
     }
 
@@ -120,6 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         installEventMonitors()
+
+        // 周期重写 window.json（2s）：运行中可见性证据（采数门禁/事后审计用）
+        let wdir = sampleDir
+        Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self, self.videoView.window != nil else { return }
+            writeWindowJSON(self.videoView, wdir)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -206,21 +210,34 @@ final class AppBootstrap {
                               styleMask: [.titled, .closable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "sox.spike — path(ii) Rust+wgpu"
-        window.center()
+        // T6 修正：窗口随活动空间（实证：非活动桌面时 wgpu surface 报 Occluded 零呈现，M1 假掉帧）
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // T5-F3：MR-1.12 基线 1920×1080 必须实际成立——选可见区容纳基线的屏幕居中（防 AppKit 缩到 1440×1080 畸变）
+        if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1920 && $0.visibleFrame.height >= 1080 }) {
+            let vf = fit.visibleFrame
+            window.setFrameOrigin(NSPoint(x: vf.midX - 960, y: vf.midY - 540))
+        } else {
+            window.center()
+            FileHandle.standardError.write("⚠︎ 无可见区 ≥1920×1080 的屏幕，回退居中（window.json 会被注入器拒收）\n".data(using: .utf8)!)
+        }
 
-        // 引擎（先建视图拿 layer 指针）
+        // 引擎（唯一视图实例：同层既接引擎又被窗口展示）
         let v = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080))
         let layer = v.metalLayer
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
         layer.maximumDrawableCount = 3
         layer.isOpaque = true
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB) // T5-F5：显式 sRGB（MR-1.17 记录不调整）
         layer.drawableSize = CGSize(width: 1920, height: 1080)
+        v.wantsLayer = true
 
         let cfg: [String: Any] = [
             "scenario": scenario, "name": name, "sample_dir": sample,
             "assets_dir": assets, "s2_inj": s2, "s3_inj": s3,
             "layer": UInt64(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque())),
+            "surface": ["surface_colorspace": "kCGColorSpaceSRGB",
+                        "drawable_w": 1920, "drawable_h": 1080, "backing_scale": 1.0],
         ]
         let cfgJSON = String(data: try! JSONSerialization.data(withJSONObject: cfg), encoding: .utf8)!
         let engine = cfgJSON.withCString { p in engine_new(p) }
@@ -233,10 +250,9 @@ final class AppBootstrap {
             return 2
         }
 
-        let delegate = AppDelegate(engine: engine, window: window, sampleDir: sample)
+        let delegate = AppDelegate(engine: engine, window: window, sampleDir: sample, view: v)
         app.delegate = delegate
-        // contentView 在 AppDelegate.init 内装配（同一 view 实例）
-        window.contentView = delegate.videoView
+        window.makeKeyAndOrderFront(nil)
         app.run()
         engine_free(engine)
         return 0

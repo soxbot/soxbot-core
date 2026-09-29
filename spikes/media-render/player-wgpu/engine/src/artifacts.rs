@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 pub enum Msg {
     Frame(u64, String, u32), // presented_at_ns, logical_id, boundary
-    SeekLine(Vec<String>),   // seq, track, target_s, at_ns
+    SeekLine(Vec<String>),   // 单元素：契约 JSON 对象行 {"seq",...,"at_ns"}（T5-F2）
     Latency(serde_json::Value),
     Ready(serde_json::Value),
     Colorspace(serde_json::Value),
@@ -102,12 +102,10 @@ impl Artifacts {
         let _ = self.tx.send(Msg::Frame(ns, logical_id.into(), boundary));
     }
     pub fn seek_line(&self, seq: i64, track: i64, target_s: f64, at_ns: u64) {
-        let _ = self.tx.send(Msg::SeekLine(vec![
-            seq.to_string(),
-            track.to_string(),
-            format!("{target_s:.3}"),
-            at_ns.to_string(),
-        ]));
+        // T5-F2 修正：契约要求 JSON 对象行（与路径(i)/mock 对齐），非裸 CSV
+        let _ = self.tx.send(Msg::SeekLine(vec![format!(
+            "{{\"seq\":{seq},\"track\":{track},\"target_s\":{target_s:.3},\"at_ns\":{at_ns}}}"
+        )]));
     }
     pub fn latency(&self, v: serde_json::Value) {
         let _ = self.tx.send(Msg::Latency(v));

@@ -39,6 +39,9 @@ CSV schema：`scenario,label,sample,metric,value,unit`（`sample` 形如 `sample
   - **呈现回调（MR-1.14）**：路径 (i) = `MTLDrawable.addPresentedHandler`（真实上屏后触发，`presented_at_ns` = handler 触发时的墙钟）；路径 (ii) = wgpu `present()` 返回时刻（提交至合成器语义，无逐 drawable 上屏回调）——差异写入 T5/T8 报告
   - **注入方式（MR-1.15）**：播放器自驱（`--s2-injection self --s3-injection self`，默认；S3 的 `injected_ns` = 内部派发墙钟，mock 对齐）与 CGEvent 外注（`cgevent`：键 1/2/3 切活跃轨、视频区点击 = seek 至 x 映射时刻、拖动 = scrub；`latency.jsonl` 的 `injected_ns` 置 null 由 T6 注入器落盘合并）；S2/S3 外注时 x→时间映射 = `(x−内容左沿)/内容宽×10s`，两路径同构
   - **S3 活跃轨 = t0**（脉冲基准轨；场景 JSON 无 track 字段，登记于此）；S2 活跃轨 = 跳转目标轨（mock 对齐：仅呈现被跳轨）
+  - **S2 音频语义跨路径分歧（T5-F4 登记）**：路径(i) 音频跟随活跃轨（跳后即静音轨）vs 路径(ii) 音频恒为 seg1（主时钟+脉冲基准轨，静音轨切换等价）——M2 判定场景为 S1（恒 t0 脉冲轨），此分歧不影响判定；T8 报告披露，产品化（ADR-006）需统一
+  - **遮挡语义（T6 实证登记）**：路径(ii) wgpu surface 对被遮挡窗口报 `Occluded` 且零呈现（行缺失属环境遮挡非媒体丢失）；路径(i) Metal 直呈不受遮挡影响——T6 采集窗口必须可见（window.json `on_screen` 门禁），ADR-006 报告载明
+  - **M5a 胶水构成与排除项登记载体** = `docs/tasks/issue-2.md` §T7 记录（288/800 行；`c/engine_ffi.c` 240 行登记排除）
 
 - **M1** = (expected_counted − 非boundary实呈) / expected_counted；S1 期望 **3595**（3600 − 5 接缝帧；W2a 修正：原登记 3585=3600−15 混用逐轨接缝计数与单流期望基数，完美播放器会得出负掉帧率——合成流口径下接缝帧 = LOOPS−1 = 5，修改依据 `gen/make_scenarios.py` 文件头 + MR-1.9，**采数前重登记**，阈值不动）
 - **M3** = 注入 → 首帧更新（墙钟，10ms 轮询量化误差 ≤10ms 声明）
