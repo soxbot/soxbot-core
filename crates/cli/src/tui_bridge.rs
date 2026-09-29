@@ -40,8 +40,12 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             soxbot_core::agent::RunOutcome::Failed(_)
             | soxbot_core::agent::RunOutcome::Cancelled => TuiEvent::RunFailed,
         }),
-        RunEvent::RoundStarted(_) | RunEvent::ReasoningDelta(_) | RunEvent::ToolFinished { .. } => {
-            UiAction::Ignored
+        RunEvent::RoundStarted(_) => UiAction::Ignored,
+        // #112-P0：思考流与工具成败从无渲染（Ignored）变为推送臂——业主 F4：
+        // thinking / 工具成败需可区分；样式包裹在 tui_session 推送出口（tui_style）。
+        RunEvent::ReasoningDelta(t) => UiAction::Push(t.clone()),
+        RunEvent::ToolFinished { name, ok } => {
+            UiAction::Push(format!("工具 {name} {}", if *ok { "成功" } else { "失败" }))
         }
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
         RunEvent::NodeStarted { done, total, .. } | RunEvent::NodeFinished { done, total, .. } => {
@@ -139,7 +143,7 @@ mod tests {
         );
         assert_eq!(
             translate_run_event(&RunEvent::ReasoningDelta("r".into()), &TuiState::Thinking),
-            UiAction::Ignored
+            UiAction::Push("r".into())
         );
         assert_eq!(
             translate_run_event(&RunEvent::RoundStarted(1), &TuiState::Thinking),
@@ -153,7 +157,18 @@ mod tests {
                 },
                 &TuiState::Tool
             ),
-            UiAction::Ignored
+            UiAction::Push("工具 x 成功".into())
+        );
+        // #112-P0：工具失败也渲染（原 Ignored——业主 F4：工具成败需可区分）。
+        assert_eq!(
+            translate_run_event(
+                &RunEvent::ToolFinished {
+                    name: "y".into(),
+                    ok: false
+                },
+                &TuiState::Tool
+            ),
+            UiAction::Push("工具 y 失败".into())
         );
     }
 }

@@ -337,6 +337,9 @@ pub fn run_tui(
     let mut sb = StreamBuffer::new();
     let mut line = String::new();
     let mut current_tool: Option<String> = None;
+    // #112-P0：流式块态（thinking/producing 互斥块）——跨 delta 持有，出口按块包色。
+    let mut thinking_open = false;
+    let mut producing_open = false;
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
     let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
@@ -398,12 +401,38 @@ pub fn run_tui(
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         while let Ok(ev) = ev_rx.try_recv() {
             match &ev {
-                RunEvent::ToolStarted { name } => current_tool = Some(name.clone()),
-                RunEvent::ToolFinished { .. } => current_tool = None,
+                RunEvent::ToolStarted { name } => {
+                    current_tool = Some(name.clone());
+                    // #112-P0：块切换——进工具前闭 thinking/producing 块（降级=空串无害）。
+                    if thinking_open || producing_open {
+                        sb.push(&crate::tui_style::close());
+                        thinking_open = false;
+                        producing_open = false;
+                    }
+                }
+                RunEvent::ToolFinished { .. } | RunEvent::Finished(_) => {
+                    if matches!(&ev, RunEvent::ToolFinished { .. }) {
+                        current_tool = None;
+                    }
+                    if thinking_open || producing_open {
+                        sb.push(&crate::tui_style::close());
+                        thinking_open = false;
+                        producing_open = false;
+                    }
+                }
                 _ => {}
             }
             match crate::tui_bridge::translate_run_event(&ev, &m.state()) {
-                crate::tui_bridge::UiAction::Push(t) => sb.push(&t),
+                crate::tui_bridge::UiAction::Push(t) => {
+                    // #112-P0：流式块着色出口（thinking/正文块首开码；工具成败整行 badge）。
+                    let wrapped = crate::tui_style::wrap_stream_push(
+                        t,
+                        &ev,
+                        &mut thinking_open,
+                        &mut producing_open,
+                    );
+                    sb.push(&wrapped);
+                }
                 crate::tui_bridge::UiAction::Transition(t) => {
                     let _ = m.handle(t.clone());
                     if matches!(
@@ -417,7 +446,16 @@ pub fn run_tui(
                 crate::tui_bridge::UiAction::Multi(v) => {
                     for a in v {
                         match a {
-                            crate::tui_bridge::UiAction::Push(t) => sb.push(&t),
+                            // #112-P0：tool 态 TextDelta（产出块首）同出口包裹（与单 Push 臂同构）。
+                            crate::tui_bridge::UiAction::Push(t) => {
+                                let wrapped = crate::tui_style::wrap_stream_push(
+                                    t,
+                                    &ev,
+                                    &mut thinking_open,
+                                    &mut producing_open,
+                                );
+                                sb.push(&wrapped);
+                            }
                             crate::tui_bridge::UiAction::Transition(t) => {
                                 let _ = m.handle(t);
                             }

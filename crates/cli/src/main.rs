@@ -644,6 +644,11 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
             }
             Ok(out)
         });
+    // #112-P0：样式探测——TTY 且未设 NO_COLOR 才启用（非 TTY/测试降级纯文本，红线零回退）。
+    soxbot_cli::tui_style::set_enabled(
+        std::io::IsTerminal::is_terminal(&std::io::stdout())
+            && std::env::var_os("NO_COLOR").is_none(),
+    );
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,
