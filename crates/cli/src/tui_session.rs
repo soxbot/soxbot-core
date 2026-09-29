@@ -281,6 +281,21 @@ fn reload_config(paths: &RuntimePaths, config: &mut Arc<Config>) -> Result<(), S
     Ok(())
 }
 
+/// #112-P3（F3）：排队内容逐条预览行（第 N 位 + 24 字符截断）——纯函数可测。
+fn queue_preview_lines(queue: &std::collections::VecDeque<String>) -> Vec<String> {
+    queue
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let mut head: String = q.chars().take(24).collect();
+            if q.chars().count() > 24 {
+                head.push('…');
+            }
+            format!("  排队第{}位：{head}", i + 1)
+        })
+        .collect()
+}
+
 /// `/settings` 摘要：配置路径 + 关键键值 + 修改入口提示。
 fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
     format!(
@@ -535,6 +550,16 @@ pub fn run_tui(
                     if run_queue.len() >= 16 {
                         sb.push("队列已满（16），该输入被拒绝\n");
                     } else {
+                        // #112-P2/P3（F1/F3）：排队输入即回显（User 角色 + 第 N 位内容预览——
+                        // 业主实测：排队报位次但提示词不显示）。
+                        let queued_text = line.clone();
+                        sb.push(&format!(
+                            "{}\n",
+                            crate::tui_style::line(
+                                crate::tui_style::Role::User,
+                                &format!("{}（排队第 {} 位）", queued_text, run_queue.len() + 1),
+                            ),
+                        ));
                         run_queue.push_back(std::mem::take(&mut line));
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Queued {
                             position: run_queue.len(),
@@ -874,6 +899,10 @@ pub fn run_tui(
                                     if running.is_some() { 1 } else { 0 },
                                     run_queue.len(),
                                 ));
+                                // #112-P3（F3）：排队内容逐条预览（业主实测：报位不显内容）。
+                                for prev in queue_preview_lines(&run_queue) {
+                                    sb.push(&format!("{prev}\n"));
+                                }
                             }
                             SA::Cancel => {
                                 // #106-T5：取消当前运行（§4.9 级联；单飞语义——run id 参数仅记入回显）。
@@ -1017,6 +1046,12 @@ pub fn run_tui(
                         }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
+                        // #112-P2（F1）：提交即回显——用户消息以 User 角色入对话流
+                        //（业主实测：输入提示词无任何显示）。
+                        sb.push(&format!(
+                            "{}\n",
+                            crate::tui_style::line(crate::tui_style::Role::User, &goal),
+                        ));
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                         let cancel_thread = Arc::clone(&cancel);
@@ -1958,6 +1993,13 @@ mod tests {
             backend.frames_contain("排队中"),
             "运行中输入应显示排队行（AC-1）"
         );
+        // #112-P2/P3（F1/F3）：排队输入即回显（User 角色 + 位次内容预览）。
+        assert!(
+            backend.frames_contain("❯ 第二（排队第 1 位）"),
+            "排队输入应回显内容与位次（业主实测 F1/F3）"
+        );
+        // #112-P2（F1）：首轮提交即回显。
+        assert!(backend.frames_contain("❯ 你好"), "提交即回显（业主实测 F1）");
         assert!(
             backend.frames_contain("完成[第二]"),
             "出队任务的交付契约应入流（AC-1）"
@@ -3004,6 +3046,22 @@ mod tests {
         let only_user = vec![ChatMessage::new(Role::User, "q")];
         assert!(last_assistant(&only_user).is_none());
         assert!(last_assistant(&[]).is_none());
+    }
+
+    /// #112-P3（F3）：排队内容预览行——编号 + 24 字符截断（纯函数直测·零时序依赖）。
+    #[test]
+    fn t_p3_queue_preview_lines() {
+        let mut q = std::collections::VecDeque::new();
+        q.push_back("第二".to_string());
+        q.push_back(
+            "很长的排队内容很长的排队内容很长的排队内容很长的排队内容超过二十四字".to_string(),
+        );
+        let lines = queue_preview_lines(&q);
+        assert_eq!(lines[0], "  排队第1位：第二");
+        assert!(lines[1].starts_with("  排队第2位："), "{lines:?}");
+        assert!(lines[1].ends_with('…'), "超长应截断加省略号：{lines:?}");
+        assert_eq!(lines.len(), 2);
+        assert!(queue_preview_lines(&std::collections::VecDeque::new()).is_empty());
     }
 
     /// #111-D1 config_set_key + settings_summary：真临时根（写配置→set→读回）。
