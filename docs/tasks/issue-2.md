@@ -38,3 +38,5 @@
 | 2026-09-29 | W0+ | — | 业主「确认」：三项待确认全批准·T0 验收通过·W1 开工 | — |
 | 2026-09-29 | W1a | （见 fastlane） | T1：场景固化（种子 20260929）+ 素材生成（Pillow 管线·ffmpeg 9 无 drawtext 的替代路线）+ 核对清单 24/24 | 本笔后跑 |
 | 2026-09-29 | W1b | （见 fastlane） | T2：harness（measure.sh/metrics.py/sample_cpu.py/mock_player.py）+ 自校验 17/17（含 M4 负核数修复：exec 包裹 + cputime 单调包络） | 本笔后跑 |
+| 2026-09-29 | W2a | `3acdc34` | T1 口径修正（采数前重登记）：S1 合成流行语义钉死（expected 3595·boundary 5）+ frames.csv 行语义 + W2 实现约定（窗口/回调/注入/活跃轨）——原登记 3585 混用逐轨接缝与单流基数（MR-1.9 缺陷） | ci-check ✓ |
+| 2026-09-29 | W2b | `2f6b332` | T3 路径(i)：AVFoundation+Metal 最小预览（AVComposition 锁步 + CVDisplayLink/渲染线程分离 + decode-ahead/present(at:) 网格 + self/cgevent 双注入 + colorspace 证据）——实测 3600tick@60Hz·boundary=5 精中·S2 10 跳·S3 25 步·m1_drop=1.22%（submission-vs-latch 缺口 1~3% 如实登记·T6 受控复核）·m4=0.109 核/132MB·m3=108.4ms | ci-check ✓ |
