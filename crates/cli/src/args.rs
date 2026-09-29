@@ -1176,9 +1176,15 @@ mod tests {
     #[test]
     fn t_r6_mode_face_rejections() {
         let e = parse_args(["--mode=json"]).expect_err("TUI 面拒非 tui");
-        assert!(matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("仅 -p 面")), "{e:?}");
+        assert!(
+            matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("仅 -p 面")),
+            "{e:?}"
+        );
         let e = parse_args(["-p", "目标", "--mode", "bogus"]).expect_err("-p 面未知值拒");
-        assert!(matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("未知值")), "{e:?}");
+        assert!(
+            matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("未知值")),
+            "{e:?}"
+        );
     }
 
     #[test]
