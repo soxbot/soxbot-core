@@ -48,5 +48,7 @@ CSV schema：`scenario,label,sample,metric,value,unit`（`sample` 形如 `sample
 ## 现状（W1 收口时点）
 
 - ✅ T1：素材生成/核对（`gen/`）；✅ T2：本 harness + 自校验全绿
-- ⏳ T3/T4（真实播放器）→ W2；⏳ CGEvent 注入器 + M2 采集比对 → T6
+- ✅ T3 路径(i)：`player-avfoundation/`（Swift·AVComposition+CAMetalLayer·presented handler 口径）
+- ✅ T4 路径(ii)：`player-wgpu/`（Rust 引擎 cdylib + Swift 薄宿主·MR-1.11 栈零拷贝·present 返回口径）
+- ⏳ CGEvent 注入器 + M2 采集比对 → T6；S4 定性走查（(ii) 已备 resize FFI）
 - mock `--speed` 仅测试夹具；真实播放器恒速 1

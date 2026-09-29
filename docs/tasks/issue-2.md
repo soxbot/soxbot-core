@@ -13,8 +13,8 @@
 | W0 | **T0** | 流程补充：issue-guide §1/§7/§8 纳入 `spike` + `.github/ISSUE_TEMPLATE/spike.md`（五项必填） | 业主 | ✅ 本波·**业主已验收（2026-09-29）** |
 | W1 | T1 | 统一素材与场景脚本（MR-1.1–1.8 + 每帧烧录帧号 + 固定种子序列 + S2 瞬态窗口落盘） | 主 Agent | ✅ 素材 3×10s 生成 + 核对清单 24/24 全过（VUI 三标·脉冲 ±1 采样） |
 | W1 | T2 | harness（`measure.sh` + `measure.test.sh` 统计自校验 + 环境快照自动化） | 主 Agent | ✅ 自校验 17/17 全过（mock 端到端 S1/S2/S3 + validate 双向一致） |
-| W2 | T3 | 路径 (i)：AVFoundation + Metal 最小预览（release；`CAMetalLayer`，MR-1.12） | 主 Agent | ☐ |
-| W2 | T4 | 路径 (ii)：Rust+wgpu → 原生 surface 嵌入（release；解码栈 MR-1.11 钉死 VideoToolbox） | 主 Agent | ☐ |
+| W2 | T3 | 路径 (i)：AVFoundation + Metal 最小预览（release；`CAMetalLayer`，MR-1.12） | 主 Agent | ✅ `2f6b332` |
+| W2 | T4 | 路径 (ii)：Rust+wgpu → 原生 surface 嵌入（release；解码栈 MR-1.11 钉死 VideoToolbox） | 主 Agent | ✅ `d7f5867` |
 | W3 | T5 | 场景一致性核对（A 类 MR 项 + MR-1.14 回调语义） | test-acceptor | ☐ |
 | W3 | T6 | 指标采集（120 判定样本 + 快照逐条关联；缺失作废重采） | 主 Agent | ☐ |
 | W3 | T7 | M5a 胶水行数（tokei，列明排除项）+ M5b 风险清单起草 | **业主终审 M5b** | ☐ |
@@ -40,3 +40,4 @@
 | 2026-09-29 | W1b | （见 fastlane） | T2：harness（measure.sh/metrics.py/sample_cpu.py/mock_player.py）+ 自校验 17/17（含 M4 负核数修复：exec 包裹 + cputime 单调包络） | 本笔后跑 |
 | 2026-09-29 | W2a | `3acdc34` | T1 口径修正（采数前重登记）：S1 合成流行语义钉死（expected 3595·boundary 5）+ frames.csv 行语义 + W2 实现约定（窗口/回调/注入/活跃轨）——原登记 3585 混用逐轨接缝与单流基数（MR-1.9 缺陷） | ci-check ✓ |
 | 2026-09-29 | W2b | `2f6b332` | T3 路径(i)：AVFoundation+Metal 最小预览（AVComposition 锁步 + CVDisplayLink/渲染线程分离 + decode-ahead/present(at:) 网格 + self/cgevent 双注入 + colorspace 证据）——实测 3600tick@60Hz·boundary=5 精中·S2 10 跳·S3 25 步·m1_drop=1.22%（submission-vs-latch 缺口 1~3% 如实登记·T6 受控复核）·m4=0.109 核/132MB·m3=108.4ms | ci-check ✓ |
+| 2026-09-29 | W2c | `d7f5867` | T4 路径(ii)：Rust+wgpu→原生 surface 嵌入（MR-1.11 栈全通：ffmpeg9+VT→CVPixelBuffer→IOSurface→wgpu-hal 零拷贝 + cpal 主时钟 + WGSL 709 同数学 + 循环语义 + cgevent + resize FFI）——实测 S1 counted=3595 精中 M1=0.0%·S2 10 跳·S3 中位 16.8ms·零拷贝探针 100/100 | ci-check ✓ |
