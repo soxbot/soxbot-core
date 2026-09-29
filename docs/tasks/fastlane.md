@@ -117,3 +117,5 @@
 | 2026-09-29 | #2-W3 T5（test-acceptor `ef4c6176`）：场景一致性核对 C 级 49/100——10 findings（F1/F2 High·F3-F6 Med·F7-F10 Low）·9/12 项过；处置：F1/F2/F3/F5 修·F4 登记分歧·F6 回滚未提交基线·F7-F10 入 T8 报告 | gate:ci-check✓ |
 | 2026-09-29 | #2-W3.5 修正迭代（`2e3610e`）：F1 S1 合成末端钳制（loops×seg，越界帧不计·boundary=5 复验精中）+ F2 seeks.jsonl 契约 JSON 行（10 行复验）+ F3 择屏 1920×1080 强制 + F5 colorspace sRGB/drawable/backing_scale 字段 + on_screen 自报周期 window.json + occlusion_check 门禁（CGWindowList+自报双判据）+ canJoinAllSpaces（Occluded 零呈现实证后加）+ decode_probe 类型修正 | gate:ci-check✓ |
 | 2026-09-29 | #2-W3 T7（`2e3610e`）：M5a 胶水 288/800 行达标（host 246 + ffi.rs 42；engine_ffi.c 240 登记排除·构成入 issue-2.md T7 记录节）+ M5b 风险清单 6 条草案（**待业主终审**） | gate:ci-check✓ |
+| 2026-09-29 | #112 epic(polish-cli) 立案：业主实测四缺陷（F1 提示词无回显/F2 切换要退出重进/F3 排队内容不显示/F4 纯 ASCII 无色）——业主裁决两原则：新开 Epic（不重开 #111）+ 所有切换立即生效（「下次启动生效」语义全仓退役）；波次 P0 ANSI 样式基建→P1 热切换基建（并行）→P2 回显/P3 排队预览→P4 业主终验；验收口径修正：工程评级=准入非完成，业主实测=唯一裁判 | issue:112 |
+| 2026-09-29 | 事故留痕：#112 立案轮误判 create 未成功（输出核读不严）→ 重复建 #113 → 已关 not planned 留痕 duplicate；教训：gh issue create 的 URL 输出即成功凭证，台账回填前必核 issue list 实态 | R6✓ |
