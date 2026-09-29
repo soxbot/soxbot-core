@@ -45,8 +45,13 @@ def s3_scrub() -> list[dict]:
     return seq
 
 def main() -> None:
-    s1_expected = FPS * 60  # 3600：60s × 60fps
-    boundary_excluded = TRACKS * (LOOPS - 1)  # 15：每轨 5 个接缝 × 3 轨
+    # 合成流口径（2026-09-29 W2a 修正登记）：S1 的 frames.csv 每行 = 一个呈现的合成帧（vsync drawable），
+    # 期望基数 = 60s × 60fps = 3600（与 Issue §4.3 已批口径一致）。
+    # 原登记 boundary_excluded=TRACKS*(LOOPS-1)=15 把逐轨接缝计数与单流期望基数混算（算术缺陷：
+    # 任何自洽实现下完美播放器都会得出负掉帧率）。三轨同钟锁步 → 接缝在合成帧上重合，
+    # 合成流的接缝帧数 = LOOPS-1 = 5。修改依据：本文件头「改口径必须改脚本并重登记」+ MR-1.9（实现前钉死行语义）。
+    s1_expected = FPS * 60  # 3600：60s × 60fps（合成流：每 vsync 一个呈现帧）
+    boundary_excluded = LOOPS - 1  # 5：三轨锁步接缝重合，每个接缝一个合成 boundary 帧
     doc = {
         "seed": SEED,
         "generated_by": "gen/make_scenarios.py（幂等复现；改口径必须改脚本并重登记）",
@@ -58,7 +63,8 @@ def main() -> None:
             "expected_total_presentations": s1_expected,
             "boundary_excluded": boundary_excluded,
             "expected_counted_presentations": s1_expected - boundary_excluded,
-            "loop_semantics": "播放器在循环接缝后首个呈现帧标 boundary=1；"
+            "loop_semantics": "frames.csv 每行 = 一个呈现的合成帧（W2a 修正：合成流口径）；"
+                              "播放器在循环接缝后首个合成帧标 boundary=1（三轨同钟锁步→接缝重合）；"
                               "M1 = (expected_counted − 非boundary实呈)/expected_counted（MR-1.1 口径）",
             "stable_window_s": [2.0, 58.0],  # M2 S1 判定窗口（排除起播前 2s；R2-2）
         },

@@ -13,9 +13,9 @@
     "mr": "MR-1.3",
     "desc": "3 轨同播 60 秒连续播放；每轨素材循环 6 次填充",
     "expected_total_presentations": 3600,
-    "boundary_excluded": 15,
-    "expected_counted_presentations": 3585,
-    "loop_semantics": "播放器在循环接缝后首个呈现帧标 boundary=1；M1 = (expected_counted − 非boundary实呈)/expected_counted（MR-1.1 口径）",
+    "boundary_excluded": 5,
+    "expected_counted_presentations": 3595,
+    "loop_semantics": "frames.csv 每行 = 一个呈现的合成帧（W2a 修正：合成流口径）；播放器在循环接缝后首个合成帧标 boundary=1（三轨同钟锁步→接缝重合）；M1 = (expected_counted − 非boundary实呈)/expected_counted（MR-1.1 口径）",
     "stable_window_s": [
       2.0,
       58.0
