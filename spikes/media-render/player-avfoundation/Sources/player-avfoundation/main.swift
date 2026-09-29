@@ -60,6 +60,29 @@ func parseCLI() throws -> CLI {
     return c
 }
 
+// window.json 写入（T6 注入器定位面）：视频视图全局屏幕矩形 + 屏幕刷新率 + 前台状态
+func writeWindowJSON(_ view: NSView, _ dir: String) {
+    guard let win = view.window, let screen = win.screen else { return }
+    let global = win.convertToScreen(view.convert(view.bounds, to: nil))
+    var rate: Double = 0
+    if let did = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+       let mode = CGDisplayCopyDisplayMode(did) {
+        rate = mode.refreshRate
+    }
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+    let obj: [String: Any] = [
+        "x": Double(global.origin.x), "y": Double(global.origin.y),
+        "w": Double(global.width), "h": Double(global.height),
+        "refresh_hz": rate, "frontmost": front, "display_id": Int(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0),
+    ]
+    let url = URL(fileURLWithPath: dir).appendingPathComponent("window.json")
+    let tmp = url.deletingLastPathComponent().appendingPathComponent(".window.json.tmp")
+    try? JSONSerialization.data(withJSONObject: obj).write(to: tmp)
+    try? FileManager.default.removeItem(at: url)
+    try? FileManager.default.moveItem(at: tmp, to: url)
+    FileHandle.standardError.write("[window] \(global) @\(rate)Hz front=\(front)\n".data(using: .utf8)!)
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let cli: CLI
     let videoView: SpikeVideoView
@@ -95,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         videoView.layoutSubtreeIfNeeded()
+        writeWindowJSON(videoView, cli.sampleDir)
         renderer.startDisplayLink()             // 窗口就绪后启动 vsync 节拍（MR-1.13）
     }
 

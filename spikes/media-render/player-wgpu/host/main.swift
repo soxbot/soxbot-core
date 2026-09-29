@@ -30,18 +30,43 @@ final class SpikeVideoView: NSView {
     }
 }
 
+// window.json 写入（T6 注入器定位面）：视频视图全局屏幕矩形 + 屏幕刷新率 + 前台状态
+func writeWindowJSON(_ view: NSView, _ dir: String) {
+    guard let win = view.window, let screen = win.screen else { return }
+    let global = win.convertToScreen(view.convert(view.bounds, to: nil))
+    var rate: Double = 0
+    if let did = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+       let mode = CGDisplayCopyDisplayMode(did) {
+        rate = mode.refreshRate
+    }
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+    let obj: [String: Any] = [
+        "x": Double(global.origin.x), "y": Double(global.origin.y),
+        "w": Double(global.width), "h": Double(global.height),
+        "refresh_hz": rate, "frontmost": front, "display_id": Int(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0),
+    ]
+    let url = URL(fileURLWithPath: dir).appendingPathComponent("window.json")
+    let tmp = url.deletingLastPathComponent().appendingPathComponent(".window.json.tmp")
+    try? JSONSerialization.data(withJSONObject: obj).write(to: tmp)
+    try? FileManager.default.removeItem(at: url)
+    try? FileManager.default.moveItem(at: tmp, to: url)
+    FileHandle.standardError.write("[window] \(global) @\(rate)Hz front=\(front)\n".data(using: .utf8)!)
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let engine: OpaquePointer?
     let videoView: SpikeVideoView
     let window: NSWindow
+    let sampleDir: String
     var displayLink: CVDisplayLink?
     var clickAnchor: CGPoint?
     var dragActive = false
     var doneTimer: Timer?
 
-    init(engine: OpaquePointer?, window: NSWindow) {
+    init(engine: OpaquePointer?, window: NSWindow, sampleDir: String) {
         self.engine = engine
         self.window = window
+        self.sampleDir = sampleDir
         let v = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080))
         let layer = v.metalLayer
         layer.pixelFormat = .bgra8Unorm
@@ -61,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         videoView.layoutSubtreeIfNeeded()
+        writeWindowJSON(videoView, self.sampleDir)
 
         // 显示链：回调只发信号（渲染在 Rust 线程）
         var link: CVDisplayLink?
@@ -207,7 +233,7 @@ final class AppBootstrap {
             return 2
         }
 
-        let delegate = AppDelegate(engine: engine, window: window)
+        let delegate = AppDelegate(engine: engine, window: window, sampleDir: sample)
         app.delegate = delegate
         // contentView 在 AppDelegate.init 内装配（同一 view 实例）
         window.contentView = delegate.videoView
