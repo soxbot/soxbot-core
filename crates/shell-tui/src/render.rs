@@ -57,14 +57,66 @@ pub fn format_k(v: u64) -> String {
     }
 }
 
+/// SGR 参数字符判定（数字/分号/问号私有标记）。
+fn sgr_param(c: char) -> bool {
+    c.is_ascii_digit() || c == ';' || c == '?'
+}
+
+/// 剥除 ANSI CSI 序列后的**显示列宽**（CJK=2 列；转义序列零宽）——pad 补齐口径。
+pub fn visible_cols(line: &str) -> usize {
+    let mut cols = 0usize;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&c) = chars.peek() {
+                    if c == 'm' || !sgr_param(c) {
+                        if c == 'm' {
+                            chars.next();
+                        }
+                        break;
+                    }
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        cols += ch.width().unwrap_or(1).max(1);
+    }
+    cols
+}
+
 /// 按**显示列**截断一行（CJK=2 列；不劈字符）——#94 排版修正。
+/// #112-P4a（业主实测反馈）：**SGR 感知**——转义序列零宽放行且**不劈序列**
+/// （劈裂的 `\u{1b}[1;` 会让终端吞掉后续整段显示＝「屏幕无反馈」根因）；
+/// 超宽丢正文时仍继续收集序列（保尾部复位码完整，防色泄漏到下一行）。
 pub fn truncate_cols(line: &str, max_cols: usize) -> String {
     let mut out = String::new();
     let mut cols = 0usize;
-    for ch in line.chars() {
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            out.push(ch);
+            if chars.peek() == Some(&'[') {
+                out.push(chars.next().unwrap());
+                while let Some(&c) = chars.peek() {
+                    if !sgr_param(c) {
+                        if c == 'm' {
+                            out.push(c);
+                            chars.next();
+                        }
+                        break;
+                    }
+                    out.push(c);
+                    chars.next();
+                }
+            }
+            continue;
+        }
         let w = ch.width().unwrap_or(1).max(1);
         if cols + w > max_cols {
-            break;
+            continue; // 超宽：丢正文但继续扫（尾码放行）
         }
         cols += w;
         out.push(ch);
@@ -73,9 +125,10 @@ pub fn truncate_cols(line: &str, max_cols: usize) -> String {
 }
 
 /// 截断并**补空格到整行宽**（清上一帧同位置残影；#94）。
+/// 补齐数按 `visible_cols`（剥码宽）——含 SGR 行不再被转义字节虚增列数。
 pub fn pad_to_width(line: &str, width: usize) -> String {
     let mut s = truncate_cols(line, width);
-    let cur = s.width();
+    let cur = visible_cols(&s);
     if cur < width {
         s.push_str(&" ".repeat(width - cur));
     }
@@ -225,6 +278,32 @@ impl StreamBuffer {
 
 #[cfg(test)]
 mod tests {
+
+    /// #112-P4a（业主实测反馈·真 TTY 维度）：SGR 感知截断/补齐——
+    /// 序列零宽、不劈序列（劈裂 `\u{1b}[1;` ⇒ 终端吞后续显示＝「无反馈」根因）、
+    /// 超宽保尾码防色泄漏、残缺序列不吞正文、pad 按剥码宽。
+    #[test]
+    fn sgr_aware_truncate_pad() {
+        let styled = "\u{1b}[1;36m❯ 你好\u{1b}[0m";
+        assert_eq!(visible_cols(styled), 6); // ❯1 空1 你2 好2
+        // pad：补齐按剥码宽（10 列 → 补 4 空格）；序列完整保留。
+        let padded = pad_to_width(styled, 10);
+        assert_eq!(visible_cols(&padded), 10);
+        assert!(padded.starts_with("\u{1b}[1;36m"));
+        assert!(padded.ends_with("\u{1b}[0m    "));
+        // 截断：序列整体保留（不劈）、正文按列丢、尾码保留（防色泄漏）。
+        assert_eq!(truncate_cols(styled, 4), "\u{1b}[1;36m❯ 你\u{1b}[0m");
+        assert_eq!(truncate_cols(styled, 1), "\u{1b}[1;36m❯\u{1b}[0m");
+        // 残缺序列（无 m）：终止于非参数字符，正文不吞。
+        assert_eq!(truncate_cols("\u{1b}[1;3你好", 10), "\u{1b}[1;3你好");
+        // ESC 后非 [（非 CSI 序列）：不进入序列收集，逐字按正文处理。
+        assert_eq!(truncate_cols("\u{1b}M你好", 10), "\u{1b}M你好");
+        assert_eq!(visible_cols("\u{1b}M你好"), 5);
+        // 无 ANSI 行为与旧版一致（回归）。
+        assert_eq!(truncate_cols("中文abc", 4), "中文");
+        assert_eq!(pad_to_width("ab", 4), "ab  ");
+    }
+
     use super::*;
 
     /// TC-AC6-1 机测代理：7 态状态行文案互异且非空。
