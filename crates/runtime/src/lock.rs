@@ -112,6 +112,20 @@ pub fn try_acquire(lock_path: &Path) -> Result<LockOutcome, RuntimeError> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::time::Duration;
+
+    /// #112-P4c 门禁修复：macOS 下 release（close fd）→ 立即重取偶现**瞬时 Held**
+    /// （flock 经 close 的内核释放传播与重取竞争；llvm-cov 仪表化下实测 ~1/6）。
+    /// 有界重试容忍瞬时态；持续 Held（真持有者未退）仍判失败——语义不弱化。
+    fn acquire_until_not_held(path: &Path) -> LockOutcome {
+        for _ in 0..10 {
+            match try_acquire(path).expect("acquire") {
+                LockOutcome::Held => std::thread::sleep(Duration::from_millis(10)),
+                ok => return ok,
+            }
+        }
+        panic!("重试 10 次后仍 Held——非瞬时态，判失败");
+    }
 
     fn temp_lock() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -200,14 +214,14 @@ mod tests {
         // 3) 释放后重取 ⇒ 取得。
         first.release().expect("释放");
         // release 只解 flock 不删文件 ⇒ 重取=残留接管（StaleTakenOver）——E2 设计语义，合法取得。
-        let second = match try_acquire(&path).expect("重取") {
+        let second = match acquire_until_not_held(&path) {
             LockOutcome::Acquired(lock) | LockOutcome::StaleTakenOver(lock) => lock,
             LockOutcome::Held => panic!("释放后不得 Held"),
         };
         second.release().expect("再释放");
         // 4) 残留锁文件（无存活进程语义的文件内容）⇒ StaleTakenOver 直接接管。
         std::fs::write(&path, b"999999\n").expect("写残留");
-        match try_acquire(&path).expect("三取") {
+        match acquire_until_not_held(&path) {
             LockOutcome::StaleTakenOver(lock) => lock.release().ok(),
             LockOutcome::Acquired(lock) => lock.release().ok(),
             LockOutcome::Held => panic!("无存活进程不得 Held"),

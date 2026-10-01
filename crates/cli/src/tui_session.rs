@@ -2039,7 +2039,10 @@ mod tests {
     #[test]
     fn queued_input_auto_dequeues_in_order() {
         let mut backend = MockBackend::new(
-            text_keys("你好")
+            // #112-P4c 覆盖补全：首键空行 Enter（apply_key 非 Submitted ⇒ continue）。
+            [Key::Enter]
+                .into_iter()
+                .chain(text_keys("你好"))
                 .into_iter()
                 .chain([Key::Enter])
                 .chain(text_keys("第二"))
@@ -2219,6 +2222,56 @@ mod tests {
         assert!(!g.contains(&"q17".to_string()), "第 17 条不得入队执行");
     }
 
+
+    /// #112-P4c（业主实测回流·端到端）：流式长行尾随可见——60×CJK delta 累积成
+    /// 超宽单行后追加 "END"，帧内必须能看到 END（旧行为截头 ⇒ 此断言必挂）。
+    #[test]
+    fn streaming_long_line_tail_follows_visible() {
+        let mut backend =
+            MockBackend::new(text_keys("你好").into_iter().chain([Key::Enter]).collect(), true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+            for _ in 0..60 {
+                on_event(&RunEvent::TextDelta("甲".into()));
+            }
+            // 窗口 1：让 UI 画到超长中间态（末行 = 进行中流式行）。
+            std::thread::sleep(Duration::from_millis(150));
+            on_event(&RunEvent::TextDelta("END".into()));
+            // 窗口 2：END 已在末行尾部——尾随切片必须在帧内可见。
+            std::thread::sleep(Duration::from_millis(150));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：完成\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("END"),
+            "流式长行尾部的最新 delta 必须入帧（业主实测：无流式输出可见）"
+        );
+    }
 
     /// TC-A1-2（T5）：运行中 Esc 取消 ⇒ 队列保留，回 idle 后自动出队执行。
     #[test]
