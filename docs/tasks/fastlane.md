@@ -124,3 +124,4 @@
 | 2026-09-29 | #112-P2+P3 用户回显+排队预览：idle/入队双臂 ❯ 回显（User 粗青）+ 入队位次内容 + /runs 逐条预览（queue_preview_lines 纯函数 24 字截断）——纯函数直测修复 coverage 95.01% 回线（插测 /runs 排队态被当任务入队的时序教训：运行中斜杠入队既定设计） | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P4 业主实测回流双修复：P4a 渲染层 SGR 感知（truncate/pad 剥码宽·不劈序列·保尾码——真 TTY 撕裂吞字＝「无反馈」根因；此前测试全在降级态、启用分支零覆盖为漏网根源）+ P4b 运行中斜杠分级即时处理（Runs/Model/Thinking/Settings/Logs/Cancel 即时；会话类回落排队）+ 队满拒绝测试（#99 臂首次覆盖）+ t8 马拉松扩容——coverage 95.00% 回线 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P4c 流式可见性：build_frame 列方向截头＝「无流式输出」根因（delta 无换行→超宽单行→新内容恒在截断点后）——tail_slice 仅末行尾随切片（SGR 感知）+ tui_style close() 块断行（换行+复位·降级保留断行）+ open_block 去块内复位；配套 lock 测试瞬时 Held 重试（macOS close→重取竞争 ~1/6 flake）+ 3 处分支探针——coverage 95.02% 回线 | gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P4d 动态指示：status_line 此前定义/测试但从未接进 build_frame（恒显「工具: 待命」）——状态区改「转轮+状态行+工具段」组合，运行态 10 帧 braille 转轮每帧推进 + 2s 无事件占位提示「⏳ 已提交，正在连接模型」（无网络不再静默；失败原因经交付契约已有链路入流） | gate:unit,coverage,ci-check✓ |
