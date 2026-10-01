@@ -135,6 +135,63 @@ pub fn pad_to_width(line: &str, width: usize) -> String {
     s
 }
 
+/// 流式行**尾随切片**：取末尾 `max_cols` 显示列（#112-P4c，裁定 #7 尾部跟随的列方向落地）。
+/// SGR 感知——转义序列零宽整体跳过（不劈序列）；切片起点含码行前置复位码防色态泄漏。
+pub fn tail_slice(line: &str, max_cols: usize) -> String {
+    if visible_cols(line) <= max_cols {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut cols = 0usize;
+    let mut start = chars.len();
+    let mut i = chars.len();
+    while i > 0 {
+        i -= 1;
+        let c = chars[i];
+        if c == 'm' {
+            // 可能是 SGR 序列尾——向前找「ESC [ 参数* m」整体（零宽跳过）。
+            let mut j = i;
+            let mut seq_start = None;
+            while j > 0 {
+                j -= 1;
+                if sgr_param(chars[j]) {
+                    continue;
+                }
+                if chars[j] == '[' && j > 0 && chars[j - 1] == '\u{1b}' {
+                    if chars[j + 1..i].iter().all(|&x| sgr_param(x)) {
+                        seq_start = Some(j - 1);
+                    }
+                    break;
+                }
+                break;
+            }
+            if let Some(s0) = seq_start {
+                i = s0; // 跳到 ESC——序列整体不计显示列
+                start = s0;
+                continue;
+            }
+        }
+        if c == '\u{1b}' {
+            // 畸形/非 CSI 转义：零宽处理，不吞显示列。
+            start = i;
+            continue;
+        }
+        let w = c.width().unwrap_or(1).max(1);
+        cols += w;
+        if cols > max_cols {
+            start = i + 1;
+            break;
+        }
+        start = i;
+    }
+    let sliced: String = chars[start..].iter().collect();
+    if start > 0 && line.contains('\u{1b}') {
+        // 切掉了前缀且原行含码：前置复位（切片可能落在开码区间内）。
+        return format!("\u{1b}[0m{sliced}");
+    }
+    sliced
+}
+
 /// 组帧（#94，纯逻辑）：流式区垂直截断 + 旁路/状态/输入行 + 列补齐。
 /// `queued: Option<usize>` / `usage: Option<(u64,u64)>` 为旁路行入参。
 /// 帧参数上下文（#97：底部锚定布局的数据面）。
@@ -165,6 +222,8 @@ pub struct FrameCtx<'a> {
 /// 组帧（#97，纯逻辑，**底部锚定**）：状态区（横线/输入/横线/工具 skill/目录渠道/用量）
 /// 恒在底部，流式区取剩余高度垂直截断（尾部跟随）；每行按显示列截断+补齐（清残影，
 /// CJK 不劈字）；行分隔显式 \r\n（raw mode 无 ONLCR，#94 走查实证）。
+/// #112-P4c（业主实测回流）：流式行**水平方向同样尾随**——LLM delta 不带换行时整段
+/// 累积为超长单行，截头会让新内容永远落在截断点之后＝「无流式输出可见」。
 pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
@@ -190,8 +249,16 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     if !ctx.text.is_empty() {
         let all: Vec<&str> = ctx.text.split('\n').collect();
         let start = all.len().saturating_sub(body_lines);
-        for l in &all[start..] {
-            stream.push(pad_to_width(l, width.saturating_sub(1)));
+        for (li, l) in all[start..].iter().enumerate() {
+            // #112-P4c：**仅最后一行**（进行中的流式行）尾随切片——新内容可见；
+            // 完整行（斜杠输出/历史）保头（行首语义更重要，#111 口径）。
+            let is_last = li == all[start..].len() - 1;
+            let fitted = if is_last {
+                tail_slice(l, width.saturating_sub(1))
+            } else {
+                truncate_cols(l, width.saturating_sub(1))
+            };
+            stream.push(pad_to_width(&fitted, width.saturating_sub(1)));
         }
     }
     for _ in 0..body_lines.saturating_sub(stream.len()) {
@@ -302,6 +369,36 @@ mod tests {
         // 无 ANSI 行为与旧版一致（回归）。
         assert_eq!(truncate_cols("中文abc", 4), "中文");
         assert_eq!(pad_to_width("ab", 4), "ab  ");
+    }
+
+    /// #112-P4c（业主实测回流）：流式行尾随切片——新内容可见（旧行为截头会
+    /// 让追加在超宽单行尾部的 delta 永远不可见）；SGR 感知：序列不劈、越界前置复位。
+    #[test]
+    fn tail_slice_follows_tail_and_respects_sgr() {
+        // 纯文本长行：尾部保留（CJK 不劈）。
+        let long = format!("{}END", "甲".repeat(60));
+        let t = tail_slice(&long, 10);
+        assert!(t.ends_with("END"), "{t:?}");
+        assert_eq!(t.chars().filter(|&c| c == '甲').count(), 3, "{t:?}");
+        // 短行原样返回。
+        assert_eq!(tail_slice("短行", 10), "短行");
+        // 块首开码在头部（流式块形态）：切片前置复位防色泄漏，尾部完整。
+        let styled = format!("\u{1b}[1;32m{}END", "甲".repeat(60));
+        let t2 = tail_slice(&styled, 10);
+        assert!(t2.starts_with("\u{1b}[0m"), "{t2:?}");
+        assert!(t2.ends_with("END"), "{t2:?}");
+        // 开码落在尾随窗内：序列整体保留（不劈）。
+        let mid = format!("{}\u{1b}[1;32m{}END", "甲".repeat(60), "乙".repeat(40));
+        let t3 = tail_slice(&mid, 10);
+        assert!(t3.ends_with("END"), "{t3:?}");
+        assert!(!t3.contains("\u{1b}[1;"), "{t3:?}");
+        // 开码紧贴尾随窗边界：扫描分支覆盖（序列向前收集到 ESC 整体零宽）。
+        let edge = format!("{}\u{1b}[1;32m尾", "甲".repeat(58));
+        let t4 = tail_slice(&edge, 10);
+        assert!(t4.contains("尾"), "{t4:?}");
+        // lone ESC（畸形）：零宽不吞显示列。
+        assert_eq!(tail_slice("A\u{1b}B", 10), "A\u{1b}B");
+        assert_eq!(visible_cols("A\u{1b}B"), 2);
     }
 
     use super::*;

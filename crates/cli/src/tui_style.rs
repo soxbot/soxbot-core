@@ -77,18 +77,21 @@ pub fn line(role: Role, text: &str) -> String {
 /// 块级流式开码（块首注入一次；降级 = badge + 首段，无码）。
 pub fn open_block(role: Role, first: &str) -> String {
     if enabled() {
-        format!("\x1b[{}m{} {}\x1b[0m", role.sgr(), role.badge(), first)
+        // 无块内复位：色态延续到 close 的换行+复位（delta 续行同色）。
+        format!("\x1b[{}m{} {}", role.sgr(), role.badge(), first)
     } else {
         format!("{} {}", role.badge(), first)
     }
 }
 
-/// 块复位码（降级 = 空串——push 空串无害）。
+/// 块收束：**换行 + 复位**（#112-P4c 业主实测回流——thinking/正文/工具在同一
+/// 物理行累积导致新块内容追加在截断点之后不可见；块切换必须断行）。
+/// 降级 = 换行（断行语义仍需保留，仅无色）。
 pub fn close() -> String {
     if enabled() {
-        "\x1b[0m".to_string()
+        "\n\x1b[0m".to_string()
     } else {
-        String::new()
+        "\n".to_string()
     }
 }
 
@@ -153,7 +156,7 @@ mod tests {
         assert!(!enabled());
         assert_eq!(paint(Role::User, "hi"), "hi");
         assert_eq!(open_block(Role::Thinking, "想"), "… 想");
-        assert_eq!(close(), "");
+        assert_eq!(close(), "\n");
         assert_eq!(line(Role::ToolOk, "工具 x 成功"), "✔ 工具 x 成功");
 
         // 启用：精确转义序列快照（业主五类可区分的色值锚点）。
@@ -164,8 +167,8 @@ mod tests {
         assert_eq!(paint(Role::Thinking, "思"), "\x1b[2;35m思\x1b[0m");
         assert_eq!(paint(Role::ToolOk, "成"), "\x1b[1;34m成\x1b[0m");
         assert_eq!(paint(Role::ToolErr, "败"), "\x1b[1;31m败\x1b[0m");
-        assert_eq!(open_block(Role::Assistant, "你"), "\x1b[1;32m▍ 你\x1b[0m");
-        assert_eq!(close(), "\x1b[0m");
+        assert_eq!(open_block(Role::Assistant, "你"), "\x1b[1;32m▍ 你");
+        assert_eq!(close(), "\n\x1b[0m");
         assert_eq!(
             line(Role::ToolErr, "工具 x 失败"),
             "\x1b[1;31m✘ 工具 x 失败\x1b[0m"
@@ -211,7 +214,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "▍ 答案"
+            "\n▍ 答案"
         );
         assert!(!th && pr);
         // 正文续 delta：原文。
@@ -250,6 +253,25 @@ mod tests {
             "✘ 工具 fs 失败\n"
         );
 
+        // producing → thinking 反向切换（正文后再出思考 delta）：闭正文块开 thinking 块。
+        let mut th = false;
+        let mut pr = true;
+        assert_eq!(
+            wrap_stream_push(
+                "又想".into(),
+                &RunEvent::ReasoningDelta("又想".into()),
+                &mut th,
+                &mut pr
+            ),
+            "\n… 又想"
+        );
+        assert!(th && !pr);
+        // 非流式事件（TextDelta 以外的 Push 事件形态）走 _ 兜底：原样。
+        assert_eq!(
+            wrap_stream_push("x".into(), &RunEvent::RoundStarted(1), &mut th, &mut pr),
+            "x"
+        );
+
         // 启用态：块切换含复位码（闭旧码再开新码）。
         set_enabled(true);
         let mut th = false;
@@ -261,7 +283,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\x1b[2;35m… 想\x1b[0m"
+            "\x1b[2;35m… 想"
         );
         assert_eq!(
             wrap_stream_push(
@@ -270,7 +292,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\x1b[0m\x1b[1;32m▍ 答\x1b[0m"
+            "\n\x1b[0m\x1b[1;32m▍ 答"
         );
         set_enabled(false);
     }
