@@ -404,6 +404,7 @@ pub fn run_tui(
         live_model: &'a str,
         size: (usize, usize),
         skill_count: usize,
+        spinner_tick: usize,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: sb.text(),
@@ -415,6 +416,7 @@ pub fn run_tui(
             current_tool,
             cwd: &info.cwd,
             provider_model: live_model,
+            spinner_tick,
             skill_count,
             width: size.0,
             height: size.1,
@@ -431,6 +433,7 @@ pub fn run_tui(
             &model_str,
             backend.size(),
             skill_count,
+            0,
         );
         let _ = backend.draw(&ctx);
     }
@@ -448,10 +451,16 @@ pub fn run_tui(
     > = None;
     let mut pending_ack: Option<std::time::Instant> = None;
     let mut awaiting_contract = false;
+    let mut spinner_tick: usize = 0; // #112-P4d：每帧推进（运行态转轮动画）
+    // #112-P4d：本轮首个运行事件到达时刻——2s 无事件 ⇒ 入流「等待模型响应」提示。
+    let mut first_event_at: Option<std::time::Instant> = None;
+    let mut waiting_hint_shown = false;
 
     'outer: loop {
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
+        let mut got_event = false;
         while let Ok(ev) = ev_rx.try_recv() {
+            got_event = true;
             match &ev {
                 RunEvent::ToolStarted { name } => {
                     current_tool = Some(name.clone());
@@ -473,6 +482,9 @@ pub fn run_tui(
                     }
                 }
                 _ => {}
+            }
+            if first_event_at.is_none() {
+                first_event_at = Some(std::time::Instant::now());
             }
             match crate::tui_bridge::translate_run_event(&ev, &m.state()) {
                 crate::tui_bridge::UiAction::Push(t) => {
@@ -517,6 +529,16 @@ pub fn run_tui(
                 }
                 _ => {}
             }
+        }
+        // #112-P4d：提交后 2s 仍无任何运行事件 ⇒ 占位提示（无网络/慢网不再「像死了」）。
+        if running.is_some()
+            && !got_event
+            && !waiting_hint_shown
+            && let Some(t0) = first_event_at
+            && t0.elapsed() >= Duration::from_secs(2)
+        {
+            sb.push("⏳ 已提交，正在连接模型（无输出不代表无响应；/cancel 可取消）\n");
+            waiting_hint_shown = true;
         }
         // 2) 审批提问 → approval 态
         while let Ok(q) = ask_rx.try_recv() {
@@ -1139,6 +1161,9 @@ pub fn run_tui(
                             crate::tui_style::line(crate::tui_style::Role::User, &goal),
                         ));
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                        // #112-P4d：本轮等待计时起算（占位提示窗口）。
+                        first_event_at = Some(std::time::Instant::now());
+                        waiting_hint_shown = false;
                         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                         let cancel_thread = Arc::clone(&cancel);
                         let tx = ev_tx.clone();
@@ -1231,6 +1256,9 @@ pub fn run_tui(
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
             if let Some(next) = run_queue.pop_front() {
                 let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                // #112-P4d：出队同样起算等待窗口。
+                first_event_at = Some(std::time::Instant::now());
+                waiting_hint_shown = false;
                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let cancel_thread = Arc::clone(&cancel);
                 let tx = ev_tx.clone();
@@ -1266,6 +1294,7 @@ pub fn run_tui(
                 awaiting_contract = true;
             }
         }
+        spinner_tick = spinner_tick.wrapping_add(1);
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         let ctx = make_ctx(
             &m,
@@ -1276,6 +1305,7 @@ pub fn run_tui(
             &model_str,
             backend.size(),
             skill_count,
+            spinner_tick,
         );
         let _ = backend.draw(&ctx);
     }
@@ -2270,6 +2300,55 @@ mod tests {
         assert!(
             backend.frames_contain("END"),
             "流式长行尾部的最新 delta 必须入帧（业主实测：无流式输出可见）"
+        );
+    }
+
+    /// #112-P4d（业主实测回流）：2s 无运行事件 ⇒ 占位提示入帧（无网络不再「像死了」）；
+    /// 且 goals 实证提示行不入任务流。
+    #[test]
+    fn waiting_hint_after_2s_silence() {
+        let mut backend =
+            MockBackend::new(text_keys("你好").into_iter().chain([Key::Enter]).collect(), true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+            // 2.6s 完全静默（跨 2s 阈值）后才发事件。
+            std::thread::sleep(Duration::from_millis(2600));
+            on_event(&RunEvent::TextDelta("迟到的响应".into()));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：完成\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("正在连接模型"),
+            "2s 静默应出现占位提示（业主实测：无网络无提示）"
+        );
+        assert!(
+            backend.frames_contain("迟到的响应"),
+            "静默后到达的事件仍应正常渲染"
         );
     }
 

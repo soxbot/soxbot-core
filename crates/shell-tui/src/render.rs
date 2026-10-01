@@ -22,6 +22,15 @@ pub fn status_line(state: TuiState) -> String {
     format!("{marker} {label}")
 }
 
+/// 转轮帧（#112-P4d 业主实测回流：提交后零动态指示＝「像死了」）。
+/// 运行态（非 Idle/Done/Failed）每帧推进一格；10 帧循环。
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+#[must_use]
+pub fn spinner_frame(tick: usize) -> &'static str {
+    SPINNER[tick % SPINNER.len()]
+}
+
 /// 排队行（AC-11 承接，裁定 #4）：「⏳ 排队中（第 N 位）…」。
 pub fn queued_line(position: usize) -> String {
     format!("⏳ 排队中（第 {position} 位）——上一任务结束后自动开始")
@@ -215,6 +224,8 @@ pub struct FrameCtx<'a> {
     pub cwd: &'a str,
     /// 渠道/模型（如 `jingyuan/glm-5.3`）。
     pub provider_model: &'a str,
+    /// 转轮帧号（#112-P4d：调用方每帧 +1；运行态驱动动态指示）。
+    pub spinner_tick: usize,
     pub width: usize,
     pub height: usize,
 }
@@ -280,16 +291,30 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         width.saturating_sub(1),
     ));
     lines.push(pad_to_width(&sep, width));
-    let tool = ctx
+    // #112-P4d：状态行 + 运行态转轮（Idle/Done/Failed 静态标记；运行态每帧转）。
+    let busy = !matches!(
+        ctx.state,
+        TuiState::Idle | TuiState::Done | TuiState::Failed
+    );
+    let spinner = if busy {
+        spinner_frame(ctx.spinner_tick)
+    } else {
+        " "
+    };
+    let tool_seg = ctx
         .current_tool
-        .map(|t| format!("⚙ 工具: {t}"))
-        .unwrap_or_else(|| "⚙ 工具: 待命".into());
+        .map(|t| format!(" · ⚙ {t}"))
+        .unwrap_or_default();
     let nodes_seg = match ctx.nodes_progress {
         Some((done, total)) => format!("  · nodes {done}/{total}"),
         None => String::new(),
     };
     lines.push(pad_to_width(
-        &format!("{tool}  · skill: {}{nodes_seg}", ctx.skill_count),
+        &format!(
+            "{spinner} {}{tool_seg}  · skill: {}{nodes_seg}",
+            status_line(ctx.state),
+            ctx.skill_count
+        ),
         width.saturating_sub(1),
     ));
     lines.push(pad_to_width(
@@ -504,6 +529,7 @@ mod frame_tests {
             nodes_progress: None,
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
+            spinner_tick: 0,
             width,
             height,
         }
@@ -531,8 +557,8 @@ mod frame_tests {
         assert!(lines[lines.len() - 5].starts_with("> "), "输入行");
         assert!(lines[lines.len() - 4].starts_with("─"), "下横线");
         assert!(
-            lines[lines.len() - 3].contains("工具") && lines[lines.len() - 3].contains("skill"),
-            "状态1 工具/skill"
+            lines[lines.len() - 3].contains("待命") && lines[lines.len() - 3].contains("skill"),
+            "状态1 状态行+skill（#112-P4d 改版：状态行入状态区）"
         );
         assert!(
             lines[lines.len() - 2].contains("~/soxbot")
@@ -557,10 +583,19 @@ mod frame_tests {
         let f = build_frame(&c);
         assert!(!f.contains("头部丢弃"), "头部应被垂直截断");
         assert!(f.contains("标记30"), "尾部保留");
-        assert!(f.contains("⚙ 工具: bash"), "当前工具名");
+        assert!(f.contains("⚙ bash"), "当前工具段（新形态 · ⚙ 工具名）");
         let mut c2 = ctx("", 80, 24);
         c2.current_tool = None;
-        assert!(build_frame(&c2).contains("⚙ 工具: 待命"));
+        assert!(build_frame(&c2).contains("● 待命"));
+        // #112-P4d：运行态转轮——tick 推进换帧字符。
+        let mut c3 = ctx("", 80, 24);
+        c3.state = TuiState::Thinking;
+        c3.spinner_tick = 0;
+        let f0 = build_frame(&c3);
+        c3.spinner_tick = 3;
+        let f3 = build_frame(&c3);
+        assert!(f0.contains("◐ 思考中") && f0.contains("⠋"), "运行态行含状态+转轮");
+        assert!(f3.contains("⠸"), "tick 推进转轮字符变化");
     }
 
     /// #97：宽度/高度异常兑底（小窗仍产出完整状态区）。

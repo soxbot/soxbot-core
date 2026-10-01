@@ -159,6 +159,7 @@ mod tests {
             nodes_progress: None,
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
+            spinner_tick: 0,
             width: 80,
             height: 24,
         };
