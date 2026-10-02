@@ -486,6 +486,70 @@ fn cmd_runtime(sub: RuntimeSub) {
 }
 
 /// 默认：进入 TUI（TC-AC7-4——自动拉起 Runtime；交互循环真机走查 → T13）。
+
+/// TUI 单轮运行体（#112-P4e 从 runner 闭包抽出：便于在出口统一兜底 Finished 帧）。
+#[allow(clippy::too_many_arguments)]
+fn run_tui_round(
+    goal: &str,
+    policy: soxbot_runtime::ApprovalPolicy,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    cell_r: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    role_r: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    paths_r: &std::sync::Arc<RuntimePaths>,
+    workspace_r: &std::sync::Arc<std::path::Path>,
+    skill_roots_r: &soxbot_core::prompt::SkillRoots,
+    mcp_pool_r: Option<&std::sync::Arc<soxbot_core::mcp::McpPool>>,
+) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
+    use soxbot_core::prompt::load_role;
+    // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
+    let config_r = std::sync::Arc::new(
+        soxbot_runtime::config::Config::load(&paths_r.root().join("config.json")).map_err(|e| {
+            format!("配置重读失败：{e}（config.json 损坏或被外部修改？修复后重试）")
+        })?,
+    );
+    let cur = cell_r.lock().expect("会话 cell").clone();
+    // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
+    let role_prompt = match role_r.lock().expect("角色 cell").clone() {
+        Some(name) => Some(load_role(paths_r.root(), &name)?),
+        None => None,
+    };
+    let out = match cur {
+        Some(id) => soxbot_runtime::run::run_once_in_session(
+            &config_r,
+            paths_r,
+            workspace_r,
+            goal,
+            policy,
+            cancel,
+            &id,
+            on_event,
+            on_ask,
+            role_prompt.as_deref(),
+            skill_roots_r,
+            mcp_pool_r,
+        ),
+        None => soxbot_runtime::run::run_once(
+            &config_r,
+            paths_r,
+            workspace_r,
+            goal,
+            policy,
+            cancel,
+            on_event,
+            on_ask,
+            role_prompt.as_deref(),
+            skill_roots_r,
+            mcp_pool_r,
+        ),
+    }?;
+    if !out.session_id.is_empty() {
+        *cell_r.lock().expect("会话 cell") = Some(out.session_id.clone());
+    }
+    Ok(out)
+}
+
 fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli::McpFlags) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
@@ -601,60 +665,42 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
         std::process::exit(1);
     });
     let mcp_pool_r = mcp_pool.clone();
-    let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> =
-        std::sync::Arc::new(move |goal, policy, cancel, on_event, on_ask| {
-            // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
-            // 业主裁决：所有切换立即生效（「内存里更新个值的事情，干嘛要重启应用」）。
-            let config_r = std::sync::Arc::new(
-                soxbot_runtime::config::Config::load(&paths_r.root().join("config.json")).map_err(
-                    |e| format!("配置重读失败：{e}（config.json 损坏或被外部修改？修复后重试）"),
-                )?,
-            );
-            let cur = cell_r.lock().expect("会话 cell").clone();
-            // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
-            let role_prompt = match role_r.lock().expect("角色 cell").clone() {
-                Some(name) => Some(soxbot_core::prompt::load_role(paths_r.root(), &name)?),
-                None => None,
-            };
-            let out = match cur {
-                Some(id) => soxbot_runtime::run::run_once_in_session(
-                    &config_r,
-                    &paths_r,
-                    &workspace_r,
-                    goal,
-                    policy,
-                    cancel,
-                    &id,
-                    on_event,
-                    on_ask,
-                    role_prompt.as_deref(),
-                    &skill_roots_r,
-                    mcp_pool_r.as_ref(),
-                ),
-                None => soxbot_runtime::run::run_once(
-                    &config_r,
-                    &paths_r,
-                    &workspace_r,
-                    goal,
-                    policy,
-                    cancel,
-                    on_event,
-                    on_ask,
-                    role_prompt.as_deref(),
-                    &skill_roots_r,
-                    mcp_pool_r.as_ref(),
-                ),
-            }?;
-            if !out.session_id.is_empty() {
-                *cell_r.lock().expect("会话 cell") = Some(out.session_id.clone());
-            }
-            Ok(out)
-        });
-    // #112-P0：样式探测——TTY 且未设 NO_COLOR 才启用（非 TTY/测试降级纯文本，红线零回退）。
-    soxbot_cli::tui_style::set_enabled(
-        std::io::IsTerminal::is_terminal(&std::io::stdout())
-            && std::env::var_os("NO_COLOR").is_none(),
-    );
+    // #112-P4e（业主实测回流）：前置失败兜底——run_once 的 Err 路径（模型选择失败/
+    // models.json 加载失败等）从不发 Finished ⇒ TUI 状态机永远停在 Thinking（存量
+    // 挂死缺陷）。统一兜底：runner 出口保证**恰一次** Finished（fail-loud：失败原因
+    // 仍经交付契约完整入流，本兜底只补状态机终止帧）。
+    // #112-P4e（业主实测回流）：前置失败兜底——run_once 的 Err 路径从不发 Finished ⇒
+    // TUI 状态机永远停在 Thinking（存量挂死缺陷）。run_round_with_backfill（lib 纯逻辑）
+    // 统一兜底：runner 出口保证**恰一次** Finished；失败原因仍经交付契约完整入流。
+    let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
+        let cell_r = std::sync::Arc::clone(&cell_r);
+        std::sync::Arc::new(
+            move |goal,
+                  policy,
+                  cancel,
+                  on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+                  on_ask| {
+                soxbot_cli::tui_session::run_round_with_backfill(
+                    |on_event| {
+                        run_tui_round(
+                            goal,
+                            policy,
+                            cancel,
+                            on_event,
+                            on_ask,
+                            &cell_r,
+                            &role_r,
+                            &paths_r,
+                            &workspace_r,
+                            &skill_roots_r,
+                            mcp_pool_r.as_ref(),
+                        )
+                    },
+                    on_event_raw,
+                )
+            },
+        )
+    };
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,

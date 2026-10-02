@@ -261,6 +261,60 @@ fn copy_via_cmd(bin: &str, text: &str) -> Result<usize, String> {
     }
 }
 
+/// #112-P4e（业主实测回流·纯逻辑可测）：Finished 兜底——返回应补发的终态帧
+/// （None = 已有 Finished 不补）。规则：Ok(ok)=不补（正常链已发 Succeeded）；
+/// Ok(!ok)=补 Failed；Err=补 Failed(reason)。
+pub fn finished_backfill(
+    got_finished: bool,
+    r: &Result<RunOnceOutcome, String>,
+) -> Option<soxbot_core::agent::RunEvent> {
+    use soxbot_core::agent::RunOutcome;
+    if got_finished {
+        return None;
+    }
+    let outcome = match r {
+        Ok(o) if o.ok => RunOutcome::Succeeded,
+        Ok(_) => RunOutcome::Failed("前置失败（详见交付契约）".into()),
+        Err(e) => RunOutcome::Failed(e.clone()),
+    };
+    Some(soxbot_core::agent::RunEvent::Finished(outcome))
+}
+
+/// #112-P4e：带兜底的单轮执行（纯逻辑包装，lib 可测）——包装 on_event 跟踪 Finished、
+/// 调 `round`、出口按 [`finished_backfill`] 补发终态帧。
+pub fn run_round_with_backfill(
+    round: impl FnOnce(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
+    on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+) -> Result<RunOnceOutcome, String> {
+    use std::cell::Cell;
+    let got_finished = Cell::new(false);
+    let mut wrapped = |ev: &soxbot_core::agent::RunEvent| {
+        if matches!(ev, soxbot_core::agent::RunEvent::Finished(_)) {
+            got_finished.set(true);
+        }
+        on_event_raw(ev);
+    };
+    let r = round(&mut wrapped);
+    if let Some(ev) = finished_backfill(got_finished.get(), &r) {
+        wrapped(&ev);
+    }
+    r
+}
+
+/// #112-P4e（业主实测回流）：`/model <名>` 前移校验——models.json 里
+/// provider+model 必须存在（fail-loud 当场拒绝，不进运行期才炸「卡思考中」）。
+fn validate_model_choice(paths: &RuntimePaths, model: &str, provider: &str) -> Result<(), String> {
+    let models = soxbot_core::provider::config::ModelsConfig::load(
+        &paths.root().join("models.json"),
+    )
+    .map_err(|e| format!("models.json 加载失败：{e}"))?;
+    let env = |name: &str| std::env::var(name).ok();
+    models
+        .select(provider, model, &env)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// `/model` `/thinking` 设置侧：config_ops::set（schema+值域复验·原子写）→ **热生效**
 /// （#112-P1 业主裁决「所有切换立即生效」：盘上重读 → 内存 Arc 重绑——运行中 run 用
 /// 旧快照、下一轮新值；重读失败 fail-loud 降级明示，「下次启动生效」语义退役）。
@@ -606,12 +660,21 @@ pub fn run_tui(
                                                 config.default_model, config.default_provider
                                             ));
                                         } else {
-                                            sb.push(&config_set_key(
+                                            // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
+                                            if let Err(e) = validate_model_choice(
                                                 &paths,
-                                                "defaultModel",
                                                 args.trim(),
-                                                &mut config,
-                                            ));
+                                                &config.default_provider,
+                                            ) {
+                                                sb.push(&format!("✘ 切换拒绝：{e}\n"));
+                                            } else {
+                                                sb.push(&config_set_key(
+                                                    &paths,
+                                                    "defaultModel",
+                                                    args.trim(),
+                                                    &mut config,
+                                                ));
+                                            }
                                         }
                                     }
                                     SA::Thinking => {
@@ -1073,12 +1136,21 @@ pub fn run_tui(
                                         config.default_model, config.default_provider
                                     ));
                                 } else {
-                                    sb.push(&config_set_key(
+                                    // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
+                                    if let Err(e) = validate_model_choice(
                                         &paths,
-                                        "defaultModel",
                                         args.trim(),
-                                        &mut config,
-                                    ));
+                                        &config.default_provider,
+                                    ) {
+                                        sb.push(&format!("✘ 切换拒绝：{e}\n"));
+                                    } else {
+                                        sb.push(&config_set_key(
+                                            &paths,
+                                            "defaultModel",
+                                            args.trim(),
+                                            &mut config,
+                                        ));
+                                    }
                                 }
                             }
                             SA::Thinking => {
@@ -1454,6 +1526,26 @@ mod tests {
             tmp.path().join("sessions").display(),
             tmp.path().join("logs").display()
         );
+        // #112-P4e：config.json 落盘（config_ops::set 读写盘上真源所需）。
+        std::fs::write(tmp.path().join("config.json"), &cfg_json).unwrap();
+        // #112-P4e：models.json（validate_model_choice 所需）——含 jingyuan/glm-5.3 + glm-4.7。
+        std::fs::write(
+            tmp.path().join("models.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "providers": {
+                    "jingyuan": {
+                        "api": "openai-completions",
+                        "baseUrl": "https://fake.example.com",
+                        "models": {
+                            "glm-5.3": { "contextWindow": 32000, "maxTokens": 4096 },
+                            "glm-4.7": { "contextWindow": 32000, "maxTokens": 4096 }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         (
             Arc::new(Config::from_json_validated(&cfg_json).expect("测试配置应合法")),
             Arc::new(RuntimePaths::from_root(tmp.path().to_path_buf())),
@@ -2300,6 +2392,169 @@ mod tests {
         assert!(
             backend.frames_contain("END"),
             "流式长行尾部的最新 delta 必须入帧（业主实测：无流式输出可见）"
+        );
+    }
+
+    /// #112-P4e：包装层——round 不发 Finished ⇒ 兜底恰一次；已发 ⇒ 不补；delta 透传。
+    #[test]
+    fn run_round_with_backfill_wraps_and_backfills() {
+        use std::cell::RefCell;
+        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        // round 不发 Finished：Ok(!ok) ⇒ 兜底 Failed 恰一次。
+        let r = run_round_with_backfill(
+            |on_event| {
+                on_event(&soxbot_core::agent::RunEvent::TextDelta("流式".into()));
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    ok: false,
+                    contract: "失败契约".into(),
+                })
+            },
+            &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
+        );
+        assert!(r.is_ok());
+        {
+            let g = seen.borrow();
+            assert!(g.iter().any(|s| s.contains("TextDelta")), "{g:?}");
+            assert_eq!(g.iter().filter(|s| s.contains("Finished")).count(), 1, "{g:?}");
+        }
+        // round 已发 Finished：不重复补。
+        seen.borrow_mut().clear();
+        let r2 = run_round_with_backfill(
+            |on_event| {
+                on_event(&soxbot_core::agent::RunEvent::Finished(
+                    soxbot_core::agent::RunOutcome::Failed("真失败".into()),
+                ));
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    ok: false,
+                    contract: "c".into(),
+                })
+            },
+            &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
+        );
+        assert!(r2.is_ok());
+        let g = seen.borrow();
+        assert_eq!(g.iter().filter(|s| s.contains("Finished")).count(), 1, "{g:?}");
+    }
+
+    /// #112-P4e：validate_model_choice——缺 models.json ⇒ 明确报加载失败（不静默放行）。
+    #[test]
+    fn validate_model_choice_requires_models_json() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
+        let err = validate_model_choice(&paths, "任何模型", "jingyuan").unwrap_err();
+        assert!(err.contains("models.json 加载失败"), "{err}");
+        // 有 models.json 但未知模型 ⇒ 未知模型错误（含可用列表）。
+        std::fs::write(
+            tmp.path().join("models.json"),
+            serde_json::to_string(&serde_json::json!({
+                "providers": { "jingyuan": {
+                    "api": "openai-completions",
+                    "baseUrl": "https://x",
+                    "models": { "glm-5.3": { "contextWindow": 1000, "maxTokens": 100 } }
+                }}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err2 = validate_model_choice(&paths, "nosuch", "jingyuan").unwrap_err();
+        assert!(err2.contains("未知模型") && err2.contains("nosuch"), "{err2}");
+        assert!(validate_model_choice(&paths, "glm-5.3", "jingyuan").is_ok());
+    }
+
+    /// #112-P4e：Finished 兜底纯逻辑——Err 补 Failed(reason)/Ok(!ok) 补 Failed/正常不补。
+    #[test]
+    fn finished_backfill_matrix() {
+        use soxbot_core::agent::{RunEvent, RunOutcome};
+        let ok = Ok(RunOnceOutcome {
+            session_id: "s".into(),
+            ok: true,
+            contract: String::new(),
+        });
+        let fail = Ok(RunOnceOutcome {
+            session_id: String::new(),
+            ok: false,
+            contract: "失败契约".into(),
+        });
+        assert!(finished_backfill(true, &ok).is_none(), "已发不补");
+        assert!(finished_backfill(true, &fail).is_none(), "已发不补");
+        match finished_backfill(false, &ok) {
+            Some(RunEvent::Finished(RunOutcome::Succeeded)) => {}
+            other => panic!("{other:?}"),
+        }
+        match finished_backfill(false, &fail) {
+            Some(RunEvent::Finished(RunOutcome::Failed(m))) => {
+                assert!(m.contains("前置失败"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        match finished_backfill(false, &Err("模型选择失败：…".into())) {
+            Some(RunEvent::Finished(RunOutcome::Failed(m))) => assert!(m.contains("模型选择"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #112-P4e（业主实测回流）：未知模型 /model 当场拒绝（models.json 前移校验），
+    /// 配置不动（热生效不发生）；合法模型照常「已生效」。
+    #[test]
+    fn model_switch_validates_against_models_json() {
+        let mut backend = MockBackend::new(
+            text_keys("/model nosuch")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/model"))
+                .chain([Key::Enter])
+                .chain(text_keys("/model glm-4.7"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("✘ 切换拒绝"),
+            "未知模型应当场拒绝（业主实测：卡思考中根因前移拦截）"
+        );
+        assert!(
+            backend.frames_contain("未知模型"),
+            "拒绝文案应含可用列表指引"
+        );
+        // 非法切换不动配置：/model 查看仍显原值。
+        assert!(
+            backend.frames_contain("model：glm-5.3"),
+            "非法切换后配置不动（默认值保持）"
+        );
+        assert!(
+            backend.frames_contain("已生效"),
+            "合法模型照常热生效"
         );
     }
 
