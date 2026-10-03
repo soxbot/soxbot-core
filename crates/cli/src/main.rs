@@ -705,7 +705,7 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
     // —— P0 在此处加的 set_enabled 生产接线在 P4e runner 瘦身时被锚点区间替换误删
     //（TUI 自 054f040 起一直降级纯文本，fastlane 教训在案），本调用恢复并升级为
     // 主题 init（P5b 接 config.theme 持久化；P5c 接 system 主题 OSC 查询）。
-    soxbot_cli::tui_theme::init(None, &paths.root().join("themes"));
+    soxbot_cli::tui_theme::init(config.theme.as_deref(), &paths.root().join("themes"));
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,

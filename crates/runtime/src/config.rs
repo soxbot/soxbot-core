@@ -42,6 +42,9 @@ pub struct Config {
     /// keychain 凭据回退（C-1：解析顺序固定 ENV > keychain；缺省 false = M1a 行为）。
     #[serde(default)]
     pub use_keychain: bool,
+    /// TUI 主题名（#112-P5b：dark/light/system/自定义名；缺省 None ⇒ TUI 探测默认）。
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 /// 审批模式（§4.12）。
@@ -222,6 +225,7 @@ impl Config {
             "schema_version": {"type":"integer"}, "defaultProvider": {"type":"string"},
             "defaultModel": {"type":"string"}, "defaultThinkingLevel": {"type":"string"},
             "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
+            "theme": {"type":"string"},
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
@@ -273,6 +277,7 @@ impl Config {
                 "defaultThinkingLevel": {"type": "string", "description": "默认思考档位"},
                 "sessionDir": {"type": "string", "description": "会话目录（支持前导 ~）"},
                 "useKeychain": {"type": "boolean", "default": false, "description": "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）"},
+                "theme": {"type": "string", "description": "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）"},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["ask", "deny-bash"], "description": "审批模式（§4.12 两态）"}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": "全局同时 Run 数上限"},

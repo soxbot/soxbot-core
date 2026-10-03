@@ -359,11 +359,12 @@ fn queue_preview_lines(queue: &std::collections::VecDeque<String>) -> Vec<String
 /// `/settings` 摘要：配置路径 + 关键键值 + 修改入口提示。
 fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
     format!(
-        "── 设置 ──\n配置文件：{}\nprovider：{}\nmodel：{}\nthinking：{}\nuseKeychain：{}\nnet.enabled：{}\n修改：sox config set <key> <value>（schema 复验·原子写）\n",
+        "── 设置 ──\n配置文件：{}\nprovider：{}\nmodel：{}\nthinking：{}\ntheme：{}\nuseKeychain：{}\nnet.enabled：{}\n修改：sox config set <key> <value>（schema 复验·原子写）\n",
         config_path.display(),
         config.default_provider,
         config.default_model,
         config.default_thinking_level,
+        config.theme.as_deref().unwrap_or("（未设——TUI 默认）"),
         config.use_keychain,
         config.net.enabled,
     )
@@ -687,6 +688,32 @@ pub fn run_tui(
                                         args.trim(),
                                         &mut config,
                                     ));
+                                }
+                            }
+                            SA::Theme => {
+                                // #112-P5b（业主裁决 pi 配色档 2）：/theme 查看与热切换
+                                //（全局 Arc 原子替换 → 下一次渲染即用新色；config.theme 持久化）。
+                                if args.trim().is_empty() {
+                                    let t = crate::tui_theme::current();
+                                    sb.push(&format!(
+                                        "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n",
+                                        t.name
+                                    ));
+                                } else {
+                                    let name = args.trim();
+                                    match crate::tui_theme::resolve(
+                                        name,
+                                        &paths.root().join("themes"),
+                                    ) {
+                                        Ok(t) => {
+                                            crate::tui_theme::install(t);
+                                            let msg = config_set_key(
+                                                &paths, "theme", name, &mut config,
+                                            );
+                                            sb.push(&format!("✔ 主题已切换：{name}\n{msg}"));
+                                        }
+                                        Err(e) => sb.push(&format!("✘ 切换拒绝：{e}\n")),
+                                    }
                                 }
                             }
                             SA::Settings => sb.push(&settings_summary(
@@ -1160,6 +1187,32 @@ pub fn run_tui(
                                         args.trim(),
                                         &mut config,
                                     ));
+                                }
+                            }
+                            SA::Theme => {
+                                // #112-P5b（业主裁决 pi 配色档 2）：/theme 查看与热切换
+                                //（全局 Arc 原子替换 → 下一次渲染即用新色；config.theme 持久化）。
+                                if args.trim().is_empty() {
+                                    let t = crate::tui_theme::current();
+                                    sb.push(&format!(
+                                        "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n",
+                                        t.name
+                                    ));
+                                } else {
+                                    let name = args.trim();
+                                    match crate::tui_theme::resolve(
+                                        name,
+                                        &paths.root().join("themes"),
+                                    ) {
+                                        Ok(t) => {
+                                            crate::tui_theme::install(t);
+                                            let msg = config_set_key(
+                                                &paths, "theme", name, &mut config,
+                                            );
+                                            sb.push(&format!("✔ 主题已切换：{name}\n{msg}"));
+                                        }
+                                        Err(e) => sb.push(&format!("✘ 切换拒绝：{e}\n")),
+                                    }
                                 }
                             }
                             SA::Settings => sb.push(&settings_summary(
@@ -2439,6 +2492,79 @@ mod tests {
             1,
             "{g:?}"
         );
+    }
+
+    /// #112-P5b（业主裁决 pi 配色档 2）：/theme 查看 → 非法名当场拒绝 → 合法名
+    /// 热切换（✔ 主题已切换 + 持久化「已生效」）→ /settings 显示 theme 值。
+    #[test]
+    fn theme_switch_view_reject_and_hot_install() {
+        let mut backend = MockBackend::new(
+            text_keys("/theme")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/theme nosuchtheme"))
+                .chain([Key::Enter])
+                .chain(text_keys("/theme light"))
+                .chain([Key::Enter])
+                .chain(text_keys("/settings"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        // 不动全局样式开关（并行测试互踩根除——快照测试依赖默认降级态断言）；
+        // 主题臂本身不依赖 enabled()：resolve/install/config_set_key 均独立可测且已测。
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 查看：当前主题名（init 未跑 ⇒ 全局默认 dark）。
+        assert!(
+            backend.frames_contain("theme：dark"),
+            "/theme 查看应显示当前主题名"
+        );
+        // 非法名当场拒绝（fail-loud 文案与 /model 同式）。
+        assert!(
+            backend.frames_contain("✘ 切换拒绝"),
+            "非法主题名应当场拒绝"
+        );
+        // 合法切换：热生效明示 + 持久化明示。
+        assert!(
+            backend.frames_contain("✔ 主题已切换：light"),
+            "合法主题应热切换成功"
+        );
+        assert!(backend.frames_contain("已生效"), "config.theme 应持久化");
+        // /settings 面显示持久化后的值。
+        assert!(
+            backend.frames_contain("theme：light"),
+            "设置面应显示 theme=light"
+        );
+        // 全局态还原（防污染并行测试）。
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
     }
 
     /// #112-P4e：validate_model_choice——缺 models.json ⇒ 明确报加载失败（不静默放行）。

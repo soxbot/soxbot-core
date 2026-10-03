@@ -40,6 +40,8 @@ pub enum SlashAction {
     // ── M1c 批 B（#107-T6）──
     Login,
     Logout,
+    // ── #112-P5b（业主裁决 pi 配色档 2）──
+    Theme,
 }
 
 impl SlashAction {
@@ -73,6 +75,7 @@ impl SlashAction {
             SlashAction::Skills => "/skills",
             SlashAction::Login => "/login",
             SlashAction::Logout => "/logout",
+            SlashAction::Theme => "/theme",
         }
     }
 }
@@ -89,7 +92,7 @@ pub enum ParsedInput {
 }
 
 /// 23 命令清单（提示用）。
-pub const COMMANDS: [&str; 27] = [
+pub const COMMANDS: [&str; 28] = [
     "/new",
     "/resume",
     "/model",
@@ -117,6 +120,7 @@ pub const COMMANDS: [&str; 27] = [
     "/skills",
     "/login",
     "/logout",
+    "/theme",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -159,6 +163,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/skills" => SlashAction::Skills,
         "/login" => SlashAction::Login,
         "/logout" => SlashAction::Logout,
+        "/theme" => SlashAction::Theme,
         other => {
             return Err(format!(
                 "未知命令：{other}——可用：{}（Esc 取消；输入直接回车为对话）",
@@ -204,6 +209,7 @@ mod tests {
             (SlashAction::Skills, "/skills"),
             (SlashAction::Login, "/login"),
             (SlashAction::Logout, "/logout"),
+            (SlashAction::Theme, "/theme"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -212,7 +218,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 27);
+        assert_eq!(COMMANDS.len(), 28);
     }
 
     /// 带参命令：raw 余串保留多词（/name 标题 /export 相对路径）。
