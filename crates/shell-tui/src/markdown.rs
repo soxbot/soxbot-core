@@ -1,0 +1,513 @@
+//! Markdown → ANSI 渲染（#112-P6c，纯逻辑无 IO；对话高频面最小完备集）。
+//!
+//! 设计口径：
+//! - **无新依赖**：手写块级解析（标题/列表/引用/代码围栏/表格最小/分段）+ 行内
+//!   span（`**粗**` `*斜*` `` `码` ``，转义 `\*` 支持）——对话流的高频结构全覆盖，
+//!   低频结构（嵌套列表/脚注/LaTeX）降级为普通段落（诚实降级，不吞内容）。
+//! - **通用 ANSI 属性**（1 粗/3 斜/7 反显 + muted 用 2 暗色）不属角色色系统，
+//!   不引入 shell-tui → cli 的反向依赖；标题角色色由 P6d 统一接主题。
+//! - **行宽**：SGR 感知硬换行（复用 render::visible_cols/truncate_cols 语义），
+//!   CJK 不劈字。
+//! - **流式口径**：完整行块落盘时渲染（commit 前）；流中未完行仍纯文本尾随
+//!   （零闪烁；增量重渲染 P6c-2 另波）。
+
+use unicode_width::UnicodeWidthChar as _;
+use unicode_width::UnicodeWidthStr as _;
+
+/// 行内 span（SGR 参数串 + 文本）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    /// SGR 参数（如 "1" 粗、"3" 斜、"7" 反显、"" 纯文本）。
+    pub sgr: &'static str,
+    pub text: String,
+}
+
+/// 行内解析：`**粗**`→"1"、`*斜*`→"3"、`` `码` ``→"7"；`\*` 转义；
+/// 未闭合定界符按字面处理（流式中途诚实降级）。
+#[must_use]
+pub fn inline_spans(line: &str) -> Vec<Span> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut spans: Vec<Span> = Vec::new();
+    let mut plain = String::new();
+    let mut i = 0usize;
+    let mut push_plain = |spans: &mut Vec<Span>, plain: &mut String| {
+        if !plain.is_empty() {
+            spans.push(Span {
+                sgr: "",
+                text: std::mem::take(plain),
+            });
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        // 转义：\* \_ \` 按字面。
+        if c == '\\' && i + 1 < chars.len() && matches!(chars[i + 1], '*' | '_' | '`' | '\\') {
+            plain.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        // 行内码：`…`（内不嵌套）。
+        if c == '`' {
+            if let Some(close) = chars[i + 1..].iter().position(|&x| x == '`') {
+                let body: String = chars[i + 1..i + 1 + close].iter().collect();
+                if !body.is_empty() {
+                    push_plain(&mut spans, &mut plain);
+                    spans.push(Span {
+                        sgr: "7",
+                        text: body,
+                    });
+                    i += close + 2;
+                    continue;
+                }
+            }
+        }
+        // 粗体 **…**。
+        if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            if let Some(close) = find_sub(&chars[i + 2..], "**") {
+                let body: String = chars[i + 2..i + 2 + close].iter().collect();
+                if !body.trim().is_empty() {
+                    push_plain(&mut spans, &mut plain);
+                    spans.push(Span {
+                        sgr: "1",
+                        text: body,
+                    });
+                    i += close + 4;
+                    continue;
+                }
+            }
+        }
+        // 斜体 *…*（非 **）。
+        if c == '*' {
+            if let Some(close) = chars[i + 1..].iter().position(|&x| x == '*') {
+                let body: String = chars[i + 1..i + 1 + close].iter().collect();
+                if !body.trim().is_empty() && !body.contains('*') {
+                    push_plain(&mut spans, &mut plain);
+                    spans.push(Span {
+                        sgr: "3",
+                        text: body,
+                    });
+                    i += close + 2;
+                    continue;
+                }
+            }
+        }
+        plain.push(c);
+        i += 1;
+    }
+    push_plain(&mut spans, &mut plain);
+    spans
+}
+
+/// 在字符片中找子序列 `"*"`×2 起始位。
+fn find_sub(hay: &[char], needle: &str) -> Option<usize> {
+    let n: Vec<char> = needle.chars().collect();
+    if n.is_empty() || hay.len() < n.len() {
+        return None;
+    }
+    (0..=hay.len() - n.len()).find(|&i| hay[i..i + n.len()] == n[..])
+}
+
+/// span 串 → ANSI 行（span 间复位衔接；无 span SGR 纯文本）。
+#[must_use]
+pub fn spans_to_ansi(spans: &[Span]) -> String {
+    let mut out = String::new();
+    for sp in spans {
+        if sp.sgr.is_empty() {
+            out.push_str(&sp.text);
+        } else {
+            out.push_str(&format!("\u{1b}[{}m{}\u{1b}[0m", sp.sgr, sp.text));
+        }
+    }
+    out
+}
+
+/// SGR 感知硬换行（行宽内尽量填，CJK 不劈字；返回多行）。
+#[must_use]
+pub fn wrap_ansi(line: &str, width: usize) -> Vec<String> {
+    if width == 0 || crate::render::visible_cols(line) <= width {
+        return vec![line.to_string()];
+    }
+    // 逐字符贪心填列；遇转义序列整体跟随（沿用 truncate 的扫描形态）。
+    let chars: Vec<char> = line.chars().collect();
+    let mut rows: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cols = 0usize;
+    let mut i = 0usize;
+    let sgr_param = |c: char| c.is_ascii_digit() || c == ';';
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\u{1b}' {
+            // 序列整体跟随当前行（不劈、不计列）。
+            let start = i;
+            i += 1;
+            if i < chars.len() && chars[i] == '_' {
+                i += 1;
+                while i < chars.len() && chars[i] != '\u{7}' {
+                    i += 1;
+                }
+                if i < chars.len() {
+                    i += 1;
+                }
+            } else {
+                if i < chars.len() && chars[i] == '[' {
+                    i += 1;
+                }
+                while i < chars.len() && sgr_param(chars[i]) {
+                    i += 1;
+                }
+                if i < chars.len() {
+                    i += 1;
+                }
+            }
+            cur.extend(&chars[start..i]);
+            continue;
+        }
+        let w = c.width().unwrap_or(1).max(1);
+        if cols + w > width {
+            rows.push(std::mem::take(&mut cur));
+            cols = 0;
+        }
+        cur.push(c);
+        cols += w;
+        i += 1;
+    }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    if rows.is_empty() {
+        rows.push(String::new());
+    }
+    rows
+}
+
+/// 块级渲染：markdown 文本 → ANSI 行串（\n 分隔，无尾 \n）。
+///
+/// 支持：`#`~`###` 标题（粗+缩进层级）、`-`/`*`/`1.` 列表（• / 数字保持）、
+/// `>` 引用（│ 前缀暗色）、``` 围栏（│ 前缀暗色）、`|` 表格（保对齐降级）、
+/// 空行分段；其余段落行内 span 解析 + 硬换行。
+#[must_use]
+pub fn render_markdown(text: &str, width: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for line in text.split('\n') {
+        let trimmed = line.trim_end();
+        // 代码围栏开合（``` 或 ~~~）。
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_code = !in_code;
+            if !in_code {
+                continue; // 收尾栏不产出
+            }
+            out.push(dim_prefix("", width));
+            continue;
+        }
+        if in_code {
+            out.push(dim_prefix(trimmed, width));
+            continue;
+        }
+        if trimmed.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        // 标题。
+        if let Some(rest) = trimmed.strip_prefix("### ") {
+            out.extend(wrap_ansi(
+                &spans_to_ansi(&[Span {
+                    sgr: "1",
+                    text: format!("   {rest}"),
+                }]),
+                width,
+            ));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            out.extend(wrap_ansi(
+                &spans_to_ansi(&[Span {
+                    sgr: "1",
+                    text: format!("  {rest}"),
+                }]),
+                width,
+            ));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            out.extend(wrap_ansi(
+                &spans_to_ansi(&[Span {
+                    sgr: "1",
+                    text: format!(" {rest}"),
+                }]),
+                width,
+            ));
+            continue;
+        }
+        // 引用。
+        if let Some(rest) = trimmed.strip_prefix("> ") {
+            for r in wrap_ansi(&dim_prefix(rest, width), width) {
+                out.push(r);
+            }
+            continue;
+        }
+        // 无序列表。
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            for (ri, r) in wrap_ansi(
+                &spans_to_ansi(&[Span {
+                    sgr: "",
+                    text: format!("• {rest}"),
+                }]),
+                width.saturating_sub(2),
+            )
+            .into_iter()
+            .enumerate()
+            {
+                out.push(if ri == 0 { r } else { format!("  {r}") });
+            }
+            continue;
+        }
+        // 有序列表（保持数字）。
+        let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() && trimmed[digits.len()..].starts_with(". ") {
+            let rest = &trimmed[digits.len() + 2..];
+            for (ri, r) in wrap_ansi(
+                &spans_to_ansi(&[Span {
+                    sgr: "",
+                    text: format!("{digits}. {rest}"),
+                }]),
+                width.saturating_sub(2),
+            )
+            .into_iter()
+            .enumerate()
+            {
+                out.push(if ri == 0 {
+                    r
+                } else {
+                    format!("{}  {}", " ".repeat(digits.len() + 1), r)
+                });
+            }
+            continue;
+        }
+        // 表格行（| …）：保原样对齐降级（列对齐美化另波）。
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            if trimmed.contains("---") {
+                continue; // 分隔行不显示
+            }
+            out.push(dim_prefix(trimmed, width));
+            continue;
+        }
+        // 普通段落：行内 span + 硬换行。
+        let ansi = spans_to_ansi(&inline_spans(trimmed));
+        out.extend(wrap_ansi(&ansi, width));
+    }
+    // 去尾空行。
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+/// 行级判定：该行是否 markdown 高频结构（commit 渲染过滤口径——
+/// 普通 prose 不重排（防与流式尾随语义打架），仅结构行渲染）。
+#[must_use]
+pub fn is_markdown_line(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("### ")
+        || t.starts_with("## ")
+        || t.starts_with("# ")
+        || t.starts_with("- ")
+        || t.starts_with("* ")
+        || t.starts_with("> ")
+        || t.starts_with("```")
+        || (t.starts_with('|') && t.ends_with('|'))
+        || t.chars().take_while(|c| c.is_ascii_digit()).count() > 0
+            && t.chars()
+                .nth(t.chars().take_while(|c| c.is_ascii_digit()).count())
+                == Some('.')
+            && t.chars()
+                .nth(t.chars().take_while(|c| c.is_ascii_digit()).count() + 1)
+                == Some(' ')
+}
+
+/// commit 渲染入口：完整行块逐行判定——结构行过 render_markdown（保 SGR 前缀
+/// 衔接），普通行原样（流式语义不变）。
+#[must_use]
+pub fn render_committed_block(block: &str, width: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in block.split('\n') {
+        // 已带 SGR 开码的行（流式块着色）不重复渲染（防双重包裹）。
+        if line.contains('\u{1b}') {
+            out.push(line.to_string());
+        } else if is_markdown_line(line) {
+            out.push(render_markdown(line, width));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    out.join("\n")
+}
+
+/// 暗色前缀行（代码块/引用/表格共用）：│ 前缀 + 2 暗色整体。
+fn dim_prefix(line: &str, width: usize) -> String {
+    let content = format!("│ {line}");
+    let _ = width;
+    if line.is_empty() {
+        "│".to_string()
+    } else {
+        format!("\u{1b}[2m{content}\u{1b}[0m")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 行内 span：粗/斜/码/转义/未闭合降级。
+
+    #[test]
+    fn inline_spans_basics() {
+        assert_eq!(
+            inline_spans("a **b** c"),
+            vec![
+                Span {
+                    sgr: "",
+                    text: "a ".into()
+                },
+                Span {
+                    sgr: "1",
+                    text: "b".into()
+                },
+                Span {
+                    sgr: "",
+                    text: " c".into()
+                },
+            ]
+        );
+        assert_eq!(
+            inline_spans("*i*")[(0)],
+            Span {
+                sgr: "3",
+                text: "i".into()
+            }
+        );
+        assert_eq!(
+            inline_spans("`c`")[(0)],
+            Span {
+                sgr: "7",
+                text: "c".into()
+            }
+        );
+        // 转义字面。
+        assert_eq!(inline_spans("\\*not\\*")[(0)].text, "*not*");
+        // 未闭合：字面降级（不吞内容）。
+        assert_eq!(inline_spans("**未闭合")[(0)].text, "**未闭合");
+        // 粗体优先于斜体（** 先于 * 命中）。
+        assert_eq!(inline_spans("**b** *i*")[0].sgr, "1");
+        assert_eq!(inline_spans("**b** *i*")[2].sgr, "3");
+    }
+
+    /// spans_to_ansi：SGR 包裹 + 复位；空 SGR 纯文本。
+    #[test]
+    fn spans_to_ansi_shapes() {
+        assert_eq!(
+            spans_to_ansi(&[Span {
+                sgr: "",
+                text: "a".into()
+            }]),
+            "a"
+        );
+        assert_eq!(
+            spans_to_ansi(&[Span {
+                sgr: "1",
+                text: "b".into()
+            }]),
+            "\u{1b}[1mb\u{1b}[0m"
+        );
+    }
+
+    /// wrap_ansi：超宽硬换行（CJK 不劈、SGR 整体跟随、窄内不换）。
+    #[test]
+    fn wrap_ansi_width_semantics() {
+        assert_eq!(wrap_ansi("短", 10), vec!["短".to_string()]);
+        // CJK 5 列宽 2：1 行放 2 字，第 3 字换行。
+        let rows = wrap_ansi("甲乙丙", 5);
+        assert_eq!(rows, vec!["甲乙".to_string(), "丙".to_string()]);
+        // SGR 序列不劈、不占列。
+        let styled = "\u{1b}[1m甲乙\u{1b}[0m";
+        let rows2 = wrap_ansi(styled, 4);
+        assert!(rows2[0].starts_with("\u{1b}[1m"), "序列在行首整体跟随");
+        assert_eq!(rows2.len(), 1, "SGR 不计列：4 列内容放 4 列宽");
+        assert_eq!(
+            crate::render::visible_cols(&rows2[0]),
+            4,
+            "可见列=甲乙 4 列"
+        );
+        // 5 列内容 + 4 列宽 ⇒ 换行且行首序列整体跟随。
+        let rows3 = wrap_ansi("\u{1b}[1m甲乙丙\u{1b}[0m", 4);
+        assert_eq!(rows3.len(), 2, "超宽换行");
+        assert!(rows3[0].starts_with("\u{1b}[1m") && rows3[1].ends_with("\u{1b}[0m"));
+        // APC 零宽。
+        let apc = "甲\u{1b}_pi:c\u{7}乙";
+        assert_eq!(wrap_ansi(apc, 10), vec![apc.to_string()]);
+    }
+
+    /// 块级：标题/列表/引用/围栏/表格/分段全结构。
+    #[test]
+    fn render_markdown_blocks() {
+        let md = "# 标题\n\n- 甲\n- 乙\n\n> 引用句\n\n```rust\nfn x() {}\n```\n\n正文 **粗** 尾。\n| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        let out = render_markdown(md, 80);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert!(
+            lines[0].contains("\u{1b}[1m 标题\u{1b}[0m"),
+            "标题加粗：{out}"
+        );
+        assert!(out.contains("• 甲"), "无序列表：{out}");
+        assert!(out.contains("│ 引用句"), "引用前缀：{out}");
+        assert!(out.contains("│ fn x() {}"), "围栏内容：{out}");
+        // 收尾栏不产出第三条 │ 空行——围栏后直接空行+正文。
+        assert!(
+            out.contains("正文 \u{1b}[1m粗\u{1b}[0m 尾。"),
+            "行内粗体：{out}"
+        );
+        assert!(out.contains("│ | a | b |"), "表格保样：{out}");
+        assert!(!out.contains("---"), "表格分隔行不显示：{out}");
+    }
+
+    /// 有序列表数字保持 + 多级标题缩进。
+    #[test]
+    fn render_markdown_ordered_and_headings() {
+        let md = "## 二级\n### 三级\n1. 第一\n2. 第二\n";
+        let out = render_markdown(md, 60);
+        assert!(out.contains("\u{1b}[1m  二级"), "## 两空格缩进：{out}");
+        assert!(out.contains("   三级"), "### 三空格：{out}");
+        assert!(out.contains("1. 第一"), "数字保持：{out}");
+        assert!(out.contains("2. 第二"));
+    }
+
+    /// commit 渲染：结构行渲染/普通行原样/带 SGR 行跳过。
+    #[test]
+    fn render_committed_block_filter() {
+        let w = 80;
+        // 结构行（标题/列表/围栏）渲染。
+        let b = render_committed_block("# 标题\n- 甲\n普通行**不动**结构", w);
+        assert!(b.contains("\u{1b}[1m 标题"), "{b}");
+        assert!(b.contains("• 甲"), "{b}");
+        assert!(b.contains("普通行**不动**结构"), "非结构行原样：{b}");
+        // 带 SGR 行跳过（防双包裹）。
+        let styled = "\u{1b}[1;36m❯ 已着色\u{1b}[0m";
+        assert_eq!(render_committed_block(styled, w), styled);
+        // ## 无尾空格非标题（口径：必须空格）。
+        assert!(!is_markdown_line("##无空格"));
+        assert!(is_markdown_line("## 有"));
+        assert!(is_markdown_line("```rust"));
+        assert!(is_markdown_line("| a | b |"));
+        assert!(!is_markdown_line("| 无尾竖线"));
+    }
+
+    /// 未闭合围栏：后续全按代码块降级（不吞不崩）。
+    #[test]
+    fn render_markdown_unclosed_fence() {
+        let out = render_markdown("```py\nprint(1)\n更多", 40);
+        assert!(out.contains("│ print(1)"));
+        assert!(out.contains("│ 更多"));
+    }
+}
