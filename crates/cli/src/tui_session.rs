@@ -482,7 +482,8 @@ pub fn run_tui(
     // #112-P6a 行水位：sb 中已确认完整的行数——这些行已 commit 进 scrollback，
     // 不再进活动区（ctx.text 只含 pending 部分）。完整行 = 恰以 \n 收尾的行。
     let mut committed_lines: usize = 0;
-    let mut line = String::new();
+    // #112-P6b：行编辑器（光标插入位 + 输入历史）——IME 跟随前提。
+    let mut line = soxbot_shell_tui::input::LineEditor::new();
     let mut current_tool: Option<String> = None;
     // #112-P0：流式块态（thinking/producing 互斥块）——跨 delta 持有，出口按块包色。
     let mut thinking_open = false;
@@ -506,6 +507,7 @@ pub fn run_tui(
         m: &'a StateMachine,
         pending: &'a str,
         line: &'a str,
+        cursor: usize,
         current_tool: Option<&'a str>,
         info: &'a TuiInfo,
         live_model: &'a str,
@@ -525,6 +527,7 @@ pub fn run_tui(
             provider_model: live_model,
             spinner_tick,
             skill_count,
+            cursor_pos: Some(cursor),
             width: size.0,
             height: size.1,
         }
@@ -535,7 +538,8 @@ pub fn run_tui(
         let ctx = make_ctx(
             &m,
             pending.as_str(),
-            &line,
+            line.text(),
+            line.pos(),
             None,
             &info,
             &model_str,
@@ -686,8 +690,8 @@ pub fn run_tui(
                     // #112-P4b（业主实测反馈）：运行中斜杠分级——查看/配置/取消类
                     // **即时执行**（不排队——业主实测：/ 命令排队不可接受）；
                     // 会话操作/低频类仍排队（触及会话态，运行中语义复杂，分发重构另波）。
-                    if line.starts_with('/')
-                        && let Ok(parsed) = soxbot_shell_tui::slash::parse(&line)
+                    if line.text().starts_with('/')
+                        && let Ok(parsed) = soxbot_shell_tui::slash::parse(line.text())
                         && let soxbot_shell_tui::slash::ParsedInput::Command(ref action, ref args) =
                             parsed
                     {
@@ -794,7 +798,7 @@ pub fn run_tui(
                     } else {
                         // #112-P2/P3（F1/F3）：排队输入即回显（User 角色 + 第 N 位内容预览——
                         // 业主实测：排队报位次但提示词不显示）。
-                        let queued_text = line.clone();
+                        let queued_text = line.text().to_string();
                         sb.push(&format!(
                             "{}\n",
                             crate::tui_style::line(
@@ -802,17 +806,15 @@ pub fn run_tui(
                                 &format!("{}（排队第 {} 位）", queued_text, run_queue.len() + 1),
                             ),
                         ));
-                        run_queue.push_back(std::mem::take(&mut line));
+                        run_queue.push_back(queued_text);
+                        line.clear();
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Queued {
                             position: run_queue.len(),
                         });
                     }
                     continue;
                 }
-                let parsed = match soxbot_shell_tui::input::apply_key(&mut line, Key::Enter) {
-                    soxbot_shell_tui::input::EditOutcome::Submitted(p) => p,
-                    _ => continue,
-                };
+                let parsed = line.submit();
                 match parsed {
                     Ok(soxbot_shell_tui::slash::ParsedInput::Empty) => {}
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
@@ -1392,15 +1394,34 @@ pub fn run_tui(
                         _ => approval_wait = Some(atx), // 非 y/a/n 不消费
                     }
                 } else {
-                    if soxbot_shell_tui::input::apply_key(&mut line, Key::Char(c))
-                        == soxbot_shell_tui::input::EditOutcome::Quit
-                    {
-                        break 'outer;
+                    if c == 'c' {
+                        // Ctrl+C 已在解码层单列为 CtrlC；此处普通 'c' 直接入编辑器。
+                        line.insert('c');
+                    } else {
+                        line.insert(c);
                     }
                 }
             }
             Key::Backspace => {
-                let _ = soxbot_shell_tui::input::apply_key(&mut line, Key::Backspace);
+                let _ = line.backspace();
+            }
+            Key::Left => {
+                line.left();
+            }
+            Key::Right => {
+                line.right();
+            }
+            Key::Home => {
+                line.home();
+            }
+            Key::End => {
+                line.end();
+            }
+            Key::Up => {
+                line.hist_up();
+            }
+            Key::Down => {
+                line.hist_down();
             }
             Key::Other | Key::Resize => {}
         }
@@ -1484,7 +1505,8 @@ pub fn run_tui(
         let ctx = make_ctx(
             &m,
             pending.as_str(),
-            &line,
+            line.text(),
+            line.pos(),
             current_tool.as_deref(),
             &info,
             &model_str,

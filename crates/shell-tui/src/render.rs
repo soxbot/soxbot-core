@@ -88,6 +88,15 @@ pub fn visible_cols(line: &str) -> usize {
                     }
                     chars.next();
                 }
+            } else if chars.peek() == Some(&'_') {
+                // #112-P6b：APC 序列（光标标记）——ESC _ … BEL 整体零宽。
+                chars.next();
+                while let Some(&c) = chars.peek() {
+                    chars.next();
+                    if c == '\u{7}' {
+                        break;
+                    }
+                }
             }
             continue;
         }
@@ -119,6 +128,16 @@ pub fn truncate_cols(line: &str, max_cols: usize) -> String {
                     }
                     out.push(c);
                     chars.next();
+                }
+            } else if chars.peek() == Some(&'_') {
+                // #112-P6b：APC 序列整体放行（零宽，不占列）。
+                out.push(chars.next().unwrap());
+                while let Some(&c) = chars.peek() {
+                    out.push(c);
+                    chars.next();
+                    if c == '\u{7}' {
+                        break;
+                    }
                 }
             }
             continue;
@@ -226,6 +245,9 @@ pub struct FrameCtx<'a> {
     pub provider_model: &'a str,
     /// 转轮帧号（#112-P4d：调用方每帧 +1；运行态驱动动态指示）。
     pub spinner_tick: usize,
+    /// 输入行光标**字节位**（#112-P6b：`line[..pos]` 前缀显示列 = 硬件光标列；
+    /// None = 行尾——向后兼容）。
+    pub cursor_pos: Option<usize>,
     pub width: usize,
     pub height: usize,
 }
@@ -285,10 +307,19 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     for c in &completions {
         lines.push(pad_to_width(c, width.saturating_sub(1)));
     }
-    lines.push(pad_to_width(
-        &format!("> {}█", ctx.line),
-        width.saturating_sub(1),
-    ));
+    // #112-P6b：输入行 = `> ` + 前缀 + [MARKER] + 后缀（假块光标退役）——
+    // MARKER 埋在光标插入位，backend 剥除并定位硬件光标到该显示列；
+    // IME 候选窗随之跟随。pad 前埋（MARKER 零宽，visible_cols 天然忽略非 SGR
+    // ESC——见 lone-ESC 分支），pad_to_width 保行宽清残影。
+    let cpos = ctx.cursor_pos.unwrap_or(ctx.line.len());
+    let cpos = cpos.min(ctx.line.len());
+    let input = format!(
+        "> {}{}{}",
+        &ctx.line[..cpos],
+        crate::backend::MARKER,
+        &ctx.line[cpos..]
+    );
+    lines.push(pad_to_width(&input, width.saturating_sub(1)));
     lines.push(pad_to_width(&sep, width));
     // #112-P4d：状态行 + 运行态转轮（Idle/Done/Failed 静态标记；运行态每帧转）。
     let busy = !matches!(
@@ -390,6 +421,10 @@ mod tests {
         // ESC 后非 [（非 CSI 序列）：不进入序列收集，逐字按正文处理。
         assert_eq!(truncate_cols("\u{1b}M你好", 10), "\u{1b}M你好");
         assert_eq!(visible_cols("\u{1b}M你好"), 5);
+        // #112-P6b：APC 序列（光标标记）零宽——不计列、不劈裂。
+        let apc = "> \u{1b}_pi:c\u{7}";
+        assert_eq!(visible_cols(apc), 2, "APC 零宽");
+        assert_eq!(truncate_cols(apc, 4), apc);
         // 无 ANSI 行为与旧版一致（回归）。
         assert_eq!(truncate_cols("中文abc", 4), "中文");
         assert_eq!(pad_to_width("ab", 4), "ab  ");
@@ -529,6 +564,7 @@ mod frame_tests {
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
             spinner_tick: 0,
+            cursor_pos: None,
             width,
             height,
         }
@@ -607,10 +643,27 @@ mod frame_tests {
     }
 
     /// #97：宽度/高度异常兑底（小窗仍产出完整状态区）。
+    /// #112-P6b：假块光标退役——输入行含 MARKER（硬件光标锚），不再有 █。
     #[test]
     fn build_frame_guards_degenerate_size() {
         let f = build_frame(&ctx("x", 5, 3));
-        assert!(f.contains("> █"));
+        // ctx 助手 line=""（空行）：输入行 = "> " + MARKER（硬件光标锚）。
+        assert!(f.contains("> "), "{f}");
+        assert!(f.contains(crate::backend::MARKER), "输入行埋光标标记：{f}");
+        assert!(!f.contains('█'), "假块光标已退役：{f}");
+        // MARKER 零宽：pad 后整行剥码宽 = pad 目标宽（40-1=39）——若 APC 被
+        // 计列，宽度会虚增 5（_pi:c）。零宽语义 = 行宽不因标记虚增。
+        let input_row = f
+            .split("\r\n")
+            .find(|l| l.contains("\u{1b}_pi:c"))
+            .expect("MARKER 行");
+        assert_eq!(
+            visible_cols(input_row),
+            39,
+            "APC 零宽不虚增行宽：{input_row:?}"
+        );
+        // 纯内容（无 pad）："> " + MARKER 剥码宽 = 2。
+        assert_eq!(visible_cols("> \u{1b}_pi:c\u{7}"), 2);
         assert!(f.contains("待命"));
         assert!(f.contains("上下文"));
     }

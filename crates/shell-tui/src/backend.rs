@@ -20,12 +20,29 @@ use crossterm::{ExecutableCommand as _, QueueableCommand as _, queue};
 use crate::event::TuiEvent;
 use crate::render;
 
+/// 光标位置标记（#112-P6b）：APC 序列（`ESC _ pi:c BEL`），终端零宽忽略。
+/// 组帧层埋在光标插入位，`paint_active` 写行时剥除并换算硬件光标列
+/// （pi-tui `CURSOR_MARKER` 同口径；IME 候选窗锚定硬件光标）。
+pub const MARKER: &str = "\u{1b}_pi:c\u{7}";
+
 /// 单键事件（#94：backend 只回键，行编辑/语义在调用方）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
     Enter,
     Backspace,
+    /// ←：光标左移（P6b）。
+    Left,
+    /// →：光标右移（P6b）。
+    Right,
+    /// Home / Ctrl+A：跳行首（P6b）。
+    Home,
+    /// End / Ctrl+E：跳行尾（P6b）。
+    End,
+    /// ↑：输入历史上一条（P6b）。
+    Up,
+    /// ↓：输入历史下一条（P6b）。
+    Down,
     Esc,
     CtrlC,
     Resize,
@@ -98,20 +115,40 @@ impl Terminal {
         Ok(())
     }
 
-    /// 画活动区帧：从 `height - n` 行起写 n 行（状态区恒钉屏底），光标钉回底行。
+    /// 画活动区帧：从 `height - n` 行起写 n 行（状态区恒钉屏底），硬件光标
+    /// 定位到输入行光标列——组帧层在插入位埋 [`MARKER`]（APC 序列，终端
+    /// 零宽忽略），本层写行时剥除并换算列位（pi-tui CURSOR_MARKER 同口径；
+    /// IME 候选窗锚定硬件光标，#112-P6b）。
     fn paint_active(&mut self, frame: &str) -> std::io::Result<()> {
         let lines: Vec<&str> = frame.split("\r\n").collect();
         let n = lines.len() as u16;
         let bottom = self.height.saturating_sub(1);
         let top = bottom.saturating_sub(n.saturating_sub(1));
+        let mut cursor: Option<(u16, u16)> = None;
         for (i, l) in lines.iter().enumerate() {
-            queue!(
-                self.out,
-                crossterm::cursor::MoveTo(0, top + i as u16),
-                crossterm::style::Print(format!("{l}\r\n"))
-            )?;
+            let row = top + i as u16;
+            if let Some(ci) = l.find(MARKER) {
+                let head = &l[..ci];
+                let tail = &l[ci + MARKER.len()..];
+                let col = (render::visible_cols(head).min(1000)) as u16;
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, row),
+                    crossterm::style::Print(format!("{head}{tail}\r\n"))
+                )?;
+                cursor = Some((col, row));
+            } else {
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, row),
+                    crossterm::style::Print(format!("{l}\r\n"))
+                )?;
+            }
         }
-        queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?;
+        match cursor {
+            Some((col, row)) => queue!(self.out, crossterm::cursor::MoveTo(col, row))?,
+            None => queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?,
+        }
         Ok(())
     }
 
@@ -179,6 +216,14 @@ impl Terminal {
                 (KeyCode::Enter, _) => Some(Key::Enter),
                 (KeyCode::Backspace, _) => Some(Key::Backspace),
                 (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlC),
+                (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::Home),
+                (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::End),
+                (KeyCode::Left, _) => Some(Key::Left),
+                (KeyCode::Right, _) => Some(Key::Right),
+                (KeyCode::Up, _) => Some(Key::Up),
+                (KeyCode::Down, _) => Some(Key::Down),
+                (KeyCode::Home, _) => Some(Key::Home),
+                (KeyCode::End, _) => Some(Key::End),
                 (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => Some(Key::Char(c)),
                 _ => Some(Key::Other),
             },
@@ -424,6 +469,7 @@ mod tests {
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
             spinner_tick: 0,
+            cursor_pos: None,
             width: 80,
             height: 24,
         };

@@ -20,7 +20,170 @@ pub enum EditOutcome {
     None,
 }
 
+/// #112-P6b 行编辑器：缓冲 + **光标插入位**（字节索引，恒落字符边界）+
+/// 输入历史环。IME 跟随的前提：终端硬件光标 = 插入位（render 输出行按
+/// `prefix│suffix` 形态画，光标列 = `> `.len() + prefix 显示列）。
+#[derive(Debug, Default)]
+pub struct LineEditor {
+    buf: String,
+    /// 插入位（字节偏移；只在字符边界）。
+    pos: usize,
+    /// 输入历史（提交过的非空行；`history_pos == hist.len()` = 在草稿位）。
+    hist: Vec<String>,
+    /// 历史游标（0..=hist.len()；len = 草稿）。
+    hist_pos: usize,
+    /// 草稿暂存（历史翻阅时保住未提交输入）。
+    draft: Option<String>,
+}
+
+impl LineEditor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前缓冲（&str 视图）。
+    pub fn text(&self) -> &str {
+        &self.buf
+    }
+
+    /// 插入位（字节偏移，字符边界）。
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// 光标前缀（buf[..pos]）。
+    pub fn prefix(&self) -> &str {
+        &self.buf[..self.pos]
+    }
+
+    /// 光标后缀（buf[pos..]）。
+    pub fn suffix(&self) -> &str {
+        &self.buf[self.pos..]
+    }
+
+    /// 左移一格（字符边界；一格 = 一个 char）。
+    pub fn left(&mut self) -> bool {
+        if self.pos > 0 {
+            let prev = self.buf[..self.pos]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.pos = prev;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 右移一格。
+    pub fn right(&mut self) -> bool {
+        if self.pos < self.buf.len() {
+            let next = self.buf[self.pos..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(0);
+            self.pos += next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 跳行首 / 行尾。
+    pub fn home(&mut self) {
+        self.pos = 0;
+    }
+
+    pub fn end(&mut self) {
+        self.pos = self.buf.len();
+    }
+
+    /// 插入字符（不触控制字符；在光标位插入）。
+    pub fn insert(&mut self, c: char) {
+        if c.is_control() {
+            return;
+        }
+        let p = self.pos;
+        self.buf.insert(p, c);
+        self.pos = p + c.len_utf8();
+    }
+
+    /// 退格：删光标前一字符。
+    pub fn backspace(&mut self) -> bool {
+        if self.pos > 0 {
+            let prev = self.buf[..self.pos]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.buf.replace_range(prev..self.pos, "");
+            self.pos = prev;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 历史翻阅：↑ 上一条（草稿暂存）；↓ 下一条（到草稿位恢复）。
+    /// 返回 true = 缓冲已变。
+    pub fn hist_up(&mut self) -> bool {
+        if self.hist.is_empty() || self.hist_pos == 0 {
+            return false;
+        }
+        if self.hist_pos == self.hist.len() {
+            self.draft = Some(std::mem::take(&mut self.buf));
+        }
+        self.hist_pos -= 1;
+        self.buf = self.hist[self.hist_pos].clone();
+        self.pos = self.buf.len();
+        true
+    }
+
+    pub fn hist_down(&mut self) -> bool {
+        if self.hist_pos >= self.hist.len() {
+            return false;
+        }
+        self.hist_pos += 1;
+        if self.hist_pos == self.hist.len() {
+            if let Some(d) = self.draft.take() {
+                self.buf = d;
+            } else {
+                self.buf.clear();
+            }
+        } else {
+            self.buf = self.hist[self.hist_pos].clone();
+        }
+        self.pos = self.buf.len();
+        true
+    }
+
+    /// 提交：解析当前行 → 记历史（非空且异于末条）→ 清缓冲回草稿位。
+    pub fn submit(&mut self) -> Result<slash::ParsedInput, String> {
+        let out = slash::parse(&self.buf);
+        let t = std::mem::take(&mut self.buf);
+        self.pos = 0;
+        self.hist_pos = self.hist.len() + 1; // 置超界，下方收回
+        if !t.is_empty() && self.hist.last().map(|h| h.as_str()) != Some(t.as_str()) {
+            self.hist.push(t);
+        }
+        self.hist_pos = self.hist.len();
+        self.draft = None;
+        out
+    }
+
+    /// Esc 清行（缓冲与光标；历史不动）。
+    pub fn clear(&mut self) {
+        self.buf.clear();
+        self.pos = 0;
+    }
+}
+
 /// 把单键应用到行缓冲（#94 行编辑核心）。
+///
+/// `line: &mut String` 旧接口保留（Char/Backspace/Enter 提交语义不变）；
+/// 方向/历史键返回 `EditOutcome::None`（调用方需要编辑器语义时用 [`LineEditor`]）。
 pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
     match key {
         Key::Char(c) => {
@@ -44,6 +207,7 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
             EditOutcome::Cancel
         }
         Key::CtrlC => EditOutcome::Quit,
+        Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down => EditOutcome::None,
         Key::Other | Key::Resize => EditOutcome::None,
     }
 }
@@ -82,6 +246,118 @@ mod tests {
         assert!(line.is_empty(), "控制字符不得入缓冲");
         assert_eq!(apply_key(&mut line, Key::Other), EditOutcome::None);
         assert_eq!(apply_key(&mut line, Key::Resize), EditOutcome::None);
+    }
+
+    /// #112-P6b LineEditor：光标插入位 + 左右/Home/End + 历史 + CJK 不劈。
+    #[test]
+    fn line_editor_cursor_and_history() {
+        let mut e = LineEditor::new();
+        for c in "你好".chars() {
+            e.insert(c);
+        }
+        assert_eq!(e.text(), "你好");
+        assert_eq!(e.pos(), 6); // 2 CJK × 3 字节
+        // ← 到「你|好」中间（好 的字节头）。
+        assert!(e.left());
+        assert_eq!(e.pos(), 3);
+        // 中间插入 X：你X好（劈位正确）。
+        e.insert('X');
+        assert_eq!(e.text(), "你X好");
+        assert_eq!(e.pos(), 4); // 你(3) + X(1)
+        // → 到尾。
+        assert!(e.right());
+        assert_eq!(e.pos(), e.text().len());
+        assert!(!e.right(), "尾不再右移");
+        // Home/End。
+        e.home();
+        assert_eq!(e.pos(), 0);
+        assert!(!e.left(), "首不再左移");
+        e.end();
+        assert_eq!(e.pos(), e.text().len());
+        // 退格删尾字符（End 在尾 ⇒ 删「好」）；再删 X；剩「你」。
+        assert!(e.backspace());
+        assert_eq!(e.text(), "你X");
+        assert!(e.backspace());
+        assert_eq!(e.text(), "你");
+        // Home 后 right 到首字符之后，补回「X好」验证中间插入。
+        e.home();
+        assert!(e.right());
+        e.insert('X');
+        e.end();
+        e.insert('好');
+        assert_eq!(e.text(), "你X好");
+        // 历史：提交两条 → ↑ 翻回 → ↓ 回草稿。
+        assert!(matches!(e.submit(), Ok(slash::ParsedInput::Text(_))));
+        let mut e2 = LineEditor::new();
+        e2.insert('a');
+        let _ = e2.submit();
+        e2.insert('b');
+        let _ = e2.submit();
+        assert_eq!(e2.text(), "");
+        assert!(e2.hist_up());
+        assert_eq!(e2.text(), "b");
+        assert!(e2.hist_up());
+        assert_eq!(e2.text(), "a");
+        assert!(!e2.hist_up(), "到顶");
+        assert!(e2.hist_down());
+        assert_eq!(e2.text(), "b");
+        assert!(e2.hist_down());
+        assert_eq!(e2.text(), "", "回草稿位");
+        // Esc 清行不动历史。
+        e2.insert('z');
+        e2.clear();
+        assert_eq!(e2.text(), "");
+    }
+
+    /// #112-P6b：prefix/suffix 视图 + 控制字符拒收 + 空历史翻阅边界。
+    #[test]
+    fn line_editor_views_and_guards() {
+        let mut e = LineEditor::new();
+        e.insert('a');
+        e.insert('b');
+        e.home();
+        assert_eq!(e.prefix(), "");
+        assert_eq!(e.suffix(), "ab");
+        e.right();
+        assert_eq!(e.prefix(), "a");
+        assert_eq!(e.suffix(), "b");
+        // 控制字符拒收（缓冲不变）。
+        e.insert('\u{3}');
+        assert_eq!(e.text(), "ab");
+        // 空历史：上/下翻均无动作。
+        let mut e2 = LineEditor::new();
+        assert!(!e2.hist_up());
+        assert!(!e2.hist_down());
+        // 首字符退格边界。
+        assert!(!e2.backspace());
+    }
+
+    /// #112-P6b：apply_key 方向键臂返回 None（编辑器语义不散落到旧接口）。
+    #[test]
+    fn apply_key_directions_are_noop() {
+        let mut line = String::from("keep");
+        for k in [Key::Left, Key::Right, Key::Home, Key::End, Key::Up, Key::Down] {
+            assert_eq!(apply_key(&mut line, k), EditOutcome::None);
+        }
+        assert_eq!(line, "keep");
+        assert_eq!(apply_key(&mut String::new(), Key::CtrlC), EditOutcome::Quit);
+    }
+
+    /// #112-P6b：提交去重（连续同条不重复入史）；空行不入史。
+    #[test]
+    fn line_editor_submit_dedup() {
+        let mut e = LineEditor::new();
+        e.insert('x');
+        let _ = e.submit();
+        e.insert('x');
+        let _ = e.submit();
+        e.insert('y');
+        let _ = e.submit();
+        let mut n = 0;
+        while e.hist_up() {
+            n += 1;
+        }
+        assert_eq!(n, 2, "去重后历史 2 条（x,y）");
     }
 
     /// 斜杠命令经 Enter 解析为 Command；空行解析为 Empty。
