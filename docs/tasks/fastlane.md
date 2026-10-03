@@ -132,3 +132,4 @@
 | 2026-09-29 | #112-P6a TUI inline 重锚：弃备用屏（alt screen 禁原生 scrollback＝历史不可回看根因），commit/活动区重绘协议 + 行水位机制（committed_slice/pending_tail，\n 计数语义修幻影行/漂移双根因）；修旧测试 bottom_status_block 语义——业主实测问题 1 修复 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6b TUI 真光标+行编辑：MARKER（APC）硬件光标定位（IME 跟随）+ LineEditor（插入位/方向/历史环，CJK 不劈）+ 假块光标退役 + APC 零宽补齐——业主实测问题 2 修复 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6c TUI markdown 渲染：块级解析+行内 span+SGR 感知硬换行（零依赖纯函数）+ commit 结构行渲染口径（prose 原样/着色行跳过）——业主实测问题 3 修复 | gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P6d TUI 状态栏 token 着色：StatusColors 四段（state/label/value/warn，token_sgr 直通主题降级链）——业主实测问题 4 修复；P6 四波全落 | gate:unit,coverage,ci-check✓ |
