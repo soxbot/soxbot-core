@@ -30,7 +30,13 @@
 | --- | --- | --- |
 | P5a | OKHSL 数学移植 + dark/light 烘焙 + truecolor/256/16 降级链 + 自定义 themes/<name>.json；**修复 P4e 误删 set_enabled 接线回归** | `344a7ef` |
 | P5b | config.theme 持久化 + /theme 热切换（28 命令；双臂接线 + 启动读盘闭环） | `e285eb6` |
-| P5c | system 主题：OSC 查询 + 生成器移植（100ms 窗口 fail-soft） | `1083593` | | ☐ |
+| P5c | system 主题：OSC 查询 + 生成器移植（100ms 窗口 fail-soft） | `1083593` |
+
+## P6 波次（TUI 生产级重构，业主实测四问题；方案 A=inline 重锚已拍板）
+
+| 波次 | 内容 | 提交 |
+| --- | --- | --- |
+| P6a | 弃备用屏→inline 主屏：commit 进原生 scrollback + 活动区重绘 + 行水位 | `dd0082a` | | ☐ |
 
 ## P1 尾注（方案 G：盘真源每轮重读）
 
