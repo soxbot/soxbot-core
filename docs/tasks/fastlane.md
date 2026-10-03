@@ -130,3 +130,4 @@
 | 2026-09-29 | #112-P5b pi-agent 配色档 2：config.theme 可选键（schema+known_keys）+ /theme 命令（27→28）双臂热切换（运行中拦截臂+idle 臂）+ 启动 init(config.theme) 持久化闭环 + settings 面显示；并行互踩根除（theme 测试不动全局开关） | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P5c pi-agent 配色档 3：system 主题——OSC 10/11/4+DA1 查询（rustix 安全读，forbid-unsafe 合规）+ pi system-theme.js 生成器子集移植（FAMILIES/LEVELS 照抄 + WCAG 明暗判定 + 100ms 窗口 fail-soft 探针暗底）——三档全落：dark/light 双烘焙 + /theme 热切换持久化 + system 动态生成 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6a TUI inline 重锚：弃备用屏（alt screen 禁原生 scrollback＝历史不可回看根因），commit/活动区重绘协议 + 行水位机制（committed_slice/pending_tail，\n 计数语义修幻影行/漂移双根因）；修旧测试 bottom_status_block 语义——业主实测问题 1 修复 | gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P6b TUI 真光标+行编辑：MARKER（APC）硬件光标定位（IME 跟随）+ LineEditor（插入位/方向/历史环，CJK 不劈）+ 假块光标退役 + APC 零宽补齐——业主实测问题 2 修复 | gate:unit,coverage,ci-check✓ |
