@@ -89,7 +89,10 @@ mod tests {
     fn submit_parses_slash_and_empty() {
         let mut line = String::from("/quit");
         match apply_key(&mut line, Key::Enter) {
-            EditOutcome::Submitted(Ok(slash::ParsedInput::Command(slash::SlashAction::Quit, _))) => {}
+            EditOutcome::Submitted(Ok(slash::ParsedInput::Command(
+                slash::SlashAction::Quit,
+                _,
+            ))) => {}
             other => panic!("{other:?}"),
         }
         let mut empty = String::from("   ");

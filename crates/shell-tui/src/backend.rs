@@ -105,6 +105,37 @@ impl Terminal {
         })
     }
 
+    /// #112-P5c：查询终端配色（OSC 10/11/4 + DA1 终止标记，pi-tui 同式查询串）。
+    /// 写查询串到终端；响应经 [`Self::drain_osc`] 在主循环泵出。
+    /// 超时与「终端不答」由调用方治理（system 主题落暗色保可用）。
+    pub fn send_color_query(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        const PALETTE: usize = 16;
+        let mut q = String::from("\x1b]10;?\x07\x1b]11;?\x07");
+        for i in 0..PALETTE {
+            q.push_str(&format!("\x1b]4;{i};?\x07"));
+        }
+        q.push_str("\x1b[c"); // DA1：响应终点标记
+        self.out.queue(crossterm::style::Print(q))?;
+        self.out.flush()
+    }
+
+    /// #112-P5c：非阻塞泵 stdin 原始字节 → 增量 OSC 解析器（跨 poll 累积）。
+    /// 返回累计完整响应（foreground/background/palette）——未完整则 None。
+    pub fn drain_osc(&mut self, acc: &mut OscAccumulator) -> std::io::Result<Option<OscColors>> {
+        // raw mode 下 stdin 无行缓冲：crossterm event 源外另开非阻塞读。
+        // rustix 安全封装（workspace forbid unsafe ⇒ 不得直调 libc，同 runtime 先例）。
+        let mut buf = [0u8; 512];
+        match rustix::io::read(&std::io::stdin(), &mut buf) {
+            Ok(0) => {}
+            Ok(n) => acc.feed(&buf[..n]),
+            // EAGAIN/EWOULDBLOCK = 暂无数据（正常轮询路径）。
+            Err(rustix::io::Errno::AGAIN) => {}
+            Err(e) => return Err(std::io::Error::other(e)),
+        }
+        Ok(acc.take_if_complete())
+    }
+
     /// 离开 AlternateScreen + 关 raw mode。
     pub fn leave(&mut self) -> std::io::Result<()> {
         self.out.execute(crossterm::cursor::Show)?;
@@ -116,6 +147,154 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.leave();
+    }
+}
+
+/// #112-P5c：终端配色查询结果（OSC 10/11 前景/背景 + OSC 4 调色板 16 项）。
+#[derive(Debug, Clone, Default)]
+pub struct OscColors {
+    /// 默认前景色（OSC 10 响应）。
+    pub foreground: Option<crate::render::Rgb>,
+    /// 默认背景色（OSC 11 响应）。
+    pub background: Option<crate::render::Rgb>,
+    /// ANSI 0-15 调色板（OSC 4 响应；全 16 到齐才 Some——pi 同口径）。
+    pub palette: Option<[crate::render::Rgb; 16]>,
+}
+
+/// #112-P5c：OSC 响应增量累积器（跨 poll 字节流 → 结构化颜色）。
+#[derive(Debug, Default)]
+pub struct OscAccumulator {
+    buf: Vec<u8>,
+    colors: OscColors,
+    got_da1: bool,
+}
+
+impl OscAccumulator {
+    /// 喂入原始字节（跨 poll 累积；OSC ST 终止 `\` 与 BEL `` 均支持）。
+    pub fn feed(&mut self, data: &[u8]) {
+        if self.got_da1 {
+            return;
+        }
+        self.buf.extend_from_slice(data);
+        // 逐段扫描完整 OSC 响应。
+        let mut consumed = 0usize;
+        let bytes = &self.buf;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] != 0x1b || i + 1 >= bytes.len() {
+                i += 1;
+                continue;
+            }
+            match bytes[i + 1] {
+                b']' => {
+                    // OSC：找终止（BEL 或 ST）
+                    let rest = &bytes[i..];
+                    let term = rest.iter().position(|&b| b == 0x07);
+                    let st = rest.windows(2).position(|w| w == b"\x1b\\");
+                    let (end, term_len) = match (term, st) {
+                        (Some(t), _) => (t, 1),
+                        (None, Some(t)) => (t, 2),
+                        _ => break, // 未完整，等更多
+                    };
+                    let body = &rest[2..end];
+                    if let Some(c) = parse_osc_body(body) {
+                        match c {
+                            OscReply::Foreground(rgb) => self.colors.foreground = Some(rgb),
+                            OscReply::Background(rgb) => self.colors.background = Some(rgb),
+                            OscReply::Palette(idx, rgb) => {
+                                let p = self
+                                    .colors
+                                    .palette
+                                    .get_or_insert([crate::render::Rgb::default(); 16]);
+                                if idx < 16 {
+                                    p[idx] = rgb;
+                                }
+                            }
+                        }
+                    }
+                    consumed = i + 2 + end + term_len;
+                    i = consumed;
+                }
+                b'[' => {
+                    // CSI（DA1 响应 `[?...c`）——终点标记。
+                    if let Some(pos) = bytes[i..].iter().position(|&b| b == b'c') {
+                        if bytes[i + 2..i + 1 + pos].first() == Some(&b'?')
+                            || bytes.get(i + 2) == Some(&b'?')
+                        {
+                            self.got_da1 = true;
+                        }
+                        consumed = i + pos + 1;
+                        i = consumed;
+                    } else {
+                        break;
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        if consumed > 0 {
+            self.buf.drain(..consumed);
+        }
+    }
+
+    /// 响应完整（背景必达 + DA1 或 16 色全）⇒ 取走结果。
+    pub fn take_if_complete(&mut self) -> Option<OscColors> {
+        let complete = self.colors.background.is_some()
+            && (self.got_da1
+                || self
+                    .colors
+                    .palette
+                    .is_some_and(|p| p.iter().all(|c| *c != crate::render::Rgb::default())));
+        if complete {
+            Some(std::mem::take(&mut self.colors))
+        } else {
+            None
+        }
+    }
+}
+
+/// 单条 OSC 响应体解析结果。
+enum OscReply {
+    Foreground(crate::render::Rgb),
+    Background(crate::render::Rgb),
+    Palette(usize, crate::render::Rgb),
+}
+
+/// 解析 OSC body：`10;rgb:rrrr/gggg/bbbb`、`4;idx;rgb:...`（pi-tui parseOscColorResponse 同口径）。
+fn parse_osc_body(body: &[u8]) -> Option<OscReply> {
+    let s = std::str::from_utf8(body).ok()?;
+    let (head, value) = s.split_once(';')?;
+    let parse_rgb = |v: &str| -> Option<crate::render::Rgb> {
+        let v = v.trim();
+        let v = v.strip_prefix("rgb:")?;
+        let parts: Vec<&str> = v.split('/').collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let ch = |h: &str| -> Option<u8> {
+            // 1-4 位十六进制/通道（4 位=16bit 精度取高 8 位）。
+            if h.is_empty() || h.len() > 4 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let max = 16u32.pow(h.len() as u32) - 1;
+            let v = u32::from_str_radix(h, 16).ok()?;
+            Some((v * 255 / max) as u8)
+        };
+        Some(crate::render::Rgb {
+            r: ch(parts[0])?,
+            g: ch(parts[1])?,
+            b: ch(parts[2])?,
+        })
+    };
+    match head {
+        "10" => parse_rgb(value).map(OscReply::Foreground),
+        "11" => parse_rgb(value).map(OscReply::Background),
+        "4" => {
+            let (idx, v) = value.split_once(';')?;
+            let idx: usize = idx.trim().parse().ok()?;
+            parse_rgb(v).map(|rgb| OscReply::Palette(idx, rgb))
+        }
+        _ => None,
     }
 }
 

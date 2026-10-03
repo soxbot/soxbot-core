@@ -594,7 +594,10 @@ mod frame_tests {
         let f0 = build_frame(&c3);
         c3.spinner_tick = 3;
         let f3 = build_frame(&c3);
-        assert!(f0.contains("◐ 思考中") && f0.contains("⠋"), "运行态行含状态+转轮");
+        assert!(
+            f0.contains("◐ 思考中") && f0.contains("⠋"),
+            "运行态行含状态+转轮"
+        );
         assert!(f3.contains("⠸"), "tick 推进转轮字符变化");
     }
 
@@ -639,4 +642,11 @@ mod frame_tests {
         assert!(!f3.contains("skill: 0"), "旧计数不得残留：{f3}");
         assert_ne!(f0, f3, "计数变化必须联动到帧（防静态文案回潮）");
     }
+}
+/// RGB 通道（#112-P5c：OSC 配色响应/主题色通用载体）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
 }

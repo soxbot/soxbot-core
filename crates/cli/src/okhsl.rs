@@ -443,10 +443,18 @@ mod tests {
             let _ = okhsl_to_rgb(h, s, l);
         }
         // 反向高饱和：sRGB → OKHSL 走 s>0.8 分支（鲜红 #ff3040 chroma 超过 cMid）。
-        let (h, s, _l) = rgb_to_okhsl(Srgb { r: 255, g: 48, b: 64 });
+        let (h, s, _l) = rgb_to_okhsl(Srgb {
+            r: 255,
+            g: 48,
+            b: 64,
+        });
         assert!(s > 0.8, "鲜红应落高饱和分支 s={s} h={h}");
         // 同色相中低饱和对照（中段分支）。
-        let (_h2, s2, _l2) = rgb_to_okhsl(Srgb { r: 234, g: 127, b: 129 });
+        let (_h2, s2, _l2) = rgb_to_okhsl(Srgb {
+            r: 234,
+            g: 127,
+            b: 129,
+        });
         assert!(s2 < 0.8, "粉色应落中段分支 s={s2}");
     }
 

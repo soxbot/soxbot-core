@@ -705,7 +705,39 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
     // —— P0 在此处加的 set_enabled 生产接线在 P4e runner 瘦身时被锚点区间替换误删
     //（TUI 自 054f040 起一直降级纯文本，fastlane 教训在案），本调用恢复并升级为
     // 主题 init（P5b 接 config.theme 持久化；P5c 接 system 主题 OSC 查询）。
-    soxbot_cli::tui_theme::init(config.theme.as_deref(), &paths.root().join("themes"));
+    // #112-P5c：theme=system（或缺省）时先查终端配色——pi 同口径：100ms 窗口内
+    // OSC 11 背景 + DA1 终点到达 ⇒ 按报告色生成 system 主题；超时/不答 ⇒ 探针暗底
+    // 生成（保可用，fail-soft）。非 system 主题跳过查询（dark/light/自定义不依赖）。
+    let theme_name = config.theme.clone().unwrap_or_else(|| "system".to_string());
+    if theme_name == "system" {
+        let _ = term.send_color_query();
+        let mut acc = soxbot_shell_tui::backend::OscAccumulator::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        let reported = loop {
+            match term.drain_osc(&mut acc) {
+                Ok(Some(colors)) => break colors,
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        break soxbot_shell_tui::backend::OscColors::default();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break soxbot_shell_tui::backend::OscColors::default(),
+            }
+        };
+        // shell-tui Rgb → cli Srgb 转换（依赖方向 cli→shell-tui 单向，桥接在调用点）。
+        let to_srgb = |c: soxbot_shell_tui::render::Rgb| soxbot_cli::okhsl::Srgb {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+        };
+        let theme = soxbot_cli::tui_theme::system_from_report(
+            reported.background.map(to_srgb),
+            reported.foreground.map(to_srgb),
+        );
+        soxbot_cli::tui_theme::install(theme);
+    }
+    soxbot_cli::tui_theme::init(Some(&theme_name), &paths.root().join("themes"));
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,

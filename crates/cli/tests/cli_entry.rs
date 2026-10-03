@@ -147,7 +147,11 @@ fn tc_t6_role_ok_tui_reaches_terminal_init() {
         .stdin(std::process::Stdio::null())
         .output()
         .expect("运行 soxbot --role architect");
-    assert_eq!(out.status.code(), Some(1), "无 tty 终端初始化诚实失败：{out:?}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "无 tty 终端初始化诚实失败：{out:?}"
+    );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("终端初始化失败"),
@@ -217,7 +221,10 @@ fn tc_t6_runtime_subcommands_honest() {
         .env("SOXBOT_HOME", tmp.path())
         .output()
         .expect("runtime status");
-    assert!(status.status.success(), "status 未运行应 exit 0：{status:?}");
+    assert!(
+        status.status.success(),
+        "status 未运行应 exit 0：{status:?}"
+    );
     let out = String::from_utf8_lossy(&status.stdout);
     assert!(out.contains("未运行"), "status 诚实输出：{out}");
     for sub in ["stop", "logs"] {

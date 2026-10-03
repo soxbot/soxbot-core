@@ -254,6 +254,332 @@ pub fn role_sgr(role: crate::tui_style::Role) -> String {
     }
 }
 
+// ── system 主题（#112-P5c）：pi system-theme.js 子集移植 ─────────────────
+// 色相家族逐值照抄 pi 源码（FAMILIES）；soxbot 9 token 的家族归属取 TOKEN_FAMILIES
+// 子集。对比度等级裁剪为 text/readable/subtle/panel 四族（系数照抄，未用项不移植）。
+
+struct Family {
+    hue: f64,
+    sat_min: f64,
+    sat_max: f64,
+    slot: usize,
+}
+
+const F_NEUTRAL: Family = Family {
+    hue: 231.49,
+    sat_min: 0.02,
+    sat_max: 0.08,
+    slot: 8,
+};
+const F_BLUE: Family = Family {
+    hue: 231.49,
+    sat_min: 0.1,
+    sat_max: 0.68,
+    slot: 4,
+};
+const F_GREEN: Family = Family {
+    hue: 158.68,
+    sat_min: 0.1,
+    sat_max: 0.76,
+    slot: 2,
+};
+const F_RED: Family = Family {
+    hue: 20.0,
+    sat_min: 0.1,
+    sat_max: 0.92,
+    slot: 1,
+};
+const F_YELLOW: Family = Family {
+    hue: 82.36,
+    sat_min: 0.5,
+    sat_max: 1.0,
+    slot: 3,
+};
+const F_ORANGE: Family = Family {
+    hue: 52.0,
+    sat_min: 0.12,
+    sat_max: 0.85,
+    slot: 3,
+};
+const F_VIOLET: Family = Family {
+    hue: 295.0,
+    sat_min: 0.2,
+    sat_max: 0.6,
+    slot: 5,
+};
+const F_CALAMINE: Family = Family {
+    hue: 202.43,
+    sat_min: 0.1,
+    sat_max: 0.74,
+    slot: 6,
+};
+
+/// token → 家族（pi TOKEN_FAMILIES 子集）。
+fn family_of(token: &str) -> Family {
+    match token {
+        "user" => F_BLUE,
+        "assistant" | "muted" | "dim" | "thinking" => F_NEUTRAL,
+        "tool_ok" => F_GREEN,
+        "tool_err" => F_RED,
+        "warning" => F_YELLOW,
+        "accent" => F_VIOLET,
+        _ => F_NEUTRAL,
+    }
+}
+
+/// 等级系数（pi LEVELS 的 dark/light 两列；reachable 区间同源）。
+struct Level {
+    dark: [f64; 6],
+    dark_reachable: (f64, f64),
+    light: [f64; 6],
+    light_reachable: (f64, f64),
+}
+
+const L_TEXT: Level = Level {
+    dark: [0.89242, 0.02311, -0.44862, 2.34417, -0.06084, -2.63844],
+    dark_reachable: (0.0, 0.5),
+    light: [
+        -2004.67048,
+        6664.47299,
+        -6060.70202,
+        -1792.61209,
+        5133.82359,
+        -1939.85583,
+    ],
+    light_reachable: (0.894, 1.0),
+};
+const L_READABLE: Level = Level {
+    dark: [0.66937, 0.04704, -1.06871, 6.43941, -8.9332, 4.17229],
+    dark_reachable: (0.0, 0.77),
+    light: [
+        -1554.52576,
+        8733.56817,
+        -19604.93507,
+        21977.72696,
+        -12300.99599,
+        2749.81288,
+    ],
+    light_reachable: (0.751, 1.0),
+};
+const L_SUBTLE: Level = Level {
+    dark: [0.56762, -0.02475, -0.5383, 5.12628, -7.10931, 3.17324],
+    dark_reachable: (0.0, 0.848),
+    light: [
+        -232.85459,
+        1376.54473,
+        -3249.11801,
+        3827.91186,
+        -2248.29472,
+        526.55751,
+    ],
+    light_reachable: (0.657, 1.0),
+};
+const L_PANEL: Level = Level {
+    dark: [0.29131, -0.39746, 2.33185, -0.85524, -1.2076, 0.86276],
+    dark_reachable: (0.0, 0.979),
+    light: [-3.74073, 27.94549, -78.44258, 112.6798, -79.60015, 22.11277],
+    light_reachable: (0.348, 1.0),
+};
+
+fn level_target(level: &Level, appearance: Appearance, surface_l: f64) -> Option<f64> {
+    let (coeffs, reach) = match appearance {
+        Appearance::Dark => (&level.dark, level.dark_reachable),
+        Appearance::Light => (&level.light, level.light_reachable),
+    };
+    if surface_l < reach.0 || surface_l > reach.1 {
+        return None;
+    }
+    Some(
+        coeffs[0]
+            + coeffs[1] * surface_l
+            + coeffs[2] * surface_l * surface_l
+            + coeffs[3] * surface_l.powi(3)
+            + coeffs[4] * surface_l.powi(4)
+            + coeffs[5] * surface_l.powi(5),
+    )
+}
+
+/// 明度处饱和权重：高斯（中心 0.5，σ 0.25），黑白处 0。
+fn bell_weight(lightness: f64) -> f64 {
+    let gaussian = |x: f64| (-((x - 0.5) * (x - 0.5)) / (2.0 * 0.25 * 0.25)).exp();
+    (gaussian(lightness) - gaussian(0.0)) / (1.0 - gaussian(0.0))
+}
+
+/// 家族饱和曲线（相对最大值）。
+fn saturation_curve(f: &Family, lightness: f64) -> f64 {
+    let floor = if f.sat_max > 0.0 {
+        f.sat_min / f.sat_max
+    } else {
+        1.0
+    };
+    floor + (1.0 - floor) * bell_weight(lightness)
+}
+
+/// WCAG 2 相对亮度。
+#[must_use]
+pub fn relative_luminance(c: &crate::okhsl::Srgb) -> f64 {
+    let lin = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG 2 对比度（1-21）。
+#[must_use]
+pub fn wcag_contrast(a: &crate::okhsl::Srgb, b: &crate::okhsl::Srgb) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// 明暗判定（pi terminalAppearance 同口径：前景方向 + 对比择优）。
+#[must_use]
+pub fn terminal_appearance(
+    background: &crate::okhsl::Srgb,
+    foreground: Option<&crate::okhsl::Srgb>,
+) -> Appearance {
+    let white = crate::okhsl::Srgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    let black = crate::okhsl::Srgb { r: 0, g: 0, b: 0 };
+    let wc = wcag_contrast(&white, background);
+    let bc = wcag_contrast(&black, background);
+    if let Some(fg) = foreground {
+        let fl = crate::okhsl::oklab_lightness(*fg);
+        let bl = crate::okhsl::oklab_lightness(*background);
+        if (fl - bl).abs() > 0.05 {
+            let appearance = if fl > bl {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            };
+            let best = if appearance == Appearance::Dark {
+                wc
+            } else {
+                bc
+            };
+            if best >= 4.5 {
+                return appearance;
+            }
+        }
+    }
+    if wc >= bc {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    }
+}
+
+/// system 主题装配入口（P5c）：终端报告背景 ⇒ 按报告色生成；未报告（超时/不答）
+/// ⇒ 探针暗底生成（保可用）。前景同透传（明暗判定用）。
+#[must_use]
+pub fn system_from_report(
+    background: Option<crate::okhsl::Srgb>,
+    foreground: Option<crate::okhsl::Srgb>,
+) -> Theme {
+    let bg = background.unwrap_or(crate::okhsl::Srgb {
+        r: 30,
+        g: 30,
+        b: 34,
+    });
+    generate_system_colors(bg, foreground)
+}
+
+/// system 主题求解（pi generateSystemThemeColors 子集）：输入终端报告的背景/前景，
+/// 输出 soxbot 9 token 主题。求解次序：先背景相关表面（user 底色）再文字类。
+fn generate_system_colors(
+    background: crate::okhsl::Srgb,
+    foreground: Option<crate::okhsl::Srgb>,
+) -> Theme {
+    let appearance = terminal_appearance(&background, foreground.as_ref());
+    let lighter = appearance == Appearance::Dark;
+    let extreme = if lighter { 1.0 } else { 0.0 };
+    let bg_l = crate::okhsl::oklab_lightness(background);
+
+    // token 在 Oklab 明度 l 处的着色（无调色板档：家族色相 + 饱和曲线）。
+    let paint = |token: &str, oklab_l: f64| -> crate::okhsl::Srgb {
+        let lightness = crate::okhsl::oklab_to_okhsl_lightness(oklab_l);
+        let f = family_of(token);
+        crate::okhsl::okhsl_color(
+            f.hue,
+            (f.sat_min + (f.sat_max - f.sat_min) * bell_weight(lightness)),
+            lightness,
+        )
+    };
+
+    // 求解：soxbot 面板 = user 底色（blue 家族 panel 级）；其余按 readable/subtle/text。
+    let solve = || -> Vec<(&'static str, crate::okhsl::Srgb)> {
+        let mut out = Vec::new();
+        // 1) user 底色（panel 级，blue 家族）。
+        let user_panel_l = level_target(&L_PANEL, appearance, bg_l).unwrap_or(extreme);
+        out.push(("user_bg", paint("user", user_panel_l)));
+        // 2) 文字与功能色（readable 级，多表面取极值——soxbot 单背景面，直接解）。
+        for token in [
+            "assistant",
+            "muted",
+            "dim",
+            "thinking",
+            "tool_ok",
+            "tool_err",
+            "warning",
+            "accent",
+        ] {
+            let level = if token == "assistant" {
+                &L_TEXT
+            } else if token == "dim" {
+                &L_SUBTLE
+            } else {
+                &L_READABLE
+            };
+            let l = level_target(level, appearance, bg_l).unwrap_or(extreme);
+            out.push((box_name(token), paint(token, l)));
+        }
+        out
+    };
+    let solved = solve();
+    let get = |name: &str| -> crate::okhsl::Srgb {
+        solved
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, c)| *c)
+            .unwrap_or(background)
+    };
+    Theme {
+        name: "system".into(),
+        appearance,
+        user: Some(get("user_bg")),
+        assistant: Some(get("assistant")),
+        thinking: Some(get("thinking")),
+        tool_ok: Some(get("tool_ok")),
+        tool_err: Some(get("tool_err")),
+        muted: Some(get("muted")),
+        dim: Some(get("dim")),
+        warning: Some(get("warning")),
+        accent: Some(get("accent")),
+    }
+}
+
+fn box_name(token: &str) -> &'static str {
+    match token {
+        "assistant" => "assistant",
+        "muted" => "muted",
+        "dim" => "dim",
+        "thinking" => "thinking",
+        "tool_ok" => "tool_ok",
+        "tool_err" => "tool_err",
+        "warning" => "warning",
+        "accent" => "accent",
+        _ => "muted",
+    }
+}
+
 // ── 装配入口 ──────────────────────────────────────────────────────────
 
 /// 生产初始化（main.rs `cmd_tui` 调用）：红线探测（非 TTY/NO_COLOR 不启用、不查询）→
@@ -285,7 +611,9 @@ pub fn startup_theme(
         return Ok(None);
     }
     let name = cfg_theme.unwrap_or("system");
-    resolve(name, themes_dir).map(Some).map_err(|e| (name.to_string(), e))
+    resolve(name, themes_dir)
+        .map(Some)
+        .map_err(|e| (name.to_string(), e))
 }
 
 /// 主题名 → 主题。
@@ -293,8 +621,15 @@ pub fn startup_theme(
 pub fn resolve(name: &str, themes_dir: &std::path::Path) -> Result<Theme, String> {
     match name {
         "dark" | "light" => Ok(built_in(name)),
-        // P5a 桩：system 主题生成器在 P5c 接线（OSC 查询 + 生成）；此处先落 dark 保可用。
-        "system" => Ok(built_in("dark")),
+        // P5c：system 主题——OSC 未报告背景时生成器落暗色系保可用。
+        "system" => Ok(generate_system_colors(
+            crate::okhsl::Srgb {
+                r: 30,
+                g: 30,
+                b: 34,
+            },
+            None,
+        )),
         custom => {
             let path = themes_dir.join(format!("{custom}.json"));
             load_custom(&path)
@@ -466,6 +801,108 @@ mod tests {
         assert_eq!(parse_mode(None, None), Ansi16);
     }
 
+    /// P5c：明暗判定与 WCAG 对比度锚点。
+    #[test]
+    fn appearance_and_contrast_anchors() {
+        let dark_bg = crate::okhsl::Srgb {
+            r: 30,
+            g: 30,
+            b: 34,
+        };
+        let light_bg = crate::okhsl::Srgb {
+            r: 240,
+            g: 240,
+            b: 238,
+        };
+        let white = crate::okhsl::Srgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        assert_eq!(terminal_appearance(&dark_bg, None), Appearance::Dark);
+        assert_eq!(terminal_appearance(&light_bg, None), Appearance::Light);
+        // 亮度对比：白底白字不可读 ⇒ fallback 黑字判断（亮）。
+        assert_eq!(
+            terminal_appearance(&light_bg, Some(&white)),
+            Appearance::Light
+        );
+        assert!(wcag_contrast(&white, &dark_bg) > 4.5, "白字对暗底可读");
+        assert!(wcag_contrast(&white, &white) < 1.01, "同色对比度=1");
+    }
+
+    /// P5c：system 生成器——暗底产出暗主题（文字亮/工具色可辨）、亮底产出亮主题。
+    #[test]
+    fn generate_system_dark_and_light() {
+        let t = generate_system_colors(
+            crate::okhsl::Srgb {
+                r: 30,
+                g: 30,
+                b: 34,
+            },
+            None,
+        );
+        assert_eq!(t.name, "system");
+        assert_eq!(t.appearance, Appearance::Dark);
+        let a = t.assistant.expect("assistant");
+        let l = crate::okhsl::oklab_lightness(a);
+        assert!(l > 0.7, "暗底正文应亮（L={l}）");
+        // 工具成败色相可辨（绿系 vs 红系：G 通道序）。
+        let ok = t.tool_ok.expect("tool_ok");
+        let err = t.tool_err.expect("tool_err");
+        assert!(ok.g > ok.r && err.r > err.g, "成功绿/失败红可辨");
+        // 亮底：正文应暗。
+        let lt = generate_system_colors(
+            crate::okhsl::Srgb {
+                r: 240,
+                g: 240,
+                b: 238,
+            },
+            None,
+        );
+        assert_eq!(lt.appearance, Appearance::Light);
+        let al = crate::okhsl::oklab_lightness(lt.assistant.expect("a"));
+        assert!(al < 0.4, "亮底正文应暗（L={al}）");
+    }
+
+    /// P5c：system_from_report 三态——报告背景直用 / 未报告探针暗底 / 前景参与明暗判定。
+    #[test]
+    fn system_from_report_paths() {
+        let reported = crate::okhsl::Srgb { r: 24, g: 26, b: 30 };
+        let fg = crate::okhsl::Srgb { r: 230, g: 230, b: 230 };
+        // 报告背景：外观按报告色判定（暗）。
+        let t1 = system_from_report(Some(reported), Some(fg));
+        assert_eq!(t1.appearance, Appearance::Dark);
+        // 未报告：探针暗底保可用（仍产出完整主题）。
+        let t2 = system_from_report(None, None);
+        assert_eq!(t2.appearance, Appearance::Dark);
+        assert!(t2.assistant.is_some() && t2.user.is_some());
+        // 亮背景 + 暗前景：亮主题。
+        let light_bg = crate::okhsl::Srgb { r: 245, g: 245, b: 240 };
+        let dark_fg = crate::okhsl::Srgb { r: 40, g: 40, b: 40 };
+        let t3 = system_from_report(Some(light_bg), Some(dark_fg));
+        assert_eq!(t3.appearance, Appearance::Light);
+    }
+
+    /// P5c：terminal_appearance 前景方向分支——亮前景暗底 ⇒ Dark（对比达标直接判）。
+    #[test]
+    fn appearance_foreground_direction() {
+        let dark_bg = crate::okhsl::Srgb { r: 30, g: 30, b: 34 };
+        let light_fg = crate::okhsl::Srgb { r: 230, g: 230, b: 230 };
+        assert_eq!(terminal_appearance(&dark_bg, Some(&light_fg)), Appearance::Dark);
+        // 灰底 + 中间明度前景：方向不明 ⇒ 对比择优。
+        let mid_bg = crate::okhsl::Srgb { r: 128, g: 128, b: 128 };
+        let mid_fg = crate::okhsl::Srgb { r: 120, g: 120, b: 120 };
+        let _ = terminal_appearance(&mid_bg, Some(&mid_fg)); // 不 panic 即可（分支全覆盖）
+    }
+
+    /// P5c：resolve("system") 直配生成器（不再落 dark 桩）。
+    #[test]
+    fn resolve_system_uses_generator() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let t = resolve("system", tmp.path()).expect("system");
+        assert_eq!(t.name, "system");
+    }
+
     /// 启动主题决策：红线未启用 ⇒ None 不动全局；启用 ⇒ 解析结果；坏名 ⇒ (名, 错误)。
     #[test]
     fn startup_theme_gates_and_resolves() {
@@ -473,10 +910,16 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         // 降级态（默认）：None——不装配。
         set_enabled(false);
-        assert!(startup_theme(Some("dark"), tmp.path()).expect("ok").is_none());
+        assert!(
+            startup_theme(Some("dark"), tmp.path())
+                .expect("ok")
+                .is_none()
+        );
         // 启用：内置直配。
         set_enabled(true);
-        let t = startup_theme(Some("dark"), tmp.path()).expect("ok").expect("theme");
+        let t = startup_theme(Some("dark"), tmp.path())
+            .expect("ok")
+            .expect("theme");
         assert_eq!(t.name, "dark");
         // 启用 + 坏名：错误带名字。
         let err = startup_theme(Some("nope"), tmp.path()).expect_err("err");
@@ -553,13 +996,16 @@ mod tests {
         crate::tui_style::set_enabled(false);
     }
 
-    /// resolve：内置名直配；system 桩=P5c 前 dark 保可用。
+    /// resolve：内置名直配；system=P5c 生成器（默认暗底探针色，P5c 装配后走真 OSC 报告）。
     #[test]
-    fn resolve_builtin_and_system_stub() {
+    fn resolve_builtin_and_system() {
         let tmp = tempfile::tempdir().expect("tempdir");
         assert_eq!(resolve("dark", tmp.path()).expect("dark").name, "dark");
         assert_eq!(resolve("light", tmp.path()).expect("light").name, "light");
-        assert_eq!(resolve("system", tmp.path()).expect("system").name, "dark");
+        assert_eq!(
+            resolve("system", tmp.path()).expect("system").name,
+            "system"
+        );
         assert!(resolve("nope", tmp.path()).is_err());
     }
 }

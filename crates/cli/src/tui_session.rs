@@ -707,9 +707,8 @@ pub fn run_tui(
                                     ) {
                                         Ok(t) => {
                                             crate::tui_theme::install(t);
-                                            let msg = config_set_key(
-                                                &paths, "theme", name, &mut config,
-                                            );
+                                            let msg =
+                                                config_set_key(&paths, "theme", name, &mut config);
                                             sb.push(&format!("✔ 主题已切换：{name}\n{msg}"));
                                         }
                                         Err(e) => sb.push(&format!("✘ 切换拒绝：{e}\n")),
@@ -1206,9 +1205,8 @@ pub fn run_tui(
                                     ) {
                                         Ok(t) => {
                                             crate::tui_theme::install(t);
-                                            let msg = config_set_key(
-                                                &paths, "theme", name, &mut config,
-                                            );
+                                            let msg =
+                                                config_set_key(&paths, "theme", name, &mut config);
                                             sb.push(&format!("✔ 主题已切换：{name}\n{msg}"));
                                         }
                                         Err(e) => sb.push(&format!("✘ 切换拒绝：{e}\n")),
@@ -2548,10 +2546,7 @@ mod tests {
             "/theme 查看应显示当前主题名"
         );
         // 非法名当场拒绝（fail-loud 文案与 /model 同式）。
-        assert!(
-            backend.frames_contain("✘ 切换拒绝"),
-            "非法主题名应当场拒绝"
-        );
+        assert!(backend.frames_contain("✘ 切换拒绝"), "非法主题名应当场拒绝");
         // 合法切换：热生效明示 + 持久化明示。
         assert!(
             backend.frames_contain("✔ 主题已切换：light"),

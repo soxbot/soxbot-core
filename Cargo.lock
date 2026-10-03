@@ -1035,6 +1035,7 @@ name = "soxbot-shell-tui"
 version = "0.3.0"
 dependencies = [
  "crossterm",
+ "rustix",
  "soxbot-protocol",
  "unicode-width",
 ]
