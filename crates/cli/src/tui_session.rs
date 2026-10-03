@@ -15,9 +15,55 @@ use soxbot_shell_tui::backend::{Key, Terminal};
 use soxbot_shell_tui::render::StreamBuffer;
 use soxbot_shell_tui::state::StateMachine;
 
+/// 第 `n` 个（0 起）\n 的字节位；不足 ⇒ 文本长。
+fn nth_newline_pos(text: &str, n: usize) -> usize {
+    text.bytes()
+        .enumerate()
+        .filter(|(_, b)| *b == b'\n')
+        .nth(n)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len())
+}
+
+/// #112-P6a 行水位切片：完整行 `[committed, total)` 整段（各含行尾 \n）。
+/// 完整行 = 恰以 \n 收尾的行；`text.matches('\n').count()` 即完整行数——
+/// 空文本得 0（幻影行根因修复），尾随空段不计行（漂移根因修复）。
+/// Mock/生产共用（commit 内容可测）。
+#[must_use]
+pub fn committed_slice(text: &str, committed: usize) -> String {
+    let total = text.matches('\n').count();
+    if committed >= total {
+        return String::new();
+    }
+    let start = if committed == 0 {
+        0
+    } else {
+        nth_newline_pos(text, committed - 1) + 1
+    };
+    let end = nth_newline_pos(text, total - 1) + 1;
+    text[start..end].to_string()
+}
+
+/// #112-P6a 行水位：未 commit 的 pending 尾部（活动区只画这段）。
+/// `committed` = 已落盘完整行数；返回其后的全部内容（可含进行中的未完行）。
+#[must_use]
+pub fn pending_tail(text: &str, committed: usize) -> String {
+    if committed == 0 {
+        return text.to_string();
+    }
+    // 越界水位（committed > 完整行数）⇒ 空 pending（全部已确认消费）。
+    if committed > text.matches('\n').count() {
+        return String::new();
+    }
+    let start = nth_newline_pos(text, committed - 1) + 1;
+    text.get(start..).unwrap_or("").to_string()
+}
+
 /// 终端后端抽象（生产 = crossterm `Terminal`；测试 = Mock）。
 pub trait TermBackend {
     fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()>;
+    /// 完整输出块提交进 scrollback（#112-P6a inline 重锚；Mock 记入 frames）。
+    fn commit(&mut self, block: &str) -> std::io::Result<()>;
     fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>>;
     fn size(&self) -> (usize, usize);
     fn leave(&mut self) -> std::io::Result<()>;
@@ -26,6 +72,9 @@ pub trait TermBackend {
 impl TermBackend for Terminal {
     fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()> {
         Terminal::draw(self, ctx)
+    }
+    fn commit(&mut self, block: &str) -> std::io::Result<()> {
+        Terminal::commit(self, block)
     }
     fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
         Terminal::poll_key(self, timeout)
@@ -430,6 +479,9 @@ pub fn run_tui(
 ) -> TuiExit {
     let mut m = StateMachine::new();
     let mut sb = StreamBuffer::new();
+    // #112-P6a 行水位：sb 中已确认完整的行数——这些行已 commit 进 scrollback，
+    // 不再进活动区（ctx.text 只含 pending 部分）。完整行 = 恰以 \n 收尾的行。
+    let mut committed_lines: usize = 0;
     let mut line = String::new();
     let mut current_tool: Option<String> = None;
     // #112-P0：流式块态（thinking/producing 互斥块）——跨 delta 持有，出口按块包色。
@@ -449,9 +501,10 @@ pub fn run_tui(
         };
     // #99 T5：排队宿主（容量 16，红线 Q3；满 ⇒ 拒绝 fail-loud；回 idle 后自动出队）。
     let mut run_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    #[allow(clippy::too_many_arguments)]
     fn make_ctx<'a>(
         m: &'a StateMachine,
-        sb: &'a StreamBuffer,
+        pending: &'a str,
         line: &'a str,
         current_tool: Option<&'a str>,
         info: &'a TuiInfo,
@@ -461,7 +514,7 @@ pub fn run_tui(
         spinner_tick: usize,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
-            text: sb.text(),
+            text: pending,
             state: m.state(),
             line,
             queued: m.queued_notice,
@@ -477,10 +530,11 @@ pub fn run_tui(
         }
     }
     {
+        let pending = crate::tui_session::pending_tail(sb.text(), committed_lines);
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         let ctx = make_ctx(
             &m,
-            &sb,
+            pending.as_str(),
             &line,
             None,
             &info,
@@ -1412,10 +1466,24 @@ pub fn run_tui(
             }
         }
         spinner_tick = spinner_tick.wrapping_add(1);
+        // #112-P6a：sb 中新出现的完整行（水位以上）commit 进原生 scrollback——
+        // 流式期间逐批落盘（滚动/搜索即时可用）；活动区只画 pending 尾部。
+        let text = sb.text();
+        // 完整行数 = \n 个数（空文本 0；尾随未完行不计——commit 只落确认完整的行）。
+        let total_lines = text.matches('\n').count();
+        if total_lines > committed_lines {
+            let fresh = crate::tui_session::committed_slice(text, committed_lines);
+            committed_lines = total_lines;
+            if let Err(e) = backend.commit(&fresh) {
+                let _ = backend.leave();
+                return TuiExit::Error(format!("终端写入失败：{e}"));
+            }
+        }
+        let pending = crate::tui_session::pending_tail(text, committed_lines);
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         let ctx = make_ctx(
             &m,
-            &sb,
+            pending.as_str(),
             &line,
             current_tool.as_deref(),
             &info,
@@ -1487,6 +1555,15 @@ mod tests {
         fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()> {
             let frame = render::build_frame(ctx);
             self.frames.lock().unwrap().push(frame);
+            Ok(())
+        }
+        fn commit(&mut self, block: &str) -> std::io::Result<()> {
+            // Mock：commit 块同样记入 frames（frames_contain 断言口径不变——
+            // 生产里这些行进 scrollback，Mock 里进帧序列）。
+            self.frames
+                .lock()
+                .unwrap()
+                .push(block.trim_end_matches('\n').to_string());
             Ok(())
         }
         fn size(&self) -> (usize, usize) {
@@ -3634,6 +3711,39 @@ mod tests {
             || backend.frames_contain("技能根目录不可读")
             || backend.frames_contain("⚠");
         assert!(text_has_err, "reload 错误臂应回显错误清单");
+    }
+
+    /// #112-P6a 水位切片：空文本/无完整行/尾未完行/多行边界——
+    /// 完整行数 = \n 个数（空文本 0、尾随空段不计）；
+    /// commit 只取确认完整行，活动区只留 pending（含进行中未完行）。
+    #[test]
+    fn watermark_slice_semantics() {
+        // 空文本：0 完整行；pending = 全文（空）。
+        assert_eq!(committed_slice("", 0), "");
+        assert_eq!(pending_tail("", 0), "");
+        // 「abc」无 \n：0 完整行（进行中未完行不算完整）。
+        assert_eq!(committed_slice("abc", 0), "");
+        assert_eq!(pending_tail("abc", 0), "abc");
+        // 「abc\n」：1 完整行；commit 取整行（含 \n）；pending 空。
+        assert_eq!(committed_slice("abc\n", 0), "abc\n");
+        assert_eq!(pending_tail("abc\n", 1), "");
+        // 水位推进：committed=1 后取后续行。
+        let t = "a\nbc\n中\n尾";
+        assert_eq!(committed_slice(t, 1), "bc\n中\n");
+        // pending = 水位之后全部（含未 commit 完整行，下一帧再落）。
+        assert_eq!(pending_tail(t, 1), "bc\n中\n尾");
+        assert_eq!(committed_slice(t, 0), "a\nbc\n中\n");
+        assert_eq!(pending_tail(t, 3), "尾");
+        assert_eq!(pending_tail(t, 2), "中\n尾");
+        // 越界水位：commit 空段、pending 全文兜底不 panic。
+        assert_eq!(committed_slice(t, 9), "");
+        assert_eq!(pending_tail(t, 9), "");
+        // CJK 行不劈：中文字节安全。
+        let c = "你\n好";
+        // 1 完整行（你）+ 1 未完行（好）：commit 只取完整行；未完行留活动区。
+        assert_eq!(committed_slice(c, 0), "你\n");
+        assert_eq!(committed_slice(c, 1), "");
+        assert_eq!(pending_tail(c, 1), "好");
     }
 
     /// #111-D2（W2 补盖）：store 打不开 ⇒ 全部「会话库不可用」错误臂走查

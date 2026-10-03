@@ -230,17 +230,16 @@ pub struct FrameCtx<'a> {
     pub height: usize,
 }
 
-/// 组帧（#97，纯逻辑，**底部锚定**）：状态区（横线/输入/横线/工具 skill/目录渠道/用量）
-/// 恒在底部，流式区取剩余高度垂直截断（尾部跟随）；每行按显示列截断+补齐（清残影，
-/// CJK 不劈字）；行分隔显式 \r\n（raw mode 无 ONLCR，#94 走查实证）。
-/// #112-P4c（业主实测回流）：流式行**水平方向同样尾随**——LLM delta 不带换行时整段
-/// 累积为超长单行，截头会让新内容永远落在截断点之后＝「无流式输出可见」。
+/// 组帧（#97，#112-P6a **inline 重锚**）：输出「活动区」——未提交流式块尾行 + 状态区
+/// （横线/输入/横线/状态/目录渠道/用量）。完整历史行由会话层经 `commit` 落终端原生
+/// scrollback（天然可滚轮回看/终端搜索）；屏上只画底部活动区，每行按显示列截断+补齐
+/// （清残影，CJK 不劈字）；行分隔显式 \r\n（raw mode 无 ONLCR，#94 走查实证）。
+/// #112-P4c：流式行**水平尾随**保留——进行中单行尾随切片，新内容可见。
 pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
-    // 底部保留行：横线/输入/横线/工具 skill/目录渠道/用量 = 6
+    // 底部保留行：横线/输入/横线/状态 skill/目录渠道/用量 = 6
     let reserved = 6usize;
-    let _body_lines = height.saturating_sub(reserved).max(1);
     let sep: String = "─".repeat(width.saturating_sub(1));
     // #97 补全清单：输入以 / 开头 ⇒ 前缀过滤 12 命令（插在输入行上方）
     let completions: Vec<String> = if ctx.line.starts_with('/') && !ctx.line.is_empty() {
@@ -254,28 +253,28 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     };
     let reserved_total = reserved + completions.len();
     let body_lines = height.saturating_sub(reserved_total).max(1);
+    // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
+    // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
     let mut lines: Vec<String> = Vec::new();
-    // 流式区：垂直截断取尾部，**顶部补空行钉底**（状态区恒在屏底，#97 走查）
-    let mut stream: Vec<String> = Vec::new();
     if !ctx.text.is_empty() {
-        let all: Vec<&str> = ctx.text.split('\n').collect();
+        let mut all: Vec<&str> = ctx.text.split('\n').collect();
+        if all.last() == Some(&"") {
+            all.pop(); // 尾 \n 的空尾巴不占活动区行（内容已完整，等下一块）
+        }
         let start = all.len().saturating_sub(body_lines);
-        for (li, l) in all[start..].iter().enumerate() {
+        let tail = &all[start..];
+        for (li, l) in tail.iter().enumerate() {
             // #112-P4c：**仅最后一行**（进行中的流式行）尾随切片——新内容可见；
-            // 完整行（斜杠输出/历史）保头（行首语义更重要，#111 口径）。
-            let is_last = li == all[start..].len() - 1;
+            // 完整行保头（行首语义更重要，#111 口径）。
+            let is_last = li == tail.len() - 1;
             let fitted = if is_last {
                 tail_slice(l, width.saturating_sub(1))
             } else {
                 truncate_cols(l, width.saturating_sub(1))
             };
-            stream.push(pad_to_width(&fitted, width.saturating_sub(1)));
+            lines.push(pad_to_width(&fitted, width.saturating_sub(1)));
         }
     }
-    for _ in 0..body_lines.saturating_sub(stream.len()) {
-        lines.push(pad_to_width("", width));
-    }
-    lines.extend(stream);
     if let Some(position) = ctx.queued {
         lines.push(pad_to_width(
             &queued_line(position),
@@ -547,25 +546,31 @@ mod frame_tests {
         assert!(!f2.contains("nodes "), "无编排不得显示计数段：{f2}");
     }
 
-    /// #97 AC-1：横线/输入/横线/三状态行恒在底部（不随流式出屏），行数恒等于 height。
+    /// #97 AC-1 / #112-P6a：帧=活动区（pending 尾部 + 状态区）——横线/输入/横线/三状态行
+    /// 恒在帧尾；行数 = pending 行数 + 6（不再恒等于终端 height，历史行走 commit→scrollback）。
     #[test]
     fn bottom_status_block_always_present() {
         let f = build_frame(&ctx("l1\nl2\nl3", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        assert_eq!(lines.len(), 24, "帧行数恒等于 height：{lines:?}");
-        assert!(lines[lines.len() - 6].starts_with("─"), "上横线");
-        assert!(lines[lines.len() - 5].starts_with("> "), "输入行");
-        assert!(lines[lines.len() - 4].starts_with("─"), "下横线");
+        // pending 3 行 + 状态区 6 行（横线/输入/横线/状态/目录渠道/用量）。
+        assert_eq!(lines.len(), 9, "帧行数 = pending+6：{lines:?}");
+        assert!(lines[3].starts_with("─"), "上横线");
+        assert!(lines[4].starts_with("> "), "输入行");
+        assert!(lines[5].starts_with("─"), "下横线");
         assert!(
-            lines[lines.len() - 3].contains("待命") && lines[lines.len() - 3].contains("skill"),
+            lines[6].contains("待命") && lines[6].contains("skill"),
             "状态1 状态行+skill（#112-P4d 改版：状态行入状态区）"
         );
         assert!(
-            lines[lines.len() - 2].contains("~/soxbot")
-                && lines[lines.len() - 2].contains("jingyuan/glm-5.3"),
+            lines[7].contains("~/soxbot") && lines[7].contains("jingyuan/glm-5.3"),
             "状态2 目录+渠道模型"
         );
-        assert!(lines[lines.len() - 1].contains("上下文"), "状态3 用量");
+        assert!(lines[8].contains("上下文"), "状态3 用量");
+        // pending 3 行保头（完整历史行不尾随）；第三行「l3」在帧内。
+        assert!(f.contains("l1") && f.contains("l3"), "完整行保头：{f}");
+        // 无 pending ⇒ 纯状态区 6 行。
+        let f2 = build_frame(&ctx("", 80, 24));
+        assert_eq!(f2.split("\r\n").count(), 6, "无 pending=6 行状态区");
     }
 
     /// #97 AC-2/AC-3：垂直截断不顶飞状态区（CJK 不劈字）；工具名实时显示。

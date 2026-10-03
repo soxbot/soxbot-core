@@ -14,10 +14,8 @@ use std::io::{Stdout, Write as _};
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
-use crossterm::{ExecutableCommand as _, QueueableCommand as _};
+use crossterm::terminal::{ClearType, disable_raw_mode, enable_raw_mode};
+use crossterm::{ExecutableCommand as _, QueueableCommand as _, queue};
 
 use crate::event::TuiEvent;
 use crate::render;
@@ -34,24 +32,87 @@ pub enum Key {
     Other,
 }
 
-/// 终端会话（AlternateScreen + raw mode；Drop 兜底还原）。
+/// 终端会话（#112-P6a **inline 主屏**：raw mode；不用备用屏）。
+///
+/// 完整输出块经 [`commit`] 写入主屏——自然流入终端原生 scrollback，滚轮回看/
+/// 终端搜索白得；屏上活动区（输入行+状态栏）由 [`draw`] 从屏底上起重绘。
+/// Drop 兜底还原（复位色/显光标/关 raw）。
 pub struct Terminal {
     out: Stdout,
-    /// 上一帧内容（#94：无变化不重绘，消除高频闪烁）。
+    /// 上一活动区帧（无变化不重绘，消除高频闪烁；#94）。
     last_frame: Option<String>,
+    /// 上次活动区行数（含尾部空行清残影范围）。
+    last_rows: u16,
+    /// 屏高缓存（resize 由 draw 的 size 重算兜底）。
+    height: u16,
 }
 
 impl Terminal {
-    /// 进入 AlternateScreen + raw mode。
+    /// 进入主屏 + raw mode（#112-P6a：弃备用屏，换原生 scrollback）。
     pub fn enter() -> std::io::Result<Self> {
         let mut out = std::io::stdout();
         enable_raw_mode()?;
-        out.execute(EnterAlternateScreen)?;
-        out.execute(crossterm::cursor::Hide)?;
+        // 新会话清场从 (0,0) 起；光标保持**可见**——IME 候选窗锚定硬件光标
+        // （P6b 再精确定位到插入位；本波先钉活动区底行）。
+        out.execute(crossterm::terminal::Clear(ClearType::All))?;
+        out.execute(crossterm::cursor::MoveTo(0, 0))?;
+        let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         Ok(Self {
             out,
             last_frame: None,
+            last_rows: 0,
+            height: h,
         })
+    }
+
+    /// 提交一块完整输出到主屏（进原生 scrollback）：旧活动区抹净 → 写块 → 活动区重画。
+    /// `block` 行以 \n 分隔（尾 \n 可带）；行尾统一补 \r（raw mode 无 ONLCR，#94）。
+    pub fn commit(&mut self, block: &str) -> std::io::Result<()> {
+        self.erase_active()?;
+        for l in block.split('\n') {
+            queue!(self.out, crossterm::style::Print(format!("{l}\r\n")))?;
+        }
+        self.last_frame = None; // 活动区已随块上移，强制重画
+        self.repaint_active()
+    }
+
+    /// 活动区重画（快速路径：无新块时恢复被滚走的活动区）。
+    pub fn repaint_active(&mut self) -> std::io::Result<()> {
+        if let Some(frame) = self.last_frame.take() {
+            self.paint_active(&frame)?;
+        }
+        Ok(())
+    }
+
+    /// 抹净旧活动区（自底行上起 last_rows 行逐行清空）。
+    fn erase_active(&mut self) -> std::io::Result<()> {
+        let bottom = self.height.saturating_sub(1);
+        let top = bottom.saturating_sub(self.last_rows);
+        for r in (top..=bottom).rev() {
+            queue!(
+                self.out,
+                crossterm::cursor::MoveTo(0, r),
+                crossterm::terminal::Clear(ClearType::CurrentLine)
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 画活动区帧：从 `height - n` 行起写 n 行（状态区恒钉屏底），光标钉回底行。
+    fn paint_active(&mut self, frame: &str) -> std::io::Result<()> {
+        let lines: Vec<&str> = frame.split("\r\n").collect();
+        let n = lines.len() as u16;
+        let bottom = self.height.saturating_sub(1);
+        let top = bottom.saturating_sub(n.saturating_sub(1));
+        for (i, l) in lines.iter().enumerate() {
+            queue!(
+                self.out,
+                crossterm::cursor::MoveTo(0, top + i as u16),
+                crossterm::style::Print(format!("{l}\r\n"))
+            )?;
+        }
+        queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?;
+        Ok(())
     }
 
     /// 画一帧：组帧逻辑在 render::build_frame（纯逻辑可测）；本函数只做 IO 落屏。
@@ -62,21 +123,42 @@ impl Terminal {
             .unwrap_or((80, 24))
     }
 
+    /// 画活动区帧（#112-P6a）：组帧（纯逻辑）→ 差异检测 → 从屏底上起重绘。
+    /// 无变化不重绘（#94）；行数变化时先把旧区多出的行抹掉（补空行清残影兜底在组帧层）。
     pub fn draw(&mut self, ctx: &render::FrameCtx) -> std::io::Result<()> {
+        let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
+        self.height = h;
         let frame = render::build_frame(ctx);
         if Some(frame.clone()) == self.last_frame {
             return Ok(()); // 无变化不重绘
         }
-        self.last_frame = Some(frame.clone());
+        let rows = frame.split("\r\n").count() as u16;
         self.out
             .queue(crossterm::terminal::BeginSynchronizedUpdate)?;
-        self.out.queue(crossterm::cursor::MoveTo(0, 0))?;
-        write!(self.out, "{frame}")?;
-        self.out.queue(crossterm::terminal::Clear(
-            crossterm::terminal::ClearType::FromCursorDown,
-        ))?;
+        // 旧区比新区高：先抹掉多出的顶部行（新区写入会覆盖其余）。
+        if self.last_rows > rows {
+            self.erase_rows(self.last_rows - rows)?;
+        }
+        self.paint_active(&frame)?;
         self.out.queue(crossterm::terminal::EndSynchronizedUpdate)?;
-        self.out.flush()
+        self.out.flush()?;
+        self.last_frame = Some(frame);
+        self.last_rows = rows;
+        Ok(())
+    }
+
+    /// 抹掉屏底上方 `n` 行（收缩清残影）。
+    fn erase_rows(&mut self, n: u16) -> std::io::Result<()> {
+        let bottom = self.height.saturating_sub(1);
+        for i in 0..n {
+            let r = bottom.saturating_sub(i);
+            queue!(
+                self.out,
+                crossterm::cursor::MoveTo(0, r),
+                crossterm::terminal::Clear(ClearType::CurrentLine)
+            )?;
+        }
+        Ok(())
     }
 
     /// 非阻塞读一个键事件（#94：poll 化——主循环需同时泵运行事件通道）。
@@ -138,8 +220,9 @@ impl Terminal {
 
     /// 离开 AlternateScreen + 关 raw mode。
     pub fn leave(&mut self) -> std::io::Result<()> {
+        // inline 主屏：复位色态 + 活动区留屏（输出历史不销毁）+ 换行让 shell 提示符起新行。
+        self.out.execute(crossterm::style::Print("\r\n\x1b[0m"))?;
         self.out.execute(crossterm::cursor::Show)?;
-        self.out.execute(LeaveAlternateScreen)?;
         disable_raw_mode()
     }
 }
@@ -323,6 +406,8 @@ mod tests {
         let mut t = Terminal {
             out: std::io::stdout(),
             last_frame: None,
+            last_rows: 0,
+            height: 24,
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");

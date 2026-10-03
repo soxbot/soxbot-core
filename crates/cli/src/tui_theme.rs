@@ -509,7 +509,7 @@ fn generate_system_colors(
         let f = family_of(token);
         crate::okhsl::okhsl_color(
             f.hue,
-            (f.sat_min + (f.sat_max - f.sat_min) * bell_weight(lightness)),
+            f.sat_min + (f.sat_max - f.sat_min) * bell_weight(lightness),
             lightness,
         )
     };
@@ -867,8 +867,16 @@ mod tests {
     /// P5c：system_from_report 三态——报告背景直用 / 未报告探针暗底 / 前景参与明暗判定。
     #[test]
     fn system_from_report_paths() {
-        let reported = crate::okhsl::Srgb { r: 24, g: 26, b: 30 };
-        let fg = crate::okhsl::Srgb { r: 230, g: 230, b: 230 };
+        let reported = crate::okhsl::Srgb {
+            r: 24,
+            g: 26,
+            b: 30,
+        };
+        let fg = crate::okhsl::Srgb {
+            r: 230,
+            g: 230,
+            b: 230,
+        };
         // 报告背景：外观按报告色判定（暗）。
         let t1 = system_from_report(Some(reported), Some(fg));
         assert_eq!(t1.appearance, Appearance::Dark);
@@ -877,8 +885,16 @@ mod tests {
         assert_eq!(t2.appearance, Appearance::Dark);
         assert!(t2.assistant.is_some() && t2.user.is_some());
         // 亮背景 + 暗前景：亮主题。
-        let light_bg = crate::okhsl::Srgb { r: 245, g: 245, b: 240 };
-        let dark_fg = crate::okhsl::Srgb { r: 40, g: 40, b: 40 };
+        let light_bg = crate::okhsl::Srgb {
+            r: 245,
+            g: 245,
+            b: 240,
+        };
+        let dark_fg = crate::okhsl::Srgb {
+            r: 40,
+            g: 40,
+            b: 40,
+        };
         let t3 = system_from_report(Some(light_bg), Some(dark_fg));
         assert_eq!(t3.appearance, Appearance::Light);
     }
@@ -886,12 +902,31 @@ mod tests {
     /// P5c：terminal_appearance 前景方向分支——亮前景暗底 ⇒ Dark（对比达标直接判）。
     #[test]
     fn appearance_foreground_direction() {
-        let dark_bg = crate::okhsl::Srgb { r: 30, g: 30, b: 34 };
-        let light_fg = crate::okhsl::Srgb { r: 230, g: 230, b: 230 };
-        assert_eq!(terminal_appearance(&dark_bg, Some(&light_fg)), Appearance::Dark);
+        let dark_bg = crate::okhsl::Srgb {
+            r: 30,
+            g: 30,
+            b: 34,
+        };
+        let light_fg = crate::okhsl::Srgb {
+            r: 230,
+            g: 230,
+            b: 230,
+        };
+        assert_eq!(
+            terminal_appearance(&dark_bg, Some(&light_fg)),
+            Appearance::Dark
+        );
         // 灰底 + 中间明度前景：方向不明 ⇒ 对比择优。
-        let mid_bg = crate::okhsl::Srgb { r: 128, g: 128, b: 128 };
-        let mid_fg = crate::okhsl::Srgb { r: 120, g: 120, b: 120 };
+        let mid_bg = crate::okhsl::Srgb {
+            r: 128,
+            g: 128,
+            b: 128,
+        };
+        let mid_fg = crate::okhsl::Srgb {
+            r: 120,
+            g: 120,
+            b: 120,
+        };
         let _ = terminal_appearance(&mid_bg, Some(&mid_fg)); // 不 panic 即可（分支全覆盖）
     }
 
