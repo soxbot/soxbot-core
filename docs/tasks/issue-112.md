@@ -37,7 +37,8 @@
 | 波次 | 内容 | 提交 |
 | --- | --- | --- |
 | P6a | 弃备用屏→inline 主屏：commit 进原生 scrollback + 活动区重绘 + 行水位 | `dd0082a` |
-| P6b | 真光标（APC MARKER→硬件光标定位，IME 跟随）+ LineEditor（插入位/方向/历史） | 本波 | | ☐ |
+| P6b | 真光标（APC MARKER→硬件光标定位，IME 跟随）+ LineEditor（插入位/方向/历史） | `ce6c37e` |
+| P6c | markdown 渲染管线（块级解析+行内 span+硬换行，commit 结构行渲染） | 本波 | | ☐ |
 
 ## P1 尾注（方案 G：盘真源每轮重读）
 
