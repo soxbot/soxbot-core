@@ -304,10 +304,9 @@ pub fn run_round_with_backfill(
 /// #112-P4e（业主实测回流）：`/model <名>` 前移校验——models.json 里
 /// provider+model 必须存在（fail-loud 当场拒绝，不进运行期才炸「卡思考中」）。
 fn validate_model_choice(paths: &RuntimePaths, model: &str, provider: &str) -> Result<(), String> {
-    let models = soxbot_core::provider::config::ModelsConfig::load(
-        &paths.root().join("models.json"),
-    )
-    .map_err(|e| format!("models.json 加载失败：{e}"))?;
+    let models =
+        soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
+            .map_err(|e| format!("models.json 加载失败：{e}"))?;
     let env = |name: &str| std::env::var(name).ok();
     models
         .select(provider, model, &env)
@@ -632,85 +631,80 @@ pub fn run_tui(
                     // #112-P4b（业主实测反馈）：运行中斜杠分级——查看/配置/取消类
                     // **即时执行**（不排队——业主实测：/ 命令排队不可接受）；
                     // 会话操作/低频类仍排队（触及会话态，运行中语义复杂，分发重构另波）。
-                    if line.starts_with('/') {
-                        if let Ok(parsed) = soxbot_shell_tui::slash::parse(&line) {
-                            if let soxbot_shell_tui::slash::ParsedInput::Command(
-                                ref action,
-                                ref args,
-                            ) = parsed
-                            {
-                                use soxbot_shell_tui::slash::SlashAction as SA;
-                                let mut handled = true;
-                                match action {
-                                    SA::Runs => {
-                                        // 排队态拦截块内 running 必 Some——运行数写死 1。
-                                        sb.push(&format!(
+                    if line.starts_with('/')
+                        && let Ok(parsed) = soxbot_shell_tui::slash::parse(&line)
+                        && let soxbot_shell_tui::slash::ParsedInput::Command(ref action, ref args) =
+                            parsed
+                    {
+                        use soxbot_shell_tui::slash::SlashAction as SA;
+                        let mut handled = true;
+                        match action {
+                            SA::Runs => {
+                                // 排队态拦截块内 running 必 Some——运行数写死 1。
+                                sb.push(&format!(
                                             "运行中 {} · 排队 {}（TUI 单飞；daemon 面见 `soxbot runtime`）\n",
                                             1,
                                             run_queue.len(),
                                         ));
-                                        for prev in queue_preview_lines(&run_queue) {
-                                            sb.push(&format!("{prev}\n"));
-                                        }
-                                    }
-                                    SA::Model => {
-                                        if args.trim().is_empty() {
-                                            sb.push(&format!(
-                                                "model：{}（provider：{}；修改：/model <名称>）\n",
-                                                config.default_model, config.default_provider
-                                            ));
-                                        } else {
-                                            // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
-                                            if let Err(e) = validate_model_choice(
-                                                &paths,
-                                                args.trim(),
-                                                &config.default_provider,
-                                            ) {
-                                                sb.push(&format!("✘ 切换拒绝：{e}\n"));
-                                            } else {
-                                                sb.push(&config_set_key(
-                                                    &paths,
-                                                    "defaultModel",
-                                                    args.trim(),
-                                                    &mut config,
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    SA::Thinking => {
-                                        if args.trim().is_empty() {
-                                            sb.push(&format!(
-                                                "thinking：{}（修改：/thinking <级别>）\n",
-                                                config.default_thinking_level
-                                            ));
-                                        } else {
-                                            sb.push(&config_set_key(
-                                                &paths,
-                                                "defaultThinkingLevel",
-                                                args.trim(),
-                                                &mut config,
-                                            ));
-                                        }
-                                    }
-                                    SA::Settings => sb.push(&settings_summary(
-                                        &config,
-                                        &soxbot_runtime::config_ops::config_path(&paths),
-                                    )),
-                                    SA::Logs => sb.push(&logs_summary(&paths)),
-                                    SA::Cancel => {
-                                        // 排队态拦截块内 running 必 Some——expect fail-loud。
-                                        let (cancel, _) =
-                                            running.as_ref().expect("排队态 running 必 Some");
-                                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                        sb.push("已请求取消（已产出部分保留）\n");
-                                    }
-                                    _ => handled = false,
-                                }
-                                if handled {
-                                    line.clear();
-                                    continue;
+                                for prev in queue_preview_lines(&run_queue) {
+                                    sb.push(&format!("{prev}\n"));
                                 }
                             }
+                            SA::Model => {
+                                if args.trim().is_empty() {
+                                    sb.push(&format!(
+                                        "model：{}（provider：{}；修改：/model <名称>）\n",
+                                        config.default_model, config.default_provider
+                                    ));
+                                } else {
+                                    // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
+                                    if let Err(e) = validate_model_choice(
+                                        &paths,
+                                        args.trim(),
+                                        &config.default_provider,
+                                    ) {
+                                        sb.push(&format!("✘ 切换拒绝：{e}\n"));
+                                    } else {
+                                        sb.push(&config_set_key(
+                                            &paths,
+                                            "defaultModel",
+                                            args.trim(),
+                                            &mut config,
+                                        ));
+                                    }
+                                }
+                            }
+                            SA::Thinking => {
+                                if args.trim().is_empty() {
+                                    sb.push(&format!(
+                                        "thinking：{}（修改：/thinking <级别>）\n",
+                                        config.default_thinking_level
+                                    ));
+                                } else {
+                                    sb.push(&config_set_key(
+                                        &paths,
+                                        "defaultThinkingLevel",
+                                        args.trim(),
+                                        &mut config,
+                                    ));
+                                }
+                            }
+                            SA::Settings => sb.push(&settings_summary(
+                                &config,
+                                &soxbot_runtime::config_ops::config_path(&paths),
+                            )),
+                            SA::Logs => sb.push(&logs_summary(&paths)),
+                            SA::Cancel => {
+                                // 排队态拦截块内 running 必 Some——expect fail-loud。
+                                let (cancel, _) = running.as_ref().expect("排队态 running 必 Some");
+                                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                                sb.push("已请求取消（已产出部分保留）\n");
+                            }
+                            _ => handled = false,
+                        }
+                        if handled {
+                            line.clear();
+                            continue;
                         }
                     }
 
@@ -2344,13 +2338,14 @@ mod tests {
         assert!(!g.contains(&"q17".to_string()), "第 17 条不得入队执行");
     }
 
-
     /// #112-P4c（业主实测回流·端到端）：流式长行尾随可见——60×CJK delta 累积成
     /// 超宽单行后追加 "END"，帧内必须能看到 END（旧行为截头 ⇒ 此断言必挂）。
     #[test]
     fn streaming_long_line_tail_follows_visible() {
-        let mut backend =
-            MockBackend::new(text_keys("你好").into_iter().chain([Key::Enter]).collect(), true);
+        let mut backend = MockBackend::new(
+            text_keys("你好").into_iter().chain([Key::Enter]).collect(),
+            true,
+        );
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
@@ -2416,7 +2411,11 @@ mod tests {
         {
             let g = seen.borrow();
             assert!(g.iter().any(|s| s.contains("TextDelta")), "{g:?}");
-            assert_eq!(g.iter().filter(|s| s.contains("Finished")).count(), 1, "{g:?}");
+            assert_eq!(
+                g.iter().filter(|s| s.contains("Finished")).count(),
+                1,
+                "{g:?}"
+            );
         }
         // round 已发 Finished：不重复补。
         seen.borrow_mut().clear();
@@ -2435,7 +2434,11 @@ mod tests {
         );
         assert!(r2.is_ok());
         let g = seen.borrow();
-        assert_eq!(g.iter().filter(|s| s.contains("Finished")).count(), 1, "{g:?}");
+        assert_eq!(
+            g.iter().filter(|s| s.contains("Finished")).count(),
+            1,
+            "{g:?}"
+        );
     }
 
     /// #112-P4e：validate_model_choice——缺 models.json ⇒ 明确报加载失败（不静默放行）。
@@ -2459,7 +2462,10 @@ mod tests {
         )
         .unwrap();
         let err2 = validate_model_choice(&paths, "nosuch", "jingyuan").unwrap_err();
-        assert!(err2.contains("未知模型") && err2.contains("nosuch"), "{err2}");
+        assert!(
+            err2.contains("未知模型") && err2.contains("nosuch"),
+            "{err2}"
+        );
         assert!(validate_model_choice(&paths, "glm-5.3", "jingyuan").is_ok());
     }
 
@@ -2490,7 +2496,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match finished_backfill(false, &Err("模型选择失败：…".into())) {
-            Some(RunEvent::Finished(RunOutcome::Failed(m))) => assert!(m.contains("模型选择"), "{m}"),
+            Some(RunEvent::Finished(RunOutcome::Failed(m))) => {
+                assert!(m.contains("模型选择"), "{m}")
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -2552,18 +2560,17 @@ mod tests {
             backend.frames_contain("model：glm-5.3"),
             "非法切换后配置不动（默认值保持）"
         );
-        assert!(
-            backend.frames_contain("已生效"),
-            "合法模型照常热生效"
-        );
+        assert!(backend.frames_contain("已生效"), "合法模型照常热生效");
     }
 
     /// #112-P4d（业主实测回流）：2s 无运行事件 ⇒ 占位提示入帧（无网络不再「像死了」）；
     /// 且 goals 实证提示行不入任务流。
     #[test]
     fn waiting_hint_after_2s_silence() {
-        let mut backend =
-            MockBackend::new(text_keys("你好").into_iter().chain([Key::Enter]).collect(), true);
+        let mut backend = MockBackend::new(
+            text_keys("你好").into_iter().chain([Key::Enter]).collect(),
+            true,
+        );
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =

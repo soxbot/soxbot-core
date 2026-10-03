@@ -1,5 +1,9 @@
 //! TUI 样式系统基建（#112-P0，业主实测 F4 立案）：五类角色 → ANSI 映射 + 色块标识。
 //!
+//! #112-P5a（业主裁决「按 pi-agent 配色」）：色彩解析委托 [`crate::tui_theme`]
+//!（pi dark/light 烘焙 + truecolor/256/16 降级链）；本模块保留角色语义、badge 与
+//! 块级流式开码注入。16 色遗留档保持 P0 粗体色码不变。
+//!
 //! 业主缺陷 F4：全界面纯 ASCII，提示词 / LLM 输出 / thinking / 工具成败无法区分。
 //! 本模块 = 角色 → ANSI SGR 映射 + 色块 badge + 块级流式开码注入。
 //! **非 TTY / `NO_COLOR` / 测试环境降级纯文本**（红线：降级零回退——默认关闭，
@@ -24,8 +28,8 @@ pub enum Role {
 }
 
 impl Role {
-    /// ANSI SGR 参数（五类可区分：粗青 / 粗绿 / 暗紫 / 粗蓝 / 粗红）。
-    pub fn sgr(self) -> &'static str {
+    /// 16 色遗留档 SGR（P0 粗体色码；终端不带 256color/COLORTERM 时的降级表）。
+    pub(crate) fn legacy_sgr(self) -> &'static str {
         match self {
             Role::User => "1;36",
             Role::Assistant => "1;32",
@@ -60,10 +64,15 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
 }
 
-/// 按角色着色整段（降级 = 原样）。
+/// 按角色着色整段（降级 = 原样；启用 = 主题 SGR，空串不加码）。
 pub fn paint(role: Role, text: &str) -> String {
     if enabled() {
-        format!("\x1b[{}m{}\x1b[0m", role.sgr(), text)
+        let sgr = crate::tui_theme::role_sgr(role);
+        if sgr.is_empty() {
+            text.to_string()
+        } else {
+            format!("\x1b[{sgr}m{text}\x1b[0m")
+        }
     } else {
         text.to_string()
     }
@@ -77,10 +86,15 @@ pub fn line(role: Role, text: &str) -> String {
 /// 块级流式开码（块首注入一次；降级 = badge + 首段，无码）。
 pub fn open_block(role: Role, first: &str) -> String {
     if enabled() {
+        let sgr = crate::tui_theme::role_sgr(role);
         // 无块内复位：色态延续到 close 的换行+复位（delta 续行同色）。
-        format!("\x1b[{}m{} {}", role.sgr(), role.badge(), first)
+        if sgr.is_empty() {
+            format!("{} {first}", role.badge())
+        } else {
+            format!("\x1b[{sgr}m{} {first}", role.badge())
+        }
     } else {
-        format!("{} {}", role.badge(), first)
+        format!("{} {first}", role.badge())
     }
 }
 
@@ -148,8 +162,8 @@ pub fn wrap_stream_push(
 mod tests {
     use super::*;
 
-    /// #112-P0 快照：五角色 SGR 精确值 + badge + 降级纯文本（单测试函数串行——
-    /// 全局开关防并行测试互踩；降级断言在前、启用快照在中、还原在后）。
+    /// #112-P5a 快照：五角色 SGR（truecolor pi 配色 + 16 色遗留档）+ badge + 降级纯文本
+    ///（单测试函数串行——全局开关/模式防并行互踩；降级断言在前、启用快照在中、还原在后）。
     #[test]
     fn role_sgr_badge_paint_and_degrade_snapshot() {
         // 降级（默认）：paint 原样、open_block 带 badge 无码、close 空——红线：非 TTY 零回退。
@@ -159,22 +173,43 @@ mod tests {
         assert_eq!(close(), "\n");
         assert_eq!(line(Role::ToolOk, "工具 x 成功"), "✔ 工具 x 成功");
 
-        // 启用：精确转义序列快照（业主五类可区分的色值锚点）。
+        // 启用 + truecolor + pi dark 主题：精确转义序列快照（业主五类可区分色值锚点）。
         set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         assert!(enabled());
-        assert_eq!(paint(Role::User, "hi"), "\x1b[1;36mhi\x1b[0m");
-        assert_eq!(paint(Role::Assistant, "答"), "\x1b[1;32m答\x1b[0m");
-        assert_eq!(paint(Role::Thinking, "思"), "\x1b[2;35m思\x1b[0m");
-        assert_eq!(paint(Role::ToolOk, "成"), "\x1b[1;34m成\x1b[0m");
-        assert_eq!(paint(Role::ToolErr, "败"), "\x1b[1;31m败\x1b[0m");
-        assert_eq!(open_block(Role::Assistant, "你"), "\x1b[1;32m▍ 你");
+        assert_eq!(paint(Role::User, "hi"), "\x1b[38;2;105;173;208mhi\x1b[0m");
+        assert_eq!(
+            paint(Role::Assistant, "答"),
+            "\x1b[38;2;222;224;225m答\x1b[0m"
+        );
+        assert_eq!(
+            paint(Role::Thinking, "思"),
+            "\x1b[2;38;2;150;160;164m思\x1b[0m"
+        );
+        assert_eq!(paint(Role::ToolOk, "成"), "\x1b[38;2;104;183;141m成\x1b[0m");
+        assert_eq!(
+            paint(Role::ToolErr, "败"),
+            "\x1b[38;2;234;127;129m败\x1b[0m"
+        );
+        assert_eq!(
+            open_block(Role::Assistant, "你"),
+            "\x1b[38;2;222;224;225m▍ 你"
+        );
         assert_eq!(close(), "\n\x1b[0m");
         assert_eq!(
             line(Role::ToolErr, "工具 x 失败"),
-            "\x1b[1;31m✘ 工具 x 失败\x1b[0m"
+            "\x1b[38;2;234;127;129m✘ 工具 x 失败\x1b[0m"
         );
 
-        // 还原降级（防影响并行其他测试的帧形状）。
+        // 16 色遗留档：P0 粗体色码保留（降级链末档）。
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::Ansi16);
+        assert_eq!(paint(Role::User, "hi"), "\x1b[1;36mhi\x1b[0m");
+        assert_eq!(paint(Role::Thinking, "思"), "\x1b[2;35m思\x1b[0m");
+
+        // 还原降级与默认模式（防影响并行其他测试的帧形状）。
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         set_enabled(false);
         assert_eq!(paint(Role::ToolOk, "成"), "成");
     }
@@ -272,8 +307,10 @@ mod tests {
             "x"
         );
 
-        // 启用态：块切换含复位码（闭旧码再开新码）。
+        // 启用态：块切换含复位码（闭旧码再开新码）——truecolor pi dark 快照。
         set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         let mut th = false;
         let mut pr = false;
         assert_eq!(
@@ -283,7 +320,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\x1b[2;35m… 想"
+            "\x1b[2;38;2;150;160;164m… 想"
         );
         assert_eq!(
             wrap_stream_push(
@@ -292,8 +329,10 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\x1b[0m\x1b[1;32m▍ 答"
+            "\n\x1b[0m\x1b[38;2;222;224;225m▍ 答"
         );
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         set_enabled(false);
     }
 }

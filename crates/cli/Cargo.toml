@@ -22,8 +22,9 @@ soxbot-protocol = { path = "../protocol" }
 soxbot-core = { path = "../core" }
 soxbot-runtime = { path = "../runtime" }
 soxbot-shell-tui = { path = "../shell-tui" }
+# #112-P5a：自定义主题文件（~/.soxbot/themes/<name>.json）解析（生产路径）。
+serde_json = "=1.0.151"
 
 [dev-dependencies]
 # T9 #81：init 结构键断言与 tmpdir（外部依赖不参与内部边断言）
-serde_json = "=1.0.151"
 tempfile = "=3.27.0"

@@ -9,9 +9,11 @@
 pub mod args;
 pub mod bootstrap;
 pub mod init;
+pub mod okhsl;
 pub mod tui_bridge;
 pub mod tui_session;
 pub mod tui_style;
+pub mod tui_theme;
 
 pub use args::{
     ArgsError, Command, ConfigAction, McpFlags, RunMode, RuntimeSub, SkillFlags, UpdateTarget,
