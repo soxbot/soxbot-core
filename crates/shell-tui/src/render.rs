@@ -248,8 +248,34 @@ pub struct FrameCtx<'a> {
     /// 输入行光标**字节位**（#112-P6b：`line[..pos]` 前缀显示列 = 硬件光标列；
     /// None = 行尾——向后兼容）。
     pub cursor_pos: Option<usize>,
+    /// 状态区着色（#112-P6d：cli 侧由 tui_theme role_sgr 填入 SGR 参数串；
+    /// None 段 = 降级裸文本）。字段序对应：状态行/标签/次要值/警示。
+    pub colors: StatusColors,
     pub width: usize,
     pub height: usize,
+}
+
+/// 状态区 4 色（#112-P6d）：SGR 参数串直通（None=裸文本降级）。
+/// - `state`：状态行整行（tool_ok/tool_err 按态）
+/// - `label`：标签段（●/📁/上下文 前缀，muted）
+/// - `value`：值段（skill/目录/模型/用量值，text）
+/// - `warn`：用量阈值警示段（warning）
+#[derive(Debug, Clone, Default)]
+pub struct StatusColors {
+    pub state: Option<String>,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub warn: Option<String>,
+}
+
+impl StatusColors {
+    /// 包一段（有色：`ESC[{sgr}m{text}ESC[0m`；无色：原样）。
+    fn paint(&self, c: &Option<String>, text: &str) -> String {
+        match c {
+            Some(sgr) if !sgr.is_empty() => format!("\u{1b}[{sgr}m{text}\u{1b}[0m"),
+            _ => text.to_string(),
+        }
+    }
 }
 
 /// 组帧（#97，#112-P6a **inline 重锚**）：输出「活动区」——未提交流式块尾行 + 状态区
@@ -321,7 +347,9 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     );
     lines.push(pad_to_width(&input, width.saturating_sub(1)));
     lines.push(pad_to_width(&sep, width));
-    // #112-P4d：状态行 + 运行态转轮（Idle/Done/Failed 静态标记；运行态每帧转）。
+    // #112-P4d/#112-P6d：状态行 + 运行态转轮；状态区四段经 StatusColors 着色
+    // （cli 侧 tui_theme role_sgr 注入；测试 None = 裸文本降级）。
+    let c = &ctx.colors;
     let busy = !matches!(
         ctx.state,
         TuiState::Idle | TuiState::Done | TuiState::Failed
@@ -331,29 +359,79 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     } else {
         " "
     };
+    // 状态行色按态分派（失败红/完成绿/其余 label 色）。
+    let state_color = match ctx.state {
+        TuiState::Failed => c.state.clone(),
+        TuiState::Done => c.state.clone(),
+        _ => c.label.clone(),
+    };
+    let status_painted = c.paint(&state_color, &status_line(ctx.state));
     let tool_seg = ctx
         .current_tool
-        .map(|t| format!(" · ⚙ {t}"))
+        .map(|t| format!(" · {}", c.paint(&c.state, &format!("⚙ {t}"))))
         .unwrap_or_default();
     let nodes_seg = match ctx.nodes_progress {
-        Some((done, total)) => format!("  · nodes {done}/{total}"),
+        Some((done, total)) => format!(
+            "  · {}",
+            c.paint(&c.value, &format!("nodes {done}/{total}"))
+        ),
         None => String::new(),
     };
     lines.push(pad_to_width(
         &format!(
-            "{spinner} {}{tool_seg}  · skill: {}{nodes_seg}",
-            status_line(ctx.state),
-            ctx.skill_count
+            "{spinner} {}{}  · {}{nodes_seg}",
+            status_painted,
+            tool_seg,
+            c.paint(&c.value, &format!("skill: {}", ctx.skill_count)),
         ),
         width.saturating_sub(1),
     ));
     lines.push(pad_to_width(
-        &format!("📁 {}  ·  {}", ctx.cwd, ctx.provider_model),
+        &format!(
+            "{} {}  ·  {}",
+            c.paint(&c.label, "📁"),
+            c.paint(&c.value, ctx.cwd),
+            c.paint(&c.value, ctx.provider_model),
+        ),
         width.saturating_sub(1),
     ));
     let usage_row = match ctx.usage {
-        Some((used, limit)) => usage_line(used, limit),
-        None => "⏳ 上下文 —/—（—%）".into(),
+        Some((used, limit)) => {
+            let pct = used
+                .saturating_mul(100)
+                .checked_div(limit)
+                .unwrap_or(0)
+                .min(100);
+            let base = format!(
+                "{} {}",
+                c.paint(&c.label, "上下文"),
+                c.paint(&c.value, &usage_line(used, limit)),
+            );
+            // 阈值警示段独立着色（usage_line 尾巴含 ⚠ 文案）。
+            if pct >= 80 {
+                let warn_note = if pct >= 95 {
+                    "  ⚠⚠ 超限预警：请精简对话"
+                } else {
+                    "  ⚠ 接近上下文上限"
+                };
+                let _ = &base;
+                format!(
+                    "{} {}",
+                    c.paint(&c.label, "上下文"),
+                    c.paint(
+                        &c.value,
+                        &format!("上下文 {}/{}（{pct}%）", format_k(used), format_k(limit))
+                    ),
+                ) + &c.paint(&c.warn, warn_note)
+            } else {
+                base
+            }
+        }
+        None => format!(
+            "{} {}",
+            c.paint(&c.label, "⏳ 上下文"),
+            c.paint(&c.value, "—/—（—%）")
+        ),
     };
     lines.push(pad_to_width(&usage_row, width.saturating_sub(1)));
     // ★ raw mode 下终端不做 \n→\r\n 翻译（ONLCR 关闭）——行分隔必须显式 \r\n，
@@ -565,6 +643,7 @@ mod frame_tests {
             provider_model: "jingyuan/glm-5.3",
             spinner_tick: 0,
             cursor_pos: None,
+            colors: Default::default(),
             width,
             height,
         }

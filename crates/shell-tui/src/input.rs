@@ -336,7 +336,14 @@ mod tests {
     #[test]
     fn apply_key_directions_are_noop() {
         let mut line = String::from("keep");
-        for k in [Key::Left, Key::Right, Key::Home, Key::End, Key::Up, Key::Down] {
+        for k in [
+            Key::Left,
+            Key::Right,
+            Key::Home,
+            Key::End,
+            Key::Up,
+            Key::Down,
+        ] {
             assert_eq!(apply_key(&mut line, k), EditOutcome::None);
         }
         assert_eq!(line, "keep");

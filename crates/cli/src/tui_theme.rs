@@ -254,6 +254,30 @@ pub fn role_sgr(role: crate::tui_style::Role) -> String {
     }
 }
 
+/// 状态区 token 级 SGR（#112-P6d）：主题 9 token 直取（不走 Role 表——
+/// warning/accent/muted 不属 5 角色面）。降级链与 role_sgr 同（Ansi16 ⇒ 裸文本）。
+#[must_use]
+pub fn token_sgr(token: &str) -> String {
+    if mode() == ColorMode::Ansi16 {
+        return String::new();
+    }
+    let t = current();
+    let c = match token {
+        "muted" => t.muted,
+        "dim" => t.dim,
+        "warning" => t.warning,
+        "accent" => t.accent,
+        "text" => t.assistant,
+        "ok" => t.tool_ok,
+        "err" => t.tool_err,
+        _ => t.muted,
+    };
+    match c {
+        Some(c) => fg_sgr(&c, mode()),
+        None => String::new(),
+    }
+}
+
 // ── system 主题（#112-P5c）：pi system-theme.js 子集移植 ─────────────────
 // 色相家族逐值照抄 pi 源码（FAMILIES）；soxbot 9 token 的家族归属取 TOKEN_FAMILIES
 // 子集。对比度等级裁剪为 text/readable/subtle/panel 四族（系数照抄，未用项不移植）。

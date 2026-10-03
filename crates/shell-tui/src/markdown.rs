@@ -483,6 +483,47 @@ mod tests {
         assert!(out.contains("2. 第二"));
     }
 
+    /// #112-P6d 覆盖面收口：转义/未闭合/APC 行跟随/空文本/有序缩进/判定边界。
+    #[test]
+    fn markdown_edge_paths() {
+        // 转义反引号与反斜杠。
+        assert_eq!(inline_spans("\\`x\\`")[(0)].text, "`x`");
+        assert_eq!(inline_spans("\\\\")[(0)].text, "\\");
+        // 未闭合行内码：字面。
+        assert_eq!(inline_spans("`未闭合")[(0)].text, "`未闭合");
+        // 粗体空体不命中（** ** 之间纯空白）。
+        assert_eq!(inline_spans("** **")[(0)].sgr, "");
+        // wrap_ansi：APC 在超宽行中段整体跟随不占列。
+        let rows = wrap_ansi(&format!("甲乙丙\u{1b}_pi:c\u{7}丁"), 5);
+        assert_eq!(rows.len(), 2, "APC 零宽不计列：{rows:?}");
+        // 空文本 wrap：单空行。
+        assert_eq!(wrap_ansi("", 10), vec![String::new()]);
+        // 宽度 0 兜底：不换行原样。
+        assert_eq!(wrap_ansi("长长长", 0), vec!["长长长".to_string()]);
+        // 有序列表两位数换行缩进对齐（10. 的续行缩进 3 空格）。
+        let out = render_markdown(
+            "10. 长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长",
+            20,
+        );
+        assert!(out.contains("\n    "), "续行按数字宽缩进：{out:?}");
+        // 无序列表长项续行缩进 2 空格。
+        let out2 = render_markdown(
+            "- 长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长",
+            20,
+        );
+        assert!(out2.contains("\n  "), "续行缩进 2 空格：{out2:?}");
+        // is_markdown_line：数字后非 ". " 不算列表；空行不算。
+        assert!(!is_markdown_line("5 点"));
+        assert!(!is_markdown_line(""));
+        assert!(is_markdown_line("5. 点"));
+        assert!(is_markdown_line("> 引用"));
+        assert!(is_markdown_line("```"));
+        assert!(!is_markdown_line("普通句子 # 不是标题"));
+        // 围栏内空行 → dim 前缀空行。
+        let fence = render_markdown("```\n\n```", 40);
+        assert!(fence.contains('\n'), "围栏空行保留：{fence:?}");
+    }
+
     /// commit 渲染：结构行渲染/普通行原样/带 SGR 行跳过。
     #[test]
     fn render_committed_block_filter() {

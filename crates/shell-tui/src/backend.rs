@@ -253,7 +253,7 @@ impl Terminal {
         // raw mode 下 stdin 无行缓冲：crossterm event 源外另开非阻塞读。
         // rustix 安全封装（workspace forbid unsafe ⇒ 不得直调 libc，同 runtime 先例）。
         let mut buf = [0u8; 512];
-        match rustix::io::read(&std::io::stdin(), &mut buf) {
+        match rustix::io::read(std::io::stdin(), &mut buf) {
             Ok(0) => {}
             Ok(n) => acc.feed(&buf[..n]),
             // EAGAIN/EWOULDBLOCK = 暂无数据（正常轮询路径）。
@@ -470,6 +470,7 @@ mod tests {
             provider_model: "jingyuan/glm-5.3",
             spinner_tick: 0,
             cursor_pos: None,
+            colors: Default::default(),
             width: 80,
             height: 24,
         };

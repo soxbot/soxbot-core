@@ -528,6 +528,19 @@ pub fn run_tui(
             spinner_tick,
             skill_count,
             cursor_pos: Some(cursor),
+            colors: soxbot_shell_tui::render::StatusColors {
+                // #112-P6d：状态区四色（token 级直取，Ansi16 降级裸文本）——
+                // 态行按 7 态分派（失败 err/完成 ok/其余 muted）、标签 muted、
+                // 值 text、警示 warning。
+                state: Some(match m.state() {
+                    soxbot_shell_tui::state::TuiState::Failed => crate::tui_theme::token_sgr("err"),
+                    soxbot_shell_tui::state::TuiState::Done => crate::tui_theme::token_sgr("ok"),
+                    _ => crate::tui_theme::token_sgr("muted"),
+                }),
+                label: Some(crate::tui_theme::token_sgr("muted")),
+                value: Some(crate::tui_theme::token_sgr("text")),
+                warn: Some(crate::tui_theme::token_sgr("warning")),
+            },
             width: size.0,
             height: size.1,
         }
@@ -1495,6 +1508,11 @@ pub fn run_tui(
         if total_lines > committed_lines {
             let fresh = crate::tui_session::committed_slice(text, committed_lines);
             committed_lines = total_lines;
+            // #112-P6c：落盘前结构行 markdown 渲染（非结构行/已着色行原样——
+            // 流式语义与工具行不被重排；宽度取当前终端列）。
+            let (w, _) = backend.size();
+            let fresh =
+                soxbot_shell_tui::markdown::render_committed_block(&fresh, w.saturating_sub(1));
             if let Err(e) = backend.commit(&fresh) {
                 let _ = backend.leave();
                 return TuiExit::Error(format!("终端写入失败：{e}"));
