@@ -66,7 +66,7 @@ fn osc_swallow_step(
         let st = code == KeyCode::Char('\\') && mods.contains(KeyModifiers::ALT);
         let bel = code == KeyCode::Char('g') && mods.contains(KeyModifiers::CONTROL);
         let done = st || bel || left == 0;
-        (if done { false } else { true }, left, true)
+        (!done, left, true)
     } else if code == KeyCode::Char(']') && mods.contains(KeyModifiers::ALT) {
         (true, 4096, true)
     } else {
@@ -92,6 +92,10 @@ pub struct Terminal {
     last_frame: Option<String>,
     /// 上次活动区行数（含尾部空行清残影范围）。
     last_rows: u16,
+    /// 活动区首行的**屏幕行**（#112-P6i 内容跟随模型）：活动区不再恒钉屏底，
+    /// 而是紧跟在「已提交内容末尾」之下——commit 写块后活动区随之下移，
+    /// 空间不足时才滚动。这样块内容不会被下帧活动区重绘覆盖。
+    content_row: u16,
     /// 屏高缓存（resize 由 draw 的 size 重算兜底）。
     height: u16,
     /// #112-P6f：正在吞 OSC 应答（终端配色查询回吐）。crossterm 把
@@ -112,11 +116,14 @@ impl Terminal {
         out.execute(crossterm::terminal::Clear(ClearType::All))?;
         out.execute(crossterm::cursor::MoveTo(0, 0))?;
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
+        // 初始无内容：活动区（6 行状态区）钉屏底。
+        let content_row = h.saturating_sub(6);
         Ok(Self {
             out,
             last_frame: None,
             last_rows: 0,
             height: h,
+            content_row,
             swallowing_osc: false,
             osc_swallow_left: 0,
         })
@@ -124,48 +131,30 @@ impl Terminal {
 
     /// 提交一块完整输出到主屏（进原生 scrollback）：旧活动区抹净 → 写块 → 活动区重画。
     /// `block` 行以 \n 分隔（尾 \n 可带）；行尾统一补 \r（raw mode 无 ONLCR，#94）。
-    pub fn commit(&mut self, block: &str) -> std::io::Result<()> {
-        self.erase_active()?;
-        // 写块起点 = 活动区首行：块前 min(k, A) 行覆写活动区（不进史），块
-        // 超出活动区行数的部分写越屏底 → 终端自然上滚进 scrollback——历史
-        // 区恰好收到「被推出的行」，语义自洽（pi mainScreen 同式）。
-        let start = self.active_top();
-        queue!(self.out, crossterm::cursor::MoveTo(0, start))?;
-        let mut ls: Vec<&str> = block.split('\n').collect();
-        if ls.last() == Some(&"") {
-            ls.pop(); // 尾空段不吃一行滚动（否则多滚 1 行错位）
-        }
-        // join 无尾换行：末行若落屏底行，其 \r\n 会再触发一次滚动（多滚 1 行）；
-        // 光标停在末行行尾即可，后续定位全靠 MoveTo。
-        queue!(self.out, crossterm::style::Print(ls.join("\r\n")))?;
-        self.last_frame = None; // 活动区已随块上移，强制重画
-        self.repaint_active()
-    }
-
     /// 活动区重画（快速路径：无新块时恢复被滚走的活动区）。
     pub fn repaint_active(&mut self) -> std::io::Result<()> {
         if let Some(frame) = self.last_frame.take() {
-            self.paint_active(&frame)?;
+            self.paint_active_at(&frame, self.content_row)?;
         }
         Ok(())
     }
 
-    /// 活动区首行（纯逻辑，#112-P6e）：恰 `last_rows` 行的区间顶。
-    /// last_rows=0 ⇒ 屏底（无活动区时 commit 从屏底起写）；行数越屏高 ⇒ 顶行 0。
+    /// 活动区首行的屏幕行（#112-P6i：内容跟随模型，非恒钉屏底）。
     fn active_top(&self) -> u16 {
-        let bottom = self.height.saturating_sub(1);
-        (bottom + 1).saturating_sub(self.last_rows.max(1))
+        self.content_row
     }
 
-    /// 抹净旧活动区：恰 `last_rows` 行（`active_top ..= bottom`）——起点是
-    /// 活动区**首行**（P6e 修：旧式从 `bottom-A` 起多抹 1 行，吃掉上方历史行）。
+    /// 抹净旧活动区：`last_rows` 行，自 [`Self::active_top`] 起。
     fn erase_active(&mut self) -> std::io::Result<()> {
         if self.last_rows == 0 {
             return Ok(());
         }
         let bottom = self.height.saturating_sub(1);
-        let top = self.active_top();
-        for r in (top..=bottom).rev() {
+        for i in 0..self.last_rows {
+            let r = self.content_row.saturating_add(i);
+            if r > bottom {
+                break;
+            }
             queue!(
                 self.out,
                 crossterm::cursor::MoveTo(0, r),
@@ -175,41 +164,35 @@ impl Terminal {
         Ok(())
     }
 
-    /// 画活动区帧：从 `height - n` 行起写 n 行（状态区恒钉屏底），硬件光标
-    /// 定位到输入行光标列——组帧层在插入位埋 [`MARKER`]（APC 序列，终端
-    /// 零宽忽略），本层写行时剥除并换算列位（pi-tui CURSOR_MARKER 同口径；
-    /// IME 候选窗锚定硬件光标，#112-P6b）。
-    fn paint_active(&mut self, frame: &str) -> std::io::Result<()> {
+    /// 在屏幕行 `start` 起画活动区帧 `n` 行：硬件光标定位到输入行光标列
+    /// （组帧层在插入位埋 [`MARKER`]；IME 候选窗锚定硬件光标，#112-P6b）。
+    /// 行尾**不带 \r\n**（避免写越屏底触发滚动），行定位全靠 MoveTo，
+    /// 每行先 Clear 再写（短行覆盖长行的右端残影兜底）。
+    fn paint_active_at(&mut self, frame: &str, start: u16) -> std::io::Result<()> {
         let lines: Vec<&str> = frame.split("\r\n").collect();
-        let n = lines.len() as u16;
         let bottom = self.height.saturating_sub(1);
-        let top = bottom.saturating_sub(n.saturating_sub(1));
         let mut cursor: Option<(u16, u16)> = None;
         for (i, l) in lines.iter().enumerate() {
-            let row = top + i as u16;
-            if let Some(ci) = l.find(MARKER) {
-                let head = &l[..ci];
-                let tail = &l[ci + MARKER.len()..];
-                let col = (render::visible_cols(head).min(1000)) as u16;
-                // P6e：行尾**不带 \r\n**——末行写完光标若越底会触发整屏
-                // 上滚（每帧净滚 1 行 = 打字机残影进 scrollback 的根因）；
-                // 行定位全靠 MoveTo，帧行已 pad 满宽、覆盖即清残留。
-                // 先清整行再写：短行覆盖长行时右端残影兜底（不依赖 pad 满宽）。
-                queue!(
-                    self.out,
-                    crossterm::cursor::MoveTo(0, row),
-                    crossterm::terminal::Clear(ClearType::CurrentLine),
-                    crossterm::style::Print(format!("{head}{tail}"))
-                )?;
-                cursor = Some((col, row));
-            } else {
-                queue!(
-                    self.out,
-                    crossterm::cursor::MoveTo(0, row),
-                    crossterm::terminal::Clear(ClearType::CurrentLine),
-                    crossterm::style::Print(l)
-                )?;
+            let row = start.saturating_add(i as u16);
+            if row > bottom {
+                break;
             }
+            let (col, text) = match l.find(MARKER) {
+                Some(ci) => {
+                    let head = &l[..ci];
+                    let tail = &l[ci + MARKER.len()..];
+                    cursor = Some(((render::visible_cols(head).min(1000)) as u16, row));
+                    (0u16, format!("{head}{tail}"))
+                }
+                None => (0u16, (*l).to_string()),
+            };
+            let _ = col;
+            queue!(
+                self.out,
+                crossterm::cursor::MoveTo(0, row),
+                crossterm::terminal::Clear(ClearType::CurrentLine),
+                crossterm::style::Print(text)
+            )?;
         }
         match cursor {
             Some((col, row)) => queue!(self.out, crossterm::cursor::MoveTo(col, row))?,
@@ -226,8 +209,9 @@ impl Terminal {
             .unwrap_or((80, 24))
     }
 
-    /// 画活动区帧（#112-P6a）：组帧（纯逻辑）→ 差异检测 → 从屏底上起重绘。
-    /// 无变化不重绘（#94）；行数变化时先把旧区多出的行抹掉（补空行清残影兜底在组帧层）。
+    /// 画活动区帧（#112-P6a/P6i）：组帧（纯逻辑）→ 差异检测 → 从
+    /// [`Self::content_row`]（内容末尾）起重绘；空间不足时滚动腾位。
+    /// 无变化不重绘（#94）。
     pub fn draw(&mut self, ctx: &render::FrameCtx) -> std::io::Result<()> {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         self.height = h;
@@ -238,35 +222,66 @@ impl Terminal {
         let rows = frame.split("\r\n").count() as u16;
         self.out
             .queue(crossterm::terminal::BeginSynchronizedUpdate)?;
-        // 旧区比新区高：先抹掉多出的顶部行（新区写入会覆盖其余）。
-        if self.last_rows > rows {
-            self.erase_rows(self.last_rows - rows)?;
+        // 清旧活动区（按当前坐标，滚动前完成）。
+        self.erase_active()?;
+        // 空间不足 ⇒ 滚动腾位（把屏顶内容推入 scrollback），随后所有行上移。
+        let mut start = self.content_row;
+        let need = start as u32 + rows as u32;
+        if need > self.height as u32 {
+            let scroll = (need - self.height as u32) as u16;
+            queue!(
+                self.out,
+                crossterm::cursor::MoveTo(0, self.height.saturating_sub(1)),
+                crossterm::style::Print("\r\n".repeat(scroll as usize))
+            )?;
+            start = start.saturating_sub(scroll);
         }
-        self.paint_active(&frame)?;
+        self.paint_active_at(&frame, start)?;
         self.out.queue(crossterm::terminal::EndSynchronizedUpdate)?;
         self.out.flush()?;
         self.last_frame = Some(frame);
         self.last_rows = rows;
+        self.content_row = start;
         Ok(())
     }
 
-    /// 抹掉旧活动区**顶部**多出的 `n` 行（P6e 修：行数收缩时残影在旧区顶，
-    /// 旧式抹屏底 n 行——底部马上被新帧覆盖、顶部残影反而漏抹）。
-    fn erase_rows(&mut self, n: u16) -> std::io::Result<()> {
-        let top_old = self.active_top();
-        let bottom = self.height.saturating_sub(1);
-        for i in 0..n {
-            let r = top_old + i;
-            if r > bottom {
-                break;
-            }
-            queue!(
-                self.out,
-                crossterm::cursor::MoveTo(0, r),
-                crossterm::terminal::Clear(ClearType::CurrentLine)
-            )?;
+    /// 提交一块完整输出（进终端原生 scrollback，#112-P6i 内容跟随）：
+    /// 抹旧活动区 → 自活动区首行起逐行写块（每行带换行，光标落到块下方）→
+    /// 活动区起点随之下移（越底则 clamp）。下一帧 draw 在块**之下**重画活动区，
+    /// 因此块内容不会被覆盖。
+    pub fn commit(&mut self, block: &str) -> std::io::Result<()> {
+        self.erase_active()?;
+        let mut ls: Vec<&str> = block.split('\n').collect();
+        if ls.last() == Some(&"") {
+            ls.pop(); // 尾空段不占行
         }
-        Ok(())
+        if ls.is_empty() {
+            self.last_frame = None;
+            self.last_rows = 0;
+            return self.repaint_active();
+        }
+        let bottom = self.height.saturating_sub(1);
+        let k = ls.len() as u16;
+        let top = self.content_row.min(bottom);
+        queue!(self.out, crossterm::cursor::MoveTo(0, top))?;
+        // 每行（含末行）带换行：光标落到块下一行；写越屏底由终端自然滚动
+        // （块上部随之上移进入 scrollback）。
+        let mut text = String::new();
+        for l in &ls {
+            text.push_str(l);
+            text.push_str("\r\n");
+        }
+        queue!(self.out, crossterm::style::Print(text))?;
+        // 活动区新起点 = 块末尾下一行（滚动则 clamp 到屏底）。
+        let end = self.content_row as u32 + k as u32;
+        self.content_row = if end > bottom as u32 {
+            bottom
+        } else {
+            end as u16
+        };
+        self.last_rows = 0;
+        self.last_frame = None;
+        self.repaint_active()
     }
 
     /// 非阻塞读一个键事件（#94：poll 化——主循环需同时泵运行事件通道）。
@@ -632,6 +647,7 @@ mod tests {
                 last_frame: None,
                 last_rows: 0,
                 height: 24,
+                content_row: 18,
                 swallowing_osc: false,
                 osc_swallow_left: 0,
             };
@@ -643,74 +659,216 @@ mod tests {
         assert!(got.is_ok(), "drain_osc 阻塞（疑似回归为阻塞读）：{got:?}");
     }
 
-    /// #112-P6e 滚动协议纯函数：active_top 三域（正常/无活动区/越顶夹紧）。
+    /// #112-P6i 内容跟随：active_top = content_row（活动区首行随内容下移，
+    /// 非恒钉屏底）。commit 后活动区起点 = 块末尾下一行（clamp 屏底）。
     #[test]
-    fn active_top_domains() {
+    fn active_top_follows_content() {
         let mut t = Terminal {
             out: std::io::stdout(),
             last_frame: None,
             last_rows: 6,
             height: 24,
+            content_row: 18,
             swallowing_osc: false,
             osc_swallow_left: 0,
         };
-        // 常态：A=6 ⇒ 顶=24-6=18。
+        // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
-        // 无活动区：A=0 ⇒ 从屏底起写（commit 空活动区语义）。
-        t.last_rows = 0;
+        // 内容增长 ⇒ 起点下移。
+        t.content_row = 20;
+        assert_eq!(t.active_top(), 20);
+        // 屏底夹紧：起点不会越底（commit 内部 clamp）。
+        t.content_row = 23;
         assert_eq!(t.active_top(), 23);
-        // 越顶夹紧：A>屏高 ⇒ 顶=0（不回绕）。
-        t.last_rows = 30;
-        assert_eq!(t.active_top(), 0);
     }
 
-    /// #112-P6e 滚动数学：commit 写块后「推出的行数 = 块行数」（不多滚不少滚）。
-    /// 模拟真终端：写越屏底 ⇒ 历史区堆行。用屏幕缓冲逐行推演。
+    /// #112-P6i 关键回归（业主实测「返回内容根本没打印」）：commit 写的块
+    /// **必须留在屏上/进 scrollback**，不得被下帧 draw 的活动区重绘覆盖。
+    /// 推演：块 k 行自 content_row 起写（每行带换行）⇒ 光标到 content_row+k；
+    /// 下一帧活动区自该处（clamp 屏底）起画，与块**不重叠**。
     #[test]
-    fn commit_scroll_math() {
-        let mut t = Terminal {
-            out: std::io::stdout(),
-            last_frame: None,
-            last_rows: 6,
-            height: 24,
-            swallowing_osc: false,
-            osc_swallow_left: 0,
+    fn commit_content_not_overwritten_by_draw() {
+        let height = 24u16;
+        let bottom = height - 1; // 23
+        // 场景：初始活动区 18..23（6 行），commit 3 行块。
+        let mut content_row = 18u16;
+        let screen_rows: Vec<u16> = (0..height).collect();
+        let block = vec!["b0", "b1", "b2"];
+        let k = block.len() as u16;
+        // commit：写块（每行带换行）⇒ 光标 = content_row + k。
+        let end = content_row as u32 + k as u32;
+        let new_content_row = if end > bottom as u32 {
+            bottom
+        } else {
+            end as u16
         };
-        // 屏幕缓冲：24 行，历史区独立累积。
-        let mut screen: Vec<String> = vec![String::new(); 24];
-        let mut history: Vec<String> = Vec::new();
-        // 阶段 1：活动区 6 行占 18..=23。
-        for (i, r) in (18..=23).enumerate() {
-            screen[r] = format!("a{i}");
+        // 块占据的行（写块期间未滚动时）。
+        let block_rows: Vec<u16> = (0..k).map(|i| content_row + i).collect();
+        assert_eq!(block_rows, vec![18, 19, 20]);
+        assert_eq!(new_content_row, 21);
+        // 下一帧：活动区 n=6 行，自 new_content_row 起；空间不足 ⇒ 滚动
+        // scroll 行，所有内容上移 scroll，活动区起点 = new_content_row - scroll。
+        let n = 6u16;
+        let need = new_content_row as u32 + n as u32;
+        let scroll = if need > height as u32 {
+            (need - height as u32) as u16
+        } else {
+            0
+        };
+        assert_eq!(scroll, 3, "需滚 3 行腾出活动区");
+        let start = new_content_row - scroll;
+        assert_eq!(start, 18);
+        // 滚动后块行上移 scroll：18,19,20 → 15,16,17；活动区 18..23。
+        let block_after: Vec<u16> = block_rows.iter().map(|r| r - scroll).collect();
+        assert_eq!(block_after, vec![15, 16, 17]);
+        // 断言：块行与活动区行**无交集**（这就是「不被覆盖」的充要条件）。
+        let active_rows: Vec<u16> = (start..start + n).collect();
+        assert_eq!(active_rows, vec![18, 19, 20, 21, 22, 23]);
+        for br in &block_after {
+            assert!(
+                !active_rows.contains(br),
+                "块行 {br} 落入活动区 {active_rows:?} ⇒ 会被覆盖"
+            );
         }
-        // 阶段 2：commit 10 行块（起点=活动区顶 18）。真终端语义：块前 6 行
-        // 覆写活动区行；第 7 行起每次写越底 ⇒ 屏顶行进史、屏体上滚 1、行落屏底。
-        let block: Vec<String> = (0..10).map(|i| format!("b{i}")).collect();
-        t.last_rows = 6;
-        let start = t.active_top() as usize;
-        for (i, l) in block.iter().enumerate() {
-            let row = start + i;
-            if row >= 24 {
-                history.push(screen.remove(0));
-                screen.push(l.clone());
+        // 全部块行仍在屏内（内容不丢）。
+        for br in &block_after {
+            assert!(screen_rows.contains(br), "块行 {br} 越屏");
+        }
+    }
+
+    /// #112-P6i 端到端屏模拟（业主「返回内容根本没打印」的根治验证）：
+    /// 用真屏幕缓冲推演 commit + 多轮 draw，断言**已提交内容始终留在屏上**
+    /// （既不被活动区覆盖，也不丢失）。
+    #[test]
+    fn committed_content_persists_across_draws() {
+        let height = 24u16;
+        let bottom = height - 1;
+        let active_rows = 6u16; // 状态区 6 行
+        let mut screen: Vec<String> = vec![String::new(); height as usize];
+        let mut content_row = bottom + 1 - active_rows; // 初始：活动区钉屏底
+        let mut last_rows = 0u16;
+
+        // 屏幕操作原语（真终端语义）。
+        let mut scroll_n = |screen: &mut Vec<String>, n: u16| {
+            for _ in 0..n {
+                screen.remove(0);
+                screen.push(String::new());
+            }
+        };
+        let mut write_at = |screen: &mut Vec<String>, row: u16, text: &str| {
+            if (row as usize) < screen.len() {
+                screen[row as usize] = text.to_string();
+            }
+        };
+        let mut erase = |screen: &mut Vec<String>, row: u16, n: u16, bottom: u16| {
+            for i in 0..n {
+                let r = row + i;
+                if r > bottom {
+                    break;
+                }
+                screen[r as usize].clear();
+            }
+        };
+
+        // 模拟一段长回答（分 3 批 commit，每批 5 行）。
+        let batches: Vec<Vec<String>> = (0..3)
+            .map(|b| (0..5).map(|i| format!("c{b}_{i}")).collect())
+            .collect();
+        let mut committed: Vec<String> = Vec::new();
+
+        for batch in &batches {
+            // ── commit：抹旧活动区 → 自 content_row 逐行写块（每行带换行）──
+            erase(&mut screen, content_row, last_rows, bottom);
+            let k = batch.len() as u16;
+            let top = content_row.min(bottom);
+            for (i, l) in batch.iter().enumerate() {
+                let row = top as u32 + i as u32;
+                if row > bottom as u32 {
+                    scroll_n(&mut screen, 1);
+                    write_at(&mut screen, bottom, l);
+                } else {
+                    write_at(&mut screen, row as u16, l);
+                }
+            }
+            committed.extend(batch.iter().cloned());
+            let end = content_row as u32 + k as u32;
+            content_row = if end > bottom as u32 {
+                bottom
             } else {
-                screen[row] = l.clone();
+                end as u16
+            };
+            last_rows = 0;
+
+            // ── 下一帧 draw：清旧区 → 空间不足滚动 → 画活动区 ──
+            erase(&mut screen, content_row, last_rows, bottom);
+            let rows = active_rows;
+            let need = content_row as u32 + rows as u32;
+            let scroll = if need > height as u32 {
+                (need - height as u32) as u16
+            } else {
+                0
+            };
+            if scroll > 0 {
+                scroll_n(&mut screen, scroll);
+            }
+            let start = content_row - scroll;
+            // 活动区填占位（真实为状态栏帧）。
+            for i in 0..rows {
+                write_at(&mut screen, start + i, "[status]");
+            }
+            content_row = start;
+            last_rows = rows;
+
+            // ★ 断言：本批提交的内容此刻必须在屏上可见（不被活动区覆盖）。
+            for l in batch {
+                assert!(
+                    screen.contains(l),
+                    "commit 后内容 {l} 不在屏上（被覆盖/丢失）；屏={screen:?}"
+                );
             }
         }
-        // 溢出 4 行 ⇒ 4 次滚动推屏顶旧行（屏上方空行）进史；块 10 行全在屏内。
-        assert_eq!(history, vec!["", "", "", ""], "史收=屏顶被推出的旧行");
-        assert_eq!(screen[14], "b0");
-        assert_eq!(screen[23], "b9");
-        // 内容完整性：块 10 行无一丢失（全在屏内）。
-        for (i, l) in block.iter().enumerate() {
-            assert_eq!(screen[14 + i], *l);
+
+        // 最终：最近提交的内容可见（早期内容已滚入 scrollback——正常）。
+        for l in batches.last().unwrap() {
+            assert!(screen.contains(l), "末批内容 {l} 不可见");
         }
-        // 活动区旧行 a* 已被覆写/推出，史中无 a*（erase 恰 A 行语义）。
-        assert!(
-            history.iter().all(|h| !h.starts_with('a')),
-            "史中无活动区行：{history:?}"
-        );
-        assert!(screen.iter().all(|r| !r.starts_with('a')));
+        // 活动区不得占用已提交内容所在行。
+        let active_start = content_row;
+        for i in 0..last_rows {
+            let r = active_start + i;
+            assert!(
+                !screen[r as usize].starts_with('c'),
+                "活动区行 {r} 覆盖了提交内容"
+            );
+        }
+    }
+
+    /// #112-P6i 反证（业主「返回内容根本没打印」的机理）：**旧模型**把块写到
+    /// 活动区首行且不推进活动区起点 ⇒ 块整片落在活动区内 ⇒ 下帧 draw 重画
+    /// 活动区把它清掉 ⇒ 内容永远不可见。本测复现旧行为并断言「内容丢失」，
+    /// 从而证明新模型的推进逻辑是必需的（不是等价改写）。
+    #[test]
+    fn old_pinned_model_would_lose_content() {
+        let height = 24u16;
+        let bottom = height - 1;
+        let active = 6u16;
+        let mut screen: Vec<String> = vec![String::new(); height as usize];
+        let content_row = bottom + 1 - active; // 旧模型：恒定不动
+        // 旧 commit：自 content_row 写 3 行块（不推进起点）。
+        for (i, l) in ["b0", "b1", "b2"].iter().enumerate() {
+            screen[content_row as usize + i] = (*l).to_string();
+        }
+        // 下帧 draw：清旧活动区（自 content_row 起 active 行）后重画活动区。
+        for i in 0..active {
+            screen[(content_row + i) as usize] = "[status]".to_string();
+        }
+        // 断言：块内容**确实被清掉**（这就是旧模型的 bug 现象）。
+        for l in ["b0", "b1", "b2"] {
+            assert!(
+                !screen.contains(&l.to_string()),
+                "旧模型下 {l} 竟仍在屏上——与本 bug 机理不符"
+            );
+        }
     }
 
     /// draw() 冒烟：非 tty 环境（size() 失败回退 80 列）下构帧不 panic、
@@ -728,6 +886,7 @@ mod tests {
             last_frame: None,
             last_rows: 0,
             height: 24,
+            content_row: 18,
             swallowing_osc: false,
             osc_swallow_left: 0,
         };

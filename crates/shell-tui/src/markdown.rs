@@ -29,7 +29,7 @@ pub fn inline_spans(line: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     let mut plain = String::new();
     let mut i = 0usize;
-    let mut push_plain = |spans: &mut Vec<Span>, plain: &mut String| {
+    let push_plain = |spans: &mut Vec<Span>, plain: &mut String| {
         if !plain.is_empty() {
             spans.push(Span {
                 sgr: "",
@@ -46,48 +46,50 @@ pub fn inline_spans(line: &str) -> Vec<Span> {
             continue;
         }
         // 行内码：`…`（内不嵌套）。
-        if c == '`' {
-            if let Some(close) = chars[i + 1..].iter().position(|&x| x == '`') {
-                let body: String = chars[i + 1..i + 1 + close].iter().collect();
-                if !body.is_empty() {
-                    push_plain(&mut spans, &mut plain);
-                    spans.push(Span {
-                        sgr: "7",
-                        text: body,
-                    });
-                    i += close + 2;
-                    continue;
-                }
+        if c == '`'
+            && let Some(close) = chars[i + 1..].iter().position(|&x| x == '`')
+        {
+            let body: String = chars[i + 1..i + 1 + close].iter().collect();
+            if !body.is_empty() {
+                push_plain(&mut spans, &mut plain);
+                spans.push(Span {
+                    sgr: "7",
+                    text: body,
+                });
+                i += close + 2;
+                continue;
             }
         }
         // 粗体 **…**。
-        if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            if let Some(close) = find_sub(&chars[i + 2..], "**") {
-                let body: String = chars[i + 2..i + 2 + close].iter().collect();
-                if !body.trim().is_empty() {
-                    push_plain(&mut spans, &mut plain);
-                    spans.push(Span {
-                        sgr: "1",
-                        text: body,
-                    });
-                    i += close + 4;
-                    continue;
-                }
+        if c == '*'
+            && i + 1 < chars.len()
+            && chars[i + 1] == '*'
+            && let Some(close) = find_sub(&chars[i + 2..], "**")
+        {
+            let body: String = chars[i + 2..i + 2 + close].iter().collect();
+            if !body.trim().is_empty() {
+                push_plain(&mut spans, &mut plain);
+                spans.push(Span {
+                    sgr: "1",
+                    text: body,
+                });
+                i += close + 4;
+                continue;
             }
         }
         // 斜体 *…*（非 **）。
-        if c == '*' {
-            if let Some(close) = chars[i + 1..].iter().position(|&x| x == '*') {
-                let body: String = chars[i + 1..i + 1 + close].iter().collect();
-                if !body.trim().is_empty() && !body.contains('*') {
-                    push_plain(&mut spans, &mut plain);
-                    spans.push(Span {
-                        sgr: "3",
-                        text: body,
-                    });
-                    i += close + 2;
-                    continue;
-                }
+        if c == '*'
+            && let Some(close) = chars[i + 1..].iter().position(|&x| x == '*')
+        {
+            let body: String = chars[i + 1..i + 1 + close].iter().collect();
+            if !body.trim().is_empty() && !body.contains('*') {
+                push_plain(&mut spans, &mut plain);
+                spans.push(Span {
+                    sgr: "3",
+                    text: body,
+                });
+                i += close + 2;
+                continue;
             }
         }
         plain.push(c);
