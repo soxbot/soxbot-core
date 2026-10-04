@@ -171,8 +171,8 @@
 
 | 优先 | 项 | 理由 |
 |---|---|---|
-| **P0** | 补 CLI 面 + `-h/--help` | 合同已承诺、纯加法、成本低；当前**连 `--help` 都没有**，用户无法自助 |
-| **P0** | 多模态输入（`read` 读图 + `@file` + 管道 stdin） | pi 的日常刚需；soxbot 完全没有 |
+| **P0** | 补 CLI 面 + `-h/--help` | 合同已承诺、纯加法、成本低；当前**连 `--help` 都没有**，用户无法自助 → **已立案 [#124](https://github.com/soxbot/soxbot-core/issues/124)** |
+| **P0** | 多模态输入（`read` 读图 + `@file` + 管道 stdin） | pi 的日常刚需；soxbot 完全没有 → **已立案 [#125](https://github.com/soxbot/soxbot-core/issues/125)** |
 | **P1** | 工具暴露治理（`deferred` + `tool_search`） | 比全量 codemode 便宜得多，收益相近；不做则 MCP 一接就撑爆 prompt |
 | **P1** | 压缩参数化 + 分支摘要 | 长会话可用性的前提 |
 | **P2** | **扩展机制** | pi 的护城河；但**是架构决策**，须先定方向（见 §6） |
@@ -201,3 +201,4 @@ pi 的扩展是 **TypeScript、进程内、可注册一切**。soxbot 若要对�
 | 日期 | 内容 |
 |---|---|
 | 2026-10-05 | 首版研究快照（pi 1.0.2 / soxbot 0.3.0）；业主确认落档 + 扩展机制选型立 Issue（[#123](https://github.com/soxbot/soxbot-core/issues/123)） |
+| 2026-10-05 | 业主批准 P0 两项立案：[#124](https://github.com/soxbot/soxbot-core/issues/124)（CLI 面补全）、[#125](https://github.com/soxbot/soxbot-core/issues/125)（多模态输入）；均含待业主裁定的开放项 |
