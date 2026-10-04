@@ -134,3 +134,4 @@
 | 2026-09-29 | #112-P6c TUI markdown 渲染：块级解析+行内 span+SGR 感知硬换行（零依赖纯函数）+ commit 结构行渲染口径（prose 原样/着色行跳过）——业主实测问题 3 修复 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6d TUI 状态栏 token 着色：StatusColors 四段（state/label/value/warn，token_sgr 直通主题降级链）——业主实测问题 4 修复；P6 四波全落 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6e 滚动协议热修：paint 行尾去 \r\n（每帧净滚 1 行=残影首恶）+ erase_active 恰 A 行（多抹 1 行吃历史）+ erase_rows 抹旧区顶部（残影位置修对）+ active_top 纯函数+滚动数学测试 | gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P6e2 行内标记补漏（列表项/prose 成对 ** 与 \` 渲染）+ token_sgr Ansi16 16 色降级（状态栏全裸半根因）+ 三档矩阵测试 | gate:unit,coverage,ci-check✓ |
