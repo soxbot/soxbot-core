@@ -6,13 +6,15 @@
 //! |---|---|---|
 //! | `fs` | read / write / edit / list | **workspace 白名单**；越界**拒绝并报结构化错误** |
 //! | `search` | grep / find / glob | 只读，受同一白名单 |
+//! | `git` | status / diff / log / show / blame / branch（**只读**） | 只读免审批；路径受白名单；写操作走 `bash` + 审批（#120） |
 //! | `bash` | shell 执行 | **不受路径沙箱约束**（可经 cd/重定向/子 shell 越界）；**审批是唯一闸门**，默认策略拒绝（fail-closed） |
 //!
 //! - M1a **不做 bash 的越界检测**（→ M1b）；审批拒绝 ⇒ 命令**绝不执行**，
 //!   且 agent 必须换方案或明确上报（§4.6 审批回落，写入交付契约第 3 项）。
-//! - grep = 字面子串、find/glob = 手写 fnmatch（仅 `*` `?` `**`）——零新依赖；
-//!   正则 → M1b。
-//! - 8 工具的 `ToolDef` 实例（T4 衔接）见 [`registry::tool_defs`]；分发入口
+//! - grep 默认字面子串（`regex=true` 走 `regex` 引擎，#116）；find/glob = 手写
+//!   fnmatch（仅 `*` `?` `**`）。
+//! - 11 工具的 `ToolDef` 实例（T4 衔接）见 [`registry::tool_defs`]（#115 起由
+//!   [`registry::TOOL_TABLE`] 单一真源派生）；分发入口
 //!   [`registry::execute`]（T12 agent 循环消费）。
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
@@ -23,6 +25,7 @@ pub mod bash_assess;
 pub mod bash_tool;
 pub mod error;
 pub mod fs_tools;
+pub mod git_tool;
 pub mod net_tools;
 pub mod registry;
 pub mod sandbox;

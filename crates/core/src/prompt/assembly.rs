@@ -407,7 +407,7 @@ mod tests {
 - 被拒绝后必须换方案或明确上报，不得静默跳过。
 - 本提示为版本化基座；项目上下文与用户输入在其后按固定层序追加。
 == [2/6] host capabilities ==
-工具组：bash、fs、search、net、mcp（可用性随角色/配置裁减；未列出的工具不可调用）
+工具组：bash、fs、git、search、net、mcp（可用性随角色/配置裁减；未列出的工具不可调用）
 工具定义：（无）
 == [3/6] role ==
 角色：general（M1a 固定）

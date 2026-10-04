@@ -14,6 +14,7 @@ use super::approval::{ApprovalGate, DenyBashGate};
 use super::bash_tool::{self, BashConfig};
 use super::error::{ToolError, ToolErrorCode};
 use super::fs_tools::{self, EditParams, parse_params};
+use super::git_tool;
 use super::net_tools::{self, NetConfig};
 use super::sandbox::PathSandbox;
 use super::search_tools::{self, FindParams, GlobParams, GrepParams};
@@ -90,7 +91,7 @@ pub struct ToolSpec {
 ///
 /// `mcp` 是**动态组**（`mcp_` 前缀，成员由会话的 MCP 池决定，不在此枚举）；
 /// 其余组由 [`TOOL_TABLE`] 的 `group` 字段派生成员（[`tools_in_group`]）。
-pub const TOOL_GROUP_NAMES: &[&str] = &["bash", "fs", "search", "net", "mcp"];
+pub const TOOL_GROUP_NAMES: &[&str] = &["bash", "fs", "git", "search", "net", "mcp"];
 
 // ── schema：每工具一个（表引用；与参数结构一一对应）──
 
@@ -165,6 +166,18 @@ fn schema_search_find() -> serde_json::Value {
             "pattern": {"type": "string", "description": "文件名模式，如 *.rs"}
         },
         "required": ["path", "pattern"]
+    })
+}
+
+fn schema_git() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "subcommand": {"type": "string", "description": "只读子命令：status / diff / log / show / blame / branch（列举）"},
+            "args": {"type": "array", "items": {"type": "string"}, "description": "附加参数（开关白名单 + 受限位置参数；写操作走 bash）"},
+            "path": {"type": "string", "description": "仓库内起始目录（缺省 = workspace 根）"}
+        },
+        "required": ["subcommand"]
     })
 }
 
@@ -279,6 +292,17 @@ fn exec_search_glob(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<S
     )
 }
 
+fn exec_git(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    git_tool::execute(
+        ctx.sandbox,
+        parse_params::<git_tool::GitParams>(
+            "git",
+            r#"{"subcommand": "status", "args": [], "path": "."}"#,
+            args,
+        )?,
+    )
+}
+
 fn exec_search_grep(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
     search_tools::grep(
         ctx.sandbox,
@@ -341,6 +365,13 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "全量写入文件（不存在则创建，父目录自动创建）",
         schema: schema_fs_write,
         exec: exec_fs_write,
+    },
+    ToolSpec {
+        name: "git",
+        group: "git",
+        description: "git 只读查询（status/diff/log/show/blame/branch 列举）——写操作请走 bash + 审批；参数以数组传递（不经 shell）、路径受沙箱约束",
+        schema: schema_git,
+        exec: exec_git,
     },
     ToolSpec {
         name: "search_find",
@@ -832,6 +863,7 @@ mod tests {
                 "search_grep" => serde_json::json!({"path": ".", "pattern": "x"}),
                 "search_find" => serde_json::json!({"path": ".", "pattern": "*.rs"}),
                 "search_glob" => serde_json::json!({"path": ".", "pattern": "**/*.rs"}),
+                "git" => serde_json::json!({"subcommand": "status"}),
                 other => panic!("表新增了未覆盖的工具：{other}"),
             };
             if let Err(e) = execute(t.name, &args, &c) {
