@@ -33,7 +33,7 @@ impl Role {
         match self {
             Role::User => "1;36",
             Role::Assistant => "1;32",
-            Role::Thinking => "2;35",
+            Role::Thinking => "3;35",
             Role::ToolOk => "1;34",
             Role::ToolErr => "1;31",
         }
@@ -81,6 +81,58 @@ pub fn paint(role: Role, text: &str) -> String {
 /// 角色 badge + 着色整行（行级渲染入口：`✔ 工具 x 成功`）。
 pub fn line(role: Role, text: &str) -> String {
     paint(role, &format!("{} {}", role.badge(), text))
+}
+
+/// **色条**渲染（#112-P6j 业主拍板「整行满宽，蓝底白字」）：把 `body` 整行
+/// pad 到 `width` 显示列，再以背景色+前景色包住**整条**（badge 与右侧 padding
+/// 均在内）——ANSI 背景只覆盖写到的字符，不 pad 则色条宽度随文本长短。
+///
+/// 降级（非 TTY/NO_COLOR）：无码裸文本。16 色档：`44;37` 蓝底白字。
+#[must_use]
+pub fn block_bar_body(body: &str, width: usize) -> String {
+    let cols = soxbot_shell_tui::render::visible_cols(body);
+    let padded = if cols < width {
+        format!("{body}{}", " ".repeat(width - cols))
+    } else {
+        soxbot_shell_tui::render::truncate_cols(body, width)
+    };
+    if !enabled() {
+        return padded;
+    }
+    let (fg, bg) = crate::tui_theme::block_sgr(Role::User);
+    if fg.is_empty() && bg.is_empty() {
+        return padded;
+    }
+    format!("\u{1b}[{bg};{fg}m{padded}\u{1b}[0m")
+}
+
+/// 色条标记（不可见 SOH，绝不出现在正常文本）：色条行以它开头过渲染管线，
+/// 在 commit/pending 出口由 [`barify`] 换成真色条。
+pub const BAR_MARK: char = '\u{1}';
+
+/// 构造色条行（P2/P3 用户提示回显用；`\n` 结尾使其成完整行）。
+pub fn bar(role: Role, text: &str) -> String {
+    format!("{BAR_MARK}{} {text}\n", role.badge())
+}
+
+/// 把管线中的色条标记行换成真色条（#112-P6j）：逐行扫描，带 [`BAR_MARK`]
+/// 的行去标记后 pad 到 `width` 并整体着色；其余行原样。降级态只去标记。
+#[must_use]
+pub fn barify(text: &str, width: usize) -> String {
+    if !text.contains(BAR_MARK) {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        match line.strip_prefix(BAR_MARK) {
+            Some(body) => out.push_str(&block_bar_body(body, width)),
+            None => out.push_str(line),
+        }
+    }
+    out
 }
 
 /// 块级流式开码（块首注入一次；降级 = badge + 首段，无码）。
@@ -213,7 +265,7 @@ mod tests {
         );
         assert_eq!(
             paint(Role::Thinking, "思"),
-            "\x1b[2;38;2;150;160;164m思\x1b[0m"
+            "\x1b[3;38;2;150;160;164m思\x1b[0m"
         );
         assert_eq!(paint(Role::ToolOk, "成"), "\x1b[38;2;104;183;141m成\x1b[0m");
         assert_eq!(
@@ -233,7 +285,7 @@ mod tests {
         // 16 色遗留档：P0 粗体色码保留（降级链末档）。
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::Ansi16);
         assert_eq!(paint(Role::User, "hi"), "\x1b[1;36mhi\x1b[0m");
-        assert_eq!(paint(Role::Thinking, "思"), "\x1b[2;35m思\x1b[0m");
+        assert_eq!(paint(Role::Thinking, "思"), "\x1b[3;35m思\x1b[0m");
 
         // 还原降级与默认模式（防影响并行其他测试的帧形状）。
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
@@ -264,6 +316,51 @@ mod tests {
         );
         assert_eq!(got.matches('\n').count(), 2, "换行守恒：{got:?}");
         assert_eq!(reinject_color(Role::Assistant, "单行"), "单行");
+    }
+
+    /// #112-P6j：色条——降级态只 pad 到宽（无码，零回退）；启用态整行包
+    /// 背景+前景（满宽，含 badge 与右侧 padding）；barify 只换带标记行。
+    #[test]
+    fn block_bar_and_barify() {
+        // 降级（默认 false）：pad 到宽、无 ESC（红线：非 TTY 零回退）。
+        assert!(!enabled());
+        let plain = block_bar_body("❯ 你好", 10);
+        assert_eq!(plain, "❯ 你好    ");
+        assert!(!plain.contains('\u{1b}'));
+        // barify：标记行换色条（降级=去标记+pad）；非标记行原样。
+        let marked = format!("{}❯ 问\n普通行", BAR_MARK);
+        let out = barify(&marked, 8);
+        assert_eq!(out, "❯ 问    \n普通行");
+        assert!(!out.contains(BAR_MARK));
+        // 无标记：原样返回（快路径）。
+        assert_eq!(barify("无标记", 8), "无标记");
+        // bar 构造：标记 + badge + 文本 + 换行。
+        assert_eq!(bar(Role::User, "问题"), format!("{BAR_MARK}❯ 问题\n"));
+
+        // 启用 + dark + truecolor：整行真彩色条（前景 assistant、背景 userBg）。
+        set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let bar_out = block_bar_body("❯ 问", 6);
+        assert!(
+            bar_out.starts_with("\u{1b}[48;2;30;58;77;38;2;222;224;225m"),
+            "色条应以 userBg 底 + assistant 前景开头：{bar_out:?}"
+        );
+        assert!(bar_out.ends_with("\u{1b}[0m"), "色条应复位：{bar_out:?}");
+        // 满宽：可见列 = 6。
+        assert_eq!(soxbot_shell_tui::render::visible_cols(&bar_out), 6);
+        // barify 启用态：标记行变成色条。
+        let out2 = barify(&format!("{BAR_MARK}❯ 问"), 6);
+        assert!(out2.contains("48;2;30;58;77"), "barify 应着色：{out2:?}");
+        // 16 色档：蓝底白字。
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::Ansi16);
+        let b16 = block_bar_body("❯ 问", 6);
+        assert!(b16.starts_with("\u{1b}[44;37m"), "16 色档 44;37：{b16:?}");
+
+        // 还原（防并行互踩）。
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        set_enabled(false);
     }
 
     /// #112-P0 流式包裹：块首开码 → 续 delta 原文 → thinking→正文块切换闭旧开新 →
@@ -372,7 +469,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\x1b[2;38;2;150;160;164m… 想"
+            "\x1b[3;38;2;150;160;164m… 想"
         );
         assert_eq!(
             wrap_stream_push(

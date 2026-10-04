@@ -547,6 +547,8 @@ pub fn run_tui(
     }
     {
         let pending = crate::tui_session::pending_tail(sb.text(), committed_lines);
+        // #112-P6j：活动区里的色条标记同样换成真色条（宽度取终端列）。
+        let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         let ctx = make_ctx(
             &m,
@@ -812,12 +814,9 @@ pub fn run_tui(
                         // #112-P2/P3（F1/F3）：排队输入即回显（User 角色 + 第 N 位内容预览——
                         // 业主实测：排队报位次但提示词不显示）。
                         let queued_text = line.text().to_string();
-                        sb.push(&format!(
-                            "{}\n",
-                            crate::tui_style::line(
-                                crate::tui_style::Role::User,
-                                &format!("{}（排队第 {} 位）", queued_text, run_queue.len() + 1),
-                            ),
+                        sb.push(&crate::tui_style::bar(
+                            crate::tui_style::Role::User,
+                            &format!("{}（排队第 {} 位）", queued_text, run_queue.len() + 1),
                         ));
                         run_queue.push_back(queued_text);
                         line.clear();
@@ -1342,10 +1341,7 @@ pub fn run_tui(
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
                         // #112-P2（F1）：提交即回显——用户消息以 User 角色入对话流
                         //（业主实测：输入提示词无任何显示）。
-                        sb.push(&format!(
-                            "{}\n",
-                            crate::tui_style::line(crate::tui_style::Role::User, &goal),
-                        ));
+                        sb.push(&crate::tui_style::bar(crate::tui_style::Role::User, &goal));
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                         // #112-P4d：本轮等待计时起算（占位提示窗口）。
                         first_event_at = Some(std::time::Instant::now());
@@ -1510,9 +1506,15 @@ pub fn run_tui(
             committed_lines = total_lines;
             // #112-P6c：落盘前结构行 markdown 渲染（非结构行/已着色行原样——
             // 流式语义与工具行不被重排；宽度取当前终端列）。
+            // #112-P6j/l：语法着色配色传入（Ac 色标题/绿列表符/真彩色码）；
+            // 色条标记行在渲染后换成满宽色条（用户提示块）。
             let (w, _) = backend.size();
-            let fresh =
-                soxbot_shell_tui::markdown::render_committed_block(&fresh, w.saturating_sub(1));
+            let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
+                &fresh,
+                w.saturating_sub(1),
+                &crate::tui_theme::syntax_colors(),
+            );
+            let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
             if let Err(e) = backend.commit(&fresh) {
                 let _ = backend.leave();
                 return TuiExit::Error(format!("终端写入失败：{e}"));

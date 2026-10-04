@@ -17,8 +17,53 @@ use unicode_width::UnicodeWidthChar as _;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     /// SGR 参数（如 "1" 粗、"3" 斜、"7" 反显、"" 纯文本）。
-    pub sgr: &'static str,
+    pub sgr: String,
     pub text: String,
+}
+
+impl Span {
+    /// 便捷构造（`&'static str` 参数；P6j 起 sgr 可为运行时主题色）。
+    #[must_use]
+    pub fn new(sgr: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            sgr: sgr.into(),
+            text: text.into(),
+        }
+    }
+}
+
+/// 语法着色配色（#112-P6l）：由 cli 侧从当前主题注入，shell-tui 只消费。
+///
+/// 字段为**完整 SGR 参数串**（如 `38;2;167;152;215`）；空串 = 不加码（降级）。
+/// 默认全空 ⇒ 与 P6c 行为等价（纯属性渲染，测试与降级路径零回退）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyntaxColors {
+    /// 代码/行内码：前景色（accent）。
+    pub code: String,
+    /// 代码/行内码：背景色（面板底色，形成色块）。
+    pub code_bg: String,
+    /// 标题/强调：accent 色。
+    pub heading: String,
+    /// 列表符号：ok 绿。
+    pub bullet: String,
+    /// 引用/表格前缀线与内容：dim。
+    pub quote: String,
+}
+
+impl SyntaxColors {
+    /// 该配色是否有效（任一字段非空 ⇒ 启用着色；全空 ⇒ 保持 P6c 纯属性口径）。
+    #[must_use]
+    pub fn active(&self) -> bool {
+        !(self.code.is_empty()
+            && self.heading.is_empty()
+            && self.bullet.is_empty()
+            && self.quote.is_empty())
+    }
+
+    /// 取字段（空串不产生码）。
+    fn pick<'a>(&'a self, s: &'a str) -> Option<&'a str> {
+        if s.is_empty() { None } else { Some(s) }
+    }
 }
 
 /// 行内解析：`**粗**`→"1"、`*斜*`→"3"、`` `码` ``→"7"；`\*` 转义；
@@ -32,7 +77,7 @@ pub fn inline_spans(line: &str) -> Vec<Span> {
     let push_plain = |spans: &mut Vec<Span>, plain: &mut String| {
         if !plain.is_empty() {
             spans.push(Span {
-                sgr: "",
+                sgr: String::new(),
                 text: std::mem::take(plain),
             });
         }
@@ -52,10 +97,7 @@ pub fn inline_spans(line: &str) -> Vec<Span> {
             let body: String = chars[i + 1..i + 1 + close].iter().collect();
             if !body.is_empty() {
                 push_plain(&mut spans, &mut plain);
-                spans.push(Span {
-                    sgr: "7",
-                    text: body,
-                });
+                spans.push(Span::new("7", body));
                 i += close + 2;
                 continue;
             }
@@ -69,10 +111,7 @@ pub fn inline_spans(line: &str) -> Vec<Span> {
             let body: String = chars[i + 2..i + 2 + close].iter().collect();
             if !body.trim().is_empty() {
                 push_plain(&mut spans, &mut plain);
-                spans.push(Span {
-                    sgr: "1",
-                    text: body,
-                });
+                spans.push(Span::new("1", body));
                 i += close + 4;
                 continue;
             }
@@ -84,10 +123,7 @@ pub fn inline_spans(line: &str) -> Vec<Span> {
             let body: String = chars[i + 1..i + 1 + close].iter().collect();
             if !body.trim().is_empty() && !body.contains('*') {
                 push_plain(&mut spans, &mut plain);
-                spans.push(Span {
-                    sgr: "3",
-                    text: body,
-                });
+                spans.push(Span::new("3", body));
                 i += close + 2;
                 continue;
             }
@@ -120,6 +156,52 @@ pub fn spans_to_ansi(spans: &[Span]) -> String {
         }
     }
     out
+}
+
+/// 行内解析 + 语法着色（#112-P6l）：markdown 属性与主题色**层级叠加**——
+/// 粗体 `**x**` ⇒ `1;<heading>`（加粗 + accent 色）、行内码 `` `x` `` ⇒
+/// `<code>;<code_bg>`（accent 前景 + 面板底，形成小色块）、斜体 `*x*` ⇒ `3`。
+/// 配色全空 ⇒ 退化为 [`inline_spans`] 的纯属性口径（降级零回退）。
+#[must_use]
+pub fn inline_spans_colored(line: &str, sc: &SyntaxColors) -> Vec<Span> {
+    let spans = inline_spans(line);
+    if !sc.active() {
+        return spans;
+    }
+    spans
+        .into_iter()
+        .map(|sp| {
+            let sgr = match sp.sgr.as_str() {
+                // 粗体：属性 + heading 色。
+                "1" => join_sgr(&sp.sgr, sc.pick(&sc.heading)),
+                // 斜体：保持属性（不加色，thinking/正文同色阶）。
+                "3" => sp.sgr.clone(),
+                // 行内码：前景 + 背景（真色块，比反显可控）。
+                "7" => match (sc.pick(&sc.code), sc.pick(&sc.code_bg)) {
+                    (Some(fg), Some(bg)) => format!("{fg};{bg}"),
+                    (Some(fg), None) => fg.to_string(),
+                    (None, Some(bg)) => format!("7;{bg}"),
+                    (None, None) => sp.sgr.clone(),
+                },
+                _ => sp.sgr.clone(),
+            };
+            Span { sgr, text: sp.text }
+        })
+        .collect()
+}
+
+/// 拼接两段 SGR 参数（任一空则取另一；都不空则 `a;b`）。
+fn join_sgr(a: &str, b: Option<&str>) -> String {
+    match b {
+        Some(b) if !b.is_empty() => {
+            if a.is_empty() {
+                b.to_string()
+            } else {
+                format!("{a};{b}")
+            }
+        }
+        _ => a.to_string(),
+    }
 }
 
 /// SGR 感知硬换行（行宽内尽量填，CJK 不劈字；返回多行）。
@@ -188,6 +270,17 @@ pub fn wrap_ansi(line: &str, width: usize) -> Vec<String> {
 /// 空行分段；其余段落行内 span 解析 + 硬换行。
 #[must_use]
 pub fn render_markdown(text: &str, width: usize) -> String {
+    render_markdown_colored(text, width, &SyntaxColors::default())
+}
+
+/// 块级渲染（带语法着色，#112-P6l）：markdown 文本 → ANSI 行串（\n 分隔，无尾 \n）。
+///
+/// 支持：`#`~`###` 标题（heading 色加粗 + 缩进层级）、`-`/`*`/`1.` 列表
+/// （bullet 色符号 + 项内行内 span）、`>` 引用（quote 色 │ 前缀）、``` 围栏
+/// （quote 色 │ 前缀）、`|` 表格（保对齐降级）、空行分段；其余段落行内 span
+/// 解析 + 硬换行。配色全空 ⇒ 与 [`render_markdown`] 等价。
+#[must_use]
+pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut in_code = false;
     for line in text.split('\n') {
@@ -198,61 +291,68 @@ pub fn render_markdown(text: &str, width: usize) -> String {
             if !in_code {
                 continue; // 收尾栏不产出
             }
-            out.push(dim_prefix("", width));
+            out.push(dim_prefix_sc("", width, sc));
             continue;
         }
         if in_code {
-            out.push(dim_prefix(trimmed, width));
+            out.push(dim_prefix_sc(trimmed, width, sc));
             continue;
         }
         if trimmed.is_empty() {
             out.push(String::new());
             continue;
         }
-        // 标题。
+        // 标题（#112-P6l：heading 色加粗）。
         if let Some(rest) = trimmed.strip_prefix("### ") {
             out.extend(wrap_ansi(
-                &spans_to_ansi(&[Span {
-                    sgr: "1",
-                    text: format!("   {rest}"),
-                }]),
+                &spans_to_ansi(&[Span::new(
+                    join_sgr("1", sc.pick(&sc.heading)),
+                    format!("   {rest}"),
+                )]),
                 width,
             ));
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("## ") {
             out.extend(wrap_ansi(
-                &spans_to_ansi(&[Span {
-                    sgr: "1",
-                    text: format!("  {rest}"),
-                }]),
+                &spans_to_ansi(&[Span::new(
+                    join_sgr("1", sc.pick(&sc.heading)),
+                    format!("  {rest}"),
+                )]),
                 width,
             ));
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("# ") {
             out.extend(wrap_ansi(
-                &spans_to_ansi(&[Span {
-                    sgr: "1",
-                    text: format!(" {rest}"),
-                }]),
+                &spans_to_ansi(&[Span::new(
+                    join_sgr("1", sc.pick(&sc.heading)),
+                    format!(" {rest}"),
+                )]),
                 width,
             ));
             continue;
         }
         // 引用。
         if let Some(rest) = trimmed.strip_prefix("> ") {
-            for r in wrap_ansi(&dim_prefix(rest, width), width) {
+            for r in wrap_ansi(&dim_prefix_sc(rest, width, sc), width) {
                 out.push(r);
             }
             continue;
         }
-        // 无序列表（P6e 补：列表项过行内 span——项内 **粗体**/`码` 渲染）。
+        // 无序列表（P6e 补：列表项过行内 span；P6l 补：符号 bullet 色）。
         if let Some(rest) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            let rendered = format!("• {}", spans_to_ansi(&inline_spans(rest)));
+            let bullet = match sc.pick(&sc.bullet) {
+                Some(c) => format!("\u{1b}[{c}m•\u{1b}[0m"),
+                None => "•".to_string(),
+            };
+            let rendered = format!(
+                "{bullet} {}",
+                spans_to_ansi(&inline_spans_colored(rest, sc))
+            );
             for (ri, r) in wrap_ansi(&rendered, width.saturating_sub(2))
                 .into_iter()
                 .enumerate()
@@ -261,11 +361,15 @@ pub fn render_markdown(text: &str, width: usize) -> String {
             }
             continue;
         }
-        // 有序列表（保持数字；P6e 补：项过行内 span）。
+        // 有序列表（保持数字；P6e 补：项过行内 span；P6l 补：序号 bullet 色）。
         let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
         if !digits.is_empty() && trimmed[digits.len()..].starts_with(". ") {
             let rest = &trimmed[digits.len() + 2..];
-            let rendered = format!("{digits}. {}", spans_to_ansi(&inline_spans(rest)));
+            let num = match sc.pick(&sc.bullet) {
+                Some(c) => format!("\u{1b}[{c}m{digits}.\u{1b}[0m"),
+                None => format!("{digits}."),
+            };
+            let rendered = format!("{num} {}", spans_to_ansi(&inline_spans_colored(rest, sc)));
             for (ri, r) in wrap_ansi(&rendered, width.saturating_sub(2))
                 .into_iter()
                 .enumerate()
@@ -283,11 +387,11 @@ pub fn render_markdown(text: &str, width: usize) -> String {
             if trimmed.contains("---") {
                 continue; // 分隔行不显示
             }
-            out.push(dim_prefix(trimmed, width));
+            out.push(dim_prefix_sc(trimmed, width, sc));
             continue;
         }
         // 普通段落：行内 span + 硬换行。
-        let ansi = spans_to_ansi(&inline_spans(trimmed));
+        let ansi = spans_to_ansi(&inline_spans_colored(trimmed, sc));
         out.extend(wrap_ansi(&ansi, width));
     }
     // 去尾空行。
@@ -395,6 +499,16 @@ fn recolor_by_role(role: &str, rendered: &str) -> String {
 /// 结构行不再因「带 ESC 即跳过」而丢失渲染）。
 #[must_use]
 pub fn render_committed_block(block: &str, width: usize) -> String {
+    render_committed_block_colored(block, width, &SyntaxColors::default())
+}
+
+/// commit 渲染入口（带语法着色，#112-P6l）：完整行块逐行判定——结构行与含行内
+/// 标记的行过 [`render_markdown_colored`]（保 SGR 前缀衔接），其余普通行原样
+/// （流式语义不变）。#112-P6f：剥行首角色色码再渲染、渲染后套回（markdown 属性与
+/// 角色色叠加，结构行不再因「带 ESC 即跳过」而丢失渲染）。配色全空 ⇒ 与
+/// [`render_committed_block`] 等价。
+#[must_use]
+pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColors) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut role: Option<String> = None;
     for line in block.split('\n') {
@@ -408,7 +522,7 @@ pub fn render_committed_block(block: &str, width: usize) -> String {
             continue;
         }
         if is_markdown_line(body) || has_inline_marker(body) {
-            let rendered = render_markdown(body, width);
+            let rendered = render_markdown_colored(body, width, sc);
             match role.as_deref() {
                 Some(r) => out.push(recolor_by_role(r, &rendered)),
                 None => out.push(rendered),
@@ -420,14 +534,17 @@ pub fn render_committed_block(block: &str, width: usize) -> String {
     out.join("\n")
 }
 
-/// 暗色前缀行（代码块/引用/表格共用）：│ 前缀 + 2 暗色整体。
-fn dim_prefix(line: &str, width: usize) -> String {
+/// 暗色前缀行（代码块/引用/表格共用）：│ 前缀 + 暗色整体；带配色时用 quote 色。
+fn dim_prefix_sc(line: &str, width: usize, sc: &SyntaxColors) -> String {
     let content = format!("│ {line}");
     let _ = width;
     if line.is_empty() {
         "│".to_string()
     } else {
-        format!("\u{1b}[2m{content}\u{1b}[0m")
+        match sc.pick(&sc.quote) {
+            Some(c) => format!("\u{1b}[{c}m{content}\u{1b}[0m"),
+            None => format!("\u{1b}[2m{content}\u{1b}[0m"),
+        }
     }
 }
 
@@ -442,38 +559,17 @@ mod tests {
         assert_eq!(
             inline_spans("a **b** c"),
             vec![
-                Span {
-                    sgr: "",
-                    text: "a ".into()
-                },
-                Span {
-                    sgr: "1",
-                    text: "b".into()
-                },
-                Span {
-                    sgr: "",
-                    text: " c".into()
-                },
+                Span::new("", "a "),
+                Span::new("1", "b"),
+                Span::new("", " c"),
             ]
         );
-        assert_eq!(
-            inline_spans("*i*")[(0)],
-            Span {
-                sgr: "3",
-                text: "i".into()
-            }
-        );
-        assert_eq!(
-            inline_spans("`c`")[(0)],
-            Span {
-                sgr: "7",
-                text: "c".into()
-            }
-        );
+        assert_eq!(inline_spans("*i*")[0], Span::new("3", "i"));
+        assert_eq!(inline_spans("`c`")[0], Span::new("7", "c"));
         // 转义字面。
-        assert_eq!(inline_spans("\\*not\\*")[(0)].text, "*not*");
+        assert_eq!(inline_spans("\\*not\\*")[0].text, "*not*");
         // 未闭合：字面降级（不吞内容）。
-        assert_eq!(inline_spans("**未闭合")[(0)].text, "**未闭合");
+        assert_eq!(inline_spans("**未闭合")[0].text, "**未闭合");
         // 粗体优先于斜体（** 先于 * 命中）。
         assert_eq!(inline_spans("**b** *i*")[0].sgr, "1");
         assert_eq!(inline_spans("**b** *i*")[2].sgr, "3");
@@ -482,20 +578,66 @@ mod tests {
     /// spans_to_ansi：SGR 包裹 + 复位；空 SGR 纯文本。
     #[test]
     fn spans_to_ansi_shapes() {
+        assert_eq!(spans_to_ansi(&[Span::new("", "a")]), "a");
+        assert_eq!(spans_to_ansi(&[Span::new("1", "b")]), "\u{1b}[1mb\u{1b}[0m");
+    }
+
+    /// #112-P6l：语法着色——粗体叠 heading 色、行内码真色块（前景+背景）、
+    /// 斜体保持属性、配色全空退化纯属性口径。
+    #[test]
+    fn inline_spans_colored_layers_attrs_and_theme() {
+        let sc = SyntaxColors {
+            code: "38;2;167;152;215".into(),
+            code_bg: "48;2;30;58;77".into(),
+            heading: "38;2;167;152;215".into(),
+            bullet: "38;2;104;183;141".into(),
+            quote: "38;2;126;136;142".into(),
+        };
+        // 粗体：属性 1 + heading 色。
         assert_eq!(
-            spans_to_ansi(&[Span {
-                sgr: "",
-                text: "a".into()
-            }]),
-            "a"
+            inline_spans_colored("a **b** c", &sc)[1],
+            Span::new("1;38;2;167;152;215", "b")
         );
+        // 行内码：前景 + 背景（真色块，不再用反显）。
         assert_eq!(
-            spans_to_ansi(&[Span {
-                sgr: "1",
-                text: "b".into()
-            }]),
-            "\u{1b}[1mb\u{1b}[0m"
+            inline_spans_colored("`x`", &sc)[0],
+            Span::new("38;2;167;152;215;48;2;30;58;77", "x")
         );
+        // 斜体保持属性（不加色）。
+        assert_eq!(inline_spans_colored("*i*", &sc)[0], Span::new("3", "i"));
+        // 配色全空 ⇒ 与 inline_spans 完全等价（降级零回退）。
+        let empty = SyntaxColors::default();
+        assert_eq!(
+            inline_spans_colored("a **b** `c`", &empty),
+            inline_spans("a **b** `c`")
+        );
+    }
+
+    /// #112-P6l：块级着色——标题/列表符号/引用前缀取主题色，配色空则退化。
+    #[test]
+    fn render_markdown_colored_headings_lists_quotes() {
+        let sc = SyntaxColors {
+            heading: "38;2;167;152;215".into(),
+            bullet: "38;2;104;183;141".into(),
+            quote: "38;2;126;136;142".into(),
+            ..Default::default()
+        };
+        let out = render_markdown_colored("# 标题\n- 项\n> 引用", 40, &sc);
+        assert!(
+            out.contains("1;38;2;167;152;215"),
+            "标题带 heading 色：{out}"
+        );
+        assert!(
+            out.contains("38;2;104;183;141m•"),
+            "列表符带 bullet 色：{out}"
+        );
+        assert!(
+            out.contains("38;2;126;136;142m│"),
+            "引用前缀带 quote 色：{out}"
+        );
+        // 配色全空：等价于旧 render_markdown（用 2 暗色）。
+        let plain = render_markdown_colored("# 标题\n> 引用", 40, &SyntaxColors::default());
+        assert_eq!(plain, render_markdown("# 标题\n> 引用", 40));
     }
 
     /// wrap_ansi：超宽硬换行（CJK 不劈、SGR 整体跟随、窄内不换）。

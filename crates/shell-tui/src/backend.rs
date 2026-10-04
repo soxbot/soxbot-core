@@ -140,6 +140,9 @@ impl Terminal {
     }
 
     /// 活动区首行的屏幕行（#112-P6i：内容跟随模型，非恒钉屏底）。
+    /// 生产路径 `commit`/`draw` 直接读 `content_row`（同一语义的单点真源）；
+    /// 本方法保留为语义锚点，供测试断言「活动区起点 = 内容末尾」不变式。
+    #[cfg(test)]
     fn active_top(&self) -> u16 {
         self.content_row
     }
@@ -691,7 +694,7 @@ mod tests {
         let height = 24u16;
         let bottom = height - 1; // 23
         // 场景：初始活动区 18..23（6 行），commit 3 行块。
-        let mut content_row = 18u16;
+        let content_row = 18u16;
         let screen_rows: Vec<u16> = (0..height).collect();
         let block = vec!["b0", "b1", "b2"];
         let k = block.len() as u16;

@@ -54,6 +54,8 @@ pub struct Theme {
     pub appearance: Appearance,
     /// 用户提示词（pi userMessage 蓝系）。
     pub user: Option<Srgb>,
+    /// 用户提示词**色条底色**（#112-P6j 业主拍板「蓝色底白字」）：整行满宽背景。
+    pub user_bg: Option<Srgb>,
     /// 助手正文（pi text 正文色）。
     pub assistant: Option<Srgb>,
     /// 思考（pi thinkingText 石板灰；渲染附 faint 2;）。
@@ -84,6 +86,7 @@ pub fn built_in(name: &str) -> Theme {
             name: "light".into(),
             appearance: Appearance::Light,
             user: rgb(47, 120, 153),      // #2f7899 mdLink/blue
+            user_bg: rgb(216, 233, 245),  // #d8e9f5 淡蓝底（配 assistant 深字）
             assistant: rgb(59, 63, 65),   // #3b3f41 text
             thinking: rgb(124, 134, 140), // #7c868c thinkingText
             tool_ok: rgb(51, 126, 88),    // #337e58 success
@@ -97,6 +100,7 @@ pub fn built_in(name: &str) -> Theme {
             name: "dark".into(),
             appearance: Appearance::Dark,
             user: rgb(105, 173, 208),      // #69add0 mdLink/blue
+            user_bg: rgb(30, 58, 77),      // #1e3a4d 深蓝底（配 assistant 白字）
             assistant: rgb(222, 224, 225), // #dee0e1 text
             thinking: rgb(150, 160, 164),  // #96a0a4 thinkingText
             tool_ok: rgb(104, 183, 141),   // #68b78d success
@@ -214,7 +218,9 @@ pub fn ansi256_nearest(c: &Srgb) -> u8 {
 
 // ── 角色 → SGR ────────────────────────────────────────────────────────
 
-fn fg_sgr(c: &Srgb, m: ColorMode) -> String {
+/// 前景色 SGR 参数串（16 色档走遗留表，返回空）。
+#[must_use]
+pub fn fg_sgr(c: &Srgb, m: ColorMode) -> String {
     match m {
         ColorMode::TrueColor => format!("38;2;{};{};{}", c.r, c.g, c.b),
         ColorMode::Ansi256 => format!("38;5;{}", ansi256_nearest(c)),
@@ -222,8 +228,19 @@ fn fg_sgr(c: &Srgb, m: ColorMode) -> String {
     }
 }
 
+/// 背景色 SGR 参数串（#112-P6j 用户色条用；16 色档返回空——调用方走 44）。
+#[must_use]
+pub fn bg_sgr(c: &Srgb, m: ColorMode) -> String {
+    match m {
+        ColorMode::TrueColor => format!("48;2;{};{};{}", c.r, c.g, c.b),
+        ColorMode::Ansi256 => format!("48;5;{}", ansi256_nearest(c)),
+        ColorMode::Ansi16 => String::new(),
+    }
+}
+
 /// 角色 → SGR 参数串（空 = 不加码）。truecolor/256 档按当前主题取色，
-/// thinking 附 faint（2;）维持层级；16 色档走遗留表（P0 粗体色码保留）。
+/// thinking 附斜体（3;）维持层级（#112-P6k 业主拍板「灰 + 斜体」）；
+/// 16 色档走遗留表（P0 粗体色码保留）。
 #[must_use]
 pub fn role_sgr(role: crate::tui_style::Role) -> String {
     let m = mode();
@@ -238,19 +255,63 @@ pub fn role_sgr(role: crate::tui_style::Role) -> String {
         crate::tui_style::Role::ToolOk => t.tool_ok,
         crate::tui_style::Role::ToolErr => t.tool_err,
     };
-    let faint = matches!(role, crate::tui_style::Role::Thinking);
+    let italic = matches!(role, crate::tui_style::Role::Thinking);
     match c {
         Some(c) => {
             let fg = fg_sgr(&c, m);
-            if faint && !fg.is_empty() {
-                format!("2;{fg}")
-            } else if faint {
-                "2".to_string()
+            if italic && !fg.is_empty() {
+                format!("3;{fg}")
+            } else if italic {
+                "3".to_string()
             } else {
                 fg
             }
         }
-        None => if faint { "2" } else { "" }.to_string(),
+        None => if italic { "3" } else { "" }.to_string(),
+    }
+}
+
+/// 色条 SGR（#112-P6j）：返回 `(前景, 背景)` 参数串——前景取主题 `assistant`
+///（暗底下的高对比文字色，保证“白字”可读），背景取 `user_bg`。16 色档
+/// 退化为 `("37", "44")`（白字蓝底，不依赖真彩）。
+#[must_use]
+pub fn block_sgr(role: crate::tui_style::Role) -> (String, String) {
+    if !matches!(role, crate::tui_style::Role::User) {
+        return (String::new(), String::new());
+    }
+    let m = mode();
+    if m == ColorMode::Ansi16 {
+        return ("37".to_string(), "44".to_string());
+    }
+    let t = current();
+    let fg = t.assistant.map(|c| fg_sgr(&c, m)).unwrap_or_default();
+    let bg = t.user_bg.map(|c| bg_sgr(&c, m)).unwrap_or_default();
+    (fg, bg)
+}
+
+/// 语法着色配色（#112-P6l）：主题 token → [`SyntaxColors`]。降级链与 role_sgr
+/// 同（Ansi16 走 16 色码；无主题色则空串 ⇒ markdown 层保持 P6c 纯属性口径）。
+#[must_use]
+pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
+    let m = mode();
+    if m == ColorMode::Ansi16 {
+        return soxbot_shell_tui::markdown::SyntaxColors {
+            code: "7".to_string(), // 反显（16 色档无真彩底色）
+            code_bg: String::new(),
+            heading: "1;35".to_string(), // 粗体紫
+            bullet: "32".to_string(),
+            quote: "2".to_string(),
+        };
+    }
+    let t = current();
+    let f = |c: Option<Srgb>| c.map(|c| fg_sgr(&c, m)).unwrap_or_default();
+    let b = |c: Option<Srgb>| c.map(|c| bg_sgr(&c, m)).unwrap_or_default();
+    soxbot_shell_tui::markdown::SyntaxColors {
+        code: f(t.accent),
+        code_bg: b(t.user_bg),
+        heading: f(t.accent),
+        bullet: f(t.tool_ok),
+        quote: f(t.dim),
     }
 }
 
@@ -558,6 +619,10 @@ fn generate_system_colors(
         //    下用户提示行「消失」）。
         let user_l = level_target(&L_READABLE, appearance, bg_l).unwrap_or(extreme);
         out.push(("user", paint("user", user_l)));
+        // 1b) user 色条底色（#112-P6j：panel 级，blue 家族）——业主拍板「蓝底白字」。
+        //     L_PANEL 在暗底给出与背景拉开层次、又足够暗以衬白字的蓝。
+        let user_bg_l = level_target(&L_PANEL, appearance, bg_l).unwrap_or(bg_l);
+        out.push(("user_bg", paint("user", user_bg_l)));
         // 2) 文字与功能色（readable 级，多表面取极值——soxbot 单背景面，直接解）。
         for token in [
             "assistant",
@@ -593,6 +658,7 @@ fn generate_system_colors(
         name: "system".into(),
         appearance,
         user: Some(get("user")),
+        user_bg: Some(get("user_bg")),
         assistant: Some(get("assistant")),
         thinking: Some(get("thinking")),
         tool_ok: Some(get("tool_ok")),
@@ -710,6 +776,7 @@ pub fn load_custom(path: &std::path::Path) -> Result<Theme, String> {
             let c = hex(s)?;
             match k.as_str() {
                 "user" => t.user = Some(c),
+                "userBg" => t.user_bg = Some(c),
                 "assistant" => t.assistant = Some(c),
                 "thinking" => t.thinking = Some(c),
                 "toolOk" => t.tool_ok = Some(c),
@@ -778,24 +845,74 @@ mod tests {
         set_mode(ColorMode::TrueColor);
         assert_eq!(role_sgr(Role::User), "38;2;105;173;208");
         assert_eq!(role_sgr(Role::Assistant), "38;2;222;224;225");
-        assert_eq!(role_sgr(Role::Thinking), "2;38;2;150;160;164");
+        assert_eq!(role_sgr(Role::Thinking), "3;38;2;150;160;164");
         assert_eq!(role_sgr(Role::ToolOk), "38;2;104;183;141");
         assert_eq!(role_sgr(Role::ToolErr), "38;2;234;127;129");
         set_mode(ColorMode::Ansi256);
         assert_eq!(role_sgr(Role::User), "38;5;74"); // #69add0 → 立方 (95,175,215) 最近项
-        assert_eq!(role_sgr(Role::Thinking), "2;38;5;247"); // #96a0a4 → 灰阶 158（247 号）
+        assert_eq!(role_sgr(Role::Thinking), "3;38;5;247"); // #96a0a4 → 灰阶 158（247 号）
         set_mode(ColorMode::Ansi16);
         assert_eq!(role_sgr(Role::User), "1;36");
-        assert_eq!(role_sgr(Role::Thinking), "2;35");
-        // None token（终端默认色）→ 空/faint 属性。
+        assert_eq!(role_sgr(Role::Thinking), "3;35");
+        // None token（终端默认色）→ 空/斜体属性。
         let mut t = built_in("dark");
         t.assistant = None;
         t.thinking = None;
         install(t);
         set_mode(ColorMode::TrueColor);
         assert_eq!(role_sgr(Role::Assistant), "");
-        assert_eq!(role_sgr(Role::Thinking), "2");
+        assert_eq!(role_sgr(Role::Thinking), "3");
         // 还原默认（防污染其他并行测试的全局读）。
+        install(built_in("dark"));
+        set_mode(ColorMode::TrueColor);
+    }
+
+    /// #112-P6j：色条 SGR——User 角色给 (前景=assistant 白字, 背景=userBg 蓝底)；
+    /// 非 User 角色不产生色条（(空,空)）；16 色档退化为 (37, 44)。
+    /// 另断言暗/亮两主题下 **前景对底色对比度 ≥ 4.5**（WCAG AA，
+    /// 「蓝底白字」的可读性硬保证）。
+    #[test]
+    fn block_sgr_bar_and_contrast() {
+        use crate::tui_style::Role;
+        for name in ["dark", "light"] {
+            install(built_in(name));
+            set_mode(ColorMode::TrueColor);
+            let (fg, bg) = block_sgr(Role::User);
+            assert!(fg.starts_with("38;2;"), "{name} 前景应为真彩：{fg}");
+            assert!(bg.starts_with("48;2;"), "{name} 背景应为真彩：{bg}");
+            let t = current();
+            let c = wcag_contrast(&t.assistant.unwrap(), &t.user_bg.unwrap());
+            assert!(c >= 4.5, "{name} 色条对比度 {c:.2} < 4.5（白字蓝底不可读）");
+            // 非 User 角色无色条。
+            assert_eq!(block_sgr(Role::Assistant), (String::new(), String::new()));
+        }
+        // 16 色档：白字蓝底，不依赖真彩。
+        set_mode(ColorMode::Ansi16);
+        assert_eq!(block_sgr(Role::User), ("37".to_string(), "44".to_string()));
+        install(built_in("dark"));
+        set_mode(ColorMode::TrueColor);
+    }
+
+    /// #112-P6l：语法着色配色三档——truecolor 全真彩、Ansi16 走 16 色码、
+    /// Ansi256 走 256 档；且 code 前景与 code_bg 不同（真色块而非同色）。
+    #[test]
+    fn syntax_colors_three_tiers() {
+        install(built_in("dark"));
+        set_mode(ColorMode::TrueColor);
+        let sc = syntax_colors();
+        assert!(sc.active());
+        assert!(sc.code.starts_with("38;2;"));
+        assert!(sc.code_bg.starts_with("48;2;"));
+        assert_ne!(sc.code, sc.code_bg, "行内码前景/背景应不同（色块）");
+        assert_eq!(sc.heading, sc.code, "标题与码同取 accent");
+        set_mode(ColorMode::Ansi256);
+        let sc2 = syntax_colors();
+        assert!(sc2.code.starts_with("38;5;"), "256 档：{}", sc2.code);
+        set_mode(ColorMode::Ansi16);
+        let sc3 = syntax_colors();
+        assert!(sc3.active());
+        assert_eq!(sc3.code, "7", "16 色档行内码走反显");
+        assert_eq!(sc3.bullet, "32");
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
     }
@@ -1075,7 +1192,7 @@ mod tests {
         assert!(e2.contains("解析失败"), "{e2}");
     }
 
-    /// fg 空值与 16 色档的 role_sgr 出口：None+faint ⇒ "2"；Ansi16 走遗留表全五角色。
+    /// fg 空值与 16 色档的 role_sgr 出口：None+斜体 ⇒ "3"；Ansi16 走遗留表全五角色。
     #[test]
     fn role_sgr_none_and_legacy_paths() {
         use crate::tui_style::Role;
@@ -1084,7 +1201,7 @@ mod tests {
         t.tool_err = None;
         install(t);
         set_mode(ColorMode::TrueColor);
-        assert_eq!(role_sgr(Role::Thinking), "2");
+        assert_eq!(role_sgr(Role::Thinking), "3");
         assert_eq!(role_sgr(Role::ToolErr), "");
         set_mode(ColorMode::Ansi16);
         assert_eq!(role_sgr(Role::Assistant), "1;32");
