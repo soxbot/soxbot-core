@@ -140,3 +140,4 @@
 | 2026-09-29 | #112-P6h 输入行 OSC 污染根治：事件层吞除状态机（Alt+] 起始/ST·BEL·预算耗尽终止）+ drain_osc 真非阻塞（ioctl_fionbio）| gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6i 回答内容不显示根治：活动区改「内容跟随」模型（commit 推进 content_row，块落活动区之上不再被下帧 draw 清掉）| gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6jkl 富色彩区块化：用户满宽色条（蓝底白字）/ thinking 斜体 / 输出语法着色（accent 标题·绿列表符·真彩色码）| gate:unit,coverage,ci-check✓ |
+| 2026-10-04 | #2-T6（`8f2498d`）：harness 基建可复现性——`build.sh`（swiftc -O 三件→bin/）+ `tcc_probe.swift` 源码入库（此前仅在 /tmp，已丢失）+ `collect_all.sh` 探针路径 `/tmp/tcc_probe`→`$ROOT/bin/tcc_probe` + 缺件 fail-loud + README 构建步骤——T6 采集不再依赖外部易失物·**待 Ghostty 授「辅助功能」后采数** | gate:locale-robust,ci-check✓ |
