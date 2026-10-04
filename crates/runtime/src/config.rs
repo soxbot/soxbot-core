@@ -209,6 +209,27 @@ impl Config {
                     )));
                 }
             }
+            // #119：检索 provider fail-closed 校验（未知 provider / searxng 缺 baseUrl /
+            // 明文凭据一律拒启）。
+            let sp = &self.net.search.provider;
+            if !soxbot_core::tools::net_tools::SEARCH_PROVIDERS.contains(&sp.as_str()) {
+                return Err(RuntimeError::config(format!(
+                    "net.search.provider「{sp}」未知——可用：{}",
+                    soxbot_core::tools::net_tools::SEARCH_PROVIDERS.join(" ")
+                )));
+            }
+            if sp == "searxng" && self.net.search.base_url.is_none() {
+                return Err(RuntimeError::config(
+                    "net.search.provider=searxng 必须配 net.search.baseUrl（实例地址）",
+                ));
+            }
+            if let Some(r) = &self.net.search.api_key_ref
+                && !(r.starts_with('$') || r.starts_with("keychain://"))
+            {
+                return Err(RuntimeError::config(format!(
+                    "net.search.apiKeyRef「{r}」非法（仅允许 $ENV_VAR 或 keychain://…；R13 禁明文）"
+                )));
+            }
         }
         Ok(())
     }
@@ -229,7 +250,7 @@ impl Config {
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
-            "net": {"type":"object","properties": props(&[("enabled","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer")])}
+            "net": {"type":"object","properties": props(&[("enabled","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])}
         })
         .as_object()
         .cloned()
@@ -289,7 +310,12 @@ impl Config {
                     "denyDomains": {"type": "array", "items": {"type": "string"}, "default": [], "description": "域名策略第二层（后缀匹配，先于审批）"},
                     "timeoutSecs": {"type": "integer", "minimum": 1, "default": 30},
                     "maxBodyBytes": {"type": "integer", "default": 2000000},
-                    "maxRetries": {"type": "integer", "maximum": 2, "default": 2, "description": "传输层重试上限（AC-7/F9）"}}}
+                    "maxRetries": {"type": "integer", "maximum": 2, "default": 2, "description": "传输层重试上限（AC-7/F9）"},
+                    "search": {"type": "object", "description": "#119：检索 provider（缺省 ddg）", "properties": {
+                        "provider": {"enum": ["ddg", "searxng"], "default": "ddg", "description": "检索来源（ddg=HTML 抓取零 key；searxng=实例 JSON API）"},
+                        "baseUrl": {"type": "string", "description": "searxng 实例地址（如 https://searx.example）"},
+                        "apiKeyRef": {"type": "string", "description": "凭据引用（仅 $ENV_VAR 或 keychain://…；R13 禁明文）"},
+                        "topN": {"type": "integer", "default": 5, "description": "单次返回条数（上限 10）"}}}}}
             }
         })
     }
@@ -506,6 +532,51 @@ mod tests {
         );
         let e3 = Config::from_json_validated(&bad_domain).expect_err("非法域名必须拒");
         assert!(e3.to_string().contains("net.denyDomains"), "{e3}");
+    }
+
+    /// #119 TC-AC7-1：`net.search` fail-closed 校验（未知 provider / searxng 缺 baseUrl /
+    /// 明文凭据）+ 向后兼容（缺 search 段 ⇒ 默认 ddg）。
+    #[test]
+    fn t119_ac7_search_section_validation() {
+        let unknown = GOLDEN.replace(
+            "\"logging\"",
+            "\"net\": { \"enabled\": true, \"search\": { \"provider\": \"nope\" } },\"logging\"",
+        );
+        let e = Config::from_json_validated(&unknown).expect_err("未知 provider 必拒");
+        assert!(e.to_string().contains("net.search.provider"), "{e}");
+        assert!(e.to_string().contains("searxng"), "应列可用：{e}");
+
+        let no_base = GOLDEN.replace(
+            "\"logging\"",
+            "\"net\": { \"enabled\": true, \"search\": { \"provider\": \"searxng\" } },\"logging\"",
+        );
+        let e2 = Config::from_json_validated(&no_base).expect_err("searxng 缺 baseUrl 必拒");
+        assert!(e2.to_string().contains("baseUrl"), "{e2}");
+
+        let plaintext_key = GOLDEN.replace(
+            "\"logging\"",
+            "\"net\": { \"enabled\": true, \"search\": { \"apiKeyRef\": \"sk-明文\" } },\"logging\"",
+        );
+        let e3 = Config::from_json_validated(&plaintext_key).expect_err("明文凭据必拒");
+        assert!(e3.to_string().contains("apiKeyRef"), "{e3}");
+
+        // 合法：searxng + baseUrl；env 引用凭据可接受。
+        let ok = GOLDEN.replace(
+            "\"logging\"",
+            "\"net\": { \"enabled\": true, \"search\": { \"provider\": \"searxng\", \"baseUrl\": \"https://searx.example\", \"apiKeyRef\": \"$SEARX_KEY\" } },\"logging\"",
+        );
+        let (c, _) = Config::from_json_with_warnings(&ok).expect("合法应过");
+        assert_eq!(c.net.search.provider, "searxng");
+
+        // 向后兼容：缺 search 段 ⇒ 默认 ddg（探测兼 schema 已知键）。
+        let (c0, none) = Config::from_json_with_warnings(GOLDEN).expect("黄金配置");
+        assert_eq!(c0.net.search.provider, "ddg");
+        assert!(none.is_empty(), "search 已是已知键，不得告警：{none:?}");
+        let schema = Config::json_schema();
+        assert!(
+            schema["properties"]["net"]["properties"]["search"].is_object(),
+            "schema 应含 net.search"
+        );
     }
 
     /// TC-C3-2（#101 F6）：未知键容忍 + 告警浮出；无未知键 ⇒ 零告警。

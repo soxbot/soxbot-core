@@ -366,7 +366,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "web",
         group: "net",
-        description: "网络检索：返回前 5 条（标题+链接）；走审批与域名策略（同 fetch）",
+        description: "网络检索：返回结构化结果（标题+链接+摘要；provider 由 config net.search 决定，缺省 ddg）；走审批与域名策略（同 fetch）",
         schema: schema_web,
         exec: exec_web,
     },

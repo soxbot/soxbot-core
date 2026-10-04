@@ -26,6 +26,45 @@ pub struct NetConfig {
     pub max_body_bytes: usize,
     /// 传输层错误重试次数（AC-7/F9：≤2 次；GET 幂等；策略/审批/状态/超限不重试）。
     pub max_retries: u32,
+    /// 检索 provider 配置（#119）。
+    pub search: SearchConfig,
+}
+
+/// 检索 provider 配置（#119）：`config.net.search` 段。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SearchConfig {
+    /// provider id（[`SEARCH_PROVIDERS`]；缺省 `ddg`）。
+    pub provider: String,
+    /// 实例地址（`searxng` 必填；例 `https://searx.example`）。
+    pub base_url: Option<String>,
+    /// 凭据引用（仅 `$ENV_VAR` 或 `keychain://…`；R13 禁明文）。
+    pub api_key_ref: Option<String>,
+    /// 单次返回条数（缺省 5；上限 [`MAX_TOP_N`]）。
+    pub top_n: Option<usize>,
+}
+
+impl SearchConfig {
+    /// const 构造（静态 [`NET_OFF`] 用；运行时缺省见 [`SearchConfig::default`]）。
+    const fn none() -> Self {
+        Self {
+            provider: String::new(),
+            base_url: None,
+            api_key_ref: None,
+            top_n: None,
+        }
+    }
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            provider: "ddg".to_string(),
+            base_url: None,
+            api_key_ref: None,
+            top_n: None,
+        }
+    }
 }
 
 impl Default for NetConfig {
@@ -36,6 +75,7 @@ impl Default for NetConfig {
             timeout_secs: 30,
             max_body_bytes: 2_000_000,
             max_retries: 2,
+            search: SearchConfig::default(),
         }
     }
 }
@@ -47,6 +87,8 @@ pub static NET_OFF: NetConfig = NetConfig {
     timeout_secs: 30,
     max_body_bytes: 2_000_000,
     max_retries: 2,
+    // 禁用态：provider 留空（web() 先查 enabled，不会走到 provider 解析）。
+    search: SearchConfig::none(),
 };
 
 /// net 工具名判定（AgentLoop prompt 过滤「禁用不注册」用）。
@@ -130,16 +172,37 @@ pub fn fetch(
     if url.is_empty() {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, "url 不能为空"));
     }
-    let host = host_of(&url)?;
+    let text = http_get(cfg, gate, &url)?;
+    // 输出截断（防上下文爆炸；保留头部）。
+    const MAX_OUT: usize = 20_000;
+    if text.len() > MAX_OUT {
+        let cut = text
+            .char_indices()
+            .nth(MAX_OUT / 4)
+            .map(|(i, _)| i)
+            .unwrap_or(MAX_OUT);
+        return Ok(format!(
+            "{}\n…[截断：全文 {} 字符，仅展示前段]",
+            &text[..cut],
+            text.chars().count()
+        ));
+    }
+    Ok(text)
+}
+
+/// 统一 GET（域名策略 → 外发审批 → 传输层重试 → 状态校验 → 限长读取）。
+/// `fetch` 与各检索 provider **共用同一防线**（#119；审批/策略一条路径）。
+fn http_get(cfg: &NetConfig, gate: &dyn ApprovalGate, url: &str) -> Result<String, ToolError> {
+    let host = host_of(url)?;
     // 第二层：域名策略（先于审批，省一次交互）。
     if cfg.denies(&host) {
         return Err(ToolError::new(
             ToolErrorCode::DomainDenied,
-            format!("域名被策略拒绝：{host}（deny_domains）"),
+            format!("域名被策略拒绝：{host}（denyDomains）"),
         ));
     }
     // 第一层：外发审批（C-2 fail-closed）。
-    if let Decision::Deny { reason } = gate.approve_net(&host, &url) {
+    if let Decision::Deny { reason } = gate.approve_net(&host, url) {
         return Err(ToolError::new(
             ToolErrorCode::NetDenied,
             format!("网络外发被审批拒绝：{reason}"),
@@ -157,7 +220,7 @@ pub fn fetch(
     let mut resp = None;
     let mut last_err = String::new();
     for _attempt in 0..=cfg.max_retries {
-        match agent.get(&url).call() {
+        match agent.get(url).call() {
             Ok(r) => {
                 resp = Some(r);
                 break;
@@ -171,7 +234,7 @@ pub fn fetch(
             return Err(ToolError::new(
                 ToolErrorCode::NetFailed,
                 format!(
-                    "fetch 失败（重试 {} 次后降级，AC-7）：{last_err}",
+                    "请求失败（重试 {} 次后降级，AC-7）：{last_err}",
                     cfg.max_retries
                 ),
             ));
@@ -180,7 +243,7 @@ pub fn fetch(
     if !(200..300).contains(&resp.status().as_u16()) {
         return Err(ToolError::new(
             ToolErrorCode::NetFailed,
-            format!("fetch HTTP 状态异常：{}（{url}）", resp.status()),
+            format!("HTTP 状态异常：{}（{url}）", resp.status()),
         ));
     }
     // 限长读取：max+1 探测越界（AC-7 上限语义）；status 已检，此后消费 body。
@@ -195,32 +258,148 @@ pub fn fetch(
         return Err(ToolError::new(
             ToolErrorCode::NetFailed,
             format!(
-                "响应体超上限：{} > {} 字节（max_body_bytes）",
+                "响应体超上限：{} > {} 字节（maxBodyBytes）",
                 buf.len(),
                 cfg.max_body_bytes
             ),
         ));
     }
-    let text = String::from_utf8_lossy(&buf);
-    // 输出截断（防上下文爆炸；保留头部）。
-    const MAX_OUT: usize = 20_000;
-    if text.len() > MAX_OUT {
-        let cut = text
-            .char_indices()
-            .nth(MAX_OUT / 4)
-            .map(|(i, _)| i)
-            .unwrap_or(MAX_OUT);
-        return Ok(format!(
-            "{}\n…[截断：全文 {} 字符，仅展示前段]",
-            &text[..cut],
-            text.chars().count()
-        ));
-    }
-    Ok(text.into_owned())
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// web：检索（DuckDuckGo HTML Lite，零 API key；审批+策略同 fetch）。
-/// AC-7 降级：无结果/解析异常 ⇒ 明确错误，不编造。
+// ───────────────────── 检索 provider 抽象（#119）─────────────────────
+
+/// 单条检索结果（结构化；provider 无关）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub title: String,
+    pub url: String,
+    /// 摘要（provider 未提供时为空串）。
+    pub snippet: String,
+}
+
+/// 检索 provider（#119）：新增来源只加一个实现 + [`provider_for`] 一行。
+pub trait SearchProvider {
+    /// provider id（配置值；错误文案用）。
+    fn id(&self) -> &'static str;
+    /// 执行检索（审批/域名策略经 [`http_get`] 统一生效）。
+    ///
+    /// # Errors
+    /// 网络/解析/配置错误 ⇒ 明确 `ToolError`（**不编造**结果）。
+    fn search(
+        &self,
+        cfg: &NetConfig,
+        gate: &dyn ApprovalGate,
+        query: &str,
+        top_n: usize,
+    ) -> Result<Vec<SearchHit>, ToolError>;
+}
+
+/// provider 注册表（未知 id ⇒ fail-closed 并列出可用）。
+///
+/// # Errors
+/// `id` 无对应实现。
+pub fn provider_for(id: &str) -> Result<Box<dyn SearchProvider>, ToolError> {
+    match id {
+        "ddg" => Ok(Box::new(DuckDuckGoHtml)),
+        "searxng" => Ok(Box::new(SearxngJson)),
+        other => Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            format!("未知检索 provider：{other}（可用：ddg searxng）"),
+        )),
+    }
+}
+
+/// 可用 provider id 清单（配置校验与文档共用）。
+pub const SEARCH_PROVIDERS: [&str; 2] = ["ddg", "searxng"];
+
+/// DuckDuckGo HTML Lite（默认；零 API key；抓取型——选择器漂移即 0 条 ⇒ 明确报错）。
+pub struct DuckDuckGoHtml;
+
+impl SearchProvider for DuckDuckGoHtml {
+    fn id(&self) -> &'static str {
+        "ddg"
+    }
+    fn search(
+        &self,
+        cfg: &NetConfig,
+        gate: &dyn ApprovalGate,
+        query: &str,
+        top_n: usize,
+    ) -> Result<Vec<SearchHit>, ToolError> {
+        let url = format!(
+            "https://html.duckduckgo.com/html/?q={}",
+            pct_encode(query.as_bytes())
+        );
+        let page = http_get(cfg, gate, &url)?;
+        Ok(parse_ddg_results(&page, top_n))
+    }
+}
+
+/// SearXNG 实例（JSON API；需 `net.search.baseUrl`，如 `https://searx.example`）。
+pub struct SearxngJson;
+
+impl SearchProvider for SearxngJson {
+    fn id(&self) -> &'static str {
+        "searxng"
+    }
+    fn search(
+        &self,
+        cfg: &NetConfig,
+        gate: &dyn ApprovalGate,
+        query: &str,
+        top_n: usize,
+    ) -> Result<Vec<SearchHit>, ToolError> {
+        let base = cfg.search.base_url.as_deref().ok_or_else(|| {
+            ToolError::new(
+                ToolErrorCode::InvalidParams,
+                "provider=searxng 需要 net.search.baseUrl（实例地址，如 https://searx.example）",
+            )
+        })?;
+        let url = format!(
+            "{}/search?q={}&format=json",
+            base.trim_end_matches('/'),
+            pct_encode(query.as_bytes())
+        );
+        let body = http_get(cfg, gate, &url)?;
+        let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+            ToolError::new(
+                ToolErrorCode::NetFailed,
+                format!("searxng 响应非 JSON（{e}）——实例可能未开启 format=json"),
+            )
+        })?;
+        let rows = v
+            .get("results")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for r in rows {
+            let title = r.get("title").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let url = r.get("url").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if title.is_empty() || url.is_empty() {
+                continue;
+            }
+            out.push(SearchHit {
+                title: title.to_string(),
+                url: url.to_string(),
+                snippet: r
+                    .get("content")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            });
+            if out.len() >= top_n {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// web：检索（provider 抽象；审批+域名策略同 `fetch`）。
+/// AC-7 降级：无结果/解析异常/provider 失败 ⇒ 明确错误，不编造。
 pub fn web(cfg: &NetConfig, gate: &dyn ApprovalGate, p: WebParams) -> Result<String, ToolError> {
     if !cfg.enabled {
         return Err(ToolError::new(
@@ -235,28 +414,34 @@ pub fn web(cfg: &NetConfig, gate: &dyn ApprovalGate, p: WebParams) -> Result<Str
             "query 不能为空",
         ));
     }
-    let url = format!(
-        "https://html.duckduckgo.com/html/?q={}",
-        pct_encode(q.as_bytes())
-    );
-    let page = fetch(cfg, gate, FetchParams { url })?;
-    let rows = parse_ddg_results(&page);
-    if rows.is_empty() {
+    let top_n = cfg.search.top_n.unwrap_or(5).min(MAX_TOP_N);
+    let provider = provider_for(&cfg.search.provider)?;
+    let hits = provider.search(cfg, gate, q, top_n)?;
+    if hits.is_empty() {
         return Err(ToolError::new(
             ToolErrorCode::NetFailed,
-            "web 检索无结果（解析 0 条——降级语义，AC-7）",
+            format!(
+                "web 检索无结果（provider={} 解析 0 条——降级语义，AC-7）",
+                provider.id()
+            ),
         ));
     }
     let mut out = String::new();
-    for (i, (title, link)) in rows.iter().enumerate() {
-        out.push_str(&format!("{}. {title}\n   {link}\n", i + 1));
+    for (i, h) in hits.iter().enumerate() {
+        out.push_str(&format!("{}. {}\n   {}\n", i + 1, h.title, h.url));
+        if !h.snippet.is_empty() {
+            out.push_str(&format!("   {}\n", h.snippet));
+        }
     }
     Ok(out)
 }
 
-/// DDG html lite 结果抽取（**纯函数**：锚点 `class="result__a"` 段 → (标题, 还原后链接)，
-/// 最多 5 条——解析与传输解耦，独立可测）。
-fn parse_ddg_results(page: &str) -> Vec<(String, String)> {
+/// 单次检索返回条数上限（防刷屏）。
+const MAX_TOP_N: usize = 10;
+
+/// DDG html lite 结果抽取（**纯函数**：锚点 `class="result__a"` 段 → 结构化结果，
+/// 最多 `top_n` 条——解析与传输解耦，独立可测；摘要取同段 `result__snippet`）。
+fn parse_ddg_results(page: &str, top_n: usize) -> Vec<SearchHit> {
     let mut rows = Vec::new();
     for seg in page.split(r#"class="result__a""#).skip(1) {
         let Some(href_i) = seg.find("href=\"") else {
@@ -278,12 +463,32 @@ fn parse_ddg_results(page: &str) -> Vec<(String, String)> {
         if title.is_empty() || href.is_empty() {
             continue;
         }
-        rows.push((title, resolve_ddg_href(href)));
-        if rows.len() >= 5 {
+        rows.push(SearchHit {
+            title,
+            url: resolve_ddg_href(href),
+            snippet: parse_ddg_snippet(seg),
+        });
+        if rows.len() >= top_n {
             break;
         }
     }
     rows
+}
+
+/// 同结果块内的摘要（`class="result__snippet"` 后的首个文本段；缺失 ⇒ 空串）。
+fn parse_ddg_snippet(seg: &str) -> String {
+    let Some(i) = seg.find(r#"class="result__snippet""#) else {
+        return String::new();
+    };
+    let rest = &seg[i..];
+    let Some(gt) = rest.find('>') else {
+        return String::new();
+    };
+    let after = &rest[gt + 1..];
+    let Some(end) = after.find('<') else {
+        return String::new();
+    };
+    decode_entities(after[..end].trim())
 }
 
 /// DDG 跳转链还原：`//duckduckgo.com/l/?uddg=<enc>` → 真实 URL；其余原样。
@@ -482,6 +687,151 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering as AO};
 
+    // ── #119：检索 provider 抽象 ──
+
+    fn searxng_cfg(addr: SocketAddr) -> NetConfig {
+        NetConfig {
+            enabled: true,
+            search: SearchConfig {
+                provider: "searxng".into(),
+                base_url: Some(format!("http://{addr}")),
+                ..Default::default()
+            },
+            ..NetConfig::default()
+        }
+    }
+
+    fn reply_json(st: &mut TcpStream, status: &str, body: &str) {
+        read_request(st);
+        let _ = write!(
+            st,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    /// #119 TC-AC1-1：缺省 provider = ddg；DDG 解析出结构化结果（含摘要）。
+    #[test]
+    fn t119_ac1_default_provider_and_ddg_parse() {
+        assert_eq!(NetConfig::default().search.provider, "ddg");
+        assert_eq!(provider_for("ddg").expect("ddg 应有").id(), "ddg");
+        let html = r#"<a class="result__a" href="https://a.io/x">甲</a>
+<div class="result__snippet">摘要文本&#x27;引&amp;号</div>"#;
+        let rows = parse_ddg_results(html, 5);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "甲");
+        assert_eq!(rows[0].url, "https://a.io/x");
+        assert_eq!(rows[0].snippet, "摘要文本'引&号", "实体解码");
+    }
+
+    /// #119 TC-AC3-1：未知 provider ⇒ InvalidParams（列出可用）。
+    #[test]
+    fn t119_ac3_unknown_provider_rejected() {
+        let e = match provider_for("nope") {
+            Err(e) => e,
+            Ok(_) => panic!("未知 provider 必拒"),
+        };
+        assert_eq!(e.code, ToolErrorCode::InvalidParams);
+        assert!(
+            e.message.contains("ddg") && e.message.contains("searxng"),
+            "{e}"
+        );
+    }
+
+    /// #119 TC-AC2-1：searxng 走实例 JSON API，结构化输出（title/url/snippet）。
+    #[test]
+    fn t119_ac2_searxng_json_structured() {
+        let (addr, _hits) = spawn_http(|_n, st| {
+            reply_json(
+                st,
+                "200 OK",
+                r#"{"results":[{"title":"甲","url":"https://a.io","content":"摘要甲"},{"title":"乙","url":"https://b.io","content":""}]}"#,
+            );
+        });
+        let out = web(
+            &searxng_cfg(addr),
+            &AllowAllGate,
+            WebParams { query: "甲".into() },
+        )
+        .expect("应成");
+        assert!(out.contains("1. 甲"), "{out}");
+        assert!(out.contains("https://a.io"), "{out}");
+        assert!(out.contains("摘要甲"), "{out}");
+        assert!(out.contains("2. 乙"), "{out}");
+    }
+
+    /// #119 TC-AC5-1：0 结果 ⇒ 明确错误（非空成功）。
+    #[test]
+    fn t119_ac5_zero_results_is_error() {
+        let (addr, _hits) = spawn_http(|_n, st| reply_json(st, "200 OK", r#"{"results":[]}"#));
+        let e = web(
+            &searxng_cfg(addr),
+            &AllowAllGate,
+            WebParams { query: "x".into() },
+        )
+        .expect_err("0 结果必报");
+        assert_eq!(e.code, ToolErrorCode::NetFailed);
+        assert!(e.message.contains("无结果"), "{e}");
+    }
+
+    /// #119 TC-AC6-1：响应非 JSON ⇒ 明确错误（不静默空）。
+    #[test]
+    fn t119_ac6_non_json_is_error() {
+        let (addr, _hits) = spawn_http(|_n, st| reply_json(st, "200 OK", "<html>nope</html>"));
+        let e = web(
+            &searxng_cfg(addr),
+            &AllowAllGate,
+            WebParams { query: "x".into() },
+        )
+        .expect_err("非 JSON 必报");
+        assert!(e.message.contains("非 JSON"), "{e}");
+    }
+
+    /// #119 TC-AC4-1：provider 5xx ⇒ NetFailed（不编造）。
+    #[test]
+    fn t119_ac4_provider_5xx_errors() {
+        let (addr, _hits) = spawn_http(|_n, st| reply_json(st, "503 Service Unavailable", ""));
+        let e = web(
+            &searxng_cfg(addr),
+            &AllowAllGate,
+            WebParams { query: "x".into() },
+        )
+        .expect_err("5xx 必报");
+        assert_eq!(e.code, ToolErrorCode::NetFailed);
+    }
+
+    /// #119 TC-AC6-2：DDG 选择器漂移 ⇒ 解析 0 条（由 `web` 昇为明确错误）。
+    #[test]
+    fn t119_ac6_ddg_drift_parses_zero() {
+        let drifted = "<html><body><div class='totally-different'>x</div></body></html>";
+        assert!(parse_ddg_results(drifted, 5).is_empty());
+    }
+
+    /// #119：searxng 缺 baseUrl ⇒ InvalidParams（fail-closed）。
+    #[test]
+    fn t119_searxng_requires_base_url() {
+        let cfg = NetConfig {
+            enabled: true,
+            search: SearchConfig {
+                provider: "searxng".into(),
+                ..Default::default()
+            },
+            ..NetConfig::default()
+        };
+        let e = web(&cfg, &AllowAllGate, WebParams { query: "x".into() })
+            .expect_err("缺 baseUrl 必拒");
+        assert_eq!(e.code, ToolErrorCode::InvalidParams);
+        assert!(e.message.contains("baseUrl"), "{e}");
+    }
+
+    /// #119：topN 上限钐制（解析层）。
+    #[test]
+    fn t119_top_n_clamped() {
+        let many = r#"class="result__a""#.to_string()
+            + &"<a class=\"result__a\" href=\"https://x.io/\">t</a>".repeat(20);
+        assert_eq!(parse_ddg_results(&many, MAX_TOP_N).len(), MAX_TOP_N);
+    }
+
     /// 测试用迷你 HTTP 服务器：**每连接独立线程**执行 behavior（阻塞型 behavior
     /// 不得拖住 accept 环——TC-C7-1 超时重试依赖并发 accept）。
     fn spawn_http(
@@ -564,6 +914,7 @@ mod tests {
             timeout_secs: 5,
             max_body_bytes: 1024,
             max_retries: 1,
+            search: SearchConfig::default(),
         };
         assert!(cfg.denies("evil.com"), "精确命中");
         assert!(cfg.denies("sub.evil.com"), "子域命中");
@@ -597,7 +948,7 @@ mod tests {
         let malformed = format!(
             "prefix{m} seg-no-href {m} href=\"unterm-eof{m} href=\"a\" tail-no-gt-eof{m} href=\"a\">title-till-eof"
         );
-        let rows = parse_ddg_results(&malformed);
+        let rows = parse_ddg_results(&malformed, 5);
         assert!(rows.is_empty(), "畸形段全丢弃：{rows:?}");
         // 段语义注记：尾段无终结符会被后继锚点"补全"（算法链吸语义）——
         // 隔离判定须以"整页"为单位（此处 4 continue 臂已达测点）。
@@ -611,14 +962,16 @@ mod tests {
 <a class="result__a" href="https://direct.io/">直链</a>
 <a class="result__a" href="">空链丢弃</a>
 "#;
-        let rows = parse_ddg_results(html);
+        let rows = parse_ddg_results(html, 5);
         assert_eq!(rows.len(), 2, "噪声段与空链丢弃");
-        assert_eq!(rows[0], ("A & B".into(), "https://a.io/x".into()));
-        assert_eq!(rows[1], ("直链".into(), "https://direct.io/".into()));
+        assert_eq!(rows[0].title, "A & B");
+        assert_eq!(rows[0].url, "https://a.io/x");
+        assert_eq!(rows[1].title, "直链");
+        assert_eq!(rows[1].url, "https://direct.io/");
         // 截断：>5 条只取 5。
         let many = r#"class="result__a""#.to_string()
             + &"<a class=\"result__a\" href=\"https://x.io/\">t</a>".repeat(7);
-        assert_eq!(parse_ddg_results(&many).len(), 5);
+        assert_eq!(parse_ddg_results(&many, 5).len(), 5);
     }
 
     #[test]
