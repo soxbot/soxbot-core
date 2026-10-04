@@ -20,7 +20,8 @@ while [ $# -gt 0 ]; do
 done
 echo "== 环境门禁 =="
 if [ "$injection" = "cgevent" ]; then
-  /tmp/tcc_probe 2>/dev/null | grep -q PROBE_PASS || { echo "✘ TCC 无障碍未授权（CGEventPost 静默丢弃）——系统设置→隐私与安全性→辅助功能 授予终端后重试" >&2; exit 2; }
+  [ -x "$ROOT/bin/tcc_probe" ] || { echo "✘ 缺 bin/tcc_probe——先跑 bash $ROOT/build.sh" >&2; exit 2; }
+  "$ROOT/bin/tcc_probe" 2>/dev/null | grep -q PROBE_PASS || { echo "✘ TCC 无障碍未授权（CGEventPost 静默丢弃）——系统设置→隐私与安全性→辅助功能 授予终端（本会话宿主=Ghostty）后重试" >&2; exit 2; }
 fi
 pmset -g ps | grep -q "AC Power" || { echo "✘ 未接电（受控环境要求）" >&2; exit 2; }
 echo "✓ 环境门禁通过（injection=$injection）"

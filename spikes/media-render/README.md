@@ -18,6 +18,9 @@
 ## 用法
 
 ```bash
+# 构建辅助二进制（cg_injector / tcc_probe / occlusion_check；产物入 bin/，不入库）
+bash harness/build.sh
+
 # 采集（一条路径 × 一个场景；warmup 丢弃 + N 判定样本；快照逐样本落盘）
 harness/measure.sh --bin "<player 命令模板>" --scenario fixtures/scenarios.json \
   --scenario-name S1 --label avfoundation --results harness/results --samples 20 --warmup 2
