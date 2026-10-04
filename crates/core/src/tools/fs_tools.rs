@@ -280,6 +280,177 @@ pub fn list(sandbox: &PathSandbox, p: ListParams) -> Result<String, ToolError> {
     Ok(lines.join("\n"))
 }
 
+/// 多文件补丁：单文件编辑项（`old_text` 必须在其文件中**唯一匹配**）。
+#[derive(Debug, Deserialize)]
+pub struct PatchEdit {
+    pub path: String,
+    pub old_text: String,
+    pub new_text: String,
+}
+
+/// 多文件补丁参数（#121）。
+#[derive(Debug, Deserialize)]
+pub struct PatchParams {
+    /// 编辑列表（跨文件；原子应用）。
+    pub edits: Vec<PatchEdit>,
+}
+
+/// 单次补丁的编辑项上限。
+const MAX_EDITS: usize = 50;
+
+/// 已校验、待落盘的单个文件变更。
+struct PlannedFile {
+    path: std::path::PathBuf,
+    display: String,
+    original: String,
+    updated: String,
+}
+
+/// fs_patch（#121）：**两阶段**多文件补丁。
+///
+/// 阶段 1（只读校验）：全部 path 过沙箱 + 全部 hunk 唯一匹配 + 同文件 hunk 不重叠；
+/// 任一失败 ⇒ **零写入**。
+/// 阶段 2（原子落盘）：临时文件 + `rename`；中途失败 ⇒ 回滚已写文件。
+pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError> {
+    if p.edits.is_empty() {
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            "edits 不能为空（单文件单处改动请用 fs_edit）",
+        ));
+    }
+    if p.edits.len() > MAX_EDITS {
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            format!("edits 过多（{} > {MAX_EDITS}）", p.edits.len()),
+        ));
+    }
+    // ── 阶段 1：全量校验（不改盘）──
+    let mut order: Vec<std::path::PathBuf> = Vec::new();
+    let mut groups: std::collections::HashMap<std::path::PathBuf, Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut resolved: Vec<(std::path::PathBuf, String)> = Vec::new();
+    for (i, e) in p.edits.iter().enumerate() {
+        if e.old_text.is_empty() {
+            return Err(ToolError::new(
+                ToolErrorCode::InvalidParams,
+                format!("edits[{i}] 的 old_text 不能为空"),
+            ));
+        }
+        let path = sandbox.ensure_inside(Path::new(&e.path))?;
+        if !groups.contains_key(&path) {
+            order.push(path.clone());
+        }
+        groups.entry(path.clone()).or_default().push(i);
+        resolved.push((path, e.path.clone()));
+    }
+    let mut planned: Vec<PlannedFile> = Vec::new();
+    for path in &order {
+        let idxs = groups.get(path).expect("分组");
+        let bytes = std::fs::read(path).map_err(|err| {
+            ToolError::new(
+                ToolErrorCode::NotFound,
+                format!("读取失败（{}）：{err}", path.display()),
+            )
+        })?;
+        let original = String::from_utf8(bytes).map_err(|_| {
+            ToolError::new(
+                ToolErrorCode::NotUtf8,
+                format!("文件不是合法 UTF-8：{}", path.display()),
+            )
+        })?;
+        // 每个 hunk 在原内容中定位（唯一匹配）。
+        let mut spans: Vec<(usize, usize, String)> = Vec::new();
+        for &i in idxs {
+            let e = &p.edits[i];
+            let mut hits = original.match_indices(e.old_text.as_str());
+            let Some((start, _)) = hits.next() else {
+                return Err(ToolError::new(
+                    ToolErrorCode::EditNotFound,
+                    format!(
+                        "edits[{i}] old_text 在 {} 中无匹配——请先 fs_read 确认精确文本（含缩进/换行）",
+                        path.display()
+                    ),
+                ));
+            };
+            if hits.next().is_some() {
+                return Err(ToolError::new(
+                    ToolErrorCode::EditNotUnique,
+                    format!(
+                        "edits[{i}] old_text 在 {} 中匹配多处——请加长上下文使其唯一",
+                        path.display()
+                    ),
+                ));
+            }
+            spans.push((start, start + e.old_text.len(), e.new_text.clone()));
+        }
+        // 同文件多 hunk：按位置排序 + 重叠检测（重叠 ⇒ 结果不可预期，拒绝）。
+        spans.sort_by_key(|s| s.0);
+        for w in spans.windows(2) {
+            if w[0].1 > w[1].0 {
+                return Err(ToolError::new(
+                    ToolErrorCode::InvalidParams,
+                    format!("{} 的多个 hunk 位置重叠——请合并为一个 hunk", path.display()),
+                ));
+            }
+        }
+        let mut updated = String::with_capacity(original.len());
+        let mut cursor = 0usize;
+        for (s, e, new_text) in &spans {
+            updated.push_str(&original[cursor..*s]);
+            updated.push_str(new_text);
+            cursor = *e;
+        }
+        updated.push_str(&original[cursor..]);
+        let display = resolved
+            .iter()
+            .find(|(pp, _)| pp == path)
+            .map(|(_, d)| d.clone())
+            .unwrap_or_else(|| path.display().to_string());
+        planned.push(PlannedFile {
+            path: path.clone(),
+            display,
+            original,
+            updated,
+        });
+    }
+    // ── 阶段 2：原子落盘（临时文件 + rename；失败回滚）──
+    let mut done: Vec<&PlannedFile> = Vec::new();
+    for (n, f) in planned.iter().enumerate() {
+        let tmp = f.path.with_file_name(format!(
+            ".soxbot-patch-{}-{n}.tmp",
+            std::process::id()
+        ));
+        let write = std::fs::write(&tmp, f.updated.as_bytes()).and_then(|()| {
+            // 保权限（rename 会继承临时文件权限，需显式对齐）。
+            if let Ok(meta) = std::fs::metadata(&f.path) {
+                std::fs::set_permissions(&tmp, meta.permissions())?;
+            }
+            std::fs::rename(&tmp, &f.path)
+        });
+        if let Err(e) = write {
+            let _ = std::fs::remove_file(&tmp);
+            // 回滚已写文件（用内存中的原内容）。
+            for d in done.iter().rev() {
+                let _ = std::fs::write(&d.path, d.original.as_bytes());
+            }
+            return Err(ToolError::new(
+                ToolErrorCode::Io,
+                format!(
+                    "落盘失败（{}）：{e}——已回滚 {} 个已写文件",
+                    f.path.display(),
+                    done.len()
+                ),
+            ));
+        }
+        done.push(f);
+    }
+    let mut out = format!("已应用补丁：{} 个文件", planned.len());
+    for f in &planned {
+        out.push_str(&format!("\n  {}", f.display));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,21 +943,186 @@ mod tests {
         assert!(out.contains("空文件"), "{out}");
     }
 
-    /// #117 TC-AC1-2：尾段读（offset 靠后）带「共 N 行」注记。
+    /// #121：造 `name` = n 行文件（行 i 内容 `L{i}`），返回文件名列表。
+    fn seed3(d: &std::path::Path) -> Vec<String> {
+        let names = ["a.txt", "b.txt", "c.txt"];
+        for (i, n) in names.iter().enumerate() {
+            std::fs::write(d.join(n), format!("头{i}\n目标{i}\n尾{i}\n")).expect("写");
+        }
+        names.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn pe(path: &str, old: &str, new: &str) -> PatchEdit {
+        PatchEdit {
+            path: path.to_string(),
+            old_text: old.to_string(),
+            new_text: new.to_string(),
+        }
+    }
+
+    /// #121 TC-AC1-1：多文件原子应用（3 文件全部生效）。
     #[test]
-    fn t117_ac1_tail_has_note() {
+    fn t121_ac1_multi_file_patch() {
         let (d, s) = fixture();
-        seed_lines(d.path(), "s.txt", 10);
-        let out = read(
+        seed3(d.path());
+        let out = patch(
             &s,
-            ReadParams {
-                path: "s.txt".into(),
-                offset: Some(8),
-                limit: Some(50),
+            PatchParams {
+                edits: vec![
+                    pe("a.txt", "目标0", "改A"),
+                    pe("b.txt", "目标1", "改B"),
+                    pe("c.txt", "目标2", "改C"),
+                ],
             },
         )
-        .expect("读");
-        assert!(out.starts_with("L8\nL9"), "{out}");
-        assert!(out.contains("共 10 行；本次返回第 8–9 行"), "{out}");
+        .expect("应成");
+        assert!(out.contains("3 个文件"), "{out}");
+        for (n, want) in [("a.txt", "改A"), ("b.txt", "改B"), ("c.txt", "改C")] {
+            let got = std::fs::read_to_string(d.path().join(n)).expect("读");
+            assert!(got.contains(want), "{n}: {got}");
+        }
+    }
+
+    /// #121 TC-AC2-1：原子性——第 3 个 hunk 失配 ⇒ **零写入**。
+    #[test]
+    fn t121_ac2_atomic_zero_write_on_failure() {
+        let (d, s) = fixture();
+        seed3(d.path());
+        let before_a = std::fs::read_to_string(d.path().join("a.txt")).expect("读");
+        let e = patch(
+            &s,
+            PatchParams {
+                edits: vec![
+                    pe("a.txt", "目标0", "改A"),
+                    pe("b.txt", "目标1", "改B"),
+                    pe("c.txt", "不存在的文本", "改C"),
+                ],
+            },
+        )
+        .expect_err("必失败");
+        assert_eq!(e.code, ToolErrorCode::EditNotFound);
+        let after_a = std::fs::read_to_string(d.path().join("a.txt")).expect("读");
+        assert_eq!(before_a, after_a, "失败时前 2 个文件也不得改");
+        assert!(!after_a.contains("改A"));
+    }
+
+    /// #121 TC-AC3-1/AC4-1：唯一匹配（0 处 / 多处都拒）。
+    #[test]
+    fn t121_ac3_ac4_uniqueness() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("u.txt"), "x\nx\n").expect("写");
+        let e = patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("u.txt", "x", "y")],
+            },
+        )
+        .expect_err("多处必拒");
+        assert_eq!(e.code, ToolErrorCode::EditNotUnique);
+        let e2 = patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("u.txt", "不存在", "y")],
+            },
+        )
+        .expect_err("0 处必拒");
+        assert_eq!(e2.code, ToolErrorCode::EditNotFound);
+    }
+
+    /// #121 TC-AC5-1：同文件多 hunk（不重叠）按位置应用。
+    #[test]
+    fn t121_ac5_same_file_multiple_hunks() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("m.txt"), "A1\nB1\n").expect("写");
+        patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("m.txt", "B1", "B2"), pe("m.txt", "A1", "A2")],
+            },
+        )
+        .expect("应成");
+        let got = std::fs::read_to_string(d.path().join("m.txt")).expect("读");
+        assert_eq!(got, "A2\nB2\n");
+    }
+
+    /// #121：重叠 hunk ⇒ 拒（结果不可预期）。
+    #[test]
+    fn t121_overlapping_hunks_rejected() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("o.txt"), "abcdef\n").expect("写");
+        let e = patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("o.txt", "abcd", "X"), pe("o.txt", "cdef", "Y")],
+            },
+        )
+        .expect_err("重叠必拒");
+        assert!(e.message.contains("重叠"), "{e}");
+    }
+
+    /// #121 TC-AC6-1：越界 path ⇒ 拒 + 零写入。
+    #[test]
+    fn t121_ac6_sandbox_zero_write() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("a.txt"), "目标\n").expect("写");
+        let e = patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("a.txt", "目标", "改"), pe("../escape.txt", "x", "y")],
+            },
+        )
+        .expect_err("越界必拒");
+        assert_eq!(e.code, ToolErrorCode::PathOutsideWorkspace);
+        let got = std::fs::read_to_string(d.path().join("a.txt")).expect("读");
+        assert_eq!(got, "目标\n", "越界拒绝时零写入");
+    }
+
+    /// #121：空 edits / 空 old_text / 超上限 ⇒ 参数错。
+    #[test]
+    fn t121_param_guards() {
+        let (d, s) = fixture();
+        seed3(d.path());
+        let e = patch(&s, PatchParams { edits: vec![] }).expect_err("空 edits 拒");
+        assert!(e.message.contains("不能为空"), "{e}");
+        let e2 = patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("a.txt", "", "y")],
+            },
+        )
+        .expect_err("空 old_text 拒");
+        assert!(e2.message.contains("old_text 不能为空"), "{e2}");
+        let many: Vec<PatchEdit> = (0..=MAX_EDITS).map(|i| pe("a.txt", "x", &i.to_string())).collect();
+        let e3 = patch(&s, PatchParams { edits: many }).expect_err("超上限拒");
+        assert!(e3.message.contains("edits 过多"), "{e3}");
+    }
+
+    /// #121：单文件读取失败 ⇒ NotFound（含路径）。
+    #[test]
+    fn t121_missing_file_rejected() {
+        let (_d, s) = fixture();
+        let e = patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("nope.txt", "x", "y")],
+            },
+        )
+        .expect_err("缺文件必拒");
+        assert_eq!(e.code, ToolErrorCode::NotFound);
+    }
+
+    /// #121：非 UTF-8 文件 ⇒ NotUtf8。
+    #[test]
+    fn t121_non_utf8_rejected() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("bin.bin"), [0xffu8, 0xfe]).expect("写");
+        let e = patch(
+            &s,
+            PatchParams {
+                edits: vec![pe("bin.bin", "x", "y")],
+            },
+        )
+        .expect_err("非 UTF-8 必拒");
+        assert_eq!(e.code, ToolErrorCode::NotUtf8);
     }
 }

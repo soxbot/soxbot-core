@@ -169,6 +169,28 @@ fn schema_search_find() -> serde_json::Value {
     })
 }
 
+fn schema_fs_patch() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "edits": {
+                "type": "array",
+                "description": "多文件补丁（原子应用；单文件单处改用 fs_edit）",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "workspace 内文件路径"},
+                        "old_text": {"type": "string", "description": "待替换的精确文本（在各自文件中必须唯一匹配）"},
+                        "new_text": {"type": "string", "description": "替换后的文本"}
+                    },
+                    "required": ["path", "old_text", "new_text"]
+                }
+            }
+        },
+        "required": ["edits"]
+    })
+}
+
 fn schema_git() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
@@ -292,6 +314,17 @@ fn exec_search_glob(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<S
     )
 }
 
+fn exec_fs_patch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    fs_tools::patch(
+        ctx.sandbox,
+        parse_params::<fs_tools::PatchParams>(
+            "fs_patch",
+            r#"{"edits": [{"path": "…", "old_text": "…", "new_text": "…"}]}"#,
+            args,
+        )?,
+    )
+}
+
 fn exec_git(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
     git_tool::execute(
         ctx.sandbox,
@@ -351,6 +384,13 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "列出目录的单层条目（类型/大小/名称，按名称排序）",
         schema: schema_fs_list,
         exec: exec_fs_list,
+    },
+    ToolSpec {
+        name: "fs_patch",
+        group: "fs",
+        description: "多文件补丁：一次改多个文件（原子——任一 hunk 不唯一/失配则整体不落盘）；单文件单处改动请用 fs_edit",
+        schema: schema_fs_patch,
+        exec: exec_fs_patch,
     },
     ToolSpec {
         name: "fs_read",
@@ -864,6 +904,7 @@ mod tests {
                 "search_find" => serde_json::json!({"path": ".", "pattern": "*.rs"}),
                 "search_glob" => serde_json::json!({"path": ".", "pattern": "**/*.rs"}),
                 "git" => serde_json::json!({"subcommand": "status"}),
+                "fs_patch" => serde_json::json!({"edits": [{"path": "t.txt", "old_text": "x", "new_text": "y"}]}),
                 other => panic!("表新增了未覆盖的工具：{other}"),
             };
             if let Err(e) = execute(t.name, &args, &c) {

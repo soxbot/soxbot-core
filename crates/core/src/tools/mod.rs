@@ -4,7 +4,7 @@
 //!
 //! | 工具组 | 工具 | 沙箱/审批 |
 //! |---|---|---|
-//! | `fs` | read / write / edit / list | **workspace 白名单**；越界**拒绝并报结构化错误** |
+//! | `fs` | read / write / edit / list / **patch** | **workspace 白名单**；越界**拒绝并报结构化错误** |
 //! | `search` | grep / find / glob | 只读，受同一白名单 |
 //! | `git` | status / diff / log / show / blame / branch（**只读**） | 只读免审批；路径受白名单；写操作走 `bash` + 审批（#120） |
 //! | `bash` | shell 执行 | **不受路径沙箱约束**（可经 cd/重定向/子 shell 越界）；**审批是唯一闸门**，默认策略拒绝（fail-closed） |
