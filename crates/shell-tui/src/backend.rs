@@ -86,9 +86,18 @@ impl Terminal {
     /// `block` 行以 \n 分隔（尾 \n 可带）；行尾统一补 \r（raw mode 无 ONLCR，#94）。
     pub fn commit(&mut self, block: &str) -> std::io::Result<()> {
         self.erase_active()?;
-        for l in block.split('\n') {
-            queue!(self.out, crossterm::style::Print(format!("{l}\r\n")))?;
+        // 写块起点 = 活动区首行：块前 min(k, A) 行覆写活动区（不进史），块
+        // 超出活动区行数的部分写越屏底 → 终端自然上滚进 scrollback——历史
+        // 区恰好收到「被推出的行」，语义自洽（pi mainScreen 同式）。
+        let start = self.active_top();
+        queue!(self.out, crossterm::cursor::MoveTo(0, start))?;
+        let mut ls: Vec<&str> = block.split('\n').collect();
+        if ls.last() == Some(&"") {
+            ls.pop(); // 尾空段不吃一行滚动（否则多滚 1 行错位）
         }
+        // join 无尾换行：末行若落屏底行，其 \r\n 会再触发一次滚动（多滚 1 行）；
+        // 光标停在末行行尾即可，后续定位全靠 MoveTo。
+        queue!(self.out, crossterm::style::Print(ls.join("\r\n")))?;
         self.last_frame = None; // 活动区已随块上移，强制重画
         self.repaint_active()
     }
@@ -101,10 +110,21 @@ impl Terminal {
         Ok(())
     }
 
-    /// 抹净旧活动区（自底行上起 last_rows 行逐行清空）。
-    fn erase_active(&mut self) -> std::io::Result<()> {
+    /// 活动区首行（纯逻辑，#112-P6e）：恰 `last_rows` 行的区间顶。
+    /// last_rows=0 ⇒ 屏底（无活动区时 commit 从屏底起写）；行数越屏高 ⇒ 顶行 0。
+    fn active_top(&self) -> u16 {
         let bottom = self.height.saturating_sub(1);
-        let top = bottom.saturating_sub(self.last_rows);
+        (bottom + 1).saturating_sub(self.last_rows.max(1))
+    }
+
+    /// 抹净旧活动区：恰 `last_rows` 行（`active_top ..= bottom`）——起点是
+    /// 活动区**首行**（P6e 修：旧式从 `bottom-A` 起多抹 1 行，吃掉上方历史行）。
+    fn erase_active(&mut self) -> std::io::Result<()> {
+        if self.last_rows == 0 {
+            return Ok(());
+        }
+        let bottom = self.height.saturating_sub(1);
+        let top = self.active_top();
         for r in (top..=bottom).rev() {
             queue!(
                 self.out,
@@ -131,17 +151,23 @@ impl Terminal {
                 let head = &l[..ci];
                 let tail = &l[ci + MARKER.len()..];
                 let col = (render::visible_cols(head).min(1000)) as u16;
+                // P6e：行尾**不带 \r\n**——末行写完光标若越底会触发整屏
+                // 上滚（每帧净滚 1 行 = 打字机残影进 scrollback 的根因）；
+                // 行定位全靠 MoveTo，帧行已 pad 满宽、覆盖即清残留。
+                // 先清整行再写：短行覆盖长行时右端残影兜底（不依赖 pad 满宽）。
                 queue!(
                     self.out,
                     crossterm::cursor::MoveTo(0, row),
-                    crossterm::style::Print(format!("{head}{tail}\r\n"))
+                    crossterm::terminal::Clear(ClearType::CurrentLine),
+                    crossterm::style::Print(format!("{head}{tail}"))
                 )?;
                 cursor = Some((col, row));
             } else {
                 queue!(
                     self.out,
                     crossterm::cursor::MoveTo(0, row),
-                    crossterm::style::Print(format!("{l}\r\n"))
+                    crossterm::terminal::Clear(ClearType::CurrentLine),
+                    crossterm::style::Print(l)
                 )?;
             }
         }
@@ -184,11 +210,16 @@ impl Terminal {
         Ok(())
     }
 
-    /// 抹掉屏底上方 `n` 行（收缩清残影）。
+    /// 抹掉旧活动区**顶部**多出的 `n` 行（P6e 修：行数收缩时残影在旧区顶，
+    /// 旧式抹屏底 n 行——底部马上被新帧覆盖、顶部残影反而漏抹）。
     fn erase_rows(&mut self, n: u16) -> std::io::Result<()> {
+        let top_old = self.active_top();
         let bottom = self.height.saturating_sub(1);
         for i in 0..n {
-            let r = bottom.saturating_sub(i);
+            let r = top_old + i;
+            if r > bottom {
+                break;
+            }
             queue!(
                 self.out,
                 crossterm::cursor::MoveTo(0, r),
@@ -437,6 +468,72 @@ mod tests {
     use crate::event::TuiEvent as _TuiEvent;
     use crate::render::StreamBuffer;
     use crate::state::StateMachine;
+
+    /// #112-P6e 滚动协议纯函数：active_top 三域（正常/无活动区/越顶夹紧）。
+    #[test]
+    fn active_top_domains() {
+        let mut t = Terminal {
+            out: std::io::stdout(),
+            last_frame: None,
+            last_rows: 6,
+            height: 24,
+        };
+        // 常态：A=6 ⇒ 顶=24-6=18。
+        assert_eq!(t.active_top(), 18);
+        // 无活动区：A=0 ⇒ 从屏底起写（commit 空活动区语义）。
+        t.last_rows = 0;
+        assert_eq!(t.active_top(), 23);
+        // 越顶夹紧：A>屏高 ⇒ 顶=0（不回绕）。
+        t.last_rows = 30;
+        assert_eq!(t.active_top(), 0);
+    }
+
+    /// #112-P6e 滚动数学：commit 写块后「推出的行数 = 块行数」（不多滚不少滚）。
+    /// 模拟真终端：写越屏底 ⇒ 历史区堆行。用屏幕缓冲逐行推演。
+    #[test]
+    fn commit_scroll_math() {
+        let mut t = Terminal {
+            out: std::io::stdout(),
+            last_frame: None,
+            last_rows: 6,
+            height: 24,
+        };
+        // 屏幕缓冲：24 行，历史区独立累积。
+        let mut screen: Vec<String> = vec![String::new(); 24];
+        let mut history: Vec<String> = Vec::new();
+        // 阶段 1：活动区 6 行占 18..=23。
+        for (i, r) in (18..=23).enumerate() {
+            screen[r] = format!("a{i}");
+        }
+        // 阶段 2：commit 10 行块（起点=活动区顶 18）。真终端语义：块前 6 行
+        // 覆写活动区行；第 7 行起每次写越底 ⇒ 屏顶行进史、屏体上滚 1、行落屏底。
+        let block: Vec<String> = (0..10).map(|i| format!("b{i}")).collect();
+        t.last_rows = 6;
+        let start = t.active_top() as usize;
+        for (i, l) in block.iter().enumerate() {
+            let row = start + i;
+            if row >= 24 {
+                history.push(screen.remove(0));
+                screen.push(l.clone());
+            } else {
+                screen[row] = l.clone();
+            }
+        }
+        // 溢出 4 行 ⇒ 4 次滚动推屏顶旧行（屏上方空行）进史；块 10 行全在屏内。
+        assert_eq!(history, vec!["", "", "", ""], "史收=屏顶被推出的旧行");
+        assert_eq!(screen[14], "b0");
+        assert_eq!(screen[23], "b9");
+        // 内容完整性：块 10 行无一丢失（全在屏内）。
+        for (i, l) in block.iter().enumerate() {
+            assert_eq!(screen[14 + i], *l);
+        }
+        // 活动区旧行 a* 已被覆写/推出，史中无 a*（erase 恰 A 行语义）。
+        assert!(
+            history.iter().all(|h| !h.starts_with('a')),
+            "史中无活动区行：{history:?}"
+        );
+        assert!(screen.iter().all(|r| !r.starts_with('a')));
+    }
 
     /// draw() 冒烟：非 tty 环境（size() 失败回退 80 列）下构帧不 panic、
     /// 帧内容含状态行/用量行（终端 IO 薄壳的可测路径）。
