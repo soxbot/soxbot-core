@@ -12,7 +12,6 @@
 //!   （零闪烁；增量重渲染 P6c-2 另波）。
 
 use unicode_width::UnicodeWidthChar as _;
-use unicode_width::UnicodeWidthStr as _;
 
 /// 行内 span（SGR 参数串 + 文本）。
 #[derive(Debug, Clone, PartialEq, Eq)]

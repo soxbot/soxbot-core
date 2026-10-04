@@ -49,6 +49,38 @@ pub enum Key {
     Other,
 }
 
+/// OSC 应答吞除状态机单步（#112-P6f，纯逻辑可测）。
+///
+/// 输入 `(swallowing, left, code, modifiers)` ⇒ 输出
+/// `(吞除中?, 剩余预算, 该事件是否应丢弃)`。
+/// 起始：`Alt+]`（crossterm 把 `ESC ]` 解析成 Alt+']'）。
+/// 终止：Alt+'\'（ST）或 Ctrl+G（BEL）或预算耗尽。
+fn osc_swallow_step(
+    swallowing: bool,
+    left: u32,
+    code: KeyCode,
+    mods: KeyModifiers,
+) -> (bool, u32, bool) {
+    if swallowing {
+        let left = left.saturating_sub(1);
+        let st = code == KeyCode::Char('\\') && mods.contains(KeyModifiers::ALT);
+        let bel = code == KeyCode::Char('g') && mods.contains(KeyModifiers::CONTROL);
+        let done = st || bel || left == 0;
+        (if done { false } else { true }, left, true)
+    } else if code == KeyCode::Char(']') && mods.contains(KeyModifiers::ALT) {
+        (true, 4096, true)
+    } else {
+        (false, left, false)
+    }
+}
+
+/// 临时置 stdin 非阻塞（#112-P6f）：rustix 安全封装（workspace `unsafe_code =
+/// "forbid"` ⇒ 不直调 libc）。用于 OSC 应答排干——避免阻塞读挂死，也避免
+/// crossterm 事件源抢先吃掉字节后再以按键形式吐回。
+fn set_stdin_nonblocking(on: bool) -> std::io::Result<()> {
+    rustix::io::ioctl_fionbio(std::io::stdin(), on).map_err(std::io::Error::other)
+}
+
 /// 终端会话（#112-P6a **inline 主屏**：raw mode；不用备用屏）。
 ///
 /// 完整输出块经 [`commit`] 写入主屏——自然流入终端原生 scrollback，滚轮回看/
@@ -62,6 +94,12 @@ pub struct Terminal {
     last_rows: u16,
     /// 屏高缓存（resize 由 draw 的 size 重算兜底）。
     height: u16,
+    /// #112-P6f：正在吞 OSC 应答（终端配色查询回吐）。crossterm 把
+    /// `ESC ] 1 0 ; …` 解析成 `Alt+']'` + 逐字符，会污染输入行——本状态机在
+    /// 事件层丢弃整段应答（见 [`Terminal::poll_key`]）。
+    swallowing_osc: bool,
+    /// 吞应答的剩余事件预算（防「用户真按 Alt+]」时无限吞；耗尽即复位）。
+    osc_swallow_left: u32,
 }
 
 impl Terminal {
@@ -79,6 +117,8 @@ impl Terminal {
             last_frame: None,
             last_rows: 0,
             height: h,
+            swallowing_osc: false,
+            osc_swallow_left: 0,
         })
     }
 
@@ -233,39 +273,71 @@ impl Terminal {
     ///
     /// 无事件 ⇒ `None`。仅按 `KeyEventKind::Press` 过滤（部分终端会补发 Release）。
     pub fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
-        // #112-P6f：先吞掉可能迟到的 OSC/CSI 应答字节（终端配色查询的回吐，
-        // 业主实测：这些字节被 crossterm 当按键写进输入行 ⇒ 屏上出现
-        // `> ]10;rgb:…` 一串）。drain_osc 非阻塞，无数据即秒返回。
-        let mut acc = OscAccumulator::default();
-        let _ = self.drain_osc(&mut acc);
+        // #112-P6f：每轮先吞掉迟到的 OSC/CSI 应答字节（终端配色查询回吐，业主
+        // 实测：这些字节会被 crossterm 当按键写进输入行）。用**自家非阻塞读**
+        // （不得用 crossterm::event::poll——那会把字节吃进 crossterm 解析器，
+        // 随后以 Alt+']' + 逐字符吐回，反而更糟）。crossterm 尚未启动事件源时
+        // （首轮）读干即止；启动后其 mio 源与本读共用 stdin，谁先到谁拿。
         if !crossterm::event::poll(timeout)? {
             return Ok(None);
         }
-        Ok(match crossterm::event::read()? {
-            Event::Key(KeyEvent {
+        loop {
+            let ev = crossterm::event::read()?;
+            if let Event::Key(KeyEvent {
                 code,
                 modifiers,
                 kind: KeyEventKind::Press,
                 ..
-            }) => match (code, modifiers) {
-                (KeyCode::Esc, _) => Some(Key::Esc),
-                (KeyCode::Enter, _) => Some(Key::Enter),
-                (KeyCode::Backspace, _) => Some(Key::Backspace),
-                (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlC),
-                (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::Home),
-                (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::End),
-                (KeyCode::Left, _) => Some(Key::Left),
-                (KeyCode::Right, _) => Some(Key::Right),
-                (KeyCode::Up, _) => Some(Key::Up),
-                (KeyCode::Down, _) => Some(Key::Down),
-                (KeyCode::Home, _) => Some(Key::Home),
-                (KeyCode::End, _) => Some(Key::End),
-                (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => Some(Key::Char(c)),
-                _ => Some(Key::Other),
-            },
-            Event::Resize(_, _) => Some(Key::Resize),
-            _ => None,
-        })
+            }) = &ev
+            {
+                // #112-P6f：OSC 应答过滤（终端配色查询回吐被 crossterm 解析成
+                // Alt+']' + 逐字符，业主实测输入行被 `]10;rgb:…` 污染）。
+                // 起始 = Alt+']'（`ESC ]`）；终止 = BEL（Ctrl+G）或 ST（Alt+'\'）。
+                let (sw, left, drop) = osc_swallow_step(
+                    self.swallowing_osc,
+                    self.osc_swallow_left,
+                    *code,
+                    *modifiers,
+                );
+                self.swallowing_osc = sw;
+                self.osc_swallow_left = left;
+                if drop {
+                    if !crossterm::event::poll(Duration::ZERO)? {
+                        return Ok(None); // 本批吞完，余下等下次调用续吞
+                    }
+                    continue;
+                }
+            }
+            return Ok(match ev {
+                Event::Key(KeyEvent {
+                    code,
+                    modifiers,
+                    kind: KeyEventKind::Press,
+                    ..
+                }) => match (code, modifiers) {
+                    (KeyCode::Esc, _) => Some(Key::Esc),
+                    (KeyCode::Enter, _) => Some(Key::Enter),
+                    (KeyCode::Backspace, _) => Some(Key::Backspace),
+                    (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
+                        Some(Key::CtrlC)
+                    }
+                    (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::Home),
+                    (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::End),
+                    (KeyCode::Left, _) => Some(Key::Left),
+                    (KeyCode::Right, _) => Some(Key::Right),
+                    (KeyCode::Up, _) => Some(Key::Up),
+                    (KeyCode::Down, _) => Some(Key::Down),
+                    (KeyCode::Home, _) => Some(Key::Home),
+                    (KeyCode::End, _) => Some(Key::End),
+                    (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => {
+                        Some(Key::Char(c))
+                    }
+                    _ => Some(Key::Other),
+                },
+                Event::Resize(_, _) => Some(Key::Resize),
+                _ => None,
+            });
+        }
     }
 
     /// #112-P5c：查询终端配色（OSC 10/11/4 + DA1 终止标记，pi-tui 同式查询串）。
@@ -288,21 +360,27 @@ impl Terminal {
     pub fn drain_osc(&mut self, acc: &mut OscAccumulator) -> std::io::Result<Option<OscColors>> {
         // ★ #112-P6f 关键修：stdin 在 raw 模式下**仍是阻塞**的（crossterm raw mode
         //   只改 termios 的 ICANON/ECHO，未设 O_NONBLOCK）——原实现直接
-        //   `rustix::io::read` 会在终端不回答 OSC 查询时**永久挂死**（deadline 永远
-        //   到不了，因为卡在 read 里）⇒ 业主实测「启动即卡死/报错退出」。
-        //   修法：先用 crossterm 的零超时 poll 探就绪（不读取、不消费），就绪才 read。
-        if !crossterm::event::poll(std::time::Duration::ZERO)? {
-            return Ok(acc.take_if_complete());
-        }
-        // raw mode 下 stdin 无行缓冲：crossterm event 源外另开读（poll 已保证有数据）。
-        // rustix 安全封装（workspace forbid unsafe ⇒ 不得直调 libc，同 runtime 先例）。
+        //   `rustix::io::read` 会在终端不回答 OSC 查询时**永久挂死**。
+        //   且**不得**用 `crossterm::event::poll` 探就绪：crossterm 的 mio 事件源
+        //   会把字节吃进它自己的解析器，随后以 `Alt+']'` + 逐字符的形式吐回
+        //   （业主实测：输入行被 `]10;rgb:…` 污染）。
+        //   正解：临时把 stdin 置 O_NONBLOCK（rustix 安全封装，workspace forbid
+        //   unsafe ⇒ 不直调 libc），读干后复位——读到的字节只归本解析器。
+        let stdin = std::io::stdin();
+        // 置非阻塞失败（非 tty 环境等）⇒ 退化为「不读」，绝不阻塞。
+        let set_ok = set_stdin_nonblocking(true).is_ok();
         let mut buf = [0u8; 512];
-        match rustix::io::read(std::io::stdin(), &mut buf) {
-            Ok(0) => {}
-            Ok(n) => acc.feed(&buf[..n]),
-            // EAGAIN/EWOULDBLOCK = 暂无数据（正常轮询路径）。
-            Err(rustix::io::Errno::AGAIN) => {}
-            Err(e) => return Err(std::io::Error::other(e)),
+        if set_ok {
+            loop {
+                match rustix::io::read(&stdin, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => acc.feed(&buf[..n]),
+                    // EAGAIN/EWOULDBLOCK = 暂无数据（正常轮询路径）——读干即停。
+                    Err(rustix::io::Errno::AGAIN) => break,
+                    Err(_) => break,
+                }
+            }
+            let _ = set_stdin_nonblocking(false);
         }
         Ok(acc.take_if_complete())
     }
@@ -315,14 +393,8 @@ impl Terminal {
         // 用短睡眠窗口排干（应答可能在 OSC 查询后几十 ms 才到，单次 read 不够）。
         let mut acc = OscAccumulator::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(30);
-        loop {
-            match self.drain_osc(&mut acc) {
-                Ok(_) => {}
-                Err(_) => break,
-            }
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
+        while std::time::Instant::now() < deadline {
+            let _ = self.drain_osc(&mut acc);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         // inline 主屏：复位色态 + 活动区留屏（输出历史不销毁）+ 换行让 shell 提示符起新行。
@@ -498,6 +570,55 @@ mod tests {
     use crate::render::StreamBuffer;
     use crate::state::StateMachine;
 
+    /// #112-P6f 回归守卫：OSC 应答吞除状态机（业主实测输入行被 `]10;rgb:…`
+    /// 污染的根因）。覆盖：起始/吞中/ST 终止/BEL 终止/预算耗尽/真实按键放行。
+    #[test]
+    fn osc_swallow_state_machine() {
+        let none = KeyModifiers::empty();
+        let alt = KeyModifiers::ALT;
+        let ctrl = KeyModifiers::CONTROL;
+        // 起始：Alt+] ⇒ 进入吞除、丢弃。
+        let (sw, left, drop) = osc_swallow_step(false, 0, KeyCode::Char(']'), alt);
+        assert!(sw && drop && left == 4096, "Alt+] 应起始吞除");
+        // 吞中：应答内容字符逐个丢弃、预算递减。
+        let (sw2, left2, drop2) = osc_swallow_step(sw, left, KeyCode::Char('1'), none);
+        assert!(sw2 && drop2 && left2 == 4095, "吞中丢弃+递减");
+        // ST 终止：Alt+'\' ⇒ 退出吞除（该事件也丢弃）。
+        let (sw3, _, drop3) = osc_swallow_step(true, 10, KeyCode::Char('\\'), alt);
+        assert!(!sw3 && drop3, "ST 终止");
+        // BEL 终止：Ctrl+G ⇒ 退出。
+        let (sw4, _, drop4) = osc_swallow_step(true, 10, KeyCode::Char('g'), ctrl);
+        assert!(!sw4 && drop4, "BEL 终止");
+        // 预算耗尽 ⇒ 退出（防用户真按 Alt+] 时无限吞）。
+        let (sw5, left5, _) = osc_swallow_step(true, 1, KeyCode::Char('x'), none);
+        assert!(!sw5 && left5 == 0, "预算耗尽即退出");
+        // 非吞除态的普通按键：放行（不丢弃、不进吞除）。
+        let (sw6, _, drop6) = osc_swallow_step(false, 0, KeyCode::Char('h'), none);
+        assert!(!sw6 && !drop6, "普通按键放行");
+        // 非吞除态的 Esc：放行。
+        let (_, _, drop7) = osc_swallow_step(false, 0, KeyCode::Esc, none);
+        assert!(!drop7, "Esc 放行");
+        // Alt+] 之后的真实文本仍可恢复（吞除退出后放行）——
+        // 模拟完整应答：Alt+] ... ST，随后 'h'。
+        let mut st = (false, 0u32);
+        let seq: Vec<(KeyCode, KeyModifiers)> = vec![
+            (KeyCode::Char(']'), alt),
+            (KeyCode::Char('1'), none),
+            (KeyCode::Char('0'), none),
+            (KeyCode::Char('\\'), alt),
+            (KeyCode::Char('h'), none),
+        ];
+        let mut kept = Vec::new();
+        for (c, m) in seq {
+            let (sw, left, drop) = osc_swallow_step(st.0, st.1, c, m);
+            st = (sw, left);
+            if !drop && let KeyCode::Char(ch) = c {
+                kept.push(ch);
+            }
+        }
+        assert_eq!(kept, vec!['h'], "应答全吞、真实按键保留");
+    }
+
     /// #112-P6f 回归守卫：`drain_osc` **不得阻塞**——终端不回答 OSC 查询时
     /// 必须立即返回 None（原实现直读阻塞 stdin ⇒ 启动永久挂死，业主实测
     /// 「报错/退出」根因）。测试用通道+超时验证：卡住即失败（不静默挂死）。
@@ -511,6 +632,8 @@ mod tests {
                 last_frame: None,
                 last_rows: 0,
                 height: 24,
+                swallowing_osc: false,
+                osc_swallow_left: 0,
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -528,6 +651,8 @@ mod tests {
             last_frame: None,
             last_rows: 6,
             height: 24,
+            swallowing_osc: false,
+            osc_swallow_left: 0,
         };
         // 常态：A=6 ⇒ 顶=24-6=18。
         assert_eq!(t.active_top(), 18);
@@ -548,6 +673,8 @@ mod tests {
             last_frame: None,
             last_rows: 6,
             height: 24,
+            swallowing_osc: false,
+            osc_swallow_left: 0,
         };
         // 屏幕缓冲：24 行，历史区独立累积。
         let mut screen: Vec<String> = vec![String::new(); 24];
@@ -601,6 +728,8 @@ mod tests {
             last_frame: None,
             last_rows: 0,
             height: 24,
+            swallowing_osc: false,
+            osc_swallow_left: 0,
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
