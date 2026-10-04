@@ -39,7 +39,8 @@
 | P6a | 弃备用屏→inline 主屏：commit 进原生 scrollback + 活动区重绘 + 行水位 | `dd0082a` |
 | P6b | 真光标（APC MARKER→硬件光标定位，IME 跟随）+ LineEditor（插入位/方向/历史） | `ce6c37e` |
 | P6c | markdown 渲染管线（块级解析+行内 span+硬换行，commit 结构行渲染） | `886288a` |
-| P6d | 状态栏 token 着色（StatusColors 四段，主题直通） | 本波 | | ☐ |
+| P6d | 状态栏 token 着色（StatusColors 四段，主题直通） | `9804445` |
+| P6e | 滚动协议热修（每帧净滚 1 行/多抹历史行/收缩残影三根因） | `89b6baa` | | ☐ |
 
 ## P1 尾注（方案 G：盘真源每轮重读）
 
