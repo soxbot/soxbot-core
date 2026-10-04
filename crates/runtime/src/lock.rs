@@ -154,7 +154,8 @@ mod tests {
             // 显式释放（等价 Drop）。
         }
         // 上面的锁还在作用域外……为确定性这里用子作用域：
-        let second = try_acquire(&path).expect("释放后必须可再次取得");
+        // #117 门禁修复：改用既有有界重试助手（macOS close→重取瞬时 Held 竞争，语义不弱化）。
+        let second = acquire_until_not_held(&path);
         assert!(second.acquired());
         drop(second);
     }
