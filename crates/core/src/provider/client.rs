@@ -766,7 +766,13 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
                 }
             }
         }
-        if let Some(fr) = c.get("finish_reason").and_then(|f| f.as_str()) {
+        // **空串不是终止信号**：deepseek-v4.1 每块都带 `"finish_reason":""`。
+        // 曾据此在首块（content 为空）就产出 Done ⇒ ChatStream 立即收尾 ⇒ 文本全丢 + 谎报 Succeeded。
+        if let Some(fr) = c
+            .get("finish_reason")
+            .and_then(|f| f.as_str())
+            .filter(|s| !s.is_empty())
+        {
             out.push(StreamEvent::Done {
                 finish_reason: Some(fr.to_string()),
             });
@@ -1420,6 +1426,39 @@ data: [DONE]\n\n";
         drop(s);
         // 用例预期两次上游往返：工具执行后回环——mock 只收到首请求即足够（流层断言为主）。
         assert!(!mock.requests().is_empty(), "应至少收到首请求");
+    }
+
+    /// 回归（真实网关 jingyuan/deepseek-v4.1 字节形状）：
+    /// **空串 `finish_reason` 不是终止信号**——曾把首块（content 为空）当 Done 掐断流，
+    /// 导致文本全丢、`final_text` 空、却判 `Succeeded`（静默失败）。
+    #[test]
+    fn openai_stream_empty_finish_reason_must_not_terminate_early() {
+        const SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]},\"finish_reason\":\"\"}]}\n\n\
+data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"收到\"},\"finish_reason\":\"\"}]}\n\n\
+data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let mock = Mock::start(SSE);
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
+        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let mut text = String::new();
+        let mut done_count = 0usize;
+        let mut done_reason = None;
+        for ev in stream {
+            match ev.expect("事件应成功") {
+                StreamEvent::TextDelta(t) => text.push_str(&t),
+                StreamEvent::Done { finish_reason } => {
+                    done_count += 1;
+                    done_reason = finish_reason.or(done_reason);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, "收到", "空串 finish_reason 不得掐断流（文本必须到齐）");
+        assert_eq!(done_count, 1, "全程只应有一个 Done（空串不产 Done）");
+        assert_eq!(done_reason.as_deref(), Some("stop"));
+        drop(s);
     }
 
     const ANTHROPIC_SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
