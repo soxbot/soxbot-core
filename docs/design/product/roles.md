@@ -114,19 +114,23 @@ skills/docx-authoring/
 
 **工具组定义**：
 
-| 组 | 含 | 备注 |
-| ---- | ----- | ------ |
-| `fs` | read / write / edit / list | 受路径沙箱约束 |
-| `search` | grep / find / glob | |
-| `bash` | shell 执行 | **需审批**（默认 `ask`） |
-| `git` | git 读操作（写操作走 bash + 审批） | |
-| `net` | web search / fetch | |
-| `net-remote` | ssh / ping / 远端连接 | **需审批**（ops 专用） |
-| `doc` | docx / xlsx / pptx 生成 | 依赖 ADR-009 转换链路 |
-| `image` | 生图 + 图像编辑 ops | 依赖非破坏性 ops 栈 |
-| `video` | 生视频 + 时间线操作 | 依赖媒体引擎 L1/L2 |
-| `audio` | 生音频/音乐 + 混音 | 依赖音频引擎 |
-| `mcp` | MCP 工具 | 用户配置决定 |
+| 组 | 含 | 备注 | 实现状态（2026-10-04 核） |
+| ---- | ----- | ------ | ------ |
+| `fs` | read / write / edit / list / **patch** | 受路径沙箱约束 | ✅ 已实现（#114/#121） |
+| `search` | grep / find / glob | grep 缺省字面，`regex=true` 走正则 | ✅ 已实现（#114/#116） |
+| `bash` | shell 执行 | **需审批**（默认 `ask`） | ✅ 已实现 |
+| `git` | git 读操作（写操作走 bash + 审批） | 只读免审批；子命令白名单 | ✅ 已实现（#120） |
+| `net` | web search / fetch | `web` 走 provider（缺省 ddg；可切 searxng） | ✅ 已实现（缺省禁用 `net.enabled=false`） |
+| `net-remote` | ssh / ping / 远端连接 | **需审批**（ops 专用） | ❌ 未实现（后期） |
+| `doc` | docx / xlsx / pptx 生成 | 依赖 ADR-009 转换链路 | ❌ 未实现（M3） |
+| `image` | 生图 + 图像编辑 ops | 依赖非破坏性 ops 栈 | ❌ 未实现（M4） |
+| `video` | 生视频 + 时间线操作 | 依赖媒体引擎 L1/L2 | ❌ 未实现（M5） |
+| `audio` | 生音频/音乐 + 混音 | 依赖音频引擎 | ❌ 未实现（M5） |
+| `mcp` | MCP 工具 | 用户配置决定（`mcp_` 前缀动态组） | ✅ 已实现（#108） |
+
+> **组词汇表唯一真源**：`crates/core/src/tools/registry.rs` 的 `TOOL_GROUP_NAMES`。角色
+> sidecar 声明未登记组 ⇒ **启动 fail-fast**（ADR-016）。
+> **工具登记唯一真源**：同文件的 `TOOL_TABLE`（名字/schema/分发/组归属均由其派生）。
 
 > ⚠️ **工具组 ≠ 平台能力**：移动端 Host 只提供 `net`（[surfaces §2.6](surfaces.md)）。角色声明"需要 bash"而 Host 不提供时，**启动即校验失败并明确提示**（ADR-003 的 fail fast）。
 

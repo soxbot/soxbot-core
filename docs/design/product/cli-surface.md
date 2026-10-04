@@ -60,7 +60,7 @@
 | | 本地/局域网算力（ollama/llama.cpp/vLLM） | ✅ 配置 base_url | ⚠️ 自动发现 UI | M1 / M2 |
 | | 上下文预算 | ✅ `/session` 显示 | ✅ 用量面板 | M1 |
 | | 成本统计与上限 | ⚠️ 显示 | ✅ 成本面板 | M1（显示）/ 后期（上限） |
-| **H 工具** | bash / fs / grep / find / ls / web / fetch | ✅ | — | M1 |
+| **H 工具** | bash / fs（read/write/edit/list/patch）/ grep（字面+正则）/ find / glob / ls / git（只读）/ web / fetch | ✅ | — | M1 |
 | | 移动端能力子集（仅 web/fetch） | — | ✅（移动 Shell） | M7 |
 | **I 界面** | TUI | ✅ | — | M1 |
 | | 4 个 Studio（Office Desk / Drawer / Sound / Director） | — | ✅ | M3~M5 |

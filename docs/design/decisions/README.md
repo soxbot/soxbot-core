@@ -30,6 +30,8 @@
 | [adr-013](adr-013-ui-strategy-native-per-platform.md) | **UI 实现策略：各平台原生（放弃共享 UI 框架）** | accepted |
 | [adr-014](adr-014-concurrency-model.md) | 并发模型：多会话并存 / 会话内串行 / 多 agent 设计在实现后置 | accepted |
 | [adr-015](adr-015-session-state-memory-model.md) | 会话状态内存模型：arena + 代际索引 + 历史结构共享（终选 A′） | accepted |
+| [adr-016](adr-016-tool-registry-and-capability-governance.md) | **工具注册与能力治理模型**（表单一真源 / 可用集唯一函数 / 工具段随可用集裁减 / 纵深拒绝 / 角色 sidecar） | accepted |
+| [adr-017](adr-017-external-deps-and-search-provider.md) | **外部依赖引入与检索 provider 抽象**（`regex` / `toml` / 未引 HTML 库 / provider trait） | accepted |
 
 ## 待决事项
 
