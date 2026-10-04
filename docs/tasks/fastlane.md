@@ -138,3 +138,4 @@
 | 2026-09-29 | #112-P6f 流式折行（pending 软折行，长行不再裁成一行）+ 行内色态自包含（reinject 逐行补码；commit 分批写色态断链根因）+ markdown 剥码渲染套色 + system 主题 user 前景修正（原赋面板底色致用户行不可见）+ 16 色提对比 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6g 修 OSC 查询阻塞读致启动挂死（drain_osc 直读 stdin 阻塞=业主「报错/退出」根因；改 poll 探就绪）+ 迟到应答三处排干（main 宽限/poll_key 吞/leave 排）| gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6h 输入行 OSC 污染根治：事件层吞除状态机（Alt+] 起始/ST·BEL·预算耗尽终止）+ drain_osc 真非阻塞（ioctl_fionbio）| gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P6i 回答内容不显示根治：活动区改「内容跟随」模型（commit 推进 content_row，块落活动区之上不再被下帧 draw 清掉）| gate:unit,coverage,ci-check✓ |
