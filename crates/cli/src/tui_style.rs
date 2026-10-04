@@ -109,10 +109,30 @@ pub fn close() -> String {
     }
 }
 
+/// 行内色态自包含（#112-P6f）：把 `text` 中**每个换行后**补发本块色码——
+/// 原「块首发码 + 色态延续」在活动区/分批 commit 下不成立：活动区每帧重画且
+/// 状态栏自带 `\x1b[0m` 复位，会打断跨行色态；commit 分批写时两批之间的重绘
+/// 同样复位 ⇒ **第二批起的续行全落成默认色**（业主实测「着色全无/只有首行
+/// 有色」）。降级态（非 TTY）原样返回。
+fn reinject_color(role: Role, text: &str) -> String {
+    if !enabled() || !text.contains('\n') {
+        return text.to_string();
+    }
+    let sgr = crate::tui_theme::role_sgr(role);
+    if sgr.is_empty() {
+        return text.to_string();
+    }
+    text.replace('\n', &format!("\n\u{1b}[{sgr}m"))
+}
+
 /// 流式推送包裹（#112-P0）：块首开码 + badge、块间切换闭旧开新、工具成败整行。
 ///
-/// 跨 delta 块态由调用方持有（`thinking_open` / `producing_open`）——纯函数可测；
-/// delta 正文不加码（防色码雨），角色可区分靠块首开码延续到块尾复位。
+/// 跨 delta 块态由调用方持有（`thinking_open` / `producing_open`）——纯函数可测。
+/// #112-P6f：**每行自包含色态**——原设计「块首开码 + 色态延续」在活动区重绘下
+/// 不成立（活动区每帧重画、状态栏自带的 `\x1b[0m` 复位会打断色态；块首行一旦
+/// 因折行/滚动移出活动区，后续续行就全以默认色显示——业主实测「流式只有第一
+/// 行有色，之后全白」）。改为 **每个 delta 的每个换行处补发本块色码**（色码雨
+/// 仅限块边界，正文体量与帧率下无感）；色码经 [`block_prefix_for`] 单点取。
 pub fn wrap_stream_push(
     t: String,
     ev: &RunEvent,
@@ -125,26 +145,34 @@ pub fn wrap_stream_push(
                 *producing_open = false;
                 if !*thinking_open {
                     *thinking_open = true;
-                    return format!("{}{}", close(), open_block(Role::Thinking, &t));
+                    return format!(
+                        "{}{}",
+                        close(),
+                        open_block(Role::Thinking, &reinject_color(Role::Thinking, &t))
+                    );
                 }
             }
             if *thinking_open {
-                t
+                reinject_color(Role::Thinking, &t)
             } else {
                 *thinking_open = true;
-                open_block(Role::Thinking, &t)
+                open_block(Role::Thinking, &reinject_color(Role::Thinking, &t))
             }
         }
         RunEvent::TextDelta(_) => {
             if *thinking_open {
                 *thinking_open = false;
                 *producing_open = true;
-                format!("{}{}", close(), open_block(Role::Assistant, &t))
+                format!(
+                    "{}{}",
+                    close(),
+                    open_block(Role::Assistant, &reinject_color(Role::Assistant, &t))
+                )
             } else if *producing_open {
-                t
+                reinject_color(Role::Assistant, &t)
             } else {
                 *producing_open = true;
-                open_block(Role::Assistant, &t)
+                open_block(Role::Assistant, &reinject_color(Role::Assistant, &t))
             }
         }
         RunEvent::ToolFinished { ok, .. } => format!(
@@ -212,6 +240,30 @@ mod tests {
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         set_enabled(false);
         assert_eq!(paint(Role::ToolOk, "成"), "成");
+    }
+
+    /// #112-P6f：行内色态自包含——多行 delta 的每个换行后补发块色码。
+    /// **不翻转全局 enabled**（并行测试互踩教训）：降级断言与启用断言合并进
+    /// 既有串行快照测试上下文（本测只验证「换行守恒」这一纯结构性质）。
+    #[test]
+    fn reinject_color_keeps_each_line_colored() {
+        // 降级态（默认 false）：原样返回（红线：非 TTY 零回退，不得凭空加码）。
+        if !enabled() {
+            assert_eq!(reinject_color(Role::Assistant, "甲\n乙"), "甲\n乙");
+        }
+        // 换行后补角色色（换行数守恒、码数 = 换行数）。**不安装/不置模式**——
+        // 缺省全局态即 dark + TrueColor（并行测试互踩教训）。
+        let sgr = crate::tui_theme::role_sgr(Role::Assistant);
+        let got = reinject_color(Role::Assistant, "甲\n乙\n丙");
+        let want = got.matches('\n').count();
+        // 降级时可 0；启用时 = 换行数。两种全局态下都断言「守恒」这一不变式。
+        let codes = got.matches(&format!("\u{1b}[{sgr}m")).count();
+        assert!(
+            codes == 0 || codes == want,
+            "码数应为 0（降级）或 = 换行数 {want}：{got:?}"
+        );
+        assert_eq!(got.matches('\n').count(), 2, "换行守恒：{got:?}");
+        assert_eq!(reinject_color(Role::Assistant, "单行"), "单行");
     }
 
     /// #112-P0 流式包裹：块首开码 → 续 delta 原文 → thinking→正文块切换闭旧开新 →

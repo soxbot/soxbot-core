@@ -261,11 +261,13 @@ pub fn token_sgr(token: &str) -> String {
     // P6e 补：Ansi16 档降级 16 色码（原空串 ⇒ 16 色终端状态栏全裸，业主实测
     // 「着色全无」的一半根因）；muted/dim 暗色、warning 黄、accent 紫、ok 绿、err 红。
     if mode() == ColorMode::Ansi16 {
+        // 16 色档：用**粗体 + 色相**拉开区分度（原 text=37 与终端默认前景同色、
+        // muted=2 只是变暗 ⇒ 整体看着「无色」）。
         return match token {
-            "ok" => "32".to_string(),
-            "err" => "31".to_string(),
-            "warning" => "33".to_string(),
-            "accent" => "35".to_string(),
+            "ok" => "1;32".to_string(),
+            "err" => "1;31".to_string(),
+            "warning" => "1;33".to_string(),
+            "accent" => "1;35".to_string(),
             "text" => "37".to_string(),
             _ => "2".to_string(), // muted/dim/未知
         };
@@ -550,9 +552,12 @@ fn generate_system_colors(
     // 求解：soxbot 面板 = user 底色（blue 家族 panel 级）；其余按 readable/subtle/text。
     let solve = || -> Vec<(&'static str, crate::okhsl::Srgb)> {
         let mut out = Vec::new();
-        // 1) user 底色（panel 级，blue 家族）。
-        let user_panel_l = level_target(&L_PANEL, appearance, bg_l).unwrap_or(extreme);
-        out.push(("user_bg", paint("user", user_panel_l)));
+        // 1) user 前景（readable 级，blue 家族）——**不是**面板底色：`user` token
+        //    在 soxbot 是 `Role::User` 的**前景**（用户提示行着色）。赋 panel 底色
+        //    （#1f333d）会让用户输入在暗底上近乎不可见（#112-P6f 实测：system 主题
+        //    下用户提示行「消失」）。
+        let user_l = level_target(&L_READABLE, appearance, bg_l).unwrap_or(extreme);
+        out.push(("user", paint("user", user_l)));
         // 2) 文字与功能色（readable 级，多表面取极值——soxbot 单背景面，直接解）。
         for token in [
             "assistant",
@@ -587,7 +592,7 @@ fn generate_system_colors(
     Theme {
         name: "system".into(),
         appearance,
-        user: Some(get("user_bg")),
+        user: Some(get("user")),
         assistant: Some(get("assistant")),
         thinking: Some(get("thinking")),
         tool_ok: Some(get("tool_ok")),
@@ -807,10 +812,10 @@ mod tests {
         let a256 = token_sgr("muted");
         assert!(a256.starts_with("38;5;"), "256 降级：{a256}");
         set_mode(ColorMode::Ansi16);
-        assert_eq!(token_sgr("ok"), "32");
-        assert_eq!(token_sgr("err"), "31");
-        assert_eq!(token_sgr("warning"), "33");
-        assert_eq!(token_sgr("accent"), "35");
+        assert_eq!(token_sgr("ok"), "1;32");
+        assert_eq!(token_sgr("err"), "1;31");
+        assert_eq!(token_sgr("warning"), "1;33");
+        assert_eq!(token_sgr("accent"), "1;35");
         assert_eq!(token_sgr("text"), "37");
         assert_eq!(token_sgr("muted"), "2");
         assert_eq!(token_sgr("dim"), "2");
@@ -942,6 +947,23 @@ mod tests {
         let t2 = system_from_report(None, None);
         assert_eq!(t2.appearance, Appearance::Dark);
         assert!(t2.assistant.is_some() && t2.user.is_some());
+        // #112-P6f：`user` 必须是**可读前景**（Role::User 用色），不是面板底色——
+        // 原实现赋 L_PANEL（#1f333d）⇒ 用户提示行在暗底上近乎不可见。
+        let u = t2.user.expect("user 前景");
+        let bg_probe = crate::okhsl::Srgb {
+            r: 30,
+            g: 30,
+            b: 34,
+        };
+        assert!(
+            wcag_contrast(&u, &bg_probe) >= 3.0,
+            "user 前景对比不足（疑为面板底色）：{u:?}"
+        );
+        // 暗底下 user 应偏亮（面板底色会明显偏暗）。
+        assert!(
+            relative_luminance(&u) > relative_luminance(&bg_probe) * 3.0,
+            "{u:?}"
+        );
         // 亮背景 + 暗前景：亮主题。
         let light_bg = crate::okhsl::Srgb {
             r: 245,

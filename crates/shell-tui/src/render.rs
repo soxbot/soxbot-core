@@ -309,18 +309,21 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         if all.last() == Some(&"") {
             all.pop(); // 尾 \n 的空尾巴不占活动区行（内容已完整，等下一块）
         }
-        let start = all.len().saturating_sub(body_lines);
-        let tail = &all[start..];
-        for (li, l) in tail.iter().enumerate() {
-            // #112-P4c：**仅最后一行**（进行中的流式行）尾随切片——新内容可见；
-            // 完整行保头（行首语义更重要，#111 口径）。
-            let is_last = li == tail.len() - 1;
-            let fitted = if is_last {
-                tail_slice(l, width.saturating_sub(1))
-            } else {
-                truncate_cols(l, width.saturating_sub(1))
-            };
-            lines.push(pad_to_width(&fitted, width.saturating_sub(1)));
+        // #112-P6f：**按显示宽度软折行**再取尾部 body_lines 行——进行中的长
+        // 流式行不再被水平裁剪成「永远一行」（业主实测：流式只在一行里堆字、
+        // 不换行）；折行后活动区随内容长高，最新内容恒在最后一行可见。
+        // 折行是 SGR-aware（wrap_ansi：CJK 不劈字、色码整体跟随、APC 零宽）。
+        let mut wrapped: Vec<String> = Vec::new();
+        for l in &all {
+            let mut ws = crate::markdown::wrap_ansi(l, width.saturating_sub(1));
+            if ws.is_empty() {
+                ws.push(String::new());
+            }
+            wrapped.extend(ws);
+        }
+        let start = wrapped.len().saturating_sub(body_lines);
+        for l in &wrapped[start..] {
+            lines.push(pad_to_width(l, width.saturating_sub(1)));
         }
     }
     if let Some(position) = ctx.queued {
@@ -647,6 +650,37 @@ mod frame_tests {
             width,
             height,
         }
+    }
+
+    /// #112-P6f：活动区**按宽度软折行**——长 pending 行不再被水平裁成「永远一行」
+    ///（业主实测「流式只在一行里堆字、不换行」）；折行后活动区随内容长高，
+    /// 取尾部 body_lines 行（最新内容恒可见）。
+    #[test]
+    fn pending_wraps_instead_of_single_line() {
+        // 单条超长逻辑行（无 \n）：宽 60 ⇒ 折成多行，帧行数 > 1+6。
+        //（注：build_frame 对宽度有 40 的下限夹紧——测试须用 > 40 的宽度。）
+        let long = "甲".repeat(80);
+        let f = build_frame(&ctx(&long, 60, 24));
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        assert!(
+            lines.len() > 7,
+            "长行应折成多行（>1 pending 行）：{} 行 {lines:?}",
+            lines.len()
+        );
+        // 尾部内容可见（最后一行含末尾内容）。
+        assert!(f.contains('甲'), "内容可见");
+        // 折行不劈字：每行可见列 ≤ width-1（20-1=19）。
+        for l in &lines[..lines.len() - 6] {
+            assert!(
+                visible_cols(l) <= 59,
+                "折行超宽：{} 列 {l:?}",
+                visible_cols(l)
+            );
+        }
+        // 多逻辑行 + 长行混合：行数 ≥ 逻辑行数。
+        let mixed = "短\n".to_string() + &"乙".repeat(60);
+        let f2 = build_frame(&ctx(&mixed, 60, 24));
+        assert!(f2.split("\r\n").count() > 8, "混合折行");
     }
 
     /// TC-B10-1（#100 §4.6）：节点计数行——Some 显示 nodes {done}/{total}；None 不显示。

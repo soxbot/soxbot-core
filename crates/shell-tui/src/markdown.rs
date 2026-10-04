@@ -332,17 +332,86 @@ pub fn has_inline_marker(line: &str) -> bool {
     t.matches('`').count() >= 2 && !t.contains("```")
 }
 
+/// 剥行首角色色码：返回 (色码参数串, 余下正文)。流式块每行自带
+/// `ESC[<params>m` 前缀（#112-P6f 行内色态自包含），markdown 渲染前须剥离。
+fn split_leading_sgr(line: &str) -> (Option<&str>, &str) {
+    let Some(rest) = line.strip_prefix('\u{1b}') else {
+        return (None, line);
+    };
+    let Some(rest) = rest.strip_prefix('[') else {
+        return (None, line);
+    };
+    let Some(mi) = rest.find('m') else {
+        return (None, line);
+    };
+    let params = &rest[..mi];
+    if params.is_empty() || !params.chars().all(|c| c.is_ascii_digit() || c == ';') {
+        return (None, line);
+    }
+    (Some(params), &rest[mi + 1..])
+}
+
+/// 把角色色码套回 markdown 渲染结果：每个 SGR 段前置 `ESC[<role>;<attr>m`，
+/// 段的 `ESC[0m` 复位后补 `ESC[<role>m` 复原角色色（属性不丢、底色不串）。
+fn recolor_by_role(role: &str, rendered: &str) -> String {
+    // 通式：每个「文本段」前发 `ESC[<role>;<attr>m`（attr 空则仅角色色），
+    // 段的复位后补发角色色——纯文本段也获得角色色，属性段与角色色叠加。
+    let mut out = format!("\u{1b}[{role}m");
+    let mut rest = rendered;
+    while let Some(bi) = rest.find('\u{1b}') {
+        let (before, from_esc) = rest.split_at(bi);
+        if !before.is_empty() {
+            out.push_str(before);
+        }
+        let Some(close) = from_esc.find('m') else {
+            out.push_str(from_esc);
+            return out;
+        };
+        let params = &from_esc[2..close];
+        let after_open = &from_esc[close + 1..];
+        let (seg, tail) = match after_open.find("\u{1b}[0m") {
+            Some(ri) => (&after_open[..ri], &after_open[ri + 4..]),
+            None => (after_open, ""),
+        };
+        if params.is_empty() {
+            // 裸复位：段文本已含，之后补角色色续接。
+            out.push_str(seg);
+            out.push_str(&format!("\u{1b}[{role}m"));
+        } else {
+            out.push_str(&format!(
+                "\u{1b}[{role};{params}m{seg}\u{1b}[0m\u{1b}[{role}m"
+            ));
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// commit 渲染入口：完整行块逐行判定——结构行与含行内标记的行过
 /// render_markdown（保 SGR 前缀衔接），其余普通行原样（流式语义不变）。
+/// #112-P6f：剥行首角色色码再渲染、渲染后套回（markdown 属性与角色色叠加，
+/// 结构行不再因「带 ESC 即跳过」而丢失渲染）。
 #[must_use]
 pub fn render_committed_block(block: &str, width: usize) -> String {
     let mut out: Vec<String> = Vec::new();
+    let mut role: Option<String> = None;
     for line in block.split('\n') {
-        // 已带 SGR 开码的行（流式块着色）不重复渲染（防双重包裹）。
-        if line.contains('\u{1b}') {
+        let (params, body) = split_leading_sgr(line);
+        if let Some(p) = params {
+            role = Some(p.to_string());
+        }
+        // 行内有非行首色码（工具成败整行等）：原样保真（不重排）。
+        if body.contains('\u{1b}') && split_leading_sgr(body).0.is_none() {
             out.push(line.to_string());
-        } else if is_markdown_line(line) || has_inline_marker(line) {
-            out.push(render_markdown(line, width));
+            continue;
+        }
+        if is_markdown_line(body) || has_inline_marker(body) {
+            let rendered = render_markdown(body, width);
+            match role.as_deref() {
+                Some(r) => out.push(recolor_by_role(r, &rendered)),
+                None => out.push(rendered),
+            }
         } else {
             out.push(line.to_string());
         }
@@ -551,6 +620,51 @@ mod tests {
         assert!(!has_inline_marker("```rust"));
         assert!(has_inline_marker("用 `x` 试试"));
         assert!(!has_inline_marker("无标记行"));
+    }
+
+    /// #112-P6f：行首角色色码剥离 → 结构行仍渲染 → 套回角色色（属性叠加）。
+    #[test]
+    fn committed_block_recolors_role_lines() {
+        let w = 80;
+        let role = "38;2;222;224;225";
+        // 列表行带角色色前缀：仍渲染 • 前缀，且 • 与正文都带角色色。
+        let block = format!("\u{1b}[{role}m- 我的系统提示里只定义了身份");
+        let out = render_committed_block(&block, w);
+        assert!(out.contains("• "), "结构行仍渲染：{out}");
+        assert!(
+            out.contains(&format!("\u{1b}[{role}m")),
+            "角色色套回：{out}"
+        );
+        // 粗体属性与角色色叠加（不是覆盖）。
+        let b2 = format!("\u{1b}[{role}m这是 **重点** 内容");
+        let o2 = render_committed_block(&b2, w);
+        assert!(
+            o2.contains(&format!("\u{1b}[{role};1m重点")),
+            "粗体叠加角色色：{o2}"
+        );
+        // 行首无色码：不套色（纯 markdown 路径不变）。
+        let o3 = render_committed_block("# 标题", w);
+        assert!(o3.contains("\u{1b}[1m 标题"), "{o3}");
+        assert!(
+            !o3.contains(&format!("\u{1b}[{role}")),
+            "无角色色不应凭空加：{o3}"
+        );
+        // 行内非行首色码（工具整行）：原样保真不重排。
+        let tool = "\u{1b}[38;2;104;183;141m✔ 工具 x 成功\u{1b}[0m";
+        assert_eq!(render_committed_block(tool, w), tool);
+        // split_leading_sgr 边界。
+        assert_eq!(split_leading_sgr("\u{1b}[1;36mabc"), (Some("1;36"), "abc"));
+        assert_eq!(split_leading_sgr("无色码"), (None, "无色码"));
+        assert_eq!(
+            split_leading_sgr("\u{1b}[m裸复位"),
+            (None, "\u{1b}[m裸复位")
+        );
+        assert_eq!(split_leading_sgr("\u{1b}Xbad"), (None, "\u{1b}Xbad"));
+        assert_eq!(split_leading_sgr("\u{1b}[1;x m"), (None, "\u{1b}[1;x m"));
+        // recolor_by_role 边界：无 ESC 纯文本整段套色 + 裸复位段续接角色色。
+        assert_eq!(recolor_by_role("31", "纯文本"), "\u{1b}[31m纯文本");
+        let bare = recolor_by_role("31", "\u{1b}[m前\u{1b}[0m后");
+        assert!(bare.contains("\u{1b}[31m"), "角色色续接：{bare:?}");
     }
 
     /// commit 渲染：结构行渲染/普通行原样/带 SGR 行跳过。
