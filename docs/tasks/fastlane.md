@@ -135,3 +135,4 @@
 | 2026-09-29 | #112-P6d TUI 状态栏 token 着色：StatusColors 四段（state/label/value/warn，token_sgr 直通主题降级链）——业主实测问题 4 修复；P6 四波全落 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6e 滚动协议热修：paint 行尾去 \r\n（每帧净滚 1 行=残影首恶）+ erase_active 恰 A 行（多抹 1 行吃历史）+ erase_rows 抹旧区顶部（残影位置修对）+ active_top 纯函数+滚动数学测试 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6e2 行内标记补漏（列表项/prose 成对 ** 与 \` 渲染）+ token_sgr Ansi16 16 色降级（状态栏全裸半根因）+ 三档矩阵测试 | gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P6f 流式折行（pending 软折行，长行不再裁成一行）+ 行内色态自包含（reinject 逐行补码；commit 分批写色态断链根因）+ markdown 剥码渲染套色 + system 主题 user 前景修正（原赋面板底色致用户行不可见）+ 16 色提对比 | gate:unit,coverage,ci-check✓ |
