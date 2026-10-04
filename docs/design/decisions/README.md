@@ -32,6 +32,7 @@
 | [adr-015](adr-015-session-state-memory-model.md) | 会话状态内存模型：arena + 代际索引 + 历史结构共享（终选 A′） | accepted |
 | [adr-016](adr-016-tool-registry-and-capability-governance.md) | **工具注册与能力治理模型**（表单一真源 / 可用集唯一函数 / 工具段随可用集裁减 / 纵深拒绝 / 角色 sidecar） | accepted |
 | [adr-017](adr-017-external-deps-and-search-provider.md) | **外部依赖引入与检索 provider 抽象**（`regex` / `toml` / 未引 HTML 库 / provider trait） | accepted |
+| [adr-018](adr-018-net-tool-default-and-fail-loud.md) | **能力开关的缺省值与 fail-loud 可感知性**（net 缺省启用 / 真实防线是审批闸门 / 托管强制关 / 能力段注记 + `/status` 行） | accepted |
 
 ## 待决事项
 

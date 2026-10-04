@@ -191,6 +191,8 @@ fn status_snapshot(
     live_model: &str,
     role: Option<&str>,
     skill_count: usize,
+    // ADR-018 fail-loud：联网状态显式可感（不再静默）。
+    net_enabled: bool,
 ) -> String {
     let mut out = String::from("── 状态 ──\n");
     match (session, store) {
@@ -210,6 +212,14 @@ fn status_snapshot(
         (None, _) => out.push_str("会话：（未开启——发一轮对话自动创建）\n"),
     }
     out.push_str(&format!("模型：{}\n", live_model));
+    out.push_str(&format!(
+        "联网：{}\n",
+        if net_enabled {
+            "已启用（web/fetch 在可用集；外发逐次审批）"
+        } else {
+            "已禁用（config `net.enabled=false` 或 `SOXBOT_NET_ENABLED=0`）"
+        }
+    ));
     out.push_str(&format!("角色：{}\n", role.unwrap_or("（无）")));
     out.push_str(&format!("技能：{skill_count} 个\n"));
     out
@@ -1215,6 +1225,7 @@ pub fn run_tui(
                                     ),
                                     role.as_deref(),
                                     skill_count,
+                                    config.net.enabled,
                                 ));
                             }
                             SA::Model => {
@@ -3870,11 +3881,13 @@ mod tests {
             skill_count: 3,
         };
         // 无会话。
-        let none = status_snapshot(None, None, &info, "jingyuan/glm-5.3", None, 3);
+        let none = status_snapshot(None, None, &info, "jingyuan/glm-5.3", None, 3, false);
         assert!(none.contains("会话：（未开启"), "{none}");
         assert!(none.contains("模型：jingyuan/glm-5.3"), "{none}");
         assert!(none.contains("角色：（无）"), "{none}");
         assert!(none.contains("技能：3 个"), "{none}");
+        // ADR-018 fail-loud：禁用态必须显式可感（不再静默）。
+        assert!(none.contains("联网：已禁用"), "{none}");
         // 有会话（真 store：建会话 + 追问/答）。
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
@@ -3890,11 +3903,13 @@ mod tests {
             "jingyuan/glm-5.3",
             Some("architect"),
             3,
+            true,
         );
         assert!(with.contains("消息：2 条"), "{with}");
         assert!(with.contains("角色：architect"), "{with}");
+        assert!(with.contains("联网：已启用"), "{with}");
         // 库不可用分支。
-        let nobase = status_snapshot(Some(&meta.id), None, &info, "jingyuan/glm-5.3", None, 3);
+        let nobase = status_snapshot(Some(&meta.id), None, &info, "jingyuan/glm-5.3", None, 3, true);
         assert!(nobase.contains("会话库不可用"), "{nobase}");
     }
 

@@ -437,6 +437,8 @@ fn system_assembly_config<'a>(
     workspace: &'a Path,
     soxbot_home: &'a Path,
     tool_defs: &'a [soxbot_core::prompt::ToolDef],
+    // ADR-018：net 组开关（能力段 fail-loud 注记依据）。
+    net_enabled: bool,
 ) -> soxbot_core::prompt::AssemblyConfig<'a> {
     soxbot_core::prompt::AssemblyConfig {
         capabilities: caps,
@@ -445,6 +447,7 @@ fn system_assembly_config<'a>(
         home: Some(soxbot_home),
         skills: lib.skills(),
         user_turn: None,
+        net_enabled,
         context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         role_override: role,
     }
@@ -459,11 +462,21 @@ fn assemble_system_prompt(
     workspace: &Path,
     soxbot_home: &Path,
     tool_defs: &[soxbot_core::prompt::ToolDef],
+    // ADR-018：net 组开关（能力段 fail-loud 注记依据）。
+    net_enabled: bool,
 ) -> String {
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(tool_defs),
     };
-    let cfg = system_assembly_config(&caps, role, lib, workspace, soxbot_home, tool_defs);
+    let cfg = system_assembly_config(
+        &caps,
+        role,
+        lib,
+        workspace,
+        soxbot_home,
+        tool_defs,
+        net_enabled,
+    );
     soxbot_core::prompt::assemble(&cfg).final_text
 }
 
@@ -497,6 +510,7 @@ pub fn system_prompt_view(
         workspace,
         paths.root(),
         &tool_defs,
+        net.enabled,
     );
     let mut out = soxbot_core::prompt::assemble(&cfg).view();
     for w in &warnings {
@@ -708,8 +722,14 @@ pub fn run_once_with_selected(
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
         soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
-    let prefix =
-        assemble_system_prompt(role_prompt, &skill_lib, workspace, soxbot_home, &tool_defs);
+    let prefix = assemble_system_prompt(
+        role_prompt,
+        &skill_lib,
+        workspace,
+        soxbot_home,
+        &tool_defs,
+        config.net.enabled,
+    );
     let mut loop_ = AgentLoop::new(
         &prefix,
         sel,
@@ -2252,14 +2272,14 @@ data: [DONE]\n\n";
         let home = tempfile::tempdir().expect("tmp");
         let defs = soxbot_core::tools::registry::tool_defs();
         // 六段基线：基座 + 能力段（工具定义）+ 固定角色段 + 技能/上下文段头。
-        let p = assemble_system_prompt(None, &lib, ws.path(), home.path(), &defs);
+        let p = assemble_system_prompt(None, &lib, ws.path(), home.path(), &defs, true);
         assert!(p.contains(&base), "层1基座应在");
         assert!(p.contains("== [2/6] host capabilities =="), "能力段头应在");
         assert!(p.contains("### tool bash"), "工具定义应在");
         assert!(p.contains("== [3/6] role =="), "角色段头应在");
         assert!(p.contains("角色："), "固定角色内容应在");
         // 角色覆盖（--role//role）。
-        let pr = assemble_system_prompt(Some("ROLE段"), &lib, ws.path(), home.path(), &defs);
+        let pr = assemble_system_prompt(Some("ROLE段"), &lib, ws.path(), home.path(), &defs, true);
         assert!(pr.contains("ROLE段"), "覆盖角色应在");
         assert!(!pr.contains("（M1a 固定）"), "覆盖后固定角色不应在");
         // 技能段（fixture 附加根）。
@@ -2273,7 +2293,7 @@ data: [DONE]\n\n";
             extra: vec![d.path().to_path_buf()],
         };
         let lib = SkillLibrary::discover(&roots);
-        let ps = assemble_system_prompt(None, &lib, ws.path(), home.path(), &defs);
+        let ps = assemble_system_prompt(None, &lib, ws.path(), home.path(), &defs, true);
         assert!(ps.contains("== [4/6] skills =="), "技能段头应在");
         assert!(ps.contains("发布说明怎么写"), "技能内容应在");
         // 层 5 上下文段恒在（空发现=空内容+段头）。

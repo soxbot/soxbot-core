@@ -211,7 +211,8 @@ impl<'a> AgentLoop<'a> {
                     }
                     StreamEvent::Done { finish_reason: fr } => {
                         // [DONE] 哨兵也产出 Done{None}——只认真实 finish_reason（防覆盖）。
-                        if fr.is_some() {
+                        // 纵深守卫：空串（deepseek 每块都带 ""）不是终止信号，不得覆盖真值。
+                        if fr.as_deref().is_some_and(|s| !s.is_empty()) {
                             finish_reason = fr.clone();
                         }
                     }
@@ -1070,9 +1071,14 @@ mod tests {
         let cfg = BashConfig::default();
         let cancel = AtomicBool::new(false);
         let mut noop = |_ev: &RunEvent| {};
-        // 默认 net 关闭（NetConfig::default().enabled = false）。
+        // ADR-018：缺省已启用（`NetConfig::default().enabled = true`）⇒ 本测显式禁用。
         let t1 = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
-        let loop1 = AgentLoop::new("系统", &model, &t1, &registry, &sandbox, &AllowAllGate, &cfg);
+        let mut loop1 =
+            AgentLoop::new("系统", &model, &t1, &registry, &sandbox, &AllowAllGate, &cfg);
+        loop1.net_config = crate::tools::net_tools::NetConfig {
+            enabled: false,
+            ..Default::default()
+        };
         let _ = loop1.run("hi", &cancel, &mut noop);
         let names1: Vec<String> = t1.seen.lock().expect("seen")[0]
             .tools

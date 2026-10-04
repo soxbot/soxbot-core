@@ -86,6 +86,9 @@ pub struct AssemblyConfig<'a> {
     pub role_override: Option<&'a str>,
     /// 层 6 用户输入（易变；不计入前缀）。
     pub user_turn: Option<&'a str>,
+    /// net 组是否启用（ADR-018 fail-loud）：显式关闭时能力段增一行注记，
+    /// 使模型知道「无联网工具」而非静默消失（与角色裁剪可区分——不得混淆原因）。
+    pub net_enabled: bool,
     /// 上下文文件总长上限（字节；超限按优先级截断并提示）。
     pub context_limit: usize,
 }
@@ -125,7 +128,7 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         Segment {
             kind: SegmentKind::Capabilities,
             source: "builtin:host-capabilities".into(),
-            content: capabilities_content(config.tools),
+            content: capabilities_content(config.tools, config.net_enabled),
         },
         Segment {
             kind: SegmentKind::Role,
@@ -231,9 +234,19 @@ fn render_segment(s: &Segment) -> String {
 }
 
 /// 能力段：工具组词表（唯一真源 `TOOL_GROUP_NAMES`）+ 工具定义段（随可用集裁减）。
-fn capabilities_content(tools: &[ToolDef]) -> String {
+fn capabilities_content(tools: &[ToolDef], net_enabled: bool) -> String {
+    // ADR-018 fail-loud：net 显式关闭时给出可感知注记（模型据此如实回答「无联网工具」），
+    // 而不是让工具静默消失（「看不见 ⇒ 只能硬答」）。仅由配置开关决定——
+    // 角色裁剪导致的缺网不写本注记（避免归因不实）。
+    let net_note = if net_enabled {
+        String::new()
+    } else {
+        "\n注记：net 组已禁用（config `net.enabled=false` 或 `SOXBOT_NET_ENABLED=0`）——\
+         本回合无联网工具（web/fetch），涉及实时信息须如实说明无法联网。"
+            .to_string()
+    };
     format!(
-        "工具组：{}（可用性随角色/配置裁减；未列出的工具不可调用）\n{}",
+        "工具组：{}（可用性随角色/配置裁减；未列出的工具不可调用）{net_note}\n{}",
         crate::tools::registry::TOOL_GROUP_NAMES.join("、"),
         tools_section(tools)
     )
@@ -373,7 +386,32 @@ mod tests {
             user_turn: turn,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            net_enabled: true,
         }
+    }
+
+    /// ADR-018 fail-loud：net **显式关闭** ⇒ 能力段带显式注记（模型据此如实回答
+    /// 「无联网工具」，而不是静默消失后硬答）；启用 ⇒ 无注记。
+    /// 注记**仅由配置开关决定**（与角色裁剪可区分，不得归因不实）。
+    #[test]
+    fn adr018_capabilities_net_disabled_makes_fail_loud_note() {
+        let (_d, root) = fixture(&[("AGENTS.md", "规则\n")]);
+        let caps = Capabilities::default();
+        let tools = vec![tool("fs"), tool("bash")];
+        let cap_seg = |net_enabled: bool| {
+            let mut cfg = config(&root, &caps, &tools, None);
+            cfg.net_enabled = net_enabled;
+            assemble(&cfg).segments[1].content.clone()
+        };
+        let off = cap_seg(false);
+        assert!(off.contains("注记：net 组已禁用"), "{off}");
+        assert!(off.contains("web/fetch"), "{off}");
+        assert!(off.contains("SOXBOT_NET_ENABLED=0"), "{off}");
+        let on = cap_seg(true);
+        assert!(!on.contains("注记：net 组已禁用"), "{on}");
+        // 注记只增一行说明，不改工具列（工具定义段与开关无耦合）。
+        let tools_of = |s: &str| s.split("工具定义").nth(1).unwrap_or("").to_string();
+        assert_eq!(tools_of(&off), tools_of(&on), "工具列不得随开关变化");
     }
 
     /// TC-AC3-2（其一）：同配置两次装配，前缀 byte-identical。
@@ -456,6 +494,7 @@ mod tests {
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            net_enabled: true,
         };
         let p = assemble(&cfg);
         let (u, o, i) = (
@@ -484,6 +523,7 @@ mod tests {
             user_turn: None,
             context_limit: 12, // 只装得下两个 6 字节文件
             role_override: None,
+            net_enabled: true,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -511,6 +551,7 @@ mod tests {
             user_turn: None,
             context_limit: 9, // 3 个汉字（9 字节）后截断
             role_override: None,
+            net_enabled: true,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -645,6 +686,7 @@ mod tests {
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            net_enabled: true,
         };
         let p = assemble(&cfg);
         assert!(
@@ -700,6 +742,7 @@ mod tests {
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            net_enabled: true,
         };
         let p = assemble(&cfg);
         assert_eq!(

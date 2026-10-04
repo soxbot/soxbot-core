@@ -4,6 +4,12 @@
 - 日期：2026-09-24 · 基线：分支 `feat/101-net-keychain` HEAD `8420fb7`
 - 裁定结果：**A− 90/100**（通过线 B−=75；准予进入 S7 PR 评审）
 
+> **口径修订注记（ADR-018，2026-10-05）**：本报告验收时 `net.enabled` 缺省为 `false`。
+> 业主 2026-10-05 裁定**方案 A**：缺省改为 `true`（开箱可用），并增 fail-loud 可感知信号
+> 与托管强制关（`SOXBOT_NET_ENABLED`）。**审批闸门（C-2）与域名策略不变**，AC-1 的
+> 「禁用不注册」改为「**显式**禁用不注册」。详见
+> [ADR-018](../design/decisions/adr-018-net-tool-default-and-fail-loud.md)。本报告其余结论不受影响。
+
 ## 一、AC 逐条核验
 
 | AC | 内容 | 证据 | 判定 |
@@ -57,3 +63,9 @@ AC-10（daemon 全链路）维持 deferred → T13，smoke 槽位在案。
 ## 五、结论
 
 批 C（#101）实现面 T1–T7 全链闭环，8/8 AC 判 PASS（两项带注记 + 扣分在案），gate all 10/0、workspace 476/0、clippy 0、coverage 95.03%。**A− 90/100，准予进入 S7 PR 终审。**
+
+## 六、后续变更（口径修订）
+
+| 日期 | 变更 | 依据 |
+| --- | --- | --- |
+| 2026-10-05 | `net.enabled` 缺省 `false` → **`true`**；新增 `SOXBOT_NET_ENABLED` 托管强制关（env > config）；能力段注记 + `/status` 联网行（fail-loud） | [ADR-018](../design/decisions/adr-018-net-tool-default-and-fail-loud.md)（业主裁定方案 A） |

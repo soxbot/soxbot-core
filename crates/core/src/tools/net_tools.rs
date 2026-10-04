@@ -4,19 +4,21 @@
 //! - **C-2 fail-closed**：外发默认走审批——`ApprovalGate::approve_net` 默认实现拒绝，
 //!   仅显式覆写的闸门放行（对齐 core-usage P4「外发」与 DenyBashGate 先例）。
 //! - **域名策略第二层**：`NetConfig::deny_domains` 后缀匹配（在审批之前拦截，AC-1）。
-//! - **禁用时不注册**：`enabled=false`（默认）⇒ 工具不进 prompt（`is_net_tool` 过滤）
-//!   且执行直接报错（纵深防御）。
+//! - **缺省启用**（ADR-018）：`enabled=true`（默认，开箱可用）⇒ 工具进 prompt 与
+//!   `request.tools`；**显式**置 false ⇒ 不注册（`is_net_tool` 过滤）且执行直接报错（纵深防御）。
+//!   **真实防线是审批闸门（C-2）+ 域名策略，不是本开关**——本开关只管「可不可见」。
 //! - **AC-7 降级语义**：超时/网络错误/非 2xx 一律返回明确 `ToolError`，不挂死不静默。
 
 use super::approval::{ApprovalGate, Decision};
 use super::error::{ToolError, ToolErrorCode};
 
-/// 网络工具配置（T4 接 config schema；默认禁用 = fail-closed）。
+/// 网络工具配置（T4 接 config schema；**缺省启用** = 开箱可用；外部发仍逐次审批，ADR-018）。
 /// serde camelCase（#101-T4：config.json `net` 段直接内嵌本类型；缺字段走 Default）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetConfig {
-    /// 是否启用 net 工具（默认 false：不注册 + 执行报错）。
+    /// 是否启用 net 工具（默认 true：注册 + 可调用；外部发仍受审批闸门与域名策略约束）。
+    /// 环境变量 `SOXBOT_NET_ENABLED`（0/1）优先于 config（托管强制关，ADR-018）。
     pub enabled: bool,
     /// 拒绝域名后缀列表（例："evil.example" 匹配 host 本身与任意子域）。
     pub deny_domains: Vec<String>,
@@ -70,7 +72,7 @@ impl Default for SearchConfig {
 impl Default for NetConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             deny_domains: Vec::new(),
             timeout_secs: 30,
             max_body_bytes: 2_000_000,
@@ -561,7 +563,11 @@ mod tests {
     /// TC-C1-1（#101 AC-1）：禁用 ⇒ 执行即拒（fail-closed），与注册过滤口径一致。
     #[test]
     fn tc_c1_1_disabled_rejects() {
-        let cfg = NetConfig::default();
+        // ADR-018：缺省已启用 ⇒ 本测显式禁用，验「禁用不注册不执行」纵深防线。
+        let cfg = NetConfig {
+            enabled: false,
+            ..Default::default()
+        };
         let gate = AllowAllGate;
         let e = fetch(
             &cfg,
@@ -576,6 +582,14 @@ mod tests {
         assert!(e2.message.contains("未启用"), "{}", e2.message);
         // 注册过滤判定：禁用时两工具都不进 prompt。
         assert!(is_net_tool("fetch") && is_net_tool("web") && !is_net_tool("bash"));
+    }
+
+    /// ADR-018：`NetConfig` 缺省**启用**（开箱可用）；`NET_OFF` 仍是显式禁用夹具
+    /// （保测试离线确定性）。与「禁用不注册」纵深防线互补：**真实防线是审批闸门**。
+    #[test]
+    fn adr018_net_default_enabled() {
+        assert!(NetConfig::default().enabled, "ADR-018：net 缺省启用");
+        assert!(!NET_OFF.enabled, "NET_OFF 仍是显式禁用夹具");
     }
 
     /// TC-C1-2（#101 AC-1）：域名策略拦截 + 审批拒绝 + URL fail-closed 逐格。

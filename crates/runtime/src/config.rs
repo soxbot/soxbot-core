@@ -36,7 +36,7 @@ pub struct Config {
     pub concurrency: ConcurrencyConfig,
     /// 日志配置（Epic §4.13）。
     pub logging: LoggingConfig,
-    /// net 工具配置（#101-T4：缺省全禁用 = fail-closed；camelCase 直对齐 core）。
+    /// net 工具配置（#101-T4 + ADR-018：**缺省启用** = 开箱可用；外发仍逐次审批；camelCase 直对齐 core）。
     #[serde(default)]
     pub net: soxbot_core::tools::net_tools::NetConfig,
     /// keychain 凭据回退（C-1：解析顺序固定 ENV > keychain；缺省 false = M1a 行为）。
@@ -154,7 +154,39 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self, RuntimeError> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| RuntimeError::io("读取 config.json", path, e))?;
-        Self::from_json(&raw)
+        let mut cfg = Self::from_json(&raw)?;
+        // ADR-018：托管强制关（环境变量优先于 config 文件）。
+        cfg.apply_env_overrides()?;
+        Ok(cfg)
+    }
+
+    /// ADR-018：解析 `SOXBOT_NET_ENABLED` 取值。
+    ///
+    /// 接受（大小写不敏感）：`0`/`false`/`off` ⇒ `Some(false)`；`1`/`true`/`on` ⇒ `Some(true)`。
+    ///
+    /// # Errors
+    /// 取值非法 ⇒ [`RuntimeError::Config`]（fail-loud，不得静默当未设）。
+    pub fn parse_net_enabled_env(raw: &str) -> Result<Option<bool>, RuntimeError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "off" => Ok(Some(false)),
+            "1" | "true" | "on" => Ok(Some(true)),
+            other => Err(RuntimeError::config(format!(
+                "SOXBOT_NET_ENABLED 取值非法：{other}（应为 0/1）"
+            ))),
+        }
+    }
+
+    /// 应用环境变量覆盖（托管入口；优先级 **env > config 文件**）。
+    ///
+    /// # Errors
+    /// 环境变量取值非法 ⇒ [`RuntimeError::Config`]。
+    pub fn apply_env_overrides(&mut self) -> Result<(), RuntimeError> {
+        if let Ok(raw) = std::env::var("SOXBOT_NET_ENABLED")
+            && let Some(v) = Self::parse_net_enabled_env(&raw)?
+        {
+            self.net.enabled = v;
+        }
+        Ok(())
     }
 
     /// 语义校验（在解析之后调用；**fail-closed**）。
@@ -305,8 +337,8 @@ impl Config {
                     "per_session_max": {"type": "integer", "minimum": 1, "description": "单会话上限（≤ 全局）"},
                     "queue_policy": {"enum": ["fifo"], "description": "M1a 仅 fifo"}}},
                 "logging": {"type": "object", "required": ["level", "dir"], "properties": {"level": {"enum": ["trace","debug","info","warn","error"]}, "dir": {"type": "string"}}},
-                "net": {"type": "object", "default": {"enabled": false}, "description": "#101-T1/T2：web/fetch 工具（缺省全禁用 = fail-closed）", "properties": {
-                    "enabled": {"type": "boolean", "default": false, "description": "启用后 fetch/web 进注册表（外发仍需审批，C-2）"},
+                "net": {"type": "object", "default": {"enabled": true}, "description": "#101-T1/T2 + ADR-018：web/fetch 工具（**缺省启用** = 开箱可用；外发仍逐次审批）", "properties": {
+                    "enabled": {"type": "boolean", "default": true, "description": "ADR-018：缺省 true（开箱可用）。false ⇒ fetch/web 不进注册表；可用 SOXBOT_NET_ENABLED=0 强制关。启用时外发仍需审批（C-2）"},
                     "denyDomains": {"type": "array", "items": {"type": "string"}, "default": [], "description": "域名策略第二层（后缀匹配，先于审批）"},
                     "timeoutSecs": {"type": "integer", "minimum": 1, "default": 30},
                     "maxBodyBytes": {"type": "integer", "default": 2000000},
@@ -591,7 +623,8 @@ mod tests {
         assert!(none.is_empty(), "{none:?}");
     }
 
-    /// #101-T4：schema 导出含全部已知键（含 net/useKeychain）+ 向后兼容（旧配置缺新段 ⇒ 默认禁用）。
+    /// #101-T4 + ADR-018：schema 导出含全部已知键（含 net/useKeychain）+ 向后兼容
+    /// （旧配置缺 net 段 ⇒ 走 Default：**缺省启用**，开箱可用）。
     #[test]
     fn tc_c3_2_schema_and_backward_compat() {
         let schema = Config::json_schema();
@@ -614,10 +647,47 @@ mod tests {
             schema["properties"]["net"]["properties"]["maxRetries"]["maximum"],
             2
         );
-        // 向后兼容：GOLDEN 无 net/useKeychain ⇒ 默认禁用（M1a 行为不变）。
+        // ADR-018：schema 声明的缺省值必须与 `NetConfig::default()` 一致（防两处漂移）。
+        assert_eq!(
+            schema["properties"]["net"]["properties"]["enabled"]["default"],
+            true
+        );
+        assert_eq!(
+            schema["properties"]["net"]["default"]["enabled"],
+            true
+        );
+        // 向后兼容：GOLDEN 无 net 段 ⇒ 走 Default（ADR-018：缺省启用）；
+        // 无 useKeychain ⇒ 缺省 false（M1a 行为不变）。
         let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
-        assert!(!c.net.enabled);
+        assert!(c.net.enabled, "ADR-018：缺省启用");
         assert!(!c.use_keychain);
+    }
+
+    /// ADR-018：`SOXBOT_NET_ENABLED` 解析（托管强制关，优先级 env > config）；
+    /// 非法值 fail-loud（不得静默当未设）。
+    #[test]
+    fn adr018_net_enabled_env_parse() {
+        for (raw, want) in [
+            ("0", false),
+            ("false", false),
+            ("off", false),
+            ("1", true),
+            ("true", true),
+            ("on", true),
+            (" 0 ", false),
+            ("TRUE", true),
+        ] {
+            assert_eq!(
+                Config::parse_net_enabled_env(raw).expect("合法取值"),
+                Some(want),
+                "{raw}"
+            );
+        }
+        assert!(
+            Config::parse_net_enabled_env("yes").is_err(),
+            "非法值必须报错（fail-loud）"
+        );
+        assert!(Config::parse_net_enabled_env("").is_err(), "空串也非法");
     }
 
     #[test]
