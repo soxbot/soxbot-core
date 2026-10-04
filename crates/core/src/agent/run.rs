@@ -261,8 +261,13 @@ impl<'a> AgentLoop<'a> {
                 });
                 let args: serde_json::Value =
                     serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
-                let ctx =
-                    ToolContext::new(self.sandbox, self.gate, self.bash_config, &self.net_config);
+                let ctx = ToolContext::new(
+                    self.sandbox,
+                    self.gate,
+                    self.bash_config,
+                    &self.net_config,
+                )
+                .with_role_policy(self.role_policy.as_ref());
                 let result = self.registry.execute(&call.name, &args, &ctx);
                 let ok = result.is_ok();
                 executed += 1;
@@ -1096,5 +1101,45 @@ mod tests {
             names2.iter().any(|n| n == "fetch") && names2.iter().any(|n| n == "web"),
             "net 开启应含 net：{names2:?}"
         );
+    }
+
+    /// #118 TC-AC1-2：角色策略过滤 `request.tools`（与 prompt 同源；bash 不在其中）。
+    #[test]
+    fn t118_ac1_role_policy_filters_request_tools() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_ev: &RunEvent| {};
+        let t = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &t,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        // 角色白名单：仅 fs 组（bash 不在其中）。
+        loop_.role_policy = Some(crate::tools::registry::RolePolicy {
+            allow: ["fs".to_string()].into_iter().collect(),
+            deny: Default::default(),
+        });
+        let _ = loop_.run("hi", &cancel, &mut noop);
+        let names: Vec<String> = t.seen.lock().expect("seen")[0]
+            .tools
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n == "bash"),
+            "未授权工具不得进请求：{names:?}"
+        );
+        assert!(names.iter().any(|n| n == "fs_read"), "{names:?}");
+        // 与执行层同一判据（纵深一致）。
+        let policy = loop_.role_policy.as_ref().expect("有策略");
+        assert!(!policy.allows("bash") && policy.allows("fs_read"));
     }
 }

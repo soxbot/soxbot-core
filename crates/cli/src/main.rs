@@ -228,6 +228,17 @@ fn cmd_run_print(
         },
         None => None,
     };
+    // #118：角色工具策略 sidecar（未知组/语法错 ⇒ 退出 2，fail-closed）。
+    let role_policy = match &role {
+        Some(name) => match soxbot_core::prompt::load_role_policy(paths.root(), name) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
     match soxbot_runtime::run::run_once(
         &config,
         &paths,
@@ -238,6 +249,7 @@ fn cmd_run_print(
         &mut on_event,
         None,
         role_prompt.as_deref(),
+        role_policy.as_ref(),
         &skill_roots,
         mcp_pool.as_ref(),
     ) {
@@ -511,8 +523,14 @@ fn run_tui_round(
     );
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
-    let role_prompt = match role_r.lock().expect("角色 cell").clone() {
-        Some(name) => Some(load_role(paths_r.root(), &name)?),
+    let role_name = role_r.lock().expect("角色 cell").clone();
+    let role_prompt = match &role_name {
+        Some(name) => Some(load_role(paths_r.root(), name)?),
+        None => None,
+    };
+    // #118：角色工具策略 sidecar（每轮重载；未知组/语法错 ⇒ 前置失败）。
+    let role_policy = match &role_name {
+        Some(name) => soxbot_core::prompt::load_role_policy(paths_r.root(), name)?,
         None => None,
     };
     let out = match cur {
@@ -527,6 +545,7 @@ fn run_tui_round(
             on_event,
             on_ask,
             role_prompt.as_deref(),
+            role_policy.as_ref(),
             skill_roots_r,
             mcp_pool_r,
         ),
@@ -540,6 +559,7 @@ fn run_tui_round(
             on_event,
             on_ask,
             role_prompt.as_deref(),
+            role_policy.as_ref(),
             skill_roots_r,
             mcp_pool_r,
         ),

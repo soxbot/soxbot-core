@@ -1315,14 +1315,21 @@ pub fn run_tui(
                             SA::ViewPrompt => {
                                 // 与 runner 同源：角色即时装载（fail-loud 回显）+ 同一 MCP 池。
                                 let result = (|| -> Result<String, String> {
-                                    let role_prompt =
-                                        match role_cell.lock().expect("角色 cell").clone() {
-                                            Some(name) => Some(soxbot_core::prompt::load_role(
-                                                paths.root(),
-                                                &name,
-                                            )?),
-                                            None => None,
-                                        };
+                                    let role_name = role_cell.lock().expect("角色 cell").clone();
+                                    let role_prompt = match &role_name {
+                                        Some(name) => Some(soxbot_core::prompt::load_role(
+                                            paths.root(),
+                                            name,
+                                        )?),
+                                        None => None,
+                                    };
+                                    let role_policy = match &role_name {
+                                        Some(name) => soxbot_core::prompt::load_role_policy(
+                                            paths.root(),
+                                            name,
+                                        )?,
+                                        None => None,
+                                    };
                                     soxbot_runtime::run::system_prompt_view(
                                         &paths,
                                         &workspace,
@@ -1330,6 +1337,7 @@ pub fn run_tui(
                                         &skill_roots,
                                         mcp,
                                         &config.net,
+                                        role_policy.as_ref(),
                                     )
                                 })();
                                 sb.push(&match result {

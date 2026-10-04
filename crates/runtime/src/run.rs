@@ -208,6 +208,8 @@ pub fn run_once(
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     role_prompt: Option<&str>,
+    // 角色工具策略（#118：`<home>/roles/<name>.toml` 装载；None = 全允许）。
+    role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
     // 技能根（#107-T5：构造受旗治理；发现非空 ⇒ -p 系统提示追加技能段）。
     skills: &SkillRoots,
     // MCP 桥接池（#108-T3：None=未桥接；Arc 共享——Registry 持引用）。
@@ -283,6 +285,7 @@ pub fn run_once(
         &mut on_event_journal,
         on_ask,
         role_prompt,
+        role_policy,
         skills,
         mcp,
         paths.root(),
@@ -322,6 +325,8 @@ pub fn run_once_in_session(
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     role_prompt: Option<&str>,
+    // 角色工具策略（#118：同 run_once）。
+    role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
     // 技能根（#107-T5：同 run_once）。
     skills: &SkillRoots,
     // MCP 桥接池（#108-T3：同 run_once）。
@@ -383,6 +388,7 @@ pub fn run_once_in_session(
         &mut on_event_journal,
         on_ask,
         role_prompt,
+        role_policy,
         skills,
         mcp,
         paths.root(),
@@ -473,14 +479,14 @@ pub fn system_prompt_view(
     skills: &SkillRoots,
     mcp: Option<&std::sync::Arc<McpPool>>,
     net: &soxbot_core::tools::net_tools::NetConfig,
+    role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
 ) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
     let (registry, warnings) = assemble_registry(mcp);
     let all_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().cloned().collect();
-    // #115：与 run 同一可用集函数（展示即实发）。
-    let tool_defs =
-        soxbot_core::tools::registry::active_tool_defs(all_defs, net, None);
+    // #115/#118：与 run 同一可用集函数（展示即实发）。
+    let tool_defs = soxbot_core::tools::registry::active_tool_defs(all_defs, net, role_policy);
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(&tool_defs),
     };
@@ -664,6 +670,8 @@ pub fn run_once_with_selected(
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     // 角色追加式 system 段（#106-T6；None = 无角色）。
     role_prompt: Option<&str>,
+    // 角色工具策略（#118；None = 全允许）。
+    role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
     // 技能根（#107-T5：构造受旗治理）。
     skills: &SkillRoots,
     // MCP 桥接池（#108-T3：None=未桥接）。
@@ -697,9 +705,9 @@ pub fn run_once_with_selected(
     let skill_lib = SkillLibrary::discover(skills);
     let all_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().cloned().collect();
-    // #115：可用集唯一函数（无角色策略 ⇒ None；#118 接入角色 sidecar）。
+    // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
-        soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, None);
+        soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
     let prefix =
         assemble_system_prompt(role_prompt, &skill_lib, workspace, soxbot_home, &tool_defs);
     let mut loop_ = AgentLoop::new(
@@ -713,6 +721,8 @@ pub fn run_once_with_selected(
     );
     // #101-T4：config.json `net` 段 → AgentLoop（缺省全禁用 = fail-closed）。
     loop_.net_config = config.net.clone();
+    // #118：角色工具策略 → AgentLoop（request.tools 过滤 + 执行层纵深拒绝）。
+    loop_.role_policy = role_policy.cloned();
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
@@ -972,6 +982,7 @@ fn run_graph_impl(
             &mut node_events,
             on_ask.clone(),
             None,                   // 图节点角色传播：移交登记（批 C）
+            None, // 角色策略（#118）
             &SkillRoots::default(), // 图面无旗入口（S4 双口范围外；批C assemble 统一）
             None, // 图面 MCP 同未接旗（#108-T3：None=未桥接；接入点批D assemble 统一）
             &std::env::temp_dir().join("soxbot-assemble-home"),
@@ -1158,6 +1169,7 @@ mod tests {
             &mut on_event,
             None,
             None,
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
@@ -1194,6 +1206,7 @@ mod tests {
             &mut on_event,
             None,
             None, // 角色（#106-T6）
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
         );
@@ -1273,6 +1286,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None, // 角色（#106-T6）
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
         );
@@ -1358,6 +1372,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None, // 角色（#106-T6）
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
         )
@@ -1440,6 +1455,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             Some("你是架构师。"), // #106-T6：role_prompt 参=内容（runner 层负责 load_role）
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
         )
@@ -1482,6 +1498,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
         );
@@ -1577,6 +1594,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
@@ -1612,6 +1630,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
@@ -1658,6 +1677,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             None,
+            None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
@@ -2278,6 +2298,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &soxbot_core::tools::net_tools::NET_OFF,
+            None,
         )
         .expect("视图应成");
         assert!(view.contains("soxbot 指令装配视图"), "{view}");
@@ -2291,6 +2312,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &soxbot_core::tools::net_tools::NET_OFF,
+            None,
         )
         .expect("视图应成");
         assert!(vr.contains("走查角色"), "{vr}");

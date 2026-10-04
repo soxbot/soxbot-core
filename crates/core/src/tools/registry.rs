@@ -27,6 +27,8 @@ pub struct ToolContext<'a> {
     pub bash_config: &'a BashConfig,
     /// net 配置（#101-T1：默认 `NET_OFF` 禁用；C-2 fail-closed）。
     pub net: &'a NetConfig,
+    /// 角色工具策略（#118 纵深防御）：`None` = 全允许（既有调用点行为不变）。
+    pub role_policy: Option<&'a RolePolicy>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -42,12 +44,20 @@ impl<'a> ToolContext<'a> {
             gate,
             bash_config,
             net,
+            role_policy: None,
         }
     }
 
     /// 默认策略（DenyBash）便捷构造——fail-closed（裁定 #5）；net 默认禁用（#101-T1）。
     pub fn with_default_gate(sandbox: &'a PathSandbox, bash_config: &'a BashConfig) -> Self {
         Self::new(sandbox, &DenyBashGate, bash_config, &net_tools::NET_OFF)
+    }
+
+    /// 附角色策略（#118；构建式——不扰动既有 `new` 调用点）。
+    #[must_use]
+    pub fn with_role_policy(mut self, policy: Option<&'a RolePolicy>) -> Self {
+        self.role_policy = policy;
+        self
     }
 }
 
@@ -411,6 +421,15 @@ pub fn execute(
     args: &serde_json::Value,
     ctx: &ToolContext<'_>,
 ) -> Result<String, ToolError> {
+    // #118 纵深防御：角色策略未授权 ⇒ fail-closed（即使绕过请求过滤也拒绝）。
+    if let Some(p) = ctx.role_policy
+        && !p.allows(name)
+    {
+        return Err(ToolError::new(
+            ToolErrorCode::ToolNotAllowed,
+            format!("角色未授权工具：{name}（被 tools_allow/tools_deny 拦截）——请换方案或调整角色策略"),
+        ));
+    }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
         Some(t) => (t.exec)(args, ctx),
         None => Err(ToolError::new(
@@ -884,5 +903,34 @@ mod tests {
         let active = active_tool_defs(all, &net_on, Some(&p2));
         assert!(!active.iter().any(|d| d.name == "fetch" || d.name == "web"));
         assert!(active.iter().any(|d| d.name == "fs_read"));
+    }
+
+    /// #118 TC-AC2-1：执行层纵深拒绝——角色未授权 ⇒ `ToolNotAllowed`
+    /// （即使请求过滤被绕过也 fail-closed）；已授权工具照常。
+    #[test]
+    fn t118_ac2_execution_guard_denies_unallowed() {
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        let policy = RolePolicy {
+            allow: ["fs".to_string()].into_iter().collect(),
+            deny: Default::default(),
+        };
+        let c = ctx(&s, &gate, &cfg).with_role_policy(Some(&policy));
+        let e = execute("bash", &serde_json::json!({"command": "echo hi"}), &c)
+            .expect_err("未授权必拒");
+        assert_eq!(e.code, ToolErrorCode::ToolNotAllowed);
+        assert!(e.message.contains("角色未授权"), "{e}");
+        // 已授权工具不受影响。
+        let out = execute(
+            "fs_write",
+            &serde_json::json!({"path": "a.txt", "content": "x"}),
+            &c,
+        )
+        .expect("已授权工具应可执行");
+        assert!(out.contains("已写入"), "{out}");
+        // 无策略 ⇒ 全允许（既有行为不变）。
+        let c0 = ctx(&s, &gate, &cfg);
+        assert!(execute("bash", &serde_json::json!({"command": "true"}), &c0).is_ok());
     }
 }

@@ -36,6 +36,8 @@ pub enum ToolErrorCode {
     NetFailed,
     /// MCP 桥接执行失败（#108-T2：对端 error/isError/协议违规/进程不可用）。
     McpFailed,
+    /// 角色策略未授权该工具（#118：`tools_allow`/`tools_deny` 纵深拦截至）。
+    ToolNotAllowed,
 }
 
 /// 工具错误：`code` 稳定 + `message` 可操作。

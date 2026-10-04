@@ -61,6 +61,51 @@ pub fn load_role(home: &Path, name: &str) -> Result<String, String> {
     })
 }
 
+/// 角色工具策略 sidecar（#118）：`<home>/roles/<name>.toml`（**可选**）。
+///
+/// - 文件不存在 ⇒ `Ok(None)`（= 全允许，= 既有行为，向后兼容）；
+/// - 语法错 / 未知能力组 ⇒ `Err`（fail-loud，字段路径进文案）；
+/// - 组名值域 = [`crate::tools::registry::TOOL_GROUP_NAMES`]（唯一真源）。
+pub fn load_role_policy(
+    home: &Path,
+    name: &str,
+) -> Result<Option<crate::tools::registry::RolePolicy>, String> {
+    if !valid_name(name) {
+        return Err(format!("角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"));
+    }
+    let path = roles_dir(home).join(format!("{name}.toml"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("读取角色策略失败（{}）：{e}", path.display())),
+    };
+    #[derive(serde::Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        tools_allow: Vec<String>,
+        #[serde(default)]
+        tools_deny: Vec<String>,
+    }
+    let raw: Raw = toml::from_str(&text).map_err(|e| {
+        format!(
+            "角色策略解析失败（{}）：{e}\n期望形状：tools_allow=[\"fs\", \"search\"]；tools_deny=[\"net\"]",
+            path.display()
+        )
+    })?;
+    for g in raw.tools_allow.iter().chain(raw.tools_deny.iter()) {
+        if !crate::tools::registry::TOOL_GROUP_NAMES.contains(&g.as_str()) {
+            return Err(format!(
+                "角色 {name} 策略含未知能力组「{g}」——可用：{}",
+                crate::tools::registry::TOOL_GROUP_NAMES.join(" ")
+            ));
+        }
+    }
+    Ok(Some(crate::tools::registry::RolePolicy {
+        allow: raw.tools_allow.into_iter().collect(),
+        deny: raw.tools_deny.into_iter().collect(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +145,69 @@ mod tests {
             list_roles(home.path()),
             vec!["a".to_string(), "b".to_string()]
         );
+    }
+
+    /// #118 TC-AC5-1：无 sidecar ⇒ `Ok(None)`（= 全允许，向后兼容）。
+    #[test]
+    fn t118_ac5_missing_sidecar_is_none() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(roles_dir(home.path()).join("plain.md"), "你是助手。").expect("写");
+        assert!(load_role_policy(home.path(), "plain").expect("缺 sidecar 非错").is_none());
+    }
+
+    /// #118 TC-AC1-1：sidecar 解析为 `RolePolicy`（allow/deny）。
+    #[test]
+    fn t118_ac1_sidecar_parses_policy() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(
+            roles_dir(home.path()).join("coding.toml"),
+            "tools_allow = [\"fs\", \"search\"]\ntools_deny = [\"net\"]\n",
+        )
+        .expect("写 sidecar");
+        let p = load_role_policy(home.path(), "coding")
+            .expect("解析应成")
+            .expect("应有策略");
+        assert!(p.allows("fs_read"));
+        assert!(p.allows("search_grep"));
+        assert!(!p.allows("bash"), "白名单外必拒");
+        assert!(!p.allows("fetch"), "deny 必生效");
+    }
+
+    /// #118 TC-AC4-1：未知能力组 ⇒ fail-loud（列出可用组）。
+    #[test]
+    fn t118_ac4_unknown_group_fails_loud() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(
+            roles_dir(home.path()).join("ops.toml"),
+            "tools_allow = [\"net-remote\"]\n",
+        )
+        .expect("写");
+        let e = load_role_policy(home.path(), "ops").expect_err("未知组必拒");
+        assert!(e.contains("net-remote"), "{e}");
+        assert!(e.contains("fs") && e.contains("bash"), "应列可用组：{e}");
+    }
+
+    /// #118 TC-AC6-1：sidecar 语法错 ⇒ 字段/形状进文案（fail-loud）。
+    #[test]
+    fn t118_ac6_bad_toml_fails_loud() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(roles_dir(home.path()).join("broken.toml"), "tools_allow = [\n")
+            .expect("写");
+        let e = load_role_policy(home.path(), "broken").expect_err("语法错必拒");
+        assert!(e.contains("角色策略解析失败"), "{e}");
+        assert!(e.contains("tools_allow"), "应给形状提示：{e}");
+    }
+
+    /// #118：角色名非法 ⇒ 与 `load_role` 同口径 fail-closed。
+    #[test]
+    fn t118_policy_name_validation() {
+        let home = tempfile::tempdir().expect("tempdir");
+        for bad in ["..", "a/b", ""] {
+            assert!(load_role_policy(home.path(), bad).is_err(), "必拒：{bad}");
+        }
     }
 }
