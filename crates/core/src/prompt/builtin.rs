@@ -12,11 +12,6 @@ pub const BASE_PROMPT_VERSION: u32 = 2;
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";
 
-/// M1a 固定工具组全集（§4.6）。
-///
-/// 能力段**固定列出全集**（schema 平台一致）；实际可用性属元数据，不进前缀字节。
-pub const M1A_TOOL_GROUPS: [&str; 3] = ["bash", "fs", "search"];
-
 /// 基座提示（层 1；首行带版本号）。
 pub fn base_prompt() -> String {
     format!(

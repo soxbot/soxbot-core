@@ -39,6 +39,8 @@ pub struct AgentLoop<'a> {
     pub bash_config: &'a BashConfig,
     /// net 配置（#101-T1：默认禁用——不注册不执行；T4 接真实 config）。
     pub net_config: crate::tools::net_tools::NetConfig,
+    /// 角色工具策略（#115 接缝；#118 从 sidecar 装载后注入）。None = 全允许。
+    pub role_policy: Option<crate::tools::registry::RolePolicy>,
     /// 工具轮次上限（默认 [`MAX_TOOL_ROUNDS`]；测试可调小）。
     pub max_tool_rounds: usize,
 }
@@ -63,6 +65,7 @@ impl<'a> AgentLoop<'a> {
             gate,
             bash_config,
             net_config: crate::tools::net_tools::NetConfig::default(),
+            role_policy: None,
             max_tool_rounds: MAX_TOOL_ROUNDS,
         }
     }
@@ -160,17 +163,13 @@ impl<'a> AgentLoop<'a> {
 
             let request = ChatRequest {
                 messages: messages.clone(),
-                // #101-T1 禁用不注册：net 关闭时不把 fetch/web 传给 prompt。
-                tools: self
-                    .registry
-                    .defs()
-                    .into_iter()
-                    .filter(|d| {
-                        self.net_config.enabled
-                            || !crate::tools::net_tools::is_net_tool(d.name.as_str())
-                    })
-                    .cloned()
-                    .collect(),
+                // #115：可用集唯一函数——prompt 工具段与 request.tools 同源
+                //（禁用/角色裁减一处生效，杜绝「看得见调不动」）。
+                tools: crate::tools::registry::active_tool_defs(
+                    self.registry.defs().into_iter().cloned().collect(),
+                    &self.net_config,
+                    self.role_policy.as_ref(),
+                ),
                 max_output_tokens: self.model.caps.max_tokens,
             };
             let mut stream = match self.transport.stream(self.model, &request, plan.use_tools) {
@@ -1054,5 +1053,48 @@ mod tests {
         let v = serde_json::to_value(&c).expect("序列化");
         assert_eq!(v["id"], "x");
         assert_eq!(v["name"], "fs_read");
+    }
+
+    /// #115 TC-AC3-1：`request.tools` 与 prompt 工具段**同源**——net 关闭 ⇒
+    /// 请求不含 fetch/web；net 开启 ⇒ 含（可用集唯一函数到位）。
+    #[test]
+    fn t115_ac3_request_tools_share_available_set() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_ev: &RunEvent| {};
+        // 默认 net 关闭（NetConfig::default().enabled = false）。
+        let t1 = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let loop1 = AgentLoop::new("系统", &model, &t1, &registry, &sandbox, &AllowAllGate, &cfg);
+        let _ = loop1.run("hi", &cancel, &mut noop);
+        let names1: Vec<String> = t1.seen.lock().expect("seen")[0]
+            .tools
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        assert!(
+            !names1.iter().any(|n| n == "fetch" || n == "web"),
+            "net 关闭不得含 net：{names1:?}"
+        );
+        assert!(names1.iter().any(|n| n == "fs_read"), "非 net 工具应在：{names1:?}");
+        // net 开启 ⇒ 含 net（与禁用同一函数派生）。
+        let t2 = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let mut loop2 = AgentLoop::new("系统", &model, &t2, &registry, &sandbox, &AllowAllGate, &cfg);
+        loop2.net_config = crate::tools::net_tools::NetConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let _ = loop2.run("hi", &cancel, &mut noop);
+        let names2: Vec<String> = t2.seen.lock().expect("seen")[0]
+            .tools
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        assert!(
+            names2.iter().any(|n| n == "fetch") && names2.iter().any(|n| n == "web"),
+            "net 开启应含 net：{names2:?}"
+        );
     }
 }

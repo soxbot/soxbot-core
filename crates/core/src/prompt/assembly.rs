@@ -3,8 +3,9 @@
 //! 硬性要求（AC-3）：
 //! 1. **TC-AC3-2**：同配置两次装配，[`AssembledPrompt::prefix_text`] byte-identical
 //!    （黄金前缀快照钉死层 1–4 的字节形状）；
-//! 2. **TC-AC3-4**：跨能力变体（不同 [`Capabilities`]），**工具定义段 byte-identical**——
-//!    可用性标记**不进前缀字节**，只落在 [`AssembledPrompt::available_tool_groups`] 元数据。
+//! 2. **TC-AC3-4**（#115 修订，业主 2026 裁定 2）：**同一可用集 ⇒ 工具定义段 byte-identical**——
+//!    可用集（角色 / net / MCP）变化 ⇒ 工具段随之裁减（「看得见调不动」退役）；
+//!    [`AssembledPrompt::available_tool_groups`] 元数据同步反映可用性。
 //!
 //! 层 6（用户/本轮）易变，置末尾且不计入前缀。
 
@@ -12,7 +13,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::builtin::{BASE_PROMPT_VERSION, M1A_TOOL_GROUPS, ROLE, base_prompt};
+use super::builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 use super::discovery::{ContextFile, discover_context_files};
 use super::skills::{Skill, segment_content};
 
@@ -229,11 +230,11 @@ fn render_segment(s: &Segment) -> String {
     format!("== [{idx}/6] {label} ==\n{}", s.content)
 }
 
-/// 能力段：全集固定列出（不随可用性变化）+ 工具定义段（TC-AC3-4 的判据对象）。
+/// 能力段：工具组词表（唯一真源 `TOOL_GROUP_NAMES`）+ 工具定义段（随可用集裁减）。
 fn capabilities_content(tools: &[ToolDef]) -> String {
     format!(
-        "工具组：{}（全集固定列出；实际可用性属元数据，不进入本前缀）\n{}",
-        M1A_TOOL_GROUPS.join("、"),
+        "工具组：{}（可用性随角色/配置裁减；未列出的工具不可调用）\n{}",
+        crate::tools::registry::TOOL_GROUP_NAMES.join("、"),
         tools_section(tools)
     )
 }
@@ -406,7 +407,7 @@ mod tests {
 - 被拒绝后必须换方案或明确上报，不得静默跳过。
 - 本提示为版本化基座；项目上下文与用户输入在其后按固定层序追加。
 == [2/6] host capabilities ==
-工具组：bash、fs、search（全集固定列出；实际可用性属元数据，不进入本前缀）
+工具组：bash、fs、search、net、mcp（可用性随角色/配置裁减；未列出的工具不可调用）
 工具定义：（无）
 == [3/6] role ==
 角色：general（M1a 固定）
@@ -537,31 +538,34 @@ mod tests {
         );
     }
 
-    /// TC-AC3-4：跨能力变体——前缀 byte-identical（可用性只在元数据），且元数据确实不同。
+    /// TC-AC3-4（#115 修订）：**同一可用集 ⇒ 前缀 byte-identical**（缓存判据）；
+    /// 可用集裁减 ⇒ 工具定义段随之变化（「看得见调不动」退役）；元数据同步。
     #[test]
-    fn tc_ac3_4_capability_variants_keep_prefix_identical_and_metadata_distinct() {
+    fn tc_ac3_4_same_available_set_identical_and_trimming_visible() {
         let (_d, root) = fixture(&[]);
-        let caps_rich = Capabilities {
+        let caps = Capabilities {
             tool_groups: ["fs".to_string(), "search".to_string()]
                 .into_iter()
                 .collect(),
         };
-        let caps_bare = Capabilities::default();
+        // 同一可用集两次装配 ⇒ byte-identical（缓存判据）。
         let tools = vec![tool("fs"), tool("bash")]; // 故意乱序：fs 在前
-        let a = assemble(&config(&root, &caps_rich, &tools, None));
-        let b = assemble(&config(&root, &caps_bare, &tools, None));
-        assert_eq!(a.prefix_text, b.prefix_text, "可用性标记不进前缀字节");
-        // 工具定义段 byte-identical（两份前缀中的同名段逐字节一致——由前缀全等保证），
-        // 并验证排序：bash 在 fs 前（字典序，与传入顺序无关）。
+        let a = assemble(&config(&root, &caps, &tools, None));
+        let b = assemble(&config(&root, &caps, &tools, None));
+        assert_eq!(a.prefix_text, b.prefix_text, "同一可用集必须 byte-identical");
+        // 工具定义段按名称排序（与传入顺序无关）。
         let (bash, fs) = (
             a.prefix_text.find("### tool bash").expect("bash"),
             a.prefix_text.find("### tool fs").expect("fs"),
         );
         assert!(bash < fs, "工具定义段按名称排序（{bash}<{fs}）");
-        assert_ne!(
-            a.available_tool_groups, b.available_tool_groups,
-            "元数据必须反映可用性差异（防测试恒真）"
-        );
+        // 可用集裁减（去掉 bash）⇒ 前缀变化：工具段随之裁减（言行一致）。
+        let trimmed = vec![tool("fs")];
+        let c = assemble(&config(&root, &caps, &trimmed, None));
+        assert_ne!(a.prefix_text, c.prefix_text, "可用集变化必须反映到前缀");
+        assert!(!c.prefix_text.contains("### tool bash"), "被裁减的工具不得出现");
+        assert!(c.prefix_text.contains("### tool fs"), "保留的工具必须在");
+        // 元数据同步反映可用性。
         assert_eq!(
             a.available_tool_groups,
             vec!["fs".to_string(), "search".to_string()]

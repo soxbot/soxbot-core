@@ -1,7 +1,9 @@
-//! 工具注册表：10 个 `ToolDef` 实例（#101-T1 起 net 二工具）（T4 裁定 #6 落地）+ 分发执行。
+//! 工具注册表（#115 重构为**表驱动单一真源**）+ 分发执行 + 可用集。
 //!
-//! - `tool_defs()`：字典序输出（与 T4「工具段按 name 字典序」纪律一致）；
-//! - `execute(name, args, ctx)`：单一分发入口（T12 agent 循环消费）；
+//! - [`TOOL_TABLE`]：**唯一真源**——名字 / schema / 分发 / 组归属全部由它派生；
+//! - [`tool_defs`]：字典序输出（与 T4「工具段按 name 字典序」纪律一致）；
+//! - [`execute`]：单一分发入口（T12 agent 循环消费）；
+//! - [`active_tool_defs`]：可用集唯一函数（prompt 工具段与 `request.tools` 同源）；
 //! - 默认审批策略 = `DenyBashGate`（fail-closed，§4.12 默认拒绝）。
 
 use std::collections::BTreeMap;
@@ -52,215 +54,406 @@ impl<'a> ToolContext<'a> {
 /// JSON Schema 片段常量（裁定 #9：字面量，形状与参数结构一一对应）。
 const S_PATH: &str = r#""path":{"type":"string","description":"workspace 内相对或绝对路径"}"#;
 
-/// 10 工具的 `ToolDef` 实例，**字典序**（bash < fs_edit < fs_list < fs_read < fs_write
-/// < search_find < search_glob < search_grep）。
-pub fn tool_defs() -> Vec<ToolDef> {
-    let defs = [
-        (
-            "bash",
-            "在 workspace 根以 sh -c 执行一条 shell 命令，返回 exit code 与 stdout/stderr。★ 不受路径沙箱约束（可操作 workspace 外），每次执行前需审批；拒绝后请换方案或上报",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "完整 shell 命令（sh 语法）"}
-                },
-                "required": ["command"]
-            }),
-        ),
-        (
-            "fetch",
-            "抓取网页文本：仅 http/https；外发默认需审批（fail-closed）+ 域名策略第二层；超时/大小上限受配置约束",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "完整 URL（http/https）"}
-                },
-                "required": ["url"]
-            }),
-        ),
-        (
+// ───────────────────────── 单一真源：工具表（#115）─────────────────────────
+//
+// `TOOL_TABLE` 是**唯一真源**：名字 / schema / 分发 / 组归属**全部由它派生**。
+// 新增工具只改这里一处——#101-T1 的教训是「注册表在多处手写，扩容必漏」。
+
+/// 工具执行函数指针形状（HRTB：`ToolContext` 的内层生命周期独立于借用）。
+pub type ToolExec =
+    for<'a> fn(&serde_json::Value, &ToolContext<'a>) -> Result<String, ToolError>;
+
+/// 工具规格（表条目）。
+pub struct ToolSpec {
+    /// 工具名（模型可见；也是分发键）。
+    pub name: &'static str,
+    /// 能力组（[`TOOL_GROUP_NAMES`] 之一）。
+    pub group: &'static str,
+    /// 模型可见描述。
+    pub description: &'static str,
+    /// JSON Schema（`fn` 指针：`serde_json::Value` 非 const 可构造）。
+    pub schema: fn() -> serde_json::Value,
+    /// 分发执行（参数解析 + 调用实现）。
+    pub exec: ToolExec,
+}
+
+/// 能力组词表（唯一真源）。
+///
+/// `mcp` 是**动态组**（`mcp_` 前缀，成员由会话的 MCP 池决定，不在此枚举）；
+/// 其余组由 [`TOOL_TABLE`] 的 `group` 字段派生成员（[`tools_in_group`]）。
+pub const TOOL_GROUP_NAMES: &[&str] = &["bash", "fs", "search", "net", "mcp"];
+
+// ── schema：每工具一个（表引用；与参数结构一一对应）──
+
+fn schema_bash() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "完整 shell 命令（sh 语法）"}
+        },
+        "required": ["command"]
+    })
+}
+
+fn schema_fetch() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "description": "完整 URL（http/https）"}
+        },
+        "required": ["url"]
+    })
+}
+
+fn schema_fs_edit() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "workspace 内文件路径"},
+            "old_text": {"type": "string", "description": "待替换的精确文本（必须唯一匹配）"},
+            "new_text": {"type": "string", "description": "替换后的文本"}
+        },
+        "required": ["path", "old_text", "new_text"]
+    })
+}
+
+fn schema_fs_list() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": { "path": {"type": "string", "description": "workspace 内目录路径"} },
+        "required": ["path"]
+    })
+}
+
+fn schema_fs_read() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": { "path": {"type": "string", "description": "workspace 内文件路径"} },
+        "required": ["path"]
+    })
+}
+
+fn schema_fs_write() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "workspace 内文件路径"},
+            "content": {"type": "string", "description": "完整文件内容"}
+        },
+        "required": ["path", "content"]
+    })
+}
+
+fn schema_search_find() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "workspace 内起始目录"},
+            "pattern": {"type": "string", "description": "文件名模式，如 *.rs"}
+        },
+        "required": ["path", "pattern"]
+    })
+}
+
+fn schema_search_glob() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "workspace 内起始目录"},
+            "pattern": {"type": "string", "description": "glob 模式，如 src/**/*.rs"}
+        },
+        "required": ["path", "pattern"]
+    })
+}
+
+fn schema_search_grep() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "workspace 内文件或目录"},
+            "pattern": {"type": "string", "description": "字面子串"},
+            "case_insensitive": {"type": "boolean", "description": "忽略大小写（默认 false）"}
+        },
+        "required": ["path", "pattern"]
+    })
+}
+
+fn schema_web() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "检索词"}
+        },
+        "required": ["query"]
+    })
+}
+
+// ── exec：每工具一个（参数形状提示 + 实现调用）──
+
+fn exec_bash(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    bash_tool::execute(
+        ctx.sandbox,
+        ctx.gate,
+        parse_params("bash", r#"{"command": "…"}"#, args)?,
+        ctx.bash_config,
+    )
+}
+
+fn exec_fetch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    net_tools::fetch(
+        ctx.net,
+        ctx.gate,
+        parse_params::<net_tools::FetchParams>("fetch", r#"{"url": "https://…"}"#, args)?,
+    )
+}
+
+fn exec_fs_edit(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    fs_tools::edit(
+        ctx.sandbox,
+        parse_params::<EditParams>(
             "fs_edit",
-            "精确文本替换：old_text 必须在文件中唯一匹配（0 处或多处都报错）；先 fs_read 确认精确文本（含缩进/换行）",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "workspace 内文件路径"},
-                    "old_text": {"type": "string", "description": "待替换的精确文本（必须唯一匹配）"},
-                    "new_text": {"type": "string", "description": "替换后的文本"}
-                },
-                "required": ["path", "old_text", "new_text"]
-            }),
-        ),
-        (
-            "fs_list",
-            "列出目录的单层条目（类型/大小/名称，按名称排序）",
-            serde_json::json!({
-                "type": "object",
-                "properties": { "path": {"type": "string", "description": "workspace 内目录路径"} },
-                "required": ["path"]
-            }),
-        ),
-        (
-            "fs_read",
-            "读取文件全文（UTF-8 文本；超过 256KB 截断并标记）",
-            serde_json::json!({
-                "type": "object",
-                "properties": { "path": {"type": "string", "description": "workspace 内文件路径"} },
-                "required": ["path"]
-            }),
-        ),
-        (
+            r#"{"path": "…", "old_text": "…", "new_text": "…"}"#,
+            args,
+        )?,
+    )
+}
+
+fn exec_fs_list(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    fs_tools::list(
+        ctx.sandbox,
+        parse_params::<fs_tools::ListParams>("fs_list", format!("{{{S_PATH}}}").as_str(), args)?,
+    )
+}
+
+fn exec_fs_read(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    fs_tools::read(
+        ctx.sandbox,
+        parse_params::<fs_tools::ReadParams>("fs_read", format!("{{{S_PATH}}}").as_str(), args)?,
+    )
+}
+
+fn exec_fs_write(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    fs_tools::write(
+        ctx.sandbox,
+        parse_params::<fs_tools::WriteParams>(
             "fs_write",
-            "全量写入文件（不存在则创建，父目录自动创建）",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "workspace 内文件路径"},
-                    "content": {"type": "string", "description": "完整文件内容"}
-                },
-                "required": ["path", "content"]
-            }),
-        ),
-        (
-            "search_find",
-            "按文件名模式递归查找（fnmatch：* 与 ?，不跨目录段；正则 → M1b）",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "workspace 内起始目录"},
-                    "pattern": {"type": "string", "description": "文件名模式，如 *.rs"}
-                },
-                "required": ["path", "pattern"]
-            }),
-        ),
-        (
+            r#"{"path": "…", "content": "…"}"#,
+            args,
+        )?,
+    )
+}
+
+fn exec_search_find(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    search_tools::find(
+        ctx.sandbox,
+        parse_params::<FindParams>("search_find", r#"{"path": "…", "pattern": "*.rs"}"#, args)?,
+    )
+}
+
+fn exec_search_glob(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    search_tools::glob(
+        ctx.sandbox,
+        parse_params::<GlobParams>(
             "search_glob",
-            "按 glob 模式匹配相对路径（* ? 不跨段，** 跨任意段）",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "workspace 内起始目录"},
-                    "pattern": {"type": "string", "description": "glob 模式，如 src/**/*.rs"}
-                },
-                "required": ["path", "pattern"]
-            }),
-        ),
-        (
+            r#"{"path": "…", "pattern": "src/**/*.rs"}"#,
+            args,
+        )?,
+    )
+}
+
+fn exec_search_grep(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    search_tools::grep(
+        ctx.sandbox,
+        parse_params::<GrepParams>(
             "search_grep",
-            "字面子串搜索（行级，输出 文件:行号:行内容；case_insensitive 可选；正则 → M1b）",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "workspace 内文件或目录"},
-                    "pattern": {"type": "string", "description": "字面子串"},
-                    "case_insensitive": {"type": "boolean", "description": "忽略大小写（默认 false）"}
-                },
-                "required": ["path", "pattern"]
-            }),
-        ),
-        (
-            "web",
-            "网络检索：返回前 5 条（标题+链接）；走审批与域名策略（同 fetch）",
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "检索词"}
-                },
-                "required": ["query"]
-            }),
-        ),
-    ];
-    defs.into_iter()
-        .map(|(name, description, schema)| ToolDef {
-            name: name.to_string(),
-            description: description.to_string(),
-            parameters_schema: schema,
+            r#"{"path": "…", "pattern": "…", "case_insensitive": false}"#,
+            args,
+        )?,
+    )
+}
+
+fn exec_web(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    net_tools::web(
+        ctx.net,
+        ctx.gate,
+        parse_params::<net_tools::WebParams>("web", r#"{"query": "…"}"#, args)?,
+    )
+}
+
+/// 工具表（唯一真源；表序无关——[`tool_defs`] 输出字典序）。
+pub static TOOL_TABLE: &[ToolSpec] = &[
+    ToolSpec {
+        name: "bash",
+        group: "bash",
+        description: "在 workspace 根以 sh -c 执行一条 shell 命令，返回 exit code 与 stdout/stderr。★ 不受路径沙箱约束（可操作 workspace 外），每次执行前需审批；拒绝后请换方案或上报",
+        schema: schema_bash,
+        exec: exec_bash,
+    },
+    ToolSpec {
+        name: "fetch",
+        group: "net",
+        description: "抓取网页文本：仅 http/https；外发默认需审批（fail-closed）+ 域名策略第二层；超时/大小上限受配置约束",
+        schema: schema_fetch,
+        exec: exec_fetch,
+    },
+    ToolSpec {
+        name: "fs_edit",
+        group: "fs",
+        description: "精确文本替换：old_text 必须在文件中唯一匹配（0 处或多处都报错）；先 fs_read 确认精确文本（含缩进/换行）",
+        schema: schema_fs_edit,
+        exec: exec_fs_edit,
+    },
+    ToolSpec {
+        name: "fs_list",
+        group: "fs",
+        description: "列出目录的单层条目（类型/大小/名称，按名称排序）",
+        schema: schema_fs_list,
+        exec: exec_fs_list,
+    },
+    ToolSpec {
+        name: "fs_read",
+        group: "fs",
+        description: "读取文件全文（UTF-8 文本；超过 256KB 截断并标记）",
+        schema: schema_fs_read,
+        exec: exec_fs_read,
+    },
+    ToolSpec {
+        name: "fs_write",
+        group: "fs",
+        description: "全量写入文件（不存在则创建，父目录自动创建）",
+        schema: schema_fs_write,
+        exec: exec_fs_write,
+    },
+    ToolSpec {
+        name: "search_find",
+        group: "search",
+        description: "按文件名模式递归查找（fnmatch：* 与 ?，不跨目录段；正则 → M1b）",
+        schema: schema_search_find,
+        exec: exec_search_find,
+    },
+    ToolSpec {
+        name: "search_glob",
+        group: "search",
+        description: "按 glob 模式匹配相对路径（* ? 不跨段，** 跨任意段）",
+        schema: schema_search_glob,
+        exec: exec_search_glob,
+    },
+    ToolSpec {
+        name: "search_grep",
+        group: "search",
+        description: "字面子串搜索（行级，输出 文件:行号:行内容；case_insensitive 可选；正则 → M1b）",
+        schema: schema_search_grep,
+        exec: exec_search_grep,
+    },
+    ToolSpec {
+        name: "web",
+        group: "net",
+        description: "网络检索：返回前 5 条（标题+链接）；走审批与域名策略（同 fetch）",
+        schema: schema_web,
+        exec: exec_web,
+    },
+];
+
+/// 全量工具名（表序）。
+#[must_use]
+pub fn tool_names() -> Vec<&'static str> {
+    TOOL_TABLE.iter().map(|t| t.name).collect()
+}
+
+/// 字典序全量 `ToolDef`（T4 指令装配直接消费）。
+#[must_use]
+pub fn tool_defs() -> Vec<ToolDef> {
+    let mut defs: Vec<ToolDef> = TOOL_TABLE
+        .iter()
+        .map(|t| ToolDef {
+            name: t.name.to_string(),
+            description: t.description.to_string(),
+            parameters_schema: (t.schema)(),
         })
+        .collect();
+    defs.sort_by(|a, b| a.name.cmp(&b.name));
+    defs
+}
+
+/// 工具名 → 能力组（native 查表；`mcp_` 前缀归动态组 `mcp`）。
+#[must_use]
+pub fn group_of(name: &str) -> Option<&'static str> {
+    if let Some(t) = TOOL_TABLE.iter().find(|t| t.name == name) {
+        return Some(t.group);
+    }
+    if name.starts_with("mcp_") {
+        return Some("mcp");
+    }
+    None
+}
+
+/// 组 → 成员工具名（native 由表派生；动态组 `mcp` 恒为空——成员由池决定）。
+#[must_use]
+pub fn tools_in_group(group: &str) -> Vec<&'static str> {
+    TOOL_TABLE
+        .iter()
+        .filter(|t| t.group == group)
+        .map(|t| t.name)
         .collect()
 }
 
-/// 8 工具名（分发与未知工具提示共用）。
-pub const TOOL_NAMES: [&str; 10] = [
-    "bash",
-    "fetch",
-    "fs_edit",
-    "fs_list",
-    "fs_read",
-    "fs_write",
-    "search_find",
-    "search_glob",
-    "search_grep",
-    "web",
-];
-
-/// 分发执行：name → 参数解析 → 工具函数。
+/// 分发执行：name → 查表 → 参数解析 → 工具函数。
 pub fn execute(
     name: &str,
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<'_>,
 ) -> Result<String, ToolError> {
-    match name {
-        "fetch" => net_tools::fetch(
-            ctx.net,
-            ctx.gate,
-            parse_params::<net_tools::FetchParams>("fetch", r#"{"url": "https://…"}"#, args)?,
-        ),
-        "web" => net_tools::web(
-            ctx.net,
-            ctx.gate,
-            parse_params::<net_tools::WebParams>("web", r#"{"query": "…"}"#, args)?,
-        ),
-        "bash" => bash_tool::execute(
-            ctx.sandbox,
-            ctx.gate,
-            parse_params("bash", r#"{"command": "…"}"#, args)?,
-            ctx.bash_config,
-        ),
-        "fs_read" => fs_tools::read(
-            ctx.sandbox,
-            parse_params("fs_read", format!("{{{S_PATH}}}").as_str(), args)?,
-        ),
-        "fs_write" => fs_tools::write(
-            ctx.sandbox,
-            parse_params("fs_write", r#"{"path": "…", "content": "…"}"#, args)?,
-        ),
-        "fs_edit" => fs_tools::edit(
-            ctx.sandbox,
-            parse_params::<EditParams>(
-                "fs_edit",
-                r#"{"path": "…", "old_text": "…", "new_text": "…"}"#,
-                args,
-            )?,
-        ),
-        "fs_list" => fs_tools::list(
-            ctx.sandbox,
-            parse_params("fs_list", format!("{{{S_PATH}}}").as_str(), args)?,
-        ),
-        "search_grep" => search_tools::grep(
-            ctx.sandbox,
-            parse_params::<GrepParams>(
-                "search_grep",
-                r#"{"path": "…", "pattern": "…", "case_insensitive": false}"#,
-                args,
-            )?,
-        ),
-        "search_find" => search_tools::find(
-            ctx.sandbox,
-            parse_params::<FindParams>("search_find", r#"{"path": "…", "pattern": "*.rs"}"#, args)?,
-        ),
-        "search_glob" => search_tools::glob(
-            ctx.sandbox,
-            parse_params::<GlobParams>(
-                "search_glob",
-                r#"{"path": "…", "pattern": "src/**/*.rs"}"#,
-                args,
-            )?,
-        ),
-        other => Err(ToolError::new(
+    match TOOL_TABLE.iter().find(|t| t.name == name) {
+        Some(t) => (t.exec)(args, ctx),
+        None => Err(ToolError::new(
             ToolErrorCode::InvalidParams,
-            format!("未知工具：{other}——可用工具：{}", TOOL_NAMES.join(" / ")),
+            format!(
+                "未知工具：{name}——可用工具：{}",
+                tool_names().join(" / ")
+            ),
         )),
     }
+}
+
+// ───────────────────────── 可用集（prompt 与请求同源）─────────────────────────
+
+/// 能力组策略（#115 提供**机制**；#118 负责从角色 sidecar `<name>.toml` 装载）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RolePolicy {
+    /// 白名单（**空 = 全允许**，即无限制）。
+    pub allow: std::collections::BTreeSet<String>,
+    /// 黑名单（**优先于白名单**）。
+    pub deny: std::collections::BTreeSet<String>,
+}
+
+impl RolePolicy {
+    /// 该工具名是否被本策略允许（按组判定；无组归属的工具不拦截）。
+    #[must_use]
+    pub fn allows(&self, tool_name: &str) -> bool {
+        let Some(g) = group_of(tool_name) else {
+            return true;
+        };
+        if self.deny.contains(g) {
+            return false;
+        }
+        self.allow.is_empty() || self.allow.contains(g)
+    }
+}
+
+/// 可用集（**唯一函数**）：prompt 工具定义段与模型 `request.tools` 共用同一输出——
+/// 杜绝「prompt 看得见、请求调不动」的言行不一（#115 / 业主 2026 裁定 2）。
+///
+/// 过滤顺序：net 禁用（`is_net_tool`）→ 角色策略（[`RolePolicy`]）。
+#[must_use]
+pub fn active_tool_defs(
+    defs: Vec<ToolDef>,
+    net: &NetConfig,
+    role: Option<&RolePolicy>,
+) -> Vec<ToolDef> {
+    defs.into_iter()
+        .filter(|d| net.enabled || !net_tools::is_net_tool(d.name.as_str()))
+        .filter(|d| role.is_none_or(|p| p.allows(d.name.as_str())))
+        .collect()
 }
 
 /// 按名称索引的注册表视图（T12 查工具用；构建即校验 10 工具齐全且无重名）。
@@ -307,7 +500,7 @@ impl Registry {
             .into_iter()
             .map(|d| (d.name.clone(), d))
             .collect();
-        assert_eq!(defs.len(), TOOL_NAMES.len(), "工具定义重名/缺失");
+        assert_eq!(defs.len(), tool_names().len(), "工具定义重名/缺失");
         defs
     }
 
@@ -372,10 +565,10 @@ mod tests {
     #[test]
     fn tool_defs_sorted_and_complete() {
         let defs = tool_defs();
-        // 无计数耦合：以 TOOL_NAMES 常量为真源（#101-T1 教训：硬编码 8 被扩容打破）。
-        assert_eq!(defs.len(), TOOL_NAMES.len());
+        // 无计数耦合：以工具表为真源（#101-T1 教训：硬编码 8 被扩容打破）。
+        assert_eq!(defs.len(), tool_names().len());
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, TOOL_NAMES.to_vec());
+        assert_eq!(names, tool_names());
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted, "必须字典序");
@@ -394,7 +587,7 @@ mod tests {
     #[test]
     fn registry_index_and_defs() {
         let r = Registry::build();
-        assert_eq!(r.defs().len(), TOOL_NAMES.len());
+        assert_eq!(r.defs().len(), tool_names().len());
         assert!(r.get("fs_read").is_some());
         assert!(r.get("nope").is_none());
         let names: Vec<&str> = r.defs().iter().map(|d| d.name.as_str()).collect();
@@ -566,5 +759,117 @@ mod tests {
             )
             .expect("写入");
         assert!(out.contains("已写入"), "{out}");
+    }
+
+    /// #115 TC-AC1-1：单一真源——名字/schema/分发/组归属四者由表派生且一致。
+    #[test]
+    fn t115_ac1_table_is_single_source_of_truth() {
+        let names = tool_names();
+        assert_eq!(names.len(), TOOL_TABLE.len());
+        let defs = tool_defs();
+        assert_eq!(defs.len(), names.len());
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        let c = ctx(&s, &gate, &cfg);
+        for t in TOOL_TABLE {
+            let schema = (t.schema)();
+            assert_eq!(schema["type"], "object", "{} schema 形状", t.name);
+            assert!(
+                TOOL_GROUP_NAMES.contains(&t.group),
+                "{} 组未登记：{}",
+                t.name,
+                t.group
+            );
+            assert_eq!(group_of(t.name), Some(t.group), "{} 组归属", t.name);
+            assert!(
+                defs.iter().any(|d| d.name == t.name),
+                "{} 缺 ToolDef",
+                t.name
+            );
+            // 分发可达（仅未登记工具才报「未知工具」）。
+            let args = match t.name {
+                "bash" => serde_json::json!({"command": "true"}),
+                "fetch" => serde_json::json!({"url": "https://offline.invalid/x"}),
+                "web" => serde_json::json!({"query": "q"}),
+                "fs_list" | "fs_read" => serde_json::json!({"path": "."}),
+                "fs_write" => serde_json::json!({"path": "t.txt", "content": "x"}),
+                "fs_edit" => {
+                    serde_json::json!({"path": "t.txt", "old_text": "x", "new_text": "y"})
+                }
+                "search_grep" => serde_json::json!({"path": ".", "pattern": "x"}),
+                "search_find" => serde_json::json!({"path": ".", "pattern": "*.rs"}),
+                "search_glob" => serde_json::json!({"path": ".", "pattern": "**/*.rs"}),
+                other => panic!("表新增了未覆盖的工具：{other}"),
+            };
+            if let Err(e) = execute(t.name, &args, &c) {
+                assert!(!e.message.contains("未知工具"), "{} 未接分发：{e}", t.name);
+            }
+        }
+    }
+
+    /// #115 TC-AC1-2（负例）：一致性断言**非恒真**——未登记工具必报「未知」。
+    #[test]
+    fn t115_ac1_unknown_tool_is_unknown_not_vacuous() {
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let c = ctx(&s, &DenyBashGate, &cfg);
+        let e = execute("no_such_tool_xyz", &serde_json::json!({}), &c).expect_err("未登记必拒");
+        assert!(e.message.contains("未知工具"), "{e}");
+        assert_eq!(group_of("no_such_tool_xyz"), None);
+    }
+
+    /// #115 TC-AC2-1：组词表唯一真源——成员由表派生，`mcp` 为动态组。
+    #[test]
+    fn t115_ac2_group_table_is_single_source() {
+        for g in TOOL_GROUP_NAMES {
+            for name in tools_in_group(g) {
+                assert_eq!(group_of(name), Some(*g), "{name} 组归属不一致");
+            }
+        }
+        for t in TOOL_TABLE {
+            assert!(
+                tools_in_group(t.group).contains(&t.name),
+                "{} 不在其组 {:?} 内",
+                t.name,
+                t.group
+            );
+        }
+        // 动态组：native 表内无成员（成员由会话 MCP 池决定）。
+        assert!(TOOL_GROUP_NAMES.contains(&"mcp"));
+        assert!(tools_in_group("mcp").is_empty());
+        assert_eq!(group_of("mcp_anything_echo"), Some("mcp"));
+    }
+
+    /// #115 TC-AC4-1：可用集——net 禁用过滤 + 角色策略（deny 优先）。
+    #[test]
+    fn t115_ac4_active_set_and_deny_precedence() {
+        let all = tool_defs();
+        // net 禁用（NET_OFF）：fetch/web 不注册，其余在。
+        let active = active_tool_defs(all.clone(), &net_tools::NET_OFF, None);
+        assert!(!active.iter().any(|d| d.name == "fetch" || d.name == "web"));
+        assert!(active.iter().any(|d| d.name == "fs_read"));
+        // 角色白名单：仅 fs 组。
+        let policy = RolePolicy {
+            allow: ["fs".to_string()].into_iter().collect(),
+            deny: Default::default(),
+        };
+        assert!(policy.allows("fs_read"));
+        assert!(!policy.allows("bash"));
+        let active = active_tool_defs(all.clone(), &net_tools::NET_OFF, Some(&policy));
+        assert!(active.iter().all(|d| d.name.starts_with("fs_")), "仅 fs");
+        // deny 优先：allow net 但 deny net ⇒ net 不可用。
+        let p2 = RolePolicy {
+            allow: ["net".to_string(), "fs".to_string()].into_iter().collect(),
+            deny: ["net".to_string()].into_iter().collect(),
+        };
+        assert!(!p2.allows("fetch") && !p2.allows("web"), "deny 必优先");
+        let net_on = net_tools::NetConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let active = active_tool_defs(all, &net_on, Some(&p2));
+        assert!(!active.iter().any(|d| d.name == "fetch" || d.name == "web"));
+        assert!(active.iter().any(|d| d.name == "fs_read"));
     }
 }

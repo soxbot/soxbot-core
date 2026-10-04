@@ -17,7 +17,7 @@ mod skills;
 pub use assembly::{
     AssembledPrompt, AssemblyConfig, Capabilities, Segment, SegmentKind, ToolDef, assemble,
 };
-pub use builtin::{BASE_PROMPT_VERSION, M1A_TOOL_GROUPS, ROLE, base_prompt};
+pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
 pub use roles::{list_roles, load_role};
 pub use skills::{
@@ -43,7 +43,6 @@ mod tests {
     fn reexports_are_stable() {
         assert_eq!(BASE_PROMPT_VERSION, 2);
         assert_eq!(ROLE, "general");
-        assert_eq!(M1A_TOOL_GROUPS, ["bash", "fs", "search"]);
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
         assert_eq!(AssemblyConfig::DEFAULT_CONTEXT_LIMIT, 256 * 1024);
         let caps = Capabilities::default();

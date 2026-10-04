@@ -415,28 +415,11 @@ pub fn models_path(home_root: &Path) -> std::path::PathBuf {
 /// 注入入口（测试/mock；生产走 [`run_once`]）：调用方提供 SelectedModel 与
 /// transport，workspace 显式传入。
 #[allow(clippy::too_many_arguments)]
-/// 工具组元数据（#111-D2）：按工具名派生组归属（bash/fs/search/net/mcp）——
-/// 仅进 [`AssembledPrompt`] available_tool_groups 元数据，不进前缀字节。
+/// 工具组元数据（#115）：按工具名经 `registry::group_of` 派生（组词表单一真源）。
 fn tool_groups_of(defs: &[soxbot_core::prompt::ToolDef]) -> std::collections::BTreeSet<String> {
-    let mut groups = std::collections::BTreeSet::new();
-    for d in defs {
-        let n = d.name.as_str();
-        let grp = if n == "bash" {
-            "bash"
-        } else if n.starts_with("fs_") {
-            "fs"
-        } else if n.starts_with("search_") {
-            "search"
-        } else if n == "fetch" || n == "web" {
-            "net"
-        } else if n.starts_with("mcp_") {
-            "mcp"
-        } else {
-            continue;
-        };
-        groups.insert(grp.to_string());
-    }
-    groups
+    defs.iter()
+        .filter_map(|d| soxbot_core::tools::registry::group_of(d.name.as_str()).map(str::to_string))
+        .collect()
 }
 
 /// 装配配置工厂（#111-D2 六段整合单一真源）：run 与 `/view-prompt` 共用，
@@ -489,11 +472,15 @@ pub fn system_prompt_view(
     role_prompt: Option<&str>,
     skills: &SkillRoots,
     mcp: Option<&std::sync::Arc<McpPool>>,
+    net: &soxbot_core::tools::net_tools::NetConfig,
 ) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
     let (registry, warnings) = assemble_registry(mcp);
-    let tool_defs: Vec<soxbot_core::prompt::ToolDef> =
+    let all_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().cloned().collect();
+    // #115：与 run 同一可用集函数（展示即实发）。
+    let tool_defs =
+        soxbot_core::tools::registry::active_tool_defs(all_defs, net, None);
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(&tool_defs),
     };
@@ -708,8 +695,11 @@ pub fn run_once_with_selected(
     // #106-T6 角色 + #107-T5 技能段 + #111-D2 六段整合：assemble 单一真源
     // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。
     let skill_lib = SkillLibrary::discover(skills);
-    let tool_defs: Vec<soxbot_core::prompt::ToolDef> =
+    let all_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().cloned().collect();
+    // #115：可用集唯一函数（无角色策略 ⇒ None；#118 接入角色 sidecar）。
+    let tool_defs =
+        soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, None);
     let prefix =
         assemble_system_prompt(role_prompt, &skill_lib, workspace, soxbot_home, &tool_defs);
     let mut loop_ = AgentLoop::new(
@@ -2129,9 +2119,9 @@ data: [DONE]\n\n";
     /// #108-T3：装配缝——Some ⇒ MCP 条目入注册表且 execute 路由（sh fixture 真子进程）。
     #[test]
     fn t3_assemble_registry_bridges_mcp() {
+        use soxbot_core::tools::registry::tool_names;
+        use soxbot_core::tools::{registry::ToolContext, sandbox::PathSandbox};
         use soxbot_core::mcp::{McpPool, McpServerSpec};
-        use soxbot_core::tools::registry::{TOOL_NAMES, ToolContext};
-        use soxbot_core::tools::sandbox::PathSandbox;
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tmpdir");
         let script = dir.path().join("fake.sh");
@@ -2151,7 +2141,7 @@ data: [DONE]\n\n";
         let pool = std::sync::Arc::new(pool);
         let (reg, w2) = assemble_registry(Some(&pool));
         assert!(w2.is_empty());
-        assert_eq!(reg.defs().len(), TOOL_NAMES.len() + 1);
+        assert_eq!(reg.defs().len(), tool_names().len() + 1);
         assert!(reg.get("mcp_srv_echo").is_some());
         let bash_cfg = soxbot_core::tools::bash_tool::BashConfig::default();
         let sandbox = PathSandbox::new(dir.path()).expect("沙箱");
@@ -2163,7 +2153,7 @@ data: [DONE]\n\n";
         // None ⇒ 原生面（零 MCP 条目）。
         let (reg0, w0) = assemble_registry(None);
         assert!(w0.is_empty());
-        assert_eq!(reg0.defs().len(), TOOL_NAMES.len());
+        assert_eq!(reg0.defs().len(), tool_names().len());
         assert!(reg0.get("mcp_srv_echo").is_none());
     }
 
@@ -2281,14 +2271,28 @@ data: [DONE]\n\n";
         let ws = tempfile::tempdir().expect("tmp");
         let lib = SkillLibrary::discover(&SkillRoots::default());
         let _ = lib;
-        let view = system_prompt_view(&paths, ws.path(), None, &SkillRoots::default(), None)
-            .expect("视图应成");
+        let view = system_prompt_view(
+            &paths,
+            ws.path(),
+            None,
+            &SkillRoots::default(),
+            None,
+            &soxbot_core::tools::net_tools::NET_OFF,
+        )
+        .expect("视图应成");
         assert!(view.contains("soxbot 指令装配视图"), "{view}");
         assert!(view.contains("[1/6]"), "六段段头应在：{view}");
         assert!(view.contains("host capabilities"), "能力段应在：{view}");
         // 角色覆盖进视图。
-        let vr = system_prompt_view(&paths, ws.path(), Some("走查角色"), &SkillRoots::default(), None)
-            .expect("视图应成");
+        let vr = system_prompt_view(
+            &paths,
+            ws.path(),
+            Some("走查角色"),
+            &SkillRoots::default(),
+            None,
+            &soxbot_core::tools::net_tools::NET_OFF,
+        )
+        .expect("视图应成");
         assert!(vr.contains("走查角色"), "{vr}");
     }
 }

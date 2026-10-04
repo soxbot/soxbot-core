@@ -509,7 +509,6 @@ impl McpPool {
 }
 
 /// MCP result → 工具回显文本：`content[].type=="text"` 串接；非 text 项计数注记（诚实不吞）。
-#[must_use]
 /// 单结果文本抽取上限（#111-D2：防错配 server 超长行；超出截断+注记）。
 const EXTRACT_TEXT_LIMIT: usize = 256 * 1024;
 
@@ -712,7 +711,7 @@ mod tests {
 
     // ═══ T2：池与桥接（真子进程 sh fixture——TC-D3-1/2 进程级闭合）═══
 
-    use crate::tools::registry::{Registry, TOOL_NAMES, ToolContext};
+    use crate::tools::registry::{Registry, ToolContext, tool_names};
 
     /// 写 sh fixture（最小 MCP stdio server）并赋执行权（tempdir 先例同 registry 测试）。
     fn sh_fixture(dir: &std::path::Path, fname: &str, body: &str) -> std::path::PathBuf {
@@ -834,7 +833,7 @@ done
         // Registry 桥接：native 全量 + mcp 1；execute 路由 + 未知 MCP 名诚实拒。
         let (reg, w2) = Registry::build_with_mcp(std::sync::Arc::new(pool));
         assert!(w2.is_empty());
-        assert_eq!(reg.defs().len(), TOOL_NAMES.len() + 1);
+        assert_eq!(reg.defs().len(), tool_names().len() + 1);
         assert!(reg.get("mcp_srv_echo").is_some());
         assert!(reg.get("fs_read").is_some());
         let sandbox = crate::tools::sandbox::PathSandbox::new(dir.path()).expect("沙箱");

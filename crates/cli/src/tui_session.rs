@@ -1329,6 +1329,7 @@ pub fn run_tui(
                                         role_prompt.as_deref(),
                                         &skill_roots,
                                         mcp,
+                                        &config.net,
                                     )
                                 })();
                                 sb.push(&match result {
