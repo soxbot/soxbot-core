@@ -60,8 +60,7 @@ const S_PATH: &str = r#""path":{"type":"string","description":"workspace 内相�
 // 新增工具只改这里一处——#101-T1 的教训是「注册表在多处手写，扩容必漏」。
 
 /// 工具执行函数指针形状（HRTB：`ToolContext` 的内层生命周期独立于借用）。
-pub type ToolExec =
-    for<'a> fn(&serde_json::Value, &ToolContext<'a>) -> Result<String, ToolError>;
+pub type ToolExec = for<'a> fn(&serde_json::Value, &ToolContext<'a>) -> Result<String, ToolError>;
 
 /// 工具规格（表条目）。
 pub struct ToolSpec {
@@ -171,8 +170,9 @@ fn schema_search_grep() -> serde_json::Value {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "workspace 内文件或目录"},
-            "pattern": {"type": "string", "description": "字面子串"},
-            "case_insensitive": {"type": "boolean", "description": "忽略大小写（默认 false）"}
+            "pattern": {"type": "string", "description": "检索模式（默认字面子串；regex=true 时为正则）"},
+            "case_insensitive": {"type": "boolean", "description": "忽略大小写（默认 false）"},
+            "regex": {"type": "boolean", "description": "按正则解释 pattern（默认 false = 字面子串）"}
         },
         "required": ["path", "pattern"]
     })
@@ -327,7 +327,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "search_find",
         group: "search",
-        description: "按文件名模式递归查找（fnmatch：* 与 ?，不跨目录段；正则 → M1b）",
+        description: "按文件名模式递归查找（fnmatch：* 与 ?，不跨目录段；非正则——正则检索用 search_grep）",
         schema: schema_search_find,
         exec: exec_search_find,
     },
@@ -341,7 +341,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "search_grep",
         group: "search",
-        description: "字面子串搜索（行级，输出 文件:行号:行内容；case_insensitive 可选；正则 → M1b）",
+        description: "行级检索（输出 文件:行号:行内容）；默认字面子串，regex=true 走正则（单行、非跨行）；case_insensitive 可选",
         schema: schema_search_grep,
         exec: exec_search_grep,
     },
@@ -407,10 +407,7 @@ pub fn execute(
         Some(t) => (t.exec)(args, ctx),
         None => Err(ToolError::new(
             ToolErrorCode::InvalidParams,
-            format!(
-                "未知工具：{name}——可用工具：{}",
-                tool_names().join(" / ")
-            ),
+            format!("未知工具：{name}——可用工具：{}", tool_names().join(" / ")),
         )),
     }
 }
@@ -733,14 +730,22 @@ mod tests {
         let out = execute("fs_read", &serde_json::json!({"path": "r.txt"}), &c).expect("read");
         assert!(out.contains("hello t8"), "{out}");
         // NET_OFF ⇒ fetch/web 臂执行后诚实失败（离线确定性）。
-        let e = execute("fetch", &serde_json::json!({"url": "https://offline.invalid/x"}), &c)
-            .expect_err("NET_OFF 拒外发");
+        let e = execute(
+            "fetch",
+            &serde_json::json!({"url": "https://offline.invalid/x"}),
+            &c,
+        )
+        .expect_err("NET_OFF 拒外发");
         assert!(format!("{e}").contains("工具错误"), "Display 可读：{e}");
-        let e = execute("web", &serde_json::json!({"query": "t8"}), &c).expect_err("NET_OFF 拒外发");
+        let e =
+            execute("web", &serde_json::json!({"query": "t8"}), &c).expect_err("NET_OFF 拒外发");
         assert!(format!("{e}").contains("工具错误"), "{e}");
         // 未知工具 ⇒ InvalidParams fail-closed（ToolError::new + Display）。
         let e = execute("nope_tool", &serde_json::json!({}), &c).expect_err("未知工具拒");
-        assert!(format!("{e}").contains("未知") || format!("{e}").contains("nope"), "{e}");
+        assert!(
+            format!("{e}").contains("未知") || format!("{e}").contains("nope"),
+            "{e}"
+        );
     }
 
     /// Registry::execute 转发分发入口（T12 消费形状）。

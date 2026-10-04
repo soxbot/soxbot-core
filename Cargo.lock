@@ -995,6 +995,7 @@ dependencies = [
 name = "soxbot-core"
 version = "0.3.0"
 dependencies = [
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

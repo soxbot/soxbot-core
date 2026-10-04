@@ -1,6 +1,7 @@
 //! `search` 工具组：grep / find / glob（§4.6：只读，受同一 workspace 白名单）。
 //!
-//! 裁定 #2：grep = **字面子串**（case_insensitive 开关），不引 regex（正则 → M1b）；
+//! 裁定 #2（#116 修订）：grep = **字面子串**（`case_insensitive` 开关）为默认；
+//! `regex=true` 时走 `regex` 引擎（业主 2026 批准新依赖；线性时间、无回溯）；
 //! find/glob 共用**手写 fnmatch 引擎**（仅 `*` `?` `**`，字符类不做），零新依赖。
 
 use std::path::{Path, PathBuf};
@@ -19,6 +20,54 @@ pub struct GrepParams {
     pub pattern: String,
     #[serde(default)]
     pub case_insensitive: bool,
+    /// 正则模式（#116）：默认 `false` = 字面子串（向后兼容）。
+    #[serde(default)]
+    pub regex: bool,
+}
+
+/// 行匹配器（字面 / 正则；正则预编译一次，不逐行编译）。
+enum Matcher {
+    Literal { needle: String, ci: bool },
+    Regex(Box<regex::Regex>),
+}
+
+impl Matcher {
+    /// 编译（正则非法 ⇒ `InvalidParams` fail-loud，**不**静默降级为字面）。
+    fn compile(pattern: &str, regex: bool, ci: bool) -> Result<Self, ToolError> {
+        if regex {
+            let pat = if ci {
+                format!("(?i){pattern}")
+            } else {
+                pattern.to_string()
+            };
+            let re = regex::Regex::new(&pat).map_err(|e| {
+                ToolError::new(ToolErrorCode::InvalidParams, format!("正则非法：{e}"))
+            })?;
+            Ok(Self::Regex(Box::new(re)))
+        } else {
+            Ok(Self::Literal {
+                needle: if ci {
+                    pattern.to_lowercase()
+                } else {
+                    pattern.to_string()
+                },
+                ci,
+            })
+        }
+    }
+
+    fn is_match(&self, line: &str) -> bool {
+        match self {
+            Self::Literal { needle, ci } => {
+                if *ci {
+                    line.to_lowercase().contains(needle.as_str())
+                } else {
+                    line.contains(needle.as_str())
+                }
+            }
+            Self::Regex(re) => re.is_match(line),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,7 +172,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ToolError> {
     Ok(())
 }
 
-/// search_grep：字面子串行扫描（文件或目录递归；二进制文件在目录扫描中跳过）。
+/// search_grep：行扫描（文件或目录递归；二进制文件在目录扫描中跳过）。
+/// 默认字面子串；`regex=true` 走正则（#116）。
 pub fn grep(sandbox: &PathSandbox, p: GrepParams) -> Result<String, ToolError> {
     if p.pattern.is_empty() {
         return Err(ToolError::new(
@@ -131,12 +181,8 @@ pub fn grep(sandbox: &PathSandbox, p: GrepParams) -> Result<String, ToolError> {
             "pattern 不能为空",
         ));
     }
+    let matcher = Matcher::compile(&p.pattern, p.regex, p.case_insensitive)?;
     let base = sandbox.ensure_inside(Path::new(&p.path))?;
-    let needle = if p.case_insensitive {
-        p.pattern.to_lowercase()
-    } else {
-        p.pattern.clone()
-    };
     let mut files: Vec<PathBuf> = Vec::new();
     if base.is_dir() {
         walk(&base, &mut files)?;
@@ -163,12 +209,7 @@ pub fn grep(sandbox: &PathSandbox, p: GrepParams) -> Result<String, ToolError> {
             ));
         };
         for (i, line) in text.lines().enumerate() {
-            let hay = if p.case_insensitive {
-                line.to_lowercase()
-            } else {
-                line.to_string()
-            };
-            if hay.contains(&needle) {
+            if matcher.is_match(line) {
                 hits.push(format!("{}:{}:{}", f.display(), i + 1, line));
                 if hits.len() >= RESULTS_LIMIT {
                     truncated = true;
@@ -179,9 +220,10 @@ pub fn grep(sandbox: &PathSandbox, p: GrepParams) -> Result<String, ToolError> {
     }
     if hits.is_empty() {
         return Ok(format!(
-            "无匹配：pattern「{}」@ {}（字面子串匹配，正则 → M1b）",
+            "无匹配：pattern「{}」@ {}（{}匹配）",
             p.pattern,
-            base.display()
+            base.display(),
+            if p.regex { "正则" } else { "字面子串" }
         ));
     }
     let mut out = hits.join("\n");
@@ -302,17 +344,41 @@ mod tests {
         let d = tempfile::tempdir().expect("tmpdir");
         let sb = PathSandbox::new(d.path()).expect("沙箱");
         // 空 pattern ⇒ InvalidParams。
-        let e = grep(&sb, GrepParams { path: ".".into(), pattern: String::new(), case_insensitive: false })
-            .expect_err("空 pattern 拒");
+        let e = grep(
+            &sb,
+            GrepParams {
+                path: ".".into(),
+                pattern: String::new(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect_err("空 pattern 拒");
         assert!(format!("{e}").contains("pattern 不能为空"), "{e}");
         // 单文件二进制 ⇒ NotUtf8；目录扫描二进制 ⇒ 跳过。
         std::fs::write(d.path().join("bin.dat"), [0xFFu8, 0xFE, 0x00]).expect("写二进制");
         std::fs::write(d.path().join("t.txt"), "hello world\n").expect("写文本");
-        let e = grep(&sb, GrepParams { path: "bin.dat".into(), pattern: "x".into(), case_insensitive: false })
-            .expect_err("二进制拒");
+        let e = grep(
+            &sb,
+            GrepParams {
+                path: "bin.dat".into(),
+                pattern: "x".into(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect_err("二进制拒");
         assert!(format!("{e}").contains("UTF-8"), "{e}");
-        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "hello".into(), case_insensitive: false })
-            .expect("目录扫描应成");
+        let out = grep(
+            &sb,
+            GrepParams {
+                path: ".".into(),
+                pattern: "hello".into(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect("目录扫描应成");
         assert!(out.contains("t.txt"), "{out}");
         assert!(!out.contains("bin.dat"), "二进制应跳过：{out}");
         // 不可读文件 ⇒ fs::read Err continue。
@@ -321,29 +387,75 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod");
         }
-        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "needle".into(), case_insensitive: false })
-            .expect("含不可读文件扫描应成");
+        let out = grep(
+            &sb,
+            GrepParams {
+                path: ".".into(),
+                pattern: "needle".into(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect("含不可读文件扫描应成");
         assert!(!out.contains("secret"), "不可读应跳过：{out}");
         // 200 截断：205 文件各含 needle。
         for i in 0..205 {
-            std::fs::write(d.path().join(format!("f{i:03}.txt")), format!("needle {i}\n")).expect("写");
+            std::fs::write(
+                d.path().join(format!("f{i:03}.txt")),
+                format!("needle {i}\n"),
+            )
+            .expect("写");
         }
-        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "needle".into(), case_insensitive: false })
-            .expect("截断扫描应成");
-        assert!(out.contains("已截断") || out.matches("needle").count() >= 200, "{out}");
+        let out = grep(
+            &sb,
+            GrepParams {
+                path: ".".into(),
+                pattern: "needle".into(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect("截断扫描应成");
+        assert!(
+            out.contains("已截断") || out.matches("needle").count() >= 200,
+            "{out}"
+        );
         // glob 尾星：SKILL* 命中 SKILL.md（尾 * 空匹配臂）。
         std::fs::write(d.path().join("SKILL.md"), "x\n").expect("写");
-        let out = glob(&sb, GlobParams { path: ".".into(), pattern: "SKILL*".into() }).expect("glob 应成");
+        let out = glob(
+            &sb,
+            GlobParams {
+                path: ".".into(),
+                pattern: "SKILL*".into(),
+            },
+        )
+        .expect("glob 应成");
         assert!(out.contains("SKILL.md"), "{out}");
-        let out = glob(&sb, GlobParams { path: ".".into(), pattern: "SKILL.md*".into() }).expect("尾星应成");
+        let out = glob(
+            &sb,
+            GlobParams {
+                path: ".".into(),
+                pattern: "SKILL.md*".into(),
+            },
+        )
+        .expect("尾星应成");
         assert!(out.contains("SKILL.md"), "{out}");
         // walk 子目录递归。
         std::fs::create_dir_all(d.path().join("nested")).expect("建子目录");
         std::fs::write(d.path().join("nested/a.txt"), "deep needle\n").expect("写");
-        let out = grep(&sb, GrepParams { path: ".".into(), pattern: "deep".into(), case_insensitive: false })
-            .expect("递归应成");
+        let out = grep(
+            &sb,
+            GrepParams {
+                path: ".".into(),
+                pattern: "deep".into(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect("递归应成");
         assert!(out.contains("nested"), "{out}");
     }
 
@@ -358,21 +470,30 @@ mod tests {
         // find 截断旗（hits 达上限）。
         let out = find(
             &sandbox,
-            FindParams { path: ".".into(), pattern: "*.txt".into() },
+            FindParams {
+                path: ".".into(),
+                pattern: "*.txt".into(),
+            },
         )
         .expect("find 应成");
         assert!(out.contains("已截断"), "{out}");
         // glob 截断旗。
         let out = glob(
             &sandbox,
-            GlobParams { path: ".".into(), pattern: "*.txt".into() },
+            GlobParams {
+                path: ".".into(),
+                pattern: "*.txt".into(),
+            },
         )
         .expect("glob 应成");
         assert!(out.contains("已截断"), "{out}");
         // 无匹配 ⇒ 诚实空面。
         let out = find(
             &sandbox,
-            FindParams { path: ".".into(), pattern: "*.nomatch".into() },
+            FindParams {
+                path: ".".into(),
+                pattern: "*.nomatch".into(),
+            },
         )
         .expect("find 应成");
         assert!(out.contains("无匹配"), "{out}");
@@ -403,6 +524,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "TODO".into(),
                 case_insensitive: false,
+                regex: false,
             },
         )
         .expect("grep");
@@ -421,6 +543,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "todo".into(),
                 case_insensitive: false,
+                regex: false,
             },
         )
         .expect("grep");
@@ -431,6 +554,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "todo".into(),
                 case_insensitive: true,
+                regex: false,
             },
         )
         .expect("grep");
@@ -449,6 +573,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "main".into(),
                 case_insensitive: false,
+                regex: false,
             },
         )
         .expect("目录扫描跳过二进制");
@@ -459,6 +584,7 @@ mod tests {
                 path: "bin.bin".into(),
                 pattern: "x".into(),
                 case_insensitive: false,
+                regex: false,
             },
         )
         .expect_err("显式二进制必报");
@@ -533,6 +659,7 @@ mod tests {
                 path: "/etc".into(),
                 pattern: "x".into(),
                 case_insensitive: false,
+                regex: false,
             },
         )
         .expect_err("search 越界必拒");
@@ -550,6 +677,7 @@ mod tests {
                 path: ".".into(),
                 pattern: String::new(),
                 case_insensitive: false,
+                regex: false,
             },
         )
         .expect_err("空 pattern");
@@ -609,9 +737,115 @@ mod tests {
                 path: "many.txt".into(),
                 pattern: "hit".into(),
                 case_insensitive: false,
+                regex: false,
             },
         )
         .expect("grep");
         assert!(out.contains("已截断"), "{out}");
+    }
+
+    /// #116 TC-AC1-1：正则命中（`fn \w+_`）。
+    #[test]
+    fn t116_ac1_regex_hit() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("a.rs"), "fn foo_bar() {}\nfn baz() {}\n").expect("写");
+        let out = grep(
+            &s,
+            GrepParams {
+                path: ".".into(),
+                pattern: r"fn \w+_".into(),
+                case_insensitive: false,
+                regex: true,
+            },
+        )
+        .expect("正则应成");
+        assert!(out.contains("a.rs:1:"), "{out}");
+        assert!(!out.contains("a.rs:2:"), "baz 不应命中：{out}");
+    }
+
+    /// #116 TC-AC2-1：向后兼容——不带 `regex`（字面）与旧实现等同。
+    #[test]
+    fn t116_ac2_literal_default_unchanged() {
+        let (d, s) = fixture();
+        seed(d.path());
+        let out = grep(
+            &s,
+            GrepParams {
+                path: ".".into(),
+                pattern: "TODO".into(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect("字面应成");
+        assert!(out.contains("a.rs:2:"), "{out}");
+        // 字面模式下正则元字符不生效（`\w` 当普通字符找）。
+        let none = grep(
+            &s,
+            GrepParams {
+                path: ".".into(),
+                pattern: r"\w+".into(),
+                case_insensitive: false,
+                regex: false,
+            },
+        )
+        .expect("字面应成");
+        assert!(none.contains("无匹配"), "元字符应被当作字面：{none}");
+    }
+
+    /// #116 TC-AC3-1：正则 + 忽略大小写。
+    #[test]
+    fn t116_ac3_regex_case_insensitive() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("a.txt"), "FooBar\n").expect("写");
+        let out = grep(
+            &s,
+            GrepParams {
+                path: ".".into(),
+                pattern: "foobar".into(),
+                case_insensitive: true,
+                regex: true,
+            },
+        )
+        .expect("应成");
+        assert!(out.contains("a.txt:1:"), "{out}");
+    }
+
+    /// #116 TC-AC4-1/2：非法正则 ⇒ InvalidParams fail-loud（**不**降级为字面）。
+    #[test]
+    fn t116_ac4_invalid_regex_fails_loud() {
+        let (d, s) = fixture();
+        seed(d.path());
+        let e = grep(
+            &s,
+            GrepParams {
+                path: ".".into(),
+                pattern: "(".into(),
+                case_insensitive: false,
+                regex: true,
+            },
+        )
+        .expect_err("非法正则必拒");
+        assert_eq!(e.code, ToolErrorCode::InvalidParams);
+        assert!(format!("{e}").contains("正则非法"), "{e}");
+    }
+
+    /// #116 TC-AC5-1：锚点/字符类（`^\s*use .*;`）。
+    #[test]
+    fn t116_ac5_anchors_and_classes() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("a.rs"), "  use std::fmt;\nlet x = 1;\n").expect("写");
+        let out = grep(
+            &s,
+            GrepParams {
+                path: ".".into(),
+                pattern: r"^\s*use .*;".into(),
+                case_insensitive: false,
+                regex: true,
+            },
+        )
+        .expect("应成");
+        assert!(out.contains("a.rs:1:"), "{out}");
+        assert!(!out.contains("a.rs:2:"), "{out}");
     }
 }
