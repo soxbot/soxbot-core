@@ -33,6 +33,7 @@
 | [core-usage.md](core-usage.md) | **端到端主流程**：交付契约（成功/失败）、8 阶段流程、TUI 状态机、产物落盘、场景走查 |
 | [surfaces.md](surfaces.md) | **入口与视图职责**：6 个入口的职责卡（含"不做什么"）、投影矩阵、**编辑回写模型** |
 | [roles.md](roles.md) | **角色与技能矩阵**：角色数据模型、14 个内置角色的能力矩阵、技能目录、扩展路径 |
+| [vs-pi-agent.md](vs-pi-agent.md) | **与 pi agent 的差距对照**（研究快照）：双方能力面、真差距/反超/内部落差、优先级建议、扩展机制选型待裁 |
 | `studios/*.md`（待建） | 逐 Studio 细化（office-desk / director / sound-master / drawer） |
 
 ## 设计顺序

@@ -1,0 +1,203 @@
+# 与 pi agent 的差距对照（研究快照）
+
+- 状态：**研究快照**（2026-10-05）—— 一次性摸底，**不是路线图承诺**；结论凡涉及「做不做」的，须业主裁定后另立 Issue / ADR。
+- 研究基线：
+  - **pi `@earendil-works/pi-coding-agent` 1.0.2**（npm 最新；本机安装 1.0.0）
+  - **soxbot 0.3.0**（本地 `main`，HEAD 见当时提交）
+- 证据来源：本机 pi 安装包（`README.md` / `docs/*.md` / `CHANGELOG.md`）、`pi --help` 实机输出、GitHub Releases（1.0.1 / 1.0.2 发行说明）、soxbot `crates/` 源码扫描 + `soxbot --help` / `--print-config-schema` 实机输出。
+- 相关：[cli-surface.md](cli-surface.md)（**外部契约**，本文 §4 的落差即「合同 vs 实现」）、[roles.md](roles.md)、[surfaces.md](surfaces.md)、[core-usage.md](core-usage.md)
+
+> **本文的读法**：§2/§3 是**双方能力快照**，§4 分三层（**真差距** / **反超** / **内部落差**），§5 是**按性价比的建议**，§6 记录**必须业主裁定**的架构选型。
+
+## 1. 双方形态对照
+
+| 维度 | pi 1.0.2 | soxbot 0.3.0 |
+|---|---|---|
+| 语言 / 运行时 | TypeScript / Bun + Node（dist 约 20 MB） | Rust（workspace，46.5k 行） |
+| 进程拓扑 | **单进程** | **常驻 Runtime + 多 Shell**（daemon，ADR-002） |
+| 内置工具 | `read` `bash` `powershell` `edit` `write` `grep` `find` `ls`（默认 `read/bath/edit/write`）+ 内置扩展 `codemode` `tool_search`（默认关） | 12 个：`bash` `fs_read` `fs_write` `fs_edit` `fs_patch` `fs_list` `glob` `search_grep` `search_find` `git` `web` `fetch`（`registry.rs` `TOOL_TABLE`） |
+| 主要可扩展点 | **TypeScript 扩展**（进程内） | **无**（工具表编译期静态） |
+| 界面 | TUI（1.0 起**默认全屏**）+ print / JSON / RPC / SDK | TUI（`shell-tui`）+ `-p` / `--mode json\|rpc` |
+| 分发 | npm 包 + Pi Packages（npm/git）+ 安装脚本 + Nix flake | 源码构建（`soxbot install` 仍在设计） |
+
+## 2. pi 1.0.2 能力面（快照)
+
+### 2.1 工具与暴露治理
+
+- 内置工具 8 个（见上表）；**没有内置联网工具**、**没有内置 git 工具**。
+- 两个「内置扩展」工具（默认关，MCP 场景自动开）：
+  - **`codemode`** —— 模型写 **JavaScript**，在 **QuickJS 沙箱**里调用其他工具与**非 LLM 模型**。
+    - 全局：`tools.<name>(args)`、`text()`、`image()`、`console.log`、`store/load`、`ALL_TOOLS`、`searchTools(query,{limit,namespace})`（BM25，默认 8）、`describeTool`、`describeNamespace`、`models`。
+    - `models.classify()`（分类器小模型）、`models.generateImages()`（图像模型）。
+    - **只有脚本输出进模型上下文** ⇒ 可并行（`Promise.allSettled`）、可在脚本内过滤大结果。
+    - 选项行 `// @options: {"max_output_tokens":2000,"timeout_ms":60000}`；默认输出上限 10000 token，超限保留首尾并把全文写临时文件。
+  - **`tool_search`** —— 对**未声明**的工具（`codemode`/`deferred` 暴露，如 MCP 工具）排序并**为下一次调用声明**命中项。
+- **`exposure` 五档**：`direct`（默认，进模型）/ `model-only`（进模型、不可被脚本调）/ `codemode`（脚本可调，不进模型）/ `deferred`（同前但 `codemode` 不列，靠 `tool_search` 捞）/ `hidden`（注册但不可达）。
+- **`namespace`**：把相关工具分组（MCP server 即此），`instructions` 由 `describeNamespace()` 读取。
+- **`annotations`**：MCP 风格 `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`，**不校验**，供权限类扩展自行决策。
+- **`prepareLoadout(loadout)`**：工具可动态改写「模型看到的声明」与 `hiddenDeclarations`。`codemode` 仅靠这个钩子 + `exposure` + `ctx.executeTool()` 实现。
+- **`ctx.executeTool(name, args, {signal, onUpdate})`**：嵌套调用走**完整**参数校验与 `tool_call`/`tool_result` 钩子，发出带 `parentToolCallId` 的事件；`nestedCalls` 有界记录（每次 ≤8 KiB 参数 / ≤32 KiB 结果、≤256 条）供压缩与 HTML 导出使用；嵌套 `usage` 逐层上卷。
+
+### 2.2 扩展机制（pi 的护城河）
+
+`pi` 的 TypeScript 扩展可注册：**工具、命令、快捷键、provider、工具渲染器、MCP server、事件处理器、终端 UI（`select/confirm/input/editor/notify/setStatus/setWidget/setTitle/setEditorText`）**。
+
+- 工厂函数在进程内加载；扩展可改 instruction、可转换上下文。
+- 《Extensions》文档 270 行，规定生命周期、事件与并发、状态、错误与清理、UI 与模式。
+- `withFileMutationQueue()` 用于「读-改-写」原子化（文件变更类工具的推荐做法）。
+
+### 2.3 资源与分发
+
+| 资源 | 形态 | 加载 |
+|---|---|---|
+| **Skills** | markdown + frontmatter（**按需加载**全文，平时只进描述） | 发现 / `--skill` / 包 |
+| **Prompt templates** | markdown，作 `/name` 使用 | 发现 / `--prompt-template` |
+| **Themes** | 终端配色 | 发现 / `--theme` / `--use-theme` |
+| **Pi Packages** | npm / git，声明依赖、可选资源子集、scope 与 identity | `pi install/remove/update/list` |
+| **MCP** | `mcp.json`（+ 项目 `.pi/mcp.json` 覆盖）；stdio / HTTP；**OAuth**（动态注册、CIMD、copy-code、per-server 凭据）、`--auth provider <p>` 借用 provider token、`exposure`/`toolExposure` 控制 | 配置驱动 / `pi mcp login\|logout\|list` |
+
+### 2.4 会话、上下文与压缩
+
+- 会话是**事件树**，持久化为 **JSONL**；11 种 entry（`SessionHeader` / `SessionMessage` / `ModelChange` / `ThinkingLevelChange` / `Usage` / `Compaction` / `ContextEdit` / `BranchSummary` / `Custom` / `CustomMessage` / `Label` / `SessionInfo`）。
+- 分支：`/fork`（从某条用户消息另开）、`/clone`（原位复制）、`/tree`（导航）、`/import`。
+- **`compaction`**：`enabled` / `reserveTokens`(16384) / `keepRecentTokens`(20000) / `modelOverrides`（按 `provider/modelId`）；溢出与长度恢复有**顺序**规则、cut point 规则、`split user-message spans`。
+- **`branchSummary`**：切分支时把旧分支总结成一条 entry（`reserveTokens` / `skipPrompt`），并**累积跟踪文件**。
+
+### 2.5 接口面
+
+| 接口 | 说明 |
+|---|---|
+| **print** | `-p` / `--print`，把最终文本写 stdout；**任一流被重定向且未选 JSON/RPC 时自动进 print** |
+| **JSON** | `--mode json`：226 行事件序列规格（agent/turn/message/tool_execution/queue/compaction/retry/RPC-only），可重建流式消息 |
+| **RPC** | `--mode rpc`：JSONL 命令/响应，860 行命令参考（prompt/steer/follow_up/abort/clear_queue、get_state/get_messages、模型/思考级/队列模式/树导航/…）；另有 **RPC 扩展 UI** 协议（200 行） |
+| **SDK** | TypeScript，进程内建会话；事件订阅、会话配置、自定义存储 |
+
+### 2.6 输入、模型与平台
+
+- 输入：`@path`（文本**或图片**）、管道 stdin、选中文件/图片/粘贴文本/shell 输出转消息内容。
+- 消息内容块：`Text` / **`ImageContent`** / `ThinkingContent` / `ToolCall`。
+- 模型：订阅 / API key / 本地（llama.cpp router、`/llama`）/ 兼容端点 / **自定义 provider** / **虚拟模型**（路由与状态）/ **分类器模型** / **图像模型**。
+- 认证命令：`pi auth check`（`ready`/`not_ready`/`invalid` → 0/1/2）`print-api-key` `print-bearer-token`（`--no-refresh` / `--min-expiry`）。
+- 云专有：Radius、Azure OpenAI、Amazon Bedrock（profile / IAM / bearer / 临时凭据）、Google Vertex、Cloudflare AI Gateway、Cloudflare Workers AI（含 Clef 分类器）。
+- 平台：Windows 原生（`powershell` 工具、Git Bash）、Termux/Android、tmux、容器化（Docker / Docker Sandboxes / OpenShell / Gondolin）、8+ 终端专有适配（Kitty/iTerm2/Apple Terminal/Ghostty/WezTerm/Alacritty/VS Code/Zed/IntelliJ）、IME 候选窗、Shift+Enter 转发。
+- 其它：`/scoped-models`（Ctrl+P 循环）、`samplingParamsByThinkingLevel`（**1.0.2 新增**，按思考级配 temperature/top_p）、`--offline` / `PI_OFFLINE`。
+
+### 2.7 安全模型
+
+- **project trust** 决定是否加载项目资源；文档**明确说明不沙箱工具调用**——「工具与扩展以 pi 进程的操作系统权限运行」。
+- 隔离靠**外部**（容器 / 沙箱 / OpenShell）。
+- 审批不是内建概念，示例用扩展的 `tool_call` 钩子 + `ui.confirm` 自行实现。
+
+## 3. soxbot 0.3.0 能力面（快照）
+
+### 3.1 内置工具（12 个，`TOOL_TABLE` 单一真源，ADR-016）
+
+| 组 | 工具 | 说明 |
+|---|---|---|
+| `bash` | `bash` | `sh -c`，**不受路径沙箱约束**，**逐条过审批** |
+| `fs` | `fs_read` `fs_write` `fs_edit` `fs_patch` `fs_list` | 受 workspace 沙箱；`fs_patch` 为**两阶段原子**多文件补丁（≤50 hunk，任一失败**零写入**） |
+| `search` | `search_grep`（字面/正则，`regex` crate）`search_find` `glob` | |
+| `git` | `git` | **只读** 6 子命令（`status/diff/log/show/blame/branch`）+ 每子命令开关白名单 + `--` 分隔 + 数组传参（零注入） |
+| `net` | `web` `fetch` | provider 抽象（`ddg` 缺省 / `searxng`）；**缺省启用 + 缺省免审批**（ADR-018/019）；`denyDomains` 始终生效 |
+| `mcp` | MCP 工具 | `mcp.json` 驱动 |
+
+治理：`RolePolicy`（`tools_allow`/`tools_deny` sidecar，deny 优先）+ `net.enabled` + `active_tool_defs(defs, net, role)` 唯一函数 ⇒ prompt 工具段与 `request.tools` **同源**。
+
+### 3.2 已实现（源码扫描 / 实机）
+
+- **TUI**：`shell-tui`（3798 行）+ `hotkeys`、`truecolor`、braille spinner、markdown 渲染。
+- **斜杠命令 28 条**：`/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name`(?) `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit` `/role` `/runs` `/cancel` `/status` `/logs` `/view-prompt` `/skills` `/nodes` `/theme`。
+- **审批**：核心内置 `ApprovalGate`（`approve_bash` / `approve_net`）+ 策略档 + **拒绝台账** + TUI 内联 y/a/n。
+- **路径沙箱** + **域名策略** + **凭据**（`$ENV` / `os keychain`，禁明文 R13）。
+- **技能** `prompt/skills.rs`、**MCP** `core/src/mcp.rs`、**角色 sidecar** `prompt/roles.rs`（#118）、**主题** `tui_theme.rs`。
+- **会话存储** `core/src/session/`、**Runtime**（start/stop/status/restart/logs）、**RPC/JSON 模式**（有 `rpc_mode_e2e` 测试）、`--export`。
+- **门禁**：`gate.sh all` 10 门 + 覆盖率下限 95%；`classify-change.sh` 轻轨选门。
+
+### 3.3 CLI 实机面（`args.rs` + `soxbot --help` 实测）
+
+```text
+--init  --force  --from-pi  --print-config-schema  -p  -a  --no-approve
+--approval-policy  --mode  --export  --role  --skill  --no-skills
+--mcp  --no-mcp  --models  --all  --self  --version   + runtime <子命令>
+```
+
+- 无 `--help`（顶层报「未知参数」）；TUI 入口旗仅 `--role`/`--skill`/`--no-skills`/`--mcp`/`--no-mcp`/`--mode tui`。
+- 无 `@file`、无管道 stdin。
+
+## 4. 差距分层
+
+### 4.1 真差距（pi 有 / soxbot 无）
+
+| # | 能力 | 严重度 | 备注 |
+|---|---|---|---|
+| 1 | **扩展机制**（TS 扩展注册工具/命令/快捷键/provider/渲染器/MCP/事件/UI） | **分水岭** | soxbot 的 `TOOL_TABLE` 是**编译期**常量，用户**无法**新增任何东西。「minimal, extensible」里的 extensible 缺失 |
+| 2 | **codemode**（QuickJS 沙箱脚本调工具/模型） | 高 | 省 prompt token（pi 自称约 40%）、并行、脚本内过滤大输出；依赖沙箱基建 |
+| 3 | **工具暴露治理**（`exposure` 五档 + `tool_search` + `prepareLoadout`） | 高 | soxbot 只有二元「在/不在」；MCP 一多就撑爆 prompt |
+| 4 | **CLI 面** | 高 | 见 §4.3 —— 合同列了 ~40 参数，实现 ~20 |
+| 5 | **多模态输入**（读图 / `@file` / 管道 stdin / ImageContent） | 高 | soxbot **完全没有**图片输入 |
+| 6 | **prompt 模板** | 中 | soxbot 只有 roles，无「可复用消息文本」 |
+| 7 | **键位自定义** | 中 | 0 处实现 |
+| 8 | **压缩参数化 + 分支摘要** | 中 | soxbot 有 `/compact`，但无 `reserveTokens`/`keepRecentTokens`/`modelOverrides`、无 `BranchSummary`、无溢出恢复顺序 |
+| 9 | **provider 矩阵 + 认证命令** | 中 | 云专有认证全缺；无 `auth check` 类可编程凭据接口 |
+| 10 | **分发体系** | 中 | 无包概念（因无扩展机制）；无 pip/npm 类安装路径 |
+| 11 | **平台适配** | 中 | `powershell` 工具、Termux、tmux、终端专有适配（Windows 归 M6） |
+| 12 | **SDK** | 低 | 语言生态使然；RPC 已有 |
+| 13 | **`/share`** | — | **有意不做**（隐私，业主已裁），不算差距 |
+
+### 4.2 反超（soxbot 有 / pi 无）
+
+| # | 能力 | 说明 |
+|---|---|---|
+| 1 | **内置联网** | pi **无** `web`/`fetch`；联网须 bash+curl 或 MCP。soxbot 有 provider 抽象 + 域名策略 |
+| 2 | **内置 git（只读）** | pi 走 bash |
+| 3 | **多文件原子补丁** | pi 只有逐处 `edit` |
+| 4 | **核心内置审批闸门** | pi 靠扩展手写；`--approve` 只是「信任项目文件」 |
+| 5 | **路径沙箱** | pi 明文「不沙箱工具」 |
+| 6 | **daemon Runtime + 多 Shell attach** | pi 单进程 |
+| 7 | **角色一等公民（sidecar + 工具白名单）** | pi 靠 skills + templates 组合 |
+| 8 | **交付契约**（结论/产物路径/如何验证/风险） | pi 无此约束 |
+| 9 | **产物库 + GUI/Studio 路线** | pi 无 GUI 路线 |
+
+### 4.3 内部落差（**不是** pi 的差距：合同 vs 实现）
+
+[cli-surface.md](cli-surface.md) §6 把约 40 个参数列为 **M1a**；`args.rs` 实际只认 §3.3 那批。**合同有、实现无**：
+
+`--provider` `--model` `--thinking` `-c/--continue` `-r/--resume` `--session` `--fork` `--session-dir` `--no-session` `-n/--name` `-t/--tools` `-xt/--exclude-tools` `-nt/--no-tools` `-nbt/--no-builtin-tools` `--system-prompt` `--append-system-prompt` `-nc/--no-context-files` `--prompt-template` `--theme` `--list-models` `-e/--extension` `--tui-mode` `--verbose` `--offline` `@file` 管道 stdin `-h/--help`
+
+> TUI 斜杠命令反而基本齐备 —— **落差集中在 CLI 面**。
+> 处理方式二选一（须业主裁定）：**补实现**，或**改合同期限**（把未实现项降到 M1c/M2 并登记）。
+
+## 5. 按性价比的建议（**建议，非承诺**）
+
+| 优先 | 项 | 理由 |
+|---|---|---|
+| **P0** | 补 CLI 面 + `-h/--help` | 合同已承诺、纯加法、成本低；当前**连 `--help` 都没有**，用户无法自助 |
+| **P0** | 多模态输入（`read` 读图 + `@file` + 管道 stdin） | pi 的日常刚需；soxbot 完全没有 |
+| **P1** | 工具暴露治理（`deferred` + `tool_search`） | 比全量 codemode 便宜得多，收益相近；不做则 MCP 一接就撑爆 prompt |
+| **P1** | 压缩参数化 + 分支摘要 | 长会话可用性的前提 |
+| **P2** | **扩展机制** | pi 的护城河；但**是架构决策**，须先定方向（见 §6） |
+| **P2** | codemode | 依赖扩展/沙箱基建；收益大但后置 |
+| **P3** | provider 矩阵、平台适配、分发、SDK | 按实际场景驱动 |
+
+**一条判断**：pi 的**反超项无需追平**——soxbot 的路线是 **daemon + 沙箱 + 审批 + 产物库**，不是「更好的 pi」。必须补的是 **P0**（「连基本用法都缺」），**P2 扩展机制**须先定架构再动。
+
+## 6. 待业主裁定：扩展机制的架构选型
+
+pi 的扩展是 **TypeScript、进程内、可注册一切**。soxbot 若要对齐「可扩展」，有三条互斥路线：
+
+| 路线 | 形态 | 优点 | 代价 |
+|---|---|---|---|
+| **A 进程外扩展协议** | 扩展是**独立进程/服务**，经 Runtime 的 RPC 通信（复用 daemon + `--mode rpc` 既有基建） | 契合既有 daemon 架构；语言无关（任何语言）；**天然沙箱/隔离**；可远程 | 延迟高于进程内；协议与版本兼容要长期维护；工具渲染等 UI 钩子难跨进程 |
+
+> **已立案**：[Issue #123](https://github.com/soxbot/soxbot-core/issues/123) —— **spike(extension): 扩展机制架构选型**。
+> 立案时状态：§4.3 判定阈值**待业主批准**（批准前不得采数）；选型结论落 ADR 后回写本节。
+| **B 内嵌脚本引擎** | 在 Rust 进程内嵌 Lua / Rhai / QuickJS 等 | 低延迟；可深度定制；单二进制分发 | 引大依赖（与「零新依赖」纪律冲突，须 ADR）；沙箱要自己做；脚本生态弱 |
+| **C 不做扩展，改做「声明式能力」** | 只允许**数据**扩展（工具由外部命令 + JSON schema 声明；MCP 即此） | 最省；安全面小；与现有 `mcp.json` 一致 | 表达力弱于 TS 扩展；无法注册 UI/事件钩子 |
+
+**倾向（仅供讨论，不构成决定）**：**A** 与 soxbot 的 daemon 架构最自洽，且能在不引入重量级依赖的前提下拿到「语言无关 + 隔离」；**C** 可作为 A 的第一步（先把「进程外工具」做出来），**B** 代价最高、最后考虑。
+
+## 7. 变更记录
+
+| 日期 | 内容 |
+|---|---|
+| 2026-10-05 | 首版研究快照（pi 1.0.2 / soxbot 0.3.0）；业主确认落档 + 扩展机制选型立 Issue（[#123](https://github.com/soxbot/soxbot-core/issues/123)） |
