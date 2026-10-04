@@ -165,7 +165,9 @@
 `--provider` `--model` `--thinking` `-c/--continue` `-r/--resume` `--session` `--fork` `--session-dir` `--no-session` `-n/--name` `-t/--tools` `-xt/--exclude-tools` `-nt/--no-tools` `-nbt/--no-builtin-tools` `--system-prompt` `--append-system-prompt` `-nc/--no-context-files` `--prompt-template` `--theme` `--list-models` `-e/--extension` `--tui-mode` `--verbose` `--offline` `@file` 管道 stdin `-h/--help`
 
 > TUI 斜杠命令反而基本齐备 —— **落差集中在 CLI 面**。
-> 处理方式二选一（须业主裁定）：**补实现**，或**改合同期限**（把未实现项降到 M1c/M2 并登记）。
+> **已立案**：[#124](https://github.com/soxbot/soxbot-core/issues/124) epic(cli)；机械对账（已实现 19 / 未实现 33 项）见该 Issue 评论。
+> **已入库**：CLI-2 帮助系统（`-h/--help`，此前 `soxbot --help` 报「未知参数」）。
+> **待裁定**：剩余 33 项——补实现（合同字面义，建议）还是改期限。
 
 ## 5. 按性价比的建议（**建议，非承诺**）
 
