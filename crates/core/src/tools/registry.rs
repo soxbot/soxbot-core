@@ -367,7 +367,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fetch",
         group: "net",
-        description: "抓取网页文本：仅 http/https；外发默认需审批（fail-closed）+ 域名策略第二层；超时/大小上限受配置约束",
+        description: "抓取网页文本：仅 http/https；**缺省免审批**（ADR-019：只读外发）；域名策略始终生效；超时/大小上限受配置约束",
         schema: schema_fetch,
         exec: exec_fetch,
     },
@@ -437,7 +437,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "web",
         group: "net",
-        description: "网络检索：返回结构化结果（标题+链接+摘要；provider 由 config net.search 决定，缺省 ddg）；走审批与域名策略（同 fetch）",
+        description: "网络检索：返回结构化结果（标题+链接+摘要；provider 由 config net.search 决定，缺省 ddg）；**缺省免审批**，域名策略始终生效（同 fetch）",
         schema: schema_web,
         exec: exec_web,
     },

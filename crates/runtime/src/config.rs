@@ -282,7 +282,7 @@ impl Config {
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
-            "net": {"type":"object","properties": props(&[("enabled","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])}
+            "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])}
         })
         .as_object()
         .cloned()
@@ -337,9 +337,10 @@ impl Config {
                     "per_session_max": {"type": "integer", "minimum": 1, "description": "单会话上限（≤ 全局）"},
                     "queue_policy": {"enum": ["fifo"], "description": "M1a 仅 fifo"}}},
                 "logging": {"type": "object", "required": ["level", "dir"], "properties": {"level": {"enum": ["trace","debug","info","warn","error"]}, "dir": {"type": "string"}}},
-                "net": {"type": "object", "default": {"enabled": true}, "description": "#101-T1/T2 + ADR-018：web/fetch 工具（**缺省启用** = 开箱可用；外发仍逐次审批）", "properties": {
-                    "enabled": {"type": "boolean", "default": true, "description": "ADR-018：缺省 true（开箱可用）。false ⇒ fetch/web 不进注册表；可用 SOXBOT_NET_ENABLED=0 强制关。启用时外发仍需审批（C-2）"},
-                    "denyDomains": {"type": "array", "items": {"type": "string"}, "default": [], "description": "域名策略第二层（后缀匹配，先于审批）"},
+                "net": {"type": "object", "default": {"enabled": true, "requireApproval": false}, "description": "#101-T1/T2 + ADR-018/019：web/fetch 工具（**缺省启用**）；外发**缺省免审批**（只读外发），域名策略是缺省姿态下的防线", "properties": {
+                    "enabled": {"type": "boolean", "default": true, "description": "ADR-018：缺省 true（开箱可用）。false ⇒ fetch/web 不进注册表；可用 SOXBOT_NET_ENABLED=0 强制关"},
+                    "requireApproval": {"type": "boolean", "default": false, "description": "ADR-019：缺省 false（搜索/抓取免审批）。true ⇒ 走 ApprovalGate::approve_net（缺省拒）。denyDomains 不受本开关影响"},
+                    "denyDomains": {"type": "array", "items": {"type": "string"}, "default": [], "description": "域名策略（后缀匹配）——**始终生效**，是缺省免审批姿态下的唯一防线"},
                     "timeoutSecs": {"type": "integer", "minimum": 1, "default": 30},
                     "maxBodyBytes": {"type": "integer", "default": 2000000},
                     "maxRetries": {"type": "integer", "maximum": 2, "default": 2, "description": "传输层重试上限（AC-7/F9）"},
@@ -646,6 +647,11 @@ mod tests {
         assert_eq!(
             schema["properties"]["net"]["properties"]["maxRetries"]["maximum"],
             2
+        );
+        // ADR-019：`requireApproval` 已登记于 schema，缺省 false（免审批）。
+        assert_eq!(
+            schema["properties"]["net"]["properties"]["requireApproval"]["default"],
+            false
         );
         // ADR-018：schema 声明的缺省值必须与 `NetConfig::default()` 一致（防两处漂移）。
         assert_eq!(

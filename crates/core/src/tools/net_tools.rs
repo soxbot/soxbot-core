@@ -1,18 +1,19 @@
 //! 网络工具（#100 后 M1b 批 C T1，Issue #101）：`fetch`（网页抓取）与 `web`（检索）。
 //!
-//! 设计裁定（#101 S4 定稿）：
-//! - **C-2 fail-closed**：外发默认走审批——`ApprovalGate::approve_net` 默认实现拒绝，
-//!   仅显式覆写的闸门放行（对齐 core-usage P4「外发」与 DenyBashGate 先例）。
-//! - **域名策略第二层**：`NetConfig::deny_domains` 后缀匹配（在审批之前拦截，AC-1）。
+//! 设计裁定：
+//! - **缺省免审批**（ADR-019）：`requireApproval=false`（默认）⇒ `web`/`fetch` 不咨询审批闸门
+//!   （搜索/抓取是**只读外发**，无本地副作用）；**域名策略是缺省姿态下的唯一防线**。
+//!   置 `true` ⇒ 恢复 C-2 闸门语义（`ApprovalGate::approve_net`，缺省实现拒绝）。
+//! - **域名策略**：`NetConfig::deny_domains` 后缀匹配（**始终**生效，与审批开关无关）。
 //! - **缺省启用**（ADR-018）：`enabled=true`（默认，开箱可用）⇒ 工具进 prompt 与
 //!   `request.tools`；**显式**置 false ⇒ 不注册（`is_net_tool` 过滤）且执行直接报错（纵深防御）。
-//!   **真实防线是审批闸门（C-2）+ 域名策略，不是本开关**——本开关只管「可不可见」。
+//!   **真实防线是域名策略（+ 可选的审批闸门），不是本开关**——本开关只管「可不可见」。
 //! - **AC-7 降级语义**：超时/网络错误/非 2xx 一律返回明确 `ToolError`，不挂死不静默。
 
 use super::approval::{ApprovalGate, Decision};
 use super::error::{ToolError, ToolErrorCode};
 
-/// 网络工具配置（T4 接 config schema；**缺省启用** = 开箱可用；外部发仍逐次审批，ADR-018）。
+/// 网络工具配置（T4 接 config schema；**缺省启用** = 开箱可用；**缺省免审批**，ADR-018/019）。
 /// serde camelCase（#101-T4：config.json `net` 段直接内嵌本类型；缺字段走 Default）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -20,6 +21,9 @@ pub struct NetConfig {
     /// 是否启用 net 工具（默认 true：注册 + 可调用；外部发仍受审批闸门与域名策略约束）。
     /// 环境变量 `SOXBOT_NET_ENABLED`（0/1）优先于 config（托管强制关，ADR-018）。
     pub enabled: bool,
+    /// 是否对 net 外发要求审批（默认 **false**：搜索/抓取免审批，ADR-019）。
+    /// 置 `true` ⇒ 走 `ApprovalGate::approve_net`（缺省实现拒）。域名策略**始终**生效。
+    pub require_approval: bool,
     /// 拒绝域名后缀列表（例："evil.example" 匹配 host 本身与任意子域）。
     pub deny_domains: Vec<String>,
     /// 单请求总超时（秒，AC-7 默认 30）。
@@ -73,6 +77,7 @@ impl Default for NetConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            require_approval: false,
             deny_domains: Vec::new(),
             timeout_secs: 30,
             max_body_bytes: 2_000_000,
@@ -85,6 +90,7 @@ impl Default for NetConfig {
 /// 禁用态静态（`ToolContext::with_default_gate` 默认接线用；static 保 'static 借用合法）。
 pub static NET_OFF: NetConfig = NetConfig {
     enabled: false,
+    require_approval: false,
     deny_domains: Vec::new(),
     timeout_secs: 30,
     max_body_bytes: 2_000_000,
@@ -203,8 +209,11 @@ fn http_get(cfg: &NetConfig, gate: &dyn ApprovalGate, url: &str) -> Result<Strin
             format!("域名被策略拒绝：{host}（denyDomains）"),
         ));
     }
-    // 第一层：外发审批（C-2 fail-closed）。
-    if let Decision::Deny { reason } = gate.approve_net(&host, url) {
+    // 审批闸门：**仅当 `requireApproval=true`**（ADR-019 缺省免审批——只读外发不设闸门）。
+    // 域名策略（上方）**始终**生效，是缺省姿态下的唯一防线。
+    if cfg.require_approval
+        && let Decision::Deny { reason } = gate.approve_net(&host, url)
+    {
         return Err(ToolError::new(
             ToolErrorCode::NetDenied,
             format!("网络外发被审批拒绝：{reason}"),
@@ -636,8 +645,14 @@ mod tests {
             enabled: true,
             ..NetConfig::default()
         };
+        // ADR-019：缺省 `requireApproval=false` ⇒ 闸门**不被咨询**；本子例显式开启以验闸门语义。
+        let gated = NetConfig {
+            enabled: true,
+            require_approval: true,
+            ..NetConfig::default()
+        };
         let e3 = fetch(
-            &open,
+            &gated,
             &DenyNetGate,
             FetchParams {
                 url: "https://ok.org/a".into(),
@@ -662,7 +677,7 @@ mod tests {
         let ig = crate::tools::approval::InteractiveGate::new(|_c: &str| PromptAnswer::Deny);
         let _ = answered.load(Ordering::SeqCst);
         let e5 = fetch(
-            &open,
+            &gated,
             &ig,
             FetchParams {
                 url: "https://ok.org/b".into(),
@@ -670,6 +685,32 @@ mod tests {
         )
         .expect_err("交互拒绝必须生效");
         assert!(e5.message.contains("网络外发被审批拒绝"), "{}", e5.message);
+    }
+
+    /// ADR-019：net **缺省免审批**（`requireApproval=false`）——搜索/抓取是只读外发；
+    /// 域名策略仍是缺省姿态下的唯一防线。
+    #[test]
+    fn adr019_net_approval_default_off() {
+        assert!(
+            !NetConfig::default().require_approval,
+            "ADR-019：缺省免审批"
+        );
+        assert!(!NET_OFF.require_approval);
+        // 缺省姿态下域名策略**仍**拦截（防线未搬家）。
+        let cfg = NetConfig {
+            enabled: true,
+            deny_domains: vec!["blocked.test".into()],
+            ..NetConfig::default()
+        };
+        let e = fetch(
+            &cfg,
+            &AllowAllGate,
+            FetchParams {
+                url: "https://blocked.test/x".into(),
+            },
+        )
+        .expect_err("域名策略必须仍生效");
+        assert!(e.message.contains("域名被策略拒绝"), "{}", e.message);
     }
 
     /// host_of 解析矩阵（userinfo/端口/IPv6/大小写）。
@@ -924,6 +965,7 @@ mod tests {
     fn denies_matrix() {
         let cfg = NetConfig {
             enabled: true,
+            require_approval: false,
             deny_domains: vec!["evil.com".into(), "banned.io".into()],
             timeout_secs: 5,
             max_body_bytes: 1024,

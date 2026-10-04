@@ -14,7 +14,7 @@
 
 | AC | 内容 | 证据 | 判定 |
 | --- | --- | --- | --- |
-| AC-1 | web/fetch 注册 + 外发默认审批（C-2）+ 域名策略二层 + 禁用不注册 | TC-C1-1（禁用拒）✓ TC-C1-2（策略+闸门+URL）✓ TC-C1-3 真网（#[ignore]，T1 实测 2/2 过）✓ TC-C1-4 禁网负向（#[ignore]，实测过）✓ | **PASS** |
+| AC-1 | web/fetch 注册 + 外发默认审批（C-2）+ 域名策略二层 + 禁用不注册 | TC-C1-1（禁用拒）✓ TC-C1-2（策略+闸门+URL）✓ TC-C1-3 真网（#[ignore]，T1 实测 2/2 过）✓ TC-C1-4 禁网负向（#[ignore]，实测过）✓ | **PASS**（C-2 缺省语义已由 [ADR-019](../design/decisions/adr-019-net-outbound-no-approval.md) 修订为免审批，机制保留） |
 | AC-2 | keychain 存取删闭环 fail-loud + ENV>keychain（C-1）+ M1a 不回退 | TC-C2-1 memory 往返/值域 ✓ + 真机 keychain 往返实测过（#[ignore]）✓ TC-C2-2 `env_over_keychain_priority` ✓ + T7 NotFound 只读实跑（44→Ok(None)）✓ | **PASS** |
 | AC-3 | 全量 schema 化 + 非法拒启含字段路径 + 未知键容忍告警（F6） | TC-C3-1/2 ✓（T4：`json_schema()`/`--print-config-schema`/`from_json_with_warnings`）| **PASS** |
 | AC-4 | SP5 cache hit/成本可量化落档（F8 真云探针前置） | TC-C4-1 真云实跑 14.7s ✓ + `bench/sp5-cache-hit-evidence.md`（机制层全通；命中率 0%=网关面不暴露缓存——**如实记录不粉饰**）| **PASS（带注记）** |
@@ -69,3 +69,4 @@ AC-10（daemon 全链路）维持 deferred → T13，smoke 槽位在案。
 | 日期 | 变更 | 依据 |
 | --- | --- | --- |
 | 2026-10-05 | `net.enabled` 缺省 `false` → **`true`**；新增 `SOXBOT_NET_ENABLED` 托管强制关（env > config）；能力段注记 + `/status` 联网行（fail-loud） | [ADR-018](../design/decisions/adr-018-net-tool-default-and-fail-loud.md)（业主裁定方案 A） |
+| 2026-10-05 | **C-2 缺省语义推翻**：外发**缺省免审批**（新增 `net.requireApproval`，缺省 `false`）——`denyDomains` 仍**始终**生效，成为缺省姿态下的唯一防线；`requireApproval=true` 可恢复 C-2。工具描述/产品文档同步 | [ADR-019](../design/decisions/adr-019-net-outbound-no-approval.md)（业主裁定：「搜索是最基本的工具，不需要权限」） |

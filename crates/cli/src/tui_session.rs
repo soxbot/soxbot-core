@@ -215,7 +215,7 @@ fn status_snapshot(
     out.push_str(&format!(
         "联网：{}\n",
         if net_enabled {
-            "已启用（web/fetch 在可用集；外发逐次审批）"
+            "已启用（web/fetch 在可用集；缺省免审批，ADR-019）"
         } else {
             "已禁用（config `net.enabled=false` 或 `SOXBOT_NET_ENABLED=0`）"
         }

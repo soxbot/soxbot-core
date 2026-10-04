@@ -120,7 +120,7 @@ skills/docx-authoring/
 | `search` | grep / find / glob | grep 缺省字面，`regex=true` 走正则 | ✅ 已实现（#114/#116） |
 | `bash` | shell 执行 | **需审批**（默认 `ask`） | ✅ 已实现 |
 | `git` | git 读操作（写操作走 bash + 审批） | 只读免审批；子命令白名单 | ✅ 已实现（#120） |
-| `net` | web search / fetch | `web` 走 provider（缺省 ddg；可切 searxng） | ✅ 已实现（缺省**启用** `net.enabled=true`，ADR-018；可用 `SOXBOT_NET_ENABLED=0` 托管强制关） |
+| `net` | web search / fetch | `web` 走 provider（缺省 ddg；可切 searxng） | ✅ 已实现（缺省**启用** `net.enabled=true` + **免审批** `requireApproval=false`，ADR-018/019） |
 | `net-remote` | ssh / ping / 远端连接 | **需审批**（ops 专用） | ❌ 未实现（后期） |
 | `doc` | docx / xlsx / pptx 生成 | 依赖 ADR-009 转换链路 | ❌ 未实现（M3） |
 | `image` | 生图 + 图像编辑 ops | 依赖非破坏性 ops 栈 | ❌ 未实现（M4） |
