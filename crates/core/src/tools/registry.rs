@@ -127,7 +127,11 @@ fn schema_fs_list() -> serde_json::Value {
 fn schema_fs_read() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "properties": { "path": {"type": "string", "description": "workspace 内文件路径"} },
+        "properties": {
+            "path": {"type": "string", "description": "workspace 内文件路径"},
+            "offset": {"type": "integer", "description": "起始行号（0 基；缺省从首行）"},
+            "limit": {"type": "integer", "description": "读取行数（缺省/超上限时钳制到 2000）"}
+        },
         "required": ["path"]
     })
 }
@@ -228,7 +232,11 @@ fn exec_fs_list(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
 fn exec_fs_read(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
     fs_tools::read(
         ctx.sandbox,
-        parse_params::<fs_tools::ReadParams>("fs_read", format!("{{{S_PATH}}}").as_str(), args)?,
+        parse_params::<fs_tools::ReadParams>(
+            "fs_read",
+            r#"{"path": "…", "offset": 0, "limit": 200}"#,
+            args,
+        )?,
     )
 }
 
@@ -313,7 +321,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fs_read",
         group: "fs",
-        description: "读取文件全文（UTF-8 文本；超过 256KB 截断并标记）",
+        description: "读取文件（UTF-8 文本）；缺省全文（超过 256KB 截断并标记）；可带 offset（0 基行号）/limit 定位读",
         schema: schema_fs_read,
         exec: exec_fs_read,
     },

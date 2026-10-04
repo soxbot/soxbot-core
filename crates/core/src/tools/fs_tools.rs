@@ -10,9 +10,18 @@ use super::sandbox::PathSandbox;
 /// read 单次返回上限（防一击撑爆上下文；超出截断+标记）。
 const READ_LIMIT: usize = 256 * 1024;
 
+/// 定位读单次返回行数上限（#117；超出钳制并提示）。
+const MAX_LINES: usize = 2000;
+
 #[derive(Debug, Deserialize)]
 pub struct ReadParams {
     pub path: String,
+    /// 起始行号（0 基；#117）。缺省 ⇒ 从首行。
+    #[serde(default)]
+    pub offset: Option<usize>,
+    /// 读取行数（#117）。缺省 ⇒ [`MAX_LINES`]。
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,7 +56,8 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
     })
 }
 
-/// fs_read：返回文件全文（UTF-8；>256KB 截断+标记）。
+/// fs_read：无定位参数 ⇒ 返回文件全文（UTF-8；>256KB 截断+标记）；
+/// 带 `offset`/`limit` ⇒ 按行定位读（#117，0 基行号）。
 pub fn read(sandbox: &PathSandbox, p: ReadParams) -> Result<String, ToolError> {
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     if path.is_dir() {
@@ -73,8 +83,7 @@ pub fn read(sandbox: &PathSandbox, p: ReadParams) -> Result<String, ToolError> {
             )
         }
     })?;
-    let (text, truncated) = truncate_utf8(&bytes, READ_LIMIT);
-    let _ = std::str::from_utf8(&bytes).map_err(|_| {
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
         ToolError::new(
             ToolErrorCode::NotUtf8,
             format!(
@@ -83,11 +92,56 @@ pub fn read(sandbox: &PathSandbox, p: ReadParams) -> Result<String, ToolError> {
             ),
         )
     })?;
-    Ok(if truncated {
-        format!("{text}\n…[已截断：文件超过 {READ_LIMIT} 字节，仅显示前 {READ_LIMIT} 字节]")
+    // 无定位参数 ⇒ 现行为（全文 ≤256KB，逐字节兼容）。
+    if p.offset.is_none() && p.limit.is_none() {
+        let (head, truncated) = truncate_utf8(&bytes, READ_LIMIT);
+        return Ok(if truncated {
+            format!("{head}\n…[已截断：文件超过 {READ_LIMIT} 字节，仅显示前 {READ_LIMIT} 字节]")
+        } else {
+            head
+        });
+    }
+    Ok(read_slice(text, p.offset.unwrap_or(0), p.limit))
+}
+
+/// 定位读（0 基行号；#117）：越界诚实空面；`limit` 超上限钳制并提示；
+/// 所选区间仍受 [`READ_LIMIT`] 字节上限保护。
+fn read_slice(text: &str, offset: usize, limit: Option<usize>) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let total = lines.len();
+    if total == 0 {
+        return "（空文件）".to_string();
+    }
+    if offset >= total {
+        return format!(
+            "（offset {offset} 超出文件总行数 {total}（0 基，合法范围 0..={}）——无内容）",
+            total - 1
+        );
+    }
+    let requested = limit.unwrap_or(MAX_LINES);
+    let effective = requested.min(MAX_LINES);
+    let end = (offset + effective).min(total);
+    let mut body = lines[offset..end].join("\n");
+    if body.len() > READ_LIMIT {
+        let (cut, _) = truncate_utf8(body.as_bytes(), READ_LIMIT);
+        body = format!("{cut}\n…[已截断：所选区间超过 {READ_LIMIT} 字节]");
+    }
+    let mut notes = Vec::new();
+    if requested > MAX_LINES {
+        notes.push(format!("limit 已钳制到上限 {MAX_LINES}（请求 {requested}）"));
+    }
+    if end > offset {
+        notes.push(format!(
+            "共 {total} 行；本次返回第 {offset}–{} 行（0 基）",
+            end - 1
+        ));
     } else {
-        text
-    })
+        notes.push(format!("共 {total} 行；本次返回 0 行"));
+    }
+    if !notes.is_empty() {
+        body.push_str(&format!("\n…[{}]", notes.join("；")));
+    }
+    body
 }
 
 /// 按 UTF-8 字符边界截断（避免切断多字节字符产生替代垃圾）。
@@ -293,6 +347,8 @@ mod tests {
             &s,
             ReadParams {
                 path: "sub/a.txt".into(),
+                offset: None,
+                limit: None,
             },
         )
         .expect("读取");
@@ -307,7 +363,15 @@ mod tests {
     #[test]
     fn read_directory_rejected_with_hint() {
         let (_d, s) = fixture();
-        let err = read(&s, ReadParams { path: ".".into() }).expect_err("目录不可读");
+        let err = read(
+            &s,
+            ReadParams {
+                path: ".".into(),
+                offset: None,
+                limit: None,
+            },
+        )
+        .expect_err("目录不可读");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
         assert!(err.message.contains("fs_list"), "{err}");
     }
@@ -354,6 +418,8 @@ mod tests {
             &s,
             ReadParams {
                 path: "a.txt".into(),
+                offset: None,
+                limit: None,
             },
         )
         .expect("读取");
@@ -423,6 +489,8 @@ mod tests {
             &s,
             ReadParams {
                 path: "big.txt".into(),
+                offset: None,
+                limit: None,
             },
         )
         .expect("读取");
@@ -439,6 +507,8 @@ mod tests {
             &s,
             ReadParams {
                 path: "bin.bin".into(),
+                offset: None,
+                limit: None,
             },
         )
         .expect_err("非 UTF-8");
@@ -453,6 +523,8 @@ mod tests {
             &s,
             ReadParams {
                 path: "nope.txt".into(),
+                offset: None,
+                limit: None,
             },
         )
         .expect_err("不存在");
@@ -506,6 +578,8 @@ mod tests {
             &s,
             ReadParams {
                 path: "f.txt/inner".into(),
+                offset: None,
+                limit: None,
             },
         )
         .expect_err("ENOTDIR");
@@ -580,5 +654,139 @@ mod tests {
         )
         .expect_err("文件不可列");
         assert_eq!(err.code, ToolErrorCode::Io);
+    }
+
+    /// 定位读帮助：造 n 行文件（行 i 内容为 `L{i}`）。
+    fn seed_lines(d: &std::path::Path, name: &str, n: usize) {
+        let body: String = (0..n).map(|i| format!("L{i}\n")).collect();
+        std::fs::write(d.join(name), body).expect("写行文件");
+    }
+
+    /// #117 TC-AC1-1：offset/limit 定位读（0 基）。
+    #[test]
+    fn t117_ac1_offset_limit_slice() {
+        let (d, s) = fixture();
+        seed_lines(d.path(), "big.txt", 5000);
+        let out = read(
+            &s,
+            ReadParams {
+                path: "big.txt".into(),
+                offset: Some(1000),
+                limit: Some(50),
+            },
+        )
+        .expect("定位读");
+        assert!(out.starts_with("L1000\n"), "应从 L1000 开始：{out:.40}");
+        assert!(out.contains("L1049\n"), "应含 L1049：{out:.80}");
+        assert!(!out.contains("L1050\n"), "不应越界：{out:.80}");
+        let data: Vec<&str> = out.lines().take_while(|l| !l.starts_with('…')).collect();
+        assert_eq!(data.len(), 50, "恰 50 行");
+    }
+
+    /// #117 TC-AC2-1：不传参数 ⇒ 与旧行为逐字节相同（全文）。
+    #[test]
+    fn t117_ac2_no_params_unchanged() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("a.txt"), "hello\nworld\n").expect("写");
+        let out = read(
+            &s,
+            ReadParams {
+                path: "a.txt".into(),
+                offset: None,
+                limit: None,
+            },
+        )
+        .expect("读");
+        assert_eq!(out, "hello\nworld\n", "无参数必须原样返回（含尾随换行）");
+    }
+
+    /// #117 TC-AC3-1：offset 越界 ⇒ 诚实空面 + 总行数提示。
+    #[test]
+    fn t117_ac3_offset_out_of_range() {
+        let (d, s) = fixture();
+        seed_lines(d.path(), "s.txt", 100);
+        let out = read(
+            &s,
+            ReadParams {
+                path: "s.txt".into(),
+                offset: Some(500),
+                limit: Some(10),
+            },
+        )
+        .expect("越界读非错误");
+        assert!(out.contains("超出文件总行数 100"), "{out}");
+        assert!(out.contains("0..=99"), "应给合法范围：{out}");
+    }
+
+    /// #117 TC-AC4-1：limit 超上限 ⇒ 钳制 + 提示。
+    #[test]
+    fn t117_ac4_limit_clamped_with_note() {
+        let (d, s) = fixture();
+        seed_lines(d.path(), "big.txt", 3000);
+        let out = read(
+            &s,
+            ReadParams {
+                path: "big.txt".into(),
+                offset: Some(0),
+                limit: Some(999_999),
+            },
+        )
+        .expect("读");
+        assert!(out.contains("limit 已钳制到上限 2000"), "{out:.80}");
+        let data: Vec<&str> = out.lines().take_while(|l| !l.starts_with('…')).collect();
+        assert_eq!(data.len(), 2000, "钳制后恰 2000 行");
+    }
+
+    /// #117 TC-AC5-1：定位区间仍受 256KB 字节上限保护。
+    #[test]
+    fn t117_ac5_byte_cap_still_applies() {
+        let (d, s) = fixture();
+        let huge = "x".repeat(300 * 1024);
+        std::fs::write(d.path().join("one.txt"), format!("{huge}\n")).expect("写单行");
+        let out = read(
+            &s,
+            ReadParams {
+                path: "one.txt".into(),
+                offset: Some(0),
+                limit: Some(10),
+            },
+        )
+        .expect("读");
+        assert!(out.contains("已截断：所选区间超过"), "{out:.80}");
+    }
+
+    /// #117 TC-AC6-1：空文件定位读 ⇒ 诚实空面（非报错）。
+    #[test]
+    fn t117_ac6_empty_file_slice() {
+        let (d, s) = fixture();
+        std::fs::write(d.path().join("empty.txt"), "").expect("写空");
+        let out = read(
+            &s,
+            ReadParams {
+                path: "empty.txt".into(),
+                offset: Some(0),
+                limit: Some(5),
+            },
+        )
+        .expect("空文件非错误");
+        assert!(out.contains("空文件"), "{out}");
+    }
+
+    /// #117 TC-AC1-2：尾段读（offset 靠后）带「共 N 行」注记。
+    #[test]
+    fn t117_ac1_tail_has_note() {
+        let (d, s) = fixture();
+        seed_lines(d.path(), "s.txt", 10);
+        let out = read(
+            &s,
+            ReadParams {
+                path: "s.txt".into(),
+                offset: Some(8),
+                limit: Some(50),
+            },
+        )
+        .expect("读");
+        assert!(out.starts_with("L8\nL9"), "{out}");
+        assert!(out.contains("共 10 行；本次返回第 8–9 行"), "{out}");
     }
 }
