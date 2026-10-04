@@ -246,38 +246,28 @@ pub fn render_markdown(text: &str, width: usize) -> String {
             }
             continue;
         }
-        // 无序列表。
+        // 无序列表（P6e 补：列表项过行内 span——项内 **粗体**/`码` 渲染）。
         if let Some(rest) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            for (ri, r) in wrap_ansi(
-                &spans_to_ansi(&[Span {
-                    sgr: "",
-                    text: format!("• {rest}"),
-                }]),
-                width.saturating_sub(2),
-            )
-            .into_iter()
-            .enumerate()
+            let rendered = format!("• {}", spans_to_ansi(&inline_spans(rest)));
+            for (ri, r) in wrap_ansi(&rendered, width.saturating_sub(2))
+                .into_iter()
+                .enumerate()
             {
                 out.push(if ri == 0 { r } else { format!("  {r}") });
             }
             continue;
         }
-        // 有序列表（保持数字）。
+        // 有序列表（保持数字；P6e 补：项过行内 span）。
         let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
         if !digits.is_empty() && trimmed[digits.len()..].starts_with(". ") {
             let rest = &trimmed[digits.len() + 2..];
-            for (ri, r) in wrap_ansi(
-                &spans_to_ansi(&[Span {
-                    sgr: "",
-                    text: format!("{digits}. {rest}"),
-                }]),
-                width.saturating_sub(2),
-            )
-            .into_iter()
-            .enumerate()
+            let rendered = format!("{digits}. {}", spans_to_ansi(&inline_spans(rest)));
+            for (ri, r) in wrap_ansi(&rendered, width.saturating_sub(2))
+                .into_iter()
+                .enumerate()
             {
                 out.push(if ri == 0 {
                     r
@@ -328,8 +318,22 @@ pub fn is_markdown_line(line: &str) -> bool {
                 == Some(' ')
 }
 
-/// commit 渲染入口：完整行块逐行判定——结构行过 render_markdown（保 SGR 前缀
-/// 衔接），普通行原样（流式语义不变）。
+/// 行内标记检测（P6e 补）：`**…**` 成对或 `` ` `` 出现 ≥2 次非围栏——prose 行
+/// 含粗体/行内码时也过渲染（业主实测：普通句里的 ** 字面裸奔）。
+#[must_use]
+pub fn has_inline_marker(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.contains('\u{1b}') {
+        return false; // 已着色行跳过（同 commit 口径）
+    }
+    if let Some(i) = t.find("**") {
+        return t[i + 2..].contains("**");
+    }
+    t.matches('`').count() >= 2 && !t.contains("```")
+}
+
+/// commit 渲染入口：完整行块逐行判定——结构行与含行内标记的行过
+/// render_markdown（保 SGR 前缀衔接），其余普通行原样（流式语义不变）。
 #[must_use]
 pub fn render_committed_block(block: &str, width: usize) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -337,7 +341,7 @@ pub fn render_committed_block(block: &str, width: usize) -> String {
         // 已带 SGR 开码的行（流式块着色）不重复渲染（防双重包裹）。
         if line.contains('\u{1b}') {
             out.push(line.to_string());
-        } else if is_markdown_line(line) {
+        } else if is_markdown_line(line) || has_inline_marker(line) {
             out.push(render_markdown(line, width));
         } else {
             out.push(line.to_string());
@@ -524,6 +528,31 @@ mod tests {
         assert!(fence.contains('\n'), "围栏空行保留：{fence:?}");
     }
 
+    /// P6e 补：列表项内粗体渲染 + prose 行内标记渲染 + 未闭合降级。
+    #[test]
+    fn markdown_inline_in_lists_and_prose() {
+        // 列表项：- 开头带 **粗体** → • 前缀 + 加粗。
+        let out = render_markdown("- 这是 **重点** 内容", 80);
+        assert!(out.contains("• "), "{out}");
+        assert!(out.contains("\u{1b}[1m重点\u{1b}[0m"), "列表项粗体：{out}");
+        // 有序列表同理。
+        let out2 = render_markdown("1. 甲 **乙**", 80);
+        assert!(out2.contains("1. 甲 \u{1b}[1m乙\u{1b}[0m"), "{out2}");
+        // prose 行（非结构行）含 **…** → commit 渲染为加粗。
+        let b = render_committed_block("没有任何**模型标识**在后", 80);
+        assert!(b.contains("\u{1b}[1m模型标识\u{1b}[0m"), "prose 粗体：{b}");
+        // 行内码成对渲染。
+        let b2 = render_committed_block("看 `config.json` 文件", 80);
+        assert!(b2.contains("\u{1b}[7mconfig.json\u{1b}[0m"), "行内码：{b2}");
+        // 未闭合 ** 不渲染（has_inline_marker false → 原样）。
+        let b3 = render_committed_block("有个**未闭合的标记", 80);
+        assert_eq!(b3, "有个**未闭合的标记");
+        // has_inline_marker 边界：``` 围栏不算行内码成对。
+        assert!(!has_inline_marker("```rust"));
+        assert!(has_inline_marker("用 `x` 试试"));
+        assert!(!has_inline_marker("无标记行"));
+    }
+
     /// commit 渲染：结构行渲染/普通行原样/带 SGR 行跳过。
     #[test]
     fn render_committed_block_filter() {
@@ -532,7 +561,11 @@ mod tests {
         let b = render_committed_block("# 标题\n- 甲\n普通行**不动**结构", w);
         assert!(b.contains("\u{1b}[1m 标题"), "{b}");
         assert!(b.contains("• 甲"), "{b}");
-        assert!(b.contains("普通行**不动**结构"), "非结构行原样：{b}");
+        // P6e 新口径：非结构行但含成对 ** → 行内渲染为加粗。
+        assert!(
+            b.contains("普通行\u{1b}[1m不动\u{1b}[0m结构"),
+            "prose 行内粗体：{b}"
+        );
         // 带 SGR 行跳过（防双包裹）。
         let styled = "\u{1b}[1;36m❯ 已着色\u{1b}[0m";
         assert_eq!(render_committed_block(styled, w), styled);

@@ -258,8 +258,17 @@ pub fn role_sgr(role: crate::tui_style::Role) -> String {
 /// warning/accent/muted 不属 5 角色面）。降级链与 role_sgr 同（Ansi16 ⇒ 裸文本）。
 #[must_use]
 pub fn token_sgr(token: &str) -> String {
+    // P6e 补：Ansi16 档降级 16 色码（原空串 ⇒ 16 色终端状态栏全裸，业主实测
+    // 「着色全无」的一半根因）；muted/dim 暗色、warning 黄、accent 紫、ok 绿、err 红。
     if mode() == ColorMode::Ansi16 {
-        return String::new();
+        return match token {
+            "ok" => "32".to_string(),
+            "err" => "31".to_string(),
+            "warning" => "33".to_string(),
+            "accent" => "35".to_string(),
+            "text" => "37".to_string(),
+            _ => "2".to_string(), // muted/dim/未知
+        };
     }
     let t = current();
     let c = match token {
@@ -781,6 +790,31 @@ mod tests {
         set_mode(ColorMode::TrueColor);
         assert_eq!(role_sgr(Role::Assistant), "");
         assert_eq!(role_sgr(Role::Thinking), "2");
+        // 还原默认（防污染其他并行测试的全局读）。
+        install(built_in("dark"));
+        set_mode(ColorMode::TrueColor);
+    }
+
+    /// token_sgr 三档矩阵（P6e 补）：truecolor/256 直取、Ansi16 降级 16 色码
+    /// （业主实测「着色全无」：原 Ansi16 返回空 ⇒ 状态栏全裸）。
+    #[test]
+    fn token_sgr_matrix() {
+        install(built_in("dark"));
+        set_mode(ColorMode::TrueColor);
+        let tc = token_sgr("warning");
+        assert!(tc.starts_with("38;2;"), "truecolor 直取：{tc}");
+        set_mode(ColorMode::Ansi256);
+        let a256 = token_sgr("muted");
+        assert!(a256.starts_with("38;5;"), "256 降级：{a256}");
+        set_mode(ColorMode::Ansi16);
+        assert_eq!(token_sgr("ok"), "32");
+        assert_eq!(token_sgr("err"), "31");
+        assert_eq!(token_sgr("warning"), "33");
+        assert_eq!(token_sgr("accent"), "35");
+        assert_eq!(token_sgr("text"), "37");
+        assert_eq!(token_sgr("muted"), "2");
+        assert_eq!(token_sgr("dim"), "2");
+        assert_eq!(token_sgr("unknown"), "2");
         // 还原默认（防污染其他并行测试的全局读）。
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
