@@ -8,6 +8,7 @@
 
 pub mod args;
 pub mod bootstrap;
+pub mod help;
 pub mod init;
 pub mod okhsl;
 pub mod tui_bridge;

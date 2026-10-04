@@ -25,6 +25,7 @@ fn main() {
     };
     match command {
         Command::Version => println!("{}", version_line()),
+        Command::Help { topic } => cmd_help(topic),
         Command::Init { force, from_pi } => cmd_init(force, from_pi),
         Command::Doctor { export } => cmd_doctor(export),
         Command::PrintConfigSchema => cmd_print_config_schema(),
@@ -42,6 +43,16 @@ fn main() {
         Command::Update { target } => cmd_update(target),
         Command::Tui { role, skills, mcp } => cmd_tui(role, skills, mcp),
     }
+}
+
+/// `-h` / `--help`（#124 CLI-2）：帮助文本由 `help.rs` 的表派生（单一真源，AC-9 机械断言）。
+/// 未知 topic ⇒ 退总览（`parse_args` 只会产出已知 topic，此分支实际不可达）。
+fn cmd_help(topic: Option<String>) {
+    let text = topic
+        .as_deref()
+        .and_then(soxbot_cli::help::subcommand)
+        .unwrap_or_else(soxbot_cli::help::top_level);
+    println!("{text}");
 }
 
 /// `--print-config-schema`（#101-T4）：导出 config.json 全量 schema（文档回写消费）。

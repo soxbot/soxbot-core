@@ -51,8 +51,10 @@ pub enum Command {
         /// MCP 旗面（#108-T3）。
         mcp: McpFlags,
     },
-    /// `--version` / `-V`。
+    /// `--version` / `-V` / `-v`。
     Version,
+    /// `-h` / `--help`（`topic=None` 为总览；`Some(name)` 为子命令帮助）。
+    Help { topic: Option<String> },
 }
 
 /// `config` 子命令动作（#107-T1 S4 定稿：get/set/list/path/edit）。
@@ -101,7 +103,7 @@ impl std::fmt::Display for ArgsError {
         match self {
             ArgsError::UnknownFlag(a) => write!(
                 f,
-                "未知参数：{a}——可用：--init / --print-config-schema / -p \"<目标>\" [-a] / runtime <start|status|stop|restart|logs> / --version；无参默认启动 TUI"
+                "未知参数：{a}——运行 `soxbot --help` 查看全部选项"
             ),
             ArgsError::MissingGoal => {
                 write!(f, "-p 需要一个目标参数：soxbot -p \"<目标>\" [-a]")
@@ -268,6 +270,21 @@ where
     I::Item: AsRef<str>,
 {
     let argv: Vec<String> = args.into_iter().map(|a| a.as_ref().to_string()).collect();
+    // 帮助优先（#124 CLI-2）：任一位置出现 -h/--help ⇒ 帮助（子命令面给该子命令的帮助）。
+    if argv.iter().any(|a| a == "-h" || a == "--help") {
+        let topic = match argv.first().map(String::as_str) {
+            Some("runtime") => Some("runtime"),
+            Some("doctor") => Some("doctor"),
+            Some("config") => Some("config"),
+            Some("install") => Some("install"),
+            Some("update") => Some("update"),
+            Some("--init") => Some("init"),
+            _ => None,
+        };
+        return Ok(Command::Help {
+            topic: topic.map(str::to_string),
+        });
+    }
     let mut it = argv.iter().peekable();
     let Some(first) = it.next() else {
         return Ok(Command::Tui {
@@ -289,7 +306,7 @@ where
         return Ok(Command::Tui { role, skills, mcp });
     }
     match first.as_str() {
-        "--version" | "-V" => Ok(Command::Version),
+        "--version" | "-V" | "-v" => Ok(Command::Version),
         "--init" => {
             let mut force = false;
             let mut from_pi = false;
@@ -318,7 +335,7 @@ where
             }
             Ok(Command::PrintConfigSchema)
         }
-        "-p" => {
+        "-p" | "--print" => {
             let Some(goal) = it.next() else {
                 return Err(ArgsError::MissingGoal);
             };
@@ -1085,7 +1102,7 @@ mod tests {
     fn negatives_are_actionable() {
         let e = parse_args(["--wat"]).expect_err("未知 flag");
         assert!(matches!(e, ArgsError::UnknownFlag(ref a) if a == "--wat"));
-        assert!(e.to_string().contains("--init"), "{e}");
+        assert!(e.to_string().contains("--help"), "{e}");
         let e = parse_args(["-p"]).expect_err("缺 goal");
         assert_eq!(e, ArgsError::MissingGoal);
         let e = parse_args(["runtime"]).expect_err("缺 sub");
