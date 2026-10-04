@@ -136,3 +136,4 @@
 | 2026-09-29 | #112-P6e 滚动协议热修：paint 行尾去 \r\n（每帧净滚 1 行=残影首恶）+ erase_active 恰 A 行（多抹 1 行吃历史）+ erase_rows 抹旧区顶部（残影位置修对）+ active_top 纯函数+滚动数学测试 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6e2 行内标记补漏（列表项/prose 成对 ** 与 \` 渲染）+ token_sgr Ansi16 16 色降级（状态栏全裸半根因）+ 三档矩阵测试 | gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6f 流式折行（pending 软折行，长行不再裁成一行）+ 行内色态自包含（reinject 逐行补码；commit 分批写色态断链根因）+ markdown 剥码渲染套色 + system 主题 user 前景修正（原赋面板底色致用户行不可见）+ 16 色提对比 | gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P6g 修 OSC 查询阻塞读致启动挂死（drain_osc 直读 stdin 阻塞=业主「报错/退出」根因；改 poll 探就绪）+ 迟到应答三处排干（main 宽限/poll_key 吞/leave 排）| gate:unit,coverage,ci-check✓ |
