@@ -233,6 +233,11 @@ impl Terminal {
     ///
     /// 无事件 ⇒ `None`。仅按 `KeyEventKind::Press` 过滤（部分终端会补发 Release）。
     pub fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
+        // #112-P6f：先吞掉可能迟到的 OSC/CSI 应答字节（终端配色查询的回吐，
+        // 业主实测：这些字节被 crossterm 当按键写进输入行 ⇒ 屏上出现
+        // `> ]10;rgb:…` 一串）。drain_osc 非阻塞，无数据即秒返回。
+        let mut acc = OscAccumulator::default();
+        let _ = self.drain_osc(&mut acc);
         if !crossterm::event::poll(timeout)? {
             return Ok(None);
         }
@@ -281,7 +286,15 @@ impl Terminal {
     /// #112-P5c：非阻塞泵 stdin 原始字节 → 增量 OSC 解析器（跨 poll 累积）。
     /// 返回累计完整响应（foreground/background/palette）——未完整则 None。
     pub fn drain_osc(&mut self, acc: &mut OscAccumulator) -> std::io::Result<Option<OscColors>> {
-        // raw mode 下 stdin 无行缓冲：crossterm event 源外另开非阻塞读。
+        // ★ #112-P6f 关键修：stdin 在 raw 模式下**仍是阻塞**的（crossterm raw mode
+        //   只改 termios 的 ICANON/ECHO，未设 O_NONBLOCK）——原实现直接
+        //   `rustix::io::read` 会在终端不回答 OSC 查询时**永久挂死**（deadline 永远
+        //   到不了，因为卡在 read 里）⇒ 业主实测「启动即卡死/报错退出」。
+        //   修法：先用 crossterm 的零超时 poll 探就绪（不读取、不消费），就绪才 read。
+        if !crossterm::event::poll(std::time::Duration::ZERO)? {
+            return Ok(acc.take_if_complete());
+        }
+        // raw mode 下 stdin 无行缓冲：crossterm event 源外另开读（poll 已保证有数据）。
         // rustix 安全封装（workspace forbid unsafe ⇒ 不得直调 libc，同 runtime 先例）。
         let mut buf = [0u8; 512];
         match rustix::io::read(std::io::stdin(), &mut buf) {
@@ -296,6 +309,22 @@ impl Terminal {
 
     /// 离开 AlternateScreen + 关 raw mode。
     pub fn leave(&mut self) -> std::io::Result<()> {
+        // #112-P6f：排刷 stdin 中残留的 OSC 应答——查询响应到达晚于 100ms 窗口
+        // 时会滞留在 tty 输入缓冲；raw 关闭后**必须先排清**，否则这些字节被
+        // shell 回显成 `4;1;rgb:…` 一串（业主实测「退出后调色盘串回流」）。
+        // 用短睡眠窗口排干（应答可能在 OSC 查询后几十 ms 才到，单次 read 不够）。
+        let mut acc = OscAccumulator::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(30);
+        loop {
+            match self.drain_osc(&mut acc) {
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         // inline 主屏：复位色态 + 活动区留屏（输出历史不销毁）+ 换行让 shell 提示符起新行。
         self.out.execute(crossterm::style::Print("\r\n\x1b[0m"))?;
         self.out.execute(crossterm::cursor::Show)?;
@@ -468,6 +497,28 @@ mod tests {
     use crate::event::TuiEvent as _TuiEvent;
     use crate::render::StreamBuffer;
     use crate::state::StateMachine;
+
+    /// #112-P6f 回归守卫：`drain_osc` **不得阻塞**——终端不回答 OSC 查询时
+    /// 必须立即返回 None（原实现直读阻塞 stdin ⇒ 启动永久挂死，业主实测
+    /// 「报错/退出」根因）。测试用通道+超时验证：卡住即失败（不静默挂死）。
+    #[test]
+    fn drain_osc_never_blocks_without_input() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // 测试环境 stdin 非 tty：poll 应即返回（无数据或错误），绝不挂死。
+            let mut t = Terminal {
+                out: std::io::stdout(),
+                last_frame: None,
+                last_rows: 0,
+                height: 24,
+            };
+            let mut acc = OscAccumulator::default();
+            let r = t.drain_osc(&mut acc);
+            let _ = tx.send(r.is_ok());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(3));
+        assert!(got.is_ok(), "drain_osc 阻塞（疑似回归为阻塞读）：{got:?}");
+    }
 
     /// #112-P6e 滚动协议纯函数：active_top 三域（正常/无活动区/越顶夹紧）。
     #[test]

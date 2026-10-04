@@ -737,6 +737,19 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
         );
         soxbot_cli::tui_theme::install(theme);
     }
+    // #112-P6f：OSC 查询的**迟到应答**清理——100ms 窗口后终端仍可能回吐应答
+    //（业主实测：应答被 crossterm 当按键写进输入行，屏上出现 `> ]10;rgb:` 一串）。
+    // 再给 20ms 宽限排干（drain_osc 已是非阻塞，安全），把残留字节吞掉再进主循环。
+    {
+        let mut acc = soxbot_shell_tui::backend::OscAccumulator::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
+        while std::time::Instant::now() < deadline {
+            if term.drain_osc(&mut acc).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
     soxbot_cli::tui_theme::init(Some(&theme_name), &paths.root().join("themes"));
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
