@@ -139,3 +139,4 @@
 | 2026-09-29 | #112-P6g 修 OSC 查询阻塞读致启动挂死（drain_osc 直读 stdin 阻塞=业主「报错/退出」根因；改 poll 探就绪）+ 迟到应答三处排干（main 宽限/poll_key 吞/leave 排）| gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6h 输入行 OSC 污染根治：事件层吞除状态机（Alt+] 起始/ST·BEL·预算耗尽终止）+ drain_osc 真非阻塞（ioctl_fionbio）| gate:unit,coverage,ci-check✓ |
 | 2026-09-29 | #112-P6i 回答内容不显示根治：活动区改「内容跟随」模型（commit 推进 content_row，块落活动区之上不再被下帧 draw 清掉）| gate:unit,coverage,ci-check✓ |
+| 2026-09-29 | #112-P6jkl 富色彩区块化：用户满宽色条（蓝底白字）/ thinking 斜体 / 输出语法着色（accent 标题·绿列表符·真彩色码）| gate:unit,coverage,ci-check✓ |
