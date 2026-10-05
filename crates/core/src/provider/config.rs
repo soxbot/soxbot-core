@@ -7,7 +7,8 @@
 //!     "baseUrl": "…",
 //!     "apiKey": "$ENV_VAR",            // 选填；缺省 = 无鉴权头；明文 ⇒ 加载即错
 //!     "models": { "<id>": { "reasoning": bool, "contextWindow": n, "maxTokens": n,
-//!                          "supportsTools": bool } }   // supportsTools 选填默认 true
+//!                          "supportsTools": bool,
+//!                          "images": { "autoResize": bool } } }  // 选填；覆盖全局 config.json
 //! } } }
 //! ```
 //! 未知键容忍（前向兼容）；未知 api/provider/model 明确报错。
@@ -51,6 +52,17 @@ pub struct ModelDef {
     pub max_tokens: u64,
     /// 是否支持工具调用（选填默认 true；缺失字段时由 Deserialize 补默认）。
     pub supports_tools: bool,
+    /// **每模型覆盖**：是否允许自动降采样（#131 T3.3；`images.autoResize`）。
+    /// `None` ⇒ 继承 `config.json` 的 `images.autoResize`。
+    pub image_auto_resize: Option<bool>,
+}
+
+impl ModelDef {
+    /// 解析生效值：**每模型 > 全局 > 缺省 true**（#131 T3.3）。
+    #[must_use]
+    pub fn image_auto_resize_or(&self, global: bool) -> bool {
+        self.image_auto_resize.unwrap_or(global)
+    }
 }
 
 /// provider 级配置（api + baseUrl + 凭据引用 + 模型表）。
@@ -94,6 +106,16 @@ struct ModelDe {
     max_tokens: u64,
     #[serde(default = "default_true")]
     supports_tools: bool,
+    /// 选填；`images.autoResize` 覆盖全局（#131 T3.3）。
+    #[serde(default)]
+    images: Option<ImagesDe>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImagesDe {
+    #[serde(default)]
+    auto_resize: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -173,6 +195,10 @@ impl ModelsConfig {
                                     context_window: m.context_window,
                                     max_tokens: m.max_tokens,
                                     supports_tools: m.supports_tools,
+                                    image_auto_resize: m
+                                        .images
+                                        .as_ref()
+                                        .and_then(|i| i.auto_resize),
                                 },
                             )
                         })
@@ -499,5 +525,28 @@ mod tests {
             default_models_path(Path::new("/home/u")),
             PathBuf::from("/home/u/.soxbot/models.json")
         );
+    }
+
+    /// #131 T3.3：每模型 `images.autoResize` 覆盖全局（解析 + 优先级）。
+    #[test]
+    fn t131_per_model_image_auto_resize_override() {
+        let raw = r#"{ "providers": { "p": {
+            "api": "openai-completions", "baseUrl": "https://x.example",
+            "models": {
+                "off": { "reasoning": false, "contextWindow": 1000, "maxTokens": 10,
+                         "images": { "autoResize": false } },
+                "on":  { "reasoning": false, "contextWindow": 1000, "maxTokens": 10,
+                         "images": { "autoResize": true } },
+                "inherit": { "reasoning": false, "contextWindow": 1000, "maxTokens": 10 }
+            } } } }"#;
+        let c = ModelsConfig::parse(raw, Path::new("models.json")).expect("解析");
+        let models = &c.providers["p"].models;
+        // 每模型 > 全局
+        assert!(!models["off"].image_auto_resize_or(true), "显式关 ⇒ 关");
+        assert!(models["on"].image_auto_resize_or(false), "显式开 ⇒ 开");
+        // 未声明 ⇒ 继承全局（两个方向都测，防「恒等于某常量」）
+        assert!(models["inherit"].image_auto_resize_or(true));
+        assert!(!models["inherit"].image_auto_resize_or(false));
+        assert_eq!(models["inherit"].image_auto_resize, None);
     }
 }

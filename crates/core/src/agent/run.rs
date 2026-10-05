@@ -42,6 +42,8 @@ pub struct AgentLoop<'a> {
     pub net_config: crate::tools::net_tools::NetConfig,
     /// 角色工具策略（#115 接缝；#118 从 sidecar 装载后注入）。None = 全允许。
     pub role_policy: Option<crate::tools::registry::RolePolicy>,
+    /// 是否允许自动降采样（#131 T3.3；来源 = `images.autoResize`，每模型可覆盖）。
+    pub image_auto_resize: bool,
     /// 工具轮次上限（默认 [`MAX_TOOL_ROUNDS`]；测试可调小）。
     pub max_tool_rounds: usize,
 }
@@ -67,6 +69,7 @@ impl<'a> AgentLoop<'a> {
             bash_config,
             net_config: crate::tools::net_tools::NetConfig::default(),
             role_policy: None,
+            image_auto_resize: true,
             max_tool_rounds: MAX_TOOL_ROUNDS,
         }
     }
@@ -162,6 +165,16 @@ impl<'a> AgentLoop<'a> {
             };
             on_event(&RunEvent::Usage { used, limit });
 
+            // #131 T3.5：张数上限在**组装侧**判定——超限 fail-loud。
+            // ★ 不得静默丢图：丢图 = 静默降级，用户会以为模型「看见了」。
+            let image_count = crate::provider::client::total_images(&messages);
+            if image_count > crate::tools::decode::MAX_IMAGES_PER_REQUEST {
+                outcome = RunOutcome::Failed(format!(
+                    "本次请求携带 {image_count} 张图像，超过每请求上限 {}——请减少图片后重试",
+                    crate::tools::decode::MAX_IMAGES_PER_REQUEST
+                ));
+                break;
+            }
             let request = ChatRequest {
                 messages: messages.clone(),
                 // #115：可用集唯一函数——prompt 工具段与 request.tools 同源
@@ -269,7 +282,8 @@ impl<'a> AgentLoop<'a> {
                     self.bash_config,
                     &self.net_config,
                 )
-                .with_role_policy(self.role_policy.as_ref());
+                .with_role_policy(self.role_policy.as_ref())
+                .with_image_auto_resize(self.image_auto_resize);
                 let result = self.registry.execute(&call.name, &args, &ctx);
                 let ok = result.is_ok();
                 executed += 1;
@@ -471,6 +485,7 @@ mod tests {
                 context_window: 100_000,
                 max_tokens: 4_096,
                 supports_tools: true,
+                image_auto_resize: None,
             },
         }
     }
@@ -1154,5 +1169,51 @@ mod tests {
         // 与执行层同一判据（纵深一致）。
         let policy = loop_.role_policy.as_ref().expect("有策略");
         assert!(!policy.allows("bash") && policy.allows("fs_read"));
+    }
+
+    /// #131 T3.5：每请求图像张数上限在**组装侧**判定——超限 fail-loud（**不静默丢图**）。
+    #[test]
+    fn t131_too_many_images_fails_loud_and_sends_nothing() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mk = || {
+            ChatMessage::tool_result_with_blocks(
+                "c",
+                "图",
+                vec![crate::provider::client::ContentBlock::Image(
+                    crate::provider::client::ImageBlock::new("image/png", vec![1, 2, 3]),
+                )],
+            )
+        };
+        let n = crate::tools::decode::MAX_IMAGES_PER_REQUEST;
+
+        // 恰好上限 ⇒ 放行。
+        let t1 = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let l1 = AgentLoop::new("sys", &model, &t1, &registry, &sandbox, &AllowAllGate, &cfg);
+        let c1 = AtomicBool::new(false);
+        let e1 = EventCollector::new();
+        let s1 = e1.clone();
+        let hist_ok: Vec<_> = (0..n).map(|_| mk()).collect();
+        let r1 = l1.run_with_history("go", &hist_ok, &c1, &mut move |e: &RunEvent| s1.push(e));
+        assert_eq!(r1.outcome, RunOutcome::Succeeded, "恰好上限须放行");
+
+        // 超一张 ⇒ fail-loud，且**不得**发出请求。
+        let t2 = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let l2 = AgentLoop::new("sys", &model, &t2, &registry, &sandbox, &AllowAllGate, &cfg);
+        let c2 = AtomicBool::new(false);
+        let e2 = EventCollector::new();
+        let s2 = e2.clone();
+        let hist_bad: Vec<_> = (0..n + 1).map(|_| mk()).collect();
+        let r2 = l2.run_with_history("go", &hist_bad, &c2, &mut move |e: &RunEvent| s2.push(e));
+        match &r2.outcome {
+            RunOutcome::Failed(m) => assert!(m.contains("超过每请求上限"), "{m}"),
+            other => panic!("须 fail-loud：{other:?}"),
+        }
+        assert!(
+            t2.seen.lock().expect("seen").is_empty(),
+            "超限时**不得**发出请求"
+        );
     }
 }

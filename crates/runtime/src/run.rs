@@ -803,6 +803,8 @@ pub fn run_once_with_selected(
     loop_.net_config = config.net.clone();
     // #118：角色工具策略 → AgentLoop（request.tools 过滤 + 执行层纵深拒绝）。
     loop_.role_policy = role_policy.cloned();
+    // #131 T3.3：图像降采样开关（每模型 > 全局 > 缺省 true）→ AgentLoop → ToolContext。
+    loop_.image_auto_resize = sel.caps.image_auto_resize_or(config.images.auto_resize);
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
@@ -1607,6 +1609,7 @@ data: [DONE]\n\n";
                 context_window: 100_000,
                 max_tokens: 4_096,
                 supports_tools: true,
+                image_auto_resize: None,
             },
         }
     }

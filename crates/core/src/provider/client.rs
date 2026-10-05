@@ -105,6 +105,15 @@ pub struct ChatMessage {
     pub tool_calls: Vec<ToolCallRequest>,
 }
 
+/// 一组消息里的图像**总数**（#131 T3.5：每请求张数上限的组装侧判定用）。
+///
+/// 放在这里而不是 agent 循环里：它是「消息 → 张数」的**纯函数**，可单测，
+/// 且 #132（`@file`/stdin 接线）组装消息时是同一个口径。
+#[must_use]
+pub fn total_images(messages: &[ChatMessage]) -> usize {
+    messages.iter().map(ChatMessage::image_count).sum()
+}
+
 impl ChatMessage {
     pub fn new(role: Role, content: impl Into<String>) -> ChatMessage {
         ChatMessage {
@@ -171,6 +180,15 @@ impl ChatMessage {
 
     /// 是否含图像块（编码层据此选 wire 形态）。
     #[must_use]
+    /// 本消息的图像块数量（#131 T3.5；`total_images` 委托它 ⇒ 口径单一）。
+    #[must_use]
+    pub fn image_count(&self) -> usize {
+        self.blocks
+            .iter()
+            .filter(|b| matches!(b, ContentBlock::Image(_)))
+            .count()
+    }
+
     pub fn has_images(&self) -> bool {
         self.blocks
             .iter()
@@ -1437,6 +1455,7 @@ data: [DONE]\n\n";
                 context_window: 1_000_000,
                 max_tokens: 1_000_000,
                 supports_tools: true,
+                image_auto_resize: None,
             },
         }
     }
@@ -1981,5 +2000,22 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(blocks[0]["type"], "tool_result");
         assert_eq!(blocks[0]["content"], "说明");
         assert_eq!(blocks[1]["type"], "image", "图像不得被静默丢弃");
+    }
+
+    /// #131 T3.5：图像**计数**（每请求张数上限的组装侧判定基础）。
+    #[test]
+    fn t131_total_images_counts_across_messages() {
+        let img = || ContentBlock::Image(ImageBlock::new("image/png", vec![1, 2, 3]));
+        let mut m1 = ChatMessage::new(Role::User, "看图");
+        m1.blocks.push(img());
+        m1.blocks.push(img());
+        let m2 = ChatMessage::new(Role::Assistant, "好");
+        let m3 = ChatMessage::tool_result_with_blocks("c1", "还有", vec![img()]);
+        assert_eq!(total_images(&[m1.clone(), m2, m3.clone()]), 3);
+        assert_eq!(total_images(&[]), 0);
+        assert_eq!(total_images(&[ChatMessage::new(Role::User, "无图")]), 0);
+        // 与 `has_images` 口径一致（同一真源）。
+        assert!(m1.has_images() && m3.has_images());
+        assert_eq!(m1.image_count(), 2);
     }
 }

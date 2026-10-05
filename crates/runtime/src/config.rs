@@ -42,9 +42,36 @@ pub struct Config {
     /// keychain 凭据回退（C-1：解析顺序固定 ENV > keychain；缺省 false = M1a 行为）。
     #[serde(default)]
     pub use_keychain: bool,
+    /// 图像处理配置（#131 T3.3：**全局缺省**；`models.json` 每模型可覆盖）。
+    #[serde(default)]
+    pub images: ImagesConfig,
     /// TUI 主题名（#112-P5b：dark/light/system/自定义名；缺省 None ⇒ TUI 探测默认）。
     #[serde(default)]
     pub theme: Option<String>,
+}
+
+/// 图像处理配置（#131 T3.3：`images.autoResize`）。
+///
+/// ★ 这里只是**全局缺省**；`models.json` 的每模型 `images.autoResize` 优先。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagesConfig {
+    /// 超过 `RESIZE_TRIGGER_PX`（2000）时是否自动降采样（**只缩不放**）。
+    ///
+    /// `false` ⇒ **不缩**，大图按原样送（仍受体积/硬上限约束并 fail-loud）
+    /// —— 这是 AC-11 的「用户可以把压缩关掉」。
+    #[serde(default = "images_default_auto_resize")]
+    pub auto_resize: bool,
+}
+
+impl Default for ImagesConfig {
+    fn default() -> Self {
+        Self { auto_resize: true }
+    }
+}
+
+fn images_default_auto_resize() -> bool {
+    true
 }
 
 /// 审批模式（§4.12）。
@@ -282,7 +309,8 @@ impl Config {
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
-            "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])}
+            "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
+            "images": {"type":"object","properties": props(&[("autoResize","boolean")])}
         })
         .as_object()
         .cloned()
@@ -337,6 +365,8 @@ impl Config {
                     "per_session_max": {"type": "integer", "minimum": 1, "description": "单会话上限（≤ 全局）"},
                     "queue_policy": {"enum": ["fifo"], "description": "M1a 仅 fifo"}}},
                 "logging": {"type": "object", "required": ["level", "dir"], "properties": {"level": {"enum": ["trace","debug","info","warn","error"]}, "dir": {"type": "string"}}},
+                "images": {"type": "object", "default": {"autoResize": true}, "description": "#131 T3.3：图像处理。**缺省自动降采样开**（>2000px 且只缩不放）；models.json 每模型 `images.autoResize` 可覆盖", "properties": {
+                    "autoResize": {"type": "boolean", "default": true, "description": "超过 2000px 时是否自动降采样（只缩不放）。false ⇒ 不缩但超体积/硬上限仍 fail-loud（AC-11 的可关）"}}},
                 "net": {"type": "object", "default": {"enabled": true, "requireApproval": false}, "description": "#101-T1/T2 + ADR-018/019：web/fetch 工具（**缺省启用**）；外发**缺省免审批**（只读外发），域名策略是缺省姿态下的防线", "properties": {
                     "enabled": {"type": "boolean", "default": true, "description": "ADR-018：缺省 true（开箱可用）。false ⇒ fetch/web 不进注册表；可用 SOXBOT_NET_ENABLED=0 强制关"},
                     "requireApproval": {"type": "boolean", "default": false, "description": "ADR-019：缺省 false（搜索/抓取免审批）。true ⇒ 走 ApprovalGate::approve_net（缺省拒）。denyDomains 不受本开关影响"},
@@ -640,6 +670,7 @@ mod tests {
             "concurrency",
             "logging",
             "net",
+            "images",
             "useKeychain",
         ] {
             assert!(props.contains_key(k), "schema 缺键 {k}");
@@ -702,5 +733,28 @@ mod tests {
         let root = Path::new("/tmp/iso");
         // `~/.soxbot/logs` 无 home ⇒ 展开为 root 下的 `~` 目录（可判定，见 paths 的纪律）。
         assert_eq!(c.log_dir_path(None, root), root.join("~/.soxbot/logs"));
+    }
+
+    /// #131 T3.3：`images.autoResize` 解析、缺省、schema 一致性、未知键告警面。
+    #[test]
+    fn t131_images_config_parse_default_and_schema() {
+        let d: ImagesConfig = serde_json::from_str("{}").expect("空对象 ⇒ 缺省");
+        assert!(d.auto_resize, "缺省 = 开（>2000px 会缩）");
+        assert_eq!(d, ImagesConfig::default());
+        let off: ImagesConfig =
+            serde_json::from_str(r#"{"autoResize": false}"#).expect("显式关");
+        assert!(!off.auto_resize, "AC-11：用户可关掉压缩");
+
+        // schema 声明的缺省必须与 `Default` 一致（同 ADR-018 的防漂移做法）。
+        let schema = Config::json_schema();
+        assert_eq!(
+            schema["properties"]["images"]["properties"]["autoResize"]["default"],
+            true
+        );
+        assert_eq!(schema["properties"]["images"]["default"]["autoResize"], true);
+
+        // `images` 已登记为已知键 ⇒ 不得被「未知键」告警（前向兼容面不受影响）。
+        let (_, warns) = Config::from_json_with_warnings(GOLDEN).expect("黄金配置");
+        assert!(!warns.iter().any(|w| w.contains("images")), "{warns:?}");
     }
 }

@@ -31,6 +31,11 @@ pub struct ToolContext<'a> {
     pub net: &'a NetConfig,
     /// 角色工具策略（#118 纵深防御）：`None` = 全允许（既有调用点行为不变）。
     pub role_policy: Option<&'a RolePolicy>,
+    /// 是否允许自动降采样（#131 T3.3；来源 = `images.autoResize`，每模型可覆盖）。
+    ///
+    /// `false` ⇒ 大图**不缩**（超体积/硬上限仍 fail-loud）——这是 AC-11 的「可关」。
+    /// 按**值**携带（非引用）⇒ 既有 `new`/`with_default_gate` 调用点全部不受影响。
+    pub image_auto_resize: bool,
 }
 
 impl<'a> ToolContext<'a> {
@@ -47,6 +52,7 @@ impl<'a> ToolContext<'a> {
             bash_config,
             net,
             role_policy: None,
+            image_auto_resize: true,
         }
     }
 
@@ -59,6 +65,14 @@ impl<'a> ToolContext<'a> {
     #[must_use]
     pub fn with_role_policy(mut self, policy: Option<&'a RolePolicy>) -> Self {
         self.role_policy = policy;
+        self
+    }
+
+    /// 设置是否允许自动降采样（#131 T3.3：`images.autoResize`，每模型可覆盖）。
+    /// 构建式——同样不扰动既有调用点。
+    #[must_use]
+    pub fn with_image_auto_resize(mut self, on: bool) -> Self {
+        self.image_auto_resize = on;
         self
     }
 }
@@ -309,7 +323,7 @@ fn exec_fs_read_rich(
             r#"{"path": "…", "offset": 0, "limit": 200}"#,
             args,
         )?,
-        true,
+        ctx.image_auto_resize,
     )
 }
 
@@ -1081,5 +1095,33 @@ mod tests {
         let t = execute("fs_read", &serde_json::json!({"path": "m.txt"}), &ctx).expect("读文本");
         assert!(!t.has_blocks(), "文本不得带块");
         assert_eq!(t.text, "abc");
+    }
+
+    /// #131 T3.3 / AC-11：`ToolContext.image_auto_resize` **真正**决定缩不缩。
+    #[test]
+    fn t131_ctx_image_auto_resize_switch_is_honored() {
+        let (d, sb) = fixture();
+        let gate = AllowAllGate;
+        let cfg = BashConfig::default();
+        // 2001×4 ⇒ 越过 2000 触发阈值（宽度超）。
+        let img = image::RgbImage::from_fn(2001, 4, |x, y| {
+            image::Rgb([(x % 256) as u8, (y * 10) as u8, 3])
+        });
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .expect("编码测试图");
+        std::fs::write(d.path().join("wide.png"), buf.into_inner()).expect("写图");
+
+        let on = ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF).with_image_auto_resize(true);
+        let a = execute("fs_read", &serde_json::json!({"path": "wide.png"}), &on).expect("读");
+        assert!(a.text.contains("已降采样"), "开 ⇒ 必须缩：{}", a.text);
+
+        let off =
+            ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF).with_image_auto_resize(false);
+        let b = execute("fs_read", &serde_json::json!({"path": "wide.png"}), &off).expect("读");
+        assert!(!b.text.contains("已降采样"), "关 ⇒ 不得缩：{}", b.text);
+        assert!(b.has_blocks(), "不缩也仍须带块");
+        assert!(b.text.contains("2001×4"), "须报真实尺寸：{}", b.text);
     }
 }

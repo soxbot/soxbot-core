@@ -117,6 +117,7 @@ mod tests {
                 context_window: ctx,
                 max_tokens: max_out,
                 supports_tools: tools,
+                image_auto_resize: None,
             },
         }
     }
