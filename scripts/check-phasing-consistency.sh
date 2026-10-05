@@ -206,8 +206,10 @@ EXP_CMD_M1B=''
 EXP_CMD_M1C='/role /runs /cancel /session /fork /clone /name /tree /export /import /login /logout /hotkeys /changelog'
 EXP_CMD_M7='/attach /detach'
 
-EXP_PARAM_TOTAL=38
-EXP_PARAM_M1A='--provider --model --thinking --api-key --list-models --models --continue --resume --session --fork --new --name --session-dir --no-session --system-prompt --append-system-prompt --no-context-files --tools --exclude-tools --no-tools --approve --no-approve --runtime --runtime-url --print --export --tui-mode --theme --verbose --help --version'
+# #132 建档：`@path`（**裸位置参数**附件）+ 管道 stdin 进 §6 参数表 ⇒ 全集 38→39、M1a 31→32。
+# 这是**有意识的表面扩张**（不是漂移）：业主裁定 (b) 已落档 cli-surface.md §6 语义注。
+EXP_PARAM_TOTAL=39
+EXP_PARAM_M1A='--provider --model --thinking --api-key --list-models --models --continue --resume --session --fork --new --name --session-dir --no-session --system-prompt --append-system-prompt --no-context-files --tools --exclude-tools --no-tools --approve --no-approve --runtime --runtime-url --print --export --tui-mode --theme --verbose --help --version @path'
 EXP_PARAM_M1B='--approval-policy'
 EXP_PARAM_M1C='--role --skill --no-skills --mcp --no-mcp --mode'
 
