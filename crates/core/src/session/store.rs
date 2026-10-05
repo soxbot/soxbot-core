@@ -738,9 +738,9 @@ mod tests {
         let hist = store.load_messages(&meta.id).expect("读历史");
         assert_eq!(hist.len(), 2);
         assert_eq!(hist[0].role, Role::User);
-        assert_eq!(hist[0].content, "第一问");
+        assert_eq!(hist[0].text_ref(), "第一问");
         assert_eq!(hist[1].role, Role::Assistant);
-        assert_eq!(hist[1].content, "第一答");
+        assert_eq!(hist[1].text_ref(), "第一答");
     }
 
     /// #108-T8 波16：runs_of 非空遍历（start_run 落行 ⇒ RunRecord 投影）。

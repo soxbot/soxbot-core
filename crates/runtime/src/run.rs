@@ -1803,7 +1803,7 @@ data: [DONE]\n\n";
                 .iter()
                 .rev()
                 .find(|m| m.role == soxbot_core::session::model::Role::User)
-                .map(|m| m.content.clone())
+                .map(|m| m.text())
                 .unwrap_or_default();
             self.seen.lock().expect("测试互斥锁").push(last_user);
             if self.fail_at.contains(&idx) {

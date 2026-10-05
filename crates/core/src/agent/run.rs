@@ -103,7 +103,7 @@ impl<'a> AgentLoop<'a> {
 
         // 能力校验先行（TC-AC4-4/5 语义经循环生效；阻断 ⇒ 直接失败）。
         let mut est: Vec<&str> = vec![self.system];
-        est.extend(history.iter().map(|m| m.content.as_str()));
+        est.extend(history.iter().map(|m| m.text_ref()));
         est.push(goal);
         let plan = match plan_request(
             self.model,
@@ -149,7 +149,7 @@ impl<'a> AgentLoop<'a> {
             let input_est = estimate_tokens(
                 &messages
                     .iter()
-                    .map(|m| m.content.as_str())
+                    .map(|m| m.text_ref())
                     .collect::<Vec<_>>(),
             );
             // #108-T5：计费面收口——provider 真实 usage 优先（input+output）；无 ⇒ 估算诚实回落。
@@ -621,7 +621,7 @@ mod tests {
             .find(|m| m.role == Role::Tool)
             .expect("tool 消息");
         assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call-1"));
-        assert!(tool_msg.content.contains("已写入"));
+        assert!(tool_msg.text_ref().contains("已写入"));
         // 事件序列
         let ev = collector.events();
         let started = ev
@@ -702,7 +702,7 @@ mod tests {
             .find(|m| m.role == Role::Tool)
             .expect("tool");
         assert!(
-            tool_msg.content.contains("path_outside_workspace"),
+            tool_msg.text_ref().contains("path_outside_workspace"),
             "{tool_msg:?}"
         );
         let ev = collector.events();

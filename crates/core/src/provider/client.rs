@@ -27,17 +27,92 @@ pub struct ToolCallRequest {
     pub arguments: String,
 }
 
+/// 图像内容块（#125 MM-1 / ADR-021）——模型输入侧的图片承载单元。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageBlock {
+    /// 媒体类型（`image/png` / `image/jpeg` / `image/webp` / `image/gif`）。
+    pub mime: String,
+    /// 原始字节（内存态；线上编码为 base64 / data URL）。
+    pub data: Vec<u8>,
+    /// 像素宽（`None` = 未探测）。
+    pub width: Option<u32>,
+    /// 像素高（`None` = 未探测）。
+    pub height: Option<u32>,
+    /// 内容 sha256（落盘引用 / 去重 / 校验用；`None` = 未计算）。
+    pub sha256: Option<String>,
+}
+
+impl ImageBlock {
+    /// 构造（**不**探测尺寸/哈希——探测属 MM-3 的 DEC 层，本层不做判定）。
+    pub fn new(mime: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            mime: mime.into(),
+            data,
+            width: None,
+            height: None,
+            sha256: None,
+        }
+    }
+
+    /// base64（标准字母表 + padding）——**零依赖自实现**（ADR-021 §依赖）。
+    #[must_use]
+    pub fn base64(&self) -> String {
+        base64_encode(&self.data)
+    }
+
+    /// `data:<mime>;base64,<...>`（openai `image_url.url` 形态）。
+    #[must_use]
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.base64())
+    }
+}
+
+/// 消息内容块（#125 MM-1）：模型输入的**统一承载单元**，块序 = 模型看到的顺序。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentBlock {
+    /// 文本块。
+    Text { text: String },
+    /// 图像块。
+    Image(ImageBlock),
+}
+
+/// base64 编码（标准字母表、含 padding）——为一个编码函数不引外部依赖（ADR-021 §依赖）。
+fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if c.len() > 1 {
+            T[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// 对话消息（role 复用 session::model::Role——立案裁定 #9，K6 不重复定义）。
 ///
-/// T12 扩展：`tool_call_id`（tool 结果关联）与 `tool_calls`（assistant 发起的
-/// 调用）；serde 侧仅 openai/anthropic wire 按需携带（T5 既有测试字节不变）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// T12 扩展：`tool_call_id`（tool 结果关联）与 `tool_calls`（assistant 发起的调用）。
+///
+/// #125 MM-1 扩展：`content: String` → **`blocks: Vec<ContentBlock>`**（**保序**）。
+/// 既有读点走 [`ChatMessage::text_ref`]（首块文本视图，零分配）⇒ 纯文本路径**逐字节不变**。
+/// 本类型**不再 `derive(Serialize)`**：它是模型层类型，wire 形态由 `WireMessage*` 各自持有；
+/// 去掉 derive 后任何对它的隐式序列化依赖都会**编译期 fail-loud**（ADR-021 §2）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
     pub role: Role,
-    pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// 内容块（**保序**：文本与图像的交错顺序即模型看到的顺序）。
+    pub blocks: Vec<ContentBlock>,
     pub tool_call_id: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallRequest>,
 }
 
@@ -45,7 +120,7 @@ impl ChatMessage {
     pub fn new(role: Role, content: impl Into<String>) -> ChatMessage {
         ChatMessage {
             role,
-            content: content.into(),
+            blocks: vec![ContentBlock::Text { text: content.into() }],
             tool_call_id: None,
             tool_calls: Vec::new(),
         }
@@ -55,7 +130,7 @@ impl ChatMessage {
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> ChatMessage {
         ChatMessage {
             role: Role::Tool,
-            content: content.into(),
+            blocks: vec![ContentBlock::Text { text: content.into() }],
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: Vec::new(),
         }
@@ -68,10 +143,71 @@ impl ChatMessage {
     ) -> ChatMessage {
         ChatMessage {
             role: Role::Assistant,
-            content: content.into(),
+            blocks: vec![ContentBlock::Text { text: content.into() }],
             tool_call_id: None,
             tool_calls,
         }
+    }
+
+    /// 由块构造（多模态；MM-3 的 DEC 产出 / MM-4 的 CLI 接线用）。
+    pub fn from_blocks(role: Role, blocks: Vec<ContentBlock>) -> ChatMessage {
+        ChatMessage {
+            role,
+            blocks,
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    /// 追加图像块（**保序**：追加在末尾）。
+    #[must_use]
+    pub fn with_image(mut self, image: ImageBlock) -> ChatMessage {
+        self.blocks.push(ContentBlock::Image(image));
+        self
+    }
+
+    /// 是否含图像块（编码层据此选 wire 形态）。
+    #[must_use]
+    pub fn has_images(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image(_)))
+    }
+
+    /// **首块文本视图**（零分配；无文本块 ⇒ `""`）——既有读点的兼容视图。
+    ///
+    /// 多文本块消息请用 [`ChatMessage::text`]。
+    #[must_use]
+    pub fn text_ref(&self) -> &str {
+        self.text_parts().first().copied().unwrap_or("")
+    }
+
+    /// 全部文本块拼接（`\n` 分隔）——展示 / token 估算用。
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.text_cow().into_owned()
+    }
+
+    /// 文本视图（单文本块 ⇒ **借用零分配**，多块 ⇒ 拼接）——编码层用。
+    #[must_use]
+    pub fn text_cow(&self) -> std::borrow::Cow<'_, str> {
+        let parts = self.text_parts();
+        match parts.as_slice() {
+            [] => std::borrow::Cow::Borrowed(""),
+            [one] => std::borrow::Cow::Borrowed(one),
+            many => std::borrow::Cow::Owned(many.join("\n")),
+        }
+    }
+
+    /// 文本块切片（内部；图像块被跳过）。
+    fn text_parts(&self) -> Vec<&str> {
+        self.blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Image(_) => None,
+            })
+            .collect()
     }
 }
 
@@ -197,7 +333,7 @@ pub trait ChatTransport: Send + Sync {
 fn to_wire_openai(m: &ChatMessage) -> WireMessage<'_> {
     WireMessage {
         role: wire_role(m.role),
-        content: &m.content,
+        content: openai_content(m),
         tool_call_id: m.tool_call_id.as_deref(),
         tool_calls: if m.tool_calls.is_empty() {
             None
@@ -379,11 +515,57 @@ enum WireRole {
 #[derive(Serialize)]
 struct WireMessage<'a> {
     role: WireRole,
-    content: &'a str,
+    /// #125 MM-1：纯文本 ⇒ 字符串（**既有字节不变**）；含图 ⇒ 部件数组。
+    content: OpenAiContent<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<WireToolCall<'a>>>,
+}
+
+/// openai 消息内容：字符串（纯文本，**T5 既有形态**）或部件数组（多模态）。
+#[derive(Serialize)]
+#[serde(untagged)]
+enum OpenAiContent<'a> {
+    Text(std::borrow::Cow<'a, str>),
+    Parts(Vec<OpenAiPart<'a>>),
+}
+
+/// openai 内容部件（`{"type":"text",…}` / `{"type":"image_url",…}`）。
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum OpenAiPart<'a> {
+    #[serde(rename = "text")]
+    Text { text: std::borrow::Cow<'a, str> },
+    #[serde(rename = "image_url")]
+    ImageUrl { image_url: OpenAiImageUrl<'a> },
+}
+
+#[derive(Serialize)]
+struct OpenAiImageUrl<'a> {
+    url: std::borrow::Cow<'a, str>,
+}
+
+/// `ChatMessage` → openai 内容（**无图 ⇒ 字符串**，含图 ⇒ 部件数组且**保序**）。
+fn openai_content(m: &ChatMessage) -> OpenAiContent<'_> {
+    if !m.has_images() {
+        return OpenAiContent::Text(m.text_cow());
+    }
+    let mut parts = Vec::new();
+    for b in &m.blocks {
+        match b {
+            ContentBlock::Text { text } if text.is_empty() => {}
+            ContentBlock::Text { text } => parts.push(OpenAiPart::Text {
+                text: std::borrow::Cow::Borrowed(text.as_str()),
+            }),
+            ContentBlock::Image(img) => parts.push(OpenAiPart::ImageUrl {
+                image_url: OpenAiImageUrl {
+                    url: std::borrow::Cow::Owned(img.data_url()),
+                },
+            }),
+        }
+    }
+    OpenAiContent::Parts(parts)
 }
 
 /// assistant 发起的工具调用（openai wire 正式形状，T12 裁定 #2）。
@@ -440,7 +622,7 @@ impl ChatTransport for OpenAiCompletions {
                 .iter()
                 .map(|m| WireMessage {
                     role: wire_role(m.role),
-                    content: &m.content,
+                    content: openai_content(m),
                     tool_call_id: m.tool_call_id.as_deref(),
                     tool_calls: if m.tool_calls.is_empty() {
                         None
@@ -544,7 +726,7 @@ struct WireMessageA<'a> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum AnthropicContent<'a> {
-    Plain(&'a str),
+    Plain(std::borrow::Cow<'a, str>),
     Blocks(Vec<AnthropicBlock<'a>>),
 }
 
@@ -565,15 +747,46 @@ enum AnthropicBlock<'a> {
         tool_use_id: &'a str,
         content: &'a str,
     },
+    /// #125 MM-1：图像块（`{"type":"image","source":{"type":"base64",…}}`）。
+    #[serde(rename = "image")]
+    Image { source: AnthropicSource<'a> },
 }
 
-/// ChatMessage → anthropic 内容（纯文本轮维持字符串；工具轮升块数组）。
+/// anthropic 图像源（base64 内联；MM-1 不做 url 源 / 文件源）。
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum AnthropicSource<'a> {
+    #[serde(rename = "base64")]
+    Base64 {
+        media_type: std::borrow::Cow<'a, str>,
+        data: std::borrow::Cow<'a, str>,
+    },
+}
+
+/// `ChatMessage` → anthropic 内容（无图且无工具 ⇒ 字符串；否则块数组，**保序**）。
 fn anthropic_content(m: &ChatMessage) -> AnthropicContent<'_> {
+    let text_parts = m.text_parts();
+    let images: Vec<AnthropicBlock<'_>> = m
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Image(img) => Some(AnthropicBlock::Image {
+                source: AnthropicSource::Base64 {
+                    media_type: std::borrow::Cow::Borrowed(img.mime.as_str()),
+                    data: std::borrow::Cow::Owned(img.base64()),
+                },
+            }),
+            ContentBlock::Text { .. } => None,
+        })
+        .collect();
     if !m.tool_calls.is_empty() {
         let mut blocks: Vec<AnthropicBlock<'_>> = Vec::new();
-        if !m.content.is_empty() {
-            blocks.push(AnthropicBlock::Text { text: &m.content });
+        for &t in &text_parts {
+            if !t.is_empty() {
+                blocks.push(AnthropicBlock::Text { text: t });
+            }
         }
+        blocks.extend(images);
         for c in &m.tool_calls {
             let input: serde_json::Value = serde_json::from_str(&c.arguments)
                 .unwrap_or(serde_json::Value::Object(Default::default()));
@@ -588,12 +801,24 @@ fn anthropic_content(m: &ChatMessage) -> AnthropicContent<'_> {
     if m.role == Role::Tool
         && let Some(id) = &m.tool_call_id
     {
-        return AnthropicContent::Blocks(vec![AnthropicBlock::ToolResult {
+        let mut blocks = vec![AnthropicBlock::ToolResult {
             tool_use_id: id,
-            content: &m.content,
-        }]);
+            content: m.text_ref(),
+        }];
+        blocks.extend(images);
+        return AnthropicContent::Blocks(blocks);
     }
-    AnthropicContent::Plain(&m.content)
+    if images.is_empty() {
+        return AnthropicContent::Plain(m.text_cow());
+    }
+    let mut blocks: Vec<AnthropicBlock<'_>> = Vec::new();
+        for &t in &text_parts {
+            if !t.is_empty() {
+                blocks.push(AnthropicBlock::Text { text: t });
+            }
+        }
+    blocks.extend(images);
+    AnthropicContent::Blocks(blocks)
 }
 
 impl ChatTransport for AnthropicMessages {
@@ -612,8 +837,8 @@ impl ChatTransport for AnthropicMessages {
                 if m.role == Role::System {
                     system = Some(match system {
                         // #111-D2：Cow 双态——首条借用零分配；后续 Owned 合并（原 Box::leak 每调用泄一段，已清）。
-                        Some(prev) => std::borrow::Cow::Owned(format!("{prev}\n{}", m.content)),
-                        None => std::borrow::Cow::Borrowed(m.content.as_str()),
+                        Some(prev) => std::borrow::Cow::Owned(format!("{prev}\n{}", m.text_cow())),
+                        None => m.text_cow(),
                     });
                 } else {
                     msgs.push(m);
@@ -876,11 +1101,11 @@ mod tests {
         let mut r = req();
         r.messages.insert(
             0,
-            ChatMessage { role: Role::System, content: "sys-a".into(), tool_call_id: None, tool_calls: Vec::new() },
+            ChatMessage::new(Role::System, "sys-a"),
         );
         r.messages.insert(
             1,
-            ChatMessage { role: Role::System, content: "sys-b".into(), tool_call_id: None, tool_calls: Vec::new() },
+            ChatMessage::new(Role::System, "sys-b"),
         );
         let s = sel(Api::AnthropicMessages, mock.port, Some("sk-test"));
         // 请求体构建（system 合并）先于 HTTP——500 ⇒ Err 亦可覆盖构建臂。
@@ -1087,7 +1312,7 @@ data: [DONE]\n\n";
         let plain = ChatMessage::new(Role::User, "你好");
         assert!(matches!(
             anthropic_content(&plain),
-            AnthropicContent::Plain("你好")
+            AnthropicContent::Plain(std::borrow::Cow::Borrowed("你好"))
         ));
         let caller = ChatMessage::assistant_with_calls(
             "调用",
@@ -1245,7 +1470,9 @@ data: [DONE]\n\n";
         let mut r = req();
         r.messages.push(ChatMessage {
             role: Role::Assistant,
-            content: String::new(),
+            blocks: vec![ContentBlock::Text {
+                text: String::new(),
+            }],
             tool_call_id: None,
             tool_calls: vec![ToolCallRequest {
                 id: "call_9".into(),
@@ -1629,5 +1856,127 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(results, vec![true], "错误后必须终止：{results:?}");
         drop(s);
         let _ = mock.requests();
+    }
+
+    // ── #125 MM-1 / ADR-021：内容块 + 图像编码 ─────────────────────────
+
+    /// #129 AC-1 / TC-AC1-1：base64 对照 **RFC 4648 §10 公开测试向量**。
+    #[test]
+    fn t129_base64_matches_rfc4648_vectors() {
+        for (raw, want) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(raw.as_bytes()), want, "raw={raw:?}");
+        }
+        assert_eq!(base64_encode(&[0x00, 0xFF, 0x10]), "AP8Q", "含非 ASCII 字节");
+    }
+
+    /// #129 AC-5 / TC-AC5-1：**纯文本路径逐字节不变**（无图 ⇒ `content` 仍是字符串）。
+    #[test]
+    fn t129_openai_text_only_content_is_plain_string() {
+        let m = ChatMessage::new(Role::User, "你好");
+        let v = serde_json::to_value(to_wire_openai(&m)).expect("序列化");
+        assert_eq!(v["content"], serde_json::json!("你好"));
+    }
+
+    /// #129 AC-1：含图 ⇒ 部件数组，且**块序 = 模型看到的顺序**（保序）。
+    #[test]
+    fn t129_openai_image_parts_preserve_order() {
+        let img = ImageBlock::new("image/png", vec![0x89, 0x50, 0x4E, 0x47]);
+        let m = ChatMessage::from_blocks(
+            Role::User,
+            vec![
+                ContentBlock::Text { text: "前".into() },
+                ContentBlock::Image(img),
+                ContentBlock::Text { text: "后".into() },
+            ],
+        );
+        let v = serde_json::to_value(to_wire_openai(&m)).expect("序列化");
+        let parts = v["content"].as_array().expect("部件数组");
+        assert_eq!(parts.len(), 3, "保序：文本/图/文本三段");
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "前");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,iVBORw==");
+        assert_eq!(parts[2]["type"], "text");
+        assert_eq!(parts[2]["text"], "后");
+    }
+
+    /// #129 AC-1：anthropic 图像块形态（base64 source）；无图仍为字符串。
+    #[test]
+    fn t129_anthropic_image_block_shape() {
+        let plain = ChatMessage::new(Role::User, "纯文本");
+        let v = serde_json::to_value(WireMessageA {
+            role: wire_role(plain.role),
+            content: anthropic_content(&plain),
+        })
+        .expect("序列化");
+        assert_eq!(v["content"], serde_json::json!("纯文本"), "无图 ⇒ 字符串（字节不变）");
+
+        let img = ImageBlock::new("image/jpeg", vec![0xFF, 0xD8, 0xFF]);
+        let m = ChatMessage::new(Role::User, "看图").with_image(img);
+        let v = serde_json::to_value(WireMessageA {
+            role: wire_role(m.role),
+            content: anthropic_content(&m),
+        })
+        .expect("序列化");
+        let blocks = v["content"].as_array().expect("块数组");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["type"], "base64");
+        assert_eq!(blocks[1]["source"]["media_type"], "image/jpeg");
+        assert_eq!(blocks[1]["source"]["data"], "/9j/");
+    }
+
+    /// #129：文本视图（`text_ref` 首块 / `text` 拼接 / `text_cow` 零分配借用）。
+    #[test]
+    fn t129_text_views() {
+        let m = ChatMessage::new(Role::User, "首");
+        assert_eq!(m.text_ref(), "首");
+        assert_eq!(m.text(), "首");
+        assert!(
+            matches!(m.text_cow(), std::borrow::Cow::Borrowed("首")),
+            "单文本块必须借用零分配"
+        );
+        assert!(!m.has_images());
+
+        let multi = ChatMessage::from_blocks(
+            Role::User,
+            vec![
+                ContentBlock::Text { text: "a".into() },
+                ContentBlock::Text { text: "b".into() },
+            ],
+        );
+        assert_eq!(multi.text_ref(), "a", "首块视图");
+        assert_eq!(multi.text(), "a\nb", "拼接视图");
+
+        let only_img = ChatMessage::from_blocks(
+            Role::User,
+            vec![ContentBlock::Image(ImageBlock::new("image/png", vec![1]))],
+        );
+        assert_eq!(only_img.text_ref(), "", "无文本块 ⇒ 空串");
+        assert!(only_img.has_images());
+    }
+
+    /// #129 **不静默丢内容**：工具结果携带图像时，文本与图像**都**保留。
+    #[test]
+    fn t129_tool_result_with_image_no_silent_drop() {
+        let m = ChatMessage::tool_result("t1", "说明").with_image(ImageBlock::new("image/webp", vec![1, 2, 3]));
+        let v = serde_json::to_value(WireMessageA {
+            role: wire_role(m.role),
+            content: anthropic_content(&m),
+        })
+        .expect("序列化");
+        let blocks = v["content"].as_array().expect("块数组");
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["content"], "说明");
+        assert_eq!(blocks[1]["type"], "image", "图像不得被静默丢弃");
     }
 }

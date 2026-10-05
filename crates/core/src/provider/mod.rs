@@ -48,7 +48,7 @@ mod tests {
         };
         let _ = need;
         let msg = ChatMessage::new(Role::User, "hi");
-        assert_eq!(msg.content, "hi");
+        assert_eq!(msg.text_ref(), "hi");
         let req = ChatRequest {
             messages: vec![msg],
             tools: vec![],

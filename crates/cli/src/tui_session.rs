@@ -281,7 +281,7 @@ fn compact_report(store: &soxbot_core::session::SessionStore, id: &str) -> Strin
             "会话 {}：{} 条消息（{} 字符）。\n压缩（LLM 摘要）未实现——等效裁剪：/fork n（保留前 n 条开新会话，当前会话不动）。\n",
             &id[..8.min(id.len())],
             msgs.len(),
-            msgs.iter().map(|m| m.content.len()).sum::<usize>()
+            msgs.iter().map(|m| m.text().len()).sum::<usize>()
         ),
         Err(e) => format!("✘ 消息读取失败：{e}\n"),
     }
@@ -1313,7 +1313,7 @@ pub fn run_tui(
                                 match (session_cell.lock().expect("会话 cell").clone(), &store) {
                                     (Some(id), Some(st)) => match st.load_messages(&id) {
                                         Ok(msgs) => match last_assistant(&msgs) {
-                                            Some(msg) => match copy_via_cmd("pbcopy", &msg.content)
+                                            Some(msg) => match copy_via_cmd("pbcopy", &msg.text())
                                             {
                                                 Ok(n) => sb.push(&format!(
                                                     "✔ 已复制末条回复（{n} 字符）\n"
@@ -4004,7 +4004,7 @@ mod tests {
             ChatMessage::new(Role::Assistant, "a2"),
         ];
         assert_eq!(
-            last_assistant(&msgs).map(|m| m.content.as_str()),
+            last_assistant(&msgs).map(|m| m.text_ref()),
             Some("a2")
         );
         let only_user = vec![ChatMessage::new(Role::User, "q")];
