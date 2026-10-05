@@ -4083,3 +4083,232 @@ mod tests {
         );
     }
 }
+
+// ── #124 CLI-4：会话面旗的消费侧（`SessionPlan` → 实际要跑的会话）────────────────
+//
+// 为什么在这里而不在 `main.rs`：`main.rs` 在**覆盖率排除清单**内
+// （`scripts/coverage-ignore.txt`，Issue #94 业主批准口径 C），其豁免前提是
+// 「逻辑已下沉 lib，`main.rs` 只剩终端 IO 薄壳与进程入口装配」。本段含会话库查询 /
+// 分叉 / fail-loud 规则，属**真逻辑** ⇒ 必须下沉 lib（既被测量，也不破坏该豁免前提）。
+//
+// 与既有 `resume_or_list`（TUI `/resume`）同族：一个是斜杠命令面，一个是 CLI 旗面。
+//
+// 冲突与值形校验**不在这里**——那是 `args::SessionFlags::plan()` 的职责（解析期即跑）。
+
+use crate::args::{SessionChoice, SessionPlan};
+
+/// #124 CLI-4：TUI 面的会话面覆盖（随 runner 闭包入，**每轮重放**）。
+#[derive(Debug, Clone, Default)]
+pub struct TuiSessionArgs {
+    /// 会话目录（`--session-dir` / 会话引用自带 / 缺省）。
+    pub sessions_dir: Option<std::path::PathBuf>,
+    /// `--no-session`：不落盘。
+    pub no_session: bool,
+    /// `-n/--name`：新建会话标题。
+    pub session_title: Option<String>,
+}
+
+/// 会话引用自带目录（`--session <dir>/<id>.jsonl` 形）；其余 `None`。
+///
+/// 优先级：自带目录 > `--session-dir` > 缺省（最具体者优先）。
+#[must_use]
+pub fn session_ref_dir(
+    choice: &SessionChoice,
+) -> Option<std::path::PathBuf> {
+    use SessionChoice as C;
+    match choice {
+        C::Resume(r) | C::Fork(r) => r.dir.as_ref().map(std::path::PathBuf::from),
+        _ => None,
+    }
+}
+
+/// #124 CLI-4：会话目标解析——`Ok(None)` = 新建 / 不落盘；`Ok(Some(id))` = 续跑该会话。
+///
+/// fail-loud（**不静默挑一个**）：`-c` 无活跃会话 / 裸 `-r`（本模式无交互）/ 未知会话
+/// （由 `run_once_in_session` 报）⇒ `Err`。
+pub fn resolve_session_target(
+    plan: &SessionPlan,
+    sessions_dir: &std::path::Path,
+) -> Result<Option<String>, String> {
+    use SessionChoice as C;
+    let open = || {
+        soxbot_core::session::SessionStore::open(sessions_dir, None)
+            .map_err(|e| format!("会话索引打开失败：{e}"))
+    };
+    match &plan.choice {
+        C::Auto | C::New | C::NoSession => Ok(None),
+        C::Picker => Err(
+            "`-r/--resume` 裸形式需要交互选择，而本模式无交互——\
+请给出会话 ID（`--session <id>`），或用 `-c/--continue` 续最近会话"
+                .to_string(),
+        ),
+        C::Continue => {
+            let store = open()?;
+            match store.latest().map_err(|e| format!("会话列表读取失败：{e}"))? {
+                Some(m) => Ok(Some(m.id)),
+                None => Err(
+                    "`-c/--continue`：没有可续的活跃会话（先跑一次，或用 `--new`）".to_string(),
+                ),
+            }
+        }
+        C::Resume(r) => Ok(Some(r.id.clone())),
+        C::Fork(r) => {
+            let store = open()?;
+            let meta = store
+                .fork_session(&r.id, None)
+                .map_err(|e| format!("从会话 {} 分叉失败：{e}", r.id))?;
+            Ok(Some(meta.id))
+        }
+    }
+}
+
+/// #124 CLI-4：TUI 面裸 `-r/--resume` 的终端选择器（编号 + stdin 读一行）。
+///
+/// 非 TTY / EOF / 越界 / 非数字 ⇒ **fail-loud**，**不静默挑一个**。
+pub fn pick_session_interactive(sessions_dir: &std::path::Path) -> Result<String, String> {
+    use std::io::BufRead as _;
+    let store = soxbot_core::session::SessionStore::open(sessions_dir, None)
+        .map_err(|e| format!("会话索引打开失败：{e}"))?;
+    let list = store.list().map_err(|e| format!("会话列表读取失败：{e}"))?;
+    if list.is_empty() {
+        return Err("没有可恢复的会话（先跑一次，或用 --new）".to_string());
+    }
+    let n = list.len().min(20);
+    eprintln!("选择要恢复的会话（输入编号，回车确认）：");
+    for (i, m) in list.iter().take(n).enumerate() {
+        eprintln!("  [{}] {}  （{} 条消息）", i + 1, m.title, m.message_count);
+    }
+    eprint!("编号> ");
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
+    if read == 0 {
+        return Err("选择器：stdin 已关闭（非交互环境请用 --session <id>）".to_string());
+    }
+    let idx: usize = line
+        .trim()
+        .parse()
+        .map_err(|_| format!("选择器：无法解析编号「{}」（请用 --session <id>）", line.trim()))?;
+    if idx == 0 || idx > n {
+        return Err(format!("选择器：编号越界（1–{n}）"));
+    }
+    Ok(list[idx - 1].id.clone())
+}
+
+#[cfg(test)]
+mod session_cli_tests {
+    use super::*;
+    use crate::args::{SessionPlan, SessionRef};
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "soxbot-cli4-{tag}-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or("t")
+                .replace("::", "_")
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("建临时目录");
+        d
+    }
+
+    fn plan(choice: SessionChoice) -> SessionPlan {
+        SessionPlan {
+            choice,
+            dir: None,
+            name: None,
+        }
+    }
+
+    fn sref(id: &str, dir: Option<&str>) -> SessionRef {
+        SessionRef {
+            id: id.into(),
+            dir: dir.map(str::to_string),
+        }
+    }
+
+    /// `session_ref_dir` 只认 Resume/Fork 的自带目录。
+    #[test]
+    fn session_ref_dir_only_for_refs() {
+        assert_eq!(
+            session_ref_dir(&SessionChoice::Resume(sref("a", Some("/x")))),
+            Some(std::path::PathBuf::from("/x"))
+        );
+        assert_eq!(
+            session_ref_dir(&SessionChoice::Fork(sref("a", Some("/y")))),
+            Some(std::path::PathBuf::from("/y"))
+        );
+        for c in [
+            SessionChoice::Resume(sref("a", None)),
+            SessionChoice::New,
+            SessionChoice::Auto,
+            SessionChoice::NoSession,
+            SessionChoice::Continue,
+            SessionChoice::Picker,
+        ] {
+            assert_eq!(session_ref_dir(&c), None, "{c:?}");
+        }
+    }
+
+    /// `resolve_session_target` 全路径。
+    #[test]
+    fn resolve_session_target_branches() {
+        let dir = tmp_dir("resolve");
+        for c in [
+            SessionChoice::Auto,
+            SessionChoice::New,
+            SessionChoice::NoSession,
+        ] {
+            assert_eq!(resolve_session_target(&plan(c), &dir).unwrap(), None);
+        }
+        let e = resolve_session_target(&plan(SessionChoice::Picker), &dir).unwrap_err();
+        assert!(e.contains("交互选择"), "{e}");
+        assert_eq!(
+            resolve_session_target(&plan(SessionChoice::Resume(sref("abc", None))), &dir)
+                .unwrap()
+                .as_deref(),
+            Some("abc")
+        );
+        // 空库：`-c` ⇒ fail-loud（**不静默新建**）。
+        let e = resolve_session_target(&plan(SessionChoice::Continue), &dir).unwrap_err();
+        assert!(e.contains("没有可续的活跃会话"), "{e}");
+        let e = resolve_session_target(&plan(SessionChoice::Fork(sref("no-such", None))), &dir)
+            .unwrap_err();
+        assert!(e.contains("分叉失败"), "{e}");
+
+        // 有会话：`-c` 取最近活跃；`--fork` 产出**新**会话（标题带「（fork）」）。
+        let store = soxbot_core::session::SessionStore::open(&dir, None).expect("开库");
+        let m = store.create_session("原始").expect("建会话");
+        assert_eq!(
+            resolve_session_target(&plan(SessionChoice::Continue), &dir)
+                .unwrap()
+                .as_deref(),
+            Some(m.id.as_str())
+        );
+        let forked =
+            resolve_session_target(&plan(SessionChoice::Fork(sref(&m.id, None))), &dir)
+                .unwrap()
+                .expect("fork 应给新 id");
+        assert_ne!(forked, m.id, "fork 必须是新会话");
+        let titles: Vec<String> = store.list().unwrap().into_iter().map(|s| s.title).collect();
+        assert!(titles.iter().any(|t| t.contains("（fork）")), "{titles:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 选择器空库 ⇒ fail-loud（不静默挑一个）；不触 stdin。
+    #[test]
+    fn picker_empty_store_fails_loud() {
+        let dir = tmp_dir("picker");
+        let e = pick_session_interactive(&dir).unwrap_err();
+        assert!(e.contains("没有可恢复的会话"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `TuiSessionArgs` 默认 = 不覆盖（现状零变化）。
+    #[test]
+    fn tui_session_args_default_is_inert() {
+        let d = TuiSessionArgs::default();
+        assert!(d.sessions_dir.is_none() && !d.no_session && d.session_title.is_none());
+    }
+}
