@@ -1,6 +1,6 @@
 # ADR-020：能力扩展方向——声明式 + 既有原子操作（补齐形态，不引内嵌脚本引擎）
 
-- 状态：`proposed`（**待业主批准**；批准后转 `accepted`，#123 T7）
+- 状态：**`accepted`**（业主 2026-10-05 批准，取代原标题「待批」；批准依据 = 业主同日给出的五条需求口径，见 §背景与 #123 §1.0，ADR 全文即该口径的落档）
 - 日期：2026-10-05
 - 关联：[Issue #123](https://github.com/soxbot/soxbot-core/issues/123)（spike 载体）、ADR-016（工具注册与能力治理）、ADR-018（能力开关缺省与 fail-loud）、ADR-019（net 外发免审批）、[`docs/design/product/vs-pi-agent.md`](../product/vs-pi-agent.md) §6
 - 证据：`spikes/capability-forms/evidence/{probe.md,e2e.md,matrix.md}`
@@ -86,5 +86,11 @@
 
 ## 上游（Truth）与落档说明
 
-- 本 ADR 是 #123 T5 的产出；**状态为 `proposed`**，业主批准（#123 T7）后方可据此实现。
-- T7 通过时须同时：① 转 `accepted`；② 丢弃 `spikes/capability-forms/`；③ 回写 `vs-pi-agent.md` §6。
+- 本 ADR 是 #123 T5 的产出，**业主 2026-10-05 批准**（#123 T7）⇒ 据此实现。
+- T7 三项处置：
+  - ① **转 `accepted`** ✅（本次）。
+  - ② **~~丢弃 `spikes/capability-forms/`~~ → 修订为「保留证据」**：本 ADR 头部与多处正文**引用**该目录
+    下的 `evidence/{probe,e2e,matrix}.md` 作为结论依据；**照原计划丢弃会使引用悬空**（= 把证据与结论一起丢）。
+    故保留该 spike 目录（它不计入 workspace / 覆盖率）。**待本 ADR 的引用不再需要时再丢**；此项为 Agent 判断，
+    **业主可随时叫停**（叫停即改为「先把 `evidence/` 归档进 `docs/design/` 再删 spike 骨架」）。
+  - ③ **回写 `vs-pi-agent.md` §6** ✅（#123 T6 已完成）。

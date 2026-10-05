@@ -45,7 +45,7 @@ pub const FIRST_INPUT_HELP: &[(&str, &str)] = &[
     ),
     (
         "<管道 stdin>",
-        "非 TTY 时自动读取并前置（上限 1 MiB，超出 fail-loud）；`@@x` 表示字面 `@x`",
+        "非 TTY 时自动读取并前置（上限 5 MiB，超出 fail-loud）；`@@x` 表示字面 `@x`",
     ),
 ];
 
@@ -482,7 +482,7 @@ mod tests {
             text.contains(ATTACHMENT_PREFIX),
             "帮助未登记附件前缀 {ATTACHMENT_PREFIX:?}（解析器已支持裸位置参数附件）"
         );
-        for must in ["stdin", "1 MiB"] {
+        for must in ["stdin", "5 MiB"] {
             assert!(
                 text.contains(must),
                 "帮助未登记首轮输入口径 {must:?}（实现了但帮助里没有）"
@@ -490,15 +490,15 @@ mod tests {
         }
     }
 
-    /// **#133 T6.6**：帮助写的上限「1 MiB」必须**真的是** `STDIN_LIMIT_BYTES`。
+    /// **#133 T6.6**：帮助写的上限「5 MiB」必须**真的是** `STDIN_LIMIT_BYTES`。
     ///
     /// 上限一改而帮助未同步 ⇒ 此断言红（数字漂移窗口闭合）。
     #[test]
     fn stdin_limit_label_matches_runtime_constant() {
         assert_eq!(
             soxbot_runtime::run::STDIN_LIMIT_BYTES,
-            1024 * 1024,
-            "stdin 上限已变 ⇒ 请同步帮助正文的「1 MiB」与 cli-surface.md"
+            5 * 1024 * 1024,
+            "stdin 上限已变 ⇒ 请同步帮助正文的「5 MiB」与 cli-surface.md"
         );
     }
 

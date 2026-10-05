@@ -232,10 +232,10 @@ pub struct FirstInputs {
     pub literals: Vec<String>,
 }
 
-/// stdin 读取上限（#132 §4.3 的**保守缺省**）：1 MiB。
+/// stdin 读取上限：**5 MiB**（业主 2026-10-05 裁定，取代 #132 §4.3 的 1 MiB 保守缺省）。
 ///
 /// 超出 ⇒ **fail-loud**（不静默截断——截断会让模型基于残缺输入作答，用户却不知情）。
-pub const STDIN_LIMIT_BYTES: usize = 1024 * 1024;
+pub const STDIN_LIMIT_BYTES: usize = 5 * 1024 * 1024;
 
 /// 从流读取首轮 stdin 文本（#132 T4.3）。
 ///

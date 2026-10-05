@@ -40,7 +40,7 @@
 ## 待决事项
 
 - **ADR-006 的 L2（预览渲染路径）**：由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 的 spike 定案（平台原生媒体栈 vs Rust+wgpu 合成）。
-- **ADR-020 的能力补齐优先级**：甲/乙/丙 三档已出（`spikes/capability-forms/evidence/matrix.md` §3），但**先做哪个须业主排序**；F-6（a2a）仍在丙档待裁。
+- **ADR-020（已 `accepted`）的能力补齐优先级**：甲/乙/丙 三档已出（`spikes/capability-forms/evidence/matrix.md` §3），但**先做哪个须业主排序**（优先级属业主取舍，不属机械判定）；F-6（a2a）仍在丙档待裁（本 ADR 不承诺）。
 
 ## 关联文档
 

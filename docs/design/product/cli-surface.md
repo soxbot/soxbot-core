@@ -136,7 +136,7 @@
 > `@path` **只**从**裸位置参数**识别；**`-p <goal>` 的值永远是字面文本**（`-p "@a.md 总结"` 不会被切成附件——
 > 否则 "a.md 总结" 整串会被当成路径吞掉）。首轮消息顺序 = **`stdin` → `@file`（出现序）→ `-p` 文本**；
 > 路径按**工作目录**解析、**沙箱与 `read` 一致**（越界/缺失/不支持类型一律 fail-loud，不静默忽略附件）；
-> stdin 仅**非 TTY** 时读取（交互终端绝不阻塞），上限 1 MiB（超出 fail-loud，不静默截断）。
+> stdin 仅**非 TTY** 时读取（交互终端绝不阻塞），上限 **5 MiB**（业主 2026-10-05 裁定；超出 fail-loud，不静默截断）。
 
 > 优先级：**CLI > 项目 `.soxbot/` > 用户 `~/.soxbot/` > 内置默认**。
 > **无 `--orchestration`**：编排配置归 GUI（见 [multi-agent.md](multi-agent.md) §5）。
@@ -149,7 +149,7 @@
 >   口径（顺序 / 转义 / TTY / 上限 / 沙箱）见本文件 §6 的裁定 **(b)** 注。
 >   - **帮助面已同步**并有**防漂移断言**（#133 T6.6）：`@path` / stdin **不是旗标**，不匹配 AC-9 的
 >     旗标形扫描 ⇒ 单列 `FIRST_INPUT_HELP` + `help_covers_first_input_face` 断言；stdin 上限
->     「1 MiB」另由 `stdin_limit_label_matches_runtime_constant` 与运行时常量对账。
+>     「5 MiB」另由 `stdin_limit_label_matches_runtime_constant` 与运行时常量对账。
 >   - **TUI 面**粘贴/附加**未做**（属 MM-5，后置）。
 
 > **本节不重复本表，只记录「合同 vs 实现」的落地点。** 机械对账结果与逐项处置建议见
