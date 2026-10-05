@@ -4162,6 +4162,20 @@ pub fn resolve_session_target(
     }
 }
 
+/// 选择器的**纯**解析：`raw` 行 → 选中的序号（1 起，上界 `n`）。
+///
+/// 抽出为纯函数（可测）：IO 只在 [`pick_session_interactive`] 那一层。
+fn parse_picker_choice(raw: &str, n: usize) -> Result<usize, String> {
+    let t = raw.trim();
+    let idx: usize = t
+        .parse()
+        .map_err(|_| format!("选择器：无法解析编号「{t}」（请用 --session <id>）"))?;
+    if idx == 0 || idx > n {
+        return Err(format!("选择器：编号越界（1–{n}）"));
+    }
+    Ok(idx)
+}
+
 /// #124 CLI-4：TUI 面裸 `-r/--resume` 的终端选择器（编号 + stdin 读一行）。
 ///
 /// 非 TTY / EOF / 越界 / 非数字 ⇒ **fail-loud**，**不静默挑一个**。
@@ -4184,13 +4198,7 @@ pub fn pick_session_interactive(sessions_dir: &std::path::Path) -> Result<String
     if read == 0 {
         return Err("选择器：stdin 已关闭（非交互环境请用 --session <id>）".to_string());
     }
-    let idx: usize = line
-        .trim()
-        .parse()
-        .map_err(|_| format!("选择器：无法解析编号「{}」（请用 --session <id>）", line.trim()))?;
-    if idx == 0 || idx > n {
-        return Err(format!("选择器：编号越界（1–{n}）"));
-    }
+    let idx = parse_picker_choice(&line, n)?;
     Ok(list[idx - 1].id.clone())
 }
 
@@ -4303,6 +4311,38 @@ mod session_cli_tests {
         let e = pick_session_interactive(&dir).unwrap_err();
         assert!(e.contains("没有可恢复的会话"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 选择器**纯**解析全分支（IO 之外的判定都在这——可测）。
+    #[test]
+    fn picker_choice_parsing_branches() {
+        assert_eq!(parse_picker_choice("1\n", 3).unwrap(), 1);
+        assert_eq!(parse_picker_choice("  3  \n", 3).unwrap(), 3, "前后空白应容忍");
+        // 非数字 ⇒ fail-loud（不默认第 1 个）。
+        let e = parse_picker_choice("abc", 3).unwrap_err();
+        assert!(e.contains("无法解析编号"), "{e}");
+        let e = parse_picker_choice("", 3).unwrap_err();
+        assert!(e.contains("无法解析编号"), "{e}");
+        // 0 与越界 ⇒ fail-loud。
+        assert!(parse_picker_choice("0", 3).unwrap_err().contains("越界"));
+        assert!(parse_picker_choice("4", 3).unwrap_err().contains("越界"));
+        // 负数（含 '-'）按非数字拒（usize 解析失败）。
+        assert!(parse_picker_choice("-1", 3).unwrap_err().contains("无法解析"));
+    }
+
+    /// 会话库**打不开**（目录位置被文件占用）⇒ 前置 fail-loud（不静默当空库）。
+    #[test]
+    fn resolve_session_target_unopenable_store_fails_loud() {
+        let base = tmp_dir("unopenable");
+        let as_file = base.join("not-a-dir");
+        std::fs::write(&as_file, b"x").expect("写占位文件");
+        for c in [SessionChoice::Continue, SessionChoice::Fork(sref("a", None))] {
+            let e = resolve_session_target(&plan(c), &as_file).unwrap_err();
+            assert!(e.contains("会话索引打开失败"), "{e}");
+        }
+        let e = pick_session_interactive(&as_file).unwrap_err();
+        assert!(e.contains("会话索引打开失败"), "{e}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// `TuiSessionArgs` 默认 = 不覆盖（现状零变化）。
