@@ -784,30 +784,37 @@ enum AnthropicSource<'a> {
     },
 }
 
-/// `ChatMessage` → anthropic 内容（无图且无工具 ⇒ 字符串；否则块数组，**保序**）。
-fn anthropic_content(m: &ChatMessage) -> AnthropicContent<'_> {
-    let text_parts = m.text_parts();
-    let images: Vec<AnthropicBlock<'_>> = m
-        .blocks
+/// 按**原序**把内容块映射为 anthropic 块（跳过空文本块）。
+///
+/// #130 缺陷修复：此前实现把**所有文本块先发、图像块后发**（`text_parts()` 与
+/// `images` 两个列表分开收集后再拼接）—— 形式上「有序」但**不是原序**，直接违反
+/// ADR-021 §2 的保序不变量。后果真实可见：#132 的 `@file` 组装出
+/// `[文本, 图像, 文本]`，在 anthropic provider 上图像会被挪到消息末尾
+/// （模型看到的图文相对位置与调用方给出的不一致）。
+fn anthropic_blocks_in_order<'a>(blocks: &'a [ContentBlock]) -> Vec<AnthropicBlock<'a>> {
+    blocks
         .iter()
         .filter_map(|b| match b {
+            ContentBlock::Text { text } if !text.is_empty() => Some(AnthropicBlock::Text {
+                text: text.as_str(),
+            }),
+            ContentBlock::Text { .. } => None,
             ContentBlock::Image(img) => Some(AnthropicBlock::Image {
                 source: AnthropicSource::Base64 {
                     media_type: std::borrow::Cow::Borrowed(img.mime.as_str()),
                     data: std::borrow::Cow::Owned(img.base64()),
                 },
             }),
-            ContentBlock::Text { .. } => None,
         })
-        .collect();
+        .collect()
+}
+
+/// `ChatMessage` → anthropic 内容（无图且无工具 ⇒ 字符串；否则块数组，**保序**）。
+fn anthropic_content(m: &ChatMessage) -> AnthropicContent<'_> {
+    let has_image = m.has_images();
     if !m.tool_calls.is_empty() {
-        let mut blocks: Vec<AnthropicBlock<'_>> = Vec::new();
-        for &t in &text_parts {
-            if !t.is_empty() {
-                blocks.push(AnthropicBlock::Text { text: t });
-            }
-        }
-        blocks.extend(images);
+        // 工具调用：文本/图像**按原序**，`tool_use` 块随后（其位置由 anthropic 协议决定）。
+        let mut blocks = anthropic_blocks_in_order(&m.blocks);
         for c in &m.tool_calls {
             let input: serde_json::Value = serde_json::from_str(&c.arguments)
                 .unwrap_or(serde_json::Value::Object(Default::default()));
@@ -822,24 +829,24 @@ fn anthropic_content(m: &ChatMessage) -> AnthropicContent<'_> {
     if m.role == Role::Tool
         && let Some(id) = &m.tool_call_id
     {
+        // 工具结果：`tool_result` 块**必须**承载文本投影（协议要求），故文本不由
+        // 后续块重复表达；图像块按**原序**追加（不静默丢）。
         let mut blocks = vec![AnthropicBlock::ToolResult {
             tool_use_id: id,
             content: m.text_ref(),
         }];
-        blocks.extend(images);
+        blocks.extend(
+            anthropic_blocks_in_order(&m.blocks)
+                .into_iter()
+                .filter(|b| matches!(b, AnthropicBlock::Image { .. })),
+        );
         return AnthropicContent::Blocks(blocks);
     }
-    if images.is_empty() {
+    if !has_image {
+        // 无图 ⇒ 纯字符串（**逐字节不变**，AC-4）。
         return AnthropicContent::Plain(m.text_cow());
     }
-    let mut blocks: Vec<AnthropicBlock<'_>> = Vec::new();
-        for &t in &text_parts {
-            if !t.is_empty() {
-                blocks.push(AnthropicBlock::Text { text: t });
-            }
-        }
-    blocks.extend(images);
-    AnthropicContent::Blocks(blocks)
+    AnthropicContent::Blocks(anthropic_blocks_in_order(&m.blocks))
 }
 
 impl ChatTransport for AnthropicMessages {
@@ -2017,5 +2024,37 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         // 与 `has_images` 口径一致（同一真源）。
         assert!(m1.has_images() && m3.has_images());
         assert_eq!(m1.image_count(), 2);
+    }
+
+    /// #130 AC-3（anthropic 侧）：文本/图/文本**混排保序**。
+    ///
+    /// 与 openai 侧 `t129_openai_image_parts_preserve_order` 同款断言 —— 否则「保序」
+    /// 只在**一条** provider 路径上被证明（MM-2 要求两类线上格式**各自**受证）。
+    #[test]
+    fn t130_anthropic_mixed_blocks_preserve_order() {
+        let img = ImageBlock::new("image/webp", vec![0x00, 0xFF, 0x10]);
+        let m = ChatMessage::from_blocks(
+            Role::User,
+            vec![
+                ContentBlock::Text { text: "前".into() },
+                ContentBlock::Image(img),
+                ContentBlock::Text { text: "后".into() },
+            ],
+        );
+        let v = serde_json::to_value(WireMessageA {
+            role: wire_role(m.role),
+            content: anthropic_content(&m),
+        })
+        .expect("序列化");
+        let blocks = v["content"].as_array().expect("块数组");
+        assert_eq!(blocks.len(), 3, "保序：文本/图/文本三段");
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "前");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["type"], "base64");
+        assert_eq!(blocks[1]["source"]["media_type"], "image/webp");
+        assert_eq!(blocks[1]["source"]["data"], "AP8Q");
+        assert_eq!(blocks[2]["type"], "text");
+        assert_eq!(blocks[2]["text"], "后");
     }
 }
