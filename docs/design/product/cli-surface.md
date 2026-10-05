@@ -144,6 +144,14 @@
 
 ### 6.1 实现状态对账（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-1）
 
+> - **已入库**：**首轮输入面**（[#132](https://github.com/soxbot/soxbot-core/issues/132) / Epic #125 MM-4）——
+>   `@path`（**裸位置参数**，文本/图片，可多次、按出现序）与**管道 stdin**（非 TTY 时读取并**前置**）。
+>   口径（顺序 / 转义 / TTY / 上限 / 沙箱）见本文件 §6 的裁定 **(b)** 注。
+>   - **帮助面已同步**并有**防漂移断言**（#133 T6.6）：`@path` / stdin **不是旗标**，不匹配 AC-9 的
+>     旗标形扫描 ⇒ 单列 `FIRST_INPUT_HELP` + `help_covers_first_input_face` 断言；stdin 上限
+>     「1 MiB」另由 `stdin_limit_label_matches_runtime_constant` 与运行时常量对账。
+>   - **TUI 面**粘贴/附加**未做**（属 MM-5，后置）。
+
 > **本节不重复本表，只记录「合同 vs 实现」的落地点。** 机械对账结果与逐项处置建议见
 > [#124 的对账评论](https://github.com/soxbot/soxbot-core/issues/124#issuecomment-5982174411)。
 >

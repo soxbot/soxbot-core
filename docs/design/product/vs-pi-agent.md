@@ -134,7 +134,7 @@
 | 2 | **codemode**（QuickJS 沙箱脚本调工具/模型） | 高 | 省 prompt token（pi 自称约 40%）、并行、脚本内过滤大输出；依赖沙箱基建 |
 | 3 | **工具暴露治理**（`exposure` 五档 + `tool_search` + `prepareLoadout`） | 高 | soxbot 只有二元「在/不在」；MCP 一多就撑爆 prompt |
 | 4 | **CLI 面** | 高 | 见 §4.3 —— 合同列了 ~40 参数，实现 ~20 |
-| 5 | **多模态输入**（读图 / `@file` / 管道 stdin / ImageContent） | 高 | soxbot **完全没有**图片输入 |
+| 5 | **多模态输入**（读图 / `@file` / 管道 stdin / ImageContent） | 高 | ✅ **已入库**（Epic #125）：#129 内容块（保序）/ #131 `read` 读图 + DEC（5 MiB·2000px·6000px·20 张） + `images.autoResize` / #130 两类 provider 编码（**并修 anthropic 保序缺陷**）/ #132 `@file` + 管道 stdin。**未做**：TUI 面粘贴/附加（MM-5 后置）⇒ 与 pi 的差距**仅剩交互面** |
 | 6 | **prompt 模板** | 中 | soxbot 只有 roles，无「可复用消息文本」 |
 | 7 | **键位自定义** | 中 | 0 处实现 |
 | 8 | **压缩参数化 + 分支摘要** | 中 | soxbot 有 `/compact`，但无 `reserveTokens`/`keepRecentTokens`/`modelOverrides`、无 `BranchSummary`、无溢出恢复顺序 |
@@ -225,6 +225,7 @@
 |---|---|
 | 2026-10-05 | 首版研究快照（pi 1.0.2 / soxbot 0.3.0）；业主确认落档 + 扩展机制选型立 Issue（[#123](https://github.com/soxbot/soxbot-core/issues/123)） |
 | 2026-10-05 | 业主批准 P0 两项立案：[#124](https://github.com/soxbot/soxbot-core/issues/124)（CLI 面补全）、[#125](https://github.com/soxbot/soxbot-core/issues/125)（多模态输入）；均含待业主裁定的开放项 |
+| 2026-10-05 | **多模态输入全链路入库**（Epic #125：#129 协议块 → #131 `read` 读图/DEC/开关 → #130 两类 provider 编码 → #132 `@file`/stdin）⇒ **§4.1 第 5 行随之更新**；收口回写见 #133（`docs/schema/messages/journal-message-v1.md`、`docs/schema/config/images.md`、`cli-surface.md §6/§6.1`、`core-usage.md`）|
 | 2026-10-05 | **§6 重写**：业主裁定需求五条口径 ⇒ 扩展机制**方向收敛为「声明式 + 既有原子操作」**，原 A/B/C 三选一推翻（B 否决）；工作重心转为**补齐能力形态**（F-3/F-4/F-5/F-6/F-7） |
 | 2026-10-05 | **Agent 自纠**：§6 删去误记的 `mcp.json`（不存在）；**F-1 由「✅ 已有」下调为「🟡 半个」**——A 侧握手已有、C 侧文件式声明未实现 |
 | 2026-10-05 | **#123 T2～T5 收口**：spike 搭建 + 骨干实验 AC-1 达成；出 **F-1～F-7 覆盖矩阵**与机械分档（甲 F-2/F-7 · 乙 F-1/F-3/F-4/F-5 · 丙 F-6）；**F-5 描述更正**（role 无模型覆盖、无任务交接）；**ADR-020 落 `proposed`**；本节增结论段 |

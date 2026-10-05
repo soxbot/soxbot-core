@@ -10,7 +10,9 @@
 | `database/` | 建表 DDL、索引设计、约束说明 |
 | `migrations/` | 迁移说明：变更内容、兼容性、回滚步骤、数据修复脚本 |
 | `messages/` | 消息/事件 Schema（含版本与兼容策略） |
+| `messages/journal-message-v1.md` | **已落地**：会话 journal 消息（含多模态内容块；真相源 = `session/model.rs`） |
 | `config/` | 配置项 Schema（键、类型、默认值、必填、敏感标记） |
+| `config/images.md` | **已落地**：图像输入开关与体积/尺寸约束（镜像自 `tools/decode.rs`） |
 
 ## 硬性要求
 

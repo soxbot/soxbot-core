@@ -34,6 +34,21 @@ pub struct SubcommandHelp {
     pub desc: &'static str,
 }
 
+/// **首轮输入面**的帮助条目（#133 T6.6）。
+///
+/// `@path` 与管道 stdin **不是旗标**（不匹配 AC-9 的「旗标形」扫描），
+/// 故单列此表并由 `help_covers_first_input_face` 断言其**真的进过帮助正文**。
+pub const FIRST_INPUT_HELP: &[(&str, &str)] = &[
+    (
+        "@<路径>",
+        "附件（裸位置参数；文本或图片；可多次，按出现序进首轮消息）",
+    ),
+    (
+        "<管道 stdin>",
+        "非 TTY 时自动读取并前置（上限 1 MiB，超出 fail-loud）；`@@x` 表示字面 `@x`",
+    ),
+];
+
 /// 用法行（总览）。
 pub const USAGE: &[&str] = &[
     "soxbot",
@@ -328,6 +343,10 @@ pub fn top_level() -> String {
             s.push_str(&format!("    {:<38} {}\n", render_flag(f), f.desc));
         }
     }
+    s.push_str("\n首轮输入（位置参数与管道）：\n");
+    for (form, desc) in FIRST_INPUT_HELP {
+        s.push_str(&format!("    {form:<38} {desc}\n"));
+    }
     s.push_str("\n子命令帮助：soxbot <子命令> --help\n");
     s
 }
@@ -448,6 +467,38 @@ mod tests {
         assert!(
             missing.is_empty(),
             "以下旗标已在 args.rs 实现但帮助未登记（AC-9）：{missing:?}"
+        );
+    }
+
+    /// **#133 AC-6 / T6.6**：**位置参数面**（`@path` / 管道 stdin）必须在帮助里登记。
+    ///
+    /// AC-9（`help_covers_every_parser_flag`）只扫**旗标形**字面量，
+    /// `@path` 与 stdin **不是旗标** ⇒ 会漏；故单列断言。
+    #[test]
+    fn help_covers_first_input_face() {
+        use crate::args::ATTACHMENT_PREFIX;
+        let text = all_text();
+        assert!(
+            text.contains(ATTACHMENT_PREFIX),
+            "帮助未登记附件前缀 {ATTACHMENT_PREFIX:?}（解析器已支持裸位置参数附件）"
+        );
+        for must in ["stdin", "1 MiB"] {
+            assert!(
+                text.contains(must),
+                "帮助未登记首轮输入口径 {must:?}（实现了但帮助里没有）"
+            );
+        }
+    }
+
+    /// **#133 T6.6**：帮助写的上限「1 MiB」必须**真的是** `STDIN_LIMIT_BYTES`。
+    ///
+    /// 上限一改而帮助未同步 ⇒ 此断言红（数字漂移窗口闭合）。
+    #[test]
+    fn stdin_limit_label_matches_runtime_constant() {
+        assert_eq!(
+            soxbot_runtime::run::STDIN_LIMIT_BYTES,
+            1024 * 1024,
+            "stdin 上限已变 ⇒ 请同步帮助正文的「1 MiB」与 cli-surface.md"
         );
     }
 

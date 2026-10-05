@@ -42,6 +42,12 @@ fn fold_positional(into: &mut FirstArgs, token: &str) {
     }
 }
 
+/// 裸位置参数的**附件前缀**（#133 T6.6）。
+///
+/// 帮助面（`help.rs`）与解析器（本函数）**共用同一常量**：帮助若漏写这一面，
+/// `help_covers_first_input_face` 断言即红 —— 防「实现了但帮助里没有」。
+pub const ATTACHMENT_PREFIX: char = '@';
+
 /// 分类一个**位置** token（#132 T4.1）。
 ///
 /// `None` ⇒ 既不是附件也不是转义文本（调用方按既有「未知参数」处理，行为不变）。
@@ -51,7 +57,7 @@ pub fn classify_positional(token: &str) -> Option<Positional> {
     if let Some(rest) = token.strip_prefix("@@") {
         return Some(Positional::Literal(format!("@{rest}")));
     }
-    match token.strip_prefix('@') {
+    match token.strip_prefix(ATTACHMENT_PREFIX) {
         Some(p) if !p.is_empty() => Some(Positional::Attachment(Attachment {
             path: p.to_string(),
         })),
