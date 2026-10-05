@@ -18,6 +18,7 @@ use crate::provider::error::ProviderError;
 use crate::session::model::Role;
 use crate::tools::approval::ApprovalGate;
 use crate::tools::bash_tool::BashConfig;
+use crate::tools::ToolOutput;
 use crate::tools::registry::{Registry, ToolContext};
 use crate::tools::sandbox::PathSandbox;
 
@@ -279,12 +280,18 @@ impl<'a> AgentLoop<'a> {
                 if ok {
                     Self::record_artifact(&call.name, &args, self.sandbox, &mut artifacts);
                 }
-                let content = match result {
-                    Ok(text) => text,
-                    Err(e) => serde_json::to_string(&e)
-                        .unwrap_or_else(|_| format!("{{\"error\":\"{e}\"}}")),
+                let out = match result {
+                    Ok(out) => out,
+                    Err(e) => ToolOutput::text(
+                        serde_json::to_string(&e)
+                            .unwrap_or_else(|_| format!("{{\"error\":\"{e}\"}}")),
+                    ),
                 };
-                messages.push(ChatMessage::tool_result(&call.id, content));
+                messages.push(ChatMessage::tool_result_with_blocks(
+                    &call.id,
+                    out.text,
+                    out.blocks,
+                ));
             }
             if cancelled_mid {
                 outcome = RunOutcome::Cancelled;

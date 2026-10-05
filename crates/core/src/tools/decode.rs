@@ -58,7 +58,10 @@ pub const SUPPORTED_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", 
 pub enum DecodeError {
     /// 魔数不认 ⇒ 不支持的类型（**列出支持的**）。
     Unsupported {
-        /// 嗅探到的**声明路径**（供文案定位；不含判定语义）。
+        /// 嗅探出的**已知但不受支持**的图像类型（如 `image/bmp`）；
+        /// `None` ⇒ 根本不是图像（调用方可能按文本处理）。
+        sniffed: Option<String>,
+        /// 声明路径（仅供文案定位；**不含判定语义**）。
         path: Option<String>,
     },
     /// 超过硬上限（边长 > [`HARD_LIMIT_PX`]）。
@@ -86,6 +89,12 @@ pub enum DecodeError {
 }
 
 impl DecodeError {
+    /// 「不支持」错误的构造器（`read` 侧复用同一文案，防两处漂移）。
+    #[must_use]
+    pub fn unsupported(sniffed: Option<String>, path: Option<String>) -> Self {
+        Self::Unsupported { sniffed, path }
+    }
+
     /// 机器可判的短码（供上层 `ToolError` 映射与测试断言，勿拿文案当契约）。
     #[must_use]
     pub fn code(&self) -> &'static str {
@@ -102,11 +111,15 @@ impl DecodeError {
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported { path } => {
+            Self::Unsupported { sniffed, path } => {
                 let where_ = path.as_deref().unwrap_or("<未知>");
+                let what = match sniffed {
+                    Some(k) => format!("不支持的图像类型 {k}"),
+                    None => "不是受支持的图像".to_string(),
+                };
                 write!(
                     f,
-                    "不支持的图像类型（{where_}）：只认 {}；\
+                    "{what}（{where_}）：只认 {}；\
                      请转成支持的类型，或改用文本方式描述该文件",
                     SUPPORTED_MIMES.join(" / ")
                 )
@@ -224,6 +237,32 @@ pub fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some("image/webp");
+    }
+    None
+}
+
+/// 已知的**图像**魔数，但本构建**不支持**（#131 AC-8）。
+///
+/// 用途：把「**是图片、但格式不支持**」（⇒ fail-loud 列支持类型）与
+/// 「本来就不是图片」（⇒ `read` 照常按文本读）**区分开**。
+/// 没有这一步，一张 BMP 若恰好是合法 UTF-8 就会被当文本悄悄读出来。
+#[must_use]
+pub fn sniff_unsupported_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"BM") {
+        return Some("image/bmp");
+    }
+    if bytes.starts_with(&[0x49, 0x49, 0x2A, 0x00]) || bytes.starts_with(&[0x4D, 0x4D, 0x00, 0x2A]) {
+        return Some("image/tiff");
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return Some("image/x-icon");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        match &bytes[8..12] {
+            b"heic" | b"heix" | b"mif1" => return Some("image/heic"),
+            b"avif" => return Some("image/avif"),
+            _ => {}
+        }
     }
     None
 }
@@ -361,6 +400,7 @@ fn decode_input_with_limits(
     hard_px: u32,
 ) -> Result<DecodedInput, DecodeError> {
     let mime = sniff_mime(bytes).ok_or_else(|| DecodeError::Unsupported {
+        sniffed: sniff_unsupported_image(bytes).map(str::to_string),
         path: path.map(str::to_string),
     })?;
     let (width, height) = parse_dims(mime, bytes).map_err(|detail| DecodeError::Corrupt { detail })?;

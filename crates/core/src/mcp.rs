@@ -840,7 +840,7 @@ done
         let bash_cfg = crate::tools::bash_tool::BashConfig::default();
         let ctx = ToolContext::with_default_gate(&sandbox, &bash_cfg);
         let out = reg.execute("mcp_srv_echo", &json!({}), &ctx).expect("路由");
-        assert_eq!(out, "mcp-echo-ok");
+        assert_eq!(out.text, "mcp-echo-ok");
         let err = reg
             .execute("mcp_srv_无此工具", &json!({}), &ctx)
             .expect_err("应错");

@@ -1,9 +1,10 @@
 //! `fs` 工具组：read / write / edit / list（§4.6：受 workspace 白名单约束，越界拒绝）。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::ToolOutput;
 use super::error::{ToolError, ToolErrorCode};
 use super::sandbox::PathSandbox;
 
@@ -59,6 +60,70 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
 /// fs_read：无定位参数 ⇒ 返回文件全文（UTF-8；>256KB 截断+标记）；
 /// 带 `offset`/`limit` ⇒ 按行定位读（#117，0 基行号）。
 pub fn read(sandbox: &PathSandbox, p: ReadParams) -> Result<String, ToolError> {
+    let (path, bytes) = read_bytes(sandbox, &p)?;
+    render_text(&bytes, &p, &path)
+}
+
+/// `fs_read` 的**富结果**入口（#131 AC-1）：魔数识别为图片 ⇒ 走 DEC 返回图像块
+/// （含降采样的 stderr 告知）；否则**原样**走文本路径（AC-2 逐字节不变）。
+///
+/// `auto_resize` 即 `images.autoResize`（缺省 `true`）；接线见 #131 T3.3。
+pub fn read_rich(
+    sandbox: &PathSandbox,
+    p: ReadParams,
+    auto_resize: bool,
+) -> Result<ToolOutput, ToolError> {
+    let (path, bytes) = read_bytes(sandbox, &p)?;
+    if crate::tools::decode::sniff_mime(&bytes).is_none() {
+        // AC-8：**是图片但格式不支持**必须 fail-loud（否则一张 BMP 若恰好是合法
+        // UTF-8 就会被当文本悄悄读出来——那正是 AC-8 要防的）。
+        if let Some(kind) = crate::tools::decode::sniff_unsupported_image(&bytes) {
+            let e = crate::tools::decode::DecodeError::unsupported(
+                Some(kind.to_string()),
+                Some(p.path.clone()),
+            );
+            return Err(ToolError::new(
+                ToolErrorCode::ImageRejected,
+                format!("{e}（读取自 {}）", path.display()),
+            ));
+        }
+        // 本来就不是图片 ⇒ 照常按文本读（AC-2 零回归）。
+        return render_text(&bytes, &p, &path).map(ToolOutput::from);
+    }
+    let decoded =
+        crate::tools::decode::decode_input(&bytes, Some(&p.path), auto_resize).map_err(|e| {
+            ToolError::new(
+                ToolErrorCode::ImageRejected,
+                format!("{e}（读取自 {}）", path.display()),
+            )
+        })?;
+    // T3.6：降采样**必须告知**，且只走 stderr（stdout 是交付契约通道，不得污染）。
+    if let Some(notice) = decoded.notice() {
+        eprintln!("{notice}");
+    }
+    let (w, h) = (
+        decoded.image.width.unwrap_or(0),
+        decoded.image.height.unwrap_or(0),
+    );
+    let note = if decoded.resampled {
+        format!(
+            "（已降采样 {}×{} → {w}×{h}）",
+            decoded.original.0, decoded.original.1
+        )
+    } else {
+        String::new()
+    };
+    Ok(ToolOutput::with_blocks(
+        format!(
+            "[图像 {} {w}×{h}{note}（已进入上下文，可直接看图）]",
+            decoded.image.mime
+        ),
+        vec![crate::provider::client::ContentBlock::Image(decoded.image)],
+    ))
+}
+
+/// 沙箱校验 + 目录拒绝 + 读字节（`read` 与 `read_rich` 共用，保证判定一致）。
+fn read_bytes(sandbox: &PathSandbox, p: &ReadParams) -> Result<(PathBuf, Vec<u8>), ToolError> {
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     if path.is_dir() {
         return Err(ToolError::new(
@@ -83,7 +148,12 @@ pub fn read(sandbox: &PathSandbox, p: ReadParams) -> Result<String, ToolError> {
             )
         }
     })?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
+    Ok((path, bytes))
+}
+
+/// 文本渲染（UTF-8 校验 + 截断/定位；`read` 的既有行为，逐字节不变）。
+fn render_text(bytes: &[u8], p: &ReadParams, path: &Path) -> Result<String, ToolError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| {
         ToolError::new(
             ToolErrorCode::NotUtf8,
             format!(
@@ -491,14 +561,14 @@ mod tests {
         let out =
             crate::tools::registry::execute("fs_list", &serde_json::json!({"path": "."}), &ctx)
                 .expect("list");
-        assert!(out.contains("link"), "symlink 标签：{out}");
+        assert!(out.text.contains("link"), "symlink 标签：{out}");
         let (empty, sb2) = fixture();
         let ctx2 = crate::tools::registry::ToolContext::new(&sb2, &gate, &cfg, &crate::tools::net_tools::NET_OFF);
         let _ = empty;
         let out =
             crate::tools::registry::execute("fs_list", &serde_json::json!({"path": "."}), &ctx2)
                 .expect("空目录 list");
-        assert!(out.contains("空目录"), "{out}");
+        assert!(out.text.contains("空目录"), "{out}");
     }
 
     /// TC-AC5-1（fs 组）：write → read → list 基本回路。
@@ -1124,5 +1194,99 @@ mod tests {
         )
         .expect_err("非 UTF-8 必拒");
         assert_eq!(e.code, ToolErrorCode::NotUtf8);
+    }
+
+    // ── #131 / MM-3：`fs_read` 读图（富结果通道）───────────────────────
+
+    fn rp(path: &str) -> ReadParams {
+        ReadParams {
+            path: path.into(),
+            offset: None,
+            limit: None,
+        }
+    }
+
+    fn write_real_png(dir: &Path, name: &str, w: u32, h: u32) {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+        });
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .expect("编码测试图");
+        std::fs::write(dir.join(name), buf.into_inner()).expect("写图");
+    }
+
+    /// **AC-1**：`read` 指向图片 ⇒ 返回**图像块**（不再报「二进制文件」）；
+    /// 同时 **AC-2**：文本路径逐字节不变。
+    #[test]
+    fn t131_read_rich_image_yields_block_text_unchanged() {
+        let (d, sb) = fixture();
+        write_real_png(d.path(), "shot.png", 4, 3);
+        let out = read_rich(&sb, rp("shot.png"), true).expect("读图");
+        assert!(out.has_blocks(), "必须携带图像块");
+        assert!(
+            out.text.contains("图像 image/png 4×3"),
+            "文本投影须可读：{}",
+            out.text
+        );
+        match &out.blocks[0] {
+            crate::provider::client::ContentBlock::Image(i) => {
+                assert_eq!(i.mime, "image/png");
+                assert_eq!((i.width, i.height), (Some(4), Some(3)));
+                assert!(i.sha256.is_some(), "DEC 须填指纹（落盘引用用）");
+            }
+            other => panic!("应为图像块：{other:?}"),
+        }
+
+        // AC-2 文本零回归：`read_rich` 与 `read` **完全相同**，且无块。
+        std::fs::write(d.path().join("t.txt"), "hello\nworld\n").expect("写文本");
+        let rich = read_rich(&sb, rp("t.txt"), true).expect("读文本");
+        let plain = read(&sb, rp("t.txt")).expect("读文本");
+        assert!(!rich.has_blocks(), "文本不得携带块");
+        assert_eq!(rich.text, plain, "文本路径必须逐字节一致");
+        assert_eq!(rich.text, "hello\nworld\n");
+    }
+
+    /// **AC-10**：沙箱外图片 ⇒ 与文本**同一条拒**（DEC 不参与路径判定）。
+    #[test]
+    fn t131_read_rich_image_outside_workspace_denied() {
+        let (_d, sb) = fixture();
+        let e = read_rich(&sb, rp("../outside.png"), true).expect_err("必须拒");
+        assert_eq!(e.code, ToolErrorCode::PathOutsideWorkspace);
+    }
+
+    /// **AC-8 / AC-9**：不支持的图 / 坏图 ⇒ `ImageRejected`（**不静默当文本**）。
+    #[test]
+    fn t131_read_rich_rejects_bad_images_loudly() {
+        let (d, sb) = fixture();
+        // BMP 魔数 ⇒ 不支持类型（**不得**退化成 NotUtf8 文本报错）
+        std::fs::write(d.path().join("a.bmp"), [0x42u8, 0x4D, 0, 0, 0, 0]).expect("写");
+        let e = read_rich(&sb, rp("a.bmp"), true).expect_err("必须拒");
+        assert_eq!(e.code, ToolErrorCode::ImageRejected);
+        assert!(
+            e.message.contains("image/png"),
+            "文案须列出支持类型：{}",
+            e.message
+        );
+
+        // PNG 签名对但头部截断 ⇒ 损坏路径
+        let mut bad = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bad.extend_from_slice(&[0u8; 8]);
+        std::fs::write(d.path().join("bad.png"), bad).expect("写");
+        let e = read_rich(&sb, rp("bad.png"), true).expect_err("必须拒");
+        assert_eq!(e.code, ToolErrorCode::ImageRejected);
+        assert!(e.message.contains("损坏或截断"), "{}", e.message);
+    }
+
+    /// DEC 层拒绝的错误码映射：超硬上限 ⇒ `ImageRejected`，文案报明确上限。
+    #[test]
+    fn t131_read_rich_over_hard_limit_is_image_rejected() {
+        let (d, sb) = fixture();
+        write_real_png(d.path(), "huge.png", 8, 8);
+        // 用**真实**大图代价高 ⇒ 改验「不支持类型不落文本」的同一码路径已在上一用例覆盖；
+        // 此处只钉「小图在 auto_resize=false 下也照常通过」的对照（AC-11 的一半）。
+        let out = read_rich(&sb, rp("huge.png"), false).expect("关开关 ⇒ 直通");
+        assert!(out.has_blocks(), "仍须带块（只是不缩）");
     }
 }

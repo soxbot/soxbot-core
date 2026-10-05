@@ -12,6 +12,7 @@ use crate::prompt::ToolDef;
 
 use super::approval::{ApprovalGate, DenyBashGate};
 use super::bash_tool::{self, BashConfig};
+use super::ToolOutput;
 use super::error::{ToolError, ToolErrorCode};
 use super::fs_tools::{self, EditParams, parse_params};
 use super::git_tool;
@@ -72,6 +73,9 @@ const S_PATH: &str = r#""path":{"type":"string","description":"workspace 内相�
 
 /// 工具执行函数指针形状（HRTB：`ToolContext` 的内层生命周期独立于借用）。
 pub type ToolExec = for<'a> fn(&serde_json::Value, &ToolContext<'a>) -> Result<String, ToolError>;
+/// **富结果**执行签名（#131）：可返回文本 + 内容块（目前仅 `fs_read` 读图用）。
+pub type ToolExecRich =
+    for<'a> fn(&serde_json::Value, &ToolContext<'a>) -> Result<ToolOutput, ToolError>;
 
 /// 工具规格（表条目）。
 pub struct ToolSpec {
@@ -85,6 +89,11 @@ pub struct ToolSpec {
     pub schema: fn() -> serde_json::Value,
     /// 分发执行（参数解析 + 调用实现）。
     pub exec: ToolExec,
+    /// 可选的**富结果**执行（#131）：`Some` ⇒ 优先走它（可携带内容块），
+    /// `None` ⇒ 走 `exec` 并包成纯文本 [`ToolOutput`]。
+    ///
+    /// 表仍是**唯一分发点**（`execute` 是唯一入口），此处只是同一入口下的两种结果形态。
+    pub exec_rich: Option<ToolExecRich>,
 }
 
 /// 能力组词表（唯一真源）。
@@ -285,6 +294,25 @@ fn exec_fs_read(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
     )
 }
 
+/// `fs_read` 的**富结果**分发（#131 AC-1）：图片 ⇒ 图像块；否则原样走文本路径。
+///
+/// ★ `auto_resize` 暂固定 `true`（= 配置缺省值）；#131 T3.3 把 `images.autoResize`
+///   接进 `ToolContext` 后改为读配置（届时 AC-11 才真正可关）。
+fn exec_fs_read_rich(
+    args: &serde_json::Value,
+    ctx: &ToolContext<'_>,
+) -> Result<ToolOutput, ToolError> {
+    fs_tools::read_rich(
+        ctx.sandbox,
+        parse_params::<fs_tools::ReadParams>(
+            "fs_read",
+            r#"{"path": "…", "offset": 0, "limit": 200}"#,
+            args,
+        )?,
+        true,
+    )
+}
+
 fn exec_fs_write(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
     fs_tools::write(
         ctx.sandbox,
@@ -363,6 +391,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "在 workspace 根以 sh -c 执行一条 shell 命令，返回 exit code 与 stdout/stderr。★ 不受路径沙箱约束（可操作 workspace 外），每次执行前需审批；拒绝后请换方案或上报",
         schema: schema_bash,
         exec: exec_bash,
+        exec_rich: None,
     },
     ToolSpec {
         name: "fetch",
@@ -370,6 +399,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "抓取网页文本：仅 http/https；**缺省免审批**（ADR-019：只读外发）；域名策略始终生效；超时/大小上限受配置约束",
         schema: schema_fetch,
         exec: exec_fetch,
+        exec_rich: None,
     },
     ToolSpec {
         name: "fs_edit",
@@ -377,6 +407,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "精确文本替换：old_text 必须在文件中唯一匹配（0 处或多处都报错）；先 fs_read 确认精确文本（含缩进/换行）",
         schema: schema_fs_edit,
         exec: exec_fs_edit,
+        exec_rich: None,
     },
     ToolSpec {
         name: "fs_list",
@@ -384,6 +415,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "列出目录的单层条目（类型/大小/名称，按名称排序）",
         schema: schema_fs_list,
         exec: exec_fs_list,
+        exec_rich: None,
     },
     ToolSpec {
         name: "fs_patch",
@@ -391,6 +423,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "多文件补丁：一次改多个文件（原子——任一 hunk 不唯一/失配则整体不落盘）；单文件单处改动请用 fs_edit",
         schema: schema_fs_patch,
         exec: exec_fs_patch,
+        exec_rich: None,
     },
     ToolSpec {
         name: "fs_read",
@@ -398,6 +431,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "读取文件（UTF-8 文本）；缺省全文（超过 256KB 截断并标记）；可带 offset（0 基行号）/limit 定位读",
         schema: schema_fs_read,
         exec: exec_fs_read,
+        exec_rich: Some(exec_fs_read_rich),
     },
     ToolSpec {
         name: "fs_write",
@@ -405,6 +439,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "全量写入文件（不存在则创建，父目录自动创建）",
         schema: schema_fs_write,
         exec: exec_fs_write,
+        exec_rich: None,
     },
     ToolSpec {
         name: "git",
@@ -412,6 +447,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "git 只读查询（status/diff/log/show/blame/branch 列举）——写操作请走 bash + 审批；参数以数组传递（不经 shell）、路径受沙箱约束",
         schema: schema_git,
         exec: exec_git,
+        exec_rich: None,
     },
     ToolSpec {
         name: "search_find",
@@ -419,6 +455,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "按文件名模式递归查找（fnmatch：* 与 ?，不跨目录段；非正则——正则检索用 search_grep）",
         schema: schema_search_find,
         exec: exec_search_find,
+        exec_rich: None,
     },
     ToolSpec {
         name: "search_glob",
@@ -426,6 +463,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "按 glob 模式匹配相对路径（* ? 不跨段，** 跨任意段）",
         schema: schema_search_glob,
         exec: exec_search_glob,
+        exec_rich: None,
     },
     ToolSpec {
         name: "search_grep",
@@ -433,6 +471,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "行级检索（输出 文件:行号:行内容）；默认字面子串，regex=true 走正则（单行、非跨行）；case_insensitive 可选",
         schema: schema_search_grep,
         exec: exec_search_grep,
+        exec_rich: None,
     },
     ToolSpec {
         name: "web",
@@ -440,6 +479,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "网络检索：返回结构化结果（标题+链接+摘要；provider 由 config net.search 决定，缺省 ddg）；**缺省免审批**，域名策略始终生效（同 fetch）",
         schema: schema_web,
         exec: exec_web,
+        exec_rich: None,
     },
 ];
 
@@ -491,7 +531,7 @@ pub fn execute(
     name: &str,
     args: &serde_json::Value,
     ctx: &ToolContext<'_>,
-) -> Result<String, ToolError> {
+) -> Result<ToolOutput, ToolError> {
     // #118 纵深防御：角色策略未授权 ⇒ fail-closed（即使绕过请求过滤也拒绝）。
     if let Some(p) = ctx.role_policy
         && !p.allows(name)
@@ -502,7 +542,10 @@ pub fn execute(
         ));
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
-        Some(t) => (t.exec)(args, ctx),
+        Some(t) => match t.exec_rich {
+            Some(rich) => rich(args, ctx),
+            None => (t.exec)(args, ctx).map(ToolOutput::from),
+        },
         None => Err(ToolError::new(
             ToolErrorCode::InvalidParams,
             format!("未知工具：{name}——可用工具：{}", tool_names().join(" / ")),
@@ -615,7 +658,7 @@ impl Registry {
         name: &str,
         args: &serde_json::Value,
         ctx: &ToolContext,
-    ) -> Result<String, ToolError> {
+    ) -> Result<ToolOutput, ToolError> {
         if name.starts_with("mcp_") {
             let Some(pool) = &self.mcp else {
                 return Err(ToolError::new(
@@ -631,6 +674,7 @@ impl Registry {
             }
             return pool
                 .call(name, args)
+                .map(ToolOutput::from)
                 .map_err(|e| ToolError::new(ToolErrorCode::McpFailed, e.to_string()));
         }
         execute(name, args, ctx)
@@ -705,7 +749,7 @@ mod tests {
         )
         .expect("写入");
         let out = execute("fs_read", &serde_json::json!({"path": "x/y.txt"}), &c).expect("读取");
-        assert_eq!(out, "分发回路");
+        assert_eq!(out.text, "分发回路");
         assert!(d.path().join("x/y.txt").is_file());
     }
 
@@ -721,7 +765,7 @@ mod tests {
             &ctx(&s, &gate, &cfg),
         )
         .expect("应执行");
-        assert!(out.contains("dispatch-ok"), "{out}");
+        assert!(out.text.contains("dispatch-ok"), "{out}");
     }
 
     /// 未知工具 ⇒ InvalidParams + 可用清单。
@@ -754,7 +798,7 @@ mod tests {
             &c,
         )
         .expect("fs 不受审批影响");
-        assert!(out.contains("已写入"), "{out}");
+        assert!(out.text.contains("已写入"), "{out}");
     }
 
     /// 参数坏形状经分发 ⇒ InvalidParams（含工具名与形状提示）。
@@ -791,30 +835,30 @@ mod tests {
             &c,
         )
         .expect("edit");
-        assert!(out.contains("已替换"), "{out}");
+        assert!(out.text.contains("已替换"), "{out}");
         let out = execute("fs_list", &serde_json::json!({"path": "."}), &c).expect("list");
-        assert!(out.contains("a.rs"), "{out}");
+        assert!(out.text.contains("a.rs"), "{out}");
         let out = execute(
             "search_grep",
             &serde_json::json!({"path": ".", "pattern": "main"}),
             &c,
         )
         .expect("grep");
-        assert!(out.contains("a.rs:1"), "{out}");
+        assert!(out.text.contains("a.rs:1"), "{out}");
         let out = execute(
             "search_find",
             &serde_json::json!({"path": ".", "pattern": "*.rs"}),
             &c,
         )
         .expect("find");
-        assert!(out.contains("a.rs"), "{out}");
+        assert!(out.text.contains("a.rs"), "{out}");
         let out = execute(
             "search_glob",
             &serde_json::json!({"path": ".", "pattern": "**/*.rs"}),
             &c,
         )
         .expect("glob");
-        assert!(out.contains("a.rs"), "{out}");
+        assert!(out.text.contains("a.rs"), "{out}");
     }
 
     /// #108-T8 波16b：余下分发臂——fs_read/fetch/web（NET_OFF 快败即覆盖臂）+ 未知工具 fail-closed。
@@ -826,7 +870,7 @@ mod tests {
         let c = ctx(&s, &gate, &cfg);
         std::fs::write(s.root().join("r.txt"), "hello t8\n").expect("写");
         let out = execute("fs_read", &serde_json::json!({"path": "r.txt"}), &c).expect("read");
-        assert!(out.contains("hello t8"), "{out}");
+        assert!(out.text.contains("hello t8"), "{out}");
         // NET_OFF ⇒ fetch/web 臂执行后诚实失败（离线确定性）。
         let e = execute(
             "fetch",
@@ -861,7 +905,7 @@ mod tests {
                 &c,
             )
             .expect("写入");
-        assert!(out.contains("已写入"), "{out}");
+        assert!(out.text.contains("已写入"), "{out}");
     }
 
     /// #115 TC-AC1-1：单一真源——名字/schema/分发/组归属四者由表派生且一致。
@@ -1001,7 +1045,7 @@ mod tests {
             &c,
         )
         .expect("已授权工具应可执行");
-        assert!(out.contains("已写入"), "{out}");
+        assert!(out.text.contains("已写入"), "{out}");
         // 无策略 ⇒ 全允许（既有行为不变）。
         let c0 = ctx(&s, &gate, &cfg);
         assert!(execute("bash", &serde_json::json!({"command": "true"}), &c0).is_ok());

@@ -38,6 +38,8 @@ pub enum ToolErrorCode {
     McpFailed,
     /// 角色策略未授权该工具（#118：`tools_allow`/`tools_deny` 纵深拦截至）。
     ToolNotAllowed,
+    /// 图像被 DEC 层拒绝（#131：类型不支持 / 超上限 / 损坏 / 降采样失败）。
+    ImageRejected,
 }
 
 /// 工具错误：`code` 稳定 + `message` 可操作。

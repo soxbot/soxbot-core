@@ -2254,7 +2254,7 @@ data: [DONE]\n\n";
         let out = reg
             .execute("mcp_srv_echo", &serde_json::json!({}), &ctx)
             .expect("路由");
-        assert_eq!(out, "mcp-echo-ok");
+        assert_eq!(out.text, "mcp-echo-ok");
         // None ⇒ 原生面（零 MCP 条目）。
         let (reg0, w0) = assemble_registry(None);
         assert!(w0.is_empty());

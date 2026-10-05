@@ -117,9 +117,23 @@ impl ChatMessage {
 
     /// 工具结果消息（关联调用 id）。
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> ChatMessage {
+        ChatMessage::tool_result_with_blocks(tool_call_id, content, Vec::new())
+    }
+
+    /// 工具结果消息（**可携带内容块**；#131 `fs_read` 读图）。
+    ///
+    /// `text` 为纯文本投影（展示 + 兼容视图），`blocks` **追加在其后**——
+    /// 这样 `read` 认出的图像才会真正进上下文（否则「认出却交不出去」）。
+    pub fn tool_result_with_blocks(
+        tool_call_id: impl Into<String>,
+        text: impl Into<String>,
+        blocks: Vec<ContentBlock>,
+    ) -> ChatMessage {
+        let mut all = vec![ContentBlock::Text { text: text.into() }];
+        all.extend(blocks);
         ChatMessage {
             role: Role::Tool,
-            blocks: vec![ContentBlock::Text { text: content.into() }],
+            blocks: all,
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: Vec::new(),
         }

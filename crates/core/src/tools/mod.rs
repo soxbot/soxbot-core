@@ -32,6 +32,71 @@ pub mod registry;
 pub mod sandbox;
 pub mod search_tools;
 
+/// 工具执行结果（#131 / #125 MM-3）：**文本 + 追加内容块**。
+///
+/// - `text`：**必填的纯文本投影**——展示、旧读者、以及模型的文本块都用它；
+/// - `blocks`：**追加在 `text` 之后**的内容块（目前只有图像），使 `read` 读图时
+///   图像能真正进上下文（否则「认出图片却交不出去」）。
+///
+/// ★ `blocks` 里**不应**再放文本块（会与 `text` 重复）。
+/// ★ 纯文本工具一律用 [`ToolOutput::from`] / [`ToolOutput::text`]，行为与直接返回
+///   `String` **逐字节相同**（`text` 即原字符串，`blocks` 为空）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    /// 纯文本投影。
+    pub text: String,
+    /// 追加内容块（顺序在 `text` 之后）。
+    pub blocks: Vec<crate::provider::client::ContentBlock>,
+}
+
+impl ToolOutput {
+    /// 纯文本结果。
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            blocks: Vec::new(),
+        }
+    }
+
+    /// 文本 + 追加块。
+    #[must_use]
+    pub fn with_blocks(
+        text: impl Into<String>,
+        blocks: Vec<crate::provider::client::ContentBlock>,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            blocks,
+        }
+    }
+
+    /// 是否携带内容块（如图像）。
+    #[must_use]
+    pub fn has_blocks(&self) -> bool {
+        !self.blocks.is_empty()
+    }
+}
+
+impl From<String> for ToolOutput {
+    fn from(s: String) -> Self {
+        Self::text(s)
+    }
+}
+
+impl From<&str> for ToolOutput {
+    fn from(s: &str) -> Self {
+        Self::text(s)
+    }
+}
+
+impl std::fmt::Display for ToolOutput {
+    /// 展示用 = **文本投影**（内容块不参与文本展示；TUI 侧自行以摘要行呈现）。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
