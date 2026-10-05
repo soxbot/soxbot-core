@@ -690,6 +690,10 @@ fn system_assembly_config<'a>(
         net_enabled,
         context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         role_override: role,
+        // CLI-5 批 1：装配层已支持；运行侧接线（CLI 旗标）在批 2。
+        system_prompt: None,
+        append_system_prompt: None,
+        no_context_files: false,
     }
 }
 

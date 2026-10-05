@@ -84,6 +84,14 @@ pub struct AssemblyConfig<'a> {
     pub skills: &'a [Skill],
     /// 层 3 角色覆盖（#111-D2：`--role`/`/role` 运行时注入；`None` ⇒ builtin ROLE 段）。
     pub role_override: Option<&'a str>,
+    /// **CLI-5 / #124**：`--system-prompt` ⇒ **覆盖** base system prompt（`None` ⇒ 内置 base）。
+    pub system_prompt: Option<&'a str>,
+    /// **CLI-5 / #124**：`--append-system-prompt` ⇒ 追加到 base system prompt **之后**（覆盖后再追加）。
+    pub append_system_prompt: Option<&'a str>,
+    /// **CLI-5 / #124**：`-nc/--no-context-files` ⇒ **不发现** `AGENTS.md` 家族上下文文件。
+    ///
+    /// ★ 关掉**必须可见**：段仍在且写明「已禁用」（`/view-prompt` 可核），不得静默消失。
+    pub no_context_files: bool,
     /// 层 6 用户输入（易变；不计入前缀）。
     pub user_turn: Option<&'a str>,
     /// net 组是否启用（ADR-018 fail-loud）：显式关闭时能力段增一行注记，
@@ -116,14 +124,33 @@ pub struct AssembledPrompt {
 /// 按固定六层装配。同配置 ⇒ 同前缀（TC-AC3-2）。
 pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
     let mut notes = Vec::new();
-    let files = discover_context_files(config.project_root, config.home, &mut notes);
+    // CLI-5 / #124：`-nc/--no-context-files` ⇒ **不发现**（省掉无谓 IO）。留痕进 notes。
+    let files = if config.no_context_files {
+        notes.push("已按 `-nc/--no-context-files` 禁用 AGENTS.md 家族发现".to_string());
+        Vec::new()
+    } else {
+        discover_context_files(config.project_root, config.home, &mut notes)
+    };
     let context = render_context_files(&files, config.context_limit, &mut notes);
+
+    // CLI-5 / #124：`--system-prompt` 覆盖 base 段；`--append-system-prompt` 追加在**覆盖之后**。
+    let (base_source, mut base_content) = match config.system_prompt {
+        Some(text) => ("cli:--system-prompt".to_string(), text.to_string()),
+        None => (
+            format!("builtin:base@v{BASE_PROMPT_VERSION}"),
+            base_prompt(),
+        ),
+    };
+    if let Some(extra) = config.append_system_prompt {
+        base_content.push_str("\n\n");
+        base_content.push_str(extra);
+    }
 
     let mut segments = vec![
         Segment {
             kind: SegmentKind::BaseSystemPrompt,
-            source: format!("builtin:base@v{BASE_PROMPT_VERSION}"),
-            content: base_prompt(),
+            source: base_source,
+            content: base_content,
         },
         Segment {
             kind: SegmentKind::Capabilities,
@@ -152,7 +179,11 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         Segment {
             kind: SegmentKind::ContextFiles,
             source: "discovery:AGENTS.md 规则表".into(),
-            content: context,
+            content: if config.no_context_files {
+                "（已按 `-nc/--no-context-files` 禁用上下文文件发现）".to_string()
+            } else {
+                context
+            },
         },
     ];
     let prefix_text = render_prefix(&segments);
@@ -386,8 +417,70 @@ mod tests {
             user_turn: turn,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            system_prompt: None,
+            append_system_prompt: None,
+            no_context_files: false,
             net_enabled: true,
         }
+    }
+
+    /// **CLI-5 / #124**：`--system-prompt` 覆盖 base system prompt，`--append-system-prompt` 追加其后。
+    #[test]
+    fn cli5_system_prompt_override_and_append() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let mut c = config(&root, &caps, &[], None);
+        c.system_prompt = Some("自定义系统提示");
+        c.append_system_prompt = Some("附录");
+        let a = assemble(&c);
+        let base = a
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentKind::BaseSystemPrompt)
+            .expect("base 段");
+        assert_eq!(base.content, "自定义系统提示\n\n附录");
+        assert_eq!(
+            base.source, "cli:--system-prompt",
+            "覆盖须可辨识（/view-prompt 能看出是 CLI 覆盖）"
+        );
+    }
+
+    /// **CLI-5 / #124**：`-nc/--no-context-files` ⇒ **不发现**上下文文件，且**不得静默**。
+    #[test]
+    fn cli5_no_context_files_disables_discovery_visibly() {
+        let (_d, root) = fixture(&[("AGENTS.md", "项目规则甲\n")]);
+        let caps = Capabilities::default();
+        // 基线：文件被发现并进入前缀。
+        let a = assemble(&config(&root, &caps, &[], None));
+        assert!(
+            a.prefix_text.contains("项目规则甲"),
+            "基线应加载上下文文件：{}",
+            a.prefix_text
+        );
+        // -nc：不加载，但**可见**（段内说明 + notes 留痕）。
+        let mut c = config(&root, &caps, &[], None);
+        c.no_context_files = true;
+        let b = assemble(&c);
+        assert!(
+            !b.prefix_text.contains("项目规则甲"),
+            "-nc 不得加载上下文文件：{}",
+            b.prefix_text
+        );
+        let seg = b
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentKind::ContextFiles)
+            .expect("context 段仍在（可见，不得静默消失）");
+        assert!(
+            seg.content.contains("禁用"),
+            "须显式说明被禁用：{}",
+            seg.content
+        );
+        assert!(
+            b.notes.iter().any(|n| n.contains("-nc")),
+            "notes 须留痕：{:?}",
+            b.notes
+        );
     }
 
     /// ADR-018 fail-loud：net **显式关闭** ⇒ 能力段带显式注记（模型据此如实回答
@@ -494,6 +587,9 @@ mod tests {
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            system_prompt: None,
+            append_system_prompt: None,
+            no_context_files: false,
             net_enabled: true,
         };
         let p = assemble(&cfg);
@@ -523,6 +619,9 @@ mod tests {
             user_turn: None,
             context_limit: 12, // 只装得下两个 6 字节文件
             role_override: None,
+            system_prompt: None,
+            append_system_prompt: None,
+            no_context_files: false,
             net_enabled: true,
         };
         let p = assemble(&cfg);
@@ -551,6 +650,9 @@ mod tests {
             user_turn: None,
             context_limit: 9, // 3 个汉字（9 字节）后截断
             role_override: None,
+            system_prompt: None,
+            append_system_prompt: None,
+            no_context_files: false,
             net_enabled: true,
         };
         let p = assemble(&cfg);
@@ -686,6 +788,9 @@ mod tests {
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            system_prompt: None,
+            append_system_prompt: None,
+            no_context_files: false,
             net_enabled: true,
         };
         let p = assemble(&cfg);
@@ -742,6 +847,9 @@ mod tests {
             user_turn: None,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
+            system_prompt: None,
+            append_system_prompt: None,
+            no_context_files: false,
             net_enabled: true,
         };
         let p = assemble(&cfg);
