@@ -73,7 +73,7 @@ usage() {
 
 选项:
   --base REF        比较基线（默认 main）
-  --files "a b c"   直接指定改动文件列表（默认由 classify-change.sh 从 git 推导）
+  --files "a b c"   直接指定改动文件列表（空格**或**换行分隔；默认由 classify-change.sh 从 git 推导）
   --no-conformance  跳过 L4（gate.sh conformance）；跳过时输出会显式标注
   --self-test       跑四例自检后退出（不依赖 git / cargo）
   --help, -h        打印本帮助
@@ -200,11 +200,14 @@ run_check() {
 
   while IFS= read -r f; do
     [ -n "${f}" ] || continue
+    # 兼容说明的判定**独立于**不可逆面判定：
+    # `docs/design/decisions/**` 本身不是不可逆面（needs_note=假），
+    # 故不能放在 needs_note 分支内——否则 L2 **结构上永远不通过**。
+    case "${f}" in
+    docs/schema/* | docs/design/decisions/*) has_note=1 ;;
+    esac
     if needs_note "${f}"; then
       contract=1
-      case "${f}" in
-      docs/schema/* | docs/design/decisions/*) has_note=1 ;;
-      esac
     fi
   done <<<"${list}"
 
@@ -297,7 +300,7 @@ done
 
 # ---------------------------------------------------------------- self-test（AC-3）
 if [ "${MODE}" = "self-test" ]; then
-  printf 'INFO  self-test：契约层四例\n'
+  printf 'INFO  self-test：契约层六例\n'
   TMPD="$(mktemp -d "${TMPDIR:-/tmp}/cc-selftest-XXXXXX")" || {
     printf 'ERROR: mktemp -d 失败 → fail-closed\n' >&2
     exit 2
@@ -358,6 +361,37 @@ if [ "${MODE}" = "self-test" ]; then
     ok '④字段号与类型均未变（仅新增字段）⇒ 未判违规'
   else
     bad '④字段号与类型均未变 ⇒ 竟被判违规'
+  fi
+
+  # ⑤ L2 兼容说明判定必须**非恒真非恒假**
+  # 回归守卫：曾因 `has_note` 只在 `needs_note` 为真的分支内赋值
+  # （而 `docs/design/decisions/**` 永远 needs_note=假）⇒ L2 结构上恒 FAIL。
+  BP="${PASSED}"
+  BF="${FAILED}"
+  BW="${WARNED}"
+  run_check "$(printf 'crates/core/src/lib.rs\ndocs/design/decisions/adr-000-x.md')" "${BASE_REF}" '1' >/dev/null 2>&1
+  PROBE_FAILED=$((FAILED - BF))
+  PASSED="${BP}"
+  FAILED="${BF}"
+  WARNED="${BW}"
+  if [ "${PROBE_FAILED}" -eq 0 ]; then
+    ok '⑤契约面 + 决策文档同批 ⇒ L2 通过（非恒假）'
+  else
+    bad '⑤契约面 + 决策文档同批 ⇒ L2 竟判违规（has_note 又失效）'
+  fi
+
+  BP="${PASSED}"
+  BF="${FAILED}"
+  BW="${WARNED}"
+  run_check 'crates/core/src/lib.rs' "${BASE_REF}" '1' >/dev/null 2>&1
+  PROBE_FAILED=$((FAILED - BF))
+  PASSED="${BP}"
+  FAILED="${BF}"
+  WARNED="${BW}"
+  if [ "${PROBE_FAILED}" -gt 0 ]; then
+    ok '⑤契约面无决策文档 ⇒ L2 判违规（非恒真）'
+  else
+    bad '⑤契约面无决策文档 ⇒ L2 竟未判违规'
   fi
 
   printf 'CONTRACT COMPAT SELF-TEST SUMMARY  passed=%s failed=%s warned=%s\n' "${PASSED}" "${FAILED}" "${WARNED}"
