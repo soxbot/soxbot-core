@@ -1,0 +1,538 @@
+//! **DEC 层**（#125 MM-3 / #131）：输入解码与类型判定的**唯一落点**。
+//!
+//! ## 为什么是「唯一落点」
+//!
+//! Epic #125 §4.1 第 1 条要求四条输入路径（`read` / `@file` / stdin / TUI）**共用同一入口**——
+//! 否则「哪些算图片、多大算太大」会出现四套判定并逐套漂移。本模块即该入口：
+//! 所有调用方只给**字节 + 声明路径**，由本模块决定 mime、尺寸、通过还是拒绝。
+//!
+//! ## 判定顺序（机械，不猜）
+//!
+//! ```text
+//! 魔数嗅探 → mime（不认 ⇒ Unsupported，**不看扩展名**）
+//!    ↓
+//! 头部尺寸解析（只需 header；截断/坏头 ⇒ Corrupt）
+//!    ↓
+//! > 6000×6000 ⇒ TooHard（硬上限，**不无限压缩**）
+//! > 2000×2000 且 autoResize ⇒ 需降采样
+//!    ↓
+//! base64 后体积 > 5 MiB ⇒ TooHeavy
+//! ```
+//!
+//! ## ★ 已知缺口（如实标注，不得读作"已完成"）
+//!
+//! **降采样本身未实现**：#131 §8 明确「尺寸解析与降采样可能需新依赖（如 `image` crate）
+//! ⇒ 须报业主批准」。零依赖无法缩图（PNG 需 deflate、JPEG 需 DCT 编码器），
+//! 故本模块在「需要降采样」时返回 [`DecodeError::ResampleUnavailable`](**fail-loud**)，
+//! **不静默送原图**（那会违反业主已裁定的体积/成本口径）。
+//! 依赖一经批准，只需替换该分支，其余判定与调用方不动。
+//!
+//! ## 层归属（已知瑕疵）
+//!
+//! 本模块暂居 `tools::decode`：放这里可**避免因新增顶层模块而触碰 `lib.rs`**
+//! （`crates/*/src/lib.rs` 属契约类不可逆面，会额外触发契约兼容门禁）。
+//! 它服务的不只是工具（#132 的 `@file`/stdin 也要用），故 `tools::decode` 这个路径
+//! **读起来偏窄**；若业主希望移到顶层（`core::decode`），只需一次搬移 + 一条 ADR。
+
+use crate::encoding::{base64_encode, sha256_hex};
+use crate::provider::client::ImageBlock;
+
+/// 单图体积上限：**base64 编码后** 5 MiB（#131 §4.2，业主 2026-10-05 裁定）。
+pub const MAX_BASE64_BYTES: usize = 5 * 1024 * 1024;
+/// 降采样触发阈值（边长，px）：**只缩不放**。
+pub const RESIZE_TRIGGER_PX: u32 = 2000;
+/// 硬上限（边长，px）：超过**直接拒**。
+pub const HARD_LIMIT_PX: u32 = 6000;
+/// 单请求张数上限（#131 AC-7；判定在请求组装侧，常量定义于此以免两处漂移）。
+pub const MAX_IMAGES_PER_REQUEST: usize = 20;
+
+/// 支持的图像类型（**按魔数**，不按扩展名）。
+pub const SUPPORTED_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// DEC 拒绝原因。每个变体都自带**可操作信息**（下一步做什么）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    /// 魔数不认 ⇒ 不支持的类型（**列出支持的**）。
+    Unsupported {
+        /// 嗅探到的**声明路径**（供文案定位；不含判定语义）。
+        path: Option<String>,
+    },
+    /// 超过硬上限（边长 > [`HARD_LIMIT_PX`]）。
+    TooHard {
+        /// 实际宽。
+        width: u32,
+        /// 实际高。
+        height: u32,
+    },
+    /// base64 后超过体积上限。
+    TooHeavy {
+        /// 实际 base64 长度（字节）。
+        base64_len: usize,
+    },
+    /// 头部损坏 / 截断（魔数对，但解不出尺寸）。
+    Corrupt {
+        /// 细节。
+        detail: String,
+    },
+    /// 需要降采样，但**本实现无缩放能力**（待依赖裁定；见模块头「已知缺口」）。
+    ResampleUnavailable {
+        /// 原始宽。
+        width: u32,
+        /// 原始高。
+        height: u32,
+    },
+}
+
+impl DecodeError {
+    /// 机器可判的短码（供上层 `ToolError` 映射与测试断言，勿拿文案当契约）。
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unsupported { .. } => "image_unsupported",
+            Self::TooHard { .. } => "image_too_large",
+            Self::TooHeavy { .. } => "image_too_heavy",
+            Self::Corrupt { .. } => "image_corrupt",
+            Self::ResampleUnavailable { .. } => "image_resample_unavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported { path } => {
+                let where_ = path.as_deref().unwrap_or("<未知>");
+                write!(
+                    f,
+                    "不支持的图像类型（{where_}）：只认 {}；\
+                     请转成支持的类型，或改用文本方式描述该文件",
+                    SUPPORTED_MIMES.join(" / ")
+                )
+            }
+            Self::TooHard { width, height } => write!(
+                f,
+                "图像尺寸超硬上限：{width}×{height} > {HARD_LIMIT_PX}×{HARD_LIMIT_PX}；\
+                 本工具**不做无限压缩**——请先自行缩小再读",
+            ),
+            Self::TooHeavy { base64_len } => write!(
+                f,
+                "图像体积超上限：base64 后 {base64_len} 字节 > {MAX_BASE64_BYTES} 字节（5 MiB）；\
+                 请先压缩或裁剪",
+            ),
+            Self::Corrupt { detail } => write!(
+                f,
+                "图像已损坏或截断（{detail}）：魔数正确但读不出尺寸；\
+                 请确认文件完整（必要时重新导出）",
+            ),
+            Self::ResampleUnavailable { width, height } => write!(
+                f,
+                "图像 {width}×{height} 超过 {RESIZE_TRIGGER_PX}px 需降采样，\
+                 但当前构建**没有缩放能力**（待引入图像编解码依赖，见 Issue #131 §8）；\
+                 未静默送原图——请先自行缩到 {RESIZE_TRIGGER_PX}px 内再读",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// DEC 通过时的产物。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedInput {
+    /// 可直接进模型内容的图像块（已填 mime / 尺寸 / sha256）。
+    pub image: ImageBlock,
+    /// 原始尺寸（`width`/`height` 与之一致 ⇔ 未缩放）。
+    pub original: (u32, u32),
+    /// 是否发生降采样（供 stderr 告知；**不得静默**）。
+    pub resampled: bool,
+}
+
+/// 按**魔数**嗅探 mime（不看扩展名、不看声明路径）。
+#[must_use]
+pub fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+/// 只读**头部**解析尺寸（不整解码——省内存也省时间）。
+///
+/// 失败 ⇒ `Err(细节)`；调用方统一包成 [`DecodeError::Corrupt`]。
+fn parse_dims(mime: &str, b: &[u8]) -> Result<(u32, u32), String> {
+    match mime {
+        "image/png" => {
+            // 8B 签名 + 4B 长度 + "IHDR" + 宽(4) + 高(4)
+            if b.len() < 24 || &b[12..16] != b"IHDR" {
+                return Err("PNG 头部不足或缺 IHDR".into());
+            }
+            let w = u32::from_be_bytes([b[16], b[17], b[18], b[19]]);
+            let h = u32::from_be_bytes([b[20], b[21], b[22], b[23]]);
+            nonzero(w, h).ok_or_else(|| "PNG 尺寸为 0".into())
+        }
+        "image/gif" => {
+            // "GIF87a"/"GIF89a" + 逻辑屏幕宽(2, LE) + 高(2, LE)
+            if b.len() < 10 {
+                return Err("GIF 头部不足".into());
+            }
+            let w = u32::from(u16::from_le_bytes([b[6], b[7]]));
+            let h = u32::from(u16::from_le_bytes([b[8], b[9]]));
+            nonzero(w, h).ok_or_else(|| "GIF 尺寸为 0".into())
+        }
+        "image/webp" => parse_webp_dims(b),
+        "image/jpeg" => parse_jpeg_dims(b),
+        other => Err(format!("未实现的 mime：{other}")),
+    }
+}
+
+fn nonzero(w: u32, h: u32) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 { None } else { Some((w, h)) }
+}
+
+/// WebP：`VP8X`（扩展/容器，含画布尺寸）/ `VP8L`（无损）/ `VP8 `（有损）。
+fn parse_webp_dims(b: &[u8]) -> Result<(u32, u32), String> {
+    if b.len() < 16 {
+        return Err("WebP 头部不足".into());
+    }
+    let fourcc = &b[12..16];
+    let le24 = |o: usize| -> Option<u32> {
+        b.get(o..o + 3)
+            .map(|s| u32::from(s[0]) | (u32::from(s[1]) << 8) | (u32::from(s[2]) << 16))
+    };
+    match fourcc {
+        b"VP8X" => {
+            // 画布尺寸 = 24 位小端值 + 1（offset 24=宽, 27=高）
+            let w = le24(24).ok_or("VP8X 头截断")? + 1;
+            let h = le24(27).ok_or("VP8X 头截断")? + 1;
+            nonzero(w, h).ok_or_else(|| "VP8X 尺寸为 0".into())
+        }
+        b"VP8L" => {
+            // 0x2F 签名 + 14 位宽-1 / 14 位高-1（紧邻的小端位流）
+            if b.len() < 25 || b[20] != 0x2F {
+                return Err("VP8L 签名不符或头截断".into());
+            }
+            let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
+            let w = (bits & 0x3FFF) + 1;
+            let h = ((bits >> 14) & 0x3FFF) + 1;
+            nonzero(w, h).ok_or_else(|| "VP8L 尺寸为 0".into())
+        }
+        b"VP8 " => {
+            // 帧头：3B 帧标签 + 起始码 0x9D 0x01 0x2A + 宽(2,LE) + 高(2,LE)（各取低 14 位）
+            if b.len() < 30 || &b[23..26] != &[0x9D, 0x01, 0x2A] {
+                return Err("VP8 起始码不符或头截断".into());
+            }
+            let w = u32::from(u16::from_le_bytes([b[26], b[27]]) & 0x3FFF);
+            let h = u32::from(u16::from_le_bytes([b[28], b[29]]) & 0x3FFF);
+            nonzero(w, h).ok_or_else(|| "VP8 尺寸为 0".into())
+        }
+        other => Err(format!("未知 WebP 块：{other:?}")),
+    }
+}
+
+/// JPEG：扫段找 SOFn（尺寸在 SOF 段内）。
+fn parse_jpeg_dims(b: &[u8]) -> Result<(u32, u32), String> {
+    let mut i = 2usize; // 跳过 SOI(FFD8)
+    while i + 3 < b.len() {
+        if b[i] != 0xFF {
+            return Err(format!("JPEG 段标记错位（offset {i}）"));
+        }
+        let marker = b[i + 1];
+        // 填充/无载荷标记：继续（连续 0xFF 是允许的填充）。
+        if marker == 0xFF || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+            i += 2;
+            continue;
+        }
+        if marker == 0xDA {
+            // 进入扫描数据 ⇒ 其后不再有 SOF（尺寸必然在之前）
+            return Err("JPEG 未在扫描前找到 SOF（尺寸）段".into());
+        }
+        let seg_len =
+            usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
+        if seg_len < 2 {
+            return Err(format!("JPEG 段长度非法（{seg_len}）"));
+        }
+        // SOF0..3 / 5..7 / 9..11 / 13..15（排除 DHT=0xC4 / JPG=0xC8 / DAC=0xCC）
+        let is_sof = matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+        if is_sof {
+            let base = i + 4; // 精度(1) + 高(2) + 宽(2)
+            if b.len() < base + 5 {
+                return Err("JPEG SOF 段截断".into());
+            }
+            let h = u32::from(u16::from_be_bytes([b[base + 1], b[base + 2]]));
+            let w = u32::from(u16::from_be_bytes([b[base + 3], b[base + 4]]));
+            return nonzero(w, h).ok_or_else(|| "JPEG 尺寸为 0".into());
+        }
+        i += 2 + seg_len;
+    }
+    Err("JPEG 头部结束仍未找到 SOF 段".into())
+}
+
+/// **DEC 入口**：字节 → [`DecodedInput`]，或**明确拒绝**。
+///
+/// - `path`：仅供文案定位（**不参与判定**——判定只按内容）；
+/// - `auto_resize`：`false` ⇒ 不缩（仍受硬上限与体积上限约束，#131 AC-11）。
+pub fn decode_input(
+    bytes: &[u8],
+    path: Option<&str>,
+    auto_resize: bool,
+) -> Result<DecodedInput, DecodeError> {
+    let mime = sniff_mime(bytes).ok_or_else(|| DecodeError::Unsupported {
+        path: path.map(str::to_string),
+    })?;
+    let (width, height) = parse_dims(mime, bytes).map_err(|detail| DecodeError::Corrupt { detail })?;
+
+    if width > HARD_LIMIT_PX || height > HARD_LIMIT_PX {
+        return Err(DecodeError::TooHard { width, height });
+    }
+    let needs_resize = auto_resize && (width > RESIZE_TRIGGER_PX || height > RESIZE_TRIGGER_PX);
+    if needs_resize {
+        // ★ 已知缺口：无缩放能力 ⇒ **fail-loud**，绝不静默送原图。
+        return Err(DecodeError::ResampleUnavailable { width, height });
+    }
+    let base64_len = base64_encode(bytes).len();
+    if base64_len > MAX_BASE64_BYTES {
+        return Err(DecodeError::TooHeavy { base64_len });
+    }
+
+    let mut image = ImageBlock::new(mime, bytes.to_vec());
+    image.width = Some(width);
+    image.height = Some(height);
+    image.sha256 = Some(sha256_hex(bytes));
+    if let Some(p) = path {
+        image.path = Some(p.to_string());
+    }
+    Ok(DecodedInput {
+        image,
+        original: (width, height),
+        resampled: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 合成 PNG 头（签名 + IHDR + 宽高）；其余字节用 0 填充——
+    /// **DEC 只读头部**，故合成头足以驱动判定（本测试不声称是真实完整 PNG）。
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        v.extend_from_slice(&13u32.to_be_bytes());
+        v.extend_from_slice(b"IHDR");
+        v.extend_from_slice(&w.to_be_bytes());
+        v.extend_from_slice(&h.to_be_bytes());
+        v.extend_from_slice(&[8, 6, 0, 0, 0]); // bitdepth/colortype/…
+        v
+    }
+
+    fn gif(w: u16, h: u16) -> Vec<u8> {
+        let mut v = b"GIF89a".to_vec();
+        v.extend_from_slice(&w.to_le_bytes());
+        v.extend_from_slice(&h.to_le_bytes());
+        v.extend_from_slice(&[0xF7, 0x00, 0x00]);
+        v
+    }
+
+    /// VP8X 容器（画布尺寸 = 24 位 LE + 1）。
+    fn webp_vp8x(w: u32, h: u32) -> Vec<u8> {
+        let mut v = b"RIFF".to_vec();
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(b"WEBP");
+        v.extend_from_slice(b"VP8X");
+        v.extend_from_slice(&10u32.to_le_bytes());
+        v.extend_from_slice(&[0, 0, 0, 0]);
+        let e3 = |n: u32| [(n & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, ((n >> 16) & 0xFF) as u8];
+        v.extend_from_slice(&e3(w - 1));
+        v.extend_from_slice(&e3(h - 1));
+        v
+    }
+
+    /// JPEG：SOI + APP0 + SOF0（尺寸在 SOF0）。
+    fn jpeg(w: u16, h: u16) -> Vec<u8> {
+        let mut v = vec![0xFF, 0xD8];
+        v.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]);
+        v.extend_from_slice(b"JFIF\0");
+        v.extend_from_slice(&[0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+        v.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08]);
+        v.extend_from_slice(&h.to_be_bytes());
+        v.extend_from_slice(&w.to_be_bytes());
+        v.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]);
+        v
+    }
+
+    /// TC-AC3-1：**按内容**判定 mime —— 扩展名/声明路径完全不影响。
+    #[test]
+    fn t131_sniff_is_content_based() {
+        assert_eq!(sniff_mime(&png(1, 1)).as_deref(), Some("image/png"));
+        assert_eq!(sniff_mime(&gif(1, 1)).as_deref(), Some("image/gif"));
+        assert_eq!(sniff_mime(&webp_vp8x(1, 1)).as_deref(), Some("image/webp"));
+        assert_eq!(sniff_mime(&jpeg(1, 1)).as_deref(), Some("image/jpeg"));
+        // 反向：PNG 字节即便声明为 .txt 也仍是 PNG。
+        let r = decode_input(&png(10, 10), Some("shot.txt"), true).expect("按内容判定");
+        assert_eq!(r.image.mime, "image/png");
+        assert_eq!(r.image.width, Some(10));
+        // 反向：文本字节即便声明为 .png 也不认。
+        let e = decode_input(b"hello, not an image", Some("shot.png"), true).expect_err("必须拒");
+        assert_eq!(e.code(), "image_unsupported");
+    }
+
+    /// TC-AC1-1：四种格式都能解出**正确 mime 与尺寸**。
+    #[test]
+    fn t131_all_four_formats_parse_dims() {
+        for (bytes, mime, w, h) in [
+            (png(640, 480), "image/png", 640u32, 480u32),
+            (gif(320, 240), "image/gif", 320, 240),
+            (webp_vp8x(800, 600), "image/webp", 800, 600),
+            (jpeg(1024, 768), "image/jpeg", 1024, 768),
+        ] {
+            let r = decode_input(&bytes, None, true).expect("应通过");
+            assert_eq!(r.image.mime, mime);
+            assert_eq!((r.image.width, r.image.height), (Some(w), Some(h)), "{mime}");
+            assert_eq!(r.original, (w, h));
+            assert!(!r.resampled);
+            assert!(r.image.sha256.is_some(), "DEC 须填指纹");
+        }
+    }
+
+    /// WebP 有损（`VP8 `）与无损（`VP8L`）两条头路径。
+    #[test]
+    fn t131_webp_lossy_and_lossless_headers() {
+        let mut vp8 = b"RIFF".to_vec();
+        vp8.extend_from_slice(&0u32.to_le_bytes());
+        vp8.extend_from_slice(b"WEBP");
+        vp8.extend_from_slice(b"VP8 ");
+        vp8.extend_from_slice(&0u32.to_le_bytes());
+        vp8.extend_from_slice(&[0, 0, 0]); // 帧标签
+        vp8.extend_from_slice(&[0x9D, 0x01, 0x2A]);
+        vp8.extend_from_slice(&500u16.to_le_bytes());
+        vp8.extend_from_slice(&400u16.to_le_bytes());
+        let r = decode_input(&vp8, None, true).expect("VP8");
+        assert_eq!(r.original, (500, 400));
+
+        let mut vp8l = b"RIFF".to_vec();
+        vp8l.extend_from_slice(&0u32.to_le_bytes());
+        vp8l.extend_from_slice(b"WEBP");
+        vp8l.extend_from_slice(b"VP8L");
+        vp8l.extend_from_slice(&0u32.to_le_bytes());
+        vp8l.push(0x2F);
+        let bits: u32 = (99) | (199 << 14); // 宽-1=99, 高-1=199
+        vp8l.extend_from_slice(&bits.to_le_bytes());
+        let r = decode_input(&vp8l, None, true).expect("VP8L");
+        assert_eq!(r.original, (100, 200));
+    }
+
+    /// TC-AC4-1：> 6000×6000 ⇒ fail-loud 报**明确上限**。
+    #[test]
+    fn t131_hard_limit_fails_loud() {
+        let e = decode_input(&png(7000, 7000), None, true).expect_err("必须拒");
+        assert_eq!(e.code(), "image_too_large");
+        let s = e.to_string();
+        assert!(s.contains("6000"), "文案须报明确上限：{s}");
+        assert!(s.contains("7000×7000"), "文案须报实际尺寸：{s}");
+        // 边界：恰好 6000 不算超（`>` 语义）。
+        assert!(decode_input(&png(6000, 6000), None, false).is_ok());
+        // 硬上限**不受开关影响**（auto_resize=false 也拒）。
+        assert_eq!(
+            decode_input(&png(6001, 10), None, false)
+                .expect_err("硬限独立于开关")
+                .code(),
+            "image_too_large"
+        );
+    }
+
+    /// TC-AC6-1：base64 后 > 5 MiB ⇒ fail-loud 报体积上限。
+    #[test]
+    fn t131_volume_limit_fails_loud() {
+        // 6 MiB 原始字节 ⇒ base64 约 8 MiB（用 1×1 尺寸绕开尺寸判定）。
+        let mut big = png(1, 1);
+        big.resize(6 * 1024 * 1024, 0);
+        let e = decode_input(&big, None, true).expect_err("必须拒");
+        assert_eq!(e.code(), "image_too_heavy");
+        assert!(e.to_string().contains("5 MiB"), "文案须报上限：{e}");
+    }
+
+    /// TC-AC11-1：`autoResize=false` ⇒ 大图**不缩**、直接通过（仍受硬限）。
+    #[test]
+    fn t131_auto_resize_off_passes_big_image_through() {
+        let r = decode_input(&png(3000, 2000), None, false).expect("关开关 ⇒ 通过");
+        assert!(!r.resampled, "关开关不得缩");
+        assert_eq!(r.original, (3000, 2000));
+    }
+
+    /// ★ 已批口径是「> 2000px **降采样**」，而本实现**无缩放能力** ⇒
+    /// 此用例钉死「**fail-loud，不静默送原图**」这一**临时**行为。
+    /// 依赖获批、实现缩放后，本用例须改为断言 `resampled == true` 且尺寸变小。
+    #[test]
+    fn t131_resize_trigger_fails_loud_pending_codec_dependency() {
+        let e = decode_input(&png(3000, 2000), None, true).expect_err("必须 fail-loud");
+        assert_eq!(e.code(), "image_resample_unavailable");
+        let s = e.to_string();
+        assert!(s.contains("3000×2000"), "{s}");
+        assert!(s.contains("没有缩放能力"), "{s}");
+        assert!(s.contains("未静默送原图"), "须点明未静默降级：{s}");
+        // 边界：恰好 2000 不触发（`>` 语义）。
+        assert!(decode_input(&png(2000, 2000), None, true).is_ok());
+    }
+
+    /// TC-AC9-1：魔数对但头部截断/坏 ⇒ fail-loud（**不静默当文本**）。
+    #[test]
+    fn t131_corrupt_header_fails_loud() {
+        let truncated = &png(10, 10)[..16];
+        let e = decode_input(truncated, None, true).expect_err("必须拒");
+        assert_eq!(e.code(), "image_corrupt");
+        assert!(e.to_string().contains("损坏或截断"), "{e}");
+
+        // PNG 签名对但 chunk 名为空（非 IHDR）⇒ Corrupt。
+        let mut bogus = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bogus.extend_from_slice(&13u32.to_be_bytes());
+        bogus.extend_from_slice(b"XXXX");
+        bogus.extend_from_slice(&[0u8; 20]);
+        assert_eq!(
+            decode_input(&bogus, None, true).expect_err("非 IHDR").code(),
+            "image_corrupt"
+        );
+
+        // 尺寸为 0 ⇒ Corrupt（不是「合法的 0×0 图」）。
+        assert_eq!(
+            decode_input(&png(0, 10), None, true).expect_err("0 宽").code(),
+            "image_corrupt"
+        );
+
+        // JPEG：进入扫描数据前无 SOF ⇒ Corrupt。
+        let no_sof = vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02];
+        assert_eq!(
+            decode_input(&no_sof, None, true).expect_err("无 SOF").code(),
+            "image_corrupt"
+        );
+    }
+
+    /// TC-AC8-1：不支持的类型 ⇒ fail-loud 且**列出支持类型**。
+    #[test]
+    fn t131_unsupported_lists_supported() {
+        let bmp = [0x42u8, 0x4D, 0x00, 0x00]; // "BM"
+        let e = decode_input(&bmp, Some("pic.bmp"), true).expect_err("必须拒");
+        assert_eq!(e.code(), "image_unsupported");
+        let s = e.to_string();
+        for m in SUPPORTED_MIMES {
+            assert!(s.contains(m), "文案须列出 {m}：{s}");
+        }
+    }
+
+    /// AC-10 的 DEC 侧一半：**DEC 不做沙箱判定**（那是调用方共用链的职责）。
+    /// 此用例把边界写死，防止有人把路径判定塞进 DEC 而绕过沙箱。
+    #[test]
+    fn t131_dec_does_not_do_sandbox_judgment() {
+        // 沙箱外路径照常解码成功 ⇒ 证明 DEC 只看内容、不看路径。
+        let r = decode_input(&png(4, 4), Some("/etc/../outside.png"), true).expect("DEC 不判沙箱");
+        assert_eq!(r.image.mime, "image/png");
+        assert_eq!(r.image.path.as_deref(), Some("/etc/../outside.png"));
+    }
+}
