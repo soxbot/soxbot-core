@@ -158,6 +158,48 @@ pub struct RunRecord {
     pub updated_at_ms: i64,
 }
 
+/// 消息中的图像引用（#125 MM-1 / ADR-021 §7：**落盘不内联字节**）。
+///
+/// 默认记「工作区路径 + sha256」（会话文件不随图膨胀）；**仅当无来源路径**时
+/// （如 stdin 输入）才内联 base64。回放时校验 sha256：**文件缺失 / 内容不符 ⇒
+/// fail-loud**（绝不静默当作「记得这张图」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageRef {
+    /// 媒体类型（`image/png` / `image/jpeg` / `image/webp` / `image/gif`）。
+    pub mime: String,
+    /// 工作区路径（引用形态）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// 内联 base64（**仅**无 `path` 时使用；二者互斥）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_b64: Option<String>,
+    /// 内容 sha256（小写十六进制；回放校验用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// 像素宽（`None` = 未探测）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// 像素高（`None` = 未探测）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// 消息内容块（**落盘形态**；#125 MM-1）。
+///
+/// 与模型层 `provider::ContentBlock` **刻意分离**：此处**不持字节**（图像走 [`ImageRef`]
+/// 引用），且需要 serde 契约。二者生命周期与不变量不同。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum MessageBlock {
+    /// 文本块。
+    Text {
+        /// 文本。
+        text: String,
+    },
+    /// 图像块（引用形态）。
+    Image(ImageRef),
+}
+
 /// 消息记录（journal 行 `type=message`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageRecord {
@@ -167,8 +209,14 @@ pub struct MessageRecord {
     pub ts_ms: i64,
     /// 角色。
     pub role: Role,
-    /// 文本内容（M1a 纯文本；多模态走 schema 版本演进）。
+    /// 文本投影（**旧读者兼容**）：新写入时 = `blocks` 的文本拼接；旧文件只有本字段。
     pub text: String,
+    /// **保序**内容块（#125 MM-1；含图时才是权威真相）。
+    ///
+    /// ★ 纯文本消息**不落本键**（`skip_serializing_if`）⇒ 纯文本行字节与 M1a **完全一致**；
+    /// 旧文件无本字段 ⇒ 空 ⇒ 由 `text` 降级还原（读取路径只增不改）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<MessageBlock>,
 }
 
 /// 事件记录（journal 行 `type=event`；payload 保持开放 JSON，读取路径只增不改）。
@@ -220,6 +268,9 @@ pub enum JournalLine {
         role: Role,
         /// 文本。
         text: String,
+        /// **保序**内容块（#125 MM-1；纯文本消息不落本键）。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<MessageBlock>,
     },
     /// 事件。
     Event {
@@ -353,6 +404,7 @@ mod tests {
             ts_ms: 1234,
             role: Role::User,
             text: "你好".into(),
+            blocks: Vec::new(),
         };
         let json = serde_json::to_string(&line).expect("序列化");
         assert!(

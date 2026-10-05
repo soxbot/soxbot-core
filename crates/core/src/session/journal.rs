@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use super::error::SessionError;
 use super::model::{
-    CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageRecord, Role, RunState, now_ms,
+    CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageBlock, MessageRecord, Role, RunState,
+    now_ms,
 };
 
 /// 一条会话文件的读写句柄（内存持有已解析行；磁盘为 append-only 真相）。
@@ -186,10 +187,19 @@ impl SessionJournal {
     }
 
     /// 追加一条消息（写入 + flush = 增量落盘；E7）。
-    pub fn append_message(
+    pub fn append_message(&mut self, role: Role, text: &str) -> Result<MessageRecord, SessionError> {
+        self.append_message_with_blocks(role, text, Vec::new())
+    }
+
+    /// 追加一条**含内容块**的消息（#125 MM-1）。
+    ///
+    /// `blocks` 为空 ⇒ 与 [`SessionJournal::append_message`] 完全等价（纯文本行字节不变）。
+    /// `text` 恒为文本投影（旧读者兼容）；`blocks` 非空时才是保序权威真相。
+    pub fn append_message_with_blocks(
         &mut self,
         role: Role,
         text: &str,
+        blocks: Vec<MessageBlock>,
     ) -> Result<MessageRecord, SessionError> {
         let seq = self.next_seq;
         let ts_ms = now_ms();
@@ -198,6 +208,7 @@ impl SessionJournal {
             ts_ms,
             role,
             text: text.to_string(),
+            blocks: blocks.clone(),
         };
         self.write_and_remember(line)?;
         Ok(MessageRecord {
@@ -205,6 +216,7 @@ impl SessionJournal {
             ts_ms,
             role,
             text: text.to_string(),
+            blocks,
         })
     }
 
@@ -267,11 +279,13 @@ impl SessionJournal {
                     ts_ms,
                     role,
                     text,
+                    blocks,
                 } => Some(MessageRecord {
                     seq: *seq,
                     ts_ms: *ts_ms,
                     role: *role,
                     text: text.clone(),
+                    blocks: blocks.clone(),
                 }),
                 _ => None,
             })
@@ -550,6 +564,7 @@ mod tests {
                 ts_ms: 5,
                 role: Role::User,
                 text: "无换行".into(),
+                blocks: Vec::new(),
             };
             f.write_all(serde_json::to_string(&line).expect("序列化").as_bytes())
                 .expect("写");

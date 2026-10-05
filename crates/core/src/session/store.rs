@@ -17,10 +17,11 @@ use super::error::SessionError;
 use super::journal::SessionJournal;
 use super::migrate::MigrationStep;
 use super::model::{
-    CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageRecord, Role, RunRecord, RunState,
-    SessionMeta, SessionStatus, SessionView, now_ms,
+    CURRENT_SCHEMA_VERSION, EventRecord, ImageRef, JournalLine, MessageBlock, MessageRecord, Role,
+    RunRecord, RunState, SessionMeta, SessionStatus, SessionView, now_ms,
 };
-use crate::provider::client::ChatMessage;
+use crate::encoding::{base64_decode, base64_encode, sha256_hex};
+use crate::provider::client::{ChatMessage, ContentBlock, ImageBlock};
 
 /// 会话存储门面（`Connection` 非 `Sync` ⇒ `Mutex` 包裹；M1a 单守护进程低并发）。
 #[derive(Debug)]
@@ -287,9 +288,22 @@ impl SessionStore {
         role: Role,
         text: &str,
     ) -> Result<MessageRecord, SessionError> {
+        self.append_message_with_blocks(session_id, role, text, Vec::new())
+    }
+
+    /// 追加一条**含保序内容块**的消息（#125 MM-1 落盘入口）。
+    ///
+    /// `blocks` 为空 ⇒ 与 [`SessionStore::append_message`] **完全等价**（纯文本行字节不变）。
+    pub fn append_message_with_blocks(
+        &self,
+        session_id: &str,
+        role: Role,
+        text: &str,
+        blocks: Vec<MessageBlock>,
+    ) -> Result<MessageRecord, SessionError> {
         let record = {
             let mut j = SessionJournal::open(self.journal_path(session_id))?;
-            j.append_message(role, text)?
+            j.append_message_with_blocks(role, text, blocks)?
         };
         {
             let conn = self.lock()?;
@@ -301,6 +315,120 @@ impl SessionStore {
             .map_err(|e| SessionError::db("更新消息计数", e))?;
         }
         Ok(record)
+    }
+
+    /// 追加一条模型层消息（#125 MM-1）：图像块 → 引用形态（路径 + sha256 / 内联 base64）。
+    ///
+    /// ★ 纯文本消息**不落** `blocks` 键 ⇒ 行字节与 M1a 一致。
+    pub fn append_chat_message(
+        &self,
+        session_id: &str,
+        msg: &ChatMessage,
+    ) -> Result<MessageRecord, SessionError> {
+        let mut blocks = Vec::new();
+        if msg.has_images() {
+            for b in &msg.blocks {
+                match b {
+                    ContentBlock::Text { text } => {
+                        blocks.push(MessageBlock::Text { text: text.clone() });
+                    }
+                    ContentBlock::Image(img) => {
+                        blocks.push(MessageBlock::Image(self.image_to_ref(img)?));
+                    }
+                }
+            }
+        }
+        self.append_message_with_blocks(session_id, msg.role, &msg.text(), blocks)
+    }
+
+    /// [`ImageBlock`] → [`ImageRef`]：有来源路径走**引用 + sha256**，否则内联 base64。
+    ///
+    /// 失败即 fail-loud（路径不可读 / 内存字节与磁盘不一致）——**不静默产物**。
+    fn image_to_ref(&self, img: &ImageBlock) -> Result<ImageRef, SessionError> {
+        let (path, data_b64, sha256) = match &img.path {
+            Some(p) => {
+                let path = std::path::Path::new(p.as_str());
+                let canon = std::fs::canonicalize(path).map_err(|e| {
+                    SessionError::ImageRefUnavailable {
+                        path: path.to_path_buf(),
+                        detail: format!("引用文件不可读（{e}）"),
+                    }
+                })?;
+                let bytes = std::fs::read(&canon).map_err(|e| SessionError::ImageRefUnavailable {
+                    path: canon.clone(),
+                    detail: format!("引用文件读取失败（{e}）"),
+                })?;
+                let disk = sha256_hex(&bytes);
+                if !img.data.is_empty() {
+                    let mem = sha256_hex(&img.data);
+                    if mem != disk {
+                        return Err(SessionError::ImageRefUnavailable {
+                            path: canon,
+                            detail: format!(
+                                "内存中的图像字节与磁盘文件不一致（内存 {mem} ≠ 磁盘 {disk}）\
+                                 ——文件在模型读取后已被修改"
+                            ),
+                        });
+                    }
+                }
+                (Some(canon.to_string_lossy().into_owned()), None, Some(disk))
+            }
+            None => (
+                None,
+                Some(base64_encode(&img.data)),
+                Some(sha256_hex(&img.data)),
+            ),
+        };
+        Ok(ImageRef {
+            mime: img.mime.clone(),
+            path,
+            data_b64,
+            sha256,
+            width: img.width,
+            height: img.height,
+        })
+    }
+
+    /// [`ImageRef`] → [`ImageBlock`]：校验 sha256，缺失/不符 ⇒ fail-loud。
+    fn image_from_ref(&self, r: &ImageRef) -> Result<ImageBlock, SessionError> {
+        let bad = |path: &str, detail: String| SessionError::ImageRefUnavailable {
+            path: PathBuf::from(path),
+            detail,
+        };
+        let bytes = match (&r.path, &r.data_b64) {
+            (Some(_), Some(_)) => {
+                return Err(bad(
+                    r.path.as_deref().unwrap_or("<none>"),
+                    "`path` 与 `data_b64` 同时存在（互斥，只允许其一）".into(),
+                ));
+            }
+            (Some(p), None) => std::fs::read(p)
+                .map_err(|e| bad(p, format!("引用文件不可读（{e}）——图片已丢失或不可访问")))?,
+            (None, Some(b64)) => base64_decode(b64)
+                .map_err(|e| bad("<inline>", format!("内联 base64 解码失败（{e}）")))?,
+            (None, None) => {
+                return Err(bad(
+                    "<none>",
+                    "既无 `path` 也无 `data_b64`（引用形态不完整）".into(),
+                ));
+            }
+        };
+        if let Some(want) = &r.sha256 {
+            let got = sha256_hex(&bytes);
+            if &got != want {
+                let where_ = r.path.as_deref().unwrap_or("<inline>");
+                return Err(bad(
+                    where_,
+                    format!("内容 sha256 不符（期望 {want}，实际 {got}）——文件已被修改"),
+                ));
+            }
+        }
+        let mut img = ImageBlock::new(r.mime.clone(), bytes);
+        img.width = r.width;
+        img.height = r.height;
+        img.sha256 = r.sha256.clone();
+        img.path = r.path.clone();
+        Ok(img)
     }
 
     /// 追加事件（不进消息计数；`updated_at` 前移）。
@@ -463,10 +591,31 @@ impl SessionStore {
     /// 会话消息 → ChatMessage（#106-T2 会话连续性：续跑历史来源）。
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, SessionError> {
         let j = SessionJournal::open(self.journal_path(session_id))?;
-        Ok(j.messages()
-            .into_iter()
-            .map(|m| ChatMessage::new(m.role, m.text))
-            .collect())
+        j.messages()
+            .iter()
+            .map(|m| self.record_to_message(m))
+            .collect()
+    }
+
+    /// [`MessageRecord`] → [`ChatMessage`]：含图时**还原保序块**并校验 sha256。
+    ///
+    /// 旧文件无 `blocks` ⇒ 由 `text` 降级还原（读取路径只增不改）。
+    fn record_to_message(&self, m: &MessageRecord) -> Result<ChatMessage, SessionError> {
+        if m.blocks.is_empty() {
+            return Ok(ChatMessage::new(m.role, m.text.clone()));
+        }
+        let mut blocks = Vec::with_capacity(m.blocks.len());
+        for b in &m.blocks {
+            match b {
+                MessageBlock::Text { text } => {
+                    blocks.push(ContentBlock::Text { text: text.clone() });
+                }
+                MessageBlock::Image(r) => {
+                    blocks.push(ContentBlock::Image(self.image_from_ref(r)?));
+                }
+            }
+        }
+        Ok(ChatMessage::from_blocks(m.role, blocks))
     }
 
     /// 前缀复制（#106-T2 /fork /clone）：`upto`=journal **seq 上限（含）**；None=全量
@@ -686,8 +835,10 @@ fn copy_journal_lines(
     let mut msg_count = 0usize;
     for line in src.lines() {
         match line {
-            JournalLine::Message { role, text, .. } => {
-                dest.append_message(*role, text)?;
+            JournalLine::Message {
+                role, text, blocks, ..
+            } => {
+                dest.append_message_with_blocks(*role, text, blocks.clone())?;
                 msg_count += 1;
             }
             JournalLine::Event { kind, payload, .. } => {
@@ -1458,5 +1609,202 @@ mod tests {
             "{err:?}"
         );
         assert!(err.to_string().contains("中毒"), "{err}");
+    }
+
+    // ── #125 MM-1 / ADR-021 §7：图像引用落盘与还原 ─────────────────────
+
+    fn write_png(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).expect("写图片文件");
+        p
+    }
+
+    fn img(path: Option<&Path>, bytes: &[u8]) -> ImageBlock {
+        let b = ImageBlock::new("image/png", bytes.to_vec());
+        match path {
+            Some(p) => b.with_path(p.to_string_lossy().into_owned()),
+            None => b,
+        }
+    }
+
+    fn raw_journal(store: &SessionStore, id: &str) -> String {
+        std::fs::read_to_string(store.journal_path(id)).expect("读 journal")
+    }
+
+    /// TC-AC3-1：**保序**往返（文本/图/文本）；有路径 ⇒ 走「引用 + sha256」，不内联字节。
+    #[test]
+    fn t129_roundtrip_path_ref_preserves_order() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("多模态往返").expect("建会话");
+        let png = write_png(dir.path(), "a.png", b"\x89PNG-first");
+        let msg = ChatMessage::from_blocks(
+            Role::User,
+            vec![
+                ContentBlock::Text { text: "前".into() },
+                ContentBlock::Image(img(Some(&png), b"\x89PNG-first")),
+                ContentBlock::Text { text: "后".into() },
+            ],
+        );
+        let rec = store.append_chat_message(&meta.id, &msg).expect("落盘");
+        assert_eq!(rec.blocks.len(), 3, "落盘记录须保序");
+        let raw = raw_journal(&store, &meta.id);
+        assert!(raw.contains("\"kind\":\"image\""), "须落图像块：{raw}");
+        assert!(raw.contains("\"kind\":\"text\""), "须落文本块：{raw}");
+        assert!(!raw.contains("data_b64"), "有路径时不得内联 base64：{raw}");
+
+        let back = store.load_messages(&meta.id).expect("还原");
+        assert_eq!(back.len(), 1);
+        let b = &back[0];
+        assert_eq!(b.blocks.len(), 3, "保序：文本/图/文本");
+        assert!(matches!(b.blocks[0], ContentBlock::Text { .. }));
+        match &b.blocks[1] {
+            ContentBlock::Image(i) => {
+                assert_eq!(i.mime, "image/png");
+                assert_eq!(i.data, b"\x89PNG-first", "字节逐字等价");
+                let want = sha256_hex(b"\x89PNG-first");
+                assert_eq!(i.sha256.as_deref(), Some(want.as_str()), "须带指纹");
+            }
+            other => panic!("第 2 块必须是图像：{other:?}"),
+        }
+        assert!(matches!(b.blocks[2], ContentBlock::Text { .. }));
+        assert_eq!(b.text(), "前\n后", "文本投影");
+    }
+
+    /// TC-AC3-1b：两张图 + 两段文本 ⇒ 交错顺序不变。
+    #[test]
+    fn t129_two_images_order_preserved() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("双图").expect("建会话");
+        let p1 = write_png(dir.path(), "1.png", b"I1");
+        let p2 = write_png(dir.path(), "2.png", b"I2");
+        let msg = ChatMessage::from_blocks(
+            Role::User,
+            vec![
+                ContentBlock::Text { text: "t1".into() },
+                ContentBlock::Image(img(Some(&p1), b"I1")),
+                ContentBlock::Text { text: "t2".into() },
+                ContentBlock::Image(img(Some(&p2), b"I2")),
+            ],
+        );
+        store.append_chat_message(&meta.id, &msg).expect("落盘");
+        let back = store.load_messages(&meta.id).expect("还原");
+        let kinds: Vec<&str> = back[0]
+            .blocks
+            .iter()
+            .map(|b| match b {
+                ContentBlock::Text { .. } => "t",
+                ContentBlock::Image(_) => "i",
+            })
+            .collect();
+        assert_eq!(kinds, vec!["t", "i", "t", "i"], "块序必须逐块还原");
+        let datas: Vec<Vec<u8>> = back[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Image(i) => Some(i.data.clone()),
+                ContentBlock::Text { .. } => None,
+            })
+            .collect();
+        assert_eq!(datas, vec![b"I1".to_vec(), b"I2".to_vec()], "图像顺序");
+    }
+
+    /// TC-AC3-2：纯文本行**不含** `blocks` 键（字节与 M1a 一致）；旧行（缺该键）可读。
+    #[test]
+    fn t129_plain_text_line_has_no_blocks_key_and_legacy_reads() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("纯文本").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "只回复：OK")
+            .expect("写");
+        let raw = raw_journal(&store, &meta.id);
+        assert!(!raw.contains("blocks"), "纯文本不得落 blocks：{raw}");
+
+        let back = store.load_messages(&meta.id).expect("读历史");
+        assert_eq!(back[0].text_ref(), "只回复：OK");
+        assert!(!back[0].has_images());
+
+        // 旧格式行（M1a：无 `blocks` 键）必须仍可解析（读取路径只增不改）。
+        let legacy = r#"{"type":"message","seq":2,"ts_ms":1,"role":"user","text":"旧行"}"#;
+        let line: JournalLine = serde_json::from_str(legacy).expect("旧行可读");
+        match line {
+            JournalLine::Message { blocks, text, .. } => {
+                assert!(blocks.is_empty(), "缺键 ⇒ 默认空");
+                assert_eq!(text, "旧行");
+            }
+            other => panic!("应为 message 行：{other:?}"),
+        }
+    }
+
+    /// TC-AC3-3：**sha256 不符 ⇒ fail-loud**（文件被改，不静默当作「记得这张图」）。
+    #[test]
+    fn t129_sha256_mismatch_fails_loud() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("校验").expect("建会话");
+        let png = write_png(dir.path(), "b.png", b"AAA");
+        let msg = ChatMessage::new(Role::User, "看图").with_image(img(Some(&png), b"AAA"));
+        store.append_chat_message(&meta.id, &msg).expect("落盘");
+        std::fs::write(&png, b"BBB").expect("改图");
+        let err = store.load_messages(&meta.id).expect_err("必须 fail-loud");
+        assert!(
+            matches!(err, SessionError::ImageRefUnavailable { .. }),
+            "{err:?}"
+        );
+        let s = err.to_string();
+        assert!(s.contains("sha256"), "文案须点明指纹不符：{s}");
+        assert!(s.contains("不会假装"), "文案须给下一步：{s}");
+    }
+
+    /// TC-AC3-4：**引用文件缺失 ⇒ fail-loud**。
+    #[test]
+    fn t129_missing_file_fails_loud() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("缺失").expect("建会话");
+        let png = write_png(dir.path(), "gone.png", b"X");
+        let msg = ChatMessage::new(Role::User, "看图").with_image(img(Some(&png), b"X"));
+        store.append_chat_message(&meta.id, &msg).expect("落盘");
+        std::fs::remove_file(&png).expect("删图");
+        let err = store.load_messages(&meta.id).expect_err("必须 fail-loud");
+        let s = err.to_string();
+        assert!(s.contains("不可读"), "文案须说明不可访问：{s}");
+    }
+
+    /// TC-AC3-5：**无来源路径**（如 stdin）⇒ 内联 base64 往返。
+    #[test]
+    fn t129_inline_base64_roundtrip_no_path() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("内联").expect("建会话");
+        let msg = ChatMessage::new(Role::User, "无来源").with_image(img(None, b"\x01\x02\x03"));
+        let rec = store.append_chat_message(&meta.id, &msg).expect("落盘");
+        assert_eq!(rec.blocks.len(), 2);
+        let raw = raw_journal(&store, &meta.id);
+        assert!(raw.contains("data_b64"), "无路径须内联：{raw}");
+
+        let back = store.load_messages(&meta.id).expect("还原");
+        match &back[0].blocks[1] {
+            ContentBlock::Image(i) => assert_eq!(i.data, b"\x01\x02\x03", "内联字节等价"),
+            other => panic!("应为图像块：{other:?}"),
+        }
+    }
+
+    /// TC-AC3-6：落盘时**内存字节 ≠ 磁盘文件** ⇒ fail-loud，且不留半条消息。
+    #[test]
+    fn t129_memory_disk_mismatch_fails_loud_on_persist() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("不一致").expect("建会话");
+        let png = write_png(dir.path(), "c.png", b"DISK");
+        let msg = ChatMessage::new(Role::User, "看图").with_image(img(Some(&png), b"MEM"));
+        let err = store.append_chat_message(&meta.id, &msg).expect_err("必须 fail-loud");
+        assert!(err.to_string().contains("不一致"), "{err}");
+        assert!(
+            store.load_messages(&meta.id).expect("读").is_empty(),
+            "失败不得留下半条消息"
+        );
     }
 }

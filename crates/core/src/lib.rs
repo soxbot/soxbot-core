@@ -7,6 +7,7 @@
 #![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
 
 pub mod agent;
+pub mod encoding;
 pub mod mcp;
 pub mod prompt;
 pub mod provider;

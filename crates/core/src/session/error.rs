@@ -75,6 +75,14 @@ pub enum SessionError {
         /// 缺失步骤的起点版本。
         from: u32,
     },
+    /// 图像引用不可用（#125 MM-1 / ADR-021 §7）：引用文件缺失、内容 sha256 不符、
+    /// 或内联 base64 坏 ⇒ **fail-loud**（绝不静默当作「记得这张图」）。
+    ImageRefUnavailable {
+        /// 引用路径（内联形为 `<inline>`；非法形为 `<none>`）。
+        path: PathBuf,
+        /// 细节。
+        detail: String,
+    },
     /// 实体不存在。
     NotFound {
         /// 实体种类（「会话」/「Run」）。
@@ -157,6 +165,12 @@ impl std::fmt::Display for SessionError {
             Self::CorruptRow { table, id, detail } => write!(
                 f,
                 "会话库表 {table} 中 {id} 行损坏：{detail}；数据可能被外部改动——请从备份恢复",
+            ),
+            Self::ImageRefUnavailable { path, detail } => write!(
+                f,
+                "会话中的图像引用不可用（{}）：{detail}；\
+                 soxbot 不会假装「记得这张图」——请恢复该文件后重试，或从该消息起开新会话",
+                path.display()
             ),
             Self::MissingMigration { from } => write!(
                 f,

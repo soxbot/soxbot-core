@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use super::config::{Api, SelectedModel};
 use super::error::ProviderError;
+use crate::encoding::base64_encode;
 use crate::prompt::ToolDef;
 use crate::session::model::Role;
 
@@ -40,6 +41,9 @@ pub struct ImageBlock {
     pub height: Option<u32>,
     /// 内容 sha256（落盘引用 / 去重 / 校验用；`None` = 未计算）。
     pub sha256: Option<String>,
+    /// **来源工作区路径**（若有）：落盘走「引用 + sha256」形态；`None` ⇒ 只能内联
+    /// base64（如 stdin 输入）。见 ADR-021 §7。
+    pub path: Option<String>,
 }
 
 impl ImageBlock {
@@ -51,7 +55,15 @@ impl ImageBlock {
             width: None,
             height: None,
             sha256: None,
+            path: None,
         }
+    }
+
+    /// 记录来源工作区路径（链式；落盘走引用形态）。
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
     }
 
     /// base64（标准字母表 + padding）——**零依赖自实现**（ADR-021 §依赖）。
@@ -74,29 +86,6 @@ pub enum ContentBlock {
     Text { text: String },
     /// 图像块。
     Image(ImageBlock),
-}
-
-/// base64 编码（标准字母表、含 padding）——为一个编码函数不引外部依赖（ADR-021 §依赖）。
-fn base64_encode(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(T[((n >> 18) & 63) as usize] as char);
-        out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if c.len() > 1 {
-            T[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if c.len() > 2 {
-            T[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// 对话消息（role 复用 session::model::Role——立案裁定 #9，K6 不重复定义）。

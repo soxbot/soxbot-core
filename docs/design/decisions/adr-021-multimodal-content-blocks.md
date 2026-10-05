@@ -1,6 +1,6 @@
 # ADR-021：多模态内容块（图像作为模型输入）
 
-- 状态：`proposed`（待业主批准）
+- 状态：`accepted`（业主 2026-10-05 批准）
 - 日期：2026-10-05
 - 关联：Epic #125（多模态输入）、#129（MM-1 本 ADR 的载体）、#130（MM-2 provider 编码）、#131（MM-3 DEC 层）
 - 关联既有决策：ADR-005（Shell 契约协议，**本 ADR 纠正其被误用的范围**）、ADR-011（存储 / 离线 / 预算）、ADR-017（外部依赖纪律）、ADR-018 / ADR-019（net）
@@ -117,7 +117,35 @@ base64 编码**自实现 16 行**（标准字母表 + padding），对照 **RFC 
 
 ## 未决 / 后续
 
-1. **#129 收尾**：`MessageRecord` 的落盘与 `load_messages` 还原（§7 形态的实现与负向断言）；
-2. **#130**：两类 provider 编码的**字节形态快照**（本 ADR 已定形态，快照测试在 #130 补全）;
-3. **#131**：DEC 层（魔数嗅探 / 上限 / 降采样）——**含 `image` crate 依赖审批**；
-4. **MM-5**：`SessionMessageDelta` 块化（shell 线）+ TUI 呈现，后置。
+1. **#130**：两类 provider 编码的**字节形态快照**（本 ADR 已定形态，快照测试在 #130 补全）；
+2. **#131**：DEC 层（魔数嗅探 / 上限 / 降采样）——**含 `image` crate 依赖审批**；
+3. **MM-5**：`SessionMessageDelta` 块化（shell 线）+ TUI 呈现，后置。
+
+## 实施纪要（#129 落地时对本文的细化）
+
+实施时对 §7 做了三处**收紧**（方向未变，均可回滚）：
+
+1. **落盘形态是「保序块数组」，不是「`text` + `images` 双字段」。**
+   双字段是本 ADR §2 明确否决的形状（表达不了「文本/图/文本」）——所以落盘也不能用它，
+   否则续跑时**模型看到的内容顺序会变**。journal 行型改为（`crates/core/src/session/model.rs`）：
+
+   ```json
+   {"type":"message","seq":9,"ts_ms":1,"role":"user","text":"前\n后",
+    "blocks":[{"kind":"text","text":"前"},{"kind":"image","mime":"image/png","path":"…","sha256":"…"},{"kind":"text","text":"后"}]}
+   ```
+
+2. **`text` 保留为「文本投影」（旧读者兼容）。** 两个理由：
+   - **纯文本行字节不变**：`blocks` 带 `skip_serializing_if="Vec::is_empty"`，无图 ⇒ **不落键**
+     ⇒ M1a 的 journal 行与今天**逐字节相同**（零迁移）；
+   - **读取路径只增不改**：旧文件只有 `text` ⇒ 由它降级还原（有负向断言钉死）。
+
+3. **`path` 在落盘时 canonicalize 成绝对路径。** `SessionStore` 不知道工作区根，
+   相对路径在回放时歧义 ⇒ 落盘前 `canonicalize()`，解析无歧义。
+   **已知代价（如实报）**：journal 因此**不可跨机器搬运**（换机器后绝对路径失效）。
+   本项目会话本就带绝对 `sessions_dir` + sqlite 索引，不新增搬运面；若将来要便携，
+   得另加「工作区根」字段——那是另一条决策。
+
+4. **附带落进了 `crates/core/src/encoding.rs`（base64 编/解码 + SHA-256）**，
+   已在 §6 决策范围内；SHA-256 对照 **FIPS 180-4 示例向量**（含 56 字节填充边界）验证。
+   因新增顶层模块，`crates/core/src/lib.rs` 被触及 ⇒ 触发 `check-contract-compat.sh`
+   （本批 ADR 同提交，正好满足 L2 契约说明）。

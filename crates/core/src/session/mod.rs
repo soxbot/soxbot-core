@@ -22,8 +22,8 @@ pub use error::SessionError;
 pub use journal::SessionJournal;
 pub use migrate::MigrationStep;
 pub use model::{
-    CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageRecord, Role, RunRecord, RunState,
-    SessionMeta, SessionStatus, SessionView, run_state_names,
+    CURRENT_SCHEMA_VERSION, EventRecord, ImageRef, JournalLine, MessageBlock, MessageRecord, Role,
+    RunRecord, RunState, SessionMeta, SessionStatus, SessionView, run_state_names,
 };
 pub use store::SessionStore;
 
