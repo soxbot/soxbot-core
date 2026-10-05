@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2254
+# ^ 文件级豁免 SC2254：不可逆面清单**刻意**使用未加引号的 glob 模式
+#   （如 `crates/*/src/lib.rs`、`scripts/check-*.sh`）作为匹配语义的一部分；
+#   引号化会使其退化为字面量比较（Issue #127 修的既有漏洞）。
+#   匹配目标（${path}）始终加引号。口径与 `check-contract-compat.sh` 一致。
 # ============================================================================
 # classify-change.sh —— 变更分级判定器（Issue #70 · 双轨模型）
 #
@@ -102,7 +107,10 @@ is_sensitive() {
       case "${path}" in "${pat}"*) return 0 ;; esac
       ;;
     *'*'*)
-      case "${path}" in "${pat}") return 0 ;; esac
+      # **pattern 不得加引号**：`case` 的 pattern 一旦引号化即退化为字面量比较，
+      # `*` 失去通配语义 ⇒ 清单里所有含 `*` 的模式恒不命中（Issue #127 修的既有漏洞）。
+      # 与 `check-contract-compat.sh::needs_note` 保持同一口径。
+      case "${path}" in ${pat}) return 0 ;; esac
       ;;
     *)
       [ "${path}" = "${pat}" ] && return 0
@@ -286,7 +294,7 @@ if [ "${MODE}" = "run" ]; then
 fi
 
 # ---------------------------------------------------------------- self-test（AC-1）
-# 五例：①清单内 ②清单外 ③纯文档 ④无改动 ⑤scripts 面。逐例比对 contract_check 与 gates。
+# 七例：①清单内 ②清单外 ③纯文档 ④无改动 ⑤scripts 面 ⑥⑦glob 形敏感面（#127）。逐例比对 contract_check 与 gates。
 assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 gates $5=期望 files
   local name="${1}" list="${2}" want_cc="${3}" want_gates="${4}" want_files="${5}"
   local out cc gates files
@@ -304,12 +312,15 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
   fi
 }
 
-printf 'INFO  self-test：五例逐项比对\n'
+printf 'INFO  self-test：七例逐项比对\n'
 assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'unit,coverage,conformance,ci-check' '1'
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check' '1'
 assert_case '④无改动' '' '0' 'none' '0'
 assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check,negative' '1'
+# ⑥⑦：**含 `*` 的敏感面模式**（Issue #127）——引号化 pattern 会使这两例全灭。
+assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'unit,coverage,ci-check' '1'
+assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check,negative' '1'
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"
