@@ -606,6 +606,61 @@ mod tests {
         assert_eq!((over.image.width, over.image.height), (Some(3), Some(3)));
     }
 
+    /// 真实可编码图片（任意格式）。
+    fn real_img(w: u32, h: u32, fmt: image::ImageFormat) -> Vec<u8> {
+        let rgba = image::RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
+        });
+        let d = if fmt == image::ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(rgba).to_rgb8())
+        } else {
+            image::DynamicImage::ImageRgba8(rgba)
+        };
+        let mut out = Cursor::new(Vec::new());
+        d.write_to(&mut out, fmt).expect("编码测试图");
+        out.into_inner()
+    }
+
+    /// AC-5 必须覆盖**四种格式**（不只 PNG）：都能真降采样，且**格式不变**。
+    /// 同时覆盖各格式的编码器分支。
+    #[test]
+    fn t131_resize_covers_all_four_formats() {
+        for (fmt, mime) in [
+            (image::ImageFormat::Png, "image/png"),
+            (image::ImageFormat::Jpeg, "image/jpeg"),
+            (image::ImageFormat::Gif, "image/gif"),
+            (image::ImageFormat::WebP, "image/webp"),
+        ] {
+            let b = real_img(8, 8, fmt);
+            assert_eq!(sniff_mime(&b), Some(mime), "测试图本身须是合法 {mime}");
+            let r = decode_input_with_limits(&b, None, true, 4, 6000)
+                .unwrap_or_else(|e| panic!("{mime} 降采样失败：{e}"));
+            assert!(r.resampled, "{mime} 须标记降采样");
+            assert_eq!(
+                (r.image.width, r.image.height),
+                (Some(4), Some(4)),
+                "{mime} 目标尺寸"
+            );
+            assert_eq!(
+                sniff_mime(&r.image.data),
+                Some(mime),
+                "{mime} 重编码后格式须不变（JPEG 的 alpha 已被丢弃）"
+            );
+            assert!(r.notice().is_some(), "{mime} 须告知");
+        }
+    }
+
+    /// AC-9 的降采样侧：**头部合法但整解码失败** ⇒ `ResampleFailed`
+    /// （与「头部就坏」的 `Corrupt` 区分，便于运维定位）。
+    #[test]
+    fn t131_resample_failure_is_distinct_from_corrupt() {
+        let mut b = real_png(8, 8);
+        b.truncate(40); // 头部（IHDR 止于 33）完整，像素数据被截断
+        let e = decode_input_with_limits(&b, None, true, 4, 6000).expect_err("必须拒");
+        assert_eq!(e.code(), "image_resample_failed", "{e}");
+        assert!(e.to_string().contains("降采样失败"), "{e}");
+    }
+
     /// 生产阈值语义（不构造大图，只验「恰好 2000 不触发」这一侧）。
     #[test]
     fn t131_production_threshold_boundary() {
