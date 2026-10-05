@@ -115,7 +115,7 @@
 | 分组 | 参数 | 期次 |
 | ------ | ------ | ------ |
 | **模型** | `--provider`、`--model <pattern\|provider/id[:thinking]>`、`--thinking <off…max>`、`--api-key`、`--list-models [search]`、`--models <patterns>` | M1a |
-| **会话** | `-c, --continue`、`-r, --resume`、`--session <path\|id>`、`--fork <path\|id>`、`--new`、`-n, --name`、`--session-dir <dir>`、`--no-session` | M1a |
+| **会话** | `-c, --continue`、`-r, --resume`、`--session <path\|id>`、`--fork <path\|id>`、`--new`、`-n, --name`、`--session-dir <dir>`、`--no-session` | M1a（**✅ CLI-4 已入库**） |
 | **角色与指令** | `--role <name>`（★新增） | M1c |
 | **角色与指令** | `--system-prompt`、`--append-system-prompt`、`--no-context-files, -nc` | M1a |
 | **能力与工具** | `-t, --tools`、`-xt, --exclude-tools`、`--no-tools, -nt` | M1a |
@@ -150,6 +150,21 @@
 >     未接线（`wants_reasoning` 硬编码、请求体无 `reasoning_effort`、`roles.rs` 不解析
 >     `[model]`）——已立 **Issue #126** 待业主裁定编码/语义/归并优先级。**不静默假装已生效。**
 >   - `--models` 当前语义为**白名单**（约束 `--model` 解析）；pi 的 Ctrl+P 循环本仓暂无。
+> - **已入库**：**CLI-4 会话组 8 项**（`-c/--continue` / `-r/--resume` / `--session <id|path>` /
+>   `--fork <id|path>` / `--new` / `-n/--name` / `--session-dir <dir>` / `--no-session`）。
+>   - **冲突规则单一真源** = `SessionFlags::plan()`（解析期即跑，fail-loud）：
+>     `-c` / `-r` / `--session` / `--fork` / `--new` **五选一互斥**；`--no-session` 与一切
+>     会话选择旗 + `-n` + `--session-dir` 互斥；`-n/--name` 只对**新建**有效。
+>   - **`-c` 无活跃会话 ⇒ fail-loud**（不静默新建）；**`-p` 面的裸 `-r` ⇒ fail-loud**
+>     （无交互，不静默挑一个）；`-p` 面**唯一**的交互选择器只在 TUI（编号 + stdin）。
+>   - 目录优先级：`--session <dir>/<id>.jsonl` **自带目录** > `--session-dir` > 缺省
+>     `<SOXBOT_HOME>/sessions`；TUI 内置斜杠会话族与 runner **同源同一目录**（不静默不一致）。
+>   - `--fork` 为**全量**前缀复制（= TUI `/clone` 语义，非 `/fork` 的分点复制）。
+>   - `--session-dir` / `--no-session` / `-n` 由 `RunOverrides` 下达（TUI 面**每轮重放**，
+>     与 `--api-key` 同生命周期）。
+>   - ⚠️ **存量缺陷（CLI-4 暴露，非本批引入）**：`run_once_in_session` 把**交付契约全文**
+>     当作 assistant 消息写入 journal（`runtime/src/run.rs`），`load_messages` 再把它喂回
+>     模型 ⇒ 模型模仿契约格式，`-p` 面出现**两个交付契约块**。详见 #124 评论。
 > - **待补**：`--`（结束选项解析）——合同 §6 声明，`args.rs` 尚无终止符处理。
 
 ## 7. TUI 斜杠命令（收敛后：pi 级 + 5 项强制）

@@ -36,6 +36,8 @@ pub enum Command {
         mode: RunMode,
         /// 模型面旗（#124 CLI-3）。
         models: ModelFlags,
+        /// 会话面旗（#124 CLI-4）。
+        session: SessionFlags,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
@@ -54,6 +56,8 @@ pub enum Command {
         mcp: McpFlags,
         /// 模型面旗（#124 CLI-3）。
         models: ModelFlags,
+        /// 会话面旗（#124 CLI-4）。
+        session: SessionFlags,
     },
     /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型并退出。
     ListModels { search: Option<String> },
@@ -208,6 +212,234 @@ fn mcp_disable(mcp: &mut McpFlags) -> Result<(), ArgsError> {
     }
     mcp.no_mcp = true;
     Ok(())
+}
+
+// ───────────────────────── #124 CLI-4：会话面旗 ─────────────────────────
+
+/// 全部会话旗字面量（不含 `=` 形）——入口判定 + 帮助防漂移断言用。
+pub const SESSION_FLAG_NAMES: &[&str] = &[
+    "-c",
+    "--continue",
+    "-r",
+    "--resume",
+    "--session",
+    "--fork",
+    "--new",
+    "-n",
+    "--name",
+    "--session-dir",
+    "--no-session",
+];
+
+/// 取值型会话旗（其余会话旗均不吃值）。
+const SESSION_OPT_NAMES: &[&str] = &["--session", "--fork", "-n", "--name", "--session-dir"];
+
+/// 会话面旗（#124 CLI-4）：`-p` 面与 TUI 入口共用。
+///
+/// 语义与冲突规则**单一真源**在 [`SessionFlags::plan`]——解析期即跑（fail-loud），
+/// 不把非法组合留到运行期。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionFlags {
+    /// `-c` / `--continue`：恢复**最近活跃**会话。
+    pub continue_last: bool,
+    /// `-r` / `--resume [<id>]`：`Some(None)` = 无参（TUI 弹选择器）；`Some(Some(v))` = 指定会话。
+    pub resume: Option<Option<String>>,
+    /// `--session <id|path>`：显式指定会话。
+    pub session: Option<String>,
+    /// `--fork <id|path>`：从指定会话**分叉**出新会话。
+    pub fork: Option<String>,
+    /// `--new`：强制新建。
+    pub new: bool,
+    /// `-n` / `--name <title>`：新建会话的标题。
+    pub name: Option<String>,
+    /// `--session-dir <dir>`：会话目录覆盖（缺省 `<SOXBOT_HOME>/sessions`）。
+    pub session_dir: Option<String>,
+    /// `--no-session`：**不落盘**（不建 journal、不写索引）。
+    pub no_session: bool,
+}
+
+/// 会话引用（`--session` / `--fork` / `-r <v>` 的值解析结果）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRef {
+    /// 会话 ID。
+    pub id: String,
+    /// 值自带目录（`<dir>/<id>.jsonl` 形）时给出；否则 `None`（用 `--session-dir` 或缺省）。
+    pub dir: Option<String>,
+}
+
+/// 会话选择（**互斥**，由 [`SessionFlags::plan`] 机械决定）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionChoice {
+    /// 无会话旗：`-p` = 新建；TUI = 首轮新建（**现状零变化**）。
+    Auto,
+    /// `--new`：显式新建。
+    New,
+    /// `-c` / `--continue`：恢复最近活跃会话（**无活跃会话 ⇒ fail-loud**，不静默新建）。
+    Continue,
+    /// `-r`（无参）：TUI 弹选择器；`-p` 面无交互 ⇒ **fail-loud**。
+    Picker,
+    /// 恢复指定会话。
+    Resume(SessionRef),
+    /// 从指定会话分叉。
+    Fork(SessionRef),
+    /// `--no-session`：不落盘。
+    NoSession,
+}
+
+/// 归并后的会话计划。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPlan {
+    /// 互斥的会话选择。
+    pub choice: SessionChoice,
+    /// `--session-dir`（全局覆盖；`None` = 缺省 `<SOXBOT_HOME>/sessions`）。
+    pub dir: Option<String>,
+    /// `-n` / `--name`（仅对新建/fork 有意义）。
+    pub name: Option<String>,
+}
+
+/// 值形解析：`<dir>/<id>.jsonl` ⇒ `(Some(dir), id)`；其余 ⇒ `(None, 原值)`。
+///
+/// **纯逻辑、零 IO**——目录/会话存不存在由消费侧 fail-loud（`SessionStore`）。
+fn parse_session_ref(v: &str) -> Result<SessionRef, ArgsError> {
+    if v.is_empty() {
+        return Err(ArgsError::Invalid("会话引用不得为空".into()));
+    }
+    if let Some(stem) = v.strip_suffix(".jsonl") {
+        let (dir, id) = match stem.rsplit_once('/') {
+            Some((d, i)) => (Some(d.to_string()), i.to_string()),
+            None => (None, stem.to_string()),
+        };
+        if id.is_empty() {
+            return Err(ArgsError::Invalid(format!("会话路径缺 ID：{v}")));
+        }
+        return Ok(SessionRef { id, dir });
+    }
+    Ok(SessionRef {
+        id: v.to_string(),
+        dir: None,
+    })
+}
+
+impl SessionFlags {
+    /// 机械归并 + 冲突校验（**单一真源**；两个 parse 循环末各跑一次）。
+    ///
+    /// 规则：五选一互斥（`-c` / `-r` / `--session` / `--fork` / `--new`）；
+    /// `--no-session` 与一切会话选择旗 + `-n` + `--session-dir` 互斥；
+    /// `-n` 只对**新建**有意义（既有会话改名走 TUI `/name`）。
+    pub fn plan(&self) -> Result<SessionPlan, ArgsError> {
+        let selects = [
+            ("-c/--continue", self.continue_last),
+            ("-r/--resume", self.resume.is_some()),
+            ("--session", self.session.is_some()),
+            ("--fork", self.fork.is_some()),
+            ("--new", self.new),
+        ];
+        let given: Vec<&str> = selects
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(n, _)| *n)
+            .collect();
+        if given.len() > 1 {
+            return Err(ArgsError::Invalid(format!(
+                "会话选择旗互斥，给了：{}（一次只能选一个）",
+                given.join(" + ")
+            )));
+        }
+        if self.no_session {
+            let mut bad: Vec<&str> = given.clone();
+            if self.name.is_some() {
+                bad.push("-n/--name");
+            }
+            if self.session_dir.is_some() {
+                bad.push("--session-dir");
+            }
+            if !bad.is_empty() {
+                return Err(ArgsError::Invalid(format!(
+                    "--no-session（不落盘）与 {} 互斥",
+                    bad.join(" + ")
+                )));
+            }
+            return Ok(SessionPlan {
+                choice: SessionChoice::NoSession,
+                dir: None,
+                name: None,
+            });
+        }
+        if self.name.is_some()
+            && (self.continue_last
+                || self.resume.is_some()
+                || self.session.is_some()
+                || self.fork.is_some())
+        {
+            return Err(ArgsError::Invalid(
+                "-n/--name 只对新建会话有效（既有会话改名用 TUI `/name`）".into(),
+            ));
+        }
+        let choice = if self.new {
+            SessionChoice::New
+        } else if self.continue_last {
+            SessionChoice::Continue
+        } else if let Some(v) = &self.session {
+            SessionChoice::Resume(parse_session_ref(v)?)
+        } else if let Some(r) = &self.resume {
+            match r {
+                Some(v) => SessionChoice::Resume(parse_session_ref(v)?),
+                None => SessionChoice::Picker,
+            }
+        } else if let Some(v) = &self.fork {
+            SessionChoice::Fork(parse_session_ref(v)?)
+        } else {
+            SessionChoice::Auto
+        };
+        Ok(SessionPlan {
+            choice,
+            dir: self.session_dir.clone(),
+            name: self.name.clone(),
+        })
+    }
+}
+
+/// 会话旗赋值（不吃值的旗 `value=None`；取值型由调用侧先取好）。
+fn session_flag_set(flag: &str, value: Option<&str>, s: &mut SessionFlags) -> Result<(), ArgsError> {
+    let need = |v: Option<&str>| -> Result<String, ArgsError> {
+        v.filter(|x| !x.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| ArgsError::UnknownFlag(format!("{flag} 缺值")))
+    };
+    match flag {
+        "-c" | "--continue" => s.continue_last = true,
+        "--new" => s.new = true,
+        "--no-session" => s.no_session = true,
+        "--session" => s.session = Some(need(value)?),
+        "--fork" => s.fork = Some(need(value)?),
+        "-n" | "--name" => s.name = Some(need(value)?),
+        "--session-dir" => s.session_dir = Some(need(value)?),
+        other => return Err(ArgsError::UnknownFlag(other.to_string())),
+    }
+    Ok(())
+}
+
+/// 会话旗的 `--flag=value` 形分发（两个 parse 循环共用）。`Ok(true)` = 已处理。
+///
+/// 注：[`split_eq`] 只认 `--` 长形 ⇒ `-r=`/`-n=` **不是**合法形。
+fn session_eq(t: &str, s: &mut SessionFlags) -> Result<bool, ArgsError> {
+    let Some((name, val)) = split_eq(t) else {
+        return Ok(false);
+    };
+    if name == "--resume" {
+        if val.is_empty() {
+            return Err(ArgsError::Invalid(
+                "--resume 值不得为空（要选择器就写裸 `-r`）".into(),
+            ));
+        }
+        s.resume = Some(Some(val.to_string()));
+        return Ok(true);
+    }
+    if SESSION_OPT_NAMES.contains(&name) {
+        session_flag_set(name, Some(val), s)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 // ───────────────────────── #124 CLI-3：模型面旗 ─────────────────────────
@@ -400,14 +632,30 @@ fn glob_match(pat: &str, s: &str) -> bool {
 
 /// TUI 入口旗解析（#107-T5）：首 token 已定为 TUI 面；旗可任意组合，未知旗一律拒
 /// （行为收紧登记：旧版 `--role` 后的未知旗被静默吞）。
+/// TUI 入口旗集合（#107-T5 / #108-T3 / #124 CLI-3 / #124 CLI-4）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TuiFlags {
+    /// `--role <name>`。
+    pub role: Option<String>,
+    /// 技能面旗。
+    pub skills: SkillFlags,
+    /// MCP 旗面。
+    pub mcp: McpFlags,
+    /// 模型面旗（#124 CLI-3）。
+    pub models: ModelFlags,
+    /// 会话面旗（#124 CLI-4）。
+    pub session: SessionFlags,
+}
+
 fn parse_tui_flags(
     first: &str,
     it: &mut std::iter::Peekable<std::slice::Iter<'_, String>>,
-) -> Result<(Option<String>, SkillFlags, McpFlags, ModelFlags), ArgsError> {
+) -> Result<TuiFlags, ArgsError> {
     let mut role: Option<String> = None;
     let mut flags = SkillFlags::default();
     let mut mcp = McpFlags::default();
     let mut models = ModelFlags::default();
+    let mut session = SessionFlags::default();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
     let mut i = 0;
@@ -442,6 +690,26 @@ fn parse_tui_flags(
             }
             s if s.starts_with("--mcp=") => mcp_push(&mut mcp, &s["--mcp=".len()..])?,
             "--no-mcp" => mcp_disable(&mut mcp)?,
+            "-c" | "--continue" | "--new" | "--no-session" => {
+                session_flag_set(&t, None, &mut session)?;
+            }
+            "-r" | "--resume" => {
+                // 可选值：下一 token **存在且非旗形**才算值（与 `--list-models` 同口径）。
+                let takes = tokens.get(i + 1).is_some_and(|n| !n.starts_with('-'));
+                session.resume = Some(if takes {
+                    i += 1;
+                    tokens.get(i).cloned()
+                } else {
+                    None
+                });
+            }
+            _ if SESSION_OPT_NAMES.contains(&t.as_str()) => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
+                };
+                session_flag_set(&t, Some(v), &mut session)?;
+            }
             "--mode" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
@@ -462,7 +730,9 @@ fn parse_tui_flags(
                 }
             }
             other => {
-                if let Some((f, val)) = split_eq(other)
+                if session_eq(other, &mut session)? {
+                    // #124 CLI-4：会话旗 `--flag=value` 形已处理。
+                } else if let Some((f, val)) = split_eq(other)
                     && MODEL_FLAG_NAMES.contains(&f)
                 {
                     model_flag_set(f, val, &mut models)?;
@@ -481,7 +751,15 @@ fn parse_tui_flags(
     }
     // #124 CLI-3：归并校验前移（--provider 单独出现 / 与内嵌 provider·档位冲突 ⇒ fail-loud）。
     let _ = models.target()?;
-    Ok((role, flags, mcp, models))
+    // #124 CLI-4：会话旗冲突校验同样前移（互斥组合在解析期就炸）。
+    let _ = session.plan()?;
+    Ok(TuiFlags {
+        role,
+        skills: flags,
+        mcp,
+        models,
+        session,
+    })
 }
 
 pub fn parse_args<I>(args: I) -> Result<Command, ArgsError>
@@ -512,25 +790,45 @@ where
             skills: SkillFlags::default(),
             mcp: McpFlags::default(),
             models: ModelFlags::default(),
+            session: SessionFlags::default(),
         }); // 无参 = 默认 TUI
     };
-    // TUI 入口旗（#107-T5）：--role / --no-skills / --skill 可任意组合进 TUI。
+    // TUI 入口旗（#107-T5；#124 CLI-4 扩会话面）：可任意组合进 TUI。
     if matches!(
         first.as_str(),
-        "--role" | "--no-skills" | "--skill" | "--mcp" | "--no-mcp" | "--mode"
+        "--role"
+            | "--no-skills"
+            | "--skill"
+            | "--mcp"
+            | "--no-mcp"
+            | "--mode"
+            | "-c"
+            | "--continue"
+            | "-r"
+            | "--resume"
+            | "--new"
+            | "--no-session"
+            | "--session"
+            | "--fork"
+            | "-n"
+            | "--name"
+            | "--session-dir"
     ) || MODEL_FLAG_NAMES.contains(&first.as_str())
         || first.starts_with("--role=")
         || first.starts_with("--skill=")
         || first.starts_with("--mcp=")
         || first.starts_with("--mode=")
-        || split_eq(first).is_some_and(|(f, _)| MODEL_FLAG_NAMES.contains(&f))
+        || split_eq(first).is_some_and(|(f, _)| {
+            MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f)
+        })
     {
-        let (role, skills, mcp, models) = parse_tui_flags(first, &mut it)?;
+        let f = parse_tui_flags(first, &mut it)?;
         return Ok(Command::Tui {
-            role,
-            skills,
-            mcp,
-            models,
+            role: f.role,
+            skills: f.skills,
+            mcp: f.mcp,
+            models: f.models,
+            session: f.session,
         });
     }
     match first.as_str() {
@@ -590,6 +888,8 @@ where
             let mut mcp = McpFlags::default();
             let mut out_mode = RunMode::Json;
             let mut models = ModelFlags::default();
+            // #124 CLI-4：会话面旗。
+            let mut session = SessionFlags::default();
             while let Some(rest) = it.next() {
                 match rest.as_str() {
                     "-a" => auto_approve = true,
@@ -611,6 +911,22 @@ where
                         mcp_push(&mut mcp, &v["--mcp=".len()..])?;
                     }
                     "--no-mcp" => mcp_disable(&mut mcp)?,
+                    "-c" | "--continue" | "--new" | "--no-session" => {
+                        session_flag_set(rest, None, &mut session)?;
+                    }
+                    "-r" | "--resume" => {
+                        // 可选值：下一 token 存在且非旗形才算值。
+                        let takes = it.peek().is_some_and(|n| !n.starts_with('-'));
+                        let v = if takes { it.next().cloned() } else { None };
+                        session.resume = Some(v);
+                    }
+                    _ if SESSION_OPT_NAMES.contains(&rest.as_str()) => {
+                        let name = rest.to_string();
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag(format!("{name} 缺值")));
+                        };
+                        session_flag_set(&name, Some(v), &mut session)?;
+                    }
                     "--mode" => {
                         let Some(v) = it.next() else {
                             return Err(ArgsError::UnknownFlag("--mode 缺值".into()));
@@ -690,7 +1006,9 @@ where
                         }
                     }
                     other => {
-                        if let Some((f, val)) = split_eq(other)
+                        if session_eq(other, &mut session)? {
+                            // #124 CLI-4：会话旗 `--flag=value` 形已处理。
+                        } else if let Some((f, val)) = split_eq(other)
                             && MODEL_FLAG_NAMES.contains(&f)
                         {
                             model_flag_set(f, val, &mut models)?;
@@ -725,6 +1043,11 @@ where
                     // #124 CLI-3：归并校验（同 parse_tui_flags）——错误尽早暴露。
                     let _ = models.target()?;
                     models
+                },
+                session: {
+                    // #124 CLI-4：会话旗冲突校验（同 parse_tui_flags）——错误尽早暴露。
+                    let _ = session.plan()?;
+                    session
                 },
             })
         }
@@ -860,7 +1183,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["-p", "目标", "--no-approve"]),
@@ -872,7 +1196,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["-p", "目标", "--approval-policy"]),
@@ -926,7 +1251,8 @@ mod tests {
                 },
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["--skill=dir"]),
@@ -938,7 +1264,8 @@ mod tests {
                 },
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["--no-skills", "--role", "r"]),
@@ -950,7 +1277,8 @@ mod tests {
                 },
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["--skill"]),
@@ -974,7 +1302,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
     }
 
@@ -1104,7 +1433,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["--role=architect"]),
@@ -1113,7 +1443,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["--role"]),
@@ -1129,7 +1460,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
     }
 
@@ -1146,7 +1478,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["-p", "目标", "--role=a", "--role", "b"]),
@@ -1158,7 +1491,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
     }
 
@@ -1182,7 +1516,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["-p", "跑测试", "-a"]),
@@ -1194,7 +1529,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--no-approve"]),
@@ -1206,7 +1542,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--approval-policy", "deny-readonly"]),
@@ -1218,7 +1555,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--approval-policy=auto"]),
@@ -1230,7 +1568,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         // 显式策略级联覆盖 -a（决策 A）。
         assert_eq!(
@@ -1243,7 +1582,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         assert!(matches!(
             parse_args(["-p", "任务", "--approval-policy", "yolo"]),
@@ -1271,7 +1611,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
         assert!(
@@ -1326,7 +1667,8 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
-                })
+                session: SessionFlags::default(),
+            })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
         assert!(matches!(
@@ -1353,7 +1695,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
-                }),
+                session: SessionFlags::default(),
+            }),
             "无参 = 默认 TUI"
         );
         assert_eq!(parse_args(["--version"]), Ok(Command::Version));
@@ -1444,7 +1787,7 @@ mod tests {
         let cmd = parse_args(["-p", "x", "--role", "甲", "--role", "乙"]).expect("重复取先应成");
         let Command::RunPrint { role, .. } = cmd else {
             panic!("应 RunPrint");
-        };
+            };
         assert_eq!(role.as_deref(), Some("甲"), "取先出现者");
         // doctor 子命令未知附加旗。
         let e = parse_args(["doctor", "--bogus"]).expect_err("doctor extras 拒");
@@ -1460,13 +1803,13 @@ mod tests {
         let cmd = parse_args(["--role=丙", "--role=丁"]).expect("=-形重复应成");
         let Command::Tui { role, .. } = cmd else {
             panic!("应 Tui");
-        };
+            };
         assert_eq!(role.as_deref(), Some("丁"), "TUI =-形后值覆盖");
         // -p 面 =-形重复：警告 + 取先（403 警告臂）。
         let cmd = parse_args(["-p", "x", "--role=戊", "--role=己"]).expect("-p =-形重复应成");
         let Command::RunPrint { role, .. } = cmd else {
             panic!("应 RunPrint");
-        };
+            };
         assert_eq!(role.as_deref(), Some("戊"), "-p =-形取先");
     }
 
@@ -1492,20 +1835,20 @@ mod tests {
         let cmd = parse_args(["--mcp", "a=/x", "--mcp=b=/y"]).expect("应成");
         let Command::Tui { mcp, .. } = cmd else {
             panic!("应 TUI");
-        };
+            };
         assert_eq!(mcp.servers, vec!["a=/x".to_string(), "b=/y".to_string()]);
         assert!(!mcp.no_mcp);
         // -p 口。
         let cmd = parse_args(["-p", "目标", "--mcp", "s=/p"]).expect("应成");
         let Command::RunPrint { mcp, .. } = cmd else {
             panic!("应 RunPrint");
-        };
+            };
         assert_eq!(mcp.servers.len(), 1);
         // --no-mcp 单用。
         let cmd = parse_args(["--no-mcp"]).expect("应成");
         let Command::Tui { mcp, .. } = cmd else {
             panic!("应 TUI");
-        };
+            };
         assert!(mcp.no_mcp);
         assert!(mcp.servers.is_empty());
         // 互斥双向 fail-closed。
@@ -1531,18 +1874,18 @@ mod tests {
         let cmd = parse_args(["-p", "目标"]).expect("应成");
         let Command::RunPrint { mode, .. } = cmd else {
             panic!("应 RunPrint");
-        };
+            };
         assert_eq!(mode, RunMode::Json);
         // 显式 json/rpc。
         let cmd = parse_args(["-p", "目标", "--mode", "json"]).expect("应成");
         let Command::RunPrint { mode, .. } = cmd else {
             panic!("应 RunPrint");
-        };
+            };
         assert_eq!(mode, RunMode::Json);
         let cmd = parse_args(["-p", "目标", "--mode=rpc"]).expect("应成");
         let Command::RunPrint { mode, .. } = cmd else {
             panic!("应 RunPrint");
-        };
+            };
         assert_eq!(mode, RunMode::Rpc);
         // --mode tui 与 -p 互斥。
         assert!(parse_args(["-p", "目标", "--mode", "tui"]).is_err());
@@ -1565,7 +1908,7 @@ mod tests {
         v.extend_from_slice(argv);
         let Command::RunPrint { models, .. } = parse_args(v)? else {
             panic!("应 RunPrint");
-        };
+            };
         models.target()
     }
 
@@ -1616,7 +1959,7 @@ mod tests {
         let cmd = parse_args(["--model", "jingyuan/m", "--api-key", "sk-x"]).expect("应成");
         let Command::Tui { models, .. } = cmd else {
             panic!("应 Tui");
-        };
+            };
         assert_eq!(models.model.as_deref(), Some("jingyuan/m"));
         assert_eq!(models.api_key.as_deref(), Some("sk-x"));
     }
@@ -1712,12 +2055,12 @@ mod tests {
         let cmd = parse_args(["--api-key", "k1", "--api-key=k2"]).expect("应成");
         let Command::Tui { models, .. } = cmd else {
             panic!("应 Tui")
-        };
+            };
         assert_eq!(models.api_key.as_deref(), Some("k1"));
         let cmd = parse_args(["--models", "*a*", "--models=*b*"]).expect("应成");
         let Command::Tui { models, .. } = cmd else {
             panic!("应 Tui")
-        };
+            };
         assert_eq!(models.models.as_deref(), Some("*a*"));
         let t = target_of(&[
             "--provider",
@@ -1762,5 +2105,128 @@ mod tests {
         ] {
             assert_eq!(model_pattern_match(pat, m), want, "{pat} vs {m}");
         }
+    }
+
+    // ─────────────── #124 CLI-4：会话面旗 ───────────────
+
+    /// 取 `-p` 面的会话计划（`-p` 面与 TUI 面共用 `SessionFlags::plan`）。
+    fn plan_of(argv: &[&str]) -> Result<SessionPlan, ArgsError> {
+        let cmd = parse_args(argv)?;
+        let session = match cmd {
+            Command::RunPrint { session, .. } | Command::Tui { session, .. } => session,
+            other => panic!("应 RunPrint/Tui，得：{other:?}"),
+        };
+        session.plan()
+    }
+
+    #[test]
+    fn cli4_session_choice_matrix() {
+        use SessionChoice as C;
+        // 无旗 ⇒ Auto（现状零变化）。
+        assert_eq!(plan_of(&["-p", "x"]).unwrap().choice, C::Auto);
+        // --new。
+        assert_eq!(plan_of(&["-p", "x", "--new"]).unwrap().choice, C::New);
+        // -c / --continue。
+        for f in ["-c", "--continue"] {
+            assert_eq!(plan_of(&["-p", "x", f]).unwrap().choice, C::Continue, "{f}");
+        }
+        // -r 裸 ⇒ Picker；-r <id> / --resume=<id> ⇒ Resume。
+        assert_eq!(plan_of(&["-p", "x", "-r"]).unwrap().choice, C::Picker);
+        assert_eq!(plan_of(&["-p", "x", "--resume"]).unwrap().choice, C::Picker);
+        assert_eq!(
+            plan_of(&["-p", "x", "-r", "abc"]).unwrap().choice,
+            C::Resume(SessionRef { id: "abc".into(), dir: None })
+        );
+        assert_eq!(
+            plan_of(&["-p", "x", "--resume=abc"]).unwrap().choice,
+            C::Resume(SessionRef { id: "abc".into(), dir: None })
+        );
+        // `-r` 后跟旗形 ⇒ 不当值（裸形式）；裸 Picker 与 --new 互斥。
+        assert!(plan_of(&["-p", "x", "-r", "--new"]).is_err());
+        // --session / --fork。
+        assert_eq!(
+            plan_of(&["-p", "x", "--session", "abc"]).unwrap().choice,
+            C::Resume(SessionRef { id: "abc".into(), dir: None })
+        );
+        assert_eq!(
+            plan_of(&["-p", "x", "--fork", "abc"]).unwrap().choice,
+            C::Fork(SessionRef { id: "abc".into(), dir: None })
+        );
+        // --no-session。
+        assert_eq!(plan_of(&["-p", "x", "--no-session"]).unwrap().choice, C::NoSession);
+    }
+
+    #[test]
+    fn cli4_session_path_form_carries_dir() {
+        let p = plan_of(&["-p", "x", "--session", "/tmp/a/b/sid1.jsonl"]).unwrap();
+        assert_eq!(
+            p.choice,
+            SessionChoice::Resume(SessionRef { id: "sid1".into(), dir: Some("/tmp/a/b".into()) })
+        );
+        // 有目录无 ID ⇒ 拒。
+        assert!(plan_of(&["-p", "x", "--session", "/tmp/a.b/.jsonl"]).is_err());
+        // 空值 ⇒ 拒。
+        assert!(plan_of(&["-p", "x", "--session", ""]).is_err());
+        assert!(plan_of(&["-p", "x", "--resume="]).is_err());
+    }
+
+    #[test]
+    fn cli4_session_conflicts_fail_loud() {
+        // 五选一互斥。
+        for argv in [
+            vec!["-p", "x", "-c", "--new"],
+            vec!["-p", "x", "-c", "--session", "a"],
+            vec!["-p", "x", "--session", "a", "--fork", "b"],
+            vec!["-p", "x", "-r", "--fork", "b"],
+            vec!["-p", "x", "--new", "--fork", "b"],
+        ] {
+            assert!(plan_of(&argv).is_err(), "应互斥拒：{argv:?}");
+        }
+        // --no-session 与一切会话选择旗 + -n + --session-dir 互斥。
+        for argv in [
+            vec!["-p", "x", "--no-session", "-c"],
+            vec!["-p", "x", "--no-session", "--session", "a"],
+            vec!["-p", "x", "--no-session", "-n", "t"],
+            vec!["-p", "x", "--no-session", "--session-dir", "/tmp"],
+        ] {
+            assert!(plan_of(&argv).is_err(), "应互斥拒：{argv:?}");
+        }
+        // -n 只对新建有效。
+        for argv in [
+            vec!["-p", "x", "-n", "t", "-c"],
+            vec!["-p", "x", "-n", "t", "--session", "a"],
+            vec!["-p", "x", "-n", "t", "--fork", "a"],
+        ] {
+            assert!(plan_of(&argv).is_err(), "应拒：{argv:?}");
+        }
+        // -n 与 --new 可共存。
+        let p = plan_of(&["-p", "x", "--new", "-n", "我的会话"]).unwrap();
+        assert_eq!(p.choice, SessionChoice::New);
+        assert_eq!(p.name.as_deref(), Some("我的会话"));
+        // -n 单独（Auto）也可。
+        let p = plan_of(&["-p", "x", "-n", "t"]).unwrap();
+        assert_eq!(p.choice, SessionChoice::Auto);
+        assert_eq!(p.name.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn cli4_session_dir_and_tui_entry() {
+        let p = plan_of(&["-p", "x", "--session-dir", "/tmp/s"]).unwrap();
+        assert_eq!(p.dir.as_deref(), Some("/tmp/s"));
+        // TUI 入口同样接受会话旗（首 token 判定收录）。
+        assert_eq!(
+            plan_of(&["--continue"]).unwrap().choice,
+            SessionChoice::Continue
+        );
+        assert_eq!(plan_of(&["--new"]).unwrap().choice, SessionChoice::New);
+        assert_eq!(plan_of(&["--no-session"]).unwrap().choice, SessionChoice::NoSession);
+        assert_eq!(
+            plan_of(&["-n", "t", "--new"]).unwrap().name.as_deref(),
+            Some("t")
+        );
+        // 未知会话旗仍拒。
+        assert!(parse_args(["--sessions"]).is_err());
+        assert!(parse_args(["--fork"]).is_err(), "--fork 缺值应拒");
+        assert!(parse_args(["--session-dir"]).is_err(), "--session-dir 缺值应拒");
     }
 }

@@ -37,7 +37,8 @@ fn main() {
             mcp,
             mode,
             models,
-        } => cmd_run_print(&goal, policy, role, skills, mcp, mode, models),
+            session,
+        } => cmd_run_print(&goal, policy, role, skills, mcp, mode, models, session),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
@@ -47,7 +48,8 @@ fn main() {
             skills,
             mcp,
             models,
-        } => cmd_tui(role, skills, mcp, models),
+            session,
+        } => cmd_tui(role, skills, mcp, models, session),
         Command::ListModels { search } => cmd_list_models(search),
     }
 }
@@ -233,6 +235,99 @@ fn build_mcp_pool(
 
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
+/// #124 CLI-4：会话目标解析——`Ok(None)` = 新建 / 不落盘；`Ok(Some(id))` = 续跑该会话。
+///
+/// fail-loud（**不静默挑一个**）：`-c` 无活跃会话 / `-p` 面的裸 `-r` / 未知会话（由
+/// `run_once_in_session` 报）⇒ `Err`。
+fn resolve_session_target(
+    plan: &soxbot_cli::args::SessionPlan,
+    sessions_dir: &std::path::Path,
+) -> Result<Option<String>, String> {
+    use soxbot_cli::args::SessionChoice as C;
+    let open = || {
+        soxbot_core::session::SessionStore::open(sessions_dir, None)
+            .map_err(|e| format!("会话索引打开失败：{e}"))
+    };
+    match &plan.choice {
+        C::Auto | C::New | C::NoSession => Ok(None),
+        C::Picker => Err(
+            "`-r/--resume` 裸形式需要交互选择，而本模式无交互——\
+请给出会话 ID（`--session <id>`），或用 `-c/--continue` 续最近会话"
+                .to_string(),
+        ),
+        C::Continue => {
+            let store = open()?;
+            match store
+                .latest()
+                .map_err(|e| format!("会话列表读取失败：{e}"))?
+            {
+                Some(m) => Ok(Some(m.id)),
+                None => Err(
+                    "`-c/--continue`：没有可续的活跃会话（先跑一次，或用 `--new`）".to_string(),
+                ),
+            }
+        }
+        C::Resume(r) => Ok(Some(r.id.clone())),
+        C::Fork(r) => {
+            let store = open()?;
+            let meta = store
+                .fork_session(&r.id, None)
+                .map_err(|e| format!("从会话 {} 分叉失败：{e}", r.id))?;
+            Ok(Some(meta.id))
+        }
+    }
+}
+
+/// 会话引用自带目录（`--session <dir>/<id>.jsonl` 形）；其余 `None`。
+///
+/// 优先级：自带目录 > `--session-dir` > 缺省（最具体者优先）。
+fn session_ref_dir(choice: &soxbot_cli::args::SessionChoice) -> Option<std::path::PathBuf> {
+    use soxbot_cli::args::SessionChoice as C;
+    match choice {
+        C::Resume(r) | C::Fork(r) => r.dir.as_ref().map(std::path::PathBuf::from),
+        _ => None,
+    }
+}
+
+/// #124 CLI-4：TUI 面裸 `-r/--resume` 的终端选择器（编号 + stdin 读一行）。
+///
+/// 非 TTY / EOF / 越界 / 非数字 ⇒ **fail-loud**，**不静默挑一个**。
+fn pick_session_interactive(sessions_dir: &std::path::Path) -> Result<String, String> {
+    use std::io::BufRead as _;
+    let store = soxbot_core::session::SessionStore::open(sessions_dir, None)
+        .map_err(|e| format!("会话索引打开失败：{e}"))?;
+    let list = store
+        .list()
+        .map_err(|e| format!("会话列表读取失败：{e}"))?;
+    if list.is_empty() {
+        return Err("没有可恢复的会话（先跑一次，或用 --new）".to_string());
+    }
+    let n = list.len().min(20);
+    eprintln!("选择要恢复的会话（输入编号，回车确认）：");
+    for (i, m) in list.iter().take(n).enumerate() {
+        eprintln!(
+            "  [{}] {}  （{} 条消息）",
+            i + 1,
+            m.title,
+            m.message_count
+        );
+    }
+    eprint!("编号> ");
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
+    if read == 0 {
+        return Err("选择器：stdin 已关闭（非交互环境请用 --session <id>）".to_string());
+    }
+    let idx: usize = line
+        .trim()
+        .parse()
+        .map_err(|_| format!("选择器：无法解析编号「{}」（请用 --session <id>）", line.trim()))?;
+    if idx == 0 || idx > n {
+        return Err(format!("选择器：编号越界（1–{n}）"));
+    }
+    Ok(list[idx - 1].id.clone())
+}
+
 fn cmd_run_print(
     goal: &str,
     policy: soxbot_runtime::ApprovalPolicy,
@@ -241,6 +336,7 @@ fn cmd_run_print(
     mcp: soxbot_cli::McpFlags,
     mode: soxbot_cli::RunMode,
     models: soxbot_cli::args::ModelFlags,
+    session: soxbot_cli::args::SessionFlags,
 ) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
@@ -278,8 +374,42 @@ fn cmd_run_print(
     if let Some(t) = &target.thinking {
         config.default_thinking_level = t.clone();
     }
+    // ── #124 CLI-4：会话面旗消费 ────────────────────────────────────────────
+    // 冲突/值形已在解析期校验（`parse_args` 内已跑 `session.plan()`）；此处只做消费。
+    let plan = match session.plan() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
+    };
+    // 目录优先级：`--session <dir>/<id>.jsonl` 自带 > `--session-dir` > 缺省。
+    let sessions_dir = session_ref_dir(&plan.choice)
+        .or_else(|| plan.dir.clone().map(std::path::PathBuf::from))
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    // 本次要跑的**既有**会话（`None` = 新建 / `--no-session` 不落盘）。
+    let resume_id = match resolve_session_target(&plan, &sessions_dir) {
+        Ok(v) => v,
+        Err(e) => {
+            // S7-F3：rpc 面 stdout=帧流契约——前置失败走 Error 帧（契约行仅供人读面）。
+            if mode == soxbot_cli::RunMode::Rpc {
+                use std::io::Write as _;
+                let bytes = soxbot_runtime::run::RpcProjector::new().error(&e);
+                let mut stdout = std::io::stdout();
+                let _ = stdout.write_all(&bytes);
+                let _ = stdout.flush();
+            } else {
+                let out = soxbot_runtime::run::failure_contract(&e);
+                println!("{}", out.contract);
+            }
+            std::process::exit(1);
+        }
+    };
     let overrides = soxbot_runtime::run::RunOverrides {
         api_key: models.api_key.clone(),
+        sessions_dir: Some(sessions_dir),
+        no_session: matches!(plan.choice, soxbot_cli::args::SessionChoice::NoSession),
+        session_title: plan.name.clone(),
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
@@ -342,21 +472,40 @@ fn cmd_run_print(
         },
         None => None,
     };
-    match soxbot_runtime::run::run_once(
-        &config,
-        &paths,
-        &workspace,
-        goal,
-        policy,
-        &cancel,
-        &mut on_event,
-        None,
-        role_prompt.as_deref(),
-        role_policy.as_ref(),
-        &skill_roots,
-        mcp_pool.as_ref(),
-        &overrides,
-    ) {
+    let run_result = match &resume_id {
+        Some(id) => soxbot_runtime::run::run_once_in_session(
+            &config,
+            &paths,
+            &workspace,
+            goal,
+            policy,
+            &cancel,
+            id,
+            &mut on_event,
+            None,
+            role_prompt.as_deref(),
+            role_policy.as_ref(),
+            &skill_roots,
+            mcp_pool.as_ref(),
+            &overrides,
+        ),
+        None => soxbot_runtime::run::run_once(
+            &config,
+            &paths,
+            &workspace,
+            goal,
+            policy,
+            &cancel,
+            &mut on_event,
+            None,
+            role_prompt.as_deref(),
+            role_policy.as_ref(),
+            &skill_roots,
+            mcp_pool.as_ref(),
+            &overrides,
+        ),
+    };
+    match run_result {
         Ok(outcome) => {
             // S7-F2：终态唯一源=事件流 Finished 帧（含 Failed detail）——不再补空 detail 双帧。
             if !rpc {
@@ -605,6 +754,17 @@ fn cmd_runtime(sub: RuntimeSub) {
 
 /// TUI 单轮运行体（#112-P4e 从 runner 闭包抽出：便于在出口统一兜底 Finished 帧）。
 #[allow(clippy::too_many_arguments)]
+/// #124 CLI-4：TUI 面的会话面覆盖（随 runner 闭包入，**每轮重放**）。
+#[derive(Debug, Clone, Default)]
+struct TuiSessionArgs {
+    /// 会话目录（`--session-dir` / 会话引用自带 / 缺省）。
+    sessions_dir: Option<std::path::PathBuf>,
+    /// `--no-session`：不落盘。
+    no_session: bool,
+    /// `-n/--name`：新建会话标题。
+    session_title: Option<String>,
+}
+
 fn run_tui_round(
     goal: &str,
     policy: soxbot_runtime::ApprovalPolicy,
@@ -618,6 +778,7 @@ fn run_tui_round(
     skill_roots_r: &soxbot_core::prompt::SkillRoots,
     mcp_pool_r: Option<&std::sync::Arc<soxbot_core::mcp::McpPool>>,
     models: &soxbot_cli::args::ModelFlags,
+    session_args: &TuiSessionArgs,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
@@ -638,9 +799,12 @@ fn run_tui_round(
         loaded.default_thinking_level = t.clone();
     }
     let config_r = std::sync::Arc::new(loaded);
-    // #124 CLI-3：`--api-key` 覆盖随每轮下达（含续跑面）。
+    // #124 CLI-3：`--api-key` 覆盖随每轮下达（含续跑面）；#124 CLI-4：会话面同源。
     let overrides = soxbot_runtime::run::RunOverrides {
         api_key: models.api_key.clone(),
+        sessions_dir: session_args.sessions_dir.clone(),
+        no_session: session_args.no_session,
+        session_title: session_args.session_title.clone(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -698,6 +862,7 @@ fn cmd_tui(
     skills: soxbot_cli::SkillFlags,
     mcp: soxbot_cli::McpFlags,
     models: soxbot_cli::args::ModelFlags,
+    session: soxbot_cli::args::SessionFlags,
 ) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
@@ -780,6 +945,43 @@ fn cmd_tui(
     if let Some(t) = &target.thinking {
         config.default_thinking_level = t.clone();
     }
+    // ── #124 CLI-4：会话面旗消费（TUI 面）──────────────────────────────────
+    // 冲突/值形解析期已校验；此处只做消费。
+    let plan = match session.plan() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
+    };
+    // 目录优先级：自带 > `--session-dir` > 缺省（与 `-p` 面同口径）。
+    let sessions_dir = session_ref_dir(&plan.choice)
+        .or_else(|| plan.dir.clone().map(std::path::PathBuf::from))
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    // 裸 `-r`（Picker）：TUI 面弹终端选择器；其余走同一解析函数。
+    let seeded: Option<String> =
+        if matches!(plan.choice, soxbot_cli::args::SessionChoice::Picker) {
+            match pick_session_interactive(&sessions_dir) {
+                Ok(id) => Some(id),
+                Err(e) => {
+                    eprintln!("soxbot: {e}");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            match resolve_session_target(&plan, &sessions_dir) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("soxbot: {e}");
+                    std::process::exit(1);
+                }
+            }
+        };
+    let session_args = TuiSessionArgs {
+        sessions_dir: Some(sessions_dir.clone()),
+        no_session: matches!(plan.choice, soxbot_cli::args::SessionChoice::NoSession),
+        session_title: plan.name.clone(),
+    };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let (config, paths, workspace) = (
         std::sync::Arc::new(config),
@@ -819,8 +1021,9 @@ fn cmd_tui(
         std::sync::Arc::clone(&workspace),
     );
     // #106-T2：会话 cell——首轮 fresh（T0 建会话），后续轮在既会话续（连续性）。
+    // #124 CLI-4：CLI 旗可**预置**首轮会话（`-c`/`-r`/`--session`/`--fork`）。
     let session_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
-        std::sync::Arc::new(std::sync::Mutex::new(None));
+        std::sync::Arc::new(std::sync::Mutex::new(seeded));
     let cell_r = std::sync::Arc::clone(&session_cell);
     let role_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(role));
@@ -832,8 +1035,9 @@ fn cmd_tui(
         std::process::exit(1);
     });
     let mcp_pool_r = mcp_pool.clone();
-    // #124 CLI-3：模型面旗随 runner 闭包入（每轮重放）。
+    // #124 CLI-3：模型面旗随 runner 闭包入（每轮重放）；#124 CLI-4：会话面同样。
     let models_r = models.clone();
+    let session_args_r = session_args.clone();
     // #112-P4e（业主实测回流）：前置失败兜底——run_once 的 Err 路径（模型选择失败/
     // models.json 加载失败等）从不发 Finished ⇒ TUI 状态机永远停在 Thinking（存量
     // 挂死缺陷）。统一兜底：runner 出口保证**恰一次** Finished（fail-loud：失败原因
@@ -864,6 +1068,7 @@ fn cmd_tui(
                             &skill_roots_r,
                             mcp_pool_r.as_ref(),
                             &models_r,
+                            &session_args_r,
                         )
                     },
                     on_event_raw,
@@ -935,6 +1140,7 @@ fn cmd_tui(
         &ans_tx,
         mcp_pool.as_ref(),
         skill_roots,
+        Some(&sessions_dir),
     );
     if let soxbot_cli::tui_session::TuiExit::Error(e) = exit {
         eprintln!("soxbot: {e}");

@@ -206,6 +206,13 @@ pub struct RunOverrides {
     /// `--api-key <key>`：覆盖 provider `apiKey` 的 `$ENV_VAR` 解析结果
     /// （**仅内存**；禁落盘/日志——同 `SelectedModel.api_key` 纪律）。
     pub api_key: Option<String>,
+    /// 会话目录覆盖（#124 CLI-4 `--session-dir`；`None` = `<SOXBOT_HOME>/sessions`）。
+    pub sessions_dir: Option<std::path::PathBuf>,
+    /// **不落盘**（#124 CLI-4 `--no-session`）：不建会话、不挂 journal sink；
+    /// `RunOnceOutcome.session_id` 返回**空串**（调用方据此不再续跑）。
+    pub no_session: bool,
+    /// 新建会话标题（#124 CLI-4 `-n/--name`；`None` = 由 goal 首行派生）。
+    pub session_title: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -263,18 +270,43 @@ pub fn run_once(
     // fail-loud：索引/journal 打不开 ⇒ 前置失败（项目纪律：不静默降级）。
     // 事件映射边界：TextDelta/ReasoningDelta/Usage 不落盘（流式体量；批 C 流式
     // usage 面再议）；事件级写失败计数并以 stderr 告警（不污染 stdout 契约）。
-    let sessions_dir = paths.root().join("sessions");
+    // #124 CLI-4：会话目录可由 `--session-dir` 覆盖（缺省 `<SOXBOT_HOME>/sessions`）。
+    let sessions_dir = overrides
+        .sessions_dir
+        .clone()
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    // #124 CLI-4 `--no-session`：**不落盘**——不建会话、不挂 journal sink。
+    // `session_id` 返空串（调用方据此判定「无会话可续」）；其余语义与普通一次跑一致。
+    if overrides.no_session {
+        let outcome = run_once_with_selected(
+            config,
+            workspace,
+            goal,
+            policy,
+            cancel,
+            &sel,
+            transport.as_ref(),
+            &[], // 无会话：无续跑历史
+            on_event,
+            on_ask,
+            role_prompt,
+            role_policy,
+            skills,
+            mcp,
+            paths.root(),
+        );
+        return Ok(RunOnceOutcome {
+            session_id: String::new(),
+            ..outcome
+        });
+    }
     let store = match soxbot_core::session::SessionStore::open(&sessions_dir, None) {
         Ok(s) => s,
         Err(e) => return Ok(failure_contract(&format!("会话索引打开失败：{e}"))),
     };
-    let title: String = goal
-        .lines()
-        .next()
-        .unwrap_or(goal)
-        .chars()
-        .take(40)
-        .collect();
+    let title: String = overrides.session_title.clone().unwrap_or_else(|| {
+        goal.lines().next().unwrap_or(goal).chars().take(40).collect()
+    });
     let meta = match store.create_session(&title) {
         Ok(m) => m,
         Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
@@ -375,7 +407,14 @@ pub fn run_once_in_session(
         soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
     };
-    let sessions_dir = paths.root().join("sessions");
+    let sessions_dir = overrides
+        .sessions_dir
+        .clone()
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    // `--no-session` 与「续跑既有会话」语义互斥（解析期已拒；此处防御性 fail-loud）。
+    if overrides.no_session {
+        return Err("--no-session 与既有会话续跑互斥".to_string());
+    }
     let store = std::sync::Arc::new(
         soxbot_core::session::SessionStore::open(&sessions_dir, None)
             .map_err(|e| format!("会话索引打开失败：{e}"))?,

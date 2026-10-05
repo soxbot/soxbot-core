@@ -486,6 +486,9 @@ pub fn run_tui(
     mcp: Option<&std::sync::Arc<soxbot_core::mcp::McpPool>>,
     // 技能根（#107-T5：旗治理构造；discover 与 /reload 同源）。
     skill_roots: soxbot_core::prompt::SkillRoots,
+    // #124 CLI-4：会话目录（`--session-dir` / 会话引用自带 / 缺省）——与 runner 同源，
+    // 否则斜杠会话族（/resume /tree /name …）会指向另一个目录（静默不一致）。
+    sessions_dir: Option<&std::path::Path>,
 ) -> TuiExit {
     let mut m = StateMachine::new();
     let mut sb = StreamBuffer::new();
@@ -502,8 +505,11 @@ pub fn run_tui(
     let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
     // #106-T2：会话库句柄（斜杠会话族）——打不开不阻塞聊天（诚实回显，op 级 fail-closed）。
+    let sessions_dir = sessions_dir
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| paths.root().join("sessions"));
     let store: Option<soxbot_core::session::SessionStore> =
-        match soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None) {
+        match soxbot_core::session::SessionStore::open(&sessions_dir, None) {
             Ok(s) => Some(s),
             Err(e) => {
                 sb.push(&format!("⚠ 会话库不可用（会话族斜杠停用）：{e}\n"));
@@ -1800,6 +1806,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
@@ -1854,6 +1861,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         // Esc 级联的帧断言受时序影响——确定性面：runner 收到 cancel（内部 assert）+ 正常退出。
@@ -1906,6 +1914,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -1955,6 +1964,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -2024,6 +2034,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("技能：共"), "/skills 台账");
@@ -2083,6 +2094,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("已导出"), "首导成功");
@@ -2133,6 +2145,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         // #111-D1：/new 已接线——真建会话（store 落盘 + 回显新 id）。
@@ -2201,6 +2214,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -2271,6 +2285,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -2336,6 +2351,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("Run 已取消"), "取消契约应入流");
@@ -2421,6 +2437,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -2514,6 +2531,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -2572,6 +2590,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -2677,6 +2696,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         // 查看：当前主题名（init 未跑 ⇒ 全局默认 dark）。
@@ -2805,6 +2825,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -2862,6 +2883,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -2948,6 +2970,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -3020,6 +3043,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         // approval 态的帧断言受时序影响——answer 断言在 runner 内。
@@ -3081,6 +3105,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         // /name 持久化。
@@ -3157,6 +3182,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("可用：architect"), "空态列清单");
@@ -3247,6 +3273,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("快捷键：Enter 发送"), "hotkeys");
@@ -3331,6 +3358,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         for probe in [
@@ -3408,6 +3436,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -3491,6 +3520,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -3539,6 +3569,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("运行中 0 · 排队 0"), "队列可见性");
@@ -3596,6 +3627,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         // 导出文件存在且含源内容。
@@ -3653,6 +3685,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -3767,6 +3800,7 @@ mod tests {
             &ans_tx,
             None,
             roots,
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         let text_has_err = backend.frames_contain("错误 1 项")
@@ -3846,6 +3880,7 @@ mod tests {
             &ans_tx,
             None,
             soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("会话库不可用"), "store 失败提示应在");

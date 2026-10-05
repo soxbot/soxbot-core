@@ -189,6 +189,51 @@ pub const GROUPS: &[HelpGroup] = &[
         ],
     },
     HelpGroup {
+        title: "会话（#124 CLI-4）",
+        flags: &[
+            FlagHelp {
+                forms: &["-c", "--continue"],
+                value: "",
+                desc: "恢复最近的活跃会话（**无活跃会话 ⇒ fail-loud**，不静默新建）",
+            },
+            FlagHelp {
+                forms: &["-r", "--resume"],
+                value: "[<id>]",
+                desc: "恢复会话；省略 ID ⇒ TUI 弹选择器（`-p` 面无交互 ⇒ 必须给 ID）",
+            },
+            FlagHelp {
+                forms: &["--session"],
+                value: "<id|path>",
+                desc: "显式指定会话（id 或 `<dir>/<id>.jsonl` 路径）",
+            },
+            FlagHelp {
+                forms: &["--fork"],
+                value: "<id|path>",
+                desc: "从指定会话**全量**分叉出新会话（= TUI `/clone` 语义）",
+            },
+            FlagHelp {
+                forms: &["--new"],
+                value: "",
+                desc: "强制新建会话",
+            },
+            FlagHelp {
+                forms: &["-n", "--name"],
+                value: "<title>",
+                desc: "新建会话的标题（既有会话改名用 TUI `/name`）",
+            },
+            FlagHelp {
+                forms: &["--session-dir"],
+                value: "<dir>",
+                desc: "会话目录覆盖（缺省 `<SOXBOT_HOME>/sessions`）；路径形引用自带目录**优先**",
+            },
+            FlagHelp {
+                forms: &["--no-session"],
+                value: "",
+                desc: "**不落盘**（不建 journal、不写索引）；与其它会话选择旗互斥",
+            },
+        ],
+    },
+    HelpGroup {
         title: "子命令选项",
         flags: &[
             FlagHelp {
