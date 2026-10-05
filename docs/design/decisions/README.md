@@ -34,10 +34,12 @@
 | [adr-017](adr-017-external-deps-and-search-provider.md) | **外部依赖引入与检索 provider 抽象**（`regex` / `toml` / 未引 HTML 库 / provider trait） | accepted |
 | [adr-018](adr-018-net-tool-default-and-fail-loud.md) | **能力开关的缺省值与 fail-loud 可感知性**（net 缺省启用 / 托管强制关 / 能力段注记 + `/status` 行） | accepted（决策 1–5；「外发防线」部分由 [adr-019](adr-019-net-outbound-no-approval.md) 修订） |
 | [adr-019](adr-019-net-outbound-no-approval.md) | **net 外发免审批**（只读外发不设闸门；`denyDomains` 是唯一防线；`requireApproval` 可选恢复 C-2） | accepted |
+| [adr-020](adr-020-capability-forms.md) | **能力扩展方向：声明式 + 既有原子操作**（补齐形态，不引内嵌脚本引擎；权限 = 声明 + 前置围栏；F-1～F-7 分档） | **proposed**（待业主批准，[#123](https://github.com/soxbot/soxbot-core/issues/123) T7） |
 
 ## 待决事项
 
 - **ADR-006 的 L2（预览渲染路径）**：由 [Issue #2](https://github.com/soxbot/soxbot-core/issues/2) 的 spike 定案（平台原生媒体栈 vs Rust+wgpu 合成）。
+- **ADR-020 的能力补齐优先级**：甲/乙/丙 三档已出（`spikes/capability-forms/evidence/matrix.md` §3），但**先做哪个须业主排序**；F-6（a2a）仍在丙档待裁。
 
 ## 关联文档
 
