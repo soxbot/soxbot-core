@@ -760,4 +760,49 @@ mod tests {
         assert_eq!(r.image.mime, "image/png");
         assert_eq!(r.image.path.as_deref(), Some("/etc/../outside.png"));
     }
+
+    /// AC-8：**已知但不受支持**的图像魔数必须被识别——
+    /// 否则一张 BMP 若恰好是合法 UTF-8 就会被 `read` 当文本悄悄读出来。
+    #[test]
+    fn t131_sniff_unsupported_image_kinds() {
+        assert_eq!(sniff_unsupported_image(b"BM\0\0"), Some("image/bmp"));
+        assert_eq!(
+            sniff_unsupported_image(&[0x49, 0x49, 0x2A, 0x00]),
+            Some("image/tiff")
+        );
+        assert_eq!(
+            sniff_unsupported_image(&[0x4D, 0x4D, 0x00, 0x2A]),
+            Some("image/tiff")
+        );
+        assert_eq!(
+            sniff_unsupported_image(&[0x00, 0x00, 0x01, 0x00]),
+            Some("image/x-icon")
+        );
+        let mut heic = vec![0u8; 4];
+        heic.extend_from_slice(b"ftypheic");
+        heic.extend_from_slice(b"\0\0\0\0");
+        assert_eq!(sniff_unsupported_image(&heic), Some("image/heic"));
+        let mut avif = vec![0u8; 4];
+        avif.extend_from_slice(b"ftypavif");
+        avif.extend_from_slice(b"\0\0\0\0");
+        assert_eq!(sniff_unsupported_image(&avif), Some("image/avif"));
+        // 非图像 brand（mp4）不得误判为图片。
+        let mut mp4 = vec![0u8; 4];
+        mp4.extend_from_slice(b"ftypmp42");
+        mp4.extend_from_slice(b"\0\0\0\0");
+        assert_eq!(sniff_unsupported_image(&mp4), None, "非图像 brand 不得误判");
+        assert_eq!(sniff_unsupported_image(&png(1, 1)), None, "受支持格式不算不支持");
+        assert_eq!(sniff_unsupported_image(b"hello"), None);
+
+        // DEC 侧文案须点明嗅到的类型（`read` 侧复用同一构造器 ⇒ 防文案漂移）。
+        let e = decode_input(b"BM\0\0\0\0", None, true).expect_err("必须拒");
+        assert_eq!(e.code(), "image_unsupported");
+        assert!(e.to_string().contains("image/bmp"), "{e}");
+        let e2 = DecodeError::unsupported(Some("image/bmp".into()), Some("x.bmp".into()));
+        let s2 = e2.to_string();
+        assert!(s2.contains("x.bmp") && s2.contains("image/bmp"), "{s2}");
+        // `sniffed = None` ⇒ 文案不得谎称是图像类型。
+        let e3 = DecodeError::unsupported(None, None);
+        assert!(e3.to_string().contains("不是受支持的图像"), "{e3}");
+    }
 }

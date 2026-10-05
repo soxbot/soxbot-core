@@ -1050,4 +1050,36 @@ mod tests {
         let c0 = ctx(&s, &gate, &cfg);
         assert!(execute("bash", &serde_json::json!({"command": "true"}), &c0).is_ok());
     }
+
+    /// #131 AC-1：**经表分发**的 `fs_read` 读图 ⇒ 富结果（覆盖 `exec_rich` 分流臂）；
+    /// 纯文本仍走 `exec_rich: None` 臂且**逐字节不变**。
+    #[test]
+    fn t131_registry_fs_read_rich_dispatch() {
+        let (d, sb) = fixture();
+        let gate = AllowAllGate;
+        let cfg = BashConfig::default();
+        let ctx = ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF);
+
+        let img = image::RgbImage::from_fn(3, 2, |x, y| {
+            image::Rgb([(x * 50) as u8, (y * 80) as u8, 7])
+        });
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .expect("编码测试图");
+        std::fs::write(d.path().join("s.png"), buf.into_inner()).expect("写图");
+
+        let out = execute("fs_read", &serde_json::json!({"path": "s.png"}), &ctx).expect("读图");
+        assert!(out.has_blocks(), "经表分发也须出块：{out:?}");
+        assert!(
+            out.text.contains("图像 image/png 3×2"),
+            "文本投影须可读：{}",
+            out.text
+        );
+
+        std::fs::write(d.path().join("m.txt"), "abc").expect("写文本");
+        let t = execute("fs_read", &serde_json::json!({"path": "m.txt"}), &ctx).expect("读文本");
+        assert!(!t.has_blocks(), "文本不得带块");
+        assert_eq!(t.text, "abc");
+    }
 }

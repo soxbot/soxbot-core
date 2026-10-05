@@ -122,4 +122,18 @@ mod tests {
             "§4.6 声明缺失：M1b 边界"
         );
     }
+
+    /// #131：`ToolOutput` 的构造 / 转换 / 展示——纯文本工具**零行为变化**的基础。
+    #[test]
+    fn t131_tool_output_text_and_conversions() {
+        let a = ToolOutput::text("hello");
+        assert_eq!(a.text, "hello");
+        assert!(!a.has_blocks());
+        assert_eq!(ToolOutput::from("hi".to_string()).text, "hi");
+        assert_eq!(ToolOutput::from("hi").text, "hi");
+        assert_eq!(format!("{a}"), "hello", "Display = 文本投影");
+        let b = ToolOutput::with_blocks("看图", Vec::new());
+        assert!(!b.has_blocks());
+        assert_eq!(b.text, "看图");
+    }
 }
