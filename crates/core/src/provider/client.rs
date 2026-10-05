@@ -178,8 +178,6 @@ impl ChatMessage {
         self
     }
 
-    /// 是否含图像块（编码层据此选 wire 形态）。
-    #[must_use]
     /// 本消息的图像块数量（#131 T3.5；`total_images` 委托它 ⇒ 口径单一）。
     #[must_use]
     pub fn image_count(&self) -> usize {
@@ -189,6 +187,8 @@ impl ChatMessage {
             .count()
     }
 
+    /// 是否含图像块（编码层据此选 wire 形态）。
+    #[must_use]
     pub fn has_images(&self) -> bool {
         self.blocks
             .iter()

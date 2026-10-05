@@ -98,6 +98,8 @@ impl<'a> AgentLoop<'a> {
         messages.extend(history.iter().cloned());
         messages.push(ChatMessage::new(Role::User, goal));
         let mut final_text = String::new();
+        // #134：① 结论的原料 = **最后一段非空轮次**的文本（≠ 跨轮累加的 final_text）。
+        let mut final_answer = String::new();
         // #108-T5：跨轮真实用量累计（provider 真值优先；无 ⇒ 估算诚实回落）。
         let mut cumulative_real: u64 = 0;
         let mut rounds = 0usize;
@@ -123,6 +125,7 @@ impl<'a> AgentLoop<'a> {
                 return self.finish(
                     RunOutcome::Failed(e.to_string()),
                     &mut final_text,
+                    String::new(),
                     rounds,
                     artifacts,
                     executed,
@@ -232,6 +235,12 @@ impl<'a> AgentLoop<'a> {
                     }
                 }
             }
+            // #134：记录**最后一段非空轮次**文本（① 结论的原料）。
+            // ★ 不得改用 final_text：那是跨轮累加的正文，含工具轮前的前言 ⇒
+            //   有工具轮时 ① 会把模型开场白当结论，真实结论反而读不到。
+            if !round_text.is_empty() {
+                final_answer.clone_from(&round_text);
+            }
             // #108-T5：本轮流式用量结转累计（错误路径亦结转已收部分——诚实）。
             cumulative_real += stream_usage.take().map(|u| u.total()).unwrap_or(0);
             if let Some(e) = stream_error {
@@ -315,6 +324,7 @@ impl<'a> AgentLoop<'a> {
         self.finish(
             outcome,
             &mut final_text,
+            final_answer,
             rounds,
             artifacts,
             executed,
@@ -347,6 +357,7 @@ impl<'a> AgentLoop<'a> {
         &self,
         outcome: RunOutcome,
         final_text: &mut String,
+        final_answer: String,
         rounds: usize,
         artifacts: Vec<PathBuf>,
         executed: usize,
@@ -376,6 +387,7 @@ impl<'a> AgentLoop<'a> {
                 .collect(),
             outcome,
             final_text: std::mem::take(final_text),
+            final_answer,
             rounds,
             artifacts,
             tool_calls_executed: executed,
@@ -550,6 +562,57 @@ mod tests {
 
     /// 单工具轮：聚合→执行→结果入史→次轮 stop（TC 主路径）。
     /// #108-T5 TC-D3-7（agent 面）：流式真实 usage ⇒ RunEvent::Usage 真值（150）非估算。
+    /// **#134 回归（端到端）**：带工具轮时，① 结论必须是**最终答复**，不得是工具轮前的前言。
+    ///
+    /// 只测 `contract.rs` 不够 —— 缺陷根因在 `run.rs` 把**跨轮累加**的 `final_text` 交给 ①。
+    /// 本测试走真实解析路径（ScriptedTransport → SSE）跑满两轮。
+    #[test]
+    fn t134_conclusion_is_final_answer_after_tool_round() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "产物"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}{}",
+                sse_content("我先写个文件。"),
+                sse_tool_call(0, Some("call-1"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("写好了。\n更多细节"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("写文件", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.rounds, 2);
+        assert_eq!(
+            report.final_answer, "写好了。\n更多细节",
+            "① 原料 = 最后一段非空轮次"
+        );
+        assert!(
+            report.final_text.contains("我先写个文件。"),
+            "final_text 仍是跨轮累计（供用量估算）"
+        );
+        assert_eq!(
+            crate::agent::contract::build_contract(&report)[0],
+            "① 结论：写好了。",
+            "有工具轮时 ① 不得取前言"
+        );
+    }
+
     #[test]
     fn t5_real_usage_feeds_accounting() {
         let (_d, sandbox) = fixture();

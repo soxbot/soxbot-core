@@ -21,10 +21,13 @@ pub const MARKERS: [&str; 3] = ["① 结论：", "② 产物：", "③ 未完成
 /// 从 RunReport 构建契约行（每行一条；②③ 可多行，空 ⇒ 占位符）。
 #[must_use]
 pub fn build_contract(report: &RunReport) -> Vec<String> {
-    // ① 一句话结论：成功=final_text 首行；失败=失败原因；取消=已取消说明。
+    // ① 一句话结论：成功=**最终答复**（final_answer）首行；失败=失败原因；取消=已取消说明。
     let conclusion = match &report.outcome {
         RunOutcome::Succeeded => {
-            let first = report.final_text.lines().next().unwrap_or("").trim();
+            // #134：① 取 **final_answer**（最后一段非空轮次），**不得**改用 final_text ——
+            // 后者是跨轮累加的正文（含工具轮前的前言），有工具轮时 ① 会取到模型开场白，
+            // 真实结论反而读不到。
+            let first = report.final_answer.lines().next().unwrap_or("").trim();
             if first.is_empty() {
                 "（无文本输出）".to_string()
             } else {
@@ -326,6 +329,7 @@ mod tests {
         RunReport {
             outcome,
             final_text: final_text.to_string(),
+            final_answer: final_text.to_string(),
             rounds: 1,
             artifacts: artifacts.into_iter().map(PathBuf::from).collect(),
             tool_calls_executed: 0,
@@ -392,6 +396,28 @@ mod tests {
         assert_eq!(lines[0], "① 结论：（无文本输出）");
         assert_eq!(lines[1], "② 产物：（无产物）");
         assert_eq!(lines[2], "③ 未完成/风险：（无）");
+    }
+
+    /// **#134 回归**：① 必须取**最终答复**（`final_answer`），不得取跨轮累加的 `final_text`。
+    ///
+    /// 构造真实 Run 的形状：`final_text` = 工具轮前言 + 最终答复（**无分隔符粘连**），
+    /// `final_answer` = 仅最终答复 ⇒ ① 必须是后者。**若回归到用 `final_text`，本测试即红。**
+    #[test]
+    fn t134_conclusion_uses_final_answer_not_preamble() {
+        let mut r = report(
+            RunOutcome::Succeeded,
+            "我先读取文件。读取成功。\n文件内容：（原样）",
+            vec![],
+            vec![],
+            None,
+        );
+        r.final_text = "我先读取文件。读取成功。\n文件内容：（原样）".into();
+        r.final_answer = "读取成功。\n文件内容：（原样）".into();
+        assert_eq!(build_contract(&r)[0], "① 结论：读取成功。");
+        assert!(
+            !build_contract(&r)[0].contains("我先读取文件"),
+            "① 不得含工具轮前言"
+        );
     }
 
     /// 多行 final_text 只取首行（"一句话"纪律）。

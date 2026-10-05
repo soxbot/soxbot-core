@@ -1001,6 +1001,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
     let report = soxbot_core::agent::RunReport {
         outcome: RunOutcome::Failed(reason.to_string()),
         final_text: String::new(),
+        final_answer: String::new(),
         rounds: 0,
         artifacts: Vec::new(),
         tool_calls_executed: 0,
