@@ -125,11 +125,18 @@
 | **权限与审批** | `-a, --approve` | M1a |
 | **权限与审批** | `--no-approve` | M1a |
 | **运行时** | `--runtime <auto\|spawn\|attach>`（★新增）、`--runtime-url <path\|host:port>`（★新增） | M1a |
+| **输入（多模态）** | `@path`（裸位置参数：文本/图片附件）、管道 stdin（**非 TTY** 时自动读取并前置） | M1a（**✅ [#132](https://github.com/soxbot/soxbot-core/issues/132) 已入库**） |
 | **输出与集成** | `-p, --print` | M1a |
 | **输出与集成** | `--mode <json\|rpc>` | M1c |
 | **输出与集成** | `--export <in> [out]` | M1a |
 | **TUI** | `--tui-mode <regular\|fullscreen>`、`--theme <name>`、`--verbose` | M1a |
 | **元信息** | `--`、`-h, --help`、`-v, --version` | M1a |
+
+> **`@path` 与 stdin 的语义（[#132](https://github.com/soxbot/soxbot-core/issues/132)；业主 2026-10-05 裁定 **(b)**）**：
+> `@path` **只**从**裸位置参数**识别；**`-p <goal>` 的值永远是字面文本**（`-p "@a.md 总结"` 不会被切成附件——
+> 否则 "a.md 总结" 整串会被当成路径吞掉）。首轮消息顺序 = **`stdin` → `@file`（出现序）→ `-p` 文本**；
+> 路径按**工作目录**解析、**沙箱与 `read` 一致**（越界/缺失/不支持类型一律 fail-loud，不静默忽略附件）；
+> stdin 仅**非 TTY** 时读取（交互终端绝不阻塞），上限 1 MiB（超出 fail-loud，不静默截断）。
 
 > 优先级：**CLI > 项目 `.soxbot/` > 用户 `~/.soxbot/` > 内置默认**。
 > **无 `--orchestration`**：编排配置归 GUI（见 [multi-agent.md](multi-agent.md) §5）。

@@ -41,7 +41,8 @@ fn main() {
             mode,
             models,
             session,
-        } => cmd_run_print(&goal, policy, role, skills, mcp, mode, models, session),
+            first,
+        } => cmd_run_print(&goal, policy, role, skills, mcp, mode, models, session, first),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
@@ -54,6 +55,26 @@ fn main() {
             session,
         } => cmd_tui(role, skills, mcp, models, session),
         Command::ListModels { search } => cmd_list_models(search),
+    }
+}
+
+/// 读首轮 stdin（#132 T4.3）：**非 TTY**时才读；TTY ⇒ `None`（不阻塞交互，AC-8）。
+///
+/// 上限 [`soxbot_runtime::run::STDIN_LIMIT_BYTES`]；超限或非 UTF-8 ⇒ fail-loud（exit 2）。
+/// 判定与限流逻辑在 runtime（可测、计入覆盖率）；此处只做「取流 + 报错退出」。
+fn read_stdin_or_exit() -> Option<String> {
+    let mut h = std::io::stdin();
+    let is_tty = std::io::IsTerminal::is_terminal(&h);
+    match soxbot_runtime::run::read_stdin_capped(
+        &mut h,
+        is_tty,
+        soxbot_runtime::run::STDIN_LIMIT_BYTES,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -247,7 +268,11 @@ fn cmd_run_print(
     mode: soxbot_cli::RunMode,
     models: soxbot_cli::args::ModelFlags,
     session: soxbot_cli::args::SessionFlags,
+    first: soxbot_cli::args::FirstArgs,
 ) {
+    // #132 T4.3：stdin 只在**非 TTY**时读（TTY ⇒ 不读，绝不阻塞交互——AC-8）。
+    // 超限/非 UTF-8 ⇒ fail-loud（不静默截断）。
+    let stdin_text = read_stdin_or_exit();
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -320,6 +345,13 @@ fn cmd_run_print(
         sessions_dir: Some(sessions_dir),
         no_session: matches!(plan.choice, soxbot_cli::args::SessionChoice::NoSession),
         session_title: plan.name.clone(),
+        // #132 T4.2：首轮消息的非 `-p` 输入。**裁定 (b)** ⇒ 附件只来自裸位置参数；
+        // `-p` 的值始终是字面文本，此处**不**对它做任何识别。
+        first: soxbot_runtime::run::FirstInputs {
+            stdin_text,
+            attachments: first.attachments.iter().map(|a| a.path.clone()).collect(),
+            literals: first.literals.clone(),
+        },
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
@@ -704,6 +736,8 @@ fn run_tui_round(
         sessions_dir: session_args.sessions_dir.clone(),
         no_session: session_args.no_session,
         session_title: session_args.session_title.clone(),
+        // #132：TUI 面附件属 MM-5（本 Issue 不支持）；stdin 也不读（交互终端）。
+        first: soxbot_runtime::run::FirstInputs::default(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。

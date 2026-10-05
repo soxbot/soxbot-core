@@ -14,6 +14,63 @@ pub enum RuntimeSub {
     Logs,
 }
 
+/// `@path` 附件（#132 T4.1）。
+///
+/// ★ **业主裁定 (b)**：附件只从**裸位置参数**识别；`-p <goal>` 的值**永远**是字面文本。
+/// 故 `soxbot -p "@a.md 总结"` **不会**被切成附件（否则 "a.md 总结" 整串会被当成路径吞掉）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// 原样路径（未解析/未校验——沙箱与读取属组装侧，避免两处判定漂移）。
+    pub path: String,
+}
+
+/// 一个**位置参数**的分类（#132 T4.1）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Positional {
+    /// `@path` ⇒ 附件。
+    Attachment(Attachment),
+    /// `@@x` ⇒ 字面量 `@x`（转义）；进**文本段**。
+    Literal(String),
+}
+
+/// 把一个位置 token 折进 [`FirstArgs`]（非位置 token 静默忽略——调用方已判过）。
+fn fold_positional(into: &mut FirstArgs, token: &str) {
+    match classify_positional(token) {
+        Some(Positional::Attachment(a)) => into.attachments.push(a),
+        Some(Positional::Literal(s)) => into.literals.push(s),
+        None => {}
+    }
+}
+
+/// 分类一个**位置** token（#132 T4.1）。
+///
+/// `None` ⇒ 既不是附件也不是转义文本（调用方按既有「未知参数」处理，行为不变）。
+/// 孤立 `@` 也归 `None`（**不猜**路径）。
+#[must_use]
+pub fn classify_positional(token: &str) -> Option<Positional> {
+    if let Some(rest) = token.strip_prefix("@@") {
+        return Some(Positional::Literal(format!("@{rest}")));
+    }
+    match token.strip_prefix('@') {
+        Some(p) if !p.is_empty() => Some(Positional::Attachment(Attachment {
+            path: p.to_string(),
+        })),
+        _ => None,
+    }
+}
+
+/// 首轮消息的附件与转义文本（#132 T4.1）。
+///
+/// **顺序语义的真源**：`attachments` 与 `literals` 都按**出现序**保存
+/// （组装侧据此拼首轮消息，见 `soxbot_runtime::run::assemble_first_message`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirstArgs {
+    /// `@path` 附件（出现序）。
+    pub attachments: Vec<Attachment>,
+    /// `@@x` 还原后的位置文本（出现序）。
+    pub literals: Vec<String>,
+}
+
 /// 解析结果（T9 面；执行循环属 T12/T10）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -38,6 +95,8 @@ pub enum Command {
         models: ModelFlags,
         /// 会话面旗（#124 CLI-4）。
         session: SessionFlags,
+        /// 首轮消息附件与转义文本（#132 T4.1）。
+        first: FirstArgs,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
@@ -783,8 +842,24 @@ where
             topic: topic.map(str::to_string),
         });
     }
+    // #132 T4.1：先摘掉**前导位置参数**（`@path` / `@@literal`），再按第一个非位置 token 分派。
+    // ★ 仅当后面跟 `-p`/`--print` 时它们才是首轮消息附件；否则保持既有「未知参数」行为
+    //   （否则 `soxbot @a.md` 会静默进 TUI —— 那是行为变化，不是本 Issue 目标）。
     let mut it = argv.iter().peekable();
-    let Some(first) = it.next() else {
+    let mut leading: Vec<String> = Vec::new();
+    let mut first = it.next();
+    while let Some(t) = first {
+        if classify_positional(t).is_some() {
+            leading.push(t.clone());
+            first = it.next();
+        } else {
+            break;
+        }
+    }
+    if !leading.is_empty() && !matches!(first.map(String::as_str), Some("-p" | "--print")) {
+        return Err(ArgsError::UnknownFlag(leading[0].clone()));
+    }
+    let Some(first) = first else {
         return Ok(Command::Tui {
             role: None,
             skills: SkillFlags::default(),
@@ -890,6 +965,11 @@ where
             let mut models = ModelFlags::default();
             // #124 CLI-4：会话面旗。
             let mut session = SessionFlags::default();
+            // #132 T4.1：附件/转义文本（前导位置参数 + `-p` 之后出现的都收）。
+            let mut first_args = FirstArgs::default();
+            for t in &leading {
+                fold_positional(&mut first_args, t);
+            }
             while let Some(rest) = it.next() {
                 match rest.as_str() {
                     "-a" => auto_approve = true,
@@ -1017,6 +1097,9 @@ where
                                 return Err(ArgsError::UnknownFlag(format!("{other} 缺值")));
                             };
                             model_flag_set(other, val, &mut models)?;
+                        } else if classify_positional(other).is_some() {
+                            // #132 T4.1：`-p` 之后也接受位置附件（顺序 = 出现序）。
+                            fold_positional(&mut first_args, other);
                         } else {
                             return Err(ArgsError::UnknownFlag(other.to_string()));
                         }
@@ -1049,6 +1132,7 @@ where
                     let _ = session.plan()?;
                     session
                 },
+                first: first_args,
             })
         }
         "runtime" => {
@@ -1183,6 +1267,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1196,6 +1281,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1302,6 +1388,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1460,6 +1547,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1478,6 +1566,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1491,6 +1580,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1516,6 +1606,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1529,6 +1620,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1542,6 +1634,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1555,6 +1648,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1568,6 +1662,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1582,6 +1677,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1611,6 +1707,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -1667,6 +1764,7 @@ mod tests {
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
             models: ModelFlags::default(),
+                first: FirstArgs::default(),
                 session: SessionFlags::default(),
             })
         );
@@ -2313,5 +2411,86 @@ mod tests {
         let p = plan_of(&["-p", "x", "-n", "T", "--session-dir", "/s"]).unwrap();
         assert_eq!(p.name.as_deref(), Some("T"));
         assert_eq!(p.dir.as_deref(), Some("/s"));
+    }
+
+    /// #132 T4.1：位置 token 分类（`@path` / `@@` 转义 / 其余不算）。
+    #[test]
+    fn t132_classify_positional() {
+        assert_eq!(
+            classify_positional("@a.md"),
+            Some(Positional::Attachment(Attachment {
+                path: "a.md".into()
+            }))
+        );
+        assert_eq!(
+            classify_positional("@../x.png"),
+            Some(Positional::Attachment(Attachment {
+                path: "../x.png".into()
+            }))
+        );
+        assert_eq!(
+            classify_positional("@@a.md"),
+            Some(Positional::Literal("@a.md".into()))
+        );
+        assert_eq!(classify_positional("@"), None, "孤立 @ 不猜路径");
+        assert_eq!(classify_positional("plain"), None);
+        assert_eq!(classify_positional("-p"), None, "旗标不参与");
+        assert_eq!(classify_positional(""), None);
+    }
+
+    /// #132 T4.1 / AC-1、AC-4：`@file` 按**出现序**收集；`-p` 前后都接受。
+    #[test]
+    fn t132_at_file_collected_in_order() {
+        match parse_args(["-p", "总结", "@a.md", "@b.png"]).expect("解析") {
+            Command::RunPrint { first, goal, .. } => {
+                assert_eq!(goal, "总结");
+                let paths: Vec<&str> = first.attachments.iter().map(|a| a.path.as_str()).collect();
+                assert_eq!(paths, ["a.md", "b.png"], "顺序 = 出现序");
+                assert!(first.literals.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        // AC-1 的写法：位置附件在 `-p` **之前**。
+        match parse_args(["@spec.md", "-p", "总结"]).expect("解析") {
+            Command::RunPrint { first, goal, .. } => {
+                assert_eq!(goal, "总结");
+                assert_eq!(first.attachments[0].path, "spec.md");
+            }
+            other => panic!("{other:?}"),
+        }
+        // `@@` 转义 ⇒ 进文本段（不触发读文件）。
+        match parse_args(["@@lit", "-p", "x"]).expect("解析") {
+            Command::RunPrint { first, .. } => {
+                assert_eq!(first.literals, ["@lit"]);
+                assert!(first.attachments.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #132 业主裁定 **(b)** / AC-9：**`-p` 的值永远是字面文本**，绝不被切成附件。
+    #[test]
+    fn t132_goal_value_is_never_treated_as_attachment() {
+        match parse_args(["-p", "@a.md 总结"]).expect("解析") {
+            Command::RunPrint { first, goal, .. } => {
+                assert_eq!(goal, "@a.md 总结", "整串保持字面（不被 token 切分）");
+                assert!(first.attachments.is_empty(), "不得切成附件");
+                assert!(first.literals.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #132：`@x` 后面**不跟** `-p` ⇒ 仍是「未知参数」（不静默进 TUI —— 行为不回归）。
+    #[test]
+    fn t132_leading_at_without_print_is_still_unknown() {
+        assert_eq!(
+            parse_args(["@a.md"]),
+            Err(ArgsError::UnknownFlag("@a.md".into()))
+        );
+        assert_eq!(
+            parse_args(["@a.md", "doctor"]),
+            Err(ArgsError::UnknownFlag("@a.md".into()))
+        );
     }
 }

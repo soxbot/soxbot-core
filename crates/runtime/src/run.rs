@@ -9,6 +9,7 @@
 //! 序列）。workspace root 由调用方传入（cli = 进程 cwd，裁定 #6）。
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -29,7 +30,7 @@ use crate::paths::RuntimePaths;
 
 /// 事件类型重导出（cli 白名单内消费——不直接依赖 core）。
 pub use soxbot_core::agent::RunEvent;
-use soxbot_core::provider::client::ChatMessage;
+use soxbot_core::provider::client::{ChatMessage, ContentBlock};
 
 /// 一次 `-p` 执行的结果：契约文本 + 是否成功（cli 据此定退出码）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +214,153 @@ pub struct RunOverrides {
     pub no_session: bool,
     /// 新建会话标题（#124 CLI-4 `-n/--name`；`None` = 由 goal 首行派生）。
     pub session_title: Option<String>,
+    /// 首轮消息的 stdin / 附件输入（#132 T4.2；`Default` = 全空 ⇒ 现状零变化）。
+    pub first: FirstInputs,
+}
+
+/// 首轮消息的**非 `-p` 输入**（#132 T4.2/T4.3；业主裁定 **(b)**）。
+///
+/// ★ 附件只来自**裸位置参数** `@path`；`-p <goal>` 的值**永远**是字面文本
+/// （`soxbot -p "@a.md 总结"` 不会把 "a.md 总结" 当路径吞掉）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirstInputs {
+    /// stdin 全文（**仅非 TTY** 时由 CLI 填入）。**前置**到首轮消息。
+    pub stdin_text: Option<String>,
+    /// `@path` 附件（按**出现序**）。
+    pub attachments: Vec<String>,
+    /// `@@x` 还原后的位置文本（按出现序）。
+    pub literals: Vec<String>,
+}
+
+/// stdin 读取上限（#132 §4.3 的**保守缺省**）：1 MiB。
+///
+/// 超出 ⇒ **fail-loud**（不静默截断——截断会让模型基于残缺输入作答，用户却不知情）。
+pub const STDIN_LIMIT_BYTES: usize = 1024 * 1024;
+
+/// 从流读取首轮 stdin 文本（#132 T4.3）。
+///
+/// - `is_tty = true` ⇒ **不读**、返回 `Ok(None)`：交互终端下绝不能阻塞等输入（AC-8）；
+/// - 空输入 ⇒ `Ok(None)`（无 stdin 段）；
+/// - 超 `limit` ⇒ `Err`（fail-loud）；非 UTF-8 ⇒ `Err`
+///   （stdin 一律视为**文本**，不猜 mime——管道图片走 `@file`，§4.3）。
+pub fn read_stdin_capped<R: Read>(
+    r: &mut R,
+    is_tty: bool,
+    limit: usize,
+) -> Result<Option<String>, String> {
+    if is_tty {
+        return Ok(None);
+    }
+    let mut buf = Vec::new();
+    // 多读 1 字节 ⇒ 能**判定**超限，而不是静默截断。
+    r.take(limit as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("stdin 读取失败：{e}"))?;
+    if buf.len() > limit {
+        return Err(format!(
+            "stdin 超过上限 {limit} 字节——请先落成文件，再用 @file 传入"
+        ));
+    }
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）".to_string())
+}
+
+/// 组装首轮消息的**前置附件消息**（#132 T4.2）。顺序 = **stdin → `@file`（出现序）→ 位置文本**；
+/// `goal` 由调用方作为**下一条**用户消息发出 ⇒ 整体顺序恰为 §4.2。
+///
+/// - 图片的魔数/尺寸/体积/降采样**一律走 MM-3 的 DEC**（本函数**不新增**任何嗅探）；
+/// - 沙箱与 `read` 一致（越界 fail-loud，AC-7）；缺失/不可读 fail-loud（AC-6）；
+/// - 不支持类型 fail-loud（列支持类型）；二进制非图 ⇒ fail-loud（**不猜**）；
+/// - **零回归（AC-9）**：三路输入全空 ⇒ `Ok(None)`，调用方一字不加。
+pub fn assemble_first_message(
+    sandbox: &PathSandbox,
+    first: &FirstInputs,
+    image_auto_resize: bool,
+) -> Result<Option<ChatMessage>, String> {
+    let has_extra = first.stdin_text.as_deref().is_some_and(|s| !s.is_empty())
+        || !first.attachments.is_empty()
+        || !first.literals.is_empty();
+    if !has_extra {
+        return Ok(None);
+    }
+    let mut blocks: Vec<ContentBlock> = Vec::new();
+    if let Some(s) = first.stdin_text.as_deref()
+        && !s.is_empty() {
+            blocks.push(ContentBlock::Text {
+                text: s.to_string(),
+            });
+        }
+    for raw in &first.attachments {
+        let path = sandbox
+            .ensure_inside(Path::new(raw))
+            .map_err(|e| format!("附件 {raw}：{}", e.message))?;
+        let bytes = std::fs::read(&path).map_err(|e| {
+            format!(
+                "附件读取失败（{}）：{e}——路径按工作目录解析：{raw}",
+                path.display()
+            )
+        })?;
+        if soxbot_core::tools::decode::sniff_mime(&bytes).is_none() {
+            if let Some(kind) = soxbot_core::tools::decode::sniff_unsupported_image(&bytes) {
+                let e = soxbot_core::tools::decode::DecodeError::unsupported(
+                    Some(kind.to_string()),
+                    Some(raw.clone()),
+                );
+                return Err(format!("{e}（附件：{raw}）"));
+            }
+            let text = String::from_utf8(bytes).map_err(|_| {
+                format!(
+                    "附件 {raw} 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）"
+                )
+            })?;
+            blocks.push(ContentBlock::Text { text });
+            continue;
+        }
+        let d = soxbot_core::tools::decode::decode_input(&bytes, Some(raw), image_auto_resize)
+            .map_err(|e| format!("{e}（附件：{raw}）"))?;
+        if let Some(n) = d.notice() {
+            // T3.6 的降采样告知行**原样生效**（本 Issue 不重复实现）。
+            eprintln!("{n}");
+        }
+        let (w, h) = (d.image.width.unwrap_or(0), d.image.height.unwrap_or(0));
+        blocks.push(ContentBlock::Text {
+            text: format!("[图像 {} {w}×{h}（附件 {raw}）]", d.image.mime),
+        });
+        blocks.push(ContentBlock::Image(d.image));
+    }
+    for s in &first.literals {
+        blocks.push(ContentBlock::Text { text: s.clone() });
+    }
+    Ok(Some(ChatMessage::from_blocks(
+        soxbot_core::session::model::Role::User,
+        blocks,
+    )))
+}
+
+/// 组装 + 落盘附件消息（#132 T4.4：有图 ⇒ 走 #129 的 `append_chat_message`，
+/// 否则续跑时图片会**悄悄少一张**）。返回供本次 Run 前置进 history。
+fn first_message_for_session(
+    store: &soxbot_core::session::SessionStore,
+    session_id: &str,
+    workspace: &Path,
+    overrides: &RunOverrides,
+    image_auto_resize: bool,
+) -> Result<Option<ChatMessage>, String> {
+    let msg = assemble_first_message(
+        &PathSandbox::new(workspace).map_err(|e| e.to_string())?,
+        &overrides.first,
+        image_auto_resize,
+    )?;
+    if let Some(m) = &msg {
+        store
+            .append_chat_message(session_id, m)
+            .map_err(|e| format!("附件消息落盘失败：{e}"))?;
+    }
+    Ok(msg)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -278,6 +426,14 @@ pub fn run_once(
     // #124 CLI-4 `--no-session`：**不落盘**——不建会话、不挂 journal sink。
     // `session_id` 返空串（调用方据此判定「无会话可续」）；其余语义与普通一次跑一致。
     if overrides.no_session {
+        // #132 T4.2/T4.4：附件**前置**为一条用户消息（无会话 ⇒ 不落盘）。
+        let first_hist: Vec<ChatMessage> = assemble_first_message(
+            &PathSandbox::new(workspace).map_err(|e| e.to_string())?,
+            &overrides.first,
+            sel.caps.image_auto_resize_or(config.images.auto_resize),
+        )?
+        .into_iter()
+        .collect();
         let outcome = run_once_with_selected(
             config,
             workspace,
@@ -286,7 +442,7 @@ pub fn run_once(
             cancel,
             &sel,
             transport.as_ref(),
-            &[], // 无会话：无续跑历史
+            &first_hist, // #132：附件前置（空 ⇒ 与既有行为逐字节一致）
             on_event,
             on_ask,
             role_prompt,
@@ -312,6 +468,17 @@ pub fn run_once(
         Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
     };
     let store = std::sync::Arc::new(store);
+    // #132 T4.2/T4.4：附件消息先落盘 + 本次前置（顺序 = stdin → @file → goal，§4.2）。
+    let first_msg = match first_message_for_session(
+        &store,
+        &meta.id,
+        workspace,
+        overrides,
+        sel.caps.image_auto_resize_or(config.images.auto_resize),
+    ) {
+        Ok(m) => m,
+        Err(e) => return Ok(failure_contract(&e)),
+    };
     if let Err(e) = store.append_message(&meta.id, soxbot_core::session::model::Role::User, goal) {
         return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
     }
@@ -329,7 +496,7 @@ pub fn run_once(
         cancel,
         &sel,
         transport.as_ref(),
-        &[], // T0 新会话：无续跑历史（本轮 goal 由 loop 自行入栈）
+        &first_msg.clone().into_iter().collect::<Vec<_>>(), // #132：附件前置
         &mut on_event_journal,
         on_ask,
         role_prompt,
@@ -426,6 +593,19 @@ pub fn run_once_in_session(
     let history = store
         .load_messages(session_id)
         .map_err(|e| format!("历史装载失败：{e}"))?;
+    // #132 T4.2/T4.4：附件消息先落盘（续跑时图片仍在）+ 本次前置。
+    let first_msg = match first_message_for_session(
+        &store,
+        session_id,
+        workspace,
+        overrides,
+        sel.caps.image_auto_resize_or(config.images.auto_resize),
+    ) {
+        Ok(m) => m,
+        Err(e) => return Ok(failure_contract(&e)),
+    };
+    let mut hist: Vec<ChatMessage> = first_msg.into_iter().collect();
+    hist.extend(history);
     if let Err(e) = store.append_message(session_id, soxbot_core::session::model::Role::User, goal)
     {
         return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
@@ -444,7 +624,7 @@ pub fn run_once_in_session(
         cancel,
         &sel,
         transport.as_ref(),
-        &history,
+        &hist,
         &mut on_event_journal,
         on_ask,
         role_prompt,
@@ -2404,5 +2584,160 @@ data: [DONE]\n\n";
         )
         .expect("视图应成");
         assert!(vr.contains("走查角色"), "{vr}");
+    }
+
+    /// 1×1 RGB PNG（真实可解码）——避免为测试把 `image` 依赖带进 runtime。
+    const TINY_PNG: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+
+    /// #132 T4.3 / AC-3、AC-5、AC-8：stdin 读取（TTY 不读、空不读、超限与非 UTF-8 fail-loud）。
+    #[test]
+    fn t132_read_stdin_capped() {
+        let mut c = std::io::Cursor::new(b"diff --git a/x".to_vec());
+        assert_eq!(
+            read_stdin_capped(&mut c, false, 1024).expect("读"),
+            Some("diff --git a/x".to_string())
+        );
+        // AC-8：TTY ⇒ **不读**（即便流里有内容，也绝不阻塞等输入）。
+        let mut c = std::io::Cursor::new(b"ignored".to_vec());
+        assert_eq!(read_stdin_capped(&mut c, true, 1024).expect("TTY"), None);
+        // 空输入 ⇒ None（无 stdin 段）。
+        let mut c = std::io::Cursor::new(Vec::new());
+        assert_eq!(read_stdin_capped(&mut c, false, 1024).expect("空"), None);
+        // 恰好上限 ⇒ 允许（边界值）。
+        let mut c = std::io::Cursor::new(vec![b'a'; 8]);
+        assert!(read_stdin_capped(&mut c, false, 8).is_ok());
+        // 超 1 字节 ⇒ fail-loud（**不静默截断**）。
+        let mut c = std::io::Cursor::new(vec![b'a'; 9]);
+        let e = read_stdin_capped(&mut c, false, 8).expect_err("须拒");
+        assert!(e.contains("超过上限 8 字节"), "{e}");
+        // 非 UTF-8 ⇒ fail-loud（stdin 视为文本，不猜 mime）。
+        let mut c = std::io::Cursor::new(vec![0xff, 0xfe]);
+        let e = read_stdin_capped(&mut c, false, 1024).expect_err("须拒");
+        assert!(e.contains("UTF-8"), "{e}");
+    }
+
+    /// #132 T4.2 / AC-1、AC-2、AC-4、AC-6、AC-7、AC-9：首轮消息组装。
+    #[test]
+    fn t132_assemble_first_message() {
+        let d = tempfile::tempdir().expect("tmpdir");
+        let sb = PathSandbox::new(d.path()).expect("沙箱");
+        std::fs::write(d.path().join("a.md"), "文件甲").expect("写");
+        std::fs::write(d.path().join("shot.png"), TINY_PNG).expect("写图");
+
+        // AC-9：三路全空 ⇒ `None`（调用方一字不加 ⇒ 逐字节零回归）。
+        assert!(
+            assemble_first_message(&sb, &FirstInputs::default(), true)
+                .expect("空输入")
+                .is_none(),
+            "无输入必须返回 None（AC-9）"
+        );
+
+        // AC-4：顺序 = **stdin → @file（出现序）→ 位置文本**。
+        let inp = FirstInputs {
+            stdin_text: Some("管道内容".into()),
+            attachments: vec!["a.md".into(), "shot.png".into()],
+            literals: vec!["@字面".into()],
+        };
+        let msg = assemble_first_message(&sb, &inp, true)
+            .expect("组装")
+            .expect("有输入必有消息");
+        let kinds: Vec<&str> = msg
+            .blocks
+            .iter()
+            .map(|b| match b {
+                ContentBlock::Text { .. } => "t",
+                ContentBlock::Image(_) => "i",
+            })
+            .collect();
+        assert_eq!(kinds, ["t", "t", "t", "i", "t"], "保序：图像块紧跟其文本标记");
+        let texts: Vec<String> = msg
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.clone()),
+                ContentBlock::Image(_) => None,
+            })
+            .collect();
+        assert_eq!(texts[0], "管道内容", "stdin 必须**前置**");
+        assert_eq!(texts[1], "文件甲", "@file 文本内容进首轮消息");
+        assert!(texts[2].starts_with("[图像 image/png 1×1"), "{}", texts[2]);
+        assert_eq!(texts[3], "@字面", "位置文本在 @file 之后");
+        assert!(msg.has_images(), "AC-2：图片进为图像块");
+
+        // AC-6：缺失附件 ⇒ fail-loud，且**点明路径**。
+        let e = assemble_first_message(
+            &sb,
+            &FirstInputs {
+                attachments: vec!["nope.md".into()],
+                ..Default::default()
+            },
+            true,
+        )
+        .expect_err("须拒");
+        assert!(e.contains("nope.md"), "{e}");
+
+        // AC-7：沙箱外 ⇒ 与文本**同一条拒**。
+        let e = assemble_first_message(
+            &sb,
+            &FirstInputs {
+                attachments: vec!["../x.png".into()],
+                ..Default::default()
+            },
+            true,
+        )
+        .expect_err("须拒");
+        assert!(e.contains("附件 ../x.png"), "{e}");
+
+        // 不支持类型 ⇒ fail-loud 列支持类型（BMP 6 字节恰是合法 UTF-8 —— 不得被当文本读）。
+        std::fs::write(d.path().join("x.bmp"), [0x42u8, 0x4D, 0, 0, 0, 0]).expect("写");
+        let e = assemble_first_message(
+            &sb,
+            &FirstInputs {
+                attachments: vec!["x.bmp".into()],
+                ..Default::default()
+            },
+            true,
+        )
+        .expect_err("须拒");
+        assert!(e.contains("image/bmp") && e.contains("image/png"), "{e}");
+
+        // 二进制非图非文本 ⇒ fail-loud（**不猜**）。
+        std::fs::write(d.path().join("b.bin"), [0xffu8, 0xfe, 0x00, 0x01]).expect("写");
+        let e = assemble_first_message(
+            &sb,
+            &FirstInputs {
+                attachments: vec!["b.bin".into()],
+                ..Default::default()
+            },
+            true,
+        )
+        .expect_err("须拒");
+        assert!(e.contains("UTF-8"), "{e}");
+
+        // AC-3：只 stdin ⇒ 单文本块；空 stdin 串 ⇒ 视作无（不产生空文本块）。
+        let only_stdin = FirstInputs {
+            stdin_text: Some("hi".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            assemble_first_message(&sb, &only_stdin, true)
+                .expect("组装")
+                .expect("有")
+                .blocks
+                .len(),
+            1
+        );
+        assert!(
+            assemble_first_message(
+                &sb,
+                &FirstInputs {
+                    stdin_text: Some(String::new()),
+                    ..Default::default()
+                },
+                true
+            )
+            .expect("ok")
+            .is_none()
+        );
     }
 }
