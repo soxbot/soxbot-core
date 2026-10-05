@@ -36,12 +36,19 @@ fn main() {
             skills,
             mcp,
             mode,
-        } => cmd_run_print(&goal, policy, role, skills, mcp, mode),
+            models,
+        } => cmd_run_print(&goal, policy, role, skills, mcp, mode, models),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
         Command::Update { target } => cmd_update(target),
-        Command::Tui { role, skills, mcp } => cmd_tui(role, skills, mcp),
+        Command::Tui {
+            role,
+            skills,
+            mcp,
+            models,
+        } => cmd_tui(role, skills, mcp, models),
+        Command::ListModels { search } => cmd_list_models(search),
     }
 }
 
@@ -53,6 +60,69 @@ fn cmd_help(topic: Option<String>) {
         .and_then(soxbot_cli::help::subcommand)
         .unwrap_or_else(soxbot_cli::help::top_level);
     println!("{text}");
+}
+
+/// #124 CLI-3 / Issue #126：推理档位**尚未接到 provider 请求**（`wants_reasoning` 硬编码 false、
+/// 请求体无 `reasoning_effort`）⇒ 给出旗标时**打 stderr 告警**。
+///
+/// fail-loud 纪律（ADR-018 教训）：宁可吵，不可静默假装已生效。
+fn warn_thinking_not_wired(level: Option<&str>) {
+    if let Some(level) = level {
+        eprintln!(
+            "⚠ --thinking {level}（或 --model ..:{level}）已记录，但推理档位**尚未接到 provider \
+             请求**——本次不生效；见 Issue #126（不静默：ADR-018 教训）"
+        );
+    }
+}
+
+/// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型（可选子串过滤）。
+fn cmd_list_models(search: Option<String>) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
+    };
+    let models = match soxbot_core::provider::config::ModelsConfig::load(
+        &paths.root().join("models.json"),
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("soxbot: models.json 加载失败：{e}（先运行 soxbot --init）");
+            std::process::exit(1);
+        }
+    };
+    let needle = search.as_deref().map(str::to_ascii_lowercase);
+    let mut hits = 0usize;
+    for (provider, p) in &models.providers {
+        for (id, def) in &p.models {
+            let full = format!("{provider}/{id}");
+            if let Some(n) = &needle
+                && !full.to_ascii_lowercase().contains(n.as_str())
+            {
+                continue;
+            }
+            hits += 1;
+            let flags = if def.reasoning { " reasoning" } else { "" };
+            println!(
+                "{full}  (ctx {} / max out {}{flags})",
+                def.context_window, def.max_tokens
+            );
+        }
+    }
+    if hits == 0 {
+        match &search {
+            Some(s) => {
+                eprintln!("soxbot: --list-models 无匹配：{s}");
+                std::process::exit(1);
+            }
+            None => {
+                eprintln!("soxbot: models.json 中没有任何模型（先运行 soxbot --init）");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 /// `--print-config-schema`（#101-T4）：导出 config.json 全量 schema（文档回写消费）。
@@ -170,6 +240,7 @@ fn cmd_run_print(
     skills: soxbot_cli::SkillFlags,
     mcp: soxbot_cli::McpFlags,
     mode: soxbot_cli::RunMode,
+    models: soxbot_cli::args::ModelFlags,
 ) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
@@ -179,7 +250,7 @@ fn cmd_run_print(
             std::process::exit(1);
         }
     };
-    let config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
+    let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
         Err(e) => {
             let out = soxbot_runtime::run::failure_contract(&format!(
@@ -188,6 +259,27 @@ fn cmd_run_print(
             println!("{}", out.contract);
             std::process::exit(1);
         }
+    };
+    // #124 CLI-3：模型面覆盖（**仅内存**——-p 面为一次性进程，不写盘上 config.json）。
+    let target = match models.target() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
+    };
+    warn_thinking_not_wired(target.thinking.as_deref());
+    if let Some(p) = &target.provider {
+        config.default_provider = p.clone();
+    }
+    if !target.model.is_empty() {
+        config.default_model = target.model.clone();
+    }
+    if let Some(t) = &target.thinking {
+        config.default_thinking_level = t.clone();
+    }
+    let overrides = soxbot_runtime::run::RunOverrides {
+        api_key: models.api_key.clone(),
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
@@ -263,6 +355,7 @@ fn cmd_run_print(
         role_policy.as_ref(),
         &skill_roots,
         mcp_pool.as_ref(),
+        &overrides,
     ) {
         Ok(outcome) => {
             // S7-F2：终态唯一源=事件流 Finished 帧（含 Failed detail）——不再补空 detail 双帧。
@@ -524,14 +617,31 @@ fn run_tui_round(
     workspace_r: &std::sync::Arc<std::path::Path>,
     skill_roots_r: &soxbot_core::prompt::SkillRoots,
     mcp_pool_r: Option<&std::sync::Arc<soxbot_core::mcp::McpPool>>,
+    models: &soxbot_cli::args::ModelFlags,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
-    let config_r = std::sync::Arc::new(
-        soxbot_runtime::config::Config::load(&paths_r.root().join("config.json")).map_err(|e| {
+    let mut loaded = soxbot_runtime::config::Config::load(&paths_r.root().join("config.json"))
+        .map_err(|e| {
             format!("配置重读失败：{e}（config.json 损坏或被外部修改？修复后重试）")
-        })?,
-    );
+        })?;
+    // #124 CLI-3：CLI 面模型覆盖**每轮重放**——TUI 每轮重读盘上配置（#112-P1 热生效），
+    // 覆盖须与之同生命周期；否则第二轮起静默失效（fail-silent 陷阱）。
+    let target = models.target().map_err(|e| e.to_string())?;
+    if let Some(p) = &target.provider {
+        loaded.default_provider = p.clone();
+    }
+    if !target.model.is_empty() {
+        loaded.default_model = target.model.clone();
+    }
+    if let Some(t) = &target.thinking {
+        loaded.default_thinking_level = t.clone();
+    }
+    let config_r = std::sync::Arc::new(loaded);
+    // #124 CLI-3：`--api-key` 覆盖随每轮下达（含续跑面）。
+    let overrides = soxbot_runtime::run::RunOverrides {
+        api_key: models.api_key.clone(),
+    };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
     let role_name = role_r.lock().expect("角色 cell").clone();
@@ -559,6 +669,7 @@ fn run_tui_round(
             role_policy.as_ref(),
             skill_roots_r,
             mcp_pool_r,
+            &overrides,
         ),
         None => soxbot_runtime::run::run_once(
             &config_r,
@@ -573,6 +684,7 @@ fn run_tui_round(
             role_policy.as_ref(),
             skill_roots_r,
             mcp_pool_r,
+            &overrides,
         ),
     }?;
     if !out.session_id.is_empty() {
@@ -581,7 +693,12 @@ fn run_tui_round(
     Ok(out)
 }
 
-fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli::McpFlags) {
+fn cmd_tui(
+    role: Option<String>,
+    skills: soxbot_cli::SkillFlags,
+    mcp: soxbot_cli::McpFlags,
+    models: soxbot_cli::args::ModelFlags,
+) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -636,7 +753,7 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
         }
     };
     // config 校验（与 -p 同源）：失败 ⇒ 还原终端后早退（fail-closed）。
-    let config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
+    let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
         Err(e) => {
             let _ = term.leave();
@@ -644,6 +761,25 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
             std::process::exit(1);
         }
     };
+    // #124 CLI-3：模型面覆盖（仅内存；TUI 每轮重读盘上配置的重放见 run_tui_round）。
+    let target = match models.target() {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = term.leave();
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
+    };
+    warn_thinking_not_wired(target.thinking.as_deref());
+    if let Some(p) = &target.provider {
+        config.default_provider = p.clone();
+    }
+    if !target.model.is_empty() {
+        config.default_model = target.model.clone();
+    }
+    if let Some(t) = &target.thinking {
+        config.default_thinking_level = t.clone();
+    }
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let (config, paths, workspace) = (
         std::sync::Arc::new(config),
@@ -696,6 +832,8 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
         std::process::exit(1);
     });
     let mcp_pool_r = mcp_pool.clone();
+    // #124 CLI-3：模型面旗随 runner 闭包入（每轮重放）。
+    let models_r = models.clone();
     // #112-P4e（业主实测回流）：前置失败兜底——run_once 的 Err 路径（模型选择失败/
     // models.json 加载失败等）从不发 Finished ⇒ TUI 状态机永远停在 Thinking（存量
     // 挂死缺陷）。统一兜底：runner 出口保证**恰一次** Finished（fail-loud：失败原因
@@ -725,6 +863,7 @@ fn cmd_tui(role: Option<String>, skills: soxbot_cli::SkillFlags, mcp: soxbot_cli
                             &workspace_r,
                             &skill_roots_r,
                             mcp_pool_r.as_ref(),
+                            &models_r,
                         )
                     },
                     on_event_raw,

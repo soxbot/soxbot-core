@@ -197,6 +197,17 @@ fn make_journal_sink(
     }
 }
 
+/// CLI 面运行时覆盖（#124 CLI-3 起；`Default::default()` = 现状零变化）。
+///
+/// 定位：**只承载「调用方（CLI）决定、但不属于用户配置」的本次调用级覆盖**——
+/// 不落盘、不进 `Config`（`Config` 是用户资产，会被 `config set` 持久化）。
+#[derive(Debug, Clone, Default)]
+pub struct RunOverrides {
+    /// `--api-key <key>`：覆盖 provider `apiKey` 的 `$ENV_VAR` 解析结果
+    /// （**仅内存**；禁落盘/日志——同 `SelectedModel.api_key` 纪律）。
+    pub api_key: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_once(
     config: &Config,
@@ -214,11 +225,16 @@ pub fn run_once(
     skills: &SkillRoots,
     // MCP 桥接池（#108-T3：None=未桥接；Arc 共享——Registry 持引用）。
     mcp: Option<&std::sync::Arc<McpPool>>,
+    // CLI 面本次调用覆盖（#124 CLI-3；`Default` = 现状零变化）。
+    overrides: &RunOverrides,
 ) -> Result<RunOnceOutcome, String> {
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
-    let env = |name: &str| std::env::var(name).ok();
+    let env = |name: &str| match &overrides.api_key {
+        Some(k) => Some(k.clone()),
+        None => std::env::var(name).ok(),
+    };
     // #101-T3/T4（C-1）：useKeychain=true 时走 ENV > keychain 回退链；false = M1a 行为。
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
@@ -331,10 +347,15 @@ pub fn run_once_in_session(
     skills: &SkillRoots,
     // MCP 桥接池（#108-T3：同 run_once）。
     mcp: Option<&std::sync::Arc<McpPool>>,
+    // CLI 面本次调用覆盖（#124 CLI-3；同 run_once）。
+    overrides: &RunOverrides,
 ) -> Result<RunOnceOutcome, String> {
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
-    let env = |name: &str| std::env::var(name).ok();
+    let env = |name: &str| match &overrides.api_key {
+        Some(k) => Some(k.clone()),
+        None => std::env::var(name).ok(),
+    };
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
@@ -1229,6 +1250,7 @@ mod tests {
             None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
+            &RunOverrides::default(),
         );
         // 死端口 ⇒ 循环失败 ⇒ Err（前置失败契约由调用方兜底）。
         assert!(r.is_err(), "死端口应失败：{:?}", r);
@@ -1309,6 +1331,7 @@ data: [DONE]\n\n";
             None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
+            &RunOverrides::default(),
         );
         let out = r.expect("mock 全链应成功");
         assert!(out.ok, "mock SSE 应成功：{}", out.contract);
@@ -1395,6 +1418,7 @@ data: [DONE]\n\n";
             None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
+            &RunOverrides::default(),
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -1478,6 +1502,7 @@ data: [DONE]\n\n";
             None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
+            &RunOverrides::default(),
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -1521,6 +1546,7 @@ data: [DONE]\n\n";
             None, // 角色策略（#118）
             &SkillRoots::default(),
             None,
+            &RunOverrides::default(),
         );
         assert!(
             r.is_err() || !r.expect("有结果").ok,

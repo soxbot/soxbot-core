@@ -99,6 +99,41 @@ pub const GROUPS: &[HelpGroup] = &[
         ],
     },
     HelpGroup {
+        title: "模型",
+        flags: &[
+            FlagHelp {
+                forms: &["--model"],
+                value: "<pattern|provider/id[:thinking]>",
+                desc: "本次调用使用的模型（支持内嵌 provider 与前缀档位，如 `openai/gpt-4o:high`）",
+            },
+            FlagHelp {
+                forms: &["--provider"],
+                value: "<name>",
+                desc: "限定 --model 的搜索面（**需与 --model 同用**）",
+            },
+            FlagHelp {
+                forms: &["--thinking"],
+                value: "<off|minimal|low|medium|high|xhigh|max>",
+                desc: "推理档位。⚠ **尚未接到 provider 请求**（见 Issue #126）—— 给出时会打 stderr 告警，不静默假装已生效",
+            },
+            FlagHelp {
+                forms: &["--models"],
+                value: "<patterns>",
+                desc: "限定可选模型集（逗号分隔，`*` 通配）；与 --model 冲突时 fail-loud。⚠ soxbot 暂无 Ctrl+P 循环，本旗当前只约束 --model 的解析",
+            },
+            FlagHelp {
+                forms: &["--api-key"],
+                value: "<key>",
+                desc: "覆盖 provider apiKey 的 $ENV 解析（**仅内存**，不落盘、不进日志）",
+            },
+            FlagHelp {
+                forms: &["--list-models"],
+                value: "[search]",
+                desc: "列出 models.json 可用模型（可选子串过滤）后退出",
+            },
+        ],
+    },
+    HelpGroup {
         title: "角色与技能",
         flags: &[
             FlagHelp {
@@ -275,7 +310,10 @@ pub fn subcommand(topic: &str) -> Option<String> {
         s.push_str("\n动作：\n");
         for (a, d) in [
             ("get <键>", "读取点路径叶值（JSON 形输出）"),
-            ("set <键> <值>", "写入点路径（JSON 字面量优先；先复验后原子落盘）"),
+            (
+                "set <键> <值>",
+                "写入点路径（JSON 字面量优先；先复验后原子落盘）",
+            ),
             ("list", "全量键值平铺 + 警告段"),
             ("path", "打印 config.json 绝对路径"),
             ("edit", "$EDITOR 编辑后全量复验（未设 EDITOR 诚实拒）"),
@@ -412,5 +450,28 @@ mod tests {
             assert!(h.contains(c.usage), "{} 帮助缺用法行", c.name);
         }
         assert!(subcommand("nosuch").is_none());
+    }
+
+    /// `update` / `config` 的**专有段落**（由分组表与动作表派生，非手写）。
+    #[test]
+    fn subcommand_special_sections() {
+        let u = subcommand("update").expect("update 有帮助");
+        for s in ["--all", "--skills", "--models", "--self"] {
+            assert!(u.contains(s), "update 帮助缺 {s}");
+        }
+        let c = subcommand("config").expect("config 有帮助");
+        for s in ["get", "set", "list", "path", "edit"] {
+            assert!(c.contains(s), "config 帮助缺 {s}");
+        }
+        // 无专有段落的子命令仍给出用法与总览入口。
+        let r = subcommand("runtime").expect("runtime 有帮助");
+        assert!(r.contains("start"));
+        assert!(r.contains("soxbot --help"));
+        // `all_text` = 总览 + 逐子命令，不得漏。
+        let all = all_text();
+        assert!(all.contains(&top_level()));
+        for c in SUBCOMMANDS {
+            assert!(all.contains(c.usage), "all_text 漏：{}", c.name);
+        }
     }
 }

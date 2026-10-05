@@ -34,6 +34,8 @@ pub enum Command {
         mcp: McpFlags,
         /// 输出面（#108-T4；缺省 json=现行为零变化）。
         mode: RunMode,
+        /// 模型面旗（#124 CLI-3）。
+        models: ModelFlags,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
@@ -50,7 +52,11 @@ pub enum Command {
         skills: SkillFlags,
         /// MCP 旗面（#108-T3）。
         mcp: McpFlags,
+        /// 模型面旗（#124 CLI-3）。
+        models: ModelFlags,
     },
+    /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型并退出。
+    ListModels { search: Option<String> },
     /// `--version` / `-V` / `-v`。
     Version,
     /// `-h` / `--help`（`topic=None` 为总览；`Some(name)` 为子命令帮助）。
@@ -96,15 +102,18 @@ pub enum ArgsError {
     MissingPolicyValue,
     /// `--approval-policy` 值非法（值域：auto|ask|deny|deny-readonly）。
     UnknownPolicyValue(String),
+    /// `--thinking` / `--model <..:level>` 档位非法（值域见 [`THINKING_LEVELS`]）。
+    BadThinkingLevel(String),
+    /// 旗标**已识别但取值/组合非法**（与「未知参数」区分：文案不得误报为未知旗）。
+    Invalid(String),
 }
 
 impl std::fmt::Display for ArgsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ArgsError::UnknownFlag(a) => write!(
-                f,
-                "未知参数：{a}——运行 `soxbot --help` 查看全部选项"
-            ),
+            ArgsError::UnknownFlag(a) => {
+                write!(f, "未知参数：{a}——运行 `soxbot --help` 查看全部选项")
+            }
             ArgsError::MissingGoal => {
                 write!(f, "-p 需要一个目标参数：soxbot -p \"<目标>\" [-a]")
             }
@@ -126,6 +135,12 @@ impl std::fmt::Display for ArgsError {
                 f,
                 "--approval-policy 值非法：{v}——可用：auto|ask|deny|deny-readonly"
             ),
+            ArgsError::BadThinkingLevel(v) => write!(
+                f,
+                "--thinking 值非法：{v}——可用：{}",
+                THINKING_LEVELS.join("|")
+            ),
+            ArgsError::Invalid(m) => write!(f, "{m}"),
         }
     }
 }
@@ -195,15 +210,204 @@ fn mcp_disable(mcp: &mut McpFlags) -> Result<(), ArgsError> {
     Ok(())
 }
 
+// ───────────────────────── #124 CLI-3：模型面旗 ─────────────────────────
+
+/// 思考档位值域（#124 CLI-3；与 pi 1.0.2 对齐：`off, minimal, low, medium, high, xhigh, max`）。
+///
+/// ❗ **档位尚未接到 provider 请求**（见 [Issue #126]）：本仓 `wants_reasoning` 硬编码 false、
+/// 请求体无 `reasoning_effort` ⇒ 本值域目前只用于**校验与记录**。CLI 面给出旗标时会
+/// **打 stderr 告警**（fail-loud，不静默假装已生效）。
+pub const THINKING_LEVELS: &[&str] =
+    &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// 模型面旗（#124 CLI-3）：`-p` 面与 TUI 入口共用。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelFlags {
+    /// `--provider <name>`（**需与 `--model` 同用**——与 pi 同语义：provider 限定 `--model` 搜索面）。
+    pub provider: Option<String>,
+    /// `--model <pattern|provider/id[:thinking]>`。
+    pub model: Option<String>,
+    /// `--thinking <off|minimal|low|medium|high|xhigh|max>`。
+    pub thinking: Option<String>,
+    /// `--api-key <key>`（**仅内存**；仅影响本次进程，禁落盘/日志）。
+    pub api_key: Option<String>,
+    /// `--models <patterns>`（逗号分隔，`*` 通配）——限定本会话可选模型集。
+    pub models: Option<String>,
+}
+
+/// 归并后的模型目标（`--provider` + `--model` + `--thinking` 三源合一）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelTarget {
+    /// `None` = 沿用 `config.defaultProvider`。
+    pub provider: Option<String>,
+    /// 空 = 沿用 `config.defaultModel`。
+    pub model: String,
+    /// `None` = 沿用 `config.defaultThinkingLevel`。
+    pub thinking: Option<String>,
+}
+
+impl ModelFlags {
+    /// 归并 `--provider` / `--model` / `--thinking`（#124 CLI-3）。
+    ///
+    /// - `--provider` 单独出现 ⇒ **fail-loud**（与 pi 同：「Provider to search for --model」）。
+    /// - `--model` 内嵌 provider/档位与显式旗**不一致** ⇒ fail-loud（不静默取任一侧）。
+    pub fn target(&self) -> Result<ModelTarget, ArgsError> {
+        // `--models` 自身合法性：模式段全空（如 ","/" , "）⇒ fail-loud（不当作「全通过」）。
+        if let Some(pats) = &self.models
+            && pats.split(',').all(|p| p.trim().is_empty())
+        {
+            return Err(ArgsError::Invalid(
+                "--models 模式清单为空（至少一个非空模式，如 `*sonnet*`）".into(),
+            ));
+        }
+        let Some(raw) = self.model.as_deref() else {
+            if self.provider.is_some() {
+                return Err(ArgsError::Invalid(
+                    "--provider 需与 --model 同用（provider 限定 --model 的搜索面）".into(),
+                ));
+            }
+            return Ok(ModelTarget {
+                provider: None,
+                model: String::new(),
+                thinking: self.thinking.clone(),
+            });
+        };
+        let (inline_provider, model, inline_thinking) = split_model_spec(raw);
+        let provider = match (self.provider.as_deref(), inline_provider) {
+            (Some(p), Some(q)) if p != q => {
+                return Err(ArgsError::Invalid(format!(
+                    "--provider {p} 与 --model 内嵌 provider {q} 冲突"
+                )));
+            }
+            (Some(p), _) => Some(p.to_string()),
+            (None, q) => q,
+        };
+        let thinking = match (self.thinking.as_deref(), inline_thinking) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(ArgsError::Invalid(format!(
+                    "--thinking {a} 与 --model 内嵌档位 {b} 冲突"
+                )));
+            }
+            (Some(a), _) => Some(a.to_string()),
+            (None, b) => b,
+        };
+        // `--models` 白名单：`--model` 必须命中（不静默截到集外——fail-loud）。
+        if let Some(pats) = &self.models
+            && !model_pattern_match(pats, model)
+        {
+            return Err(ArgsError::Invalid(format!(
+                "--model {model} 不匹配 --models {pats} 限定的可选集"
+            )));
+        }
+        Ok(ModelTarget {
+            provider,
+            model: model.to_string(),
+            thinking,
+        })
+    }
+}
+
+/// `provider/id[:thinking]` 拆解（#124 CLI-3）。
+///
+/// 尾部 `:<level>` **仅在 level 属值域时**切出——避免误伤含 `:` 的模型名。
+/// 首个 `/` 前为 provider（两端非空才算，否则整体当模型名）。
+fn split_model_spec(spec: &str) -> (Option<String>, &str, Option<String>) {
+    let (head, thinking) = match spec.rsplit_once(':') {
+        Some((h, lvl)) if THINKING_LEVELS.contains(&lvl) => (h, Some(lvl.to_string())),
+        _ => (spec, None),
+    };
+    match head.split_once('/') {
+        Some((p, m)) if !p.is_empty() && !m.is_empty() => (Some(p.to_string()), m, thinking),
+        _ => (None, head, thinking),
+    }
+}
+
+/// 模型面旗名（两条解析路径共用，防两处漂移）。
+const MODEL_FLAG_NAMES: &[&str] = &[
+    "--provider",
+    "--model",
+    "--thinking",
+    "--api-key",
+    "--models",
+];
+
+/// `--flag=value` 拆解（仅长形旗）。
+fn split_eq(t: &str) -> Option<(&str, &str)> {
+    let (f, v) = t.split_once('=')?;
+    if f.starts_with("--") { Some((f, v)) } else { None }
+}
+
+/// 模型面旗赋值（`--flag=value` 与 `--flag value` 两形共用；重复取先出现者 + 告警）。
+fn model_flag_set(flag: &str, value: &str, m: &mut ModelFlags) -> Result<(), ArgsError> {
+    let slot = match flag {
+        "--provider" => &mut m.provider,
+        "--model" => &mut m.model,
+        "--thinking" => &mut m.thinking,
+        "--api-key" => &mut m.api_key,
+        "--models" => &mut m.models,
+        other => return Err(ArgsError::UnknownFlag(other.to_string())),
+    };
+    if flag == "--thinking" && !THINKING_LEVELS.contains(&value) {
+        return Err(ArgsError::BadThinkingLevel(value.to_string()));
+    }
+    if slot.is_some() {
+        eprintln!("警告：{flag} 重复给值，取先出现者；忽略 {value}");
+        return Ok(());
+    }
+    *slot = Some(value.to_string());
+    Ok(())
+}
+
+/// `--models <patterns>` 模式匹配（#124 CLI-3）：逗号分隔多模式；`*` 通配；大小写不敏感。
+/// 模式段全空（如 `","`）⇒ `false`（不当作「全通过」——防静默放大可选面）。
+#[must_use]
+pub fn model_pattern_match(patterns: &str, model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    patterns
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .any(|p| glob_match(&p.to_ascii_lowercase(), &m))
+}
+
+/// 极简 glob：仅 `*`（零或多字符）——**手写，零新依赖**（裁定 #2）。
+fn glob_match(pat: &str, s: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = s.chars().collect();
+    let (mut i, mut j) = (0usize, 0usize);
+    let (mut star, mut mark) = (usize::MAX, 0usize);
+    while j < t.len() {
+        if i < p.len() && p[i] == t[j] {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = i;
+            mark = j;
+            i += 1;
+        } else if star != usize::MAX {
+            i = star + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
+}
+
 /// TUI 入口旗解析（#107-T5）：首 token 已定为 TUI 面；旗可任意组合，未知旗一律拒
 /// （行为收紧登记：旧版 `--role` 后的未知旗被静默吞）。
 fn parse_tui_flags(
     first: &str,
     it: &mut std::iter::Peekable<std::slice::Iter<'_, String>>,
-) -> Result<(Option<String>, SkillFlags, McpFlags), ArgsError> {
+) -> Result<(Option<String>, SkillFlags, McpFlags, ModelFlags), ArgsError> {
     let mut role: Option<String> = None;
     let mut flags = SkillFlags::default();
     let mut mcp = McpFlags::default();
+    let mut models = ModelFlags::default();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
     let mut i = 0;
@@ -257,11 +461,27 @@ fn parse_tui_flags(
                     )));
                 }
             }
-            other => return Err(ArgsError::UnknownFlag(other.to_string())),
+            other => {
+                if let Some((f, val)) = split_eq(other)
+                    && MODEL_FLAG_NAMES.contains(&f)
+                {
+                    model_flag_set(f, val, &mut models)?;
+                } else if MODEL_FLAG_NAMES.contains(&other) {
+                    i += 1;
+                    let Some(val) = tokens.get(i) else {
+                        return Err(ArgsError::UnknownFlag(format!("{other} 缺值")));
+                    };
+                    model_flag_set(other, val, &mut models)?;
+                } else {
+                    return Err(ArgsError::UnknownFlag(other.to_string()));
+                }
+            }
         }
         i += 1;
     }
-    Ok((role, flags, mcp))
+    // #124 CLI-3：归并校验前移（--provider 单独出现 / 与内嵌 provider·档位冲突 ⇒ fail-loud）。
+    let _ = models.target()?;
+    Ok((role, flags, mcp, models))
 }
 
 pub fn parse_args<I>(args: I) -> Result<Command, ArgsError>
@@ -291,19 +511,27 @@ where
             role: None,
             skills: SkillFlags::default(),
             mcp: McpFlags::default(),
+            models: ModelFlags::default(),
         }); // 无参 = 默认 TUI
     };
     // TUI 入口旗（#107-T5）：--role / --no-skills / --skill 可任意组合进 TUI。
     if matches!(
         first.as_str(),
         "--role" | "--no-skills" | "--skill" | "--mcp" | "--no-mcp" | "--mode"
-    ) || first.starts_with("--role=")
+    ) || MODEL_FLAG_NAMES.contains(&first.as_str())
+        || first.starts_with("--role=")
         || first.starts_with("--skill=")
         || first.starts_with("--mcp=")
         || first.starts_with("--mode=")
+        || split_eq(first).is_some_and(|(f, _)| MODEL_FLAG_NAMES.contains(&f))
     {
-        let (role, skills, mcp) = parse_tui_flags(first, &mut it)?;
-        return Ok(Command::Tui { role, skills, mcp });
+        let (role, skills, mcp, models) = parse_tui_flags(first, &mut it)?;
+        return Ok(Command::Tui {
+            role,
+            skills,
+            mcp,
+            models,
+        });
     }
     match first.as_str() {
         "--version" | "-V" | "-v" => Ok(Command::Version),
@@ -335,6 +563,20 @@ where
             }
             Ok(Command::PrintConfigSchema)
         }
+        // #124 CLI-3：列出 models.json 可用模型（可选 fuzzy search）后退出。
+        "--list-models" => {
+            let rest: Vec<String> = it.cloned().collect();
+            // 首 token 非旗形 ⇒ 当 search；否则任何剩余 token（含旗形）都 **fail-loud**——
+            // 不得静默吞掉（否则 `--list-models --provider x` 会当成无参调用而成功）。
+            let (search, extra) = match rest.split_first() {
+                Some((v, tail)) if !v.starts_with('-') => (Some(v.clone()), tail),
+                _ => (None, rest.as_slice()),
+            };
+            if let Some(e) = extra.first() {
+                return Err(ArgsError::UnknownFlag(e.clone()));
+            }
+            Ok(Command::ListModels { search })
+        }
         "-p" | "--print" => {
             let Some(goal) = it.next() else {
                 return Err(ArgsError::MissingGoal);
@@ -347,6 +589,7 @@ where
             let mut skills = SkillFlags::default();
             let mut mcp = McpFlags::default();
             let mut out_mode = RunMode::Json;
+            let mut models = ModelFlags::default();
             while let Some(rest) = it.next() {
                 match rest.as_str() {
                     "-a" => auto_approve = true,
@@ -446,7 +689,20 @@ where
                             explicit = Some(p);
                         }
                     }
-                    other => return Err(ArgsError::UnknownFlag(other.to_string())),
+                    other => {
+                        if let Some((f, val)) = split_eq(other)
+                            && MODEL_FLAG_NAMES.contains(&f)
+                        {
+                            model_flag_set(f, val, &mut models)?;
+                        } else if MODEL_FLAG_NAMES.contains(&other) {
+                            let Some(val) = it.next() else {
+                                return Err(ArgsError::UnknownFlag(format!("{other} 缺值")));
+                            };
+                            model_flag_set(other, val, &mut models)?;
+                        } else {
+                            return Err(ArgsError::UnknownFlag(other.to_string()));
+                        }
+                    }
                 }
             }
             let (mode, warnings) = soxbot_core::tools::approval::policy_from_flags(
@@ -465,6 +721,11 @@ where
                 skills,
                 mcp,
                 mode: out_mode,
+                models: {
+                    // #124 CLI-3：归并校验（同 parse_tui_flags）——错误尽早暴露。
+                    let _ = models.target()?;
+                    models
+                },
             })
         }
         "runtime" => {
@@ -598,7 +859,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["-p", "目标", "--no-approve"]),
@@ -609,7 +871,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["-p", "目标", "--approval-policy"]),
@@ -662,7 +925,8 @@ mod tests {
                     extra: vec!["a".into(), "b".into()],
                 },
                 mcp: McpFlags::default(),
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["--skill=dir"]),
@@ -673,7 +937,8 @@ mod tests {
                     extra: vec!["dir".into()],
                 },
                 mcp: McpFlags::default(),
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["--no-skills", "--role", "r"]),
@@ -684,7 +949,8 @@ mod tests {
                     extra: vec![],
                 },
                 mcp: McpFlags::default(),
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["--skill"]),
@@ -707,7 +973,8 @@ mod tests {
                 },
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
     }
 
@@ -836,7 +1103,8 @@ mod tests {
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["--role=architect"]),
@@ -844,7 +1112,8 @@ mod tests {
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["--role"]),
@@ -859,7 +1128,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
     }
 
@@ -875,7 +1145,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["-p", "目标", "--role=a", "--role", "b"]),
@@ -886,7 +1157,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
     }
 
@@ -909,7 +1181,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["-p", "跑测试", "-a"]),
@@ -920,7 +1193,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--no-approve"]),
@@ -931,7 +1205,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--approval-policy", "deny-readonly"]),
@@ -942,7 +1217,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert_eq!(
             parse_args(["-p", "任务", "--approval-policy=auto"]),
@@ -953,7 +1229,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         // 显式策略级联覆盖 -a（决策 A）。
         assert_eq!(
@@ -965,7 +1242,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         assert!(matches!(
             parse_args(["-p", "任务", "--approval-policy", "yolo"]),
@@ -992,7 +1270,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
         assert!(
@@ -1046,7 +1325,8 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            })
+            models: ModelFlags::default(),
+                })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
         assert!(matches!(
@@ -1072,7 +1352,8 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
-            }),
+            models: ModelFlags::default(),
+                }),
             "无参 = 默认 TUI"
         );
         assert_eq!(parse_args(["--version"]), Ok(Command::Version));
@@ -1274,5 +1555,212 @@ mod tests {
         assert!(matches!(cmd, Command::Tui { .. }));
         assert!(parse_args(["--mode", "json"]).is_err());
         assert!(parse_args(["--mode", "rpc"]).is_err());
+    }
+
+    // ─────────────── #124 CLI-3：模型面旗 ───────────────
+
+    /// 从 `-p` 面取出归并后的模型目标。
+    fn target_of(argv: &[&str]) -> Result<ModelTarget, ArgsError> {
+        let mut v = vec!["-p", "目标"];
+        v.extend_from_slice(argv);
+        let Command::RunPrint { models, .. } = parse_args(v)? else {
+            panic!("应 RunPrint");
+        };
+        models.target()
+    }
+
+    /// `--model` 拆解矩阵：内嵌 provider / 档位 / 二者 / 不切情形。
+    #[test]
+    fn cli3_model_spec_matrix() {
+        for (spec, wp, wm, wt) in [
+            ("glm-5.3", None, "glm-5.3", None),
+            ("jingyuan/glm-5.3", Some("jingyuan"), "glm-5.3", None),
+            ("glm-5.3:high", None, "glm-5.3", Some("high")),
+            (
+                "jingyuan/glm-5.3:max",
+                Some("jingyuan"),
+                "glm-5.3",
+                Some("max"),
+            ),
+            // 非档位后缀 ⇒ **不当档位切**（避免误伤含 `:` 的模型名）。
+            ("weird:name", None, "weird:name", None),
+            // 空 provider / 空 id ⇒ 不切 provider（退化为整串模型名）。
+            ("/glm", None, "/glm", None),
+            ("jingyuan/", None, "jingyuan/", None),
+        ] {
+            let t = target_of(&["--model", spec]).expect("应成");
+            assert_eq!(t.provider.as_deref(), wp, "{spec} provider");
+            assert_eq!(t.model, wm, "{spec} model");
+            assert_eq!(t.thinking.as_deref(), wt, "{spec} thinking");
+        }
+    }
+
+    /// `--provider` 与 `--model` 的一致性（含 TUI 入口与 `=` 形式）。
+    #[test]
+    fn cli3_provider_consistency() {
+        // 单独 `--provider` ⇒ fail-loud（与 pi 同：「需与 --model 同用」）。
+        let e = target_of(&["--provider", "jingyuan"]).expect_err("应拒");
+        assert!(e.to_string().contains("需与 --model 同用"), "{e}");
+        // 与内嵌 provider 一致 ⇒ 成。
+        let t = target_of(&["--provider", "jingyuan", "--model", "jingyuan/glm"]).expect("应成");
+        assert_eq!(t.provider.as_deref(), Some("jingyuan"));
+        assert_eq!(t.model, "glm");
+        // 冲突 ⇒ fail-loud（不静默取任一侧）。
+        let e = target_of(&["--provider", "a", "--model", "b/m"]).expect_err("应拒");
+        assert!(e.to_string().contains("冲突"), "{e}");
+        // `=` 形式。
+        let t = target_of(&["--provider=jingyuan", "--model=jingyuan/m", "--thinking=low"])
+            .expect("应成");
+        assert_eq!(t.thinking.as_deref(), Some("low"));
+        // TUI 入口同样接受模型面旗。
+        let cmd = parse_args(["--model", "jingyuan/m", "--api-key", "sk-x"]).expect("应成");
+        let Command::Tui { models, .. } = cmd else {
+            panic!("应 Tui");
+        };
+        assert_eq!(models.model.as_deref(), Some("jingyuan/m"));
+        assert_eq!(models.api_key.as_deref(), Some("sk-x"));
+    }
+
+    /// `--thinking` / `--model ..:档位` 值域 + 冲突。
+    #[test]
+    fn cli3_thinking_value_domain() {
+        for lvl in THINKING_LEVELS {
+            let t = target_of(&["--thinking", lvl]).expect("值域内应成");
+            assert_eq!(t.thinking.as_deref(), Some(*lvl));
+        }
+        let e = target_of(&["--thinking", "bogus"]).expect_err("值域外应拒");
+        assert!(matches!(e, ArgsError::BadThinkingLevel(ref s) if s == "bogus"));
+        assert!(e.to_string().contains("xhigh"), "文案应列值域：{e}");
+        // 显式旗与内嵌档位冲突 ⇒ fail-loud。
+        let e = target_of(&["--thinking", "high", "--model", "m:low"]).expect_err("应拒");
+        assert!(e.to_string().contains("冲突"), "{e}");
+        // 一致 ⇒ 成。
+        let t = target_of(&["--thinking", "high", "--model", "m:high"]).expect("应成");
+        assert_eq!(t.thinking.as_deref(), Some("high"));
+    }
+
+    /// `--models` 白名单：命中成 / 不命中 fail-loud / 空清单 fail-loud。
+    #[test]
+    fn cli3_models_whitelist() {
+        let t = target_of(&["--model", "jingyuan/glm-5.3", "--models", "*glm*"]) .expect("命中应成");
+        assert_eq!(t.model, "glm-5.3");
+        let e = target_of(&["--model", "jingyuan/gpt-4o", "--models", "*glm*,*sonnet*"])
+            .expect_err("不命中应拒");
+        assert!(e.to_string().contains("不匹配"), "{e}");
+        let e = target_of(&["--models", " , "]).expect_err("空清单应拒");
+        assert!(e.to_string().contains("清单为空"), "{e}");
+        // `--models` 单独出现（无 --model）合法：只约束会话，不得报错。
+        let t = target_of(&["--models", "*glm*"]).expect("应成");
+        assert!(t.model.is_empty());
+    }
+
+    /// 手写 glob：`*` 通配 / 大小写不敏感 / 多模式逗号分隔。
+    #[test]
+    fn cli3_glob_match_matrix() {
+        for (pat, m, want) in [
+            ("*glm*", "jingyuan/glm-5.3", true),
+            ("*GLM*", "jingyuan/glm-5.3", true),
+            ("glm-5.3", "glm-5.3", true),
+            ("glm", "glm-5.3", false),
+            ("*", "anything", true),
+            ("a*b*c", "axxbyyc", true),
+            ("a*b*c", "axxc", false),
+            (" *sonnet* , *glm* ", "glm-5.3", true),
+        ] {
+            assert_eq!(model_pattern_match(pat, m), want, "{pat} vs {m}");
+        }
+    }
+
+    /// `--list-models`：可选 search；多余位置参数 fail-loud。
+    #[test]
+    fn cli3_list_models_parse() {
+        assert_eq!(
+            parse_args(["--list-models"]),
+            Ok(Command::ListModels { search: None })
+        );
+        assert_eq!(
+            parse_args(["--list-models", "glm"]),
+            Ok(Command::ListModels {
+                search: Some("glm".into())
+            })
+        );
+        // 多余参数 ⇒ 拒（不静默吞）。
+        assert!(parse_args(["--list-models", "a", "b"]).is_err());
+    }
+
+    /// 模型面旗缺值 ⇒ 拒（逐旗）。
+    #[test]
+    fn cli3_model_flags_require_value() {
+        for f in MODEL_FLAG_NAMES {
+            let e = target_of(&[f]).expect_err("缺值应拒");
+            assert!(e.to_string().contains("缺值"), "{f}: {e}");
+        }
+    }
+
+    /// 重复给值 ⇒ 取先出现者（与 `-p` 面其余旗标同纪律），两形均覆盖。
+    #[test]
+    fn cli3_model_flags_duplicate_takes_first() {
+        // `--flag value` 形。
+        let t = target_of(&["--model", "first", "--model", "second"]).expect("应成");
+        assert_eq!(t.model, "first");
+        let t = target_of(&["--thinking", "low", "--thinking", "high"]).expect("应成");
+        assert_eq!(t.thinking.as_deref(), Some("low"));
+        // `--flag=value` 形。
+        let t = target_of(&["--model=first", "--model=second"]).expect("应成");
+        assert_eq!(t.model, "first");
+        // TUI 面：`--api-key` / `--models` / `--provider` 重复。
+        let cmd = parse_args(["--api-key", "k1", "--api-key=k2"]).expect("应成");
+        let Command::Tui { models, .. } = cmd else {
+            panic!("应 Tui")
+        };
+        assert_eq!(models.api_key.as_deref(), Some("k1"));
+        let cmd = parse_args(["--models", "*a*", "--models=*b*"]).expect("应成");
+        let Command::Tui { models, .. } = cmd else {
+            panic!("应 Tui")
+        };
+        assert_eq!(models.models.as_deref(), Some("*a*"));
+        let t = target_of(&[
+            "--provider",
+            "jingyuan",
+            "--provider",
+            "other",
+            "--model",
+            "m",
+        ])
+        .expect("应成");
+        assert_eq!(t.provider.as_deref(), Some("jingyuan"));
+    }
+
+    /// 空取值 / `--` 形参数 / 异常形状的降级语义。
+    #[test]
+    fn cli3_degenerate_shapes() {
+        // `--model=`（空模型名）：不 panic；归并为空模型（下游按 config 缺省走）。
+        let t = target_of(&["--model="]).expect("应成");
+        assert!(t.model.is_empty());
+        assert!(t.provider.is_none());
+        // `--list-models` 后跟旗标形 token ⇒ **不当 search**，且剩余 ⇒ fail-loud。
+        assert!(parse_args(["--list-models", "--provider"]).is_err());
+        // 非长形（无 `--` 前缀）的 `=` 不入 `split_eq` 分支。
+        assert!(parse_args(["-p", "目标", "-a=1"]).is_err());
+        // `Invalid` 变体文案**不得**带「未知参数」前缀（与 UnknownFlag 区分）。
+        let e = ArgsError::Invalid("测试".into());
+        assert_eq!(e.to_string(), "测试");
+    }
+
+    /// glob 回滚分支（`star != usize::MAX`）与引号/边界形状。
+    #[test]
+    fn cli3_glob_backtracking() {
+        for (pat, m, want) in [
+            ("a*b*c", "aXXbYYc", true),
+            ("a*b*c", "aXXbYY", false),
+            ("ab*", "ab", true),
+            ("*ab", "xab", true),
+            ("*ab", "abx", false),
+            ("**a**", "a", true),
+            ("abc", "abc", true),
+            ("abc", "abd", false),
+        ] {
+            assert_eq!(model_pattern_match(pat, m), want, "{pat} vs {m}");
+        }
     }
 }
