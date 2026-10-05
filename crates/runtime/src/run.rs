@@ -216,6 +216,45 @@ pub struct RunOverrides {
     pub session_title: Option<String>,
     /// 首轮消息的 stdin / 附件输入（#132 T4.2；`Default` = 全空 ⇒ 现状零变化）。
     pub first: FirstInputs,
+    /// 系统提示面覆盖（#124 CLI-5；`Default` = 三旗全缺省 ⇒ 现状零变化）。
+    pub prompt: PromptOverrides,
+}
+
+/// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
+///
+/// ★ `system_prompt` / `append_system_prompt` 存的是**已解析文本**：**text|path 的 IO 在 CLI 侧**
+///   由 [`resolve_prompt_value`] 落地（runtime 不在本层二次猜「是路径还是文本」）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptOverrides {
+    /// `--system-prompt <text|path>`：**覆盖** base system prompt（`None` = 内置 base）。
+    pub system_prompt: Option<String>,
+    /// `--append-system-prompt <text|path>`：追加到 base system prompt **之后**（覆盖后再追加）。
+    pub append_system_prompt: Option<String>,
+    /// `-nc` / `--no-context-files`：**不发现** `AGENTS.md` 家族上下文文件。
+    pub no_context_files: bool,
+}
+
+/// `--system-prompt` / `--append-system-prompt` 的 **text|path** 口径（#124 CLI-5；对齐 pi）。
+///
+/// 规则（三条，**fail-loud 优先**）：
+/// 1. `@<path>`（soxbot 既有显式路径约定，见 #132）⇒ **必读**，读失败/非 UTF-8 ⇒ `Err`；
+/// 2. 值指向**存在的文件** ⇒ 读其内容；
+/// 3. 否则 ⇒ 按**字面文本**。
+///
+/// ★ 为什么 `@` 单列一条：裸值 `./x.md` 若不存在会**静默降级成字面文本**（用户以为加载了文件，
+///   结果把路径当提示词发出去）——`@` 形让「我要读文件」这个意图**可表达且不静默**。
+///
+/// # Errors
+/// 显式路径读失败（不存在/权限/非 UTF-8）、或目标存在但读失败。
+pub fn resolve_prompt_value(flag: &str, raw: &str) -> Result<String, String> {
+    if let Some(rest) = raw.strip_prefix('@') {
+        return std::fs::read_to_string(rest).map_err(|e| format!("{flag} 读文件失败 `{rest}`：{e}"));
+    }
+    let path = std::path::Path::new(raw);
+    if path.is_file() {
+        return std::fs::read_to_string(path).map_err(|e| format!("{flag} 读文件失败 `{raw}`：{e}"));
+    }
+    Ok(raw.to_string())
 }
 
 /// 首轮消息的**非 `-p` 输入**（#132 T4.2/T4.3；业主裁定 **(b)**）。
@@ -434,7 +473,8 @@ pub fn run_once(
         )?
         .into_iter()
         .collect();
-        let outcome = run_once_with_selected(
+        let outcome = run_once_with_prompt(
+        &overrides.prompt,
             config,
             workspace,
             goal,
@@ -488,7 +528,8 @@ pub fn run_once(
         sink(ev);
         on_event(ev); // 原回调透传（TUI/计数面不受影响）
     };
-    let outcome = run_once_with_selected(
+    let outcome = run_once_with_prompt(
+        &overrides.prompt,
         config,
         workspace,
         goal,
@@ -616,7 +657,8 @@ pub fn run_once_in_session(
         sink(ev);
         on_event(ev);
     };
-    let outcome = run_once_with_selected(
+    let outcome = run_once_with_prompt(
+        &overrides.prompt,
         config,
         workspace,
         goal,
@@ -671,6 +713,7 @@ fn tool_groups_of(defs: &[soxbot_core::prompt::ToolDef]) -> std::collections::BT
 /// 装配配置工厂（#111-D2 六段整合单一真源）：run 与 `/view-prompt` 共用，
 /// 展示即实发。caps 先于 cfg 返回（cfg 借用 caps）。
 fn system_assembly_config<'a>(
+    prompt_ov: &'a PromptOverrides,
     caps: &'a soxbot_core::prompt::Capabilities,
     role: Option<&'a str>,
     lib: &'a SkillLibrary,
@@ -690,17 +733,39 @@ fn system_assembly_config<'a>(
         net_enabled,
         context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         role_override: role,
-        // CLI-5 批 1：装配层已支持；运行侧接线（CLI 旗标）在批 2。
-        system_prompt: None,
-        append_system_prompt: None,
-        no_context_files: false,
+        system_prompt: prompt_ov.system_prompt.as_deref(),
+        append_system_prompt: prompt_ov.append_system_prompt.as_deref(),
+        no_context_files: prompt_ov.no_context_files,
     }
 }
 
 /// 系统提示组装（#111-D2 六段整合）：core::prompt::assemble 单一真源——
 /// 整体替换 #107-T5 过渡形（基座+角色+技能裸拼接）。同配置 ⇒ 同前缀
 /// 由 TC-AC3-2 判据背书；`--role`/`/role` 经 role_override 进层 3。
+/// 测试用委派入口（缺省覆盖）；生产路径走 [`assemble_system_prompt_with`]。
+#[cfg(test)]
 fn assemble_system_prompt(
+    role: Option<&str>,
+    lib: &SkillLibrary,
+    workspace: &Path,
+    soxbot_home: &Path,
+    tool_defs: &[soxbot_core::prompt::ToolDef],
+    net_enabled: bool,
+) -> String {
+    assemble_system_prompt_with(
+        &PromptOverrides::default(),
+        role,
+        lib,
+        workspace,
+        soxbot_home,
+        tool_defs,
+        net_enabled,
+    )
+}
+
+/// 同 [`assemble_system_prompt`]，附加系统提示面 CLI 覆盖（#124 CLI-5）。
+fn assemble_system_prompt_with(
+    prompt_ov: &PromptOverrides,
     role: Option<&str>,
     lib: &SkillLibrary,
     workspace: &Path,
@@ -713,6 +778,7 @@ fn assemble_system_prompt(
         tool_groups: tool_groups_of(tool_defs),
     };
     let cfg = system_assembly_config(
+        prompt_ov,
         &caps,
         role,
         lib,
@@ -738,6 +804,32 @@ pub fn system_prompt_view(
     net: &soxbot_core::tools::net_tools::NetConfig,
     role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
 ) -> Result<String, String> {
+    system_prompt_view_with(
+        &PromptOverrides::default(),
+        paths,
+        workspace,
+        role_prompt,
+        skills,
+        mcp,
+        net,
+        role_policy,
+    )
+}
+
+/// 同 [`system_prompt_view`]，附加系统提示面 CLI 覆盖（#124 CLI-5）。
+///
+/// ★ 必须有 `_with` 版：`/view-prompt` 的不变量是**展示即实发**——若进程带了
+///   `--system-prompt` / `-nc`，视图必须用**同一份**覆盖，否则视图会骗人。
+pub fn system_prompt_view_with(
+    prompt_ov: &PromptOverrides,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    role_prompt: Option<&str>,
+    skills: &SkillRoots,
+    mcp: Option<&std::sync::Arc<McpPool>>,
+    net: &soxbot_core::tools::net_tools::NetConfig,
+    role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
+) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
     let (registry, warnings) = assemble_registry(mcp);
     let all_defs: Vec<soxbot_core::prompt::ToolDef> =
@@ -748,6 +840,7 @@ pub fn system_prompt_view(
         tool_groups: tool_groups_of(&tool_defs),
     };
     let cfg = system_assembly_config(
+        prompt_ov,
         &caps,
         role_prompt,
         &lib,
@@ -926,6 +1019,47 @@ pub fn run_once_with_selected(
     history: &[ChatMessage],
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    role_prompt: Option<&str>,
+    role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
+    skills: &SkillRoots,
+    mcp: Option<&std::sync::Arc<McpPool>>,
+    soxbot_home: &Path,
+) -> RunOnceOutcome {
+    // #124 CLI-5：既有入口 = 系统提示面全缺省（零行为变化）。CLI 面走 `run_once_with_prompt`。
+    run_once_with_prompt(
+        &PromptOverrides::default(),
+        config,
+        workspace,
+        goal,
+        policy,
+        cancel,
+        sel,
+        transport,
+        history,
+        on_event,
+        on_ask,
+        role_prompt,
+        role_policy,
+        skills,
+        mcp,
+        soxbot_home,
+    )
+}
+
+/// 同 [`run_once_with_selected`]，附加系统提示面 CLI 覆盖（#124 CLI-5）。
+pub fn run_once_with_prompt(
+    // 系统提示面覆盖（`--system-prompt` / `--append-system-prompt` / `-nc`）。
+    prompt_ov: &PromptOverrides,
+    config: &Config,
+    workspace: &Path,
+    goal: &str,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    sel: &SelectedModel,
+    transport: &dyn ChatTransport,
+    history: &[ChatMessage],
+    on_event: &mut dyn FnMut(&RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     // 角色追加式 system 段（#106-T6；None = 无角色）。
     role_prompt: Option<&str>,
     // 角色工具策略（#118；None = 全允许）。
@@ -966,7 +1100,8 @@ pub fn run_once_with_selected(
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
         soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
-    let prefix = assemble_system_prompt(
+    let prefix = assemble_system_prompt_with(
+        prompt_ov,
         role_prompt,
         &skill_lib,
         workspace,
@@ -2513,6 +2648,73 @@ data: [DONE]\n\n";
         let fin = p.finished(true, "");
         let err = p.error("前置失败");
         assert!(!fin.is_empty() && !err.is_empty());
+    }
+
+    /// **#124 CLI-5**：`--system-prompt` 覆盖 base 段、`--append-system-prompt` 追加其后（运行时层）。
+    #[test]
+    fn cli5_runtime_system_prompt_override_and_append() {
+        use soxbot_core::prompt::{SkillLibrary, SkillRoots};
+        let base = soxbot_core::prompt::base_prompt();
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let ws = tempfile::tempdir().expect("tmp");
+        let home = tempfile::tempdir().expect("tmp");
+        let defs = soxbot_core::tools::registry::tool_defs();
+        let ov = PromptOverrides {
+            system_prompt: Some("覆盖版系统提示".into()),
+            append_system_prompt: Some("追加段".into()),
+            no_context_files: false,
+        };
+        let p = assemble_system_prompt_with(&ov, None, &lib, ws.path(), home.path(), &defs, true);
+        assert!(p.contains("覆盖版系统提示"), "覆盖应在");
+        assert!(p.contains("追加段"), "追加应在");
+        assert!(
+            !p.contains(&base),
+            "覆盖后内置基座不应在（否则是追加而非覆盖）"
+        );
+        let i = p.find("覆盖版系统提示").expect("覆盖");
+        let j = p.find("追加段").expect("追加");
+        assert!(i < j, "追加必须在覆盖之后");
+    }
+
+    /// **#124 CLI-5**：`-nc` 运行侧 ⇒ 上下文文件不加载，且**段内写明禁用**（不静默）。
+    #[test]
+    fn cli5_runtime_no_context_files_disables_discovery() {
+        use soxbot_core::prompt::{SkillLibrary, SkillRoots};
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let ws = tempfile::tempdir().expect("tmp");
+        let home = tempfile::tempdir().expect("tmp");
+        std::fs::write(ws.path().join("AGENTS.md"), "项目规则甲\n").expect("写");
+        let defs = soxbot_core::tools::registry::tool_defs();
+        let ov = PromptOverrides {
+            no_context_files: true,
+            ..Default::default()
+        };
+        let p = assemble_system_prompt_with(&ov, None, &lib, ws.path(), home.path(), &defs, true);
+        assert!(!p.contains("项目规则甲"), "-nc 不得加载上下文文件：{p}");
+        assert!(p.contains("禁用"), "须显式写明被禁用（不静默）：{p}");
+    }
+
+    /// **#124 CLI-5**：`--system-prompt` 的 **text|path** 口径 —— 字面 / 文件 / `@` 显式路径 fail-loud。
+    #[test]
+    fn cli5_resolve_prompt_value_text_and_path() {
+        let d = tempfile::tempdir().expect("tmp");
+        let f = d.path().join("sys.md");
+        std::fs::write(&f, "文件里的系统提示\n").expect("写");
+        // 1) 字面文本
+        assert_eq!(
+            resolve_prompt_value("--system-prompt", "就是一段文本").expect("字面"),
+            "就是一段文本"
+        );
+        // 2) 存在的文件路径 ⇒ 读内容
+        assert_eq!(
+            resolve_prompt_value("--system-prompt", f.to_str().expect("utf8")).expect("读文件"),
+            "文件里的系统提示\n"
+        );
+        // 3) `@path` 显式形 ⇒ 缺失必须 fail-loud（不得静默降级成字面文本）
+        let missing = d.path().join("nope.md");
+        let e = resolve_prompt_value("--system-prompt", &format!("@{}", missing.display()))
+            .expect_err("须 fail-loud");
+        assert!(e.contains("读文件失败"), "{e}");
     }
 
     /// #111-D2 TC-D2-7（重写）：六段整合——assemble 单一真源。

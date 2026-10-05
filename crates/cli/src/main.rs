@@ -352,6 +352,9 @@ fn cmd_run_print(
             attachments: first.attachments.iter().map(|a| a.path.clone()).collect(),
             literals: first.literals.clone(),
         },
+        // #124 CLI-5 批 2a：运行时已支持系统提示面覆盖；**CLI 旗标接线在批 2b**
+        //（`--system-prompt` / `--append-system-prompt` / `-nc` 尚未在 args.rs 注册 ⇒ 恒缺省）。
+        prompt: soxbot_runtime::run::PromptOverrides::default(),
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
@@ -738,6 +741,8 @@ fn run_tui_round(
         session_title: session_args.session_title.clone(),
         // #132：TUI 面附件属 MM-5（本 Issue 不支持）；stdin 也不读（交互终端）。
         first: soxbot_runtime::run::FirstInputs::default(),
+        // #124 CLI-5 批 2a：同 `-p` 面——运行时已支持，CLI 旗标接线在批 2b。
+        prompt: soxbot_runtime::run::PromptOverrides::default(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
