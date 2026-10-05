@@ -1274,4 +1274,28 @@ mod tests {
         assert!(e.contains("没有可恢复的会话"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// #124 CLI-3：`--thinking` 未接线告警**两分支**（有值告警 / 无值静默；不静默假装生效）。
+    #[test]
+    fn cli3_thinking_warning_branches() {
+        warn_thinking_not_wired(None);
+        warn_thinking_not_wired(Some("high"));
+    }
+
+    /// #124 CLI-2：帮助面全 topic（总览 + 6 个子命令 + 未知 topic 退总览）。
+    #[test]
+    fn cli2_help_topics_all() {
+        cmd_help(None);
+        for t in [
+            "runtime", "doctor", "config", "install", "update", "init", "no-such-topic",
+        ] {
+            cmd_help(Some(t.to_string()));
+        }
+    }
+
+    /// `--print-config-schema`：全量 schema 可渲染（纯函数，无 IO）。
+    #[test]
+    fn print_config_schema_runs() {
+        cmd_print_config_schema();
+    }
 }

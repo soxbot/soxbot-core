@@ -2275,4 +2275,43 @@ mod tests {
         assert_eq!(sa, sb);
         assert_eq!(sa.plan().unwrap(), sb.plan().unwrap());
     }
+
+    /// #124 CLI-4：`parse_session_ref` 相对路径形 / 深层路径 / 尾斜杠边界。
+    #[test]
+    fn cli4_session_ref_shapes() {
+        for (v, id, dir) in [
+            ("a/b/sid.jsonl", "sid", Some("a/b")),
+            ("sid.jsonl", "sid", None),
+            ("/deep/x/y/z.jsonl", "z", Some("/deep/x/y")),
+        ] {
+            let p = plan_of(&["-p", "x", "--session", v]).unwrap();
+            assert_eq!(
+                p.choice,
+                SessionChoice::Resume(SessionRef { id: id.into(), dir: dir.map(|d| d.to_string()) }),
+                "{v}"
+            );
+        }
+        // `.jsonl` 结尾但 ID 为空 ⇒ 拒。
+        assert!(plan_of(&["-p", "x", "--session", ".jsonl"]).is_err());
+        assert!(plan_of(&["-p", "x", "--session", "/tmp/.jsonl"]).is_err());
+    }
+
+    /// #124 CLI-4：三旗同上 ⇒ 互斥错误列出全部；`--no-session` 单独 OK。
+    #[test]
+    fn cli4_session_conflict_message_lists_all() {
+        let e = plan_of(&["-p", "x", "-c", "--session", "a", "--fork", "b"]).unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("互斥"), "{msg}");
+        assert!(msg.contains("-c/--continue"), "{msg}");
+        assert!(msg.contains("--session"), "{msg}");
+        assert!(msg.contains("--fork"), "{msg}");
+        // --no-session 单独：choice=NoSession，name/dir 皆 None。
+        let p = plan_of(&["-p", "x", "--no-session"]).unwrap();
+        assert_eq!(p.choice, SessionChoice::NoSession);
+        assert!(p.name.is_none() && p.dir.is_none());
+        // -n 与 --session-dir 可共存（都只对新建有意义）。
+        let p = plan_of(&["-p", "x", "-n", "T", "--session-dir", "/s"]).unwrap();
+        assert_eq!(p.name.as_deref(), Some("T"));
+        assert_eq!(p.dir.as_deref(), Some("/s"));
+    }
 }
