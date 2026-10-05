@@ -19,13 +19,15 @@
 //! base64 后体积 > 5 MiB ⇒ TooHeavy
 //! ```
 //!
-//! ## ★ 已知缺口（如实标注，不得读作"已完成"）
+//! ## 降采样（已实现）
 //!
-//! **降采样本身未实现**：#131 §8 明确「尺寸解析与降采样可能需新依赖（如 `image` crate）
-//! ⇒ 须报业主批准」。零依赖无法缩图（PNG 需 deflate、JPEG 需 DCT 编码器），
-//! 故本模块在「需要降采样」时返回 [`DecodeError::ResampleUnavailable`](**fail-loud**)，
-//! **不静默送原图**（那会违反业主已裁定的体积/成本口径）。
-//! 依赖一经批准，只需替换该分支，其余判定与调用方不动。
+//! 缩图 = 「解码 → 缩放 → 按**原格式**重编码」，依赖 `image` crate
+//! （`default-features=false`，仅 `png`/`jpeg`/`gif`/`webp` 四个编解码 feature）。
+//! 业主 2026-10-05 批准引入（备选零依赖自写方案评估见 ADR-017 台账）。
+//!
+//! **只缩不放**：见 [`fit_within`]——目标边长恒 `≤` 原边长；缩放后**仍需过体积上限**，
+//! 故「缩过了」不等于「一定收得下」（2000×2000 的摄影级 PNG 重编码后仍可能超 5 MiB ⇒ 照拒）。
+//! 降采样发生时**必须告知**：调用方取 [`DecodedInput::notice`] 打到 stderr（**不静默**）。
 //!
 //! ## 层归属（已知瑕疵）
 //!
@@ -33,6 +35,8 @@
 //! （`crates/*/src/lib.rs` 属契约类不可逆面，会额外触发契约兼容门禁）。
 //! 它服务的不只是工具（#132 的 `@file`/stdin 也要用），故 `tools::decode` 这个路径
 //! **读起来偏窄**；若业主希望移到顶层（`core::decode`），只需一次搬移 + 一条 ADR。
+
+use std::io::Cursor;
 
 use crate::encoding::{base64_encode, sha256_hex};
 use crate::provider::client::ImageBlock;
@@ -74,12 +78,10 @@ pub enum DecodeError {
         /// 细节。
         detail: String,
     },
-    /// 需要降采样，但**本实现无缩放能力**（待依赖裁定；见模块头「已知缺口」）。
-    ResampleUnavailable {
-        /// 原始宽。
-        width: u32,
-        /// 原始高。
-        height: u32,
+    /// 降采样失败（魔数与头部都对，但整解码或重编码失败）。
+    ResampleFailed {
+        /// 细节。
+        detail: String,
     },
 }
 
@@ -92,7 +94,7 @@ impl DecodeError {
             Self::TooHard { .. } => "image_too_large",
             Self::TooHeavy { .. } => "image_too_heavy",
             Self::Corrupt { .. } => "image_corrupt",
-            Self::ResampleUnavailable { .. } => "image_resample_unavailable",
+            Self::ResampleFailed { .. } => "image_resample_failed",
         }
     }
 }
@@ -124,17 +126,59 @@ impl std::fmt::Display for DecodeError {
                 "图像已损坏或截断（{detail}）：魔数正确但读不出尺寸；\
                  请确认文件完整（必要时重新导出）",
             ),
-            Self::ResampleUnavailable { width, height } => write!(
+            Self::ResampleFailed { detail } => write!(
                 f,
-                "图像 {width}×{height} 超过 {RESIZE_TRIGGER_PX}px 需降采样，\
-                 但当前构建**没有缩放能力**（待引入图像编解码依赖，见 Issue #131 §8）；\
-                 未静默送原图——请先自行缩到 {RESIZE_TRIGGER_PX}px 内再读",
+                "图像降采样失败（{detail}）：像素头部正常，但整解码或重编码失败；\
+                 请确认文件完整，或先自行缩到 {RESIZE_TRIGGER_PX}px 内再读",
             ),
         }
     }
 }
 
 impl std::error::Error for DecodeError {}
+
+/// 等比缩放到「最长边 `≤ max`」，**只缩不放**（#131 AC-5 `TC-AC5-2`）。
+///
+/// 已在不超限范围内 ⇒ **原样返回**（绝不放大）。
+#[must_use]
+fn fit_within(w: u32, h: u32, max: u32) -> (u32, u32) {
+    let longest = w.max(h);
+    if longest <= max {
+        return (w, h);
+    }
+    let scale = f64::from(max) / f64::from(longest);
+    let nw = ((f64::from(w) * scale).round() as u32).max(1);
+    let nh = ((f64::from(h) * scale).round() as u32).max(1);
+    // 双重保险：取 min 兜住浮点取整越界。
+    (nw.min(w), nh.min(h))
+}
+
+/// 解码 → 缩放 → 按**原格式**重编码。失败 ⇒ 细节文案（调用方包成
+/// [`DecodeError::ResampleFailed`]，**不静默丢图**）。
+fn resample_encoded(bytes: &[u8], mime: &str, target: (u32, u32)) -> Result<Vec<u8>, String> {
+    let fmt = match mime {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/gif" => image::ImageFormat::Gif,
+        "image/webp" => image::ImageFormat::WebP,
+        other => return Err(format!("本构建无 {other} 的编码器")),
+    };
+    let img = image::load_from_memory_with_format(bytes, fmt)
+        .map_err(|e| format!("整解码失败：{e}"))?;
+    let (tw, th) = target;
+    let scaled = img.resize_exact(tw, th, image::imageops::FilterType::Lanczos3);
+    // JPEG 无 alpha 通道 ⇒ 先转 RGB，否则编码器报错。
+    let to_write = if fmt == image::ImageFormat::Jpeg {
+        image::DynamicImage::ImageRgb8(scaled.to_rgb8())
+    } else {
+        scaled
+    };
+    let mut out = Cursor::new(Vec::new());
+    to_write
+        .write_to(&mut out, fmt)
+        .map_err(|e| format!("重编码失败：{e}"))?;
+    Ok(out.into_inner())
+}
 
 /// DEC 通过时的产物。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +189,25 @@ pub struct DecodedInput {
     pub original: (u32, u32),
     /// 是否发生降采样（供 stderr 告知；**不得静默**）。
     pub resampled: bool,
+}
+
+impl DecodedInput {
+    /// 降采样的 stderr 告知行（#131 T3.6）：**仅**在发生降采样时返回 `Some`。
+    ///
+    /// ★ 必须打到 **stderr**——stdout 是交付契约的通道，不得污染。
+    #[must_use]
+    pub fn notice(&self) -> Option<String> {
+        if !self.resampled {
+            return None;
+        }
+        let (w, h) = self.original;
+        let nw = self.image.width.unwrap_or(0);
+        let nh = self.image.height.unwrap_or(0);
+        Some(format!(
+            "[soxbot] 图像已降采样以适配上下文：{w}×{h} → {nw}×{nh}\
+             （只缩不放；内容仍**完整**进入上下文，非降级）"
+        ))
+    }
 }
 
 /// 按**魔数**嗅探 mime（不看扩展名、不看声明路径）。
@@ -285,35 +348,54 @@ pub fn decode_input(
     path: Option<&str>,
     auto_resize: bool,
 ) -> Result<DecodedInput, DecodeError> {
+    decode_input_with_limits(bytes, path, auto_resize, RESIZE_TRIGGER_PX, HARD_LIMIT_PX)
+}
+
+/// [`decode_input`] 的参数化内核（**上限可注入**——供测试用小额阈值驱动降采样，
+/// 避免在测试里构造数千像素的真实图片）。生产入口见 [`decode_input`]。
+fn decode_input_with_limits(
+    bytes: &[u8],
+    path: Option<&str>,
+    auto_resize: bool,
+    trigger_px: u32,
+    hard_px: u32,
+) -> Result<DecodedInput, DecodeError> {
     let mime = sniff_mime(bytes).ok_or_else(|| DecodeError::Unsupported {
         path: path.map(str::to_string),
     })?;
     let (width, height) = parse_dims(mime, bytes).map_err(|detail| DecodeError::Corrupt { detail })?;
 
-    if width > HARD_LIMIT_PX || height > HARD_LIMIT_PX {
+    // 硬上限**先判**，且**不受开关影响**（不无限压缩）。
+    if width > hard_px || height > hard_px {
         return Err(DecodeError::TooHard { width, height });
     }
-    let needs_resize = auto_resize && (width > RESIZE_TRIGGER_PX || height > RESIZE_TRIGGER_PX);
-    if needs_resize {
-        // ★ 已知缺口：无缩放能力 ⇒ **fail-loud**，绝不静默送原图。
-        return Err(DecodeError::ResampleUnavailable { width, height });
-    }
-    let base64_len = base64_encode(bytes).len();
+    let needs_resize = auto_resize && (width > trigger_px || height > trigger_px);
+    let (out, out_w, out_h) = if needs_resize {
+        let target = fit_within(width, height, trigger_px);
+        let bytes = resample_encoded(bytes, mime, target)
+            .map_err(|detail| DecodeError::ResampleFailed { detail })?;
+        (bytes, target.0, target.1)
+    } else {
+        (bytes.to_vec(), width, height)
+    };
+
+    // 体积按**实际要送出的字节**算（缩过之后仍可能超 ⇒ 照拒）。
+    let base64_len = base64_encode(&out).len();
     if base64_len > MAX_BASE64_BYTES {
         return Err(DecodeError::TooHeavy { base64_len });
     }
 
-    let mut image = ImageBlock::new(mime, bytes.to_vec());
-    image.width = Some(width);
-    image.height = Some(height);
-    image.sha256 = Some(sha256_hex(bytes));
+    let mut image = ImageBlock::new(mime, out);
+    image.width = Some(out_w);
+    image.height = Some(out_h);
+    image.sha256 = Some(sha256_hex(&image.data));
     if let Some(p) = path {
         image.path = Some(p.to_string());
     }
     Ok(DecodedInput {
         image,
         original: (width, height),
-        resampled: false,
+        resampled: needs_resize,
     })
 }
 
@@ -467,19 +549,67 @@ mod tests {
         assert_eq!(r.original, (3000, 2000));
     }
 
-    /// ★ 已批口径是「> 2000px **降采样**」，而本实现**无缩放能力** ⇒
-    /// 此用例钉死「**fail-loud，不静默送原图**」这一**临时**行为。
-    /// 依赖获批、实现缩放后，本用例须改为断言 `resampled == true` 且尺寸变小。
+    /// **真实**可编码图片（用于降采样路径——该路径必须整解码）。
+    fn real_png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        let mut out = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("编码测试图");
+        out.into_inner()
+    }
+
+    /// TC-AC5-2：`fit_within` **只缩不放**，且不缩到 0。
     #[test]
-    fn t131_resize_trigger_fails_loud_pending_codec_dependency() {
-        let e = decode_input(&png(3000, 2000), None, true).expect_err("必须 fail-loud");
-        assert_eq!(e.code(), "image_resample_unavailable");
-        let s = e.to_string();
-        assert!(s.contains("3000×2000"), "{s}");
-        assert!(s.contains("没有缩放能力"), "{s}");
-        assert!(s.contains("未静默送原图"), "须点明未静默降级：{s}");
-        // 边界：恰好 2000 不触发（`>` 语义）。
-        assert!(decode_input(&png(2000, 2000), None, true).is_ok());
+    fn t131_fit_within_only_shrinks() {
+        assert_eq!(fit_within(1000, 800, 2000), (1000, 800), "范围内不得放大");
+        assert_eq!(fit_within(3000, 2000, 2000), (2000, 1333), "等比 + 只缩");
+        assert_eq!(fit_within(2000, 2000, 2000), (2000, 2000), "恰在阈值不缩");
+        assert_eq!(fit_within(6000, 10, 2000), (2000, 3));
+        assert!(fit_within(10000, 1, 2000).1 >= 1, "极窄条不得缩到 0");
+    }
+
+    /// TC-AC5-1 / T3.6：触发阈值 ⇒ **真降采样** + stderr 告知行（不静默）。
+    /// 用可注入的小额阈值（8×4 → 4×2）驱动真实解码/缩放/重编码路径。
+    #[test]
+    fn t131_resize_shrinks_and_reports_notice() {
+        let b = real_png(8, 4);
+        let r = decode_input_with_limits(&b, None, true, 4, 6000).expect("应缩成功");
+        assert!(r.resampled, "必须标记已降采样");
+        assert_eq!(r.original, (8, 4), "原始尺寸须保留（供告知）");
+        assert_eq!(
+            (r.image.width, r.image.height),
+            (Some(4), Some(2)),
+            "只缩不放 + 等比"
+        );
+        let n = r.notice().expect("降采样必须告知");
+        assert!(n.contains("8×4") && n.contains("4×2"), "{n}");
+        assert!(n.contains("非降级"), "须点明 ≠ 降级：{n}");
+        // 重编码产物仍是合法 PNG（可再嗅探 ⇒ 不是坏字节）。
+        assert_eq!(sniff_mime(&r.image.data), Some("image/png"));
+        // 未降采样 ⇒ 无告知行（**不刷噪声**）。
+        let small = decode_input(&real_png(4, 4), None, true).expect("小图");
+        assert!(small.notice().is_none());
+    }
+
+    /// 阈值边界：恰好 `trigger` 不缩（`>` 语义），超过才缩。
+    #[test]
+    fn t131_resize_threshold_boundary() {
+        let b = real_png(4, 4);
+        let at = decode_input_with_limits(&b, None, true, 4, 6000).expect("恰好阈值");
+        assert!(!at.resampled, "恰好等于阈值不得缩");
+        assert_eq!(at.original, (4, 4));
+        let over = decode_input_with_limits(&b, None, true, 3, 6000).expect("超阈值");
+        assert!(over.resampled);
+        assert_eq!((over.image.width, over.image.height), (Some(3), Some(3)));
+    }
+
+    /// 生产阈值语义（不构造大图，只验「恰好 2000 不触发」这一侧）。
+    #[test]
+    fn t131_production_threshold_boundary() {
+        assert!(decode_input(&png(2000, 2000), None, true).is_ok(), "2000 不触发");
     }
 
     /// TC-AC9-1：魔数对但头部截断/坏 ⇒ fail-loud（**不静默当文本**）。

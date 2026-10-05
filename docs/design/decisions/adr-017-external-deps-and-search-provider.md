@@ -23,6 +23,7 @@
 5. **统一外发防线**：`fetch` 与所有 provider 共用 `http_get`（域名策略 → 外发审批 → 重试 → 状态 → 限长读取），审批不可绕过。
 6. **凭据口径不变**（R13）：仅 `$ENV_VAR` 或 `keychain://…`；明文 ⇒ 配置校验拒绝。
 7. **依赖登记义务**：此后每引入一个外部 crate，须在本 ADR 的「外部依赖台账」追加一行（名称 / 版本 / 用途 / 替代方案评估）。
+8. **引入 `image`**（`crates/core`，`=0.25.10`，`default-features=false`，仅 `png`+`jpeg`+`gif`+`webp` 四个编解码 feature）用于 #125 MM-3（#131）DEC 层的**降采样**（业主 2026-10-05 批准 (a)）。
 
 ## 外部依赖台账
 
@@ -30,6 +31,7 @@
 |---|---|---|---|
 | `regex` | `=1.13.1` | `search_grep` 正则 | 自写子集引擎：语法残缺 + 回溯风险，维护成本高于引入 |
 | `toml` | `=1.1.6`（`parse`/`serde`/`std`） | 角色 sidecar `roles/<name>.toml` | 改 JSON sidecar（零新依赖），但偏离业主批准的 TOML 格式 |
+| `image` | `=0.25.10`（`png`/`jpeg`/`gif`/`webp`） | #131 DEC 层降采样（缩图须「解码→缩放→重编码」） | ① 零依赖自写：不可行——PNG 重编码要 deflate、JPEG 要 DCT 编码器；且自写 PNG 即便用 stored deflate，3000×2000 重新编码后仍**超 5 MiB 体积上限**（业主已裁口径），反而更糟。② 只引 `png`+`jpeg-decoder`：覆盖不到 WebP/GIF（#131 AC-1 四格式均要）。③ 改口径为「超 2000px 一律 fail-loud」：需业主改 #131 §4.2 裁定。业主选①(a)（批准 `image`） |
 | （未引入）HTML 解析库 | — | DDG 结果抽取 | 手写解析 + 「0 条 ⇒ 明确错误」兜底已满足当前鲁棒性要求 |
 
 既有外部依赖（供对照，非本 ADR 引入）：`rusqlite`（bundled）、`serde`/`serde_json`、`uuid`、`ureq`（rustls，core 异步零引入）、`tempfile`（dev）。

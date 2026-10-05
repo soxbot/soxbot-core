@@ -23,6 +23,7 @@ ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "js
 regex = "=1.13.1"
 # #118（Epic #114）：角色 sidecar `roles/<name>.toml` 解析（业主 2026 批准 TOML sidecar 格式）
 toml = { version = "=1.1.6", default-features = false, features = ["parse", "serde", "std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
