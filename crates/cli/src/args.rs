@@ -2229,4 +2229,50 @@ mod tests {
         assert!(parse_args(["--fork"]).is_err(), "--fork 缺值应拒");
         assert!(parse_args(["--session-dir"]).is_err(), "--session-dir 缺值应拒");
     }
+
+    /// #124 CLI-4：`=` 形全覆盖（会话旗）+ `session_flag_set` 未知旗拒。
+    #[test]
+    fn cli4_session_eq_forms_and_unknown() {
+        use SessionChoice as C;
+        assert_eq!(
+            plan_of(&["-p", "x", "--session=abc"]).unwrap().choice,
+            C::Resume(SessionRef { id: "abc".into(), dir: None })
+        );
+        assert_eq!(
+            plan_of(&["-p", "x", "--fork=abc"]).unwrap().choice,
+            C::Fork(SessionRef { id: "abc".into(), dir: None })
+        );
+        let p = plan_of(&["-p", "x", "--new", "--name=标题"]).unwrap();
+        assert_eq!(p.choice, C::New);
+        assert_eq!(p.name.as_deref(), Some("标题"));
+        let p = plan_of(&["-p", "x", "--session-dir=/tmp/sd"]).unwrap();
+        assert_eq!(p.dir.as_deref(), Some("/tmp/sd"));
+        // `=` 形空值 ⇒ 拒（need() 分支）。
+        for bad in ["--session=", "--fork=", "--name=", "--session-dir="] {
+            assert!(plan_of(&["-p", "x", bad]).is_err(), "{bad} 空值应拒");
+        }
+        // session_flag_set 未知旗 ⇒ UnknownFlag（不经 parse_args，直调）。
+        let mut s = SessionFlags::default();
+        assert!(session_flag_set("--bogus", None, &mut s).is_err());
+        // session_eq 对非会话 `=` 形透传 false（交给模型旗面）。
+        assert!(!session_eq("--model=x", &mut s).unwrap());
+        assert!(!session_eq("--role=x", &mut s).unwrap());
+    }
+
+    /// #124 CLI-4：`-p` 面与 TUI 面共享同一 plan（同 argv 同结果）。
+    #[test]
+    fn cli4_two_faces_same_plan() {
+        let a = parse_args(["-p", "x", "--new", "-n", "T"]).unwrap();
+        let b = parse_args(["--new", "-n", "T"]).unwrap();
+        let sa = match a {
+            Command::RunPrint { session, .. } => session,
+            o => panic!("{o:?}"),
+        };
+        let sb = match b {
+            Command::Tui { session, .. } => session,
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(sa, sb);
+        assert_eq!(sa.plan().unwrap(), sb.plan().unwrap());
+    }
 }
