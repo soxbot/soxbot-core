@@ -32,6 +32,10 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}" || exit 2
 
 GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-robust mapping"
+# 注（#127 裁定，2026-10-05）：`contract-check` **不在** GATES_ALL —— 业主裁定「**不加**」。
+#   理由：AGENTS.md §1「轻轨**不新增门禁**」；且轻轨路径已闭合（`classify-change.sh` 命中不可逆面
+#   ⇒ `contract_check=1` ⇒ 按 Checkpoint 必跑 `scripts/check-contract-compat.sh`；#127 已修 fail-open）。
+#   **缺口登记在此**：`gate all` **不覆盖**契约检查 ⇒ 触发点只有轻轨 `contract_check` + 发布门兜底。
 
 # —— 覆盖率门禁阈值（Issue #69 TG-4：判据从"工具可运行"改为"阈值强制 + 缺仪器 fail-closed"）——
 COV_LINE_THRESHOLD=95     # 行覆盖率下限 %（stable/nightly 均强制）
