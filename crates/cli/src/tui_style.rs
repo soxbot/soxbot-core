@@ -51,6 +51,23 @@ impl Role {
     }
 }
 
+/// 全局态测试互斥（#136 TUI-2）：`ENABLED` / 主题 / 色彩模式都是**进程级静态**，
+/// 跨模块并行测试会互相踩（A 的 `install()`/`set_enabled()` 插进 B 的断言之间）
+/// ⇒ **随机红**。凡动全局态的测试（`tui_style` 与 `tui_theme` 两个模块）都取此锁。
+#[cfg(test)]
+pub(crate) fn test_lock_globals() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let g = LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // 取锁后**复位基线**：全局态是进程级静态，若上一个测试中途 panic（没走到还原）
+    // 就会把 enabled=true / 别的主题漏给下一个测试 ⇒ 级联随机红（实测）。
+    // 基线 = 关闭 + dark + truecolor（即「未安装」的生产初值语义）。
+    set_enabled(false);
+    crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+    crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+    g
+}
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// 样式开关（生产入口按 `IsTerminal(stdout)` + `NO_COLOR` 探测；测试可显式置位）。
@@ -246,6 +263,7 @@ mod tests {
     ///（单测试函数串行——全局开关/模式防并行互踩；降级断言在前、启用快照在中、还原在后）。
     #[test]
     fn role_sgr_badge_paint_and_degrade_snapshot() {
+        let _g = test_lock_globals();
         // 降级（默认）：paint 原样、open_block 带 badge 无码、close 空——红线：非 TTY 零回退。
         assert!(!enabled());
         assert_eq!(paint(Role::User, "hi"), "hi");
@@ -299,6 +317,7 @@ mod tests {
     /// 既有串行快照测试上下文（本测只验证「换行守恒」这一纯结构性质）。
     #[test]
     fn reinject_color_keeps_each_line_colored() {
+        let _g = test_lock_globals();
         // 降级态（默认 false）：原样返回（红线：非 TTY 零回退，不得凭空加码）。
         if !enabled() {
             assert_eq!(reinject_color(Role::Assistant, "甲\n乙"), "甲\n乙");
@@ -322,6 +341,7 @@ mod tests {
     /// 背景+前景（满宽，含 badge 与右侧 padding）；barify 只换带标记行。
     #[test]
     fn block_bar_and_barify() {
+        let _g = test_lock_globals();
         // 降级（默认 false）：pad 到宽、无 ESC（红线：非 TTY 零回退）。
         assert!(!enabled());
         let plain = block_bar_body("❯ 你好", 10);
@@ -343,7 +363,7 @@ mod tests {
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         let bar_out = block_bar_body("❯ 问", 6);
         assert!(
-            bar_out.starts_with("\u{1b}[48;2;30;58;77;38;2;222;224;225m"),
+            bar_out.starts_with("\u{1b}[48;2;33;59;73;38;2;222;224;225m"),
             "色条应以 userBg 底 + assistant 前景开头：{bar_out:?}"
         );
         assert!(bar_out.ends_with("\u{1b}[0m"), "色条应复位：{bar_out:?}");
@@ -351,7 +371,7 @@ mod tests {
         assert_eq!(soxbot_shell_tui::render::visible_cols(&bar_out), 6);
         // barify 启用态：标记行变成色条。
         let out2 = barify(&format!("{BAR_MARK}❯ 问"), 6);
-        assert!(out2.contains("48;2;30;58;77"), "barify 应着色：{out2:?}");
+        assert!(out2.contains("48;2;33;59;73"), "barify 应着色：{out2:?}");
         // 16 色档：蓝底白字。
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::Ansi16);
         let b16 = block_bar_body("❯ 问", 6);
@@ -367,6 +387,7 @@ mod tests {
     /// 工具成败整行（降级态形状，零码）；启用态块切换含复位码。
     #[test]
     fn wrap_stream_push_block_lifecycle() {
+        let _g = test_lock_globals();
         let mut th = false;
         let mut pr = false;
         // thinking 块首：badge+首段（降级无码）。

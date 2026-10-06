@@ -937,6 +937,8 @@ mod tests {
         m.handle(_TuiEvent::Usage {
             used: 110_000,
             limit: 128_000,
+            input: 100_000,
+            output: 10_000,
         })
         .expect("用量旁路");
         let mut t = Terminal {
@@ -958,6 +960,11 @@ mod tests {
             line: "正在输入",
             queued: None,
             usage: Some((110_000, 128_000)),
+            usage_tokens: (100_000, 10_000),
+            home: None,
+            git_branch: Some("main"),
+            session_name: None,
+            thinking: Some("off"),
             current_tool: None,
             skill_count: 0,
             nodes_progress: None,

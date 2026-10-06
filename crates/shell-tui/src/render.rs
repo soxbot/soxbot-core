@@ -52,6 +52,130 @@ pub fn usage_line(used: u64, limit: u64) -> String {
     line
 }
 
+/// 紧凑 token 计数（#136 TUI-2，**逐字照抄** pi `formatTokens`）：
+/// `<1000` 原样 / `<10k` 一位小数 `k` / `<1M` 取整 `k` / `<10M` 一位小数 `M` / 否则取整 `M`。
+#[must_use]
+pub fn format_tokens(count: u64) -> String {
+    if count < 1000 {
+        count.to_string()
+    } else if count < 10_000 {
+        format!("{:.1}k", count as f64 / 1000.0)
+    } else if count < 1_000_000 {
+        format!("{}k", (count as f64 / 1000.0).round() as u64)
+    } else if count < 10_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.0)
+    } else {
+        format!("{}M", (count as f64 / 1_000_000.0).round() as u64)
+    }
+}
+
+/// cwd 的 `~` 缩写（#136 TUI-2，**照抄** pi `formatCwdForFooter`）：
+/// home 之下 ⇒ `~` / `~/子路径`；否则原样。**词法**前缀判定（不做符号链接解析，与 pi 同）。
+#[must_use]
+pub fn format_cwd_for_footer(cwd: &str, home: Option<&str>) -> String {
+    let Some(home) = home.filter(|h| !h.is_empty()) else {
+        return cwd.to_string();
+    };
+    match std::path::Path::new(cwd).strip_prefix(std::path::Path::new(home)) {
+        Ok(rel) if rel.as_os_str().is_empty() => "~".to_string(),
+        Ok(rel) => format!("~/{}", rel.display()),
+        Err(_) => cwd.to_string(),
+    }
+}
+
+/// footer 第一行（pi `FooterComponent.render` 第 1 行）：`cwd (分支) • 会话名`（缺段即省）。
+#[must_use]
+pub fn footer_pwd_line(cwd: &str, branch: Option<&str>, session: Option<&str>) -> String {
+    let mut s = cwd.to_string();
+    if let Some(b) = branch.filter(|b| !b.is_empty()) {
+        s.push_str(&format!(" ({b})"));
+    }
+    if let Some(n) = session.filter(|n| !n.is_empty()) {
+        s.push_str(&format!(" • {n}"));
+    }
+    s
+}
+
+/// footer 第二行（pi 同款）：左 = 计数段 + 上下文用量，右 = `模型[ • 档位]`，右对齐。
+///
+/// ★**本仓差异（不造数）**：pi 还有 `R缓存读 / W缓存写 / CH命中% / $成本` 与 `(auto)`——
+/// 本仓**无这些数据源**（provider 只给 input/output/context），故**不显示**（登记于 ADR-023）。
+/// ★`↑in ↓out` 仅在**有真值**（>0）时出现；无真值 ⇒ 整段省略（不显示 0，不造数）。
+/// 上下文段着色与 pi 同阈值：`>90%` 红 / `>70%` 黄 / 其余不额外着色。
+#[must_use]
+pub fn footer_stats_line(
+    usage: Option<(u64, u64)>,
+    tokens: (u64, u64),
+    model: &str,
+    thinking: Option<&str>,
+    width: usize,
+    c: &StatusColors,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if tokens.0 > 0 {
+        parts.push(format!("↑{}", format_tokens(tokens.0)));
+    }
+    if tokens.1 > 0 {
+        parts.push(format!("↓{}", format_tokens(tokens.1)));
+    }
+    let (ctx_seg, ctx_sgr) = match usage {
+        Some((used, limit)) if limit > 0 => {
+            let pct = used as f64 * 100.0 / limit as f64;
+            let sgr = if pct > 90.0 {
+                c.err.clone()
+            } else if pct > 70.0 {
+                c.warn.clone()
+            } else {
+                None
+            };
+            (format!("{pct:.1}%/{}", format_tokens(limit)), sgr)
+        }
+        // 未上报（或窗口未知）⇒ pi 的 `?/<窗口>`；窗口未知时以 `—` 明示（不编数字）。
+        _ => ("?/—".to_string(), None),
+    };
+    let mut left = parts.join(" ");
+    if !left.is_empty() {
+        left.push(' ');
+    }
+    left.push_str(&c.paint(&ctx_sgr, &ctx_seg));
+    let left_w = visible_cols(&left);
+
+    // pi：`model` + （模型支持推理时）` • <档位>`；`off` 显式写作 `thinking off`。
+    let right = match thinking {
+        Some("off") => format!("{model} • thinking off"),
+        Some(l) => format!("{model} • {l}"),
+        None => model.to_string(),
+    };
+
+    if left_w > width {
+        // 左侧独自超宽 ⇒ 截断左侧（pi 用 "..." 尾标）。
+        let cut = truncate_cols(&left, width.saturating_sub(3));
+        return format!("{}...", c.paint(&c.dim, &cut));
+    }
+    let painted_left = c.paint(&c.dim, &left);
+    let min_pad = 2usize;
+    let right_w = visible_cols(&right);
+    if left_w + min_pad + right_w <= width {
+        let pad = width - left_w - right_w;
+        return format!(
+            "{painted_left}{}{}",
+            " ".repeat(pad),
+            c.paint(&c.dim, &right)
+        );
+    }
+    let avail = width.saturating_sub(left_w + min_pad);
+    if avail == 0 {
+        return painted_left;
+    }
+    let trunc = truncate_cols(&right, avail);
+    let tw = visible_cols(&trunc);
+    format!(
+        "{painted_left}{}{}",
+        " ".repeat(width.saturating_sub(left_w + tw)),
+        c.paint(&c.dim, &trunc)
+    )
+}
+
 /// k 格式：`38.2k` / `128k`（1 位小数，整数不带小数点）。
 pub fn format_k(v: u64) -> String {
     if v >= 1000 {
@@ -233,6 +357,16 @@ pub struct FrameCtx<'a> {
     pub queued: Option<usize>,
     /// 用量 (used, limit)（None=未上报）。
     pub usage: Option<(u64, u64)>,
+    /// 累计**真实** input/output token（#136 TUI-2：footer `↑in ↓out`；0=无真值 ⇒ 不显示）。
+    pub usage_tokens: (u64, u64),
+    /// home 目录（footer 的 `~` 缩写；None ⇒ 不缩写）。
+    pub home: Option<&'a str>,
+    /// git 分支（None = 非仓库/未知 ⇒ 不显示）。
+    pub git_branch: Option<&'a str>,
+    /// 会话名（None = 未命名 ⇒ 不显示）。
+    pub session_name: Option<&'a str>,
+    /// 思考档位（`off`/`high`/…；None = 模型不支持推理 ⇒ 不显示 `• …` 段）。
+    pub thinking: Option<&'a str>,
     /// 当前执行中的工具名（None=无）。
     pub current_tool: Option<&'a str>,
     /// 已装载技能数（`/reload` 计数联动，TC-A6-2；M1b 起数据化，替代 M1a 静态文案）。
@@ -266,6 +400,10 @@ pub struct StatusColors {
     pub label: Option<String>,
     pub value: Option<String>,
     pub warn: Option<String>,
+    /// footer 次要文本（#136 TUI-2：pi `dim`）——两种 dim 之一，pi 的 footer 整行 dim。
+    pub dim: Option<String>,
+    /// footer 上下文超限（#136 TUI-2：pi `error`，>90% 用）。
+    pub err: Option<String>,
 }
 
 impl StatusColors {
@@ -389,54 +527,28 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         ),
         width.saturating_sub(1),
     ));
+    // #136 TUI-2：footer 两行（pi 1:1 布局）——第一行 `cwd (分支) • 会话名`（dim），
+    // 第二行 左=计数+上下文 / 右=`模型 • 档位`（右对齐，dim）。旧的「📁 目录 · 模型」
+    // 行与「上下文 …」行退役（信息全在 footer 两行里，不再重复占屏）。
+    let cwd_home = format_cwd_for_footer(ctx.cwd, ctx.home);
     lines.push(pad_to_width(
-        &format!(
-            "{} {}  ·  {}",
-            c.paint(&c.label, "📁"),
-            c.paint(&c.value, ctx.cwd),
-            c.paint(&c.value, ctx.provider_model),
+        &c.paint(
+            &c.dim,
+            &footer_pwd_line(&cwd_home, ctx.git_branch, ctx.session_name),
         ),
         width.saturating_sub(1),
     ));
-    let usage_row = match ctx.usage {
-        Some((used, limit)) => {
-            let pct = used
-                .saturating_mul(100)
-                .checked_div(limit)
-                .unwrap_or(0)
-                .min(100);
-            let base = format!(
-                "{} {}",
-                c.paint(&c.label, "上下文"),
-                c.paint(&c.value, &usage_line(used, limit)),
-            );
-            // 阈值警示段独立着色（usage_line 尾巴含 ⚠ 文案）。
-            if pct >= 80 {
-                let warn_note = if pct >= 95 {
-                    "  ⚠⚠ 超限预警：请精简对话"
-                } else {
-                    "  ⚠ 接近上下文上限"
-                };
-                let _ = &base;
-                format!(
-                    "{} {}",
-                    c.paint(&c.label, "上下文"),
-                    c.paint(
-                        &c.value,
-                        &format!("上下文 {}/{}（{pct}%）", format_k(used), format_k(limit))
-                    ),
-                ) + &c.paint(&c.warn, warn_note)
-            } else {
-                base
-            }
-        }
-        None => format!(
-            "{} {}",
-            c.paint(&c.label, "⏳ 上下文"),
-            c.paint(&c.value, "—/—（—%）")
+    lines.push(pad_to_width(
+        &footer_stats_line(
+            ctx.usage,
+            ctx.usage_tokens,
+            ctx.provider_model,
+            ctx.thinking,
+            width.saturating_sub(1),
+            c,
         ),
-    };
-    lines.push(pad_to_width(&usage_row, width.saturating_sub(1)));
+        width.saturating_sub(1),
+    ));
     // ★ raw mode 下终端不做 \n→\r\n 翻译（ONLCR 关闭）——行分隔必须显式 \r\n，
     //   否则每行写完列位置不归零 ⇒ 内容沿列方向堆积成「多列马赛克」（#94 走查实证）。
     lines.join("\r\n")
@@ -639,6 +751,11 @@ mod frame_tests {
             line: "",
             queued: None,
             usage: Some((291, 1000)),
+            usage_tokens: (0, 0),
+            home: Some("~"),
+            git_branch: Some("main"),
+            session_name: None,
+            thinking: Some("high"),
             current_tool: None,
             skill_count: 0,
             nodes_progress: None,
@@ -710,11 +827,13 @@ mod frame_tests {
             lines[6].contains("待命") && lines[6].contains("skill"),
             "状态1 状态行+skill（#112-P4d 改版：状态行入状态区）"
         );
+        // #136 TUI-2：末两行 = pi 同款 footer——第一行 cwd(分支 • 会话名)、
+        // 第二行 左=计数+上下文 / 右=`模型 • 档位`（旧的「📁 目录 · 模型」「上下文 …」已退役）。
+        assert!(lines[7].contains("~/soxbot (main)"), "footer1 cwd+分支：{lines:?}");
         assert!(
-            lines[7].contains("~/soxbot") && lines[7].contains("jingyuan/glm-5.3"),
-            "状态2 目录+渠道模型"
+            lines[8].contains("jingyuan/glm-5.3") && lines[8].contains("29.1%/1.0k"),
+            "footer2 模型 + 上下文用量：{lines:?}"
         );
-        assert!(lines[8].contains("上下文"), "状态3 用量");
         // pending 3 行保头（完整历史行不尾随）；第三行「l3」在帧内。
         assert!(f.contains("l1") && f.contains("l3"), "完整行保头：{f}");
         // 无 pending ⇒ 纯状态区 6 行。
@@ -778,7 +897,8 @@ mod frame_tests {
         // 纯内容（无 pad）："> " + MARKER 剥码宽 = 2。
         assert_eq!(visible_cols("> \u{1b}_pi:c\u{7}"), 2);
         assert!(f.contains("待命"));
-        assert!(f.contains("上下文"));
+        // #136 TUI-2：上下文用量改由 footer 第二行承载（`used%/limit`，不再有「上下文」字样）。
+        assert!(f.contains("29.1%/1.0k"), "footer 用量段：{f}");
     }
 
     /// #97 补全清单：`/` 列全部 12 命令；前缀过滤；非 / 不出现。
@@ -820,4 +940,146 @@ pub struct Rgb {
     pub r: u8,
     pub g: u8,
     pub b: u8,
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::*;
+
+    /// 与 `frame_tests::ctx` 同形的最小帧上下文（footer 测试自备，避免跨模块取私有 helper）。
+    fn ctx(text: &str, width: usize, height: usize) -> FrameCtx<'_> {
+        FrameCtx {
+            text,
+            state: TuiState::Idle,
+            line: "",
+            queued: None,
+            usage: Some((291, 1000)),
+            usage_tokens: (0, 0),
+            home: Some("~"),
+            git_branch: Some("main"),
+            session_name: None,
+            thinking: Some("high"),
+            current_tool: None,
+            skill_count: 0,
+            nodes_progress: None,
+            cwd: "~/soxbot",
+            provider_model: "jingyuan/glm-5.3",
+            spinner_tick: 0,
+            cursor_pos: None,
+            colors: Default::default(),
+            width,
+            height,
+        }
+    }
+
+    /// #136 TUI-2：`format_tokens` 逐值锚定 pi `formatTokens`（金标由 node 现算得出，
+    /// 含 1000/10k/1M/10M 四个阶跃与 9.95k 这类「浮点表示不稳」的边界）。
+    #[test]
+    fn tui2_format_tokens_matches_pi() {
+        let golden: [(u64, &str); 19] = [
+            (0, "0"),
+            (1, "1"),
+            (999, "999"),
+            (1000, "1.0k"),
+            (1050, "1.1k"),
+            (1550, "1.6k"),
+            (9949, "9.9k"),
+            (9950, "9.9k"),
+            (10_000, "10k"),
+            (10_500, "11k"),
+            (99_999, "100k"),
+            (125_000, "125k"),
+            (999_999, "1000k"),
+            (1_000_000, "1.0M"),
+            (1_050_000, "1.1M"),
+            (9_950_000, "9.9M"),
+            (10_000_000, "10M"),
+            (15_000_000, "15M"),
+            (123_456_789, "123M"),
+        ];
+        for (n, want) in golden {
+            assert_eq!(format_tokens(n), want, "format_tokens({n})");
+        }
+    }
+
+    /// #136 TUI-2：`~` 缩写**判前缀**（pi 口径）——`/home/ux` 不得被缩成 `~x`
+    ///（旧口径 `replacen(home, "~")` 是子串替换，会在这里出错）。
+    #[test]
+    fn tui2_cwd_abbrev_judges_prefix_not_substring() {
+        assert_eq!(format_cwd_for_footer("/home/u/proj", Some("/home/u")), "~/proj");
+        assert_eq!(format_cwd_for_footer("/home/u", Some("/home/u")), "~");
+        assert_eq!(
+            format_cwd_for_footer("/home/ux/x", Some("/home/u")),
+            "/home/ux/x",
+            "同前缀但不同目录 ⇒ 不缩写"
+        );
+        assert_eq!(format_cwd_for_footer("/other/x", Some("/home/u")), "/other/x");
+        assert_eq!(format_cwd_for_footer("/w", None), "/w");
+        assert_eq!(format_cwd_for_footer("/w", Some("")), "/w");
+        let cwd = ctx("", 80, 24);
+        assert_eq!(format_cwd_for_footer(cwd.cwd, cwd.home), "~/soxbot");
+    }
+
+    /// #136 TUI-2：第一行 `cwd (分支) • 会话名`——缺段即省（不显示空括号/空点号）。
+    #[test]
+    fn tui2_pwd_line_omits_missing_parts() {
+        assert_eq!(
+            footer_pwd_line("~/p", Some("main"), Some("s1")),
+            "~/p (main) • s1"
+        );
+        assert_eq!(footer_pwd_line("~/p", None, None), "~/p");
+        assert_eq!(footer_pwd_line("~/p", Some(""), Some("")), "~/p");
+        assert_eq!(footer_pwd_line("~/p", Some("main"), None), "~/p (main)");
+        assert_eq!(footer_pwd_line("~/p", None, Some("s1")), "~/p • s1");
+    }
+
+    /// #136 TUI-2：第二行布局——右对齐、阈值着色、`↑↓` **仅在有真值**时出现
+    ///（本仓无缓存/计费数据源 ⇒ `R/W/CH/$/(auto)` 一律不显示：**不造数**）。
+    #[test]
+    fn tui2_stats_line_layout_colors_and_no_fabrication() {
+        let c = StatusColors {
+            dim: Some("2".to_string()),
+            warn: Some("1;33".to_string()),
+            err: Some("1;31".to_string()),
+            ..Default::default()
+        };
+        let l = footer_stats_line(Some((116_600, 200_000)), (0, 0), "glm-5.3", Some("high"), 60, &c);
+        assert!(l.contains("58.3%/200k"), "{l:?}");
+        assert!(!l.contains('↑') && !l.contains('↓'), "无真值不得显示计数段：{l:?}");
+        assert!(!l.contains(" (auto)"), "本仓无自动压缩 ⇒ 不得显示 (auto)：{l:?}");
+        assert!(l.contains("glm-5.3 • high"), "{l:?}");
+        assert_eq!(visible_cols(&l), 60, "右段右对齐到整宽：{l:?}");
+
+        let l2 = footer_stats_line(None, (1_234, 5_678), "m", None, 40, &c);
+        assert!(l2.contains("↑1.2k") && l2.contains("↓5.7k"), "pi 顺序 ↑ 前 ↓ 后：{l2:?}");
+        assert!(l2.contains("?/—"), "窗口未知 ⇒ 明示未知（不编数字）：{l2:?}");
+        assert!(!l2.contains('•'), "模型不支持推理 ⇒ 无档位段：{l2:?}");
+
+        let l3 = footer_stats_line(None, (0, 0), "m", Some("off"), 40, &c);
+        assert!(l3.contains("m • thinking off"), "pi 口径 off 写作 thinking off：{l3:?}");
+
+        let warn = footer_stats_line(Some((80_000, 100_000)), (0, 0), "m", None, 40, &c);
+        assert!(warn.contains("1;33"), ">70% ⇒ warning：{warn:?}");
+        let err = footer_stats_line(Some((95_000, 100_000)), (0, 0), "m", None, 40, &c);
+        assert!(err.contains("1;31"), ">90% ⇒ error：{err:?}");
+        let plain = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, 40, &c);
+        assert!(!plain.contains("1;33") && !plain.contains("1;31"), "{plain:?}");
+
+        let narrow = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", Some("xhigh"), 20, &c);
+        assert!(visible_cols(&narrow) <= 20, "窄屏不得溢出：{narrow:?}");
+        let too_left = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, 3, &c);
+        assert!(too_left.ends_with("..."), "左侧独宽 ⇒ 截断 + 尾标：{too_left:?}");
+    }
+
+    /// #136 TUI-2：帧里 footer 两行**真的在**（且旧的「📁 目录 · 模型」行已退役）。
+    #[test]
+    fn tui2_frame_contains_footer_two_lines() {
+        let f = build_frame(&ctx("流", 80, 24));
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        assert_eq!(lines.len(), 1 + 6, "pending 1 行 + 状态区 6 行：{lines:?}");
+        assert!(lines[5].contains("~/soxbot (main)"), "第一行：{lines:?}");
+        assert!(lines[6].contains("jingyuan/glm-5.3 • high"), "第二行：{lines:?}");
+        assert!(lines[6].contains("29.1%/1.0k"), "上下文段：{lines:?}");
+        assert!(!f.contains("📁"), "旧目录行退役：{f:?}");
+    }
 }

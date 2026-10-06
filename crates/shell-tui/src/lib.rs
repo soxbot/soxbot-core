@@ -63,6 +63,8 @@ mod tests {
         m.handle(TuiEvent::Usage {
             used: 110_000,
             limit: 128_000,
+            input: 100_000,
+            output: 10_000,
         })
         .expect("用量");
         m.handle(TuiEvent::RunCompleted).expect("完成");

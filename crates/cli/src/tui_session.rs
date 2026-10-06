@@ -109,8 +109,16 @@ pub enum TuiExit {
 
 /// TUI 会话回环：事件泵 + 键路由 + 契约拉取 + 审批桥（#94）。
 pub struct TuiInfo {
-    /// 工作目录（~ 缩写后显示串）。
+    /// 工作目录（**原始绝对路径**；`~` 缩写在呈现层由 `format_cwd_for_footer` 做——
+    /// #136 TUI-2：旧口径在 main.rs 用 `replacen(home, "~")` 拼串，属**子串替换**
+    /// （可能替换到路径中段、且不判前缀）⇒ 已统一到 pi 的 `formatCwdForFooter` 口径）。
     pub cwd: String,
+    /// home 目录（footer 的 `~` 缩写；None = 不缩写）。
+    pub home: Option<String>,
+    /// 思考档位（`off`/`high`/…；None = **模型不支持推理** ⇒ footer 不显示档位段）。
+    pub thinking: Option<String>,
+    /// 会话名（`-n/--name`；None = 未命名 ⇒ 不显示）。
+    pub session_name: Option<String>,
     /// 渠道/模型（如 `jingyuan/glm-5.3`）。
     pub provider_model: String,
     /// 技能计数（#99 T4：来自 skills::discover；/reload 后更新）。
@@ -459,6 +467,58 @@ fn logs_summary(paths: &RuntimePaths) -> String {
 
 /// 技能根装配（#107-T5 S4：旗治理构造）——`--no-skills` 全空（发现禁用）；
 /// 否则 from_layout（用户级+工作区级）+ `--skill` 附加根（可重复，追加扫描）。
+/// 读 `.git/HEAD` 得当前分支名（#136 TUI-2，footer 第一行的 `(分支)`）。
+///
+/// - 普通仓库：`cwd/.git/HEAD` = `ref: refs/heads/<branch>` ⇒ 取 `<branch>`；
+/// - **worktree**：`cwd/.git` 是文件（`gitdir: <dir>`）⇒ 顺该指针读 `HEAD`；
+/// - 其余（非仓库 / detached HEAD / 读不到）⇒ `None`（**不显示，不猜**）。
+#[must_use]
+pub fn detect_git_branch(cwd: &std::path::Path) -> Option<String> {
+    let dot = cwd.join(".git");
+    let head_path = if dot.is_dir() {
+        dot.join("HEAD")
+    } else {
+        let raw = std::fs::read_to_string(&dot).ok()?;
+        let dir = raw.trim().strip_prefix("gitdir:")?.trim();
+        if dir.is_empty() {
+            return None;
+        }
+        let dir = std::path::Path::new(dir);
+        // worktree 的 gitdir 可能是相对路径（相对 cwd）。
+        if dir.is_absolute() {
+            dir.join("HEAD")
+        } else {
+            cwd.join(dir).join("HEAD")
+        }
+    };
+    let raw = std::fs::read_to_string(head_path).ok()?;
+    let r = raw.trim();
+    r.strip_prefix("ref: refs/heads/")
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+}
+
+/// 读 models.json 判「当前模型是否声明支持推理」（#136 TUI-2：footer 的档位段
+/// **只在支持时**显示——pi 同口径 `state.model?.reasoning`）。
+///
+/// 只读**能力位**（不解析凭据：缺 key 不该让档位段消失）；读不到 / 无该模型 ⇒ `false`
+/// （= 不显示档位段，**不猜「支持」**）。
+#[must_use]
+pub fn model_supports_reasoning(
+    models_path: &std::path::Path,
+    provider: &str,
+    model: &str,
+) -> bool {
+    match soxbot_core::provider::config::ModelsConfig::load(models_path) {
+        Ok(m) => m
+            .providers
+            .get(provider)
+            .and_then(|p| p.models.get(model))
+            .is_some_and(|d| d.reasoning),
+        Err(_) => false,
+    }
+}
+
 pub fn build_skill_roots(
     paths: &RuntimePaths,
     workspace: &std::path::Path,
@@ -532,6 +592,8 @@ pub fn run_tui(
         size: (usize, usize),
         skill_count: usize,
         spinner_tick: usize,
+        // #136 TUI-2：git 分支（`.git/HEAD` 探测结果；None = 非仓库/未知）。
+        git_branch: Option<&'a str>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -539,6 +601,11 @@ pub fn run_tui(
             line,
             queued: m.queued_notice,
             usage: m.usage,
+            usage_tokens: m.usage_tokens,
+            home: info.home.as_deref(),
+            git_branch,
+            session_name: info.session_name.as_deref(),
+            thinking: info.thinking.as_deref(),
             nodes_progress: m.node_progress,
             current_tool,
             cwd: &info.cwd,
@@ -558,16 +625,23 @@ pub fn run_tui(
                 label: Some(crate::tui_theme::token_sgr("muted")),
                 value: Some(crate::tui_theme::token_sgr("text")),
                 warn: Some(crate::tui_theme::token_sgr("warning")),
+                // #136 TUI-2：footer 两行整体 dim（pi 同款）；上下文 >90% 用 error。
+                dim: Some(crate::tui_theme::token_sgr("dim")),
+                err: Some(crate::tui_theme::token_sgr("err")),
             },
             width: size.0,
             height: size.1,
         }
     }
+    // #136 TUI-2：footer 第一行的 git 分支（初始探测；两处构帧前重读 `.git/HEAD`——
+    // 几十字节，与一次 markdown 渲染同量级；pi 用 fs watcher 做缓存，本仓先用最简形态）。
+    let mut git_branch = detect_git_branch(&workspace);
     {
         let pending = crate::tui_session::pending_tail(sb.text(), committed_lines);
         // #112-P6j：活动区里的色条标记同样换成真色条（宽度取终端列）。
         let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
+        git_branch = detect_git_branch(&workspace);
         let ctx = make_ctx(
             &m,
             pending.as_str(),
@@ -579,6 +653,7 @@ pub fn run_tui(
             backend.size(),
             skill_count,
             0,
+            git_branch.as_deref(),
         );
         let _ = backend.draw(&ctx);
     }
@@ -1551,6 +1626,7 @@ pub fn run_tui(
         }
         let pending = crate::tui_session::pending_tail(text, committed_lines);
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
+        git_branch = detect_git_branch(&workspace);
         let ctx = make_ctx(
             &m,
             pending.as_str(),
@@ -1562,6 +1638,7 @@ pub fn run_tui(
             backend.size(),
             skill_count,
             spinner_tick,
+            git_branch.as_deref(),
         );
         let _ = backend.draw(&ctx);
     }
@@ -1744,7 +1821,10 @@ mod tests {
             Arc::new(RuntimePaths::from_root(tmp.path().to_path_buf())),
             Arc::<std::path::Path>::from(std::path::PathBuf::from("/tmp")),
             TuiInfo {
-                cwd: "~/soxbot".into(),
+                cwd: "/home/u/soxbot".into(),
+                home: Some("/home/u".into()),
+                thinking: Some("high".into()),
+                session_name: Some("demo".into()),
                 provider_model: "jingyuan/glm-5.3".into(),
                 skill_count: 12,
                 prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
@@ -1780,6 +1860,8 @@ mod tests {
             on_event(&RunEvent::Usage {
                 used: 291,
                 limit: 1000,
+                input: 280,
+                output: 11,
             });
             std::thread::sleep(Duration::from_millis(100)); // 让 UI 绘制中间态帧
             on_event(&RunEvent::TextDelta("你好！".into()));
@@ -2934,6 +3016,8 @@ mod tests {
             on_event(&RunEvent::Usage {
                 used: 100,
                 limit: 1000,
+                input: 90,
+                output: 10,
             });
             if goal == "任务" {
                 // 有界等待取消（#94 时序教训：禁无限阻塞）。
@@ -3927,6 +4011,9 @@ mod tests {
     fn t_d_status_snapshot() {
         let info = TuiInfo {
             cwd: "/w".into(),
+            home: None,
+            thinking: None,
+            session_name: None,
             provider_model: "jingyuan/glm-5.3".into(),
             skill_count: 3,
             prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
@@ -4366,5 +4453,66 @@ mod session_cli_tests {
     fn tui_session_args_default_is_inert() {
         let d = TuiSessionArgs::default();
         assert!(d.sessions_dir.is_none() && !d.no_session && d.session_title.is_none());
+    }
+
+    /// #136 TUI-2：`.git/HEAD` 分支探测——普通仓库 / detached / 非仓库 / worktree。
+    #[test]
+    fn tui2_detect_git_branch_all_shapes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // 非仓库：无 .git ⇒ None。
+        assert_eq!(detect_git_branch(root), None);
+        // 普通仓库。
+        let git = root.join(".git");
+        std::fs::create_dir_all(&git).expect("mkdir .git");
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/feat/tui\n").expect("HEAD");
+        assert_eq!(detect_git_branch(root).as_deref(), Some("feat/tui"));
+        // detached HEAD（裸 sha）⇒ None（不显示，不猜）。
+        std::fs::write(git.join("HEAD"), "0f0f0f0f0f0f\n").expect("HEAD");
+        assert_eq!(detect_git_branch(root), None);
+        // 空 ref ⇒ None。
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/\n").expect("HEAD");
+        assert_eq!(detect_git_branch(root), None);
+        // worktree：`.git` 是**文件**（`gitdir: <相对路径>`）。
+        let wt = root.join("wt");
+        std::fs::create_dir_all(wt.join("gits/wt1")).expect("mkdir wtdir");
+        std::fs::write(wt.join("gits/wt1/HEAD"), "ref: refs/heads/wt-branch\n").expect("HEAD");
+        std::fs::write(wt.join(".git"), "gitdir: gits/wt1\n").expect(".git file");
+        assert_eq!(detect_git_branch(&wt).as_deref(), Some("wt-branch"));
+        // worktree 指针坏掉（无 gitdir: 前缀 / 目标无 HEAD）⇒ None。
+        std::fs::write(wt.join(".git"), "garbage\n").expect(".git file");
+        assert_eq!(detect_git_branch(&wt), None);
+        std::fs::write(wt.join(".git"), "gitdir: missing-dir\n").expect(".git file");
+        assert_eq!(detect_git_branch(&wt), None);
+        // 相对 gitdir 指向绝对路径（覆盖绝对分支）。
+        let abs = root.join("abs-git");
+        std::fs::create_dir_all(&abs).expect("mkdir");
+        std::fs::write(abs.join("HEAD"), "ref: refs/heads/abs\n").expect("HEAD");
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", abs.display())).expect(".git");
+        assert_eq!(detect_git_branch(&wt).as_deref(), Some("abs"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #136 TUI-2：footer 档位段的能力位判定——**只读 ability**，读不到/无模型 ⇒ false
+    ///（= 不显示档位段：不猜「支持推理」）。
+    #[test]
+    fn tui2_model_supports_reasoning_reads_caps_only() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let p = tmp.path().join("models.json");
+        // 缺文件 ⇒ false（不 panic、不猜）。
+        assert!(!model_supports_reasoning(&p, "pr", "m1"));
+        std::fs::write(
+            &p,
+            r#"{"providers":{"pr":{"api":"openai-completions","baseUrl":"https://x","models":{"m1":{"reasoning":true,"contextWindow":1000,"maxTokens":10},"m2":{"reasoning":false,"contextWindow":1000,"maxTokens":10}}}}}"#,
+        )
+        .expect("写 models.json");
+        assert!(model_supports_reasoning(&p, "pr", "m1"), "reasoning:true ⇒ true");
+        assert!(!model_supports_reasoning(&p, "pr", "m2"), "reasoning:false ⇒ false");
+        assert!(!model_supports_reasoning(&p, "pr", "nope"), "无该模型 ⇒ false");
+        assert!(!model_supports_reasoning(&p, "nope", "m1"), "无该 provider ⇒ false");
+        // 坏 JSON ⇒ false（fail-soft：footer 少一段，不阻塞会话）。
+        std::fs::write(&p, b"{not json").expect("写坏 json");
+        assert!(!model_supports_reasoning(&p, "pr", "m1"));
+        let _ = std::fs::remove_dir_all(tmp.path());
     }
 }

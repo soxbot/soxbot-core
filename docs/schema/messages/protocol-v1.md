@@ -111,6 +111,21 @@
 正文长度上限 **1 MiB**（`TOOL_EVENT_TEXT_LIMIT_BYTES`，超限显式截断并标注）。
 **兼容性**：新增字段号 5（原 `reserved 5..15` 的首槽）⇒ **纯增量**，旧消费端忽略即可（conformance C-3/C-4 语义不变）。
 
+## 4.2 用量消息字段口径（[#136](https://github.com/soxbot/soxbot-core/issues/136) TUI-2）
+
+`BudgetUpdated` 增两个**纯增量**字段，供客户端呈现「累计 **真实** input/output token」
+（pi footer 的 `↑in ↓out`）：
+
+| 消息 | 字段 | 字段号 | 口径 |
+| --- | --- | --- | --- |
+| `BudgetUpdated` | `input_tokens` | **5** | 累计真实 input token（provider 的 usage 真值求和）。**0 = 无真值**（provider 不给 usage）⇒ 客户端**不显示该段**（不造数） |
+| `BudgetUpdated` | `output_tokens` | **6** | 累计真实 output token（同上） |
+
+`tokens_used` = **provider 真值优先、无真值回落估算**的累计用量（与 `input+output` 的
+关系：有真值时二者相等；无真值时 `tokens_used` 为估算而 `input_tokens=output_tokens=0`）。
+**兼容性**：字段号 5/6 原属 `reserved 5 to 15`（现改 `reserved 7 to 15`）⇒ 旧消费端忽略即可。
+**计费/缓存**（`cost_micros` 之外的 `R/W/CH`）本仓**无数据源** ⇒ 不发、不显示。
+
 ## 5. 枚举
 
 | 枚举 | 值 | 备注 |

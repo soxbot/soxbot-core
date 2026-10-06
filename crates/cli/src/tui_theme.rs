@@ -47,11 +47,18 @@ impl ColorMode {
     }
 }
 
-/// 主题：soxbot 消费的 pi token 子集（`None` = 终端默认色，渲染时不加码）。
+/// 主题：pi token **全表**（`crate::pi_theme::TOKEN_NAMES` 56 项，dark/light 逐字照抄
+/// pi JSON）+ 兼容字段（由全表派生，供 5 角色面与旧调用点直取）。
+///
+/// `None` = 终端默认色（渲染时不加码）。
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub name: String,
     pub appearance: Appearance,
+    /// pi token 全表（`None` = 终端默认色 / 缺项）。★#136 TUI-2 起为**唯一真源**，
+    /// 兼容字段（`user`/`muted`/…）由它派生——旧代码只挑 9 个 token，状态栏/工具块/
+    /// markdown/思考档位各自需要别的 token（`dim`/`borderMuted`/`toolSuccessBg`/…）。
+    tokens: std::collections::BTreeMap<&'static str, Option<Srgb>>,
     /// 用户提示词（pi userMessage 蓝系）。
     pub user: Option<Srgb>,
     /// 用户提示词**色条底色**（#112-P6j 业主拍板「蓝色底白字」）：整行满宽背景。
@@ -78,38 +85,70 @@ const fn rgb(r: u8, g: u8, b: u8) -> Option<Srgb> {
     Some(Srgb { r, g, b })
 }
 
-/// pi dark 主题烘焙值（#dee0e1 等 9 token；okhsl.rs 测试与 node 现算双锚定）。
+/// 内置主题（dark / light）：**从 pi 全表派生**（#136 TUI-2）。
+///
+/// 兼容字段（`user`=mdLink、`user_bg`=userMessageBg、`assistant`=text、
+/// `thinking`=thinkingText、`tool_ok`=success、`tool_err`=error、`muted`/`dim`/
+/// `warning`/`accent` 同名）——取值与旧烘焙表**逐位一致**（既有测试锚定）。
+/// 未知主题名 ⇒ 落 dark（与旧 `_ =>` 分支同义）。
 #[must_use]
 pub fn built_in(name: &str) -> Theme {
+    let p = crate::pi_theme::built_in(name)
+        .or_else(|| crate::pi_theme::built_in("dark"))
+        .expect("pi 内置 dark 表必须存在");
+    let appearance = if p.appearance == "light" {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    };
+    let g = |k: &str| p.token(k);
+    Theme {
+        name: p.name.to_string(),
+        appearance,
+        tokens: p.tokens.clone(),
+        user: g("mdLink"),
+        user_bg: g("userMessageBg"),
+        assistant: g("text"),
+        thinking: g("thinkingText"),
+        tool_ok: g("success"),
+        tool_err: g("error"),
+        muted: g("muted"),
+        dim: g("dim"),
+        warning: g("warning"),
+        accent: g("accent"),
+    }
+}
+
+/// 主题 token 查询（#136 TUI-2）：**pi 全表优先**。
+///
+/// ① `name` 是 pi token 名（`dim`/`toolSuccessBg`/`mdHeading`/`thinkingXhigh`…）⇒ 查表；
+/// ② soxbot 短别名（`ok`/`err`/`thinking`/`user`）⇒ 映射到 pi 名后再查；
+/// ③ 表里没有（system / 自定义主题的缺项）⇒ **回退兼容字段**（旧行为不破）。
+#[must_use]
+pub fn token_of(t: &Theme, name: &str) -> Option<Srgb> {
+    let pi_name = match name {
+        "ok" => "success",
+        "err" => "error",
+        "thinking" => "thinkingText",
+        "user" => "mdLink",
+        "userBg" => "userMessageBg",
+        other => other,
+    };
+    if let Some(v) = t.tokens.get(pi_name) {
+        return *v;
+    }
     match name {
-        "light" => Theme {
-            name: "light".into(),
-            appearance: Appearance::Light,
-            user: rgb(47, 120, 153),      // #2f7899 mdLink/blue
-            user_bg: rgb(216, 233, 245),  // #d8e9f5 淡蓝底（配 assistant 深字）
-            assistant: rgb(59, 63, 65),   // #3b3f41 text
-            thinking: rgb(124, 134, 140), // #7c868c thinkingText
-            tool_ok: rgb(51, 126, 88),    // #337e58 success
-            tool_err: rgb(200, 37, 61),   // #c8253d error
-            muted: rgb(103, 113, 118),    // #677176 muted
-            dim: rgb(135, 144, 149),      // #879095 dim
-            warning: rgb(143, 104, 2),    // #8f6802 warning
-            accent: rgb(116, 89, 180),    // #7459b4 accent
-        },
-        _ => Theme {
-            name: "dark".into(),
-            appearance: Appearance::Dark,
-            user: rgb(105, 173, 208),      // #69add0 mdLink/blue
-            user_bg: rgb(30, 58, 77),      // #1e3a4d 深蓝底（配 assistant 白字）
-            assistant: rgb(222, 224, 225), // #dee0e1 text
-            thinking: rgb(150, 160, 164),  // #96a0a4 thinkingText
-            tool_ok: rgb(104, 183, 141),   // #68b78d success
-            tool_err: rgb(234, 127, 129),  // #ea7f81 error
-            muted: rgb(157, 165, 169),     // #9da5a9 muted
-            dim: rgb(126, 136, 142),       // #7e888e dim
-            warning: rgb(205, 154, 34),    // #cd9a22 warning
-            accent: rgb(167, 152, 215),    // #a798d7 accent
-        },
+        "muted" => t.muted,
+        "dim" => t.dim,
+        "warning" => t.warning,
+        "accent" => t.accent,
+        "text" => t.assistant,
+        "ok" | "success" => t.tool_ok,
+        "err" | "error" => t.tool_err,
+        "thinking" => t.thinking,
+        "user" => t.user,
+        "userBg" => t.user_bg,
+        _ => None,
     }
 }
 
@@ -306,12 +345,17 @@ pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
     let t = current();
     let f = |c: Option<Srgb>| c.map(|c| fg_sgr(&c, m)).unwrap_or_default();
     let b = |c: Option<Srgb>| c.map(|c| bg_sgr(&c, m)).unwrap_or_default();
+    // #136 TUI-2：改取 pi **md\* token**（1:1 —— pi `getMarkdownTheme()` 直映射：
+    // heading=mdHeading / code=mdCode / listBullet=mdListBullet / quote=mdQuote）。
+    // 旧映射取 accent/tool_ok/dim 是手挑近似（heading 旧=accent 紫，pi 是 warning 黄）。
+    // ★登记差异：`code_bg` 是 soxbot 自有的「行内码底色」（pi 无背景，只有前景）——
+    //   保留（业主既有观感），登记在 ADR-023 §差异。
     soxbot_shell_tui::markdown::SyntaxColors {
-        code: f(t.accent),
+        code: f(token_of(&t, "mdCode")),
         code_bg: b(t.user_bg),
-        heading: f(t.accent),
-        bullet: f(t.tool_ok),
-        quote: f(t.dim),
+        heading: f(token_of(&t, "mdHeading")),
+        bullet: f(token_of(&t, "mdListBullet")),
+        quote: f(token_of(&t, "mdQuote")),
     }
 }
 
@@ -334,16 +378,9 @@ pub fn token_sgr(token: &str) -> String {
         };
     }
     let t = current();
-    let c = match token {
-        "muted" => t.muted,
-        "dim" => t.dim,
-        "warning" => t.warning,
-        "accent" => t.accent,
-        "text" => t.assistant,
-        "ok" => t.tool_ok,
-        "err" => t.tool_err,
-        _ => t.muted,
-    };
+    // #136 TUI-2：**pi 全表优先**（`dim`/`toolSuccessBg`/`mdHeading`/`thinkingXhigh`… 皆可取）；
+    // 表里没有的（system/自定义主题缺项）⇒ 兼容字段回退；仍未命中 ⇒ muted（旧行为）。
+    let c = token_of(&t, token).or(t.muted);
     match c {
         Some(c) => fg_sgr(&c, mode()),
         None => String::new(),
@@ -654,9 +691,31 @@ fn generate_system_colors(
             .map(|(_, c)| *c)
             .unwrap_or(background)
     };
+    // #136 TUI-2：把生成结果按 **pi token 名**入表（footer/markdown/工具块按 pi 名取色 ⇒
+    // system 主题下同样可用）。未生成的 token 不在表中 ⇒ `token_of` 回退兼容字段。
+    let tokens: std::collections::BTreeMap<&'static str, Option<Srgb>> = [
+        ("text", "assistant"),
+        ("thinkingText", "thinking"),
+        ("success", "tool_ok"),
+        ("error", "tool_err"),
+        ("muted", "muted"),
+        ("dim", "dim"),
+        ("warning", "warning"),
+        ("accent", "accent"),
+        ("mdLink", "user"),
+        ("userMessageBg", "user_bg"),
+        ("mdCode", "accent"),
+        ("mdHeading", "warning"),
+        ("mdListBullet", "accent"),
+        ("mdQuote", "muted"),
+    ]
+    .iter()
+    .map(|(pi_name, boxed)| (*pi_name, Some(get(boxed))))
+    .collect();
     Theme {
         name: "system".into(),
         appearance,
+        tokens,
         user: Some(get("user")),
         user_bg: Some(get("user_bg")),
         assistant: Some(get("assistant")),
@@ -783,6 +842,28 @@ pub fn load_custom(path: &std::path::Path) -> Result<Theme, String> {
             let s = val
                 .as_str()
                 .ok_or_else(|| format!("colors.{k} 需为字符串"))?;
+            // #136 TUI-2：pi 全表 token 名（`dim`/`toolSuccessBg`/`mdHeading`…）**直取**；
+            // 值形态与 pi 同（`#rgb` / `#rrggbb` / `okhsl(h s% l%)`）——未知形态 fail-loud。
+            if let Some(pi_name) = crate::pi_theme::TOKEN_NAMES.iter().find(|n| **n == k) {
+                // `None` = pi 的空串「终端默认色」⇒ 兼容字段同步清空（不残留旧色）。
+                let c = crate::pi_theme::parse_color_spec(s)?;
+                t.tokens.insert(*pi_name, c);
+                // 与兼容字段联动（同一 token 两个名字：pi 名 / soxbot 短名）。
+                match *pi_name {
+                    "mdLink" => t.user = c,
+                    "userMessageBg" => t.user_bg = c,
+                    "text" => t.assistant = c,
+                    "thinkingText" => t.thinking = c,
+                    "success" => t.tool_ok = c,
+                    "error" => t.tool_err = c,
+                    "muted" => t.muted = c,
+                    "dim" => t.dim = c,
+                    "warning" => t.warning = c,
+                    "accent" => t.accent = c,
+                    _ => {}
+                }
+                continue;
+            }
             let c = hex(s)?;
             match k.as_str() {
                 "user" => t.user = Some(c),
@@ -806,9 +887,18 @@ pub fn load_custom(path: &std::path::Path) -> Result<Theme, String> {
 mod tests {
     use super::*;
 
+    /// 全局态锁（#136 TUI-2）：`theme` / `mode` / `enabled` 都是**进程级静态**，
+    /// 并行跑测试时 A 的 `install()` 会插进 B 的断言之间 ⇒ **随机红**（实测：
+    /// 151 条测试并行时 `role_sgr_matrix` 偶发拿到别的测试的 mode/主题）。
+    /// 纪律：本模块凡动全局态的测试都先取此锁（轻量，只在本模块内串行）。
+    fn lock_globals() -> std::sync::MutexGuard<'static, ()> {
+        // 与 `tui_style` 模块**共用**同一把锁（两个模块都动主题/模式/开关全局态）。
+        crate::tui_style::test_lock_globals()
+    }
     /// 降级链探测（env 注入不跨测试安全——只测纯解析分支的静态锚点）。
     #[test]
     fn ansi256_nearest_anchors() {
+        let _g = lock_globals();
         assert_eq!(ansi256_nearest(&Srgb { r: 255, g: 0, b: 0 }), 196);
         assert_eq!(ansi256_nearest(&Srgb { r: 0, g: 0, b: 0 }), 16);
         assert_eq!(
@@ -832,6 +922,7 @@ mod tests {
     /// 烘焙主题值锚定（node 现算对照；okhsl.rs 测试同源）。
     #[test]
     fn built_in_theme_values() {
+        let _g = lock_globals();
         let d = built_in("dark");
         assert_eq!(d.name, "dark");
         assert_eq!(d.appearance, Appearance::Dark);
@@ -850,6 +941,7 @@ mod tests {
     /// 空主题（None token）降为属性码或空。
     #[test]
     fn role_sgr_matrix() {
+        let _g = lock_globals();
         use crate::tui_style::Role;
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
@@ -883,6 +975,7 @@ mod tests {
     /// 「蓝底白字」的可读性硬保证）。
     #[test]
     fn block_sgr_bar_and_contrast() {
+        let _g = lock_globals();
         use crate::tui_style::Role;
         for name in ["dark", "light"] {
             install(built_in(name));
@@ -907,6 +1000,7 @@ mod tests {
     /// Ansi256 走 256 档；且 code 前景与 code_bg 不同（真色块而非同色）。
     #[test]
     fn syntax_colors_three_tiers() {
+        let _g = lock_globals();
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
         let sc = syntax_colors();
@@ -914,7 +1008,15 @@ mod tests {
         assert!(sc.code.starts_with("38;2;"));
         assert!(sc.code_bg.starts_with("48;2;"));
         assert_ne!(sc.code, sc.code_bg, "行内码前景/背景应不同（色块）");
-        assert_eq!(sc.heading, sc.code, "标题与码同取 accent");
+        // #136 TUI-2：pi `getMarkdownTheme()` 直映射 —— heading=mdHeading（warning 黄）、
+        // code=mdCode（accent 紫）、bullet=mdListBullet、quote=mdQuote；
+        // 旧断言「标题与码同取 accent」是手挑近似，已随 1:1 更正。
+        assert_eq!(sc.code, fg_sgr(&rgb(167, 152, 215).unwrap(), ColorMode::TrueColor));
+        assert_eq!(
+            sc.heading,
+            fg_sgr(&rgb(205, 154, 34).unwrap(), ColorMode::TrueColor)
+        );
+        assert_ne!(sc.heading, sc.code, "标题(mdHeading) 与行内码(mdCode) 不同色");
         set_mode(ColorMode::Ansi256);
         let sc2 = syntax_colors();
         assert!(sc2.code.starts_with("38;5;"), "256 档：{}", sc2.code);
@@ -931,6 +1033,7 @@ mod tests {
     /// （业主实测「着色全无」：原 Ansi16 返回空 ⇒ 状态栏全裸）。
     #[test]
     fn token_sgr_matrix() {
+        let _g = lock_globals();
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
         let tc = token_sgr("warning");
@@ -955,6 +1058,7 @@ mod tests {
     /// 自定义主题：部分覆盖 + 未知 token 忽略 + 非法色值 fail-loud + 缺文件明示。
     #[test]
     fn load_custom_partial_and_errors() {
+        let _g = lock_globals();
         let tmp = tempfile::tempdir().expect("tempdir");
         let p = tmp.path().join("mine.json");
         std::fs::write(
@@ -981,6 +1085,7 @@ mod tests {
     /// 降级链解析矩阵：COLORTERM 优先 → TERM 256color → 16 色。
     #[test]
     fn parse_mode_matrix() {
+        let _g = lock_globals();
         use ColorMode::{Ansi16, Ansi256, TrueColor};
         assert_eq!(parse_mode(Some("truecolor"), None), TrueColor);
         assert_eq!(parse_mode(Some("24bit"), Some("xterm")), TrueColor);
@@ -994,6 +1099,7 @@ mod tests {
     /// P5c：明暗判定与 WCAG 对比度锚点。
     #[test]
     fn appearance_and_contrast_anchors() {
+        let _g = lock_globals();
         let dark_bg = crate::okhsl::Srgb {
             r: 30,
             g: 30,
@@ -1023,6 +1129,7 @@ mod tests {
     /// P5c：system 生成器——暗底产出暗主题（文字亮/工具色可辨）、亮底产出亮主题。
     #[test]
     fn generate_system_dark_and_light() {
+        let _g = lock_globals();
         let t = generate_system_colors(
             crate::okhsl::Srgb {
                 r: 30,
@@ -1057,6 +1164,7 @@ mod tests {
     /// P5c：system_from_report 三态——报告背景直用 / 未报告探针暗底 / 前景参与明暗判定。
     #[test]
     fn system_from_report_paths() {
+        let _g = lock_globals();
         let reported = crate::okhsl::Srgb {
             r: 24,
             g: 26,
@@ -1109,6 +1217,7 @@ mod tests {
     /// P5c：terminal_appearance 前景方向分支——亮前景暗底 ⇒ Dark（对比达标直接判）。
     #[test]
     fn appearance_foreground_direction() {
+        let _g = lock_globals();
         let dark_bg = crate::okhsl::Srgb {
             r: 30,
             g: 30,
@@ -1140,6 +1249,7 @@ mod tests {
     /// P5c：resolve("system") 直配生成器（不再落 dark 桩）。
     #[test]
     fn resolve_system_uses_generator() {
+        let _g = lock_globals();
         let tmp = tempfile::tempdir().expect("tempdir");
         let t = resolve("system", tmp.path()).expect("system");
         assert_eq!(t.name, "system");
@@ -1148,6 +1258,7 @@ mod tests {
     /// **#124 CLI-7**：`--no-themes` ⇒ 不读 themes/ 目录，自定义名 fail-loud；内置名照常。
     #[test]
     fn t124_cli7_no_themes_blocks_custom_dir() {
+        let _g = lock_globals();
         use crate::tui_style::set_enabled;
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("themes");
@@ -1172,6 +1283,7 @@ mod tests {
     /// 启动主题决策：红线未启用 ⇒ None 不动全局；启用 ⇒ 解析结果；坏名 ⇒ (名, 错误)。
     #[test]
     fn startup_theme_gates_and_resolves() {
+        let _g = lock_globals();
         use crate::tui_style::set_enabled;
         let tmp = tempfile::tempdir().expect("tempdir");
         // 降级态（默认）：None——不装配。
@@ -1197,6 +1309,7 @@ mod tests {
     /// 自定义主题全 token 覆盖 + colors 值非字符串错误 + JSON 坏文错误。
     #[test]
     fn load_custom_full_tokens_and_value_errors() {
+        let _g = lock_globals();
         let tmp = tempfile::tempdir().expect("tempdir");
         let p = tmp.path().join("full.json");
         std::fs::write(
@@ -1229,6 +1342,7 @@ mod tests {
     /// fg 空值与 16 色档的 role_sgr 出口：None+斜体 ⇒ "3"；Ansi16 走遗留表全五角色。
     #[test]
     fn role_sgr_none_and_legacy_paths() {
+        let _g = lock_globals();
         use crate::tui_style::Role;
         let mut t = built_in("dark");
         t.thinking = None;
@@ -1249,6 +1363,7 @@ mod tests {
     /// （env 探测分支走 init 内部——stdout 非 TTY 时 set_enabled(false)，双路径都可测。）
     #[test]
     fn init_paths_soft_fail_and_gates() {
+        let _g = lock_globals();
         // stdout 非 TTY（测试环境）⇒ init 后保持降级——红线闸门生效。
         crate::tui_style::set_enabled(false);
         init(Some("dark"), std::path::Path::new("/tmp"), false);
@@ -1265,6 +1380,7 @@ mod tests {
     /// resolve：内置名直配；system=P5c 生成器（默认暗底探针色，P5c 装配后走真 OSC 报告）。
     #[test]
     fn resolve_builtin_and_system() {
+        let _g = lock_globals();
         let tmp = tempfile::tempdir().expect("tempdir");
         assert_eq!(resolve("dark", tmp.path()).expect("dark").name, "dark");
         assert_eq!(resolve("light", tmp.path()).expect("light").name, "light");

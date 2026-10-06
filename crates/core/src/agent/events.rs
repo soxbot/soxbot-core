@@ -50,8 +50,19 @@ pub enum RunEvent {
         summary: String,
         duration_ms: u64,
     },
-    /// 用量上报（AC-12 数据源；used 为累计估算）。
-    Usage { used: u64, limit: u64 },
+    /// 用量上报（AC-12 数据源）。
+    ///
+    /// - `used`：累计用量（**provider 真值优先**，无真值 ⇒ 轮首估算诚实回落，见 `run.rs`）。
+    /// - `limit`：模型上下文窗口。
+    /// - `input` / `output`：累计**真实** input / output token（#136 TUI-2：footer 的
+    ///   `↑in ↓out`）。`0` = 本次**无真值**（provider 不给 usage）⇒ 呈现层**不显示该段**
+    ///   （不造数：宁缺勿假）。计费/缓存（`$`/`R`/`W`/`CH`）本仓**无数据源**，不显示。
+    Usage {
+        used: u64,
+        limit: u64,
+        input: u64,
+        output: u64,
+    },
     /// 节点开始执行（#100-T3 拓扑驱动；多节点编排）。done/total 供 TUI 计数（T6）。
     NodeStarted {
         node_id: String,

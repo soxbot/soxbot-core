@@ -57,6 +57,8 @@ pub struct StateMachine {
     pub queued_notice: Option<usize>,
     /// 最近一次用量上报（渲染层显示用量行）。
     pub usage: Option<(u64, u64)>,
+    /// 累计真实 input/output token（#136 TUI-2：footer 计数段；`(0,0)` = 无真值）。
+    pub usage_tokens: (u64, u64),
     /// 节点进度（#100-T6；None = 无编排/单节点）。
     pub node_progress: Option<(usize, usize)>,
 }
@@ -68,6 +70,7 @@ impl StateMachine {
             state: TuiState::Idle,
             queued_notice: None,
             usage: None,
+            usage_tokens: (0, 0),
             node_progress: None,
         }
     }
@@ -85,8 +88,16 @@ impl StateMachine {
                 self.queued_notice = Some(position);
                 return Ok(());
             }
-            TuiEvent::Usage { used, limit } => {
+            TuiEvent::Usage {
+                used,
+                limit,
+                input,
+                output,
+            } => {
                 self.usage = Some((used, limit));
+                // #136 TUI-2：计数段**只认真实值**（`0` = 该 provider 没给 usage ⇒
+                // 呈现层不显示该段；不估算 split、不造数）。
+                self.usage_tokens = (input, output);
                 return Ok(());
             }
             TuiEvent::NodeProgress { done, total } => {
@@ -349,9 +360,12 @@ mod tests {
         m.handle(TuiEvent::Usage {
             used: 38_200,
             limit: 128_000,
+            input: 30_000,
+            output: 8_200,
         })
         .expect("用量");
         assert_eq!(m.state(), TuiState::Idle);
         assert_eq!(m.usage, Some((38_200, 128_000)));
+        assert_eq!(m.usage_tokens, (30_000, 8_200), "计数分项入状态机");
     }
 }

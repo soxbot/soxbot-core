@@ -29,8 +29,14 @@ pub enum TuiEvent {
     /// 排队通知（T2 `RunGate::on_queued` 桥接）：**不改变状态**（裁定 #4），
     /// 渲染层显示排队行。
     Queued { position: usize },
-    /// 用量上报（T12 桥接）：**不改变状态**（裁定 #5），渲染层显示用量行。
-    Usage { used: u64, limit: u64 },
+    /// 用量上报（T12 桥接）：**不改变状态**（裁定 #5），渲染层显示用量。
+    /// `input`/`output` = 累计**真实** token（#136 TUI-2：footer `↑in ↓out`；0=无真值）。
+    Usage {
+        used: u64,
+        limit: u64,
+        input: u64,
+        output: u64,
+    },
     /// 节点进度（#100-T6 桥接）：**不改变状态**，渲染层显示节点计数行。
     NodeProgress { done: usize, total: usize },
 }

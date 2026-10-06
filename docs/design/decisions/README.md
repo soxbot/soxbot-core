@@ -36,6 +36,7 @@
 | [adr-019](adr-019-net-outbound-no-approval.md) | **net 外发免审批**（只读外发不设闸门；`denyDomains` 是唯一防线；`requireApproval` 可选恢复 C-2） | accepted |
 | [adr-020](adr-020-capability-forms.md) | **能力扩展方向：声明式 + 既有原子操作**（补齐形态，不引内嵌脚本引擎；权限 = 声明 + 前置围栏；F-1～F-7 分档） | **proposed**（待业主批准，[#123](https://github.com/soxbot/soxbot-core/issues/123) T7） |
 | [adr-022](adr-022-thinking-level-wiring.md) | **思考档位端到端接线**（七档；openai 面 `reasoning_effort` **透传** / anthropic 面预算表 + `xhigh`/`max` clamp 到 `high`；归并 `--thinking` > 角色段 > config；装不下 fail-loud） | accepted（[#126](https://github.com/soxbot/soxbot-core/issues/126)） |
+| [adr-023](adr-023-tui-presentation-fidelity.md) | **TUI 呈现层 1:1 对齐 pi**（主题全表 56 token 逐字照抄 + 位级金标；footer 两行；计数段数据面 `Usage.input/output`；差异登记 D-1~D-8） | accepted（[#136](https://github.com/soxbot/soxbot-core/issues/136)） |
 | [adr-021](adr-021-multimodal-content-blocks.md) | **多模态内容块**（图像作为模型输入；层归属 = `core` 而非 `protocol`；块序即语义；纯文本路径逐字节不变；零新增依赖；落盘 = 引用 + sha256） | **proposed**（待业主批准，[#125](https://github.com/soxbot/soxbot-core/issues/125) / [#129](https://github.com/soxbot/soxbot-core/issues/129)） |
 
 ## 待决事项

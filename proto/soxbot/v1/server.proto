@@ -123,7 +123,11 @@ message BudgetUpdated {
   uint64 tokens_limit = 3;
   // 微美元（整数，避免浮点漂移）。
   uint64 cost_micros = 4;
-  reserved 5 to 15; // 扩展位
+  // #136 TUI-2：累计**真实** input/output token（footer 的 `↑in ↓out`）。
+  // 0 = 无真值（provider 不给 usage）⇒ 客户端**不显示该段**（不造数）。
+  uint64 input_tokens = 5;
+  uint64 output_tokens = 6;
+  reserved 7 to 15; // 扩展位
 }
 
 // 结构化错误（**非致命**码如 `DECODE_ERROR` / `UNSUPPORTED` 之后连接继续，见 §4.2.2 的"致命"列）。

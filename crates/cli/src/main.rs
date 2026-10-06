@@ -1031,9 +1031,15 @@ fn cmd_tui(
     if !target.model.is_empty() {
         config.default_model = target.model.clone();
     }
-    if let Some(t) = &target.thinking {
-        config.default_thinking_level = t.clone();
-    }
+    // #136 TUI-2：档位用**与每轮同一个解析函数**（`apply_thinking_or_exit`）——否则
+    // 角色段 `[model].thinking` 的角色会与 CLI 旗/配置不一致，而 footer 显示的是解析值
+    // ⇒ 首帧就可能「显示的档位 ≠ 实发档位」。非法值照旧 fail-loud（exit 2）。
+    apply_thinking_or_exit(
+        target.thinking.as_deref(),
+        role.as_deref(),
+        paths.root(),
+        &mut config,
+    );
     // ── #124 CLI-4：会话面旗消费（TUI 面）──────────────────────────────────
     // 冲突/值形解析期已校验；此处只做消费。
     let plan = match session.plan() {
@@ -1077,16 +1083,28 @@ fn cmd_tui(
         std::sync::Arc::new(paths),
         std::sync::Arc::<std::path::Path>::from(workspace),
     );
-    // cwd 显示（~ 缩写）与渠道/模型静态信息。
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cwd_disp = workspace.display().to_string().replacen(&home, "~", 1);
+    // cwd / home 与渠道/模型静态信息（#136 TUI-2：`~` 缩写**不在拼串处做**——
+    // 交给 `render::format_cwd_for_footer`（pi 的 `formatCwdForFooter` 口径：
+    // 判前缀而非子串替换）；这里只把原始路径与 home 传下去）。
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
     // #107-T5：技能根旗治理构造（--no-skills 全空；--skill 附加根）；计数/同源同一根。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     let skill_count = soxbot_core::prompt::discover_skills(&skill_roots)
         .skills
         .len();
+    // #136 TUI-2：footer 档位段只在**模型支持推理**时显示（pi `state.model?.reasoning`）——
+    // 只读 models.json 的能力位（不解析凭据：缺 key 不该让档位段消失）；读不到 ⇒ 不显示。
+    let thinking_label = soxbot_cli::tui_session::model_supports_reasoning(
+        &paths.root().join("models.json"),
+        &config.default_provider,
+        &config.default_model,
+    )
+    .then(|| config.default_thinking_level.clone());
     let info = soxbot_cli::tui_session::TuiInfo {
-        cwd: cwd_disp,
+        cwd: workspace.display().to_string(),
+        home: home.clone(),
+        thinking: thinking_label,
+        session_name: session_args.session_title.clone(),
         provider_model: format!("{}/{}", config.default_provider, config.default_model),
         skill_count,
         // #124 CLI-5：`/view-prompt` 的「展示即实发」靠它（与 runner 同一份覆盖）。

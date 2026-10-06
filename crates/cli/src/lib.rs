@@ -11,6 +11,7 @@ pub mod bootstrap;
 pub mod help;
 pub mod init;
 pub mod okhsl;
+pub mod pi_theme;
 pub mod tui_bridge;
 pub mod tui_session;
 pub mod tui_style;

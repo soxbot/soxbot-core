@@ -108,6 +108,9 @@ impl<'a> AgentLoop<'a> {
         let mut final_answer = String::new();
         // #108-T5：跨轮真实用量累计（provider 真值优先；无 ⇒ 估算诚实回落）。
         let mut cumulative_real: u64 = 0;
+        // #136 TUI-2：累计真实 input/output（footer 的 `↑in ↓out`；0 = 本次无真值）。
+        let mut cumulative_in: u64 = 0;
+        let mut cumulative_out: u64 = 0;
         let mut rounds = 0usize;
         let mut artifacts: Vec<PathBuf> = Vec::new();
         let mut executed = 0usize;
@@ -137,6 +140,8 @@ impl<'a> AgentLoop<'a> {
                     artifacts,
                     executed,
                     cumulative_real,
+                    cumulative_in,
+                    cumulative_out,
                     limit,
                     on_event,
                 );
@@ -173,7 +178,12 @@ impl<'a> AgentLoop<'a> {
             } else {
                 input_est + estimate_tokens(&[final_text.as_str()])
             };
-            on_event(&RunEvent::Usage { used, limit });
+            on_event(&RunEvent::Usage {
+                used,
+                limit,
+                input: cumulative_in,
+                output: cumulative_out,
+            });
 
             // #131 T3.5：张数上限在**组装侧**判定——超限 fail-loud。
             // ★ 不得静默丢图：丢图 = 静默降级，用户会以为模型「看见了」。
@@ -255,7 +265,12 @@ impl<'a> AgentLoop<'a> {
                 final_answer.clone_from(&round_text);
             }
             // #108-T5：本轮流式用量结转累计（错误路径亦结转已收部分——诚实）。
-            cumulative_real += stream_usage.take().map(|u| u.total()).unwrap_or(0);
+            // #136 TUI-2：同时结转 input/output 分项（无真值 ⇒ 保持 0，不估 split）。
+            if let Some(u) = stream_usage.take() {
+                cumulative_real += u.total();
+                cumulative_in += u.input_tokens;
+                cumulative_out += u.output_tokens;
+            }
             if let Some(e) = stream_error {
                 // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
                 outcome = RunOutcome::Failed(e.to_string());
@@ -350,6 +365,8 @@ impl<'a> AgentLoop<'a> {
             artifacts,
             executed,
             cumulative_real,
+            cumulative_in,
+            cumulative_out,
             limit,
             on_event,
         )
@@ -384,6 +401,9 @@ impl<'a> AgentLoop<'a> {
         executed: usize,
         // #108-T5：终局真实用量（0=无真值——不发帧）。
         cumulative_real: u64,
+        // #136 TUI-2：终局真实 input/output 分项（0=无真值）。
+        cumulative_in: u64,
+        cumulative_out: u64,
         limit: u64,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
@@ -392,6 +412,8 @@ impl<'a> AgentLoop<'a> {
             on_event(&RunEvent::Usage {
                 used: cumulative_real,
                 limit,
+                input: cumulative_in,
+                output: cumulative_out,
             });
         }
         on_event(&RunEvent::Finished(outcome.clone()));
@@ -571,8 +593,8 @@ mod tests {
         assert!(matches!(
             ev[1],
             RunEvent::Usage {
-                used: _,
-                limit: 100_000
+                limit: 100_000,
+                ..
             }
         ));
         assert_eq!(
@@ -1178,7 +1200,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let usages = std::sync::Mutex::new(Vec::new());
         let mut on_event = |ev: &RunEvent| {
-            if let RunEvent::Usage { used, limit } = ev {
+            if let RunEvent::Usage { used, limit, .. } = ev {
                 usages.lock().expect("u").push((*used, *limit));
             }
         };

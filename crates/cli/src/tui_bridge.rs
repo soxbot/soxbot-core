@@ -31,9 +31,16 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             }
         }
         RunEvent::ToolStarted { .. } => UiAction::Transition(TuiEvent::ToolCalled),
-        RunEvent::Usage { used, limit } => UiAction::Transition(TuiEvent::Usage {
+        RunEvent::Usage {
+            used,
+            limit,
+            input,
+            output,
+        } => UiAction::Transition(TuiEvent::Usage {
             used: *used,
             limit: *limit,
+            input: *input,
+            output: *output,
         }),
         RunEvent::Finished(outcome) => UiAction::Transition(match outcome {
             soxbot_core::agent::RunOutcome::Succeeded => TuiEvent::RunCompleted,
@@ -127,8 +134,21 @@ mod tests {
             UiAction::Transition(TuiEvent::ToolCalled)
         );
         assert_eq!(
-            translate_run_event(&RunEvent::Usage { used: 1, limit: 2 }, &TuiState::Thinking),
-            UiAction::Transition(TuiEvent::Usage { used: 1, limit: 2 })
+            translate_run_event(
+                &RunEvent::Usage {
+                    used: 1,
+                    limit: 2,
+                    input: 1,
+                    output: 0,
+                },
+                &TuiState::Thinking
+            ),
+            UiAction::Transition(TuiEvent::Usage {
+                used: 1,
+                limit: 2,
+                input: 1,
+                output: 0,
+            })
         );
         assert_eq!(
             translate_run_event(

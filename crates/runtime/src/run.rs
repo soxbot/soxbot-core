@@ -964,10 +964,17 @@ impl RpcProjector {
                 error: if *ok { String::new() } else { summary.clone() },
                 duration_ms: *duration_ms,
             }),
-            RunEvent::Usage { used, limit } => Body::BudgetUpdated(v1::BudgetUpdated {
+            RunEvent::Usage {
+                used,
+                limit,
+                input,
+                output,
+            } => Body::BudgetUpdated(v1::BudgetUpdated {
                 run_id: String::new(),
                 tokens_used: *used,
                 tokens_limit: *limit,
+                input_tokens: *input,
+                output_tokens: *output,
                 ..Default::default()
             }),
             RunEvent::NodeStarted { node_id, .. } => Body::NodeStarted(v1::NodeStarted {
@@ -1687,7 +1694,12 @@ mod tests {
         // skip 臂：不落盘、不计数。
         sink(&RunEvent::TextDelta("δ".into()));
         sink(&RunEvent::ReasoningDelta("思".into()));
-        sink(&RunEvent::Usage { used: 1, limit: 9 });
+        sink(&RunEvent::Usage {
+            used: 1,
+            limit: 9,
+            input: 0,
+            output: 0,
+        });
         assert_eq!(
             dropped.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -2803,6 +2815,8 @@ data: [DONE]\n\n";
         let _ = p.push(&RunEvent::Usage {
             used: 9,
             limit: 100,
+            input: 5,
+            output: 4,
         });
         let _ = p.push(&RunEvent::NodeStarted {
             node_id: "n1".into(),
