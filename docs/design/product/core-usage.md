@@ -23,6 +23,10 @@
 | 1 | **一句话结论** | 干了什么、结果如何（不超过两行） |
 | 2 | **产物列表** | 每个产物的**绝对路径**（可直接打开）+ 类型 + 大小；可一键 `/open <id>` |
 
+> **契约是展示层产物，不是会话记忆（[#128](https://github.com/soxbot/soxbot-core/issues/128) 裁定 (a)）**：
+> 契约打 **stdout**（给人看），**不进 journal**；会话记忆存的是**模型原文**（无正文时以 `system`
+> 「[运行结论]」落盘）。口径见 [journal-message-v1.md §4](../../schema/messages/journal-message-v1.md)。
+>
 > **产物 ≠ 输入（[#133](https://github.com/soxbot/soxbot-core/issues/133) T6.4）**：交付契约的「产物」项
 > **只列本次 Run 产出的文件**。用户经 `@file` / 管道 stdin / TUI 附加传入的**图片与文本属「输入」**，
 > **不出现在产物项**，也**不得**表述为「已看到 / 已生成」——「已进入上下文」只说明它**送到了**模型，

@@ -1789,7 +1789,7 @@ mod tests {
             ));
             // UI 以 idle 帧 + 线程退出判定收尾（exit_when_idle），无需显式放行。
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
                     "── 交付契约 ──\n① 结论：你好！\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -1846,7 +1846,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Cancelled,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
             })
@@ -1899,7 +1899,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -1949,7 +1949,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -2019,7 +2019,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -2079,7 +2079,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -2130,7 +2130,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -2199,7 +2199,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -2270,7 +2270,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -2336,7 +2336,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Cancelled,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
             })
@@ -2420,7 +2420,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
                     "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -2516,7 +2516,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：完成[{goal}]\n"),
             })
@@ -2575,7 +2575,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
             })
@@ -2613,7 +2613,7 @@ mod tests {
             |on_event| {
                 on_event(&soxbot_core::agent::RunEvent::TextDelta("流式".into()));
                 Ok(RunOnceOutcome {
-                    session_id: String::new(),
+                    session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "失败契约".into(),
                 })
@@ -2638,7 +2638,7 @@ mod tests {
                     soxbot_core::agent::RunOutcome::Failed("真失败".into()),
                 ));
                 Ok(RunOnceOutcome {
-                    session_id: String::new(),
+                    session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "c".into(),
                 })
@@ -2679,7 +2679,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -2758,12 +2758,12 @@ mod tests {
     fn finished_backfill_matrix() {
         use soxbot_core::agent::{RunEvent, RunOutcome};
         let ok = Ok(RunOnceOutcome {
-            session_id: "s".into(),
+            session_id: "s".into(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: true,
             contract: String::new(),
         });
         let fail = Ok(RunOnceOutcome {
-            session_id: String::new(),
+            session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: false,
             contract: "失败契约".into(),
         });
@@ -2810,7 +2810,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -2868,7 +2868,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
             })
@@ -2940,7 +2940,7 @@ mod tests {
                     soxbot_core::agent::RunOutcome::Cancelled,
                 ));
                 return Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
                 });
@@ -2953,7 +2953,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
                     "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -3026,7 +3026,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
                     "── 交付契约 ──\n① 结论：完成\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -3090,7 +3090,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3167,7 +3167,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3258,7 +3258,7 @@ mod tests {
             ));
             *cell_t.lock().expect("cell") = Some(sid.clone());
             Ok(RunOnceOutcome {
-                session_id: sid.clone(),
+                session_id: sid.clone(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
             })
@@ -3335,7 +3335,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3421,7 +3421,7 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -3505,7 +3505,7 @@ mod tests {
                 PromptAnswer::Deny => "答：Deny",
             };
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：{verdict}\n"),
             })
@@ -3554,7 +3554,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3612,7 +3612,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3670,7 +3670,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3785,7 +3785,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3865,7 +3865,7 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
-                session_id: String::new(),
+                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })

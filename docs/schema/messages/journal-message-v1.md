@@ -63,3 +63,10 @@ journal 每行一条 `JournalLine`（JSON Lines）。消息行：
 - **输入路径与体积约束**：见 [cli-surface.md §6](../../design/product/cli-surface.md) 与
   [config/images.md](../config/images.md)。
 - **交付契约的产物表述**：见 [core-usage.md](../../design/product/core-usage.md)（产物 ≠ 输入）。
+- **会话记忆口径（[#128](https://github.com/soxbot/soxbot-core/issues/128) 裁定 (a)）**：
+  `assistant` 消息 = **本轮模型原文**（多轮 = 各轮正文按序拼接；[`RunOnceOutcome::model_text`]）。
+  交付契约是 **stdout 展示层**产物，**不落 journal** —— 落进去会让模型在续跑时看到
+  「自己上一轮说过 `── 交付契约 ── ① 结论：…`」这种**伪记忆**。
+  **模型无正文时**（失败 / 取消 / 纯工具轮）契约是**唯一**的说明载体 ⇒ 落 **`system`** 消息并带
+  `[运行结论]` 前缀：失败原因**不丢**，且**不冒充**模型所言（`system` ≠ `assistant`）。
+  落盘单一真源：`crates/runtime/src/run.rs::persist_turn`。

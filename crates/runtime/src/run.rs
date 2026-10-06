@@ -37,6 +37,11 @@ use soxbot_core::provider::client::{ChatMessage, ContentBlock};
 pub struct RunOnceOutcome {
     /// 交付契约全文（含 ①②③；失败/取消同样完整——"失败也要交付"）。
     pub contract: String,
+    /// **本轮模型原文**（#128(a)：多轮 = 各轮正文按序拼接；失败/取消/无正文 = 空串）。
+    ///
+    /// 这是**会话记忆**该记的东西：交付契约是 **stdout 展示层**产物，不入 journal
+    /// （否则模型会把 `①②③` 骨架当成自己说过的话 ⇒ 记忆失真，见 #128）。
+    pub model_text: String,
     /// Run 是否成功（失败/取消 ⇒ false）。
     pub ok: bool,
     /// 会话 ID（#106-T0 生产 journal 接线）。前置失败（模型加载/选择）= 空串——
@@ -552,14 +557,8 @@ pub fn run_once(
             eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {}）——不静默", meta.id);
         }
     }
-    // 助手侧落盘：交付契约即最终产物（含 ①②③）——store 级（DB 计数同步）。
-    if let Err(e) = store.append_message(
-        &meta.id,
-        soxbot_core::session::model::Role::Assistant,
-        &outcome.contract,
-    ) {
-        eprintln!("⚠ journal：助手契约落盘失败（会话 {}）——{e}", meta.id);
-    }
+    // 助手侧落盘（#128a）：**模型原文**进会话记忆；契约只在 stdout 展示。
+    persist_turn(&store, &meta.id, &outcome);
     Ok(RunOnceOutcome {
         session_id: meta.id,
         ..outcome
@@ -681,13 +680,8 @@ pub fn run_once_in_session(
             eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {session_id}）——不静默");
         }
     }
-    if let Err(e) = store.append_message(
-        session_id,
-        soxbot_core::session::model::Role::Assistant,
-        &outcome.contract,
-    ) {
-        eprintln!("⚠ journal：助手契约落盘失败（会话 {session_id}）——{e}");
-    }
+    // 助手侧落盘（#128a）：同 `run_once` 单一真源。
+    persist_turn(&store, session_id, &outcome);
     Ok(RunOnceOutcome {
         session_id: session_id.to_string(),
         ..outcome
@@ -1129,6 +1123,7 @@ pub fn run_once_with_prompt(
     let ok = report.outcome == RunOutcome::Succeeded;
     RunOnceOutcome {
         contract: format_contract(&report),
+        model_text: report.final_text.clone(),
         ok,
         session_id: String::new(),
     }
@@ -1149,8 +1144,34 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
     };
     RunOnceOutcome {
         contract: format_contract(&report),
+        model_text: String::new(), // 前置失败：无模型输出
         ok: false,
         session_id: String::new(),
+    }
+}
+
+/// **#128(a) 会话记忆口径**：journal 只记**模型原文**（[`RunOnceOutcome::model_text`]）。
+///
+/// 交付契约是 **stdout 展示层**产物——把它当 assistant 消息落盘会让模型在续跑时看到
+/// 「自己上一轮说过 `── 交付契约 ── ① 结论：…`」这种**伪记忆**（#128 实测）。
+///
+/// **模型无正文时**（失败 / 取消 / 纯工具轮）契约是**唯一**的说明载体 ⇒ 落 **`system`**
+/// 消息并带 `[运行结论]` 前缀：① 失败原因仍进会话记忆（不丢）；② 不被当作 assistant 轮
+/// ⇒ 模型不会把它当自己说的话（`system` 与 `assistant` 在续跑注入侧是不同 role）。
+fn persist_turn(store: &soxbot_core::session::SessionStore, session_id: &str, out: &RunOnceOutcome) {
+    let (role, text) = if out.model_text.trim().is_empty() {
+        (
+            soxbot_core::session::model::Role::System,
+            format!("[运行结论]\n{}", out.contract),
+        )
+    } else {
+        (
+            soxbot_core::session::model::Role::Assistant,
+            out.model_text.clone(),
+        )
+    };
+    if let Err(e) = store.append_message(session_id, role, &text) {
+        eprintln!("⚠ journal：本轮落盘失败（会话 {session_id}）——{e}");
     }
 }
 
@@ -1482,6 +1503,61 @@ mod tests {
         .expect("黄金形状配置")
     }
 
+    /// **#128(a) 回归**：落盘口径单一真源 —— 有模型正文 ⇒ `assistant` 记**原文**；
+    /// 无正文（失败/取消）⇒ `system` 记「[运行结论]」（失败说明不丢，也不伪装成模型所言）。
+    #[test]
+    fn t128_persist_turn_model_text_vs_system_note() {
+        let root = std::env::temp_dir().join(format!("soxbot-128-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        let store =
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库");
+        let meta = store.create_session("记忆口径").expect("建会话");
+        // ① 有模型正文（正常成功轮）：assistant = 原文。
+        persist_turn(
+            &store,
+            &meta.id,
+            &RunOnceOutcome {
+                contract: "── 交付契约 ──\n① 结论：OK\n".into(),
+                model_text: "OK".into(),
+                ok: true,
+                session_id: meta.id.clone(),
+            },
+        );
+        // ② 无模型正文（失败/取消）：system = 运行结论（契约是唯一说明载体 ⇒ 不能丢）。
+        persist_turn(
+            &store,
+            &meta.id,
+            &RunOnceOutcome {
+                contract: "── 交付契约 ──\n① 结论：失败\n".into(),
+                model_text: String::new(),
+                ok: false,
+                session_id: meta.id.clone(),
+            },
+        );
+        let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
+            .expect("journal 在盘");
+        assert!(raw.contains("\"role\":\"assistant\""), "有正文 ⇒ assistant：{raw}");
+        assert!(raw.contains("\"role\":\"system\""), "无正文 ⇒ system：{raw}");
+        assert!(raw.contains("[运行结论]"), "失败说明带前缀：{raw}");
+        // **消费侧口径**（续跑注入面 = `load_messages`，断言在真正被读的那一层）：
+        let hist = store.load_messages(&meta.id).expect("读历史");
+        assert_eq!(hist.len(), 2, "两条消息都进历史");
+        assert_eq!(hist[0].role.as_str(), "assistant");
+        // ① 正常轮：记忆里就是**模型原文**，**不含**契约骨架（#128a 的核心判据）。
+        assert_eq!(hist[0].text(), "OK");
+        assert!(!hist[0].text().contains("交付契约"), "契约不得进 assistant 记忆");
+        // ② 失败轮：`system` + `[运行结论]` 前缀 —— 失败说明不丢，也不冒充模型所言。
+        assert_eq!(hist[1].role.as_str(), "system");
+        assert!(hist[1].text().starts_with("[运行结论]"), "{:?}", hist[1].text());
+        assert!(hist[1].text().contains("① 结论：失败"), "失败原因在记忆里");
+        // ③ **契约只作展示**：stdout 面照旧（本测试直接构造 outcome ⇒ 断言其字段）。
+        assert!(
+            !raw.contains("── 交付契约 ──\n① 结论：OK"),
+            "成功轮的契约不得落盘"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// #108-R6 补测：journal sink 映射臂全走查（ToolFinished/NodeStarted/NodeFinished）。
     #[test]
     fn journal_sink_maps_event_arms() {
@@ -1703,7 +1779,13 @@ data: [DONE]\n\n";
         let raw = std::fs::read_to_string(&jpath)
             .unwrap_or_else(|e| panic!("journal 必须落盘 {jpath:?}：{e}"));
         assert!(raw.contains("写一首俳句"), "用户消息在盘：{raw}");
-        assert!(raw.contains("交付契约"), "助手契约在盘：{raw}");
+        // #128(a)：会话记忆 = **模型原文**；契约是 stdout 展示层产物，**不入 journal**。
+        assert!(raw.contains("好"), "模型原文在盘：{raw}");
+        assert!(
+            !raw.contains("交付契约"),
+            "契约不得进会话记忆（#128a）：{raw}"
+        );
+        assert!(out.contract.contains("交付契约"), "stdout 契约不受影响");
         assert!(raw.contains("\"run.finished\""), "run 终态事件在盘：{raw}");
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
@@ -1789,7 +1871,10 @@ data: [DONE]\n\n";
         let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
             .expect("journal 在盘");
         assert!(raw.contains("继续"), "本轮 user 在盘");
-        assert!(raw.contains("交付契约"), "契约在盘");
+        // #128(a)：本轮 assistant 落的是**模型原文**（mock 说「好」），不是契约骨架。
+        assert!(raw.contains("好"), "模型原文在盘");
+        assert!(!raw.contains("交付契约"), "契约不得进会话记忆（#128a）");
+        assert!(out.contract.contains("交付契约"), "stdout 契约不受影响");
         assert!(raw.contains("\"run.finished\""), "终态事件在盘");
         std::fs::remove_dir_all(&root).ok();
     }
