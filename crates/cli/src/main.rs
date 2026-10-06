@@ -321,21 +321,9 @@ fn verbose_dump(
     offline: bool,
     extra: &[(&str, String)],
 ) {
-    eprintln!("soxbot[verbose] 面={face} 根={}", paths.root().display());
-    eprintln!(
-        "soxbot[verbose] 渠道={} 模型={} 思考档位={}",
-        config.default_provider, config.default_model, config.default_thinking_level
-    );
-    eprintln!(
-        "soxbot[verbose] 审批={:?} net.enabled={} 离线={} 会话目录={} 主题={}",
-        config.approval.mode,
-        config.net.enabled,
-        offline,
-        config.session_dir,
-        theme.unwrap_or("（TUI 探测）")
-    );
-    for (k, v) in extra {
-        eprintln!("soxbot[verbose] {k}={v}");
+    // 口径（算什么）在 lib 侧单点：`cli::verbose::startup_lines`（可测）；本函数只管写。
+    for line in soxbot_cli::verbose::startup_lines(face, config, paths.root(), theme, offline, extra) {
+        eprintln!("{line}");
     }
 }
 
@@ -507,12 +495,15 @@ fn cmd_run_print(
         &tool_selection(&tools),
     );
     // #124 CLI-7：`--offline` ⇒ 本进程强制关 net 组（口径 = 真的没有外发能力，不静默假装联网可用）。
-    if ui.offline {
-        config.net.enabled = false;
+    soxbot_cli::verbose::apply_offline(&mut config, ui.offline);
+    // #124 CLI-7 ②(a)：`--theme` / `--use-theme` 同一槽——同给且不一致 ⇒ fail-loud（exit 2）。
+    if let Err(e) = ui.theme_name() {
+        eprintln!("soxbot: {e}");
+        std::process::exit(2);
     }
-    if ui.theme.is_some() || ui.no_themes {
-        // `-p` 面没有界面 ⇒ 不假装生效（如实提示，不静默）。
-        eprintln!("soxbot: 提示：--theme / --no-themes 只影响 TUI 渲染；`-p` 面无界面 ⇒ 本次不生效");
+    // `-p` 面没有界面 ⇒ 如实提示「只影响 TUI」（不静默）。
+    if let Some(n) = soxbot_cli::verbose::ui_only_note(&ui) {
+        eprintln!("{n}");
     }
     if ui.verbose {
         verbose_dump(
@@ -836,9 +827,7 @@ fn run_tui_round(
     // #124 CLI-3：CLI 面模型覆盖**每轮重放**——TUI 每轮重读盘上配置（#112-P1 热生效），
     // 覆盖须与之同生命周期；否则第二轮起静默失效（fail-silent 陷阱）。
     // #124 CLI-7：`--offline` 每轮强制关 net（覆盖盘上配置，不静默放行外发）。
-    if offline {
-        loaded.net.enabled = false;
-    }
+    soxbot_cli::verbose::apply_offline(&mut loaded, offline);
     let target = models.target().map_err(|e| e.to_string())?;
     if let Some(p) = &target.provider {
         loaded.default_provider = p.clone();
@@ -1117,10 +1106,8 @@ fn cmd_tui(
     let tool_sel_r = tool_selection(&tools);
     // #124 CLI-7：`--offline` ⇒ 本进程强制关 net 组（TUI 每轮重读配置 ⇒ 需随 runner 重放）。
     // `config` 是 `Arc<Config>`（run_tui 的入参）⇒ 改字段须克隆-替换（不搞内部可变性）。
-    if ui.offline && config.net.enabled {
-        let mut c2 = (*config).clone();
-        c2.net.enabled = false;
-        config = std::sync::Arc::new(c2);
+    if ui.offline {
+        config = std::sync::Arc::new(soxbot_cli::verbose::offline_config(&config, true));
     }
     let offline_r = ui.offline;
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
@@ -1166,10 +1153,13 @@ fn cmd_tui(
     // 生成（保可用，fail-soft）。非 system 主题跳过查询（dark/light/自定义不依赖）。
     // #124 CLI-7：`--theme` 覆盖 `config.theme`；`--no-themes` ⇒ **不问** `config.theme`
     //（显式 `--theme` 仍生效——与 pi 的 `--no-themes` 口径一致：禁的是「自动/配置来的」主题）。
-    let theme_name = match (&ui.theme, ui.no_themes) {
-        (Some(t), _) => t.clone(),
-        (None, true) => "system".to_string(),
-        (None, false) => config.theme.clone().unwrap_or_else(|| "system".to_string()),
+    // #124 CLI-7 ②(a)：`--theme` / `--use-theme` 同一槽（不一致 ⇒ fail-loud；口径在 lib 侧单点）。
+    let theme_name = match ui.effective_theme(config.theme.as_deref()) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
     };
     if theme_name == "system" {
         let _ = term.send_color_query();

@@ -777,12 +777,47 @@ fn tool_names_push(flag: &str, raw: &str, out: &mut Vec<String>) -> Result<(), A
 pub struct UiFlags {
     /// `--theme <名称>`：覆盖 `config.theme`（启动期生效；TUI 内仍可用 `/theme` 热切）。
     pub theme: Option<String>,
+    /// `--use-theme <名称>`：**`--theme` 的别名**（业主 #124 CLI-7 裁定 ②(a)）。
+    /// 对齐 pi：pi 侧 `--theme` 收**路径**、`--use-theme` 收**名字**；本仓 `--theme` 本就收名字
+    /// ⇒ 二者写**同一槽**（见 [`UiFlags::theme_name`]）。
+    pub use_theme: Option<String>,
     /// `--no-themes`：忽略 `config.theme` 且**不读** `themes/` 目录（显式 `--theme` 仍生效）。
     pub no_themes: bool,
     /// `--verbose`：启动期把**解析后的关键状态**打到 stderr（人读；不改行为）。
     pub verbose: bool,
     /// `--offline`：本进程**强制** `net.enabled=false`（≡ 关掉 net 组工具）。
     pub offline: bool,
+}
+
+impl UiFlags {
+    /// 解析后的主题名（`--theme` / `--use-theme` 同一槽）。
+    ///
+    /// 两者**同给且不一致** ⇒ **fail-loud**（不静默择一——静默择一会让人以为另一个旗生效了）。
+    pub fn theme_name(&self) -> Result<Option<&str>, String> {
+        match (&self.theme, &self.use_theme) {
+            (Some(a), Some(b)) if a != b => Err(format!(
+                "--theme（{a}）与 --use-theme（{b}）不一致——二者写同一槽，只给一个"
+            )),
+            (Some(a), _) => Ok(Some(a)),
+            (None, Some(b)) => Ok(Some(b)),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// 本次**生效**的主题名（纯逻辑，供 bin 侧一行调用——启动路径不重复实现口径）：
+    /// `--theme`/`--use-theme` > （`--no-themes` ⇒ `system`）> `config.theme` > `system`。
+    pub fn effective_theme(&self, cfg_theme: Option<&str>) -> Result<String, String> {
+        Ok(match (self.theme_name()?, self.no_themes) {
+            (Some(t), _) => t.to_string(),
+            (None, true) => "system".to_string(),
+            (None, false) => cfg_theme.unwrap_or("system").to_string(),
+        })
+    }
+
+    /// 是否给了**只影响 TUI** 的旗（`-p` 面据此如实提示「本次不生效」，不静默）。
+    pub fn touches_ui_only(&self) -> bool {
+        self.theme.is_some() || self.use_theme.is_some() || self.no_themes
+    }
 }
 
 /// TUI 入口旗集合（#107-T5 / #108-T3 / #124 CLI-3 / #124 CLI-4）。
@@ -891,15 +926,21 @@ fn parse_tui_flags(
             }
             "-nt" | "--no-tools" => tools.no_tools = true,
             "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
-            "--theme" => {
+            "--theme" | "--use-theme" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag("--theme 缺值".into()));
+                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
                 };
-                ui.theme = Some(v.clone());
+                match t.as_str() {
+                    "--theme" => ui.theme = Some(v.clone()),
+                    _ => ui.use_theme = Some(v.clone()),
+                }
             }
             s if s.starts_with("--theme=") => {
                 ui.theme = Some(s["--theme=".len()..].to_string());
+            }
+            s if s.starts_with("--use-theme=") => {
+                ui.use_theme = Some(s["--use-theme=".len()..].to_string());
             }
             "--no-themes" => ui.no_themes = true,
             "--verbose" => ui.verbose = true,
@@ -1062,6 +1103,7 @@ where
             | "-nbt"
             | "--no-builtin-tools"
             | "--theme"
+            | "--use-theme"
             | "--no-themes"
             | "--verbose"
             | "--offline"
@@ -1075,6 +1117,7 @@ where
         || first.starts_with("--tools=")
         || first.starts_with("--exclude-tools=")
         || first.starts_with("--theme=")
+        || first.starts_with("--use-theme=")
         || split_eq(first).is_some_and(|(f, _)| {
             MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f)
         })
@@ -1200,14 +1243,20 @@ where
                     }
                     "-nt" | "--no-tools" => tools.no_tools = true,
                     "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
-                    "--theme" => {
+                    "--theme" | "--use-theme" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag("--theme 缺值".into()));
+                            return Err(ArgsError::UnknownFlag(format!("{rest} 缺值")));
                         };
-                        ui.theme = Some(v.clone());
+                        match rest.as_str() {
+                            "--theme" => ui.theme = Some(v.clone()),
+                            _ => ui.use_theme = Some(v.clone()),
+                        }
                     }
                     s if s.starts_with("--theme=") => {
                         ui.theme = Some(s["--theme=".len()..].to_string());
+                    }
+                    s if s.starts_with("--use-theme=") => {
+                        ui.use_theme = Some(s["--use-theme=".len()..].to_string());
                     }
                     "--no-themes" => ui.no_themes = true,
                     "--verbose" => ui.verbose = true,
@@ -1689,6 +1738,164 @@ mod tests {
         // 缺值 ⇒ 拒
         assert!(parse_args(["--theme"]).is_err());
         assert!(parse_args(["-p", "目标", "--theme"]).is_err());
+    }
+
+    /// **#124 CLI-7 ②(a)**：`--use-theme` = `--theme` 的**别名**（同一槽）；同给且不一致 ⇒ 拒。
+    #[test]
+    fn cli7b_use_theme_is_alias_with_conflict_check() {
+        let cmd = parse_args(["--use-theme", "light"]).expect("解析");
+        let Command::Tui { ui, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(ui.theme_name().expect("ok"), Some("light"));
+        assert!(ui.theme.is_none() && ui.use_theme.is_some());
+        // 两面同源（等号形 + `-p` 面）
+        let cmd = parse_args(["--use-theme=mine"]).expect("解析");
+        let Command::Tui { ui, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(ui.theme_name().expect("ok"), Some("mine"));
+        let cmd = parse_args(["-p", "目标", "--use-theme", "dark"]).expect("解析");
+        let Command::RunPrint { ui, .. } = cmd else {
+            panic!("应 RunPrint")
+        };
+        assert_eq!(ui.theme_name().expect("ok"), Some("dark"));
+        // 一致 ⇒ 允许（冗余但无害）
+        let cmd = parse_args(["--theme", "dark", "--use-theme", "dark"]).expect("解析");
+        let Command::Tui { ui, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(ui.theme_name().expect("ok"), Some("dark"));
+        // 不一致 ⇒ fail-loud（不静默择一）
+        let cmd = parse_args(["--theme", "dark", "--use-theme", "light"]).expect("解析");
+        let Command::Tui { ui, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        let e = ui.theme_name().expect_err("应拒");
+        assert!(e.contains("--theme") && e.contains("--use-theme"), "{e}");
+        // 缺值 ⇒ 拒
+        assert!(parse_args(["--use-theme"]).is_err());
+    }
+
+    /// **#124 CLI-7 补测**：两面（TUI / `-p`）**逐旗**解析覆盖——表驱动 + 面作用域。
+    ///
+    /// 目的有二：① 防「加了臂但某面漏接」（两面同源是 CLI-7 的硬要求）；
+    /// ② 覆盖率门禁下限 95%，实测**卡在 94.99/95.00 抖动**（见 #124 台账）——
+    ///    **不许靠调阈值或 `coverage-ignore.yml` 抹平**，只能加真实覆盖面。
+    ///
+    /// 作用域事实（本测试同时把这层事实**钉住**）：`--mode` 两面**不同值**（TUI 只收 `tui`、
+    /// `-p` 收 `json|rpc`）；`-a` / `--no-approve` / `--approval-policy` 属 **`-p` 面专属**。
+    #[test]
+    fn cli7d_every_flag_parses_on_the_right_faces() {
+        let cases: Vec<(Vec<&str>, &str)> = vec![
+            (vec!["--role", "r"], "both"),
+            (vec!["--skill", "s"], "both"),
+            (vec!["--no-skills"], "both"),
+            (vec!["--mcp", "srv=cmd"], "both"),
+            (vec!["--no-mcp"], "both"),
+            (vec!["--theme", "dark"], "both"),
+            (vec!["--use-theme", "dark"], "both"),
+            (vec!["--no-themes"], "both"),
+            (vec!["--verbose"], "both"),
+            (vec!["--offline"], "both"),
+            (vec!["-t", "bash"], "both"),
+            (vec!["-xt", "bash"], "both"),
+            (vec!["-nt"], "both"),
+            (vec!["-nbt"], "both"),
+            (vec!["-c"], "both"),
+            (vec!["--new"], "both"),
+            (vec!["--no-session"], "both"),
+            (vec!["--name", "n"], "both"),
+            (vec!["--session-dir", "/tmp/x"], "both"),
+            (vec!["--system-prompt", "sp"], "both"),
+            (vec!["--append-system-prompt", "asp"], "both"),
+            (vec!["-nc"], "both"),
+            // `--provider` / `--thinking` 单独出现是 **fail-loud**（#124 CLI-3）⇒ 与 `--model` 同给。
+            (vec!["--provider", "p", "--model", "m"], "both"),
+            (vec!["--thinking", "low", "--model", "m"], "both"),
+            (vec!["--model", "m"], "both"),
+            (vec!["--api-key", "k"], "both"),
+            (vec!["--models", "a"], "both"),
+            (vec!["--mode", "tui"], "tui"),
+            (vec!["--mode", "json"], "p"),
+            (vec!["--mode=rpc"], "p"),
+            (vec!["-a"], "p"),
+            (vec!["--no-approve"], "p"),
+            (vec!["--approval-policy", "auto"], "p"),
+        ];
+        for (c, scope) in &cases {
+            if *scope != "p" {
+                assert!(parse_args(c.iter().copied()).is_ok(), "TUI 面拒了 {c:?}");
+            }
+            if *scope != "tui" {
+                let mut v = vec!["-p", "goal"];
+                v.extend(c.iter().copied());
+                assert!(parse_args(v.iter().copied()).is_ok(), "-p 面拒了 {c:?}");
+            }
+        }
+        // 面外**必须拒**（防「哪面都收」的软弱实现）
+        assert!(parse_args(["--mode", "json"]).is_err(), "TUI 面只收 tui");
+        assert!(parse_args(["-a"]).is_err(), "审批旗属 -p 面专属");
+        // 会话旗的可选值形（`-r` 后无值 ⇒ 仍成功，`Some(None)` = 「最近一个」）
+        assert!(matches!(
+            parse_args(["-r"]).expect("应解析"),
+            Command::Tui { session, .. } if session.resume == Some(None)
+        ));
+        // 等号形：新增旗都要认（`=` 形曾是最易漏的臂）
+        for (eq, want_theme, want_use) in [
+            ("--theme=light", "light", ""),
+            ("--use-theme=light", "", "light"),
+            ("--tools=bash", "", ""),
+            ("--exclude-tools=bash", "", ""),
+            ("--system-prompt=sp", "", ""),
+            ("--append-system-prompt=asp", "", ""),
+        ] {
+            let cmd = parse_args([eq]).expect("等号形应解析");
+            let Command::Tui { ui, .. } = cmd else {
+                panic!("应 TUI")
+            };
+            assert_eq!(ui.theme.as_deref().unwrap_or(""), want_theme, "{eq}");
+            assert_eq!(ui.use_theme.as_deref().unwrap_or(""), want_use, "{eq}");
+        }
+    }
+
+    /// **#124 CLI-7**：生效主题名四级优先（旗 > `--no-themes` ⇒ system > config > system）。
+    #[test]
+    fn cli7c_effective_theme_precedence() {
+        let tui = |args: &[&str]| {
+            let cmd = parse_args(args).expect("解析");
+            match cmd {
+                Command::Tui { ui, .. } => ui,
+                _ => panic!("应 TUI"),
+            }
+        };
+        // 旗压过 config
+        assert_eq!(
+            tui(&["--theme", "light"]).effective_theme(Some("mine")).unwrap(),
+            "light"
+        );
+        assert_eq!(
+            tui(&["--use-theme", "light"]).effective_theme(Some("mine")).unwrap(),
+            "light"
+        );
+        // `--no-themes` ⇒ system（**不问** config）
+        assert_eq!(
+            tui(&["--no-themes"]).effective_theme(Some("mine")).unwrap(),
+            "system"
+        );
+        // 缺省 ⇒ config；config 也缺 ⇒ system
+        assert_eq!(tui(&[]).effective_theme(Some("mine")).unwrap(), "mine");
+        assert_eq!(tui(&[]).effective_theme(None).unwrap(), "system");
+        // 冲突 ⇒ 经 effective_theme 一路传出来（fail-loud 不在 bin 侧另写一份）
+        assert!(tui(&["--theme", "a", "--use-theme", "b"])
+            .effective_theme(None)
+            .is_err());
+        // 「只影响 TUI」判定
+        assert!(!tui(&[]).touches_ui_only());
+        assert!(tui(&["--theme", "dark"]).touches_ui_only());
+        assert!(tui(&["--use-theme", "dark"]).touches_ui_only());
+        assert!(tui(&["--no-themes"]).touches_ui_only());
+        assert!(!tui(&["--verbose"]).touches_ui_only());
     }
 
     /// #107-T5 TC-D2-7：TUI 技能旗面——可重复附加根/禁用发现/等号形/缺值拒/收紧登记。

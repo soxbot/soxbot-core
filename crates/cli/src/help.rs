@@ -297,6 +297,11 @@ pub const GROUPS: &[HelpGroup] = &[
                 desc: "覆盖 config.theme（dark / light / system / themes/<名>.json 的 <名>）",
             },
             FlagHelp {
+                forms: &["--use-theme"],
+                value: "<名称>",
+                desc: "--theme 的别名（对齐 pi 的名字口径）；两者同给须一致，否则报错",
+            },
+            FlagHelp {
                 forms: &["--no-themes"],
                 value: "",
                 desc: "忽略 config.theme 且不读 themes/ 目录；自定义名报错（显式 --theme 仍生效）",
