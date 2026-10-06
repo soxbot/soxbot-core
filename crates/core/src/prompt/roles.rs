@@ -103,6 +103,7 @@ pub fn load_role_policy(
     Ok(Some(crate::tools::registry::RolePolicy {
         allow: raw.tools_allow.into_iter().collect(),
         deny: raw.tools_deny.into_iter().collect(),
+        ..Default::default()
     }))
 }
 

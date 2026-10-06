@@ -118,7 +118,7 @@
 | **会话** | `-c, --continue`、`-r, --resume`、`--session <path\|id>`、`--fork <path\|id>`、`--new`、`-n, --name`、`--session-dir <dir>`、`--no-session` | M1a（**✅ CLI-4 已入库**） |
 | **角色与指令** | `--role <name>`（★新增） | M1c |
 | **角色与指令** | `--system-prompt`、`--append-system-prompt`、`--no-context-files, -nc` | M1a |
-| **能力与工具** | `-t, --tools`、`-xt, --exclude-tools`、`--no-tools, -nt` | M1a |
+| **能力与工具** | `-t, --tools`、`-xt, --exclude-tools`、`--no-tools, -nt`、`--no-builtin-tools, -nbt` | M1a（**✅ CLI-6 已入库**） |
 | **能力与工具** | `--skill <path>`、`--no-skills` | M1c |
 | **MCP** | `--mcp <name\|path>`、`--no-mcp` | M1c |
 | **权限与审批** | `--approval-policy <ask\|auto\|deny-readonly>`（★新增） | M1b |
@@ -194,7 +194,30 @@
 >     （`system_prompt_view_with`）——视图与实发同一份输入，视图不骗人。
 >   - 本批**之前**本仓**根本没有** `-nc`，而全局 `AGENTS.md` 把它当**唯一逃生通道**写 —— 本批首次真正对齐。
 >     pi 侧无 `@` 显式形（**本仓新增**，如实登记）。
+> - **已入库**：**CLI-6 工具选择面 4 项**（`-t/--tools` / `-xt/--exclude-tools` /
+>   `-nt/--no-tools` / `-nbt/--no-builtin-tools`）——语义见 §6.2；判定收在单一函数
+>   （`RolePolicy::allows`），TUI 面**每轮**与角色策略合流（否则角色策略重载会把 CLI 选择冲掉）。
+>   - ⚠️ **登记差异**：`-nbt/--no-builtin-tools` 原**不在** §6 参数表（#124 §3 的 CLI-6 行才有）——
+>     本批把它**显式登进 §6**（机械对账打破字面：参数全集 **39 → 40**、M1a **32 → 33**），
+>     属**有意识的表面扩张**，非漂移。
 > - **待补**：`--`（结束选项解析）——合同 §6 声明，`args.rs` 尚无终止符处理。
+
+### 6.2 CLI-6 工具面语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-6）
+
+> 口径对齐 pi（`pi --tools read,grep …`）：`-t` **替换**缺省选择、`-xt` **最后生效**、
+> `-nt` 全禁、`-nbt` 保留扩展/自定义工具。
+> - **本仓落地**：判定收在**一个**函数（`RolePolicy::allows`），判定顺序
+>   ① `-xt` 名字黑名单（**最后生效**）→ ② `-nt` 全禁 → ③ `-nbt` 禁内置（MCP 豁免）→
+>   ④ `-t` 名字白名单 → ⑤ **角色策略**（组语义：`deny` 优先、空 `allow` = 全放行）。
+>   于是 **prompt 工具段 / `request.tools` / 执行层纵深拒绝** 三处**共用一个判定点** ——
+>   不会出现「prompt 看得见、请求调不动」或「请求能调、执行层不认」。
+> - **CLI 选择与角色策略 = 交集**（两者都放行才放行）；两者皆缺省 ⇒ 不过滤（**零行为变化**）。
+> - **`-t` / `-xt` 用工具名**（native 名或 `mcp_` 前缀）；**未知名字 fail-loud** ——
+>   静默忽略等于「用户以为限制住了工具，其实一点没限制」。**空名单亦拒**（不静默全禁）。
+> - **`-nbt` 的「内置」= native 12 项**，**MCP 动态工具豁免**（= pi 的「扩展与自定义工具」；
+>   本仓无扩展机制，MCP 即外部工具）。**登记差异**：与 pi 的 `-nbt` 覆盖面**不同源**（pi 含扩展），
+>   扩展机制立项见 [Issue #123](https://github.com/soxbot/soxbot-core/issues/123)。
+> - **重复旗 ⇒ 并集**（`-t a -t b` ≡ `-t a,b`）。
 
 ## 7. TUI 斜杠命令（收敛后：pi 级 + 5 项强制）
 

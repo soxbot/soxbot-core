@@ -1217,6 +1217,7 @@ mod tests {
         loop_.role_policy = Some(crate::tools::registry::RolePolicy {
             allow: ["fs".to_string()].into_iter().collect(),
             deny: Default::default(),
+            ..Default::default()
         });
         let _ = loop_.run("hi", &cancel, &mut noop);
         let names: Vec<String> = t.seen.lock().expect("seen")[0]

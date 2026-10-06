@@ -42,9 +42,10 @@ fn main() {
             models,
             session,
             prompt,
+            tools,
             first,
         } => cmd_run_print(
-            &goal, policy, role, skills, mcp, mode, models, session, first, prompt,
+            &goal, policy, role, skills, mcp, mode, models, session, first, prompt, tools,
         ),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
@@ -57,7 +58,8 @@ fn main() {
             models,
             session,
             prompt,
-        } => cmd_tui(role, skills, mcp, models, session, prompt),
+            tools,
+        } => cmd_tui(role, skills, mcp, models, session, prompt, tools),
         Command::ListModels { search } => cmd_list_models(search),
     }
 }
@@ -294,6 +296,18 @@ fn resolve_prompt_overrides_or_exit(
     }
 }
 
+/// **#124 CLI-6**：CLI 旗值 ⇒ 核心选择面（**纯映射**，判定在 `RolePolicy::allows`）。
+fn tool_selection(
+    f: &soxbot_cli::args::ToolFlags,
+) -> soxbot_core::tools::registry::CliToolSelection {
+    soxbot_core::tools::registry::CliToolSelection {
+        tools: f.tools.as_ref().map(|v| v.iter().cloned().collect()),
+        exclude: f.exclude.iter().cloned().collect(),
+        no_tools: f.no_tools,
+        no_builtin: f.no_builtin,
+    }
+}
+
 fn cmd_run_print(
     goal: &str,
     policy: soxbot_runtime::ApprovalPolicy,
@@ -305,6 +319,7 @@ fn cmd_run_print(
     session: soxbot_cli::args::SessionFlags,
     first: soxbot_cli::args::FirstArgs,
     prompt: soxbot_cli::args::PromptFlags,
+    tools: soxbot_cli::args::ToolFlags,
 ) {
     // #124 CLI-5：系统提示面覆盖（text|path 的 IO 在 CLI 侧；失败 fail-loud）。
     let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
@@ -453,6 +468,12 @@ fn cmd_run_print(
         },
         None => None,
     };
+    // #124 CLI-6：CLI 工具面选择与角色策略**合流**（交集语义）——prompt 工具段 /
+    // request.tools / 执行层纵深拒绝三处因此共用一个判定点。
+    let role_policy = soxbot_core::tools::registry::merge_cli_selection(
+        role_policy.as_ref(),
+        &tool_selection(&tools),
+    );
     let run_result = match &resume_id {
         Some(id) => soxbot_runtime::run::run_once_in_session(
             &config,
@@ -751,6 +772,8 @@ fn run_tui_round(
     session_args: &TuiSessionArgs,
     // #124 CLI-5：系统提示面覆盖（每轮重放，与 models 同生命周期——否则第二轮起静默失效）。
     prompt_ov: &soxbot_runtime::run::PromptOverrides,
+    // #124 CLI-6：工具面选择（同理由每轮合流——角色策略每轮重载，选择须跟着重放）。
+    tool_sel: &soxbot_core::tools::registry::CliToolSelection,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
@@ -793,6 +816,11 @@ fn run_tui_round(
         Some(name) => soxbot_core::prompt::load_role_policy(paths_r.root(), name)?,
         None => None,
     };
+    // #124 CLI-6：每轮与 CLI 选择合流（否则角色策略重载会把 CLI 选择**冲掉**）。
+    let role_policy = soxbot_core::tools::registry::merge_cli_selection(
+        role_policy.as_ref(),
+        tool_sel,
+    );
     let out = match cur {
         Some(id) => soxbot_runtime::run::run_once_in_session(
             &config_r,
@@ -839,6 +867,7 @@ fn cmd_tui(
     models: soxbot_cli::args::ModelFlags,
     session: soxbot_cli::args::SessionFlags,
     prompt: soxbot_cli::args::PromptFlags,
+    tools: soxbot_cli::args::ToolFlags,
 ) {
     // #124 CLI-5：同 `-p` 面；TUI 下还要把它交给 `TuiInfo`，让 `/view-prompt` **展示即实发**。
     let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
@@ -1027,6 +1056,8 @@ fn cmd_tui(
     // 统一兜底：runner 出口保证**恰一次** Finished；失败原因仍经交付契约完整入流。
     // #124 CLI-5：覆盖随 runner 进闭包（clone 一份；TuiInfo 用的是另一份）。
     let prompt_ov_r = prompt_ov.clone();
+    // #124 CLI-6：工具面选择同样是**每轮**合流进角色策略 ⇒ 随 runner 进闭包。
+    let tool_sel_r = tool_selection(&tools);
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
         std::sync::Arc::new(
@@ -1052,6 +1083,7 @@ fn cmd_tui(
                             &models_r,
                             &session_args_r,
                             &prompt_ov_r,
+                            &tool_sel_r,
                         )
                     },
                     on_event_raw,

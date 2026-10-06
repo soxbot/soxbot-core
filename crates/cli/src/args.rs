@@ -103,6 +103,8 @@ pub enum Command {
         session: SessionFlags,
         /// 系统提示面旗（#124 CLI-5）。
         prompt: PromptFlags,
+        /// 工具选择面旗（#124 CLI-6）。
+        tools: ToolFlags,
         /// 首轮消息附件与转义文本（#132 T4.1）。
         first: FirstArgs,
     },
@@ -127,6 +129,8 @@ pub enum Command {
         session: SessionFlags,
         /// 系统提示面旗（#124 CLI-5）。
         prompt: PromptFlags,
+        /// 工具选择面旗（#124 CLI-6）。
+        tools: ToolFlags,
     },
     /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型并退出。
     ListModels { search: Option<String> },
@@ -715,6 +719,49 @@ pub struct PromptFlags {
     pub no_context_files: bool,
 }
 
+/// 工具选择面旗（#124 CLI-6；口径对齐 pi 的 `-t/--tools` / `-xt/--exclude-tools` /
+/// `-nt/--no-tools` / `-nbt/--no-builtin-tools`）。
+///
+/// ★ 名字合法性在**解析期** fail-loud（[`soxbot_core::tools::registry::cli_name_known`]）：
+///   未知名字静默忽略 = 用户以为限制住了工具，其实**一点没限制**。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolFlags {
+    /// `-t` / `--tools <csv>`：名字白名单（**替换**缺省选择）。
+    /// 重复给出 ⇒ **并集**（`-t a -t b` ≡ `-t a,b`）。
+    pub tools: Option<Vec<String>>,
+    /// `-xt` / `--exclude-tools <csv>`：名字黑名单（**最后生效**，压过一切白名单）；重复 ⇒ 并集。
+    pub exclude: Vec<String>,
+    /// `-nt` / `--no-tools`：全禁（含 MCP 动态工具）。
+    pub no_tools: bool,
+    /// `-nbt` / `--no-builtin-tools`：禁 native 内置、**保留** MCP 动态工具。
+    pub no_builtin: bool,
+}
+
+/// 逗号分隔工具名 → 逐名**校验**并入集：未知名字 fail-loud；空名单 fail-loud（不静默全禁）。
+fn tool_names_push(flag: &str, raw: &str, out: &mut Vec<String>) -> Result<(), ArgsError> {
+    let mut any = false;
+    for part in raw.split(',') {
+        let n = part.trim();
+        if n.is_empty() {
+            continue;
+        }
+        if !soxbot_core::tools::registry::cli_name_known(n) {
+            return Err(ArgsError::Invalid(format!(
+                "{flag} 含未知工具「{n}」——可用：{} （或 mcp_ 前缀的外部工具）",
+                soxbot_core::tools::registry::tool_names().join(" / ")
+            )));
+        }
+        out.push(n.to_string());
+        any = true;
+    }
+    if !any {
+        return Err(ArgsError::Invalid(format!(
+            "{flag} 需要至少一个工具名（逗号分隔）"
+        )));
+    }
+    Ok(())
+}
+
 /// TUI 入口旗集合（#107-T5 / #108-T3 / #124 CLI-3 / #124 CLI-4）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TuiFlags {
@@ -730,6 +777,8 @@ pub struct TuiFlags {
     pub session: SessionFlags,
     /// 系统提示面旗（#124 CLI-5）。
     pub prompt: PromptFlags,
+    /// 工具选择面旗（#124 CLI-6）。
+    pub tools: ToolFlags,
 }
 
 fn parse_tui_flags(
@@ -742,6 +791,7 @@ fn parse_tui_flags(
     let mut models = ModelFlags::default();
     let mut session = SessionFlags::default();
     let mut prompt = PromptFlags::default();
+    let mut tools = ToolFlags::default();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
     let mut i = 0;
@@ -794,6 +844,27 @@ fn parse_tui_flags(
                 prompt.append_system_prompt = Some(s["--append-system-prompt=".len()..].to_string());
             }
             "-nc" | "--no-context-files" => prompt.no_context_files = true,
+            "-t" | "--tools" | "-xt" | "--exclude-tools" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
+                };
+                let list = if t == "-t" || t == "--tools" {
+                    tools.tools.get_or_insert_with(Vec::new)
+                } else {
+                    &mut tools.exclude
+                };
+                tool_names_push(&t, v, list)?;
+            }
+            s if s.starts_with("--tools=") => {
+                let list = tools.tools.get_or_insert_with(Vec::new);
+                tool_names_push("--tools", &s["--tools=".len()..], list)?;
+            }
+            s if s.starts_with("--exclude-tools=") => {
+                tool_names_push("--exclude-tools", &s["--exclude-tools=".len()..], &mut tools.exclude)?;
+            }
+            "-nt" | "--no-tools" => tools.no_tools = true,
+            "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
             "-c" | "--continue" | "--new" | "--no-session" => {
                 session_flag_set(&t, None, &mut session)?;
             }
@@ -864,6 +935,7 @@ fn parse_tui_flags(
         models,
         session,
         prompt,
+        tools,
     })
 }
 
@@ -913,6 +985,7 @@ where
             models: ModelFlags::default(),
             session: SessionFlags::default(),
             prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
         }); // 无参 = 默认 TUI
     };
     // TUI 入口旗（#107-T5；#124 CLI-4 扩会话面）：可任意组合进 TUI。
@@ -939,6 +1012,14 @@ where
             | "--no-context-files"
             | "--system-prompt"
             | "--append-system-prompt"
+            | "-t"
+            | "--tools"
+            | "-xt"
+            | "--exclude-tools"
+            | "-nt"
+            | "--no-tools"
+            | "-nbt"
+            | "--no-builtin-tools"
     ) || MODEL_FLAG_NAMES.contains(&first.as_str())
         || first.starts_with("--role=")
         || first.starts_with("--skill=")
@@ -946,6 +1027,8 @@ where
         || first.starts_with("--mode=")
         || first.starts_with("--system-prompt=")
         || first.starts_with("--append-system-prompt=")
+        || first.starts_with("--tools=")
+        || first.starts_with("--exclude-tools=")
         || split_eq(first).is_some_and(|(f, _)| {
             MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f)
         })
@@ -958,6 +1041,7 @@ where
             models: f.models,
             session: f.session,
             prompt: f.prompt,
+            tools: f.tools,
         });
     }
     match first.as_str() {
@@ -1023,6 +1107,8 @@ where
             let mut first_args = FirstArgs::default();
             // #124 CLI-5：系统提示面旗。
             let mut prompt = PromptFlags::default();
+            // #124 CLI-6：工具选择面旗。
+            let mut tools = ToolFlags::default();
             for t in &leading {
                 fold_positional(&mut first_args, t);
             }
@@ -1045,6 +1131,26 @@ where
                         prompt.append_system_prompt = Some(s["--append-system-prompt=".len()..].to_string());
                     }
                     "-nc" | "--no-context-files" => prompt.no_context_files = true,
+                    "-t" | "--tools" | "-xt" | "--exclude-tools" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag(format!("{rest} 缺值")));
+                        };
+                        let list = if rest == "-t" || rest == "--tools" {
+                            tools.tools.get_or_insert_with(Vec::new)
+                        } else {
+                            &mut tools.exclude
+                        };
+                        tool_names_push(rest, v, list)?;
+                    }
+                    s if s.starts_with("--tools=") => {
+                        let list = tools.tools.get_or_insert_with(Vec::new);
+                        tool_names_push("--tools", &s["--tools=".len()..], list)?;
+                    }
+                    s if s.starts_with("--exclude-tools=") => {
+                        tool_names_push("--exclude-tools", &s["--exclude-tools=".len()..], &mut tools.exclude)?;
+                    }
+                    "-nt" | "--no-tools" => tools.no_tools = true,
+                    "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
                     "-a" => auto_approve = true,
                     "--no-approve" => no_approve = true,
                     "--no-skills" => skills.no_skills = true,
@@ -1206,6 +1312,7 @@ where
                     session
                 },
                 prompt,
+                tools,
                 first: first_args,
             })
         }
@@ -1344,6 +1451,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1359,6 +1467,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1427,6 +1536,71 @@ mod tests {
         assert!(parse_args(["-p", "目标", "--append-system-prompt"]).is_err());
     }
 
+    /// **#124 CLI-6**：工具选择面旗解析——两面同源、逗号分隔、重复取并集、未知名字/空名单拒。
+    #[test]
+    fn cli6_tool_flags_parse() {
+        // TUI 面：逗号分隔 + 空白容忍；`-nt` 空值旗
+        let cmd = parse_args(["--tools", "fs_read, bash", "-nt"]).expect("解析");
+        let Command::Tui { tools, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(
+            tools.tools.as_deref(),
+            Some(["fs_read".to_string(), "bash".to_string()].as_slice())
+        );
+        assert!(tools.no_tools && !tools.no_builtin);
+        // `-p` 面同源：等号形 + `-nbt`
+        let cmd = parse_args(["-p", "目标", "--exclude-tools=web", "-nbt"]).expect("解析");
+        let Command::RunPrint { tools, .. } = cmd else {
+            panic!("应 RunPrint")
+        };
+        assert_eq!(tools.exclude, vec!["web".to_string()]);
+        assert!(tools.no_builtin && !tools.no_tools);
+        // 重复 ⇒ 并集（`-t a -t b` ≡ `-t a,b`）
+        let cmd = parse_args(["-t", "fs_read", "-t", "bash"]).expect("解析");
+        let Command::Tui { tools, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(
+            tools.tools.as_deref(),
+            Some(["fs_read".to_string(), "bash".to_string()].as_slice())
+        );
+        // `mcp_` 前缀 = 动态组，可作名字
+        let cmd = parse_args(["-t", "mcp_anything"]).expect("解析");
+        let Command::Tui { tools, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert!(tools.tools.is_some());
+        // 未知名字 / 空名单 ⇒ 拒（fail-loud：不静默当成「限制住了」）
+        assert!(parse_args(["-t", "no_such_tool_xyz"]).is_err());
+        assert!(parse_args(["-t", ""]).is_err());
+        assert!(parse_args(["-p", "目标", "--tools", "no_such_tool_xyz"]).is_err());
+        // 缺值 ⇒ 拒
+        assert!(parse_args(["-xt"]).is_err());
+        // 等号形（两面各一遍 ⇒ 两条臂都要走到）
+        let cmd = parse_args(["--tools=fs_read,git"]).expect("解析");
+        let Command::Tui { tools, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(tools.tools.as_ref().map(Vec::len), Some(2));
+        let cmd = parse_args(["--exclude-tools=web"]).expect("解析");
+        let Command::Tui { tools, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(tools.exclude, vec!["web".to_string()]);
+        let cmd = parse_args(["-p", "目标", "--tools=git"]).expect("解析");
+        let Command::RunPrint { tools, .. } = cmd else {
+            panic!("应 RunPrint")
+        };
+        assert_eq!(tools.tools.as_deref(), Some(["git".to_string()].as_slice()));
+        // `-xt` 带值（TUI 面）
+        let cmd = parse_args(["-xt", "web,fetch"]).expect("解析");
+        let Command::Tui { tools, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(tools.exclude.len(), 2);
+    }
+
     /// #107-T5 TC-D2-7：TUI 技能旗面——可重复附加根/禁用发现/等号形/缺值拒/收紧登记。
     #[test]
     fn tui_skill_flags_matrix() {
@@ -1442,6 +1616,7 @@ mod tests {
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1456,6 +1631,7 @@ mod tests {
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1470,6 +1646,7 @@ mod tests {
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1497,6 +1674,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
     }
@@ -1629,6 +1807,7 @@ mod tests {
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1640,6 +1819,7 @@ mod tests {
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1659,6 +1839,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
     }
@@ -1679,6 +1860,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1694,6 +1876,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
     }
@@ -1721,6 +1904,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1736,6 +1920,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1751,6 +1936,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1766,6 +1952,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert_eq!(
@@ -1781,6 +1968,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         // 显式策略级联覆盖 -a（决策 A）。
@@ -1797,6 +1985,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         assert!(matches!(
@@ -1828,6 +2017,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
@@ -1886,6 +2076,7 @@ mod tests {
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
@@ -1915,6 +2106,7 @@ mod tests {
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
+                tools: ToolFlags::default(),
             }),
             "无参 = 默认 TUI"
         );

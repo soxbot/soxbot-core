@@ -569,20 +569,56 @@ pub fn execute(
 
 // ───────────────────────── 可用集（prompt 与请求同源）─────────────────────────
 
-/// 能力组策略（#115 提供**机制**；#118 负责从角色 sidecar `<name>.toml` 装载）。
+/// 工具策略（#115 提供**机制**；#118 负责从角色 sidecar `<name>.toml` 装载）。
+///
+/// **#124 CLI-6**：本结构同时承载 **CLI 工具面选择**（`-t/-xt/-nt/-nbt`，见下方 `cli_*` 字段）。
+/// CLI 侧在**边界处**用 [`merge_cli_selection`] 把它与角色策略**合流**，于是
+/// 「prompt 工具段 / `request.tools` / 执行层纵深拒绝」三处**共用一个判定点**（[`Self::allows`]）——
+/// 杜绝「prompt 看得见、请求调不动」或「请求能调、执行层不认」的三方不一致。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RolePolicy {
-    /// 白名单（**空 = 全允许**，即无限制）。
+    /// 白名单（**空 = 全允许**，即无限制）。**组**语义。
     pub allow: std::collections::BTreeSet<String>,
-    /// 黑名单（**优先于白名单**）。
+    /// 黑名单（**优先于白名单**）。**组**语义。
     pub deny: std::collections::BTreeSet<String>,
+    /// **CLI `-t/--tools`**：工具**名**白名单（`None` = 未给；`Some(空)` = 全禁）。
+    pub cli_allow: Option<std::collections::BTreeSet<String>>,
+    /// **CLI `-xt/--exclude-tools`**：工具**名**黑名单（**最后生效**；pi 同口径）。
+    pub cli_deny: std::collections::BTreeSet<String>,
+    /// **CLI `-nt/--no-tools`**：全禁（含 MCP 动态工具）。
+    pub cli_no_tools: bool,
+    /// **CLI `-nbt/--no-builtin-tools`**：禁 native 内置、**保留** MCP 动态工具
+    /// （pi 同口径「保留扩展与自定义工具」——本仓无扩展机制，MCP 即外部工具）。
+    pub cli_no_builtin: bool,
 }
 
 impl RolePolicy {
-    /// 该工具名是否被本策略允许（按组判定；无组归属的工具不拦截）。
+    /// 该工具名是否被本策略允许。
+    ///
+    /// **判定顺序**（#124 CLI-6 起；前四条 = CLI 面，末条 = 角色面，与 pi 的选择顺序对齐）：
+    /// ① `-xt` 名字黑名单 —— **最后生效**（pi: "after all other selection options"）；
+    /// ② `-nt` 全禁；
+    /// ③ `-nbt` 禁内置（MCP 动态工具豁免）；
+    /// ④ `-t` 名字白名单（`Some(空)` = 全禁）；
+    /// ⑤ 角色策略（**组**语义）：`deny` 优先；`allow` 空 = 全放行；无组归属的工具不拦截。
     #[must_use]
     pub fn allows(&self, tool_name: &str) -> bool {
-        let Some(g) = group_of(tool_name) else {
+        if self.cli_deny.contains(tool_name) {
+            return false;
+        }
+        if self.cli_no_tools {
+            return false;
+        }
+        let group = group_of(tool_name);
+        if self.cli_no_builtin && group != Some("mcp") {
+            return false;
+        }
+        if let Some(allow) = &self.cli_allow
+            && !allow.contains(tool_name)
+        {
+            return false;
+        }
+        let Some(g) = group else {
             return true;
         };
         if self.deny.contains(g) {
@@ -590,6 +626,53 @@ impl RolePolicy {
         }
         self.allow.is_empty() || self.allow.contains(g)
     }
+}
+
+/// **#124 CLI-6**：CLI 工具面选择的**原样旗值**（解析层只解析名字；未知名字在**解析期**
+/// fail-loud，判定用 [`cli_name_known`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliToolSelection {
+    /// `-t/--tools <csv>`：`None` = 未给；`Some` = 名字白名单（**替换**缺省选择）。
+    pub tools: Option<std::collections::BTreeSet<String>>,
+    /// `-xt/--exclude-tools <csv>`。
+    pub exclude: std::collections::BTreeSet<String>,
+    /// `-nt/--no-tools`。
+    pub no_tools: bool,
+    /// `-nbt/--no-builtin-tools`。
+    pub no_builtin: bool,
+}
+
+impl CliToolSelection {
+    /// 四旗**全未给**（⇒ 与角色策略合流时保持 `None`，**零行为变化**）。
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.tools.is_none() && self.exclude.is_empty() && !self.no_tools && !self.no_builtin
+    }
+}
+
+/// 把 CLI 工具面选择**合流**进角色策略（#124 CLI-6）——**交集**语义：
+/// 角色策略与 CLI 选择**都**放行才放行（逐条叠加，见 [`RolePolicy::allows`] 的判定顺序）。
+///
+/// 两者皆缺省 ⇒ `None`（**零行为变化**：无策略即不追加过滤）。
+#[must_use]
+pub fn merge_cli_selection(base: Option<&RolePolicy>, sel: &CliToolSelection) -> Option<RolePolicy> {
+    if base.is_none() && sel.is_default() {
+        return None;
+    }
+    let mut p = base.cloned().unwrap_or_default();
+    p.cli_allow = sel.tools.clone();
+    p.cli_deny = sel.exclude.clone();
+    p.cli_no_tools = sel.no_tools;
+    p.cli_no_builtin = sel.no_builtin;
+    Some(p)
+}
+
+/// `-t` / `-xt` 上的名字是否为**已知工具**（native 名，或 `mcp_` 前缀的动态组）。
+///
+/// 未知名字必须 **fail-loud**：静默忽略 = 用户以为限制住了工具，其实**一点没限制**。
+#[must_use]
+pub fn cli_name_known(name: &str) -> bool {
+    group_of(name).is_some()
 }
 
 /// 可用集（**唯一函数**）：prompt 工具定义段与模型 `request.tools` 共用同一输出——
@@ -1016,6 +1099,7 @@ mod tests {
         let policy = RolePolicy {
             allow: ["fs".to_string()].into_iter().collect(),
             deny: Default::default(),
+            ..Default::default()
         };
         assert!(policy.allows("fs_read"));
         assert!(!policy.allows("bash"));
@@ -1025,6 +1109,7 @@ mod tests {
         let p2 = RolePolicy {
             allow: ["net".to_string(), "fs".to_string()].into_iter().collect(),
             deny: ["net".to_string()].into_iter().collect(),
+            ..Default::default()
         };
         assert!(!p2.allows("fetch") && !p2.allows("web"), "deny 必优先");
         let net_on = net_tools::NetConfig {
@@ -1034,6 +1119,78 @@ mod tests {
         let active = active_tool_defs(all, &net_on, Some(&p2));
         assert!(!active.iter().any(|d| d.name == "fetch" || d.name == "web"));
         assert!(active.iter().any(|d| d.name == "fs_read"));
+    }
+
+    /// **#124 CLI-6**：`-t/-xt/-nt/-nbt` 语义 —— 判定顺序（`-xt` 最后生效）、名字/组两面、交集。
+    #[test]
+    fn t124_cli6_tool_selection_semantics() {
+        fn sel(tools: Option<&[&str]>, exclude: &[&str], nt: bool, nbt: bool) -> CliToolSelection {
+            CliToolSelection {
+                tools: tools.map(|v| v.iter().map(|s| (*s).to_string()).collect()),
+                exclude: exclude.iter().map(|s| (*s).to_string()).collect(),
+                no_tools: nt,
+                no_builtin: nbt,
+            }
+        }
+        let merge = |t: Option<&[&str]>, e: &[&str], nt: bool, nbt: bool| {
+            merge_cli_selection(None, &sel(t, e, nt, nbt)).expect("有选择 ⇒ 必出策略")
+        };
+        // ① `-t` = 名字白名单（**替换**缺省选择，非追加）
+        let p = merge(Some(&["fs_read"]), &[], false, false);
+        assert!(p.allows("fs_read"));
+        assert!(!p.allows("fs_write"), "`-t` 是替换，不是追加");
+        // ② `-xt` **最后生效**：压过 `-t` 白名单
+        let p = merge(Some(&["fs_read"]), &["fs_read"], false, false);
+        assert!(!p.allows("fs_read"), "`-xt` 必须压过 `-t`");
+        // ③ `-nt` 全禁（含 MCP 动态工具）
+        let p = merge(None, &[], true, false);
+        assert!(!p.allows("fs_read") && !p.allows("mcp_anything"));
+        // ④ `-nbt` 禁内置、**保留 MCP 动态工具**（pi 同口径）
+        let p = merge(None, &[], false, true);
+        assert!(!p.allows("bash") && !p.allows("fs_read"));
+        assert!(p.allows("mcp_anything"), "MCP 属外部工具，`-nbt` 不动它");
+        // ⑤ **交集**：角色策略放行的组 ∩ CLI 名字白名单
+        let role = RolePolicy {
+            allow: ["fs".to_string()].into_iter().collect(),
+            deny: Default::default(),
+            ..Default::default()
+        };
+        let p = merge_cli_selection(Some(&role), &sel(Some(&["fs_read", "bash"]), &[], false, false))
+            .expect("合并");
+        assert!(p.allows("fs_read"), "两边都放行");
+        assert!(!p.allows("bash"), "CLI 放行但角色不放行 ⇒ 拒（交集）");
+        assert!(!p.allows("fs_write"), "角色放行但 CLI 未列 ⇒ 拒（交集）");
+        // ⑥ 全缺省 ⇒ `None`（零行为变化）；只有角色 ⇒ 原样透传
+        assert!(merge_cli_selection(None, &CliToolSelection::default()).is_none());
+        let p = merge_cli_selection(Some(&role), &CliToolSelection::default()).expect("有角色");
+        assert!(p.allows("fs_read") && !p.allows("bash"));
+        // ⑦ 名字校验（未知名字必须能被解析期挡下）
+        assert!(cli_name_known("fs_read") && cli_name_known("mcp_anything"));
+        assert!(!cli_name_known("no_such_tool_xyz") && !cli_name_known("fs"));
+        // ⑨ 无组归属的名字：**角色面**不拦截（组语义），但 **CLI 面**照拦（名字面）
+        assert!(
+            RolePolicy::default().allows("no_such_tool_xyz"),
+            "无组归属：角色面不拦截"
+        );
+        assert!(!merge(Some(&["read"]), &[], false, false).allows("no_such_tool_xyz"));
+        assert!(!merge(None, &[], false, true).allows("no_such_tool_xyz"));
+        // ⑩ 执行层纵深：CLI 排除同样 fail-closed（即使请求过滤被绕过）
+        let (_d, sb) = fixture();
+        let gate = AllowAllGate;
+        let cfg = BashConfig::default();
+        let sel_policy = merge(None, &["bash"], false, false);
+        let c = ctx(&sb, &gate, &cfg).with_role_policy(Some(&sel_policy));
+        let e = execute("bash", &serde_json::json!({"command": "echo hi"}), &c)
+            .expect_err("被 -xt 排除的工具必拒");
+        assert_eq!(e.code, ToolErrorCode::ToolNotAllowed);
+
+        // ⑧ 单一判定点：可用集（prompt 段与 request.tools 同源）随之收缩
+        let active = active_tool_defs(tool_defs(), &net_tools::NET_OFF, Some(&p));
+        assert!(
+            active.iter().all(|d| d.name.starts_with("fs_")),
+            "可用集须与判定点一致：{:?}",
+            active.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+        );
     }
 
     /// #118 TC-AC2-1：执行层纵深拒绝——角色未授权 ⇒ `ToolNotAllowed`
@@ -1046,6 +1203,7 @@ mod tests {
         let policy = RolePolicy {
             allow: ["fs".to_string()].into_iter().collect(),
             deny: Default::default(),
+            ..Default::default()
         };
         let c = ctx(&s, &gate, &cfg).with_role_policy(Some(&policy));
         let e = execute("bash", &serde_json::json!({"command": "echo hi"}), &c)

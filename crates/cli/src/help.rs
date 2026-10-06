@@ -264,6 +264,31 @@ pub const GROUPS: &[HelpGroup] = &[
         ],
     },
     HelpGroup {
+        title: "工具选择（#124 CLI-6）",
+        flags: &[
+            FlagHelp {
+                forms: &["-t", "--tools"],
+                value: "<csv>",
+                desc: "工具名白名单：**替换**缺省选择（可重复，取并集）；未知名字报错",
+            },
+            FlagHelp {
+                forms: &["-xt", "--exclude-tools"],
+                value: "<csv>",
+                desc: "工具名黑名单：**最后生效**，压过一切白名单（可重复，取并集）",
+            },
+            FlagHelp {
+                forms: &["-nt", "--no-tools"],
+                value: "",
+                desc: "全禁工具（含 MCP 外部工具）",
+            },
+            FlagHelp {
+                forms: &["-nbt", "--no-builtin-tools"],
+                value: "",
+                desc: "禁内置工具，**保留** MCP 外部工具（pi 同口径）",
+            },
+        ],
+    },
+    HelpGroup {
         title: "子命令选项",
         flags: &[
             FlagHelp {
