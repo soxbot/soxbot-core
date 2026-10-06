@@ -162,9 +162,14 @@
 >   仅 `-e/--ne`（等 #123）与 `--prompt-template`（等模板机制）显式改期限。
 > - **已入库**：**CLI-3 模型组 6 项**（`--provider` / `--model <p/id[:thinking]>` /
 >   `--thinking` / `--api-key` / `--models` / `--list-models`）。
->   - ⚠️ `--thinking` **只做值域校验与记录并打 stderr 告警**：机械证实推理档位端到端
->     未接线（`wants_reasoning` 硬编码、请求体无 `reasoning_effort`、`roles.rs` 不解析
->     `[model]`）——已立 **Issue #126** 待业主裁定编码/语义/归并优先级。**不静默假装已生效。**
+>   - **`--thinking <off|minimal|low|medium|high|xhigh|max>` 已端到端接线**（[#126](https://github.com/soxbot/soxbot-core/issues/126)，
+>     口径见 [ADR-022](../decisions/adr-022-thinking-level-wiring.md)）：归并优先级
+>     **`--thinking` > 角色 `<name>.toml [model].thinking` > `config.defaultThinkingLevel`**；
+>     `openai-completions` 面发顶层 `reasoning_effort`（**原样透传**，含 `xhigh`/`max`），
+>     `anthropic-messages` 面发 `thinking{budget_tokens}`（表值 `1024/2048/8192/16384`，
+>     `xhigh`/`max` **clamp 到 `high`**）；`off` = **不发任何思考字段**；
+>     预算装不下（`max_tokens < 2048`）⇒ **fail-loud**（不发请求）；模型不支持推理 ⇒
+>     档位不生效 + **stderr 显式告警**（不静默假装已生效）。以上数字**抄自 pi**（ADR-022 §2 逐条标注源码位置）。
 >   - `--models` 当前语义为**白名单**（约束 `--model` 解析）；pi 的 Ctrl+P 循环本仓暂无。
 > - **已入库**：**CLI-4 会话组 8 项**（`-c/--continue` / `-r/--resume` / `--session <id|path>` /
 >   `--fork <id|path>` / `--new` / `-n/--name` / `--session-dir <dir>` / `--no-session`）。

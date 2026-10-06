@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use super::config::{Api, SelectedModel};
 use super::error::ProviderError;
+use super::thinking::ThinkingLevel;
 use crate::encoding::base64_encode;
 use crate::prompt::ToolDef;
 use crate::session::model::Role;
@@ -292,6 +293,9 @@ pub struct ChatRequest {
     pub tools: Vec<ToolDef>,
     /// 请求的最大输出 token。
     pub max_output_tokens: u64,
+    /// #126 思考档位（`Off` = **不发任何思考字段**）。编码口径见
+    /// [`crate::provider::thinking`]（openai 透传 / anthropic 预算表）。
+    pub thinking: ThinkingLevel,
 }
 
 /// 流式事件（透传 delta；聚合属 T12）。
@@ -624,6 +628,9 @@ struct OpenAiBody<'a> {
     messages: Vec<WireMessage<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<WireTool<'a>>>,
+    /// #126：顶层 `reasoning_effort`（`Off` ⇒ **不发该键**）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
     max_tokens: u64,
     stream: bool,
 }
@@ -682,6 +689,10 @@ impl ChatTransport for OpenAiCompletions {
             } else {
                 None
             },
+            reasoning_effort: request
+                .thinking
+                .clamp_to_model(sel.caps.reasoning)
+                .openai_effort(),
             max_tokens: request.max_output_tokens,
             stream: true,
         };
@@ -716,6 +727,14 @@ impl Default for AnthropicMessages {
     }
 }
 
+/// anthropic 思考参数（#126）：`{"type":"enabled","budget_tokens":N}`。
+#[derive(Serialize)]
+struct AnthropicThinking {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    budget_tokens: u64,
+}
+
 #[derive(Serialize)]
 struct AnthropicBody<'a> {
     model: &'a str,
@@ -725,6 +744,9 @@ struct AnthropicBody<'a> {
     messages: Vec<WireMessageA<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<WireToolA<'a>>>,
+    /// #126：`thinking`（`Off` ⇒ **不发该键**；预算装不下 **fail-loud**）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<AnthropicThinking>,
     max_tokens: u64,
     stream: bool,
 }
@@ -874,6 +896,23 @@ impl ChatTransport for AnthropicMessages {
             }
             (system, msgs)
         };
+        // #126：预算护栏在**发请求之前**判定（装不下 ⇒ Capability 失败，不发请求）。
+        let thinking = match request
+            .thinking
+            .clamp_to_model(sel.caps.reasoning)
+            .anthropic_budget_for(request.max_output_tokens)
+        {
+            Ok(v) => v.map(|budget| AnthropicThinking {
+                kind: "enabled",
+                budget_tokens: budget,
+            }),
+            Err(detail) => {
+                return Err(ProviderError::Capability {
+                    model: sel.model.clone(),
+                    detail,
+                });
+            }
+        };
         let body = AnthropicBody {
             model: &sel.model,
             system,
@@ -899,6 +938,7 @@ impl ChatTransport for AnthropicMessages {
             } else {
                 None
             },
+            thinking,
             max_tokens: request.max_output_tokens,
             stream: true,
         };
@@ -1314,6 +1354,7 @@ data: [DONE]\n\n";
                 to_wire_openai(&plain),
             ],
             tools: None,
+            reasoning_effort: None,
             max_tokens: 8,
             stream: true,
         };
@@ -1476,6 +1517,7 @@ data: [DONE]\n\n";
                 parameters_schema: serde_json::json!({"type": "object"}),
             }],
             max_output_tokens: 1024,
+            thinking: ThinkingLevel::Off,
         }
     }
 
@@ -2056,5 +2098,109 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(blocks[1]["source"]["data"], "AP8Q");
         assert_eq!(blocks[2]["type"], "text");
         assert_eq!(blocks[2]["text"], "后");
+    }
+
+    /// 取 mock 捕获请求的 JSON body（`\r\n\r\n` 之后为 body）。
+    fn body_json(raw: &[u8]) -> serde_json::Value {
+        let text = String::from_utf8_lossy(raw).to_string();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        serde_json::from_str(body).expect("请求 body 应为 JSON")
+    }
+
+    /// #126：openai 面 `reasoning_effort` **落 wire**（`xhigh`/`max` 原样透传）；`off` ⇒ **不发该键**；
+    /// 模型不支持推理 ⇒ 也不发（pi `models.js:679`）。
+    #[test]
+    fn t126_openai_reasoning_effort_on_wire() {
+        for (level, want) in [
+            (ThinkingLevel::Minimal, Some("minimal")),
+            (ThinkingLevel::High, Some("high")),
+            (ThinkingLevel::Xhigh, Some("xhigh")),
+            (ThinkingLevel::Max, Some("max")),
+            (ThinkingLevel::Off, None),
+        ] {
+            let mock = Mock::start(OPENAI_SSE);
+            let s = sel(Api::OpenAiCompletions, mock.port, None);
+            let mut r = req();
+            r.thinking = level;
+            let stream = OpenAiCompletions::new()
+                .stream(&s, &r, false)
+                .expect("应建立流");
+            for ev in stream {
+                let _ = ev.expect("事件应成功");
+            }
+            let v = body_json(&mock.requests());
+            match want {
+                Some(w) => assert_eq!(v["reasoning_effort"], w, "{level:?} 应原样透传"),
+                None => assert!(
+                    v.get("reasoning_effort").is_none(),
+                    "{level:?} ⇒ 不发该键"
+                ),
+            }
+        }
+        // 模型不支持推理 ⇒ 档位被裁到 off（不发字段）。
+        let mock = Mock::start(OPENAI_SSE);
+        let mut s = sel(Api::OpenAiCompletions, mock.port, None);
+        s.caps.reasoning = false;
+        let mut r = req();
+        r.thinking = ThinkingLevel::High;
+        let stream = OpenAiCompletions::new()
+            .stream(&s, &r, false)
+            .expect("应建立流");
+        for ev in stream {
+            let _ = ev.expect("事件应成功");
+        }
+        let v = body_json(&mock.requests());
+        assert!(
+            v.get("reasoning_effort").is_none(),
+            "capabilities.reasoning=false ⇒ 不发 reasoning_effort"
+        );
+    }
+
+    /// #126：anthropic 面 `thinking` 落 wire（预算表；`xhigh`/`max` 预算面 clamp 到 `high`）；
+    /// `off` ⇒ **不发该键**。
+    #[test]
+    fn t126_anthropic_thinking_block_on_wire() {
+        for (level, want) in [
+            (ThinkingLevel::Low, Some(2048u64)),
+            (ThinkingLevel::High, Some(16_384)),
+            (ThinkingLevel::Xhigh, Some(16_384)),
+            (ThinkingLevel::Max, Some(16_384)),
+            (ThinkingLevel::Off, None),
+        ] {
+            let mock = Mock::start(ANTHROPIC_SSE);
+            let s = sel(Api::AnthropicMessages, mock.port, None);
+            let mut r = req();
+            r.max_output_tokens = 200_000; // 预算装得下（否则 fail-loud，另测）
+            r.thinking = level;
+            let stream = AnthropicMessages::new()
+                .stream(&s, &r, false)
+                .expect("应建立流");
+            for ev in stream {
+                let _ = ev.expect("事件应成功");
+            }
+            let v = body_json(&mock.requests());
+            match want {
+                Some(budget) => {
+                    assert_eq!(v["thinking"]["type"], "enabled", "{level:?}");
+                    assert_eq!(v["thinking"]["budget_tokens"], budget, "{level:?}");
+                }
+                None => assert!(v.get("thinking").is_none(), "{level:?} ⇒ 不发该键"),
+            }
+        }
+    }
+
+    /// #126：anthropic 预算装不下 ⇒ **发请求之前** fail-loud（`Capability`，不静默越界）。
+    #[test]
+    fn t126_anthropic_budget_overflow_is_fail_loud() {
+        let mock = Mock::start(ANTHROPIC_SSE);
+        let s = sel(Api::AnthropicMessages, mock.port, None);
+        let mut r = req(); // max_output_tokens=1024 ⇒ 连最小预算（1024）+ 留白（1024）都装不下
+        r.thinking = ThinkingLevel::High;
+        let err = AnthropicMessages::new()
+            .stream(&s, &r, false)
+            .expect_err("必须 fail-loud");
+        assert!(matches!(err, ProviderError::Capability { .. }), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("1024"), "错误须含数字与出路：{msg}");
     }
 }

@@ -11,6 +11,7 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod keychain;
+pub mod thinking;
 
 pub use capability::{Plan, RequestNeed, estimate_tokens, plan_request};
 pub use client::{
@@ -19,6 +20,7 @@ pub use client::{
 };
 pub use config::{Api, ModelDef, ModelsConfig, Provider, SelectedModel, default_models_path};
 pub use error::ProviderError;
+pub use thinking::{MIN_ANSWER_TOKENS, THINKING_BUDGETS, THINKING_LEVELS, ThinkingLevel};
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "provider";
@@ -53,6 +55,7 @@ mod tests {
             messages: vec![msg],
             tools: vec![],
             max_output_tokens: 1,
+            thinking: ThinkingLevel::Off,
         };
         assert_eq!(req.max_output_tokens, 1);
         let events = [StreamEvent::TextDelta("x".into())];

@@ -96,16 +96,33 @@ fn cmd_help(topic: Option<String>) {
     println!("{text}");
 }
 
-/// #124 CLI-3 / Issue #126：推理档位**尚未接到 provider 请求**（`wants_reasoning` 硬编码 false、
-/// 请求体无 `reasoning_effort`）⇒ 给出旗标时**打 stderr 告警**。
-///
-/// fail-loud 纪律（ADR-018 教训）：宁可吵，不可静默假装已生效。
-fn warn_thinking_not_wired(level: Option<&str>) {
-    if let Some(level) = level {
-        eprintln!(
-            "⚠ --thinking {level}（或 --model ..:{level}）已记录，但推理档位**尚未接到 provider \
-             请求**——本次不生效；见 Issue #126（不静默：ADR-018 教训）"
-        );
+/// #126：档位归并（`--thinking` > 角色 `[model].thinking` > `config.default_thinking_level`）
+/// ——**判定在 lib 侧**（[`soxbot_runtime::run::resolve_thinking_level`]）；
+/// CLI 只负责把**生效值**写回 `config.default_thinking_level`（下游唯一读点）。
+/// 角色段非法 / 值非法 ⇒ 退出 2（fail-loud）。
+fn apply_thinking_or_exit(
+    cli: Option<&str>,
+    role_name: Option<&str>,
+    home: &std::path::Path,
+    config: &mut soxbot_runtime::config::Config,
+) {
+    let role_level = match role_name {
+        Some(name) => match soxbot_core::prompt::load_role_thinking(home, name) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("soxbot: {e}");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
+    match soxbot_runtime::run::resolve_thinking_level(cli, role_level, &config.default_thinking_level)
+    {
+        Ok(level) => config.default_thinking_level = level.as_str().to_string(),
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -372,16 +389,19 @@ fn cmd_run_print(
             std::process::exit(2);
         }
     };
-    warn_thinking_not_wired(target.thinking.as_deref());
     if let Some(p) = &target.provider {
         config.default_provider = p.clone();
     }
     if !target.model.is_empty() {
         config.default_model = target.model.clone();
     }
-    if let Some(t) = &target.thinking {
-        config.default_thinking_level = t.clone();
-    }
+    // #126：档位（CLI > 角色段 > config）归并后写回 config（单一真源）。
+    apply_thinking_or_exit(
+        target.thinking.as_deref(),
+        role.as_deref(),
+        paths.root(),
+        &mut config,
+    );
     // ── #124 CLI-4：会话面旗消费 ────────────────────────────────────────────
     // 冲突/值形已在解析期校验（`parse_args` 内已跑 `session.plan()`）；此处只做消费。
     let plan = match session.plan() {
@@ -841,9 +861,15 @@ fn run_tui_round(
     if !target.model.is_empty() {
         loaded.default_model = target.model.clone();
     }
-    if let Some(t) = &target.thinking {
-        loaded.default_thinking_level = t.clone();
-    }
+    // #126：档位**每轮重放**（TUI 每轮重读 config.json ⇒ 不重放会从第二轮起静默失效）。
+    // 角色名在此单独取一次（与本轮 role_prompt / role_policy 同源；下方再用一次）。
+    let round_role = role_r.lock().expect("角色 cell").clone();
+    apply_thinking_or_exit(
+        target.thinking.as_deref(),
+        round_role.as_deref(),
+        paths_r.root(),
+        &mut loaded,
+    );
     let config_r = std::sync::Arc::new(loaded);
     // #124 CLI-3：`--api-key` 覆盖随每轮下达（含续跑面）；#124 CLI-4：会话面同源。
     let overrides = soxbot_runtime::run::RunOverrides {
@@ -999,7 +1025,6 @@ fn cmd_tui(
             std::process::exit(2);
         }
     };
-    warn_thinking_not_wired(target.thinking.as_deref());
     if let Some(p) = &target.provider {
         config.default_provider = p.clone();
     }
@@ -1255,13 +1280,6 @@ mod tests {
 
 
 
-
-    /// #124 CLI-3：`--thinking` 未接线告警**两分支**（有值告警 / 无值静默；不静默假装生效）。
-    #[test]
-    fn cli3_thinking_warning_branches() {
-        warn_thinking_not_wired(None);
-        warn_thinking_not_wired(Some("high"));
-    }
 
     /// #124 CLI-2：帮助面全 topic（总览 + 6 个子命令 + 未知 topic 退总览）。
     #[test]

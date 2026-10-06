@@ -26,7 +26,11 @@ pub struct Config {
     pub default_provider: String,
     /// 默认模型（如 `glm-5.3`）。
     pub default_model: String,
-    /// 默认思考档位。
+    /// 思考档位（**生效值**；#126 / [ADR-022](../docs/design/decisions/adr-022-thinking-level-wiring.md)）。
+    ///
+    /// 归并优先级 = `--thinking` > 角色 `<name>.toml [model].thinking` > 本字段；
+    /// CLI 侧归并后写回本字段 ⇒ **下游唯一读点**（`AgentLoop.thinking`）。值域见
+    /// `soxbot_core::provider::thinking::THINKING_LEVELS`；非法值 ⇒ 运行前 fail-loud。
     pub default_thinking_level: String,
     /// 会话目录（支持前导 `~`；落盘实现属 T3）。
     pub session_dir: String,

@@ -107,6 +107,51 @@ pub fn load_role_policy(
     }))
 }
 
+/// 角色**模型段**（#126）：`<home>/roles/<name>.toml` 的
+/// `[model]` 段 `thinking = "high"`（形状见 `docs/design/product/roles.md`；本函数只读 `thinking`）。
+///
+/// - 文件不存在 / 字段缺省 ⇒ `Ok(None)`（= 不干预，落回 `config.default_thinking_level`）；
+/// - 值非法 ⇒ `Err`（fail-loud；值域 = [`crate::provider::thinking::THINKING_LEVELS`]）。
+///
+/// ★ 与 [`load_role_policy`] **读同一文件**（同一 sidecar 的模型段与工具段）：两函数各自解析、
+///   字段互不依赖（`serde` 默认忽略未知字段）⇒ 只写工具段或只写模型段都合法。
+pub fn load_role_thinking(
+    home: &Path,
+    name: &str,
+) -> Result<Option<crate::provider::thinking::ThinkingLevel>, String> {
+    if !valid_name(name) {
+        return Err(format!("角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"));
+    }
+    let path = roles_dir(home).join(format!("{name}.toml"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("读取角色模型段失败（{}）：{e}", path.display())),
+    };
+    #[derive(serde::Deserialize)]
+    struct ModelSection {
+        #[serde(default)]
+        thinking: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        model: Option<ModelSection>,
+    }
+    let raw: Raw = toml::from_str(&text).map_err(|e| {
+        format!(
+            "角色模型段解析失败（{}）：{e}\n期望形状：[model]\nthinking = \"high\"",
+            path.display()
+        )
+    })?;
+    match raw.model.and_then(|m| m.thinking) {
+        None => Ok(None),
+        Some(v) => crate::provider::thinking::ThinkingLevel::parse(&v)
+            .map(Some)
+            .map_err(|e| format!("角色 {name} 的 [model] thinking 非法：{e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +255,59 @@ mod tests {
         for bad in ["..", "a/b", ""] {
             assert!(load_role_policy(home.path(), bad).is_err(), "必拒：{bad}");
         }
+    }
+
+    /// #126：角色**模型段**（同 sidecar 文件）——缺文件 / 缺字段 ⇒ `None`；非法 ⇒ fail-loud；
+    /// 与 `load_role_policy` 共读同一文件而互不影响。
+    #[test]
+    fn t126_role_thinking_section() {
+        use crate::provider::thinking::ThinkingLevel;
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        // 无 sidecar ⇒ None
+        assert_eq!(
+            load_role_thinking(home.path(), "arch").expect("缺文件 ⇒ Ok(None)"),
+            None
+        );
+        // 只有工具段 ⇒ None（同文件不同字段互不干扰）
+        std::fs::write(
+            roles_dir(home.path()).join("arch.toml"),
+            "tools_allow = [\"fs\"]\n",
+        )
+        .expect("写");
+        assert_eq!(
+            load_role_thinking(home.path(), "arch").expect("工具段文件 ⇒ Ok(None)"),
+            None
+        );
+        // 模型段可解析
+        std::fs::write(
+            roles_dir(home.path()).join("arch.toml"),
+            "[model]\nthinking = \"high\"\n",
+        )
+        .expect("写");
+        assert_eq!(
+            load_role_thinking(home.path(), "arch").expect("可解析"),
+            Some(ThinkingLevel::High)
+        );
+        // 值与角色名非法 ⇒ fail-loud
+        std::fs::write(
+            roles_dir(home.path()).join("arch.toml"),
+            "[model]\nthinking = \"HIGH\"\n",
+        )
+        .expect("写");
+        let e = load_role_thinking(home.path(), "arch").expect_err("必须 fail-loud");
+        assert!(e.contains("[model] thinking"), "{e}");
+        assert!(load_role_thinking(home.path(), "../x").is_err(), "角色名非法");
+        // 两段同文件共存（工具段仍可读）
+        std::fs::write(
+            roles_dir(home.path()).join("arch.toml"),
+            "tools_allow = [\"fs\"]\n\n[model]\npreferred = \"jingyuan/glm-5.3\"\nthinking = \"low\"\n",
+        )
+        .expect("写");
+        assert_eq!(
+            load_role_thinking(home.path(), "arch").expect("可解析"),
+            Some(ThinkingLevel::Low)
+        );
+        assert!(load_role_policy(home.path(), "arch").expect("工具段仍可读").is_some());
     }
 }

@@ -144,7 +144,7 @@ pub const GROUPS: &[HelpGroup] = &[
             FlagHelp {
                 forms: &["--thinking"],
                 value: "<off|minimal|low|medium|high|xhigh|max>",
-                desc: "推理档位。⚠ **尚未接到 provider 请求**（见 Issue #126）—— 给出时会打 stderr 告警，不静默假装已生效",
+                desc: "推理档位（off/minimal/low/medium/high/xhigh/max）。优先级：本旗 > 角色 [model].thinking > config.defaultThinkingLevel；openai 面发 reasoning_effort（xhigh/max 原样），anthropic 面发 thinking 预算；off = 不发字段",
             },
             FlagHelp {
                 forms: &["--models"],

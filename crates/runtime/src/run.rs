@@ -1041,6 +1041,24 @@ pub fn run_once_with_selected(
 }
 
 /// 同 [`run_once_with_selected`]，附加系统提示面 CLI 覆盖（#124 CLI-5）。
+/// #126 思考档位归并（**单一真源**）：
+/// `--thinking` > 角色 `role.toml [model].thinking` > `config.default_thinking_level`。
+///
+/// 三档都缺 ⇒ `config` 的值（其缺省 = `off`）。**非法值 ⇒ `Err`**（fail-loud，不静默落 `off`）。
+pub fn resolve_thinking_level(
+    cli: Option<&str>,
+    role: Option<soxbot_core::provider::ThinkingLevel>,
+    config_value: &str,
+) -> Result<soxbot_core::provider::ThinkingLevel, String> {
+    if let Some(raw) = cli {
+        return soxbot_core::provider::ThinkingLevel::parse(raw);
+    }
+    if let Some(level) = role {
+        return Ok(level);
+    }
+    soxbot_core::provider::ThinkingLevel::parse(config_value)
+}
+
 pub fn run_once_with_prompt(
     // 系统提示面覆盖（`--system-prompt` / `--append-system-prompt` / `-nc`）。
     prompt_ov: &PromptOverrides,
@@ -1103,6 +1121,20 @@ pub fn run_once_with_prompt(
         &tool_defs,
         config.net.enabled,
     );
+    // #126：档位来源 = `config.default_thinking_level`（CLI/角色段已在 CLI 侧归并进 config）。
+    // 非法值 ⇒ 前置失败 fail-loud（不把「配置写错」静默当成 off）。
+    let thinking = match resolve_thinking_level(None, None, &config.default_thinking_level) {
+        Ok(level) => level,
+        Err(e) => return failure_contract(&format!("思考档位配置非法：{e}")),
+    };
+    // 模型不支持推理 ⇒ 档位不生效：**显式告警**（ADR-018 教训：宁可吵，不静默假装已生效）。
+    if !thinking.is_off() && !sel.caps.reasoning {
+        eprintln!(
+            "⚠ 模型「{}」不支持推理输出 ⇒ 档位「{}」本次不生效（不静默：ADR-018 教训）",
+            sel.model,
+            thinking.as_str()
+        );
+    }
     let mut loop_ = AgentLoop::new(
         &prefix,
         sel,
@@ -1118,6 +1150,8 @@ pub fn run_once_with_prompt(
     loop_.role_policy = role_policy.cloned();
     // #131 T3.3：图像降采样开关（每模型 > 全局 > 缺省 true）→ AgentLoop → ToolContext。
     loop_.image_auto_resize = sel.caps.image_auto_resize_or(config.images.auto_resize);
+    // #126：档位 → AgentLoop（请求体 `reasoning_effort` / `thinking` 的唯一入口）。
+    loop_.thinking = thinking;
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
@@ -3021,6 +3055,39 @@ data: [DONE]\n\n";
             )
             .expect("ok")
             .is_none()
+        );
+    }
+
+    /// #126：档位归并优先级 `CLI > 角色段 > config`；非法值一律 fail-loud（不静默落 off）。
+    #[test]
+    fn t126_resolve_thinking_precedence() {
+        use soxbot_core::provider::ThinkingLevel;
+        assert_eq!(
+            resolve_thinking_level(Some("low"), Some(ThinkingLevel::High), "medium"),
+            Ok(ThinkingLevel::Low),
+            "CLI 最优先"
+        );
+        assert_eq!(
+            resolve_thinking_level(None, Some(ThinkingLevel::High), "medium"),
+            Ok(ThinkingLevel::High),
+            "无 CLI ⇒ 角色段"
+        );
+        assert_eq!(
+            resolve_thinking_level(None, None, "medium"),
+            Ok(ThinkingLevel::Medium),
+            "都无 ⇒ config"
+        );
+        assert_eq!(
+            resolve_thinking_level(None, None, "off"),
+            Ok(ThinkingLevel::Off)
+        );
+        assert!(
+            resolve_thinking_level(Some("bogus"), None, "off").is_err(),
+            "CLI 值非法 ⇒ fail-loud"
+        );
+        assert!(
+            resolve_thinking_level(None, None, "bogus").is_err(),
+            "config 值非法 ⇒ fail-loud"
         );
     }
 }

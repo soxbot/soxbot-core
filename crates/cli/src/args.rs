@@ -523,11 +523,10 @@ fn session_eq(t: &str, s: &mut SessionFlags) -> Result<bool, ArgsError> {
 
 /// 思考档位值域（#124 CLI-3；与 pi 1.0.2 对齐：`off, minimal, low, medium, high, xhigh, max`）。
 ///
-/// ❗ **档位尚未接到 provider 请求**（见 [Issue #126]）：本仓 `wants_reasoning` 硬编码 false、
-/// 请求体无 `reasoning_effort` ⇒ 本值域目前只用于**校验与记录**。CLI 面给出旗标时会
-/// **打 stderr 告警**（fail-loud，不静默假装已生效）。
-pub const THINKING_LEVELS: &[&str] =
-    &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// ✅ **已端到端接线**（[Issue #126]，[ADR-022]）：值域单一真源在
+/// `soxbot_core::provider::thinking::THINKING_LEVELS`（本常量与其同源，防两处漂移）；
+/// 编码/归并/失败语义见 ADR-022（openai 面透传 / anthropic 面预算表 + 装不下 fail-loud）。
+pub const THINKING_LEVELS: &[&str] = &soxbot_core::provider::thinking::THINKING_LEVELS;
 
 /// 模型面旗（#124 CLI-3）：`-p` 面与 TUI 入口共用。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

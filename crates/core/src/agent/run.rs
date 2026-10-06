@@ -13,6 +13,7 @@ use crate::provider::capability::{RequestNeed, estimate_tokens, plan_request};
 use crate::provider::client::{
     ChatMessage, ChatRequest, ChatTransport, StreamEvent, StreamUsage, ToolCallAccumulator,
 };
+use crate::provider::thinking::ThinkingLevel;
 use crate::provider::config::SelectedModel;
 use crate::provider::error::ProviderError;
 use crate::session::model::Role;
@@ -46,6 +47,10 @@ pub struct AgentLoop<'a> {
     pub image_auto_resize: bool,
     /// 工具轮次上限（默认 [`MAX_TOOL_ROUNDS`]；测试可调小）。
     pub max_tool_rounds: usize,
+    /// 思考档位（#126；`Off` = **不发任何思考字段**）。来源 = `config.default_thinking_level`
+    /// （CLI 与角色段已在 CLI 侧归并——单一真源）。模型不支持推理 ⇒ 经 [`plan_request`] 降级为
+    /// 不发送（并在 runtime 侧**显式告警**，不静默）。
+    pub thinking: ThinkingLevel,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -71,6 +76,7 @@ impl<'a> AgentLoop<'a> {
             role_policy: None,
             image_auto_resize: true,
             max_tool_rounds: MAX_TOOL_ROUNDS,
+            thinking: ThinkingLevel::Off,
         }
     }
 
@@ -116,7 +122,8 @@ impl<'a> AgentLoop<'a> {
             estimate_tokens(&est),
             RequestNeed {
                 wants_tools: true,
-                wants_reasoning: false,
+                // #126：档位非 off ⇒ 声明「要推理」——模型不支持时由 plan 降级（+提示）。
+                wants_reasoning: !self.thinking.is_off(),
                 max_output_tokens: self.model.caps.max_tokens,
             },
         ) {
@@ -188,6 +195,12 @@ impl<'a> AgentLoop<'a> {
                     self.role_policy.as_ref(),
                 ),
                 max_output_tokens: self.model.caps.max_tokens,
+                // #126：档位落请求（plan 已按模型能力降级 ⇒ 不支持时这里为 Off）。
+                thinking: if plan.use_reasoning {
+                    self.thinking
+                } else {
+                    ThinkingLevel::Off
+                },
             };
             let mut stream = match self.transport.stream(self.model, &request, plan.use_tools) {
                 Ok(s) => s,
@@ -1279,5 +1292,46 @@ mod tests {
             t2.seen.lock().expect("seen").is_empty(),
             "超限时**不得**发出请求"
         );
+    }
+
+    /// #126：档位**落 `ChatRequest`**（支持推理 ⇒ 原样，含 `xhigh`；不支持 ⇒ 不发）。
+    #[test]
+    fn t126_thinking_level_reaches_request() {
+        let (_d, sandbox) = fixture();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        for (caps_reasoning, level, want) in [
+            (true, ThinkingLevel::High, ThinkingLevel::High),
+            (true, ThinkingLevel::Xhigh, ThinkingLevel::Xhigh),
+            (true, ThinkingLevel::Off, ThinkingLevel::Off),
+            (false, ThinkingLevel::High, ThinkingLevel::Off),
+        ] {
+            let mut model = sel();
+            model.caps.reasoning = caps_reasoning;
+            let transport = ScriptedTransport::new(vec![format!(
+                "{}{}",
+                sse_content("好"),
+                sse_done("stop")
+            )]);
+            let mut loop_ = AgentLoop::new(
+                "系统前缀",
+                &model,
+                &transport,
+                &registry,
+                &sandbox,
+                &AllowAllGate,
+                &cfg,
+            );
+            loop_.thinking = level;
+            let cancel = AtomicBool::new(false);
+            let mut on_event = |_: &RunEvent| {};
+            let report = loop_.run("问", &cancel, &mut on_event);
+            assert_eq!(report.outcome, RunOutcome::Succeeded);
+            let seen = transport.seen.lock().expect("seen");
+            assert_eq!(
+                seen[0].thinking, want,
+                "caps.reasoning={caps_reasoning}，档位 {level:?} 应落为 {want:?}"
+            );
+        }
     }
 }

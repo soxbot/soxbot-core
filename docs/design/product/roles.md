@@ -47,6 +47,12 @@ preferred = "jingyuan/glm-5.3"
 thinking  = "medium"
 ```
 
+> **实现状态（2026-10-05）**：sidecar `<home>/roles/<name>.toml` 目前实际读取
+> `tools_allow` / `tools_deny`（#118）与 **[model] thinking**（#126，[ADR-022](../decisions/adr-022-thinking-level-wiring.md)，
+> 优先级低于 `--thinking`、高于 `config.defaultThinkingLevel`；值域七档，非法 ⇒ fail-loud）。
+> **其余字段（`id`/`capabilities`/`skills`/`approval`/`[budget]`/`preferred` 等）仍为设计草案**，
+> 尚未实现——写了**不报错也不生效**，按此口径阅读本页。
+
 > **无 `extends` 字段**：角色之间**不继承**。重复内容下沉到技能（原则 3）。若将来确有大量重复，再议（见 §9-4）。
 
 ## 3. 技能的数据模型
