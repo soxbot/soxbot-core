@@ -417,7 +417,9 @@ mod tests {
                 "工具 bash 成功".into(),
                 &RunEvent::ToolFinished {
                     name: "bash".into(),
-                    ok: true
+                    ok: true,
+                    summary: String::new(),
+                    duration_ms: 0
                 },
                 &mut th,
                 &mut pr
@@ -429,7 +431,9 @@ mod tests {
                 "工具 fs 失败".into(),
                 &RunEvent::ToolFinished {
                     name: "fs".into(),
-                    ok: false
+                    ok: false,
+                    summary: String::new(),
+                    duration_ms: 0
                 },
                 &mut th,
                 &mut pr

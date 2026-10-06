@@ -44,7 +44,7 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // #112-P0：思考流与工具成败从无渲染（Ignored）变为推送臂——业主 F4：
         // thinking / 工具成败需可区分；样式包裹在 tui_session 推送出口（tui_style）。
         RunEvent::ReasoningDelta(t) => UiAction::Push(t.clone()),
-        RunEvent::ToolFinished { name, ok } => {
+        RunEvent::ToolFinished { name, ok, .. } => {
             UiAction::Push(format!("工具 {name} {}", if *ok { "成功" } else { "失败" }))
         }
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
@@ -118,7 +118,10 @@ mod tests {
     fn tool_usage_finished_and_ignored_map() {
         assert_eq!(
             translate_run_event(
-                &RunEvent::ToolStarted { name: "x".into() },
+                &RunEvent::ToolStarted {
+                    name: "x".into(),
+                    args: serde_json::Value::Null
+                },
                 &TuiState::Thinking
             ),
             UiAction::Transition(TuiEvent::ToolCalled)
@@ -153,7 +156,9 @@ mod tests {
             translate_run_event(
                 &RunEvent::ToolFinished {
                     name: "x".into(),
-                    ok: true
+                    ok: true,
+                    summary: String::new(),
+                    duration_ms: 0
                 },
                 &TuiState::Tool
             ),
@@ -164,7 +169,9 @@ mod tests {
             translate_run_event(
                 &RunEvent::ToolFinished {
                     name: "y".into(),
-                    ok: false
+                    ok: false,
+                    summary: String::new(),
+                    duration_ms: 0
                 },
                 &TuiState::Tool
             ),

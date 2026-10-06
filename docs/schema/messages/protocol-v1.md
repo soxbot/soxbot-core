@@ -95,6 +95,22 @@
 | **差异 D-3（字段重定位）** | Epic §4.2「握手（**必含**）：`protocol_version`、`runtime_id`、`capabilities`」，而 IDL 的 `Handshake` 为 `protocol_version` / `capabilities` / **`client_id`**（**无 `runtime_id`**）—— **`runtime_id` 移至 `HandshakeAck.runtime_id`**。**属有意的重定位，非遗漏**：客户端在握手前**无法预知**服务端 id，须由服务端在同一应答中给出；客户端以 `client_id` 自标识（Issue #67 §4.2.3 裁定）。 |
 | 行为侧一致性 | ✅ C-1~C-6 六条 conformance 全绿（含 C-3 未知字段被忽略、C-4 未知事件被忽略且连接不断）；`Probe` 判据与执行集合一致（TT-4/AC-7） |
 
+## 4.1 工具消息字段口径（[#136](https://github.com/soxbot/soxbot-core/issues/136) TUI-1）
+
+`ToolCallStarted` / `ToolCallFinished` 的字段**此前有定义无数据**（`args_json` 恒空串、
+`result_json` 恒空串、`error` 为「详情见 journal」占位）⇒ 消费端（`--mode rpc` 客户端、
+未来 GUI）只能知道「调用过 fs_list 且成功」，**无法据以决策**。现口径：
+
+| 消息 | 字段 | 口径 |
+| --- | --- | --- |
+| `ToolCallStarted` | `args_json` | **模型给的原始入参** JSON 字符串（`serde_json::to_string`；不可解析 ⇒ `null`） |
+| `ToolCallFinished` | `result_json` | **成功**时的结果正文（`ok=true`）；失败时为空串 |
+| `ToolCallFinished` | `error` | **失败**时的错误文本（`ok=false`）；成功时为空串。**与 `result_json` 互斥**，不同时重复同一段文本 |
+| `ToolCallFinished` | `duration_ms` | 工具执行墙钟毫秒（**核心测量**；proto 字段号 **5**，2026-10-05 新增） |
+
+正文长度上限 **1 MiB**（`TOOL_EVENT_TEXT_LIMIT_BYTES`，超限显式截断并标注）。
+**兼容性**：新增字段号 5（原 `reserved 5..15` 的首槽）⇒ **纯增量**，旧消费端忽略即可（conformance C-3/C-4 语义不变）。
+
 ## 5. 枚举
 
 | 枚举 | 值 | 备注 |

@@ -56,6 +56,22 @@ journal 每行一条 `JournalLine`（JSON Lines）。消息行：
 
 依据：ADR-021 §7。
 
+## 3.1 事件记录（非消息：`append_event` 行）
+
+journal 里除消息行外还有**事件行**（`kind` + `payload`）。工具事件的口径由
+[Epic #136](https://github.com/soxbot/soxbot-core/issues/136) **TUI-1** 固化——**「harness」判据**：
+事件面必须带够数据，让 TUI 能显示「这个工具动了哪些文件」，而不只是「成功/失败」。
+
+| `kind` | `payload` 字段 | 语义 |
+| --- | --- | --- |
+| `tool.call.started` | `name` / **`args`** | **入参 = 模型给的原始 JSON**（不 reinterpret、不裁剪） |
+| `tool.call.finished` | `name` / `ok` / **`summary`** / **`duration_ms`** | `summary` = 结果**正文**（成功 = 工具输出；失败 = 错误文本），上限 **1 MiB**（`TOOL_EVENT_TEXT_LIMIT_BYTES`，超限**显式截断并标注**，不静默丢）；`duration_ms` = 核心测量的墙钟毫秒 |
+
+**为什么这是唯一持久记录**：本仓**不**把工具结果写进消息史（见 §4 的会话记忆口径），
+回放/审计要靠这两条事件。
+
+**兼容性**：**纯增量**（新增字段；旧 journal 无这些键 ⇒ 读取方按缺省处理，不迁移、不加版本号）。
+
 ## 4. 与其他面的关系
 
 - **协议层块形态**：见 `crates/core/src/provider/client.rs`（`ContentBlock` / `ImageBlock`）

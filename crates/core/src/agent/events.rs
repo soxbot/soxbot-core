@@ -1,4 +1,18 @@
 //! Run 事件流（裁定 #5）：回调注入，T7 TUI 与 T10 契约消费。
+//!
+//! # 工具事件的**数据面**（Epic #136 / TUI-1）
+//!
+//! 口径：**事件面带全量数据，裁剪在呈现层** —— TUI 要回答「`fs_list` 列了哪些文件」
+//! （业主：#136「这是 harness，输出要能让用户据以决策」），故 `ToolStarted` 带**入参**、
+//! `ToolFinished` 带**结果正文**与**耗时**。
+//!
+//! * **入参**：模型给出的**原始 JSON**（`args`）——不 reinterpret，不裁剪。
+//! * **结果正文**：`ToolOutput.text` 原文；仅受**事件面硬上限** [`TOOL_EVENT_TEXT_LIMIT_BYTES`]
+//!   约束（防单事件爆内存），超限**显式截断并标记**（[`truncate_tool_text`]），**不静默丢**。
+//! * **耗时**：工具执行的墙钟毫秒（`duration_ms`）。
+//!
+//! 渲染侧的折叠/预览行数（pi：read/write 10 行、grep 15、ls/find 20）属 **TUI-4**，
+//! **不在本层**——本层丢信息会让渲染层无法恢复。
 
 /// Run 终态（"失败也要交付"——失败/取消同样进事件流与 RunReport）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,10 +34,22 @@ pub enum RunEvent {
     TextDelta(String),
     /// 推理增量（透传）。
     ReasoningDelta(String),
-    /// 工具开始执行。
-    ToolStarted { name: String },
+    /// 工具开始执行（#136 TUI-1）：`args` = 模型给出的**原始入参**（JSON，不 reinterpret）。
+    ToolStarted {
+        name: String,
+        args: serde_json::Value,
+    },
     /// 工具执行结束（ok=false ⇒ 错误已入史，模型可换方案）。
-    ToolFinished { name: String, ok: bool },
+    ///
+    /// - `summary`：结果**正文**（成功 = `ToolOutput.text`；失败 = 错误文本）——
+    ///   供 TUI 展示/展开（#136 TUI-4）；超限已按 [`truncate_tool_text`] 标记。
+    /// - `duration_ms`：工具执行墙钟毫秒（**本层测量**，不是在呈现层猜）。
+    ToolFinished {
+        name: String,
+        ok: bool,
+        summary: String,
+        duration_ms: u64,
+    },
     /// 用量上报（AC-12 数据源；used 为累计估算）。
     Usage { used: u64, limit: u64 },
     /// 节点开始执行（#100-T3 拓扑驱动；多节点编排）。done/total 供 TUI 计数（T6）。
@@ -43,6 +69,34 @@ pub enum RunEvent {
     Finished(RunOutcome),
 }
 
+/// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。
+///
+/// * 取值理由：pi 的结果预览只需几十行，但**展开**要能看全量；1 MiB ≈ 万行级，
+///   已覆盖真实工具输出，同时避免单事件 + 无界事件通道造成内存尖峰。
+/// * **一行可改**：改此常量即改全局口径（渲染层不重复设限）。
+pub const TOOL_EVENT_TEXT_LIMIT_BYTES: usize = 1024 * 1024;
+
+/// 按 [`TOOL_EVENT_TEXT_LIMIT_BYTES`] 截断工具文本（**UTF-8 边界安全**，不劈字）。
+///
+/// 超限 ⇒ 追加显式标记（含原文字节数与上限）——**不静默丢**（ADR-018 教训：静默降级最难查）。
+/// 未超限 ⇒ 原样返回（逐字节不变）。
+#[must_use]
+pub fn truncate_tool_text(text: &str) -> String {
+    if text.len() <= TOOL_EVENT_TEXT_LIMIT_BYTES {
+        return text.to_string();
+    }
+    let mut end = TOOL_EVENT_TEXT_LIMIT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n…（已截断：原文 {} 字节，事件面上限 {} 字节）",
+        &text[..end],
+        text.len(),
+        TOOL_EVENT_TEXT_LIMIT_BYTES
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,12 +106,46 @@ mod tests {
     fn events_are_comparable() {
         let e = RunEvent::ToolStarted {
             name: "fs_read".into(),
+            args: serde_json::json!({"path": "a.md"}),
         };
         assert_eq!(e.clone(), e);
         assert_ne!(RunOutcome::Succeeded, RunOutcome::Cancelled);
         assert_ne!(
             RunEvent::Finished(RunOutcome::Succeeded),
             RunEvent::Finished(RunOutcome::Cancelled)
+        );
+    }
+
+    /// #136 TUI-1：未超限 ⇒ **逐字节原样**（含空串）。
+    #[test]
+    fn tui1_truncate_passthrough_below_limit() {
+        assert_eq!(truncate_tool_text(""), "");
+        assert_eq!(truncate_tool_text("a.md\nb.md"), "a.md\nb.md");
+        let at_limit = "x".repeat(TOOL_EVENT_TEXT_LIMIT_BYTES);
+        assert_eq!(truncate_tool_text(&at_limit), at_limit, "恰在上限 ⇒ 不截断");
+    }
+
+    /// #136 TUI-1：超限 ⇒ 截断 + **显式标记**（不静默丢）；**UTF-8 边界安全**（CJK 不劈字）。
+    #[test]
+    fn tui1_truncate_is_marked_and_char_safe() {
+        // 全 CJK（3 字节/字）：上限不是 3 的倍数 ⇒ 必须回退到边界。
+        let text = "文".repeat(TOOL_EVENT_TEXT_LIMIT_BYTES);
+        let out = truncate_tool_text(&text);
+        assert!(out.starts_with('文'));
+        assert!(
+            out.contains(&format!("原文 {} 字节", text.len())),
+            "截断必须带原文大小标记：{}",
+            &out[out.len() - 60..]
+        );
+        let head = out.split('\n').next().expect("首行");
+        assert!(
+            head.len() <= TOOL_EVENT_TEXT_LIMIT_BYTES,
+            "截断后正文不得超过上限：{}",
+            head.len()
+        );
+        assert!(
+            head.is_char_boundary(head.len()),
+            "截断点必须是字符边界"
         );
     }
 }

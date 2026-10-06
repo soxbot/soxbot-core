@@ -607,7 +607,7 @@ pub fn run_tui(
         while let Ok(ev) = ev_rx.try_recv() {
             got_event = true;
             match &ev {
-                RunEvent::ToolStarted { name } => {
+                RunEvent::ToolStarted { name, .. } => {
                     current_tool = Some(name.clone());
                     // #112-P0：块切换——进工具前闭 thinking/producing 块（降级=空串无害）。
                     if thinking_open || producing_open {
@@ -2185,6 +2185,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
+                args: serde_json::Value::Null,
             });
             if let Some(h) = &on_ask {
                 let _ = h("rm -rf /tmp/escalate");
@@ -2192,6 +2193,8 @@ mod tests {
             on_event(&RunEvent::ToolFinished {
                 name: "bash".into(),
                 ok: true,
+                summary: String::new(),
+                duration_ms: 0,
             });
             // 真实形状：工具后终答（TextDelta）⇒ Tool→Producing→Done。
             on_event(&RunEvent::TextDelta("已执行。".into()));
@@ -2258,6 +2261,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
+                args: serde_json::Value::Null,
             });
             if let Some(h) = &on_ask {
                 let _ = h("rm -rf /tmp/escalate");
@@ -2265,6 +2269,8 @@ mod tests {
             on_event(&RunEvent::ToolFinished {
                 name: "bash".into(),
                 ok: true,
+                summary: String::new(),
+                duration_ms: 0,
             });
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
@@ -2328,6 +2334,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
+                args: serde_json::Value::Null,
             });
             if let Some(h) = &on_ask {
                 let _ = h("rm -rf /tmp/escalate");
@@ -3012,6 +3019,7 @@ mod tests {
             // Thinking 态下 ApprovalRequired 为非法迁移被吞 ⇒ 死锁）。
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
+                args: serde_json::Value::Null,
             });
             let answer = match ask.as_deref() {
                 Some(h) => h("ls -la"),
@@ -3485,6 +3493,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
+                args: serde_json::Value::Null,
             });
             let answer = if let Some(h) = &on_ask {
                 h("rm -rf /tmp/escalate")
@@ -3494,6 +3503,8 @@ mod tests {
             on_event(&RunEvent::ToolFinished {
                 name: "bash".into(),
                 ok: true,
+                summary: String::new(),
+                duration_ms: 0,
             });
             on_event(&RunEvent::TextDelta("已执行。".into()));
             on_event(&RunEvent::Finished(

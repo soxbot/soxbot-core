@@ -21,10 +21,13 @@
 #      **治理类**不可逆面（docs/agents / .pi/agents / AGENTS.md / scripts / .github）
 #      不要求兼容说明——协议兼容说明针对协议与数据契约，对治理面不适用。
 #   L3 协议字段扫描（**机械近似**，非语义级）：对改动的 `proto/**/*.proto` 比较
-#      基线版与当前版：
-#        · 基线字段号在当前版消失且未被 `reserved` ⇒ 违规
-#        · 同字段号类型变更 ⇒ 违规
-#        · 同字段号改名 ⇒ WARN（protobuf 线上兼容，不阻断）
+#      基线版与当前版（**逐 `message` 配对**：字段以「归属 message + 字段号」为键）：
+#        · 基线字段号在当前版**同一 message 内**消失且未被该 message `reserved` ⇒ 违规
+#        · 同 message 同字段号类型变更 ⇒ 违规
+#        · 同 message 同字段号改名 ⇒ WARN（protobuf 线上兼容，不阻断）
+#      ★ 配对键必须含 message（Issue #136 TUI-1 实测缺陷修复）：旧版只按字段号查，
+#        多 message 文件里「不同 message 的同号字段」互相配对 ⇒ 成片假违规
+#        （实测 server.proto 一次纯新增被判 22 个 FAIL）。这是**判定逻辑修复**，不是放宽阈值。
 #      ★ 边界（不得读作"已证明协议兼容"）：未引入 `buf breaking`，
 #        本层只覆盖字段号/类型两类机械可判形态，**不覆盖**语义级兼容
 #        （如语义变更、enum 值含义变更、oneof 重组)。
@@ -99,53 +102,93 @@ needs_note() {
 }
 
 # ---------------------------------------------------------------- L3 纯函数
-# $1=proto 文件 ⇒ 输出 `N<TAB>type<TAB>name`（每行一个字段声明）
+# $1=proto 文件 ⇒ 输出 `message<TAB>N<TAB>type<TAB>name`（每行一个字段声明）
 # 用 awk（POSIX 可移植）：BSD sed 不支持 `\?`，且替换串中的 `\t` 在 BSD 下是字面 t。
 # 边界：`map<string, X> m = 1;` 这类含内嵌空格的类型，type 字段会被切成残片；
 #   但同一文件两次解析结果一致，故「基线 vs 当前」的类型比对依然有效。
+# 归属 message 用**花括号栈**跟踪：`message|enum|service` 记名，匿名块（`oneof`）继承父块名。
 proto_fields() {
   local f="${1}"
   [ -f "${f}" ] || return 0
   awk '
-    /^[[:space:]]*(repeated[[:space:]]+)?[A-Za-z_][A-Za-z0-9_.]*[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*[0-9]+[[:space:]]*;/ {
+    {
       line = $0
       sub(/\/\/.*$/, "", line)
-      sub(/;[[:space:]]*$/, "", line)
-      eq = 0
-      for (i = 1; i <= length(line); i++) if (substr(line, i, 1) == "=") eq = i
-      if (eq == 0) next
-      num = substr(line, eq + 1)
-      gsub(/[[:space:]]/, "", num)
-      if (num !~ /^[0-9]+$/) next
-      n = split(substr(line, 1, eq - 1), a, /[[:space:]]+/)
-      k = 0
-      for (i = 1; i <= n; i++) if (a[i] != "") { k++; tok[k] = a[i] }
-      if (k < 2) next
-      name = tok[k]
-      type = tok[k - 1]
-      if (type == "repeated" && k >= 3) type = tok[k - 2]
-      printf "%s\t%s\t%s\n", num, type, name
+      if (match(line, /^[[:space:]]*(message|enum|service)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        nm = line
+        sub(/^[[:space:]]*(message|enum|service)[[:space:]]+/, "", nm)
+        sub(/[^A-Za-z0-9_].*$/, "", nm)
+        pending = nm
+      }
+      opens = gsub(/\{/, "", line)
+      m = line
+      if (opens > 0) {
+        depth++
+        owner[depth] = (pending != "" ? pending : owner[depth - 1])
+        pending = ""
+      }
+      if (m ~ /^[[:space:]]*(repeated[[:space:]]+)?[A-Za-z_][A-Za-z0-9_.]*[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*[0-9]+[[:space:]]*;/) {
+        f2 = m
+        sub(/;[[:space:]]*$/, "", f2)
+        eq = 0
+        for (i = 1; i <= length(f2); i++) if (substr(f2, i, 1) == "=") eq = i
+        if (eq > 0) {
+          num = substr(f2, eq + 1)
+          gsub(/[[:space:]]/, "", num)
+          if (num ~ /^[0-9]+$/) {
+            k = 0
+            n = split(substr(f2, 1, eq - 1), a, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) if (a[i] != "") { k++; tok[k] = a[i] }
+            if (k >= 2) {
+              name = tok[k]
+              type = tok[k - 1]
+              if (type == "repeated" && k >= 3) type = tok[k - 2]
+              printf "%s\t%s\t%s\t%s\n", owner[depth], num, type, name
+            }
+          }
+        }
+      }
+      closes = gsub(/\}/, "", m)
+      for (i = 0; i < closes; i++) if (depth > 0) depth--
     }
   ' "${f}"
 }
 
-# $1=proto 文件 ⇒ 输出被 reserved 的字段号（每行一个，含区间展开）
+# $1=proto 文件 ⇒ 输出被 reserved 的 `message<TAB>字段号`（区间展开；**按 message**）
 proto_reserved() {
   local f="${1}"
   [ -f "${f}" ] || return 0
   awk '
-    /^[[:space:]]*reserved[[:space:]]/ {
+    {
       line = $0
-      sub(/;.*/, "", line)
-      sub(/^[[:space:]]*reserved[[:space:]]+/, "", line)
-      n = split(line, a, /[[:space:]]*,[[:space:]]*/)
-      for (i = 1; i <= n; i++) {
-        if (a[i] ~ /^[0-9]+$/) { print a[i]; continue }
-        if (a[i] ~ /^[0-9]+[[:space:]]+to[[:space:]]+[0-9]+$/) {
-          m = split(a[i], b, /[[:space:]]+to[[:space:]]+/)
-          if (m == 2) for (j = b[1] + 0; j <= b[2] + 0; j++) print j
+      sub(/\/\/.*$/, "", line)
+      if (match(line, /^[[:space:]]*(message|enum|service)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        nm = line
+        sub(/^[[:space:]]*(message|enum|service)[[:space:]]+/, "", nm)
+        sub(/[^A-Za-z0-9_].*$/, "", nm)
+        pending = nm
+      }
+      opens = gsub(/\{/, "", line)
+      if (opens > 0) {
+        depth++
+        owner[depth] = (pending != "" ? pending : owner[depth - 1])
+        pending = ""
+      }
+      if (line ~ /^[[:space:]]*reserved[[:space:]]/) {
+        r = line
+        sub(/;.*/, "", r)
+        sub(/^[[:space:]]*reserved[[:space:]]+/, "", r)
+        n = split(r, a, /[[:space:]]*,[[:space:]]*/)
+        for (i = 1; i <= n; i++) {
+          if (a[i] ~ /^[0-9]+$/) { printf "%s\t%s\n", owner[depth], a[i]; continue }
+          if (a[i] ~ /^[0-9]+[[:space:]]+to[[:space:]]+[0-9]+$/) {
+            mm = split(a[i], bb, /[[:space:]]+to[[:space:]]+/)
+            if (mm == 2) for (j = bb[1] + 0; j <= bb[2] + 0; j++) printf "%s\t%s\n", owner[depth], j
+          }
         }
       }
+      closes = gsub(/\}/, "", line)
+      for (i = 0; i < closes; i++) if (depth > 0) depth--
     }
   ' "${f}"
 }
@@ -164,32 +207,34 @@ compare_proto() {
     return 0
   fi
 
-  res="$(proto_reserved "${head}" | sort -u)"
-  while IFS="$(printf '\t')" read -r n t nm; do
+  local base_fields head_fields
+  base_fields="$(proto_fields "${base}")"
+  head_fields="$(proto_fields "${head}")"
+  res="$(proto_reserved "${head}")"
+  # ★ 配对键 = (归属 message, 字段号)：缺 message 键会让多 message 文件的同号字段互相配对
+  #   ⇒ 成片假违规（Issue #136 TUI-1 实测：纯新增被判 22 个 FAIL）。
+  while IFS="$(printf '\t')" read -r msg n t nm; do
     [ -n "${n}" ] || continue
-    h_type="$(proto_fields "${head}" | awk -F'\t' -v k="${n}" '$1==k{print $2; exit}')"
-    if [ -z "${h_type}" ]; then
-      case " $(printf '%s' "${res}" | tr '\n' ' ') " in
-      *" ${n} "*)
-        ok "L3 ${label}: 字段号 ${n}（${nm}）已删除但已 \`reserved\` ⇒ 合规"
-        ;;
-      *)
-        bad "L3 ${label}: 字段号 ${n}（${nm}）在当前版消失且未 \`reserved\` ⇒ 破坏性变更"
-        ;;
-      esac
+    hit="$(printf '%s\n' "${head_fields}" | awk -F'\t' -v m="${msg}" -v k="${n}" '$1==m && $2==k {print $3 "\t" $4; exit}')"
+    if [ -z "${hit}" ]; then
+      if printf '%s\n' "${res}" | awk -F'\t' -v m="${msg}" -v k="${n}" '$1==m && $2==k {found=1} END {exit(found ? 0 : 1)}'; then
+        ok "L3 ${label}: ${msg}.${n}（${nm}）已删除但已 \`reserved\` ⇒ 合规"
+      else
+        bad "L3 ${label}: ${msg}.${n}（${nm}）在当前版消失且未 \`reserved\` ⇒ 破坏性变更"
+      fi
       continue
     fi
+    IFS="$(printf '\t')" read -r h_type h_name <<<"${hit}"
     if [ "${h_type}" != "${t}" ]; then
-      bad "L3 ${label}: 字段号 ${n} 类型由 ${t} 变为 ${h_type} ⇒ 破坏性变更"
+      bad "L3 ${label}: ${msg}.${n} 类型由 ${t} 变为 ${h_type} ⇒ 破坏性变更"
       continue
     fi
-    h_name="$(proto_fields "${head}" | awk -F'\t' -v k="${n}" '$1==k{print $3; exit}')"
     if [ "${h_name}" != "${nm}" ]; then
-      warn "L3 ${label}: 字段号 ${n} 改名 ${nm} → ${h_name}（线上兼容，仅提示）"
+      warn "L3 ${label}: ${msg}.${n} 改名 ${nm} → ${h_name}（线上兼容，仅提示）"
     else
-      ok "L3 ${label}: 字段号 ${n}（${nm}）类型与名字均未变"
+      ok "L3 ${label}: ${msg}.${n}（${nm}）类型与名字均未变"
     fi
-  done < <(proto_fields "${base}")
+  done <<<"${base_fields}"
 }
 
 # ---------------------------------------------------------------- 主检查
@@ -300,7 +345,7 @@ done
 
 # ---------------------------------------------------------------- self-test（AC-3）
 if [ "${MODE}" = "self-test" ]; then
-  printf 'INFO  self-test：契约层六例\n'
+  printf 'INFO  self-test：契约层十例\n'
   TMPD="$(mktemp -d "${TMPDIR:-/tmp}/cc-selftest-XXXXXX")" || {
     printf 'ERROR: mktemp -d 失败 → fail-closed\n' >&2
     exit 2
@@ -392,6 +437,48 @@ if [ "${MODE}" = "self-test" ]; then
     ok '⑤契约面无决策文档 ⇒ L2 判违规（非恒真）'
   else
     bad '⑤契约面无决策文档 ⇒ L2 竟未判违规'
+  fi
+
+  # ⑥ 多 message 文件的**同号字段不得互相配对**（#136 TUI-1 实测缺陷的回归守卫）。
+  #    旧版按字段号全局查 ⇒ A.field1（string）配到 B.field1（bool）⇒ 纯新增被判违规。
+  P_BASE="${TMPD}/b6.proto"
+  P_HEAD="${TMPD}/h6.proto"
+  printf 'syntax = "proto3";\nmessage A {\n  string x = 1;\n}\nmessage B {\n  bool y = 1;\n}\n' >"${P_BASE}"
+  printf 'syntax = "proto3";\nmessage A {\n  string x = 1;\n  int32 z = 2;\n}\nmessage B {\n  bool y = 1;\n}\n' >"${P_HEAD}"
+  probe_compare "${P_BASE}" "${P_HEAD}" '⑥多message同号'
+  if [ "${PROBE_FAILED}" -eq 0 ]; then
+    ok '⑥ 多 message 同号字段仅新增 ⇒ 未判违规（不得跨 message 配对）'
+  else
+    bad '⑥ 多 message 同号字段仅新增 ⇒ 竟判违规（跨 message 配对回归）'
+  fi
+
+  # ⑥b 同 message 内真改类型 ⇒ 仍须判违规（防「修过头变恒绿」）
+  printf 'syntax = "proto3";\nmessage A {\n  bool x = 1;\n}\nmessage B {\n  bool y = 1;\n}\n' >"${P_HEAD}"
+  probe_compare "${P_BASE}" "${P_HEAD}" '⑥b同message改类型'
+  if [ "${PROBE_FAILED}" -gt 0 ]; then
+    ok '⑥b 同 message 内类型变更 ⇒ 判违规（未变恒绿）'
+  else
+    bad '⑥b 同 message 内类型变更 ⇒ 竟未判违规'
+  fi
+
+  # ⑦ `reserved` 必须**同 message** 才算合规：A.field1 删除、A 里 reserved 1 ⇒ 合规；
+  #    只有 **B** reserved 1 ⇒ 仍违规（不得跨 message 顶替）。
+  P_BASE="${TMPD}/b7.proto"
+  P_HEAD="${TMPD}/h7.proto"
+  printf 'syntax = "proto3";\nmessage A {\n  string x = 1;\n}\nmessage B {\n  bool y = 1;\n}\n' >"${P_BASE}"
+  printf 'syntax = "proto3";\nmessage A {\n  reserved 1;\n}\nmessage B {\n  bool y = 1;\n}\n' >"${P_HEAD}"
+  probe_compare "${P_BASE}" "${P_HEAD}" '⑦同message reserved'
+  if [ "${PROBE_FAILED}" -eq 0 ]; then
+    ok '⑦ 同 message 内 reserved ⇒ 判合规'
+  else
+    bad '⑦ 同 message 内 reserved ⇒ 竟判违规'
+  fi
+  printf 'syntax = "proto3";\nmessage A {\n}\nmessage B {\n  bool y = 1;\n  reserved 1;\n}\n' >"${P_HEAD}"
+  probe_compare "${P_BASE}" "${P_HEAD}" '⑦b跨message reserved'
+  if [ "${PROBE_FAILED}" -gt 0 ]; then
+    ok '⑦b 跨 message reserved 顶替 ⇒ 判违规（不得顶替）'
+  else
+    bad '⑦b 跨 message reserved 顶替 ⇒ 竟判合规'
   fi
 
   printf 'CONTRACT COMPAT SELF-TEST SUMMARY  passed=%s failed=%s warned=%s\n' "${PASSED}" "${FAILED}" "${WARNED}"

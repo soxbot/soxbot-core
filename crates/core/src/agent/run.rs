@@ -293,11 +293,13 @@ impl<'a> AgentLoop<'a> {
                     cancelled_mid = true;
                     break;
                 }
-                on_event(&RunEvent::ToolStarted {
-                    name: call.name.clone(),
-                });
+                // #136 TUI-1：入参**先解析再发事件**（否则事件面拿不到 args）。
                 let args: serde_json::Value =
                     serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+                on_event(&RunEvent::ToolStarted {
+                    name: call.name.clone(),
+                    args: args.clone(),
+                });
                 let ctx = ToolContext::new(
                     self.sandbox,
                     self.gate,
@@ -306,13 +308,12 @@ impl<'a> AgentLoop<'a> {
                 )
                 .with_role_policy(self.role_policy.as_ref())
                 .with_image_auto_resize(self.image_auto_resize);
+                // #136 TUI-1：耗时由**本层**测量（呈现层不得猜）。
+                let started_at = std::time::Instant::now();
                 let result = self.registry.execute(&call.name, &args, &ctx);
+                let duration_ms = started_at.elapsed().as_millis() as u64;
                 let ok = result.is_ok();
                 executed += 1;
-                on_event(&RunEvent::ToolFinished {
-                    name: call.name.clone(),
-                    ok,
-                });
                 if ok {
                     Self::record_artifact(&call.name, &args, self.sandbox, &mut artifacts);
                 }
@@ -323,6 +324,13 @@ impl<'a> AgentLoop<'a> {
                             .unwrap_or_else(|_| format!("{{\"error\":\"{e}\"}}")),
                     ),
                 };
+                // #136 TUI-1：结果正文**随事件下发**（超限显式截断 + 标记，不静默丢）。
+                on_event(&RunEvent::ToolFinished {
+                    name: call.name.clone(),
+                    ok,
+                    summary: crate::agent::events::truncate_tool_text(&out.text),
+                    duration_ms,
+                });
                 messages.push(ChatMessage::tool_result_with_blocks(
                     &call.id,
                     out.text,
@@ -626,6 +634,119 @@ mod tests {
         );
     }
 
+    /// #136 TUI-1（**harness 判据**）：工具事件必须带**入参**与**结果正文**——
+    /// 否则 TUI 只显示「工具 fs_write 成功」，用户无法据以决策（业主原话）。
+    ///
+    /// 本测试端到端走真实解析路径（ScriptedTransport → SSE → 真执行 fs_write），断言：
+    /// * `ToolStarted.args` = 模型给的原始入参（path/content 原样）；
+    /// * `ToolFinished.summary` **含工具真实输出**（不是 ok 布尔）；
+    /// * 失败路径 `ok=false` 时 `summary` 带**可读错误**（不是空串）。
+    #[test]
+    fn tui1_tool_events_carry_args_and_output() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "n.md", "content": "内容X"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("call-9"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("好了"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("写 n.md", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let ev = collector.events();
+        let started = ev
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::ToolStarted { name, args } => Some((name, args)),
+                _ => None,
+            })
+            .expect("ToolStarted");
+        assert_eq!(started.0, "fs_write");
+        assert_eq!(
+            started.1["path"], "n.md",
+            "入参必须是模型给的原始 JSON（不是空）"
+        );
+        assert_eq!(started.1["content"], "内容X");
+        let (ok, summary) = ev
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::ToolFinished {
+                    ok, summary, name, ..
+                } => Some((name, ok, summary)),
+                _ => None,
+            })
+            .map(|(_, ok, summary)| (**&ok, summary))
+            .expect("ToolFinished");
+        assert!(ok, "写文件应成功");
+        assert!(
+            !summary.trim().is_empty(),
+            "结果正文不得为空——TUI 要靠它回答「动了哪些文件」"
+        );
+    }
+
+    /// #136 TUI-1：失败工具（沙箱越界）⇒ `ok=false` 且 `summary` 带**可读错误**。
+    #[test]
+    fn tui1_failed_tool_event_carries_error_text() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "/etc/passwd"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("call-10"), Some("fs_read"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("换方案"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _ = loop_.run("读越界文件", &cancel, &mut on_event);
+        let ev = collector.events();
+        let (ok, summary) = ev
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::ToolFinished { ok, summary, .. } => Some((*ok, summary.clone())),
+                _ => None,
+            })
+            .expect("ToolFinished");
+        assert!(!ok, "越界读必须失败");
+        assert!(
+            summary.contains("workspace") || !summary.trim().is_empty(),
+            "失败也要有可读错误文本，实际 = {summary}"
+        );
+    }
+
     #[test]
     fn t5_real_usage_feeds_accounting() {
         let (_d, sandbox) = fixture();
@@ -724,7 +845,7 @@ mod tests {
         let ev = collector.events();
         let started = ev
             .iter()
-            .any(|e| matches!(e, RunEvent::ToolStarted { name } if name == "fs_write"));
+            .any(|e| matches!(e, RunEvent::ToolStarted { name, .. } if name == "fs_write"));
         let finished = ev
             .iter()
             .any(|e| matches!(e, RunEvent::ToolFinished { ok: true, .. }));

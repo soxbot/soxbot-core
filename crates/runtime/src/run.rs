@@ -158,12 +158,26 @@ fn make_journal_sink(
         use soxbot_core::agent::RunEvent as E;
         let rec: Option<(&str, serde_json::Value)> = match ev {
             E::RoundStarted(n) => Some(("round.started", serde_json::json!({ "round": n }))),
-            E::ToolStarted { name } => {
-                Some(("tool.call.started", serde_json::json!({ "name": name })))
-            }
-            E::ToolFinished { name, ok } => Some((
+            // #136 TUI-1：入参随事件落盘（回放/审计要能回答「调了什么」）。
+            E::ToolStarted { name, args } => Some((
+                "tool.call.started",
+                serde_json::json!({ "name": name, "args": args }),
+            )),
+            // #136 TUI-1：结果正文与耗时随事件落盘（本仓**不**把工具结果写进消息史，
+            // 故这里是唯一持久记录；正文已受 TOOL_EVENT_TEXT_LIMIT_BYTES 约束）。
+            E::ToolFinished {
+                name,
+                ok,
+                summary,
+                duration_ms,
+            } => Some((
                 "tool.call.finished",
-                serde_json::json!({ "name": name, "ok": ok }),
+                serde_json::json!({
+                    "name": name,
+                    "ok": ok,
+                    "summary": summary,
+                    "duration_ms": duration_ms,
+                }),
             )),
             E::NodeStarted {
                 node_id,
@@ -929,21 +943,26 @@ impl RpcProjector {
                 text: t.clone(),
                 done: false,
             }),
-            RunEvent::ToolStarted { name } => Body::ToolCallStarted(v1::ToolCallStarted {
+            // #136 TUI-1：`args_json` 填**模型给的原始入参**（此前恒空串——契约有字段无数据）。
+            RunEvent::ToolStarted { name, args } => Body::ToolCallStarted(v1::ToolCallStarted {
                 run_id: String::new(),
                 call_id: name.clone(),
                 tool: name.clone(),
-                args_json: String::new(),
+                args_json: serde_json::to_string(args).unwrap_or_else(|_| "null".into()),
             }),
-            RunEvent::ToolFinished { name, ok } => Body::ToolCallFinished(v1::ToolCallFinished {
+            // #136 TUI-1：成功 ⇒ `result_json` 承载结果正文；失败 ⇒ `error` 承载错误文本
+            // （proto 注释口径：二者互斥，不同时重复同一段文本）。耗时来自核心测量。
+            RunEvent::ToolFinished {
+                name,
+                ok,
+                summary,
+                duration_ms,
+            } => Body::ToolCallFinished(v1::ToolCallFinished {
                 call_id: name.clone(),
                 ok: *ok,
-                result_json: String::new(),
-                error: if *ok {
-                    String::new()
-                } else {
-                    "（错误详情见会话 journal）".into()
-                },
+                result_json: if *ok { summary.clone() } else { String::new() },
+                error: if *ok { String::new() } else { summary.clone() },
+                duration_ms: *duration_ms,
             }),
             RunEvent::Usage { used, limit } => Body::BudgetUpdated(v1::BudgetUpdated {
                 run_id: String::new(),
@@ -1605,10 +1624,13 @@ mod tests {
         sink(&RunEvent::RoundStarted(1));
         sink(&RunEvent::ToolStarted {
             name: "fs_write".into(),
+            args: serde_json::json!({"path": "a.md"}),
         });
         sink(&RunEvent::ToolFinished {
             name: "fs_write".into(),
             ok: true,
+            summary: "已写入".into(),
+            duration_ms: 7,
         });
         sink(&RunEvent::NodeStarted {
             node_id: "n1".into(),
@@ -1625,6 +1647,21 @@ mod tests {
             dropped.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "零丢弃"
+        );
+        // #136 TUI-1：工具事件**带数据**（回放/审计的唯一持久记录——本仓不把工具结果写进消息史）。
+        let raw = std::fs::read_to_string(root.path().join("sessions").join(format!("{}.jsonl", meta.id)))
+            .expect("读 journal");
+        assert!(
+            raw.contains("\"args\":{\"path\":\"a.md\"}"),
+            "工具入参必须落盘，实际 = {raw}"
+        );
+        assert!(
+            raw.contains("\"summary\":\"已写入\""),
+            "工具结果正文必须落盘，实际 = {raw}"
+        );
+        assert!(
+            raw.contains("\"duration_ms\":7"),
+            "工具耗时必须落盘，实际 = {raw}"
         );
     }
 
@@ -2720,13 +2757,49 @@ data: [DONE]\n\n";
         assert_eq!(d.text, "你好");
         assert!(!d.done);
         // 工具面 + Usage + 节点 + 终态：seq 单调。
-        let _ = p.push(&RunEvent::ToolStarted {
+        // #136 TUI-1：**契约有字段无数据**的旧缺陷修复验证——args_json/result_json/error/duration_ms
+        // 必须真进帧（否则 `--mode rpc` 的消费端同样只能看到「成功」）。
+        let bytes = p.push(&RunEvent::ToolStarted {
             name: "fs_read".into(),
+            args: serde_json::json!({"path": "a.md"}),
         });
-        let _ = p.push(&RunEvent::ToolFinished {
+        let mut dec2 = FrameDecoder::default();
+        let outs2 = dec2.feed(&bytes);
+        let Ok(env2) = &outs2[0] else {
+            panic!("应完整帧");
+        };
+        let Some(soxbot_protocol::v1::envelope::Body::ToolCallStarted(started)) =
+            env2.body.as_ref()
+        else {
+            panic!("应 ToolCallStarted");
+        };
+        assert_eq!(started.tool, "fs_read");
+        assert_eq!(
+            started.args_json, "{\"path\":\"a.md\"}",
+            "入参必须进帧（此前恒空串）"
+        );
+        let bytes = p.push(&RunEvent::ToolFinished {
             name: "fs_read".into(),
             ok: false,
+            summary: "path_outside_workspace".into(),
+            duration_ms: 1,
         });
+        let mut dec3 = FrameDecoder::default();
+        let outs3 = dec3.feed(&bytes);
+        let Ok(env3) = &outs3[0] else {
+            panic!("应完整帧");
+        };
+        let Some(soxbot_protocol::v1::envelope::Body::ToolCallFinished(fin)) = env3.body.as_ref()
+        else {
+            panic!("应 ToolCallFinished");
+        };
+        assert!(!fin.ok);
+        assert_eq!(
+            fin.error, "path_outside_workspace",
+            "失败 ⇒ error 承载错误正文（此前是「详情见 journal」占位）"
+        );
+        assert_eq!(fin.result_json, "", "失败时 result_json 不重复同一段文本");
+        assert_eq!(fin.duration_ms, 1, "耗时进帧");
         let _ = p.push(&RunEvent::Usage {
             used: 9,
             limit: 100,
