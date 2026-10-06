@@ -130,7 +130,7 @@
 | **输出与集成** | `--mode <json\|rpc>` | M1c |
 | **输出与集成** | `--export <in> [out]` | M1a |
 | **界面与运行态** | `--theme <名称>`、`--use-theme <名称>`、`--no-themes`、`--verbose`、`--offline` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 已入库**） |
-| **TUI** | `--tui-mode <regular\|fullscreen>` | M1a（⚠️ **未实现**：需 regular/fullscreen 双模式，待业主裁定） |
+| **TUI** | `--tui-mode <regular\|fullscreen>` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 ①(a) 已入库**：缺省 `regular` = #112-P6a inline 主屏） |
 | **元信息** | `--`、`-h, --help`、`-v, --version` | M1a |
 
 > **`@path` 与 stdin 的语义（[#132](https://github.com/soxbot/soxbot-core/issues/132)；业主 2026-10-05 裁定 **(b)**）**：
@@ -204,9 +204,10 @@
 > - **已入库**：**CLI-7 部分**（`--theme <名称>` / `--no-themes` / `--verbose` / `--offline`）——
 >   语义见 §6.3；`--offline` 在 **TUI 每轮重放**（TUI 每轮重读 `config.json`，不重放会被冲掉）。
 >   - **②(a) 已入库**：`--use-theme <名称>` = `--theme` 的**别名**（同一槽；不一致 ⇒ 报错）。
->   - ⚠️ **未实现（一条，须业主裁定）**：`--tui-mode <regular|fullscreen>`（本仓**没有**备用屏/inline
->     双模式 ⇒ 实现它等于新建一套渲染模式，不是加个旗；且 **#112-P6a 刻意弃备用屏**换原生
->     scrollback —— `fullscreen` = 退回备用屏，与之正面冲突，故须业主明确）。
+>   - **①(a) 已入库**：`--tui-mode <regular|fullscreen>`（缺省 **`regular`** = #112-P6a 的 inline
+>     主屏 ⇒ **零行为变化**；`fullscreen` 进出备用屏）。值白名单**两面同源**校验，其它值 fail-loud。
+>     ⚠️ 动工前已**报备与 #112-P6a 的冲突**：#112-P6a 刻意弃备用屏换原生 scrollback ⇒ `fullscreen`
+>     **无 scrollback**（历史回看退化）；**缺省不改** ⇒ P6a 结论继续成立。语义见 §6.3。
 > - **待补**：`--`（结束选项解析）——合同 §6 声明，`args.rs` 尚无终止符处理。
 
 ### 6.2 CLI-6 工具面语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-6）
@@ -243,8 +244,15 @@
 >   不静默假装联网可用）。**登记差异**：pi 的 `--offline` 还含「模型目录自动刷新」——本仓**没有**
 >   任何自动网络活动（无目录刷新/无自更新检查）⇒ 本仓 `--offline` 的覆盖面 = **net 组**。
 > - `--theme` / `--no-themes` 在 **`-p` 面**（无界面）**如实提示不生效**（stderr），不静默假生效。
-> - **未实现（待业主裁定）**：`--tui-mode <regular|fullscreen>`（本仓无备用屏/inline 双模式
->   ⇒ 需新建渲染模式子系统；**#112-P6a 曾刻意「弃备用屏」换原生 scrollback**，见 §6.1）。
+> - `--tui-mode <regular|fullscreen>`：渲染模式。缺省 **`regular`** = inline 主屏（#112-P6a）——
+>   输出块经 `commit` 流入**终端原生 scrollback**，滚轮回看 / 终端搜索 / 复制历史可用。
+>   `fullscreen` = **备用屏**（显式 opt-in；进入 `EnterAlternateScreen`，Drop/leave 时
+>   `LeaveAlternateScreen` 且**不打印收尾换行**——整屏即将丢弃）。两面同源白名单校验，
+>   其它值 **fail-loud**（不静默落 `regular` 让人以为 `fullscreen` 生效了）。
+> - ⚠️ **登记差异（是能力退化，不是风格差异）**：备用屏**没有 scrollback** ⇒ 超出屏高的内容
+>   **滚不回去**（`/view-prompt` 这类长块尤甚）。这正是 **#112-P6a** 当初弃备用屏的理由；
+>   本仓亦**没有** pi 侧的屏内滚动回看缓冲 ⇒ 与 pi `--tui-mode` **不同源**（已登记）。
+> - `--tui-mode` 在 **`-p` 面**（无界面）与 `--theme` 同一条 stderr **如实提示不生效**。
 
 ## 7. TUI 斜杠命令（收敛后：pi 级 + 5 项强制）
 

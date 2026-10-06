@@ -49,7 +49,7 @@ pub fn startup_lines(
 /// 刻意不静默：静默会让人以为 `--theme` 在 `-p` 面生效了。
 pub fn ui_only_note(ui: &UiFlags) -> Option<String> {
     ui.touches_ui_only().then(|| {
-        "soxbot: 提示：--theme / --use-theme / --no-themes 只影响 TUI 渲染；`-p` 面无界面 ⇒ 本次不生效"
+        "soxbot: 提示：--theme / --use-theme / --no-themes / --tui-mode 只影响 TUI 渲染；`-p` 面无界面 ⇒ 本次不生效"
             .to_string()
     })
 }
@@ -131,6 +131,7 @@ mod tests {
             vec!["-p", "g", "--theme", "dark"],
             vec!["-p", "g", "--use-theme", "dark"],
             vec!["-p", "g", "--no-themes"],
+            vec!["-p", "g", "--tui-mode", "fullscreen"],
         ] {
             let n = ui_only_note(&parse(&args)).expect("应提示");
             assert!(n.contains("只影响 TUI 渲染"), "{n}");

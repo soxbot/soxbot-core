@@ -81,6 +81,23 @@ fn set_stdin_nonblocking(on: bool) -> std::io::Result<()> {
     rustix::io::ioctl_fionbio(std::io::stdin(), on).map_err(std::io::Error::other)
 }
 
+/// **#124 CLI-7 ①(a)**：TUI 渲染模式（`--tui-mode <regular|fullscreen>`）。
+///
+/// 缺省 = [`TuiMode::Regular`]（**零行为变化**：#112-P6a 的 inline 主屏结论继续成立）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TuiMode {
+    /// **inline 主屏**（#112-P6a）：输出块经 [`Terminal::commit`] 写入主屏 ⇒
+    /// 自然流入终端**原生 scrollback**（滚轮回看 / 终端搜索 / 复制历史白得）。
+    #[default]
+    Regular,
+    /// **备用屏全屏**（显式 opt-in）：`EnterAlternateScreen` / 退屏 `LeaveAlternateScreen`。
+    ///
+    /// ⚠️ **能力退化**（已在 `docs/design/product/cli-surface.md` §6.3 登记）：备用屏
+    /// **没有 scrollback** ⇒ 超出屏高的历史内容**滚不回去**。这正是 #112-P6a 当初
+    /// 弃备用屏的理由；本模式只为「想要干净全屏」的场景提供，**不做缺省**。
+    Fullscreen,
+}
+
 /// 终端会话（#112-P6a **inline 主屏**：raw mode；不用备用屏）。
 ///
 /// 完整输出块经 [`commit`] 写入主屏——自然流入终端原生 scrollback，滚轮回看/
@@ -104,16 +121,32 @@ pub struct Terminal {
     swallowing_osc: bool,
     /// 吞应答的剩余事件预算（防「用户真按 Alt+]」时无限吞；耗尽即复位）。
     osc_swallow_left: u32,
+    /// **#124 CLI-7 ①(a)**：本次会话的渲染模式（决定 `enter`/`leave` 是否进出备用屏）。
+    mode: TuiMode,
 }
 
 impl Terminal {
-    /// 进入主屏 + raw mode（#112-P6a：弃备用屏，换原生 scrollback）。
+    /// 进入**缺省模式**会话（`TuiMode::Regular`，#112-P6a：弃备用屏，换原生 scrollback）。
     pub fn enter() -> std::io::Result<Self> {
+        Self::enter_mode(TuiMode::Regular)
+    }
+
+    /// 进入指定模式会话（`--tui-mode`）。
+    ///
+    /// `Regular` = 清屏进主屏（现有行为，逐字节不变）；`Fullscreen` = 进备用屏
+    /// （初始即空白 ⇒ 不必 `Clear`）。光标保持**可见**——IME 候选窗锚定硬件光标
+    /// （P6b 再精确定位到插入位；本波先钉活动区底行）。
+    pub fn enter_mode(mode: TuiMode) -> std::io::Result<Self> {
         let mut out = std::io::stdout();
         enable_raw_mode()?;
-        // 新会话清场从 (0,0) 起；光标保持**可见**——IME 候选窗锚定硬件光标
-        // （P6b 再精确定位到插入位；本波先钉活动区底行）。
-        out.execute(crossterm::terminal::Clear(ClearType::All))?;
+        match mode {
+            TuiMode::Regular => {
+                out.execute(crossterm::terminal::Clear(ClearType::All))?;
+            }
+            TuiMode::Fullscreen => {
+                out.execute(crossterm::terminal::EnterAlternateScreen)?;
+            }
+        }
         out.execute(crossterm::cursor::MoveTo(0, 0))?;
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         // 初始无内容：活动区（6 行状态区）钉屏底。
@@ -126,6 +159,7 @@ impl Terminal {
             content_row,
             swallowing_osc: false,
             osc_swallow_left: 0,
+            mode,
         })
     }
 
@@ -415,8 +449,18 @@ impl Terminal {
             let _ = self.drain_osc(&mut acc);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        // inline 主屏：复位色态 + 活动区留屏（输出历史不销毁）+ 换行让 shell 提示符起新行。
-        self.out.execute(crossterm::style::Print("\r\n\x1b[0m"))?;
+        match self.mode {
+            // inline 主屏：复位色态 + 活动区留屏（输出历史不销毁）+ 换行让 shell 提示符起新行。
+            TuiMode::Regular => {
+                self.out.execute(crossterm::style::Print("\r\n\x1b[0m"))?;
+            }
+            // #124 CLI-7 ①(a) 备用屏：**不打印换行**（整屏即将丢弃），复位色态后退屏；
+            // 提示符起新行由主屏恢复承担。⚠️ 屏内内容（含未滚出的历史）**随退屏丢失**。
+            TuiMode::Fullscreen => {
+                self.out.execute(crossterm::style::Print("\x1b[0m"))?;
+                self.out.execute(crossterm::terminal::LeaveAlternateScreen)?;
+            }
+        }
         self.out.execute(crossterm::cursor::Show)?;
         disable_raw_mode()
     }
@@ -653,6 +697,7 @@ mod tests {
                 content_row: 18,
                 swallowing_osc: false,
                 osc_swallow_left: 0,
+            mode: TuiMode::Regular,
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -660,6 +705,15 @@ mod tests {
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(3));
         assert!(got.is_ok(), "drain_osc 阻塞（疑似回归为阻塞读）：{got:?}");
+    }
+
+    /// **#124 CLI-7 ①(a)**：缺省渲染模式必须是 `Regular`（#112-P6a inline 主屏）——
+    /// 若有人把 `#[default]` 挪到 `Fullscreen`，缺省行为会**悄悄**退化（备用屏无 scrollback），
+    /// 而业主口径是「缺省零行为变化」，故用断言钉住。
+    #[test]
+    fn tui_mode_default_is_regular_inline() {
+        assert_eq!(TuiMode::default(), TuiMode::Regular);
+        assert_ne!(TuiMode::default(), TuiMode::Fullscreen);
     }
 
     /// #112-P6i 内容跟随：active_top = content_row（活动区首行随内容下移，
@@ -674,6 +728,7 @@ mod tests {
             content_row: 18,
             swallowing_osc: false,
             osc_swallow_left: 0,
+        mode: TuiMode::Regular,
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -892,6 +947,7 @@ mod tests {
             content_row: 18,
             swallowing_osc: false,
             osc_swallow_left: 0,
+        mode: TuiMode::Regular,
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");

@@ -316,6 +316,11 @@ pub const GROUPS: &[HelpGroup] = &[
                 value: "",
                 desc: "本进程强制 net.enabled=false（关掉 net 组工具，不静默假装联网可用）",
             },
+            FlagHelp {
+                forms: &["--tui-mode"],
+                value: "<regular|fullscreen>",
+                desc: "regular=缺省，inline 主屏（输出进终端原生 scrollback）；fullscreen=备用屏，无 scrollback（历史回看退化）",
+            },
         ],
     },
     HelpGroup {

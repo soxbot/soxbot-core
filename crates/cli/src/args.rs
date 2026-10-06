@@ -632,6 +632,23 @@ fn split_model_spec(spec: &str) -> (Option<String>, &str, Option<String>) {
 }
 
 /// 模型面旗名（两条解析路径共用，防两处漂移）。
+/// **#124 CLI-7 ①(a)**：`--tui-mode` 取值白名单。
+///
+/// 其它值 **fail-loud**（不静默落 `regular`——静默会让人以为 `fullscreen` 生效了）。
+const TUI_MODE_NAMES: &[&str] = &["regular", "fullscreen"];
+
+/// `--tui-mode` 写槽 + 白名单校验（两面共用，防某一面漏校验）。
+fn tui_mode_set(flag: &str, raw: &str, ui: &mut UiFlags) -> Result<(), ArgsError> {
+    if !TUI_MODE_NAMES.contains(&raw) {
+        return Err(ArgsError::UnknownFlag(format!(
+            "{flag} {raw} 不支持——可用：regular（缺省，inline 主屏：输出进终端原生 scrollback）/ \
+             fullscreen（备用屏，⚠️ 无 scrollback，历史回看退化）"
+        )));
+    }
+    ui.tui_mode = Some(raw.to_string());
+    Ok(())
+}
+
 const MODEL_FLAG_NAMES: &[&str] = &[
     "--provider",
     "--model",
@@ -787,6 +804,10 @@ pub struct UiFlags {
     pub verbose: bool,
     /// `--offline`：本进程**强制** `net.enabled=false`（≡ 关掉 net 组工具）。
     pub offline: bool,
+    /// **#124 CLI-7 ①(a)** `--tui-mode <regular|fullscreen>`：渲染模式。
+    /// 解析期**白名单校验**（其它值 fail-loud）；缺省 `None` ⇒ `regular`（**零行为变化**）。
+    /// 存原样**字符串**：本结构属 CLI 解析层，不引入渲染层类型（映射在 bin 侧一行）。
+    pub tui_mode: Option<String>,
 }
 
 impl UiFlags {
@@ -814,9 +835,17 @@ impl UiFlags {
         })
     }
 
+    /// **#124 CLI-7 ①(a)**：生效渲染模式名（解析期已白名单校验 ⇒ 缺省 `regular`）。
+    pub fn tui_mode_name(&self) -> &str {
+        self.tui_mode.as_deref().unwrap_or("regular")
+    }
+
     /// 是否给了**只影响 TUI** 的旗（`-p` 面据此如实提示「本次不生效」，不静默）。
     pub fn touches_ui_only(&self) -> bool {
-        self.theme.is_some() || self.use_theme.is_some() || self.no_themes
+        self.theme.is_some()
+            || self.use_theme.is_some()
+            || self.no_themes
+            || self.tui_mode.is_some()
     }
 }
 
@@ -941,6 +970,16 @@ fn parse_tui_flags(
             }
             s if s.starts_with("--use-theme=") => {
                 ui.use_theme = Some(s["--use-theme=".len()..].to_string());
+            }
+            "--tui-mode" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag("--tui-mode 缺值".into()));
+                };
+                tui_mode_set("--tui-mode", v, &mut ui)?;
+            }
+            s if s.starts_with("--tui-mode=") => {
+                tui_mode_set("--tui-mode", &s["--tui-mode=".len()..], &mut ui)?;
             }
             "--no-themes" => ui.no_themes = true,
             "--verbose" => ui.verbose = true,
@@ -1107,6 +1146,7 @@ where
             | "--no-themes"
             | "--verbose"
             | "--offline"
+            | "--tui-mode"
     ) || MODEL_FLAG_NAMES.contains(&first.as_str())
         || first.starts_with("--role=")
         || first.starts_with("--skill=")
@@ -1118,6 +1158,7 @@ where
         || first.starts_with("--exclude-tools=")
         || first.starts_with("--theme=")
         || first.starts_with("--use-theme=")
+        || first.starts_with("--tui-mode=")
         || split_eq(first).is_some_and(|(f, _)| {
             MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f)
         })
@@ -1257,6 +1298,15 @@ where
                     }
                     s if s.starts_with("--use-theme=") => {
                         ui.use_theme = Some(s["--use-theme=".len()..].to_string());
+                    }
+                    "--tui-mode" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag("--tui-mode 缺值".into()));
+                        };
+                        tui_mode_set("--tui-mode", &v, &mut ui)?;
+                    }
+                    s if s.starts_with("--tui-mode=") => {
+                        tui_mode_set("--tui-mode", &s["--tui-mode=".len()..], &mut ui)?;
                     }
                     "--no-themes" => ui.no_themes = true,
                     "--verbose" => ui.verbose = true,
@@ -1816,6 +1866,8 @@ mod tests {
             (vec!["--model", "m"], "both"),
             (vec!["--api-key", "k"], "both"),
             (vec!["--models", "a"], "both"),
+            (vec!["--tui-mode", "regular"], "both"),
+            (vec!["--tui-mode", "fullscreen"], "both"),
             (vec!["--mode", "tui"], "tui"),
             (vec!["--mode", "json"], "p"),
             (vec!["--mode=rpc"], "p"),
@@ -1836,6 +1888,25 @@ mod tests {
         // 面外**必须拒**（防「哪面都收」的软弱实现）
         assert!(parse_args(["--mode", "json"]).is_err(), "TUI 面只收 tui");
         assert!(parse_args(["-a"]).is_err(), "审批旗属 -p 面专属");
+        // `--tui-mode` 白名单：其它值 fail-loud（两面同源校验），缺省 = regular
+        assert_eq!(UiFlags::default().tui_mode_name(), "regular");
+        for bad in ["", "full", "FULLSCREEN"] {
+            assert!(
+                parse_args([format!("--tui-mode={bad}")]).is_err(),
+                "{bad} 应拒"
+            );
+            assert!(
+                parse_args(["-p", "g", "--tui-mode", bad]).is_err(),
+                "-p 面 {bad} 应拒"
+            );
+        }
+        assert!(parse_args(["--tui-mode"]).is_err(), "缺值应拒");
+        let Command::Tui { ui, .. } =
+            parse_args(["--tui-mode=fullscreen"]).expect("等号形应解析")
+        else {
+            panic!("应 TUI")
+        };
+        assert_eq!(ui.tui_mode_name(), "fullscreen");
         // 会话旗的可选值形（`-r` 后无值 ⇒ 仍成功，`Some(None)` = 「最近一个」）
         assert!(matches!(
             parse_args(["-r"]).expect("应解析"),
@@ -1856,6 +1927,76 @@ mod tests {
             };
             assert_eq!(ui.theme.as_deref().unwrap_or(""), want_theme, "{eq}");
             assert_eq!(ui.use_theme.as_deref().unwrap_or(""), want_use, "{eq}");
+        }
+    }
+
+    /// **#124 CLI-7 补测（fail-loud 面）**：缺值 / 未知值 / 非法组合**必须**报错——
+    /// 表驱动覆盖两面（TUI / `-p`）的错误路径（顺带把覆盖面补到阈值之上留余量，
+    /// 见 #135：coverage 曾在 95% 边界随机红；**补测**、不调阈值）。
+    #[test]
+    fn cli7d_bad_flag_forms_fail_loud_on_both_faces() {
+        // `-p` 面要用自己的取值口径（部分旗两面语义不同），故分别列表。
+        let tui_bad: Vec<Vec<&str>> = vec![
+            vec!["--role"],
+            vec!["--skill"],
+            vec!["--mcp"],
+            vec!["--mcp", "bad"],
+            vec!["--system-prompt"],
+            vec!["--append-system-prompt"],
+            vec!["-t"],
+            vec!["-xt"],
+            vec!["--session-dir"],
+            vec!["--name"],
+            vec!["--session"],
+            vec!["--fork"],
+            vec!["--theme"],
+            vec!["--use-theme"],
+            vec!["--tui-mode"],
+            vec!["--mode"],
+            vec!["--mode", "json"],
+            vec!["--model"],
+            vec!["--provider"],
+            vec!["--thinking"],
+            vec!["--api-key"],
+            vec!["--models"],
+            vec!["--provider", "p"],
+            vec!["--unknown-flag"],
+            vec!["--init", "--bogus"],
+            vec!["runtime"],
+            vec!["runtime", "bogus"],
+            vec!["@file.md"],
+        ];
+        for c in &tui_bad {
+            assert!(parse_args(c.iter().copied()).is_err(), "TUI 面应与拒 {c:?}");
+        }
+        let p_bad: Vec<Vec<&str>> = vec![
+            vec!["-p"],
+            vec!["-p", "g", "--role"],
+            vec!["-p", "g", "--skill"],
+            vec!["-p", "g", "--mcp"],
+            vec!["-p", "g", "--mcp", "bad"],
+            vec!["-p", "g", "--system-prompt"],
+            vec!["-p", "g", "--append-system-prompt"],
+            vec!["-p", "g", "-t"],
+            vec!["-p", "g", "-xt"],
+            vec!["-p", "g", "--session-dir"],
+            vec!["-p", "g", "--name"],
+            vec!["-p", "g", "--session"],
+            vec!["-p", "g", "--fork"],
+            vec!["-p", "g", "--theme"],
+            vec!["-p", "g", "--use-theme"],
+            vec!["-p", "g", "--tui-mode"],
+            vec!["-p", "g", "--tui-mode", "full"],
+            vec!["-p", "g", "--mode"],
+            vec!["-p", "g", "--mode", "tui"],
+            vec!["-p", "g", "--approval-policy"],
+            vec!["-p", "g", "--approval-policy", "bogus"],
+            vec!["-p", "g", "--thinking", "bogus", "--model", "m"],
+            vec!["-p", "g", "--provider", "p"],
+            vec!["-p", "g", "--unknown-flag"],
+        ];
+        for c in &p_bad {
+            assert!(parse_args(c.iter().copied()).is_err(), "-p 面应与拒 {c:?}");
         }
     }
 

@@ -15,7 +15,7 @@ use soxbot_cli::tui_session::{
 use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
-use soxbot_shell_tui::backend::Terminal;
+use soxbot_shell_tui::backend::{Terminal, TuiMode};
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -512,7 +512,13 @@ fn cmd_run_print(
             &paths,
             None,
             ui.offline,
-            &[("目标长度", format!("{} 字符", goal.chars().count()))],
+            &[
+                ("目标长度", format!("{} 字符", goal.chars().count())),
+                (
+                    "渲染模式",
+                    format!("{}（-p 面无界面 ⇒ 不生效）", ui.tui_mode_name()),
+                ),
+            ],
         );
     }
     let run_result = match &resume_id {
@@ -963,7 +969,12 @@ fn cmd_tui(
         std::process::exit(2);
     }
     // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
-    let mut term = match Terminal::enter() {
+    // #124 CLI-7 ①(a)：渲染模式（缺省 regular = #112-P6a inline 主屏，零行为变化）。
+    let tui_mode = match ui.tui_mode_name() {
+        "fullscreen" => TuiMode::Fullscreen,
+        _ => TuiMode::Regular,
+    };
+    let mut term = match Terminal::enter_mode(tui_mode) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("soxbot: 终端初始化失败（非交互环境请用 -p）：{e}");
@@ -1210,7 +1221,10 @@ fn cmd_tui(
             &paths,
             Some(&theme_name),
             ui.offline,
-            &[("技能数", skill_count.to_string())],
+            &[
+                ("技能数", skill_count.to_string()),
+                ("渲染模式", ui.tui_mode_name().to_string()),
+            ],
         );
     }
     let exit = soxbot_cli::tui_session::run_tui(
