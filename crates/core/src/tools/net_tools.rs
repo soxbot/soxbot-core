@@ -806,7 +806,9 @@ mod tests {
         let out = web(
             &searxng_cfg(addr),
             &AllowAllGate,
-            WebParams { query: "甲".into() },
+            WebParams {
+                query: "甲".into()
+            },
         )
         .expect("应成");
         assert!(out.contains("1. 甲"), "{out}");
@@ -873,8 +875,8 @@ mod tests {
             },
             ..NetConfig::default()
         };
-        let e = web(&cfg, &AllowAllGate, WebParams { query: "x".into() })
-            .expect_err("缺 baseUrl 必拒");
+        let e =
+            web(&cfg, &AllowAllGate, WebParams { query: "x".into() }).expect_err("缺 baseUrl 必拒");
         assert_eq!(e.code, ToolErrorCode::InvalidParams);
         assert!(e.message.contains("baseUrl"), "{e}");
     }
@@ -988,9 +990,7 @@ mod tests {
         let e = fetch(
             &enabled_cfg(1, 1_000),
             &gate,
-            FetchParams {
-                url: "   ".into(),
-            },
+            FetchParams { url: "   ".into() },
         )
         .expect_err("空 url 拒");
         assert!(e.message.contains("url 不能为空"), "{}", e.message);

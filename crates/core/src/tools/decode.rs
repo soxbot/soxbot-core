@@ -176,8 +176,8 @@ fn resample_encoded(bytes: &[u8], mime: &str, target: (u32, u32)) -> Result<Vec<
         "image/webp" => image::ImageFormat::WebP,
         other => return Err(format!("本构建无 {other} 的编码器")),
     };
-    let img = image::load_from_memory_with_format(bytes, fmt)
-        .map_err(|e| format!("整解码失败：{e}"))?;
+    let img =
+        image::load_from_memory_with_format(bytes, fmt).map_err(|e| format!("整解码失败：{e}"))?;
     let (tw, th) = target;
     let scaled = img.resize_exact(tw, th, image::imageops::FilterType::Lanczos3);
     // JPEG 无 alpha 通道 ⇒ 先转 RGB，否则编码器报错。
@@ -251,7 +251,8 @@ pub fn sniff_unsupported_image(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"BM") {
         return Some("image/bmp");
     }
-    if bytes.starts_with(&[0x49, 0x49, 0x2A, 0x00]) || bytes.starts_with(&[0x4D, 0x4D, 0x00, 0x2A]) {
+    if bytes.starts_with(&[0x49, 0x49, 0x2A, 0x00]) || bytes.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
+    {
         return Some("image/tiff");
     }
     if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
@@ -329,7 +330,7 @@ fn parse_webp_dims(b: &[u8]) -> Result<(u32, u32), String> {
         }
         b"VP8 " => {
             // 帧头：3B 帧标签 + 起始码 0x9D 0x01 0x2A + 宽(2,LE) + 高(2,LE)（各取低 14 位）
-            if b.len() < 30 || &b[23..26] != &[0x9D, 0x01, 0x2A] {
+            if b.len() < 30 || b[23..26] != [0x9D, 0x01, 0x2A] {
                 return Err("VP8 起始码不符或头截断".into());
             }
             let w = u32::from(u16::from_le_bytes([b[26], b[27]]) & 0x3FFF);
@@ -357,8 +358,7 @@ fn parse_jpeg_dims(b: &[u8]) -> Result<(u32, u32), String> {
             // 进入扫描数据 ⇒ 其后不再有 SOF（尺寸必然在之前）
             return Err("JPEG 未在扫描前找到 SOF（尺寸）段".into());
         }
-        let seg_len =
-            usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
+        let seg_len = usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
         if seg_len < 2 {
             return Err(format!("JPEG 段长度非法（{seg_len}）"));
         }
@@ -403,7 +403,8 @@ fn decode_input_with_limits(
         sniffed: sniff_unsupported_image(bytes).map(str::to_string),
         path: path.map(str::to_string),
     })?;
-    let (width, height) = parse_dims(mime, bytes).map_err(|detail| DecodeError::Corrupt { detail })?;
+    let (width, height) =
+        parse_dims(mime, bytes).map_err(|detail| DecodeError::Corrupt { detail })?;
 
     // 硬上限**先判**，且**不受开关影响**（不无限压缩）。
     if width > hard_px || height > hard_px {
@@ -471,7 +472,13 @@ mod tests {
         v.extend_from_slice(b"VP8X");
         v.extend_from_slice(&10u32.to_le_bytes());
         v.extend_from_slice(&[0, 0, 0, 0]);
-        let e3 = |n: u32| [(n & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, ((n >> 16) & 0xFF) as u8];
+        let e3 = |n: u32| {
+            [
+                (n & 0xFF) as u8,
+                ((n >> 8) & 0xFF) as u8,
+                ((n >> 16) & 0xFF) as u8,
+            ]
+        };
         v.extend_from_slice(&e3(w - 1));
         v.extend_from_slice(&e3(h - 1));
         v
@@ -517,7 +524,11 @@ mod tests {
         ] {
             let r = decode_input(&bytes, None, true).expect("应通过");
             assert_eq!(r.image.mime, mime);
-            assert_eq!((r.image.width, r.image.height), (Some(w), Some(h)), "{mime}");
+            assert_eq!(
+                (r.image.width, r.image.height),
+                (Some(w), Some(h)),
+                "{mime}"
+            );
             assert_eq!(r.original, (w, h));
             assert!(!r.resampled);
             assert!(r.image.sha256.is_some(), "DEC 须填指纹");
@@ -704,7 +715,10 @@ mod tests {
     /// 生产阈值语义（不构造大图，只验「恰好 2000 不触发」这一侧）。
     #[test]
     fn t131_production_threshold_boundary() {
-        assert!(decode_input(&png(2000, 2000), None, true).is_ok(), "2000 不触发");
+        assert!(
+            decode_input(&png(2000, 2000), None, true).is_ok(),
+            "2000 不触发"
+        );
     }
 
     /// TC-AC9-1：魔数对但头部截断/坏 ⇒ fail-loud（**不静默当文本**）。
@@ -721,20 +735,26 @@ mod tests {
         bogus.extend_from_slice(b"XXXX");
         bogus.extend_from_slice(&[0u8; 20]);
         assert_eq!(
-            decode_input(&bogus, None, true).expect_err("非 IHDR").code(),
+            decode_input(&bogus, None, true)
+                .expect_err("非 IHDR")
+                .code(),
             "image_corrupt"
         );
 
         // 尺寸为 0 ⇒ Corrupt（不是「合法的 0×0 图」）。
         assert_eq!(
-            decode_input(&png(0, 10), None, true).expect_err("0 宽").code(),
+            decode_input(&png(0, 10), None, true)
+                .expect_err("0 宽")
+                .code(),
             "image_corrupt"
         );
 
         // JPEG：进入扫描数据前无 SOF ⇒ Corrupt。
         let no_sof = vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02];
         assert_eq!(
-            decode_input(&no_sof, None, true).expect_err("无 SOF").code(),
+            decode_input(&no_sof, None, true)
+                .expect_err("无 SOF")
+                .code(),
             "image_corrupt"
         );
     }
@@ -791,7 +811,11 @@ mod tests {
         mp4.extend_from_slice(b"ftypmp42");
         mp4.extend_from_slice(b"\0\0\0\0");
         assert_eq!(sniff_unsupported_image(&mp4), None, "非图像 brand 不得误判");
-        assert_eq!(sniff_unsupported_image(&png(1, 1)), None, "受支持格式不算不支持");
+        assert_eq!(
+            sniff_unsupported_image(&png(1, 1)),
+            None,
+            "受支持格式不算不支持"
+        );
         assert_eq!(sniff_unsupported_image(b"hello"), None);
 
         // DEC 侧文案须点明嗅到的类型（`read` 侧复用同一构造器 ⇒ 防文案漂移）。

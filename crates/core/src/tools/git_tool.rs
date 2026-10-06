@@ -43,7 +43,13 @@ pub const READONLY_SUBCOMMANDS: [&str; 6] = ["status", "diff", "log", "show", "b
 fn allowed_flags(sub: &str) -> &'static [&'static str] {
     match sub {
         "status" => &["--short", "--porcelain", "--branch"],
-        "diff" => &["--stat", "--cached", "--staged", "--name-only", "--no-color"],
+        "diff" => &[
+            "--stat",
+            "--cached",
+            "--staged",
+            "--name-only",
+            "--no-color",
+        ],
         "log" => &[
             "--oneline",
             "--stat",
@@ -135,7 +141,9 @@ pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError>
             if !allow_pos {
                 return Err(ToolError::new(
                     ToolErrorCode::InvalidParams,
-                    format!("git {sub} 不接受位置参数「{a}」（branch 只支持列举，写操作走 bash + 审批）"),
+                    format!(
+                        "git {sub} 不接受位置参数「{a}」（branch 只支持列举，写操作走 bash + 审批）"
+                    ),
                 ));
             }
             argv.push(a);
@@ -279,7 +287,10 @@ mod tests {
         let out = execute(&s, p("log", &["--oneline"])).expect("log");
         assert!(out.contains("首提交"), "{out}");
         let out = execute(&s, p("branch", &["--list"])).expect("branch");
-        assert!(out.contains("无输出") || out.contains('m') || !out.is_empty(), "{out}");
+        assert!(
+            out.contains("无输出") || out.contains('m') || !out.is_empty(),
+            "{out}"
+        );
         let out = execute(&s, p("show", &["--stat"])).expect("show");
         assert!(out.contains("a.txt"), "{out}");
         let out = execute(&s, p("blame", &["a.txt"])).expect("blame");
@@ -293,7 +304,10 @@ mod tests {
         for bad in ["commit", "push", "checkout", "reset", "rm"] {
             let e = execute(&s, p(bad, &[])).expect_err("写命令必拒");
             assert_eq!(e.code, ToolErrorCode::InvalidParams);
-            assert!(e.message.contains("bash") && e.message.contains("审批"), "{e}");
+            assert!(
+                e.message.contains("bash") && e.message.contains("审批"),
+                "{e}"
+            );
         }
     }
 

@@ -348,16 +348,16 @@ impl SessionStore {
         let (path, data_b64, sha256) = match &img.path {
             Some(p) => {
                 let path = std::path::Path::new(p.as_str());
-                let canon = std::fs::canonicalize(path).map_err(|e| {
-                    SessionError::ImageRefUnavailable {
+                let canon =
+                    std::fs::canonicalize(path).map_err(|e| SessionError::ImageRefUnavailable {
                         path: path.to_path_buf(),
                         detail: format!("引用文件不可读（{e}）"),
-                    }
-                })?;
-                let bytes = std::fs::read(&canon).map_err(|e| SessionError::ImageRefUnavailable {
-                    path: canon.clone(),
-                    detail: format!("引用文件读取失败（{e}）"),
-                })?;
+                    })?;
+                let bytes =
+                    std::fs::read(&canon).map_err(|e| SessionError::ImageRefUnavailable {
+                        path: canon.clone(),
+                        detail: format!("引用文件读取失败（{e}）"),
+                    })?;
                 let disk = sha256_hex(&bytes);
                 if !img.data.is_empty() {
                     let mem = sha256_hex(&img.data);
@@ -924,7 +924,10 @@ mod tests {
         // 注：recover_unfinished 的 SELECT 先按 state IN ('queued','running') 过滤，
         // 坏 state 行被 SQL 滤除——其 CorruptRow 臂为防御性不可达（诚实注记）。
         let e2 = store.runs_of(&sid).expect_err("runs_of 应拒");
-        assert!(matches!(e2, SessionError::CorruptRow { table, .. } if table == "runs"), "{e2:?}");
+        assert!(
+            matches!(e2, SessionError::CorruptRow { table, .. } if table == "runs"),
+            "{e2:?}"
+        );
         // 洗白后 recover 正常收敛（Interrupted 标记臂）。
         db.execute("UPDATE runs SET state='queued' WHERE id='r-bad'", [])
             .expect("洗白");
@@ -1800,7 +1803,9 @@ mod tests {
         let meta = store.create_session("不一致").expect("建会话");
         let png = write_png(dir.path(), "c.png", b"DISK");
         let msg = ChatMessage::new(Role::User, "看图").with_image(img(Some(&png), b"MEM"));
-        let err = store.append_chat_message(&meta.id, &msg).expect_err("必须 fail-loud");
+        let err = store
+            .append_chat_message(&meta.id, &msg)
+            .expect_err("必须 fail-loud");
         assert!(err.to_string().contains("不一致"), "{err}");
         assert!(
             store.load_messages(&meta.id).expect("读").is_empty(),

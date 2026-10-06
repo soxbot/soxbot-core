@@ -164,7 +164,7 @@ fn render_text(bytes: &[u8], p: &ReadParams, path: &Path) -> Result<String, Tool
     })?;
     // 无定位参数 ⇒ 现行为（全文 ≤256KB，逐字节兼容）。
     if p.offset.is_none() && p.limit.is_none() {
-        let (head, truncated) = truncate_utf8(&bytes, READ_LIMIT);
+        let (head, truncated) = truncate_utf8(bytes, READ_LIMIT);
         return Ok(if truncated {
             format!("{head}\n…[已截断：文件超过 {READ_LIMIT} 字节，仅显示前 {READ_LIMIT} 字节]")
         } else {
@@ -198,7 +198,9 @@ fn read_slice(text: &str, offset: usize, limit: Option<usize>) -> String {
     }
     let mut notes = Vec::new();
     if requested > MAX_LINES {
-        notes.push(format!("limit 已钳制到上限 {MAX_LINES}（请求 {requested}）"));
+        notes.push(format!(
+            "limit 已钳制到上限 {MAX_LINES}（请求 {requested}）"
+        ));
     }
     if end > offset {
         notes.push(format!(
@@ -486,10 +488,9 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
     // ── 阶段 2：原子落盘（临时文件 + rename；失败回滚）──
     let mut done: Vec<&PlannedFile> = Vec::new();
     for (n, f) in planned.iter().enumerate() {
-        let tmp = f.path.with_file_name(format!(
-            ".soxbot-patch-{}-{n}.tmp",
-            std::process::id()
-        ));
+        let tmp = f
+            .path
+            .with_file_name(format!(".soxbot-patch-{}-{n}.tmp", std::process::id()));
         let write = std::fs::write(&tmp, f.updated.as_bytes()).and_then(|()| {
             // 保权限（rename 会继承临时文件权限，需显式对齐）。
             if let Ok(meta) = std::fs::metadata(&f.path) {
@@ -537,7 +538,12 @@ mod tests {
         let (d, sb) = fixture();
         let gate = crate::tools::approval::AllowAllGate;
         let cfg = crate::tools::bash_tool::BashConfig::default();
-        let ctx = crate::tools::registry::ToolContext::new(&sb, &gate, &cfg, &crate::tools::net_tools::NET_OFF);
+        let ctx = crate::tools::registry::ToolContext::new(
+            &sb,
+            &gate,
+            &cfg,
+            &crate::tools::net_tools::NET_OFF,
+        );
         // 父目录是既有文件 ⇒ create_dir_all 失败（fail-closed Io）。
         std::fs::write(d.path().join("afile"), "x").expect("写文件");
         let e = crate::tools::registry::execute(
@@ -563,7 +569,12 @@ mod tests {
                 .expect("list");
         assert!(out.text.contains("link"), "symlink 标签：{out}");
         let (empty, sb2) = fixture();
-        let ctx2 = crate::tools::registry::ToolContext::new(&sb2, &gate, &cfg, &crate::tools::net_tools::NET_OFF);
+        let ctx2 = crate::tools::registry::ToolContext::new(
+            &sb2,
+            &gate,
+            &cfg,
+            &crate::tools::net_tools::NET_OFF,
+        );
         let _ = empty;
         let out =
             crate::tools::registry::execute("fs_list", &serde_json::json!({"path": "."}), &ctx2)
@@ -1162,7 +1173,9 @@ mod tests {
         )
         .expect_err("空 old_text 拒");
         assert!(e2.message.contains("old_text 不能为空"), "{e2}");
-        let many: Vec<PatchEdit> = (0..=MAX_EDITS).map(|i| pe("a.txt", "x", &i.to_string())).collect();
+        let many: Vec<PatchEdit> = (0..=MAX_EDITS)
+            .map(|i| pe("a.txt", "x", &i.to_string()))
+            .collect();
         let e3 = patch(&s, PatchParams { edits: many }).expect_err("超上限拒");
         assert!(e3.message.contains("edits 过多"), "{e3}");
     }

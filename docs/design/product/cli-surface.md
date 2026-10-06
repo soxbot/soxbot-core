@@ -183,9 +183,11 @@
 >   - `--fork` 为**全量**前缀复制（= TUI `/clone` 语义，非 `/fork` 的分点复制）。
 >   - `--session-dir` / `--no-session` / `-n` 由 `RunOverrides` 下达（TUI 面**每轮重放**，
 >     与 `--api-key` 同生命周期）。
->   - ⚠️ **存量缺陷（CLI-4 暴露，非本批引入）**：`run_once_in_session` 把**交付契约全文**
->     当作 assistant 消息写入 journal（`runtime/src/run.rs`），`load_messages` 再把它喂回
->     模型 ⇒ 模型模仿契约格式，`-p` 面出现**两个交付契约块**。详见 #124 评论。
+>   - ✅ **存量缺陷已修**（CLI-4 暴露、[#128](https://github.com/soxbot/soxbot-core/issues/128) 修复）：
+>     journal 曾把**交付契约全文**当 assistant 消息落盘，`load_messages` 再喂回模型 ⇒ 模型模仿契约格式
+>     （`-p` 面出现两个契约块）、**会话记忆失真**。现口径：有正文 ⇒ 只记**模型原文**；
+>     无正文 ⇒ `system` + `[运行结论]` 前缀（失败原因不丢、不冒充模型所言）；stdout 契约不变。
+>     真机复核见 #128 评论（三段 assistant 文本互不相同，无伪记忆）。
 > - **已入库**：**CLI-5 系统提示面 3 项**（`--system-prompt <文本|路径>` /
 >   `--append-system-prompt <文本|路径>` / `-nc, --no-context-files`）。
 >   - **`text|path` 口径**（**业主 2026-10-05 裁定**：要 `text|path` 形式）三条，**fail-loud 优先**：

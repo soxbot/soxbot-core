@@ -481,9 +481,15 @@ mod tests {
     #[test]
     fn t8_default_bash_assessed_out_of_scope() {
         let g = DenyBashGate;
-        let a = crate::tools::bash_assess::BashAssessment { write_class: true, out_of_scope: true };
+        let a = crate::tools::bash_assess::BashAssessment {
+            write_class: true,
+            out_of_scope: true,
+        };
         let d = g.approve_bash_assessed("echo x > /tmp/outside", &a);
-        assert!(matches!(d, Decision::Deny { .. }), "DenyBashGate 恒拒：{d:?}");
+        assert!(
+            matches!(d, Decision::Deny { .. }),
+            "DenyBashGate 恒拒：{d:?}"
+        );
     }
 
     /// #108-T8 波16b：越界写 ⇒ 前缀 [越界写] 标注后走 approve_bash（用户可见 fail-loud）。
@@ -495,7 +501,10 @@ mod tests {
             *seen_c.lock().expect("锁") = u.to_string();
             PromptAnswer::AllowOnce
         });
-        let a = crate::tools::bash_assess::BashAssessment { write_class: true, out_of_scope: true };
+        let a = crate::tools::bash_assess::BashAssessment {
+            write_class: true,
+            out_of_scope: true,
+        };
         let d = g.approve_bash_assessed("echo hi > /tmp/outside", &a);
         assert!(matches!(d, Decision::Allow), "{d:?}");
         let shown = seen.lock().expect("解锁").clone();
@@ -513,7 +522,10 @@ mod tests {
         });
         assert!(!g.always_allow_enabled(), "初始未置位");
         let d = g.approve_net("a.example", "https://a.example/1");
-        assert!(matches!(d, Decision::Allow), "首问即 AlwaysAllow ⇒ Allow：{d:?}");
+        assert!(
+            matches!(d, Decision::Allow),
+            "首问即 AlwaysAllow ⇒ Allow：{d:?}"
+        );
         assert!(g.always_allow_enabled(), "置位后");
         let d2 = g.approve_net("b.example", "https://b.example/2");
         assert!(matches!(d2, Decision::Allow), "再问短路 Allow：{d2:?}");

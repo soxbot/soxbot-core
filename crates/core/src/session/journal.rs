@@ -187,7 +187,11 @@ impl SessionJournal {
     }
 
     /// 追加一条消息（写入 + flush = 增量落盘；E7）。
-    pub fn append_message(&mut self, role: Role, text: &str) -> Result<MessageRecord, SessionError> {
+    pub fn append_message(
+        &mut self,
+        role: Role,
+        text: &str,
+    ) -> Result<MessageRecord, SessionError> {
         self.append_message_with_blocks(role, text, Vec::new())
     }
 
