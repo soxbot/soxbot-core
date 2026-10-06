@@ -210,8 +210,10 @@ EXP_CMD_M7='/attach /detach'
 # 这是**有意识的表面扩张**（不是漂移）：业主裁定 (b) 已落档 cli-surface.md §6 语义注。
 # #124 CLI-6 建档：`-nbt/--no-builtin-tools` 进 §6 参数表 ⇒ 全集 39→40、M1a 32→33。
 # 同样是**有意识的表面扩张**（#124 §3 的 CLI-6 行本就含它；语义见 cli-surface.md §6.2）。
-EXP_PARAM_TOTAL=40
-EXP_PARAM_M1A='--provider --model --thinking --api-key --list-models --models --continue --resume --session --fork --new --name --session-dir --no-session --system-prompt --append-system-prompt --no-context-files --tools --exclude-tools --no-tools --no-builtin-tools --approve --no-approve --runtime --runtime-url --print --export --tui-mode --theme --verbose --help --version @path'
+# #124 CLI-7 建档：`--no-themes` / `--offline` 进 §6 参数表 ⇒ 全集 40→42、M1a 33→35。
+# 同属**有意识的表面扩张**（#124 §3 的 CLI-7 行含二者；语义见 cli-surface.md §6.3）。
+EXP_PARAM_TOTAL=42
+EXP_PARAM_M1A='--provider --model --thinking --api-key --list-models --models --continue --resume --session --fork --new --name --session-dir --no-session --system-prompt --append-system-prompt --no-context-files --tools --exclude-tools --no-tools --no-builtin-tools --no-themes --offline --approve --no-approve --runtime --runtime-url --print --export --tui-mode --theme --verbose --help --version @path'
 EXP_PARAM_M1B='--approval-policy'
 EXP_PARAM_M1C='--role --skill --no-skills --mcp --no-mcp --mode'
 

@@ -289,6 +289,31 @@ pub const GROUPS: &[HelpGroup] = &[
         ],
     },
     HelpGroup {
+        title: "界面与运行态（#124 CLI-7）",
+        flags: &[
+            FlagHelp {
+                forms: &["--theme"],
+                value: "<名称>",
+                desc: "覆盖 config.theme（dark / light / system / themes/<名>.json 的 <名>）",
+            },
+            FlagHelp {
+                forms: &["--no-themes"],
+                value: "",
+                desc: "忽略 config.theme 且不读 themes/ 目录；自定义名报错（显式 --theme 仍生效）",
+            },
+            FlagHelp {
+                forms: &["--verbose"],
+                value: "",
+                desc: "启动期把解析后的关键状态打到 stderr（人读；不改行为）",
+            },
+            FlagHelp {
+                forms: &["--offline"],
+                value: "",
+                desc: "本进程强制 net.enabled=false（关掉 net 组工具，不静默假装联网可用）",
+            },
+        ],
+    },
+    HelpGroup {
         title: "子命令选项",
         flags: &[
             FlagHelp {

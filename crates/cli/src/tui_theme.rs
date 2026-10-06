@@ -688,13 +688,13 @@ fn box_name(token: &str) -> &'static str {
 
 /// 生产初始化（main.rs `cmd_tui` 调用）：红线探测（非 TTY/NO_COLOR 不启用、不查询）→
 /// 降级链探测 → 主题装配（失败 fail-soft 落 dark 并明示）。
-pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path) {
+pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path, no_themes: bool) {
     let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
     crate::tui_style::set_enabled(tty && std::env::var_os("NO_COLOR").is_none());
     if crate::tui_style::enabled() {
         set_mode(detect_mode());
     }
-    match startup_theme(cfg_theme, themes_dir) {
+    match startup_theme(cfg_theme, themes_dir, no_themes) {
         Ok(Some(t)) => install(t),
         Ok(None) => {}
         Err((name, e)) => {
@@ -707,14 +707,24 @@ pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path) {
 
 /// 启动主题决策（纯逻辑可测）：红线未启用 ⇒ None（不动全局态）；
 /// 启用 ⇒ 解析主题（失败返回 (名字, 错误) 供调用方 fail-soft）。
+///
+/// **#124 CLI-7** `no_themes`（`--no-themes`）：**不读** `themes/` 目录 —— 只认内置
+/// `dark` / `light` / `system`；自定义名 **fail-loud**（不静默落 dark 让人以为加载了）。
 pub fn startup_theme(
     cfg_theme: Option<&str>,
     themes_dir: &std::path::Path,
+    no_themes: bool,
 ) -> Result<Option<Theme>, (String, String)> {
     if !crate::tui_style::enabled() {
         return Ok(None);
     }
     let name = cfg_theme.unwrap_or("system");
+    if no_themes && !matches!(name, "dark" | "light" | "system") {
+        return Err((
+            name.to_string(),
+            "被 --no-themes 禁用（本次不读 themes/ 目录）——可用：dark / light / system".to_string(),
+        ));
+    }
     resolve(name, themes_dir)
         .map(Some)
         .map_err(|e| (name.to_string(), e))
@@ -1135,6 +1145,30 @@ mod tests {
         assert_eq!(t.name, "system");
     }
 
+    /// **#124 CLI-7**：`--no-themes` ⇒ 不读 themes/ 目录，自定义名 fail-loud；内置名照常。
+    #[test]
+    fn t124_cli7_no_themes_blocks_custom_dir() {
+        use crate::tui_style::set_enabled;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("themes");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("mine.json"),
+            r##"{"name":"mine","appearance":"dark","colors":{"user":"#010203"}}"##,
+        )
+        .expect("write");
+        set_enabled(true);
+        // 无 `--no-themes`：自定义名可解析
+        assert!(startup_theme(Some("mine"), &dir, false).is_ok());
+        // `--no-themes`：自定义名 **fail-loud**（不静默落 dark）
+        let err = startup_theme(Some("mine"), &dir, true).expect_err("应拒");
+        assert_eq!(err.0, "mine");
+        assert!(err.1.contains("--no-themes"), "{}", err.1);
+        // 内置名不受影响
+        assert!(startup_theme(Some("dark"), &dir, true).is_ok());
+        set_enabled(false);
+    }
+
     /// 启动主题决策：红线未启用 ⇒ None 不动全局；启用 ⇒ 解析结果；坏名 ⇒ (名, 错误)。
     #[test]
     fn startup_theme_gates_and_resolves() {
@@ -1143,18 +1177,18 @@ mod tests {
         // 降级态（默认）：None——不装配。
         set_enabled(false);
         assert!(
-            startup_theme(Some("dark"), tmp.path())
+            startup_theme(Some("dark"), tmp.path(), false)
                 .expect("ok")
                 .is_none()
         );
         // 启用：内置直配。
         set_enabled(true);
-        let t = startup_theme(Some("dark"), tmp.path())
+        let t = startup_theme(Some("dark"), tmp.path(), false)
             .expect("ok")
             .expect("theme");
         assert_eq!(t.name, "dark");
         // 启用 + 坏名：错误带名字。
-        let err = startup_theme(Some("nope"), tmp.path()).expect_err("err");
+        let err = startup_theme(Some("nope"), tmp.path(), false).expect_err("err");
         assert_eq!(err.0, "nope");
         assert!(err.1.contains("nope"), "{err:?}");
         set_enabled(false);
@@ -1217,12 +1251,12 @@ mod tests {
     fn init_paths_soft_fail_and_gates() {
         // stdout 非 TTY（测试环境）⇒ init 后保持降级——红线闸门生效。
         crate::tui_style::set_enabled(false);
-        init(Some("dark"), std::path::Path::new("/tmp"));
+        init(Some("dark"), std::path::Path::new("/tmp"), false);
         assert!(!crate::tui_style::enabled());
         // 强制启用态 + 坏名：fail-soft 落 dark（stderr 提示，不 panic）。
         crate::tui_style::set_enabled(true);
         let tmp = tempfile::tempdir().expect("tempdir");
-        init(Some("nope"), tmp.path());
+        init(Some("nope"), tmp.path(), false);
         assert_eq!(current().name, "dark");
         // 恢复。
         crate::tui_style::set_enabled(false);

@@ -105,6 +105,8 @@ pub enum Command {
         prompt: PromptFlags,
         /// 工具选择面旗（#124 CLI-6）。
         tools: ToolFlags,
+        /// 界面与进程态旗（#124 CLI-7）。
+        ui: UiFlags,
         /// 首轮消息附件与转义文本（#132 T4.1）。
         first: FirstArgs,
     },
@@ -131,6 +133,8 @@ pub enum Command {
         prompt: PromptFlags,
         /// 工具选择面旗（#124 CLI-6）。
         tools: ToolFlags,
+        /// 界面与进程态旗（#124 CLI-7）。
+        ui: UiFlags,
     },
     /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型并退出。
     ListModels { search: Option<String> },
@@ -762,6 +766,25 @@ fn tool_names_push(flag: &str, raw: &str, out: &mut Vec<String>) -> Result<(), A
     Ok(())
 }
 
+/// 界面与进程态旗（#124 CLI-7；口径对齐 pi 的 `--theme` / `--no-themes` /
+/// `--verbose` / `--offline`）。
+///
+/// ★ **如实登记的差异**：pi 的 `--theme` 收**路径**（加载主题文件/目录）、
+///   `--use-theme <name[/name]>` 才是按名选择；本仓 `--theme` 收**名字**
+///   （`dark` / `light` / `system` / `themes/<name>.json` 的 `<name>`，与
+///   `config.theme`、`/theme` 同一词汇表）——见 `cli-surface.md` §6.3。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiFlags {
+    /// `--theme <名称>`：覆盖 `config.theme`（启动期生效；TUI 内仍可用 `/theme` 热切）。
+    pub theme: Option<String>,
+    /// `--no-themes`：忽略 `config.theme` 且**不读** `themes/` 目录（显式 `--theme` 仍生效）。
+    pub no_themes: bool,
+    /// `--verbose`：启动期把**解析后的关键状态**打到 stderr（人读；不改行为）。
+    pub verbose: bool,
+    /// `--offline`：本进程**强制** `net.enabled=false`（≡ 关掉 net 组工具）。
+    pub offline: bool,
+}
+
 /// TUI 入口旗集合（#107-T5 / #108-T3 / #124 CLI-3 / #124 CLI-4）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TuiFlags {
@@ -779,6 +802,8 @@ pub struct TuiFlags {
     pub prompt: PromptFlags,
     /// 工具选择面旗（#124 CLI-6）。
     pub tools: ToolFlags,
+    /// 界面与进程态旗（#124 CLI-7）。
+    pub ui: UiFlags,
 }
 
 fn parse_tui_flags(
@@ -792,6 +817,7 @@ fn parse_tui_flags(
     let mut session = SessionFlags::default();
     let mut prompt = PromptFlags::default();
     let mut tools = ToolFlags::default();
+    let mut ui = UiFlags::default();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
     let mut i = 0;
@@ -865,6 +891,19 @@ fn parse_tui_flags(
             }
             "-nt" | "--no-tools" => tools.no_tools = true,
             "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
+            "--theme" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag("--theme 缺值".into()));
+                };
+                ui.theme = Some(v.clone());
+            }
+            s if s.starts_with("--theme=") => {
+                ui.theme = Some(s["--theme=".len()..].to_string());
+            }
+            "--no-themes" => ui.no_themes = true,
+            "--verbose" => ui.verbose = true,
+            "--offline" => ui.offline = true,
             "-c" | "--continue" | "--new" | "--no-session" => {
                 session_flag_set(&t, None, &mut session)?;
             }
@@ -936,6 +975,7 @@ fn parse_tui_flags(
         session,
         prompt,
         tools,
+        ui,
     })
 }
 
@@ -986,6 +1026,7 @@ where
             session: SessionFlags::default(),
             prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
         }); // 无参 = 默认 TUI
     };
     // TUI 入口旗（#107-T5；#124 CLI-4 扩会话面）：可任意组合进 TUI。
@@ -1020,6 +1061,10 @@ where
             | "--no-tools"
             | "-nbt"
             | "--no-builtin-tools"
+            | "--theme"
+            | "--no-themes"
+            | "--verbose"
+            | "--offline"
     ) || MODEL_FLAG_NAMES.contains(&first.as_str())
         || first.starts_with("--role=")
         || first.starts_with("--skill=")
@@ -1029,6 +1074,7 @@ where
         || first.starts_with("--append-system-prompt=")
         || first.starts_with("--tools=")
         || first.starts_with("--exclude-tools=")
+        || first.starts_with("--theme=")
         || split_eq(first).is_some_and(|(f, _)| {
             MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f)
         })
@@ -1042,6 +1088,7 @@ where
             session: f.session,
             prompt: f.prompt,
             tools: f.tools,
+            ui: f.ui,
         });
     }
     match first.as_str() {
@@ -1109,6 +1156,8 @@ where
             let mut prompt = PromptFlags::default();
             // #124 CLI-6：工具选择面旗。
             let mut tools = ToolFlags::default();
+            // #124 CLI-7：界面与进程态旗。
+            let mut ui = UiFlags::default();
             for t in &leading {
                 fold_positional(&mut first_args, t);
             }
@@ -1151,6 +1200,18 @@ where
                     }
                     "-nt" | "--no-tools" => tools.no_tools = true,
                     "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
+                    "--theme" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag("--theme 缺值".into()));
+                        };
+                        ui.theme = Some(v.clone());
+                    }
+                    s if s.starts_with("--theme=") => {
+                        ui.theme = Some(s["--theme=".len()..].to_string());
+                    }
+                    "--no-themes" => ui.no_themes = true,
+                    "--verbose" => ui.verbose = true,
+                    "--offline" => ui.offline = true,
                     "-a" => auto_approve = true,
                     "--no-approve" => no_approve = true,
                     "--no-skills" => skills.no_skills = true,
@@ -1313,6 +1374,7 @@ where
                 },
                 prompt,
                 tools,
+                ui,
                 first: first_args,
             })
         }
@@ -1452,6 +1514,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1468,6 +1531,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1601,6 +1665,32 @@ mod tests {
         assert_eq!(tools.exclude.len(), 2);
     }
 
+    /// **#124 CLI-7**：界面与进程态旗——两面同源、`--theme` 等号形、开关形、缺值拒。
+    #[test]
+    fn cli7_ui_flags_parse() {
+        let cmd = parse_args(["--theme", "light", "--verbose", "--offline"]).expect("解析");
+        let Command::Tui { ui, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(ui.theme.as_deref(), Some("light"));
+        assert!(ui.verbose && ui.offline && !ui.no_themes);
+        let cmd = parse_args(["--theme=mine", "--no-themes"]).expect("解析");
+        let Command::Tui { ui, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(ui.theme.as_deref(), Some("mine"));
+        assert!(ui.no_themes);
+        // `-p` 面同源
+        let cmd = parse_args(["-p", "目标", "--offline", "--verbose"]).expect("解析");
+        let Command::RunPrint { ui, .. } = cmd else {
+            panic!("应 RunPrint")
+        };
+        assert!(ui.offline && ui.verbose && ui.theme.is_none());
+        // 缺值 ⇒ 拒
+        assert!(parse_args(["--theme"]).is_err());
+        assert!(parse_args(["-p", "目标", "--theme"]).is_err());
+    }
+
     /// #107-T5 TC-D2-7：TUI 技能旗面——可重复附加根/禁用发现/等号形/缺值拒/收紧登记。
     #[test]
     fn tui_skill_flags_matrix() {
@@ -1617,6 +1707,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1632,6 +1723,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1647,6 +1739,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1675,6 +1768,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
     }
@@ -1808,6 +1902,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1820,6 +1915,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1840,6 +1936,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
     }
@@ -1861,6 +1958,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1877,6 +1975,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
     }
@@ -1905,6 +2004,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1921,6 +2021,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1937,6 +2038,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1953,6 +2055,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert_eq!(
@@ -1969,6 +2072,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         // 显式策略级联覆盖 -a（决策 A）。
@@ -1986,6 +2090,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         assert!(matches!(
@@ -2018,6 +2123,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
@@ -2077,6 +2183,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
@@ -2107,6 +2214,7 @@ mod tests {
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
+                ui: UiFlags::default(),
             }),
             "无参 = 默认 TUI"
         );

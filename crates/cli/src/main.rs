@@ -43,9 +43,10 @@ fn main() {
             session,
             prompt,
             tools,
+            ui,
             first,
         } => cmd_run_print(
-            &goal, policy, role, skills, mcp, mode, models, session, first, prompt, tools,
+            &goal, policy, role, skills, mcp, mode, models, session, first, prompt, tools, ui,
         ),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
@@ -59,7 +60,8 @@ fn main() {
             session,
             prompt,
             tools,
-        } => cmd_tui(role, skills, mcp, models, session, prompt, tools),
+            ui,
+        } => cmd_tui(role, skills, mcp, models, session, prompt, tools, ui),
         Command::ListModels { search } => cmd_list_models(search),
     }
 }
@@ -308,6 +310,35 @@ fn tool_selection(
     }
 }
 
+/// **#124 CLI-7** `--verbose`：启动期把**解析后的关键状态**打到 stderr（人读；**不改行为**）。
+///
+/// 与 pi 的差异：pi 是「覆盖 `quietStartup`」；本仓**没有** startup 静默机制 ⇒ 本旗**只增不减**。
+fn verbose_dump(
+    face: &str,
+    config: &soxbot_runtime::config::Config,
+    paths: &RuntimePaths,
+    theme: Option<&str>,
+    offline: bool,
+    extra: &[(&str, String)],
+) {
+    eprintln!("soxbot[verbose] 面={face} 根={}", paths.root().display());
+    eprintln!(
+        "soxbot[verbose] 渠道={} 模型={} 思考档位={}",
+        config.default_provider, config.default_model, config.default_thinking_level
+    );
+    eprintln!(
+        "soxbot[verbose] 审批={:?} net.enabled={} 离线={} 会话目录={} 主题={}",
+        config.approval.mode,
+        config.net.enabled,
+        offline,
+        config.session_dir,
+        theme.unwrap_or("（TUI 探测）")
+    );
+    for (k, v) in extra {
+        eprintln!("soxbot[verbose] {k}={v}");
+    }
+}
+
 fn cmd_run_print(
     goal: &str,
     policy: soxbot_runtime::ApprovalPolicy,
@@ -320,6 +351,7 @@ fn cmd_run_print(
     first: soxbot_cli::args::FirstArgs,
     prompt: soxbot_cli::args::PromptFlags,
     tools: soxbot_cli::args::ToolFlags,
+    ui: soxbot_cli::args::UiFlags,
 ) {
     // #124 CLI-5：系统提示面覆盖（text|path 的 IO 在 CLI 侧；失败 fail-loud）。
     let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
@@ -474,6 +506,24 @@ fn cmd_run_print(
         role_policy.as_ref(),
         &tool_selection(&tools),
     );
+    // #124 CLI-7：`--offline` ⇒ 本进程强制关 net 组（口径 = 真的没有外发能力，不静默假装联网可用）。
+    if ui.offline {
+        config.net.enabled = false;
+    }
+    if ui.theme.is_some() || ui.no_themes {
+        // `-p` 面没有界面 ⇒ 不假装生效（如实提示，不静默）。
+        eprintln!("soxbot: 提示：--theme / --no-themes 只影响 TUI 渲染；`-p` 面无界面 ⇒ 本次不生效");
+    }
+    if ui.verbose {
+        verbose_dump(
+            "-p",
+            &config,
+            &paths,
+            None,
+            ui.offline,
+            &[("目标长度", format!("{} 字符", goal.chars().count()))],
+        );
+    }
     let run_result = match &resume_id {
         Some(id) => soxbot_runtime::run::run_once_in_session(
             &config,
@@ -774,6 +824,8 @@ fn run_tui_round(
     prompt_ov: &soxbot_runtime::run::PromptOverrides,
     // #124 CLI-6：工具面选择（同理由每轮合流——角色策略每轮重载，选择须跟着重放）。
     tool_sel: &soxbot_core::tools::registry::CliToolSelection,
+    // #124 CLI-7：`--offline`（同样每轮重放：TUI 每轮重读 config.json）。
+    offline: bool,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
@@ -783,6 +835,10 @@ fn run_tui_round(
         })?;
     // #124 CLI-3：CLI 面模型覆盖**每轮重放**——TUI 每轮重读盘上配置（#112-P1 热生效），
     // 覆盖须与之同生命周期；否则第二轮起静默失效（fail-silent 陷阱）。
+    // #124 CLI-7：`--offline` 每轮强制关 net（覆盖盘上配置，不静默放行外发）。
+    if offline {
+        loaded.net.enabled = false;
+    }
     let target = models.target().map_err(|e| e.to_string())?;
     if let Some(p) = &target.provider {
         loaded.default_provider = p.clone();
@@ -868,6 +924,7 @@ fn cmd_tui(
     session: soxbot_cli::args::SessionFlags,
     prompt: soxbot_cli::args::PromptFlags,
     tools: soxbot_cli::args::ToolFlags,
+    ui: soxbot_cli::args::UiFlags,
 ) {
     // #124 CLI-5：同 `-p` 面；TUI 下还要把它交给 `TuiInfo`，让 `/view-prompt` **展示即实发**。
     let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
@@ -990,7 +1047,7 @@ fn cmd_tui(
         session_title: plan.name.clone(),
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let (config, paths, workspace) = (
+    let (mut config, paths, workspace) = (
         std::sync::Arc::new(config),
         std::sync::Arc::new(paths),
         std::sync::Arc::<std::path::Path>::from(workspace),
@@ -1058,6 +1115,14 @@ fn cmd_tui(
     let prompt_ov_r = prompt_ov.clone();
     // #124 CLI-6：工具面选择同样是**每轮**合流进角色策略 ⇒ 随 runner 进闭包。
     let tool_sel_r = tool_selection(&tools);
+    // #124 CLI-7：`--offline` ⇒ 本进程强制关 net 组（TUI 每轮重读配置 ⇒ 需随 runner 重放）。
+    // `config` 是 `Arc<Config>`（run_tui 的入参）⇒ 改字段须克隆-替换（不搞内部可变性）。
+    if ui.offline && config.net.enabled {
+        let mut c2 = (*config).clone();
+        c2.net.enabled = false;
+        config = std::sync::Arc::new(c2);
+    }
+    let offline_r = ui.offline;
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
         std::sync::Arc::new(
@@ -1084,6 +1149,7 @@ fn cmd_tui(
                             &session_args_r,
                             &prompt_ov_r,
                             &tool_sel_r,
+                            offline_r,
                         )
                     },
                     on_event_raw,
@@ -1098,7 +1164,13 @@ fn cmd_tui(
     // #112-P5c：theme=system（或缺省）时先查终端配色——pi 同口径：100ms 窗口内
     // OSC 11 背景 + DA1 终点到达 ⇒ 按报告色生成 system 主题；超时/不答 ⇒ 探针暗底
     // 生成（保可用，fail-soft）。非 system 主题跳过查询（dark/light/自定义不依赖）。
-    let theme_name = config.theme.clone().unwrap_or_else(|| "system".to_string());
+    // #124 CLI-7：`--theme` 覆盖 `config.theme`；`--no-themes` ⇒ **不问** `config.theme`
+    //（显式 `--theme` 仍生效——与 pi 的 `--no-themes` 口径一致：禁的是「自动/配置来的」主题）。
+    let theme_name = match (&ui.theme, ui.no_themes) {
+        (Some(t), _) => t.clone(),
+        (None, true) => "system".to_string(),
+        (None, false) => config.theme.clone().unwrap_or_else(|| "system".to_string()),
+    };
     if theme_name == "system" {
         let _ = term.send_color_query();
         let mut acc = soxbot_shell_tui::backend::OscAccumulator::default();
@@ -1140,7 +1212,17 @@ fn cmd_tui(
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
-    soxbot_cli::tui_theme::init(Some(&theme_name), &paths.root().join("themes"));
+    soxbot_cli::tui_theme::init(Some(&theme_name), &paths.root().join("themes"), ui.no_themes);
+    if ui.verbose {
+        verbose_dump(
+            "tui",
+            &config,
+            &paths,
+            Some(&theme_name),
+            ui.offline,
+            &[("技能数", skill_count.to_string())],
+        );
+    }
     let exit = soxbot_cli::tui_session::run_tui(
         &mut term as &mut dyn soxbot_cli::tui_session::TermBackend,
         config,
