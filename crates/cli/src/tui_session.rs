@@ -115,6 +115,8 @@ pub struct TuiInfo {
     pub provider_model: String,
     /// 技能计数（#99 T4：来自 skills::discover；/reload 后更新）。
     pub skill_count: usize,
+    /// 系统提示面覆盖（#124 CLI-5）：`/view-prompt` 必须用它渲染 ⇒ **展示即实发**。
+    pub prompt_ov: soxbot_runtime::run::PromptOverrides,
 }
 
 /// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
@@ -1347,7 +1349,8 @@ pub fn run_tui(
                                         )?,
                                         None => None,
                                     };
-                                    soxbot_runtime::run::system_prompt_view(
+                                    soxbot_runtime::run::system_prompt_view_with(
+                                        &info.prompt_ov,
                                         &paths,
                                         &workspace,
                                         role_prompt.as_deref(),
@@ -1744,6 +1747,7 @@ mod tests {
                 cwd: "~/soxbot".into(),
                 provider_model: "jingyuan/glm-5.3".into(),
                 skill_count: 12,
+                prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
             },
             tmp,
         )
@@ -3914,6 +3918,7 @@ mod tests {
             cwd: "/w".into(),
             provider_model: "jingyuan/glm-5.3".into(),
             skill_count: 3,
+            prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
         };
         // 无会话。
         let none = status_snapshot(None, None, &info, "jingyuan/glm-5.3", None, 3, false);

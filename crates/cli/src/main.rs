@@ -41,8 +41,11 @@ fn main() {
             mode,
             models,
             session,
+            prompt,
             first,
-        } => cmd_run_print(&goal, policy, role, skills, mcp, mode, models, session, first),
+        } => cmd_run_print(
+            &goal, policy, role, skills, mcp, mode, models, session, first, prompt,
+        ),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
@@ -53,7 +56,8 @@ fn main() {
             mcp,
             models,
             session,
-        } => cmd_tui(role, skills, mcp, models, session),
+            prompt,
+        } => cmd_tui(role, skills, mcp, models, session, prompt),
         Command::ListModels { search } => cmd_list_models(search),
     }
 }
@@ -259,6 +263,37 @@ fn build_mcp_pool(
 
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
 /// 成功 exit 0；失败/取消/前置错误 exit 1（**失败也要交付**：两种路径都打印契约）。
+/// **#124 CLI-5**：CLI 侧原样值 ⇒ 运行时覆盖（**`text|path` 的 IO 在 CLI 侧**，解析器不读文件）。
+///
+/// 失败（`@路径` 缺失 / 文件不可读 / 非 UTF-8）⇒ **fail-loud**：stderr + `exit 2`。
+/// ★ 绝不静默降级成字面文本——那会把「路径」当提示词发给模型，且用户毫不知情。
+fn resolve_prompt_overrides_or_exit(
+    p: &soxbot_cli::args::PromptFlags,
+) -> soxbot_runtime::run::PromptOverrides {
+    let res = (|| -> Result<soxbot_runtime::run::PromptOverrides, String> {
+        Ok(soxbot_runtime::run::PromptOverrides {
+            system_prompt: p
+                .system_prompt
+                .as_deref()
+                .map(|v| soxbot_runtime::run::resolve_prompt_value("--system-prompt", v))
+                .transpose()?,
+            append_system_prompt: p
+                .append_system_prompt
+                .as_deref()
+                .map(|v| soxbot_runtime::run::resolve_prompt_value("--append-system-prompt", v))
+                .transpose()?,
+            no_context_files: p.no_context_files,
+        })
+    })();
+    match res {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("soxbot: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn cmd_run_print(
     goal: &str,
     policy: soxbot_runtime::ApprovalPolicy,
@@ -269,7 +304,10 @@ fn cmd_run_print(
     models: soxbot_cli::args::ModelFlags,
     session: soxbot_cli::args::SessionFlags,
     first: soxbot_cli::args::FirstArgs,
+    prompt: soxbot_cli::args::PromptFlags,
 ) {
+    // #124 CLI-5：系统提示面覆盖（text|path 的 IO 在 CLI 侧；失败 fail-loud）。
+    let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
     // #132 T4.3：stdin 只在**非 TTY**时读（TTY ⇒ 不读，绝不阻塞交互——AC-8）。
     // 超限/非 UTF-8 ⇒ fail-loud（不静默截断）。
     let stdin_text = read_stdin_or_exit();
@@ -352,9 +390,7 @@ fn cmd_run_print(
             attachments: first.attachments.iter().map(|a| a.path.clone()).collect(),
             literals: first.literals.clone(),
         },
-        // #124 CLI-5 批 2a：运行时已支持系统提示面覆盖；**CLI 旗标接线在批 2b**
-        //（`--system-prompt` / `--append-system-prompt` / `-nc` 尚未在 args.rs 注册 ⇒ 恒缺省）。
-        prompt: soxbot_runtime::run::PromptOverrides::default(),
+        prompt: prompt_ov,
     };
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
@@ -713,6 +749,8 @@ fn run_tui_round(
     mcp_pool_r: Option<&std::sync::Arc<soxbot_core::mcp::McpPool>>,
     models: &soxbot_cli::args::ModelFlags,
     session_args: &TuiSessionArgs,
+    // #124 CLI-5：系统提示面覆盖（每轮重放，与 models 同生命周期——否则第二轮起静默失效）。
+    prompt_ov: &soxbot_runtime::run::PromptOverrides,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
@@ -741,8 +779,7 @@ fn run_tui_round(
         session_title: session_args.session_title.clone(),
         // #132：TUI 面附件属 MM-5（本 Issue 不支持）；stdin 也不读（交互终端）。
         first: soxbot_runtime::run::FirstInputs::default(),
-        // #124 CLI-5 批 2a：同 `-p` 面——运行时已支持，CLI 旗标接线在批 2b。
-        prompt: soxbot_runtime::run::PromptOverrides::default(),
+        prompt: prompt_ov.clone(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -801,7 +838,10 @@ fn cmd_tui(
     mcp: soxbot_cli::McpFlags,
     models: soxbot_cli::args::ModelFlags,
     session: soxbot_cli::args::SessionFlags,
+    prompt: soxbot_cli::args::PromptFlags,
 ) {
+    // #124 CLI-5：同 `-p` 面；TUI 下还要把它交给 `TuiInfo`，让 `/view-prompt` **展示即实发**。
+    let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -938,6 +978,8 @@ fn cmd_tui(
         cwd: cwd_disp,
         provider_model: format!("{}/{}", config.default_provider, config.default_model),
         skill_count,
+        // #124 CLI-5：`/view-prompt` 的「展示即实发」靠它（与 runner 同一份覆盖）。
+        prompt_ov: prompt_ov.clone(),
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
@@ -983,6 +1025,8 @@ fn cmd_tui(
     // #112-P4e（业主实测回流）：前置失败兜底——run_once 的 Err 路径从不发 Finished ⇒
     // TUI 状态机永远停在 Thinking（存量挂死缺陷）。run_round_with_backfill（lib 纯逻辑）
     // 统一兜底：runner 出口保证**恰一次** Finished；失败原因仍经交付契约完整入流。
+    // #124 CLI-5：覆盖随 runner 进闭包（clone 一份；TuiInfo 用的是另一份）。
+    let prompt_ov_r = prompt_ov.clone();
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
         std::sync::Arc::new(
@@ -1007,6 +1051,7 @@ fn cmd_tui(
                             mcp_pool_r.as_ref(),
                             &models_r,
                             &session_args_r,
+                            &prompt_ov_r,
                         )
                     },
                     on_event_raw,

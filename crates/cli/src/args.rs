@@ -101,6 +101,8 @@ pub enum Command {
         models: ModelFlags,
         /// 会话面旗（#124 CLI-4）。
         session: SessionFlags,
+        /// 系统提示面旗（#124 CLI-5）。
+        prompt: PromptFlags,
         /// 首轮消息附件与转义文本（#132 T4.1）。
         first: FirstArgs,
     },
@@ -123,6 +125,8 @@ pub enum Command {
         models: ModelFlags,
         /// 会话面旗（#124 CLI-4）。
         session: SessionFlags,
+        /// 系统提示面旗（#124 CLI-5）。
+        prompt: PromptFlags,
     },
     /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型并退出。
     ListModels { search: Option<String> },
@@ -697,6 +701,20 @@ fn glob_match(pat: &str, s: &str) -> bool {
 
 /// TUI 入口旗解析（#107-T5）：首 token 已定为 TUI 面；旗可任意组合，未知旗一律拒
 /// （行为收紧登记：旧版 `--role` 后的未知旗被静默吞）。
+/// 系统提示面旗（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
+///
+/// ★ 这里只存**原样值**：`text|path` 解析（含 `@path` 的 fail-loud）属**CLI 侧 IO**，
+///   由 `soxbot_runtime::run::resolve_prompt_value` 落地——解析器不做文件读取。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptFlags {
+    /// `--system-prompt <文本|路径>`：**覆盖** base system prompt。
+    pub system_prompt: Option<String>,
+    /// `--append-system-prompt <文本|路径>`：追加到 base system prompt 之后。
+    pub append_system_prompt: Option<String>,
+    /// `-nc` / `--no-context-files`：**不发现** `AGENTS.md` 家族上下文文件。
+    pub no_context_files: bool,
+}
+
 /// TUI 入口旗集合（#107-T5 / #108-T3 / #124 CLI-3 / #124 CLI-4）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TuiFlags {
@@ -710,6 +728,8 @@ pub struct TuiFlags {
     pub models: ModelFlags,
     /// 会话面旗（#124 CLI-4）。
     pub session: SessionFlags,
+    /// 系统提示面旗（#124 CLI-5）。
+    pub prompt: PromptFlags,
 }
 
 fn parse_tui_flags(
@@ -721,6 +741,7 @@ fn parse_tui_flags(
     let mut mcp = McpFlags::default();
     let mut models = ModelFlags::default();
     let mut session = SessionFlags::default();
+    let mut prompt = PromptFlags::default();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
     let mut i = 0;
@@ -755,6 +776,24 @@ fn parse_tui_flags(
             }
             s if s.starts_with("--mcp=") => mcp_push(&mut mcp, &s["--mcp=".len()..])?,
             "--no-mcp" => mcp_disable(&mut mcp)?,
+            "--system-prompt" | "--append-system-prompt" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
+                };
+                if t == "--system-prompt" {
+                    prompt.system_prompt = Some(v.clone());
+                } else {
+                    prompt.append_system_prompt = Some(v.clone());
+                }
+            }
+            s if s.starts_with("--system-prompt=") => {
+                prompt.system_prompt = Some(s["--system-prompt=".len()..].to_string());
+            }
+            s if s.starts_with("--append-system-prompt=") => {
+                prompt.append_system_prompt = Some(s["--append-system-prompt=".len()..].to_string());
+            }
+            "-nc" | "--no-context-files" => prompt.no_context_files = true,
             "-c" | "--continue" | "--new" | "--no-session" => {
                 session_flag_set(&t, None, &mut session)?;
             }
@@ -824,6 +863,7 @@ fn parse_tui_flags(
         mcp,
         models,
         session,
+        prompt,
     })
 }
 
@@ -872,6 +912,7 @@ where
             mcp: McpFlags::default(),
             models: ModelFlags::default(),
             session: SessionFlags::default(),
+            prompt: PromptFlags::default(),
         }); // 无参 = 默认 TUI
     };
     // TUI 入口旗（#107-T5；#124 CLI-4 扩会话面）：可任意组合进 TUI。
@@ -894,11 +935,17 @@ where
             | "-n"
             | "--name"
             | "--session-dir"
+            | "-nc"
+            | "--no-context-files"
+            | "--system-prompt"
+            | "--append-system-prompt"
     ) || MODEL_FLAG_NAMES.contains(&first.as_str())
         || first.starts_with("--role=")
         || first.starts_with("--skill=")
         || first.starts_with("--mcp=")
         || first.starts_with("--mode=")
+        || first.starts_with("--system-prompt=")
+        || first.starts_with("--append-system-prompt=")
         || split_eq(first).is_some_and(|(f, _)| {
             MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f)
         })
@@ -910,6 +957,7 @@ where
             mcp: f.mcp,
             models: f.models,
             session: f.session,
+            prompt: f.prompt,
         });
     }
     match first.as_str() {
@@ -973,11 +1021,30 @@ where
             let mut session = SessionFlags::default();
             // #132 T4.1：附件/转义文本（前导位置参数 + `-p` 之后出现的都收）。
             let mut first_args = FirstArgs::default();
+            // #124 CLI-5：系统提示面旗。
+            let mut prompt = PromptFlags::default();
             for t in &leading {
                 fold_positional(&mut first_args, t);
             }
             while let Some(rest) = it.next() {
                 match rest.as_str() {
+                    "--system-prompt" | "--append-system-prompt" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::UnknownFlag(format!("{rest} 缺值")));
+                        };
+                        if rest == "--system-prompt" {
+                            prompt.system_prompt = Some(v.clone());
+                        } else {
+                            prompt.append_system_prompt = Some(v.clone());
+                        }
+                    }
+                    s if s.starts_with("--system-prompt=") => {
+                        prompt.system_prompt = Some(s["--system-prompt=".len()..].to_string());
+                    }
+                    s if s.starts_with("--append-system-prompt=") => {
+                        prompt.append_system_prompt = Some(s["--append-system-prompt=".len()..].to_string());
+                    }
+                    "-nc" | "--no-context-files" => prompt.no_context_files = true,
                     "-a" => auto_approve = true,
                     "--no-approve" => no_approve = true,
                     "--no-skills" => skills.no_skills = true,
@@ -1138,6 +1205,7 @@ where
                     let _ = session.plan()?;
                     session
                 },
+                prompt,
                 first: first_args,
             })
         }
@@ -1275,6 +1343,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1289,6 +1358,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1330,6 +1400,33 @@ mod tests {
         );
     }
 
+    /// **#124 CLI-5**：系统提示面旗解析——TUI 面 / `-p` 面同源，含等号形、缺值拒、`-nc`。
+    #[test]
+    fn cli5_prompt_flags_parse() {
+        let cmd = parse_args(["--system-prompt", "覆盖文本", "-nc"]).expect("解析");
+        let Command::Tui { prompt, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(prompt.system_prompt.as_deref(), Some("覆盖文本"));
+        assert!(prompt.no_context_files);
+        assert_eq!(prompt.append_system_prompt, None);
+        // 等号形 + 追加（`@路径` 原样保留 ⇒ 解析层不读文件）
+        let cmd = parse_args(["--append-system-prompt=@/tmp/x.md"]).expect("解析");
+        let Command::Tui { prompt, .. } = cmd else {
+            panic!("应 TUI")
+        };
+        assert_eq!(prompt.append_system_prompt.as_deref(), Some("@/tmp/x.md"));
+        // `-p` 面同源
+        let cmd = parse_args(["-p", "目标", "--system-prompt", "S"]).expect("解析");
+        let Command::RunPrint { prompt, .. } = cmd else {
+            panic!("应 RunPrint")
+        };
+        assert_eq!(prompt.system_prompt.as_deref(), Some("S"));
+        // 缺值 ⇒ 拒（fail-loud，不静默吞）
+        assert!(parse_args(["--system-prompt"]).is_err());
+        assert!(parse_args(["-p", "目标", "--append-system-prompt"]).is_err());
+    }
+
     /// #107-T5 TC-D2-7：TUI 技能旗面——可重复附加根/禁用发现/等号形/缺值拒/收紧登记。
     #[test]
     fn tui_skill_flags_matrix() {
@@ -1344,6 +1441,7 @@ mod tests {
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1357,6 +1455,7 @@ mod tests {
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1370,6 +1469,7 @@ mod tests {
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1396,6 +1496,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
     }
@@ -1527,6 +1628,7 @@ mod tests {
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1537,6 +1639,7 @@ mod tests {
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1555,6 +1658,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
     }
@@ -1574,6 +1678,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1588,6 +1693,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
     }
@@ -1614,6 +1720,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1628,6 +1735,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1642,6 +1750,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1656,6 +1765,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert_eq!(
@@ -1670,6 +1780,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         // 显式策略级联覆盖 -a（决策 A）。
@@ -1685,6 +1796,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         assert!(matches!(
@@ -1715,6 +1827,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
@@ -1772,6 +1885,7 @@ mod tests {
             models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             })
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
@@ -1800,6 +1914,7 @@ mod tests {
                 mcp: McpFlags::default(),
             models: ModelFlags::default(),
                 session: SessionFlags::default(),
+                prompt: PromptFlags::default(),
             }),
             "无参 = 默认 TUI"
         );

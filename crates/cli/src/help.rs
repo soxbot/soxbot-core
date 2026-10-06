@@ -107,6 +107,21 @@ pub const GROUPS: &[HelpGroup] = &[
                 desc: "仅 -p 面：json=事件流 + 交付契约（缺省）；rpc=envelope 帧",
             },
             FlagHelp {
+                forms: &["--system-prompt"],
+                value: "<文本|路径>",
+                desc: "覆盖 base 系统提示；`@路径` = 强制读文件（缺失即报错，不静默当文本）",
+            },
+            FlagHelp {
+                forms: &["--append-system-prompt"],
+                value: "<文本|路径>",
+                desc: "在 base 系统提示之后追加（路径口径同 --system-prompt）",
+            },
+            FlagHelp {
+                forms: &["-nc", "--no-context-files"],
+                value: "",
+                desc: "不发现 AGENTS.md / CLAUDE.md 上下文文件（逃生通道）",
+            },
+            FlagHelp {
                 forms: &["--print-config-schema"],
                 value: "",
                 desc: "打印 config.json 全量 schema 并退出",
