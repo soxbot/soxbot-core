@@ -1176,6 +1176,11 @@ where
         });
     }
     match first.as_str() {
+        // **#124 CLI-8 附录**：`--` 只对**有位置参数**的面有意义（本仓 = `-p`）。
+        // TUI 面无位置参数 ⇒ 显式 fail-loud，不静默吞掉（静默会让人以为「后面的旗被当文本了」）。
+        "--" => Err(ArgsError::UnknownFlag(
+            "--（结束选项解析）仅在 -p 面有效：TUI 面无位置参数。用法：soxbot -p -- <目标>".into(),
+        )),
         "--version" | "-V" | "-v" => Ok(Command::Version),
         "--init" => {
             let mut force = false;
@@ -1222,6 +1227,16 @@ where
         "-p" | "--print" => {
             let Some(goal) = it.next() else {
                 return Err(ArgsError::MissingGoal);
+            };
+            // **#124 CLI-8 附录 · `--`（结束选项解析）**：`-p -- <目标>` ⇒ 目标本体
+            // 可以是**以 `-` 开头的字面文本**（否则 `-p --foo` 会被当未知旗拒掉）。
+            let goal = if goal == "--" {
+                match it.next() {
+                    Some(g) => g,
+                    None => return Err(ArgsError::MissingGoal),
+                }
+            } else {
+                goal
             };
             let mut auto_approve = false;
             let mut no_approve = false;
@@ -1422,6 +1437,13 @@ where
                             eprintln!("警告：--approval-policy 重复给值，取先出现者；忽略 {value}");
                         } else {
                             explicit = Some(p);
+                        }
+                    }
+                    // **#124 CLI-8 附录 · `--`**：其后 token **一律字面**——不再当旗
+                    // （可传以 `-` 开头的提示词），也不按 `@` 解释成附件（`--` 之后无转义必要）。
+                    "--" => {
+                        for lit in it.by_ref() {
+                            first_args.literals.push(lit.clone());
                         }
                     }
                     other => {
@@ -1928,6 +1950,44 @@ mod tests {
             assert_eq!(ui.theme.as_deref().unwrap_or(""), want_theme, "{eq}");
             assert_eq!(ui.use_theme.as_deref().unwrap_or(""), want_use, "{eq}");
         }
+    }
+
+    /// **#124 CLI-8 附录**：`--`（结束选项解析）——`-p -- <目标>` 目标可字面以 `-` 开头；
+    /// `-p <目标> -- <文本…>` 之后一律字面（不当旗）；TUI 面显式拒。
+    #[test]
+    fn cli8_double_dash_ends_option_parsing() {
+        // ① 目标本体以 `-` 开头（否则会被当未知旗）
+        let Command::RunPrint { goal, first, .. } =
+            parse_args(["-p", "--", "--foo"]).expect("应解析")
+        else {
+            panic!("应 RunPrint")
+        };
+        assert_eq!(goal, "--foo");
+        assert!(first.literals.is_empty());
+        // ② `--` 之后的 token 全部落字面（含以 `-` 开头的、含纯词）
+        let Command::RunPrint { goal, first, .. } =
+            parse_args(["-p", "g", "--", "--bar", "纯词", "-x"]).expect("应解析")
+        else {
+            panic!("应 RunPrint")
+        };
+        assert_eq!(goal, "g");
+        assert_eq!(first.literals, ["--bar", "纯词", "-x"]);
+        // ③ `-p --` 后无目标 ⇒ 报缺目标（不静默取空串）
+        assert!(matches!(
+            parse_args(["-p", "--"]).expect_err("应拒"),
+            ArgsError::MissingGoal
+        ));
+        // ④ TUI 面无位置参数 ⇒ 显式拒（不静默吞）
+        let e = parse_args(["--"]).expect_err("应拒");
+        assert!(format!("{e}").contains("-p 面有效"), "{e}");
+        // ⑤ 「目标槽」本就吃字面 ⇒ `-p --foo` 一直合法（goal = `--foo`）；
+        //    故 `--` 的**增量价值**在：显式分隔符 + **旗之后**的整段字面文本（②）。
+        let Command::RunPrint { goal, .. } = parse_args(["-p", "--foo"]).expect("应解析") else {
+            panic!("应 RunPrint")
+        };
+        assert_eq!(goal, "--foo", "目标槽天然吃字面（既有行为，未变）");
+        // ⑥ 未给 `--` 时，`-p g` 之后的**未知旗**仍按旗报错（不被当文本吞掉）
+        assert!(parse_args(["-p", "g", "--nope"]).is_err(), "未给 -- 时仍解析旗");
     }
 
     /// **#124 CLI-7 补测（fail-loud 面）**：缺值 / 未知值 / 非法组合**必须**报错——
