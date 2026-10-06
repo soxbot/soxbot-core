@@ -213,8 +213,11 @@ EXP_CMD_M7='/attach /detach'
 # #124 CLI-7 建档：`--no-themes` / `--offline` 进 §6 参数表 ⇒ 全集 40→42、M1a 33→35。
 # 同属**有意识的表面扩张**（#124 §3 的 CLI-7 行含二者；语义见 cli-surface.md §6.3）。
 # #124 CLI-7 ②(a) 建档：`--use-theme`（= `--theme` 别名）进 §6 参数表 ⇒ 全集 42→43、M1a 35→36。
+# #124 CLI-8 本体后置（业主裁定 (b)，2026-10-05）：`--runtime` / `--runtime-url` 的期次由 **M1a → M2+**
+#（语义 = 后置到 T12「daemon Run 通道」；cli-surface.md §6 表与 §6.1 已同步）。
+# ⇒ 它们是**期次迁移**（不是删除）：全集仍含二者（43 不变），M1a 集合 36→34。
 EXP_PARAM_TOTAL=43
-EXP_PARAM_M1A='--provider --model --thinking --api-key --list-models --models --continue --resume --session --fork --new --name --session-dir --no-session --system-prompt --append-system-prompt --no-context-files --tools --exclude-tools --no-tools --no-builtin-tools --no-themes --offline --use-theme --approve --no-approve --runtime --runtime-url --print --export --tui-mode --theme --verbose --help --version @path'
+EXP_PARAM_M1A='--provider --model --thinking --api-key --list-models --models --continue --resume --session --fork --new --name --session-dir --no-session --system-prompt --append-system-prompt --no-context-files --tools --exclude-tools --no-tools --no-builtin-tools --no-themes --offline --use-theme --approve --no-approve --print --export --tui-mode --theme --verbose --help --version @path'
 EXP_PARAM_M1B='--approval-policy'
 EXP_PARAM_M1C='--role --skill --no-skills --mcp --no-mcp --mode'
 

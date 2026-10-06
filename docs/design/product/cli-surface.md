@@ -124,7 +124,7 @@
 | **权限与审批** | `--approval-policy <ask\|auto\|deny-readonly>`（★新增） | M1b |
 | **权限与审批** | `-a, --approve` | M1a |
 | **权限与审批** | `--no-approve` | M1a |
-| **运行时** | `--runtime <auto\|spawn\|attach>`（★新增）、`--runtime-url <path\|host:port>`（★新增） | M1a |
+| **运行时** | `--runtime <auto\|spawn\|attach>`（★新增）、`--runtime-url <path\|host:port>`（★新增） | M2+（后置：依赖 T12——daemon Run 通道；见 §6.1） |
 | **输入（多模态）** | `@path`（裸位置参数：文本/图片附件）、管道 stdin（**非 TTY** 时自动读取并前置） | M1a（**✅ [#132](https://github.com/soxbot/soxbot-core/issues/132) 已入库**） |
 | **输出与集成** | `-p, --print` | M1a |
 | **输出与集成** | `--mode <json\|rpc>` | M1c |
@@ -212,6 +212,11 @@
 >   有位置参数）：① `soxbot -p -- <目标>`（`--` 可省，目标槽本就吃字面）；② **`soxbot -p <目标> -- <文本…>`
 >   —— `--` 之后 token **一律字面**（不再当旗 ⇒ 可传以 `-` 开头的提示词；也**不**再按 `@` 解释成附件，
 >   因为 `--` 之后无转义必要）；③ TUI 面**无位置参数** ⇒ `soxbot --` **显式 fail-loud**（不静默吞掉）。
+> - **`--runtime` / `--runtime-url` 后置（业主裁定 (b)，2026-10-05）**：二者语义是「**这次 Run 走哪条通道**」
+>   （本进程 / 常驻 daemon），而 `runtime/src/server.rs` 对 `Session*` / `Run*` 请求**明确回结构化
+>   `UNSUPPORTED`**（T3/T12 承接）⇒ **daemon 目前无法执行一次 Run，没有可 attach 的对端**。
+>   业主要求**不留「一半可用」的假旗面** ⇒ 整件**后置到 T12**（daemon Run 通道），
+>   与 M7 `/attach`（跨设备）一起规划。本仓**不**实现 `--runtime` / `--runtime-url` 的任何旗面。
 
 ### 6.2 CLI-6 工具面语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-6）
 
