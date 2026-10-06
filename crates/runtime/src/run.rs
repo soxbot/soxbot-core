@@ -1636,11 +1636,13 @@ data: [DONE]\n\n";
             let mut tmp = [0u8; 4096];
             let mut header_end = 0usize;
             let mut body_len = 0usize;
-            loop {
-                let n = sock.read(&mut tmp).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
+            // **#135 根因修复**：退出条件原本是循环体内的两条 `if … { break; }`
+            // （`n == 0` / 「头+体收全」）——TCP 分段不同 ⇒ 命中/未命中**随机** ⇒
+            // llvm-cov 行覆盖在 95% 阈值边界随机红。现把**全部退出条件并入 `while` 条件**，
+            // 循环体内只留**每次迭代必执行**的语句（语义等价：仍需「头收全」且「体收全」）。
+            let mut n = 1usize;
+            while n > 0 && !(header_end > 0 && buf.len() >= header_end + body_len) {
+                n = sock.read(&mut tmp).unwrap_or(0);
                 buf.extend_from_slice(&tmp[..n]);
                 if header_end == 0
                     && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
@@ -1655,9 +1657,6 @@ data: [DONE]\n\n";
                                 .then(|| v.trim().parse::<usize>().ok())?
                         })
                         .unwrap_or(0);
-                }
-                if header_end > 0 && buf.len() - header_end >= body_len {
-                    break;
                 }
             }
             let _ = sock.write_all(sse.as_bytes());
@@ -1724,16 +1723,12 @@ data: [DONE]\n\n";
             let (mut sock, _) = listener.accept().expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
-            loop {
-                let n = sock.read(&mut tmp).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
+            // **#135 根因修复**（同上）：退出条件并入 `while`，保留原语义
+            // 「读到请求头结束 + >200 字节」（历史在 body——再读一拍确保收全）。
+            let mut n = 1usize;
+            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                n = sock.read(&mut tmp).unwrap_or(0);
                 buf.extend_from_slice(&tmp[..n]);
-                // 读到请求头结束即收（历史在 body——再读一拍确保收全）。
-                if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
-                    break;
-                }
             }
             let _ = sock.write_all(sse.as_bytes());
             let _ = sock.flush();
@@ -1813,15 +1808,11 @@ data: [DONE]\n\n";
             let (mut sock, _) = listener.accept().expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
-            loop {
-                let n = sock.read(&mut tmp).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
+            // **#135 根因修复**（同上三处口径）：退出条件并入 `while` 条件。
+            let mut n = 1usize;
+            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                n = sock.read(&mut tmp).unwrap_or(0);
                 buf.extend_from_slice(&tmp[..n]);
-                if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
-                    break;
-                }
             }
             let _ = sock.write_all(sse.as_bytes());
             let _ = sock.flush();
