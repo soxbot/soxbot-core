@@ -396,6 +396,71 @@ mod tests {
         }
     }
 
+    /// **#142 DOC-3**（AC-3-4）：**主题热切** ⇒ 已上屏的历史块在**下一帧**换色。
+    ///
+    /// 文档存的是**源文本**，渲染是 `(源文本 × 宽度 × 主题)` 的纯函数 ⇒ 切主题只需重渲染，
+    /// 不需要重放会话。本条同时钉住「纯函数」：换回去必须逐字节回到原样。
+    #[test]
+    fn doc3_theme_switch_recolors_same_source() {
+        let _g = lock_colors(true);
+        /// 去掉 SGR（CSI）后的可见文本——用来断言「只换色、不改文本」。
+        fn plain(v: &[String]) -> String {
+            v.iter()
+                .map(|l| {
+                    let mut out = String::new();
+                    let mut it = l.chars().peekable();
+                    while let Some(c) = it.next() {
+                        if c == '\u{1b}' {
+                            if it.peek() == Some(&'[') {
+                                it.next();
+                                while let Some(d) = it.next() {
+                                    if ('@'..='~').contains(&d) {
+                                        break;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        out.push(c);
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        // 带色元素（标题/代码/工具块背景）随主题换色；纯正文不带 SGR（终端缺省前景色）。
+        let mut d = TuiDocument::new();
+        d.push_text("## 标题行\n\n正文一行\n");
+        d.push_tool("bash", serde_json::json!({"cmd": "ls"}), None);
+        // 断言前先钉死主题（主题是进程级全局 ⇒ 别的用例会改）。
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        let dark = d.render_lines(60, None);
+        let plain_doc_dark = {
+            let mut p = TuiDocument::new();
+            p.push_text("仅正文一行\n");
+            p.render_lines(60, None)
+        };
+        crate::tui_theme::install(crate::tui_theme::built_in("light"));
+        let light = d.render_lines(60, None);
+        let plain_doc_light = {
+            let mut p = TuiDocument::new();
+            p.push_text("仅正文一行\n");
+            p.render_lines(60, None)
+        };
+        assert_eq!(plain(&dark), plain(&light), "换主题不得改文本内容");
+        assert_ne!(dark, light, "换主题必须换色（重渲染生效，不是一次性定稿）");
+        assert_eq!(
+            plain_doc_dark, plain_doc_light,
+            "纯正文不带 SGR（终端缺省前景色）⇒ 换主题对纯正文无可见差异（如实登记，非缺陷）"
+        );
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        assert_eq!(
+            d.render_lines(60, None),
+            dark,
+            "渲染必须是主题的纯函数（换回 ⇒ 逐字节原样）"
+        );
+    }
+
     /// 呈现标记绝不外漏（`\u{1}` 色条标记 / `\u{2}` 工具标记 / APC）。
     #[test]
     fn rendered_lines_have_no_internal_marks() {

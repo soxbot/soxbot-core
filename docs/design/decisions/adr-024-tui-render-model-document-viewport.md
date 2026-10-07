@@ -96,7 +96,11 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 - 字形/色：滑块 `┃`（活动 `█`）、轨道 `│`；滑块 `ESC[37m`、轨道 `ESC[90m`（pi 同款）。
 - **覆盖**最后一列（`wrap_ansi` ANSI 感知裁剪 + 补位 + `ESC[39m` 收尾）⇒ **不改折行宽度**，
   不会因滚动条一出一没而整屏重折。
-- 折叠 / 换宽度 / 换主题重排后**按位移锚定**（`Viewport::shift`）⇒ 眼前内容不跳。
+- **重排策略（#142 DOC-3 依 pi 源码实测修订）**：pi `ScrollView.updateLayout(contentHeight,
+  viewportHeight)` 的口径是「**跟随尾部 ⇒ `currentScrollTop = maxScrollTop`；否则只
+  `max(0, min(scrollTop, maxScrollTop))` 夹紧**」——
+  ⚠️ **本 ADR 原写的「按位移锚定」（`Viewport::shift`）是自拟语义，已撤回并删除该 API**；
+  现在本仓只用 `Viewport::clamp`（= 上述两者），宽度 / resize / 主题 / 折叠**全走这一条**。
 
 ## 3. 与 pi 的差异（登记）
 
@@ -116,6 +120,9 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-35**（DOC-2） | `fullscreenScrollbar` / `fullscreenWheelScrollLines` / `tuiMode` 的**配置面**未做（本仓只有 pi 缺省行为） | DOC-5 |
 | **D-36**（DOC-2） | `scrollbarHideDelayMs` 固定 1000 ms（不可配） | DOC-5 |
 | **D-37**（DOC-2） | 半页（`halfPage*`）/ 逐行（`lineUp/Down`）**不绑键**（pi 亦无缺省键） | 不为差异，仅登记：与 pi 缺省一致 |
+| **D-38**（DOC-3） | **每帧全量重渲染**（`render_lines` 遍历全部块 = O(文档)），pi 为**可视区虚拟化**（`visibleStackEntries` = O(视口)） | DOC-5 性能红线处置（先登记，不假装已优化） |
+| **D-39**（DOC-3） | pi 的 `followEnd` / `followSuppressedAtEnd` **配置面**未做（本仓固定「缺省跟随；滚回底部即恢复」） | DOC-5 |
+| **D-40**（DOC-3） | pi 的**主题文件热加载 / 逐 token 覆盖**未做（本仓 `/theme` 只切内建/`themes/*.json` 整套）；另：**纯正文不带 SGR**（用终端缺省前景色）⇒ 换主题对纯正文无可见差异 | 后置（后者为设计取舍，非缺陷） |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
@@ -170,3 +177,15 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | AC-2-7 regular 零变化 | `doc2_regular_mode_ignores_scroll_keys`（不拦键、不画滚动条、不 dump） |
 | AC-2-8 退出顺序 | `screen::tests::exit_sequence_bytes`（关鼠标 → `?7h` → `?1049l`）+ 真机 pty |
 | AC-2-9 真机 | pty 取证（见 #144 评论） |
+
+### DOC-3（[#145](https://github.com/soxbot/soxbot-core/issues/145)）
+
+| AC | 证据 |
+| --- | --- |
+| AC-3-1 重排 = pi `updateLayout` | `viewport::tests::clamp_*` + `Viewport::shift` 已删除（撤回自拟语义）；集成测试断言「跟随 ⇒ 钉底」 |
+| AC-3-2 宽度重折行 | `tui_document::tests::width_change_rerenders_source` + `doc3_resize_rewraps_document_and_keeps_following_tail`（40 列下每帧可见宽 ≤ 40 且内容不丢） |
+| AC-3-3 resize 帧形状 | `doc3_resize_*`（`Key::Resize` 注入 ⇒ 尺寸切换后帧仍合法）+ `screen::tests::paint_frame_*`（形状变化全量重绘 + 清多余行） |
+| AC-3-4 主题热切 | `tui_document::tests::doc3_theme_switch_recolors_same_source`（同文本、必换色、换回**逐字节**原样 = 渲染是主题的纯函数） |
+| AC-3-5 折叠态跨重排 | 文档级状态（`tools_expanded`/`thinking_hidden`）与宽度/主题无关；`doc1_fullscreen_document_fold_and_dump` 守住 |
+| AC-3-6 滚动条随 resize | `scroll::tests::scrollbar_geometry_*`（按新 `viewport_height` / 新内容行数）+ 集成帧断言 |
+| AC-3-7 regular 零变化 | `doc3_regular_mode_unaffected_by_resize` |

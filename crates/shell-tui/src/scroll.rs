@@ -180,20 +180,22 @@ pub fn scrollbar_geometry(
     scroll_top: usize,
     visible: bool,
 ) -> Option<ScrollbarGeometry> {
-    if !visible || viewport_height == 0 || content_height == 0 || content_height <= viewport_height {
+    if !visible || viewport_height == 0 || content_height == 0 || content_height <= viewport_height
+    {
         return None;
     }
     let track_height = viewport_height;
     let min_thumb = 2.min(track_height);
-    let scaled = (track_height as f64 * track_height as f64 / content_height as f64).round() as usize;
+    let scaled =
+        (track_height as f64 * track_height as f64 / content_height as f64).round() as usize;
     let thumb_height = min_thumb.max(scaled.min(track_height));
     let max_scroll_top = content_height - track_height;
     let max_thumb_top = track_height - thumb_height;
     let thumb_top = if max_scroll_top == 0 {
         0
     } else {
-        (scroll_top.min(max_scroll_top) as f64 / max_scroll_top as f64 * max_thumb_top as f64).round()
-            as usize
+        (scroll_top.min(max_scroll_top) as f64 / max_scroll_top as f64 * max_thumb_top as f64)
+            .round() as usize
     };
     Some(ScrollbarGeometry {
         column: 1,
@@ -209,7 +211,11 @@ pub fn scrollbar_geometry(
 ///
 /// `active` = 滑块活动态（刚滚动过 / 正在拖动）⇒ 用粗字形 [`SB_THUMB_ACTIVE`]。
 #[must_use]
-pub fn scrollbar_cell(geo: &ScrollbarGeometry, row: usize, active: bool) -> Option<(char, &'static str)> {
+pub fn scrollbar_cell(
+    geo: &ScrollbarGeometry,
+    row: usize,
+    active: bool,
+) -> Option<(char, &'static str)> {
     if row < geo.track_top || row >= geo.track_top + geo.track_height {
         return None;
     }
@@ -238,7 +244,10 @@ mod tests {
 
     #[test]
     fn wheel_delta_direction_and_alt() {
-        assert_eq!(ALT_WHEEL_SCROLL_MULTIPLIER, 5, "pi ALT_WHEEL_SCROLL_MULTIPLIER");
+        assert_eq!(
+            ALT_WHEEL_SCROLL_MULTIPLIER, 5,
+            "pi ALT_WHEEL_SCROLL_MULTIPLIER"
+        );
         assert_eq!(wheel_delta(-1, 3, false), -3);
         assert_eq!(wheel_delta(1, 1, true), 5);
     }
@@ -294,8 +303,14 @@ mod tests {
 
     #[test]
     fn scrollbar_geometry_hidden_cases() {
-        assert!(scrollbar_geometry(10, 10, 0, true).is_none(), "不溢出 ⇒ 不画");
-        assert!(scrollbar_geometry(30, 10, 0, false).is_none(), "auto 未可见 ⇒ 不画");
+        assert!(
+            scrollbar_geometry(10, 10, 0, true).is_none(),
+            "不溢出 ⇒ 不画"
+        );
+        assert!(
+            scrollbar_geometry(30, 10, 0, false).is_none(),
+            "auto 未可见 ⇒ 不画"
+        );
         assert!(scrollbar_geometry(0, 10, 0, true).is_none());
         assert!(scrollbar_geometry(30, 0, 0, true).is_none());
     }

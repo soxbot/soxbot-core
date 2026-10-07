@@ -785,7 +785,8 @@ pub fn run_tui(
     // 键位滚页需要「上一帧的文档窗口行数」（pain 时刷新）。
     let mut doc_rows_last: usize = 1;
     // 上一帧的文档总行数：重排（折叠/换宽度/换主题）后按位移锚定视口（AC-2-6）。
-    let mut doc_total_last: usize = 0;
+    // #142 DOC-3：**不再**做「按位移锚定」——pi `ScrollView.updateLayout` 的口径是
+    // 「跟随 ⇒ 钉 maxScrollTop；否则**只夹紧**」，本仓 `Viewport::clamp` 即等价物。
     // 滚轮时间基准（毫秒）。
     let loop_start = std::time::Instant::now();
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
@@ -2035,12 +2036,10 @@ pub fn run_tui(
                 .split("\r\n")
                 .count();
             let doc_rows = h.saturating_sub(frame_rows).max(1);
-            // #142 DOC-2（AC-2-6）：文档重排（折叠/换宽/换主题）后按**位移**锚定视口 ⇒
-            // 用户眼前那几行不变（贴底跟随下 `shift` 内部直接重钉底部）。
-            if doc_total_last != 0 && doc_total_last != lines.len() {
-                viewport.shift(lines.len() as i64 - doc_total_last as i64, lines.len(), doc_rows);
-            }
-            doc_total_last = lines.len();
+            // #142 DOC-3（AC-3-1）：重排策略**照 pi `updateLayout`**——跟随尾部 ⇒ 钉底
+            // （`clamp` 内 `stick_bottom` 分支即钉 `max_top`）；手动上滚（已脱离跟随）⇒
+            // **只夹紧**，不做位移补偿（不猜「用户在看第几行」）。宽度/resize/主题/折叠
+            // 全走这一条路径。
             doc_rows_last = doc_rows;
             viewport.clamp(lines.len(), doc_rows);
             let (s0, e0) = viewport.window(lines.len(), doc_rows);
@@ -2132,6 +2131,9 @@ mod tests {
         docs: std::sync::Mutex<Vec<Vec<String>>>,
         /// **#142 DOC-1**：退出转写（`leave_dump` 收到的东西）。
         dump: std::sync::Mutex<Option<Vec<String>>>,
+        /// **#142 DOC-3**：当前终端尺寸（注入 `Key::Resize` 时切到 `resize_q` 下一项）。
+        size_cur: std::sync::Mutex<(usize, usize)>,
+        resize_q: std::sync::Mutex<std::collections::VecDeque<(usize, usize)>>,
         /// 空闲帧计数（队列空 && exit_when_idle ⇒ 计满 30 帧 ≈1s 发 CtrlC——
         /// 保证契约先上屏再退出，#94）。
         idle_ticks: std::sync::Mutex<u32>,
@@ -2158,6 +2160,8 @@ mod tests {
                 served_answer: std::sync::atomic::AtomicBool::new(false),
                 fullscreen: false,
                 docs: std::sync::Mutex::new(Vec::new()),
+                size_cur: std::sync::Mutex::new((80, 24)),
+                resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
                 dump: std::sync::Mutex::new(None),
             }
         }
@@ -2172,6 +2176,8 @@ mod tests {
                 served_answer: std::sync::atomic::AtomicBool::new(false),
                 fullscreen: false,
                 docs: std::sync::Mutex::new(Vec::new()),
+                size_cur: std::sync::Mutex::new((80, 24)),
+                resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
                 dump: std::sync::Mutex::new(None),
             }
         }
@@ -2179,6 +2185,13 @@ mod tests {
         /// **#142 DOC-1**：切到全屏自绘模式（run_tui 据此走文档管线）。
         fn fullscreen(mut self) -> Self {
             self.fullscreen = true;
+            self
+        }
+
+        /// **#142 DOC-3**：排一次「注入 `Key::Resize` 后切到此尺寸」（可多次排队，
+        /// 模拟真人拖动窗口）。
+        fn resized(self, w: usize, h: usize) -> Self {
+            self.resize_q.lock().unwrap().push_back((w, h));
             self
         }
 
@@ -2218,7 +2231,8 @@ mod tests {
             Ok(())
         }
         fn size(&self) -> (usize, usize) {
-            (80, 24)
+            // #142 DOC-3：可变尺寸（`resized()` 排队，`Key::Resize` 生效）。
+            *self.size_cur.lock().unwrap()
         }
         fn is_fullscreen(&self) -> bool {
             self.fullscreen
@@ -2295,6 +2309,12 @@ mod tests {
                     return Ok(None); // y 等 approval 态出现（模拟真人节奏）
                 }
                 let k = q.pop_front().expect("front 已判非空");
+                // #142 DOC-3：注入 resize ⇒ 尺寸切到队列下一项（等价 crossterm `Resize` 事件）。
+                if matches!(k, Key::Resize)
+                    && let Some(next) = self.resize_q.lock().unwrap().pop_front()
+                {
+                    *self.size_cur.lock().unwrap() = next;
+                }
                 return Ok(Some(k));
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -5073,11 +5093,30 @@ mod tests {
 
     /// **#142 DOC-1**：全屏自绘回环（同 `run_tui4` 的注入面，但后端切全屏）。
     fn run_doc1(keys: Vec<Key>, events: Vec<RunEvent>, gate: Option<&str>) -> MockBackend {
-        let mut backend = match gate {
+        let backend = match gate {
             Some(kw) => MockBackend::with_answer_gate(keys, true, kw),
             None => MockBackend::new(keys, true),
         }
         .fullscreen();
+        doc_loop(backend, events)
+    }
+
+    /// **#142 DOC-3**：全屏 + **可变尺寸**——每次注入 `Key::Resize` 生效 `sizes` 的下一项
+    /// （等价 crossterm `Resize` 事件，模拟真人拖动窗口）。
+    fn run_doc3(
+        keys: Vec<Key>,
+        events: Vec<RunEvent>,
+        sizes: Vec<(usize, usize)>,
+    ) -> MockBackend {
+        let mut backend = MockBackend::new(keys, true).fullscreen();
+        for (w, h) in sizes {
+            backend = backend.resized(w, h);
+        }
+        doc_loop(backend, events)
+    }
+
+    /// 全屏回环主体（`run_doc1`/`run_doc3` 共用）。
+    fn doc_loop(mut backend: MockBackend, events: Vec<RunEvent>) -> MockBackend {
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
@@ -5286,6 +5325,57 @@ mod tests {
         let backend = run_tui4(keys, None, events);
         assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
         assert!(backend.dumped().is_none(), "regular 不得 dump");
+    }
+
+    /// **#142 DOC-3**（AC-3-2/3/6）：resize（80×24 → 40×24）⇒ 按新宽度**重折行**上屏、
+    /// 跟随尾部**仍钉屏底**（末行可见）、帧内可见行宽不超新宽、内容不丢（重折非截断）。
+    #[test]
+    fn doc3_resize_rewraps_document_and_keeps_following_tail() {
+        let body: String = (1..=20)
+            .map(|i| format!("行{i:02} {}\n", "很宽的内容".repeat(12)))
+            .collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::Resize])
+            .collect();
+        let backend = run_doc3(keys, events, vec![(40, 24)]);
+        let docs = backend.docs.lock().unwrap().clone();
+        let widths: Vec<usize> = docs
+            .iter()
+            .map(|d| {
+                d.iter()
+                    .map(|l| soxbot_shell_tui::render::visible_cols(l))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        assert!(
+            widths.iter().any(|w| *w > 40),
+            "resize 前应有 >40 列的帧（80 列下的折行）：{widths:?}"
+        );
+        let tail: Vec<usize> = widths.iter().rev().take(3).copied().collect();
+        assert!(
+            tail.iter().all(|w| *w <= 40),
+            "resize 后帧内可见宽必须 ≤ 新宽：{tail:?}"
+        );
+        let last = docs.last().expect("有帧").join("\n");
+        assert!(last.contains("行20"), "跟随尾部应钉底（末行可见）：{last}");
+        assert!(last.contains("很宽的内容"), "重折行不得丢内容：{last}");
+    }
+
+    /// **#142 DOC-3**（AC-3-7）：regular 模式收到 resize **不碰文档管线**（#141 保真）。
+    #[test]
+    fn doc3_regular_mode_unaffected_by_resize() {
+        let events = vec![RunEvent::TextDelta("普通一轮\n".into())];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::Resize])
+            .collect();
+        let backend = run_tui4(keys, None, events);
+        assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
+        assert!(backend.dumped().is_none(), "regular 不得 dump");
+        assert!(backend.frames_contain("普通一轮"), "regular 仍走既有帧路径");
     }
 
     fn live_thing(name: &str) -> LiveTool {

@@ -1,8 +1,10 @@
 //! 视口（#142 DOC-1）：**文档 → 视口 → 帧** 单向数据流里的「看哪一段」。
 //!
 //! 文档（`soxbot-cli::tui_document`）是唯一可变状态；视口只描述**窗口位置**，
-//! 不持有内容 ⇒ 折叠/重排/换主题只是「重算帧」，视口按 [`Viewport::shift`] 锚定
-//! 即可保证用户看到的内容不跳（Epic #142 AC-1）。
+//! 不持有内容 ⇒ 折叠/重排/换主题只是「重算帧」+ [`Viewport::clamp`]（**照 pi
+//! `ScrollView.updateLayout`**：跟随 ⇒ 钉底，否则只夹紧、不做位移补偿；#142 DOC-3）。
+//!
+//! ⚠️ 曾有 `shift()`（按位移锚定）——那是自拟语义，DOC-3 依 pi 源码实测**撤回**。
 //!
 //! 本模块是**纯逻辑**（无 IO、无终端）：单测直接构造行数与屏高推演。
 
@@ -83,20 +85,6 @@ impl Viewport {
     /// 跳文档底部（**恢复跟随**）。
     pub fn to_bottom(&mut self, total: usize, height: usize) {
         self.stick_bottom = true;
-        self.clamp(total, height);
-    }
-
-    /// 文档**重排后**锚定：屏顶行在文档内的位移 `delta` 行 ⇒ 视口同步平移，
-    /// 用户看到的内容不变（折叠/换宽度/换主题重排后的「不跳」保证）。
-    ///
-    /// 贴底跟随下无需锚定（尾部会重新钉底）。
-    pub fn shift(&mut self, delta: i64, total: usize, height: usize) {
-        if self.stick_bottom {
-            self.clamp(total, height);
-            return;
-        }
-        let next = self.top as i64 + delta;
-        self.top = next.max(0) as usize;
         self.clamp(total, height);
     }
 
@@ -185,31 +173,6 @@ mod tests {
         v.to_bottom(100, 10);
         assert_eq!(v.window(100, 10), (90, 100));
         assert!(v.stick_bottom());
-    }
-
-    /// 锚定：重排把屏顶行下移 7 行 ⇒ 视口同步 +7，用户看到的内容不变。
-    #[test]
-    fn shift_anchors_viewport_across_reflow() {
-        let mut v = Viewport::new();
-        v.clamp(200, 20); // 先贴底（top = 180）
-        v.scroll(-50, 200, 20); // top = 130
-        assert_eq!(v.window(200, 20), (130, 150));
-        // 折叠使顶部之前的内容少了 7 行 ⇒ 屏顶行号 -7。
-        v.shift(-7, 193, 20);
-        assert_eq!(v.window(193, 20), (123, 143), "屏顶内容锚定不变");
-        // 展开回来 ⇒ +7 复原。
-        v.shift(7, 200, 20);
-        assert_eq!(v.window(200, 20), (130, 150));
-    }
-
-    /// 贴底时锚定是 no-op（尾部会重新钉底），且不因锚定而脱离跟随。
-    #[test]
-    fn shift_is_noop_while_following() {
-        let mut v = Viewport::new();
-        v.clamp(200, 20);
-        v.shift(-7, 200, 20);
-        assert!(v.stick_bottom());
-        assert_eq!(v.window(200, 20), (180, 200));
     }
 
     /// 空文档 / 零高屏：不 panic、窗口合法。
