@@ -49,6 +49,21 @@ pub struct Config {
     /// 图像处理配置（#131 T3.3：**全局缺省**；`models.json` 每模型可覆盖）。
     #[serde(default)]
     pub images: ImagesConfig,
+    /// 全屏渲染模式（**#142 DOC-6**；pi `tuiMode`）：`regular` | `fullscreen`。
+    ///
+    /// 归并优先级 = `--tui-mode` > 本字段 > **缺省 `fullscreen`**（DOC-6 起翻转；
+    /// 逃生舱 `--tui-mode regular` 保 #141 行为）。
+    #[serde(default)]
+    pub tui_mode: Option<String>,
+    /// 全屏滚动条（pi `fullscreenScrollbar`）：`auto`（缺省）| `always` | `hidden`。
+    #[serde(default)]
+    pub fullscreen_scrollbar: Option<String>,
+    /// 全屏滚轮行数（pi `fullscreenWheelScrollLines`）：`auto`（缺省）或正整数。
+    #[serde(default)]
+    pub fullscreen_wheel_scroll_lines: Option<serde_json::Value>,
+    /// 选中即复制（pi `fullscreenCopyOnSelect`；缺省 **true**）。
+    #[serde(default)]
+    pub fullscreen_copy_on_select: Option<bool>,
     /// TUI 主题名（#112-P5b：dark/light/system/自定义名；缺省 None ⇒ TUI 探测默认）。
     #[serde(default)]
     pub theme: Option<String>,

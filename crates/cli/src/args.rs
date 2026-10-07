@@ -637,6 +637,22 @@ fn split_model_spec(spec: &str) -> (Option<String>, &str, Option<String>) {
 const TUI_MODE_NAMES: &[&str] = &["regular", "fullscreen"];
 
 /// `--tui-mode` 写槽 + 白名单校验（两面共用，防某一面漏校验）。
+/// **#142 DOC-6**：开终端**之前**的轻量窥视——只读 `config.json` 的 `tuiMode`。
+///
+/// 为什么要窥视而不是直接 `Config::load`：**模式决定终端进入方式**（全屏要进备用屏），
+/// 而 config 的**完整校验/报错路径**必须在终端之后（既有契约：无 tty 时报「终端初始化失败」
+/// 并 exit 1，config 失败的报错路径则先还原终端）。窥视**不校验、不报错**：读不到 / 坏 JSON /
+/// 无该键 / 非字符串 ⇒ `None`（真校验仍由随后的 `Config::load` 负责）。
+#[must_use]
+pub fn peek_tui_mode(root: &std::path::Path) -> Option<String> {
+    let txt = std::fs::read_to_string(root.join("config.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
+    v.get("tuiMode")?.as_str().map(str::to_string)
+}
+
+/// **#142 DOC-6**：渲染模式缺省——**照 pi `getTuiMode()` 的收口**（非 `regular` 即全屏）。
+pub const TUI_MODE_DEFAULT: &str = "fullscreen";
+
 fn tui_mode_set(flag: &str, raw: &str, ui: &mut UiFlags) -> Result<(), ArgsError> {
     if !TUI_MODE_NAMES.contains(&raw) {
         return Err(ArgsError::UnknownFlag(format!(
@@ -835,6 +851,19 @@ impl UiFlags {
     }
 
     /// **#124 CLI-7 ①(a)**：生效渲染模式名（解析期已白名单校验 ⇒ 缺省 `regular`）。
+    /// **#142 DOC-6**：渲染模式**生效名**——**照 pi `getTuiMode()`**：
+    /// `--tui-mode` > `config.tuiMode` > 缺省 `fullscreen`；**非 `regular` 一律 `fullscreen`**
+    /// （pi 对未知值也这样收，**不** fail-loud）。
+    #[must_use]
+    pub fn tui_mode_effective(&self, from_config: Option<&str>) -> &'static str {
+        let v = self.tui_mode.as_deref().or(from_config);
+        if v == Some("regular") {
+            "regular"
+        } else {
+            TUI_MODE_DEFAULT
+        }
+    }
+
     pub fn tui_mode_name(&self) -> &str {
         self.tui_mode.as_deref().unwrap_or("regular")
     }
@@ -1928,6 +1957,33 @@ mod tests {
             panic!("应 TUI")
         };
         assert_eq!(ui.tui_mode_name(), "fullscreen");
+        // #142 DOC-6：生效名归并 = CLI > config > 缺省 fullscreen；非 regular 一律 fullscreen。
+        assert_eq!(ui.tui_mode_effective(None), "fullscreen", "CLI 显式 fullscreen");
+        assert_eq!(
+            ui.tui_mode_effective(Some("regular")),
+            "fullscreen",
+            "CLI 优先于 config"
+        );
+        let d = UiFlags::default();
+        assert_eq!(d.tui_mode_effective(None), "fullscreen", "缺省 = 全屏（pi 口径）");
+        assert_eq!(d.tui_mode_effective(Some("regular")), "regular", "config 可退回 regular");
+        assert_eq!(
+            d.tui_mode_effective(Some("乱写")),
+            "fullscreen",
+            "未知值 ⇒ fullscreen（pi 同口径，不 fail-loud）"
+        );
+
+        // 窥视：读不到 / 坏 JSON / 无键 / 非字符串 ⇒ None；有值 ⇒ 取到。
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        assert!(peek_tui_mode(tmp.path()).is_none(), "无 config.json ⇒ None");
+        std::fs::write(tmp.path().join("config.json"), b"{not json").expect("写");
+        assert!(peek_tui_mode(tmp.path()).is_none(), "坏 JSON ⇒ None（不报错）");
+        std::fs::write(tmp.path().join("config.json"), br#"{"defaultModel":"m"}"#).expect("写");
+        assert!(peek_tui_mode(tmp.path()).is_none(), "无 tuiMode 键 ⇒ None");
+        std::fs::write(tmp.path().join("config.json"), br#"{"tuiMode":42}"#).expect("写");
+        assert!(peek_tui_mode(tmp.path()).is_none(), "非字符串 ⇒ None");
+        std::fs::write(tmp.path().join("config.json"), br#"{"tuiMode":"regular"}"#).expect("写");
+        assert_eq!(peek_tui_mode(tmp.path()).as_deref(), Some("regular"));
         // 会话旗的可选值形（`-r` 后无值 ⇒ 仍成功，`Some(None)` = 「最近一个」）
         assert!(matches!(
             parse_args(["-r"]).expect("应解析"),

@@ -169,11 +169,26 @@ pub fn current() -> Arc<Theme> {
         .clone()
 }
 
+/// **#142 DOC-6**：呈现态版本号——主题或色彩模式一变即变，作为**行缓存的失效键**
+/// （`TuiDocument` 的源文本没变但主题变了 ⇒ 渲染结果必须重算）。
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 呈现态版本号（行缓存用）。
+#[must_use]
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::SeqCst)
+}
+
+fn bump_revision() {
+    REVISION.fetch_add(1, Ordering::SeqCst);
+}
+
 /// 安装主题（`/theme` 热切换入口；下一次渲染即用新色）。
 pub fn install(t: Theme) {
     *theme_cell()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(t);
+    bump_revision();
 }
 
 static MODE: AtomicU8 = AtomicU8::new(0);
@@ -187,6 +202,7 @@ pub fn mode() -> ColorMode {
 /// 设置色彩模式（测试显式置位；生产走 [`detect_mode`]）。
 pub fn set_mode(m: ColorMode) {
     MODE.store(m.to_u8(), Ordering::SeqCst);
+    bump_revision();
 }
 
 /// 降级链探测：COLORTERM（truecolor/24bit/color）→ TERM 256color → 16 色。

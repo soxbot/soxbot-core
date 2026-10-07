@@ -136,6 +136,20 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 ≈ **5.4 µs/块、线性**（**无虚拟化**，且当前**每帧无条件重渲染**）⇒ 典型会话可接受；**万块级会卡**
 ⇒ **DOC-6 先做脏标记/行缓存再翻缺省**（否则给长会话制造能力回退）。
 
+### 决策 12（DOC-6）：**帧级行缓存** + **缺省翻转到 `fullscreen`** + 全屏配置面（照 pi）
+
+| 项 | 决策 |
+| --- | --- |
+| **行缓存**（消 **D-38** 的每帧成本） | `RowCache` 失效键 = `(文档版本, 宽度, home, 呈现态版本, 色觉开关)`；`TuiDocument` 每处改动 +1 版本，`tui_theme::revision()` 在主题/色彩模式变更时 +1 |
+| **实测** | 万块**冷帧 47.4 ms → 命中帧 0.001 ms**；500 块命中帧亦 ≈ 0 |
+| **缺省模式** | **照 pi `getTuiMode()`**：`settings.tuiMode === "regular" ? "regular" : "fullscreen"` ⇒ **缺省 = `fullscreen`**，且**非 `regular` 一律全屏**（未知值**不** fail-loud） |
+| **归并优先级** | `--tui-mode` > `config.json: tuiMode` > 缺省（`fullscreen`）；逃生舱 `--tui-mode regular` = #141 行为 |
+| **配置面**（照 pi 同名键） | `tuiMode`；`fullscreenScrollbar` = `auto`(缺省)/`always`/`hidden`；`fullscreenWheelScrollLines` = `auto`(缺省)/数值(夹 1..=100)；`fullscreenCopyOnSelect` = 缺省 **true** |
+| **开终端前只窥视 `tuiMode`** | 模式决定终端进入方式，而 config 的**完整校验/报错路径**必须在终端之后（既有契约：无 tty ⇒ 「终端初始化失败」exit 1）⇒ `args::peek_tui_mode()` **只读不校验**，真校验仍归 `Config::load` |
+
+⚠️ **D-38 只算「部分消解」**：缓存消掉的是**空闲帧**成本（47 ms → 0.001 ms）；**内容变化帧**仍需
+全量 O(文档) ⇒ 流式期间每帧都变 ⇒ **万块级会话仍会卡**。**真解 = pi 的可视区虚拟化**（保留）。
+
 ## 3. 与 pi 的差异（登记）
 
 | 编号 | 差异 | 说明 |
@@ -154,7 +168,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-35**（DOC-2） | `fullscreenScrollbar` / `fullscreenWheelScrollLines` / `tuiMode` 的**配置面**未做（本仓只有 pi 缺省行为） | DOC-5 |
 | **D-36**（DOC-2） | `scrollbarHideDelayMs` 固定 1000 ms（不可配） | DOC-5 |
 | **D-37**（DOC-2） | 半页（`halfPage*`）/ 逐行（`lineUp/Down`）**不绑键**（pi 亦无缺省键） | 不为差异，仅登记：与 pi 缺省一致 |
-| **D-38**（DOC-3） | **每帧全量重渲染**（`render_lines` 遍历全部块 = O(文档)），pi 为**可视区虚拟化**（`visibleStackEntries` = O(视口)） | DOC-5 性能红线处置（先登记，不假装已优化） |
+| **D-38**（DOC-3；**DOC-6 部分消解**） | **每帧全量重渲染**（O(文档)），pi 为**可视区虚拟化**（O(视口)）。DOC-6 加**帧级行缓存** ⇒ 空闲帧 47.4 ms → **0.001 ms**（万块）；但**内容变化帧仍全量**（流式期间每帧都变） ⇒ **万块级会话仍卡** | **真解（视口窗口化）保留为后续项** |
 | **D-39**（DOC-3） | pi 的 `followEnd` / `followSuppressedAtEnd` **配置面**未做（本仓固定「缺省跟随；滚回底部即恢复」） | DOC-5 |
 | **D-40**（DOC-3） | pi 的**主题文件热加载 / 逐 token 覆盖**未做（本仓 `/theme` 只切内建/`themes/*.json` 整套）；另：**纯正文不带 SGR**（用终端缺省前景色）⇒ 换主题对纯正文无可见差异 | 后置（后者为设计取舍，非缺陷） |
 | **D-41**（DOC-4） | **双击/三击选词/选行**（pi `selectionGranularity: character/word/line`）未做 | 后置 |
@@ -249,6 +263,18 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | AC-4-8 regular 零变化 | regular 不开鼠标上报、鼠标/滚动键落「无动作」臂（`doc2/doc3_regular_*` 同族断言） |
 | AC-4-9 滚动条拖拽 | `doc4_scrollbar_drag_scrolls_document`（拖滑块 ⇒ 窗口到更早内容 + 滑块字形出现） |
 | AC-4-10 真机 | pty 取证（见 #146 评论） |
+
+### DOC-6（[#148](https://github.com/soxbot/soxbot-core/issues/148)）
+
+| AC | 证据 |
+| --- | --- |
+| AC-6-1/6-2 行缓存 | `tui_document::tests::doc6_row_cache_hits_and_invalidations`（`renders` 计数：同键不重渲染；文档/宽度/home/主题/折叠态各触发一次）+ `doc5_perf_full_reflow_of_10k_blocks` 内的冷/热两档实测 |
+| AC-6-3 缺省与归并 | `args::tests`（`tui_mode_effective`：缺省 fullscreen / config regular / CLI 优先 / 未知值 ⇒ fullscreen）+ `peek_tui_mode` 边界（无文件/坏 JSON/无键/非字符串）；真机 pty ①②③ |
+| AC-6-4 滚动条模式 | `doc6_scrollbar_hidden_config_draws_none` + 真机 pty ④（溢出+滚动后仍无滑块） |
+| AC-6-5 复制开关 | `doc6_copy_on_select_off_config_does_not_copy`（不发 OSC 52；高亮仍在） |
+| AC-6-6 滚轮行数 | `scroll::tests::wheel_fixed_lines_clamped_to_one_to_hundred`（构造路径 = 配置值，夹 1..=100） |
+| AC-6-7/AC-11 逃生舱 | `doc6_regular_mode_touches_no_fullscreen_surface`（无文档管线/无转写/无 OSC 52）+ 真机 ②（无 `?1049h`、无鼠标上报） |
+| AC-6-8 真机 | pty ①②③④（见 #148 评论） |
 
 ### DOC-5（[#147](https://github.com/soxbot/soxbot-core/issues/147)）
 

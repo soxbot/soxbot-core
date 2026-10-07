@@ -56,6 +56,67 @@ pub enum Block {
     },
 }
 
+/// **行缓存**（#142 DOC-6）：把 [`TuiDocument::render_lines`] 的结果按**失效键**缓存，
+/// 键未变即**复用**——消解 ADR-024 **D-38**（此前每帧无条件全量重渲染；万块实测 53.6 ms/帧）。
+///
+/// 失效键 = `(文档版本, 宽度, home, 呈现态版本)`：文档任何改动/宽度变化/home 变化/主题或色彩
+/// 模式变化（`tui_theme::revision()`）/色觉开关（`tui_style::enabled()`）都会使键不同。
+///
+/// 与 pi 的关系：pi 走**可视区虚拟化**（只渲染视口内组件）；本仓先做**帧级缓存**
+/// （同样的源 ⇒ 不重算），把「每帧 O(文档)」降到「只在内容/宽度/主题变化时 O(文档)」。
+#[derive(Debug, Default)]
+pub struct RowCache {
+    key: Option<CacheKey>,
+    lines: Vec<String>,
+    renders: u64,
+}
+
+/// 缓存失效键（字段级比较，不做字符串拼接）。
+#[derive(Debug, PartialEq, Eq)]
+struct CacheKey {
+    /// 文档版本（内容/折叠态）。
+    version: u64,
+    /// 渲染宽度。
+    width: usize,
+    /// `home`（路径缩写依据）。
+    home: Option<String>,
+    /// 呈现态版本（主题 + 色彩模式）。
+    theme: u64,
+    /// 色觉开关（`NO_COLOR` / 非 TTY）。
+    enabled: bool,
+}
+
+impl RowCache {
+    /// 新缓存（空 ⇒ 首次必渲染）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 取文档行——命中即复用，未命中才重渲染。
+    pub fn lines(&mut self, doc: &TuiDocument, width: usize, home: Option<&str>) -> &[String] {
+        let key = CacheKey {
+            version: doc.version(),
+            width,
+            home: home.map(str::to_string),
+            theme: crate::tui_theme::revision(),
+            enabled: crate::tui_style::enabled(),
+        };
+        if self.key.as_ref() != Some(&key) {
+            self.lines = doc.render_lines(width, home);
+            self.key = Some(key);
+            self.renders = self.renders.wrapping_add(1);
+        }
+        &self.lines
+    }
+
+    /// 真实重渲染次数（测试/台账用：命中不得 +1）。
+    #[must_use]
+    pub fn renders(&self) -> u64 {
+        self.renders
+    }
+}
+
 /// 自绘文档：块序列 + 两个**文档级**折叠态。
 ///
 /// 折叠态放在文档上（不是活动区上）是本期的关键：`ctrl+o` / `ctrl+t` 改变的是
@@ -65,9 +126,23 @@ pub struct TuiDocument {
     blocks: Vec<Block>,
     tools_expanded: bool,
     thinking_hidden: bool,
+    /// **#142 DOC-6**：内容/折叠态版本号——每一处改动 +1，作为**行缓存**的失效键
+    /// （宽度/home/呈现态另由 [`RowCache`] 的键覆盖）。
+    version: u64,
 }
 
 impl TuiDocument {
+    /// **#142 DOC-6**：版本号（缓存的失效键之一）。
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// 记一次改动（版本 +1）。
+    fn touch(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
     /// 新文档：工具折叠、思考可见（与活动区初值同口径）。
     #[must_use]
     pub fn new() -> Self {
@@ -80,6 +155,7 @@ impl TuiDocument {
         if source.is_empty() {
             return;
         }
+        self.touch();
         match self.blocks.last_mut() {
             Some(Block::Text { source: s }) => s.push_str(source),
             _ => self.blocks.push(Block::Text {
@@ -93,6 +169,7 @@ impl TuiDocument {
         if source.is_empty() {
             return;
         }
+        self.touch();
         self.blocks.push(Block::Thinking {
             source: source.to_string(),
         });
@@ -100,6 +177,7 @@ impl TuiDocument {
 
     /// 追加工具块（已结束或执行中都走这里；执行中的块随后由 [`Self::finish_tool`] 补结果）。
     pub fn push_tool(&mut self, name: &str, args: serde_json::Value, done: Option<ToolDone>) {
+        self.touch();
         self.blocks.push(Block::Tool {
             name: name.to_string(),
             args,
@@ -118,6 +196,7 @@ impl TuiDocument {
                 && n == name
             {
                 *d = Some(done);
+                self.touch();
                 return;
             }
         }
@@ -169,29 +248,29 @@ impl TuiDocument {
     /// 置工具展开态（与活动区开关同步）。
     pub fn set_tools_expanded(&mut self, on: bool) {
         self.tools_expanded = on;
+        self.touch();
     }
 
     /// 置思考隐藏态。
     pub fn set_thinking_hidden(&mut self, on: bool) {
         self.thinking_hidden = on;
+        self.touch();
     }
 
     /// 翻转工具展开态；返回受影响的**工具块数**（提示行「N 块已折叠」用）。
     pub fn toggle_tools(&mut self) -> usize {
         self.tools_expanded = !self.tools_expanded;
+        self.touch();
         self.tool_count()
     }
 
     /// 翻转思考隐藏态；返回受影响的**思考块数**。
     pub fn toggle_thinking(&mut self) -> usize {
         self.thinking_hidden = !self.thinking_hidden;
+        self.touch();
         self.thinking_count()
     }
 
-    /// 渲染为屏幕行（宽度 `width`）：文本块走 markdown 管线，工具块走 [`crate::tool_render`]。
-    ///
-    /// **每行可见宽度 ≤ `width`**：备用屏禁了自动换行（`?7l`），换行必须由我们做。
-    #[must_use]
     /// **#142 DOC-5**：从 **journal 回放**（pi 在 resume 时重建 transcript）。
     ///
     /// 按 `seq` 归并「消息」与「事件」（两类共用会话内单调序号 ⇒ 顺序即真实时序）：
@@ -280,6 +359,10 @@ impl TuiDocument {
         doc
     }
 
+    /// 渲染为屏幕行（宽度 `width`）：文本块走 markdown 管线，工具块走 [`crate::tool_render`]。
+    ///
+    /// **每行可见宽度 ≤ `width`**：备用屏禁了自动换行（`?7l`），换行必须由我们做。
+    #[must_use]
     pub fn render_lines(&self, width: usize, home: Option<&str>) -> Vec<String> {
         let syntax = crate::tui_theme::syntax_colors();
         let width = width.max(4);
@@ -559,6 +642,37 @@ mod tests {
         assert!(iu < ia, "回放顺序必须按 seq：{iu} vs {ia}");
     }
 
+    /// **#142 DOC-6（消解 D-38）**：**行缓存**——键未变**绝不重渲染**（`renders` 计数可判），
+    /// 文档 / 宽度 / home / 主题 / 折叠态任一变化才重算。
+    #[test]
+    fn doc6_row_cache_hits_and_invalidations() {
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        let mut d = TuiDocument::new();
+        d.push_text("一段文字\n");
+        let mut c = RowCache::new();
+        let first = c.lines(&d, 60, None).to_vec();
+        assert_eq!(c.renders(), 1, "首次必渲染");
+        let again = c.lines(&d, 60, None).to_vec();
+        assert_eq!(c.renders(), 1, "同键必须命中（不重渲染）");
+        assert_eq!(first, again, "命中结果必须与上次逐行一致");
+        d.push_text("第二段\n");
+        c.lines(&d, 60, None);
+        assert_eq!(c.renders(), 2, "文档内容变 ⇒ 重渲染");
+        c.lines(&d, 40, None);
+        assert_eq!(c.renders(), 3, "宽度变 ⇒ 重渲染");
+        c.lines(&d, 40, Some("/tmp"));
+        assert_eq!(c.renders(), 4, "home 变 ⇒ 重渲染");
+        crate::tui_theme::install(crate::tui_theme::built_in("light"));
+        c.lines(&d, 40, Some("/tmp"));
+        assert_eq!(c.renders(), 5, "主题变 ⇒ 重渲染（呈现态版本键）");
+        d.toggle_tools();
+        c.lines(&d, 40, Some("/tmp"));
+        assert_eq!(c.renders(), 6, "折叠态变 ⇒ 重渲染（文档版本键）");
+        // 复原主题（其它用例依赖缺省暗色）。
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+    }
+
     /// **#142 DOC-5/F11**：**性能实测**（ADR-024 **D-38**：本仓每帧**全量重渲染**，
     /// pi 为可视区虚拟化）。此处**只测量不设门槛**——阈值待业主口径确认后才进门禁；
     /// 数字进台账，供 DOC-6 决定是否必须先做窗口化。
@@ -608,6 +722,20 @@ mod tests {
             t2.elapsed().as_secs_f64() * 1000.0,
             slines.len()
         );
+        // #142 DOC-6：缓存路径——同一文档第二次取行必须**命中**（O(1)），这才是稳态每帧成本。
+        let mut cache = RowCache::new();
+        let t3 = std::time::Instant::now();
+        let c1 = cache.lines(&d, 120, None).len();
+        let cold_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        let t4 = std::time::Instant::now();
+        let c2 = cache.lines(&d, 120, None).len();
+        let hit_ms = t4.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "DOC-6 缓存：冷帧（首算）{cold_ms:.1} ms / 命中帧 {hit_ms:.3} ms（{c1} 行，renders={}）",
+            cache.renders()
+        );
+        assert_eq!(c1, c2, "命中结果必须一致");
+        assert_eq!(cache.renders(), 1, "命中不得触发重渲染");
         assert!(!lines.is_empty() && !slines.is_empty());
     }
 

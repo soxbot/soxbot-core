@@ -204,11 +204,6 @@ fn replay_session(
     ))
 }
 
-/// **#142 DOC-4**：`copyOnSelect` 缺省（pi `fullscreenCopyOnSelect ?? true`）。
-///
-/// 配置面后置（ADR-024 **D-44**）⇒ 本仓固定 pi 的缺省值：**选中即复制（开）**。
-const COPY_ON_SELECT: bool = true;
-
 /// **#142 DOC-4**：该鼠标事件是否落在**滚动条列**（屏最右列）。
 fn x_at_scrollbar_column(key: &Key, w: usize) -> bool {
     let x = match key {
@@ -840,9 +835,21 @@ pub fn run_tui(
     // #142 DOC-1：全屏模式的文档（唯一可变状态）+ 视口（贴底跟随；滚动交互 = DOC-2）。
     let mut doc = crate::tui_document::TuiDocument::new();
     let mut viewport = soxbot_shell_tui::viewport::Viewport::new();
+    // #142 DOC-6：**全屏三键**（pi `fullscreenScrollbar` / `fullscreenWheelScrollLines` /
+    // `fullscreenCopyOnSelect`）——缺省一律取 **pi 缺省**（auto / auto / **true**）。
+    let scrollbar_mode = config
+        .fullscreen_scrollbar
+        .clone()
+        .unwrap_or_else(|| "auto".to_string());
+    let wheel_lines: Option<usize> = config
+        .fullscreen_wheel_scroll_lines
+        .as_ref()
+        .and_then(serde_json::Value::as_u64)
+        .map(|n| n.clamp(1, 100) as usize); // pi：数值档夹 1..=100；非数值/`auto` ⇒ None（自动）
+    let copy_on_select = config.fullscreen_copy_on_select.unwrap_or(true);
     // #142 DOC-2：滚轮行数累加器（pi `WheelScrollAccelerator` 1:1 移植；`auto` 档缺省）
     // + 滚动条 `auto` 档的可见窗口（刚滚动过 1 s 内可见，pi `scrollbarHideDelayMs`）。
-    let mut wheel = soxbot_shell_tui::scroll::WheelScroll::new(None);
+    let mut wheel = soxbot_shell_tui::scroll::WheelScroll::new(wheel_lines);
     let mut last_scroll_at: Option<std::time::Instant> = None;
     // 键位滚页需要「上一帧的文档窗口行数」（pain 时刷新）。
     let mut doc_rows_last: usize = 1;
@@ -851,6 +858,8 @@ pub fn run_tui(
     let mut selection = soxbot_shell_tui::selection::Selection::new();
     let mut scrollbar_drag: Option<usize> = None;
     let mut doc_window_start: usize = 0;
+    // #142 DOC-6：**行缓存**（消解 D-38）——文档/宽度/home/呈现态未变 ⇒ 复用上一帧渲染结果。
+    let mut rows = crate::tui_document::RowCache::new();
     // 上一帧的文档总行数：重排（折叠/换宽度/换主题）后按位移锚定视口（AC-2-6）。
     // #142 DOC-3：**不再**做「按位移锚定」——pi `ScrollView.updateLayout` 的口径是
     // 「跟随 ⇒ 钉 maxScrollTop；否则**只夹紧**」，本仓 `Viewport::clamp` 即等价物。
@@ -1201,7 +1210,7 @@ pub fn run_tui(
             // **仅全屏**拦截（regular 不开鼠标上报 ⇒ 也不会到这儿）。
             Key::MouseDown(..) | Key::MouseDrag(..) | Key::MouseUp(..) if fullscreen => {
                 let (w, _) = backend.size();
-                let total = doc.render_lines(w, info.home.as_deref()).len();
+                let total = rows.lines(&doc, w, info.home.as_deref()).len();
                 // 屏坐标 → 文档坐标：文档窗口占屏顶 `doc_rows_last` 行，窗口首行 = `doc_window_start`；
                 // 落到活动区（帧）里 ⇒ 夹到文档末行（pi 夹到滚动视口可见范围）。
                 let spot = |x: usize, y: usize| {
@@ -1256,13 +1265,12 @@ pub fn run_tui(
                                 // 点击（未拖动且同格）⇒ 不复制，清选区（pi 同）。
                                 soxbot_shell_tui::selection::Release::Click => selection.clear(),
                                 soxbot_shell_tui::selection::Release::Selected { .. } => {
-                                    if COPY_ON_SELECT {
-                                        let lines = doc.render_lines(w, info.home.as_deref());
-                                        copy_selection(
-                                            &mut *backend,
-                                            &mut sb,
-                                            selection.text(&lines).as_deref(),
-                                        );
+                                    if copy_on_select {
+                                        let text = {
+                                            let lines = rows.lines(&doc, w, info.home.as_deref());
+                                            selection.text(lines)
+                                        };
+                                        copy_selection(&mut *backend, &mut sb, text.as_deref());
                                     }
                                 }
                                 soxbot_shell_tui::selection::Release::Idle => {}
@@ -2216,7 +2224,8 @@ pub fn run_tui(
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
             let (w, h) = backend.size();
-            let lines = doc.render_lines(w, info.home.as_deref());
+            // #142 DOC-6：走行缓存（未变即复用 ⇒ 空闲帧不再全量重渲染）。
+            let lines = rows.lines(&doc, w, info.home.as_deref());
             // 文档区可用行 = 屏高 - 活动区帧行数（帧固定 5 行；极端窄屏由 backend 兜底）。
             let frame_rows = soxbot_shell_tui::render::build_frame(&ctx)
                 .split("\r\n")
@@ -2250,13 +2259,21 @@ pub fn run_tui(
             }
             // #142 DOC-2（AC-2-5）：滚动条 `auto` 档——**内容溢出** + **近 1 s 滚动过**才画；
             // 右列是**覆盖**上去的（不重排文档宽度 ⇒ 不触发重折行）。pi 顺序：先选区、后滚动条。
-            let active = last_scroll_at
+            // #142 DOC-6：`fullscreenScrollbar` = `auto`（缺省，近 1 s 滚动过/hover 该列才画）|
+            // `always`（溢出即画）| `hidden`（永不画）。活动态 = 近 1 s 滚动过 **或拖拽中**。
+            let recent = last_scroll_at
                 .is_some_and(|t| t.elapsed().as_millis() < u128::from(soxbot_shell_tui::scroll::SCROLLBAR_HIDE_DELAY_MS));
+            let scrollbar_visible = match scrollbar_mode.as_str() {
+                "hidden" => false,
+                "always" => true,
+                _ => recent,
+            };
+            let active = recent || scrollbar_drag.is_some();
             if let Some(geo) = soxbot_shell_tui::scroll::scrollbar_geometry(
                 lines.len(),
                 doc_rows,
                 viewport.top(),
-                active,
+                scrollbar_visible,
             ) {
                 for (i, row) in window.iter_mut().enumerate() {
                     if let Some((ch, sgr)) = soxbot_shell_tui::scroll::scrollbar_cell(&geo, i, active)
@@ -5331,6 +5348,21 @@ mod tests {
         doc_loop(backend, events)
     }
 
+    /// **#142 DOC-6**：全屏 + 改配置（`fullscreenScrollbar` / `fullscreenCopyOnSelect` …）。
+    fn run_doc6(
+        keys: Vec<Key>,
+        events: Vec<RunEvent>,
+        gate: Option<&str>,
+        tweak: impl FnOnce(&mut Config),
+    ) -> MockBackend {
+        let backend = match gate {
+            Some(kw) => MockBackend::with_answer_gate(keys, true, kw),
+            None => MockBackend::new(keys, true),
+        }
+        .fullscreen();
+        doc_loop_cfg(backend, events, tweak)
+    }
+
     /// **#142 DOC-3**：全屏 + **可变尺寸**——每次注入 `Key::Resize` 生效 `sizes` 的下一项
     /// （等价 crossterm `Resize` 事件，模拟真人拖动窗口）。
     fn run_doc3(
@@ -5346,8 +5378,20 @@ mod tests {
     }
 
     /// 全屏回环主体（`run_doc1`/`run_doc3` 共用）。
-    fn doc_loop(mut backend: MockBackend, events: Vec<RunEvent>) -> MockBackend {
+    fn doc_loop(backend: MockBackend, events: Vec<RunEvent>) -> MockBackend {
+        doc_loop_cfg(backend, events, |_| {})
+    }
+
+    /// 同上，但可**改配置**（#142 DOC-6 配置面测试用）。
+    fn doc_loop_cfg(
+        mut backend: MockBackend,
+        events: Vec<RunEvent>,
+        tweak: impl FnOnce(&mut Config),
+    ) -> MockBackend {
         let (config, paths, workspace, info, _deps_tmp) = deps();
+        let mut cfg = (*config).clone();
+        tweak(&mut cfg);
+        let config = std::sync::Arc::new(cfg);
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -5606,6 +5650,85 @@ mod tests {
         assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
         assert!(backend.dumped().is_none(), "regular 不得 dump");
         assert!(backend.frames_contain("普通一轮"), "regular 仍走既有帧路径");
+    }
+
+    /// **#142 DOC-6**（配置面）：`fullscreenScrollbar = "hidden"` ⇒ **永不画滚动条**
+    /// （即使溢出且刚滚动过）。
+    #[test]
+    fn doc6_scrollbar_hidden_config_draws_none() {
+        let body: String = (1..=40).map(|i| format!("行{i:02}\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::PageUp, Key::PageUp])
+            .collect();
+        let backend = run_doc6(keys, events, Some("行40"), |c| {
+            c.fullscreen_scrollbar = Some("hidden".to_string());
+        });
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(!docs.is_empty(), "全屏仍走出文档管线");
+        assert!(
+            !docs
+                .iter()
+                .any(|d| d.iter().any(|l| l.ends_with("│\x1b[39m")
+                    || l.ends_with("┃\x1b[39m")
+                    || l.ends_with("█\x1b[39m"))),
+            "hidden ⇒ 不得画滚动条"
+        );
+    }
+
+    /// **#142 DOC-6**（配置面）：`fullscreenCopyOnSelect = false` ⇒ 拖动选择后**不复制**
+    /// （选区高亮仍在——那是选区态，不是复制行为）。
+    #[test]
+    fn doc6_copy_on_select_off_config_does_not_copy() {
+        let body: String = (1..=20).map(|i| format!("行{i:02} abc\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome,
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 8),
+                Key::MouseUp(6, 8),
+            ])
+            .collect();
+        let backend = run_doc6(keys, events, Some("行05"), |c| {
+            c.fullscreen_copy_on_select = Some(false);
+        });
+        assert!(
+            backend.clipboard().is_empty(),
+            "关掉选中即复制后不得发 OSC 52：{:?}",
+            backend.clipboard()
+        );
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(
+            docs.iter()
+                .any(|d| d.iter().any(|l| l.contains("\x1b[7m"))),
+            "选区高亮仍应存在（选择的视觉反馈与复制开关无关）"
+        );
+    }
+
+    /// **#142 DOC-6 / AC-11**：`regular` 逃生舱**不碰任何全屏面**——无文档管线、无退出转写、
+    /// 无剪贴板（OSC 52）。regular 的排版路径自 #141 起未被 #142 改动（见 ADR-024 §AC-11）。
+    #[test]
+    fn doc6_regular_mode_touches_no_fullscreen_surface() {
+        let events = vec![RunEvent::TextDelta("普通一轮\n".into())];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome,
+                Key::PageUp,
+                Key::MouseDown(2, 2),
+                Key::MouseUp(2, 2),
+            ])
+            .collect();
+        let backend = run_tui4(keys, None, events);
+        assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
+        assert!(backend.dumped().is_none(), "regular 不得退出转写");
+        assert!(backend.clipboard().is_empty(), "regular 不得发 OSC 52");
+        assert!(backend.frames_contain("普通一轮"), "regular 仍走既有 commit/frames 路径");
     }
 
     /// 测试用 base64 解码（校验 OSC 52 载荷；编码侧的 RFC 向量在 `screen` 测试里钉住）。

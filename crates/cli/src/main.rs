@@ -995,10 +995,12 @@ fn cmd_tui(
         std::process::exit(2);
     }
     // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
-    // #124 CLI-7 ①(a)：渲染模式（缺省 regular = #112-P6a inline 主屏，零行为变化）。
-    let tui_mode = match ui.tui_mode_name() {
-        "fullscreen" => TuiMode::Fullscreen,
-        _ => TuiMode::Regular,
+    // #142 DOC-6：渲染模式归并 = `--tui-mode` > `config.tuiMode` > 缺省 **fullscreen**
+    // （**照 pi `getTuiMode()`**：非 `regular` 即全屏）；逃生舱 `--tui-mode regular` = #141 行为。
+    let mode_from_config = soxbot_cli::args::peek_tui_mode(&paths.root());
+    let tui_mode = match ui.tui_mode_effective(mode_from_config.as_deref()) {
+        "regular" => TuiMode::Regular,
+        _ => TuiMode::Fullscreen,
     };
     let mut term = match Terminal::enter_mode(tui_mode) {
         Ok(t) => t,
@@ -1266,7 +1268,10 @@ fn cmd_tui(
             ui.offline,
             &[
                 ("技能数", skill_count.to_string()),
-                ("渲染模式", ui.tui_mode_name().to_string()),
+                (
+                    "渲染模式",
+                    ui.tui_mode_effective(config.tui_mode.as_deref()).to_string(),
+                ),
             ],
         );
     }
