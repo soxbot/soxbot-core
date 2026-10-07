@@ -212,9 +212,10 @@
 >   语义见 §6.3；`--offline` 在 **TUI 每轮重放**（TUI 每轮重读 `config.json`，不重放会被冲掉）。
 >   - **②(a) 已入库**：`--use-theme <名称>` = `--theme` 的**别名**（同一槽；不一致 ⇒ 报错）。
 >   - **①(a) 已入库**：`--tui-mode <regular|fullscreen>`（缺省 **`regular`** = #112-P6a 的 inline
->     主屏 ⇒ **零行为变化**；`fullscreen` 进出备用屏）。值白名单**两面同源**校验，其它值 fail-loud。
->     ⚠️ 动工前已**报备与 #112-P6a 的冲突**：#112-P6a 刻意弃备用屏换原生 scrollback ⇒ `fullscreen`
->     **无 scrollback**（历史回看退化）；**缺省不改** ⇒ P6a 结论继续成立。语义见 §6.3。
+>     主屏 ⇒ **零行为变化**；`fullscreen` = 备用屏 + 自绘文档）。值白名单**两面同源**校验，其它值 fail-loud。
+>     **DOC-1（[#143](https://github.com/soxbot/soxbot-core/issues/143)）已把 `fullscreen` 做成可用形态**：
+>     自绘文档 + 退出 dump transcript（⇒ 退屏后原生搜索/复制可用）；**缺省仍 `regular`**，
+>     缺省切换后置 DOC-5。语义与差异（D-24～D-30）见 §6.3 与 [ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)。
 > - **已入库（#124 CLI-8 附录）**：`--`（结束选项解析）。**作用域 = `-p` 面**（本仓**只有该面**
 >   有位置参数）：① `soxbot -p -- <目标>`（`--` 可省，目标槽本就吃字面）；② **`soxbot -p <目标> -- <文本…>`
 >   —— `--` 之后 token **一律字面**（不再当旗 ⇒ 可传以 `-` 开头的提示词；也**不**再按 `@` 解释成附件，
@@ -261,12 +262,18 @@
 > - `--theme` / `--no-themes` 在 **`-p` 面**（无界面）**如实提示不生效**（stderr），不静默假生效。
 > - `--tui-mode <regular|fullscreen>`：渲染模式。缺省 **`regular`** = inline 主屏（#112-P6a）——
 >   输出块经 `commit` 流入**终端原生 scrollback**，滚轮回看 / 终端搜索 / 复制历史可用。
->   `fullscreen` = **备用屏**（显式 opt-in；进入 `EnterAlternateScreen`，Drop/leave 时
->   `LeaveAlternateScreen` 且**不打印收尾换行**——整屏即将丢弃）。两面同源白名单校验，
->   其它值 **fail-loud**（不静默落 `regular` 让人以为 `fullscreen` 生效了）。
-> - ⚠️ **登记差异（是能力退化，不是风格差异）**：备用屏**没有 scrollback** ⇒ 超出屏高的内容
->   **滚不回去**（`/view-prompt` 这类长块尤甚）。这正是 **#112-P6a** 当初弃备用屏的理由；
->   本仓亦**没有** pi 侧的屏内滚动回看缓冲 ⇒ 与 pi `--tui-mode` **不同源**（已登记）。
+>   `fullscreen` = **备用屏 + 自绘文档**（显式 opt-in）。面同源白名单校验，其它值 **fail-loud**
+>   （不静默落 `regular` 让人以为 `fullscreen` 生效了）。
+> - **`fullscreen` 现状（[#143](https://github.com/soxbot/soxbot-core/issues/143) DOC-1 起；[ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)）**：
+>   进屏 = `?1049h` + **禁自动换行 `?7l`** + 清屏；每帧**整屏差分重绘**（同步输出 `?2026h/l` 包裹，
+>   宽度由文档层保证）；**退出时把 transcript 逐行 dump 回主屏**（`preserveScreen:false` 语义）
+>   ⇒ **退出后终端原生搜索 / 复制 / 回看照常可用**（这正是 #112-P6a 当初担心的点，已被转写解掉）。
+>   **`ctrl+o` / `ctrl+t` 在 fullscreen 下是文档级的** ⇒ 已归档的历史块也会随之重排
+>   （ADR-023 **D-14** 在 fullscreen 下消解；regular 下仍成立）。
+> - ⚠️ **仍存差异（不是「能力退化」，是未完成）**：DOC-1 只接**贴底窗口** ⇒ **屏内滚动交互
+>   （PageUp/Down / 滚轮 / 滚动条）尚未接线 = DOC-2**（ADR-024 **D-24**）；屏内看历史要等 DOC-2，
+>   但**内容不丢**（退出转写 + journal 都在）。鼠标选择 = DOC-4（**D-26**）。
+>   另：转写**封顶屏高 × 200**，超出只 dump 尾部并提示 journal 路径（**D-25**）。
 > - `--tui-mode` 在 **`-p` 面**（无界面）与 `--theme` 同一条 stderr **如实提示不生效**。
 
 ## 7. TUI 斜杠命令（收敛后：pi 级 + 5 项强制）
