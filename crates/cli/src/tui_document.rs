@@ -254,6 +254,16 @@ fn push_raw_lines(out: &mut Vec<String>, rendered: &str, width: usize) {
 mod tests {
     use super::*;
 
+    /// **全局呈现态是进程级静态**（enabled / 主题 / 色深）——任何依赖它的断言都必须
+    /// 持 [`crate::tui_style::test_lock_globals`] 并**显式设定态**：并行跑测试时别的用例
+    /// 会翻 enabled/主题，未持锁的断言会随机红（TUI-3 起的既有纪律；本轮 coverage 门
+    /// 并行执行时实测复现过一次）。
+    fn lock_colors(enabled: bool) -> std::sync::MutexGuard<'static, ()> {
+        let g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(enabled);
+        g
+    }
+
     fn tool(name: &str, ok: bool, summary: &str) -> Block {
         Block::Tool {
             name: name.to_string(),
@@ -269,6 +279,7 @@ mod tests {
     /// 文本块：流式增量并入同一块；空增量不入块；尾空行不占行。
     #[test]
     fn text_block_merges_and_trims_trailing_blank() {
+        let _g = lock_colors(false);
         let mut d = TuiDocument::new();
         assert!(d.is_empty());
         d.push_text("");
@@ -292,6 +303,7 @@ mod tests {
     /// **历史块折叠（D-14 的正面解）**：先入块、后 `ctrl+o` ⇒ 早先的块形态随之改变。
     #[test]
     fn toggle_tools_refolds_historical_blocks() {
+        let _g = lock_colors(true);
         let mut d = TuiDocument::new();
         d.push_tool(
             "bash",
@@ -319,6 +331,7 @@ mod tests {
     /// 思考块：`ctrl+t` 整块出/入屏；计数正确。
     #[test]
     fn thinking_block_hidden_by_toggle() {
+        let _g = lock_colors(true);
         let mut d = TuiDocument::new();
         d.push_thinking("先想一步\n再想一步\n");
         d.push_text("答案\n");
@@ -336,6 +349,7 @@ mod tests {
     /// 工具三态：执行中 / 成功 / 失败 ⇒ 背景 token 各不相同（照 pi 三态）。
     #[test]
     fn tool_three_states_render_distinct_backgrounds() {
+        let _g = lock_colors(true);
         let mk = |done: Option<ToolDone>| {
             let mut d = TuiDocument::new();
             d.push_tool("bash", serde_json::json!({ "cmd": "echo hi" }), done);
@@ -361,6 +375,7 @@ mod tests {
     /// 源文本未被冻结：**同一文档换宽度重新渲染 ⇒ 行数/断行随之变化**（AC-1-5）。
     #[test]
     fn width_change_rerenders_source() {
+        let _g = lock_colors(true);
         let mut d = TuiDocument::new();
         let para = "这是一段比较长的中文说明文字，用于验证文档保留的是源文本而不是已经渲染定稿的行，因此换一个宽度就能重新断行。\n";
         d.push_text(para);
@@ -384,6 +399,7 @@ mod tests {
     /// 呈现标记绝不外漏（`\u{1}` 色条标记 / `\u{2}` 工具标记 / APC）。
     #[test]
     fn rendered_lines_have_no_internal_marks() {
+        let _g = lock_colors(true);
         let mut d = TuiDocument::new();
         d.push_text(&format!("{}\u{1}用户提示\u{1}\n", crate::tui_style::bar(crate::tui_style::Role::User, "x")));
         d.push_tool(
@@ -405,6 +421,7 @@ mod tests {
     /// `finish_tool`：给最后的同名未结束块补结果；无匹配则追加（不漏掉结果）。
     #[test]
     fn finish_tool_attaches_or_appends() {
+        let _g = lock_colors(true);
         let mut d = TuiDocument::new();
         d.push_tool("bash", serde_json::json!({ "cmd": "sleep 1" }), None);
         assert_eq!(d.tool_count(), 1);
@@ -435,6 +452,7 @@ mod tests {
     /// （编译期即可见的）辅助：工具块构造走文档入口（非直接 `Block`）。
     #[test]
     fn tool_block_via_document_entry() {
+        let _g = lock_colors(true);
         let mut d = TuiDocument::new();
         d.push_tool("git", serde_json::json!({ "args": ["status"] }), None);
         assert_eq!(d.tool_count(), 1);
