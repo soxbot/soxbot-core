@@ -115,6 +115,27 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | 滚动条按下 | 滑块上 `grab = y - thumbTop`；轨道上 `grab = thumbHeight/2` + **先跳转**（中心对齐指针） | 同（`scroll::scrollbar_press`） |
 | 滚动条拖拽 | `thumbOffset = clamp(y - trackTop - grab, 0, maxThumbOffset)`；`scrollTop = round(ratio × maxScrollTop)`；`maxThumbOffset = 0 ⇒ 0` | 同（`scroll::scrollbar_drag_scroll_top`，四角边界逐值锚定） |
 
+### 决策 11（DOC-5）：`resume` 时**从 journal 回放**重建文档（等价 pi 重建 transcript）
+
+- 数据源 = **journal**（`~/.soxbot/sessions/<id>.jsonl`）：消息（`MessageRecord`）与事件
+  （`EventRecord`）**共用会话内单调 `seq`** ⇒ 按 `seq` 归并即真实时序。
+- 映射：`User` 消息 ⇒ `tui_style::bar`（**与实时提交同一渲染**）；`Assistant`/`System`/`Tool`
+  消息 ⇒ 文本块（存源文本）；`tool.call.started` ⇒ 工具块（执行中）、`tool.call.finished` ⇒
+  补全（TUI-1 起结果/耗时随事件落盘 ⇒ 回放能还原工具块形态）；其它事件忽略。
+- 触发点：**启动即回放**（`--resume <id>` / `--continue`）与斜杠 `/resume <id>`；**regular 不动**
+  （历史本就在 scrollback）。回放后**钉底**（看最近，与 pi 缺省 `followEnd` 一致）。
+- journal 读不到 ⇒ **如实提示失败**（不冒充已回放）。
+
+### 性能实测（ADR-024 **D-38** 的量化）
+
+| 规模 | `render_lines(120)` |
+| --- | --- |
+| 500 块 | **2.49 ms** |
+| 10 000 块 | **53.6 ms** |
+
+≈ **5.4 µs/块、线性**（**无虚拟化**，且当前**每帧无条件重渲染**）⇒ 典型会话可接受；**万块级会卡**
+⇒ **DOC-6 先做脏标记/行缓存再翻缺省**（否则给长会话制造能力回退）。
+
 ## 3. 与 pi 的差异（登记）
 
 | 编号 | 差异 | 说明 |
@@ -143,6 +164,10 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-45**（DOC-4） | 选区跨行末列按**可见列**对齐（pi 用 grapheme cell 范围 ⇒ 组合字符可能差一格） | 后置 |
 | **D-46**（DOC-4） | 滚动条 hover 态只按鼠标位置判定（pi 还有 overlay 命中 / `pressedUrl` 等交互） | 后置 |
 | **D-47**（DOC-4） | 复制提示**落会话文本流**（`ⓘ 已复制 N 字符到剪贴板（OSC 52）`）；pi 是**浮层 + 超时**（`flash`） | 后置（浮层机制另立） |
+| **D-48**（DOC-5） | 图像消息回放为**一行占位文本**（本仓不渲染位图） | 后置 |
+| **D-49**（DOC-5） | **思考块不持久化** ⇒ 回放无思考块（pi 会话文件含 thinking） | 后置 |
+| **D-50**（DOC-5） | 回放后钉底；pi 的 `followEnd` 配置面未做 | DOC-6 |
+| **D-51**（DOC-5） | 回放**全量重建**（长会话首屏慢），无增量/分页 | 后置 |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
@@ -224,3 +249,14 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | AC-4-8 regular 零变化 | regular 不开鼠标上报、鼠标/滚动键落「无动作」臂（`doc2/doc3_regular_*` 同族断言） |
 | AC-4-9 滚动条拖拽 | `doc4_scrollbar_drag_scrolls_document`（拖滑块 ⇒ 窗口到更早内容 + 滑块字形出现） |
 | AC-4-10 真机 | pty 取证（见 #146 评论） |
+
+### DOC-5（[#147](https://github.com/soxbot/soxbot-core/issues/147)）
+
+| AC | 证据 |
+| --- | --- |
+| AC-5-1/5-2 保序 + 完整 | `tui_document::tests::doc5_from_journal_replays_messages_and_tools`（真 journal IO 往返：用户条 → 工具块 → 文本/图/system；顺序断言） |
+| AC-5-3/5-4 图占位 / 无思考块 | 同上（`ImageRef` ⇒ `ⓘ [图片] …（回放不渲染位图）`；`thinking_count() == 0`） |
+| AC-5-5 启动即回放 | pty（`--tui-mode fullscreen --resume <id>`）：进屏即见 `ⓘ 已回放会话 … 的历史（4 块）` 且屏上出现该会话内容（回放的工具结果摘要片段） |
+| AC-5-6 读不到 ⇒ 如实提示 | 代码路径 `replay_session() -> Option`，`None` ⇒ `⚠ 回放失败…` |
+| AC-5-7 regular 零变化 | 回放仅在 `if fullscreen` 分支；regular 路径未动 |
+| AC-5-8 性能 | `doc5_perf_full_reflow_of_10k_blocks`（实测数字见上表） |

@@ -192,6 +192,94 @@ impl TuiDocument {
     ///
     /// **每行可见宽度 ≤ `width`**：备用屏禁了自动换行（`?7l`），换行必须由我们做。
     #[must_use]
+    /// **#142 DOC-5**：从 **journal 回放**（pi 在 resume 时重建 transcript）。
+    ///
+    /// 按 `seq` 归并「消息」与「事件」（两类共用会话内单调序号 ⇒ 顺序即真实时序）：
+    ///
+    /// - `User` 消息 ⇒ 用户条（复用 [`crate::tui_style::bar`]，与实时提交**同一渲染**）；
+    /// - `Assistant` / `System` / `Tool` 消息 ⇒ 文本块（存**源文本**）；
+    /// - `tool.call.started` ⇒ 工具块（执行中）；`tool.call.finished` ⇒ 补全对应块
+    ///   （#136 TUI-1 起工具结果/耗时随事件落盘 ⇒ 回放能还原工具块形态）；
+    /// - 其它事件（`round.*` / `node.*` / `run.*`）⇒ 忽略。
+    ///
+    /// 图像消息（#125 `MessageBlock::Image`）回放为**一行占位文本**（本仓不渲染位图 = ADR-024 **D-48**）。
+    #[must_use]
+    pub fn from_journal(
+        messages: &[soxbot_core::session::MessageRecord],
+        events: &[soxbot_core::session::EventRecord],
+    ) -> Self {
+        enum Item<'a> {
+            Msg(&'a soxbot_core::session::MessageRecord),
+            Ev(&'a soxbot_core::session::EventRecord),
+        }
+        let mut items: Vec<(u64, Item)> = messages
+            .iter()
+            .map(|m| (m.seq, Item::Msg(m)))
+            .chain(events.iter().map(|e| (e.seq, Item::Ev(e))))
+            .collect();
+        items.sort_by_key(|(seq, _)| *seq);
+
+        let mut doc = Self::new();
+        for (_, item) in items {
+            match item {
+                Item::Msg(m) => {
+                    use soxbot_core::session::{MessageBlock, Role};
+                    if m.role == Role::User {
+                        doc.push_text(&crate::tui_style::bar(crate::tui_style::Role::User, &m.text));
+                        continue;
+                    }
+                    if m.blocks.is_empty() {
+                        let body = if m.text.ends_with('\n') || m.text.is_empty() {
+                            m.text.clone()
+                        } else {
+                            format!("{}\n", m.text)
+                        };
+                        doc.push_text(&body);
+                        continue;
+                    }
+                    // #125：含块消息以 `blocks` 为权威（保序）。
+                    for b in &m.blocks {
+                        match b {
+                            MessageBlock::Text { text } => {
+                                doc.push_text(&format!("{}\n", text.trim_end_matches('\n')));
+                            }
+                            MessageBlock::Image(r) => {
+                                let what = r
+                                    .path
+                                    .clone()
+                                    .unwrap_or_else(|| format!("inline {}", r.mime));
+                                doc.push_text(&format!("ⓘ [图片] {what}（回放不渲染位图）\n"));
+                            }
+                        }
+                    }
+                }
+                Item::Ev(e) => match e.kind.as_str() {
+                    "tool.call.started" => {
+                        let name = e.payload["name"].as_str().unwrap_or("tool").to_string();
+                        let args = e.payload.get("args").cloned().unwrap_or_default();
+                        doc.push_tool(&name, args, None);
+                    }
+                    "tool.call.finished" => {
+                        let name = e.payload["name"].as_str().unwrap_or("tool").to_string();
+                        let ok = e.payload["ok"].as_bool().unwrap_or(false);
+                        let summary = e.payload["summary"].as_str().unwrap_or("").to_string();
+                        let duration_ms = e.payload["duration_ms"].as_u64().unwrap_or(0);
+                        doc.finish_tool(
+                            &name,
+                            ToolDone {
+                                ok,
+                                summary,
+                                duration_ms,
+                            },
+                        );
+                    }
+                    _ => {}
+                },
+            }
+        }
+        doc
+    }
+
     pub fn render_lines(&self, width: usize, home: Option<&str>) -> Vec<String> {
         let syntax = crate::tui_theme::syntax_colors();
         let width = width.max(4);
@@ -394,6 +482,133 @@ mod tests {
         for l in &wide {
             assert!(render::visible_cols(l) <= 120, "宽档也要守住宽度：{l:?}");
         }
+    }
+
+    /// **#142 DOC-5**：**journal 回放**（真 IO 往返）——消息与事件按 `seq` 归并成块序列：
+    /// 用户条 → 助手文本 → 工具块（`started` + `finished` 补全形态）→ 图像占位。
+    #[test]
+    fn doc5_from_journal_replays_messages_and_tools() {
+        let _g = lock_colors(false);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("s1.jsonl");
+        {
+            let mut j = soxbot_core::session::SessionJournal::create(&path, "s1").expect("create");
+            j.append_message(soxbot_core::session::Role::User, "你好")
+                .expect("user");
+            j.append_message(soxbot_core::session::Role::Assistant, "第一段")
+                .expect("asst");
+            j.append_event(
+                "tool.call.started",
+                serde_json::json!({"name": "fs_read", "args": {"path": "src/a.rs"}}),
+            )
+            .expect("tool start");
+            j.append_event(
+                "tool.call.finished",
+                serde_json::json!({"name": "fs_read", "ok": true, "summary": "a.rs 正文", "duration_ms": 12}),
+            )
+            .expect("tool done");
+            j.append_message_with_blocks(
+                soxbot_core::session::Role::Assistant,
+                "带图",
+                vec![
+                    soxbot_core::session::MessageBlock::Text {
+                        text: "看图".into(),
+                    },
+                    soxbot_core::session::MessageBlock::Image(soxbot_core::session::ImageRef {
+                        mime: "image/png".into(),
+                        path: Some("shots/a.png".into()),
+                        data_b64: None,
+                        sha256: None,
+                        width: Some(2),
+                        height: Some(2),
+                    }),
+                ],
+            )
+            .expect("blocks");
+            j.append_message(soxbot_core::session::Role::System, "（运行结论）ok")
+                .expect("system");
+            j.sync().expect("sync");
+        }
+        let j = soxbot_core::session::SessionJournal::open(&path).expect("open");
+        let d = TuiDocument::from_journal(&j.messages(), &j.events());
+        // 块数 = 3：**连续文本并入同一块**（与实时路径同一合并语义——用户条 + 助手文本
+        // 相邻 ⇒ 一块；工具块打断；之后文本 + 图占位 + system ⇒ 又一块）。
+        assert_eq!(d.block_count(), 3, "文本块合并语义与实时路径一致（工具块打断）");
+        assert_eq!(d.tool_count(), 1, "工具块 1 个（started 建、finished 补全）");
+        assert_eq!(d.thinking_count(), 0, "本仓不持久化思考 ⇒ 回放无思考块");
+        let lines = d.render_lines(120, None).join("\n");
+        assert!(lines.contains("你好"), "用户条必须回放：{lines}");
+        assert!(lines.contains("第一段"), "助手文本必须回放");
+
+        // 折叠态（缺省）只出工具头（`fs_read src/a.rs · …` = ADR-023 D-15 的本仓形态）；
+        // **展开**后必须能看到回放来的结果正文（TUI-1 落的 summary）。
+        assert!(lines.contains("fs_read src/a.rs"), "工具头必须回放：{lines}");
+        let mut expanded = TuiDocument::from_journal(&j.messages(), &j.events());
+        expanded.set_tools_expanded(true);
+        let elines = expanded.render_lines(120, None).join("\n");
+        assert!(
+            elines.contains("a.rs 正文"),
+            "展开后工具结果必须回放（TUI-1 落的 summary）：{elines}"
+        );
+        assert!(lines.contains("看图"), "含块消息的文本块必须回放");
+        assert!(lines.contains("shots/a.png"), "图像回放为占位行：{lines}");
+        assert!(lines.contains("运行结论"), "system 消息必须回放");
+        // 顺序：用户条在助手文本之前（seq 归并）。
+        let iu = lines.find("你好").expect("用户条");
+        let ia = lines.find("第一段").expect("助手文本");
+        assert!(iu < ia, "回放顺序必须按 seq：{iu} vs {ia}");
+    }
+
+    /// **#142 DOC-5/F11**：**性能实测**（ADR-024 **D-38**：本仓每帧**全量重渲染**，
+    /// pi 为可视区虚拟化）。此处**只测量不设门槛**——阈值待业主口径确认后才进门禁；
+    /// 数字进台账，供 DOC-6 决定是否必须先做窗口化。
+    #[test]
+    fn doc5_perf_full_reflow_of_10k_blocks() {
+        let _g = lock_colors(false);
+        let mut d = TuiDocument::new();
+        for i in 0..5_000 {
+            d.push_text(&format!("行 {i}：一段普通文本，用来量全量重渲染\n"));
+            d.push_tool(
+                "fs_read",
+                serde_json::json!({"path": format!("src/f{i}.rs")}),
+                Some(ToolDone {
+                    ok: true,
+                    summary: "第一行\n第二行\n第三行".into(),
+                    duration_ms: 3,
+                }),
+            );
+        }
+        assert_eq!(d.block_count(), 10_000, "构造 1 万块");
+        // 只测**大档**（小档由同一构造按比例推断；10k = 往返每次渲染的完整成本）。
+        let t = std::time::Instant::now();
+        let lines = d.render_lines(120, None);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "DOC-5 性能实测：10_000 块全量重渲染 = {ms:.1} ms / {} 行（每帧都跑 ⇒ 即每帧成本）",
+            lines.len()
+        );
+        // 再来一次「典型会话」档（500 块），给出台账用的曲线两端。
+        let mut small = TuiDocument::new();
+        for i in 0..250 {
+            small.push_text(&format!("行 {i}：普通文本\n"));
+            small.push_tool(
+                "fs_read",
+                serde_json::json!({"path": format!("src/f{i}.rs")}),
+                Some(ToolDone {
+                    ok: true,
+                    summary: "第一行\n第二行".into(),
+                    duration_ms: 3,
+                }),
+            );
+        }
+        let t2 = std::time::Instant::now();
+        let slines = small.render_lines(120, None);
+        eprintln!(
+            "DOC-5 性能实测：500 块全量重渲染 = {:.2} ms / {} 行",
+            t2.elapsed().as_secs_f64() * 1000.0,
+            slines.len()
+        );
+        assert!(!lines.is_empty() && !slines.is_empty());
     }
 
     /// **#142 DOC-3**（AC-3-4）：**主题热切** ⇒ 已上屏的历史块在**下一帧**换色。

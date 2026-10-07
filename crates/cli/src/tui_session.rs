@@ -190,6 +190,20 @@ impl LiveTool {
 /// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
 ///
 /// `thinking_hidden` ＝ 落盘时刻的思考块可见性（折叠 ⇒ 该块文本**不进历史**）。
+/// **#142 DOC-5**：读 **journal** 回放成文档（pi 在 resume 时重建 transcript）。
+///
+/// 读不到 journal（文件缺失/损坏）⇒ `None`（调用方如实提示，不冒充「已回放」）。
+fn replay_session(
+    store: &soxbot_core::session::SessionStore,
+    id: &str,
+) -> Option<crate::tui_document::TuiDocument> {
+    let j = soxbot_core::session::SessionJournal::open(store.journal_path(id)).ok()?;
+    Some(crate::tui_document::TuiDocument::from_journal(
+        &j.messages(),
+        &j.events(),
+    ))
+}
+
 /// **#142 DOC-4**：`copyOnSelect` 缺省（pi `fullscreenCopyOnSelect ?? true`）。
 ///
 /// 配置面后置（ADR-024 **D-44**）⇒ 本仓固定 pi 的缺省值：**选中即复制（开）**。
@@ -857,6 +871,23 @@ pub fn run_tui(
                 None
             }
         };
+
+    // #142 DOC-5：**启动即回放**——`--resume <id>` / `--continue` 进来时 `session_cell`
+    // 已带会话 id（main 侧种入）⇒ 全屏下必须把历史回放进文档，否则进来看空屏 = 能力回退
+    // （pi 在 resume 时同样重建 transcript）。regular 不动（历史在 scrollback）。
+    if fullscreen && let Some(id) = session_cell.lock().expect("会话 cell").clone() {
+        match store.as_ref().and_then(|st| replay_session(st, &id)) {
+            Some(replayed) => {
+                let blocks = replayed.block_count();
+                doc = replayed;
+                viewport = soxbot_shell_tui::viewport::Viewport::new();
+                sb.push(&format!(
+                    "ⓘ 已回放会话 {id} 的历史（{blocks} 块）\n"
+                ));
+            }
+            None => sb.push("⚠ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+        }
+    }
 
     // #99 T5：排队宿主（容量 16，红线 Q3；满 ⇒ 拒绝 fail-loud；回 idle 后自动出队）。
     let mut run_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
@@ -1783,6 +1814,24 @@ pub fn run_tui(
                             SA::Resume => match &store {
                                 Some(st) => {
                                     let (echo, newid) = resume_or_list(st, &args);
+                                    // #142 DOC-5：全屏下**回放**该会话（pi 在 resume 时重建
+                                    // transcript）；regular 不动（历史在 scrollback）。
+                                    if fullscreen && let Some(id) = newid.as_deref() {
+                                        match replay_session(st, id) {
+                                            Some(replayed) => {
+                                                let blocks = replayed.block_count();
+                                                doc = replayed;
+                                                // 回放后从头看还是看尾巴？——**钉底**（看最近），
+                                                // 与 pi 缺省 followEnd 一致。
+                                                viewport = soxbot_shell_tui::viewport::Viewport::new();
+                                                sb = StreamBuffer::new();
+                                                sb.push(&format!(
+                                                    "ⓘ 已回放会话 {id} 的历史（{blocks} 块；\u{2191}/\u{2193} 或滚轮可回看）\n"
+                                                ));
+                                            }
+                                            None => sb.push("ⓘ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+                                        }
+                                    }
                                     sb.push(&echo);
                                     if let Some(id) = newid {
                                         *session_cell.lock().expect("会话 cell") = Some(id);
