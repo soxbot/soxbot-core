@@ -18,6 +18,7 @@ pub mod markdown;
 pub mod render;
 pub mod slash;
 pub mod screen;
+pub mod scroll;
 pub mod state;
 pub mod viewport;
 

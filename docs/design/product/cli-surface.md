@@ -213,9 +213,10 @@
 >   - **②(a) 已入库**：`--use-theme <名称>` = `--theme` 的**别名**（同一槽；不一致 ⇒ 报错）。
 >   - **①(a) 已入库**：`--tui-mode <regular|fullscreen>`（缺省 **`regular`** = #112-P6a 的 inline
 >     主屏 ⇒ **零行为变化**；`fullscreen` = 备用屏 + 自绘文档）。值白名单**两面同源**校验，其它值 fail-loud。
->     **DOC-1（[#143](https://github.com/soxbot/soxbot-core/issues/143)）已把 `fullscreen` 做成可用形态**：
->     自绘文档 + 退出 dump transcript（⇒ 退屏后原生搜索/复制可用）；**缺省仍 `regular`**，
->     缺省切换后置 DOC-5。语义与差异（D-24～D-30）见 §6.3 与 [ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)。
+>     **DOC-1（[#143](https://github.com/soxbot/soxbot-core/issues/143)）+ DOC-2（[#144](https://github.com/soxbot/soxbot-core/issues/144)）
+>     已把 `fullscreen` 做成可用形态**：自绘文档 + **滚动交互**（PageUp/Down / `ctrl+home|end` / 滚轮 +
+>     滚动条）+ 退出 dump transcript（⇒ 退屏后原生搜索/复制可用）；**缺省仍 `regular`**，
+>     缺省切换后置 DOC-5。语义与差异（D-24～D-37）见 §6.3 与 [ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)。
 > - **已入库（#124 CLI-8 附录）**：`--`（结束选项解析）。**作用域 = `-p` 面**（本仓**只有该面**
 >   有位置参数）：① `soxbot -p -- <目标>`（`--` 可省，目标槽本就吃字面）；② **`soxbot -p <目标> -- <文本…>`
 >   —— `--` 之后 token **一律字面**（不再当旗 ⇒ 可传以 `-` 开头的提示词；也**不**再按 `@` 解释成附件，
@@ -270,10 +271,15 @@
 >   ⇒ **退出后终端原生搜索 / 复制 / 回看照常可用**（这正是 #112-P6a 当初担心的点，已被转写解掉）。
 >   **`ctrl+o` / `ctrl+t` 在 fullscreen 下是文档级的** ⇒ 已归档的历史块也会随之重排
 >   （ADR-023 **D-14** 在 fullscreen 下消解；regular 下仍成立）。
-> - ⚠️ **仍存差异（不是「能力退化」，是未完成）**：DOC-1 只接**贴底窗口** ⇒ **屏内滚动交互
->   （PageUp/Down / 滚轮 / 滚动条）尚未接线 = DOC-2**（ADR-024 **D-24**）；屏内看历史要等 DOC-2，
->   但**内容不丢**（退出转写 + journal 都在）。鼠标选择 = DOC-4（**D-26**）。
->   另：转写**封顶屏高 × 200**，超出只 dump 尾部并提示 journal 路径（**D-25**）。
+> - **滚动交互（[#144](https://github.com/soxbot/soxbot-core/issues/144) DOC-2；键位照 pi）**：
+>   `pageUp`/`pageDown` 整页（步长 = 视口高 − 4，pi `PAGE_SCROLL_OVERLAP`）、`ctrl+home`/`ctrl+end`
+>   到顶/底、**滚轮**（鼠标上报；行数用 pi `WheelScrollAccelerator`，`auto` 档在 macOS 本地恒 1 行，
+>   **Alt ×5**）。滚动条 `auto`：**内容溢出 + 近 1 s 内滚动过**才画（轨道 `│`、滑块 `┃`/活动 `█`），
+>   右列**覆盖**（不改折行宽度）。折叠 / 换宽 / 换主题重排后**视口按位移锚定**（眼前内容不跳）。
+> - ⚠️ **仍存差异**（不是「能力退化」，是未完成）：**屏内搜索**（pi `ctrl+shift+f`）与
+>   **语义跳跃**（pi `ctrl+↑/↓`）未做（ADR-024 **D-31/D-32**）；滚动条**拖拽/点轨道**未做（**D-34**，
+>   随 DOC-4 鼠标选择一起）；鼠标选择 = **D-26**；配置面（`fullscreenScrollbar` 等）= **D-35**。
+>   转写**封顶屏高 × 200**，超出只 dump 尾部并提示 journal 路径（**D-25**）。
 > - `--tui-mode` 在 **`-p` 面**（无界面）与 `--theme` 同一条 stderr **如实提示不生效**。
 
 ## 7. TUI 斜杠命令（收敛后：pi 级 + 5 项强制）

@@ -13,7 +13,7 @@
 use std::io::{Stdout, Write as _};
 use std::time::Duration;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
 use crossterm::terminal::{ClearType, disable_raw_mode, enable_raw_mode};
 use crossterm::{ExecutableCommand as _, QueueableCommand as _, queue};
 
@@ -49,6 +49,16 @@ pub enum Key {
     CtrlO,
     /// Ctrl+T：折叠/展开思考块（#136 TUI-4；pi `app.thinking.toggle` 缺省键位）。
     CtrlT,
+    /// PageUp：整页上滚（#142 DOC-2；pi `tui.altScreen.pageUp`）。
+    PageUp,
+    /// PageDown：整页下滚（#142 DOC-2；pi `tui.altScreen.pageDown`）。
+    PageDown,
+    /// Ctrl+Home：跳到文档顶（#142 DOC-2；pi `tui.altScreen.top`）。
+    CtrlHome,
+    /// Ctrl+End：跳到底（恢复贴底跟随；#142 DOC-2；pi `tui.altScreen.bottom`）。
+    CtrlEnd,
+    /// 滚轮（#142 DOC-2）：`(方向, Alt)`；方向 `-1` = 上、`+1` = 下（Alt ⇒ pi ×5）。
+    Wheel(i8, bool),
     Resize,
     Other,
 }
@@ -131,6 +141,8 @@ pub struct Terminal {
     last_doc_frame: Option<Vec<String>>,
     /// **#142 DOC-1**：备用屏是否已退出（[`Self::leave_dump`] 已退屏 ⇒ `leave` 不重复退）。
     alt_down: bool,
+    /// #142 DOC-2：已开启的鼠标上报序列（`None` = 未开；regular 恒 `None`）。
+    mouse: Option<&'static str>,
 }
 
 impl Terminal {
@@ -147,13 +159,23 @@ impl Terminal {
     pub fn enter_mode(mode: TuiMode) -> std::io::Result<Self> {
         let mut out = std::io::stdout();
         enable_raw_mode()?;
+        // #142 DOC-2：鼠标上报只在全屏开（regular 保持零行为变化）。
+        let mut mouse: Option<&'static str> = None;
         match mode {
             TuiMode::Regular => {
                 out.execute(crossterm::terminal::Clear(ClearType::All))?;
             }
             TuiMode::Fullscreen => {
                 // #142 DOC-1：进屏同时**禁自动换行**（自绘模型下行宽由我们保证）+ 清屏归位。
-                crate::screen::enter_alt_screen(&mut out)?;
+                // #142 DOC-2：一并开鼠标上报（滚轮）；分流照 pi（多路复用层去掉 any-motion）。
+                let term = std::env::var("TERM").unwrap_or_default();
+                mouse = Some(crate::screen::mouse_tracking_sequence(
+                    &term,
+                    std::env::var_os("TMUX").is_some(),
+                    std::env::var_os("ZELLIJ").is_some(),
+                    std::env::var_os("STY").is_some(),
+                ));
+                crate::screen::enter_alt_screen(&mut out, mouse)?;
             }
         }
         out.execute(crossterm::cursor::MoveTo(0, 0))?;
@@ -171,6 +193,7 @@ impl Terminal {
             mode,
             last_doc_frame: None,
             alt_down: false,
+            mouse,
         })
     }
 
@@ -246,7 +269,7 @@ impl Terminal {
             return Ok(());
         }
         if !self.alt_down {
-            crate::screen::exit_alt_screen(&mut self.out)?;
+            crate::screen::exit_alt_screen(&mut self.out, self.mouse.is_some())?;
             self.alt_down = true;
         }
         crate::screen::dump_transcript(&mut self.out, lines, max_rows, notice)?;
@@ -475,6 +498,11 @@ impl Terminal {
                     (KeyCode::Right, _) => Some(Key::Right),
                     (KeyCode::Up, _) => Some(Key::Up),
                     (KeyCode::Down, _) => Some(Key::Down),
+                    // #142 DOC-2：`ctrl+home` / `ctrl+end` = 文档顶/底（先于裸 Home/End 判定）。
+                    (KeyCode::Home, m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlHome),
+                    (KeyCode::End, m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlEnd),
+                    (KeyCode::PageUp, _) => Some(Key::PageUp),
+                    (KeyCode::PageDown, _) => Some(Key::PageDown),
                     (KeyCode::Home, _) => Some(Key::Home),
                     (KeyCode::End, _) => Some(Key::End),
                     (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => {
@@ -483,6 +511,12 @@ impl Terminal {
                     _ => Some(Key::Other),
                 },
                 Event::Resize(_, _) => Some(Key::Resize),
+                // #142 DOC-2：滚轮事件（仅在全屏开鼠标上报后才会到达）。
+                Event::Mouse(me) => Some(match me.kind {
+                    MouseEventKind::ScrollUp => Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT)),
+                    MouseEventKind::ScrollDown => Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT)),
+                    _ => Key::Other,
+                }),
                 _ => None,
             });
         }
@@ -555,7 +589,7 @@ impl Terminal {
             // （屏内自绘内容随之丢弃，但文档仍在内存里，退出前 dump 才是正路）。
             TuiMode::Fullscreen => {
                 if !self.alt_down {
-                    crate::screen::exit_alt_screen(&mut self.out)?;
+                    crate::screen::exit_alt_screen(&mut self.out, self.mouse.is_some())?;
                     self.alt_down = true;
                     self.out.execute(crossterm::style::Print("\r\n"))?;
                 }
@@ -800,6 +834,7 @@ mod tests {
                 mode: TuiMode::Regular,
                 last_doc_frame: None,
                 alt_down: false,
+            mouse: None,
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -833,6 +868,7 @@ mod tests {
             mode: TuiMode::Regular,
             last_doc_frame: None,
             alt_down: false,
+            mouse: None,
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -1056,6 +1092,7 @@ mod tests {
             mode: TuiMode::Regular,
             last_doc_frame: None,
             alt_down: false,
+            mouse: None,
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
@@ -1102,6 +1139,7 @@ mod tests {
             mode: TuiMode::Regular,
             last_doc_frame: None,
             alt_down: false,
+            mouse: None,
         };
         assert!(!t.is_fullscreen());
         let mut sb = StreamBuffer::new();

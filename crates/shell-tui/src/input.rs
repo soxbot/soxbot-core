@@ -210,6 +210,11 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
         // #136 TUI-4：折叠/展开键由会话层消费（行编辑语义上无动作）。
         Key::CtrlO | Key::CtrlT => EditOutcome::None,
         Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down => EditOutcome::None,
+        // #142 DOC-2：滚动键属**呈现层**（全屏文档视口 / 滚轮），行编辑语义上无动作
+        // （regular 模式不拦截 ⇒ 落到这里，等价于「无动作」= #141 行为）。
+        Key::PageUp | Key::PageDown | Key::CtrlHome | Key::CtrlEnd | Key::Wheel(_, _) => {
+            EditOutcome::None
+        }
         Key::Other | Key::Resize => EditOutcome::None,
     }
 }

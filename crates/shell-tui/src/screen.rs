@@ -26,18 +26,59 @@ pub const CLEAR_ALL_HOME: &str = "\x1b[2J\x1b[H";
 /// 复位属性（退屏前必发，避免把色态漏给 shell）。
 pub const RESET_ATTRS: &str = "\x1b[0m";
 
-/// 进备用屏：进屏 + 禁自动换行 + 清屏归位（pi 进入序列的子集）。
-pub fn enter_alt_screen<W: Write>(out: &mut W) -> io::Result<()> {
+/// 鼠标上报（**按键 + 拖动**；**不含** any-motion `1003`）。
+///
+/// tmux / Zellij / screen 下必须用这一档：它们的多路复用层对 `1003` 运动上报处理不一致
+/// （pi 同款分流）。
+pub const ENABLE_BUTTON_MOTION_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h";
+/// 鼠标上报（**含** any-motion `1003`）：非多路复用环境，用于 hover / 滚动条拖拽。
+pub const ENABLE_ALL_MOTION_MOUSE: &str =
+    "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
+/// 关鼠标上报（逐项逆序关闭，pi 同款）。
+pub const DISABLE_MOUSE: &str = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+/// 隐藏光标（进屏时发；自绘模型自己管光标锚点）。
+pub const HIDE_CURSOR: &str = "\x1b[?25l";
+
+/// 按环境挑鼠标上报序列（pi 同款判定）。
+///
+/// 多路复用（`TMUX`/`ZELLIJ`/`STY` 环境变量，或 `TERM` 以 `tmux`/`screen` 开头）
+/// ⇒ 去掉 `1003` 运动上报；否则用全量档。
+#[must_use]
+pub fn mouse_tracking_sequence(
+    term: &str,
+    tmux: bool,
+    zellij: bool,
+    sty: bool,
+) -> &'static str {
+    if tmux || zellij || sty || term.starts_with("tmux") || term.starts_with("screen") {
+        ENABLE_BUTTON_MOTION_MOUSE
+    } else {
+        ENABLE_ALL_MOTION_MOUSE
+    }
+}
+
+/// 进备用屏：进屏 + 禁自动换行 + （可选）鼠标上报 + 清屏归位 + 隐藏光标。
+///
+/// 顺序照 pi：`?1049h` → `?7l` → 鼠标上报 → `2J`/`H` → `?25l`。
+pub fn enter_alt_screen<W: Write>(out: &mut W, mouse: Option<&str>) -> io::Result<()> {
     write!(
         out,
-        "{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{CLEAR_ALL_HOME}"
+        "{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{}{CLEAR_ALL_HOME}{HIDE_CURSOR}",
+        mouse.unwrap_or("")
     )?;
     out.flush()
 }
 
-/// 退备用屏：复位属性 + 恢复自动换行 + 退屏。
-pub fn exit_alt_screen<W: Write>(out: &mut W) -> io::Result<()> {
-    write!(out, "{RESET_ATTRS}{ENABLE_AUTOWRAP}{EXIT_ALT_SCREEN}")?;
+/// 退备用屏：复位属性 + 关鼠标上报 + 恢复自动换行 + 退屏。
+///
+/// **顺序即语义**：先关鼠标上报再恢复自动换行（pi 同款），否则退屏后终端可能继续吐
+/// 鼠标序列污染 shell 输入。
+pub fn exit_alt_screen<W: Write>(out: &mut W, mouse_enabled: bool) -> io::Result<()> {
+    write!(
+        out,
+        "{RESET_ATTRS}{}{ENABLE_AUTOWRAP}{EXIT_ALT_SCREEN}",
+        if mouse_enabled { DISABLE_MOUSE } else { "" }
+    )?;
     out.flush()
 }
 
@@ -142,26 +183,81 @@ mod tests {
         String::from_utf8_lossy(v).to_string()
     }
 
-    /// 进屏序列：进备用屏 + 禁自动换行 + 清屏归位（顺序即语义）。
+    /// 进屏序列：进备用屏 + 禁自动换行 + 清屏归位 + 隐光标（顺序即语义）。
     #[test]
     fn enter_sequence_bytes() {
         let mut out = sink();
-        enter_alt_screen(&mut out).expect("写");
+        enter_alt_screen(&mut out, None).expect("写");
         assert_eq!(
             s(&out),
-            format!("{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{CLEAR_ALL_HOME}")
+            format!("{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{CLEAR_ALL_HOME}{HIDE_CURSOR}")
         );
-        assert!(s(&out).starts_with("\x1b[?1049h\x1b[?7l\x1b[2J\x1b[H"));
+        assert!(s(&out).starts_with("\x1b[?1049h\x1b[?7l"));
+        assert!(s(&out).contains("\x1b[2J\x1b[H"));
+        assert!(s(&out).ends_with("\x1b[?25l"));
     }
 
-    /// 退屏序列：复位属性 + 恢复自动换行 + 退屏（不把色态漏给 shell）。
+    /// 进屏带鼠标上报：位置在 `?7l` 之后、清屏之前（pi 同序）。
+    #[test]
+    fn enter_sequence_with_mouse_bytes() {
+        let mut out = sink();
+        enter_alt_screen(&mut out, Some(ENABLE_ALL_MOTION_MOUSE)).expect("写");
+        let got = s(&out);
+        assert_eq!(
+            got,
+            format!(
+                "{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{ENABLE_ALL_MOTION_MOUSE}{CLEAR_ALL_HOME}{HIDE_CURSOR}"
+            )
+        );
+    }
+
+    /// 退屏序列：复位属性 + （关鼠标）+ 恢复自动换行 + 退屏（不把色态/上报漏给 shell）。
     #[test]
     fn exit_sequence_bytes() {
         let mut out = sink();
-        exit_alt_screen(&mut out).expect("写");
+        exit_alt_screen(&mut out, false).expect("写");
         assert_eq!(
             s(&out),
             format!("{RESET_ATTRS}{ENABLE_AUTOWRAP}{EXIT_ALT_SCREEN}")
+        );
+        let mut out2 = sink();
+        exit_alt_screen(&mut out2, true).expect("写");
+        assert_eq!(
+            s(&out2),
+            format!("{RESET_ATTRS}{DISABLE_MOUSE}{ENABLE_AUTOWRAP}{EXIT_ALT_SCREEN}"),
+            "关鼠标必须在恢复自动换行之前"
+        );
+        assert!(s(&out2).ends_with("\x1b[?1049l"));
+    }
+
+    /// 鼠标上报分流（照 pi）：多路复用 ⇒ 去掉 `1003` 运动上报。
+    #[test]
+    fn mouse_sequence_multiplexer_split() {
+        assert_eq!(
+            mouse_tracking_sequence("xterm-256color", false, false, false),
+            ENABLE_ALL_MOTION_MOUSE
+        );
+        for (term, tmux, zellij, sty) in [
+            ("xterm-256color", true, false, false),
+            ("xterm-256color", false, true, false),
+            ("xterm-256color", false, false, true),
+            ("tmux-256color", false, false, false),
+            ("screen.xterm", false, false, false),
+        ] {
+            assert_eq!(
+                mouse_tracking_sequence(term, tmux, zellij, sty),
+                ENABLE_BUTTON_MOTION_MOUSE,
+                "{term} {tmux} {zellij} {sty} 应走按键档（无 1003）"
+            );
+        }
+        assert!(!ENABLE_BUTTON_MOTION_MOUSE.contains("?1003h"));
+        assert!(ENABLE_ALL_MOTION_MOUSE.contains("?1003h"));
+        assert_eq!(
+            DISABLE_MOUSE,
+            concat!(
+                "\x1b[?1006l", "\x1b[?1004l", "\x1b[?1003l", "\x1b[?1002l", "\x1b[?1000l"
+            ),
+            "逐项逆序关闭"
         );
     }
 

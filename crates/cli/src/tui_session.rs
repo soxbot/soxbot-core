@@ -179,6 +179,31 @@ impl LiveTool {
 /// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
 ///
 /// `thinking_hidden` ＝ 落盘时刻的思考块可见性（折叠 ⇒ 该块文本**不进历史**）。
+/// #142 DOC-2：把滚动条单元**覆盖**到行尾单元格（pi `replaceScrollbarCell` 的等价物）。
+///
+/// 文档行是**含 SGR** 的渲染产物 ⇒ 裁剪必须 ANSI 感知（折到 `width - 1` 可见列），
+/// 再补字形 + 恢复前色（`ESC[39m`）⇒ 不污染后续行与转写。
+/// 覆盖而非「预留列」的理由：预留会改文档折行宽度 ⇒ 滚动条一出一没就整屏重折（跳）。
+fn overlay_last_cell(line: &str, width: usize, ch: char, sgr: &str) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let keep = width - 1;
+    let mut body = if soxbot_shell_tui::render::visible_cols(line) >= width {
+        soxbot_shell_tui::markdown::wrap_ansi(line, keep.max(1))
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    } else {
+        line.to_string()
+    };
+    let pad = keep.saturating_sub(soxbot_shell_tui::render::visible_cols(&body));
+    if pad > 0 {
+        body.push_str(&" ".repeat(pad));
+    }
+    format!("{body}{sgr}{ch}\x1b[39m")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn flush_live(
     sb: &mut soxbot_shell_tui::render::StreamBuffer,
@@ -753,6 +778,16 @@ pub fn run_tui(
     // #142 DOC-1：全屏模式的文档（唯一可变状态）+ 视口（贴底跟随；滚动交互 = DOC-2）。
     let mut doc = crate::tui_document::TuiDocument::new();
     let mut viewport = soxbot_shell_tui::viewport::Viewport::new();
+    // #142 DOC-2：滚轮行数累加器（pi `WheelScrollAccelerator` 1:1 移植；`auto` 档缺省）
+    // + 滚动条 `auto` 档的可见窗口（刚滚动过 1 s 内可见，pi `scrollbarHideDelayMs`）。
+    let mut wheel = soxbot_shell_tui::scroll::WheelScroll::new(None);
+    let mut last_scroll_at: Option<std::time::Instant> = None;
+    // 键位滚页需要「上一帧的文档窗口行数」（pain 时刷新）。
+    let mut doc_rows_last: usize = 1;
+    // 上一帧的文档总行数：重排（折叠/换宽度/换主题）后按位移锚定视口（AC-2-6）。
+    let mut doc_total_last: usize = 0;
+    // 滚轮时间基准（毫秒）。
+    let loop_start = std::time::Instant::now();
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
     let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
@@ -1050,6 +1085,32 @@ pub fn run_tui(
         };
         match key {
             Key::CtrlC => break 'outer,
+            // #142 DOC-2（键位照 pi）：`pageUp`/`pageDown` 整页滚动（留 4 行重叠）；
+            // `ctrl+home`/`ctrl+end` = 文档顶/底；滚轮（含 Alt ×5）。
+            // **仅全屏**拦截：regular 模式不碰文档（键落 `apply_key` ⇒ 无动作，#141 行为）。
+            Key::PageUp | Key::PageDown | Key::CtrlHome | Key::CtrlEnd | Key::Wheel(_, _)
+                if fullscreen =>
+            {
+                let (w, _) = backend.size();
+                let total = doc.render_lines(w, info.home.as_deref()).len();
+                let step = soxbot_shell_tui::scroll::page_step(doc_rows_last);
+                match key {
+                    Key::PageUp => viewport.scroll(-(step as i64), total, doc_rows_last),
+                    Key::PageDown => viewport.scroll(step as i64, total, doc_rows_last),
+                    Key::CtrlHome => viewport.to_top(),
+                    Key::CtrlEnd => viewport.to_bottom(total, doc_rows_last),
+                    Key::Wheel(dir, alt) => {
+                        let now_ms = loop_start.elapsed().as_secs_f64() * 1000.0;
+                        let lines = wheel.next(i32::from(dir), now_ms);
+                        let delta =
+                            soxbot_shell_tui::scroll::wheel_delta(i32::from(dir), lines, alt);
+                        viewport.scroll(delta, total, doc_rows_last);
+                    }
+                    _ => {}
+                }
+                // 滚动条 `auto` 档：滚动后 1 s 内可见（pi `scrollbarHideDelayMs`）。
+                last_scroll_at = Some(std::time::Instant::now());
+            }
             // #136 TUI-4：`ctrl+o` 折叠/展开工具输出（pi `app.tools.expand`）。
             // 活块当场重绘（活动区每帧重画）；已落盘块不可回溯（ADR-023 D-14）。
             Key::CtrlO => {
@@ -1839,6 +1900,8 @@ pub fn run_tui(
             Key::Down => {
                 line.hist_down();
             }
+            // #142 DOC-2：滚动键在 **regular** 模式不拦截（等价「无动作」⇒ #141 行为）。
+            Key::PageUp | Key::PageDown | Key::CtrlHome | Key::CtrlEnd | Key::Wheel(_, _) => {}
             Key::Other | Key::Resize => {}
         }
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
@@ -1972,9 +2035,34 @@ pub fn run_tui(
                 .split("\r\n")
                 .count();
             let doc_rows = h.saturating_sub(frame_rows).max(1);
+            // #142 DOC-2（AC-2-6）：文档重排（折叠/换宽/换主题）后按**位移**锚定视口 ⇒
+            // 用户眼前那几行不变（贴底跟随下 `shift` 内部直接重钉底部）。
+            if doc_total_last != 0 && doc_total_last != lines.len() {
+                viewport.shift(lines.len() as i64 - doc_total_last as i64, lines.len(), doc_rows);
+            }
+            doc_total_last = lines.len();
+            doc_rows_last = doc_rows;
             viewport.clamp(lines.len(), doc_rows);
             let (s0, e0) = viewport.window(lines.len(), doc_rows);
-            let _ = backend.paint_document(&lines[s0..e0], &ctx);
+            // #142 DOC-2（AC-2-5）：滚动条 `auto` 档——**内容溢出** + **近 1 s 滚动过**才画；
+            // 右列是**覆盖**上去的（不重排文档宽度 ⇒ 不触发重折行）。
+            let mut window: Vec<String> = lines[s0..e0].to_vec();
+            let active = last_scroll_at
+                .is_some_and(|t| t.elapsed().as_millis() < u128::from(soxbot_shell_tui::scroll::SCROLLBAR_HIDE_DELAY_MS));
+            if let Some(geo) = soxbot_shell_tui::scroll::scrollbar_geometry(
+                lines.len(),
+                doc_rows,
+                viewport.top(),
+                active,
+            ) {
+                for (i, row) in window.iter_mut().enumerate() {
+                    if let Some((ch, sgr)) = soxbot_shell_tui::scroll::scrollbar_cell(&geo, i, active)
+                    {
+                        *row = overlay_last_cell(row, w, ch, sgr);
+                    }
+                }
+            }
+            let _ = backend.paint_document(&window, &ctx);
         } else {
             let _ = backend.draw(&ctx);
         }
@@ -5117,6 +5205,87 @@ mod tests {
             backend.frames_contain("普通一轮"),
             "regular 仍走 commit/frames 路径"
         );
+    }
+
+    /// **#142 DOC-2**：滚动条覆盖单元（`replaceScrollbarCell` 等价物）——ANSI 感知裁剪 +
+    /// 补位 + 恢复前色（不污染后续行/转写）。
+    #[test]
+    fn doc2_overlay_last_cell_handles_sgr_and_width() {
+        // 短行：补空格到 `width-1` 再贴字形。
+        assert_eq!(
+            overlay_last_cell("abc", 6, '│', "\x1b[90m"),
+            "abc  \x1b[90m│\x1b[39m"
+        );
+        // 满宽 + SGR：折到 `width-1`，可见列恰好 = width，字形色码在尾。
+        let s = overlay_last_cell("\x1b[31mabcdef\x1b[0m", 6, '┃', "\x1b[37m");
+        assert_eq!(soxbot_shell_tui::render::visible_cols(&s), 6, "{s:?}");
+        assert!(s.contains("\x1b[37m┃\x1b[39m"), "尾字形 + 恢复前色：{s:?}");
+        // 宽字符：整体可见列对齐（不撕裂整字 ⇒ 少一列也不越界）。
+        let s = overlay_last_cell("你好你", 6, '█', "\x1b[37m");
+        assert_eq!(soxbot_shell_tui::render::visible_cols(&s), 6, "{s:?}");
+        // 边界：width = 0 ⇒ 空串（不 panic）。
+        assert_eq!(overlay_last_cell("x", 0, '│', ""), "");
+    }
+
+    /// **#142 DOC-2**（AC-2-1/2/5）：全屏下 `pageUp` 上滚回到更早内容、`ctrl+end` 回尾部
+    /// （恢复贴底跟随），且**溢出滚动时画滚动条**（右列覆盖）。
+    #[test]
+    fn doc2_page_scroll_and_scrollbar_in_document() {
+        let body: String = (1..=40).map(|i| format!("行{i:02}\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::PageUp, Key::PageUp, Key::CtrlEnd])
+            .collect();
+        let backend = run_doc1(keys, events, None);
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(!docs.is_empty(), "全屏必须走自绘文档");
+        let frames: Vec<String> = docs.iter().map(|d| d.join("\n")).collect();
+        // 上滚：出现「窗口上移」的帧。用**首行行号**判定（比绝对行号稳：步长 = 视口高 - 4，
+        // 与终端高度无关地取「更早」序关系即可）。行号零填充 ⇒ 字符串序 = 数值序。
+        let head = |f: &str| -> String {
+            f.lines()
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .chars()
+                .take(3)
+                .collect()
+        };
+        let heads: Vec<String> = frames
+            .iter()
+            .filter(|f| f.lines().count() >= 10)
+            .map(|f| head(f))
+            .collect();
+        assert!(
+            heads.iter().any(|h| h.as_str() < "行30"),
+            "pageUp 应让文档窗口上移到更早内容：{heads:?}"
+        );
+        let last = frames.last().expect("有帧");
+        assert!(last.contains("行40"), "ctrl+end 应回到底部：{last}");
+        // 滚动条：字形由 overlay 追加在行尾（`{sgr}{ch}ESC[39m`）。
+        assert!(
+            frames.iter().any(|f| f
+                .lines()
+                .any(|l| l.ends_with("│\x1b[39m")
+                    || l.ends_with("┃\x1b[39m")
+                    || l.ends_with("█\x1b[39m"))),
+            "溢出 + 刚滚动过 ⇒ 必须画滚动条"
+        );
+    }
+
+    /// **#142 DOC-2**（AC-2-7）：regular 模式**不拦滚动键**、不开鼠标、不画滚动条
+    /// （文档管线完全不参与 ⇒ #141 行为不变）。
+    #[test]
+    fn doc2_regular_mode_ignores_scroll_keys() {
+        let events = vec![RunEvent::TextDelta("普通一轮\n".into())];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::PageUp, Key::CtrlHome, Key::Wheel(1, true)])
+            .collect();
+        let backend = run_tui4(keys, None, events);
+        assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
+        assert!(backend.dumped().is_none(), "regular 不得 dump");
     }
 
     fn live_thing(name: &str) -> LiveTool {

@@ -65,6 +65,39 @@ regular 模式沿用旧语义（并保留原文回显，注明「已滚动上去
 **手动上滚即脱离跟随**（新内容不抢视口）、**重排后按位移锚定**（`shift`）。
 DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 
+### 决策 7（DOC-2）：滚动交互**照 pi 键位表**，键位与滚轮都不自拟
+
+| pi 绑定 | 键 | 本仓 |
+| --- | --- | --- |
+| `tui.altScreen.pageUp` / `pageDown` | `pageUp` / `pageDown` | ✅ 同 |
+| `tui.altScreen.top` / `bottom` | `ctrl+home` / `ctrl+end` | ✅ 同 |
+| `tui.altScreen.halfPageUp/Down`、`lineUp/Down` | **无缺省键** | ➖ 不绑定（同 pi 缺省：留空） |
+| 滚轮 | 鼠标上报 + 加速器 | ✅ 同（见决策 8） |
+| `tui.altScreen.previousPrompt` / `nextPrompt` | `ctrl+shift+up` / `ctrl+shift+down`（或 `ctrl+up/down`） | ❌ **D-32**（语义跳跃后置） |
+| `tui.altScreen.search*` | `ctrl+shift+f` 等 | ❌ **D-31**（屏内搜索后置） |
+
+整页步长 = `视口高 - PAGE_SCROLL_OVERLAP(4)`（pi 留 4 行重叠，**不是**整屏）。
+
+### 决策 8（DOC-2）：鼠标上报 + 滚轮加速器 **1:1 移植**
+
+- 上报序列**照 pi 分流**：`TMUX`/`ZELLIJ`/`STY` 或 `TERM` 以 `tmux`/`screen` 开头 ⇒
+  `?1000h?1002h?1004h?1006h`（**不含** any-motion `1003`——多路复用层对它处理不一致）；
+  其余 ⇒ `...+?1003h`。退屏 `?1006l?1004l?1003l?1002l?1000l`，**在 `?7h` 之前**。
+- 滚轮行数 = pi `WheelScrollAccelerator`：`lines="auto"`（缺省）时，若平台是「终端自身会加速」
+  （**macOS 本地、非 SSH**）⇒ **恒 1 行**；否则同手势（同向、间隔 ≤ 200 ms）内按平均间隔
+  EWMA 提速：`clamp(1..6, 100/avg_gap) + 余量`，`< 5 ms` 视为抖动不计。数值档夹 `1..=100`。
+- **Alt + 滚轮 ×5**（pi `ALT_WHEEL_SCROLL_MULTIPLIER`）。
+
+### 决策 9（DOC-2）：滚动条 = pi 几何 + `auto` 可见窗口（**覆盖**右列，非预留）
+
+- 可见性：`auto` = **内容溢出** 且 **近 1 s 内滚动过**（pi `scrollbarHideDelayMs = 1000`）。
+- 几何：`track = 视口高`；`thumb = max(min(2, track), min(track, round(track² / content)))`；
+  `thumb_top = round(scroll_top / max_scroll_top × (track - thumb))`。
+- 字形/色：滑块 `┃`（活动 `█`）、轨道 `│`；滑块 `ESC[37m`、轨道 `ESC[90m`（pi 同款）。
+- **覆盖**最后一列（`wrap_ansi` ANSI 感知裁剪 + 补位 + `ESC[39m` 收尾）⇒ **不改折行宽度**，
+  不会因滚动条一出一没而整屏重折。
+- 折叠 / 换宽度 / 换主题重排后**按位移锚定**（`Viewport::shift`）⇒ 眼前内容不跳。
+
 ## 3. 与 pi 的差异（登记）
 
 | 编号 | 差异 | 说明 |
@@ -76,6 +109,13 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-28**（DOC-1） | 无 OSC 133 zone 标记 | pi 用于终端集成（提示符区段）；本仓无该需求 |
 | **D-29**（DOC-1） | 未做流式期间的**结构即时化**（仍「落盘时成结构」） | 与 regular 行为一致；流式结构重排待 DOC-3 评估 |
 | **D-30**（DOC-1） | fullscreen 下活动区仍在**屏底**（文档窗口在上） | 与 regular 的「活动区跟随内容」不同；DOC-2 滚动落地后一并评估 |
+| **D-31**（DOC-2） | **屏内搜索未做**（pi `ctrl+shift+f` + `enter`/`shift+enter` 上下一个匹配） | 后置（独立期次） |
+| **D-32**（DOC-2） | **语义跳跃未做**（pi `ctrl+↑/↓` = 上/下一条用户消息） | 后置；需给块打「用户消息」标记 |
+| **D-33**（DOC-2） | 滚动条**活动态字形**只在「近 1 s 滚动窗口」内出现（pi 还含 hover / 拖拽态） | 与 D-34 同源；DOC-4 一并 |
+| **D-34**（DOC-2） | 滚动条**拖拽 / 点轨道跳转**未做（pi 有 thumb 拖拽 + 轨道点击） | DOC-4（与鼠标选择一起） |
+| **D-35**（DOC-2） | `fullscreenScrollbar` / `fullscreenWheelScrollLines` / `tuiMode` 的**配置面**未做（本仓只有 pi 缺省行为） | DOC-5 |
+| **D-36**（DOC-2） | `scrollbarHideDelayMs` 固定 1000 ms（不可配） | DOC-5 |
+| **D-37**（DOC-2） | 半页（`halfPage*`）/ 逐行（`lineUp/Down`）**不绑键**（pi 亦无缺省键） | 不为差异，仅登记：与 pi 缺省一致 |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
@@ -91,6 +131,10 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | 退出转写 | `afterTerminalStop({preserveScreen:false})` ⇒ 逐行 dump 行内容到主屏 |
 | 退屏前切换 | `stopInteractiveTui()`：`switchTuiMode("regular")` + `renderNow()` 后停止 |
 | 配置 | `tuiMode` 缺省 `fullscreen`；`fullscreenExitOutput` 缺省 `transcript`；`fullscreenScrollbar: auto/always/hidden`；`fullscreenCopyOnSelect`；`fullscreenWheelScrollLines` |
+| 整页重叠 | `PAGE_SCROLL_OVERLAP = 4` |
+| 滚轮加速 | `WheelScrollAccelerator`（`auto` / 数值 1..100；同手势 ≤ 200 ms；`clamp(1..6, 100/avg_gap)` + 余量；`< 5 ms` 不计）；`ALT_WHEEL_SCROLL_MULTIPLIER = 5`；`terminalAcceleratesWheel()` = darwin 且无 `SSH_*` |
+| 鼠标上报 | `ENABLE_BUTTON_MOTION_MOUSE = ?1000h?1002h?1004h?1006h`；`ENABLE_ALL_MOTION_MOUSE = +?1003h`；`DISABLE_MOUSE = ?1006l?1004l?1003l?1002l?1000l`；分流条件 = `TMUX`/`ZELLIJ`/`STY` 或 `TERM` 前缀 |
+| 滚动条 | `getScrollbarGeometry()`（thumb ≥ 2、比例缩放）；字形 `█`/`┃`/`│`；色 `ESC[37m`/`ESC[90m`；`scrollbarHideDelayMs ?? 1000` |
 
 ## 5. 影响与回滚
 
@@ -112,3 +156,17 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | AC-1-5 源文本可重渲染 | `width_change_rerenders_source`（同一文档换宽度 ⇒ 行数与断行变化） |
 | AC-1-6 regular 保真 | `doc1_regular_mode_does_not_use_document_pipeline`（不碰文档管线）+ 既有 tui_session 全量测试 |
 | AC-1-7 降级 | `strip_marks` 保守清洗 + `NO_COLOR` 下上游不产 SGR；非 TTY 仍走纯文本路径（未变） |
+
+### DOC-2（[#144](https://github.com/soxbot/soxbot-core/issues/144)）
+
+| AC | 证据 |
+| --- | --- |
+| AC-2-1 整页步长 | `scroll::tests::page_step_keeps_overlap`（`= 视口高 - 4`，下限 1） |
+| AC-2-2 顶/底跳转 | `viewport::tests::to_top_and_bottom` + 集成 `doc2_page_scroll_and_scrollbar_in_document`（`ctrl+end` 回尾部） |
+| AC-2-3 鼠标上报序列 | `screen::tests::mouse_sequence_multiplexer_split` / `enter_sequence_with_mouse_bytes` / `exit_sequence_bytes`（字节级 + 顺序） |
+| AC-2-4 滚轮加速器 | `scroll::tests::wheel_auto_*`（恒 1 行 / 同手势提速 / 反向与超时中断 / carry）/ `wheel_fixed_lines_clamped_to_one_to_hundred` |
+| AC-2-5 滚动条几何与字形 | `scroll::tests::scrollbar_geometry_*` / `scrollbar_cell_thumb_track_and_active` + 集成断言行尾字形 |
+| AC-2-6 重排锚定 | `tui_session` 绘制点 `Viewport::shift`（位移锚定）+ `viewport::tests::shift_anchors_viewport_across_reflow` |
+| AC-2-7 regular 零变化 | `doc2_regular_mode_ignores_scroll_keys`（不拦键、不画滚动条、不 dump） |
+| AC-2-8 退出顺序 | `screen::tests::exit_sequence_bytes`（关鼠标 → `?7h` → `?1049l`）+ 真机 pty |
+| AC-2-9 真机 | pty 取证（见 #144 评论） |
