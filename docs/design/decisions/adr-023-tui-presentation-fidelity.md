@@ -43,6 +43,13 @@ pi 源码（`dist/modes/interactive/**`）后，本仓现状与 pi 有**五类**
    **纯增量**）。`0` = 无真值 ⇒ **不显示该段**。
 4. **工具体验的数据源**（TUI-1 已落地，此处登记口径）：`ToolStarted{name, args}`、
    `ToolFinished{name, ok, summary, duration_ms}`；`summary` 上限 1 MiB、超限**显式标注**。
+5. **输入框上边框 = pi `CustomEditor.renderTopBorder` 逐字移植**（TUI-3 `#139`）：
+   运行态把 `── {spinner} {状态段} ────` 嵌进上边框（`embedWorkingStatus`），**空闲态回落
+   纯横线**（pi 只在 working 时挂指示）；`↑ N more` 居中嵌线 + 四级降级（状态段放不下 ⇒
+   先降级为「只用 spinner」，再退纯横线）——**分支顺序与判定式逐条照抄**。
+   下边框 = 纯横线。⇒ 底部由 6 行变 **5 行**（旧的第 4 行状态行退役）。
+6. **边框色 = 思考档位色**（pi `theme.getThinkingBorderColor`）：`thinkingOff/Minimal/Low/
+   Medium/High/Xhigh/Max`；无档位信息 ⇒ `thinkingOff`（pi 用 `level || "off"` + default 臂）。
 
 ## 3. 理由
 
@@ -65,6 +72,11 @@ pi 源码（`dist/modes/interactive/**`）后，本仓现状与 pi 有**五类**
 | D-6 | footer 档位段 = **启动时**解析的生效值 | `/role` 运行中切换导致的角色档位变化**不刷新** footer（后续批次把状态搬进输入框上边框时一并解决） |
 | D-7 | git 分支 = 每帧重读 `.git/HEAD` | pi 用 fs watcher + 缓存；本仓先取最简形态（几十字节读，成本与一次 markdown 渲染同量级）。**worktree 已支持**（`.git` 为文件时顺 `gitdir:` 指针） |
 | D-8 | 主题表**不支持** `oklch(...)` 与 256 色索引整数 | pi 允许这两种形态；本仓 `dark`/`light` 未用，遇自定义主题给出这两种形态 ⇒ **fail-loud**（不静默换色） |
+| D-9（TUI-3） | `↑ N more` 的**数据源** = 活动区被裁掉的行数 | pi 该标签用于**输入框自身滚动**（多行输入）；本仓输入是**单行** ⇒ 借用同一视觉语言报「活动区上方还有 N 行」。语义相近、来源不同，故登记 |
+| D-10（TUI-3） | **空闲/完成/失败态不嵌状态段**（纯横线边框，pi 同款） | ⇒ `● 待命` / `skill: N` 只在**运行态**可见（`/skills`、`/status` 随时可查）。pi 的 idle 也是空状态 |
+| D-11（TUI-3） | 状态段长**且**有裁剪时，状态**降级为只用 spinner**（工具名被挤掉） | pi 同款优先级：`↑ N more` 优先于状态文案。本仓状态段比 pi 的长（含工具名/skill/nodes），故该降级更常触发 |
+| D-12（TUI-3） | **无** `bashMode` 边框色 | pi 在输入 `!` 前缀（bash 模式）时把边框换成 `bashMode` 色；本仓无该输入模式 |
+| D-13（TUI-3） | 输入仍是**单行** ⇒ 无 `shift+enter`/`ctrl+j` 换行、无输入滚动 | 属未做项（不在本批范围）；`ctrl+t`（thinking 折叠）与 `ctrl+o`（工具输出折叠）已登记为 **`#140` 范围** |
 
 ## 5. 后果
 

@@ -531,6 +531,25 @@ pub fn build_skill_roots(
         .with_extra(flags.extra.iter().map(std::path::PathBuf::from).collect())
 }
 
+/// #136 TUI-3：输入框边框色（**逐档照抄** pi `theme.getThinkingBorderColor`）：
+/// 七档 ⇒ `thinking<Level>`；无信息/未知值 ⇒ **`thinkingOff`**（pi 在此用
+/// `level = session.thinkingLevel || "off"`，default 臂同样回落 `thinkingOff`）。
+/// pi 的 `borderMuted` 只用于**会话初始化之前**的瞬时边框，本仓不需要那个瞬时态。
+#[must_use]
+pub fn border_sgr_for_thinking(level: Option<&str>) -> String {
+    let lvl = level.filter(|l| !l.is_empty()).unwrap_or("off");
+    let token = match lvl {
+        "minimal" => "thinkingMinimal",
+        "low" => "thinkingLow",
+        "medium" => "thinkingMedium",
+        "high" => "thinkingHigh",
+        "xhigh" => "thinkingXhigh",
+        "max" => "thinkingMax",
+        _ => "thinkingOff",
+    };
+    crate::tui_theme::token_sgr(token)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_tui(
     backend: &mut dyn TermBackend,
@@ -578,6 +597,7 @@ pub fn run_tui(
                 None
             }
         };
+
     // #99 T5：排队宿主（容量 16，红线 Q3；满 ⇒ 拒绝 fail-loud；回 idle 后自动出队）。
     let mut run_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     #[allow(clippy::too_many_arguments)]
@@ -628,6 +648,9 @@ pub fn run_tui(
                 // #136 TUI-2：footer 两行整体 dim（pi 同款）；上下文 >90% 用 error。
                 dim: Some(crate::tui_theme::token_sgr("dim")),
                 err: Some(crate::tui_theme::token_sgr("err")),
+                // #136 TUI-3：输入框上下边框色 = pi `editor.borderColor`——档位生效时
+                // `thinking<Level>`（`theme.getThinkingBorderColor`），否则 `borderMuted`。
+                border: Some(border_sgr_for_thinking(info.thinking.as_deref())),
             },
             width: size.0,
             height: size.1,
@@ -4455,7 +4478,25 @@ mod session_cli_tests {
         assert!(d.sessions_dir.is_none() && !d.no_session && d.session_title.is_none());
     }
 
-    /// #136 TUI-2：`.git/HEAD` 分支探测——普通仓库 / detached / 非仓库 / worktree。
+/// #136 TUI-3：输入框边框色 = pi `theme.getThinkingBorderColor`——七档 ⇒ 七个独立
+/// token；无档位 ⇒ `borderMuted`；未知值 ⇒ `borderMuted` 兜底。
+#[test]
+fn tui3_border_color_follows_thinking_level() {
+    let mut seen: Vec<String> = Vec::new();
+    for lvl in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+        let sgr = border_sgr_for_thinking(Some(lvl));
+        assert!(!sgr.is_empty(), "{lvl} 边框色不得为空");
+        assert!(!seen.contains(&sgr), "{lvl} 与前面某档同色（档位色形同虚设）");
+        seen.push(sgr);
+    }
+    // 无档位信息 / 空串 / 未知值 ⇒ 一律 `thinkingOff`（pi `|| "off"` + default 臂）。
+    let off = border_sgr_for_thinking(Some("off"));
+    assert_eq!(off, border_sgr_for_thinking(None));
+    assert_eq!(off, border_sgr_for_thinking(Some("")));
+    assert_eq!(off, border_sgr_for_thinking(Some("nonexistent")));
+}
+
+/// #136 TUI-2：`.git/HEAD` 分支探测——普通仓库 / detached / 非仓库 / worktree。
     #[test]
     fn tui2_detect_git_branch_all_shapes() {
         let tmp = tempfile::tempdir().expect("tempdir");

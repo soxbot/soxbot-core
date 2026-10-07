@@ -176,6 +176,123 @@ pub fn footer_stats_line(
     )
 }
 
+/// 滚动指示边框（**逐字移植** pi `pi-tui/components/editor.js::createScrollBorder`）：
+/// `↑ N more` 标签居中嵌横线；装不下则退成 `─── ↑ N more ───`；再装不下则切标签 + `...`。
+fn create_scroll_border(dir: char, hidden: usize, width: usize, c: &StatusColors) -> String {
+    let label = format!(" {dir} {hidden} more ");
+    let label_w = visible_cols(&label);
+    if label_w + 2 <= width {
+        let left = (width - label_w) / 2;
+        return c.paint(
+            &c.border,
+            &format!(
+                "{}{label}{}",
+                "─".repeat(left),
+                "─".repeat(width - left - label_w)
+            ),
+        );
+    }
+    let indicator = format!("─── {dir} {hidden} more ");
+    let ind_w = visible_cols(&indicator);
+    if ind_w <= width {
+        return c.paint(
+            &c.border,
+            &format!("{indicator}{}", "─".repeat(width - ind_w)),
+        );
+    }
+    let ellipsis = &"..."[..width.min(3)];
+    let keep = width.saturating_sub(visible_cols(ellipsis));
+    c.paint(
+        &c.border,
+        &format!("{}{ellipsis}", truncate_cols(&indicator, keep)),
+    )
+}
+
+/// 输入框**上边框**（**逐字移植** pi `CustomEditor.renderTopBorder`）：
+/// 运行态把 `── {spinner} {状态} ────` 嵌进边框；空闲态回落纯横线（pi 无 working
+/// 指示时回落 `super.renderTopBorder`）。`hidden > 0` 时按 pi 把 `↑ N more` 居中嵌线，
+/// 并为「放不下」定义四级降级（顺序与 pi 一致：先降状态为只用 spinner，再退纯横线）。
+///
+/// `status` = `"{spinner} {文案}"`；`spinner` = 单帧字符（降级用）。
+pub fn top_border_line(
+    width: usize,
+    status: Option<&str>,
+    spinner: &str,
+    hidden: usize,
+    c: &StatusColors,
+) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let plain = |w: usize| {
+        if hidden > 0 {
+            create_scroll_border('↑', hidden, w, c)
+        } else {
+            c.paint(&c.border, &"─".repeat(w))
+        }
+    };
+    let (Some(st), width) = (status, width) else {
+        return plain(width);
+    };
+    if width <= 5 {
+        return plain(width);
+    }
+    let mut status = truncate_cols(st, width - 5);
+    let mut status_w = visible_cols(&status);
+    if status_w == 0 {
+        return plain(width);
+    }
+    let label = (hidden > 0).then(|| format!(" ↑ {hidden} more "));
+    let label_w = label.as_ref().map_or(0, |l| visible_cols(l));
+    let overflow_start = (width.saturating_sub(label_w)) / 2;
+    // pi：溢出标签放不下 ⇒ 状态**降级为只用 spinner**（然后按新宽度重新判定）。
+    let fits = |status_w: usize| {
+        label.is_some() && label_w + 2 <= width && overflow_start > 3 + status_w + 1
+    };
+    if label.is_some() && !fits(status_w) {
+        status = truncate_cols(spinner, width);
+        status_w = visible_cols(&status);
+    }
+    if fits(status_w) {
+        let label = label.unwrap_or_default();
+        let tail = overflow_start.saturating_sub(3 + status_w + 1);
+        return format!(
+            "{}{}{}",
+            c.paint(&c.border, "── "),
+            status,
+            c.paint(
+                &c.border,
+                &format!(
+                    " {}{label}{}",
+                    "─".repeat(tail),
+                    "─".repeat(width.saturating_sub(overflow_start + label_w))
+                )
+            )
+        );
+    }
+    if width >= status_w + 5 {
+        return format!(
+            "{}{}{}",
+            c.paint(&c.border, "── "),
+            status,
+            c.paint(&c.border, &format!(" {}", "─".repeat(width - status_w - 4)))
+        );
+    }
+    // 最后一级：只剩 spinner（pi 在此再取一次 spinner 文本）。
+    let status = truncate_cols(spinner, width);
+    let status_w = visible_cols(&status);
+    let prefix = 3.min(width.saturating_sub(status_w));
+    format!(
+        "{}{}{}",
+        c.paint(&c.border, &"─".repeat(prefix)),
+        status,
+        c.paint(
+            &c.border,
+            &"─".repeat(width.saturating_sub(prefix + status_w))
+        )
+    )
+}
+
 /// k 格式：`38.2k` / `128k`（1 位小数，整数不带小数点）。
 pub fn format_k(v: u64) -> String {
     if v >= 1000 {
@@ -404,6 +521,9 @@ pub struct StatusColors {
     pub dim: Option<String>,
     /// footer 上下文超限（#136 TUI-2：pi `error`，>90% 用）。
     pub err: Option<String>,
+    /// 输入框上下边框（#136 TUI-3：pi 的 `borderColor`——缺省 `borderMuted`，
+    /// 思考档位生效时改 `thinking<Level>`，见 `theme.getThinkingBorderColor`）。
+    pub border: Option<String>,
 }
 
 impl StatusColors {
@@ -424,8 +544,9 @@ impl StatusColors {
 pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
-    // 底部保留行：横线/输入/横线/状态 skill/目录渠道/用量 = 6
-    let reserved = 6usize;
+    // 底部保留行（#136 TUI-3 起 = **5**）：上边框（含状态段）/输入/下边框/footer 两行。
+    // pi 同形（编辑器上下边框 + footer 两行）；旧的第 4 行「状态 skill」已并入上边框。
+    let reserved = 5usize;
     let sep: String = "─".repeat(width.saturating_sub(1));
     // #97 补全清单：输入以 / 开头 ⇒ 前缀过滤 12 命令（插在输入行上方）
     let completions: Vec<String> = if ctx.line.starts_with('/') && !ctx.line.is_empty() {
@@ -442,6 +563,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
     let mut lines: Vec<String> = Vec::new();
+    let mut hidden = 0usize;
     if !ctx.text.is_empty() {
         let mut all: Vec<&str> = ctx.text.split('\n').collect();
         if all.last() == Some(&"") {
@@ -459,6 +581,9 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             }
             wrapped.extend(ws);
         }
+        // #136 TUI-3：被活动区裁掉的行数 ⇒ 上边框内嵌 `↑ N more`（pi `createScrollBorder`
+        // 的视觉语言；pi 用于输入框滚动，本仓输入为单行 ⇒ 用于活动区裁剪——见 ADR-023 D-9）。
+        hidden = wrapped.len().saturating_sub(body_lines);
         let start = wrapped.len().saturating_sub(body_lines);
         for l in &wrapped[start..] {
             lines.push(pad_to_width(l, width.saturating_sub(1)));
@@ -470,7 +595,44 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             width.saturating_sub(1),
         ));
     }
-    lines.push(pad_to_width(&sep, width));
+    // #112-P4d/#112-P6d/#136 TUI-3：状态段（转轮 + 7 态标签 + 当前工具 + nodes + skill）
+    // 从独立行搬进**输入框上边框**（pi `embedWorkingStatus`）。pi 只在「运行中」挂
+    // working 指示（空闲回落纯横线）⇒ 本仓同步：非运行态不嵌状态段。
+    let c = &ctx.colors;
+    let busy = !matches!(
+        ctx.state,
+        TuiState::Idle | TuiState::Done | TuiState::Failed
+    );
+    let spinner = if busy {
+        spinner_frame(ctx.spinner_tick)
+    } else {
+        ""
+    };
+    let status_in_border = if busy {
+        let state_color = match ctx.state {
+            TuiState::Failed => c.state.clone(),
+            TuiState::Done => c.state.clone(),
+            _ => c.label.clone(),
+        };
+        let mut parts = vec![c.paint(&state_color, &status_line(ctx.state))];
+        if let Some(t) = ctx.current_tool {
+            parts.push(c.paint(&c.state, &format!("⚙ {t}")));
+        }
+        parts.push(c.paint(&c.value, &format!("skill: {}", ctx.skill_count)));
+        if let Some((done, total)) = ctx.nodes_progress {
+            parts.push(c.paint(&c.value, &format!("nodes {done}/{total}")));
+        }
+        Some(format!("{spinner} {}", parts.join(" · ")))
+    } else {
+        None
+    };
+    lines.push(top_border_line(
+        width,
+        status_in_border.as_deref(),
+        spinner,
+        hidden,
+        c,
+    ));
     for c in &completions {
         lines.push(pad_to_width(c, width.saturating_sub(1)));
     }
@@ -487,46 +649,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         &ctx.line[cpos..]
     );
     lines.push(pad_to_width(&input, width.saturating_sub(1)));
-    lines.push(pad_to_width(&sep, width));
-    // #112-P4d/#112-P6d：状态行 + 运行态转轮；状态区四段经 StatusColors 着色
-    // （cli 侧 tui_theme role_sgr 注入；测试 None = 裸文本降级）。
-    let c = &ctx.colors;
-    let busy = !matches!(
-        ctx.state,
-        TuiState::Idle | TuiState::Done | TuiState::Failed
-    );
-    let spinner = if busy {
-        spinner_frame(ctx.spinner_tick)
-    } else {
-        " "
-    };
-    // 状态行色按态分派（失败红/完成绿/其余 label 色）。
-    let state_color = match ctx.state {
-        TuiState::Failed => c.state.clone(),
-        TuiState::Done => c.state.clone(),
-        _ => c.label.clone(),
-    };
-    let status_painted = c.paint(&state_color, &status_line(ctx.state));
-    let tool_seg = ctx
-        .current_tool
-        .map(|t| format!(" · {}", c.paint(&c.state, &format!("⚙ {t}"))))
-        .unwrap_or_default();
-    let nodes_seg = match ctx.nodes_progress {
-        Some((done, total)) => format!(
-            "  · {}",
-            c.paint(&c.value, &format!("nodes {done}/{total}"))
-        ),
-        None => String::new(),
-    };
-    lines.push(pad_to_width(
-        &format!(
-            "{spinner} {}{}  · {}{nodes_seg}",
-            status_painted,
-            tool_seg,
-            c.paint(&c.value, &format!("skill: {}", ctx.skill_count)),
-        ),
-        width.saturating_sub(1),
-    ));
+    // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
+    lines.push(c.paint(&c.border, &sep));
     // #136 TUI-2：footer 两行（pi 1:1 布局）——第一行 `cwd (分支) • 会话名`（dim），
     // 第二行 左=计数+上下文 / 右=`模型 • 档位`（右对齐，dim）。旧的「📁 目录 · 模型」
     // 行与「上下文 …」行退役（信息全在 footer 两行里，不再重复占屏）。
@@ -744,7 +868,7 @@ mod tests {
 mod frame_tests {
     use super::*;
 
-    fn ctx(text: &str, width: usize, height: usize) -> FrameCtx<'_> {
+    pub(super) fn ctx(text: &str, width: usize, height: usize) -> FrameCtx<'_> {
         FrameCtx {
             text,
             state: TuiState::Idle,
@@ -804,6 +928,7 @@ mod frame_tests {
     #[test]
     fn tc_b10_1_nodes_progress_line() {
         let mut c = ctx("流", 80, 24);
+        c.state = TuiState::Tool;
         c.nodes_progress = Some((2, 4));
         let f = build_frame(&c);
         assert!(f.contains("nodes 2/4"), "计数段缺失：{f}");
@@ -812,33 +937,29 @@ mod frame_tests {
         assert!(!f2.contains("nodes "), "无编排不得显示计数段：{f2}");
     }
 
-    /// #97 AC-1 / #112-P6a：帧=活动区（pending 尾部 + 状态区）——横线/输入/横线/三状态行
-    /// 恒在帧尾；行数 = pending 行数 + 6（不再恒等于终端 height，历史行走 commit→scrollback）。
+    /// #97 AC-1 / #112-P6a：帧=活动区（pending 尾部 + 状态区）——上边框/输入/下边框/footer
+    /// 恒在帧尾；行数 = pending 行数 + **5**（#136 TUI-3 起；旧第 4 行状态已并入上边框）。
     #[test]
     fn bottom_status_block_always_present() {
         let f = build_frame(&ctx("l1\nl2\nl3", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        // pending 3 行 + 状态区 6 行（横线/输入/横线/状态/目录渠道/用量）。
-        assert_eq!(lines.len(), 9, "帧行数 = pending+6：{lines:?}");
-        assert!(lines[3].starts_with("─"), "上横线");
+        // pending 3 行 + 底部 5 行（上边框/输入/下边框/footer1/footer2）。
+        assert_eq!(lines.len(), 8, "帧行数 = pending+5：{lines:?}");
+        assert!(lines[3].starts_with("─"), "上边框");
         assert!(lines[4].starts_with("> "), "输入行");
-        assert!(lines[5].starts_with("─"), "下横线");
-        assert!(
-            lines[6].contains("待命") && lines[6].contains("skill"),
-            "状态1 状态行+skill（#112-P4d 改版：状态行入状态区）"
-        );
+        assert!(lines[5].starts_with("─"), "下边框");
         // #136 TUI-2：末两行 = pi 同款 footer——第一行 cwd(分支 • 会话名)、
         // 第二行 左=计数+上下文 / 右=`模型 • 档位`（旧的「📁 目录 · 模型」「上下文 …」已退役）。
-        assert!(lines[7].contains("~/soxbot (main)"), "footer1 cwd+分支：{lines:?}");
+        assert!(lines[6].contains("~/soxbot (main)"), "footer1 cwd+分支：{lines:?}");
         assert!(
-            lines[8].contains("jingyuan/glm-5.3") && lines[8].contains("29.1%/1.0k"),
+            lines[7].contains("jingyuan/glm-5.3") && lines[7].contains("29.1%/1.0k"),
             "footer2 模型 + 上下文用量：{lines:?}"
         );
         // pending 3 行保头（完整历史行不尾随）；第三行「l3」在帧内。
         assert!(f.contains("l1") && f.contains("l3"), "完整行保头：{f}");
         // 无 pending ⇒ 纯状态区 6 行。
         let f2 = build_frame(&ctx("", 80, 24));
-        assert_eq!(f2.split("\r\n").count(), 6, "无 pending=6 行状态区");
+        assert_eq!(f2.split("\r\n").count(), 5, "无 pending = 5 行底部区");
     }
 
     /// #97 AC-2/AC-3：垂直截断不顶飞状态区（CJK 不劈字）；工具名实时显示。
@@ -852,14 +973,28 @@ mod frame_tests {
                 .join("\n")
         );
         let mut c = ctx(&text, 80, 24);
+        // #136 TUI-3：工具段只嵌在**运行态**上边框（pi 口径）。
+        c.state = TuiState::Tool;
         c.current_tool = Some("bash");
         let f = build_frame(&c);
         assert!(!f.contains("头部丢弃"), "头部应被垂直截断");
         assert!(f.contains("标记30"), "尾部保留");
-        assert!(f.contains("⚙ bash"), "当前工具段（新形态 · ⚙ 工具名）");
-        let mut c2 = ctx("", 80, 24);
-        c2.current_tool = None;
-        assert!(build_frame(&c2).contains("● 待命"));
+        // #136 TUI-3：活动区被裁剪（hidden>0）时，pi 会把状态段**降级为只用 spinner**
+        // 优先显示 `↑ N more`（`canFitOverflow` 判定）⇒ 长文本帧里工具段不在边框内。
+        assert!(f.contains("↑ 11 more"), "裁剪行数入上边框：{f}");
+        // 无裁剪时状态段完整（含当前工具）。
+        let mut c_short = ctx("短", 80, 24);
+        c_short.state = TuiState::Tool;
+        c_short.current_tool = Some("bash");
+        assert!(
+            build_frame(&c_short).contains("⚙ bash"),
+            "当前工具段（新形态 · ⚙ 工具名）"
+        );
+        let c2 = ctx("", 80, 24);
+        assert!(
+            !build_frame(&c2).contains("待命"),
+            "空闲态上边框不带状态段（pi 口径）"
+        );
         // #112-P4d：运行态转轮——tick 推进换帧字符。
         let mut c3 = ctx("", 80, 24);
         c3.state = TuiState::Thinking;
@@ -896,7 +1031,8 @@ mod frame_tests {
         );
         // 纯内容（无 pad）："> " + MARKER 剥码宽 = 2。
         assert_eq!(visible_cols("> \u{1b}_pi:c\u{7}"), 2);
-        assert!(f.contains("待命"));
+        // #136 TUI-3：空闲态**不嵌状态段**（pi：无 working 指示 ⇒ 纯横线边框）。
+        assert!(!f.contains("待命"), "空闲态边框不带状态段（pi 口径）：{f}");
         // #136 TUI-2：上下文用量改由 footer 第二行承载（`used%/limit`，不再有「上下文」字样）。
         assert!(f.contains("29.1%/1.0k"), "footer 用量段：{f}");
     }
@@ -922,11 +1058,14 @@ mod frame_tests {
     /// TC-A6-2：状态栏 skill 计数联动——计数变化 ⇒ 帧文案变化（render 纯逻辑断言）。
     #[test]
     fn tc_a6_2_status_bar_skill_count_linkage() {
+        // #136 TUI-3：状态段只嵌在**运行态**上边框（pi 口径）⇒ 取运行态断言。
         let mut c0 = ctx("", 80, 24);
+        c0.state = TuiState::Thinking;
         c0.skill_count = 0;
         let f0 = build_frame(&c0);
         assert!(f0.contains("skill: 0"), "0 技能也显式计数：{f0}");
         let mut c3 = ctx("", 80, 24);
+        c3.state = TuiState::Thinking;
         c3.skill_count = 3;
         let f3 = build_frame(&c3);
         assert!(f3.contains("skill: 3"), "计数入帧：{f3}");
@@ -947,7 +1086,7 @@ mod footer_tests {
     use super::*;
 
     /// 与 `frame_tests::ctx` 同形的最小帧上下文（footer 测试自备，避免跨模块取私有 helper）。
-    fn ctx(text: &str, width: usize, height: usize) -> FrameCtx<'_> {
+    pub(super) fn ctx(text: &str, width: usize, height: usize) -> FrameCtx<'_> {
         FrameCtx {
             text,
             state: TuiState::Idle,
@@ -1076,10 +1215,118 @@ mod footer_tests {
     fn tui2_frame_contains_footer_two_lines() {
         let f = build_frame(&ctx("流", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        assert_eq!(lines.len(), 1 + 6, "pending 1 行 + 状态区 6 行：{lines:?}");
-        assert!(lines[5].contains("~/soxbot (main)"), "第一行：{lines:?}");
-        assert!(lines[6].contains("jingyuan/glm-5.3 • high"), "第二行：{lines:?}");
-        assert!(lines[6].contains("29.1%/1.0k"), "上下文段：{lines:?}");
+        // #136 TUI-3：底部 5 行（上边框/输入/下边框/footer1/footer2）+ pending 1 行。
+        assert_eq!(lines.len(), 1 + 5, "pending 1 行 + 状态区 5 行：{lines:?}");
+        assert!(lines[4].contains("~/soxbot (main)"), "第一行：{lines:?}");
+        assert!(lines[5].contains("jingyuan/glm-5.3 • high"), "第二行：{lines:?}");
+        assert!(lines[5].contains("29.1%/1.0k"), "上下文段：{lines:?}");
         assert!(!f.contains("📁"), "旧目录行退役：{f:?}");
+    }
+}
+
+#[cfg(test)]
+mod tui3_border_tests {
+    use super::frame_tests::ctx;
+    use super::*;
+
+    fn colors() -> StatusColors {
+        StatusColors {
+            border: Some("34".to_string()),
+            label: Some("32".to_string()),
+            value: Some("37".to_string()),
+            state: Some("31".to_string()),
+            warn: None,
+            dim: None,
+            err: None,
+        }
+    }
+
+    /// pi `CustomEditor.renderTopBorder`：运行态嵌 `── {spinner} {状态} ────`；宽度恒等于 width。
+    #[test]
+    fn tui3_busy_border_embeds_status_and_keeps_width() {
+        let c = colors();
+        let line = top_border_line(40, Some("⠋ 思考中"), "⠋", 0, &c);
+        assert!(line.starts_with("\u{1b}[34m── "), "{line:?}");
+        assert!(line.contains("⠋ 思考中"), "{line:?}");
+        assert_eq!(visible_cols(&line), 40, "{line:?}");
+        // 状态段由**调用方**着色（本函数只负责嵌入与宽度），故此处状态未被 paint。
+        assert!(!line.contains("\u{1b}[32m"), "本函数不重复着色：{line:?}");
+    }
+
+    /// 空闲态（pi：无 working 指示 ⇒ 回落 `super.renderTopBorder`）= 纯横线。
+    #[test]
+    fn tui3_idle_border_is_plain() {
+        let c = colors();
+        let line = top_border_line(20, None, "", 0, &c);
+        assert_eq!(visible_cols(&line), 20);
+        assert!(!line.contains("more") && !line.contains("待命"), "{line:?}");
+        assert!(line.contains('─'), "{line:?}");
+    }
+
+    /// 裁剪（hidden>0）⇒ `↑ N more` 居中嵌入（pi `createScrollBorder`），不溢出。
+    #[test]
+    fn tui3_hidden_shows_centered_more_label() {
+        let c = colors();
+        let line = top_border_line(40, None, "", 7, &c);
+        assert!(line.contains(" ↑ 7 more "), "{line:?}");
+        assert_eq!(visible_cols(&line), 40, "{line:?}");
+        let stripped = line.replace("\u{1b}[34m", "");
+        assert!(stripped.starts_with(&"─".repeat(15)), "标签居中：{line:?}");
+    }
+
+    /// pi 降级链：状态段太长 ⇒ 让位给 `↑ N more`（状态降级为**只用 spinner**）。
+    #[test]
+    fn tui3_long_status_downgrades_to_spinner_for_overflow_label() {
+        let c = colors();
+        let long = format!("⠋ 思考中{}", "· 很长的段".repeat(3));
+        let line = top_border_line(40, Some(&long), "⠋", 3, &c);
+        assert!(line.contains("↑ 3 more"), "溢出标签优先：{line:?}");
+        assert!(line.contains("⠋"), "降级后仍显示 spinner：{line:?}");
+        assert!(!line.contains("思考中"), "长状态被降级掉：{line:?}");
+        assert_eq!(visible_cols(&line), 40, "{line:?}");
+    }
+
+    /// 极窄宽度四级兜底：**任何宽度/状态/裁剪组合都不得溢出**（帧完整性红线）。
+    #[test]
+    fn tui3_narrow_widths_never_overflow() {
+        let c = colors();
+        for w in [1usize, 3, 5, 6, 8, 12, 20] {
+            for (st, sp) in [
+                (Some("⠋ 思考中"), "⠋"),
+                (None, ""),
+                (Some("⠋"), "⠋"),
+                (Some(""), "⠋"),
+            ] {
+                for h in [0usize, 1, 99] {
+                    let line = top_border_line(w, st, sp, h, &c);
+                    assert!(
+                        visible_cols(&line) <= w,
+                        "w={w} st={st:?} h={h} 溢出：{line:?}"
+                    );
+                }
+            }
+        }
+        // w<=5：状态段放不下 ⇒ 纯横线（pi：statusWidth==0 ⇒ 回落 super）。
+        let tiny = top_border_line(5, Some("⠋ 很长的状态"), "⠋", 0, &c);
+        assert!(!tiny.contains(' '), "无状态段：{tiny:?}");
+    }
+
+    /// 帧集成：运行态帧的上边框含 spinner + 状态；底部恰好 5 行（pi 五行形态）。
+    #[test]
+    fn tui3_frame_top_border_carries_live_status() {
+        let mut ctx = ctx("", 80, 24);
+        ctx.state = TuiState::Thinking;
+        ctx.spinner_tick = 2;
+        ctx.colors = colors();
+        let f = build_frame(&ctx);
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        assert_eq!(lines.len(), 5, "无 pending ⇒ 5 行：{lines:?}");
+        assert!(lines[0].contains("⠹"), "帧首行 = 上边框（含 spinner）：{lines:?}");
+        assert!(lines[0].contains("思考中"), "{lines:?}");
+        assert!(lines[0].contains("\u{1b}[32m"), "状态段 label 色：{lines:?}");
+        assert!(lines[0].starts_with("\u{1b}[34m── "), "边框色（pi borderColor）：{lines:?}");
+        assert!(lines[1].starts_with("> "), "第二行 = 输入：{lines:?}");
+        assert!(lines[2].contains('─') && !lines[2].contains("思考中"), "第三行 = 下边框");
+        assert!(lines[2].contains("\u{1b}[34m"), "下边框同色：{lines:?}");
     }
 }
