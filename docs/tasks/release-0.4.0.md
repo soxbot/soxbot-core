@@ -1,0 +1,143 @@
+# Release Note — 0.4.0（**草案**：工具面 v2 / 多模态输入 / CLI 面补全 / TUI 1:1 复刻 pi）
+
+> **状态：草案（未触发发布门）**。按 AGENTS.md §5「版本号在发布门递增」，本文件先于版本抬升落档，
+> 只写文档、**不碰版本号 / tag / 推送**。§3、§4、§5 的空白项必须在发布门运行时补齐。
+> **本版不具备可发布性**：§4 独立评审（MANUAL 步）尚未完成。
+
+- 版本：`0.4.0-{commit-short-hash}`（**待发布门抬升**；当前 workspace 仍为 `0.3.0`）
+- 用户友好版：`0-4-0`
+- Tag：`v0.4.0`（**未打**，沿用 0.2.0/0.3.0 惯例：业主明示时补）
+- 分支：`main`（本批各 Epic 均直推 main 载体，同 0.3.0 批 C 先例；偏离登记见 §7）
+- 触发条件：**待业主明示**（本批 4 个 Epic 收口 + 独立评审通过后）
+- 日期：草案 2026-10-08
+
+## 1. 批次范围
+
+```console
+git log --oneline 8c07424..HEAD   # 156 commits（0.3.0 收官点 8c07424 → 本草案）
+```
+
+151 files changed, 32733 insertions(+), 1416 deletions(-)
+
+按 Epic 归并（括号内为子 Issue）：
+
+| # | 批次 | Epic / Issue | 内容 |
+| --- | --- | --- | --- |
+| 1 | 工具面 v2 | **#114**（#115–#122） | 工具注册表**单一真源** + 组词表 + 可用集同源（#115）· `search_grep` 正则（#116）· `fs_read offset/limit`（#117）· 角色工具白名单 sidecar + 能力校验 fail-fast（#118）· web 搜索 provider 抽象（#119）· git 只读工具（#120）· `fs_patch` 多文件补丁（#121）· 文档/schema/ADR/版本号收口（#122） |
+| 2 | 多模态输入 | **#125**（#129–#133） | `ChatMessage` **保序块化** `Vec<ContentBlock>` + 契约版本策略 + 落盘形态（#129，ADR-021）· 图片编码：openai data URL / anthropic base64 source（#130，抓出 anthropic 内容块不保序的真缺陷 `d5123b2`）· DEC 解码层：魔数嗅探 + 头部尺寸 + 上限 + 降采样（#131，引 `image` 0.25.10 + `ToolOutput` 通道拓宽）· `@file`（文本/图片）+ 管道 stdin 进首轮消息（#132）· 收口回写（#133） |
+| 3 | CLI 面补全 | **#124**（CLI-1～CLI-8） | 帮助系统 `-h/--help` + **单一真源表 + 防漂移断言**（CLI-2）· 模型面 6 旗（CLI-3）· 会话面 8 项（CLI-4）· 系统提示面三旗（CLI-5）· 工具选择面 `-t/-xt/-nt/-nbt`（CLI-6）· 界面与运行态 4 旗 + `--use-theme` 别名 + `--tui-mode regular\|fullscreen`（CLI-7）· `--` 结束选项解析（CLI-8 附录）· 本体后置 T12（CLI-8） |
+| 4 | TUI 1:1 复刻 pi | **#136**（#137–#141） | 工具事件数据面（`args`/`ok`/`summary`/`duration_ms` + 协议 `duration_ms`）（#137）· 主题**逐字照抄 pi** `dark/light` 全表 56 token（位级金标）+ footer 两行（#138）· 输入框上边框动态状态线（照 `renderTopBorder`）（#139）· 工具块调用摘要 + 结果预览 + 三态背景 + `ctrl+o`/`ctrl+t`（#140）· 输出左缩进 1 格 + `md*` 全角色直映射 + 收尾三态提示行（#141） |
+
+单点修复 / 研究：
+
+| # | commit | 说明 |
+| --- | --- | --- |
+| 5 | Bug ① / ADR-018 | `finish_reason:""` 被当作正常结束 ⇒ 掐流；改为 fail-loud + 托管强制（`f0513f5`/`0e15897`） |
+| 6 | ADR-019 | net 外发缺省**免审批**（`net.requireApproval=false`，业主裁定） |
+| 7 | `#123` spike | 能力形态路线图：F-1～F-7 覆盖矩阵 + 机械分档 + 三项裁定（优先级 F-7→F-2→F-4→F-1→F-3→F-5 / F-6 不研究 / 成本不批）+ **ADR-020**（`accepted`） |
+| 8 | `#126` | 思考档位端到端接线（openai `reasoning_effort` 原样透传、anthropic 预算表 + clamp、非法值 fail-loud、`--thinking` > 角色 > 全局三级归并）+ **ADR-022** |
+| 9 | `#127` | 裁定 `contract-check` **不进** `GATES_ALL`；缺口就地登记在 `scripts/gate.sh` |
+| 10 | `#128`(a) | journal 只记**模型原文**；失败/取消落 `system` + `[运行结论]`；契约退回展示层 |
+| 11 | `#134` | `-p` 交付契约「① 结论」取到模型前言（`final_answer` / `final_text` 分离） |
+| 12 | `#135` | coverage 边界随机红根因：测试内 TCP mock 夹具循环体内 `break` ⇒ 退出条件并入 `while`；lessons **L-O** |
+| 13 | `#142`（立案） | 渲染模型换代（备用屏 + 自绘文档）**仅立案**，无实现代码；ADR-023 **D-14** 加交叉引用 |
+
+**门禁/契约自身修的真缺陷**（都带回归）：`check-contract-compat.sh` **L2** 结构上恒 FAIL（`5124a09`）· **L3** 跨 message 假违规（`5acd29a`，lessons **L-Q**）· `classify-change.sh` 不可逆面判定对含 `*` 模式恒不命中（`2adec0e`）· phasing 期望值随参数表同步（`cdb53a4`）。
+
+**新增 ADR**：ADR-018 / 019 / 020 / 021 / 022 / 023（TUI 保真度：决策 1–11 + 差异 D-1～D-23）。
+**新增台账/门禁文档**：`docs/agents/gate-judgment-audit.md`（N 1341→1344）、lessons **L-O / L-P / L-Q**。
+
+## 2. 防漂移证据（定期全量门禁）
+
+| 日期 | 命令 | 结果 |
+| --- | --- | --- |
+| 2026-10-05（`c4c2dea`） | `bash scripts/gate.sh all` | **10/0/0** · coverage **95.01%** · standard violations=0 · locale-robust 5-0 · mapping 51-0 |
+| 2026-10-08（`#141` 收口） | `bash scripts/gate.sh all` | **10/0/0** · coverage **95.27%** |
+| 2026-10-08（各 Epic 收口点） | 逐门禁 | `unit` ✓ · `negative-tests.sh` **193/0/0** ✓ · `ci-check` ✓ · 契约 `check-contract-compat.sh` rc=0 ✓ |
+
+> AGENTS.md §1 要求「每个 Epic 收口或每日跑一次 `gate.sh all`」——上表为可核对的记录；
+> 发布门前若距最后一次超过一日，须**补跑一次并追加本表**。
+
+## 3. 发布门结果
+
+```console
+bash scripts/release-gate.sh --version 0.4.0    # 待运行
+```
+
+`RELEASE GATE SUMMARY` 原文：
+
+```text
+（待运行）
+```
+
+**`not_implemented` 处置**：
+
+- [ ] 本批**无** `not_implemented`；
+- [ ] 本批**有** `not_implemented`，清单与接受理由：
+
+| 未实现门禁 | 判据缺口 | 业主接受理由 |
+| --- | --- | --- |
+| | | |
+
+## 4. 独立评审（MANUAL 步）
+
+> **本节为空即不可发布**（AGENTS.md §7 发布门 Checklist）。
+
+| 项 | 内容 |
+| --- | --- |
+| 评审者 | （**待定**：独立于实现者的子代理 / 人） |
+| 评审范围 | `8c07424..HEAD` 共 156 commits / 151 files（安全 / 资源 / 架构偏离面；建议按 Epic 分段：① #114 ② #125 ③ #124 ④ #136 ⑤ 单点修复） |
+| 结论 | （待评） |
+| 产出文件 | `docs/tasks/release-0.4.0-review.md`（**待生成**） |
+| 未决 finding | （待填） |
+
+### 4.1 须向业主明示的**未做项与已知缺口**（发布前申报，不得默认「已完成」）
+
+| # | 项 | 现状 | 影响 |
+| --- | --- | --- | --- |
+| G1 | **#114 / #125 / #136 三个 Epic 仍未收口** | 子 Issue 已全部闭合，Epic 本体等独立评审 + 业主收口 | Epic 台账口径 |
+| G2 | **#129/#130/#131/#132/#133、#115–#122 的 S6 验收** | 已实现 + 门禁绿；**未走** test-acceptor 12 维验收 | 完成度裁判权在业主实测 |
+| G3 | **#124 CLI-9** | 挂起（`-e/-ne`、`--prompt-template` 等，依赖 #123 形态落地） | 旗面不完整 |
+| G4 | **#124 CLI-8 本体**（`--runtime`/`--runtime-url`） | 后置 **T12**（daemon 无 Run 通道 ⇒ 不留假旗面） | 旗面不完整 |
+| G5 | **#142 渲染模型换代** | 仅立案，**未开工** | 历史块折叠仍是 D-14 现状 |
+| G6 | **clippy warnings 37 条** | 存量（无 E 级错误） | 无功能影响 |
+| G7 | **MCP 子进程夹具并行偶发失败** | 存量 flaky（单线程跑必过） | 门禁偶发红 |
+| G8 | **无 tag / GitHub release** | 0.2.0、0.3.0 均未打 tag（沿用惯例） | 版本可追溯性依赖 Cargo + 本文件 |
+
+## 5. 评分与评级
+
+- 评级：（待评 · 口径见 [testing-gates.md](../agents/templates/testing-gates.md#4-验收评级)）
+- 得分：— / 100
+- 扣分台账：
+
+| 时间 | 阶段 | 事由 | 扣分 | 记录人 |
+| --- | --- | --- | --- | --- |
+| | | | | |
+
+## 6. 风险与回滚
+
+| 项 | 内容 |
+| --- | --- |
+| 主要风险 | ① **coverage 余量薄**：95.27%（硬下限 95%）⇒ 任何净增未覆盖行即可能翻红（已由 #135 消除抖动根因，但余量仍小）；② **协议面扩展**：`ToolCallFinished.duration_ms`、`BudgetUpdated.input/output_tokens`、`ChatMessage.blocks` 均为**新增可选字段**，向后兼容（旧客户端忽略未知字段），但需确认无字段号冲突（契约门禁 L1–L4 已覆盖）；③ **图像输入体积**：单图 5 MiB base64 / 20 张每请求 ⇒ 超大上下文成本；④ **新增依赖 `image = 0.25.10`**（ADR-017 已登记）；⑤ **TUI 结构级差异 D-14** 未消（#142 承接） |
+| 早期信号 | `gate.sh all` 10/0 连续多跑；负例 193/0/0；契约门禁 rc=0；真机 pty 逐批取证（状态线/工具块三态背景/`md*` 四色/缩进） |
+| 回滚方案 | 单仓单 `main`：`git revert` 批次区间，或整体 reset 至 `8c07424`（0.3.0 收官）。**无 schema 迁移面**（journal append-only，新增字段可选）；配置**向后兼容**（新参数全有缺省值：`--tui-mode` 缺省 `regular` 零行为变化）；无部署基础设施面 |
+
+## 7. 发布动作清单
+
+- [ ] 发布门 `failed=0`
+- [ ] 独立评审完成且无未决 finding
+- [ ] `not_implemented` 已由业主明示接受（或本批无）
+- [ ] 版本号已按规则递增并提交（`0.3.0` → `0.4.0`）
+- [ ] tag 已创建并推送（`v0.4.0`；沿用惯例可后置）
+- [ ] 载体偏离登记：本批各 Epic 直推 `main`（业主可追认）
+- [ ] 分支已删除（远端仅 `main` 与 `release/*`）
+
+## 8. 发布门执行记录
+
+```console
+bash scripts/release-gate.sh --version 0.4.0    # 待运行
+```
+
+```text
+（待运行）
+```
