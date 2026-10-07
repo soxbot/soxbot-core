@@ -102,6 +102,19 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
   ⚠️ **本 ADR 原写的「按位移锚定」（`Viewport::shift`）是自拟语义，已撤回并删除该 API**；
   现在本仓只用 `Viewport::clamp`（= 上述两者），宽度 / resize / 主题 / 折叠**全走这一条**。
 
+### 决策 10（DOC-4，第一片）：文本选择锚在**文档坐标**，高亮用**反显**，复制用 **OSC 52**
+
+| 口径 | pi 实测 | 本仓 |
+| --- | --- | --- |
+| 选区坐标 | `{scrollView,row,col}`（取文本读 `box.scrollContentLines`）⇒ 滚动/重排后跟**内容**走 | `Spot { line, col }`（文档行号 + **可见列**） |
+| 手势 | `button&3`；左键 + 释放（SGR `m` ⇒ `button===3`）；`(button&32)!==0` = 拖动 | 同（接线片实现） |
+| 点击 vs 拖动 | 拖动 = 按下期间收到 **motion**（无条件置位）；释放时 `!dragged && 同格` ⇒ **点击不复制** | 同（`Release::{Idle,Click,Selected}`） |
+| 高亮 | **反显** `ESC[7m`，区间内**每个 SGR 后重申** `7m`，离开 `ESC[27m` | 同（`selection::highlight`，测试逐字节锚定） |
+| 复制 | **OSC 52**：`ESC]52;c;{base64}BEL`；编码后 **> 100000 字符则拒绝** | 同（`MAX_OSC52_ENCODED_LENGTH`，拒绝 + 提示，不截断） |
+| 触发 | 释放时且发生过拖动；`copyOnSelect` **缺省 true** | 同（缺省 true） |
+| 滚动条按下 | 滑块上 `grab = y - thumbTop`；轨道上 `grab = thumbHeight/2` + **先跳转**（中心对齐指针） | 同（`scroll::scrollbar_press`） |
+| 滚动条拖拽 | `thumbOffset = clamp(y - trackTop - grab, 0, maxThumbOffset)`；`scrollTop = round(ratio × maxScrollTop)`；`maxThumbOffset = 0 ⇒ 0` | 同（`scroll::scrollbar_drag_scroll_top`，四角边界逐值锚定） |
+
 ## 3. 与 pi 的差异（登记）
 
 | 编号 | 差异 | 说明 |
@@ -123,6 +136,12 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-38**（DOC-3） | **每帧全量重渲染**（`render_lines` 遍历全部块 = O(文档)），pi 为**可视区虚拟化**（`visibleStackEntries` = O(视口)） | DOC-5 性能红线处置（先登记，不假装已优化） |
 | **D-39**（DOC-3） | pi 的 `followEnd` / `followSuppressedAtEnd` **配置面**未做（本仓固定「缺省跟随；滚回底部即恢复」） | DOC-5 |
 | **D-40**（DOC-3） | pi 的**主题文件热加载 / 逐 token 覆盖**未做（本仓 `/theme` 只切内建/`themes/*.json` 整套）；另：**纯正文不带 SGR**（用终端缺省前景色）⇒ 换主题对纯正文无可见差异 | 后置（后者为设计取舍，非缺陷） |
+| **D-41**（DOC-4） | **双击/三击选词/选行**（pi `selectionGranularity: character/word/line`）未做 | 后置 |
+| **D-42**（DOC-4） | 拖动到视口边缘的**自动滚动**（pi 50 ms 定时 `autoScrollSelection`）未做 | 后置 |
+| **D-43**（DOC-4） | 复制**回退链**未做：pi 在 OSC 52 不可用/远程会话时回退 `pbcopy`/`xclip`/`wl-copy`/WSL 剪贴板；本仓**只发 OSC 52**（超长拒绝 + 提示） | 后置（业主可裁） |
+| **D-44**（DOC-4） | `copyOnSelect` / `fullscreenScrollbar` 等**配置面**未做（缺省 = pi 缺省：复制开、滚动条 auto） | DOC-5 |
+| **D-45**（DOC-4） | 选区跨行末列按**可见列**对齐（pi 用 grapheme cell 范围 ⇒ 组合字符可能差一格） | 后置 |
+| **D-46**（DOC-4） | 滚动条 hover 态只按鼠标位置判定（pi 还有 overlay 命中 / `pressedUrl` 等交互） | 后置 |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
@@ -189,3 +208,14 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | AC-3-5 折叠态跨重排 | 文档级状态（`tools_expanded`/`thinking_hidden`）与宽度/主题无关；`doc1_fullscreen_document_fold_and_dump` 守住 |
 | AC-3-6 滚动条随 resize | `scroll::tests::scrollbar_geometry_*`（按新 `viewport_height` / 新内容行数）+ 集成帧断言 |
 | AC-3-7 regular 零变化 | `doc3_regular_mode_unaffected_by_resize` |
+
+### DOC-4 第一片（[#146](https://github.com/soxbot/soxbot-core/issues/146)）
+
+| AC | 证据 |
+| --- | --- |
+| AC-4-1 区间归一化/越界 | `selection::tests::bounds_are_ordered` / `clear_resets_state` / 越界 `text()` ⇒ `None` |
+| AC-4-2 取文本按可见列 | `selection::tests::text_slices_visible_columns_and_drops_sgr`（SGR 不入剪贴板）/ `text_keeps_wide_characters_whole` |
+| AC-4-3 反显高亮 | `selection::tests::highlight_is_inverse_and_reapplied_after_sgr`（逐字节）/ `highlight_ranges_cover_start_and_end_lines` |
+| AC-4-4 滚动条按下判定 | `scroll::tests::scrollbar_press_detects_thumb_and_centers_on_track` |
+| AC-4-5 拖拽换算 | `scroll::tests::scrollbar_drag_maps_pointer_to_scroll_top`（含夹紧与 `max_thumb_offset = 0`） |
+| AC-4-6/4-7/4-8（复制时机 / OSC 52 上限 / regular） | **接线片（4-3~4-5）待实现**，本期只落纯逻辑 |

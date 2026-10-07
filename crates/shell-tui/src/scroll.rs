@@ -230,6 +230,42 @@ pub fn scrollbar_cell(
     })
 }
 
+/// pi `handleScrollbarMouseEvent` 的按下判定：返回 `(是否命中滑块, grab_offset)`。
+///
+/// **不在滑块上**（点轨道）⇒ `grab_offset = 滑块高 / 2`——pi 先「跳转」把滑块**中心**对齐指针，
+/// 随后进入拖拽（`scrollbar_drag_scroll_top`）。
+#[must_use]
+pub fn scrollbar_press(geo: &ScrollbarGeometry, y: usize) -> (bool, usize) {
+    let on_thumb = y >= geo.thumb_top && y < geo.thumb_top + geo.thumb_height;
+    let grab_offset = if on_thumb {
+        y - geo.thumb_top
+    } else {
+        geo.thumb_height / 2
+    };
+    (on_thumb, grab_offset)
+}
+
+/// pi `scrollScrollbarToPointer`：拖到指针 `y` ⇒ 新的 `scroll_top`。
+///
+/// `thumb_offset = clamp(y - track_top - grab_offset, 0, track_height - thumb_height)`；
+/// `max_thumb_offset == 0` ⇒ `0`（不可拖）。
+#[must_use]
+pub fn scrollbar_drag_scroll_top(
+    geo: &ScrollbarGeometry,
+    pointer_y: usize,
+    grab_offset: usize,
+) -> usize {
+    let max_thumb_offset = geo.track_height.saturating_sub(geo.thumb_height);
+    let thumb_offset = pointer_y
+        .saturating_sub(geo.track_top + grab_offset)
+        .min(max_thumb_offset);
+    if max_thumb_offset == 0 {
+        0
+    } else {
+        (thumb_offset as f64 / max_thumb_offset as f64 * geo.max_scroll_top as f64).round() as usize
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +386,54 @@ mod tests {
         );
         assert_eq!(scrollbar_cell(&g, 2, false), Some((SB_TRACK, SB_TRACK_SGR)));
         assert_eq!(scrollbar_cell(&g, 10, false), None, "轨道之外无单元");
+    }
+
+    /// **#142 DOC-4 / F8**：按下判定——滑块上取 `y - thumb_top`；轨道上取 `thumb_height / 2`（并跳转）。
+    #[test]
+    fn scrollbar_press_detects_thumb_and_centers_on_track() {
+        let geo = ScrollbarGeometry {
+            column: 1,
+            track_top: 0,
+            track_height: 20,
+            thumb_top: 6,
+            thumb_height: 5,
+            max_scroll_top: 180,
+        };
+        assert_eq!(scrollbar_press(&geo, 6), (true, 0), "滑块顶端");
+        assert_eq!(scrollbar_press(&geo, 10), (true, 4), "滑块末端（含）");
+        assert_eq!(scrollbar_press(&geo, 11), (false, 2), "滑块下方 ⇒ 轨道（中心对齐）");
+        assert_eq!(scrollbar_press(&geo, 5), (false, 2), "滑块上方 ⇒ 轨道（中心对齐）");
+        assert_eq!(scrollbar_press(&geo, 0), (false, 2), "轨道顶端");
+    }
+
+    /// **#142 DOC-4 / F9**：拖拽换算逐值锚定（含夹紧与 `max_thumb_offset == 0`）。
+    #[test]
+    fn scrollbar_drag_maps_pointer_to_scroll_top() {
+        // content 200 / viewport 20 ⇒ max_scroll_top 180；thumb = max(2, round(400/200)) = 2。
+        let geo = scrollbar_geometry(200, 20, 0, true).expect("溢出 ⇒ 有几何");
+        assert_eq!((geo.thumb_height, geo.max_scroll_top), (2, 180));
+        // 指针在抓握点上 ⇒ 位移 0。
+        assert_eq!(scrollbar_drag_scroll_top(&geo, 1, 1), 0, "顶端 ⇒ 0");
+        // 拖到底 ⇒ 满位移。
+        assert_eq!(
+            scrollbar_drag_scroll_top(&geo, 19, 1),
+            180,
+            "底端 ⇒ max_scroll_top"
+        );
+        // 中间逐值：thumb_offset 10 / max 18 × 180 = 100。
+        assert_eq!(scrollbar_drag_scroll_top(&geo, 10, 0), 100, "中间线性映射");
+        // 越界（指针超出轨道）⇒ 夹紧，不越界、不 panic。
+        assert_eq!(scrollbar_drag_scroll_top(&geo, 999, 0), 180, "下越界夹紧");
+        assert_eq!(scrollbar_drag_scroll_top(&geo, 0, 0), 0, "上越界夹紧");
+        // 轨道 == 滑块（不可拖）⇒ 0。
+        let flat = ScrollbarGeometry {
+            column: 1,
+            track_top: 0,
+            track_height: 5,
+            thumb_top: 0,
+            thumb_height: 5,
+            max_scroll_top: 3,
+        };
+        assert_eq!(scrollbar_drag_scroll_top(&flat, 4, 2), 0, "无位移空间 ⇒ 0");
     }
 }

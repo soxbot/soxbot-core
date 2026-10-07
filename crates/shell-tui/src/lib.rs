@@ -19,6 +19,8 @@ pub mod render;
 pub mod slash;
 pub mod screen;
 pub mod scroll;
+// #142 DOC-4：文本选择（纯逻辑；锚在文档坐标 + 反显高亮）
+pub mod selection;
 pub mod state;
 pub mod viewport;
 
