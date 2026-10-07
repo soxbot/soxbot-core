@@ -334,12 +334,19 @@ pub fn block_sgr(role: crate::tui_style::Role) -> (String, String) {
 pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
     let m = mode();
     if m == ColorMode::Ansi16 {
+        // 16 色档：pi 的 md\* 角色裁成 ANSI16 近似（无真彩时的降级表）。
         return soxbot_shell_tui::markdown::SyntaxColors {
             code: "7".to_string(), // 反显（16 色档无真彩底色）
             code_bg: String::new(),
+            code_block: "32".to_string(), // pi mdCodeBlock = 绿
+            code_block_border: "2".to_string(),
             heading: "1;35".to_string(), // 粗体紫
-            bullet: "32".to_string(),
+            bullet: "35".to_string(),    // pi mdListBullet = 紫
             quote: "2".to_string(),
+            quote_border: "2".to_string(),
+            hr: "2".to_string(),
+            link: "36".to_string(),
+            link_url: "2".to_string(),
         };
     }
     let t = current();
@@ -353,9 +360,15 @@ pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
     soxbot_shell_tui::markdown::SyntaxColors {
         code: f(token_of(&t, "mdCode")),
         code_bg: b(t.user_bg),
+        code_block: f(token_of(&t, "mdCodeBlock")),
+        code_block_border: f(token_of(&t, "mdCodeBlockBorder")),
         heading: f(token_of(&t, "mdHeading")),
         bullet: f(token_of(&t, "mdListBullet")),
         quote: f(token_of(&t, "mdQuote")),
+        quote_border: f(token_of(&t, "mdQuoteBorder")),
+        hr: f(token_of(&t, "mdHr")),
+        link: f(token_of(&t, "mdLink")),
+        link_url: f(token_of(&t, "mdLinkUrl")),
     }
 }
 
@@ -1024,9 +1037,36 @@ mod tests {
         let sc3 = syntax_colors();
         assert!(sc3.active());
         assert_eq!(sc3.code, "7", "16 色档行内码走反显");
-        assert_eq!(sc3.bullet, "32");
+        // #136 TUI-5：16 色降级表照 pi 角色语义（bullet 紫、codeBlock 绿、link 青、hr dim）。
+        assert_eq!(sc3.bullet, "35");
+        assert_eq!(sc3.code_block, "32");
+        assert_eq!(sc3.link, "36");
+        assert_eq!(sc3.hr, "2");
+        assert!(sc3.active());
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
+        // #136 TUI-5：md\* 全角色逐一命中主题表（token 名写错 ⇒ 退化 muted/空 ⇒ 当场炸）。
+        let sc4 = syntax_colors();
+        for (name, got, token) in [
+            ("code_block", &sc4.code_block, "mdCodeBlock"),
+            ("code_block_border", &sc4.code_block_border, "mdCodeBlockBorder"),
+            ("quote_border", &sc4.quote_border, "mdQuoteBorder"),
+            ("hr", &sc4.hr, "mdHr"),
+            ("link", &sc4.link, "mdLink"),
+            ("link_url", &sc4.link_url, "mdLinkUrl"),
+        ] {
+            assert_eq!(
+                got,
+                &token_sgr(token),
+                "{name} 应取 {token}（不得退化为 muted）"
+            );
+            assert!(!got.is_empty(), "{name} 不得为空");
+        }
+        // 两两不同：代码块(绿) ≠ 引用(muted) ≠ 链接(蓝) —— 旧实现「代码块当引用上色」的回归守卫。
+        assert_ne!(sc4.code_block, sc4.quote);
+        assert_ne!(sc4.code_block, sc4.link);
+        // 边框色：pi 里 `mdCodeBlockBorder` 与 `mdQuoteBorder` **都是 muted**（实测同值）。
+        assert_eq!(sc4.code_block_border, sc4.quote_border);
     }
 
     /// token_sgr 三档矩阵（P6e 补）：truecolor/256 直取、Ansi16 降级 16 色码

@@ -575,9 +575,27 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         // 折行是 SGR-aware（wrap_ansi：CJK 不劈字、色码整体跟随、APC 零宽）。
         let mut wrapped: Vec<String> = Vec::new();
         for l in &all {
-            let mut ws = crate::markdown::wrap_ansi(l, width.saturating_sub(1));
+            // #136 TUI-5：工具块行自带铺满背景的 1 格缩进 ⇒ 去标记后原样；其余行缩进 1 格
+            //（可用宽度各减 1，避免缩进后越过右边界触发终端自动折行）。
+            let (tool, body) = match l.strip_prefix(TOOL_MARK) {
+                Some(rest) => (true, rest),
+                None => (false, *l),
+            };
+            let avail = if tool {
+                width.saturating_sub(1)
+            } else {
+                width.saturating_sub(2)
+            };
+            let mut ws = crate::markdown::wrap_ansi(body, avail);
             if ws.is_empty() {
                 ws.push(String::new());
+            }
+            if !tool {
+                for w in ws.iter_mut() {
+                    if !w.is_empty() {
+                        w.insert(0, ' ');
+                    }
+                }
             }
             wrapped.extend(ws);
         }
@@ -676,6 +694,36 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // ★ raw mode 下终端不做 \n→\r\n 翻译（ONLCR 关闭）——行分隔必须显式 \r\n，
     //   否则每行写完列位置不归零 ⇒ 内容沿列方向堆积成「多列马赛克」（#94 走查实证）。
     lines.join("\r\n")
+}
+
+/// 工具块行标记（不可见 SOT）：工具块**整行铺背景**、左缩进已含在块内
+///（pi `Box(1,1)`），故不再套输出缩进（#136 TUI-5）。标记在 `indent_output`
+/// 与组帧处剥除，绝不落到终端。
+pub const TOOL_MARK: char = '\u{2}';
+
+/// 输出 1 格缩进（#136 TUI-5，业主：「输出紧贴左边栏」）：逐行处理——
+///
+/// - 工具块行（[`TOOL_MARK`] 开头）：**去标记、不缩进**（背景已从第 0 列铺满）；
+/// - 色条行（`\u{1}` 开头，cli `tui_style::BAR_MARK`）：**原样**（满宽色条自己管宽度）；
+/// - 空行：原样；
+/// - 其余：前置 1 空格（pi `Markdown(text, paddingX=1)`）。
+#[must_use]
+pub fn indent_output(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.lines().count());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if let Some(rest) = line.strip_prefix(TOOL_MARK) {
+            out.push_str(rest);
+        } else if line.starts_with('\u{1}') || line.is_empty() {
+            out.push_str(line);
+        } else {
+            out.push(' ');
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// 流式缓冲：token 增量累积 + 尾部跟随（裁定 #7）。
@@ -1079,6 +1127,55 @@ pub struct Rgb {
     pub r: u8,
     pub g: u8,
     pub b: u8,
+}
+
+#[cfg(test)]
+mod tui5_indent_tests {
+    use super::frame_tests::ctx;
+    use super::*;
+
+    /// `indent_output`：普通行 +1、工具行去标记不缩进、色条行原样、空行原样。
+    #[test]
+    fn tui5_indent_output_rules() {
+        let raw = format!(
+            "正文甲\n{TOOL_MARK}{}\n\u{1}条\n\n尾",
+            "\u{1b}[48;2;1;2;3m 工具行"
+        );
+        let out = indent_output(&raw);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines[0], " 正文甲", "普通行缩进 1");
+        assert!(lines[1].starts_with("\u{1b}[48;2;1;2;3m"), "工具行去标记：{:?}", lines[1]);
+        assert!(!lines[1].starts_with(' '), "工具行不重复缩进");
+        assert_eq!(lines[2], "\u{1}条", "色条行原样");
+        assert_eq!(lines[3], "", "空行原样");
+        assert_eq!(lines[4], " 尾");
+        // 无标记/无色条 ⇒ 每行 +1（pi `paddingX=1`）。
+        assert_eq!(indent_output("a\nb"), " a\n b");
+        // 标记不会残留（缩进层是唯一剥除点）。
+        assert!(!indent_output(&raw).contains(TOOL_MARK));
+    }
+
+    /// 组帧：活动区正文左缩进 1；工具块行保持原样（背景从第 0 列铺满）。
+    #[test]
+    fn tui5_frame_indents_body_but_not_tool_block() {
+        let body_ctx = ctx("正文一\n正文二", 40, 24);
+        let f = build_frame(&body_ctx);
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        let body: Vec<&&str> = lines
+            .iter()
+            .filter(|l| l.contains("正文一") || l.contains("正文二"))
+            .collect();
+        assert_eq!(body.len(), 2, "两行正文：{lines:?}");
+        assert!(body[0].starts_with(" 正文一"), "{:?}", body[0]);
+        assert!(body[1].starts_with(" 正文二"), "{:?}", body[1]);
+        // 工具块行（带标记）在帧里既无标记也不额外缩进。
+        let tool = format!("{TOOL_MARK}\u{1b}[48;2;1;2;3m 工具行");
+        let mut tool_ctx = ctx("", 40, 24);
+        tool_ctx.text = &tool;
+        let f2 = build_frame(&tool_ctx);
+        assert!(f2.contains("\u{1b}[48;2;1;2;3m 工具行"), "{f2:?}");
+        assert!(!f2.contains(TOOL_MARK), "标记不得进帧");
+    }
 }
 
 #[cfg(test)]

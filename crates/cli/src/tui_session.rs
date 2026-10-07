@@ -855,7 +855,32 @@ pub fn run_tui(
                         t.out = Some((*ok, summary.clone(), *duration_ms));
                     }
                 }
-                RunEvent::Finished(_) => {
+                RunEvent::Finished(outcome) => {
+                    // #136 TUI-5：收尾三态提示行（pi `assistant-message.js`：截断/中止/错误
+                    // 都在消息流里出一行 error 色文本）。文案用本仓中文口径，语义照 pi。
+                    // `length` 截断在核心已折成 `RunOutcome::Failed("…被截断…")`（run.rs），
+                    // 故此处按 Failed/Cancelled 两臂渲染即可（不另造状态）。
+                    match outcome {
+                        soxbot_core::agent::RunOutcome::Failed(m) => {
+                            let text = if m.contains("截断") {
+                                format!("响应被截断（未完成）：{m}")
+                            } else {
+                                format!("运行失败：{m}")
+                            };
+                            // 角色 `ToolErr` = pi 的 error 色（对话区错误行统一用这一档）。
+                            sb.push(&format!("{}\n", crate::tui_style::paint(crate::tui_style::Role::ToolErr, &text)));
+                        }
+                        soxbot_core::agent::RunOutcome::Cancelled => {
+                            sb.push(&format!(
+                                "{}\n",
+                                crate::tui_style::paint(
+                                    crate::tui_style::Role::ToolErr,
+                                    "已中止：响应不完整（Ctrl+C/Esc 取消）"
+                                )
+                            ));
+                        }
+                        soxbot_core::agent::RunOutcome::Succeeded => {}
+                    }
                     flush_live(
                         &mut sb,
                         &mut live_thinking,
@@ -1802,9 +1827,11 @@ pub fn run_tui(
             let (w, _) = backend.size();
             let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
                 &fresh,
-                w.saturating_sub(1),
+                w.saturating_sub(2),
                 &crate::tui_theme::syntax_colors(),
             );
+            // #136 TUI-5：输出缩进 1 格（工具块行去标记不缩进；色条行原样）。
+            let fresh = soxbot_shell_tui::render::indent_output(&fresh);
             let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
             if let Err(e) = backend.commit(&fresh) {
                 let _ = backend.leave();
@@ -1859,9 +1886,10 @@ pub fn run_tui(
         let (w, _) = backend.size();
         let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
             &fresh,
-            w.saturating_sub(1),
+            w.saturating_sub(2),
             &crate::tui_theme::syntax_colors(),
         );
+        let fresh = soxbot_shell_tui::render::indent_output(&fresh);
         let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
         let _ = backend.commit(&fresh);
     }
@@ -4420,6 +4448,97 @@ mod tests {
         );
     }
     // ── #136 TUI-4：工具块（调用摘要 + 结果预览 + 折叠开关） ──
+
+    // ── #136 TUI-5：收尾三态提示行（截断/中止/错误，error 色） ──
+
+    /// 跑一轮并指定收尾事件（工具块测试的 `run_tui4` 只收 Succeeded）。
+    fn run_tui5(keys: Vec<Key>, outcome: soxbot_core::agent::RunOutcome) -> MockBackend {
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+            on_event(&RunEvent::TextDelta("半截正文".into()));
+            on_event(&RunEvent::Finished(outcome.clone()));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        backend
+    }
+
+    /// 截断（`length`）/ 错误 / 中止三态：消息流里出提示行；成功态**不出**提示行。
+    #[test]
+    fn tui5_outcome_notice_lines() {
+        use soxbot_core::agent::RunOutcome;
+        let keys = || -> Vec<Key> {
+            text_keys("目标").into_iter().chain([Key::Enter]).collect()
+        };
+        // 「截断」措辞与 pi `Response was truncated before completion.` 同义（本仓中文口径）。
+        let trunc = run_tui5(
+            keys(),
+            RunOutcome::Failed("输出达到 max_tokens 上限被截断——请缩小目标".into()),
+        );
+        assert!(
+            trunc.frames_contain("响应被截断（未完成）"),
+            "截断提示行（原话：{}）",
+            "输出达到 max_tokens 上限被截断"
+        );
+        // 普通失败：原文进提示行（fail-loud，不吞原因）。
+        let failed = run_tui5(keys(), RunOutcome::Failed("模型超时".into()));
+        assert!(failed.frames_contain("运行失败：模型超时"), "失败原因可见");
+        // 中止（Esc/Ctrl+C 取消）：pi aborted 同义。
+        let cancelled = run_tui5(keys(), RunOutcome::Cancelled);
+        assert!(cancelled.frames_contain("已中止：响应不完整"), "中止提示行");
+        // 成功：不得凭空出错误行（防误报）。
+        let ok = run_tui5(keys(), RunOutcome::Succeeded);
+        assert!(!ok.frames_contain("运行失败："), "成功态不出失败行");
+        assert!(!ok.frames_contain("已中止"), "成功态不出中止行");
+    }
+
+    /// #136 TUI-5 提示行用 error 色（pi error 档）；降级态（无色）仍有文字。
+    #[test]
+    fn tui5_notice_line_uses_error_color() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let painted = crate::tui_style::paint(
+            crate::tui_style::Role::ToolErr,
+            "运行失败：模型超时",
+        );
+        assert!(
+            painted.starts_with(&format!("\u{1b}[{}m", crate::tui_theme::token_sgr("err"))),
+            "收尾提示用 err 色：{painted:?}"
+        );
+        crate::tui_style::set_enabled(false);
+        let plain = crate::tui_style::paint(
+            crate::tui_style::Role::ToolErr,
+            "运行失败：模型超时",
+        );
+        assert_eq!(plain, "运行失败：模型超时", "降级零回退");
+    }
 
     /// 跑一轮 TUI（可脚本化按键 + 事件流），返回 Mock 后端便于断言帧序列。
     fn run_tui4(keys: Vec<Key>, gate: Option<&str>, events: Vec<RunEvent>) -> MockBackend {

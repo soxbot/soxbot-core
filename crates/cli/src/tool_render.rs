@@ -393,7 +393,14 @@ pub fn render_block(
                 .into_iter()
                 .map(move |seg| (sgr.clone(), seg))
         })
-        .map(|(sgr, seg)| paint_bg_line(bg_token, &sgr, &seg, line_w))
+        .map(|(sgr, seg)| {
+            // #136 TUI-5：工具块行带标记 ⇒ 缩进层不重复缩进（背景已从第 0 列铺满）。
+            format!(
+                "{}{}",
+                soxbot_shell_tui::render::TOOL_MARK,
+                paint_bg_line(bg_token, &sgr, &seg, line_w)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -420,6 +427,12 @@ fn paint_bg_line(bg_token: &str, sgr: &str, text: &str, line_w: usize) -> String
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 去工具块标记（#136 TUI-5：标记只供缩进层识别，不进终端也不计列）。
+    fn unmark(l: &str) -> &str {
+        l.strip_prefix(soxbot_shell_tui::render::TOOL_MARK)
+            .unwrap_or(l)
+    }
 
     /// 调用行：逐工具摘要照 pi 表（表驱动）。
     #[test]
@@ -592,7 +605,7 @@ mod tests {
         assert_eq!(crate::tui_style::tok_bg("toolSuccessBg"), "48;2;37;65;49");
         assert_eq!(crate::tui_style::tok_bg("toolErrorBg"), "48;2;91;40;42");
         let starts = |s: &str, token: &str| {
-            s.starts_with(&format!("\u{1b}[{}m", crate::tui_style::tok_bg(token)))
+            unmark(s).starts_with(&format!("\u{1b}[{}m", crate::tui_style::tok_bg(token)))
         };
         assert!(starts(&pending, "toolPendingBg"), "{pending:?}");
         assert!(starts(&done, "toolSuccessBg"), "{done:?}");
@@ -600,8 +613,9 @@ mod tests {
         // 每行可见宽度 ≤ width-1（不触发终端自动折行）。
         for block in [&pending, &done, &failed] {
             for l in block.split('\n') {
+                assert!(l.starts_with(soxbot_shell_tui::render::TOOL_MARK), "块行带标记");
                 assert!(
-                    soxbot_shell_tui::render::visible_cols(l) <= w - 1,
+                    soxbot_shell_tui::render::visible_cols(unmark(l)) <= w - 1,
                     "行宽溢出：{:?}",
                     l
                 );
@@ -609,6 +623,20 @@ mod tests {
         }
         // 耗时进调用行（dim 段）+ 结果预览在块内。
         assert!(done.contains("1.5s"), "{done:?}");
+        // 标记只出现在行首（缩进层按行剥除）。
+        assert!(
+            done.split('\n')
+                .all(|l| l.strip_prefix(soxbot_shell_tui::render::TOOL_MARK).is_some_and(
+                    |r| !r.contains(soxbot_shell_tui::render::TOOL_MARK)
+                )),
+            "标记只在行首：{done:?}"
+        );
+        assert!(
+            soxbot_shell_tui::render::indent_output(&done)
+                .lines()
+                .all(|l| !l.starts_with(soxbot_shell_tui::render::TOOL_MARK)),
+            "indent_output 必须剥掉工具标记"
+        );
         assert!(done.contains('a') && done.contains('b'), "{done:?}");
         assert!(failed.contains("失败正文"), "{failed:?}");
         // 标题/输出前景色来自主题表（不是默认色）。
@@ -718,7 +746,7 @@ mod tests {
         let lines: Vec<&str> = block.split('\n').collect();
         assert!(lines.len() >= 3, "{block}");
         for l in &lines {
-            assert!(soxbot_shell_tui::render::visible_cols(l) <= 29, "{l:?}");
+            assert!(soxbot_shell_tui::render::visible_cols(unmark(l)) <= 29, "{l:?}");
         }
         assert!(!block.contains('\u{fffd}'), "不劈字：{block}");
     }

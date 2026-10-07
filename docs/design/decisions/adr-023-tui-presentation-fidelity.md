@@ -63,6 +63,19 @@ pi 源码（`dist/modes/interactive/**`）后，本仓现状与 pi 有**五类**
    ② `ctrl+o`（pi `app.tools.expand`）/ `ctrl+t`（pi `app.thinking.toggle`）**当场**改变这一块。
    键位照 pi 缺省；`/hotkeys` 已列出。
 
+9. **输出左缩进 1 格**（TUI-5 `#141`）：正文/思考/工具输出内容左缩进 1（pi
+   `Markdown(text, paddingX=1)`、工具块 `Box(1,1)`）。工具块已把缩进含在**背景内**
+   （`TOOL_MARK` 标记行由缩进层识别后**不重复缩进**）；用户提示的满宽色条自行管宽度，
+   也不缩进。
+10. **markdown 角色 = pi `getMarkdownTheme()` 十个 `md*` 直映射**（TUI-5）：`mdHeading`/
+    `mdLink`/`mdLinkUrl`/`mdCode`/`mdCodeBlock`/`mdCodeBlockBorder`/`mdQuote`/`mdQuoteBorder`/
+    `mdHr`/`mdListBullet`——**删掉「代码块当引用上色」的旧近似**（pi 里 `mdCodeBlock` 是绿、
+    `mdQuote` 是 muted）。流式（活动区）与落盘（scrollback）两条路径**同取 `tui_theme`**，
+    不再有第二处硬编码色。
+11. **收尾三态提示行**（TUI-5）：截断（核心把 `finish_reason == "length"` 折成
+    `RunOutcome::Failed("…被截断…")`）/ 运行失败 / 已中止，各在消息流出**一行 err 色**文本
+    （pi `assistant-message.js` 的 truncated/aborted/error 语义）。
+
 ## 3. 理由
 
 - **「1:1」只能靠抄，不能靠调**：色值/间距/阈值这类东西「看着差不多」不能验收 ⇒ 用
@@ -96,6 +109,11 @@ pi 源码（`dist/modes/interactive/**`）后，本仓现状与 pi 有**五类**
 | D-17（TUI-4） | 调用行显示**本仓工具名**（`fs_list`/`fs_read`/`search_grep`…） | pi 显示 `ls`/`read`/`grep`（其工具名即如此）。参数摘要形态照 pi（`$ cmd`、`in <path>`、`/pat/`、`path:a-b`） |
 | D-18（TUI-4） | **无**结构化截断警告（`[Truncated: …]`） | pi 从 `result.details.truncation` 取；本仓事件面只有文本摘要（工具自身说明已含截断信息） |
 | D-19（TUI-4） | 工具块**无鼠标点击展开**（`MouseRegion`） | pi 左键点结果区即展开；本仓 backend 无鼠标事件面（加分项，需先扩 backend，另立 Issue） |
+
+| D-20（TUI-5） | **流式阶段不做 markdown 结构渲染**（标题/列表/代码块在**落盘时**才重排）；角色色两路同源，但结构重排仍会造成「落盘瞬间字号/前缀变化」 | 既有设计（#112-P6c：普通 prose 不重排，防与流式尾随语义打架）。Issue 要求的「提交前后**着色**一致」已满足（同 token 源）；**结构**变化仍在，登记在案 |
+| D-21（TUI-5） | 链接解析只处理**成对** `[文字](地址)`；被链接切开的粗体/行内码在该段不再二次解析 | 本仓是轻量渲染器，pi 用完整 markdown 解析器。链接拼接形态取 `文字(地址)`（pi 的确切拼接未逐字复刻 —— **未复现项**，如需逐字对齐再核） |
+| D-22（TUI-5） | 用户消息用**满宽色条**（既有的 `BAR_MARK` 机制）而非 pi 的 `userMessageBg` 背景块 | 两者都是「整行底色 + 专属前景」；色条是本仓既有观感（#112-P6j 业主拍板），不改为 pi 的背景块形态 |
+| D-23（TUI-5） | **无** `mdCodeBlock` 的行内高亮（语法着色） | pi 按语言做 token 高亮；本仓代码块单色。属未做项 |
 
 ## 5. 后果
 
