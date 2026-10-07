@@ -76,6 +76,18 @@ impl Viewport {
         }
     }
 
+    /// 直接设置屏顶行号（pi `ScrollView.scrollTo`）；**滚到底即恢复跟随**（pi 在
+    /// `updateLayout` 里以 `currentScrollTop === maxScrollTop` 复位 `followingEnd`）——DOC-4
+    /// 滚动条拖拽用它。
+    pub fn set_top(&mut self, top: usize, total: usize, height: usize) {
+        self.top = top;
+        self.stick_bottom = false;
+        self.clamp(total, height);
+        if self.top >= Self::max_top(total, height) {
+            self.stick_bottom = true;
+        }
+    }
+
     /// 跳文档顶部（脱离跟随）。
     pub fn to_top(&mut self) {
         self.top = 0;
@@ -187,5 +199,25 @@ mod tests {
         v2.clamp(10, 0);
         assert_eq!(v2.window(10, 0), (10, 10));
         assert_eq!(Viewport::max_top(10, 0), 10);
+    }
+
+    /// **#142 DOC-4**：`set_top`（pi `scrollTo`）——夹紧；**到底即恢复跟随**。
+    #[test]
+    fn set_top_clamps_and_refollows_at_bottom() {
+        let mut v = Viewport::new();
+        v.set_top(30, 100, 10);
+        assert_eq!(v.window(100, 10), (30, 40));
+        assert!(!v.stick_bottom(), "中间位置 ⇒ 脱离跟随");
+        v.set_top(999, 100, 10);
+        assert_eq!(v.window(100, 10), (90, 100), "越界夹紧到 max_top");
+        assert!(v.stick_bottom(), "拖到底 ⇒ 恢复跟随（pi updateLayout 口径）");
+        v.set_top(0, 100, 10);
+        assert_eq!(v.window(100, 10), (0, 10));
+        assert!(!v.stick_bottom());
+        // 文档装得下屏 ⇒ 恒贴底（top 0 = max 0）。
+        let mut v2 = Viewport::new();
+        v2.set_top(5, 3, 10);
+        assert_eq!(v2.window(3, 10), (0, 3));
+        assert!(v2.stick_bottom());
     }
 }

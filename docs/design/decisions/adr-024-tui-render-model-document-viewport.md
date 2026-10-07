@@ -142,6 +142,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-44**（DOC-4） | `copyOnSelect` / `fullscreenScrollbar` 等**配置面**未做（缺省 = pi 缺省：复制开、滚动条 auto） | DOC-5 |
 | **D-45**（DOC-4） | 选区跨行末列按**可见列**对齐（pi 用 grapheme cell 范围 ⇒ 组合字符可能差一格） | 后置 |
 | **D-46**（DOC-4） | 滚动条 hover 态只按鼠标位置判定（pi 还有 overlay 命中 / `pressedUrl` 等交互） | 后置 |
+| **D-47**（DOC-4） | 复制提示**落会话文本流**（`ⓘ 已复制 N 字符到剪贴板（OSC 52）`）；pi 是**浮层 + 超时**（`flash`） | 后置（浮层机制另立） |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
@@ -218,4 +219,8 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | AC-4-3 反显高亮 | `selection::tests::highlight_is_inverse_and_reapplied_after_sgr`（逐字节）/ `highlight_ranges_cover_start_and_end_lines` |
 | AC-4-4 滚动条按下判定 | `scroll::tests::scrollbar_press_detects_thumb_and_centers_on_track` |
 | AC-4-5 拖拽换算 | `scroll::tests::scrollbar_drag_maps_pointer_to_scroll_top`（含夹紧与 `max_thumb_offset = 0`） |
-| AC-4-6/4-7/4-8（复制时机 / OSC 52 上限 / regular） | **接线片（4-3~4-5）待实现**，本期只落纯逻辑 |
+| AC-4-6 复制时机 | `doc4_drag_selects_and_copies_osc52`（释放一次 ⇒ 复制一次，载荷无 SGR）/ `doc4_click_does_not_copy`（未拖动 ⇒ 不复制） |
+| AC-4-7 OSC 52 上限 | `screen::tests::osc52_sequence_and_length_cap`（编码 100000 接受、100002 拒绝）+ `base64_standard_vectors` |
+| AC-4-8 regular 零变化 | regular 不开鼠标上报、鼠标/滚动键落「无动作」臂（`doc2/doc3_regular_*` 同族断言） |
+| AC-4-9 滚动条拖拽 | `doc4_scrollbar_drag_scrolls_document`（拖滑块 ⇒ 窗口到更早内容 + 滑块字形出现） |
+| AC-4-10 真机 | pty 取证（见 #146 评论） |

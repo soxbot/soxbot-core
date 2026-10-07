@@ -146,6 +146,50 @@ pub fn paint_frame<W: Write>(
     out.flush()
 }
 
+/// pi `MAX_OSC52_ENCODED_LENGTH`：**编码后**超过此长度 ⇒ 拒绝（不截断）。
+pub const MAX_OSC52_ENCODED_LENGTH: usize = 100_000;
+
+/// pi `emitOsc52`：`ESC]52;c;{base64}BEL`；编码后 > [`MAX_OSC52_ENCODED_LENGTH`] ⇒ `None`（拒绝）。
+///
+/// 说明：pi 在本机还优先用原生剪贴板（`pbcopy`/`xclip`/`wl-copy`，见 ADR-024 **D-43**），
+/// 本仓只发 OSC 52（终端若支持则由终端转发到系统剪贴板）。
+#[must_use]
+pub fn osc52(text: &str) -> Option<String> {
+    let enc = base64(text.as_bytes());
+    if enc.len() > MAX_OSC52_ENCODED_LENGTH {
+        return None;
+    }
+    Some(format!("\u{1b}]52;c;{enc}\u{7}"))
+}
+
+/// 标准 base64（含 padding）——**零新增依赖**（只用于 OSC 52）。
+#[must_use]
+pub fn base64(data: &[u8]) -> String {
+    const AL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(AL[(n >> 18) as usize & 63] as char);
+        out.push(AL[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            AL[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            AL[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// 退出转写（照 pi `afterTerminalStop`）：逐行 `\r\n` + `\r ESC[2K` + 行内容，
 /// 末尾补 `\r\n` ⇒ 光标留在新行，shell 提示符干净起行。
 ///
@@ -361,5 +405,31 @@ mod tests {
         assert_eq!(strip_marks("前\u{1b}_pi:c\u{7}后"), "前后");
         // 未终止的 APC：整体丢弃也不 panic。
         assert_eq!(strip_marks("x\u{1b}_pi:c"), "x");
+    }
+
+    /// **#142 DOC-4**：base64 标准向量（RFC 4648）+ UTF-8 多字节。
+    #[test]
+    fn base64_standard_vectors() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64("你好".as_bytes()), "5L2g5aW9");
+    }
+
+    /// **#142 DOC-4 / F6**：OSC 52 序列形态与**超长拒绝**（pi `MAX_OSC52_ENCODED_LENGTH = 100000`）。
+    #[test]
+    fn osc52_sequence_and_length_cap() {
+        assert_eq!(osc52("foo").as_deref(), Some("\u{1b}]52;c;Zm9v\u{7}"));
+        assert_eq!(osc52("").as_deref(), Some("\u{1b}]52;c;\u{7}"));
+        // 恰好不超：75000 字节 ⇒ 编码 100000 ⇒ 仍接受。
+        let ok = "a".repeat(75_000);
+        assert_eq!(osc52(&ok).map(|s| s.len()), Some(100_000 + 8), "恰好上限 ⇒ 接受（前缀 ESC]52;c; 7 + base64 100000 + BEL 1）");
+        // 超过一格即拒（不截断、不猜）。
+        let too_long = "a".repeat(75_001);
+        assert_eq!(osc52(&too_long), None, "超上限必须拒绝");
     }
 }

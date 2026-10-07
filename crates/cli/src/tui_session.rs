@@ -92,9 +92,20 @@ pub trait TermBackend {
         let _ = (lines, max_rows, notice);
         Ok(())
     }
+    /// **#142 DOC-4**：写一段原始序列（OSC 52 剪贴板）；返回**是否真的写出**
+    /// （regular / 未支持 ⇒ `false`，调用方据此决定要不要报「已复制」）。
+    fn write_clipboard(&mut self, seq: &str) -> std::io::Result<bool> {
+        let _ = seq;
+        Ok(false)
+    }
 }
 
 impl TermBackend for Terminal {
+    fn write_clipboard(&mut self, seq: &str) -> std::io::Result<bool> {
+        Terminal::write_raw(self, seq)?;
+        Ok(true)
+    }
+
     fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()> {
         Terminal::draw(self, ctx)
     }
@@ -179,6 +190,43 @@ impl LiveTool {
 /// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
 ///
 /// `thinking_hidden` ＝ 落盘时刻的思考块可见性（折叠 ⇒ 该块文本**不进历史**）。
+/// **#142 DOC-4**：`copyOnSelect` 缺省（pi `fullscreenCopyOnSelect ?? true`）。
+///
+/// 配置面后置（ADR-024 **D-44**）⇒ 本仓固定 pi 的缺省值：**选中即复制（开）**。
+const COPY_ON_SELECT: bool = true;
+
+/// **#142 DOC-4**：该鼠标事件是否落在**滚动条列**（屏最右列）。
+fn x_at_scrollbar_column(key: &Key, w: usize) -> bool {
+    let x = match key {
+        Key::MouseDown(x, _) | Key::MouseDrag(x, _) | Key::MouseUp(x, _) => *x,
+        _ => return false,
+    };
+    w > 0 && x + 1 >= w
+}
+
+/// **#142 DOC-4**：复制选区（pi `copyTextToClipboard`）——发 **OSC 52**
+/// （`ESC]52;c;{base64}BEL`）。三条口径：
+///
+/// - 编码后超过 [`soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH`] ⇒ **拒绝**（不截断、不猜）；
+/// - 终端未接受（regular / 不支持）⇒ 如实说**失败**（不谎报「已复制」）；
+/// - 成功 ⇒ 闪一条提示（pi 闪 `Copied!`；本仓落到会话文本流，浮层+超时后置 = ADR-024 **D-47**）。
+fn copy_selection(backend: &mut dyn TermBackend, sb: &mut StreamBuffer, text: Option<&str>) {
+    let Some(text) = text.filter(|t| !t.is_empty()) else {
+        return;
+    };
+    let chars = text.chars().count();
+    match soxbot_shell_tui::screen::osc52(text) {
+        Some(seq) => match backend.write_clipboard(&seq) {
+            Ok(true) => sb.push(&format!("ⓘ 已复制 {chars} 字符到剪贴板（OSC 52）\n")),
+            _ => sb.push("ⓘ 复制失败：终端未接受剪贴板序列（可退出全屏后用原生选择/复制）\n"),
+        },
+        None => sb.push(&format!(
+            "ⓘ 选区过大（{chars} 字符；OSC 52 编码上限 {}），未复制\n",
+            soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH
+        )),
+    }
+}
+
 /// #142 DOC-2：把滚动条单元**覆盖**到行尾单元格（pi `replaceScrollbarCell` 的等价物）。
 ///
 /// 文档行是**含 SGR** 的渲染产物 ⇒ 裁剪必须 ANSI 感知（折到 `width - 1` 可见列），
@@ -784,6 +832,11 @@ pub fn run_tui(
     let mut last_scroll_at: Option<std::time::Instant> = None;
     // 键位滚页需要「上一帧的文档窗口行数」（pain 时刷新）。
     let mut doc_rows_last: usize = 1;
+    // #142 DOC-4：选区（锚在**文档坐标**；Sheet 与视口/滚动无关）+ 滚动条拖拽抓握偏移
+    // + 上一帧窗口首行（屏坐标 → 文档坐标要靠它换算）。
+    let mut selection = soxbot_shell_tui::selection::Selection::new();
+    let mut scrollbar_drag: Option<usize> = None;
+    let mut doc_window_start: usize = 0;
     // 上一帧的文档总行数：重排（折叠/换宽度/换主题）后按位移锚定视口（AC-2-6）。
     // #142 DOC-3：**不再**做「按位移锚定」——pi `ScrollView.updateLayout` 的口径是
     // 「跟随 ⇒ 钉 maxScrollTop；否则**只夹紧**」，本仓 `Viewport::clamp` 即等价物。
@@ -1111,6 +1164,82 @@ pub fn run_tui(
                 }
                 // 滚动条 `auto` 档：滚动后 1 s 内可见（pi `scrollbarHideDelayMs`）。
                 last_scroll_at = Some(std::time::Instant::now());
+            }
+            // #142 DOC-4（鼠标，口径照 pi `handleSelectionMouseEvent` / `handleScrollbarMouseEvent`）：
+            // 左键按下 / 拖动 / 释放——**选区**或**滚动条拖拽**（先判滚动条，命中则清选区）。
+            // **仅全屏**拦截（regular 不开鼠标上报 ⇒ 也不会到这儿）。
+            Key::MouseDown(..) | Key::MouseDrag(..) | Key::MouseUp(..) if fullscreen => {
+                let (w, _) = backend.size();
+                let total = doc.render_lines(w, info.home.as_deref()).len();
+                // 屏坐标 → 文档坐标：文档窗口占屏顶 `doc_rows_last` 行，窗口首行 = `doc_window_start`；
+                // 落到活动区（帧）里 ⇒ 夹到文档末行（pi 夹到滚动视口可见范围）。
+                let spot = |x: usize, y: usize| {
+                    let row = doc_window_start + y.min(doc_rows_last.saturating_sub(1));
+                    soxbot_shell_tui::selection::Spot::new(row.min(total.saturating_sub(1)), x)
+                };
+                // 最右列 = 滚动条列（pi `geometry.column` 取最右列）；溢出 + 指针在该列 ⇒ 可见。
+                let geo = if x_at_scrollbar_column(&key, w) && total > doc_rows_last {
+                    soxbot_shell_tui::scroll::scrollbar_geometry(
+                        total,
+                        doc_rows_last,
+                        viewport.top(),
+                        true,
+                    )
+                } else {
+                    None
+                };
+                match key {
+                    Key::MouseDown(x, y) => {
+                        if let Some(geo) = geo {
+                            let (on_thumb, grab) = soxbot_shell_tui::scroll::scrollbar_press(&geo, y);
+                            selection.clear(); // pi：滚动条按下先清选区
+                            if !on_thumb {
+                                // 点轨道 ⇒ 先跳转（滑块中心对齐指针），再进入拖拽。
+                                let top = soxbot_shell_tui::scroll::scrollbar_drag_scroll_top(
+                                    &geo, y, grab,
+                                );
+                                viewport.set_top(top, total, doc_rows_last);
+                            }
+                            scrollbar_drag = Some(grab);
+                            last_scroll_at = Some(std::time::Instant::now());
+                        } else {
+                            selection.press(spot(x, y));
+                        }
+                    }
+                    Key::MouseDrag(x, y) => {
+                        if let Some(grab) = scrollbar_drag {
+                            let top = geo.map_or(viewport.top(), |geo| {
+                                soxbot_shell_tui::scroll::scrollbar_drag_scroll_top(&geo, y, grab)
+                            });
+                            viewport.set_top(top, total, doc_rows_last);
+                            last_scroll_at = Some(std::time::Instant::now());
+                        } else {
+                            selection.drag(spot(x, y)); // 未按下 ⇒ 内部忽略
+                        }
+                    }
+                    Key::MouseUp(x, y) => {
+                        if scrollbar_drag.take().is_some() {
+                            // 拖拽结束（pi `stopScrollbarDrag`）。
+                        } else {
+                            match selection.release(spot(x, y)) {
+                                // 点击（未拖动且同格）⇒ 不复制，清选区（pi 同）。
+                                soxbot_shell_tui::selection::Release::Click => selection.clear(),
+                                soxbot_shell_tui::selection::Release::Selected { .. } => {
+                                    if COPY_ON_SELECT {
+                                        let lines = doc.render_lines(w, info.home.as_deref());
+                                        copy_selection(
+                                            &mut *backend,
+                                            &mut sb,
+                                            selection.text(&lines).as_deref(),
+                                        );
+                                    }
+                                }
+                                soxbot_shell_tui::selection::Release::Idle => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             // #136 TUI-4：`ctrl+o` 折叠/展开工具输出（pi `app.tools.expand`）。
             // 活块当场重绘（活动区每帧重画）；已落盘块不可回溯（ADR-023 D-14）。
@@ -1901,8 +2030,16 @@ pub fn run_tui(
             Key::Down => {
                 line.hist_down();
             }
-            // #142 DOC-2：滚动键在 **regular** 模式不拦截（等价「无动作」⇒ #141 行为）。
-            Key::PageUp | Key::PageDown | Key::CtrlHome | Key::CtrlEnd | Key::Wheel(_, _) => {}
+            // #142 DOC-2/DOC-4：滚动键与鼠标键在 **regular** 模式不拦截（等价「无动作」
+            // ⇒ #141 行为：regular 不开鼠标上报，选择/复制不参与）。
+            Key::PageUp
+            | Key::PageDown
+            | Key::CtrlHome
+            | Key::CtrlEnd
+            | Key::Wheel(_, _)
+            | Key::MouseDown(_, _)
+            | Key::MouseUp(_, _)
+            | Key::MouseDrag(_, _) => {}
             Key::Other | Key::Resize => {}
         }
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
@@ -2043,9 +2180,27 @@ pub fn run_tui(
             doc_rows_last = doc_rows;
             viewport.clamp(lines.len(), doc_rows);
             let (s0, e0) = viewport.window(lines.len(), doc_rows);
-            // #142 DOC-2（AC-2-5）：滚动条 `auto` 档——**内容溢出** + **近 1 s 滚动过**才画；
-            // 右列是**覆盖**上去的（不重排文档宽度 ⇒ 不触发重折行）。
+            // #142 DOC-4：屏坐标 → 文档坐标要用「窗口首行」。
+            doc_window_start = s0;
             let mut window: Vec<String> = lines[s0..e0].to_vec();
+            // #142 DOC-4：选区**反显**（pi `applySelection`；区间内每个 SGR 后重申 `7m`）。
+            if let Some((start, end)) = selection.highlight_ranges() {
+                for (i, row) in window.iter_mut().enumerate() {
+                    let li = s0 + i;
+                    if li < start.line || li > end.line {
+                        continue;
+                    }
+                    let from = if li == start.line { start.col } else { 0 };
+                    let to = if li == end.line {
+                        end.col + 1
+                    } else {
+                        usize::MAX
+                    };
+                    *row = soxbot_shell_tui::selection::highlight(row, from, to);
+                }
+            }
+            // #142 DOC-2（AC-2-5）：滚动条 `auto` 档——**内容溢出** + **近 1 s 滚动过**才画；
+            // 右列是**覆盖**上去的（不重排文档宽度 ⇒ 不触发重折行）。pi 顺序：先选区、后滚动条。
             let active = last_scroll_at
                 .is_some_and(|t| t.elapsed().as_millis() < u128::from(soxbot_shell_tui::scroll::SCROLLBAR_HIDE_DELAY_MS));
             if let Some(geo) = soxbot_shell_tui::scroll::scrollbar_geometry(
@@ -2134,6 +2289,8 @@ mod tests {
         /// **#142 DOC-3**：当前终端尺寸（注入 `Key::Resize` 时切到 `resize_q` 下一项）。
         size_cur: std::sync::Mutex<(usize, usize)>,
         resize_q: std::sync::Mutex<std::collections::VecDeque<(usize, usize)>>,
+        /// **#142 DOC-4**：收到的剪贴板原始序列（OSC 52）。
+        clipboard: std::sync::Mutex<Vec<String>>,
         /// 空闲帧计数（队列空 && exit_when_idle ⇒ 计满 30 帧 ≈1s 发 CtrlC——
         /// 保证契约先上屏再退出，#94）。
         idle_ticks: std::sync::Mutex<u32>,
@@ -2162,6 +2319,7 @@ mod tests {
                 docs: std::sync::Mutex::new(Vec::new()),
                 size_cur: std::sync::Mutex::new((80, 24)),
                 resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
+                clipboard: std::sync::Mutex::new(Vec::new()),
                 dump: std::sync::Mutex::new(None),
             }
         }
@@ -2178,6 +2336,7 @@ mod tests {
                 docs: std::sync::Mutex::new(Vec::new()),
                 size_cur: std::sync::Mutex::new((80, 24)),
                 resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
+                clipboard: std::sync::Mutex::new(Vec::new()),
                 dump: std::sync::Mutex::new(None),
             }
         }
@@ -2198,6 +2357,11 @@ mod tests {
         /// **#142 DOC-1**：各帧文档窗口的行数序列（折叠/展开 ⇒ 行数变化）。
         fn doc_rows(&self) -> Vec<usize> {
             self.docs.lock().unwrap().iter().map(Vec::len).collect()
+        }
+
+        /// **#142 DOC-4**：收到的剪贴板序列。
+        fn clipboard(&self) -> Vec<String> {
+            self.clipboard.lock().unwrap().clone()
         }
 
         /// **#142 DOC-1**：退出转写内容。
@@ -2233,6 +2397,11 @@ mod tests {
         fn size(&self) -> (usize, usize) {
             // #142 DOC-3：可变尺寸（`resized()` 排队，`Key::Resize` 生效）。
             *self.size_cur.lock().unwrap()
+        }
+        fn write_clipboard(&mut self, seq: &str) -> std::io::Result<bool> {
+            // #142 DOC-4：记账（断言 OSC 52 内容）。
+            self.clipboard.lock().unwrap().push(seq.to_string());
+            Ok(true)
         }
         fn is_fullscreen(&self) -> bool {
             self.fullscreen
@@ -2284,11 +2453,23 @@ mod tests {
                             // 否则键会在块出现前就被消费，测不到切换效果）。
                             | Key::CtrlO
                             | Key::CtrlT
+                            // #142 DOC-4：鼠标首键同样挂门（等文档内容上屏，否则坐标落在空文档上）。
+                            | Key::MouseDown(_, _)
+                            | Key::MouseDrag(_, _)
+                            | Key::MouseUp(_, _)
                     )
                     && !self.served_answer.load(std::sync::atomic::Ordering::SeqCst);
                 if answer_gated {
+                    // 全屏自绘时文档也在屏上 ⇒ 关键词命中「活动帧」**或**「文档窗口」都算可见
+                    // （#142 DOC-4：门控关键字常取自文档内容）。
                     let gate_open = self.answer_gate.as_ref().is_some_and(|kw| {
                         self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
+                            || self
+                                .docs
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|d| d.iter().any(|l| l.contains(kw)))
                     });
                     if !gate_open {
                         return Ok(None);
@@ -5376,6 +5557,134 @@ mod tests {
         assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
         assert!(backend.dumped().is_none(), "regular 不得 dump");
         assert!(backend.frames_contain("普通一轮"), "regular 仍走既有帧路径");
+    }
+
+    /// 测试用 base64 解码（校验 OSC 52 载荷；编码侧的 RFC 向量在 `screen` 测试里钉住）。
+    fn b64_decode(s: &str) -> Vec<u8> {
+        const AL: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let idx = |c: char| AL.find(c).map(|i| i as u32);
+        let mut out = Vec::new();
+        for chunk in s.as_bytes().chunks(4) {
+            let mut n = 0u32;
+            let mut pad = 0;
+            for (i, b) in chunk.iter().enumerate() {
+                let v = if *b == b'=' {
+                    pad += 1;
+                    0
+                } else {
+                    idx(*b as char).expect("合法 base64")
+                };
+                n |= v << (18 - 6 * i);
+            }
+            out.push((n >> 16) as u8);
+            if pad < 2 {
+                out.push((n >> 8) as u8);
+            }
+            if pad < 1 {
+                out.push(n as u8);
+            }
+        }
+        out
+    }
+
+    /// **#142 DOC-4**（AC-4-6/4-7）：全屏拖动选择 ⇒ 释放即复制：发 **OSC 52**
+    /// （`ESC]52;c;{base64}BEL`），载荷 = 选中文本（**不含 SGR**）；且文档出现**反显**高亮。
+    #[test]
+    fn doc4_drag_selects_and_copies_osc52() {
+        let body: String = (1..=20).map(|i| format!("行{i:02} abc\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        // 门控：等文档上屏（帧里出现「行20」）再发鼠标键（坐标才落在真实内容上）。
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome, // 窗口钉在文档顶 ⇒ 屏坐标→文档坐标稳定（消流式竞态）
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 8),
+                Key::MouseUp(6, 8),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行05"));
+        let clips = backend.clipboard();
+        assert_eq!(clips.len(), 1, "释放一次 ⇒ 复制一次：{clips:?}");
+        let seq = &clips[0];
+        assert!(seq.starts_with("\u{1b}]52;c;"), "OSC 52 前缀：{seq:?}");
+        assert!(seq.ends_with('\u{7}'), "BEL 收尾：{seq:?}");
+        let payload = &seq["\u{1b}]52;c;".len()..seq.len() - 1];
+        let text = String::from_utf8(b64_decode(payload)).expect("UTF-8");
+        assert!(!text.is_empty(), "复制内容不得为空");
+        assert!(text.contains('行'), "载荷应是选中的文档文本：{text:?}");
+        assert!(!text.contains("\u{1b}"), "剪贴板不得含 SGR：{text:?}");
+        // 反显高亮出现在帧里（选区保留到下次按下）。
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(
+            docs.iter()
+                .any(|d| d.iter().any(|l| l.contains("\u{1b}[7m"))),
+            "选中后文档必须出现反显（7m）"
+        );
+    }
+
+    /// **#142 DOC-4**（AC-4-6）：**点击不复制**（未拖动且同格 ⇒ `Release::Click`）。
+    ///
+    /// 先 `ctrl+home` 把窗口钉在文档顶（否则流式增长会让**同一屏坐标**在按下/释放之间映射到
+    /// 不同文档行 ⇒ pi 口径下那本来就是「选了一行」，不是点击）。
+    #[test]
+    fn doc4_click_does_not_copy() {
+        let events = vec![RunEvent::TextDelta("行01 abc\n".into())];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome,
+                Key::MouseDown(2, 1),
+                Key::MouseUp(2, 1),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行01"));
+        assert!(
+            backend.clipboard().is_empty(),
+            "原位点击不得复制：{:?}",
+            backend.clipboard()
+        );
+    }
+
+    /// **#142 DOC-4 / F8·F9**（AC-4-4/4-5）：滚动条**滑块拖拽** ⇒ 视口按 pi 换算位移
+    /// （拖到滑块上方 ⇒ 窗口上移到更早内容）；拖拽态滚动条保持可见。
+    #[test]
+    fn doc4_scrollbar_drag_scrolls_document() {
+        let body: String = (1..=40).map(|i| format!("行{i:02}\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        // 80 列 ⇒ 滚动条列 = x 79；内容 41 行 > 文档区 19 行 ⇒ 溢出。
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::MouseDown(79, 10), // 贴底时滑块在轨道下半（thumb_top ≈ 10）
+                Key::MouseDrag(79, 4),
+                Key::MouseUp(79, 4),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行40"));
+        let docs = backend.docs.lock().unwrap().clone();
+        let head = |f: &Vec<String>| -> String {
+            f.first()
+                .map(|l| l.trim_start().chars().take(3).collect())
+                .unwrap_or_default()
+        };
+        let heads: Vec<String> = docs
+            .iter()
+            .filter(|d| d.len() >= 10)
+            .map(head)
+            .collect();
+        assert!(
+            heads.iter().any(|h| h.as_str() < "行20"),
+            "拖拽后必须出现更早的窗口：{heads:?}"
+        );
+        // 拖拽态：滚动条字形出现（活动态 = 近 1 s 滚动过）。
+        assert!(
+            docs.iter().any(|d| d.iter().any(|l| l.contains('█') || l.contains('┃'))),
+            "拖拽/滚动后必须画滚动条滑块"
+        );
     }
 
     fn live_thing(name: &str) -> LiveTool {

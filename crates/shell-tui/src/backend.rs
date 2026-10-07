@@ -59,6 +59,12 @@ pub enum Key {
     CtrlEnd,
     /// 滚轮（#142 DOC-2）：`(方向, Alt)`；方向 `-1` = 上、`+1` = 下（Alt ⇒ pi ×5）。
     Wheel(i8, bool),
+    /// 左键按下（#142 DOC-4）：屏坐标 `(x, y)`（0 基，SGR 1006 上报）。
+    MouseDown(usize, usize),
+    /// 左键释放（#142 DOC-4）。
+    MouseUp(usize, usize),
+    /// 左键**按下期间**的移动（#142 DOC-4；pi 用 `button & 32` 判定拖动）。
+    MouseDrag(usize, usize),
     Resize,
     Other,
 }
@@ -359,6 +365,14 @@ impl Terminal {
             .unwrap_or((80, 24))
     }
 
+    /// **#142 DOC-4**：写一段**原始序列**到终端（当前用途：OSC 52 剪贴板）。
+    ///
+    /// 直接走 `self.out`（与绘制同一条流）⇒ 与同步输出/差分绘制不打架；写完 flush。
+    pub fn write_raw(&mut self, seq: &str) -> std::io::Result<()> {
+        self.out.write_all(seq.as_bytes())?;
+        self.out.flush()
+    }
+
     /// 画活动区帧（#112-P6a/P6i）：组帧（纯逻辑）→ 差异检测 → 从
     /// [`Self::content_row`]（内容末尾）起重绘；空间不足时滚动腾位。
     /// 无变化不重绘（#94）。
@@ -515,6 +529,16 @@ impl Terminal {
                 Event::Mouse(me) => Some(match me.kind {
                     MouseEventKind::ScrollUp => Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT)),
                     MouseEventKind::ScrollDown => Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT)),
+                    // #142 DOC-4：左键按下 / 拖动 / 释放（坐标 0 基，SGR 1006）。
+                    MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                        Key::MouseDown(me.column as usize, me.row as usize)
+                    }
+                    MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
+                        Key::MouseUp(me.column as usize, me.row as usize)
+                    }
+                    MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
+                        Key::MouseDrag(me.column as usize, me.row as usize)
+                    }
                     _ => Key::Other,
                 }),
                 _ => None,
