@@ -17,7 +17,9 @@ pub mod input;
 pub mod markdown;
 pub mod render;
 pub mod slash;
+pub mod screen;
 pub mod state;
+pub mod viewport;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

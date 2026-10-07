@@ -127,6 +127,10 @@ pub struct Terminal {
     osc_swallow_left: u32,
     /// **#124 CLI-7 ①(a)**：本次会话的渲染模式（决定 `enter`/`leave` 是否进出备用屏）。
     mode: TuiMode,
+    /// **#142 DOC-1**：上一帧**自绘文档**屏（差分基准；仅全屏模式用）。
+    last_doc_frame: Option<Vec<String>>,
+    /// **#142 DOC-1**：备用屏是否已退出（[`Self::leave_dump`] 已退屏 ⇒ `leave` 不重复退）。
+    alt_down: bool,
 }
 
 impl Terminal {
@@ -148,7 +152,8 @@ impl Terminal {
                 out.execute(crossterm::terminal::Clear(ClearType::All))?;
             }
             TuiMode::Fullscreen => {
-                out.execute(crossterm::terminal::EnterAlternateScreen)?;
+                // #142 DOC-1：进屏同时**禁自动换行**（自绘模型下行宽由我们保证）+ 清屏归位。
+                crate::screen::enter_alt_screen(&mut out)?;
             }
         }
         out.execute(crossterm::cursor::MoveTo(0, 0))?;
@@ -164,7 +169,88 @@ impl Terminal {
             swallowing_osc: false,
             osc_swallow_left: 0,
             mode,
+            last_doc_frame: None,
+            alt_down: false,
         })
+    }
+
+    /// **#142 DOC-1**：本会话是否全屏自绘模式。
+    #[must_use]
+    pub fn is_fullscreen(&self) -> bool {
+        self.mode == TuiMode::Fullscreen
+    }
+
+    /// **#142 DOC-1**：整屏自绘一帧（全屏模式；regular 走 [`Self::commit`]/[`Self::draw`]）。
+    ///
+    /// `doc_lines` = 文档渲染行（已含宽度换行、已剥标记）；活动区帧由 `ctx` 现构。
+    /// 布局：**文档窗口在上、活动区钉在屏底**（文档不足一屏时上方补空行 ⇒ 活动区
+    /// 位置稳定，不随内容多少上下跳）。宽度换行由文档层负责（进屏已禁自动换行）。
+    pub fn paint_document(
+        &mut self,
+        doc_lines: &[String],
+        ctx: &render::FrameCtx,
+    ) -> std::io::Result<()> {
+        if !self.is_fullscreen() {
+            return Ok(());
+        }
+        let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
+        self.height = h;
+        let frame = render::build_frame(ctx);
+        let frame_lines: Vec<&str> = frame.split("\r\n").collect();
+        let avail = (h as usize).saturating_sub(frame_lines.len());
+        // 文档窗口贴活动区之上：只取尾部 avail 行，不足则上方补空行。
+        let start = doc_lines.len().saturating_sub(avail);
+        let shown = &doc_lines[start..];
+        let mut screen_lines: Vec<String> = Vec::with_capacity(h as usize);
+        for _ in shown.len()..avail {
+            screen_lines.push(String::new());
+        }
+        screen_lines.extend(shown.iter().cloned());
+        // 活动区帧：埋 MARKER 的一行给出硬件光标位（IME 锚定），其余原样。
+        let mut cursor: Option<(usize, usize)> = None;
+        let frame_start = screen_lines.len();
+        for (i, l) in frame_lines.iter().enumerate() {
+            let row = frame_start + i;
+            match l.find(MARKER) {
+                Some(ci) => {
+                    let head = &l[..ci];
+                    let tail = &l[ci + MARKER.len()..];
+                    cursor = Some((render::visible_cols(head).min(1000), row));
+                    screen_lines.push(format!("{head}{tail}"));
+                }
+                None => screen_lines.push((*l).to_string()),
+            }
+        }
+        crate::screen::paint_frame(
+            &mut self.out,
+            self.last_doc_frame.as_deref(),
+            &screen_lines,
+            cursor,
+        )?;
+        self.last_doc_frame = Some(screen_lines);
+        Ok(())
+    }
+
+    /// **#142 DOC-1**：全屏退出——退备用屏后把 transcript **dump 回主屏**
+    /// （pi `preserveScreen:false` 同款：终端原生搜索/复制/回看照常可用），
+    /// 末尾一行 `notice`（截断提示；`lines` 未超限则不打印）。
+    ///
+    /// 幂等：已退屏则只补 dump（不重复退屏）。regular 模式 → no-op（历史本就在 scrollback）。
+    pub fn leave_dump(
+        &mut self,
+        lines: &[String],
+        max_rows: usize,
+        notice: Option<&str>,
+    ) -> std::io::Result<()> {
+        if !self.is_fullscreen() {
+            return Ok(());
+        }
+        if !self.alt_down {
+            crate::screen::exit_alt_screen(&mut self.out)?;
+            self.alt_down = true;
+        }
+        crate::screen::dump_transcript(&mut self.out, lines, max_rows, notice)?;
+        Ok(())
     }
 
     /// 提交一块完整输出到主屏（进原生 scrollback）：旧活动区抹净 → 写块 → 活动区重画。
@@ -464,11 +550,15 @@ impl Terminal {
             TuiMode::Regular => {
                 self.out.execute(crossterm::style::Print("\r\n\x1b[0m"))?;
             }
-            // #124 CLI-7 ①(a) 备用屏：**不打印换行**（整屏即将丢弃），复位色态后退屏；
-            // 提示符起新行由主屏恢复承担。⚠️ 屏内内容（含未滚出的历史）**随退屏丢失**。
+            // #142 DOC-1 备用屏：正常路径由 [`Self::leave_dump`] 先退屏 + dump 转写；
+            // 走到这里说明**没 dump**（异常/兜底）⇒ 退屏并补一个换行让提示符干净起行
+            // （屏内自绘内容随之丢弃，但文档仍在内存里，退出前 dump 才是正路）。
             TuiMode::Fullscreen => {
-                self.out.execute(crossterm::style::Print("\x1b[0m"))?;
-                self.out.execute(crossterm::terminal::LeaveAlternateScreen)?;
+                if !self.alt_down {
+                    crate::screen::exit_alt_screen(&mut self.out)?;
+                    self.alt_down = true;
+                    self.out.execute(crossterm::style::Print("\r\n"))?;
+                }
             }
         }
         self.out.execute(crossterm::cursor::Show)?;
@@ -707,7 +797,9 @@ mod tests {
                 content_row: 18,
                 swallowing_osc: false,
                 osc_swallow_left: 0,
-            mode: TuiMode::Regular,
+                mode: TuiMode::Regular,
+                last_doc_frame: None,
+                alt_down: false,
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -738,7 +830,9 @@ mod tests {
             content_row: 18,
             swallowing_osc: false,
             osc_swallow_left: 0,
-        mode: TuiMode::Regular,
+            mode: TuiMode::Regular,
+            last_doc_frame: None,
+            alt_down: false,
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -959,7 +1053,9 @@ mod tests {
             content_row: 18,
             swallowing_osc: false,
             osc_swallow_left: 0,
-        mode: TuiMode::Regular,
+            mode: TuiMode::Regular,
+            last_doc_frame: None,
+            alt_down: false,
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
@@ -987,6 +1083,59 @@ mod tests {
             height: 24,
         };
         t.draw(&ctx).expect("构帧 + 写出不 panic");
+    }
+
+    /// **#142 DOC-1**：regular 模式下 `paint_document` / `leave_dump` 必须是 **no-op**——
+    /// regular 的历史归终端原生 scrollback，不得把自绘管线的副作用混进来
+    /// （这是 #141 行为逐字节保真的前提）。
+    #[test]
+    fn doc1_regular_mode_paint_and_dump_are_noop() {
+        let mut m = StateMachine::new();
+        let mut t = Terminal {
+            out: std::io::stdout(),
+            last_frame: None,
+            last_rows: 0,
+            height: 24,
+            content_row: 18,
+            swallowing_osc: false,
+            osc_swallow_left: 0,
+            mode: TuiMode::Regular,
+            last_doc_frame: None,
+            alt_down: false,
+        };
+        assert!(!t.is_fullscreen());
+        let mut sb = StreamBuffer::new();
+        sb.push("x");
+        let ctx = render::FrameCtx {
+            text: sb.text(),
+            state: m.state(),
+            line: "输入",
+            queued: None,
+            usage: None,
+            usage_tokens: (0, 0),
+            home: None,
+            git_branch: None,
+            session_name: None,
+            thinking: None,
+            current_tool: None,
+            skill_count: 0,
+            nodes_progress: None,
+            cwd: "~",
+            provider_model: "p/m",
+            spinner_tick: 0,
+            cursor_pos: None,
+            colors: Default::default(),
+            width: 80,
+            height: 24,
+        };
+        t.paint_document(&["文档行".to_string()], &ctx).expect("no-op");
+        assert!(t.last_doc_frame.is_none(), "regular 不得记录自绘帧");
+        t.leave_dump(&["文档行".to_string()], 10, None)
+            .expect("no-op");
+        assert!(!t.alt_down, "regular 不得动备用屏状态位");
+        // 全屏标志只随模式走。
+        t.mode = TuiMode::Fullscreen;
+        assert!(t.is_fullscreen());
     }
 
     /// user_submitted() 便捷构造等价 UserSubmitted。

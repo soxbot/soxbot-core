@@ -67,6 +67,31 @@ pub trait TermBackend {
     fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>>;
     fn size(&self) -> (usize, usize);
     fn leave(&mut self) -> std::io::Result<()>;
+    /// **#142 DOC-1**：是否全屏自绘模式——true ⇒ 走 [`Self::paint_document`]（不再
+    /// `commit`/`draw`：备用屏无原生 scrollback，历史由文档自己拥有）。
+    fn is_fullscreen(&self) -> bool {
+        false
+    }
+    /// **#142 DOC-1**：整屏自绘一帧（`lines` = 文档窗口行）。
+    fn paint_document(
+        &mut self,
+        lines: &[String],
+        ctx: &soxbot_shell_tui::render::FrameCtx,
+    ) -> std::io::Result<()> {
+        let _ = (lines, ctx);
+        Ok(())
+    }
+    /// **#142 DOC-1**：退出前把 transcript dump 回主屏（regular = no-op：历史本就在 scrollback）。
+    /// 返回是否真的 dump（Mock/全屏外为 false 语义）。
+    fn leave_dump(
+        &mut self,
+        lines: &[String],
+        max_rows: usize,
+        notice: Option<&str>,
+    ) -> std::io::Result<()> {
+        let _ = (lines, max_rows, notice);
+        Ok(())
+    }
 }
 
 impl TermBackend for Terminal {
@@ -84,6 +109,24 @@ impl TermBackend for Terminal {
     }
     fn leave(&mut self) -> std::io::Result<()> {
         Terminal::leave(self)
+    }
+    fn is_fullscreen(&self) -> bool {
+        Terminal::is_fullscreen(self)
+    }
+    fn paint_document(
+        &mut self,
+        lines: &[String],
+        ctx: &soxbot_shell_tui::render::FrameCtx,
+    ) -> std::io::Result<()> {
+        Terminal::paint_document(self, lines, ctx)
+    }
+    fn leave_dump(
+        &mut self,
+        lines: &[String],
+        max_rows: usize,
+        notice: Option<&str>,
+    ) -> std::io::Result<()> {
+        Terminal::leave_dump(self, lines, max_rows, notice)
     }
 }
 
@@ -136,6 +179,7 @@ impl LiveTool {
 /// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
 ///
 /// `thinking_hidden` ＝ 落盘时刻的思考块可见性（折叠 ⇒ 该块文本**不进历史**）。
+#[allow(clippy::too_many_arguments)]
 fn flush_live(
     sb: &mut soxbot_shell_tui::render::StreamBuffer,
     live_thinking: &mut String,
@@ -146,7 +190,33 @@ fn flush_live(
     width: usize,
     tools_expanded: bool,
     home: Option<&str>,
+    doc: Option<&mut crate::tui_document::TuiDocument>,
 ) {
+    // #142 DOC-1：**全屏** ⇒ 两块进文档（结构化留存：`ctrl+t`/`ctrl+o` 对历史块也生效）；
+    // **regular** ⇒ 照旧进 `sb`（渲染后落 scrollback，落盘即定稿 = ADR-023 D-14）。
+    // 两条路互斥且各自单一出口（避免「文档与 sb 双写」导致同内容两次上屏）。
+    if let Some(d) = doc {
+        if !live_thinking.is_empty() {
+            d.push_thinking(live_thinking);
+            live_thinking.clear();
+            *thinking_open = false;
+            *producing_open = false;
+        }
+        if let Some(t) = live_tool.take() {
+            d.push_tool(
+                &t.name,
+                t.args.clone(),
+                t.out
+                    .as_ref()
+                    .map(|(ok, summary, duration_ms)| crate::tui_document::ToolDone {
+                        ok: *ok,
+                        summary: summary.clone(),
+                        duration_ms: *duration_ms,
+                    }),
+            );
+        }
+        return;
+    }
     if !live_thinking.is_empty() {
         if !thinking_hidden {
             sb.push(live_thinking);
@@ -677,6 +747,12 @@ pub fn run_tui(
     let mut live_tool: Option<LiveTool> = None;
     let mut tools_expanded = false; // pi 缺省折叠（预览 N 行 + 展开提示）
     let mut thinking_hidden = false; // pi `hideThinkingBlock` 缺省 false ⇒ 显示
+    // #142 DOC-1：全屏自绘模式的决定量（一次判定，循环内不变）——
+    // regular 模式**完全不碰**文档（零行为变化，逐字节保真 #141）。
+    let fullscreen = backend.is_fullscreen();
+    // #142 DOC-1：全屏模式的文档（唯一可变状态）+ 视口（贴底跟随；滚动交互 = DOC-2）。
+    let mut doc = crate::tui_document::TuiDocument::new();
+    let mut viewport = soxbot_shell_tui::viewport::Viewport::new();
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
     let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
@@ -817,6 +893,7 @@ pub fn run_tui(
                     size.0,
                     tools_expanded,
                     info.home.as_deref(),
+                    if fullscreen { Some(&mut doc) } else { None },
                 );
             }
             match &ev {
@@ -832,6 +909,7 @@ pub fn run_tui(
                         size.0,
                         tools_expanded,
                         info.home.as_deref(),
+                        if fullscreen { Some(&mut doc) } else { None },
                     );
                     if producing_open {
                         sb.push(&crate::tui_style::close());
@@ -891,6 +969,7 @@ pub fn run_tui(
                         size.0,
                         tools_expanded,
                         info.home.as_deref(),
+                        if fullscreen { Some(&mut doc) } else { None },
                     );
                 }
                 _ => {}
@@ -975,15 +1054,27 @@ pub fn run_tui(
             // 活块当场重绘（活动区每帧重画）；已落盘块不可回溯（ADR-023 D-14）。
             Key::CtrlO => {
                 tools_expanded = !tools_expanded;
+                // #142 DOC-1：全屏下折展是**文档级**的 ⇒ 已归档的历史块随之重排。
+                if fullscreen {
+                    doc.set_tools_expanded(tools_expanded);
+                }
                 sb.push(&format!(
-                    "ⓘ 工具输出：{}（后续块同样生效；已滚动上去的块不再变化）\n",
-                    if tools_expanded { "展开（全量）" } else { "折叠（预览）" }
+                    "ⓘ 工具输出：{}（{}）\n",
+                    if tools_expanded { "展开（全量）" } else { "折叠（预览）" },
+                    if fullscreen {
+                        "全文生效（含已归档块）"
+                    } else {
+                        "后续块同样生效；已滚动上去的块不再变化"
+                    }
                 ));
             }
             // #136 TUI-4：`ctrl+t` 折叠/展开思考块（pi `app.thinking.toggle`）。
             // 活块可逆（文本仍留在缓冲里，再按即恢复）；落盘时才决定去留。
             Key::CtrlT => {
                 thinking_hidden = !thinking_hidden;
+                if fullscreen {
+                    doc.set_thinking_hidden(thinking_hidden);
+                }
                 sb.push(&format!(
                     "ⓘ 思考块：{}\n",
                     if thinking_hidden { "折叠（不再显示）" } else { "展开" }
@@ -1820,22 +1911,28 @@ pub fn run_tui(
         if total_lines > committed_lines {
             let fresh = crate::tui_session::committed_slice(text, committed_lines);
             committed_lines = total_lines;
-            // #112-P6c：落盘前结构行 markdown 渲染（非结构行/已着色行原样——
-            // 流式语义与工具行不被重排；宽度取当前终端列）。
-            // #112-P6j/l：语法着色配色传入（Ac 色标题/绿列表符/真彩色码）；
-            // 色条标记行在渲染后换成满宽色条（用户提示块）。
             let (w, _) = backend.size();
-            let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
-                &fresh,
-                w.saturating_sub(2),
-                &crate::tui_theme::syntax_colors(),
-            );
-            // #136 TUI-5：输出缩进 1 格（工具块行去标记不缩进；色条行原样）。
-            let fresh = soxbot_shell_tui::render::indent_output(&fresh);
-            let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
-            if let Err(e) = backend.commit(&fresh) {
-                let _ = backend.leave();
-                return TuiExit::Error(format!("终端写入失败：{e}"));
+            if fullscreen {
+                // #142 DOC-1 全屏自绘：**源文本**入文档（渲染推迟到出帧时 ⇒
+                // 折叠/换宽度/换主题可整屏重排；备用屏无 scrollback，历史归文档所有）。
+                doc.push_text(&fresh);
+            } else {
+                // #112-P6c：落盘前结构行 markdown 渲染（非结构行/已着色行原样——
+                // 流式语义与工具行不被重排；宽度取当前终端列）。
+                // #112-P6j/l：语法着色配色传入（Ac 色标题/绿列表符/真彩色码）；
+                // 色条标记行在渲染后换成满宽色条（用户提示块）。
+                let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
+                    &fresh,
+                    w.saturating_sub(2),
+                    &crate::tui_theme::syntax_colors(),
+                );
+                // #136 TUI-5：输出缩进 1 格（工具块行去标记不缩进；色条行原样）。
+                let fresh = soxbot_shell_tui::render::indent_output(&fresh);
+                let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
+                if let Err(e) = backend.commit(&fresh) {
+                    let _ = backend.leave();
+                    return TuiExit::Error(format!("终端写入失败：{e}"));
+                }
             }
         }
         let pending = crate::tui_session::pending_tail(text, committed_lines);
@@ -1866,7 +1963,21 @@ pub fn run_tui(
             spinner_tick,
             git_branch.as_deref(),
         );
-        let _ = backend.draw(&ctx);
+        if fullscreen {
+            // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
+            let (w, h) = backend.size();
+            let lines = doc.render_lines(w, info.home.as_deref());
+            // 文档区可用行 = 屏高 - 活动区帧行数（帧固定 5 行；极端窄屏由 backend 兜底）。
+            let frame_rows = soxbot_shell_tui::render::build_frame(&ctx)
+                .split("\r\n")
+                .count();
+            let doc_rows = h.saturating_sub(frame_rows).max(1);
+            viewport.clamp(lines.len(), doc_rows);
+            let (s0, e0) = viewport.window(lines.len(), doc_rows);
+            let _ = backend.paint_document(&lines[s0..e0], &ctx);
+        } else {
+            let _ = backend.draw(&ctx);
+        }
     }
     // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
     // 不进 scrollback——回看/搜索就丢了）。
@@ -1880,8 +1991,29 @@ pub fn run_tui(
         backend.size().0,
         tools_expanded,
         info.home.as_deref(),
+        if fullscreen { Some(&mut doc) } else { None },
     );
-    if sb.text().matches('\n').count() > committed_lines {
+    if fullscreen {
+        // #142 DOC-1：退出转写——把文档 dump 回主屏 scrollback（pi `preserveScreen:false`
+        // 同款）⇒ 退出后终端原生搜索/复制/回看照常可用（#112-P6a 顾虑的正面解）。
+        let (w, h) = backend.size();
+        let lines = doc.render_lines(w, info.home.as_deref());
+        // 转写上限＝屏高 × 200（常见终端 scrollback 量级）；超出只 dump 尾部 + 一行提示。
+        let max_rows = h.max(1).saturating_mul(200);
+        let skipped = lines.len().saturating_sub(max_rows);
+        let sid = session_cell
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| "<未命名>".to_string());
+        let notice = (skipped > 0).then(|| {
+            format!(
+                "… 前 {skipped} 行未打印（完整转写见 {}）",
+                sessions_dir.join(format!("{sid}.jsonl")).display()
+            )
+        });
+        let _ = backend.leave_dump(&lines, max_rows, notice.as_deref());
+    } else if sb.text().matches('\n').count() > committed_lines {
         let fresh = crate::tui_session::committed_slice(sb.text(), committed_lines);
         let (w, _) = backend.size();
         let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
@@ -1906,6 +2038,12 @@ mod tests {
     struct MockBackend {
         keys: std::sync::Mutex<std::collections::VecDeque<Key>>,
         frames: std::sync::Mutex<Vec<String>>,
+        /// **#142 DOC-1**：自绘文档模式（true ⇒ run_tui 走 `paint_document`）。
+        fullscreen: bool,
+        /// **#142 DOC-1**：每帧收到的**文档窗口行**（折叠态变化的直接证据）。
+        docs: std::sync::Mutex<Vec<Vec<String>>>,
+        /// **#142 DOC-1**：退出转写（`leave_dump` 收到的东西）。
+        dump: std::sync::Mutex<Option<Vec<String>>>,
         /// 空闲帧计数（队列空 && exit_when_idle ⇒ 计满 30 帧 ≈1s 发 CtrlC——
         /// 保证契约先上屏再退出，#94）。
         idle_ticks: std::sync::Mutex<u32>,
@@ -1930,6 +2068,9 @@ mod tests {
                 gate_y_on_approval: false,
                 answer_gate: Some(frame_kw.to_string()),
                 served_answer: std::sync::atomic::AtomicBool::new(false),
+                fullscreen: false,
+                docs: std::sync::Mutex::new(Vec::new()),
+                dump: std::sync::Mutex::new(None),
             }
         }
         fn with_gate(keys: Vec<Key>, exit_when_idle: bool, gate_y_on_approval: bool) -> Self {
@@ -1941,7 +2082,26 @@ mod tests {
                 gate_y_on_approval,
                 answer_gate: None,
                 served_answer: std::sync::atomic::AtomicBool::new(false),
+                fullscreen: false,
+                docs: std::sync::Mutex::new(Vec::new()),
+                dump: std::sync::Mutex::new(None),
             }
+        }
+
+        /// **#142 DOC-1**：切到全屏自绘模式（run_tui 据此走文档管线）。
+        fn fullscreen(mut self) -> Self {
+            self.fullscreen = true;
+            self
+        }
+
+        /// **#142 DOC-1**：各帧文档窗口的行数序列（折叠/展开 ⇒ 行数变化）。
+        fn doc_rows(&self) -> Vec<usize> {
+            self.docs.lock().unwrap().iter().map(Vec::len).collect()
+        }
+
+        /// **#142 DOC-1**：退出转写内容。
+        fn dumped(&self) -> Option<Vec<String>> {
+            self.dump.lock().unwrap().clone()
         }
         fn last_frame(&self) -> Option<String> {
             self.frames.lock().unwrap().last().cloned()
@@ -1971,6 +2131,29 @@ mod tests {
         }
         fn size(&self) -> (usize, usize) {
             (80, 24)
+        }
+        fn is_fullscreen(&self) -> bool {
+            self.fullscreen
+        }
+        fn paint_document(
+            &mut self,
+            lines: &[String],
+            ctx: &soxbot_shell_tui::render::FrameCtx,
+        ) -> std::io::Result<()> {
+            // 文档窗口行单独记账（折叠态断言用），活动区帧仍进 frames（既有断言口径不变）。
+            self.docs.lock().unwrap().push(lines.to_vec());
+            let frame = render::build_frame(ctx);
+            self.frames.lock().unwrap().push(frame);
+            Ok(())
+        }
+        fn leave_dump(
+            &mut self,
+            lines: &[String],
+            _max_rows: usize,
+            _notice: Option<&str>,
+        ) -> std::io::Result<()> {
+            *self.dump.lock().unwrap() = Some(lines.to_vec());
+            Ok(())
         }
         fn poll_key(&mut self, _t: Duration) -> std::io::Result<Option<Key>> {
             // 退出检查前置（#94 教训：门控 hold 不得阻断 idle 退出计数）。
@@ -4774,6 +4957,7 @@ mod tests {
             80,
             false,
             None,
+            None,
         );
         let text = sb.text().to_string();
         assert!(text.find("想").expect("思考块") < text.find("fs_read").expect("工具块"));
@@ -4793,9 +4977,146 @@ mod tests {
             80,
             false,
             None,
+            None,
         );
         assert!(!sb2.text().contains('想'), "折叠思考块不进历史");
         assert!(sb2.text().contains("fs_list"), "工具块照常落盘");
+    }
+
+    /// **#142 DOC-1**：全屏自绘回环（同 `run_tui4` 的注入面，但后端切全屏）。
+    fn run_doc1(keys: Vec<Key>, events: Vec<RunEvent>, gate: Option<&str>) -> MockBackend {
+        let mut backend = match gate {
+            Some(kw) => MockBackend::with_answer_gate(keys, true, kw),
+            None => MockBackend::new(keys, true),
+        }
+        .fullscreen();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+            for ev in &events {
+                on_event(ev);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        backend
+    }
+
+    /// **#142 DOC-1**（AC-1-3/1-4/1-2）：全屏自绘 —— 文档行上屏、`ctrl+o` 改的是
+    /// **文档级**折叠态（历史块随之重排）、退出把 transcript dump 回主屏。
+    #[test]
+    fn doc1_fullscreen_document_fold_and_dump() {
+        let body: String = (1..=30).map(|i| format!("行{i}\n")).collect();
+        let events = vec![
+            RunEvent::TextDelta("先说一句\n".into()),
+            RunEvent::ToolStarted {
+                name: "fs_list".into(),
+                args: serde_json::json!({"path": "src"}),
+            },
+            RunEvent::ToolFinished {
+                name: "fs_list".into(),
+                ok: true,
+                summary: body,
+                duration_ms: 7,
+            },
+        ];
+        // 折叠键挂门：等活块上屏再按（同 TUI-4 口径），再 CtrlC 退出触发 dump。
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::CtrlO])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行20"));
+        // ① 走的是自绘管线（而不是 commit/draw）
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(!docs.is_empty(), "全屏必须走 paint_document（自绘文档）");
+        let all_docs: String = docs
+            .iter()
+            .map(|d| d.join("\n"))
+            .collect::<Vec<_>>()
+            .join("\u{0}"); // 帧间分隔符（避免跨帧拼接产生假命中）
+        // 注：文档窗口是**尾部** 19 行 ⇒ 早期文本可能已滚出窗口（这是预期行为，不是丢内容）；
+        // 用**转写**证明内容是完整的（见 ③），此处只断言文档确实带着工具块渲染出的行。
+        assert!(
+            docs.iter()
+                .any(|d| d.iter().any(|l| l.contains("fs_list") || l.contains("行1"))),
+            "文档窗口必须含工具块内容：{all_docs}"
+        );
+        // ② 文档级折叠：展开后末行进文档；且**此后每帧**都保持展开（是文档状态而非一次性渲染）
+        let expanded_frames: Vec<usize> = docs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.iter().any(|l| l.contains("行30")))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!expanded_frames.is_empty(), "展开后工具块末行必须在文档里：{all_docs}");
+        let first = *expanded_frames.first().expect("非空");
+        assert_eq!(
+            expanded_frames.len(),
+            docs.len() - first,
+            "展开态必须持续到结束（文档级折叠，非一次性渲染）"
+        );
+        // 展开之前，文档里不得出现末行（折叠态只出预览）
+        for d in docs.iter().take(first) {
+            assert!(
+                !d.iter().any(|l| l.contains("行30")),
+                "展开前文档不得含末行：{d:?}"
+            );
+        }
+        // ③ 退出 dump：完整历史回主屏（#112-P6a 顾虑的正面解）
+        let dumped = backend.dumped().expect("全屏退出必须 dump transcript");
+        let dump_all = dumped.join("\n");
+        assert!(dump_all.contains("先说一句"), "转写含文本块");
+        assert!(dump_all.contains("行30"), "转写含展开后的工具块全文");
+        // ④ 转写行不得携带呈现标记（`\u{1}`/`\u{2}`/APC）
+        for l in &dumped {
+            assert!(!l.contains('\u{1}') && !l.contains('\u{2}'), "标记外漏：{l:?}");
+            assert!(!l.contains("pi:c"), "APC 外漏：{l:?}");
+        }
+    }
+
+    /// **#142 DOC-1**（AC-1-6）：regular 模式**不碰文档管线**（不调 `paint_document`／
+    /// 不 dump），历史仍由终端 scrollback 承载（#141 行为逐字节保真的前提）。
+    #[test]
+    fn doc1_regular_mode_does_not_use_document_pipeline() {
+        let events = vec![RunEvent::TextDelta("普通一轮\n".into())];
+        let keys: Vec<Key> = text_keys("目标").into_iter().chain([Key::Enter]).collect();
+        let backend = run_tui4(keys, None, events); // 非 fullscreen
+        assert!(
+            backend.docs.lock().unwrap().is_empty(),
+            "regular 不得走自绘文档"
+        );
+        assert!(backend.dumped().is_none(), "regular 不得 dump（历史已在 scrollback）");
+        assert!(
+            backend.frames_contain("普通一轮"),
+            "regular 仍走 commit/frames 路径"
+        );
     }
 
     fn live_thing(name: &str) -> LiveTool {

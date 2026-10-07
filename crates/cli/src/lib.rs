@@ -14,6 +14,7 @@ pub mod okhsl;
 pub mod pi_theme;
 pub mod tool_render;
 pub mod tui_bridge;
+pub mod tui_document;
 pub mod tui_session;
 pub mod tui_style;
 pub mod tui_theme;

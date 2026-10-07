@@ -1,0 +1,451 @@
+//! 自绘文档模型（#142 DOC-1）：**文档 → 视口 → 帧** 里的唯一可变状态。
+//!
+//! 与 regular 模式的根本差别：regular 把渲染结果**写出去就定稿**（进终端原生
+//! scrollback，落盘即不可改写——ADR-023 **D-14**）；本模块把**内容**留在内存里，
+//! 需要时**重新渲染**成行 ⇒ 折叠/换宽度/换主题都能整屏重排（Epic #142 的目标）。
+//!
+//! 块的两类存法（这是本设计的要点）：
+//!
+//! - [`Block::Tool`] **结构化**（name/args/结果）：`ctrl+o` 折展 ⇒ **重新渲染**本块，
+//!   因而**历史块**也随 `ctrl+o` 改变形态（D-14 的正面解）；
+//! - [`Block::Text`] / [`Block::Thinking`] 存**源文本**（不是已渲染字符串）：
+//!   主题/宽度变化时重新走 markdown 管线（AC-1-5）。
+//!
+//! 渲染**复用**既有呈现函数（`markdown::render_committed_block_colored` /
+//! `render::indent_output` / `tui_style::barify` / `tool_render::render_block`），
+//! 与 regular 落盘路径**同源** ⇒ 同一内容两种模式观感一致（AC-1-6 的基础）。
+
+use soxbot_shell_tui::render;
+use soxbot_shell_tui::{markdown, screen};
+
+/// 工具块的**结果**（所有权版本）。
+///
+/// `tool_render::ToolOutcome` 借 `&str`（渲染期瞬时用），文档要长期持有 ⇒ 另立
+/// 自有类型；`summary` 由 [`Block::Tool`] 归一。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDone {
+    /// 成功（`false` ⇒ 错误背景 + 错误正文）。
+    pub ok: bool,
+    /// 结果正文（工具输出原文，截断由渲染层按预览上限做）。
+    pub summary: String,
+    /// 耗时毫秒（`0` = 无数据 ⇒ 不显示）。
+    pub duration_ms: u64,
+}
+
+/// 文档块。
+#[derive(Debug, Clone)]
+pub enum Block {
+    /// 文本块（助手流式文本 / 系统提示 / 斜杠回显）：**存源文本**。
+    Text {
+        /// 源文本（含行尾 `\n`；渲染时才决定结构/配色/宽度）。
+        source: String,
+    },
+    /// 思考块：**存源文本**；`ctrl+t` 决定整块是否出屏。
+    Thinking {
+        /// 源文本。
+        source: String,
+    },
+    /// 工具块：**结构化**（可重新渲染 ⇒ 折展对历史块生效）。
+    Tool {
+        /// 工具名。
+        name: String,
+        /// 模型原始参数（渲染层负责摘要形态）。
+        args: serde_json::Value,
+        /// `Some` = 已结束（成败/正文/耗时）；`None` = 执行中（`toolPendingBg`）。
+        done: Option<ToolDone>,
+    },
+}
+
+/// 自绘文档：块序列 + 两个**文档级**折叠态。
+///
+/// 折叠态放在文档上（不是活动区上）是本期的关键：`ctrl+o` / `ctrl+t` 改变的是
+/// **整份文档**的渲染形态 ⇒ 已落盘的历史块随之重排。
+#[derive(Debug, Clone, Default)]
+pub struct TuiDocument {
+    blocks: Vec<Block>,
+    tools_expanded: bool,
+    thinking_hidden: bool,
+}
+
+impl TuiDocument {
+    /// 新文档：工具折叠、思考可见（与活动区初值同口径）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 追加文本源：**并入末尾文本块**（流式增量不该裂成无数块），
+    /// 末尾不是文本块则新建。
+    pub fn push_text(&mut self, source: &str) {
+        if source.is_empty() {
+            return;
+        }
+        match self.blocks.last_mut() {
+            Some(Block::Text { source: s }) => s.push_str(source),
+            _ => self.blocks.push(Block::Text {
+                source: source.to_string(),
+            }),
+        }
+    }
+
+    /// 追加思考块（各自成块：`ctrl+t` 是文档级开关，但保留块边界便于后续按块折叠）。
+    pub fn push_thinking(&mut self, source: &str) {
+        if source.is_empty() {
+            return;
+        }
+        self.blocks.push(Block::Thinking {
+            source: source.to_string(),
+        });
+    }
+
+    /// 追加工具块（已结束或执行中都走这里；执行中的块随后由 [`Self::finish_tool`] 补结果）。
+    pub fn push_tool(&mut self, name: &str, args: serde_json::Value, done: Option<ToolDone>) {
+        self.blocks.push(Block::Tool {
+            name: name.to_string(),
+            args,
+            done,
+        });
+    }
+
+    /// 给**最后一个**同名未结束工具块补结果（跑完时调用）；无匹配则追加新块。
+    pub fn finish_tool(&mut self, name: &str, done: ToolDone) {
+        for b in self.blocks.iter_mut().rev() {
+            if let Block::Tool {
+                name: n,
+                done: d @ None,
+                ..
+            } = b
+                && n == name
+            {
+                *d = Some(done);
+                return;
+            }
+        }
+        self.push_tool(name, serde_json::Value::Null, Some(done));
+    }
+
+    /// 块数（测试/台账用）。
+    #[must_use]
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// 工具块数。
+    #[must_use]
+    pub fn tool_count(&self) -> usize {
+        self.blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Tool { .. }))
+            .count()
+    }
+
+    /// 思考块数。
+    #[must_use]
+    pub fn thinking_count(&self) -> usize {
+        self.blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Thinking { .. }))
+            .count()
+    }
+
+    /// 是否有内容。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    /// 工具是否展开。
+    #[must_use]
+    pub fn tools_expanded(&self) -> bool {
+        self.tools_expanded
+    }
+
+    /// 思考块是否隐藏。
+    #[must_use]
+    pub fn thinking_hidden(&self) -> bool {
+        self.thinking_hidden
+    }
+
+    /// 置工具展开态（与活动区开关同步）。
+    pub fn set_tools_expanded(&mut self, on: bool) {
+        self.tools_expanded = on;
+    }
+
+    /// 置思考隐藏态。
+    pub fn set_thinking_hidden(&mut self, on: bool) {
+        self.thinking_hidden = on;
+    }
+
+    /// 翻转工具展开态；返回受影响的**工具块数**（提示行「N 块已折叠」用）。
+    pub fn toggle_tools(&mut self) -> usize {
+        self.tools_expanded = !self.tools_expanded;
+        self.tool_count()
+    }
+
+    /// 翻转思考隐藏态；返回受影响的**思考块数**。
+    pub fn toggle_thinking(&mut self) -> usize {
+        self.thinking_hidden = !self.thinking_hidden;
+        self.thinking_count()
+    }
+
+    /// 渲染为屏幕行（宽度 `width`）：文本块走 markdown 管线，工具块走 [`crate::tool_render`]。
+    ///
+    /// **每行可见宽度 ≤ `width`**：备用屏禁了自动换行（`?7l`），换行必须由我们做。
+    #[must_use]
+    pub fn render_lines(&self, width: usize, home: Option<&str>) -> Vec<String> {
+        let syntax = crate::tui_theme::syntax_colors();
+        let width = width.max(4);
+        let mut out: Vec<String> = Vec::new();
+        for b in &self.blocks {
+            match b {
+                Block::Text { source } => push_text_block(&mut out, source, width, &syntax),
+                Block::Thinking { source } => {
+                    if !self.thinking_hidden {
+                        push_text_block(&mut out, source, width, &syntax);
+                    }
+                }
+                Block::Tool { name, args, done } => {
+                    let owned = done.as_ref().map(|d| crate::tool_render::ToolOutcome {
+                        ok: d.ok,
+                        summary: &d.summary,
+                        duration_ms: d.duration_ms,
+                    });
+                    let rendered = crate::tool_render::render_block(
+                        name,
+                        args,
+                        owned.as_ref(),
+                        width,
+                        self.tools_expanded,
+                        home,
+                    );
+                    push_raw_lines(&mut out, &rendered, width);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 文本块 → 屏幕行：**与 regular 落盘路径同源**（markdown → 缩进 → 色条 → 换行）。
+fn push_text_block(out: &mut Vec<String>, source: &str, width: usize, syntax: &markdown::SyntaxColors) {
+    let rendered = markdown::render_committed_block_colored(source, width.saturating_sub(2), syntax);
+    let rendered = render::indent_output(&rendered);
+    let rendered = crate::tui_style::barify(&rendered, width.saturating_sub(1));
+    push_raw_lines(out, &rendered, width);
+}
+
+/// 已渲染文本 → 屏幕行：剥呈现标记（`\u{1}`/`\u{2}`/APC）后按宽度硬换行。
+///
+/// 尾随空段不占行（与 `Terminal::commit` 同口径）；行内空行保留（段落间距）。
+fn push_raw_lines(out: &mut Vec<String>, rendered: &str, width: usize) {
+    let mut ls: Vec<&str> = rendered.split('\n').collect();
+    if ls.last() == Some(&"") {
+        ls.pop();
+    }
+    for line in ls {
+        let clean = screen::strip_marks(line);
+        for w in markdown::wrap_ansi(&clean, width) {
+            out.push(w);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str, ok: bool, summary: &str) -> Block {
+        Block::Tool {
+            name: name.to_string(),
+            args: serde_json::json!({ "path": "." }),
+            done: Some(ToolDone {
+                ok,
+                summary: summary.to_string(),
+                duration_ms: 12,
+            }),
+        }
+    }
+
+    /// 文本块：流式增量并入同一块；空增量不入块；尾空行不占行。
+    #[test]
+    fn text_block_merges_and_trims_trailing_blank() {
+        let mut d = TuiDocument::new();
+        assert!(d.is_empty());
+        d.push_text("");
+        assert!(d.is_empty(), "空增量不得建块");
+        d.push_text("第一行\n");
+        d.push_text("第二行\n");
+        assert_eq!(d.block_count(), 1, "连续文本必须并入同一块");
+        let lines = d.render_lines(40, None);
+        assert!(!lines.is_empty());
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some(" 第二行"),
+            "输出 1 格缩进（pi paddingX=1），尾空段不占行"
+        );
+        // 换块（工具块打断）后再来文本 ⇒ 新块。
+        d.push_tool("bash", serde_json::Value::Null, None);
+        d.push_text("第三行\n");
+        assert_eq!(d.block_count(), 3);
+    }
+
+    /// **历史块折叠（D-14 的正面解）**：先入块、后 `ctrl+o` ⇒ 早先的块形态随之改变。
+    #[test]
+    fn toggle_tools_refolds_historical_blocks() {
+        let mut d = TuiDocument::new();
+        d.push_tool(
+            "bash",
+            serde_json::json!({ "cmd": "ls -la" }),
+            Some(ToolDone {
+                ok: true,
+                summary: (1..=30)
+                    .map(|i| format!("file{i}.txt"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                duration_ms: 5,
+            }),
+        );
+        d.push_text("后面的助手文本\n");
+        assert!(!d.tools_expanded(), "缺省折叠");
+        let folded = d.render_lines(60, None).len();
+        assert_eq!(d.toggle_tools(), 1, "受影响工具块数 = 1");
+        assert!(d.tools_expanded());
+        let expanded = d.render_lines(60, None).len();
+        assert!(expanded > folded, "展开后行数必须增加：折叠 {folded} → 展开 {expanded}");
+        assert_eq!(d.toggle_tools(), 1, "再按一次收回折叠");
+        assert_eq!(d.render_lines(60, None).len(), folded, "折叠态可复现");
+    }
+
+    /// 思考块：`ctrl+t` 整块出/入屏；计数正确。
+    #[test]
+    fn thinking_block_hidden_by_toggle() {
+        let mut d = TuiDocument::new();
+        d.push_thinking("先想一步\n再想一步\n");
+        d.push_text("答案\n");
+        let visible = d.render_lines(40, None).len();
+        assert!(visible >= 3, "思考块可见时应有其行");
+        assert_eq!(d.toggle_thinking(), 1);
+        assert!(d.thinking_hidden());
+        let hidden = d.render_lines(40, None).len();
+        assert!(hidden < visible, "隐藏思考后行数减少：{visible} → {hidden}");
+        assert_eq!(d.toggle_thinking(), 1, "再次翻转仍报 1 块");
+        assert!(!d.thinking_hidden());
+        assert_eq!(d.render_lines(40, None).len(), visible, "可见态可复现");
+    }
+
+    /// 工具三态：执行中 / 成功 / 失败 ⇒ 背景 token 各不相同（照 pi 三态）。
+    #[test]
+    fn tool_three_states_render_distinct_backgrounds() {
+        let mk = |done: Option<ToolDone>| {
+            let mut d = TuiDocument::new();
+            d.push_tool("bash", serde_json::json!({ "cmd": "echo hi" }), done);
+            d.render_lines(60, None).join("\n")
+        };
+        let pending = mk(None);
+        let ok = mk(Some(ToolDone {
+            ok: true,
+            summary: "hi".into(),
+            duration_ms: 3,
+        }));
+        let bad = mk(Some(ToolDone {
+            ok: false,
+            summary: "boom".into(),
+            duration_ms: 3,
+        }));
+        let tok = |t: &str| crate::tui_style::tok_bg(t);
+        assert!(pending.contains(&tok("toolPendingBg")), "执行中=等待背景");
+        assert!(ok.contains(&tok("toolSuccessBg")), "成功=成功背景");
+        assert!(bad.contains(&tok("toolErrorBg")), "失败=错误背景");
+    }
+
+    /// 源文本未被冻结：**同一文档换宽度重新渲染 ⇒ 行数/断行随之变化**（AC-1-5）。
+    #[test]
+    fn width_change_rerenders_source() {
+        let mut d = TuiDocument::new();
+        let para = "这是一段比较长的中文说明文字，用于验证文档保留的是源文本而不是已经渲染定稿的行，因此换一个宽度就能重新断行。\n";
+        d.push_text(para);
+        let wide = d.render_lines(120, None);
+        let narrow = d.render_lines(30, None);
+        assert!(
+            narrow.len() > wide.len(),
+            "窄宽度必须断成更多行：{wide:?} vs {narrow:?}"
+        );
+        for l in &narrow {
+            assert!(
+                render::visible_cols(l) <= 30,
+                "每行可见宽度不得超过渲染宽度（备用屏禁自动换行）：{l:?}"
+            );
+        }
+        for l in &wide {
+            assert!(render::visible_cols(l) <= 120, "宽档也要守住宽度：{l:?}");
+        }
+    }
+
+    /// 呈现标记绝不外漏（`\u{1}` 色条标记 / `\u{2}` 工具标记 / APC）。
+    #[test]
+    fn rendered_lines_have_no_internal_marks() {
+        let mut d = TuiDocument::new();
+        d.push_text(&format!("{}\u{1}用户提示\u{1}\n", crate::tui_style::bar(crate::tui_style::Role::User, "x")));
+        d.push_tool(
+            "fs_list",
+            serde_json::json!({ "path": "." }),
+            Some(ToolDone {
+                ok: true,
+                summary: "a\nb".into(),
+                duration_ms: 0,
+            }),
+        );
+        for l in d.render_lines(50, None) {
+            assert!(!l.contains('\u{1}'), "色条标记外漏：{l:?}");
+            assert!(!l.contains('\u{2}'), "工具标记外漏：{l:?}");
+            assert!(!l.contains("pi:c"), "APC 标记外漏：{l:?}");
+        }
+    }
+
+    /// `finish_tool`：给最后的同名未结束块补结果；无匹配则追加（不漏掉结果）。
+    #[test]
+    fn finish_tool_attaches_or_appends() {
+        let mut d = TuiDocument::new();
+        d.push_tool("bash", serde_json::json!({ "cmd": "sleep 1" }), None);
+        assert_eq!(d.tool_count(), 1);
+        d.finish_tool(
+            "bash",
+            ToolDone {
+                ok: true,
+                summary: "done".into(),
+                duration_ms: 1000,
+            },
+        );
+        assert_eq!(d.tool_count(), 1, "补结果不得新增块");
+        assert_eq!(d.block_count(), 1);
+        assert!(d.render_lines(60, None).join("\n").contains("done"));
+        // 无未结束块 ⇒ 追加（宁可多一块，不可丢结果）。
+        d.finish_tool(
+            "fetch",
+            ToolDone {
+                ok: false,
+                summary: "err".into(),
+                duration_ms: 7,
+            },
+        );
+        assert_eq!(d.tool_count(), 2);
+        assert!(!d.is_empty());
+    }
+
+    /// （编译期即可见的）辅助：工具块构造走文档入口（非直接 `Block`）。
+    #[test]
+    fn tool_block_via_document_entry() {
+        let mut d = TuiDocument::new();
+        d.push_tool("git", serde_json::json!({ "args": ["status"] }), None);
+        assert_eq!(d.tool_count(), 1);
+        assert_eq!(d.thinking_count(), 0);
+        // 结构化块仍持有原始 args（折叠重渲染依赖它）。
+        let txt = d.render_lines(70, None).join("\n");
+        assert!(txt.contains("git"), "调用摘要应含工具名：{txt:?}");
+        // 空文档渲染为空。
+        assert!(TuiDocument::new().render_lines(10, None).is_empty());
+        // Block 的构造面（三态）可克隆/比较键位（结构体字段是 pub）。
+        let b = tool("bash", true, "x");
+        assert!(matches!(b.clone(), Block::Tool { .. }));
+    }
+}
