@@ -207,6 +207,8 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
             EditOutcome::Cancel
         }
         Key::CtrlC => EditOutcome::Quit,
+        // #136 TUI-4：折叠/展开键由会话层消费（行编辑语义上无动作）。
+        Key::CtrlO | Key::CtrlT => EditOutcome::None,
         Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down => EditOutcome::None,
         Key::Other | Key::Resize => EditOutcome::None,
     }

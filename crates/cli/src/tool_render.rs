@@ -1,0 +1,742 @@
+//! 工具块呈现层（#136 TUI-4）：**逐工具调用行摘要 + 结果预览 + 三态背景**。
+//!
+//! 口径来源 = pi（逐条对照，非自拟）：
+//! - 调用行：`core/tools/renderers/*.js` 的 `renderCall`（`$ cmd` / `ls <path>` /
+//!   `grep /pat/ in <path>` / `find <pat> in <path>` / `read <path>:a-b` /
+//!   `write <path>` / `edit <path>`）；无专属渲染器 ⇒ `render-utils.js::formatToolCallWithArgs`
+//!   （`名称` + `key=value`，折叠时整行截 100 字符、展开时每参数一行）。
+//! - 结果预览行数：`tool-execution.js::FALLBACK_PREVIEW_LINES = 10`；`ls`/`find` 20、
+//!   `grep` 15、`read`/`write` 10、shell **5 且保留末尾**。
+//! - 溢出提示：`... (N more lines, <键> to expand)`（`muted`；键名 `dim`）。
+//! - 三态背景：`toolPendingBg` / `toolSuccessBg` / `toolErrorBg`（pi `Box(1,1)` 包住 ⇒
+//!   左侧 1 空格缩进、整行铺满背景）。
+//! - `read` 折叠态**不显示结果**（pi `formatReadResult`：`if (!expanded && !isError) return ""`）；
+//!   `write` 折叠态显示**待写入内容**（来自 args，不是结果）。
+//!
+//! 差异（登记于 ADR-023 D-14～D-18）：本仓工具名原样显示（`fs_list` 而非 pi 的 `ls`）；
+//! 编辑类工具的差异只用 `-`/`+` 逐行呈现（pi 有独立 diff 组件）；本仓无
+//! `details.truncation` 结构化截断警告（工具摘要已自带说明）。
+
+use serde_json::Value;
+
+/// 折叠态预览行数（pi 表）。
+#[must_use]
+pub fn preview_lines(name: &str) -> usize {
+    match name {
+        "fs_list" | "search_find" | "search_glob" => 20,
+        "search_grep" => 15,
+        "bash" => 5,
+        "fs_read" | "fs_write" => 10,
+        _ => 10,
+    }
+}
+
+/// shell 类预览**保留末尾**（pi `VisualLinePreview{keep:"end"}`——命令输出最重要的是最后几行）。
+#[must_use]
+pub fn keeps_tail(name: &str) -> bool {
+    name == "bash"
+}
+
+/// 折叠态是否显示结果（pi `read` 折叠时不显示：文件内容模型侧已有）。
+#[must_use]
+pub fn shows_result_when_collapsed(name: &str) -> bool {
+    name != "fs_read"
+}
+
+/// 工具结局（`duration_ms = 0` ⇒ 不显示耗时段）。
+#[derive(Debug, Clone, Copy)]
+pub struct ToolOutcome<'a> {
+    pub ok: bool,
+    pub summary: &'a str,
+    pub duration_ms: u64,
+}
+
+/// 耗时（pi `bash.js::formatDuration` 逐档照抄）。
+#[must_use]
+pub fn format_duration(ms: u64) -> String {
+    let seconds = ms as f64 / 1000.0;
+    if seconds < 60.0 {
+        return format!("{seconds:.1}s");
+    }
+    let total = ms / 1000;
+    let (m, s) = (total / 60, total % 60);
+    if m < 60 {
+        return format!("{m}m {s}s");
+    }
+    format!("{}h {}m {s}s", m / 60, m % 60)
+}
+
+/// 取字符串参数（pi `str()`：非字符串 ⇒ `None` = 参数非法；缺省/`null` ⇒ `Some("")`）。
+fn s(args: &Value, key: &str) -> Option<String> {
+    match args.get(key) {
+        None => Some(String::new()),
+        Some(Value::Null) => Some(String::new()),
+        Some(Value::String(v)) => Some(v.clone()),
+        Some(_) => None,
+    }
+}
+
+/// `~` 缩写（判前缀，不做子串替换）。
+fn short_path(p: &str, home: Option<&str>) -> String {
+    let Some(h) = home.filter(|h| !h.is_empty()) else {
+        return p.to_string();
+    };
+    match std::path::Path::new(p).strip_prefix(std::path::Path::new(h)) {
+        Ok(rel) if rel.as_os_str().is_empty() => "~".to_string(),
+        Ok(rel) => format!("~/{}", rel.display()),
+        Err(_) => p.to_string(),
+    }
+}
+
+/// 通用兜底调用行（pi `formatToolCallWithArgs` 折叠形态：`key=value` + 100 字符截断）。
+fn generic_call(name: &str, args: &Value) -> String {
+    // pi `formatToolCallWithArgs`：对象 ⇒ 逐键；**空对象/`null` ⇒ 仅标题**；
+    // 非对象 ⇒ 整块挂到 `args` 键。值一律走 `JSON.stringify` 等价形态
+    //（serde_json 的 `Display` = 紧凑 JSON：字符串带引号、对象/数组保持结构）。
+    let entries: Vec<(String, String)> = match args {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string()))
+            .collect(),
+        Value::Null => Vec::new(),
+        other => vec![("args".to_string(), other.to_string())],
+    };
+    if entries.is_empty() {
+        return name.to_string();
+    }
+    let pairs = entries
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    const COLLAPSED_ARGS_CHARS: usize = 100;
+    if pairs.chars().count() > COLLAPSED_ARGS_CHARS {
+        let cut: String = pairs.chars().take(COLLAPSED_ARGS_CHARS - 3).collect();
+        format!("{name} {cut}...")
+    } else {
+        format!("{name} {pairs}")
+    }
+}
+
+/// 调用行（pi 每工具 `renderCall` 的文本骨架，无色）。
+#[must_use]
+pub fn call_text(name: &str, args: &Value, home: Option<&str>) -> String {
+    let path_at = |key: &str| -> String {
+        match s(args, key) {
+            Some(p) if p.is_empty() => ".".to_string(),
+            Some(p) => short_path(&p, home),
+            None => "[invalid arg]".to_string(),
+        }
+    };
+    match name {
+        "bash" => match s(args, "command") {
+            Some(c) if c.is_empty() => "$ ...".to_string(),
+            Some(c) => format!("$ {c}"),
+            None => "$ [invalid arg]".to_string(),
+        },
+        "fetch" => match s(args, "url") {
+            Some(u) if u.is_empty() => "fetch ...".to_string(),
+            Some(u) => format!("fetch {u}"),
+            None => "fetch [invalid arg]".to_string(),
+        },
+        "fs_read" => {
+            let mut line = format!("fs_read {}", path_at("path"));
+            let off = args.get("offset").and_then(Value::as_u64);
+            let lim = args.get("limit").and_then(Value::as_u64);
+            if off.is_some() || lim.is_some() {
+                let start = off.unwrap_or(0) + 1;
+                match lim {
+                    Some(l) => line.push_str(&format!(":{start}-{}", start + l - 1)),
+                    None => line.push_str(&format!(":{start}")),
+                }
+            }
+            line
+        }
+        "fs_write" => format!("fs_write {}", path_at("path")),
+        "fs_edit" => format!("fs_edit {}", path_at("path")),
+        "fs_patch" => {
+            let n = args
+                .get("edits")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            format!("fs_patch {n} 处")
+        }
+        "fs_list" => format!("fs_list {}", path_at("path")),
+        "search_find" => format!("search_find {} in {}", pattern_at(args), path_at("path")),
+        "search_glob" => format!("search_glob {} in {}", pattern_at(args), path_at("path")),
+        "search_grep" => {
+            // pi `grep`：模式包在 `/…/` 里（`pattern === null` ⇔ 参数非法 ⇒ `[invalid arg]`）。
+            let pat = match s(args, "pattern") {
+                Some(p) => format!("/{p}/"),
+                None => "[invalid arg]".to_string(),
+            };
+            let mut line = format!("search_grep {pat} in {}", path_at("path"));
+            if args.get("case_insensitive").and_then(Value::as_bool) == Some(true) {
+                line.push_str(" (忽略大小写)");
+            }
+            if args.get("regex").and_then(Value::as_bool) == Some(true) {
+                line.push_str(" (正则)");
+            }
+            line
+        }
+        "git" => {
+            let sub = s(args, "subcommand").unwrap_or_else(|| "[invalid arg]".to_string());
+            let extra = args
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            let base = format!("git {sub} {extra}");
+            let base = base.trim_end().to_string();
+            match s(args, "path") {
+                Some(p) if !p.is_empty() => format!("{base} ({})", short_path(&p, home)),
+                _ => base,
+            }
+        }
+        "web" => match s(args, "query") {
+            Some(q) if q.is_empty() => "web ...".to_string(),
+            Some(q) => format!("web {q}"),
+            None => "web [invalid arg]".to_string(),
+        },
+        _ => generic_call(name, args),
+    }
+}
+
+fn pattern_at(args: &Value) -> String {
+    match s(args, "pattern") {
+        Some(p) if p.is_empty() => "\"\"".to_string(),
+        Some(p) => p,
+        None => "[invalid arg]".to_string(),
+    }
+}
+
+/// 调用行下方的**附加** args 预览（pi `write` 展示待写入内容、`edit` 展示差异）。
+/// 返回 (行, 语义标记)——标记用于给每行选前景色。
+fn args_extra(name: &str, args: &Value) -> Vec<(String, ExtraKind)> {
+    match name {
+        "fs_write" => match s(args, "content") {
+            Some(c) if !c.is_empty() => c
+                .lines()
+                .map(|l| (l.to_string(), ExtraKind::Output))
+                .collect(),
+            _ => Vec::new(),
+        },
+        "fs_edit" => diff_of(
+            s(args, "old_text").as_deref().unwrap_or(""),
+            s(args, "new_text").as_deref().unwrap_or(""),
+        ),
+        "fs_patch" => {
+            let mut out = Vec::new();
+            if let Some(edits) = args.get("edits").and_then(Value::as_array) {
+                for e in edits {
+                    let p = e.get("path").and_then(Value::as_str).unwrap_or("");
+                    if !p.is_empty() {
+                        out.push((format!("{p}:"), ExtraKind::Output));
+                    }
+                    out.extend(diff_of(
+                        e.get("old_text").and_then(Value::as_str).unwrap_or(""),
+                        e.get("new_text").and_then(Value::as_str).unwrap_or(""),
+                    ));
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `-旧` / `+新`（pi 用独立 diff 组件；本仓简化为逐行对照，见 ADR-023 D-16）。
+fn diff_of(old: &str, new: &str) -> Vec<(String, ExtraKind)> {
+    let mut out = Vec::new();
+    for l in old.lines() {
+        out.push((format!("-{l}"), ExtraKind::DiffDel));
+    }
+    for l in new.lines() {
+        out.push((format!("+{l}"), ExtraKind::DiffAdd));
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtraKind {
+    /// 调用行（pi `toolTitle` + 粗体）。
+    Title,
+    Output,
+    DiffDel,
+    DiffAdd,
+    /// 溢出提示（pi `muted`）。
+    Muted,
+}
+
+/// 结果预览 ⇒ (显示行, 被隐藏行数)。
+#[must_use]
+pub fn preview_text(name: &str, summary: &str, expanded: bool, ok: bool) -> (Vec<String>, usize) {
+    let body = summary.trim_end_matches('\n');
+    if body.is_empty() {
+        return (Vec::new(), 0);
+    }
+    // pi：`read` 折叠且非错误 ⇒ 不显示结果（错误必须可见——本仓验收口径）。
+    if !ok && !shows_result_when_collapsed(name) {
+        let lines: Vec<&str> = body.lines().collect();
+        let cap = preview_lines(name).min(lines.len());
+        return (
+            lines[..cap].iter().map(|l| (*l).to_string()).collect(),
+            lines.len() - cap,
+        );
+    }
+    if !expanded && !shows_result_when_collapsed(name) {
+        return (Vec::new(), 0);
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    if expanded {
+        return (lines.iter().map(|l| (*l).to_string()).collect(), 0);
+    }
+    let cap = preview_lines(name);
+    if lines.len() <= cap {
+        return (lines.iter().map(|l| (*l).to_string()).collect(), 0);
+    }
+    if keeps_tail(name) {
+        let start = lines.len() - cap;
+        return (
+            lines[start..].iter().map(|l| (*l).to_string()).collect(),
+            start,
+        );
+    }
+    (
+        lines[..cap].iter().map(|l| (*l).to_string()).collect(),
+        lines.len() - cap,
+    )
+}
+
+/// 单段前景色 token（pi：标题 `toolTitle`、参数 `muted`、输出 `toolOutput`、
+/// 差异 `toolDiffAdded`/`toolDiffRemoved`、提示 `muted`）。
+fn fg_of(kind: ExtraKind) -> &'static str {
+    match kind {
+        ExtraKind::Title => "toolTitle",
+        ExtraKind::Output => "toolOutput",
+        // pi `components/diff.js`：`toolDiffRemoved` / `toolDiffAdded`（**无** `Fg` 后缀——
+        // 字面有实测为准，不臆造 token 名）。
+        ExtraKind::DiffDel => "toolDiffRemoved",
+        ExtraKind::DiffAdd => "toolDiffAdded",
+        ExtraKind::Muted => "muted",
+    }
+}
+
+/// 段前景 SGR 参数（标题行叠粗体——pi `theme.bold(title)`）。
+fn seg_sgr(kind: ExtraKind) -> String {
+    let sgr = crate::tui_style::tok_fg(fg_of(kind));
+    match (kind, sgr.is_empty()) {
+        (ExtraKind::Title, false) => format!("1;{sgr}"),
+        _ => sgr,
+    }
+}
+
+/// 渲染完整工具块（多行，行级背景铺满 + 左侧 1 空格缩进）。
+///
+/// `out = None` ⇒ 执行中（`toolPendingBg`）。`width` = 终端列；每行可见宽度
+/// 收敛到 `width - 1`（与活动区/commit 约定一致，避免终端自动折行产生空行）。
+#[must_use]
+pub fn render_block(
+    name: &str,
+    args: &Value,
+    out: Option<&ToolOutcome<'_>>,
+    width: usize,
+    expanded: bool,
+    home: Option<&str>,
+) -> String {
+    let bg_token = match out {
+        None => "toolPendingBg",
+        Some(o) if o.ok => "toolSuccessBg",
+        Some(_) => "toolErrorBg",
+    };
+    let width = width.max(4);
+    let line_w = width - 1;
+    let cap = line_w.saturating_sub(2);
+
+    // 1) 调用行 + 耗时（pi 只在 shell 显示 `Took`；本仓统一挂在调用行尾，`dim`）。
+    let mut head = call_text(name, args, home);
+    if let Some(o) = out.filter(|o| o.duration_ms > 0) {
+        head.push_str(&format!(" · {}", format_duration(o.duration_ms)));
+    }
+    let mut segs: Vec<(ExtraKind, String)> = vec![(ExtraKind::Title, head)];
+    for (l, k) in args_extra(name, args) {
+        segs.push((k, l));
+    }
+    // 2) 结果预览（+ 溢出提示）。
+    let hidden = match out {
+        None => 0,
+        Some(o) => {
+            let (lines, hidden) = preview_text(name, o.summary, expanded, o.ok);
+            for l in lines {
+                segs.push((ExtraKind::Output, l));
+            }
+            hidden
+        }
+    };
+    // 3) 溢出提示（pi `... (N more lines, ctrl+o to expand)`；shell 保留末尾 ⇒ `earlier`）。
+    if hidden > 0 {
+        let word = if keeps_tail(name) { "earlier" } else { "more" };
+        segs.push((
+            ExtraKind::Muted,
+            format!("... ({hidden} {word} lines, ctrl+o to expand)"),
+        ));
+    }
+    segs.iter()
+        .flat_map(|(k, text)| {
+            let sgr = seg_sgr(*k);
+            soxbot_shell_tui::markdown::wrap_ansi(text, cap)
+                .into_iter()
+                .map(move |seg| (sgr.clone(), seg))
+        })
+        .map(|(sgr, seg)| paint_bg_line(bg_token, &sgr, &seg, line_w))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 整行铺背景 + 左侧 1 空格缩进 + 收敛到 `line_w` 列（`sgr` 为空 ⇒ 降级纯文本）。
+fn paint_bg_line(bg_token: &str, sgr: &str, text: &str, line_w: usize) -> String {
+    let body = if sgr.is_empty() {
+        text.to_string()
+    } else {
+        format!("\u{1b}[{sgr}m{text}\u{1b}[39m")
+    };
+    let cols = soxbot_shell_tui::render::visible_cols(&body);
+    let pad = line_w.saturating_sub(1 + cols);
+    let line = format!(" {body}{}", " ".repeat(pad));
+    let bg = crate::tui_style::tok_bg(bg_token);
+    if bg.is_empty() {
+        line
+    } else {
+        format!("\u{1b}[{bg}m{line}\u{1b}[0m")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 调用行：逐工具摘要照 pi 表（表驱动）。
+    #[test]
+    fn tui4_call_text_per_tool() {
+        let home = Some("/home/ux");
+        let cases: Vec<(&str, Value, &str)> = vec![
+            ("bash", json!({"command": "pwd"}), "$ pwd"),
+            ("fetch", json!({"url": "https://a.io"}), "fetch https://a.io"),
+            (
+                "fs_read",
+                json!({"path": "src/a.rs"}),
+                "fs_read src/a.rs",
+            ),
+            (
+                "fs_read",
+                json!({"path": "src/a.rs", "offset": 9, "limit": 10}),
+                "fs_read src/a.rs:10-19",
+            ),
+            (
+                "fs_read",
+                json!({"path": "src/a.rs", "offset": 4}),
+                "fs_read src/a.rs:5",
+            ),
+            ("fs_write", json!({"path": "/home/ux/x"}), "fs_write ~/x"),
+            ("fs_edit", json!({"path": "a"}), "fs_edit a"),
+            ("fs_patch", json!({"edits": [{"path": "a"}]}), "fs_patch 1 处"),
+            ("fs_list", json!({"path": "/home/ux/Development"}), "fs_list ~/Development"),
+            ("fs_list", json!({}), "fs_list ."),
+            (
+                "search_grep",
+                json!({"path": "src", "pattern": "fn foo", "case_insensitive": true, "regex": true}),
+                "search_grep /fn foo/ in src (忽略大小写) (正则)",
+            ),
+            (
+                "search_find",
+                json!({"path": "src", "pattern": "*.rs"}),
+                "search_find *.rs in src",
+            ),
+            (
+                "search_glob",
+                json!({"path": "src", "pattern": "**/*.rs"}),
+                "search_glob **/*.rs in src",
+            ),
+            (
+                "git",
+                json!({"subcommand": "status", "args": ["--short"]}),
+                "git status --short",
+            ),
+            (
+                "git",
+                json!({"subcommand": "log", "args": ["-5"], "path": "/home/ux/r"}),
+                "git log -5 (~/r)",
+            ),
+            ("web", json!({"query": "rust tui"}), "web rust tui"),
+            // 动态工具（mcp_*）走通用兜底：`key=value`。
+            ("mcp_echo", json!({"text": "hi"}), "mcp_echo text=\"hi\""),
+            ("mcp_bare", json!({}), "mcp_bare"),
+            ("mcp_bare", json!(null), "mcp_bare"),
+            // 非对象 ⇒ 挂到 `args` 键（pi 同款）。
+            ("mcp_arr", json!([1, 2]), "mcp_arr args=[1,2]"),
+            // 非法参数（pi `invalidArgText`）。
+            ("bash", json!({"command": 1}), "$ [invalid arg]"),
+            ("search_grep", json!({"path": "s"}), "search_grep // in s"),
+            (
+                "search_grep",
+                json!({"path": "s", "pattern": 5}),
+                "search_grep [invalid arg] in s",
+            ),
+        ];
+        for (name, args, want) in cases {
+            assert_eq!(call_text(name, &args, home), want, "{name} {args}");
+        }
+    }
+
+    /// 通用兜底超长参数截到 100 字符（pi `COLLAPSED_ARGS_CHARS`）。
+    #[test]
+    fn tui4_generic_call_truncates_at_100_chars() {
+        let long = "x".repeat(300);
+        let line = call_text("mcp_t", &json!({"a": long}), None);
+        assert!(line.starts_with("mcp_t a=\""), "{line}");
+        assert!(line.ends_with("..."), "{line}");
+        assert!(line.chars().count() <= 6 + 100, "{}", line.chars().count());
+    }
+
+    /// 预览行数表 + 溢出计数 + shell 保留末尾（表驱动）。
+    #[test]
+    fn tui4_preview_limits_and_tail_keep() {
+        assert_eq!(preview_lines("fs_list"), 20);
+        assert_eq!(preview_lines("search_find"), 20);
+        assert_eq!(preview_lines("search_glob"), 20);
+        assert_eq!(preview_lines("search_grep"), 15);
+        assert_eq!(preview_lines("fs_read"), 10);
+        assert_eq!(preview_lines("fs_write"), 10);
+        assert_eq!(preview_lines("bash"), 5);
+        assert_eq!(preview_lines("mcp_x"), 10);
+
+        let body: String = (1..=30)
+            .map(|i| format!("行{i}\n"))
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        // ls：留前 20 + 隐藏 10。
+        let (disp, hidden) = preview_text("fs_list", &body, false, true);
+        assert_eq!((disp.len(), hidden), (20, 10));
+        assert_eq!(disp[0], "行1");
+        // bash：**留末尾** 5 行。
+        let (disp, hidden) = preview_text("bash", &body, false, true);
+        assert_eq!((disp.len(), hidden), (5, 25));
+        assert_eq!(disp[4], "行30");
+        // 展开 = 全量、无隐藏。
+        let (disp, hidden) = preview_text("bash", &body, true, true);
+        assert_eq!((disp.len(), hidden), (30, 0));
+        // 短输出不隐藏。
+        let (disp, hidden) = preview_text("fs_list", "a\nb", false, true);
+        assert_eq!((disp.len(), hidden), (2, 0));
+        // 空输出。
+        assert_eq!(preview_text("fs_list", "\n", false, true), (vec![], 0));
+    }
+
+    /// `fs_read` 折叠态不显示结果（pi `formatReadResult`）；**失败必须可见**。
+    #[test]
+    fn tui4_read_result_hidden_when_collapsed_but_visible_on_error() {
+        assert!(!shows_result_when_collapsed("fs_read"));
+        assert_eq!(preview_text("fs_read", "文件内容", false, true), (vec![], 0));
+        let (disp, _) = preview_text("fs_read", "读取失败：ENOENT", false, false);
+        assert_eq!(disp, vec!["读取失败：ENOENT".to_string()]);
+        // 展开 ⇒ 可见。
+        let (disp, _) = preview_text("fs_read", "文件内容", true, true);
+        assert_eq!(disp, vec!["文件内容".to_string()]);
+    }
+
+    /// 耗时逐档（pi `formatDuration`）。
+    #[test]
+    fn tui4_duration_format_ladder() {
+        assert_eq!(format_duration(0), "0.0s");
+        assert_eq!(format_duration(1234), "1.2s");
+        assert_eq!(format_duration(59_900), "59.9s");
+        assert_eq!(format_duration(60_000), "1m 0s");
+        assert_eq!(format_duration(125_000), "2m 5s");
+        assert_eq!(format_duration(3_600_000), "1h 0m 0s");
+    }
+
+    /// 三态背景 + 标题/输出着色 + 整行铺满（宽度收敛）。
+    #[test]
+    fn tui4_block_three_state_backgrounds_and_padding() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let args = json!({"path": "src"});
+        let w = 40;
+        let pending = render_block("fs_list", &args, None, w, false, None);
+        let ok = ToolOutcome {
+            ok: true,
+            summary: "a\nb",
+            duration_ms: 1500,
+        };
+        let done = render_block("fs_list", &args, Some(&ok), w, false, None);
+        let err = ToolOutcome {
+            ok: false,
+            summary: "失败正文",
+            duration_ms: 0,
+        };
+        let failed = render_block("fs_list", &args, Some(&err), w, false, None);
+        // 三态背景 token 各异（pi updateDisplay 三臂）。
+        // 锚定真机实测字节（pty 捕获，见 #140 评论）：三态底色 = pi dark.json 的
+        // `okhsl(229 5% 24%)` / `okhsl(158 46% 25%)` / `okhsl(19 54% 25%)` 经本仓
+        // okhsl 现算的 sRGB。数值写死 ⇒ token 表或换算漂移时当场炸。
+        assert_eq!(crate::tui_style::tok_bg("toolPendingBg"), "48;2;52;56;58");
+        assert_eq!(crate::tui_style::tok_bg("toolSuccessBg"), "48;2;37;65;49");
+        assert_eq!(crate::tui_style::tok_bg("toolErrorBg"), "48;2;91;40;42");
+        let starts = |s: &str, token: &str| {
+            s.starts_with(&format!("\u{1b}[{}m", crate::tui_style::tok_bg(token)))
+        };
+        assert!(starts(&pending, "toolPendingBg"), "{pending:?}");
+        assert!(starts(&done, "toolSuccessBg"), "{done:?}");
+        assert!(starts(&failed, "toolErrorBg"), "{failed:?}");
+        // 每行可见宽度 ≤ width-1（不触发终端自动折行）。
+        for block in [&pending, &done, &failed] {
+            for l in block.split('\n') {
+                assert!(
+                    soxbot_shell_tui::render::visible_cols(l) <= w - 1,
+                    "行宽溢出：{:?}",
+                    l
+                );
+            }
+        }
+        // 耗时进调用行（dim 段）+ 结果预览在块内。
+        assert!(done.contains("1.5s"), "{done:?}");
+        assert!(done.contains('a') && done.contains('b'), "{done:?}");
+        assert!(failed.contains("失败正文"), "{failed:?}");
+        // 标题/输出前景色来自主题表（不是默认色）。
+        assert!(done.contains(&format!("\u{1b}[{}m", crate::tui_style::tok_fg("toolOutput"))));
+        crate::tui_style::set_enabled(false);
+    }
+
+    /// 溢出提示措辞：普通 `more`、shell `earlier`；展开后消失。
+    #[test]
+    fn tui4_overflow_hint_wording() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        let body: String = (1..=30).map(|i| format!("行{i}\n")).collect();
+        let o = ToolOutcome {
+            ok: true,
+            summary: &body,
+            duration_ms: 0,
+        };
+        let ls = render_block("fs_list", &json!({"path": "."}), Some(&o), 60, false, None);
+        assert!(ls.contains("... (10 more lines, ctrl+o to expand)"), "{ls}");
+        let sh = render_block("bash", &json!({"command": "x"}), Some(&o), 60, false, None);
+        assert!(sh.contains("... (25 earlier lines, ctrl+o to expand)"), "{sh}");
+        let ex = render_block("bash", &json!({"command": "x"}), Some(&o), 60, true, None);
+        assert!(!ex.contains("more lines"), "{ex}");
+        assert!(ex.contains("行30"), "{ex}");
+    }
+
+    /// 编辑类工具：`-旧`/`+新` 差异列（pi 有独立 diff 组件——差异登记 D-16）。
+    #[test]
+    fn tui4_edit_and_write_show_args_preview() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        let e = render_block(
+            "fs_edit",
+            &json!({"path": "a.rs", "old_text": "old1\nold2", "new_text": "new1"}),
+            None,
+            60,
+            false,
+            None,
+        );
+        assert!(e.contains("-old1") && e.contains("-old2"), "{e}");
+        assert!(e.contains("+new1"), "{e}");
+        let w = render_block(
+            "fs_write",
+            &json!({"path": "a.rs", "content": "第一行\n第二行"}),
+            None,
+            60,
+            false,
+            None,
+        );
+        assert!(w.contains("第一行") && w.contains("第二行"), "{w}");
+        let p = render_block(
+            "fs_patch",
+            &json!({"edits": [{"path": "a", "old_text": "x", "new_text": "y"}]}),
+            None,
+            60,
+            false,
+            None,
+        );
+        assert!(p.contains("a:") && p.contains("-x") && p.contains("+y"), "{p}");
+        // 差异色必须命中 pi 主题表（token 名写错 ⇒ 退化成 muted，这里当场炸）。
+        // 复用本测试已持有的全局锁（同线程二次取锁 = 死锁）。
+        crate::tui_style::set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        assert_eq!(
+            crate::tui_style::tok_fg("toolDiffRemoved"),
+            crate::tui_theme::token_sgr("toolDiffRemoved"),
+            "差异删除色命中主题表"
+        );
+        assert_ne!(
+            crate::tui_style::tok_fg("toolDiffRemoved"),
+            crate::tui_style::tok_fg("muted"),
+            "差异删除色 ≠ muted（token 名不得写错）"
+        );
+        assert_ne!(
+            crate::tui_style::tok_fg("toolDiffAdded"),
+            crate::tui_style::tok_fg("muted")
+        );
+        let colored = render_block(
+            "fs_edit",
+            &json!({"path": "a.rs", "old_text": "old1", "new_text": "new1"}),
+            None,
+            60,
+            false,
+            None,
+        );
+        assert!(
+            colored.contains(&format!("\u{1b}[{}m-old1", crate::tui_style::tok_fg("toolDiffRemoved"))),
+            "删除行用差异色：{colored:?}"
+        );
+        crate::tui_style::set_enabled(false);
+    }
+
+    /// CJK 长行按显示宽度折行（不劈字），行数 ≥ 2 且每行不超宽。
+    #[test]
+    fn tui4_cjk_wraps_without_splitting() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        let long = "中文".repeat(40);
+        let o = ToolOutcome {
+            ok: true,
+            summary: &long,
+            duration_ms: 0,
+        };
+        let block = render_block("web", &json!({"query": "q"}), Some(&o), 30, false, None);
+        let lines: Vec<&str> = block.split('\n').collect();
+        assert!(lines.len() >= 3, "{block}");
+        for l in &lines {
+            assert!(soxbot_shell_tui::render::visible_cols(l) <= 29, "{l:?}");
+        }
+        assert!(!block.contains('\u{fffd}'), "不劈字：{block}");
+    }
+
+    /// 非法/缺失参数不得 panic（fail-soft 呈现）。
+    #[test]
+    fn tui4_malformed_args_fail_soft() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        for (n, a) in [
+            ("bash", json!(null)),
+            ("fs_read", json!({"path": 7})),
+            ("fs_patch", json!({"edits": "nope"})),
+            ("git", json!({"subcommand": 3, "args": "x"})),
+            ("search_grep", json!([1, 2])),
+        ] {
+            let s = render_block(n, &a, None, 30, false, None);
+            assert!(!s.is_empty(), "{n}");
+        }
+    }
+}

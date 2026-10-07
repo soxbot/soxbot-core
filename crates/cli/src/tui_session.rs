@@ -107,6 +107,96 @@ pub enum TuiExit {
     Error(String),
 }
 
+/// 活动区里**尚未落盘**的工具块（#136 TUI-4）。
+///
+/// 为何要「活块」：本仓 regular 模式把完整行 commit 进**终端原生 scrollback**，
+/// 落盘即不可改写（pi 用备用屏 + 自绘文档，故能回溯重排——见 ADR-023 D-14）。
+/// 于是把「正在跑/刚跑完」的工具块留在活动区（每帧重绘）⇒ ① 执行中显示
+/// `toolPendingBg`、结束后换成成功/失败背景；② `ctrl+o` 能**当场**改变这一块
+/// 的展开形态。下一块内容到来时它才落盘（以当时的展开形态定稿）。
+#[derive(Debug, Clone)]
+struct LiveTool {
+    name: String,
+    args: serde_json::Value,
+    /// `Some((ok, summary, duration_ms))` = 已结束。
+    out: Option<(bool, String, u64)>,
+}
+
+impl LiveTool {
+    fn render(&self, width: usize, expanded: bool, home: Option<&str>) -> String {
+        let out = self.out.as_ref().map(|(ok, s, d)| crate::tool_render::ToolOutcome {
+            ok: *ok,
+            summary: s,
+            duration_ms: *d,
+        });
+        crate::tool_render::render_block(&self.name, &self.args, out.as_ref(), width, expanded, home)
+    }
+}
+
+/// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
+///
+/// `thinking_hidden` ＝ 落盘时刻的思考块可见性（折叠 ⇒ 该块文本**不进历史**）。
+fn flush_live(
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+    live_thinking: &mut String,
+    live_tool: &mut Option<LiveTool>,
+    thinking_hidden: bool,
+    thinking_open: &mut bool,
+    producing_open: &mut bool,
+    width: usize,
+    tools_expanded: bool,
+    home: Option<&str>,
+) {
+    if !live_thinking.is_empty() {
+        if !thinking_hidden {
+            sb.push(live_thinking);
+        }
+        sb.push(&crate::tui_style::close());
+        live_thinking.clear();
+        *thinking_open = false;
+        *producing_open = false;
+    }
+    if let Some(t) = live_tool.take() {
+        sb.push(&t.render(width, tools_expanded, home));
+        sb.push("\n");
+    }
+}
+
+/// 段间接续：非空段之间补足换行（`sb`/活动区都是纯文本流）。
+fn join_seg(body: &mut String, seg: &str) {
+    if seg.is_empty() {
+        return;
+    }
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(seg);
+}
+
+/// 活动区内容组装（#136 TUI-4）：未落盘尾部 +（可见的）思考块 + 工具块。
+///
+/// 顺序＝上屏顺序：pending（最旧）→ 思考块 → 工具块（最新）。折叠的思考块
+/// **不进活动区**（pi `hideThinkingBlock` 同款：不显示，不是显示占位）。
+#[allow(clippy::too_many_arguments)]
+fn activity_body(
+    pending: String,
+    live_thinking: &str,
+    thinking_hidden: bool,
+    live_tool: Option<&LiveTool>,
+    width: usize,
+    tools_expanded: bool,
+    home: Option<&str>,
+) -> String {
+    let mut body = pending;
+    if !thinking_hidden {
+        join_seg(&mut body, live_thinking);
+    }
+    if let Some(t) = live_tool {
+        join_seg(&mut body, &t.render(width, tools_expanded, home));
+    }
+    body
+}
+
 /// TUI 会话回环：事件泵 + 键路由 + 契约拉取 + 审批桥（#94）。
 pub struct TuiInfo {
     /// 工作目录（**原始绝对路径**；`~` 缩写在呈现层由 `format_cwd_for_footer` 做——
@@ -582,6 +672,11 @@ pub fn run_tui(
     // #112-P0：流式块态（thinking/producing 互斥块）——跨 delta 持有，出口按块包色。
     let mut thinking_open = false;
     let mut producing_open = false;
+    // #136 TUI-4：活动区活块 + 折叠开关（pi `app.tools.expand` / `app.thinking.toggle`）。
+    let mut live_thinking = String::new();
+    let mut live_tool: Option<LiveTool> = None;
+    let mut tools_expanded = false; // pi 缺省折叠（预览 N 行 + 展开提示）
+    let mut thinking_hidden = false; // pi `hideThinkingBlock` 缺省 false ⇒ 显示
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
     let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
@@ -700,29 +795,78 @@ pub fn run_tui(
     let mut waiting_hint_shown = false;
 
     'outer: loop {
+        // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
+        let size = backend.size();
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         let mut got_event = false;
         while let Ok(ev) = ev_rx.try_recv() {
             got_event = true;
+            // #136 TUI-4：换块前先把活动区活块落盘——否则新块会插到旧块前面
+            //（`sb` 是追加式，顺序即上屏顺序）。正文/思考流到来前必须落盘；
+            // 思考 delta 仅在「工具块还挂着」时落盘（同块连续 delta 不落盘）。
+            let ev_is_text = matches!(&ev, RunEvent::TextDelta(_));
+            let ev_is_reasoning = matches!(&ev, RunEvent::ReasoningDelta(_));
+            if ev_is_text || (ev_is_reasoning && live_tool.is_some()) {
+                flush_live(
+                    &mut sb,
+                    &mut live_thinking,
+                    &mut live_tool,
+                    thinking_hidden,
+                    &mut thinking_open,
+                    &mut producing_open,
+                    size.0,
+                    tools_expanded,
+                    info.home.as_deref(),
+                );
+            }
             match &ev {
-                RunEvent::ToolStarted { name, .. } => {
-                    current_tool = Some(name.clone());
-                    // #112-P0：块切换——进工具前闭 thinking/producing 块（降级=空串无害）。
-                    if thinking_open || producing_open {
+                RunEvent::ToolStarted { name, args } => {
+                    // 上一块（思考/工具）落盘 + 闭 producing 块（#112-P0 块切换语义）。
+                    flush_live(
+                        &mut sb,
+                        &mut live_thinking,
+                        &mut live_tool,
+                        thinking_hidden,
+                        &mut thinking_open,
+                        &mut producing_open,
+                        size.0,
+                        tools_expanded,
+                        info.home.as_deref(),
+                    );
+                    if producing_open {
                         sb.push(&crate::tui_style::close());
-                        thinking_open = false;
                         producing_open = false;
+                    }
+                    current_tool = Some(name.clone());
+                    live_tool = Some(LiveTool {
+                        name: name.clone(),
+                        args: args.clone(),
+                        out: None,
+                    });
+                }
+                RunEvent::ToolFinished {
+                    name,
+                    ok,
+                    summary,
+                    duration_ms,
+                } => {
+                    current_tool = None;
+                    if let Some(t) = live_tool.as_mut().filter(|t| t.name == *name) {
+                        t.out = Some((*ok, summary.clone(), *duration_ms));
                     }
                 }
-                RunEvent::ToolFinished { .. } | RunEvent::Finished(_) => {
-                    if matches!(&ev, RunEvent::ToolFinished { .. }) {
-                        current_tool = None;
-                    }
-                    if thinking_open || producing_open {
-                        sb.push(&crate::tui_style::close());
-                        thinking_open = false;
-                        producing_open = false;
-                    }
+                RunEvent::Finished(_) => {
+                    flush_live(
+                        &mut sb,
+                        &mut live_thinking,
+                        &mut live_tool,
+                        thinking_hidden,
+                        &mut thinking_open,
+                        &mut producing_open,
+                        size.0,
+                        tools_expanded,
+                        info.home.as_deref(),
+                    );
                 }
                 _ => {}
             }
@@ -802,6 +946,24 @@ pub fn run_tui(
         };
         match key {
             Key::CtrlC => break 'outer,
+            // #136 TUI-4：`ctrl+o` 折叠/展开工具输出（pi `app.tools.expand`）。
+            // 活块当场重绘（活动区每帧重画）；已落盘块不可回溯（ADR-023 D-14）。
+            Key::CtrlO => {
+                tools_expanded = !tools_expanded;
+                sb.push(&format!(
+                    "ⓘ 工具输出：{}（后续块同样生效；已滚动上去的块不再变化）\n",
+                    if tools_expanded { "展开（全量）" } else { "折叠（预览）" }
+                ));
+            }
+            // #136 TUI-4：`ctrl+t` 折叠/展开思考块（pi `app.thinking.toggle`）。
+            // 活块可逆（文本仍留在缓冲里，再按即恢复）；落盘时才决定去留。
+            Key::CtrlT => {
+                thinking_hidden = !thinking_hidden;
+                sb.push(&format!(
+                    "ⓘ 思考块：{}\n",
+                    if thinking_hidden { "折叠（不再显示）" } else { "展开" }
+                ));
+            }
             Key::Esc => {
                 if approval_wait.take().is_some() {
                     let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
@@ -1068,7 +1230,9 @@ pub fn run_tui(
                                 }
                             }
                             SA::Hotkeys => {
-                                sb.push("快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n");
+                                sb.push(
+                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n",
+                                );
                             }
                             SA::Changelog => {
                                 sb.push(&format!(
@@ -1648,11 +1812,23 @@ pub fn run_tui(
             }
         }
         let pending = crate::tui_session::pending_tail(text, committed_lines);
+        // #136 TUI-4：活动区 = 未落盘尾部 + **活块**（思考块、工具块）。
+        // 顺序＝上屏顺序（pending 在最前，工具块在最后）；每段之间补足换行，
+        // 交给 build_frame 统一软折行/裁剪（裁剪数进上边框 `↑ N more`）。
+        let body = activity_body(
+            pending,
+            &live_thinking,
+            thinking_hidden,
+            live_tool.as_ref(),
+            size.0,
+            tools_expanded,
+            info.home.as_deref(),
+        );
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         git_branch = detect_git_branch(&workspace);
         let ctx = make_ctx(
             &m,
-            pending.as_str(),
+            body.as_str(),
             line.text(),
             line.pos(),
             current_tool.as_deref(),
@@ -1664,6 +1840,30 @@ pub fn run_tui(
             git_branch.as_deref(),
         );
         let _ = backend.draw(&ctx);
+    }
+    // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
+    // 不进 scrollback——回看/搜索就丢了）。
+    flush_live(
+        &mut sb,
+        &mut live_thinking,
+        &mut live_tool,
+        thinking_hidden,
+        &mut thinking_open,
+        &mut producing_open,
+        backend.size().0,
+        tools_expanded,
+        info.home.as_deref(),
+    );
+    if sb.text().matches('\n').count() > committed_lines {
+        let fresh = crate::tui_session::committed_slice(sb.text(), committed_lines);
+        let (w, _) = backend.size();
+        let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
+            &fresh,
+            w.saturating_sub(1),
+            &crate::tui_theme::syntax_colors(),
+        );
+        let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
+        let _ = backend.commit(&fresh);
     }
     let _ = backend.leave();
     TuiExit::Quit
@@ -1718,6 +1918,10 @@ mod tests {
         fn last_frame(&self) -> Option<String> {
             self.frames.lock().unwrap().last().cloned()
         }
+        /// #136 TUI-4：帧序列快照（需要断言**先后顺序**时用）。
+        fn frames_text(&self) -> Vec<String> {
+            self.frames.lock().unwrap().clone()
+        }
         fn frames_contain(&self, kw: &str) -> bool {
             self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
         }
@@ -1759,7 +1963,14 @@ mod tests {
                 let answer_gated = self.answer_gate.is_some()
                     && matches!(
                         k,
-                        Key::Char('y') | Key::Char('a') | Key::Char('n') | Key::Esc
+                        Key::Char('y')
+                            | Key::Char('a')
+                            | Key::Char('n')
+                            | Key::Esc
+                            // #136 TUI-4：折叠键同样挂门（等「活块」上屏再按——
+                            // 否则键会在块出现前就被消费，测不到切换效果）。
+                            | Key::CtrlO
+                            | Key::CtrlT
                     )
                     && !self.served_answer.load(std::sync::atomic::Ordering::SeqCst);
                 if answer_gated {
@@ -4208,6 +4419,274 @@ mod tests {
             "应字典序"
         );
     }
+    // ── #136 TUI-4：工具块（调用摘要 + 结果预览 + 折叠开关） ──
+
+    /// 跑一轮 TUI（可脚本化按键 + 事件流），返回 Mock 后端便于断言帧序列。
+    fn run_tui4(keys: Vec<Key>, gate: Option<&str>, events: Vec<RunEvent>) -> MockBackend {
+        let mut backend = match gate {
+            Some(kw) => MockBackend::with_answer_gate(keys, true, kw),
+            None => MockBackend::new(keys, true),
+        };
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+            for ev in &events {
+                on_event(ev);
+            }
+            // 留出让主循环消费折叠键的窗口（活块仍在活动区）。
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        backend
+    }
+
+    /// **harness 验收口径（业主原话）**：一次 `fs_list` 轮，肉眼可从帧里看出
+    /// **列了哪些文件**（不再只有「工具 fs_list 成功」）。同时断言调用摘要含入参。
+    #[test]
+    fn tui4_tool_block_shows_call_summary_and_result_lines() {
+        let events = vec![
+            RunEvent::ToolStarted {
+                name: "fs_list".into(),
+                args: serde_json::json!({"path": "src"}),
+            },
+            RunEvent::ToolFinished {
+                name: "fs_list".into(),
+                ok: true,
+                summary: "Cargo.toml\nREADME.md\nrender.rs\n".into(),
+                duration_ms: 1500,
+            },
+            RunEvent::TextDelta("看完了。".into()),
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(backend.frames_contain("fs_list src"), "调用行含入参");
+        assert!(backend.frames_contain("Cargo.toml"), "结果文件清单可见");
+        assert!(backend.frames_contain("README.md"));
+        assert!(backend.frames_contain("render.rs"));
+        assert!(backend.frames_contain("1.5s"), "耗时上调用行");
+        assert!(
+            !backend.frames_contain("工具 fs_list 成功"),
+            "旧的单行摘要退役（块渲染接管）"
+        );
+    }
+
+    /// 长结果折叠 ⇒ 溢出提示；`ctrl+o` 后同一活块变成全量（提示消失、末行出现）。
+    #[test]
+    fn tui4_ctrl_o_expands_live_tool_block() {
+        let body: String = (1..=30).map(|i| format!("行{i}\n")).collect();
+        let events = vec![
+            RunEvent::ToolStarted {
+                name: "fs_list".into(),
+                args: serde_json::json!({"path": "src"}),
+            },
+            RunEvent::ToolFinished {
+                name: "fs_list".into(),
+                ok: true,
+                summary: body,
+                duration_ms: 0,
+            },
+        ];
+        // 折叠键挂门：等活块上屏后再按 ⇒ 测的是**活块**切换（不是下一块）。
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::CtrlO])
+            .collect();
+        // 门关键词取**活动区窗口内确实可见**的行（块 21 行 > 窗口 19 行 ⇒ 调用行被裁）。
+        let backend = run_tui4(keys, Some("行20"), events);
+        let frames = backend.frames_text();
+        let i_hint = frames
+            .iter()
+            .position(|f| f.contains("... (10 more lines, ctrl+o to expand)"))
+            .expect("折叠态溢出提示");
+        // 折叠（保留前 20 行）看不到第 30 行；展开后才出现 ⇒ 位置必在提示之后。
+        let i_expanded = frames
+            .iter()
+            .position(|f| f.contains("行30"))
+            .expect("展开态末行");
+        assert!(i_hint < i_expanded, "先折叠后展开：{i_hint} < {i_expanded}");
+        assert!(
+            !frames[i_hint].contains("行30"),
+            "折叠态确实看不到末行：{}",
+            frames[i_hint]
+        );
+        assert!(
+            backend.frames_contain("ⓘ 工具输出：展开（全量）"),
+            "切换有回显（可发现性）"
+        );
+    }
+
+    /// 失败态：**错误正文必须可见**（不被折叠吞掉）——Issue 验收口径。
+    #[test]
+    fn tui4_failed_tool_shows_error_text() {
+        let events = vec![
+            RunEvent::ToolStarted {
+                name: "fs_read".into(),
+                args: serde_json::json!({"path": "缺失.rs"}),
+            },
+            RunEvent::ToolFinished {
+                name: "fs_read".into(),
+                ok: false,
+                summary: "读取失败：No such file or directory".into(),
+                duration_ms: 3,
+            },
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(backend.frames_contain("fs_read 缺失.rs"), "调用行");
+        assert!(
+            backend.frames_contain("读取失败：No such file or directory"),
+            "错误正文可见（read 折叠态也不吞错误）"
+        );
+    }
+
+    /// #136 TUI-4 纯逻辑：活动区组装顺序（pending → 思考块 → 工具块）+ 折叠思考块不显示。
+    #[test]
+    fn tui4_activity_body_order_and_letter_toggle() {
+        let tool = LiveTool {
+            name: "fs_list".into(),
+            args: serde_json::json!({"path": "."}),
+            out: None,
+        };
+        let body = activity_body(
+            "尾部文本".into(),
+            "\u{1b}[3m思考中\u{1b}[0m",
+            false,
+            Some(&tool),
+            80,
+            false,
+            None,
+        );
+        let i_pending = body.find("尾部文本").expect("pending");
+        let i_think = body.find("思考中").expect("思考块");
+        let i_tool = body.find("fs_list").expect("工具块");
+        assert!(i_pending < i_think && i_think < i_tool, "顺序：{body}");
+        // 折叠 ⇒ 思考块**不进活动区**（pi `hideThinkingBlock`：不显示，不是占位）。
+        let hidden = activity_body("".into(), "思考中", true, None, 80, false, None);
+        assert!(!hidden.contains("思考中"), "{hidden}");
+        // 空段不留空行。
+        let empty = activity_body("".into(), "", false, None, 80, false, None);
+        assert!(empty.is_empty(), "{empty:?}");
+    }
+
+    /// `ctrl+t`：活思考块可逆折叠（收起后帧里没有思考文本；再展开回来）。
+    #[test]
+    fn tui4_ctrl_t_hides_live_thinking_block() {
+        let events = vec![
+            RunEvent::ReasoningDelta("内部推理内容甲".into()),
+            RunEvent::TextDelta("答。".into()),
+        ];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::CtrlT])
+            .collect();
+        // 门开在思考块可见时（badge `…` = Thinking 角色）。
+        let backend = run_tui4(keys, Some("内部推理内容甲"), events);
+        assert!(
+            backend.frames_contain("ⓘ 思考块：折叠（不再显示）"),
+            "切换有回显"
+        );
+        let frames = backend.frames_text();
+        let i_visible = frames
+            .iter()
+            .position(|f| f.contains("内部推理内容甲"))
+            .expect("折叠前可见");
+        assert!(
+            frames
+                .iter()
+                .position(|f| f.contains("折叠（不再显示）"))
+                .is_some_and(|i| i > i_visible),
+            "先可见再折叠"
+        );
+    }
+
+    /// `flush_live`：落盘顺序（思考块 → 工具块）+ 折叠思考块不进历史。
+    #[test]
+    fn tui4_flush_live_orders_and_drops_hidden_thinking() {
+        use soxbot_shell_tui::render::StreamBuffer;
+        let tool = LiveTool {
+            name: "fs_read".into(),
+            args: serde_json::json!({"path": "a.rs"}),
+            out: Some((true, "内容".into(), 0)),
+        };
+        let mut sb = StreamBuffer::new();
+        let mut live_thinking = "▍ 想".to_string();
+        let mut live_tool = Some(tool);
+        let (mut to, mut po) = (true, false);
+        flush_live(
+            &mut sb,
+            &mut live_thinking,
+            &mut live_tool,
+            false,
+            &mut to,
+            &mut po,
+            80,
+            false,
+            None,
+        );
+        let text = sb.text().to_string();
+        assert!(text.find("想").expect("思考块") < text.find("fs_read").expect("工具块"));
+        assert!(live_tool.is_none() && live_thinking.is_empty(), "落盘即清空");
+        assert!(!to && !po, "块态复位");
+        // 折叠 ⇒ 思考文本丢弃，但工具块仍落盘。
+        let mut sb2 = StreamBuffer::new();
+        let mut lt2 = Some(live_thing("fs_list"));
+        let mut lthink = "▍ 想".to_string();
+        flush_live(
+            &mut sb2,
+            &mut lthink,
+            &mut lt2,
+            true,
+            &mut true,
+            &mut false,
+            80,
+            false,
+            None,
+        );
+        assert!(!sb2.text().contains('想'), "折叠思考块不进历史");
+        assert!(sb2.text().contains("fs_list"), "工具块照常落盘");
+    }
+
+    fn live_thing(name: &str) -> LiveTool {
+        LiveTool {
+            name: name.into(),
+            args: serde_json::json!({"path": "."}),
+            out: None,
+        }
+    }
+
 }
 
 // ── #124 CLI-4：会话面旗的消费侧（`SessionPlan` → 实际要跑的会话）────────────────
@@ -4327,6 +4806,9 @@ pub fn pick_session_interactive(sessions_dir: &std::path::Path) -> Result<String
     let idx = parse_picker_choice(&line, n)?;
     Ok(list[idx - 1].id.clone())
 }
+
+
+
 
 #[cfg(test)]
 mod session_cli_tests {

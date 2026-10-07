@@ -51,9 +51,10 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // #112-P0：思考流与工具成败从无渲染（Ignored）变为推送臂——业主 F4：
         // thinking / 工具成败需可区分；样式包裹在 tui_session 推送出口（tui_style）。
         RunEvent::ReasoningDelta(t) => UiAction::Push(t.clone()),
-        RunEvent::ToolFinished { name, ok, .. } => {
-            UiAction::Push(format!("工具 {name} {}", if *ok { "成功" } else { "失败" }))
-        }
+        // #136 TUI-4：工具**不再**只推一行「工具 x 成功/失败」——调用摘要 + 结果
+        // 预览 + 三态背景由 `tool_render` 渲染成块（会话层用 `ToolStarted` 的 args
+        // 与 `ToolFinished` 的 summary/耗时建**活块**）。此处保持 7 态不变（不迁移）。
+        RunEvent::ToolFinished { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
         RunEvent::NodeStarted { done, total, .. } | RunEvent::NodeFinished { done, total, .. } => {
             UiAction::Transition(TuiEvent::NodeProgress {
@@ -172,30 +173,20 @@ mod tests {
             translate_run_event(&RunEvent::RoundStarted(1), &TuiState::Thinking),
             UiAction::Ignored
         );
-        assert_eq!(
-            translate_run_event(
-                &RunEvent::ToolFinished {
-                    name: "x".into(),
-                    ok: true,
-                    summary: String::new(),
-                    duration_ms: 0
-                },
-                &TuiState::Tool
-            ),
-            UiAction::Push("工具 x 成功".into())
-        );
-        // #112-P0：工具失败也渲染（原 Ignored——业主 F4：工具成败需可区分）。
-        assert_eq!(
-            translate_run_event(
-                &RunEvent::ToolFinished {
-                    name: "y".into(),
-                    ok: false,
-                    summary: String::new(),
-                    duration_ms: 0
-                },
-                &TuiState::Tool
-            ),
-            UiAction::Push("工具 y 失败".into())
-        );
+        // #136 TUI-4：工具结束不推文本行（块渲染接管），也不迁移 7 态。
+        for ok in [true, false] {
+            assert_eq!(
+                translate_run_event(
+                    &RunEvent::ToolFinished {
+                        name: "x".into(),
+                        ok,
+                        summary: "s".into(),
+                        duration_ms: 7
+                    },
+                    &TuiState::Tool
+                ),
+                UiAction::Ignored
+            );
+        }
     }
 }

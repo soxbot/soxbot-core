@@ -95,6 +95,30 @@ pub fn paint(role: Role, text: &str) -> String {
     }
 }
 
+/// 主题 token → **前景** SGR 参数串（空串 = 降级/无该 token）。
+///
+/// #136 TUI-4：工具块逐段着色（`toolTitle`/`toolOutput`/`muted`/差异色）需要
+/// **只发前景、不发复位**——复位 `\x1b[0m` 会把行级背景一并清掉（整行铺背景
+/// 的行必须由行尾统一复位）。故这里只返回参数串，由调用方自己收口。
+#[must_use]
+pub fn tok_fg(token: &str) -> String {
+    if !enabled() {
+        return String::new();
+    }
+    crate::tui_theme::token_sgr(token)
+}
+
+/// 主题 token → **背景** SGR 参数串（空串 = 降级/无该 token；#136 TUI-4 三态背景）。
+#[must_use]
+pub fn tok_bg(token: &str) -> String {
+    if !enabled() {
+        return String::new();
+    }
+    crate::tui_theme::token_of(&crate::tui_theme::current(), token)
+        .map(|c| crate::tui_theme::bg_sgr(&c, crate::tui_theme::mode()))
+        .unwrap_or_default()
+}
+
 /// 角色 badge + 着色整行（行级渲染入口：`✔ 工具 x 成功`）。
 pub fn line(role: Role, text: &str) -> String {
     paint(role, &format!("{} {}", role.badge(), text))

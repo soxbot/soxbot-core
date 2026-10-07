@@ -45,6 +45,10 @@ pub enum Key {
     Down,
     Esc,
     CtrlC,
+    /// Ctrl+O：折叠/展开工具输出（#136 TUI-4；pi `app.tools.expand` 缺省键位）。
+    CtrlO,
+    /// Ctrl+T：折叠/展开思考块（#136 TUI-4；pi `app.thinking.toggle` 缺省键位）。
+    CtrlT,
     Resize,
     Other,
 }
@@ -372,6 +376,12 @@ impl Terminal {
                     (KeyCode::Backspace, _) => Some(Key::Backspace),
                     (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
                         Some(Key::CtrlC)
+                    }
+                    (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => {
+                        Some(Key::CtrlO)
+                    }
+                    (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => {
+                        Some(Key::CtrlT)
                     }
                     (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::Home),
                     (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::End),

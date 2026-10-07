@@ -51,6 +51,18 @@ pi 源码（`dist/modes/interactive/**`）后，本仓现状与 pi 有**五类**
 6. **边框色 = 思考档位色**（pi `theme.getThinkingBorderColor`）：`thinkingOff/Minimal/Low/
    Medium/High/Xhigh/Max`；无档位信息 ⇒ `thinkingOff`（pi 用 `level || "off"` + default 臂）。
 
+7. **工具块 = 逐工具调用行 + 结果预览 + 三态背景**（TUI-4 `#140`）：口径逐条照 pi
+   `core/tools/renderers/*.js`（`$ cmd` / `fs_read <path>:a-b` / `grep /pat/ in <path>` …）、
+   `render-utils.js::formatToolCallWithArgs`（通用兜底 `key=value` 折 100 字符）、
+   `tool-execution.js`（预览行数 `ls/find 20`、`grep 15`、`read/write 10`、shell **5 保留末尾**、
+   兜底 10；`... (N more lines, ctrl+o to expand)`；三态背景 `toolPendingBg/toolSuccessBg/
+   toolErrorBg`，`Box(1,1)` 左侧 1 空格缩进 + 整行铺背景）。`read` 折叠态不显示结果（pi
+   `formatReadResult` 早退），**但失败必须显示错误正文**（本仓验收口径，强于 pi 默认）。
+8. **活动区「活块」机制**：正在跑/刚跑完的块（思考块、工具块）**留在活动区不落盘**，
+   下一块内容到来时才 commit。这样才能做到：① 执行中显 `toolPendingBg`、结束后换成功/失败底色；
+   ② `ctrl+o`（pi `app.tools.expand`）/ `ctrl+t`（pi `app.thinking.toggle`）**当场**改变这一块。
+   键位照 pi 缺省；`/hotkeys` 已列出。
+
 ## 3. 理由
 
 - **「1:1」只能靠抄，不能靠调**：色值/间距/阈值这类东西「看着差不多」不能验收 ⇒ 用
@@ -77,6 +89,13 @@ pi 源码（`dist/modes/interactive/**`）后，本仓现状与 pi 有**五类**
 | D-11（TUI-3） | 状态段长**且**有裁剪时，状态**降级为只用 spinner**（工具名被挤掉） | pi 同款优先级：`↑ N more` 优先于状态文案。本仓状态段比 pi 的长（含工具名/skill/nodes），故该降级更常触发 |
 | D-12（TUI-3） | **无** `bashMode` 边框色 | pi 在输入 `!` 前缀（bash 模式）时把边框换成 `bashMode` 色；本仓无该输入模式 |
 | D-13（TUI-3） | 输入仍是**单行** ⇒ 无 `shift+enter`/`ctrl+j` 换行、无输入滚动 | 属未做项（不在本批范围）；`ctrl+t`（thinking 折叠）与 `ctrl+o`（工具输出折叠）已登记为 **`#140` 范围** |
+
+| D-14（TUI-4） | **已落盘（进终端原生 scrollback）的块不可回溯重排** | pi 用备用屏 + 自绘文档 ⇒ 展开/折叠对**历史块**同样生效；本仓 regular 模式为拿到原生 scrollback（#112-P6a 业主裁定），落盘即定稿。⇒ `ctrl+o/ctrl+t` 只对**活动区内的块**与**后续块**生效；已滚动上去的保持当时形态。这是本批与 pi 唯一的**结构级**差异 |
+| D-15（TUI-4） | 折叠态**不显示**结果的工具：`fs_read`（pi 同款）。其余工具折叠显示前 N 行 | 失败态一律显示错误正文（本仓强于 pi 默认；Issue 验收要求） |
+| D-16（TUI-4） | 编辑类工具（`fs_edit`/`fs_patch`）用 `-旧`/`+新` **逐行对照** | pi 有独立 diff 组件（带行号、上下文折叠、`toolDiffContext`）；本仓用 `toolDiffAdded/Removed` 二色 + 预览行数上限，不做行号/上下文 |
+| D-17（TUI-4） | 调用行显示**本仓工具名**（`fs_list`/`fs_read`/`search_grep`…） | pi 显示 `ls`/`read`/`grep`（其工具名即如此）。参数摘要形态照 pi（`$ cmd`、`in <path>`、`/pat/`、`path:a-b`） |
+| D-18（TUI-4） | **无**结构化截断警告（`[Truncated: …]`） | pi 从 `result.details.truncation` 取；本仓事件面只有文本摘要（工具自身说明已含截断信息） |
+| D-19（TUI-4） | 工具块**无鼠标点击展开**（`MouseRegion`） | pi 左键点结果区即展开；本仓 backend 无鼠标事件面（加分项，需先扩 backend，另立 Issue） |
 
 ## 5. 后果
 
