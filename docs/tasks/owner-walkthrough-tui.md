@@ -70,14 +70,14 @@ export JINGYUAN_API_KEY=…                    # ~/.soxbot/config.json 已配 pr
 | D-2 | `TERM=dumb ./target/release/soxbot` | 同上（或给明示降级提示） | ☐ |
 | D-3 | `echo 你好 \| ./target/release/soxbot -p` | **纯文本输出**（无 ANSI/无框），管道友好 | ☐ |
 | D-4 | `./target/release/soxbot -p 你好 > /tmp/o.txt` 后 `cat -v /tmp/o.txt` | 无转义残留（`^[[` 不该出现） | ☐ |
-| D-5 | `--tui-mode fullscreen` 启动再退出 | 备用屏可用；**退出后主屏内容丢失属已知现状**（#142 承接修复） | ☐ |
+| D-5 | `--tui-mode fullscreen` 启动 → 让模型跑一轮 → 退出 | 备用屏可用；**退出后主屏应得到完整 transcript**（可搜索/复制；DOC-1 #143 已修）；**屏内滚动尚未接线**（DOC-2） | ☐ |
 | D-6 | 退出后 shell 提示符 | 干净起新行，无残色/半行 | ☐ |
 
 ## 5. 已知差异（**不是缺陷**，别当 bug 报）
 
 | 编号 | 现象 | 原因 / 承接 |
 | --- | --- | --- |
-| D-14 | `ctrl+o`/`ctrl+t` 对**已滚上去的历史块**无效（只看得到活动区与后续块） | 本仓 regular 用终端原生 scrollback，落盘即定稿 ⇒ **Epic #142** 换代修复（业主已裁「要改」） |
+| D-14 | **regular** 模式下 `ctrl+o`/`ctrl+t` 对**已滚上去的历史块**无效 | regular 用终端原生 scrollback，落盘即定稿。**`fullscreen` 下已可重排历史块**（DOC-1 #143）；regular 保持现状（ADR-024 决策 4） |
 | D-20 | 流式阶段标题/列表/代码块先以平铺出现，**落盘瞬间**才变结构 | 同上（#142 一并消掉） |
 | D-21 | 链接只识别成对 `[文字](地址)` | 简化实现；pi 确切拼接未逐字复刻 |
 | D-22 | 用户消息用**满宽色条**（非 pi 的 `userMessageBg` 背景块） | 本仓既定形态（#112-P6j 业主拍过 WCAG≥4.5） |
