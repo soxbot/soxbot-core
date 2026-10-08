@@ -63,7 +63,13 @@
 | A4 | `-p` 无审批旗标 ⇒ `Auto`（5 处期望更新） | `args::tests::primary_paths_parse` 等 |
 | A5 | 策略原样入 runner；`auto` 档**不给桥**、**不出现审批态** | `tui_session::tests::approval_policy_reaches_runner_and_auto_has_no_bridge` |
 | A6 | `ask` 档桥与台账不退化 | `ask_bridge_*`、`tc_ac5_*` 全绿 |
-| A7 | 真机：缺省跑 bash **不弹窗**；`approval.mode: "ask"` 才弹 | 走查 `docs/tasks/owner-walkthrough-tui.md` §4e |
+| A7 | 真机（release + 真实模型 + pty）：缺省 `auto` 跑 bash **不弹窗**、契约上屏、journal 无审批事件 | 2026-10-08 实测：`LONGMARK…` 180 字符命令 exit 0；`等待审批` 0 次 |
+| A8 | 真机：`ask` 档弹窗（选项独占一行、`a` 可见）⇒ 按 `a` ⇒ 回显「不再提问」；**换一条用户消息不再弹**且命令仍执行 | 同上实测：第 2 条 `等待审批` 0 次、bash 再跑一次、journal「拒绝」0 |
+
+> **真机验证脚本**：`/tmp/appr_v3.py`（pty + 真实 provider；原始输出 `/tmp/v3_ask.raw`）。
+> **顺带修正两处失真文案**（实测回流）：① 基座提示与 bash 工具描述都宣称「（每次执行前）需审批」，
+> 缺省已不问 ⇒ 会让模型自己复述审批流程（实测出现过）；② 审批提示把 `y/a/n` 排在长命令之后 ⇒
+> 选项被挤出屏幕（用户看不到 `a`）⇒ 改「选项独占一行」并统一到 `shell_tui::approval::approval_prompt_line`。
 
 ## 7. 未决
 

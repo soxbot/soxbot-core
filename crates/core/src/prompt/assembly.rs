@@ -530,11 +530,11 @@ mod tests {
         let p = assemble(&cfg);
         let expected = "\
 == [1/6] base system prompt ==
-【Soxbot 基座提示 v2】
+【Soxbot 基座提示 v3】
 你是 Soxbot——运行在用户终端里的编码助手。
 职责：阅读与修改用户工作区内的代码；调用工具完成任务；无法完成时明确上报，不静默猜测。
 边界：
-- 文件操作受 workspace 白名单约束；bash 命令需用户逐条审批——审批是唯一防线。
+- 文件操作受 workspace 白名单约束；bash 命令可能被运行时的审批策略拦下（被拦下≠可重试）。
 - 被拒绝后必须换方案或明确上报，不得静默跳过。
 - 本提示为版本化基座；项目上下文与用户输入在其后按固定层序追加。
 == [2/6] host capabilities ==
@@ -725,7 +725,7 @@ mod tests {
         let p = assemble(&config(&root, &caps, &[], Some("本轮")));
         let v = p.view();
         assert!(
-            v.contains("[1/6] base system prompt ← 来源: builtin:base@v2"),
+            v.contains("[1/6] base system prompt ← 来源: builtin:base@v3"),
             "{v}"
         );
         assert!(

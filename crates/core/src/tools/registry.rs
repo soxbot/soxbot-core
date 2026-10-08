@@ -403,7 +403,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "bash",
         group: "bash",
-        description: "在 workspace 根以 sh -c 执行一条 shell 命令，返回 exit code 与 stdout/stderr。★ 不受路径沙箱约束（可操作 workspace 外），每次执行前需审批；拒绝后请换方案或上报",
+        description: "在 workspace 根以 sh -c 执行一条 shell 命令，返回 exit code 与 stdout/stderr。★ 不受路径沙箱约束（可操作 workspace 外）；**可能**被运行时的审批策略拦下（缺省放行，见审批配置）；被拦下后请换方案或上报，被拦下≠可重试",
         schema: schema_bash,
         exec: exec_bash,
         exec_rich: None,

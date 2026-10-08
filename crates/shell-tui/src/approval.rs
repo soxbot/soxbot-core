@@ -14,9 +14,14 @@ pub enum PromptAnswer3 {
     Deny,
 }
 
-/// 审批弹窗文案（T7 approval 态的显示行；含命令与三选项，§4.12）。
+/// 审批弹窗文案（§4.12 交互三选一）——**单一真源**：TUI 呈现与测试都取它。
+///
+/// 两行式：第 1 行 = 标题 + 命令，第 2 行 = 三选项。**选项独占一行**是有意的：
+/// 命令可能极长（业主实测 SSH 一行几百字符）⇒ 若把 `y/a/n` 排在命令之后，
+/// 窄终端/长命令会把选项挤出屏幕（用户看不到 `a`，于是「每条都要审」的体感
+/// 就是从这里来的）。
 pub fn approval_prompt_line(command: &str) -> String {
-    format!("⏸ bash 审批：`{command}`  [y] 允许一次  [a] 本会话总是允许  [n] 拒绝（Esc≡n）")
+    format!("⚠ bash 审批：`{command}`\n  y=允许一次  a=本会话允许  n=拒绝（Esc≡n）\n")
 }
 
 /// 键位 → 应答（裁定 #6）：`y`/`a`/`n`；其余（含 Esc 由调用方先行映射为 `n`）
@@ -39,10 +44,16 @@ mod tests {
     fn prompt_line_shows_command_and_options() {
         let l = approval_prompt_line("curl https://example.com");
         assert!(l.contains("curl https://example.com"), "{l}");
-        assert!(l.contains("[y]"), "{l}");
-        assert!(l.contains("[a]"), "{l}");
-        assert!(l.contains("[n]"), "{l}");
-        assert!(l.contains("本会话总是允许"), "{l}");
+        let lines: Vec<&str> = l.lines().collect();
+        assert_eq!(lines.len(), 2, "两行式：标题+命令 / 三选项（{l}）");
+        // 选项在**独立一行** ⇒ 长命令不会把 y/a/n 挤出屏幕（业主实测回流）。
+        assert!(lines[1].contains("y="), "{l}");
+        assert!(lines[1].contains("a="), "{l}");
+        assert!(lines[1].contains("n="), "{l}");
+        assert!(lines[1].contains("Esc≡n"), "Esc 等价键要写出来（{l}）");
+        // 超长命令：三选项仍完整可见。
+        let long = approval_prompt_line(&"X".repeat(400));
+        assert!(long.lines().nth(1).expect("第二行").contains("a="), "{long}");
     }
 
     /// 键位映射：y/a/n 全覆盖 + 未知键 None（裁定 #6）。

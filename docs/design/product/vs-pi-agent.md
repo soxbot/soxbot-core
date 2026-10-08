@@ -94,7 +94,7 @@
 
 | 组 | 工具 | 说明 |
 |---|---|---|
-| `bash` | `bash` | `sh -c`，**不受路径沙箱约束**，**逐条过审批** |
+| `bash` | `bash` | `sh -c`，**不受路径沙箱约束**；**审批闸门缺省不问**（`approval.mode=auto`，ADR-027 对齐 pi；`ask` 才逐条问，`deny-bash` 全拒） |
 | `fs` | `fs_read` `fs_write` `fs_edit` `fs_patch` `fs_list` | 受 workspace 沙箱；`fs_patch` 为**两阶段原子**多文件补丁（≤50 hunk，任一失败**零写入**） |
 | `search` | `search_grep`（字面/正则，`regex` crate）`search_find` `glob` | |
 | `git` | `git` | **只读** 6 子命令（`status/diff/log/show/blame/branch`）+ 每子命令开关白名单 + `--` 分隔 + 数组传参（零注入） |

@@ -1500,9 +1500,9 @@ pub fn run_tui(
         }
         // 2) 审批提问 → approval 态
         while let Ok(q) = ask_rx.try_recv() {
-            sb.push(&format!(
-                "⚠ bash 审批：{q}\n  y=允许一次  a=本会话允许  n=拒绝\n"
-            ));
+            // 文案单一真源 = `shell_tui::approval::approval_prompt_line`（两行式；
+            // 选项独占一行 ⇒ 长命令不挤掉 y/a/n）。
+            sb.push(&soxbot_shell_tui::approval::approval_prompt_line(&q));
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
             approval_wait = Some(ans_tx.clone());
         }
