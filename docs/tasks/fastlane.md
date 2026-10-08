@@ -7,6 +7,8 @@
 
 | 日期 | commit | 说明（一行） | 受影响门禁 | 结果 |
 | --- | --- | --- | --- | --- |
+| 2026-10-08 | docs(adr) | **D-53 撤回（非差异）**：pi 源码实测 `WheelScrollAccelerator(lines="auto", accelerate=!terminalAcceleratesWheel())` ⇒ macOS 本地 `next()` 恒 1 行/事件，本仓为 1:1 移植（要更快用 `fullscreenWheelScrollLines`，pi 同名键同夹取 1..=100）⇒ ADR-024 D-53 行 + 走查 §5 行改写。另：`appendix/lessons.md` 增补 **L-R**（真机 pty 三类假阳性）/ **L-S**（改行为必须同改「宣称面」）/ **L-T**（四条工具链坑），随后 `sync-standard.sh` 同步。 | ci-check,standard | 见下 |
+
 | 2026-10-08 | fix(config) | **审批缺省对齐 pi（业主裁定「对齐 PI」）**：`approval.mode` 三态 `auto`/`ask`/`deny-bash`，**缺省 `auto`**（不逐条审批）；TUI 只在 `ask` 装 `on_ask` 桥、策略经 `TuiInfo.approval_policy` 入 runner；`-p` 缺省同改 auto（严格模式须显式 `--no-approve`）；删死代码 `approval_mode_from_flags`/`ApprovalStack::from_flags`。新增 ADR-027 + 走查 §4e 重写（D-9e/D-9f 新）。**另（实测回流）**：①基座提示与 bash 工具描述宣称「（每次）需审批」失真（缺省已不问；实测模型会自行复述）⇒ 改写 + 基座提示 v2→v3；②审批提示把 `y/a/n` 排在长命令之后 ⇒ 选项被挤出屏幕（用户看不到 `a`）⇒ 改「选项独占一行」并统一真源 `shell_tui::approval::approval_prompt_line`。真机 pty（release+真实模型）实证：缺省不问、契约上屏、journal 无审批事件；ask 档弹窗+按 `a` 回显「不再提问」+ 换消息不再弹。 | unit,coverage,ci-check | 见下 |
 
 | 2026-10-08 | fix(tui) | **审批桥会话级修正**（业主实测：「我们现在是每个工具都要审核？」）：①`a`（本会话总是允许）原为**轮级**（`InteractiveGate` 每轮重建）⇒ 现由进程级 `tui_session::ApprovalBridge` 置位并短路，置位后**不再产生提问往返**；②生产 hook 的 `ans_rx` 原被 `take()` 一次性取走 ⇒ 进程内**第 2 次**提问静默 `Deny`（模型误报「用户拒绝」，用户根本没被问）⇒ 改常驻 `Arc<Mutex<Receiver>>`；③按 `a` 即回显后果。新增 ADR-026 + 测试 `approval_bridge_is_sticky_across_turns` + 走查 §4e（D-9a~D-9d）。 | unit,coverage,ci-check | 见下 |

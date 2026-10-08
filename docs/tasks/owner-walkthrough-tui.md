@@ -140,7 +140,7 @@ export JINGYUAN_API_KEY=…                    # ~/.soxbot/config.json 已配 pr
 | D-19 | 鼠标点击展开**不支持** | 加分项，未做 |
 | 诚实边界 | 状态栏**不显示**「$成本 / 缓存命中 / 缓存读写」 | 本仓**无该数据源** ⇒ 不显示、不造数 |
 | 主题/终端不匹配 | 深色终端用 `light` 主题时，**用户条 / 行内 code / 工具块**底色会是**近白**（`rgb(223~238)`），看着像「白底」 | **不是渲染 bug**：pi 的主题里**没有背景色 token**（56 色全是前景/面板色，`appearance` 就是让你按终端背景选），本仓同口径。深色终端请用 `dark` 或 `system`（`/theme dark` 立即生效并写回 config） |
-| 全屏滚动不跟手 | `--tui-mode fullscreen` 下滚轮**每事件 1 行**、且**不跟**系统惯性滚动 | 备用屏没有原生回滚缓冲 ⇒ 只能用自绘滚动；加速器照 pi `terminalAcceleratesWheel()`（macOS 本地关闭）在备用屏下不成立 = 差异 **D-53**（要改需业主开口，属故意偏离 pi）。**缺省已回到 `regular`**（原生滚动/搜索/复制），见 D-0 |
+| 全屏滚动「一格一格」 | `--tui-mode fullscreen` 下滚轮**每事件 1 行**（macOS 本地） | **不是差异**：pi 在备用屏里走的也是同一套（`fullscreenWheelScrollLines` 缺省 `auto` ＋ `terminalAcceleratesWheel()`⇒ macOS 本地 1 行/事件）。要更快的**不用偏离 pi**：`fullscreenWheelScrollLines: 3`（`1..=100`）。**缺省仍是 `regular`**（原生滚动/搜索/复制），见 D-0 |
 
 ## 6. 回填方式
 

@@ -183,7 +183,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-50**（DOC-5） | 回放后钉底；pi 的 `followEnd` 配置面未做 | DOC-6 |
 | **D-51**（DOC-5） | 回放**全量重建**（长会话首屏慢），无增量/分页 | 后置 |
 | **D-52**（业主裁定） | **缺省渲染模式 = `regular`**（与 pi 缺省 `fullscreen` **不同**）：业主实机实测「自带滚动不跟鼠标滚轮/系统滚动、很慢」⇒ 高频刚需（原生滚动/搜索/复制）优先 | 已按裁定实施；`fullscreen` 保留 opt-in |
-| **D-53**（待裁） | 全屏下**滚轮每事件 1 行**（照 pi `terminalAcceleratesWheel()`：macOS 本地关闭加速）——备用屏下该假设不成立 ⇒ 手感一格一格；若要改需**故意偏离 pi**（每事件多行 / macOS 也加速） | 待业主口径 |
+| ~~**D-53**~~（**已撤回**：非差异） | 全屏滚轮「每事件 1 行」= **pi 同口径**（pi 源码实测：`WheelScrollAccelerator` 构造 `accelerate=!terminalAcceleratesWheel()`，`terminalAcceleratesWheel()` = `darwin && 无 SSH_*` ⇒ **macOS 本地 `next()` 恒返回 1**；Linux/SSH 才按连滚间隔提速 ≤6 行）。本仓为 1:1 移植（`shell-tui/src/scroll.rs`）。**要更快不必偏离 pi**：`fullscreenWheelScrollLines`（`auto` 缺省／`1..=100`，pi 同名键同夹取） | **非差异** |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
