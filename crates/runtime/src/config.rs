@@ -452,7 +452,7 @@ mod tests {
   "schema_version": 1,
   "defaultProvider": "jingyuan",
   "defaultModel": "glm-5.3",
-  "defaultThinkingLevel": "low",
+  "defaultThinkingLevel": "medium",
   "sessionDir": "~/.soxbot/sessions",
   "approval": { "mode": "ask" },
   "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(c.schema_version, 1);
         assert_eq!(c.default_provider, "jingyuan");
         assert_eq!(c.default_model, "glm-5.3");
-        assert_eq!(c.default_thinking_level, "low");
+        assert_eq!(c.default_thinking_level, "medium");
         assert_eq!(c.session_dir, "~/.soxbot/sessions");
         assert_eq!(c.approval.mode, ApprovalMode::Ask);
         assert_eq!(c.concurrency.max_concurrent_runs, 1);
@@ -484,7 +484,7 @@ mod tests {
   "schema_version": 1,
   "defaultProvider": "jingyuan",
   "defaultModel": "glm-5.3",
-  "defaultThinkingLevel": "low",
+  "defaultThinkingLevel": "medium",
   "sessionDir": "~/.soxbot/sessions",
   "approval": { "mode": "ask", "futureKey": 1 },
   "concurrency": { "max_concurrent_runs": 2, "per_session_max": 1, "queue_policy": "fifo", "per_run_max_agents": 3 },

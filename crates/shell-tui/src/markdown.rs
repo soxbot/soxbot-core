@@ -758,6 +758,37 @@ mod tests {
         assert_eq!(spans_to_ansi(&[Span::new("1", "b")]), "\u{1b}[1mb\u{1b}[0m");
     }
 
+    /// **业主实测对齐**（「怎么都是黑白的」）：已提交块渲染必须把标题/代码块/列表符
+    /// 各自的 `md*` 色**留在输出里**——角色色（assistant 正文）不得吃掉它们。
+    #[test]
+    fn committed_block_keeps_md_colors_under_role_color() {
+        let sc = SyntaxColors {
+            code: "38;2;167;152;215".into(),
+            code_bg: String::new(),
+            code_block: "38;2;100;190;150".into(),
+            code_block_border: "38;2;157;165;169".into(),
+            heading: "38;2;205;154;34".into(),
+            bullet: "38;2;167;152;215".into(),
+            quote: "38;2;157;165;169".into(),
+            quote_border: "38;2;157;165;169".into(),
+            hr: "38;2;157;165;169".into(),
+            link: "38;2;79;142;179".into(),
+            link_url: "38;2;157;165;169".into(),
+        };
+        // 与业主真实会话同形：角色色开头的 badge + 标题 + 列表 + 代码块 + 引用。
+        let block = "\u{1b}[38;2;222;224;225m\u{258d} ## 标题\n\n- 第一项\n- 第二项\n\n```bash\ngit status --short\n```\n\n> 引用一句话。\n";
+        let out = render_committed_block_colored(block, 60, &sc);
+        assert!(out.contains("205;154;34"), "标题必须留 mdHeading 黄：{out:?}");
+        assert!(
+            out.contains("100;190;150"),
+            "代码块必须留 mdCodeBlock 绿：{out:?}"
+        );
+        assert!(
+            out.contains("167;152;215"),
+            "列表符必须留 mdListBullet 紫：{out:?}"
+        );
+    }
+
     /// #112-P6l：语法着色——粗体叠 heading 色、行内码真色块（前景+背景）、
     /// 斜体保持属性、配色全空退化纯属性口径。
     #[test]

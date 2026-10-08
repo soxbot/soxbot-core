@@ -31,6 +31,11 @@
 3. **模型不支持推理** ⇒ 档位不生效（`plan_request` 降级 + runtime **stderr 显式告警**，不静默）。
 4. **落点**：`core::provider::thinking`（纯函数，100% 可测）→ `ChatRequest.thinking`（字段）→
    `AgentLoop.thinking` → 两个 transport 的请求体。
+5. **缺省档位 = `medium`**（2026-10-08 对齐 pi）：pi bundle 实测 `DEFAULT_THINKING_LEVEL="medium"`
+   （`var DEFAULT_THINKING_LEVEL="medium",THINKING_LEVEL_OPTIONS=["off",…]`）。此前本仓样例配置缺省为
+   `low` ⇒ 与 pi 不一致；已改为 `medium`（`runtime::config` 样例 + 断言同步）。
+   ⚠️ 副作用：pi 的 `thinkingLevel` 还决定 **TUI 边框色**（`thinkingOff` 灰 → `thinkingMax` 橙红，见
+   epic #136/TUI-4）；缺省 `off` 时整个底部 chrome 是灰的 ⇒ 观感「黑白」。与 pi 对齐后缺省即带色。
 
 ## 4. 与本仓差异（有意登记）
 
