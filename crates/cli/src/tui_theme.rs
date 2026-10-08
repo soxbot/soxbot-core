@@ -388,6 +388,36 @@ pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
     }
 }
 
+/// **选中行 SGR**（pi `selectedBg` 底色 + `text` 前景；业主实测「pi 是彩色的，我们是黑白」
+/// ——反显 `7` 是黑白，pi 的列表/菜单选中是**蓝底**）。
+///
+/// 降级：未启用 ⇒ 空串（调用方回落反显 `7`，仍是「一行条」）；16 色档 ⇒ `44;37`（蓝底白字，
+/// 与 `block_sgr` 的 16 色档一致）。
+#[must_use]
+pub fn selected_sgr() -> String {
+    if !crate::tui_style::enabled() {
+        return String::new();
+    }
+    let m = mode();
+    if m == ColorMode::Ansi16 {
+        return "44;37".to_string();
+    }
+    let t = current();
+    let bg = token_of(&t, "selectedBg")
+        .map(|c| bg_sgr(&c, m))
+        .unwrap_or_default();
+    let fg = t
+        .assistant
+        .map(|c| fg_sgr(&c, m))
+        .unwrap_or_default();
+    match (bg.is_empty(), fg.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => fg,
+        (false, true) => bg,
+        (false, false) => format!("{bg};{fg}"),
+    }
+}
+
 /// 状态区 token 级 SGR（#112-P6d）：主题 9 token 直取（不走 Role 表——
 /// warning/accent/muted 不属 5 角色面）。降级链与 role_sgr 同（Ansi16 ⇒ 裸文本）。
 #[must_use]
@@ -1023,6 +1053,25 @@ mod tests {
         assert_eq!(block_sgr(Role::User), ("37".to_string(), "44".to_string()));
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
+    }
+
+    /// **业主实测**：选中行底色 = pi `selectedBg`（不是反显）——三档矩阵。
+    #[test]
+    fn selected_sgr_uses_selected_bg_token() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        install(built_in("dark"));
+        set_mode(ColorMode::TrueColor);
+        // dark 主题：selectedBg = blueBg(233 41% 24%)，前景 = text。不是 `7`。
+        let s = selected_sgr();
+        assert!(s.contains("48;2;33;59;73"), "dark 选中底色：{s}");
+        assert!(!s.split(';').any(|p| p == "7"), "不得回落反显：{s}");
+        // 16 色档：蓝底白字（与 block_sgr 一致）。
+        set_mode(ColorMode::Ansi16);
+        assert_eq!(selected_sgr(), "44;37");
+        // 未启用（降级）：空串 ⇒ 调用方回落反显。
+        crate::tui_style::set_enabled(false);
+        assert_eq!(selected_sgr(), "");
     }
 
     /// #112-P6l：语法着色配色三档——truecolor 全真彩、Ansi16 走 16 色码、

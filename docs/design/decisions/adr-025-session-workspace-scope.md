@@ -33,7 +33,7 @@ pi 依据：`dist/bundle/chunks/chunk-H33F2TZD.js` 的 `SessionList`（`maxVisib
 | 窗口大小 | `MAX_VISIBLE = 10` | 照抄（pi 会话列表与模型列表均 10；编辑器 autocomplete 是另一处 5，属 P3） |
 | 窗口起点 | `start = clamp(sel - 10/2, 0, len - 10)` | 照抄 pi `updateList`；选中项居中、两端夹紧 |
 | 键位 | `↑`/`↓` 移动；`PgUp`/`PgDn` 翻一屏；`Home`/`End`（含 `ctrl+home/end`）跳首末；`Enter` 接受；`Esc` 取消；`Tab` 切作用域 | 照抄 pi 会话列表（`selectedIndex`/`maxVisible` + Tab 视角切换） |
-| 选中态呈现 | 整行**反显**（`SGR 7`）并铺满帧宽 | 本仓自定（pi 用主题行背景色；本仓主题表**无 background token**，见 ADR-024 差异），行为等价、不引入新 token |
+| 选中态呈现 | 整行**铺满帧宽** + **pi `selectedBg` 底色**（`tui_theme::selected_sgr()`；降级 ⇒ 反显 `7`） | **pi 同款**（业主实测修正：反显 `7` 是黑白，pi 的选中是 `selectedBg` 蓝底；本仓主题表有该 token，先前判断有误） |
 | 会话候选 | 一行 = 短 id + 标题 + `（N 条）`；`--all` 档追加 `· 工作区末段` / `· 位置未知` | 本仓（诚实标注是 P1 口径） |
 | 模型候选 | 一行 = `provider/model` + `ctx N / out M [· reasoning]`，当前档标 `（当前）` 且**光标对准它** | pi 同构（pi 模型列表也标当前、光标落在当前项） |
 | 模型候选**顺序** | **显式排序：先 provider、再模型 id** | **本仓定案**：`models.json` 的 `providers` 是 `HashMap`，迭代序随进程随机 ⇒ 不排序会「同一命令两次运行顺序不同」（也断言不了）。pi 侧无此约束（其模型表是数组） |
@@ -53,7 +53,7 @@ pi 依据：编辑器 `autocompleteProvider` + `triggerCharacters`（`/`、`@`�
 | 候选真源 | `shell-tui/slash::COMMANDS`（**单一真源**，`slash::complete(input, max)` 前缀过滤） | 本仓（命令表只有一个来源 ⇒ 不会与解析器漂移） |
 | 数量 | **≤ 5 条**（`slash::COMPLETION_MAX`） | 照抄 pi `autocompleteMaxVisible` 缺省 5 |
 | 键位 | `Tab` = **接受**选中候选（写进输入行、光标落尾）；`↑`/`↓` = 移高亮（**优先于输入历史**，菜单开着时才占键）；`Esc` = **关菜单**（**不清输入行**，再按一次才清）；`Enter` = 照常提交（**不**接受候选） | 照抄 pi 编辑器：autocomplete 开着时 ↑↓ 归补全、Tab 接受、Esc 关闭 |
-| 选中视觉 | 候选行前缀 `▸` + **整行反显**（与 P2 选择器同一视觉语言） | 本仓（pi 用主题行背景色；本仓主题表无 background token，见 ADR-024 差异） |
+| 选中视觉 | 候选行前缀 `▸` + **整行 `selectedBg` 底色**（与 P2 选择器同一实现） | **pi 同款**（业主实测修正） |
 | 状态归属 | 菜单态在**会话层**（`tui_session`：`complete_sel` / `complete_hidden` / 上一帧输入行），呈现面只收一个 [`CompletionView`](../../../crates/shell-tui/src/render.rs)（`sel` + `hidden`） | 本仓（`build_frame` 是纯函数：不给它塞可变状态） |
 | 重置规则 | 输入**变了** ⇒ 选中归零 + 被 Esc 关掉的菜单**重新弹出**（`sync_completion`，纯函数可测） | 照抄 `updateAutocomplete()` 语义（否则 Esc 会被当成永久关闭） |
 | **绘制位置** | 候选画在**输入框之外**（上边框**之上**）——业主实测口径：「命令列表要在输入框外，不受输入框高度限制」；顺序 = 正文 → 菜单 → 上边框 → 输入行 | **本仓自定**（pi 候选位置随编辑器实现；业主口径优先） |

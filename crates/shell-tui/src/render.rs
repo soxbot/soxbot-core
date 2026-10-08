@@ -465,11 +465,13 @@ pub fn tail_slice(line: &str, max_cols: usize) -> String {
 ///
 /// 缺省 = 不隐藏、不高亮 ⇒ 菜单照旧随 `/` 前缀自动弹出（与 #97 行为一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CompletionView {
+pub struct CompletionView<'a> {
     /// 选中项（`None` = 无高亮；越界忽略）。
     pub sel: Option<usize>,
     /// 用户显式关掉（`Esc`）⇒ 本轮不弹；**输入一变由调用方重置**（`tui_session::sync_completion`）。
     pub hidden: bool,
+    /// 选中行的 SGR（pi `selectedBg` 底色；空串 ⇒ 回落反显 `7`）。
+    pub sel_sgr: &'a str,
 }
 
 /// 组帧（#94，纯逻辑）：流式区垂直截断 + 旁路/状态/输入行 + 列补齐。
@@ -511,7 +513,7 @@ pub struct FrameCtx<'a> {
     /// None = 行尾——向后兼容）。
     pub cursor_pos: Option<usize>,
     /// **#149 P3**：`/` 命令补全菜单的呈现态（选中项 + 是否被 Esc 关掉）。
-    pub completion: CompletionView,
+    pub completion: CompletionView<'a>,
     /// 状态区着色（#112-P6d：cli 侧由 tui_theme role_sgr 填入 SGR 参数串；
     /// None 段 = 降级裸文本）。字段序对应：状态行/标签/次要值/警示。
     pub colors: StatusColors,
@@ -670,8 +672,13 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     for (i, c) in completions.iter().enumerate() {
         let row = pad_to_width(c, width.saturating_sub(1));
         if ctx.completion.sel == Some(i) {
-            // 选中项整行反显（铺满 ⇒ 像一道条）；`pad_to_width` 已按显示列补齐。
-            lines.push(format!("\u{1b}[7m{row}\u{1b}[0m"));
+            // 选中项铺满整行；底色取 pi `selectedBg`（调用方给），无则回落反显。
+            let sgr = if ctx.completion.sel_sgr.is_empty() {
+                "7"
+            } else {
+                ctx.completion.sel_sgr
+            };
+            lines.push(format!("\u{1b}[{sgr}m{row}\u{1b}[0m"));
         } else {
             lines.push(row);
         }
@@ -1163,15 +1170,29 @@ mod frame_tests {
         );
         let mut c4 = ctx("", 80, 24);
         c4.line = "/";
-        c4.completion = CompletionView { sel: Some(1), hidden: false };
+        c4.completion = CompletionView { sel: Some(1), hidden: false, sel_sgr: "" };
         let f4 = build_frame(&c4);
         assert!(f4.contains("▸ /resume"), "第 1 项带选中标记：{f4:?}");
         assert!(f4.contains("\u{1b}[7m"), "选中项反显：{f4:?}");
         let mut c5 = ctx("", 80, 24);
         c5.line = "/";
-        c5.completion = CompletionView { sel: None, hidden: false };
+        c5.completion = CompletionView { sel: None, hidden: false, sel_sgr: "" };
         let f5 = build_frame(&c5);
         assert!(!f5.contains("\u{1b}[7m"), "无选中 ⇒ 不反显");
+        // **业主实测**：选中底色可由调用方给（pi `selectedBg`）——给了就不再用反显。
+        let mut c6 = ctx("", 80, 24);
+        c6.line = "/";
+        c6.completion = CompletionView {
+            sel: Some(0),
+            hidden: false,
+            sel_sgr: "48;2;33;59;73;38;2;222;224;225",
+        };
+        let f6 = build_frame(&c6);
+        assert!(
+            f6.contains("\u{1b}[48;2;33;59;73;38;2;222;224;225m"),
+            "选中行用 selectedBg 底色：{f6:?}"
+        );
+        assert!(!f6.contains("\u{1b}[7m"), "给了底色就不反显");
         assert!(!f5.contains("▸"), "无选中 ⇒ 无标记");
     }
 

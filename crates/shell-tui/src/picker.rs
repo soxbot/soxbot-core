@@ -183,11 +183,14 @@ impl Picker {
         (start, start + MAX_VISIBLE)
     }
 
-    /// 画成若干行（宽 `width`，**已按显示列截断**；选中行反显铺满整行）。
+    /// 画成若干行（宽 `width`，**已按显示列截断**；选中行**铺满整行**）。
+    ///
+    /// `sel_sgr` = 选中行的 SGR 参数串（pi `selectedBg` 底色，由调用方从主题取；空串
+    /// ⇒ 回落反显 `7`——降级/无主题时仍是「一行条」）。
     ///
     /// 调用方须把这些行接到「输入框上方」的内容区（本仓 = `FrameCtx.text` 尾部）。
     #[must_use]
-    pub fn lines(&self, width: usize) -> Vec<String> {
+    pub fn lines(&self, width: usize, sel_sgr: &str) -> Vec<String> {
         let w = width.max(8);
         let mut out = Vec::with_capacity(MAX_VISIBLE + 4);
         out.push(header(&self.title, w));
@@ -212,8 +215,10 @@ impl Picker {
             let body = crate::render::truncate_cols(&body, w);
             if idx == self.sel {
                 // 反显整行（铺满 ⇒ 像 pi 的选中条）。
+                // 选中条：pi 用 `selectedBg` 底色（深/浅主题下都是**蓝底**），不是反显。
+                let sgr = if sel_sgr.is_empty() { "7" } else { sel_sgr };
                 out.push(format!(
-                    "\u{1b}[7m{}\u{1b}[0m",
+                    "\u{1b}[{sgr}m{}\u{1b}[0m",
                     crate::render::pad_to_width(&body, w)
                 ));
             } else {
@@ -288,7 +293,7 @@ mod tests {
         assert!(p.is_empty());
         assert_eq!(p.on_key(&Key::Enter), Outcome::None, "空列表 Enter 不得「接受第 0 项」");
         assert_eq!(p.on_key(&Key::Down), Outcome::None);
-        let lines = p.lines(20);
+        let lines = p.lines(20, "");
         assert!(lines.iter().any(|l| l.contains("无候选")), "{lines:?}");
         assert!(p.hint().contains("Esc 取消"));
     }
@@ -341,7 +346,7 @@ mod tests {
         // 候选不足一屏 ⇒ 全量、不画上下提示。
         let small = Picker::new("测试", items(3), None);
         assert_eq!(small.window(), (0, 3));
-        let lines = small.lines(30);
+        let lines = small.lines(30, "");
         assert!(!lines.iter().any(|l| l.contains("还有")), "{lines:?}");
     }
 
@@ -352,7 +357,7 @@ mod tests {
             Item::new("f077538e").with_detail("新会话（3 条）"),
             Item::new("a3a7f98f").with_detail("旧会话（12 条）"),
         ]);
-        let lines = p.lines(24);
+        let lines = p.lines(24, "");
         assert!(lines[0].starts_with("── 会话（本工作区） "), "{lines:?}");
         assert_eq!(crate::render::visible_cols(&lines[0]), 24, "标题行必须铺满且不溢出");
         let sel = lines.iter().find(|l| l.starts_with("\u{1b}[7m")).expect("选中行反显");
@@ -363,12 +368,12 @@ mod tests {
             "选中行铺满（反显成条）"
         );
         assert!(
-            p.lines(40).iter().any(|l| l.contains("全部会话")),
+            p.lines(40, "").iter().any(|l| l.contains("全部会话")),
             "提示行带 Tab 目标（24 列时提示会被如实裁短）"
         );
         // 超窄宽度不得溢出（CJK 不劈）。
         for w in [8usize, 12, 20] {
-            for l in p.lines(w) {
+            for l in p.lines(w, "") {
                 assert!(crate::render::visible_cols(&l) <= w.max(8), "宽 {w}：{l:?}");
             }
         }

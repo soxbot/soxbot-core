@@ -1199,7 +1199,7 @@ pub fn run_tui(
         // #136 TUI-2：git 分支（`.git/HEAD` 探测结果；None = 非仓库/未知）。
         git_branch: Option<&'a str>,
         // **#149 P3**：`/` 命令补全菜单的呈现态（选中项 + 是否被 Esc 关掉）。
-        completion: soxbot_shell_tui::render::CompletionView,
+        completion: soxbot_shell_tui::render::CompletionView<'a>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -2620,12 +2620,16 @@ pub fn run_tui(
         let body = match &picker {
             Some(op) => format!(
                 "{body}{}",
-                op.picker.lines(size.0.saturating_sub(2)).join("\n")
+                op.picker
+                    .lines(size.0.saturating_sub(2), &crate::tui_theme::selected_sgr())
+                    .join("\n")
             ),
             None => body,
         };
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         git_branch = detect_git_branch(&workspace);
+        // **业主实测**：选中条底色（pi `selectedBg`）——`FrameCtx` 借串，先落局部。
+        let sel_sgr = crate::tui_theme::selected_sgr();
         let ctx = make_ctx(
             &m,
             body.as_str(),
@@ -2642,6 +2646,7 @@ pub fn run_tui(
             soxbot_shell_tui::render::CompletionView {
                 sel: menu_open.then_some(complete_sel),
                 hidden: complete_hidden,
+                sel_sgr: &sel_sgr,
             },
         );
         if fullscreen {
