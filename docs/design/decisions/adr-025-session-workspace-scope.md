@@ -59,6 +59,27 @@ pi 依据：编辑器 `autocompleteProvider` + `triggerCharacters`（`/`、`@`�
 | **绘制位置** | 候选画在**输入框之外**（上边框**之上**）——业主实测口径：「命令列表要在输入框外，不受输入框高度限制」；顺序 = 正文 → 菜单 → 上边框 → 输入行 | **本仓自定**（pi 候选位置随编辑器实现；业主口径优先） |
 | 与 P2 的关系 | 两者**互斥**：选择器打开时吞掉全部按键（含 Tab/↑↓），`/` 补全菜单只在**行编辑**状态下工作 | 本仓（选择器是「选一份数据」，补全是「补一段文本」，交互模型不同） |
 
+## 2d. #149 P4：补全对齐 pi（P4-1 已落地；P4a/P4b/P4c 待做）
+
+**pi 实测口径**（`dist/bundle/chunks/chunk-64GOPQSC.js` `CombinedAutocompleteProvider`）：
+
+- 候选**四源合一**：`[...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommandList]`，
+  另带 `basePath`（cwd）与 `fdPath`（fd 可执行文件）；
+- `/` 分支：命令名 + `description`（`argumentHint` 存在时拼成 `hint — desc`）；
+  **技能命令支持裸名匹配**（`item.name.startsWith("skill:") ? name.slice(6) : name` ⇒ 输 `foo` 也能命中 `skill:foo`）；
+- `/cmd <arg>` 分支：命令自带的 `getArgumentCompletions(argumentText)`（如 `/model`、`/theme`）；
+- `@` 分支：`extractAtPrefix` ⇒ **文件路径建议**（fuzzy）；
+- 其余：`extractPathPrefix` ⇒ 路径补全；
+- 显示上限 = `autocompleteMaxVisible`（缺省 **5**，夹 3..20）——与本仓 `COMPLETION_MAX = 5` 一致。
+
+**P4-1（本次落地）**：候选从「只有名字」升级为「名字 + 说明」，并把候选项结构从 `&'static str`
+改成 owned [`Candidate`]（`insert` / `label` / `desc`）——这是 P4a/P4b/P4c 的地基（参数补全、
+文件补全都要「显示名 ≠ 插入文本」）。命令说明表 = `shell-tui/src/slash.rs::COMMANDS`（**唯一真源**，
+不再在别处抄一份）；说明色 = 主题 `muted`（`CompletionView.desc_sgr`，空串 ⇒ 不带色）。
+
+**待做**：**P4b** `/cmd <arg>` 参数补全；**P4c** 技能命令入补全 + 裸名匹配；**P4a** `@path` 文件补全
+（本仓 `@` 附件语义已在 #132 落地 ⇒ 缺的只是补全）。
+
 ## 3. 明确不做（本 ADR 不承诺）
 
 - 跨工作区的**合并视图**（pi 也没有把两个目录的会话混在一个列表里）；

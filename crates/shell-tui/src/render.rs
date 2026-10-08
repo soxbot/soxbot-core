@@ -472,6 +472,34 @@ pub struct CompletionView<'a> {
     pub hidden: bool,
     /// 选中行的 SGR（pi `selectedBg` 底色；空串 ⇒ 回落反显 `7`）。
     pub sel_sgr: &'a str,
+    /// 候选**说明**的 SGR（pi 菜单里的 description 用 muted；空串 ⇒ 不带色）。
+    ///
+    /// **#149 P4-1**：候选从「只有名字」升级为「名字 + 说明」。
+    pub desc_sgr: &'a str,
+}
+
+/// **#149 P4-1**：补全菜单的一行 = 标记 + 名字 + 说明（pi 菜单同形）。
+///
+/// 选中行前加 `▸`，未选中行缩进对齐（`▸ ` 占 2 列）；说明为空 ⇒ 只画名字。
+fn completion_row(c: &crate::slash::Candidate, selected: bool, desc_sgr: &str) -> String {
+    let mut s = if selected {
+        format!("  ▸ {}", c.label)
+    } else {
+        format!("    {}", c.label)
+    };
+    let Some(desc) = c.desc.as_deref() else {
+        return s;
+    };
+    if desc.is_empty() {
+        return s;
+    }
+    if desc_sgr.is_empty() {
+        s.push_str("  ");
+        s.push_str(desc);
+    } else {
+        s.push_str(&format!("  \u{1b}[{desc_sgr}m{desc}\u{1b}[0m"));
+    }
+    s
 }
 
 /// 组帧（#94，纯逻辑）：流式区垂直截断 + 旁路/状态/输入行 + 列补齐。
@@ -573,11 +601,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                if ctx.completion.sel == Some(i) {
-                    format!("  ▸ {c}")
-                } else {
-                    format!("  {c}")
-                }
+                completion_row(c, ctx.completion.sel == Some(i), ctx.completion.desc_sgr)
             })
             .collect()
     };
@@ -1128,8 +1152,10 @@ mod frame_tests {
         let mut c = ctx("", 80, 24);
         c.line = "/";
         let f = build_frame(&c);
-        for cmd in &crate::slash::COMMANDS[..crate::slash::COMPLETION_MAX] {
+        for (cmd, desc) in &crate::slash::COMMANDS[..crate::slash::COMPLETION_MAX] {
             assert!(f.contains(cmd), "应列出 {cmd}");
+            // **#149 P4-1**：候选带说明（pi 菜单 description）——说明也须上屏。
+            assert!(f.contains(desc), "应列出说明 {desc}");
         }
         // **#149 P3**：候选**限量**（pi `autocompleteMaxVisible` = 5）——超限的命令不列。
         assert!(
@@ -1170,13 +1196,23 @@ mod frame_tests {
         );
         let mut c4 = ctx("", 80, 24);
         c4.line = "/";
-        c4.completion = CompletionView { sel: Some(1), hidden: false, sel_sgr: "" };
+        c4.completion = CompletionView {
+            sel: Some(1),
+            hidden: false,
+            sel_sgr: "",
+            desc_sgr: "",
+        };
         let f4 = build_frame(&c4);
         assert!(f4.contains("▸ /resume"), "第 1 项带选中标记：{f4:?}");
         assert!(f4.contains("\u{1b}[7m"), "选中项反显：{f4:?}");
         let mut c5 = ctx("", 80, 24);
         c5.line = "/";
-        c5.completion = CompletionView { sel: None, hidden: false, sel_sgr: "" };
+        c5.completion = CompletionView {
+            sel: None,
+            hidden: false,
+            sel_sgr: "",
+            desc_sgr: "",
+        };
         let f5 = build_frame(&c5);
         assert!(!f5.contains("\u{1b}[7m"), "无选中 ⇒ 不反显");
         // **业主实测**：选中底色可由调用方给（pi `selectedBg`）——给了就不再用反显。
@@ -1186,6 +1222,7 @@ mod frame_tests {
             sel: Some(0),
             hidden: false,
             sel_sgr: "48;2;33;59;73;38;2;222;224;225",
+            desc_sgr: "",
         };
         let f6 = build_frame(&c6);
         assert!(

@@ -95,52 +95,75 @@ pub enum ParsedInput {
 /// **#149 P3**：`/` 命令**补全候选上限**——pi `autocompleteMaxVisible ?? 5`（编辑器补全）。
 pub const COMPLETION_MAX: usize = 5;
 
+/// 补全候选项（**#149 P4-1**，对齐 pi `CombinedAutocompleteProvider` 的 item 形状）。
+///
+/// - `insert`：`Tab` 接受后写进输入行的文本；
+/// - `label`：菜单显示名（与 `insert` 通常相同；`@path`/参数补全可能只显示尾段）；
+/// - `desc`：菜单右侧说明（pi `description`；`None`/空 ⇒ 不显示）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// 接受后写进输入行的文本。
+    pub insert: String,
+    /// 菜单显示名。
+    pub label: String,
+    /// 右侧说明（可选）。
+    pub desc: Option<String>,
+}
+
 /// **#149 P3**：`/` 开头的输入 ⇒ 命令候选（前缀过滤，最多 `max` 条）。
 ///
 /// 真源 = [`COMMANDS`]（单一真源，不在别处再抄一份）；非 `/` 开头或空串 ⇒ **空**
 /// （不弹菜单）；无匹配 ⇒ 空（如实，不硬塞）。
 #[must_use]
-pub fn complete(input: &str, max: usize) -> Vec<&'static str> {
+pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
     if input.is_empty() || !input.starts_with('/') || max == 0 {
+        return Vec::new();
+    }
+    // 带空格 ⇒ 已进入「命令 + 参数」形态：P4-1 阶段不补（参数补全见 #149 P4b）。
+    if input.contains(' ') {
         return Vec::new();
     }
     COMMANDS
         .iter()
-        .copied()
-        .filter(|c| c.starts_with(input))
+        .filter(|(name, _)| name.starts_with(input))
         .take(max)
+        .map(|(name, desc)| Candidate {
+            insert: (*name).to_string(),
+            label: (*name).to_string(),
+            desc: Some((*desc).to_string()),
+        })
         .collect()
 }
 
-pub const COMMANDS: [&str; 28] = [
-    "/new",
-    "/resume",
-    "/model",
-    "/thinking",
-    "/settings",
-    "/compact",
-    "/copy",
-    "/quit",
-    "/status",
-    "/logs",
-    "/reload",
-    "/view-prompt",
-    "/fork",
-    "/clone",
-    "/name",
-    "/session",
-    "/tree",
-    "/export",
-    "/import",
-    "/runs",
-    "/cancel",
-    "/hotkeys",
-    "/changelog",
-    "/role",
-    "/skills",
-    "/login",
-    "/logout",
-    "/theme",
+pub const COMMANDS: [(&str, &str); 28] = [
+    ("/new", "新建会话"),
+    ("/resume", "恢复历史会话（本工作区；Tab 切全部）"),
+    ("/model", "切换模型"),
+    ("/thinking", "思考档位"),
+    ("/settings", "查看设置"),
+    ("/compact", "压缩上下文"),
+    ("/copy", "复制上一条回复"),
+    ("/quit", "退出"),
+    ("/status", "会话状态快照"),
+    ("/logs", "日志路径"),
+    ("/reload", "重载技能与提示"),
+    ("/view-prompt", "查看实发提示"),
+    ("/fork", "从某条消息分叉"),
+    ("/clone", "克隆当前会话"),
+    ("/name", "会话命名"),
+    ("/session", "会话信息"),
+    ("/tree", "会话树"),
+    ("/export", "导出会话"),
+    ("/import", "导入会话"),
+    ("/runs", "运行记录"),
+    ("/cancel", "取消当前运行"),
+    ("/hotkeys", "快捷键"),
+    ("/changelog", "变更日志"),
+    ("/role", "切换角色"),
+    ("/skills", "技能台账"),
+    ("/login", "登录 provider"),
+    ("/logout", "登出 provider"),
+    ("/theme", "切换主题"),
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -187,7 +210,11 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         other => {
             return Err(format!(
                 "未知命令：{other}——可用：{}（Esc 取消；输入直接回车为对话）",
-                COMMANDS.join(" ")
+                COMMANDS
+                    .iter()
+                    .map(|(n, _)| *n)
+                    .collect::<Vec<_>>()
+                    .join(" ")
             ));
         }
     };
@@ -204,14 +231,29 @@ mod tests {
         // `/` ⇒ 前 5 条（上限照 pi `autocompleteMaxVisible`）。
         let all = complete("/", COMPLETION_MAX);
         assert_eq!(all.len(), COMPLETION_MAX, "{all:?}");
-        assert_eq!(all, COMMANDS[..COMPLETION_MAX].to_vec());
+        let names: Vec<String> = all.iter().map(|c| c.insert.clone()).collect();
+        let want: Vec<String> = COMMANDS[..COMPLETION_MAX]
+            .iter()
+            .map(|(n, _)| (*n).to_string())
+            .collect();
+        assert_eq!(names, want);
+        // **#149 P4-1**：候选带说明（pi 菜单 description）——首条 `/new` 有非空说明。
+        assert!(all[0].desc.as_deref().is_some_and(|d| !d.is_empty()), "{all:?}");
+        assert_eq!(all[0].label, all[0].insert);
         // 上限可调（0 ⇒ 空；大于全部 ⇒ 全给）。
         assert!(complete("/", 0).is_empty());
         assert_eq!(complete("/", 999).len(), COMMANDS.len());
         // 前缀过滤：唯一命中 / 无命中。
-        assert_eq!(complete("/mo", COMPLETION_MAX), vec!["/model"]);
+        let mo = complete("/mo", COMPLETION_MAX);
+        assert_eq!(mo.len(), 1);
+        assert_eq!(mo[0].insert, "/model");
+        assert_eq!(mo[0].desc.as_deref(), Some("切换模型"));
         assert!(complete("/zzz", COMPLETION_MAX).is_empty());
-        assert!(complete("/n", COMPLETION_MAX).contains(&"/new"));
+        assert!(
+            complete("/n", COMPLETION_MAX)
+                .iter()
+                .any(|c| c.insert == "/new")
+        );
         // 非 `/` 开头 / 空串 ⇒ 不弹（不许把普通输入当命令）。
         assert!(complete("", COMPLETION_MAX).is_empty());
         assert!(complete("hello", COMPLETION_MAX).is_empty());

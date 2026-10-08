@@ -530,7 +530,7 @@ fn status_snapshot(
 
 /// **#149 P3**：`/` 命令补全候选（真源 = `shell-tui/slash::complete`；上限 = pi
 /// `autocompleteMaxVisible` = 5）——`/` 命令表的**单一真源**，cli 侧只此一处取值。
-fn slash_candidates(text: &str) -> Vec<&'static str> {
+fn slash_candidates(text: &str) -> Vec<soxbot_shell_tui::slash::Candidate> {
     soxbot_shell_tui::slash::complete(text, soxbot_shell_tui::slash::COMPLETION_MAX)
 }
 
@@ -2549,8 +2549,9 @@ pub fn run_tui(
             // 光标落行尾；**不提交**（提交只走 Enter）。
             Key::Tab => {
                 if menu_open && let Some(c) = candidates.get(complete_sel) {
+                    // #149 P4-1：候选带 `insert`（= 写进输入行的文本），不再假定 = 显示名。
                     line.clear();
-                    for ch in c.chars() {
+                    for ch in c.insert.chars() {
                         line.insert(ch);
                     }
                 }
@@ -2693,6 +2694,7 @@ pub fn run_tui(
         git_branch = detect_git_branch(&workspace);
         // **业主实测**：选中条底色（pi `selectedBg`）——`FrameCtx` 借串，先落局部。
         let sel_sgr = crate::tui_theme::selected_sgr();
+        let desc_sgr = crate::tui_theme::token_sgr("muted");
         let ctx = make_ctx(
             &m,
             body.as_str(),
@@ -2710,6 +2712,8 @@ pub fn run_tui(
                 sel: menu_open.then_some(complete_sel),
                 hidden: complete_hidden,
                 sel_sgr: &sel_sgr,
+                // #149 P4-1：候选说明用 muted（pi 菜单 description 同色）。
+                desc_sgr: &desc_sgr,
             },
         );
         if fullscreen {
