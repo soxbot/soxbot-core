@@ -1,6 +1,6 @@
 # ADR-025：会话语义——**工作区作用域**与选择器形态
 
-- **状态**：accepted（**P1 + P2 已落地**；P3 见 §6）
+- **状态**：accepted（**P1 + P2 + P3 已落地**，2026-10-08）
 - **归属**：Epic [#149](https://github.com/soxbot/soxbot-core/issues/149)（业主实测三条）
 - **上游**：`docs/schema/database/sessions.md`（v1→v2 迁移）、ADR-024（TUI 渲染模型）
 
@@ -21,7 +21,7 @@
 | 5 | 作用域键 = `soxbot_core::session::scope_key()`（`canonicalize`，失败退回原串），**写入/查询同源** | 符号链接会让同一目录分裂成两个作用域（macOS `/tmp` → `/private/tmp`） |
 | 6 | 空态与跨工作区命中**如实报数 + 指路**（例如「本工作区暂无会话；机器上共 N 个 —— `/resume --all` 查看」） | 预防「我的会话不见了」误判；fail-loud 而非静默 |
 | 7 | **P2 选择器**：↑↓ + Enter + Esc + Tab（本工作区/全部切换），`/resume` 与 `/model` 共用；全屏与 regular 双模式 | pi 选择器（`selectedIndex`/`maxVisible`/`Tab to view all`） |
-| 8 | **P3 补全**：输入 `/` 触发候选（前缀过滤、最多 5 条、↑↓ 移动、**Tab 接受**、Esc 关闭），候选真源 = 既有斜杠命令表 | pi `autocompleteProvider` + `triggerCharacters` + `autocompleteMaxVisible`（缺省 5，夹 3..20） |
+| 8 | **P3 补全**：输入 `/` 触发候选（前缀过滤、最多 5 条、↑↓ 移动、**Tab 接受**、Esc 关闭），候选真源 = 既有斜杠命令表 | pi `autocompleteProvider` + `triggerCharacters` + `autocompleteMaxVisible`（缺省 5）——**口径见 §2c** |
 
 ## 2b. P2 落地口径（**键盘选择器**，2026-10-08）
 
@@ -41,6 +41,22 @@ pi 依据：`dist/bundle/chunks/chunk-H33F2TZD.js` 的 `SessionList`（`maxVisib
 | 空候选 | 如实画「（无候选）」+ 仅 `Esc 取消` 提示；会话档还会推一行「本工作区暂无会话；机器上共 N 个 —— Tab 切『全部工作区』」 | 照抄 pi 的「不假装有内容」+ 本仓 fail-loud 报数口径 |
 | 摆放 | 画在**输入框上方**（接在内容区尾部）⇒ regular 与全屏**同一代码路径**；全屏下帧行数变化 ⇒ 文档区自动让位 | 本仓（pi 是浮层；本仓无浮层基建，接内容区 = 行为等价、实现最小） |
 | 打开方式 | `/resume`（无参）与 `/resume --all` 打开会话选择器；**无参** `/model` 打开模型选择器 | pi 同构（pi 也是命令打开列表）；**有参**路径（`/resume <前缀>`、`/model <名>`）行为不变 |
+
+## 2c. P3 落地口径（`/` 命令菜单 + Tab 补全，2026-10-08）
+
+pi 依据：编辑器 `autocompleteProvider` + `triggerCharacters`（`/`、`@`）+ **`maxVisible = options.autocompleteMaxVisible ?? 5`**
+（另有 `setAutocompleteMaxVisible`），输入变化时 `updateAutocomplete()`。
+
+| 项 | 口径 | 与 pi 的关系 |
+| --- | --- | --- |
+| 触发 | 输入以 `/` 开头且**非空** ⇒ 弹候选；无匹配 ⇒ 不弹（不硬塞） | 照抄（`triggerCharacters = ["/"]`） |
+| 候选真源 | `shell-tui/slash::COMMANDS`（**单一真源**，`slash::complete(input, max)` 前缀过滤） | 本仓（命令表只有一个来源 ⇒ 不会与解析器漂移） |
+| 数量 | **≤ 5 条**（`slash::COMPLETION_MAX`） | 照抄 pi `autocompleteMaxVisible` 缺省 5 |
+| 键位 | `Tab` = **接受**选中候选（写进输入行、光标落尾）；`↑`/`↓` = 移高亮（**优先于输入历史**，菜单开着时才占键）；`Esc` = **关菜单**（**不清输入行**，再按一次才清）；`Enter` = 照常提交（**不**接受候选） | 照抄 pi 编辑器：autocomplete 开着时 ↑↓ 归补全、Tab 接受、Esc 关闭 |
+| 选中视觉 | 候选行前缀 `▸` + **整行反显**（与 P2 选择器同一视觉语言） | 本仓（pi 用主题行背景色；本仓主题表无 background token，见 ADR-024 差异） |
+| 状态归属 | 菜单态在**会话层**（`tui_session`：`complete_sel` / `complete_hidden` / 上一帧输入行），呈现面只收一个 [`CompletionView`](../../../crates/shell-tui/src/render.rs)（`sel` + `hidden`） | 本仓（`build_frame` 是纯函数：不给它塞可变状态） |
+| 重置规则 | 输入**变了** ⇒ 选中归零 + 被 Esc 关掉的菜单**重新弹出**（`sync_completion`，纯函数可测） | 照抄 `updateAutocomplete()` 语义（否则 Esc 会被当成永久关闭） |
+| 与 P2 的关系 | 两者**互斥**：选择器打开时吞掉全部按键（含 Tab/↑↓），`/` 补全菜单只在**行编辑**状态下工作 | 本仓（选择器是「选一份数据」，补全是「补一段文本」，交互模型不同） |
 
 ## 3. 明确不做（本 ADR 不承诺）
 

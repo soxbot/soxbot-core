@@ -478,6 +478,29 @@ fn status_snapshot(
     out
 }
 
+/// **#149 P3**：`/` 命令补全候选（真源 = `shell-tui/slash::complete`；上限 = pi
+/// `autocompleteMaxVisible` = 5）——`/` 命令表的**单一真源**，cli 侧只此一处取值。
+fn slash_candidates(text: &str) -> Vec<&'static str> {
+    soxbot_shell_tui::slash::complete(text, soxbot_shell_tui::slash::COMPLETION_MAX)
+}
+
+/// **#149 P3**：补全菜单态同步（**纯函数**，便于「按键前」「出帧前」两处调用同一口径）。
+///
+/// - 输入文本一变 ⇒ 选中项归零 + 手动关掉的菜单**重新弹出**（pi `updateAutocomplete()` 同款：
+///   否则用户的 Esc 会被当成永久关闭，继续打字也不再提示）；
+/// - 选中项越界（候选变少）⇒ 夹紧。
+fn sync_completion(text: &str, last: &mut String, sel: &mut usize, hidden: &mut bool, n: usize) {
+    if last.as_str() != text {
+        last.clear();
+        last.push_str(text);
+        *sel = 0;
+        *hidden = false;
+    }
+    if *sel >= n {
+        *sel = n.saturating_sub(1);
+    }
+}
+
 /// 工作区标签：目录末段；归属未知（v1 旧会话）⇒ **位置未知**（不回填、不猜）。
 fn workspace_tag(cwd: Option<&str>) -> String {
     match cwd {
@@ -1137,6 +1160,10 @@ pub fn run_tui(
     // #149 P2：**键盘选择器**（`/resume` / `/model` 无参时打开）——↑↓ 选、Enter 确认、
     // Tab 切作用域（会话列表）、Esc 取消；打开期间**吞掉全部按键**。
     let mut picker: Option<OpenPicker> = None;
+    // **#149 P3**：`/` 命令补全菜单态（选中项 / 是否被 Esc 关掉 / 上一帧的输入行）。
+    let mut complete_sel: usize = 0;
+    let mut complete_hidden = false;
+    let mut complete_for = String::new();
 
     // #142 DOC-5：**启动即回放**——`--resume <id>` / `--continue` 进来时 `session_cell`
     // 已带会话 id（main 侧种入）⇒ 全屏下必须把历史回放进文档，否则进来看空屏 = 能力回退
@@ -1171,6 +1198,8 @@ pub fn run_tui(
         spinner_tick: usize,
         // #136 TUI-2：git 分支（`.git/HEAD` 探测结果；None = 非仓库/未知）。
         git_branch: Option<&'a str>,
+        // **#149 P3**：`/` 命令补全菜单的呈现态（选中项 + 是否被 Esc 关掉）。
+        completion: soxbot_shell_tui::render::CompletionView,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -1190,6 +1219,7 @@ pub fn run_tui(
             spinner_tick,
             skill_count,
             cursor_pos: Some(cursor),
+            completion,
             colors: soxbot_shell_tui::render::StatusColors {
                 // #112-P6d：状态区四色（token 级直取，Ansi16 降级裸文本）——
                 // 态行按 7 态分派（失败 err/完成 ok/其余 muted）、标签 muted、
@@ -1234,6 +1264,7 @@ pub fn run_tui(
             skill_count,
             0,
             git_branch.as_deref(),
+            soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
         );
         let _ = backend.draw(&ctx);
     }
@@ -1434,6 +1465,16 @@ pub fn run_tui(
                 return TuiExit::Error(format!("终端读取失败：{e}"));
             }
         };
+        // **#149 P3**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是**本帧将渲染**的同一份候选）。
+        let candidates = slash_candidates(line.text());
+        sync_completion(
+            line.text(),
+            &mut complete_for,
+            &mut complete_sel,
+            &mut complete_hidden,
+            candidates.len(),
+        );
+        let menu_open = !candidates.is_empty() && !complete_hidden;
         match key {
             // **#149 P2**：选择器打开 ⇒ **吞掉全部按键**（↑↓/PgUp/PgDn/Home/End/Enter/Esc/Tab），
             // 不让它们落到滚动/输入/折叠各臂；`CtrlC` 仍可退出（安全出口不遮）。
@@ -1633,6 +1674,10 @@ pub fn run_tui(
                 } else if let Some((c, _)) = &running {
                     c.store(true, std::sync::atomic::Ordering::SeqCst);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
+                } else if menu_open {
+                    // **#149 P3**：菜单开着 ⇒ Esc 只**关菜单**（已输入的 `/xx` 不吞掉；
+                    // 再按一次才轮到「清空输入行」的老行为）。
+                    complete_hidden = true;
                 } else {
                     line.clear();
                 }
@@ -2412,11 +2457,21 @@ pub fn run_tui(
             Key::End => {
                 line.end();
             }
+            // **#149 P3**：补全菜单开着时 ↑/↓ 移**菜单选中项**（pi 同款优先级），
+            // 否则才是输入历史（#112-P6b）。
             Key::Up => {
-                line.hist_up();
+                if menu_open {
+                    complete_sel = complete_sel.saturating_sub(1);
+                } else {
+                    line.hist_up();
+                }
             }
             Key::Down => {
-                line.hist_down();
+                if menu_open {
+                    complete_sel = (complete_sel + 1).min(candidates.len().saturating_sub(1));
+                } else {
+                    line.hist_down();
+                }
             }
             // #142 DOC-2/DOC-4：滚动键与鼠标键在 **regular** 模式不拦截（等价「无动作」
             // ⇒ #141 行为：regular 不开鼠标上报，选择/复制不参与）。
@@ -2428,8 +2483,17 @@ pub fn run_tui(
             | Key::MouseDown(_, _)
             | Key::MouseUp(_, _)
             | Key::MouseDrag(_, _) => {}
-            // #149 P2/P3：未开选择器时 Tab 暂无动作（P3 接 `/` 命令补全的接受键）。
-            Key::Tab | Key::Other | Key::Resize => {}
+            // **#149 P3**：`Tab` = 接受补全（pi：Tab 接受 autocomplete 选中项）——
+            // 光标落行尾；**不提交**（提交只走 Enter）。
+            Key::Tab => {
+                if menu_open && let Some(c) = candidates.get(complete_sel) {
+                    line.clear();
+                    for ch in c.chars() {
+                        line.insert(ch);
+                    }
+                }
+            }
+            Key::Other | Key::Resize => {}
         }
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
         if awaiting_contract {
@@ -2492,6 +2556,19 @@ pub fn run_tui(
                 awaiting_contract = true;
             }
         }
+        // **#149 P3**：`/` 命令补全菜单态——候选真源 `slash::complete`（上限照 pi
+        // `autocompleteMaxVisible` = 5）。**输入一变** ⇒ 选中项归零、手动关掉的菜单**重新弹出**
+        // （pi `updateAutocomplete()` 同款：只在输入变化时重置；否则会把用户的 Esc 当永久关闭）。
+        let candidates = slash_candidates(line.text());
+        sync_completion(
+            line.text(),
+            &mut complete_for,
+            &mut complete_sel,
+            &mut complete_hidden,
+            candidates.len(),
+        );
+        let menu_open = !candidates.is_empty() && !complete_hidden;
+
         spinner_tick = spinner_tick.wrapping_add(1);
         // #112-P6a：sb 中新出现的完整行（水位以上）commit 进原生 scrollback——
         // 流式期间逐批落盘（滚动/搜索即时可用）；活动区只画 pending 尾部。
@@ -2561,6 +2638,11 @@ pub fn run_tui(
             skill_count,
             spinner_tick,
             git_branch.as_deref(),
+            // #149 P3：菜单态如实传（关掉/hidden 与高亮项都在里面）。
+            soxbot_shell_tui::render::CompletionView {
+                sel: menu_open.then_some(complete_sel),
+                hidden: complete_hidden,
+            },
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
@@ -2775,7 +2857,7 @@ mod tests {
         fn dumped(&self) -> Option<Vec<String>> {
             self.dump.lock().unwrap().clone()
         }
-        fn last_frame(&self) -> Option<String> {
+        pub(super) fn last_frame(&self) -> Option<String> {
             self.frames.lock().unwrap().last().cloned()
         }
         /// #136 TUI-4：帧序列快照（需要断言**先后顺序**时用）。
@@ -6766,6 +6848,123 @@ fn tui3_border_color_follows_thinking_level() {
         assert!(
             on_disk.contains("\"defaultProvider\": \"prB\"") && on_disk.contains("\"defaultModel\": \"b1\""),
             "两键都必须落盘：{on_disk}"
+        );
+    }
+
+    /// 助手层：**#149 P3** 菜单态同步——输入一变就重置（选中归零 + 重新弹出），越界夹紧。
+    #[test]
+    fn p3_sync_completion_resets_on_input_change_and_clamps() {
+        let mut last = String::new();
+        let (mut sel, mut hidden) = (0usize, false);
+        // 首次输入 ⇒ 记录 + 归零 + 重新弹出。
+        sync_completion("/mo", &mut last, &mut sel, &mut hidden, 1);
+        assert_eq!(last, "/mo");
+        hidden = true; // 用户 Esc 关掉
+        sel = 99; // 并且选中项越界
+        // 输入**没变** ⇒ 不重置（Esc 的关闭意图保留）+ 夹紧到候选数。
+        sync_completion("/mo", &mut last, &mut sel, &mut hidden, 1);
+        assert!(hidden, "输入未变不得重新弹出");
+        assert_eq!(sel, 0, "越界夹紧");
+        // 输入**变了** ⇒ 重置（重新弹出 + 选中归零）。
+        sync_completion("/mod", &mut last, &mut sel, &mut hidden, 2);
+        assert!(!hidden, "输入变化后菜单重新弹出");
+        assert_eq!(sel, 0);
+        // 无候选 ⇒ 夹到 0（不 panic）。
+        sync_completion("/zzz", &mut last, &mut sel, &mut hidden, 0);
+        assert_eq!(sel, 0);
+    }
+
+    /// **#149 P3 全链路**：`/` 命令补全菜单——Tab 接受进输入行、`↑↓` 移高亮、Esc 关菜单
+    /// 且**不吞已输入文本**；全程**不触发提交**（补全不是提交）。
+    #[test]
+    fn p3_slash_completion_tab_navigate_and_esc() {
+        let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let invoked2 = Arc::clone(&invoked);
+        let runner: Arc<RunFn> = Arc::new(move |_g, _p, _c, _e, _a| {
+            invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let (config, paths, workspace, info, _t) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // ① 打 `/mo` ⇒ 菜单里只有 `/model`；`Tab` 接受 ⇒ 输入行变 `/model`；
+        //    `Esc` 关菜单（输入行**保留**）；再 `Esc` 才清空；最后 `/quit` 退出。
+        let mut keys = text_keys("/mo");
+        keys.extend([
+            Key::Tab, // 接受补全 ⇒ `/model`
+            Key::Esc, // 关菜单（**不清行**——末帧要能看到这一点）
+            // 不再按第二个 Esc（那会清空输入行，末帧就看不到「文本保留」了）；
+            // 直接 CtrlC 退出。
+            Key::CtrlC,
+        ]);
+        let mut backend = MockBackend::new(keys, false);
+        let exit = run_tui(
+            &mut backend,
+            Arc::clone(&config),
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            Arc::clone(&workspace),
+            info,
+            Arc::clone(&runner),
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("> /model"),
+            "Tab 必须把选中候选**写进输入行**"
+        );
+        let last = backend.last_frame().unwrap_or_default();
+        assert!(last.contains("> /model"), "Esc 关菜单后输入行保留：{last:?}");
+        assert!(
+            !last.contains("  /model"),
+            "Esc 后菜单不得还在（候选行是两空格缩进）：{last:?}"
+        );
+        // ② `/` ⇒ 菜单前 5 条；`↓↓` ⇒ 高亮移到第 3 条（/model）；Esc 关。
+        // （`TuiInfo` 非 Clone ⇒ 第二段用**新的一副夹具**，各测试用例互不共享目录。）
+        let (config, paths, workspace, info, _t2) = deps();
+        let mut keys2 = text_keys("/");
+        keys2.extend([Key::Down, Key::Down, Key::Esc, Key::Esc, Key::CtrlC]);
+        let mut backend2 = MockBackend::new(keys2, false);
+        let exit2 = run_tui(
+            &mut backend2,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit2, TuiExit::Quit);
+        assert!(
+            backend2.frames_contain("▸ /model"),
+            "↓↓ 必须把高亮移到第 3 条候选（/model）"
+        );
+        assert!(
+            backend2.frames_contain("\u{1b}[7m"),
+            "高亮项必须反显（与选择器同一种选中视觉）"
+        );
+        assert!(
+            !invoked.load(std::sync::atomic::Ordering::SeqCst),
+            "补全（Tab/↑↓/Esc）**不得触发提交**（提交只走 Enter）"
         );
     }
 

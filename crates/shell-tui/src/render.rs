@@ -461,6 +461,17 @@ pub fn tail_slice(line: &str, max_cols: usize) -> String {
     sliced
 }
 
+/// **#149 P3**：`/` 命令补全菜单的**呈现态**（一个入参收口，避免两个 bool 互相打架）。
+///
+/// 缺省 = 不隐藏、不高亮 ⇒ 菜单照旧随 `/` 前缀自动弹出（与 #97 行为一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CompletionView {
+    /// 选中项（`None` = 无高亮；越界忽略）。
+    pub sel: Option<usize>,
+    /// 用户显式关掉（`Esc`）⇒ 本轮不弹；**输入一变由调用方重置**（`tui_session::sync_completion`）。
+    pub hidden: bool,
+}
+
 /// 组帧（#94，纯逻辑）：流式区垂直截断 + 旁路/状态/输入行 + 列补齐。
 /// `queued: Option<usize>` / `usage: Option<(u64,u64)>` 为旁路行入参。
 /// 帧参数上下文（#97：底部锚定布局的数据面）。
@@ -499,6 +510,8 @@ pub struct FrameCtx<'a> {
     /// 输入行光标**字节位**（#112-P6b：`line[..pos]` 前缀显示列 = 硬件光标列；
     /// None = 行尾——向后兼容）。
     pub cursor_pos: Option<usize>,
+    /// **#149 P3**：`/` 命令补全菜单的呈现态（选中项 + 是否被 Esc 关掉）。
+    pub completion: CompletionView,
     /// 状态区着色（#112-P6d：cli 侧由 tui_theme role_sgr 填入 SGR 参数串；
     /// None 段 = 降级裸文本）。字段序对应：状态行/标签/次要值/警示。
     pub colors: StatusColors,
@@ -548,15 +561,23 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // pi 同形（编辑器上下边框 + footer 两行）；旧的第 4 行「状态 skill」已并入上边框。
     let reserved = 5usize;
     let sep: String = "─".repeat(width.saturating_sub(1));
-    // #97 补全清单：输入以 / 开头 ⇒ 前缀过滤 12 命令（插在输入行上方）
-    let completions: Vec<String> = if ctx.line.starts_with('/') && !ctx.line.is_empty() {
-        crate::slash::COMMANDS
-            .iter()
-            .filter(|c| c.starts_with(ctx.line))
-            .map(|c| format!("  {c}"))
-            .collect()
+    // #97 补全清单 / **#149 P3**：输入以 `/` 开头 ⇒ 前缀过滤（真源 `slash::complete`，
+    // 上限 = pi `autocompleteMaxVisible` = 5）——插在输入行上方；`completion_sel` 命中项
+    // 前加 `▸` 并**整行反显**（与选择器同一种「选中」视觉语言）。
+    let completions: Vec<String> = if ctx.completion.hidden {
+        Vec::new() // 用户按 Esc 关掉 ⇒ 不弹（输入被改动时由调用方重置）
     } else {
-        Vec::new()
+        crate::slash::complete(ctx.line, crate::slash::COMPLETION_MAX)
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if ctx.completion.sel == Some(i) {
+                    format!("  ▸ {c}")
+                } else {
+                    format!("  {c}")
+                }
+            })
+            .collect()
     };
     let reserved_total = reserved + completions.len();
     let body_lines = height.saturating_sub(reserved_total).max(1);
@@ -651,8 +672,14 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         hidden,
         c,
     ));
-    for c in &completions {
-        lines.push(pad_to_width(c, width.saturating_sub(1)));
+    for (i, c) in completions.iter().enumerate() {
+        let row = pad_to_width(c, width.saturating_sub(1));
+        if ctx.completion.sel == Some(i) {
+            // 选中项整行反显（铺满 ⇒ 像一道条）；`pad_to_width` 已按显示列补齐。
+            lines.push(format!("\u{1b}[7m{row}\u{1b}[0m"));
+        } else {
+            lines.push(row);
+        }
     }
     // #112-P6b：输入行 = `> ` + 前缀 + [MARKER] + 后缀（假块光标退役）——
     // MARKER 埋在光标插入位，backend 剥除并定位硬件光标到该显示列；
@@ -935,6 +962,7 @@ mod frame_tests {
             provider_model: "jingyuan/glm-5.3",
             spinner_tick: 0,
             cursor_pos: None,
+            completion: CompletionView::default(),
             colors: Default::default(),
             width,
             height,
@@ -1091,9 +1119,15 @@ mod frame_tests {
         let mut c = ctx("", 80, 24);
         c.line = "/";
         let f = build_frame(&c);
-        for cmd in crate::slash::COMMANDS {
+        for cmd in &crate::slash::COMMANDS[..crate::slash::COMPLETION_MAX] {
             assert!(f.contains(cmd), "应列出 {cmd}");
         }
+        // **#149 P3**：候选**限量**（pi `autocompleteMaxVisible` = 5）——超限的命令不列。
+        assert!(
+            !f.contains("/compact"),
+            "超过上限的命令不列（上限 = {}）",
+            crate::slash::COMPLETION_MAX
+        );
         let mut c2 = ctx("", 80, 24);
         c2.line = "/mo";
         let f2 = build_frame(&c2);
@@ -1101,6 +1135,23 @@ mod frame_tests {
         assert!(!f2.contains("/quit"), "非前缀不出现");
         let f3 = build_frame(&ctx("", 80, 24));
         assert!(!f3.contains("/model"), "非 / 输入不出现清单");
+        // 无匹配 ⇒ 不硬塞。
+        let mut c3 = ctx("", 80, 24);
+        c3.line = "/zzz";
+        assert!(!build_frame(&c3).contains("/new"), "无匹配不列");
+        // **#149 P3**：`completion_sel` 命中项 ⇒ `▸` 标记 + **整行反显**。
+        let mut c4 = ctx("", 80, 24);
+        c4.line = "/";
+        c4.completion = CompletionView { sel: Some(1), hidden: false };
+        let f4 = build_frame(&c4);
+        assert!(f4.contains("▸ /resume"), "第 1 项带选中标记：{f4:?}");
+        assert!(f4.contains("\u{1b}[7m"), "选中项反显：{f4:?}");
+        let mut c5 = ctx("", 80, 24);
+        c5.line = "/";
+        c5.completion = CompletionView { sel: None, hidden: false };
+        let f5 = build_frame(&c5);
+        assert!(!f5.contains("\u{1b}[7m"), "无选中 ⇒ 不反显");
+        assert!(!f5.contains("▸"), "无选中 ⇒ 无标记");
     }
 
     /// TC-A6-2：状态栏 skill 计数联动——计数变化 ⇒ 帧文案变化（render 纯逻辑断言）。
@@ -1202,6 +1253,7 @@ mod footer_tests {
             provider_model: "jingyuan/glm-5.3",
             spinner_tick: 0,
             cursor_pos: None,
+            completion: CompletionView::default(),
             colors: Default::default(),
             width,
             height,

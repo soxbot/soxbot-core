@@ -92,6 +92,26 @@ pub enum ParsedInput {
 }
 
 /// 23 命令清单（提示用）。
+/// **#149 P3**：`/` 命令**补全候选上限**——pi `autocompleteMaxVisible ?? 5`（编辑器补全）。
+pub const COMPLETION_MAX: usize = 5;
+
+/// **#149 P3**：`/` 开头的输入 ⇒ 命令候选（前缀过滤，最多 `max` 条）。
+///
+/// 真源 = [`COMMANDS`]（单一真源，不在别处再抄一份）；非 `/` 开头或空串 ⇒ **空**
+/// （不弹菜单）；无匹配 ⇒ 空（如实，不硬塞）。
+#[must_use]
+pub fn complete(input: &str, max: usize) -> Vec<&'static str> {
+    if input.is_empty() || !input.starts_with('/') || max == 0 {
+        return Vec::new();
+    }
+    COMMANDS
+        .iter()
+        .copied()
+        .filter(|c| c.starts_with(input))
+        .take(max)
+        .collect()
+}
+
 pub const COMMANDS: [&str; 28] = [
     "/new",
     "/resume",
@@ -177,6 +197,28 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **#149 P3**：`/` 命令补全候选——前缀过滤 + 上限 + 空输入不弹。
+    #[test]
+    fn complete_filters_by_prefix_and_caps() {
+        // `/` ⇒ 前 5 条（上限照 pi `autocompleteMaxVisible`）。
+        let all = complete("/", COMPLETION_MAX);
+        assert_eq!(all.len(), COMPLETION_MAX, "{all:?}");
+        assert_eq!(all, COMMANDS[..COMPLETION_MAX].to_vec());
+        // 上限可调（0 ⇒ 空；大于全部 ⇒ 全给）。
+        assert!(complete("/", 0).is_empty());
+        assert_eq!(complete("/", 999).len(), COMMANDS.len());
+        // 前缀过滤：唯一命中 / 无命中。
+        assert_eq!(complete("/mo", COMPLETION_MAX), vec!["/model"]);
+        assert!(complete("/zzz", COMPLETION_MAX).is_empty());
+        assert!(complete("/n", COMPLETION_MAX).contains(&"/new"));
+        // 非 `/` 开头 / 空串 ⇒ 不弹（不许把普通输入当命令）。
+        assert!(complete("", COMPLETION_MAX).is_empty());
+        assert!(complete("hello", COMPLETION_MAX).is_empty());
+        assert!(complete(" /new", COMPLETION_MAX).is_empty());
+        // 带参数的输入（前缀里有空格）⇒ 无匹配（命令不再「半匹配」）。
+        assert!(complete("/resume --all", COMPLETION_MAX).is_empty());
+    }
 
     /// 23 命令全解析（M1c 批 A 扩展）。
     #[test]
