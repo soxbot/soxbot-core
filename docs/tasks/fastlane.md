@@ -7,6 +7,7 @@
 
 | 日期 | commit | 说明（一行） | 受影响门禁 | 结果 |
 | --- | --- | --- | --- | --- |
+| 2026-10-08 | fix(tui) | **审批桥会话级修正**（业主实测：「我们现在是每个工具都要审核？」）：①`a`（本会话总是允许）原为**轮级**（`InteractiveGate` 每轮重建）⇒ 现由进程级 `tui_session::ApprovalBridge` 置位并短路，置位后**不再产生提问往返**；②生产 hook 的 `ans_rx` 原被 `take()` 一次性取走 ⇒ 进程内**第 2 次**提问静默 `Deny`（模型误报「用户拒绝」，用户根本没被问）⇒ 改常驻 `Arc<Mutex<Receiver>>`；③按 `a` 即回显后果。新增 ADR-026 + 测试 `approval_bridge_is_sticky_across_turns` + 走查 §4e（D-9a~D-9d）。 | unit,coverage,ci-check | 见下 |
 | 2026-09-19 | 545b3cc | 新增变更分级判定器（不可逆面单一真相源 + 四例自检） | locale-robust, ci-check | 绿 |
 | 2026-09-19 | 134a169 | 新增契约兼容机械检查（四层判定 + 四例自检） | locale-robust, ci-check | 绿 |
 | 2026-09-19 | 404c9e1 | 新增发布门编排（五步 + 三态判定矩阵自检） | locale-robust, ci-check | 绿 |

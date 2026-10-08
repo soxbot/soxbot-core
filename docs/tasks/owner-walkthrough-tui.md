@@ -111,8 +111,17 @@ export JINGYUAN_API_KEY=…                    # ~/.soxbot/config.json 已配 pr
 | --- | --- | --- |
 | D-8a | **v1 老会话没有工作区信息**：`~/.soxbot/sessions/index.db` 里 60 条 `cwd` 为空；61 个 journal 的 `header`/`message`/`event` 均无 cwd 字段 ⇒ **不可回填**。它们只出现在 `/resume --all`（标注「位置未知」）。 | ADR-025 §2b；实测（见 Epic #149 评论） |
 | D-8b | **整屏背景归终端，不归主题**：pi 主题 56 个 token 全是前景色/块级底色，**没有整屏背景 token**（`export.pageBg` 仅用于 HTML 导出）⇒ 背景 = 终端背景色。三套主题只改文字/边框/用户消息条/工具块底色。 | pi `dark.json`/`light.json`/`theme-schema.json` 实测；本仓 pty 实测（`dark` 用户条 `48;2;33;59;73` / `light` `48;2;223;231;236` / `system` `48;2;31;52;63`） |
-| D-8d | **选中条底色**：`/resume`·`/model` 选择器与 `/` 补全菜单的选中行 = pi `selectedBg` **蓝底**（dark 下 `48;2;33;59;73`），不是反显黑白（业主实测修正）。 | `tui_theme::selected_sgr()` + 测试 `selected_sgr_uses_selected_bg_token` |
 | D-8c | `theme system` 会 OSC 11 查终端背景（pi 同款，100ms 窗口；不答 ⇒ 落暗色系保可用）。浅色终端下它会生成浅色系（≈ `light`）。 | `main.rs` `if theme_name == "system"` 分支 |
+| D-8d | **选中条底色**：`/resume`·`/model` 选择器与 `/` 补全菜单的选中行 = pi `selectedBg` **蓝底**（dark 下 `48;2;33;59;73`），不是反显黑白（业主实测修正）。 | `tui_theme::selected_sgr()` + 测试 `selected_sgr_uses_selected_bg_token` |
+
+## 4e. 审批面（业主实测：`a` 到底管多久）
+
+| # | 要看什么 | 期望 | 依据 |
+| --- | --- | --- | --- |
+| D-9a | 一条 bash 命令触发审批弹窗后，按 **`a`** ⇒ 立即回显「审批：本会话后续 bash / 网络外发不再提问」；**同一会话**里再跑 bash（换一条用户消息也算）**不再弹窗** | 是 | ADR-026（`ApprovalBridge` 进程级置位） |
+| D-9b | 按 `y` ⇒ **只放行这一条**，下一条仍弹窗（`y` 不置位） | 是 | 同上 |
+| D-9c | **只有 bash 与网络外发**会弹窗；`read`/`grep`/`find`/`ls`/写文件/搜索**不弹** | 是 | `core::tools::approval`（闸门只覆盖 bash/net） |
+| D-9d | 弹窗被拒（`n`）后模型应**换方案或如实上报**，不得静默跳过 | 是 | §4.6 审批回落 |
 
 ## 5. 已知差异（**不是缺陷**，别当 bug 报）
 

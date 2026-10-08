@@ -1120,17 +1120,28 @@ fn cmd_tui(
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
     let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-    let ans_rx_bridge = std::sync::Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+    // ⚠ 应答通道**必须常驻**：旧实现把 `Some(ans_rx)` 用 `take()` 一次性取走 ⇒ 第 2 次提问
+    // 永远拿不到应答、静默按 Deny 处理（模型于是报「用户拒绝」，而用户根本没被问）。
+    // `Receiver: !Sync` ⇒ 用 `Mutex` 包住以满足 hook 的 `Send + Sync`；`recv()` 持锁即可
+    //（应答从另一头的 `ans_tx` 进，不经本锁）。
+    let ans_rx_bridge = std::sync::Arc::new(std::sync::Mutex::new(ans_rx));
+    // `a`（本会话总是允许）**跨轮保持**：置位后 hook 直接短路，不再打扰 UI（见 `ApprovalBridge`）。
+    let bridge = std::sync::Arc::new(soxbot_cli::tui_session::ApprovalBridge::new());
+    let bridge_h = std::sync::Arc::clone(&bridge);
     let hook: soxbot_core::tools::approval::PromptHook = std::sync::Arc::new(move |cmd: &str| {
-        let _ = ask_tx.send(cmd.to_string());
-        let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
-        match rx {
-            Some(rx) => rx
-                .recv()
-                .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
-            None => soxbot_core::tools::approval::PromptAnswer::Deny,
-        }
+        bridge_h.decide(|| {
+            let _ = ask_tx.send(cmd.to_string());
+            ans_rx_bridge
+                .lock()
+                .map(|rx| {
+                    rx.recv()
+                        .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny)
+                })
+                .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny)
+        })
     });
+    // 会话级「总是允许」的只读句柄（TUI 退出前可回显；当前无消费者 ⇒ 显式忽略）。
+    let _approval_bridge = bridge;
     let on_ask = Some(hook);
     let (paths_r, workspace_r) = (
         std::sync::Arc::clone(&paths),

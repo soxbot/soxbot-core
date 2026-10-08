@@ -153,6 +153,51 @@ pub type RunFn = dyn Fn(
     + Send
     + Sync;
 
+/// 审批桥的**会话级**状态（业主实测回流：`a` 原先只管一轮）。
+///
+/// 缺陷（实测读码确认）：`runtime::run_once_with_prompt` **每轮**新建 `InteractiveGate`，
+/// 其 `always_allow` 是**轮级** AtomicBool ⇒ 提示语里的「本会话总是允许」实际只对当前这一轮
+/// 有效；再叠加生产 hook 把 `ans_rx` 用 `take()` 一次性取走 ⇒ **第二次提问拿不到应答通道**、
+/// 静默按 `Deny` 处理（模型于是报「用户拒绝了该命令」，而用户根本没被问）。
+///
+/// 本结构把置位搬到**进程级**（hook 随 TUI 进程存活）：
+/// - 置位后 [`Self::decide`] 直接返回 `AlwaysAllow`，**不再打扰 UI**（无提问往返）；
+/// - 未置位时执行调用方给的提问闭包；闭包答 `AlwaysAllow` ⇒ 置位。
+#[derive(Debug, Default)]
+pub struct ApprovalBridge {
+    always: std::sync::atomic::AtomicBool,
+}
+
+impl ApprovalBridge {
+    /// 新建（未置位）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 会话级「总是允许」是否已置位。
+    #[must_use]
+    pub fn always_allow(&self) -> bool {
+        self.always.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 审批决定：已置位 ⇒ 短路 `AlwaysAllow`（不调用 `ask`）；否则问 `ask` 并按需置位。
+    pub fn decide<F>(&self, ask: F) -> soxbot_core::tools::approval::PromptAnswer
+    where
+        F: FnOnce() -> soxbot_core::tools::approval::PromptAnswer,
+    {
+        use std::sync::atomic::Ordering as O;
+        if self.always.load(O::SeqCst) {
+            return soxbot_core::tools::approval::PromptAnswer::AlwaysAllow;
+        }
+        let ans = ask();
+        if ans == soxbot_core::tools::approval::PromptAnswer::AlwaysAllow {
+            self.always.store(true, O::SeqCst);
+        }
+        ans
+    }
+}
+
 /// 回环退出原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiExit {
@@ -2426,6 +2471,15 @@ pub fn run_tui(
                             let _ =
                                 atx.send(soxbot_core::tools::approval::PromptAnswer::AlwaysAllow);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
+                            // 业主实测回流：按 `a` 后必须**说清后果**，否则用户仍以为「每条都要审」。
+                            // 置位在 `ApprovalBridge`（进程级）⇒ 本会话后续 bash / net 不再提问。
+                            sb.push(&format!(
+                                "{}\n",
+                                crate::tui_style::line(
+                                    crate::tui_style::Role::Thinking,
+                                    "审批：本会话后续 bash / 网络外发不再提问（退出重开恢复提问）"
+                                )
+                            ));
                         }
                         'n' | 'N' => {
                             let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
@@ -3474,6 +3528,31 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         // #111-D1：/new 已接线——真建会话（store 落盘 + 回显新 id）。
         assert!(backend.frames_contain("新会话"), "/new 应真建会话并回显");
+    }
+
+    /// **业主实测回流**：`a`（本会话总是允许）必须**跨轮**保持；置位后不再打扰 UI。
+    #[test]
+    fn approval_bridge_is_sticky_across_turns() {
+        use soxbot_core::tools::approval::PromptAnswer;
+        let b = ApprovalBridge::new();
+        assert!(!b.always_allow());
+        // 第 1 轮：答 y ⇒ 放行但**不置位**。
+        assert_eq!(b.decide(|| PromptAnswer::AllowOnce), PromptAnswer::AllowOnce);
+        assert!(!b.always_allow(), "y 只放行一次，不得置位");
+        // 第 1 轮：答 n ⇒ 拒绝、不置位。
+        assert_eq!(b.decide(|| PromptAnswer::Deny), PromptAnswer::Deny);
+        assert!(!b.always_allow());
+        // 第 1 轮：答 a ⇒ 置位。
+        assert_eq!(b.decide(|| PromptAnswer::AlwaysAllow), PromptAnswer::AlwaysAllow);
+        assert!(b.always_allow());
+        // 第 2 轮起：**不再调用提问闭包**（被调用即 panic）⇒ 直接 AlwaysAllow。
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let ans = b.decide(|| {
+            called.store(true, std::sync::atomic::Ordering::SeqCst);
+            PromptAnswer::Deny
+        });
+        assert_eq!(ans, PromptAnswer::AlwaysAllow);
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst), "置位后不得再问 UI");
     }
 
     /// TC-A2/T3：ask 桥全链（⚠ 显示 → approval 态 → 'a' 本会话允许）。

@@ -41,6 +41,7 @@
 | [adr-024](adr-024-tui-render-model-document-viewport.md) | **TUI 渲染模型换代**（文档 → 视口 → 帧；备用屏 + `?7l` + 同步输出；退出 dump transcript；`ctrl+o`/`ctrl+t` 改**文档级**折叠态 ⇒ 历史块可重排；缺省仍 regular，切换后置 DOC-5；差异 D-24~D-40；DOC-2 滚动交互；**DOC-3 重排口径改为 pi `updateLayout`**） | accepted（DOC-1 [#143](https://github.com/soxbot/soxbot-core/issues/143) + DOC-2 [#144](https://github.com/soxbot/soxbot-core/issues/144) + DOC-3 [#145](https://github.com/soxbot/soxbot-core/issues/145)，Epic [#142](https://github.com/soxbot/soxbot-core/issues/142)） |
 
 | [adr-025](adr-025-session-workspace-scope.md) | **会话语义：工作区作用域**（`sessions.cwd` = schema **v2**；`/resume`/`-c`/`-r` 缺省只看本工作区；`--all` 逃生舱；旧会话「位置未知」不回填）+ 选择器/Tab 补全口径（P2/P3） | accepted（[#149](https://github.com/soxbot/soxbot-core/issues/149) P1 已落地） |
+| [adr-026](adr-026-approval-bridge-session-scope.md) | **审批桥：会话级「总是允许」+ 常驻应答通道**（`a` 跨轮保持、不再静默代拒；与 pi「不逐条问」的差异登记） | accepted |
 
 ## 待决事项
 
