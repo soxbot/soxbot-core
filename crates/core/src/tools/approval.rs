@@ -330,29 +330,18 @@ pub enum ApprovalMode {
     DenyReadonly,
 }
 
-/// flag → 模式（裁定 #3 优先级：`auto_approve` 覆盖一切；否则 `non_interactive`
-/// ⇒ DenyBash；否则 Interactive）。
-pub fn approval_mode_from_flags(non_interactive: bool, auto_approve: bool) -> ApprovalMode {
-    if auto_approve {
-        ApprovalMode::AutoApprove
-    } else if non_interactive {
-        ApprovalMode::DenyBash
-    } else {
-        ApprovalMode::Interactive
-    }
-}
-
 /// #99-T2 四值策略映射（S3 决策 A：级联定序，与 argv 顺序无关）。
 ///
-/// 优先级链：显式 `--approval-policy` > `-a/--approve` > `--no-approve` > 默认
-/// （交互=Interactive；`-p` 非交互=DenyBash）。「同级同给⇒取先出现者」仅适用
+/// 优先级链：显式 `--approval-policy` > `-a/--approve` > `--no-approve` > **缺省**
+/// ——缺省 = [`ApprovalMode::AutoApprove`]（**ADR-027，业主裁定「对齐 pi」**：pi 不对每次
+/// 工具调用征求批准 ⇒ 本仓缺省不逐条审批；严格模式由 `--no-approve` /
+/// `--approval-policy deny` 显式给出）。「同级同给⇒取先出现者」仅适用
 /// **同一旗标重复给值**（args 层处理）；跨旗标同给按链级联覆盖并告警（fail-loud）。
 #[must_use]
 pub fn policy_from_flags(
     explicit: Option<ApprovalMode>,
     auto_approve: bool,
     no_approve: bool,
-    non_interactive: bool,
 ) -> (ApprovalMode, Vec<String>) {
     let mut warnings = Vec::new();
     let mode = if let Some(m) = explicit {
@@ -368,21 +357,23 @@ pub fn policy_from_flags(
             warnings.push("-a/--approve 与 --no-approve 同给：-a 级联优先（决策 A）".into());
         }
         ApprovalMode::AutoApprove
-    } else if no_approve || non_interactive {
+    } else if no_approve {
         ApprovalMode::DenyBash
     } else {
-        ApprovalMode::Interactive
+        // ADR-027：缺省**不逐条审批**（对齐 pi）。`Interactive` 只由**显式**
+        // `--approval-policy ask`，或 TUI 的 on_ask 桥产生。
+        ApprovalMode::AutoApprove
     };
     (mode, warnings)
 }
 
 impl ApprovalMode {
-    /// 报告声明文案（TC-AC5-5：「以 -a 运行」）。
+    /// 报告声明文案（TC-AC5-5；ADR-027 起**缺省即 auto**，`-a` 为同义显式）。
     pub fn label(&self) -> &'static str {
         match self {
             ApprovalMode::Interactive => "交互模式（bash 内联审批）",
-            ApprovalMode::AutoApprove => "以 -a 运行（bash 自动允许）",
-            ApprovalMode::DenyBash => "非交互模式（bash 默认拒绝）",
+            ApprovalMode::AutoApprove => "bash 自动允许（缺省，对齐 pi；-a 显式同义）",
+            ApprovalMode::DenyBash => "bash 一律拒绝（--no-approve / --approval-policy deny）",
             ApprovalMode::DenyReadonly => "只读模式（写类拒绝；判定表 T3）",
         }
     }
@@ -413,18 +404,6 @@ impl ApprovalStack {
             mode,
             gate: LedgerGate::wrap(inner),
         }
-    }
-
-    /// CLI flags 一步构造（T9 消费）。
-    pub fn from_flags(
-        non_interactive: bool,
-        auto_approve: bool,
-        prompt: impl Fn(&str) -> PromptAnswer + Send + Sync + 'static,
-    ) -> Self {
-        Self::new(
-            approval_mode_from_flags(non_interactive, auto_approve),
-            prompt,
-        )
     }
 
     pub fn mode(&self) -> ApprovalMode {
@@ -591,16 +570,6 @@ mod tests {
         Box<dyn Fn(&str) -> PromptAnswer + 'a>,
     );
 
-    /// 裁定 #1：from_flags 优先级矩阵（auto_approve 覆盖一切）。
-    #[test]
-    fn flags_priority_matrix() {
-        use approval_mode_from_flags as f;
-        assert_eq!(f(true, true), ApprovalMode::AutoApprove);
-        assert_eq!(f(false, true), ApprovalMode::AutoApprove);
-        assert_eq!(f(true, false), ApprovalMode::DenyBash);
-        assert_eq!(f(false, false), ApprovalMode::Interactive);
-    }
-
     /// TC-AC5-5：AutoApprove label 含「-a」（报告声明）。
     /// TC-A8-1（#99-T3）：auto + 越界写 ⇒ 提示后放行 + LedgerGate 留痕；
     /// deny-readonly 三格（只读 Allow / 写类 Deny / 未知 Deny）。
@@ -708,51 +677,47 @@ mod tests {
             Decision::Deny { .. }
         ));
         assert!(ApprovalMode::DenyReadonly.label().contains("只读"));
-        let (m, _) = policy_from_flags(Some(ApprovalMode::DenyReadonly), false, false, false);
+        let (m, _) = policy_from_flags(Some(ApprovalMode::DenyReadonly), false, false);
         assert_eq!(m, ApprovalMode::DenyReadonly);
     }
 
     /// TC-A4-1（#99-T2）：policy_from_flags 级联定序逐格（S3 决策 A）。
+    ///
+    /// **缺省姿态自 ADR-027 起 = `AutoApprove`**（业主裁定「对齐 pi」：不逐条审批）；
+    /// 旧的「交互 ask / `-p` deny」缺省口径已由业主改判，严格模式须显式给出。
     #[test]
     fn tc_a4_1_policy_from_flags_cascade() {
         use ApprovalMode::*;
-        // 默认：交互 ask。
-        let (m, w) = policy_from_flags(None, false, false, false);
-        assert_eq!(m, Interactive);
+        // 不给任何审批旗标 ⇒ auto（ADR-027 新缺省；原 TC-AC5-4「-p 缺省 deny」已改判）。
+        let (m, w) = policy_from_flags(None, false, false);
+        assert_eq!(m, AutoApprove);
         assert!(w.is_empty());
-        // -p 默认 deny（TC-AC5-4 回归）。
-        let (m, w) = policy_from_flags(None, false, false, true);
-        assert_eq!(m, DenyBash);
-        assert!(w.is_empty());
-        // -a ⇒ auto（TC-AC5-5 回归）。
-        let (m, w) = policy_from_flags(None, true, false, false);
+        // -a ⇒ auto（同义显式）。
+        let (m, w) = policy_from_flags(None, true, false);
         assert_eq!(m, AutoApprove);
         assert!(w.is_empty());
         // 显式 > -a（级联覆盖 + 告警）。
-        let (m, w) = policy_from_flags(Some(DenyBash), true, false, true);
+        let (m, w) = policy_from_flags(Some(DenyBash), true, false);
         assert_eq!(m, DenyBash);
         assert!(w.iter().any(|x| x.contains("-a")));
         // 显式 > --no-approve。
-        let (m, w) = policy_from_flags(Some(Interactive), false, true, false);
+        let (m, w) = policy_from_flags(Some(Interactive), false, true);
         assert_eq!(m, Interactive);
         assert!(w.iter().any(|x| x.contains("--no-approve")));
         // -a 级联优先 --no-approve（决策 A 核心：与顺序无关）。
-        let (m, w) = policy_from_flags(None, true, true, false);
+        let (m, w) = policy_from_flags(None, true, true);
         assert_eq!(m, AutoApprove);
         assert!(w.iter().any(|x| x.contains("级联")));
-        // --no-approve ⇒ deny。
-        let (m, w) = policy_from_flags(None, false, true, false);
+        // --no-approve ⇒ deny（严格模式）。
+        let (m, w) = policy_from_flags(None, false, true);
         assert_eq!(m, DenyBash);
         assert!(w.is_empty());
-        // -a 压过非交互默认。
-        let (m, _) = policy_from_flags(None, true, false, true);
-        assert_eq!(m, AutoApprove);
     }
 
     #[test]
     fn tc_ac5_5_auto_approve_label_declares_flag() {
         assert!(ApprovalMode::AutoApprove.label().contains("-a"));
-        assert!(ApprovalMode::DenyBash.label().contains("默认拒绝"));
+        assert!(ApprovalMode::DenyBash.label().contains("一律拒绝"));
         assert!(ApprovalMode::Interactive.label().contains("内联"));
     }
 
@@ -804,10 +769,10 @@ mod tests {
         assert_eq!(stack_deny.denials()[0].command, "curl evil.example");
     }
 
-    /// TC-AC5-4：-p ⇒ DenyBash + 台账 + 交付契约第 3 项行非空。
+    /// TC-AC5-4（口径经 ADR-027 改判）：**显式** deny ⇒ DenyBash + 台账 + 交付契约第 3 项非空。
     #[test]
     fn tc_ac5_4_deny_bash_stack_feeds_contract() {
-        let stack = ApprovalStack::from_flags(true, false, |_| PromptAnswer::Deny);
+        let stack = ApprovalStack::new(ApprovalMode::DenyBash, |_| PromptAnswer::Deny);
         assert_eq!(stack.mode(), ApprovalMode::DenyBash);
         let d = stack.gate().approve_bash("rm -rf /");
         assert!(matches!(d, Decision::Deny { .. }));
@@ -822,10 +787,10 @@ mod tests {
         );
     }
 
-    /// TC-AC5-5（装配侧）：-p -a ⇒ 自动放行 + 零拒绝 + label 声明。
+    /// TC-AC5-5（装配侧，ADR-027 起 `auto` 即缺省）：自动放行 + 零拒绝 + label 声明。
     #[test]
     fn tc_ac5_5_auto_approve_stack_allows_and_declares() {
-        let stack = ApprovalStack::from_flags(true, true, |_| PromptAnswer::Deny);
+        let stack = ApprovalStack::new(ApprovalMode::AutoApprove, |_| PromptAnswer::Deny);
         assert_eq!(stack.mode(), ApprovalMode::AutoApprove);
         assert_eq!(stack.gate().approve_bash("make test"), Decision::Allow);
         assert!(stack.denials().is_empty());
@@ -893,7 +858,7 @@ mod tests {
 
     #[test]
     fn tc_ac5_3_interactive_deny_records_and_passes_through() {
-        let stack = ApprovalStack::from_flags(false, false, |_| PromptAnswer::Deny);
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, |_| PromptAnswer::Deny);
         assert_eq!(stack.mode(), ApprovalMode::Interactive);
         assert!(matches!(
             stack.gate().approve_bash("echo hi"),
@@ -902,13 +867,15 @@ mod tests {
         assert_eq!(stack.denials().len(), 1);
     }
 
-    /// 交互 + a：置位后同一 stack 后续命令免提示放行。
+    /// 交互 + a：置位后**同一 stack**（= 同一轮 Run）内后续命令免提示放行。
+    ///
+    /// 跨轮保持由 `cli::tui_session::ApprovalBridge` 负责（ADR-026）。
     #[test]
     fn interactive_stack_always_allow_session_scope() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let calls = std::sync::Arc::new(AtomicUsize::new(0));
         let calls2 = std::sync::Arc::clone(&calls);
-        let stack = ApprovalStack::from_flags(false, false, move |_cmd: &str| {
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, move |_cmd: &str| {
             calls2.fetch_add(1, Ordering::SeqCst);
             PromptAnswer::AlwaysAllow
         });

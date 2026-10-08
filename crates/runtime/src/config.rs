@@ -93,21 +93,40 @@ fn images_default_auto_resize() -> bool {
     true
 }
 
-/// 审批模式（§4.12）。
+/// 审批模式（§4.12；ADR-027 起三态）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApprovalMode {
-    /// 交互内联确认（`y` / `a` / `n`）。
+    /// **缺省（ADR-027，业主裁定「对齐 pi」）**：bash 自动放行，**不逐条审批**。
+    ///
+    /// pi 的口径是「不对每次工具调用征求批准」（`docs/security.md`），其闸门只有
+    /// **项目信任**（进项目时问一次是否加载项目本地文件）。本仓无项目信任面 ⇒
+    /// 缺省即无闸门；风险与回退开关见 ADR-027。
+    Auto,
+    /// 交互内联确认（`y` / `a` / `n`）；**显式选择**才有。
     Ask,
-    /// 非交互默认：bash 一律拒绝（agent 须换方案或明确上报，**不静默绕过**）。
+    /// 一律拒绝 bash（agent 须换方案或明确上报，**不静默绕过**）。
     DenyBash,
+}
+
+impl ApprovalMode {
+    /// 映射到 CLI 面四值策略（TUI 消费；`-p` 面另有旗标级联）。
+    #[must_use]
+    pub fn to_policy(self) -> crate::run::ApprovalPolicy {
+        match self {
+            Self::Auto => crate::run::ApprovalPolicy::Auto,
+            Self::Ask => crate::run::ApprovalPolicy::Ask,
+            Self::DenyBash => crate::run::ApprovalPolicy::Deny,
+        }
+    }
 }
 
 /// 审批配置（语义属 T8；T2 只解析）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalConfig {
-    /// 审批模式（默认 `ask`；非交互 `-p` 默认 `deny-bash`）。
+    /// 审批模式（**默认 `auto`** = 不逐条审批，ADR-027；`ask` = 逐条问，
+    /// `deny-bash` = 一律拒绝）。
     pub mode: ApprovalMode,
 }
 
@@ -378,7 +397,7 @@ impl Config {
                 "sessionDir": {"type": "string", "description": "会话目录（支持前导 ~）"},
                 "useKeychain": {"type": "boolean", "default": false, "description": "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）"},
                 "theme": {"type": "string", "description": "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）"},
-                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["ask", "deny-bash"], "description": "审批模式（§4.12 两态）"}}},
+                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）"}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": "全局同时 Run 数上限"},
                     "per_session_max": {"type": "integer", "minimum": 1, "description": "单会话上限（≤ 全局）"},
@@ -454,7 +473,7 @@ mod tests {
   "defaultModel": "glm-5.3",
   "defaultThinkingLevel": "medium",
   "sessionDir": "~/.soxbot/sessions",
-  "approval": { "mode": "ask" },
+  "approval": { "mode": "auto" },
   "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
   "logging": { "level": "info", "dir": "~/.soxbot/logs" }
 }"#;
@@ -467,7 +486,7 @@ mod tests {
         assert_eq!(c.default_model, "glm-5.3");
         assert_eq!(c.default_thinking_level, "medium");
         assert_eq!(c.session_dir, "~/.soxbot/sessions");
-        assert_eq!(c.approval.mode, ApprovalMode::Ask);
+        assert_eq!(c.approval.mode, ApprovalMode::Auto);
         assert_eq!(c.concurrency.max_concurrent_runs, 1);
         assert_eq!(c.concurrency.per_session_max, 1);
         assert_eq!(c.concurrency.queue_policy, QueuePolicy::Fifo);
@@ -486,7 +505,7 @@ mod tests {
   "defaultModel": "glm-5.3",
   "defaultThinkingLevel": "medium",
   "sessionDir": "~/.soxbot/sessions",
-  "approval": { "mode": "ask", "futureKey": 1 },
+  "approval": { "mode": "auto", "futureKey": 1 },
   "concurrency": { "max_concurrent_runs": 2, "per_session_max": 1, "queue_policy": "fifo", "per_run_max_agents": 3 },
   "logging": { "level": "info", "dir": "~/.soxbot/logs", "rotate": true },
   "unknownTopLevel": { "x": 1 }
@@ -571,19 +590,33 @@ mod tests {
     #[test]
     fn approval_mode_kebab_case_and_log_levels() {
         let json = GOLDEN
-            .replace("\"mode\": \"ask\"", "\"mode\": \"deny-bash\"")
+            .replace("\"mode\": \"auto\"", "\"mode\": \"deny-bash\"")
             .replace("\"level\": \"info\"", "\"level\": \"warn\"");
         let c = Config::from_json_validated(&json).expect("deny-bash / warn 必须可解析");
         assert_eq!(c.approval.mode, ApprovalMode::DenyBash);
         assert_eq!(c.logging.level.as_str(), "warn");
     }
 
+    /// ADR-027：三态齐全 + 映射到 CLI 面策略（缺省 = `auto` = 不问）。
+    #[test]
+    fn approval_mode_maps_to_policy_and_default_is_auto() {
+        assert_eq!(Config::from_json_validated(GOLDEN).unwrap().approval.mode, ApprovalMode::Auto);
+        assert_eq!(ApprovalMode::Auto.to_policy(), crate::run::ApprovalPolicy::Auto);
+        assert_eq!(ApprovalMode::Ask.to_policy(), crate::run::ApprovalPolicy::Ask);
+        assert_eq!(ApprovalMode::DenyBash.to_policy(), crate::run::ApprovalPolicy::Deny);
+        let json = GOLDEN.replace("\"mode\": \"auto\"", "\"mode\": \"ask\"");
+        assert_eq!(
+            Config::from_json_validated(&json).unwrap().approval.mode,
+            ApprovalMode::Ask
+        );
+    }
+
     #[test]
     fn unknown_approval_mode_is_rejected() {
-        let json = GOLDEN.replace("\"mode\": \"ask\"", "\"mode\": \"yolo\"");
+        let json = GOLDEN.replace("\"mode\": \"auto\"", "\"mode\": \"yolo\"");
         assert!(
             Config::from_json(&json).is_err(),
-            "未知审批模式必须报错（§4.12 只登记两态）"
+            "未知审批模式必须报错（ADR-027 只登记三态：auto/ask/deny-bash）"
         );
     }
 

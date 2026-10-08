@@ -24,11 +24,12 @@
 2. **应答通道常驻**：`ans_rx` 以 `Arc<Mutex<Receiver>>` 常驻（`Receiver: !Sync` ⇒ 需要 `Mutex`
    方可满足 `PromptHook: Send + Sync`）；`recv()` 持锁，应答从 `ans_tx` 进、不经该锁。
 3. **可观测**：按 `a` 即回显一行「审批：本会话后续 bash / 网络外发不再提问（退出重开恢复提问）」。
-4. **与 pi 的差异（有意登记）**：pi **不逐条问工具调用**（`docs/security.md`：
+4. **与 pi 的关系**：pi **不逐条问工具调用**（`docs/security.md`：
    "it does not ask for approval before every tool call"），它的闸门是**项目信任**（`--approve`/
-   `defaultProjectTrust`/`/trust`），不是逐命令审批。本仓**保留逐条审批**（M1a 起的安全口径：
-   bash 是唯一防线，§4.6/§4.12），但把它做成**一次置位、全会话免打扰**，以免「安全」退化成
-   「用户闭眼连按 y」。缺省是否改为不问（对齐 pi）属**业主取舍**，本 ADR 不改缺省。
+   `defaultProjectTrust`/`/trust`），不是逐命令审批。本 ADR 只把逐条审批做成
+   **一次置位、全会话免打扰**；**缺省姿态**随后由业主裁定「对齐 PI」并落
+   [ADR-027](adr-027-approval-default-parity-with-pi.md)（缺省 `auto` = 不逐条审批，
+   `ask` 成为显式选择）。
 
 ## 3. 落地
 
@@ -50,5 +51,6 @@
 
 ## 5. 未决
 
-- 缺省是否改为「不问」（对齐 pi）——**业主取舍**；
-- TUI 内 `/approval <auto|ask|deny>` 热切（便于中途改主意）——未实现，按需另立。
+- 缺省是否改为「不问」（对齐 pi）——**已由业主裁定并落地**：见
+  [ADR-027](adr-027-approval-default-parity-with-pi.md)（缺省 `auto`）；
+- TUI 内 `/approval <auto|ask|deny-bash>` 热切（便于中途改主意）——未实现，按需另立。

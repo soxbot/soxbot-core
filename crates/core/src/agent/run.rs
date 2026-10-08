@@ -970,9 +970,10 @@ mod tests {
         let registry = Registry::build();
         let cfg = BashConfig::default();
         // 台账在 LedgerGate（ApprovalStack 装饰）——裸 DenyBashGate 无台账（T8 设计）。
-        let stack = crate::tools::approval::ApprovalStack::from_flags(true, false, |_| {
-            crate::tools::approval::PromptAnswer::Deny
-        });
+        let stack = crate::tools::approval::ApprovalStack::new(
+            crate::tools::approval::ApprovalMode::DenyBash,
+            |_| crate::tools::approval::PromptAnswer::Deny,
+        );
         let loop_ = AgentLoop::new(
             "系统",
             &model,

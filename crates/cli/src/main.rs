@@ -1107,6 +1107,10 @@ fn cmd_tui(
         &config.default_model,
     )
     .then(|| config.default_thinking_level.clone());
+    // ADR-027（业主裁定「对齐 pi」）：审批策略**从 config 来**（`approval.mode`，缺省 `auto`）。
+    // 只有显式 `ask` 才装 `on_ask` 桥——否则 `auto`/`deny-bash` 由策略本身决定闸门
+    //（pi 不对每次工具调用征求批准；本仓缺省同款）。
+    let approval_policy = config.approval.mode.to_policy();
     let info = soxbot_cli::tui_session::TuiInfo {
         cwd: workspace.display().to_string(),
         home: home.clone(),
@@ -1116,6 +1120,7 @@ fn cmd_tui(
         skill_count,
         // #124 CLI-5：`/view-prompt` 的「展示即实发」靠它（与 runner 同一份覆盖）。
         prompt_ov: prompt_ov.clone(),
+        approval_policy,
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
@@ -1142,7 +1147,12 @@ fn cmd_tui(
     });
     // 会话级「总是允许」的只读句柄（TUI 退出前可回显；当前无消费者 ⇒ 显式忽略）。
     let _approval_bridge = bridge;
-    let on_ask = Some(hook);
+    // 仅 `ask` 才把桥交给 TUI；`auto`（缺省）/ `deny-bash` ⇒ 无桥，闸门由策略决定。
+    let on_ask = if approval_policy == soxbot_runtime::ApprovalPolicy::Ask {
+        Some(hook)
+    } else {
+        None
+    };
     let (paths_r, workspace_r) = (
         std::sync::Arc::clone(&paths),
         std::sync::Arc::clone(&workspace),

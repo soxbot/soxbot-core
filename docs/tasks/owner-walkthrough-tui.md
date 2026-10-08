@@ -114,13 +114,18 @@ export JINGYUAN_API_KEY=…                    # ~/.soxbot/config.json 已配 pr
 | D-8c | `theme system` 会 OSC 11 查终端背景（pi 同款，100ms 窗口；不答 ⇒ 落暗色系保可用）。浅色终端下它会生成浅色系（≈ `light`）。 | `main.rs` `if theme_name == "system"` 分支 |
 | D-8d | **选中条底色**：`/resume`·`/model` 选择器与 `/` 补全菜单的选中行 = pi `selectedBg` **蓝底**（dark 下 `48;2;33;59;73`），不是反显黑白（业主实测修正）。 | `tui_theme::selected_sgr()` + 测试 `selected_sgr_uses_selected_bg_token` |
 
-## 4e. 审批面（业主实测：`a` 到底管多久）
+## 4e. 审批面（业主实测：**缺省还问不问** + `a` 管多久）
+
+**通知**：自 ADR-027（业主裁定「对齐 PI」）起，**缺省 `approval.mode = "auto"` ⇒ 跑 bash 完全不弹窗**。
+要做下面的审批试验，先把 `~/.soxbot/config.json` 改成 `"approval": { "mode": "ask" }`。
 
 | # | 要看什么 | 期望 | 依据 |
 | --- | --- | --- | --- |
-| D-9a | 一条 bash 命令触发审批弹窗后，按 **`a`** ⇒ 立即回显「审批：本会话后续 bash / 网络外发不再提问」；**同一会话**里再跑 bash（换一条用户消息也算）**不再弹窗** | 是 | ADR-026（`ApprovalBridge` 进程级置位） |
-| D-9b | 按 `y` ⇒ **只放行这一条**，下一条仍弹窗（`y` 不置位） | 是 | 同上 |
-| D-9c | **只有 bash 与网络外发**会弹窗；`read`/`grep`/`find`/`ls`/写文件/搜索**不弹** | 是 | `core::tools::approval`（闸门只覆盖 bash/net） |
+| D-9e | **缺省**（`mode: auto`）下让 agent 跑一条 bash（如 `ls`） | **不弹窗**、不暂停、直接执行（= pi 行为） | ADR-027 |
+| D-9f | `mode: deny-bash`（或 `-p --no-approve`）下跑 bash | **一律拒绝**，且 agent 须换方案或**如实上报**（不得静默绕过） | ADR-027 / §4.6 |
+| D-9a | `mode: ask` 下弹窗后按 **`a`** ⇒ 回显「审批：本会话后续 bash / 网络外发不再提问」；**换一条用户消息再跑 bash 也不再弹** | 是 | ADR-026（`ApprovalBridge` 进程级置位） |
+| D-9b | `mode: ask` 下按 **`y`** ⇒ 只放行这一条，下一条**仍弹窗** | 是 | ADR-026 |
+| D-9c | **只有 bash**（与显式开启 `net.requireApproval` 的网络外发）会弹窗；`read`/`grep`/`find`/`ls`/写文件/搜索**不弹** | 是 | `core::tools::approval`（闸门只覆盖 bash/net） |
 | D-9d | 弹窗被拒（`n`）后模型应**换方案或如实上报**，不得静默跳过 | 是 | §4.6 审批回落 |
 
 ## 5. 已知差异（**不是缺陷**，别当 bug 报）

@@ -1500,11 +1500,12 @@ where
                     }
                 }
             }
+            // ADR-027（业主裁定「对齐 pi」）：不给审批旗标 ⇒ 缺省 `auto`（不逐条审批）。
+            // 严格模式由 `--no-approve` / `--approval-policy deny` **显式**给出。
             let (mode, warnings) = soxbot_core::tools::approval::policy_from_flags(
                 explicit.map(ApprovalPolicy::to_mode),
                 auto_approve,
                 no_approve,
-                true, // -p 面恒非交互
             );
             for w in &warnings {
                 eprintln!("警告：{w}");
@@ -2232,7 +2233,7 @@ mod tests {
             parse_args(["-p", "目标", "--skill", "d", "--no-skills"]),
             Ok(Command::RunPrint {
                 goal: "目标".into(),
-                policy: ApprovalPolicy::Deny,
+                policy: ApprovalPolicy::Auto,
                 role: None,
                 skills: SkillFlags {
                     no_skills: true,
@@ -2403,7 +2404,7 @@ mod tests {
             parse_args(["-p", "目标", "--role", "architect"]),
             Ok(Command::RunPrint {
                 goal: "目标".into(),
-                policy: ApprovalPolicy::Deny,
+                policy: ApprovalPolicy::Auto,
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
@@ -2425,7 +2426,7 @@ mod tests {
             parse_args(["-p", "目标", "--role", "a", "--role", "b"]),
             Ok(Command::RunPrint {
                 goal: "目标".into(),
-                policy: ApprovalPolicy::Deny,
+                policy: ApprovalPolicy::Auto,
                 role: Some("a".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
@@ -2442,7 +2443,7 @@ mod tests {
             parse_args(["-p", "目标", "--role=a", "--role", "b"]),
             Ok(Command::RunPrint {
                 goal: "目标".into(),
-                policy: ApprovalPolicy::Deny,
+                policy: ApprovalPolicy::Auto,
                 role: Some("a".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
@@ -2471,7 +2472,7 @@ mod tests {
             parse_args(["-p", "修复登录 bug"]),
             Ok(Command::RunPrint {
                 goal: "修复登录 bug".into(),
-                policy: ApprovalPolicy::Deny,
+                policy: ApprovalPolicy::Auto,
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),

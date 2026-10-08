@@ -10,7 +10,7 @@
 | 真云凭证 | `SOXBOT_API_KEY`（jingyuan 提供方）；`--init` 生成配置的 provider 须与凭证匹配 |
 | 构建 | `cargo build -p soxbot-cli`（`target/debug/soxbot`） |
 | 隔离 | 每用例 `SOXBOT_HOME=$(mktemp -d)`（`runtime/src/paths.rs`：SOXBOT_HOME > `$HOME/.soxbot`） |
-| 非交互纪律 | 一律 `-a` 显式（§4.12），**不管道应答**；报告中声明「以 -a 运行」 |
+| 非交互纪律 | **缺省即 `auto`**（ADR-027，业主裁定对齐 pi：不逐条审批）；**不管道应答**；正常无需任何旗标。要「拒绝一切 bash」用 `--no-approve`；报告按实际策略声明 |
 | 真云用例（已脚本化） | `scripts/e2e.sh --real`（TC-AC7-2 + 文件委托 diff）；`scripts/smoke.sh --real`（TC-AC10-1 五断言） |
 
 ## 1. TC-AC7-2 —— `--init` 后直接启动并对话（可用判据）
@@ -39,7 +39,7 @@
 | 1 | idle | 启动 | 提示符就绪、无残留 |
 | 2 | producing | 发送消息 | 流式增量上屏、**不劈 CJK 字**、整行重绘无闪烁 |
 | 3 | tool | 触发工具调用（如让 agent 列目录） | 工具卡显示、状态行切换 |
-| 4 | approval | 触发 bash（默认 DenyBash 之外的场景：先 `a` 会话允许再触发，或用可触发审批的配置） | 三选项 `y/a/n` 可见 |
+| 4 | approval | 触发 bash（**ADR-027 起缺省 `auto` 不会触发** ⇒ 需 `approval.mode: "ask"` 或 `-p --approval-policy ask`） | 三选项 `y/a/n` 可见 |
 | 5 | waiting-ack | 工具/回复完成 | AckReturn 后回 idle（双通道） |
 | 6 | queued/usage | 并行提交第二条 / 观察 usage 行 | Queued/Usage 旁路显示不改状态 |
 | 7 | cancelled/failed | Esc / 断网（或无效 key） | 级联到 failed→idle，错误可见不静默 |

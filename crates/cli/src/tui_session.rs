@@ -413,6 +413,11 @@ pub struct TuiInfo {
     pub skill_count: usize,
     /// 系统提示面覆盖（#124 CLI-5）：`/view-prompt` 必须用它渲染 ⇒ **展示即实发**。
     pub prompt_ov: soxbot_runtime::run::PromptOverrides,
+    /// 审批策略（ADR-027）：来自 config `approval.mode`（缺省 `auto` = **不逐条审批**）。
+    ///
+    /// `Ask` 时调用方还会给 `on_ask` 桥（`y`/`a`/`n`）；其余档位 `on_ask = None`，
+    /// 由本字段决定闸门（`auto` 放行 / `deny-bash` 一律拒绝）。
+    pub approval_policy: soxbot_runtime::ApprovalPolicy,
 }
 
 /// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
@@ -2431,6 +2436,9 @@ pub fn run_tui(
                         let _workspace = Arc::clone(&workspace);
                         let runner = Arc::clone(&runner);
                         let on_ask = on_ask.clone(); // 按提交克隆（外层参数保留）
+                        // ADR-027：审批策略随 config 入（`~/.soxbot/config.json` 的
+                        // `approval.mode`）；缺省 `auto` ⇒ 不再逐条问。
+                        let approval_policy = info.approval_policy;
                         let cell_t = Arc::clone(&session_cell);
                         let handle = std::thread::spawn(move || {
                             let mut on_event = |ev: &RunEvent| {
@@ -2438,7 +2446,7 @@ pub fn run_tui(
                             };
                             let r = runner(
                                 &goal,
-                                soxbot_runtime::ApprovalPolicy::Ask,
+                                approval_policy,
                                 &cancel_thread,
                                 &mut on_event,
                                 on_ask,
@@ -2584,6 +2592,7 @@ pub fn run_tui(
                 let _workspace = Arc::clone(&workspace);
                 let runner = Arc::clone(&runner);
                 let on_ask = on_ask.clone();
+                let approval_policy = info.approval_policy; // ADR-027（同上）
                 let cell_t = Arc::clone(&session_cell);
                 let handle = std::thread::spawn(move || {
                     let mut on_event = |ev: &RunEvent| {
@@ -2591,7 +2600,7 @@ pub fn run_tui(
                     };
                     let r = runner(
                         &next,
-                        soxbot_runtime::ApprovalPolicy::Ask,
+                        approval_policy,
                         &cancel_thread,
                         &mut on_event,
                         on_ask,
@@ -3118,6 +3127,7 @@ mod tests {
                 provider_model: "jingyuan/glm-5.3".into(),
                 skill_count: 12,
                 prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
+                approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
             },
             tmp,
         )
@@ -3553,6 +3563,63 @@ mod tests {
         });
         assert_eq!(ans, PromptAnswer::AlwaysAllow);
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst), "置位后不得再问 UI");
+    }
+
+    /// ADR-027（业主裁定「对齐 pi」）：审批策略**随 `TuiInfo` 入 runner**；
+    /// `auto`（缺省）⇒ **不给桥、不出现审批态**（旧实现恒 `Ask` + 恒装桥）。
+    #[test]
+    fn approval_policy_reaches_runner_and_auto_has_no_bridge() {
+        let mut backend = MockBackend::new(
+            text_keys("任务").into_iter().chain([Key::Enter]).collect(),
+            true,
+        );
+        let (config, paths, workspace, mut info, _deps_tmp) = deps();
+        info.approval_policy = soxbot_runtime::ApprovalPolicy::Auto;
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let seen: Arc<std::sync::Mutex<Option<(soxbot_runtime::ApprovalPolicy, bool)>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let seen_r = Arc::clone(&seen);
+        let runner: Arc<RunFn> = Arc::new(move |_goal, p, _cancel, on_event, on_ask| {
+            *seen_r.lock().expect("锁") = Some((p, on_ask.is_some()));
+            // 真实形状：一次 bash 工具调用（`auto` 档下不应弹审批）。
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+                args: serde_json::Value::Null,
+            });
+            on_event(&RunEvent::TextDelta("已跑。".into()));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None, // auto 档：调用方不给桥（见 main.rs 的门控）
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let (p, has_bridge) = seen.lock().expect("锁").expect("runner 必须被调用");
+        assert_eq!(p, soxbot_runtime::ApprovalPolicy::Auto, "策略应原样入 runner");
+        assert!(!has_bridge, "auto 档不得给桥");
+        assert!(!backend.frames_contain("审批"), "auto 档不得出现审批提示");
     }
 
     /// TC-A2/T3：ask 桥全链（⚠ 显示 → approval 态 → 'a' 本会话允许）。
@@ -5343,6 +5410,7 @@ mod tests {
             provider_model: "jingyuan/glm-5.3".into(),
             skill_count: 3,
             prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
+            approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
         };
         // 无会话。
         let none = status_snapshot(None, None, &info, "jingyuan/glm-5.3", None, 3, false);

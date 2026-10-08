@@ -4,7 +4,8 @@
 //! - [`tool_defs`]：字典序输出（与 T4「工具段按 name 字典序」纪律一致）；
 //! - [`execute`]：单一分发入口（T12 agent 循环消费）；
 //! - [`active_tool_defs`]：可用集唯一函数（prompt 工具段与 `request.tools` 同源）；
-//! - 默认审批策略 = `DenyBashGate`（fail-closed，§4.12 默认拒绝）。
+//! - 默认审批策略 = `DenyBashGate`（fail-closed；**仅是「未装配 ApprovalStack」时的兜底**——
+//!   CLI 面缺省自 ADR-027 起为 `auto`（不逐条审批，对齐 pi），见 `runtime::config::ApprovalMode`）。
 
 use std::collections::BTreeMap;
 
