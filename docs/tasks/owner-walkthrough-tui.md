@@ -70,6 +70,8 @@ export JINGYUAN_API_KEY=…                    # ~/.soxbot/config.json 已配 pr
 | D-2 | `TERM=dumb ./target/release/soxbot` | 同上（或给明示降级提示） | ☐ |
 | D-3 | `echo 你好 \| ./target/release/soxbot -p` | **纯文本输出**（无 ANSI/无框），管道友好 | ☐ |
 | D-4 | `./target/release/soxbot -p 你好 > /tmp/o.txt` 后 `cat -v /tmp/o.txt` | 无转义残留（`^[[` 不该出现） | ☐ |
+| D-0 | **直接 `./target/release/soxbot`（不加任何旗）** | **#148 DOC-6 起缺省 = 全屏**（备用屏 + 自绘文档 + 滚动/鼠标）；退出后主屏得 transcript。想回到旧 inline 主屏：`--tui-mode regular`（或 `config.json` 写 `"tuiMode":"regular"`） | ☐ |
+| D-0a | `config.json` 试四个键：`fullscreenScrollbar`（`auto`/`always`/`hidden`）、`fullscreenWheelScrollLines`（`auto` 或 1..=100）、`fullscreenCopyOnSelect`（`false` 时拖选不复制）、`tuiMode` | 各自立即生效；写错值不崩（`tuiMode` 未知值按全屏；pi 同口径） | ☐ |
 | D-5 | `--tui-mode fullscreen` 启动 → 让模型跑一轮 → 退出 | 备用屏可用；**退出后主屏应得到完整 transcript**（可搜索/复制；DOC-1 #143 已修）；**屏内滚动已接线**（DOC-2 #144：PageUp/PageDown、`ctrl+home`/`ctrl+end`、滚轮、右上滚动条） | ☐ |
 | D-5a | fullscreen 下**滚动**：多跑几轮让内容溢出 → PageUp / 滚轮上推 / `ctrl+end` | 整页上滚（留 4 行重叠）；滚轮可用（macOS 本地每次 1 行属**预期**，见 §5）；右列出现滚动条（滚动后约 1 s 内可见）；`ctrl+end` 回底部 | ☐ |
 | D-5b | fullscreen 下**缩放窗口**（拖动终端边缘）→ `/theme light` | 内容按新宽度重折行、活动区仍钉屏底、无残影；已上屏的历史块**立即**换色；纯正文不变色属预期 | ☐ |
