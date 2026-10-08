@@ -321,7 +321,11 @@
 > 建会话时写进 `sessions.cwd`，schema v1→v2）；`/resume --all` = **机器全部**并标注各会话工作区
 > （v1 时期旧会话标「位置未知」）；本工作区为空时**如实报数并指路**，不静默隐藏数据。
 > 口径来源：pi `SessionList` 实测（缺省 `current folder`，空态 `Press Tab to view all.`）。
-> 选择器（↑↓/Tab/Enter）与 `/` 命令 Tab 补全在 P2/P3（ADR-025）。
+> **选择器已入库（P2，2026-10-08）**：`/resume`（无参 / `--all`）与**无参** `/model` 打开**键盘选择器**——
+> `↑`/`↓` 选（`PgUp`/`PgDn`/`Home`/`End` 也支持）、`Enter` 确认、`Esc` 取消；会话列表另有 `Tab` 切
+> 「本工作区 ↔ 全部工作区」。窗口 10 行（选中项居中）、选中行反显；画在输入框上方，**regular 与全屏同一路径**。
+> 模型列表一行 `provider/model` + `ctx/out`，当前档标「（当前）」且光标初始对准它；跨 provider 选择会**同时**落
+> `defaultProvider` + `defaultModel`（先校验后写，不半切换）。`/` 命令 **Tab 补全**仍在 P3（ADR-025 §6）。
 
 > **已移除**（归 GUI）：`/plan`（任务图）、`/approvals`（审批列表）、`/artifact`、`/budget`、`/context`、`/studio`、`/mcp`（配置驱动即可）。
 

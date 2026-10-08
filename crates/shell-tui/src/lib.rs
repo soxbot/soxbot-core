@@ -19,6 +19,8 @@ pub mod render;
 pub mod slash;
 pub mod screen;
 pub mod scroll;
+// #149 P2：键盘选择器（纯逻辑；`/resume` 与 `/model` 共用）
+pub mod picker;
 // #142 DOC-4：文本选择（纯逻辑；锚在文档坐标 + 反显高亮）
 pub mod selection;
 pub mod state;

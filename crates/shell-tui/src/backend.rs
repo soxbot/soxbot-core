@@ -39,10 +39,12 @@ pub enum Key {
     Home,
     /// End / Ctrl+E：跳行尾（P6b）。
     End,
-    /// ↑：输入历史上一条（P6b）。
+    /// ↑：输入历史上一条（P6b）；**选择器打开时**= 选中项上移（#149 P2）。
     Up,
-    /// ↓：输入历史下一条（P6b）。
+    /// ↓：输入历史下一条（P6b）；**选择器打开时**= 选中项下移（#149 P2）。
     Down,
+    /// Tab：选择器切作用域 / `/` 命令补全接受（#149 P2/P3；pi `Tab to view all.`）。
+    Tab,
     Esc,
     CtrlC,
     /// Ctrl+O：折叠/展开工具输出（#136 TUI-4；pi `app.tools.expand` 缺省键位）。
@@ -496,6 +498,8 @@ impl Terminal {
                 }) => match (code, modifiers) {
                     (KeyCode::Esc, _) => Some(Key::Esc),
                     (KeyCode::Enter, _) => Some(Key::Enter),
+                    // #149 P2：Tab（crossterm 独立键码，不落 `Key::Other`）。
+                    (KeyCode::Tab, _) => Some(Key::Tab),
                     (KeyCode::Backspace, _) => Some(Key::Backspace),
                     (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
                         Some(Key::CtrlC)

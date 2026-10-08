@@ -12,6 +12,7 @@ use soxbot_runtime::config::Config;
 use soxbot_runtime::paths::RuntimePaths;
 use soxbot_runtime::run::RunOnceOutcome;
 use soxbot_shell_tui::backend::{Key, Terminal};
+use soxbot_shell_tui::picker::{Item as PickItem, Outcome as PickOutcome, Picker};
 use soxbot_shell_tui::render::StreamBuffer;
 use soxbot_shell_tui::state::StateMachine;
 
@@ -477,6 +478,207 @@ fn status_snapshot(
     out
 }
 
+/// 工作区标签：目录末段；归属未知（v1 旧会话）⇒ **位置未知**（不回填、不猜）。
+fn workspace_tag(cwd: Option<&str>) -> String {
+    match cwd {
+        Some(c) => std::path::Path::new(c)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| c.to_string()),
+        None => "位置未知".to_string(),
+    }
+}
+
+/// id 短显示（8 位；不足取全）。
+fn short_id(id: &str) -> &str {
+    &id[..8.min(id.len())]
+}
+
+/// **#149 P2**：选择器「接受时要做什么」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickKind {
+    /// 会话列表 ⇒ 恢复该会话。
+    Sessions,
+    /// 模型列表 ⇒ 切换 `defaultModel`。
+    Models,
+}
+
+/// **#149 P2**：TUI 内打开的键盘选择器（状态机 + 接受动作 + 载荷）。
+#[derive(Debug)]
+struct OpenPicker {
+    picker: Picker,
+    kind: PickKind,
+    /// 与 `picker.items()` **一一对应**的载荷（会话 id / `provider/model`）。
+    payloads: Vec<String>,
+    /// 会话选择器当前是否「全部工作区」档（`Tab` 切）。
+    all: bool,
+}
+
+/// 会话候选（`all` = 机器全部；标签标工作区末段 / 位置未知）。候选上限 200（防超大库拖帧）。
+fn session_picker_items(
+    store: &soxbot_core::session::SessionStore,
+    scope: &str,
+    all: bool,
+) -> Result<(Vec<PickItem>, Vec<String>), String> {
+    let list = if all {
+        store.list()
+    } else {
+        store.list_in(scope)
+    }
+    .map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    let mut ids = Vec::new();
+    for m in list.iter().take(200) {
+        let title = if m.title.is_empty() {
+            "（无标题）".to_string()
+        } else {
+            m.title.clone()
+        };
+        let mut detail = format!("{} 条", m.message_count);
+        if all {
+            detail.push_str("  · ");
+            detail.push_str(&workspace_tag(m.cwd.as_deref()));
+        }
+        items.push(PickItem::new(format!("{}  {title}", short_id(&m.id))).with_detail(detail));
+        ids.push(m.id.clone());
+    }
+    Ok((items, ids))
+}
+
+/// 打开会话选择器（`all` ⇒ 全部工作区；否则本工作区）。
+fn open_session_picker(
+    store: &soxbot_core::session::SessionStore,
+    scope: &str,
+    all: bool,
+) -> Result<OpenPicker, String> {
+    let (items, payloads) = session_picker_items(store, scope, all)?;
+    let title = if all {
+        "会话（全部工作区）".to_string()
+    } else {
+        "会话（本工作区）".to_string()
+    };
+    // pi：空态文案 `Press Tab to view all.` ⇒ 本仓把 Tab 目标写进提示行。
+    let next = if all { "本工作区" } else { "全部工作区" };
+    Ok(OpenPicker {
+        picker: Picker::new(title, items, Some(next.to_string())),
+        kind: PickKind::Sessions,
+        payloads,
+        all,
+    })
+}
+
+/// 模型候选（`models.json` 全量；当前档标 `（当前）` 并把光标对准它）。
+fn open_model_picker(
+    paths: &RuntimePaths,
+    provider: &str,
+    model: &str,
+) -> Result<OpenPicker, String> {
+    let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
+        .map_err(|e| format!("models.json 加载失败：{e}"))?;
+    // `models.json` 的 providers 是 **HashMap**（迭代序随进程随机种子变化）⇒ **显式排序**：
+    // 先 provider、再模型 id。列表顺序必须稳定（同一命令两次运行给出同一顺序；
+    // 否则用户看到的顺序会莫名跳动，也断言不了）。
+    let mut rows: Vec<(String, String, String, bool)> = Vec::new();
+    for (p, entry) in &cfg.providers {
+        for (id, def) in &entry.models {
+            let mut detail = format!("ctx {} / out {}", def.context_window, def.max_tokens);
+            if def.reasoning {
+                detail.push_str(" · reasoning");
+            }
+            let is_cur = p == provider && id == model;
+            if is_cur {
+                detail.push_str("  （当前）");
+            }
+            rows.push((p.clone(), id.clone(), detail, is_cur));
+        }
+    }
+    rows.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
+    let mut items = Vec::new();
+    let mut payloads = Vec::new();
+    let mut cur: Option<usize> = None;
+    for (p, id, detail, is_cur) in rows {
+        let full = format!("{p}/{id}");
+        if is_cur {
+            cur = Some(items.len());
+        }
+        items.push(PickItem::new(full.clone()).with_detail(detail));
+        payloads.push(full);
+    }
+    let mut picker = Picker::new("模型", items, None);
+    if let Some(i) = cur {
+        // 打开即对准当前档（pi `updateList` 同款口径：窗口随选中项居中）。
+        picker.select(i);
+    }
+    Ok(OpenPicker {
+        picker,
+        kind: PickKind::Models,
+        payloads,
+        all: false,
+    })
+}
+
+/// `/model <名>` 与**模型选择器**共用的落盘路径：先校验 `models.json`（当场拒绝 ⇒ 不掉配置）。
+fn apply_model_choice(paths: &RuntimePaths, config: &mut Arc<Config>, name: &str) -> String {
+    if let Err(e) = validate_model_choice(paths, name, &config.default_provider) {
+        return format!("✘ 切换拒绝：{e}\n");
+    }
+    config_set_key(paths, "defaultModel", name, config)
+}
+
+/// **#149 P2**：**模型选择器**的落盘路径（载荷 = `provider/model`）。
+///
+/// 与 `/model <名>`（[`apply_model_choice`]）的差别：选择器可能选到**别的 provider** 的模型
+/// ⇒ 先**全量校验**（该 provider 下确有该模型）再写，避免「provider 换了、模型没换成」的半切换。
+fn apply_model_pick(paths: &RuntimePaths, config: &mut Arc<Config>, full: &str) -> String {
+    let (prov, name) = match full.split_once('/') {
+        Some((p, n)) => (p.to_string(), n.to_string()),
+        None => (config.default_provider.clone(), full.to_string()),
+    };
+    if let Err(e) = validate_model_choice(paths, &name, &prov) {
+        return format!("✘ 切换拒绝：{e}\n");
+    }
+    let mut out = String::new();
+    if prov != config.default_provider {
+        out.push_str(&config_set_key(paths, "defaultProvider", &prov, config));
+    }
+    out.push_str(&apply_model_choice(paths, config, &name));
+    out
+}
+
+/// **#149 P2**：切换会话的**共用**收尾（回显 + 全屏回放 + 会话 id 交还调用方）。
+///
+/// 返回新会话 id（`None` = 未切换：无匹配/多匹配/失败）。
+fn resume_into(
+    st: &soxbot_core::session::SessionStore,
+    arg: &str,
+    scope: &str,
+    fullscreen: bool,
+    doc: &mut crate::tui_document::TuiDocument,
+    viewport: &mut soxbot_shell_tui::viewport::Viewport,
+    sb: &mut StreamBuffer,
+) -> Option<String> {
+    let (echo, newid) = resume_or_list(st, arg, scope);
+    // #142 DOC-5：全屏下**回放**该会话（pi 在 resume 时重建 transcript）；
+    // regular 不动（历史在 scrollback）。
+    if fullscreen && let Some(id) = newid.as_deref() {
+        match replay_session(st, id) {
+            Some(replayed) => {
+                let blocks = replayed.block_count();
+                *doc = replayed;
+                // 回放后从头看还是看尾巴？——**钉底**（看最近），与 pi 缺省 followEnd 一致。
+                *viewport = soxbot_shell_tui::viewport::Viewport::new();
+                *sb = StreamBuffer::new();
+                sb.push(&format!(
+                    "ⓘ 已回放会话 {id} 的历史（{blocks} 块；\u{2191}/\u{2193} 或滚轮可回看）\n"
+                ));
+            }
+            None => sb.push("ⓘ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+        }
+    }
+    sb.push(&echo);
+    newid
+}
+
 /// `/resume`：无参 ⇒ 列最近 5（updated_at 序）；有参 ⇒ id 前缀匹配唯一才切换
 /// （真 `store.resume` 恢复；命中多/零都诚实回显不动会话）。
 fn resume_or_list(
@@ -491,16 +693,8 @@ fn resume_or_list(
         Some(rest) => (true, rest.trim()),
         None => (false, raw),
     };
-    let kind = |m: &soxbot_core::session::SessionMeta| -> String {
-        // 归属未知（schema v1 旧会话）**如实标注**，绝不冒充本工作区。
-        match m.cwd.as_deref() {
-            Some(c) => std::path::Path::new(c)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| c.to_string()),
-            None => "位置未知".to_string(),
-        }
-    };
+    // 归属未知（schema v1 旧会话）**如实标注**，绝不冒充本工作区。
+    let kind = |m: &soxbot_core::session::SessionMeta| -> String { workspace_tag(m.cwd.as_deref()) };
     let global = match store.list() {
         Ok(v) => v,
         Err(e) => return (format!("✘ 会话列表读取失败：{e}\n"), None),
@@ -940,6 +1134,10 @@ pub fn run_tui(
             }
         };
 
+    // #149 P2：**键盘选择器**（`/resume` / `/model` 无参时打开）——↑↓ 选、Enter 确认、
+    // Tab 切作用域（会话列表）、Esc 取消；打开期间**吞掉全部按键**。
+    let mut picker: Option<OpenPicker> = None;
+
     // #142 DOC-5：**启动即回放**——`--resume <id>` / `--continue` 进来时 `session_cell`
     // 已带会话 id（main 侧种入）⇒ 全屏下必须把历史回放进文档，否则进来看空屏 = 能力回退
     // （pi 在 resume 时同样重建 transcript）。regular 不动（历史在 scrollback）。
@@ -1237,6 +1435,65 @@ pub fn run_tui(
             }
         };
         match key {
+            // **#149 P2**：选择器打开 ⇒ **吞掉全部按键**（↑↓/PgUp/PgDn/Home/End/Enter/Esc/Tab），
+            // 不让它们落到滚动/输入/折叠各臂；`CtrlC` 仍可退出（安全出口不遮）。
+            _ if picker.is_some() => {
+                if matches!(key, Key::CtrlC) {
+                    break 'outer;
+                }
+                let op = picker.as_mut().expect("picker 已在守卫中");
+                match op.picker.on_key(&key) {
+                    PickOutcome::Accept(i) => {
+                        let kind = op.kind;
+                        let payload = op.payloads.get(i).cloned();
+                        picker = None; // 先关（下面的动作可能要重排/重开）
+                        match (kind, payload) {
+                            (PickKind::Sessions, Some(id)) => match &store {
+                                Some(st) => {
+                                    // 一律走 `--all` 解析：候选可能来自别的工作区（Tab 切过），
+                                    // 显式全局面才能命中（不因作用域而「点了没反应」）。
+                                    if let Some(newid) = resume_into(
+                                        st,
+                                        &format!("--all {id}"),
+                                        &scope,
+                                        fullscreen,
+                                        &mut doc,
+                                        &mut viewport,
+                                        &mut sb,
+                                    ) {
+                                        *session_cell.lock().expect("会话 cell") = Some(newid);
+                                    }
+                                }
+                                None => sb.push("（会话库不可用）\n"),
+                            },
+                            (PickKind::Models, Some(full)) => {
+                                sb.push(&apply_model_pick(&paths, &mut config, &full));
+                            }
+                            _ => {}
+                        }
+                    }
+                    PickOutcome::Cancel => {
+                        picker = None;
+                        sb.push("ⓘ 已取消选择\n");
+                    }
+                    PickOutcome::ToggleScope => {
+                        // pi：`Tab` 在「本工作区 ↔ 全部」之间切（列表与标题同时换）。
+                        if let Some(st) = &store {
+                            let all = !op.all;
+                            match open_session_picker(st, &scope, all) {
+                                Ok(fresh) => {
+                                    let n = fresh.picker.len();
+                                    let title = if all { "全部工作区" } else { "本工作区" };
+                                    *op = fresh;
+                                    sb.push(&format!("ⓘ 会话列表：{title}（{n} 个）\n"));
+                                }
+                                Err(e) => sb.push(&format!("✘ 会话列表读取失败：{e}\n")),
+                            }
+                        }
+                    }
+                    PickOutcome::None => {}
+                }
+            }
             Key::CtrlC => break 'outer,
             // #142 DOC-2（键位照 pi）：`pageUp`/`pageDown` 整页滚动（留 4 行重叠）；
             // `ctrl+home`/`ctrl+end` = 文档顶/底；滚轮（含 Alt ×5）。
@@ -1408,27 +1665,27 @@ pub fn run_tui(
                                 }
                             }
                             SA::Model => {
-                                if args.trim().is_empty() {
-                                    sb.push(&format!(
-                                        "model：{}（provider：{}；修改：/model <名称>）\n",
-                                        config.default_model, config.default_provider
-                                    ));
+                                let name = args.trim();
+                                if name.is_empty() {
+                                    // **#149 P2**：无参 ⇒ 打开**模型选择器**（↑↓ 选，Enter 切换）。
+                                    match open_model_picker(
+                                        &paths,
+                                        &config.default_provider,
+                                        &config.default_model,
+                                    ) {
+                                        Ok(op) => {
+                                            let n = op.picker.len();
+                                            sb.push(&format!(
+                                                "ⓘ 模型列表（{n} 个；当前 {}；↑↓ 选 · Enter 切换 · Esc 取消）\n",
+                                                config.default_model
+                                            ));
+                                            picker = Some(op);
+                                        }
+                                        Err(e) => sb.push(&format!("✘ 模型列表不可用：{e}\n")),
+                                    }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
-                                    if let Err(e) = validate_model_choice(
-                                        &paths,
-                                        args.trim(),
-                                        &config.default_provider,
-                                    ) {
-                                        sb.push(&format!("✘ 切换拒绝：{e}\n"));
-                                    } else {
-                                        sb.push(&config_set_key(
-                                            &paths,
-                                            "defaultModel",
-                                            args.trim(),
-                                            &mut config,
-                                        ));
-                                    }
+                                    sb.push(&apply_model_choice(&paths, &mut config, name));
                                 }
                             }
                             SA::Thinking => {
@@ -1880,28 +2137,43 @@ pub fn run_tui(
                             },
                             SA::Resume => match &store {
                                 Some(st) => {
-                                    let (echo, newid) = resume_or_list(st, &args, &scope);
-                                    // #142 DOC-5：全屏下**回放**该会话（pi 在 resume 时重建
-                                    // transcript）；regular 不动（历史在 scrollback）。
-                                    if fullscreen && let Some(id) = newid.as_deref() {
-                                        match replay_session(st, id) {
-                                            Some(replayed) => {
-                                                let blocks = replayed.block_count();
-                                                doc = replayed;
-                                                // 回放后从头看还是看尾巴？——**钉底**（看最近），
-                                                // 与 pi 缺省 followEnd 一致。
-                                                viewport = soxbot_shell_tui::viewport::Viewport::new();
-                                                sb = StreamBuffer::new();
-                                                sb.push(&format!(
-                                                    "ⓘ 已回放会话 {id} 的历史（{blocks} 块；\u{2191}/\u{2193} 或滚轮可回看）\n"
-                                                ));
+                                    let raw = args.trim();
+                                    let (all, rest) = match raw.strip_prefix("--all") {
+                                        Some(r) => (true, r.trim()),
+                                        None => (false, raw),
+                                    };
+                                    if rest.is_empty() {
+                                        // **#149 P2**：无参（或只有 `--all`）⇒ 打开**键盘选择器**
+                                        // （不再只打印一份「看得到、选不了」的清单）。
+                                        match open_session_picker(st, &scope, all) {
+                                            Ok(op) => {
+                                                let n = op.picker.len();
+                                                if n == 0 && !all {
+                                                    // 空态**如实报数 + 指路**（不静默隐藏机器上的会话）。
+                                                    let total = st.list().map(|v| v.len()).unwrap_or(0);
+                                                    sb.push(&format!(
+                                                        "（本工作区暂无会话；机器上共 {total} 个 —— Tab 切「全部工作区」）\n"
+                                                    ));
+                                                } else {
+                                                    sb.push(&format!(
+                                                        "ⓘ 会话列表：{}（{n} 个）\n",
+                                                        if all { "全部工作区" } else { "本工作区" }
+                                                    ));
+                                                }
+                                                picker = Some(op);
                                             }
-                                            None => sb.push("ⓘ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+                                            Err(e) => sb.push(&format!("✘ 会话列表读取失败：{e}\n")),
                                         }
-                                    }
-                                    sb.push(&echo);
-                                    if let Some(id) = newid {
-                                        *session_cell.lock().expect("会话 cell") = Some(id);
+                                    } else if let Some(newid) = resume_into(
+                                        st,
+                                        raw,
+                                        &scope,
+                                        fullscreen,
+                                        &mut doc,
+                                        &mut viewport,
+                                        &mut sb,
+                                    ) {
+                                        *session_cell.lock().expect("会话 cell") = Some(newid);
                                     }
                                 }
                                 None => sb.push("（会话库不可用）\n"),
@@ -1922,27 +2194,27 @@ pub fn run_tui(
                                 ));
                             }
                             SA::Model => {
-                                if args.trim().is_empty() {
-                                    sb.push(&format!(
-                                        "model：{}（provider：{}；修改：/model <名称>）\n",
-                                        config.default_model, config.default_provider
-                                    ));
+                                let name = args.trim();
+                                if name.is_empty() {
+                                    // **#149 P2**：无参 ⇒ 打开**模型选择器**（↑↓ 选，Enter 切换）。
+                                    match open_model_picker(
+                                        &paths,
+                                        &config.default_provider,
+                                        &config.default_model,
+                                    ) {
+                                        Ok(op) => {
+                                            let n = op.picker.len();
+                                            sb.push(&format!(
+                                                "ⓘ 模型列表（{n} 个；当前 {}；↑↓ 选 · Enter 切换 · Esc 取消）\n",
+                                                config.default_model
+                                            ));
+                                            picker = Some(op);
+                                        }
+                                        Err(e) => sb.push(&format!("✘ 模型列表不可用：{e}\n")),
+                                    }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
-                                    if let Err(e) = validate_model_choice(
-                                        &paths,
-                                        args.trim(),
-                                        &config.default_provider,
-                                    ) {
-                                        sb.push(&format!("✘ 切换拒绝：{e}\n"));
-                                    } else {
-                                        sb.push(&config_set_key(
-                                            &paths,
-                                            "defaultModel",
-                                            args.trim(),
-                                            &mut config,
-                                        ));
-                                    }
+                                    sb.push(&apply_model_choice(&paths, &mut config, name));
                                 }
                             }
                             SA::Thinking => {
@@ -2156,7 +2428,8 @@ pub fn run_tui(
             | Key::MouseDown(_, _)
             | Key::MouseUp(_, _)
             | Key::MouseDrag(_, _) => {}
-            Key::Other | Key::Resize => {}
+            // #149 P2/P3：未开选择器时 Tab 暂无动作（P3 接 `/` 命令补全的接受键）。
+            Key::Tab | Key::Other | Key::Resize => {}
         }
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
         if awaiting_contract {
@@ -2265,6 +2538,15 @@ pub fn run_tui(
             tools_expanded,
             info.home.as_deref(),
         );
+        // **#149 P2**：选择器画在**输入框上方**（接在内容区尾部）——regular 与全屏同一路径
+        // （全屏下帧行数变化 ⇒ 文档区自动让位，见 `frame_rows`）。
+        let body = match &picker {
+            Some(op) => format!(
+                "{body}{}",
+                op.picker.lines(size.0.saturating_sub(2)).join("\n")
+            ),
+            None => body,
+        };
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         git_branch = detect_git_branch(&workspace);
         let ctx = make_ctx(
@@ -2402,7 +2684,7 @@ mod tests {
     use soxbot_shell_tui::render;
 
     /// Mock 终端：脚本化按键 + 帧记录 + release 门（脚本耗尽且放行 ⇒ CtrlC）。
-    struct MockBackend {
+    pub(super) struct MockBackend {
         keys: std::sync::Mutex<std::collections::VecDeque<Key>>,
         frames: std::sync::Mutex<Vec<String>>,
         /// **#142 DOC-1**：自绘文档模式（true ⇒ run_tui 走 `paint_document`）。
@@ -2427,7 +2709,7 @@ mod tests {
         served_answer: std::sync::atomic::AtomicBool,
     }
     impl MockBackend {
-        fn new(keys: Vec<Key>, exit_when_idle: bool) -> Self {
+        pub(super) fn new(keys: Vec<Key>, exit_when_idle: bool) -> Self {
             Self::with_gate(keys, exit_when_idle, false)
         }
         /// 答案门构造：首枚作答键挂到 `frame_kw` 帧出现（消竞态）。
@@ -2467,7 +2749,7 @@ mod tests {
         }
 
         /// **#142 DOC-1**：切到全屏自绘模式（run_tui 据此走文档管线）。
-        fn fullscreen(mut self) -> Self {
+        pub(super) fn fullscreen(mut self) -> Self {
             self.fullscreen = true;
             self
         }
@@ -2500,8 +2782,16 @@ mod tests {
         fn frames_text(&self) -> Vec<String> {
             self.frames.lock().unwrap().clone()
         }
-        fn frames_contain(&self, kw: &str) -> bool {
+        pub(super) fn frames_contain(&self, kw: &str) -> bool {
             self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
+        }
+        /// **#142 DOC-1**：文档窗口内容断言（全屏下**已提交**行落在文档里，不进帧）。
+        pub(super) fn docs_contain(&self, kw: &str) -> bool {
+            self.docs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.iter().any(|l| l.contains(kw)))
         }
     }
     impl TermBackend for MockBackend {
@@ -2633,7 +2923,7 @@ mod tests {
 
     /// deps：每测试独立 tempdir（#111-D5：F6 清偿——不再共享 /tmp/n94-test-home，
     /// 并行测试互踩根除）。TempDir 随元组返回，test 结束 drop 即清理。
-    fn deps() -> (
+    pub(super) fn deps() -> (
         Arc<Config>,
         Arc<RuntimePaths>,
         Arc<std::path::Path>,
@@ -2692,7 +2982,7 @@ mod tests {
         )
     }
 
-    fn text_keys(s: &str) -> Vec<Key> {
+    pub(super) fn text_keys(s: &str) -> Vec<Key> {
         s.chars().map(Key::Char).collect()
     }
 
@@ -2952,6 +3242,8 @@ mod tests {
             keys.extend(text_keys(cmd));
             keys.push(Key::Enter);
         }
+        // #149 P2：`/resume` 无参会打开**选择器**（吞掉后续按键）⇒ 显式关掉再退出。
+        keys.push(Key::Esc);
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
@@ -3335,7 +3627,8 @@ mod tests {
                 .chain(text_keys("/logs"))
                 .chain([Key::Enter])
                 .chain(text_keys("/model"))
-                .chain([Key::Enter])
+                // #149 P2：无参 `/model` 打开选择器 ⇒ 补 Esc 关（否则后续键被吞）。
+                .chain([Key::Enter, Key::Esc])
                 .chain(text_keys("/thinking"))
                 .chain([Key::Enter])
                 // 会话类（handled=false）与未知命令（parse Err）——回落排队，出队执行。
@@ -3744,7 +4037,8 @@ mod tests {
                 .into_iter()
                 .chain([Key::Enter])
                 .chain(text_keys("/model"))
-                .chain([Key::Enter])
+                // #149 P2：无参 `/model` 打开选择器 ⇒ Esc 关（本测只断言校验臂）。
+                .chain([Key::Enter, Key::Esc])
                 .chain(text_keys("/model glm-4.7"))
                 .chain([Key::Enter])
                 .chain(text_keys("/quit"))
@@ -3790,7 +4084,8 @@ mod tests {
         );
         // 非法切换不动配置：/model 查看仍显原值。
         assert!(
-            backend.frames_contain("model：glm-5.3"),
+            // #149 P2：无参 `/model` 已改为**选择器**（回显在诚实提示行里，不再是「model：」单行）。
+            backend.frames_contain("当前 glm-5.3"),
             "非法切换后配置不动（默认值保持）"
         );
         assert!(backend.frames_contain("已生效"), "合法模型照常热生效");
@@ -4269,6 +4564,11 @@ mod tests {
         ] {
             keys.extend(text_keys(cmd));
             keys.push(Key::Enter);
+            // #149 P2：`/resume` 与无参 `/model` 现在打开**选择器** ⇒ 立刻 Esc 关，
+            // 否则后续命令键会被选择器吞掉（本测是「逐臂走查」，不是选择器测）。
+            if cmd == "/resume" || cmd == "/model" {
+                keys.push(Key::Esc);
+            }
         }
         let mut backend = MockBackend::new(keys, false);
         let (config, paths, workspace, info, deps_tmp) = deps();
@@ -4324,13 +4624,14 @@ mod tests {
             "日志",
             "无助手回复可复制",
             "/fork",
-            "最近会话",
-            "model：glm-5.3",
+            // #149 P2：`/resume` 无参 = 键盘选择器（标题），无参 `/model` = 模型选择器（提示行带当前值）。
+            "会话（本工作区）",
+            "当前 glm-5.3",
             "thinking：off",
             "不计入缓存前缀",
             "已生效",
             // #112-P1 热生效实证：set 后查看臂显新值（原「下次启动生效」语义退役）。
-            "model：glm-4.7",
+            "当前 glm-4.7",
         ] {
             assert!(backend.frames_contain(probe), "dispatch 臂应回显 {probe}");
         }
@@ -6333,5 +6634,270 @@ fn tui3_border_color_follows_thinking_level() {
         std::fs::write(&p, b"{not json").expect("写坏 json");
         assert!(!model_supports_reasoning(&p, "pr", "m1"));
         let _ = std::fs::remove_dir_all(tmp.path());
+    }
+    // ── **#149 P2**：键盘选择器（会话 / 模型；口径照 pi `SessionList` + 模型列表）──
+    // 夹具（`deps`/`text_keys`/`MockBackend`）住在同文件的 `mod tests` 里 ⇒ 升 `pub(super)` 复用。
+    use super::tests::{MockBackend, deps, text_keys};
+
+    /// 助手层：会话候选**按作用域**取，标签如实（工作区末段 / **位置未知**）。
+    #[test]
+    fn p2_session_picker_items_scope_and_labels() {
+        let d = tempfile::tempdir().expect("tmp");
+        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
+        let a = st.create_session_in("甲", Some("/ws/a")).expect("甲");
+        std::thread::sleep(Duration::from_millis(3));
+        let b = st.create_session_in("乙", Some("/ws/b")).expect("乙");
+        let legacy = st.create_session("旧").expect("旧");
+        // 本工作区：只有甲。
+        let (items, ids) = session_picker_items(&st, "/ws/a", false).expect("本工作区");
+        assert_eq!(ids, vec![a.id.clone()], "只含本工作区");
+        assert!(items[0].label.contains("甲"), "{:?}", items[0]);
+        assert_eq!(items[0].detail.as_deref(), Some("0 条"));
+        // 全部：三条都在，且**如实标注**工作区末段 / 位置未知。
+        let (items, ids) = session_picker_items(&st, "/ws/a", true).expect("全部");
+        assert_eq!(ids.len(), 3, "全部 = 3（含归属未知）");
+        for m in [&a, &b, &legacy] {
+            assert!(ids.contains(&m.id), "全部列表应含 {}：{ids:?}", &m.id[..8]);
+        }
+        let bi = items.iter().find(|i| i.label.contains("乙")).expect("乙");
+        assert!(bi.detail.as_deref().unwrap().contains("b"), "{bi:?}");
+        assert_eq!(bi.label.split("  ").next().unwrap().len(), 8, "短 id 8 位");
+        let li = items
+            .iter()
+            .find(|i| i.label.contains("旧"))
+            .expect("旧会话（不丢）");
+        assert!(
+            li.detail.as_deref().unwrap().contains("位置未知"),
+            "归属未知如实标注：{li:?}"
+        );
+        // 打开器：标题与 Tab 目标（pi `Press Tab to view all.` 同义）。
+        let scoped = open_session_picker(&st, "/ws/a", false).expect("开");
+        assert_eq!(scoped.kind, PickKind::Sessions);
+        assert_eq!(scoped.picker.hint().contains("全部工作区"), true, "Tab 目标可见");
+        assert!(!scoped.all);
+        let all = open_session_picker(&st, "/ws/a", true).expect("开全部");
+        assert!(all.all && all.picker.len() == 3);
+        assert!(all.picker.hint().contains("本工作区"), "全部档下 Tab 回本工作区");
+    }
+
+    /// 助手层：模型候选标「当前」且**光标对准当前档**（pi `updateList` 口径）。
+    #[test]
+    fn p2_model_picker_marks_current_and_selects_it() {
+        let (_config, paths, _w, _i, _t) = deps();
+        let op = open_model_picker(&paths, "jingyuan", "glm-4.7").expect("模型列表");
+        assert_eq!(op.kind, PickKind::Models);
+        assert_eq!(op.picker.len(), 2);
+        assert_eq!(
+            op.payloads,
+            vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
+            "列表顺序必须稳定（provider → 模型 id 排序，不受 HashMap 迭代序影响）"
+        );
+        let cur = op.picker.selected().expect("选中");
+        assert!(cur.label.ends_with("glm-4.7"), "光标对准当前档：{cur:?}");
+        assert!(cur.detail.as_deref().unwrap().contains("（当前）"), "{cur:?}");
+        let other = op
+            .picker
+            .items()
+            .iter()
+            .find(|i| i.label.ends_with("glm-5.3"))
+            .expect("另一档");
+        assert!(!other.detail.as_deref().unwrap().contains("（当前）"), "非当前档不标当前");
+    }
+
+    /// 助手层：`models.json` 缺失 ⇒ **诚实报错**（不打开空列表装样子）。
+    #[test]
+    fn p2_model_picker_missing_file_is_honest() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
+        let err = open_model_picker(&paths, "jingyuan", "glm-5.3").unwrap_err();
+        assert!(err.contains("models.json 加载失败"), "{err}");
+    }
+
+    /// 助手层：`apply_model_choice` 与 `/model <名>` **同一路径**（校验在前 ⇒ 未知模型当场拒绝、不掉配置）。
+    #[test]
+    fn p2_apply_model_choice_validates_first() {
+        let (mut config, paths, _w, _i, _t) = deps();
+        let bad = apply_model_choice(&paths, &mut config, "不存在的模型");
+        assert!(bad.contains("切换拒绝"), "{bad}");
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("配置");
+        assert!(on_disk.contains("glm-5.3"), "拒绝时不得改动配置：{on_disk}");
+        let ok = apply_model_choice(&paths, &mut config, "glm-4.7");
+        assert!(ok.contains('✔'), "成功路径应回显落地结果：{ok}");
+        assert_eq!(config.default_model, "glm-4.7", "内存热生效");
+    }
+
+    /// 助手层：模型选择器**跨 provider** 也要真换（先全量校验 ⇒ 不半切换）。
+    #[test]
+    fn p2_apply_model_pick_switches_provider_and_model() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let cfg = format!(
+            r#"{{
+            "schema_version": 1,
+            "defaultProvider": "prA",
+            "defaultModel": "a1",
+            "defaultThinkingLevel": "off",
+            "sessionDir": "{}",
+            "approval": {{ "mode": "ask" }},
+            "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
+            "logging": {{ "level": "info", "dir": "{}" }}
+        }}"#,
+            tmp.path().join("sessions").display(),
+            tmp.path().join("logs").display()
+        );
+        std::fs::write(tmp.path().join("config.json"), &cfg).expect("写配置");
+        std::fs::write(
+            tmp.path().join("models.json"),
+            r#"{"providers":{"prA":{"api":"openai-completions","baseUrl":"https://a","models":{"a1":{"contextWindow":1000,"maxTokens":10}}},"prB":{"api":"openai-completions","baseUrl":"https://b","models":{"b1":{"contextWindow":2000,"maxTokens":20}}}}}"#,
+        )
+        .expect("写模型");
+        let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
+        let mut config = Arc::new(Config::from_json_validated(&cfg).expect("配置合法"));
+        // 未知模型（该 provider 下不存在）⇒ **拒绝且不动盘**。
+        let bad = apply_model_pick(&paths, &mut config, "prB/nope");
+        assert!(bad.contains("切换拒绝"), "{bad}");
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(on_disk.contains("\"defaultProvider\": \"prA\""), "拒绝时不得改配置：{on_disk}");
+        // 跨 provider：两个键都换（provider 在前 ⇒ 模型校验走新 provider）。
+        let ok = apply_model_pick(&paths, &mut config, "prB/b1");
+        assert!(ok.contains('✔'), "{ok}");
+        assert_eq!(config.default_provider, "prB", "provider 已热生效");
+        assert_eq!(config.default_model, "b1", "model 已热生效");
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            on_disk.contains("\"defaultProvider\": \"prB\"") && on_disk.contains("\"defaultModel\": \"b1\""),
+            "两键都必须落盘：{on_disk}"
+        );
+    }
+
+    /// **#149 P2 全链路（regular）**：`/resume` 开选择器 → `↓` → `Enter` 恢复；
+    /// `/resume`+`Tab` 切「全部工作区」（并标注归属未知）；`Esc` 取消；`/model` 列表切换（落盘可复核）。
+    #[test]
+    fn p2_picker_flow_resume_and_model() {
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let scope = soxbot_core::session::scope_key(&workspace);
+        let sessions_dir = paths.root().join("sessions");
+        let (a_id, b_id) = {
+            let st = soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("store");
+            let a = st.create_session_in("甲", Some(&scope)).expect("甲");
+            std::thread::sleep(Duration::from_millis(5)); // 让「乙」更新 ⇒ 列表首位
+            let b = st.create_session_in("乙", Some(&scope)).expect("乙");
+            st.create_session_in("丙", Some("/ws/other")).expect("丙");
+            st.create_session("旧").expect("旧");
+            (a.id.clone(), b.id.clone())
+        };
+        let mut keys: Vec<Key> = Vec::new();
+        // ① /resume ⇒ 选择器；↓（乙 ⇒ 甲）⇒ Enter 恢复。
+        keys.extend(text_keys("/resume"));
+        keys.extend([Key::Enter, Key::Down, Key::Enter]);
+        // ② /resume ⇒ Tab 切全部工作区 ⇒ Esc 取消。
+        keys.extend(text_keys("/resume"));
+        keys.extend([Key::Enter, Key::Tab, Key::Esc]);
+        // ③ /model ⇒ 列表（稳定序 [glm-4.7, glm-5.3]，光标对准当前 glm-5.3）⇒ ↑ ⇒ Enter。
+        keys.extend(text_keys("/model"));
+        keys.extend([Key::Enter, Key::Up, Key::Enter]);
+        // ④ 退出。
+        keys.extend(text_keys("/quit"));
+        keys.push(Key::Enter);
+        let mut backend = MockBackend::new(keys, false);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // ① 选择器可见（标题 + 提示 + 候选）且 ↓⇒Enter 恢复的是**较旧**那个（乙在首位）。
+        assert!(backend.frames_contain("会话（本工作区）"), "选择器标题");
+        assert!(backend.frames_contain("↑/↓ 选择"), "选择器提示行");
+        assert!(backend.frames_contain(&b_id[..8]), "候选含乙（列表首位）");
+        assert!(
+            backend.frames_contain(&format!("已切换：{}", &a_id[..8])),
+            "↓ 一次 + Enter ⇒ 恢复甲（非首位）"
+        );
+        // ② Tab ⇒ 标题换「全部工作区」，并如实标注归属未知。
+        assert!(backend.frames_contain("会话（全部工作区）"), "Tab 切作用域");
+        assert!(backend.frames_contain("位置未知"), "全部列表标注归属未知");
+        assert!(backend.frames_contain("已取消选择"), "Esc 取消");
+        // ③ 模型列表 + 切换**落盘**（配置真源 = config.json）。
+        assert!(backend.frames_contain("模型列表"), "模型选择器");
+        assert!(backend.frames_contain("（当前）"), "标注当前档");
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读配置");
+        assert!(
+            on_disk.contains("glm-4.7"),
+            "选择器切换必须落盘：{on_disk}"
+        );
+    }
+
+    /// **#149 P2 全链路（全屏）**：同一套选择器在备用屏自绘模式下同样可用
+    /// （帧行数变化 ⇒ 文档区自动让位；`Esc` 取消不误伤文档）。
+    #[test]
+    fn p2_picker_works_in_fullscreen_too() {
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let scope = soxbot_core::session::scope_key(&workspace);
+        let sessions_dir = paths.root().join("sessions");
+        {
+            let st = soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("store");
+            st.create_session_in("甲", Some(&scope)).expect("甲");
+        }
+        let mut keys: Vec<Key> = Vec::new();
+        keys.extend(text_keys("/resume"));
+        keys.extend([Key::Enter, Key::Tab, Key::Esc, Key::Enter]); // Tab 切全 ⇒ Esc 关
+        keys.extend(text_keys("/quit"));
+        keys.push(Key::Enter);
+        let mut backend = MockBackend::new(keys, false).fullscreen();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(backend.frames_contain("会话（本工作区）"), "全屏同样画出选择器");
+        assert!(backend.frames_contain("会话（全部工作区）"), "全屏 Tab 生效");
+        // 全屏下已提交行进**文档**（不进帧）⇒ 用文档断言。
+        assert!(backend.docs_contain("已取消选择"), "全屏 Esc 关选择器");
+        assert!(backend.docs_contain("会话列表：全部工作区"), "全屏 Tab 的诚实回显");
     }
 }

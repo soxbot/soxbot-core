@@ -1,6 +1,6 @@
 # ADR-025：会话语义——**工作区作用域**与选择器形态
 
-- **状态**：accepted（P1 已落地；P2/P3 见下）
+- **状态**：accepted（**P1 + P2 已落地**；P3 见 §6）
 - **归属**：Epic [#149](https://github.com/soxbot/soxbot-core/issues/149)（业主实测三条）
 - **上游**：`docs/schema/database/sessions.md`（v1→v2 迁移）、ADR-024（TUI 渲染模型）
 
@@ -22,6 +22,25 @@
 | 6 | 空态与跨工作区命中**如实报数 + 指路**（例如「本工作区暂无会话；机器上共 N 个 —— `/resume --all` 查看」） | 预防「我的会话不见了」误判；fail-loud 而非静默 |
 | 7 | **P2 选择器**：↑↓ + Enter + Esc + Tab（本工作区/全部切换），`/resume` 与 `/model` 共用；全屏与 regular 双模式 | pi 选择器（`selectedIndex`/`maxVisible`/`Tab to view all`） |
 | 8 | **P3 补全**：输入 `/` 触发候选（前缀过滤、最多 5 条、↑↓ 移动、**Tab 接受**、Esc 关闭），候选真源 = 既有斜杠命令表 | pi `autocompleteProvider` + `triggerCharacters` + `autocompleteMaxVisible`（缺省 5，夹 3..20） |
+
+## 2b. P2 落地口径（**键盘选择器**，2026-10-08）
+
+pi 依据：`dist/bundle/chunks/chunk-H33F2TZD.js` 的 `SessionList`（`maxVisible = 10`）+ 模型选择器
+（同样 `maxVisible = 10`，`updateList()` 公式见下）+ 空态文案 `No sessions in current folder. Press Tab to view all.`。
+
+| 项 | 口径 | 与 pi 的关系 |
+| --- | --- | --- |
+| 窗口大小 | `MAX_VISIBLE = 10` | 照抄（pi 会话列表与模型列表均 10；编辑器 autocomplete 是另一处 5，属 P3） |
+| 窗口起点 | `start = clamp(sel - 10/2, 0, len - 10)` | 照抄 pi `updateList`；选中项居中、两端夹紧 |
+| 键位 | `↑`/`↓` 移动；`PgUp`/`PgDn` 翻一屏；`Home`/`End`（含 `ctrl+home/end`）跳首末；`Enter` 接受；`Esc` 取消；`Tab` 切作用域 | 照抄 pi 会话列表（`selectedIndex`/`maxVisible` + Tab 视角切换） |
+| 选中态呈现 | 整行**反显**（`SGR 7`）并铺满帧宽 | 本仓自定（pi 用主题行背景色；本仓主题表**无 background token**，见 ADR-024 差异），行为等价、不引入新 token |
+| 会话候选 | 一行 = 短 id + 标题 + `（N 条）`；`--all` 档追加 `· 工作区末段` / `· 位置未知` | 本仓（诚实标注是 P1 口径） |
+| 模型候选 | 一行 = `provider/model` + `ctx N / out M [· reasoning]`，当前档标 `（当前）` 且**光标对准它** | pi 同构（pi 模型列表也标当前、光标落在当前项） |
+| 模型候选**顺序** | **显式排序：先 provider、再模型 id** | **本仓定案**：`models.json` 的 `providers` 是 `HashMap`，迭代序随进程随机 ⇒ 不排序会「同一命令两次运行顺序不同」（也断言不了）。pi 侧无此约束（其模型表是数组） |
+| 跨 provider 选择 | 载荷 = `provider/model`；接受时**先全量校验**（该 provider 下确有该模型）**再写**：必要时先写 `defaultProvider`、再写 `defaultModel` | pi 的模型选择同样跨 provider 切换；本仓两键分离，故**两步都落盘**，且校验在前（不半切换） |
+| 空候选 | 如实画「（无候选）」+ 仅 `Esc 取消` 提示；会话档还会推一行「本工作区暂无会话；机器上共 N 个 —— Tab 切『全部工作区』」 | 照抄 pi 的「不假装有内容」+ 本仓 fail-loud 报数口径 |
+| 摆放 | 画在**输入框上方**（接在内容区尾部）⇒ regular 与全屏**同一代码路径**；全屏下帧行数变化 ⇒ 文档区自动让位 | 本仓（pi 是浮层；本仓无浮层基建，接内容区 = 行为等价、实现最小） |
+| 打开方式 | `/resume`（无参）与 `/resume --all` 打开会话选择器；**无参** `/model` 打开模型选择器 | pi 同构（pi 也是命令打开列表）；**有参**路径（`/resume <前缀>`、`/model <名>`）行为不变 |
 
 ## 3. 明确不做（本 ADR 不承诺）
 
