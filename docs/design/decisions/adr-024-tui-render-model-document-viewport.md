@@ -142,7 +142,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | --- | --- |
 | **行缓存**（消 **D-38** 的每帧成本） | `RowCache` 失效键 = `(文档版本, 宽度, home, 呈现态版本, 色觉开关)`；`TuiDocument` 每处改动 +1 版本，`tui_theme::revision()` 在主题/色彩模式变更时 +1 |
 | **实测** | 万块**冷帧 47.4 ms → 命中帧 0.001 ms**；500 块命中帧亦 ≈ 0 |
-| **缺省模式** | **照 pi `getTuiMode()`**：`settings.tuiMode === "regular" ? "regular" : "fullscreen"` ⇒ **缺省 = `fullscreen`**，且**非 `regular` 一律全屏**（未知值**不** fail-loud） |
+| **缺省模式** | **`regular`**（inline 主屏 = 终端原生 scrollback）。⚠️ DOC-6 曾照 pi `getTuiMode()` 翻成 `fullscreen`；**业主 2026-10-08 实机裁定改回 `regular`**（原话意：自带滚动不跟鼠标滚轮/系统滚动、且很慢）⇒ `fullscreen` 为**显式 opt-in**（`--tui-mode fullscreen` / `config.tuiMode`）。未知值落缺省 `regular`（安全方向：不因配置写错就切进备用屏） |
 | **归并优先级** | `--tui-mode` > `config.json: tuiMode` > 缺省（`fullscreen`）；逃生舱 `--tui-mode regular` = #141 行为 |
 | **配置面**（照 pi 同名键） | `tuiMode`；`fullscreenScrollbar` = `auto`(缺省)/`always`/`hidden`；`fullscreenWheelScrollLines` = `auto`(缺省)/数值(夹 1..=100)；`fullscreenCopyOnSelect` = 缺省 **true** |
 | **开终端前只窥视 `tuiMode`** | 模式决定终端进入方式，而 config 的**完整校验/报错路径**必须在终端之后（既有契约：无 tty ⇒ 「终端初始化失败」exit 1）⇒ `args::peek_tui_mode()` **只读不校验**，真校验仍归 `Config::load` |
@@ -182,6 +182,8 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-49**（DOC-5） | **思考块不持久化** ⇒ 回放无思考块（pi 会话文件含 thinking） | 后置 |
 | **D-50**（DOC-5） | 回放后钉底；pi 的 `followEnd` 配置面未做 | DOC-6 |
 | **D-51**（DOC-5） | 回放**全量重建**（长会话首屏慢），无增量/分页 | 后置 |
+| **D-52**（业主裁定） | **缺省渲染模式 = `regular`**（与 pi 缺省 `fullscreen` **不同**）：业主实机实测「自带滚动不跟鼠标滚轮/系统滚动、很慢」⇒ 高频刚需（原生滚动/搜索/复制）优先 | 已按裁定实施；`fullscreen` 保留 opt-in |
+| **D-53**（待裁） | 全屏下**滚轮每事件 1 行**（照 pi `terminalAcceleratesWheel()`：macOS 本地关闭加速）——备用屏下该假设不成立 ⇒ 手感一格一格；若要改需**故意偏离 pi**（每事件多行 / macOS 也加速） | 待业主口径 |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 

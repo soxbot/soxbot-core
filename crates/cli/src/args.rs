@@ -650,8 +650,13 @@ pub fn peek_tui_mode(root: &std::path::Path) -> Option<String> {
     v.get("tuiMode")?.as_str().map(str::to_string)
 }
 
-/// **#142 DOC-6**：渲染模式缺省——**照 pi `getTuiMode()` 的收口**（非 `regular` 即全屏）。
-pub const TUI_MODE_DEFAULT: &str = "fullscreen";
+/// **#142 DOC-6**：渲染模式缺省。
+///
+/// 历史：DOC-6（#148）曾照 pi `getTuiMode()` 翻成 `fullscreen`；**业主 2026-10-08 实机裁定改回
+/// `regular`**——理由：备用屏没有原生回滚缓冲 ⇒ 系统滚轮/搜索/复制都到不了屏上历史，而自绘滚动
+/// 不跟手（macOS 上每个滚轮事件 1 行）+ 长会话全量重渲染。**高频刚需优先** ⇒ 缺省回到 inline 主屏，
+/// `fullscreen` 保留为**显式 opt-in**（`--tui-mode fullscreen` / `config.tuiMode`）。
+pub const TUI_MODE_DEFAULT: &str = "regular";
 
 fn tui_mode_set(flag: &str, raw: &str, ui: &mut UiFlags) -> Result<(), ArgsError> {
     if !TUI_MODE_NAMES.contains(&raw) {
@@ -856,11 +861,11 @@ impl UiFlags {
     /// （pi 对未知值也这样收，**不** fail-loud）。
     #[must_use]
     pub fn tui_mode_effective(&self, from_config: Option<&str>) -> &'static str {
-        let v = self.tui_mode.as_deref().or(from_config);
-        if v == Some("regular") {
-            "regular"
-        } else {
-            TUI_MODE_DEFAULT
+        match self.tui_mode.as_deref().or(from_config) {
+            Some("fullscreen") => "fullscreen",
+            // 缺省与**未知值**一律落 `regular`：安全方向——不因配置写错就切进备用屏
+            // （DOC-6 曾照 pi 把未知值收进 fullscreen；业主实测裁定后改为缺省 regular）。
+            _ => TUI_MODE_DEFAULT,
         }
     }
 
@@ -1957,7 +1962,7 @@ mod tests {
             panic!("应 TUI")
         };
         assert_eq!(ui.tui_mode_name(), "fullscreen");
-        // #142 DOC-6：生效名归并 = CLI > config > 缺省 fullscreen；非 regular 一律 fullscreen。
+        // #142 DOC-6：生效名归并 = CLI > config > 缺省 **regular**（业主实测裁定；见常量注释）。
         assert_eq!(ui.tui_mode_effective(None), "fullscreen", "CLI 显式 fullscreen");
         assert_eq!(
             ui.tui_mode_effective(Some("regular")),
@@ -1965,12 +1970,21 @@ mod tests {
             "CLI 优先于 config"
         );
         let d = UiFlags::default();
-        assert_eq!(d.tui_mode_effective(None), "fullscreen", "缺省 = 全屏（pi 口径）");
-        assert_eq!(d.tui_mode_effective(Some("regular")), "regular", "config 可退回 regular");
+        assert_eq!(d.tui_mode_effective(None), "regular", "缺省 = inline 主屏（原生回滚）");
+        assert_eq!(
+            d.tui_mode_effective(Some("fullscreen")),
+            "fullscreen",
+            "config 可显式开全屏"
+        );
         assert_eq!(
             d.tui_mode_effective(Some("乱写")),
+            "regular",
+            "未知值 ⇒ 缺省 regular（不因写错就进备用屏）"
+        );
+        assert_eq!(
+            ui.tui_mode_effective(Some("乱写")),
             "fullscreen",
-            "未知值 ⇒ fullscreen（pi 同口径，不 fail-loud）"
+            "CLI 显式值必须被尊重（未知值只在缺省时才落 regular）"
         );
 
         // 窥视：读不到 / 坏 JSON / 无键 / 非字符串 ⇒ None；有值 ⇒ 取到。

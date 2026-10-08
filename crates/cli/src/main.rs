@@ -995,8 +995,9 @@ fn cmd_tui(
         std::process::exit(2);
     }
     // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
-    // #142 DOC-6：渲染模式归并 = `--tui-mode` > `config.tuiMode` > 缺省 **fullscreen**
-    // （**照 pi `getTuiMode()`**：非 `regular` 即全屏）；逃生舱 `--tui-mode regular` = #141 行为。
+    // #142 DOC-6：渲染模式归并 = `--tui-mode` > `config.tuiMode` > 缺省 **regular**
+    // （**业主 2026-10-08 实测裁定**：缺省回 inline 主屏 ⇒ 终端原生滚动/搜索/复制可用；
+    // `fullscreen` 走显式 opt-in）。`regular` 与 #141 行为一致。
     let mode_from_config = soxbot_cli::args::peek_tui_mode(&paths.root());
     let tui_mode = match ui.tui_mode_effective(mode_from_config.as_deref()) {
         "regular" => TuiMode::Regular,

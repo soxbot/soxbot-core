@@ -130,7 +130,7 @@
 | **输出与集成** | `--mode <json\|rpc>` | M1c |
 | **输出与集成** | `--export <in> [out]` | M1a |
 | **界面与运行态** | `--theme <名称>`、`--use-theme <名称>`、`--no-themes`、`--verbose`、`--offline` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 已入库**） |
-| **TUI** | `--tui-mode <regular\|fullscreen>` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 ①(a) 已入库**；**#148 DOC-6 起缺省 = `fullscreen`**（照 pi `getTuiMode()`），`regular` = 逃生舱保 #112-P6a inline 主屏行为） |
+| **TUI** | `--tui-mode <regular\|fullscreen>` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 ①(a) 已入库**；**缺省 = `regular`**（#112-P6a inline 主屏，输出进终端**原生 scrollback** ⇒ 系统滚动/搜索/复制可用）；`fullscreen` = **显式 opt-in**（备用屏 + 自绘文档，见 #142 与下文差异）） |
 | **元信息** | `--`、`-h, --help`、`-v, --version` | M1a |
 
 > **`@path` 与 stdin 的语义（[#132](https://github.com/soxbot/soxbot-core/issues/132)；业主 2026-10-05 裁定 **(b)**）**：
@@ -211,7 +211,7 @@
 > - **已入库**：**CLI-7 部分**（`--theme <名称>` / `--no-themes` / `--verbose` / `--offline`）——
 >   语义见 §6.3；`--offline` 在 **TUI 每轮重放**（TUI 每轮重读 `config.json`，不重放会被冲掉）。
 >   - **②(a) 已入库**：`--use-theme <名称>` = `--theme` 的**别名**（同一槽；不一致 ⇒ 报错）。
->   - **①(a) 已入库**：`--tui-mode <regular|fullscreen>`（**#148 DOC-6 起缺省 `fullscreen`**；`regular` = #112-P6a 的 inline
+>   - **①(a) 已入库**：`--tui-mode <regular|fullscreen>`（**缺省 `regular`** = #112-P6a 的 inline
 >     主屏 ⇒ **零行为变化**；`fullscreen` = 备用屏 + 自绘文档）。值白名单**两面同源**校验，其它值 fail-loud。
 >     **DOC-1（[#143](https://github.com/soxbot/soxbot-core/issues/143)）+ DOC-2（[#144](https://github.com/soxbot/soxbot-core/issues/144)）
 >     已把 `fullscreen` 做成可用形态**：自绘文档 + **滚动交互**（PageUp/Down / `ctrl+home|end` / 滚轮 +
@@ -261,7 +261,7 @@
 >   不静默假装联网可用）。**登记差异**：pi 的 `--offline` 还含「模型目录自动刷新」——本仓**没有**
 >   任何自动网络活动（无目录刷新/无自更新检查）⇒ 本仓 `--offline` 的覆盖面 = **net 组**。
 > - `--theme` / `--no-themes` 在 **`-p` 面**（无界面）**如实提示不生效**（stderr），不静默假生效。
-> - `--tui-mode <regular|fullscreen>`：渲染模式。**缺省 `fullscreen`**（#148 DOC-6，照 pi `getTuiMode()`：非 `regular` 即全屏）——
+> - `--tui-mode <regular|fullscreen>`：渲染模式。**缺省 `regular`**（业主 2026-10-08 实机裁定：备用屏无原生回滚 ⇒ 自绘滚动不跟手；高频刚需优先）——
 >   输出块经 `commit` 流入**终端原生 scrollback**，滚轮回看 / 终端搜索 / 复制历史可用。
 >   `fullscreen` = **备用屏 + 自绘文档**（显式 opt-in）。面同源白名单校验，其它值 **fail-loud**
 >   （不静默落 `regular` 让人以为 `fullscreen` 生效了）。
@@ -287,7 +287,7 @@
 >   **拖动滚动条**滑块/点轨道可跳转（换算照 pi `scrollScrollbarToPointer`）。
 >   差异：双击选词/三击选行 = **D-41**、拖到边缘自动滚动 = **D-42**、hover 态 = **D-46**、复制提示非浮层 = **D-47**。
 > - **配置面（[#148](https://github.com/soxbot/soxbot-core/issues/148) DOC-6；pi 同名键）**：`config.json` 的
->   `tuiMode`（缺省 `fullscreen`）、`fullscreenScrollbar`（`auto` 缺省 / `always` / `hidden`）、
+>   `tuiMode`（缺省 `regular`；写 `fullscreen` 才进备用屏）、`fullscreenScrollbar`（`auto` 缺省 / `always` / `hidden`）、
 >   `fullscreenWheelScrollLines`（`auto` 缺省或数值 1..=100）、`fullscreenCopyOnSelect`（缺省 `true`）；
 >   归并优先级 = **CLI 旗 > `config.json` > pi 缺省**；未知 `tuiMode` 值一律按 `fullscreen`（**照 pi，不 fail-loud**）。
 > - **回放（[#147](https://github.com/soxbot/soxbot-core/issues/147) DOC-5）**：`--resume <id>` / `--continue` 或

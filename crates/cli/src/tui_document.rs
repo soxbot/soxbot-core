@@ -642,6 +642,43 @@ mod tests {
         assert!(iu < ia, "回放顺序必须按 seq：{iu} vs {ia}");
     }
 
+    /// **业主实测反馈（「深色背景下文字块出现白底」）⇒ 钉住不变量**：**暗色主题的**
+    /// 面板底色必须**暗**、亮色主题必须**亮**（防止 token→底色映射再次串色；本仓 panel 底色
+    /// = 近白/深色由 `appearance` 决定，主题与终端背景不匹配是**选择问题**、不是渲染缺陷）。
+    #[test]
+    fn panel_backgrounds_match_theme_appearance() {
+        let _g = lock_colors(true);
+        /// `"48;2;r;g;b"` ⇒ 近似亮度（0..255）；非该形态 ⇒ `None`（不参与断言）。
+        fn luma(bg: &str) -> Option<u32> {
+            let p: Vec<u32> = bg
+                .split(';')
+                .skip(2)
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            (p.len() == 3).then(|| (p[0] * 299 + p[1] * 587 + p[2] * 114) / 1000)
+        }
+        let panels = [
+            "userMessageBg",
+            "toolPendingBg",
+            "toolSuccessBg",
+            "toolErrorBg",
+            "selectedBg",
+        ];
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        for t in panels {
+            let bg = crate::tui_style::tok_bg(t);
+            let l = luma(&bg).unwrap_or_else(|| panic!("{t} 应是真彩底色：{bg:?}"));
+            assert!(l < 110, "暗色主题的 {t} 底色必须暗（防白底）：{bg:?} 亮度 {l}");
+        }
+        crate::tui_theme::install(crate::tui_theme::built_in("light"));
+        for t in panels {
+            let bg = crate::tui_style::tok_bg(t);
+            let l = luma(&bg).unwrap_or_else(|| panic!("{t} 应是真彩底色：{bg:?}"));
+            assert!(l > 180, "亮色主题的 {t} 底色必须亮：{bg:?} 亮度 {l}");
+        }
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+    }
+
     /// **#142 DOC-6（消解 D-38）**：**行缓存**——键未变**绝不重渲染**（`renders` 计数可判），
     /// 文档 / 宽度 / home / 主题 / 折叠态任一变化才重算。
     #[test]
