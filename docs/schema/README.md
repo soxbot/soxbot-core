@@ -8,6 +8,7 @@
 | ------ | ------ |
 | `data-model.md` | 领域模型与 ER 图（Mermaid `erDiagram`） |
 | `database/` | 建表 DDL、索引设计、约束说明 |
+| `database/sessions.md` | **已落地**：会话索引库 DDL（v2）+ `cwd` 工作区作用域 + 迁移与回滚 |
 | `migrations/` | 迁移说明：变更内容、兼容性、回滚步骤、数据修复脚本 |
 | `messages/` | 消息/事件 Schema（含版本与兼容策略） |
 | `messages/journal-message-v1.md` | **已落地**：会话 journal 消息（含多模态内容块；真相源 = `session/model.rs`） |

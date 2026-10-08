@@ -415,8 +415,11 @@ fn cmd_run_print(
     let sessions_dir = session_ref_dir(&plan.choice)
         .or_else(|| plan.dir.clone().map(std::path::PathBuf::from))
         .unwrap_or_else(|| paths.root().join("sessions"));
+    // #149 P1：本工作区作用域键（会话归属/过滤同源；`-c` 与 `-r` 都用它）。
+    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let scope = soxbot_core::session::scope_key(&workspace);
     // 本次要跑的**既有**会话（`None` = 新建 / `--no-session` 不落盘）。
-    let resume_id = match resolve_session_target(&plan, &sessions_dir) {
+    let resume_id = match resolve_session_target(&plan, &sessions_dir, &scope) {
         Ok(v) => v,
         Err(e) => {
             // S7-F3：rpc 面 stdout=帧流契约——前置失败走 Error 帧（契约行仅供人读面）。
@@ -447,7 +450,6 @@ fn cmd_run_print(
         },
         prompt: prompt_ov,
     };
-    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     // #108-T3：MCP 池（--no-mcp/未给 ⇒ None；连接失败 ⇒ 契约+exit 1——fail-closed）。
@@ -1056,10 +1058,13 @@ fn cmd_tui(
     let sessions_dir = session_ref_dir(&plan.choice)
         .or_else(|| plan.dir.clone().map(std::path::PathBuf::from))
         .unwrap_or_else(|| paths.root().join("sessions"));
+    // #149 P1：本工作区作用域键（与 TUI 内 `/resume`、runner 建会话同源）。
+    let workspace_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let scope = soxbot_core::session::scope_key(&workspace_cwd);
     // 裸 `-r`（Picker）：TUI 面弹终端选择器；其余走同一解析函数。
     let seeded: Option<String> =
         if matches!(plan.choice, soxbot_cli::args::SessionChoice::Picker) {
-            match pick_session_interactive(&sessions_dir) {
+            match pick_session_interactive(&sessions_dir, &scope) {
                 Ok(id) => Some(id),
                 Err(e) => {
                     eprintln!("soxbot: {e}");
@@ -1067,7 +1072,7 @@ fn cmd_tui(
                 }
             }
         } else {
-            match resolve_session_target(&plan, &sessions_dir) {
+            match resolve_session_target(&plan, &sessions_dir, &scope) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("soxbot: {e}");
@@ -1080,11 +1085,10 @@ fn cmd_tui(
         no_session: matches!(plan.choice, soxbot_cli::args::SessionChoice::NoSession),
         session_title: plan.name.clone(),
     };
-    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let (mut config, paths, workspace) = (
         std::sync::Arc::new(config),
         std::sync::Arc::new(paths),
-        std::sync::Arc::<std::path::Path>::from(workspace),
+        std::sync::Arc::<std::path::Path>::from(workspace_cwd),
     );
     // cwd / home 与渠道/模型静态信息（#136 TUI-2：`~` 缩写**不在拼串处做**——
     // 交给 `render::format_cwd_for_footer`（pi 的 `formatCwdForFooter` 口径：

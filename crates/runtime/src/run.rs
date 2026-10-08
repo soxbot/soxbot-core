@@ -522,7 +522,9 @@ pub fn run_once(
     let title: String = overrides.session_title.clone().unwrap_or_else(|| {
         goal.lines().next().unwrap_or(goal).chars().take(40).collect()
     });
-    let meta = match store.create_session(&title) {
+    // #149 P1：会话归属本工作区（作用域键 = canonicalize(cwd)）；`/resume`/`-c` 据此过滤。
+    let scope = soxbot_core::session::scope_key(workspace);
+    let meta = match store.create_session_in(&title, Some(&scope)) {
         Ok(m) => m,
         Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
     };

@@ -316,6 +316,13 @@
 | **诊断** | `/hotkeys` `/changelog` | pi 继承 | M1c |
 | **跨设备** | `/attach <runtime>`、`/detach` | ★新增 | M7 |
 
+> **会话作用域（[#149](https://github.com/soxbot/soxbot-core/issues/149) P1，2026-10-08 入库）**：上表
+> `/resume`（无参）、裸 `-r` 选择器、`-c/--continue` **缺省只看本工作区**（作用域键 = `canonicalize(cwd)`，
+> 建会话时写进 `sessions.cwd`，schema v1→v2）；`/resume --all` = **机器全部**并标注各会话工作区
+> （v1 时期旧会话标「位置未知」）；本工作区为空时**如实报数并指路**，不静默隐藏数据。
+> 口径来源：pi `SessionList` 实测（缺省 `current folder`，空态 `Press Tab to view all.`）。
+> 选择器（↑↓/Tab/Enter）与 `/` 命令 Tab 补全在 P2/P3（ADR-025）。
+
 > **已移除**（归 GUI）：`/plan`（任务图）、`/approvals`（审批列表）、`/artifact`、`/budget`、`/context`、`/studio`、`/mcp`（配置驱动即可）。
 
 ## 8. 目录与配置布局

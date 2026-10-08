@@ -23,6 +23,70 @@ use super::model::{
 use crate::encoding::{base64_decode, base64_encode, sha256_hex};
 use crate::provider::client::{ChatMessage, ContentBlock, ImageBlock};
 
+/// **工作区作用域键**（#149 P1）：`canonicalize(cwd)`，失败 ⇒ 原样使用。
+///
+/// 创建（写 `cwd` 列）与查询（`WHERE cwd = ?1`）**两侧必须用同一函数**——
+/// 存 `canonicalize` 结果而查原串（或反之）会导致「自己的会话看不见」
+/// （macOS 上 `/tmp` → `/private/tmp` 这类符号链接是真实存在的）。
+#[must_use]
+pub fn scope_key(cwd: &Path) -> String {
+    std::fs::canonicalize(cwd)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| cwd.to_string_lossy().into_owned())
+}
+
+/// `sessions` 行的原始列（列序 = `id,title,status,created_at_ms,updated_at_ms,message_count,cwd`）。
+type MetaRow = (String, String, String, i64, i64, i64, Option<String>);
+
+/// 行 → [`MetaRow`]（rusqlite 映射层；列序是**约定**，与所有 SELECT 保持一致）。
+fn meta_from_row(r: &rusqlite::Row<'_>) -> Result<MetaRow, rusqlite::Error> {
+    Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, String>(2)?,
+        r.get::<_, i64>(3)?,
+        r.get::<_, i64>(4)?,
+        r.get::<_, i64>(5)?,
+        r.get::<_, Option<String>>(6)?,
+    ))
+}
+
+/// 列 → [`SessionMeta`]（状态字符串解析失败 ⇒ [`SessionError::CorruptRow`]，不猜）。
+fn meta_from_parts(t: MetaRow) -> Result<SessionMeta, SessionError> {
+    let (id, title, status, created_at_ms, updated_at_ms, message_count, cwd) = t;
+    let status = SessionStatus::parse(&status).map_err(|detail| SessionError::CorruptRow {
+        table: "sessions",
+        id: id.clone(),
+        detail,
+    })?;
+    Ok(SessionMeta {
+        id,
+        title,
+        status,
+        created_at_ms,
+        updated_at_ms,
+        message_count: u64::try_from(message_count).unwrap_or(0),
+        cwd,
+    })
+}
+
+/// 生产迁移注册表：`v1 → v2`（#149 P1：`sessions` 增 `cwd` 列）。
+///
+/// 纯加列 ⇒ **不触碰既有行**（旧会话 `cwd = NULL` = 位置未知，由调用面如实标注）；
+/// 备份/回滚由 [`super::migrate::migrate_schema`] 的既有机制保证。
+#[must_use]
+pub fn default_migrations() -> Vec<MigrationStep> {
+    vec![MigrationStep {
+        from: 1,
+        to: 2,
+        name: "v1→v2：sessions 增 cwd（会话所属工作区）".into(),
+        apply: |conn| {
+            conn.execute_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;")
+                .map_err(|e| e.to_string())
+        },
+    }]
+}
+
 /// 会话存储门面（`Connection` 非 `Sync` ⇒ `Mutex` 包裹；M1a 单守护进程低并发）。
 #[derive(Debug)]
 pub struct SessionStore {
@@ -33,14 +97,17 @@ pub struct SessionStore {
 }
 
 impl SessionStore {
-    /// 打开（默认迁移注册表 = 空；M1a 首发无历史版本）。
+    /// 打开（迁移注册表 = [`default_migrations`]）。
     ///
     /// 自动执行：建目录 → 开库（WAL）→ ensure_schema（含迁移）→ **E5 recover**。
+    ///
+    /// ⚠️ 注册表**必须**与 [`CURRENT_SCHEMA_VERSION`] 同提交维护：否则旧库
+    /// `version < CURRENT` 时找不到步骤 ⇒ [`SessionError::MissingMigration`]（**打不开**）。
     pub fn open(
         sessions_dir: impl Into<PathBuf>,
         logs_dir: Option<&Path>,
     ) -> Result<Self, SessionError> {
-        Self::open_with_migrations(sessions_dir, logs_dir, Vec::new())
+        Self::open_with_migrations(sessions_dir, logs_dir, default_migrations())
     }
 
     /// 打开并注入迁移注册表（测试与未来版本演进用）。
@@ -126,7 +193,8 @@ impl SessionStore {
                    created_at_ms INTEGER NOT NULL,
                    updated_at_ms INTEGER NOT NULL,
                    message_count INTEGER NOT NULL DEFAULT 0,
-                   journal_file TEXT NOT NULL
+                   journal_file TEXT NOT NULL,
+                   cwd TEXT
                  );
                  CREATE TABLE runs(
                    id TEXT PRIMARY KEY,
@@ -136,10 +204,10 @@ impl SessionStore {
                    updated_at_ms INTEGER NOT NULL
                  );
                  CREATE INDEX idx_runs_session ON runs(session_id);
-                 INSERT INTO meta(key, value) VALUES ('schema_version', 1);
+                 INSERT INTO meta(key, value) VALUES ('schema_version', 2);
                  COMMIT;",
             )
-            .map_err(|e| SessionError::db("初始化 schema v1", e))?;
+            .map_err(|e| SessionError::db("初始化 schema v2", e))?;
             return Ok(conn);
         }
         let version: u32 = conn
@@ -171,18 +239,40 @@ impl SessionStore {
 
     // ── 会话 ────────────────────────────────────────────────────────────────
 
-    /// 新建会话（ID 自动生成 UUID v4）。
+    /// 新建会话（ID 自动生成 UUID v4；`cwd = None` = 位置未知）。
     pub fn create_session(&self, title: &str) -> Result<SessionMeta, SessionError> {
-        self.create_session_with_id(&uuid::Uuid::new_v4().to_string(), title)
+        self.create_session_in(title, None)
+    }
+
+    /// 新建会话并记录**所属工作区**（`cwd = canonicalize(工作区)`；#149 P1）。
+    ///
+    /// 作用域键由**调用方**规范化（`std::fs::canonicalize` 失败时退回原串），
+    /// 存储层只做**精确匹配**，不猜路径等价性。
+    pub fn create_session_in(
+        &self,
+        title: &str,
+        cwd: Option<&str>,
+    ) -> Result<SessionMeta, SessionError> {
+        self.create_session_with_id_in(&uuid::Uuid::new_v4().to_string(), title, cwd)
     }
 
     /// 新建会话（**显式 ID**；测试与恢复工具用）。
-    ///
-    /// 先建 journal（create_new），再插 DB 行；**DB 失败 ⇒ 回滚删除 journal**（不留半成品）。
     pub fn create_session_with_id(
         &self,
         id: &str,
         title: &str,
+    ) -> Result<SessionMeta, SessionError> {
+        self.create_session_with_id_in(id, title, None)
+    }
+
+    /// 新建会话（**显式 ID + 工作区**）。
+    ///
+    /// 先建 journal（create_new），再插 DB 行；**DB 失败 ⇒ 回滚删除 journal**（不留半成品）。
+    pub fn create_session_with_id_in(
+        &self,
+        id: &str,
+        title: &str,
+        cwd: Option<&str>,
     ) -> Result<SessionMeta, SessionError> {
         let now = now_ms();
         let journal_path = self.journal_path(id);
@@ -190,9 +280,9 @@ impl SessionStore {
         let insert = {
             let conn = self.lock()?;
             conn.execute(
-                "INSERT INTO sessions(id, title, status, created_at_ms, updated_at_ms, message_count, journal_file)
-                 VALUES (?1, ?2, 'active', ?3, ?3, 0, ?4)",
-                params![id, title, now, journal_path.file_name().and_then(|s| s.to_str()).unwrap_or_default()],
+                "INSERT INTO sessions(id, title, status, created_at_ms, updated_at_ms, message_count, journal_file, cwd)
+                 VALUES (?1, ?2, 'active', ?3, ?3, 0, ?4, ?5)",
+                params![id, title, now, journal_path.file_name().and_then(|s| s.to_str()).unwrap_or_default(), cwd],
             )
             .map_err(|e| SessionError::db("插入会话行", e))
         };
@@ -208,48 +298,57 @@ impl SessionStore {
             created_at_ms: now,
             updated_at_ms: now,
             message_count: 0,
+            cwd: cwd.map(str::to_string),
         })
     }
 
-    /// 列出会话（`updated_at` 降序；`runtime status` 的会话数来源）。
+    /// 列出会话（`updated_at` 降序；`runtime status` 的会话数来源）——**机器全部**。
     pub fn list(&self) -> Result<Vec<SessionMeta>, SessionError> {
+        self.list_filtered(None)
+    }
+
+    /// 列出**本工作区**的会话（`cwd` 精确匹配；#149 P1）。
+    ///
+    /// `cwd` 归属未知（`NULL`）的旧会话**不入列**——它们只在 [`Self::list`]（`/resume --all`）
+    /// 里出现，由调用面如实标注「位置未知」（不静默隐藏、也不冒充本工作区）。
+    pub fn list_in(&self, cwd: &str) -> Result<Vec<SessionMeta>, SessionError> {
+        self.list_filtered(Some(cwd))
+    }
+
+    /// 列表查询实现（`cwd = None` ⇒ 不过滤）。
+    fn list_filtered(&self, cwd: Option<&str>) -> Result<Vec<SessionMeta>, SessionError> {
         let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, title, status, created_at_ms, updated_at_ms, message_count
-                      FROM sessions ORDER BY updated_at_ms DESC, created_at_ms DESC",
-            )
-            .map_err(|e| SessionError::db("查询会话列表", e))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                ))
-            })
-            .map_err(|e| SessionError::db("枚举会话行", e))?;
+        let sql = "SELECT id, title, status, created_at_ms, updated_at_ms, message_count, cwd
+                   FROM sessions";
+        let order = " ORDER BY updated_at_ms DESC, created_at_ms DESC";
         let mut out = Vec::new();
-        for row in rows {
-            let (id, title, status, created_at_ms, updated_at_ms, message_count) =
-                row.map_err(|e| SessionError::db("读取会话行", e))?;
-            let status =
-                SessionStatus::parse(&status).map_err(|detail| SessionError::CorruptRow {
-                    table: "sessions",
-                    id: id.clone(),
-                    detail,
-                })?;
-            out.push(SessionMeta {
-                id,
-                title,
-                status,
-                created_at_ms,
-                updated_at_ms,
-                message_count: u64::try_from(message_count).unwrap_or(0),
-            });
+        match cwd {
+            Some(c) => {
+                let mut stmt = conn
+                    .prepare(&format!("{sql} WHERE cwd = ?1{order}"))
+                    .map_err(|e| SessionError::db("查询工作区会话列表", e))?;
+                let rows = stmt
+                    .query_map(params![c], meta_from_row)
+                    .map_err(|e| SessionError::db("枚举工作区会话行", e))?;
+                for row in rows {
+                    out.push(meta_from_parts(
+                        row.map_err(|e| SessionError::db("读取工作区会话行", e))?,
+                    )?);
+                }
+            }
+            None => {
+                let mut stmt = conn
+                    .prepare(&format!("{sql}{order}"))
+                    .map_err(|e| SessionError::db("查询会话列表", e))?;
+                let rows = stmt
+                    .query_map([], meta_from_row)
+                    .map_err(|e| SessionError::db("枚举会话行", e))?;
+                for row in rows {
+                    out.push(meta_from_parts(
+                        row.map_err(|e| SessionError::db("读取会话行", e))?,
+                    )?);
+                }
+            }
         }
         Ok(out)
     }
@@ -258,6 +357,14 @@ impl SessionStore {
     pub fn latest(&self) -> Result<Option<SessionMeta>, SessionError> {
         Ok(self
             .list()?
+            .into_iter()
+            .find(|m| m.status == SessionStatus::Active))
+    }
+
+    /// **本工作区**最近活跃的会话（`-c/--continue` 语义 = pi「当前目录」；#149 P1）。
+    pub fn latest_in(&self, cwd: &str) -> Result<Option<SessionMeta>, SessionError> {
+        Ok(self
+            .list_in(cwd)?
             .into_iter()
             .find(|m| m.status == SessionStatus::Active))
     }
@@ -685,19 +792,10 @@ impl SessionStore {
         let conn = self.lock()?;
         let row = conn
             .query_row(
-                "SELECT id, title, status, created_at_ms, updated_at_ms, message_count
+                "SELECT id, title, status, created_at_ms, updated_at_ms, message_count, cwd
                  FROM sessions WHERE id = ?1",
                 params![session_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, i64>(4)?,
-                        r.get::<_, i64>(5)?,
-                    ))
-                },
+                meta_from_row,
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => SessionError::NotFound {
@@ -706,20 +804,7 @@ impl SessionStore {
                 },
                 other => SessionError::db("查询会话", other),
             })?;
-        let (id, title, status, created_at_ms, updated_at_ms, message_count) = row;
-        let status = SessionStatus::parse(&status).map_err(|detail| SessionError::CorruptRow {
-            table: "sessions",
-            id: id.clone(),
-            detail,
-        })?;
-        Ok(SessionMeta {
-            id,
-            title,
-            status,
-            created_at_ms,
-            updated_at_ms,
-            message_count: u64::try_from(message_count).unwrap_or(0),
-        })
+        meta_from_parts(row)
     }
 
     fn runs_of(&self, session_id: &str) -> Result<Vec<RunRecord>, SessionError> {
@@ -1032,6 +1117,19 @@ mod tests {
         assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
     }
 
+    /// 假 `v1→v2`（**只加标记表**，不动真实列——真实库建库时已是 v2 DDL）。
+    fn step_v1_to_v2() -> MigrationStep {
+        MigrationStep {
+            from: 1,
+            to: 2,
+            name: "test:v1→v2 加标记表".into(),
+            apply: |conn| {
+                conn.execute_batch("CREATE TABLE IF NOT EXISTS migrated_marker_v2(x INTEGER);")
+                    .map_err(|e| e.to_string())
+            },
+        }
+    }
+
     fn step_v0_to_v1() -> MigrationStep {
         MigrationStep {
             from: 0,
@@ -1056,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn wal_is_enforced_and_fresh_schema_is_v1() {
+    fn wal_is_enforced_and_fresh_schema_is_v2() {
         let d = tmp();
         let store = SessionStore::open(d.path(), None).expect("打开");
         let conn_path = SessionStore::db_path(d.path());
@@ -1072,7 +1170,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "1");
+        assert_eq!(v, "2", "#149 P1：全新库直接建 v2（含 cwd 列）");
         drop(store);
     }
 
@@ -1286,15 +1384,25 @@ mod tests {
             SessionStore::open(&dir, None).expect("建库");
         }
         downgrade(&SessionStore::db_path(&dir), "0");
-        let store = SessionStore::open_with_migrations(&dir, Some(&logs), vec![step_v0_to_v1()])
-            .expect("带注册表重开");
-        // 迁移体生效。
+        let store = SessionStore::open_with_migrations(
+            &dir,
+            Some(&logs),
+            vec![step_v0_to_v1(), step_v1_to_v2()],
+        )
+        .expect("带注册表重开");
+        // 迁移体生效（两步都跑了）。
         let conn = Connection::open(SessionStore::db_path(&dir)).expect("旁路开库");
         assert!(
             conn.query_row("SELECT COUNT(*) FROM migrated_marker", [], |r| r
                 .get::<_, i64>(0))
                 .is_ok(),
             "v0→v1 步骤必须已执行"
+        );
+        assert!(
+            conn.query_row("SELECT COUNT(*) FROM migrated_marker_v2", [], |r| r
+                .get::<_, i64>(0))
+                .is_ok(),
+            "v1→v2 步骤必须已执行"
         );
         let v: String = conn
             .query_row(
@@ -1303,7 +1411,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "1", "版本必须写回");
+        assert_eq!(v, "2", "版本必须写回 CURRENT");
         // 备份存在。
         let backups: Vec<_> = std::fs::read_dir(&dir)
             .expect("列目录")
@@ -1341,12 +1449,13 @@ mod tests {
             name: "test:必败步骤".into(),
             apply: |_conn| Err("故意失败".into()),
         };
-        let err =
-            SessionStore::open_with_migrations(&dir, Some(&logs), vec![bad]).expect_err("必须失败");
+        // 注册表必须**链完整**（缺失 ⇒ 链完整性检查会先报 MissingMigration，测不到失败回滚）。
+        let err = SessionStore::open_with_migrations(&dir, Some(&logs), vec![bad, step_v1_to_v2()])
+            .expect_err("必须失败");
         match &err {
             SessionError::MigrationFailed {
                 from: 0,
-                to: 1,
+                to: 2,
                 detail,
                 ..
             } => {
@@ -1388,9 +1497,147 @@ mod tests {
             "{err:?}"
         );
         assert!(err.to_string().contains("数据未被触碰"), "{err}");
-        let store = SessionStore::open_with_migrations(&dir, None, vec![step_v0_to_v1()])
-            .expect("带注册表重开成功");
+        let store = SessionStore::open_with_migrations(
+            &dir,
+            None,
+            vec![step_v0_to_v1(), step_v1_to_v2()],
+        )
+        .expect("带注册表重开成功");
         assert_eq!(store.list().expect("列表").len(), 1);
+    }
+
+    /// **#149 P1 / AC-4**：真实 `v1 → v2` **生产迁移**——旧行保留、`cwd = NULL`（位置未知）、
+    /// 版本写回 2、备份存在；旧会话**不入**工作区列表但仍在全局可见（逃生舱不隐藏数据）。
+    #[test]
+    fn migration_v1_to_v2_keeps_legacy_rows_unknown() {
+        let d = tmp();
+        let dir = d.path().join("sessions");
+        std::fs::create_dir_all(&dir).expect("建目录");
+        let db = SessionStore::db_path(&dir);
+        // 手工造 **v1 库**（历史 DDL：`sessions` 无 `cwd` 列）。
+        {
+            let conn = Connection::open(&db).expect("开库");
+            conn.execute_batch(
+                "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE sessions(
+                   id TEXT PRIMARY KEY,
+                   title TEXT NOT NULL DEFAULT '',
+                   status TEXT NOT NULL DEFAULT 'active',
+                   created_at_ms INTEGER NOT NULL,
+                   updated_at_ms INTEGER NOT NULL,
+                   message_count INTEGER NOT NULL DEFAULT 0,
+                   journal_file TEXT NOT NULL
+                 );
+                 CREATE TABLE runs(
+                   id TEXT PRIMARY KEY,
+                   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                   state TEXT NOT NULL,
+                   created_at_ms INTEGER NOT NULL,
+                   updated_at_ms INTEGER NOT NULL
+                 );
+                 CREATE INDEX idx_runs_session ON runs(session_id);
+                 INSERT INTO meta(key, value) VALUES ('schema_version', 1);
+                 INSERT INTO sessions(id, title, status, created_at_ms, updated_at_ms,
+                                      message_count, journal_file)
+                 VALUES ('legacy-1', '旧会话', 'active', 1, 2, 3, 'legacy-1.jsonl');",
+            )
+            .expect("建 v1 库");
+        }
+        // 生产注册表（`SessionStore::open`）必须自动迁移。
+        let store = SessionStore::open(&dir, None).expect("自动迁移 + 打开");
+        let v: String = {
+            let conn = Connection::open(&db).expect("旁路开库");
+            conn.query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("读版本")
+        };
+        assert_eq!(v, "2", "生产注册表必须把 v1 库迁到 v2");
+        // 旧行走迁后**原样保留**，`cwd` 为空（不回填、不猜）。
+        let all = store.list().expect("全局列表");
+        assert_eq!(all.len(), 1, "旧行不得丢失");
+        assert_eq!(all[0].id, "legacy-1");
+        assert_eq!(all[0].title, "旧会话");
+        assert_eq!(all[0].message_count, 3);
+        assert_eq!(all[0].cwd, None, "迁移不回填 ⇒ 位置未知");
+        assert!(
+            store.list_in("/ws/a").expect("作用域列表").is_empty(),
+            "归属未知的旧会话**不入**工作区列表"
+        );
+        assert_eq!(store.latest_in("/ws/a").expect("latest_in"), None);
+        assert_eq!(
+            store.latest().expect("全局 latest").map(|m| m.id),
+            Some("legacy-1".to_string()),
+            "全局仍可见（/resume --all 不隐藏数据）"
+        );
+        // 迁移必须留一份备份。
+        let baks = std::fs::read_dir(&dir)
+            .expect("列目录")
+            .filter_map(Result::ok)
+            .filter(|e| e.path().to_string_lossy().contains(".bak"))
+            .count();
+        assert_eq!(baks, 1, "迁移必须留备份（.bak）");
+    }
+
+    /// **#149 P1**：`create_session_in` 记工作区；`list_in`/`latest_in` **严格按工作区**过滤，
+    /// 且归属跨重开持久。
+    #[test]
+    fn sessions_are_scoped_to_workspace() {
+        let d = tmp();
+        let dir = d.path().to_path_buf();
+        let ids = |v: Vec<SessionMeta>| -> Vec<String> { v.into_iter().map(|m| m.id).collect() };
+        let store = SessionStore::open(&dir, None).expect("打开");
+        let a = store.create_session_in("A", Some("/ws/a")).expect("建 A");
+        let b = store.create_session_in("B", Some("/ws/b")).expect("建 B");
+        let legacy = store.create_session("旧").expect("建 旧");
+        assert_eq!(ids(store.list_in("/ws/a").expect("a")), vec![a.id.clone()]);
+        assert_eq!(ids(store.list_in("/ws/b").expect("b")), vec![b.id.clone()]);
+        assert!(
+            store.list_in("/ws/c").expect("c").is_empty(),
+            "无会话的工作区 ⇒ 空（不串会话）"
+        );
+        assert_eq!(store.list().expect("全局").len(), 3, "全局含归属未知的旧会话");
+        assert_eq!(
+            store.latest_in("/ws/a").expect("a").map(|m| m.id),
+            Some(a.id.clone())
+        );
+        assert_eq!(store.latest_in("/ws/c").expect("c"), None);
+        // 元数据往返：`cwd` 如实读写。
+        assert_eq!(
+            store.get(&a.id).expect("get a").meta.cwd.as_deref(),
+            Some("/ws/a")
+        );
+        assert_eq!(store.get(&legacy.id).expect("get 旧").meta.cwd, None);
+        // 重开后作用域仍成立（DB 是真相）。
+        drop(store);
+        let store = SessionStore::open(&dir, None).expect("重开");
+        assert_eq!(ids(store.list_in("/ws/a").expect("a2")), vec![a.id.clone()]);
+        assert_eq!(ids(store.list_in("/ws/b").expect("b2")), vec![b.id.clone()]);
+    }
+
+    /// **#149 P1**：`scope_key` = `canonicalize`（符号链接等价 ⇒ 同一工作区不会分裂成两条）；
+    /// 规范化失败（路径不存在）⇒ 退回原串，不 panic。
+    #[test]
+    fn scope_key_canonicalizes_and_falls_back() {
+        let d = tmp();
+        let real = d.path().join("ws");
+        std::fs::create_dir_all(&real).expect("建目录");
+        assert_eq!(
+            scope_key(&real),
+            std::fs::canonicalize(&real).expect("canonical").to_string_lossy()
+        );
+        // 同一目录的**符号链接** ⇒ 同一个作用域键。
+        #[cfg(unix)]
+        {
+            let link = d.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).expect("建链接");
+            assert_eq!(scope_key(&link), scope_key(&real), "符号链接必须归一");
+        }
+        // 不存在的路径 ⇒ 原样返回（不 panic、不丢弃）。
+        let ghost = d.path().join("no-such-dir");
+        assert_eq!(scope_key(&ghost), ghost.to_string_lossy());
     }
 
     #[test]
@@ -1407,7 +1654,7 @@ mod tests {
                 err,
                 SessionError::SchemaTooNew {
                     found: 9,
-                    current: 1,
+                    current: 2,
                     ..
                 }
             ),

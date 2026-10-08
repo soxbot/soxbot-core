@@ -482,33 +482,78 @@ fn status_snapshot(
 fn resume_or_list(
     store: &soxbot_core::session::SessionStore,
     arg: &str,
+    scope: &str,
 ) -> (String, Option<String>) {
-    let sessions = match store.list() {
+    // #149 P1：**工作区作用域**。口径 = pi `SessionList` 实测（缺省「current folder」，
+    // Tab 切「view all」）；非交互面用 `--all` 表达同一意图。
+    let raw = arg.trim();
+    let (all, arg) = match raw.strip_prefix("--all") {
+        Some(rest) => (true, rest.trim()),
+        None => (false, raw),
+    };
+    let kind = |m: &soxbot_core::session::SessionMeta| -> String {
+        // 归属未知（schema v1 旧会话）**如实标注**，绝不冒充本工作区。
+        match m.cwd.as_deref() {
+            Some(c) => std::path::Path::new(c)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| c.to_string()),
+            None => "位置未知".to_string(),
+        }
+    };
+    let global = match store.list() {
         Ok(v) => v,
         Err(e) => return (format!("✘ 会话列表读取失败：{e}\n"), None),
     };
+    let scoped: Vec<soxbot_core::session::SessionMeta> = if all {
+        global.clone()
+    } else {
+        match store.list_in(scope) {
+            Ok(v) => v,
+            Err(e) => return (format!("✘ 会话列表读取失败：{e}\n"), None),
+        }
+    };
     if arg.is_empty() {
-        let mut out = String::from("最近会话（/resume <id前缀> 恢复）：\n");
-        if sessions.is_empty() {
-            out.push_str("（无会话）\n");
+        let mut out = if all {
+            String::from("最近会话（全部工作区；/resume --all <id前缀> 恢复）：\n")
+        } else {
+            String::from("最近会话（本工作区；/resume <id前缀> 恢复，--all 看全部）：\n")
+        };
+        if scoped.is_empty() {
+            if !all && !global.is_empty() {
+                out.push_str(&format!(
+                    "（本工作区暂无会话；机器上共 {} 个 —— `/resume --all` 查看）\n",
+                    global.len()
+                ));
+            } else {
+                out.push_str("（无会话）\n");
+            }
             return (out, None);
         }
-        for m in sessions.iter().take(5) {
+        for m in scoped.iter().take(5) {
             let title = if m.title.is_empty() {
                 "（无标题）"
             } else {
                 &m.title
             };
+            let tag = if all {
+                format!("  · {}", kind(m))
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                "  {} {title}（{} 条）\n",
+                "  {} {title}（{} 条）{tag}\n",
                 &m.id[..8.min(m.id.len())],
                 m.message_count
             ));
         }
+        if scoped.len() > 5 {
+            out.push_str(&format!("  …（共 {} 个，仅列最近 5）\n", scoped.len()));
+        }
         return (out, None);
     }
     let hits: Vec<&soxbot_core::session::SessionMeta> =
-        sessions.iter().filter(|m| m.id.starts_with(arg)).collect();
+        scoped.iter().filter(|m| m.id.starts_with(arg)).collect();
     match hits.len() {
         1 => match store.resume(hits[0].id.as_str()) {
             Ok(_) => (
@@ -521,7 +566,19 @@ fn resume_or_list(
             ),
             Err(e) => (format!("✘ 恢复失败：{e}\n"), None),
         },
-        0 => (format!("（无前缀匹配会话：{arg}）\n"), None),
+        0 => {
+            let elsewhere = global.iter().filter(|m| m.id.starts_with(arg)).count();
+            if !all && elsewhere > 0 {
+                (
+                    format!(
+                        "（本工作区无匹配：{arg}；机器上另有 {elsewhere} 个 —— `/resume --all {arg}`）\n"
+                    ),
+                    None,
+                )
+            } else {
+                (format!("（无前缀匹配会话：{arg}）\n"), None)
+            }
+        }
         n => (format!("（前缀 {arg} 命中 {n} 个——加长前缀）\n"), None),
     }
 }
@@ -872,6 +929,8 @@ pub fn run_tui(
     let sessions_dir = sessions_dir
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| paths.root().join("sessions"));
+    // #149 P1：本工作区作用域键（会话归属/过滤两侧同源；`/new` 与 `/resume` 都用它）。
+    let scope = soxbot_core::session::scope_key(&workspace);
     let store: Option<soxbot_core::session::SessionStore> =
         match soxbot_core::session::SessionStore::open(&sessions_dir, None) {
             Ok(s) => Some(s),
@@ -1806,7 +1865,7 @@ pub fn run_tui(
                                 sb.push(&format!("（/{other:?} 应由外层处理——防御臂）\n"));
                             }
                             SA::New => match &store {
-                                Some(st) => match st.create_session("新会话") {
+                                Some(st) => match st.create_session_in("新会话", Some(&scope)) {
                                     Ok(meta) => {
                                         *session_cell.lock().expect("会话 cell") =
                                             Some(meta.id.clone());
@@ -1821,7 +1880,7 @@ pub fn run_tui(
                             },
                             SA::Resume => match &store {
                                 Some(st) => {
-                                    let (echo, newid) = resume_or_list(st, &args);
+                                    let (echo, newid) = resume_or_list(st, &args, &scope);
                                     // #142 DOC-5：全屏下**回放**该会话（pi 在 resume 时重建
                                     // transcript）；regular 不动（历史在 scrollback）。
                                     if fullscreen && let Some(id) = newid.as_deref() {
@@ -4851,31 +4910,64 @@ mod tests {
         assert!(nobase.contains("会话库不可用"), "{nobase}");
     }
 
-    /// #111-D1 resume_or_list：无参列表 / 唯一前缀切换 / 零匹配。
+    /// #111-D1 / **#149 P1** resume_or_list：**工作区作用域** + 列表 + 唯一前缀切换 + 零匹配。
     #[test]
     fn t_d_resume_or_list() {
+        use soxbot_core::session::model::Role;
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
-        let m1 = st.create_session("甲").expect("create");
-        st.append_message(&m1.id, soxbot_core::session::model::Role::User, "hi")
-            .expect("u");
-        // 无参 → 列表头 + id 前缀在列。
-        let (list, none) = resume_or_list(&st, "");
-        assert!(list.contains("最近会话"), "{list}");
+        // 本工作区（/ws/a）+ 另一工作区（/ws/b）+ 归属未知的旧会话（cwd = None）。
+        let m1 = st.create_session_in("甲", Some("/ws/a")).expect("create");
+        st.append_message(&m1.id, Role::User, "hi").expect("u");
+        let other = st.create_session_in("乙", Some("/ws/b")).expect("create");
+        let legacy = st.create_session("旧").expect("create");
+        // 无参 → 只列**本工作区**（pi「current folder」口径）。
+        let (list, none) = resume_or_list(&st, "", "/ws/a");
+        assert!(list.contains("本工作区"), "{list}");
         assert!(list.contains(&m1.id[..8]), "{list}");
+        assert!(!list.contains(&other.id[..8]), "不得列出别的 workspace：{list}");
+        assert!(!list.contains(&legacy.id[..8]), "归属未知不入本工作区列表：{list}");
         assert!(none.is_none());
+        // `--all` → 全局可见 + **如实标注**工作区/位置未知。
+        let (all, _) = resume_or_list(&st, "--all", "/ws/a");
+        for m in [&m1, &other, &legacy] {
+            assert!(all.contains(&m.id[..8]), "全局列表应含 {}：{all}", &m.id[..8]);
+        }
+        assert!(all.contains("位置未知"), "--all 必须标注归属未知：{all}");
+        assert!(all.contains("b"), "--all 应标注工作区末段：{all}");
+        // 本工作区空 + 全局非空 ⇒ **如实报数并指路**（不静默）。
+        let (empty, _) = resume_or_list(&st, "", "/ws/nowhere");
+        assert!(
+            empty.contains("本工作区暂无会话") && empty.contains("--all"),
+            "{empty}"
+        );
         // 唯一前缀 → 切换（返回新 id）。
-        let (echo, switched) = resume_or_list(&st, &m1.id[..8]);
+        let (echo, switched) = resume_or_list(&st, &m1.id[..8], "/ws/a");
         assert!(echo.contains("已切换"), "{echo}");
         assert_eq!(switched.as_deref(), Some(m1.id.as_str()));
+        // 跨工作区前缀：本工作区无命中 ⇒ 如实提示 + 指路，**不**换会话。
+        let (cross, none_x) = resume_or_list(&st, &other.id[..8], "/ws/a");
+        assert!(
+            cross.contains("本工作区无匹配") && cross.contains("--all"),
+            "{cross}"
+        );
+        assert!(none_x.is_none());
+        // `--all` 下同一前缀 ⇒ 可恢复（逃生舱有效）。
+        let (cross_all, sw_all) = resume_or_list(&st, &format!("--all {}", &other.id[..8]), "/ws/a");
+        assert!(cross_all.contains("已切换"), "{cross_all}");
+        assert_eq!(sw_all.as_deref(), Some(other.id.as_str()));
         // 零匹配 → 诚实。
-        let (miss, none2) = resume_or_list(&st, "ffffffff");
+        let (miss, none2) = resume_or_list(&st, "ffffffff", "/ws/a");
         assert!(miss.contains("无前缀匹配"), "{miss}");
         assert!(none2.is_none());
-        // 前缀 1 字符命中可能多个——只断言不 panic 且文案二选一。
-        let (amb, none3) = resume_or_list(&st, "0");
+        // 前缀 1 字符的结局**取决于 uuid 随机**（可能命中本工作区 / 只命中别处 / 无命中）
+        // ——只断言「必为四种诚实文案之一」，不做确定性断言（防偶发红）。
+        let (amb, none3) = resume_or_list(&st, "0", "/ws/a");
         assert!(
-            amb.contains("已切换") || amb.contains("命中") || amb.contains("无前缀"),
+            amb.contains("已切换")
+                || amb.contains("命中")
+                || amb.contains("无前缀")
+                || amb.contains("本工作区无匹配"),
             "{amb}"
         );
         assert!(none3.is_none() || amb.contains("已切换"));
@@ -5914,6 +6006,7 @@ pub fn session_ref_dir(
 pub fn resolve_session_target(
     plan: &SessionPlan,
     sessions_dir: &std::path::Path,
+    cwd: &str,
 ) -> Result<Option<String>, String> {
     use SessionChoice as C;
     let open = || {
@@ -5928,12 +6021,19 @@ pub fn resolve_session_target(
                 .to_string(),
         ),
         C::Continue => {
+            // #149 P1：`-c` 只续**本工作区**最近会话（pi `--continue` = 当前目录）。
             let store = open()?;
-            match store.latest().map_err(|e| format!("会话列表读取失败：{e}"))? {
+            match store
+                .latest_in(cwd)
+                .map_err(|e| format!("会话列表读取失败：{e}"))?
+            {
                 Some(m) => Ok(Some(m.id)),
-                None => Err(
-                    "`-c/--continue`：没有可续的活跃会话（先跑一次，或用 `--new`）".to_string(),
-                ),
+                None => {
+                    let total = store.list().map(|v| v.len()).unwrap_or(0);
+                    Err(format!(
+                        "`-c/--continue`：本工作区没有可续的活跃会话（机器上共 {total} 个；用 `--resume` 选择或 `--session <id>`；本工作区先跑一次即可）"
+                    ))
+                }
             }
         }
         C::Resume(r) => Ok(Some(r.id.clone())),
@@ -5964,13 +6064,22 @@ fn parse_picker_choice(raw: &str, n: usize) -> Result<usize, String> {
 /// #124 CLI-4：TUI 面裸 `-r/--resume` 的终端选择器（编号 + stdin 读一行）。
 ///
 /// 非 TTY / EOF / 越界 / 非数字 ⇒ **fail-loud**，**不静默挑一个**。
-pub fn pick_session_interactive(sessions_dir: &std::path::Path) -> Result<String, String> {
+pub fn pick_session_interactive(
+    sessions_dir: &std::path::Path,
+    cwd: &str,
+) -> Result<String, String> {
     use std::io::BufRead as _;
     let store = soxbot_core::session::SessionStore::open(sessions_dir, None)
         .map_err(|e| format!("会话索引打开失败：{e}"))?;
-    let list = store.list().map_err(|e| format!("会话列表读取失败：{e}"))?;
+    // #149 P1：选择器只列**本工作区**（pi「current folder」口径）。
+    let list = store
+        .list_in(cwd)
+        .map_err(|e| format!("会话列表读取失败：{e}"))?;
     if list.is_empty() {
-        return Err("没有可恢复的会话（先跑一次，或用 --new）".to_string());
+        let total = store.list().map(|v| v.len()).unwrap_or(0);
+        return Err(format!(
+            "本工作区没有可恢复的会话（机器上共 {total} 个；跨工作区请用 `--session <id>`）"
+        ));
     }
     let n = list.len().min(20);
     eprintln!("选择要恢复的会话（输入编号，回车确认）：");
@@ -6056,34 +6165,41 @@ mod session_cli_tests {
             SessionChoice::New,
             SessionChoice::NoSession,
         ] {
-            assert_eq!(resolve_session_target(&plan(c), &dir).unwrap(), None);
+            assert_eq!(resolve_session_target(&plan(c), &dir, "/ws").unwrap(), None);
         }
-        let e = resolve_session_target(&plan(SessionChoice::Picker), &dir).unwrap_err();
+        let e = resolve_session_target(&plan(SessionChoice::Picker), &dir, "/ws").unwrap_err();
         assert!(e.contains("交互选择"), "{e}");
         assert_eq!(
-            resolve_session_target(&plan(SessionChoice::Resume(sref("abc", None))), &dir)
+            resolve_session_target(&plan(SessionChoice::Resume(sref("abc", None))), &dir, "/ws")
                 .unwrap()
                 .as_deref(),
             Some("abc")
         );
         // 空库：`-c` ⇒ fail-loud（**不静默新建**）。
-        let e = resolve_session_target(&plan(SessionChoice::Continue), &dir).unwrap_err();
+        let e = resolve_session_target(&plan(SessionChoice::Continue), &dir, "/ws").unwrap_err();
         assert!(e.contains("没有可续的活跃会话"), "{e}");
-        let e = resolve_session_target(&plan(SessionChoice::Fork(sref("no-such", None))), &dir)
+        let e = resolve_session_target(&plan(SessionChoice::Fork(sref("no-such", None))), &dir, "/ws")
             .unwrap_err();
         assert!(e.contains("分叉失败"), "{e}");
 
         // 有会话：`-c` 取最近活跃；`--fork` 产出**新**会话（标题带「（fork）」）。
         let store = soxbot_core::session::SessionStore::open(&dir, None).expect("开库");
-        let m = store.create_session("原始").expect("建会话");
+        let m = store.create_session_in("原始", Some("/ws")).expect("建会话");
         assert_eq!(
-            resolve_session_target(&plan(SessionChoice::Continue), &dir)
+            resolve_session_target(&plan(SessionChoice::Continue), &dir, "/ws")
                 .unwrap()
                 .as_deref(),
             Some(m.id.as_str())
         );
+        // #149 P1：**别的工作区** ⇒ 不续（不跨工作区串会话），且如实报数指路。
+        let e = resolve_session_target(&plan(SessionChoice::Continue), &dir, "/ws/other")
+            .unwrap_err();
+        assert!(
+            e.contains("本工作区没有可续的活跃会话") && e.contains("--resume"),
+            "{e}"
+        );
         let forked =
-            resolve_session_target(&plan(SessionChoice::Fork(sref(&m.id, None))), &dir)
+            resolve_session_target(&plan(SessionChoice::Fork(sref(&m.id, None))), &dir, "/ws")
                 .unwrap()
                 .expect("fork 应给新 id");
         assert_ne!(forked, m.id, "fork 必须是新会话");
@@ -6096,7 +6212,7 @@ mod session_cli_tests {
     #[test]
     fn picker_empty_store_fails_loud() {
         let dir = tmp_dir("picker");
-        let e = pick_session_interactive(&dir).unwrap_err();
+        let e = pick_session_interactive(&dir, "/ws").unwrap_err();
         assert!(e.contains("没有可恢复的会话"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6125,10 +6241,10 @@ mod session_cli_tests {
         let as_file = base.join("not-a-dir");
         std::fs::write(&as_file, b"x").expect("写占位文件");
         for c in [SessionChoice::Continue, SessionChoice::Fork(sref("a", None))] {
-            let e = resolve_session_target(&plan(c), &as_file).unwrap_err();
+            let e = resolve_session_target(&plan(c), &as_file, "/ws").unwrap_err();
             assert!(e.contains("会话索引打开失败"), "{e}");
         }
-        let e = pick_session_interactive(&as_file).unwrap_err();
+        let e = pick_session_interactive(&as_file, "/ws").unwrap_err();
         assert!(e.contains("会话索引打开失败"), "{e}");
         let _ = std::fs::remove_dir_all(&base);
     }

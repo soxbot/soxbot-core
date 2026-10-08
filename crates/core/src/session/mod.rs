@@ -25,7 +25,7 @@ pub use model::{
     CURRENT_SCHEMA_VERSION, EventRecord, ImageRef, JournalLine, MessageBlock, MessageRecord, Role,
     RunRecord, RunState, SessionMeta, SessionStatus, SessionView, run_state_names,
 };
-pub use store::SessionStore;
+pub use store::{SessionStore, scope_key};
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "session";
@@ -43,7 +43,7 @@ mod tests {
     /// 版本常量与再导出一致（防两处定义漂移）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 1);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 2);
         assert_eq!(
             run_state_names(),
             [

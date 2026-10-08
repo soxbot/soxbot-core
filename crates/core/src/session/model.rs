@@ -10,8 +10,11 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 当前实现支持的 schema 版本（M1a 首发 = 1）。
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+/// 当前实现支持的 schema 版本。
+///
+/// 历史：`1` = M1a 首发；`2` = **#149 P1 会话归属**（`sessions` 表增 `cwd` 列，
+/// 记录会话所属工作区，供 `/resume`/`-c` 的作用域过滤）。v1→v2 = 纯加列（可读 N-1）。
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// 消息角色（JSONL/DB 统一小写序列化）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +144,12 @@ pub struct SessionMeta {
     pub updated_at_ms: i64,
     /// 已落盘消息数（`append_message` 递增）。
     pub message_count: u64,
+    /// **会话所属工作区**（`canonicalize(cwd)`；#149 P1）。
+    ///
+    /// `None` = **位置未知**（schema v1 时期的旧会话，迁移不回填）⇒ 只在「全部会话」
+    /// 视图里出现并如实标注，**不**参与工作区作用域过滤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// Run 记录（DB `runs` 行的内存映像）。
@@ -339,8 +348,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn current_schema_version_is_one() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 1, "M1a 首发 = 1；改动必须走迁移");
+    fn current_schema_version_is_two() {
+        assert_eq!(
+            CURRENT_SCHEMA_VERSION, 2,
+            "#149 P1 加 cwd 列 ⇒ v2；再改动必须走迁移（`migrate.rs` + 生产注册表）"
+        );
     }
 
     #[test]

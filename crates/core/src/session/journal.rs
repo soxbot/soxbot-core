@@ -664,7 +664,7 @@ mod tests {
                 err,
                 SessionError::SchemaTooNew {
                     found: 99,
-                    current: 1,
+                    current: 2,
                     ..
                 }
             ),
