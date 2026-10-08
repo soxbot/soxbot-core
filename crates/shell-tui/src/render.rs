@@ -665,13 +665,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     } else {
         None
     };
-    lines.push(top_border_line(
-        width,
-        status_in_border.as_deref(),
-        spinner,
-        hidden,
-        c,
-    ));
+    // **#149 P3（业主实测）**：补全菜单画在**输入框之外**（上边框之上）——业主口径：
+    // 「命令列表要在输入框外，不受输入框高度限制」。顺序 = 正文 → 菜单 → 上边框 → 输入行。
     for (i, c) in completions.iter().enumerate() {
         let row = pad_to_width(c, width.saturating_sub(1));
         if ctx.completion.sel == Some(i) {
@@ -681,6 +676,13 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             lines.push(row);
         }
     }
+    lines.push(top_border_line(
+        width,
+        status_in_border.as_deref(),
+        spinner,
+        hidden,
+        c,
+    ));
     // #112-P6b：输入行 = `> ` + 前缀 + [MARKER] + 后缀（假块光标退役）——
     // MARKER 埋在光标插入位，backend 剥除并定位硬件光标到该显示列；
     // IME 候选窗随之跟随。pad 前埋（MARKER 零宽，visible_cols 天然忽略非 SGR
@@ -1140,6 +1142,25 @@ mod frame_tests {
         c3.line = "/zzz";
         assert!(!build_frame(&c3).contains("/new"), "无匹配不列");
         // **#149 P3**：`completion_sel` 命中项 ⇒ `▸` 标记 + **整行反显**。
+        // **#149 P3（业主实测）**：候选画在**输入框之外**（上边框之上），不受框高限制。
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        let cand = lines
+            .iter()
+            .position(|l| l.contains("/new"))
+            .expect("候选行存在");
+        // 上边框 = 第一条**只由 `─` 组成**的行（候选行含 `▸`/命令名，不会误判）。
+        let border = lines
+            .iter()
+            .position(|l| {
+                let t = l.trim();
+                !t.is_empty() && t.chars().all(|ch| ch == '─')
+            })
+            .expect("上边框（横线）");
+        assert!(
+            cand < border,
+            "候选必须在输入框外（上边框之上）：\n{}",
+            lines.join("\n")
+        );
         let mut c4 = ctx("", 80, 24);
         c4.line = "/";
         c4.completion = CompletionView { sel: Some(1), hidden: false };
