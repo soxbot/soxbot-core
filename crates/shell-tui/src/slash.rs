@@ -97,12 +97,14 @@ pub const COMPLETION_MAX: usize = 5;
 
 /// 补全候选项（**#149 P4-1**，对齐 pi `CombinedAutocompleteProvider` 的 item 形状）。
 ///
-/// - `insert`：`Tab` 接受后写进输入行的文本；
-/// - `label`：菜单显示名（与 `insert` 通常相同；`@path`/参数补全可能只显示尾段）；
+/// - `insert`：`Tab` 接受后写进输入行的**完整**文本（命令名阶段 = `/model`；
+///   参数阶段 = `/model sonnet`）——上层 Tab 处理只做「清空输入行 + 写入 `insert`」，
+///   故 `insert` **必须**是整行结果，不能只是被补的那一段；
+/// - `label`：菜单显示名（通常 = `insert`；参数阶段只显示参数本身）；
 /// - `desc`：菜单右侧说明（pi `description`；`None`/空 ⇒ 不显示）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    /// 接受后写进输入行的文本。
+    /// 接受后写进输入行的**完整**文本。
     pub insert: String,
     /// 菜单显示名。
     pub label: String,
@@ -110,18 +112,47 @@ pub struct Candidate {
     pub desc: Option<String>,
 }
 
-/// **#149 P3**：`/` 开头的输入 ⇒ 命令候选（前缀过滤，最多 `max` 条）。
+/// **#149 P4b**：参数补全的**数据源**（`/cmd <arg>` 的候选）。
 ///
-/// 真源 = [`COMMANDS`]（单一真源，不在别处再抄一份）；非 `/` 开头或空串 ⇒ **空**
-/// （不弹菜单）；无匹配 ⇒ 空（如实，不硬塞）。
+/// shell-tui 保持**无 IO**：命令名补全的真源是 [`COMMANDS`]（本模块），而参数候选
+/// （模型名 / 主题名 / 思考档位 / 会话 id / 角色名）依赖运行期数据（`models.json` /
+/// `themes/` / sessions 库 / 角色目录）⇒ 由 cli 侧实现本 trait 注入。
+pub trait ArgCompletions {
+    /// `cmd`（含 `/`，如 `/model`）+ 已输入的参数文本 ⇒ 候选（**可超上限**，
+    /// 由 [`complete_with`] 按 `max` 截断）。
+    ///
+    /// `prefix` 为**空串**（`/model ` 刚敲空格）⇒ 应返回**全部**候选——这正是
+    /// 「敲了空格就什么都不补」要修的点。过滤（前缀/模糊）由数据源决定（pi 的
+    /// `getArgumentCompletions(argumentText)` 同权责）。
+    fn args_for(&self, cmd: &str, prefix: &str) -> Vec<Candidate>;
+}
+
+/// 无参数补全的数据源（[`complete`] 的缺省；命令名阶段不触参数源）。
+pub struct NoArgCompletions;
+
+impl ArgCompletions for NoArgCompletions {
+    fn args_for(&self, _cmd: &str, _prefix: &str) -> Vec<Candidate> {
+        Vec::new()
+    }
+}
+
+/// **#149 P3/P4b**：`/` 开头的输入 ⇒ 候选（命令名阶段 = 前缀过滤 [`COMMANDS`]；
+/// 参数阶段 = 交给 [`ArgCompletions`]）。
+///
+/// - 非 `/` 开头 / 空串 ⇒ **空**（不弹菜单）；
+/// - **无空格** ⇒ 命令名阶段：`COMMANDS` 前缀过滤（`take(max)`）；
+/// - **有空格** ⇒ 参数阶段：`/cmd <arg>`，参数候选全部来自注入的数据源，
+///   [`complete_with`] 只负责按 `max` 截断（过滤口径归数据源）。
 #[must_use]
-pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
+pub fn complete_with(input: &str, max: usize, args: &dyn ArgCompletions) -> Vec<Candidate> {
     if input.is_empty() || !input.starts_with('/') || max == 0 {
         return Vec::new();
     }
-    // 带空格 ⇒ 已进入「命令 + 参数」形态：P4-1 阶段不补（参数补全见 #149 P4b）。
-    if input.contains(' ') {
-        return Vec::new();
+    if let Some((cmd, rest)) = input.split_once(' ') {
+        // 参数阶段：`/cmd <arg>`（`rest` 前导空白去掉；pi 传 argumentText）。
+        let mut v = args.args_for(cmd, rest.trim_start());
+        v.truncate(max);
+        return v;
     }
     COMMANDS
         .iter()
@@ -133,6 +164,15 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
             desc: Some((*desc).to_string()),
         })
         .collect()
+}
+
+/// **#149 P3**：`/` 开头的输入 ⇒ 命令候选（无参数补全数据源；兼容旧调用点）。
+///
+/// 真源 = [`COMMANDS`]（单一真源，不在别处再抄一份）；非 `/` 开头或空串 ⇒ **空**
+/// （不弹菜单）；无匹配 ⇒ 空（如实，不硬塞）。
+#[must_use]
+pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
+    complete_with(input, max, &NoArgCompletions)
 }
 
 pub const COMMANDS: [(&str, &str); 28] = [
@@ -258,8 +298,54 @@ mod tests {
         assert!(complete("", COMPLETION_MAX).is_empty());
         assert!(complete("hello", COMPLETION_MAX).is_empty());
         assert!(complete(" /new", COMPLETION_MAX).is_empty());
-        // 带参数的输入（前缀里有空格）⇒ 无匹配（命令不再「半匹配」）。
+        // 带参数的输入（前缀里有空格）⇒ **命令名阶段不再命中**；无数据源 ⇒ 仍空。
         assert!(complete("/resume --all", COMPLETION_MAX).is_empty());
+    }
+
+    /// **#149 P4b**：参数阶段补全——候选由 [`ArgCompletions`] 提供，`complete_with` 按 `max` 截断。
+    #[test]
+    fn complete_with_routes_args_to_source_and_caps() {
+        /// 测试数据源：按**前缀**过滤（空前缀 ⇒ 全给），`insert` = 整行结果。
+        struct Stub;
+        impl ArgCompletions for Stub {
+            fn args_for(&self, cmd: &str, prefix: &str) -> Vec<Candidate> {
+                let opts: &[&str] = match cmd {
+                    "/model" => &["sonnet", "gpt-5", "gemini"],
+                    "/theme" => &["dark", "light", "system"],
+                    _ => &[],
+                };
+                opts.iter()
+                    .filter(|o| prefix.is_empty() || o.starts_with(prefix))
+                    .map(|o| Candidate {
+                        insert: format!("{cmd} {o}"),
+                        label: (*o).to_string(),
+                        desc: None,
+                    })
+                    .collect()
+            }
+        }
+        // 命令名阶段仍走 COMMANDS（数据源不被触）。
+        let names = complete_with("/mo", COMPLETION_MAX, &Stub);
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].insert, "/model");
+        // **空前缀（刚敲空格）⇒ 全给**（业主实测的缺口）。
+        let all = complete_with("/model ", COMPLETION_MAX, &Stub);
+        assert_eq!(all.len(), 3, "{all:?}");
+        // `insert` = **整行结果**（Tab 接受后写进输入行）。
+        assert_eq!(all[0].insert, "/model sonnet");
+        assert_eq!(all[0].label, "sonnet");
+        // 前缀过滤 + 上限截断。
+        let one = complete_with("/model gp", COMPLETION_MAX, &Stub);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].insert, "/model gpt-5");
+        let capped = complete_with("/model ", 2, &Stub);
+        assert_eq!(capped.len(), 2, "上限截断：{capped:?}");
+        // 无数据源命令 / 非斜杠输入 / `max=0` ⇒ 空。
+        assert!(complete_with("/quit ", COMPLETION_MAX, &Stub).is_empty());
+        assert!(complete_with("hello", COMPLETION_MAX, &Stub).is_empty());
+        assert!(complete_with("/model ", 0, &Stub).is_empty());
+        // 缺省源（[`NoArgCompletions`]）⇒ 带空格仍空（旧断言不破）。
+        assert!(complete_with("/model ", COMPLETION_MAX, &NoArgCompletions).is_empty());
     }
 
     /// 23 命令全解析（M1c 批 A 扩展）。

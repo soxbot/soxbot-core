@@ -528,10 +528,154 @@ fn status_snapshot(
     out
 }
 
-/// **#149 P3**：`/` 命令补全候选（真源 = `shell-tui/slash::complete`；上限 = pi
+/// **#149 P3/P4b**：`/` 补全候选（真源 = `shell-tui/slash::complete_with`；上限 = pi
 /// `autocompleteMaxVisible` = 5）——`/` 命令表的**单一真源**，cli 侧只此一处取值。
-fn slash_candidates(text: &str) -> Vec<soxbot_shell_tui::slash::Candidate> {
-    soxbot_shell_tui::slash::complete(text, soxbot_shell_tui::slash::COMPLETION_MAX)
+///
+/// 参数阶段的候选来自 [`TuiArgCompletions`]（cli 侧 IO：models.json / themes/ /
+/// 角色目录 / sessions 库）。
+fn slash_candidates(
+    text: &str,
+    args: &dyn soxbot_shell_tui::slash::ArgCompletions,
+) -> Vec<soxbot_shell_tui::slash::Candidate> {
+    soxbot_shell_tui::slash::complete_with(text, soxbot_shell_tui::slash::COMPLETION_MAX, args)
+}
+
+/// **#149 P4b**：参数补全数据源（`/model` `/theme` `/thinking` `/resume` `/role`）。
+///
+/// shell-tui 保持无 IO；本结构把运行期数据（config / models.json / 角色目录 /
+/// sessions 库）接进补全。只在输入进入「参数阶段」（含空格）时被调用 ⇒ **不在**
+/// 每次按键都读盘（命令名阶段短路）。
+struct TuiArgCompletions<'a> {
+    paths: &'a RuntimePaths,
+    /// 当前 provider（`/model` 只列本 provider 的模型）。
+    provider: &'a str,
+    store: Option<&'a soxbot_core::session::SessionStore>,
+    /// 本工作区作用域键（`/resume` 只列本工作区会话；与 P1 同源）。
+    scope: &'a str,
+}
+
+impl soxbot_shell_tui::slash::ArgCompletions for TuiArgCompletions<'_> {
+    fn args_for(&self, cmd: &str, prefix: &str) -> Vec<soxbot_shell_tui::slash::Candidate> {
+        use soxbot_shell_tui::slash::Candidate;
+        // 空前缀 ⇒ 全给（`/model ` 刚敲空格）；过滤口径 = 前缀（大小写敏感，确定性）。
+        let hit = |s: &str| prefix.is_empty() || s.starts_with(prefix);
+        match cmd {
+            "/thinking" => soxbot_core::provider::thinking::THINKING_LEVELS
+                .iter()
+                .filter(|l| hit(l))
+                .map(|l| Candidate {
+                    insert: format!("/thinking {l}"),
+                    label: (*l).to_string(),
+                    desc: None,
+                })
+                .collect(),
+            "/theme" => theme_arg_candidates(self.paths, prefix),
+            "/model" => model_arg_candidates(self.paths, self.provider, prefix),
+            "/role" => soxbot_core::prompt::list_roles(self.paths.root())
+                .into_iter()
+                .filter(|n| hit(n))
+                .map(|n| Candidate {
+                    insert: format!("/role {n}"),
+                    label: n,
+                    desc: None,
+                })
+                .collect(),
+            "/resume" => {
+                let Some(st) = self.store else {
+                    return Vec::new();
+                };
+                let Ok(list) = st.list_in(self.scope) else {
+                    return Vec::new();
+                };
+                list.into_iter()
+                    .filter(|m| hit(&m.id) || hit(short_id(&m.id)))
+                    .map(|m| Candidate {
+                        insert: format!("/resume {}", m.id),
+                        label: format!("{} {}", short_id(&m.id), m.title),
+                        desc: Some(workspace_tag(m.cwd.as_deref())),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 主题候选（`/theme`）：内置三档 + `themes/*.json` 自定义名（按名排序）。
+fn theme_arg_candidates(
+    paths: &RuntimePaths,
+    prefix: &str,
+) -> Vec<soxbot_shell_tui::slash::Candidate> {
+    use soxbot_shell_tui::slash::Candidate;
+    let mut rows: Vec<(String, String)> = vec![
+        ("dark".to_string(), "内置（暗）".to_string()),
+        ("light".to_string(), "内置（亮）".to_string()),
+        ("system".to_string(), "跟随系统".to_string()),
+    ];
+    if let Ok(rd) = std::fs::read_dir(paths.root().join("themes")) {
+        let mut custom: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension().is_none_or(|x| x != "json") {
+                    return None;
+                }
+                p.file_stem().and_then(|s| s.to_str()).map(str::to_string)
+            })
+            .collect();
+        custom.sort();
+        for n in custom {
+            rows.push((n, "自定义（themes/）".to_string()));
+        }
+    }
+    rows.into_iter()
+        .filter(|(n, _)| prefix.is_empty() || n.starts_with(prefix))
+        .map(|(n, d)| Candidate {
+            insert: format!("/theme {n}"),
+            label: n,
+            desc: Some(d),
+        })
+        .collect()
+}
+
+/// 模型候选（`/model`）：**当前 provider** 下的模型 id（按 id 排序，确定性）。
+///
+/// 读盘失败（models.json 缺失/损坏）⇒ **空**（不弹错候选；`/model <名>` 的
+/// fail-loud 校验仍在提交侧，本处不抢）。
+fn model_arg_candidates(
+    paths: &RuntimePaths,
+    provider: &str,
+    prefix: &str,
+) -> Vec<soxbot_shell_tui::slash::Candidate> {
+    use soxbot_shell_tui::slash::Candidate;
+    let Ok(cfg) =
+        soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
+    else {
+        return Vec::new();
+    };
+    let Some(entry) = cfg.providers.get(provider) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(String, String)> = entry
+        .models
+        .iter()
+        .map(|(id, def)| {
+            let mut d = format!("ctx {} / out {}", def.context_window, def.max_tokens);
+            if def.reasoning {
+                d.push_str(" · reasoning");
+            }
+            (id.clone(), d)
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.into_iter()
+        .filter(|(id, _)| prefix.is_empty() || id.starts_with(prefix))
+        .map(|(id, d)| Candidate {
+            insert: format!("/model {id}"),
+            label: id,
+            desc: Some(d),
+        })
+        .collect()
 }
 
 /// **#149 P3**：补全菜单态同步（**纯函数**，便于「按键前」「出帧前」两处调用同一口径）。
@@ -1515,8 +1659,14 @@ pub fn run_tui(
                 return TuiExit::Error(format!("终端读取失败：{e}"));
             }
         };
-        // **#149 P3**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是**本帧将渲染**的同一份候选）。
-        let candidates = slash_candidates(line.text());
+        // **#149 P3/P4b**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是**本帧将渲染**的同一份候选）。
+        let args_src = TuiArgCompletions {
+            paths: &paths,
+            provider: &config.default_provider,
+            store: store.as_ref(),
+            scope: &scope,
+        };
+        let candidates = slash_candidates(line.text(), &args_src);
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -2623,7 +2773,13 @@ pub fn run_tui(
         // **#149 P3**：`/` 命令补全菜单态——候选真源 `slash::complete`（上限照 pi
         // `autocompleteMaxVisible` = 5）。**输入一变** ⇒ 选中项归零、手动关掉的菜单**重新弹出**
         // （pi `updateAutocomplete()` 同款：只在输入变化时重置；否则会把用户的 Esc 当永久关闭）。
-        let candidates = slash_candidates(line.text());
+        let args_src = TuiArgCompletions {
+            paths: &paths,
+            provider: &config.default_provider,
+            store: store.as_ref(),
+            scope: &scope,
+        };
+        let candidates = slash_candidates(line.text(), &args_src);
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -6962,6 +7118,129 @@ fn tui3_border_color_follows_thinking_level() {
         let ok = apply_model_choice(&paths, &mut config, "glm-4.7");
         assert!(ok.contains('✔'), "成功路径应回显落地结果：{ok}");
         assert_eq!(config.default_model, "glm-4.7", "内存热生效");
+    }
+
+    /// **#149 P4b**：参数补全数据源——`/thinking` `/model` `/theme` `/role` `/resume` 各有候选；
+    /// **空前缀 ⇒ 全给**（业主实测「敲了空格就什么都不补」）；过滤 = 前缀。
+    #[test]
+    fn p4b_arg_completions_cover_the_named_commands() {
+        use soxbot_shell_tui::slash::ArgCompletions as _;
+        let (_config, paths, workspace, _info, _tmp) = deps();
+        let scope = soxbot_core::session::scope_key(&workspace);
+        // 自定义主题 + 角色 + 本工作区两个会话。
+        std::fs::create_dir_all(paths.root().join("themes")).unwrap();
+        std::fs::write(
+            paths.root().join("themes/mono.json"),
+            r#"{"name":"mono","appearance":"dark","colors":{}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(paths.root().join("roles")).unwrap();
+        std::fs::write(paths.root().join("roles/reviewer.md"), "审查员").unwrap();
+        let sessions_dir = paths.root().join("sessions");
+        let st = soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("store");
+        let a = st.create_session_in("甲", Some(&scope)).expect("甲");
+        st.create_session_in("乙", Some("/elsewhere")).expect("乙");
+        let src = TuiArgCompletions {
+            paths: &paths,
+            provider: "jingyuan",
+            store: Some(&st),
+            scope: &scope,
+        };
+        let ins = |v: &[soxbot_shell_tui::slash::Candidate]| -> Vec<String> {
+            v.iter().map(|c| c.insert.clone()).collect()
+        };
+        // `/thinking ` ⇒ 七档全给（空前缀）。
+        assert_eq!(
+            ins(&src.args_for("/thinking", "")),
+            ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+                .map(|l| format!("/thinking {l}"))
+                .to_vec()
+        );
+        // 前缀过滤。
+        assert_eq!(ins(&src.args_for("/thinking", "me")), ["/thinking medium"]);
+        // `/model ` ⇒ 本 provider 的模型（按 id 排序）+ ctx/out 说明。
+        let models = src.args_for("/model", "");
+        assert_eq!(ins(&models), ["/model glm-4.7", "/model glm-5.3"]);
+        assert!(models[0].desc.as_deref().unwrap().contains("ctx 32000"), "{models:?}");
+        assert!(src.args_for("/model", "glm-5").len() == 1);
+        // 未知 provider / 无 models.json ⇒ 空（不弹错候选）。
+        let no_provider = TuiArgCompletions { provider: "nope", ..src };
+        assert!(no_provider.args_for("/model", "").is_empty());
+        let src = TuiArgCompletions {
+            paths: &paths,
+            provider: "jingyuan",
+            store: Some(&st),
+            scope: &scope,
+        };
+        // `/theme ` ⇒ 内置三档 + 自定义主题。
+        let themes = ins(&src.args_for("/theme", ""));
+        assert_eq!(themes, ["/theme dark", "/theme light", "/theme system", "/theme mono"]);
+        assert_eq!(ins(&src.args_for("/theme", "li")), ["/theme light"]);
+        // `/role ` ⇒ 角色目录（排序）。
+        assert_eq!(ins(&src.args_for("/role", "")), ["/role reviewer"]);
+        // `/resume ` ⇒ **只列本工作区**（P1 作用域）+ label 带短 id/标题。
+        let resumes = src.args_for("/resume", "");
+        assert_eq!(resumes.len(), 1, "跨工作区不得出现：{resumes:?}");
+        assert_eq!(resumes[0].insert, format!("/resume {}", a.id));
+        assert!(resumes[0].label.contains("甲"), "{resumes:?}");
+        // 无会话库 ⇒ 空（不 panic）。
+        let no_store = TuiArgCompletions {
+            paths: &paths,
+            provider: "jingyuan",
+            store: None,
+            scope: &scope,
+        };
+        assert!(no_store.args_for("/resume", "").is_empty());
+        // 未支持命令 ⇒ 空。
+        assert!(src.args_for("/quit", "").is_empty());
+    }
+
+    /// **#149 P4b 全链路**：`/model `（空格已敲）⇒ 菜单给出参数候选；`Tab` 接受 ⇒
+    /// 输入行变为**整行** `/model glm-4.7`（不再什么都不补）。
+    #[test]
+    fn p4b_space_triggers_argument_completion_and_tab_accepts() {
+        let (config, paths, workspace, info, _tmp) = deps();
+        let mut keys: Vec<Key> = Vec::new();
+        keys.extend(text_keys("/model "));
+        keys.extend([Key::Tab]); // 接受首条候选
+        keys.push(Key::CtrlC); // 退出（不再向已补全的行追加字符）
+        let mut backend = MockBackend::new(keys, false);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 空格后确有候选（修的就是「敲了空格就什么都不补」）。
+        assert!(backend.frames_contain("glm-5.3"), "参数候选应上屏");
+        // Tab 接受 ⇒ 输入行是**整行**结果（insert 语义：清空 + 写入）。
+        assert!(
+            backend.frames_contain("> /model glm-4.7"),
+            "Tab 后输入行应为整行 /model glm-4.7；末帧：{:?}",
+            backend.last_frame()
+        );
     }
 
     /// 助手层：模型选择器**跨 provider** 也要真换（先全量校验 ⇒ 不半切换）。

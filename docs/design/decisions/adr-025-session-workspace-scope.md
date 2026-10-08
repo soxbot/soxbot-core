@@ -59,7 +59,7 @@ pi 依据：编辑器 `autocompleteProvider` + `triggerCharacters`（`/`、`@`�
 | **绘制位置** | 候选画在**输入框之外**（上边框**之上**）——业主实测口径：「命令列表要在输入框外，不受输入框高度限制」；顺序 = 正文 → 菜单 → 上边框 → 输入行 | **本仓自定**（pi 候选位置随编辑器实现；业主口径优先） |
 | 与 P2 的关系 | 两者**互斥**：选择器打开时吞掉全部按键（含 Tab/↑↓），`/` 补全菜单只在**行编辑**状态下工作 | 本仓（选择器是「选一份数据」，补全是「补一段文本」，交互模型不同） |
 
-## 2d. #149 P4：补全对齐 pi（P4-1 已落地；P4a/P4b/P4c 待做）
+## 2d. #149 P4：补全对齐 pi（P4-1 / P4b 已落地；P4a / P4c **待业主裁定**）
 
 **pi 实测口径**（`dist/bundle/chunks/chunk-64GOPQSC.js` `CombinedAutocompleteProvider`）：
 
@@ -72,19 +72,40 @@ pi 依据：编辑器 `autocompleteProvider` + `triggerCharacters`（`/`、`@`�
 - 其余：`extractPathPrefix` ⇒ 路径补全；
 - 显示上限 = `autocompleteMaxVisible`（缺省 **5**，夹 3..20）——与本仓 `COMPLETION_MAX = 5` 一致。
 
-**P4-1（本次落地）**：候选从「只有名字」升级为「名字 + 说明」，并把候选项结构从 `&'static str`
+**P4-1（已落地）**：候选从「只有名字」升级为「名字 + 说明」，并把候选项结构从 `&'static str`
 改成 owned [`Candidate`]（`insert` / `label` / `desc`）——这是 P4a/P4b/P4c 的地基（参数补全、
 文件补全都要「显示名 ≠ 插入文本」）。命令说明表 = `shell-tui/src/slash.rs::COMMANDS`（**唯一真源**，
 不再在别处抄一份）；说明色 = 主题 `muted`（`CompletionView.desc_sgr`，空串 ⇒ 不带色）。
+`Candidate.insert` 的不变量 = **Tab 接受后写进输入行的整行文本**（上层 Tab 处理只做「清空 + 写入」）。
 
-**待做**：**P4b** `/cmd <arg>` 参数补全；**P4c** 技能命令入补全 + 裸名匹配；**P4a** `@path` 文件补全
-（本仓 `@` 附件语义已在 #132 落地 ⇒ 缺的只是补全）。
+**P4b（已落地）**：`/cmd <arg>` 参数补全——`/thinking` / `/theme` / `/model` / `/resume` / `/role`。
+
+- **架构**：`slash::complete_with(input, max, &dyn ArgCompletions)`——命令名阶段仍走 `COMMANDS`
+  前缀过滤；**含空格** ⇒ 进入参数阶段，候选**全部**来自注入的数据源（shell-tui 保持无 IO，
+  cli 侧 `TuiArgCompletions` 接 config / `models.json` / 角色目录 / sessions 库）。
+- **空前缀 ⇒ 全给**（`/model ` 刚敲空格就列全部候选）——修的正是业主实测的「敲了空格就什么都不补」。
+- **过滤口径归数据源**（pi `getArgumentCompletions(argumentText)` 同权责）；`complete_with` 只按 `max` 截断。
+- **参数候选**：`/thinking` 七档；`/theme` 内置三档 + `themes/*.json` 自定义名；`/model` **当前 provider**
+  的模型 id（按 id 排序，带 `ctx/out` 说明）；`/resume` **本工作区**会话（与 P1 同源，label 带短 id/标题）；
+  `/role` 角色目录名（排序）。读盘失败（`models.json` 缺失等）⇒ **空**（不弹错候选；提交侧的
+  fail-loud 校验不变）。
+- **`Candidate.insert` = 整行**（`/model sonnet`），故 Tab 处理无需改动（仍是「清空输入行 + 写入 insert」）。
+
+**待业主裁定（不作为本轮已实现）**：
+
+| 项 | 事实（实测读码） | 为何需要裁定 |
+| --- | --- | --- |
+| **P4a** `@path` 文件补全 | 本仓 `@path` 附件**只存在于 `-p` 面**（#132 明确「Out of scope: TUI」，`main.rs::run_tui_round` 传 `FirstInputs::default()` 并注「TUI 面附件属 MM-5」） ⇒ **TUI 输入行的 `@path` 目前只是字面文本**，没有「附件语义」可补 | 先做**补全**会补出一个**没有语义的候选**（补全 ≠ 附件）⇒ 属「宣称面失真」。要么先做 TUI `@path` 附件（MM-5 范围），要么整件后置 |
+| **P4c** 技能命令入补全 + 裸名匹配 | 本仓**没有** `skill:<id>` 命令面：`slash::parse` 无 `skill:` 分支，`COMMANDS` 也无技能项；技能是**发现后自动进系统提示层 4**（非「命令」） | 无「技能命令」可入补全。若按 pi 语义新增 `skill:<id>` 命令，就是**新增一条命令面**（含执行语义），不是补全改动，需另立 Issue |
+
+> **修正**（P4-1 提交 `b377460` 的 ADR 行曾写「本仓 `@` 附件语义已在 #132 落地 ⇒ 缺的只是补全」）：
+> 该句**不准确**——#132 的范围**显式排除 TUI**（见上表证据）。此处按事实更正。
 
 ## 3. 明确不做（本 ADR 不承诺）
 
 - 跨工作区的**合并视图**（pi 也没有把两个目录的会话混在一个列表里）；
 - 旧会话归属的**启发式回填**（禁止；见决策 4）；
-- `@path` 文件补全（P3 之后另立，若有需要）。
+- **P4a/P4c** 的具体实现（理由与前提前提见 §2d 末表，**待业主裁定**后再定是否另立 Issue）。
 
 ## 4. 影响面
 
