@@ -105,6 +105,14 @@ export JINGYUAN_API_KEY=…                    # ~/.soxbot/config.json 已配 pr
 | D-7f | 看候选的**位置** | 候选在**输入框上边框之外**（框上方），不是框内 —— 业主实测口径（不受输入框高度限制） |
 | D-7e | 在**全屏**模式下重做 D-7a~D-7d | 同样可用（候选画在输入框上方，文档区自动让位） |
 
+## 4d. 会话列表与主题背景（业主实测两条，事实记录）
+
+| # | 事实 | 依据 |
+| --- | --- | --- |
+| D-8a | **v1 老会话没有工作区信息**：`~/.soxbot/sessions/index.db` 里 60 条 `cwd` 为空；61 个 journal 的 `header`/`message`/`event` 均无 cwd 字段 ⇒ **不可回填**。它们只出现在 `/resume --all`（标注「位置未知」）。 | ADR-025 §2b；实测（见 Epic #149 评论） |
+| D-8b | **整屏背景归终端，不归主题**：pi 主题 56 个 token 全是前景色/块级底色，**没有整屏背景 token**（`export.pageBg` 仅用于 HTML 导出）⇒ 背景 = 终端背景色。三套主题只改文字/边框/用户消息条/工具块底色。 | pi `dark.json`/`light.json`/`theme-schema.json` 实测；本仓 pty 实测（`dark` 用户条 `48;2;33;59;73` / `light` `48;2;223;231;236` / `system` `48;2;31;52;63`） |
+| D-8c | `theme system` 会 OSC 11 查终端背景（pi 同款，100ms 窗口；不答 ⇒ 落暗色系保可用）。浅色终端下它会生成浅色系（≈ `light`）。 | `main.rs` `if theme_name == "system"` 分支 |
+
 ## 5. 已知差异（**不是缺陷**，别当 bug 报）
 
 | 编号 | 现象 | 原因 / 承接 |
