@@ -43,6 +43,7 @@
 | [adr-025](adr-025-session-workspace-scope.md) | **会话语义：工作区作用域**（`sessions.cwd` = schema **v2**；`/resume`/`-c`/`-r` 缺省只看本工作区；`--all` 逃生舱；旧会话「位置未知」不回填）+ 选择器/Tab 补全口径（P2/P3） | accepted（[#149](https://github.com/soxbot/soxbot-core/issues/149) P1 已落地） |
 | [adr-026](adr-026-approval-bridge-session-scope.md) | **审批桥：会话级「总是允许」+ 常驻应答通道**（`a` 跨轮保持、不再静默代拒；与 pi「不逐条问」的差异登记） | accepted |
 | [adr-027](adr-027-approval-default-parity-with-pi.md) | **审批缺省姿态：对齐 pi**（`approval.mode` 三态 `auto`/`ask`/`deny-bash`，**缺省 `auto`** = 不逐条审批；`-p` 缺省同改；严格模式须显式 `--no-approve`） | accepted |
+| [adr-028](adr-028-advisor-dual-model-collaboration.md) | **双模型协作第一轴：advisor 顾问工具**（主模型自主唤起更强模型做只读咨询；agent-loop 拦截 / Declined 内置模板 / rank 声明制配对 / 模型自主触发 / `active_tool_defs` 三面同源注入 / 免审批只读子会话 / `advising.finished` 独立记账；与 Claude 子代理差异表 6 条） | accepted（[#151](https://github.com/soxbot/soxbot-core/issues/151)） |
 
 ## 待决事项
 
