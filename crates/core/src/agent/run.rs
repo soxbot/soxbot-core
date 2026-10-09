@@ -51,6 +51,9 @@ pub struct AgentLoop<'a> {
     /// （CLI 与角色段已在 CLI 侧归并——单一真源）。模型不支持推理 ⇒ 经 [`plan_request`] 降级为
     /// 不发送（并在 runtime 侧**显式告警**，不静默）。
     pub thinking: ThinkingLevel,
+    /// #151 顾问模型（选填；`None` = 未配置 = 现状 AC-11）。
+    /// 配置 ⇒ `advisor_tool_def()` 注入工具段 + 主循环拦截执行（D1①）。
+    pub advisor: Option<&'a SelectedModel>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -77,6 +80,7 @@ impl<'a> AgentLoop<'a> {
             image_auto_resize: true,
             max_tool_rounds: MAX_TOOL_ROUNDS,
             thinking: ThinkingLevel::Off,
+            advisor: None,
         }
     }
 
@@ -199,11 +203,19 @@ impl<'a> AgentLoop<'a> {
                 messages: messages.clone(),
                 // #115：可用集唯一函数——prompt 工具段与 request.tools 同源
                 //（禁用/角色裁减一处生效，杜绝「看得见调不动」）。
-                tools: crate::tools::registry::active_tool_defs(
-                    self.registry.defs().into_iter().cloned().collect(),
-                    &self.net_config,
-                    self.role_policy.as_ref(),
-                ),
+                tools: {
+                    // #151 T2：advisor 注入（D5 工具选择层；未配置 ⇒ 不 push ⇒ AC-11 逐字节不变）。
+                    let mut defs: Vec<ToolDef> =
+                        self.registry.defs().into_iter().cloned().collect();
+                    if self.advisor.is_some() {
+                        defs.push(crate::agent::advisor::tool_def());
+                    }
+                    crate::tools::registry::active_tool_defs(
+                        defs,
+                        &self.net_config,
+                        self.role_policy.as_ref(),
+                    )
+                },
                 max_output_tokens: self.model.caps.max_tokens,
                 // #126：档位落请求（plan 已按模型能力降级 ⇒ 不支持时这里为 Off）。
                 thinking: if plan.use_reasoning {
@@ -212,6 +224,11 @@ impl<'a> AgentLoop<'a> {
                     ThinkingLevel::Off
                 },
             };
+            // #151 D5/AC-12：advisor 是否在本轮**可用集**里（过滤层同源判定）。
+            // 未过过滤（`-xt advisor`/角色裁减/`-nt`）⇒ 模型硬调时落 registry fail-loud「未知工具」。
+            let advisor_active = self
+                .advisor
+                .is_some_and(|_| request.tools.iter().any(|d| d.name == crate::agent::advisor::ADVISOR_TOOL_NAME));
             let mut stream = match self.transport.stream(self.model, &request, plan.use_tools) {
                 Ok(s) => s,
                 Err(e) => {
@@ -315,6 +332,30 @@ impl<'a> AgentLoop<'a> {
                     name: call.name.clone(),
                     args: args.clone(),
                 });
+                // #151 T2：advisor 拦截（D1①：不进 registry::execute；只读咨询，免审批 D6）。
+                if call.name == crate::agent::advisor::ADVISOR_TOOL_NAME && advisor_active
+                    && let Some(advisor) = self.advisor {
+                        let started_at = std::time::Instant::now();
+                        let (out_text, ok, status, tokens_in, tokens_out) =
+                            self.execute_advisor(advisor, &messages, cancel);
+                        let duration_ms = started_at.elapsed().as_millis() as u64;
+                        executed += 1;
+                        on_event(&RunEvent::ToolFinished {
+                            name: call.name.clone(),
+                            ok,
+                            summary: crate::agent::events::truncate_tool_text(&out_text),
+                            duration_ms,
+                        });
+                        on_event(&RunEvent::AdvisingFinished {
+                            model: advisor.model.clone(),
+                            status,
+                            tokens_in,
+                            tokens_out,
+                        });
+                        messages.push(ChatMessage::tool_result(&call.id, &out_text));
+                        continue;
+                    }
+                    // 未配置但模型仍调（不该发生——未进工具段）⇒ 落 registry fail-loud。
                 let ctx = ToolContext::new(
                     self.sandbox,
                     self.gate,
@@ -388,6 +429,85 @@ impl<'a> AgentLoop<'a> {
         {
             artifacts.push(resolved);
         }
+    }
+
+    /// #151 T2：顾问执行（D1① 拦截路径；不进 `registry::execute`）。
+    ///
+    /// 顾问请求 = 全量会话（AC-2）+ 顾问提示模板（D2①）作 system + **无工具**
+    /// （AC-7 递归防护：`use_tools=false` ⇒ 顾问不可能再咨询顾问）。三态（AC-3）：
+    /// Reviewed/Declined/Unavailable **都回主模型继续，不炸会话**（AC-6）。
+    ///
+    /// 返回 `(tool_result 文本, ok, 状态, input_tokens, output_tokens)`。
+    fn execute_advisor(
+        &self,
+        advisor: &SelectedModel,
+        messages: &[ChatMessage],
+        cancel: &AtomicBool,
+    ) -> (
+        String,
+        bool,
+        crate::agent::advisor::AdvisorStatus,
+        u64,
+        u64,
+    ) {
+        use crate::agent::advisor::{ADVISOR_SYSTEM_PROMPT, AdvisorStatus, detect_outcome};
+        // AC-2：全量会话（真源 = 内存 messages）；顾问系统提示替换主系统提示。
+        let mut adv = Vec::with_capacity(messages.len());
+        adv.push(ChatMessage::new(Role::System, ADVISOR_SYSTEM_PROMPT));
+        for m in messages.iter().skip(1) {
+            adv.push(m.clone());
+        }
+        // AC-7：无工具（use_tools=false ⇒ 顾问不可能再咨询顾问）。
+        let request = ChatRequest {
+            messages: adv,
+            tools: Vec::new(),
+            max_output_tokens: advisor.caps.max_tokens,
+            thinking: ThinkingLevel::Off,
+        };
+        let stream = match self.transport.stream(advisor, &request, false) {
+            Ok(s) => s,
+            Err(e) => {
+                // AC-3/AC-6 Unavailable：错误码透传，不炸会话。
+                return (
+                    format!("Advisor unavailable（{e})"),
+                    false,
+                    AdvisorStatus::Unavailable,
+                    0,
+                    0,
+                );
+            }
+        };
+        let mut text = String::new();
+        let mut usage: Option<StreamUsage> = None;
+        for ev in stream {
+            let ev = match ev {
+                Ok(e) => e,
+                Err(_) => break, // 流中途错误 ⇒ 以已收文本判定（诚实）
+            };
+            match ev {
+                StreamEvent::TextDelta(t) => text.push_str(&t),
+                StreamEvent::Usage(u) => {
+                    usage = Some(match usage.take() {
+                        Some(prev) => prev.merge(u),
+                        None => u,
+                    });
+                }
+                _ => {}
+            }
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        let (tokens_in, tokens_out) = usage
+            .map(|u| (u.input_tokens, u.output_tokens))
+            .unwrap_or((0, 0));
+        let (status, body) = detect_outcome(&text);
+        let out_text = match status {
+            AdvisorStatus::Reviewed => body,
+            AdvisorStatus::Declined => format!("顾问拒绝就本请求给出意见：{body}"),
+            AdvisorStatus::Unavailable => body,
+        };
+        (out_text, true, status, tokens_in, tokens_out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1478,5 +1598,419 @@ mod tests {
                 "caps.reasoning={caps_reasoning}，档位 {level:?} 应落为 {want:?}"
             );
         }
+    }
+
+    // ── #151 advisor 顾问工具（T2 核心：拦截/注入/三态/递归防护/零回归）──
+
+    /// 顾问模型（与主模型 `mock-model` 区分，供 DualTransport 路由）。
+    fn advisor_sel() -> SelectedModel {
+        let mut m = sel();
+        m.model = "advisor-model".into();
+        m
+    }
+
+    /// 双模型 transport：按 `sel.model` 路由——主模型走 `main` 脚本，顾问走 `adv` 脚本。
+    /// `adv_err=true` ⇒ 顾问 stream 返回 Err（测 Unavailable）。
+    struct DualTransport {
+        main: Vec<String>,
+        adv: Vec<String>,
+        adv_err: bool,
+        main_served: AtomicUsize,
+        adv_served: AtomicUsize,
+        seen: std::sync::Mutex<Vec<ChatRequest>>,
+    }
+
+    impl DualTransport {
+        fn new(main: Vec<String>, adv: Vec<String>) -> Self {
+            Self {
+                main,
+                adv,
+                adv_err: false,
+                main_served: AtomicUsize::new(0),
+                adv_served: AtomicUsize::new(0),
+                seen: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+        fn with_adv_err(mut self) -> Self {
+            self.adv_err = true;
+            self
+        }
+        fn advisor_requests(&self) -> Vec<ChatRequest> {
+            self.seen
+                .lock()
+                .expect("seen")
+                .iter()
+                .filter(|r| r.tools.is_empty())
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl ChatTransport for DualTransport {
+        fn stream(
+            &self,
+            sel: &SelectedModel,
+            request: &ChatRequest,
+            _use_tools: bool,
+        ) -> Result<ChatStream, ProviderError> {
+            self.seen.lock().expect("seen").push(request.clone());
+            if sel.model == "advisor-model" {
+                if self.adv_err {
+                    return Err(ProviderError::Network {
+                        url: "adv://mock".into(),
+                        detail: "顾问 provider 不可用（测试注入）".into(),
+                    });
+                }
+                let idx = self.adv_served.fetch_add(1, Ordering::SeqCst);
+                let body = self.adv.get(idx).ok_or_else(|| ProviderError::Network {
+                    url: "adv://mock".into(),
+                    detail: "顾问脚本轮次耗尽".into(),
+                })?;
+                return Ok(ChatStream::from_sse_text(
+                    crate::provider::config::Api::OpenAiCompletions,
+                    body,
+                ));
+            }
+            let idx = self.main_served.fetch_add(1, Ordering::SeqCst);
+            let body = self.main.get(idx).ok_or_else(|| ProviderError::Network {
+                url: "main://mock".into(),
+                detail: "主脚本轮次耗尽".into(),
+            })?;
+            Ok(ChatStream::from_sse_text(
+                crate::provider::config::Api::OpenAiCompletions,
+                body,
+            ))
+        }
+    }
+
+    /// TC-AC1-1：模型调 advisor ⇒ 拦截执行（不进 registry）；事件序列含
+    /// ToolStarted(name=advisor)+ToolFinished+AdvisingFinished(Reviewed)。
+    #[test]
+    fn tc_ac1_1_advisor_intercept_and_events() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let transport = DualTransport::new(
+            vec![
+                format!(
+                    "{}{}{}",
+                    sse_content("让我咨询顾问。"),
+                    sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
+                    sse_done("tool_calls")
+                ),
+                format!("{}{}", sse_content("综合意见后完成。"), sse_done("stop")),
+            ],
+            vec![format!("{}{}", sse_content("这是我的意见。"), sse_done("stop"))],
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.rounds, 2, "顾问占工具轮不另计 round");
+        let evs = collector.events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolStarted { name, .. } if name == "advisor"
+            )),
+ "缺 ToolStarted(advisor)"
+        );
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolFinished { name, ok: true, .. } if name == "advisor"
+            )),
+            "缺 ToolFinished(advisor, ok=true)"
+        );
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::AdvisingFinished { status, .. } if *status == crate::agent::advisor::AdvisorStatus::Reviewed
+            )),
+            "缺 AdvisingFinished(Reviewed)"
+        );
+    }
+
+    /// TC-AC2-1 + TC-AC7-1：顾问请求 = 全量会话（含历史/工具往返）+ 无工具。
+    #[test]
+    fn tc_ac2_1_ac7_1_advisor_sees_full_session_no_tools() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let transport = DualTransport::new(
+            vec![
+                format!(
+                    "{}{}{}",
+                    sse_content("先问顾问。"),
+                    sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
+                    sse_done("tool_calls")
+                ),
+                format!("{}{}", sse_content("完成。"), sse_done("stop")),
+            ],
+            vec![format!("{}{}", sse_content("意见。"), sse_done("stop"))],
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let history = vec![
+            ChatMessage::new(Role::User, "之前的问题"),
+            ChatMessage::new(Role::Assistant, "之前的回答"),
+        ];
+        let _ = loop_.run_with_history("本轮目标", &history, &cancel, &mut on_event);
+        let adv_reqs = transport.advisor_requests();
+        assert_eq!(adv_reqs.len(), 1, "顾问恰被调一次");
+        let req = &adv_reqs[0];
+        // AC-7：顾问请求**无工具**（use_tools=false ⇒ 递归防护）。
+        assert!(req.tools.is_empty(), "顾问请求不该带工具");
+        // AC-2：全量会话——System(顾问提示) + 历史(2) + 本轮 User(1) + 当前轮
+        //   assistant_with_calls(1，含 advisor 调用本身) = 5。
+        assert!(
+            req.messages.len() >= 5,
+            "顾问请求应含顾问 system + 全部历史 + 本轮 goal + 当前轮 assistant_with_calls"
+        );
+        assert!(
+            req.messages
+                .iter()
+                .any(|m| m.text_ref().contains("本轮目标")),
+            "顾问请求应含本轮 goal"
+        );
+        assert!(
+            req.messages
+                .iter()
+                .any(|m| m.text_ref().contains("之前的回答")),
+            "顾问请求应含历史回答"
+        );
+        assert_eq!(
+            req.messages[0].role,
+            Role::System,
+            "顾问请求首条 = 顾问 system 提示"
+        );
+    }
+
+    /// TC-AC3-1 + TC-AC6-1：三态诚实面——Reviewed/Declined/Unavailable
+    /// 都回主模型继续、不炸会话（Unavailable 后主循环仍 Succeeded）。
+    #[test]
+    fn tc_ac3_1_ac6_1_advisor_three_states_no_crash() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let main = vec![
+            format!(
+                "{}{}{}",
+                sse_content("问顾问。"),
+                sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("继续完成。"), sse_done("stop")),
+        ];
+        // Reviewed
+        {
+            let transport = DualTransport::new(
+                main.clone(),
+                vec![format!("{}{}", sse_content("这是建议。"), sse_done("stop"))],
+            );
+            let mut loop_ =
+                AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg);
+            loop_.advisor = Some(&adv);
+            let cancel = AtomicBool::new(false);
+            let collector = EventCollector::new();
+            let sink = collector.clone();
+            let mut on_event = move |ev: &RunEvent| sink.push(ev);
+            let report = loop_.run("问", &cancel, &mut on_event);
+            assert_eq!(report.outcome, RunOutcome::Succeeded, "Reviewed 后主循环成功");
+            let summary = collector
+                .events()
+                .into_iter()
+                .find_map(|e| match e {
+                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => Some(summary),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            assert!(summary.contains("这是建议"), "Reviewed 文案 = 意见全文");
+        }
+        // Declined
+        {
+            let transport = DualTransport::new(
+                main.clone(),
+                vec![format!(
+                    "{}{}",
+                    sse_content("DECLINED: 信息不足，无法判断"),
+                    sse_done("stop")
+                )],
+            );
+            let mut loop_ =
+                AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg);
+            loop_.advisor = Some(&adv);
+            let cancel = AtomicBool::new(false);
+            let collector = EventCollector::new();
+            let sink = collector.clone();
+            let mut on_event = move |ev: &RunEvent| sink.push(ev);
+            let report = loop_.run("问", &cancel, &mut on_event);
+            assert_eq!(report.outcome, RunOutcome::Succeeded, "Declined 后主循环成功");
+            let summary = collector
+                .events()
+                .into_iter()
+                .find_map(|e| match e {
+                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => Some(summary),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            assert!(
+                summary.contains("顾问拒绝就本请求给出意见：信息不足"),
+                "Declined 文案 = 拒绝+理由"
+            );
+        }
+        // Unavailable（顾问 provider 报错）
+        {
+            let transport = DualTransport::new(main.clone(), vec![]).with_adv_err();
+            let mut loop_ =
+                AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg);
+            loop_.advisor = Some(&adv);
+            let cancel = AtomicBool::new(false);
+            let collector = EventCollector::new();
+            let sink = collector.clone();
+            let mut on_event = move |ev: &RunEvent| sink.push(ev);
+            let report = loop_.run("问", &cancel, &mut on_event);
+            assert_eq!(report.outcome, RunOutcome::Succeeded, "Unavailable 后主循环仍成功（AC-6）");
+            let evs = collector.events();
+            let summary = evs
+                .iter()
+                .find_map(|e| match e {
+                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => Some(summary.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            assert!(summary.contains("Advisor unavailable"), "Unavailable 文案含错误码");
+            assert!(
+                evs.iter().any(|e| matches!(
+                    e,
+                    RunEvent::AdvisingFinished { status, .. } if *status == crate::agent::advisor::AdvisorStatus::Unavailable
+                )),
+                "Unavailable ⇒ AdvisingFinished(Unavailable)"
+            );
+        }
+    }
+
+    /// TC-AC11-1：未配置 advisor ⇒ 工具段无 advisor（逐字节零回归）。
+    #[test]
+    fn tc_ac11_1_no_advisor_zero_regression() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("好"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let _ = loop_.run("问", &cancel, &mut on_event);
+        let seen = transport.seen.lock().expect("seen");
+        assert!(
+            !seen[0].tools.iter().any(|d| d.name == "advisor"),
+            "未配置 ⇒ 工具段不含 advisor（AC-11）"
+        );
+    }
+
+    /// TC-AC12-1：`-xt advisor`（cli_deny）⇒ 三面同步无 advisor；模型硬调时
+    /// 落 registry fail-loud「未知工具」（调不到），不触发顾问执行。
+    #[test]
+    fn tc_ac12_1_advisor_excluded_by_cli_deny() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let transport = DualTransport::new(
+            vec![
+                format!(
+                    "{}{}{}",
+                    sse_content("问顾问。"),
+                    sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
+                    sse_done("tool_calls")
+                ),
+                format!("{}{}", sse_content("继续。"), sse_done("stop")),
+            ],
+            vec![format!("{}{}", sse_content("不该被调到。"), sse_done("stop"))],
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        loop_.role_policy = Some(crate::tools::registry::RolePolicy {
+            allow: Default::default(),
+            deny: Default::default(),
+            cli_allow: None,
+            cli_deny: ["advisor".to_string()].into_iter().collect(),
+            cli_no_tools: false,
+            cli_no_builtin: false,
+        });
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _report = loop_.run("问", &cancel, &mut on_event);
+        let evs = collector.events();
+        // 三面同步无 advisor：request.tools 不含。
+        let seen = transport.seen.lock().expect("seen");
+        assert!(
+            !seen.iter().any(|r| r.tools.iter().any(|d| d.name == "advisor")),
+            "cli_deny ⇒ request.tools 不含 advisor"
+        );
+        // 顾问未被真正执行（无 AdvisingFinished）。
+        assert!(
+            !evs.iter().any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
+            "cli_deny ⇒ 顾问不执行（无 AdvisingFinished）"
+        );
+        // 硬调 ⇒ fail-loud（ToolFinished ok=false，registry 未知工具）。
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolFinished { name, ok: false, .. } if name == "advisor"
+            )),
+            "硬调 advisor ⇒ registry fail-loud（ok=false）"
+        );
     }
 }

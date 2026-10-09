@@ -13,6 +13,7 @@
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "agent";
 
+pub mod advisor;
 pub mod contract;
 pub mod events;
 pub mod report;

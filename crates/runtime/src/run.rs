@@ -1010,7 +1010,10 @@ impl RpcProjector {
                 })
             }
             // 无对应体 ⇒ 跳过（诚实不出帧）。
-            RunEvent::RoundStarted(_) | RunEvent::ReasoningDelta(_) => return None,
+            // #151：AdvisingFinished 无独立 wire 体——TUI/journal 直接消费事件流（T3）。
+            RunEvent::RoundStarted(_)
+            | RunEvent::ReasoningDelta(_)
+            | RunEvent::AdvisingFinished { .. } => return None,
         })
     }
 }

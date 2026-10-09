@@ -55,6 +55,8 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // 预览 + 三态背景由 `tool_render` 渲染成块（会话层用 `ToolStarted` 的 args
         // 与 `ToolFinished` 的 summary/耗时建**活块**）。此处保持 7 态不变（不迁移）。
         RunEvent::ToolFinished { .. } => UiAction::Ignored,
+        // #151 T3（待渲染）：顾问完成事件——T2 先 Ignored，T3 改 Advising 行渲染。
+        RunEvent::AdvisingFinished { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
         RunEvent::NodeStarted { done, total, .. } | RunEvent::NodeFinished { done, total, .. } => {
             UiAction::Transition(TuiEvent::NodeProgress {

@@ -78,6 +78,17 @@ pub enum RunEvent {
     },
     /// Run 结束（每次 Run 恰好一次）。
     Finished(RunOutcome),
+    /// #151 顾问调用完成（D7①：journal `advising.finished` 的真源）。
+    ///
+    /// - `model`：顾问模型名（`provider/model`）。
+    /// - `status`：三态（[`crate::agent::advisor::AdvisorStatus`]）。
+    /// - `tokens_in`/`tokens_out`：顾问 provider 真值（无真值 ⇒ 0，不造数 AC-9）。
+    AdvisingFinished {
+        model: String,
+        status: crate::agent::advisor::AdvisorStatus,
+        tokens_in: u64,
+        tokens_out: u64,
+    },
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。
