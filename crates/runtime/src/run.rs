@@ -335,11 +335,13 @@ fn check_advisor_rank(main: &SelectedModel, advisor: &SelectedModel) -> Result<(
 /// 显式路径读失败（不存在/权限/非 UTF-8）、或目标存在但读失败。
 pub fn resolve_prompt_value(flag: &str, raw: &str) -> Result<String, String> {
     if let Some(rest) = raw.strip_prefix('@') {
-        return std::fs::read_to_string(rest).map_err(|e| format!("{flag} 读文件失败 `{rest}`：{e}"));
+        return std::fs::read_to_string(rest)
+            .map_err(|e| format!("{flag} 读文件失败 `{rest}`：{e}"));
     }
     let path = std::path::Path::new(raw);
     if path.is_file() {
-        return std::fs::read_to_string(path).map_err(|e| format!("{flag} 读文件失败 `{raw}`：{e}"));
+        return std::fs::read_to_string(path)
+            .map_err(|e| format!("{flag} 读文件失败 `{raw}`：{e}"));
     }
     Ok(raw.to_string())
 }
@@ -415,11 +417,12 @@ pub fn assemble_first_message(
     }
     let mut blocks: Vec<ContentBlock> = Vec::new();
     if let Some(s) = first.stdin_text.as_deref()
-        && !s.is_empty() {
-            blocks.push(ContentBlock::Text {
-                text: s.to_string(),
-            });
-        }
+        && !s.is_empty()
+    {
+        blocks.push(ContentBlock::Text {
+            text: s.to_string(),
+        });
+    }
     for raw in &first.attachments {
         let path = sandbox
             .ensure_inside(Path::new(raw))
@@ -439,9 +442,7 @@ pub fn assemble_first_message(
                 return Err(format!("{e}（附件：{raw}）"));
             }
             let text = String::from_utf8(bytes).map_err(|_| {
-                format!(
-                    "附件 {raw} 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）"
-                )
+                format!("附件 {raw} 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）")
             })?;
             blocks.push(ContentBlock::Text { text });
             continue;
@@ -538,12 +539,14 @@ pub fn run_once(
     };
     // #151：顾问模型选择（overrides.advisor > config.advisor_model；"provider/model" 或短名）。
     // 选择失败 ⇒ 不挂载 + stderr 告警（不静默）；AC-5 rank 配对不满足 ⇒ 同样不挂载。
-    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides)
-        .and_then(|a| match check_advisor_rank(&sel, &a) {
-            Ok(()) => Some(a),
-            Err(msg) => {
-                eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
-                None
+    let advisor: Option<SelectedModel> =
+        resolve_advisor(config, &models, overrides).and_then(|a| {
+            match check_advisor_rank(&sel, &a) {
+                Ok(()) => Some(a),
+                Err(msg) => {
+                    eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
+                    None
+                }
             }
         });
 
@@ -571,7 +574,7 @@ pub fn run_once(
         .into_iter()
         .collect();
         let outcome = run_once_with_prompt(
-        &overrides.prompt,
+            &overrides.prompt,
             config,
             workspace,
             goal,
@@ -599,7 +602,12 @@ pub fn run_once(
         Err(e) => return Ok(failure_contract(&format!("会话索引打开失败：{e}"))),
     };
     let title: String = overrides.session_title.clone().unwrap_or_else(|| {
-        goal.lines().next().unwrap_or(goal).chars().take(40).collect()
+        goal.lines()
+            .next()
+            .unwrap_or(goal)
+            .chars()
+            .take(40)
+            .collect()
     });
     // #149 P1：会话归属本工作区（作用域键 = canonicalize(cwd)）；`/resume`/`-c` 据此过滤。
     let scope = soxbot_core::session::scope_key(workspace);
@@ -711,12 +719,14 @@ pub fn run_once_in_session(
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
     };
     // #151：顾问模型选择（同 run_once；overrides.advisor > config.advisor_model）。
-    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides)
-        .and_then(|a| match check_advisor_rank(&sel, &a) {
-            Ok(()) => Some(a),
-            Err(msg) => {
-                eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
-                None
+    let advisor: Option<SelectedModel> =
+        resolve_advisor(config, &models, overrides).and_then(|a| {
+            match check_advisor_rank(&sel, &a) {
+                Ok(()) => Some(a),
+                Err(msg) => {
+                    eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
+                    None
+                }
             }
         });
     let sessions_dir = overrides
@@ -1324,7 +1334,11 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
 /// **模型无正文时**（失败 / 取消 / 纯工具轮）契约是**唯一**的说明载体 ⇒ 落 **`system`**
 /// 消息并带 `[运行结论]` 前缀：① 失败原因仍进会话记忆（不丢）；② 不被当作 assistant 轮
 /// ⇒ 模型不会把它当自己说的话（`system` 与 `assistant` 在续跑注入侧是不同 role）。
-fn persist_turn(store: &soxbot_core::session::SessionStore, session_id: &str, out: &RunOnceOutcome) {
+fn persist_turn(
+    store: &soxbot_core::session::SessionStore,
+    session_id: &str,
+    out: &RunOnceOutcome,
+) {
     let (role, text) = if out.model_text.trim().is_empty() {
         (
             soxbot_core::session::model::Role::System,
@@ -1571,7 +1585,7 @@ fn run_graph_impl(
             &mut node_events,
             on_ask.clone(),
             None,                   // 图节点角色传播：移交登记（批 C）
-            None, // 角色策略（#118）
+            None,                   // 角色策略（#118）
             &SkillRoots::default(), // 图面无旗入口（S4 双口范围外；批C assemble 统一）
             None, // 图面 MCP 同未接旗（#108-T3：None=未桥接；接入点批D assemble 统一）
             &std::env::temp_dir().join("soxbot-assemble-home"),
@@ -1703,8 +1717,14 @@ mod tests {
         );
         let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
             .expect("journal 在盘");
-        assert!(raw.contains("\"role\":\"assistant\""), "有正文 ⇒ assistant：{raw}");
-        assert!(raw.contains("\"role\":\"system\""), "无正文 ⇒ system：{raw}");
+        assert!(
+            raw.contains("\"role\":\"assistant\""),
+            "有正文 ⇒ assistant：{raw}"
+        );
+        assert!(
+            raw.contains("\"role\":\"system\""),
+            "无正文 ⇒ system：{raw}"
+        );
         assert!(raw.contains("[运行结论]"), "失败说明带前缀：{raw}");
         // **消费侧口径**（续跑注入面 = `load_messages`，断言在真正被读的那一层）：
         let hist = store.load_messages(&meta.id).expect("读历史");
@@ -1712,10 +1732,17 @@ mod tests {
         assert_eq!(hist[0].role.as_str(), "assistant");
         // ① 正常轮：记忆里就是**模型原文**，**不含**契约骨架（#128a 的核心判据）。
         assert_eq!(hist[0].text(), "OK");
-        assert!(!hist[0].text().contains("交付契约"), "契约不得进 assistant 记忆");
+        assert!(
+            !hist[0].text().contains("交付契约"),
+            "契约不得进 assistant 记忆"
+        );
         // ② 失败轮：`system` + `[运行结论]` 前缀 —— 失败说明不丢，也不冒充模型所言。
         assert_eq!(hist[1].role.as_str(), "system");
-        assert!(hist[1].text().starts_with("[运行结论]"), "{:?}", hist[1].text());
+        assert!(
+            hist[1].text().starts_with("[运行结论]"),
+            "{:?}",
+            hist[1].text()
+        );
         assert!(hist[1].text().contains("① 结论：失败"), "失败原因在记忆里");
         // ③ **契约只作展示**：stdout 面照旧（本测试直接构造 outcome ⇒ 断言其字段）。
         assert!(
@@ -1763,8 +1790,12 @@ mod tests {
             "零丢弃"
         );
         // #136 TUI-1：工具事件**带数据**（回放/审计的唯一持久记录——本仓不把工具结果写进消息史）。
-        let raw = std::fs::read_to_string(root.path().join("sessions").join(format!("{}.jsonl", meta.id)))
-            .expect("读 journal");
+        let raw = std::fs::read_to_string(
+            root.path()
+                .join("sessions")
+                .join(format!("{}.jsonl", meta.id)),
+        )
+        .expect("读 journal");
         assert!(
             raw.contains("\"args\":{\"path\":\"a.md\"}"),
             "工具入参必须落盘，实际 = {raw}"
@@ -1776,6 +1807,55 @@ mod tests {
         assert!(
             raw.contains("\"duration_ms\":7"),
             "工具耗时必须落盘，实际 = {raw}"
+        );
+    }
+
+    /// #151 AC-8：advising.finished 落盘（model/status/token 真值；回放 = 实发一致）。
+    #[test]
+    fn journal_sink_advising_finished_persists() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::AdvisingFinished {
+            model: "claude-3-opus".into(),
+            status: soxbot_core::agent::advisor::AdvisorStatus::Reviewed,
+            tokens_in: 1200,
+            tokens_out: 350,
+        });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
+        let raw = std::fs::read_to_string(
+            root.path()
+                .join("sessions")
+                .join(format!("{}.jsonl", meta.id)),
+        )
+        .expect("读 journal");
+        assert!(
+            raw.contains("\"kind\":\"advising.finished\""),
+            "advising.finished kind 落盘，实际 = {raw}"
+        );
+        assert!(
+            raw.contains("\"model\":\"claude-3-opus\""),
+            "model 落盘，实际 = {raw}"
+        );
+        assert!(
+            raw.contains("\"status\":\"reviewed\""),
+            "status 落盘，实际 = {raw}"
+        );
+        assert!(
+            raw.contains("\"tokens_in\":1200"),
+            "tokens_in 落盘，实际 = {raw}"
+        );
+        assert!(
+            raw.contains("\"tokens_out\":350"),
+            "tokens_out 落盘，实际 = {raw}"
         );
     }
 
@@ -2127,7 +2207,7 @@ data: [DONE]\n\n";
             &mut on_event,
             None,
             Some("你是架构师。"), // #106-T6：role_prompt 参=内容（runner 层负责 load_role）
-            None, // 角色策略（#118）
+            None,                 // 角色策略（#118）
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
@@ -2221,8 +2301,8 @@ data: [DONE]\n\n";
     fn tc_ac5_2_advisor_rank_lt_main_rejected() {
         // 顾问 rank < 主模型 rank ⇒ 拒挂载（Err 含双模型与 rank 真值）。
         let main = sel_with_rank(Some(4));
-        let err = check_advisor_rank(&main, &sel_with_rank(Some(2)))
-            .expect_err("顾问弱于主模型须拒");
+        let err =
+            check_advisor_rank(&main, &sel_with_rank(Some(2))).expect_err("顾问弱于主模型须拒");
         assert!(err.contains("rank=2") && err.contains("rank=4"), "{err}");
     }
 
@@ -2851,9 +2931,9 @@ data: [DONE]\n\n";
     /// #108-T3：装配缝——Some ⇒ MCP 条目入注册表且 execute 路由（sh fixture 真子进程）。
     #[test]
     fn t3_assemble_registry_bridges_mcp() {
+        use soxbot_core::mcp::{McpPool, McpServerSpec};
         use soxbot_core::tools::registry::tool_names;
         use soxbot_core::tools::{registry::ToolContext, sandbox::PathSandbox};
-        use soxbot_core::mcp::{McpPool, McpServerSpec};
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tmpdir");
         let script = dir.path().join("fake.sh");
@@ -3136,7 +3216,13 @@ data: [DONE]\n\n";
     }
 
     /// 1×1 RGB PNG（真实可解码）——避免为测试把 `image` 依赖带进 runtime。
-    const TINY_PNG: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
 
     /// #132 T4.3 / AC-3、AC-5、AC-8：stdin 读取（TTY 不读、空不读、超限与非 UTF-8 fail-loud）。
     #[test]
@@ -3198,7 +3284,11 @@ data: [DONE]\n\n";
                 ContentBlock::Image(_) => "i",
             })
             .collect();
-        assert_eq!(kinds, ["t", "t", "t", "i", "t"], "保序：图像块紧跟其文本标记");
+        assert_eq!(
+            kinds,
+            ["t", "t", "t", "i", "t"],
+            "保序：图像块紧跟其文本标记"
+        );
         let texts: Vec<String> = msg
             .blocks
             .iter()

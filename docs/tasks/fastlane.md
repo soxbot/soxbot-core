@@ -16,7 +16,9 @@
 | 2026-10-09 | feat | **#151 T1 配置/命令面**
 | 2026-10-09 | feat | **#151 T3（AC-8）journal 回放一致**
 | 2026-10-09 | feat | **#151 T1（AC-5）rank 配对校验**
-| 2026-10-09 | feat | **#151 T3（AC-1/AC-9）TUI 渲染**：`AdvisingFinished` 事件臂（顾问行 `✔/◇/✘ Advising（<模型>）→ <三态>（in X · out Y）`）；会话级 `advisor_tokens` 累加器（不混入主模型 Usage）；`/runs` 面顾问 token 单列（非零时显示）。2 测试（Reviewed 含 token / Declined ◇ 徽标）。门禁 unit/coverage(95.08%)/ci-check 绿。 | unit,coverage,ci-check | 见下 |
+| 2026-10-09 | feat | **#151 T3（AC-1/AC-9）TUI 渲染**
+| 2026-10-09 | feat | **#151 T3 收尾**：Match 1（运行态）补 `SA::Advisor` 臂（运行中即时执行不排队，同 /model）；TC-AC4 测试（/advisor 查看 + off 回显）；TC-AC8 测试（advising.finished journal 回环：kind/model/status/tokens 落盘）。TC 覆盖全：AC1/2/3/4/5/6/7/8/9/10/11/12 + AC5-2。门禁 unit/coverage(95.09%)/ci-check 绿。 | unit,coverage,ci-check | 见下 |
+：`AdvisingFinished` 事件臂（顾问行 `✔/◇/✘ Advising（<模型>）→ <三态>（in X · out Y）`）；会话级 `advisor_tokens` 累加器（不混入主模型 Usage）；`/runs` 面顾问 token 单列（非零时显示）。2 测试（Reviewed 含 token / Declined ◇ 徽标）。门禁 unit/coverage(95.08%)/ci-check 绿。 | unit,coverage,ci-check | 见下 |
 ：`check_advisor_rank(main, advisor)` 助手（声明制；两方都声明 rank 时顾问须 ≥ 主模型，否则拒挂载 + 告警不退出会话；任一 None ⇒ 跳过）；两处挂载点（run_once + run_once_in_session）`resolve_advisor().and_then(check_advisor_rank)` 收口——覆盖 4 触发点（①启动/②`/advisor` 设定/③`/model` 换主模型/④`--advisor` 均经 run_once）。3 单元测试（通过/拒绝含真值/任一 None 跳过）。门禁 unit/coverage(95.08%)/ci-check 绿。 | unit,coverage,ci-check | 见下 |
 ：`resume.rs::KNOWN_KINDS` 补登 `tool.call.finished`（**既有遗漏**——journal 由 runtime 写入但白名单未列）+ `advising.finished`（#151 D7①）；`make_journal_sink` 加 `AdvisingFinished` 臂（写 `advising.finished`{model,status,tokens_in,out}；无真值 ⇒ 0 不造数 AC-9）。回放 = 实发一致。门禁 unit/coverage(95.10%)/ci-check 绿。 | unit,coverage,ci-check | 见下 |
 ：`/advisor` 命令（SlashAction::Advisor + COMMANDS 28→29 + parse + as_str）；TUI handler（无参=查看当前 / `<provider/model>`=存盘热生效 / `off`=本会话停用不删存盘值）；`--advisor <provider/model>` 旗标（ModelFlags 字段 + MODEL_FLAG_NAMES + model_flag_set + main.rs 两处 overrides.advisor 接旗）；help.rs 登记 `--advisor`。AC-4（配置三面：/advisor picker/直呼、config.advisorModel、--advisor）。门禁 unit/coverage(95.14%)/ci-check 绿。**rank 校验（AC-5）待补**。 | unit,coverage,ci-check | 见下 |

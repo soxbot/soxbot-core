@@ -11,7 +11,8 @@ use soxbot_core::tools::approval::PromptHook;
 use soxbot_runtime::config::Config;
 use soxbot_runtime::paths::RuntimePaths;
 use soxbot_runtime::run::RunOnceOutcome;
-use soxbot_shell_tui::backend::{Key, Terminal};use soxbot_shell_tui::picker::{Item as PickItem, Outcome as PickOutcome, Picker};
+use soxbot_shell_tui::backend::{Key, Terminal};
+use soxbot_shell_tui::picker::{Item as PickItem, Outcome as PickOutcome, Picker};
 use soxbot_shell_tui::render::StreamBuffer;
 use soxbot_shell_tui::state::StateMachine;
 
@@ -262,12 +263,22 @@ struct LiveTool {
 
 impl LiveTool {
     fn render(&self, width: usize, expanded: bool, home: Option<&str>) -> String {
-        let out = self.out.as_ref().map(|(ok, s, d)| crate::tool_render::ToolOutcome {
-            ok: *ok,
-            summary: s,
-            duration_ms: *d,
-        });
-        crate::tool_render::render_block(&self.name, &self.args, out.as_ref(), width, expanded, home)
+        let out = self
+            .out
+            .as_ref()
+            .map(|(ok, s, d)| crate::tool_render::ToolOutcome {
+                ok: *ok,
+                summary: s,
+                duration_ms: *d,
+            });
+        crate::tool_render::render_block(
+            &self.name,
+            &self.args,
+            out.as_ref(),
+            width,
+            expanded,
+            home,
+        )
     }
 }
 
@@ -592,7 +603,11 @@ struct MenuState {
 ///
 /// 沙箱：一律相对**工作区**解析；越界路径（`../`）**不列**（与附件读取的沙箱一致，
 /// 提前少一个误导）。读盘失败（不存在/不是目录）⇒ 空（不弹错候选）。
-fn at_path_candidates(workspace: &std::path::Path, prefix: &str, max: usize) -> Vec<soxbot_shell_tui::slash::Candidate> {
+fn at_path_candidates(
+    workspace: &std::path::Path,
+    prefix: &str,
+    max: usize,
+) -> Vec<soxbot_shell_tui::slash::Candidate> {
     use soxbot_shell_tui::at_path::PathEntry;
     // 待列目录 = 前缀里最后一个 `/` 之前的部分（无 `/` ⇒ 工作区根）。
     let (dir_rel, name_prefix) = match prefix.rfind('/') {
@@ -1036,7 +1051,11 @@ fn open_session_picker(
         "会话（本工作区）".to_string()
     };
     // pi：空态文案 `Press Tab to view all.` ⇒ 本仓把 Tab 目标写进提示行。
-    let next = if all { "本工作区" } else { "全部工作区" };
+    let next = if all {
+        "本工作区"
+    } else {
+        "全部工作区"
+    };
     Ok(OpenPicker {
         picker: Picker::new(title, items, Some(next.to_string())),
         kind: PickKind::Sessions,
@@ -1172,7 +1191,8 @@ fn resume_or_list(
         None => (false, raw),
     };
     // 归属未知（schema v1 旧会话）**如实标注**，绝不冒充本工作区。
-    let kind = |m: &soxbot_core::session::SessionMeta| -> String { workspace_tag(m.cwd.as_deref()) };
+    let kind =
+        |m: &soxbot_core::session::SessionMeta| -> String { workspace_tag(m.cwd.as_deref()) };
     let global = match store.list() {
         Ok(v) => v,
         Err(e) => return (format!("✘ 会话列表读取失败：{e}\n"), None),
@@ -1633,9 +1653,7 @@ pub fn run_tui(
                 let blocks = replayed.block_count();
                 doc = replayed;
                 viewport = soxbot_shell_tui::viewport::Viewport::new();
-                sb.push(&format!(
-                    "ⓘ 已回放会话 {id} 的历史（{blocks} 块）\n"
-                ));
+                sb.push(&format!("ⓘ 已回放会话 {id} 的历史（{blocks} 块）\n"));
             }
             None => sb.push("⚠ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
         }
@@ -1847,7 +1865,10 @@ pub fn run_tui(
                                 format!("运行失败：{m}")
                             };
                             // 角色 `ToolErr` = pi 的 error 色（对话区错误行统一用这一档）。
-                            sb.push(&format!("{}\n", crate::tui_style::paint(crate::tui_style::Role::ToolErr, &text)));
+                            sb.push(&format!(
+                                "{}\n",
+                                crate::tui_style::paint(crate::tui_style::Role::ToolErr, &text)
+                            ));
                         }
                         soxbot_core::agent::RunOutcome::Cancelled => {
                             sb.push(&format!(
@@ -2018,7 +2039,11 @@ pub fn run_tui(
                             match open_session_picker(st, &scope, all) {
                                 Ok(fresh) => {
                                     let n = fresh.picker.len();
-                                    let title = if all { "全部工作区" } else { "本工作区" };
+                                    let title = if all {
+                                        "全部工作区"
+                                    } else {
+                                        "本工作区"
+                                    };
                                     *op = fresh;
                                     sb.push(&format!("ⓘ 会话列表：{title}（{n} 个）\n"));
                                 }
@@ -2082,7 +2107,8 @@ pub fn run_tui(
                 match key {
                     Key::MouseDown(x, y) => {
                         if let Some(geo) = geo {
-                            let (on_thumb, grab) = soxbot_shell_tui::scroll::scrollbar_press(&geo, y);
+                            let (on_thumb, grab) =
+                                soxbot_shell_tui::scroll::scrollbar_press(&geo, y);
                             selection.clear(); // pi：滚动条按下先清选区
                             if !on_thumb {
                                 // 点轨道 ⇒ 先跳转（滑块中心对齐指针），再进入拖拽。
@@ -2141,7 +2167,11 @@ pub fn run_tui(
                 }
                 sb.push(&format!(
                     "ⓘ 工具输出：{}（{}）\n",
-                    if tools_expanded { "展开（全量）" } else { "折叠（预览）" },
+                    if tools_expanded {
+                        "展开（全量）"
+                    } else {
+                        "折叠（预览）"
+                    },
                     if fullscreen {
                         "全文生效（含已归档块）"
                     } else {
@@ -2158,7 +2188,11 @@ pub fn run_tui(
                 }
                 sb.push(&format!(
                     "ⓘ 思考块：{}\n",
-                    if thinking_hidden { "折叠（不再显示）" } else { "展开" }
+                    if thinking_hidden {
+                        "折叠（不再显示）"
+                    } else {
+                        "展开"
+                    }
                 ));
             }
             Key::Esc => {
@@ -2280,6 +2314,30 @@ pub fn run_tui(
                                 let (cancel, _) = running.as_ref().expect("排队态 running 必 Some");
                                 cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                                 sb.push("已请求取消（已产出部分保留）\n");
+                            }
+                            // #151：顾问配置面（运行中即时执行，不排队；同 /model）。
+                            SA::Advisor => {
+                                let name = args.trim();
+                                if name.is_empty() {
+                                    match &config.advisor_model {
+                                        Some(m) if !m.is_empty() => sb.push(&format!(
+                                            "advisor：{m}（修改：/advisor <provider/model>；关闭：/advisor off）\n"
+                                        )),
+                                        _ => sb.push("advisor：未配置（设定：/advisor <provider/model>）\n"),
+                                    }
+                                } else if name == "off" {
+                                    let mut c = (*config).clone();
+                                    c.advisor_model = None;
+                                    config = Arc::new(c);
+                                    sb.push("✔ 顾问已停用（本会话；存盘值未删，重启恢复）\n");
+                                } else {
+                                    sb.push(&config_set_key(
+                                        &paths,
+                                        "advisorModel",
+                                        name,
+                                        &mut config,
+                                    ));
+                                }
                             }
                             _ => handled = false,
                         }
@@ -2700,19 +2758,26 @@ pub fn run_tui(
                                                 let n = op.picker.len();
                                                 if n == 0 && !all {
                                                     // 空态**如实报数 + 指路**（不静默隐藏机器上的会话）。
-                                                    let total = st.list().map(|v| v.len()).unwrap_or(0);
+                                                    let total =
+                                                        st.list().map(|v| v.len()).unwrap_or(0);
                                                     sb.push(&format!(
                                                         "（本工作区暂无会话；机器上共 {total} 个 —— Tab 切「全部工作区」）\n"
                                                     ));
                                                 } else {
                                                     sb.push(&format!(
                                                         "ⓘ 会话列表：{}（{n} 个）\n",
-                                                        if all { "全部工作区" } else { "本工作区" }
+                                                        if all {
+                                                            "全部工作区"
+                                                        } else {
+                                                            "本工作区"
+                                                        }
                                                     ));
                                                 }
                                                 picker = Some(op);
                                             }
-                                            Err(e) => sb.push(&format!("✘ 会话列表读取失败：{e}\n")),
+                                            Err(e) => {
+                                                sb.push(&format!("✘ 会话列表读取失败：{e}\n"))
+                                            }
                                         }
                                     } else if let Some(newid) = resume_into(
                                         st,
@@ -2822,13 +2887,14 @@ pub fn run_tui(
                                 match (session_cell.lock().expect("会话 cell").clone(), &store) {
                                     (Some(id), Some(st)) => match st.load_messages(&id) {
                                         Ok(msgs) => match last_assistant(&msgs) {
-                                            Some(msg) => match copy_via_cmd("pbcopy", &msg.text())
-                                            {
-                                                Ok(n) => sb.push(&format!(
-                                                    "✔ 已复制末条回复（{n} 字符）\n"
-                                                )),
-                                                Err(e) => sb.push(&format!("✘ {e}\n")),
-                                            },
+                                            Some(msg) => {
+                                                match copy_via_cmd("pbcopy", &msg.text()) {
+                                                    Ok(n) => sb.push(&format!(
+                                                        "✔ 已复制末条回复（{n} 字符）\n"
+                                                    )),
+                                                    Err(e) => sb.push(&format!("✘ {e}\n")),
+                                                }
+                                            }
                                             None => sb.push("（会话中无助手回复可复制）\n"),
                                         },
                                         Err(e) => sb.push(&format!("✘ 消息读取失败：{e}\n")),
@@ -2891,8 +2957,9 @@ pub fn run_tui(
                                             crate::tui_style::Role::User,
                                             &goal,
                                         ));
-                                        let _ = m
-                                            .handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                                        let _ = m.handle(
+                                            soxbot_shell_tui::event::TuiEvent::UserSubmitted,
+                                        );
                                         first_event_at = Some(std::time::Instant::now());
                                         waiting_hint_shown = false;
                                         let attachments: Vec<String> = Vec::new();
@@ -2946,24 +3013,29 @@ pub fn run_tui(
                             // #151：顾问模型配置面（无参=查看 / <provider/model>=存盘生效 / off=本会话停用）。
                             SA::Advisor => {
                                 let name = args.trim();
-                if name.is_empty() {
-                    match &config.advisor_model {
+                                if name.is_empty() {
+                                    match &config.advisor_model {
                         Some(m) if !m.is_empty() => sb.push(&format!(
                             "advisor：{m}（修改：/advisor <provider/model>；关闭：/advisor off）\n"
                         )),
                         _ => sb.push("advisor：未配置（设定：/advisor <provider/model>）\n"),
                     }
-                } else if name == "off" {
-                    // off ⇒ 本会话停用（不删存盘值；内存覆盖 advisor_model=None）。
-                    let mut c = (*config).clone();
-                    c.advisor_model = None;
-                    config = Arc::new(c);
-                    sb.push("✔ 顾问已停用（本会话；存盘值未删，重启恢复）\n");
-                } else {
-                    // <provider/model> ⇒ 存盘 + 热生效（config_set_key 重读）。
-                    sb.push(&config_set_key(&paths, "advisorModel", name, &mut config));
-                }
-            }
+                                } else if name == "off" {
+                                    // off ⇒ 本会话停用（不删存盘值；内存覆盖 advisor_model=None）。
+                                    let mut c = (*config).clone();
+                                    c.advisor_model = None;
+                                    config = Arc::new(c);
+                                    sb.push("✔ 顾问已停用（本会话；存盘值未删，重启恢复）\n");
+                                } else {
+                                    // <provider/model> ⇒ 存盘 + 热生效（config_set_key 重读）。
+                                    sb.push(&config_set_key(
+                                        &paths,
+                                        "advisorModel",
+                                        name,
+                                        &mut config,
+                                    ));
+                                }
+                            }
                         }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(raw)) => {
@@ -3125,7 +3197,8 @@ pub fn run_tui(
                             }
                         }
                         MenuSource::At { .. } => {
-                            let new = apply_completion(line.text(), line.pos(), &menu_src, &c.insert);
+                            let new =
+                                apply_completion(line.text(), line.pos(), &menu_src, &c.insert);
                             line.set_text(&new);
                         }
                     }
@@ -3343,8 +3416,10 @@ pub fn run_tui(
             // 右列是**覆盖**上去的（不重排文档宽度 ⇒ 不触发重折行）。pi 顺序：先选区、后滚动条。
             // #142 DOC-6：`fullscreenScrollbar` = `auto`（缺省，近 1 s 滚动过/hover 该列才画）|
             // `always`（溢出即画）| `hidden`（永不画）。活动态 = 近 1 s 滚动过 **或拖拽中**。
-            let recent = last_scroll_at
-                .is_some_and(|t| t.elapsed().as_millis() < u128::from(soxbot_shell_tui::scroll::SCROLLBAR_HIDE_DELAY_MS));
+            let recent = last_scroll_at.is_some_and(|t| {
+                t.elapsed().as_millis()
+                    < u128::from(soxbot_shell_tui::scroll::SCROLLBAR_HIDE_DELAY_MS)
+            });
             let scrollbar_visible = match scrollbar_mode.as_str() {
                 "hidden" => false,
                 "always" => true,
@@ -3358,7 +3433,8 @@ pub fn run_tui(
                 scrollbar_visible,
             ) {
                 for (i, row) in window.iter_mut().enumerate() {
-                    if let Some((ch, sgr)) = soxbot_shell_tui::scroll::scrollbar_cell(&geo, i, active)
+                    if let Some((ch, sgr)) =
+                        soxbot_shell_tui::scroll::scrollbar_cell(&geo, i, active)
                     {
                         *row = overlay_last_cell(row, w, ch, sgr);
                     }
@@ -3762,7 +3838,8 @@ mod tests {
             ));
             // UI 以 idle 帧 + 线程退出判定收尾（exit_when_idle），无需显式放行。
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
                     "── 交付契约 ──\n① 结论：你好！\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -3872,7 +3949,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -3922,7 +4000,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -3994,7 +4073,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -4054,7 +4134,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -4105,7 +4186,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -4138,13 +4220,19 @@ mod tests {
         let b = ApprovalBridge::new();
         assert!(!b.always_allow());
         // 第 1 轮：答 y ⇒ 放行但**不置位**。
-        assert_eq!(b.decide(|| PromptAnswer::AllowOnce), PromptAnswer::AllowOnce);
+        assert_eq!(
+            b.decide(|| PromptAnswer::AllowOnce),
+            PromptAnswer::AllowOnce
+        );
         assert!(!b.always_allow(), "y 只放行一次，不得置位");
         // 第 1 轮：答 n ⇒ 拒绝、不置位。
         assert_eq!(b.decide(|| PromptAnswer::Deny), PromptAnswer::Deny);
         assert!(!b.always_allow());
         // 第 1 轮：答 a ⇒ 置位。
-        assert_eq!(b.decide(|| PromptAnswer::AlwaysAllow), PromptAnswer::AlwaysAllow);
+        assert_eq!(
+            b.decide(|| PromptAnswer::AlwaysAllow),
+            PromptAnswer::AlwaysAllow
+        );
         assert!(b.always_allow());
         // 第 2 轮起：**不再调用提问闭包**（被调用即 panic）⇒ 直接 AlwaysAllow。
         let called = std::sync::atomic::AtomicBool::new(false);
@@ -4153,7 +4241,10 @@ mod tests {
             PromptAnswer::Deny
         });
         assert_eq!(ans, PromptAnswer::AlwaysAllow);
-        assert!(!called.load(std::sync::atomic::Ordering::SeqCst), "置位后不得再问 UI");
+        assert!(
+            !called.load(std::sync::atomic::Ordering::SeqCst),
+            "置位后不得再问 UI"
+        );
     }
 
     /// ADR-027（业主裁定「对齐 pi」）：审批策略**随 `TuiInfo` 入 runner**；
@@ -4208,7 +4299,11 @@ mod tests {
         );
         assert_eq!(exit, TuiExit::Quit);
         let (p, has_bridge) = seen.lock().expect("锁").expect("runner 必须被调用");
-        assert_eq!(p, soxbot_runtime::ApprovalPolicy::Auto, "策略应原样入 runner");
+        assert_eq!(
+            p,
+            soxbot_runtime::ApprovalPolicy::Auto,
+            "策略应原样入 runner"
+        );
         assert!(!has_bridge, "auto 档不得给桥");
         assert!(!backend.frames_contain("审批"), "auto 档不得出现审批提示");
     }
@@ -4259,7 +4354,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -4333,7 +4429,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -4400,7 +4497,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Cancelled,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
             })
@@ -4485,7 +4583,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
                     "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -4581,7 +4680,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：完成[{goal}]\n"),
             })
@@ -4640,7 +4740,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
             })
@@ -4678,7 +4779,8 @@ mod tests {
             |on_event| {
                 on_event(&soxbot_core::agent::RunEvent::TextDelta("流式".into()));
                 Ok(RunOnceOutcome {
-                    session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                    session_id: String::new(),
+                    model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "失败契约".into(),
                 })
@@ -4703,7 +4805,8 @@ mod tests {
                     soxbot_core::agent::RunOutcome::Failed("真失败".into()),
                 ));
                 Ok(RunOnceOutcome {
-                    session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                    session_id: String::new(),
+                    model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "c".into(),
                 })
@@ -4744,7 +4847,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -4823,12 +4927,14 @@ mod tests {
     fn finished_backfill_matrix() {
         use soxbot_core::agent::{RunEvent, RunOutcome};
         let ok = Ok(RunOnceOutcome {
-            session_id: "s".into(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+            session_id: "s".into(),
+            model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: true,
             contract: String::new(),
         });
         let fail = Ok(RunOnceOutcome {
-            session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+            session_id: String::new(),
+            model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: false,
             contract: "失败契约".into(),
         });
@@ -4876,7 +4982,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -4935,7 +5042,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
             })
@@ -5022,7 +5130,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
                     "── 交付契约 ──\n① 结论：完成[{goal}]\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -5096,7 +5205,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
                     "── 交付契约 ──\n① 结论：完成\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
@@ -5160,7 +5270,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -5237,7 +5348,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -5328,7 +5440,8 @@ mod tests {
             ));
             *cell_t.lock().expect("cell") = Some(sid.clone());
             Ok(RunOnceOutcome {
-                session_id: sid.clone(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: sid.clone(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
             })
@@ -5410,7 +5523,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -5589,7 +5703,10 @@ mod tests {
             "无技能目录 ⇒如实报「无可用技能」（AC-7）"
         );
         // 未发起运行（语义回归防护：不得当普通对话发出去）。
-        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "fail-loud 不得起轮");
+        assert!(
+            !ran.load(std::sync::atomic::Ordering::SeqCst),
+            "fail-loud 不得起轮"
+        );
     }
 
     /// #106-T7 扫臂2：诚实支——空回车 / /fork 用法与消息不足 / /export 拒覆写 / /cancel 带参。
@@ -5627,7 +5744,8 @@ mod tests {
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
             })
@@ -5714,7 +5832,8 @@ mod tests {
                 PromptAnswer::Deny => "答：Deny",
             };
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：{verdict}\n"),
             })
@@ -5763,7 +5882,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -5787,6 +5907,61 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("运行中 0 · 排队 0"), "队列可见性");
         assert!(backend.frames_contain("无运行中任务"), "取消空态诚实");
+    }
+
+    /// #151 AC-4：/advisor 命令面（查看当前 + off 本会话停用）。
+    #[test]
+    fn advisor_command_print_and_off() {
+        let mut backend = MockBackend::new(
+            text_keys("/advisor")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/advisor off"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let session_cell = Arc::new(std::sync::Mutex::new(None));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell,
+            role_cell,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("advisor：未配置"),
+            "/advisor 无参打印当前（未配置）"
+        );
+        assert!(
+            backend.frames_contain("顾问已停用"),
+            "/advisor off 本会话停用回显"
+        );
     }
 
     /// #106-T3：/export → /import 往返（cell 切换）+ /tree 空记录诚实回显。
@@ -5821,7 +5996,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -5879,7 +6055,8 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -5994,7 +6171,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -6074,7 +6252,8 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
-                session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
+                session_id: String::new(),
+                model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
             })
@@ -6162,7 +6341,15 @@ mod tests {
         assert!(with.contains("角色：architect"), "{with}");
         assert!(with.contains("联网：已启用"), "{with}");
         // 库不可用分支。
-        let nobase = status_snapshot(Some(&meta.id), None, &info, "jingyuan/glm-5.3", None, 3, true);
+        let nobase = status_snapshot(
+            Some(&meta.id),
+            None,
+            &info,
+            "jingyuan/glm-5.3",
+            None,
+            3,
+            true,
+        );
         assert!(nobase.contains("会话库不可用"), "{nobase}");
     }
 
@@ -6181,13 +6368,23 @@ mod tests {
         let (list, none) = resume_or_list(&st, "", "/ws/a");
         assert!(list.contains("本工作区"), "{list}");
         assert!(list.contains(&m1.id[..8]), "{list}");
-        assert!(!list.contains(&other.id[..8]), "不得列出别的 workspace：{list}");
-        assert!(!list.contains(&legacy.id[..8]), "归属未知不入本工作区列表：{list}");
+        assert!(
+            !list.contains(&other.id[..8]),
+            "不得列出别的 workspace：{list}"
+        );
+        assert!(
+            !list.contains(&legacy.id[..8]),
+            "归属未知不入本工作区列表：{list}"
+        );
         assert!(none.is_none());
         // `--all` → 全局可见 + **如实标注**工作区/位置未知。
         let (all, _) = resume_or_list(&st, "--all", "/ws/a");
         for m in [&m1, &other, &legacy] {
-            assert!(all.contains(&m.id[..8]), "全局列表应含 {}：{all}", &m.id[..8]);
+            assert!(
+                all.contains(&m.id[..8]),
+                "全局列表应含 {}：{all}",
+                &m.id[..8]
+            );
         }
         assert!(all.contains("位置未知"), "--all 必须标注归属未知：{all}");
         assert!(all.contains("b"), "--all 应标注工作区末段：{all}");
@@ -6209,7 +6406,8 @@ mod tests {
         );
         assert!(none_x.is_none());
         // `--all` 下同一前缀 ⇒ 可恢复（逃生舱有效）。
-        let (cross_all, sw_all) = resume_or_list(&st, &format!("--all {}", &other.id[..8]), "/ws/a");
+        let (cross_all, sw_all) =
+            resume_or_list(&st, &format!("--all {}", &other.id[..8]), "/ws/a");
         assert!(cross_all.contains("已切换"), "{cross_all}");
         assert_eq!(sw_all.as_deref(), Some(other.id.as_str()));
         // 零匹配 → 诚实。
@@ -6254,10 +6452,7 @@ mod tests {
             ChatMessage::new(Role::User, "q2"),
             ChatMessage::new(Role::Assistant, "a2"),
         ];
-        assert_eq!(
-            last_assistant(&msgs).map(|m| m.text_ref()),
-            Some("a2")
-        );
+        assert_eq!(last_assistant(&msgs).map(|m| m.text_ref()), Some("a2"));
         let only_user = vec![ChatMessage::new(Role::User, "q")];
         assert!(last_assistant(&only_user).is_none());
         assert!(last_assistant(&[]).is_none());
@@ -6352,7 +6547,10 @@ mod tests {
         let (g, note) = skill_goal(&big, "尾");
         let note = note.expect("超限必给标注");
         assert!(note.contains("技能正文已截断"), "{note}");
-        assert!(g.contains(&note), "标注必须写进正文（journal 也记）：{g:.80}");
+        assert!(
+            g.contains(&note),
+            "标注必须写进正文（journal 也记）：{g:.80}"
+        );
         assert!(g.ends_with("\n\n尾"), "args 仍在尾部");
         assert!(!g.contains('\u{FFFD}'), "不得截在 char 中间");
 
@@ -6373,7 +6571,7 @@ mod tests {
     /// `SkillLibrary` 实例 ⇒ 与 `/skills` 台账**同源**）的 `insert` 形状与**可达性**。
     #[test]
     fn p4c_skill_command_candidates_are_reachable() {
-        use soxbot_core::prompt::{SkillLibrary, SkillRoots, SKILL_FILE, SKILLS_DIR_REL};
+        use soxbot_core::prompt::{SKILL_FILE, SKILLS_DIR_REL, SkillLibrary, SkillRoots};
         use soxbot_shell_tui::slash::{CommandCompletions, SlashAction};
         let home = tempfile::tempdir().expect("home");
         let roots = SkillRoots {
@@ -6381,7 +6579,11 @@ mod tests {
             workspace: None,
             extra: Vec::new(),
         };
-        for (id, first) in [("demo", "演示技能"), ("docx", "文档技能"), ("model", "撞名技能")] {
+        for (id, first) in [
+            ("demo", "演示技能"),
+            ("docx", "文档技能"),
+            ("model", "撞名技能"),
+        ] {
             let d = roots.user.as_ref().unwrap().join(id);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join(SKILL_FILE), format!("# {first}\n正文\n")).unwrap();
@@ -6394,7 +6596,11 @@ mod tests {
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].insert, "/demo", "非撞名 ⇒ 裸名（parse step 4）");
         assert_eq!(v[0].label, v[0].insert, "label 恒等于 insert（N3F-1）");
-        assert_eq!(v[0].desc.as_deref(), Some("# 演示技能"), "desc = SKILL.md 首行");
+        assert_eq!(
+            v[0].desc.as_deref(),
+            Some("# 演示技能"),
+            "desc = SKILL.md 首行"
+        );
         // **可达性**：Tab 写入的整行回灌 `parse` 必须命中技能。
         assert_eq!(
             soxbot_shell_tui::slash::parse(&v[0].insert),
@@ -6427,15 +6633,22 @@ mod tests {
             .map(|c| c.insert.clone())
             .collect();
         from_menu.sort();
-        let mut from_ledger: Vec<String> = lib.skills().iter().map(|s| format!("/{}", s.id)).collect();
+        let mut from_ledger: Vec<String> =
+            lib.skills().iter().map(|s| format!("/{}", s.id)).collect();
         from_ledger.sort();
-        assert_eq!(from_menu.len(), from_ledger.len(), "{from_menu:?} vs {from_ledger:?}");
+        assert_eq!(
+            from_menu.len(),
+            from_ledger.len(),
+            "{from_menu:?} vs {from_ledger:?}"
+        );
 
         // ④ **无技能**（AC-7）：目录缺失 ⇒ 空集（不硬塞）。
         let empty = SkillLibrary::discover(&SkillRoots::default());
-        assert!(TuiCommandCompletions { skills: &empty }
-            .commands_for("/de")
-            .is_empty());
+        assert!(
+            TuiCommandCompletions { skills: &empty }
+                .commands_for("/de")
+                .is_empty()
+        );
         let _ = SKILLS_DIR_REL;
     }
 
@@ -6452,10 +6665,7 @@ mod tests {
         let all = at_path_candidates(ws, "", 10);
         let inserts: Vec<String> = all.iter().map(|c| c.insert.clone()).collect();
         assert_eq!(inserts, ["README.md", "docs/"], "{inserts:?}");
-        let dir = all
-            .iter()
-            .find(|c| c.insert == "docs/")
-            .expect("目录候选");
+        let dir = all.iter().find(|c| c.insert == "docs/").expect("目录候选");
         assert_eq!(dir.desc.as_deref(), Some("目录"));
         // 前缀过滤：`@RE` ⇒ 只 README。
         let re = at_path_candidates(ws, "RE", 10);
@@ -6484,10 +6694,7 @@ mod tests {
         assert!(lines[1].starts_with("  排队第2位："), "{lines:?}");
         // **#149 P4a**：排队预览**如实标注附件数**（排队不静默丢附件）。
         assert!(lines[1].contains("（附件 1）"), "{lines:?}");
-        assert!(
-            lines[1].contains('…'),
-            "超长应截断加省略号：{lines:?}"
-        );
+        assert!(lines[1].contains('…'), "超长应截断加省略号：{lines:?}");
         assert_eq!(lines.len(), 2);
         assert!(queue_preview_lines(&std::collections::VecDeque::new()).is_empty());
     }
@@ -6591,9 +6798,7 @@ mod tests {
     #[test]
     fn tui5_outcome_notice_lines() {
         use soxbot_core::agent::RunOutcome;
-        let keys = || -> Vec<Key> {
-            text_keys("目标").into_iter().chain([Key::Enter]).collect()
-        };
+        let keys = || -> Vec<Key> { text_keys("目标").into_iter().chain([Key::Enter]).collect() };
         // 「截断」措辞与 pi `Response was truncated before completion.` 同义（本仓中文口径）。
         let trunc = run_tui5(
             keys(),
@@ -6623,19 +6828,14 @@ mod tests {
         crate::tui_style::set_enabled(true);
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
-        let painted = crate::tui_style::paint(
-            crate::tui_style::Role::ToolErr,
-            "运行失败：模型超时",
-        );
+        let painted =
+            crate::tui_style::paint(crate::tui_style::Role::ToolErr, "运行失败：模型超时");
         assert!(
             painted.starts_with(&format!("\u{1b}[{}m", crate::tui_theme::token_sgr("err"))),
             "收尾提示用 err 色：{painted:?}"
         );
         crate::tui_style::set_enabled(false);
-        let plain = crate::tui_style::paint(
-            crate::tui_style::Role::ToolErr,
-            "运行失败：模型超时",
-        );
+        let plain = crate::tui_style::paint(crate::tui_style::Role::ToolErr, "运行失败：模型超时");
         assert_eq!(plain, "运行失败：模型超时", "降级零回退");
     }
 
@@ -6746,10 +6946,19 @@ mod tests {
             None,
             events,
         );
-        assert!(backend.frames_contain("Advising（claude-3-opus）"), "顾问行含模型名");
+        assert!(
+            backend.frames_contain("Advising（claude-3-opus）"),
+            "顾问行含模型名"
+        );
         assert!(backend.frames_contain("reviewed"), "顾问行含三态");
-        assert!(backend.frames_contain("in 1200"), "顾问 input token 可见（AC-9 单列）");
-        assert!(backend.frames_contain("out 350"), "顾问 output token 可见（AC-9 单列）");
+        assert!(
+            backend.frames_contain("in 1200"),
+            "顾问 input token 可见（AC-9 单列）"
+        );
+        assert!(
+            backend.frames_contain("out 350"),
+            "顾问 output token 可见（AC-9 单列）"
+        );
     }
 
     /// #151 AC-1 Declined 三态：顾问拒绝时出◇徽标（不静默）。
@@ -6931,7 +7140,10 @@ mod tests {
         );
         let text = sb.text().to_string();
         assert!(text.find("想").expect("思考块") < text.find("fs_read").expect("工具块"));
-        assert!(live_tool.is_none() && live_thinking.is_empty(), "落盘即清空");
+        assert!(
+            live_tool.is_none() && live_thinking.is_empty(),
+            "落盘即清空"
+        );
         assert!(!to && !po, "块态复位");
         // 折叠 ⇒ 思考文本丢弃，但工具块仍落盘。
         let mut sb2 = StreamBuffer::new();
@@ -6980,11 +7192,7 @@ mod tests {
 
     /// **#142 DOC-3**：全屏 + **可变尺寸**——每次注入 `Key::Resize` 生效 `sizes` 的下一项
     /// （等价 crossterm `Resize` 事件，模拟真人拖动窗口）。
-    fn run_doc3(
-        keys: Vec<Key>,
-        events: Vec<RunEvent>,
-        sizes: Vec<(usize, usize)>,
-    ) -> MockBackend {
+    fn run_doc3(keys: Vec<Key>, events: Vec<RunEvent>, sizes: Vec<(usize, usize)>) -> MockBackend {
         let mut backend = MockBackend::new(keys, true).fullscreen();
         for (w, h) in sizes {
             backend = backend.resized(w, h);
@@ -7091,7 +7299,10 @@ mod tests {
             .filter(|(_, d)| d.iter().any(|l| l.contains("行30")))
             .map(|(i, _)| i)
             .collect();
-        assert!(!expanded_frames.is_empty(), "展开后工具块末行必须在文档里：{all_docs}");
+        assert!(
+            !expanded_frames.is_empty(),
+            "展开后工具块末行必须在文档里：{all_docs}"
+        );
         let first = *expanded_frames.first().expect("非空");
         assert_eq!(
             expanded_frames.len(),
@@ -7112,7 +7323,10 @@ mod tests {
         assert!(dump_all.contains("行30"), "转写含展开后的工具块全文");
         // ④ 转写行不得携带呈现标记（`\u{1}`/`\u{2}`/APC）
         for l in &dumped {
-            assert!(!l.contains('\u{1}') && !l.contains('\u{2}'), "标记外漏：{l:?}");
+            assert!(
+                !l.contains('\u{1}') && !l.contains('\u{2}'),
+                "标记外漏：{l:?}"
+            );
             assert!(!l.contains("pi:c"), "APC 外漏：{l:?}");
         }
     }
@@ -7128,7 +7342,10 @@ mod tests {
             backend.docs.lock().unwrap().is_empty(),
             "regular 不得走自绘文档"
         );
-        assert!(backend.dumped().is_none(), "regular 不得 dump（历史已在 scrollback）");
+        assert!(
+            backend.dumped().is_none(),
+            "regular 不得 dump（历史已在 scrollback）"
+        );
         assert!(
             backend.frames_contain("普通一轮"),
             "regular 仍走 commit/frames 路径"
@@ -7193,9 +7410,9 @@ mod tests {
         assert!(last.contains("行40"), "ctrl+end 应回到底部：{last}");
         // 滚动条：字形由 overlay 追加在行尾（`{sgr}{ch}ESC[39m`）。
         assert!(
-            frames.iter().any(|f| f
-                .lines()
-                .any(|l| l.ends_with("│\x1b[39m")
+            frames
+                .iter()
+                .any(|f| f.lines().any(|l| l.ends_with("│\x1b[39m")
                     || l.ends_with("┃\x1b[39m")
                     || l.ends_with("█\x1b[39m"))),
             "溢出 + 刚滚动过 ⇒ 必须画滚动条"
@@ -7212,7 +7429,10 @@ mod tests {
             .chain([Key::Enter, Key::PageUp, Key::CtrlHome, Key::Wheel(1, true)])
             .collect();
         let backend = run_tui4(keys, None, events);
-        assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
+        assert!(
+            backend.docs.lock().unwrap().is_empty(),
+            "regular 不得走自绘文档"
+        );
         assert!(backend.dumped().is_none(), "regular 不得 dump");
     }
 
@@ -7262,7 +7482,10 @@ mod tests {
             .chain([Key::Enter, Key::Resize])
             .collect();
         let backend = run_tui4(keys, None, events);
-        assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
+        assert!(
+            backend.docs.lock().unwrap().is_empty(),
+            "regular 不得走自绘文档"
+        );
         assert!(backend.dumped().is_none(), "regular 不得 dump");
         assert!(backend.frames_contain("普通一轮"), "regular 仍走既有帧路径");
     }
@@ -7318,8 +7541,7 @@ mod tests {
         );
         let docs = backend.docs.lock().unwrap().clone();
         assert!(
-            docs.iter()
-                .any(|d| d.iter().any(|l| l.contains("\x1b[7m"))),
+            docs.iter().any(|d| d.iter().any(|l| l.contains("\x1b[7m"))),
             "选区高亮仍应存在（选择的视觉反馈与复制开关无关）"
         );
     }
@@ -7340,10 +7562,16 @@ mod tests {
             ])
             .collect();
         let backend = run_tui4(keys, None, events);
-        assert!(backend.docs.lock().unwrap().is_empty(), "regular 不得走自绘文档");
+        assert!(
+            backend.docs.lock().unwrap().is_empty(),
+            "regular 不得走自绘文档"
+        );
         assert!(backend.dumped().is_none(), "regular 不得退出转写");
         assert!(backend.clipboard().is_empty(), "regular 不得发 OSC 52");
-        assert!(backend.frames_contain("普通一轮"), "regular 仍走既有 commit/frames 路径");
+        assert!(
+            backend.frames_contain("普通一轮"),
+            "regular 仍走既有 commit/frames 路径"
+        );
     }
 
     /// 测试用 base64 解码（校验 OSC 52 载荷；编码侧的 RFC 向量在 `screen` 测试里钉住）。
@@ -7458,18 +7686,15 @@ mod tests {
                 .map(|l| l.trim_start().chars().take(3).collect())
                 .unwrap_or_default()
         };
-        let heads: Vec<String> = docs
-            .iter()
-            .filter(|d| d.len() >= 10)
-            .map(head)
-            .collect();
+        let heads: Vec<String> = docs.iter().filter(|d| d.len() >= 10).map(head).collect();
         assert!(
             heads.iter().any(|h| h.as_str() < "行20"),
             "拖拽后必须出现更早的窗口：{heads:?}"
         );
         // 拖拽态：滚动条字形出现（活动态 = 近 1 s 滚动过）。
         assert!(
-            docs.iter().any(|d| d.iter().any(|l| l.contains('█') || l.contains('┃'))),
+            docs.iter()
+                .any(|d| d.iter().any(|l| l.contains('█') || l.contains('┃'))),
             "拖拽/滚动后必须画滚动条滑块"
         );
     }
@@ -7481,7 +7706,6 @@ mod tests {
             out: None,
         }
     }
-
 }
 
 // ── #124 CLI-4：会话面旗的消费侧（`SessionPlan` → 实际要跑的会话）────────────────
@@ -7512,9 +7736,7 @@ pub struct TuiSessionArgs {
 ///
 /// 优先级：自带目录 > `--session-dir` > 缺省（最具体者优先）。
 #[must_use]
-pub fn session_ref_dir(
-    choice: &SessionChoice,
-) -> Option<std::path::PathBuf> {
+pub fn session_ref_dir(choice: &SessionChoice) -> Option<std::path::PathBuf> {
     use SessionChoice as C;
     match choice {
         C::Resume(r) | C::Fork(r) => r.dir.as_ref().map(std::path::PathBuf::from),
@@ -7538,11 +7760,9 @@ pub fn resolve_session_target(
     };
     match &plan.choice {
         C::Auto | C::New | C::NoSession => Ok(None),
-        C::Picker => Err(
-            "`-r/--resume` 裸形式需要交互选择，而本模式无交互——\
+        C::Picker => Err("`-r/--resume` 裸形式需要交互选择，而本模式无交互——\
 请给出会话 ID（`--session <id>`），或用 `-c/--continue` 续最近会话"
-                .to_string(),
-        ),
+            .to_string()),
         C::Continue => {
             // #149 P1：`-c` 只续**本工作区**最近会话（pi `--continue` = 当前目录）。
             let store = open()?;
@@ -7618,9 +7838,6 @@ pub fn pick_session_interactive(
     let idx = parse_picker_choice(&line, n)?;
     Ok(list[idx - 1].id.clone())
 }
-
-
-
 
 #[cfg(test)]
 mod session_cli_tests {
@@ -7701,13 +7918,19 @@ mod session_cli_tests {
         // 空库：`-c` ⇒ fail-loud（**不静默新建**）。
         let e = resolve_session_target(&plan(SessionChoice::Continue), &dir, "/ws").unwrap_err();
         assert!(e.contains("没有可续的活跃会话"), "{e}");
-        let e = resolve_session_target(&plan(SessionChoice::Fork(sref("no-such", None))), &dir, "/ws")
-            .unwrap_err();
+        let e = resolve_session_target(
+            &plan(SessionChoice::Fork(sref("no-such", None))),
+            &dir,
+            "/ws",
+        )
+        .unwrap_err();
         assert!(e.contains("分叉失败"), "{e}");
 
         // 有会话：`-c` 取最近活跃；`--fork` 产出**新**会话（标题带「（fork）」）。
         let store = soxbot_core::session::SessionStore::open(&dir, None).expect("开库");
-        let m = store.create_session_in("原始", Some("/ws")).expect("建会话");
+        let m = store
+            .create_session_in("原始", Some("/ws"))
+            .expect("建会话");
         assert_eq!(
             resolve_session_target(&plan(SessionChoice::Continue), &dir, "/ws")
                 .unwrap()
@@ -7715,8 +7938,8 @@ mod session_cli_tests {
             Some(m.id.as_str())
         );
         // #149 P1：**别的工作区** ⇒ 不续（不跨工作区串会话），且如实报数指路。
-        let e = resolve_session_target(&plan(SessionChoice::Continue), &dir, "/ws/other")
-            .unwrap_err();
+        let e =
+            resolve_session_target(&plan(SessionChoice::Continue), &dir, "/ws/other").unwrap_err();
         assert!(
             e.contains("本工作区没有可续的活跃会话") && e.contains("--resume"),
             "{e}"
@@ -7744,7 +7967,11 @@ mod session_cli_tests {
     #[test]
     fn picker_choice_parsing_branches() {
         assert_eq!(parse_picker_choice("1\n", 3).unwrap(), 1);
-        assert_eq!(parse_picker_choice("  3  \n", 3).unwrap(), 3, "前后空白应容忍");
+        assert_eq!(
+            parse_picker_choice("  3  \n", 3).unwrap(),
+            3,
+            "前后空白应容忍"
+        );
         // 非数字 ⇒ fail-loud（不默认第 1 个）。
         let e = parse_picker_choice("abc", 3).unwrap_err();
         assert!(e.contains("无法解析编号"), "{e}");
@@ -7754,7 +7981,11 @@ mod session_cli_tests {
         assert!(parse_picker_choice("0", 3).unwrap_err().contains("越界"));
         assert!(parse_picker_choice("4", 3).unwrap_err().contains("越界"));
         // 负数（含 '-'）按非数字拒（usize 解析失败）。
-        assert!(parse_picker_choice("-1", 3).unwrap_err().contains("无法解析"));
+        assert!(
+            parse_picker_choice("-1", 3)
+                .unwrap_err()
+                .contains("无法解析")
+        );
     }
 
     /// 会话库**打不开**（目录位置被文件占用）⇒ 前置 fail-loud（不静默当空库）。
@@ -7763,7 +7994,10 @@ mod session_cli_tests {
         let base = tmp_dir("unopenable");
         let as_file = base.join("not-a-dir");
         std::fs::write(&as_file, b"x").expect("写占位文件");
-        for c in [SessionChoice::Continue, SessionChoice::Fork(sref("a", None))] {
+        for c in [
+            SessionChoice::Continue,
+            SessionChoice::Fork(sref("a", None)),
+        ] {
             let e = resolve_session_target(&plan(c), &as_file, "/ws").unwrap_err();
             assert!(e.contains("会话索引打开失败"), "{e}");
         }
@@ -7779,25 +8013,28 @@ mod session_cli_tests {
         assert!(d.sessions_dir.is_none() && !d.no_session && d.session_title.is_none());
     }
 
-/// #136 TUI-3：输入框边框色 = pi `theme.getThinkingBorderColor`——七档 ⇒ 七个独立
-/// token；无档位 ⇒ `borderMuted`；未知值 ⇒ `borderMuted` 兜底。
-#[test]
-fn tui3_border_color_follows_thinking_level() {
-    let mut seen: Vec<String> = Vec::new();
-    for lvl in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
-        let sgr = border_sgr_for_thinking(Some(lvl));
-        assert!(!sgr.is_empty(), "{lvl} 边框色不得为空");
-        assert!(!seen.contains(&sgr), "{lvl} 与前面某档同色（档位色形同虚设）");
-        seen.push(sgr);
+    /// #136 TUI-3：输入框边框色 = pi `theme.getThinkingBorderColor`——七档 ⇒ 七个独立
+    /// token；无档位 ⇒ `borderMuted`；未知值 ⇒ `borderMuted` 兜底。
+    #[test]
+    fn tui3_border_color_follows_thinking_level() {
+        let mut seen: Vec<String> = Vec::new();
+        for lvl in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            let sgr = border_sgr_for_thinking(Some(lvl));
+            assert!(!sgr.is_empty(), "{lvl} 边框色不得为空");
+            assert!(
+                !seen.contains(&sgr),
+                "{lvl} 与前面某档同色（档位色形同虚设）"
+            );
+            seen.push(sgr);
+        }
+        // 无档位信息 / 空串 / 未知值 ⇒ 一律 `thinkingOff`（pi `|| "off"` + default 臂）。
+        let off = border_sgr_for_thinking(Some("off"));
+        assert_eq!(off, border_sgr_for_thinking(None));
+        assert_eq!(off, border_sgr_for_thinking(Some("")));
+        assert_eq!(off, border_sgr_for_thinking(Some("nonexistent")));
     }
-    // 无档位信息 / 空串 / 未知值 ⇒ 一律 `thinkingOff`（pi `|| "off"` + default 臂）。
-    let off = border_sgr_for_thinking(Some("off"));
-    assert_eq!(off, border_sgr_for_thinking(None));
-    assert_eq!(off, border_sgr_for_thinking(Some("")));
-    assert_eq!(off, border_sgr_for_thinking(Some("nonexistent")));
-}
 
-/// #136 TUI-2：`.git/HEAD` 分支探测——普通仓库 / detached / 非仓库 / worktree。
+    /// #136 TUI-2：`.git/HEAD` 分支探测——普通仓库 / detached / 非仓库 / worktree。
     #[test]
     fn tui2_detect_git_branch_all_shapes() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -7848,10 +8085,22 @@ fn tui3_border_color_follows_thinking_level() {
             r#"{"providers":{"pr":{"api":"openai-completions","baseUrl":"https://x","models":{"m1":{"reasoning":true,"contextWindow":1000,"maxTokens":10},"m2":{"reasoning":false,"contextWindow":1000,"maxTokens":10}}}}}"#,
         )
         .expect("写 models.json");
-        assert!(model_supports_reasoning(&p, "pr", "m1"), "reasoning:true ⇒ true");
-        assert!(!model_supports_reasoning(&p, "pr", "m2"), "reasoning:false ⇒ false");
-        assert!(!model_supports_reasoning(&p, "pr", "nope"), "无该模型 ⇒ false");
-        assert!(!model_supports_reasoning(&p, "nope", "m1"), "无该 provider ⇒ false");
+        assert!(
+            model_supports_reasoning(&p, "pr", "m1"),
+            "reasoning:true ⇒ true"
+        );
+        assert!(
+            !model_supports_reasoning(&p, "pr", "m2"),
+            "reasoning:false ⇒ false"
+        );
+        assert!(
+            !model_supports_reasoning(&p, "pr", "nope"),
+            "无该模型 ⇒ false"
+        );
+        assert!(
+            !model_supports_reasoning(&p, "nope", "m1"),
+            "无该 provider ⇒ false"
+        );
         // 坏 JSON ⇒ false（fail-soft：footer 少一段，不阻塞会话）。
         std::fs::write(&p, b"{not json").expect("写坏 json");
         assert!(!model_supports_reasoning(&p, "pr", "m1"));
@@ -7895,11 +8144,18 @@ fn tui3_border_color_follows_thinking_level() {
         // 打开器：标题与 Tab 目标（pi `Press Tab to view all.` 同义）。
         let scoped = open_session_picker(&st, "/ws/a", false).expect("开");
         assert_eq!(scoped.kind, PickKind::Sessions);
-        assert_eq!(scoped.picker.hint().contains("全部工作区"), true, "Tab 目标可见");
+        assert_eq!(
+            scoped.picker.hint().contains("全部工作区"),
+            true,
+            "Tab 目标可见"
+        );
         assert!(!scoped.all);
         let all = open_session_picker(&st, "/ws/a", true).expect("开全部");
         assert!(all.all && all.picker.len() == 3);
-        assert!(all.picker.hint().contains("本工作区"), "全部档下 Tab 回本工作区");
+        assert!(
+            all.picker.hint().contains("本工作区"),
+            "全部档下 Tab 回本工作区"
+        );
     }
 
     /// 助手层：模型候选标「当前」且**光标对准当前档**（pi `updateList` 口径）。
@@ -7916,14 +8172,20 @@ fn tui3_border_color_follows_thinking_level() {
         );
         let cur = op.picker.selected().expect("选中");
         assert!(cur.label.ends_with("glm-4.7"), "光标对准当前档：{cur:?}");
-        assert!(cur.detail.as_deref().unwrap().contains("（当前）"), "{cur:?}");
+        assert!(
+            cur.detail.as_deref().unwrap().contains("（当前）"),
+            "{cur:?}"
+        );
         let other = op
             .picker
             .items()
             .iter()
             .find(|i| i.label.ends_with("glm-5.3"))
             .expect("另一档");
-        assert!(!other.detail.as_deref().unwrap().contains("（当前）"), "非当前档不标当前");
+        assert!(
+            !other.detail.as_deref().unwrap().contains("（当前）"),
+            "非当前档不标当前"
+        );
     }
 
     /// 助手层：`models.json` 缺失 ⇒ **诚实报错**（不打开空列表装样子）。
@@ -7989,10 +8251,16 @@ fn tui3_border_color_follows_thinking_level() {
         // `/model ` ⇒ 本 provider 的模型（按 id 排序）+ ctx/out 说明。
         let models = src.args_for("/model", "");
         assert_eq!(ins(&models), ["/model glm-4.7", "/model glm-5.3"]);
-        assert!(models[0].desc.as_deref().unwrap().contains("ctx 32000"), "{models:?}");
+        assert!(
+            models[0].desc.as_deref().unwrap().contains("ctx 32000"),
+            "{models:?}"
+        );
         assert!(src.args_for("/model", "glm-5").len() == 1);
         // 未知 provider / 无 models.json ⇒ 空（不弹错候选）。
-        let no_provider = TuiArgCompletions { provider: "nope", ..src };
+        let no_provider = TuiArgCompletions {
+            provider: "nope",
+            ..src
+        };
         assert!(no_provider.args_for("/model", "").is_empty());
         let src = TuiArgCompletions {
             paths: &paths,
@@ -8002,7 +8270,15 @@ fn tui3_border_color_follows_thinking_level() {
         };
         // `/theme ` ⇒ 内置三档 + 自定义主题。
         let themes = ins(&src.args_for("/theme", ""));
-        assert_eq!(themes, ["/theme dark", "/theme light", "/theme system", "/theme mono"]);
+        assert_eq!(
+            themes,
+            [
+                "/theme dark",
+                "/theme light",
+                "/theme system",
+                "/theme mono"
+            ]
+        );
         assert_eq!(ins(&src.args_for("/theme", "li")), ["/theme light"]);
         // `/role ` ⇒ 角色目录（排序）。
         assert_eq!(ins(&src.args_for("/role", "")), ["/role reviewer"]);
@@ -8208,7 +8484,10 @@ fn tui3_border_color_follows_thinking_level() {
         let bad = apply_model_pick(&paths, &mut config, "prB/nope");
         assert!(bad.contains("切换拒绝"), "{bad}");
         let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
-        assert!(on_disk.contains("\"defaultProvider\": \"prA\""), "拒绝时不得改配置：{on_disk}");
+        assert!(
+            on_disk.contains("\"defaultProvider\": \"prA\""),
+            "拒绝时不得改配置：{on_disk}"
+        );
         // 跨 provider：两个键都换（provider 在前 ⇒ 模型校验走新 provider）。
         let ok = apply_model_pick(&paths, &mut config, "prB/b1");
         assert!(ok.contains('✔'), "{ok}");
@@ -8216,7 +8495,8 @@ fn tui3_border_color_follows_thinking_level() {
         assert_eq!(config.default_model, "b1", "model 已热生效");
         let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
         assert!(
-            on_disk.contains("\"defaultProvider\": \"prB\"") && on_disk.contains("\"defaultModel\": \"b1\""),
+            on_disk.contains("\"defaultProvider\": \"prB\"")
+                && on_disk.contains("\"defaultModel\": \"b1\""),
             "两键都必须落盘：{on_disk}"
         );
     }
@@ -8296,7 +8576,10 @@ fn tui3_border_color_follows_thinking_level() {
             "Tab 必须把选中候选**写进输入行**"
         );
         let last = backend.last_frame().unwrap_or_default();
-        assert!(last.contains("> /model"), "Esc 关菜单后输入行保留：{last:?}");
+        assert!(
+            last.contains("> /model"),
+            "Esc 关菜单后输入行保留：{last:?}"
+        );
         assert!(
             !last.contains("  /model"),
             "Esc 后菜单不得还在（候选行是两空格缩进）：{last:?}"
@@ -8412,10 +8695,7 @@ fn tui3_border_color_follows_thinking_level() {
         assert!(backend.frames_contain("模型列表"), "模型选择器");
         assert!(backend.frames_contain("（当前）"), "标注当前档");
         let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读配置");
-        assert!(
-            on_disk.contains("glm-4.7"),
-            "选择器切换必须落盘：{on_disk}"
-        );
+        assert!(on_disk.contains("glm-4.7"), "选择器切换必须落盘：{on_disk}");
     }
 
     /// **#149 P2 全链路（全屏）**：同一套选择器在备用屏自绘模式下同样可用
@@ -8463,10 +8743,19 @@ fn tui3_border_color_follows_thinking_level() {
             None,
         );
         assert_eq!(exit, TuiExit::Quit);
-        assert!(backend.frames_contain("会话（本工作区）"), "全屏同样画出选择器");
-        assert!(backend.frames_contain("会话（全部工作区）"), "全屏 Tab 生效");
+        assert!(
+            backend.frames_contain("会话（本工作区）"),
+            "全屏同样画出选择器"
+        );
+        assert!(
+            backend.frames_contain("会话（全部工作区）"),
+            "全屏 Tab 生效"
+        );
         // 全屏下已提交行进**文档**（不进帧）⇒ 用文档断言。
         assert!(backend.docs_contain("已取消选择"), "全屏 Esc 关选择器");
-        assert!(backend.docs_contain("会话列表：全部工作区"), "全屏 Tab 的诚实回显");
+        assert!(
+            backend.docs_contain("会话列表：全部工作区"),
+            "全屏 Tab 的诚实回显"
+        );
     }
 }
