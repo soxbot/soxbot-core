@@ -748,6 +748,59 @@ fn skill_first_line(s: &soxbot_core::prompt::Skill) -> String {
         .to_string()
 }
 
+/// **#150 T2**：显式调用技能的注入上限（**字节**）——与上下文文件同一口径
+/// （[`soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT`]），便于一处调。
+const SKILL_INJECT_LIMIT: usize = soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT;
+
+/// **#150 T2（业主裁定 A：用户消息前缀）**：把技能正文与参数组装成**一条用户消息**。
+///
+/// 输出形状（与 pi 同序：技能正文**在前**、用户请求在后）：
+///
+/// ```text
+/// 「技能 <label>」
+/// <SKILL.md 全文>
+///
+/// <args>
+/// ```
+///
+/// - `args` 为空 ⇒ 不追加尾部段落（**不凭空造请求**）；
+/// - `content` 超 [`SKILL_INJECT_LIMIT`] ⇒ **明示截断**并标注（**不静默**，AC-8 口径）；
+///   截断点回退到 char 边界（不 panic）。
+///
+/// 返回 `(goal, 截断标注)`：标注非空时由调用方同时回显**并**写进消息正文
+/// （journal 与屏幕一致——回放不出现「视图有、实发无」）。
+fn skill_goal(s: &soxbot_core::prompt::Skill, args: &str) -> (String, Option<String>) {
+    let (body, note) = truncate_skill_body(&s.content, SKILL_INJECT_LIMIT);
+    let mut goal = format!("「技能 {}」\n{body}", s.label());
+    match &note {
+        // 截断标注写进正文 ⇒ journal 也记（回放一致）。
+        Some(n) => goal.push_str(&format!("\n\n（{n}）")),
+        None => {}
+    }
+    if !args.trim().is_empty() {
+        goal.push_str(&format!("\n\n{args}"));
+    }
+    (goal, note)
+}
+
+/// 按字节上限截断技能正文（char 边界安全）；超限 ⇒ 返回标注文案。
+fn truncate_skill_body(content: &str, limit: usize) -> (String, Option<String>) {
+    if content.len() <= limit {
+        return (content.to_string(), None);
+    }
+    let mut cut = limit;
+    while cut > 0 && !content.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    (
+        content[..cut].to_string(),
+        Some(format!(
+            "技能正文已截断：保留 {cut}/{} 字节（上限 {limit}）",
+            content.len()
+        )),
+    )
+}
+
 /// **#149 P4b**：参数补全数据源（`/model` `/theme` `/thinking` `/resume` `/role`）。
 ///
 /// shell-tui 保持无 IO；本结构把运行期数据（config / models.json / 角色目录 /
@@ -2196,6 +2249,9 @@ pub fn run_tui(
                                 &soxbot_runtime::config_ops::config_path(&paths),
                             )),
                             SA::Logs => sb.push(&logs_summary(&paths)),
+                            // **#150 T2**：技能调用在运行中**可排队**（与普通对话同权）——
+                            // 原样入队，出队后的注入走 `Text` 臂同一条路。
+                            SA::Skill { .. } => handled = false,
                             SA::Cancel => {
                                 // 排队态拦截块内 running 必 Some——expect fail-loud。
                                 let (cancel, _) = running.as_ref().expect("排队态 running 必 Some");
@@ -2787,15 +2843,63 @@ pub fn run_tui(
                                 });
                             }
                             SA::Skill { name } => {
-                                // **#150 T1**：解析面已落地（`SkillLibrary::find` 就绪）；
-                                // **T2 补齐注入**（业主裁定 A：技能正文 + args 合并为一条用户消息）。
-                                // T1 阶段先接通**失败面**（fail-loud 不静默）——未命中/歧义/无技能
-                                // 均如实报错并列出清单；命中路径暂以占位回显（不假装已注入）。
+                                // **#150 T2（业主裁定 A）**：技能正文 + args 合并为**一条用户消息**
+                                // ⇒ 走与普通文本**同一条路**（落盘/回放/契约全一致，AC-8）。
                                 match skill_lib.find(name.as_str()) {
-                                    Ok(s) => sb.push(&format!(
-                                        "（/{name}：命中技能 {}——注入接线见 #150 T2）\n",
-                                        s.label()
-                                    )),
+                                    Ok(s) => {
+                                        let (goal, note) = skill_goal(s, &args);
+                                        // 如实回显：先报来源，再报截断（不静默，AC-1/AC-8）。
+                                        sb.push(&format!(
+                                            "ⓘ 技能：{}（{}）\n",
+                                            s.id,
+                                            s.source.label()
+                                        ));
+                                        if let Some(n) = &note {
+                                            sb.push(&format!("⚠ {n}\n"));
+                                        }
+                                        sb.push(&crate::tui_style::bar(
+                                            crate::tui_style::Role::User,
+                                            &goal,
+                                        ));
+                                        let _ = m
+                                            .handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                                        first_event_at = Some(std::time::Instant::now());
+                                        waiting_hint_shown = false;
+                                        let attachments: Vec<String> = Vec::new();
+                                        let cancel =
+                                            Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                        let cancel_thread = Arc::clone(&cancel);
+                                        let tx = ev_tx.clone();
+                                        let outcome_t = outcome_tx.clone();
+                                        let runner = Arc::clone(&runner);
+                                        let on_ask = on_ask.clone();
+                                        let approval_policy = info.approval_policy;
+                                        let cell_t = Arc::clone(&session_cell);
+                                        let handle = std::thread::spawn(move || {
+                                            let mut on_event = |ev: &RunEvent| {
+                                                let _ = tx.send(ev.clone());
+                                            };
+                                            let r = runner(
+                                                &goal,
+                                                &attachments,
+                                                approval_policy,
+                                                &cancel_thread,
+                                                &mut on_event,
+                                                on_ask,
+                                            );
+                                            let _ = outcome_t.send(match r {
+                                                Ok(o) => {
+                                                    if !o.session_id.is_empty() {
+                                                        *cell_t.lock().expect("会话 cell") =
+                                                            Some(o.session_id.clone());
+                                                    }
+                                                    Some(o.contract)
+                                                }
+                                                Err(e) => Some(format!("Run 前置失败：{e}")),
+                                            });
+                                        });
+                                        running = Some((cancel, handle));
+                                    }
                                     Err(e) => sb.push(&format!(
                                         "✘ {}\n",
                                         e.message(&format!(
@@ -5307,6 +5411,136 @@ mod tests {
         // #112-P1 热生效：set 后（盘上重读→Arc 重绑）查看臂显新值（下次启动语义退役）。
     }
 
+    /// **#150 T2 / AC-8（集成）**：`/demo 总结 x.md` ⇒ 交给 runner 的**第一条**（goal）
+    /// 已含技能正文 + 参数——即 journal 将落盘的用户消息原文（回放一致的根据）。
+    #[test]
+    fn p4c_skill_invocation_injects_goal_into_runner() {
+        // 模式同 `full_conversation_shows_stream_and_contract`：提交一轮后由 idle 帧收尾。
+        let keys: Vec<Key> = text_keys("/demo 总结 report.md")
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info, deps_tmp) = deps();
+
+        // 真技能：`<tmp>/skills/demo/SKILL.md`（技能根指向它 ⇒ 与生产同一发现路）。
+        let skill_dir = deps_tmp.path().join("skills/demo");
+        std::fs::create_dir_all(&skill_dir).expect("建技能目录");
+        std::fs::write(
+            skill_dir.join(soxbot_core::prompt::SKILL_FILE),
+            "# 演示技能\n先读 SKILL.md 再动手。\n",
+        )
+        .expect("写 SKILL.md");
+        let skill_roots = soxbot_core::prompt::SkillRoots {
+            user: Some(deps_tmp.path().join("skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+
+        // 捕获 runner 收到的 goal（真源：注入是否**真到了交付面**，不是只回显）。
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_t = Arc::clone(&seen);
+        let runner: Arc<RunFn> = Arc::new(move |g, _at, _p, _c, _e, _a| {
+            seen_t.lock().expect("锁").push(g.to_string());
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            skill_roots,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 回显如实（AC-1）。
+        assert!(backend.frames_contain("ⓘ 技能：demo（user）"), "ⓘ 技能回显");
+        let goals = seen.lock().expect("锁");
+        assert_eq!(goals.len(), 1, "只应跑一轮：{goals:?}");
+        let g = &goals[0];
+        // 正文在前、参数在后（AC-2），且**确实是同一条用户消息**（AC-8）。
+        assert!(g.contains("# 演示技能"), "技能正文未注入：{g}");
+        assert!(g.contains("先读 SKILL.md 再动手。"), "正文全文未注入：{g}");
+        assert!(g.ends_with("总结 report.md"), "args 未作为尾部请求：{g}");
+        assert!(
+            g.find("# 演示技能").unwrap() < g.find("总结 report.md").unwrap(),
+            "顺序错：技能必须在参数之前：{g}"
+        );
+    }
+
+    /// **#150 AC-3 / AC-10 / AC-7（TUI 级）**：未知 `/` 首词**不再静默当普通文本**、
+    /// **不**发起运行，而 fail-loud（同时列内置命令与技能）；无技能目录时也一样。
+    ///
+    /// 这直接防「打错内置命令（`/modle`）被带到技能目录里去」。
+    #[test]
+    fn p4c_unknown_slash_fails_loud_without_run() {
+        let keys: Vec<Key> = text_keys("/modle")
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ran_t = Arc::clone(&ran);
+        let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _e, _a| {
+            ran_t.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // **无技能**（缺省根）⇒ 验 AC-7 的「当前无可用技能」分支。
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        // fail-loud 文案：含用户输入 + 内置命令清单（防拼错被带偏）。
+        assert!(
+            backend.frames_contain("无此技能：modle"),
+            "未知 / 首词必须 fail-loud（不静默）"
+        );
+        assert!(backend.frames_contain("/model"), "错误文案须含内置命令清单");
+        assert!(
+            backend.frames_contain("当前无可用技能"),
+            "无技能目录 ⇒如实报「无可用技能」（AC-7）"
+        );
+        // 未发起运行（语义回归防护：不得当普通对话发出去）。
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "fail-loud 不得起轮");
+    }
+
     /// #106-T7 扫臂2：诚实支——空回车 / /fork 用法与消息不足 / /export 拒覆写 / /cancel 带参。
     #[test]
     fn slash_arm_honest_branches() {
@@ -6030,6 +6264,58 @@ mod tests {
             apply_completion("abc", 1, &MenuSource::At { start: 99 }, "x"),
             "abc"
         );
+    }
+
+    /// **#150 T2 / AC-1 / AC-2 / AC-8**：`skill_goal` = **一条用户消息**（业主裁定 A）。
+    ///
+    /// 顺序：技能正文**在前**、args **在后**（与 pi 同序）；截断**明示**且**写进正文**
+    /// （journal 与屏幕一致 ⇒ 回放不出现「视图有、实发无」）。
+    #[test]
+    fn p4c_skill_goal_is_one_user_message_in_order() {
+        use soxbot_core::prompt::{Skill, SkillSource};
+        let s = Skill {
+            id: "demo".into(),
+            source: SkillSource::User,
+            path: std::path::PathBuf::from("/tmp/demo/SKILL.md"),
+            content: "# 演示\n按步骤做。\n".into(),
+        };
+        // 无参数 ⇒ 正文（**不凭空造请求**）。
+        let (g, note) = skill_goal(&s, "");
+        assert!(note.is_none());
+        assert_eq!(g, "「技能 user/demo」\n# 演示\n按步骤做。\n");
+        // 带参数 ⇒ 技能在前、请求在后（AC-2）。
+        let (g, note) = skill_goal(&s, "总结 report.md");
+        assert!(note.is_none());
+        assert!(
+            g.starts_with("「技能 user/demo」") && g.ends_with("\n\n总结 report.md"),
+            "{g}"
+        );
+        // 纯空白参数 ⇒ 视为无参数。
+        assert_eq!(skill_goal(&s, "   \n"), skill_goal(&s, ""));
+
+        // 超限 ⇒ 明示截断，**标注写进正文**（AC-8 回放一致），且截断在 char 边界。
+        let big = Skill {
+            content: "汉".repeat(200_000), // 600 KB > 256 KiB
+            ..s.clone()
+        };
+        let (g, note) = skill_goal(&big, "尾");
+        let note = note.expect("超限必给标注");
+        assert!(note.contains("技能正文已截断"), "{note}");
+        assert!(g.contains(&note), "标注必须写进正文（journal 也记）：{g:.80}");
+        assert!(g.ends_with("\n\n尾"), "args 仍在尾部");
+        assert!(!g.contains('\u{FFFD}'), "不得截在 char 中间");
+
+        // `truncate_skill_body` 边界：恰好等于上限 ⇒ 不截、无标注。
+        let exact = "x".repeat(SKILL_INJECT_LIMIT);
+        let (b, n) = truncate_skill_body(&exact, SKILL_INJECT_LIMIT);
+        assert_eq!(b.len(), SKILL_INJECT_LIMIT);
+        assert!(n.is_none());
+        // 多字节串在“界内半字”处回退（cut 必达 char 边界）。
+        let cn = "汉".repeat(10); // 30 字节
+        let (b, n) = truncate_skill_body(&cn, 29); // 29 非 3 的倍数
+        assert!(n.is_some());
+        assert_eq!(b.len(), 27, "回退到 3 的倍数");
+        assert!(cn.starts_with(&b));
     }
 
     /// **#150 T3 / AC-5 / AC-6 / AC-9**：真实 `TuiCommandCompletions`（真源 = 同一
