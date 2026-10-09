@@ -1645,6 +1645,8 @@ pub fn run_tui(
     // **#149 P4a**：队列载荷 =（文本，附件）——排队与直发**同一形态**（否则排队一轮
     // 静默丢掉附件：用户以为回了文件，模型没收到）。
     let mut run_queue: std::collections::VecDeque<Pending> = std::collections::VecDeque::new();
+    // #151 AC-9：顾问 token 会话级累加（单列，不混入主模型 Usage；/runs 显示）。
+    let mut advisor_tokens: (u64, u64) = (0, 0);
     #[allow(clippy::too_many_arguments)]
     fn make_ctx<'a>(
         m: &'a StateMachine,
@@ -1810,6 +1812,27 @@ pub fn run_tui(
                     if let Some(t) = live_tool.as_mut().filter(|t| t.name == *name) {
                         t.out = Some((*ok, summary.clone(), *duration_ms));
                     }
+                }
+                // #151 AC-1：顾问行（模型 + 三态徽标 + token 真值；无真值 ⇒ 0 不造数 AC-9）。
+                RunEvent::AdvisingFinished {
+                    model,
+                    status,
+                    tokens_in,
+                    tokens_out,
+                } => {
+                    use soxbot_core::agent::advisor::AdvisorStatus;
+                    let badge = match status {
+                        AdvisorStatus::Reviewed => "✔",
+                        AdvisorStatus::Declined => "◇",
+                        AdvisorStatus::Unavailable => "✘",
+                    };
+                    // AC-9：会话级累加（单列，不混入主模型 Usage）。
+                    advisor_tokens.0 += tokens_in;
+                    advisor_tokens.1 += tokens_out;
+                    sb.push(&format!(
+                        "  {badge} Advising（{model}）→ {}（in {tokens_in} · out {tokens_out}）\n",
+                        status.as_str()
+                    ));
                 }
                 RunEvent::Finished(outcome) => {
                     // #136 TUI-5：收尾三态提示行（pi `assistant-message.js`：截断/中止/错误
@@ -2620,6 +2643,13 @@ pub fn run_tui(
                                 // #112-P3（F3）：排队内容逐条预览（业主实测：报位不显内容）。
                                 for prev in queue_preview_lines(&run_queue) {
                                     sb.push(&format!("{prev}\n"));
+                                }
+                                // #151 AC-9：顾问 token 单列（本会话累计；未混入主模型 Usage）。
+                                if advisor_tokens != (0, 0) {
+                                    sb.push(&format!(
+                                        "顾问 token：in {} · out {}（单列，未混主模型）\n",
+                                        advisor_tokens.0, advisor_tokens.1
+                                    ));
                                 }
                             }
                             SA::Cancel => {
@@ -6686,6 +6716,60 @@ mod tests {
             !backend.frames_contain("工具 fs_list 成功"),
             "旧的单行摘要退役（块渲染接管）"
         );
+    }
+
+    /// #151 AC-1：顾问行（模型 + 三态徽标 + token 真值）；AC-9：token 单列不混主模型。
+    #[test]
+    fn tui4_advising_row_shows_model_status_and_tokens() {
+        use soxbot_core::agent::advisor::AdvisorStatus;
+        let events = vec![
+            RunEvent::ToolStarted {
+                name: "advisor".into(),
+                args: serde_json::json!({"topic": "架构选型"}),
+            },
+            RunEvent::ToolFinished {
+                name: "advisor".into(),
+                ok: true,
+                summary: "建议 arena + 代际索引".into(),
+                duration_ms: 800,
+            },
+            RunEvent::AdvisingFinished {
+                model: "claude-3-opus".into(),
+                status: AdvisorStatus::Reviewed,
+                tokens_in: 1200,
+                tokens_out: 350,
+            },
+            RunEvent::TextDelta("已采纳。".into()),
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(backend.frames_contain("Advising（claude-3-opus）"), "顾问行含模型名");
+        assert!(backend.frames_contain("reviewed"), "顾问行含三态");
+        assert!(backend.frames_contain("in 1200"), "顾问 input token 可见（AC-9 单列）");
+        assert!(backend.frames_contain("out 350"), "顾问 output token 可见（AC-9 单列）");
+    }
+
+    /// #151 AC-1 Declined 三态：顾问拒绝时出◇徽标（不静默）。
+    #[test]
+    fn tui4_advising_declined_shows_diamond_badge() {
+        use soxbot_core::agent::advisor::AdvisorStatus;
+        let events = vec![RunEvent::AdvisingFinished {
+            model: "glm-4.7".into(),
+            status: AdvisorStatus::Declined,
+            tokens_in: 500,
+            tokens_out: 20,
+        }];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(backend.frames_contain("◇"), "Declined 出◇徽标");
+        assert!(backend.frames_contain("declined"), "Declined 状态字可见");
+        assert!(backend.frames_contain("Advising（glm-4.7）"));
     }
 
     /// 长结果折叠 ⇒ 溢出提示；`ctrl+o` 后同一活块变成全量（提示消失、末行出现）。
