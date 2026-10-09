@@ -827,6 +827,8 @@ fn cmd_runtime(sub: RuntimeSub) {
 #[allow(clippy::too_many_arguments)]
 fn run_tui_round(
     goal: &str,
+    // **#149 P4a**：本轮 `@path` 附件（出现序；空 = 无附件 ⇒ 与既有行为逐字节一致）。
+    attachments: &[String],
     policy: soxbot_runtime::ApprovalPolicy,
     cancel: &std::sync::atomic::AtomicBool,
     on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
@@ -879,8 +881,14 @@ fn run_tui_round(
         sessions_dir: session_args.sessions_dir.clone(),
         no_session: session_args.no_session,
         session_title: session_args.session_title.clone(),
-        // #132：TUI 面附件属 MM-5（本 Issue 不支持）；stdin 也不读（交互终端）。
-        first: soxbot_runtime::run::FirstInputs::default(),
+        // #132 T4.2/T4.4：`-p` 面首轮输入（stdin/位置文本）TUI 面不适用（交互终端不读
+        // stdin）；**#149 P4a**：TUI 输入行的 `@path` 附件由此进——语义与 `-p` 面同源
+        //（`assemble_first_message` 的沙箱/魔数/DEC 单一真源），只是载体不同。
+        first: soxbot_runtime::run::FirstInputs {
+            stdin_text: None,
+            attachments: attachments.to_vec(),
+            literals: Vec::new(),
+        },
         prompt: prompt_ov.clone(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
@@ -1000,7 +1008,7 @@ fn cmd_tui(
     // #142 DOC-6：渲染模式归并 = `--tui-mode` > `config.tuiMode` > 缺省 **regular**
     // （**业主 2026-10-08 实测裁定**：缺省回 inline 主屏 ⇒ 终端原生滚动/搜索/复制可用；
     // `fullscreen` 走显式 opt-in）。`regular` 与 #141 行为一致。
-    let mode_from_config = soxbot_cli::args::peek_tui_mode(&paths.root());
+    let mode_from_config = soxbot_cli::args::peek_tui_mode(paths.root());
     let tui_mode = match ui.tui_mode_effective(mode_from_config.as_deref()) {
         "regular" => TuiMode::Regular,
         _ => TuiMode::Fullscreen,
@@ -1196,6 +1204,7 @@ fn cmd_tui(
         let cell_r = std::sync::Arc::clone(&cell_r);
         std::sync::Arc::new(
             move |goal,
+                  attachments,
                   policy,
                   cancel,
                   on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
@@ -1204,6 +1213,7 @@ fn cmd_tui(
                     |on_event| {
                         run_tui_round(
                             goal,
+                            attachments,
                             policy,
                             cancel,
                             on_event,

@@ -178,6 +178,14 @@ impl LineEditor {
         self.buf.clear();
         self.pos = 0;
     }
+
+    /// **#149 P4a**：整体替换缓冲（`@path` 补全要替换**行内一段**，不能只清空重写）；
+    /// 光标落尾（与 `Tab` 接受命令补全后的口径一致）。历史不动。
+    pub fn set_text(&mut self, text: &str) {
+        self.buf.clear();
+        self.buf.push_str(text);
+        self.pos = self.buf.len();
+    }
 }
 
 /// 把单键应用到行缓冲（#94 行编辑核心）。

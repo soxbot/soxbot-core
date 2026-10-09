@@ -11,6 +11,8 @@
 pub const NAME: &str = "tui";
 
 pub mod approval;
+// #149 P4a：`@path` 附件语法与 `@` 前缀补全（纯逻辑；与 `-p` 面同口径）
+pub mod at_path;
 pub mod backend;
 pub mod event;
 pub mod input;

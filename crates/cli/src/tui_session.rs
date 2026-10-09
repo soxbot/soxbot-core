@@ -11,8 +11,7 @@ use soxbot_core::tools::approval::PromptHook;
 use soxbot_runtime::config::Config;
 use soxbot_runtime::paths::RuntimePaths;
 use soxbot_runtime::run::RunOnceOutcome;
-use soxbot_shell_tui::backend::{Key, Terminal};
-use soxbot_shell_tui::picker::{Item as PickItem, Outcome as PickOutcome, Picker};
+use soxbot_shell_tui::backend::{Key, Terminal};use soxbot_shell_tui::picker::{Item as PickItem, Outcome as PickOutcome, Picker};
 use soxbot_shell_tui::render::StreamBuffer;
 use soxbot_shell_tui::state::StateMachine;
 
@@ -143,8 +142,12 @@ impl TermBackend for Terminal {
 }
 
 /// run 驱动（生产 = `run_once` 装配；测试 = Mock）。
+///
+/// `goal` = 本轮用户文本；`attachments` = **#149 P4a** 输入行里的 `@path`（按出现序；
+/// 空 = 无附件 ⇒ 与既有行为逐字节一致）。
 pub type RunFn = dyn Fn(
         &str,
+        &[String],
         soxbot_runtime::ApprovalPolicy,
         &std::sync::atomic::AtomicBool,
         &mut dyn FnMut(&RunEvent),
@@ -152,6 +155,41 @@ pub type RunFn = dyn Fn(
     ) -> Result<RunOnceOutcome, String>
     + Send
     + Sync;
+
+/// **#149 P4a**：本轮提交的（文本，附件）二元组——排队与直发**共用同一形态**。
+type Pending = (String, Vec<String>);
+
+/// **#149 P4a**：`@path` 的**路径形态**校正（纯函数，可测）。
+///
+/// - 含 `/` ⇒ 原样（`docs/a.md`、`/abs/x.md`、`@` 后直接写相对路径）；
+/// - **裸词且非绝对路径**（`a.md`、`img`）⇒ 前缀 `./`。
+///
+/// **为何**：`runtime::assemble_first_message` 把附件交给 `PathSandbox::ensure_inside`；
+/// 裸词在部分实现下会按 PATH 语义查找/被当成命令名，`./a.md` 才能确定「相对工作目录」。
+/// **必须是 `./` 而不是 `-p` 面的 `@a.md` 裸词口径**：TUI 输入行的 `@` 只是**用户语法**，
+/// 传给附件面的应当是**路径本身**。
+#[must_use]
+pub fn attachment_path(raw: &str) -> String {
+    if raw.contains('/') || raw.starts_with('/') || raw.starts_with('~') || raw.starts_with("./") {
+        raw.to_string()
+    } else {
+        format!("./{raw}")
+    }
+}
+
+/// **#149 P4a**：把输入行拆成（文本，附件）——附件经 [`attachment_path`] 校正路径形态。
+#[must_use]
+pub fn split_attachments(line: &str) -> Pending {
+    let parsed = soxbot_shell_tui::at_path::parse(line);
+    (
+        parsed.text,
+        parsed
+            .attachments
+            .iter()
+            .map(|p| attachment_path(p))
+            .collect(),
+    )
+}
 
 /// 审批桥的**会话级**状态（业主实测回流：`a` 原先只管一轮）。
 ///
@@ -526,6 +564,117 @@ fn status_snapshot(
     out.push_str(&format!("角色：{}\n", role.unwrap_or("（无）")));
     out.push_str(&format!("技能：{skill_count} 个\n"));
     out
+}
+
+/// **#149 P4a**：本轮菜单的候选来源。
+///
+/// `/` 命令（含 P4b 参数）与 `@path` 文件补全**互斥**（触发字符不同）：
+/// 光标处正在写 `@path` ⇒ 文件候选；否则按 `/` 规则。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MenuSource {
+    /// `/` 命令 / 参数（P3/P4b）。
+    Slash,
+    /// `@path` 文件补全（P4a）——载荷 = 替换起点（`@` 之后的字节下标）。
+    At { start: usize },
+}
+
+/// **#149 P4a**：菜单态渲染位置。`sel` = 选中项（无选中 ⇒ `None`）。
+struct MenuState {
+    sel: Option<usize>,
+    hidden: bool,
+}
+
+/// **#149 P4a**：`@path` 补全的**文件候选源**：按前缀把工作区里的条目补全。
+///
+/// - 前缀已含 `/` ⇒ 列出 `工作区/<目录>` 下的**直接子项**（已是路径形态）；
+/// - 裸前缀（`@doc`）⇒ 列出**工作区根**下匹配的直接子项（pi 也只在当前层补）；
+/// - 目录 ⇒ 补尾 `/`（继续下一级）；候选**按路径排序**（读盘顺序不确定）。
+///
+/// 沙箱：一律相对**工作区**解析；越界路径（`../`）**不列**（与附件读取的沙箱一致，
+/// 提前少一个误导）。读盘失败（不存在/不是目录）⇒ 空（不弹错候选）。
+fn at_path_candidates(workspace: &std::path::Path, prefix: &str, max: usize) -> Vec<soxbot_shell_tui::slash::Candidate> {
+    use soxbot_shell_tui::at_path::PathEntry;
+    // 待列目录 = 前缀里最后一个 `/` 之前的部分（无 `/` ⇒ 工作区根）。
+    let (dir_rel, name_prefix) = match prefix.rfind('/') {
+        Some(i) => (&prefix[..i + 1], &prefix[i + 1..]),
+        None => ("", prefix),
+    };
+    if dir_rel.contains("../") || dir_rel.starts_with('/') {
+        return Vec::new(); // 沙箱外：不列（与附件读取同口径）
+    }
+    let dir = workspace.join(dir_rel);
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<PathEntry> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || !name.starts_with(name_prefix) {
+                return None; // 隐藏项不列（噪声）；前缀过滤在此（大小写敏感、确定性）
+            }
+            let is_dir = e.file_type().ok()?.is_dir();
+            Some(PathEntry {
+                path: format!("{dir_rel}{name}"),
+                is_dir,
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    soxbot_shell_tui::at_path::path_candidates(&entries, prefix, max)
+}
+
+/// **#149 P3/P4b/P4a**：菜单候选的**单一出口**（纯函数 + 注入数据源）——光标位直接
+/// 用 `LineEditor::pos()`（**字节偏移**，与 `at_prefix` 同坐标系）。
+fn resolve_menu(
+    text: &str,
+    cursor_byte: usize,
+    args: &dyn soxbot_shell_tui::slash::ArgCompletions,
+    workspace: &std::path::Path,
+) -> (Vec<soxbot_shell_tui::slash::Candidate>, MenuSource) {
+    if let Some(at) = soxbot_shell_tui::at_path::at_prefix(text, cursor_byte) {
+        let c = at_path_candidates(
+            workspace,
+            &at.prefix,
+            soxbot_shell_tui::slash::COMPLETION_MAX,
+        );
+        return (c, MenuSource::At { start: at.start });
+    }
+    (slash_candidates(text, args), MenuSource::Slash)
+}
+
+/// **#149 P4a**：Tab 接受候选后的新输入行（**纯函数**，可测）。
+///
+/// - **`/` 菜单**：候选 `insert` 已是整行结果 ⇒ 直接替换；
+/// - **`@` 菜单**：`insert` 是**路径**（相对） ⇒ 只替换 `@` 之后那段前缀，
+///   `@` 本身与行内其他内容**原地不动**（`看 @doc` + Tab ⇒ `看 @docs/`）。
+///
+/// 越界/非 char 边界 ⇒ 原样返回（不 panic、不破行）。
+#[must_use]
+fn apply_completion(line: &str, cursor_byte: usize, src: &MenuSource, insert: &str) -> String {
+    match src {
+        MenuSource::Slash => insert.to_string(),
+        MenuSource::At { start } => {
+            if *start > line.len() || !line.is_char_boundary(*start) {
+                return line.to_string();
+            }
+            let cursor = cursor_byte.min(line.len());
+            if !line.is_char_boundary(cursor) || cursor < *start {
+                return line.to_string();
+            }
+            // `@` 保留（start 指向 `@` 本身）。
+            format!("{}{}", &line[..*start + 1], insert)
+        }
+    }
+}
+
+/// **#149 P3/P4b/P4a**：键入位置 → 字节下标。
+///
+/// 光标插入位由**渲染层**从 `LineEditor::pos()`（**字节偏移**）注入 `FrameCtx`，
+/// 故直接取 `ctx.cursor_pos`；无 ⇒ 行尾。
+#[must_use]
+fn cursor_byte_of(ctx: &soxbot_shell_tui::render::FrameCtx<'_>) -> usize {
+    ctx.cursor_pos.unwrap_or(ctx.line.len())
 }
 
 /// **#149 P3/P4b**：`/` 补全候选（真源 = `shell-tui/slash::complete_with`；上限 = pi
@@ -1121,14 +1270,18 @@ fn reload_config(paths: &RuntimePaths, config: &mut Arc<Config>) -> Result<(), S
 }
 
 /// #112-P3（F3）：排队内容逐条预览行（第 N 位 + 24 字符截断）——纯函数可测。
-fn queue_preview_lines(queue: &std::collections::VecDeque<String>) -> Vec<String> {
+fn queue_preview_lines(queue: &std::collections::VecDeque<Pending>) -> Vec<String> {
     queue
         .iter()
         .enumerate()
-        .map(|(i, q)| {
+        .map(|(i, (q, at))| {
             let mut head: String = q.chars().take(24).collect();
             if q.chars().count() > 24 {
                 head.push('…');
+            }
+            // **#149 P4a**：附件一并预览（排队时不静默丢附件）。
+            if !at.is_empty() {
+                head.push_str(&format!("（附件 {}）", at.len()));
             }
             format!("  排队第{}位：{head}", i + 1)
         })
@@ -1377,7 +1530,9 @@ pub fn run_tui(
     }
 
     // #99 T5：排队宿主（容量 16，红线 Q3；满 ⇒ 拒绝 fail-loud；回 idle 后自动出队）。
-    let mut run_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    // **#149 P4a**：队列载荷 =（文本，附件）——排队与直发**同一形态**（否则排队一轮
+    // 静默丢掉附件：用户以为回了文件，模型没收到）。
+    let mut run_queue: std::collections::VecDeque<Pending> = std::collections::VecDeque::new();
     #[allow(clippy::too_many_arguments)]
     fn make_ctx<'a>(
         m: &'a StateMachine,
@@ -1659,14 +1814,15 @@ pub fn run_tui(
                 return TuiExit::Error(format!("终端读取失败：{e}"));
             }
         };
-        // **#149 P3/P4b**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是**本帧将渲染**的同一份候选）。
+        // **#149 P3/P4b/P4a**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是
+        // **本帧将渲染**的同一份候选）。
         let args_src = TuiArgCompletions {
             paths: &paths,
             provider: &config.default_provider,
             store: store.as_ref(),
             scope: &scope,
         };
-        let candidates = slash_candidates(line.text(), &args_src);
+        let (candidates, menu_src) = resolve_menu(line.text(), line.pos(), &args_src, &workspace);
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -1999,11 +2155,12 @@ pub fn run_tui(
                         // #112-P2/P3（F1/F3）：排队输入即回显（User 角色 + 第 N 位内容预览——
                         // 业主实测：排队报位次但提示词不显示）。
                         let queued_text = line.text().to_string();
+                        let queued = split_attachments(&queued_text);
                         sb.push(&crate::tui_style::bar(
                             crate::tui_style::Role::User,
-                            &format!("{}（排队第 {} 位）", queued_text, run_queue.len() + 1),
+                            &format!("{}（排队第 {} 位）", queued.0, run_queue.len() + 1),
                         ));
-                        run_queue.push_back(queued_text);
+                        run_queue.push_back(queued);
                         line.clear();
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Queued {
                             position: run_queue.len(),
@@ -2569,7 +2726,25 @@ pub fn run_tui(
                             }
                         }
                     }
-                    Ok(soxbot_shell_tui::slash::ParsedInput::Text(goal)) => {
+                    Ok(soxbot_shell_tui::slash::ParsedInput::Text(raw)) => {
+                        // **#149 P4a**：输入行里的 `@path` 拆成附件（语义与 `-p` 面同源）；
+                        // 文本段照旧（无 `@` ⇒ 与既有行为逐字节一致）。
+                        let (goal, attachments) = split_attachments(&raw);
+                        // 附件**如实回显**（不静默——用户要能看见「读了哪个文件」）。
+                        for a in &attachments {
+                            sb.push(&format!("ⓘ 附件：{a}\n"));
+                        }
+                        // 文本段为空（纯附件行）⇒ 用附件清单充作本轮文本（与 `-p` 面同口径：
+                        // goal 不能为空串——模型需要一句话）。
+                        let goal = if goal.trim().is_empty() {
+                            attachments
+                                .iter()
+                                .map(|a| format!("@{a}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        } else {
+                            goal
+                        };
                         // #112-P2（F1）：提交即回显——用户消息以 User 角色入对话流
                         //（业主实测：输入提示词无任何显示）。
                         sb.push(&crate::tui_style::bar(crate::tui_style::Role::User, &goal));
@@ -2596,6 +2771,7 @@ pub fn run_tui(
                             };
                             let r = runner(
                                 &goal,
+                                &attachments,
                                 approval_policy,
                                 &cancel_thread,
                                 &mut on_event,
@@ -2699,10 +2875,19 @@ pub fn run_tui(
             // 光标落行尾；**不提交**（提交只走 Enter）。
             Key::Tab => {
                 if menu_open && let Some(c) = candidates.get(complete_sel) {
-                    // #149 P4-1：候选带 `insert`（= 写进输入行的文本），不再假定 = 显示名。
-                    line.clear();
-                    for ch in c.insert.chars() {
-                        line.insert(ch);
+                    // **#149 P4a**：`/` 菜单的 `insert` 是**整行**结果（清空重写）；
+                    // `@` 菜单的 `insert` 只是**路径**（`@` 与行内其他内容原地不动）。
+                    match menu_src {
+                        MenuSource::Slash => {
+                            line.clear();
+                            for ch in c.insert.chars() {
+                                line.insert(ch);
+                            }
+                        }
+                        MenuSource::At { .. } => {
+                            let new = apply_completion(line.text(), line.pos(), &menu_src, &c.insert);
+                            line.set_text(&new);
+                        }
                     }
                 }
             }
@@ -2729,7 +2914,7 @@ pub fn run_tui(
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
             pending_ack = None;
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
-            if let Some(next) = run_queue.pop_front() {
+            if let Some((next, next_at)) = run_queue.pop_front() {
                 let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                 // #112-P4d：出队同样起算等待窗口。
                 first_event_at = Some(std::time::Instant::now());
@@ -2751,6 +2936,7 @@ pub fn run_tui(
                     };
                     let r = runner(
                         &next,
+                        &next_at,
                         approval_policy,
                         &cancel_thread,
                         &mut on_event,
@@ -2770,16 +2956,17 @@ pub fn run_tui(
                 awaiting_contract = true;
             }
         }
-        // **#149 P3**：`/` 命令补全菜单态——候选真源 `slash::complete`（上限照 pi
-        // `autocompleteMaxVisible` = 5）。**输入一变** ⇒ 选中项归零、手动关掉的菜单**重新弹出**
-        // （pi `updateAutocomplete()` 同款：只在输入变化时重置；否则会把用户的 Esc 当永久关闭）。
+        // **#149 P3/P4a**：`/` 命令补全菜单态——候选真源 `slash::complete_with`（上限照 pi
+        // `autocompleteMaxVisible` = 5）或 `@path` 文件候选（P4a）。**输入一变** ⇒ 选中项归零、
+        // 手动关掉的菜单**重新弹出**（pi `updateAutocomplete()` 同款：只在输入变化时重置；
+        // 否则会把用户的 Esc 当永久关闭）。
         let args_src = TuiArgCompletions {
             paths: &paths,
             provider: &config.default_provider,
             store: store.as_ref(),
             scope: &scope,
         };
-        let candidates = slash_candidates(line.text(), &args_src);
+        let (candidates, _menu_src) = resolve_menu(line.text(), line.pos(), &args_src, &workspace);
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -2863,13 +3050,15 @@ pub fn run_tui(
             skill_count,
             spinner_tick,
             git_branch.as_deref(),
-            // #149 P3：菜单态如实传（关掉/hidden 与高亮项都在里面）。
+            // #149 P3/P4a：菜单态如实传（关掉/hidden 与高亮项都在里面）；
+            // 候选**入参**（与 `Tab` 接受用的是同一份——否则「看到的」与「补的」不同源）。
             soxbot_shell_tui::render::CompletionView {
                 sel: menu_open.then_some(complete_sel),
                 hidden: complete_hidden,
                 sel_sgr: &sel_sgr,
                 // #149 P4-1：候选说明用 muted（pi 菜单 description 同色）。
                 desc_sgr: &desc_sgr,
+                candidates: &candidates,
             },
         );
         if fullscreen {
@@ -3314,7 +3503,7 @@ mod tests {
             }));
         let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked2 = Arc::clone(&invoked);
-        let runner: Arc<RunFn> = Arc::new(move |goal, _auto, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(goal, "你好");
             on_event(&RunEvent::Usage {
@@ -3377,7 +3566,7 @@ mod tests {
             Some(Arc::new(|_cmd: &str| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
             }));
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, cancel, on_event, _ask| {
             for _ in 0..500 {
                 if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
@@ -3436,7 +3625,7 @@ mod tests {
             Some(Arc::new(|_cmd: &str| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
             }));
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
@@ -3489,7 +3678,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -3561,7 +3750,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -3621,7 +3810,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -3672,7 +3861,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -3741,7 +3930,7 @@ mod tests {
         let seen: Arc<std::sync::Mutex<Option<(soxbot_runtime::ApprovalPolicy, bool)>>> =
             Arc::new(std::sync::Mutex::new(None));
         let seen_r = Arc::clone(&seen);
-        let runner: Arc<RunFn> = Arc::new(move |_goal, p, _cancel, on_event, on_ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, p, _cancel, on_event, on_ask| {
             *seen_r.lock().expect("锁") = Some((p, on_ask.is_some()));
             // 真实形状：一次 bash 工具调用（`auto` 档下不应弹审批）。
             on_event(&RunEvent::ToolStarted {
@@ -3808,7 +3997,7 @@ mod tests {
                 None => soxbot_core::tools::approval::PromptAnswer::Deny,
             }
         });
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
@@ -3884,7 +4073,7 @@ mod tests {
                 None => soxbot_core::tools::approval::PromptAnswer::Deny,
             }
         });
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
@@ -3957,7 +4146,7 @@ mod tests {
                 None => soxbot_core::tools::approval::PromptAnswer::Deny,
             }
         });
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
@@ -4044,7 +4233,7 @@ mod tests {
             }));
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let goals2 = Arc::clone(&goals);
-        let runner: Arc<RunFn> = Arc::new(move |goal, _auto, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
             goals2.lock().unwrap().push(goal.to_string());
             if goal == "你好" {
                 // 让 UI 有时间收后续输入批（#112-P4b：排队态即时命令组 10 键×30ms 需宽窗）。
@@ -4140,7 +4329,7 @@ mod tests {
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = None;
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let goals2 = Arc::clone(&goals);
-        let runner: Arc<RunFn> = Arc::new(move |goal, _auto, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
             goals2.lock().unwrap().push(goal.to_string());
             if goal == "你好" {
                 // 宽窗：35 键 ×30ms poll 需全部落在运行中（排队态实测窗口）。
@@ -4196,7 +4385,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             for _ in 0..60 {
                 on_event(&RunEvent::TextDelta("甲".into()));
             }
@@ -4311,7 +4500,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -4443,7 +4632,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -4496,7 +4685,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             // 2.6s 完全静默（跨 2s 阈值）后才发事件。
             std::thread::sleep(Duration::from_millis(2600));
             on_event(&RunEvent::TextDelta("迟到的响应".into()));
@@ -4558,7 +4747,7 @@ mod tests {
             }));
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let goals2 = Arc::clone(&goals);
-        let runner: Arc<RunFn> = Arc::new(move |goal, _auto, cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, cancel, on_event, _ask| {
             goals2.lock().unwrap().push(goal.to_string());
             on_event(&RunEvent::Usage {
                 used: 100,
@@ -4645,7 +4834,7 @@ mod tests {
             Some(Arc::new(|_cmd: &str| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
             }));
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, on_event, ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, on_event, ask| {
             // 先 ToolStarted（真实形状：bash 审批前必有工具调用，否则
             // Thinking 态下 ApprovalRequired 为非法迁移被吞 ⇒ 死锁）。
             on_event(&RunEvent::ToolStarted {
@@ -4727,7 +4916,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -4804,7 +4993,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -4891,7 +5080,7 @@ mod tests {
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let cell_t = session_cell.clone();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, on_event, _ask| {
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
@@ -4977,7 +5166,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -5061,7 +5250,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
@@ -5127,7 +5316,7 @@ mod tests {
                 None => PromptAnswer::Deny,
             }
         });
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, on_ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
@@ -5200,7 +5389,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -5258,7 +5447,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -5315,7 +5504,7 @@ mod tests {
             }));
         let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked2 = Arc::clone(&invoked);
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _auto, _cancel, _on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
@@ -5431,7 +5620,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -5511,7 +5700,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
@@ -5702,18 +5891,109 @@ mod tests {
         assert!(last_assistant(&[]).is_none());
     }
 
+    /// **#149 P4a**：路径形态校正——裸词补 `./`（否则沙箱会按 PATH 语义找），
+    /// 含 `/` 的路径原样（与 `-p` 面的显式路径约定一致）。
+    #[test]
+    fn p4a_attachment_path_normalizes_bare_names() {
+        assert_eq!(attachment_path("a.md"), "./a.md");
+        assert_eq!(attachment_path("img"), "./img");
+        assert_eq!(attachment_path("docs/a.md"), "docs/a.md");
+        assert_eq!(attachment_path("./a.md"), "./a.md");
+        assert_eq!(attachment_path("/abs/x.md"), "/abs/x.md");
+        assert_eq!(attachment_path("~/x.md"), "~/x.md");
+    }
+
+    /// **#149 P4a**：输入行拆分——附件与文本各归各位；无 `@` ⇒ 逐字节不变。
+    #[test]
+    fn p4a_split_attachments_keeps_text_and_paths_apart() {
+        let (text, at) = split_attachments("读一下 @docs/spec.md 和 @shot.png");
+        assert_eq!(text, "读一下 和");
+        // 附件按**出现序**；裸词补 `./`（见 `p4a_attachment_path_normalizes_bare_names`）。
+        assert_eq!(at, ["docs/spec.md", "./shot.png"]);
+        // 无 `@` ⇒ 原文（零行为变化）。
+        let (t, a) = split_attachments("纯粹对话");
+        assert_eq!(t, "纯粹对话");
+        assert!(a.is_empty());
+        // `@@` 还原成字面 `@`，**不进附件**。
+        let (t2, a2) = split_attachments("发个 @@handle");
+        assert!(a2.is_empty(), "{a2:?}");
+        assert_eq!(t2, "发个 @handle");
+    }
+
+    /// **#149 P4a**：Tab 拼接——`/` 菜单替换整行；`@` 菜单**只替换 `@` 之后那段**。
+    #[test]
+    fn p4a_apply_completion_replaces_only_the_at_prefix() {
+        // `/` ⇒ 整行改写（既有语义不破）。
+        assert_eq!(
+            apply_completion("/mo", 3, &MenuSource::Slash, "/model"),
+            "/model"
+        );
+        // `@` ⇒ `@` 与行内其他内容原地不动（行首）。
+        assert_eq!(
+            apply_completion("@doc", 4, &MenuSource::At { start: 0 }, "docs/"),
+            "@docs/"
+        );
+        // `@` 在行中（第二个 token）：替换起点 = 字节 4（`看` 占 3 字节 + 空格）。
+        assert_eq!(
+            apply_completion("看 @doc", 8, &MenuSource::At { start: 4 }, "docs/"),
+            "看 @docs/"
+        );
+        // 越界/非 char 边界 ⇒ **原样返回**（不 panic、不破行）。
+        assert_eq!(
+            apply_completion("abc", 1, &MenuSource::At { start: 99 }, "x"),
+            "abc"
+        );
+    }
+
+    /// **#149 P4a**：`@path` 候选来自**工作区**（列当前层；目录补尾 `/`；隐藏项不列）。
+    #[test]
+    fn p4a_at_candidates_list_workspace_entries() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let ws = tmp.path();
+        std::fs::create_dir_all(ws.join("docs")).unwrap();
+        std::fs::write(ws.join("README.md"), "x").unwrap();
+        std::fs::write(ws.join("docs/spec.md"), "x").unwrap();
+        std::fs::write(ws.join(".hidden"), "x").unwrap();
+        // `@` 刚敲下 ⇒ 工作区根的直接子项（隐藏项**不列**）。
+        let all = at_path_candidates(ws, "", 10);
+        let inserts: Vec<String> = all.iter().map(|c| c.insert.clone()).collect();
+        assert_eq!(inserts, ["README.md", "docs/"], "{inserts:?}");
+        let dir = all
+            .iter()
+            .find(|c| c.insert == "docs/")
+            .expect("目录候选");
+        assert_eq!(dir.desc.as_deref(), Some("目录"));
+        // 前缀过滤：`@RE` ⇒ 只 README。
+        let re = at_path_candidates(ws, "RE", 10);
+        assert_eq!(re.len(), 1);
+        assert_eq!(re[0].insert, "README.md");
+        // 进到子目录：`@docs/` ⇒ 列 docs 下的条目（含目录前缀，可继续下一级）。
+        let sub = at_path_candidates(ws, "docs/", 10);
+        assert_eq!(sub.len(), 1);
+        assert_eq!(sub[0].insert, "docs/spec.md");
+        // 不存在的前缀 / 沙箱外（`../`）⇒ **空**（不弹错候选，与附件读取同口径）。
+        assert!(at_path_candidates(ws, "nope", 10).is_empty());
+        assert!(at_path_candidates(ws, "../", 10).is_empty());
+    }
+
     /// #112-P3（F3）：排队内容预览行——编号 + 24 字符截断（纯函数直测·零时序依赖）。
     #[test]
     fn t_p3_queue_preview_lines() {
-        let mut q = std::collections::VecDeque::new();
-        q.push_back("第二".to_string());
-        q.push_back(
+        let mut q: std::collections::VecDeque<Pending> = std::collections::VecDeque::new();
+        q.push_back(("第二".to_string(), Vec::new()));
+        q.push_back((
             "很长的排队内容很长的排队内容很长的排队内容很长的排队内容超过二十四字".to_string(),
-        );
+            vec!["./a.md".to_string()],
+        ));
         let lines = queue_preview_lines(&q);
         assert_eq!(lines[0], "  排队第1位：第二");
         assert!(lines[1].starts_with("  排队第2位："), "{lines:?}");
-        assert!(lines[1].ends_with('…'), "超长应截断加省略号：{lines:?}");
+        // **#149 P4a**：排队预览**如实标注附件数**（排队不静默丢附件）。
+        assert!(lines[1].contains("（附件 1）"), "{lines:?}");
+        assert!(
+            lines[1].contains('…'),
+            "超长应截断加省略号：{lines:?}"
+        );
         assert_eq!(lines.len(), 2);
         assert!(queue_preview_lines(&std::collections::VecDeque::new()).is_empty());
     }
@@ -5783,7 +6063,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             on_event(&RunEvent::TextDelta("半截正文".into()));
             on_event(&RunEvent::Finished(outcome.clone()));
             Ok(RunOnceOutcome {
@@ -5875,7 +6155,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             for ev in &events {
                 on_event(ev);
             }
@@ -6182,7 +6462,7 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(move |_goal, _p, _cancel, on_event, _ask| {
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             for ev in &events {
                 on_event(ev);
             }
@@ -7208,7 +7488,7 @@ fn tui3_border_color_follows_thinking_level() {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 model_text: String::new(),
@@ -7239,6 +7519,113 @@ fn tui3_border_color_follows_thinking_level() {
         assert!(
             backend.frames_contain("> /model glm-4.7"),
             "Tab 后输入行应为整行 /model glm-4.7；末帧：{:?}",
+            backend.last_frame()
+        );
+    }
+
+    /// **#149 P4a 全链路**：输入行 `@README.md 描述` + Enter ⇒ runner 收到
+    /// **文本（已摘附件）+ 附件（已规范化路径）**；回显与附件提示都上屏。
+    #[test]
+    fn p4a_tui_submit_splits_at_path_into_attachments() {
+        let (config, paths, _ws_default, info, _tmp) = deps();
+        // 工作区落在**临时目录内**（不污染 `/tmp`；`deps()` 的缺省工作区是 `/tmp`）。
+        let ws = paths.root().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let workspace: Arc<std::path::Path> = Arc::from(ws.as_path());
+        // 工作区里放一个真文件（附件读取用；本测试只验「送达 runner」）。
+        std::fs::write(ws.join("README.md"), "hello").unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(None::<(String, Vec<String>)>));
+        let seen2 = Arc::clone(&seen);
+        let mut keys: Vec<Key> = Vec::new();
+        keys.extend(text_keys("@README.md 描述这个文件"));
+        keys.push(Key::Enter);
+        keys.push(Key::CtrlC);
+        let mut backend = MockBackend::new(keys, false);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |goal, at, _p, _c, _e, _a| {
+            *seen2.lock().expect("锁") = Some((goal.to_string(), at.to_vec()));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            Arc::clone(&workspace),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let (goal, at) = seen.lock().expect("锁").clone().expect("runner 必须被调用");
+        assert_eq!(goal, "描述这个文件", "文本段已摘掉 `@` token");
+        assert_eq!(at, ["./README.md"], "附件路径已规范化（裸词补 ./）");
+        // 如实回显：附件提示 + 用户条（文本段）。
+        assert!(backend.frames_contain("附件：./README.md"), "附件提示上屏");
+        assert!(backend.frames_contain("描述这个文件"), "用户条回显文本段");
+    }
+
+    /// **#149 P4a 全链路**：`@` 触发文件候选、`Tab` 接受 ⇒ 输入行补出路径
+    /// （`@` 保留、`^` 光标位不动、行内其他内容不动）。
+    #[test]
+    fn p4a_tui_at_completion_tab_inserts_path() {
+        let (config, paths, _ws_default, info, _tmp) = deps();
+        // 工作区落在**临时目录内**（`@` 候选只列工作区条目 ⇒ 不受 `/tmp` 噪声干扰）。
+        let ws = paths.root().join("ws");
+        std::fs::create_dir_all(ws.join("docs")).unwrap();
+        std::fs::write(ws.join("README.md"), "x").unwrap();
+        let workspace: Arc<std::path::Path> = Arc::from(ws.as_path());
+        let mut keys: Vec<Key> = Vec::new();
+        keys.extend(text_keys("看 @RE"));
+        keys.push(Key::Tab); // 接受唯一候选 README.md
+        keys.push(Key::CtrlC);
+        let mut backend = MockBackend::new(keys, false);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 候选上屏（`@RE` ⇒ README.md），Tab 后输入行 = `看 @README.md`（只替换 @ 之后那段）。
+        assert!(backend.frames_contain("README.md"), "`@` 触发文件候选");
+        assert!(
+            backend.frames_contain("看 @README.md"),
+            "Tab 后应为「看 @README.md」；末帧：{:?}",
             backend.last_frame()
         );
     }
@@ -7315,7 +7702,7 @@ fn tui3_border_color_follows_thinking_level() {
     fn p3_slash_completion_tab_navigate_and_esc() {
         let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked2 = Arc::clone(&invoked);
-        let runner: Arc<RunFn> = Arc::new(move |_g, _p, _c, _e, _a| {
+        let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _e, _a| {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: String::new(),
@@ -7436,7 +7823,7 @@ fn tui3_border_color_follows_thinking_level() {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 model_text: String::new(),
@@ -7503,7 +7890,7 @@ fn tui3_border_color_follows_thinking_level() {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let runner: Arc<RunFn> = Arc::new(|_g, _p, _c, _e, _a| {
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 model_text: String::new(),

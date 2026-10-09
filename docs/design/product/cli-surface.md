@@ -151,7 +151,12 @@
 >   - **帮助面已同步**并有**防漂移断言**（#133 T6.6）：`@path` / stdin **不是旗标**，不匹配 AC-9 的
 >     旗标形扫描 ⇒ 单列 `FIRST_INPUT_HELP` + `help_covers_first_input_face` 断言；stdin 上限
 >     「5 MiB」另由 `stdin_limit_label_matches_runtime_constant` 与运行时常量对账。
->   - **TUI 面**粘贴/附加**未做**（属 MM-5，后置）。
+>   - **TUI 面**：**`@path` 附件与 `@` 文件补全已入库**（[#149](https://github.com/soxbot/soxbot-core/issues/149) P4a，
+>     2026-10-08）——输入行里 `@path` **按空白分词**识别（`@@x` ⇒ 字面 `@x`；孤立 `@` 不猜），
+>     文本段即本轮 goal；附件经 **同一** `runtime::run::FirstInputs`（沙箱/魔数/DEC/落盘与 `-p` 面同源）。
+>     与 `-p` 面裁定 **(b)** 的差别只在**载体**：`-p` 的值是字面文本（argv 里 `@` 不触发），
+>     TUI 的整行就是用户输入（`@` 触发附件 + 补全）。裸词补 `./`（`FirstInputs` 是路径语义）。
+>     图片**在终端里渲染**仍未做（属 MM-5，与 [#2](https://github.com/soxbot/soxbot-core/issues/2) 一并议）。
 
 > **本节不重复本表，只记录「合同 vs 实现」的落地点。** 机械对账结果与逐项处置建议见
 > [#124 的对账评论](https://github.com/soxbot/soxbot-core/issues/124#issuecomment-5982174411)。

@@ -476,6 +476,13 @@ pub struct CompletionView<'a> {
     ///
     /// **#149 P4-1**：候选从「只有名字」升级为「名字 + 说明」。
     pub desc_sgr: &'a str,
+    /// **#149 P4a**：菜单的候选**由调用方给**（会话层有 IO：`@path` 要读目录）。
+    ///
+    /// ★ 为何不能像以前那样在此处调 `slash::complete(ctx.line)`：`build_frame` 必须
+    /// 是**纯函数**，而 `@path` 候选依赖文件系统；更重要的是——会话层的 `candidates`
+    /// 决定 `Tab` 接受哪个，若此处自己再算一遍，前后两者不同源（`Tab` 补的和看到的
+    /// 不是同一个）。空 ⇒ 无菜单（缺省，与既有帧测试兼容）。
+    pub candidates: &'a [crate::slash::Candidate],
 }
 
 /// **#149 P4-1**：补全菜单的一行 = 标记 + 名字 + 说明（pi 菜单同形）。
@@ -591,13 +598,14 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // pi 同形（编辑器上下边框 + footer 两行）；旧的第 4 行「状态 skill」已并入上边框。
     let reserved = 5usize;
     let sep: String = "─".repeat(width.saturating_sub(1));
-    // #97 补全清单 / **#149 P3**：输入以 `/` 开头 ⇒ 前缀过滤（真源 `slash::complete`，
-    // 上限 = pi `autocompleteMaxVisible` = 5）——插在输入行上方；`completion_sel` 命中项
-    // 前加 `▸` 并**整行反显**（与选择器同一种「选中」视觉语言）。
+    // #97 补全清单 / **#149 P3/P4a**：候选**由调用方给**（`CompletionView::candidates`）
+    //——`/` 命令与参数在 cli 侧算，`@path` 文件候选要读目录（会话层有 IO），此处
+    // 只负责画（保持 `build_frame` 纯函数）；两者同源 ⇒ Tab 补的与看到的一致。
     let completions: Vec<String> = if ctx.completion.hidden {
         Vec::new() // 用户按 Esc 关掉 ⇒ 不弹（输入被改动时由调用方重置）
     } else {
-        crate::slash::complete(ctx.line, crate::slash::COMPLETION_MAX)
+        ctx.completion
+            .candidates
             .iter()
             .enumerate()
             .map(|(i, c)| {
@@ -714,19 +722,28 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         hidden,
         c,
     ));
-    // #112-P6b：输入行 = `> ` + 前缀 + [MARKER] + 后缀（假块光标退役）——
-    // MARKER 埋在光标插入位，backend 剥除并定位硬件光标到该显示列；
-    // IME 候选窗随之跟随。pad 前埋（MARKER 零宽，visible_cols 天然忽略非 SGR
-    // ESC——见 lone-ESC 分支），pad_to_width 保行宽清残影。
+    // #112-P6b：输入行 = `> ` + 前缀 + `^` + 后缀（假块光标退役）——
+    // `^` 是**可见的键入位标记**（业主 2026-10-08 裁定；此前它是零宽 APC，实测「看不见光标在哪」，
+    // 而终端硬件光标在本渲染层不可靠/不可见）⇒ **改为可见字符**：
+    //   · 语义：`^` 所在**字节**位置 = 插入位（`ctx.cursor_pos`，默认行尾）；
+    //   · 行宽：`^` 占 1 列，与旧 MARKER 的零宽不同 ⇒ pad 目标随之下调 1 列（见下），
+    //     整行**总列宽不变**（不会多占一行）；
+    //   · `pad_to_width` 剥码宽时视 `^` 为普通字（无 SGR 开销）。
+    // 数据侧由「文本 + 光标位」重建（cli `cursor_byte_of` 反解），不把标记漏进文本。
+    // ★ 为什么不用零宽标记（#149 P4a 实测结论）：终端**硬件光标**在本渲染层不可靠
+    //   （clamp 到行尾/丢失），零宽标记完全不可见 ⇒ 用户无法判断插入位；可见 `^` 保底。
     let cpos = ctx.cursor_pos.unwrap_or(ctx.line.len());
     let cpos = cpos.min(ctx.line.len());
     let input = format!(
         "> {}{}{}",
         &ctx.line[..cpos],
-        crate::backend::MARKER,
+        CURSOR_MARK,
         &ctx.line[cpos..]
     );
-    lines.push(pad_to_width(&input, width.saturating_sub(1)));
+    lines.push(pad_to_width(
+        &input,
+        width.saturating_sub(1 + CURSOR_MARK.len_utf8()),
+    ));
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
     // #136 TUI-2：footer 两行（pi 1:1 布局）——第一行 `cwd (分支) • 会话名`（dim），
@@ -760,6 +777,13 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
 ///（pi `Box(1,1)`），故不再套输出缩进（#136 TUI-5）。标记在 `indent_output`
 /// 与组帧处剥除，绝不落到终端。
 pub const TOOL_MARK: char = '\u{2}';
+
+/// **#149 P4a**：输入行里的**键入位标记**（可见字符，占 1 列）。
+///
+/// 语义：它在 `ctx.line` 里的**字节**位置 = 光标插入位；cli 侧 `cursor_byte_of` 反解。
+/// ★ 为何可见而非零宽（#112-P6b 旧方案是零宽 APC）：终端硬件光标在 regular 重绘路径下
+/// 不可靠且不可见，零宽标记等于「用户看不到插入位」⇒ 业主实测后改为可见 `^`。
+pub const CURSOR_MARK: char = '^';
 
 /// 输出 1 格缩进（#136 TUI-5，业主：「输出紧贴左边栏」）：逐行处理——
 ///
@@ -976,6 +1000,12 @@ mod tests {
 mod frame_tests {
     use super::*;
 
+    /// **#149 P4a**：`/` 命令候选（真源 = `slash::complete`）——帧测试里代表
+    /// 「调用方给的候选」（以前由 `build_frame` 自己算，现改为入参）。
+    pub(super) fn slash_cands(line: &str) -> Vec<crate::slash::Candidate> {
+        crate::slash::complete(line, crate::slash::COMPLETION_MAX)
+    }
+
     pub(super) fn ctx(text: &str, width: usize, height: usize) -> FrameCtx<'_> {
         FrameCtx {
             text,
@@ -1119,27 +1149,31 @@ mod frame_tests {
     }
 
     /// #97：宽度/高度异常兑底（小窗仍产出完整状态区）。
-    /// #112-P6b：假块光标退役——输入行含 MARKER（硬件光标锚），不再有 █。
+    /// #149 P4a：输入行含**可见**键入位标记 `^`（占 1 列；假块光标仍退役）。
     #[test]
     fn build_frame_guards_degenerate_size() {
         let f = build_frame(&ctx("x", 5, 3));
-        // ctx 助手 line=""（空行）：输入行 = "> " + MARKER（硬件光标锚）。
+        // ctx 助手 line=""（空行）：输入行 = "> " + 可见标记。
         assert!(f.contains("> "), "{f}");
-        assert!(f.contains(crate::backend::MARKER), "输入行埋光标标记：{f}");
+        assert!(
+            f.contains(CURSOR_MARK),
+            "输入行含可见键入位标记：{f}"
+        );
         assert!(!f.contains('█'), "假块光标已退役：{f}");
-        // MARKER 零宽：pad 后整行剥码宽 = pad 目标宽（40-1=39）——若 APC 被
-        // 计列，宽度会虚增 5（_pi:c）。零宽语义 = 行宽不因标记虚增。
+        // 零宽 APC 标记已不再用于输入行（背景：硬件光标不可见 ⇒ #149 P4a 改可见字符）。
+        assert!(!f.contains("\u{1b}_pi:c"), "输入行不得再埋零宽 APC：{f}");
+        // 标记占 1 列：pad 后整行剥码宽 = pad 目标宽。
         let input_row = f
             .split("\r\n")
-            .find(|l| l.contains("\u{1b}_pi:c"))
-            .expect("MARKER 行");
+            .find(|l| l.contains("> "))
+            .expect("输入行");
         assert_eq!(
             visible_cols(input_row),
-            39,
-            "APC 零宽不虚增行宽：{input_row:?}"
+            38,
+            "pad 已下调 1 列（标记占 1 列）：{input_row:?}"
         );
-        // 纯内容（无 pad）："> " + MARKER 剥码宽 = 2。
-        assert_eq!(visible_cols("> \u{1b}_pi:c\u{7}"), 2);
+        // 纯内容（无 pad）："> " + `^` 剥码宽 = 3。
+        assert_eq!(visible_cols("> ^"), 3);
         // #136 TUI-3：空闲态**不嵌状态段**（pi：无 working 指示 ⇒ 纯横线边框）。
         assert!(!f.contains("待命"), "空闲态边框不带状态段（pi 口径）：{f}");
         // #136 TUI-2：上下文用量改由 footer 第二行承载（`used%/limit`，不再有「上下文」字样）。
@@ -1151,6 +1185,11 @@ mod frame_tests {
     fn slash_completion_listing() {
         let mut c = ctx("", 80, 24);
         c.line = "/";
+        let cands = slash_cands("/");
+        c.completion = CompletionView {
+            candidates: &cands,
+            ..CompletionView::default()
+        };
         let f = build_frame(&c);
         for (cmd, desc) in &crate::slash::COMMANDS[..crate::slash::COMPLETION_MAX] {
             assert!(f.contains(cmd), "应列出 {cmd}");
@@ -1165,14 +1204,24 @@ mod frame_tests {
         );
         let mut c2 = ctx("", 80, 24);
         c2.line = "/mo";
+        let cands2 = slash_cands("/mo");
+        c2.completion = CompletionView {
+            candidates: &cands2,
+            ..CompletionView::default()
+        };
         let f2 = build_frame(&c2);
         assert!(f2.contains("/model"), "前缀命中 /model");
         assert!(!f2.contains("/quit"), "非前缀不出现");
+        // 非 `/` 输入 / 无匹配 ⇒ 调用方给空候选 ⇒ 不列（不硬塞）。
         let f3 = build_frame(&ctx("", 80, 24));
         assert!(!f3.contains("/model"), "非 / 输入不出现清单");
-        // 无匹配 ⇒ 不硬塞。
         let mut c3 = ctx("", 80, 24);
         c3.line = "/zzz";
+        let cands3 = slash_cands("/zzz");
+        c3.completion = CompletionView {
+            candidates: &cands3,
+            ..CompletionView::default()
+        };
         assert!(!build_frame(&c3).contains("/new"), "无匹配不列");
         // **#149 P3**：`completion_sel` 命中项 ⇒ `▸` 标记 + **整行反显**。
         // **#149 P3（业主实测）**：候选画在**输入框之外**（上边框之上），不受框高限制。
@@ -1196,33 +1245,39 @@ mod frame_tests {
         );
         let mut c4 = ctx("", 80, 24);
         c4.line = "/";
+        let cands4 = slash_cands("/");
         c4.completion = CompletionView {
             sel: Some(1),
             hidden: false,
             sel_sgr: "",
             desc_sgr: "",
+            candidates: &cands4,
         };
         let f4 = build_frame(&c4);
         assert!(f4.contains("▸ /resume"), "第 1 项带选中标记：{f4:?}");
         assert!(f4.contains("\u{1b}[7m"), "选中项反显：{f4:?}");
         let mut c5 = ctx("", 80, 24);
         c5.line = "/";
+        let cands5 = slash_cands("/");
         c5.completion = CompletionView {
             sel: None,
             hidden: false,
             sel_sgr: "",
             desc_sgr: "",
+            candidates: &cands5,
         };
         let f5 = build_frame(&c5);
         assert!(!f5.contains("\u{1b}[7m"), "无选中 ⇒ 不反显");
         // **业主实测**：选中底色可由调用方给（pi `selectedBg`）——给了就不再用反显。
         let mut c6 = ctx("", 80, 24);
         c6.line = "/";
+        let cands6 = slash_cands("/");
         c6.completion = CompletionView {
             sel: Some(0),
             hidden: false,
             sel_sgr: "48;2;33;59;73;38;2;222;224;225",
             desc_sgr: "",
+            candidates: &cands6,
         };
         let f6 = build_frame(&c6);
         assert!(
