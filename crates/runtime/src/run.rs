@@ -179,6 +179,21 @@ fn make_journal_sink(
                     "duration_ms": duration_ms,
                 }),
             )),
+            // #151 D7①：顾问完成事件（model/status/token 真值；无真值 ⇒ 0，不造数 AC-9）。
+            E::AdvisingFinished {
+                model,
+                status,
+                tokens_in,
+                tokens_out,
+            } => Some((
+                "advising.finished",
+                serde_json::json!({
+                    "model": model,
+                    "status": status.as_str(),
+                    "tokens_in": tokens_in,
+                    "tokens_out": tokens_out,
+                }),
+            )),
             E::NodeStarted {
                 node_id,
                 done,

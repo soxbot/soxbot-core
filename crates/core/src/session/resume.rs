@@ -97,10 +97,15 @@ impl fmt::Display for ResumeError {
 impl std::error::Error for ResumeError {}
 
 /// 已知事件白名单（F-7）：M1a 既有词汇 + AgentEvent 三态 + M1b 节点生命周期。
+///
+/// #151：补登 `tool.call.finished`（既有遗漏——journal 由 runtime 写入但白名单未列）
+/// 与 `advising.finished`（顾问完成事件），保 AC-8「回放 = 实发一致」。
 const KNOWN_KINDS: &[&str] = &[
     "run.queued",
     "run.queue",
     "tool.call.started",
+    "tool.call.finished",
+    "advising.finished",
     "queued",
     "ask_user",
     "waiting_input",
