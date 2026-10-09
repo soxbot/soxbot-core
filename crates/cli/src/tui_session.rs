@@ -630,6 +630,7 @@ fn resolve_menu(
     text: &str,
     cursor_byte: usize,
     args: &dyn soxbot_shell_tui::slash::ArgCompletions,
+    cmds: &dyn soxbot_shell_tui::slash::CommandCompletions,
     workspace: &std::path::Path,
 ) -> (Vec<soxbot_shell_tui::slash::Candidate>, MenuSource) {
     if let Some(at) = soxbot_shell_tui::at_path::at_prefix(text, cursor_byte) {
@@ -640,7 +641,7 @@ fn resolve_menu(
         );
         return (c, MenuSource::At { start: at.start });
     }
-    (slash_candidates(text, args), MenuSource::Slash)
+    (slash_candidates(text, args, cmds), MenuSource::Slash)
 }
 
 /// **#149 P4a**：Tab 接受候选后的新输入行（**纯函数**，可测）。
@@ -677,16 +678,74 @@ fn cursor_byte_of(ctx: &soxbot_shell_tui::render::FrameCtx<'_>) -> usize {
     ctx.cursor_pos.unwrap_or(ctx.line.len())
 }
 
-/// **#149 P3/P4b**：`/` 补全候选（真源 = `shell-tui/slash::complete_with`；上限 = pi
-/// `autocompleteMaxVisible` = 5）——`/` 命令表的**单一真源**，cli 侧只此一处取值。
+/// **#149 P3/P4b / #150 T3**：`/` 补全候选（真源 = `shell-tui/slash::complete_with`；
+/// 上限 = pi `autocompleteMaxVisible` = 5）——`/` 命令表的**单一真源**，cli 侧只此一处取值。
 ///
 /// 参数阶段的候选来自 [`TuiArgCompletions`]（cli 侧 IO：models.json / themes/ /
-/// 角色目录 / sessions 库）。
+/// 角色目录 / sessions 库）；命令**名**阶段的动态候选来自 [`TuiCommandCompletions`]
+/// （**#150 T3**：技能名，品牌 `/skill:`）。
 fn slash_candidates(
     text: &str,
     args: &dyn soxbot_shell_tui::slash::ArgCompletions,
+    cmds: &dyn soxbot_shell_tui::slash::CommandCompletions,
 ) -> Vec<soxbot_shell_tui::slash::Candidate> {
-    soxbot_shell_tui::slash::complete_with(text, soxbot_shell_tui::slash::COMPLETION_MAX, args)
+    soxbot_shell_tui::slash::complete_with(
+        text,
+        soxbot_shell_tui::slash::COMPLETION_MAX,
+        args,
+        cmds,
+    )
+}
+
+/// **#150 T3**：命令名阶段的动态候选 = **技能名**（真源 = 同一个 [`SkillLibrary`] 实例，
+/// 与 `/skills` 台账**同源** ⇒ AC-9）。
+///
+/// `insert` 规则（#150 §4.2 硬不变量；Tab 后必须**可达**）：
+///
+/// - 技能名**与内置命令同名**（如技能 `model`，内置已有 `/model`）⇒ `insert = /skill:<name>`
+///   （走 `parse` step 3 的 `skill:` 分支，避免与内置同形后 Tab 结果被去重）；
+/// - 否则 ⇒ `insert = /<name>`（裸名，走 step 4）；
+/// - `label` 恒等于 `insert`——菜单所见即 Enter 后生效形状（定死的 nit N3F-1）。
+struct TuiCommandCompletions<'a> {
+    skills: &'a soxbot_core::prompt::SkillLibrary,
+}
+
+impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
+    fn commands_for(&self, prefix: &str) -> Vec<soxbot_shell_tui::slash::Candidate> {
+        // 前缀不含 `/`（与 `COMMANDS` 的 `starts_with` 同口径需要带上）。
+        let bare = prefix.strip_prefix('/').unwrap_or(prefix);
+        self.skills
+            .skills()
+            .iter()
+            .filter(|s| s.id.starts_with(bare))
+            .map(|s| {
+                let collides = soxbot_shell_tui::slash::COMMANDS
+                    .iter()
+                    .any(|(n, _)| *n == format!("/{}", s.id));
+                let insert = if collides {
+                    format!("/skill:{}", s.id)
+                } else {
+                    format!("/{}", s.id)
+                };
+                soxbot_shell_tui::slash::Candidate {
+                    label: insert.clone(),
+                    insert,
+                    // 描述 = SKILL.md 首行（与 `/skills` 台账同源口径）。
+                    desc: Some(skill_first_line(s)),
+                }
+            })
+            .collect()
+    }
+}
+
+/// 技能描述 = `SKILL.md` **首个非空行**（与 `/skills` 台账同口径；空技能 ⇒ 空串）。
+fn skill_first_line(s: &soxbot_core::prompt::Skill) -> String {
+    s.content
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// **#149 P4b**：参数补全数据源（`/model` `/theme` `/thinking` `/resume` `/role`）。
@@ -1822,7 +1881,10 @@ pub fn run_tui(
             store: store.as_ref(),
             scope: &scope,
         };
-        let (candidates, menu_src) = resolve_menu(line.text(), line.pos(), &args_src, &workspace);
+        // **#150 T3**：命令名阶段动态候选 = 技能（真源 = 同一 `skill_lib` ⇒ AC-9 同源）。
+        let cmds_src = TuiCommandCompletions { skills: &skill_lib };
+        let (candidates, menu_src) =
+            resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -2989,7 +3051,9 @@ pub fn run_tui(
             store: store.as_ref(),
             scope: &scope,
         };
-        let (candidates, _menu_src) = resolve_menu(line.text(), line.pos(), &args_src, &workspace);
+        let cmds_src = TuiCommandCompletions { skills: &skill_lib };
+        let (candidates, _menu_src) =
+            resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -5966,6 +6030,76 @@ mod tests {
             apply_completion("abc", 1, &MenuSource::At { start: 99 }, "x"),
             "abc"
         );
+    }
+
+    /// **#150 T3 / AC-5 / AC-6 / AC-9**：真实 `TuiCommandCompletions`（真源 = 同一
+    /// `SkillLibrary` 实例 ⇒ 与 `/skills` 台账**同源**）的 `insert` 形状与**可达性**。
+    #[test]
+    fn p4c_skill_command_candidates_are_reachable() {
+        use soxbot_core::prompt::{SkillLibrary, SkillRoots, SKILL_FILE, SKILLS_DIR_REL};
+        use soxbot_shell_tui::slash::{CommandCompletions, SlashAction};
+        let home = tempfile::tempdir().expect("home");
+        let roots = SkillRoots {
+            user: Some(home.path().join("skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        for (id, first) in [("demo", "演示技能"), ("docx", "文档技能"), ("model", "撞名技能")] {
+            let d = roots.user.as_ref().unwrap().join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(SKILL_FILE), format!("# {first}\n正文\n")).unwrap();
+        }
+        let lib = SkillLibrary::discover(&roots);
+        let src = TuiCommandCompletions { skills: &lib };
+
+        // ① 前缀过滤 + **裸名**形状（无内置同名）。
+        let v = src.commands_for("/de");
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].insert, "/demo", "非撞名 ⇒ 裸名（parse step 4）");
+        assert_eq!(v[0].label, v[0].insert, "label 恒等于 insert（N3F-1）");
+        assert_eq!(v[0].desc.as_deref(), Some("# 演示技能"), "desc = SKILL.md 首行");
+        // **可达性**：Tab 写入的整行回灌 `parse` 必须命中技能。
+        assert_eq!(
+            soxbot_shell_tui::slash::parse(&v[0].insert),
+            Ok(soxbot_shell_tui::slash::ParsedInput::Command(
+                SlashAction::Skill {
+                    name: "demo".into()
+                },
+                String::new()
+            ))
+        );
+
+        // ② 与内置同名 ⇒ `/skill:<name>`（避免同形，Tab 后仍可达）。
+        let v = src.commands_for("/model");
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].insert, "/skill:model");
+        assert_eq!(
+            soxbot_shell_tui::slash::parse(&v[0].insert),
+            Ok(soxbot_shell_tui::slash::ParsedInput::Command(
+                SlashAction::Skill {
+                    name: "model".into()
+                },
+                String::new()
+            ))
+        );
+
+        // ③ **AC-9 同源**：补全候选的技能集合 == 台账集合（同一 `lib`）。
+        let mut from_menu: Vec<String> = src
+            .commands_for("/")
+            .iter()
+            .map(|c| c.insert.clone())
+            .collect();
+        from_menu.sort();
+        let mut from_ledger: Vec<String> = lib.skills().iter().map(|s| format!("/{}", s.id)).collect();
+        from_ledger.sort();
+        assert_eq!(from_menu.len(), from_ledger.len(), "{from_menu:?} vs {from_ledger:?}");
+
+        // ④ **无技能**（AC-7）：目录缺失 ⇒ 空集（不硬塞）。
+        let empty = SkillLibrary::discover(&SkillRoots::default());
+        assert!(TuiCommandCompletions { skills: &empty }
+            .commands_for("/de")
+            .is_empty());
+        let _ = SKILLS_DIR_REL;
     }
 
     /// **#149 P4a**：`@path` 候选来自**工作区**（列当前层；目录补尾 `/`；隐藏项不列）。

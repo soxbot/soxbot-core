@@ -145,15 +145,65 @@ impl ArgCompletions for NoArgCompletions {
     }
 }
 
-/// **#149 P3/P4b**：`/` 开头的输入 ⇒ 候选（命令名阶段 = 前缀过滤 [`COMMANDS`]；
-/// 参数阶段 = 交给 [`ArgCompletions`]）。
+/// **#150 T3**：命令**名**阶段的动态候选数据源（`/` 菜单里除 [`COMMANDS`] 以外的候选）。
+///
+/// 既有命令名阶段只过滤静态 [`COMMANDS`]（编译期常量）——`ArgCompletions` 管的是
+/// **参数**阶段（`/cmd <arg>`），两者互不覆盖。技能候选属命令**名**阶段 ⇒ 需要本接入面。
+///
+/// **`insert` 契约（硬不变量）**：返回的候选 `insert` **必须**是 Tab 后可直接提交的
+/// **整行文本**且**以 `/` 开头**——`apply_completion` 对 `MenuSource::Slash` 是整行替换
+/// 且不做语法修正，而 `slash::parse` 首步即拒非 `/` 输入（#150 NF-1）。
+pub trait CommandCompletions {
+    /// `prefix` = 已输入的**命令名前缀**（**含**前导 `/`，如 `/de`；与既有命令名
+    /// 过滤同口径）。返回候选可**超过 `max`**，由 [`complete_with`] 截断。
+    fn commands_for(&self, prefix: &str) -> Vec<Candidate>;
+}
+
+/// 无动态命令候选（[`complete`] 的缺省；既有调用点行为**逐字节不变**）。
+pub struct NoCommandCompletions;
+
+impl CommandCompletions for NoCommandCompletions {
+    fn commands_for(&self, _prefix: &str) -> Vec<Candidate> {
+        Vec::new()
+    }
+}
+
+/// **#150 T3**：内置命令表 → 候选的**唯一**构造点（`insert` = `label` = 命令名）。
+///
+/// 抽出来是为了让「静态 [`COMMANDS`] 优先 + 动态候选追加」只在 [`complete_with`]
+/// 一处成立：内置走本函数，技能走 [`CommandCompletions`]。
+#[must_use]
+fn builtin_candidates(prefix: &str) -> Vec<Candidate> {
+    COMMANDS
+        .iter()
+        .filter(|(name, _)| name.starts_with(prefix))
+        .map(|(name, desc)| Candidate {
+            insert: (*name).to_string(),
+            label: (*name).to_string(),
+            desc: Some((*desc).to_string()),
+        })
+        .collect()
+}
+
+/// **#149 P3/P4b / #150 T3**：`/` 开头的输入 ⇒ 候选（命令名阶段 = 前缀过滤 [`COMMANDS`]
+/// **+ 追加 [`CommandCompletions`] 的动态候选**；参数阶段 = 交给 [`ArgCompletions`]）。
 ///
 /// - 非 `/` 开头 / 空串 ⇒ **空**（不弹菜单）；
-/// - **无空格** ⇒ 命令名阶段：`COMMANDS` 前缀过滤（`take(max)`）；
+/// - **无空格** ⇒ 命令名阶段：**内置优先**（`COMMANDS` 命中在前）+ 动态候选追加在后，
+///   整体截断至 `max`——内置命中不因技能同名而被挤掉（#150 AC-6）；
 /// - **有空格** ⇒ 参数阶段：`/cmd <arg>`，参数候选全部来自注入的数据源，
 ///   [`complete_with`] 只负责按 `max` 截断（过滤口径归数据源）。
+///
+/// **重复保护**：动态候选里与 `COMMANDS` **精确同名**的 `insert` 被丢弃（否则菜单
+/// 会出现两条 Tab 结果相同的条目）；同名技能应由数据源自行改用 `/skill:<name>`
+/// 形状（#150 §4.2 `insert` 规则），本函数**只**按 `insert` 字符串去重。
 #[must_use]
-pub fn complete_with(input: &str, max: usize, args: &dyn ArgCompletions) -> Vec<Candidate> {
+pub fn complete_with(
+    input: &str,
+    max: usize,
+    args: &dyn ArgCompletions,
+    cmds: &dyn CommandCompletions,
+) -> Vec<Candidate> {
     if input.is_empty() || !input.starts_with('/') || max == 0 {
         return Vec::new();
     }
@@ -163,25 +213,23 @@ pub fn complete_with(input: &str, max: usize, args: &dyn ArgCompletions) -> Vec<
         v.truncate(max);
         return v;
     }
-    COMMANDS
-        .iter()
-        .filter(|(name, _)| name.starts_with(input))
-        .take(max)
-        .map(|(name, desc)| Candidate {
-            insert: (*name).to_string(),
-            label: (*name).to_string(),
-            desc: Some((*desc).to_string()),
-        })
-        .collect()
+    let mut v = builtin_candidates(input);
+    for c in cmds.commands_for(input) {
+        if !v.iter().any(|b| b.insert == c.insert) {
+            v.push(c);
+        }
+    }
+    v.truncate(max);
+    v
 }
 
-/// **#149 P3**：`/` 开头的输入 ⇒ 命令候选（无参数补全数据源；兼容旧调用点）。
+/// **#149 P3**：`/` 开头的输入 ⇒ 命令候选（无注入数据源；兼容旧调用点）。
 ///
 /// 真源 = [`COMMANDS`]（单一真源，不在别处再抄一份）；非 `/` 开头或空串 ⇒ **空**
 /// （不弹菜单）；无匹配 ⇒ 空（如实，不硬塞）。
 #[must_use]
 pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
-    complete_with(input, max, &NoArgCompletions)
+    complete_with(input, max, &NoArgCompletions, &NoCommandCompletions)
 }
 
 pub const COMMANDS: [(&str, &str); 28] = [
@@ -350,27 +398,112 @@ mod tests {
             }
         }
         // 命令名阶段仍走 COMMANDS（数据源不被触）。
-        let names = complete_with("/mo", COMPLETION_MAX, &Stub);
+        let names = complete_with("/mo", COMPLETION_MAX, &Stub, &NoCommandCompletions);
         assert_eq!(names.len(), 1);
         assert_eq!(names[0].insert, "/model");
         // **空前缀（刚敲空格）⇒ 全给**（业主实测的缺口）。
-        let all = complete_with("/model ", COMPLETION_MAX, &Stub);
+        let all = complete_with("/model ", COMPLETION_MAX, &Stub, &NoCommandCompletions);
         assert_eq!(all.len(), 3, "{all:?}");
         // `insert` = **整行结果**（Tab 接受后写进输入行）。
         assert_eq!(all[0].insert, "/model sonnet");
         assert_eq!(all[0].label, "sonnet");
         // 前缀过滤 + 上限截断。
-        let one = complete_with("/model gp", COMPLETION_MAX, &Stub);
+        let one = complete_with("/model gp", COMPLETION_MAX, &Stub, &NoCommandCompletions);
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].insert, "/model gpt-5");
-        let capped = complete_with("/model ", 2, &Stub);
+        let capped = complete_with("/model ", 2, &Stub, &NoCommandCompletions);
         assert_eq!(capped.len(), 2, "上限截断：{capped:?}");
         // 无数据源命令 / 非斜杠输入 / `max=0` ⇒ 空。
-        assert!(complete_with("/quit ", COMPLETION_MAX, &Stub).is_empty());
-        assert!(complete_with("hello", COMPLETION_MAX, &Stub).is_empty());
-        assert!(complete_with("/model ", 0, &Stub).is_empty());
+        assert!(complete_with("/quit ", COMPLETION_MAX, &Stub, &NoCommandCompletions).is_empty());
+        assert!(complete_with("hello", COMPLETION_MAX, &Stub, &NoCommandCompletions).is_empty());
+        assert!(complete_with("/model ", 0, &Stub, &NoCommandCompletions).is_empty());
         // 缺省源（[`NoArgCompletions`]）⇒ 带空格仍空（旧断言不破）。
-        assert!(complete_with("/model ", COMPLETION_MAX, &NoArgCompletions).is_empty());
+        assert!(complete_with("/model ", COMPLETION_MAX, &NoArgCompletions, &NoCommandCompletions).is_empty());
+    }
+
+    /// **#150 T3 / AC-5 / AC-6**：命令名阶段的动态候选（技能）。
+    ///
+    /// 硬不变量：**内置优先**、**`insert` 必以 `/` 开头**、**Tab 后可达**（回灌 `parse`）。
+    #[test]
+    fn dynamic_command_candidates_are_prefixed_and_reachable() {
+        /// 手写数据源（真实实现在 cli 侧）。
+        struct Stub;
+        impl CommandCompletions for Stub {
+            fn commands_for(&self, prefix: &str) -> Vec<Candidate> {
+                let bare = prefix.strip_prefix('/').unwrap_or(prefix);
+                [("demo", "/demo"), ("model", "/skill:model")]
+                    .iter()
+                    .filter(|(id, _)| id.starts_with(bare))
+                    .map(|(id, insert)| Candidate {
+                        insert: (*insert).to_string(),
+                        label: (*insert).to_string(),
+                        desc: Some(format!("技能 {id}")),
+                    })
+                    .collect()
+            }
+        }
+
+        // ① 非撞名技能：`/de` ⇒ `/demo`（裸名，parse step 4）。
+        let v = complete_with("/de", COMPLETION_MAX, &NoArgCompletions, &Stub);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].insert, "/demo");
+        assert_eq!(v[0].label, "/demo", "label 恒等于 insert（定死的 N3F-1）");
+        // **可达性（TC-AC5-2）**：Tab 写入的 `insert` **回灌 `parse`** 必须得技能。
+        assert_eq!(
+            parse(&v[0].insert),
+            Ok(ParsedInput::Command(
+                SlashAction::Skill {
+                    name: "demo".into()
+                },
+                String::new()
+            ))
+        );
+
+        // ② 撞名技能：内置 `/model` 仍在且**在首位**（内置优先，AC-6）。
+        let v = complete_with("/mo", COMPLETION_MAX, &NoArgCompletions, &Stub);
+        assert_eq!(v[0].insert, "/model", "内置优先：{v:?}");
+        let sk = v
+            .iter()
+            .find(|c| c.insert.starts_with("/skill:"))
+            .unwrap_or_else(|| unreachable!("技能候选仍在：{v:?}"));
+        assert_eq!(sk.insert, "/skill:model");
+        // **可达性（TC-AC6-2）**：不得出现「可见但不可达」（NF-1 的直接回归防护）。
+        assert_eq!(
+            parse(&sk.insert),
+            Ok(ParsedInput::Command(
+                SlashAction::Skill {
+                    name: "model".into()
+                },
+                String::new()
+            ))
+        );
+
+        // ③ 无技能候选（前缀不匹配/无技能）⇒ 菜单只余内置，不硬塞。
+        assert!(complete_with("/zz", COMPLETION_MAX, &NoArgCompletions, &Stub).is_empty());
+        // ④ 同名 `insert` 去重（动态源若给出与内置同形条 ⇒ 不出现两条）。
+        struct DupStub;
+        impl CommandCompletions for DupStub {
+            fn commands_for(&self, _prefix: &str) -> Vec<Candidate> {
+                vec![Candidate {
+                    insert: "/model".into(),
+                    label: "/model".into(),
+                    desc: None,
+                }]
+            }
+        }
+        let v = complete_with("/model", COMPLETION_MAX, &NoArgCompletions, &DupStub);
+        assert_eq!(v.len(), 1, "同形 insert 去重：{v:?}");
+    }
+
+    /// **#150 AC-12**：缺省数据源（旧调用点）行为**逐字节不变**。
+    #[test]
+    fn default_sources_keep_legacy_behaviour() {
+        assert_eq!(complete("/", COMPLETION_MAX), {
+            let mut v = builtin_candidates("/");
+            v.truncate(COMPLETION_MAX);
+            v
+        });
+        assert!(complete_with("/zz", COMPLETION_MAX, &NoArgCompletions, &NoCommandCompletions).is_empty());
     }
 
     /// 23 命令全解析（M1c 批 A 扩展）。
