@@ -80,8 +80,8 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 | T1 | `SlashAction::Skill` + `parse` 五步规则（含**去 `Err` 分支**）+ `SkillLibrary::find` / `SkillLookupError` + **既有测试迁移** | - | **done** | | | `slash.rs` / `skills.rs` + 单测 | TC-AC1/3/4/10/11/12 |
 | T2 | 注入面 **A** 落地：goal 组装（技能正文 + args）+ 既有落盘；`skill_inject_limit` 定值入文档 | T1 | **done**（`ab7c6ae`/`3fe6919`） | | | cli/runtime 接线 | TC-AC2/8 |
 | T3 | 补全接入：`CommandCompletions` + `complete_with` 扩参 + **`insert` 带 `/`** + 撞名走 `/skill:` | T1 | **done**（`9687815`） | | | `slash.rs` + cli 侧实现 | TC-AC5/5-2/6/6-2/7/9 |
-| T4 | 文档：ADR-025 §2d 收口 + `docs/design/product/cli-surface.md` + 走查表 `owner-walkthrough-tui.md` | T1~T3 | todo | | | 文档同步 | 门禁 |
-| T5 | 真机 pty 冒烟（真实模型读技能并照做） | T2 | todo | | | 证据 | 真机 |
+| T4 | 文档：ADR-025 §2d 收口 + `docs/design/product/cli-surface.md` + 走查表 `owner-walkthrough-tui.md` | T1~T3 | **done**（`45d06b5`） | | | 文档同步 | 门禁 |
+| T5 | 真机 pty 冒烟（真实模型读技能并照做） | T2 | **done**（见 `docs/tasks/evidence-issue-150/`） | | | 证据 | 真机 |
 
 ## 5. AC ↔ 测试用例 ↔ 任务 映射
 
@@ -116,6 +116,7 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 | 2026-10-09 | coverage | `bash scripts/gate.sh coverage` | PASS | **95.21%** | 主 Agent（T2） |
 | 2026-10-09 | unit | `bash scripts/gate.sh unit` | PASS | - | 主 Agent（T3） |
 | 2026-10-09 | coverage | `bash scripts/gate.sh coverage` | PASS | **95.21%** | 主 Agent（T3） |
+| 2026-10-09 | **真机 pty** | `python3 /tmp/p4c_pty.py` / `_pty2.py` | **4/4 过** | - | 主 Agent（T5，见证据目录） |
 
 ## 7. 评审与验收记录
 
@@ -142,3 +143,5 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 | 2026-10-09 | T3 落地（`9687815`） | `CommandCompletions` 接入面 + 内置优先 + `insert` 带 `/` + 回灌可达性断言 |
 | 2026-10-09 | T2 落地（`3fe6919`） | 注入面 A：`skill_goal` + `truncate_skill_body`（256 KiB 上限）；RunFn 零签名变更 |
 | 2026-10-09 | `skill_inject_limit` 定值 | 复用 `AssemblyConfig::DEFAULT_CONTEXT_LIMIT` = 256 KiB，已记入 ADR-025 §2d |
+| 2026-10-09 | T4 落地（`45d06b5`） | ADR-025 §2d / cli-surface.md / owner-walkthrough-tui.md（D-7l~D-7p） |
+| 2026-10-09 | T5 落地 | 真机 pty 4 断言全过（注入生效 / 补全 / fail-loud）；证据存 `docs/tasks/evidence-issue-150/` |
