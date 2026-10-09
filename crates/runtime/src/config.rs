@@ -67,6 +67,12 @@ pub struct Config {
     /// TUI 主题名（#112-P5b：dark/light/system/自定义名；缺省 None ⇒ TUI 探测默认）。
     #[serde(default)]
     pub theme: Option<String>,
+    /// **顾问模型**（#151 D1~D7；选填；`provider/model` 或短名；缺省 = 无顾问 = 现状 AC-11）。
+    ///
+    /// 归并优先级 = `--advisor` > 本字段 > None；CLI 侧归并后写回本字段 ⇒ **下游唯一读点**。
+    /// rank 配对校验在会话启动 / 顾问设定 / 主模型切换时执行（§4.2 触发点 4 处）。
+    #[serde(default)]
+    pub advisor_model: Option<String>,
 }
 
 /// 图像处理配置（#131 T3.3：`images.autoResize`）。
@@ -343,7 +349,7 @@ impl Config {
             "schema_version": {"type":"integer"}, "defaultProvider": {"type":"string"},
             "defaultModel": {"type":"string"}, "defaultThinkingLevel": {"type":"string"},
             "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
-            "theme": {"type":"string"},
+            "theme": {"type":"string"}, "advisorModel": {"type":"string"},
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
@@ -397,6 +403,7 @@ impl Config {
                 "sessionDir": {"type": "string", "description": "会话目录（支持前导 ~）"},
                 "useKeychain": {"type": "boolean", "default": false, "description": "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）"},
                 "theme": {"type": "string", "description": "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）"},
+                "advisorModel": {"type": "string", "description": "#151：顾问模型（provider/model 或短名；缺省=无顾问=现状）"},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）"}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": "全局同时 Run 数上限"},

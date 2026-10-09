@@ -541,6 +541,7 @@ mod tests {
                 max_tokens: 4_096,
                 supports_tools: true,
                 image_auto_resize: None,
+                rank: None,
             },
         }
     }

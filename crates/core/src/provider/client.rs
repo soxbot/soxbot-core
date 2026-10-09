@@ -1504,6 +1504,7 @@ data: [DONE]\n\n";
                 max_tokens: 1_000_000,
                 supports_tools: true,
                 image_auto_resize: None,
+                rank: None,
             },
         }
     }

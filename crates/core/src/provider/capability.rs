@@ -118,6 +118,7 @@ mod tests {
                 max_tokens: max_out,
                 supports_tools: tools,
                 image_auto_resize: None,
+                rank: None,
             },
         }
     }

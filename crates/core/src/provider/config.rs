@@ -55,6 +55,9 @@ pub struct ModelDef {
     /// **每模型覆盖**：是否允许自动降采样（#131 T3.3；`images.autoResize`）。
     /// `None` ⇒ 继承 `config.json` 的 `images.autoResize`。
     pub image_auto_resize: Option<bool>,
+    /// **能力序**（#151 D3①；选填）：用户声明的事实，本仓不猜。
+    /// 已声明 ⇒ 顾问配对校验（顾问 < 主 ⇒ 拒挂载+警告）；未声明 ⇒ 不拦、如实显示「未声明能力序」。
+    pub rank: Option<u32>,
 }
 
 impl ModelDef {
@@ -109,6 +112,9 @@ struct ModelDe {
     /// 选填；`images.autoResize` 覆盖全局（#131 T3.3）。
     #[serde(default)]
     images: Option<ImagesDe>,
+    /// **能力序**（#151 D3①；选填；未知键容忍已有 ⇒ 旧文件零迁移）。
+    #[serde(default)]
+    rank: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +205,7 @@ impl ModelsConfig {
                                         .images
                                         .as_ref()
                                         .and_then(|i| i.auto_resize),
+                                    rank: m.rank,
                                 },
                             )
                         })
