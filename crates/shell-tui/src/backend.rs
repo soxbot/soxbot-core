@@ -375,6 +375,23 @@ impl Terminal {
         self.out.flush()
     }
 
+    /// resize 重同步（#149 渲染修复）：终端重排 scrollback 后活动区绝对行号失真，
+    /// 而 `draw` 的差分早退（`last_frame` 不变 ⇒ 不重绘）会把重排后的乱版定死。
+    /// 这里清整个可视区（`CSI 2J` 不影响原生 scrollback，已提交历史不丢）、刷新屏高、
+    /// `content_row` 归零、失效 `last_frame`/`last_rows`/`last_doc_frame`，让下一轮
+    /// `draw`/`paint_document` 全量重画。regular 模式下调用方再从 `sb` 重放最后一屏
+    /// 已提交内容补满可视区（fullscreen 自管文档、`paint_document` 全量重画，无需重放）。
+    pub fn on_resize(&mut self) -> std::io::Result<()> {
+        let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
+        self.height = h;
+        queue!(self.out, crossterm::terminal::Clear(ClearType::All))?;
+        self.content_row = 0;
+        self.last_frame = None;
+        self.last_rows = 0;
+        self.last_doc_frame = None;
+        self.out.flush()
+    }
+
     /// 画活动区帧（#112-P6a/P6i）：组帧（纯逻辑）→ 差异检测 → 从
     /// [`Self::content_row`]（内容末尾）起重绘；空间不足时滚动腾位。
     /// 无变化不重绘（#94）。

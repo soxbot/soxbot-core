@@ -60,6 +60,30 @@ pub fn pending_tail(text: &str, committed: usize) -> String {
     text.get(start..).unwrap_or("").to_string()
 }
 
+/// resize 后重放（#149 渲染修复）：返回已提交的**最后一屏**完整行（按 `\n` 计，
+/// 最多 `max_lines` 行），供 `Key::Resize` 清屏后从 `sb` 重建可视区。
+/// `committed` = 已落盘完整行数；取 `[committed - max_lines, committed)` 区间。
+#[must_use]
+fn committed_screenful(text: &str, committed: usize, max_lines: usize) -> String {
+    if committed == 0 || max_lines == 0 {
+        return String::new();
+    }
+    let total = text.matches('\n').count();
+    if total == 0 {
+        return String::new();
+    }
+    let committed = committed.min(total);
+    let take = max_lines.min(committed);
+    let start_line = committed - take;
+    let start = if start_line == 0 {
+        0
+    } else {
+        nth_newline_pos(text, start_line - 1) + 1
+    };
+    let end = nth_newline_pos(text, committed - 1) + 1;
+    text[start..end].to_string()
+}
+
 /// 终端后端抽象（生产 = crossterm `Terminal`；测试 = Mock）。
 pub trait TermBackend {
     fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()>;
@@ -68,6 +92,12 @@ pub trait TermBackend {
     fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>>;
     fn size(&self) -> (usize, usize);
     fn leave(&mut self) -> std::io::Result<()>;
+    /// resize 后重同步：清可视区 + 失效差分基准（`last_frame`/`last_doc_frame`），
+    /// 让下一轮 `draw`/`paint_document` 全量重画（否则差分早退会把重排后的乱版定死）。
+    /// regular 模式由调用方随后从 `sb` 重放最后一屏已提交历史补满可视区。
+    fn on_resize(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
     /// **#142 DOC-1**：是否全屏自绘模式——true ⇒ 走 [`Self::paint_document`]（不再
     /// `commit`/`draw`：备用屏无原生 scrollback，历史由文档自己拥有）。
     fn is_fullscreen(&self) -> bool {
@@ -121,6 +151,9 @@ impl TermBackend for Terminal {
     }
     fn leave(&mut self) -> std::io::Result<()> {
         Terminal::leave(self)
+    }
+    fn on_resize(&mut self) -> std::io::Result<()> {
+        Terminal::on_resize(self)
     }
     fn is_fullscreen(&self) -> bool {
         Terminal::is_fullscreen(self)
@@ -3204,7 +3237,29 @@ pub fn run_tui(
                     }
                 }
             }
-            Key::Other | Key::Resize => {}
+            Key::Resize => {
+                // #149 渲染修复：resize 后终端重排了 scrollback，活动区绝对行号失真；
+                // draw 的差分早退（last_frame 不变 ⇒ 不重绘）会把重排后的乱版定死。
+                // 先让 backend 清可视区 + 失效差分基准，再从 sb 重放最后一屏已提交
+                // 历史补满可视区（regular 模式；fullscreen 自管文档、paint_document
+                // 全量重画，无需重放）。下一轮 draw 自然把活动区画在内容末尾。
+                let _ = backend.on_resize();
+                if !fullscreen {
+                    let (w, h) = backend.size();
+                    let block = committed_screenful(sb.text(), committed_lines, h);
+                    if !block.is_empty() {
+                        let rendered = soxbot_shell_tui::markdown::render_committed_block_colored(
+                            &block,
+                            w.saturating_sub(2),
+                            &crate::tui_theme::syntax_colors(),
+                        );
+                        let rendered = soxbot_shell_tui::render::indent_output(&rendered);
+                        let rendered = crate::tui_style::barify(&rendered, w.saturating_sub(1));
+                        let _ = backend.commit(&rendered);
+                    }
+                }
+            }
+            Key::Other => {}
         }
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
         if awaiting_contract {
@@ -3524,6 +3579,8 @@ mod tests {
         /// #99-T3：答案门——y/a/n/Esc 首键挂到指定帧出现（测试确定性）。
         answer_gate: Option<String>,
         served_answer: std::sync::atomic::AtomicBool,
+        /// #149 渲染修复：`on_resize` 调用计数（断言 resize 触发了差分基准失效）。
+        on_resize_calls: std::sync::Mutex<u32>,
     }
     impl MockBackend {
         pub(super) fn new(keys: Vec<Key>, exit_when_idle: bool) -> Self {
@@ -3539,6 +3596,7 @@ mod tests {
                 gate_y_on_approval: false,
                 answer_gate: Some(frame_kw.to_string()),
                 served_answer: std::sync::atomic::AtomicBool::new(false),
+                on_resize_calls: std::sync::Mutex::new(0),
                 fullscreen: false,
                 docs: std::sync::Mutex::new(Vec::new()),
                 size_cur: std::sync::Mutex::new((80, 24)),
@@ -3556,6 +3614,7 @@ mod tests {
                 gate_y_on_approval,
                 answer_gate: None,
                 served_answer: std::sync::atomic::AtomicBool::new(false),
+                on_resize_calls: std::sync::Mutex::new(0),
                 fullscreen: false,
                 docs: std::sync::Mutex::new(Vec::new()),
                 size_cur: std::sync::Mutex::new((80, 24)),
@@ -3610,6 +3669,10 @@ mod tests {
                 .iter()
                 .any(|d| d.iter().any(|l| l.contains(kw)))
         }
+        /// #149 渲染修复：resize 是否触发了 `on_resize`（差分基准失效）。
+        pub(super) fn on_resize_called(&self) -> bool {
+            *self.on_resize_calls.lock().unwrap() > 0
+        }
     }
     impl TermBackend for MockBackend {
         fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()> {
@@ -3637,6 +3700,11 @@ mod tests {
         }
         fn is_fullscreen(&self) -> bool {
             self.fullscreen
+        }
+        fn on_resize(&mut self) -> std::io::Result<()> {
+            // #149 渲染修复：记账（断言 resize 触发了差分基准失效）。Mock 无真屏可清。
+            *self.on_resize_calls.lock().unwrap() += 1;
+            Ok(())
         }
         fn paint_document(
             &mut self,
@@ -7488,6 +7556,61 @@ mod tests {
         );
         assert!(backend.dumped().is_none(), "regular 不得 dump");
         assert!(backend.frames_contain("普通一轮"), "regular 仍走既有帧路径");
+    }
+
+    /// #149 渲染修复：`committed_screenful` 切片语义——取已提交的最后一屏完整行。
+    #[test]
+    fn committed_screenful_returns_last_n_committed_lines() {
+        let text = "line0\nline1\nline2\nline3\n";
+        // committed=4, max=2 ⇒ 最后 2 行
+        assert_eq!(committed_screenful(text, 4, 2), "line2\nline3\n");
+        // committed=4, max=10 ⇒ 不超过已提交数，全部 4 行
+        assert_eq!(committed_screenful(text, 4, 10), "line0\nline1\nline2\nline3\n");
+        // committed=0 ⇒ 空
+        assert!(committed_screenful(text, 0, 5).is_empty());
+        // max=0 ⇒ 空
+        assert!(committed_screenful(text, 4, 0).is_empty());
+        // committed 越界（> total）⇒ 夹紧到 total
+        assert_eq!(committed_screenful(text, 99, 2), "line2\nline3\n");
+        // 有未提交尾部时，只取已提交部分（不含 pending）
+        let text2 = "line0\nline1\npending no newline";
+        assert_eq!(committed_screenful(text2, 2, 5), "line0\nline1\n");
+    }
+
+    /// #149 渲染修复：regular 模式 resize 后，backend.on_resize 失效差分基准，
+    /// 随后从 sb 重放最后一屏已提交历史（修复 content_row 失真 + 差分早退 ⇒ 重影）。
+    #[test]
+    fn tui_resize_replays_committed_history_in_regular_mode() {
+        let events = vec![RunEvent::TextDelta("第一行内容\n第二行内容\n".into())];
+        // 多枚 Key::Other 分隔键：Enter 提交后起 runner 线程，分隔键给主循环足够轮次
+        // drain 把 TextDelta 提交进 sb，再轮到 Resize（drain 在 poll 前 ⇒ 内容已落）。
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter])
+            .chain(std::iter::repeat(Key::Other).take(10))
+            .chain([Key::Resize])
+            .collect();
+        let backend = run_tui4(keys, None, events);
+        // 核心断言（无竞态）：resize 触发了 backend.on_resize（差分基准已失效）。
+        assert!(
+            backend.on_resize_called(),
+            "resize 应触发 backend.on_resize（失效 last_frame/last_doc_frame）"
+        );
+        // 已提交内容不丢（正常 commit 至少一次落帧）。
+        assert!(
+            backend.frames_contain("第一行内容"),
+            "已提交内容应在帧中（resize 不丢历史）"
+        );
+        // 重放：分隔键保证 runner 在 Resize 前已提交 ⇒ 重放使内容 ≥2 次。
+        let hits = backend
+            .frames_text()
+            .iter()
+            .filter(|f| f.contains("第一行内容"))
+            .count();
+        assert!(
+            hits >= 2,
+            "resize 应从 sb 重放已提交历史：期望 ≥2 次，实际 {hits}"
+        );
     }
 
     /// **#142 DOC-6**（配置面）：`fullscreenScrollbar = "hidden"` ⇒ **永不画滚动条**
