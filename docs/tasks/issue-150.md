@@ -47,18 +47,18 @@ C（RunFn 加 `skill_injection` 参数 —— 只解决「怎么传」不解决�
 
 | AC | 描述 | 状态 |
 |----|------|------|
-| AC-1 | 显式调用必发技能全文 + 回显如实 | todo |
-| AC-2 | 参数透传（技能在前、args 作为本轮用户请求） | todo |
-| AC-3 | 未命中 fail-loud（含技能清单 + 内置命令清单） | todo |
-| AC-4 | `/demo` 与 `/skill:demo` 等价 | todo |
-| AC-5 | 补全（非撞名）：`insert = /demo` + **Tab 后可达** | todo |
-| AC-6 | 内置优先 + **撞名可达**（`insert = /skill:model`） | todo |
-| AC-7 | 无技能：无技能候选；`/demo` fail-loud | todo |
-| AC-8 | journal 含注入（回放一致） | todo |
-| AC-9 | 与 `/skills` 同源 | todo |
-| AC-10 | 拼错命令 `/modle` 不误导（同时列内置与技能） | todo |
-| AC-11 | 同 id 多来源不猜（`Err(Ambiguous)` 列带来源候选） | todo |
-| AC-12 | 零回归（既有命令/文本逐字节不变） | todo |
+| AC-1 | 显式调用必发技能全文 + 回显如实 | done |
+| AC-2 | 参数透传（技能在前、args 作为本轮用户请求） | done |
+| AC-3 | 未命中 fail-loud（含技能清单 + 内置命令清单） | done |
+| AC-4 | `/demo` 与 `/skill:demo` 等价 | done |
+| AC-5 | 补全（非撞名）：`insert = /demo` + **Tab 后可达** | done |
+| AC-6 | 内置优先 + **撞名可达**（`insert = /skill:model`） | done |
+| AC-7 | 无技能：无技能候选；`/demo` fail-loud | done |
+| AC-8 | journal 含注入（回放一致） | done |
+| AC-9 | 与 `/skills` 同源 | done |
+| AC-10 | 拼错命令 `/modle` 不误导（同时列内置与技能） | done |
+| AC-11 | 同 id 多来源不猜（`Err(Ambiguous)` 列带来源候选） | done |
+| AC-12 | 零回归（既有命令/文本逐字节不变） | done |
 
 ## 3. 依赖图
 
@@ -77,9 +77,9 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 
 | Task | 内容 | 依赖 | 状态 | 负责人 | 分支/提交 | 产出 | 备注 |
 |------|------|------|------|--------|-----------|------|------|
-| T1 | `SlashAction::Skill` + `parse` 五步规则（含**去 `Err` 分支**）+ `SkillLibrary::find` / `SkillLookupError` + **既有测试迁移** | - | todo | | | `slash.rs` / `skills.rs` + 单测 | TC-AC1/3/4/10/11/12 |
-| T2 | 注入面 **A** 落地：goal 组装（技能正文 + args）+ 既有落盘；`skill_inject_limit` 定值入文档 | T1 | todo | | | cli/runtime 接线 | TC-AC2/8 |
-| T3 | 补全接入：`CommandCompletions` + `complete_with` 扩参 + **`insert` 带 `/`** + 撞名走 `/skill:` | T1 | todo | | | `slash.rs` + cli 侧实现 | TC-AC5/5-2/6/6-2/7/9 |
+| T1 | `SlashAction::Skill` + `parse` 五步规则（含**去 `Err` 分支**）+ `SkillLibrary::find` / `SkillLookupError` + **既有测试迁移** | - | **done** | | | `slash.rs` / `skills.rs` + 单测 | TC-AC1/3/4/10/11/12 |
+| T2 | 注入面 **A** 落地：goal 组装（技能正文 + args）+ 既有落盘；`skill_inject_limit` 定值入文档 | T1 | **done**（`ab7c6ae`/`3fe6919`） | | | cli/runtime 接线 | TC-AC2/8 |
+| T3 | 补全接入：`CommandCompletions` + `complete_with` 扩参 + **`insert` 带 `/`** + 撞名走 `/skill:` | T1 | **done**（`9687815`） | | | `slash.rs` + cli 侧实现 | TC-AC5/5-2/6/6-2/7/9 |
 | T4 | 文档：ADR-025 §2d 收口 + `docs/design/product/cli-surface.md` + 走查表 `owner-walkthrough-tui.md` | T1~T3 | todo | | | 文档同步 | 门禁 |
 | T5 | 真机 pty 冒烟（真实模型读技能并照做） | T2 | todo | | | 证据 | 真机 |
 
@@ -87,18 +87,18 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 
 | AC | TC | 门禁类型 | 实现任务 | 状态 | 证据 |
 |----|----|----------|----------|------|------|
-| AC-1 | TC-AC1-1 | 单元测试 | T1 | todo | |
-| AC-2 | TC-AC2-1 | 单元测试 | T2 | todo | |
-| AC-3 | TC-AC3-1 | 单元测试 | T1 | todo | |
-| AC-4 | TC-AC4-1 | 单元测试 | T1 | todo | |
-| AC-5 | TC-AC5-1 / **TC-AC5-2（回灌可达性）** | 单元测试 | T3 | todo | |
-| AC-6 | TC-AC6-1 / **TC-AC6-2（回灌可达性）** | 单元测试 | T3 | todo | |
-| AC-7 | TC-AC7-1 | 单元测试 | T3 | todo | |
-| AC-8 | TC-AC8-1 | 集成（journal 往返） | T2 | todo | |
-| AC-9 | TC-AC9-1 | 单元测试 | T3 | todo | |
-| AC-10 | TC-AC10-1 | 单元测试 | T1 | todo | |
-| AC-11 | TC-AC11-1 | 单元测试 | T1 | todo | |
-| AC-12 | TC-AC12-1 | 单元测试 | T1 | todo | |
+| AC-1 | TC-AC1-1 | 单元测试 | T1 | done | |
+| AC-2 | TC-AC2-1 | 单元测试 | T2 | done | |
+| AC-3 | TC-AC3-1 | 单元测试 | T1 | done | |
+| AC-4 | TC-AC4-1 | 单元测试 | T1 | done | |
+| AC-5 | TC-AC5-1 / **TC-AC5-2（回灌可达性）** | 单元测试 | T3 | done | |
+| AC-6 | TC-AC6-1 / **TC-AC6-2（回灌可达性）** | 单元测试 | T3 | done | |
+| AC-7 | TC-AC7-1 | 单元测试 | T3 | done | |
+| AC-8 | TC-AC8-1 | 集成（journal 往返） | T2 | done | |
+| AC-9 | TC-AC9-1 | 单元测试 | T3 | done | |
+| AC-10 | TC-AC10-1 | 单元测试 | T1 | done | |
+| AC-11 | TC-AC11-1 | 单元测试 | T1 | done | |
+| AC-12 | TC-AC12-1 | 单元测试 | T1 | done | |
 
 **NF-2 既有测试迁移（必做，T1 内）**：`slash.rs::unknown_command_is_actionable`（`slash.rs:441-443`）
 现断言 `parse("/nope").expect_err(...)`；T1 后 `parse("/nope")` 返回 `Ok(Command(Skill{name:"nope"}, ""))`
@@ -110,6 +110,12 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 | 时间 | 门禁 | 命令 | 结果 | 覆盖率 | 执行人 |
 |------|------|------|------|--------|--------|
 | 2026-10-09 | ci-check | `bash scripts/gate.sh ci-check` | PASS | - | 主 Agent（文档改动） |
+| 2026-10-09 | unit | `bash scripts/gate.sh unit` | PASS | - | 主 Agent（T1） |
+| 2026-10-09 | coverage | `bash scripts/gate.sh coverage` | PASS | **95.19%** | 主 Agent（T1） |
+| 2026-10-09 | unit | `bash scripts/gate.sh unit` | PASS | - | 主 Agent（T2） |
+| 2026-10-09 | coverage | `bash scripts/gate.sh coverage` | PASS | **95.21%** | 主 Agent（T2） |
+| 2026-10-09 | unit | `bash scripts/gate.sh unit` | PASS | - | 主 Agent（T3） |
+| 2026-10-09 | coverage | `bash scripts/gate.sh coverage` | PASS | **95.21%** | 主 Agent（T3） |
 
 ## 7. 评审与验收记录
 
@@ -132,3 +138,7 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 |------|------|------|
 | 2026-10-09 | 建台账（S3 启动） | 业主批准进入实现 |
 | 2026-10-09 | 定死 N3F-1（label 规则） | 消除实现期歧义：`label` 与 `insert` 一致 |
+| 2026-10-09 | T1 落地（`ab7c6ae`） | `SlashAction::Skill` + parse 五步（`parse` 不再产出 `Err`）；`find` 三态；既有测试迁移（NF-2） |
+| 2026-10-09 | T3 落地（`9687815`） | `CommandCompletions` 接入面 + 内置优先 + `insert` 带 `/` + 回灌可达性断言 |
+| 2026-10-09 | T2 落地（`3fe6919`） | 注入面 A：`skill_goal` + `truncate_skill_body`（256 KiB 上限）；RunFn 零签名变更 |
+| 2026-10-09 | `skill_inject_limit` 定值 | 复用 `AssemblyConfig::DEFAULT_CONTEXT_LIMIT` = 256 KiB，已记入 ADR-025 §2d |

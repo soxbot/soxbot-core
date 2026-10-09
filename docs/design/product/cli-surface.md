@@ -49,6 +49,7 @@
 | | image / video / audio **生成** | ⚠️ 对话触发 + 打印产物路径 | ✅ 参数面板、预览、重生成 | M4/M5 |
 | | 资产**编辑**（滤镜/裁剪/剪辑/音轨/调色） | ❌ | ✅ | M4/M5 |
 | **D 技能与扩展** | 技能发现/加载/热重载 | ✅ | — | M1 |
+| | 技能**显式调用**（强制注入本轮） | ✅ `/demo [args]`（裸名；`/skill:demo` 同效）——`SKILL.md` 全文 + args 合并为**一条用户消息**；未命中/同名并存 ⇒ fail-loud 列清单 | ✅ 菜单内选 | #150 |
 | | 技能安装 | ✅ `soxbot install <source>` | ⚠️ 商店视图 | M1 / 后期 |
 | | MCP 连接 | ✅ 配置驱动 | ⚠️ 图形化配置 | M1 / 后期 |
 | **E 角色与指令** | 角色**切换** | ✅ `/role <name>` | ✅ | M1 |
@@ -73,7 +74,7 @@
 
 | 类别 | 内容 |
 | ------ | ------ |
-| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--api-key`/`--list-models`/`--models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`--theme`、`--verbose`、`-a/--approve`、`--`、`-h`、`-v`；子命令 `config` / `install` / `update`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit`；`models.json` 的 provider/model schema |
+| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--api-key`/`--list-models`/`--models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`--theme`、`--verbose`、`-a/--approve`、`--`、`-h`、`-v`；子命令 `config` / `install` / `update`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit`；**技能显式调用** `/<name> [args]`（裸名，与 `/skill:<name>` 同效；内置同名时用 `/skill:<name>`）；`models.json` 的 provider/model schema |
 | **必要新增（仅 5 项，全部是架构或治理强制）** | ① `soxbot runtime <start\|stop\|status\|restart\|logs>`（**daemon 架构强制**，pi 单进程无此层）；② `/role <name>`（角色**切换**，管理归文件）；③ `--approval-policy`（治理；pi 只有 `--approve`）；④ `/runs`（**一行**）+ `/cancel`（ADR-014 的队列可见性要求）；⑤ `/status`、`/logs`（daemon 状态与日志，架构强制） |
 | **归 GUI（不在 CLI/TUI）** | 产物库管理、资产编辑（滤镜/裁剪/剪辑/音轨/调色）、时间线/画布/波形、任务图与多 agent 可视化、编排配置、Studio 切换、跨设备完整体验、审批中心、成本面板 |
 | **不做 / 保留** | `/share`（上传 gist）——**M2+ 前不实现，但保留设计（保留命令名与扩展点）**；理由：隐私与合规，内容外发一律走用户手动导出。`--trust` 的"项目信任"改为**显式白名单 + 审批策略** |

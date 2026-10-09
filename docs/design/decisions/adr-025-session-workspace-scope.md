@@ -135,6 +135,30 @@ pi 的 `/skill:name` 属 extension 命令面（`docs/skills.md`：「use `/skill
 本 ADR 只登记拆分事实与理由；**命令面本身的设计与裁定见 #150**（含业主 2026-10-09 裁定的
 **注入面 = 用户消息前缀（A）** 与 **命令形状 = 裸名 + 兼容 `skill:`（甲）**）。
 
+### P4c / #150 已落地（2026-10-09；T1~T3）
+
+- **命令形状（甲）**：`slash::parse` 的 `match cmd` 新增降级路径——首词**精确命中 `COMMANDS`**
+  ⇒ 内置（**内置优先**）；`/skill:<name>` ⇒ 剥 7 字节；否则 `/` 后子串 ⇒ `SlashAction::Skill{name}`。
+  **`parse` 不再对未知 `/` 首次产出 `Err`**（错误面移至 `SkillLibrary::find`；这是 #150 NF-2
+  的刻意变更——旧 `unknown_command_is_actionable` 测试已同批迁移）。
+- **真源（不猜）**：`SkillLibrary::find(&str) -> Result<&Skill, SkillLookupError>`：1 命中 `Ok`；
+  0 ⇒ `NotFound{available}`；**≥2（同 id 跨层合法并存）⇒ `Ambiguous{candidates}`**（用 `Skill::label()`
+  ⇒ 带来源）——**不静默取第一个**（AC-11）。`SkillLookupError::message(extra)` 携带 fail-loud 文案。
+- **注入面（A）**：`skill_goal(&Skill, args)` 纯函数 ⇒ `「技能 <label>」` + `SKILL.md` 全文 +
+  空行 + args（**技能在前、请求在后**，与 pi 同序），走**既有** `runner(goal, &[], …)` ⇒
+  **RunFn 零签名变更**；journal 记的就是本条用户消息原文 ⇒ **回放天然一致**（AC-8）。
+  超 `SKILL_INJECT_LIMIT`（= `AssemblyConfig::DEFAULT_CONTEXT_LIMIT`，256 KiB）⇒ **明示截断**，
+  标注**写进正文**（journal 也记，不出现「视图有、实发无」）。否决 B/C 的理由与 A 的 token
+  重复代价见 #150 评论（业主裁定留痕）。
+- **补全（补上原本缺失的接入面）**：新增 `CommandCompletions` trait（命令**名**阶段动态候选）
+  ——`ArgCompletions` 只管**参数**阶段，两者互不覆盖；`complete_with` 增第 4 参，顺序 = 内置优先 +
+  动态追加、按 `insert` 去重。cli 侧 `TuiCommandCompletions{skills: &SkillLibrary}`（**与 `/skills`
+  台账同一实例** ⇒ 同源）；`insert` 规则：内置同名 ⇒ `/skill:<name>`、否则 ⇒ `/<name>`；
+  **`insert` 必以 `/` 开头**（`apply_completion` 对 `SlashCommand` 是整行替换且不补 `/`，`parse`
+  首步又拒非 `/` ⇒ 缺 `/` 会让候选「可见但不可达」，即 #150 **NF-1**），且 `label ≡ insert`。
+
+> **本 ADR 不改版本号（轻轨）；实现细节与 AC/TC 映射见 #150 正文与 `docs/tasks/issue-150.md`。**
+>
 > **修正**（P4-1 提交 `b377460` 的 ADR 行曾写「本仓 `@` 附件语义已在 #132 落地 ⇒ 缺的只是补全」）：
 > 该句**不准确**——#132 的范围**显式排除 TUI**。此处按事实更正；随后 P4a 已**补上**这个语义缺口。
 
@@ -142,7 +166,8 @@ pi 的 `/skill:name` 属 extension 命令面（`docs/skills.md`：「use `/skill
 
 - 跨工作区的**合并视图**（pi 也没有把两个目录的会话混在一个列表里）；
 - 旧会话归属的**启发式回填**（禁止；见决策 4）；
-- **P4c / 技能命令面**的具体实现（已拆为 #150，设计与裁定见该 Issue）；
+- **P4c / 技能命令面**的具体实现（已拆为 #150；T1~T3 已落地，见 §2d）；
+- **技能安装/卸载**（`soxbot install`）、技能 `allowed-tools` 强制、角色 `skills = [...]` 声明；
 - **图片在终端里渲染**（`@path` 指向图片时只进**模型上下文**；屏幕上的图片预览属 #125 MM-5，与 #2 媒体预览渲染一并议）。
 
 ## 4. 影响面
