@@ -308,6 +308,19 @@ fn resolve_advisor(
     }
 }
 
+/// #151 AC-5：rank 配对校验（声明制；两方都声明 rank 时，顾问 rank 须 ≥ 主模型 rank）。
+///
+/// 任一方未声明 rank（`None`）⇒ 跳过（声明可选）。不满足 ⇒ `Err`（调用方拒挂载 + 告警，不退出会话）。
+fn check_advisor_rank(main: &SelectedModel, advisor: &SelectedModel) -> Result<(), String> {
+    match (main.caps.rank, advisor.caps.rank) {
+        (Some(mr), Some(ar)) if ar < mr => Err(format!(
+            "顾问「{}/{}」rank={ar} < 主模型「{}/{}」rank={mr}（顾问须 ≥ 主模型）",
+            advisor.provider, advisor.model, main.provider, main.model
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `--system-prompt` / `--append-system-prompt` 的 **text|path** 口径（#124 CLI-5；对齐 pi）。
 ///
 /// 规则（三条，**fail-loud 优先**）：
@@ -524,8 +537,15 @@ pub fn run_once(
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
     };
     // #151：顾问模型选择（overrides.advisor > config.advisor_model；"provider/model" 或短名）。
-    // rank 配对校验在 CLI 侧（main.rs）做；此处只选模型，选择失败 ⇒ 不挂载 + stderr 告警（不静默）。
-    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides);
+    // 选择失败 ⇒ 不挂载 + stderr 告警（不静默）；AC-5 rank 配对不满足 ⇒ 同样不挂载。
+    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides)
+        .and_then(|a| match check_advisor_rank(&sel, &a) {
+            Ok(()) => Some(a),
+            Err(msg) => {
+                eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
+                None
+            }
+        });
 
     // ── #106-T0（M1c 批 A）：生产 journal 接线 ──
     // 此前 core 侧仅有 SessionJournal/SessionStore API 与重放机制（#100-T5 以模拟
@@ -691,7 +711,14 @@ pub fn run_once_in_session(
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
     };
     // #151：顾问模型选择（同 run_once；overrides.advisor > config.advisor_model）。
-    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides);
+    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides)
+        .and_then(|a| match check_advisor_rank(&sel, &a) {
+            Ok(()) => Some(a),
+            Err(msg) => {
+                eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
+                None
+            }
+        });
     let sessions_dir = overrides
         .sessions_dir
         .clone()
@@ -2173,6 +2200,39 @@ data: [DONE]\n\n";
                 rank: None,
             },
         }
+    }
+
+    /// #151 AC-5：带 rank 的 SelectedModel（测试专用）。
+    fn sel_with_rank(rank: Option<u32>) -> SelectedModel {
+        let mut s = sel();
+        s.caps.rank = rank;
+        s
+    }
+
+    #[test]
+    fn tc_ac5_1_advisor_rank_ge_main_passes() {
+        // 顾问 rank ≥ 主模型 rank ⇒ 通过（挂载）；相等亦过（≥ 含等号）。
+        let main = sel_with_rank(Some(2));
+        assert!(check_advisor_rank(&main, &sel_with_rank(Some(3))).is_ok());
+        assert!(check_advisor_rank(&main, &sel_with_rank(Some(2))).is_ok());
+    }
+
+    #[test]
+    fn tc_ac5_2_advisor_rank_lt_main_rejected() {
+        // 顾问 rank < 主模型 rank ⇒ 拒挂载（Err 含双模型与 rank 真值）。
+        let main = sel_with_rank(Some(4));
+        let err = check_advisor_rank(&main, &sel_with_rank(Some(2)))
+            .expect_err("顾问弱于主模型须拒");
+        assert!(err.contains("rank=2") && err.contains("rank=4"), "{err}");
+    }
+
+    #[test]
+    fn tc_ac5_3_either_rank_none_skipped() {
+        // 任一方未声明 rank（None）⇒ 跳过（声明可选；不拒）。
+        let main = sel_with_rank(Some(5));
+        assert!(check_advisor_rank(&main, &sel_with_rank(None)).is_ok());
+        let main_unranked = sel_with_rank(None);
+        assert!(check_advisor_rank(&main_unranked, &sel_with_rank(Some(1))).is_ok());
     }
 
     /// 脚本化 transport（同 T12 测试形状——真实 SSE 解析路径）。
