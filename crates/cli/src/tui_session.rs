@@ -2913,6 +2913,27 @@ pub fn run_tui(
                                     )),
                                 }
                             }
+                            // #151：顾问模型配置面（无参=查看 / <provider/model>=存盘生效 / off=本会话停用）。
+                            SA::Advisor => {
+                                let name = args.trim();
+                if name.is_empty() {
+                    match &config.advisor_model {
+                        Some(m) if !m.is_empty() => sb.push(&format!(
+                            "advisor：{m}（修改：/advisor <provider/model>；关闭：/advisor off）\n"
+                        )),
+                        _ => sb.push("advisor：未配置（设定：/advisor <provider/model>）\n"),
+                    }
+                } else if name == "off" {
+                    // off ⇒ 本会话停用（不删存盘值；内存覆盖 advisor_model=None）。
+                    let mut c = (*config).clone();
+                    c.advisor_model = None;
+                    config = Arc::new(c);
+                    sb.push("✔ 顾问已停用（本会话；存盘值未删，重启恢复）\n");
+                } else {
+                    // <provider/model> ⇒ 存盘 + 热生效（config_set_key 重读）。
+                    sb.push(&config_set_key(&paths, "advisorModel", name, &mut config));
+                }
+            }
                         }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(raw)) => {

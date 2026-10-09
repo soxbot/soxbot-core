@@ -449,8 +449,8 @@ fn cmd_run_print(
             literals: first.literals.clone(),
         },
         prompt: prompt_ov,
-        // #151：顾问覆盖（--advisor 旗标 T1 接；None = 沿用 config.advisorModel）。
-        advisor: None,
+        // #151：--advisor 旗标（单会话；优先于 config.advisorModel）。
+        advisor: models.advisor.clone(),
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
@@ -892,8 +892,8 @@ fn run_tui_round(
             literals: Vec::new(),
         },
         prompt: prompt_ov.clone(),
-        // #151：顾问覆盖（--advisor 旗标 T1 接；None = 沿用 config.advisorModel）。
-        advisor: None,
+        // #151：--advisor 旗标（单会话；优先于 config.advisorModel）。
+        advisor: models.advisor.clone(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。

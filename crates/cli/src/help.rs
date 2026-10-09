@@ -157,6 +157,11 @@ pub const GROUPS: &[HelpGroup] = &[
                 desc: "覆盖 provider apiKey 的 $ENV 解析（**仅内存**，不落盘、不进日志）",
             },
             FlagHelp {
+                forms: &["--advisor"],
+                value: "<provider/model>",
+                desc: "#151 顾问模型（单会话，不写回 config；优先于 config.advisorModel；主模型在关键决策点可显式咨询更强模型）",
+            },
+            FlagHelp {
                 forms: &["--list-models"],
                 value: "[search]",
                 desc: "列出 models.json 可用模型（可选子串过滤）后退出",

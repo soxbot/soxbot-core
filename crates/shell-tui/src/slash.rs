@@ -42,6 +42,9 @@ pub enum SlashAction {
     Logout,
     // ── #112-P5b（业主裁决 pi 配色档 2）──
     Theme,
+    // ── #151（顾问工具；双模型协作第一轴）──
+    /// 顾问模型（无参 ⇒ picker；`<provider/model>` ⇒ 设定+存盘；`off` ⇒ 关）。
+    Advisor,
     // ── #150（技能命令面；业主裁定形状=甲）──
     /// 显式调用技能（`name` = **裸名**，不含 `skill:` 前缀与 `/`）。
     ///
@@ -82,6 +85,7 @@ impl SlashAction {
             SlashAction::Login => "/login",
             SlashAction::Logout => "/logout",
             SlashAction::Theme => "/theme",
+            SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
             SlashAction::Skill { .. } => "/skill:",
@@ -232,10 +236,11 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
     complete_with(input, max, &NoArgCompletions, &NoCommandCompletions)
 }
 
-pub const COMMANDS: [(&str, &str); 28] = [
+pub const COMMANDS: [(&str, &str); 29] = [
     ("/new", "新建会话"),
     ("/resume", "恢复历史会话（本工作区；Tab 切全部）"),
     ("/model", "切换模型"),
+    ("/advisor", "顾问模型（咨询更强模型）"),
     ("/thinking", "思考档位"),
     ("/settings", "查看设置"),
     ("/compact", "压缩上下文"),
@@ -279,6 +284,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/new" => SlashAction::New,
         "/resume" => SlashAction::Resume,
         "/model" => SlashAction::Model,
+        "/advisor" => SlashAction::Advisor,
         "/thinking" => SlashAction::Thinking,
         "/settings" => SlashAction::Settings,
         "/compact" => SlashAction::Compact,
@@ -546,7 +552,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 28);
+        assert_eq!(COMMANDS.len(), 29);
     }
 
     /// 带参命令：raw 余串保留多词（/name 标题 /export 相对路径）。

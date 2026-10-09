@@ -541,6 +541,8 @@ pub struct ModelFlags {
     pub api_key: Option<String>,
     /// `--models <patterns>`（逗号分隔，`*` 通配）——限定本会话可选模型集。
     pub models: Option<String>,
+    /// `--advisor <provider/model>`（#151；单会话，不写回 config；优先于 `config.advisorModel`）。
+    pub advisor: Option<String>,
 }
 
 /// 归并后的模型目标（`--provider` + `--model` + `--thinking` 三源合一）。
@@ -675,6 +677,7 @@ const MODEL_FLAG_NAMES: &[&str] = &[
     "--thinking",
     "--api-key",
     "--models",
+    "--advisor",
 ];
 
 /// `--flag=value` 拆解（仅长形旗）。
@@ -690,6 +693,7 @@ fn model_flag_set(flag: &str, value: &str, m: &mut ModelFlags) -> Result<(), Arg
         "--model" => &mut m.model,
         "--thinking" => &mut m.thinking,
         "--api-key" => &mut m.api_key,
+        "--advisor" => &mut m.advisor,
         "--models" => &mut m.models,
         other => return Err(ArgsError::UnknownFlag(other.to_string())),
     };
