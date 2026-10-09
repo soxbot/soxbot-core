@@ -237,6 +237,9 @@ pub struct RunOverrides {
     pub first: FirstInputs,
     /// 系统提示面覆盖（#124 CLI-5；`Default` = 三旗全缺省 ⇒ 现状零变化）。
     pub prompt: PromptOverrides,
+    /// #151 顾问模型覆盖（`--advisor <provider/model>`；单会话，不写回 config；
+    /// 优先于 `config.advisorModel`）。`None` = 沿用 config（config 也 None ⇒ 无顾问）。
+    pub advisor: Option<String>,
 }
 
 /// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
@@ -251,6 +254,43 @@ pub struct PromptOverrides {
     pub append_system_prompt: Option<String>,
     /// `-nc` / `--no-context-files`：**不发现** `AGENTS.md` 家族上下文文件。
     pub no_context_files: bool,
+}
+
+/// #151：顾问模型选择（`overrides.advisor` > `config.advisor_model`；"provider/model" 或短名）。
+///
+/// rank 配对校验在 CLI 侧（main.rs）做；此处只选模型，选择失败 ⇒ 不挂载 + stderr 告警（不静默）。
+/// 返回 `None` = 未配置或选择失败（= 现状 AC-11）。
+fn resolve_advisor(
+    config: &Config,
+    models: &soxbot_core::provider::config::ModelsConfig,
+    overrides: &RunOverrides,
+) -> Option<SelectedModel> {
+    let env = |name: &str| match &overrides.api_key {
+        Some(k) => Some(k.clone()),
+        None => std::env::var(name).ok(),
+    };
+    let spec = overrides
+        .advisor
+        .as_deref()
+        .or(config.advisor_model.as_deref())
+        .filter(|s| !s.is_empty())?;
+    let (prov, mdl) = match spec.split_once('/') {
+        Some((p, m)) => (p.to_string(), m.to_string()),
+        None => (config.default_provider.clone(), spec.to_string()),
+    };
+    let r = if config.use_keychain {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        models.select_with_store(&prov, &mdl, &env, Some(&kc))
+    } else {
+        models.select(&prov, &mdl, &env)
+    };
+    match r {
+        Ok(a) => Some(a),
+        Err(e) => {
+            eprintln!("⚠ 顾问模型「{spec}」选择失败：{e}——未挂载（用 /advisor 换模型或 off）");
+            None
+        }
+    }
 }
 
 /// `--system-prompt` / `--append-system-prompt` 的 **text|path** 口径（#124 CLI-5；对齐 pi）。
@@ -468,6 +508,9 @@ pub fn run_once(
         soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
     };
+    // #151：顾问模型选择（overrides.advisor > config.advisor_model；"provider/model" 或短名）。
+    // rank 配对校验在 CLI 侧（main.rs）做；此处只选模型，选择失败 ⇒ 不挂载 + stderr 告警（不静默）。
+    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides);
 
     // ── #106-T0（M1c 批 A）：生产 journal 接线 ──
     // 此前 core 侧仅有 SessionJournal/SessionStore API 与重放机制（#100-T5 以模拟
@@ -509,6 +552,7 @@ pub fn run_once(
             skills,
             mcp,
             paths.root(),
+            advisor.as_ref(),
         );
         return Ok(RunOnceOutcome {
             session_id: String::new(),
@@ -566,6 +610,7 @@ pub fn run_once(
         skills,
         mcp,
         paths.root(),
+        advisor.as_ref(),
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -630,6 +675,8 @@ pub fn run_once_in_session(
         soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
         soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
     };
+    // #151：顾问模型选择（同 run_once；overrides.advisor > config.advisor_model）。
+    let advisor: Option<SelectedModel> = resolve_advisor(config, &models, overrides);
     let sessions_dir = overrides
         .sessions_dir
         .clone()
@@ -689,6 +736,7 @@ pub fn run_once_in_session(
         skills,
         mcp,
         paths.root(),
+        advisor.as_ref(),
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -1049,6 +1097,8 @@ pub fn run_once_with_selected(
     skills: &SkillRoots,
     mcp: Option<&std::sync::Arc<McpPool>>,
     soxbot_home: &Path,
+    // #151：顾问模型（选填；None = 现状 AC-11）。
+    advisor: Option<&SelectedModel>,
 ) -> RunOnceOutcome {
     // #124 CLI-5：既有入口 = 系统提示面全缺省（零行为变化）。CLI 面走 `run_once_with_prompt`。
     run_once_with_prompt(
@@ -1068,6 +1118,7 @@ pub fn run_once_with_selected(
         skills,
         mcp,
         soxbot_home,
+        advisor,
     )
 }
 
@@ -1113,6 +1164,8 @@ pub fn run_once_with_prompt(
     mcp: Option<&std::sync::Arc<McpPool>>,
     // 用户级根（#111-D2：层5 用户级 AGENTS.md 发现起点；= RuntimePaths::root()）。
     soxbot_home: &Path,
+    // #151：顾问模型（选填；None = 未配置 = 现状 AC-11）。注入点② + AgentLoop.advisor。
+    advisor: Option<&SelectedModel>,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
@@ -1138,8 +1191,12 @@ pub fn run_once_with_prompt(
     // #106-T6 角色 + #107-T5 技能段 + #111-D2 六段整合：assemble 单一真源
     // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。
     let skill_lib = SkillLibrary::discover(skills);
-    let all_defs: Vec<soxbot_core::prompt::ToolDef> =
+    let mut all_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().cloned().collect();
+    // #151 F8：advisor 注入点②（系统提示工具段；与注入点①同模式 ⇒ #115 三判定点同源）。
+    if advisor.is_some() {
+        all_defs.push(soxbot_core::agent::advisor::tool_def());
+    }
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
         soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
@@ -1183,6 +1240,8 @@ pub fn run_once_with_prompt(
     loop_.image_auto_resize = sel.caps.image_auto_resize_or(config.images.auto_resize);
     // #126：档位 → AgentLoop（请求体 `reasoning_effort` / `thinking` 的唯一入口）。
     loop_.thinking = thinking;
+    // #151：顾问模型 → AgentLoop.advisor（注入点① + D1① 拦截执行由 agent 侧负责）。
+    loop_.advisor = advisor;
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
@@ -1474,6 +1533,7 @@ fn run_graph_impl(
             &SkillRoots::default(), // 图面无旗入口（S4 双口范围外；批C assemble 统一）
             None, // 图面 MCP 同未接旗（#108-T3：None=未桥接；接入点批D assemble 统一）
             &std::env::temp_dir().join("soxbot-assemble-home"),
+            None,
         );
         let ok = outcome.ok;
         results.insert(id.clone(), outcome.contract);
@@ -1739,6 +1799,7 @@ mod tests {
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
+            None,
         );
         assert!(!out.ok, "沙箱不可用应产出失败契约");
         assert!(
@@ -2171,6 +2232,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
+            None,
         );
         assert!(out.ok);
         assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
@@ -2207,6 +2269,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
+            None,
         );
         assert!(!out.ok);
         assert!(out.contract.contains("① 结论：Run 失败："), "{out:?}");
@@ -2254,6 +2317,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &std::env::temp_dir().join("soxbot-assemble-home"),
+            None,
         );
         assert!(!out.ok);
         assert!(out.contract.contains("Run 已取消"), "{out:?}");
