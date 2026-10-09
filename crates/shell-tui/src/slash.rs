@@ -42,6 +42,12 @@ pub enum SlashAction {
     Logout,
     // ── #112-P5b（业主裁决 pi 配色档 2）──
     Theme,
+    // ── #150（技能命令面；业主裁定形状=甲）──
+    /// 显式调用技能（`name` = **裸名**，不含 `skill:` 前缀与 `/`）。
+    ///
+    /// 存在性校验**不在此层**（`parse` 保持纯逻辑、不读盘）：由持 `SkillLibrary`
+    /// 的上层 `find` 判定，未命中/歧义 ⇒ fail-loud（AC-3/AC-10/AC-11）。
+    Skill { name: String },
 }
 
 impl SlashAction {
@@ -76,6 +82,9 @@ impl SlashAction {
             SlashAction::Login => "/login",
             SlashAction::Logout => "/logout",
             SlashAction::Theme => "/theme",
+            // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
+            // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
+            SlashAction::Skill { .. } => "/skill:",
         }
     }
 }
@@ -247,19 +256,35 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/login" => SlashAction::Login,
         "/logout" => SlashAction::Logout,
         "/theme" => SlashAction::Theme,
-        other => {
-            return Err(format!(
-                "未知命令：{other}——可用：{}（Esc 取消；输入直接回车为对话）",
-                COMMANDS
-                    .iter()
-                    .map(|(n, _)| *n)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ));
-        }
+        other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
 }
+
+/// **#150**：未知命令的**降级路径** —— 产出技能候选（符号名让调用点一眼看懂「已不再是错误」）。
+///
+/// 提取规则（#150 §4.2 五步规则 step 3/4；`parse` 保持**纯逻辑不读盘**）：
+///
+/// - 首词以 **`/skill:`** 开头 ⇒ 取其后子串（pi 肌肉记忆兼容；`/skill:` 空名 ⇒ `""`，
+///   交给上层 `find("")` ⇒ `NotFound`，优雅降级不崩溃）；
+/// - 否则（必以 `/` 开头——step 0 已排除非 `/` 输入）⇒ 去前导 `/`；
+///
+/// 两者都是**字节切片**：`/` 与 `skill:` 均为 ASCII ⇒ 边界必为 char 边界，不 panic。
+fn skill_or_unknown(cmd: &str, args: String) -> ParsedInput {
+    let name = match cmd.strip_prefix(SKILL_CMD_PREFIX) {
+        Some(rest) => rest,
+        None => cmd.strip_prefix('/').unwrap_or(cmd),
+    };
+    ParsedInput::Command(
+        SlashAction::Skill {
+            name: name.to_string(),
+        },
+        args,
+    )
+}
+
+/// 技能命令的兼容前缀（pi 的 `skill:<name>` 形状；裸名亦可，业主裁定形状=甲）。
+pub const SKILL_CMD_PREFIX: &str = "/skill:";
 
 #[cfg(test)]
 mod tests {
@@ -437,11 +462,68 @@ mod tests {
     }
 
     /// 未知命令 ⇒ 可操作错误（含可用清单）。
+    ///
+    /// **#150 迁移（NF-2）**：`parse` **不再**对未知 `/` 首词产出 `Err`——它们降级为
+    /// [`SlashAction::Skill`]，由上层 `SkillLibrary::find` 判 NotFound/Ambiguous。
+    /// 本测试改测**新契约**（形状与参数不丢），旧「含可用清单」断言迁至 `find` 层
+    /// （`crates/core/src/prompt/skills.rs` 的 `find_unknown_lists_available`）。
     #[test]
-    fn unknown_command_is_actionable() {
-        let err = parse("/nope").expect_err("未知命令");
-        assert!(err.contains("/nope"), "{err}");
-        assert!(err.contains("/new"), "{err}");
-        assert!(err.contains("/view-prompt"), "{err}");
+    fn unknown_command_degrades_to_skill_candidate() {
+        assert_eq!(
+            parse("/nope"),
+            Ok(ParsedInput::Command(
+                SlashAction::Skill {
+                    name: "nope".into()
+                },
+                String::new()
+            ))
+        );
+        // 参数不丢（与命令同口径：raw 余串 trim）。
+        assert_eq!(
+            parse("/nope 带 参数"),
+            Ok(ParsedInput::Command(
+                SlashAction::Skill {
+                    name: "nope".into()
+                },
+                "带 参数".into()
+            ))
+        );
+    }
+
+    /// **#150 AC-1/AC-4/AC-2**：裸名与 `skill:` 兼容形状⇒同一 `Skill{name}`；空名不 panic。
+    #[test]
+    fn skill_command_shapes_are_equivalent() {
+        let want = |n: &str, a: &str| {
+            Ok(ParsedInput::Command(
+                SlashAction::Skill { name: n.into() },
+                a.to_string(),
+            ))
+        };
+        // 甲：裸名直呼。
+        assert_eq!(parse("/demo"), want("demo", ""));
+        // pi 肌肉记忆：`skill:` 形状亦命中，且**剥前缀**（name 不含 `skill:`）。
+        assert_eq!(parse("/skill:demo"), want("demo", ""));
+        // 两种形状带同一参数 ⇒ 完全等价（AC-4）。
+        assert_eq!(parse("/demo 总结 report.md"), want("demo", "总结 report.md"));
+        assert_eq!(
+            parse("/skill:demo 总结 report.md"),
+            want("demo", "总结 report.md")
+        );
+        // 空名：`/skill:` ⇒ name = ""（上层 find("") ⇒ NotFound，**不 panic**）。
+        assert_eq!(parse("/skill:"), want("", ""));
+        // 非 UTF-8 起始字符也不 panic（`/` 与 `skill:` 均 ASCII ⇒ 边界安全）。
+        assert_eq!(parse("/技能"), want("技能", ""));
+    }
+
+    /// **#150 零回归（AC-12）**：内置命令仍走 step 2 精确命中，**不被**技能降级捕获。
+    #[test]
+    fn builtin_commands_keep_precedence_over_skill_fallback() {
+        assert_eq!(parse("/model"), Ok(ParsedInput::Command(SlashAction::Model, String::new())));
+        assert_eq!(parse("/skills"), Ok(ParsedInput::Command(SlashAction::Skills, String::new())));
+        // 带参内置同样不被捕获（`/model` 命中的是**首词**，不是整行）。
+        assert_eq!(
+            parse("/model sonnet"),
+            Ok(ParsedInput::Command(SlashAction::Model, "sonnet".into()))
+        );
     }
 }

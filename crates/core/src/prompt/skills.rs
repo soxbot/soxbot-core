@@ -287,6 +287,81 @@ impl SkillLibrary {
     pub fn count(&self) -> usize {
         self.skills.len()
     }
+
+    /// **#150**：指令名精确查找（显式调用 `/<name>` 的真源）。
+    ///
+    /// 判定（与 #150 §4.2 完全一致——**不猜、不静默取第一个**）：
+    ///
+    /// - **1 命中** ⇒ `Ok(&Skill)`（可注入）；
+    /// - **0 命中** ⇒ `Err(NotFound)`，`available` = 全部技能标签（fail-loud：AC-3）；
+    /// - **≥2 命中**（同 id 跨层并存，**合法**且不合并不覆盖——见模块头注）⇒
+    ///   `Err(Ambiguous)`，`candidates` = **带来源**的 [`Skill::label`]（AC-11）。
+    ///
+    /// 同 id 并存时**不**按「user 在前」静默取第一个：显式调用是用户点名，
+    /// 取错技能会真发错内容 ⇒ fail-loud 让用户用 `--skill` 或改名消除歧义。
+    pub fn find(&self, id: &str) -> Result<&Skill, SkillLookupError> {
+        let hits: Vec<&Skill> = self.skills.iter().filter(|s| s.id == id).collect();
+        match hits.as_slice() {
+            [one] => Ok(one),
+            [] => Err(SkillLookupError::NotFound {
+                id: id.to_string(),
+                available: self.skills.iter().map(Skill::label).collect(),
+            }),
+            many => Err(SkillLookupError::Ambiguous {
+                id: id.to_string(),
+                candidates: many.iter().map(|s| s.label()).collect(),
+            }),
+        }
+    }
+}
+
+/// **#150**：技能查找失败面（fail-loud 的载体；调用方应回显给用户）。
+///
+/// 两个变体都**携带可用信息**：`NotFound.available` 供「未命中」时列出可选项，
+/// `Ambiguous.candidates` 供「同 id 跨层」时列出**带来源**候选（AC-3 / AC-11）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillLookupError {
+    /// 无同名技能。`available` = 全部技能标签（`<层>/<id>`；可为空 = 无任何技能）。
+    NotFound {
+        /// 用户输入的技能名（回显用）。
+        id: String,
+        /// 可用技能标签清单（[`Skill::label`] 口径：`user/demo`）。
+        available: Vec<String>,
+    },
+    /// 同名技能并存（同 id 跨层，**合法**）——不猜，让用户消除歧义。
+    Ambiguous {
+        /// 用户输入的技能名（回显用）。
+        id: String,
+        /// 带来源的候选（`user/dup` / `workspace/dup`）。
+        candidates: Vec<String>,
+    },
+}
+
+impl SkillLookupError {
+    /// 面向用户的 fail-loud 文案（AC-3 / AC-10 / AC-11 的载体）。
+    ///
+    /// `extra` = 调用方追加的提示（如 #150 要求的**内置命令清单**——防「打错内置
+    /// 命令被带到技能目录」，AC-10）；空则不加尾注。
+    #[must_use]
+    pub fn message(&self, extra: &str) -> String {
+        let tail = if extra.is_empty() {
+            String::new()
+        } else {
+            format!("（{extra}）")
+        };
+        match self {
+            SkillLookupError::NotFound { id, available } if available.is_empty() => {
+                format!("无此技能：{id}（当前无可用技能）{tail}")
+            }
+            SkillLookupError::NotFound { id, available } => {
+                format!("无此技能：{id}——可用技能：{}{tail}", available.join(" "))
+            }
+            SkillLookupError::Ambiguous { id, candidates } => format!(
+                "技能名有歧义：{id}——同名并存：{}（用 --skill 指定根或改名后 /reload）{tail}",
+                candidates.join(" ")
+            ),
+        }
+    }
 }
 
 /// 按 SKILL.md 路径 diff 旧/新两集（新增/删除/修改；路径为键 ⇒ 跨层同 id 不混淆）。
@@ -621,6 +696,75 @@ mod tests {
         let report = lib.reload(&roots);
         assert_eq!(report.modified, vec!["user/dup".to_string()]);
         assert!(report.added.is_empty() && report.removed.is_empty());
+    }
+
+    /// **#150 TC-AC1-1 / TC-AC3-1（宿主迁移自 `slash::unknown_command_is_actionable`）/ TC-AC11-1**：
+    /// `find` 三种命中面——唯一命中 / 未命中（fail-loud 列可用）/ 同 id 跨层（**不猜**）。
+    #[test]
+    fn find_unique_missing_and_ambiguous() {
+        let home = tempfile::tempdir().expect("home");
+        let ws = tempfile::tempdir().expect("ws");
+        make_skill(&home.path().join("skills"), "demo", "甲\n");
+        make_skill(&ws.path().join(SKILLS_DIR_REL), "dup", "乙\n");
+        make_skill(&home.path().join("skills"), "dup", "丙\n");
+        let roots = SkillRoots {
+            user: Some(home.path().join("skills")),
+            workspace: Some(ws.path().join(SKILLS_DIR_REL)),
+            extra: Vec::new(),
+        };
+        let lib = SkillLibrary::discover(&roots);
+
+        // 唯一命中 ⇒ Ok，内容与来源都对。
+        let s = lib.find("demo").expect("唯一命中");
+        assert_eq!(s.id, "demo");
+        assert_eq!(s.source, SkillSource::User);
+        assert_eq!(s.content, "甲\n");
+
+        // 未命中 ⇒ NotFound + 可用清单（fail-loud，AC-3）。
+        let err = lib.find("nope").expect_err("未命中");
+        assert_eq!(
+            err,
+            SkillLookupError::NotFound {
+                id: "nope".into(),
+                available: vec!["user/demo".into(), "user/dup".into(), "workspace/dup".into()],
+            }
+        );
+        let msg = err.message("可用命令：/model /skills");
+        assert!(msg.contains("无此技能：nope"), "{msg}");
+        assert!(msg.contains("user/demo"), "{msg}");
+        // **AC-10**：调用方追加的内置命令清单进错误文案（防拼错被带偏）。
+        assert!(msg.contains("/model") && msg.contains("/skills"), "{msg}");
+
+        // 同 id 跨层 ⇒ Ambiguous（**不猜**、**不静默取第一个**，AC-11）。
+        let err = lib.find("dup").expect_err("同名并存");
+        assert_eq!(
+            err,
+            SkillLookupError::Ambiguous {
+                id: "dup".into(),
+                candidates: vec!["user/dup".into(), "workspace/dup".into()],
+            }
+        );
+        let msg = err.message("");
+        assert!(
+            msg.contains("有歧义：dup") && msg.contains("user/dup") && msg.contains("workspace/dup"),
+            "{msg}"
+        );
+    }
+
+    /// **#150 AC-7**：0 技能 ⇒ `find` 一律 NotFound，且 `available` 为空（空清单不硬塞）。
+    #[test]
+    fn find_with_no_skills_is_empty_not_found() {
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let err = lib.find("demo").expect_err("无技能");
+        assert_eq!(
+            err,
+            SkillLookupError::NotFound {
+                id: "demo".into(),
+                available: Vec::new()
+            }
+        );
+        let msg = err.message("");
+        assert!(msg.contains("无此技能：demo") && msg.contains("当前无可用技能"), "{msg}");
     }
 
     /// segment_content：0 技能占位行；N 技能头行 + 逐条原文（TC-A6-2 数据侧）。

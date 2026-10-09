@@ -2724,6 +2724,29 @@ pub fn run_tui(
                                     Err(e) => format!("✘ {e}\n"),
                                 });
                             }
+                            SA::Skill { name } => {
+                                // **#150 T1**：解析面已落地（`SkillLibrary::find` 就绪）；
+                                // **T2 补齐注入**（业主裁定 A：技能正文 + args 合并为一条用户消息）。
+                                // T1 阶段先接通**失败面**（fail-loud 不静默）——未命中/歧义/无技能
+                                // 均如实报错并列出清单；命中路径暂以占位回显（不假装已注入）。
+                                match skill_lib.find(name.as_str()) {
+                                    Ok(s) => sb.push(&format!(
+                                        "（/{name}：命中技能 {}——注入接线见 #150 T2）\n",
+                                        s.label()
+                                    )),
+                                    Err(e) => sb.push(&format!(
+                                        "✘ {}\n",
+                                        e.message(&format!(
+                                            "可用命令：{}",
+                                            soxbot_shell_tui::slash::COMMANDS
+                                                .iter()
+                                                .map(|(n, _)| *n)
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                        ))
+                                    )),
+                                }
+                            }
                         }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(raw)) => {
