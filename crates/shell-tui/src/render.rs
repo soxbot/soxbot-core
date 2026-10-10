@@ -586,29 +586,29 @@ impl StatusColors {
     }
 }
 
-/// 组帧（#97，#112-P6a **inline 重锚**）：输出「活动区」——未提交流式块尾行 + 状态区
-/// （横线/输入/横线/状态/目录渠道/用量）。完整历史行由会话层经 `commit` 落终端原生
-/// scrollback（天然可滚轮回看/终端搜索）；屏上只画底部活动区，每行按显示列截断+补齐
-/// （清残影，CJK 不劈字）；行分隔显式 \r\n（raw mode 无 ONLCR，#94 走查实证）。
-/// #112-P4c：流式行**水平尾随**保留——进行中单行尾随切片，新内容可见。
-/// #149 P4a：从帧行里算硬件光标位——输入行（`> ` 起首）里 `^`（`CURSOR_MARK`）所在列。
+/// #149 P4a：从 ctx + 帧算硬件光标位——输入行（`> ` 起首）里光标字节位所在列。
 ///
-/// 返回 `(col, line_index)`；`line_index` = 输入行在传入行集中的 0 基行号，
-/// 调用方加该行集的屏起始行得屏行。无输入行/无 `^` ⇒ `None`（调用方回退屏底）。
-/// 输入行是唯一以 `> ` 起首的帧行（内容行缩进 1 格、工具块 `\u{2}`、边框 `─`、footer dim）。
+/// 返回 `(col, line_index)`；`line_index` = 输入行在帧中的 0 基行号，调用方加
+/// 屏起始行得屏行。无输入行 ⇒ `None`。`ctx.cursor_pos` = 输入文本内字节偏移
+/// （None ⇒ 行尾）；输入行 = `> <line>`（无可见标记，硬件光标直接定位）。
 #[must_use]
-pub fn frame_cursor_pos(lines: &[&str]) -> Option<(u16, u16)> {
-    for (i, l) in lines.iter().enumerate() {
-        if l.starts_with("> ")
-            && let Some(ci) = l.find(CURSOR_MARK)
-        {
-            let col = visible_cols(&l[..ci]).min(1000) as u16;
+pub fn frame_input_cursor(ctx: &FrameCtx, frame: &str) -> Option<(u16, u16)> {
+    let cpos = ctx.cursor_pos.unwrap_or(ctx.line.len()).min(ctx.line.len());
+    for (i, l) in frame.split("\r\n").enumerate() {
+        if l.starts_with("> ") {
+            let head_end = (2 + cpos).min(l.len());
+            let col = visible_cols(&l[..head_end]).min(1000) as u16;
             return Some((col, i as u16));
         }
     }
     None
 }
 
+/// 组帧（#97，#112-P6a **inline 重锚**）：输出「活动区」——未提交流式块尾行 + 状态区
+/// （横线/输入/横线/状态/目录渠道/用量）。完整历史行由会话层经 `commit` 落终端原生
+/// scrollback（天然可滚轮回看/终端搜索）；屏上只画底部活动区，每行按显示列截断+补齐
+/// （清残影，CJK 不劈字）；行分隔显式 \r\n（raw mode 无 ONLCR，#94 走查实证）。
+/// #112-P4c：流式行**水平尾随**保留——进行中单行尾随切片，新内容可见。
 pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
@@ -740,28 +740,11 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         hidden,
         c,
     ));
-    // #112-P6b：输入行 = `> ` + 前缀 + `^` + 后缀（假块光标退役）——
-    // `^` 是**可见的键入位标记**（业主 2026-10-08 裁定；此前它是零宽 APC，实测「看不见光标在哪」，
-    // 而终端硬件光标在本渲染层不可靠/不可见）⇒ **改为可见字符**：
-    //   · 语义：`^` 所在**字节**位置 = 插入位（`ctx.cursor_pos`，默认行尾）；
-    //   · 行宽：`^` 占 1 列，与旧 MARKER 的零宽不同 ⇒ pad 目标随之下调 1 列（见下），
-    //     整行**总列宽不变**（不会多占一行）；
-    //   · `pad_to_width` 剥码宽时视 `^` 为普通字（无 SGR 开销）。
-    // 数据侧由 `LineEditor::pos()` 直接跟踪插入位，不从帧反解（标记不漏进文本）。
-    // ★ 为什么不用零宽标记（#149 P4a 实测结论）：终端**硬件光标**在本渲染层不可靠
-    //   （clamp 到行尾/丢失），零宽标记完全不可见 ⇒ 用户无法判断插入位；可见 `^` 保底。
-    let cpos = ctx.cursor_pos.unwrap_or(ctx.line.len());
-    let cpos = cpos.min(ctx.line.len());
-    let input = format!(
-        "> {}{}{}",
-        &ctx.line[..cpos],
-        CURSOR_MARK,
-        &ctx.line[cpos..]
-    );
-    lines.push(pad_to_width(
-        &input,
-        width.saturating_sub(1 + CURSOR_MARK.len_utf8()),
-    ));
+    // #112-P6b：输入行 = `> ` + 文本（无可见标记）——硬件光标经 `frame_input_cursor`
+    // 从 `ctx.cursor_pos` + 帧反查输入行列，直接 `MoveTo` 定位（业主 2026-10-08 曾用
+    // 可见 `^` 保底，现硬件光标已可靠定位 ⇒ 移除 `^`，光标本身即插入位指示）。
+    let input = format!("> {}", ctx.line);
+    lines.push(pad_to_width(&input, width.saturating_sub(1)));
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
     // #136 TUI-2：footer 两行（pi 1:1 布局）——第一行 `cwd (分支) • 会话名`（dim），
@@ -795,13 +778,6 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
 ///（pi `Box(1,1)`），故不再套输出缩进（#136 TUI-5）。标记在 `indent_output`
 /// 与组帧处剥除，绝不落到终端。
 pub const TOOL_MARK: char = '\u{2}';
-
-/// **#149 P4a**：输入行里的**键入位标记**（可见字符，占 1 列）。
-///
-/// 语义：它在 `ctx.line` 里的**字节**位置 = 光标插入位（`LineEditor::pos()` 直接跟踪）。
-/// ★ 为何可见而非零宽（#112-P6b 旧方案是零宽 APC）：终端硬件光标在 regular 重绘路径下
-/// 不可靠且不可见，零宽标记等于「用户看不到插入位」⇒ 业主实测后改为可见 `^`。
-pub const CURSOR_MARK: char = '^';
 
 /// 输出 1 格缩进（#136 TUI-5，业主：「输出紧贴左边栏」）：逐行处理——
 ///
@@ -1167,48 +1143,44 @@ mod frame_tests {
     }
 
     /// #97：宽度/高度异常兑底（小窗仍产出完整状态区）。
-    /// #149 P4a：输入行含**可见**键入位标记 `^`（占 1 列；假块光标仍退役）。
+    /// #149 P4a：输入行 = `> <文本>`（无可见标记；硬件光标经 frame_input_cursor 定位）。
     #[test]
     fn build_frame_guards_degenerate_size() {
         let f = build_frame(&ctx("x", 5, 3));
-        // ctx 助手 line=""（空行）：输入行 = "> " + 可见标记。
+        // ctx 助手 line=""（空行）：输入行 = "> "。
         assert!(f.contains("> "), "{f}");
-        assert!(
-            f.contains(CURSOR_MARK),
-            "输入行含可见键入位标记：{f}"
-        );
+        assert!(!f.contains('^'), "输入行不再含 ^ 标记：{f}");
         assert!(!f.contains('█'), "假块光标已退役：{f}");
-        // 零宽 APC 标记已不再用于输入行（背景：硬件光标不可见 ⇒ #149 P4a 改可见字符）。
-        assert!(!f.contains("\u{1b}_pi:c"), "输入行不得再埋零宽 APC：{f}");
-        // 标记占 1 列：pad 后整行剥码宽 = pad 目标宽。
+        // 零宽 APC 标记不用于输入行。
+        assert!(!f.contains("\u{1b}_pi:c"), "输入行不得埋零宽 APC：{f}");
+        // pad 到 width-1（40-1=39）：输入行剥码宽 = 39。
         let input_row = f
             .split("\r\n")
             .find(|l| l.contains("> "))
             .expect("输入行");
-        assert_eq!(
-            visible_cols(input_row),
-            38,
-            "pad 已下调 1 列（标记占 1 列）：{input_row:?}"
-        );
-        // 纯内容（无 pad）："> " + `^` 剥码宽 = 3。
-        assert_eq!(visible_cols("> ^"), 3);
+        assert_eq!(visible_cols(input_row), 39, "pad 到 width-1：{input_row:?}");
         // #136 TUI-3：空闲态**不嵌状态段**（pi：无 working 指示 ⇒ 纯横线边框）。
         assert!(!f.contains("待命"), "空闲态边框不带状态段（pi 口径）：{f}");
         // #136 TUI-2：上下文用量改由 footer 第二行承载（`used%/limit`，不再有「上下文」字样）。
         assert!(f.contains("29.1%/1.0k"), "footer 用量段：{f}");
     }
 
-    /// #149 P4a：`frame_cursor_pos` 从帧行反查输入行 `^` 定位硬件光标列。
+    /// #149 P4a：`frame_input_cursor` 从 ctx.cursor_pos + 帧算硬件光标列（无可见标记）。
     #[test]
-    fn frame_cursor_pos_locates_input_caret() {
-        // 输入行 `> hell^o`（cpos=4）⇒ 光标列 = `> hell` 可见宽 = 6；行号 1。
-        assert_eq!(frame_cursor_pos(&["body", "> hell^o", "───"]), Some((6, 1)));
-        // 空输入 `> ^` ⇒ col = 2。
-        assert_eq!(frame_cursor_pos(&["> ^", "───"]), Some((2, 0)));
+    fn frame_input_cursor_locates_cursor_col() {
+        let mut c = ctx("", 40, 12);
+        c.line = "hello";
+        // cpos=4（光标在 "hell" 之后）⇒ col = visible_cols("> hell") = 6；行号 1。
+        c.cursor_pos = Some(4);
+        assert_eq!(frame_input_cursor(&c, "body\r\n> hello\r\n───"), Some((6, 1)));
+        // cpos=0（行首）⇒ col = visible_cols("> ") = 2。
+        c.cursor_pos = Some(0);
+        assert_eq!(frame_input_cursor(&c, "> hello\r\n───"), Some((2, 0)));
+        // cursor_pos=None ⇒ 行尾 ⇒ col = visible_cols("> hello") = 7。
+        c.cursor_pos = None;
+        assert_eq!(frame_input_cursor(&c, "> hello\r\n───"), Some((7, 0)));
         // 无输入行 ⇒ None。
-        assert_eq!(frame_cursor_pos(&["body", "───"]), None);
-        // 内容行含 `^` 但非 `> ` 起首 ⇒ 不误中（只认输入行）。
-        assert_eq!(frame_cursor_pos(&[" ^caret", "> ^", "───"]), Some((2, 1)));
+        assert_eq!(frame_input_cursor(&c, "body\r\n───"), None);
     }
 
     /// #97 补全清单：`/` 列全部 12 命令；前缀过滤；非 / 不出现。

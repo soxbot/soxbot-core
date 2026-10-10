@@ -151,6 +151,8 @@ pub struct Terminal {
     alt_down: bool,
     /// #142 DOC-2：已开启的鼠标上报序列（`None` = 未开；regular 恒 `None`）。
     mouse: Option<&'static str>,
+    /// #149 P4a：上次 draw 算出的硬件光标屏位（供 `repaint_active` 重画后复位光标）。
+    last_cursor: Option<(u16, u16)>,
 }
 
 impl Terminal {
@@ -202,6 +204,7 @@ impl Terminal {
             last_doc_frame: None,
             alt_down: false,
             mouse,
+            last_cursor: None,
         })
     }
 
@@ -237,11 +240,10 @@ impl Terminal {
             screen_lines.push(String::new());
         }
         screen_lines.extend(shown.iter().cloned());
-        // #149 P4a：硬件光标定位到输入行 `^`（CURSOR_MARK）所在列（弃零宽 APC 后，
-        // build_frame 只埋可见 `^`；经 frame_cursor_pos 反查输入行定位，让硬件光标落进
-        // 输入框而非回退屏底）。帧行原样入屏（`^` 可见，无需剥除）。
+        // #149 P4a：硬件光标定位到输入行光标列（经 frame_input_cursor 从 ctx.cursor_pos
+        // + 帧反查；无可见标记 ^）。帧行原样入屏。
         let frame_start = screen_lines.len();
-        let cursor = render::frame_cursor_pos(&frame_lines)
+        let cursor = render::frame_input_cursor(ctx, &frame)
             .map(|(col, i)| (col as usize, frame_start + i as usize));
         for l in frame_lines.iter() {
             screen_lines.push((*l).to_string());
@@ -283,7 +285,7 @@ impl Terminal {
     /// 活动区重画（快速路径：无新块时恢复被滚走的活动区）。
     pub fn repaint_active(&mut self) -> std::io::Result<()> {
         if let Some(frame) = self.last_frame.take() {
-            self.paint_active_at(&frame, self.content_row)?;
+            self.paint_active_at(&frame, self.content_row, self.last_cursor)?;
         }
         Ok(())
     }
@@ -320,7 +322,12 @@ impl Terminal {
     /// （组帧层在插入位埋 [`MARKER`]；IME 候选窗锚定硬件光标，#112-P6b）。
     /// 行尾**不带 \r\n**（避免写越屏底触发滚动），行定位全靠 MoveTo，
     /// 每行先 Clear 再写（短行覆盖长行的右端残影兜底）。
-    fn paint_active_at(&mut self, frame: &str, start: u16) -> std::io::Result<()> {
+    fn paint_active_at(
+        &mut self,
+        frame: &str,
+        start: u16,
+        cursor: Option<(u16, u16)>,
+    ) -> std::io::Result<()> {
         let lines: Vec<&str> = frame.split("\r\n").collect();
         let bottom = self.height.saturating_sub(1);
         for (i, l) in lines.iter().enumerate() {
@@ -335,16 +342,13 @@ impl Terminal {
                 crossterm::style::Print(*l)
             )?;
         }
-        // #149 P4a：硬件光标定位到输入行 `^`（CURSOR_MARK）所在列——让硬件光标落进
-        // 输入框（而非回退屏底）。`frame_cursor_pos` 反查唯一 `> ` 起首的输入行，
-        // 返回 (col, 行内偏移)；加 start 得屏行，越屏底则不定位。
-        let cursor = render::frame_cursor_pos(&lines).and_then(|(col, i)| {
-            let row = start.saturating_add(i);
-            if row <= bottom { Some((col, row)) } else { None }
-        });
+        // #149 P4a：硬件光标定位到调用方给的屏位（draw 从 ctx+帧算；repaint_active
+        // 复用上次 draw 的 last_cursor）；越屏底则回退屏底。
         match cursor {
-            Some((col, row)) => queue!(self.out, crossterm::cursor::MoveTo(col, row))?,
-            None => queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?,
+            Some((col, row)) if row <= bottom => {
+                queue!(self.out, crossterm::cursor::MoveTo(col, row))?
+            }
+            _ => queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?,
         }
         Ok(())
     }
@@ -409,7 +413,15 @@ impl Terminal {
             )?;
             start = start.saturating_sub(scroll);
         }
-        self.paint_active_at(&frame, start)?;
+        // #149 P4a：从 ctx.cursor_pos + 帧算硬件光标屏位（无可见标记 ^；frame_input_cursor
+        // 反查输入行列，加 start 得屏行）。存 last_cursor 供 repaint_active 复用。
+        let bottom = self.height.saturating_sub(1);
+        let cursor = render::frame_input_cursor(ctx, &frame).and_then(|(col, i)| {
+            let row = start.saturating_add(i);
+            if row <= bottom { Some((col, row)) } else { None }
+        });
+        self.last_cursor = cursor;
+        self.paint_active_at(&frame, start, cursor)?;
         self.out.queue(crossterm::terminal::EndSynchronizedUpdate)?;
         self.out.flush()?;
         self.last_frame = Some(frame);
@@ -870,6 +882,7 @@ mod tests {
                 last_doc_frame: None,
                 alt_down: false,
             mouse: None,
+            last_cursor: None,
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -904,6 +917,7 @@ mod tests {
             last_doc_frame: None,
             alt_down: false,
             mouse: None,
+            last_cursor: None,
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -1128,6 +1142,7 @@ mod tests {
             last_doc_frame: None,
             alt_down: false,
             mouse: None,
+            last_cursor: None,
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
@@ -1176,6 +1191,7 @@ mod tests {
             last_doc_frame: None,
             alt_down: false,
             mouse: None,
+            last_cursor: None,
         };
         assert!(!t.is_fullscreen());
         let mut sb = StreamBuffer::new();
