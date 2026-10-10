@@ -10,6 +10,7 @@ pub mod capability;
 pub mod client;
 pub mod config;
 pub mod error;
+pub mod fixed_idle;
 pub mod keychain;
 pub mod stream_contract;
 pub mod thinking;
@@ -17,7 +18,7 @@ pub mod thinking;
 pub use capability::{Plan, RequestNeed, estimate_tokens, plan_request};
 pub use client::{
     AnthropicMessages, ChatMessage, ChatRequest, ChatStream, ChatTransport, OpenAiCompletions,
-    StreamEvent,
+    StreamEvent, TimeoutBudget,
 };
 pub use config::{Api, ModelDef, ModelsConfig, Provider, SelectedModel, default_models_path};
 pub use error::ProviderError;
