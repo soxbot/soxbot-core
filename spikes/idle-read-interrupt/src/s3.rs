@@ -72,7 +72,7 @@ pub fn run(addr: SocketAddr, idle: Duration) -> Result<Outcome, String> {
                 return Ok(Outcome {
                     frames,
                     reason: "Eof",
-                    });
+                });
             }
             Ok(n) => {
                 last_payload = Instant::now();
