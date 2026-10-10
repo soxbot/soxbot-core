@@ -5,21 +5,21 @@
 > [`issue-152-review-round2.md`](issue-152-review-round2.md)（**可进 S3**，blocker=0 / major=0）
 > 前置 spike：**#153** `spike(provider): 中断阻塞读三方案验证`（T0，关键路径）
 > 轨道：**A 轻轨**（子代理 0）｜覆盖率：本 Issue 按**发布门口径**（单元 ≥ 95%）
-> 分支：`fix/152-t4-tui-self-rescue`
+> 分支：`fix/152-t4-tui-self-rescue`（T4 已合并）｜T0 收口分支：`spike/153-idle-read-interrupt`（已合并删）
 
 ## 1. 任务总表
 
 | # | 任务 | 依赖 | 状态 | 验收锚 |
 | --- | --- | --- | --- | --- |
-| T0 | **中断阻塞读三方案 spike**（S1 自定义 `Connector` + `set_read_timeout` / S2 reader 线程 + `recv_timeout` / S3 换非阻塞 IO）→ ADR | — | ⏳ 未开工（已另立 **#153**） | #153 判定规则（采数前登记）；ADR 决议 |
+| T0 | **中断阻塞读三方案 spike** → ADR | — | ✅ **已完成**（#153 + [ADR-029](../design/decisions/adr-029-interrupt-blocking-read.md)：**S1 胜出**，`proposed` 待业主批准；证据 `../design/decisions/evidence/spike-idle-read/`） | #153 判定规则（采数前登记）；机械判定唯一结论；负例 TC-AC7-1 通过 |
 | T1 | `ProviderError::{Timeout, InvalidPayload, EmptyResponse}` + `DeliveryGoal` / `StreamVerdict` / `classify()` 纯函数 + `TimeoutBudget` | — | ⏳ 未开工 | Issue §7 AC-1…AC-6 + §8 TC |
-| T2 | 流层活性契约：`T_first_byte`(30s) / `T_idle`(60s) / `T_total`(300s, config 覆盖, 0 关) | **T0 + T1** | ⏳ 阻塞在 T0 | AC-7…AC-11 |
+| T2 | 流层活性契约：`T_first_byte`(30s) / `T_idle`(60s) / `T_total`(300s, config 覆盖, 0 关)；**按 ADR-029 S1**（`DefaultConnector` 后追加 `FixedIdleConnector` 包装层覆写 `NextTimeout.after`；超时类别**自计时**判定——经 rustls 后 `ErrorKind` 为 `Other` 非 `TimedOut`；超时后连接被丢弃 ⇒ 重试走新连接） | **T1**（T0 ✅） | ⏳ 待 T1 | AC-7…AC-11 |
 | T3 | 重试器：可重试/不可重试判定 + 退避 `1s,2s,4s`（**睡眠合计上限 7s**）+ `RunEvent::Retrying` 留痕 | T2 | ⏳ 未开工 | AC-12、AC-14 |
 | **T4** | **TUI 自救兜底**（A1 三路径统一 / A2 panic 兜底 / A3 Esc 当场脱离） | **—** | ✅ **本次完成**（见 §2） | AC-7b、AC-15、AC-13 |
 | T5 | 契约 ③ 渲染（`Retrying` 提示沿用既有文本块样式）+ 文档 | T3 | ⏳ 未开工 | AC-14 |
 | T6 | 四面 e2e（`e2e.sh --mock-hang`）+ 文档收口 | T5 | ⏳ 未开工 | AC-15、§8 e2e 组 |
 
-关键路径：**T0 → T2 → T3 → T5 → T6**；`T1` / `T4` 与 T0 解耦，可先行。
+关键路径：~~T0~~✅ → **T2 → T3 → T5 → T6**；`T1` 与 T0 解耦（现役前置），`T4` 已完成。
 
 ## 2. 本次交付：T4（TUI 自救兜底）
 
@@ -70,8 +70,9 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 
 ## 3. 未决与后续
 
-- **T0 = #153** 尚未开工 ⇒ `T2/T3/T5/T6` 全部阻塞；`T4` 已消除「panic 卡死」与「Esc 卡死」两个放大器，
-  但**主症状（事件流中断后永久「思考中」）仍需 T2 的超时**才能根治。
+- **T0 = #153 已完成**（S1 胜出，ADR-029 `proposed`）⇒ T2 的机制障碍已清除，等 **T1** 完成后 T2 可开工。
+  业主尚需批准两项（R6 不可自批）：ADR-029 `proposed`→`accepted`；`spikes/` 覆盖率豁免（不批准则 spike 代码移出仓库、保留日志与结论）。
+- `T4` 已消除「panic 卡死」与「Esc 卡死」两个放大器，但**主症状（事件流中断后永久「思考中」）仍需 T2 的超时**才能根治。
 - Issue §13 #5（**F2**：advisor 通道同源超时缺陷是否另立 Issue）仍待业主裁决。
 - 工作树另有 4 个**与本 Issue 无关**的 `cargo fmt` 差异（`crates/cli/src/args.rs`、`crates/cli/src/main.rs`、
   `crates/shell-tui/src/backend.rs`、`crates/shell-tui/src/render.rs`），**本次未提交**（不得夹带）。
