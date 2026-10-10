@@ -622,12 +622,6 @@ enum MenuSource {
     At { start: usize },
 }
 
-/// **#149 P4a**：菜单态渲染位置。`sel` = 选中项（无选中 ⇒ `None`）。
-struct MenuState {
-    sel: Option<usize>,
-    hidden: bool,
-}
-
 /// **#149 P4a**：`@path` 补全的**文件候选源**：按前缀把工作区里的条目补全。
 ///
 /// - 前缀已含 `/` ⇒ 列出 `工作区/<目录>` 下的**直接子项**（已是路径形态）；
@@ -715,15 +709,6 @@ fn apply_completion(line: &str, cursor_byte: usize, src: &MenuSource, insert: &s
             format!("{}{}", &line[..*start + 1], insert)
         }
     }
-}
-
-/// **#149 P3/P4b/P4a**：键入位置 → 字节下标。
-///
-/// 光标插入位由**渲染层**从 `LineEditor::pos()`（**字节偏移**）注入 `FrameCtx`，
-/// 故直接取 `ctx.cursor_pos`；无 ⇒ 行尾。
-#[must_use]
-fn cursor_byte_of(ctx: &soxbot_shell_tui::render::FrameCtx<'_>) -> usize {
-    ctx.cursor_pos.unwrap_or(ctx.line.len())
 }
 
 /// **#149 P3/P4b / #150 T3**：`/` 补全候选（真源 = `shell-tui/slash::complete_with`；
@@ -1757,7 +1742,7 @@ pub fn run_tui(
             height: size.1,
         }
     }
-    // #136 TUI-2：footer 第一行的 git 分支（初始探测；两处构帧前重读 `.git/HEAD`——
+    // #136 TUI-2：footer 第一行的 git 分支（初始探测；构帧前重读 `.git/HEAD`——
     // 几十字节，与一次 markdown 渲染同量级；pi 用 fs watcher 做缓存，本仓先用最简形态）。
     let mut git_branch = detect_git_branch(&workspace);
     {
@@ -1765,7 +1750,6 @@ pub fn run_tui(
         // #112-P6j：活动区里的色条标记同样换成真色条（宽度取终端列）。
         let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
-        git_branch = detect_git_branch(&workspace);
         let ctx = make_ctx(
             &m,
             pending.as_str(),

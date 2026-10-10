@@ -81,6 +81,7 @@ pub struct Theme {
     pub accent: Option<Srgb>,
 }
 
+#[cfg(test)]
 const fn rgb(r: u8, g: u8, b: u8) -> Option<Srgb> {
     Some(Srgb { r, g, b })
 }
@@ -454,57 +455,40 @@ struct Family {
     hue: f64,
     sat_min: f64,
     sat_max: f64,
-    slot: usize,
 }
 
 const F_NEUTRAL: Family = Family {
     hue: 231.49,
     sat_min: 0.02,
     sat_max: 0.08,
-    slot: 8,
 };
 const F_BLUE: Family = Family {
     hue: 231.49,
     sat_min: 0.1,
     sat_max: 0.68,
-    slot: 4,
 };
 const F_GREEN: Family = Family {
     hue: 158.68,
     sat_min: 0.1,
     sat_max: 0.76,
-    slot: 2,
 };
 const F_RED: Family = Family {
     hue: 20.0,
     sat_min: 0.1,
     sat_max: 0.92,
-    slot: 1,
 };
 const F_YELLOW: Family = Family {
     hue: 82.36,
     sat_min: 0.5,
     sat_max: 1.0,
-    slot: 3,
 };
-const F_ORANGE: Family = Family {
-    hue: 52.0,
-    sat_min: 0.12,
-    sat_max: 0.85,
-    slot: 3,
-};
+
 const F_VIOLET: Family = Family {
     hue: 295.0,
     sat_min: 0.2,
     sat_max: 0.6,
-    slot: 5,
 };
-const F_CALAMINE: Family = Family {
-    hue: 202.43,
-    sat_min: 0.1,
-    sat_max: 0.74,
-    slot: 6,
-};
+
 
 /// token → 家族（pi TOKEN_FAMILIES 子集）。
 fn family_of(token: &str) -> Family {
@@ -597,15 +581,7 @@ fn bell_weight(lightness: f64) -> f64 {
     (gaussian(lightness) - gaussian(0.0)) / (1.0 - gaussian(0.0))
 }
 
-/// 家族饱和曲线（相对最大值）。
-fn saturation_curve(f: &Family, lightness: f64) -> f64 {
-    let floor = if f.sat_max > 0.0 {
-        f.sat_min / f.sat_max
-    } else {
-        1.0
-    };
-    floor + (1.0 - floor) * bell_weight(lightness)
-}
+
 
 /// WCAG 2 相对亮度。
 #[must_use]
