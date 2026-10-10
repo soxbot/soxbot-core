@@ -1358,8 +1358,66 @@ pub fn finished_backfill(
     Some(soxbot_core::agent::RunEvent::Finished(outcome))
 }
 
+/// #152 T4-A1：三条提交路径（斜杠命令 / 纯文本 / 出队）**统一**登记运行态。
+///
+/// 原缺陷：`tui_session.rs:3015`（斜杠）与 `:3121`（纯文本）两条路径**漏设**
+/// `awaiting_contract`（只有出队路径设了）⇒ 该轮结束后「4.5) 契约拉取」永不进入、
+/// `running` 永不清空，TUI 永久停在「思考中」。收敛为单一出口后**结构上不可再漏**。
+pub fn begin_run(
+    running: &mut Option<(Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>)>,
+    awaiting_contract: &mut bool,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+) {
+    *running = Some((cancel, handle));
+    *awaiting_contract = true;
+}
+
+/// #152 T4-A2：panic 载荷 → 可读文案（`&str` / `String` / 其它）。
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "未知 panic 载荷".to_string()
+    }
+}
+
+/// #152 T4-A3：Esc 取消后为可能**在途**的交付契约保留的宽限期。
+///
+/// 为何需要：取消时我们当场释放 `running`（不能等被卡线程），4.5) 的 `thread_done` 门控
+/// 随即为真；若此时契约尚未送到 `outcome_rx`，无条件收尾会把它吞掉（AC-13：审批态
+/// 取消后契约仍须入流）。宽限期内只管拉、不判死；到期仍无 ⇒ 认定被卡线程不会有交付。
+const CANCEL_CONTRACT_GRACE: Duration = Duration::from_millis(300);
+
+/// #152 T4-A3：取消时的运行态处置（纯逻辑，可测）——置取消旗标、**当场释放**
+/// `running`（线程句柄 detach）、并为在途契约开宽限。返回「此前是否在运行」。
+///
+/// 为何必须纯函数：Esc 分支内联在巨型事件循环里无法单测；而「取消后是否真的脱离运行态」
+/// 正是本 Issue 要根除的卡死点，必须是**机器可验**的。
+///
+/// **不碰 `awaiting_contract`**：4.5) 契约拉取仍需继续跑（拉在途契约）；
+/// 它在宽限到期后自行收尾。
+pub fn cancel_running(
+    running: &mut Option<(Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>)>,
+    grace: &mut Option<std::time::Instant>,
+) -> bool {
+    let had = running.is_some();
+    if let Some((c, _)) = running.as_ref() {
+        c.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    *running = None;
+    *grace = Some(std::time::Instant::now());
+    had
+}
+
 /// #112-P4e：带兜底的单轮执行（纯逻辑包装，lib 可测）——包装 on_event 跟踪 Finished、
 /// 调 `round`、出口按 [`finished_backfill`] 补发终态帧。
+///
+/// #152 T4-A2：`round` 内**任何 panic** 都必须折成 `Err`（→ 出口补发
+/// `Finished(Failed)`），否则该运行线程静默死亡、`Finished` 永不到达、`running` 永不清空，
+/// TUI 永久停在「思考中」——业主实测现象的最强放大器。
 pub fn run_round_with_backfill(
     round: impl FnOnce(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
     on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
@@ -1372,7 +1430,12 @@ pub fn run_round_with_backfill(
         }
         on_event_raw(ev);
     };
-    let r = round(&mut wrapped);
+    // `AssertUnwindSafe`：被捕获的 `&mut wrapped` 与 `Cell` 在 panic 跨越点无别名/毒化风险，
+    // 且出口只读 `got_finished`、随后仍按原顺序调用 `wrapped`。
+    let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| round(&mut wrapped))) {
+        Ok(r) => r,
+        Err(p) => Err(format!("内部错误（已兜底，未挂死）：{}", panic_text(&*p))),
+    };
     if let Some(ev) = finished_backfill(got_finished.get(), &r) {
         wrapped(&ev);
     }
@@ -1780,6 +1843,8 @@ pub fn run_tui(
     > = None;
     let mut pending_ack: Option<std::time::Instant> = None;
     let mut awaiting_contract = false;
+    // #152 T4-A3：取消后为在途契约开的宽限起点（见 [`cancel_running`]）。
+    let mut contract_grace: Option<std::time::Instant> = None;
     let mut spinner_tick: usize = 0; // #112-P4d：每帧推进（运行态转轮动画）
     // #112-P4d：本轮首个运行事件到达时刻——2s 无事件 ⇒ 入流「等待模型响应」提示。
     let mut first_event_at: Option<std::time::Instant> = None;
@@ -2216,9 +2281,21 @@ pub fn run_tui(
                 if approval_wait.take().is_some() {
                     let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
-                } else if let Some((c, _)) = &running {
-                    c.store(true, std::sync::atomic::Ordering::SeqCst);
+                } else if running.is_some() {
+                    // #152 T4-A3：取消必须**当场脱离运行态**。`cancel` 旗标只能让运行线程在
+                    // 轮界 / tool loop 退出；若线程正阻塞在 provider 读上（无 recv 超时），
+                    // `is_finished()` 永不为真 ⇒ 「4.5) 契约拉取」的 `thread_done` 门控永不满足
+                    // ⇒ Esc 后仍永久卡死。故此处直接释放 `running`（线程句柄 detach，其后自行退出）
+                    // 并清掉契约等待，走 `pending_ack` 回 idle。
+                    let _ = cancel_running(&mut running, &mut contract_grace);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
+                    sb.push(&format!(
+                        "{}\n",
+                        crate::tui_style::paint(
+                            crate::tui_style::Role::ToolErr,
+                            "已中止：响应不完整（Ctrl+C/Esc 取消）"
+                        )
+                    ));
                 } else if menu_open {
                     // **#149 P3**：菜单开着 ⇒ Esc 只**关菜单**（已输入的 `/xx` 不吞掉；
                     // 再按一次才轮到「清空输入行」的老行为）。
@@ -3012,7 +3089,12 @@ pub fn run_tui(
                                                 Err(e) => Some(format!("Run 前置失败：{e}")),
                                             });
                                         });
-                                        running = Some((cancel, handle));
+                                        begin_run(
+                                            &mut running,
+                                            &mut awaiting_contract,
+                                            cancel,
+                                            handle,
+                                        );
                                     }
                                     Err(e) => sb.push(&format!(
                                         "✘ {}\n",
@@ -3118,7 +3200,7 @@ pub fn run_tui(
                                 Err(e) => Some(format!("Run 前置失败：{e}")),
                             });
                         });
-                        running = Some((cancel, handle));
+                        begin_run(&mut running, &mut awaiting_contract, cancel, handle);
                     }
                     Err(e) => sb.push(&format!("输入解析失败：{e}\n")),
                 }
@@ -3253,8 +3335,13 @@ pub fn run_tui(
                 got = true;
             }
             let thread_done = running.as_ref().is_none_or(|(_, h)| h.is_finished());
-            if got || thread_done {
+            // #152 T4-A3：Esc 取消后 `running` 已释放，但契约可能**仍在途**——不得因
+            // `thread_done` 立即为真就吞掉它（AC-13：审批态取消后契约仍须入流）。
+            // 宽限期到点仍无契约 ⇒ 认定被卡线程不会有交付并收尾（不再永久停在「思考中」）。
+            let grace_expired = contract_grace.is_none_or(|t| t.elapsed() >= CANCEL_CONTRACT_GRACE);
+            if got || (thread_done && grace_expired) {
                 awaiting_contract = false;
+                contract_grace = None;
                 pending_ack = Some(std::time::Instant::now());
                 running = None;
             }
@@ -3304,8 +3391,7 @@ pub fn run_tui(
                         Err(e) => Some(format!("Run 前置失败：{e}")),
                     });
                 });
-                running = Some((cancel, handle));
-                awaiting_contract = true;
+                begin_run(&mut running, &mut awaiting_contract, cancel, handle);
             }
         }
         // **#149 P3/P4a**：`/` 命令补全菜单态——候选真源 `slash::complete_with`（上限照 pi
@@ -4867,6 +4953,77 @@ mod tests {
             1,
             "{g:?}"
         );
+    }
+
+    /// #152 T4-A1：三路径统一入口必须**同时**登记 `running` 与 `awaiting_contract`
+    /// （原缺陷：斜杠 / 纯文本两条路径漏设后者 ⇒ 契约永不被拉取、永停在「思考中」）。
+    #[test]
+    fn begin_run_sets_running_and_awaiting_contract() {
+        let mut running = None;
+        let mut awaiting_contract = false;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let h = std::thread::spawn(|| {});
+        begin_run(&mut running, &mut awaiting_contract, cancel, h);
+        assert!(running.is_some(), "必须登记运行态");
+        assert!(awaiting_contract, "必须同时登记待收交付契约（A1 根因）");
+        let (flag, h) = running.take().expect("已登记");
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst), "初始未取消");
+        let _ = h.join();
+    }
+
+    /// #152 T4-A3：取消必须置旗、**当场释放运行态**、并为在途契约开宽限
+    /// （脱离运行态是卡死根除点；宽限是 AC-13 不吞契约的保证；且幂等）。
+    #[test]
+    fn cancel_running_detaches_and_opens_contract_grace() {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let h = std::thread::spawn(|| {});
+        let mut running = Some((cancel.clone(), h));
+        let mut grace: Option<std::time::Instant> = None;
+        assert!(
+            cancel_running(&mut running, &mut grace),
+            "此前在运行"
+        );
+        assert!(
+            cancel.load(std::sync::atomic::Ordering::SeqCst),
+            "取消旗标必须置位（运行线程轮界据此退出）"
+        );
+        assert!(
+            running.is_none(),
+            "必须当场脱离运行态（不得等 is_finished）"
+        );
+        assert!(
+            grace.is_some(),
+            "必须为在途契约开宽限（AC-13 不得吞掉取消契约）"
+        );
+        assert!(
+            !cancel_running(&mut running, &mut grace),
+            "幂等：非运行态调用返回 false"
+        );
+    }
+
+    /// #152 T4-A2：`round` panic ⇒ 折成 `Err` + 出口恰补一次 `Finished(Failed)`。
+    /// 原缺陷：panic 后线程静默死亡、`Finished` 永不到达 ⇒ TUI 永久停「思考中」。
+    #[test]
+    fn run_round_with_backfill_converts_panic_to_failed_backfill() {
+        use std::cell::RefCell;
+        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let r = run_round_with_backfill(
+            |_on_event| panic!("模拟 provider 层 panic"),
+            &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
+        );
+        let e = r.expect_err("panic 必须折成 Err（否则调用方无从收尾）");
+        assert!(e.contains("已兜底"), "{e}");
+        assert!(
+            e.contains("模拟 provider 层 panic"),
+            "须保留原始 panic 载荷：{e}"
+        );
+        let g = seen.borrow();
+        assert_eq!(
+            g.iter().filter(|s| s.contains("Finished")).count(),
+            1,
+            "必须恰补一次终态帧：{g:?}"
+        );
+        assert!(g.iter().any(|s| s.contains("Failed")), "{g:?}");
     }
 
     /// #112-P5b（业主裁决 pi 配色档 2）：/theme 查看 → 非法名当场拒绝 → 合法名
