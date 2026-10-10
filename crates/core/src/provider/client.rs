@@ -119,7 +119,9 @@ impl ChatMessage {
     pub fn new(role: Role, content: impl Into<String>) -> ChatMessage {
         ChatMessage {
             role,
-            blocks: vec![ContentBlock::Text { text: content.into() }],
+            blocks: vec![ContentBlock::Text {
+                text: content.into(),
+            }],
             tool_call_id: None,
             tool_calls: Vec::new(),
         }
@@ -156,7 +158,9 @@ impl ChatMessage {
     ) -> ChatMessage {
         ChatMessage {
             role: Role::Assistant,
-            blocks: vec![ContentBlock::Text { text: content.into() }],
+            blocks: vec![ContentBlock::Text {
+                text: content.into(),
+            }],
             tool_call_id: None,
             tool_calls,
         }
@@ -411,6 +415,40 @@ impl std::fmt::Debug for ChatStream {
             .field("api", &self.api)
             .field("finished", &self.finished)
             .finish_non_exhaustive()
+    }
+}
+
+/// 三级超时预算（#152 §6.2/§6.7；纯数据类型——接线由 T2 的 `with_budget` 完成）。
+///
+/// - 缺省 30s/60s/300s（§6.2 表格）；`T_total` 可被 `config.timeoutTotalSecs` 覆盖；
+/// - 任一预算置 `Duration::ZERO`（0）= 该项**关闭**（不参与看门狗判定）；
+/// - `T_idle` 的重置语义（**中性载荷不重置**）与三态分类见 `super::stream_contract`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeoutBudget {
+    /// `T_first_byte`：请求发出 → 首个响应字节。
+    pub first_byte: Duration,
+    /// `T_idle`：上一次**有效载荷** → 下一次**有效载荷**（中性载荷不重置）。
+    pub idle: Duration,
+    /// `T_total`：单轮总预算（从请求发出计；不用 maxTokens 推导）。
+    pub total: Duration,
+}
+
+impl TimeoutBudget {
+    /// §6.2 缺省值：30s / 60s / 300s。
+    pub const FIRST_BYTE: Duration = Duration::from_secs(30);
+    /// §6.2 缺省值。
+    pub const IDLE: Duration = Duration::from_secs(60);
+    /// §6.2 缺省值（`config.timeoutTotalSecs` 可覆盖，0 = 关闭）。
+    pub const TOTAL: Duration = Duration::from_secs(300);
+}
+
+impl Default for TimeoutBudget {
+    fn default() -> Self {
+        Self {
+            first_byte: Self::FIRST_BYTE,
+            idle: Self::IDLE,
+            total: Self::TOTAL,
+        }
     }
 }
 
@@ -1008,10 +1046,9 @@ fn send_and_stream<T: Serialize>(
 /// openai SSE 载荷解析（#92：返回**全部**事件按序；无事件载荷（role-only/usage-only）⇒ 空 Vec，
 /// 由 `[DONE]`/EOF 收尾——禁止制造假 Done 吞掉后续 finish_reason）。
 fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
-    let v: serde_json::Value =
-        serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
-            detail: format!("坏 JSON（openai）：{e}"),
-        })?;
+    let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
+        detail: format!("坏 JSON（openai）：{e}"),
+    })?;
     let mut out = Vec::new();
     // #108-T5：usage 提取（usage-only 块或 choices 内嵌；无 usage ⇒ 无事件——诚实零记录）。
     if let Some(u) = v.get("usage") {
@@ -1167,14 +1204,10 @@ mod tests {
         let mock = Mock::start(BODY);
         let transport = AnthropicMessages::new();
         let mut r = req();
-        r.messages.insert(
-            0,
-            ChatMessage::new(Role::System, "sys-a"),
-        );
-        r.messages.insert(
-            1,
-            ChatMessage::new(Role::System, "sys-b"),
-        );
+        r.messages
+            .insert(0, ChatMessage::new(Role::System, "sys-a"));
+        r.messages
+            .insert(1, ChatMessage::new(Role::System, "sys-b"));
         let s = sel(Api::AnthropicMessages, mock.port, Some("sk-test"));
         // 请求体构建（system 合并）先于 HTTP——500 ⇒ Err 亦可覆盖构建臂。
         assert!(transport.stream(&s, &r, false).is_err(), "500 应 Err");
@@ -1237,7 +1270,10 @@ data: [DONE]\n\n";
     /// #108-T8 波13：anthropic Role::Tool 归一 + OpenAI finish/未知事件臂。
     #[test]
     fn t8_anthropic_role_and_openai_arms() {
-        assert!(matches!(anthropic_role(Role::Tool), WireRole::User), "Tool 必须 映射 User");
+        assert!(
+            matches!(anthropic_role(Role::Tool), WireRole::User),
+            "Tool 必须 映射 User"
+        );
         let evs = parse_openai_events(r#"{"choices":[{"finish_reason":"stop"}]}"#).expect("应成");
         assert!(
             matches!(&evs[0], StreamEvent::Done { finish_reason: Some(fr) } if fr == "stop"),
@@ -1252,7 +1288,16 @@ data: [DONE]\n\n";
     fn t8_anthropic_stop_and_passthrough_arms() {
         let evs = parse_anthropic_payload(r#"{"type":"message_stop"}"#).expect("应成");
         assert_eq!(evs.len(), 1, "恰一 Done");
-        assert!(matches!(&evs[0], StreamEvent::Done { finish_reason: None }), "{:?}", evs[0]);
+        assert!(
+            matches!(
+                &evs[0],
+                StreamEvent::Done {
+                    finish_reason: None
+                }
+            ),
+            "{:?}",
+            evs[0]
+        );
         for kind in ["ping", "content_block_start", "content_block_stop"] {
             let payload = format!(r#"{{"type":"{kind}"}}"#);
             let evs = parse_anthropic_payload(&payload).expect("应成");
@@ -1754,7 +1799,10 @@ data: [DONE]\n\n";
                 _ => {}
             }
         }
-        assert_eq!(text, "收到", "空串 finish_reason 不得掐断流（文本必须到齐）");
+        assert_eq!(
+            text, "收到",
+            "空串 finish_reason 不得掐断流（文本必须到齐）"
+        );
         assert_eq!(done_count, 1, "全程只应有一个 Done（空串不产 Done）");
         assert_eq!(done_reason.as_deref(), Some("stop"));
         drop(s);
@@ -1946,7 +1994,11 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         ] {
             assert_eq!(base64_encode(raw.as_bytes()), want, "raw={raw:?}");
         }
-        assert_eq!(base64_encode(&[0x00, 0xFF, 0x10]), "AP8Q", "含非 ASCII 字节");
+        assert_eq!(
+            base64_encode(&[0x00, 0xFF, 0x10]),
+            "AP8Q",
+            "含非 ASCII 字节"
+        );
     }
 
     /// #129 AC-5 / TC-AC5-1：**纯文本路径逐字节不变**（无图 ⇒ `content` 仍是字符串）。
@@ -1975,7 +2027,10 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(parts[0]["type"], "text");
         assert_eq!(parts[0]["text"], "前");
         assert_eq!(parts[1]["type"], "image_url");
-        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,iVBORw==");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw=="
+        );
         assert_eq!(parts[2]["type"], "text");
         assert_eq!(parts[2]["text"], "后");
     }
@@ -1989,7 +2044,11 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             content: anthropic_content(&plain),
         })
         .expect("序列化");
-        assert_eq!(v["content"], serde_json::json!("纯文本"), "无图 ⇒ 字符串（字节不变）");
+        assert_eq!(
+            v["content"],
+            serde_json::json!("纯文本"),
+            "无图 ⇒ 字符串（字节不变）"
+        );
 
         let img = ImageBlock::new("image/jpeg", vec![0xFF, 0xD8, 0xFF]);
         let m = ChatMessage::new(Role::User, "看图").with_image(img);
@@ -2040,7 +2099,8 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
     /// #129 **不静默丢内容**：工具结果携带图像时，文本与图像**都**保留。
     #[test]
     fn t129_tool_result_with_image_no_silent_drop() {
-        let m = ChatMessage::tool_result("t1", "说明").with_image(ImageBlock::new("image/webp", vec![1, 2, 3]));
+        let m = ChatMessage::tool_result("t1", "说明")
+            .with_image(ImageBlock::new("image/webp", vec![1, 2, 3]));
         let v = serde_json::to_value(WireMessageA {
             role: wire_role(m.role),
             content: anthropic_content(&m),
@@ -2132,10 +2192,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             let v = body_json(&mock.requests());
             match want {
                 Some(w) => assert_eq!(v["reasoning_effort"], w, "{level:?} 应原样透传"),
-                None => assert!(
-                    v.get("reasoning_effort").is_none(),
-                    "{level:?} ⇒ 不发该键"
-                ),
+                None => assert!(v.get("reasoning_effort").is_none(), "{level:?} ⇒ 不发该键"),
             }
         }
         // 模型不支持推理 ⇒ 档位被裁到 off（不发字段）。
