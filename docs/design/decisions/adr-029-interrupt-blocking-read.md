@@ -1,6 +1,6 @@
 # ADR-029：中断阻塞读的机制选型——**固定空闲超时的 Transport 包装层**（S1）
 
-- **状态**：`proposed`（**待业主批准**；同时其「`spikes/` 覆盖率豁免声明」亦待业主批准，R6 不允许自批）
+- **状态**：accepted（2026-10-10，业主批准：采纳 S1 + `spikes/` 覆盖率豁免一并批准，[#153](https://github.com/soxbot/soxbot-core/issues/153) 评论留痕）
 - **归属**：[#153](https://github.com/soxbot/soxbot-core/issues/153)（spike：中断阻塞读三方案验证）
 - **服务对象**：[#152](https://github.com/soxbot/soxbot-core/issues/152) blocker **B1**（`T_idle` 无法实现）
 - **证据**：[evidence/spike-idle-read/](evidence/spike-idle-read/README.md)（可复跑夹具 + N=5 原始日志 + 机械判定 + 负例）
