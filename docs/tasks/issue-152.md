@@ -13,13 +13,13 @@
 | --- | --- | --- | --- | --- |
 | T0 | **中断阻塞读三方案 spike** → ADR | — | ✅ **已完成**（#153 + [ADR-029](../design/decisions/adr-029-interrupt-blocking-read.md)：**S1 胜出**，`accepted`（2026-10-10 业主批准：采纳 S1 + spike 覆盖率豁免）；证据 `../design/decisions/evidence/spike-idle-read/`） | #153 判定规则（采数前登记）；机械判定唯一结论；负例 TC-AC7-1 通过 |
 | T1 | `ProviderError::{Timeout, InvalidPayload, EmptyResponse}` + `DeliveryGoal` / `StreamVerdict` / `classify()` 纯函数 + `TimeoutBudget` | — | ✅ **已完成**（`f2bdb43` + `b9e5a61` → merge `dd0c642`，见 §2） | Issue §7 AC-1…AC-6 + §8 TC |
-| **T2（下一任务）** | 流层活性契约：`T_first_byte`(30s) / `T_idle`(60s) / `T_total`(300s, config 覆盖, 0 关)；**按 ADR-029 S1**（`DefaultConnector` 后追加 `FixedIdleConnector` 包装层覆写 `NextTimeout.after`；超时类别**自计时**判定——经 rustls 后 `ErrorKind` 为 `Other` 非 `TimedOut`；超时后连接被丢弃 ⇒ 重试走新连接） | T0 ✅ + T1 ✅ | ⏳ **未开工（依赖已全解除）** | AC-7…AC-11 |
+| T2 | 流层活性契约：`T_first_byte`(30s) / `T_idle`(60s) / `T_total`(300s, config 覆盖, 0 关)；**按 ADR-029 S1**（`DefaultConnector` 后追加 `FixedIdleConnector` 包装层覆写 `NextTimeout.after`；超时类别**自计时**判定——经 rustls 后 `ErrorKind` 为 `Other` 非 `TimedOut`；超时后连接被丢弃 ⇒ 重试走新连接） | T0 ✅ + T1 ✅ | ✅ **已完成**（`7c9c018` → merge `88a52b2`，见 §1.2） | AC-7…AC-11 |
 | T3 | 重试器：可重试/不可重试判定 + 退避 `1s,2s,4s`（**睡眠合计上限 7s**）+ `RunEvent::Retrying` 留痕 | T2 | ⏳ 未开工 | AC-12、AC-14 |
 | **T4** | **TUI 自救兜底**（A1 三路径统一 / A2 panic 兜底 / A3 Esc 当场脱离） | **—** | ✅ **本次完成**（见 §2） | AC-7b、AC-15、AC-13 |
 | T5 | 契约 ③ 渲染（`Retrying` 提示沿用既有文本块样式）+ 文档 | T3 | ⏳ 未开工 | AC-14 |
 | T6 | 四面 e2e（`e2e.sh --mock-hang`）+ 文档收口 | T5 | ⏳ 未开工 | AC-15、§8 e2e 组 |
 
-关键路径：~~T0~~✅ → ~~T1~~✅ → **T2 → T3 → T5 → T6**；`T4` 已完成。
+关键路径：~~T0~~✅ → ~~T1~~✅ → ~~T2~~✅ → **T3 → T5 → T6**；`T4` 已完成。
 
 ## 1.1 本次交付：T1（core 侧类型与纯逻辑）
 
@@ -56,6 +56,36 @@
 | `unit` | **[PASS]**（workspace 全量） |
 | `coverage` | **[PASS]** 行覆盖 **95.04%**（下限 95%）✓；扫描面断言 ✓（92 .rs ⊆ 跟踪 94） |
 | `ci-check` | **[PASS]**（ALLOW-LIST 仅 informational） |
+
+## 1.2 本次交付：T2（流层活性契约）
+
+**改动面**：`crates/core/src/provider/{client,mod}.rs` + 新模块 `fixed_idle.rs`（`7c9c018` → merge `88a52b2`）。**B1（`T_idle` 不可实现）就此清零**。
+
+| 交付物 | 位置 | 内容 |
+| --- | --- | --- |
+| ① S1 生产落地 | `fixed_idle.rs` | `FixedIdleConnector`：`DefaultConnector` 后追加 `Transport` 包装层，`await_input` 把 `NextTimeout.after` 覆写为固定 `min(T_idle, T_total)`（`reason` 保留便于诊断）；`idle=0` 不装层（看门狗关闭 = 产品原样）。零新增依赖；`ureq =3.4.2` 精确锁。`ProbeTransport` 行为单测四面：after 覆写 / reason 保留 / transmit 委派不动 / 错误透传 |
+| ② 预算接线 | `client.rs` 双 transport | 持 `TimeoutBudget`（缺省 30s/60s/300s；`with_budget` 构造器），Agent 以 S1 形态组装；send 阶段 `ureq::Error::Timeout`（**结构化匹配，非 `io::ErrorKind`**——spike 副产品①）+ 自计时 ≥`T_first_byte` ⇒ `Timeout{FirstByte}` |
+| ③ 流层看门狗 | `ChatStream::with_budget` | 自计时判定 `T_first_byte` / `T_idle`（**中性载荷不重置**，§6.3）/ `T_total`；每轮读前 + EOF/读错误后双检查 |
+| ④ §6.4 机械判定 | `ChatStream::next` | **R1** banner（首个 `data:` 帧前 head 非空 ⇒ `InvalidPayload`，head ≤300B UTF-8 安全截断）；**R3** 5 连中性零有效 ⇒ `InvalidPayload`；EOF 零有效 ⇒ **`EmptyResponse`**（**替换 E8 的 EOF⇒Done 谎报成功**；有有效载荷时保留 llama.cpp EOF-Done 容忍——既有测试 `sse_errors_and_eof_done` 锚定） |
+| ⑤ Mock 注入扩展 | `client.rs::tests` | `start_silent`（accept 后不回字节）/ `start_then_hang`（发 3 帧后静默不关）；等待循环 **EINTR 容错**——单次 read EINTR 提前关连曾致全量偶发假 Done（教训：mock 自身也要防提前断开，「客户端自述不可信」同样适用于夹具） |
+
+### 1.2.1 测试与门禁
+
+新增 18 项：`fixed_idle` 6（覆写/委派/透传/双构造）+ `client` 12（TC-AC1-1 耗时实测 303ms ∈ [300,450]/TC-AC2-1 已收正文保留/TC-AC3-1/3-2/4-1/11a-1/R3 正反例/head 截断/`with_budget` 零值关闭/流内 FirstByte 臂）。全量 **445 passed / 0 failed**；coverage **95.01%**（下限 95%）✓；`unit` / `coverage` / `ci-check` 三门禁 PASS；`cargo fmt --check` 提交前独立自检 ✓（T4 教训）。
+
+### 1.2.2 实施期裁定（显式登记，非静默变更）
+
+| # | 议题 | 裁定 | 依据 |
+| --- | --- | --- | --- |
+| 1 | §6.2.1 说 `T_total` 以 `min` 组合于 S1 层「每读剩余」 | S1 层取**连接期定值** `min(T_idle, T_total)`；`T_total` 的逐事件判定由流层看门狗兜底 | S1 层无逐读预算感知（Transport API 无 per-read 钩子回传剩余）；§6.2 明示「T_total 事件边界检查 + T_idle 零事件兜底，二者互补」 |
+| 2 | send 阶段（响应头等待）超时的归类 | `ureq::Error::Timeout` **结构化匹配**（非 ErrorKind）+ 自计时 ≥`T_first_byte` ⇒ `Timeout{FirstByte}`；在 `stream()` 直接返回（流尚未构造） | S1 层把 RecvResponse 的 after 同样覆写 ⇒ 静默网关在 send 阶段到点；TC-AC1-1 实测 303ms |
+| 3 | banner + EOF 零有效判 `InvalidPayload` 还是 `EmptyResponse` | **已见非 SSE 字节（head 非空）⇒ `InvalidPayload`**（R1 优先）；纯空体/仅心跳（head 空）⇒ `EmptyResponse` | §6.4：banner 判定优先于空响应（③ 文案不同）；AC-3 要求摘要进契约 |
+| 4 | EOF 且有有效载荷 | 维持 `Done{finish_reason:None}`（llama.cpp 容忍） | 既有测试 `sse_errors_and_eof_done` 锚定，AC-13 不回归 |
+| 5 | Mock 偶发假 Done（全量并发时 ~1/8） | `start_then_hang` 等待循环 EINTR 容错：单次 read Err 不提前关连 | 「客户端自述不可信，必须有对端侧独立观察」（ADR-029 §8 教训）同样适用于夹具自身 |
+
+### 1.2.3 下一步
+
+**T3（重试器）**：依赖已解除——`Timeout{phase}` / `InvalidPayload` / `EmptyResponse` 三类可重试错误源已就绪；§6.5 分类 + 退避 1s/2s/4s（睡眠合计 ≤7s）+ `RunEvent::Retrying` + §6.7 三处 match 点。
 
 ## 2. 本次交付：T4（TUI 自救兜底）
 
@@ -107,7 +137,7 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 ## 3. 未决与后续
 
 - **T0 = #153 已完成并关闭**（S1 胜出；ADR-029 `accepted` + `spikes/` 覆盖率豁免，2026-10-10 业主批准）。
-- **T1 已完成**（见 §1.1）⇒ **T2 依赖全部解除，下一任务**。
+- **T1 已完成**（见 §1.1）；**T2 已完成**（见 §1.2）⇒ **T3 依赖解除，下一任务**。
 - `T4` 已消除「panic 卡死」与「Esc 卡死」两个放大器，但**主症状（事件流中断后永久「思考中」）仍需 T2 的超时**才能根治。
 - Issue §13 #5（**F2**：advisor 通道同源超时缺陷是否另立 Issue）仍待业主裁决。
 - 工作树另有 4 个**与本 Issue 无关**的 `cargo fmt` 差异（`crates/cli/src/args.rs`、`crates/cli/src/main.rs`、
