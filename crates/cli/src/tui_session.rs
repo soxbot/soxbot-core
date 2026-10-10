@@ -1364,7 +1364,10 @@ pub fn finished_backfill(
 /// `awaiting_contract`（只有出队路径设了）⇒ 该轮结束后「4.5) 契约拉取」永不进入、
 /// `running` 永不清空，TUI 永久停在「思考中」。收敛为单一出口后**结构上不可再漏**。
 pub fn begin_run(
-    running: &mut Option<(Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>)>,
+    running: &mut Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )>,
     awaiting_contract: &mut bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     handle: std::thread::JoinHandle<()>,
@@ -1400,7 +1403,10 @@ const CANCEL_CONTRACT_GRACE: Duration = Duration::from_millis(300);
 /// **不碰 `awaiting_contract`**：4.5) 契约拉取仍需继续跑（拉在途契约）；
 /// 它在宽限到期后自行收尾。
 pub fn cancel_running(
-    running: &mut Option<(Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>)>,
+    running: &mut Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )>,
     grace: &mut Option<std::time::Instant>,
 ) -> bool {
     let had = running.is_some();
@@ -4967,7 +4973,10 @@ mod tests {
         assert!(running.is_some(), "必须登记运行态");
         assert!(awaiting_contract, "必须同时登记待收交付契约（A1 根因）");
         let (flag, h) = running.take().expect("已登记");
-        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst), "初始未取消");
+        assert!(
+            !flag.load(std::sync::atomic::Ordering::SeqCst),
+            "初始未取消"
+        );
         let _ = h.join();
     }
 
@@ -4979,10 +4988,7 @@ mod tests {
         let h = std::thread::spawn(|| {});
         let mut running = Some((cancel.clone(), h));
         let mut grace: Option<std::time::Instant> = None;
-        assert!(
-            cancel_running(&mut running, &mut grace),
-            "此前在运行"
-        );
+        assert!(cancel_running(&mut running, &mut grace), "此前在运行");
         assert!(
             cancel.load(std::sync::atomic::Ordering::SeqCst),
             "取消旗标必须置位（运行线程轮界据此退出）"
@@ -5007,10 +5013,10 @@ mod tests {
     fn run_round_with_backfill_converts_panic_to_failed_backfill() {
         use std::cell::RefCell;
         let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
-        let r = run_round_with_backfill(
-            |_on_event| panic!("模拟 provider 层 panic"),
-            &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
-        );
+        let r =
+            run_round_with_backfill(|_on_event| panic!("模拟 provider 层 panic"), &mut |ev| {
+                seen.borrow_mut().push(format!("{ev:?}"))
+            });
         let e = r.expect_err("panic 必须折成 Err（否则调用方无从收尾）");
         assert!(e.contains("已兜底"), "{e}");
         assert!(
@@ -7701,7 +7707,10 @@ mod tests {
         // committed=4, max=2 ⇒ 最后 2 行
         assert_eq!(committed_screenful(text, 4, 2), "line2\nline3\n");
         // committed=4, max=10 ⇒ 不超过已提交数，全部 4 行
-        assert_eq!(committed_screenful(text, 4, 10), "line0\nline1\nline2\nline3\n");
+        assert_eq!(
+            committed_screenful(text, 4, 10),
+            "line0\nline1\nline2\nline3\n"
+        );
         // committed=0 ⇒ 空
         assert!(committed_screenful(text, 0, 5).is_empty());
         // max=0 ⇒ 空
