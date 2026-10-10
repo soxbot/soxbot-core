@@ -3621,11 +3621,6 @@ mod tests {
             self
         }
 
-        /// **#142 DOC-1**：各帧文档窗口的行数序列（折叠/展开 ⇒ 行数变化）。
-        fn doc_rows(&self) -> Vec<usize> {
-            self.docs.lock().unwrap().iter().map(Vec::len).collect()
-        }
-
         /// **#142 DOC-4**：收到的剪贴板序列。
         fn clipboard(&self) -> Vec<String> {
             self.clipboard.lock().unwrap().clone()

@@ -968,12 +968,12 @@ mod tests {
     #[test]
     fn markdown_edge_paths() {
         // 转义反引号与反斜杠。
-        assert_eq!(inline_spans("\\`x\\`")[(0)].text, "`x`");
-        assert_eq!(inline_spans("\\\\")[(0)].text, "\\");
+        assert_eq!(inline_spans("\\`x\\`")[0].text, "`x`");
+        assert_eq!(inline_spans("\\\\")[0].text, "\\");
         // 未闭合行内码：字面。
-        assert_eq!(inline_spans("`未闭合")[(0)].text, "`未闭合");
+        assert_eq!(inline_spans("`未闭合")[0].text, "`未闭合");
         // 粗体空体不命中（** ** 之间纯空白）。
-        assert_eq!(inline_spans("** **")[(0)].sgr, "");
+        assert_eq!(inline_spans("** **")[0].sgr, "");
         // wrap_ansi：APC 在超宽行中段整体跟随不占列。
         let rows = wrap_ansi(&format!("甲乙丙\u{1b}_pi:c\u{7}丁"), 5);
         assert_eq!(rows.len(), 2, "APC 零宽不计列：{rows:?}");

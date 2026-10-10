@@ -996,18 +996,18 @@ mod tests {
         let mut last_rows = 0u16;
 
         // 屏幕操作原语（真终端语义）。
-        let mut scroll_n = |screen: &mut Vec<String>, n: u16| {
+        let scroll_n = |screen: &mut Vec<String>, n: u16| {
             for _ in 0..n {
                 screen.remove(0);
                 screen.push(String::new());
             }
         };
-        let mut write_at = |screen: &mut Vec<String>, row: u16, text: &str| {
+        let write_at = |screen: &mut Vec<String>, row: u16, text: &str| {
             if (row as usize) < screen.len() {
                 screen[row as usize] = text.to_string();
             }
         };
-        let mut erase = |screen: &mut Vec<String>, row: u16, n: u16, bottom: u16| {
+        let erase = |screen: &mut Vec<String>, row: u16, n: u16, bottom: u16| {
             for i in 0..n {
                 let r = row + i;
                 if r > bottom {
@@ -1178,7 +1178,7 @@ mod tests {
     /// （这是 #141 行为逐字节保真的前提）。
     #[test]
     fn doc1_regular_mode_paint_and_dump_are_noop() {
-        let mut m = StateMachine::new();
+        let m = StateMachine::new();
         let mut t = Terminal {
             out: std::io::stdout(),
             last_frame: None,
