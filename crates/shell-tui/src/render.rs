@@ -591,6 +591,24 @@ impl StatusColors {
 /// scrollback（天然可滚轮回看/终端搜索）；屏上只画底部活动区，每行按显示列截断+补齐
 /// （清残影，CJK 不劈字）；行分隔显式 \r\n（raw mode 无 ONLCR，#94 走查实证）。
 /// #112-P4c：流式行**水平尾随**保留——进行中单行尾随切片，新内容可见。
+/// #149 P4a：从帧行里算硬件光标位——输入行（`> ` 起首）里 `^`（`CURSOR_MARK`）所在列。
+///
+/// 返回 `(col, line_index)`；`line_index` = 输入行在传入行集中的 0 基行号，
+/// 调用方加该行集的屏起始行得屏行。无输入行/无 `^` ⇒ `None`（调用方回退屏底）。
+/// 输入行是唯一以 `> ` 起首的帧行（内容行缩进 1 格、工具块 `\u{2}`、边框 `─`、footer dim）。
+#[must_use]
+pub fn frame_cursor_pos(lines: &[&str]) -> Option<(u16, u16)> {
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("> ")
+            && let Some(ci) = l.find(CURSOR_MARK)
+        {
+            let col = visible_cols(&l[..ci]).min(1000) as u16;
+            return Some((col, i as u16));
+        }
+    }
+    None
+}
+
 pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
@@ -729,7 +747,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     //   · 行宽：`^` 占 1 列，与旧 MARKER 的零宽不同 ⇒ pad 目标随之下调 1 列（见下），
     //     整行**总列宽不变**（不会多占一行）；
     //   · `pad_to_width` 剥码宽时视 `^` 为普通字（无 SGR 开销）。
-    // 数据侧由「文本 + 光标位」重建（cli `cursor_byte_of` 反解），不把标记漏进文本。
+    // 数据侧由 `LineEditor::pos()` 直接跟踪插入位，不从帧反解（标记不漏进文本）。
     // ★ 为什么不用零宽标记（#149 P4a 实测结论）：终端**硬件光标**在本渲染层不可靠
     //   （clamp 到行尾/丢失），零宽标记完全不可见 ⇒ 用户无法判断插入位；可见 `^` 保底。
     let cpos = ctx.cursor_pos.unwrap_or(ctx.line.len());
@@ -780,7 +798,7 @@ pub const TOOL_MARK: char = '\u{2}';
 
 /// **#149 P4a**：输入行里的**键入位标记**（可见字符，占 1 列）。
 ///
-/// 语义：它在 `ctx.line` 里的**字节**位置 = 光标插入位；cli 侧 `cursor_byte_of` 反解。
+/// 语义：它在 `ctx.line` 里的**字节**位置 = 光标插入位（`LineEditor::pos()` 直接跟踪）。
 /// ★ 为何可见而非零宽（#112-P6b 旧方案是零宽 APC）：终端硬件光标在 regular 重绘路径下
 /// 不可靠且不可见，零宽标记等于「用户看不到插入位」⇒ 业主实测后改为可见 `^`。
 pub const CURSOR_MARK: char = '^';
@@ -1178,6 +1196,19 @@ mod frame_tests {
         assert!(!f.contains("待命"), "空闲态边框不带状态段（pi 口径）：{f}");
         // #136 TUI-2：上下文用量改由 footer 第二行承载（`used%/limit`，不再有「上下文」字样）。
         assert!(f.contains("29.1%/1.0k"), "footer 用量段：{f}");
+    }
+
+    /// #149 P4a：`frame_cursor_pos` 从帧行反查输入行 `^` 定位硬件光标列。
+    #[test]
+    fn frame_cursor_pos_locates_input_caret() {
+        // 输入行 `> hell^o`（cpos=4）⇒ 光标列 = `> hell` 可见宽 = 6；行号 1。
+        assert_eq!(frame_cursor_pos(&["body", "> hell^o", "───"]), Some((6, 1)));
+        // 空输入 `> ^` ⇒ col = 2。
+        assert_eq!(frame_cursor_pos(&["> ^", "───"]), Some((2, 0)));
+        // 无输入行 ⇒ None。
+        assert_eq!(frame_cursor_pos(&["body", "───"]), None);
+        // 内容行含 `^` 但非 `> ` 起首 ⇒ 不误中（只认输入行）。
+        assert_eq!(frame_cursor_pos(&[" ^caret", "> ^", "───"]), Some((2, 1)));
     }
 
     /// #97 补全清单：`/` 列全部 12 命令；前缀过滤；非 / 不出现。

@@ -237,20 +237,14 @@ impl Terminal {
             screen_lines.push(String::new());
         }
         screen_lines.extend(shown.iter().cloned());
-        // 活动区帧：埋 MARKER 的一行给出硬件光标位（IME 锚定），其余原样。
-        let mut cursor: Option<(usize, usize)> = None;
+        // #149 P4a：硬件光标定位到输入行 `^`（CURSOR_MARK）所在列（弃零宽 APC 后，
+        // build_frame 只埋可见 `^`；经 frame_cursor_pos 反查输入行定位，让硬件光标落进
+        // 输入框而非回退屏底）。帧行原样入屏（`^` 可见，无需剥除）。
         let frame_start = screen_lines.len();
-        for (i, l) in frame_lines.iter().enumerate() {
-            let row = frame_start + i;
-            match l.find(MARKER) {
-                Some(ci) => {
-                    let head = &l[..ci];
-                    let tail = &l[ci + MARKER.len()..];
-                    cursor = Some((render::visible_cols(head).min(1000), row));
-                    screen_lines.push(format!("{head}{tail}"));
-                }
-                None => screen_lines.push((*l).to_string()),
-            }
+        let cursor = render::frame_cursor_pos(&frame_lines)
+            .map(|(col, i)| (col as usize, frame_start + i as usize));
+        for l in frame_lines.iter() {
+            screen_lines.push((*l).to_string());
         }
         crate::screen::paint_frame(
             &mut self.out,
@@ -329,29 +323,25 @@ impl Terminal {
     fn paint_active_at(&mut self, frame: &str, start: u16) -> std::io::Result<()> {
         let lines: Vec<&str> = frame.split("\r\n").collect();
         let bottom = self.height.saturating_sub(1);
-        let mut cursor: Option<(u16, u16)> = None;
         for (i, l) in lines.iter().enumerate() {
             let row = start.saturating_add(i as u16);
             if row > bottom {
                 break;
             }
-            let (col, text) = match l.find(MARKER) {
-                Some(ci) => {
-                    let head = &l[..ci];
-                    let tail = &l[ci + MARKER.len()..];
-                    cursor = Some(((render::visible_cols(head).min(1000)) as u16, row));
-                    (0u16, format!("{head}{tail}"))
-                }
-                None => (0u16, (*l).to_string()),
-            };
-            let _ = col;
             queue!(
                 self.out,
                 crossterm::cursor::MoveTo(0, row),
                 crossterm::terminal::Clear(ClearType::CurrentLine),
-                crossterm::style::Print(text)
+                crossterm::style::Print(*l)
             )?;
         }
+        // #149 P4a：硬件光标定位到输入行 `^`（CURSOR_MARK）所在列——让硬件光标落进
+        // 输入框（而非回退屏底）。`frame_cursor_pos` 反查唯一 `> ` 起首的输入行，
+        // 返回 (col, 行内偏移)；加 start 得屏行，越屏底则不定位。
+        let cursor = render::frame_cursor_pos(&lines).and_then(|(col, i)| {
+            let row = start.saturating_add(i);
+            if row <= bottom { Some((col, row)) } else { None }
+        });
         match cursor {
             Some((col, row)) => queue!(self.out, crossterm::cursor::MoveTo(col, row))?,
             None => queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?,
