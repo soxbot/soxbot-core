@@ -30,7 +30,7 @@ MISSING = "NA"
 # MR-1.6 改动量：`count-loc.sh` 机械计数（非空非注释行），实测值，非估值。
 LOC_NOTE = {
     "s1": "**73 行** + **0 新增依赖**（走 ureq 公开 API）",
-    "s2": "67 行 + 0 新增依赖",
+    "s2": "71 行 + 0 新增依赖",
     "s3": "**91 行** + **新增依赖 `polling`**（且放弃 ureq HTTP/TLS 面）",
 }
 
@@ -195,8 +195,9 @@ def main() -> int:
     print("### 结论")
     print()
     if missing:
+        cases_str = ", ".join(sorted(missing))
         print(
-            f"**提交业主判定**（规则 6）：量测缺失 {', '.join(sorted(missing))} ⇒ "
+            f"**提交业主判定**（规则 6）：MR-1.5~MR-1.7 量测缺失（案：{cases_str}）⇒ "
             "依 AC-7「数据缺失即 Fail」，**不得**判「可用」。"
         )
         return 4
@@ -210,13 +211,17 @@ def main() -> int:
         print("**提交业主判定**（规则 5）：S1 仅 http 可用。")
         return 4
     pick = "S1" if s1_ok else sorted(avail)[0]
-    print(f"**结论（规则 1+2）：`{pick}` 可用且胜出**。（可用案：{', '.join(sorted(avail))}）")
+    formal = [c for c in sorted(avail) if "idle60s" not in c]  # N=5 正式案
+    linear = [c for c in sorted(avail) if "idle60s" in c]      # MR-1.3 线性验证案（N=1）
+    print(f"**结论（规则 1+2）：`{pick}` 可用且胜出**。（可用案：{', '.join(formal)}）")
+    if linear:
+        print(f"另：{', '.join(linear)} 为 MR-1.3 线性验证案（N=1，非正式案，不入比较）。")
     print()
     print("理由：S1 与 S3 均满足三项判据 ⇒ 依规则 2 取 MR-1.6 改动量最小者。")
     print("S1 = 默认链末尾追加一个 Transport 包装层（实测 73 行、**零新增依赖**、完全走 ureq 公开 API）；")
     print("S3 = 自管非阻塞 IO（实测 91 行 + **新增 `polling`**，放弃 ureq 的连接/HTTP/TLS 复用面，")
     print("https 腿需自管 TLS）⇒ 改动量与风险面都大于 S1。")
-    print("S2 实测 67 行**更小**，但未过判据（服务端未关闭 + 线程/fd 增量 > 0）⇒ 不进规则 2 的比较。")
+    print("S2 实测 71 行**更小**，但未过判据（服务端未关闭 + 线程/fd 增量 > 0）⇒ 不进规则 2 的比较。")
     return 0
 
 
