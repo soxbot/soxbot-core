@@ -11,6 +11,7 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod keychain;
+pub mod stream_contract;
 pub mod thinking;
 
 pub use capability::{Plan, RequestNeed, estimate_tokens, plan_request};
@@ -20,6 +21,7 @@ pub use client::{
 };
 pub use config::{Api, ModelDef, ModelsConfig, Provider, SelectedModel, default_models_path};
 pub use error::ProviderError;
+pub use stream_contract::{DeliveryGoal, InvalidReason, StreamVerdict, classify};
 pub use thinking::{MIN_ANSWER_TOKENS, THINKING_BUDGETS, THINKING_LEVELS, ThinkingLevel};
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
