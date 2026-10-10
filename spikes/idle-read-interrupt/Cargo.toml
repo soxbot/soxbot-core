@@ -1,0 +1,17 @@
+[package]
+name = "idle-read-interrupt"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# spike（Issue #153）：中断阻塞读三方案验证（S1 自定义 Connector / S2 reader 线程 /
+# S3 非阻塞 IO）。**不入 workspace** —— 根 Cargo.toml 的 members 仅为 crates/*。
+# 依赖刻意与产品一致：ureq =3.4.2 + rustls（Cargo.lock 已锁 0.23.45）。
+[dependencies]
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = "0.11"
+polling = "3"
+
+# 从父 workspace 脱离（否则 cargo 会因「非成员」报错）
+[workspace]
