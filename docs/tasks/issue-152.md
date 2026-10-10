@@ -12,14 +12,50 @@
 | # | 任务 | 依赖 | 状态 | 验收锚 |
 | --- | --- | --- | --- | --- |
 | T0 | **中断阻塞读三方案 spike** → ADR | — | ✅ **已完成**（#153 + [ADR-029](../design/decisions/adr-029-interrupt-blocking-read.md)：**S1 胜出**，`accepted`（2026-10-10 业主批准：采纳 S1 + spike 覆盖率豁免）；证据 `../design/decisions/evidence/spike-idle-read/`） | #153 判定规则（采数前登记）；机械判定唯一结论；负例 TC-AC7-1 通过 |
-| T1 | `ProviderError::{Timeout, InvalidPayload, EmptyResponse}` + `DeliveryGoal` / `StreamVerdict` / `classify()` 纯函数 + `TimeoutBudget` | — | ⏳ 未开工 | Issue §7 AC-1…AC-6 + §8 TC |
-| T2 | 流层活性契约：`T_first_byte`(30s) / `T_idle`(60s) / `T_total`(300s, config 覆盖, 0 关)；**按 ADR-029 S1**（`DefaultConnector` 后追加 `FixedIdleConnector` 包装层覆写 `NextTimeout.after`；超时类别**自计时**判定——经 rustls 后 `ErrorKind` 为 `Other` 非 `TimedOut`；超时后连接被丢弃 ⇒ 重试走新连接） | **T1**（T0 ✅） | ⏳ 待 T1 | AC-7…AC-11 |
+| T1 | `ProviderError::{Timeout, InvalidPayload, EmptyResponse}` + `DeliveryGoal` / `StreamVerdict` / `classify()` 纯函数 + `TimeoutBudget` | — | ✅ **已完成**（`f2bdb43` + `b9e5a61` → merge `dd0c642`，见 §2） | Issue §7 AC-1…AC-6 + §8 TC |
+| **T2（下一任务）** | 流层活性契约：`T_first_byte`(30s) / `T_idle`(60s) / `T_total`(300s, config 覆盖, 0 关)；**按 ADR-029 S1**（`DefaultConnector` 后追加 `FixedIdleConnector` 包装层覆写 `NextTimeout.after`；超时类别**自计时**判定——经 rustls 后 `ErrorKind` 为 `Other` 非 `TimedOut`；超时后连接被丢弃 ⇒ 重试走新连接） | T0 ✅ + T1 ✅ | ⏳ **未开工（依赖已全解除）** | AC-7…AC-11 |
 | T3 | 重试器：可重试/不可重试判定 + 退避 `1s,2s,4s`（**睡眠合计上限 7s**）+ `RunEvent::Retrying` 留痕 | T2 | ⏳ 未开工 | AC-12、AC-14 |
 | **T4** | **TUI 自救兜底**（A1 三路径统一 / A2 panic 兜底 / A3 Esc 当场脱离） | **—** | ✅ **本次完成**（见 §2） | AC-7b、AC-15、AC-13 |
 | T5 | 契约 ③ 渲染（`Retrying` 提示沿用既有文本块样式）+ 文档 | T3 | ⏳ 未开工 | AC-14 |
 | T6 | 四面 e2e（`e2e.sh --mock-hang`）+ 文档收口 | T5 | ⏳ 未开工 | AC-15、§8 e2e 组 |
 
-关键路径：~~T0~~✅ → **T2 → T3 → T5 → T6**；`T1` 与 T0 解耦（现役前置），`T4` 已完成。
+关键路径：~~T0~~✅ → ~~T1~~✅ → **T2 → T3 → T5 → T6**；`T4` 已完成。
+
+## 1.1 本次交付：T1（core 侧类型与纯逻辑）
+
+**改动面**：`crates/core/src/provider/{error,mod,stream_contract,client}.rs`（`f2bdb43` +359、`b9e5a61` +82/−25 → merge `dd0c642`）。**纯类型 + 纯函数 + 单测，零流层接线**（`with_budget` 属 T2）。
+
+| 交付物 | 位置 | 内容 |
+| --- | --- | --- |
+| ① 三错误变体 | `error.rs` | `Timeout{phase, elapsed}` / `InvalidPayload{url, head_excerpt}` / `EmptyResponse{url}` + `TimeoutPhase{FirstByte, Idle, Total}`；Display 全为**可操作文案**（含下一步建议；沿 #77 红线 R13 口径） |
+| ② 300B 摘要助手 | `error.rs` `truncate_utf8_head` | ≤300B、UTF-8 字符边界安全回退、超限尾加 `…`；5 项单测（ASCII/多字节/边界/极小/文案含 url） |
+| ③ 交付目标 | `stream_contract.rs` `DeliveryGoal{Text,ToolCall,Either}` | 聚合级判据 `is_met(text_nonempty, tool_call_complete)`（§6.1 表）；**不得用「收到了字节」当交付**写进 doc |
+| ④ 三态判定 | `stream_contract.rs` `StreamVerdict{Valid,Neutral,Invalid(InvalidReason)}` + `classify()` 纯函数 | 单载荷纯判：非空文本/Reasoning ⇒ Valid、tool_calls ⇒ Valid、合法 finish/usage ⇒ Valid；空 delta、`finish_reason:""` ⇒ Neutral；结构层无效（R1/R2/未知 `event:`）属 T2 流层（`InvalidReason::{Structural, Mismatched}` 已定义供其用） |
+| ⑤ 预算类型 | `client.rs` `TimeoutBudget{first_byte,idle,total}` | 缺省 30s/60s/300s 常量 + `Default`；0 = 关闭语义写进 doc；`with_budget` 留 T2（T1 不交无行为假接口） |
+
+### 1.1.1 实施期规格歧义处置（**显式登记，非静默变更**）
+
+§6.7 注册文本的 `classify(&self, api, payload, goal)` 存在四处内部矛盾，实施裁定如下（`_api`/`_goal` 前缀下划线即登记形态）：
+
+| # | 歧义 | 处置 | 依据 |
+| --- | --- | --- | --- |
+| 1 | 注册写「纯函数」却带 `&self` | **去 `&self`**，改自由函数 `classify(api, event, goal)` | 纯函数优先；无状态载体是自我矛盾 |
+| 2 | 注册输入是 `payload: &str`，但三态判据实际锚在**解析后的事件**（`StreamEvent`） | 输入改 `&StreamEvent`；payload 字符串级判定（R1/R2/坏 JSON）属 T2 流层 | stream_contract 只做单载荷语义判，不做解析 |
+| 3 | `goal` 是否参与单载荷三态 | **不参与**（保留参数占位，签名面与注册一致）：§6.3 三态判据与 goal 无关，§10 明确 reasoning 无论 goal 均为有效进度；goal 只在聚合级 `DeliveryGoal::is_met` 生效 | 避免同一 chunk 因 goal 不同在 Valid/Neutral 间漂移 ⇒ 计数器不稳定 |
+| 4 | 「尚未含 id/model 的 chunk ⇒ 中性」vs「内容非空 ⇒ 有效」谁优先 | **「内容非空 ⇒ 有效」优先**；id/model 比对需要跨载荷期望值，整体属 T2 流层 | 若中性优先，纯补全型 chunk（无 id/model、只有 delta 文本）会被误判中性，在 §6.4 R3 下白白触发更早 fail-loud，`T_idle` 也会被误伤 |
+| 5 | `[DONE]` 不在 §6.3 有效清单 | 判 **Valid**（协议终止符，经 `StreamEvent::Done{finish_reason:None}` 通道） | 规格缺口，实施期补齐并在模块头登记 |
+
+### 1.1.2 测试与门禁
+
+新增 10 项单测：`stream_contract.rs` 5 项（`tc_ac1_1_valid_signals` / `tc_ac1_2_neutral_signals` / `tc_ac1_3_done_is_valid` / `tc_ac1_4_goal_agnostic_per_chunk` / `tc_ac1_5_goal_is_met_truth_table`）+ `error.rs` 5 项（截断 ASCII/UTF-8/极小 + 三阶段文案 + 两变体文案）。`provider` 过滤 75 passed / 0 failed；`soxbot-core` lib 全量 427 passed。
+
+门禁（`classify ⇒ track=light contract_check=0 gates=unit,coverage,ci-check`，合并后复跑）：
+
+| 门禁 | 结果 |
+| --- | --- |
+| `unit` | **[PASS]**（workspace 全量） |
+| `coverage` | **[PASS]** 行覆盖 **95.04%**（下限 95%）✓；扫描面断言 ✓（92 .rs ⊆ 跟踪 94） |
+| `ci-check` | **[PASS]**（ALLOW-LIST 仅 informational） |
 
 ## 2. 本次交付：T4（TUI 自救兜底）
 
@@ -70,8 +106,8 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 
 ## 3. 未决与后续
 
-- **T0 = #153 已完成**（S1 胜出，ADR-029 `accepted`，2026-10-10 业主批准 + spike 覆盖率豁免）⇒ T2 的机制障碍已清除，等 **T1** 完成后 T2 可开工。
-  业主尚需批准两项（R6 不可自批）：ADR-029 `proposed`→`accepted`；`spikes/` 覆盖率豁免（不批准则 spike 代码移出仓库、保留日志与结论）。
+- **T0 = #153 已完成并关闭**（S1 胜出；ADR-029 `accepted` + `spikes/` 覆盖率豁免，2026-10-10 业主批准）。
+- **T1 已完成**（见 §1.1）⇒ **T2 依赖全部解除，下一任务**。
 - `T4` 已消除「panic 卡死」与「Esc 卡死」两个放大器，但**主症状（事件流中断后永久「思考中」）仍需 T2 的超时**才能根治。
 - Issue §13 #5（**F2**：advisor 通道同源超时缺陷是否另立 Issue）仍待业主裁决。
 - 工作树另有 4 个**与本 Issue 无关**的 `cargo fmt` 差异（`crates/cli/src/args.rs`、`crates/cli/src/main.rs`、
