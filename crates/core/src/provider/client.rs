@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use super::config::{Api, SelectedModel};
 use super::error::ProviderError;
+use super::fixed_idle;
 use super::thinking::ThinkingLevel;
 use crate::encoding::base64_encode;
 use crate::prompt::ToolDef;
@@ -394,6 +395,16 @@ impl ChatStream {
             inner: Box::new(BufReader::new(std::io::Cursor::new(body.to_string()))),
             api,
             finished: false,
+            budget: None,
+            url: "<测试流>".into(),
+            started: std::time::Instant::now(),
+            got_first_byte: false,
+            last_valid_at: None,
+            saw_any_data_line: false,
+            saw_sse_frame: false,
+            got_valid: false,
+            consecutive_neutral: 0,
+            head_excerpt: String::new(),
         }
     }
 }
@@ -406,6 +417,26 @@ pub struct ChatStream {
     finished: bool,
     /// 单载荷多事件缓冲（#92：tool_calls 与 finish_reason 同块时按序交付，不得丢弃）。
     pending: std::collections::VecDeque<StreamEvent>,
+    /// 流活性看门狗预算（#152 §6.2/§6.7；`None` = 看门狗关闭，行为与 T2 前一致）。
+    budget: Option<TimeoutBudget>,
+    /// 目标 url（错误文案 / InvalidPayload 摘要用）。
+    url: String,
+    /// 流开始时刻（T_first_byte / T_total 起算点；构造即请求发出后）。
+    started: std::time::Instant,
+    /// 首个 `data:` 载荷是否已到（T_first_byte → T_idle 切换）。
+    got_first_byte: bool,
+    /// 最后一次**有效**载荷时刻（T_idle 起算点；`None` = 尚无有效载荷）。
+    last_valid_at: Option<std::time::Instant>,
+    /// 流里是否出现过 `data:` 行（EOF 判 EmptyResponse vs 正常收尾的依据）。
+    saw_any_data_line: bool,
+    /// 流里是否出现过**合法 SSE 帧**（R1 判定；对 banner HTML 恒为 false）。
+    saw_sse_frame: bool,
+    /// 是否已收到至少一个有效载荷（§6.3 Valid；T_idle 重置 + EmptyResponse 判定）。
+    got_valid: bool,
+    /// 连续中性载荷计数（§6.4 R3：连续 5 中性且零有效 ⇒ fail-loud）。
+    consecutive_neutral: u32,
+    /// 响应体头部摘要（≤300B；非 SSE 行逐行累积，供 R1/R2 的 InvalidPayload）。
+    head_excerpt: String,
 }
 
 // 手实现：内部是泛型 Read 句柄，无需/不可 derive；测试的 expect_err 只需要 Debug 存在。
@@ -452,6 +483,92 @@ impl Default for TimeoutBudget {
     }
 }
 
+/// §6.4 R3：连续中性载荷且零有效进度的 fail-loud 阈值。
+const NEUTRAL_RUN_LIMIT: u32 = 5;
+
+impl ChatStream {
+    /// 挂上流活性看门狗（#152 §6.7 注册契约；T2 接线点）。
+    ///
+    /// - `budget` 任一预算为 `Duration::ZERO` = 该项关闭；三项全零等价于不挂（行为与
+    ///   T2 前一致）；
+    /// - 判定全部**流层自计时**（ADR-029 §7 副产品①）：经 rustls 后读超时的
+    ///   `io::ErrorKind` 为 `Other` 而非 `TimedOut`，不得依赖 `ErrorKind`；
+    /// - 超时/坏载荷后连接被丢弃（ADR-029 §7 副产品②）⇒ T3 重试必然走新连接。
+    #[must_use]
+    pub fn with_budget(mut self, budget: TimeoutBudget) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    /// 看门狗判定（自计时；`None` 预算 ⇒ 永不触发）。
+    ///
+    /// 优先级（§6.2/§6.4）：`T_total` ≥ `T_first_byte`/`T_idle`（总预算先于阶段预算，
+    /// 避免阶段预算文案掩盖总超时）。中性载荷**不重置** `T_idle`（§6.3）。
+    fn check_watchdog(&self) -> Option<ProviderError> {
+        let b = self.budget?;
+        let elapsed = self.started.elapsed();
+        if !b.total.is_zero() && elapsed >= b.total {
+            return Some(ProviderError::Timeout {
+                phase: super::error::TimeoutPhase::Total,
+                elapsed,
+            });
+        }
+        if !self.got_first_byte {
+            if !b.first_byte.is_zero() && elapsed >= b.first_byte {
+                return Some(ProviderError::Timeout {
+                    phase: super::error::TimeoutPhase::FirstByte,
+                    elapsed,
+                });
+            }
+        } else if !b.idle.is_zero()
+            && let Some(t) = self.last_valid_at
+            && t.elapsed() >= b.idle
+        {
+            return Some(ProviderError::Timeout {
+                phase: super::error::TimeoutPhase::Idle,
+                elapsed: t.elapsed(),
+            });
+        }
+        None
+    }
+
+    /// §6.4 R1/R2 的载荷摘要累积：非 `data:` 行并入 head（≤300B）。
+    fn push_head(&mut self, line: &str) {
+        if self.head_excerpt.len() < 300 {
+            let room = 300 - self.head_excerpt.len();
+            let take = line.len().min(room);
+            self.head_excerpt.push_str(&line[..take]);
+            self.head_excerpt.push('\n');
+        }
+    }
+
+    /// 记录一个有效载荷（重置 T_idle + R3 计数清零）。
+    fn mark_valid(&mut self) {
+        self.got_valid = true;
+        self.got_first_byte = true;
+        self.last_valid_at = Some(std::time::Instant::now());
+        self.consecutive_neutral = 0;
+    }
+
+    /// 记录一个中性载荷（不重置 T_idle；推进 R3 计数）。
+    fn mark_neutral(&mut self) -> Option<ProviderError> {
+        self.got_first_byte = true;
+        self.consecutive_neutral += 1;
+        if self.consecutive_neutral >= NEUTRAL_RUN_LIMIT && !self.got_valid {
+            return Some(self.invalid_payload());
+        }
+        None
+    }
+
+    /// §6.4：InvalidPayload（头部摘要 ≤300B，脱敏由调用面负责）。
+    fn invalid_payload(&self) -> ProviderError {
+        ProviderError::InvalidPayload {
+            url: self.url.clone(),
+            head_excerpt: super::error::truncate_utf8_head(&self.head_excerpt, 300),
+        }
+    }
+}
+
 impl Iterator for ChatStream {
     type Item = Result<StreamEvent, ProviderError>;
 
@@ -466,11 +583,37 @@ impl Iterator for ChatStream {
             return Some(Ok(ev));
         }
         loop {
+            // 看门狗（自计时，ADR-029 §7①）：阻塞 read 返回后先查预算，避免「读到了
+            // 但太晚」与「下一轮才查」的窗口。挂了预算时每轮读前也查一次。
+            if self.budget.is_some()
+                && let Some(err) = self.check_watchdog()
+            {
+                self.finished = true;
+                return Some(Err(err));
+            }
             let mut line = String::new();
             match self.inner.read_line(&mut line) {
                 Ok(0) => {
-                    // EOF：openai 无 [DONE] 的结束也按 Done 收尾（llama.cpp 行为差异容忍）。
                     self.finished = true;
+                    // spike 副产品①：读错误先过看门狗自计时，再降级为 IO 错
+                    // （S1 层把 SO_RCVTIMEO 设为 min(T_idle,T_total)，静默读在
+                    // 对端不关时到点报错；此时不能误报 Network）。
+                    if let Some(err) = self.check_watchdog() {
+                        return Some(Err(err));
+                    }
+                    if !self.got_valid {
+                        if !self.head_excerpt.is_empty() {
+                            // 对端已断（非干净 EOF）但从未见过 SSE 帧：banner
+                            // 判定（§6.4 R1，非 SSE 结构）——不得谎报成功。
+                            return Some(Err(self.invalid_payload()));
+                        }
+                        // EOF 零有效（§6.4：空体/仅心跳）。
+                        return Some(Err(ProviderError::EmptyResponse {
+                            url: self.url.clone(),
+                        }));
+                    }
+                    // EOF（有有效载荷）：openai 无 [DONE] 的结束也按 Done 收尾
+                    // （llama.cpp 行为差异容忍）。
                     return Some(Ok(StreamEvent::Done {
                         finish_reason: None,
                     }));
@@ -478,23 +621,50 @@ impl Iterator for ChatStream {
                 Ok(_) => {}
                 Err(e) => {
                     self.finished = true;
+                    // 同上：先过看门狗（T_idle/T_total 自计时），不依赖 ErrorKind；
+                    // 未到点 ⇒ 真网络错误。若从未见 SSE 帧且头部非空 ⇒ banner（R1）。
+                    if let Some(err) = self.check_watchdog() {
+                        return Some(Err(err));
+                    }
+                    if !self.got_valid && !self.head_excerpt.is_empty() {
+                        return Some(Err(self.invalid_payload()));
+                    }
                     return Some(Err(ProviderError::Network {
-                        url: "<流中>".into(),
+                        url: self.url.clone(),
                         detail: format!("读取流失败：{e}"),
                     }));
                 }
             }
             let line = line.trim_end_matches(['\n', '\r']);
             let Some(payload) = line.strip_prefix("data:") else {
-                continue; // 非数据行（event:/注释/空行）跳过——SSE 规范允许
+                // 非 `data:` 行：空行 / 注释 / `event:` 行是 SSE 规范内成分（中性）；
+                // 其余（HTML banner 等）累积进 head 摘要。R1 在首个 data: 帧判定
+                // （见下），非 SSE 响应将永远走不到那里 —— 由 EOF 零有效兜成
+                // EmptyResponse，或在 T_total 到点时由看门狗裁决。
+                if !line.is_empty() && !line.starts_with(':') && !line.starts_with("event:") {
+                    self.push_head(line);
+                }
+                continue;
             };
             let payload = payload.trim();
             if payload.is_empty() {
                 continue;
             }
+            self.saw_any_data_line = true;
+            self.got_first_byte = true;
+            // §6.4 R1：首个 `data:` 帧之前若已累积出「非空且非 SSE 形态」的头部
+            // （例如 2xx + HTML banner），判定本轮交付不可能成立 ⇒ fail-loud，
+            // 不得静默 continue（现状 E8 缺陷的机械修复点之一）。
+            if !self.saw_sse_frame && !self.head_excerpt.is_empty() {
+                self.finished = true;
+                return Some(Err(self.invalid_payload()));
+            }
+            self.saw_sse_frame = true;
             match self.api {
                 Api::OpenAiCompletions => {
                     if payload == "[DONE]" {
+                        // [DONE] = 协议终止符（§6.3 缺口实施期补齐：判有效）。
+                        self.mark_valid();
                         self.finished = true;
                         return Some(Ok(StreamEvent::Done {
                             finish_reason: None,
@@ -505,6 +675,43 @@ impl Iterator for ChatStream {
                     // 工具调用收尾丢失）。[DONE]/EOF 仍是唯一收尾源。
                     match parse_openai_events(payload) {
                         Ok(evs) => {
+                            // §6.3 三态记账：有效重置 T_idle；中性不重置（R3 计数）。
+                            // 单载荷纯判委托 stream_contract::classify；坏 JSON 走原
+                            // Sse 错误（R2 的「data: 后非 JSON」亦在此——既有语义保留）。
+                            let verdict = if evs.is_empty() {
+                                crate::provider::stream_contract::StreamVerdict::Neutral
+                            } else {
+                                let any_valid = evs.iter().any(|e| {
+                                    matches!(
+                                        crate::provider::stream_contract::classify(
+                                            self.api,
+                                            e,
+                                            crate::provider::stream_contract::DeliveryGoal::Either,
+                                        ),
+                                        crate::provider::stream_contract::StreamVerdict::Valid,
+                                    )
+                                });
+                                if any_valid {
+                                    crate::provider::stream_contract::StreamVerdict::Valid
+                                } else {
+                                    crate::provider::stream_contract::StreamVerdict::Neutral
+                                }
+                            };
+                            match verdict {
+                                crate::provider::stream_contract::StreamVerdict::Valid => {
+                                    self.mark_valid();
+                                }
+                                crate::provider::stream_contract::StreamVerdict::Neutral => {
+                                    if let Some(err) = self.mark_neutral() {
+                                        self.finished = true;
+                                        return Some(Err(err));
+                                    }
+                                }
+                                crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
+                                    self.finished = true;
+                                    return Some(Err(self.invalid_payload()));
+                                }
+                            }
                             self.pending.extend(evs);
                             if let Some(ev) = self.pending.pop_front() {
                                 if matches!(ev, StreamEvent::Done { .. }) {
@@ -522,6 +729,40 @@ impl Iterator for ChatStream {
                 }
                 Api::AnthropicMessages => match parse_anthropic_payload(payload) {
                     Ok(evs) => {
+                        let verdict = if evs.is_empty() {
+                            crate::provider::stream_contract::StreamVerdict::Neutral
+                        } else {
+                            let any_valid = evs.iter().any(|e| {
+                                matches!(
+                                    crate::provider::stream_contract::classify(
+                                        self.api,
+                                        e,
+                                        crate::provider::stream_contract::DeliveryGoal::Either,
+                                    ),
+                                    crate::provider::stream_contract::StreamVerdict::Valid,
+                                )
+                            });
+                            if any_valid {
+                                crate::provider::stream_contract::StreamVerdict::Valid
+                            } else {
+                                crate::provider::stream_contract::StreamVerdict::Neutral
+                            }
+                        };
+                        match verdict {
+                            crate::provider::stream_contract::StreamVerdict::Valid => {
+                                self.mark_valid();
+                            }
+                            crate::provider::stream_contract::StreamVerdict::Neutral => {
+                                if let Some(err) = self.mark_neutral() {
+                                    self.finished = true;
+                                    return Some(Err(err));
+                                }
+                            }
+                            crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
+                                self.finished = true;
+                                return Some(Err(self.invalid_payload()));
+                            }
+                        }
                         self.pending.extend(evs);
                         if let Some(ev) = self.pending.pop_front() {
                             if matches!(ev, StreamEvent::Done { .. }) {
@@ -544,17 +785,37 @@ impl Iterator for ChatStream {
 /// openai-completions 实现。
 pub struct OpenAiCompletions {
     agent: ureq::Agent,
+    /// 流活性看门狗预算（#152 §6.2/§6.7；`None` = 看门狗关闭）。
+    budget: Option<TimeoutBudget>,
 }
 
 impl OpenAiCompletions {
-    /// 连接超时 10s（立案裁定 #5；总超时 M1a 不设——流式长对话由运行层管）。
+    /// 连接超时 10s（立案裁定 #5）；流超时按 #152 §6.2 三级预算（缺省 30s/60s/300s）。
+    ///
+    /// Agent 以 **ADR-029 S1 形态**组装（`DefaultConnector` + 末尾 `FixedIdle` 包装层，
+    /// `after = min(T_idle, T_total)`）：SO_RCVTIMEO 由 ureq 既有通路落到 socket，
+    /// 空闲到点后 `read` 返回、流层自计时判定超时类别。预算置 0 = 看门狗关闭。
     pub fn new() -> OpenAiCompletions {
+        Self::with_budget(TimeoutBudget::default())
+    }
+
+    /// 以自定义三级预算构造（`TimeoutBudget` 语义见类型 doc）。
+    pub fn with_budget(budget: TimeoutBudget) -> OpenAiCompletions {
+        // S1 层的固定空闲值取 min(T_idle, T_total)（§6.2.1：T_total 以 min 组合于同层；
+        // 两者任一为 0 时取非零者；全零 ⇒ 看门狗关闭，S1 层不装）。
+        let idle_floor = match (budget.idle.is_zero(), budget.total.is_zero()) {
+            (true, true) => Duration::ZERO,
+            (true, false) => budget.total,
+            (false, true) => budget.idle,
+            (false, false) => budget.idle.min(budget.total),
+        };
         let config = ureq::config::Config::builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .build();
         OpenAiCompletions {
-            agent: config.new_agent(),
+            agent: fixed_idle::make_agent(config, idle_floor),
+            budget: Some(budget),
         }
     }
 }
@@ -738,23 +999,45 @@ impl ChatTransport for OpenAiCompletions {
         if let Some(key) = &sel.api_key {
             req = req.header("Authorization", &format!("Bearer {key}"));
         }
-        send_and_stream(req, &body, Api::OpenAiCompletions, &url)
+        let stream = send_and_stream(
+            req,
+            &body,
+            Api::OpenAiCompletions,
+            &url,
+            self.budget.unwrap_or_default(),
+        )?;
+        Ok(stream)
     }
 }
 
 /// anthropic-messages 实现。
 pub struct AnthropicMessages {
     agent: ureq::Agent,
+    /// 流活性看门狗预算（#152 §6.2/§6.7；`None` = 看门狗关闭）。
+    budget: Option<TimeoutBudget>,
 }
 
 impl AnthropicMessages {
+    /// 连接超时 10s；流超时按 #152 §6.2 三级预算（同 openai 侧，ADR-029 S1 Agent）。
     pub fn new() -> AnthropicMessages {
+        Self::with_budget(TimeoutBudget::default())
+    }
+
+    /// 以自定义三级预算构造（与 [`OpenAiCompletions::with_budget`] 同语义）。
+    pub fn with_budget(budget: TimeoutBudget) -> AnthropicMessages {
+        let idle_floor = match (budget.idle.is_zero(), budget.total.is_zero()) {
+            (true, true) => Duration::ZERO,
+            (true, false) => budget.total,
+            (false, true) => budget.idle,
+            (false, false) => budget.idle.min(budget.total),
+        };
         let config = ureq::config::Config::builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .build();
         AnthropicMessages {
-            agent: config.new_agent(),
+            agent: fixed_idle::make_agent(config, idle_floor),
+            budget: Some(budget),
         }
     }
 }
@@ -987,7 +1270,14 @@ impl ChatTransport for AnthropicMessages {
         if let Some(key) = &sel.api_key {
             req = req.header("x-api-key", key);
         }
-        send_and_stream(req, &body, Api::AnthropicMessages, &url)
+        let stream = send_and_stream(
+            req,
+            &body,
+            Api::AnthropicMessages,
+            &url,
+            self.budget.unwrap_or_default(),
+        )?;
+        Ok(stream)
     }
 }
 
@@ -1015,11 +1305,32 @@ fn send_and_stream<T: Serialize>(
     body: &T,
     api: Api,
     url: &str,
+    budget: TimeoutBudget,
 ) -> Result<ChatStream, ProviderError> {
-    let resp = req.send_json(body).map_err(|e| ProviderError::Network {
-        url: url.to_string(),
-        detail: e.to_string(),
-    })?;
+    let started = std::time::Instant::now();
+    let resp = match req.send_json(body) {
+        Ok(r) => r,
+        Err(e) => {
+            // spike 副产品①（#152 §6.2.1）：超时类别**自计时**判定，不依赖
+            // `io::ErrorKind`（经 rustls 后为 `Other`）。S1 层把响应头等待的
+            // `NextTimeout.after` 同样覆写为 `min(T_idle, T_total)`，静默网关
+            // 在 send 阶段到点 ⇒ 结构化的 `ureq::Error::Timeout(_)`（非
+            // ErrorKind）+ 自计时 >= T_first_byte ⇒ 归类 FirstByte 超时。
+            if matches!(e, ureq::Error::Timeout(_)) {
+                let elapsed = started.elapsed();
+                if !budget.first_byte.is_zero() && elapsed >= budget.first_byte {
+                    return Err(ProviderError::Timeout {
+                        phase: super::error::TimeoutPhase::FirstByte,
+                        elapsed,
+                    });
+                }
+            }
+            return Err(ProviderError::Network {
+                url: url.to_string(),
+                detail: e.to_string(),
+            });
+        }
+    };
     if !resp.status().is_success() {
         let status = resp.status();
         // 体摘要：截前 300 字节（错误体可能含回显，M1a 照录但限长）。
@@ -1040,6 +1351,18 @@ fn send_and_stream<T: Serialize>(
         api,
         finished: false,
         pending: std::collections::VecDeque::new(),
+        // T2 接线：流活性看门狗按 transport 持有的预算开启（§6.2；`with_budget`
+        // 可覆盖；预算置 0 = 对应项关闭）。url 记入流，供看门狗错误文案。
+        budget: Some(budget),
+        url: url.to_string(),
+        started,
+        got_first_byte: false,
+        last_valid_at: None,
+        saw_any_data_line: false,
+        saw_sse_frame: false,
+        got_valid: false,
+        consecutive_neutral: 0,
+        head_excerpt: String::new(),
     })
 }
 
@@ -1532,6 +1855,81 @@ data: [DONE]\n\n";
 
         fn requests(mut self) -> Vec<u8> {
             self.handle.take().expect("handle").join().expect("join")
+        }
+
+        /// #152 T2 注入①（TC-AC1-1）：accept 后**不回任何字节**且不关连（半开/静默）。
+        fn start_silent() -> Mock {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let handle = thread::spawn(move || {
+                let (mut sock, _) = listener.accept().expect("accept");
+                // 读满请求头（让客户端发送完成），然后**静默**：不写、不关。
+                // 循环容错同下（EINTR 等单次错误不提前退出）。
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_done = false;
+                while !header_done {
+                    match std::io::Read::read(&mut sock, &mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                header_done = true;
+                            }
+                        }
+                    }
+                }
+                // 等待直到被对端关闭（看门狗超时后客户端 drop 连接）。
+                loop {
+                    match std::io::Read::read(&mut sock, &mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+                buf
+            });
+            Mock {
+                port,
+                handle: Some(handle),
+            }
+        }
+
+        /// #152 T2 注入②（TC-AC2-1）：先回响应头 + 3 个合法 SSE 帧，然后**静默不关**。
+        fn start_then_hang(head: &'static str, frames: &'static str) -> Mock {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let handle = thread::spawn(move || {
+                let (mut sock, _) = listener.accept().expect("accept");
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = std::io::Read::read(&mut sock, &mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let _ = sock.write_all(head.as_bytes());
+                let _ = sock.write_all(frames.as_bytes());
+                let _ = sock.flush();
+                // 静默等待对端关闭（看门狗超时后客户端 drop 连接）。
+                // 循环容错：单次 read 的 EINTR 等错误不得提前关连——否则客户端
+                // 会把「对端提前断开」误判成正常 EOF（偶发假 Done 的根因）。
+                loop {
+                    match std::io::Read::read(&mut sock, &mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {} // 客户端不会额外发数据；忽略后继续等
+                    }
+                }
+                buf
+            });
+            Mock {
+                port,
+                handle: Some(handle),
+            }
         }
     }
 
@@ -2260,5 +2658,365 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert!(matches!(err, ProviderError::Capability { .. }), "{err:?}");
         let msg = err.to_string();
         assert!(msg.contains("1024"), "错误须含数字与出路：{msg}");
+    }
+
+    // ── #152 T2：流层活性契约（§6.2/§6.4；ADR-029 S1）────────────────────
+
+    use std::time::Instant;
+
+    const TINY_BUDGET: TimeoutBudget = TimeoutBudget {
+        first_byte: Duration::from_millis(300),
+        idle: Duration::from_millis(300),
+        total: Duration::from_secs(5),
+    };
+
+    /// TC-AC1-1：accept 后不回字节 ⇒ T_first_byte 自计时到点，`Err(Timeout(FirstByte))`，
+    /// 耗时 ∈ [T, 1.5T]（spike 副产品①：ErrorKind 不可靠，看门狗自计时为准）。
+    #[test]
+    fn tc_ac1_1_first_byte_timeout() {
+        let mock = Mock::start_silent();
+        let transport = OpenAiCompletions::with_budget(TINY_BUDGET);
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let t0 = Instant::now();
+        // 静默网关在 send 阶段（响应头等待）即到点——S1 层把 RecvResponse 的
+        // after 同样覆写为固定值，首字节超时在 `stream()` 直接返回。
+        let err = transport
+            .stream(&s, &req(), false)
+            .expect_err("T_first_byte 应到点");
+        let took = t0.elapsed();
+        match err {
+            ProviderError::Timeout { phase, .. } => {
+                assert_eq!(phase, super::super::error::TimeoutPhase::FirstByte);
+            }
+            other => panic!("期望 Timeout(FirstByte)，得到 {other:?}"),
+        }
+        assert!(
+            took >= Duration::from_millis(300) && took <= Duration::from_millis(450),
+            "耗时应在 [T, 1.5T]：{took:?}"
+        );
+        drop(s); // 释放连接（S1：超时后连接被丢弃）
+        let _ = mock.requests();
+    }
+
+    /// TC-AC2-1：发 3 帧后静默 ⇒ 消费到事件后 `Err(Timeout(Idle))`，已收正文保留。
+    #[test]
+    fn tc_ac2_1_idle_timeout_after_frames() {
+        const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        const FRAMES: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"甲\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"乙\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
+        let mock = Mock::start_then_hang(HEAD, FRAMES);
+        let transport = OpenAiCompletions::with_budget(TINY_BUDGET);
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let stream = transport.stream(&s, &req(), false).expect("连接应建立");
+        let mut text = String::new();
+        let mut idle_err = false;
+        for ev in stream {
+            match ev {
+                Ok(StreamEvent::TextDelta(t)) => text.push_str(&t),
+                Ok(StreamEvent::ReasoningDelta(_))
+                | Ok(StreamEvent::ToolCallDelta { .. })
+                | Ok(StreamEvent::Usage(_)) => {}
+                Ok(StreamEvent::Done { .. }) => {
+                    panic!("静默流不得产 Done（§6.4 禁假收尾）；已收 text={text:?}")
+                }
+                Err(ProviderError::Timeout { phase, .. }) => {
+                    assert_eq!(phase, super::super::error::TimeoutPhase::Idle);
+                    idle_err = true;
+                    break;
+                }
+                Err(other) => panic!("期望 Timeout(Idle)，得到 {other:?}"),
+            }
+        }
+        assert!(idle_err, "T_idle 必须到点");
+        assert_eq!(text, "甲乙丙", "已收正文保留（AC-2）");
+        drop(s);
+        let _ = mock.requests();
+    }
+
+    /// TC-AC3-1：2xx + HTML banner（close-delimited）⇒ `InvalidPayload`（R1），
+    /// **不得**产 Done/谎报成功；head_excerpt ≤300B 且含 `<!DOCTYPE`（AC-3/TC-AC3-2）。
+    #[test]
+    fn tc_ac3_1_banner_is_invalid_payload() {
+        const BANNER: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n\
+<!DOCTYPE html><html><body>gateway banner page</body></html>";
+        let mock = Mock::start(BANNER);
+        let transport = OpenAiCompletions::with_budget(TimeoutBudget::default());
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let mut stream = transport.stream(&s, &req(), false).expect("连接应建立");
+        let mut saw_done = false;
+        let err = loop {
+            match stream.next() {
+                Some(Ok(StreamEvent::Done { .. })) => {
+                    saw_done = true;
+                    continue;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => break e,
+                None => panic!("流应产出错误（EmptyResponse 或 InvalidPayload）"),
+            }
+        };
+        assert!(!saw_done, "banner 不得被当成功收尾（E8 修复）");
+        match err {
+            ProviderError::InvalidPayload { head_excerpt, .. } => {
+                assert!(head_excerpt.contains("<!DOCTYPE"), "{head_excerpt}");
+                assert!(head_excerpt.len() <= 300);
+            }
+            other => panic!("期望 InvalidPayload，得到 {other:?}"),
+        }
+        drop(s);
+        let _ = mock.requests();
+    }
+
+    /// TC-AC3-2：banner 摘要 ≤300B 且含 `<!DOCTYPE` 前缀；EOF 零有效且已见
+    /// 非 SSE 字节 ⇒ `InvalidPayload`（R1：非 SSE 结构；§6.4 banner 优先于 EmptyResponse）。
+    #[test]
+    fn tc_ac3_2_head_excerpt_shape() {
+        let body = "<!DOCTYPE html>\n<html>banner</html>\n";
+        let mut stream = ChatStream::from_sse_text(Api::OpenAiCompletions, body)
+            .with_budget(TimeoutBudget::default());
+        let err = loop {
+            match stream.next() {
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => break e,
+                None => panic!("应有错误"),
+            }
+        };
+        match err {
+            ProviderError::InvalidPayload { head_excerpt, .. } => {
+                assert!(head_excerpt.contains("<!DOCTYPE"), "{head_excerpt}");
+                assert!(head_excerpt.len() <= 300, "{}", head_excerpt.len());
+            }
+            other => panic!("期望 InvalidPayload，得到 {other:?}"),
+        }
+    }
+
+    /// R1 精确判定：首部已有非 SSE 行 + 首个 data: 帧到达 ⇒ 立即 InvalidPayload（R1）。
+    #[test]
+    fn tc_ac3_2b_banner_then_data_is_invalid_payload_r1() {
+        let body = "<!DOCTYPE html>\ndata: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n";
+        let mut stream = ChatStream::from_sse_text(Api::OpenAiCompletions, body)
+            .with_budget(TimeoutBudget::default());
+        let err = stream.next().expect("应产错").expect_err("R1 应 fail-loud");
+        match err {
+            ProviderError::InvalidPayload { head_excerpt, .. } => {
+                assert!(head_excerpt.contains("<!DOCTYPE"), "{head_excerpt}");
+                assert!(head_excerpt.len() <= 300);
+            }
+            other => panic!("期望 InvalidPayload，得到 {other:?}"),
+        }
+    }
+
+    /// TC-AC4-1：空体（或仅心跳）⇒ `EmptyResponse`（与 banner 错误变体不同）。
+    #[test]
+    fn tc_ac4_1_empty_body_is_empty_response() {
+        // 纯心跳（SSE 注释）+ EOF：零有效载荷。
+        let body = ": ping\n\n: ping\n\n";
+        let mut stream = ChatStream::from_sse_text(Api::OpenAiCompletions, body)
+            .with_budget(TimeoutBudget::default());
+        let err = loop {
+            match stream.next() {
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => break e,
+                None => panic!("应有错误"),
+            }
+        };
+        assert!(
+            matches!(err, ProviderError::EmptyResponse { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// TC-AC11a-1：持续发合法 reasoning 直到 T_total ⇒ `Err(Timeout(Total))`。
+    #[test]
+    fn tc_ac11a_1_total_budget_timeout() {
+        let budget = TimeoutBudget {
+            first_byte: Duration::ZERO, // 关闭 first_byte（隔离 T_total）
+            idle: Duration::ZERO,       // 关闭 idle
+            total: Duration::from_millis(250),
+        };
+        // 无限发合法帧的本地 mock（每 50ms 一帧，永不停）。
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = std::io::Read::read(&mut sock, &mut tmp).unwrap_or(0);
+                if n == 0 {
+                    return buf;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+            for i in 0..100 {
+                let frame = format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"思{i}\"}}}}]}}\n\n"
+                );
+                if sock.write_all(frame.as_bytes()).is_err() || sock.flush().is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            // 不关：让 T_total 兑现。
+            thread::sleep(Duration::from_secs(2));
+            buf
+        });
+        let transport = OpenAiCompletions::with_budget(budget);
+        let s = sel(Api::OpenAiCompletions, port, None);
+        let t0 = Instant::now();
+        let mut stream = transport.stream(&s, &req(), false).expect("连接应建立");
+        let mut got_valid = 0usize;
+        let err = loop {
+            match stream.next() {
+                Some(Ok(StreamEvent::ReasoningDelta(_))) => {
+                    got_valid += 1;
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => break e,
+                None => panic!("T_total 应到点"),
+            }
+        };
+        match err {
+            ProviderError::Timeout { phase, .. } => {
+                assert_eq!(phase, super::super::error::TimeoutPhase::Total);
+            }
+            other => panic!("期望 Timeout(Total)，得到 {other:?}"),
+        }
+        assert!(got_valid > 0, "期间应收到有效载荷（区别于 T_first_byte）");
+        let took = t0.elapsed();
+        assert!(
+            took >= Duration::from_millis(250),
+            "T_total 起码等满预算：{took:?}"
+        );
+        drop(s);
+        let _ = server.join();
+    }
+
+    /// with_budget 覆盖缺省预算：预算注入后看门狗按新值工作（零预算 = 关闭）。
+    #[test]
+    fn tc_t2_with_budget_overrides_and_zero_disables() {
+        // 零预算 ⇒ 无看门狗：坏流按旧语义报 Sse（而非 Timeout）。
+        let body = "data: {bad\n\n";
+        let mut stream =
+            ChatStream::from_sse_text(Api::OpenAiCompletions, body).with_budget(TimeoutBudget {
+                first_byte: Duration::ZERO,
+                idle: Duration::ZERO,
+                total: Duration::ZERO,
+            });
+        let err = stream.next().expect("应产错").expect_err("坏 JSON");
+        assert!(matches!(err, ProviderError::Sse { .. }), "{err:?}");
+    }
+
+    /// §6.4 R3：连续中性载荷且零有效进度 ≥5 ⇒ fail-loud InvalidPayload。
+    #[test]
+    fn tc_t2_r3_neutral_run_fails_loud() {
+        // role-only 空 delta = 中性（§6.3）；5 连后第 5 次命中 R3。
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"晚\"}}]}\n\n",
+        );
+        let mut stream =
+            ChatStream::from_sse_text(Api::OpenAiCompletions, body).with_budget(TimeoutBudget {
+                first_byte: Duration::ZERO,
+                idle: Duration::ZERO,
+                total: Duration::from_secs(60),
+            });
+        let err = loop {
+            match stream.next() {
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => break e,
+                None => panic!("R3 应触发"),
+            }
+        };
+        assert!(
+            matches!(err, ProviderError::InvalidPayload { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// §6.4 R3 反例：中性被有效载荷打断 ⇒ 计数重置，不触发 R3（role-only 回归同源）。
+    #[test]
+    fn tc_t2_r3_reset_by_valid_event() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"中\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let stream =
+            ChatStream::from_sse_text(Api::OpenAiCompletions, body).with_budget(TimeoutBudget {
+                first_byte: Duration::ZERO,
+                idle: Duration::ZERO,
+                total: Duration::from_secs(60),
+            });
+        let mut text = String::new();
+        for ev in stream {
+            match ev.expect("R3 不应触发") {
+                StreamEvent::TextDelta(t) => text.push_str(&t),
+                StreamEvent::Done { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(text, "中");
+    }
+
+    /// head 摘要 300B 上限：超长 banner 截断到 ≤300B（truncate_utf8_head 接线）。
+    #[test]
+    fn tc_t2_head_excerpt_truncates_at_300b() {
+        let long_banner = format!("<!DOCTYPE html>{}\n", "x".repeat(500));
+        let mut stream = ChatStream::from_sse_text(Api::OpenAiCompletions, &long_banner)
+            .with_budget(TimeoutBudget::default());
+        let err = loop {
+            match stream.next() {
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => break e,
+                None => panic!("应有错误"),
+            }
+        };
+        match err {
+            ProviderError::InvalidPayload { head_excerpt, .. } => {
+                assert!(head_excerpt.len() <= 300, "{}", head_excerpt.len());
+                assert!(head_excerpt.starts_with("<!DOCTYPE"));
+            }
+            other => panic!("期望 InvalidPayload，得到 {other:?}"),
+        }
+    }
+
+    /// ChatStream 内 T_first_byte 臂：流已建、首个 data: 未到、预算到点 ⇒ FirstByte。
+    /// （生产路径 send 阶段先到点由 `stream()` 接管；本臂是流内防御，from_sse_text 可达。）
+    #[test]
+    fn tc_t2_first_byte_inside_stream() {
+        let body = ": heartbeat\n\n"; // 只有注释（中性），无 data: 帧
+        let mut stream =
+            ChatStream::from_sse_text(Api::OpenAiCompletions, body).with_budget(TimeoutBudget {
+                first_byte: Duration::from_millis(5),
+                idle: Duration::ZERO,
+                total: Duration::from_secs(60),
+            });
+        std::thread::sleep(Duration::from_millis(15)); // 让 first_byte 预算过期
+        let err = stream.next().expect("看门狗应到点").expect_err("FirstByte");
+        assert!(
+            matches!(
+                err,
+                ProviderError::Timeout {
+                    phase: super::super::error::TimeoutPhase::FirstByte,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
     }
 }
