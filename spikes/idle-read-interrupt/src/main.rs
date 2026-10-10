@@ -50,10 +50,22 @@ fn parse_args() -> Result<Args, String> {
                     other => return Err(format!("未知 case: {other}")),
                 })
             }
-            "--idle-ms" => idle_ms = it.next().ok_or("--idle-ms 缺值")?.parse().map_err(|e| format!("{e}"))?,
+            "--idle-ms" => {
+                idle_ms = it
+                    .next()
+                    .ok_or("--idle-ms 缺值")?
+                    .parse()
+                    .map_err(|e| format!("{e}"))?
+            }
             "--tls" => tls = true,
             "--label" => label = it.next().ok_or("--label 缺值")?,
-            "--grace-ms" => grace_ms = it.next().ok_or("--grace-ms 缺值")?.parse().map_err(|e| format!("{e}"))?,
+            "--grace-ms" => {
+                grace_ms = it
+                    .next()
+                    .ok_or("--grace-ms 缺值")?
+                    .parse()
+                    .map_err(|e| format!("{e}"))?
+            }
             other => return Err(format!("未知参数: {other}")),
         }
     }
@@ -122,10 +134,16 @@ fn main() {
     };
 
     // MR-1.1 环境固定项登记。
-    let proxy_vars = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"]
-        .iter()
-        .filter(|k| std::env::var(k).is_ok())
-        .count();
+    let proxy_vars = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+    ]
+    .iter()
+    .filter(|k| std::env::var(k).is_ok())
+    .count();
     println!(
         "ENV rustc=\"{}\" os=macOS/{} arch={} ureq=3.4.2 proxy_vars={} label={}",
         cmd1("rustc", &["-V"]),
@@ -256,11 +274,7 @@ fn main() {
 }
 
 /// S1 的驱动：`BufReader::read_line`（与产品 `client.rs:432` 同一原语）。
-fn run_s1(
-    agent: &ureq::Agent,
-    url: &str,
-    idle: Duration,
-) -> Result<(usize, &'static str), String> {
+fn run_s1(agent: &ureq::Agent, url: &str, idle: Duration) -> Result<(usize, &'static str), String> {
     use std::io::BufRead;
 
     let resp = agent
@@ -284,11 +298,14 @@ fn run_s1(
                 // 期望：S1 使读在 T_idle 后返回错误（TimedOut / Other）。
                 let kind = e.kind();
                 let _ = idle;
-                return Ok((frames, match kind {
-                    std::io::ErrorKind::TimedOut => "IdleTimeout",
-                    std::io::ErrorKind::WouldBlock => "IdleTimeout",
-                    _ => "ReadError",
-                }));
+                return Ok((
+                    frames,
+                    match kind {
+                        std::io::ErrorKind::TimedOut => "IdleTimeout",
+                        std::io::ErrorKind::WouldBlock => "IdleTimeout",
+                        _ => "ReadError",
+                    },
+                ));
             }
         }
     }

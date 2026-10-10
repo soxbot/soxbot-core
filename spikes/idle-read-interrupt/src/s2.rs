@@ -60,7 +60,11 @@ pub fn run(agent: &Agent, url: &str, idle: Duration) -> Result<Outcome, String> 
             Ok(l) if l.starts_with('\u{0}') => {
                 return Ok(Outcome {
                     frames,
-                    reason: if l.contains("EOF") { "Eof" } else { "ServerError" },
+                    reason: if l.contains("EOF") {
+                        "Eof"
+                    } else {
+                        "ServerError"
+                    },
                 });
             }
             Ok(l) => {

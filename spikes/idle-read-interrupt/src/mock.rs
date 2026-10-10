@@ -218,9 +218,9 @@ pub fn tls_fixture() -> std::io::Result<(Arc<rustls::ServerConfig>, Vec<u8>)> {
         .map_err(|e| std::io::Error::other(format!("rcgen ca der: {e}")))?;
 
     let certs = vec![rustls::pki_types::CertificateDer::from(leaf_der)];
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
-        rustls::pki_types::PrivatePkcs8KeyDer::from(key_der),
-    );
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        key_der,
+    ));
     let cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
