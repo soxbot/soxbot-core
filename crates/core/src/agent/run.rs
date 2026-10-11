@@ -2387,16 +2387,9 @@ mod tests {
     fn tc_t3_retry_backoff_exhausts_at_three() {
         let (_d, sandbox) = fixture();
         let model = sel();
-        // 第 1 次：发一段正文后 EOF 断流（from_sse_text 无 [DONE] ⇒ EOF）。
-        // ChatStream::from_sse_text EOF 且有有效载荷 ⇒ Done{None}（llama.cpp 容忍）
-        // ⇒ 不会走到 stream_error；改用 send 阶段不可重试错误 + 已收载荷组合不可行。
-        // 改用：第 1 次返回含正文但中断的流——用 Idle 超时错误模拟中途断？
-        // from_sse_text 不超时。改用自定义 transport：返回流后再从迭代器里挙错。
-        struct MidStreamFail;
-        // 简化：直接验证 send 阶段 4xx（不可重试）不重试，已足够锚定分类面；
-        // 「已收载荷禁止重试」由 `got_payload` 门控的单元级断言覆盖（见下）。
-        let _ = MidStreamFail;
-        let transport = ScriptedTransport::new(vec![]); // 脚本耗尽 ⇒ Network（可重试）
+        // 脚本耗尽 ⇒ `ProviderError::Network`（is_retryable = true）⇒ 退避 1s/2s/4s
+        // 共 3 次后耗尽 ⇒ Failed；请求计数 == 4（1 原始 + 3 重试，均 send 阶段失败）。
+        let transport = ScriptedTransport::new(vec![]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
         let loop_ = AgentLoop::new(
