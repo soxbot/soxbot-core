@@ -249,3 +249,22 @@ LC_ALL=C bash <脚本>   # C locale
 | **规则单一真相源** | 被验规则**入仓**；测试**不得**再抄一份副本（双真相源必然漂移） |
 | **逐条回放** | 清单类判据（"某类构造的完整清单"）须对**每一条**做双向断言，而非抽样；用**批量 stdin** 覆盖全清单（避免 N 次进程开销） |
 | **BRE / ERE 陷阱** | `grep` 默认 BRE：`\(` 是**分组**不是字面括号。断言含 `()`、`+`、`?` 时必须 `-E` 并转义——本仓已因此**两次**写出假绿/假红 |
+
+## 10. e2e 可重复验证方法（mock + 隔离）
+
+**场景**：验证 wire 层/协议层行为（如 [ADR-030](../../../docs/design/decisions/adr-030-context-provenance.md) provenance）时，单元测试够不到「真实二进制 + 真实 HTTP」；而实机连真实 LLM **不可重复**（概率性 + 烧 token）。**mock provider + 隔离 HOME** 是确定性、可重复、可幂等的中间路径。
+
+**模式**（以 [`tests/e2e/case-adr030-provenance.sh`](../../../tests/e2e/case-adr030-provenance.sh) 为范本）：
+
+| 要素 | 做法 |
+| --- | --- |
+| 真实二进制 | `target/debug/soxbot -p "<goal>" -a`（非交互 + 自动批准） |
+| mock provider | python socket 脚本，按请求序号回固定 SSE（不连真实 LLM、不烧 token） |
+| 隔离 | 临时 HOME（`mktemp -d`）+ 随机端口 + `cleanup` trap ⇒ 零状态累积、幂等 |
+| 抓证据 | mock 把请求 body 落隔离目录，脚本 `grep` 断言 |
+| 判定 | `grep` 命中 ⇒ pass（确定性，无概率性）；含正向（命中）+ 负向（不误伤）双向断言 |
+
+**适用**：wire 拼装层行为、协议字段、工具结果回注、重试语义（见 `case-tc-ac12-mock-hang.sh` 四面一致）。
+**不适用**：模型推理质量（概率性，需 spike 量化——见 ADR-030 §5 待验证事项 2）。
+
+**纪律**：mock 的 body 落盘路径**必须**用脚本传入的隔离目录（`mktemp -d`），**不**写共享 `/tmp` 固定名（避免并发冲突 + 幂等）；`cleanup` trap 保证零残留。
