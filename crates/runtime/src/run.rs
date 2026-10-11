@@ -18,7 +18,9 @@ use soxbot_core::agent::contract::format_contract;
 use soxbot_core::agent::{AgentLoop, RunOutcome};
 use soxbot_core::mcp::McpPool;
 use soxbot_core::prompt::{SkillLibrary, SkillRoots};
-use soxbot_core::provider::client::{AnthropicMessages, ChatTransport, OpenAiCompletions};
+use soxbot_core::provider::client::{
+    AnthropicMessages, ChatTransport, OpenAiCompletions, TimeoutBudget,
+};
 use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
 use soxbot_core::tools::approval::ApprovalStack;
 use soxbot_core::tools::bash_tool::BashConfig;
@@ -495,6 +497,27 @@ fn first_message_for_session(
     Ok(msg)
 }
 
+/// #152 §6.2：`config.timeoutTotalSecs` → 流层三级预算（T2 遗留缺口补接）。
+///
+/// - `None`（缺省）= 30s/60s/300s；
+/// - `Some(n>0)` = 只覆写 `T_total=n`（`first_byte`/`idle` 保持缺省）；
+/// - `Some(0)` = **三项全零**（= 不挂看门狗，回退 T2 前行为；风险表「配置置 0
+///   = 关闭看门狗」原话——`ChatStream::with_budget` 文档：三项全零等价不挂）。
+#[must_use]
+pub fn timeout_budget(config: &Config) -> TimeoutBudget {
+    let mut b = TimeoutBudget::default();
+    if let Some(secs) = config.timeout_total_secs {
+        if secs == 0 {
+            b.first_byte = std::time::Duration::ZERO;
+            b.idle = std::time::Duration::ZERO;
+            b.total = std::time::Duration::ZERO;
+        } else {
+            b.total = std::time::Duration::from_secs(secs);
+        }
+    }
+    b
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_once(
     config: &Config,
@@ -539,8 +562,12 @@ pub fn run_once(
             .map_err(|e| format!("模型选择失败：{e}"))?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
-        soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
-        soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
+        soxbot_core::provider::config::Api::OpenAiCompletions => {
+            Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::AnthropicMessages => {
+            Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+        }
     };
     // #151：顾问模型选择（overrides.advisor > config.advisor_model；"provider/model" 或短名）。
     // 选择失败 ⇒ 不挂载 + stderr 告警（不静默）；AC-5 rank 配对不满足 ⇒ 同样不挂载。
@@ -720,8 +747,12 @@ pub fn run_once_in_session(
             .map_err(|e| format!("模型选择失败：{e}"))?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
-        soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(OpenAiCompletions::new()),
-        soxbot_core::provider::config::Api::AnthropicMessages => Box::new(AnthropicMessages::new()),
+        soxbot_core::provider::config::Api::OpenAiCompletions => {
+            Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::AnthropicMessages => {
+            Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+        }
     };
     // #151：顾问模型选择（同 run_once；overrides.advisor > config.advisor_model）。
     let advisor: Option<SelectedModel> =
@@ -1902,6 +1933,64 @@ mod tests {
             0,
             "零丢弃"
         );
+    }
+
+    /// #152 T6：`timeoutTotalSecs` → 预算推导（T2 遗留缺口补接的三分支）。
+    #[test]
+    fn t6_timeout_budget_from_config() {
+        use std::time::Duration;
+        // None ⇒ 全缺省（30/60/300）。
+        let mut cfg = config();
+        cfg.timeout_total_secs = None;
+        let b = timeout_budget(&cfg);
+        assert_eq!(b.first_byte, Duration::from_secs(30));
+        assert_eq!(b.idle, Duration::from_secs(60));
+        assert_eq!(b.total, Duration::from_secs(300));
+        // Some(n) ⇒ 只覆写 T_total。
+        cfg.timeout_total_secs = Some(600);
+        let b = timeout_budget(&cfg);
+        assert_eq!(b.total, Duration::from_secs(600));
+        assert_eq!(b.first_byte, Duration::from_secs(30), "first_byte 不受影响");
+        assert_eq!(b.idle, Duration::from_secs(60), "idle 不受影响");
+        // Some(0) ⇒ 三项全零 = 不挂看门狗（回退 T2 前行为）。
+        cfg.timeout_total_secs = Some(0);
+        let b = timeout_budget(&cfg);
+        assert_eq!(b.first_byte, Duration::ZERO);
+        assert_eq!(b.idle, Duration::ZERO);
+        assert_eq!(b.total, Duration::ZERO);
+    }
+
+    /// #152 T6：`config set timeoutTotalSecs` 通路（schema 键登记 + 复验通过）。
+    #[test]
+    fn t6_config_set_timeout_total_secs() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(root.path());
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("写 config.json");
+        crate::config_ops::set(&paths, "timeoutTotalSecs", "600").expect("set 成功");
+        let cfg = Config::load(&crate::config_ops::config_path(&paths)).expect("重载");
+        assert_eq!(cfg.timeout_total_secs, Some(600));
+        assert_eq!(
+            timeout_budget(&cfg).total,
+            std::time::Duration::from_secs(600)
+        );
+        // 0 = 关闭（落盘 + 复验不拒）。
+        crate::config_ops::set(&paths, "timeoutTotalSecs", "0").expect("set 0 成功");
+        let cfg = Config::load(&crate::config_ops::config_path(&paths)).expect("重载 0");
+        assert_eq!(cfg.timeout_total_secs, Some(0));
+        assert_eq!(timeout_budget(&cfg).total, std::time::Duration::ZERO);
     }
 
     /// #152 T3：Retrying ⇒ journal `run.retrying` 落盘（回放可见；AC-6）。

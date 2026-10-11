@@ -73,6 +73,13 @@ pub struct Config {
     /// rank 配对校验在会话启动 / 顾问设定 / 主模型切换时执行（§4.2 触发点 4 处）。
     #[serde(default)]
     pub advisor_model: Option<String>,
+    /// #152 §6.2：`T_total` 覆盖（秒，`config.timeoutTotalSecs`）。
+    ///
+    /// `None`（缺省）= 300s；`Some(n>0)` = `T_total=n`；`Some(0)` = **关闭看门狗**
+    /// （三项全零，回退 T2 前行为——风险表「配置置 0 = 关闭看门狗」原话；
+    /// `T_first_byte`/`T_idle` 未定义独立覆盖键，保持缺省）。
+    #[serde(default)]
+    pub timeout_total_secs: Option<u64>,
 }
 
 /// 图像处理配置（#131 T3.3：`images.autoResize`）。
@@ -350,6 +357,7 @@ impl Config {
             "defaultModel": {"type":"string"}, "defaultThinkingLevel": {"type":"string"},
             "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
             "theme": {"type":"string"}, "advisorModel": {"type":"string"},
+            "timeoutTotalSecs": {"type":"integer"},
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
