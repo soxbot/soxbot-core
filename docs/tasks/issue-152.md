@@ -169,12 +169,12 @@
 | --- | --- | --- | --- |
 | 1 | `timeoutTotalSecs=0` 关闭范围 | **三项全零**（整个看门狗关闭 = 回退 T2 前行为），非仅 `T_total` | §6.3 风险表原话「配置置 0 = 关闭看门狗（回退今日行为）」；`ChatStream::with_budget` 文档已写明三项全零等价不挂 |
 | 2 | TC-AC12-1 mock 场景选型 | **banner**（异常网关代表：InvalidPayload → 重试 ×3 → 耗尽 → 契约/journal 全链，~8s/面）；hang 场景（首字节 30s × 4 ≈ 2min/面）由单元测试 TC-AC1-1 覆盖耗时预算 | e2e 预算约束（四面全跑 ≤1min）；重试/终态/契约路径两场景完全同源 |
-| 3 | TUI 面的 e2e 驱动方式 | **PTY（`script -q`）+ `--tui-mode regular`**：注入 `` 提交目标，采集帧流断言重试提示与终态 | 实测可行（⟳ ×3 + 契约全在帧流）；AC-12 要求「四面各跑 mock 场景」，Rust 集成测试不满足「进程级四面」口径 |
+| 3 | TUI 面的 e2e 驱动方式 | **PTY（`script -q`）+ `--tui-mode regular`**：注入 `\r` 提交目标，采集帧流断言重试提示与终态 | 实测可行（⟳ ×3 + 契约全在帧流）；AC-12 要求「四面各跑 mock 场景」，Rust 集成测试不满足「进程级四面」口径 |
 | 4 | `-p` 旗序 | goal 后可跟 `--mode`（`-p` 面内旗）——`-p` 吞下一 token 为 goal，旗必须在 goal **后** | `args.rs` 解析顺序；e2e 用例钉住该行为 |
 
 ### 1.5.3 下一步
 
-**#152 全部任务（T0–T6）完成** ⇒ 剩：① 业主验收（AC 抽查 / test-acceptor 评级）；② 发布门（B 轨）。
+**#152 全部任务（T0–T6）完成** ⇒ 独立验收已执行：**首评 C（78/100，F5 阻塞）→ F5 修复后复验**；之后剩发布门（B 轨）与 F1 裁定（见 §3/§4.4）。
 
 ## 2. 本次交付：T4（TUI 自救兜底）
 
@@ -231,3 +231,55 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 - Issue §13 #5（**F2**：advisor 通道同源超时缺陷是否另立 Issue）仍待业主裁决。
 - 工作树另有 4 个**与本 Issue 无关**的 `cargo fmt` 差异（`crates/cli/src/args.rs`、`crates/cli/src/main.rs`、
   `crates/shell-tui/src/backend.rs`、`crates/shell-tui/src/render.rs`），**本次未提交**（不得夹带）。
+
+## 4. 验收记录（S6 · test-acceptor 独立验收）
+
+- 评审模型：`test-acceptor`（独立验收官）｜对象：#152 全部交付（T0–T6）@ main `587220f`
+- **结论：C（78 / 100）—— 不得进入 PR 阶段；修复 F5 并复验后可复评（预估 B ≈ 88）**（0 blocker / 2 major / 4 minor）
+- 完整报告：[`issue-152-acceptance.md`](issue-152-acceptance.md)
+
+### 4.1 门禁复跑（验收官独立执行，非引用实现方报告）
+
+| 门禁 | 结果 | 关键证据 |
+| --- | --- | --- |
+| `cargo test --workspace --lib` | **[PASS]** | 1025 passed / 0 failed（与基线一致） |
+| `gate.sh unit` / `ci-check` | **[PASS]** | `passed=1 failed=0` ×2 |
+| `gate.sh coverage` | **[PASS]** | 行覆盖 **95.08%**（本次复跑数字；下限 95%） |
+| `e2e.sh --mock-hang` | **[PASS]** | 四面 ✓ + 对端 CONN == 16 精确断言；stdout/journal 人工复核（契约 ①/③ 含 banner 摘要、TUI `⟳ 第 1/2/3 次重试`） |
+| rustfmt（交付面 12 文件） | **[PASS]** | 9 文件 rc=0；`config.rs` 4 处 diff 经**双版本对照**证实为既有债（pre-T6 `3d03bb2` 同 4 处，仅行号平移） |
+| clippy（干净树 HEAD vs pre-#152 基线） | **[PASS]** | 警告集合逐条一致（11 处既有债），**零新增零删除** |
+| `check-ac-tc-mapping.sh` | **[PASS]** | 仓级映射 13 AC 全有用例 |
+| `negative-tests.sh`（**T6 漏跑，验收官补跑**；干净树） | **[FAIL]** | `passed=192 failed=1`——TC-G-1 审计表漂移（+2 全在 F2 族），源头确证为 T6（见 F5） |
+| `locale-robust`（同为漏跑，验收官补跑） | **[PASS]** | `passed=5 failed=0 violations=0`（漏跑未造成实际缺陷） |
+
+### 4.2 反投机检查（全绿）
+
+11 交付文件零 `#[ignore]`/跳测/注释断言；e2e 断言硬度核验（CONN `-eq 16` 精确、rpc 非文本字节>0、空输出必红）；`tc_t5_*` 交叉负断言；既有断言 diff 逐 hunk 人工核验（**纯 rustfmt 拆行，无削弱**）；attempt 修复回归测试走**流中途**路径（原 bug 路径）；覆盖率 95.08% 为本次复跑。
+
+### 4.3 评分台账
+
+| 项 | 扣分 | 说明 |
+| --- | --- | --- |
+| 基线 | 100 | — |
+| F1（major，非阻塞待裁） | **−10** | §6.5 边界表第 3 行「round 2 不可重试」vs T5 裁定 #1「新工具轮重新计 3 次」**规格冲突未闭环** + 多轮中断场景零测试（实测安全分析：round 2 重试仅发生在 round 2 零载荷时，与首次成功交付等价，重复副作用风险≈0） |
+| **F5（major，阻塞 PR）** | **−10**（**按扣分表**：实现阶段绕过流程） | ① T6 漏跑机械触发的 `negative`+`locale-robust` 门禁（`classify-change.sh --files scripts/e2e.sh` ⇒ `gates=locale-robust,ci-check,negative`，T6 记账为 `unit,coverage,ci-check`）；② negative 补跑红：TC-G-1 审计表漂移（表 N=1344/合计=1393/F2=825 vs 实测 1346/1395/827）；③ 源头确证：审计表最后同步于 `5acd29a`，其后唯一动 `scripts/*.sh` 的提交即 T6 `064d8ef`——新增 F2 族判定行未按「同一提交内同步本表」纪律回写 `docs/agents/gate-judgment-audit.md`（属 `docs/agents/**`，验收官禁改） |
+| F2（minor） | −1 | TUI e2e 面 `sleep 2` 固定时序（实测 4/4 稳定） |
+| F3（minor） | −1 | banner 摘要「脱敏」仅实现限长（≤300B）无内容过滤 |
+| F4（minor） | 0 | 观察项：e2e 仅 banner 场景（裁定 #2 已登记）；`-p`/`json` 同路径为 Issue 刻意锁定 |
+| **合计** | **78** | **C**（70–79）——评级 < B，不得进入 PR 阶段 |
+
+无伪造类扣分（−30 项零命中）；台账自述各项与实测一致，但 T6 记账门禁集合本身漏项（F5）。
+
+### 4.4 验收后待办
+
+1. **F5 修复（主 Agent，阻塞 PR）**：同步 `docs/agents/gate-judgment-audit.md`（N 1344→1346、合计 1393→1395、F2 825→827 及 §4 对应行）+ 台账补记 T6 门禁集合违规 ⇒ 验收官重跑 `negative-tests.sh` 复验至绿（扣分留台账，不随修复消除；复评后预估 ≈ 88 → B）。
+2. **F1 上报主 Agent 裁定**（业主三选一，默认推荐 (a)：修 Issue §6.5 边界表向实现对齐 + 补一条多轮中断测试）；发布门前必须闭环。
+3. F2/F3/F4 minor 记录在案，不阻塞。
+4. 发布门（B 轨）另行执行 `release-gate.sh` 五步。
+### 4.4 F5 修复记录（主 Agent，验收官上报后处置）
+
+| 项 | 内容 |
+| --- | --- |
+| **缺陷确认** | T6（`064d8ef`）记账门禁集合 `unit,coverage,ci-check` 与 classify 机械判定不符：`classify-change.sh --files scripts/e2e.sh` ⇒ `gates=locale-robust,ci-check,negative`——`negative`/`locale-robust` 漏跑（违反「受影响门禁由脚本机械选择」）。验收官补跑：locale-robust PASS（无实际缺陷）；negative **FAIL**——TC-G-1 审计表漂移 +2（F2 族：`e2e.sh` 新增判定行未按「同一提交内同步本表」纪律回写） |
+| **修复** | `docs/agents/gate-judgment-audit.md` 五处回写：§现测规模 1393→1395 / N 1344→1346；§3 F2 825→827；§4① 旧面 1334→1336 / 定稿面 1344→1346（差=0 不变）；§4② 1393→1395 / 1344→1346；§4③ 1344→1346。漂移史补记第 11 条（含漏跑成因与暴露路径）；另修验收官编辑引入的 §1.5.2 表格行换行破坏 |
+| **复验** | 修复提交后干净树复跑 `negative-tests.sh`（workflow §2.3 次序：改→提交→复跑）⇒ 验收官终评 |
