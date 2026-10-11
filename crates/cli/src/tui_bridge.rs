@@ -42,6 +42,10 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             input: *input,
             output: *output,
         }),
+        // #152 T3：重试事件——Push 提示行（不迁移 7 态；禁止静默重试，AC-6）。
+        RunEvent::Retrying { attempt, reason } => {
+            UiAction::Push(format!("⟳ 第 {attempt} 次重试：{reason}"))
+        }
         RunEvent::Finished(outcome) => UiAction::Transition(match outcome {
             soxbot_core::agent::RunOutcome::Succeeded => TuiEvent::RunCompleted,
             soxbot_core::agent::RunOutcome::Failed(_)
@@ -100,6 +104,25 @@ mod tests {
             a2,
             UiAction::Transition(TuiEvent::NodeProgress { done: 2, total: 4 })
         );
+    }
+
+    /// #152 T3（AC-6）：Retrying ⇒ 提示行入流（不迁移 7 态；禁止静默重试）。
+    #[test]
+    fn retrying_translates_to_push_line() {
+        let a = translate_run_event(
+            &RunEvent::Retrying {
+                attempt: 2,
+                reason: "流空闲超时：60s 内没有下一个有效载荷（T_idle）——建议：…".into(),
+            },
+            &TuiState::Thinking,
+        );
+        match a {
+            UiAction::Push(line) => {
+                assert!(line.contains("第 2 次重试"), "{line}");
+                assert!(line.contains("T_idle"), "{line}");
+            }
+            other => panic!("期望 Push，得到 {other:?}"),
+        }
     }
 
     /// 文本增量：tool 态先产生产出迁移再入流（两动作按序）。

@@ -276,6 +276,11 @@ impl ToolCallAccumulator {
         }
     }
 
+    /// 是否已收到任何工具调用增量（#152 §6.5 AC-7b：已收有效载荷 ⇒ 不可重试）。
+    pub fn has_pending(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
     /// 收尾：按 index 序输出完整调用（无名槽位丢弃——残缺调用不可执行）。
     pub fn finish(self) -> Vec<ToolCallRequest> {
         self.slots
@@ -389,6 +394,30 @@ impl ChatStream {
     /// 测试支持：直接从 SSE 文本构造流（走真实解析路径）。
     ///
     /// 供本 crate 与组合层（runtime/cli）的 mock 测试使用——生产代码不应调用。
+    /// 测试支持：直接从 SSE 文本构造流（走真实解析路径）。
+    ///
+    /// 供本 crate 与组合层（runtime/cli）的 mock 测试使用——生产代码不应调用。
+    /// `cfg(test)` 附加：任意 reader 构造（组合层「流中断」测试用；不发布）。
+    #[cfg(test)]
+    pub(crate) fn from_buf_reader(api: Api, reader: Box<dyn BufRead + Send>) -> ChatStream {
+        ChatStream {
+            pending: std::collections::VecDeque::new(),
+            inner: reader,
+            api,
+            finished: false,
+            budget: None,
+            url: "<测试流>".into(),
+            started: std::time::Instant::now(),
+            got_first_byte: false,
+            last_valid_at: None,
+            saw_any_data_line: false,
+            saw_sse_frame: false,
+            got_valid: false,
+            consecutive_neutral: 0,
+            head_excerpt: String::new(),
+        }
+    }
+
     pub fn from_sse_text(api: Api, body: &str) -> ChatStream {
         ChatStream {
             pending: std::collections::VecDeque::new(),

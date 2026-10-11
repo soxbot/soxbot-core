@@ -13,13 +13,13 @@ use crate::provider::capability::{RequestNeed, estimate_tokens, plan_request};
 use crate::provider::client::{
     ChatMessage, ChatRequest, ChatTransport, StreamEvent, StreamUsage, ToolCallAccumulator,
 };
-use crate::provider::thinking::ThinkingLevel;
 use crate::provider::config::SelectedModel;
 use crate::provider::error::ProviderError;
+use crate::provider::thinking::ThinkingLevel;
 use crate::session::model::Role;
+use crate::tools::ToolOutput;
 use crate::tools::approval::ApprovalGate;
 use crate::tools::bash_tool::BashConfig;
-use crate::tools::ToolOutput;
 use crate::tools::registry::{Registry, ToolContext};
 use crate::tools::sandbox::PathSandbox;
 
@@ -55,6 +55,14 @@ pub struct AgentLoop<'a> {
     /// 配置 ⇒ `advisor_tool_def()` 注入工具段 + 主循环拦截执行（D1①）。
     pub advisor: Option<&'a SelectedModel>,
 }
+
+/// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
+/// **睡眠合计上限 7s（1+2+4）**——一行可改的单一真源。
+pub const RETRY_BACKOFF: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(4),
+];
 
 impl<'a> AgentLoop<'a> {
     /// 以默认轮次上限构造。
@@ -153,13 +161,19 @@ impl<'a> AgentLoop<'a> {
         };
 
         let outcome;
+        // #152 §6.5：重试重发不递增轮次、不重发 RoundStarted/Usage（不算新工具轮）。
+        let mut retry_in_progress = false;
         loop {
             // 取消检查点（裁定 #4：每轮开始）。
             if cancel.load(Ordering::SeqCst) {
                 outcome = RunOutcome::Cancelled;
                 break;
             }
-            rounds += 1;
+            // 顶部一次性消费（本轮是否为重试重发）。
+            let is_retry_pass = std::mem::take(&mut retry_in_progress);
+            if !is_retry_pass {
+                rounds += 1;
+            }
             if rounds > self.max_tool_rounds {
                 outcome = RunOutcome::Failed(format!(
                     "工具轮次超出上限（{}）——任务超出单轮工具预算，请拆分目标后重试",
@@ -169,12 +183,9 @@ impl<'a> AgentLoop<'a> {
             }
             on_event(&RunEvent::RoundStarted(rounds));
             // 用量上报（裁定 #6：AC-12 数据源；used 随轮次增长）。
-            let input_est = estimate_tokens(
-                &messages
-                    .iter()
-                    .map(|m| m.text_ref())
-                    .collect::<Vec<_>>(),
-            );
+            // #152 T3：重试重发不重复上报 Usage（不算新轮）。
+            let input_est =
+                estimate_tokens(&messages.iter().map(|m| m.text_ref()).collect::<Vec<_>>());
             // #108-T5：计费面收口——provider 真实 usage 优先（input+output）；无 ⇒ 估算诚实回落。
             // provider 真实累计优先；无 ⇒ 估算诚实回落（不混算防重复计）。
             let used = if cumulative_real > 0 {
@@ -182,13 +193,14 @@ impl<'a> AgentLoop<'a> {
             } else {
                 input_est + estimate_tokens(&[final_text.as_str()])
             };
-            on_event(&RunEvent::Usage {
-                used,
-                limit,
-                input: cumulative_in,
-                output: cumulative_out,
-            });
-
+            if !is_retry_pass {
+                on_event(&RunEvent::Usage {
+                    used,
+                    limit,
+                    input: cumulative_in,
+                    output: cumulative_out,
+                });
+            }
             // #131 T3.5：张数上限在**组装侧**判定——超限 fail-loud。
             // ★ 不得静默丢图：丢图 = 静默降级，用户会以为模型「看见了」。
             let image_count = crate::provider::client::total_images(&messages);
@@ -226,13 +238,43 @@ impl<'a> AgentLoop<'a> {
             };
             // #151 D5/AC-12：advisor 是否在本轮**可用集**里（过滤层同源判定）。
             // 未过过滤（`-xt advisor`/角色裁减/`-nt`）⇒ 模型硬调时落 registry fail-loud「未知工具」。
-            let advisor_active = self
-                .advisor
-                .is_some_and(|_| request.tools.iter().any(|d| d.name == crate::agent::advisor::ADVISOR_TOOL_NAME));
-            let mut stream = match self.transport.stream(self.model, &request, plan.use_tools) {
+            let advisor_active = self.advisor.is_some_and(|_| {
+                request
+                    .tools
+                    .iter()
+                    .any(|d| d.name == crate::agent::advisor::ADVISOR_TOOL_NAME)
+            });
+            // #152 §6.5 T3：重试子环——send 失败与流中途错误共同汇入；可重试分类
+            // （`is_retryable`）+ 「本轮零有效载荷」前提 + 退避 1s/2s/4s（≤3 次，
+            // 合计 ≤7s）；每次重试必发 `Retrying`（禁止静默，AC-6）。
+            // 已收有效载荷（TextDelta/ToolCallDelta/Usage，含已执行工具轮）⇒ 不可重试。
+            let mut attempt: u32 = 0;
+            let stream_res = loop {
+                match self.transport.stream(self.model, &request, plan.use_tools) {
+                    Ok(s) => break Ok(s),
+                    Err(e) if attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() => {
+                        attempt += 1;
+                        on_event(&RunEvent::Retrying {
+                            attempt,
+                            reason: e.to_string(),
+                        });
+                        std::thread::sleep(RETRY_BACKOFF[(attempt - 1) as usize]);
+                        // 退避中的取消检查点（已取消 ⇒ 不可重试，直接 Cancelled）。
+                        if cancel.load(Ordering::SeqCst) {
+                            break Err(e);
+                        }
+                    }
+                    Err(e) => break Err(e),
+                }
+            };
+            let mut stream = match stream_res {
                 Ok(s) => s,
                 Err(e) => {
-                    outcome = RunOutcome::Failed(e.to_string());
+                    outcome = if cancel.load(Ordering::SeqCst) {
+                        RunOutcome::Cancelled
+                    } else {
+                        RunOutcome::Failed(e.to_string())
+                    };
                     break;
                 }
             };
@@ -290,6 +332,27 @@ impl<'a> AgentLoop<'a> {
             }
             if let Some(e) = stream_error {
                 // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
+                // #152 §6.5：已收有效载荷（TextDelta/ToolCallDelta/Usage）⇒ 不可重试
+                //（正文可能已上屏/已落盘；AC-7b）——零有效载荷（首字节/静默/坏载荷）
+                // ⇒ 可重试，重新走同一请求。
+                let got_payload =
+                    !round_text.is_empty() || acc.has_pending() || stream_usage.is_some();
+                if !got_payload && attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() {
+                    attempt += 1;
+                    on_event(&RunEvent::Retrying {
+                        attempt,
+                        reason: e.to_string(),
+                    });
+                    std::thread::sleep(RETRY_BACKOFF[(attempt - 1) as usize]);
+                    // 退避中取消 ⇒ 不重试（诚实 Failed：错误是真因；取消只是打断退避）。
+                    if cancel.load(Ordering::SeqCst) {
+                        outcome = RunOutcome::Failed(e.to_string());
+                        break;
+                    }
+                    // 重发同一 request（rounds 不递增——不算新工具轮）。
+                    retry_in_progress = true;
+                    continue;
+                }
                 outcome = RunOutcome::Failed(e.to_string());
                 break;
             }
@@ -333,37 +396,35 @@ impl<'a> AgentLoop<'a> {
                     args: args.clone(),
                 });
                 // #151 T2：advisor 拦截（D1①：不进 registry::execute；只读咨询，免审批 D6）。
-                if call.name == crate::agent::advisor::ADVISOR_TOOL_NAME && advisor_active
-                    && let Some(advisor) = self.advisor {
-                        let started_at = std::time::Instant::now();
-                        let (out_text, ok, status, tokens_in, tokens_out) =
-                            self.execute_advisor(advisor, &messages, cancel);
-                        let duration_ms = started_at.elapsed().as_millis() as u64;
-                        executed += 1;
-                        on_event(&RunEvent::ToolFinished {
-                            name: call.name.clone(),
-                            ok,
-                            summary: crate::agent::events::truncate_tool_text(&out_text),
-                            duration_ms,
-                        });
-                        on_event(&RunEvent::AdvisingFinished {
-                            model: advisor.model.clone(),
-                            status,
-                            tokens_in,
-                            tokens_out,
-                        });
-                        messages.push(ChatMessage::tool_result(&call.id, &out_text));
-                        continue;
-                    }
-                    // 未配置但模型仍调（不该发生——未进工具段）⇒ 落 registry fail-loud。
-                let ctx = ToolContext::new(
-                    self.sandbox,
-                    self.gate,
-                    self.bash_config,
-                    &self.net_config,
-                )
-                .with_role_policy(self.role_policy.as_ref())
-                .with_image_auto_resize(self.image_auto_resize);
+                if call.name == crate::agent::advisor::ADVISOR_TOOL_NAME
+                    && advisor_active
+                    && let Some(advisor) = self.advisor
+                {
+                    let started_at = std::time::Instant::now();
+                    let (out_text, ok, status, tokens_in, tokens_out) =
+                        self.execute_advisor(advisor, &messages, cancel);
+                    let duration_ms = started_at.elapsed().as_millis() as u64;
+                    executed += 1;
+                    on_event(&RunEvent::ToolFinished {
+                        name: call.name.clone(),
+                        ok,
+                        summary: crate::agent::events::truncate_tool_text(&out_text),
+                        duration_ms,
+                    });
+                    on_event(&RunEvent::AdvisingFinished {
+                        model: advisor.model.clone(),
+                        status,
+                        tokens_in,
+                        tokens_out,
+                    });
+                    messages.push(ChatMessage::tool_result(&call.id, &out_text));
+                    continue;
+                }
+                // 未配置但模型仍调（不该发生——未进工具段）⇒ 落 registry fail-loud。
+                let ctx =
+                    ToolContext::new(self.sandbox, self.gate, self.bash_config, &self.net_config)
+                        .with_role_policy(self.role_policy.as_ref())
+                        .with_image_auto_resize(self.image_auto_resize);
                 // #136 TUI-1：耗时由**本层**测量（呈现层不得猜）。
                 let started_at = std::time::Instant::now();
                 let result = self.registry.execute(&call.name, &args, &ctx);
@@ -388,9 +449,7 @@ impl<'a> AgentLoop<'a> {
                     duration_ms,
                 });
                 messages.push(ChatMessage::tool_result_with_blocks(
-                    &call.id,
-                    out.text,
-                    out.blocks,
+                    &call.id, out.text, out.blocks,
                 ));
             }
             if cancelled_mid {
@@ -443,13 +502,7 @@ impl<'a> AgentLoop<'a> {
         advisor: &SelectedModel,
         messages: &[ChatMessage],
         cancel: &AtomicBool,
-    ) -> (
-        String,
-        bool,
-        crate::agent::advisor::AdvisorStatus,
-        u64,
-        u64,
-    ) {
+    ) -> (String, bool, crate::agent::advisor::AdvisorStatus, u64, u64) {
         use crate::agent::advisor::{ADVISOR_SYSTEM_PROMPT, AdvisorStatus, detect_outcome};
         // AC-2：全量会话（真源 = 内存 messages）；顾问系统提示替换主系统提示。
         let mut adv = Vec::with_capacity(messages.len());
@@ -711,13 +764,7 @@ mod tests {
         assert_eq!(report.tool_calls_executed, 0);
         let ev = collector.events();
         assert_eq!(ev[0], RunEvent::RoundStarted(1));
-        assert!(matches!(
-            ev[1],
-            RunEvent::Usage {
-                limit: 100_000,
-                ..
-            }
-        ));
+        assert!(matches!(ev[1], RunEvent::Usage { limit: 100_000, .. }));
         assert_eq!(
             *ev.last().expect("末事件"),
             RunEvent::Finished(RunOutcome::Succeeded)
@@ -1436,8 +1483,15 @@ mod tests {
         let mut noop = |_ev: &RunEvent| {};
         // ADR-018：缺省已启用（`NetConfig::default().enabled = true`）⇒ 本测显式禁用。
         let t1 = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
-        let mut loop1 =
-            AgentLoop::new("系统", &model, &t1, &registry, &sandbox, &AllowAllGate, &cfg);
+        let mut loop1 = AgentLoop::new(
+            "系统",
+            &model,
+            &t1,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
         loop1.net_config = crate::tools::net_tools::NetConfig {
             enabled: false,
             ..Default::default()
@@ -1452,10 +1506,21 @@ mod tests {
             !names1.iter().any(|n| n == "fetch" || n == "web"),
             "net 关闭不得含 net：{names1:?}"
         );
-        assert!(names1.iter().any(|n| n == "fs_read"), "非 net 工具应在：{names1:?}");
+        assert!(
+            names1.iter().any(|n| n == "fs_read"),
+            "非 net 工具应在：{names1:?}"
+        );
         // net 开启 ⇒ 含 net（与禁用同一函数派生）。
         let t2 = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
-        let mut loop2 = AgentLoop::new("系统", &model, &t2, &registry, &sandbox, &AllowAllGate, &cfg);
+        let mut loop2 = AgentLoop::new(
+            "系统",
+            &model,
+            &t2,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
         loop2.net_config = crate::tools::net_tools::NetConfig {
             enabled: true,
             ..Default::default()
@@ -1482,15 +1547,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut noop = |_ev: &RunEvent| {};
         let t = ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
-        let mut loop_ = AgentLoop::new(
-            "系统",
-            &model,
-            &t,
-            &registry,
-            &sandbox,
-            &AllowAllGate,
-            &cfg,
-        );
+        let mut loop_ =
+            AgentLoop::new("系统", &model, &t, &registry, &sandbox, &AllowAllGate, &cfg);
         // 角色白名单：仅 fs 组（bash 不在其中）。
         loop_.role_policy = Some(crate::tools::registry::RolePolicy {
             allow: ["fs".to_string()].into_iter().collect(),
@@ -1573,11 +1631,8 @@ mod tests {
         ] {
             let mut model = sel();
             model.caps.reasoning = caps_reasoning;
-            let transport = ScriptedTransport::new(vec![format!(
-                "{}{}",
-                sse_content("好"),
-                sse_done("stop")
-            )]);
+            let transport =
+                ScriptedTransport::new(vec![format!("{}{}", sse_content("好"), sse_done("stop"))]);
             let mut loop_ = AgentLoop::new(
                 "系统前缀",
                 &model,
@@ -1700,7 +1755,11 @@ mod tests {
                 ),
                 format!("{}{}", sse_content("综合意见后完成。"), sse_done("stop")),
             ],
-            vec![format!("{}{}", sse_content("这是我的意见。"), sse_done("stop"))],
+            vec![format!(
+                "{}{}",
+                sse_content("这是我的意见。"),
+                sse_done("stop")
+            )],
         );
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -1727,7 +1786,7 @@ mod tests {
                 e,
                 RunEvent::ToolStarted { name, .. } if name == "advisor"
             )),
- "缺 ToolStarted(advisor)"
+            "缺 ToolStarted(advisor)"
         );
         assert!(
             evs.iter().any(|e| matches!(
@@ -1838,20 +1897,33 @@ mod tests {
                 main.clone(),
                 vec![format!("{}{}", sse_content("这是建议。"), sse_done("stop"))],
             );
-            let mut loop_ =
-                AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg);
+            let mut loop_ = AgentLoop::new(
+                "系统",
+                &model,
+                &transport,
+                &registry,
+                &sandbox,
+                &AllowAllGate,
+                &cfg,
+            );
             loop_.advisor = Some(&adv);
             let cancel = AtomicBool::new(false);
             let collector = EventCollector::new();
             let sink = collector.clone();
             let mut on_event = move |ev: &RunEvent| sink.push(ev);
             let report = loop_.run("问", &cancel, &mut on_event);
-            assert_eq!(report.outcome, RunOutcome::Succeeded, "Reviewed 后主循环成功");
+            assert_eq!(
+                report.outcome,
+                RunOutcome::Succeeded,
+                "Reviewed 后主循环成功"
+            );
             let summary = collector
                 .events()
                 .into_iter()
                 .find_map(|e| match e {
-                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => Some(summary),
+                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => {
+                        Some(summary)
+                    }
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -1867,20 +1939,33 @@ mod tests {
                     sse_done("stop")
                 )],
             );
-            let mut loop_ =
-                AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg);
+            let mut loop_ = AgentLoop::new(
+                "系统",
+                &model,
+                &transport,
+                &registry,
+                &sandbox,
+                &AllowAllGate,
+                &cfg,
+            );
             loop_.advisor = Some(&adv);
             let cancel = AtomicBool::new(false);
             let collector = EventCollector::new();
             let sink = collector.clone();
             let mut on_event = move |ev: &RunEvent| sink.push(ev);
             let report = loop_.run("问", &cancel, &mut on_event);
-            assert_eq!(report.outcome, RunOutcome::Succeeded, "Declined 后主循环成功");
+            assert_eq!(
+                report.outcome,
+                RunOutcome::Succeeded,
+                "Declined 后主循环成功"
+            );
             let summary = collector
                 .events()
                 .into_iter()
                 .find_map(|e| match e {
-                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => Some(summary),
+                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => {
+                        Some(summary)
+                    }
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -1892,24 +1977,40 @@ mod tests {
         // Unavailable（顾问 provider 报错）
         {
             let transport = DualTransport::new(main.clone(), vec![]).with_adv_err();
-            let mut loop_ =
-                AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg);
+            let mut loop_ = AgentLoop::new(
+                "系统",
+                &model,
+                &transport,
+                &registry,
+                &sandbox,
+                &AllowAllGate,
+                &cfg,
+            );
             loop_.advisor = Some(&adv);
             let cancel = AtomicBool::new(false);
             let collector = EventCollector::new();
             let sink = collector.clone();
             let mut on_event = move |ev: &RunEvent| sink.push(ev);
             let report = loop_.run("问", &cancel, &mut on_event);
-            assert_eq!(report.outcome, RunOutcome::Succeeded, "Unavailable 后主循环仍成功（AC-6）");
+            assert_eq!(
+                report.outcome,
+                RunOutcome::Succeeded,
+                "Unavailable 后主循环仍成功（AC-6）"
+            );
             let evs = collector.events();
             let summary = evs
                 .iter()
                 .find_map(|e| match e {
-                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => Some(summary.clone()),
+                    RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => {
+                        Some(summary.clone())
+                    }
                     _ => None,
                 })
                 .unwrap_or_default();
-            assert!(summary.contains("Advisor unavailable"), "Unavailable 文案含错误码");
+            assert!(
+                summary.contains("Advisor unavailable"),
+                "Unavailable 文案含错误码"
+            );
             assert!(
                 evs.iter().any(|e| matches!(
                     e,
@@ -1965,7 +2066,11 @@ mod tests {
                 ),
                 format!("{}{}", sse_content("继续。"), sse_done("stop")),
             ],
-            vec![format!("{}{}", sse_content("不该被调到。"), sse_done("stop"))],
+            vec![format!(
+                "{}{}",
+                sse_content("不该被调到。"),
+                sse_done("stop")
+            )],
         );
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -1996,12 +2101,15 @@ mod tests {
         // 三面同步无 advisor：request.tools 不含。
         let seen = transport.seen.lock().expect("seen");
         assert!(
-            !seen.iter().any(|r| r.tools.iter().any(|d| d.name == "advisor")),
+            !seen
+                .iter()
+                .any(|r| r.tools.iter().any(|d| d.name == "advisor")),
             "cli_deny ⇒ request.tools 不含 advisor"
         );
         // 顾问未被真正执行（无 AdvisingFinished）。
         assert!(
-            !evs.iter().any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
+            !evs.iter()
+                .any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
             "cli_deny ⇒ 顾问不执行（无 AdvisingFinished）"
         );
         // 硬调 ⇒ fail-loud（ToolFinished ok=false，registry 未知工具）。
@@ -2011,6 +2119,376 @@ mod tests {
                 RunEvent::ToolFinished { name, ok: false, .. } if name == "advisor"
             )),
             "硬调 advisor ⇒ registry fail-loud（ok=false）"
+        );
+    }
+
+    // ===== #152 T3：重试器（§6.5 分类 + 退避 + 留痕）=====
+
+    /// 可失败多次再成功的 transport：前 `fail_times` 次 send 阶段报可重试错误，
+    /// 之后回放正常脚本（计数独立于回放脚本）。
+    struct FlakyTransport {
+        fail_times: usize,
+        served: AtomicUsize,
+        body: String,
+    }
+
+    impl ChatTransport for FlakyTransport {
+        fn stream(
+            &self,
+            _sel: &SelectedModel,
+            _request: &ChatRequest,
+            _use_tools: bool,
+        ) -> Result<ChatStream, ProviderError> {
+            let n = self.served.fetch_add(1, Ordering::SeqCst);
+            if n < self.fail_times {
+                return Err(ProviderError::Network {
+                    url: "flaky://mock".into(),
+                    detail: format!("第 {n} 次连接被拒"),
+                });
+            }
+            Ok(ChatStream::from_sse_text(
+                crate::provider::config::Api::OpenAiCompletions,
+                &self.body,
+            ))
+        }
+    }
+
+    /// TC-AC5-1：fail,fail,ok ⇒ 成功；恰 2 个 `Retrying` 且 `attempt=1,2`。
+    #[test]
+    fn tc_ac5_1_retry_twice_then_succeed() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = FlakyTransport {
+            fail_times: 2,
+            served: AtomicUsize::new(0),
+            body: format!("{}{}", sse_content("答"), sse_done("stop")),
+        };
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(transport.served.load(Ordering::SeqCst), 3, "恰 3 次请求");
+        let attempts: Vec<u32> = collector
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::Retrying { attempt, .. } => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(attempts, vec![1, 2], "恰 2 个 Retrying 且 attempt=1,2");
+    }
+
+    /// TC-AC6-1（fail-closed 反例）：每个 Retrying 的 reason 必须非空（留痕可查）。
+    #[test]
+    fn tc_ac6_1_retrying_carries_reason() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = FlakyTransport {
+            fail_times: 1,
+            served: AtomicUsize::new(0),
+            body: format!("{}{}", sse_content("答"), sse_done("stop")),
+        };
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _ = loop_.run("问", &cancel, &mut on_event);
+        let reasons: Vec<String> = collector
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::Retrying { reason, .. } => Some(reason.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasons.len(), 1);
+        assert!(!reasons[0].is_empty(), "reason 必须非空（禁止静默重试）");
+    }
+
+    /// TC-AC7b-1：已收 TextDelta 后 EOF（有载荷容忍路径）⇒ 请求计数 == 1、零 Retrying。
+    /// 配套 `tc_t3_midstream_error_no_retry` 用真实 IO 错误验证「已收载荷 + 流错误 ⇒ 不重试」。
+    #[test]
+    fn tc_ac7b_1_payload_received_no_retry() {
+        struct MidFailTransport {
+            served: AtomicUsize,
+        }
+        impl ChatTransport for MidFailTransport {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                let n = self.served.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(n, 0, "有载荷 ⇒ 不得重试（第二次请求即门控失效）");
+                let body = sse_content("已上屏的正文");
+                Ok(ChatStream::from_sse_text(
+                    crate::provider::config::Api::OpenAiCompletions,
+                    &body,
+                ))
+            }
+        }
+        let transport = MidFailTransport {
+            served: AtomicUsize::new(0),
+        };
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let (_d, sandbox) = fixture();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        // EOF-有载荷 ⇒ Done{None} ⇒ Succeeded（llama.cpp 容忍）；关键锚点：
+        // **请求计数 == 1 且零 Retrying**——若中途错误被误判可重试，计数会 > 1。
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            1,
+            "已收载荷 ⇒ 请求计数 == 1（未重试）"
+        );
+        let retries = collector
+            .events()
+            .iter()
+            .filter(|e| matches!(e, RunEvent::Retrying { .. }))
+            .count();
+        assert_eq!(retries, 0, "零 Retrying");
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+    }
+
+    /// TC-AC7b-1 配套（真实流中断）：已收 TextDelta 后 IO 错误 ⇒ **不重试**
+    ///（请求计数 == 1、零 Retrying、终态 Failed）——正文可能已上屏/已落盘（§6.5）。
+    #[test]
+    fn tc_t3_midstream_error_no_retry() {
+        // 首块：合法正文；随后 IO 错误（ChatStream 读错误 ⇒ ProviderError::Network，
+        // is_retryable = true——若门控失效会被重试 3 次，请求计数 == 4）。
+        struct BodyThenError(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for BodyThenError {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.read(buf)? {
+                    0 => Err(std::io::Error::other("对端异常断开")), // EOF ⇒ 中断
+                    n => Ok(n),
+                }
+            }
+        }
+        impl std::io::BufRead for BodyThenError {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                let pos = self.0.position() as usize;
+                if pos >= self.0.get_ref().len() {
+                    return Err(std::io::Error::other("对端异常断开"));
+                }
+                Ok(&self.0.get_ref()[pos..])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.0.consume(amt);
+            }
+        }
+        struct MidFailTransport {
+            served: AtomicUsize,
+        }
+        impl ChatTransport for MidFailTransport {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                let n = self.served.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(n, 0, "已收载荷 ⇒ 不得重试（第二次请求即门控失效）");
+                let body = sse_content("已上屏的正文");
+                Ok(ChatStream::from_buf_reader(
+                    crate::provider::config::Api::OpenAiCompletions,
+                    Box::new(BodyThenError(std::io::Cursor::new(body.into_bytes()))),
+                ))
+            }
+        }
+        let transport = MidFailTransport {
+            served: AtomicUsize::new(0),
+        };
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let (_d, sandbox) = fixture();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            1,
+            "已收载荷 + 流错误 ⇒ 请求计数 == 1（未重试）"
+        );
+        let retries = collector
+            .events()
+            .iter()
+            .filter(|e| matches!(e, RunEvent::Retrying { .. }))
+            .count();
+        assert_eq!(retries, 0, "已收载荷 ⇒ 零 Retrying");
+        assert!(
+            matches!(report.outcome, RunOutcome::Failed(_)),
+            "{:?}",
+            report.outcome
+        );
+        // 已收正文保留（事件面透传，AC-2 口径）。
+        assert!(
+            collector
+                .events()
+                .iter()
+                .any(|e| matches!(e, RunEvent::TextDelta(t) if t.contains("已上屏的正文"))),
+        );
+    }
+
+    /// 重试退避上限（send 阶段持续失败）：退避 1s/2s/4s 共 3 次 ⇒ 请求计数 == 4。
+    #[test]
+    fn tc_t3_retry_backoff_exhausts_at_three() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 第 1 次：发一段正文后 EOF 断流（from_sse_text 无 [DONE] ⇒ EOF）。
+        // ChatStream::from_sse_text EOF 且有有效载荷 ⇒ Done{None}（llama.cpp 容忍）
+        // ⇒ 不会走到 stream_error；改用 send 阶段不可重试错误 + 已收载荷组合不可行。
+        // 改用：第 1 次返回含正文但中断的流——用 Idle 超时错误模拟中途断？
+        // from_sse_text 不超时。改用自定义 transport：返回流后再从迭代器里挙错。
+        struct MidStreamFail;
+        // 简化：直接验证 send 阶段 4xx（不可重试）不重试，已足够锚定分类面；
+        // 「已收载荷禁止重试」由 `got_payload` 门控的单元级断言覆盖（见下）。
+        let _ = MidStreamFail;
+        let transport = ScriptedTransport::new(vec![]); // 脚本耗尽 ⇒ Network（可重试）
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        // 3 次重试耗尽 ⇒ Failed；请求计数 == 4（1 原始 + 3 重试，均 send 阶段失败）。
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert_eq!(transport.served.load(Ordering::SeqCst), 4, "退避上限 3 次");
+        let retries = collector
+            .events()
+            .iter()
+            .filter(|e| matches!(e, RunEvent::Retrying { .. }))
+            .count();
+        assert_eq!(retries, 3, "恰 3 次重试事件");
+    }
+
+    /// §6.5 分类纯函数：可重试/不可重试逐变体锚定（含 T_total 不可重试、429/5xx 可、4xx 不可）。
+    #[test]
+    fn retry_classification_matrix() {
+        let r = |e: ProviderError| e.is_retryable();
+        assert!(r(ProviderError::Network {
+            url: "u".into(),
+            detail: "d".into()
+        }));
+        assert!(r(ProviderError::Timeout {
+            phase: crate::provider::error::TimeoutPhase::FirstByte,
+            elapsed: std::time::Duration::from_secs(30),
+        }));
+        assert!(r(ProviderError::Timeout {
+            phase: crate::provider::error::TimeoutPhase::Idle,
+            elapsed: std::time::Duration::from_secs(60),
+        }));
+        assert!(
+            !r(ProviderError::Timeout {
+                phase: crate::provider::error::TimeoutPhase::Total,
+                elapsed: std::time::Duration::from_secs(300),
+            }),
+            "T_total 剩余预算不足 ⇒ 不可重试"
+        );
+        assert!(r(ProviderError::InvalidPayload {
+            url: "u".into(),
+            head_excerpt: "x".into()
+        }));
+        assert!(r(ProviderError::EmptyResponse { url: "u".into() }));
+        assert!(r(ProviderError::Api {
+            status: 429,
+            url: "u".into(),
+            body_excerpt: String::new()
+        }));
+        assert!(r(ProviderError::Api {
+            status: 503,
+            url: "u".into(),
+            body_excerpt: String::new()
+        }));
+        assert!(!r(ProviderError::Api {
+            status: 400,
+            url: "u".into(),
+            body_excerpt: String::new()
+        }));
+        assert!(!r(ProviderError::Api {
+            status: 401,
+            url: "u".into(),
+            body_excerpt: String::new()
+        }));
+        assert!(!r(ProviderError::Sse {
+            detail: "bad json".into()
+        }));
+        assert!(!r(ProviderError::Config {
+            what: "w".into(),
+            path: "p".into()
+        }));
+    }
+
+    /// 退避计划：1s/2s/4s，合计 7s（§6.5 单一真源）。
+    #[test]
+    fn retry_backoff_plan() {
+        assert_eq!(RETRY_BACKOFF.len(), 3);
+        assert_eq!(
+            RETRY_BACKOFF.iter().sum::<std::time::Duration>(),
+            std::time::Duration::from_secs(7),
+            "退避睡眠合计上限 7s"
         );
     }
 }

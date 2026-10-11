@@ -36,6 +36,38 @@ pub enum ProviderError {
     EmptyResponse { url: String },
 }
 
+impl ProviderError {
+    /// §6.5 重试分类（**纯分类，不负责重试本身**——调用方还须满足
+    /// 「本轮有效载荷数为 0 且零工具副作用」前提，见 `agent/run.rs`）：
+    ///
+    /// - **可重试**：连接失败 / TLS / EOF（= `Network`）/ `T_first_byte` / `T_idle` /
+    ///   429 / 5xx / `InvalidPayload` / `EmptyResponse`；
+    /// - **不可重试**：`T_total`（剩余预算不足，退避也到不了点）/ `4xx`（非 429）/
+    ///   内容策略拒绝 / 协议错误 / 已取消（不在本函数范围）。
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            // 连接失败 / TLS / EOF —— 连接未建立或裸断，零副作用。
+            ProviderError::Network { .. }
+            // T_first_byte / T_idle：预算到点但零交付（T_total 在调用侧排除）。
+            | ProviderError::Timeout { phase: super::error::TimeoutPhase::FirstByte, .. }
+            | ProviderError::Timeout { phase: super::error::TimeoutPhase::Idle, .. }
+            // 坏载荷 / 空体：零有效交付（前提是本轮零有效载荷，调用侧保证）。
+            | ProviderError::InvalidPayload { .. }
+            | ProviderError::EmptyResponse { .. } => true,
+            ProviderError::Timeout { phase: super::error::TimeoutPhase::Total, .. } => false,
+            ProviderError::Api { status, .. } => *status == 429 || *status >= 500,
+            // 配置/凭据/能力/SSE 协议错误：重试无意义（fail-loud）。
+            ProviderError::Config { .. }
+            | ProviderError::CredentialRefused { .. }
+            | ProviderError::EnvVarMissing { .. }
+            | ProviderError::Keychain { .. }
+            | ProviderError::Capability { .. }
+            | ProviderError::Sse { .. } => false,
+        }
+    }
+}
+
 /// 超时预算阶段（#152 §6.2/§6.7）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutPhase {
