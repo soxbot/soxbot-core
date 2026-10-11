@@ -54,6 +54,9 @@ pub struct AgentLoop<'a> {
     /// #151 顾问模型（选填；`None` = 未配置 = 现状 AC-11）。
     /// 配置 ⇒ `advisor_tool_def()` 注入工具段 + 主循环拦截执行（D1①）。
     pub advisor: Option<&'a SelectedModel>,
+    /// 重试退避计划（#152 §6.5；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
+    /// 可让可重试错误路径零睡眠（不改变退避语义——计划仍由 §6.5 单一真源定义）。
+    retry_backoff: &'static [std::time::Duration],
 }
 
 /// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
@@ -89,6 +92,7 @@ impl<'a> AgentLoop<'a> {
             max_tool_rounds: MAX_TOOL_ROUNDS,
             thinking: ThinkingLevel::Off,
             advisor: None,
+            retry_backoff: &RETRY_BACKOFF,
         }
     }
 
@@ -126,6 +130,12 @@ impl<'a> AgentLoop<'a> {
         let mut rounds = 0usize;
         let mut artifacts: Vec<PathBuf> = Vec::new();
         let mut executed = 0usize;
+        // #152 T5：契约 ③ 原料——重试台账 + 交付风险注记（AC-5/§6.2/§6.4/§6.5）。
+        let mut retry_total: u32 = 0;
+        let mut last_retry_reason: Option<String> = None;
+        let mut risk_notes: Vec<String> = Vec::new();
+        // #152 AC-11b：本轮是否收到过推理增量（区分「仅推理无正文」与普通截断）。
+        let mut saw_reasoning = false;
         let limit = self.model.caps.context_window;
 
         // 能力校验先行（TC-AC4-4/5 语义经循环生效；阻断 ⇒ 直接失败）。
@@ -155,6 +165,9 @@ impl<'a> AgentLoop<'a> {
                     cumulative_in,
                     cumulative_out,
                     limit,
+                    retry_total,
+                    last_retry_reason,
+                    risk_notes,
                     on_event,
                 );
             }
@@ -163,6 +176,12 @@ impl<'a> AgentLoop<'a> {
         let outcome;
         // #152 §6.5：重试重发不递增轮次、不重发 RoundStarted/Usage（不算新工具轮）。
         let mut retry_in_progress = false;
+        // #152 T5 修正（T3 遗留 bug）：重试计数器提升到 run 级——原先在轮循环内
+        // 声明，流中途重试（`retry_in_progress; continue`）每轮重置为 0 ⇒
+        // 可重试中途错误（banner/EOF/静默）**永不耗尽**退避（无限循环）。
+        // 仅在**非重试轮**重置：重试属于同一逻辑请求（rounds 不递增），
+        // 新工具轮（新请求）才重新计 3 次。
+        let mut attempt: u32 = 0;
         loop {
             // 取消检查点（裁定 #4：每轮开始）。
             if cancel.load(Ordering::SeqCst) {
@@ -173,6 +192,7 @@ impl<'a> AgentLoop<'a> {
             let is_retry_pass = std::mem::take(&mut retry_in_progress);
             if !is_retry_pass {
                 rounds += 1;
+                attempt = 0;
             }
             if rounds > self.max_tool_rounds {
                 outcome = RunOutcome::Failed(format!(
@@ -248,7 +268,6 @@ impl<'a> AgentLoop<'a> {
             // （`is_retryable`）+ 「本轮零有效载荷」前提 + 退避 1s/2s/4s（≤3 次，
             // 合计 ≤7s）；每次重试必发 `Retrying`（禁止静默，AC-6）。
             // 已收有效载荷（TextDelta/ToolCallDelta/Usage，含已执行工具轮）⇒ 不可重试。
-            let mut attempt: u32 = 0;
             let stream_res = loop {
                 match self.transport.stream(self.model, &request, plan.use_tools) {
                     Ok(s) => break Ok(s),
@@ -258,7 +277,10 @@ impl<'a> AgentLoop<'a> {
                             attempt,
                             reason: e.to_string(),
                         });
-                        std::thread::sleep(RETRY_BACKOFF[(attempt - 1) as usize]);
+                        // T5 台账：③ 必写最终重试次数与末次原因（§6.5）。
+                        retry_total += 1;
+                        last_retry_reason = Some(e.to_string());
+                        std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
                         // 退避中的取消检查点（已取消 ⇒ 不可重试，直接 Cancelled）。
                         if cancel.load(Ordering::SeqCst) {
                             break Err(e);
@@ -270,6 +292,16 @@ impl<'a> AgentLoop<'a> {
             let mut stream = match stream_res {
                 Ok(s) => s,
                 Err(e) => {
+                    // #152 T5：T_total 到点（不可重试）⇒ ③ 写明「超预算」+ 已用时长
+                    //（AC-11a；文案含「超预算」，不得写成「仅推理」）。
+                    if let ProviderError::Timeout {
+                        phase: crate::provider::error::TimeoutPhase::Total,
+                        elapsed,
+                    } = &e
+                    {
+                        risk_notes
+                            .push(format!("本轮超预算：已用 {elapsed:?}（T_total）——仍需产出请调大 timeoutTotalSecs"));
+                    }
                     outcome = if cancel.load(Ordering::SeqCst) {
                         RunOutcome::Cancelled
                     } else {
@@ -298,6 +330,7 @@ impl<'a> AgentLoop<'a> {
                         on_event(&RunEvent::TextDelta(t.clone()));
                     }
                     StreamEvent::ReasoningDelta(t) => {
+                        saw_reasoning = true;
                         on_event(&RunEvent::ReasoningDelta(t.clone()))
                     }
                     StreamEvent::ToolCallDelta { .. } => acc.feed(&ev),
@@ -343,7 +376,10 @@ impl<'a> AgentLoop<'a> {
                         attempt,
                         reason: e.to_string(),
                     });
-                    std::thread::sleep(RETRY_BACKOFF[(attempt - 1) as usize]);
+                    // T5 台账：中途重试同样必录（③ 必写最终重试次数与末次原因，§6.5）。
+                    retry_total += 1;
+                    last_retry_reason = Some(e.to_string());
+                    std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
                     // 退避中取消 ⇒ 不重试（诚实 Failed：错误是真因；取消只是打断退避）。
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Failed(e.to_string());
@@ -353,6 +389,20 @@ impl<'a> AgentLoop<'a> {
                     retry_in_progress = true;
                     continue;
                 }
+                // #152 T5：已收载荷不可重试（AC-7b）⇒ ③ 写明（禁止静默）。
+                if got_payload {
+                    risk_notes.push("已收部分载荷，不重试（正文可能已上屏/已落盘）".to_string());
+                }
+                // #152 T5：T_total 到点 ⇒ ③ 写明「超预算」+ 已用时长（AC-11a）。
+                if let ProviderError::Timeout {
+                    phase: crate::provider::error::TimeoutPhase::Total,
+                    elapsed,
+                } = &e
+                {
+                    risk_notes.push(format!(
+                        "本轮超预算：已用 {elapsed:?}（T_total）——仍需产出请调大 timeoutTotalSecs"
+                    ));
+                }
                 outcome = RunOutcome::Failed(e.to_string());
                 break;
             }
@@ -361,6 +411,14 @@ impl<'a> AgentLoop<'a> {
             if !is_tool_round {
                 // stop / 未知原因 ⇒ 完成；length ⇒ 截断失败（不静默截断，§4.9）。
                 outcome = match finish_reason.as_deref() {
+                    // #152 AC-11b：仅推理无正文（自然截断收尾）⇒ ③ 写明「仅推理」
+                    //（不得写成「超预算」；有正文时仍按普通截断文案）。
+                    Some("length") if round_text.is_empty() && saw_reasoning => {
+                        RunOutcome::Failed(
+                            "仅推理、无正文（模型在推理阶段即达 max_tokens 上限收尾）——请调大模型 maxTokens 或降低思考档位"
+                                .to_string(),
+                        )
+                    }
                     Some("length") => RunOutcome::Failed(
                         "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens"
                             .to_string(),
@@ -468,6 +526,9 @@ impl<'a> AgentLoop<'a> {
             cumulative_in,
             cumulative_out,
             limit,
+            retry_total,
+            last_retry_reason,
+            risk_notes,
             on_event,
         )
     }
@@ -578,6 +639,10 @@ impl<'a> AgentLoop<'a> {
         cumulative_in: u64,
         cumulative_out: u64,
         limit: u64,
+        // #152 T5：契约 ③ 原料（重试台账 + 交付风险注记）。
+        retry_total: u32,
+        last_retry_reason: Option<String>,
+        risk_notes: Vec<String>,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
         // #108-T5：终局真实用量上报（轮首估算之外的收口帧——真值优先）。
@@ -608,6 +673,9 @@ impl<'a> AgentLoop<'a> {
             artifacts,
             tool_calls_executed: executed,
             failure,
+            retry_count: retry_total,
+            last_retry_reason,
+            risk_notes,
         }
     }
 }
@@ -2380,6 +2448,15 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, RunEvent::TextDelta(t) if t.contains("已上屏的正文"))),
         );
+        // #152 T5：AC-7b ③ 注记——不重试必须在契约里写明（禁止静默）。
+        assert!(
+            report
+                .risk_notes
+                .iter()
+                .any(|n| n.contains("已收部分载荷，不重试")),
+            "risk_notes = {:?}",
+            report.risk_notes
+        );
     }
 
     /// 重试退避上限（send 阶段持续失败）：退避 1s/2s/4s 共 3 次 ⇒ 请求计数 == 4。
@@ -2483,5 +2560,158 @@ mod tests {
             std::time::Duration::from_secs(7),
             "退避睡眠合计上限 7s"
         );
+    }
+
+    // ═══ #152 T5：契约 ③ 原料经真实循环落地（AC-7b/AC-11a/AC-11b + §6.4 banner）═══
+
+    /// 零退避接缝：可重试错误路径零睡眠（重试语义不变，计划仍是 RETRY_BACKOFF）。
+    fn zero_backoff(loop_: &mut AgentLoop<'_>) {
+        const Z: [std::time::Duration; 3] = [
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        ];
+        loop_.retry_backoff = &Z;
+    }
+
+    /// TC-AC11b：仅推理无正文（自然截断收尾）⇒ Failed 原因含「仅推理」
+    /// 且**不含**「超预算」（无 Timeout 事件）。
+    #[test]
+    fn t5_reasoning_only_length_fails_with_reasoning_note() {
+        // 推理增量若干帧 + finish_reason=length（零正文）。
+        let reasoning = "data: {}\n\n".replace(
+            "{}",
+            &serde_json::json!({"choices": [{"delta": {"reasoning_content": "思考甲"}}]})
+                .to_string(),
+        );
+        let transport = ScriptedTransport::new(vec![format!("{reasoning}{}", sse_done("length"))]);
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_| {});
+        match &report.outcome {
+            RunOutcome::Failed(m) => {
+                assert!(m.contains("仅推理、无正文"), "{m}");
+                assert!(!m.contains("超预算"), "{m}");
+            }
+            other => panic!("期望 Failed，得到 {other:?}"),
+        }
+        let text = crate::agent::contract::build_contract(&report).join("\n");
+        assert!(text.contains("仅推理、无正文"), "{text}");
+        assert!(!text.contains("超预算"), "{text}");
+    }
+
+    /// TC-AC11a：T_total 到点（send 阶段返回 Timeout{Total}，不可重试）⇒
+    /// ③ 写明「超预算」+ 已用时长（不得写成「仅推理」）。
+    #[test]
+    fn t5_total_budget_note_reaches_contract() {
+        struct TotalBudgetTransport;
+        impl ChatTransport for TotalBudgetTransport {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                Err(ProviderError::Timeout {
+                    phase: crate::provider::error::TimeoutPhase::Total,
+                    elapsed: std::time::Duration::from_secs(300),
+                })
+            }
+        }
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &TotalBudgetTransport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_| {});
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        let text = crate::agent::contract::build_contract(&report).join("\n");
+        assert!(text.contains("超预算"), "{text}");
+        assert!(text.contains("已用 300s"), "{text}");
+        assert!(!text.contains("仅推理"), "{text}");
+        assert_eq!(report.retry_count, 0, "T_total 不可重试");
+    }
+
+    /// TC-AC3+AC-5（③）：banner 非 SSE ⇒ InvalidPayload 可重试、退避耗尽后
+    /// Failed；③ 同时含 banner 摘要（失败原因）与「重试 3 次」台账。
+    #[test]
+    fn t5_banner_retry_exhausted_contract_carries_excerpt() {
+        const BANNER: &str = "<!DOCTYPE html><html><body>gateway banner page</body></html>";
+        struct BannerTransport {
+            served: AtomicUsize,
+        }
+        impl ChatTransport for BannerTransport {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                self.served.fetch_add(1, Ordering::SeqCst);
+                Ok(ChatStream::from_sse_text(
+                    crate::provider::config::Api::OpenAiCompletions,
+                    BANNER,
+                ))
+            }
+        }
+        let transport = BannerTransport {
+            served: AtomicUsize::new(0),
+        };
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_| {});
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            4,
+            "1 原始 + 3 重试"
+        );
+        assert_eq!(report.retry_count, 3, "③ 台账源：最终重试 3 次");
+        assert!(
+            report
+                .last_retry_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("载荷无效")),
+            "末次原因 = InvalidPayload 文案：{:?}",
+            report.last_retry_reason
+        );
+        let text = crate::agent::contract::build_contract(&report).join("\n");
+        assert!(text.contains("重试 3 次"), "{text}");
+        assert!(text.contains("载荷无效"), "{text}");
+        assert!(text.contains("gateway banner page"), "{text}");
     }
 }

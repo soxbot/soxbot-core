@@ -53,6 +53,19 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
     if let Some(f) = &report.failure {
         risks.push(format!("失败原因：{f}"));
     }
+    // #152 §6.5：③ 必写最终重试次数与末次原因（AC-5；含重试后成功的回合——
+    // 成功也不得静默，用户有权知道这一轮是重试出来的）。
+    if report.retry_count > 0 {
+        let reason = report.last_retry_reason.as_deref().unwrap_or("（无记录）");
+        risks.push(format!(
+            "重试 {} 次；末次原因：{reason}",
+            report.retry_count
+        ));
+    }
+    // #152 T5：交付风险注记（超预算/仅推理/已收部分载荷——§6.2/§6.4/§6.5）。
+    for note in &report.risk_notes {
+        risks.push(note.clone());
+    }
     for d in &report.bash_denials {
         risks.push(format!("bash 审批被拒：{d}"));
     }
@@ -335,6 +348,9 @@ mod tests {
             tool_calls_executed: 0,
             bash_denials: denials.into_iter().map(String::from).collect(),
             failure: failure.map(String::from),
+            retry_count: 0,
+            last_retry_reason: None,
+            risk_notes: Vec::new(),
         }
     }
 
@@ -441,6 +457,109 @@ mod tests {
         assert!(text.starts_with("── 交付契约 ──\n"), "{text}");
         assert!(text.contains("① 结论：完成"));
         assert!(text.ends_with('\n'));
+    }
+
+    // ═══ #152 T5：契约 ③ 渲染（AC-5/AC-7b/AC-11a/AC-11b）═══
+
+    fn report_with_t5(
+        outcome: RunOutcome,
+        failure: Option<&str>,
+        retry_count: u32,
+        last_retry: Option<&str>,
+        risk_notes: Vec<&str>,
+    ) -> RunReport {
+        RunReport {
+            outcome,
+            final_text: String::new(),
+            final_answer: String::new(),
+            rounds: 1,
+            artifacts: Vec::new(),
+            tool_calls_executed: 0,
+            bash_denials: Vec::new(),
+            failure: failure.map(String::from),
+            retry_count,
+            last_retry_reason: last_retry.map(String::from),
+            risk_notes: risk_notes.into_iter().map(String::from).collect(),
+        }
+    }
+
+    /// TC-AC5 ③ 记重试次数：重试 2 次后成功 ⇒ ③ 含「重试 2 次」+ 末次原因
+    ///（成功也不得静默——用户有权知道这轮是重试出来的；§6.5）。
+    #[test]
+    fn tc_t5_retry_count_in_contract_even_on_success() {
+        let r = report_with_t5(
+            RunOutcome::Succeeded,
+            None,
+            2,
+            Some("首字节超时：30s 内未收到响应首字节（T_first_byte）"),
+            vec![],
+        );
+        let lines = build_contract(&r);
+        let hit = lines
+            .iter()
+            .find(|l| l.contains("重试 2 次"))
+            .expect("③ 必含重试次数");
+        assert!(hit.contains("末次原因：首字节超时"), "{hit}");
+    }
+
+    /// TC-AC11a ③ 写明「超预算」+ 已用时长（不得写成「仅推理」）。
+    #[test]
+    fn tc_t5_total_budget_note_in_contract() {
+        let r = report_with_t5(
+            RunOutcome::Failed("整轮超时：流累计 300s 超总预算（T_total）".into()),
+            Some("整轮超时：流累计 300s 超总预算（T_total）"),
+            0,
+            None,
+            vec!["本轮超预算：已用 300s（T_total）"],
+        );
+        let text = build_contract(&r).join("\n");
+        assert!(text.contains("超预算"), "{text}");
+        assert!(text.contains("已用 300s"), "{text}");
+        assert!(!text.contains("仅推理"), "{text}");
+    }
+
+    /// TC-AC11b ③ 写明「仅推理、无正文」（不得写成「超预算」）。
+    #[test]
+    fn tc_t5_reasoning_only_in_contract() {
+        let r = report_with_t5(
+            RunOutcome::Failed("仅推理、无正文（模型在推理阶段即达 max_tokens 上限收尾）".into()),
+            Some("仅推理、无正文（模型在推理阶段即达 max_tokens 上限收尾）"),
+            0,
+            None,
+            vec![],
+        );
+        let text = build_contract(&r).join("\n");
+        assert!(text.contains("仅推理、无正文"), "{text}");
+        assert!(!text.contains("超预算"), "{text}");
+    }
+
+    /// TC-AC7b ③ 含「已收部分载荷，不重试」。
+    #[test]
+    fn tc_t5_payload_received_note_in_contract() {
+        let r = report_with_t5(
+            RunOutcome::Failed("对端异常断开".into()),
+            Some("对端异常断开"),
+            0,
+            None,
+            vec!["已收部分载荷，不重试（正文可能已上屏/已落盘）"],
+        );
+        let text = build_contract(&r).join("\n");
+        assert!(text.contains("已收部分载荷，不重试"), "{text}");
+    }
+
+    /// TC-AC5 退避耗尽：重试 3 次仍失败 ⇒ ③ 同时含失败原因与重试台账。
+    #[test]
+    fn tc_t5_retry_exhausted_contract_has_both() {
+        let r = report_with_t5(
+            RunOutcome::Failed("网络请求失败（u）：脚本耗尽".into()),
+            Some("网络请求失败（u）：脚本耗尽"),
+            3,
+            Some("网络请求失败（u）：脚本耗尽"),
+            vec![],
+        );
+        let text = build_contract(&r).join("\n");
+        assert!(text.contains("失败原因："), "{text}");
+        assert!(text.contains("重试 3 次"), "{text}");
     }
 }
 

@@ -1,8 +1,8 @@
 //! RunReport（裁定 #7）：T10 最小交付契约 3 项的原料。
 //!
 //! 契约映射（T10 消费）：① 一句话结论 ← `final_answer`（**最终答复**；② 产物绝对路径 ←
-//! `artifacts`；③ 未完成/风险 ← `bash_denials` + `failure`（§4.6/§4.8：
-//! 失败也要交付、拒绝不静默）。
+//! `artifacts`；③ 未完成/风险 ← `bash_denials` + `failure` + 重试台账 + `risk_notes`
+//!（§4.6/§4.8：失败也要交付、拒绝不静默；#152 §6.4/§6.5：超时/重试/banner/仅推理进 ③）。
 
 use std::path::PathBuf;
 
@@ -30,6 +30,13 @@ pub struct RunReport {
     pub bash_denials: Vec<String>,
     /// 循环级失败原因（provider/轮次上限/截断/协议）。
     pub failure: Option<String>,
+    /// **最终重试次数**（#152 §6.5：③ 必写最终重试次数与末次原因；0 = 未重试）。
+    pub retry_count: u32,
+    /// **末次重试原因**（`Retrying` 事件的 reason 原文；仅在 `retry_count > 0` 时有值）。
+    pub last_retry_reason: Option<String>,
+    /// **交付风险注记**（#152 T5：③ 附加行——超预算/仅推理/已收部分载荷等
+    /// 无法从 `failure` 单字符串判读的结构化风险；每行独立，不静默）。
+    pub risk_notes: Vec<String>,
 }
 
 #[cfg(test)]
@@ -48,6 +55,9 @@ mod tests {
             tool_calls_executed: 3,
             bash_denials: vec!["拒绝".into()],
             failure: None,
+            retry_count: 0,
+            last_retry_reason: None,
+            risk_notes: Vec::new(),
         };
         assert_eq!(r.artifacts.len(), 1);
         assert!(r.failure.is_none());

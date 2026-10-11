@@ -1324,6 +1324,9 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         tool_calls_executed: 0,
         bash_denials: Vec::new(),
         failure: Some(reason.to_string()),
+        retry_count: 0,
+        last_retry_reason: None,
+        risk_notes: Vec::new(),
     };
     RunOnceOutcome {
         contract: format_contract(&report),
@@ -2102,6 +2105,96 @@ data: [DONE]\n\n";
         assert!(raw.contains("\"run.finished\""), "run 终态事件在盘：{raw}");
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// TC-AC10-1（#152 T5）：banner 非 SSE ⇒ journal `[运行结论]` 含载荷摘要，
+    /// **不得**为「（无文本输出）…③（无）」空成功形态（AC-10）。
+    #[test]
+    fn tc_ac10_1_banner_journal_has_invalid_payload_excerpt() {
+        use std::io::{Read as _, Write as _};
+        const BANNER: &str = "<!DOCTYPE html><html><body>ac10-gateway-banner</body></html>";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BANNER}",
+            BANNER.len()
+        );
+        // InvalidPayload 可重试（§6.5）：1 原始 + 3 重试 = 4 连接，每次都回 banner。
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut n = 1usize;
+                while n > 0 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    n = sock.read(&mut tmp).unwrap_or(0);
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let _ = sock.write_all(resp.as_bytes());
+                let _ = sock.flush();
+            }
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-ac10-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-ac10-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "写一首俳句",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+        );
+        let out = r.expect("banner 失败也走完整链路（失败也要交付）");
+        assert!(!out.ok, "banner 不得谎报成功");
+        assert!(out.contract.contains("载荷无效"), "{}", out.contract);
+        assert!(
+            out.contract.contains("gateway-banner"),
+            "③ 含 banner 摘要：{}",
+            out.contract
+        );
+        assert!(!out.session_id.is_empty(), "应回填 session_id");
+        let jpath = root
+            .join("sessions")
+            .join(format!("{}.jsonl", out.session_id));
+        let raw = std::fs::read_to_string(&jpath)
+            .unwrap_or_else(|e| panic!("journal 必须落盘 {jpath:?}：{e}"));
+        // AC-10：不得出现「（无文本输出）…③（无）」空成功形态。
+        assert!(
+            !raw.contains("③ 未完成/风险：（无）"),
+            "空成功形态禁止：{raw}"
+        );
+        // 最后一条 system 消息 = [运行结论] 契约，含 InvalidPayload 摘要。
+        let is_system =
+            |l: &&str| l.contains("\"role\":\"system\"") || l.contains("\"role\": \"system\"");
+        let last_system = raw.lines().rfind(is_system).expect("最后一条 system 必在");
+        assert!(last_system.contains("载荷无效"), "{last_system}");
+        assert!(last_system.contains("gateway-banner"), "{last_system}");
+        assert!(last_system.contains("[运行结论]"), "{last_system}");
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&ws).ok();
     }
 
     /// #106-T2：会话连续性——in_session 续跑把 journal 历史注入请求（mock 请求体断言）。
