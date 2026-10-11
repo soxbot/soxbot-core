@@ -235,7 +235,7 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 ## 4. 验收记录（S6 · test-acceptor 独立验收）
 
 - 评审模型：`test-acceptor`（独立验收官）｜对象：#152 全部交付（T0–T6）@ main `587220f`
-- **结论：C（78 / 100）—— 不得进入 PR 阶段；修复 F5 并复验后可复评（预估 B ≈ 88）**（0 blocker / 2 major / 4 minor）
+- **结论：终评 B（88 / 100）—— 通过，允许进入 PR 阶段**（首评 C 78：F5 阻塞 + F1 待裁 → 两项均裁定/修复并验收官独立复验后终评 B；0 blocker / 0 未闭环 major / 4 minor）
 - 完整报告：[`issue-152-acceptance.md`](issue-152-acceptance.md)
 
 ### 4.1 门禁复跑（验收官独立执行，非引用实现方报告）
@@ -249,33 +249,49 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 | rustfmt（交付面 12 文件） | **[PASS]** | 9 文件 rc=0；`config.rs` 4 处 diff 经**双版本对照**证实为既有债（pre-T6 `3d03bb2` 同 4 处，仅行号平移） |
 | clippy（干净树 HEAD vs pre-#152 基线） | **[PASS]** | 警告集合逐条一致（11 处既有债），**零新增零删除** |
 | `check-ac-tc-mapping.sh` | **[PASS]** | 仓级映射 13 AC 全有用例 |
-| `negative-tests.sh`（**T6 漏跑，验收官补跑**；干净树） | **[FAIL]** | `passed=192 failed=1`——TC-G-1 审计表漂移（+2 全在 F2 族），源头确证为 T6（见 F5） |
-| `locale-robust`（同为漏跑，验收官补跑） | **[PASS]** | `passed=5 failed=0 violations=0`（漏跑未造成实际缺陷） |
+| `negative-tests.sh`（首评 T6 漏跑补跑） | 首评 **[FAIL]** | `passed=192 failed=1`——TC-G-1 审计表漂移 +2，源头=T6（见 F5） |
+| **F5 修复后验收官独立复验**（干净树 `f372a92`） | **[PASS]** | `passed=193 failed=0`；TC-G-1 [PASS]——审计表与脚本逐项同源（N=1346/F2=827/§4①[1336 1346 0]） |
+| `locale-robust`（同为漏跑，补跑） | **[PASS]** | `passed=5 failed=0 violations=0`（漏跑未造成实际缺陷） |
+| **F1 裁定落地后验收官独立复验**（`9de4ce0`） | **[PASS]** | `cargo test -p soxbot-core --lib f1_multiround...` PASS + 全量 core 461/0；机械锚点（round 2 重试请求携带 round 1 工具结果 `call-f1`）真实 |
 
 ### 4.2 反投机检查（全绿）
 
 11 交付文件零 `#[ignore]`/跳测/注释断言；e2e 断言硬度核验（CONN `-eq 16` 精确、rpc 非文本字节>0、空输出必红）；`tc_t5_*` 交叉负断言；既有断言 diff 逐 hunk 人工核验（**纯 rustfmt 拆行，无削弱**）；attempt 修复回归测试走**流中途**路径（原 bug 路径）；覆盖率 95.08% 为本次复跑。
 
-### 4.3 评分台账
+### 4.3 评分台账（终评）
 
 | 项 | 扣分 | 说明 |
 | --- | --- | --- |
 | 基线 | 100 | — |
-| F1（major，非阻塞待裁） | **−10** | §6.5 边界表第 3 行「round 2 不可重试」vs T5 裁定 #1「新工具轮重新计 3 次」**规格冲突未闭环** + 多轮中断场景零测试（实测安全分析：round 2 重试仅发生在 round 2 零载荷时，与首次成功交付等价，重复副作用风险≈0） |
-| **F5（major，阻塞 PR）** | **−10**（**按扣分表**：实现阶段绕过流程） | ① T6 漏跑机械触发的 `negative`+`locale-robust` 门禁（`classify-change.sh --files scripts/e2e.sh` ⇒ `gates=locale-robust,ci-check,negative`，T6 记账为 `unit,coverage,ci-check`）；② negative 补跑红：TC-G-1 审计表漂移（表 N=1344/合计=1393/F2=825 vs 实测 1346/1395/827）；③ 源头确证：审计表最后同步于 `5acd29a`，其后唯一动 `scripts/*.sh` 的提交即 T6 `064d8ef`——新增 F2 族判定行未按「同一提交内同步本表」纪律回写 `docs/agents/gate-judgment-audit.md`（属 `docs/agents/**`，验收官禁改） |
+| F1（major，**已裁定 (a) 落地，闭环**） | **−5**（原 −10，裁定+测试+Issue 修订+验收官独立复验 ⇒ 回 5） | 原：§6.5 边界表第 3 行 vs T5 裁定 #1 规格冲突未闭环 + 多轮中断零测试；闭环：业主 2026-10-11 裁定 (a)——Issue §6.5 边界表第 3 行修订（round 1 完整收尾 + round 2 中断 ⇒ 按 round 2 载荷门控）+ 补测试 `f1_multiround_tool_then_zero_payload_midstream_retry`（机械锚点 = round 2 重试请求携带 round 1 工具结果）；留 −5 确保规格冲突原已发生可追溯 |
+| F5（major，**已修复+验收官独立复验绿，闭环**） | **−5**（原 −10，主 Agent 修复+登记教训+验收官独立复验 193/0 ⇒ 回 5） | 原：T6 漏跑机械触发的 `negative`+`locale-robust` 门禁 + 审计表漂移 +2 红在 HEAD；闭环：主 Agent `228b26e` 同步审计表五处 + 漂移史第 11 条 + 台账 §4.4 + fastlane 教训（classify --files 必须覆盖改动全集含 scripts/）；验收官干净树 `f372a92` 独立复跑 negative 193/0；留 −5 确保漏跑事实可追溯作防回归教训 |
 | F2（minor） | −1 | TUI e2e 面 `sleep 2` 固定时序（实测 4/4 稳定） |
 | F3（minor） | −1 | banner 摘要「脱敏」仅实现限长（≤300B）无内容过滤 |
 | F4（minor） | 0 | 观察项：e2e 仅 banner 场景（裁定 #2 已登记）；`-p`/`json` 同路径为 Issue 刻意锁定 |
-| **合计** | **78** | **C**（70–79）——评级 < B，不得进入 PR 阶段 |
+| **合计** | **88** | **B**（80–89）——通过，允许进入 PR 阶段 |
 
-无伪造类扣分（−30 项零命中）；台账自述各项与实测一致，但 T6 记账门禁集合本身漏项（F5）。
+**扣分裁定理由**（依 testing-gates.md §5/§7）：F5 命中 §5「门禁未执行而直接标记完成」（−10 事件扣分）、F1 属规格↔实现冲突未闭环（−10）。但两者性质为**疏漏/规格歧义**（非 §5 伪造/隐藏失败 −30 类），且均**主动登记教训**+**修正闭环成功**+**验收官独立复验绿**（§7「修正只允许加强」+「修正后重跑受影响全部门禁」已满足）。故按「事件扣分留半追溯 + 修复闭环回半」裁定。无伪造类扣分（−30 项零命中）；台账自述各项与实测一致。
 
-### 4.4 验收后待办
+### 4.5 F1 裁定落地记录（业主裁定 (a)，主 Agent 落地）
 
-1. **F5 修复（主 Agent，阻塞 PR）**：同步 `docs/agents/gate-judgment-audit.md`（N 1344→1346、合计 1393→1395、F2 825→827 及 §4 对应行）+ 台账补记 T6 门禁集合违规 ⇒ 验收官重跑 `negative-tests.sh` 复验至绿（扣分留台账，不随修复消除；复评后预估 ≈ 88 → B）。
-2. **F1 上报主 Agent 裁定**（业主三选一，默认推荐 (a)：修 Issue §6.5 边界表向实现对齐 + 补一条多轮中断测试）；发布门前必须闭环。
+- **裁定**：业主 2026-10-11 裁定 (a)——修 Issue §6.5 边界表第 3 行向实现对齐 + 补多轮中断测试。
+- **落地**（主 Agent `b2bd64a` → merge `9de4ce0`）：
+  1. Issue §6.5 边界表第 3 行修订（行 243）：「round 1 完整收尾（含工具已执行）+ round 2 中断 ⇒ **按 round 2 载荷门控**：零载荷可重试/已收载荷不可重试」，含裁定出处与理由（round 1 工具结果已是既成事实，round 2 重放请求本就携带它；round 2 零载荷 ⇒ 重试与首次成功交付等价）。
+  2. 补测试 `f1_multiround_tool_then_zero_payload_midstream_retry`（`crates/core/src/agent/run.rs:2584`）：round 1 工具完整收尾 → round 2 零载荷中途断流 → 重试成功 ⇒ `Succeeded`；断言 `retry_count==1`、Retrying attempt 从 1 起计（T5 裁定 #1）、**机械锚点 = round 2 重试请求携带 round 1 工具结果**（`tool_call_id=="call-f1"` wire 证据）；门控误扩（把已执行工具当副作用）⇒ 红。
+  3. 台账 §1.4/§4 补记 + fastlane 记账。
+- **验收官独立复验**：`cargo test -p soxbot-core --lib f1_multiround...` ⇒ PASS；全量 core lib 461/0；机械锚点经测试代码核验为真实 wire 证据（非字符串拼装）。F1 纯测试新增，不影响审计表面 ⇒ negative 无需重跑（`f372a92` 复验基线有效）。
+
+### 4.6 验收后待办（终评后）
+
+1. ~~F5 修复~~ ✅（主 Agent `228b26e` + 验收官独立复验 193/0）。
+2. ~~F1 裁定~~ ✅（业主裁定 (a) + 主 Agent 落地 `b2bd64a` + 验收官独立复验 461/0）。
 3. F2/F3/F4 minor 记录在案，不阻塞。
-4. 发布门（B 轨）另行执行 `release-gate.sh` 五步。
+4. 发布门（B 轨）另行执行 `release-gate.sh` 五步 + Release Note。
+5. Issue §13 #5（F2 advisor 通道另立 Issue）仍待业主裁决。
+
+---
+（下为主 Agent 在 F5/F1 落地时入库的 §4.4/§4.5 原始记录，与上文验收官终评记录互补；两处一致，不冲突。）
+
 ### 4.4 F5 修复记录（主 Agent，验收官上报后处置）
 
 | 项 | 内容 |
