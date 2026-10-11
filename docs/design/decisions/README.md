@@ -45,6 +45,14 @@
 | [adr-027](adr-027-approval-default-parity-with-pi.md) | **审批缺省姿态：对齐 pi**（`approval.mode` 三态 `auto`/`ask`/`deny-bash`，**缺省 `auto`** = 不逐条审批；`-p` 缺省同改；严格模式须显式 `--no-approve`） | accepted |
 | [adr-028](adr-028-advisor-dual-model-collaboration.md) | **双模型协作第一轴：advisor 顾问工具**（主模型自主唤起更强模型做只读咨询；agent-loop 拦截 / Declined 内置模板 / rank 声明制配对 / 模型自主触发 / `active_tool_defs` 三面同源注入 / 免审批只读子会话 / `advising.finished` 独立记账；与 Claude 子代理差异表 6 条） | accepted（[#151](https://github.com/soxbot/soxbot-core/issues/151)） |
 | [adr-029](adr-029-interrupt-blocking-read.md) | **中断阻塞读机制选型**：`DefaultConnector` 后追加固定空闲超时的 `Transport` 包装层（S1）——覆写 `NextTimeout.after` 为固定 `T_idle`，SO_RCVTIMEO 落 socket；实测 1.00×T_idle / 服务端侧关闭 5/5 / 零泄漏 / 零新增依赖；否 S2（线程泄漏）、S3（改动量大+新依赖） | accepted（2026-10-10 业主批准 + spike 覆盖率豁免；[#153](https://github.com/soxbot/soxbot-core/issues/153) 已关） |
+| [adr-030](adr-030-context-provenance.md) | **上下文装配来源标注（provenance）**：工具输出是数据/证据而非指令；`Role::Tool` 消息拼装时包结构化边界文本（TUI/journal 保持原文）；留协议层 `origin` 字段演进路径；不承诺安全（缓解非防住） | **proposed**（草案，待业主批准；参考 [holon 文章](https://holon.run/zh-CN/blog/event-driven-kernel) §信任拓扑） |
+
+## 参考书目（外部）
+
+- **[从请求-响应到事件驱动：长周期 Agent 系统的内核设计](https://holon.run/zh-CN/blog/event-driven-kernel)**（holon.run，2026）
+  - 命名/分类的引用源：工作状态与执行激活正交分离、等待-唤醒四分类（`wake=timer` / `task_result` / `external` / `operator_input`）、因果切片（最小上下文重入）、信任拓扑（`UNTRUSTED_DATA` vs `OPERATOR_AUTHORITY`）。
+  - **采纳的**：`wake=task_result`（→ [#154](https://github.com/soxbot/soxbot-core/issues/154)）、信任拓扑（→ [adr-030](adr-030-context-provenance.md)）。
+  - **登记但暂不采纳**：`wake=external` / `wake=operator_input` / WorkItem 任务账本 / 守护进程形态（产品定位为交互式代理，非数字同事）。
 
 ## 待决事项
 
