@@ -19,7 +19,7 @@
 | T5 | 契约 ③ 渲染（`Retrying` 提示沿用既有文本块样式）+ 文档 | T3 | ⏳ 未开工 | AC-14 |
 | T6 | 四面 e2e（`e2e.sh --mock-hang`）+ 文档收口 | T5 | ⏳ 未开工 | AC-15、§8 e2e 组 |
 
-关键路径：~~T0~~✅ → ~~T1~~✅ → ~~T2~~✅ → **T3 → T5 → T6**；`T4` 已完成。
+关键路径：~~T0~~✅ → ~~T1~~✅ → ~~T2~~✅ → ~~T3~~✅ → **T5 → T6**；`T4` 已完成。
 
 ## 1.1 本次交付：T1（core 侧类型与纯逻辑）
 
@@ -87,6 +87,35 @@
 
 **T3（重试器）**：依赖已解除——`Timeout{phase}` / `InvalidPayload` / `EmptyResponse` 三类可重试错误源已就绪；§6.5 分类 + 退避 1s/2s/4s（睡眠合计 ≤7s）+ `RunEvent::Retrying` + §6.7 三处 match 点。
 
+## 1.3 本次交付：T3（重试器）
+
+**改动面**：6 文件——`provider/{error,client}.rs`、`agent/{run,events}.rs`、`runtime/run.rs`、`cli/tui_bridge.rs`（`ba09b6a` → merge `b421c35`）。
+
+| 交付物 | 位置 | 内容 |
+| --- | --- | --- |
+| ① 重试分类 | `error.rs::is_retryable` | **可重试** = Network（连接失败/TLS/EOF）/ `Timeout{FirstByte}` / `Timeout{Idle}` / 429 / 5xx / `InvalidPayload` / `EmptyResponse`；**不可重试** = `Timeout{Total}`（剩余预算不足）/ 4xx 非 429 / Sse（协议错误 fail-loud）/ Config / CredentialRefused / EnvVarMissing / Keychain / Capability |
+| ② 重试子环 | `agent/run.rs` | send 失败：同请求重发（`retry_in_progress` 门控——**不递增轮次、不重发 RoundStarted/Usage**）；流中途错误：**零有效载荷门控**（`round_text` 空 + `acc.has_pending()` false + 无 Usage）——已收 TextDelta/ToolCallDelta/Usage ⇒ **不可重试**（AC-7b：正文可能已上屏/已落盘）；退避 `RETRY_BACKOFF=[1s,2s,4s]`（合计 7s，§6.5 单一真源）最多 3 次；退避中取消 ⇒ 以真因 Failed 收口 |
+| ③ 留痕 | `RunEvent::Retrying{attempt,reason}` | 每次重试必发（**禁止静默，AC-6**）；§6.7 三处 match 点全接：tui_bridge `Push("⟳ 第 N 次重试：…")`（不迁移 7 态）/ journal sink `run.retrying` 落盘（回放可见）/ RpcProjector 归入不上 wire 跳过组（§13 #3 业主裁决） |
+| ④ 辅助接缝 | `client.rs` | `ToolCallAccumulator::has_pending()`（AC-7b 载荷门控）；`cfg(test) from_buf_reader`（组合层流中断注入，不发布） |
+
+### 1.3.1 测试与门禁
+
+新增 7 项：TC-AC5-1（fail,fail,ok ⇒ 恰 2 个 `Retrying` 且 attempt=1,2、共 3 次请求）/ TC-AC6-1（reason 非空 fail-closed）/ TC-AC7b-1 + 真实流中断配套（已收载荷 ⇒ 请求计数==1、零 Retrying、终态 Failed、已收正文事件面保留）/ 退避耗尽（持续失败 ⇒ 计数==4、恰 3 个 Retrying）/ 分类矩阵（逐变体锚定）/ 7s 退避计划 / journal `run.retrying` 落盘 + tui_bridge 提示行臂。全量 **1058 passed / 0 failed**；coverage **95.01%** ✓；unit / coverage / ci-check 三门禁 PASS；fmt 独立自检 ✓。
+
+### 1.3.2 实施期裁定（显式登记，非静默变更）
+
+| # | 议题 | 裁定 | 依据 |
+| --- | --- | --- | --- |
+| 1 | TC-B7-1 既有测试与 T3 语义冲突（单次 Network 失败现在会被重试恢复） | 测试注入改为**连续失败 4 次**（1 原始 + 3 重试），断言请求计数 2→5 | T3 后「fail 一次即 Failed」不再是预期行为——重试恢复是 §6.5 的正确行为；原测试意图（失败传播）由连续失败保留 |
+| 2 | §6.5「退避 ≤ T_total 剩余预算」如何保证 | 由**分类面**保证：`T_total` 超预算本身不可重试 ⇒ 退避只会发生在 T_total 未耗尽时；且 7s 退避 ≪ 300s 缺省 T_total | 流层无跨请求预算感知（T_total 是单流口径，§6.2）；不加跨请求计数器（过度工程） |
+| 3 | send 失败重试是否重新计轮次 | **不计**：`retry_in_progress` 门控跳过 rounds+=1 / RoundStarted / Usage 上报 | 重试重发等价于同一次请求（§6.5 幂等前提：零有效载荷零副作用） |
+| 4 | 退避中用户按 Esc | 停止重试，以**真因 Failed** 收口（不是 Cancelled） | 取消只是打断退避等待，失败真因是 provider 错误；文案不误导 |
+| 5 | 已收 Usage 但零 TextDelta/ToolCallDelta | **不可重试**（通则含 Usage，F4 显式列出） | 用量已发生 ⇒ 重放会重复计费 |
+
+### 1.3.3 下一步
+
+**T5（契约 ③ 渲染 + journal 落盘）**：依赖已解除——`Timeout{phase}` / `InvalidPayload`（head_excerpt）/ `EmptyResponse` / `Retrying{attempt,reason}` 数据源全就绪。
+
 ## 2. 本次交付：T4（TUI 自救兜底）
 
 **改动面**：仅 `crates/cli/src/tui_session.rs`（+165 / −8）。**零 provider 改动**（T2/T3 尚未开始）。
@@ -137,7 +166,7 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 ## 3. 未决与后续
 
 - **T0 = #153 已完成并关闭**（S1 胜出；ADR-029 `accepted` + `spikes/` 覆盖率豁免，2026-10-10 业主批准）。
-- **T1 已完成**（见 §1.1）；**T2 已完成**（见 §1.2）⇒ **T3 依赖解除，下一任务**。
+- **T1 已完成**（§1.1）；**T2 已完成**（§1.2）；**T3 已完成**（§1.3）⇒ **T5 依赖解除，下一任务**。
 - `T4` 已消除「panic 卡死」与「Esc 卡死」两个放大器，但**主症状（事件流中断后永久「思考中」）仍需 T2 的超时**才能根治。
 - Issue §13 #5（**F2**：advisor 通道同源超时缺陷是否另立 Issue）仍待业主裁决。
 - 工作树另有 4 个**与本 Issue 无关**的 `cargo fmt` 差异（`crates/cli/src/args.rs`、`crates/cli/src/main.rs`、
