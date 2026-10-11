@@ -211,6 +211,11 @@ fn make_journal_sink(
                 "node.finished",
                 serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }),
             )),
+            // #152 T3：重试留痕（回放可见；AC-6 禁止静默重试）。
+            E::Retrying { attempt, reason } => Some((
+                "run.retrying",
+                serde_json::json!({ "attempt": attempt, "reason": reason }),
+            )),
             E::Finished(outcome) => match outcome {
                 soxbot_core::agent::RunOutcome::Succeeded => {
                     Some(("run.finished", serde_json::json!({})))
@@ -1111,9 +1116,11 @@ impl RpcProjector {
             }
             // 无对应体 ⇒ 跳过（诚实不出帧）。
             // #151：AdvisingFinished 无独立 wire 体——TUI/journal 直接消费事件流（T3）。
+            // #152 T3：Retrying 决定**不上 wire**（§13 #3，仅进程内事件）⇒ 归入跳过组。
             RunEvent::RoundStarted(_)
             | RunEvent::ReasoningDelta(_)
-            | RunEvent::AdvisingFinished { .. } => return None,
+            | RunEvent::AdvisingFinished { .. }
+            | RunEvent::Retrying { .. } => return None,
         })
     }
 }
@@ -1891,6 +1898,41 @@ mod tests {
             dropped.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "零丢弃"
+        );
+    }
+
+    /// #152 T3：Retrying ⇒ journal `run.retrying` 落盘（回放可见；AC-6）。
+    #[test]
+    fn journal_sink_retrying_lands_on_disk() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t3").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let journal_path = store.journal_path(&meta.id);
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::Retrying {
+            attempt: 2,
+            reason: "流空闲超时（T_idle）".into(),
+        });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
+        let events = soxbot_core::session::journal::SessionJournal::open(journal_path)
+            .expect("开 journal")
+            .events();
+        let hit = events
+            .iter()
+            .find(|e| e.kind == "run.retrying")
+            .expect("run.retrying 必须落盘");
+        assert_eq!(hit.payload["attempt"], 2, "{}", hit.payload);
+        assert_eq!(
+            hit.payload["reason"], "流空闲超时（T_idle）",
+            "{}",
+            hit.payload
         );
     }
 
@@ -2692,7 +2734,9 @@ data: [DONE]\n\n";
         .expect("链式合法");
         let rec = std::sync::Arc::new(Recording {
             seen: std::sync::Mutex::new(Vec::new()),
-            fail_at: vec![1], // 第 2 次请求（节点 b）失败
+            // #152 T3：单次失败会被重试恢复（正确行为）——注入连续失败 4 次
+            //（1 原始 + 3 重试退避耗尽）⇒ 节点 b 真实 Failed（fail_at 语义改为集合）。
+            fail_at: vec![1, 2, 3, 4], // 第 2 次请求起连续失败（节点 b，含重试）
             served: AtomicUsize::new(0),
         });
         let cancel = AtomicBool::new(false);
@@ -2721,8 +2765,8 @@ data: [DONE]\n\n";
             NodeAccounting::Skipped,
             "下游沿边传播"
         );
-        // a、b 各执行一次；c 未执行（无请求）。
-        assert_eq!(rec.seen.lock().expect("测试互斥锁").len(), 2);
+        // a 一次 + b 原始一次 + b 重试 3 次（#152 T3 退避耗尽）= 5；c 未执行。
+        assert_eq!(rec.seen.lock().expect("测试互斥锁").len(), 5);
         // 失败节点的契约仍留痕（"失败也要交付"）。
         assert!(outcome.results.contains_key("b"));
     }

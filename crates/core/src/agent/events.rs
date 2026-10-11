@@ -78,6 +78,9 @@ pub enum RunEvent {
     },
     /// Run 结束（每次 Run 恰好一次）。
     Finished(RunOutcome),
+    /// #152 §6.5：第 `attempt` 次重试（1-based；**禁止静默重试**——AC-6 fail-closed）。
+    /// `reason` = 末次失败的可操作文案（ProviderError Display）。
+    Retrying { attempt: u32, reason: String },
     /// #151 顾问调用完成（D7①：journal `advising.finished` 的真源）。
     ///
     /// - `model`：顾问模型名（`provider/model`）。
@@ -165,9 +168,6 @@ mod tests {
             "截断后正文不得超过上限：{}",
             head.len()
         );
-        assert!(
-            head.is_char_boundary(head.len()),
-            "截断点必须是字符边界"
-        );
+        assert!(head.is_char_boundary(head.len()), "截断点必须是字符边界");
     }
 }
