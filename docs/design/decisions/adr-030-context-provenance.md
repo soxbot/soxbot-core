@@ -1,6 +1,6 @@
 # ADR-030：上下文装配的来源标注（provenance）——工具输出是**数据**，不是**指令**
 
-- **状态**：proposed（草案，2026-10-11；待业主批准后转 accepted 并落实现 Issue）
+- **状态**：accepted（2026-10-11，业主批准：采纳方案 B 落地实现，本会话）
 - **参考**：[从请求-响应到事件驱动：长周期 Agent 系统的内核设计](https://holon.run/zh-CN/blog/event-driven-kernel) §信任拓扑（Trust Topology & Provenance）
 - **关联**：[#154](https://github.com/soxbot/soxbot-core/issues/154)（后台任务句柄——其 `task.finished` 载荷同样适用本 ADR 的标注口径）
 
