@@ -33,7 +33,7 @@ pi 的现状：同样无内核级 provenance（工具结果与用户消息同流
 | C | **协议层 provenance 字段**：`MessageRecord` / wire 协议加 `origin`（`Operator` / `ToolOutput` / `External`）枚举 | 类型系统强制；但 wire 侧（OpenAI/Anthropic 消息格式）无对应字段 ⇒ 落地仍是拼装层翻译；改动面大 | 后续演进（B 的 schema 化） |
 | D | 内核级隔离沙箱（UNTRUSTED_DATA 严禁进指令通道） | holon 的完整形态；需信任边界+沙箱基建 | 远期（产品形态到守护进程时再议） |
 
-## 3. 决策（草案）
+## 3. 决策
 
 **采纳 B 作为第一步，预留 C 的演进路径：**
 
@@ -67,3 +67,28 @@ pi 的现状：同样无内核级 provenance（工具结果与用户消息同流
 ## 6. 替代方案
 
 - 见 §2 的 A/C/D；A 已否决，C/D 为演进不冲突。
+
+## 7. 验证方法（可重复、可幂等）
+
+**e2e 脚本**：[`tests/e2e/case-adr030-provenance.sh`](../../../tests/e2e/case-adr030-provenance.sh)
+**mock**：[`tests/e2e/mock-tool-call.py`](../../../tests/e2e/mock-tool-call.py)
+
+跑法：
+
+```bash
+bash tests/e2e/case-adr030-provenance.sh
+```
+
+原理：启动**真实 soxbot 二进制**（`-p`/`-a`）+ mock tool-call provider（不连真实 LLM、不烧 token），
+抓第 2 请求（`Role::Tool` 工具结果）的 wire body，grep 边界哨兵。
+
+| 维度 | 手段 |
+| --- | --- |
+| 确定性 | mock provider 固定响应（第 1 请求回 bash tool_call，第 2 请求回文本完成） |
+| 幂等 | 临时 HOME（`mktemp -d`）+ 随机端口 + `cleanup` trap ⇒ 零状态累积 |
+| 判定 | 第 2 请求 body 含边界哨兵 + 原文（正向）；第 1 请求 body 不含边界（负向，指令通道不误伤） |
+
+连跑 3 次全 PASS（2026-10-11 落地时）。以后改 wire 拼装层，跑此脚本即可机械确认 ADR-030 未被破坏。
+
+**单元层验证**（互补）：`adr030_tool_output_banner_wraps_wire_only`（`to_value` 层）+
+`adr030_banner_in_raw_http_body_both_transports`（raw HTTP body 层，走完整 serde+发送路径）。
