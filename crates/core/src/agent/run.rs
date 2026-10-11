@@ -2574,6 +2574,144 @@ mod tests {
         loop_.retry_backoff = &Z;
     }
 
+    /// F1 裁定 (a)（业主 2026-10-11，随 #152 S6 验收）：多轮循环 —— round 1 完整收尾
+    /// （工具已执行），round 2 中途断流**零载荷** ⇒ 按 §6.5 边界表（修后）**可重试**，
+    /// 重试成功 ⇒ 终态 Succeeded。
+    /// 同步机械锚定裁定理由：round 2 的重放请求**携带 round 1 的工具结果**
+    /// （重放请求本就如此，round 1 事实不被重试改变）；round 2 零载荷 ⇒
+    /// 重复规划风险不存在。若门控误扩（把已执行工具当副作用）⇒ 本测试红。
+    #[test]
+    fn f1_multiround_tool_then_zero_payload_midstream_retry() {
+        // round 2 注入：空体 + EOF ⇒ 中途 Network 错误、零有效载荷
+        //（若门控失效会被重试 3 次后耗尽，请求计数 != 3）。
+        struct EmptyThenError(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for EmptyThenError {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.read(buf)? {
+                    0 => Err(std::io::Error::other("对端异常断开")),
+                    n => Ok(n),
+                }
+            }
+        }
+        impl std::io::BufRead for EmptyThenError {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                let pos = self.0.position() as usize;
+                if pos >= self.0.get_ref().len() {
+                    return Err(std::io::Error::other("对端异常断开"));
+                }
+                Ok(&self.0.get_ref()[pos..])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.0.consume(amt);
+            }
+        }
+        struct MultiRoundTransport {
+            served: AtomicUsize,
+            seen: std::sync::Mutex<Vec<ChatRequest>>,
+        }
+        impl ChatTransport for MultiRoundTransport {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                self.seen_push(request);
+                let n = self.served.fetch_add(1, Ordering::SeqCst);
+                match n {
+                    // round 1：工具调用完整收尾（工具随后被执行）
+                    0 => {
+                        let args = serde_json::json!({"path": "b.txt", "content": "产物"});
+                        Ok(ChatStream::from_sse_text(
+                            crate::provider::config::Api::OpenAiCompletions,
+                            &format!(
+                                "{}{}",
+                                sse_tool_call(
+                                    0,
+                                    Some("call-f1"),
+                                    Some("fs_write"),
+                                    &args.to_string()
+                                ),
+                                sse_done("tool_calls")
+                            ),
+                        ))
+                    }
+                    // round 2 首次：零载荷中途断流（可重试）
+                    1 => Ok(ChatStream::from_buf_reader(
+                        crate::provider::config::Api::OpenAiCompletions,
+                        Box::new(EmptyThenError(std::io::Cursor::new(Vec::new()))),
+                    )),
+                    // round 2 重试：成功收尾
+                    2 => Ok(ChatStream::from_sse_text(
+                        crate::provider::config::Api::OpenAiCompletions,
+                        &format!("{}{}", sse_content("已写入"), sse_done("stop")),
+                    )),
+                    _ => panic!("请求计数超脚本（重试门控失效？）"),
+                }
+            }
+        }
+        impl MultiRoundTransport {
+            fn seen_push(&self, request: &ChatRequest) {
+                self.seen.lock().expect("seen").push(request.clone());
+            }
+        }
+        let transport = MultiRoundTransport {
+            served: AtomicUsize::new(0),
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let (_d, sandbox) = fixture();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("写个文件再总结", &cancel, &mut on_event);
+        // 终态与台账
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Succeeded,
+            "round 2 零载荷重试后成功"
+        );
+        assert_eq!(report.rounds, 2);
+        assert_eq!(report.tool_calls_executed, 1, "round 1 工具恰好执行一次");
+        assert_eq!(report.retry_count, 1, "重试台账：round 2 恰 1 次");
+        assert_eq!(transport.served.load(Ordering::SeqCst), 3);
+        // 重试事件：round 2 的重试 attempt 从 1 起计（T5 裁定 #1：按逻辑请求计）
+        let retries: Vec<(u32, String)> = collector
+            .events()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                RunEvent::Retrying { attempt, reason } => Some((attempt, reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries.len(), 1);
+        assert_eq!(retries[0].0, 1, "新工具轮重新计次");
+        assert!(!retries[0].1.is_empty(), "AC-6 禁静默：reason 非空");
+        // 机械锚点：round 2 重试请求（第 3 次）携带 round 1 的工具结果
+        let requests = transport.seen.lock().expect("seen");
+        assert_eq!(requests.len(), 3);
+        let replay = &requests[2];
+        let tool_msg = replay
+            .messages
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("重放请求携带 round 1 工具结果");
+        assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call-f1"));
+    }
+
     /// TC-AC11b：仅推理无正文（自然截断收尾）⇒ Failed 原因含「仅推理」
     /// 且**不含**「超预算」（无 Timeout 事件）。
     #[test]

@@ -283,3 +283,12 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 | **缺陷确认** | T6（`064d8ef`）记账门禁集合 `unit,coverage,ci-check` 与 classify 机械判定不符：`classify-change.sh --files scripts/e2e.sh` ⇒ `gates=locale-robust,ci-check,negative`——`negative`/`locale-robust` 漏跑（违反「受影响门禁由脚本机械选择」）。验收官补跑：locale-robust PASS（无实际缺陷）；negative **FAIL**——TC-G-1 审计表漂移 +2（F2 族：`e2e.sh` 新增判定行未按「同一提交内同步本表」纪律回写） |
 | **修复** | `docs/agents/gate-judgment-audit.md` 五处回写：§现测规模 1393→1395 / N 1344→1346；§3 F2 825→827；§4① 旧面 1334→1336 / 定稿面 1344→1346（差=0 不变）；§4② 1393→1395 / 1344→1346；§4③ 1344→1346。漂移史补记第 11 条（含漏跑成因与暴露路径）；另修验收官编辑引入的 §1.5.2 表格行换行破坏 |
 | **复验** | 修复提交后干净树复跑 `negative-tests.sh`（workflow §2.3 次序：改→提交→复跑）⇒ 验收官终评 |
+
+### 4.5 F1 裁定落地（业主裁定 (a)，2026-10-11）
+
+| 项 | 内容 |
+| --- | --- |
+| **裁定** | 业主选 **(a)**：修 Issue §6.5 边界表第 3 行向实现对齐（round 1 完整收尾、round 2 中断 ⇒ **按 round 2 载荷门控**：零有效载荷可重试 / 已收载荷不可重试），理由：round 1 工具结果为既成事实，round 2 重放请求本就携带它；round 2 零载荷 ⇒ 重试与「首次成功交付」等价 |
+| **Issue 修订** | #152 正文 §6.5 边界表第 3 行已改（含裁定出处与理由；**非静默变更**——本节留痕） |
+| **测试补齐** | `f1_multiround_tool_then_zero_payload_midstream_retry`（`crates/core/src/agent/run.rs`）：round 1 工具完整收尾 → round 2 零载荷中途断流 → 重试成功 ⇒ `Succeeded`；断言 `retry_count==1`、Retrying attempt 从 1 起计（T5 裁定 #1 语义）、**机械锚点 = round 2 重试请求携带 round 1 工具结果**（裁定理由的 wire 证据）；若门控误扩（把已执行工具当副作用）⇒ 红 |
+| **门禁** | core 461 passed（+1）；unit/coverage PASS；clippy 零新增（5 处既有）；fmt 本文件干净（全仓 fmt 债为既有不动） |
