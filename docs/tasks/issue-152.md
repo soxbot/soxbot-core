@@ -14,12 +14,12 @@
 | T0 | **中断阻塞读三方案 spike** → ADR | — | ✅ **已完成**（#153 + [ADR-029](../design/decisions/adr-029-interrupt-blocking-read.md)：**S1 胜出**，`accepted`（2026-10-10 业主批准：采纳 S1 + spike 覆盖率豁免）；证据 `../design/decisions/evidence/spike-idle-read/`） | #153 判定规则（采数前登记）；机械判定唯一结论；负例 TC-AC7-1 通过 |
 | T1 | `ProviderError::{Timeout, InvalidPayload, EmptyResponse}` + `DeliveryGoal` / `StreamVerdict` / `classify()` 纯函数 + `TimeoutBudget` | — | ✅ **已完成**（`f2bdb43` + `b9e5a61` → merge `dd0c642`，见 §2） | Issue §7 AC-1…AC-6 + §8 TC |
 | T2 | 流层活性契约：`T_first_byte`(30s) / `T_idle`(60s) / `T_total`(300s, config 覆盖, 0 关)；**按 ADR-029 S1**（`DefaultConnector` 后追加 `FixedIdleConnector` 包装层覆写 `NextTimeout.after`；超时类别**自计时**判定——经 rustls 后 `ErrorKind` 为 `Other` 非 `TimedOut`；超时后连接被丢弃 ⇒ 重试走新连接） | T0 ✅ + T1 ✅ | ✅ **已完成**（`7c9c018` → merge `88a52b2`，见 §1.2） | AC-7…AC-11 |
-| T3 | 重试器：可重试/不可重试判定 + 退避 `1s,2s,4s`（**睡眠合计上限 7s**）+ `RunEvent::Retrying` 留痕 | T2 | ⏳ 未开工 | AC-12、AC-14 |
+| T3 | 重试器：可重试/不可重试判定 + 退避 `1s,2s,4s`（**睡眠合计上限 7s**）+ `RunEvent::Retrying` 留痕 | T2 | ✅ **已完成**（`ba09b6a` → merge `b421c35`，见 §1.3） | AC-12、AC-14 |
 | **T4** | **TUI 自救兜底**（A1 三路径统一 / A2 panic 兜底 / A3 Esc 当场脱离） | **—** | ✅ **本次完成**（见 §2） | AC-7b、AC-15、AC-13 |
-| T5 | 契约 ③ 渲染（`Retrying` 提示沿用既有文本块样式）+ 文档 | T3 | ⏳ 未开工 | AC-14 |
+| T5 | 契约 ③ 渲染（超时/重试/banner/仅推理）+ journal 落盘 | T2,T3 | ✅ **已完成**（`d03ad51` → merge `dd14389`，见 §1.4） | TC-AC10-1 |
 | T6 | 四面 e2e（`e2e.sh --mock-hang`）+ 文档收口 | T5 | ⏳ 未开工 | AC-15、§8 e2e 组 |
 
-关键路径：~~T0~~✅ → ~~T1~~✅ → ~~T2~~✅ → ~~T3~~✅ → **T5 → T6**；`T4` 已完成。
+关键路径：~~T0~~✅ → ~~T1~~✅ → ~~T2~~✅ → ~~T3~~✅ → ~~T5~~✅ → **T6**；`T4` 已完成。
 
 ## 1.1 本次交付：T1（core 侧类型与纯逻辑）
 
@@ -116,6 +116,38 @@
 
 **T5（契约 ③ 渲染 + journal 落盘）**：依赖已解除——`Timeout{phase}` / `InvalidPayload`（head_excerpt）/ `EmptyResponse` / `Retrying{attempt,reason}` 数据源全就绪。
 
+### 1.4 本次交付：T5（契约 ③ 渲染 + journal 落盘）
+
+**改动面**：`crates/core/src/agent/{report,contract,run}.rs` + `crates/runtime/src/run.rs`（`d03ad51` +457/−5 → merge `dd14389`）。
+
+| # | 交付物 | 内容 |
+| --- | --- | --- |
+| ① | RunReport 扩展 | 新增 `retry_count`（最终重试次数）/ `last_retry_reason`（末次原因）/ `risk_notes`（交付风险注记）——③ 的 T5 原料；`failure_contract` 构造点同步补零值 |
+| ② | 契约 ③ 渲染（`build_contract`） | 重试台账行「重试 N 次；末次原因：…」——**成功也记**（用户有权知道这轮是重试出来的，AC-5/§6.5）；`risk_notes` 逐行渲染；顺序 = 失败原因 → 重试台账 → 风险注记 → 审批拒绝 → 取消 |
+| ③ | run.rs 循环接线 | `Timeout{Total}` ⇒ ③ 注记「本轮超预算：已用 …（T_total）」（AC-11a，**不写**「仅推理」）；`length` + 零正文 + 有推理 ⇒ 失败原因「仅推理、无正文…」（AC-11b，**不写**「超预算」）；已收载荷中断 ⇒ 注记「已收部分载荷，不重试」（AC-7b）；banner/EmptyResponse 经 `failure` Display 原文透传（AC-3/AC-4 文案天然不同，含 ≤300B 摘要） |
+| ④ | **T3 遗留 bug 修复** | `attempt` 原在轮循环内声明，流中途重试（`retry_in_progress; continue`）每轮重置为 0 ⇒ 可重试中途错误（banner/EOF/静默）**永不耗尽**退避（无限循环）；提升到 run 级、仅非重试轮重置（重试属同一逻辑请求） |
+| ⑤ | 测试接缝 | `AgentLoop.retry_backoff`（缺省 `RETRY_BACKOFF`；测试注入零退避，重试语义不变） |
+
+**journal 落盘（TC-AC10-1）**：零新代码——banner ⇒ `InvalidPayload` ⇒ Failed ⇒ `model_text` 空 ⇒ `persist_turn` 落 system + `[运行结论]` 契约（③ 已含摘要）⇒ AC-10 自动成立；由集成测试机械验证。
+
+### 1.4.1 测试与门禁
+
+新增 10 项断言/测试：契约层 5（重试台账含成功态 / 超预算+时长 / 仅推理 / 载荷注记 / 耗尽双录）+ 循环层 3（reasoning-only 真流 / 超预算注记 / banner 耗尽 4 请求 + 台账=3）+ TC-AC7b 注记断言 + **TC-AC10-1 集成**（mock TCP banner×4 连接 ⇒ journal 最后一条 system 含 `载荷无效` + 摘要 + `[运行结论]`，且全文件无「③ 未完成/风险：（无）」）。全量 **1023 passed / 0 failed**；unit / coverage / ci-check 三门禁 PASS；fmt 独立自检 ✓；clippy 零新增（5 处均为既有债）。
+
+### 1.4.2 实施期裁定（显式登记，非静默变更）
+
+| # | 议题 | 裁定 | 依据 |
+| --- | --- | --- | --- |
+| 1 | §6.5「最多 3 次」按轮还是按 run 计 | **按逻辑请求计**（非重试轮重置）——重试重发不递增轮次（T3 裁定 #3），同一逻辑请求的重试共享计数；新工具轮 = 新请求 ⇒ 重新计 3 次 | 退避语义锚定「同一请求反复失败」；跨轮累计会让 round 1 的 send 失败吃掉 round 2 的重试预算 |
+| 2 | banner/EmptyResponse 的 ③ 摘要是否另立注记 | **不另立**——`failure` Display 原文已含 url + ≤300B 摘要，③ 经「失败原因：」透传；AC-3/AC-4 文案不同由变体天然保证 | 避免同一摘要重复渲染两行；`risk_notes` 只承载无法从 failure 字符串判读的结构化风险 |
+| 3 | 重试成功的 ③ 是否留痕 | **留**（「重试 N 次；末次原因：…」）——③ 语义是「未完成/风险」，成功但靠重试撑住仍是交付风险 | AC-5「③ 记重试次数」不区分成败；静默重试违反 AC-6 精神 |
+| 4 | T3 中途重试不耗尽 bug 的归属 | **记为 T3 遗留、T5 修复**（非新缺陷）：`attempt` 逐轮重置使中途可重试错误无限循环；T3 测试只覆盖 send 阶段耗尽，中途耗尽无测试 | 修复属 T5「③ 必写最终重试次数」的数据源正确性前提（无限重试时次数无意义）；零退避测试接缝由此引入 |
+| 5 | `AgentLoop.retry_backoff` 接缝形态 | 私有字段 + `&'static [Duration]`，缺省 `RETRY_BACKOFF`；生产路径零变化 | 避免测试吃 3×7s 真实睡眠；不改 §6.5 单一真源 |
+
+### 1.4.3 下一步
+
+**T6（四面 e2e `e2e.sh --mock-hang` + 文档收口）**：依赖已解除——契约 ③ 渲染与 journal 落盘就绪。
+
 ## 2. 本次交付：T4（TUI 自救兜底）
 
 **改动面**：仅 `crates/cli/src/tui_session.rs`（+165 / −8）。**零 provider 改动**（T2/T3 尚未开始）。
@@ -166,7 +198,7 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 ## 3. 未决与后续
 
 - **T0 = #153 已完成并关闭**（S1 胜出；ADR-029 `accepted` + `spikes/` 覆盖率豁免，2026-10-10 业主批准）。
-- **T1 已完成**（§1.1）；**T2 已完成**（§1.2）；**T3 已完成**（§1.3）⇒ **T5 依赖解除，下一任务**。
+- **T1 已完成**（§1.1）；**T2 已完成**（§1.2）；**T3 已完成**（§1.3）；**T5 已完成**（§1.4）⇒ **T6 依赖解除，下一任务**。
 - `T4` 已消除「panic 卡死」与「Esc 卡死」两个放大器，但**主症状（事件流中断后永久「思考中」）仍需 T2 的超时**才能根治。
 - Issue §13 #5（**F2**：advisor 通道同源超时缺陷是否另立 Issue）仍待业主裁决。
 - 工作树另有 4 个**与本 Issue 无关**的 `cargo fmt` 差异（`crates/cli/src/args.rs`、`crates/cli/src/main.rs`、
