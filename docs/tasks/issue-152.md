@@ -19,7 +19,7 @@
 | T5 | 契约 ③ 渲染（超时/重试/banner/仅推理）+ journal 落盘 | T2,T3 | ✅ **已完成**（`d03ad51` → merge `dd14389`，见 §1.4） | TC-AC10-1 |
 | T6 | 四面 e2e（`e2e.sh --mock-hang`）+ 文档收口 | T5 | ⏳ 未开工 | AC-15、§8 e2e 组 |
 
-关键路径：~~T0~~✅ → ~~T1~~✅ → ~~T2~~✅ → ~~T3~~✅ → ~~T5~~✅ → **T6**；`T4` 已完成。
+关键路径：~~T0~~✅ → ~~T1~~✅ → ~~T2~~✅ → ~~T3~~✅ → ~~T5~~✅ → ~~T6~~✅（**全部完成**）；`T4` 已完成。
 
 ## 1.1 本次交付：T1（core 侧类型与纯逻辑）
 
@@ -148,6 +148,34 @@
 
 **T6（四面 e2e `e2e.sh --mock-hang` + 文档收口）**：依赖已解除——契约 ③ 渲染与 journal 落盘就绪。
 
+### 1.5 本次交付：T6（四面 e2e + 文档回写 + T2 遗留缺口补接）
+
+**改动面**：9 文件（`064d8ef` +361/−6 → merge `8384dfd`）——`runtime/{config,run}.rs`、`scripts/e2e.sh`、`tests/e2e/{case-tc-ac12-mock-hang.sh,mock-provider.py,README.md}`、文档 3。
+
+| # | 交付物 | 内容 |
+| --- | --- | --- |
+| ① | **T2 遗留缺口补接**：`config.timeoutTotalSecs` | §6.2 裁决 (a)「300s + config 覆盖 + 0 关」业主已裁「已生效」，但 Config 从未定义该键——③ 文案「请调大 timeoutTotalSecs」指向不存在的配置。补接：`None`=300s / `Some(n>0)`=`T_total=n` / `Some(0)`=**三项全零**（关闭看门狗，回退无看门狗行为——风险表原话）；两处 transport 构造点接 `with_budget`；`config set timeoutTotalSecs <n>` 经 schema 键登记自动可用 |
+| ② | `e2e.sh --mock-hang`（TC-AC12-1） | 新子命令：本地可跑、零凭证、不依赖托管 CI（R1）。四面一致断言：`-p`（json 缺省）/ `--mode json` 显式 / `--mode rpc`（结构化帧收口）/ **TUI（`--tui-mode regular` + PTY）**——四面均**预算内终态**（无「无终态驻留」）；TUI 面断言 `⟳ 第 1/3 次重试` 提示（AC-6 禁静默）+ 终态契约 ①/③ 含 banner 摘要 |
+| ③ | `mock-provider.py` | 异常网关注入器（banner/empty/hang 三场景；e2e 用 banner）；**对端侧独立观察**（ADR-029 §8 教训应用）：每 accept 一行 CONN ⇒ e2e 断言请求计数 == 4 面 × 4（1 原始 + 3 重试）——客户端自述不作数 |
+| ④ | 文档回写 | ADR-029 §10 实现落点表；`core-usage.md` §2.2.1 网络异常失败交付（看门狗/重试/③ 必写口径）；`cli-surface.md` §8 `timeoutTotalSecs` 配置键；`tests/e2e/README.md` 用例登记 |
+
+### 1.5.1 测试与门禁
+
+新增 2 项单测（预算推导三分支 / `config set` 通路 set→重载→复验→落盘 0=关）+ e2e 四面用例（~45s）。全量 **1025 passed / 0 failed**；unit / coverage / ci-check 三门禁 PASS；`e2e.sh --mock-hang` 四面 ✓（复跑验证）；fmt 独立自检 ✓（`config.rs` rustfmt 1.9.0 既有债经 stash 验证与本任务无关，未夹带）；clippy 零新增。
+
+### 1.5.2 实施期裁定（显式登记，非静默变更）
+
+| # | 议题 | 裁定 | 依据 |
+| --- | --- | --- | --- |
+| 1 | `timeoutTotalSecs=0` 关闭范围 | **三项全零**（整个看门狗关闭 = 回退 T2 前行为），非仅 `T_total` | §6.3 风险表原话「配置置 0 = 关闭看门狗（回退今日行为）」；`ChatStream::with_budget` 文档已写明三项全零等价不挂 |
+| 2 | TC-AC12-1 mock 场景选型 | **banner**（异常网关代表：InvalidPayload → 重试 ×3 → 耗尽 → 契约/journal 全链，~8s/面）；hang 场景（首字节 30s × 4 ≈ 2min/面）由单元测试 TC-AC1-1 覆盖耗时预算 | e2e 预算约束（四面全跑 ≤1min）；重试/终态/契约路径两场景完全同源 |
+| 3 | TUI 面的 e2e 驱动方式 | **PTY（`script -q`）+ `--tui-mode regular`**：注入 `` 提交目标，采集帧流断言重试提示与终态 | 实测可行（⟳ ×3 + 契约全在帧流）；AC-12 要求「四面各跑 mock 场景」，Rust 集成测试不满足「进程级四面」口径 |
+| 4 | `-p` 旗序 | goal 后可跟 `--mode`（`-p` 面内旗）——`-p` 吞下一 token 为 goal，旗必须在 goal **后** | `args.rs` 解析顺序；e2e 用例钉住该行为 |
+
+### 1.5.3 下一步
+
+**#152 全部任务（T0–T6）完成** ⇒ 剩：① 业主验收（AC 抽查 / test-acceptor 评级）；② 发布门（B 轨）。
+
 ## 2. 本次交付：T4（TUI 自救兜底）
 
 **改动面**：仅 `crates/cli/src/tui_session.rs`（+165 / −8）。**零 provider 改动**（T2/T3 尚未开始）。
@@ -198,7 +226,7 @@ thread 'esc_in_approval_denies_and_cancels' panicked at tui_session.rs:4640:9:
 ## 3. 未决与后续
 
 - **T0 = #153 已完成并关闭**（S1 胜出；ADR-029 `accepted` + `spikes/` 覆盖率豁免，2026-10-10 业主批准）。
-- **T1 已完成**（§1.1）；**T2 已完成**（§1.2）；**T3 已完成**（§1.3）；**T5 已完成**（§1.4）⇒ **T6 依赖解除，下一任务**。
+- **T1–T3、T5 已完成**（§1.1–§1.3、§1.4）；**T6 已完成**（§1.5）⇒ **#152 实现面全部收口**，待业主验收与发布门。
 - `T4` 已消除「panic 卡死」与「Esc 卡死」两个放大器，但**主症状（事件流中断后永久「思考中」）仍需 T2 的超时**才能根治。
 - Issue §13 #5（**F2**：advisor 通道同源超时缺陷是否另立 Issue）仍待业主裁决。
 - 工作树另有 4 个**与本 Issue 无关**的 `cargo fmt` 差异（`crates/cli/src/args.rs`、`crates/cli/src/main.rs`、
