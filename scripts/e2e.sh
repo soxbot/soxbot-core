@@ -14,6 +14,9 @@ self_check() {
   [ -f "${CASES_DIR}/README.md" ] || { printf 'e2e: 缺 tests/e2e/README.md（用例登记）\n'; fails=1; }
   [ -f "${CASES_DIR}/case-tc-ac7-2-init-usable.sh" ] || { printf 'e2e: 缺 TC-AC7-2 用例（--init 可用）\n'; fails=1; }
   [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] || { printf 'e2e: 缺文件委托用例（目标文件 diff 断言）\n'; fails=1; }
+  # #152 T6：mock-hang 四面用例 + 注入器在位
+  [ -f "${CASES_DIR}/case-tc-ac12-mock-hang.sh" ] || { printf 'e2e: 缺 TC-AC12-1 用例（mock-hang 四面）\n'; fails=1; }
+  [ -f "${CASES_DIR}/mock-provider.py" ] || { printf 'e2e: 缺 mock-provider.py（异常网关注入器）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
@@ -46,8 +49,15 @@ real_run() {
   return "${rc}"
 }
 
+# #152 T6（TC-AC12-1）：mock-hang 四面一致性 e2e（本地可跑，不需凭证，不依赖托管 CI）。
+mock_hang_run() {
+  printf '[e2e] case-tc-ac12-mock-hang.sh（四面：-p/json/rpc/TUI；mock banner 场景）\n'
+  bash "${CASES_DIR}/case-tc-ac12-mock-hang.sh"
+}
+
 case "${1:-}" in
   ""|--self-check) self_check ;;
   --real) real_run ;;
-  *) printf '用法：e2e.sh [--self-check|--real]\n' >&2; exit 2 ;;
+  --mock-hang) mock_hang_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang]\n' >&2; exit 2 ;;
 esac
