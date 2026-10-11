@@ -17,6 +17,9 @@ self_check() {
   # #152 T6：mock-hang 四面用例 + 注入器在位
   [ -f "${CASES_DIR}/case-tc-ac12-mock-hang.sh" ] || { printf 'e2e: 缺 TC-AC12-1 用例（mock-hang 四面）\n'; fails=1; }
   [ -f "${CASES_DIR}/mock-provider.py" ] || { printf 'e2e: 缺 mock-provider.py（异常网关注入器）\n'; fails=1; }
+  # ADR-030：provenance 边界 e2e 用例 + 工具调用 mock 在位
+  [ -f "${CASES_DIR}/case-adr030-provenance.sh" ] || { printf 'e2e: 缺 ADR-030 provenance 用例（工具输出包边界）\n'; fails=1; }
+  [ -f "${CASES_DIR}/mock-tool-call.py" ] || { printf 'e2e: 缺 mock-tool-call.py（工具调用场景注入器）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
@@ -55,9 +58,16 @@ mock_hang_run() {
   bash "${CASES_DIR}/case-tc-ac12-mock-hang.sh"
 }
 
+# ADR-030（provenance）：工具输出包边界 e2e（本地可跑，不需凭证，不依赖托管 CI）。
+adr030_run() {
+  printf '[e2e] case-adr030-provenance.sh（ADR-030：工具输出包边界；mock tool-call 场景）\n'
+  bash "${CASES_DIR}/case-adr030-provenance.sh"
+}
+
 case "${1:-}" in
   ""|--self-check) self_check ;;
   --real) real_run ;;
   --mock-hang) mock_hang_run ;;
-  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang]\n' >&2; exit 2 ;;
+  --adr030) adr030_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030]\n' >&2; exit 2 ;;
 esac
