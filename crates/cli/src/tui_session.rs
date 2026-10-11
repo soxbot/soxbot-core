@@ -1168,30 +1168,64 @@ fn resume_into(
     arg: &str,
     scope: &str,
     fullscreen: bool,
+    width: usize,
+    home: Option<&str>,
     doc: &mut crate::tui_document::TuiDocument,
     viewport: &mut soxbot_shell_tui::viewport::Viewport,
     sb: &mut StreamBuffer,
 ) -> Option<String> {
     let (echo, newid) = resume_or_list(st, arg, scope);
-    // #142 DOC-5：全屏下**回放**该会话（pi 在 resume 时重建 transcript）；
-    // regular 不动（历史在 scrollback）。
-    if fullscreen && let Some(id) = newid.as_deref() {
-        match replay_session(st, id) {
-            Some(replayed) => {
-                let blocks = replayed.block_count();
-                *doc = replayed;
-                // 回放后从头看还是看尾巴？——**钉底**（看最近），与 pi 缺省 followEnd 一致。
-                *viewport = soxbot_shell_tui::viewport::Viewport::new();
-                *sb = StreamBuffer::new();
-                sb.push(&format!(
-                    "ⓘ 已回放会话 {id} 的历史（{blocks} 块；\u{2191}/\u{2193} 或滚轮可回看）\n"
-                ));
+    // #142 DOC-5：回放该会话（pi 在 resume 时重建 transcript）——**双模式**：
+    // 全屏 = 文档替换（自绘重绘）；regular = [`replay_to_stream`] 推进 scrollback
+    // （2026-10-11 业主裁定：scrollback 里是上一个会话的输出，不回放 ⇒ 恢复后无上下文）。
+    if let Some(id) = newid.as_deref() {
+        if fullscreen {
+            match replay_session(st, id) {
+                Some(replayed) => {
+                    let blocks = replayed.block_count();
+                    *doc = replayed;
+                    // 回放后从头看还是看尾巴？——**钉底**（看最近），与 pi 缺省 followEnd 一致。
+                    *viewport = soxbot_shell_tui::viewport::Viewport::new();
+                    *sb = StreamBuffer::new();
+                    sb.push(&format!(
+                        "ⓘ 已回放会话 {id} 的历史（{blocks} 块；\u{2191}/\u{2193} 或滚轮可回看）\n"
+                    ));
+                }
+                None => sb.push("ⓘ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
             }
-            None => sb.push("ⓘ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+        } else {
+            replay_to_stream(st, id, width, home, sb);
         }
     }
     sb.push(&echo);
     newid
+}
+
+/// **regular 模式回放**（2026-10-11 业主裁定：resume 后历史必须可见，与 pi 一致）。
+///
+/// 与全屏回放（[`resume_into`] 的文档替换分支）**同源**——同一 [`replay_session`]
+/// （`TuiDocument::from_journal`），只是呈现面不同：全屏 = 自绘文档；regular =
+/// 渲染行推进 scrollback。此前 regular 只回显「已切换」不回放 ⇒ scrollback 里
+/// 是上一个会话的输出，恢复后看不到任何该会话上下文（能力回退，pi 无此问题）。
+fn replay_to_stream(
+    st: &soxbot_core::session::SessionStore,
+    id: &str,
+    width: usize,
+    home: Option<&str>,
+    sb: &mut StreamBuffer,
+) {
+    let Some(doc) = replay_session(st, id) else {
+        sb.push("⚠ 回放失败：journal 读不到（会话文件缺失或损坏）\n");
+        return;
+    };
+    let blocks = doc.block_count();
+    let id8 = &id[..8.min(id.len())];
+    sb.push(&format!("── 已恢复会话 {id8} 的历史（{blocks} 块）──\n"));
+    for line in doc.render_lines(width.max(4), home) {
+        sb.push(&line);
+        sb.push("\n");
+    }
+    sb.push("── 历史回放结束（↑/↓ 或滚轮可回看）──\n");
 }
 
 /// `/resume`：无参 ⇒ 列最近 5（updated_at 序）；有参 ⇒ id 前缀匹配唯一才切换
@@ -1732,17 +1766,27 @@ pub fn run_tui(
     let mut complete_for = String::new();
 
     // #142 DOC-5：**启动即回放**——`--resume <id>` / `--continue` 进来时 `session_cell`
-    // 已带会话 id（main 侧种入）⇒ 全屏下必须把历史回放进文档，否则进来看空屏 = 能力回退
-    // （pi 在 resume 时同样重建 transcript）。regular 不动（历史在 scrollback）。
-    if fullscreen && let Some(id) = session_cell.lock().expect("会话 cell").clone() {
-        match store.as_ref().and_then(|st| replay_session(st, &id)) {
-            Some(replayed) => {
-                let blocks = replayed.block_count();
-                doc = replayed;
-                viewport = soxbot_shell_tui::viewport::Viewport::new();
-                sb.push(&format!("ⓘ 已回放会话 {id} 的历史（{blocks} 块）\n"));
+    // 已带会话 id（main 侧种入）⇒ 必须把历史回放进视图，否则进来看空屏 = 能力回退
+    // （pi 在 resume 时同样重建 transcript）。**双模式**：全屏 = 文档替换；
+    // regular = [`replay_to_stream`] 推进 scrollback（2026-10-11 业主裁定）。
+    if let Some(id) = session_cell.lock().expect("会话 cell").clone() {
+        match store.as_ref() {
+            Some(st) => {
+                if fullscreen {
+                    match replay_session(st, &id) {
+                        Some(replayed) => {
+                            let blocks = replayed.block_count();
+                            doc = replayed;
+                            viewport = soxbot_shell_tui::viewport::Viewport::new();
+                            sb.push(&format!("ⓘ 已回放会话 {id} 的历史（{blocks} 块）\n"));
+                        }
+                        None => sb.push("⚠ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+                    }
+                } else {
+                    replay_to_stream(st, &id, backend.size().0, info.home.as_deref(), &mut sb);
+                }
             }
-            None => sb.push("⚠ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+            None => sb.push("⚠ 回放失败：会话库不可用\n"),
         }
     }
 
@@ -2101,6 +2145,8 @@ pub fn run_tui(
                                         &format!("--all {id}"),
                                         &scope,
                                         fullscreen,
+                                        backend.size().0,
+                                        info.home.as_deref(),
                                         &mut doc,
                                         &mut viewport,
                                         &mut sb,
@@ -2884,6 +2930,8 @@ pub fn run_tui(
                                         raw,
                                         &scope,
                                         fullscreen,
+                                        backend.size().0,
+                                        info.home.as_deref(),
                                         &mut doc,
                                         &mut viewport,
                                         &mut sb,
@@ -8220,6 +8268,127 @@ mod session_cli_tests {
         let titles: Vec<String> = store.list().unwrap().into_iter().map(|s| s.title).collect();
         assert!(titles.iter().any(|t| t.contains("（fork）")), "{titles:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **regular 回放**（2026-10-11 业主裁定）：`replay_to_stream` 把会话历史渲染推进
+    /// scrollback（sb）——分隔线 + 消息正文 + 工具块 + 尾标；空/坏 journal 诚实告警。
+    #[test]
+    fn replay_to_stream_renders_history_into_stream() {
+        let d = tempfile::tempdir().expect("tmp");
+        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
+        let m = st.create_session_in("多轮", Some("/ws")).expect("建会话");
+        {
+            let mut j = soxbot_core::session::SessionJournal::open(st.journal_path(&m.id))
+                .expect("开 journal");
+            j.append_message(soxbot_core::session::Role::User, "帮我建文件")
+                .expect("写用户");
+            j.append_event(
+                "tool.call.started",
+                serde_json::json!({"name": "fs_write", "args": {"path": "a.txt"}}),
+            )
+            .expect("写工具开始");
+            j.append_event(
+                "tool.call.finished",
+                serde_json::json!({"name": "fs_write", "ok": true, "summary": "已写 6 字节", "duration_ms": 3}),
+            )
+            .expect("写工具结束");
+            j.append_message(soxbot_core::session::Role::Assistant, "已写入 a.txt")
+                .expect("写助手");
+        }
+        let mut sb = StreamBuffer::new();
+        replay_to_stream(&st, &m.id, 80, None, &mut sb);
+        let text = sb.text().to_string();
+        let id8 = &m.id[..8];
+        assert!(
+            text.contains(&format!("已恢复会话 {id8} 的历史")),
+            "顶部分隔线：{text}"
+        );
+        assert!(text.contains("帮我建文件"), "用户消息在：{text}");
+        assert!(text.contains("已写入 a.txt"), "助手消息在：{text}");
+        assert!(text.contains("fs_write"), "工具块在（结构化渲染）：{text}");
+        assert!(text.contains("历史回放结束"), "尾标在：{text}");
+        // 渲染行不超宽（80 列 ⇒ 无超长裸行）。
+        for line in text.lines() {
+            assert!(
+                soxbot_shell_tui::render::visible_cols(line) <= 80,
+                "回放行超宽：{line:?}"
+            );
+        }
+        // 空 journal（0 块）→ 分隔线照出，块数为 0（诚实，不静默跳过）。
+        let e = st.create_session_in("空", Some("/ws")).expect("空会话");
+        let mut sb2 = StreamBuffer::new();
+        replay_to_stream(&st, &e.id, 80, None, &mut sb2);
+        assert!(
+            sb2.text().contains("（0 块）"),
+            "空会话如实报 0 块：{}",
+            sb2.text()
+        );
+        // 坏 id（journal 不存在）→ 诚实告警，不 panic。
+        let mut sb3 = StreamBuffer::new();
+        replay_to_stream(&st, "nonexistent0000", 80, None, &mut sb3);
+        assert!(
+            sb3.text().contains("回放失败"),
+            "坏 journal 诚实告警：{}",
+            sb3.text()
+        );
+    }
+
+    /// `/resume <id>` regular 模式：切换成功 + **历史进 sb**（而非只回显「已切换」）。
+    #[test]
+    fn resume_into_regular_mode_replays_history() {
+        let d = tempfile::tempdir().expect("tmp");
+        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
+        let m = st.create_session_in("回放", Some("/ws")).expect("建会话");
+        {
+            let mut j = soxbot_core::session::SessionJournal::open(st.journal_path(&m.id))
+                .expect("开 journal");
+            j.append_message(soxbot_core::session::Role::User, "上一会话的独有内容")
+                .expect("写用户");
+        }
+        let mut doc = crate::tui_document::TuiDocument::new();
+        let mut viewport = soxbot_shell_tui::viewport::Viewport::new();
+        let mut sb = StreamBuffer::new();
+        let got = resume_into(
+            &st,
+            &m.id,
+            "/ws",
+            false,
+            80,
+            None,
+            &mut doc,
+            &mut viewport,
+            &mut sb,
+        );
+        assert_eq!(got.as_deref(), Some(m.id.as_str()), "切换成功返回新 id");
+        let text = sb.text();
+        assert!(text.contains("已切换"), "切换回显仍在：{text}");
+        assert!(
+            text.contains("上一会话的独有内容"),
+            "regular 也必须回放历史（而非只回显）：{text}"
+        );
+        // 全屏分支不回归：文档替换 + sb 重置为回放提示（既有行为）。
+        let mut doc2 = crate::tui_document::TuiDocument::new();
+        let mut sb2 = StreamBuffer::new();
+        sb2.push("旧内容\n");
+        let got2 = resume_into(
+            &st,
+            &m.id,
+            "/ws",
+            true,
+            80,
+            None,
+            &mut doc2,
+            &mut viewport,
+            &mut sb2,
+        );
+        assert_eq!(got2.as_deref(), Some(m.id.as_str()));
+        assert!(doc2.block_count() > 0, "全屏回放进文档");
+        assert!(
+            !sb2.text().contains("旧内容"),
+            "全屏 sb 重置（旧内容不残留）：{}",
+            sb2.text()
+        );
+        assert!(sb2.text().contains("已回放会话"), "全屏回放提示在");
     }
 
     /// 选择器空库 ⇒ fail-loud（不静默挑一个）；不触 stdin。
