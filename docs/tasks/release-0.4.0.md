@@ -83,12 +83,19 @@ bash scripts/release-gate.sh --version 0.4.0    # 待运行
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-（待运行）
+RELEASE GATE SUMMARY  version=0.4.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
+
+- step 1 PREFLIGHT：✅ 工作区干净 + Release Note 存在
+- step 2 GATE-ALL：✅ gate.sh all 10/0/0
+- step 3 CONTRACT：✅ check-contract-compat.sh rc=0
+- step 4 NEGATIVE：✅ negative-tests.sh 193/0/0
+- step 5 MANUAL：⏳ 独立评审（pr-reviewer 子代理进行中）
 
 **`not_implemented` 处置**：
 
-- [ ] 本批**无** `not_implemented`；
+- [x] 本批**无** `not_implemented`；
 - [ ] 本批**有** `not_implemented`，清单与接受理由：
 
 | 未实现门禁 | 判据缺口 | 业主接受理由 |
@@ -154,9 +161,23 @@ bash scripts/release-gate.sh --version 0.4.0    # 待运行
 ## 8. 发布门执行记录
 
 ```console
-bash scripts/release-gate.sh --version 0.4.0    # 待运行
+bash scripts/release-gate.sh --version 0.4.0
 ```
 
 ```text
-（待运行）
+===== 1 PREFLIGHT =====
+[PASS] PREFLIGHT: 工作区干净
+[PASS] PREFLIGHT: Release Note 存在（docs/tasks/release-0.4.0.md）
+===== 2 GATE-ALL =====
+GATE SUMMARY  passed=10 failed=0 not_implemented=0
+[PASS] GATE-ALL: gate.sh all passed=10 failed=0 not_implemented=0
+===== 3 CONTRACT =====
+CONTRACT COMPAT SUMMARY  passed=2 failed=0 warned=0
+[PASS] CONTRACT: check-contract-compat.sh rc=0
+===== 4 NEGATIVE =====
+NEGATIVE TESTS SUMMARY  passed=193 failed=0 skipped=0
+[PASS] NEGATIVE: negative-tests.sh rc=0
+===== 5 MANUAL =====
+RELEASE GATE SUMMARY  version=0.4.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
