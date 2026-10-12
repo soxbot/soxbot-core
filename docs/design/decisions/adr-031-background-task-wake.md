@@ -259,7 +259,7 @@ RunEvent::BackgroundTaskOrphaned { task_id: String, command: String }
 | TC-4 | 会话退出孤儿报告（kill + report） | unit | AC-4 | M6 析构行为 |
 | TC-5 | e2e：真实 sleep 命令端到端唤醒（mock 提供方驱动两轮 round） | e2e | AC-1/AC-2 | — |
 | TC-6 | **T_idle 回归**：后台任务期间回合仍受 T_idle 兜底（ADR-029） | unit | 回归 | M7 补 |
-| TC-7 | **provenance 边界回归**：`task.finished` 载荷（Role::User）带 ADR-030 边界 | unit/e2e | 回归 | M7 补 |
+| TC-7 | **provenance 边界回归**：`task.finished` 载荷（Role::User）带 ADR-030 边界（**双 provider wire 路径**：OpenAI `openai_content` + Anthropic `anthropic_content` 均断言边界哨兵） | unit/e2e | 回归 | M7 补 |
 
 - **回归断言**：
   - TC-6：后台任务执行期间，agent loop 的 FixedIdle 包装层（ADR-029）仍生效——

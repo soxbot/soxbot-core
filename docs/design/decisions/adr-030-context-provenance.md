@@ -47,6 +47,8 @@ pi 的现状：同样无内核级 provenance（工具结果与用户消息同流
    > **amended（2026-10-12，ADR-031 New-M1）**：v1 仅包裹 `Role::Tool`；ADR-031 的 task.finished
    > 以 `Role::User` 注入，wire 层不包裹 ⇒ 注入缺口。amended 扩展为 `is_tool_output` 标记驱动
    > （`ChatMessage` 新增 `is_tool_output: bool`），落地 option C（协议层 provenance 字段）的简化首版。
+   > **实现注**：Anthropic wire 层需在 `tool_result` 块路径之外，为 `is_tool_output=true` 的
+   > plain/blocks 消息新增 `wrap_tool_output()` 包裹分支（OpenAI 侧改 `if m.is_tool_output` 即可覆盖所有路径）。
 2. **用户可见性**：TUI 侧**不**显示边界包装（那是给模型的形态信号，不是给人看的）；
    journal 落盘保持原文（不污染存储与回放）。
 3. **边界文案单一真源**：常量落 `core`，测试断言其出现在线上载荷、不出现在 journal/TUI。
@@ -92,6 +94,8 @@ bash tests/e2e/case-adr030-provenance.sh
 | 判定 | 第 2 请求 body 含边界哨兵 + 原文（正向）；第 1 请求 body 不含边界（负向，指令通道不误伤） |
 
 连跑 3 次全 PASS（2026-10-11 落地时）。以后改 wire 拼装层，跑此脚本即可机械确认 ADR-030 未被破坏。
+
+> **amended（2026-10-12）**：本脚本覆盖 `Role::Tool` 路径的包裹验证。amended 后 `is_tool_output=true`/`Role::User`（task.finished）路径的包裹验证由 [ADR-031](adr-031-background-task-wake.md) TC-7 覆盖（双 provider wire 路径）。
 
 **单元层验证**（互补）：`adr030_tool_output_banner_wraps_wire_only`（`to_value` 层）+
 `adr030_banner_in_raw_http_body_both_transports`（raw HTTP body 层，走完整 serde+发送路径）。
