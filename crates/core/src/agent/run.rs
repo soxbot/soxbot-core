@@ -578,43 +578,113 @@ impl<'a> AgentLoop<'a> {
             max_output_tokens: advisor.caps.max_tokens,
             thinking: ThinkingLevel::Off,
         };
-        let stream = match self.transport.stream(advisor, &request, false) {
-            Ok(s) => s,
-            Err(e) => {
-                // AC-3/AC-6 Unavailable：错误码透传，不炸会话。
+        // #155：advisor 通道活性看门狗（#152 同源缺陷修复）。
+        // 三层防护：① send 失败 + is_retryable ⇒ 退避重试（≤3 次）；
+        //          ② 流中途错误 + 零有效载荷 + is_retryable ⇒ 重试；
+        //          ③ 重试耗尽 / 不可重试 ⇒ Unavailable（带原因）。
+        // T_total 不适用（advisor 单轮，T_idle + T_first_byte 兜底）。
+        let mut attempt = 0u32;
+        let (text, usage, final_err) = loop {
+            // ① send 阶段重试子环
+            let stream = match self.transport.stream(advisor, &request, false) {
+                Ok(s) => s,
+                Err(e) if attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() => {
+                    attempt += 1;
+                    std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
+                    if cancel.load(Ordering::SeqCst) {
+                        return (
+                            format!("Advisor unavailable（取消：{e})"),
+                            false,
+                            AdvisorStatus::Unavailable,
+                            0,
+                            0,
+                        );
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    // AC-3/AC-6 Unavailable：错误码透传，不炸会话。
+                    return (
+                        format!("Advisor unavailable（{e})"),
+                        false,
+                        AdvisorStatus::Unavailable,
+                        0,
+                        0,
+                    );
+                }
+            };
+            let mut text = String::new();
+            let mut usage: Option<StreamUsage> = None;
+            let mut stream_error: Option<ProviderError> = None;
+            for ev in stream {
+                let ev = match ev {
+                    Ok(e) => e,
+                    Err(e) => {
+                        stream_error = Some(e);
+                        break;
+                    }
+                };
+                match ev {
+                    StreamEvent::TextDelta(t) => text.push_str(&t),
+                    StreamEvent::Usage(u) => {
+                        usage = Some(match usage.take() {
+                            Some(prev) => prev.merge(u),
+                            None => u,
+                        });
+                    }
+                    _ => {}
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            if cancel.load(Ordering::SeqCst) {
                 return (
-                    format!("Advisor unavailable（{e})"),
+                    "Advisor unavailable（取消）".to_string(),
                     false,
                     AdvisorStatus::Unavailable,
                     0,
                     0,
                 );
             }
-        };
-        let mut text = String::new();
-        let mut usage: Option<StreamUsage> = None;
-        for ev in stream {
-            let ev = match ev {
-                Ok(e) => e,
-                Err(_) => break, // 流中途错误 ⇒ 以已收文本判定（诚实）
-            };
-            match ev {
-                StreamEvent::TextDelta(t) => text.push_str(&t),
-                StreamEvent::Usage(u) => {
-                    usage = Some(match usage.take() {
-                        Some(prev) => prev.merge(u),
-                        None => u,
-                    });
+            // ② 交付有效性判定：零有效载荷 + 流错误 + 可重试 ⇒ 重试
+            let got_payload = !text.is_empty() || usage.is_some();
+            if let Some(e) = &stream_error
+                && !got_payload
+                && attempt < RETRY_BACKOFF.len() as u32
+                && e.is_retryable()
+            {
+                attempt += 1;
+                std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
+                if cancel.load(Ordering::SeqCst) {
+                    return (
+                        format!("Advisor unavailable（取消：{e})"),
+                        false,
+                        AdvisorStatus::Unavailable,
+                        0,
+                        0,
+                    );
                 }
-                _ => {}
+                continue;
             }
-            if cancel.load(Ordering::SeqCst) {
-                break;
-            }
-        }
+            // 已收载荷 or 不可重试 ⇒ 以已收文本判定（诚实）
+            break (text, usage, stream_error);
+        };
         let (tokens_in, tokens_out) = usage
             .map(|u| (u.input_tokens, u.output_tokens))
             .unwrap_or((0, 0));
+        // 流错误 + 零文本 ⇒ Unavailable（带原因，#155 ② 交付有效性）
+        if text.is_empty()
+            && let Some(e) = final_err
+        {
+            return (
+                format!("Advisor unavailable（{e})"),
+                false,
+                AdvisorStatus::Unavailable,
+                tokens_in,
+                tokens_out,
+            );
+        }
         let (status, body) = detect_outcome(&text);
         let out_text = match status {
             AdvisorStatus::Reviewed => body,
@@ -1734,10 +1804,12 @@ mod tests {
 
     /// 双模型 transport：按 `sel.model` 路由——主模型走 `main` 脚本，顾问走 `adv` 脚本。
     /// `adv_err=true` ⇒ 顾问 stream 返回 Err（测 Unavailable）。
+    /// `adv_fail_first=N` ⇒ 顾问前 N 次 stream 返回 Err（可重试），第 N+1 次成功（测 #155 重试）。
     struct DualTransport {
         main: Vec<String>,
         adv: Vec<String>,
         adv_err: bool,
+        adv_fail_first: usize,
         main_served: AtomicUsize,
         adv_served: AtomicUsize,
         seen: std::sync::Mutex<Vec<ChatRequest>>,
@@ -1749,6 +1821,7 @@ mod tests {
                 main,
                 adv,
                 adv_err: false,
+                adv_fail_first: 0,
                 main_served: AtomicUsize::new(0),
                 adv_served: AtomicUsize::new(0),
                 seen: std::sync::Mutex::new(Vec::new()),
@@ -1756,6 +1829,10 @@ mod tests {
         }
         fn with_adv_err(mut self) -> Self {
             self.adv_err = true;
+            self
+        }
+        fn with_adv_fail_first(mut self, n: usize) -> Self {
+            self.adv_fail_first = n;
             self
         }
         fn advisor_requests(&self) -> Vec<ChatRequest> {
@@ -1785,9 +1862,18 @@ mod tests {
                     });
                 }
                 let idx = self.adv_served.fetch_add(1, Ordering::SeqCst);
-                let body = self.adv.get(idx).ok_or_else(|| ProviderError::Network {
-                    url: "adv://mock".into(),
-                    detail: "顾问脚本轮次耗尽".into(),
+                // #155：前 N 次 send 失败（可重试），第 N+1 次成功。
+                if idx < self.adv_fail_first {
+                    return Err(ProviderError::Network {
+                        url: "adv://mock".into(),
+                        detail: format!("顾问前 {idx} 次失败（测试注入 #155 重试）"),
+                    });
+                }
+                let body = self.adv.get(idx - self.adv_fail_first).ok_or_else(|| {
+                    ProviderError::Network {
+                        url: "adv://mock".into(),
+                        detail: "顾问脚本轮次耗尽".into(),
+                    }
                 })?;
                 return Ok(ChatStream::from_sse_text(
                     crate::provider::config::Api::OpenAiCompletions,
@@ -2055,6 +2141,13 @@ mod tests {
                 &cfg,
             );
             loop_.advisor = Some(&adv);
+            // #155：advisor 现在重试 3 次（is_retryable）；注入零退避避免 7s 等待。
+            const Z: [std::time::Duration; 3] = [
+                std::time::Duration::ZERO,
+                std::time::Duration::ZERO,
+                std::time::Duration::ZERO,
+            ];
+            loop_.retry_backoff = &Z;
             let cancel = AtomicBool::new(false);
             let collector = EventCollector::new();
             let sink = collector.clone();
@@ -2087,6 +2180,141 @@ mod tests {
                 "Unavailable ⇒ AdvisingFinished(Unavailable)"
             );
         }
+    }
+
+    /// #155：advisor send 失败（可重试）⇒ 重试成功（Reviewed）。
+    #[test]
+    fn tc_advisor_retry_then_succeeds() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let main = vec![
+            format!(
+                "{}{}{}",
+                sse_content("问顾问。"),
+                sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("继续完成。"), sse_done("stop")),
+        ];
+        // advisor 前 2 次 send 失败（可重试），第 3 次成功。
+        let transport = DualTransport::new(
+            main,
+            vec![format!("{}{}", sse_content("这是建议。"), sse_done("stop"))],
+        )
+        .with_adv_fail_first(2);
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        const Z: [std::time::Duration; 3] = [
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        ];
+        loop_.retry_backoff = &Z;
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Succeeded,
+            "重试成功后主循环成功"
+        );
+        let evs = collector.events();
+        let summary = evs
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => {
+                    Some(summary.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(
+            summary.contains("这是建议"),
+            "重试后 Reviewed 文案 = 意见全文"
+        );
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::AdvisingFinished { status, .. } if *status == crate::agent::advisor::AdvisorStatus::Reviewed
+            )),
+            "重试后 AdvisingFinished(Reviewed)"
+        );
+        // advisor 被请求 3 次（2 次失败 + 1 次成功）
+        assert_eq!(
+            transport.adv_served.load(Ordering::SeqCst),
+            3,
+            "advisor 重试 2 次后成功（共 3 次请求）"
+        );
+    }
+
+    /// #155：advisor send 失败退避中 cancel ⇒ Unavailable（取消）。
+    #[test]
+    fn tc_advisor_cancel_during_send_retry() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let main = vec![format!(
+            "{}{}{}",
+            sse_content("问顾问。"),
+            sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
+            sse_done("tool_calls")
+        )];
+        // advisor send 失败（可重试）⇒ 退避 ⇒ cancel
+        let transport = DualTransport::new(main, vec![]).with_adv_err();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        const Z: [std::time::Duration; 3] = [std::time::Duration::ZERO; 3];
+        loop_.retry_backoff = &Z;
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_clone = cancel.clone();
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        // 在 ToolStarted 事件（advisor 调用前）设 cancel = true。
+        let mut on_event = move |ev: &RunEvent| {
+            if matches!(ev, RunEvent::ToolStarted { .. }) {
+                cancel_clone.store(true, Ordering::SeqCst);
+            }
+            sink.push(ev);
+        };
+        let _report = loop_.run("问", &cancel, &mut on_event);
+        // advisor send 失败 ⇒ 退避（0s）⇒ cancel ⇒ Unavailable（取消）
+        let evs = collector.events();
+        let summary = evs
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::ToolFinished { name, summary, .. } if name == "advisor" => {
+                    Some(summary.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(
+            summary.contains("取消"),
+            "cancel 退避中 ⇒ Unavailable（取消）：{summary}"
+        );
     }
 
     /// TC-AC11-1：未配置 advisor ⇒ 工具段无 advisor（逐字节零回归）。

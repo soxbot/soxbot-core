@@ -856,12 +856,20 @@ impl OpenAiCompletions {
             (false, true) => budget.idle,
             (false, false) => budget.idle.min(budget.total),
         };
+        // F1：首字节前用 min(T_first_byte, T_total)；T_first_byte 关闭 ⇒ 用 idle_floor。
+        let first_byte_floor = if budget.first_byte.is_zero() {
+            idle_floor
+        } else if budget.total.is_zero() {
+            budget.first_byte
+        } else {
+            budget.first_byte.min(budget.total)
+        };
         let config = ureq::config::Config::builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .build();
         OpenAiCompletions {
-            agent: fixed_idle::make_agent(config, idle_floor),
+            agent: fixed_idle::make_agent(config, first_byte_floor, idle_floor),
             budget: Some(budget),
         }
     }
@@ -1101,12 +1109,20 @@ impl AnthropicMessages {
             (false, true) => budget.idle,
             (false, false) => budget.idle.min(budget.total),
         };
+        // F1：首字节前用 min(T_first_byte, T_total)；T_first_byte 关闭 ⇒ 用 idle_floor。
+        let first_byte_floor = if budget.first_byte.is_zero() {
+            idle_floor
+        } else if budget.total.is_zero() {
+            budget.first_byte
+        } else {
+            budget.first_byte.min(budget.total)
+        };
         let config = ureq::config::Config::builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .build();
         AnthropicMessages {
-            agent: fixed_idle::make_agent(config, idle_floor),
+            agent: fixed_idle::make_agent(config, first_byte_floor, idle_floor),
             budget: Some(budget),
         }
     }
