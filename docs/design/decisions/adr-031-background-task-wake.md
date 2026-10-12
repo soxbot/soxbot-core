@@ -1,6 +1,6 @@
 # ADR-031：后台任务句柄与唤醒——`wake=task_result`（长工具不锁回合）
 
-- **状态**：proposed v2（2026-10-12，S2 评审 3 blocker + 7 major + 5 minor + 2 nit 已修订；待 S2 复评 + 业主批准）
+- **状态**：proposed v3（2026-10-12，S2 复评 0 blocker + 3 major + 2 minor 已修订；待 S2 终评 + 业主批准）
 - **参考**：[从请求-响应到事件驱动：长周期 Agent 系统的内核设计](https://holon.run/zh-CN/blog/event-driven-kernel) §`wake=task_result` 分类
 - **关联**：[#154](https://github.com/soxbot/soxbot-core/issues/154)（实现载体）、[adr-029](adr-029-interrupt-blocking-read.md)（T_idle 超时包装层——后台任务期间回合仍受 T_idle 兜底）、[adr-030](adr-030-context-provenance.md)（`task.finished` 载荷适用 provenance 边界）、[adr-014](adr-014-concurrency-model.md)（Run 级串行——后台任务并行在工具执行层，不违反 Run 级串行）、[adr-015](adr-015-session-state-memory-model.md)（无锁约束——完成队列用 `std::sync::mpsc`，不引 Mutex）
 - **S2 评审**：issue-reviewer（glm-5.3），v1 报告见 `/tmp/adr031-review.md`；v2 修订回应全部 findings
@@ -17,6 +17,12 @@
 > - **M6**：析构 **kill + report**（不静默杀）
 > - **M7**：补 **TC-6**（T_idle 回归）+ **TC-7**（provenance 边界）
 > - **m1-m5 / n1-n2**：行号修正 / task_id 格式 `bg-{seq}` / 超时行为 / 工件存储 / advisor Out of scope / schema 类型 / ADR-014 关系
+>
+> **v3 修订摘要**（2026-10-12，回应 S2 复评 0B + 3M + 2m）：
+> - **New-M1**：D5 provenance 边界扩展——`ChatMessage` 加 `is_tool_output: bool` 标记，wire 据此包裹（非依赖 Role）；ADR-030 amended 同步
+> - **New-M2**：D6/D10 孤儿事件派发改 run() 清理阶段（Finished 之前）+ Drop 只 kill
+> - **New-M3**：D8 澄清 ADR-015 RefCell 禁令仅限 session state（BgTaskRegistry per-Run 可用 RefCell）
+> - **New-m1/m2**：D7 Receiver 归属 BgTaskRegistry + output_dir 由 runtime 传入
 
 ## 1. 背景
 
@@ -119,18 +125,26 @@ Run 仍然是一个接一个跑，只是工具执行不再阻塞 agent loop 的�
 - **输出工件存储**（m4 修订）：`RuntimePaths` 下的 `bg-tasks/` 子目录（每个任务一个文件
   `{task_id}.out`）；会话结束（AgentLoop drop）时清理（孤儿任务先 kill+report 再清理）。
 
-### D5：provenance 边界（对齐 ADR-030）
+### D5：provenance 边界（对齐 ADR-030 amended）
 
 - `task.finished` 载荷作为 `Role::User` 消息注入时，**适用 ADR-030 的 provenance 边界标注**
   （工具输出是数据/证据，非指令）——后台任务输出同样是外部数据，不因异步而获豁免。
-  `Role::User` 注入不改变 ADR-030 边界口径（边界包裹的是内容，不依赖 Role 类型）。
+- **New-M1 修订**：ADR-030 v1 wire 层（`client.rs:931`/`1259`）仅包裹 `Role::Tool`，
+  `Role::User` 的 task.finished 不被包裹 ⇒ 注入缺口。**ADR-030 amended**（见下）扩展边界机制：
+  - `ChatMessage` 新增 `is_tool_output: bool` 标记（非依赖 Role 类型）；
+  - wire 层检测 `is_tool_output` 标记包裹 provenance 边界（`Role::Tool` 消息自动 `is_tool_output=true`，
+    task.finished 的 `Role::User` 消息显式设 `is_tool_output=true`）。
+- 这落地了 ADR-030 option C（协议层 provenance 字段）的提前形态——`is_tool_output` 是 `origin` 枚举的简化首版。
 
-### D6：Run 终止策略（B2 修订，新增）
+### D6：Run 终止策略（B2 + New-M2 修订）
 
 - **Run 自然结束**（`finish_reason=stop`，agent loop 退出）时，若仍有后台任务在跑：
   - **立即返回**（不阻塞等待后台任务完成——与「不锁回合」原则一致）。
-  - **析构孤儿报告**：AgentLoop drop 时，BgTaskRegistry 析构 ⇒ kill 未完成任务 + 派发
-    `RunEvent::BackgroundTaskOrphaned`（含 task_id + command，供操作者追溯）。
+  - **孤儿报告派发**（New-M2 修订）：**在 `run()` 清理阶段**（`RunEvent::Finished` 派发**之前**），
+    agent loop 检查 BgTaskRegistry 未完成任务，逐个派发 `RunEvent::BackgroundTaskOrphaned`
+    （含 task_id + command）+ kill 子进程。
+  - **Drop 只 kill**：`AgentLoop`/`BgTaskRegistry` 的 Drop 只负责 kill 残留进程（不派发事件——
+    `on_event` 借用在 `run()` 返回时已释放，Drop 中不可用）。
 - **结果丢失诚实记录**：未完成任务的输出不会进会话史（纯内存 D3），只通过 orphaned 事件
   告知操作者「这些任务没跑完就被终止了」。
 - **不选 B（等待完成）**：违背后台初衷（锁回合）。**不选 C（可配超时）**：增复杂度，M1 先做 A。
@@ -152,14 +166,23 @@ runtime 构造 BgTaskRegistry
   传 `None`，bash_bg 工具的 exec 函数断言 `Some`）。
 - **完成队列**：`std::sync::mpsc::Sender/Receiver<TaskFinished>`——写端由监控线程持有
  （`Sender` Clone），读端 agent loop 用 `try_recv()` 非阻塞消费。
+- **Receiver 归属**（New-m1 修订）：BgTaskRegistry 内部创建 channel 并持有 `Receiver`，
+  AgentLoop 经 `&BgTaskRegistry` 调 `bg_registry.try_recv_finished()`——只需传一个参数
+  （`&BgTaskRegistry`）给 AgentLoop。
+- **工件存储路径**（New-m2 修订）：BgTaskRegistry 存储 `output_dir: PathBuf`（由 runtime
+  从 `RuntimePaths.bg-tasks/` 构造时传入），bash_bg exec 经 `ctx.bg_registry.output_dir()`
+  获取——core 不依赖 runtime，路径经 registry 传入。
 
-### D8：完成队列并发模型（M3 修订，对齐 ADR-015）
+### D8：完成队列并发模型（M3 + New-M3 修订，对齐 ADR-015）
 
 - **`std::sync::mpsc`**（非 Mutex、非 tokio channel）：
   - ADR-015 要求无锁、单属主——`mpsc` 是单读多写无锁队列，符合约束。
   - agent loop 是同步函数（`run.rs:111`，非 async），不能用 tokio channel。
   - `Sender::clone()` 让每个监控线程持有一端，`Receiver::try_recv()` 不阻塞 agent loop。
 - **不跨 await**：agent loop 全程同步，`try_recv()` 不涉及 async，不触发 `clippy::await_holding_lock`。
+- **RefCell 范围澄清**（New-M3 修订）：ADR-015 的 RefCell 禁令仅限 **session state**（A′ arena）；
+  BgTaskRegistry 是 **per-Run 运行时设施**（单线程、不需 Send），`register()` 用 `RefCell`
+  实现内部可变性——不违反 ADR-015（禁令范围是 session state，不是 per-Run 设施）。
 
 ### D9：RunEvent 后台任务变体（M2 修订，新增）
 
@@ -175,13 +198,15 @@ RunEvent::BackgroundTaskOrphaned { task_id: String, command: String }
   不需要解析 messages（messages 是给模型的，RunEvent 是给 TUI 的）。
 - **summary**：输出工件的截断摘要（D4 口径），供 TUI 工具块预览。
 
-### D10：析构行为（M6 修订，明确）
+### D10：析构行为（M6 + New-M2 修订）
 
-- **析构 = kill + report**（不「静默」杀）：
-  - AgentLoop drop ⇒ BgTaskRegistry drop ⇒ 析构每个未完成任务：
-    1. kill 子进程（SIGTERM）；
-    2. 派发 `RunEvent::BackgroundTaskOrphaned`（含 task_id + command）。
+- **run() 清理阶段 = kill + report**（不「静默」杀）：
+  - agent loop 在 `RunEvent::Finished` 派发**之前**，检查 BgTaskRegistry 未完成任务：
+    1. 派发 `RunEvent::BackgroundTaskOrphaned`（含 task_id + command）——report；
+    2. kill 子进程（SIGTERM）。
   - kill + report = 操作者可见任务被终止（非静默），符合 AC-4「不静默杀」。
+- **Drop = 只 kill**（New-M2 修订）：`AgentLoop`/`BgTaskRegistry` 的 Drop 只 kill 残留进程
+  （`on_event` 借用已释放，无法派发事件）——Drop 是 run() 清理的兜底（防 run() 异常退出漏 kill）。
 - **AC-4 措辞调和**：「不静默杀」= 不 silent kill（kill 但不告知）；D10 是 kill + 告知（report）。
 
 ## 4. 后果
