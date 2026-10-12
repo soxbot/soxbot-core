@@ -79,6 +79,16 @@ impl<'a> ToolContext<'a> {
         self.image_auto_resize = on;
         self
     }
+
+    /// 附后台任务注册表（ADR-031 D7；构建式——None = 未配置 = bash_bg fail-closed）。
+    #[must_use]
+    pub fn with_bg_registry(
+        mut self,
+        bg: Option<&'a crate::agent::bg_registry::BgTaskRegistry>,
+    ) -> Self {
+        self.bg_registry = bg;
+        self
+    }
 }
 
 /// JSON Schema 片段常量（裁定 #9：字面量，形状与参数结构一一对应）。
@@ -127,6 +137,16 @@ fn schema_bash() -> serde_json::Value {
         "type": "object",
         "properties": {
             "command": {"type": "string", "description": "完整 shell 命令（sh 语法）"}
+        },
+        "required": ["command"]
+    })
+}
+
+fn schema_bash_bg() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "完整 shell 命令（sh 语法；后台执行，立即返回 task_id，完成时下一轮注入 exit_code + 输出摘要）"}
         },
         "required": ["command"]
     })
@@ -275,6 +295,45 @@ fn exec_bash(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, 
     )
 }
 
+/// ADR-031 D1：bash_bg——后台执行 shell 命令（不锁回合）。
+///
+/// 复用 bash 审批闸门（assess + approve_bash_assessed）；register → 立即返回 task_id；
+/// 完成时下一轮注入 task.finished（M1 注入点已就绪）。
+fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    let p: bash_tool::BashParams = parse_params("bash_bg", r#"{"command": "…"}"#, args)?;
+    let cmd = p.command.trim();
+    if cmd.is_empty() {
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            "command 不能为空",
+        ));
+    }
+    // 复用 bash 审批（同一闸门：assess + approve_bash_assessed）。
+    let assessment = crate::tools::bash_assess::assess_bash(cmd);
+    match ctx.gate.approve_bash_assessed(cmd, &assessment) {
+        crate::tools::approval::Decision::Deny { reason } => {
+            return Err(ToolError::new(
+                ToolErrorCode::BashDenied,
+                format!("bash_bg 执行被审批拒绝：{reason}"),
+            ));
+        }
+        crate::tools::approval::Decision::Allow => {}
+    }
+    // BgTaskRegistry 必须存在（运行时配置；None = 未装配 = fail-closed）。
+    let bg = ctx.bg_registry.ok_or_else(|| {
+        ToolError::new(
+            ToolErrorCode::BashFailed,
+            "bash_bg 工具需要 BgTaskRegistry（运行时未配置）",
+        )
+    })?;
+    let task_id = bg
+        .register(cmd)
+        .map_err(|e| ToolError::new(ToolErrorCode::BashFailed, e))?;
+    Ok(format!(
+        "后台任务 {task_id} 已启动（完成时下一轮注入报告；工件存 bg-tasks/{task_id}.out）"
+    ))
+}
+
 fn exec_fetch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
     net_tools::fetch(
         ctx.net,
@@ -409,6 +468,14 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "在 workspace 根以 sh -c 执行一条 shell 命令，返回 exit code 与 stdout/stderr。★ 不受路径沙箱约束（可操作 workspace 外）；**可能**被运行时的审批策略拦下（缺省放行，见审批配置）；被拦下后请换方案或上报，被拦下≠可重试",
         schema: schema_bash,
         exec: exec_bash,
+        exec_rich: None,
+    },
+    ToolSpec {
+        name: "bash_bg",
+        group: "bash",
+        description: "后台执行 shell 命令（不锁回合）：立即返回 task_id，完成时下一轮注入 exit_code + 输出摘要。★ 与 bash 同审批闸门；适合长命令（cargo test / release-gate）；并发上限 4（AC-3）",
+        schema: schema_bash_bg,
+        exec: exec_bash_bg,
         exec_rich: None,
     },
     ToolSpec {
@@ -1042,7 +1109,7 @@ mod tests {
             );
             // 分发可达（仅未登记工具才报「未知工具」）。
             let args = match t.name {
-                "bash" => serde_json::json!({"command": "true"}),
+                "bash" | "bash_bg" => serde_json::json!({"command": "true"}),
                 "fetch" => serde_json::json!({"url": "https://offline.invalid/x"}),
                 "web" => serde_json::json!({"query": "q"}),
                 "fs_list" | "fs_read" => serde_json::json!({"path": "."}),
@@ -1063,6 +1130,32 @@ mod tests {
                 assert!(!e.message.contains("未知工具"), "{} 未接分发：{e}", t.name);
             }
         }
+    }
+
+    /// ADR-031 D1：bash_bg 工具面错误分支——空命令 / 审批拒绝 / registry 未配置。
+    #[test]
+    fn adr031_bash_bg_error_branches() {
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        // (1) 空命令 → InvalidParams。
+        let c = ctx(&s, &gate, &cfg);
+        let err = execute("bash_bg", &serde_json::json!({"command": "  "}), &c).unwrap_err();
+        assert_eq!(err.code, ToolErrorCode::InvalidParams);
+        // (2) 审批拒绝 → BashDenied。
+        let deny = DenyBashGate;
+        let c2 = ctx(&s, &deny, &cfg);
+        let err = execute("bash_bg", &serde_json::json!({"command": "echo x"}), &c2).unwrap_err();
+        assert_eq!(err.code, ToolErrorCode::BashDenied);
+        // (3) bg_registry=None → BashFailed（"需要 BgTaskRegistry"）。
+        let c3 = ctx(&s, &gate, &cfg);
+        let err = execute("bash_bg", &serde_json::json!({"command": "echo x"}), &c3).unwrap_err();
+        assert_eq!(err.code, ToolErrorCode::BashFailed);
+        assert!(
+            err.message.contains("BgTaskRegistry"),
+            "提示 registry 未配置：{}",
+            err.message
+        );
     }
 
     /// #115 TC-AC1-2（负例）：一致性断言**非恒真**——未登记工具必报「未知」。
