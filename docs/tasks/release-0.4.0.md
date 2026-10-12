@@ -1,15 +1,15 @@
-# Release Note — 0.4.0（**草案**：工具面 v2 / 多模态输入 / CLI 面补全 / TUI 1:1 复刻 pi）
+# Release Note — 0.4.0（工具面 v2 / 多模态输入 / CLI 面补全 / TUI 1:1 复刻 pi / reliability 大修）
 
-> **状态：草案（未触发发布门）**。按 AGENTS.md §5「版本号在发布门递增」，本文件先于版本抬升落档，
-> 只写文档、**不碰版本号 / tag / 推送**。§3、§4、§5 的空白项必须在发布门运行时补齐。
-> **本版不具备可发布性**：§4 独立评审（MANUAL 步）尚未完成。
+> **状态：发布门运行中**（2026-10-11 业主批准触发）。0.4.0 草案写于 2026-10-08（4 个 Epic 收口），
+> 本批追加 #152 reliability 大修 + ADR-030 + regular resume + e2e 挂载 + holon 学习（见 §1 第 14-20 行）。
+> 按 AGENTS.md §5「版本号在发布门递增」，发布门通过后抬升 Cargo.toml 0.3.0 → 0.4.0 + 打 tag v0.4.0。
 
 - 版本：`0.4.0-{commit-short-hash}`（**待发布门抬升**；当前 workspace 仍为 `0.3.0`）
 - 用户友好版：`0-4-0`
 - Tag：`v0.4.0`（**未打**，沿用 0.2.0/0.3.0 惯例：业主明示时补）
 - 分支：`main`（本批各 Epic 均直推 main 载体，同 0.3.0 批 C 先例；偏离登记见 §7）
 - 触发条件：**待业主明示**（本批 4 个 Epic 收口 + 独立评审通过后）
-- 日期：草案 2026-10-08
+- 日期：2026-10-08（草案）→ 2026-10-11（发布门触发）
 
 ## 1. 批次范围
 
@@ -47,6 +47,20 @@ git log --oneline 8c07424..HEAD   # 156 commits（0.3.0 收官点 8c07424 → �
 **新增 ADR**：ADR-018 / 019 / 020 / 021 / 022 / 023（TUI 保真度：决策 1–11 + 差异 D-1～D-23）。
 **新增台账/门禁文档**：`docs/agents/gate-judgment-audit.md`（N 1341→1344）、lessons **L-O / L-P / L-Q**。
 
+**#152 reliability 大修 + 顺带落地**（2026-10-09 ~ 10-11，0.4.0 草案后追加；289 commits）：
+
+| # | commit / Issue | 说明 |
+| --- | --- | --- |
+| 14 | #152（T0-T6） | 回合活性看门狗（idle read 超时 + 重试子环 1s/2s/4s + 交付有效性判定）——「思考中」永久卡死根治；两轮评审 + 终评 B（88/100） |
+| 15 | ADR-030 | 上下文来源标注（工具输出包边界 `TOOL_OUTPUT_BANNER`：数据非指令）——缓解间接提示注入；三层机械验证（to_value 单测 + raw HTTP body 端到端 + journal 不污染） |
+| 16 | regular resume | regular 模式 `/resume` 回放会话历史（修复 `fullscreen &&` 守卫短路致只回显不回放） |
+| 17 | #154 + holon | holon 事件驱动内核文章学习落地（立案 #154 + ADR-030 草案 + 参考书目；零业务代码） |
+| 18 | e2e 挂载 | `e2e.sh --adr030` + `case-adr030-provenance.sh` 可重复幂等验证（真实二进制 + mock provider + 抓 wire body）；testing-gates §10 通用 e2e 模式 |
+| 19 | 审计表 | gate-judgment-audit 漂移史第 11/12 次（#152 T6 e2e --mock-hang + ADR-030 e2e 挂载回写；N 1344→1348） |
+| 20 | #155 | F2 立案（advisor 通道缺活性看门狗，#152 同源缺陷；#151 上线前须修） |
+
+**新增 ADR（追加）**：ADR-030（上下文来源标注，accepted）。
+
 ## 2. 防漂移证据（定期全量门禁）
 
 | 日期 | 命令 | 结果 |
@@ -54,6 +68,8 @@ git log --oneline 8c07424..HEAD   # 156 commits（0.3.0 收官点 8c07424 → �
 | 2026-10-05（`c4c2dea`） | `bash scripts/gate.sh all` | **10/0/0** · coverage **95.01%** · standard violations=0 · locale-robust 5-0 · mapping 51-0 |
 | 2026-10-08（`#141` 收口） | `bash scripts/gate.sh all` | **10/0/0** · coverage **95.27%** |
 | 2026-10-08（各 Epic 收口点） | 逐门禁 | `unit` ✓ · `negative-tests.sh` **193/0/0** ✓ · `ci-check` ✓ · 契约 `check-contract-compat.sh` rc=0 ✓ |
+| 2026-10-11（#152 收口 + ADR-030 + e2e 挂载 + 审计表回写） | `bash scripts/negative-tests.sh` | **193/0/0** ✓（审计表漂移史第 12 次回写后 TC-G-1 绿） |
+| 2026-10-11（发布门触发） | `bash scripts/gate.sh all` | 待跑（发布门 step 2 填入） |
 
 > AGENTS.md §1 要求「每个 Epic 收口或每日跑一次 `gate.sh all`」——上表为可核对的记录；
 > 发布门前若距最后一次超过一日，须**补跑一次并追加本表**。
@@ -86,7 +102,7 @@ bash scripts/release-gate.sh --version 0.4.0    # 待运行
 | 项 | 内容 |
 | --- | --- |
 | 评审者 | （**待定**：独立于实现者的子代理 / 人） |
-| 评审范围 | `8c07424..HEAD` 共 156 commits / 151 files（安全 / 资源 / 架构偏离面；建议按 Epic 分段：① #114 ② #125 ③ #124 ④ #136 ⑤ 单点修复） |
+| 评审范围 | `8c07424..HEAD` 共 289 commits / 151+ files（安全 / 资源 / 架构偏离面；建议按 Epic 分段：① #114 ② #125 ③ #124 ④ #136 ⑤ 单点修复 ⑥ #152 reliability + ADR-030 + e2e + resume） |
 | 结论 | （待评） |
 | 产出文件 | `docs/tasks/release-0.4.0-review.md`（**待生成**） |
 | 未决 finding | （待填） |
@@ -103,6 +119,9 @@ bash scripts/release-gate.sh --version 0.4.0    # 待运行
 | G6 | **clippy warnings 37 条** | 存量（无 E 级错误） | 无功能影响 |
 | G7 | **MCP 子进程夹具并行偶发失败** | 存量 flaky（单线程跑必过） | 门禁偶发红 |
 | G8 | **无 tag / GitHub release** | 0.2.0、0.3.0 均未打 tag（沿用惯例） | 版本可追溯性依赖 Cargo + 本文件 |
+| G9 | **#155 advisor 通道缺活性看门狗** | 立案未实现（#152 同源缺陷；`execute_advisor` 缺重试子环 + 交付有效性判定） | #151 上线前须修；不阻塞 0.4.0 |
+| G10 | **fmt 漂移** | 4 文件（args/main/backend/render）+ 全仓 41 文件存量 rustfmt 漂移 | 不阻塞；独立收口项 |
+| G11 | **ADR-030 模型概率行为 spike** | 20 条注入样例拒答率量化未做 | 业主决定是否做；机械验证已完成 |
 
 ## 5. 评分与评级
 
