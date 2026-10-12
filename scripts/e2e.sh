@@ -20,6 +20,9 @@ self_check() {
   # ADR-030：provenance 边界 e2e 用例 + 工具调用 mock 在位
   [ -f "${CASES_DIR}/case-adr030-provenance.sh" ] || { printf 'e2e: 缺 ADR-030 provenance 用例（工具输出包边界）\n'; fails=1; }
   [ -f "${CASES_DIR}/mock-tool-call.py" ] || { printf 'e2e: 缺 mock-tool-call.py（工具调用场景注入器）\n'; fails=1; }
+  # ADR-031 TC-5：bash_bg 后台任务端到端唤醒 e2e + mock bg-task 在位
+  [ -f "${CASES_DIR}/case-tc5-bg-wake.sh" ] || { printf 'e2e: 缺 TC-5 用例（bash_bg 后台唤醒）\n'; fails=1; }
+  [ -f "${CASES_DIR}/mock-bg-task.py" ] || { printf 'e2e: 缺 mock-bg-task.py（bash_bg 场景注入器）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
@@ -64,10 +67,17 @@ adr030_run() {
   bash "${CASES_DIR}/case-adr030-provenance.sh"
 }
 
+# ADR-031 TC-5（bash_bg 唤醒）：后台任务端到端 e2e（本地可跑，不需凭证，不依赖托管 CI）。
+tc5_run() {
+  printf '[e2e] case-tc5-bg-wake.sh（ADR-031 TC-5：bash_bg 后台唤醒；mock bg-task 场景）\n'
+  bash "${CASES_DIR}/case-tc5-bg-wake.sh"
+}
+
 case "${1:-}" in
   ""|--self-check) self_check ;;
   --real) real_run ;;
   --mock-hang) mock_hang_run ;;
   --adr030) adr030_run ;;
-  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030]\n' >&2; exit 2 ;;
+  --tc5) tc5_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5]\n' >&2; exit 2 ;;
 esac

@@ -532,12 +532,12 @@ impl<'a> AgentLoop<'a> {
                     duration_ms,
                 });
                 // ADR-031 D9：bash_bg 启动事件（register 已设 last_started → take 派发 Started）。
-                if call.name == "bash_bg" && ok {
-                    if let Some(bg) = self.bg_registry {
-                        if let Some((task_id, command)) = bg.take_started() {
-                            on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
-                        }
-                    }
+                if call.name == "bash_bg"
+                    && ok
+                    && let Some(bg) = self.bg_registry
+                    && let Some((task_id, command)) = bg.take_started()
+                {
+                    on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
                 }
                 messages.push(ChatMessage::tool_result_with_blocks(
                     &call.id, out.text, out.blocks,
@@ -969,7 +969,8 @@ mod tests {
         let cfg = BashConfig::default();
         let bg_dir = std::env::temp_dir().join("bg-inject-test");
         let _ = std::fs::remove_dir_all(&bg_dir);
-        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
+        let bg =
+            crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
         let _id = bg.register("echo injected-result").expect("注册");
         // 等任务完成（监控线程 wait + send TaskFinished）。
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1016,7 +1017,8 @@ mod tests {
         let cfg = BashConfig::default();
         let bg_dir = std::env::temp_dir().join("bg-orphan-test");
         let _ = std::fs::remove_dir_all(&bg_dir);
-        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
+        let bg =
+            crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
         let _id = bg.register("sleep 30").expect("注册");
         let mut loop_ = AgentLoop::new(
             "系统",
@@ -1056,7 +1058,12 @@ mod tests {
             format!(
                 "{}{}{}",
                 sse_content("我来后台跑个命令。"),
-                sse_tool_call(0, Some("call-1"), Some("bash_bg"), r#"{"command":"sleep 1"}"#),
+                sse_tool_call(
+                    0,
+                    Some("call-1"),
+                    Some("bash_bg"),
+                    r#"{"command":"sleep 1"}"#
+                ),
                 sse_done("tool_calls")
             ),
             format!("{}{}", sse_content("完成。"), sse_done("stop")),
@@ -1065,10 +1072,8 @@ mod tests {
         let cfg = BashConfig::default();
         let bg_dir = std::env::temp_dir().join("bg-tc2-test");
         let _ = std::fs::remove_dir_all(&bg_dir);
-        let bg = crate::agent::bg_registry::BgTaskRegistry::new(
-            bg_dir.clone(),
-            std::env::temp_dir(),
-        );
+        let bg =
+            crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
         let mut loop_ = AgentLoop::new(
             "系统",
             &model,

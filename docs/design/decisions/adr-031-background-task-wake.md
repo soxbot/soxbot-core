@@ -257,7 +257,7 @@ RunEvent::BackgroundTaskOrphaned { task_id: String, command: String }
 | TC-2 | 后台任务期间回合可交互（TUI 夹具） | unit/e2e | AC-2 | M2 |
 | TC-3 | 并发上限（默认 4）拒绝 | unit | AC-3 | M5 默认值 |
 | TC-4 | 会话退出孤儿报告（kill + report） | unit | AC-4 | M6 析构行为 |
-| TC-5 | e2e：真实 sleep 命令端到端唤醒（mock 提供方驱动两轮 round） | e2e | AC-1/AC-2 | — |
+| TC-5 | e2e：真实 sleep 命令端到端唤醒（mock 提供方驱动两轮 round） | e2e | AC-1/AC-2 | M3 ✅ |
 | TC-6 | **T_idle 回归**：后台任务期间回合仍受 T_idle 兜底（ADR-029） | unit | 回归 | M7 补 |
 | TC-7 | **provenance 边界回归**：`task.finished` 载荷（Role::User）带 ADR-030 边界（**双 provider wire 路径**：OpenAI `openai_content` + Anthropic `anthropic_content` 均断言边界哨兵） | unit/e2e | 回归 | M7 补 |
 
@@ -273,6 +273,6 @@ RunEvent::BackgroundTaskOrphaned { task_id: String, command: String }
 | --- | --- | --- |
 | **M1** | `runtime` 注册表 + 事件模型（RunEvent 3 变体）+ mpsc 完成队列 + 注入点（Role::User，非重试轮）+ 析构孤儿（无 TUI 面，纯 core/runtime 单测） | unit TC-1/TC-3/TC-4/TC-6/TC-7 |
 | **M2** | `bash_bg` 工具面 + TUI 呈现 + 完成注入 | unit TC-2 + TUI 夹具 |
-| **M3** | e2e + 门禁接入（negative 全量转后台——吃自己的狗粮） | e2e TC-5 |
+| **M3** | e2e + 门禁接入（negative 全量转后台——吃自己的狗粮） | e2e TC-5 ✅ |
 
 > **本 ADR 覆盖 M1 决策骨架（含 S2 修订）；M2/M3 的 TUI 与门禁接入细节在实现前细化。**
