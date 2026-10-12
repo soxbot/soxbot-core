@@ -291,7 +291,11 @@ mod tests {
     fn empty_has_no_accept() {
         let mut p = Picker::new("空", Vec::new(), None);
         assert!(p.is_empty());
-        assert_eq!(p.on_key(&Key::Enter), Outcome::None, "空列表 Enter 不得「接受第 0 项」");
+        assert_eq!(
+            p.on_key(&Key::Enter),
+            Outcome::None,
+            "空列表 Enter 不得「接受第 0 项」"
+        );
         assert_eq!(p.on_key(&Key::Down), Outcome::None);
         let lines = p.lines(20, "");
         assert!(lines.iter().any(|l| l.contains("无候选")), "{lines:?}");
@@ -359,8 +363,15 @@ mod tests {
         ]);
         let lines = p.lines(24, "");
         assert!(lines[0].starts_with("── 会话（本工作区） "), "{lines:?}");
-        assert_eq!(crate::render::visible_cols(&lines[0]), 24, "标题行必须铺满且不溢出");
-        let sel = lines.iter().find(|l| l.starts_with("\u{1b}[7m")).expect("选中行反显");
+        assert_eq!(
+            crate::render::visible_cols(&lines[0]),
+            24,
+            "标题行必须铺满且不溢出"
+        );
+        let sel = lines
+            .iter()
+            .find(|l| l.starts_with("\u{1b}[7m"))
+            .expect("选中行反显");
         assert!(sel.contains("f077538e"), "{sel:?}");
         assert_eq!(
             crate::render::visible_cols(sel.trim_end_matches("\u{1b}[0m")),

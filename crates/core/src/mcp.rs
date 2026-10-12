@@ -444,7 +444,14 @@ impl McpPool {
                 )
             })
             .collect();
-        Ok((Self { conns, conn_by_server, entries }, warnings))
+        Ok((
+            Self {
+                conns,
+                conn_by_server,
+                entries,
+            },
+            warnings,
+        ))
     }
 
     /// 注册面：native 桥接用 ToolDef（description 前缀 `[mcp:<server>]`；schema 缺省 ⇒ 通用对象）。
@@ -566,7 +573,10 @@ mod tests {
         let r = extract_text(&json!({"content":[
             {"type":"text","text":"正文"},{"type":"image","source":"x"}
         ]}));
-        assert!(r.contains("正文") && r.contains("另有 1 项非文本内容"), "{r}");
+        assert!(
+            r.contains("正文") && r.contains("另有 1 项非文本内容"),
+            "{r}"
+        );
         // 空数组 / 缺 content ⇒（空结果）。
         assert_eq!(extract_text(&json!({"content":[]})), "（空结果）");
         assert_eq!(extract_text(&json!({})), "（空结果）");
@@ -899,7 +909,11 @@ done
     fn t8_build_with_mcp_prefixed_no_shadow() {
         let dir = tempfile::tempdir().expect("tmpdir");
         let s = sh_fixture(dir.path(), "conflict.sh", CONFLICT_SERVER);
-        let spec = McpServerSpec { name: "cx".into(), path: s.to_string_lossy().into_owned(), args: vec![] };
+        let spec = McpServerSpec {
+            name: "cx".into(),
+            path: s.to_string_lossy().into_owned(),
+            args: vec![],
+        };
         let (pool, warns) = McpPool::spawn_all(&[spec]).expect("spawn");
         assert!(warns.is_empty(), "spawn 无警告：{warns:?}");
         let (reg, reg_warns) = Registry::build_with_mcp(std::sync::Arc::new(pool));
@@ -920,13 +934,25 @@ done
         };
         let (pool, warns) = McpPool::spawn_all(&[mk()]).expect("spawn");
         assert!(
-            warns.iter().any(|w| w.contains("前缀冲突") && w.contains("mcp_ns_ok")),
+            warns
+                .iter()
+                .any(|w| w.contains("前缀冲突") && w.contains("mcp_ns_ok")),
             "同 server 重名工具应拒注册：{warns:?}"
         );
         let defs = pool.tool_defs();
-        let d = defs.iter().find(|d| d.name == "mcp_ns_ok").expect("应有 mcp_ns_ok");
-        assert_eq!(d.parameters_schema, serde_json::json!({"type":"object"}), "null schema 默认 object");
-        let w = defs.iter().find(|d| d.name == "mcp_ns_with-schema").expect("应有 with-schema");
+        let d = defs
+            .iter()
+            .find(|d| d.name == "mcp_ns_ok")
+            .expect("应有 mcp_ns_ok");
+        assert_eq!(
+            d.parameters_schema,
+            serde_json::json!({"type":"object"}),
+            "null schema 默认 object"
+        );
+        let w = defs
+            .iter()
+            .find(|d| d.name == "mcp_ns_with-schema")
+            .expect("应有 with-schema");
         assert_eq!(
             w.parameters_schema["properties"]["p"]["type"], "string",
             "非空 schema 原样透传"
@@ -1007,7 +1033,10 @@ done
         assert_eq!(parse_timeout_ms(Some("")), Duration::from_secs(10));
         // 合法覆盖。
         assert_eq!(parse_timeout_ms(Some("2500")), Duration::from_millis(2500));
-        assert_eq!(parse_timeout_ms(Some(" 3000 ")), Duration::from_millis(3000));
+        assert_eq!(
+            parse_timeout_ms(Some(" 3000 ")),
+            Duration::from_millis(3000)
+        );
         // 非数/≤0 ⇒ 回落默认（容错不 panic）。
         assert_eq!(parse_timeout_ms(Some("abc")), Duration::from_secs(10));
         assert_eq!(parse_timeout_ms(Some("0")), Duration::from_secs(10));

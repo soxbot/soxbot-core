@@ -50,7 +50,9 @@ pub enum SlashAction {
     ///
     /// 存在性校验**不在此层**（`parse` 保持纯逻辑、不读盘）：由持 `SkillLibrary`
     /// 的上层 `find` 判定，未命中/歧义 ⇒ fail-loud（AC-3/AC-10/AC-11）。
-    Skill { name: String },
+    Skill {
+        name: String,
+    },
 }
 
 impl SlashAction {
@@ -357,7 +359,10 @@ mod tests {
             .collect();
         assert_eq!(names, want);
         // **#149 P4-1**：候选带说明（pi 菜单 description）——首条 `/new` 有非空说明。
-        assert!(all[0].desc.as_deref().is_some_and(|d| !d.is_empty()), "{all:?}");
+        assert!(
+            all[0].desc.as_deref().is_some_and(|d| !d.is_empty()),
+            "{all:?}"
+        );
         assert_eq!(all[0].label, all[0].insert);
         // 上限可调（0 ⇒ 空；大于全部 ⇒ 全给）。
         assert!(complete("/", 0).is_empty());
@@ -424,7 +429,15 @@ mod tests {
         assert!(complete_with("hello", COMPLETION_MAX, &Stub, &NoCommandCompletions).is_empty());
         assert!(complete_with("/model ", 0, &Stub, &NoCommandCompletions).is_empty());
         // 缺省源（[`NoArgCompletions`]）⇒ 带空格仍空（旧断言不破）。
-        assert!(complete_with("/model ", COMPLETION_MAX, &NoArgCompletions, &NoCommandCompletions).is_empty());
+        assert!(
+            complete_with(
+                "/model ",
+                COMPLETION_MAX,
+                &NoArgCompletions,
+                &NoCommandCompletions
+            )
+            .is_empty()
+        );
     }
 
     /// **#150 T3 / AC-5 / AC-6**：命令名阶段的动态候选（技能）。
@@ -509,7 +522,15 @@ mod tests {
             v.truncate(COMPLETION_MAX);
             v
         });
-        assert!(complete_with("/zz", COMPLETION_MAX, &NoArgCompletions, &NoCommandCompletions).is_empty());
+        assert!(
+            complete_with(
+                "/zz",
+                COMPLETION_MAX,
+                &NoArgCompletions,
+                &NoCommandCompletions
+            )
+            .is_empty()
+        );
     }
 
     /// 23 命令全解析（M1c 批 A 扩展）。
@@ -643,7 +664,10 @@ mod tests {
         // pi 肌肉记忆：`skill:` 形状亦命中，且**剥前缀**（name 不含 `skill:`）。
         assert_eq!(parse("/skill:demo"), want("demo", ""));
         // 两种形状带同一参数 ⇒ 完全等价（AC-4）。
-        assert_eq!(parse("/demo 总结 report.md"), want("demo", "总结 report.md"));
+        assert_eq!(
+            parse("/demo 总结 report.md"),
+            want("demo", "总结 report.md")
+        );
         assert_eq!(
             parse("/skill:demo 总结 report.md"),
             want("demo", "总结 report.md")
@@ -657,8 +681,14 @@ mod tests {
     /// **#150 零回归（AC-12）**：内置命令仍走 step 2 精确命中，**不被**技能降级捕获。
     #[test]
     fn builtin_commands_keep_precedence_over_skill_fallback() {
-        assert_eq!(parse("/model"), Ok(ParsedInput::Command(SlashAction::Model, String::new())));
-        assert_eq!(parse("/skills"), Ok(ParsedInput::Command(SlashAction::Skills, String::new())));
+        assert_eq!(
+            parse("/model"),
+            Ok(ParsedInput::Command(SlashAction::Model, String::new()))
+        );
+        assert_eq!(
+            parse("/skills"),
+            Ok(ParsedInput::Command(SlashAction::Skills, String::new()))
+        );
         // 带参内置同样不被捕获（`/model` 命中的是**首词**，不是整行）。
         assert_eq!(
             parse("/model sonnet"),

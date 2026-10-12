@@ -589,7 +589,10 @@ mod tests {
         assert!(derive_name(&src).is_err(), ".. 无法推导名拒");
         assert!(parse_source("npm:a//b").is_err(), "npm 空段拒");
         assert!(parse_source("npm:有中文").is_err(), "npm 非 ASCII 拒");
-        assert!(parse_source(&format!("npm:{}", "x".repeat(215))).is_err(), "npm 超长拒");
+        assert!(
+            parse_source(&format!("npm:{}", "x".repeat(215))).is_err(),
+            "npm 超长拒"
+        );
     }
 
     /// TC-D2-2：落位 fail-closed——缺目录/缺标记/保留名与非法名/越权名。
@@ -791,7 +794,10 @@ mod tests {
             .expect("建 registry 目录");
         std::fs::write(registry_path(&paths), reg).expect("写坏 registry");
         let lines = update_skills(&paths, 1).expect("update 本身不炸");
-        assert!(lines.iter().any(|l| l.contains("缺 name/kind/source")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("缺 name/kind/source")),
+            "{lines:?}"
+        );
         assert!(lines.iter().any(|l| l.starts_with("✘ 坏源")), "{lines:?}");
     }
 
@@ -825,8 +831,14 @@ mod tests {
             .expect("建 registry 目录");
         std::fs::write(registry_path(&paths), reg).expect("写 registry");
         let lines = update_skills(&paths, 1).expect("update 本身不炸");
-        assert!(lines.iter().any(|l| l.contains("git clone 失败")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("npm pack 失败")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("git clone 失败")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("npm pack 失败")),
+            "{lines:?}"
+        );
     }
 
     /// #108-T8 波14：npm pack 产出坏 tgz ⇒ tar 解包失败臂。

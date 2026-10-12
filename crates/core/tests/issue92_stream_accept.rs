@@ -80,7 +80,9 @@ data: {\"usage\":{\"total_tokens\":7}}\n\n";
         other => panic!("首事件应为 TextDelta：{other:?}"),
     }
     match &events[1] {
-        StreamEvent::Done { finish_reason: None } => {}
+        StreamEvent::Done {
+            finish_reason: None,
+        } => {}
         other => panic!("EOF 兜底应为 Done{{None}}：{other:?}"),
     }
 }

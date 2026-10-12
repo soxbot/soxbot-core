@@ -482,15 +482,33 @@ mod tests {
         let task = tokio::spawn(async move {
             serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus).await
         });
-        write_frame(&mut client, &handshake_frame("1.0")).await.expect("写握手");
+        write_frame(&mut client, &handshake_frame("1.0"))
+            .await
+            .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        let ack = read_frame(&mut client, &mut dec, &mut buf).await.expect("读 ack").expect("有帧");
-        assert!(matches!(ack.body, Some(envelope::Body::HandshakeAck(_))), "{ack:?}");
+        let ack = read_frame(&mut client, &mut dec, &mut buf)
+            .await
+            .expect("读 ack")
+            .expect("有帧");
+        assert!(
+            matches!(ack.body, Some(envelope::Body::HandshakeAck(_))),
+            "{ack:?}"
+        );
         // 路由回路：DebugTasks 请求 ⇒ echo 响应。
-        let req = Envelope { seq: 1, body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks { run_id: "r1".into() })) };
+        let req = Envelope {
+            seq: 1,
+            body: Some(envelope::Body::DebugTasks(
+                soxbot_protocol::v1::DebugTasks {
+                    run_id: "r1".into(),
+                },
+            )),
+        };
         write_frame(&mut client, &req).await.expect("写请求");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读响应").expect("有帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf)
+            .await
+            .expect("读响应")
+            .expect("有帧");
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, "r1", "echo"),
             other => panic!("期望 DebugTasks echo，得到 {other:?}"),
@@ -515,16 +533,30 @@ mod tests {
         let task = tokio::spawn(async move {
             serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus).await
         });
-        write_frame(&mut client, &handshake_frame("1.0")).await.expect("写握手");
+        write_frame(&mut client, &handshake_frame("1.0"))
+            .await
+            .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        read_frame(&mut client, &mut dec, &mut buf).await.expect("读 ack");
+        read_frame(&mut client, &mut dec, &mut buf)
+            .await
+            .expect("读 ack");
         // 发一请求后整体弃连接：服务端路由后写响应 ⇒ EPIPE。
-        let req = Envelope { seq: 1, body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks { run_id: "r2".into() })) };
+        let req = Envelope {
+            seq: 1,
+            body: Some(envelope::Body::DebugTasks(
+                soxbot_protocol::v1::DebugTasks {
+                    run_id: "r2".into(),
+                },
+            )),
+        };
         write_frame(&mut client, &req).await.expect("写请求");
         drop(client);
         let err = task.await.expect("join").expect_err("对端已弃，写应失败");
-        assert!(matches!(err, RuntimeError::Io { .. }), "对端已弃，写应 Io 失败：{err:?}");
+        assert!(
+            matches!(err, RuntimeError::Io { .. }),
+            "对端已弃，写应 Io 失败：{err:?}"
+        );
     }
 
     /// EOF 时解码器有半帧 ⇒ `TRUNCATED_FRAME`（T1 语义：不静默丢帧）。

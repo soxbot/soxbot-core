@@ -94,10 +94,7 @@ fn generic_call(name: &str, args: &Value) -> String {
     // 非对象 ⇒ 整块挂到 `args` 键。值一律走 `JSON.stringify` 等价形态
     //（serde_json 的 `Display` = 紧凑 JSON：字符串带引号、对象/数组保持结构）。
     let entries: Vec<(String, String)> = match args {
-        Value::Object(m) => m
-            .iter()
-            .map(|(k, v)| (k.clone(), v.to_string()))
-            .collect(),
+        Value::Object(m) => m.iter().map(|(k, v)| (k.clone(), v.to_string())).collect(),
         Value::Null => Vec::new(),
         other => vec![("args".to_string(), other.to_string())],
     };
@@ -440,12 +437,12 @@ mod tests {
         let home = Some("/home/ux");
         let cases: Vec<(&str, Value, &str)> = vec![
             ("bash", json!({"command": "pwd"}), "$ pwd"),
-            ("fetch", json!({"url": "https://a.io"}), "fetch https://a.io"),
             (
-                "fs_read",
-                json!({"path": "src/a.rs"}),
-                "fs_read src/a.rs",
+                "fetch",
+                json!({"url": "https://a.io"}),
+                "fetch https://a.io",
             ),
+            ("fs_read", json!({"path": "src/a.rs"}), "fs_read src/a.rs"),
             (
                 "fs_read",
                 json!({"path": "src/a.rs", "offset": 9, "limit": 10}),
@@ -458,8 +455,16 @@ mod tests {
             ),
             ("fs_write", json!({"path": "/home/ux/x"}), "fs_write ~/x"),
             ("fs_edit", json!({"path": "a"}), "fs_edit a"),
-            ("fs_patch", json!({"edits": [{"path": "a"}]}), "fs_patch 1 处"),
-            ("fs_list", json!({"path": "/home/ux/Development"}), "fs_list ~/Development"),
+            (
+                "fs_patch",
+                json!({"edits": [{"path": "a"}]}),
+                "fs_patch 1 处",
+            ),
+            (
+                "fs_list",
+                json!({"path": "/home/ux/Development"}),
+                "fs_list ~/Development",
+            ),
             ("fs_list", json!({}), "fs_list ."),
             (
                 "search_grep",
@@ -556,7 +561,10 @@ mod tests {
     #[test]
     fn tui4_read_result_hidden_when_collapsed_but_visible_on_error() {
         assert!(!shows_result_when_collapsed("fs_read"));
-        assert_eq!(preview_text("fs_read", "文件内容", false, true), (vec![], 0));
+        assert_eq!(
+            preview_text("fs_read", "文件内容", false, true),
+            (vec![], 0)
+        );
         let (disp, _) = preview_text("fs_read", "读取失败：ENOENT", false, false);
         assert_eq!(disp, vec!["读取失败：ENOENT".to_string()]);
         // 展开 ⇒ 可见。
@@ -613,7 +621,10 @@ mod tests {
         // 每行可见宽度 ≤ width-1（不触发终端自动折行）。
         for block in [&pending, &done, &failed] {
             for l in block.split('\n') {
-                assert!(l.starts_with(soxbot_shell_tui::render::TOOL_MARK), "块行带标记");
+                assert!(
+                    l.starts_with(soxbot_shell_tui::render::TOOL_MARK),
+                    "块行带标记"
+                );
                 assert!(
                     soxbot_shell_tui::render::visible_cols(unmark(l)) <= w - 1,
                     "行宽溢出：{:?}",
@@ -625,10 +636,9 @@ mod tests {
         assert!(done.contains("1.5s"), "{done:?}");
         // 标记只出现在行首（缩进层按行剥除）。
         assert!(
-            done.split('\n')
-                .all(|l| l.strip_prefix(soxbot_shell_tui::render::TOOL_MARK).is_some_and(
-                    |r| !r.contains(soxbot_shell_tui::render::TOOL_MARK)
-                )),
+            done.split('\n').all(|l| l
+                .strip_prefix(soxbot_shell_tui::render::TOOL_MARK)
+                .is_some_and(|r| !r.contains(soxbot_shell_tui::render::TOOL_MARK))),
             "标记只在行首：{done:?}"
         );
         assert!(
@@ -640,7 +650,10 @@ mod tests {
         assert!(done.contains('a') && done.contains('b'), "{done:?}");
         assert!(failed.contains("失败正文"), "{failed:?}");
         // 标题/输出前景色来自主题表（不是默认色）。
-        assert!(done.contains(&format!("\u{1b}[{}m", crate::tui_style::tok_fg("toolOutput"))));
+        assert!(done.contains(&format!(
+            "\u{1b}[{}m",
+            crate::tui_style::tok_fg("toolOutput")
+        )));
         crate::tui_style::set_enabled(false);
     }
 
@@ -658,7 +671,10 @@ mod tests {
         let ls = render_block("fs_list", &json!({"path": "."}), Some(&o), 60, false, None);
         assert!(ls.contains("... (10 more lines, ctrl+o to expand)"), "{ls}");
         let sh = render_block("bash", &json!({"command": "x"}), Some(&o), 60, false, None);
-        assert!(sh.contains("... (25 earlier lines, ctrl+o to expand)"), "{sh}");
+        assert!(
+            sh.contains("... (25 earlier lines, ctrl+o to expand)"),
+            "{sh}"
+        );
         let ex = render_block("bash", &json!({"command": "x"}), Some(&o), 60, true, None);
         assert!(!ex.contains("more lines"), "{ex}");
         assert!(ex.contains("行30"), "{ex}");
@@ -696,7 +712,10 @@ mod tests {
             false,
             None,
         );
-        assert!(p.contains("a:") && p.contains("-x") && p.contains("+y"), "{p}");
+        assert!(
+            p.contains("a:") && p.contains("-x") && p.contains("+y"),
+            "{p}"
+        );
         // 差异色必须命中 pi 主题表（token 名写错 ⇒ 退化成 muted，这里当场炸）。
         // 复用本测试已持有的全局锁（同线程二次取锁 = 死锁）。
         crate::tui_style::set_enabled(true);
@@ -725,7 +744,10 @@ mod tests {
             None,
         );
         assert!(
-            colored.contains(&format!("\u{1b}[{}m-old1", crate::tui_style::tok_fg("toolDiffRemoved"))),
+            colored.contains(&format!(
+                "\u{1b}[{}m-old1",
+                crate::tui_style::tok_fg("toolDiffRemoved")
+            )),
             "删除行用差异色：{colored:?}"
         );
         crate::tui_style::set_enabled(false);
@@ -746,7 +768,10 @@ mod tests {
         let lines: Vec<&str> = block.split('\n').collect();
         assert!(lines.len() >= 3, "{block}");
         for l in &lines {
-            assert!(soxbot_shell_tui::render::visible_cols(unmark(l)) <= 29, "{l:?}");
+            assert!(
+                soxbot_shell_tui::render::visible_cols(unmark(l)) <= 29,
+                "{l:?}"
+            );
         }
         assert!(!block.contains('\u{fffd}'), "不劈字：{block}");
     }

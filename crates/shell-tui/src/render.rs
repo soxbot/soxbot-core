@@ -626,9 +626,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             .candidates
             .iter()
             .enumerate()
-            .map(|(i, c)| {
-                completion_row(c, ctx.completion.sel == Some(i), ctx.completion.desc_sgr)
-            })
+            .map(|(i, c)| completion_row(c, ctx.completion.sel == Some(i), ctx.completion.desc_sgr))
             .collect()
     };
     let reserved_total = reserved + completions.len();
@@ -1083,7 +1081,10 @@ mod frame_tests {
         assert!(lines[5].starts_with("─"), "下边框");
         // #136 TUI-2：末两行 = pi 同款 footer——第一行 cwd(分支 • 会话名)、
         // 第二行 左=计数+上下文 / 右=`模型 • 档位`（旧的「📁 目录 · 模型」「上下文 …」已退役）。
-        assert!(lines[6].contains("~/soxbot (main)"), "footer1 cwd+分支：{lines:?}");
+        assert!(
+            lines[6].contains("~/soxbot (main)"),
+            "footer1 cwd+分支：{lines:?}"
+        );
         assert!(
             lines[7].contains("jingyuan/glm-5.3") && lines[7].contains("29.1%/1.0k"),
             "footer2 模型 + 上下文用量：{lines:?}"
@@ -1154,10 +1155,7 @@ mod frame_tests {
         // 零宽 APC 标记不用于输入行。
         assert!(!f.contains("\u{1b}_pi:c"), "输入行不得埋零宽 APC：{f}");
         // pad 到 width-1（40-1=39）：输入行剥码宽 = 39。
-        let input_row = f
-            .split("\r\n")
-            .find(|l| l.contains("> "))
-            .expect("输入行");
+        let input_row = f.split("\r\n").find(|l| l.contains("> ")).expect("输入行");
         assert_eq!(visible_cols(input_row), 39, "pad 到 width-1：{input_row:?}");
         // #136 TUI-3：空闲态**不嵌状态段**（pi：无 working 指示 ⇒ 纯横线边框）。
         assert!(!f.contains("待命"), "空闲态边框不带状态段（pi 口径）：{f}");
@@ -1172,7 +1170,10 @@ mod frame_tests {
         c.line = "hello";
         // cpos=4（光标在 "hell" 之后）⇒ col = visible_cols("> hell") = 6；行号 1。
         c.cursor_pos = Some(4);
-        assert_eq!(frame_input_cursor(&c, "body\r\n> hello\r\n───"), Some((6, 1)));
+        assert_eq!(
+            frame_input_cursor(&c, "body\r\n> hello\r\n───"),
+            Some((6, 1))
+        );
         // cpos=0（行首）⇒ col = visible_cols("> ") = 2。
         c.cursor_pos = Some(0);
         assert_eq!(frame_input_cursor(&c, "> hello\r\n───"), Some((2, 0)));
@@ -1332,7 +1333,11 @@ mod tui5_indent_tests {
         let out = indent_output(&raw);
         let lines: Vec<&str> = out.split('\n').collect();
         assert_eq!(lines[0], " 正文甲", "普通行缩进 1");
-        assert!(lines[1].starts_with("\u{1b}[48;2;1;2;3m"), "工具行去标记：{:?}", lines[1]);
+        assert!(
+            lines[1].starts_with("\u{1b}[48;2;1;2;3m"),
+            "工具行去标记：{:?}",
+            lines[1]
+        );
         assert!(!lines[1].starts_with(' '), "工具行不重复缩进");
         assert_eq!(lines[2], "\u{1}条", "色条行原样");
         assert_eq!(lines[3], "", "空行原样");
@@ -1431,14 +1436,20 @@ mod footer_tests {
     ///（旧口径 `replacen(home, "~")` 是子串替换，会在这里出错）。
     #[test]
     fn tui2_cwd_abbrev_judges_prefix_not_substring() {
-        assert_eq!(format_cwd_for_footer("/home/u/proj", Some("/home/u")), "~/proj");
+        assert_eq!(
+            format_cwd_for_footer("/home/u/proj", Some("/home/u")),
+            "~/proj"
+        );
         assert_eq!(format_cwd_for_footer("/home/u", Some("/home/u")), "~");
         assert_eq!(
             format_cwd_for_footer("/home/ux/x", Some("/home/u")),
             "/home/ux/x",
             "同前缀但不同目录 ⇒ 不缩写"
         );
-        assert_eq!(format_cwd_for_footer("/other/x", Some("/home/u")), "/other/x");
+        assert_eq!(
+            format_cwd_for_footer("/other/x", Some("/home/u")),
+            "/other/x"
+        );
         assert_eq!(format_cwd_for_footer("/w", None), "/w");
         assert_eq!(format_cwd_for_footer("/w", Some("")), "/w");
         let cwd = ctx("", 80, 24);
@@ -1468,32 +1479,60 @@ mod footer_tests {
             err: Some("1;31".to_string()),
             ..Default::default()
         };
-        let l = footer_stats_line(Some((116_600, 200_000)), (0, 0), "glm-5.3", Some("high"), 60, &c);
+        let l = footer_stats_line(
+            Some((116_600, 200_000)),
+            (0, 0),
+            "glm-5.3",
+            Some("high"),
+            60,
+            &c,
+        );
         assert!(l.contains("58.3%/200k"), "{l:?}");
-        assert!(!l.contains('↑') && !l.contains('↓'), "无真值不得显示计数段：{l:?}");
-        assert!(!l.contains(" (auto)"), "本仓无自动压缩 ⇒ 不得显示 (auto)：{l:?}");
+        assert!(
+            !l.contains('↑') && !l.contains('↓'),
+            "无真值不得显示计数段：{l:?}"
+        );
+        assert!(
+            !l.contains(" (auto)"),
+            "本仓无自动压缩 ⇒ 不得显示 (auto)：{l:?}"
+        );
         assert!(l.contains("glm-5.3 • high"), "{l:?}");
         assert_eq!(visible_cols(&l), 60, "右段右对齐到整宽：{l:?}");
 
         let l2 = footer_stats_line(None, (1_234, 5_678), "m", None, 40, &c);
-        assert!(l2.contains("↑1.2k") && l2.contains("↓5.7k"), "pi 顺序 ↑ 前 ↓ 后：{l2:?}");
-        assert!(l2.contains("?/—"), "窗口未知 ⇒ 明示未知（不编数字）：{l2:?}");
+        assert!(
+            l2.contains("↑1.2k") && l2.contains("↓5.7k"),
+            "pi 顺序 ↑ 前 ↓ 后：{l2:?}"
+        );
+        assert!(
+            l2.contains("?/—"),
+            "窗口未知 ⇒ 明示未知（不编数字）：{l2:?}"
+        );
         assert!(!l2.contains('•'), "模型不支持推理 ⇒ 无档位段：{l2:?}");
 
         let l3 = footer_stats_line(None, (0, 0), "m", Some("off"), 40, &c);
-        assert!(l3.contains("m • thinking off"), "pi 口径 off 写作 thinking off：{l3:?}");
+        assert!(
+            l3.contains("m • thinking off"),
+            "pi 口径 off 写作 thinking off：{l3:?}"
+        );
 
         let warn = footer_stats_line(Some((80_000, 100_000)), (0, 0), "m", None, 40, &c);
         assert!(warn.contains("1;33"), ">70% ⇒ warning：{warn:?}");
         let err = footer_stats_line(Some((95_000, 100_000)), (0, 0), "m", None, 40, &c);
         assert!(err.contains("1;31"), ">90% ⇒ error：{err:?}");
         let plain = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, 40, &c);
-        assert!(!plain.contains("1;33") && !plain.contains("1;31"), "{plain:?}");
+        assert!(
+            !plain.contains("1;33") && !plain.contains("1;31"),
+            "{plain:?}"
+        );
 
         let narrow = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", Some("xhigh"), 20, &c);
         assert!(visible_cols(&narrow) <= 20, "窄屏不得溢出：{narrow:?}");
         let too_left = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, 3, &c);
-        assert!(too_left.ends_with("..."), "左侧独宽 ⇒ 截断 + 尾标：{too_left:?}");
+        assert!(
+            too_left.ends_with("..."),
+            "左侧独宽 ⇒ 截断 + 尾标：{too_left:?}"
+        );
     }
 
     /// #136 TUI-2：帧里 footer 两行**真的在**（且旧的「📁 目录 · 模型」行已退役）。
@@ -1504,7 +1543,10 @@ mod footer_tests {
         // #136 TUI-3：底部 5 行（上边框/输入/下边框/footer1/footer2）+ pending 1 行。
         assert_eq!(lines.len(), 1 + 5, "pending 1 行 + 状态区 5 行：{lines:?}");
         assert!(lines[4].contains("~/soxbot (main)"), "第一行：{lines:?}");
-        assert!(lines[5].contains("jingyuan/glm-5.3 • high"), "第二行：{lines:?}");
+        assert!(
+            lines[5].contains("jingyuan/glm-5.3 • high"),
+            "第二行：{lines:?}"
+        );
         assert!(lines[5].contains("29.1%/1.0k"), "上下文段：{lines:?}");
         assert!(!f.contains("📁"), "旧目录行退役：{f:?}");
     }
@@ -1607,12 +1649,24 @@ mod tui3_border_tests {
         let f = build_frame(&ctx);
         let lines: Vec<&str> = f.split("\r\n").collect();
         assert_eq!(lines.len(), 5, "无 pending ⇒ 5 行：{lines:?}");
-        assert!(lines[0].contains("⠹"), "帧首行 = 上边框（含 spinner）：{lines:?}");
+        assert!(
+            lines[0].contains("⠹"),
+            "帧首行 = 上边框（含 spinner）：{lines:?}"
+        );
         assert!(lines[0].contains("思考中"), "{lines:?}");
-        assert!(lines[0].contains("\u{1b}[32m"), "状态段 label 色：{lines:?}");
-        assert!(lines[0].starts_with("\u{1b}[34m── "), "边框色（pi borderColor）：{lines:?}");
+        assert!(
+            lines[0].contains("\u{1b}[32m"),
+            "状态段 label 色：{lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("\u{1b}[34m── "),
+            "边框色（pi borderColor）：{lines:?}"
+        );
         assert!(lines[1].starts_with("> "), "第二行 = 输入：{lines:?}");
-        assert!(lines[2].contains('─') && !lines[2].contains("思考中"), "第三行 = 下边框");
+        assert!(
+            lines[2].contains('─') && !lines[2].contains("思考中"),
+            "第三行 = 下边框"
+        );
         assert!(lines[2].contains("\u{1b}[34m"), "下边框同色：{lines:?}");
     }
 }

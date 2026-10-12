@@ -1497,12 +1497,9 @@ mod tests {
             "{err:?}"
         );
         assert!(err.to_string().contains("数据未被触碰"), "{err}");
-        let store = SessionStore::open_with_migrations(
-            &dir,
-            None,
-            vec![step_v0_to_v1(), step_v1_to_v2()],
-        )
-        .expect("带注册表重开成功");
+        let store =
+            SessionStore::open_with_migrations(&dir, None, vec![step_v0_to_v1(), step_v1_to_v2()])
+                .expect("带注册表重开成功");
         assert_eq!(store.list().expect("列表").len(), 1);
     }
 
@@ -1598,7 +1595,11 @@ mod tests {
             store.list_in("/ws/c").expect("c").is_empty(),
             "无会话的工作区 ⇒ 空（不串会话）"
         );
-        assert_eq!(store.list().expect("全局").len(), 3, "全局含归属未知的旧会话");
+        assert_eq!(
+            store.list().expect("全局").len(),
+            3,
+            "全局含归属未知的旧会话"
+        );
         assert_eq!(
             store.latest_in("/ws/a").expect("a").map(|m| m.id),
             Some(a.id.clone())
@@ -1626,7 +1627,9 @@ mod tests {
         std::fs::create_dir_all(&real).expect("建目录");
         assert_eq!(
             scope_key(&real),
-            std::fs::canonicalize(&real).expect("canonical").to_string_lossy()
+            std::fs::canonicalize(&real)
+                .expect("canonical")
+                .to_string_lossy()
         );
         // 同一目录的**符号链接** ⇒ 同一个作用域键。
         #[cfg(unix)]

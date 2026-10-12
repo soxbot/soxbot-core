@@ -225,7 +225,10 @@ mod tests {
     #[test]
     fn t8_default_and_policy_getters() {
         let bus = EventBus::default();
-        assert!(matches!(bus.policy(), BackpressurePolicy::DropOldest), "默认 drop-oldest");
+        assert!(
+            matches!(bus.policy(), BackpressurePolicy::DropOldest),
+            "默认 drop-oldest"
+        );
         assert_eq!(bus.client_count(), 0, "初始无客户端");
     }
 

@@ -110,8 +110,14 @@ mod tests {
             &[("目标长度", "3 字符".into())],
         );
         assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(lines[0].contains("面=-p") && lines[0].contains("/root"), "{lines:?}");
-        assert!(lines[1].contains("渠道=prov") && lines[1].contains("模型=mod"), "{lines:?}");
+        assert!(
+            lines[0].contains("面=-p") && lines[0].contains("/root"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("渠道=prov") && lines[1].contains("模型=mod"),
+            "{lines:?}"
+        );
         assert!(lines[2].contains("net.enabled=false"), "{lines:?}");
         assert!(lines[2].contains("离线=true"), "{lines:?}");
         assert!(lines[2].contains("主题=（TUI 探测）"), "{lines:?}");

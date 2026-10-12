@@ -199,7 +199,11 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
         std::fs::write(roles_dir(home.path()).join("plain.md"), "你是助手。").expect("写");
-        assert!(load_role_policy(home.path(), "plain").expect("缺 sidecar 非错").is_none());
+        assert!(
+            load_role_policy(home.path(), "plain")
+                .expect("缺 sidecar 非错")
+                .is_none()
+        );
     }
 
     /// #118 TC-AC1-1：sidecar 解析为 `RolePolicy`（allow/deny）。
@@ -241,8 +245,11 @@ mod tests {
     fn t118_ac6_bad_toml_fails_loud() {
         let home = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
-        std::fs::write(roles_dir(home.path()).join("broken.toml"), "tools_allow = [\n")
-            .expect("写");
+        std::fs::write(
+            roles_dir(home.path()).join("broken.toml"),
+            "tools_allow = [\n",
+        )
+        .expect("写");
         let e = load_role_policy(home.path(), "broken").expect_err("语法错必拒");
         assert!(e.contains("角色策略解析失败"), "{e}");
         assert!(e.contains("tools_allow"), "应给形状提示：{e}");
@@ -297,7 +304,10 @@ mod tests {
         .expect("写");
         let e = load_role_thinking(home.path(), "arch").expect_err("必须 fail-loud");
         assert!(e.contains("[model] thinking"), "{e}");
-        assert!(load_role_thinking(home.path(), "../x").is_err(), "角色名非法");
+        assert!(
+            load_role_thinking(home.path(), "../x").is_err(),
+            "角色名非法"
+        );
         // 两段同文件共存（工具段仍可读）
         std::fs::write(
             roles_dir(home.path()).join("arch.toml"),
@@ -308,6 +318,10 @@ mod tests {
             load_role_thinking(home.path(), "arch").expect("可解析"),
             Some(ThinkingLevel::Low)
         );
-        assert!(load_role_policy(home.path(), "arch").expect("工具段仍可读").is_some());
+        assert!(
+            load_role_policy(home.path(), "arch")
+                .expect("工具段仍可读")
+                .is_some()
+        );
     }
 }

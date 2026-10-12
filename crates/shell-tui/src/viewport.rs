@@ -210,7 +210,10 @@ mod tests {
         assert!(!v.stick_bottom(), "中间位置 ⇒ 脱离跟随");
         v.set_top(999, 100, 10);
         assert_eq!(v.window(100, 10), (90, 100), "越界夹紧到 max_top");
-        assert!(v.stick_bottom(), "拖到底 ⇒ 恢复跟随（pi updateLayout 口径）");
+        assert!(
+            v.stick_bottom(),
+            "拖到底 ⇒ 恢复跟随（pi updateLayout 口径）"
+        );
         v.set_top(0, 100, 10);
         assert_eq!(v.window(100, 10), (0, 10));
         assert!(!v.stick_bottom());

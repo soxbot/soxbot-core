@@ -407,10 +407,7 @@ pub fn selected_sgr() -> String {
     let bg = token_of(&t, "selectedBg")
         .map(|c| bg_sgr(&c, m))
         .unwrap_or_default();
-    let fg = t
-        .assistant
-        .map(|c| fg_sgr(&c, m))
-        .unwrap_or_default();
+    let fg = t.assistant.map(|c| fg_sgr(&c, m)).unwrap_or_default();
     match (bg.is_empty(), fg.is_empty()) {
         (true, true) => String::new(),
         (true, false) => fg,
@@ -488,7 +485,6 @@ const F_VIOLET: Family = Family {
     sat_min: 0.2,
     sat_max: 0.6,
 };
-
 
 /// token → 家族（pi TOKEN_FAMILIES 子集）。
 fn family_of(token: &str) -> Family {
@@ -580,8 +576,6 @@ fn bell_weight(lightness: f64) -> f64 {
     let gaussian = |x: f64| (-((x - 0.5) * (x - 0.5)) / (2.0 * 0.25 * 0.25)).exp();
     (gaussian(lightness) - gaussian(0.0)) / (1.0 - gaussian(0.0))
 }
-
-
 
 /// WCAG 2 相对亮度。
 #[must_use]
@@ -1065,12 +1059,18 @@ mod tests {
         // #136 TUI-2：pi `getMarkdownTheme()` 直映射 —— heading=mdHeading（warning 黄）、
         // code=mdCode（accent 紫）、bullet=mdListBullet、quote=mdQuote；
         // 旧断言「标题与码同取 accent」是手挑近似，已随 1:1 更正。
-        assert_eq!(sc.code, fg_sgr(&rgb(167, 152, 215).unwrap(), ColorMode::TrueColor));
+        assert_eq!(
+            sc.code,
+            fg_sgr(&rgb(167, 152, 215).unwrap(), ColorMode::TrueColor)
+        );
         assert_eq!(
             sc.heading,
             fg_sgr(&rgb(205, 154, 34).unwrap(), ColorMode::TrueColor)
         );
-        assert_ne!(sc.heading, sc.code, "标题(mdHeading) 与行内码(mdCode) 不同色");
+        assert_ne!(
+            sc.heading, sc.code,
+            "标题(mdHeading) 与行内码(mdCode) 不同色"
+        );
         set_mode(ColorMode::Ansi256);
         let sc2 = syntax_colors();
         assert!(sc2.code.starts_with("38;5;"), "256 档：{}", sc2.code);
@@ -1090,7 +1090,11 @@ mod tests {
         let sc4 = syntax_colors();
         for (name, got, token) in [
             ("code_block", &sc4.code_block, "mdCodeBlock"),
-            ("code_block_border", &sc4.code_block_border, "mdCodeBlockBorder"),
+            (
+                "code_block_border",
+                &sc4.code_block_border,
+                "mdCodeBlockBorder",
+            ),
             ("quote_border", &sc4.quote_border, "mdQuoteBorder"),
             ("hr", &sc4.hr, "mdHr"),
             ("link", &sc4.link, "mdLink"),

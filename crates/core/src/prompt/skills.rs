@@ -726,7 +726,11 @@ mod tests {
             err,
             SkillLookupError::NotFound {
                 id: "nope".into(),
-                available: vec!["user/demo".into(), "user/dup".into(), "workspace/dup".into()],
+                available: vec![
+                    "user/demo".into(),
+                    "user/dup".into(),
+                    "workspace/dup".into()
+                ],
             }
         );
         let msg = err.message("可用命令：/model /skills");
@@ -746,7 +750,9 @@ mod tests {
         );
         let msg = err.message("");
         assert!(
-            msg.contains("有歧义：dup") && msg.contains("user/dup") && msg.contains("workspace/dup"),
+            msg.contains("有歧义：dup")
+                && msg.contains("user/dup")
+                && msg.contains("workspace/dup"),
             "{msg}"
         );
     }
@@ -764,7 +770,10 @@ mod tests {
             }
         );
         let msg = err.message("");
-        assert!(msg.contains("无此技能：demo") && msg.contains("当前无可用技能"), "{msg}");
+        assert!(
+            msg.contains("无此技能：demo") && msg.contains("当前无可用技能"),
+            "{msg}"
+        );
     }
 
     /// segment_content：0 技能占位行；N 技能头行 + 逐条原文（TC-A6-2 数据侧）。

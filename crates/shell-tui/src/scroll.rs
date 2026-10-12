@@ -401,8 +401,16 @@ mod tests {
         };
         assert_eq!(scrollbar_press(&geo, 6), (true, 0), "滑块顶端");
         assert_eq!(scrollbar_press(&geo, 10), (true, 4), "滑块末端（含）");
-        assert_eq!(scrollbar_press(&geo, 11), (false, 2), "滑块下方 ⇒ 轨道（中心对齐）");
-        assert_eq!(scrollbar_press(&geo, 5), (false, 2), "滑块上方 ⇒ 轨道（中心对齐）");
+        assert_eq!(
+            scrollbar_press(&geo, 11),
+            (false, 2),
+            "滑块下方 ⇒ 轨道（中心对齐）"
+        );
+        assert_eq!(
+            scrollbar_press(&geo, 5),
+            (false, 2),
+            "滑块上方 ⇒ 轨道（中心对齐）"
+        );
         assert_eq!(scrollbar_press(&geo, 0), (false, 2), "轨道顶端");
     }
 

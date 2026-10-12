@@ -53,7 +53,10 @@ mod tests {
         assert!(lines[1].contains("Esc≡n"), "Esc 等价键要写出来（{l}）");
         // 超长命令：三选项仍完整可见。
         let long = approval_prompt_line(&"X".repeat(400));
-        assert!(long.lines().nth(1).expect("第二行").contains("a="), "{long}");
+        assert!(
+            long.lines().nth(1).expect("第二行").contains("a="),
+            "{long}"
+        );
     }
 
     /// 键位映射：y/a/n 全覆盖 + 未知键 None（裁定 #6）。

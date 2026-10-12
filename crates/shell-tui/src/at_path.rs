@@ -145,16 +145,17 @@ mod tests {
     /// 分类口径与 `args::classify_positional` **逐例对齐**（#132 T4.1 同一组用例）。
     #[test]
     fn classify_matches_args_face() {
-        assert_eq!(
-            classify_token("@a.md"),
-            Token::Attachment("a.md".into())
-        );
+        assert_eq!(classify_token("@a.md"), Token::Attachment("a.md".into()));
         assert_eq!(
             classify_token("@../x.png"),
             Token::Attachment("../x.png".into())
         );
         assert_eq!(classify_token("@@a.md"), Token::Text("@a.md".into()));
-        assert_eq!(classify_token("@"), Token::Text("@".into()), "孤立 @ 不猜路径");
+        assert_eq!(
+            classify_token("@"),
+            Token::Text("@".into()),
+            "孤立 @ 不猜路径"
+        );
         assert_eq!(classify_token("plain"), Token::Text("plain".into()));
     }
 

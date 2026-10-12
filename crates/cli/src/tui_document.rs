@@ -304,7 +304,10 @@ impl TuiDocument {
                 Item::Msg(m) => {
                     use soxbot_core::session::{MessageBlock, Role};
                     if m.role == Role::User {
-                        doc.push_text(&crate::tui_style::bar(crate::tui_style::Role::User, &m.text));
+                        doc.push_text(&crate::tui_style::bar(
+                            crate::tui_style::Role::User,
+                            &m.text,
+                        ));
                         continue;
                     }
                     if m.blocks.is_empty() {
@@ -398,8 +401,14 @@ impl TuiDocument {
 }
 
 /// 文本块 → 屏幕行：**与 regular 落盘路径同源**（markdown → 缩进 → 色条 → 换行）。
-fn push_text_block(out: &mut Vec<String>, source: &str, width: usize, syntax: &markdown::SyntaxColors) {
-    let rendered = markdown::render_committed_block_colored(source, width.saturating_sub(2), syntax);
+fn push_text_block(
+    out: &mut Vec<String>,
+    source: &str,
+    width: usize,
+    syntax: &markdown::SyntaxColors,
+) {
+    let rendered =
+        markdown::render_committed_block_colored(source, width.saturating_sub(2), syntax);
     let rendered = render::indent_output(&rendered);
     let rendered = crate::tui_style::barify(&rendered, width.saturating_sub(1));
     push_raw_lines(out, &rendered, width);
@@ -494,7 +503,10 @@ mod tests {
         assert_eq!(d.toggle_tools(), 1, "受影响工具块数 = 1");
         assert!(d.tools_expanded());
         let expanded = d.render_lines(60, None).len();
-        assert!(expanded > folded, "展开后行数必须增加：折叠 {folded} → 展开 {expanded}");
+        assert!(
+            expanded > folded,
+            "展开后行数必须增加：折叠 {folded} → 展开 {expanded}"
+        );
         assert_eq!(d.toggle_tools(), 1, "再按一次收回折叠");
         assert_eq!(d.render_lines(60, None).len(), folded, "折叠态可复现");
     }
@@ -616,8 +628,16 @@ mod tests {
         let d = TuiDocument::from_journal(&j.messages(), &j.events());
         // 块数 = 3：**连续文本并入同一块**（与实时路径同一合并语义——用户条 + 助手文本
         // 相邻 ⇒ 一块；工具块打断；之后文本 + 图占位 + system ⇒ 又一块）。
-        assert_eq!(d.block_count(), 3, "文本块合并语义与实时路径一致（工具块打断）");
-        assert_eq!(d.tool_count(), 1, "工具块 1 个（started 建、finished 补全）");
+        assert_eq!(
+            d.block_count(),
+            3,
+            "文本块合并语义与实时路径一致（工具块打断）"
+        );
+        assert_eq!(
+            d.tool_count(),
+            1,
+            "工具块 1 个（started 建、finished 补全）"
+        );
         assert_eq!(d.thinking_count(), 0, "本仓不持久化思考 ⇒ 回放无思考块");
         let lines = d.render_lines(120, None).join("\n");
         assert!(lines.contains("你好"), "用户条必须回放：{lines}");
@@ -625,7 +645,10 @@ mod tests {
 
         // 折叠态（缺省）只出工具头（`fs_read src/a.rs · …` = ADR-023 D-15 的本仓形态）；
         // **展开**后必须能看到回放来的结果正文（TUI-1 落的 summary）。
-        assert!(lines.contains("fs_read src/a.rs"), "工具头必须回放：{lines}");
+        assert!(
+            lines.contains("fs_read src/a.rs"),
+            "工具头必须回放：{lines}"
+        );
         let mut expanded = TuiDocument::from_journal(&j.messages(), &j.events());
         expanded.set_tools_expanded(true);
         let elines = expanded.render_lines(120, None).join("\n");
@@ -668,7 +691,10 @@ mod tests {
         for t in panels {
             let bg = crate::tui_style::tok_bg(t);
             let l = luma(&bg).unwrap_or_else(|| panic!("{t} 应是真彩底色：{bg:?}"));
-            assert!(l < 110, "暗色主题的 {t} 底色必须暗（防白底）：{bg:?} 亮度 {l}");
+            assert!(
+                l < 110,
+                "暗色主题的 {t} 底色必须暗（防白底）：{bg:?} 亮度 {l}"
+            );
         }
         crate::tui_theme::install(crate::tui_theme::built_in("light"));
         for t in panels {
@@ -846,7 +872,10 @@ mod tests {
     fn rendered_lines_have_no_internal_marks() {
         let _g = lock_colors(true);
         let mut d = TuiDocument::new();
-        d.push_text(&format!("{}\u{1}用户提示\u{1}\n", crate::tui_style::bar(crate::tui_style::Role::User, "x")));
+        d.push_text(&format!(
+            "{}\u{1}用户提示\u{1}\n",
+            crate::tui_style::bar(crate::tui_style::Role::User, "x")
+        ));
         d.push_tool(
             "fs_list",
             serde_json::json!({ "path": "." }),

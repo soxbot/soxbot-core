@@ -96,12 +96,20 @@ impl ThinkingLevel {
     ///
     /// 本仓无 `thinkingLevelMap` ⇒ 其余档位**一律原样保留**（含 `xhigh`/`max`，业主裁定「透传」）。
     pub fn clamp_to_model(self, reasoning_capable: bool) -> ThinkingLevel {
-        if reasoning_capable { self } else { ThinkingLevel::Off }
+        if reasoning_capable {
+            self
+        } else {
+            ThinkingLevel::Off
+        }
     }
 
     /// `openai-completions` 的 `reasoning_effort`：**原样透传**；`off` ⇒ `None`（不发字段）。
     pub fn openai_effort(self) -> Option<&'static str> {
-        if self.is_off() { None } else { Some(self.as_str()) }
+        if self.is_off() {
+            None
+        } else {
+            Some(self.as_str())
+        }
     }
 
     /// `anthropic-messages` 的 `budget_tokens`（预算表 + `clampReasoning`）；`off` ⇒ `None`。
@@ -206,8 +214,16 @@ mod tests {
         assert_eq!(ThinkingLevel::Low.anthropic_budget(), Some(2048));
         assert_eq!(ThinkingLevel::Medium.anthropic_budget(), Some(8192));
         assert_eq!(ThinkingLevel::High.anthropic_budget(), Some(16384));
-        assert_eq!(ThinkingLevel::Xhigh.anthropic_budget(), Some(16384), "clamp→high");
-        assert_eq!(ThinkingLevel::Max.anthropic_budget(), Some(16384), "clamp→high");
+        assert_eq!(
+            ThinkingLevel::Xhigh.anthropic_budget(),
+            Some(16384),
+            "clamp→high"
+        );
+        assert_eq!(
+            ThinkingLevel::Max.anthropic_budget(),
+            Some(16384),
+            "clamp→high"
+        );
     }
 
     /// #126：预算护栏——`max_tokens` 够大 ⇒ 表值；不够 ⇒ 压到「留白 1024」；太小 ⇒ fail-loud。

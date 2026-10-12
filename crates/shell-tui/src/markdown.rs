@@ -575,7 +575,8 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
         // 块首的 badge（`▍ ` / `… ` / `✔ ` / `✘ `）不参与结构判定：块首行若是
         // 标题/列表，仍须渲染（真机实测：`▍ ## 示例` 因 badge 前缀被当普通行）。
         let detect = strip_block_badge(body);
-        let is_fence = detect.trim_start().starts_with("```") || detect.trim_start().starts_with("~~~");
+        let is_fence =
+            detect.trim_start().starts_with("```") || detect.trim_start().starts_with("~~~");
         if is_fence {
             in_code = !in_code;
             if !in_code {
@@ -638,12 +639,7 @@ fn code_prefix_sc(line: &str, width: usize, sc: &SyntaxColors) -> String {
 }
 
 /// 通用前缀块渲染：边框色 + 内容色（任一缺省 ⇒ 该段退回 dim/裸文本）。
-fn prefix_sc(
-    line: &str,
-    width: usize,
-    border: Option<&str>,
-    body: Option<&str>,
-) -> String {
+fn prefix_sc(line: &str, width: usize, border: Option<&str>, body: Option<&str>) -> String {
     let _ = width;
     // 降级（两角色都缺 ⇒ 旧口径）：整段 dim，保持 `--no-themes` 与 16 色档观感不变。
     if border.is_none() && body.is_none() {
@@ -704,10 +700,7 @@ fn link_aware_ansi(line: &str, sc: &SyntaxColors) -> String {
         };
         let text = &rest[open + 1..close];
         let url = &rest[close + 2..end];
-        out.push_str(&spans_to_ansi(&inline_spans_colored(
-            &rest[..open],
-            sc,
-        )));
+        out.push_str(&spans_to_ansi(&inline_spans_colored(&rest[..open], sc)));
         out.push_str(&spans_to_ansi(&[Span::new(
             sc.pick(&sc.link).unwrap_or("").to_string(),
             text.to_string(),
@@ -778,7 +771,10 @@ mod tests {
         // 与业主真实会话同形：角色色开头的 badge + 标题 + 列表 + 代码块 + 引用。
         let block = "\u{1b}[38;2;222;224;225m\u{258d} ## 标题\n\n- 第一项\n- 第二项\n\n```bash\ngit status --short\n```\n\n> 引用一句话。\n";
         let out = render_committed_block_colored(block, 60, &sc);
-        assert!(out.contains("205;154;34"), "标题必须留 mdHeading 黄：{out:?}");
+        assert!(
+            out.contains("205;154;34"),
+            "标题必须留 mdHeading 黄：{out:?}"
+        );
         assert!(
             out.contains("100;190;150"),
             "代码块必须留 mdCodeBlock 绿：{out:?}"
@@ -841,21 +837,48 @@ mod tests {
         // 分隔线：mdHr 色 + 满宽 `─`（`---` 不得被列表判定吞掉）。
         let hr = render_markdown_colored("---", w, &sc);
         assert!(hr.contains("38;2;126;136;142m"), "{hr:?}");
-        assert!(hr.contains('─') && !hr.contains('•'), "分隔线不是列表：{hr:?}");
-        assert!(is_markdown_line("---") && is_markdown_line("***"), "分隔线属结构行");
+        assert!(
+            hr.contains('─') && !hr.contains('•'),
+            "分隔线不是列表：{hr:?}"
+        );
+        assert!(
+            is_markdown_line("---") && is_markdown_line("***"),
+            "分隔线属结构行"
+        );
         // 代码块：内容用 mdCodeBlock（绿）、左边框用 mdCodeBlockBorder —— 与引用（muted）区分。
         let code = render_markdown_colored("```\nlet a = 1;\n```", w, &sc);
-        assert!(code.contains("38;2;104;183;141mlet a = 1;"), "代码块内容取 mdCodeBlock：{code:?}");
-        assert!(code.contains("38;2;126;136;142m│"), "代码块边框取 mdCodeBlockBorder：{code:?}");
-        assert!(!code.contains("38;2;157;165;169mlet"), "内容不得用引用色：{code:?}");
+        assert!(
+            code.contains("38;2;104;183;141mlet a = 1;"),
+            "代码块内容取 mdCodeBlock：{code:?}"
+        );
+        assert!(
+            code.contains("38;2;126;136;142m│"),
+            "代码块边框取 mdCodeBlockBorder：{code:?}"
+        );
+        assert!(
+            !code.contains("38;2;157;165;169mlet"),
+            "内容不得用引用色：{code:?}"
+        );
         // 引用：内容 mdQuote、边框 mdQuoteBorder。
         let quote = render_markdown_colored("> 引用正文", w, &sc);
-        assert!(quote.contains("38;2;157;165;169m引用正文"), "引用内容取 mdQuote：{quote:?}");
-        assert!(quote.contains("38;2;126;136;142m│"), "引用边框取 mdQuoteBorder：{quote:?}");
+        assert!(
+            quote.contains("38;2;157;165;169m引用正文"),
+            "引用内容取 mdQuote：{quote:?}"
+        );
+        assert!(
+            quote.contains("38;2;126;136;142m│"),
+            "引用边框取 mdQuoteBorder：{quote:?}"
+        );
         // 链接：文字 mdLink、地址 mdLinkUrl（两角色分开着色）。
         let link = render_markdown_colored("见 [文档](https://x.io)", w, &sc);
-        assert!(link.contains("38;2;105;173;208m文档"), "链接文字取 mdLink：{link:?}");
-        assert!(link.contains("38;2;126;136;142mhttps://x.io"), "链接地址取 mdLinkUrl：{link:?}");
+        assert!(
+            link.contains("38;2;105;173;208m文档"),
+            "链接文字取 mdLink：{link:?}"
+        );
+        assert!(
+            link.contains("38;2;126;136;142mhttps://x.io"),
+            "链接地址取 mdLinkUrl：{link:?}"
+        );
         // 未闭合链接按字面（流式中途诚实降级，不吞文本）。
         let broken = render_markdown_colored("见 [半截", w, &sc);
         assert!(broken.contains("[半截"), "{broken:?}");
@@ -866,8 +889,15 @@ mod tests {
         let li = render_markdown_colored("- 项", w, &sc);
         assert!(li.contains("38;2;167;152;215m•"), "{li:?}");
         // 配色全空 ⇒ 不产生色码（降级零回退）。
-        let plain = render_markdown_colored("---\n```\ncode\n```\n> q\n[t](u)", w, &SyntaxColors::default());
-        assert!(!plain.contains("\u{1b}[38;2;"), "配色空 ⇒ 无色码：{plain:?}");
+        let plain = render_markdown_colored(
+            "---\n```\ncode\n```\n> q\n[t](u)",
+            w,
+            &SyntaxColors::default(),
+        );
+        assert!(
+            !plain.contains("\u{1b}[38;2;"),
+            "配色空 ⇒ 无色码：{plain:?}"
+        );
     }
 
     /// #112-P6l：块级着色——标题/列表符号/引用前缀取主题色，配色空则退化。
@@ -1044,15 +1074,16 @@ mod tests {
         // 块首带 badge 的标题：仍渲染成标题（badge 不参与判定）。
         let head = format!("\u{1b}[38;2;222;224;225m▍ ## 示例");
         let out = render_committed_block_colored(&head, 40, &sc);
-        assert!(out.contains("38;2;205;154;34m"), "badge 后的标题要上色：{out:?}");
+        assert!(
+            out.contains("38;2;205;154;34m"),
+            "badge 后的标题要上色：{out:?}"
+        );
         assert!(out.contains("示例"));
         // 块首带 badge 的普通行：原样保真（badge 保留、不加色码）。
         let prose = format!("\u{1b}[38;2;222;224;225m▍ 普通一句话");
         assert_eq!(render_committed_block_colored(&prose, 40, &sc), prose);
         // 围栏跨行：内容与边框各自角色（此前内容行 `[plain]` 裸奔）。
-        let code = format!(
-            "\u{1b}[38;2;222;224;225m▍ ```bash\nbash scripts/gate.sh all\n```",
-        );
+        let code = format!("\u{1b}[38;2;222;224;225m▍ ```bash\nbash scripts/gate.sh all\n```",);
         let rendered = render_committed_block_colored(&code, 40, &sc);
         assert!(
             rendered.contains("38;2;104;183;141mbash scripts/gate.sh all"),
@@ -1065,12 +1096,18 @@ mod tests {
         assert!(!rendered.contains("```"), "围栏不落盘：{rendered:?}");
         // 未闭合围栏：后续行仍按代码块（不吞不崩）。
         let unclosed = render_committed_block_colored("```py\nprint(1)\n更多", 40, &sc);
-        assert!(unclosed.contains("38;2;104;183;141mprint(1)"), "{unclosed:?}");
+        assert!(
+            unclosed.contains("38;2;104;183;141mprint(1)"),
+            "{unclosed:?}"
+        );
         assert!(unclosed.contains("更多"), "{unclosed:?}");
         // 块首行黏 `close()` 裸复位：仍要能渲染（真机实测：只见 `ESC[0m` ⇒ 首行裸奔）。
         let closed = "\u{1b}[0m\u{1b}[38;2;222;224;225m▍ ## 输出示例";
         let o2 = render_committed_block_colored(closed, 40, &sc);
-        assert!(o2.contains("38;2;205;154;34m"), "裸复位后仍渲染标题：{o2:?}");
+        assert!(
+            o2.contains("38;2;205;154;34m"),
+            "裸复位后仍渲染标题：{o2:?}"
+        );
         assert!(!o2.contains("##"), "标题标记已消化：{o2:?}");
         // strip_block_badge 边界。
         assert_eq!(strip_block_badge("▍ 正文"), "正文");
