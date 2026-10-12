@@ -46,7 +46,7 @@
 | [adr-028](adr-028-advisor-dual-model-collaboration.md) | **双模型协作第一轴：advisor 顾问工具**（主模型自主唤起更强模型做只读咨询；agent-loop 拦截 / Declined 内置模板 / rank 声明制配对 / 模型自主触发 / `active_tool_defs` 三面同源注入 / 免审批只读子会话 / `advising.finished` 独立记账；与 Claude 子代理差异表 6 条） | accepted（[#151](https://github.com/soxbot/soxbot-core/issues/151)） |
 | [adr-029](adr-029-interrupt-blocking-read.md) | **中断阻塞读机制选型**：`DefaultConnector` 后追加固定空闲超时的 `Transport` 包装层（S1）——覆写 `NextTimeout.after` 为固定 `T_idle`，SO_RCVTIMEO 落 socket；实测 1.00×T_idle / 服务端侧关闭 5/5 / 零泄漏 / 零新增依赖；否 S2（线程泄漏）、S3（改动量大+新依赖） | accepted（2026-10-10 业主批准 + spike 覆盖率豁免；[#153](https://github.com/soxbot/soxbot-core/issues/153) 已关） |
 | [adr-030](adr-030-context-provenance.md) | **上下文装配来源标注（provenance）**：工具输出是数据/证据而非指令；`Role::Tool` 消息拼装时包结构化边界文本（TUI/journal 保持原文）；留协议层 `origin` 字段演进路径；不承诺安全（缓解非防住） | accepted（2026-10-11 业主批准方案 B 落地） |
-| [adr-031](adr-031-background-task-wake.md) | **后台任务句柄与唤醒——`wake=task_result`**（长工具不锁回合）：独立 `bash_bg` 工具（复用 bash 执行核，返回 `task_id`）/ 下一轮开始注入完成事件（M1，不打断当前推理）/ 纯内存句柄（崩溃如实报孤儿）/ 复用 bash 截断口径；`task.finished` 载荷适用 ADR-030 provenance 边界；M1/M2/M3 三里程碑 | **proposed**（2026-10-12，4 个开放问题已裁决，待 S2 评审 + 业主批准；[#154](https://github.com/soxbot/soxbot-core/issues/154)） |
+| [adr-031](adr-031-background-task-wake.md) | **后台任务句柄与唤醒——`wake=task_result`**（长工具不锁回合）：独立 `bash_bg` 工具（schema 对齐 bash）/ 下一轮开始注入（**Role::User**，非重试轮）/ 纯内存句柄（崩溃 kill+report 孤儿）/ 复用 bash 截断 / **mpsc 完成队列**（ADR-015 无锁）/ Run 终止立即返回+孤儿 / **RunEvent 3 变体**；`task.finished` 适用 ADR-030 provenance 边界；M1/M2/M3 三里程碑 | **proposed v2**（2026-10-12，S2 评审 3B+7M+5m+2n 已修订，待复评 + 业主批准；[#154](https://github.com/soxbot/soxbot-core/issues/154)） |
 
 ## 参考书目（外部）
 
