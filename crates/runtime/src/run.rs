@@ -959,7 +959,58 @@ pub fn system_prompt_view(
         mcp,
         net,
         role_policy,
+        None,
     )
+}
+
+/// #151 F-1（验收）：`/view-prompt` 的顾问 resolve（与 runner 实发同源——旗标 > config；
+/// rank 校验拒挂载 ⇒ `None`，与实发一致）。「展示即实发」的顾问段数据源。
+///
+/// 已知边缘差异（如实留痕，不假装等价）：
+/// - 主模型取 `main_spec`（TUI footer 的 provider/model）；`--model` 旗标指定非默认主模型
+///   且 rank 已声明的组合下，视图的 rank 校验基可能与实发微差（footer 面既有口径限制）；
+/// - `--api-key` 旗标不进视图 resolve（环境变量兜底）——罕见组合，差异面注释。
+#[must_use]
+pub fn advisor_for_view(
+    config: &Config,
+    paths: &RuntimePaths,
+    advisor_flag: Option<&str>,
+    main_spec: &str,
+) -> Option<SelectedModel> {
+    let models = ModelsConfig::load(&paths.root().join("models.json")).ok()?;
+    let spec = advisor_flag
+        .map(str::to_string)
+        .or_else(|| config.advisor_model.clone())
+        .filter(|s| !s.is_empty())?;
+    let (prov, mdl) = match spec.split_once('/') {
+        Some((p, m)) => (p.to_string(), m.to_string()),
+        None => (config.default_provider.clone(), spec.clone()),
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    let r = if config.use_keychain {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        models.select_with_store(&prov, &mdl, &env, Some(&kc))
+    } else {
+        models.select(&prov, &mdl, &env)
+    };
+    let advisor = match r {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("⚠ 顾问模型「{spec}」选择失败：{e}——/view-prompt 未含顾问段");
+            return None;
+        }
+    };
+    // rank 校验（与实发同判：低配 ⇒ 拒挂载 ⇒ 视图不含顾问段——实发也不含）。
+    let (mp, mm) = match main_spec.split_once('/') {
+        Some((p, m)) => (p.to_string(), m.to_string()),
+        None => (config.default_provider.clone(), main_spec.to_string()),
+    };
+    let main = models.select(&mp, &mm, &env).ok()?;
+    if let Err(reason) = check_advisor_rank(&main, &advisor) {
+        eprintln!("⚠ {reason}——/view-prompt 未含顾问段（与实发一致：拒挂载）");
+        return None;
+    }
+    Some(advisor)
 }
 
 /// 同 [`system_prompt_view`]，附加系统提示面 CLI 覆盖（#124 CLI-5）。
@@ -975,11 +1026,17 @@ pub fn system_prompt_view_with(
     mcp: Option<&std::sync::Arc<McpPool>>,
     net: &soxbot_core::tools::net_tools::NetConfig,
     role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
+    // #151 F-1（验收）：注入点③——/view-prompt 与实发（注入点①②）同一 advisor 工具段。
+    advisor: Option<&SelectedModel>,
 ) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
     let (registry, warnings) = assemble_registry(mcp);
-    let all_defs: Vec<soxbot_core::prompt::ToolDef> =
+    let mut all_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().cloned().collect();
+    // #151 F-1：注入点③（与 ①② 同模式——输入侧 push；配置 ⇒ 三面同现，未配置 ⇒ 三面同步无）。
+    if advisor.is_some() {
+        all_defs.push(soxbot_core::agent::advisor::tool_def());
+    }
     // #115/#118：与 run 同一可用集函数（展示即实发）。
     let tool_defs = soxbot_core::tools::registry::active_tool_defs(all_defs, net, role_policy);
     let caps = soxbot_core::prompt::Capabilities {
@@ -2548,6 +2605,135 @@ data: [DONE]\n\n";
         assert!(check_advisor_rank(&main, &sel_with_rank(None)).is_ok());
         let main_unranked = sel_with_rank(None);
         assert!(check_advisor_rank(&main_unranked, &sel_with_rank(Some(1))).is_ok());
+    }
+
+    /// #151 F-2（验收）：③ /view-prompt 面三面同步——配置 ⇒ 视图工具段含 advisor；
+    /// `cli_deny(["advisor"])` ⇒ 视图不含（与 ① request.tools / ② 系统提示工具段同链：
+    /// `active_tool_defs` 过滤 + `assemble_system_prompt_with` 组装——③ 与 ② 走同一函数链，
+    /// 本测覆盖「组装输出」语义）。
+    #[test]
+    fn tc_ac12_1_advisor_view_prompt_face_sync() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(root.path());
+        let ws = tempfile::tempdir().expect("tmp ws");
+        let skills = SkillRoots::default();
+        let net = soxbot_core::tools::net_tools::NetConfig::default();
+        let advisor = sel_with_rank(None);
+        // 配置 ⇒ ③ 视图工具段含 advisor（三面同现）。
+        let view = system_prompt_view_with(
+            &PromptOverrides::default(),
+            &paths,
+            ws.path(),
+            None,
+            &skills,
+            None,
+            &net,
+            None,
+            Some(&advisor),
+        )
+        .expect("view");
+        assert!(
+            view.contains("### tool advisor"),
+            "配置 ⇒ /view-prompt 工具段含 advisor（③ 面）"
+        );
+        // cli_deny(["advisor"]) ⇒ ③ 不含（active_tool_defs 过滤吃得到——三面同步消失）。
+        let deny = soxbot_core::tools::registry::RolePolicy {
+            allow: Default::default(),
+            deny: Default::default(),
+            cli_allow: None,
+            cli_deny: ["advisor".to_string()].into_iter().collect(),
+            cli_no_tools: false,
+            cli_no_builtin: false,
+        };
+        let view2 = system_prompt_view_with(
+            &PromptOverrides::default(),
+            &paths,
+            ws.path(),
+            None,
+            &skills,
+            None,
+            &net,
+            Some(&deny),
+            Some(&advisor),
+        )
+        .expect("view2");
+        assert!(
+            !view2.contains("### tool advisor"),
+            "cli_deny ⇒ /view-prompt 工具段不含 advisor（三面同步消失）"
+        );
+    }
+
+    /// #151 F-3（验收）：`--advisor` 旗标 > `config.advisorModel`（resolve 优先级；
+    /// advisor_for_view 与实发 resolve_advisor 同源同语义）。
+    #[test]
+    fn tc_ac4_advisor_flag_priority() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(root.path());
+        std::fs::write(
+            root.path().join("models.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "providers": {
+                    "mock": {
+                        "api": "openai-completions",
+                        "baseUrl": "http://mock",
+                        "models": {
+                            "m1": { "contextWindow": 32000, "maxTokens": 4096 },
+                            "m2": { "contextWindow": 32000, "maxTokens": 4096 }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let cfg_json = r#"{
+            "schema_version": 1,
+            "defaultProvider": "mock",
+            "defaultModel": "m1",
+            "defaultThinkingLevel": "off",
+            "sessionDir": "~/.soxbot/sessions",
+            "approval": { "mode": "ask" },
+            "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+            "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+            "advisorModel": "mock/m1"
+        }"#;
+        let config = Config::from_json_validated(cfg_json).expect("配置应合法");
+        // 旗标（mock/m2）> 存盘（mock/m1）⇒ m2。
+        let a = advisor_for_view(&config, &paths, Some("mock/m2"), "mock/m1")
+            .expect("旗标优先 resolve 应成功");
+        assert_eq!(a.model, "m2", "--advisor 旗标优先于 advisorModel");
+        // 无旗标 ⇒ 存盘值 m1。
+        let b = advisor_for_view(&config, &paths, None, "mock/m1")
+            .expect("存盘 resolve 应成功");
+        assert_eq!(b.model, "m1", "无旗标 ⇒ config.advisorModel");
+    }
+
+    /// #151 F-3（验收）：`advisorModel` 存盘跨会话（config_ops::set 落盘 + 重读保留）。
+    #[test]
+    fn tc_ac4_advisor_model_persists() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(root.path());
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("写 config.json");
+        crate::config_ops::set(&paths, "advisorModel", "mock/m1").expect("set 应成功（键已登记）");
+        let cfg = Config::load(&crate::config_ops::config_path(&paths)).expect("重读");
+        assert_eq!(
+            cfg.advisor_model.as_deref(),
+            Some("mock/m1"),
+            "advisorModel 存盘跨会话生效（serde round-trip）"
+        );
     }
 
     /// 脚本化 transport（同 T12 测试形状——真实 SSE 解析路径）。
