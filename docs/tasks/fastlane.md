@@ -293,3 +293,4 @@
 | 2026-10-11 | chore(e2e) | **ADR-030 e2e 用例挂载**：e2e.sh self-check 登记 `case-adr030-provenance.sh` + `mock-tool-call.py` 在位检查；新增 `--adr030` 子命令（本地可跑，不需凭证）。 | locale-robust,ci-check,negative | 绿（negative 干净树复跑） |
 | 2026-10-11 | docs(audit) | **审计表回写（漂移史第 12 次）**：dccef57 e2e.sh self_check +2 处文件存在性检查 ⇒ F2 827→829、N 1346→1348（旧面 1336→1338）；T6 教训重演（改 scripts/*.sh 未同一提交回写），negative TC-G-1 拦截，本提交补记。 | standard,ci-check | 绿（negative 重跑确认） |
 | 2026-10-11 | issue | F2 立案 #155（advisor 通道缺活性看门狗，#152 同源缺陷）+ 回填 #152 评论；实测 execute_advisor 缺 #152 三层防护 | - | 治理动作（无代码改动） |
+| 2026-10-12 | chore(release) | **0.4.0 发布门通过**：release-gate.sh passed=5 failed=0 not_implemented=0 manual=1（PREFLIGHT/GATE-ALL 10/0/0/CONTRACT rc=0/NEGATIVE 193/0）；§4 独立评审 pr-reviewer B+（92/100，0 blocker/0 major/4 minor/2 nit）；U1-U5 业主批准；Cargo.toml 0.3.0→0.4.0 + tag v0.4.0。评审报告 docs/tasks/release-0.4.0-review.md。 | unit,coverage,ci-check,contract | 绿（unit 全绿/coverage 95.08%） |
