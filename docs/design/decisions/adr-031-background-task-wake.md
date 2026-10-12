@@ -1,8 +1,22 @@
 # ADR-031：后台任务句柄与唤醒——`wake=task_result`（长工具不锁回合）
 
-- **状态**：proposed（2026-10-12，4 个开放问题已业主裁决，待 S2 评审 + 业主批准 ADR 后进实现）
+- **状态**：proposed v2（2026-10-12，S2 评审 3 blocker + 7 major + 5 minor + 2 nit 已修订；待 S2 复评 + 业主批准）
 - **参考**：[从请求-响应到事件驱动：长周期 Agent 系统的内核设计](https://holon.run/zh-CN/blog/event-driven-kernel) §`wake=task_result` 分类
-- **关联**：[#154](https://github.com/soxbot/soxbot-core/issues/154)（实现载体）、[adr-029](adr-029-interrupt-blocking-read.md)（T_idle 超时包装层——后台任务期间回合仍受 T_idle 兜底）、[adr-030](adr-030-context-provenance.md)（`task.finished` 载荷同样适用 provenance 边界标注）
+- **关联**：[#154](https://github.com/soxbot/soxbot-core/issues/154)（实现载体）、[adr-029](adr-029-interrupt-blocking-read.md)（T_idle 超时包装层——后台任务期间回合仍受 T_idle 兜底）、[adr-030](adr-030-context-provenance.md)（`task.finished` 载荷适用 provenance 边界）、[adr-014](adr-014-concurrency-model.md)（Run 级串行——后台任务并行在工具执行层，不违反 Run 级串行）、[adr-015](adr-015-session-state-memory-model.md)（无锁约束——完成队列用 `std::sync::mpsc`，不引 Mutex）
+- **S2 评审**：issue-reviewer（glm-5.3），v1 报告见 `/tmp/adr031-review.md`；v2 修订回应全部 findings
+
+> **v2 修订摘要**（2026-10-12，回应 S2 评审）：
+> - **B1**：`task.finished` 注入角色 `Role::Tool` → **`Role::User`**（OpenAI `Role::Tool` 需 `tool_call_id` 匹配，bash_bg 无待匹配 tool_call）
+> - **B2**：新增 **D6 Run 终止策略**（Run 自然结束 ⇒ 立即返回 + 析构孤儿报告）
+> - **B3**：新增 **D7 BgTaskRegistry 所有权**（AgentLoop 持有 + ToolContext 扩展 + mpsc 完成队列）
+> - **M1**：注入须在 **非重试轮**（`is_retry_pass == false`）
+> - **M2**：新增 **D9 RunEvent 变体**（BackgroundTaskStarted/Finished/Orphaned）
+> - **M3**：完成队列 = **`std::sync::mpsc`**（无锁，不跨 await）
+> - **M4**：bash_bg schema **对齐 bash**（去掉 `cwd?`/`timeout?`，超时走 BashConfig）
+> - **M5**：AC-3 并发上限默认 **4**（M1 实测后可调）
+> - **M6**：析构 **kill + report**（不静默杀）
+> - **M7**：补 **TC-6**（T_idle 回归）+ **TC-7**（provenance 边界）
+> - **m1-m5 / n1-n2**：行号修正 / task_id 格式 `bg-{seq}` / 超时行为 / 工件存储 / advisor Out of scope / schema 类型 / ADR-014 关系
 
 ## 1. 背景
 
@@ -21,6 +35,12 @@ Holon 文章的判定：长周期 Agent 系统必须支持**任务异步化 + �
 原生完成通知（session-scoped，完成时唤醒会话）。
 
 本 ADR 决定 sox.bot 引入后台任务句柄与完成唤醒的**第一步形态**。
+
+### 与 ADR-014 的关系
+
+ADR-014 规定「会话内串行」（Run 级不并行）。本 ADR 的后台任务并行性在**工具执行层**
+（一个 Run 内 agent loop 同步推进，后台进程异步执行），**不违反** ADR-014 的 Run 级串行——
+Run 仍然是一个接一个跑，只是工具执行不再阻塞 agent loop 的下一轮推理。
 
 ## 2. 选项（4 个开放问题，业主已裁决）
 
@@ -50,56 +70,127 @@ Holon 文章的判定：长周期 Agent 系统必须支持**任务异步化 + �
 | # | 方案 | 说明 | 判定 |
 | --- | --- | --- | --- |
 | A | **复用 bash 既有截断** | 同上限 + 同截断标记格式 | **采纳** |
-| B | 后台任务更大上限 | 后台任务输出量可能更大，单独放宽 | 否（口径不一致会让模型困惑）；如需可在 `bash_bg` 加可选 `max_output`（M2 评估） |
+| B | 后台任务更大上限 | 后台任务输出量可能更大，单独放宽 | 否（口径不一致会让模型困惑） |
 
 ## 3. 决策
 
-**采纳 1A + 2A + 3B + 4A，分 M1/M2/M3 三里程碑落地：**
+**采纳 1A + 2A + 3B + 4A，分 M1/M2/M3 三里程碑落地。S2 评审后补充 D6-D9。**
 
 ### D1：独立 `bash_bg` 工具（问题 1 → A）
 
 - 新工具 `bash_bg`，注册到 `tools/registry.rs`，工具面独立。
 - **复用 bash 执行核**：spawn 进程 / 超时 / 审批 / 截断逻辑走 bash 工具既有路径，
   但**返回值不同**——`bash_bg` 立即返回 `task_id`（字符串句柄），不等进程退出。
-- 工具 schema：`{ command: string, cwd?: string, timeout?: duration }`
-  （无 `background` 参数——它本身就是后台语义）。
+- **schema 对齐 bash**（M4 修订）：`{ command: string }`——**去掉 `cwd?`/`timeout?`**
+  （既有 bash 无此参数，同能力组内参数形态一致；超时走 `BashConfig.timeout` config 级）。
+- **task_id 格式**（m2 修订）：`bg-{seq}` 递增（seq 由 BgTaskRegistry 分配），便于日志/测试定位。
+- **超时行为**（m3 修订）：超时 ⇒ kill 子进程 ⇒ `task.finished`（exit_code = 124/超时标记），
+  与 bash 工具超时即 kill 行为一致（`bash_tool.rs:101-107`）。
 
 ### D2：下一轮开始注入（问题 2 → A，M1）
 
 - 任务完成事件 `task.finished`（含 task_id / exit_code / 输出工件指针）入**完成队列**。
-- **注入点**：`agent/run.rs` 主循环 round 开始处（line 187 cancel 检查之后），
-  若完成队列非空，先将 `task.finished` 载荷作为 `Role::Tool` 消息注入 messages，
-  再进入本轮推理。
+- **注入角色**（B1 修订）：`Role::User`（**非** `Role::Tool`）——OpenAI wire 侧 `Role::Tool`
+  要求 `tool_call_id` 匹配前序 `tool_calls`，bash_bg 已在当轮返回 task_id，无待匹配 tool_call；
+  `Role::User` 在双 provider 协议合法，内容为结构化文本：
+  ```text
+  [后台任务 bg-3 完成] exit: 0
+  {输出工件截断后的内容}
+  ```
+- **注入点**（M1 + m1 修订）：`agent/run.rs` 主循环 round 开始处——cancel 检查块（约 line 185-189）
+  **之后**、`is_retry_pass` 消费**之后**——**仅在非重试轮**（`is_retry_pass == false`）注入；
+  重试轮（`is_retry_pass == true`）跳过注入（避免篡改被重试的 messages，违反 #152 T5 重发语义）。
 - **不打断当前推理**：任务完成不中断进行中的 round；最迟下一轮开始时模型可见。
 - M3 评估是否需要 B（即时打断）——需要事件驱动内核，非本 ADR 范围。
 
 ### D3：纯内存句柄（问题 3 → B）
 
 - 后台任务句柄（task_id → 进程 handle + exit_code + 输出工件）只在**运行时注册表**
-  （`runtime` 侧的 `BgTaskRegistry`），不落 journal。
-- journal 落盘的只有**完成载荷**（`task.finished` 作为 `Role::Tool` 消息）——
+ （`BgTaskRegistry`，见 D7），不落 journal。
+- journal 落盘的只有**完成载荷**（`task.finished` 作为 `Role::User` 消息）——
   那是会话史的一部分，不是运行时态。
-- **崩溃/会话退出**：AC-4 要求如实报孤儿——注册表析构时未完成的任务记为孤儿
-  （exit_code = SIGTERM / 超时），事件流如实呈现。
+- **崩溃/会话退出**：AC-4 要求如实报孤儿——注册表析构时未完成的任务 kill + 报孤儿
+  （见 D6 Run 终止策略）。
 
 ### D4：复用 bash 截断（问题 4 → A）
 
 - `bash_bg` 的输出工件（stdout/stderr）截断口径与 bash 工具**完全一致**
   （同上限、同截断标记格式）。
-- 如后续评估需要更大上限，可在 `bash_bg` schema 加可选 `max_output`（M2 评估，
-  非本 ADR 默认）。
+- **输出工件存储**（m4 修订）：`RuntimePaths` 下的 `bg-tasks/` 子目录（每个任务一个文件
+  `{task_id}.out`）；会话结束（AgentLoop drop）时清理（孤儿任务先 kill+report 再清理）。
 
 ### D5：provenance 边界（对齐 ADR-030）
 
-- `task.finished` 载荷作为 `Role::Tool` 消息注入时，**适用 ADR-030 的 provenance 边界标注**
+- `task.finished` 载荷作为 `Role::User` 消息注入时，**适用 ADR-030 的 provenance 边界标注**
   （工具输出是数据/证据，非指令）——后台任务输出同样是外部数据，不因异步而获豁免。
+  `Role::User` 注入不改变 ADR-030 边界口径（边界包裹的是内容，不依赖 Role 类型）。
+
+### D6：Run 终止策略（B2 修订，新增）
+
+- **Run 自然结束**（`finish_reason=stop`，agent loop 退出）时，若仍有后台任务在跑：
+  - **立即返回**（不阻塞等待后台任务完成——与「不锁回合」原则一致）。
+  - **析构孤儿报告**：AgentLoop drop 时，BgTaskRegistry 析构 ⇒ kill 未完成任务 + 派发
+    `RunEvent::BackgroundTaskOrphaned`（含 task_id + command，供操作者追溯）。
+- **结果丢失诚实记录**：未完成任务的输出不会进会话史（纯内存 D3），只通过 orphaned 事件
+  告知操作者「这些任务没跑完就被终止了」。
+- **不选 B（等待完成）**：违背后台初衷（锁回合）。**不选 C（可配超时）**：增复杂度，M1 先做 A。
+
+### D7：BgTaskRegistry 所有权与数据流（B3 修订，新增）
+
+```text
+runtime 构造 BgTaskRegistry
+  ├→ AgentLoop 新增 &BgTaskRegistry 引用字段（run.rs AgentLoop struct）
+  ├→ ToolContext 新增 bg_registry: Option<&BgTaskRegistry>（构建式，不扰动既有调用点）
+  │    └→ bash_bg exec 时通过 ToolContext 拿 registry.register(command) → task_id
+  └→ 完成队列 = std::sync::mpsc::Receiver<TaskFinished>
+       ├→ Sender 由监控线程持有（每个后台任务 spawn 一个轻量监控线程 waitpid）
+       └→ Receiver 由 AgentLoop 持有，round 开始时 try_recv() 非阻塞消费
+```
+
+- **BgTaskRegistry 归属**：`AgentLoop` 新增 `&BgTaskRegistry` 引用字段，由 runtime 构造并传入。
+- **ToolContext 扩展**：新增 `bg_registry: Option<&BgTaskRegistry>`（构建式——既有调用点
+  传 `None`，bash_bg 工具的 exec 函数断言 `Some`）。
+- **完成队列**：`std::sync::mpsc::Sender/Receiver<TaskFinished>`——写端由监控线程持有
+ （`Sender` Clone），读端 agent loop 用 `try_recv()` 非阻塞消费。
+
+### D8：完成队列并发模型（M3 修订，对齐 ADR-015）
+
+- **`std::sync::mpsc`**（非 Mutex、非 tokio channel）：
+  - ADR-015 要求无锁、单属主——`mpsc` 是单读多写无锁队列，符合约束。
+  - agent loop 是同步函数（`run.rs:111`，非 async），不能用 tokio channel。
+  - `Sender::clone()` 让每个监控线程持有一端，`Receiver::try_recv()` 不阻塞 agent loop。
+- **不跨 await**：agent loop 全程同步，`try_recv()` 不涉及 async，不触发 `clippy::await_holding_lock`。
+
+### D9：RunEvent 后台任务变体（M2 修订，新增）
+
+`events.rs` 新增三个变体（TUI 消费，不依赖 messages）：
+
+```rust
+RunEvent::BackgroundTaskStarted { task_id: String, command: String }
+RunEvent::BackgroundTaskFinished { task_id: String, exit_code: i32, summary: String }
+RunEvent::BackgroundTaskOrphaned { task_id: String, command: String }
+```
+
+- **TUI 消费**：M2 的 TUI 工具块通过 RunEvent 呈现后台任务状态（运行中/完成/孤儿），
+  不需要解析 messages（messages 是给模型的，RunEvent 是给 TUI 的）。
+- **summary**：输出工件的截断摘要（D4 口径），供 TUI 工具块预览。
+
+### D10：析构行为（M6 修订，明确）
+
+- **析构 = kill + report**（不「静默」杀）：
+  - AgentLoop drop ⇒ BgTaskRegistry drop ⇒ 析构每个未完成任务：
+    1. kill 子进程（SIGTERM）；
+    2. 派发 `RunEvent::BackgroundTaskOrphaned`（含 task_id + command）。
+  - kill + report = 操作者可见任务被终止（非静默），符合 AC-4「不静默杀」。
+- **AC-4 措辞调和**：「不静默杀」= 不 silent kill（kill 但不告知）；D10 是 kill + 告知（report）。
 
 ## 4. 后果
 
 - **代价**：
-  - 新增 `bash_bg` 工具 + `BgTaskRegistry`（runtime 侧）+ 完成队列 + 注入点改动。
-  - TUI 面：工具块需呈现后台任务状态（运行中/完成/孤儿）+ task_id 关联。
-  - 测试：TC-1~TC-5（注册表生命周期 / 回合可交互 / 并发上限 / 孤儿报告 / e2e 唤醒）。
+  - 新增 `bash_bg` 工具 + `BgTaskRegistry`（runtime 侧）+ 完成队列（mpsc）+ 注入点改动 + 3 RunEvent 变体。
+  - `ToolContext` 新增 `bg_registry` 字段（构建式，既有调用点传 `None`，不扰动）。
+  - TUI 面：工具块需呈现后台任务状态（运行中/完成/孤儿）+ task_id 关联（M2）。
+  - 测试：TC-1~TC-7（注册表生命周期 / 回合可交互 / 并发上限 / 孤儿报告 / e2e 唤醒 / T_idle 回归 / provenance）。
 - **收益**：
   - 长工具不再锁回合——操作者可在 `cargo test` 跑期间继续对话。
   - 为 negative-tests 全量转后台「吃自己的狗粮」铺路（M3）。
@@ -107,17 +198,21 @@ Holon 文章的判定：长周期 Agent 系统必须支持**任务异步化 + �
 - **风险/限制**：
   - **同步回路限制**：M1 只做「下一轮注入」，任务完成到模型可见有最坏一轮延迟
     （当前 round 必须先结束）——诚实记录，不假装即时。
+  - **Run 自然结束丢结果**：Run 结束时未完成任务的结果不进会话史（D6），只报孤儿——
+    这是「不阻塞」的代价，诚实记录。
   - **纯内存 = 崩溃丢句柄**：崩溃后无法恢复后台任务状态，只能报孤儿——这是 D3 的设计意图
     （诚实优于假恢复），不是缺陷。
-  - **并发上限**：需设并发上限（AC-3），否则 Agent 可无限 spawn 后台任务耗尽资源。
+  - **并发上限**：AC-3 默认上限 4（M5），M1 实测后可调。
 
 ## 5. 待验证事项
 
 1. **B（即时打断）的必要性**：M1 上线后，实测「下一轮注入」的延迟是否可接受；
    若操作者频繁需要即时打断，进事件驱动内核 spike（可能催生 ADR-032）。
-2. **并发上限取值**：AC-3 要求并发上限，具体值（4? 8? 16?）需 M1 实测 + 业主确认。
-3. **`max_output` 可选参数**：M2 评估后台任务是否需要更大输出上限。
+2. **并发上限实测**：M1 默认 4，实测后调整（AC-3）。
+3. **`max_output` 可选参数**：M2 评估后台任务是否需要更大输出上限（D4 默认复用 bash 截断）。
 4. **TUI 呈现细节**：后台任务状态栏 / 工具块 task_id 关联 / 完成通知交互——M2 TUI 设计时细化。
+5. **advisor 后台化**（m5）：advisor 调用可慢（跨 provider 咨询），是后台化的潜在受益者；
+   **本 ADR Out of scope**——advisor 后台化属未来方向，不涉及。
 
 ## 6. 替代方案
 
@@ -126,26 +221,33 @@ Holon 文章的判定：长周期 Agent 系统必须支持**任务异步化 + �
 - **3A（落 journal）**：崩溃后可恢复——但 journal 是会话史（messages），混入运行时态
   （PID/exit_code）会让 journal 语义膨胀、回放复杂化；pi 的 `bg_wait` 也是纯内存。
 - **4B（更大上限）**：口径不一致会让模型看到不同格式的输出，困惑；复用 bash 截断更稳。
+- **B1-B（合成 Assistant+Tool 对）**：保 `Role::Tool` 语义但需伪造 tool_call_id——
+  污染会话史、回放复杂化；`Role::User` 注入更协议安全。
 
 ## 7. 验证方法（M1 范围）
 
-- **机械验证**：
-  - TC-1 注册表生命周期：启动 → 句柄 → 完成 → 派发 `task.finished` 事件（unit）。
-  - TC-3 并发上限拒绝：超过上限的 spawn 被拒（unit）。
-  - TC-4 会话退出孤儿报告：未完成任务在注册表析构时报孤儿（unit）。
-- **e2e**：
-  - TC-5 真实 sleep 命令端到端唤醒：`bash_bg` sleep 1s → 下一轮注入 `task.finished`
-    （mock 提供方驱动两轮 round）。
-- **回归**：
-  - 后台任务期间回合仍受 T_idle 兜底（ADR-029 的 FixedIdle 包装层不因后台任务失效）。
-  - `task.finished` 载荷带 ADR-030 provenance 边界（测试断言边界出现）。
+| TC | 用例 | 门禁 | 对应 AC | 回应 |
+| --- | --- | --- | --- | --- |
+| TC-1 | 注册表生命周期（启动→句柄→完成→派发 task.finished） | unit | AC-1 | — |
+| TC-2 | 后台任务期间回合可交互（TUI 夹具） | unit/e2e | AC-2 | M2 |
+| TC-3 | 并发上限（默认 4）拒绝 | unit | AC-3 | M5 默认值 |
+| TC-4 | 会话退出孤儿报告（kill + report） | unit | AC-4 | M6 析构行为 |
+| TC-5 | e2e：真实 sleep 命令端到端唤醒（mock 提供方驱动两轮 round） | e2e | AC-1/AC-2 | — |
+| TC-6 | **T_idle 回归**：后台任务期间回合仍受 T_idle 兜底（ADR-029） | unit | 回归 | M7 补 |
+| TC-7 | **provenance 边界回归**：`task.finished` 载荷（Role::User）带 ADR-030 边界 | unit/e2e | 回归 | M7 补 |
+
+- **回归断言**：
+  - TC-6：后台任务执行期间，agent loop 的 FixedIdle 包装层（ADR-029）仍生效——
+    若 agent 无响应，T_idle 超时仍触发（后台任务不改变 T_idle 语义）。
+  - TC-7：`task.finished` 作为 `Role::User` 注入时，内容被 ADR-030 provenance 边界包裹
+    （测试断言边界文本出现在线上载荷、不出现在 journal/TUI）。
 
 ## 8. 里程碑视图（对齐 #154 §6）
 
 | 里程碑 | 范围 | 门禁 |
 | --- | --- | --- |
-| **M1** | `runtime` 注册表 + 事件模型 + 注入点（无 TUI 面，纯 core/runtime 单测） | unit TC-1/TC-3/TC-4 |
+| **M1** | `runtime` 注册表 + 事件模型（RunEvent 3 变体）+ mpsc 完成队列 + 注入点（Role::User，非重试轮）+ 析构孤儿（无 TUI 面，纯 core/runtime 单测） | unit TC-1/TC-3/TC-4/TC-6/TC-7 |
 | **M2** | `bash_bg` 工具面 + TUI 呈现 + 完成注入 | unit TC-2 + TUI 夹具 |
 | **M3** | e2e + 门禁接入（negative 全量转后台——吃自己的狗粮） | e2e TC-5 |
 
-> **本 ADR 覆盖 M1 决策骨架；M2/M3 的 TUI 与门禁接入细节在实现前细化。**
+> **本 ADR 覆盖 M1 决策骨架（含 S2 修订）；M2/M3 的 TUI 与门禁接入细节在实现前细化。**
