@@ -124,14 +124,16 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 | ------ | -------- | ------ | ------ |
 | Issue 独立评审（第 3 轮） | issue-reviewer (glm-5.3) | **干净**（0/0/0，1 nit） | [comment-6077073224](https://github.com/soxbot/soxbot-core/issues/150#issuecomment-6077073224) |
 | 业主批准进入 S3 | 业主 | 批准（2026-10-09） | 本会话 |
-| 验收测试 | | 评级：- | |
-| 发布门 | `release-gate.sh` | | |
+| 验收测试 | test-acceptor (glm-5.3) | **A（94/100）放行**（12 AC 全过 / 门禁全绿 / 真机 4/4 / 反投机干净；N1 nit 当场修复闭合，N2 留档） | /tmp/issue150-acceptance.md（待回写 Issue） |
+| 发布门 | `release-gate.sh` | —（并入下个发布批次） | |
 
 ## 8. 评分台账
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 |------|------|------|------|--------|
 | 2026-10-09 | S2 设计 | **自伤 1 次**：v2 把撞名技能候选 `insert` 写成 `skill:model`（缺 `/`）⇒ Tab 后不可达，且**把错值写成测试断言**；由 issue-reviewer 第 2 轮抓出（NF-1），第 3 轮确认闭合 | 0（评审在立案期拦下，未流入实现） | 主 Agent |
+| 2026-10-12 | S6 验收 | N1：AC-9 测试 len-only 断言（注释声称集合等值但未比较值）——**当场修复闭合**：`assert_eq!(from_menu, from_ledger)` 集合等值（撞名按 insert 规则推导），复跑 3 passed | 0（验收期当场修复） | test-acceptor → 主 Agent |
+| 2026-10-12 | S6 验收 | N2：MCP 测试环境性 flaky（需 MCP server 进程，非 #150 引入；mcp.rs diff 为空）——留档待业主裁决 | -3 | test-acceptor |
 
 ## 9. 变更日志
 
@@ -145,3 +147,4 @@ T1 落地后 **T2 / T3 可并行**（设计前提已在 v3 定死，无设计阻
 | 2026-10-09 | `skill_inject_limit` 定值 | 复用 `AssemblyConfig::DEFAULT_CONTEXT_LIMIT` = 256 KiB，已记入 ADR-025 §2d |
 | 2026-10-09 | T4 落地（`45d06b5`） | ADR-025 §2d / cli-surface.md / owner-walkthrough-tui.md（D-7l~D-7p） |
 | 2026-10-09 | T5 落地 | 真机 pty 4 断言全过（注入生效 / 补全 / fail-loud）；证据存 `docs/tasks/evidence-issue-150/` |
+| 2026-10-12 | **独立验收 A（94/100）放行 + N1 修复** | test-acceptor 第 1 轮：12 AC 全过 + 门禁全绿（unit 6 crate 零失败 / coverage 95.03% / ci-check）+ 反投机干净 + 无产品代码缺陷；N1（AC-9 len-only）当场修复为集合等值断言；N2（MCP 环境性 flaky）留档 |
