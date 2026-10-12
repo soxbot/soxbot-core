@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 
 use crate::prompt::ToolDef;
 
+use super::ToolOutput;
 use super::approval::{ApprovalGate, DenyBashGate};
 use super::bash_tool::{self, BashConfig};
-use super::ToolOutput;
 use super::error::{ToolError, ToolErrorCode};
 use super::fs_tools::{self, EditParams, parse_params};
 use super::git_tool;
@@ -556,7 +556,9 @@ pub fn execute(
     {
         return Err(ToolError::new(
             ToolErrorCode::ToolNotAllowed,
-            format!("角色未授权工具：{name}（被 tools_allow/tools_deny 拦截）——请换方案或调整角色策略"),
+            format!(
+                "角色未授权工具：{name}（被 tools_allow/tools_deny 拦截）——请换方案或调整角色策略"
+            ),
         ));
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
@@ -659,7 +661,10 @@ impl CliToolSelection {
 ///
 /// 两者皆缺省 ⇒ `None`（**零行为变化**：无策略即不追加过滤）。
 #[must_use]
-pub fn merge_cli_selection(base: Option<&RolePolicy>, sel: &CliToolSelection) -> Option<RolePolicy> {
+pub fn merge_cli_selection(
+    base: Option<&RolePolicy>,
+    sel: &CliToolSelection,
+) -> Option<RolePolicy> {
     if base.is_none() && sel.is_default() {
         return None;
     }
@@ -1049,7 +1054,9 @@ mod tests {
                 "search_find" => serde_json::json!({"path": ".", "pattern": "*.rs"}),
                 "search_glob" => serde_json::json!({"path": ".", "pattern": "**/*.rs"}),
                 "git" => serde_json::json!({"subcommand": "status"}),
-                "fs_patch" => serde_json::json!({"edits": [{"path": "t.txt", "old_text": "x", "new_text": "y"}]}),
+                "fs_patch" => {
+                    serde_json::json!({"edits": [{"path": "t.txt", "old_text": "x", "new_text": "y"}]})
+                }
                 other => panic!("表新增了未覆盖的工具：{other}"),
             };
             if let Err(e) = execute(t.name, &args, &c) {
@@ -1159,8 +1166,11 @@ mod tests {
             deny: Default::default(),
             ..Default::default()
         };
-        let p = merge_cli_selection(Some(&role), &sel(Some(&["fs_read", "bash"]), &[], false, false))
-            .expect("合并");
+        let p = merge_cli_selection(
+            Some(&role),
+            &sel(Some(&["fs_read", "bash"]), &[], false, false),
+        )
+        .expect("合并");
         assert!(p.allows("fs_read"), "两边都放行");
         assert!(!p.allows("bash"), "CLI 放行但角色不放行 ⇒ 拒（交集）");
         assert!(!p.allows("fs_write"), "角色放行但 CLI 未列 ⇒ 拒（交集）");
@@ -1236,9 +1246,8 @@ mod tests {
         let cfg = BashConfig::default();
         let ctx = ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF);
 
-        let img = image::RgbImage::from_fn(3, 2, |x, y| {
-            image::Rgb([(x * 50) as u8, (y * 80) as u8, 7])
-        });
+        let img =
+            image::RgbImage::from_fn(3, 2, |x, y| image::Rgb([(x * 50) as u8, (y * 80) as u8, 7]));
         let mut buf = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgb8(img)
             .write_to(&mut buf, image::ImageFormat::Png)
@@ -1275,7 +1284,8 @@ mod tests {
             .expect("编码测试图");
         std::fs::write(d.path().join("wide.png"), buf.into_inner()).expect("写图");
 
-        let on = ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF).with_image_auto_resize(true);
+        let on =
+            ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF).with_image_auto_resize(true);
         let a = execute("fs_read", &serde_json::json!({"path": "wide.png"}), &on).expect("读");
         assert!(a.text.contains("已降采样"), "开 ⇒ 必须缩：{}", a.text);
 

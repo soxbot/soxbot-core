@@ -200,7 +200,11 @@ mod tests {
         };
         assert_eq!(finished.task_id, task_id);
         assert_eq!(finished.exit_code, 0, "echo 应 exit 0");
-        assert!(finished.summary.contains("hello"), "输出含 hello：{}", finished.summary);
+        assert!(
+            finished.summary.contains("hello"),
+            "输出含 hello：{}",
+            finished.summary
+        );
         reg.remove(&task_id);
         assert!(reg.orphaned().is_empty(), "消费后无孤儿");
         let _ = fs::remove_dir_all(&dir);
@@ -280,9 +284,21 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         };
         assert_eq!(finished.task_id, id);
-        assert!(finished.summary.contains("out"), "含 stdout：{}", finished.summary);
-        assert!(finished.summary.contains("[stderr]"), "含 stderr 标记：{}", finished.summary);
-        assert!(finished.summary.contains("err"), "含 stderr 内容：{}", finished.summary);
+        assert!(
+            finished.summary.contains("out"),
+            "含 stdout：{}",
+            finished.summary
+        );
+        assert!(
+            finished.summary.contains("[stderr]"),
+            "含 stderr 标记：{}",
+            finished.summary
+        );
+        assert!(
+            finished.summary.contains("err"),
+            "含 stderr 内容：{}",
+            finished.summary
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
