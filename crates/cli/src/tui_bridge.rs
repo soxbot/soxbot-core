@@ -68,6 +68,10 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 total: *total,
             })
         }
+        // ADR-031：后台任务事件 M1 先 Ignored（M2 TUI 呈现接入）。
+        RunEvent::BackgroundTaskStarted { .. }
+        | RunEvent::BackgroundTaskFinished { .. }
+        | RunEvent::BackgroundTaskOrphaned { .. } => UiAction::Ignored,
     }
 }
 

@@ -1151,7 +1151,11 @@ impl RpcProjector {
             RunEvent::RoundStarted(_)
             | RunEvent::ReasoningDelta(_)
             | RunEvent::AdvisingFinished { .. }
-            | RunEvent::Retrying { .. } => return None,
+            | RunEvent::Retrying { .. }
+            // ADR-031：后台任务事件 M1 不上 wire（M2/M3 TUI 呈现接入）。
+            | RunEvent::BackgroundTaskStarted { .. }
+            | RunEvent::BackgroundTaskFinished { .. }
+            | RunEvent::BackgroundTaskOrphaned { .. } => return None,
         })
     }
 }

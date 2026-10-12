@@ -50,6 +50,22 @@ pub enum RunEvent {
         summary: String,
         duration_ms: u64,
     },
+    /// ADR-031：后台任务启动（`bash_bg` 注册到 BgTaskRegistry）。
+    BackgroundTaskStarted {
+        task_id: String,
+        command: String,
+    },
+    /// ADR-031：后台任务完成（监控线程 waitpid → 注入 task.finished）。
+    BackgroundTaskFinished {
+        task_id: String,
+        exit_code: i32,
+        summary: String,
+    },
+    /// ADR-031：后台任务被孤儿化（Run 结束时未完成 ⇒ run() 清理阶段 kill + report）。
+    BackgroundTaskOrphaned {
+        task_id: String,
+        command: String,
+    },
     /// 用量上报（AC-12 数据源）。
     ///
     /// - `used`：累计用量（**provider 真值优先**，无真值 ⇒ 轮首估算诚实回落，见 `run.rs`）。
