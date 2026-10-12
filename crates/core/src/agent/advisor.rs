@@ -103,14 +103,8 @@ mod tests {
     fn tc_ac10_1_description_carries_timing_and_no_blind_follow() {
         let d = tool_def();
         assert_eq!(d.name, ADVISOR_TOOL_NAME);
-        assert!(
-            d.description.contains("建议时机"),
-            "描述须含建议时机清单"
-        );
-        assert!(
-            d.description.contains("不盲从"),
-            "描述须含不盲从指引"
-        );
+        assert!(d.description.contains("建议时机"), "描述须含建议时机清单");
+        assert!(d.description.contains("不盲从"), "描述须含不盲从指引");
         assert!(
             !d.description.contains("上限") && !d.description.contains("最多"),
             "D4：不得有调用上限/规则文案（模型自主触发）"

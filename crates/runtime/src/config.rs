@@ -615,10 +615,22 @@ mod tests {
     /// ADR-027：三态齐全 + 映射到 CLI 面策略（缺省 = `auto` = 不问）。
     #[test]
     fn approval_mode_maps_to_policy_and_default_is_auto() {
-        assert_eq!(Config::from_json_validated(GOLDEN).unwrap().approval.mode, ApprovalMode::Auto);
-        assert_eq!(ApprovalMode::Auto.to_policy(), crate::run::ApprovalPolicy::Auto);
-        assert_eq!(ApprovalMode::Ask.to_policy(), crate::run::ApprovalPolicy::Ask);
-        assert_eq!(ApprovalMode::DenyBash.to_policy(), crate::run::ApprovalPolicy::Deny);
+        assert_eq!(
+            Config::from_json_validated(GOLDEN).unwrap().approval.mode,
+            ApprovalMode::Auto
+        );
+        assert_eq!(
+            ApprovalMode::Auto.to_policy(),
+            crate::run::ApprovalPolicy::Auto
+        );
+        assert_eq!(
+            ApprovalMode::Ask.to_policy(),
+            crate::run::ApprovalPolicy::Ask
+        );
+        assert_eq!(
+            ApprovalMode::DenyBash.to_policy(),
+            crate::run::ApprovalPolicy::Deny
+        );
         let json = GOLDEN.replace("\"mode\": \"auto\"", "\"mode\": \"ask\"");
         assert_eq!(
             Config::from_json_validated(&json).unwrap().approval.mode,
@@ -756,10 +768,7 @@ mod tests {
             schema["properties"]["net"]["properties"]["enabled"]["default"],
             true
         );
-        assert_eq!(
-            schema["properties"]["net"]["default"]["enabled"],
-            true
-        );
+        assert_eq!(schema["properties"]["net"]["default"]["enabled"], true);
         // 向后兼容：GOLDEN 无 net 段 ⇒ 走 Default（ADR-018：缺省启用）；
         // 无 useKeychain ⇒ 缺省 false（M1a 行为不变）。
         let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
@@ -808,8 +817,7 @@ mod tests {
         let d: ImagesConfig = serde_json::from_str("{}").expect("空对象 ⇒ 缺省");
         assert!(d.auto_resize, "缺省 = 开（>2000px 会缩）");
         assert_eq!(d, ImagesConfig::default());
-        let off: ImagesConfig =
-            serde_json::from_str(r#"{"autoResize": false}"#).expect("显式关");
+        let off: ImagesConfig = serde_json::from_str(r#"{"autoResize": false}"#).expect("显式关");
         assert!(!off.auto_resize, "AC-11：用户可关掉压缩");
 
         // schema 声明的缺省必须与 `Default` 一致（同 ADR-018 的防漂移做法）。
@@ -818,7 +826,10 @@ mod tests {
             schema["properties"]["images"]["properties"]["autoResize"]["default"],
             true
         );
-        assert_eq!(schema["properties"]["images"]["default"]["autoResize"], true);
+        assert_eq!(
+            schema["properties"]["images"]["default"]["autoResize"],
+            true
+        );
 
         // `images` 已登记为已知键 ⇒ 不得被「未知键」告警（前向兼容面不受影响）。
         let (_, warns) = Config::from_json_with_warnings(GOLDEN).expect("黄金配置");

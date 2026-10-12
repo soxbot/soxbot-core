@@ -209,23 +209,21 @@ impl<'a> AgentLoop<'a> {
             on_event(&RunEvent::RoundStarted(rounds));
             // ADR-031 D2：后台任务完成注入（非重试轮；Role::User + is_tool_output=true）。
             // 重试轮跳过（重试属于同一逻辑请求，不注入新 task.finished）。
-            if !is_retry_pass {
-                if let Some(bg) = self.bg_registry {
-                    while let Some(finished) = bg.try_recv_finished() {
-                        on_event(&RunEvent::BackgroundTaskFinished {
-                            task_id: finished.task_id.clone(),
-                            exit_code: finished.exit_code,
-                            summary: finished.summary.clone(),
-                        });
-                        let body = format!(
-                            "[后台任务 {} 完成] exit: {}\n{}",
-                            finished.task_id, finished.exit_code, finished.summary
-                        );
-                        let mut msg = ChatMessage::new(Role::User, body);
-                        msg.is_tool_output = true;
-                        messages.push(msg);
-                        bg.remove(&finished.task_id);
-                    }
+            if !is_retry_pass && let Some(bg) = self.bg_registry {
+                while let Some(finished) = bg.try_recv_finished() {
+                    on_event(&RunEvent::BackgroundTaskFinished {
+                        task_id: finished.task_id.clone(),
+                        exit_code: finished.exit_code,
+                        summary: finished.summary.clone(),
+                    });
+                    let body = format!(
+                        "[后台任务 {} 完成] exit: {}\n{}",
+                        finished.task_id, finished.exit_code, finished.summary
+                    );
+                    let mut msg = ChatMessage::new(Role::User, body);
+                    msg.is_tool_output = true;
+                    messages.push(msg);
+                    bg.remove(&finished.task_id);
                 }
             }
             // 用量上报（裁定 #6：AC-12 数据源；used 随轮次增长）。
@@ -985,7 +983,8 @@ mod tests {
             "应有 BackgroundTaskFinished 事件"
         );
         assert!(
-            !evs.iter().any(|e| matches!(e, RunEvent::BackgroundTaskOrphaned { .. })),
+            !evs.iter()
+                .any(|e| matches!(e, RunEvent::BackgroundTaskOrphaned { .. })),
             "已完成任务不应报孤儿"
         );
         let _ = std::fs::remove_dir_all(&bg_dir);
