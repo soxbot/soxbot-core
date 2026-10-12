@@ -9,5 +9,6 @@
 | `case-file-edit-diff.sh` | AC-10/§4.11 委托形态 | 真实委托：改文件 + 跑命令 | `E2E_ASSERT_FILE_DIFF`：目标文件 diff 命中 + 契约在位 |
 | `case-tc-ac12-mock-hang.sh` | TC-AC12-1（#152） | mock 异常网关（banner）四面一致：`-p`/`--mode json`/`--mode rpc`/TUI-PTY | 四面预算内终态（无「无终态驻留」）；契约 ①/③ 含 banner 摘要；TUI 重试提示（AC-6）；对端连接计数 == 4 面 × 4 |
 | `case-adr030-provenance.sh` | ADR-030（provenance） | mock tool-call provider + 真实 soxbot `-p`/`-a`：工具结果在 wire body 包边界、user 不包 | 第 2 请求（`Role::Tool`）body 含边界哨兵 + 原文；第 1 请求（`Role::User`）不含边界 |
+| `case-tc5-bg-wake.sh` | ADR-031 TC-5（bash_bg 唤醒） | mock bg-task provider + 真实 soxbot `-p`/`-a`：agent 调 `bash_bg`（sleep 2）后台启动，不阻塞回合 | 退出码 0 + 总耗时 < 2s（不阻塞）+ 第 2 请求 body 含 `bg-` task_id |
 
 **真机走查**（TC-AC6-1/2、并发客户端、验收评级）：`docs/design/e2e-walkthrough.md`。

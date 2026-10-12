@@ -72,9 +72,13 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         RunEvent::BackgroundTaskStarted { task_id, command } => {
             UiAction::Push(format!("⧖ 后台任务 {task_id} 启动：{command}"))
         }
-        RunEvent::BackgroundTaskFinished { task_id, exit_code, summary } => {
-            UiAction::Push(format!("✓ 后台任务 {task_id} 完成（exit {exit_code}）：{summary}"))
-        }
+        RunEvent::BackgroundTaskFinished {
+            task_id,
+            exit_code,
+            summary,
+        } => UiAction::Push(format!(
+            "✓ 后台任务 {task_id} 完成（exit {exit_code}）：{summary}"
+        )),
         RunEvent::BackgroundTaskOrphaned { task_id, command } => {
             UiAction::Push(format!("⚠ 后台任务 {task_id} 孤儿终止：{command}"))
         }
