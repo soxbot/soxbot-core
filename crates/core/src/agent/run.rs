@@ -57,6 +57,10 @@ pub struct AgentLoop<'a> {
     /// 重试退避计划（#152 §6.5；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
     /// 可让可重试错误路径零睡眠（不改变退避语义——计划仍由 §6.5 单一真源定义）。
     retry_backoff: &'static [std::time::Duration],
+    /// ADR-031：后台任务注册表（None = 未配置 = 现状；M2 bash_bg 工具面注入）。
+    /// 每轮开始 `try_recv_finished` → 注入 task.finished（Role::User，非重试轮）；
+    /// Run 结束清理阶段派发 orphaned + kill。
+    pub bg_registry: Option<&'a crate::agent::bg_registry::BgTaskRegistry>,
 }
 
 /// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
@@ -93,6 +97,7 @@ impl<'a> AgentLoop<'a> {
             thinking: ThinkingLevel::Off,
             advisor: None,
             retry_backoff: &RETRY_BACKOFF,
+            bg_registry: None,
         }
     }
 
@@ -202,6 +207,27 @@ impl<'a> AgentLoop<'a> {
                 break;
             }
             on_event(&RunEvent::RoundStarted(rounds));
+            // ADR-031 D2：后台任务完成注入（非重试轮；Role::User + is_tool_output=true）。
+            // 重试轮跳过（重试属于同一逻辑请求，不注入新 task.finished）。
+            if !is_retry_pass {
+                if let Some(bg) = self.bg_registry {
+                    while let Some(finished) = bg.try_recv_finished() {
+                        on_event(&RunEvent::BackgroundTaskFinished {
+                            task_id: finished.task_id.clone(),
+                            exit_code: finished.exit_code,
+                            summary: finished.summary.clone(),
+                        });
+                        let body = format!(
+                            "[后台任务 {} 完成] exit: {}\n{}",
+                            finished.task_id, finished.exit_code, finished.summary
+                        );
+                        let mut msg = ChatMessage::new(Role::User, body);
+                        msg.is_tool_output = true;
+                        messages.push(msg);
+                        bg.remove(&finished.task_id);
+                    }
+                }
+            }
             // 用量上报（裁定 #6：AC-12 数据源；used 随轮次增长）。
             // #152 T3：重试重发不重复上报 Usage（不算新轮）。
             let input_est =
@@ -724,6 +750,16 @@ impl<'a> AgentLoop<'a> {
                 output: cumulative_out,
             });
         }
+        // ADR-031 D6/D10：Run 结束清理——先消费已完成（避免误报孤儿），再派发 orphaned + kill。
+        if let Some(bg) = self.bg_registry {
+            while let Some(finished) = bg.try_recv_finished() {
+                bg.remove(&finished.task_id);
+            }
+            for (task_id, command) in bg.orphaned() {
+                on_event(&RunEvent::BackgroundTaskOrphaned { task_id, command });
+            }
+            bg.kill_all();
+        }
         on_event(&RunEvent::Finished(outcome.clone()));
         let failure = match &outcome {
             RunOutcome::Failed(reason) => Some(reason.clone()),
@@ -907,6 +943,93 @@ mod tests {
             *ev.last().expect("末事件"),
             RunEvent::Finished(RunOutcome::Succeeded)
         );
+    }
+
+    /// ADR-031 D2：后台任务完成注入——非重试轮 try_recv → 注入 task.finished（Role::User + is_tool_output=true）。
+    #[test]
+    fn adr031_bg_task_finished_injected() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let bg_dir = std::env::temp_dir().join("bg-inject-test");
+        let _ = std::fs::remove_dir_all(&bg_dir);
+        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone());
+        let _id = bg.register("echo injected-result").expect("注册");
+        // 等任务完成（监控线程 wait + send TaskFinished）。
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.bg_registry = Some(&bg);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("测试", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let evs = collector.events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::BackgroundTaskFinished { task_id, .. } if task_id.starts_with("bg-")
+            )),
+            "应有 BackgroundTaskFinished 事件"
+        );
+        assert!(
+            !evs.iter().any(|e| matches!(e, RunEvent::BackgroundTaskOrphaned { .. })),
+            "已完成任务不应报孤儿"
+        );
+        let _ = std::fs::remove_dir_all(&bg_dir);
+    }
+
+    /// ADR-031 D6/D10：Run 结束孤儿报告——未完成任务 → orphaned 事件 + kill。
+    #[test]
+    fn adr031_bg_task_orphaned_on_finish() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let bg_dir = std::env::temp_dir().join("bg-orphan-test");
+        let _ = std::fs::remove_dir_all(&bg_dir);
+        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone());
+        let _id = bg.register("sleep 30").expect("注册");
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.bg_registry = Some(&bg);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("测试", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let evs = collector.events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::BackgroundTaskOrphaned { task_id, .. } if task_id.starts_with("bg-")
+            )),
+            "应有 BackgroundTaskOrphaned 事件"
+        );
+        bg.kill_all();
+        let _ = std::fs::remove_dir_all(&bg_dir);
     }
 
     /// 单工具轮：聚合→执行→结果入史→次轮 stop（TC 主路径）。

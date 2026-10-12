@@ -37,6 +37,8 @@ pub struct ToolContext<'a> {
     /// `false` ⇒ 大图**不缩**（超体积/硬上限仍 fail-loud）——这是 AC-11 的「可关」。
     /// 按**值**携带（非引用）⇒ 既有 `new`/`with_default_gate` 调用点全部不受影响。
     pub image_auto_resize: bool,
+    /// ADR-031：后台任务注册表（bash_bg 工具面用；None = 未配置 = 现状）。
+    pub bg_registry: Option<&'a crate::agent::bg_registry::BgTaskRegistry>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -54,6 +56,7 @@ impl<'a> ToolContext<'a> {
             net,
             role_policy: None,
             image_auto_resize: true,
+            bg_registry: None,
         }
     }
 
