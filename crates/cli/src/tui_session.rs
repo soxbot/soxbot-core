@@ -7017,21 +7017,28 @@ mod tests {
             ))
         );
 
-        // ③ **AC-9 同源**：补全候选的技能集合 == 台账集合（同一 `lib`）。
+        // ③ **AC-9 同源**：补全候选集合 == 按 insert 规则从同一 `lib` 推导的台账集合
+        //（验收 N1：len-only 加强为集合等值；撞名按同一规则走 `/skill:`）。
         let mut from_menu: Vec<String> = src
             .commands_for("/")
             .iter()
             .map(|c| c.insert.clone())
             .collect();
         from_menu.sort();
-        let mut from_ledger: Vec<String> =
-            lib.skills().iter().map(|s| format!("/{}", s.id)).collect();
+        let mut from_ledger: Vec<String> = lib
+            .skills()
+            .iter()
+            .map(|s| {
+                let bare = format!("/{}", s.id);
+                if soxbot_shell_tui::slash::COMMANDS.iter().any(|(n, _)| *n == bare) {
+                    format!("/skill:{}", s.id)
+                } else {
+                    bare
+                }
+            })
+            .collect();
         from_ledger.sort();
-        assert_eq!(
-            from_menu.len(),
-            from_ledger.len(),
-            "{from_menu:?} vs {from_ledger:?}"
-        );
+        assert_eq!(from_menu, from_ledger, "补全候选与台账同源同集合（N1 集合等值）");
 
         // ④ **无技能**（AC-7）：目录缺失 ⇒ 空集（不硬塞）。
         let empty = SkillLibrary::discover(&SkillRoots::default());
