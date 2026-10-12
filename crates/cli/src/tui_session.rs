@@ -6263,14 +6263,23 @@ mod tests {
             })
         });
         let exit = run_tui(
-            &mut backend, config, paths.clone(), session_cell, role_cell, workspace, info, runner,
-            None, &ask_rx, &ans_tx, None, soxbot_core::prompt::SkillRoots::default(), None,
+            &mut backend,
+            config,
+            paths.clone(),
+            session_cell,
+            role_cell,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
-        assert!(
-            backend.frames_contain("✔"),
-            "/advisor <model> 存盘成功回显"
-        );
+        assert!(backend.frames_contain("✔"), "/advisor <model> 存盘成功回显");
         assert!(
             backend.frames_contain("advisor：jingyuan/glm-4.7"),
             "设定后无参打印当前值（热生效）"
@@ -6323,8 +6332,20 @@ mod tests {
             },
         );
         let exit = run_tui(
-            &mut backend, config, paths, session_cell, role_cell, workspace, info, runner, None,
-            &ask_rx, &ans_tx, None, soxbot_core::prompt::SkillRoots::default(), None,
+            &mut backend,
+            config,
+            paths,
+            session_cell,
+            role_cell,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
