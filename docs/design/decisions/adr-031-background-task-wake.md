@@ -1,6 +1,6 @@
 # ADR-031：后台任务句柄与唤醒——`wake=task_result`（长工具不锁回合）
 
-- **状态**：proposed v3（2026-10-12，S2 复评 0 blocker + 3 major + 2 minor 已修订；待 S2 终评 + 业主批准）
+- **状态**：accepted（2026-10-12，业主批准；S2 终评干净 0B+0M+3m+1n，3m 已修订 1n 留实现）
 - **参考**：[从请求-响应到事件驱动：长周期 Agent 系统的内核设计](https://holon.run/zh-CN/blog/event-driven-kernel) §`wake=task_result` 分类
 - **关联**：[#154](https://github.com/soxbot/soxbot-core/issues/154)（实现载体）、[adr-029](adr-029-interrupt-blocking-read.md)（T_idle 超时包装层——后台任务期间回合仍受 T_idle 兜底）、[adr-030](adr-030-context-provenance.md)（`task.finished` 载荷适用 provenance 边界）、[adr-014](adr-014-concurrency-model.md)（Run 级串行——后台任务并行在工具执行层，不违反 Run 级串行）、[adr-015](adr-015-session-state-memory-model.md)（无锁约束——完成队列用 `std::sync::mpsc`，不引 Mutex）
 - **S2 评审**：issue-reviewer（glm-5.3），v1 报告见 `/tmp/adr031-review.md`；v2 修订回应全部 findings
