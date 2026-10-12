@@ -495,6 +495,8 @@ pub struct TuiInfo {
     pub skill_count: usize,
     /// 系统提示面覆盖（#124 CLI-5）：`/view-prompt` 必须用它渲染 ⇒ **展示即实发**。
     pub prompt_ov: soxbot_runtime::run::PromptOverrides,
+    /// #151 F-1（验收）：`--advisor` 旗标（与 runner 同一份；`/view-prompt` 顾问段展示即实发）。
+    pub advisor_flag: Option<String>,
     /// 审批策略（ADR-027）：来自 config `approval.mode`（缺省 `auto` = **不逐条审批**）。
     ///
     /// `Ask` 时调用方还会给 `on_ask` 桥（`y`/`a`/`n`）；其余档位 `on_ask = None`，
@@ -3070,6 +3072,13 @@ pub fn run_tui(
                                         )?,
                                         None => None,
                                     };
+                                    // #151 F-1：注入点③——顾问段与实发同源（旗标 > config；rank 拒挂载 ⇒ 不含）。
+                                    let advisor = soxbot_runtime::run::advisor_for_view(
+                                        &config,
+                                        &paths,
+                                        info.advisor_flag.as_deref(),
+                                        &info.provider_model,
+                                    );
                                     soxbot_runtime::run::system_prompt_view_with(
                                         &info.prompt_ov,
                                         &paths,
@@ -3079,6 +3088,7 @@ pub fn run_tui(
                                         mcp,
                                         &config.net,
                                         role_policy.as_ref(),
+                                        advisor.as_ref(),
                                     )
                                 })();
                                 sb.push(&match result {
@@ -3981,6 +3991,7 @@ mod tests {
                 provider_model: "jingyuan/glm-5.3".into(),
                 skill_count: 12,
                 prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
+                advisor_flag: None,
                 approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
             },
             tmp,
@@ -6222,6 +6233,106 @@ mod tests {
         );
     }
 
+    /// #151 F-3（验收）：`/advisor <provider/model>` 直呼存盘（config.json advisorModel
+    /// + 热生效回显 + 盘上真源重读）。
+    #[test]
+    fn advisor_command_set_persists() {
+        let mut backend = MockBackend::new(
+            text_keys("/advisor jingyuan/glm-4.7")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/advisor"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let session_cell = Arc::new(std::sync::Mutex::new(None));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend, config, paths.clone(), session_cell, role_cell, workspace, info, runner,
+            None, &ask_rx, &ans_tx, None, soxbot_core::prompt::SkillRoots::default(), None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("✔"),
+            "/advisor <model> 存盘成功回显"
+        );
+        assert!(
+            backend.frames_contain("advisor：jingyuan/glm-4.7"),
+            "设定后无参打印当前值（热生效）"
+        );
+        // 盘上真源：config.json 落盘 advisorModel（跨会话生效的根基）。
+        let raw = std::fs::read_to_string(paths.root().join("config.json")).expect("读回");
+        assert!(
+            raw.contains("\"advisorModel\": \"jingyuan/glm-4.7\"")
+                || raw.contains("\"advisorModel\":\"jingyuan/glm-4.7\""),
+            "config.json 存盘 advisorModel，实际 = {raw}"
+        );
+    }
+
+    /// #151 F-6（验收）：/runs 顾问 token 单列行——非零显示（零不显示由 `!= (0,0)`
+    /// 分支保证；无注入会话的 /runs 帧不含该行，由 runs_and_cancel_echo_state 隐式覆盖）。
+    #[test]
+    fn tui4_advisor_tokens_row_in_runs() {
+        let mut backend = MockBackend::new(
+            text_keys("问")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/runs"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let session_cell = Arc::new(std::sync::Mutex::new(None));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // mock runner 注入 AdvisingFinished（非零 token）——/runs 单列行数据源。
+        let runner: Arc<RunFn> = Arc::new(
+            move |_g, _a, _p, _c, on_event: &mut dyn FnMut(&RunEvent), _k| {
+                on_event(&RunEvent::AdvisingFinished {
+                    model: "jingyuan/glm-5.3".to_string(),
+                    status: soxbot_core::agent::advisor::AdvisorStatus::Reviewed,
+                    tokens_in: 1200,
+                    tokens_out: 350,
+                });
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    model_text: String::new(),
+                    ok: true,
+                    contract: String::new(),
+                })
+            },
+        );
+        let exit = run_tui(
+            &mut backend, config, paths, session_cell, role_cell, workspace, info, runner, None,
+            &ask_rx, &ans_tx, None, soxbot_core::prompt::SkillRoots::default(), None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("顾问 token：in 1200 · out 350（单列，未混主模型）"),
+            "/runs 顾问 token 单列行（非零显示）"
+        );
+    }
+
     /// #106-T3：/export → /import 往返（cell 切换）+ /tree 空记录诚实回显。
     #[test]
     fn tree_export_import_flow() {
@@ -6568,6 +6679,7 @@ mod tests {
             provider_model: "jingyuan/glm-5.3".into(),
             skill_count: 3,
             prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
+            advisor_flag: None,
             approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
         };
         // 无会话。

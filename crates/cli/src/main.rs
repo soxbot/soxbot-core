@@ -1132,6 +1132,8 @@ fn cmd_tui(
         skill_count,
         // #124 CLI-5：`/view-prompt` 的「展示即实发」靠它（与 runner 同一份覆盖）。
         prompt_ov: prompt_ov.clone(),
+        // #151 F-1：`--advisor` 旗标（与 runner 同一份；顾问段展示即实发）。
+        advisor_flag: models.advisor.clone(),
         approval_policy,
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
