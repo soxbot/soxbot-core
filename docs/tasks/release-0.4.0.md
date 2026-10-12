@@ -108,11 +108,21 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （**待定**：独立于实现者的子代理 / 人） |
-| 评审范围 | `8c07424..HEAD` 共 289 commits / 151+ files（安全 / 资源 / 架构偏离面；建议按 Epic 分段：① #114 ② #125 ③ #124 ④ #136 ⑤ 单点修复 ⑥ #152 reliability + ADR-030 + e2e + resume） |
-| 结论 | （待评） |
-| 产出文件 | `docs/tasks/release-0.4.0-review.md`（**待生成**） |
-| 未决 finding | （待填） |
+| 评审者 | pr-reviewer 子代理（glm-5.3，独立第三方；非实现者） |
+| 评审范围 | `8c07424..HEAD` 共 289 commits / 211 files（聚焦草案后追加：#152 / ADR-030 / resume / e2e / holon；4 Epic 轻审） |
+| 结论 | **有条件通过**——B+（92/100），0 blocker / 0 major / 4 minor / 2 nit；所有 minor/nit 为已知限制或改进项，不阻塞发布 |
+| 产出文件 | `docs/tasks/release-0.4.0-review.md`（193 行，已生成） |
+| 未决 finding | U1-U5（业主须明示接受，见下） |
+
+### 4.2 业主须明示接受的未决项（U1-U5）
+
+| # | 项 | 现状 | 阻塞？ |
+| --- | --- | --- | --- |
+| U1 | F1：T_first_byte 精度 | socket 层用 `min(T_idle,T_total)` 非 `T_first_byte`；缺省首字节超时 60s 非 30s | 否（ADR-029 §6 已登记为「可用同层表达」） |
+| U2 | F2：ADR-030 边界绕过 | 哨兵为公开常量，注入者可伪造闭合边界 | 否（ADR-030 §4 已标注「缓解非防住」） |
+| U3 | #155 advisor 通道缺活性看门狗 | 立案未实现（#152 同源缺陷） | 否（#151 上线前须修） |
+| U4 | ADR-030 模型概率行为 spike | 20 条注入样例拒答率量化未做 | 否（机械验证已完成） |
+| U5 | 版本号未抬升 / tag 未打 | workspace 仍 `0.3.0` | 否（发布门通过后抬升） |
 
 ### 4.1 须向业主明示的**未做项与已知缺口**（发布前申报，不得默认「已完成」）
 
@@ -132,13 +142,18 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 ## 5. 评分与评级
 
-- 评级：（待评 · 口径见 [testing-gates.md](../agents/templates/testing-gates.md#4-验收评级)）
-- 得分：— / 100
+- 评级：**B+**（有条件通过 · 口径见 [testing-gates.md](../agents/templates/testing-gates.md#4-验收评级)）
+- 得分：**92** / 100
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| 2026-10-11 | §4 评审 | F1：T_first_byte 精度（ADR 已登记简化） | -2 | pr-reviewer |
+| 2026-10-11 | §4 评审 | F2：ADR-030 边界绕过（ADR 已标注限制） | -2 | pr-reviewer |
+| 2026-10-11 | §4 评审 | F3：退避取消延迟（最长 4s） | -2 | pr-reviewer |
+| 2026-10-11 | §4 评审 | F4：banner 无内容脱敏（限长已做） | -1 | pr-reviewer |
+| 2026-10-11 | §4 评审 | N1：e2e TUI 固定 sleep 2 时序脆弱 | -0.5 | pr-reviewer |
+| 2026-10-11 | §4 评审 | N2：from_sse_text doc 重复 | -0.5 | pr-reviewer |
 
 ## 6. 风险与回滚
 
