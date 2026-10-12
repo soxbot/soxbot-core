@@ -2,7 +2,7 @@
 
 - **Issue**：<https://github.com/soxbot/soxbot-core/issues/151>
 - **类型**：feature（双模型协作第一轴；参照 Claude Code advisor）
-- **状态**：S2 评审收口（v3，2026-10-09）—— 第 3 轮**干净（0/0/0，可进 S3）** → **待业主 S3（实现）审批**
+- **状态**：T1~T4 已实现并合并（10 提交链，见下）；T5 真机冒烟 ✅（2026-10-12）——待独立验收 ≥ B 后收口
 
 ## 决策记录
 
@@ -18,6 +18,8 @@
 | 2026-10-09 | **教训**：评审 findings 同样要实测复核再落笔 | 第 1 轮 F6 误判 `config.rs:42`，v2 未复核即盲从改错（原 44 才对）——「不盲从」不仅对顾问/模型，也对评审员 |
 | 2026-10-09 | 第 3 轮评审（glm-5.3） | **干净（0 blocker / 0 major / 0 minor）——可以进入 S3**；F8/F6/F9 逐条闭合判定表全过；报告评论 6081235141 |
 | 2026-10-09 | 第 3 轮 run 异常处置 | 两次收尾异常（末条 bash exit 1 无输出；续跑最终回复空响应）——**run 状态 ≠ 评审结论**：采信前逐条核对报告内实测证据（主 Agent 另抽查 F8 证据链 `runtime/run.rs:1138-1143`，成立） |
+| 2026-10-12 | **S3 实现：T1~T4 完成并合并** | 10 提交链：`3d03bb2`（T1 数据模型：ModelDef.rank + Config.advisor_model）→ `80f050b`（T2 agent 侧核心）→ `166df10`（T2 注入点②③ F8 闭合）→ `d14967e`（T1 /advisor + --advisor）→ `2a4de23`（T3 journal 回放 + 补登 tool.call.finished）→ `0ef53c6`（T1 rank 配对校验）→ `52da254`（T4 ADR-028）→ `d0a1524`（T3 TUI 渲染 + /runs 单列）→ `e6fdeea`（T3 收尾 Match1 臂 + TC-AC4/AC-8） |
+| 2026-10-12 | **T5 真机冒烟 ✅（TC-SMK-1）** | 主 glm-5.3 + 顾问 glm-5.3（同名自咨询，issue 边界允许）；`-p --advisor`；证据：rc=0 / journal `tool.call.started(name=advisor)` + `tool.call.finished(ok=true，完整意见)` + `advising.finished{model,status:reviewed,tokens:0}`；主模型结论明确引用顾问（「顾问意见已收到。我基本认同…」）；**tokens 0 = provider 无 usage 真值诚实回落**（既有批 C 边界 `runtime/run.rs:153`「流式 usage 面再议」，非 #151 引入；AC-9 口径「无真值 ⇒ 不造数」） |
 
 ## 门禁执行记录
 
