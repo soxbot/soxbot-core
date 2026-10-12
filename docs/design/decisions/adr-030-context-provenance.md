@@ -1,6 +1,6 @@
 # ADR-030：上下文装配的来源标注（provenance）——工具输出是**数据**，不是**指令**
 
-- **状态**：accepted（amended 2026-10-12，ADR-031 New-M1：边界机制从 `Role::Tool` 扩展为 `is_tool_output` 标记驱动；原 accepted 2026-10-11 方案 B 落地）
+- **状态**：accepted（amended 2026-10-12，业主批准；ADR-031 New-M1：边界机制从 `Role::Tool` 扩展为 `is_tool_output` 标记驱动；原 accepted 2026-10-11 方案 B 落地）
 - **参考**：[从请求-响应到事件驱动：长周期 Agent 系统的内核设计](https://holon.run/zh-CN/blog/event-driven-kernel) §信任拓扑（Trust Topology & Provenance）
 - **关联**：[#154](https://github.com/soxbot/soxbot-core/issues/154)（后台任务句柄——其 `task.finished` 载荷同样适用本 ADR 的标注口径）
 
