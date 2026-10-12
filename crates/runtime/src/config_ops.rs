@@ -304,8 +304,10 @@ mod tests {
     fn t1_config_unknown_key_warns_in_get_output() {
         let (_dir, paths) = setup();
         let body = template(paths.root());
-        let with_unknown =
-            body.replace("{\n  \"schema_version\": 1,", "{\n  \"zzUnknown\": 1,\n  \"schema_version\": 1,");
+        let with_unknown = body.replace(
+            "{\n  \"schema_version\": 1,",
+            "{\n  \"zzUnknown\": 1,\n  \"schema_version\": 1,",
+        );
         std::fs::write(config_path(&paths), with_unknown).expect("写 config");
         let out = get(&paths, "defaultModel").expect("get 应容忍未知键");
         assert!(out.contains("警告："), "应渲染警告段：{out}");

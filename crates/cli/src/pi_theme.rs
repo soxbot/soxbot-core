@@ -12,12 +12,11 @@
 //! （dark/light 不含这两种形态）；自定义主题若给出这两种形态 ⇒ **fail-loud**
 //! （不静默降级成别的颜色）。
 
-use crate::okhsl::{okhsl_color, Srgb};
+use crate::okhsl::{Srgb, okhsl_color};
 use std::collections::BTreeMap;
 
 /// pi token 全表（键序 = `dark.json` 的 `colors` 键序；两主题 token 集一致，有断言）。
 pub const TOKEN_NAMES: [&str; 56] = [
-
     "accent",
     "border",
     "borderAccent",
@@ -74,7 +73,6 @@ pub const TOKEN_NAMES: [&str; 56] = [
     "thinkingXhigh",
     "thinkingMax",
     "bashMode",
-
 ];
 
 /// pi `dark.json` 的 `vars`。
@@ -251,12 +249,15 @@ pub fn built_in(name: &str) -> Option<Palette> {
     let mut tokens = BTreeMap::new();
     for (k, v) in colors {
         let spec = resolve_var(v, vars).unwrap_or_else(|e| panic!("pi 主题表 {name}.{k}：{e}"));
-        let c = parse_color_spec(spec)
-            .unwrap_or_else(|e| panic!("pi 主题表 {name}.{k}：{e}"));
+        let c = parse_color_spec(spec).unwrap_or_else(|e| panic!("pi 主题表 {name}.{k}：{e}"));
         tokens.insert(*k, c);
     }
     Some(Palette {
-        name: if appearance == "dark" { "dark" } else { "light" },
+        name: if appearance == "dark" {
+            "dark"
+        } else {
+            "light"
+        },
         appearance,
         tokens,
     })
@@ -270,7 +271,11 @@ fn resolve_var<'a>(spec: &'a str, vars: &'a [(&str, &str)]) -> Result<&'a str, S
     }
     let mut cur = s;
     for _ in 0..16 {
-        if cur.is_empty() || cur.starts_with('#') || cur.starts_with("okhsl(") || cur.starts_with("oklch(") {
+        if cur.is_empty()
+            || cur.starts_with('#')
+            || cur.starts_with("okhsl(")
+            || cur.starts_with("oklch(")
+        {
             return Ok(cur);
         }
         match vars.iter().find(|(k, _)| *k == cur) {
@@ -363,62 +368,62 @@ mod tests {
         let p = built_in("dark").expect("内置主题");
         assert_eq!(p.tokens.len(), TOKEN_NAMES.len(), "token 数");
         let golden: [(&str, Option<Srgb>); 56] = [
-        ("accent", rgb(167, 152, 215)),
-        ("border", rgb(95, 168, 204)),
-        ("borderAccent", rgb(160, 142, 213)),
-        ("borderMuted", rgb(118, 129, 134)),
-        ("success", rgb(104, 183, 141)),
-        ("error", rgb(234, 127, 129)),
-        ("warning", rgb(205, 154, 34)),
-        ("muted", rgb(157, 165, 169)),
-        ("dim", rgb(126, 136, 142)),
-        ("text", rgb(222, 224, 225)),
-        ("thinkingText", rgb(150, 160, 164)),
-        ("selectedBg", rgb(33, 59, 73)),
-        ("scrollbarTrack", rgb(72, 78, 82)),
-        ("scrollbarThumb", rgb(151, 160, 165)),
-        ("searchMatchBg", rgb(78, 47, 27)),
-        ("searchMatchText", rgb(157, 165, 169)),
-        ("userMessageBg", rgb(33, 59, 73)),
-        ("userMessageText", rgb(222, 224, 225)),
-        ("customMessageBg", rgb(58, 48, 85)),
-        ("customMessageText", rgb(157, 165, 169)),
-        ("customMessageLabel", rgb(167, 152, 215)),
-        ("toolPendingBg", rgb(52, 56, 58)),
-        ("toolSuccessBg", rgb(37, 65, 49)),
-        ("toolErrorBg", rgb(91, 40, 42)),
-        ("toolTitle", rgb(222, 224, 225)),
-        ("toolOutput", rgb(157, 165, 169)),
-        ("mdHeading", rgb(205, 154, 34)),
-        ("mdLink", rgb(105, 173, 208)),
-        ("mdLinkUrl", rgb(157, 165, 169)),
-        ("mdCode", rgb(167, 152, 215)),
-        ("mdCodeBlock", rgb(104, 183, 141)),
-        ("mdCodeBlockBorder", rgb(157, 165, 169)),
-        ("mdQuote", rgb(157, 165, 169)),
-        ("mdQuoteBorder", rgb(157, 165, 169)),
-        ("mdHr", rgb(157, 165, 169)),
-        ("mdListBullet", rgb(167, 152, 215)),
-        ("toolDiffAdded", rgb(104, 183, 141)),
-        ("toolDiffRemoved", rgb(234, 127, 129)),
-        ("toolDiffContext", rgb(157, 165, 169)),
-        ("syntaxComment", rgb(157, 165, 169)),
-        ("syntaxKeyword", rgb(105, 173, 208)),
-        ("syntaxFunction", rgb(205, 154, 34)),
-        ("syntaxVariable", rgb(93, 179, 186)),
-        ("syntaxString", rgb(222, 141, 90)),
-        ("syntaxNumber", rgb(104, 183, 141)),
-        ("syntaxType", rgb(167, 152, 215)),
-        ("syntaxOperator", rgb(157, 165, 169)),
-        ("syntaxPunctuation", rgb(157, 165, 169)),
-        ("thinkingOff", rgb(108, 118, 123)),
-        ("thinkingMinimal", rgb(104, 128, 141)),
-        ("thinkingLow", rgb(84, 137, 164)),
-        ("thinkingMedium", rgb(97, 133, 204)),
-        ("thinkingHigh", rgb(151, 118, 229)),
-        ("thinkingXhigh", rgb(222, 84, 193)),
-        ("thinkingMax", rgb(254, 84, 98)),
-        ("bashMode", rgb(94, 178, 134)),
+            ("accent", rgb(167, 152, 215)),
+            ("border", rgb(95, 168, 204)),
+            ("borderAccent", rgb(160, 142, 213)),
+            ("borderMuted", rgb(118, 129, 134)),
+            ("success", rgb(104, 183, 141)),
+            ("error", rgb(234, 127, 129)),
+            ("warning", rgb(205, 154, 34)),
+            ("muted", rgb(157, 165, 169)),
+            ("dim", rgb(126, 136, 142)),
+            ("text", rgb(222, 224, 225)),
+            ("thinkingText", rgb(150, 160, 164)),
+            ("selectedBg", rgb(33, 59, 73)),
+            ("scrollbarTrack", rgb(72, 78, 82)),
+            ("scrollbarThumb", rgb(151, 160, 165)),
+            ("searchMatchBg", rgb(78, 47, 27)),
+            ("searchMatchText", rgb(157, 165, 169)),
+            ("userMessageBg", rgb(33, 59, 73)),
+            ("userMessageText", rgb(222, 224, 225)),
+            ("customMessageBg", rgb(58, 48, 85)),
+            ("customMessageText", rgb(157, 165, 169)),
+            ("customMessageLabel", rgb(167, 152, 215)),
+            ("toolPendingBg", rgb(52, 56, 58)),
+            ("toolSuccessBg", rgb(37, 65, 49)),
+            ("toolErrorBg", rgb(91, 40, 42)),
+            ("toolTitle", rgb(222, 224, 225)),
+            ("toolOutput", rgb(157, 165, 169)),
+            ("mdHeading", rgb(205, 154, 34)),
+            ("mdLink", rgb(105, 173, 208)),
+            ("mdLinkUrl", rgb(157, 165, 169)),
+            ("mdCode", rgb(167, 152, 215)),
+            ("mdCodeBlock", rgb(104, 183, 141)),
+            ("mdCodeBlockBorder", rgb(157, 165, 169)),
+            ("mdQuote", rgb(157, 165, 169)),
+            ("mdQuoteBorder", rgb(157, 165, 169)),
+            ("mdHr", rgb(157, 165, 169)),
+            ("mdListBullet", rgb(167, 152, 215)),
+            ("toolDiffAdded", rgb(104, 183, 141)),
+            ("toolDiffRemoved", rgb(234, 127, 129)),
+            ("toolDiffContext", rgb(157, 165, 169)),
+            ("syntaxComment", rgb(157, 165, 169)),
+            ("syntaxKeyword", rgb(105, 173, 208)),
+            ("syntaxFunction", rgb(205, 154, 34)),
+            ("syntaxVariable", rgb(93, 179, 186)),
+            ("syntaxString", rgb(222, 141, 90)),
+            ("syntaxNumber", rgb(104, 183, 141)),
+            ("syntaxType", rgb(167, 152, 215)),
+            ("syntaxOperator", rgb(157, 165, 169)),
+            ("syntaxPunctuation", rgb(157, 165, 169)),
+            ("thinkingOff", rgb(108, 118, 123)),
+            ("thinkingMinimal", rgb(104, 128, 141)),
+            ("thinkingLow", rgb(84, 137, 164)),
+            ("thinkingMedium", rgb(97, 133, 204)),
+            ("thinkingHigh", rgb(151, 118, 229)),
+            ("thinkingXhigh", rgb(222, 84, 193)),
+            ("thinkingMax", rgb(254, 84, 98)),
+            ("bashMode", rgb(94, 178, 134)),
         ];
         for (k, want) in golden {
             assert_eq!(p.token(k), want, "token {k} 色值（pi dark）");
@@ -433,62 +438,62 @@ mod tests {
         let p = built_in("light").expect("内置主题");
         assert_eq!(p.tokens.len(), TOKEN_NAMES.len(), "token 数");
         let golden: [(&str, Option<Srgb>); 56] = [
-        ("accent", rgb(116, 89, 180)),
-        ("border", rgb(61, 142, 179)),
-        ("borderAccent", rgb(138, 114, 203)),
-        ("borderMuted", rgb(154, 162, 167)),
-        ("success", rgb(51, 126, 88)),
-        ("error", rgb(200, 37, 61)),
-        ("warning", rgb(143, 104, 2)),
-        ("muted", rgb(103, 113, 118)),
-        ("dim", rgb(135, 144, 149)),
-        ("text", rgb(59, 63, 65)),
-        ("thinkingText", rgb(124, 134, 140)),
-        ("selectedBg", rgb(223, 231, 236)),
-        ("scrollbarTrack", rgb(225, 227, 228)),
-        ("scrollbarThumb", rgb(150, 160, 164)),
-        ("searchMatchBg", rgb(237, 227, 221)),
-        ("searchMatchText", rgb(103, 113, 118)),
-        ("userMessageBg", rgb(223, 231, 236)),
-        ("userMessageText", rgb(59, 63, 65)),
-        ("customMessageBg", rgb(230, 228, 238)),
-        ("customMessageText", rgb(103, 113, 118)),
-        ("customMessageLabel", rgb(116, 89, 180)),
-        ("toolPendingBg", rgb(228, 229, 230)),
-        ("toolSuccessBg", rgb(222, 233, 225)),
-        ("toolErrorBg", rgb(238, 226, 225)),
-        ("toolTitle", rgb(59, 63, 65)),
-        ("toolOutput", rgb(103, 113, 118)),
-        ("mdHeading", rgb(143, 104, 2)),
-        ("mdLink", rgb(47, 120, 153)),
-        ("mdLinkUrl", rgb(103, 113, 118)),
-        ("mdCode", rgb(116, 89, 180)),
-        ("mdCodeBlock", rgb(51, 126, 88)),
-        ("mdCodeBlockBorder", rgb(103, 113, 118)),
-        ("mdQuote", rgb(103, 113, 118)),
-        ("mdQuoteBorder", rgb(103, 113, 118)),
-        ("mdHr", rgb(103, 113, 118)),
-        ("mdListBullet", rgb(116, 89, 180)),
-        ("toolDiffAdded", rgb(51, 126, 88)),
-        ("toolDiffRemoved", rgb(200, 37, 61)),
-        ("toolDiffContext", rgb(103, 113, 118)),
-        ("syntaxComment", rgb(103, 113, 118)),
-        ("syntaxKeyword", rgb(47, 120, 153)),
-        ("syntaxFunction", rgb(143, 104, 2)),
-        ("syntaxVariable", rgb(40, 122, 129)),
-        ("syntaxString", rgb(164, 84, 23)),
-        ("syntaxNumber", rgb(51, 126, 88)),
-        ("syntaxType", rgb(116, 89, 180)),
-        ("syntaxOperator", rgb(103, 113, 118)),
-        ("syntaxPunctuation", rgb(103, 113, 118)),
-        ("thinkingOff", rgb(194, 200, 202)),
-        ("thinkingMinimal", rgb(181, 196, 203)),
-        ("thinkingLow", rgb(159, 194, 213)),
-        ("thinkingMedium", rgb(162, 183, 224)),
-        ("thinkingHigh", rgb(181, 165, 232)),
-        ("thinkingXhigh", rgb(229, 133, 205)),
-        ("thinkingMax", rgb(254, 116, 121)),
-        ("bashMode", rgb(64, 151, 108)),
+            ("accent", rgb(116, 89, 180)),
+            ("border", rgb(61, 142, 179)),
+            ("borderAccent", rgb(138, 114, 203)),
+            ("borderMuted", rgb(154, 162, 167)),
+            ("success", rgb(51, 126, 88)),
+            ("error", rgb(200, 37, 61)),
+            ("warning", rgb(143, 104, 2)),
+            ("muted", rgb(103, 113, 118)),
+            ("dim", rgb(135, 144, 149)),
+            ("text", rgb(59, 63, 65)),
+            ("thinkingText", rgb(124, 134, 140)),
+            ("selectedBg", rgb(223, 231, 236)),
+            ("scrollbarTrack", rgb(225, 227, 228)),
+            ("scrollbarThumb", rgb(150, 160, 164)),
+            ("searchMatchBg", rgb(237, 227, 221)),
+            ("searchMatchText", rgb(103, 113, 118)),
+            ("userMessageBg", rgb(223, 231, 236)),
+            ("userMessageText", rgb(59, 63, 65)),
+            ("customMessageBg", rgb(230, 228, 238)),
+            ("customMessageText", rgb(103, 113, 118)),
+            ("customMessageLabel", rgb(116, 89, 180)),
+            ("toolPendingBg", rgb(228, 229, 230)),
+            ("toolSuccessBg", rgb(222, 233, 225)),
+            ("toolErrorBg", rgb(238, 226, 225)),
+            ("toolTitle", rgb(59, 63, 65)),
+            ("toolOutput", rgb(103, 113, 118)),
+            ("mdHeading", rgb(143, 104, 2)),
+            ("mdLink", rgb(47, 120, 153)),
+            ("mdLinkUrl", rgb(103, 113, 118)),
+            ("mdCode", rgb(116, 89, 180)),
+            ("mdCodeBlock", rgb(51, 126, 88)),
+            ("mdCodeBlockBorder", rgb(103, 113, 118)),
+            ("mdQuote", rgb(103, 113, 118)),
+            ("mdQuoteBorder", rgb(103, 113, 118)),
+            ("mdHr", rgb(103, 113, 118)),
+            ("mdListBullet", rgb(116, 89, 180)),
+            ("toolDiffAdded", rgb(51, 126, 88)),
+            ("toolDiffRemoved", rgb(200, 37, 61)),
+            ("toolDiffContext", rgb(103, 113, 118)),
+            ("syntaxComment", rgb(103, 113, 118)),
+            ("syntaxKeyword", rgb(47, 120, 153)),
+            ("syntaxFunction", rgb(143, 104, 2)),
+            ("syntaxVariable", rgb(40, 122, 129)),
+            ("syntaxString", rgb(164, 84, 23)),
+            ("syntaxNumber", rgb(51, 126, 88)),
+            ("syntaxType", rgb(116, 89, 180)),
+            ("syntaxOperator", rgb(103, 113, 118)),
+            ("syntaxPunctuation", rgb(103, 113, 118)),
+            ("thinkingOff", rgb(194, 200, 202)),
+            ("thinkingMinimal", rgb(181, 196, 203)),
+            ("thinkingLow", rgb(159, 194, 213)),
+            ("thinkingMedium", rgb(162, 183, 224)),
+            ("thinkingHigh", rgb(181, 165, 232)),
+            ("thinkingXhigh", rgb(229, 133, 205)),
+            ("thinkingMax", rgb(254, 116, 121)),
+            ("bashMode", rgb(64, 151, 108)),
         ];
         for (k, want) in golden {
             assert_eq!(p.token(k), want, "token {k} 色值（pi light）");

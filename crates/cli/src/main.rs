@@ -5,12 +5,12 @@
 //! lifecycle、`stop/restart/logs` 报「daemon 全功能任务」exit 3；默认进入 TUI（自动拉起
 //! Runtime）；`--version` 打印占位值。
 
+use soxbot_cli::tui_session::{
+    TuiSessionArgs, pick_session_interactive, resolve_session_target, session_ref_dir,
+};
 use soxbot_cli::{
     BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
     UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
-};
-use soxbot_cli::tui_session::{
-    TuiSessionArgs, pick_session_interactive, resolve_session_target, session_ref_dir,
 };
 use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
@@ -116,8 +116,11 @@ fn apply_thinking_or_exit(
         },
         None => None,
     };
-    match soxbot_runtime::run::resolve_thinking_level(cli, role_level, &config.default_thinking_level)
-    {
+    match soxbot_runtime::run::resolve_thinking_level(
+        cli,
+        role_level,
+        &config.default_thinking_level,
+    ) {
         Ok(level) => config.default_thinking_level = level.as_str().to_string(),
         Err(e) => {
             eprintln!("soxbot: {e}");
@@ -339,7 +342,9 @@ fn verbose_dump(
     extra: &[(&str, String)],
 ) {
     // 口径（算什么）在 lib 侧单点：`cli::verbose::startup_lines`（可测）；本函数只管写。
-    for line in soxbot_cli::verbose::startup_lines(face, config, paths.root(), theme, offline, extra) {
+    for line in
+        soxbot_cli::verbose::startup_lines(face, config, paths.root(), theme, offline, extra)
+    {
         eprintln!("{line}");
     }
 }
@@ -853,9 +858,7 @@ fn run_tui_round(
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
     let mut loaded = soxbot_runtime::config::Config::load(&paths_r.root().join("config.json"))
-        .map_err(|e| {
-            format!("配置重读失败：{e}（config.json 损坏或被外部修改？修复后重试）")
-        })?;
+        .map_err(|e| format!("配置重读失败：{e}（config.json 损坏或被外部修改？修复后重试）"))?;
     // #124 CLI-3：CLI 面模型覆盖**每轮重放**——TUI 每轮重读盘上配置（#112-P1 热生效），
     // 覆盖须与之同生命周期；否则第二轮起静默失效（fail-silent 陷阱）。
     // #124 CLI-7：`--offline` 每轮强制关 net（覆盖盘上配置，不静默放行外发）。
@@ -908,10 +911,8 @@ fn run_tui_round(
         None => None,
     };
     // #124 CLI-6：每轮与 CLI 选择合流（否则角色策略重载会把 CLI 选择**冲掉**）。
-    let role_policy = soxbot_core::tools::registry::merge_cli_selection(
-        role_policy.as_ref(),
-        tool_sel,
-    );
+    let role_policy =
+        soxbot_core::tools::registry::merge_cli_selection(role_policy.as_ref(), tool_sel);
     let out = match cur {
         Some(id) => soxbot_runtime::run::run_once_in_session(
             &config_r,
@@ -1074,24 +1075,23 @@ fn cmd_tui(
     let workspace_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let scope = soxbot_core::session::scope_key(&workspace_cwd);
     // 裸 `-r`（Picker）：TUI 面弹终端选择器；其余走同一解析函数。
-    let seeded: Option<String> =
-        if matches!(plan.choice, soxbot_cli::args::SessionChoice::Picker) {
-            match pick_session_interactive(&sessions_dir, &scope) {
-                Ok(id) => Some(id),
-                Err(e) => {
-                    eprintln!("soxbot: {e}");
-                    std::process::exit(1);
-                }
+    let seeded: Option<String> = if matches!(plan.choice, soxbot_cli::args::SessionChoice::Picker) {
+        match pick_session_interactive(&sessions_dir, &scope) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                eprintln!("soxbot: {e}");
+                std::process::exit(1);
             }
-        } else {
-            match resolve_session_target(&plan, &sessions_dir, &scope) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("soxbot: {e}");
-                    std::process::exit(1);
-                }
+        }
+    } else {
+        match resolve_session_target(&plan, &sessions_dir, &scope) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("soxbot: {e}");
+                std::process::exit(1);
             }
-        };
+        }
+    };
     let session_args = TuiSessionArgs {
         sessions_dir: Some(sessions_dir.clone()),
         no_session: matches!(plan.choice, soxbot_cli::args::SessionChoice::NoSession),
@@ -1298,7 +1298,11 @@ fn cmd_tui(
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
-    soxbot_cli::tui_theme::init(Some(&theme_name), &paths.root().join("themes"), ui.no_themes);
+    soxbot_cli::tui_theme::init(
+        Some(&theme_name),
+        &paths.root().join("themes"),
+        ui.no_themes,
+    );
     if ui.verbose {
         verbose_dump(
             "tui",
@@ -1310,7 +1314,8 @@ fn cmd_tui(
                 ("技能数", skill_count.to_string()),
                 (
                     "渲染模式",
-                    ui.tui_mode_effective(config.tui_mode.as_deref()).to_string(),
+                    ui.tui_mode_effective(config.tui_mode.as_deref())
+                        .to_string(),
                 ),
             ],
         );
@@ -1341,15 +1346,18 @@ fn cmd_tui(
 mod tests {
     use super::*;
 
-
-
-
     /// #124 CLI-2：帮助面全 topic（总览 + 6 个子命令 + 未知 topic 退总览）。
     #[test]
     fn cli2_help_topics_all() {
         cmd_help(None);
         for t in [
-            "runtime", "doctor", "config", "install", "update", "init", "no-such-topic",
+            "runtime",
+            "doctor",
+            "config",
+            "install",
+            "update",
+            "init",
+            "no-such-topic",
         ] {
             cmd_help(Some(t.to_string()));
         }

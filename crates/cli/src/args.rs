@@ -477,7 +477,11 @@ impl SessionFlags {
 }
 
 /// 会话旗赋值（不吃值的旗 `value=None`；取值型由调用侧先取好）。
-fn session_flag_set(flag: &str, value: Option<&str>, s: &mut SessionFlags) -> Result<(), ArgsError> {
+fn session_flag_set(
+    flag: &str,
+    value: Option<&str>,
+    s: &mut SessionFlags,
+) -> Result<(), ArgsError> {
     let need = |v: Option<&str>| -> Result<String, ArgsError> {
         v.filter(|x| !x.is_empty())
             .map(str::to_string)
@@ -683,7 +687,11 @@ const MODEL_FLAG_NAMES: &[&str] = &[
 /// `--flag=value` 拆解（仅长形旗）。
 fn split_eq(t: &str) -> Option<(&str, &str)> {
     let (f, v) = t.split_once('=')?;
-    if f.starts_with("--") { Some((f, v)) } else { None }
+    if f.starts_with("--") {
+        Some((f, v))
+    } else {
+        None
+    }
 }
 
 /// 模型面旗赋值（`--flag=value` 与 `--flag value` 两形共用；重复取先出现者 + 告警）。
@@ -968,7 +976,8 @@ fn parse_tui_flags(
                 prompt.system_prompt = Some(s["--system-prompt=".len()..].to_string());
             }
             s if s.starts_with("--append-system-prompt=") => {
-                prompt.append_system_prompt = Some(s["--append-system-prompt=".len()..].to_string());
+                prompt.append_system_prompt =
+                    Some(s["--append-system-prompt=".len()..].to_string());
             }
             "-nc" | "--no-context-files" => prompt.no_context_files = true,
             "-t" | "--tools" | "-xt" | "--exclude-tools" => {
@@ -988,7 +997,11 @@ fn parse_tui_flags(
                 tool_names_push("--tools", &s["--tools=".len()..], list)?;
             }
             s if s.starts_with("--exclude-tools=") => {
-                tool_names_push("--exclude-tools", &s["--exclude-tools=".len()..], &mut tools.exclude)?;
+                tool_names_push(
+                    "--exclude-tools",
+                    &s["--exclude-tools=".len()..],
+                    &mut tools.exclude,
+                )?;
             }
             "-nt" | "--no-tools" => tools.no_tools = true,
             "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
@@ -1142,8 +1155,8 @@ where
             models: ModelFlags::default(),
             session: SessionFlags::default(),
             prompt: PromptFlags::default(),
-                tools: ToolFlags::default(),
-                ui: UiFlags::default(),
+            tools: ToolFlags::default(),
+            ui: UiFlags::default(),
         }); // 无参 = 默认 TUI
     };
     // TUI 入口旗（#107-T5；#124 CLI-4 扩会话面）：可任意组合进 TUI。
@@ -1196,9 +1209,8 @@ where
         || first.starts_with("--theme=")
         || first.starts_with("--use-theme=")
         || first.starts_with("--tui-mode=")
-        || split_eq(first).is_some_and(|(f, _)| {
-            MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f)
-        })
+        || split_eq(first)
+            .is_some_and(|(f, _)| MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f))
     {
         let f = parse_tui_flags(first, &mut it)?;
         return Ok(Command::Tui {
@@ -1313,7 +1325,8 @@ where
                         prompt.system_prompt = Some(s["--system-prompt=".len()..].to_string());
                     }
                     s if s.starts_with("--append-system-prompt=") => {
-                        prompt.append_system_prompt = Some(s["--append-system-prompt=".len()..].to_string());
+                        prompt.append_system_prompt =
+                            Some(s["--append-system-prompt=".len()..].to_string());
                     }
                     "-nc" | "--no-context-files" => prompt.no_context_files = true,
                     "-t" | "--tools" | "-xt" | "--exclude-tools" => {
@@ -1332,7 +1345,11 @@ where
                         tool_names_push("--tools", &s["--tools=".len()..], list)?;
                     }
                     s if s.starts_with("--exclude-tools=") => {
-                        tool_names_push("--exclude-tools", &s["--exclude-tools=".len()..], &mut tools.exclude)?;
+                        tool_names_push(
+                            "--exclude-tools",
+                            &s["--exclude-tools=".len()..],
+                            &mut tools.exclude,
+                        )?;
                     }
                     "-nt" | "--no-tools" => tools.no_tools = true,
                     "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
@@ -1668,7 +1685,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -1685,7 +1702,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -1961,21 +1978,28 @@ mod tests {
             );
         }
         assert!(parse_args(["--tui-mode"]).is_err(), "缺值应拒");
-        let Command::Tui { ui, .. } =
-            parse_args(["--tui-mode=fullscreen"]).expect("等号形应解析")
+        let Command::Tui { ui, .. } = parse_args(["--tui-mode=fullscreen"]).expect("等号形应解析")
         else {
             panic!("应 TUI")
         };
         assert_eq!(ui.tui_mode_name(), "fullscreen");
         // #142 DOC-6：生效名归并 = CLI > config > 缺省 **regular**（业主实测裁定；见常量注释）。
-        assert_eq!(ui.tui_mode_effective(None), "fullscreen", "CLI 显式 fullscreen");
+        assert_eq!(
+            ui.tui_mode_effective(None),
+            "fullscreen",
+            "CLI 显式 fullscreen"
+        );
         assert_eq!(
             ui.tui_mode_effective(Some("regular")),
             "fullscreen",
             "CLI 优先于 config"
         );
         let d = UiFlags::default();
-        assert_eq!(d.tui_mode_effective(None), "regular", "缺省 = inline 主屏（原生回滚）");
+        assert_eq!(
+            d.tui_mode_effective(None),
+            "regular",
+            "缺省 = inline 主屏（原生回滚）"
+        );
         assert_eq!(
             d.tui_mode_effective(Some("fullscreen")),
             "fullscreen",
@@ -1996,7 +2020,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmpdir");
         assert!(peek_tui_mode(tmp.path()).is_none(), "无 config.json ⇒ None");
         std::fs::write(tmp.path().join("config.json"), b"{not json").expect("写");
-        assert!(peek_tui_mode(tmp.path()).is_none(), "坏 JSON ⇒ None（不报错）");
+        assert!(
+            peek_tui_mode(tmp.path()).is_none(),
+            "坏 JSON ⇒ None（不报错）"
+        );
         std::fs::write(tmp.path().join("config.json"), br#"{"defaultModel":"m"}"#).expect("写");
         assert!(peek_tui_mode(tmp.path()).is_none(), "无 tuiMode 键 ⇒ None");
         std::fs::write(tmp.path().join("config.json"), br#"{"tuiMode":42}"#).expect("写");
@@ -2061,7 +2088,10 @@ mod tests {
         };
         assert_eq!(goal, "--foo", "目标槽天然吃字面（既有行为，未变）");
         // ⑥ 未给 `--` 时，`-p g` 之后的**未知旗**仍按旗报错（不被当文本吞掉）
-        assert!(parse_args(["-p", "g", "--nope"]).is_err(), "未给 -- 时仍解析旗");
+        assert!(
+            parse_args(["-p", "g", "--nope"]).is_err(),
+            "未给 -- 时仍解析旗"
+        );
     }
 
     /// **#124 CLI-7 补测（fail-loud 面）**：缺值 / 未知值 / 非法组合**必须**报错——
@@ -2146,11 +2176,15 @@ mod tests {
         };
         // 旗压过 config
         assert_eq!(
-            tui(&["--theme", "light"]).effective_theme(Some("mine")).unwrap(),
+            tui(&["--theme", "light"])
+                .effective_theme(Some("mine"))
+                .unwrap(),
             "light"
         );
         assert_eq!(
-            tui(&["--use-theme", "light"]).effective_theme(Some("mine")).unwrap(),
+            tui(&["--use-theme", "light"])
+                .effective_theme(Some("mine"))
+                .unwrap(),
             "light"
         );
         // `--no-themes` ⇒ system（**不问** config）
@@ -2162,9 +2196,11 @@ mod tests {
         assert_eq!(tui(&[]).effective_theme(Some("mine")).unwrap(), "mine");
         assert_eq!(tui(&[]).effective_theme(None).unwrap(), "system");
         // 冲突 ⇒ 经 effective_theme 一路传出来（fail-loud 不在 bin 侧另写一份）
-        assert!(tui(&["--theme", "a", "--use-theme", "b"])
-            .effective_theme(None)
-            .is_err());
+        assert!(
+            tui(&["--theme", "a", "--use-theme", "b"])
+                .effective_theme(None)
+                .is_err()
+        );
         // 「只影响 TUI」判定
         assert!(!tui(&[]).touches_ui_only());
         assert!(tui(&["--theme", "dark"]).touches_ui_only());
@@ -2185,7 +2221,7 @@ mod tests {
                     extra: vec!["a".into(), "b".into()],
                 },
                 mcp: McpFlags::default(),
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
@@ -2201,7 +2237,7 @@ mod tests {
                     extra: vec!["dir".into()],
                 },
                 mcp: McpFlags::default(),
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
@@ -2217,7 +2253,7 @@ mod tests {
                     extra: vec![],
                 },
                 mcp: McpFlags::default(),
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
@@ -2245,7 +2281,7 @@ mod tests {
                 },
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2380,7 +2416,7 @@ mod tests {
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
@@ -2393,7 +2429,7 @@ mod tests {
                 role: Some("architect".into()),
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
@@ -2413,7 +2449,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2435,7 +2471,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2452,7 +2488,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2481,7 +2517,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2498,7 +2534,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2515,7 +2551,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2532,7 +2568,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2549,7 +2585,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2567,7 +2603,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2600,7 +2636,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2660,7 +2696,7 @@ mod tests {
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
                 mode: RunMode::Json,
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 first: FirstArgs::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
@@ -2692,7 +2728,7 @@ mod tests {
                 role: None,
                 skills: SkillFlags::default(),
                 mcp: McpFlags::default(),
-            models: ModelFlags::default(),
+                models: ModelFlags::default(),
                 session: SessionFlags::default(),
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
@@ -2788,7 +2824,7 @@ mod tests {
         let cmd = parse_args(["-p", "x", "--role", "甲", "--role", "乙"]).expect("重复取先应成");
         let Command::RunPrint { role, .. } = cmd else {
             panic!("应 RunPrint");
-            };
+        };
         assert_eq!(role.as_deref(), Some("甲"), "取先出现者");
         // doctor 子命令未知附加旗。
         let e = parse_args(["doctor", "--bogus"]).expect_err("doctor extras 拒");
@@ -2804,13 +2840,13 @@ mod tests {
         let cmd = parse_args(["--role=丙", "--role=丁"]).expect("=-形重复应成");
         let Command::Tui { role, .. } = cmd else {
             panic!("应 Tui");
-            };
+        };
         assert_eq!(role.as_deref(), Some("丁"), "TUI =-形后值覆盖");
         // -p 面 =-形重复：警告 + 取先（403 警告臂）。
         let cmd = parse_args(["-p", "x", "--role=戊", "--role=己"]).expect("-p =-形重复应成");
         let Command::RunPrint { role, .. } = cmd else {
             panic!("应 RunPrint");
-            };
+        };
         assert_eq!(role.as_deref(), Some("戊"), "-p =-形取先");
     }
 
@@ -2836,20 +2872,20 @@ mod tests {
         let cmd = parse_args(["--mcp", "a=/x", "--mcp=b=/y"]).expect("应成");
         let Command::Tui { mcp, .. } = cmd else {
             panic!("应 TUI");
-            };
+        };
         assert_eq!(mcp.servers, vec!["a=/x".to_string(), "b=/y".to_string()]);
         assert!(!mcp.no_mcp);
         // -p 口。
         let cmd = parse_args(["-p", "目标", "--mcp", "s=/p"]).expect("应成");
         let Command::RunPrint { mcp, .. } = cmd else {
             panic!("应 RunPrint");
-            };
+        };
         assert_eq!(mcp.servers.len(), 1);
         // --no-mcp 单用。
         let cmd = parse_args(["--no-mcp"]).expect("应成");
         let Command::Tui { mcp, .. } = cmd else {
             panic!("应 TUI");
-            };
+        };
         assert!(mcp.no_mcp);
         assert!(mcp.servers.is_empty());
         // 互斥双向 fail-closed。
@@ -2875,18 +2911,18 @@ mod tests {
         let cmd = parse_args(["-p", "目标"]).expect("应成");
         let Command::RunPrint { mode, .. } = cmd else {
             panic!("应 RunPrint");
-            };
+        };
         assert_eq!(mode, RunMode::Json);
         // 显式 json/rpc。
         let cmd = parse_args(["-p", "目标", "--mode", "json"]).expect("应成");
         let Command::RunPrint { mode, .. } = cmd else {
             panic!("应 RunPrint");
-            };
+        };
         assert_eq!(mode, RunMode::Json);
         let cmd = parse_args(["-p", "目标", "--mode=rpc"]).expect("应成");
         let Command::RunPrint { mode, .. } = cmd else {
             panic!("应 RunPrint");
-            };
+        };
         assert_eq!(mode, RunMode::Rpc);
         // --mode tui 与 -p 互斥。
         assert!(parse_args(["-p", "目标", "--mode", "tui"]).is_err());
@@ -2909,7 +2945,7 @@ mod tests {
         v.extend_from_slice(argv);
         let Command::RunPrint { models, .. } = parse_args(v)? else {
             panic!("应 RunPrint");
-            };
+        };
         models.target()
     }
 
@@ -2953,14 +2989,18 @@ mod tests {
         let e = target_of(&["--provider", "a", "--model", "b/m"]).expect_err("应拒");
         assert!(e.to_string().contains("冲突"), "{e}");
         // `=` 形式。
-        let t = target_of(&["--provider=jingyuan", "--model=jingyuan/m", "--thinking=low"])
-            .expect("应成");
+        let t = target_of(&[
+            "--provider=jingyuan",
+            "--model=jingyuan/m",
+            "--thinking=low",
+        ])
+        .expect("应成");
         assert_eq!(t.thinking.as_deref(), Some("low"));
         // TUI 入口同样接受模型面旗。
         let cmd = parse_args(["--model", "jingyuan/m", "--api-key", "sk-x"]).expect("应成");
         let Command::Tui { models, .. } = cmd else {
             panic!("应 Tui");
-            };
+        };
         assert_eq!(models.model.as_deref(), Some("jingyuan/m"));
         assert_eq!(models.api_key.as_deref(), Some("sk-x"));
     }
@@ -2986,7 +3026,7 @@ mod tests {
     /// `--models` 白名单：命中成 / 不命中 fail-loud / 空清单 fail-loud。
     #[test]
     fn cli3_models_whitelist() {
-        let t = target_of(&["--model", "jingyuan/glm-5.3", "--models", "*glm*"]) .expect("命中应成");
+        let t = target_of(&["--model", "jingyuan/glm-5.3", "--models", "*glm*"]).expect("命中应成");
         assert_eq!(t.model, "glm-5.3");
         let e = target_of(&["--model", "jingyuan/gpt-4o", "--models", "*glm*,*sonnet*"])
             .expect_err("不命中应拒");
@@ -3056,12 +3096,12 @@ mod tests {
         let cmd = parse_args(["--api-key", "k1", "--api-key=k2"]).expect("应成");
         let Command::Tui { models, .. } = cmd else {
             panic!("应 Tui")
-            };
+        };
         assert_eq!(models.api_key.as_deref(), Some("k1"));
         let cmd = parse_args(["--models", "*a*", "--models=*b*"]).expect("应成");
         let Command::Tui { models, .. } = cmd else {
             panic!("应 Tui")
-            };
+        };
         assert_eq!(models.models.as_deref(), Some("*a*"));
         let t = target_of(&[
             "--provider",
@@ -3136,25 +3176,40 @@ mod tests {
         assert_eq!(plan_of(&["-p", "x", "--resume"]).unwrap().choice, C::Picker);
         assert_eq!(
             plan_of(&["-p", "x", "-r", "abc"]).unwrap().choice,
-            C::Resume(SessionRef { id: "abc".into(), dir: None })
+            C::Resume(SessionRef {
+                id: "abc".into(),
+                dir: None
+            })
         );
         assert_eq!(
             plan_of(&["-p", "x", "--resume=abc"]).unwrap().choice,
-            C::Resume(SessionRef { id: "abc".into(), dir: None })
+            C::Resume(SessionRef {
+                id: "abc".into(),
+                dir: None
+            })
         );
         // `-r` 后跟旗形 ⇒ 不当值（裸形式）；裸 Picker 与 --new 互斥。
         assert!(plan_of(&["-p", "x", "-r", "--new"]).is_err());
         // --session / --fork。
         assert_eq!(
             plan_of(&["-p", "x", "--session", "abc"]).unwrap().choice,
-            C::Resume(SessionRef { id: "abc".into(), dir: None })
+            C::Resume(SessionRef {
+                id: "abc".into(),
+                dir: None
+            })
         );
         assert_eq!(
             plan_of(&["-p", "x", "--fork", "abc"]).unwrap().choice,
-            C::Fork(SessionRef { id: "abc".into(), dir: None })
+            C::Fork(SessionRef {
+                id: "abc".into(),
+                dir: None
+            })
         );
         // --no-session。
-        assert_eq!(plan_of(&["-p", "x", "--no-session"]).unwrap().choice, C::NoSession);
+        assert_eq!(
+            plan_of(&["-p", "x", "--no-session"]).unwrap().choice,
+            C::NoSession
+        );
     }
 
     #[test]
@@ -3162,7 +3217,10 @@ mod tests {
         let p = plan_of(&["-p", "x", "--session", "/tmp/a/b/sid1.jsonl"]).unwrap();
         assert_eq!(
             p.choice,
-            SessionChoice::Resume(SessionRef { id: "sid1".into(), dir: Some("/tmp/a/b".into()) })
+            SessionChoice::Resume(SessionRef {
+                id: "sid1".into(),
+                dir: Some("/tmp/a/b".into())
+            })
         );
         // 有目录无 ID ⇒ 拒。
         assert!(plan_of(&["-p", "x", "--session", "/tmp/a.b/.jsonl"]).is_err());
@@ -3220,7 +3278,10 @@ mod tests {
             SessionChoice::Continue
         );
         assert_eq!(plan_of(&["--new"]).unwrap().choice, SessionChoice::New);
-        assert_eq!(plan_of(&["--no-session"]).unwrap().choice, SessionChoice::NoSession);
+        assert_eq!(
+            plan_of(&["--no-session"]).unwrap().choice,
+            SessionChoice::NoSession
+        );
         assert_eq!(
             plan_of(&["-n", "t", "--new"]).unwrap().name.as_deref(),
             Some("t")
@@ -3228,7 +3289,10 @@ mod tests {
         // 未知会话旗仍拒。
         assert!(parse_args(["--sessions"]).is_err());
         assert!(parse_args(["--fork"]).is_err(), "--fork 缺值应拒");
-        assert!(parse_args(["--session-dir"]).is_err(), "--session-dir 缺值应拒");
+        assert!(
+            parse_args(["--session-dir"]).is_err(),
+            "--session-dir 缺值应拒"
+        );
     }
 
     /// #124 CLI-4：`=` 形全覆盖（会话旗）+ `session_flag_set` 未知旗拒。
@@ -3237,11 +3301,17 @@ mod tests {
         use SessionChoice as C;
         assert_eq!(
             plan_of(&["-p", "x", "--session=abc"]).unwrap().choice,
-            C::Resume(SessionRef { id: "abc".into(), dir: None })
+            C::Resume(SessionRef {
+                id: "abc".into(),
+                dir: None
+            })
         );
         assert_eq!(
             plan_of(&["-p", "x", "--fork=abc"]).unwrap().choice,
-            C::Fork(SessionRef { id: "abc".into(), dir: None })
+            C::Fork(SessionRef {
+                id: "abc".into(),
+                dir: None
+            })
         );
         let p = plan_of(&["-p", "x", "--new", "--name=标题"]).unwrap();
         assert_eq!(p.choice, C::New);
@@ -3288,7 +3358,10 @@ mod tests {
             let p = plan_of(&["-p", "x", "--session", v]).unwrap();
             assert_eq!(
                 p.choice,
-                SessionChoice::Resume(SessionRef { id: id.into(), dir: dir.map(|d| d.to_string()) }),
+                SessionChoice::Resume(SessionRef {
+                    id: id.into(),
+                    dir: dir.map(|d| d.to_string())
+                }),
                 "{v}"
             );
         }

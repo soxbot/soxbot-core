@@ -695,7 +695,10 @@ mod tests {
         let tools = vec![tool("fs"), tool("bash")]; // 故意乱序：fs 在前
         let a = assemble(&config(&root, &caps, &tools, None));
         let b = assemble(&config(&root, &caps, &tools, None));
-        assert_eq!(a.prefix_text, b.prefix_text, "同一可用集必须 byte-identical");
+        assert_eq!(
+            a.prefix_text, b.prefix_text,
+            "同一可用集必须 byte-identical"
+        );
         // 工具定义段按名称排序（与传入顺序无关）。
         let (bash, fs) = (
             a.prefix_text.find("### tool bash").expect("bash"),
@@ -706,7 +709,10 @@ mod tests {
         let trimmed = vec![tool("fs")];
         let c = assemble(&config(&root, &caps, &trimmed, None));
         assert_ne!(a.prefix_text, c.prefix_text, "可用集变化必须反映到前缀");
-        assert!(!c.prefix_text.contains("### tool bash"), "被裁减的工具不得出现");
+        assert!(
+            !c.prefix_text.contains("### tool bash"),
+            "被裁减的工具不得出现"
+        );
         assert!(c.prefix_text.contains("### tool fs"), "保留的工具必须在");
         // 元数据同步反映可用性。
         assert_eq!(

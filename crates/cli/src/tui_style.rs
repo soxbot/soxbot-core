@@ -57,7 +57,8 @@ impl Role {
 #[cfg(test)]
 pub(crate) fn test_lock_globals() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let g = LOCK.lock()
+    let g = LOCK
+        .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // 取锁后**复位基线**：全局态是进程级静态，若上一个测试中途 panic（没走到还原）
     // 就会把 enabled=true / 别的主题漏给下一个测试 ⇒ 级联随机红（实测）。

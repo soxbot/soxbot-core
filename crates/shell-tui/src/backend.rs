@@ -418,7 +418,11 @@ impl Terminal {
         let bottom = self.height.saturating_sub(1);
         let cursor = render::frame_input_cursor(ctx, &frame).and_then(|(col, i)| {
             let row = start.saturating_add(i);
-            if row <= bottom { Some((col, row)) } else { None }
+            if row <= bottom {
+                Some((col, row))
+            } else {
+                None
+            }
         });
         self.last_cursor = cursor;
         self.paint_active_at(&frame, start, cursor)?;
@@ -550,8 +554,12 @@ impl Terminal {
                 Event::Resize(_, _) => Some(Key::Resize),
                 // #142 DOC-2：滚轮事件（仅在全屏开鼠标上报后才会到达）。
                 Event::Mouse(me) => Some(match me.kind {
-                    MouseEventKind::ScrollUp => Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT)),
-                    MouseEventKind::ScrollDown => Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT)),
+                    MouseEventKind::ScrollUp => {
+                        Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT))
+                    }
+                    MouseEventKind::ScrollDown => {
+                        Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT))
+                    }
                     // #142 DOC-4：左键按下 / 拖动 / 释放（坐标 0 基，SGR 1006）。
                     MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
                         Key::MouseDown(me.column as usize, me.row as usize)
@@ -881,8 +889,8 @@ mod tests {
                 mode: TuiMode::Regular,
                 last_doc_frame: None,
                 alt_down: false,
-            mouse: None,
-            last_cursor: None,
+                mouse: None,
+                last_cursor: None,
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -1219,7 +1227,8 @@ mod tests {
             width: 80,
             height: 24,
         };
-        t.paint_document(&["文档行".to_string()], &ctx).expect("no-op");
+        t.paint_document(&["文档行".to_string()], &ctx)
+            .expect("no-op");
         assert!(t.last_doc_frame.is_none(), "regular 不得记录自绘帧");
         t.leave_dump(&["文档行".to_string()], 10, None)
             .expect("no-op");

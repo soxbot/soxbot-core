@@ -9,7 +9,7 @@
 //!   models 数组形（带 id）→ soxbot 对象形（键=id）、pi 专有段（compat/input）丢弃+警告。
 
 use crate::error::RuntimeError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// 规划产物：文件名（config.json / models.json）→ 内容 + 警告清单。
@@ -32,16 +32,16 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
             models_path.display()
         )));
     }
-    let settings: Value = serde_json::from_str(
-        &std::fs::read_to_string(&settings_path)
-            .map_err(|e| RuntimeError::config(format!("读 {} 失败：{e}", settings_path.display())))?,
-    )
-    .map_err(|e| RuntimeError::config(format!("settings.json 解析失败：{e}")))?;
-    let pi_models: Value = serde_json::from_str(
-        &std::fs::read_to_string(&models_path)
-            .map_err(|e| RuntimeError::config(format!("读 {} 失败：{e}", models_path.display())))?,
-    )
-    .map_err(|e| RuntimeError::config(format!("models.json 解析失败：{e}")))?;
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).map_err(|e| {
+            RuntimeError::config(format!("读 {} 失败：{e}", settings_path.display()))
+        })?)
+        .map_err(|e| RuntimeError::config(format!("settings.json 解析失败：{e}")))?;
+    let pi_models: Value =
+        serde_json::from_str(&std::fs::read_to_string(&models_path).map_err(|e| {
+            RuntimeError::config(format!("读 {} 失败：{e}", models_path.display()))
+        })?)
+        .map_err(|e| RuntimeError::config(format!("models.json 解析失败：{e}")))?;
 
     let mut warnings: Vec<String> = Vec::new();
     let empty = serde_json::Map::new();
@@ -53,8 +53,9 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
     for (name, p) in providers {
         let key = p["apiKey"].as_str().unwrap_or("");
         if !key.starts_with('$') {
-            warnings
-                .push(format!("provider {name}：apiKey 非 $ENV 引用——跳过（不搬密钥）"));
+            warnings.push(format!(
+                "provider {name}：apiKey 非 $ENV 引用——跳过（不搬密钥）"
+            ));
             continue;
         }
         let raw_base = p["baseUrl"].as_str().unwrap_or("");
@@ -118,7 +119,10 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
     let cfg_str = serde_json::to_string_pretty(&cfg)
         .map_err(|e| RuntimeError::config(format!("config 序列化失败：{e}")))?;
     Ok(PiPlan {
-        files: vec![("config.json".into(), cfg_str), ("models.json".into(), models_str)],
+        files: vec![
+            ("config.json".into(), cfg_str),
+            ("models.json".into(), models_str),
+        ],
         warnings,
     })
 }

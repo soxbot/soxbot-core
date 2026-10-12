@@ -32,8 +32,7 @@ pub const RESET_ATTRS: &str = "\x1b[0m";
 /// （pi 同款分流）。
 pub const ENABLE_BUTTON_MOTION_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h";
 /// 鼠标上报（**含** any-motion `1003`）：非多路复用环境，用于 hover / 滚动条拖拽。
-pub const ENABLE_ALL_MOTION_MOUSE: &str =
-    "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
+pub const ENABLE_ALL_MOTION_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
 /// 关鼠标上报（逐项逆序关闭，pi 同款）。
 pub const DISABLE_MOUSE: &str = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 /// 隐藏光标（进屏时发；自绘模型自己管光标锚点）。
@@ -44,12 +43,7 @@ pub const HIDE_CURSOR: &str = "\x1b[?25l";
 /// 多路复用（`TMUX`/`ZELLIJ`/`STY` 环境变量，或 `TERM` 以 `tmux`/`screen` 开头）
 /// ⇒ 去掉 `1003` 运动上报；否则用全量档。
 #[must_use]
-pub fn mouse_tracking_sequence(
-    term: &str,
-    tmux: bool,
-    zellij: bool,
-    sty: bool,
-) -> &'static str {
+pub fn mouse_tracking_sequence(term: &str, tmux: bool, zellij: bool, sty: bool) -> &'static str {
     if tmux || zellij || sty || term.starts_with("tmux") || term.starts_with("screen") {
         ENABLE_BUTTON_MOTION_MOUSE
     } else {
@@ -204,7 +198,9 @@ pub fn dump_transcript<W: Write>(
 ) -> io::Result<usize> {
     let max_rows = max_rows.max(1);
     let start = lines.len().saturating_sub(max_rows);
-    if start > 0 && let Some(n) = notice {
+    if start > 0
+        && let Some(n) = notice
+    {
         write!(out, "\r\n\r\x1b[2K{n}")?;
     }
     for line in &lines[start..] {
@@ -299,7 +295,11 @@ mod tests {
         assert_eq!(
             DISABLE_MOUSE,
             concat!(
-                "\x1b[?1006l", "\x1b[?1004l", "\x1b[?1003l", "\x1b[?1002l", "\x1b[?1000l"
+                "\x1b[?1006l",
+                "\x1b[?1004l",
+                "\x1b[?1003l",
+                "\x1b[?1002l",
+                "\x1b[?1000l"
             ),
             "逐项逆序关闭"
         );
@@ -317,7 +317,10 @@ mod tests {
         assert!(first.starts_with(BEGIN_SYNCHRONIZED_OUTPUT));
         assert!(first.ends_with(END_SYNCHRONIZED_OUTPUT));
         for row in 1..=3 {
-            assert!(first.contains(&format!("\x1b[{row};1H\x1b[2K")), "首帧应写第 {row} 行");
+            assert!(
+                first.contains(&format!("\x1b[{row};1H\x1b[2K")),
+                "首帧应写第 {row} 行"
+            );
         }
         // 同帧：只剩同步输出包裹（零内容写）。
         let mut out2 = sink();
@@ -347,7 +350,10 @@ mod tests {
     fn paint_frame_places_cursor() {
         let mut out = sink();
         paint_frame(&mut out, None, &["x".into()], Some((3, 4))).expect("带光标");
-        assert!(s(&out).contains("\x1b[5;4H"), "光标应到 (col=3,row=4) 1 基 (4,5)");
+        assert!(
+            s(&out).contains("\x1b[5;4H"),
+            "光标应到 (col=3,row=4) 1 基 (4,5)"
+        );
         let mut out2 = sink();
         paint_frame(&mut out2, None, &["x".into()], None).expect("无光标");
         assert!(!s(&out2).contains("\x1b[5;4H"));
@@ -427,7 +433,11 @@ mod tests {
         assert_eq!(osc52("").as_deref(), Some("\u{1b}]52;c;\u{7}"));
         // 恰好不超：75000 字节 ⇒ 编码 100000 ⇒ 仍接受。
         let ok = "a".repeat(75_000);
-        assert_eq!(osc52(&ok).map(|s| s.len()), Some(100_000 + 8), "恰好上限 ⇒ 接受（前缀 ESC]52;c; 7 + base64 100000 + BEL 1）");
+        assert_eq!(
+            osc52(&ok).map(|s| s.len()),
+            Some(100_000 + 8),
+            "恰好上限 ⇒ 接受（前缀 ESC]52;c; 7 + base64 100000 + BEL 1）"
+        );
         // 超过一格即拒（不截断、不猜）。
         let too_long = "a".repeat(75_001);
         assert_eq!(osc52(&too_long), None, "超上限必须拒绝");

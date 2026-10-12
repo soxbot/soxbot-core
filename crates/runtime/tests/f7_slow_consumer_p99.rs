@@ -81,7 +81,10 @@ async fn f7_slow_consumer_p99_baseline_controlled() {
             tick.tick().await;
             match inj_bus.publish_body(delta_body("x")) {
                 Ok(seq) => {
-                    inj_stamps.lock().expect("账本锁").insert(seq, Instant::now());
+                    inj_stamps
+                        .lock()
+                        .expect("账本锁")
+                        .insert(seq, Instant::now());
                     inj_total.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 Err(_) => {
@@ -93,8 +96,7 @@ async fn f7_slow_consumer_p99_baseline_controlled() {
 
     // fast 消费者：全程连续排水；记录 (到达时刻, 窗口)。
     let mut fast_rx = bus.attach();
-    let fast_arrivals: Arc<Mutex<Vec<(u64, Instant, usize)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let fast_arrivals: Arc<Mutex<Vec<(u64, Instant, usize)>>> = Arc::new(Mutex::new(Vec::new()));
     let fast_sink = Arc::clone(&fast_arrivals);
     let fast_task = tokio::spawn(async move {
         let started = Instant::now();
@@ -106,7 +108,10 @@ async fn f7_slow_consumer_p99_baseline_controlled() {
             };
             match tokio::time::timeout(Duration::from_millis(1_500), fast_rx.recv()).await {
                 Ok(Some(env)) => {
-                    fast_sink.lock().expect("fast 账本").push((env.seq, Instant::now(), window));
+                    fast_sink
+                        .lock()
+                        .expect("fast 账本")
+                        .push((env.seq, Instant::now(), window));
                 }
                 _ => break, // None（断开）或超时（注入已收尾）⇒ 收尾
             }
@@ -115,8 +120,7 @@ async fn f7_slow_consumer_p99_baseline_controlled() {
 
     // slow 消费者：baseline 排水 → stall 停读 5s → recovery 排水 3s。
     let mut slow_rx = bus.attach();
-    let slow_arrivals: Arc<Mutex<Vec<(u64, Instant, usize)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let slow_arrivals: Arc<Mutex<Vec<(u64, Instant, usize)>>> = Arc::new(Mutex::new(Vec::new()));
     let slow_sink = Arc::clone(&slow_arrivals);
     let slow_task = tokio::spawn(async move {
         let started = Instant::now();
@@ -218,7 +222,12 @@ async fn f7_slow_consumer_p99_baseline_controlled() {
 
     // ── 判据 5：FIFO 保序（到达序严格递增）──
     for w in slow_seqs.windows(2) {
-        assert!(w[0] < w[1], "到达序必须严格递增（FIFO）：{} → {}", w[0], w[1]);
+        assert!(
+            w[0] < w[1],
+            "到达序必须严格递增（FIFO）：{} → {}",
+            w[0],
+            w[1]
+        );
     }
 
     println!(

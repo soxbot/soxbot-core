@@ -234,10 +234,7 @@ pub fn highlight(line: &str, from: usize, to: usize) -> String {
 }
 
 /// 若当前位置是 CSI/SGR 序列 ⇒ 消费并返回其原文（含 `ESC`）。
-fn sgr_seq(
-    ch: char,
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-) -> Option<String> {
+fn sgr_seq(ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
     if ch != '\u{1b}' || chars.peek() != Some(&'[') {
         return None;
     }
@@ -282,7 +279,11 @@ mod tests {
     fn release_distinguishes_click_from_drag() {
         let mut s = Selection::new();
         s.press(Spot::new(3, 4));
-        assert_eq!(s.release(Spot::new(3, 4)), Release::Click, "原位释放 = 点击");
+        assert_eq!(
+            s.release(Spot::new(3, 4)),
+            Release::Click,
+            "原位释放 = 点击"
+        );
         assert!(!s.press_active());
 
         let mut s = Selection::new();

@@ -297,7 +297,10 @@ mod tests {
         )
         .expect("写 models");
         let lines = run(&paths, "v", paths.root());
-        let cred = lines.iter().find(|l| l.name.contains("凭据")).expect("凭据行");
+        let cred = lines
+            .iter()
+            .find(|l| l.name.contains("凭据"))
+            .expect("凭据行");
         assert!(!cred.ok, "空变量名必须 ✘：{cred:?}");
         assert!(cred.detail.contains("变量名为空"), "{cred:?}");
     }
@@ -311,11 +314,8 @@ mod tests {
             template_config(paths.root()),
         )
         .expect("写 config");
-        std::fs::write(
-            paths.root().join("models.json"),
-            r#"{"providers":{}}"#,
-        )
-        .expect("写空 providers");
+        std::fs::write(paths.root().join("models.json"), r#"{"providers":{}}"#)
+            .expect("写空 providers");
         let lines = run(&paths, "v", paths.root());
         assert!(
             lines.iter().any(|l| l.detail.contains("providers 为空")),
