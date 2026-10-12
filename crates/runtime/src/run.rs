@@ -2703,8 +2703,7 @@ data: [DONE]\n\n";
             .expect("旗标优先 resolve 应成功");
         assert_eq!(a.model, "m2", "--advisor 旗标优先于 advisorModel");
         // 无旗标 ⇒ 存盘值 m1。
-        let b = advisor_for_view(&config, &paths, None, "mock/m1")
-            .expect("存盘 resolve 应成功");
+        let b = advisor_for_view(&config, &paths, None, "mock/m1").expect("存盘 resolve 应成功");
         assert_eq!(b.model, "m1", "无旗标 ⇒ config.advisorModel");
     }
 
