@@ -1282,6 +1282,11 @@ pub fn run_once_with_prompt(
         }),
     };
     let bash_config = BashConfig::default();
+    // ADR-031 D7：BgTaskRegistry（runtime 构造；output_dir = soxbot_home/bg-tasks/，sandbox_root = workspace）。
+    let bg_registry = soxbot_core::agent::bg_registry::BgTaskRegistry::new(
+        soxbot_home.join("bg-tasks"),
+        workspace.to_path_buf(),
+    );
     // #106-T6 角色 + #107-T5 技能段 + #111-D2 六段整合：assemble 单一真源
     // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。
     let skill_lib = SkillLibrary::discover(skills);
@@ -1336,6 +1341,8 @@ pub fn run_once_with_prompt(
     loop_.thinking = thinking;
     // #151：顾问模型 → AgentLoop.advisor（注入点① + D1① 拦截执行由 agent 侧负责）。
     loop_.advisor = advisor;
+    // ADR-031 D7：BgTaskRegistry → AgentLoop（注入点 + 析构 + bash_bg 工具面）。
+    loop_.bg_registry = Some(&bg_registry);
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;

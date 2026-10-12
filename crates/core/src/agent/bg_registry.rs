@@ -43,19 +43,26 @@ pub struct BgTaskRegistry {
     finished_rx: Receiver<TaskFinished>,
     finished_tx: Sender<TaskFinished>,
     output_dir: PathBuf,
+    sandbox_root: PathBuf,
     max_concurrent: usize,
+    /// 最近启动的任务（task_id, command）——bash_bg exec 后 agent loop take 派发 Started。
+    last_started: RefCell<Option<(String, String)>>,
 }
 
 impl BgTaskRegistry {
-    /// 构造（默认并发上限 4；runtime 从 RuntimePaths 传入 output_dir）。
+    /// 构造（默认并发上限 4；runtime 从 RuntimePaths 传入 output_dir + sandbox root）。
     #[must_use]
-    pub fn new(output_dir: PathBuf) -> Self {
-        Self::with_concurrency(output_dir, 4)
+    pub fn new(output_dir: PathBuf, sandbox_root: PathBuf) -> Self {
+        Self::with_concurrency(output_dir, sandbox_root, 4)
     }
 
     /// 构造（可配并发上限；测试用）。
     #[must_use]
-    pub fn with_concurrency(output_dir: PathBuf, max_concurrent: usize) -> Self {
+    pub fn with_concurrency(
+        output_dir: PathBuf,
+        sandbox_root: PathBuf,
+        max_concurrent: usize,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         fs::create_dir_all(&output_dir).ok();
         Self {
@@ -64,7 +71,9 @@ impl BgTaskRegistry {
             finished_rx: rx,
             finished_tx: tx,
             output_dir,
+            sandbox_root,
             max_concurrent,
+            last_started: RefCell::new(None),
         }
     }
 
@@ -86,9 +95,10 @@ impl BgTaskRegistry {
         let task_id = format!("bg-{}", *seq);
         drop(seq);
 
-        let child = Command::new("bash")
+        let child = Command::new("sh")
             .arg("-c")
             .arg(command)
+            .current_dir(&self.sandbox_root)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -134,6 +144,7 @@ impl BgTaskRegistry {
                 pid,
             },
         );
+        *self.last_started.borrow_mut() = Some((task_id.clone(), command.to_string()));
         Ok(task_id)
     }
 
@@ -170,6 +181,11 @@ impl BgTaskRegistry {
                 .spawn();
         }
     }
+
+    /// 取最近启动的任务（task_id, command）——bash_bg exec 后 agent loop take 派发 Started。
+    pub fn take_started(&self) -> Option<(String, String)> {
+        self.last_started.borrow_mut().take()
+    }
 }
 
 impl Drop for BgTaskRegistry {
@@ -188,7 +204,7 @@ mod tests {
     fn tc1_registry_lifecycle() {
         let dir = std::env::temp_dir().join("bg-tc1-test");
         let _ = fs::remove_dir_all(&dir);
-        let reg = BgTaskRegistry::new(dir.clone());
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
         let task_id = reg.register("echo hello").expect("注册应成功");
         assert!(task_id.starts_with("bg-"), "task_id 格式：{task_id}");
         // 监控线程 wait + send（轮询 try_recv，最多 2s）。
@@ -215,7 +231,7 @@ mod tests {
     fn tc3_concurrency_limit() {
         let dir = std::env::temp_dir().join("bg-tc3-test");
         let _ = fs::remove_dir_all(&dir);
-        let reg = BgTaskRegistry::with_concurrency(dir.clone(), 2);
+        let reg = BgTaskRegistry::with_concurrency(dir.clone(), std::env::temp_dir(), 2);
         // 注册 2 个长任务（占满并发）。
         let _id1 = reg.register("sleep 30").expect("第 1 个应成功");
         let _id2 = reg.register("sleep 30").expect("第 2 个应成功");
@@ -231,7 +247,7 @@ mod tests {
     fn tc4_orphan_report() {
         let dir = std::env::temp_dir().join("bg-tc4-test");
         let _ = fs::remove_dir_all(&dir);
-        let reg = BgTaskRegistry::new(dir.clone());
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
         let id = reg.register("sleep 30").expect("注册应成功");
         // 模拟 Run 结束清理：先消费已完成（无）→ orphaned → kill。
         while reg.try_recv_finished().is_some() {}
@@ -249,7 +265,7 @@ mod tests {
     fn d4_artifact_written() {
         let dir = std::env::temp_dir().join("bg-d4-test");
         let _ = fs::remove_dir_all(&dir);
-        let reg = BgTaskRegistry::new(dir.clone());
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
         let id = reg.register("echo artifact-test").expect("注册应成功");
         loop {
             if let Some(f) = reg.try_recv_finished() {
@@ -275,7 +291,7 @@ mod tests {
     fn tc_stderr_captured() {
         let dir = std::env::temp_dir().join("bg-stderr-test");
         let _ = fs::remove_dir_all(&dir);
-        let reg = BgTaskRegistry::new(dir.clone());
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
         let id = reg.register("echo out; echo err 1>&2").expect("注册应成功");
         let finished = loop {
             if let Some(f) = reg.try_recv_finished() {

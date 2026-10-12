@@ -506,7 +506,8 @@ impl<'a> AgentLoop<'a> {
                 let ctx =
                     ToolContext::new(self.sandbox, self.gate, self.bash_config, &self.net_config)
                         .with_role_policy(self.role_policy.as_ref())
-                        .with_image_auto_resize(self.image_auto_resize);
+                        .with_image_auto_resize(self.image_auto_resize)
+                        .with_bg_registry(self.bg_registry);
                 // #136 TUI-1：耗时由**本层**测量（呈现层不得猜）。
                 let started_at = std::time::Instant::now();
                 let result = self.registry.execute(&call.name, &args, &ctx);
@@ -530,6 +531,14 @@ impl<'a> AgentLoop<'a> {
                     summary: crate::agent::events::truncate_tool_text(&out.text),
                     duration_ms,
                 });
+                // ADR-031 D9：bash_bg 启动事件（register 已设 last_started → take 派发 Started）。
+                if call.name == "bash_bg" && ok {
+                    if let Some(bg) = self.bg_registry {
+                        if let Some((task_id, command)) = bg.take_started() {
+                            on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
+                        }
+                    }
+                }
                 messages.push(ChatMessage::tool_result_with_blocks(
                     &call.id, out.text, out.blocks,
                 ));
@@ -750,7 +759,13 @@ impl<'a> AgentLoop<'a> {
         }
         // ADR-031 D6/D10：Run 结束清理——先消费已完成（避免误报孤儿），再派发 orphaned + kill。
         if let Some(bg) = self.bg_registry {
+            // 消费已完成（注入点漏掉的——监控线程延迟）→ 派发 Finished（不丢事件）。
             while let Some(finished) = bg.try_recv_finished() {
+                on_event(&RunEvent::BackgroundTaskFinished {
+                    task_id: finished.task_id.clone(),
+                    exit_code: finished.exit_code,
+                    summary: finished.summary.clone(),
+                });
                 bg.remove(&finished.task_id);
             }
             for (task_id, command) in bg.orphaned() {
@@ -954,7 +969,7 @@ mod tests {
         let cfg = BashConfig::default();
         let bg_dir = std::env::temp_dir().join("bg-inject-test");
         let _ = std::fs::remove_dir_all(&bg_dir);
-        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone());
+        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
         let _id = bg.register("echo injected-result").expect("注册");
         // 等任务完成（监控线程 wait + send TaskFinished）。
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1001,7 +1016,7 @@ mod tests {
         let cfg = BashConfig::default();
         let bg_dir = std::env::temp_dir().join("bg-orphan-test");
         let _ = std::fs::remove_dir_all(&bg_dir);
-        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone());
+        let bg = crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
         let _id = bg.register("sleep 30").expect("注册");
         let mut loop_ = AgentLoop::new(
             "系统",
@@ -1028,6 +1043,68 @@ mod tests {
             "应有 BackgroundTaskOrphaned 事件"
         );
         bg.kill_all();
+        let _ = std::fs::remove_dir_all(&bg_dir);
+    }
+
+    /// ADR-031 TC-2：bash_bg 工具面——agent 调 bash_bg → 返回 task_id → 后台完成 → 下一轮注入。
+    #[test]
+    fn adr031_tc2_bash_bg_tool_round() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 第一轮：tool_call(bash_bg, echo tc2-done)；第二轮：stop。
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}{}",
+                sse_content("我来后台跑个命令。"),
+                sse_tool_call(0, Some("call-1"), Some("bash_bg"), r#"{"command":"sleep 1"}"#),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let bg_dir = std::env::temp_dir().join("bg-tc2-test");
+        let _ = std::fs::remove_dir_all(&bg_dir);
+        let bg = crate::agent::bg_registry::BgTaskRegistry::new(
+            bg_dir.clone(),
+            std::env::temp_dir(),
+        );
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.bg_registry = Some(&bg);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("测试 bash_bg", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.tool_calls_executed, 1);
+        // 确认 BackgroundTaskStarted 事件（bash_bg 启动）。
+        let evs = collector.events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::BackgroundTaskStarted { task_id, .. } if task_id.starts_with("bg-")
+            )),
+            "应有 BackgroundTaskStarted 事件"
+        );
+        // 确认 BackgroundTaskOrphaned 事件（Run 结束时 sleep 1 未完成 → orphaned + kill）。
+        // Finished 注入由 adr031_bg_task_finished_injected 覆盖（M1）；TC-2 聚焦「不阻塞回合 + Started 派发」。
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::BackgroundTaskOrphaned { task_id, .. } if task_id.starts_with("bg-")
+            )),
+            "应有 BackgroundTaskOrphaned 事件：{:?}",
+            evs.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&bg_dir);
     }
 

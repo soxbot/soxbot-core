@@ -68,10 +68,16 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 total: *total,
             })
         }
-        // ADR-031：后台任务事件 M1 先 Ignored（M2 TUI 呈现接入）。
-        RunEvent::BackgroundTaskStarted { .. }
-        | RunEvent::BackgroundTaskFinished { .. }
-        | RunEvent::BackgroundTaskOrphaned { .. } => UiAction::Ignored,
+        // ADR-031 D9：后台任务事件 TUI 呈现（M2）——Push 提示行（task_id + command/exit_code/summary）。
+        RunEvent::BackgroundTaskStarted { task_id, command } => {
+            UiAction::Push(format!("⧖ 后台任务 {task_id} 启动：{command}"))
+        }
+        RunEvent::BackgroundTaskFinished { task_id, exit_code, summary } => {
+            UiAction::Push(format!("✓ 后台任务 {task_id} 完成（exit {exit_code}）：{summary}"))
+        }
+        RunEvent::BackgroundTaskOrphaned { task_id, command } => {
+            UiAction::Push(format!("⚠ 后台任务 {task_id} 孤儿终止：{command}"))
+        }
     }
 }
 
