@@ -22,11 +22,17 @@ use ureq::unversioned::transport::{
 };
 use ureq::{Agent, Error};
 
-/// 把下游给的一切**读**超时统一替换为固定 `idle`。
+/// 读超时按「首字节前/后」分档（F1：T_first_byte 精度）。
+///
+/// - 首字节前（`!got_first_byte`）：`after = first_byte`（`min(T_first_byte, T_total)`）；
+/// - 首字节后（`got_first_byte`）：`after = idle`（`min(T_idle, T_total)`）；
+/// - `first_byte` 与 `idle` 相等时（如 `TINY_BUDGET`）⇒ 退化为固定值（同 ADR-029 §3 原形态）。
 #[derive(Debug)]
 struct FixedIdle<In> {
     inner: In,
+    first_byte: time::Duration,
     idle: time::Duration,
+    got_first_byte: bool,
 }
 
 impl<In: Transport> Transport for FixedIdle<In> {
@@ -39,11 +45,21 @@ impl<In: Transport> Transport for FixedIdle<In> {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
-        // ★ 唯一改动点：`after` 换成固定值（保留原 reason 便于诊断）。
-        self.inner.await_input(NextTimeout {
-            after: self.idle,
+        // F1：首字节前用 `first_byte`、后用 `idle`（保留原 reason 便于诊断）。
+        let after = if !self.got_first_byte {
+            self.first_byte
+        } else {
+            self.idle
+        };
+        let r = self.inner.await_input(NextTimeout {
+            after,
             reason: timeout.reason,
-        })
+        });
+        // 首个字节到达（socket 可读）⇒ 切换到 idle 档。
+        if matches!(r, Ok(true)) {
+            self.got_first_byte = true;
+        }
+        r
     }
 
     fn is_open(&mut self) -> bool {
@@ -58,6 +74,7 @@ impl<In: Transport> Transport for FixedIdle<In> {
 /// 追加在默认链**末尾**的连接器（ADR-029 §3：自动继承 socks/CONNECT/TCP/rustls 整条链）。
 #[derive(Debug)]
 struct FixedIdleConnector {
+    first_byte: time::Duration,
     idle: time::Duration,
 }
 
@@ -72,7 +89,9 @@ impl<In: Transport> Connector<In> for FixedIdleConnector {
         match chained {
             Some(t) => Ok(Some(Either::B(FixedIdle {
                 inner: t,
+                first_byte: self.first_byte,
                 idle: self.idle,
+                got_first_byte: false,
             }))),
             // 无上游即无可包装（默认链里不会发生）。
             None => Ok(None),
@@ -82,12 +101,17 @@ impl<In: Transport> Connector<In> for FixedIdleConnector {
 
 /// 以 **S1 形态**建 Agent（ADR-029 §3）。
 ///
-/// - `idle > 0` ⇒ 默认链 + 末尾固定空闲超时层（`after` 覆写）；
-/// - `idle = 0` ⇒ 看门狗关闭，产品原样（`DefaultConnector`，无包装层）。
+/// - `idle > 0` ⇒ 默认链 + 末尾分档超时层（首字节前 `first_byte`、后 `idle`；F1）；
+/// - `idle = 0` ⇒ 看门狗关闭，产品原样（`DefaultConnector`，无包装层）；
+/// - `first_byte = 0`（T_first_byte 关闭）⇒ 首字节前用 `idle`（不区分，同原形态）。
 ///
 /// 与产品 `Config` 的差异只在连接器面；`http_status_as_error(false)` 与
 /// `timeout_connect(10s)` 与既有 `new()` 保持一致。
-pub fn make_agent(config: ureq::config::Config, idle: std::time::Duration) -> Agent {
+pub fn make_agent(
+    config: ureq::config::Config,
+    first_byte: std::time::Duration,
+    idle: std::time::Duration,
+) -> Agent {
     if idle.is_zero() {
         // 看门狗关闭（§6.2：预算置 0 = 关闭）——回归产品原样，不装包装层。
         return Agent::with_parts(
@@ -96,7 +120,14 @@ pub fn make_agent(config: ureq::config::Config, idle: std::time::Duration) -> Ag
             DefaultResolver::default(),
         );
     }
+    // T_first_byte 关闭 ⇒ 首字节前用 idle（不区分，同原形态）。
+    let fb = if first_byte.is_zero() {
+        idle
+    } else {
+        first_byte
+    };
     let connector = DefaultConnector::default().chain(FixedIdleConnector {
+        first_byte: time::Duration::from_millis(fb.as_millis() as u64),
         idle: time::Duration::from_millis(idle.as_millis() as u64),
     });
     Agent::with_parts(config, connector, DefaultResolver::default())
@@ -162,7 +193,9 @@ mod tests {
         let idle = time::Duration::from_millis(1234);
         let mut fixed = FixedIdle {
             inner: probe(Some(true)),
+            first_byte: idle,
             idle,
+            got_first_byte: false,
         };
         let out = fixed.await_input(timeout(999)).expect("应透传结果");
         assert!(out);
@@ -183,7 +216,9 @@ mod tests {
     fn transmit_output_delegates_untouched() {
         let mut fixed = FixedIdle {
             inner: probe(Some(true)),
+            first_byte: time::Duration::from_millis(10),
             idle: time::Duration::from_millis(10),
+            got_first_byte: false,
         };
         fixed.transmit_output(0, timeout(555)).expect("应透传");
         assert_eq!(fixed.inner.seen.len(), 1);
@@ -199,7 +234,9 @@ mod tests {
     fn probes_delegate() {
         let mut fixed = FixedIdle {
             inner: probe(Some(true)),
+            first_byte: time::Duration::from_millis(10),
             idle: time::Duration::from_millis(10),
+            got_first_byte: false,
         };
         assert!(fixed.is_open());
         assert!(!fixed.is_tls());
@@ -210,16 +247,40 @@ mod tests {
     fn await_input_error_passes_through() {
         let mut fixed = FixedIdle {
             inner: probe(None),
+            first_byte: time::Duration::from_millis(10),
             idle: time::Duration::from_millis(10),
+            got_first_byte: false,
         };
         assert!(fixed.await_input(timeout(1)).is_err());
+    }
+
+    /// F1：首字节前用 `first_byte`、首字节后用 `idle`（T_first_byte 精度）。
+    #[test]
+    fn await_input_first_byte_then_idle_switches_after() {
+        let first_byte = time::Duration::from_millis(100);
+        let idle = time::Duration::from_millis(200);
+        let mut fixed = FixedIdle {
+            inner: probe(Some(true)),
+            first_byte,
+            idle,
+            got_first_byte: false,
+        };
+        // 首字节前：after = first_byte
+        fixed.await_input(timeout(999)).expect("应透传");
+        assert_eq!(
+            fixed.inner.seen[0].after, first_byte,
+            "首字节前用 first_byte"
+        );
+        // 首字节后：after = idle
+        fixed.await_input(timeout(999)).expect("应透传");
+        assert_eq!(fixed.inner.seen[1].after, idle, "首字节后用 idle");
     }
 
     /// idle=0 ⇒ 不装包装层（看门狗关闭路径可构造）。
     #[test]
     fn zero_idle_builds_plain_agent() {
         let config = ureq::config::Config::builder().build();
-        let _agent = make_agent(config, std::time::Duration::ZERO);
+        let _agent = make_agent(config, std::time::Duration::ZERO, std::time::Duration::ZERO);
     }
 
     /// idle>0 ⇒ S1 形态 Agent 可构造（连接器链在首次连接时才实例化，无法直接断言
@@ -227,6 +288,21 @@ mod tests {
     #[test]
     fn nonzero_idle_builds_wrapped_agent() {
         let config = ureq::config::Config::builder().build();
-        let _agent = make_agent(config, std::time::Duration::from_millis(50));
+        let _agent = make_agent(
+            config,
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(50),
+        );
+    }
+
+    /// F1：`first_byte=0`（T_first_byte 关闭）⇒ 首字节前用 idle（不区分，同原形态）。
+    #[test]
+    fn zero_first_byte_uses_idle() {
+        let config = ureq::config::Config::builder().build();
+        let _agent = make_agent(
+            config,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(50),
+        );
     }
 }
