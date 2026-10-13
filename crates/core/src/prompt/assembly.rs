@@ -802,7 +802,7 @@ mod tests {
         let p = assemble(&cfg);
         assert!(
             p.prefix_text.contains(
-                "== [4/6] skills ==\n技能：共 2 个（user 1 + workspace 1；/reload 热重载）"
+                "== [4/6] skills ==\n技能：共 2 个（builtin 0 + user 1 + workspace/extra 1；/reload 热重载）"
             ),
             "{}",
             p.prefix_text
@@ -839,9 +839,9 @@ mod tests {
             extra: Vec::new(),
         };
         let mut lib = crate::prompt::skills::SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 1);
+        assert_eq!(lib.count(), 7); // #162: 1 用户 + 6 内置
         let report = lib.reload(&roots); // 无变化重载：库仍可用
-        assert_eq!(report.count, 1);
+        assert_eq!(report.count, 7);
         let (_d2, root) = fixture(&[]);
         let caps = Capabilities::default();
         let cfg = AssemblyConfig {

@@ -2605,12 +2605,29 @@ data: [DONE]\n\n";
             let (mut sock, _) = listener.accept().expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
-            // **#135 根因修复**（同上）：退出条件并入 `while`，保留原语义
-            // 「读到请求头结束 + >200 字节」（历史在 body——再读一拍确保收全）。
+            // **#162 修复**：旧条件「>200 字节 + 见到 \r\n\r\n 即停」在内置技能
+            // （system prompt +~10KB）下只读到首块——历史被推出首块 ⇒ 断言随机红。
+            // 改按 content-length 读全 body（同 tc10 mock 模式）。
+            let mut header_end = 0usize;
+            let mut body_len = 0usize;
             let mut n = 1usize;
-            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+            while n > 0 && !(header_end > 0 && buf.len() >= header_end + body_len) {
                 n = sock.read(&mut tmp).unwrap_or(0);
                 buf.extend_from_slice(&tmp[..n]);
+                if header_end == 0
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = pos + 4;
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    body_len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                }
             }
             let _ = sock.write_all(sse.as_bytes());
             let _ = sock.flush();
@@ -2815,10 +2832,28 @@ data: [DONE]\n\n";
                 let (mut sock, _) = listener.accept().expect("accept");
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 8192];
+                // **#162 修复**：旧「>200 字节 + 见头终止即停」在内置技能大 prompt 下
+                // 只读首块（摘要/运行请求体被截）⇒ 断言随机红。按 content-length 读全。
+                let mut header_end = 0usize;
+                let mut body_len = 0usize;
                 let mut n = 1usize;
-                while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                while n > 0 && !(header_end > 0 && buf.len() >= header_end + body_len) {
                     n = sock.read(&mut tmp).unwrap_or(0);
                     buf.extend_from_slice(&tmp[..n]);
+                    if header_end == 0
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = pos + 4;
+                        let head = String::from_utf8_lossy(&buf[..pos]);
+                        body_len = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                    }
                 }
                 let body = String::from_utf8_lossy(
                     buf.windows(4)
