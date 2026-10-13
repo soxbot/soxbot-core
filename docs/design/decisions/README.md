@@ -47,6 +47,7 @@
 | [adr-029](adr-029-interrupt-blocking-read.md) | **中断阻塞读机制选型**：`DefaultConnector` 后追加固定空闲超时的 `Transport` 包装层（S1）——覆写 `NextTimeout.after` 为固定 `T_idle`，SO_RCVTIMEO 落 socket；实测 1.00×T_idle / 服务端侧关闭 5/5 / 零泄漏 / 零新增依赖；否 S2（线程泄漏）、S3（改动量大+新依赖） | accepted（2026-10-10 业主批准 + spike 覆盖率豁免；[#153](https://github.com/soxbot/soxbot-core/issues/153) 已关） |
 | [adr-030](adr-030-context-provenance.md) | **上下文装配来源标注（provenance）**：工具输出是数据/证据而非指令；**`is_tool_output` 标记驱动**包裹边界（amended：v1 仅 Role::Tool → 扩展到 Role::User task.finished，ChatMessage 加 `is_tool_output: bool`）；TUI/journal 保持原文；不承诺安全（缓解非防住） | accepted（amended 2026-10-12 业主批准 ADR-031 New-M1；原 2026-10-11 方案 B 落地） |
 | [adr-031](adr-031-background-task-wake.md) | **后台任务句柄与唤醒——`wake=task_result`**（长工具不锁回合）：独立 `bash_bg` 工具（schema 对齐 bash）/ 下一轮开始注入（**Role::User**，非重试轮）/ 纯内存句柄（run() 清理 kill+report 孤儿）/ 复用 bash 截断 / **mpsc 完成队列**（ADR-015 无锁，RefCell 范围澄清）/ Run 终止立即返回+孤儿 / **RunEvent 3 变体**；`task.finished` 适用 ADR-030 amended provenance 边界（`is_tool_output` 标记）；M1/M2/M3 三里程碑 | **accepted**（2026-10-12 业主批准；S2 终评干净；[#154](https://github.com/soxbot/soxbot-core/issues/154)） |
+| [adr-032](adr-032-context-compaction.md) | **上下文压缩与预算管理**（长会话不弃）：三层触发（自动阈值 0.8 / `/compact` 手动 / 失败引导）/ **Run 边界执行**（ADR-014 串行，Run 内维持 fail-closed）/ self-summarization 六段式模板（禁工具有界输出，失败 fail-closed 不静默截断）/ 配对完整性硬约束（不拆 tool_calls 对）/ **journal `Compact` 标记**（schema v2→v3，append-only 不改写）/ 装配层只认末个标记 / 工具输出统一预算（与压缩正交）/ `RunEvent::Compacted` + `/compact` `/context` 命令面 / 诚实计量（装配后口径，压缩成本不隐藏）；M1/M2/M3 三里程碑；**通往 pi 迁移的第一块硬骨头** | **draft**（S2 评审中） |
 
 ## 参考书目（外部）
 
