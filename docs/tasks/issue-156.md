@@ -1,6 +1,6 @@
 # Issue #156：输入框换行——Ctrl+J 插入换行
 
-> **状态**：实现完成（T1-T4 ✅ + 5 单测 + 门禁全绿）；T5 真机冒烟待做。
+> **状态**：实现完成（T1-T5 ✅ + 5 单测 + 门禁全绿 + 真机冒烟 3/3）。
 > **Issue**：[#156](https://github.com/soxbot/soxbot-core/issues/156)
 > **方案**：业主批准（2026-10-13）——对齐 pi `tui.input.newLine = ctrl+j`。
 
@@ -21,7 +21,7 @@
 | T2 | `LineEditor::insert` 放行 `\n`（`is_control() && c != '\n'`）+ `apply_key` 增 `CtrlJ` 分支 + `Char` 放行 `\n` | `9e4f9f6` |
 | T3 | 主循环 regular 模式 match 增 `Key::CtrlJ => line.insert('\n')` | `9e4f9f6` |
 | T4 | `build_frame`：reserved 动态化（4 + input_rows）+ 输入行多行渲染（首行 `> `，续行 `  `）；`frame_input_cursor` 多行光标定位（按 `\n` 找光标行 + 列）；`/hotkeys` 补 Ctrl+J 提示 | `9e4f9f6` |
-| T5 | 真机冒烟 | 待做 |
+| T5 | 真机冒烟 | ✅ 3/3 PASS（Ctrl+J 多行显示 + 多行 Enter 提交回显 + crossterm 0x0A/0x0D 区分验证） | `5764cfd` |
 
 **合并**：`9e4f9f6` → merge `5764cfd`。
 
