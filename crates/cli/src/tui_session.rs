@@ -2584,6 +2584,17 @@ pub fn run_tui(
                     }
                     continue;
                 }
+                // #158：行尾奇数个 `\` 且光标在末尾 → shell 续行（吞最后一个 `\`，插入 \n，不提交）。
+                {
+                    let text = line.text();
+                    if line.pos() == text.len()
+                        && soxbot_shell_tui::input::trailing_backslash_continues(text)
+                    {
+                        line.backspace();
+                        line.insert('\n');
+                        continue;
+                    }
+                }
                 let parsed = line.submit();
                 match parsed {
                     Ok(soxbot_shell_tui::slash::ParsedInput::Empty) => {}
@@ -2715,7 +2726,7 @@ pub fn run_tui(
                             }
                             SA::Hotkeys => {
                                 sb.push(
-                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+J 输入框换行 · Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n                                     ! 前缀直接执行 shell 命令（如 ! ls，输出不进对话）\n",
+                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+J 输入框换行 · \\ 行尾换行续行（shell 风格）· Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n                                     ! 前缀直接执行 shell 命令（如 ! ls，输出不进对话）\n",
                                 );
                             }
                             SA::Changelog => {
