@@ -1330,6 +1330,52 @@ fn resume_or_list(
 }
 
 /// `/compact`（诚实口径）：压缩（LLM 摘要）未实现——给出现状 + 等效替代（/fork n）。
+/// ADR-032 M3：`/context` 报告——上下文窗口使用快照。
+///
+/// 显示：模型窗口大小 / 装配后估算 token / 占用比例 / 自动触发阈值 / 消息条数 / 压缩历史。
+fn context_report(
+    config: &soxbot_runtime::config::Config,
+    paths: &soxbot_runtime::paths::RuntimePaths,
+    session_id: &str,
+) -> String {
+    match soxbot_runtime::run::context_snapshot(config, paths, session_id) {
+        Ok(snap) => {
+            let pct = if snap.context_window > 0 {
+                snap.est_tokens * 100 / snap.context_window
+            } else {
+                0
+            };
+            let threshold_pct = (snap.threshold * 100.0) as u64;
+            let mut out = format!(
+                "会话 {}：{} 条消息 · 估算 {} / {} token（{}%）· 自动阈值 {}%\n",
+                &session_id[..8.min(session_id.len())],
+                snap.message_count,
+                snap.est_tokens,
+                snap.context_window,
+                pct,
+                threshold_pct,
+            );
+            match snap.last_compact {
+                Some(info) => {
+                    out.push_str(&format!(
+                        "已压缩：cut_seq={} · kept_from_seq={} · 摘要 {} 字\n",
+                        info.cut_seq,
+                        info.kept_from_seq,
+                        info.summary.chars().count(),
+                    ));
+                }
+                None => out.push_str("未压缩过\n"),
+            }
+            out
+        }
+        Err(e) => format!("✘ 上下文快照失败：{e}\n"),
+    }
+}
+
+/// ADR-032 M3：`/compact` 废弃报告（保留供回退参考）。
+///
+/// M3 起 `/compact` 接真实行为（`compact_now`），本函数不再被调用。
+#[allow(dead_code)]
 fn compact_report(store: &soxbot_core::session::SessionStore, id: &str) -> String {
     match store.load_messages(id) {
         Ok(msgs) => format!(
@@ -2556,6 +2602,17 @@ pub fn run_tui(
                                     ));
                                 }
                             }
+                            // ADR-032 M3：运行中手动压缩拒绝（同步阻塞会卡 TUI）。
+                            SA::Compact => {
+                                sb.push("⏸ 运行中不可手动压缩——请等待运行结束后 /compact\n");
+                            }
+                            // ADR-032 M3：上下文快照（只读，运行中即时显示）。
+                            SA::Context => match session_cell.lock().expect("会话 cell").clone() {
+                                Some(id) => {
+                                    sb.push(&context_report(&config, &paths, &id));
+                                }
+                                None => sb.push("（无活动会话）\n"),
+                            },
                             _ => handled = false,
                         }
                         if handled {
@@ -3111,10 +3168,38 @@ pub fn run_tui(
                                 &soxbot_runtime::config_ops::config_path(&paths),
                             )),
                             SA::Compact => {
-                                match (session_cell.lock().expect("会话 cell").clone(), &store) {
-                                    (Some(id), Some(st)) => sb.push(&compact_report(st, &id)),
-                                    (None, _) => sb.push("（无活动会话）\n"),
-                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                // ADR-032 M3：手动压缩接真实行为（compact_now）。
+                                // 同步阻塞（手动压缩是低频操作；用户可 Ctrl+C 取消）。
+                                match session_cell.lock().expect("会话 cell").clone() {
+                                    Some(id) => {
+                                        let cancel = std::sync::Arc::new(
+                                            std::sync::atomic::AtomicBool::new(false),
+                                        );
+                                        sb.push("⏳ 正在压缩上下文…\n");
+                                        match soxbot_runtime::run::compact_now(
+                                            &config,
+                                            &paths,
+                                            &id,
+                                            &cancel,
+                                        ) {
+                                            Ok(r) => sb.push(&format!(
+                                                "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",
+                                                r.est_tokens_before,
+                                                r.est_tokens_after,
+                                                r.kept_messages,
+                                                r.compact_cost_tokens,
+                                            )),
+                                            Err(e) => sb.push(&format!("✘ 压缩失败：{e}\n")),
+                                        }
+                                    }
+                                    None => sb.push("（无活动会话）\n"),
+                                }
+                            }
+                            SA::Context => {
+                                // ADR-032 M3：上下文窗口使用快照。
+                                match session_cell.lock().expect("会话 cell").clone() {
+                                    Some(id) => sb.push(&context_report(&config, &paths, &id)),
+                                    None => sb.push("（无活动会话）\n"),
                                 }
                             }
                             SA::Copy => {
@@ -5556,6 +5641,83 @@ mod tests {
         );
     }
 
+    /// **ADR-032 M3 补盖**：排队态（运行中）`/compact` 拒绝回显 + `/context` 即时显示。
+    /// runner 挂起等取消 ⇒ 运行中输入两命令 ⇒ 断言拒绝行与快照行都在帧里。
+    #[test]
+    fn m3_queued_compact_rejected_context_shown() {
+        let mut backend = MockBackend::new(
+            text_keys("挂起任务")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/compact"))
+                .chain([Key::Enter])
+                .chain(text_keys("/context"))
+                .chain([Key::Enter])
+                .chain([Key::Esc])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, deps_tmp) = deps();
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("排队压缩").expect("建会话");
+        let sid = meta.id.clone();
+        drop(store);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
+            Some(Arc::new(|_cmd: &str| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            }));
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, cancel, on_event, _ask| {
+            for _ in 0..500 {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Cancelled,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: false,
+                compact_cost_tokens: 0,
+                contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(Some(sid))),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("运行中不可手动压缩"),
+            "运行中 /compact 应拒绝"
+        );
+        assert!(
+            backend.frames_contain("未压缩过") || backend.frames_contain("条消息"),
+            "运行中 /context 应即时显示快照"
+        );
+        drop(deps_tmp);
+    }
+
     /// TC-A1-2（T5）：运行中 Esc 取消 ⇒ 队列保留，回 idle 后自动出队执行。
     #[test]
     fn esc_preserves_queue_and_dequeues_after_cancel() {
@@ -5969,6 +6131,130 @@ mod tests {
     /// /status /model<set> /thinking<set> /settings /logs /copy(空会话臂) /compact
     /// /resume<列表臂> /view-prompt（单屏 Mock·逐臂断言帧文本）。
     #[test]
+    /// **ADR-032 M3**：`/context` 命令面——非排队态即时执行 ⇒ 回显上下文快照
+    ///（消息数 + 估算 token + 窗口 + 未压缩过）。deps() 环境有 models.json
+    ///（jingyuan）⇒ context_snapshot 走通（无网络请求，纯数据侧）。
+    #[test]
+    fn m3_context_command_shows_snapshot() {
+        let keys: Vec<Key> = text_keys("/context")
+            .into_iter()
+            .chain([Key::Enter])
+            .chain(text_keys("触发 runner"))
+            .chain([Key::Enter])
+            .chain(text_keys("/quit"))
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, false);
+        let (config, paths, workspace, info, deps_tmp) = deps();
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("快照").expect("建会话");
+        store
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                "你好世界",
+            )
+            .expect("写");
+        let sid = meta.id.clone();
+        drop(store);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(Some(sid))),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // deps() 的会话无 journal 压缩标记 ⇒ 未压缩过 + 消息数。
+        assert!(
+            backend.frames_contain("未压缩过") || backend.frames_contain("条消息"),
+            "/context 应回显快照"
+        );
+        drop(deps_tmp);
+    }
+
+    /// **ADR-032 M3 补盖**：`/context` 失败路径——models.json 缺失 ⇒
+    /// `context_report` Err 臂（fail-closed 回显 ✘）。
+    #[test]
+    fn m3_context_command_fails_without_models() {
+        let keys: Vec<Key> = text_keys("/context")
+            .into_iter()
+            .chain([Key::Enter])
+            .chain(text_keys("触发 runner"))
+            .chain([Key::Enter])
+            .chain(text_keys("/quit"))
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, false);
+        let (config, _paths, workspace, info, deps_tmp) = deps();
+        // 指向无 models.json 的根（deps() 的 paths 有 models.json ⇒ 必须换掉）。
+        let empty_root = deps_tmp.path().join("no-models");
+        std::fs::create_dir_all(&empty_root).expect("建空根");
+        let paths =
+            std::sync::Arc::new(soxbot_runtime::paths::RuntimePaths::from_root(&empty_root));
+        let store = soxbot_core::session::SessionStore::open(empty_root.join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("Err 臂").expect("建会话");
+        let sid = meta.id.clone();
+        drop(store);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(Some(sid))),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("上下文快照失败"),
+            "/context 应回显失败（models.json 缺失）"
+        );
+    }
+
+    #[test]
     fn d_wired_arms_dispatch_sweep() {
         let mut keys: Vec<Key> = Vec::new();
         for cmd in [
@@ -6049,7 +6335,9 @@ mod tests {
             "sox config set",
             "日志",
             "无助手回复可复制",
-            "/fork",
+            // ADR-032 M3：/compact 接真实行为——测试环境 models.json 无 apiKey
+            // ⇒ compact_now 模型选择失败回显（原「/fork n」提示已随 compact_report 退役）。
+            "压缩失败",
             // #149 P2：`/resume` 无参 = 键盘选择器（标题），无参 `/model` = 模型选择器（提示行带当前值）。
             "会话（本工作区）",
             "当前 glm-5.3",

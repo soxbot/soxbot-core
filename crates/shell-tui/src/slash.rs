@@ -16,6 +16,8 @@ pub enum SlashAction {
     Thinking,
     Settings,
     Compact,
+    /// ADR-032 M3：上下文窗口使用快照（token 估算 / 窗口 / 阈值 / 压缩历史）。
+    Context,
     Copy,
     Quit,
     Status,
@@ -65,6 +67,7 @@ impl SlashAction {
             SlashAction::Thinking => "/thinking",
             SlashAction::Settings => "/settings",
             SlashAction::Compact => "/compact",
+            SlashAction::Context => "/context",
             SlashAction::Copy => "/copy",
             SlashAction::Quit => "/quit",
             SlashAction::Status => "/status",
@@ -241,7 +244,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
     complete_with(input, max, &NoArgCompletions, &NoCommandCompletions)
 }
 
-pub const COMMANDS: [(&str, &str); 29] = [
+pub const COMMANDS: [(&str, &str); 30] = [
     ("/new", "新建会话"),
     ("/resume", "恢复历史会话（本工作区；Tab 切全部）"),
     ("/model", "切换模型"),
@@ -249,6 +252,7 @@ pub const COMMANDS: [(&str, &str); 29] = [
     ("/thinking", "思考档位"),
     ("/settings", "查看设置"),
     ("/compact", "压缩上下文"),
+    ("/context", "上下文窗口使用快照"),
     ("/copy", "复制上一条回复"),
     ("/quit", "退出"),
     ("/status", "会话状态快照"),
@@ -302,6 +306,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/thinking" => SlashAction::Thinking,
         "/settings" => SlashAction::Settings,
         "/compact" => SlashAction::Compact,
+        "/context" => SlashAction::Context,
         "/copy" => SlashAction::Copy,
         "/quit" => SlashAction::Quit,
         "/status" => SlashAction::Status,
@@ -555,6 +560,7 @@ mod tests {
             (SlashAction::Thinking, "/thinking"),
             (SlashAction::Settings, "/settings"),
             (SlashAction::Compact, "/compact"),
+            (SlashAction::Context, "/context"),
             (SlashAction::Copy, "/copy"),
             (SlashAction::Quit, "/quit"),
             (SlashAction::Status, "/status"),
@@ -585,7 +591,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 29);
+        assert_eq!(COMMANDS.len(), 30);
     }
 
     /// #157：`!` 前缀 ⇒ Shell（不进 LLM 上下文）；空 `!` ⇒ Empty。
