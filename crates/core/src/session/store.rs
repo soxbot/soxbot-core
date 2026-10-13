@@ -409,6 +409,31 @@ impl SessionStore {
         self.append_message_with_blocks(session_id, role, text, Vec::new())
     }
 
+    /// **#165**（ADR-032 确认-1 B）：追加带 provenance 标记的消息
+    ///（`is_tool_output=false` ⇒ 与 [`SessionStore::append_message`] 落盘字节一致）。
+    pub fn append_message_provenance(
+        &self,
+        session_id: &str,
+        role: Role,
+        text: &str,
+        is_tool_output: bool,
+    ) -> Result<MessageRecord, SessionError> {
+        let record = {
+            let mut j = SessionJournal::open(self.journal_path(session_id))?;
+            j.append_message_provenance(role, text, is_tool_output)?
+        };
+        {
+            let conn = self.lock()?;
+            conn.execute(
+                "UPDATE sessions SET message_count = message_count + 1, updated_at_ms = ?2
+                 WHERE id = ?1",
+                rusqlite::params![session_id, record.ts_ms],
+            )
+            .map_err(|e| SessionError::db("更新消息计数", e))?;
+        }
+        Ok(record)
+    }
+
     /// 追加一条**含保序内容块**的消息（#125 MM-1 落盘入口）。
     ///
     /// `blocks` 为空 ⇒ 与 [`SessionStore::append_message`] **完全等价**（纯文本行字节不变）。
@@ -822,8 +847,11 @@ impl SessionStore {
     ///
     /// 旧文件无 `blocks` ⇒ 由 `text` 降级还原（读取路径只增不改）。
     fn record_to_message(&self, m: &MessageRecord) -> Result<ChatMessage, SessionError> {
+        // **#165**：回放路径置位 provenance 标记（旧行 serde default=false ⇒ 零变化）。
         if m.blocks.is_empty() {
-            return Ok(ChatMessage::new(m.role, m.text.clone()));
+            let mut msg = ChatMessage::new(m.role, m.text.clone());
+            msg.is_tool_output = m.is_tool_output;
+            return Ok(msg);
         }
         let mut blocks = Vec::with_capacity(m.blocks.len());
         for b in &m.blocks {
@@ -836,7 +864,9 @@ impl SessionStore {
                 }
             }
         }
-        Ok(ChatMessage::from_blocks(m.role, blocks))
+        let mut msg = ChatMessage::from_blocks(m.role, blocks);
+        msg.is_tool_output = m.is_tool_output;
+        Ok(msg)
     }
 
     /// 前缀复制（#106-T2 /fork /clone）：`upto`=journal **seq 上限（含）**；None=全量
@@ -2400,5 +2430,100 @@ mod tests {
             store.load_messages(&meta.id).expect("读").is_empty(),
             "失败不得留下半条消息"
         );
+    }
+}
+
+// ═══ #165：provenance 回放缺口修复测试（ADR-032 确认-1 B）═══
+#[cfg(test)]
+mod i165_tests {
+    use super::*;
+
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("soxbot-i165-{tag}-{}-{}", tag, std::process::id()));
+        std::fs::create_dir_all(&d).expect("建临时根");
+        d
+    }
+
+    #[test]
+    fn i165_append_and_replay_provenance_roundtrip() {
+        let root = tmp_root("rt");
+        let store = SessionStore::open(root.join("sessions"), None).expect("开库");
+        let meta = store.create_session("I165").expect("建会话");
+        // 普通 User 消息（false ⇒ 不落键）。
+        store
+            .append_message(&meta.id, Role::User, "普通目标")
+            .expect("写普通消息");
+        // provenance 消息（true ⇒ 落键）。
+        let rec = store
+            .append_message_provenance(
+                &meta.id,
+                Role::User,
+                "[后台任务 t1 完成] exit: 0\n摘要",
+                true,
+            )
+            .expect("写 provenance 消息");
+        assert!(rec.is_tool_output, "写入返回的记录须带标记");
+
+        // 回放：load_messages 置位。
+        let hist = store.load_messages(&meta.id).expect("读历史");
+        assert_eq!(hist.len(), 2);
+        assert!(!hist[0].is_tool_output, "普通消息不置位");
+        assert!(hist[1].is_tool_output, "provenance 消息回放置位");
+
+        // 装配后历史（load_assembled_history）同样置位（无压缩标记路径）。
+        let assembled = store.load_assembled_history(&meta.id).expect("装配历史");
+        assert!(assembled[1].is_tool_output, "装配路径同样置位");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn i165_false_flag_serializes_to_old_bytes() {
+        // false ⇒ 序列化省略键 ⇒ 旧格式字节兼容（旧读者零变化）。
+        let rec_false = MessageRecord {
+            seq: 1,
+            ts_ms: 0,
+            role: Role::User,
+            text: "x".into(),
+            blocks: Vec::new(),
+            is_tool_output: false,
+        };
+        let json = serde_json::to_string(&rec_false).expect("序列化");
+        assert!(
+            !json.contains("is_tool_output"),
+            "false 不得落键（字节兼容）：{json}"
+        );
+        // 旧格式行（无键）⇒ serde default false。
+        let old_line = r#"{"seq":1,"ts_ms":0,"role":"user","text":"x"}"#;
+        let back: MessageRecord = serde_json::from_str(old_line).expect("旧格式必须可读");
+        assert!(!back.is_tool_output, "旧行 default false");
+        let rec_true = MessageRecord {
+            is_tool_output: true,
+            ..rec_false.clone()
+        };
+        let json_true = serde_json::to_string(&rec_true).expect("序列化");
+        assert!(
+            json_true.contains("\"is_tool_output\":true"),
+            "true 须落键：{json_true}"
+        );
+    }
+
+    #[test]
+    fn i165_old_journal_file_reads_flag_false() {
+        // 手写旧格式 journal 文件（无 is_tool_output 键）⇒ 读取零变化（只增不改）。
+        let root = tmp_root("old");
+        let store = SessionStore::open(root.join("sessions"), None).expect("开库");
+        let meta = store.create_session("I165Old").expect("建会话");
+        let path = store.journal_path(&meta.id);
+        let old = format!(
+            "{{\"type\":\"header\",\"schema_version\":3,\"session_id\":\"{}\",\"created_at_ms\":1}}\n{{\"type\":\"message\",\"seq\":1,\"ts_ms\":2,\"role\":\"user\",\"text\":\"旧消息\"}}\n",
+            meta.id
+        );
+        std::fs::write(&path, old).expect("写旧格式 journal");
+        let hist = store.load_messages(&meta.id).expect("读旧文件");
+        assert_eq!(hist.len(), 1);
+        assert!(hist[0].text_ref() == "旧消息");
+        assert!(!hist[0].is_tool_output, "旧文件无键 ⇒ default false");
+        std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -214,6 +214,7 @@ impl SessionJournal {
             role,
             text: text.to_string(),
             blocks: blocks.clone(),
+            is_tool_output: false,
         };
         self.write_and_remember(line)?;
         Ok(MessageRecord {
@@ -222,6 +223,37 @@ impl SessionJournal {
             role,
             text: text.to_string(),
             blocks,
+            is_tool_output: false,
+        })
+    }
+
+    /// **#165**：追加一条带 provenance 标记的消息（ADR-032 确认-1 B——轻量 bool，
+    /// 不扩 Tool/tool_calls 口径）。`is_tool_output=false` ⇒ 与
+    /// [`SessionJournal::append_message_with_blocks`] 落盘字节完全一致。
+    pub fn append_message_provenance(
+        &mut self,
+        role: Role,
+        text: &str,
+        is_tool_output: bool,
+    ) -> Result<MessageRecord, SessionError> {
+        let seq = self.next_seq;
+        let ts_ms = now_ms();
+        let line = JournalLine::Message {
+            seq,
+            ts_ms,
+            role,
+            text: text.to_string(),
+            blocks: Vec::new(),
+            is_tool_output,
+        };
+        self.write_and_remember(line)?;
+        Ok(MessageRecord {
+            seq,
+            ts_ms,
+            role,
+            text: text.to_string(),
+            blocks: Vec::new(),
+            is_tool_output,
         })
     }
 
@@ -333,12 +365,14 @@ impl SessionJournal {
                     role,
                     text,
                     blocks,
+                    is_tool_output,
                 } => Some(MessageRecord {
                     seq: *seq,
                     ts_ms: *ts_ms,
                     role: *role,
                     text: text.clone(),
                     blocks: blocks.clone(),
+                    is_tool_output: *is_tool_output,
                 }),
                 _ => None,
             })
@@ -618,6 +652,7 @@ mod tests {
                 role: Role::User,
                 text: "无换行".into(),
                 blocks: Vec::new(),
+                is_tool_output: false,
             };
             f.write_all(serde_json::to_string(&line).expect("序列化").as_bytes())
                 .expect("写");

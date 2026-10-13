@@ -863,6 +863,7 @@ mod tests {
                 role: Role::User,
                 text: format!("消息内容{i}占位占位占位"), // ~10 token
                 blocks: Vec::new(),
+                is_tool_output: false,
             })
             .collect();
         let (cut, kept, n) = compute_cut_seq(&msgs, 0.25, 100, 0);
@@ -886,6 +887,7 @@ mod tests {
             role: Role::User,
             text: "短".into(),
             blocks: Vec::new(),
+            is_tool_output: false,
         }];
         let (cut, _kept, n) = compute_cut_seq(&msgs, 0.25, 10000, 0);
         assert_eq!(cut, 2, "全部在预算内 ⇒ cut_seq = 末尾 seq + 1");
