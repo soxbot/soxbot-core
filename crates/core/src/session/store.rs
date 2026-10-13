@@ -1286,6 +1286,38 @@ mod tests {
         }
     }
 
+    /// **ADR-032**：`last_compact_info` + `load_assembled_history` 无标记路径。
+    #[test]
+    fn adr032_last_compact_info_and_no_marker_path() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("compact info").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "消息一")
+            .expect("写");
+        // 无 Compact 标记 ⇒ last_compact_info 返回 None。
+        assert!(
+            store.last_compact_info(&meta.id).expect("查").is_none(),
+            "无标记 ⇒ None"
+        );
+        // 无标记 ⇒ load_assembled_history == load_messages（零行为变化）。
+        let assembled = store.load_assembled_history(&meta.id).expect("装配");
+        let raw = store.load_messages(&meta.id).expect("原始");
+        assert_eq!(assembled.len(), raw.len(), "无标记 ⇒ 装配=原始");
+        assert_eq!(assembled[0].text_ref(), raw[0].text_ref());
+        // 加 Compact 标记后 ⇒ last_compact_info 返回 Some。
+        store
+            .append_compact(&meta.id, 2, 2, "摘要", 100, 50, 10)
+            .expect("落盘");
+        let info = store
+            .last_compact_info(&meta.id)
+            .expect("查")
+            .expect("有标记");
+        assert_eq!(info.cut_seq, 2);
+        assert_eq!(info.kept_from_seq, 2);
+        assert_eq!(info.summary, "摘要");
+    }
+
     /// #108-T8 波16：runs_of 非空遍历（start_run 落行 ⇒ RunRecord 投影）。
     #[test]
     fn t8_runs_of_nonempty_projection() {
