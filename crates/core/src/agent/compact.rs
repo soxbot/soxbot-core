@@ -660,6 +660,52 @@ mod tests {
     }
 
     #[test]
+    fn tc11b_fallback_retry_succeeds() {
+        // 回退成功路径：第一次超窗 ⇒ 减半重试 ⇒ 第二次不超窗。
+        // 参数精确构造：6 条消息(各 ~15 token) + ctx=60 + keep_ratio=0.5 + 摘要 40 token。
+        // 第一次：kept=2(30t) + summary(40t) + goal(5t) = 75 > 60 ⇒ 超窗。
+        // 减半：kept=1(15t) + summary(40t) + goal(5t) = 60 ≤ 60 ⇒ 成功。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("TC-11b").expect("建会话");
+        for i in 1..=6 {
+            store
+                .append_message(
+                    &meta.id,
+                    if i % 2 == 1 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    &format!("消息{i}占位占位占位"),
+                )
+                .expect("写");
+        }
+        let sel = test_sel(60);
+        // 摘要 = 160 字符 ASCII ≈ 40 token。
+        let transport = ScriptedTransport::new(&"a".repeat(160));
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.5,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let result = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
+        )
+        .expect("TC-11b：回退成功");
+        assert!(
+            result.est_tokens_after <= sel.caps.context_window,
+            "回退后不超窗"
+        );
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            2,
+            "TC-11b：发了两次摘要请求（原始 + 回退）"
+        );
+    }
+
+    #[test]
     fn tc13_compact_result_fields() {
         // TC-13：CompactResult 字段完整性（est_after < est_before + summary 非空 + cost 记录）。
         let (_dir, store) = open_store();
