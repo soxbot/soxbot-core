@@ -90,6 +90,32 @@ impl From<&str> for ToolOutput {
     }
 }
 
+/// ADR-032 D7：全部工具输出的**统一上限**（与 fs read 的 `READ_LIMIT` 同口径 256KB）。
+///
+/// 现状各工具自带防线（bash 64KB/流、fs 256KB、git 200KB），但 net fetch（2MB）、
+/// search grep（行长无界）、MCP 动态工具（无 cap）存在单条输出爆炸缺口——
+/// 本上限在 registry 派发层**单点收口**，与压缩（M1）正交。
+pub const TOOL_OUTPUT_LIMIT: usize = 256 * 1024;
+
+/// ADR-032 D7：统一截断（UTF-8 安全；超限 ⇒ 截断 + 尾注）。
+///
+/// 只作用于 `text` 投影；`blocks`（图像等二进制内容块）不适用文本截断（另有限制面）。
+/// 派发层单点调用（[`crate::tools::registry`]），各工具内部防线保留（纵深防御）。
+#[must_use]
+pub fn cap_tool_output(mut out: ToolOutput) -> ToolOutput {
+    if out.text.len() > TOOL_OUTPUT_LIMIT {
+        let mut end = TOOL_OUTPUT_LIMIT;
+        while end > 0 && !out.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.text.truncate(end);
+        out.text.push_str(&format!(
+            "\n…[工具输出已统一截断：超过 {TOOL_OUTPUT_LIMIT} 字节]"
+        ));
+    }
+    out
+}
+
 impl std::fmt::Display for ToolOutput {
     /// 展示用 = **文本投影**（内容块不参与文本展示；TUI 侧自行以摘要行呈现）。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -135,5 +161,53 @@ mod tests {
         let b = ToolOutput::with_blocks("看图", Vec::new());
         assert!(!b.has_blocks());
         assert_eq!(b.text, "看图");
+    }
+
+    /// ADR-032 D7：未超限 ⇒ 原样通过（零行为变化）。
+    #[test]
+    fn d7_cap_under_limit_unchanged() {
+        let out = ToolOutput::text("正常输出");
+        let capped = cap_tool_output(out);
+        assert_eq!(capped.text, "正常输出");
+        assert!(!capped.has_blocks());
+    }
+
+    /// ADR-032 D7：超限 ⇒ UTF-8 安全截断 + 尾注。
+    #[test]
+    fn d7_cap_over_limit_truncates_with_marker() {
+        let big = "a".repeat(TOOL_OUTPUT_LIMIT + 1);
+        let capped = cap_tool_output(ToolOutput::text(big));
+        assert!(capped.text.contains("工具输出已统一截断"), "缺尾注");
+        // 截断后 = LIMIT 字节内容 + 尾注 ⇒ 必然 > LIMIT 但 ≤ LIMIT + 64。
+        assert!(capped.text.len() > TOOL_OUTPUT_LIMIT);
+        assert!(capped.text.len() <= TOOL_OUTPUT_LIMIT + 64, "截断过头");
+        assert!(capped.text.len() < TOOL_OUTPUT_LIMIT + 100_000, "没截");
+    }
+
+    /// ADR-032 D7：多字节边界安全（不切半个字符，无 panic）。
+    #[test]
+    fn d7_cap_utf8_boundary_safe() {
+        // 填充到 LIMIT 后接多字节字符（限值处可能落在字符中间）。
+        let mut s = "a".repeat(TOOL_OUTPUT_LIMIT - 1);
+        s.push_str("中文中文"); // 每字 3 字节，必然跨过 LIMIT
+        let capped = cap_tool_output(ToolOutput::text(s));
+        assert_eq!(capped.text.len(), capped.text.len()); // 无 panic 即证明
+        assert!(capped.text.is_char_boundary(capped.text.len()));
+        assert!(capped.text.contains("统一截断"));
+        // 截断点落在字符边界上：截断内容 + 尾注的总长 ≤ LIMIT + 尾注长。
+        assert!(capped.text.len() <= TOOL_OUTPUT_LIMIT + 64);
+    }
+
+    /// ADR-032 D7：blocks 不受文本截断影响（图像等二进制另有限制面）。
+    #[test]
+    fn d7_cap_preserves_blocks() {
+        let block = crate::provider::client::ContentBlock::Image(
+            crate::provider::client::ImageBlock::new("image/png", vec![1, 2, 3]),
+        );
+        let out = ToolOutput::with_blocks("x".repeat(TOOL_OUTPUT_LIMIT + 10), vec![block]);
+        let capped = cap_tool_output(out);
+        assert_eq!(capped.blocks.len(), 1, "blocks 必须原样保留");
+        assert!(capped.has_blocks());
+        assert!(capped.text.contains("统一截断"));
     }
 }
