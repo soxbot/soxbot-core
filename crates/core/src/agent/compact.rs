@@ -1,0 +1,445 @@
+//! **ADR-032**：上下文压缩（compaction）——长会话不弃。
+//!
+//! 触发：会话层装配后估算 ≥ `compact_threshold × context_window` ⇒ 先压缩再进 Run。
+//! 压缩器：self-summarization（六段式模板，禁工具有界输出）。
+//! 持久化：journal `Compact` 标记（append-only 不改写）。
+//! 失败 ⇒ fail-closed（`CompactFailed`），不降级为静默截断（R3）。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::provider::capability::estimate_tokens;
+use crate::provider::client::{ChatMessage, ChatRequest, ChatTransport, StreamEvent, StreamUsage};
+use crate::provider::config::SelectedModel;
+use crate::provider::thinking::ThinkingLevel;
+use crate::session::model::{MessageRecord, Role};
+use crate::session::store::SessionStore;
+
+/// 压缩配置（runtime 层 `CompactConfig` 的 core 侧投影）。
+#[derive(Debug, Clone, Copy)]
+pub struct CompactParams {
+    /// 自动触发阈值（占 `context_window` 比例；`0.0` = 关闭自动压缩）。
+    pub threshold: f64,
+    /// 尾部保留比例（占 `context_window`）。
+    pub keep_ratio: f64,
+    /// 压缩摘要请求的 `max_tokens` 上限。
+    pub max_summary_tokens: u64,
+    /// 保留段最少消息条数。
+    pub min_keep_messages: usize,
+}
+
+/// 压缩结果（落盘 + 事件派发用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactResult {
+    /// 压缩点（`seq < cut_seq` 的 Message 被摘要覆盖）。
+    pub cut_seq: u64,
+    /// 保留段起点（= `cut_seq`）。
+    pub kept_from_seq: u64,
+    /// 六段式摘要全文。
+    pub summary: String,
+    /// 压缩前装配估算。
+    pub est_tokens_before: u64,
+    /// 压缩后装配估算（含摘要）。
+    pub est_tokens_after: u64,
+    /// 压缩请求自身消耗（诚实计量）。
+    pub compact_cost_tokens: u64,
+    /// 保留段消息条数。
+    pub kept_messages: usize,
+}
+
+/// 压缩失败（fail-closed；不降级为静默截断）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompactError {
+    /// provider 报错（含超时）。
+    ProviderError(String),
+    /// 空输出（模型返回空摘要）。
+    EmptyOutput,
+    /// 小窗口回退后仍超窗。
+    StillOverLimit { est_after: u64, context_window: u64 },
+}
+
+impl std::fmt::Display for CompactError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProviderError(e) => {
+                write!(f, "压缩失败（provider 错误）：{e}")
+            }
+            Self::EmptyOutput => write!(f, "压缩失败（模型返回空摘要）"),
+            Self::StillOverLimit {
+                est_after,
+                context_window,
+            } => write!(
+                f,
+                "压缩后仍超窗（{est_after} > {context_window}）——请换更大窗口模型或 /compact 手动重试"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CompactError {}
+
+/// 判定是否需要自动压缩（D1 触发策略）。
+///
+/// `threshold = 0.0` ⇒ 关闭自动压缩。`est_tokens` 含 system + history + first_msg + goal 全量口径。
+#[must_use]
+pub fn should_compact(est_tokens: u64, context_window: u64, params: &CompactParams) -> bool {
+    if params.threshold <= 0.0 || context_window == 0 {
+        return false;
+    }
+    let threshold_tokens = (params.threshold * context_window as f64) as u64;
+    est_tokens >= threshold_tokens
+}
+
+/// 计算保留段切割点（D4：从最新往回取整条 Message，按 token 预算）。
+///
+/// 返回 `(cut_seq, kept_from_seq, kept_messages)`。`cut_seq = kept_from_seq`（当前合并方案恒等）。
+/// 保留段预算 = `keep_ratio × context_window`；受 `min_keep_messages` 下限约束。
+#[must_use]
+pub fn compute_cut_seq(
+    messages: &[MessageRecord],
+    keep_ratio: f64,
+    context_window: u64,
+    min_keep_messages: usize,
+) -> (u64, u64, usize) {
+    if messages.is_empty() {
+        return (1, 1, 0);
+    }
+    let keep_budget = (keep_ratio * context_window as f64) as u64;
+    // 从最新往回累积，直到超出预算（保守：取不超预算的最大前缀）。
+    let mut acc = 0u64;
+    let mut keep_start = messages.len(); // 保留段起点 index（不含）
+    for (i, m) in messages.iter().enumerate().rev() {
+        let t = estimate_tokens(&[m.text.as_str()]);
+        if acc + t > keep_budget && (messages.len() - keep_start) >= min_keep_messages {
+            break;
+        }
+        acc += t;
+        keep_start = i;
+    }
+    // 全部消息都在预算内 ⇒ 不压缩（cut_seq 指向末尾之后）。
+    if keep_start == 0 {
+        let last_seq = messages.last().unwrap().seq;
+        return (last_seq + 1, last_seq + 1, messages.len());
+    }
+    let cut_seq = messages[keep_start].seq;
+    let kept_messages = messages.len() - keep_start;
+    (cut_seq, cut_seq, kept_messages)
+}
+
+/// 六段式压缩 prompt 模板（附录 A）。
+#[must_use]
+pub fn compact_prompt(history_text: &str) -> String {
+    format!(
+        "你是对话压缩器。把以下对话历史压缩为一份结构化摘要，供后续对话继续使用。\n\
+\n\
+要求：\n\
+- 保留全部可操作信息：文件路径、命令、提交哈希、Issue 编号、业主裁决、门禁结果。\n\
+- 输入中以「〔历史压缩摘要〕」开头的消息段落为上一轮压缩摘要，需与新历史合并提炼为一份新摘要（不叠加）。\n\
+- 六段结构，每段标题固定如下（空段写「无」）：\n\
+  ## 目标\n\
+  ## 约束与偏好\n\
+  ## 进展（已完成）\n\
+  ## 关键决策\n\
+  ## 后续步骤\n\
+  ## 关键上下文\n\
+- 不复述原文长段；只留事实与结论。\n\
+- 输出只有摘要本身，无前言后语。\n\
+\n\
+[历史开始]\n\
+{history_text}\n\
+[历史结束]"
+    )
+}
+
+/// 执行压缩（核心编排：读历史 → 切割 → 摘要 → 校验 → 回退 → 返回结果）。
+///
+/// **不在本函数落盘**——调用方（runtime 层）负责 `store.append_compact()` + 派发事件。
+/// 本函数只返回 `CompactResult`，由调用方决定持久化时机。
+///
+/// # Errors
+/// - `CompactError::ProviderError`：provider 报错或超时。
+/// - `CompactError::EmptyOutput`：模型返回空摘要。
+/// - `CompactError::StillOverLimit`：小窗口回退（keep_ratio 减半）后仍超窗。
+pub fn compact(
+    transport: &dyn ChatTransport,
+    sel: &SelectedModel,
+    store: &SessionStore,
+    session_id: &str,
+    system_prompt: &str,
+    goal: &str,
+    params: &CompactParams,
+    cancel: &AtomicBool,
+) -> Result<CompactResult, CompactError> {
+    let context_window = sel.caps.context_window;
+    let messages = store
+        .load_raw_messages_with_seq(session_id)
+        .map_err(|e| CompactError::ProviderError(format!("历史读取失败：{e}")))?;
+
+    // 全量装配估算（system + history + goal，与 plan_request 口径一致）。
+    let est_texts: Vec<&str> = std::iter::once(system_prompt)
+        .chain(messages.iter().map(|m| m.text.as_str()))
+        .chain(std::iter::once(goal))
+        .collect();
+    let est_tokens_before = estimate_tokens(&est_texts);
+
+    // 切割点计算（第一次）。
+    let (mut cut_seq, mut kept_from_seq, mut kept_messages) = compute_cut_seq(
+        &messages,
+        params.keep_ratio,
+        context_window,
+        params.min_keep_messages,
+    );
+
+    // 待压缩段（seq < cut_seq）。
+    let to_summarize: Vec<&MessageRecord> = messages.iter().filter(|m| m.seq < cut_seq).collect();
+    if to_summarize.is_empty() {
+        // 无可压缩内容（保留段已覆盖全部）⇒ 不压缩。
+        return Ok(CompactResult {
+            cut_seq,
+            kept_from_seq,
+            summary: String::new(),
+            est_tokens_before,
+            est_tokens_after: est_tokens_before,
+            compact_cost_tokens: 0,
+            kept_messages,
+        });
+    }
+
+    let history_text: String = to_summarize
+        .iter()
+        .map(|m| format!("[{}]\n{}", m.role.as_str(), m.text))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    // 发送摘要请求。
+    let (summary, compact_cost_tokens) = send_summarize(
+        transport,
+        sel,
+        &history_text,
+        params.max_summary_tokens,
+        cancel,
+    )?;
+
+    // 估算压缩后（system + summary + 保留段 + goal）。
+    let kept_texts: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.seq >= kept_from_seq)
+        .map(|m| m.text.as_str())
+        .collect();
+    let est_after_texts: Vec<&str> = std::iter::once(system_prompt)
+        .chain(std::iter::once(summary.as_str()))
+        .chain(kept_texts.iter().copied())
+        .chain(std::iter::once(goal))
+        .collect();
+    let mut est_tokens_after = estimate_tokens(&est_after_texts);
+
+    // 小窗口回退（D4/M7）：压缩后仍超窗 ⇒ keep_ratio 减半重试一次。
+    if est_tokens_after > context_window {
+        let halved_ratio = params.keep_ratio / 2.0;
+        let (cut2, kept2, n2) = compute_cut_seq(
+            &messages,
+            halved_ratio,
+            context_window,
+            params.min_keep_messages,
+        );
+        if cut2 != cut_seq {
+            cut_seq = cut2;
+            kept_from_seq = kept2;
+            kept_messages = n2;
+            let to_summarize2: Vec<&MessageRecord> =
+                messages.iter().filter(|m| m.seq < cut2).collect();
+            let history_text2: String = to_summarize2
+                .iter()
+                .map(|m| format!("[{}]\n{}", m.role.as_str(), m.text))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let (summary2, cost2) = send_summarize(
+                transport,
+                sel,
+                &history_text2,
+                params.max_summary_tokens,
+                cancel,
+            )?;
+            let kept_texts2: Vec<&str> = messages
+                .iter()
+                .filter(|m| m.seq >= kept_from_seq)
+                .map(|m| m.text.as_str())
+                .collect();
+            let est_after2: Vec<&str> = std::iter::once(system_prompt)
+                .chain(std::iter::once(summary2.as_str()))
+                .chain(kept_texts2.iter().copied())
+                .chain(std::iter::once(goal))
+                .collect();
+            est_tokens_after = estimate_tokens(&est_after2);
+            if est_tokens_after > context_window {
+                return Err(CompactError::StillOverLimit {
+                    est_after: est_tokens_after,
+                    context_window,
+                });
+            }
+            return Ok(CompactResult {
+                cut_seq,
+                kept_from_seq,
+                summary: summary2,
+                est_tokens_before,
+                est_tokens_after,
+                compact_cost_tokens: compact_cost_tokens + cost2,
+                kept_messages,
+            });
+        }
+        // keep_ratio 减半未改变切割点（消息太少）⇒ 无法回退。
+        return Err(CompactError::StillOverLimit {
+            est_after: est_tokens_after,
+            context_window,
+        });
+    }
+
+    Ok(CompactResult {
+        cut_seq,
+        kept_from_seq,
+        summary,
+        est_tokens_before,
+        est_tokens_after,
+        compact_cost_tokens,
+        kept_messages,
+    })
+}
+
+/// 发送摘要请求并收集结果（禁工具、有界输出）。
+fn send_summarize(
+    transport: &dyn ChatTransport,
+    sel: &SelectedModel,
+    history_text: &str,
+    max_tokens: u64,
+    cancel: &AtomicBool,
+) -> Result<(String, u64), CompactError> {
+    let prompt = compact_prompt(history_text);
+    let request = ChatRequest {
+        messages: vec![
+            ChatMessage::new(Role::System, "你是对话压缩器，输出结构化摘要。"),
+            ChatMessage::new(Role::User, prompt),
+        ],
+        tools: Vec::new(),
+        max_output_tokens: max_tokens,
+        thinking: ThinkingLevel::Off,
+    };
+    let stream = transport
+        .stream(sel, &request, false)
+        .map_err(|e| CompactError::ProviderError(e.to_string()))?;
+    let mut text = String::new();
+    let mut usage: Option<StreamUsage> = None;
+    for ev in stream {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CompactError::ProviderError("已取消".into()));
+        }
+        match ev {
+            Ok(StreamEvent::TextDelta(t)) => text.push_str(&t),
+            Ok(StreamEvent::Usage(u)) => {
+                usage = Some(match usage.take() {
+                    Some(prev) => prev.merge(u),
+                    None => u,
+                });
+            }
+            Ok(_) => {}
+            Err(e) => return Err(CompactError::ProviderError(e.to_string())),
+        }
+    }
+    if text.trim().is_empty() {
+        return Err(CompactError::EmptyOutput);
+    }
+    let cost = usage
+        .map(|u| u.input_tokens.saturating_add(u.output_tokens))
+        .unwrap_or(0);
+    Ok((text, cost))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_compact_threshold_logic() {
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        // 8000 < 8000（阈值 0.8 × 10000）⇒ 不触发。
+        assert!(!should_compact(7999, 10000, &params));
+        // 8000 ≥ 8000 ⇒ 触发。
+        assert!(should_compact(8000, 10000, &params));
+        // threshold = 0.0 ⇒ 关闭。
+        let off = CompactParams {
+            threshold: 0.0,
+            ..params
+        };
+        assert!(!should_compact(99999, 10000, &off));
+    }
+
+    #[test]
+    fn compute_cut_seq_basic() {
+        // 5 条消息，每条约 10 token；context_window=100，keep_ratio=0.25 ⇒ 保留预算 25 token。
+        let msgs: Vec<MessageRecord> = (1..=5)
+            .map(|i| MessageRecord {
+                seq: i,
+                ts_ms: 0,
+                role: Role::User,
+                text: format!("消息内容{i}占位占位占位"), // ~10 token
+                blocks: Vec::new(),
+            })
+            .collect();
+        let (cut, kept, n) = compute_cut_seq(&msgs, 0.25, 100, 0);
+        // 保留预算 25 ⇒ 从末尾往回取 ~2 条（各 ~10 token）。
+        assert!(n >= 1 && n <= 3, "保留段条数应合理：{n}");
+        assert_eq!(cut, kept, "cut_seq = kept_from_seq（当前恒等）");
+    }
+
+    #[test]
+    fn compute_cut_seq_empty_messages() {
+        let (cut, kept, n) = compute_cut_seq(&[], 0.25, 100, 0);
+        assert_eq!((cut, kept, n), (1, 1, 0));
+    }
+
+    #[test]
+    fn compute_cut_seq_all_within_budget() {
+        // 消息总 token < 保留预算 ⇒ 全部保留（cut_seq 指向末尾之后）。
+        let msgs: Vec<MessageRecord> = vec![MessageRecord {
+            seq: 1,
+            ts_ms: 0,
+            role: Role::User,
+            text: "短".into(),
+            blocks: Vec::new(),
+        }];
+        let (cut, _kept, n) = compute_cut_seq(&msgs, 0.25, 10000, 0);
+        assert_eq!(cut, 2, "全部在预算内 ⇒ cut_seq = 末尾 seq + 1");
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn compact_prompt_contains_six_sections() {
+        let p = compact_prompt("测试历史");
+        for section in [
+            "## 目标",
+            "## 约束与偏好",
+            "## 进展（已完成）",
+            "## 关键决策",
+            "## 后续步骤",
+            "## 关键上下文",
+        ] {
+            assert!(p.contains(section), "prompt 缺少段落：{section}");
+        }
+        assert!(p.contains("测试历史"));
+        assert!(p.contains("〔历史压缩摘要〕"));
+    }
+
+    #[test]
+    fn compact_error_display() {
+        let e = CompactError::EmptyOutput;
+        assert!(e.to_string().contains("空摘要"));
+        let e2 = CompactError::StillOverLimit {
+            est_after: 5000,
+            context_window: 4000,
+        };
+        assert!(e2.to_string().contains("5000"));
+    }
+}
