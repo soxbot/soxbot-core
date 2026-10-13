@@ -1668,6 +1668,75 @@ pub fn border_sgr_for_thinking(level: Option<&str>) -> String {
     crate::tui_theme::token_sgr(token)
 }
 
+/// #157：`!` 前缀——用户直接执行 shell 命令（输出不进 LLM 上下文 / 不走审批 / 记 journal）。
+///
+/// 用户主动输入 = 已授权，等同终端直接跑——不走 [`AllowAllGate`] 审批面；
+/// 输出只渲染到 TUI（不进 [`ChatRequest`]），不烧 token；记入 journal 可追溯。
+/// 执行目录 = workspace（与 agent bash 工具同口径）。
+fn execute_user_shell(
+    cmd: &str,
+    workspace: &std::path::Path,
+    store: &Option<soxbot_core::session::SessionStore>,
+    session_cell: &std::sync::Mutex<Option<String>>,
+    sb: &mut StreamBuffer,
+) {
+    sb.push(&format!("ⓘ $ {cmd}\n"));
+    match std::process::Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(workspace)
+        .output()
+    {
+        Ok(out) => {
+            let rc = out.status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            const MAX: usize = 10240;
+            let truncate = |s: &str| -> String {
+                if s.len() > MAX {
+                    format!("{}\n…（输出超长，已截断）", &s[..MAX])
+                } else {
+                    s.to_string()
+                }
+            };
+            let so = truncate(&stdout);
+            let se = truncate(&stderr);
+            if !so.is_empty() {
+                sb.push(&so);
+                if !so.ends_with('\n') {
+                    sb.push("\n");
+                }
+            }
+            if !se.is_empty() {
+                sb.push(&format!("〔stderr〕\n{se}"));
+                if !se.ends_with('\n') {
+                    sb.push("\n");
+                }
+            }
+            sb.push(&format!("[exit {rc}]\n"));
+            // 记 journal（可追溯；store / 会话 id 缺失时静默跳过）。
+            if let (Some(st), Some(id)) = (
+                store.as_ref(),
+                session_cell.lock().expect("会话 cell").as_ref(),
+            ) {
+                let _ = st.append_event(
+                    id,
+                    "shell_command",
+                    serde_json::json!({
+                        "command": cmd,
+                        "stdout": so,
+                        "stderr": se,
+                        "exit": rc,
+                    }),
+                );
+            }
+        }
+        Err(e) => {
+            sb.push(&format!("⚠ 执行失败：{e}\n"));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_tui(
     backend: &mut dyn TermBackend,
@@ -2518,6 +2587,10 @@ pub fn run_tui(
                 let parsed = line.submit();
                 match parsed {
                     Ok(soxbot_shell_tui::slash::ParsedInput::Empty) => {}
+                    Ok(soxbot_shell_tui::slash::ParsedInput::Shell(cmd)) => {
+                        // #157：`!` 前缀 ⇒ 直接 shell 执行（不进 LLM 上下文 / 不走审批 / 记 journal）。
+                        execute_user_shell(&cmd, &workspace, &store, &session_cell, &mut sb);
+                    }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                         soxbot_shell_tui::slash::SlashAction::Quit,
                         _,
@@ -2642,7 +2715,7 @@ pub fn run_tui(
                             }
                             SA::Hotkeys => {
                                 sb.push(
-                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n",
+                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n                                     ! 前缀直接执行 shell 命令（如 ! ls，输出不进对话）\n",
                                 );
                             }
                             SA::Changelog => {
@@ -3688,6 +3761,112 @@ pub fn run_tui(
 mod tests {
     use super::*;
     use soxbot_shell_tui::render;
+
+    /// #157：`!` 前缀——execute_user_shell 执行 + stdout 渲染 + rc。
+    #[test]
+    fn execute_user_shell_renders_output_and_exit_code() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut sb = StreamBuffer::new();
+        let store: Option<soxbot_core::session::SessionStore> = None;
+        let session_cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+        execute_user_shell("echo hello", tmp.path(), &store, &session_cell, &mut sb);
+        let text = sb.text();
+        assert!(text.contains("ⓘ $ echo hello"), "命令回显: {text}");
+        assert!(text.contains("hello"), "stdout 渲染: {text}");
+        assert!(text.contains("[exit 0]"), "rc=0 渲染: {text}");
+    }
+
+    /// #157：非零 exit code 正确渲染。
+    #[test]
+    fn execute_user_shell_renders_nonzero_exit() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut sb = StreamBuffer::new();
+        let store: Option<soxbot_core::session::SessionStore> = None;
+        let session_cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+        execute_user_shell("exit 42", tmp.path(), &store, &session_cell, &mut sb);
+        assert!(sb.text().contains("[exit 42]"), "非零 rc: {}", sb.text());
+    }
+
+    /// #157：stderr 分离渲染（〔stderr〕标记）。
+    #[test]
+    fn execute_user_shell_renders_stderr() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut sb = StreamBuffer::new();
+        let store: Option<soxbot_core::session::SessionStore> = None;
+        let session_cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+        execute_user_shell("echo err >&2", tmp.path(), &store, &session_cell, &mut sb);
+        let text = sb.text();
+        assert!(text.contains("〔stderr〕"), "stderr 标记: {text}");
+        assert!(text.contains("err"), "stderr 内容: {text}");
+    }
+
+    /// #157：cwd = workspace（在指定目录执行）。
+    #[test]
+    fn execute_user_shell_runs_in_workspace() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        // 在 tmp 里建一个标记文件，`! ls` 能看到 ⇒ 证明在 workspace 执行。
+        std::fs::write(tmp.path().join("marker_157.txt"), b"").unwrap();
+        let mut sb = StreamBuffer::new();
+        let store: Option<soxbot_core::session::SessionStore> = None;
+        let session_cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+        execute_user_shell(
+            "ls marker_157.txt",
+            tmp.path(),
+            &store,
+            &session_cell,
+            &mut sb,
+        );
+        assert!(
+            sb.text().contains("marker_157.txt"),
+            "在 workspace 执行: {}",
+            sb.text()
+        );
+    }
+
+    /// #157：journal 记录（store + session_id 均 Some ⇒ append_event 落盘）。
+    #[test]
+    fn execute_user_shell_records_journal_when_store_present() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store =
+            soxbot_core::session::SessionStore::open(tmp.path().join("sessions"), None)
+                .expect("开库");
+        let meta = store.create_session("测试").expect("建会话");
+        let session_cell =
+            std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
+        // 提前取 journal 路径（store 会在 execute_user_shell 调用时 move）。
+        let journal_path = store.journal_path(&meta.id);
+        let mut sb = StreamBuffer::new();
+        execute_user_shell(
+            "echo journaled",
+            tmp.path(),
+            &Some(store),
+            &session_cell,
+            &mut sb,
+        );
+        // journal 文件含 shell_command 事件。
+        let j = soxbot_core::session::SessionJournal::open(journal_path)
+            .expect("读 journal");
+        let has_shell_event = j.events().iter().any(|e| e.kind == "shell_command");
+        assert!(has_shell_event, "journal 含 shell_command 事件");
+        // sb 仍正常渲染（journal 记录不影响 TUI 输出）。
+        assert!(sb.text().contains("[exit 0]"), "rc 渲染: {}", sb.text());
+    }
+
+    /// #157：spawn 失败（bogus cwd）⇒ Err 分支渲染 ⚠。
+    #[test]
+    fn execute_user_shell_handles_spawn_failure() {
+        let mut sb = StreamBuffer::new();
+        let store: Option<soxbot_core::session::SessionStore> = None;
+        let session_cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+        // 不存在的 cwd ⇒ spawn 失败 ⇒ Err 分支。
+        let bogus = std::path::Path::new("/nonexistent/path/that/does/not/exist/157");
+        execute_user_shell("echo hi", bogus, &store, &session_cell, &mut sb);
+        assert!(
+            sb.text().contains("⚠ 执行失败"),
+            "spawn 失败渲染: {}",
+            sb.text()
+        );
+    }
 
     /// Mock 终端：脚本化按键 + 帧记录 + release 门（脚本耗尽且放行 ⇒ CtrlC）。
     pub(super) struct MockBackend {
