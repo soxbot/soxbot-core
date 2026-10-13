@@ -311,3 +311,4 @@
 | 2026-10-13 | docs(tui) | **#156 + #157 T5 真机冒烟**（3/3 PASS）：#157 `! echo hello_157` + Enter(0x0D) ⇒ 执行输出 + [exit 0]；#156 Ctrl+J(0x0A) 换行 ⇒ 多行显示 + 多行 Enter 提交回显。关键验证：crossterm 在 raw mode 下 0x0A→CtrlJ（换行）/ 0x0D→Enter（提交）天然可区分（不需扩展键协议）。证据 `docs/tasks/evidence-issue-156-157/`。 | — | — |
 | 2026-10-13 | feat(tui) | **#158 \ + Enter 输入框换行（shell 续行）**：`trailing_backslash_continues` helper（尾随 `\` 奇偶性）+ `apply_key` Enter 续行 + 主循环续行检测（光标末尾 + 奇数 `\` → backspace + insert \n）；`/hotkeys` 补提示。4 单测（续行/不续行/奇数/helper）。与 Ctrl+J 共存。 | unit,coverage,ci-check | 绿（95.02%） |
 | 2026-10-13 | docs(tui) | **#158 T5 真机冒烟**（3/3 PASS）：`\` + Enter 续行不提交 + 续行后 Enter 提交多行 + `\\` + Enter 不续行（偶数提交）。证据 `docs/tasks/evidence-issue-158/`。 | — | — |
+| 2026-10-13 | docs(design) | **ADR-032 上下文压缩与预算管理草案**（S2 评审中）：三层触发 / Run 边界执行 / self-summarization 六段式 / journal Compact 标记 schema v3 / 装配层 / 工具输出统一预算 / Compacted 事件 + /compact /context 命令面。通往 pi 迁移第一块硬骨头。 | ci-check | 绿 |
