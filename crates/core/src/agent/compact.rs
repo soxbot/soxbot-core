@@ -606,6 +606,40 @@ mod tests {
     }
 
     #[test]
+    fn compact_stream_error_propagates() {
+        // 流中途错误（premature EOF）⇒ CompactError::ProviderError。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("流错误").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "占位占位占位")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "占位占位占位")
+            .expect("写");
+        let sel = test_sel(100);
+        // 只有 content delta、无 finish_reason/done ⇒ 流提前结束 ⇒ 流错误。
+        let transport = ScriptedTransport::new("partial");
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let err = compact(
+            &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
+        )
+        .expect_err("流错误应失败");
+        assert!(
+            matches!(
+                err,
+                CompactError::ProviderError(_) | CompactError::EmptyOutput
+            ),
+            "流错误 ⇒ ProviderError 或 EmptyOutput: {err}"
+        );
+    }
+
+    #[test]
     fn tc11_small_window_fallback() {
         // TC-11：小窗口 + 超长摘要 ⇒ 第一次压缩后超窗 ⇒ 减半重试。
         let (_dir, store) = open_store();
