@@ -60,6 +60,13 @@ pub struct SyntaxColors {
     pub link: String,
     /// 链接地址（pi `mdLinkUrl`）。
     pub link_url: String,
+    /// #161 语法高亮配色（pi `syntax*` token）。
+    pub hl_comment: String,
+    pub hl_keyword: String,
+    pub hl_string: String,
+    pub hl_number: String,
+    pub hl_function: String,
+    pub hl_type: String,
 }
 
 impl SyntaxColors {
@@ -560,6 +567,9 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
     // 永不生效——真机实测暴露）。围栏内逐行过 [`code_prefix_sc`]（内容 mdCodeBlock + 边框
     // mdCodeBlockBorder），围栏行本身仍走 `render_markdown_colored` 产出开场 `│`。
     let mut in_code = false;
+    // #161：代码块语言（围栏首行 ``` 后的 token）+ 块注释跨行状态。
+    let mut code_lang: String = String::new();
+    let mut hl_state = crate::highlight::BlockCommentState::default();
     for line in block.split('\n') {
         // 链式剥离前导 SGR（块首行常以 `close()` 的裸复位 `ESC[0m` 开头，其后才是角色色；
         // 旧实现把 `0` 当角色色 ⇒ 首行永远进不了 markdown 分支——真机实测暴露）。
@@ -580,8 +590,14 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
         if is_fence {
             in_code = !in_code;
             if !in_code {
-                continue; // 收尾栏不产出
+                // 收尾栏：重置语言 + 块注释状态。
+                code_lang.clear();
+                hl_state = crate::highlight::BlockCommentState::default();
+                continue;
             }
+            // #161：解析围栏语言（``` 后的 token，去掉 ~~~ 变体）。
+            code_lang = parse_fence_lang(detect);
+            hl_state = crate::highlight::BlockCommentState::default();
             out.extend(
                 render_markdown_colored(detect, width, sc)
                     .split('\n')
@@ -590,7 +606,13 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
             continue;
         }
         if in_code {
-            out.push(code_prefix_sc(detect, width, sc));
+            out.push(code_prefix_highlighted(
+                detect,
+                width,
+                sc,
+                &code_lang,
+                &mut hl_state,
+            ));
             continue;
         }
         if is_markdown_line(detect) || has_inline_marker(detect) {
@@ -636,6 +658,60 @@ fn code_prefix_sc(line: &str, width: usize, sc: &SyntaxColors) -> String {
         sc.pick(&sc.code_block_border),
         sc.pick(&sc.code_block),
     )
+}
+
+/// #161：解析围栏语言（```rust / ```python / ~~~go 等）。
+fn parse_fence_lang(fence_line: &str) -> String {
+    let trimmed = fence_line.trim_start();
+    let after = if let Some(rest) = trimmed.strip_prefix("```") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("~~~") {
+        rest
+    } else {
+        return String::new();
+    };
+    // 取首个 token（语言 id），去掉尾部属性（如 ```rust,hl_lines=1）。
+    after
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// #161 代码块高亮前缀：边框色 + 语法高亮内容（+ #160 left=2）。
+/// 高亮配色非空且语言已知 ⇒ 逐行 `highlight_line`；否则 fallback 到 [`code_prefix_sc`]。
+fn code_prefix_highlighted(
+    line: &str,
+    width: usize,
+    sc: &SyntaxColors,
+    lang: &str,
+    state: &mut crate::highlight::BlockCommentState,
+) -> String {
+    let hl = crate::highlight::HighlightColors {
+        comment: sc.hl_comment.clone(),
+        keyword: sc.hl_keyword.clone(),
+        string: sc.hl_string.clone(),
+        number: sc.hl_number.clone(),
+        function: sc.hl_function.clone(),
+        type_: sc.hl_type.clone(),
+    };
+    if lang.is_empty() || !hl.active() {
+        return code_prefix_sc(line, width, sc);
+    }
+    let border = sc.pick(&sc.code_block_border);
+    if line.is_empty() {
+        return match border {
+            Some(c) => format!("\u{1b}[{c}m│\u{1b}[0m"),
+            None => "│".to_string(),
+        };
+    }
+    let bar = match border {
+        Some(c) => format!("\u{1b}[{c}m│\u{1b}[0m"),
+        None => "│".to_string(),
+    };
+    let highlighted = crate::highlight::highlight_line(line, lang, &hl, state);
+    // #160：代码块 left=2（│ + 2 空格）。
+    format!("{bar}  {highlighted}")
 }
 
 /// 通用前缀块渲染：边框色 + 内容色（任一缺省 ⇒ 该段退回 dim/裸文本）。
@@ -767,6 +843,12 @@ mod tests {
             hr: "38;2;157;165;169".into(),
             link: "38;2;79;142;179".into(),
             link_url: "38;2;157;165;169".into(),
+            hl_comment: String::new(),
+            hl_keyword: String::new(),
+            hl_string: String::new(),
+            hl_number: String::new(),
+            hl_function: String::new(),
+            hl_type: String::new(),
         };
         // 与业主真实会话同形：角色色开头的 badge + 标题 + 列表 + 代码块 + 引用。
         let block = "\u{1b}[38;2;222;224;225m\u{258d} ## 标题\n\n- 第一项\n- 第二项\n\n```bash\ngit status --short\n```\n\n> 引用一句话。\n";
@@ -832,6 +914,12 @@ mod tests {
             link_url: "38;2;126;136;142".into(),
             code: "38;2;167;152;215".into(),
             code_bg: "48;2;30;58;77".into(),
+            hl_comment: String::new(),
+            hl_keyword: String::new(),
+            hl_string: String::new(),
+            hl_number: String::new(),
+            hl_function: String::new(),
+            hl_type: String::new(),
         };
         let w = 30;
         // 分隔线：mdHr 色 + 满宽 `─`（`---` 不得被列表判定吞掉）。
@@ -1191,5 +1279,85 @@ mod tests {
         let out = render_markdown("```py\nprint(1)\n更多", 40);
         assert!(out.contains("│ print(1)"));
         assert!(out.contains("│ 更多"));
+    }
+
+    /// #161：代码块语法高亮——rust 关键字/字符串/注释/数字着色。
+    #[test]
+    fn i161_code_block_syntax_highlight_rust() {
+        let sc = SyntaxColors {
+            code_block: "38;2;100;190;150".into(),
+            code_block_border: "38;2;126;136;142".into(),
+            hl_comment: "38;2;150;160;164".into(),
+            hl_keyword: "38;2;105;173;208".into(),
+            hl_string: "38;2;229;196;122".into(),
+            hl_number: "38;2;104;183;141".into(),
+            hl_function: "38;2;229;197;120".into(),
+            hl_type: "38;2;180;160;220".into(),
+            ..SyntaxColors::default()
+        };
+        let block = "```rust\nlet x = 42; // num\n```\n";
+        let out = render_committed_block_colored(block, 60, &sc);
+        assert!(
+            out.contains("38;2;105;173;208mlet"),
+            "关键字 let 着色: {out:?}"
+        );
+        assert!(out.contains("38;2;104;183;141m42"), "数字 42 着色: {out:?}");
+        assert!(out.contains("38;2;150;160;164m// num"), "注释着色: {out:?}");
+        // #160：代码块 left=2（│ + 复位 + 2 空格）。
+        assert!(out.contains("│\u{1b}[0m  "), "代码块 left=2: {out:?}");
+    }
+
+    /// #161：未知语言 fallback（走 code_prefix_sc，无高亮）。
+    #[test]
+    fn i161_unknown_lang_fallback_no_highlight() {
+        let sc = SyntaxColors {
+            code_block: "38;2;100;190;150".into(),
+            code_block_border: "38;2;126;136;142".into(),
+            hl_keyword: "38;2;105;173;208".into(),
+            ..SyntaxColors::default()
+        };
+        let block = "```brainfuck\n+++\n```\n";
+        let out = render_committed_block_colored(block, 60, &sc);
+        // 未知语言 ⇒ fallback code_prefix_sc（left=1，无关键字着色）。
+        assert!(out.contains("│\u{1b}[0m "), "fallback left=1: {out:?}");
+        assert!(
+            !out.contains("38;2;105;173;208m"),
+            "未知语言不高亮: {out:?}"
+        );
+    }
+
+    /// #161：空高亮配色 fallback（走 code_prefix_sc）。
+    #[test]
+    fn i161_empty_highlight_colors_fallback() {
+        let sc = SyntaxColors {
+            code_block: "38;2;100;190;150".into(),
+            code_block_border: "38;2;126;136;142".into(),
+            ..SyntaxColors::default()
+        };
+        let block = "```rust\nlet x = 1;\n```\n";
+        let out = render_committed_block_colored(block, 60, &sc);
+        assert!(
+            out.contains("38;2;100;190;150mlet"),
+            "fallback code_block 色: {out:?}"
+        );
+    }
+
+    /// #161：块注释跨行状态（rust /* */ 多行）。
+    #[test]
+    fn i161_block_comment_multiline_through_render() {
+        let sc = SyntaxColors {
+            code_block: "38;2;100;190;150".into(),
+            code_block_border: "38;2;126;136;142".into(),
+            hl_comment: "38;2;150;160;164".into(),
+            hl_keyword: "38;2;105;173;208".into(),
+            ..SyntaxColors::default()
+        };
+        let block = "```rust\n/* start\nstill in */\nlet x = 1;\n```\n";
+        let out = render_committed_block_colored(block, 60, &sc);
+        // 续行 "still in" 应被注释色覆盖。
+        assert!(
+            out.contains("38;2;150;160;164mstill in"),
+            "块注释续行染色: {out:?}"
+        );
     }
 }

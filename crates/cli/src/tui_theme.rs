@@ -392,6 +392,12 @@ pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
             hr: "2".to_string(),
             link: "36".to_string(),
             link_url: "2".to_string(),
+            hl_comment: "2".to_string(),
+            hl_keyword: "36".to_string(),
+            hl_string: "33".to_string(),
+            hl_number: "32".to_string(),
+            hl_function: "33".to_string(),
+            hl_type: "35".to_string(),
         };
     }
     let t = current();
@@ -414,6 +420,12 @@ pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
         hr: f(token_of(&t, "mdHr")),
         link: f(token_of(&t, "mdLink")),
         link_url: f(token_of(&t, "mdLinkUrl")),
+        hl_comment: f(token_of(&t, "syntaxComment")),
+        hl_keyword: f(token_of(&t, "syntaxKeyword")),
+        hl_string: f(token_of(&t, "syntaxString")),
+        hl_number: f(token_of(&t, "syntaxNumber")),
+        hl_function: f(token_of(&t, "syntaxFunction")),
+        hl_type: f(token_of(&t, "syntaxType")),
     }
 }
 

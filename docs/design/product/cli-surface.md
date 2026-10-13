@@ -410,3 +410,11 @@
 ### 11.2 待确认
 
 **（无）**
+
+### 11.3 代码块语法高亮（#161）
+
+- **零依赖手写 tokenizer**（`crates/shell-tui/src/highlight.rs`）：关键字/字符串/注释/数字/函数名/类型名六类 token 着色。
+- 语言覆盖：rust / python / js / ts / go / bash / json / yaml；未知语言 fallback 到 `code_prefix_sc`（`mdCodeBlock` 统一色）。
+- 配色接 pi `syntax*` token（`syntaxComment` / `syntaxKeyword` / `syntaxString` / `syntaxNumber` / `syntaxFunction` / `syntaxType`）；16 色档降级近似；降级态（非 TTY）原样。
+- 块注释跨行状态（`BlockCommentState`）在围栏内跨行跟踪（`/* */` / `""" """`）。
+- 代码块 left=2（#160 裁决，与普通块 left=1 区分）。
