@@ -17,11 +17,22 @@ use super::error::SessionError;
 use super::journal::SessionJournal;
 use super::migrate::MigrationStep;
 use super::model::{
-    CURRENT_SCHEMA_VERSION, EventRecord, ImageRef, JournalLine, MessageBlock, MessageRecord, Role,
-    RunRecord, RunState, SessionMeta, SessionStatus, SessionView, now_ms,
+    CURRENT_DB_SCHEMA_VERSION, EventRecord, ImageRef, JournalLine, MessageBlock, MessageRecord,
+    Role, RunRecord, RunState, SessionMeta, SessionStatus, SessionView, now_ms,
 };
 use crate::encoding::{base64_decode, base64_encode, sha256_hex};
 use crate::provider::client::{ChatMessage, ContentBlock, ImageBlock};
+
+/// **ADR-032**：压缩标记的元信息（`/context` 显示与触发判定用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactInfo {
+    /// 压缩点（`seq < cut_seq` 的 Message 被摘要覆盖）。
+    pub cut_seq: u64,
+    /// 保留段起点（= `cut_seq`）。
+    pub kept_from_seq: u64,
+    /// 摘要全文。
+    pub summary: String,
+}
 
 /// **工作区作用域键**（#149 P1）：`canonicalize(cwd)`，失败 ⇒ 原样使用。
 ///
@@ -78,7 +89,7 @@ fn meta_from_parts(t: MetaRow) -> Result<SessionMeta, SessionError> {
 pub fn default_migrations() -> Vec<MigrationStep> {
     vec![MigrationStep {
         from: 1,
-        to: 2,
+        to: CURRENT_DB_SCHEMA_VERSION,
         name: "v1→v2：sessions 增 cwd（会话所属工作区）".into(),
         apply: |conn| {
             conn.execute_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;")
@@ -101,7 +112,7 @@ impl SessionStore {
     ///
     /// 自动执行：建目录 → 开库（WAL）→ ensure_schema（含迁移）→ **E5 recover**。
     ///
-    /// ⚠️ 注册表**必须**与 [`CURRENT_SCHEMA_VERSION`] 同提交维护：否则旧库
+    /// ⚠️ 注册表**必须**与 [`CURRENT_DB_SCHEMA_VERSION`] 同提交维护：否则旧库
     /// `version < CURRENT` 时找不到步骤 ⇒ [`SessionError::MissingMigration`]（**打不开**）。
     pub fn open(
         sessions_dir: impl Into<PathBuf>,
@@ -223,15 +234,15 @@ impl SessionStore {
                 id: "schema_version".into(),
                 detail: "缺失或非整数".into(),
             })?;
-        if version > CURRENT_SCHEMA_VERSION {
+        if version > CURRENT_DB_SCHEMA_VERSION {
             return Err(SessionError::SchemaTooNew {
                 what: "数据库".into(),
                 found: version,
-                current: CURRENT_SCHEMA_VERSION,
+                current: CURRENT_DB_SCHEMA_VERSION,
                 path: db_path.to_path_buf(),
             });
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < CURRENT_DB_SCHEMA_VERSION {
             return super::migrate::migrate_schema(conn, db_path, logs_dir, migrations, version);
         }
         Ok(conn)
@@ -704,6 +715,109 @@ impl SessionStore {
             .collect()
     }
 
+    /// **ADR-032**：装配后的历史（压缩标记已应用）——**消费/读取路径**。
+    ///
+    /// 若存在 `Compact` 标记（只认末个）：
+    /// - 摘要以 `Role::User` + 框界前缀插入最前；
+    /// - **前缀合并规则**：若保留段首条为 `Role::User`，摘要文本前缀合并进该条
+    ///   （`〔历史压缩摘要〕\n{summary}\n──\n{原文}`），不新增独立消息——避免连续 User
+    ///   在严格交替 provider 上被拒（ADR-032 D6/M2）。
+    /// - 保留段首条为 `Role::Assistant`/`Role::System` ⇒ 摘要作为独立 User 消息插在最前。
+    ///
+    /// 无标记 ⇒ 与 [`Self::load_messages`] 完全一致（零行为变化）。
+    pub fn load_assembled_history(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ChatMessage>, SessionError> {
+        let j = SessionJournal::open(self.journal_path(session_id))?;
+        let messages = j.messages();
+        let Some((cut_seq, kept_from_seq, summary)) = j.last_compact() else {
+            // 无压缩标记 ⇒ 原样返回（与 load_messages 一致）。
+            return messages.iter().map(|m| self.record_to_message(m)).collect();
+        };
+        // 保留段：seq >= kept_from_seq 的 Message（kept_from_seq = cut_seq，当前合并方案恒等）。
+        let kept: Vec<&MessageRecord> =
+            messages.iter().filter(|m| m.seq >= kept_from_seq).collect();
+        let summary_prefix = format!("〔历史压缩摘要〕\n{summary}\n──\n");
+        let mut out = Vec::with_capacity(kept.len() + 1);
+        match kept.first().map(|m| m.role) {
+            Some(Role::User) => {
+                // 前缀合并：摘要文本拼进首条 User（不新增独立消息）。
+                for (i, m) in kept.iter().enumerate() {
+                    if i == 0 {
+                        let mut merged = self.record_to_message(m)?;
+                        merged.blocks.insert(
+                            0,
+                            ContentBlock::Text {
+                                text: summary_prefix.clone(),
+                            },
+                        );
+                        out.push(merged);
+                    } else {
+                        out.push(self.record_to_message(m)?);
+                    }
+                }
+            }
+            _ => {
+                // 首条非 User（或空）⇒ 摘要作为独立 User 消息插在最前。
+                out.push(ChatMessage::new(
+                    Role::User,
+                    format!("〔历史压缩摘要〕\n{summary}"),
+                ));
+                for m in kept {
+                    out.push(self.record_to_message(m)?);
+                }
+            }
+        }
+        let _ = cut_seq; // cut_seq = kept_from_seq（当前恒等）；保留供未来口径扩展。
+        Ok(out)
+    }
+
+    /// **ADR-032**：带 seq 的原始 Message 行——**压缩/写入路径**。
+    ///
+    /// 压缩逻辑需 seq 确定切割点（`cut_seq`），故不经 [`Self::load_assembled_history`]（后者返回 `Vec<ChatMessage>` 无 seq）。
+    pub fn load_raw_messages_with_seq(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<MessageRecord>, SessionError> {
+        let j = SessionJournal::open(self.journal_path(session_id))?;
+        Ok(j.messages())
+    }
+
+    /// **ADR-032**：追加压缩标记（透传到 journal；随后 sync 耐崩溃）。
+    pub fn append_compact(
+        &self,
+        session_id: &str,
+        cut_seq: u64,
+        kept_from_seq: u64,
+        summary: &str,
+        est_tokens_before: u64,
+        est_tokens_after: u64,
+        compact_cost_tokens: u64,
+    ) -> Result<u64, SessionError> {
+        let mut j = SessionJournal::open(self.journal_path(session_id))?;
+        j.append_compact(
+            cut_seq,
+            kept_from_seq,
+            summary,
+            est_tokens_before,
+            est_tokens_after,
+            compact_cost_tokens,
+        )
+    }
+
+    /// **ADR-032**：最后一个 `Compact` 标记的元信息（供触发判定与 `/context` 显示）。
+    #[must_use]
+    pub fn last_compact_info(&self, session_id: &str) -> Result<Option<CompactInfo>, SessionError> {
+        let j = SessionJournal::open(self.journal_path(session_id))?;
+        Ok(j.last_compact()
+            .map(|(cut_seq, kept_from_seq, summary)| CompactInfo {
+                cut_seq,
+                kept_from_seq,
+                summary: summary.to_string(),
+            }))
+    }
+
     /// [`MessageRecord`] → [`ChatMessage`]：含图时**还原保序块**并校验 sha256。
     ///
     /// 旧文件无 `blocks` ⇒ 由 `text` 降级还原（读取路径只增不改）。
@@ -932,13 +1046,33 @@ fn copy_journal_lines(
             JournalLine::RunState { run_id, state, .. } => {
                 dest.append_run_state(run_id, *state)?;
             }
+            // ADR-032：Compact 标记原样复制（fork/import 保持压缩状态一致）。
+            JournalLine::Compact {
+                cut_seq,
+                kept_from_seq,
+                summary,
+                est_tokens_before,
+                est_tokens_after,
+                compact_cost_tokens,
+                ..
+            } => {
+                dest.append_compact(
+                    *cut_seq,
+                    *kept_from_seq,
+                    summary,
+                    *est_tokens_before,
+                    *est_tokens_after,
+                    *compact_cost_tokens,
+                )?;
+            }
             JournalLine::Header { .. } => {}
         }
         // seq 上限裁剪：当前行 seq ≥ upto ⇒ 停（lines 顺序即 seq 序）。
         let seq = match line {
             JournalLine::Message { seq, .. }
             | JournalLine::Event { seq, .. }
-            | JournalLine::RunState { seq, .. } => Some(*seq),
+            | JournalLine::RunState { seq, .. }
+            | JournalLine::Compact { seq, .. } => Some(*seq),
             JournalLine::Header { .. } => None,
         };
         if let (Some(cap), Some(sq)) = (upto, seq)
@@ -977,6 +1111,179 @@ mod tests {
         assert_eq!(hist[0].text_ref(), "第一问");
         assert_eq!(hist[1].role, Role::Assistant);
         assert_eq!(hist[1].text_ref(), "第一答");
+    }
+
+    /// **ADR-032 TC-3**：Compact 标记落盘 + resume 装配等价（压缩后 resume 的 history == 当场装配）。
+    #[test]
+    fn tc3_compact_marker_and_resume_equivalence() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("压缩等价").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "老问题一")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "老回答一")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::User, "新问题二")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "新回答二")
+            .expect("写");
+        // 压缩前两个回合（cut_seq = 3：seq 1-2 被摘要覆盖，seq 3-4 保留）。
+        store
+            .append_compact(&meta.id, 3, 3, "## 目标\n测试压缩", 100, 50, 20)
+            .expect("落盘 Compact 标记");
+        // 当场装配。
+        let hist1 = store.load_assembled_history(&meta.id).expect("装配");
+        // resume 等价：重新 open store + 装配 == 当场装配。
+        let store2 = SessionStore::open(dir.path(), None).expect("重开库");
+        let hist2 = store2
+            .load_assembled_history(&meta.id)
+            .expect("resume 装配");
+        assert_eq!(hist1.len(), hist2.len(), "TC-3：装配等价");
+        // 装配结果 = 保留段首条 User ⇒ 前缀合并（2 条：合并摘要的 User + Assistant）。
+        assert_eq!(
+            hist1.len(),
+            2,
+            "前缀合并：摘要合进首条 User + 1 条 Assistant"
+        );
+        assert_eq!(hist1[0].role, Role::User);
+        assert!(hist1[0].text().contains("〔历史压缩摘要〕"));
+        assert!(hist1[0].text().contains("## 目标"));
+        assert!(hist1[0].text().ends_with("新问题二"), "原文保留在后");
+        assert_eq!(hist1[1].role, Role::Assistant);
+        assert_eq!(hist1[1].text_ref(), "新回答二");
+        // Compact 行落盘验证（磁盘真相含 compact 行 + 全部历史行）。
+        let raw = std::fs::read_to_string(dir.path().join(format!("{}.jsonl", meta.id)))
+            .expect("读 journal");
+        assert!(raw.contains("\"type\":\"compact\""), "Compact 行落盘");
+        assert!(raw.contains("老问题一"), "历史行不被改写（append-only）");
+    }
+
+    /// **ADR-032 TC-2**：连续同角色两形态（保留段首条 User ⇒ 前缀合并；首条 Assistant ⇒ 独立消息）。
+    #[test]
+    fn tc2_continuous_same_role_two_forms() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        // 形态 1：保留段首条为 User ⇒ 摘要前缀合并（不新增独立 User 消息）。
+        {
+            let meta = store.create_session("形态甲").expect("建会话");
+            store
+                .append_message(&meta.id, Role::Assistant, "老回答")
+                .expect("写");
+            store
+                .append_message(&meta.id, Role::User, "新问题")
+                .expect("写");
+            store
+                .append_compact(&meta.id, 2, 2, "摘要内容", 100, 50, 10)
+                .expect("落盘");
+            let hist = store.load_assembled_history(&meta.id).expect("装配");
+            // 保留段首条是 User（seq 2）⇒ 前缀合并：1 条消息（无独立摘要消息）。
+            assert_eq!(hist.len(), 1, "前缀合并不新增独立消息");
+            assert_eq!(hist[0].role, Role::User);
+            let text = hist[0].text();
+            assert!(
+                text.starts_with("〔历史压缩摘要〕\n摘要内容\n──\n"),
+                "前缀合并形态：{text}"
+            );
+            assert!(text.ends_with("新问题"), "原文保留在后");
+        }
+        // 形态 2：保留段首条为 Assistant ⇒ 摘要作为独立 User 消息插在最前。
+        {
+            let meta = store.create_session("形态乙").expect("建会话");
+            store
+                .append_message(&meta.id, Role::User, "老问题")
+                .expect("写");
+            store
+                .append_message(&meta.id, Role::Assistant, "新回答")
+                .expect("写");
+            store
+                .append_compact(&meta.id, 2, 2, "摘要内容", 100, 50, 10)
+                .expect("落盘");
+            let hist = store.load_assembled_history(&meta.id).expect("装配");
+            // 保留段首条是 Assistant（seq 2）⇒ 独立摘要 User 消息 + 1 条保留段。
+            assert_eq!(hist.len(), 2, "独立摘要消息 + 保留段");
+            assert_eq!(hist[0].role, Role::User);
+            assert!(hist[0].text_ref().starts_with("〔历史压缩摘要〕\n摘要内容"));
+            assert_eq!(hist[1].role, Role::Assistant);
+            assert_eq!(hist[1].text_ref(), "新回答");
+        }
+    }
+
+    /// **ADR-032 TC-4**：JSONL 版本兼容（v2 文件被 v3 代码读 ✓；v3 文件被 v2 代码拒——
+    /// 由 `SessionJournal::open` 的 `schema_version > CURRENT` fail-closed 覆盖，此处测 v2 可读）。
+    #[test]
+    fn tc4_jsonl_v2_file_readable_by_v3() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("v2 文件").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "v2 时期消息")
+            .expect("写");
+        // 手工把 header 的 schema_version 改回 2（构造 v2 文件）。
+        let path = dir.path().join(format!("{}.jsonl", meta.id));
+        let raw = std::fs::read_to_string(&path).expect("读");
+        let v2 = raw.replace(
+            &format!(
+                "\"schema_version\":{}",
+                crate::session::model::CURRENT_SCHEMA_VERSION
+            ),
+            "\"schema_version\":2",
+        );
+        assert_ne!(raw, v2, "测试前提：替换生效");
+        std::fs::write(&path, v2).expect("写回 v2");
+        // v3 代码（CURRENT_SCHEMA_VERSION = 3）读 v2 文件必须正常。
+        let hist = store.load_assembled_history(&meta.id).expect("v2 可读");
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].text_ref(), "v2 时期消息");
+    }
+
+    /// **ADR-032 TC-9**：摘要消息 `is_tool_output = false` 不带 provenance 包裹。
+    #[test]
+    fn tc9_summary_message_not_tool_output() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("摘要不包裹").expect("建会话");
+        store
+            .append_message(&meta.id, Role::Assistant, "回答")
+            .expect("写");
+        store
+            .append_compact(&meta.id, 2, 2, "摘要", 100, 50, 10)
+            .expect("落盘");
+        let hist = store.load_assembled_history(&meta.id).expect("装配");
+        let summary_msg = &hist[0]; // 独立摘要消息（首条 Assistant ⇒ 独立）
+        assert_eq!(summary_msg.role, Role::User);
+        assert!(!summary_msg.is_tool_output, "TC-9：摘要不包裹");
+    }
+
+    /// **ADR-032 TC-12**：fork 已压缩会话后装配与源一致（`copy_journal_lines` Compact 臂）。
+    #[test]
+    fn tc12_fork_preserves_compact_state() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let meta = store.create_session("fork 压缩").expect("建会话");
+        store
+            .append_message(&meta.id, Role::Assistant, "老回答")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::User, "新问题")
+            .expect("写");
+        store
+            .append_compact(&meta.id, 2, 2, "fork 摘要", 100, 50, 10)
+            .expect("落盘");
+        let src_hist = store.load_assembled_history(&meta.id).expect("源装配");
+        // fork（全量）。
+        let fork_meta = store.fork_session(&meta.id, None).expect("fork");
+        let fork_hist = store
+            .load_assembled_history(&fork_meta.id)
+            .expect("fork 装配");
+        assert_eq!(src_hist.len(), fork_hist.len(), "TC-12：fork 装配与源一致");
+        for (s, f) in src_hist.iter().zip(fork_hist.iter()) {
+            assert_eq!(s.role, f.role);
+            assert_eq!(s.text_ref(), f.text_ref());
+        }
     }
 
     /// #108-T8 波16：runs_of 非空遍历（start_run 落行 ⇒ RunRecord 投影）。

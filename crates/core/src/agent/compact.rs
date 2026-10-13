@@ -355,6 +355,288 @@ fn send_summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::client::ChatStream;
+    use crate::provider::config::{Api, ModelDef, SelectedModel};
+    use crate::provider::error::ProviderError;
+
+    /// 测试用 ScriptedTransport（与 run.rs 同模式；SSE 模拟摘要响应）。
+    struct ScriptedTransport {
+        body: String,
+        served: std::sync::atomic::AtomicUsize,
+    }
+    impl ScriptedTransport {
+        fn new(body: &str) -> Self {
+            Self {
+                body: format!(
+                    "data: {}\n\n",
+                    serde_json::json!({"choices": [{"delta": {"content": body}}]})
+                ),
+                served: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+    impl ChatTransport for ScriptedTransport {
+        fn stream(
+            &self,
+            _sel: &SelectedModel,
+            _request: &ChatRequest,
+            _use_tools: bool,
+        ) -> Result<ChatStream, ProviderError> {
+            self.served.fetch_add(1, Ordering::SeqCst);
+            Ok(ChatStream::from_sse_text(
+                Api::OpenAiCompletions,
+                &self.body,
+            ))
+        }
+    }
+
+    fn test_sel(ctx: u64) -> SelectedModel {
+        SelectedModel {
+            provider: "mock".into(),
+            model: "mock".into(),
+            api: Api::OpenAiCompletions,
+            base_url: "http://mock".into(),
+            api_key: None,
+            caps: ModelDef {
+                name: None,
+                reasoning: false,
+                context_window: ctx,
+                max_tokens: 4096,
+                supports_tools: true,
+                image_auto_resize: None,
+                rank: None,
+            },
+        }
+    }
+
+    fn open_store() -> (tempfile::TempDir, crate::session::SessionStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::session::SessionStore::open(dir.path(), None).expect("开库");
+        (dir, store)
+    }
+
+    #[test]
+    fn tc1_compact_orchestrates_summary_and_cut() {
+        // TC-1：mock 灌超阈值历史 → compact 编排（发摘要请求 + 返回切割点 + 保留段）。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("TC-1").expect("建会话");
+        // 灌 4 条消息（seq 1-4）。
+        for i in 1..=4 {
+            store
+                .append_message(
+                    &meta.id,
+                    if i % 2 == 1 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    &format!("消息{i}占位占位占位占位"),
+                )
+                .expect("写");
+        }
+        // 小窗口（200 token）+ keep_ratio 0.25 ⇒ 保留预算 50 token ≈ 2 条。
+        let sel = test_sel(200);
+        let transport = ScriptedTransport::new("## 目标\n测试\n## 约束与偏好\n无");
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let result = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
+        )
+        .expect("压缩成功");
+        // 断言：摘要非空 + 切割点合理 + 压缩后 < 压缩前。
+        assert!(!result.summary.is_empty(), "TC-1：摘要非空");
+        assert!(
+            result.est_tokens_after < result.est_tokens_before,
+            "TC-1：压缩后 < 压缩前"
+        );
+        assert!(result.kept_messages >= 1, "TC-1：保留段非空");
+        // transport 被调用一次（发了一次摘要请求）。
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            1,
+            "TC-1：发了一次摘要请求"
+        );
+    }
+
+    #[test]
+    fn tc5_compact_failed_on_empty_output() {
+        // TC-5：provider 返回空输出 ⇒ CompactFailed（不静默截断）。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("TC-5").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "占位占位占位")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "占位占位占位")
+            .expect("写");
+        let sel = test_sel(100);
+        // SSE 空内容 ⇒ provider 报错或空输出（均为 fail-closed，不静默截断）。
+        let transport = ScriptedTransport::new("   ");
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let err = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
+        )
+        .expect_err("TC-5：空/空白输出失败");
+        // 空白输出 ⇒ EmptyOutput 或 ProviderError（均为 fail-closed，不静默截断）。
+        assert!(
+            matches!(
+                err,
+                CompactError::EmptyOutput | CompactError::ProviderError(_)
+            ),
+            "TC-5：空白输出应 fail-closed，实际：{err}"
+        );
+    }
+
+    #[test]
+    fn tc5_compact_failed_on_provider_error() {
+        // TC-5 变体：provider 报错 ⇒ CompactFailed。
+        struct ErrorTransport;
+        impl ChatTransport for ErrorTransport {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                Err(ProviderError::Network {
+                    url: "mock".into(),
+                    detail: "模拟错误".into(),
+                })
+            }
+        }
+        let (_dir, store) = open_store();
+        let meta = store.create_session("TC-5b").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "占位")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "占位")
+            .expect("写");
+        let sel = test_sel(100);
+        let transport = ErrorTransport;
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let err = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
+        )
+        .expect_err("TC-5b：provider 错误失败");
+        assert!(matches!(err, CompactError::ProviderError(_)));
+    }
+
+    #[test]
+    fn tc11_small_window_fallback() {
+        // TC-11：4K 窗口 mock ⇒ keep_ratio 减半重试（如果第一次 est_after 超窗）。
+        // 构造场景：大量历史 + 小窗口 ⇒ 第一次压缩后摘要+保留段仍超窗 ⇒ 减半重试。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("TC-11").expect("建会话");
+        // 灌 8 条长消息。
+        for i in 1..=8 {
+            let text = format!("消息{i}占位占位占位占位占位占位占位占位占位占位");
+            store
+                .append_message(
+                    &meta.id,
+                    if i % 2 == 1 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    &text,
+                )
+                .expect("写");
+        }
+        // 极小窗口 + 高 keep_ratio ⇒ 第一次可能超窗 ⇒ 触发减半重试。
+        let sel = test_sel(300);
+        let transport = ScriptedTransport::new("## 目标\n测试");
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.5, // 高保留比 ⇒ 第一次可能超窗
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        // 结果要么成功（减半后不超窗），要么 StillOverLimit（减半后仍超窗）。
+        let result = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
+        );
+        match result {
+            Ok(r) => {
+                // 减半重试成功 ⇒ transport 被调用 2 次。
+                assert!(transport.served.load(Ordering::SeqCst) >= 1);
+                assert!(
+                    r.est_tokens_after <= sel.caps.context_window,
+                    "压缩后不超窗"
+                );
+            }
+            Err(CompactError::StillOverLimit { .. }) => {
+                // 减半后仍超窗 ⇒ fail-closed（合理结果）。
+            }
+            Err(e) => panic!("TC-11：不应出现其他错误：{e}"),
+        }
+    }
+
+    #[test]
+    fn tc13_compact_result_fields() {
+        // TC-13：CompactResult 字段完整性（est_after < est_before + summary 非空 + cost 记录）。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("TC-13").expect("建会话");
+        for i in 1..=4 {
+            store
+                .append_message(
+                    &meta.id,
+                    if i % 2 == 1 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    &format!("消息{i}占位占位占位占位"),
+                )
+                .expect("写");
+        }
+        let sel = test_sel(200);
+        let transport = ScriptedTransport::new("## 目标\n测试\n## 约束与偏好\n无");
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let result = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
+        )
+        .expect("TC-13：成功");
+        assert!(
+            result.est_tokens_after < result.est_tokens_before,
+            "est_after < est_before"
+        );
+        assert!(!result.summary.is_empty(), "summary 非空");
+        assert!(result.kept_messages >= 1, "kept_messages >= 1");
+        assert_eq!(
+            result.cut_seq, result.kept_from_seq,
+            "cut_seq = kept_from_seq"
+        );
+        // compact_cost_tokens = 0（mock transport 无 usage 真值 ⇒ 诚实回落）。
+        assert_eq!(
+            result.compact_cost_tokens, 0,
+            "mock 无 usage ⇒ cost = 0（诚实）"
+        );
+    }
 
     #[test]
     fn should_compact_threshold_logic() {
