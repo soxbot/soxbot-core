@@ -50,6 +50,8 @@
 | [adr-032](adr-032-context-compaction.md) | **上下文压缩与预算管理**（长会话不弃）：三层触发（自动阈值 0.8 / `/compact` 手动 / 失败引导）/ **Run 边界执行**（ADR-014 串行，Run 内维持 fail-closed）/ self-summarization 六段式模板（禁工具有界输出，失败 fail-closed 不静默截断）/ 泛化 wire 合法性约束（仅防压缩边界引入新非法序列）/ **journal `Compact` 标记**（schema v2→v3 纯 JSONL，append-only 不改写）/ `load_assembled_history` 装配层 + 前缀合并（保留段首条 User）/ 工具输出统一预算（与压缩正交，M2 独立交付）/ `RunEvent::Compacted` + `/compact` `/context` 命令面 / 诚实计量（装配后口径，压缩成本不隐藏）；S2 两轮评审干净（18+8 findings 全闭环）；M1/M2/M3 三里程碑；**通往 pi 迁移的第一块硬骨头** | **accepted**（2026-10-13 业主批准；§6 七项按建议裁决） |
 | [adr-033](adr-033-subagent-orchestration.md) | **子代理编排与多 Agent 协作**（subagent / intercom / 蜂群）：子代理抽象（独立 Run / 上下文隔离 / 受限工具集）/ bounded handoff（单次委派 + 并行 fanout + 流式 steer）/ intercom 本机通信（复用 #108 server）/ 蜂群模式（council + rolling fanout + mission）/ 安全治理（工具提权限制 + 并发上限 + 写隔离 + 预算硬上限）；5 开放问题（上下文继承 / 传输 / 调度 / model / pi 协议对齐）；M1–M5 五里程碑排 v0.6 | **proposed**（2026-10-13；方案先行，实现排 v0.6） |
 
+> **#160 / #161 补记**（2026-10-13，非 ADR 级——登记于 `docs/design/product/cli-surface.md` §11.3）：TUI 块布局 padding + 块体背景色（#160，`tui_style`/`tui_theme`/`render` 层）+ 代码块语法高亮（#161，`shell-tui/src/highlight.rs` 零依赖手写 tokenizer）。`crates/shell-tui/src/lib.rs` 新增 `pub mod highlight;`（L2 契约说明：新增模块声明，不改既有契约面）。
+
 ## 参考书目（外部）
 
 - **[从请求-响应到事件驱动：长周期 Agent 系统的内核设计](https://holon.run/zh-CN/blog/event-driven-kernel)**（holon.run，2026）
