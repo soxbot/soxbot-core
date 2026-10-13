@@ -630,8 +630,10 @@ pub fn execute(
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
         Some(t) => match t.exec_rich {
-            Some(rich) => rich(args, ctx),
-            None => (t.exec)(args, ctx).map(ToolOutput::from),
+            Some(rich) => rich(args, ctx).map(crate::tools::cap_tool_output),
+            None => (t.exec)(args, ctx)
+                .map(ToolOutput::from)
+                .map(crate::tools::cap_tool_output),
         },
         None => Err(ToolError::new(
             ToolErrorCode::InvalidParams,
@@ -848,6 +850,7 @@ impl Registry {
             return pool
                 .call(name, args)
                 .map(ToolOutput::from)
+                .map(crate::tools::cap_tool_output)
                 .map_err(|e| ToolError::new(ToolErrorCode::McpFailed, e.to_string()));
         }
         execute(name, args, ctx)
@@ -1032,6 +1035,37 @@ mod tests {
         )
         .expect("glob");
         assert!(out.text.contains("a.rs"), "{out}");
+    }
+
+    /// ADR-032 D7：统一 cap 派发层接线——grep 单行 300KB（此前无 cap 的真实缺口）
+    /// 经 `execute` 返回后必被截到 `TOOL_OUTPUT_LIMIT` + 尾注。
+    #[test]
+    fn d7_dispatch_caps_previously_uncapped_grep() {
+        use crate::tools::TOOL_OUTPUT_LIMIT;
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        let c = ctx(&s, &gate, &cfg);
+        // 单行 300KB：grep 自身只限 200 条（RESULTS_LIMIT），不限行长——统一 cap 前可全量直通。
+        let huge = format!("hit{}", "x".repeat(300 * 1024));
+        std::fs::write(s.root().join("huge.txt"), &huge).expect("写");
+        let out = execute(
+            "search_grep",
+            &serde_json::json!({"path": ".", "pattern": "hit"}),
+            &c,
+        )
+        .expect("grep");
+        assert!(
+            out.text.contains("工具输出已统一截断"),
+            "必须带统一截断尾注：{}",
+            &out.text[..64]
+        );
+        assert!(
+            out.text.len() <= TOOL_OUTPUT_LIMIT + 64,
+            "截断后必须 ≤ LIMIT+尾注：{}",
+            out.text.len()
+        );
+        assert!(out.text.contains(":1:hit"), "截断保留头部");
     }
 
     /// #108-T8 波16b：余下分发臂——fs_read/fetch/web（NET_OFF 快败即覆盖臂）+ 未知工具 fail-closed。
