@@ -706,6 +706,39 @@ mod tests {
     }
 
     #[test]
+    fn tc11c_fallback_cut_unchanged_still_over_limit() {
+        // 减半未改变切割点 ⇒ StillOverLimit（cut2 == cut_seq 路径）。
+        // 2 条消息(各 ~15 token) + ctx=50 + keep_ratio=0.5 + 摘要 75 token(300 字符)。
+        // 第一次：kept=1(15t) + summary(75t) + goal(5t) = 95 > 50 ⇒ 超窗。
+        // 减半：budget 12.5 < 15（首条就超）⇒ keep_start=len ⇒ 强制保留末尾 1 条 ⇒ cut2 == cut_seq。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("TC-11c").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "消息1占位占位占位")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "消息2占位占位占位")
+            .expect("写");
+        let sel = test_sel(50);
+        let transport = ScriptedTransport::new(&"a".repeat(300));
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.5,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let err = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
+        )
+        .expect_err("TC-11c：减半未改变切割点 ⇒ StillOverLimit");
+        assert!(
+            matches!(err, CompactError::StillOverLimit { .. }),
+            "应 StillOverLimit: {err}"
+        );
+    }
+
+    #[test]
     fn tc13_compact_result_fields() {
         // TC-13：CompactResult 字段完整性（est_after < est_before + summary 非空 + cost 记录）。
         let (_dir, store) = open_store();
