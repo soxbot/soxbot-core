@@ -102,7 +102,8 @@ impl LineEditor {
 
     /// 插入字符（不触控制字符；在光标位插入）。
     pub fn insert(&mut self, c: char) {
-        if c.is_control() {
+        // #156：放行 '\n'（Ctrl+J 插入换行）；其余控制字符仍拒。
+        if c.is_control() && c != '\n' {
             return;
         }
         let p = self.pos;
@@ -195,7 +196,8 @@ impl LineEditor {
 pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
     match key {
         Key::Char(c) => {
-            if !c.is_control() {
+            // #156：放行 '\n'（多行输入）；其余控制字符不入缓冲。
+            if !c.is_control() || c == '\n' {
                 line.push(c);
             }
             EditOutcome::Edited
@@ -213,6 +215,11 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
         Key::Esc => {
             line.clear();
             EditOutcome::Cancel
+        }
+        // #156：Ctrl+J = 插入换行（pi `tui.input.newLine`）；不提交。
+        Key::CtrlJ => {
+            line.push('\n');
+            EditOutcome::Edited
         }
         Key::CtrlC => EditOutcome::Quit,
         // #136 TUI-4：折叠/展开键由会话层消费（行编辑语义上无动作）。
@@ -403,5 +410,44 @@ mod tests {
             EditOutcome::Submitted(Ok(slash::ParsedInput::Empty)) => {}
             other => panic!("{other:?}"),
         }
+    }
+
+    /// #156：Ctrl+J 插入换行（不提交）；Enter 提交时多行文本完整保留。
+    #[test]
+    fn ctrl_j_inserts_newline_not_submit() {
+        let mut line = String::new();
+        for c in "你好".chars() {
+            apply_key(&mut line, Key::Char(c));
+        }
+        // Ctrl+J ⇒ 插入 \n（不提交）
+        assert_eq!(apply_key(&mut line, Key::CtrlJ), EditOutcome::Edited);
+        assert_eq!(line, "你好\n");
+        // 续输入
+        for c in "世界".chars() {
+            apply_key(&mut line, Key::Char(c));
+        }
+        assert_eq!(line, "你好\n世界");
+        // Enter ⇒ 提交（多行文本完整保留）
+        match apply_key(&mut line, Key::Enter) {
+            EditOutcome::Submitted(Ok(slash::ParsedInput::Text(t))) => assert_eq!(t, "你好\n世界"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #156：LineEditor::insert 放行 '\n'（控制字符但例外）；backspace 删 '\n'。
+    #[test]
+    fn line_editor_insert_newline() {
+        let mut ed = LineEditor::new();
+        ed.insert('a');
+        ed.insert('\n');
+        ed.insert('b');
+        assert_eq!(ed.text(), "a\nb");
+        assert_eq!(ed.pos(), 3);
+        // backspace 删 b
+        assert!(ed.backspace());
+        assert_eq!(ed.text(), "a\n");
+        // backspace 删 \n
+        assert!(ed.backspace());
+        assert_eq!(ed.text(), "a");
     }
 }
