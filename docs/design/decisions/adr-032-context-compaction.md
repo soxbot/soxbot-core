@@ -1,6 +1,6 @@
 # ADR-032：上下文压缩与预算管理（compaction + tool-output 预算）
 
-- **状态**：draft v3（S2 两轮评审完成，待业主终评）
+- **状态**：accepted（2026-10-13 业主批准；S2 两轮评审干净）
 - **关联**：[adr-014](adr-014-concurrency-model.md)（Run 级串行——压缩只在 Run 边界执行）、[adr-015](adr-015-session-state-memory-model.md)（session state 内存模型）、[adr-016](adr-016-tool-registry-and-capability-governance.md)（工具输出治理同源）、[adr-030](adr-030-context-provenance.md)（`is_tool_output` 标记——**journal 回放路径既有缺口，本 ADR 不恶化**，见 D6/TC-9）、[adr-031](adr-031-background-task-wake.md)（Run 终止与事件派发模式复用）、#155（wire 契约）
 - **定位**：**通往「可从 pi 迁移」的第一块硬骨头**——长会话不压缩必然超窗，超窗即死（现状 TC-AC4-5：阻断失败）。
 
@@ -213,17 +213,19 @@ SessionStore::load_assembled_history(&self, session_id: &str) -> Result<Vec<Chat
 | M2 | D7 工具输出统一预算收口（**可独立交付，与 M1/M3 解耦**） | —（正交） |
 | M3 | D8 `RunEvent::Compacted` + `/compact` 接线 + `/context` 命令面 + TC-10 | M1 |
 
-## 6. 待业主裁决（OQ / 确认项）
+## 6. 待业主裁决（OQ / 确认项）—— 已裁决
 
-| # | 问题 | 建议 |
+**业主裁决（2026-10-13）：§6 全部按建议。**
+
+| # | 问题 | 裁决 |
 | --- | --- | --- |
-| OQ-1 | `ContextWindowExceeded` 失败后：自动压缩+重试一次，还是仅提示 `/compact`？ | v1 仅提示 |
-| OQ-2 | 摘要消息形态：保留段首条 User ⇒ 前缀合并（默认建议）vs 恒独立 User 消息？ | 前缀合并（严格交替 provider 兼容） |
-| OQ-3 | 默认阈值 0.8 / 保留 0.25 / 摘要上限 4096 / 最少保留 0 是否合意？ | 按建议 |
-| OQ-4 | 压缩请求 token 消耗：并入累计 + 事件带明细？ | 按建议（D9 已按此落） |
-| 确认-1 | journal 消息口径：B 保持轻量（Tool 不入 journal，provenance 回放缺口另立 Issue）vs A 扩展全量消息类型？ | **B**（评审建议；A 改动面大） |
-| 确认-2 | D7 工具输出预算：保留本 ADR（M2 独立交付）vs 拆独立 ADR？ | 保留（评审建议 A） |
-| 确认-3 | 小窗口回退（M7/TC-11）：v1 纳入 vs 文档标注不支持？ | 纳入（评审建议 A；回退逻辑简单） |
+| OQ-1 | `ContextWindowExceeded` 失败后：自动压缩+重试一次，还是仅提示 `/compact`？ | **仅提示** |
+| OQ-2 | 摘要消息形态：保留段首条 User ⇒ 前缀合并（默认建议）vs 恒独立 User 消息？ | **前缀合并** |
+| OQ-3 | 默认阈值 0.8 / 保留 0.25 / 摘要上限 4096 / 最少保留 0 是否合意？ | **按建议** |
+| OQ-4 | 压缩请求 token 消耗：并入累计 + 事件带明细？ | **按建议**（D9 已按此落） |
+| 确认-1 | journal 消息口径：B 保持轻量（Tool 不入 journal，provenance 回放缺口另立 Issue）vs A 扩展全量消息类型？ | **B**（保持轻量） |
+| 确认-2 | D7 工具输出预算：保留本 ADR（M2 独立交付）vs 拆独立 ADR？ | **保留** |
+| 确认-3 | 小窗口回退（M7/TC-11）：v1 纳入 vs 文档标注不支持？ | **纳入** |
 
 ## 附录 A：压缩 prompt 模板（n1）
 
