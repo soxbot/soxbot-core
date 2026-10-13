@@ -120,6 +120,11 @@ pub fn compute_cut_seq(
         let last_seq = messages.last().unwrap().seq;
         return (last_seq + 1, last_seq + 1, messages.len());
     }
+    // 预算太小（首条就超）且 min_keep=0 ⇒ keep_start 仍在 len：强制保留末尾 1 条。
+    if keep_start >= messages.len() {
+        let last = messages.last().unwrap();
+        return (last.seq, last.seq, 1);
+    }
     let cut_seq = messages[keep_start].seq;
     let kept_messages = messages.len() - keep_start;
     (cut_seq, cut_seq, kept_messages)
