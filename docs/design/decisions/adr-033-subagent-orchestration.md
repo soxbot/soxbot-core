@@ -1,0 +1,77 @@
+# ADR-033：子代理编排与多 Agent 协作（subagent / intercom / 蜂群）
+
+- **状态**：proposed（2026-10-13；方案先行，实现排 v0.6）
+- **关联**：[adr-031](adr-031-background-task-wake.md)（Run 终止与事件派发模式）、#162（`subagent-orchestration` 内置技能占位）、pi-subagents（对标参考）
+- **定位**：soxbot 从单 agent → 多 agent 协作的能力基建。
+
+## 1. 背景与问题
+
+soxbot 现状：单 agent 主循环（`run_once_in_session`）+ advisor（单轮顾问调用）。业主需求：
+1. **子任务委派**：主 agent 可把子任务派给子 agent（独立上下文、独立工具集、结果汇合）。
+2. **跨会话通信（intercom）**：多个 pi/soxbot 进程间消息传递（planner-worker / 跨会话上下文共享）。
+3. **蜂群协作**：多 agent 并行写作 / 评审 / 探索（对标 pi-subagents 的 council / fanout / rolling handoff）。
+
+## 2. 设计（方案层面，待 v0.6 细化）
+
+### D1：子代理抽象
+
+- `Subagent`：独立 Run（独立 session / 独立 context window / 可选独立 model / 受限工具集）。
+- 派生方式：主 agent 通过 `delegate(goal, config)` 工具调用发起；或 TUI `/spawn <agent>` 手动发起。
+- 结果汇合：子 Run 结束后 `RunEvent::SubagentFinished` 携带摘要注入主会话。
+- 上下文隔离：子 agent 不继承主会话历史（除非显式 fork）。
+
+### D2：bounded handoff 模型（对标 pi-subagents）
+
+- **单次委派**：主 agent 发一个子任务，等待结果（同步阻塞或异步回调）。
+- **并行 fanout**：主 agent 发 N 个子任务并行执行，全部完成后汇合（对标 `runs.all`）。
+- **流式 handoff**：子 agent 完成后可 steer / resume（对标 pi `runs.steer`）。
+- **深度与预算**：子 agent 可再派子 agent（深度限制）；每层工具调用预算。
+
+### D3：intercom（跨进程会话通信）
+
+- 本机 Unix socket 或命名管道（soxbot 已有 server crate 基建，#108）。
+- 会话发现：本机所有 soxbot 进程注册到共享目录（`~/.soxbot/sessions/active/`）。
+- 消息原语：`send(to, msg)` / `ask(to, msg)` / `handover(to, task)`。
+- 与 pi intercom 对齐（便于 pi/soxbot 混合协作）。
+
+### D4：蜂群模式
+
+- **council**：多个 advisor 并行评审同一决策，supervisor 汇总（对标 pi council-mode）。
+- **rolling fanout**：一组子 agent 轮流执行长任务（前一个完成触发下一个）。
+- **mission**：多 agent 共享一个 mission 状态（目标 / 预算 / 进度）。
+
+### D5：安全与治理
+
+- 子 agent 工具集受限（不可任意提权）。
+- 并发上限（防 fork 炸弹）。
+- 写操作隔离（worktree 隔离或共享 cwd 受控）。
+- 预算硬上限（token / 成本 / 时长）。
+
+## 3. 开放问题（待业主裁决）
+
+| OQ | 问题 | 建议默认 |
+| --- | --- | --- |
+| OQ-1 | 子 agent 上下文继承：完全隔离 vs fork 主会话 vs 显式注入 | 完全隔离（默认）+ fork（显式） |
+| OQ-2 | intercom 传输：Unix socket vs 文件信号 vs 复用 #108 server | 复用 #108 server（已有基建） |
+| OQ-3 | 蜂群调度：主 agent 主动派发 vs TUI 手动 vs 两者 | 两者（工具调用 + TUI 命令） |
+| OQ-4 | 子 agent model 选择：继承主 vs 独立配置 vs 专角色 | 独立配置 + 角色默认（advisor 已有先例） |
+| OQ-5 | 与 pi intercom 协议对齐：完全兼容 vs soxbot 自有 | soxbot 自有（pi 协议可后续适配层） |
+
+## 4. 里程碑（v0.6 拆分建议）
+
+- **M1**：子代理抽象 + 单次委派（D1 + D2 单次）。
+- **M2**：并行 fanout + 结果汇合（D2 fanout）。
+- **M3**：intercom 本机通信（D3 + OQ-2）。
+- **M4**：蜂群模式 council + rolling（D4）。
+- **M5**：安全治理与预算（D5）。
+
+## 5. 与现有架构的关系
+
+- 复用 #108 server crate（Unix socket 基建）。
+- 复用 `run_once_in_session`（子 Run 即一个 RunOnce）。
+- 复用 advisor 模型（多 advisor = council 的退化形态）。
+- 复用 `RunEvent`（新增 SubagentFinished / IntercomMessage 变体）。
+
+## 6. 本批范围
+
+**仅出方案（本 ADR）**，不实现。#162 的 `subagent-orchestration` 技能先放提示面占位（描述未来能力，引导主 agent 在能力落地后使用）。实现排 v0.6，按 M1–M5 拆分另立 Issue。
