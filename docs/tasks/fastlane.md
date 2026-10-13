@@ -314,3 +314,4 @@
 | 2026-10-13 | docs(design) | **ADR-032 上下文压缩与预算管理草案**（S2 评审中）：三层触发 / Run 边界执行 / self-summarization 六段式 / journal Compact 标记 schema v3 / 装配层 / 工具输出统一预算 / Compacted 事件 + /compact /context 命令面。通往 pi 迁移第一块硬骨头。 | ci-check | 绿 |
 | 2026-10-13 | docs(design) | **ADR-032 v2 修订**（回应 S2 第一轮 1B+8M+7m+2n，全部核实为真后回应）：B1 触发点改 runtime 层 / M1 journal 口径明确（仅 User/Assistant/System）/ M2 连续同角色前缀合并 / M4 load_assembled_history 接口 / M5 fork 复制标记 / M6 事件派发点 / M7 小窗口回退 / M8 TC-10 确定性 / 附录 A prompt 模板。 | ci-check | 绿 |
 | 2026-10-13 | docs(design) | **ADR-032 v3**：S2 第二轮 0B+0M+7m+1n「可进终评」，7m+1n 全部折叠进 ADR（均为精度/枚举/覆盖补全）；两轮共 18+8=26 findings 全闭环。 | ci-check | 绿 |
+| 2026-10-13 | docs(design) | **ADR-032 accepted**（业主「按建议」终评批准 §6 七项）+ 立案实现 Issue [#159](https://github.com/soxbot/soxbot-core/issues/159)（M1+M2+M3 三里程碑载体）。 | ci-check | 绿 |
