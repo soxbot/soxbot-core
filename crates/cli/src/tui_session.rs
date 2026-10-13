@@ -6486,8 +6486,8 @@ mod tests {
         );
         assert!(backend.frames_contain("/model"), "错误文案须含内置命令清单");
         assert!(
-            backend.frames_contain("当前无可用技能"),
-            "无技能目录 ⇒如实报「无可用技能」（AC-7）"
+            backend.frames_contain("builtin/socratic-plan"),
+            "#162 内置技能应在可用清单里（非「无可用技能」）"
         );
         // 未发起运行（语义回归防护：不得当普通对话发出去）。
         assert!(
@@ -7006,7 +7006,7 @@ mod tests {
         let empty = skills_ledger(&soxbot_core::prompt::SkillLibrary::discover(
             &soxbot_core::prompt::SkillRoots::default(),
         ));
-        assert!(empty.contains("共 0 个"));
+        assert!(empty.contains("共 6 个"), "#162 内置 6 项：{empty}");
         let dir = std::env::temp_dir().join(format!(
             "soxbot-t5-ledger-{}-{}",
             std::process::id(),
@@ -7025,7 +7025,10 @@ mod tests {
         };
         let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
         let ledger = skills_ledger(&lib);
-        assert!(ledger.contains("共 1 个"), "{ledger}");
+        assert!(
+            ledger.contains("共 7 个"),
+            "#162 6 内置 + 1 extra：{ledger}"
+        );
         assert!(ledger.contains("extra/deploy"), "{ledger}");
         assert!(ledger.contains("发布说明怎么写"), "{ledger}");
         std::fs::remove_dir_all(&dir).ok();
