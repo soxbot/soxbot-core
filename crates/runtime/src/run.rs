@@ -49,6 +49,8 @@ pub struct RunOnceOutcome {
     /// 会话 ID（#106-T0 生产 journal 接线）。前置失败（模型加载/选择）= 空串——
     /// 无会话可记；`run_once_with_selected` 直调 = 空串（无持久化包裹，测试/mock 用）。
     pub session_id: String,
+    /// **ADR-032**：本 Run 前发生的压缩消耗（session 级累计由此聚合；0 = 未压缩）。
+    pub compact_cost_tokens: u64,
 }
 
 /// 生产入口：按 config/models 真实加载并分派 transport（裁定 #5）。
@@ -217,6 +219,21 @@ fn make_journal_sink(
             E::Retrying { attempt, reason } => Some((
                 "run.retrying",
                 serde_json::json!({ "attempt": attempt, "reason": reason }),
+            )),
+            // ADR-032：压缩留痕（回放可见；成本不隐藏）。
+            E::Compacted {
+                est_before,
+                est_after,
+                kept_messages,
+                compact_cost_tokens,
+            } => Some((
+                "context.compacted",
+                serde_json::json!({
+                    "est_before": est_before,
+                    "est_after": est_after,
+                    "kept_messages": kept_messages,
+                    "compact_cost_tokens": compact_cost_tokens,
+                }),
             )),
             E::Finished(outcome) => match outcome {
                 soxbot_core::agent::RunOutcome::Succeeded => {
@@ -777,12 +794,12 @@ pub fn run_once_in_session(
         soxbot_core::session::SessionStore::open(&sessions_dir, None)
             .map_err(|e| format!("会话索引打开失败：{e}"))?,
     );
-    // 存在性校验（fail-closed）+ 历史装载。
+    // 存在性校验（fail-closed）+ 历史装载（ADR-032：装配后历史——压缩标记已应用）。
     store
         .get(session_id)
         .map_err(|e| format!("会话打开失败：{e}"))?;
     let history = store
-        .load_messages(session_id)
+        .load_assembled_history(session_id)
         .map_err(|e| format!("历史装载失败：{e}"))?;
     // #132 T4.2/T4.4：附件消息先落盘（续跑时图片仍在）+ 本次前置。
     let first_msg = match first_message_for_session(
@@ -795,8 +812,73 @@ pub fn run_once_in_session(
         Ok(m) => m,
         Err(e) => return Ok(failure_contract(&e)),
     };
-    let mut hist: Vec<ChatMessage> = first_msg.into_iter().collect();
+    let mut hist: Vec<ChatMessage> = first_msg.iter().cloned().collect();
     hist.extend(history);
+    // ADR-032：压缩触发（Run 边界——goal 落盘前）。
+    // 估算口径 = 装配后 history + goal（system prompt 在 run_once_with_prompt 内装配，
+    // 此处用 history+goal 保守估算——system 通常数千 token，仅会使触发略早，安全）。
+    let mut compact_cost = 0u64;
+    let compact_params = soxbot_core::agent::compact::CompactParams {
+        threshold: config.compact.compact_threshold,
+        keep_ratio: config.compact.compact_keep_ratio,
+        max_summary_tokens: config.compact.compact_max_summary_tokens,
+        min_keep_messages: config.compact.compact_min_keep_messages,
+    };
+    let est_texts: Vec<&str> = hist
+        .iter()
+        .map(|m| m.text_ref())
+        .chain(std::iter::once(goal))
+        .collect();
+    let est_tokens = soxbot_core::provider::capability::estimate_tokens(&est_texts);
+    if soxbot_core::agent::compact::should_compact(
+        est_tokens,
+        sel.caps.context_window,
+        &compact_params,
+    ) {
+        match soxbot_core::agent::compact::compact(
+            transport.as_ref(),
+            &sel,
+            &store,
+            session_id,
+            "", // system prompt 此处不可得——用空串（估算略低，不影响切割点）
+            goal,
+            &compact_params,
+            cancel,
+        ) {
+            Ok(result) => {
+                // 落盘 Compact 标记。
+                if let Err(e) = store.append_compact(
+                    session_id,
+                    result.cut_seq,
+                    result.kept_from_seq,
+                    &result.summary,
+                    result.est_tokens_before,
+                    result.est_tokens_after,
+                    result.compact_cost_tokens,
+                ) {
+                    eprintln!("⚠ 压缩标记落盘失败：{e}——不静默");
+                }
+                compact_cost = result.compact_cost_tokens;
+                // 派发事件（Run 边界、run_with_history 调用前）。
+                on_event(&soxbot_core::agent::RunEvent::Compacted {
+                    est_before: result.est_tokens_before,
+                    est_after: result.est_tokens_after,
+                    kept_messages: result.kept_messages,
+                    compact_cost_tokens: result.compact_cost_tokens,
+                });
+                // 重新装载压缩后的历史。
+                let compacted_history = store
+                    .load_assembled_history(session_id)
+                    .map_err(|e| format!("压缩后历史装载失败：{e}"))?;
+                hist = first_msg.iter().cloned().collect();
+                hist.extend(compacted_history);
+            }
+            Err(e) => {
+                // fail-closed（R3）：压缩失败不降级为静默截断——提示用户。
+                eprintln!("⚠ 上下文压缩失败：{e}——请 /compact 手动重试或开新会话");
+            }
+        }
+    }
     if let Err(e) = store.append_message(session_id, soxbot_core::session::model::Role::User, goal)
     {
         return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
@@ -836,6 +918,7 @@ pub fn run_once_in_session(
     persist_turn(&store, session_id, &outcome);
     Ok(RunOnceOutcome {
         session_id: session_id.to_string(),
+        compact_cost_tokens: compact_cost,
         ..outcome
     })
 }
@@ -1212,7 +1295,9 @@ impl RpcProjector {
             // ADR-031：后台任务事件 M1 不上 wire（M2/M3 TUI 呈现接入）。
             | RunEvent::BackgroundTaskStarted { .. }
             | RunEvent::BackgroundTaskFinished { .. }
-            | RunEvent::BackgroundTaskOrphaned { .. } => return None,
+            | RunEvent::BackgroundTaskOrphaned { .. }
+            // ADR-032：Compacted 决定不上 wire（M3 TUI footer 呈现接入）。
+            | RunEvent::Compacted { .. } => return None,
         })
     }
 }
@@ -1408,6 +1493,7 @@ pub fn run_once_with_prompt(
         model_text: report.final_text.clone(),
         ok,
         session_id: String::new(),
+        compact_cost_tokens: 0,
     }
 }
 
@@ -1432,6 +1518,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         model_text: String::new(), // 前置失败：无模型输出
         ok: false,
         session_id: String::new(),
+        compact_cost_tokens: 0,
     }
 }
 
@@ -1811,6 +1898,7 @@ mod tests {
                 model_text: "OK".into(),
                 ok: true,
                 session_id: meta.id.clone(),
+                compact_cost_tokens: 0,
             },
         );
         // ② 无模型正文（失败/取消）：system = 运行结论（契约是唯一说明载体 ⇒ 不能丢）。
@@ -1822,6 +1910,7 @@ mod tests {
                 model_text: String::new(),
                 ok: false,
                 session_id: meta.id.clone(),
+                compact_cost_tokens: 0,
             },
         );
         let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
@@ -2439,6 +2528,116 @@ data: [DONE]\n\n";
         assert!(!raw.contains("交付契约"), "契约不得进会话记忆（#128a）");
         assert!(out.contract.contains("交付契约"), "stdout 契约不受影响");
         assert!(raw.contains("\"run.finished\""), "终态事件在盘");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-032**：run_once_in_session 触发自动压缩（超阈值历史 + 小窗口 mock）。
+    #[test]
+    fn run_once_in_session_triggers_compaction() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let summary_sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"## 目标\\n测试\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let run_sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"好的\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let server = std::thread::spawn(move || {
+            for sse in [summary_sse, run_sse] {
+                let (mut sock, _) = listener.accept().expect("accept");
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let mut n = 1usize;
+                while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                    n = sock.read(&mut tmp).unwrap_or(0);
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let _ = sock.write_all(sse.as_bytes());
+                let _ = sock.flush();
+            }
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-032-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        // 大窗口（32768）+ 极低 threshold（0.001 ⇒ 33 token 即触发）。
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let store =
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库");
+        let meta = store.create_session("压缩触发").expect("建会话");
+        // 灌 4 条消息（各 ~15 token = 60 > 33 = 0.001×32768）。
+        for i in 1..=4 {
+            store
+                .append_message(
+                    &meta.id,
+                    if i % 2 == 1 {
+                        soxbot_core::session::model::Role::User
+                    } else {
+                        soxbot_core::session::model::Role::Assistant
+                    },
+                    &format!("背景消息{i}占位占位占位"),
+                )
+                .expect("写历史");
+        }
+        // 极低 threshold 的配置（覆盖默认 0.8）。
+        let cfg = Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+                "compact": { "compactThreshold": 0.001 }
+            }"#,
+        )
+        .expect("低阈值配置");
+        let ws = std::env::temp_dir().join("soxbot-032-ws");
+        std::fs::create_dir_all(&ws).expect("建 ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut events = Vec::new();
+        let mut on_event = |ev: &RunEvent| {
+            events.push(ev.clone());
+        };
+        let out = run_once_in_session(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "继续",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &meta.id,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+        )
+        .unwrap_or_else(|e| panic!("续跑失败：{e}"));
+        // 压缩应被触发（Compacted 事件在事件流中）。
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Compacted { .. })),
+            "应触发 Compacted 事件"
+        );
+        assert!(out.ok, "运行失败：{}", out.contract);
+        let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
+            .expect("journal 在盘");
+        assert!(raw.contains("\"type\":\"compact\""), "Compact 标记落盘");
+        server.join().expect("mock");
         std::fs::remove_dir_all(&root).ok();
     }
 
