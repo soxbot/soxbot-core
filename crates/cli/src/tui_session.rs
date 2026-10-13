@@ -530,6 +530,63 @@ fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     out
 }
 
+/// **#163**：`/skill copy <id>` 核心——内置技能复制到用户层变可改。
+///
+/// - 命中 builtin ⇒ 写入 `<user_root>/<id>/SKILL.md`（不覆盖已有）+ 提示 `/reload` 生效；
+/// - 命中非 builtin（user/workspace/extra）⇒ 已可改，如实告知路径；
+/// - 未命中 ⇒ fail-loud 列可用内置 id；
+/// - 无 user 根（异常装配）⇒ 如实报错不静默。
+fn skill_copy(
+    lib: &soxbot_core::prompt::SkillLibrary,
+    roots: &soxbot_core::prompt::SkillRoots,
+    args: &str,
+) -> String {
+    use soxbot_core::prompt::SkillSource;
+    let id = args.trim();
+    if id.is_empty() {
+        return "✘ 缺 id——用法：/skill copy <id>（内置技能复制到用户层再改）\n".into();
+    }
+    let hits: Vec<&soxbot_core::prompt::Skill> =
+        lib.skills().iter().filter(|s| s.id == id).collect();
+    let Some(skill) = hits.first().copied() else {
+        let builtins: Vec<String> = lib
+            .skills()
+            .iter()
+            .filter(|s| s.source == SkillSource::Builtin)
+            .map(|s| s.id.clone())
+            .collect();
+        return format!("✘ 无此技能：{id}——可复制的内置：{}\n", builtins.join(" "));
+    };
+    if skill.source != SkillSource::Builtin {
+        return format!(
+            "ⓘ {id} 已在{}层——可直接编辑后 /reload 生效：{}\n",
+            skill.source.label(),
+            skill.path.display()
+        );
+    }
+    let Some(user_root) = roots.user.clone() else {
+        return "✘ 无用户层根（SkillRoots.user = None）——无法复制目标\n".into();
+    };
+    let dest_dir = user_root.join(id);
+    let dest = dest_dir.join("SKILL.md");
+    if dest.exists() {
+        return format!(
+            "✘ 用户层已存在同名技能，不覆盖——先删除 {} 再复制\n",
+            dest.display()
+        );
+    }
+    if let Err(e) = std::fs::create_dir_all(&dest_dir) {
+        return format!("✘ 建目录失败（{}）：{e}\n", dest_dir.display());
+    }
+    if let Err(e) = std::fs::write(&dest, skill.content.as_str()) {
+        return format!("✘ 写入失败（{}）：{e}\n", dest.display());
+    }
+    format!(
+        "✔ 已复制内置技能 {id} → {}\nⓘ 编辑后 /reload 生效（用户层优先于内置层）\n",
+        dest.display()
+    )
+}
+
 /// `/login <account> <key>` 核心（#107-T6 TC-D2-8）：F4 预检 → keychain set →
 /// 回显 C-1 终局（ENV 非空命中 ⇒ 此条目不生效——诚实告知优先级）。
 fn login_to(
@@ -2578,6 +2635,8 @@ pub fn run_tui(
                             // **#150 T2**：技能调用在运行中**可排队**（与普通对话同权）——
                             // 原样入队，出队后的注入走 `Text` 臂同一条路。
                             SA::Skill { .. } => handled = false,
+                            // **#163**：/skill copy 不起轮（同 /skills 面板）。
+                            SA::SkillCopy => sb.push(&skill_copy(&skill_lib, &skill_roots, &args)),
                             SA::Cancel => {
                                 // 排队态拦截块内 running 必 Some——expect fail-loud。
                                 let (cancel, _) = running.as_ref().expect("排队态 running 必 Some");
@@ -3270,6 +3329,10 @@ pub fn run_tui(
                                     Ok(v) => format!("{v}\n"),
                                     Err(e) => format!("✘ {e}\n"),
                                 });
+                            }
+                            // **#163**：/skill copy <id>——内置复制到用户层（不起轮）。
+                            SA::SkillCopy => {
+                                sb.push(&skill_copy(&skill_lib, &skill_roots, &args));
                             }
                             SA::Skill { name } => {
                                 // **#150 T2（业主裁定 A）**：技能正文 + args 合并为**一条用户消息**
@@ -9880,5 +9943,127 @@ mod session_cli_tests {
             backend.docs_contain("会话列表：全部工作区"),
             "全屏 Tab 的诚实回显"
         );
+    }
+}
+
+// ═══ #163：/skill copy 单元测试 ═══
+#[cfg(test)]
+mod i163_tests {
+    use super::skill_copy;
+    use soxbot_core::prompt::{Skill, SkillLibrary, SkillRoots, SkillSource};
+    use std::path::PathBuf;
+
+    fn builtin(id: &str) -> Skill {
+        Skill {
+            id: id.into(),
+            source: SkillSource::Builtin,
+            path: PathBuf::from(format!("builtin/{id}/SKILL.md")),
+            content: format!("# {id}\n内置技能正文\n"),
+        }
+    }
+
+    fn user_skill(id: &str, path: &std::path::Path) -> Skill {
+        Skill {
+            id: id.into(),
+            source: SkillSource::User,
+            path: path.to_path_buf(),
+            content: format!("# {id}\n用户技能正文\n"),
+        }
+    }
+
+    #[test]
+    fn i163_copy_missing_id_usage() {
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let out = skill_copy(&lib, &SkillRoots::default(), "");
+        assert!(out.contains("缺 id"), "{out}");
+        assert!(out.contains("/skill copy"), "{out}");
+    }
+
+    #[test]
+    fn i163_copy_not_found_lists_builtins() {
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let out = skill_copy(&lib, &SkillRoots::default(), "不存在的技能");
+        assert!(out.starts_with("✘ 无此技能"), "{out}");
+        assert!(
+            out.contains("socratic-plan"),
+            "fail-loud 须列内置 id：{out}"
+        );
+    }
+
+    #[test]
+    fn i163_copy_builtin_to_user_root() {
+        let tmp = std::env::temp_dir().join(format!("soxbot-i163-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("建临时根");
+        let roots = SkillRoots {
+            user: Some(tmp.clone()),
+            workspace: None,
+            extra: vec![],
+        };
+        let lib = SkillLibrary::discover(&roots);
+        let out = skill_copy(&lib, &roots, "socratic-plan");
+        assert!(out.starts_with("✔ 已复制"), "{out}");
+        let dest = tmp.join("socratic-plan").join("SKILL.md");
+        let written = std::fs::read_to_string(&dest).expect("复制产物在盘");
+        assert_eq!(
+            written,
+            lib.skills()
+                .iter()
+                .find(|s| s.id == "socratic-plan")
+                .expect("内置在库")
+                .content
+        );
+        assert!(out.contains("/reload"), "须提示 reload：{out}");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn i163_copy_refuses_overwrite_existing_user() {
+        let tmp = std::env::temp_dir().join(format!("soxbot-i163-over-{}", std::process::id()));
+        let dest_dir = tmp.join("socratic-plan");
+        std::fs::create_dir_all(&dest_dir).expect("建用户层目录");
+        std::fs::write(dest_dir.join("SKILL.md"), "用户已改过的正文\n").expect("预置用户层");
+        let roots = SkillRoots {
+            user: Some(tmp.clone()),
+            workspace: None,
+            extra: vec![],
+        };
+        let lib = SkillLibrary::discover(&roots);
+        let out = skill_copy(&lib, &roots, "socratic-plan");
+        assert!(out.starts_with("✘ 用户层已存在"), "{out}");
+        // 歧义防御：同 id 双层 ⇒ find 理论上 Ambiguous，但 copy 取 hits.first() 仍须拒绝覆盖。
+        let written = std::fs::read_to_string(dest_dir.join("SKILL.md")).expect("在盘");
+        assert_eq!(written, "用户已改过的正文\n", "不得覆盖用户层既有内容");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn i163_copy_non_builtin_tells_editable_path() {
+        let tmp = std::env::temp_dir().join(format!("soxbot-i163-nonb-{}", std::process::id()));
+        let skill_dir = tmp.join("deploy");
+        std::fs::create_dir_all(&skill_dir).expect("建技能目录");
+        std::fs::write(skill_dir.join("SKILL.md"), "发布说明\n").expect("写 SKILL.md");
+        let roots = SkillRoots {
+            user: None,
+            workspace: None,
+            extra: vec![tmp.clone()],
+        };
+        let lib = SkillLibrary::discover(&roots);
+        let out = skill_copy(&lib, &roots, "deploy");
+        assert!(out.starts_with("ⓘ deploy 已在"), "{out}");
+        assert!(out.contains("extra"), "须报层来源：{out}");
+        let _ = user_skill("deploy", &skill_dir); // 占位使用（构造函数仅测试用）
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn i163_copy_without_user_root_fails_loud() {
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let roots = SkillRoots {
+            user: None,
+            workspace: None,
+            extra: vec![],
+        };
+        let out = skill_copy(&lib, &roots, "socratic-plan");
+        assert!(out.starts_with("✘ 无用户层根"), "{out}");
     }
 }

@@ -55,6 +55,9 @@ pub enum SlashAction {
     Skill {
         name: String,
     },
+    /// **#163**：`/skill copy <id>`——内置技能复制到用户层变可改
+    ///（`/skill <id>` 与 `/skill:copy <id>` 同入；id 在 args）。
+    SkillCopy,
 }
 
 impl SlashAction {
@@ -94,6 +97,7 @@ impl SlashAction {
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
             SlashAction::Skill { .. } => "/skill:",
+            SlashAction::SkillCopy => "/skill copy",
         }
     }
 }
@@ -298,6 +302,26 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
     let cmd = trimmed.split_whitespace().next().unwrap_or(trimmed);
     // raw 余串：命令首词之后（trim），保留多词（/name 一课三改 /export 相对路径）。
     let args = trimmed[cmd.len()..].trim().to_string();
+    // **#163**：`/skill copy <id>`——copy 为子命令字，id 剥离后传给上层；
+    // `/skill copy` 无 id ⇒ 空 id（上层报用法）；
+    // `/skill <其他>` ⇒ 旧降级路径不变（名 "skill" 的技能调用）。
+    if cmd == "/skill" {
+        if args == "copy" {
+            return Ok(ParsedInput::Command(SlashAction::SkillCopy, String::new()));
+        }
+        if let Some(rest) = args.strip_prefix("copy ") {
+            return Ok(ParsedInput::Command(
+                SlashAction::SkillCopy,
+                rest.trim().to_string(),
+            ));
+        }
+        return Ok(ParsedInput::Command(
+            SlashAction::Skill {
+                name: "skill".to_string(),
+            },
+            args,
+        ));
+    }
     let action = match cmd {
         "/new" => SlashAction::New,
         "/resume" => SlashAction::Resume,
@@ -348,6 +372,11 @@ fn skill_or_unknown(cmd: &str, args: String) -> ParsedInput {
         Some(rest) => rest,
         None => cmd.strip_prefix('/').unwrap_or(cmd),
     };
+    // **#163**：`/skill:copy <id>`——`copy` 子命令优先于同名技能（若真有名为 copy 的
+    // 技能，用裸名 `/copy` 调用即可，不破坏形状=甲）。
+    if name == "copy" {
+        return ParsedInput::Command(SlashAction::SkillCopy, args);
+    }
     ParsedInput::Command(
         SlashAction::Skill {
             name: name.to_string(),
@@ -738,6 +767,51 @@ mod tests {
         assert_eq!(
             parse("/model sonnet"),
             Ok(ParsedInput::Command(SlashAction::Model, "sonnet".into()))
+        );
+    }
+}
+
+// ═══ #163：/skill copy 解析层测试 ═══
+#[cfg(test)]
+mod i163_tests {
+    use super::*;
+
+    #[test]
+    fn i163_parse_skill_copy_forms() {
+        // 形状一：`/skill copy <id>`（显式 skill 命令字）。
+        let p = parse("/skill copy socratic-plan").expect("parse");
+        assert!(
+            matches!(p, ParsedInput::Command(SlashAction::SkillCopy, ref a) if a == "socratic-plan"),
+            "{p:?}"
+        );
+        // 形状二：`/skill:copy <id>`（pi 肌肉记忆前缀 + copy 子命令）。
+        let p2 = parse("/skill:copy code-review").expect("parse");
+        assert!(
+            matches!(p2, ParsedInput::Command(SlashAction::SkillCopy, ref a) if a == "code-review"),
+            "{p2:?}"
+        );
+        // 无参 ⇒ id 空（上层报用法，不 panic）。
+        let p3 = parse("/skill copy").expect("parse");
+        assert!(
+            matches!(p3, ParsedInput::Command(SlashAction::SkillCopy, ref a) if a.is_empty()),
+            "{p3:?}"
+        );
+        // `/skill <其他>` ⇒ 旧降级不变（名 "skill" 的技能调用）。
+        let p4 = parse("/skill socratic-plan").expect("parse");
+        assert!(
+            matches!(p4, ParsedInput::Command(SlashAction::Skill { ref name }, ref a)
+                if name == "skill" && a == "socratic-plan"),
+            "{p4:?}"
+        );
+    }
+
+    #[test]
+    fn i163_parse_skill_invoke_not_swallowed() {
+        // 普通 `/skill:<id>` 仍是技能调用（copy 之外的名字不被吞）。
+        let p = parse("/skill:socratic-plan").expect("parse");
+        assert!(
+            matches!(p, ParsedInput::Command(SlashAction::Skill { ref name }, _) if name == "socratic-plan"),
+            "{p:?}"
         );
     }
 }
