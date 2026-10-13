@@ -71,6 +71,24 @@ pub const RETRY_BACKOFF: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(4),
 ];
 
+/// #152 F3（backlog #4）：可中断退避——分片轮询取消（步长 50ms）；提前醒 ⇒
+/// 由调用方既有取消检查点以真因收口（退避中取消延迟从最长 4s 降至 ≤50ms）。
+/// 语义不变：未取消时总睡眠时长与整段 [`std::thread::sleep`] 相同（尾段不足步长整段睡）。
+fn sleep_backoff_interruptible(cancel: &AtomicBool, d: std::time::Duration) {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(50);
+    let mut left = d;
+    while left > STEP {
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(STEP);
+        left -= STEP;
+    }
+    if !left.is_zero() {
+        std::thread::sleep(left);
+    }
+}
+
 impl<'a> AgentLoop<'a> {
     /// 以默认轮次上限构造。
     pub fn new(
@@ -304,7 +322,10 @@ impl<'a> AgentLoop<'a> {
                         // T5 台账：③ 必写最终重试次数与末次原因（§6.5）。
                         retry_total += 1;
                         last_retry_reason = Some(e.to_string());
-                        std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
+                        sleep_backoff_interruptible(
+                            cancel,
+                            self.retry_backoff[(attempt - 1) as usize],
+                        );
                         // 退避中的取消检查点（已取消 ⇒ 不可重试，直接 Cancelled）。
                         if cancel.load(Ordering::SeqCst) {
                             break Err(e);
@@ -403,7 +424,7 @@ impl<'a> AgentLoop<'a> {
                     // T5 台账：中途重试同样必录（③ 必写最终重试次数与末次原因，§6.5）。
                     retry_total += 1;
                     last_retry_reason = Some(e.to_string());
-                    std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
+                    sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
                     // 退避中取消 ⇒ 不重试（诚实 Failed：错误是真因；取消只是打断退避）。
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Failed(e.to_string());
@@ -623,7 +644,7 @@ impl<'a> AgentLoop<'a> {
                 Ok(s) => s,
                 Err(e) if attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() => {
                     attempt += 1;
-                    std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
+                    sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
                     if cancel.load(Ordering::SeqCst) {
                         return (
                             format!("Advisor unavailable（取消：{e})"),
@@ -688,7 +709,7 @@ impl<'a> AgentLoop<'a> {
                 && e.is_retryable()
             {
                 attempt += 1;
-                std::thread::sleep(self.retry_backoff[(attempt - 1) as usize]);
+                sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
                 if cancel.load(Ordering::SeqCst) {
                     return (
                         format!("Advisor unavailable（取消：{e})"),
@@ -2518,6 +2539,80 @@ mod tests {
         assert!(
             summary.contains("取消"),
             "cancel 退避中 ⇒ Unavailable（取消）：{summary}"
+        );
+    }
+
+    /// #152 F3（backlog #4）：可中断退避——helper 直测：已取消 ⇒ 4s 退避
+    /// 在一个步长（≤50ms）内返回；未取消 ⇒ 尾段不足步长时整段睡（总时长不变）。
+    #[test]
+    fn tc_f3_interruptible_backoff_wakes_on_cancel() {
+        let cancelled = AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        sleep_backoff_interruptible(&cancelled, std::time::Duration::from_secs(4));
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(500),
+            "已取消 ⇒ 4s 退避应在一个步长内返回，实际 {:?}",
+            t0.elapsed()
+        );
+        let alive = AtomicBool::new(false);
+        let t1 = std::time::Instant::now();
+        sleep_backoff_interruptible(&alive, std::time::Duration::from_millis(80));
+        assert!(
+            t1.elapsed() >= std::time::Duration::from_millis(75),
+            "未取消 ⇒ 总睡眠时长不变（80ms 退避实睡 ≥75ms）"
+        );
+    }
+
+    /// #152 F3（backlog #4）：真实 1s 退避 + 退避中取消 ⇒ **≤ 步长内收口**
+    /// （旧实现 `thread::sleep(1s)` 不可中断 ⇒ 需 ≥1s 才醒；新旧由 <800ms 判别）。
+    #[test]
+    fn tc_f3_backoff_cancel_collects_promptly() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let main = vec![format!(
+            "{}{}{}",
+            sse_content("问顾问。"),
+            sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
+            sse_done("tool_calls")
+        )];
+        let transport = DualTransport::new(main, vec![]).with_adv_err();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        // 与样板相反：注入**真实 1s 退避**（首档）——只睡一次就应被取消打断。
+        const ONE_S: [std::time::Duration; 3] = [
+            std::time::Duration::from_secs(1),
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        ];
+        loop_.retry_backoff = &ONE_S;
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_clone = cancel.clone();
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| {
+            if matches!(ev, RunEvent::ToolStarted { .. }) {
+                cancel_clone.store(true, Ordering::SeqCst);
+            }
+            sink.push(ev);
+        };
+        let t0 = std::time::Instant::now();
+        let _report = loop_.run("问", &cancel, &mut on_event);
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(800),
+            "1s 退避中取消 ⇒ 应 ≤ 步长内收口（实测 {:?}；旧实现 ≥1s）",
+            elapsed
         );
     }
 

@@ -7030,7 +7030,10 @@ mod tests {
             .iter()
             .map(|s| {
                 let bare = format!("/{}", s.id);
-                if soxbot_shell_tui::slash::COMMANDS.iter().any(|(n, _)| *n == bare) {
+                if soxbot_shell_tui::slash::COMMANDS
+                    .iter()
+                    .any(|(n, _)| *n == bare)
+                {
                     format!("/skill:{}", s.id)
                 } else {
                     bare
@@ -7038,7 +7041,10 @@ mod tests {
             })
             .collect();
         from_ledger.sort();
-        assert_eq!(from_menu, from_ledger, "补全候选与台账同源同集合（N1 集合等值）");
+        assert_eq!(
+            from_menu, from_ledger,
+            "补全候选与台账同源同集合（N1 集合等值）"
+        );
 
         // ④ **无技能**（AC-7）：目录缺失 ⇒ 空集（不硬塞）。
         let empty = SkillLibrary::discover(&SkillRoots::default());
