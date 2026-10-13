@@ -102,6 +102,9 @@ pub enum ParsedInput {
     Command(SlashAction, String),
     /// 普通对话文本（trim 后非空）。
     Text(String),
+    /// `!` 前缀——用户直接执行 shell 命令（#157：输出不进 LLM 上下文；
+    /// 用户主动输入 = 已授权，不走审批；记 journal 可追溯）。
+    Shell(String),
     /// 空输入（纯空白）——调用方直接忽略。
     Empty,
 }
@@ -275,6 +278,15 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return Ok(ParsedInput::Empty);
+    }
+    // #157：`!` 前缀 ⇒ 直接 shell 执行（不进 LLM 上下文；Claude Code 惯例）。
+    // 纯逻辑：只解析不执行；`!` 后余串 trim，空 ⇒ Empty（优雅降级）。
+    if let Some(rest) = trimmed.strip_prefix('!') {
+        let cmd = rest.trim();
+        if cmd.is_empty() {
+            return Ok(ParsedInput::Empty);
+        }
+        return Ok(ParsedInput::Shell(cmd.to_string()));
     }
     if !trimmed.starts_with('/') {
         return Ok(ParsedInput::Text(trimmed.to_string()));
@@ -574,6 +586,33 @@ mod tests {
             assert_eq!(action.as_str(), lit);
         }
         assert_eq!(COMMANDS.len(), 29);
+    }
+
+    /// #157：`!` 前缀 ⇒ Shell（不进 LLM 上下文）；空 `!` ⇒ Empty。
+    #[test]
+    fn bang_prefix_parses_to_shell() {
+        assert_eq!(
+            parse("! ls -la").expect("shell"),
+            ParsedInput::Shell("ls -la".to_string())
+        );
+        // 多空格 trim
+        assert_eq!(
+            parse("!   echo hi  ").expect("shell"),
+            ParsedInput::Shell("echo hi".to_string())
+        );
+        // 纯 `!`（空命令）⇒ Empty（优雅降级）
+        assert_eq!(parse("!").expect("empty"), ParsedInput::Empty);
+        assert_eq!(parse("!   ").expect("empty"), ParsedInput::Empty);
+        // 非 `!` 开头仍是 Text（零回归）
+        assert!(matches!(
+            parse("hello!").expect("text"),
+            ParsedInput::Text(_)
+        ));
+        // `!` 开头但含管道/重定向——完整余串入 Shell（不拆词）
+        assert_eq!(
+            parse("! cat foo | grep bar").expect("shell"),
+            ParsedInput::Shell("cat foo | grep bar".to_string())
+        );
     }
 
     /// 带参命令：raw 余串保留多词（/name 标题 /export 相对路径）。
