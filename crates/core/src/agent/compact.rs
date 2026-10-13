@@ -602,13 +602,12 @@ mod tests {
 
     #[test]
     fn tc11_small_window_fallback() {
-        // TC-11：4K 窗口 mock ⇒ keep_ratio 减半重试（如果第一次 est_after 超窗）。
-        // 构造场景：大量历史 + 小窗口 ⇒ 第一次压缩后摘要+保留段仍超窗 ⇒ 减半重试。
+        // TC-11：小窗口 + 超长摘要 ⇒ 第一次压缩后超窗 ⇒ 减半重试。
         let (_dir, store) = open_store();
         let meta = store.create_session("TC-11").expect("建会话");
-        // 灌 8 条长消息。
+        // 灌 8 条消息。
         for i in 1..=8 {
-            let text = format!("消息{i}占位占位占位占位占位占位占位占位占位占位");
+            let text = format!("消息{i}占位占位占位占位");
             store
                 .append_message(
                     &meta.id,
@@ -621,24 +620,23 @@ mod tests {
                 )
                 .expect("写");
         }
-        // 极小窗口 + 高 keep_ratio ⇒ 第一次可能超窗 ⇒ 触发减半重试。
-        let sel = test_sel(300);
-        let transport = ScriptedTransport::new("## 目标\n测试");
+        // 极小窗口 + 超长摘要（300 字符 ≈ 75 token > 50 窗口）。
+        let sel = test_sel(50);
+        let long_summary = "a".repeat(300);
+        let transport = ScriptedTransport::new(&long_summary);
         let cancel = AtomicBool::new(false);
         let params = CompactParams {
             threshold: 0.8,
-            keep_ratio: 0.5, // 高保留比 ⇒ 第一次可能超窗
+            keep_ratio: 0.5,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
         };
-        // 结果要么成功（减半后不超窗），要么 StillOverLimit（减半后仍超窗）。
+        // 超长摘要 + 小窗口 ⇒ 压缩后仍超窗。
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         );
         match result {
             Ok(r) => {
-                // 减半重试成功 ⇒ transport 被调用 2 次。
-                assert!(transport.served.load(Ordering::SeqCst) >= 1);
                 assert!(
                     r.est_tokens_after <= sel.caps.context_window,
                     "压缩后不超窗"
@@ -649,6 +647,11 @@ mod tests {
             }
             Err(e) => panic!("TC-11：不应出现其他错误：{e}"),
         }
+        // transport 至少被调用 1 次（可能 2 次：原始 + 回退重试）。
+        assert!(
+            transport.served.load(Ordering::SeqCst) >= 1,
+            "TC-11：至少发了一次摘要请求"
+        );
     }
 
     #[test]
