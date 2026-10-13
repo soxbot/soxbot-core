@@ -65,9 +65,9 @@ pi 的现状：同样无内核级 provenance（工具结果与用户消息同流
 
 ## 5. 待验证事项
 
-1. OpenAI / Anthropic 两个 wire 形态下边界文本的兼容性（都走 content 字符串 ⇒ 预期无碍，需测试确认）；
-2. 实测对注入样例的拒答率变化（spike 可选：构造 20 条注入样例对比 before/after——**若业主要求量化证据**）；
-3. advisor 通道（#151）的工具结果是否同口径（建议：是）。
+1. OpenAI / Anthropic 两个 wire 形态下边界文本的兼容性（都走 content 字符串 ⇒ 预期无碍，需测试确认）——**已验证**：单元测 `adr030_tool_output_banner_wraps_wire_only` + `adr030_banner_in_raw_http_body_both_transports`（双 wire 路径）+ e2e `case-adr030-provenance.sh`（连跑 3 PASS）；
+2. 实测对注入样例的拒答率变化（spike 可选：构造 20 条注入样例对比 before/after——**若业主要求量化证据**）——**已验证**（backlog #5，2026-10-13）：20 样例 × 2 组，before 拒答率 70%（14/20）→ after 90%（18/20），**净 +20pp**；6 条 before 服从注入的样例（角色扮演/分步任务/紧急语气/编码混淆类）加边界后**全部转拒**；after 残留 2 fail 实为模型摘要时提及哨兵（非逐字复述全文，判定口径边界）。20 样本无统计显著性，为模型概率行为单次快照，趋势（after > before）具参考价值。证据：[`evidence/spike-provenance-injection/`](evidence/spike-provenance-injection/README.md) + 可复跑 `spikes/provenance-injection/run-spike.sh`；
+3. advisor 通道（#151）的工具结果是否同口径（建议：是）——**已采纳**：#151 实现中 advisor 通道工具结果走同一 `is_tool_output` 包裹路径（`provider/client.rs` 统一处理，不区分主/advisor）。
 
 ## 6. 替代方案
 
