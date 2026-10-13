@@ -235,6 +235,35 @@ fn make_journal_sink(
                     "compact_cost_tokens": compact_cost_tokens,
                 }),
             )),
+            // **#165**（ADR-032 确认-1 B / ADR-031 D2）：后台任务完成落双行——
+            // 事件行（审计/回放）+ 消息行（User + is_tool_output=true——下一轮续跑
+            // 可见且回放路径 wrap_tool_output 包裹生效，修 journal 回放 provenance 缺口）。
+            E::BackgroundTaskFinished {
+                task_id,
+                exit_code,
+                summary,
+            } => {
+                let body = format!("[后台任务 {task_id} 完成] exit: {exit_code}\n{summary}");
+                if store
+                    .append_message_provenance(
+                        &session_id,
+                        soxbot_core::session::model::Role::User,
+                        &body,
+                        true,
+                    )
+                    .is_err()
+                {
+                    dropped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                Some((
+                    "bg.task.finished",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "exit_code": exit_code,
+                        "summary": summary,
+                    }),
+                ))
+            }
             E::Finished(outcome) => match outcome {
                 soxbot_core::agent::RunOutcome::Succeeded => {
                     Some(("run.finished", serde_json::json!({})))
@@ -4535,5 +4564,54 @@ data: [DONE]\n\n";
             resolve_thinking_level(None, None, "bogus").is_err(),
             "config 值非法 ⇒ fail-loud"
         );
+    }
+}
+
+// ═══ #165：journal sink 后台任务双行落盘测试 ═══
+#[cfg(test)]
+mod i165_tests {
+    use super::*;
+    use soxbot_core::agent::RunEvent;
+
+    #[test]
+    fn i165_sink_background_task_finished_writes_event_and_message() {
+        let root = std::env::temp_dir().join(format!("soxbot-i165-sink-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        let store = std::sync::Arc::new(
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库"),
+        );
+        let meta = store.create_session("I165Sink").expect("建会话");
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut sink = make_journal_sink(
+            std::sync::Arc::clone(&store),
+            meta.id.clone(),
+            std::sync::Arc::clone(&dropped),
+        );
+        // 先落一条普通 User（模拟本轮目标）。
+        store
+            .append_message(&meta.id, soxbot_core::session::model::Role::User, "目标")
+            .expect("写目标");
+        // 后台任务完成事件 ⇒ 事件行 + 消息行（is_tool_output=true）。
+        sink(&RunEvent::BackgroundTaskFinished {
+            task_id: "t1".into(),
+            exit_code: 0,
+            summary: "构建完成".into(),
+        });
+        let hist = store.load_messages(&meta.id).expect("读历史");
+        assert_eq!(hist.len(), 2, "目标 + 后台任务消息：{hist:?}");
+        assert!(hist[1].is_tool_output, "消息行须带 provenance 标记");
+        assert!(
+            hist[1].text_ref().contains("[后台任务 t1 完成]"),
+            "{hist:?}"
+        );
+        assert!(hist[1].text_ref().contains("构建完成"), "{hist:?}");
+        // 事件行：journal 事件面（kind=bg.task.finished——直接读 journal 文件断言）。
+        let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
+            .expect("journal 在盘");
+        assert!(
+            raw.contains("bg.task.finished"),
+            "事件行须落 bg.task.finished：{raw}"
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 }

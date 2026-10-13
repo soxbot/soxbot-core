@@ -234,6 +234,17 @@ pub struct MessageRecord {
     /// 旧文件无本字段 ⇒ 空 ⇒ 由 `text` 降级还原（读取路径只增不改）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<MessageBlock>,
+    /// **#165**（ADR-032 确认-1 B）：工具输出 provenance 标记（轻量 bool，不扩口径）。
+    ///
+    /// `false` 不落本键（旧行字节零变化）；`true` ⇒ 回放路径 wrap_tool_output 包裹生效
+    /// （旧文件无本字段 ⇒ serde default `false`——读取路径只增不改）。
+    #[serde(default, skip_serializing_if = "is_tool_output_absent")]
+    pub is_tool_output: bool,
+}
+
+/// `is_tool_output = false` ⇒ 序列化时省略（journal 字节兼容：旧行/新行同字节）。
+fn is_tool_output_absent(b: &bool) -> bool {
+    !*b
 }
 
 /// 事件记录（journal 行 `type=event`；payload 保持开放 JSON，读取路径只增不改）。
@@ -288,6 +299,9 @@ pub enum JournalLine {
         /// **保序**内容块（#125 MM-1；纯文本消息不落本键）。
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocks: Vec<MessageBlock>,
+        /// **#165**：工具输出 provenance 标记（`false` 不落本键——旧行字节零变化）。
+        #[serde(default, skip_serializing_if = "is_tool_output_absent")]
+        is_tool_output: bool,
     },
     /// 事件。
     Event {
@@ -450,6 +464,7 @@ mod tests {
             role: Role::User,
             text: "你好".into(),
             blocks: Vec::new(),
+            is_tool_output: false,
         };
         let json = serde_json::to_string(&line).expect("序列化");
         assert!(
