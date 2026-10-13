@@ -1,6 +1,6 @@
 # ADR-032：上下文压缩与预算管理（compaction + tool-output 预算）
 
-- **状态**：draft v2（S2 第二轮评审中）
+- **状态**：draft v3（S2 两轮评审完成，待业主终评）
 - **关联**：[adr-014](adr-014-concurrency-model.md)（Run 级串行——压缩只在 Run 边界执行）、[adr-015](adr-015-session-state-memory-model.md)（session state 内存模型）、[adr-016](adr-016-tool-registry-and-capability-governance.md)（工具输出治理同源）、[adr-030](adr-030-context-provenance.md)（`is_tool_output` 标记——**journal 回放路径既有缺口，本 ADR 不恶化**，见 D6/TC-9）、[adr-031](adr-031-background-task-wake.md)（Run 终止与事件派发模式复用）、#155（wire 契约）
 - **定位**：**通往「可从 pi 迁移」的第一块硬骨头**——长会话不压缩必然超窗，超窗即死（现状 TC-AC4-5：阻断失败）。
 
@@ -23,6 +23,16 @@
 > - **m7**：压缩请求复用 `timeout_budget(config)` 超时口径；超时 ⇒ `CompactFailed`；不自动重试
 > - **n1**：D3 附录给出六段式 prompt 模板；TC-6 断言六段标题存在（非内容质量）
 > - **n2**：§2 非目标明确 advisor 通道不参与（无状态单问一答）
+>
+> **v3 修订摘要**（2026-10-13，折叠 S2 第二轮 7m+1n——均为精度/枚举/覆盖补全）：
+> - **m-r2-1**：`kept_from_seq` 注释改为「= cut_seq，当前合并方案下恒等，独立字段备未来扩展」
+> - **m-r2-2**：D4 加限定——仅防压缩边界引入的**新**非法序列，保留段内部既有序列不处理
+> - **m-r2-3**：D1 触发估算对象 = system + 装配 history + first_msg + goal 全量（与 `plan_request` 口径一致）
+> - **m-r2-4**：新增 TC-13——`RunEvent::Compacted` 派发时机与 payload 断言
+> - **m-r2-5**：D5 完整枚举 4 处穷尽 match 同步加臂点
+> - **m-r2-6**：D9 注明 `RunOnceOutcome` 加字段的测试 mock blast radius
+> - **m-r2-7**：D3/D6 压缩写入路径数据源——`load_raw_messages_with_seq()`
+> - **n-r2-1**：附录 A prompt 补旧摘要识别标记
 
 ## 1. 背景
 
@@ -70,7 +80,7 @@ run_once_in_session(...)                      // runtime/run.rs:784 区
 | 手动 | `/compact` 命令（`SlashAction::Compact` 已注册，M3 接真实行为） | 立即压缩（不管阈值） |
 | 失败恢复 | Run 以 `ContextWindowExceeded` 失败 | v1：错误信息引导 `/compact`；**不自动重试**（OQ-1） |
 
-**触发点（B1 修订）**：自动触发检查在 **`run_once_in_session`（runtime 层）的 history 装载之后、`run_with_history` 调用之前**执行——对装配后 history 调 `estimate_tokens`（**复用函数，不复用 `plan_request` 调用点**）。压缩因此发生在 Run 边界（会话层），与 D2 一致。
+**触发点（B1 修订）**：自动触发检查在 **`run_once_in_session`（runtime 层）的 history 装载之后、`run_with_history` 调用之前**执行。**触发估算对象（m-r2-3）= system_prompt + `load_assembled_history` 结果 + first_msg + goal 的完整装配（与 Run 内 `plan_request` 口径一致）**——避免「会话层未触发 → Run 内 plan_request 阻断」的漏判窗口。压缩因此发生在 Run 边界（会话层），与 D2 一致。
 
 **估算精度与裕量**（m2）：`estimate_tokens` 为字符级粗估（误差最坏约 ±20%）。阈值 0.8 ⇒ 估算命中阈值时实际占用最坏 0.96，仍低于 1.0——20% 裕量即为此设计。未来引入精确 tokenizer 时可上调阈值。
 
@@ -87,6 +97,7 @@ run_once_in_session(...)                      // runtime/run.rs:784 区
   - **有界输出**：`max_tokens = compact_max_summary_tokens`（默认 4096）；
   - **超时**（m7）：复用 `timeout_budget(config)` 超时口径；超时 ⇒ `CompactFailed`（与 provider 报错同处理）；**不自动重试**。
   - **prompt 模板**（n1，六段式——与 pi 压缩摘要结构同源，附录 A）。
+- **写入路径数据源**（m-r2-7）：压缩逻辑需带 seq 的原始行（定 `cut_seq`）——经 store 新增 `load_raw_messages_with_seq() -> Vec<(u64, MessageRecord)>` 读取，**不经** `load_assembled_history`（后者仅返回 `Vec<ChatMessage>` 无 seq，只服务消费/读取路径）。
 - **失败 ⇒ fail-closed**：provider 报错 / 超时 / 空输出 ⇒ `CompactFailed` 显式报错，**不降级为静默截断**（R3）。用户出路：重试 `/compact` 或开新会话。
 - **嵌套压缩**：输入已含旧摘要 ⇒ prompt 要求**合并提炼**（旧摘要 + 新历史 → 新摘要），摘要不叠加膨胀。TC-6 断言输出含六段标题（结构断言，非内容质量）。
 
@@ -97,6 +108,7 @@ run_once_in_session(...)                      // runtime/run.rs:784 区
 - **压缩点必须是 journal `seq` 边界**（整条消息粒度）。
 - **泛化 wire 合法性约束**（M1 修订——原「配对完整性」基于错误 journal 模型，journal 只含 User/Assistant/System）：
   - 压缩点选择不得使装配结果产生 **wire 非法序列**——已知约束 = **连续同角色**（M2：保留段首条为 User ⇒ 摘要前缀合并，见 D6）；
+  - **本约束仅防止压缩边界引入的「新」非法序列；保留段内部既有序列保持原状**（m-r2-2——既有问题，非本 ADR 引入或修复）；
   - Tool 消息与 tool_calls 不入 journal（现状），压缩操作对象仅为 Message 行——**不存在拆对问题**；
   - 未来若扩展 journal 口径（确认项 1 选 A），本约束升级为显式配对判定。
 - **小窗口回退**（M7）：压缩后装配估算仍超窗 ⇒ `compact_keep_ratio` 减半重试压缩一次（下限 `compact_min_keep_messages` 条，默认 0 = 允许全压缩）；仍超窗 ⇒ `CompactFailed`（错误信息提示换更大窗口模型）。
@@ -109,7 +121,7 @@ Compact {
     seq: u64,                 // 行序号——占一个 seq，与 Message/Event/RunState 同口径（m6）
     ts_ms: i64,
     cut_seq: u64,             // 压缩点：seq < cut_seq 的 Message 被摘要覆盖
-    kept_from_seq: u64,       // 保留段起点（因 wire 合法性回退可能 > cut_seq）
+    kept_from_seq: u64,       // 保留段起点（= cut_seq；当前合并方案下两者恒等，独立字段备未来口径扩展）
     summary: String,          // 六段式摘要全文
     est_tokens_before: u64,
     est_tokens_after: u64,    // 压缩后装配估算（含摘要）
@@ -122,6 +134,7 @@ Compact {
 - **JSONL vs DB 迁移区分**（m5）：`Compact` **纯 JSONL**，不涉及 DB ⇒ **DB schema 版本不变（v2）**；JSONL `schema_version` **新建文件 bump 到 3**；旧 v2 文件被 v3 代码正常读取（serde 兼容）；v3 文件被 v2 代码拒（`SessionJournal::open` 的 `schema_version > CURRENT` fail-closed，既有逻辑覆盖）。`migrate.rs` 不需要新增步骤。
 - **幂等**：装配只认**最后一个** `Compact` 标记。
 - **fork / import**（M5）：`copy_journal_lines` 新增 `Compact` 匹配臂（调用新 `append_compact`）——**标记原样复制**，fork 后装配结果与源会话一致（import 同口径）。
+- **穷尽 match 同步加臂点**（m-r2-5，共 4 处）：① `JournalLine::seq()`（model.rs:308）返回 `Some(seq)`；② `SessionJournal::open` seq 连续性校验（journal.rs:156，独立 match 非调 `seq()`）；③ `copy_journal_lines` 行 match（store.rs:915）；④ `copy_journal_lines` seq 提取（store.rs:939）。建议统一走 `JournalLine::seq()` 消除重复（实现期裁量）。
 
 ### D6 装配层（history assembly）
 
@@ -158,7 +171,7 @@ SessionStore::load_assembled_history(&self, session_id: &str) -> Result<Vec<Chat
 ### D9 诚实计量
 
 - footer 的 token 口径 = **装配后** messages 的估算（用户看见的即模型收到的）。
-- **压缩成本记账**（m1）：`RunOnceOutcome` 新字段 `compact_cost_tokens`（本 Run 前发生的压缩消耗，session 级累计由此聚合）；`RunEvent::Compacted` 携带明细；footer 并入累计显示（OQ-4 建议）。
+- **压缩成本记账**（m1）：`RunOnceOutcome` 新字段 `compact_cost_tokens`（本 Run 前发生的压缩消耗，session 级累计由此聚合）；`RunEvent::Compacted` 携带明细；footer 并入累计显示（OQ-4 建议）。**实现注记**（m-r2-6）：加字段后生产构造点用 `..outcome` 展开不受影响；测试 mock 50+ 处需同步更新（建议加 `Default` 或构造 helper 减少 blast radius）。
 - 估算器复用 `estimate_tokens`（不新造第二口径）。
 
 ### D10 配置面
@@ -190,6 +203,7 @@ SessionStore::load_assembled_history(&self, session_id: &str) -> Result<Vec<Chat
 | TC-10 | **确定性结构断言**（M8 修订）：脚本灌 N 轮长历史 → 断言自动触发（`Compact` 标记落盘 + wire 请求含摘要 + 保留段）→ 压缩后 wire 请求 token 估算 < 压缩前 |
 | TC-11 | 小窗口回退（M7）：4K 窗口 mock ⇒ keep_ratio 减半重试一次；仍超 ⇒ `CompactFailed` 带换模型提示 |
 | TC-12 | fork：已压缩会话 fork 后装配与源一致（`copy_journal_lines` Compact 臂） |
+| TC-13 | **事件派发**（m-r2-4）：`RunEvent::Compacted` 在 wire 请求**前**派发（时序断言），payload 含 `est_before`/`est_after`/`kept_messages`/`compact_cost_tokens` 且 `est_after < est_before` |
 
 ## 5. 里程碑
 
@@ -215,10 +229,10 @@ SessionStore::load_assembled_history(&self, session_id: &str) -> Result<Vec<Chat
 
 ```text
 你是对话压缩器。把以下对话历史压缩为一份结构化摘要，供后续对话继续使用。
-若输入已含旧摘要，将旧摘要与新历史合并提炼为一份新摘要（不叠加）。
 
 要求：
 - 保留全部可操作信息：文件路径、命令、提交哈希、Issue 编号、业主裁决、门禁结果。
+- 输入中以「〔历史压缩摘要〕」开头的消息段落为上一轮压缩摘要，需与新历史合并提炼为一份新摘要（不叠加）。
 - 六段结构，每段标题固定如下（空段写「无」）：
   ## 目标
   ## 约束与偏好
