@@ -193,6 +193,13 @@ impl LineEditor {
 ///
 /// `line: &mut String` 旧接口保留（Char/Backspace/Enter 提交语义不变）；
 /// 方向/历史键返回 `EditOutcome::None`（调用方需要编辑器语义时用 [`LineEditor`]）。
+/// #158：行尾奇数个 `\` ⇒ shell 续行（调用方应吞最后一个 `\` + 插入 \n，不提交）。
+/// 偶数个 `\`（含 0）⇒ 不续行（`\\` 转义 = 字面 `\`，正常提交）。
+pub fn trailing_backslash_continues(text: &str) -> bool {
+    let n = text.chars().rev().take_while(|&c| c == '\\').count();
+    n % 2 == 1
+}
+
 pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
     match key {
         Key::Char(c) => {
@@ -207,6 +214,12 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
             EditOutcome::Edited
         }
         Key::Enter => {
+            // #158：行尾奇数个 `\` → shell 续行（吞最后一个 `\`，插入 \n，不提交）。
+            if trailing_backslash_continues(line) {
+                line.pop(); // 吞最后一个 `\`
+                line.push('\n');
+                return EditOutcome::Edited;
+            }
             // 提交即消费行缓冲（submitted 文本不残留，#94 走查发现）。
             let out = EditOutcome::Submitted(slash::parse(line));
             line.clear();
@@ -449,5 +462,57 @@ mod tests {
         // backspace 删 \n
         assert!(ed.backspace());
         assert_eq!(ed.text(), "a");
+    }
+
+    /// #158：行尾单个 `\` + Enter → 续行（吞 `\`，插 \n，不提交）。
+    #[test]
+    fn backslash_enter_continues_line() {
+        let mut line = String::from("echo hello \\");
+        // `\` + Enter ⇒ Edited（不提交），\n 入缓冲，`\` 被吞
+        assert_eq!(apply_key(&mut line, Key::Enter), EditOutcome::Edited);
+        assert_eq!(line, "echo hello \n");
+        // 续行后继续输入 + Enter 提交
+        line.push_str("world");
+        match apply_key(&mut line, Key::Enter) {
+            EditOutcome::Submitted(Ok(slash::ParsedInput::Text(t))) => {
+                assert_eq!(t, "echo hello \nworld");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #158：行尾 `\\`（偶数）+ Enter → 不续行（转义 = 字面 `\`，正常提交）。
+    #[test]
+    fn double_backslash_enter_does_not_continue() {
+        let mut line = String::from("path C:\\\\");
+        // `\\` + Enter ⇒ Submitted（不续行）
+        match apply_key(&mut line, Key::Enter) {
+            EditOutcome::Submitted(Ok(slash::ParsedInput::Text(t))) => {
+                assert_eq!(t, "path C:\\\\");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #158：行尾奇数个反斜杠（3 个）→ 续行（吞最后一个，保留前两个 + 换行）。
+    #[test]
+    fn odd_backslashes_continue() {
+        let mut line: String = "x".to_string();
+        line.push_str("\\\\\\");
+        assert_eq!(apply_key(&mut line, Key::Enter), EditOutcome::Edited);
+        let mut expected: String = "x".to_string();
+        expected.push_str("\\\\");
+        expected.push('\n');
+        assert_eq!(line, expected);
+    }
+
+    /// #158：`trailing_backslash_continues` helper 直测。
+    #[test]
+    fn trailing_backslash_helper() {
+        assert!(trailing_backslash_continues("a\\")); // 1 = 奇
+        assert!(!trailing_backslash_continues("a\\\\")); // 2 = 偶
+        assert!(trailing_backslash_continues("a\\\\\\")); // 3 = 奇
+        assert!(!trailing_backslash_continues("hello")); // 0 = 偶
+        assert!(!trailing_backslash_continues("")); // 0 = 偶
     }
 }
