@@ -1,6 +1,6 @@
 # Issue #157：`!` 前缀直接执行系统命令
 
-> **状态**：实现完成（T1-T4 ✅ + 6 单测 + 门禁全绿）；T5 真机冒烟待做。
+> **状态**：实现完成（T1-T5 ✅ + 6 单测 + 门禁全绿 + 真机冒烟 3/3）。
 > **Issue**：[#157](https://github.com/soxbot/soxbot-core/issues/157)
 > **方案**：业主批准（2026-10-13）——对齐 Claude Code `!` 前缀惯例：输出不进 LLM 上下文 / 不走审批 / 记 journal。
 
@@ -21,7 +21,7 @@
 | T2 | 会话层 `execute_user_shell` helper（spawn `sh -c` + stdout/stderr 分离渲染 + rc + 截断 10KB）+ match `Shell` 分支消费 | `c478faa` |
 | T3 | journal 记录（store + session_id 均 Some ⇒ `append_event("shell_command", {command, stdout, stderr, exit})`） | `c478faa` |
 | T4 | 边界处理：空 `!` ⇒ Empty（parse 层）/ spawn 失败 ⇒ ⚠ 渲染 / 输出 >10KB ⇒ 截断 | `c478faa` |
-| T5 | 真机冒烟 | 待做 |
+| T5 | 真机冒烟 | ✅ 3/3 PASS（`! echo hello_157` + Enter ⇒ 执行输出 + [exit 0]） | `c7e95fb` |
 
 **合并**：`c478faa` → merge `c7e95fb`。
 
