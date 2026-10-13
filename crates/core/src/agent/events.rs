@@ -102,6 +102,17 @@ pub enum RunEvent {
         tokens_in: u64,
         tokens_out: u64,
     },
+    /// **ADR-032**：上下文压缩完成（Run 边界、`run_with_history` 调用前派发）。
+    ///
+    /// - `est_before`/`est_after`：压缩前/后装配估算（诚实计量）。
+    /// - `kept_messages`：保留段消息条数。
+    /// - `compact_cost_tokens`：压缩请求自身消耗（不隐藏成本）。
+    Compacted {
+        est_before: u64,
+        est_after: u64,
+        kept_messages: usize,
+        compact_cost_tokens: u64,
+    },
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。

@@ -4228,6 +4228,7 @@ mod tests {
             // UI 以 idle 帧 + 线程退出判定收尾（exit_when_idle），无需显式放行。
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
@@ -4287,6 +4288,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: false,
+                compact_cost_tokens: 0,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
             })
         });
@@ -4339,6 +4341,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -4390,6 +4393,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -4463,6 +4467,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -4524,6 +4529,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -4576,6 +4582,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -4665,6 +4672,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -4744,6 +4752,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -4819,6 +4828,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -4887,6 +4897,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
@@ -4973,6 +4984,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
@@ -5070,6 +5082,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：完成[{goal}]\n"),
@@ -5130,6 +5143,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
@@ -5169,6 +5183,7 @@ mod tests {
                 on_event(&soxbot_core::agent::RunEvent::TextDelta("流式".into()));
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
+                    compact_cost_tokens: 0,
                     model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "失败契约".into(),
@@ -5195,6 +5210,7 @@ mod tests {
                 ));
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
+                    compact_cost_tokens: 0,
                     model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "c".into(),
@@ -5308,6 +5324,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -5388,12 +5405,14 @@ mod tests {
         use soxbot_core::agent::{RunEvent, RunOutcome};
         let ok = Ok(RunOnceOutcome {
             session_id: "s".into(),
+            compact_cost_tokens: 0,
             model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: true,
             contract: String::new(),
         });
         let fail = Ok(RunOnceOutcome {
             session_id: String::new(),
+            compact_cost_tokens: 0,
             model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: false,
             contract: "失败契约".into(),
@@ -5443,6 +5462,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -5503,6 +5523,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
@@ -5579,6 +5600,7 @@ mod tests {
                 return Ok(RunOnceOutcome {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
+                    compact_cost_tokens: 0,
                     contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
                 });
             }
@@ -5591,6 +5613,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
@@ -5666,6 +5689,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
@@ -5731,6 +5755,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -5809,6 +5834,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -5901,6 +5927,7 @@ mod tests {
             *cell_t.lock().expect("cell") = Some(sid.clone());
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
@@ -5984,6 +6011,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -6069,6 +6097,7 @@ mod tests {
             seen_t.lock().expect("锁").push(g.to_string());
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -6127,6 +6156,7 @@ mod tests {
             ran_t.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -6205,6 +6235,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -6293,6 +6324,7 @@ mod tests {
             };
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：{verdict}\n"),
@@ -6343,6 +6375,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -6392,6 +6425,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -6448,6 +6482,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -6516,6 +6551,7 @@ mod tests {
                 });
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
+                    compact_cost_tokens: 0,
                     model_text: String::new(),
                     ok: true,
                     contract: String::new(),
@@ -6578,6 +6614,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -6637,6 +6674,7 @@ mod tests {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -6753,6 +6791,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -6834,6 +6873,7 @@ mod tests {
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -7364,6 +7404,7 @@ mod tests {
             on_event(&RunEvent::Finished(outcome.clone()));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -7455,6 +7496,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -7823,6 +7865,7 @@ mod tests {
             ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -9089,6 +9132,7 @@ mod session_cli_tests {
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -9146,6 +9190,7 @@ mod session_cli_tests {
             *seen2.lock().expect("锁") = Some((goal.to_string(), at.to_vec()));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -9197,6 +9242,7 @@ mod session_cli_tests {
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -9308,6 +9354,7 @@ mod session_cli_tests {
             invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -9431,6 +9478,7 @@ mod session_cli_tests {
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -9495,6 +9543,7 @@ mod session_cli_tests {
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
+                compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),

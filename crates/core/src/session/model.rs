@@ -14,7 +14,15 @@ use serde::{Deserialize, Serialize};
 ///
 /// 历史：`1` = M1a 首发；`2` = **#149 P1 会话归属**（`sessions` 表增 `cwd` 列，
 /// 记录会话所属工作区，供 `/resume`/`-c` 的作用域过滤）。v1→v2 = 纯加列（可读 N-1）。
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+/// `3` = **ADR-032 上下文压缩**（journal 新增 `Compact` 行型——纯 JSONL 加变体，serde 后向兼容；
+/// DB schema 不变）。v2→v3 = 纯加行型（旧 v2 文件无 Compact 行，新代码读取不报错）。
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+
+/// **DB** schema 版本（ADR-032：DB 不随 journal 行型变更——`Compact` 纯 JSONL）。
+///
+/// 与 [`CURRENT_SCHEMA_VERSION`]（JSONL）分离：journal 行型加变体不需 DB 迁移。
+/// `ensure_schema` 用本常量判 DB 版本；迁移注册表 `to` = 本常量。
+pub const CURRENT_DB_SCHEMA_VERSION: u32 = 2;
 
 /// 消息角色（JSONL/DB 统一小写序列化）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,6 +311,30 @@ pub enum JournalLine {
         /// 变更后的状态。
         state: RunState,
     },
+    /// **ADR-032 上下文压缩标记**：表示此 seq 之前的 Message 行已被摘要覆盖。
+    ///
+    /// append-only 不改写——历史 Message 行原样留在磁盘，本标记仅供装配层截取。
+    /// 装配只认**最后一个** `Compact` 标记（多次压缩 = 多个标记，仅末个生效）。
+    /// 占一个 seq（与 Message/Event/RunState 同口径，参与 seq 连续性校验）。
+    /// DB schema 不变（纯 JSONL 行型）；v2 文件无此行型，v3 代码读取不报错。
+    Compact {
+        /// 会话内行序号。
+        seq: u64,
+        /// 时间（Unix 毫秒）。
+        ts_ms: i64,
+        /// 压缩点：`seq < cut_seq` 的 Message 被摘要覆盖。
+        cut_seq: u64,
+        /// 保留段起点（= `cut_seq`；当前合并方案下两者恒等，独立字段备未来口径扩展）。
+        kept_from_seq: u64,
+        /// 六段式摘要全文（附录 A prompt 产出）。
+        summary: String,
+        /// 压缩前装配估算（诚实计量）。
+        est_tokens_before: u64,
+        /// 压缩后装配估算（含摘要）。
+        est_tokens_after: u64,
+        /// 压缩请求自身消耗（诚实计量，不隐藏成本）。
+        compact_cost_tokens: u64,
+    },
 }
 
 impl JournalLine {
@@ -311,9 +343,10 @@ impl JournalLine {
     pub fn seq(&self) -> Option<u64> {
         match self {
             Self::Header { .. } => None,
-            Self::Message { seq, .. } | Self::Event { seq, .. } | Self::RunState { seq, .. } => {
-                Some(*seq)
-            }
+            Self::Message { seq, .. }
+            | Self::Event { seq, .. }
+            | Self::RunState { seq, .. }
+            | Self::Compact { seq, .. } => Some(*seq),
         }
     }
 }
@@ -348,10 +381,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn current_schema_version_is_two() {
+    fn current_schema_version_is_three() {
         assert_eq!(
-            CURRENT_SCHEMA_VERSION, 2,
-            "#149 P1 加 cwd 列 ⇒ v2；再改动必须走迁移（`migrate.rs` + 生产注册表）"
+            CURRENT_SCHEMA_VERSION, 3,
+            "ADR-032 上下文压缩 ⇒ journal 新增 Compact 行型（v3）；再改动必须走迁移（`migrate.rs` + 生产注册表）"
         );
     }
 

@@ -149,14 +149,15 @@ impl SessionJournal {
         }
 
         // seq 连续性：非头行从 1 起严格 +1（本文件只由本实现写入，断裂⇒损坏）。
-        // 非头行三变体全部携带 seq ⇒ 用穷尽匹配，不存在「缺 seq」路径。
+        // 非头行四变体全部携带 seq ⇒ 用穷尽匹配，不存在「缺 seq」路径。
         let mut next_seq = 1u64;
         for (idx, line) in lines.iter().enumerate().skip(1) {
             let line_no = idx + 1;
             let seq = match line {
                 JournalLine::Message { seq, .. }
                 | JournalLine::Event { seq, .. }
-                | JournalLine::RunState { seq, .. } => *seq,
+                | JournalLine::RunState { seq, .. }
+                | JournalLine::Compact { seq, .. } => *seq,
                 JournalLine::Header { .. } => {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
@@ -260,6 +261,54 @@ impl SessionJournal {
         self.write_and_remember(line)?;
         self.sync()?;
         Ok(seq)
+    }
+
+    /// **ADR-032**：追加一条上下文压缩标记。
+    ///
+    /// `cut_seq` = 压缩点（`seq < cut_seq` 的 Message 被摘要覆盖）；
+    /// `kept_from_seq` = 保留段起点（当前合并方案下 = `cut_seq`）；
+    /// `summary` = 六段式摘要全文；`est_*` = 压缩前/后装配估算；
+    /// `compact_cost_tokens` = 压缩请求自身消耗。随后 [`Self::sync`]（耐崩溃）。
+    pub fn append_compact(
+        &mut self,
+        cut_seq: u64,
+        kept_from_seq: u64,
+        summary: &str,
+        est_tokens_before: u64,
+        est_tokens_after: u64,
+        compact_cost_tokens: u64,
+    ) -> Result<u64, SessionError> {
+        let seq = self.next_seq;
+        let ts_ms = now_ms();
+        let line = JournalLine::Compact {
+            seq,
+            ts_ms,
+            cut_seq,
+            kept_from_seq,
+            summary: summary.to_string(),
+            est_tokens_before,
+            est_tokens_after,
+            compact_cost_tokens,
+        };
+        self.write_and_remember(line)?;
+        self.sync()?;
+        Ok(seq)
+    }
+
+    /// **ADR-032**：最后一个 `Compact` 标记（装配层只认末个标记）。
+    ///
+    /// `None` = 从未压缩。返回 `(cut_seq, kept_from_seq, summary)` 供装配层截取。
+    #[must_use]
+    pub fn last_compact(&self) -> Option<(u64, u64, &str)> {
+        self.lines.iter().rev().find_map(|l| match l {
+            JournalLine::Compact {
+                cut_seq,
+                kept_from_seq,
+                summary,
+                ..
+            } => Some((*cut_seq, *kept_from_seq, summary.as_str())),
+            _ => None,
+        })
     }
 
     /// 强制 `fsync`（E7：draining 前的强制落盘由 store 层聚合调用）。
@@ -664,7 +713,7 @@ mod tests {
                 err,
                 SessionError::SchemaTooNew {
                     found: 99,
-                    current: 2,
+                    current: 3,
                     ..
                 }
             ),

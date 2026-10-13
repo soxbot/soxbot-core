@@ -16,7 +16,7 @@ use crate::error::RuntimeError;
 ///
 /// ⚠️ 键名**以 Epic #3 §4.10 逐字为准**：`schema_version` 是 snake_case，其余为 camelCase
 /// （这正是 §4.11 黄金配置测试要钉住的点 —— 键名风格不一致是 spec 事实，不得“统一化”）。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     /// schema 版本（M1a = 1）。**snake_case**（Epic §4.10 逐字）。
@@ -80,6 +80,9 @@ pub struct Config {
     /// `T_first_byte`/`T_idle` 未定义独立覆盖键，保持缺省）。
     #[serde(default)]
     pub timeout_total_secs: Option<u64>,
+    /// **ADR-032**：上下文压缩配置（缺省即启用自动压缩）。
+    #[serde(default)]
+    pub compact: CompactConfig,
 }
 
 /// 图像处理配置（#131 T3.3：`images.autoResize`）。
@@ -99,6 +102,51 @@ pub struct ImagesConfig {
 impl Default for ImagesConfig {
     fn default() -> Self {
         Self { auto_resize: true }
+    }
+}
+
+/// **ADR-032**：上下文压缩配置。
+///
+/// 缺省值 = 自动阈值 0.8 / 保留 0.25 / 摘要上限 4096 / 最少保留 0。
+/// `compact_threshold = 0.0` ⇒ **关闭自动压缩**（仅 `/compact` 手动）。
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactConfig {
+    /// 自动触发阈值（装配后估算占 `context_window` 比例）。
+    ///
+    /// `estimate_tokens` 为字符级粗估（误差最坏约 ±20%）；阈值 0.8 ⇒ 估算命中阈值时
+    /// 实际占用最坏 0.96，仍低于 1.0——20% 裕量即为此设计。
+    #[serde(default = "compact_default_threshold")]
+    pub compact_threshold: f64,
+    /// 尾部保留比例（占 `context_window`）；小窗口回退时减半。
+    #[serde(default = "compact_default_keep_ratio")]
+    pub compact_keep_ratio: f64,
+    /// 压缩摘要请求的 `max_tokens` 上限。
+    #[serde(default = "compact_default_max_summary_tokens")]
+    pub compact_max_summary_tokens: u64,
+    /// 保留段最少消息条数（0 = 允许全压缩）。
+    #[serde(default)]
+    pub compact_min_keep_messages: usize,
+}
+
+fn compact_default_threshold() -> f64 {
+    0.8
+}
+fn compact_default_keep_ratio() -> f64 {
+    0.25
+}
+fn compact_default_max_summary_tokens() -> u64 {
+    4096
+}
+
+impl Default for CompactConfig {
+    fn default() -> Self {
+        Self {
+            compact_threshold: compact_default_threshold(),
+            compact_keep_ratio: compact_default_keep_ratio(),
+            compact_max_summary_tokens: compact_default_max_summary_tokens(),
+            compact_min_keep_messages: 0,
+        }
     }
 }
 

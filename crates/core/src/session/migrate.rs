@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use super::error::SessionError;
-use super::model::{CURRENT_SCHEMA_VERSION, now_ms};
+use super::model::{CURRENT_DB_SCHEMA_VERSION, now_ms};
 
 /// 单个迁移步骤：把 schema 从 `from` 升到 `to`（约定 `to = from + 1`）。
 #[derive(Clone)]
@@ -42,7 +42,7 @@ fn find_step(steps: &[MigrationStep], from: u32) -> Result<&MigrationStep, Sessi
         .ok_or_else(|| SessionError::MissingMigration { from })
 }
 
-/// 把数据库 schema 从 `from_version` 迁到 [`CURRENT_SCHEMA_VERSION`]。
+/// 把数据库 schema 从 `from_version` 迁到 [`CURRENT_DB_SCHEMA_VERSION`]。
 ///
 /// 流程：WAL checkpoint（保证备份完整）→ 复制 `.bak` → BEGIN → 逐步 apply →
 /// 写回版本号 → COMMIT → 记 `logs/migrations.jsonl`。
@@ -57,18 +57,18 @@ pub(crate) fn migrate_schema(
     from_version: u32,
 ) -> Result<Connection, SessionError> {
     // 0) 版本超前已在 ensure_schema 判过；这里防御性再查一次（fail-closed）。
-    if from_version > CURRENT_SCHEMA_VERSION {
+    if from_version > CURRENT_DB_SCHEMA_VERSION {
         return Err(SessionError::SchemaTooNew {
             what: "数据库".into(),
             found: from_version,
-            current: CURRENT_SCHEMA_VERSION,
+            current: CURRENT_DB_SCHEMA_VERSION,
             path: db_path.to_path_buf(),
         });
     }
 
     // 1) 链完整性**先于任何写动作**（缺步骤时不做备份也不动数据）。
     let mut chain = Vec::new();
-    for v in from_version..CURRENT_SCHEMA_VERSION {
+    for v in from_version..CURRENT_DB_SCHEMA_VERSION {
         chain.push(find_step(steps, v)?);
     }
 
@@ -90,7 +90,7 @@ pub(crate) fn migrate_schema(
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [CURRENT_SCHEMA_VERSION.to_string()],
+            [CURRENT_DB_SCHEMA_VERSION.to_string()],
         )
         .map_err(|e| format!("写回 schema 版本失败：{e}"))?;
         conn.execute_batch("COMMIT;")
@@ -106,7 +106,7 @@ pub(crate) fn migrate_schema(
             .map_err(|e| SessionError::io("还原数据库备份", &backup_path, e))?;
         return Err(SessionError::MigrationFailed {
             from: from_version,
-            to: CURRENT_SCHEMA_VERSION,
+            to: CURRENT_DB_SCHEMA_VERSION,
             backup: db_path.to_path_buf(),
             detail,
         });
@@ -160,7 +160,7 @@ fn write_migration_log(
     let entry = serde_json::json!({
         "ts_ms": now_ms(),
         "from": from,
-        "to": CURRENT_SCHEMA_VERSION,
+        "to": CURRENT_DB_SCHEMA_VERSION,
         "steps": chain.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
         "backup": backup.to_string_lossy(),
         "result": "ok",
@@ -179,7 +179,7 @@ fn write_migration_log(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::model::CURRENT_SCHEMA_VERSION;
+    use crate::session::model::CURRENT_DB_SCHEMA_VERSION;
 
     /// Debug 实现必须可格式化（迁移日志/诊断的可达性）。
     #[test]
@@ -205,7 +205,7 @@ mod tests {
             Path::new("/tmp/defensive.db"),
             None,
             &[],
-            CURRENT_SCHEMA_VERSION + 3,
+            CURRENT_DB_SCHEMA_VERSION + 3,
         )
         .expect_err("版本超前必须拒绝");
         assert!(
@@ -226,7 +226,7 @@ mod tests {
     fn tc_f11_4_restore_semantics_are_documented_in_error() {
         let e = SessionError::MigrationFailed {
             from: 1,
-            to: CURRENT_SCHEMA_VERSION,
+            to: CURRENT_DB_SCHEMA_VERSION,
             backup: PathBuf::from("x.db"),
             detail: "d".into(),
         };

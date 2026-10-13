@@ -82,6 +82,15 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         RunEvent::BackgroundTaskOrphaned { task_id, command } => {
             UiAction::Push(format!("⚠ 后台任务 {task_id} 孤儿终止：{command}"))
         }
+        // ADR-032：压缩完成事件——Push 提示行（M3 footer 接入；M1 先提示）。
+        RunEvent::Compacted {
+            est_before,
+            est_after,
+            kept_messages,
+            ..
+        } => UiAction::Push(format!(
+            "📦 已压缩（{est_before}→{est_after} token，保留 {kept_messages} 条）"
+        )),
     }
 }
 
