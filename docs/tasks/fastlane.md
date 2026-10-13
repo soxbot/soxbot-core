@@ -312,3 +312,4 @@
 | 2026-10-13 | feat(tui) | **#158 \ + Enter 输入框换行（shell 续行）**：`trailing_backslash_continues` helper（尾随 `\` 奇偶性）+ `apply_key` Enter 续行 + 主循环续行检测（光标末尾 + 奇数 `\` → backspace + insert \n）；`/hotkeys` 补提示。4 单测（续行/不续行/奇数/helper）。与 Ctrl+J 共存。 | unit,coverage,ci-check | 绿（95.02%） |
 | 2026-10-13 | docs(tui) | **#158 T5 真机冒烟**（3/3 PASS）：`\` + Enter 续行不提交 + 续行后 Enter 提交多行 + `\\` + Enter 不续行（偶数提交）。证据 `docs/tasks/evidence-issue-158/`。 | — | — |
 | 2026-10-13 | docs(design) | **ADR-032 上下文压缩与预算管理草案**（S2 评审中）：三层触发 / Run 边界执行 / self-summarization 六段式 / journal Compact 标记 schema v3 / 装配层 / 工具输出统一预算 / Compacted 事件 + /compact /context 命令面。通往 pi 迁移第一块硬骨头。 | ci-check | 绿 |
+| 2026-10-13 | docs(design) | **ADR-032 v2 修订**（回应 S2 第一轮 1B+8M+7m+2n，全部核实为真后回应）：B1 触发点改 runtime 层 / M1 journal 口径明确（仅 User/Assistant/System）/ M2 连续同角色前缀合并 / M4 load_assembled_history 接口 / M5 fork 复制标记 / M6 事件派发点 / M7 小窗口回退 / M8 TC-10 确定性 / 附录 A prompt 模板。 | ci-check | 绿 |
