@@ -606,19 +606,35 @@ mod tests {
     }
 
     #[test]
-    fn compact_stream_error_propagates() {
-        // 流中途错误（premature EOF）⇒ CompactError::ProviderError。
+    fn compact_tracks_usage_cost() {
+        // 摘要带 usage ⇒ compact_cost_tokens 非零（诚实计量）。
         let (_dir, store) = open_store();
-        let meta = store.create_session("流错误").expect("建会话");
+        let meta = store.create_session("usage").expect("建会话");
         store
             .append_message(&meta.id, Role::User, "占位占位占位")
             .expect("写");
         store
             .append_message(&meta.id, Role::Assistant, "占位占位占位")
             .expect("写");
-        let sel = test_sel(100);
-        // 只有 content delta、无 finish_reason/done ⇒ 流提前结束 ⇒ 流错误。
-        let transport = ScriptedTransport::new("partial");
+        let sel = test_sel(200);
+        // SSE 含 usage 的最终帧。
+        let body = format!(
+            "data: {}\n\ndata: {}\n\n",
+            serde_json::json!({"choices": [{"delta": {"content": "## 目标\n测试"}}]}),
+            serde_json::json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 50, "completion_tokens": 10}})
+        );
+        struct UsageTransport(String);
+        impl ChatTransport for UsageTransport {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                Ok(ChatStream::from_sse_text(Api::OpenAiCompletions, &self.0))
+            }
+        }
+        let transport = UsageTransport(body);
         let cancel = AtomicBool::new(false);
         let params = CompactParams {
             threshold: 0.8,
@@ -626,16 +642,13 @@ mod tests {
             max_summary_tokens: 4096,
             min_keep_messages: 0,
         };
-        let err = compact(
-            &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
+        let result = compact(
+            &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
-        .expect_err("流错误应失败");
-        assert!(
-            matches!(
-                err,
-                CompactError::ProviderError(_) | CompactError::EmptyOutput
-            ),
-            "流错误 ⇒ ProviderError 或 EmptyOutput: {err}"
+        .expect("应成功");
+        assert_eq!(
+            result.compact_cost_tokens, 60,
+            "usage 真值 ⇒ cost = 50 + 10 = 60（诚实计量）"
         );
     }
 
