@@ -551,6 +551,25 @@ mod tests {
             )),
         };
         write_frame(&mut client, &req).await.expect("写请求");
+        // **#164 根治**：上面的 `write_frame().await` 期间服务端任务可能被调度
+        // （读请求 + 写响应成功）⇒ 随后 drop ⇒ 服务端读 EOF 干净返回 Ok ⇒
+        // expect_err 随机 panic（coverage 插桩下 ~75% 失败）。
+        // 改法：再同步 `try_write` 一帧——无 await ⇒ 服务端在本线程 drop 之前
+        // 零调度窗口；服务端的响应写严格发生在 fd 关闭之后 ⇒ EPIPE 必然。
+        let req2 = Envelope {
+            seq: 2,
+            body: Some(envelope::Body::DebugTasks(
+                soxbot_protocol::v1::DebugTasks {
+                    run_id: "r2b".into(),
+                },
+            )),
+        };
+        let req2_bytes = frame::try_encode(&req2).expect("编码请求帧");
+        let mut off = 0usize;
+        while off < req2_bytes.len() {
+            let n = client.try_write(&req2_bytes[off..]).expect("同步写请求帧");
+            off += n;
+        }
         drop(client);
         let err = task.await.expect("join").expect_err("对端已弃，写应失败");
         assert!(
