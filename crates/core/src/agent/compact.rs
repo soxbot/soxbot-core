@@ -838,5 +838,7 @@ mod tests {
             context_window: 4000,
         };
         assert!(e2.to_string().contains("5000"));
+        let e3 = CompactError::ProviderError("模拟错误".into());
+        assert!(e3.to_string().contains("模拟错误"));
     }
 }
