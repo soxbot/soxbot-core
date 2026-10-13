@@ -437,6 +437,8 @@ fn flush_live(
         *producing_open = false;
     }
     if let Some(t) = live_tool.take() {
+        // #160：工具块 top padding（空行间隔）——块首 \n 由 StreamBuffer::push 剥首处理。
+        sb.push("\n");
         sb.push(&t.render(width, tools_expanded, home));
         sb.push("\n");
     }
@@ -1726,6 +1728,7 @@ fn execute_user_shell(
     session_cell: &std::sync::Mutex<Option<String>>,
     sb: &mut StreamBuffer,
 ) {
+    sb.push("\n");
     sb.push(&format!("ⓘ $ {cmd}\n"));
     match std::process::Command::new("sh")
         .arg("-c")
@@ -1979,6 +1982,9 @@ pub fn run_tui(
         let pending = crate::tui_session::pending_tail(sb.text(), committed_lines);
         // #112-P6j：活动区里的色条标记同样换成真色条（宽度取终端列）。
         let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
+        // #160：活动区块体 bg 同样铺满宽。
+        let pending =
+            crate::tui_style::pad_bg_to_width(&pending, backend.size().0.saturating_sub(1));
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         let ctx = make_ctx(
             &m,
@@ -3554,6 +3560,9 @@ pub fn run_tui(
                         );
                         let rendered = soxbot_shell_tui::render::indent_output(&rendered);
                         let rendered = crate::tui_style::barify(&rendered, w.saturating_sub(1));
+                        // #160：块体 bg 铺满宽（右留白 = pad 到终端宽度）。
+                        let rendered =
+                            crate::tui_style::pad_bg_to_width(&rendered, w.saturating_sub(1));
                         let _ = backend.commit(&rendered);
                     }
                 }

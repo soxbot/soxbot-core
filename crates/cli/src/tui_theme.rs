@@ -345,6 +345,34 @@ pub fn block_sgr(role: crate::tui_style::Role) -> (String, String) {
     (fg, bg)
 }
 
+/// 块体背景色（#160）：返回角色的**低对比度背景** SGR 参数串（空串 = 降级/无）。
+///
+/// - User → 复用 [`block_sgr`]（色条已铺满宽 bg）
+/// - Assistant → pi `customMessageBg`（暗紫低对比）
+/// - Thinking → pi `toolPendingBg`（暗灰低对比）
+/// - ToolOk / ToolErr → pi `toolSuccessBg` / `toolErrorBg`（工具块已走 TOOL_MARK 满宽 bg）
+///
+/// 16 色档不提供块体 bg（与 syntax_colors 的 code_bg 降级口径一致）；
+/// 块体 bg 是 truecolor 专享的「低对比度视觉分组」，16 色档靠空行间隔区分。
+#[must_use]
+pub fn block_bg(role: crate::tui_style::Role) -> String {
+    use crate::tui_style::Role;
+    let m = mode();
+    if m == ColorMode::Ansi16 {
+        return String::new();
+    }
+    let t = current();
+    let token = match role {
+        Role::Assistant => "customMessageBg",
+        Role::Thinking => "toolPendingBg",
+        // User 走色条（block_sgr），Tool 走 TOOL_MARK 满宽 bg——此处不重复
+        _ => return String::new(),
+    };
+    token_of(&t, token)
+        .map(|c| bg_sgr(&c, m))
+        .unwrap_or_default()
+}
+
 /// 语法着色配色（#112-P6l）：主题 token → [`SyntaxColors`]。降级链与 role_sgr
 /// 同（Ansi16 走 16 色码；无主题色则空串 ⇒ markdown 层保持 P6c 纯属性口径）。
 #[must_use]

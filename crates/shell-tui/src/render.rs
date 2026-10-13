@@ -799,6 +799,7 @@ pub const TOOL_MARK: char = '\u{2}';
 ///
 /// - 工具块行（[`TOOL_MARK`] 开头）：**去标记、不缩进**（背景已从第 0 列铺满）；
 /// - 色条行（`\u{1}` 开头，cli `tui_style::BAR_MARK`）：**原样**（满宽色条自己管宽度）；
+/// - **块体行（`\u{1b}[` 开头，#160 SGR 行）**：**不缩进**（左留白已在 SGR 内，`open_block` 产出 `\x1b[..m {badge} ...`）；
 /// - 空行：原样；
 /// - 其余：前置 1 空格（pi `Markdown(text, paddingX=1)`）。
 #[must_use]
@@ -811,6 +812,9 @@ pub fn indent_output(text: &str) -> String {
         if let Some(rest) = line.strip_prefix(TOOL_MARK) {
             out.push_str(rest);
         } else if line.starts_with('\u{1}') || line.is_empty() {
+            out.push_str(line);
+        } else if line.starts_with("\u{1b}[") {
+            // #160：SGR 开头行已有左留白（空格在 SGR 内），不再 +1。
             out.push_str(line);
         } else {
             out.push(' ');
@@ -831,9 +835,13 @@ impl StreamBuffer {
         Self::default()
     }
 
-    /// 追加增量。
+    /// 追加增量。#160：空缓冲区剥首 `\n`（块首 top padding 在空缓冲区不产生顶部留白）。
     pub fn push(&mut self, delta: &str) {
-        self.text.push_str(delta);
+        if self.text.is_empty() && delta.starts_with('\n') {
+            self.text.push_str(&delta[1..]);
+        } else {
+            self.text.push_str(delta);
+        }
     }
 
     /// 全文（交付/T12 侧需要时）。

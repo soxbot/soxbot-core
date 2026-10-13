@@ -153,8 +153,9 @@ pub fn block_bar_body(body: &str, width: usize) -> String {
 pub const BAR_MARK: char = '\u{1}';
 
 /// 构造色条行（P2/P3 用户提示回显用；`\n` 结尾使其成完整行）。
+/// #160：前插 `\n`（top padding——块间垂直间隔；空缓冲区由 `StreamBuffer::push` 剥首 `\n`）。
 pub fn bar(role: Role, text: &str) -> String {
-    format!("{BAR_MARK}{} {text}\n", role.badge())
+    format!("\n{BAR_MARK}{} {text}\n", role.badge())
 }
 
 /// 把管线中的色条标记行换成真色条（#112-P6j）：逐行扫描，带 [`BAR_MARK`]
@@ -177,18 +178,87 @@ pub fn barify(text: &str, width: usize) -> String {
     out
 }
 
+/// #160 块体背景铺满宽：把含 bg SGR 的行 pad 到 `width` 显示列（bg 延伸到行尾）。
+///
+/// 仅处理「行首开 bg 的块体行」（`open_block`/`reinject_color` 产出）——
+/// 色条行（BAR_MARK）与工具行（TOOL_MARK）已有自己的满宽 bg 逻辑，不重复处理。
+/// 降级态（无 SGR）原样返回。
+///
+/// 策略：定位行内末尾的 `\x1b[0m` 复位，在复位前补空格到 `width` 列
+///（空格继承当前 bg；若无末尾复位则行尾补空格再发复位）。
+#[must_use]
+pub fn pad_bg_to_width(text: &str, width: usize) -> String {
+    if !text.contains("\u{1b}[") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&pad_bg_line(line, width));
+    }
+    out
+}
+
+/// 单行 bg 铺满：检测行首是否含 bg SGR（`ESC[...;...m` 且参数含 `48;` bg 前缀）。
+/// 判据：行首 SGR 参数串含 `48;`（truecolor/256 bg）⇒ 块体行，铺满；
+/// 纯 fg（`38;...` 或 `3X`）⇒ 非块体行，原样。
+fn pad_bg_line(line: &str, width: usize) -> String {
+    // 非块体行（无行首 SGR 或仅 fg 无 bg）原样返回。
+    let Some(rest) = line.strip_prefix("\u{1b}[") else {
+        return line.to_string();
+    };
+    let Some(mi) = rest.find('m') else {
+        return line.to_string();
+    };
+    let params = &rest[..mi];
+    // bg 前缀 `48;`（truecolor `48;2;R;G;B` / 256 `48;5;N`）⇒ 块体行。
+    if !params.contains("48;") {
+        return line.to_string();
+    }
+    let cols = soxbot_shell_tui::render::visible_cols(line);
+    if cols >= width {
+        return line.to_string();
+    }
+    let pad = " ".repeat(width - cols);
+    // 在末尾 `ESC[0m` 前插入空格（bg 继承）；无末尾复位则补空格 + 复位。
+    if let Some(ri) = line.rfind("\u{1b}[0m") {
+        let (before, tail) = line.split_at(ri);
+        format!("{before}{pad}{tail}")
+    } else {
+        format!("{line}{pad}\u{1b}[0m")
+    }
+}
+
 /// 块级流式开码（块首注入一次；降级 = badge + 首段，无码）。
+///
+/// #160 块布局：
+/// - **前插空行**（top padding）：`\n` 前缀制造块间垂直间隔（空缓冲区由
+///   `StreamBuffer::push` 剥首 `\n` 防顶部留白）。
+/// - **bg 入 SGR**：`\x1b[{fg};{bg}m`（bg 来自 [`block_bg`]；空则仅 fg）。
+/// - **左留白在 SGR 内**：` {badge} {first}`（空格在色码后、badge 前——
+///   bg 覆盖左留白；`indent_output` 对 SGR 开头行不再 +1）。
 pub fn open_block(role: Role, first: &str) -> String {
+    // #160：top padding（空行间隔）。
+    let gap = "\n";
     if enabled() {
-        let sgr = crate::tui_theme::role_sgr(role);
-        // 无块内复位：色态延续到 close 的换行+复位（delta 续行同色）。
-        if sgr.is_empty() {
-            format!("{} {first}", role.badge())
+        let fg = crate::tui_theme::role_sgr(role);
+        let bg = crate::tui_theme::block_bg(role);
+        let sgr = if bg.is_empty() {
+            fg.clone()
+        } else if fg.is_empty() {
+            bg.clone()
         } else {
-            format!("\x1b[{sgr}m{} {first}", role.badge())
+            format!("{fg};{bg}")
+        };
+        if sgr.is_empty() {
+            format!("{gap}{} {first}", role.badge())
+        } else {
+            format!("{gap}\x1b[{sgr}m {} {first}", role.badge())
         }
     } else {
-        format!("{} {first}", role.badge())
+        format!("{gap}{} {first}", role.badge())
     }
 }
 
@@ -208,15 +278,26 @@ pub fn close() -> String {
 /// 状态栏自带 `\x1b[0m` 复位，会打断跨行色态；commit 分批写时两批之间的重绘
 /// 同样复位 ⇒ **第二批起的续行全落成默认色**（业主实测「着色全无/只有首行
 /// 有色」）。降级态（非 TTY）原样返回。
+///
+/// #160：色码含 bg（`fg;bg`），且换行后补发**左留白空格**（bg 覆盖左留白）。
 fn reinject_color(role: Role, text: &str) -> String {
     if !enabled() || !text.contains('\n') {
         return text.to_string();
     }
-    let sgr = crate::tui_theme::role_sgr(role);
+    let fg = crate::tui_theme::role_sgr(role);
+    let bg = crate::tui_theme::block_bg(role);
+    let sgr = if bg.is_empty() {
+        fg
+    } else if fg.is_empty() {
+        bg
+    } else {
+        format!("{fg};{bg}")
+    };
     if sgr.is_empty() {
         return text.to_string();
     }
-    text.replace('\n', &format!("\n\u{1b}[{sgr}m"))
+    // #160：换行后补 `ESC[{sgr}m `（色码 + 左留白空格）。
+    text.replace('\n', &format!("\n\u{1b}[{sgr}m "))
 }
 
 /// 流式推送包裹（#112-P0）：块首开码 + badge、块间切换闭旧开新、工具成败整行。
@@ -292,7 +373,7 @@ mod tests {
         // 降级（默认）：paint 原样、open_block 带 badge 无码、close 空——红线：非 TTY 零回退。
         assert!(!enabled());
         assert_eq!(paint(Role::User, "hi"), "hi");
-        assert_eq!(open_block(Role::Thinking, "想"), "… 想");
+        assert_eq!(open_block(Role::Thinking, "想"), "\n… 想");
         assert_eq!(close(), "\n");
         assert_eq!(line(Role::ToolOk, "工具 x 成功"), "✔ 工具 x 成功");
 
@@ -317,7 +398,7 @@ mod tests {
         );
         assert_eq!(
             open_block(Role::Assistant, "你"),
-            "\x1b[38;2;222;224;225m▍ 你"
+            "\n\x1b[38;2;222;224;225;48;2;58;48;85m ▍ 你"
         );
         assert_eq!(close(), "\n\x1b[0m");
         assert_eq!(
@@ -380,7 +461,7 @@ mod tests {
         // 无标记：原样返回（快路径）。
         assert_eq!(barify("无标记", 8), "无标记");
         // bar 构造：标记 + badge + 文本 + 换行。
-        assert_eq!(bar(Role::User, "问题"), format!("{BAR_MARK}❯ 问题\n"));
+        assert_eq!(bar(Role::User, "问题"), format!("\n{BAR_MARK}❯ 问题\n"));
 
         // 启用 + dark + truecolor：整行真彩色条（前景 assistant、背景 userBg）。
         set_enabled(true);
@@ -415,7 +496,7 @@ mod tests {
         let _g = test_lock_globals();
         let mut th = false;
         let mut pr = false;
-        // thinking 块首：badge+首段（降级无码）。
+        // thinking 块首：badge+首段（降级无码）。#160：前插 \n（top padding）。
         assert_eq!(
             wrap_stream_push(
                 "先想".into(),
@@ -423,7 +504,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "… 先想"
+            "\n… 先想"
         );
         assert!(th && !pr);
         // thinking 续 delta：原文（已在块内）。
@@ -436,7 +517,7 @@ mod tests {
             ),
             "接着"
         );
-        // thinking → 正文切换：闭 thinking 开 assistant。
+        // thinking → 正文切换：闭 thinking 开 assistant。#160：close 的 \n + open_block 的 \n = 空行间隔。
         assert_eq!(
             wrap_stream_push(
                 "答案".into(),
@@ -444,7 +525,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n▍ 答案"
+            "\n\n▍ 答案"
         );
         assert!(!th && pr);
         // 正文续 delta：原文。
@@ -497,7 +578,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n… 又想"
+            "\n\n… 又想"
         );
         assert!(th && !pr);
         // 非流式事件（TextDelta 以外的 Push 事件形态）走 _ 兜底：原样。
@@ -519,7 +600,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\x1b[3;38;2;150;160;164m… 想"
+            "\n\x1b[3;38;2;150;160;164;48;2;52;56;58m … 想"
         );
         assert_eq!(
             wrap_stream_push(
@@ -528,10 +609,118 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\x1b[0m\x1b[38;2;222;224;225m▍ 答"
+            "\n\x1b[0m\n\x1b[38;2;222;224;225;48;2;58;48;85m ▍ 答"
         );
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        set_enabled(false);
+    }
+
+    /// #160：StreamBuffer::push 空缓冲区剥首 `\n`（防顶部留白）。
+    #[test]
+    fn i160_streambuf_strips_leading_newline_when_empty() {
+        use soxbot_shell_tui::render::StreamBuffer;
+        let mut sb = StreamBuffer::new();
+        // 空 + 首 \n ⇒ 剥掉（块首 top padding 在空缓冲区不产生顶部留白）。
+        sb.push("\nhello");
+        assert_eq!(sb.text(), "hello");
+        // 非空 + 首 \n ⇒ 保留（块间间隔）。
+        sb.push("\nworld");
+        assert_eq!(sb.text(), "hello\nworld");
+    }
+
+    /// #160：indent_output 跳过 SGR 开头行（左留白已在 SGR 内）。
+    #[test]
+    fn i160_indent_skips_sgr_lines() {
+        use soxbot_shell_tui::render::indent_output;
+        // SGR 行：不 +1（左留白在 SGR 内）。
+        assert_eq!(
+            indent_output("\x1b[38;2;1;2;3;48;2;4;5;6m text"),
+            "\x1b[38;2;1;2;3;48;2;4;5;6m text"
+        );
+        // 普通行：+1。
+        assert_eq!(indent_output("普通行"), " 普通行");
+        // 空行原样。
+        assert_eq!(indent_output(""), "");
+        // TOOL_MARK 行：去标记不缩进。
+        assert_eq!(indent_output("\u{2}工具行"), "工具行");
+    }
+
+    /// #160：pad_bg_to_width 把含 bg SGR 的行铺满终端宽度。
+    #[test]
+    fn i160_pad_bg_to_width_extends_bg() {
+        let _g = test_lock_globals();
+        set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        // 块体行（fg;bg 复合 SGR）⇒ pad 到宽度。
+        let line = "\x1b[38;2;222;224;225;48;2;58;48;85m ▍ 你\x1b[0m";
+        let padded = pad_bg_to_width(line, 40);
+        assert_eq!(
+            soxbot_shell_tui::render::visible_cols(&padded),
+            40,
+            "bg 行应铺满到 40 列"
+        );
+        // 非 bg 行（纯 fg，无分号）⇒ 原样。
+        let plain = "\x1b[38;2;222;224;225m普通\x1b[0m";
+        assert_eq!(pad_bg_to_width(plain, 40), plain);
+        // 无 SGR 行 ⇒ 原样。
+        assert_eq!(pad_bg_to_width("纯文本", 40), "纯文本");
+        // #160 补盖：bg 行无尾复位（ESC[0m 缺失）⇒ 补空格 + 复位。
+        let no_reset = "\x1b[38;2;222;224;225;48;2;58;48;85m ▍ 无复位";
+        let padded_nr = pad_bg_to_width(no_reset, 40);
+        assert!(
+            padded_nr.ends_with("\x1b[0m"),
+            "无尾复位应补复位：{padded_nr:?}"
+        );
+        assert_eq!(soxbot_shell_tui::render::visible_cols(&padded_nr), 40);
+        // #160 补盖：bg 行已超宽 ⇒ 原样（cols >= width 快路径）。
+        let wide = "\x1b[38;2;222;224;225;48;2;58;48;85m ▍ 你\x1b[0m";
+        assert_eq!(pad_bg_to_width(wide, 5), wide, "超宽行原样");
+        set_enabled(false);
+    }
+
+    /// #160：block_bg 16 色档降级（空串）+ truecolor 取色。
+    #[test]
+    fn i160_block_bg_modes() {
+        let _g = test_lock_globals();
+        // 16 色档：不提供块体 bg（与 syntax_colors code_bg 降级口径一致）。
+        set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::Ansi16);
+        assert_eq!(crate::tui_theme::block_bg(Role::Assistant), "");
+        assert_eq!(crate::tui_theme::block_bg(Role::Thinking), "");
+        // truecolor：Assistant = customMessageBg，Thinking = toolPendingBg。
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let abg = crate::tui_theme::block_bg(Role::Assistant);
+        assert!(
+            abg.starts_with("48;2;"),
+            "Assistant bg 应为 truecolor：{abg:?}"
+        );
+        let tbg = crate::tui_theme::block_bg(Role::Thinking);
+        assert!(
+            tbg.starts_with("48;2;"),
+            "Thinking bg 应为 truecolor：{tbg:?}"
+        );
+        // User / ToolOk / ToolErr 不走 block_bg（色条/TOOL_MARK 各自处理）。
+        assert_eq!(crate::tui_theme::block_bg(Role::User), "");
+        assert_eq!(crate::tui_theme::block_bg(Role::ToolOk), "");
+        set_enabled(false);
+    }
+    #[test]
+    fn i160_block_top_padding_gap() {
+        let _g = test_lock_globals();
+        // 降级：bar 前插 \n。
+        assert!(bar(Role::User, "问").starts_with('\n'));
+        // 降级：open_block 前插 \n。
+        assert!(open_block(Role::Assistant, "答").starts_with('\n'));
+        // 启用态：同样前插 \n（bg SGR 在 \n 之后）。
+        set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let ob = open_block(Role::Assistant, "答");
+        assert!(ob.starts_with('\n'), "open_block 应前插 \n：{ob:?}");
+        assert!(ob.contains("48;2;"), "open_block 应含 bg SGR：{ob:?}");
         set_enabled(false);
     }
 }
