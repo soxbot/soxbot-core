@@ -540,6 +540,67 @@ mod tests {
     }
 
     #[test]
+    fn compact_no_content_to_summarize_returns_empty() {
+        // 无消息 ⇒ to_summarize 空 ⇒ 不压缩，返回空摘要。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("空会话").expect("建会话");
+        // 不灌任何消息。
+        let sel = test_sel(100_000);
+        let transport = ScriptedTransport::new("不应被调用");
+        let cancel = AtomicBool::new(false);
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let result = compact(
+            &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
+        )
+        .expect("应成功");
+        assert!(result.summary.is_empty(), "无内容 ⇒ 空摘要");
+        assert_eq!(
+            result.est_tokens_after, result.est_tokens_before,
+            "无压缩 ⇒ 前后相等"
+        );
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            0,
+            "transport 不应被调用"
+        );
+    }
+
+    #[test]
+    fn compact_cancelled_during_summarize() {
+        // 取消中断 ⇒ CompactError::ProviderError。
+        let (_dir, store) = open_store();
+        let meta = store.create_session("取消").expect("建会话");
+        store
+            .append_message(&meta.id, Role::User, "占位占位占位")
+            .expect("写");
+        store
+            .append_message(&meta.id, Role::Assistant, "占位占位占位")
+            .expect("写");
+        let sel = test_sel(100);
+        let transport = ScriptedTransport::new("## 目标\n测试");
+        let cancel = AtomicBool::new(true); // 已取消
+        let params = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+        };
+        let err = compact(
+            &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
+        )
+        .expect_err("取消应失败");
+        assert!(
+            matches!(err, CompactError::ProviderError(_)),
+            "取消 ⇒ ProviderError: {err}"
+        );
+    }
+
+    #[test]
     fn tc11_small_window_fallback() {
         // TC-11：4K 窗口 mock ⇒ keep_ratio 减半重试（如果第一次 est_after 超窗）。
         // 构造场景：大量历史 + 小窗口 ⇒ 第一次压缩后摘要+保留段仍超窗 ⇒ 减半重试。
