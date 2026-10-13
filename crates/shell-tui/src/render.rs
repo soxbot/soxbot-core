@@ -594,11 +594,20 @@ impl StatusColors {
 #[must_use]
 pub fn frame_input_cursor(ctx: &FrameCtx, frame: &str) -> Option<(u16, u16)> {
     let cpos = ctx.cursor_pos.unwrap_or(ctx.line.len()).min(ctx.line.len());
-    for (i, l) in frame.split("\r\n").enumerate() {
+    // #156：多行输入——cpos 是字节偏移，按 \n 找光标所在输入行 + 该行内列。
+    let before = &ctx.line[..cpos];
+    let lines_before: Vec<&str> = before.split('\n').collect();
+    let row_in_input = lines_before.len() - 1;
+    let col_text = lines_before[row_in_input];
+    let frame_lines: Vec<&str> = frame.split("\r\n").collect();
+    for (i, l) in frame_lines.iter().enumerate() {
         if l.starts_with("> ") {
-            let head_end = (2 + cpos).min(l.len());
-            let col = visible_cols(&l[..head_end]).min(1000) as u16;
-            return Some((col, i as u16));
+            let target = i + row_in_input;
+            if let Some(tl) = frame_lines.get(target) {
+                let head_end = (2 + col_text.len()).min(tl.len());
+                let col = visible_cols(&tl[..head_end]).min(1000) as u16;
+                return Some((col, target as u16));
+            }
         }
     }
     None
@@ -612,9 +621,10 @@ pub fn frame_input_cursor(ctx: &FrameCtx, frame: &str) -> Option<(u16, u16)> {
 pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
-    // 底部保留行（#136 TUI-3 起 = **5**）：上边框（含状态段）/输入/下边框/footer 两行。
-    // pi 同形（编辑器上下边框 + footer 两行）；旧的第 4 行「状态 skill」已并入上边框。
-    let reserved = 5usize;
+    // #156：输入行可能含 \n（Ctrl+J 换行）⇒ 多行 ⇒ reserved 随输入行数动态调整。
+    // 基础 = 4（上边框 + 下边框 + footer 两行）+ 输入行数（单行=1 ⇒ 与旧 reserved=5 逐字节一致）。
+    let input_rows = ctx.line.split('\n').count().max(1);
+    let reserved = 4 + input_rows;
     let sep: String = "─".repeat(width.saturating_sub(1));
     // #97 补全清单 / **#149 P3/P4a**：候选**由调用方给**（`CompletionView::candidates`）
     //——`/` 命令与参数在 cli 侧算，`@path` 文件候选要读目录（会话层有 IO），此处
@@ -741,8 +751,16 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // #112-P6b：输入行 = `> ` + 文本（无可见标记）——硬件光标经 `frame_input_cursor`
     // 从 `ctx.cursor_pos` + 帧反查输入行列，直接 `MoveTo` 定位（业主 2026-10-08 曾用
     // 可见 `^` 保底，现硬件光标已可靠定位 ⇒ 移除 `^`，光标本身即插入位指示）。
-    let input = format!("> {}", ctx.line);
-    lines.push(pad_to_width(&input, width.saturating_sub(1)));
+    // #156：多行输入——首行 `> `，续行 `  `（对齐前缀，ASCII 2 列，光标定位一致）。
+    let input_parts: Vec<&str> = ctx.line.split('\n').collect();
+    for (i, l) in input_parts.iter().enumerate() {
+        let row = if i == 0 {
+            format!("> {}", l)
+        } else {
+            format!("  {}", l)
+        };
+        lines.push(pad_to_width(&row, width.saturating_sub(1)));
+    }
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
     // #136 TUI-2：footer 两行（pi 1:1 布局）——第一行 `cwd (分支) • 会话名`（dim），
@@ -1668,5 +1686,59 @@ mod tui3_border_tests {
             "第三行 = 下边框"
         );
         assert!(lines[2].contains("\u{1b}[34m"), "下边框同色：{lines:?}");
+    }
+
+    /// #156：多行输入行渲染——首行 `> `，续行 `  `（两空格对齐）。
+    #[test]
+    fn build_frame_multiline_input() {
+        let mut ctx = ctx("", 40, 20);
+        ctx.line = "第一行\n第二行";
+        ctx.colors = colors();
+        let frame = build_frame(&ctx);
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+        // 首行 `> 第一行`
+        assert!(
+            rows.iter().any(|r| r.starts_with("> 第一行")),
+            "首行有 > 前缀：{rows:?}"
+        );
+        // 续行 `  第二行`（两空格）
+        assert!(
+            rows.iter().any(|r| r.starts_with("  第二行")),
+            "续行有两空格前缀：{rows:?}"
+        );
+    }
+
+    /// #156：多行输入光标定位——光标在续行时正确定位到续行。
+    #[test]
+    fn frame_input_cursor_multiline() {
+        let mut ctx = ctx("", 40, 20);
+        ctx.line = "aa\nbb";
+        // 光标在第二行的第一个 'b' 之后（pos = 4 = "aa\nb".len()）
+        ctx.cursor_pos = Some(4);
+        ctx.colors = colors();
+        let frame = build_frame(&ctx);
+        let (col, row) = frame_input_cursor(&ctx, &frame).expect("光标定位");
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+        let target_line = rows[row as usize];
+        // 光标应在续行（`  bb` 的第一个 b 之后 = prefix 2 + 'b' 1 = col 3）
+        assert!(target_line.starts_with("  bb"), "光标在续行：{target_line}");
+        assert_eq!(col, 3, "光标列 = prefix(2) + 'b'(1) = 3");
+    }
+
+    /// #156：单行输入零回归——reserved 仍 = 5（4 + 1），光标定位不变。
+    #[test]
+    fn build_frame_single_line_input_zero_regression() {
+        let mut ctx = ctx("", 80, 24);
+        ctx.line = "hello";
+        ctx.colors = colors();
+        let frame = build_frame(&ctx);
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+        // 单行输入 ⇒ 仍 5 行（与 tui3_frame_top_border_carries_live_status 同口径）
+        assert_eq!(rows.len(), 5, "单行 ⇒ 5 行：{rows:?}");
+        assert!(rows.iter().any(|r| r.starts_with("> hello")), "首行 hello");
+        // 光标定位在首行
+        ctx.cursor_pos = Some(5);
+        let (col, _) = frame_input_cursor(&ctx, &frame).expect("光标");
+        assert_eq!(col, 7, "光标列 = prefix(2) + hello(5) = 7");
     }
 }

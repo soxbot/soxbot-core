@@ -47,6 +47,9 @@ pub enum Key {
     Tab,
     Esc,
     CtrlC,
+    /// Ctrl+J：插入换行（#156；pi `tui.input.newLine = shift+enter, ctrl+j`）。
+    /// crossterm 在扩展键协议终端把 Ctrl+J 解析为 `Char('j') + CONTROL`。
+    CtrlJ,
     /// Ctrl+O：折叠/展开工具输出（#136 TUI-4；pi `app.tools.expand` 缺省键位）。
     CtrlO,
     /// Ctrl+T：折叠/展开思考块（#136 TUI-4；pi `app.thinking.toggle` 缺省键位）。
@@ -532,6 +535,10 @@ impl Terminal {
                     }
                     (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => {
                         Some(Key::CtrlT)
+                    }
+                    // #156：Ctrl+J = 插入换行（pi `tui.input.newLine`）。
+                    (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => {
+                        Some(Key::CtrlJ)
                     }
                     (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::Home),
                     (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::End),

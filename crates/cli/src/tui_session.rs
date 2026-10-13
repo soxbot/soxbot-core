@@ -2715,7 +2715,7 @@ pub fn run_tui(
                             }
                             SA::Hotkeys => {
                                 sb.push(
-                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n                                     ! 前缀直接执行 shell 命令（如 ! ls，输出不进对话）\n",
+                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+J 输入框换行 · Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n                                     ! 前缀直接执行 shell 命令（如 ! ls，输出不进对话）\n",
                                 );
                             }
                             SA::Changelog => {
@@ -3462,6 +3462,10 @@ pub fn run_tui(
                     }
                 }
             }
+            Key::CtrlJ => {
+                // #156：Ctrl+J = 插入换行（pi `tui.input.newLine`）；不提交。
+                line.insert('\n');
+            }
             Key::Other => {}
         }
         // 4.5) 契约拉取： Finished 后持续拉取 outcome 通道直至收到（线程退出兜底）。
@@ -3827,12 +3831,10 @@ mod tests {
     #[test]
     fn execute_user_shell_records_journal_when_store_present() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let store =
-            soxbot_core::session::SessionStore::open(tmp.path().join("sessions"), None)
-                .expect("开库");
+        let store = soxbot_core::session::SessionStore::open(tmp.path().join("sessions"), None)
+            .expect("开库");
         let meta = store.create_session("测试").expect("建会话");
-        let session_cell =
-            std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
+        let session_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
         // 提前取 journal 路径（store 会在 execute_user_shell 调用时 move）。
         let journal_path = store.journal_path(&meta.id);
         let mut sb = StreamBuffer::new();
@@ -3844,8 +3846,7 @@ mod tests {
             &mut sb,
         );
         // journal 文件含 shell_command 事件。
-        let j = soxbot_core::session::SessionJournal::open(journal_path)
-            .expect("读 journal");
+        let j = soxbot_core::session::SessionJournal::open(journal_path).expect("读 journal");
         let has_shell_event = j.events().iter().any(|e| e.kind == "shell_command");
         assert!(has_shell_event, "journal 含 shell_command 事件");
         // sb 仍正常渲染（journal 记录不影响 TUI 输出）。
