@@ -2636,7 +2636,7 @@ pub fn run_tui(
                             // 原样入队，出队后的注入走 `Text` 臂同一条路。
                             SA::Skill { .. } => handled = false,
                             // **#163**：/skill copy 不起轮（同 /skills 面板）。
-                            SA::SkillCopy => sb.push(&skill_copy(&skill_lib, &skill_roots, &args)),
+                            SA::SkillCopy => sb.push(&skill_copy(&skill_lib, &skill_roots, args)),
                             SA::Cancel => {
                                 // 排队态拦截块内 running 必 Some——expect fail-loud。
                                 let (cancel, _) = running.as_ref().expect("排队态 running 必 Some");
