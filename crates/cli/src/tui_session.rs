@@ -431,7 +431,7 @@ fn flush_live(
         if !thinking_hidden {
             sb.push(live_thinking);
         }
-        sb.push(&crate::tui_style::close());
+        sb.push(&crate::tui_style::close_block(crate::tui_style::Role::Thinking));
         live_thinking.clear();
         *thinking_open = false;
         *producing_open = false;
@@ -2122,7 +2122,9 @@ pub fn run_tui(
                         if fullscreen { Some(&mut doc) } else { None },
                     );
                     if producing_open {
-                        sb.push(&crate::tui_style::close());
+                        sb.push(&crate::tui_style::close_block(
+                            crate::tui_style::Role::Assistant,
+                        ));
                         producing_open = false;
                     }
                     current_tool = Some(name.clone());

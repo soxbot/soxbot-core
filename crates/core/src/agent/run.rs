@@ -26,8 +26,11 @@ use crate::tools::sandbox::PathSandbox;
 use super::events::{RunEvent, RunOutcome};
 use super::report::RunReport;
 
-/// 单次 Run 的工具轮次上限（M1a 裁定 #3：防失控；超出 ⇒ 可操作失败）。
-pub const MAX_TOOL_ROUNDS: usize = 25;
+/// 单次 Run 的工具轮次上限（防失控兜底；超出 ⇒ 可操作失败）。
+///
+/// #112-P5b：对齐 pi agent 口径——pi 主循环 `while(true)` 无硬上限，嵌套工具
+/// 调用上限 256。本仓保留 200 软兜底（防极端失控），日常对话远不到此量级。
+pub const MAX_TOOL_ROUNDS: usize = 200;
 
 /// agent 执行循环（各依赖由调用方注入——T9/T11 装配）。
 pub struct AgentLoop<'a> {
