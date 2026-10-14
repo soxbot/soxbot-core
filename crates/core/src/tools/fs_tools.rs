@@ -1303,3 +1303,71 @@ mod tests {
         assert!(out.has_blocks(), "仍须带块（只是不缩）");
     }
 }
+
+// ═══ #121 AC-7（评审 Finding #1 补测）：IO 故障 ⇒ 回滚已写文件 ═══
+#[cfg(test)]
+mod i121_io_rollback_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn t121_ac7_io_failure_rolls_back_written_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("tmpdir");
+        let sandbox = PathSandbox::new(root.path()).expect("沙箱");
+        let dir_a = root.path().join("a");
+        let dir_b = root.path().join("b");
+        std::fs::create_dir_all(&dir_a).expect("建 a");
+        std::fs::create_dir_all(&dir_b).expect("建 b");
+        let fa = dir_a.join("one.txt");
+        let fb = dir_b.join("two.txt");
+        std::fs::write(&fa, "alpha = 1\n").expect("写 one");
+        std::fs::write(&fb, "beta = 1\n").expect("写 two");
+
+        // b 目录只读 ⇒ 第二个文件写临时文件必 EACCES；此时 a 已 rename 完成 ⇒ 走回滚臂。
+        std::fs::set_permissions(&dir_b, std::fs::Permissions::from_mode(0o555)).expect("b 只读");
+        let params = PatchParams {
+            edits: vec![
+                PatchEdit {
+                    path: "a/one.txt".into(),
+                    old_text: "alpha = 1".into(),
+                    new_text: "alpha = 2".into(),
+                },
+                PatchEdit {
+                    path: "b/two.txt".into(),
+                    old_text: "beta = 1".into(),
+                    new_text: "beta = 2".into(),
+                },
+            ],
+        };
+        let err = patch(&sandbox, params).expect_err("IO 故障须报错");
+        assert!(matches!(err.code, ToolErrorCode::Io), "Io 错误码：{err:?}");
+        assert!(
+            err.message.contains("已回滚 1 个已写文件"),
+            "回滚计数须如实：{err:?}"
+        );
+        // a 已写后被回滚 ⇒ 内容回到原文；b 从未落盘 ⇒ 原文。
+        assert_eq!(
+            std::fs::read_to_string(&fa).unwrap(),
+            "alpha = 1\n",
+            "回滚后须为原文"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&fb).unwrap(),
+            "beta = 1\n",
+            "b 未被写"
+        );
+        // 无残留临时文件。
+        let leftovers: Vec<_> = std::fs::read_dir(&dir_a)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".soxbot-patch-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "失败后不得残留临时文件：{leftovers:?}"
+        );
+        // 恢复权限，TempDir 析构可清理。
+        std::fs::set_permissions(&dir_b, std::fs::Permissions::from_mode(0o755)).ok();
+    }
+}
