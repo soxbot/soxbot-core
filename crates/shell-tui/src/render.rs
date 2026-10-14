@@ -591,21 +591,59 @@ impl StatusColors {
 /// 返回 `(col, line_index)`；`line_index` = 输入行在帧中的 0 基行号，调用方加
 /// 屏起始行得屏行。无输入行 ⇒ `None`。`ctx.cursor_pos` = 输入文本内字节偏移
 /// （None ⇒ 行尾）；输入行 = `> <line>`（无可见标记，硬件光标直接定位）。
+/// #112-P7：输入行可能软折行——逻辑行偏移 + 行内列转换为物理帧行/列。
 #[must_use]
 pub fn frame_input_cursor(ctx: &FrameCtx, frame: &str) -> Option<(u16, u16)> {
     let cpos = ctx.cursor_pos.unwrap_or(ctx.line.len()).min(ctx.line.len());
     // #156：多行输入——cpos 是字节偏移，按 \n 找光标所在输入行 + 该行内列。
     let before = &ctx.line[..cpos];
     let lines_before: Vec<&str> = before.split('\n').collect();
-    let row_in_input = lines_before.len() - 1;
-    let col_text = lines_before[row_in_input];
+    let logical_row = lines_before.len() - 1;
+    let col_text = lines_before[logical_row];
+    // #112-P7：输入行可能软折行——将逻辑行偏移 + 行内列转换为物理帧行/列。
+    let width = ctx.width.max(40);
+    let input_avail = width.saturating_sub(3); // 与 build_frame 一致
+    let all_logical: Vec<&str> = ctx.line.split('\n').collect();
+    // 前序逻辑行的物理行数累加（折行后 1 逻辑行 → 多物理行）。
+    let mut physical_offset = 0usize;
+    for (i, l) in all_logical.iter().enumerate() {
+        if i >= logical_row {
+            break;
+        }
+        physical_offset += crate::markdown::wrap_ansi(l, input_avail).len().max(1);
+    }
+    // 当前逻辑行折行后，光标落在第几个物理行、该行内列偏移。
+    let cursor_col_logical = visible_cols(col_text);
+    let wrapped_current = crate::markdown::wrap_ansi(all_logical[logical_row], input_avail);
+    let (cursor_wrap_row, cursor_col_segment) = if wrapped_current.len() <= 1 {
+        (0, cursor_col_logical)
+    } else {
+        let mut acc = 0usize;
+        let mut found = (wrapped_current.len() - 1, cursor_col_logical);
+        for (wi, w) in wrapped_current.iter().enumerate() {
+            let w_cols = visible_cols(w);
+            if cursor_col_logical < acc + w_cols {
+                found = (wi, cursor_col_logical - acc);
+                break;
+            }
+            if cursor_col_logical == acc + w_cols {
+                if wi + 1 < wrapped_current.len() {
+                    found = (wi + 1, 0);
+                } else {
+                    found = (wi, w_cols);
+                }
+                break;
+            }
+            acc += w_cols;
+        }
+        found
+    };
     let frame_lines: Vec<&str> = frame.split("\r\n").collect();
     for (i, l) in frame_lines.iter().enumerate() {
         if l.starts_with("> ") {
-            let target = i + row_in_input;
-            if let Some(tl) = frame_lines.get(target) {
-                let head_end = (2 + col_text.len()).min(tl.len());
-                let col = visible_cols(&tl[..head_end]).min(1000) as u16;
+            let target = i + physical_offset + cursor_wrap_row;
+            if target < frame_lines.len() {
+                let col = (2 + cursor_col_segment).min(1000) as u16;
                 return Some((col, target as u16));
             }
         }
@@ -623,7 +661,14 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     let height = ctx.height.max(12);
     // #156：输入行可能含 \n（Ctrl+J 换行）⇒ 多行 ⇒ reserved 随输入行数动态调整。
     // 基础 = 4（上边框 + 下边框 + footer 两行）+ 输入行数（单行=1 ⇒ 与旧 reserved=5 逐字节一致）。
-    let input_rows = ctx.line.split('\n').count().max(1);
+    // #112-P7：超宽输入行软折行 ⇒ input_rows 按折行后物理行数计（非逻辑行数）。
+    let input_avail = width.saturating_sub(3); // 2 列前缀 + 1 列右留白
+    let input_rows: usize = ctx
+        .line
+        .split('\n')
+        .map(|l| crate::markdown::wrap_ansi(l, input_avail).len().max(1))
+        .sum();
+    let input_rows = input_rows.max(1);
     let reserved = 4 + input_rows;
     let sep: String = "─".repeat(width.saturating_sub(1));
     // #97 补全清单 / **#149 P3/P4a**：候选**由调用方给**（`CompletionView::candidates`）
@@ -757,14 +802,18 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // 从 `ctx.cursor_pos` + 帧反查输入行列，直接 `MoveTo` 定位（业主 2026-10-08 曾用
     // 可见 `^` 保底，现硬件光标已可靠定位 ⇒ 移除 `^`，光标本身即插入位指示）。
     // #156：多行输入——首行 `> `，续行 `  `（对齐前缀，ASCII 2 列，光标定位一致）。
+    // #112-P7：超宽输入行软折行（wrap_ansi：CJK 不劈字），不再截断丢字。
     let input_parts: Vec<&str> = ctx.line.split('\n').collect();
     for (i, l) in input_parts.iter().enumerate() {
-        let row = if i == 0 {
-            format!("> {}", l)
-        } else {
-            format!("  {}", l)
-        };
-        lines.push(pad_to_width(&row, width.saturating_sub(1)));
+        let first_prefix = if i == 0 { "> " } else { "  " };
+        let wrapped = crate::markdown::wrap_ansi(l, input_avail);
+        for (wi, w) in wrapped.iter().enumerate() {
+            let prefix = if wi == 0 { first_prefix } else { "  " };
+            lines.push(pad_to_width(
+                &format!("{}{}", prefix, w),
+                width.saturating_sub(1),
+            ));
+        }
     }
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
@@ -1754,5 +1803,79 @@ mod tui3_border_tests {
         ctx.cursor_pos = Some(5);
         let (col, _) = frame_input_cursor(&ctx, &frame).expect("光标");
         assert_eq!(col, 7, "光标列 = prefix(2) + hello(5) = 7");
+    }
+
+    /// #112-P7：超宽输入行软折行——不再截断丢字。
+    #[test]
+    fn build_frame_wraps_long_input() {
+        let mut ctx = ctx("", 40, 12);
+        // 40 宽屏 ⇒ width=40, input_avail=37。41 ASCII 字符应折成 37+4 两行。
+        ctx.line = "abcdefghijklmnopqrstuvwxyz0123456789abcde"; // 41 chars
+        ctx.colors = colors();
+        let frame = build_frame(&ctx);
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+        // 首行 `> ` + 前 37 字符
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("> abcdefghijklmnopqrstuvwxyz0123456789a")),
+            "首行含前 37 字符：{rows:?}"
+        );
+        // 续行 `  ` + 剩余 4 字符（折行续行用两空格前缀）
+        assert!(
+            rows.iter().any(|r| r.starts_with("  bcde")),
+            "续行含溢出字符（两空格前缀）：{rows:?}"
+        );
+    }
+
+    /// #112-P7：超宽输入行折行后光标定位正确。
+    #[test]
+    fn frame_input_cursor_wrapped_line() {
+        let mut ctx = ctx("", 40, 12);
+        // 41 ASCII 字符，input_avail=37 ⇒ 折成 37+4。
+        let text = "abcdefghijklmnopqrstuvwxyz0123456789abcde"; // 41 chars
+        ctx.line = text;
+        ctx.colors = colors();
+        let frame = build_frame(&ctx);
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+
+        // 光标在第 41 字符之后（pos = 41 = 行尾）⇒ 续行第 4 字符之后
+        ctx.cursor_pos = Some(41);
+        let (col, row) = frame_input_cursor(&ctx, &frame).expect("光标定位");
+        let target_line = rows[row as usize];
+        // 续行 `  bcde`，光标在 'e' 之后 = prefix(2) + 4 = col 6
+        assert!(
+            target_line.starts_with("  bcde"),
+            "光标在折行续行：{target_line}"
+        );
+        assert_eq!(col, 6, "光标列 = prefix(2) + bcde(4) = 6");
+
+        // 光标在首折行末尾（pos = 37）⇒ 续行行首
+        ctx.cursor_pos = Some(37);
+        let (col2, row2) = frame_input_cursor(&ctx, &frame).expect("光标定位");
+        assert_eq!(col2, 2, "光标列 = prefix(2) + 0 = 2（续行行首）");
+        let target2 = rows[row2 as usize];
+        assert!(target2.starts_with("  bcde"), "光标在续行行首：{target2}");
+    }
+
+    /// #112-P7：CJK 输入行折行不劈字。
+    #[test]
+    fn build_frame_wraps_cjk_input_no_split() {
+        let mut ctx = ctx("", 40, 12);
+        // 40 宽屏 ⇒ input_avail=37。19 CJK = 38 列 > 37 ⇒ 折成 18+1。
+        ctx.line = "一二三四五六七八九十一二三四五六七八九"; // 19 CJK
+        ctx.colors = colors();
+        let frame = build_frame(&ctx);
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+        // 首行 `> ` + 前 18 CJK（36 列 ≤ 37）
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("> 一二三四五六七八九十一二三四五六七八")),
+            "首行含前 18 CJK 不劈字：{rows:?}"
+        );
+        // 续行 `  ` + 第 19 字
+        assert!(
+            rows.iter().any(|r| r.starts_with("  九")),
+            "续行含第 19 字：{rows:?}"
+        );
     }
 }
