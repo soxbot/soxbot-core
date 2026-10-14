@@ -290,6 +290,8 @@ pub struct SearchHit {
 }
 
 /// 检索 provider（#119）：新增来源只加一个实现 + [`provider_for`] 一行。
+/// **凭据契约（评审 Finding #3 登记）**：需要 API key 的实现方（如未来的 Brave/Tavily）
+/// 必须通过 `cfg.search.api_key_ref` 解析凭据——不得接受明文 `api_key`（R13 口径）。
 pub trait SearchProvider {
     /// provider id（配置值；错误文案用）。
     fn id(&self) -> &'static str;
