@@ -396,8 +396,27 @@ impl Terminal {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         self.height = h;
         let frame = render::build_frame(ctx);
+        // 计算光标屏位（无论帧是否变化都需要，用于光标更新短路）。
+        let frame_clone = frame.clone();
+        let frame_ref = &frame_clone;
+        // #112-IME：即使帧文本不变，光标位置可能变了（如空格被 pad 吃掉、
+        // 但光标应移动）⇒ 只更新光标位置，不重绘整帧。
+        let new_cursor = render::frame_input_cursor(ctx, frame_ref);
         if Some(frame.clone()) == self.last_frame {
-            return Ok(()); // 无变化不重绘
+            // 帧不变但光标可能变了 ⇒ 只移光标（IME 场景的关键修复）。
+            if new_cursor != self.last_cursor {
+                let bottom = self.height.saturating_sub(1);
+                let start = self.content_row;
+                if let Some((col, row_in_frame)) = new_cursor {
+                    let screen_row = start.saturating_add(row_in_frame);
+                    if screen_row <= bottom {
+                        queue!(self.out, crossterm::cursor::MoveTo(col, screen_row))?;
+                        self.out.flush()?;
+                        self.last_cursor = Some((col, screen_row));
+                    }
+                }
+            }
+            return Ok(()); // 帧无变化不重绘
         }
         let rows = frame.split("\r\n").count() as u16;
         self.out

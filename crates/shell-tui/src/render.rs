@@ -639,7 +639,10 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             .map(|(i, c)| completion_row(c, ctx.completion.sel == Some(i), ctx.completion.desc_sgr))
             .collect()
     };
-    let reserved_total = reserved + completions.len();
+    // #112-P5b spacer 行占 1 行预留（有内容时才插入，与下方插入条件一致）。
+    let has_content = !ctx.text.is_empty() || ctx.queued.is_some();
+    let spacer = usize::from(has_content);
+    let reserved_total = reserved + completions.len() + spacer;
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
@@ -693,6 +696,11 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             &queued_line(position),
             width.saturating_sub(1),
         ));
+    }
+    // #112-P5b：输出内容与输入框之间留一个空行（业主实测：内容紧贴横线无间距）。
+    // 空行铺满宽（清残影）；但仅在有内容时插入。
+    if has_content {
+        lines.push(pad_to_width("", width.saturating_sub(1)));
     }
     // #112-P4d/#112-P6d/#136 TUI-3：状态段（转轮 + 7 态标签 + 当前工具 + nodes + skill）
     // 从独立行搬进**输入框上边框**（pi `embedWorkingStatus`）。pi 只在「运行中」挂
@@ -1100,24 +1108,24 @@ mod frame_tests {
     fn bottom_status_block_always_present() {
         let f = build_frame(&ctx("l1\nl2\nl3", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        // pending 3 行 + 底部 5 行（上边框/输入/下边框/footer1/footer2）。
-        assert_eq!(lines.len(), 8, "帧行数 = pending+5：{lines:?}");
-        assert!(lines[3].starts_with("─"), "上边框");
-        assert!(lines[4].starts_with("> "), "输入行");
-        assert!(lines[5].starts_with("─"), "下边框");
+        // #112-P5b spacer 行：pending 3 + spacer 1 + 底部 5 = 9 行。
+        assert_eq!(lines.len(), 9, "帧行数 = pending+1+5：{lines:?}");
+        assert!(lines[4].starts_with("─"), "上边框");
+        assert!(lines[5].starts_with("> "), "输入行");
+        assert!(lines[6].starts_with("─"), "下边框");
         // #136 TUI-2：末两行 = pi 同款 footer——第一行 cwd(分支 • 会话名)、
         // 第二行 左=计数+上下文 / 右=`模型 • 档位`（旧的「📁 目录 · 模型」「上下文 …」已退役）。
         assert!(
-            lines[6].contains("~/soxbot (main)"),
+            lines[7].contains("~/soxbot (main)"),
             "footer1 cwd+分支：{lines:?}"
         );
         assert!(
-            lines[7].contains("jingyuan/glm-5.3") && lines[7].contains("29.1%/1.0k"),
+            lines[8].contains("jingyuan/glm-5.3") && lines[8].contains("29.1%/1.0k"),
             "footer2 模型 + 上下文用量：{lines:?}"
         );
         // pending 3 行保头（完整历史行不尾随）；第三行「l3」在帧内。
         assert!(f.contains("l1") && f.contains("l3"), "完整行保头：{f}");
-        // 无 pending ⇒ 纯状态区 6 行。
+        // 无 pending ⇒ 纯状态区 5 行（spacer 不插入——无内容时无间距需求）。
         let f2 = build_frame(&ctx("", 80, 24));
         assert_eq!(f2.split("\r\n").count(), 5, "无 pending = 5 行底部区");
     }
@@ -1141,7 +1149,7 @@ mod frame_tests {
         assert!(f.contains("标记30"), "尾部保留");
         // #136 TUI-3：活动区被裁剪（hidden>0）时，pi 会把状态段**降级为只用 spinner**
         // 优先显示 `↑ N more`（`canFitOverflow` 判定）⇒ 长文本帧里工具段不在边框内。
-        assert!(f.contains("↑ 11 more"), "裁剪行数入上边框：{f}");
+        assert!(f.contains("↑ 12 more"), "裁剪行数入上边框（含 spacer 行）：{f}");
         // 无裁剪时状态段完整（含当前工具）。
         let mut c_short = ctx("短", 80, 24);
         c_short.state = TuiState::Tool;
@@ -1566,14 +1574,14 @@ mod footer_tests {
     fn tui2_frame_contains_footer_two_lines() {
         let f = build_frame(&ctx("流", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        // #136 TUI-3：底部 5 行（上边框/输入/下边框/footer1/footer2）+ pending 1 行。
-        assert_eq!(lines.len(), 1 + 5, "pending 1 行 + 状态区 5 行：{lines:?}");
-        assert!(lines[4].contains("~/soxbot (main)"), "第一行：{lines:?}");
+        // #112-P5b spacer 行：有内容时 pending 1 + spacer 1 + 状态区 5 = 7 行。
+        assert_eq!(lines.len(), 7, "pending 1 + spacer 1 + 状态区 5：{lines:?}");
+        assert!(lines[5].contains("~/soxbot (main)"), "第一行：{lines:?}");
         assert!(
-            lines[5].contains("jingyuan/glm-5.3 • high"),
+            lines[6].contains("jingyuan/glm-5.3 • high"),
             "第二行：{lines:?}"
         );
-        assert!(lines[5].contains("29.1%/1.0k"), "上下文段：{lines:?}");
+        assert!(lines[6].contains("29.1%/1.0k"), "上下文段：{lines:?}");
         assert!(!f.contains("📁"), "旧目录行退役：{f:?}");
     }
 }

@@ -2167,6 +2167,20 @@ pub fn run_tui(
                     ));
                 }
                 RunEvent::Finished(outcome) => {
+                    // #112-P5b：关闭未闭合的块（助手/思考），确保块有底部留白 +
+                    // 后续内容（终态提示/下一轮）与块之间有间距。
+                    if producing_open {
+                        sb.push(&crate::tui_style::close_block(
+                            crate::tui_style::Role::Assistant,
+                        ));
+                        producing_open = false;
+                    }
+                    if thinking_open {
+                        sb.push(&crate::tui_style::close_block(
+                            crate::tui_style::Role::Thinking,
+                        ));
+                        thinking_open = false;
+                    }
                     // #136 TUI-5：收尾三态提示行（pi `assistant-message.js`：截断/中止/错误
                     // 都在消息流里出一行 error 色文本）。文案用本仓中文口径，语义照 pi。
                     // `length` 截断在核心已折成 `RunOutcome::Failed("…被截断…")`（run.rs），

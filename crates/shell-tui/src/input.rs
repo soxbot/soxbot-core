@@ -34,6 +34,12 @@ pub struct LineEditor {
     hist_pos: usize,
     /// 草稿暂存（历史翻阅时保住未提交输入）。
     draft: Option<String>,
+    /// IME 启发式：上次插入的时间戳（用于判断空格/退格是否为 IME 产生）。
+    last_insert_time: Option<std::time::Instant>,
+    /// IME 启发式：上次插入的字符是否为空格。
+    last_insert_was_space: bool,
+    /// IME 启发式：上次插入的字符是否为 CJK（候选确认的空格紧随 CJK 之后）。
+    last_insert_was_cjk: bool,
 }
 
 impl LineEditor {
@@ -101,14 +107,32 @@ impl LineEditor {
     }
 
     /// 插入字符（不触控制字符；在光标位插入）。
+    ///
+    /// #112-IME：中文输入法场景下，IME 候选确认时终端可能补发一个空格字符。
+    /// 启发式：如果距上次插入 < 80ms 且上次插入的也是空格，
+    /// 则判定为 IME 产生的重复空格，跳过（避免幽灵空格）。
+    /// 80ms 窗口极短——仅覆盖 IME 候选确认到空格事件到达的延迟；
+    /// 人类连按两次空格的间隔 > 150ms，不会误杀。
     pub fn insert(&mut self, c: char) {
         // #156：放行 '\n'（Ctrl+J 插入换行）；其余控制字符仍拒。
         if c.is_control() && c != '\n' {
             return;
         }
+        // IME 启发式：极短间隔内的连续空格 → 跳过第二个（IME 候选确认的重复空格）。
+        let now = std::time::Instant::now();
+        if c == ' '
+            && self.last_insert_was_space
+            && let Some(t) = self.last_insert_time
+            && now.duration_since(t).as_millis() < 80
+        {
+            return;
+        }
         let p = self.pos;
         self.buf.insert(p, c);
         self.pos = p + c.len_utf8();
+        self.last_insert_time = Some(now);
+        self.last_insert_was_space = c == ' ';
+        self.last_insert_was_cjk = is_cjk_char(c);
     }
 
     /// 退格：删光标前一字符。
@@ -121,6 +145,9 @@ impl LineEditor {
                 .unwrap_or(0);
             self.buf.replace_range(prev..self.pos, "");
             self.pos = prev;
+            self.last_insert_time = None;
+            self.last_insert_was_space = false;
+            self.last_insert_was_cjk = false;
             true
         } else {
             false
@@ -171,6 +198,9 @@ impl LineEditor {
         }
         self.hist_pos = self.hist.len();
         self.draft = None;
+        self.last_insert_time = None;
+        self.last_insert_was_space = false;
+        self.last_insert_was_cjk = false;
         out
     }
 
@@ -178,6 +208,9 @@ impl LineEditor {
     pub fn clear(&mut self) {
         self.buf.clear();
         self.pos = 0;
+        self.last_insert_time = None;
+        self.last_insert_was_space = false;
+        self.last_insert_was_cjk = false;
     }
 
     /// **#149 P4a**：整体替换缓冲（`@path` 补全要替换**行内一段**，不能只清空重写）；
@@ -186,7 +219,29 @@ impl LineEditor {
         self.buf.clear();
         self.buf.push_str(text);
         self.pos = self.buf.len();
+        self.last_insert_time = None;
+        self.last_insert_was_space = false;
+        self.last_insert_was_cjk = false;
     }
+}
+
+/// #112-IME：CJK 字符判定（用于 IME 启发式过滤）。
+/// 覆盖 CJK 统一汉字、扩展 A/B、兼容汉字、日文假名、韩文音节等。
+fn is_cjk_char(c: char) -> bool {
+    matches!(c,
+        '\u{4e00}'..='\u{9fff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{20000}'..='\u{2a6df}'
+        | '\u{2a700}'..='\u{2b73f}'
+        | '\u{2b740}'..='\u{2b81f}'
+        | '\u{2b820}'..='\u{2ceaf}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{3040}'..='\u{309f}'
+        | '\u{30a0}'..='\u{30ff}'
+        | '\u{ac00}'..='\u{d7af}'
+        | '\u{1100}'..='\u{11ff}'
+        | '\u{3130}'..='\u{318f}'
+    )
 }
 
 /// 把单键应用到行缓冲（#94 行编辑核心）。
