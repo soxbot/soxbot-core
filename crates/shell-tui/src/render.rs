@@ -639,9 +639,9 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             .map(|(i, c)| completion_row(c, ctx.completion.sel == Some(i), ctx.completion.desc_sgr))
             .collect()
     };
-    // #112-P5b spacer 行占 1 行预留（有内容时才插入，与下方插入条件一致）。
-    let has_content = !ctx.text.is_empty() || ctx.queued.is_some();
-    let spacer = usize::from(has_content);
+    // #112-P5b spacer 行无条件插入（业主实测：运行结束后 ctx.text 为空但输入框
+    // 横线仍需与上方 scrollback 内容留一空行间隔）。始终占 1 行预留。
+    let spacer = 1;
     let reserved_total = reserved + completions.len() + spacer;
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
@@ -697,11 +697,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             width.saturating_sub(1),
         ));
     }
-    // #112-P5b：输出内容与输入框之间留一个空行（业主实测：内容紧贴横线无间距）。
-    // 空行铺满宽（清残影）；但仅在有内容时插入。
-    if has_content {
-        lines.push(pad_to_width("", width.saturating_sub(1)));
-    }
+    // #112-P5b spacer 行（无条件）：始终在内容区与输入框之间留一空行。
+    lines.push(pad_to_width("", width.saturating_sub(1)));
     // #112-P4d/#112-P6d/#136 TUI-3：状态段（转轮 + 7 态标签 + 当前工具 + nodes + skill）
     // 从独立行搬进**输入框上边框**（pi `embedWorkingStatus`）。pi 只在「运行中」挂
     // working 指示（空闲回落纯横线）⇒ 本仓同步：非运行态不嵌状态段。
@@ -1108,7 +1105,7 @@ mod frame_tests {
     fn bottom_status_block_always_present() {
         let f = build_frame(&ctx("l1\nl2\nl3", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        // #112-P5b spacer 行：pending 3 + spacer 1 + 底部 5 = 9 行。
+        // #112-P5b spacer 行无条件插入：pending 3 + spacer 1 + 底部 5 = 9 行。
         assert_eq!(lines.len(), 9, "帧行数 = pending+1+5：{lines:?}");
         assert!(lines[4].starts_with("─"), "上边框");
         assert!(lines[5].starts_with("> "), "输入行");
@@ -1125,9 +1122,9 @@ mod frame_tests {
         );
         // pending 3 行保头（完整历史行不尾随）；第三行「l3」在帧内。
         assert!(f.contains("l1") && f.contains("l3"), "完整行保头：{f}");
-        // 无 pending ⇒ 纯状态区 5 行（spacer 不插入——无内容时无间距需求）。
+        // #112-P5b spacer 无条件插入：空内容也有一行 spacer + 状态区 5 = 6 行。
         let f2 = build_frame(&ctx("", 80, 24));
-        assert_eq!(f2.split("\r\n").count(), 5, "无 pending = 5 行底部区");
+        assert_eq!(f2.split("\r\n").count(), 6, "无 pending = spacer 1 + 底部 5 行");
     }
 
     /// #97 AC-2/AC-3：垂直截断不顶飞状态区（CJK 不劈字）；工具名实时显示。
@@ -1574,7 +1571,7 @@ mod footer_tests {
     fn tui2_frame_contains_footer_two_lines() {
         let f = build_frame(&ctx("流", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        // #112-P5b spacer 行：有内容时 pending 1 + spacer 1 + 状态区 5 = 7 行。
+        // #112-P5b spacer 无条件插入：pending 1 + spacer 1 + 状态区 5 = 7 行。
         assert_eq!(lines.len(), 7, "pending 1 + spacer 1 + 状态区 5：{lines:?}");
         assert!(lines[5].contains("~/soxbot (main)"), "第一行：{lines:?}");
         assert!(
@@ -1682,26 +1679,27 @@ mod tui3_border_tests {
         ctx.colors = colors();
         let f = build_frame(&ctx);
         let lines: Vec<&str> = f.split("\r\n").collect();
-        assert_eq!(lines.len(), 5, "无 pending ⇒ 5 行：{lines:?}");
+        // #112-P5b spacer 无条件插入：spacer 1 + 状态区 5 = 6 行。
+        assert_eq!(lines.len(), 6, "无 pending ⇒ spacer 1 + 5 行：{lines:?}");
         assert!(
-            lines[0].contains("⠹"),
-            "帧首行 = 上边框（含 spinner）：{lines:?}"
+            lines[1].contains("⠹"),
+            "帧第二行 = 上边框（含 spinner）：{lines:?}"
         );
-        assert!(lines[0].contains("思考中"), "{lines:?}");
+        assert!(lines[1].contains("思考中"), "{lines:?}");
         assert!(
-            lines[0].contains("\u{1b}[32m"),
+            lines[1].contains("\u{1b}[32m"),
             "状态段 label 色：{lines:?}"
         );
         assert!(
-            lines[0].starts_with("\u{1b}[34m── "),
+            lines[1].starts_with("\u{1b}[34m── "),
             "边框色（pi borderColor）：{lines:?}"
         );
-        assert!(lines[1].starts_with("> "), "第二行 = 输入：{lines:?}");
+        assert!(lines[2].starts_with("> "), "第三行 = 输入：{lines:?}");
         assert!(
-            lines[2].contains('─') && !lines[2].contains("思考中"),
-            "第三行 = 下边框"
+            lines[3].contains('─') && !lines[3].contains("思考中"),
+            "第四行 = 下边框"
         );
-        assert!(lines[2].contains("\u{1b}[34m"), "下边框同色：{lines:?}");
+        assert!(lines[3].contains("\u{1b}[34m"), "下边框同色：{lines:?}");
     }
 
     /// #156：多行输入行渲染——首行 `> `，续行 `  `（两空格对齐）。
@@ -1749,8 +1747,8 @@ mod tui3_border_tests {
         ctx.colors = colors();
         let frame = build_frame(&ctx);
         let rows: Vec<&str> = frame.split("\r\n").collect();
-        // 单行输入 ⇒ 仍 5 行（与 tui3_frame_top_border_carries_live_status 同口径）
-        assert_eq!(rows.len(), 5, "单行 ⇒ 5 行：{rows:?}");
+        // #112-P5b spacer 无条件插入：spacer 1 + 状态区 5 = 6 行。
+        assert_eq!(rows.len(), 6, "单行 ⇒ spacer 1 + 5 行：{rows:?}");
         assert!(rows.iter().any(|r| r.starts_with("> hello")), "首行 hello");
         // 光标定位在首行
         ctx.cursor_pos = Some(5);

@@ -505,7 +505,7 @@ impl std::fmt::Debug for ChatStream {
 
 /// 三级超时预算（#152 §6.2/§6.7；纯数据类型——接线由 T2 的 `with_budget` 完成）。
 ///
-/// - 缺省 30s/60s/300s（§6.2 表格）；`T_total` 可被 `config.timeoutTotalSecs` 覆盖；
+/// - 缺省 120s/60s/300s（§6.2 表格，首字上调适配慢渠道）；`T_total` 可被 `config.timeoutTotalSecs` 覆盖，`T_first_byte` 可被 `config.timeoutFirstByteSecs` 覆盖；
 /// - 任一预算置 `Duration::ZERO`（0）= 该项**关闭**（不参与看门狗判定）；
 /// - `T_idle` 的重置语义（**中性载荷不重置**）与三态分类见 `super::stream_contract`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,8 +519,8 @@ pub struct TimeoutBudget {
 }
 
 impl TimeoutBudget {
-    /// §6.2 缺省值：30s / 60s / 300s。
-    pub const FIRST_BYTE: Duration = Duration::from_secs(30);
+    /// §6.2 缺省值：120s / 60s / 300s（首字 30→120 适配慢模型/慢渠道）。
+    pub const FIRST_BYTE: Duration = Duration::from_secs(120);
     /// §6.2 缺省值。
     pub const IDLE: Duration = Duration::from_secs(60);
     /// §6.2 缺省值（`config.timeoutTotalSecs` 可覆盖，0 = 关闭）。

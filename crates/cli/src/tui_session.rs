@@ -2080,6 +2080,16 @@ pub fn run_tui(
     let mut first_event_at: Option<std::time::Instant> = None;
     let mut waiting_hint_shown = false;
 
+    // CPU 优化：空闲时降低 poll 频率 + 缓存重算结果，避免 33Hz 全量渲染。
+    // - `last_input_sig`：输入行文本+光标签名，没变 ⇒ resolve_menu 跳过重算。
+    // - `last_git_check`：git 分支探测时间戳，5s 内不重读 `.git/HEAD`。
+    // - `cached_candidates` / `cached_menu_src`：上一次 resolve_menu 结果（命中缓存时复用）。
+    let mut last_input_sig: String = String::new();
+    let mut cached_candidates: Vec<soxbot_shell_tui::slash::Candidate> = Vec::new();
+    let mut cached_menu_src = MenuSource::Slash;
+    let mut last_git_check = std::time::Instant::now();
+    const GIT_BRANCH_TTL: Duration = Duration::from_secs(5);
+
     'outer: loop {
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
         let size = backend.size();
@@ -2290,7 +2300,13 @@ pub fn run_tui(
             approval_wait = Some(ans_tx.clone());
         }
         // 3) 键盘
-        let key = match backend.poll_key(Duration::from_millis(30)) {
+        // CPU 优化：运行中保持 30ms（spinner 流畅）；空闲时 200ms（5Hz 足够响应）。
+        let poll_timeout = if running.is_some() || approval_wait.is_some() {
+            Duration::from_millis(30)
+        } else {
+            Duration::from_millis(200)
+        };
+        let key = match backend.poll_key(poll_timeout) {
             Ok(Some(k)) => k,
             Ok(None) => Key::Other,
             Err(e) => {
@@ -2300,6 +2316,7 @@ pub fn run_tui(
         };
         // **#149 P3/P4b/P4a**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是
         // **本帧将渲染**的同一份候选）。
+        // CPU 优化：输入文本+光标没变 ⇒ 复用上次结果（跳过 slash/at 扫描）。
         let args_src = TuiArgCompletions {
             paths: &paths,
             provider: &config.default_provider,
@@ -2308,8 +2325,16 @@ pub fn run_tui(
         };
         // **#150 T3**：命令名阶段动态候选 = 技能（真源 = 同一 `skill_lib` ⇒ AC-9 同源）。
         let cmds_src = TuiCommandCompletions { skills: &skill_lib };
-        let (candidates, menu_src) =
-            resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
+        let input_sig = format!("{}:{}", line.text(), line.pos());
+        let (candidates, menu_src) = if input_sig == last_input_sig {
+            (cached_candidates.clone(), cached_menu_src.clone())
+        } else {
+            let (c, s) = resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
+            last_input_sig = input_sig;
+            cached_candidates = c.clone();
+            cached_menu_src = s.clone();
+            (c, s)
+        };
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -3730,8 +3755,17 @@ pub fn run_tui(
             scope: &scope,
         };
         let cmds_src = TuiCommandCompletions { skills: &skill_lib };
-        let (candidates, _menu_src) =
-            resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
+        // CPU 优化：输入没变 ⇒ 复用缓存（与按键分发前那次同源）。
+        let input_sig = format!("{}:{}", line.text(), line.pos());
+        let (candidates, _menu_src) = if input_sig == last_input_sig {
+            (cached_candidates.clone(), cached_menu_src.clone())
+        } else {
+            let (c, s) = resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
+            last_input_sig = input_sig;
+            cached_candidates = c.clone();
+            cached_menu_src = s.clone();
+            (c, s)
+        };
         sync_completion(
             line.text(),
             &mut complete_for,
@@ -3799,7 +3833,11 @@ pub fn run_tui(
             None => body,
         };
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
-        git_branch = detect_git_branch(&workspace);
+        // CPU 优化：5s 内不重读 `.git/HEAD`（磁盘 IO 缓存）。
+        if last_git_check.elapsed() >= GIT_BRANCH_TTL {
+            git_branch = detect_git_branch(&workspace);
+            last_git_check = std::time::Instant::now();
+        }
         // **业主实测**：选中条底色（pi `selectedBg`）——`FrameCtx` 借串，先落局部。
         let sel_sgr = crate::tui_theme::selected_sgr();
         let desc_sgr = crate::tui_theme::token_sgr("muted");

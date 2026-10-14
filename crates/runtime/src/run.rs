@@ -543,12 +543,14 @@ fn first_message_for_session(
     Ok(msg)
 }
 
-/// #152 §6.2：`config.timeoutTotalSecs` → 流层三级预算（T2 遗留缺口补接）。
+/// #152 §6.2：`config.timeoutTotalSecs` / `config.timeoutFirstByteSecs` → 流层三级预算。
 ///
-/// - `None`（缺省）= 30s/60s/300s；
-/// - `Some(n>0)` = 只覆写 `T_total=n`（`first_byte`/`idle` 保持缺省）；
-/// - `Some(0)` = **三项全零**（= 不挂看门狗，回退 T2 前行为；风险表「配置置 0
-///   = 关闭看门狗」原话——`ChatStream::with_budget` 文档：三项全零等价不挂）。
+/// - `None`（缺省）= 120s/60s/300s；
+/// - `timeoutTotalSecs = Some(n>0)` = 只覆写 `T_total=n`；
+/// - `timeoutFirstByteSecs = Some(n>0)` = 只覆写 `T_first_byte=n`；
+/// - `timeoutTotalSecs = Some(0)` = **三项全零**（= 不挂看门狗，回退 T2 前行为；
+///   风险表「配置置 0 = 关闭看门狗」原话——`ChatStream::with_budget` 文档：三项全零等价不挂）；
+/// - `timeoutFirstByteSecs = Some(0)` = 单独关闭首字看门狗（`T_idle`/`T_total` 不受影响）。
 #[must_use]
 pub fn timeout_budget(config: &Config) -> TimeoutBudget {
     let mut b = TimeoutBudget::default();
@@ -559,6 +561,13 @@ pub fn timeout_budget(config: &Config) -> TimeoutBudget {
             b.total = std::time::Duration::ZERO;
         } else {
             b.total = std::time::Duration::from_secs(secs);
+        }
+    }
+    if let Some(secs) = config.timeout_first_byte_secs {
+        if secs == 0 {
+            b.first_byte = std::time::Duration::ZERO;
+        } else {
+            b.first_byte = std::time::Duration::from_secs(secs);
         }
     }
     b
@@ -2269,25 +2278,39 @@ mod tests {
         );
     }
 
-    /// #152 T6：`timeoutTotalSecs` → 预算推导（T2 遗留缺口补接的三分支）。
+    /// #152 T6：`timeoutTotalSecs` / `timeoutFirstByteSecs` → 预算推导。
     #[test]
     fn t6_timeout_budget_from_config() {
         use std::time::Duration;
-        // None ⇒ 全缺省（30/60/300）。
+        // None ⇒ 全缺省（120/60/300）。
         let mut cfg = config();
         cfg.timeout_total_secs = None;
+        cfg.timeout_first_byte_secs = None;
         let b = timeout_budget(&cfg);
-        assert_eq!(b.first_byte, Duration::from_secs(30));
+        assert_eq!(b.first_byte, Duration::from_secs(120), "首字缺省 120s（慢渠道友好）");
         assert_eq!(b.idle, Duration::from_secs(60));
         assert_eq!(b.total, Duration::from_secs(300));
         // Some(n) ⇒ 只覆写 T_total。
         cfg.timeout_total_secs = Some(600);
         let b = timeout_budget(&cfg);
         assert_eq!(b.total, Duration::from_secs(600));
-        assert_eq!(b.first_byte, Duration::from_secs(30), "first_byte 不受影响");
+        assert_eq!(b.first_byte, Duration::from_secs(120), "first_byte 不受 T_total 影响");
         assert_eq!(b.idle, Duration::from_secs(60), "idle 不受影响");
+        // timeoutFirstByteSecs = Some(n) ⇒ 只覆写 T_first_byte。
+        cfg.timeout_first_byte_secs = Some(180);
+        let b = timeout_budget(&cfg);
+        assert_eq!(b.first_byte, Duration::from_secs(180), "首字可独立覆写");
+        assert_eq!(b.total, Duration::from_secs(600), "T_total 不受 first_byte 覆写影响");
+        assert_eq!(b.idle, Duration::from_secs(60), "idle 不受影响");
+        // timeoutFirstByteSecs = Some(0) ⇒ 单独关闭首字看门狗。
+        cfg.timeout_first_byte_secs = Some(0);
+        let b = timeout_budget(&cfg);
+        assert_eq!(b.first_byte, Duration::ZERO, "首字置 0 = 关闭首字看门狗");
+        assert_eq!(b.total, Duration::from_secs(600), "T_total 仍有效");
+        assert_eq!(b.idle, Duration::from_secs(60), "idle 仍有效");
         // Some(0) ⇒ 三项全零 = 不挂看门狗（回退 T2 前行为）。
         cfg.timeout_total_secs = Some(0);
+        cfg.timeout_first_byte_secs = None;
         let b = timeout_budget(&cfg);
         assert_eq!(b.first_byte, Duration::ZERO);
         assert_eq!(b.idle, Duration::ZERO);
