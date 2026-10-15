@@ -411,7 +411,8 @@ impl Terminal {
 
     /// 画活动区帧（#112-P6a/P6i）：组帧（纯逻辑）→ 差异检测 → 从
     /// [`Self::content_row`]（内容末尾）起重绘；空间不足时滚动腾位。
-    /// 无变化不重绘（#94）。
+    /// 无变化不重绘（#94）；#166：行级差分——帧变了但只有部分行变化时，
+    /// 只更新变化的行（旧路径全量 erase+repaint，终端 IO 量 = 全屏 × 行宽）。
     pub fn draw(&mut self, ctx: &render::FrameCtx) -> std::io::Result<()> {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         self.height = h;
@@ -434,26 +435,86 @@ impl Terminal {
             }
             return Ok(()); // 帧无变化不重绘
         }
-        let rows = frame.split("\r\n").count() as u16;
+        let new_lines: Vec<&str> = frame.split("\r\n").collect();
+        let rows = new_lines.len() as u16;
+        // #166：行级差分——行数相同 + 有旧帧 ⇒ 只更新变化的行（不 erase 全活动区）。
+        // 用户打一个字时，帧只有输入行变化 ⇒ 只写 1 行（旧路径清全屏 + 重画全帧）。
+        // 行数不同（resize / 内容区高度变化）⇒ 回退全量重绘（安全兜底）。
+        let old_lines: Option<Vec<&str>> = self
+            .last_frame
+            .as_ref()
+            .map(|f| f.split("\r\n").collect());
+        let same_row_count = old_lines
+            .as_ref()
+            .is_some_and(|o| o.len() == new_lines.len());
+
+        let bottom = self.height.saturating_sub(1);
+        let mut start = self.content_row;
+
         self.out
             .queue(crossterm::terminal::BeginSynchronizedUpdate)?;
-        // 清旧活动区（按当前坐标，滚动前完成）。
-        self.erase_active()?;
-        // 空间不足 ⇒ 滚动腾位（把屏顶内容推入 scrollback），随后所有行上移。
-        let mut start = self.content_row;
-        let need = start as u32 + rows as u32;
-        if need > self.height as u32 {
-            let scroll = (need - self.height as u32) as u16;
-            queue!(
-                self.out,
-                crossterm::cursor::MoveTo(0, self.height.saturating_sub(1)),
-                crossterm::style::Print("\r\n".repeat(scroll as usize))
-            )?;
-            start = start.saturating_sub(scroll);
+
+        if same_row_count {
+            // 行数不变 ⇒ 逐行差分。先处理滚动（行数没变但 content_row 可能需要调整）。
+            let need = start as u32 + rows as u32;
+            if need > self.height as u32 {
+                let scroll = (need - self.height as u32) as u16;
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, self.height.saturating_sub(1)),
+                    crossterm::style::Print("\r\n".repeat(scroll as usize))
+                )?;
+                start = start.saturating_sub(scroll);
+            }
+            // 逐行比较：只更新变化的行。
+            let old = old_lines.expect("same_row_count 保证旧帧存在");
+            for (i, &new_line) in new_lines.iter().enumerate() {
+                let old_line = old[i];
+                if new_line == old_line {
+                    continue; // 行不变跳过
+                }
+                let row = start.saturating_add(i as u16);
+                if row > bottom {
+                    break;
+                }
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, row),
+                    crossterm::terminal::Clear(ClearType::CurrentLine),
+                    crossterm::style::Print(new_line)
+                )?;
+            }
+        } else {
+            // 行数不同 ⇒ 全量重绘（旧路径）。
+            // 清旧活动区（按当前坐标，滚动前完成）。
+            self.erase_active()?;
+            // 空间不足 ⇒ 滚动腾位（把屏顶内容推入 scrollback），随后所有行上移。
+            let need = start as u32 + rows as u32;
+            if need > self.height as u32 {
+                let scroll = (need - self.height as u32) as u16;
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, self.height.saturating_sub(1)),
+                    crossterm::style::Print("\r\n".repeat(scroll as usize))
+                )?;
+                start = start.saturating_sub(scroll);
+            }
+            // 全量画帧。
+            for (i, &l) in new_lines.iter().enumerate() {
+                let row = start.saturating_add(i as u16);
+                if row > bottom {
+                    break;
+                }
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, row),
+                    crossterm::terminal::Clear(ClearType::CurrentLine),
+                    crossterm::style::Print(l)
+                )?;
+            }
         }
-        // #149 P4a：从 ctx.cursor_pos + 帧算硬件光标屏位（无可见标记 ^；frame_input_cursor
-        // 反查输入行列，加 start 得屏行）。存 last_cursor 供 repaint_active 复用。
-        let bottom = self.height.saturating_sub(1);
+
+        // #149 P4a：从 ctx.cursor_pos + 帧算硬件光标屏位。
         let cursor = render::frame_input_cursor(ctx, &frame).and_then(|(col, i)| {
             let row = start.saturating_add(i);
             if row <= bottom {
@@ -463,7 +524,12 @@ impl Terminal {
             }
         });
         self.last_cursor = cursor;
-        self.paint_active_at(&frame, start, cursor)?;
+        match cursor {
+            Some((col, row)) if row <= bottom => {
+                queue!(self.out, crossterm::cursor::MoveTo(col, row))?
+            }
+            _ => queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?,
+        }
         self.out.queue(crossterm::terminal::EndSynchronizedUpdate)?;
         self.out.flush()?;
         self.last_frame = Some(frame);

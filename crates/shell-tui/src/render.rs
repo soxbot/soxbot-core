@@ -1110,6 +1110,32 @@ impl StreamBuffer {
         self.text[start..end].to_string()
     }
 
+    /// #166：有界截断——丢弃头部 `drop_lines` 行（已 commit 进终端 scrollback 的远古
+    /// 历史不需要留在内存里）。返回实际丢弃的行数（可能 < 请求值如果缓冲区行数不足）。
+    ///
+    /// 调用方必须同步调整 `committed_lines`：`committed_lines -= returned`。
+    /// **安全条件**：只能在 `committed_lines == newline_count()`（pending 为空）时调用——
+    /// 否则 pending 尾部会丢失。
+    pub fn trim_head(&mut self, drop_lines: usize) -> usize {
+        if drop_lines == 0 || self.newline_offsets.is_empty() {
+            return 0;
+        }
+        let total = self.newline_count();
+        let drop = drop_lines.min(total);
+        if drop == 0 {
+            return 0;
+        }
+        // 保留从第 `drop` 行开始的内容（即第 drop-1 个 \n 之后的部分）。
+        let cut_byte = self.newline_offsets[drop - 1] + 1; // \n 的下一字节
+        self.text = self.text.split_off(cut_byte);
+        // 移除被丢弃行对应的偏移量；剩余偏移量减去 cut_byte。
+        self.newline_offsets.drain(0..drop);
+        for off in &mut self.newline_offsets {
+            *off -= cut_byte;
+        }
+        drop
+    }
+
     /// 取尾部 `max_cols` **显示列**的内容（CJK=2 列；不劈字符）。
     pub fn tail_by_width(&self, max_cols: usize) -> String {
         if self.text.width() <= max_cols {
@@ -1197,6 +1223,52 @@ mod tests {
         assert_eq!(sb2.newline_count(), 2);
         assert_eq!(sb2.pending_tail_fast(1), "好\n");
         assert_eq!(sb2.committed_slice_fast(0), "你\n好\n");
+    }
+
+    /// #166：trim_head 有界截断——丢弃头部行，剩余偏移量正确调整。
+    #[test]
+    fn stream_buffer_trim_head() {
+        let mut sb = StreamBuffer::new();
+        sb.push("L0\nL1\nL2\nL3\nL4\n");
+        assert_eq!(sb.newline_count(), 5);
+        assert_eq!(sb.text(), "L0\nL1\nL2\nL3\nL4\n");
+
+        // 截掉前 2 行
+        let dropped = sb.trim_head(2);
+        assert_eq!(dropped, 2);
+        assert_eq!(sb.newline_count(), 3);
+        assert_eq!(sb.text(), "L2\nL3\nL4\n");
+        // 偏移量正确（L2 的 \n 在位置 2）
+        assert_eq!(sb.newline_offset(0), 2);
+        assert_eq!(sb.newline_offset(1), 5);
+        assert_eq!(sb.newline_offset(2), 8);
+
+        // 截掉超过剩余行数 ⇒ 只截剩余
+        let dropped2 = sb.trim_head(99);
+        assert_eq!(dropped2, 3);
+        assert_eq!(sb.newline_count(), 0);
+        assert_eq!(sb.text(), "");
+
+        // 空缓冲区截断
+        let mut empty = StreamBuffer::new();
+        assert_eq!(empty.trim_head(10), 0);
+
+        // drop=0 无操作
+        let mut sb3 = StreamBuffer::new();
+        sb3.push("x\n");
+        assert_eq!(sb3.trim_head(0), 0);
+        assert_eq!(sb3.text(), "x\n");
+
+        // 截断后 pending_tail_fast / committed_slice_fast 索引正确
+        let mut sb4 = StreamBuffer::new();
+        sb4.push("A\nB\nC\nD\n");
+        // 模拟全部 commit（committed_lines = 4），截掉 2 行后 committed_lines 应 -= 2
+        sb4.trim_head(2);
+        // 现在 text = "C\nD\n"，newline_count = 2
+        // committed_lines 调用方应已调整为 2（== newline_count）
+        assert_eq!(sb4.pending_tail_fast(2), ""); // committed == total ⇒ 空 pending
+        assert_eq!(sb4.committed_slice_fast(0), "C\nD\n");
+        assert_eq!(sb4.committed_screenful_fast(2, 1), "D\n"); // 最后 1 行
     }
 
     /// #112-P4a（业主实测反馈·真 TTY 维度）：SGR 感知截断/补齐——

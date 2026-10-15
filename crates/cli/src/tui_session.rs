@@ -2100,9 +2100,20 @@ pub fn run_tui(
     // 跳过 resolve_menu（避免粘贴 `/` 或 `@` 触发补全菜单弹出）。
     let mut pasting = false;
 
+    // #166-probe：性能探针——逐帧计时各环节，输出到 stderr（不干扰 TUI 渲染）。
+    // 仅在 SOXBOT_PERF_PROBE 环境变量存在时启用，生产默认关闭（零开销）。
+    let perf_probe = std::env::var("SOXBOT_PERF_PROBE").is_ok();
+    let mut perf_slow_threshold_us: u64 = 5000; // 5ms = 慢帧门槛
+    if let Ok(v) = std::env::var("SOXBOT_PERF_SLOW_US") {
+        if let Ok(n) = v.parse::<u64>() {
+            perf_slow_threshold_us = n;
+        }
+    }
+
     'outer: loop {
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
         let size = backend.size();
+        let _perf_t0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // 0) 键盘优先——输入延迟不受输出轮次影响（根因修复）。
         // poll_key 在事件排空之前：输入响应 = poll 超时（16ms ≈ 60Hz），
         // 不再因 ev_rx/ask_rx 排空而排队（旧路径：输入延迟 = 排空时间 + poll 超时 + 渲染）。
@@ -3930,7 +3941,18 @@ pub fn run_tui(
                 }
             }
         }
+        // #166：有界截断——已 commit 的远古历史不需要留在内存里（终端 scrollback 已留存）。
+        // 只在 regular 模式 + committed_lines == total_lines（pending 为空）时做——
+        // 全屏模式历史归 TuiDocument 管（不截 sb），pending 非空时截会丢未落盘内容。
+        // 上限 = 屏高 × 3（足够 resize 重放 + 尾部跟随，又不至于让 sb.text 无限增长）。
+        const SB_MAX_LINES: usize = 72; // 24 行屏 × 3 倍安全边际
+        if !fullscreen && committed_lines == sb.newline_count() && sb.newline_count() > SB_MAX_LINES {
+            let drop = sb.newline_count() - SB_MAX_LINES;
+            let actual = sb.trim_head(drop);
+            committed_lines -= actual;
+        }
         let pending = sb.pending_tail_fast(committed_lines);
+        let _perf_t1 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // #136 TUI-4：活动区 = 未落盘尾部 + **活块**（思考块、工具块）。
         // 顺序＝上屏顺序（pending 在最前，工具块在最后）；每段之间补足换行，
         // 交给 build_frame 统一软折行/裁剪（裁剪数进上边框 `↑ N more`）。
@@ -3988,6 +4010,7 @@ pub fn run_tui(
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
+            let _perf_t2 = if perf_probe { Some(std::time::Instant::now()) } else { None };
             let (w, h) = backend.size();
             // #142 DOC-6：走行缓存（未变即复用 ⇒ 空闲帧不再全量重渲染）。
             let lines = rows.lines(&doc, w, info.home.as_deref());
@@ -4052,7 +4075,25 @@ pub fn run_tui(
             }
             let _ = backend.paint_document(&window, &ctx);
         } else {
+            let _perf_t2 = if perf_probe { Some(std::time::Instant::now()) } else { None };
             let _ = backend.draw(&ctx);
+            let _perf_t3 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+            // #166-probe：逐帧计时汇总——超过门槛才输出（避免淹没 stderr）。
+            if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (_perf_t0, _perf_t1, _perf_t2, _perf_t3) {
+                let ev_drain_us = t1.duration_since(t0).as_micros() as u64;
+                let render_us = t2.duration_since(t1).as_micros() as u64;
+                let draw_us = t3.duration_since(t2).as_micros() as u64;
+                let total_us = t3.duration_since(t0).as_micros() as u64;
+                let total_lines = sb.newline_count();
+                let text_len = sb.text().len();
+                if total_us > perf_slow_threshold_us {
+                    eprintln!(
+                        "[perf] total={total_us}μs ev={ev_drain_us} render={render_us} draw={draw_us} lines={total_lines} text={text_len}B key={} pending_len={}",
+                        if key == Key::Other { "idle" } else { "key" },
+                        sb.pending_tail_fast(committed_lines).len(),
+                    );
+                }
+            }
         }
         frame_dirty = false; // #161：帧已渲染，清 dirty（下次有变化再标记）
     }
