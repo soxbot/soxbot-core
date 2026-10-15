@@ -440,8 +440,9 @@ fn flush_live(
         *producing_open = false;
     }
     if let Some(t) = live_tool.take() {
-        // #160：工具块 top padding（空行间隔）——块首 \n 由 StreamBuffer::push 剥首处理。
-        sb.push("\n");
+        // 工具块：render_block 自带满宽 bg（paint_bg_line pad 到 line_w）。
+        // 不再前后额外 push \n——open_block/close_block 的 \n 已提供块间间隔，
+        // 额外 \n 会导致块间出现 2-3 个空行（业主实测「输出之间都有空行」）。
         sb.push(&t.render(width, tools_expanded, home));
         sb.push("\n");
     }
@@ -2095,10 +2096,26 @@ pub fn run_tui(
     // #161：空闲帧跳过——无任何状态变化时不做 build_frame/draw（空闲 CPU 降为 ~0）。
     // 初始 = true（首帧必须渲染）。
     let mut frame_dirty = true;
+    // #112-P6f：bracketed paste 态——PasteStart..PasteEnd 之间批量插入字符、
+    // 跳过 resolve_menu（避免粘贴 `/` 或 `@` 触发补全菜单弹出）。
+    let mut pasting = false;
 
     'outer: loop {
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
         let size = backend.size();
+        // 0) 键盘优先——输入延迟不受输出轮次影响（根因修复）。
+        // poll_key 在事件排空之前：输入响应 = poll 超时（16ms ≈ 60Hz），
+        // 不再因 ev_rx/ask_rx 排空而排队（旧路径：输入延迟 = 排空时间 + poll 超时 + 渲染）。
+        // 16ms 固定超时：crossterm::event::poll 内部走 kqueue/epoll 阻塞等待，
+        // 空闲时线程睡眠（CPU ≈ 0%），有键时立即返回（延迟 ≤ 16ms）。
+        let key = match backend.poll_key(Duration::from_millis(16)) {
+            Ok(Some(k)) => k,
+            Ok(None) => Key::Other,
+            Err(e) => {
+                let _ = backend.leave();
+                return TuiExit::Error(format!("终端读取失败：{e}"));
+            }
+        };
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         let mut got_event = false;
         while let Ok(ev) = ev_rx.try_recv() {
@@ -2307,21 +2324,6 @@ pub fn run_tui(
             approval_wait = Some(ans_tx.clone());
             frame_dirty = true; // #161：审批提问入流 ⇒ 帧内容变化
         }
-        // 3) 键盘
-        // CPU 优化：运行中保持 30ms（spinner 流畅）；空闲时 200ms（5Hz 足够响应）。
-        let poll_timeout = if running.is_some() || approval_wait.is_some() {
-            Duration::from_millis(30)
-        } else {
-            Duration::from_millis(200)
-        };
-        let key = match backend.poll_key(poll_timeout) {
-            Ok(Some(k)) => k,
-            Ok(None) => Key::Other,
-            Err(e) => {
-                let _ = backend.leave();
-                return TuiExit::Error(format!("终端读取失败：{e}"));
-            }
-        };
         // **#149 P3/P4b/P4a**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是
         // **本帧将渲染**的同一份候选）。
         // CPU 优化：输入文本+光标没变 ⇒ 复用上次结果（跳过 slash/at 扫描）。
@@ -2334,7 +2336,10 @@ pub fn run_tui(
         // **#150 T3**：命令名阶段动态候选 = 技能（真源 = 同一 `skill_lib` ⇒ AC-9 同源）。
         let cmds_src = TuiCommandCompletions { skills: &skill_lib };
         let input_sig = format!("{}:{}", line.text(), line.pos());
-        let (candidates, menu_src) = if input_sig == last_input_sig {
+        // #112-P6f：粘贴态跳过 resolve_menu——粘贴内容含 `/` 或 `@` 时不应弹出补全菜单。
+        let (candidates, menu_src) = if pasting {
+            (Vec::new(), MenuSource::Slash)
+        } else if input_sig == last_input_sig {
             (cached_candidates.clone(), cached_menu_src.clone())
         } else {
             let (c, s) = resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
@@ -2763,6 +2768,7 @@ pub fn run_tui(
                     {
                         line.backspace();
                         line.insert('\n');
+                        frame_dirty = true; // #158：续行后立即重绘（不等 200ms poll）
                         continue;
                     }
                 }
@@ -2804,6 +2810,9 @@ pub fn run_tui(
                                 let cur = session_cell.lock().expect("会话 cell").clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
+                                        // 暂存 fork 前的提示（如「消息不足——已按全量复制」），
+                                        // 清屏后再推送——否则会被 `sb = StreamBuffer::new()` 清掉。
+                                        let mut pending_echo: Option<String> = None;
                                         let upto: Option<u64> = if is_clone || args.is_empty() {
                                             None
                                         } else {
@@ -2815,7 +2824,7 @@ pub fn run_tui(
                                                     match seq {
                                                         Some(s) => Some(s),
                                                         None => {
-                                                            sb.push(&format!(
+                                                            pending_echo = Some(format!(
                                                                 "（/fork {n}：消息不足——已按全量复制）\n"
                                                             ));
                                                             None
@@ -2838,6 +2847,22 @@ pub fn run_tui(
                                                 Ok(m) => {
                                                     *session_cell.lock().expect("会话 cell") =
                                                         Some(m.id.clone());
+                                                    // 清屏：切到新会话后，内容区不得残留旧会话输出。
+                                                    // 全屏 = 重置文档 + 视口；regular = 清空 scrollback。
+                                                    // fork 的历史已落 journal，需要时 /resume 可回放。
+                                                    // #161：行水位必须同步归零——否则 `pending_tail_fast`
+                                                    // 仍按旧水位切片，新回显既不进 scrollback 也不进活动区。
+                                                    committed_lines = 0;
+                                                    if fullscreen {
+                                                        doc =
+                                                            crate::tui_document::TuiDocument::new();
+                                                        viewport =
+                                                            soxbot_shell_tui::viewport::Viewport::new();
+                                                    }
+                                                    sb = StreamBuffer::new();
+                                                    if let Some(echo) = pending_echo {
+                                                        sb.push(&echo);
+                                                    }
                                                     sb.push(&format!(
                                                         "{}：新会话 {}（后续对话在此续）\n",
                                                         if is_clone { "/clone" } else { "/fork" },
@@ -3137,6 +3162,18 @@ pub fn run_tui(
                                     Ok(meta) => {
                                         *session_cell.lock().expect("会话 cell") =
                                             Some(meta.id.clone());
+                                        // 清屏：切到空新会话后，内容区不得残留旧会话输出。
+                                        // 全屏 = 重置文档 + 视口；regular = 清空 scrollback。
+                                        // 与 `resume_into` 全屏分支同口径（重建 StreamBuffer）。
+                                        // #161：行水位必须同步归零——否则 `pending_tail_fast`
+                                        // 仍按旧水位切片，新回显既不进 scrollback 也不进活动区。
+                                        committed_lines = 0;
+                                        if fullscreen {
+                                            doc = crate::tui_document::TuiDocument::new();
+                                            viewport =
+                                                soxbot_shell_tui::viewport::Viewport::new();
+                                        }
+                                        sb = StreamBuffer::new();
                                         sb.push(&format!(
                                             "新会话 {}（后续对话在此续）\n",
                                             &meta.id[..8.min(meta.id.len())]
@@ -3556,8 +3593,28 @@ pub fn run_tui(
                     Err(e) => sb.push(&format!("输入解析失败：{e}\n")),
                 }
             }
+            // #112-P6f：bracketed paste 标记——进入/退出粘贴态。
+            Key::PasteStart => {
+                pasting = true;
+                complete_hidden = true; // 确保粘贴期间菜单不弹出
+                frame_dirty = true;
+            }
+            Key::PasteEnd => {
+                pasting = false;
+                complete_hidden = false;
+                // 粘贴结束后重新计算补全菜单（此时输入行已完整）。
+                let (c, s) = resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
+                last_input_sig = format!("{}:{}", line.text(), line.pos());
+                cached_candidates = c.clone();
+                cached_menu_src = s;
+                frame_dirty = true;
+            }
             Key::Char(c) => {
-                if let Some(atx) = approval_wait.take() {
+                if pasting {
+                    // 粘贴态：直接插入字符，不触发审批拦截、不走 Enter 提交。
+                    line.insert(c);
+                    frame_dirty = true;
+                } else if let Some(atx) = approval_wait.take() {
                     match c {
                         'y' | 'Y' => {
                             let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::AllowOnce);
@@ -3766,8 +3823,11 @@ pub fn run_tui(
         };
         let cmds_src = TuiCommandCompletions { skills: &skill_lib };
         // CPU 优化：输入没变 ⇒ 复用缓存（与按键分发前那次同源）。
+        // #112-P6f：粘贴态跳过 resolve_menu。
         let input_sig = format!("{}:{}", line.text(), line.pos());
-        let (candidates, _menu_src) = if input_sig == last_input_sig {
+        let (candidates, _menu_src) = if pasting {
+            (Vec::new(), MenuSource::Slash)
+        } else if input_sig == last_input_sig {
             (cached_candidates.clone(), cached_menu_src.clone())
         } else {
             let (c, s) = resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
@@ -3836,6 +3896,9 @@ pub fn run_tui(
                 // #136 TUI-5：输出缩进 1 格（工具块行去标记不缩进；色条行原样）。
                 let fresh = soxbot_shell_tui::render::indent_output(&fresh);
                 let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
+                // #160：块体行 bg 铺满终端宽度（与初始帧/resize 重放一致——
+                // 主 commit 路径原先漏了 pad_bg_to_width，导致 bg 只覆盖文字而非整行）。
+                let fresh = crate::tui_style::pad_bg_to_width(&fresh, w.saturating_sub(1));
                 if let Err(e) = backend.commit(&fresh) {
                     let _ = backend.leave();
                     return TuiExit::Error(format!("终端写入失败：{e}"));
@@ -4012,6 +4075,7 @@ pub fn run_tui(
         );
         let fresh = soxbot_shell_tui::render::indent_output(&fresh);
         let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
+        let fresh = crate::tui_style::pad_bg_to_width(&fresh, w.saturating_sub(1));
         let _ = backend.commit(&fresh);
     }
     let _ = backend.leave();
@@ -6714,6 +6778,78 @@ mod tests {
         assert!(
             backend.frames_contain("（/fork 99：消息不足——已按全量复制）"),
             "n 超过消息数 ⇒ 全量复制诚实回显"
+        );
+    }
+
+    /// `/new` 清屏验证：切到新会话后，旧会话输出不得残留，新会话回显必须可见。
+    ///
+    /// 回归防护：此前 `/new` 只切 `session_cell` + 回显，不清 `sb`/`doc`/`viewport`，
+    /// 也不重置 `committed_lines` 行水位——导致旧会话内容残留在内容区。
+    #[test]
+    fn slash_new_clears_content_area() {
+        let mut backend = MockBackend::new(
+            text_keys("你好")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/new"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
+            on_event(&RunEvent::TextDelta("旧会话输出内容".into()));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            session_cell,
+            role_cell,
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 新会话回显必须可见（清屏后 push 的内容要能上屏）。
+        assert!(
+            backend.frames_contain("新会话"),
+            "/new 后新会话回显必须可见"
+        );
+        // 旧会话输出不得在 /new 之后的帧中残留。
+        // 取 /new 之后（含"新会话"回显）的帧，检查不含旧输出。
+        let frames = backend.frames_text();
+        let new_idx = frames
+            .iter()
+            .position(|f| f.contains("新会话"))
+            .expect("应有新会话回显帧");
+        let post_new: Vec<&String> = frames[new_idx..].iter().collect();
+        assert!(
+            !post_new.iter().any(|f| f.contains("旧会话输出内容")),
+            "/new 后的帧不得残留旧会话输出"
         );
     }
 

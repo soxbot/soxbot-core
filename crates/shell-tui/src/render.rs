@@ -404,6 +404,50 @@ pub fn pad_to_width(line: &str, width: usize) -> String {
     s
 }
 
+/// #160 块体背景铺满宽（shell-tui 侧）：检测行首是否含 bg SGR（`48;` 前缀），
+/// 有则把空格补到 `width` 显示列（bg 延伸到行尾）；无 bg 的行原样返回。
+///
+/// 与 cli `tui_style::pad_bg_to_width` 同语义——该函数逐行委托此处实现。
+#[must_use]
+pub fn pad_bg_to_width(text: &str, width: usize) -> String {
+    if !text.contains("\u{1b}[") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&pad_bg_line(line, width));
+    }
+    out
+}
+
+/// 单行 bg 铺满：行首 SGR 含 `48;`（truecolor/256 bg）⇒ 块体行，铺满；否则原样。
+fn pad_bg_line(line: &str, width: usize) -> String {
+    let Some(rest) = line.strip_prefix("\u{1b}[") else {
+        return line.to_string();
+    };
+    let Some(mi) = rest.find('m') else {
+        return line.to_string();
+    };
+    let params = &rest[..mi];
+    if !params.contains("48;") {
+        return line.to_string();
+    }
+    let cols = visible_cols(line);
+    if cols >= width {
+        return line.to_string();
+    }
+    let pad = " ".repeat(width - cols);
+    if let Some(ri) = line.rfind("\u{1b}[0m") {
+        let (before, tail) = line.split_at(ri);
+        format!("{before}{pad}{tail}")
+    } else {
+        format!("{line}{pad}\u{1b}[0m")
+    }
+}
+
 /// 流式行**尾随切片**：取末尾 `max_cols` 显示列（#112-P4c，裁定 #7 尾部跟随的列方向落地）。
 /// SGR 感知——转义序列零宽整体跳过（不劈序列）；切片起点含码行前置复位码防色态泄漏。
 pub fn tail_slice(line: &str, max_cols: usize) -> String {
@@ -704,28 +748,30 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         // 折行是 SGR-aware（wrap_ansi：CJK 不劈字、色码整体跟随、APC 零宽）。
         let mut wrapped: Vec<String> = Vec::new();
         for l in &all {
-            // #136 TUI-5：工具块行自带铺满背景的 1 格缩进 ⇒ 去标记后原样；其余行缩进 1 格
-            //（可用宽度各减 1，避免缩进后越过右边界触发终端自动折行）。
-            let (tool, body) = match l.strip_prefix(TOOL_MARK) {
-                Some(rest) => (true, rest),
-                None => (false, *l),
+            // Timeline：工具块行去标记后判断 badge → 节点/竖线；其余行同理。
+            // 可用宽度减 2（1 列 timeline 标记 + 1 列右留白）。
+            let body = match l.strip_prefix(TOOL_MARK) {
+                Some(rest) => rest,
+                None => *l,
             };
-            let avail = if tool {
-                width.saturating_sub(1)
-            } else {
-                width.saturating_sub(2)
-            };
+            let avail = width.saturating_sub(2);
             let mut ws = crate::markdown::wrap_ansi(body, avail);
             if ws.is_empty() {
                 ws.push(String::new());
             }
-            if !tool {
+            // markdown 自带前缀行（代码块/引用/表格）不加 timeline 标记——
+            // 避免双重 `││`；markdown 的 `│` 本身即 timeline 延续。
+            // 表格边框行（`┌`/`├`/`└`）也不加——它们自带边框，加 `│` 会与内容行错位。
+            let stripped = strip_leading_sgr_simple(body);
+            if is_table_line(stripped) {
+                // 表格行不加 timeline 标记。
+            } else if has_badge(body) {
+                // 块首行（含 badge）→ ● 节点标记。
                 for w in ws.iter_mut() {
-                    if !w.is_empty() {
-                        w.insert(0, ' ');
-                    }
+                    w.insert_str(0, TIMELINE_NODE);
                 }
             }
+            // 其余行不加标记（业主反馈 │ 竖线杂乱，移除续行 timeline 标记）。
             wrapped.extend(ws);
         }
         // #136 TUI-3：被活动区裁掉的行数 ⇒ 上边框内嵌 `↑ N more`（pi `createScrollBorder`
@@ -733,6 +779,10 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         hidden = wrapped.len().saturating_sub(body_lines);
         let start = wrapped.len().saturating_sub(body_lines);
         for l in &wrapped[start..] {
+            // 活动区行只用 pad_to_width（补空格对齐，不扩展 bg）。
+            // 工具块行自带满宽 bg（paint_bg_line）⇒ 不需要 pad_bg_to_width；
+            // 正文行不应有 bg（业主反馈「文字带背景，乱七八糟」）。
+            // pad_bg_to_width 只在 commit 路径（落盘）调用。
             lines.push(pad_to_width(l, width.saturating_sub(1)));
         }
     }
@@ -849,31 +899,80 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
 /// 与组帧处剥除，绝不落到终端。
 pub const TOOL_MARK: char = '\u{2}';
 
-/// 输出 1 格缩进（#136 TUI-5，业主：「输出紧贴左边栏」）：逐行处理——
+/// Timeline 标记字符。
+const TIMELINE_NODE: &str = "●";
+
+/// 检测行中是否含 badge 字符（块首行标识）。
+/// badge = `▍`/`…`/`✔`/`✘`/`❯`（cli `Role::badge()` 的全集）。
+fn has_badge(line: &str) -> bool {
+    // 剥去 SGR 前缀后检测 badge（SGR 行的 badge 在色码之后的留白之后）。
+    let body = strip_leading_sgr_simple(line);
+    body.chars().take(3).any(|c| {
+        c == '▍' || c == '…' || c == '✔' || c == '✘' || c == '❯'
+    })
+}
+
+/// 剥去行首 SGR 序列（`\x1b[...m`），返回 body。无 SGR 则原样返回。
+fn strip_leading_sgr_simple(line: &str) -> &str {
+    if !line.starts_with("\u{1b}[") {
+        return line;
+    }
+    if let Some(mi) = line[2..].find('m') {
+        &line[2 + mi + 1..]
+    } else {
+        line
+    }
+}
+
+/// markdown 表格行检测：内容行（`│`）和边框行（`┌`/`├`/`└`）都不加 timeline 标记。
+/// 边框行 `┌─┬─┐` / `├─┼─┤` / `└─┴─┘` 自带边框，加 `│` 前缀会导致与内容行错位。
+fn is_table_line(stripped: &str) -> bool {
+    stripped.starts_with('│')
+        || stripped.starts_with('┌')
+        || stripped.starts_with('├')
+        || stripped.starts_with('└')
+}
+
+/// 输出 timeline 缩进（#136 TUI-5 → timeline 升级）：逐行处理——
 ///
-/// - 工具块行（[`TOOL_MARK`] 开头）：**去标记、不缩进**（背景已从第 0 列铺满）；
-/// - 色条行（`\u{1}` 开头，cli `tui_style::BAR_MARK`）：**原样**（满宽色条自己管宽度）；
-/// - **块体行（`\u{1b}[` 开头，#160 SGR 行）**：**不缩进**（左留白已在 SGR 内，`open_block` 产出 `\x1b[..m {badge} ...`）；
-/// - 空行：原样；
-/// - 其余：前置 1 空格（pi `Markdown(text, paddingX=1)`）。
+/// 左侧 timeline 竖线 + 节点标记：
+/// - **块首行**（含 badge `▍`/`…`/`✔`/`✘`/`❯`）：`●` 节点标记；
+/// - **块续行**（SGR 开头无 badge / 空行 / 普通行）：`│` 竖线；
+/// - **工具块行**（[`TOOL_MARK`] 开头）：去标记后同上判断；
+/// - **色条行**（`\u{1}` 开头）：`●` + 原样（色条自带满宽 bg）。
+///
+/// SGR 行的 timeline 标记插在 SGR **之前**（不破坏色码 + 左留白）。
 #[must_use]
 pub fn indent_output(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + text.lines().count());
+    let mut out = String::with_capacity(text.len() + text.lines().count() * 2);
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        if let Some(rest) = line.strip_prefix(TOOL_MARK) {
-            out.push_str(rest);
-        } else if line.starts_with('\u{1}') || line.is_empty() {
+        // 色条行：不加 timeline 标记——barify 需要识别行首 BAR_MARK 才能替换成满宽色条。
+        // timeline 节点标记由 barify 处理后在色条行首补（或保持原样——色条本身即视觉节点）。
+        if line.starts_with('\u{1}') {
             out.push_str(line);
-        } else if line.starts_with("\u{1b}[") {
-            // #160：SGR 开头行已有左留白（空格在 SGR 内），不再 +1。
-            out.push_str(line);
-        } else {
-            out.push(' ');
-            out.push_str(line);
+            continue;
         }
+        // 工具块行：去标记后判断。
+        let effective_line = match line.strip_prefix(TOOL_MARK) {
+            Some(rest) => rest,
+            None => line,
+        };
+        // markdown 自带前缀行（代码块/引用/表格）不加 timeline 标记——
+        // 避免双重 `││`；表格边框行（`┌`/`├`/`└`）也不加（加 `│` 会错位）。
+        let stripped = strip_leading_sgr_simple(effective_line);
+        if is_table_line(stripped) {
+            out.push_str(effective_line);
+            continue;
+        }
+        // 块首行（含 badge）→ ● 节点标记；其余行原样不加标记
+        // （业主反馈 │ 竖线杂乱，移除续行 timeline 标记）。
+        if has_badge(effective_line) {
+            out.push_str(TIMELINE_NODE);
+        }
+        out.push_str(effective_line);
     }
     out
 }
@@ -1563,18 +1662,21 @@ mod tui5_indent_tests {
         );
         let out = indent_output(&raw);
         let lines: Vec<&str> = out.split('\n').collect();
-        assert_eq!(lines[0], " 正文甲", "普通行缩进 1");
+        // Timeline：普通行不加标记（业主反馈移除 │ 竖线）。
+        assert_eq!(lines[0], "正文甲", "普通行不加 timeline 标记");
+        // 工具行去标记后无 badge → 原样不加标记。
         assert!(
             lines[1].starts_with("\u{1b}[48;2;1;2;3m"),
-            "工具行去标记：{:?}",
+            "工具行去标记不加 timeline 标记：{:?}",
             lines[1]
         );
-        assert!(!lines[1].starts_with(' '), "工具行不重复缩进");
-        assert_eq!(lines[2], "\u{1}条", "色条行原样");
-        assert_eq!(lines[3], "", "空行原样");
-        assert_eq!(lines[4], " 尾");
-        // 无标记/无色条 ⇒ 每行 +1（pi `paddingX=1`）。
-        assert_eq!(indent_output("a\nb"), " a\n b");
+        // 色条行：不加 timeline 标记（barify 需要识别行首 BAR_MARK）。
+        assert_eq!(lines[2], "\u{1}条", "色条行原样（不加标记）");
+        // 空行 → 原样不加标记。
+        assert_eq!(lines[3], "", "空行不加标记");
+        assert_eq!(lines[4], "尾");
+        // 无标记/无色条 ⇒ 每行原样不加标记。
+        assert_eq!(indent_output("a\nb"), "a\nb");
         // 标记不会残留（缩进层是唯一剥除点）。
         assert!(!indent_output(&raw).contains(TOOL_MARK));
     }
@@ -1590,8 +1692,8 @@ mod tui5_indent_tests {
             .filter(|l| l.contains("正文一") || l.contains("正文二"))
             .collect();
         assert_eq!(body.len(), 2, "两行正文：{lines:?}");
-        assert!(body[0].starts_with(" 正文一"), "{:?}", body[0]);
-        assert!(body[1].starts_with(" 正文二"), "{:?}", body[1]);
+        assert!(body[0].starts_with("正文一"), "{:?}", body[0]);
+        assert!(body[1].starts_with("正文二"), "{:?}", body[1]);
         // 工具块行（带标记）在帧里既无标记也不额外缩进。
         let tool = format!("{TOOL_MARK}\u{1b}[48;2;1;2;3m 工具行");
         let mut tool_ctx = ctx("", 40, 24);

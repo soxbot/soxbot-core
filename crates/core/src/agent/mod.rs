@@ -36,9 +36,9 @@ mod tests {
         assert_eq!(NAME, "agent");
     }
 
-    /// 常量口径：轮次上限 200（#112-P5b 对齐 pi agent 无硬上限口径，保留软兜底）。
+    /// 常量口径：轮次上限 10000（业主指示取消限制，保留极端防失控兜底）。
     #[test]
-    fn tc_f11_2_max_tool_rounds_is_200() {
-        assert_eq!(MAX_TOOL_ROUNDS, 200);
+    fn tc_f11_2_max_tool_rounds_is_10000() {
+        assert_eq!(MAX_TOOL_ROUNDS, 10000);
     }
 }

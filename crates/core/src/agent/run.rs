@@ -26,11 +26,11 @@ use crate::tools::sandbox::PathSandbox;
 use super::events::{RunEvent, RunOutcome};
 use super::report::RunReport;
 
-/// 单次 Run 的工具轮次上限（防失控兜底；超出 ⇒ 可操作失败）。
+/// 单次 Run 的工具轮次硬兜底上限（仅防失控；日常对话远不可达）。
 ///
-/// #112-P5b：对齐 pi agent 口径——pi 主循环 `while(true)` 无硬上限，嵌套工具
-/// 调用上限 256。本仓保留 200 软兜底（防极端失控），日常对话远不到此量级。
-pub const MAX_TOOL_ROUNDS: usize = 200;
+/// #112-P5b→业主指示：取消轮次限制。pi agent 主循环 `while(true)` 无硬上限。
+/// 保留 10000 作为极端防失控兜底（死循环检测），实际不再阻断正常工作流。
+pub const MAX_TOOL_ROUNDS: usize = 10000;
 
 /// agent 执行循环（各依赖由调用方注入——T9/T11 装配）。
 pub struct AgentLoop<'a> {
@@ -222,7 +222,7 @@ impl<'a> AgentLoop<'a> {
             }
             if rounds > self.max_tool_rounds {
                 outcome = RunOutcome::Failed(format!(
-                    "工具轮次超出上限（{}）——任务超出单轮工具预算，请拆分目标后重试",
+                    "工具轮次达到防失控兜底上限（{}）——疑似死循环，请检查工具链",
                     self.max_tool_rounds
                 ));
                 break;
@@ -1557,7 +1557,7 @@ mod tests {
         let mut on_event = move |ev: &RunEvent| sink.push(ev);
         let report = loop_.run("死循环任务", &cancel, &mut on_event);
         assert!(matches!(report.outcome, RunOutcome::Failed(_)));
-        assert!(report.failure.expect("失败原因").contains("拆分目标"));
+        assert!(report.failure.expect("失败原因").contains("死循环"));
     }
 
     /// 取消检查点：次轮前取消 ⇒ Cancelled 且已产出保留（裁定 #4）。

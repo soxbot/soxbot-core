@@ -54,6 +54,11 @@ pub enum Key {
     CtrlO,
     /// Ctrl+T：折叠/展开思考块（#136 TUI-4；pi `app.thinking.toggle` 缺省键位）。
     CtrlT,
+    /// 粘贴开始标记（bracketed paste）：会话层在 PasteStart..PasteEnd 之间
+    /// 批量插入字符、**跳过补全菜单**（避免粘贴 `/` 或 `@` 触发候选弹出）。
+    PasteStart,
+    /// 粘贴结束标记。
+    PasteEnd,
     /// PageUp：整页上滚（#142 DOC-2；pi `tui.altScreen.pageUp`）。
     PageUp,
     /// PageDown：整页下滚（#142 DOC-2；pi `tui.altScreen.pageDown`）。
@@ -156,6 +161,11 @@ pub struct Terminal {
     mouse: Option<&'static str>,
     /// #149 P4a：上次 draw 算出的硬件光标屏位（供 `repaint_active` 重画后复位光标）。
     last_cursor: Option<(u16, u16)>,
+    /// #112-P6f：bracketed paste 缓冲——`Event::Paste` 内容拆成逐字符队列，
+    /// `poll_key` 先从队列取 `Key::Char`，队首/尾分别发 `PasteStart`/`PasteEnd`。
+    paste_queue: std::collections::VecDeque<char>,
+    /// paste 队列正在输出（已发 `PasteStart`，未发 `PasteEnd`）。
+    pasting: bool,
 }
 
 impl Terminal {
@@ -192,6 +202,14 @@ impl Terminal {
             }
         }
         out.execute(crossterm::cursor::MoveTo(0, 0))?;
+        // #112-P6f：启用 bracketed paste——终端把粘贴内容包在 `ESC[200~ ... ESC[201~` 中，
+        // crossterm 解析为 `Event::Paste(String)`，`poll_key` 拆成逐字符队列 + PasteStart/End 标记。
+        // 未启用时粘贴被终端拆成逐字符 Key::Char，`/` 或 `@` 触发补全菜单弹出。
+        // crossterm 默认特性含 `bracketed-paste`，此处直接用。
+        {
+            use crossterm::ExecutableCommand as _;
+            let _ = out.execute(crossterm::event::EnableBracketedPaste);
+        };
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         // 初始无内容：活动区（6 行状态区）钉屏底。
         let content_row = h.saturating_sub(6);
@@ -208,6 +226,8 @@ impl Terminal {
             alt_down: false,
             mouse,
             last_cursor: None,
+            paste_queue: std::collections::VecDeque::new(),
+            pasting: false,
         })
     }
 
@@ -495,6 +515,22 @@ impl Terminal {
     ///
     /// 无事件 ⇒ `None`。仅按 `KeyEventKind::Press` 过滤（部分终端会补发 Release）。
     pub fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
+        // #112-P6f：bracketed paste 缓冲——粘贴内容拆成逐字符队列，先取队列。
+        // 会话层在 PasteStart..PasteEnd 之间批量插入字符、跳过补全菜单。
+        loop {
+            if let Some(c) = self.paste_queue.pop_front() {
+                // 过滤控制字符（仅放行可见字符 + \n；与 apply_key 同口径）。
+                if !c.is_control() || c == '\n' {
+                    return Ok(Some(Key::Char(c)));
+                }
+                // 控制字符丢弃，继续取下一个（不阻塞）。
+                continue;
+            } else if self.pasting {
+                self.pasting = false;
+                return Ok(Some(Key::PasteEnd));
+            }
+            break;
+        }
         // #112-P6f：每轮先吞掉迟到的 OSC/CSI 应答字节（终端配色查询回吐，业主
         // 实测：这些字节会被 crossterm 当按键写进输入行）。用**自家非阻塞读**
         // （不得用 crossterm::event::poll——那会把字节吃进 crossterm 解析器，
@@ -594,6 +630,19 @@ impl Terminal {
                     }
                     _ => Key::Other,
                 }),
+                // #112-P6f：bracketed paste——终端把粘贴内容包在 ESC[200~ ... ESC[201~ 中，
+                // crossterm 解析为 `Event::Paste(String)`。拆成逐字符队列，由 `poll_key`
+                // 入口的队列逻辑逐枚返回（PasteStart → 逐字符 → PasteEnd）。
+                Event::Paste(data) => {
+                    self.paste_queue.clear();
+                    self.pasting = false;
+                    for c in data.chars() {
+                        self.paste_queue.push_back(c);
+                    }
+                    // 发 PasteStart 标记（下一轮 poll_key 从队列取字符）。
+                    self.pasting = true;
+                    Some(Key::PasteStart)
+                }
                 _ => None,
             });
         }
@@ -673,6 +722,11 @@ impl Terminal {
             }
         }
         self.out.execute(crossterm::cursor::Show)?;
+        // #112-P6f：关 bracketed paste（与 raw mode 同步关闭）。
+        {
+            use crossterm::ExecutableCommand as _;
+            let _ = self.out.execute(crossterm::event::DisableBracketedPaste);
+        }
         disable_raw_mode()
     }
 }
@@ -913,6 +967,8 @@ mod tests {
                 alt_down: false,
                 mouse: None,
                 last_cursor: None,
+                paste_queue: std::collections::VecDeque::new(),
+                pasting: false,
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -948,6 +1004,8 @@ mod tests {
             alt_down: false,
             mouse: None,
             last_cursor: None,
+            paste_queue: std::collections::VecDeque::new(),
+            pasting: false,
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -1173,6 +1231,8 @@ mod tests {
             alt_down: false,
             mouse: None,
             last_cursor: None,
+            paste_queue: std::collections::VecDeque::new(),
+            pasting: false,
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
@@ -1222,6 +1282,8 @@ mod tests {
             alt_down: false,
             mouse: None,
             last_cursor: None,
+            paste_queue: std::collections::VecDeque::new(),
+            pasting: false,
         };
         assert!(!t.is_fullscreen());
         let mut sb = StreamBuffer::new();

@@ -419,7 +419,9 @@ fn push_text_block(
 /// 尾随空段不占行（与 `Terminal::commit` 同口径）；行内空行保留（段落间距）。
 fn push_raw_lines(out: &mut Vec<String>, rendered: &str, width: usize) {
     let mut ls: Vec<&str> = rendered.split('\n').collect();
-    if ls.last() == Some(&"") {
+    // 尾空段不占行（与 `Terminal::commit` 同口径）；行内空行保留（段落间距）。
+    // timeline 改动：indent_output 把空行变成 `│`——也作为尾空段 pop。
+    while ls.last().map_or(false, |l| l.is_empty() || *l == "│") {
         ls.pop();
     }
     for line in ls {
@@ -471,8 +473,8 @@ mod tests {
         assert!(!lines.is_empty());
         assert_eq!(
             lines.last().map(String::as_str),
-            Some(" 第二行"),
-            "输出 1 格缩进（pi paddingX=1），尾空段不占行"
+            Some("第二行"),
+            "普通行不加 timeline 标记（业主反馈移除 │ 竖线），尾空段不占行"
         );
         // 换块（工具块打断）后再来文本 ⇒ 新块。
         d.push_tool("bash", serde_json::Value::Null, None);

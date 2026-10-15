@@ -308,10 +308,21 @@ pub fn render_markdown(text: &str, width: usize) -> String {
 pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut in_code = false;
+    // 表格行缓冲：连续 `| … |` 行收集后批量渲染（列宽对齐 + 边框）。
+    let mut table_rows: Vec<&str> = Vec::new();
+    // flush 表格缓冲：把收集到的表格行渲染成对齐表格并推入 out。
+    let flush_table = |rows: &mut Vec<&str>, out: &mut Vec<String>| {
+        if rows.is_empty() {
+            return;
+        }
+        out.extend(render_table_rows(rows, width, sc));
+        rows.clear();
+    };
     for line in text.split('\n') {
         let trimmed = line.trim_end();
         // 代码围栏开合（``` 或 ~~~）。
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            flush_table(&mut table_rows, &mut out);
             in_code = !in_code;
             if !in_code {
                 continue; // 收尾栏不产出
@@ -324,8 +335,19 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
             continue;
         }
         if trimmed.is_empty() {
+            flush_table(&mut table_rows, &mut out);
             out.push(String::new());
             continue;
+        }
+        // 表格行（| … |）：收集到缓冲，遇到非表格行时批量渲染。
+        // 必须在所有其他分支之前——否则表格行被 flush 拆散成独立表格。
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            table_rows.push(trimmed);
+            continue;
+        }
+        // 非表格行：先 flush 残留的表格缓冲。
+        if !table_rows.is_empty() {
+            flush_table(&mut table_rows, &mut out);
         }
         // 分隔线（#136 TUI-5；必须先于列表判定——`---` 以 `-` 开头）。
         if is_hr(trimmed) {
@@ -412,18 +434,12 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
             }
             continue;
         }
-        // 表格行（| …）：保原样对齐降级（列对齐美化另波）。
-        if trimmed.starts_with('|') && trimmed.ends_with('|') {
-            if trimmed.contains("---") {
-                continue; // 分隔行不显示
-            }
-            out.push(dim_prefix_sc(trimmed, width, sc));
-            continue;
-        }
         // 普通段落：链接分段 + 行内 span + 硬换行。
         let ansi = link_aware_ansi(trimmed, sc);
         out.extend(wrap_ansi(&ansi, width));
     }
+    // 循环结束：flush 残留表格。
+    flush_table(&mut table_rows, &mut out);
     // 去尾空行。
     while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
@@ -570,6 +586,17 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
     // #161：代码块语言（围栏首行 ``` 后的 token）+ 块注释跨行状态。
     let mut code_lang: String = String::new();
     let mut hl_state = crate::highlight::BlockCommentState::default();
+    // 表格行缓冲：连续表格行批量渲染（与 render_markdown_colored 同策略）。
+    let mut table_rows: Vec<String> = Vec::new();
+    // flush 表格缓冲：把收集到的表格行渲染成对齐表格并推入 out。
+    let flush_table = |rows: &mut Vec<String>, out: &mut Vec<String>| {
+        if rows.is_empty() {
+            return;
+        }
+        let refs: Vec<&str> = rows.iter().map(|s| s.as_str()).collect();
+        out.extend(render_table_rows(&refs, width, sc));
+        rows.clear();
+    };
     for line in block.split('\n') {
         // 链式剥离前导 SGR（块首行常以 `close()` 的裸复位 `ESC[0m` 开头，其后才是角色色；
         // 旧实现把 `0` 当角色色 ⇒ 首行永远进不了 markdown 分支——真机实测暴露）。
@@ -579,12 +606,23 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
         }
         // 行内有非行首色码（工具成败整行等）：原样保真（不重排）。
         if body.contains('\u{1b}') && split_leading_sgr(body).0.is_none() {
+            flush_table(&mut table_rows, &mut out);
             out.push(line.to_string());
             continue;
         }
         // 块首的 badge（`▍ ` / `… ` / `✔ ` / `✘ `）不参与结构判定：块首行若是
         // 标题/列表，仍须渲染（真机实测：`▍ ## 示例` 因 badge 前缀被当普通行）。
         let detect = strip_block_badge(body);
+        // 表格行（| … |）：收集到缓冲，遇到非表格行时批量渲染。
+        // 必须在所有其他分支之前——否则表格行被 flush 拆散。
+        let trimmed_detect = detect.trim();
+        if trimmed_detect.starts_with('|') && trimmed_detect.ends_with('|') {
+            table_rows.push(trimmed_detect.to_string());
+            continue;
+        }
+        if !table_rows.is_empty() {
+            flush_table(&mut table_rows, &mut out);
+        }
         let is_fence =
             detect.trim_start().starts_with("```") || detect.trim_start().starts_with("~~~");
         if is_fence {
@@ -625,6 +663,8 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
             out.push(line.to_string());
         }
     }
+    // 循环结束：flush 残留表格。
+    flush_table(&mut table_rows, &mut out);
     out.join("\n")
 }
 
@@ -642,6 +682,165 @@ fn strip_block_badge(body: &str) -> &str {
         Some((i, ' ')) => &body[i + 1..],
         _ => body,
     }
+}
+
+/// 渲染 markdown 表格：解析 `|` 分隔行 → 算列宽 → 对齐 → 画边框线。
+///
+/// 输入 = 连续的 `| a | b |` 行（含分隔行 `| --- | --- |`）。
+/// 输出 = 对齐后的表格行列表（不带 `\n` 结尾）。
+///
+/// 策略：
+/// - 第 1 行 = 表头，第 2 行（含 `---`）= 对齐指示（左/中/右），其余 = 数据行。
+/// - 每列取最大内容宽度，padding 对齐。
+/// - 边框：顶部 `┌─┬─┐`、表头/数据分隔 `├─┼─┤`、底部 `└─┴─┘`；列分隔 `│`。
+/// - 配色：边框用 `quote_border`，内容用 `quote`（与代码块/引用同系）。
+fn render_table_rows(rows: &[&str], width: usize, sc: &SyntaxColors) -> Vec<String> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    // 解析每行为单元格（strip 首尾 `|`，按 `|` 分割，trim 空白）。
+    let parse_row = |line: &str| -> Vec<String> {
+        let inner = line.trim_matches('|');
+        inner.split('|').map(|c| c.trim().to_string()).collect()
+    };
+    // 分离表头、对齐行、数据行。
+    let mut parsed: Vec<Vec<String>> = rows.iter().map(|r| parse_row(r)).collect();
+    // 对齐行（含 `---`）：提取对齐方向后移除。
+    let mut aligns: Vec<char> = Vec::new();
+    if parsed.len() >= 2 {
+        let second = &parsed[1];
+        let is_sep = second.iter().all(|c| {
+            let t = c.trim();
+            t.is_empty() || t.matches('-').count() == t.chars().filter(|&ch| ch == '-' || ch == ':').count() && t.contains('-')
+        });
+        if is_sep {
+            aligns = second
+                .iter()
+                .map(|c| {
+                    let t = c.trim();
+                    if t.starts_with(':') && t.ends_with(':') {
+                        'c'
+                    } else if t.ends_with(':') {
+                        'r'
+                    } else {
+                        'l'
+                    }
+                })
+                .collect();
+            parsed.remove(1);
+        }
+    }
+    if parsed.is_empty() {
+        return Vec::new();
+    }
+    let n_cols = parsed.iter().map(|r| r.len()).max().unwrap_or(0);
+    if n_cols == 0 {
+        return Vec::new();
+    }
+    // 对齐方向补齐。
+    while aligns.len() < n_cols {
+        aligns.push('l');
+    }
+    // 每列最大宽度。
+    let mut col_widths = vec![0usize; n_cols];
+    for row in &parsed {
+        for (i, cell) in row.iter().enumerate() {
+            if i < n_cols {
+                col_widths[i] = col_widths[i].max(crate::render::visible_cols(cell));
+            }
+        }
+    }
+    // 可用宽度限制：表格总宽 = 列宽和 + 边框（n_cols*3+1）；超宽则按比例缩减。
+    let avail = width.saturating_sub(1);
+    let total: usize = col_widths.iter().sum::<usize>() + n_cols * 3 + 1;
+    if total > avail {
+        // 缩减：按比例分配，每列至少 3 字符。
+        let overhead = n_cols * 3 + 1;
+        let content_avail = avail.saturating_sub(overhead);
+        let scale = content_avail as f64 / col_widths.iter().sum::<usize>() as f64;
+        col_widths = col_widths
+            .iter()
+            .map(|&w| (w as f64 * scale).round().max(3.0) as usize)
+            .collect();
+    }
+    // padding 函数：按对齐方向补空格。
+    let pad_cell = |cell: &str, col_idx: usize| -> String {
+        let w = col_widths.get(col_idx).copied().unwrap_or(0);
+        let cols = crate::render::visible_cols(cell);
+        if cols >= w {
+            return crate::render::truncate_cols(cell, w);
+        }
+        let pad = w - cols;
+        match aligns.get(col_idx).copied().unwrap_or('l') {
+            'r' => format!("{}{}", " ".repeat(pad), cell),
+            'c' => {
+                let left = pad / 2;
+                let right = pad - left;
+                format!("{}{}{}", " ".repeat(left), cell, " ".repeat(right))
+            }
+            _ => format!("{}{}", cell, " ".repeat(pad)),
+        }
+    };
+    // 边框色 / 内容色。
+    let border_sgr = match sc.pick(&sc.quote_border) {
+        Some(c) => format!("\u{1b}[{c}m"),
+        None => String::new(),
+    };
+    let body_sgr = match sc.pick(&sc.quote) {
+        Some(c) => format!("\u{1b}[{c}m"),
+        None => String::new(),
+    };
+    let paint_border = |s: &str| -> String {
+        if border_sgr.is_empty() {
+            s.to_string()
+        } else {
+            format!("{border_sgr}{s}\u{1b}[0m")
+        }
+    };
+    let paint_body = |s: &str| -> String {
+        if body_sgr.is_empty() {
+            s.to_string()
+        } else {
+            format!("{body_sgr}{s}\u{1b}[0m")
+        }
+    };
+    // 构造边框行。
+    let border_line = |left: &str, mid: &str, right: &str| -> String {
+        let mut s = String::from(left);
+        for (i, &w) in col_widths.iter().enumerate() {
+            if i > 0 {
+                s.push_str(mid);
+            }
+            s.push_str(&"─".repeat(w + 2));
+        }
+        s.push_str(right);
+        paint_border(&s)
+    };
+    let mut out: Vec<String> = Vec::new();
+    // 顶部边框。
+    out.push(border_line("┌", "┬", "┐"));
+    // 表头（第 0 行）。
+    let header = &parsed[0];
+    let mut hdr = String::from("│");
+    for i in 0..n_cols {
+        let cell = header.get(i).map(|s| s.as_str()).unwrap_or("");
+        hdr.push_str(&format!(" {} │", pad_cell(cell, i)));
+    }
+    out.push(paint_body(&hdr));
+    // 表头/数据分隔线。
+    out.push(border_line("├", "┼", "┤"));
+    // 数据行。
+    for row in &parsed[1..] {
+        let mut line = String::from("│");
+        for i in 0..n_cols {
+            let cell = row.get(i).map(|s| s.as_str()).unwrap_or("");
+            line.push_str(&format!(" {} │", pad_cell(cell, i)));
+        }
+        out.push(paint_body(&line));
+    }
+    // 底部边框。
+    out.push(border_line("└", "┴", "┘"));
+    out
 }
 
 /// 暗色前缀行（代码块/引用/表格共用）：│ 前缀 + 暗色整体；带配色时用 quote 色。
@@ -1067,7 +1266,11 @@ mod tests {
             out.contains("正文 \u{1b}[1m粗\u{1b}[0m 尾。"),
             "行内粗体：{out}"
         );
-        assert!(out.contains("│ | a | b |"), "表格保样：{out}");
+        // 表格：对齐渲染（边框 + 列分隔），不再保样降级。
+        assert!(out.contains("┌"), "表格顶部边框：{out}");
+        assert!(out.contains("┬"), "表格列分隔顶：{out}");
+        assert!(out.contains("│ a │"), "表格表头内容：{out}");
+        assert!(out.contains("│ 1 │"), "表格数据行：{out}");
         assert!(!out.contains("---"), "表格分隔行不显示：{out}");
     }
 
