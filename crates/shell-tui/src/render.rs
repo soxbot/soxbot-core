@@ -879,9 +879,16 @@ pub fn indent_output(text: &str) -> String {
 }
 
 /// 流式缓冲：token 增量累积 + 尾部跟随（裁定 #7）。
+///
+/// # CPU 优化（#161）：增量追踪 `\n` 偏移量，使行水位操作从 O(n) 降为 O(1)。
+/// 旧路径每帧对全缓冲区做 `text.matches('\n').count()` + `nth_newline_pos` 线性扫描，
+/// 会话越长缓冲区越大，CPU 持续升高（本机开发环境 40%+）。
+/// 现改为 `push` 时增量记录每个 `\n` 的字节偏移，行计数与切片均为 O(1) 索引。
 #[derive(Debug, Clone, Default)]
 pub struct StreamBuffer {
     text: String,
+    /// 所有 `\n` 的字节偏移量（push 时增量追加）。
+    newline_offsets: Vec<usize>,
 }
 
 impl StreamBuffer {
@@ -891,16 +898,90 @@ impl StreamBuffer {
 
     /// 追加增量。#160：空缓冲区剥首 `\n`（块首 top padding 在空缓冲区不产生顶部留白）。
     pub fn push(&mut self, delta: &str) {
-        if self.text.is_empty() && delta.starts_with('\n') {
-            self.text.push_str(&delta[1..]);
+        let effective: &str = if self.text.is_empty() && delta.starts_with('\n') {
+            // #160：剥首 `\n`——注意剥掉的字节不计入偏移量。
+            &delta[1..]
         } else {
-            self.text.push_str(delta);
+            delta
+        };
+        // #161：增量记录新 `\n` 的绝对字节偏移（= 已有 text 长度 + delta 内相对偏移）。
+        let base = self.text.len();
+        for (rel, b) in effective.bytes().enumerate() {
+            if b == b'\n' {
+                self.newline_offsets.push(base + rel);
+            }
         }
+        self.text.push_str(effective);
     }
 
     /// 全文（交付/T12 侧需要时）。
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// #161：完整行数 = `\n` 个数（O(1)，替代 `text.matches('\n').count()`）。
+    pub fn newline_count(&self) -> usize {
+        self.newline_offsets.len()
+    }
+
+    /// #161：第 `n` 个（0 起）`\n` 的字节偏移量；不足 ⇒ text.len()。
+    /// 与 `nth_newline_pos` 语义一致，但 O(1) 索引而非 O(n) 扫描。
+    pub fn newline_offset(&self, n: usize) -> usize {
+        self.newline_offsets
+            .get(n)
+            .copied()
+            .unwrap_or(self.text.len())
+    }
+
+    /// #161：O(1) 行水位切片——完整行 `[committed, total)` 整段。
+    /// 与 `committed_slice(text, committed)` 语义完全一致。
+    pub fn committed_slice_fast(&self, committed: usize) -> String {
+        let total = self.newline_count();
+        if committed >= total {
+            return String::new();
+        }
+        let start = if committed == 0 {
+            0
+        } else {
+            self.newline_offset(committed - 1) + 1
+        };
+        let end = self.newline_offset(total - 1) + 1;
+        self.text[start..end].to_string()
+    }
+
+    /// #161：O(1) 行水位——未 commit 的 pending 尾部。
+    /// 与 `pending_tail(text, committed)` 语义完全一致。
+    pub fn pending_tail_fast(&self, committed: usize) -> String {
+        if committed == 0 {
+            return self.text.clone();
+        }
+        if committed > self.newline_count() {
+            return String::new();
+        }
+        let start = self.newline_offset(committed - 1) + 1;
+        self.text.get(start..).unwrap_or("").to_string()
+    }
+
+    /// #161：O(1) resize 重放——已提交的最后一屏完整行。
+    /// 与 `committed_screenful(text, committed, max_lines)` 语义完全一致。
+    pub fn committed_screenful_fast(&self, committed: usize, max_lines: usize) -> String {
+        if committed == 0 || max_lines == 0 {
+            return String::new();
+        }
+        let total = self.newline_count();
+        if total == 0 {
+            return String::new();
+        }
+        let committed = committed.min(total);
+        let take = max_lines.min(committed);
+        let start_line = committed - take;
+        let start = if start_line == 0 {
+            0
+        } else {
+            self.newline_offset(start_line - 1) + 1
+        };
+        let end = self.newline_offset(committed - 1) + 1;
+        self.text[start..end].to_string()
     }
 
     /// 取尾部 `max_cols` **显示列**的内容（CJK=2 列；不劈字符）。
@@ -921,6 +1002,76 @@ impl StreamBuffer {
 
 #[cfg(test)]
 mod tests {
+
+    /// #161：StreamBuffer 增量换行追踪——push 后 newline_count / newline_offset 正确。
+    /// 含 #160 剥首 `\n` 边界（剥掉的 `\n` 不计入偏移量）。
+    #[test]
+    fn stream_buffer_newline_tracking() {
+        let mut sb = StreamBuffer::new();
+        // 空缓冲区剥首 `\n`（#160）⇒ 这个 `\n` 不进偏移量。
+        sb.push("\nhello\nworld\n");
+        assert_eq!(sb.newline_count(), 2); // hello\n world\n（首 \n 被剥）
+        assert_eq!(sb.newline_offset(0), 5); // "hello" 后的 \n（字节 5）
+        assert_eq!(sb.newline_offset(1), 11); // "world" 后的 \n（字节 11）
+        assert_eq!(sb.newline_offset(2), sb.text().len()); // 越界 ⇒ text.len()
+
+        // 非空缓冲区不剥首 `\n`。
+        sb.push("\n尾行"); // 追加 "\n尾行"
+        assert_eq!(sb.newline_count(), 3);
+        assert_eq!(sb.newline_offset(2), 12); // 上一段末尾后的 \n（字节 12）
+
+        // 空 delta 不影响计数。
+        sb.push("");
+        assert_eq!(sb.newline_count(), 3);
+
+        // 纯 \n delta。
+        sb.push("\n");
+        assert_eq!(sb.newline_count(), 4);
+    }
+
+    /// #161：StreamBuffer fast path 与旧函数语义一致（预期值对照）。
+    #[test]
+    fn stream_buffer_fast_matches_legacy() {
+        let mut sb = StreamBuffer::new();
+        // 模拟流式推送：多块含 CJK + 未完尾行。
+        sb.push("a\nbc\n中\n"); // 3 个完整行
+        sb.push("尾"); // 未完行
+        // text = "a\nbc\n中\n尾"
+
+        // committed_slice：完整行 [committed, total) 整段。
+        assert_eq!(sb.committed_slice_fast(0), "a\nbc\n中\n");
+        assert_eq!(sb.committed_slice_fast(1), "bc\n中\n");
+        assert_eq!(sb.committed_slice_fast(2), "中\n");
+        assert_eq!(sb.committed_slice_fast(3), ""); // committed >= total
+        assert_eq!(sb.committed_slice_fast(9), ""); // 越界
+
+        // pending_tail：committed 之后的全部内容。
+        assert_eq!(sb.pending_tail_fast(0), "a\nbc\n中\n尾");
+        assert_eq!(sb.pending_tail_fast(1), "bc\n中\n尾");
+        assert_eq!(sb.pending_tail_fast(2), "中\n尾");
+        assert_eq!(sb.pending_tail_fast(3), "尾");
+        assert_eq!(sb.pending_tail_fast(9), ""); // 越界
+
+        // committed_screenful：已提交的最后一屏完整行 [committed-max_lines, committed)。
+        assert_eq!(sb.committed_screenful_fast(3, 2), "bc\n中\n"); // 后 2 行
+        assert_eq!(sb.committed_screenful_fast(3, 10), "a\nbc\n中\n"); // 全部（take=3）
+        assert_eq!(sb.committed_screenful_fast(0, 5), ""); // committed=0
+        assert_eq!(sb.committed_screenful_fast(99, 2), "bc\n中\n"); // clamp to 3, 后 2 行
+
+        // 空缓冲区
+        let empty = StreamBuffer::new();
+        assert_eq!(empty.newline_count(), 0);
+        assert_eq!(empty.committed_slice_fast(0), "");
+        assert_eq!(empty.pending_tail_fast(0), "");
+        assert_eq!(empty.committed_screenful_fast(0, 5), "");
+
+        // #160 剥首 `\n` 边界
+        let mut sb2 = StreamBuffer::new();
+        sb2.push("\n你\n好\n"); // 剥首 \n ⇒ "你\n好\n"
+        assert_eq!(sb2.newline_count(), 2);
+        assert_eq!(sb2.pending_tail_fast(1), "好\n");
+        assert_eq!(sb2.committed_slice_fast(0), "你\n好\n");
+    }
 
     /// #112-P4a（业主实测反馈·真 TTY 维度）：SGR 感知截断/补齐——
     /// 序列零宽、不劈序列（劈裂 `\u{1b}[1;` ⇒ 终端吞后续显示＝「无反馈」根因）、

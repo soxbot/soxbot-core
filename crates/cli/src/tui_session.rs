@@ -63,6 +63,9 @@ pub fn pending_tail(text: &str, committed: usize) -> String {
 /// resize 后重放（#149 渲染修复）：返回已提交的**最后一屏**完整行（按 `\n` 计，
 /// 最多 `max_lines` 行），供 `Key::Resize` 清屏后从 `sb` 重建可视区。
 /// `committed` = 已落盘完整行数；取 `[committed - max_lines, committed)` 区间。
+/// #161：生产代码已改用 `StreamBuffer::committed_screenful_fast`（O(1) 索引），
+/// 此旧函数保留给测试做语义回归对照。
+#[cfg(test)]
 #[must_use]
 fn committed_screenful(text: &str, committed: usize, max_lines: usize) -> String {
     if committed == 0 || max_lines == 0 {
@@ -2036,7 +2039,7 @@ pub fn run_tui(
     // 几十字节，与一次 markdown 渲染同量级；pi 用 fs watcher 做缓存，本仓先用最简形态）。
     let mut git_branch = detect_git_branch(&workspace);
     {
-        let pending = crate::tui_session::pending_tail(sb.text(), committed_lines);
+        let pending = sb.pending_tail_fast(committed_lines);
         // #112-P6j：活动区里的色条标记同样换成真色条（宽度取终端列）。
         let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
         // #160：活动区块体 bg 同样铺满宽。
@@ -2089,6 +2092,9 @@ pub fn run_tui(
     let mut cached_menu_src = MenuSource::Slash;
     let mut last_git_check = std::time::Instant::now();
     const GIT_BRANCH_TTL: Duration = Duration::from_secs(5);
+    // #161：空闲帧跳过——无任何状态变化时不做 build_frame/draw（空闲 CPU 降为 ~0）。
+    // 初始 = true（首帧必须渲染）。
+    let mut frame_dirty = true;
 
     'outer: loop {
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
@@ -2097,6 +2103,7 @@ pub fn run_tui(
         let mut got_event = false;
         while let Ok(ev) = ev_rx.try_recv() {
             got_event = true;
+            frame_dirty = true; // #161：有运行事件 ⇒ 帧内容变化
             // #136 TUI-4：换块前先把活动区活块落盘——否则新块会插到旧块前面
             //（`sb` 是追加式，顺序即上屏顺序）。正文/思考流到来前必须落盘；
             // 思考 delta 仅在「工具块还挂着」时落盘（同块连续 delta 不落盘）。
@@ -2298,6 +2305,7 @@ pub fn run_tui(
             sb.push(&soxbot_shell_tui::approval::approval_prompt_line(&q));
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
             approval_wait = Some(ans_tx.clone());
+            frame_dirty = true; // #161：审批提问入流 ⇒ 帧内容变化
         }
         // 3) 键盘
         // CPU 优化：运行中保持 30ms（spinner 流畅）；空闲时 200ms（5Hz 足够响应）。
@@ -3655,7 +3663,7 @@ pub fn run_tui(
                 let _ = backend.on_resize();
                 if !fullscreen {
                     let (w, h) = backend.size();
-                    let block = committed_screenful(sb.text(), committed_lines, h);
+                    let block = sb.committed_screenful_fast(committed_lines, h);
                     if !block.is_empty() {
                         let rendered = soxbot_shell_tui::markdown::render_committed_block_colored(
                             &block,
@@ -3694,6 +3702,7 @@ pub fn run_tui(
                 contract_grace = None;
                 pending_ack = Some(std::time::Instant::now());
                 running = None;
+                frame_dirty = true; // #161：契约入流 + 状态变化 ⇒ 需渲染
             }
         }
         // 5) done/failed 展示后回 idle（1.2s 短暂展示，裁定 #3 双通道）
@@ -3702,6 +3711,7 @@ pub fn run_tui(
         {
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
             pending_ack = None;
+            frame_dirty = true; // #161：AckReturn 状态变化 ⇒ 需渲染
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
             if let Some((next, next_at)) = run_queue.pop_front() {
                 let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
@@ -3764,6 +3774,7 @@ pub fn run_tui(
             last_input_sig = input_sig;
             cached_candidates = c.clone();
             cached_menu_src = s.clone();
+            frame_dirty = true; // #161：输入行变化 ⇒ 需渲染
             (c, s)
         };
         sync_completion(
@@ -3775,14 +3786,37 @@ pub fn run_tui(
         );
         let menu_open = !candidates.is_empty() && !complete_hidden;
 
+        // #161：空闲帧跳过——完全无状态变化时不做 build_frame/draw。
+        // 条件：无按键（poll 超时）+ 无运行事件 + 无运行/审批/契约/ack + 无 picker/live blocks
+        // + 输入行未变（frame_dirty 已由第二次 resolve_menu 标记）+ 非全屏（全屏有选区/滚动条
+        // 等动态元素，不做此优化）+ git 分支缓存未过期。
+        // 运行中（running.is_some()）不跳过——spinner 需要动画推进。
+        // pending_ack.is_some() 时不跳过——需要渲染终态提示行（1.2s 展示窗口）。
+        // 注意：key != Key::Other 时空闲检查天然不通过（key == Key::Other 条件失败），
+        // 渲染一定执行，无需额外标记 frame_dirty。
+        if !frame_dirty
+            && key == Key::Other
+            && !got_event
+            && running.is_none()
+            && approval_wait.is_none()
+            && !awaiting_contract
+            && pending_ack.is_none()
+            && picker.is_none()
+            && live_thinking.is_empty()
+            && live_tool.is_none()
+            && last_git_check.elapsed() < GIT_BRANCH_TTL
+            && !fullscreen
+        {
+            continue;
+        }
+
         spinner_tick = spinner_tick.wrapping_add(1);
         // #112-P6a：sb 中新出现的完整行（水位以上）commit 进原生 scrollback——
         // 流式期间逐批落盘（滚动/搜索即时可用）；活动区只画 pending 尾部。
-        let text = sb.text();
-        // 完整行数 = \n 个数（空文本 0；尾随未完行不计——commit 只落确认完整的行）。
-        let total_lines = text.matches('\n').count();
+        // #161：行计数用 StreamBuffer 增量追踪（O(1)），不再全量扫描 text。
+        let total_lines = sb.newline_count();
         if total_lines > committed_lines {
-            let fresh = crate::tui_session::committed_slice(text, committed_lines);
+            let fresh = sb.committed_slice_fast(committed_lines);
             committed_lines = total_lines;
             let (w, _) = backend.size();
             if fullscreen {
@@ -3808,7 +3842,7 @@ pub fn run_tui(
                 }
             }
         }
-        let pending = crate::tui_session::pending_tail(text, committed_lines);
+        let pending = sb.pending_tail_fast(committed_lines);
         // #136 TUI-4：活动区 = 未落盘尾部 + **活块**（思考块、工具块）。
         // 顺序＝上屏顺序（pending 在最前，工具块在最后）；每段之间补足换行，
         // 交给 build_frame 统一软折行/裁剪（裁剪数进上边框 `↑ N more`）。
@@ -3932,6 +3966,7 @@ pub fn run_tui(
         } else {
             let _ = backend.draw(&ctx);
         }
+        frame_dirty = false; // #161：帧已渲染，清 dirty（下次有变化再标记）
     }
     // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
     // 不进 scrollback——回看/搜索就丢了）。
@@ -3967,8 +4002,8 @@ pub fn run_tui(
             )
         });
         let _ = backend.leave_dump(&lines, max_rows, notice.as_deref());
-    } else if sb.text().matches('\n').count() > committed_lines {
-        let fresh = crate::tui_session::committed_slice(sb.text(), committed_lines);
+    } else if sb.newline_count() > committed_lines {
+        let fresh = sb.committed_slice_fast(committed_lines);
         let (w, _) = backend.size();
         let fresh = soxbot_shell_tui::markdown::render_committed_block_colored(
             &fresh,
