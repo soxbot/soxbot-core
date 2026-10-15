@@ -416,6 +416,12 @@ pub fn segment_content(skills: &[Skill]) -> String {
         "技能：共 {} 个（builtin {builtin} + user {user} + workspace/extra {other}；/reload 热重载）",
         skills.len()
     );
+    // 场景→技能映射引导（不写死技能名，由技能列表提供具体 id）。
+    out.push_str("\n技能使用指南（按场景取用，简单改动无需触发）：");
+    out.push_str("\n- 新需求/新 Issue → 先用规划类技能拆解目标与验收标准");
+    out.push_str("\n- 代码或 PR 变更评审 → 用评审类技能");
+    out.push_str("\n- 排查 bug → 用排查类技能（复现→隔离→假设验证→根因确认）");
+    out.push_str("\n- git 操作 → 用 git 类技能");
     for s in skills {
         let _ = write!(
             out,
