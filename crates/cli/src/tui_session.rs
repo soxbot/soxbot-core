@@ -2118,7 +2118,18 @@ pub fn run_tui(
         };
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         let mut got_event = false;
+        // #166：事件排空上限——每帧最多处理 32 个事件，剩余留到下一帧（16ms 后）。
+        // 旧路径无限制排空：流式快时一帧处理数百个 TextDelta，每个都做 sb.push +
+        // flush_live + markdown 渲染 + commit，帧时间随事件数线性增长，阻塞下一次
+        // poll_key → 输入卡顿。会话越长输出越多越容易触发。
+        const EVENT_BATCH_LIMIT: usize = 32;
+        let mut ev_count = 0usize;
         while let Ok(ev) = ev_rx.try_recv() {
+            if ev_count >= EVENT_BATCH_LIMIT {
+                // 剩余事件留到下一帧——got_event 已 true ⇒ frame_dirty 已 true ⇒ 会渲染。
+                break;
+            }
+            ev_count += 1;
             got_event = true;
             frame_dirty = true; // #161：有运行事件 ⇒ 帧内容变化
             // #136 TUI-4：换块前先把活动区活块落盘——否则新块会插到旧块前面
@@ -2860,6 +2871,12 @@ pub fn run_tui(
                                                             soxbot_shell_tui::viewport::Viewport::new();
                                                     }
                                                     sb = StreamBuffer::new();
+                                                    // 清物理屏幕：sb 重置只清内存缓冲，
+                                                    // 终端 scrollback 里已 commit 的旧文字
+                                                    // 仍在屏幕上——必须 on_resize() 清可视区
+                                                    // + content_row 归零，否则旧内容残留。
+                                                    // （与 Key::Resize 同源：清屏 + 失效差分基准。）
+                                                    let _ = backend.on_resize();
                                                     if let Some(echo) = pending_echo {
                                                         sb.push(&echo);
                                                     }
@@ -2868,6 +2885,7 @@ pub fn run_tui(
                                                         if is_clone { "/clone" } else { "/fork" },
                                                         &m.id[..8.min(m.id.len())]
                                                     ));
+                                                    frame_dirty = true;
                                                 }
                                                 Err(e) => sb.push(&format!("fork 失败：{e}\n")),
                                             }
@@ -3174,10 +3192,17 @@ pub fn run_tui(
                                                 soxbot_shell_tui::viewport::Viewport::new();
                                         }
                                         sb = StreamBuffer::new();
+                                        // 清物理屏幕：sb 重置只清内存缓冲，
+                                        // 终端 scrollback 里已 commit 的旧文字
+                                        // 仍在屏幕上——必须 on_resize() 清可视区
+                                        // + content_row 归零，否则旧内容残留。
+                                        // （与 Key::Resize 同源：清屏 + 失效差分基准。）
+                                        let _ = backend.on_resize();
                                         sb.push(&format!(
                                             "新会话 {}（后续对话在此续）\n",
                                             &meta.id[..8.min(meta.id.len())]
                                         ));
+                                        frame_dirty = true;
                                     }
                                     Err(e) => sb.push(&format!("✘ 创建失败：{e}\n")),
                                 },
@@ -6834,6 +6859,13 @@ mod tests {
             None,
         );
         assert_eq!(exit, TuiExit::Quit);
+        // **核心断言**：/new 必须触发 backend.on_resize()——只重置内存 sb 不够，
+        // 终端屏幕上已 commit 的旧文字必须被物理清除（CSI 2J + content_row 归零）。
+        // 若 on_resize 未被调用，真机上旧内容会残留在屏幕上（Mock 无法暴露此问题）。
+        assert!(
+            backend.on_resize_called(),
+            "/new 必须触发 backend.on_resize 清除物理屏幕"
+        );
         // 新会话回显必须可见（清屏后 push 的内容要能上屏）。
         assert!(
             backend.frames_contain("新会话"),

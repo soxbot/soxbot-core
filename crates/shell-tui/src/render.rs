@@ -742,19 +742,44 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         if all.last() == Some(&"") {
             all.pop(); // 尾 \n 的空尾巴不占活动区行（内容已完整，等下一块）
         }
-        // #112-P6f：**按显示宽度软折行**再取尾部 body_lines 行——进行中的长
-        // 流式行不再被水平裁剪成「永远一行」（业主实测：流式只在一行里堆字、
-        // 不换行）；折行后活动区随内容长高，最新内容恒在最后一行可见。
-        // 折行是 SGR-aware（wrap_ansi：CJK 不劈字、色码整体跟随、APC 零宽）。
+        let avail = width.saturating_sub(2);
+        // #166：先预估每逻辑行的折行后行数，只对尾部可见行做实际 wrap_ansi。
+        // 旧路径对全部 pending 行做 wrap_ansi（逐字符 SGR 解析 + 软折行），即使
+        // 最终只显示尾部 body_lines 行——pending 行数随会话增长时，build_frame
+        // 从 O(尾部) 退化为 O(全部 pending)，每次按键都全量处理。
+        // 预估用 visible_cols（只计列不分配字符串），折行行数 = max(1, ceil(cols/avail))。
+        let estimate_wrapped_rows = |line: &str| -> usize {
+            let body = match line.strip_prefix(TOOL_MARK) {
+                Some(rest) => rest,
+                None => line,
+            };
+            let cols = visible_cols(body);
+            (cols.div_ceil(avail.max(1))).max(1)
+        };
+        // 从尾往前预估，直到覆盖 body_lines 行（多取 1 行做安全边际）。
+        let mut estimated_tail_start = all.len();
+        let mut estimated_rows = 0usize;
+        while estimated_tail_start > 0 && estimated_rows < body_lines + 1 {
+            estimated_tail_start -= 1;
+            estimated_rows += estimate_wrapped_rows(all[estimated_tail_start]);
+        }
+        // 对尾部行做实际折行；对其余行（头部）只预估行数用于 hidden 计数。
         let mut wrapped: Vec<String> = Vec::new();
-        for l in &all {
-            // Timeline：工具块行去标记后判断 badge → 节点/竖线；其余行同理。
-            // 可用宽度减 2（1 列 timeline 标记 + 1 列右留白）。
+        let mut head_estimated_rows = 0usize;
+        for (i, l) in all.iter().enumerate() {
+            if i < estimated_tail_start {
+                // #166：头部行只预估行数，不做实际 wrap_ansi（省逐字符 SGR 解析）。
+                head_estimated_rows += estimate_wrapped_rows(l);
+                continue;
+            }
+            // #112-P6f：**按显示宽度软折行**再取尾部 body_lines 行——进行中的长
+            // 流式行不再被水平裁剪成「永远一行」（业主实测：流式只在一行里堆字、
+            // 不换行）；折行后活动区随内容长高，最新内容恒在最后一行可见。
+            // 折行是 SGR-aware（wrap_ansi：CJK 不劈字、色码整体跟随、APC 零宽）。
             let body = match l.strip_prefix(TOOL_MARK) {
                 Some(rest) => rest,
                 None => *l,
             };
-            let avail = width.saturating_sub(2);
             let mut ws = crate::markdown::wrap_ansi(body, avail);
             if ws.is_empty() {
                 ws.push(String::new());
@@ -776,7 +801,9 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         }
         // #136 TUI-3：被活动区裁掉的行数 ⇒ 上边框内嵌 `↑ N more`（pi `createScrollBorder`
         // 的视觉语言；pi 用于输入框滚动，本仓输入为单行 ⇒ 用于活动区裁剪——见 ADR-023 D-9）。
-        hidden = wrapped.len().saturating_sub(body_lines);
+        // #166：hidden = 头部预估行数 + 尾部实际行数 - body_lines。
+        let total_estimated = head_estimated_rows + wrapped.len();
+        hidden = total_estimated.saturating_sub(body_lines);
         let start = wrapped.len().saturating_sub(body_lines);
         for l in &wrapped[start..] {
             // 活动区行只用 pad_to_width（补空格对齐，不扩展 bg）。
