@@ -4633,6 +4633,99 @@ mod tests {
         // 帧级断言受线程时序影响（真机行为由 PTY/走查验证）——此处只断言确定性面。
     }
 
+    /// #166 回归（用户实测「输入回显丢换行」）：多行输入（粘贴 / Ctrl+J / `\` 续行）
+    /// 提交后，发给 runner 的 goal 与回显同源——换行必须保真。
+    /// 根因：`at_path::parse` 旧实现 `split_whitespace()` 把 `\n` 当空白吃掉后
+    /// `join(" ")` 重组，多行被压成一行（#149 P4a 引入）。
+    #[test]
+    fn multiline_input_preserves_newlines_in_goal_and_echo() {
+        let mut backend = MockBackend::new(
+            text_keys("第一行")
+                .into_iter()
+                .chain([Key::Char('\n')]) // Ctrl+J 插入换行（#156）
+                .chain(text_keys("第二行"))
+                .chain([Key::Enter, Key::CtrlC])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
+            Some(Arc::new(|_cmd: &str| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            }));
+        // 断言面 1：发给 runner 的 goal 保真（换行保留——runner 与回显同源）。
+        let goal_seen: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let goal_seen2 = Arc::clone(&goal_seen);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
+            goal_seen2.lock().expect("goal cell").push(goal.to_string());
+            on_event(&RunEvent::Usage {
+                used: 100,
+                limit: 1000,
+                input: 90,
+                output: 10,
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            on_event(&RunEvent::TextDelta("收到".into()));
+            std::thread::sleep(Duration::from_millis(50));
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：收到\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
+                    .into(),
+            })
+        });
+        // 断言面 2：回显（User 色条行）在 scrollback 转写里保真。
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // goal 断言：换行保留（旧实现会压成「第一行 第二行」）。
+        let goals = goal_seen.lock().expect("goal cell");
+        assert!(
+            goals.iter().any(|g| g.contains("第一行\n第二行")),
+            "goal 应保留换行：{goals:?}"
+        );
+        // 回显断言：commit 块（frames 记账）含两行分立（色条按行渲染）。
+        let frames = backend.frames_text();
+        // 旧实现：`at_path::parse` 压平后色条行 = 「❯ 第一行 第二行」（单行）。
+        // 修复后：色条按行渲染，「第一行」与「第二行」分立两行（\n 或 \r\n 分隔）。
+        let mut saw_two_separate_lines = false;
+        for f in &frames {
+            if let (Some(fi), Some(si)) = (f.find("第一行"), f.find("第二行")) {
+                let between = &f[fi + "第一行".len()..si];
+                if between.contains('\n') || between.contains('\r') {
+                    saw_two_separate_lines = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_two_separate_lines,
+            "回显应两行分立（旧 bug 压成一行）：frames 尾部 = {:?}",
+            frames.last()
+        );
+    }
+
     /// Esc 运行态取消：级联 failed → idle。
     #[test]
     fn esc_cancels_running_task() {

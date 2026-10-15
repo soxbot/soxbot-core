@@ -154,8 +154,25 @@ pub const BAR_MARK: char = '\u{1}';
 
 /// 构造色条行（P2/P3 用户提示回显用；`\n` 结尾使其成完整行）。
 /// #160：前插 `\n`（top padding——块间垂直间隔；空缓冲区由 `StreamBuffer::push` 剥首 `\n`）。
+/// #166 回归：`text` 含换行（多行输入：粘贴 / Ctrl+J / `\` 续行）⇒ **逐行**加
+/// [`BAR_MARK`]——`barify` 按行扫描标记，续行无标记会被当普通文本行（裸行），
+/// 色条块只着色首行。逐行加标记 ⇒ 整块每行都被 `block_bar_body` pad + 着色。
 pub fn bar(role: Role, text: &str) -> String {
-    format!("\n\n{BAR_MARK}{} {text}\n", role.badge())
+    let mut out = String::from("\n\n");
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        // 首行带 badge 前缀；续行对齐 badge 宽（2 空格——`❯` 占 1 列 + 1 空格）。
+        let prefix = if i == 0 {
+            format!("{} ", role.badge())
+        } else {
+            "  ".to_string()
+        };
+        out.push_str(&format!("{BAR_MARK}{prefix}{line}"));
+    }
+    out.push('\n');
+    out
 }
 
 /// 把管线中的色条标记行换成真色条（#112-P6j）：逐行扫描，带 [`BAR_MARK`]
