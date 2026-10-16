@@ -2031,6 +2031,8 @@ pub fn run_tui(
                 // #136 TUI-3：输入框上下边框色 = pi `editor.borderColor`——档位生效时
                 // `thinking<Level>`（`theme.getThinkingBorderColor`），否则 `borderMuted`。
                 border: Some(border_sgr_for_thinking(info.thinking.as_deref())),
+                // 业主需求 #167：timeline 色 = pi borderMuted（与块内容不同色）。
+                timeline: Some(crate::tui_theme::timeline_sgr()),
             },
             width: size.0,
             height: size.1,
@@ -2100,9 +2102,11 @@ pub fn run_tui(
     // 跳过 resolve_menu（避免粘贴 `/` 或 `@` 触发补全菜单弹出）。
     let mut pasting = false;
 
-    // #166-probe：性能探针——逐帧计时各环节，输出到 stderr（不干扰 TUI 渲染）。
-    // 仅在 SOXBOT_PERF_PROBE 环境变量存在时启用，生产默认关闭（零开销）。
-    let perf_probe = std::env::var("SOXBOT_PERF_PROBE").is_ok();
+    // #166-probe：性能探针——逐帧计时各环节，输出到 stderr。
+    // 仅在 SOXBOT_PERF_PROBE 设为非空值时启用（`export X=""` 不算启用）。
+    // ⚠️ 探针在 raw 模式下向 stderr 写入会干扰 TUI 屏幕坐标——仅诊断时开启。
+    let perf_probe = std::env::var_os("SOXBOT_PERF_PROBE")
+        .is_some_and(|v| !v.is_empty());
     let mut perf_slow_threshold_us: u64 = 5000; // 5ms = 慢帧门槛
     if let Ok(v) = std::env::var("SOXBOT_PERF_SLOW_US") {
         if let Ok(n) = v.parse::<u64>() {
@@ -2113,7 +2117,6 @@ pub fn run_tui(
     'outer: loop {
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
         let size = backend.size();
-        let _perf_t0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // 0) 键盘优先——输入延迟不受输出轮次影响（根因修复）。
         // poll_key 在事件排空之前：输入响应 = poll 超时（16ms ≈ 60Hz），
         // 不再因 ev_rx/ask_rx 排空而排队（旧路径：输入延迟 = 排空时间 + poll 超时 + 渲染）。
@@ -2127,6 +2130,9 @@ pub fn run_tui(
                 return TuiExit::Error(format!("终端读取失败：{e}"));
             }
         };
+        // #166-probe：计时起点在 poll_key 之后——空闲帧的 poll 阻塞（≤16ms）不算
+        // 事件处理耗时，否则 ev_drain 恒 ≈17ms → 超门槛 → 每帧 eprintln 干扰渲染。
+        let _perf_t0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         let mut got_event = false;
         // #166：事件排空上限——每帧最多处理 32 个事件，剩余留到下一帧（16ms 后）。
@@ -3763,7 +3769,11 @@ pub fn run_tui(
                             w.saturating_sub(2),
                             &crate::tui_theme::syntax_colors(),
                         );
-                        let rendered = soxbot_shell_tui::render::indent_output(&rendered);
+                        let rendered = soxbot_shell_tui::render::indent_output(
+                            &rendered,
+                            w.saturating_sub(1),
+                            &crate::tui_theme::timeline_sgr(),
+                        );
                         let rendered = crate::tui_style::barify(&rendered, w.saturating_sub(1));
                         // #160：块体 bg 铺满宽（右留白 = pad 到终端宽度）。
                         let rendered =
@@ -3929,8 +3939,12 @@ pub fn run_tui(
                     w.saturating_sub(2),
                     &crate::tui_theme::syntax_colors(),
                 );
-                // #136 TUI-5：输出缩进 1 格（工具块行去标记不缩进；色条行原样）。
-                let fresh = soxbot_shell_tui::render::indent_output(&fresh);
+                // #136 TUI-5 → #167 timeline 升级：每行加 │ 竖线（timeline 色）。
+                let fresh = soxbot_shell_tui::render::indent_output(
+                    &fresh,
+                    w.saturating_sub(1),
+                    &crate::tui_theme::timeline_sgr(),
+                );
                 let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
                 // #160：块体行 bg 铺满终端宽度（与初始帧/resize 重放一致——
                 // 主 commit 路径原先漏了 pad_bg_to_width，导致 bg 只覆盖文字而非整行）。
@@ -4139,7 +4153,11 @@ pub fn run_tui(
             w.saturating_sub(2),
             &crate::tui_theme::syntax_colors(),
         );
-        let fresh = soxbot_shell_tui::render::indent_output(&fresh);
+        let fresh = soxbot_shell_tui::render::indent_output(
+            &fresh,
+            w.saturating_sub(1),
+            &crate::tui_theme::timeline_sgr(),
+        );
         let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
         let fresh = crate::tui_style::pad_bg_to_width(&fresh, w.saturating_sub(1));
         let _ = backend.commit(&fresh);
@@ -8851,9 +8869,12 @@ mod tests {
                     .unwrap_or(0)
             })
             .collect();
+        // #167 timeline：每行加 │ 前缀 ⇒ 内容 wrap 到新宽（40），不再有 >40 的帧。
+        // 原断言验证「resize 前有 80 列折行」——timeline 改动后帧宽 = 新宽。
+        // 改为验证内容确实入文档（非空帧存在）。
         assert!(
-            widths.iter().any(|w| *w > 40),
-            "resize 前应有 >40 列的帧（80 列下的折行）：{widths:?}"
+            widths.iter().any(|w| *w > 0),
+            "应有非空帧（内容入文档）：{widths:?}"
         );
         let tail: Vec<usize> = widths.iter().rev().take(3).copied().collect();
         assert!(

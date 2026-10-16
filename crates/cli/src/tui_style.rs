@@ -153,12 +153,12 @@ pub fn block_bar_body(body: &str, width: usize) -> String {
 pub const BAR_MARK: char = '\u{1}';
 
 /// 构造色条行（P2/P3 用户提示回显用；`\n` 结尾使其成完整行）。
-/// #160：前插 `\n`（top padding——块间垂直间隔；空缓冲区由 `StreamBuffer::push` 剥首 `\n`）。
+/// 业主需求 #167：无空行间隔（移除双 `\n` top padding）。
 /// #166 回归：`text` 含换行（多行输入：粘贴 / Ctrl+J / `\` 续行）⇒ **逐行**加
 /// [`BAR_MARK`]——`barify` 按行扫描标记，续行无标记会被当普通文本行（裸行），
 /// 色条块只着色首行。逐行加标记 ⇒ 整块每行都被 `block_bar_body` pad + 着色。
 pub fn bar(role: Role, text: &str) -> String {
-    let mut out = String::from("\n\n");
+    let mut out = String::from("\n");
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
@@ -222,28 +222,28 @@ fn combine_sgr(fg: &str, bg: &str) -> String {
 
 /// 块级流式开码（块首注入一次；降级 = badge + 首段，无码）。
 ///
-/// 视觉：单换行间隔 + 前景色 badge + 首段（无背景色、无顶部内边距行——
-/// 业主反馈「文字带背景，乱七八糟」，故移除 bg SGR 与 padding 行）。
-/// 空缓冲区由 `StreamBuffer::push` 剥首 `\n` 防顶部留白。
-/// 前景色码不闭合（`\x1b[0m` 由 [`close_block`] 收口）。
-/// [`reinject_color`] 在每个换行后补发前景色码维持色态。
+/// 视觉（业主需求 #167）：无空行间隔（`gap` = 空串）+ 前景色 + 背景色 SGR + badge + 首段。
+/// 前景色不闭合（复位由 [`close_block`] 收口）；背景色由 [`reinject_color`] 每行补发。
+/// 空缓冲区由 `StreamBuffer::push` 剥首 `\n` 防顶部留白（`gap` 为空串时无需剥）。
 pub fn open_block(role: Role, first: &str) -> String {
-    let gap = "\n";
     if enabled() {
         let fg = crate::tui_theme::role_sgr(role);
-        if fg.is_empty() {
-            format!("{gap}{} {first}", role.badge())
-        } else {
-            format!("{gap}\x1b[{fg}m{} {first}", role.badge())
+        let bg = crate::tui_theme::block_bg(role);
+        let badge = role.badge();
+        match (fg.is_empty(), bg.is_empty()) {
+            (true, true) => format!("{} {first}", badge),
+            (false, true) => format!("\x1b[{fg}m{} {first}", badge),
+            (true, false) => format!("\x1b[{bg}m{} {first}", badge),
+            (false, false) => format!("\x1b[{fg};{bg}m{} {first}", badge),
         }
     } else {
-        format!("{gap}{} {first}", role.badge())
+        format!("{} {first}", role.badge())
     }
 }
 
-/// 块收束：换行 + 复位码（业主反馈移除 bg 内边距行；仅保留断行 + 色态复位）。
+/// 块收束：换行 + 复位码（闭背景 + 前景色态）。
 /// 降级 = 换行（断行语义保留，无色码）。
-/// `_role` 不再使用（bg 已移除），保留签名兼容调用方。
+/// `_role` 不再使用（色码由主题统一管理），保留签名兼容调用方。
 pub fn close_block(_role: Role) -> String {
     if enabled() {
         "\n\x1b[0m".to_string()
@@ -252,33 +252,35 @@ pub fn close_block(_role: Role) -> String {
     }
 }
 
-/// 行内色态自包含（#112-P6f）：把 `text` 中**每个换行后**补发本块前景色码——
-/// 原「块首发码 + 色态延续」在活动区/分批 commit 下不成立：活动区每帧重画且
-/// 状态栏自带 `\x1b[0m` 复位，会打断跨行色态；commit 分批写时两批之间的重绘
-/// 同样复位 ⇒ **第二批起的续行全落成默认色**（业主实测「着色全无/只有首行
-/// 有色」）。降级态（非 TTY）原样返回。
-///
-/// 业主反馈移除 bg SGR 与左留白空格（「文字带背景，乱七八糟」）——
-/// 现仅补发前景色码，文字无背景色块。
+/// 行内色态自包含：把 `text` 中**每个换行后**补发本块前景色 + 背景色码——
+/// 活动区每帧重画且状态栏自带 `\x1b[0m` 复位会打断跨行色态；commit 分批写时
+/// 两批之间的重绘同样复位 ⇒ 续行全落成默认色。逐行补发 fg+bg 维持块色态。
+/// 降级态（非 TTY）原样返回。
 fn reinject_color(role: Role, text: &str) -> String {
     if !enabled() || !text.contains('\n') {
         return text.to_string();
     }
     let fg = crate::tui_theme::role_sgr(role);
-    if fg.is_empty() {
-        return text.to_string();
+    let bg = crate::tui_theme::block_bg(role);
+    match (fg.is_empty(), bg.is_empty()) {
+        (true, true) => text.to_string(),
+        (false, true) => text.replace('\n', &format!("\n\u{1b}[{fg}m")),
+        (true, false) => text.replace('\n', &format!("\n\u{1b}[{bg}m")),
+        (false, false) => text.replace('\n', &format!("\n\u{1b}[{fg};{bg}m")),
     }
-    text.replace('\n', &format!("\n\u{1b}[{fg}m"))
 }
+
+/// 块间分隔标记（不可见 STX+DEL，绝不出现在正常文本）：`indent_output` 遇到此标记
+/// 行时替换成 timeline 分隔线 `├───`。由 [`wrap_stream_push`] 在块切换时注入。
+pub const SEP_MARK: &str = "\u{2}\u{7f}";
 
 /// 流式推送包裹（#112-P0）：块首开码 + badge、块间切换闭旧开新、工具成败整行。
 ///
+/// 业主需求 #167：块间切换时注入 [`SEP_MARK`]（由 `indent_output` 换成 `├───` 分隔线），
+/// **无空行**（close 不追加额外 `\n`）。流式续 delta 直接拼接（不加空行）。
+///
 /// 跨 delta 块态由调用方持有（`thinking_open` / `producing_open`）——纯函数可测。
-/// #112-P6f：**每行自包含色态**——原设计「块首开码 + 色态延续」在活动区重绘下
-/// 不成立（活动区每帧重画、状态栏自带的 `\x1b[0m` 复位会打断色态；块首行一旦
-/// 因折行/滚动移出活动区，后续续行就全以默认色显示——业主实测「流式只有第一
-/// 行有色，之后全白」）。改为 **每个 delta 的每个换行处补发本块色码**（色码雨
-/// 仅限块边界，正文体量与帧率下无感）；色码经 [`block_prefix_for`] 单点取。
+/// 色态自包含：每个 delta 的每个换行处补发本块 fg+bg 色码。
 pub fn wrap_stream_push(
     t: String,
     ev: &RunEvent,
@@ -292,8 +294,9 @@ pub fn wrap_stream_push(
                 if !*thinking_open {
                     *thinking_open = true;
                     return format!(
-                        "{}{}",
+                        "{}{}\n{}",
                         close_block(Role::Assistant),
+                        SEP_MARK,
                         open_block(Role::Thinking, &reinject_color(Role::Thinking, &t))
                     );
                 }
@@ -310,8 +313,9 @@ pub fn wrap_stream_push(
                 *thinking_open = false;
                 *producing_open = true;
                 format!(
-                    "{}{}",
+                    "{}{}\n{}",
                     close_block(Role::Thinking),
+                    SEP_MARK,
                     open_block(Role::Assistant, &reinject_color(Role::Assistant, &t))
                 )
             } else if *producing_open {
@@ -344,7 +348,7 @@ mod tests {
         // 降级（默认）：paint 原样、open_block 带 badge 无码、close 空——红线：非 TTY 零回退。
         assert!(!enabled());
         assert_eq!(paint(Role::User, "hi"), "hi");
-        assert_eq!(open_block(Role::Thinking, "想"), "\n… 想");
+        assert_eq!(open_block(Role::Thinking, "想"), "… 想");
         assert_eq!(close_block(Role::Thinking), "\n");
         assert_eq!(line(Role::ToolOk, "工具 x 成功"), "✔ 工具 x 成功");
 
@@ -367,7 +371,7 @@ mod tests {
             paint(Role::ToolErr, "败"),
             "\x1b[38;2;234;127;129m败\x1b[0m"
         );
-        assert_eq!(open_block(Role::Assistant, "你"), "\n\x1b[38;2;222;224;225m▍ 你");
+        assert_eq!(open_block(Role::Assistant, "你"), "\x1b[38;2;222;224;225;48;2;58;48;85m▍ 你");
         assert_eq!(close_block(Role::Assistant), "\n\x1b[0m");
         assert_eq!(
             line(Role::ToolErr, "工具 x 失败"),
@@ -428,8 +432,8 @@ mod tests {
         assert!(!out.contains(BAR_MARK));
         // 无标记：原样返回（快路径）。
         assert_eq!(barify("无标记", 8), "无标记");
-        // bar 构造：标记 + badge + 文本 + 换行。
-        assert_eq!(bar(Role::User, "问题"), format!("\n\n{BAR_MARK}❯ 问题\n"));
+        // bar 构造：标记 + badge + 文本 + 换行（#167：单个 \n，无空行间隔）。
+        assert_eq!(bar(Role::User, "问题"), format!("\n{BAR_MARK}❯ 问题\n"));
 
         // 启用 + dark + truecolor：整行真彩色条（前景 assistant、背景 userBg）。
         set_enabled(true);
@@ -458,13 +462,13 @@ mod tests {
     }
 
     /// #112-P0 流式包裹：块首开码 → 续 delta 原文 → thinking→正文块切换闭旧开新 →
-    /// 工具成败整行（降级态形状，零码）；启用态块切换含复位码。
+    /// 工具成败整行（降级态形状，零码）；启用态块切换含复位码 + SEP_MARK。
     #[test]
     fn wrap_stream_push_block_lifecycle() {
         let _g = test_lock_globals();
         let mut th = false;
         let mut pr = false;
-        // thinking 块首：badge+首段（降级无码）。
+        // thinking 块首：badge+首段（降级无码，无前导 \n）。
         assert_eq!(
             wrap_stream_push(
                 "先想".into(),
@@ -472,7 +476,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n… 先想"
+            "… 先想"
         );
         assert!(th && !pr);
         // thinking 续 delta：原文（已在块内）。
@@ -485,7 +489,7 @@ mod tests {
             ),
             "接着"
         );
-        // thinking → 正文切换：闭 thinking 开 assistant。
+        // thinking → 正文切换：闭 thinking + SEP_MARK（独占一行）+ 开 assistant（降级无码）。
         assert_eq!(
             wrap_stream_push(
                 "答案".into(),
@@ -493,7 +497,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\n▍ 答案"
+            format!("\n{SEP_MARK}\n▍ 答案")
         );
         assert!(!th && pr);
         // 正文续 delta：原文。
@@ -536,7 +540,7 @@ mod tests {
             "✘ 工具 fs 失败\n"
         );
 
-        // producing → thinking 反向切换（正文后再出思考 delta）：闭正文块开 thinking 块。
+        // producing → thinking 反向切换（正文后再出思考 delta）：闭正文块 + SEP_MARK（独占一行）+ 开 thinking 块。
         let mut th = false;
         let mut pr = true;
         assert_eq!(
@@ -546,7 +550,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\n… 又想"
+            format!("\n{SEP_MARK}\n… 又想")
         );
         assert!(th && !pr);
         // 非流式事件（TextDelta 以外的 Push 事件形态）走 _ 兜底：原样。
@@ -555,7 +559,7 @@ mod tests {
             "x"
         );
 
-        // 启用态：块切换含复位码（闭旧码再开新码）——truecolor pi dark 快照。
+        // 启用态：块首开码含 fg+bg SGR（无前导 \n）；块切换含复位码 + SEP_MARK。
         set_enabled(true);
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
@@ -568,7 +572,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\x1b[3;38;2;150;160;164m… 想"
+            "\x1b[3;38;2;150;160;164;48;2;52;56;58m… 想"
         );
         assert_eq!(
             wrap_stream_push(
@@ -577,7 +581,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\x1b[0m\n\x1b[38;2;222;224;225m▍ 答"
+            format!("\n\x1b[0m{SEP_MARK}\n\x1b[38;2;222;224;225;48;2;58;48;85m▍ 答")
         );
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
@@ -597,24 +601,23 @@ mod tests {
         assert_eq!(sb.text(), "hello\nworld");
     }
 
-    /// indent_output：块首行加 ● 节点标记；其余行原样不加标记
-    /// （业主反馈 │ 竖线杂乱，移除续行 timeline 标记）。
+    /// indent_output（#167 timeline 重构）：块首行 ● 节点 + 续行 │ 竖线（降级无色）。
     #[test]
     fn i160_indent_skips_sgr_lines() {
         use soxbot_shell_tui::render::indent_output;
-        // SGR 行（无 badge）：原样不加标记。
+        // SGR 行（无 badge）→ │ 竖线前缀（降级无色）。
         assert_eq!(
-            indent_output("\x1b[38;2;1;2;3;48;2;4;5;6m text"),
-            "\x1b[38;2;1;2;3;48;2;4;5;6m text"
+            indent_output("\x1b[38;2;1;2;3;48;2;4;5;6m text", 80, ""),
+            "│\x1b[38;2;1;2;3;48;2;4;5;6m text"
         );
-        // 普通行：原样不加标记。
-        assert_eq!(indent_output("普通行"), "普通行");
-        // 空行：原样不加标记。
-        assert_eq!(indent_output(""), "");
-        // TOOL_MARK 行：去标记后无 badge → 原样不加标记。
-        assert_eq!(indent_output("\u{2}工具行"), "工具行");
-        // 块首行（含 badge ▍）：● 节点标记。
-        assert_eq!(indent_output("▍ 你好"), "●▍ 你好");
+        // 普通行 → │ 竖线前缀（降级无色）。
+        assert_eq!(indent_output("普通行", 80, ""), "│普通行");
+        // 空行不加 timeline 前缀（保持真空行）。
+        assert_eq!(indent_output("", 80, ""), "");
+        // TOOL_MARK 行：去标记后无 badge → │ 竖线前缀。
+        assert_eq!(indent_output("\u{2}工具行", 80, ""), "│工具行");
+        // 块首行（含 badge ▍）→ ● 节点标记（降级无色）。
+        assert_eq!(indent_output("▍ 你好", 80, ""), "●▍ 你好");
     }
 
     /// #160：pad_bg_to_width 把含 bg SGR 的行铺满终端宽度。
@@ -651,7 +654,7 @@ mod tests {
         set_enabled(false);
     }
 
-    /// #160：block_bg 16 色档降级（空串）+ truecolor 取色。
+    /// #160：block_bg 16 色档降级（空串）+ truecolor 取色（所有角色都有块背景）。
     #[test]
     fn i160_block_bg_modes() {
         let _g = test_lock_globals();
@@ -673,24 +676,35 @@ mod tests {
             tbg.starts_with("48;2;"),
             "Thinking bg 应为 truecolor：{tbg:?}"
         );
-        // User / ToolOk / ToolErr 不走 block_bg（色条/TOOL_MARK 各自处理）。
-        assert_eq!(crate::tui_theme::block_bg(Role::User), "");
-        assert_eq!(crate::tui_theme::block_bg(Role::ToolOk), "");
+        // #167：所有角色都有块背景（User/ToolOk/ToolErr 也取 bg）。
+        assert!(
+            crate::tui_theme::block_bg(Role::User).starts_with("48;2;"),
+            "User bg 应为 truecolor"
+        );
+        assert!(
+            crate::tui_theme::block_bg(Role::ToolOk).starts_with("48;2;"),
+            "ToolOk bg 应为 truecolor"
+        );
+        assert!(
+            crate::tui_theme::block_bg(Role::ToolErr).starts_with("48;2;"),
+            "ToolErr bg 应为 truecolor"
+        );
         set_enabled(false);
     }
+    /// #167：open_block 不再前插 \n（无空行间隔）；bar 仍前插单个 \n。
     #[test]
     fn i160_block_top_padding_gap() {
         let _g = test_lock_globals();
-        // 降级：bar 前插 \n。
+        // 降级：bar 前插 \n（块间间隔）。
         assert!(bar(Role::User, "问").starts_with('\n'));
-        // 降级：open_block 前插 \n。
-        assert!(open_block(Role::Assistant, "答").starts_with('\n'));
-        // 启用态：同样前插 \n（bg SGR 在 \n 之后）。
+        // 降级：open_block 不前插 \n（无空行间隔）。
+        assert!(!open_block(Role::Assistant, "答").starts_with('\n'));
+        // 启用态：open_block 不前插 \n，含 fg SGR。
         set_enabled(true);
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         let ob = open_block(Role::Assistant, "答");
-        assert!(ob.starts_with('\n'), "open_block 应前插 \n：{ob:?}");
+        assert!(!ob.starts_with('\n'), "open_block 不应前插 \n：{ob:?}");
         assert!(ob.contains("38;2;"), "open_block 应含 fg SGR：{ob:?}");
         set_enabled(false);
     }

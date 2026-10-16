@@ -409,7 +409,11 @@ fn push_text_block(
 ) {
     let rendered =
         markdown::render_committed_block_colored(source, width.saturating_sub(2), syntax);
-    let rendered = render::indent_output(&rendered);
+    let rendered = render::indent_output(
+        &rendered,
+        width.saturating_sub(1),
+        &crate::tui_theme::timeline_sgr(),
+    );
     let rendered = crate::tui_style::barify(&rendered, width.saturating_sub(1));
     push_raw_lines(out, &rendered, width);
 }
@@ -473,8 +477,8 @@ mod tests {
         assert!(!lines.is_empty());
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("第二行"),
-            "普通行不加 timeline 标记（业主反馈移除 │ 竖线），尾空段不占行"
+            Some("│第二行"),
+            "普通行加 │ timeline 竖线，尾空段不占行"
         );
         // 换块（工具块打断）后再来文本 ⇒ 新块。
         d.push_tool("bash", serde_json::Value::Null, None);
@@ -858,8 +862,8 @@ mod tests {
         assert_eq!(plain(&dark), plain(&light), "换主题不得改文本内容");
         assert_ne!(dark, light, "换主题必须换色（重渲染生效，不是一次性定稿）");
         assert_eq!(
-            plain_doc_dark, plain_doc_light,
-            "纯正文不带 SGR（终端缺省前景色）⇒ 换主题对纯正文无可见差异（如实登记，非缺陷）"
+            plain(&plain_doc_dark), plain(&plain_doc_light),
+            "纯正文内容不随主题变化（timeline │ 色随主题变，但 plain 剥码后文本不变）"
         );
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         assert_eq!(

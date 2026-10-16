@@ -201,12 +201,10 @@ pub fn inline_spans_colored(line: &str, sc: &SyntaxColors) -> Vec<Span> {
                 "1" => join_sgr(&sp.sgr, sc.pick(&sc.heading)),
                 // 斜体：保持属性（不加色，thinking/正文同色阶）。
                 "3" => sp.sgr.clone(),
-                // 行内码：前景 + 背景（真色块，比反显可控）。
-                "7" => match (sc.pick(&sc.code), sc.pick(&sc.code_bg)) {
-                    (Some(fg), Some(bg)) => format!("{fg};{bg}"),
-                    (Some(fg), None) => fg.to_string(),
-                    (None, Some(bg)) => format!("7;{bg}"),
-                    (None, None) => sp.sgr.clone(),
+                // 行内码：仅前景色（业主反馈「文字高亮带背景色，不需要」）。
+                "7" => match sc.pick(&sc.code) {
+                    Some(fg) => fg.to_string(),
+                    None => sp.sgr.clone(),
                 },
                 _ => sp.sgr.clone(),
             };
@@ -1090,10 +1088,10 @@ mod tests {
             inline_spans_colored("a **b** c", &sc)[1],
             Span::new("1;38;2;167;152;215", "b")
         );
-        // 行内码：前景 + 背景（真色块，不再用反显）。
+        // 行内码：仅前景色（#167 业主反馈「文字高亮带背景色，不需要」）。
         assert_eq!(
             inline_spans_colored("`x`", &sc)[0],
-            Span::new("38;2;167;152;215;48;2;30;58;77", "x")
+            Span::new("38;2;167;152;215", "x")
         );
         // 斜体保持属性（不加色）。
         assert_eq!(inline_spans_colored("*i*", &sc)[0], Span::new("3", "i"));
