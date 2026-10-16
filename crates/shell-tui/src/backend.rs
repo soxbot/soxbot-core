@@ -83,6 +83,78 @@ pub enum Key {
 ///
 /// 输入 `(swallowing, left, code, modifiers)` ⇒ 输出
 /// `(吞除中?, 剩余预算, 该事件是否应丢弃)`。
+/// 把 crossterm `Event` 翻译成 `Key`（输入线程用——纯函数无状态）。
+/// `Event::Paste` 特殊处理：返回 `Some(Key::PasteStart)`，**不**拆字符——
+/// 主线程 `poll_key` 收到 `PasteStart` 后标记 `pasting=true`，
+/// 后续 `poll_key` 从 `paste_queue` 逐枚返回字符 + `PasteEnd`。
+/// 但输入线程无法写主线程的 `paste_queue`（它归 `Terminal` struct 私有）⇒
+/// `Paste` 事件改为在输入线程内拆成 `Key::PasteStart` + 逐个 `Key::Char` + `Key::PasteEnd`，
+/// 全部推入 channel，主线程的 `poll_key` 逐枚取出。
+fn translate_event(ev: &Event) -> Vec<Key> {
+    match ev {
+        Event::Key(KeyEvent {
+            code,
+            modifiers,
+            kind: KeyEventKind::Press,
+            ..
+        }) => {
+            vec![match (code, modifiers) {
+                (KeyCode::Esc, _) => Key::Esc,
+                (KeyCode::Enter, _) => Key::Enter,
+                (KeyCode::Tab, _) => Key::Tab,
+                (KeyCode::Backspace, _) => Key::Backspace,
+                (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlC,
+                (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlO,
+                (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlT,
+                (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlJ,
+                (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Key::Home,
+                (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Key::End,
+                (KeyCode::Left, _) => Key::Left,
+                (KeyCode::Right, _) => Key::Right,
+                (KeyCode::Up, _) => Key::Up,
+                (KeyCode::Down, _) => Key::Down,
+                (KeyCode::Home, m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlHome,
+                (KeyCode::End, m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlEnd,
+                (KeyCode::PageUp, _) => Key::PageUp,
+                (KeyCode::PageDown, _) => Key::PageDown,
+                (KeyCode::Home, _) => Key::Home,
+                (KeyCode::End, _) => Key::End,
+                (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => Key::Char(*c),
+                _ => Key::Other,
+            }]
+        }
+        Event::Resize(_, _) => vec![Key::Resize],
+        Event::Mouse(me) => vec![match me.kind {
+            MouseEventKind::ScrollUp => Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT)),
+            MouseEventKind::ScrollDown => Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT)),
+            MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                Key::MouseDown(me.column as usize, me.row as usize)
+            }
+            MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
+                Key::MouseUp(me.column as usize, me.row as usize)
+            }
+            MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
+                Key::MouseDrag(me.column as usize, me.row as usize)
+            }
+            _ => Key::Other,
+        }],
+        // #112-P6f：bracketed paste——拆成 PasteStart → 逐字符 → PasteEnd，
+        // 全部推入 channel。主线程 poll_key 逐枚取出：
+        // PasteStart → 标记 pasting；逐字符 → paste_queue；PasteEnd → 结束态。
+        Event::Paste(data) => {
+            let mut keys = vec![Key::PasteStart];
+            for c in data.chars() {
+                if !c.is_control() || c == '\n' {
+                    keys.push(Key::Char(c));
+                }
+            }
+            keys.push(Key::PasteEnd);
+            keys
+        }
+        _ => vec![],
+    }
+}
+
 /// 起始：`Alt+]`（crossterm 把 `ESC ]` 解析成 Alt+']'）。
 /// 终止：Alt+'\'（ST）或 Ctrl+G（BEL）或预算耗尽。
 fn osc_swallow_step(
@@ -166,6 +238,14 @@ pub struct Terminal {
     paste_queue: std::collections::VecDeque<char>,
     /// paste 队列正在输出（已发 `PasteStart`，未发 `PasteEnd`）。
     pasting: bool,
+    /// **输入线程解耦**（根治会话变长后输入丢失）：专用线程持续
+    /// `crossterm::event::read()`，把解析后的 `Key` 推入 `key_rx` channel。
+    /// 主线程从 channel 读，draw 期间按键安全缓存在 channel 里不丢失。
+    key_rx: std::sync::mpsc::Receiver<Key>,
+    /// 输入线程句柄（`leave` 时发送停止信号并 join）。
+    input_thread: Option<std::thread::JoinHandle<()>>,
+    /// 输入线程停止信号（`true` ⇒ 线程退出 read 循环）。
+    input_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Terminal {
@@ -213,6 +293,56 @@ impl Terminal {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         // 初始无内容：活动区（6 行状态区）钉屏底。
         let content_row = h.saturating_sub(6);
+        // **输入线程解耦**：spawn 专用线程持续读 crossterm 事件，推入 channel。
+        // 主线程不再调 `crossterm::event::poll/read`——draw/commit/事件排空期间
+        // 按键安全缓存在 channel 里，根治「会话变长后 draw 变慢 → 按键丢失」。
+        let (key_tx, key_rx) = std::sync::mpsc::channel::<Key>();
+        let input_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = std::sync::Arc::clone(&input_stop);
+        let input_thread = std::thread::Builder::new()
+            .name("soxbot-input".to_string())
+            .spawn(move || {
+                let mut swallowing_osc = false;
+                let mut osc_swallow_left: u32 = 0;
+                while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                    // poll 阻塞最多 50ms——短到无感、长到不忙等。
+                    // 线程退出靠 stop 信号——poll 超时后检查信号再循环。
+                    match crossterm::event::poll(std::time::Duration::from_millis(50)) {
+                        Ok(true) => {}
+                        _ => continue,
+                    }
+                    // 一次性排干就绪事件（减少 poll→read 的往返开销）。
+                    loop {
+                        let ev = match crossterm::event::read() {
+                            Ok(ev) => ev,
+                            Err(_) => break,
+                        };
+                        // OSC 应答过滤（终端配色查询回吐被 crossterm 解析成 Alt+']' + 逐字符）。
+                        if let Event::Key(KeyEvent {
+                            code,
+                            modifiers,
+                            kind: KeyEventKind::Press,
+                            ..
+                        }) = &ev
+                        {
+                            let (sw, left, drop) =
+                                osc_swallow_step(swallowing_osc, osc_swallow_left, *code, *modifiers);
+                            swallowing_osc = sw;
+                            osc_swallow_left = left;
+                            if drop {
+                                continue;
+                            }
+                        }
+                        let keys = translate_event(&ev);
+                        for k in keys {
+                            if key_tx.send(k).is_err() {
+                                return; // 主线程走了（channel 断）⇒ 线程退出。
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("spawn input thread");
         Ok(Self {
             out,
             last_frame: None,
@@ -228,6 +358,9 @@ impl Terminal {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx,
+            input_thread: Some(input_thread),
+            input_stop,
         })
     }
 
@@ -580,6 +713,9 @@ impl Terminal {
     /// 非阻塞读一个键事件（#94：poll 化——主循环需同时泵运行事件通道）。
     ///
     /// 无事件 ⇒ `None`。仅按 `KeyEventKind::Press` 过滤（部分终端会补发 Release）。
+    ///
+    /// **输入线程解耦**：crossterm 事件由专用输入线程读取并推入 `key_rx` channel，
+    /// 本方法只从 channel 取——主线程 draw/commit 期间按键安全缓存在 channel 里不丢失。
     pub fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
         // #112-P6f：bracketed paste 缓冲——粘贴内容拆成逐字符队列，先取队列。
         // 会话层在 PasteStart..PasteEnd 之间批量插入字符、跳过补全菜单。
@@ -597,120 +733,32 @@ impl Terminal {
             }
             break;
         }
-        // #112-P6f：每轮先吞掉迟到的 OSC/CSI 应答字节（终端配色查询回吐，业主
-        // 实测：这些字节会被 crossterm 当按键写进输入行）。用**自家非阻塞读**
-        // （不得用 crossterm::event::poll——那会把字节吃进 crossterm 解析器，
-        // 随后以 Alt+']' + 逐字符吐回，反而更糟）。crossterm 尚未启动事件源时
-        // （首轮）读干即止；启动后其 mio 源与本读共用 stdin，谁先到谁拿。
-        if !crossterm::event::poll(timeout)? {
-            return Ok(None);
-        }
-        loop {
-            let ev = crossterm::event::read()?;
-            if let Event::Key(KeyEvent {
-                code,
-                modifiers,
-                kind: KeyEventKind::Press,
-                ..
-            }) = &ev
-            {
-                // #112-P6f：OSC 应答过滤（终端配色查询回吐被 crossterm 解析成
-                // Alt+']' + 逐字符，业主实测输入行被 `]10;rgb:…` 污染）。
-                // 起始 = Alt+']'（`ESC ]`）；终止 = BEL（Ctrl+G）或 ST（Alt+'\'）。
-                let (sw, left, drop) = osc_swallow_step(
-                    self.swallowing_osc,
-                    self.osc_swallow_left,
-                    *code,
-                    *modifiers,
-                );
-                self.swallowing_osc = sw;
-                self.osc_swallow_left = left;
-                if drop {
-                    if !crossterm::event::poll(Duration::ZERO)? {
-                        return Ok(None); // 本批吞完，余下等下次调用续吞
-                    }
-                    continue;
-                }
+        // 从输入线程 channel 读——有键就立即返回，无键就阻塞最多 timeout。
+        // 主线程 draw/commit 期间按键安全缓存在 channel 里不丢失（根治输入丢失）。
+        match self.key_rx.recv_timeout(timeout) {
+            Ok(Key::PasteStart) => {
+                // 输入线程对 Paste 事件拆成了 PasteStart → 逐 Char → PasteEnd。
+                // PasteStart 标记：设 pasting=true，返回 PasteStart 给会话层。
+                self.pasting = true;
+                Ok(Some(Key::PasteStart))
             }
-            return Ok(match ev {
-                Event::Key(KeyEvent {
-                    code,
-                    modifiers,
-                    kind: KeyEventKind::Press,
-                    ..
-                }) => match (code, modifiers) {
-                    (KeyCode::Esc, _) => Some(Key::Esc),
-                    (KeyCode::Enter, _) => Some(Key::Enter),
-                    // #149 P2：Tab（crossterm 独立键码，不落 `Key::Other`）。
-                    (KeyCode::Tab, _) => Some(Key::Tab),
-                    (KeyCode::Backspace, _) => Some(Key::Backspace),
-                    (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlC)
-                    }
-                    (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlO)
-                    }
-                    (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlT)
-                    }
-                    // #156：Ctrl+J = 插入换行（pi `tui.input.newLine`）。
-                    (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlJ)
-                    }
-                    (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::Home),
-                    (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::End),
-                    (KeyCode::Left, _) => Some(Key::Left),
-                    (KeyCode::Right, _) => Some(Key::Right),
-                    (KeyCode::Up, _) => Some(Key::Up),
-                    (KeyCode::Down, _) => Some(Key::Down),
-                    // #142 DOC-2：`ctrl+home` / `ctrl+end` = 文档顶/底（先于裸 Home/End 判定）。
-                    (KeyCode::Home, m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlHome),
-                    (KeyCode::End, m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlEnd),
-                    (KeyCode::PageUp, _) => Some(Key::PageUp),
-                    (KeyCode::PageDown, _) => Some(Key::PageDown),
-                    (KeyCode::Home, _) => Some(Key::Home),
-                    (KeyCode::End, _) => Some(Key::End),
-                    (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::Char(c))
-                    }
-                    _ => Some(Key::Other),
-                },
-                Event::Resize(_, _) => Some(Key::Resize),
-                // #142 DOC-2：滚轮事件（仅在全屏开鼠标上报后才会到达）。
-                Event::Mouse(me) => Some(match me.kind {
-                    MouseEventKind::ScrollUp => {
-                        Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT))
-                    }
-                    MouseEventKind::ScrollDown => {
-                        Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT))
-                    }
-                    // #142 DOC-4：左键按下 / 拖动 / 释放（坐标 0 基，SGR 1006）。
-                    MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
-                        Key::MouseDown(me.column as usize, me.row as usize)
-                    }
-                    MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
-                        Key::MouseUp(me.column as usize, me.row as usize)
-                    }
-                    MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
-                        Key::MouseDrag(me.column as usize, me.row as usize)
-                    }
-                    _ => Key::Other,
-                }),
-                // #112-P6f：bracketed paste——终端把粘贴内容包在 ESC[200~ ... ESC[201~ 中，
-                // crossterm 解析为 `Event::Paste(String)`。拆成逐字符队列，由 `poll_key`
-                // 入口的队列逻辑逐枚返回（PasteStart → 逐字符 → PasteEnd）。
-                Event::Paste(data) => {
-                    self.paste_queue.clear();
-                    self.pasting = false;
-                    for c in data.chars() {
-                        self.paste_queue.push_back(c);
-                    }
-                    // 发 PasteStart 标记（下一轮 poll_key 从队列取字符）。
-                    self.pasting = true;
-                    Some(Key::PasteStart)
-                }
-                _ => None,
-            });
+            Ok(Key::PasteEnd) => {
+                // paste 结束标记——直接返回 PasteEnd（pasting 在上面的队列逻辑处理）。
+                self.pasting = false;
+                Ok(Some(Key::PasteEnd))
+            }
+            Ok(Key::Char(c)) if self.pasting => {
+                // paste 中间字符——入队列（会话层在 PasteStart..PasteEnd 间批量插入）。
+                self.paste_queue.push_back(c);
+                // 队列有内容 ⇒ 下次循环从队列取。但为了减少延迟，直接返回。
+                Ok(Some(Key::Char(c)))
+            }
+            Ok(key) => Ok(Some(key)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // 输入线程已退出（正常 leave 或 panic）⇒ 无更多按键。
+                Ok(None)
+            }
         }
     }
 
@@ -761,10 +809,20 @@ impl Terminal {
 
     /// 离开 AlternateScreen + 关 raw mode。
     pub fn leave(&mut self) -> std::io::Result<()> {
+        // **输入线程停止**：发停止信号，线程在 ≤50ms 内退出 poll 循环。
+        // drop channel + join 确保线程真正退出后再关 raw mode（否则线程可能
+        // 在 raw mode 关闭后还在 read stdin，行为未定义）。
+        self.input_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        // drop Receiver 让 channel 断开（双保险——线程 send 失败也会退出）。
+        // 但 key_rx 是 struct 字段不能提前 drop，所以靠 stop 信号 + join。
+        if let Some(handle) = self.input_thread.take() {
+            let _ = handle.join();
+        }
         // #112-P6f：排刷 stdin 中残留的 OSC 应答——查询响应到达晚于 100ms 窗口
         // 时会滞留在 tty 输入缓冲；raw 关闭后**必须先排清**，否则这些字节被
         // shell 回显成 `4;1;rgb:…` 一串（业主实测「退出后调色盘串回流」）。
-        // 用短睡眠窗口排干（应答可能在 OSC 查询后几十 ms 才到，单次 read 不够）。
+        // 注意：输入线程已停，drain_osc 的非阻塞读不会与 crossterm 竞争 stdin。
         let mut acc = OscAccumulator::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(30);
         while std::time::Instant::now() < deadline {
@@ -1036,6 +1094,9 @@ mod tests {
                 last_cursor: None,
                 paste_queue: std::collections::VecDeque::new(),
                 pasting: false,
+                key_rx: std::sync::mpsc::channel().1,
+                input_thread: None,
+                input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -1073,6 +1134,9 @@ mod tests {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx: std::sync::mpsc::channel().1,
+            input_thread: None,
+            input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -1300,6 +1364,9 @@ mod tests {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx: std::sync::mpsc::channel().1,
+            input_thread: None,
+            input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
@@ -1352,6 +1419,9 @@ mod tests {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx: std::sync::mpsc::channel().1,
+            input_thread: None,
+            input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         assert!(!t.is_fullscreen());
         let mut sb = StreamBuffer::new();
