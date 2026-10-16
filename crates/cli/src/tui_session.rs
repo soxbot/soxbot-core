@@ -2177,7 +2177,7 @@ pub fn run_tui(
     // 几十字节，与一次 markdown 渲染同量级；pi 用 fs watcher 做缓存，本仓先用最简形态）。
     let mut git_branch = detect_git_branch(&workspace);
     {
-        let pending = sb.pending_tail_fast(committed_lines);
+        let pending = sb.pending_tail_bounded_fast(committed_lines, 72);
         // #112-P6j：活动区里的色条标记同样换成真色条（宽度取终端列）。
         let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
         // #160：活动区块体 bg 同样铺满宽。
@@ -4109,16 +4109,28 @@ pub fn run_tui(
             }
         }
         // #166：有界截断——已 commit 的远古历史不需要留在内存里（终端 scrollback 已留存）。
-        // 只在 regular 模式 + committed_lines == total_lines（pending 为空）时做——
-        // 全屏模式历史归 TuiDocument 管（不截 sb），pending 非空时截会丢未落盘内容。
-        // 上限 = 屏高 × 3（足够 resize 重放 + 尾部跟随，又不至于让 sb.text 无限增长）。
+        // **#166-probe-v3 根治**：即使 pending 非空（会话进行中）也截断——只要保留
+        // 足够的安全边际（pending 行数 + resize 重放余量）。旧条件 `committed_lines ==
+        // newline_count()` 只在 pending 为空时截 ⇒ 会话进行中 sb.text 无限增长 ⇒
+        // pending_tail_fast 的 clone + build_frame 的 split/visible_cols 随会话线性退化。
+        // 新条件：保留行数 = max(SB_MAX_LINES, pending 行数 + 安全边际)。
         const SB_MAX_LINES: usize = 72; // 24 行屏 × 3 倍安全边际
-        if !fullscreen && committed_lines == sb.newline_count() && sb.newline_count() > SB_MAX_LINES {
-            let drop = sb.newline_count() - SB_MAX_LINES;
-            let actual = sb.trim_head(drop);
-            committed_lines -= actual;
+        if !fullscreen {
+            let total = sb.newline_count();
+            let pending_lines = total.saturating_sub(committed_lines);
+            // 保留上限 = max(固定上限, pending + 安全边际)——确保 pending 不被截掉。
+            let keep = SB_MAX_LINES.max(pending_lines + 24);
+            if total > keep {
+                let drop = total - keep;
+                // 只截已 commit 的行（drop <= committed_lines 保证 pending 不丢）。
+                let safe_drop = drop.min(committed_lines);
+                if safe_drop > 0 {
+                    let actual = sb.trim_head(safe_drop);
+                    committed_lines -= actual;
+                }
+            }
         }
-        let pending = sb.pending_tail_fast(committed_lines);
+        let pending = sb.pending_tail_bounded_fast(committed_lines, 72);
         let _perf_t1 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // #136 TUI-4：活动区 = 未落盘尾部 + **活块**（思考块、工具块）。
         // 顺序＝上屏顺序（pending 在最前，工具块在最后）；每段之间补足换行，
@@ -4268,7 +4280,7 @@ pub fn run_tui(
                     let line = format!(
                         "[perf] total={total_us}μs ev={ev_drain_us} render={render_us} draw={draw_us} lines={total_lines} text={text_len}B key={} pending_len={} seg=[ev:{seg_ev0ev1}+{seg_ev1ev2}+{seg_ev2ev3}+{seg_ev3ev4}+{seg_ev4t1}]\n",
                         if key == Key::Other { "idle" } else { "key" },
-                        sb.pending_tail_fast(committed_lines).len(),
+                        sb.pending_tail_bounded_fast(committed_lines, 72).len(),
                     );
                     let _ = std::fs::OpenOptions::new()
                         .create(true)

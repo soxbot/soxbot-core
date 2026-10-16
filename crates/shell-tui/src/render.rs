@@ -1065,6 +1065,32 @@ impl StreamBuffer {
         self.text.get(start..).unwrap_or("").to_string()
     }
 
+    /// #166-probe-v3：O(1) 有界 pending 尾部——只取尾部 `max_lines` 行。
+    /// `pending_tail_fast` 返回全部 pending（可能上千行），每帧 clone + build_frame
+    /// 的 split/visible_cols 随 pending 线性退化。本方法只取尾部可见行数，
+    /// 保证 clone + 后续处理量有界（与会话长度无关）。
+    /// `max_lines` 应 >= 屏高（活动区最多显示屏高行）。
+    pub fn pending_tail_bounded_fast(&self, committed: usize, max_lines: usize) -> String {
+        let total = self.newline_count();
+        if committed >= total || max_lines == 0 {
+            // committed >= total：pending 只有不完整尾部（无 \n 结尾的残余）或为空。
+            // 残余可能跨越多个逻辑行但 newline_count 不计——直接返回残余。
+            if committed >= total {
+                return self.pending_tail_fast(committed);
+            }
+            return String::new();
+        }
+        let pending_lines = total - committed;
+        if pending_lines <= max_lines {
+            // pending 行数不多 ⇒ 全量返回（等价于 pending_tail_fast）。
+            return self.pending_tail_fast(committed);
+        }
+        // 只取尾部 max_lines 行：从第 (total - max_lines) 行的 \n 之后开始。
+        let start_line = total - max_lines;
+        let start = self.newline_offset(start_line - 1) + 1;
+        self.text.get(start..).unwrap_or("").to_string()
+    }
+
     /// #161：O(1) resize 重放——已提交的最后一屏完整行。
     /// 与 `committed_screenful(text, committed, max_lines)` 语义完全一致。
     pub fn committed_screenful_fast(&self, committed: usize, max_lines: usize) -> String {
@@ -1179,6 +1205,21 @@ mod tests {
         assert_eq!(sb.pending_tail_fast(1), "bc\n中\n尾");
         assert_eq!(sb.pending_tail_fast(2), "中\n尾");
         assert_eq!(sb.pending_tail_fast(3), "尾");
+
+        // #166-probe-v3：pending_tail_bounded_fast——有界尾部。
+        // pending 行数 <= max_lines ⇒ 全量返回（等价于 pending_tail_fast）。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 72), "a\nbc\n中\n尾");
+        assert_eq!(sb.pending_tail_bounded_fast(2, 72), "中\n尾");
+        // pending 行数 > max_lines ⇒ 只取尾部 max_lines 个完整行 + 不完整残余。
+        // total=3（\n 数），committed=0 ⇒ pending=3 行（a/bc/中）+ 残余"尾"。
+        // max_lines=2 ⇒ 取后 2 个完整行（bc/中）+ 残余 = "bc\n中\n尾"。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 2), "bc\n中\n尾");
+        // max_lines=1 ⇒ 取后 1 个完整行（中）+ 残余 = "中\n尾"。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 1), "中\n尾");
+        assert_eq!(sb.pending_tail_bounded_fast(1, 1), "中\n尾"); // committed=1, pending=2行, 取后1行+残余
+        // 边界：max_lines=0 ⇒ 空。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 0), "");
+        assert_eq!(sb.pending_tail_bounded_fast(99, 72), ""); // committed >= total
         assert_eq!(sb.pending_tail_fast(9), ""); // 越界
 
         // committed_screenful：已提交的最后一屏完整行 [committed-max_lines, committed)。

@@ -10,7 +10,7 @@
 //! 4. 状态行（7 态）
 //! 5. 输入行（缓冲 + 块光标）
 
-use std::io::{Stdout, Write as _};
+use std::io::{BufWriter, Stdout, Write as _};
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
@@ -134,7 +134,7 @@ pub enum TuiMode {
 /// 终端搜索白得；屏上活动区（输入行+状态栏）由 [`draw`] 从屏底上起重绘。
 /// Drop 兜底还原（复位色/显光标/关 raw）。
 pub struct Terminal {
-    out: Stdout,
+    out: BufWriter<Stdout>,
     /// 上一活动区帧（无变化不重绘，消除高频闪烁；#94）。
     last_frame: Option<String>,
     /// 上次活动区行数（含尾部空行清残影范围）。
@@ -180,7 +180,7 @@ impl Terminal {
     /// （初始即空白 ⇒ 不必 `Clear`）。光标保持**可见**——IME 候选窗锚定硬件光标
     /// （P6b 再精确定位到插入位；本波先钉活动区底行）。
     pub fn enter_mode(mode: TuiMode) -> std::io::Result<Self> {
-        let mut out = std::io::stdout();
+        let mut out = BufWriter::new(std::io::stdout());
         enable_raw_mode()?;
         // #142 DOC-2：鼠标上报只在全屏开（regular 保持零行为变化）。
         let mut mouse: Option<&'static str> = None;
@@ -793,6 +793,7 @@ impl Terminal {
             use crossterm::ExecutableCommand as _;
             let _ = self.out.execute(crossterm::event::DisableBracketedPaste);
         }
+        let _ = self.out.flush();
         disable_raw_mode()
     }
 }
@@ -1021,7 +1022,7 @@ mod tests {
         std::thread::spawn(move || {
             // 测试环境 stdin 非 tty：poll 应即返回（无数据或错误），绝不挂死。
             let mut t = Terminal {
-                out: std::io::stdout(),
+                out: BufWriter::new(std::io::stdout()),
                 last_frame: None,
                 last_rows: 0,
                 height: 24,
@@ -1058,7 +1059,7 @@ mod tests {
     #[test]
     fn active_top_follows_content() {
         let mut t = Terminal {
-            out: std::io::stdout(),
+            out: BufWriter::new(std::io::stdout()),
             last_frame: None,
             last_rows: 6,
             height: 24,
@@ -1285,7 +1286,7 @@ mod tests {
         })
         .expect("用量旁路");
         let mut t = Terminal {
-            out: std::io::stdout(),
+            out: BufWriter::new(std::io::stdout()),
             last_frame: None,
             last_rows: 0,
             height: 24,
@@ -1337,7 +1338,7 @@ mod tests {
     fn doc1_regular_mode_paint_and_dump_are_noop() {
         let m = StateMachine::new();
         let mut t = Terminal {
-            out: std::io::stdout(),
+            out: BufWriter::new(std::io::stdout()),
             last_frame: None,
             last_rows: 0,
             height: 24,
