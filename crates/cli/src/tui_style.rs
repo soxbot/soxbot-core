@@ -270,14 +270,14 @@ fn reinject_color(role: Role, text: &str) -> String {
     }
 }
 
-/// 块间分隔标记（不可见 STX+DEL，绝不出现在正常文本）：`indent_output` 遇到此标记
-/// 行时替换成 timeline 分隔线 `├───`。由 [`wrap_stream_push`] 在块切换时注入。
+/// 块间分隔标记（不可见 STX+DEL）：`indent_output` 遇到此标记行时替换成空行（块间留白）。
+/// 由历史 `wrap_stream_push` 注入；新路径已改用 `\n` 空行分隔，此常量仅用于兼容清理。
 pub const SEP_MARK: &str = "\u{2}\u{7f}";
 
 /// 流式推送包裹（#112-P0）：块首开码 + badge、块间切换闭旧开新、工具成败整行。
 ///
-/// 业主需求 #167：块间切换时注入 [`SEP_MARK`]（由 `indent_output` 换成 `├───` 分隔线），
-/// **无空行**（close 不追加额外 `\n`）。流式续 delta 直接拼接（不加空行）。
+/// 去竖线重构：块间切换用**空行**分隔（`\n\n`），不再注入 [`SEP_MARK`]。
+/// badge 标题行 + 空行 = 视觉块边界（与 Claude Code / OpenCode 一致）。
 ///
 /// 跨 delta 块态由调用方持有（`thinking_open` / `producing_open`）——纯函数可测。
 /// 色态自包含：每个 delta 的每个换行处补发本块 fg+bg 色码。
@@ -294,9 +294,8 @@ pub fn wrap_stream_push(
                 if !*thinking_open {
                     *thinking_open = true;
                     return format!(
-                        "{}{}\n{}",
+                        "{}\n{}",
                         close_block(Role::Assistant),
-                        SEP_MARK,
                         open_block(Role::Thinking, &reinject_color(Role::Thinking, &t))
                     );
                 }
@@ -313,9 +312,8 @@ pub fn wrap_stream_push(
                 *thinking_open = false;
                 *producing_open = true;
                 format!(
-                    "{}{}\n{}",
+                    "{}\n{}",
                     close_block(Role::Thinking),
-                    SEP_MARK,
                     open_block(Role::Assistant, &reinject_color(Role::Assistant, &t))
                 )
             } else if *producing_open {
@@ -462,7 +460,7 @@ mod tests {
     }
 
     /// #112-P0 流式包裹：块首开码 → 续 delta 原文 → thinking→正文块切换闭旧开新 →
-    /// 工具成败整行（降级态形状，零码）；启用态块切换含复位码 + SEP_MARK。
+    /// 工具成败整行（降级态形状，零码）；启用态块切换含复位码 + 空行分隔。
     #[test]
     fn wrap_stream_push_block_lifecycle() {
         let _g = test_lock_globals();
@@ -489,7 +487,7 @@ mod tests {
             ),
             "接着"
         );
-        // thinking → 正文切换：闭 thinking + SEP_MARK（独占一行）+ 开 assistant（降级无码）。
+        // thinking → 正文切换：闭 thinking + 空行分隔 + 开 assistant（降级无码）。
         assert_eq!(
             wrap_stream_push(
                 "答案".into(),
@@ -497,7 +495,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            format!("\n{SEP_MARK}\n▍ 答案")
+            "\n\n▍ 答案"
         );
         assert!(!th && pr);
         // 正文续 delta：原文。
@@ -540,7 +538,7 @@ mod tests {
             "✘ 工具 fs 失败\n"
         );
 
-        // producing → thinking 反向切换（正文后再出思考 delta）：闭正文块 + SEP_MARK（独占一行）+ 开 thinking 块。
+        // producing → thinking 反向切换（正文后再出思考 delta）：闭正文块 + 空行分隔 + 开 thinking 块。
         let mut th = false;
         let mut pr = true;
         assert_eq!(
@@ -550,7 +548,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            format!("\n{SEP_MARK}\n… 又想")
+            "\n\n… 又想"
         );
         assert!(th && !pr);
         // 非流式事件（TextDelta 以外的 Push 事件形态）走 _ 兜底：原样。
@@ -559,7 +557,7 @@ mod tests {
             "x"
         );
 
-        // 启用态：块首开码含 fg+bg SGR（无前导 \n）；块切换含复位码 + SEP_MARK。
+        // 启用态：块首开码含 fg+bg SGR（无前导 \n）；块切换含复位码 + 空行分隔。
         set_enabled(true);
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
@@ -581,7 +579,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            format!("\n\x1b[0m{SEP_MARK}\n\x1b[38;2;222;224;225;48;2;58;48;85m▍ 答")
+            "\n\x1b[0m\n\x1b[38;2;222;224;225;48;2;58;48;85m▍ 答"
         );
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
@@ -601,23 +599,25 @@ mod tests {
         assert_eq!(sb.text(), "hello\nworld");
     }
 
-    /// indent_output（#167 timeline 重构）：块首行 ● 节点 + 续行 │ 竖线（降级无色）。
+    /// 去竖线重构：indent_output 不再加 timeline 前缀，仅清理标记。
     #[test]
     fn i160_indent_skips_sgr_lines() {
         use soxbot_shell_tui::render::indent_output;
-        // SGR 行（无 badge）→ │ 竖线前缀（降级无色）。
+        // SGR 行原样输出（不加前缀）。
         assert_eq!(
             indent_output("\x1b[38;2;1;2;3;48;2;4;5;6m text", 80, ""),
-            "│\x1b[38;2;1;2;3;48;2;4;5;6m text"
+            "\x1b[38;2;1;2;3;48;2;4;5;6m text"
         );
-        // 普通行 → │ 竖线前缀（降级无色）。
-        assert_eq!(indent_output("普通行", 80, ""), "│普通行");
-        // 空行不加 timeline 前缀（保持真空行）。
+        // 普通行原样输出（不加前缀）。
+        assert_eq!(indent_output("普通行", 80, ""), "普通行");
+        // 空行原样输出。
         assert_eq!(indent_output("", 80, ""), "");
-        // TOOL_MARK 行：去标记后无 badge → │ 竖线前缀。
-        assert_eq!(indent_output("\u{2}工具行", 80, ""), "│工具行");
-        // 块首行（含 badge ▍）→ ● 节点标记（降级无色）。
-        assert_eq!(indent_output("▍ 你好", 80, ""), "●▍ 你好");
+        // TOOL_MARK 行：去标记后原样输出（不加前缀）。
+        assert_eq!(indent_output("\u{2}工具行", 80, ""), "工具行");
+        // 块首行（含 badge ▍）原样输出（不加 ● 节点标记）。
+        assert_eq!(indent_output("▍ 你好", 80, ""), "▍ 你好");
+        // SEP_MARK 行 → 空行（块间留白）。
+        assert_eq!(indent_output("\u{2}\u{7f}", 80, ""), "");
     }
 
     /// #160：pad_bg_to_width 把含 bg SGR 的行铺满终端宽度。

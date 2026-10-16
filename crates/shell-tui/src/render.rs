@@ -787,42 +787,18 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             if ws.is_empty() {
                 ws.push(String::new());
             }
-            // 业主需求 #167：活动区每行也加 timeline 前缀（与 commit 路径一致）。
-            // 块首行（含 badge）→ ● 节点；其余行 → │ 竖线。
-            // 分隔标记行 → ├─── 分隔线。
-            let tl_sgr = ctx.colors.timeline.as_deref().unwrap_or("");
-            let tl_prefix = if tl_sgr.is_empty() {
-                TIMELINE_BAR.to_string()
-            } else {
-                format!("\u{1b}[{tl_sgr}m{TIMELINE_BAR}\u{1b}[0m")
-            };
-            let tl_node = if tl_sgr.is_empty() {
-                TIMELINE_NODE.to_string()
-            } else {
-                format!("\u{1b}[{tl_sgr}m{TIMELINE_NODE}\u{1b}[0m")
-            };
+            // 去竖线重构：活动区不再加 timeline 前缀。
+            // 块间分隔靠空行 + badge 标题行。
             for w in ws.iter_mut() {
-                // 分隔标记行 → timeline 分隔线。
+                // SEP_MARK 行 → 空行（块间留白）。
                 if w.starts_with(SEP_MARK) {
-                    *w = timeline_separator(width, tl_sgr);
+                    w.clear();
                     continue;
                 }
-                // 纯空行不加 timeline 前缀（与 indent_output 同口径——
-                // 避免空行变成 `│` 占用活动区行）。
-                let effective = match w.strip_prefix(TOOL_MARK) {
-                    Some(rest) => rest,
-                    None => w.as_str(),
-                };
-                if effective.is_empty() {
-                    continue;
-                }
-                if effective.starts_with('\u{1}') {
-                    // 色条行：timeline 线在前。
-                    w.insert_str(0, &tl_prefix);
-                } else if has_badge(effective) {
-                    w.insert_str(0, &tl_node);
-                } else {
-                    w.insert_str(0, &tl_prefix);
+                // 工具块行：去 TOOL_MARK 标记后原样输出。
+                if let Some(rest) = w.strip_prefix(TOOL_MARK) {
+                    let owned = rest.to_string();
+                    *w = owned;
                 }
             }
             wrapped.extend(ws);
@@ -954,107 +930,37 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
 /// 与组帧处剥除，绝不落到终端。
 pub const TOOL_MARK: char = '\u{2}';
 
-/// 块间分隔标记（cli `tui_style::SEP_MARK` = `\u{2}\u{7f}`）。
-/// `indent_output` 遇到此标记行时替换成 timeline 分隔线。
+/// 块间分隔标记（不可见 STX+DEL）：`indent_output` 遇到此标记行时替换成空行（块间留白）。
+/// 由历史 `wrap_stream_push` 注入；新路径已改用 `\n` 空行分隔，此常量仅用于兼容清理。
 pub const SEP_MARK: &str = "\u{2}\u{7f}";
 
-/// Timeline 竖线 + 节点标记字符。
-const TIMELINE_BAR: &str = "│";
-const TIMELINE_NODE: &str = "●";
-
-/// 检测行中是否含 badge 字符（块首行标识）。
-/// badge = `▍`/`…`/`✔`/`✘`/`❯`（cli `Role::badge()` 的全集）。
-fn has_badge(line: &str) -> bool {
-    // 剥去 SGR 前缀后检测 badge（SGR 行的 badge 在色码之后的留白之后）。
-    let body = strip_leading_sgr_simple(line);
-    body.chars().take(3).any(|c| {
-        c == '▍' || c == '…' || c == '✔' || c == '✘' || c == '❯'
-    })
-}
-
-/// 剥去行首 SGR 序列（`\x1b[...m`），返回 body。无 SGR 则原样返回。
-fn strip_leading_sgr_simple(line: &str) -> &str {
-    if !line.starts_with("\u{1b}[") {
-        return line;
-    }
-    if let Some(mi) = line[2..].find('m') {
-        &line[2 + mi + 1..]
-    } else {
-        line
-    }
-}
-
-/// markdown 表格行检测：内容行（`│`）和边框行（`┌`/`├`/`└`）都不加 timeline 标记。
-/// 边框行 `┌─┬─┐` / `├─┼─┤` / `└─┴─┘` 自带边框，加 `│` 前缀会导致与内容行错位。
-/// 构造 timeline 分隔行：`├` + `─` * (width-1) ，着 timeline 色。
-/// 降级态（tl_sgr 为空）= 纯文本分隔线。
-fn timeline_separator(width: usize, tl_sgr: &str) -> String {
-    let dashes = "─".repeat(width.saturating_sub(1));
-    if tl_sgr.is_empty() {
-        format!("├{dashes}")
-    } else {
-        format!("\u{1b}[{tl_sgr}m├{dashes}\u{1b}[0m")
-    }
-}
-
-/// 输出 timeline 缩进（业主需求 #167 重构）：逐行处理——
+/// 输出归一化（去竖线重构）：逐行处理——
 ///
-/// 第一列始终是 timeline 线（与块内容不同色）：
-/// - **块首行**（含 badge `▍`/`…`/`✔`/`✘`/`❯`）：`●` 节点标记（着 timeline 色）；
-/// - **块续行**（SGR 开头无 badge / 空行 / 普通行）：`│` 竖线（着 timeline 色）；
-/// - **工具块行**（[`TOOL_MARK`] 开头）：去标记后同上判断；
-/// - **色条行**（`\u{1}` 开头）：`│` + 原样（色条自带满宽 bg，timeline 线在前）；
-/// - **分隔标记行**（[`SEP_MARK`] = `\u{2}\u{7f}`）：替换成 `├───` 分隔线。
+/// 设计变更（去 timeline 竖线）：不再给每行加 `│`/`●` 前缀。
+/// 块间分隔靠空行 + badge 标题行（与 Claude Code / OpenCode 一致）。
 ///
-/// SGR 行的 timeline 线插在 SGR **之前**（不破坏色码）。
-/// `tl_sgr` = timeline 色 SGR 参数串（空串 = 降级纯文本，不加色）。
+/// 本函数仅做**标记清理**：
+/// - **工具块行**（[`TOOL_MARK`] 开头）：去标记后原样输出（背景已由 `paint_bg_line` 铺满）；
+/// - **分隔标记行**（[`SEP_MARK`]）：替换成一个空行（块间留白）；
+/// - 其余行原样输出。
+///
+/// `width` 和 `tl_sgr` 参数保留以兼容调用方签名，但不再使用。
 #[must_use]
-pub fn indent_output(text: &str, width: usize, tl_sgr: &str) -> String {
-    // timeline 前缀：有色时 `ESC[<tl>m│` + 复位，无色时 `│`。
-    let tl_prefix = if tl_sgr.is_empty() {
-        TIMELINE_BAR.to_string()
-    } else {
-        format!("\u{1b}[{tl_sgr}m{TIMELINE_BAR}\u{1b}[0m")
-    };
-    let tl_node = if tl_sgr.is_empty() {
-        TIMELINE_NODE.to_string()
-    } else {
-        format!("\u{1b}[{tl_sgr}m{TIMELINE_NODE}\u{1b}[0m")
-    };
-    let mut out = String::with_capacity(text.len() + text.lines().count() * 4);
+pub fn indent_output(text: &str, _width: usize, _tl_sgr: &str) -> String {
+    let mut out = String::with_capacity(text.len());
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        // 纯空行不加 timeline 前缀——否则末尾空段（committed_slice 以 \n 结尾
-        // 产生的尾部 ""）被变成 `│`，backend.commit 的 pop trailing 只认 "" 不
-        // 认 `│` ⇒ 每 commit 多写一个 `│` 空行（用户看到的「每行中间都有空行」）。
-        // 中间空行同样不加前缀（段落间距保持为真空行，不画 │）。
-        if line.is_empty() {
-            continue;
-        }
-        // 分隔标记行 → timeline 分隔线 `├───`。
+        // SEP_MARK 行 → 空行（块间留白分隔）。
         if line.starts_with(SEP_MARK) {
-            out.push_str(&timeline_separator(width, tl_sgr));
             continue;
         }
-        // 色条行：timeline 线在前（色条自带满宽 bg，不覆盖 timeline 列）。
-        if line.starts_with('\u{1}') {
-            out.push_str(&tl_prefix);
-            out.push_str(line);
-            continue;
-        }
-        // 工具块行：去标记后判断 badge。
+        // 工具块行：去 TOOL_MARK 标记后原样输出。
         let effective_line = match line.strip_prefix(TOOL_MARK) {
             Some(rest) => rest,
             None => line,
         };
-        // 块首行（含 badge）→ ● 节点标记；其余行 → │ 竖线（均着 timeline 色）。
-        if has_badge(effective_line) {
-            out.push_str(&tl_node);
-        } else {
-            out.push_str(&tl_prefix);
-        }
         out.push_str(effective_line);
     }
     out
@@ -1808,7 +1714,7 @@ mod tui5_indent_tests {
     use super::frame_tests::ctx;
     use super::*;
 
-    /// `indent_output`（#167 timeline 重构）：每行加 │ 竖线（降级无色）。
+    /// 去竖线重构：indent_output 不再加 timeline 前缀，仅清理标记。
     #[test]
     fn tui5_indent_output_rules() {
         let raw = format!(
@@ -1817,26 +1723,26 @@ mod tui5_indent_tests {
         );
         let out = indent_output(&raw, 80, "");
         let lines: Vec<&str> = out.split('\n').collect();
-        // Timeline：普通行 → │ 竖线前缀。
-        assert_eq!(lines[0], "│正文甲", "普通行加 │ 竖线");
-        // 工具行去标记后无 badge → │ 竖线前缀。
+        // 普通行原样输出（不加前缀）。
+        assert_eq!(lines[0], "正文甲", "普通行原样");
+        // 工具行去标记后原样输出（不加前缀）。
         assert!(
-            lines[1].starts_with("│\u{1b}[48;2;1;2;3m"),
-            "工具行去标记加 │ 竖线：{:?}",
+            lines[1].starts_with("\u{1b}[48;2;1;2;3m"),
+            "工具行去标记原样：{:?}",
             lines[1]
         );
-        // 色条行：│ 竖线在前（色条行首 BAR_MARK 不变）。
-        assert_eq!(lines[2], "│\u{1}条", "色条行加 │ 前缀");
-        // 空行不加 timeline 前缀（保持真空行——避免 commit 路径多写 `│` 空行）。
-        assert_eq!(lines[3], "", "空行不加 │");
-        assert_eq!(lines[4], "│尾");
-        // 两行文本 → 每行加 │。
-        assert_eq!(indent_output("a\nb", 80, ""), "│a\n│b");
+        // 色条行原样输出（不加前缀）。
+        assert_eq!(lines[2], "\u{1}条", "色条行原样");
+        // 空行保持真空行。
+        assert_eq!(lines[3], "", "空行保持");
+        assert_eq!(lines[4], "尾");
+        // 两行文本 → 每行原样。
+        assert_eq!(indent_output("a\nb", 80, ""), "a\nb");
         // 标记不会残留。
         assert!(!indent_output(&raw, 80, "").contains(TOOL_MARK));
     }
 
-    /// 组帧：活动区正文带 │ timeline 前缀；工具块行去标记后也带 │ 前缀。
+    /// 组帧：活动区正文原样（无 timeline 前缀）；工具块行去标记后原样。
     #[test]
     fn tui5_frame_indents_body_but_not_tool_block() {
         let body_ctx = ctx("正文一\n正文二", 40, 24);
@@ -1847,10 +1753,10 @@ mod tui5_indent_tests {
             .filter(|l| l.contains("正文一") || l.contains("正文二"))
             .collect();
         assert_eq!(body.len(), 2, "两行正文：{lines:?}");
-        // #167：正文行带 │ timeline 前缀。
-        assert!(body[0].starts_with("│正文一"), "{:?}", body[0]);
-        assert!(body[1].starts_with("│正文二"), "{:?}", body[1]);
-        // 工具块行（带标记）在帧里既无标记也带 │ 前缀。
+        // 正文行无 timeline 前缀（直接以内容开头）。
+        assert!(body[0].starts_with("正文一"), "{:?}", body[0]);
+        assert!(body[1].starts_with("正文二"), "{:?}", body[1]);
+        // 工具块行（带标记）在帧里既无标记也无 timeline 前缀。
         let tool = format!("{TOOL_MARK}\u{1b}[48;2;1;2;3m 工具行");
         let mut tool_ctx = ctx("", 40, 24);
         tool_ctx.text = &tool;
