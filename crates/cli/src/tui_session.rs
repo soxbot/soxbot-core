@@ -2178,11 +2178,8 @@ pub fn run_tui(
     let mut git_branch = detect_git_branch(&workspace);
     {
         let pending = sb.pending_tail_bounded_fast(committed_lines, 72);
-        // #112-P6j：活动区里的色条标记同样换成真色条（宽度取终端列）。
+        // 活动区里的色条标记换成真色条（用户输入回显——满宽蓝底）。
         let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
-        // #160：活动区块体 bg 同样铺满宽。
-        let pending =
-            crate::tui_style::pad_bg_to_width(&pending, backend.size().0.saturating_sub(1));
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         let ctx = make_ctx(
             &m,
@@ -3922,9 +3919,6 @@ pub fn run_tui(
                             &crate::tui_theme::timeline_sgr(),
                         );
                         let rendered = crate::tui_style::barify(&rendered, w.saturating_sub(1));
-                        // #160：块体 bg 铺满宽（右留白 = pad 到终端宽度）。
-                        let rendered =
-                            crate::tui_style::pad_bg_to_width(&rendered, w.saturating_sub(1));
                         let _ = backend.commit(&rendered);
                     }
                 }
@@ -4340,7 +4334,6 @@ pub fn run_tui(
             &crate::tui_theme::timeline_sgr(),
         );
         let fresh = crate::tui_style::barify(&fresh, w.saturating_sub(1));
-        let fresh = crate::tui_style::pad_bg_to_width(&fresh, w.saturating_sub(1));
         let _ = backend.commit(&fresh);
     }
     let _ = backend.leave();

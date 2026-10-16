@@ -222,28 +222,26 @@ fn combine_sgr(fg: &str, bg: &str) -> String {
 
 /// 块级流式开码（块首注入一次；降级 = badge + 首段，无码）。
 ///
-/// 视觉（业主需求 #167）：无空行间隔（`gap` = 空串）+ 前景色 + 背景色 SGR + badge + 首段。
-/// 前景色不闭合（复位由 [`close_block`] 收口）；背景色由 [`reinject_color`] 每行补发。
-/// 空缓冲区由 `StreamBuffer::push` 剥首 `\n` 防顶部留白（`gap` 为空串时无需剥）。
+/// 设计（tui-design skill clutter audit）：**只用前景色 + badge**，不加背景色。
+/// 背景色是多余信号（badge 已标识角色，前景色已区分色相）——移除后减少 SGR 层数、
+/// 避免 pad_bg_to_width / reinject_color 的多层色码交叉污染。
+/// 前景色不闭合（复位由 [`close_block`] 收口）。
 pub fn open_block(role: Role, first: &str) -> String {
     if enabled() {
         let fg = crate::tui_theme::role_sgr(role);
-        let bg = crate::tui_theme::block_bg(role);
         let badge = role.badge();
-        match (fg.is_empty(), bg.is_empty()) {
-            (true, true) => format!("{} {first}", badge),
-            (false, true) => format!("\x1b[{fg}m{} {first}", badge),
-            (true, false) => format!("\x1b[{bg}m{} {first}", badge),
-            (false, false) => format!("\x1b[{fg};{bg}m{} {first}", badge),
+        if fg.is_empty() {
+            format!("{} {first}", badge)
+        } else {
+            format!("\x1b[{fg}m{} {first}", badge)
         }
     } else {
         format!("{} {first}", role.badge())
     }
 }
 
-/// 块收束：换行 + 复位码（闭背景 + 前景色态）。
+/// 块收束：换行 + 复位码。
 /// 降级 = 换行（断行语义保留，无色码）。
-/// `_role` 不再使用（色码由主题统一管理），保留签名兼容调用方。
 pub fn close_block(_role: Role) -> String {
     if enabled() {
         "\n\x1b[0m".to_string()
@@ -252,21 +250,19 @@ pub fn close_block(_role: Role) -> String {
     }
 }
 
-/// 行内色态自包含：把 `text` 中**每个换行后**补发本块前景色 + 背景色码——
+/// 行内色态自包含：把 `text` 中**每个换行后**补发本块前景色码——
 /// 活动区每帧重画且状态栏自带 `\x1b[0m` 复位会打断跨行色态；commit 分批写时
-/// 两批之间的重绘同样复位 ⇒ 续行全落成默认色。逐行补发 fg+bg 维持块色态。
+/// 两批之间的重绘同样复位 ⇒ 续行全落成默认色。逐行补发 fg 维持块色态。
 /// 降级态（非 TTY）原样返回。
 fn reinject_color(role: Role, text: &str) -> String {
     if !enabled() || !text.contains('\n') {
         return text.to_string();
     }
     let fg = crate::tui_theme::role_sgr(role);
-    let bg = crate::tui_theme::block_bg(role);
-    match (fg.is_empty(), bg.is_empty()) {
-        (true, true) => text.to_string(),
-        (false, true) => text.replace('\n', &format!("\n\u{1b}[{fg}m")),
-        (true, false) => text.replace('\n', &format!("\n\u{1b}[{bg}m")),
-        (false, false) => text.replace('\n', &format!("\n\u{1b}[{fg};{bg}m")),
+    if fg.is_empty() {
+        text.to_string()
+    } else {
+        text.replace('\n', &format!("\n\u{1b}[{fg}m"))
     }
 }
 
@@ -276,11 +272,11 @@ pub const SEP_MARK: &str = "\u{2}\u{7f}";
 
 /// 流式推送包裹（#112-P0）：块首开码 + badge、块间切换闭旧开新、工具成败整行。
 ///
-/// 去竖线重构：块间切换用**空行**分隔（`\n\n`），不再注入 [`SEP_MARK`]。
+/// 设计（tui-design skill）：块间用**空行**分隔（`close + \n + open`）。
 /// badge 标题行 + 空行 = 视觉块边界（与 Claude Code / OpenCode 一致）。
 ///
 /// 跨 delta 块态由调用方持有（`thinking_open` / `producing_open`）——纯函数可测。
-/// 色态自包含：每个 delta 的每个换行处补发本块 fg+bg 色码。
+/// 色态自包含：每个 delta 的每个换行处补发本块 fg 色码。
 pub fn wrap_stream_push(
     t: String,
     ev: &RunEvent,
@@ -369,7 +365,7 @@ mod tests {
             paint(Role::ToolErr, "败"),
             "\x1b[38;2;234;127;129m败\x1b[0m"
         );
-        assert_eq!(open_block(Role::Assistant, "你"), "\x1b[38;2;222;224;225;48;2;58;48;85m▍ 你");
+        assert_eq!(open_block(Role::Assistant, "你"), "\x1b[38;2;222;224;225m▍ 你");
         assert_eq!(close_block(Role::Assistant), "\n\x1b[0m");
         assert_eq!(
             line(Role::ToolErr, "工具 x 失败"),
@@ -570,7 +566,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\x1b[3;38;2;150;160;164;48;2;52;56;58m… 想"
+            "\x1b[3;38;2;150;160;164m… 想"
         );
         assert_eq!(
             wrap_stream_push(
@@ -579,7 +575,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\x1b[0m\n\x1b[38;2;222;224;225;48;2;58;48;85m▍ 答"
+            "\n\x1b[0m\n\x1b[38;2;222;224;225m▍ 答"
         );
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
