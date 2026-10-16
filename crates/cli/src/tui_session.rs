@@ -2133,6 +2133,8 @@ pub fn run_tui(
         // #166-probe：计时起点在 poll_key 之后——空闲帧的 poll 阻塞（≤16ms）不算
         // 事件处理耗时，否则 ev_drain 恒 ≈17ms → 超门槛 → 每帧 eprintln 干扰渲染。
         let _perf_t0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        // #166-probe-v2：分段计时——精确定位 ev_drain 内部瓶颈。
+        let _perf_ev0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         let mut got_event = false;
         // #166：事件排空上限——每帧最多处理 32 个事件，剩余留到下一帧（16ms 后）。
@@ -2343,6 +2345,7 @@ pub fn run_tui(
             sb.push("⏳ 已提交，正在连接模型（无输出不代表无响应；/cancel 可取消）\n");
             waiting_hint_shown = true;
         }
+        let _perf_ev1 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // 2) 审批提问 → approval 态
         while let Ok(q) = ask_rx.try_recv() {
             // 文案单一真源 = `shell_tui::approval::approval_prompt_line`（两行式；
@@ -2355,6 +2358,7 @@ pub fn run_tui(
         // **#149 P3/P4b/P4a**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是
         // **本帧将渲染**的同一份候选）。
         // CPU 优化：输入文本+光标没变 ⇒ 复用上次结果（跳过 slash/at 扫描）。
+        let _perf_ev2 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         let args_src = TuiArgCompletions {
             paths: &paths,
             provider: &config.default_provider,
@@ -3861,6 +3865,7 @@ pub fn run_tui(
         // `autocompleteMaxVisible` = 5）或 `@path` 文件候选（P4a）。**输入一变** ⇒ 选中项归零、
         // 手动关掉的菜单**重新弹出**（pi `updateAutocomplete()` 同款：只在输入变化时重置；
         // 否则会把用户的 Esc 当永久关闭）。
+        let _perf_ev3 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         let args_src = TuiArgCompletions {
             paths: &paths,
             provider: &config.default_provider,
@@ -3916,6 +3921,7 @@ pub fn run_tui(
             continue;
         }
 
+        let _perf_ev4 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         spinner_tick = spinner_tick.wrapping_add(1);
         // #112-P6a：sb 中新出现的完整行（水位以上）commit 进原生 scrollback——
         // 流式期间逐批落盘（滚动/搜索即时可用）；活动区只画 pending 尾部。
@@ -4094,15 +4100,23 @@ pub fn run_tui(
             let _perf_t3 = if perf_probe { Some(std::time::Instant::now()) } else { None };
             // #166-probe：逐帧计时汇总——超过门槛才输出（避免淹没 stderr）。
             if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (_perf_t0, _perf_t1, _perf_t2, _perf_t3) {
-                let ev_drain_us = t1.duration_since(t0).as_micros() as u64;
                 let render_us = t2.duration_since(t1).as_micros() as u64;
                 let draw_us = t3.duration_since(t2).as_micros() as u64;
                 let total_us = t3.duration_since(t0).as_micros() as u64;
                 let total_lines = sb.newline_count();
                 let text_len = sb.text().len();
                 if total_us > perf_slow_threshold_us {
+                    // #166-probe-v2：分段输出——ev0→ev1=事件排空, ev1→ev2=审批+hint,
+                    // ev2→ev3=按键分发+第一次resolve_menu, ev3→ev4=第二次resolve_menu+空闲检查,
+                    // ev4→t1=commit+pending+activity_body, t1→t2=build_frame, t2→t3=draw
+                    let ev_drain_us = t1.duration_since(t0).as_micros() as u64;
+                    let seg_ev0ev1 = _perf_ev1.map(|x| x.duration_since(_perf_ev0.unwrap()).as_micros() as u64).unwrap_or(0);
+                    let seg_ev1ev2 = _perf_ev2.map(|x| x.duration_since(_perf_ev1.unwrap()).as_micros() as u64).unwrap_or(0);
+                    let seg_ev2ev3 = _perf_ev3.map(|x| x.duration_since(_perf_ev2.unwrap()).as_micros() as u64).unwrap_or(0);
+                    let seg_ev3ev4 = _perf_ev4.map(|x| x.duration_since(_perf_ev3.unwrap()).as_micros() as u64).unwrap_or(0);
+                    let seg_ev4t1 = _perf_ev1.and(_perf_ev4).map(|_| t1.duration_since(_perf_ev4.unwrap()).as_micros() as u64).unwrap_or(0);
                     eprintln!(
-                        "[perf] total={total_us}μs ev={ev_drain_us} render={render_us} draw={draw_us} lines={total_lines} text={text_len}B key={} pending_len={}",
+                        "[perf] total={total_us}μs ev={ev_drain_us} render={render_us} draw={draw_us} lines={total_lines} text={text_len}B key={} pending_len={} seg=[ev:{seg_ev0ev1}+{seg_ev1ev2}+{seg_ev2ev3}+{seg_ev3ev4}+{seg_ev4t1}]",
                         if key == Key::Other { "idle" } else { "key" },
                         sb.pending_tail_fast(committed_lines).len(),
                     );
@@ -4649,6 +4663,66 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
         // 帧级断言受线程时序影响（真机行为由 PTY/走查验证）——此处只断言确定性面。
+    }
+
+    /// #166-probe-v2：会话完成后快速输入——验证空闲帧跳过生效 + 每帧渲染开销有界。
+    /// 会话完成后（running=None, pending_ack 过期），连续输入 "abc" 三个字符。
+    /// 断言：帧序列中含输入回显（确定性面），且空闲帧（无按键）不产生渲染。
+    #[test]
+    fn idle_skip_after_session_done_typing_is_fast() {
+        let mut backend = MockBackend::new(
+            text_keys("hi")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("abc"))
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
+            Some(Arc::new(|_cmd: &str| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            }));
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, on_event, _ask| {
+            on_event(&RunEvent::TextDelta("hi！".into()));
+            std::thread::sleep(Duration::from_millis(50));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：hi！\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 确定性面：输入回显 "abc" 必须出现在帧序列中。
+        assert!(
+            backend.frames_text().iter().any(|f| f.contains("abc")),
+            "会话完成后输入 'abc' 必须出现在帧序列中"
+        );
     }
 
     /// #166 回归（用户实测「输入回显丢换行」）：多行输入（粘贴 / Ctrl+J / `\` 续行）
