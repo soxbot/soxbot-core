@@ -1479,6 +1479,7 @@ impl RpcProjector {
             | RunEvent::AdvisingFinished { .. }
             | RunEvent::Retrying { .. }
             // ADR-031：后台任务事件 M1 不上 wire（M2/M3 TUI 呈现接入）。
+            | RunEvent::BackgroundTaskQueued { .. }
             | RunEvent::BackgroundTaskStarted { .. }
             | RunEvent::BackgroundTaskFinished { .. }
             | RunEvent::BackgroundTaskOrphaned { .. }

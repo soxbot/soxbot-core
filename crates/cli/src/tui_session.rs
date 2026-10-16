@@ -318,6 +318,136 @@ impl LiveTool {
     }
 }
 
+/// 后台任务行（TUI 任务列表的一条）。
+#[derive(Debug, Clone)]
+struct BgTaskRow {
+    task_id: String,
+    command: String,
+    /// 运行状态。
+    status: BgTaskStatus,
+}
+
+/// 后台任务状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BgTaskStatus {
+    /// 排队中（并发满，等待 slot）。
+    Queued,
+    /// 运行中。
+    Running,
+    /// 已完成（短暂展示后移除）。
+    Finished { exit_code: i32, summary: String },
+    /// 孤儿终止。
+    Orphaned,
+}
+
+impl BgTaskStatus {
+    /// 是否已终态（可从列表移除）。
+    fn is_terminal(&self) -> bool {
+        matches!(self, BgTaskStatus::Finished { .. } | BgTaskStatus::Orphaned)
+    }
+
+    /// 状态图标。
+    fn icon(&self) -> &'static str {
+        match self {
+            BgTaskStatus::Queued => "⏳",
+            BgTaskStatus::Running => "◐",
+            BgTaskStatus::Finished { exit_code, .. } => {
+                if *exit_code == 0 {
+                    "✓"
+                } else {
+                    "✘"
+                }
+            }
+            BgTaskStatus::Orphaned => "⚠",
+        }
+    }
+}
+
+/// 处理后台任务事件，更新 bg_tasks 列表。
+fn handle_bg_task_event(ev: crate::tui_bridge::BgTaskEvent, bg_tasks: &mut Vec<BgTaskRow>) {
+    use crate::tui_bridge::BgTaskEvent;
+    match ev {
+        BgTaskEvent::Queued { task_id, command } => {
+            bg_tasks.push(BgTaskRow {
+                task_id,
+                command,
+                status: BgTaskStatus::Queued,
+            });
+        }
+        BgTaskEvent::Started { task_id, command } => {
+            // 如果已在列表中（从 Queued → Started），更新状态；否则新增。
+            if let Some(row) = bg_tasks.iter_mut().find(|r| r.task_id == task_id) {
+                row.status = BgTaskStatus::Running;
+            } else {
+                bg_tasks.push(BgTaskRow {
+                    task_id,
+                    command,
+                    status: BgTaskStatus::Running,
+                });
+            }
+        }
+        BgTaskEvent::Finished {
+            task_id,
+            exit_code,
+            summary,
+        } => {
+            if let Some(row) = bg_tasks.iter_mut().find(|r| r.task_id == task_id) {
+                row.status = BgTaskStatus::Finished {
+                    exit_code,
+                    summary,
+                };
+            }
+        }
+        BgTaskEvent::Orphaned { task_id, command } => {
+            if let Some(row) = bg_tasks.iter_mut().find(|r| r.task_id == task_id) {
+                row.status = BgTaskStatus::Orphaned;
+            } else {
+                bg_tasks.push(BgTaskRow {
+                    task_id,
+                    command,
+                    status: BgTaskStatus::Orphaned,
+                });
+            }
+        }
+    }
+}
+
+/// 构建后台任务摘要行（输入框上方显示）。
+/// 列表为空 ⇒ 返回 None（不占行）。
+fn bg_task_summary_line(bg_tasks: &[BgTaskRow]) -> Option<String> {
+    if bg_tasks.is_empty() {
+        return None;
+    }
+    // 分段计数。
+    let running = bg_tasks
+        .iter()
+        .filter(|t| t.status == BgTaskStatus::Running)
+        .count();
+    let queued = bg_tasks
+        .iter()
+        .filter(|t| t.status == BgTaskStatus::Queued)
+        .count();
+    let finished = bg_tasks
+        .iter()
+        .filter(|t| matches!(t.status, BgTaskStatus::Finished { .. }))
+        .count();
+
+    let mut parts: Vec<String> = Vec::new();
+    if running > 0 {
+        parts.push(format!("◐ {running} 运行中"));
+    }
+    if queued > 0 {
+        parts.push(format!("⏳ {queued} 排队"));
+    }
+    if finished > 0 {
+        parts.push(format!("✓ {finished} 完成"));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("⚙ 后台任务：{}", parts.join(" · ")))
+}
+
 /// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
 ///
 /// `thinking_hidden` ＝ 落盘时刻的思考块可见性（折叠 ⇒ 该块文本**不进历史**）。
@@ -1879,6 +2009,8 @@ pub fn run_tui(
     // #112-P0：流式块态（thinking/producing 互斥块）——跨 delta 持有，出口按块包色。
     let mut thinking_open = false;
     let mut producing_open = false;
+    // 后台任务列表（bg tasks）：running + queued 的快照，驱动输入框上方任务条渲染。
+    let mut bg_tasks: Vec<BgTaskRow> = Vec::new();
     // #136 TUI-4：活动区活块 + 折叠开关（pi `app.tools.expand` / `app.thinking.toggle`）。
     let mut live_thinking = String::new();
     let mut live_tool: Option<LiveTool> = None;
@@ -1993,6 +2125,8 @@ pub fn run_tui(
         git_branch: Option<&'a str>,
         // **#149 P3**：`/` 命令补全菜单的呈现态（选中项 + 是否被 Esc 关掉）。
         completion: soxbot_shell_tui::render::CompletionView<'a>,
+        // 后台任务摘要行（None = 无任务）。
+        bg_task_line: Option<&'a str>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -2034,6 +2168,7 @@ pub fn run_tui(
                 // 业主需求 #167：timeline 色 = pi borderMuted（与块内容不同色）。
                 timeline: Some(crate::tui_theme::timeline_sgr()),
             },
+            bg_task_line,
             width: size.0,
             height: size.1,
         }
@@ -2062,6 +2197,7 @@ pub fn run_tui(
             0,
             git_branch.as_deref(),
             soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
+            None, // bg_task_line：初始无任务
         );
         let _ = backend.draw(&ctx);
     }
@@ -2331,6 +2467,10 @@ pub fn run_tui(
                             _ => {}
                         }
                     }
+                }
+                crate::tui_bridge::UiAction::BgTask(bg_ev) => {
+                    handle_bg_task_event(bg_ev, &mut bg_tasks);
+                    frame_dirty = true;
                 }
                 _ => {}
             }
@@ -3923,6 +4063,10 @@ pub fn run_tui(
 
         let _perf_ev4 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         spinner_tick = spinner_tick.wrapping_add(1);
+        // 后台任务清理：已终态（Finished/Orphaned）的任务保留一会儿后从列表移除。
+        // 简单策略：每次循环直接移除所有终态任务（完成事件已在屏幕摘要中展示过）。
+        // 未来可改为延迟 N 帧后移除（让用户看到完成状态一会儿）。
+        bg_tasks.retain(|t| !t.status.is_terminal());
         // #112-P6a：sb 中新出现的完整行（水位以上）commit 进原生 scrollback——
         // 流式期间逐批落盘（滚动/搜索即时可用）；活动区只画 pending 尾部。
         // #161：行计数用 StreamBuffer 增量追踪（O(1)），不再全量扫描 text。
@@ -4005,6 +4149,7 @@ pub fn run_tui(
         // **业主实测**：选中条底色（pi `selectedBg`）——`FrameCtx` 借串，先落局部。
         let sel_sgr = crate::tui_theme::selected_sgr();
         let desc_sgr = crate::tui_theme::token_sgr("muted");
+        let bg_line = bg_task_summary_line(&bg_tasks);
         let ctx = make_ctx(
             &m,
             body.as_str(),
@@ -4027,6 +4172,7 @@ pub fn run_tui(
                 desc_sgr: &desc_sgr,
                 candidates: &candidates,
             },
+            bg_line.as_deref(),
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。

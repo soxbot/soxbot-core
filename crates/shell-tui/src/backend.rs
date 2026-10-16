@@ -1323,6 +1323,7 @@ mod tests {
             cursor_pos: None,
             completion: render::CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width: 80,
             height: 24,
         };
@@ -1374,6 +1375,7 @@ mod tests {
             cursor_pos: None,
             completion: render::CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width: 80,
             height: 24,
         };

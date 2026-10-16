@@ -596,6 +596,8 @@ pub struct FrameCtx<'a> {
     /// 状态区着色（#112-P6d：cli 侧由 tui_theme role_sgr 填入 SGR 参数串；
     /// None 段 = 降级裸文本）。字段序对应：状态行/标签/次要值/警示。
     pub colors: StatusColors,
+    /// 后台任务摘要行（None = 无任务，不占行）。
+    pub bg_task_line: Option<&'a str>,
     pub width: usize,
     pub height: usize,
 }
@@ -734,7 +736,10 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // #112-P5b spacer 行无条件插入（业主实测：运行结束后 ctx.text 为空但输入框
     // 横线仍需与上方 scrollback 内容留一空行间隔）。始终占 1 行预留。
     let spacer = 1;
-    let reserved_total = reserved + completions.len() + spacer;
+    // 后台任务摘要行（有任务时占 1 行）。
+    let bg_line = ctx.bg_task_line;
+    let bg_reserved = if bg_line.is_some() { 1 } else { 0 };
+    let reserved_total = reserved + completions.len() + spacer + bg_reserved;
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
@@ -822,6 +827,16 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             &queued_line(position),
             width.saturating_sub(1),
         ));
+    }
+    // 后台任务摘要行（有任务时显示在 spacer 之前——输入框上方）。
+    if let Some(bg) = bg_line {
+        let painted = match &ctx.colors.dim {
+            Some(sgr) if !sgr.is_empty() => {
+                format!("\u{1b}[{sgr}m{bg}\u{1b}[0m")
+            }
+            _ => bg.to_string(),
+        };
+        lines.push(pad_to_width(&painted, width.saturating_sub(1)));
     }
     // #112-P5b spacer 行（无条件）：始终在内容区与输入框之间留一空行。
     lines.push(pad_to_width("", width.saturating_sub(1)));
@@ -1410,6 +1425,7 @@ mod frame_tests {
             cursor_pos: None,
             completion: CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width,
             height,
         }
@@ -1792,6 +1808,7 @@ mod footer_tests {
             cursor_pos: None,
             completion: CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width,
             height,
         }

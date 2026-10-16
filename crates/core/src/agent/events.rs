@@ -50,6 +50,8 @@ pub enum RunEvent {
         summary: String,
         duration_ms: u64,
     },
+    /// ADR-031：后台任务入队（并发满，排队等待；不报错、不刷屏）。
+    BackgroundTaskQueued { task_id: String, command: String },
     /// ADR-031：后台任务启动（`bash_bg` 注册到 BgTaskRegistry）。
     BackgroundTaskStarted { task_id: String, command: String },
     /// ADR-031：后台任务完成（监控线程 waitpid → 注入 task.finished）。

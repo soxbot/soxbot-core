@@ -245,9 +245,12 @@ impl<'a> AgentLoop<'a> {
                     msg.is_tool_output = true;
                     messages.push(msg);
                     bg.remove(&finished.task_id);
+                    // 提升排队任务（有 slot 空出 → 自动启动 pending 队首）。
+                    for (task_id, command) in bg.try_promote() {
+                        on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
+                    }
                 }
             }
-            // 用量上报（裁定 #6：AC-12 数据源；used 随轮次增长）。
             // #152 T3：重试重发不重复上报 Usage（不算新轮）。
             let input_est =
                 estimate_tokens(&messages.iter().map(|m| m.text_ref()).collect::<Vec<_>>());
@@ -555,13 +558,19 @@ impl<'a> AgentLoop<'a> {
                     summary: crate::agent::events::truncate_tool_text(&out.text),
                     duration_ms,
                 });
-                // ADR-031 D9：bash_bg 启动事件（register 已设 last_started → take 派发 Started）。
+                // ADR-031 D9：bash_bg 启动/排队事件（register 设 last_started/last_queued → take 派发）。
                 if call.name == "bash_bg"
                     && ok
                     && let Some(bg) = self.bg_registry
-                    && let Some((task_id, command)) = bg.take_started()
                 {
-                    on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
+                    // 排队事件（如果本次 register 入队了）。
+                    if let Some((task_id, command)) = bg.take_queued() {
+                        on_event(&RunEvent::BackgroundTaskQueued { task_id, command });
+                    }
+                    // 启动事件（如果本次 register 立即启动了）。
+                    while let Some((task_id, command)) = bg.take_started() {
+                        on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
+                    }
                 }
                 messages.push(ChatMessage::tool_result_with_blocks(
                     &call.id, out.text, out.blocks,
@@ -795,6 +804,10 @@ impl<'a> AgentLoop<'a> {
             for (task_id, command) in bg.orphaned() {
                 on_event(&RunEvent::BackgroundTaskOrphaned { task_id, command });
             }
+            // pending 队列中的任务也标记为孤儿（未启动，不需 kill）。
+            for (task_id, command) in bg.drain_pending() {
+                on_event(&RunEvent::BackgroundTaskOrphaned { task_id, command });
+            }
             bg.kill_all();
         }
         on_event(&RunEvent::Finished(outcome.clone()));
@@ -995,7 +1008,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&bg_dir);
         let bg =
             crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
-        let _id = bg.register("echo injected-result").expect("注册");
+        let _id = match bg.register("echo injected-result").expect("注册") {
+            crate::agent::bg_registry::RegisterOutcome::Started { task_id } => task_id,
+            _ => panic!("应立即启动"),
+        };
         // 等任务完成（监控线程 wait + send TaskFinished）。
         std::thread::sleep(std::time::Duration::from_millis(500));
         let mut loop_ = AgentLoop::new(
@@ -1043,7 +1059,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&bg_dir);
         let bg =
             crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
-        let _id = bg.register("sleep 30").expect("注册");
+        let _id = match bg.register("sleep 30").expect("注册") {
+            crate::agent::bg_registry::RegisterOutcome::Started { task_id } => task_id,
+            _ => panic!("应立即启动"),
+        };
         let mut loop_ = AgentLoop::new(
             "系统",
             &model,
