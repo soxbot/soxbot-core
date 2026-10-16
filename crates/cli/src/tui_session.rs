@@ -2238,9 +2238,10 @@ pub fn run_tui(
     // 跳过 resolve_menu（避免粘贴 `/` 或 `@` 触发补全菜单弹出）。
     let mut pasting = false;
 
-    // #166-probe：性能探针——逐帧计时各环节，输出到 stderr。
+    // #166-probe：性能探针——逐帧计时各环节，输出到文件（不写 stderr）。
     // 仅在 SOXBOT_PERF_PROBE 设为非空值时启用（`export X=""` 不算启用）。
-    // ⚠️ 探针在 raw 模式下向 stderr 写入会干扰 TUI 屏幕坐标——仅诊断时开启。
+    // 输出路径由 SOXBOT_PERF_FILE 指定（默认 /tmp/soxbot-perf.log）。
+    // ⚠️ 旧版写 stderr 在 raw 模式下破坏 TUI 屏幕坐标——已改为文件输出。
     let perf_probe = std::env::var_os("SOXBOT_PERF_PROBE")
         .is_some_and(|v| !v.is_empty());
     let mut perf_slow_threshold_us: u64 = 5000; // 5ms = 慢帧门槛
@@ -2249,6 +2250,8 @@ pub fn run_tui(
             perf_slow_threshold_us = n;
         }
     }
+    let perf_file = std::env::var("SOXBOT_PERF_FILE")
+        .unwrap_or_else(|_| "/tmp/soxbot-perf.log".to_string());
 
     'outer: loop {
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
@@ -4261,11 +4264,17 @@ pub fn run_tui(
                     let seg_ev2ev3 = _perf_ev3.map(|x| x.duration_since(_perf_ev2.unwrap()).as_micros() as u64).unwrap_or(0);
                     let seg_ev3ev4 = _perf_ev4.map(|x| x.duration_since(_perf_ev3.unwrap()).as_micros() as u64).unwrap_or(0);
                     let seg_ev4t1 = _perf_ev1.and(_perf_ev4).map(|_| t1.duration_since(_perf_ev4.unwrap()).as_micros() as u64).unwrap_or(0);
-                    eprintln!(
-                        "[perf] total={total_us}μs ev={ev_drain_us} render={render_us} draw={draw_us} lines={total_lines} text={text_len}B key={} pending_len={} seg=[ev:{seg_ev0ev1}+{seg_ev1ev2}+{seg_ev2ev3}+{seg_ev3ev4}+{seg_ev4t1}]",
+                    // 写文件而非 stderr——raw 模式下 stderr 会破坏 TUI 屏幕坐标。
+                    let line = format!(
+                        "[perf] total={total_us}μs ev={ev_drain_us} render={render_us} draw={draw_us} lines={total_lines} text={text_len}B key={} pending_len={} seg=[ev:{seg_ev0ev1}+{seg_ev1ev2}+{seg_ev2ev3}+{seg_ev3ev4}+{seg_ev4t1}]\n",
                         if key == Key::Other { "idle" } else { "key" },
                         sb.pending_tail_fast(committed_lines).len(),
                     );
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&perf_file)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
                 }
             }
         }
