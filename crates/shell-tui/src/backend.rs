@@ -312,7 +312,14 @@ impl Terminal {
                         _ => continue,
                     }
                     // 一次性排干就绪事件（减少 poll→read 的往返开销）。
+                    // #166：内层 read() 无超时，若 stdin 是不完整事件（OSC 应答
+                    // 残留、半截 paste、Sixel 流）会永久阻塞 → leave() 的 join 死锁。
+                    // 每次读前再 poll 50ms，超时则 break 回外层 while 检查 stop。
                     loop {
+                        match crossterm::event::poll(Duration::from_millis(50)) {
+                            Ok(true) => {}
+                            _ => break,
+                        }
                         let ev = match crossterm::event::read() {
                             Ok(ev) => ev,
                             Err(_) => break,
@@ -817,7 +824,20 @@ impl Terminal {
         // drop Receiver 让 channel 断开（双保险——线程 send 失败也会退出）。
         // 但 key_rx 是 struct 字段不能提前 drop，所以靠 stop 信号 + join。
         if let Some(handle) = self.input_thread.take() {
-            let _ = handle.join();
+            // #166：join 无超时——若输入线程卡在 read()（不完整 stdin 事件），
+            // 主线程会永久阻塞，/quit 死锁。用 helper thread + recv_timeout
+            // 兜底：200ms 内未退出则 detach（进程即将退出，OS 回收线程）。
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let _helper = std::thread::Builder::new()
+                .name("soxbot-join".to_string())
+                .spawn(move || {
+                    let _ = handle.join();
+                    let _ = tx.send(());
+                })
+                .expect("spawn join helper");
+            if rx.recv_timeout(Duration::from_millis(200)).is_err() {
+                // 输入线程未在 200ms 内退出——大概率卡在 read()，detach。
+            }
         }
         // #112-P6f：排刷 stdin 中残留的 OSC 应答——查询响应到达晚于 100ms 窗口
         // 时会滞留在 tty 输入缓冲；raw 关闭后**必须先排清**，否则这些字节被
