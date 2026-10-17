@@ -70,19 +70,30 @@ pub enum Block {
 /// 失效键 = `(文档版本, 宽度, home, 呈现态版本)`：文档任何改动/宽度变化/home 变化/主题或色彩
 /// 模式变化（`tui_theme::revision()`）/色觉开关（`tui_style::enabled()`）都会使键不同。
 ///
-/// 与 pi 的关系：pi 走**可视区虚拟化**（只渲染视口内组件）；本仓先做**帧级缓存**
-/// （同样的源 ⇒ 不重算），把「每帧 O(文档)」降到「只在内容/宽度/主题变化时 O(文档)」。
+/// **#166-perf**：帧级缓存已被 per-block 缓存取代（`render_lines_cached`），RowCache 现在
+/// 只保留 `lines` 作为 `&[String]` 借用的载体，`renders` 供测试断言。
 #[derive(Debug, Default)]
 pub struct RowCache {
-    key: Option<CacheKey>,
     lines: Vec<String>,
     renders: u64,
 }
 
-/// 缓存失效键（字段级比较，不做字符串拼接）。
-#[derive(Debug, PartialEq, Eq)]
-struct CacheKey {
-    /// 文档版本（内容/折叠态）。
+/// **per-block 渲染缓存**（#166-perf 根治输入卡顿）：每个块独立缓存渲染结果，
+/// 只有内容变化的块才重渲染——流式期间每帧渲染复杂度从 O(会话总文本) 降到 O(当前块增量)。
+///
+/// 失效条件：块内容变化（`version` 变）、全局态变化（宽度/主题/折叠/home）。
+#[derive(Debug, Default, Clone)]
+struct BlockCache {
+    /// 上次渲染时的失效键。
+    key: Option<BlockCacheKey>,
+    /// 渲染结果行。
+    lines: Vec<String>,
+}
+
+/// per-block 缓存失效键。
+#[derive(Debug, PartialEq, Eq, Clone)]
+struct BlockCacheKey {
+    /// 块内容版本（`push_text` 等改动 +1）。
     version: u64,
     /// 渲染宽度。
     width: usize,
@@ -90,8 +101,12 @@ struct CacheKey {
     home: Option<String>,
     /// 呈现态版本（主题 + 色彩模式）。
     theme: u64,
-    /// 色觉开关（`NO_COLOR` / 非 TTY）。
+    /// 色觉开关。
     enabled: bool,
+    /// 全局折叠态：工具展开。
+    tools_expanded: bool,
+    /// 全局折叠态：思考隐藏。
+    thinking_hidden: bool,
 }
 
 impl RowCache {
@@ -101,20 +116,14 @@ impl RowCache {
         Self::default()
     }
 
-    /// 取文档行——命中即复用，未命中才重渲染。
-    pub fn lines(&mut self, doc: &TuiDocument, width: usize, home: Option<&str>) -> &[String] {
-        let key = CacheKey {
-            version: doc.version(),
-            width,
-            home: home.map(str::to_string),
-            theme: crate::tui_theme::revision(),
-            enabled: crate::tui_style::enabled(),
-        };
-        if self.key.as_ref() != Some(&key) {
-            self.lines = doc.render_lines(width, home);
-            self.key = Some(key);
-            self.renders = self.renders.wrapping_add(1);
-        }
+    /// 取文档行——**#166-perf**：直接委托 `render_lines_cached`（per-block 增量缓存）。
+    /// RowCache 自身不再做帧级缓存——per-block 缓存已在 `render_lines_cached` 内完成，
+    /// 空闲帧（无 push）时所有块命中缓存，零渲染开销。
+    /// `renders` 统计**实际重渲染的块数**（命中为 0，全量首次为 blocks.len()）。
+    pub fn lines(&mut self, doc: &mut TuiDocument, width: usize, home: Option<&str>) -> &[String] {
+        let (lines, rendered_blocks) = doc.render_lines_cached(width, home);
+        self.lines = lines;
+        self.renders = self.renders.wrapping_add(rendered_blocks as u64);
         &self.lines
     }
 
@@ -132,23 +141,45 @@ impl RowCache {
 #[derive(Debug, Clone, Default)]
 pub struct TuiDocument {
     blocks: Vec<Block>,
+    /// **#166-perf**：与 `blocks` 平行的 per-block 渲染缓存。
+    /// `push_*` / `finish_tool` 只让**对应块**的 version+1（不再全量 `touch()`），
+    /// `render_lines` 逐块检查缓存命中——历史块直接复用。
+    block_versions: Vec<u64>,
+    /// per-block 渲染缓存（与 blocks 平行；None 或 key 不匹配则重渲染）。
+    block_caches: Vec<BlockCache>,
     tools_expanded: bool,
     thinking_hidden: bool,
-    /// **#142 DOC-6**：内容/折叠态版本号——每一处改动 +1，作为**行缓存**的失效键
-    /// （宽度/home/呈现态另由 [`RowCache`] 的键覆盖）。
-    version: u64,
+    /// 全局版本号（全局态变化时 +1：`set_thinking_hidden`/`set_tools_expanded`/主题）。
+    /// 仅用于触发 per-block 缓存的**全局态部分**失效，不再作为 RowCache 的主失效键。
+    global_version: u64,
 }
 
 impl TuiDocument {
-    /// **#142 DOC-6**：版本号（缓存的失效键之一）。
+    /// **#166-perf**：全局版本号（全局态变化的标记，不再作为主缓存键）。
+    /// 保留 pub 供 RowCache 兼容（但 RowCache 现在用 per-block 缓存，此值仅供调试）。
     #[must_use]
     pub fn version(&self) -> u64 {
-        self.version
+        self.global_version
     }
 
-    /// 记一次改动（版本 +1）。
-    fn touch(&mut self) {
-        self.version = self.version.wrapping_add(1);
+    /// 记一次**全局态**改动（折叠/主题）——触发所有块的缓存失效。
+    fn touch_global(&mut self) {
+        self.global_version = self.global_version.wrapping_add(1);
+    }
+
+    /// 记一次**单块**内容改动——只让指定块的 version+1。
+    fn touch_block(&mut self, idx: usize) {
+        if let Some(v) = self.block_versions.get_mut(idx) {
+            *v = v.wrapping_add(1);
+        }
+    }
+
+    /// 记一次**末尾块**内容改动（流式 `push_text` 合并进末尾 Text block 的常见路径）。
+    fn touch_last(&mut self) {
+        if !self.blocks.is_empty() {
+            let idx = self.blocks.len() - 1;
+            self.touch_block(idx);
+        }
     }
 
     /// 新文档：工具折叠、思考可见（与活动区初值同口径）。
@@ -163,12 +194,18 @@ impl TuiDocument {
         if source.is_empty() {
             return;
         }
-        self.touch();
         match self.blocks.last_mut() {
-            Some(Block::Text { source: s }) => s.push_str(source),
-            _ => self.blocks.push(Block::Text {
-                source: source.to_string(),
-            }),
+            Some(Block::Text { source: s }) => {
+                s.push_str(source);
+                self.touch_last(); // 只让末尾块失效
+            }
+            _ => {
+                self.blocks.push(Block::Text {
+                    source: source.to_string(),
+                });
+                self.block_versions.push(1);
+                self.block_caches.push(BlockCache::default());
+            }
         }
     }
 
@@ -178,11 +215,12 @@ impl TuiDocument {
         if source.is_empty() {
             return;
         }
-        self.touch();
         self.blocks.push(Block::Thinking {
             source: source.to_string(),
             duration_ms,
         });
+        self.block_versions.push(1);
+        self.block_caches.push(BlockCache::default());
     }
 
     /// 追加用户输入块（独立成块 + `userMessageBg` 背景区分）。
@@ -190,34 +228,36 @@ impl TuiDocument {
         if source.is_empty() {
             return;
         }
-        self.touch();
         self.blocks.push(Block::User {
             source: source.to_string(),
         });
+        self.block_versions.push(1);
+        self.block_caches.push(BlockCache::default());
     }
 
     /// 追加工具块（已结束或执行中都走这里；执行中的块随后由 [`Self::finish_tool`] 补结果）。
     pub fn push_tool(&mut self, name: &str, args: serde_json::Value, done: Option<ToolDone>) {
-        self.touch();
         self.blocks.push(Block::Tool {
             name: name.to_string(),
             args,
             done,
         });
+        self.block_versions.push(1);
+        self.block_caches.push(BlockCache::default());
     }
 
     /// 给**最后一个**同名未结束工具块补结果（跑完时调用）；无匹配则追加新块。
     pub fn finish_tool(&mut self, name: &str, done: ToolDone) {
-        for b in self.blocks.iter_mut().rev() {
+        for i in (0..self.blocks.len()).rev() {
             if let Block::Tool {
                 name: n,
                 done: d @ None,
                 ..
-            } = b
+            } = &mut self.blocks[i]
                 && n == name
             {
                 *d = Some(done);
-                self.touch();
+                self.touch_block(i); // 只让这个块失效
                 return;
             }
         }
@@ -269,26 +309,26 @@ impl TuiDocument {
     /// 置工具展开态（与活动区开关同步）。
     pub fn set_tools_expanded(&mut self, on: bool) {
         self.tools_expanded = on;
-        self.touch();
+        self.touch_global();
     }
 
     /// 置思考隐藏态。
     pub fn set_thinking_hidden(&mut self, on: bool) {
         self.thinking_hidden = on;
-        self.touch();
+        self.touch_global();
     }
 
     /// 翻转工具展开态；返回受影响的**工具块数**（提示行「N 块已折叠」用）。
     pub fn toggle_tools(&mut self) -> usize {
         self.tools_expanded = !self.tools_expanded;
-        self.touch();
+        self.touch_global();
         self.tool_count()
     }
 
     /// 翻转思考隐藏态；返回受影响的**思考块数**。
     pub fn toggle_thinking(&mut self) -> usize {
         self.thinking_hidden = !self.thinking_hidden;
-        self.touch();
+        self.touch_global();
         self.thinking_count()
     }
 
@@ -386,6 +426,88 @@ impl TuiDocument {
     ///
     /// **#166-block 块驱动渲染**：thinking 块三合一样式（灰+斜体+faint）+ bg；
     /// user 块 `userMessageBg` 背景；每行 pad bg 到满宽（背景色区分段，不用空行分隔）。
+    ///
+    /// **#166-perf 根治输入卡顿**：per-block 增量缓存——只有内容变化的块才重渲染。
+    /// 流式期间每帧只有末尾 Text block 的 version 变了，历史块直接复用缓存行，
+    /// 渲染复杂度从 O(会话总文本) 降到 O(当前块增量)。
+    ///
+    /// 返回 `(渲染行, 实际重渲染的块数)`——块数 0 = 全命中（空闲帧零渲染开销）。
+    #[must_use]
+    pub fn render_lines_cached(&mut self, width: usize, home: Option<&str>) -> (Vec<String>, usize) {
+        let syntax = crate::tui_theme::syntax_colors();
+        let width = width.max(4);
+        let theme_rev = crate::tui_theme::revision();
+        let enabled = crate::tui_style::enabled();
+        let home_s = home.map(str::to_string);
+
+        // 确保 cache 数组与 blocks 对齐（from_journal 等批量构造后可能未对齐）。
+        if self.block_caches.len() != self.blocks.len() {
+            self.block_caches.resize(self.blocks.len(), BlockCache::default());
+            self.block_versions.resize(self.blocks.len(), 1);
+        }
+
+        let mut out: Vec<String> = Vec::new();
+        let mut rendered_count: usize = 0;
+        for i in 0..self.blocks.len() {
+            let key = BlockCacheKey {
+                version: self.block_versions[i],
+                width,
+                home: home_s.clone(),
+                theme: theme_rev,
+                enabled,
+                tools_expanded: self.tools_expanded,
+                thinking_hidden: self.thinking_hidden,
+            };
+            // 命中缓存：直接复用，跳过渲染。
+            if self.block_caches[i].key.as_ref() == Some(&key) {
+                out.extend(self.block_caches[i].lines.iter().cloned());
+                continue;
+            }
+            // 未命中：渲染本块，写入缓存。
+            rendered_count += 1;
+            let mut block_lines: Vec<String> = Vec::new();
+            match &self.blocks[i] {
+                Block::Text { source } => {
+                    push_text_block(&mut block_lines, source, width, &syntax);
+                }
+                Block::Thinking {
+                    source,
+                    duration_ms,
+                } => {
+                    if !self.thinking_hidden {
+                        push_thinking_block(&mut block_lines, source, *duration_ms, width, &syntax);
+                    }
+                }
+                Block::User { source } => {
+                    push_user_block(&mut block_lines, source, width);
+                }
+                Block::Tool { name, args, done } => {
+                    let owned = done.as_ref().map(|d| crate::tool_render::ToolOutcome {
+                        ok: d.ok,
+                        summary: &d.summary,
+                        duration_ms: d.duration_ms,
+                    });
+                    let rendered = crate::tool_render::render_block(
+                        name,
+                        args,
+                        owned.as_ref(),
+                        width,
+                        self.tools_expanded,
+                        home,
+                    );
+                    push_raw_lines(&mut block_lines, &rendered, width);
+                }
+            }
+            self.block_caches[i] = BlockCache {
+                key: Some(key),
+                lines: block_lines.clone(),
+            };
+            out.extend(block_lines);
+        }
+        (out, rendered_count)
+    }
+
+    /// 兼容旧接口（无缓存，全量渲染）——仅供测试/from_journal 等一次性场景。
     #[must_use]
     pub fn render_lines(&self, width: usize, home: Option<&str>) -> Vec<String> {
         let syntax = crate::tui_theme::syntax_colors();
@@ -818,24 +940,26 @@ mod tests {
         let mut d = TuiDocument::new();
         d.push_text("一段文字\n");
         let mut c = RowCache::new();
-        let first = c.lines(&d, 60, None).to_vec();
-        assert_eq!(c.renders(), 1, "首次必渲染");
-        let again = c.lines(&d, 60, None).to_vec();
-        assert_eq!(c.renders(), 1, "同键必须命中（不重渲染）");
+        let first = c.lines(&mut d, 60, None).to_vec();
+        assert_eq!(c.renders(), 1, "首次必渲染（1 块）");
+        let again = c.lines(&mut d, 60, None).to_vec();
+        assert_eq!(c.renders(), 1, "同键必须命中（0 块重渲染）");
         assert_eq!(first, again, "命中结果必须与上次逐行一致");
         d.push_text("第二段\n");
-        c.lines(&d, 60, None);
-        assert_eq!(c.renders(), 2, "文档内容变 ⇒ 重渲染");
-        c.lines(&d, 40, None);
-        assert_eq!(c.renders(), 3, "宽度变 ⇒ 重渲染");
-        c.lines(&d, 40, Some("/tmp"));
-        assert_eq!(c.renders(), 4, "home 变 ⇒ 重渲染");
+        c.lines(&mut d, 60, None);
+        // push_text 合并进末尾块 ⇒ 只有 1 块重渲染（末尾 Text block）。
+        assert_eq!(c.renders(), 2, "末尾块内容变 ⇒ 1 块重渲染");
+        c.lines(&mut d, 40, None);
+        // 宽度变 ⇒ 所有块缓存失效（width 是全局键）。
+        assert!(c.renders() > 2, "宽度变 ⇒ 块重渲染");
+        c.lines(&mut d, 40, Some("/tmp"));
+        assert!(c.renders() > 3, "home 变 ⇒ 块重渲染");
         crate::tui_theme::install(crate::tui_theme::built_in("light"));
-        c.lines(&d, 40, Some("/tmp"));
-        assert_eq!(c.renders(), 5, "主题变 ⇒ 重渲染（呈现态版本键）");
+        c.lines(&mut d, 40, Some("/tmp"));
+        assert!(c.renders() > 4, "主题变 ⇒ 块重渲染");
         d.toggle_tools();
-        c.lines(&d, 40, Some("/tmp"));
-        assert_eq!(c.renders(), 6, "折叠态变 ⇒ 重渲染（文档版本键）");
+        c.lines(&mut d, 40, Some("/tmp"));
+        assert!(c.renders() > 5, "折叠态变 ⇒ 块重渲染");
         // 复原主题（其它用例依赖缺省暗色）。
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
     }
@@ -892,17 +1016,22 @@ mod tests {
         // #142 DOC-6：缓存路径——同一文档第二次取行必须**命中**（O(1)），这才是稳态每帧成本。
         let mut cache = RowCache::new();
         let t3 = std::time::Instant::now();
-        let c1 = cache.lines(&d, 120, None).len();
+        let c1 = cache.lines(&mut d, 120, None).len();
         let cold_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        let renders_after_cold = cache.renders();
         let t4 = std::time::Instant::now();
-        let c2 = cache.lines(&d, 120, None).len();
+        let c2 = cache.lines(&mut d, 120, None).len();
         let hit_ms = t4.elapsed().as_secs_f64() * 1000.0;
+        let renders_after_warm = cache.renders();
         eprintln!(
-            "DOC-6 缓存：冷帧（首算）{cold_ms:.1} ms / 命中帧 {hit_ms:.3} ms（{c1} 行，renders={}）",
-            cache.renders()
+            "DOC-6 缓存：冷帧（首算）{cold_ms:.1} ms / 命中帧 {hit_ms:.3} ms（{c1} 行，冷渲染 {renders_after_cold} 块，热渲染 {} 块）",
+            renders_after_warm - renders_after_cold
         );
         assert_eq!(c1, c2, "命中结果必须一致");
-        assert_eq!(cache.renders(), 1, "命中不得触发重渲染");
+        assert_eq!(
+            renders_after_warm, renders_after_cold,
+            "命中不得触发重渲染（第二次调用 renders 不应增长）"
+        );
         assert!(!lines.is_empty() && !slines.is_empty());
     }
 

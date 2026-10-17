@@ -2646,7 +2646,7 @@ pub fn run_tui(
             // **仅全屏**拦截（regular 不开鼠标上报 ⇒ 也不会到这儿）。
             Key::MouseDown(..) | Key::MouseDrag(..) | Key::MouseUp(..) if fullscreen => {
                 let (w, _) = backend.size();
-                let total = rows.lines(&doc, w, info.home.as_deref()).len();
+                let total = rows.lines(&mut doc, w, info.home.as_deref()).len();
                 // 屏坐标 → 文档坐标：文档窗口占屏顶 `doc_rows_last` 行，窗口首行 = `doc_window_start`；
                 // 落到活动区（帧）里 ⇒ 夹到文档末行（pi 夹到滚动视口可见范围）。
                 let spot = |x: usize, y: usize| {
@@ -2704,7 +2704,7 @@ pub fn run_tui(
                                 soxbot_shell_tui::selection::Release::Selected { .. } => {
                                     if copy_on_select {
                                         let text = {
-                                            let lines = rows.lines(&doc, w, info.home.as_deref());
+                                            let lines = rows.lines(&mut doc, w, info.home.as_deref());
                                             selection.text(lines)
                                         };
                                         copy_selection(&mut *backend, &mut sb, text.as_deref());
@@ -4172,7 +4172,7 @@ pub fn run_tui(
             let _perf_t2 = if perf_probe { Some(std::time::Instant::now()) } else { None };
             let (w, h) = backend.size();
             // #142 DOC-6：走行缓存（未变即复用 ⇒ 空闲帧不再全量重渲染）。
-            let lines = rows.lines(&doc, w, info.home.as_deref());
+            let lines = rows.lines(&mut doc, w, info.home.as_deref());
             // 文档区可用行 = 屏高 - 活动区帧行数（帧固定 5 行；极端窄屏由 backend 兜底）。
             let frame_rows = soxbot_shell_tui::render::build_frame(&ctx)
                 .split("\r\n")
