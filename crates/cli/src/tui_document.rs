@@ -41,8 +41,16 @@ pub enum Block {
         source: String,
     },
     /// 思考块：**存源文本**；`ctrl+t` 决定整块是否出屏。
+    /// `duration_ms` = 思考耗时（0 = 无数据 ⇒ 不显示）。
     Thinking {
         /// 源文本。
+        source: String,
+        /// 耗时毫秒（0 = 无数据 ⇒ badge 行不显示耗时）。
+        duration_ms: u64,
+    },
+    /// 用户输入块：独立成块 + `userMessageBg` 背景区分。
+    User {
+        /// 源文本（用户输入原文）。
         source: String,
     },
     /// 工具块：**结构化**（可重新渲染 ⇒ 折展对历史块生效）。
@@ -165,12 +173,25 @@ impl TuiDocument {
     }
 
     /// 追加思考块（各自成块：`ctrl+t` 是文档级开关，但保留块边界便于后续按块折叠）。
-    pub fn push_thinking(&mut self, source: &str) {
+    /// `duration_ms` = 思考耗时（0 = 无数据 ⇒ badge 行不显示耗时）。
+    pub fn push_thinking(&mut self, source: &str, duration_ms: u64) {
         if source.is_empty() {
             return;
         }
         self.touch();
         self.blocks.push(Block::Thinking {
+            source: source.to_string(),
+            duration_ms,
+        });
+    }
+
+    /// 追加用户输入块（独立成块 + `userMessageBg` 背景区分）。
+    pub fn push_user(&mut self, source: &str) {
+        if source.is_empty() {
+            return;
+        }
+        self.touch();
+        self.blocks.push(Block::User {
             source: source.to_string(),
         });
     }
@@ -304,10 +325,7 @@ impl TuiDocument {
                 Item::Msg(m) => {
                     use soxbot_core::session::{MessageBlock, Role};
                     if m.role == Role::User {
-                        doc.push_text(&crate::tui_style::bar(
-                            crate::tui_style::Role::User,
-                            &m.text,
-                        ));
+                        doc.push_user(&m.text);
                         continue;
                     }
                     if m.blocks.is_empty() {
@@ -365,6 +383,9 @@ impl TuiDocument {
     /// 渲染为屏幕行（宽度 `width`）：文本块走 markdown 管线，工具块走 [`crate::tool_render`]。
     ///
     /// **每行可见宽度 ≤ `width`**：备用屏禁了自动换行（`?7l`），换行必须由我们做。
+    ///
+    /// **#166-block 块驱动渲染**：thinking 块三合一样式（灰+斜体+faint）+ bg；
+    /// user 块 `userMessageBg` 背景；每行 pad bg 到满宽（背景色区分段，不用空行分隔）。
     #[must_use]
     pub fn render_lines(&self, width: usize, home: Option<&str>) -> Vec<String> {
         let syntax = crate::tui_theme::syntax_colors();
@@ -373,10 +394,16 @@ impl TuiDocument {
         for b in &self.blocks {
             match b {
                 Block::Text { source } => push_text_block(&mut out, source, width, &syntax),
-                Block::Thinking { source } => {
+                Block::Thinking {
+                    source,
+                    duration_ms,
+                } => {
                     if !self.thinking_hidden {
-                        push_text_block(&mut out, source, width, &syntax);
+                        push_thinking_block(&mut out, source, *duration_ms, width, &syntax);
                     }
+                }
+                Block::User { source } => {
+                    push_user_block(&mut out, source, width);
                 }
                 Block::Tool { name, args, done } => {
                     let owned = done.as_ref().map(|d| crate::tool_render::ToolOutcome {
@@ -416,6 +443,79 @@ fn push_text_block(
     );
     let rendered = crate::tui_style::barify(&rendered, width.saturating_sub(1));
     push_raw_lines(out, &rendered, width);
+}
+
+/// **#166-block**：thinking 块渲染——三合一样式（灰+斜体+faint）+ bg + 耗时 badge。
+///
+/// 降低阅读优先级：committed thinking 块整体套 `role_sgr(Thinking)`（灰色 + 斜体）
+/// + faint（SGR `2;` 暗化），背景用 `block_bg(Thinking)`（低对比灰），
+/// badge 行显示 `… 思考 (Xs)`（`duration_ms > 0` 时）。
+fn push_thinking_block(
+    out: &mut Vec<String>,
+    source: &str,
+    duration_ms: u64,
+    width: usize,
+    syntax: &markdown::SyntaxColors,
+) {
+    // badge 行：… 思考 (Xs)
+    let badge = if duration_ms > 0 {
+        let secs = duration_ms as f64 / 1000.0;
+        if secs >= 10.0 {
+            format!("… 思考 ({:.0}s)", secs)
+        } else {
+            format!("… 思考 ({:.1}s)", secs)
+        }
+    } else {
+        "… 思考".to_string()
+    };
+    // 三合一样式：role_sgr(Thinking) 已含灰色 + 斜体（3;），加 faint（2;）
+    let style = crate::tui_theme::role_sgr(crate::tui_style::Role::Thinking);
+    let style = if style.is_empty() {
+        "2".to_string() // 仅 faint
+    } else {
+        format!("2;{style}") // faint + 灰色 + 斜体
+    };
+    let bg = crate::tui_theme::block_bg(crate::tui_style::Role::Thinking);
+    let sgr = if bg.is_empty() {
+        style.clone()
+    } else {
+        format!("{style};{bg}")
+    };
+    // badge 行：套样式 + bg，pad 到满宽
+    let badge_line = format!("\u{1b}[{sgr}m{badge}\u{1b}[0m");
+    let badge_padded = soxbot_shell_tui::render::pad_bg_to_width(&badge_line, width);
+    for w in markdown::wrap_ansi(&badge_padded, width) {
+        out.push(w);
+    }
+    // 正文：走 markdown 渲染，然后整体套三合一样式
+    let rendered =
+        markdown::render_committed_block_colored(source, width.saturating_sub(2), syntax);
+    let rendered = render::indent_output(
+        &rendered,
+        width.saturating_sub(1),
+        &crate::tui_theme::timeline_sgr(),
+    );
+    // 逐行套三合一样式 + bg，pad 到满宽
+    for line in rendered.split('\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let clean = screen::strip_marks(line);
+        let styled = format!("\u{1b}[{sgr}m{clean}\u{1b}[0m");
+        let padded = soxbot_shell_tui::render::pad_bg_to_width(&styled, width);
+        for w in markdown::wrap_ansi(&padded, width) {
+            out.push(w);
+        }
+    }
+}
+
+/// **#166-block**：用户输入块渲染——`userMessageBg` 背景 + role badge。
+fn push_user_block(out: &mut Vec<String>, source: &str, width: usize) {
+    // 复用 tui_style::bar 生成用户色条（badge + bg）
+    let bar = crate::tui_style::bar(crate::tui_style::Role::User, source);
+    let bar = crate::tui_style::barify(&bar, width.saturating_sub(1));
+    let bar = soxbot_shell_tui::render::pad_bg_to_width(&bar, width);
+    push_raw_lines(out, &bar, width);
 }
 
 /// 已渲染文本 → 屏幕行：剥呈现标记（`\u{1}`/`\u{2}`/APC）后按宽度硬换行。
@@ -521,7 +621,7 @@ mod tests {
     fn thinking_block_hidden_by_toggle() {
         let _g = lock_colors(true);
         let mut d = TuiDocument::new();
-        d.push_thinking("先想一步\n再想一步\n");
+        d.push_thinking("先想一步\n再想一步\n", 0);
         d.push_text("答案\n");
         let visible = d.render_lines(40, None).len();
         assert!(visible >= 3, "思考块可见时应有其行");
@@ -631,12 +731,11 @@ mod tests {
         }
         let j = soxbot_core::session::SessionJournal::open(&path).expect("open");
         let d = TuiDocument::from_journal(&j.messages(), &j.events());
-        // 块数 = 3：**连续文本并入同一块**（与实时路径同一合并语义——用户条 + 助手文本
-        // 相邻 ⇒ 一块；工具块打断；之后文本 + 图占位 + system ⇒ 又一块）。
+        // 块数 = 4：用户块（Block::User，独立成块）+ 助手文本块 + 工具块 + 后续文本块（图占位 + system）
         assert_eq!(
             d.block_count(),
-            3,
-            "文本块合并语义与实时路径一致（工具块打断）"
+            4,
+            "用户块独立成块（#166-block）"
         );
         assert_eq!(
             d.tool_count(),

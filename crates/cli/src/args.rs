@@ -662,7 +662,7 @@ pub fn peek_tui_mode(root: &std::path::Path) -> Option<String> {
 /// `regular`**——理由：备用屏没有原生回滚缓冲 ⇒ 系统滚轮/搜索/复制都到不了屏上历史，而自绘滚动
 /// 不跟手（macOS 上每个滚轮事件 1 行）+ 长会话全量重渲染。**高频刚需优先** ⇒ 缺省回到 inline 主屏，
 /// `fullscreen` 保留为**显式 opt-in**（`--tui-mode fullscreen` / `config.tuiMode`）。
-pub const TUI_MODE_DEFAULT: &str = "regular";
+pub const TUI_MODE_DEFAULT: &str = "fullscreen";
 
 fn tui_mode_set(flag: &str, raw: &str, ui: &mut UiFlags) -> Result<(), ArgsError> {
     if !TUI_MODE_NAMES.contains(&raw) {
@@ -868,21 +868,21 @@ impl UiFlags {
     }
 
     /// **#124 CLI-7 ①(a)**：生效渲染模式名（解析期已白名单校验 ⇒ 缺省 `regular`）。
-    /// **#142 DOC-6**：渲染模式**生效名**——**照 pi `getTuiMode()`**：
-    /// `--tui-mode` > `config.tuiMode` > 缺省 `fullscreen`；**非 `regular` 一律 `fullscreen`**
-    /// （pi 对未知值也这样收，**不** fail-loud）。
+    /// **#142 DOC-6 / #166-block**：渲染模式**生效名**——
+    /// `--tui-mode` > `config.tuiMode` > 缺省 `fullscreen`（块驱动统一）；
+    /// **非 `regular` 一律 `fullscreen`**（pi 对未知值也这样收，**不** fail-loud）。
     #[must_use]
     pub fn tui_mode_effective(&self, from_config: Option<&str>) -> &'static str {
         match self.tui_mode.as_deref().or(from_config) {
             Some("fullscreen") => "fullscreen",
-            // 缺省与**未知值**一律落 `regular`：安全方向——不因配置写错就切进备用屏
-            // （DOC-6 曾照 pi 把未知值收进 fullscreen；业主实测裁定后改为缺省 regular）。
+            Some("regular") => "regular",
+            // 缺省与未知值一律落 `fullscreen`（#166-block 块驱动统一）。
             _ => TUI_MODE_DEFAULT,
         }
     }
 
     pub fn tui_mode_name(&self) -> &str {
-        self.tui_mode.as_deref().unwrap_or("regular")
+        self.tui_mode.as_deref().unwrap_or("fullscreen")
     }
 
     /// 是否给了**只影响 TUI** 的旗（`-p` 面据此如实提示「本次不生效」，不静默）。
@@ -1965,8 +1965,8 @@ mod tests {
         // 面外**必须拒**（防「哪面都收」的软弱实现）
         assert!(parse_args(["--mode", "json"]).is_err(), "TUI 面只收 tui");
         assert!(parse_args(["-a"]).is_err(), "审批旗属 -p 面专属");
-        // `--tui-mode` 白名单：其它值 fail-loud（两面同源校验），缺省 = regular
-        assert_eq!(UiFlags::default().tui_mode_name(), "regular");
+        // `--tui-mode` 白名单：其它值 fail-loud（两面同源校验），缺省 = fullscreen（#166-block）
+        assert_eq!(UiFlags::default().tui_mode_name(), "fullscreen");
         for bad in ["", "full", "FULLSCREEN"] {
             assert!(
                 parse_args([format!("--tui-mode={bad}")]).is_err(),
@@ -1997,8 +1997,8 @@ mod tests {
         let d = UiFlags::default();
         assert_eq!(
             d.tui_mode_effective(None),
-            "regular",
-            "缺省 = inline 主屏（原生回滚）"
+            "fullscreen",
+            "缺省 = fullscreen（#166-block 块驱动统一）"
         );
         assert_eq!(
             d.tui_mode_effective(Some("fullscreen")),
@@ -2007,8 +2007,8 @@ mod tests {
         );
         assert_eq!(
             d.tui_mode_effective(Some("乱写")),
-            "regular",
-            "未知值 ⇒ 缺省 regular（不因写错就进备用屏）"
+            "fullscreen",
+            "未知值 ⇒ 缺省 fullscreen（#166-block）"
         );
         assert_eq!(
             ui.tui_mode_effective(Some("乱写")),
