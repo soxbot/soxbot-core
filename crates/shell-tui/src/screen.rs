@@ -35,7 +35,11 @@ pub const ENABLE_BUTTON_MOTION_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\
 pub const ENABLE_ALL_MOTION_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
 /// 关鼠标上报（逐项逆序关闭，pi 同款）。
 pub const DISABLE_MOUSE: &str = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
-/// 隐藏光标（进屏时发；自绘模型自己管光标锚点）。
+/// 隐藏光标序列（DECTCEM 关闭）。
+///
+/// **当前不使用**：本项目靠硬件光标做 IME 候选窗锚点（`frame_input_cursor`
+/// 每帧 `MoveTo` 定位），进屏时隐藏光标会导致输入框无可见光标。保留常量仅供
+/// 退出时 `cursor::Show` 的对称语义参考。
 pub const HIDE_CURSOR: &str = "\x1b[?25l";
 
 /// 按环境挑鼠标上报序列（pi 同款判定）。
@@ -51,13 +55,16 @@ pub fn mouse_tracking_sequence(term: &str, tmux: bool, zellij: bool, sty: bool) 
     }
 }
 
-/// 进备用屏：进屏 + 禁自动换行 + （可选）鼠标上报 + 清屏归位 + 隐藏光标。
+/// 进备用屏：进屏 + 禁自动换行 + （可选）鼠标上报 + 清屏归位。
 ///
-/// 顺序照 pi：`?1049h` → `?7l` → 鼠标上报 → `2J`/`H` → `?25l`。
+/// 顺序照 pi：`?1049h` → `?7l` → 鼠标上报 → `2J`/`H`。
+/// **不隐藏光标**——本项目靠硬件光标做 IME 锚点（`frame_input_cursor` 每帧
+/// `MoveTo` 定位到输入框），隐藏后输入框无可见光标。退出时 `leave()` 仍发
+/// `cursor::Show` 作为安全兜底（幂等）。
 pub fn enter_alt_screen<W: Write>(out: &mut W, mouse: Option<&str>) -> io::Result<()> {
     write!(
         out,
-        "{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{}{CLEAR_ALL_HOME}{HIDE_CURSOR}",
+        "{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{}{CLEAR_ALL_HOME}",
         mouse.unwrap_or("")
     )?;
     out.flush()
@@ -223,21 +230,22 @@ mod tests {
         String::from_utf8_lossy(v).to_string()
     }
 
-    /// 进屏序列：进备用屏 + 禁自动换行 + 清屏归位 + 隐光标（顺序即语义）。
+    /// 进屏序列：进备用屏 + 禁自动换行 + 清屏归位（不隐藏光标——硬件光标做 IME 锚点）。
     #[test]
     fn enter_sequence_bytes() {
         let mut out = sink();
         enter_alt_screen(&mut out, None).expect("写");
         assert_eq!(
             s(&out),
-            format!("{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{CLEAR_ALL_HOME}{HIDE_CURSOR}")
+            format!("{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{CLEAR_ALL_HOME}")
         );
         assert!(s(&out).starts_with("\x1b[?1049h\x1b[?7l"));
         assert!(s(&out).contains("\x1b[2J\x1b[H"));
-        assert!(s(&out).ends_with("\x1b[?25l"));
+        // 不含光标隐藏序列
+        assert!(!s(&out).contains("\x1b[?25l"));
     }
 
-    /// 进屏带鼠标上报：位置在 `?7l` 之后、清屏之前（pi 同序）。
+    /// 进屏带鼠标上报：位置在 `?7l` 之后、清屏之前（pi 同序；不含光标隐藏）。
     #[test]
     fn enter_sequence_with_mouse_bytes() {
         let mut out = sink();
@@ -246,7 +254,7 @@ mod tests {
         assert_eq!(
             got,
             format!(
-                "{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{ENABLE_ALL_MOTION_MOUSE}{CLEAR_ALL_HOME}{HIDE_CURSOR}"
+                "{ENTER_ALT_SCREEN}{DISABLE_AUTOWRAP}{ENABLE_ALL_MOTION_MOUSE}{CLEAR_ALL_HOME}"
             )
         );
     }
