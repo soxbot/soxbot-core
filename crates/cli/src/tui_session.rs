@@ -522,6 +522,25 @@ fn overlay_last_cell(line: &str, width: usize, ch: char, sgr: &str) -> String {
     format!("{body}{sgr}{ch}\x1b[39m")
 }
 
+/// #166-perf-root：把 sb 里已提交的文本一次性 push 进 doc，然后清空 sb。
+/// 仅 fullscreen 模式调用（块边界时）——流式期间不增量 push，避免每帧重渲染。
+/// 返回消费的行数（调用方据此重置 committed_lines）。
+fn flush_sb_to_doc(
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+    doc: &mut crate::tui_document::TuiDocument,
+) -> usize {
+    let total = sb.newline_count();
+    if total == 0 {
+        return 0;
+    }
+    let fresh = sb.committed_slice_fast(0);
+    if !fresh.is_empty() {
+        doc.push_text(&fresh);
+    }
+    let _ = sb.trim_head(total);
+    total
+}
+
 #[allow(clippy::too_many_arguments)]
 fn flush_live(
     sb: &mut soxbot_shell_tui::render::StreamBuffer,
@@ -2257,6 +2276,27 @@ pub fn run_tui(
     }
     let perf_file = std::env::var("SOXBOT_PERF_FILE")
         .unwrap_or_else(|_| "/tmp/soxbot-perf.log".to_string());
+    // #166-perf-probe：真实计时写入文件（替换死代码——变量声明后从未 log）。
+    let perf_log = if perf_probe {
+        Some(std::sync::Mutex::new(
+            std::fs::File::create(&perf_file).unwrap_or_else(|_| {
+                std::fs::File::create("/tmp/soxbot-perf.log").unwrap()
+            }),
+        ))
+    } else {
+        None
+    };
+    let perf_log_fn = |phase: &str, us: u64, extra: &str| {
+        if let Some(lg) = &perf_log {
+            if us >= perf_slow_threshold_us {
+                let line = format!("[{us:>6}µs] {phase} {extra}\n");
+                let _ = std::io::Write::write_all(
+                    &mut *lg.lock().unwrap(),
+                    line.as_bytes(),
+                );
+            }
+        }
+    };
 
     'outer: loop {
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
@@ -2277,8 +2317,8 @@ pub fn run_tui(
         // #166-probe：计时起点在 poll_key 之后——空闲帧的 poll 阻塞（≤16ms）不算
         // 事件处理耗时，否则 ev_drain 恒 ≈17ms → 超门槛 → 每帧 eprintln 干扰渲染。
         let _perf_t0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
-        // #166-probe-v2：分段计时——精确定位 ev_drain 内部瓶颈。
-        let _perf_ev0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        // #166-perf-probe：真实分段计时——定位卡顿在 ev_drain / key_dispatch / render 哪段。
+        let perf_ev0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         let mut got_event = false;
         // #166：事件排空上限——每帧最多处理 32 个事件，剩余留到下一帧（16ms 后）。
@@ -2301,6 +2341,9 @@ pub fn run_tui(
             let ev_is_text = matches!(&ev, RunEvent::TextDelta(_));
             let ev_is_reasoning = matches!(&ev, RunEvent::ReasoningDelta(_));
             if ev_is_text || (ev_is_reasoning && live_tool.is_some()) {
+                if fullscreen {
+                    committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                }
                 flush_live(
                     &mut sb,
                     &mut live_thinking,
@@ -2318,6 +2361,9 @@ pub fn run_tui(
             match &ev {
                 RunEvent::ToolStarted { name, args } => {
                     // 上一块（思考/工具）落盘 + 闭 producing 块（#112-P0 块切换语义）。
+                    if fullscreen {
+                        committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                    }
                     flush_live(
                         &mut sb,
                         &mut live_thinking,
@@ -2419,6 +2465,9 @@ pub fn run_tui(
                         }
                         soxbot_core::agent::RunOutcome::Succeeded => {}
                     }
+                    if fullscreen {
+                        committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                    }
                     flush_live(
                         &mut sb,
                         &mut live_thinking,
@@ -2506,6 +2555,11 @@ pub fn run_tui(
             waiting_hint_shown = true;
         }
         let _perf_ev1 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        if let (Some(t0), Some(t1)) = (perf_ev0, _perf_ev1) {
+            let us = t1.duration_since(t0).as_micros() as u64;
+            let blocks = doc.block_count();
+            perf_log_fn("ev_drain", us, &format!("blocks={blocks}"));
+        }
         // 2) 审批提问 → approval 态
         while let Ok(q) = ask_rx.try_recv() {
             // 文案单一真源 = `shell_tui::approval::approval_prompt_line`（两行式；
@@ -3963,6 +4017,12 @@ pub fn run_tui(
                 pending_ack = Some(std::time::Instant::now());
                 running = None;
                 frame_dirty = true; // #161：契约入流 + 状态变化 ⇒ 需渲染
+                // #166-perf-root：契约入流后立即把 sb 里的内容 push 进 doc——
+                // 否则 is_streaming=true 时契约留在 sb（pending）不进 doc。
+                if fullscreen {
+                    committed_lines = committed_lines
+                        .saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                }
             }
         }
         // 5) done/failed 展示后回 idle（1.2s 短暂展示，裁定 #3 双通道）
@@ -4085,9 +4145,19 @@ pub fn run_tui(
         let total_lines = sb.newline_count();
         if total_lines > committed_lines {
             let fresh = sb.committed_slice_fast(committed_lines);
-            committed_lines = total_lines;
-            // #166-block 块驱动：源文本入文档（渲染推迟到出帧时 ⇒ 折叠/换宽度/换主题可整屏重排）
-            doc.push_text(&fresh);
+            // #166-perf-root：fullscreen 流式期间不把增量推入 doc——否则每帧 push_text
+            // 让末尾 Text block version+1 → render_lines_cached 重渲染整个块（O(回复大小)），
+            // 会话越长帧越慢 → 输入卡顿。
+            // 流式文本留在 sb（pending tail），由 activity_body 渲染到活动区（屏底）。
+            // 块完成时（flush_live 在 thinking→text / text→tool / reply 结束触发）
+            // 把完整文本一次性 push 进 doc（只渲染一次）。
+            // **关键**：is_streaming 时**不更新 committed_lines**——否则内容变成"已提交"
+            // 但没进 doc（pending 也空）⇒ 内容丢失。
+            let is_streaming = got_event && running.is_some();
+            if !fullscreen || !is_streaming {
+                doc.push_text(&fresh);
+                committed_lines = total_lines;
+            }
         }
         // #166：有界截断——已 commit 的远古历史不需要留在内存里（终端 scrollback 已留存）。
         // **#166-probe-v3 根治**：即使 pending 非空（会话进行中）也截断——只要保留
@@ -4173,6 +4243,13 @@ pub fn run_tui(
             let (w, h) = backend.size();
             // #142 DOC-6：走行缓存（未变即复用 ⇒ 空闲帧不再全量重渲染）。
             let lines = rows.lines(&mut doc, w, info.home.as_deref());
+            // #166-perf-probe：rows.lines 计时
+            if let Some(t2) = _perf_t2 {
+                let us = t2.elapsed().as_micros() as u64;
+                let blocks = doc.block_count();
+                perf_log_fn("rows.lines", us, &format!("blocks={blocks} lines={}", lines.len()));
+            }
+            let _perf_paint = if perf_probe { Some(std::time::Instant::now()) } else { None };
             // 文档区可用行 = 屏高 - 活动区帧行数（帧固定 5 行；极端窄屏由 backend 兜底）。
             let frame_rows = soxbot_shell_tui::render::build_frame(&ctx)
                 .split("\r\n")
@@ -4233,11 +4310,20 @@ pub fn run_tui(
                 }
             }
             let _ = backend.paint_document(&window, &ctx);
+            // #166-perf-probe：paint_document 计时
+            if let Some(tp) = _perf_paint {
+                let us = tp.elapsed().as_micros() as u64;
+                let blocks = doc.block_count();
+                perf_log_fn("paint_document", us, &format!("blocks={blocks} window_lines={}", window.len()));
+            }
         }
         frame_dirty = false; // #161：帧已渲染，清 dirty（下次有变化再标记）
     }
     // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
     // 不进 scrollback——回看/搜索就丢了）。
+    if fullscreen {
+        committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+    }
     flush_live(
         &mut sb,
         &mut live_thinking,

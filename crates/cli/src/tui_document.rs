@@ -155,7 +155,7 @@ pub struct TuiDocument {
 }
 
 impl TuiDocument {
-    /// **#166-perf**：全局版本号（全局态变化的标记，不再作为主缓存键）。
+    /// 全局版本号（全局态变化的标记，不再作为主缓存键）。
     /// 保留 pub 供 RowCache 兼容（但 RowCache 现在用 per-block 缓存，此值仅供调试）。
     #[must_use]
     pub fn version(&self) -> u64 {
