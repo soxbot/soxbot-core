@@ -314,12 +314,20 @@ impl Terminal {
                     // 一次性排干就绪事件（减少 poll→read 的往返开销）。
                     // #166：内层 read() 无超时，若 stdin 是不完整事件（OSC 应答
                     // 残留、半截 paste、Sixel 流）会永久阻塞 → leave() 的 join 死锁。
-                    // 每次读前再 poll 50ms，超时则 break 回外层 while 检查 stop。
+                    //
+                    // #166-fix2（输入卡顿）：第一读直接 read（外层 poll 已确认就绪，
+                    // 不会有死锁风险）；后续排干用 poll(ZERO) 非阻塞检查——有就立即读，
+                    // 无就 break。避免每次按键都等 50ms（快打 3-4 键累计 150-200ms 延迟）。
+                    // 死锁兜底仍由 leave() 的 join_timeout(200ms) 兜。
+                    let mut first = true;
                     loop {
-                        match crossterm::event::poll(Duration::from_millis(50)) {
-                            Ok(true) => {}
-                            _ => break,
+                        if !first {
+                            match crossterm::event::poll(Duration::ZERO) {
+                                Ok(true) => {}
+                                _ => break,
+                            }
                         }
+                        first = false;
                         let ev = match crossterm::event::read() {
                             Ok(ev) => ev,
                             Err(_) => break,
