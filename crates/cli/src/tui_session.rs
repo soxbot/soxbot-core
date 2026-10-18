@@ -136,8 +136,7 @@ pub trait TermBackend {
 
 impl TermBackend for Terminal {
     fn write_clipboard(&mut self, seq: &str) -> std::io::Result<bool> {
-        Terminal::write_raw(self, seq)?;
-        Ok(true)
+        Terminal::write_clipboard(self, seq)
     }
 
     fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()> {
@@ -2223,7 +2222,11 @@ pub fn run_tui(
             soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
             None, // bg_task_line：初始无任务
         );
-        let _ = backend.draw(&ctx);
+        // **#166-render-thread**：fullscreen 模式不调 draw（它直写 self.out，会与渲染线程竞争 stdout）。
+        // 初始帧由主循环首帧（frame_dirty=true）的 paint_document 经渲染线程画出。
+        if !backend.is_fullscreen() {
+            let _ = backend.draw(&ctx);
+        }
     }
 
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RunEvent>();

@@ -246,6 +246,26 @@ pub struct Terminal {
     input_thread: Option<std::thread::JoinHandle<()>>,
     /// 输入线程停止信号（`true` ⇒ 线程退出 read 循环）。
     input_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// **#166-render-thread 渲染线程解耦**：渲染独立线程，主线程只标记 dirty。
+    /// 渲染线程从 `render_buf` 取最新帧写终端——主线程 poll_key 永不因渲染阻塞。
+    render_buf: std::sync::Arc<std::sync::Mutex<RenderPayload>>,
+    /// 渲染线程句柄（`leave` 时停止并 join）。
+    render_thread: Option<std::thread::JoinHandle<()>>,
+    /// 渲染线程停止信号。
+    render_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// **#166-render-thread**：渲染线程的一次载荷（主线程 → 渲染线程）。
+#[derive(Clone, Default)]
+struct RenderPayload {
+    /// 屏幕行（文档窗口 + 活动区帧）。
+    screen_lines: Vec<String>,
+    /// 光标位置（0 基 `(col, row)`；`None` = 不变）。
+    cursor: Option<(usize, usize)>,
+    /// 有新载荷待渲染（主线程设 true，渲染线程取后清 false）。
+    dirty: bool,
+    /// **#166-render-thread**：原始序列直写（OSC 52 剪贴板等）——渲染线程写完再绘帧。
+    raw_writes: Vec<String>,
 }
 
 impl Terminal {
@@ -358,6 +378,46 @@ impl Terminal {
                 }
             })
             .expect("spawn input thread");
+        // **#166-render-thread**：渲染线程——独立写终端，主线程只标记 dirty。
+        // 主线程 poll_key 永不因 paint_frame 阻塞 → 输入零延迟（根因修复）。
+        // 渲染线程拥有 `out: BufWriter<Stdout>` 的独占写权——主线程不再直接写 stdout
+        // （退出路径 leave/leave_dump 除外，退出时渲染线程已停）。
+        let render_buf = std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default()));
+        let render_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rb_clone = std::sync::Arc::clone(&render_buf);
+        let rs_clone = std::sync::Arc::clone(&render_stop);
+        let mut render_out = std::io::BufWriter::new(std::io::stdout());
+        let render_thread = std::thread::Builder::new()
+            .name("soxbot-render".to_string())
+            .spawn(move || {
+                let mut last_frame: Option<Vec<String>> = None;
+                while !rs_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                    let payload = {
+                        let mut buf = rb_clone.lock().expect("render lock");
+                        if !buf.dirty {
+                            drop(buf);
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                            continue;
+                        }
+                        buf.dirty = false;
+                        std::mem::take(&mut *buf)
+                    };
+                    // 先写原始序列（OSC 52 剪贴板等）——写完再绘帧，同一 stdout 不竞争。
+                    for seq in &payload.raw_writes {
+                        let _ = render_out.write_all(seq.as_bytes());
+                        let _ = render_out.flush();
+                    }
+                    // 写终端（同步输出 + 差分）——只写变化行。
+                    let _ = crate::screen::paint_frame(
+                        &mut render_out,
+                        last_frame.as_deref(),
+                        &payload.screen_lines,
+                        payload.cursor,
+                    );
+                    last_frame = Some(payload.screen_lines);
+                }
+            })
+            .expect("spawn render thread");
         Ok(Self {
             out,
             last_frame: None,
@@ -376,6 +436,9 @@ impl Terminal {
             key_rx,
             input_thread: Some(input_thread),
             input_stop,
+            render_buf,
+            render_thread: Some(render_thread),
+            render_stop,
         })
     }
 
@@ -419,13 +482,14 @@ impl Terminal {
         for l in frame_lines.iter() {
             screen_lines.push((*l).to_string());
         }
-        crate::screen::paint_frame(
-            &mut self.out,
-            self.last_doc_frame.as_deref(),
-            &screen_lines,
-            cursor,
-        )?;
-        self.last_doc_frame = Some(screen_lines);
+        // **#166-render-thread**：不直接写终端——把载荷推入共享缓冲区，渲染线程异步写。
+        // 主线程从这里返回是即时的（lock + clone，不阻塞）→ poll_key 永不等渲染。
+        {
+            let mut buf = self.render_buf.lock().expect("render lock");
+            buf.screen_lines = screen_lines;
+            buf.cursor = cursor;
+            buf.dirty = true;
+        }
         Ok(())
     }
 
@@ -443,6 +507,8 @@ impl Terminal {
         if !self.is_fullscreen() {
             return Ok(());
         }
+        // **#166-render-thread**：先停渲染线程——它持有 stdout 写权，停后才能安全写。
+        self.stop_render();
         if !self.alt_down {
             crate::screen::exit_alt_screen(&mut self.out, self.mouse.is_some())?;
             self.alt_down = true;
@@ -533,6 +599,14 @@ impl Terminal {
     }
 
     /// **#142 DOC-4**：写一段**原始序列**到终端（当前用途：OSC 52 剪贴板）。
+    /// #149 P4a / #166-render-thread：OSC 52 剪贴板——通过渲染线程写出（不与渲染竞争 stdout）。
+    pub fn write_clipboard(&mut self, seq: &str) -> std::io::Result<bool> {
+        let mut buf = self.render_buf.lock().expect("render lock");
+        buf.raw_writes.push(seq.to_string());
+        buf.dirty = true;
+        Ok(true)
+    }
+
     ///
     /// 直接走 `self.out`（与绘制同一条流）⇒ 与同步输出/差分绘制不打架；写完 flush。
     pub fn write_raw(&mut self, seq: &str) -> std::io::Result<()> {
@@ -788,8 +862,11 @@ impl Terminal {
             q.push_str(&format!("\x1b]4;{i};?\x07"));
         }
         q.push_str("\x1b[c"); // DA1：响应终点标记
-        self.out.queue(crossterm::style::Print(q))?;
-        self.out.flush()
+        // **#166-render-thread**：通过渲染线程写出（不与渲染竞争 stdout）。
+        let mut buf = self.render_buf.lock().expect("render lock");
+        buf.raw_writes.push(q);
+        buf.dirty = true;
+        Ok(())
     }
 
     /// #112-P5c：非阻塞泵 stdin 原始字节 → 增量 OSC 解析器（跨 poll 累积）。
@@ -822,8 +899,20 @@ impl Terminal {
         Ok(acc.take_if_complete())
     }
 
+    /// **#166-render-thread**：停渲染线程（让出 stdout 写权给主线程）。
+    /// `leave_dump` 前调用——渲染线程停后主线程才能安全写 stdout。
+    pub fn stop_render(&mut self) {
+        self.render_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.render_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
     /// 离开 AlternateScreen + 关 raw mode。
     pub fn leave(&mut self) -> std::io::Result<()> {
+        // **#166-render-thread**：确保渲染线程已停（leave_dump 可能已停；幂等）。
+        self.stop_render();
         // **输入线程停止**：发停止信号，线程在 ≤50ms 内退出 poll 循环。
         // drop channel + join 确保线程真正退出后再关 raw mode（否则线程可能
         // 在 raw mode 关闭后还在 read stdin，行为未定义）。
@@ -1125,6 +1214,9 @@ mod tests {
                 key_rx: std::sync::mpsc::channel().1,
                 input_thread: None,
                 input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -1165,6 +1257,9 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -1395,6 +1490,9 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
@@ -1450,6 +1548,9 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         assert!(!t.is_fullscreen());
         let mut sb = StreamBuffer::new();
