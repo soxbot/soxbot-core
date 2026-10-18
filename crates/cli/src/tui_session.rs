@@ -2231,9 +2231,20 @@ pub fn run_tui(
 
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RunEvent>();
     let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+    // 异步压缩通道（#166-async-compact）：/compact 不再同步阻塞主循环——
+    // compact_now 在后台线程跑，结果经此通道回传，主循环非阻塞轮询。
+    // 根因：旧实现同步调用 compact_now（含 LLM 请求）锁住 poll_key ⇒ 输入卡死。
+    let (compact_tx, compact_rx) =
+        std::sync::mpsc::channel::<Result<soxbot_core::agent::compact::CompactResult, String>>();
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
 
     let mut running: Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )> = None;
+    // #166-async-compact：后台压缩态（与 running 同构——cancel 旗标 + 线程句柄）。
+    // Esc 取消时 detach 线程（与 cancel_running 同口径）。
+    let mut compact_running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
     )> = None;
@@ -2563,6 +2574,23 @@ pub fn run_tui(
             let blocks = doc.block_count();
             perf_log_fn("ev_drain", us, &format!("blocks={blocks}"));
         }
+        // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
+        // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
+        // 直接丢弃（无需 join——与 outcome 通道同口径）。
+        if let Ok(res) = compact_rx.try_recv() {
+            match res {
+                Ok(r) => sb.push(&format!(
+                    "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",
+                    r.est_tokens_before,
+                    r.est_tokens_after,
+                    r.kept_messages,
+                    r.compact_cost_tokens,
+                )),
+                Err(e) => sb.push(&format!("✘ 压缩失败：{e}\n")),
+            }
+            compact_running = None;
+            frame_dirty = true;
+        }
         // 2) 审批提问 → approval 态
         while let Ok(q) = ask_rx.try_recv() {
             // 文案单一真源 = `shell_tui::approval::approval_prompt_line`（两行式；
@@ -2816,6 +2844,15 @@ pub fn run_tui(
                 if approval_wait.take().is_some() {
                     let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
+                } else if compact_running.is_some() {
+                    // #166-async-compact：取消后台压缩——置旗标 + detach 线程（与
+                    // cancel_running 同口径）。compact_now 内部在 provider 读上阻塞时，
+                    // 旗标只能在下个轮界生效；detach 保证 Esc 立即回 idle 不卡死。
+                    if let Some((c, _)) = compact_running.as_ref() {
+                        c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    compact_running = None;
+                    sb.push("⏹ 已取消压缩（后台线程自行退出）\n");
                 } else if running.is_some() {
                     // #152 T4-A3：取消必须**当场脱离运行态**。`cancel` 旗标只能让运行线程在
                     // 轮界 / tool loop 退出；若线程正阻塞在 provider 读上（无 recv 超时），
@@ -2971,8 +3008,9 @@ pub fn run_tui(
                                 }
                             }
                             // ADR-032 M3：运行中手动压缩拒绝（同步阻塞会卡 TUI）。
+                            // #166-async-compact：压缩中也拒绝（避免并发压缩同会话）。
                             SA::Compact => {
-                                sb.push("⏸ 运行中不可手动压缩——请等待运行结束后 /compact\n");
+                                sb.push("⏸ 运行中/压缩中不可手动压缩——请等待结束后 /compact\n");
                             }
                             // ADR-032 M3：上下文快照（只读，运行中即时显示）。
                             SA::Context => match session_cell.lock().expect("会话 cell").clone() {
@@ -3580,31 +3618,32 @@ pub fn run_tui(
                                 &soxbot_runtime::config_ops::config_path(&paths),
                             )),
                             SA::Compact => {
-                                // ADR-032 M3：手动压缩接真实行为（compact_now）。
-                                // 同步阻塞（手动压缩是低频操作；用户可 Ctrl+C 取消）。
-                                match session_cell.lock().expect("会话 cell").clone() {
-                                    Some(id) => {
-                                        let cancel = std::sync::Arc::new(
-                                            std::sync::atomic::AtomicBool::new(false),
-                                        );
-                                        sb.push("⏳ 正在压缩上下文…\n");
-                                        match soxbot_runtime::run::compact_now(
-                                            &config,
-                                            &paths,
-                                            &id,
-                                            &cancel,
-                                        ) {
-                                            Ok(r) => sb.push(&format!(
-                                                "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",
-                                                r.est_tokens_before,
-                                                r.est_tokens_after,
-                                                r.kept_messages,
-                                                r.compact_cost_tokens,
-                                            )),
-                                            Err(e) => sb.push(&format!("✘ 压缩失败：{e}\n")),
+                                // #166-async-compact：异步压缩——compact_now 扔后台线程，
+                                // 结果经 compact_tx 回传，主循环非阻塞轮询 compact_rx。
+                                // 根因：旧实现同步阻塞（含 LLM 请求）锁住 poll_key ⇒ 输入卡死。
+                                if compact_running.is_some() {
+                                    sb.push("⏸ 正在压缩中——请等待当前压缩完成\n");
+                                } else {
+                                    match session_cell.lock().expect("会话 cell").clone() {
+                                        Some(id) => {
+                                            let cancel = Arc::new(
+                                                std::sync::atomic::AtomicBool::new(false),
+                                            );
+                                            let cancel_t = Arc::clone(&cancel);
+                                            let cfg = Arc::clone(&config);
+                                            let p = Arc::clone(&paths);
+                                            let tx = compact_tx.clone();
+                                            sb.push("⏳ 正在压缩上下文…（后台执行，输入不阻塞）\n");
+                                            let handle = std::thread::spawn(move || {
+                                                let r = soxbot_runtime::run::compact_now(
+                                                    &cfg, &p, &id, &cancel_t,
+                                                );
+                                                let _ = tx.send(r);
+                                            });
+                                            compact_running = Some((cancel, handle));
                                         }
+                                        None => sb.push("（无活动会话）\n"),
                                     }
-                                    None => sb.push("（无活动会话）\n"),
                                 }
                             }
                             SA::Context => {
@@ -6374,7 +6413,7 @@ mod tests {
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
-            backend.frames_contain("运行中不可手动压缩"),
+            backend.frames_contain("运行中/压缩中不可手动压缩"),
             "运行中 /compact 应拒绝"
         );
         assert!(
@@ -7001,9 +7040,9 @@ mod tests {
             "sox config set",
             "日志",
             "无助手回复可复制",
-            // ADR-032 M3：/compact 接真实行为——测试环境 models.json 无 apiKey
-            // ⇒ compact_now 模型选择失败回显（原「/fork n」提示已随 compact_report 退役）。
-            "压缩失败",
+            // #166-async-compact：/compact 现异步执行——提交即回显「正在压缩」
+            // （结果经通道异步回传，此走查测不依赖结果时序）。
+            "正在压缩上下文",
             // #149 P2：`/resume` 无参 = 键盘选择器（标题），无参 `/model` = 模型选择器（提示行带当前值）。
             "会话（本工作区）",
             "当前 glm-5.3",
