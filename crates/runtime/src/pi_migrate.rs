@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// 规划产物：文件名（config.json / models.json）→ 内容 + 警告清单。
+#[derive(Debug)]
 pub struct PiPlan {
     pub files: Vec<(String, String)>,
     pub warnings: Vec<String>,
@@ -125,4 +126,137 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
         ],
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write_pi(dir: &Path, settings: &str, models: &str) {
+        fs::write(dir.join("settings.json"), settings).unwrap();
+        fs::write(dir.join("models.json"), models).unwrap();
+    }
+
+    #[test]
+    fn missing_files_fail_loud() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = plan_from_pi(tmp.path()).unwrap_err();
+        assert!(
+            err.to_string().contains("pi 配置缺失"),
+            "应报缺失：{err}"
+        );
+    }
+
+    #[test]
+    fn happy_path_strips_v1_and_maps_models() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pi = tmp.path().join("pi");
+        fs::create_dir_all(&pi).unwrap();
+        write_pi(
+            &pi,
+            r#"{"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"low"}"#,
+            r#"{"providers":{"jingyuan":{"baseUrl":"https://gw.example/v1","api":"openai-completions","apiKey":"$SOXBOT_KEY","models":[{"id":"glm-5.3","name":"GLM 5.3","contextWindow":128000,"maxTokens":8192,"reasoning":true}]}}}"#,
+        );
+        let plan = plan_from_pi(&pi).expect("规划成功");
+        assert_eq!(plan.files.len(), 2);
+        let cfg = &plan.files[0].1;
+        assert!(cfg.contains("jingyuan") && cfg.contains("glm-5.3") && cfg.contains("low"));
+        let models = &plan.files[1].1;
+        assert!(models.contains("https://gw.example"), "剥 /v1 尾");
+        assert!(!models.contains("/v1"));
+        assert!(models.contains("$SOXBOT_KEY"), "密钥引用透传");
+        assert!(models.contains("GLM 5.3"), "model name 映射");
+        assert!(models.contains("128000"), "contextWindow 映射");
+    }
+
+    #[test]
+    fn literal_apikey_skipped_with_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pi = tmp.path().join("pi");
+        fs::create_dir_all(&pi).unwrap();
+        write_pi(
+            &pi,
+            r#"{}"#,
+            r#"{"providers":{"bad":{"baseUrl":"https://x","api":"a","apiKey":"sk-literal","models":[]}}}"#,
+        );
+        let plan = plan_from_pi(&pi).expect("走通");
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("不搬密钥")),
+            "应警告不搬密钥：{:?}",
+            plan.warnings
+        );
+        assert!(!plan.files[1].1.contains("sk-literal"));
+    }
+
+    #[test]
+    fn empty_providers_warns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pi = tmp.path().join("pi");
+        fs::create_dir_all(&pi).unwrap();
+        write_pi(&pi, r#"{}"#, r#"{"providers":{}}"#);
+        let plan = plan_from_pi(&pi).expect("走通");
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("providers 为空")),
+            "应警告空 providers：{:?}",
+            plan.warnings
+        );
+    }
+
+    #[test]
+    fn compat_input_dropped_with_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pi = tmp.path().join("pi");
+        fs::create_dir_all(&pi).unwrap();
+        write_pi(
+            &pi,
+            r#"{"defaultProvider":"p"}"#,
+            r#"{"providers":{"p":{"baseUrl":"https://x","api":"a","apiKey":"$K","compat":{"x":1},"models":[{"id":"m","input":["text"]}]}}}"#,
+        );
+        let plan = plan_from_pi(&pi).expect("走通");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("compat/input")),
+            "应警告丢弃 compat/input：{:?}",
+            plan.warnings
+        );
+        assert!(!plan.files[1].1.contains("compat"));
+        assert!(!plan.files[1].1.contains("input"));
+    }
+
+    #[test]
+    fn defaults_when_settings_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pi = tmp.path().join("pi");
+        fs::create_dir_all(&pi).unwrap();
+        write_pi(
+            &pi,
+            r#"{}"#,
+            r#"{"providers":{"p":{"baseUrl":"https://x","api":"a","apiKey":"$K","models":[]}}}"#,
+        );
+        let plan = plan_from_pi(&pi).expect("走通");
+        let cfg = &plan.files[0].1;
+        assert!(cfg.contains("jingyuan"), "缺省 provider");
+        assert!(cfg.contains("glm-5.3"), "缺省 model");
+        assert!(cfg.contains("off"), "缺省 thinking");
+    }
+
+    #[test]
+    fn corrupted_settings_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pi = tmp.path().join("pi");
+        fs::create_dir_all(&pi).unwrap();
+        write_pi(&pi, "not json", r#"{"providers":{}}"#);
+        assert!(plan_from_pi(&pi).is_err(), "syntax 错应 fail-closed");
+    }
+
+    #[test]
+    fn corrupted_models_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pi = tmp.path().join("pi");
+        fs::create_dir_all(&pi).unwrap();
+        write_pi(&pi, r#"{}"#, "not json");
+        assert!(plan_from_pi(&pi).is_err(), "syntax 错应 fail-closed");
+    }
 }

@@ -1427,11 +1427,222 @@ mod tests {
     }
 
     /// StreamBuffer：ASCII 尾部取列。
-    #[test]
+#[test]
     fn stream_buffer_tail_ascii() {
         let mut b = StreamBuffer::new();
         b.push("0123456789");
         assert_eq!(b.tail_by_width(4), "6789");
+    }
+
+    /// format_k 边界。
+    #[test]
+    fn format_k_boundaries() {
+        assert_eq!(format_k(0), "0");
+        assert_eq!(format_k(999), "999");
+        assert_eq!(format_k(1000), "1k");
+        assert_eq!(format_k(1500), "1.5k");
+        assert_eq!(format_k(128000), "128k");
+    }
+
+    /// visible_cols 剥除 SGR + CJK 双宽。
+    #[test]
+    fn visible_cols_sgr_and_cjk() {
+        assert_eq!(visible_cols("hello"), 5);
+        assert_eq!(visible_cols("\u{1b}[1;31mred\u{1b}[0m"), 3);
+        assert_eq!(visible_cols("你好"), 4);
+        assert_eq!(visible_cols("\u{1b}[1m你好\u{1b}[0m"), 4);
+        assert_eq!(visible_cols(""), 0);
+    }
+
+    /// visible_cols APC 序列零宽。
+    #[test]
+    fn visible_cols_apc_sequence() {
+        assert_eq!(visible_cols("\u{1b}_some_marker\u{7}text"), 4);
+    }
+
+    /// truncate_cols 超宽丢弃但保留尾部 SGR。
+    #[test]
+    fn truncate_cols_overflow_keeps_sgr() {
+        let s = "\u{1b}[1mhello world\u{1b}[0m";
+        let t = truncate_cols(s, 5);
+        assert!(t.contains("\u{1b}[0m"), "应保留尾部复位: {t:?}");
+        assert_eq!(visible_cols(&t), 5);
+    }
+
+    /// truncate_cols APC 序列整体放行。
+    #[test]
+    fn truncate_cols_apc_kept() {
+        let s = "\u{1b}_marker\u{7}abc";
+        let t = truncate_cols(s, 3);
+        assert!(t.contains("\u{1b}_marker\u{7}"), "APC 应完整保留: {t:?}");
+    }
+
+    /// pad_to_width 补空格到整行宽。
+    #[test]
+    fn pad_to_width_fills() {
+        assert_eq!(pad_to_width("hi", 5), "hi   ");
+        assert_eq!(pad_to_width("hello", 3), "hel");
+        assert_eq!(pad_to_width("exact", 5), "exact");
+    }
+
+    /// pad_bg_to_width 无 SGR 原样返回。
+    #[test]
+    fn pad_bg_no_sgr_passthrough() {
+        assert_eq!(pad_bg_to_width("plain text", 20), "plain text");
+    }
+
+    /// pad_bg_to_width 有 bg SGR 补满。
+    #[test]
+    fn pad_bg_with_sgr_fills() {
+        let s = "\u{1b}[48;2;1;2;3mhi\u{1b}[0m";
+        let out = pad_bg_to_width(s, 10);
+        assert!(visible_cols(&out) == 10, "应补到 10 列: {out:?}");
+        assert!(out.contains("\u{1b}[0m"), "应保留复位");
+    }
+
+    /// pad_bg_to_width 无 48; 前缀的 SGR 不铺满。
+    #[test]
+    fn pad_bg_fg_only_no_fill() {
+        let s = "\u{1b}[31mred\u{1b}[0m";
+        assert_eq!(pad_bg_to_width(s, 10), s, "纯前景色不铺满");
+    }
+
+    /// tail_slice 短行原样返回。
+    #[test]
+    fn tail_slice_short_line() {
+        assert_eq!(tail_slice("hi", 10), "hi");
+    }
+
+    /// tail_slice 长行取尾部。
+    #[test]
+    fn tail_slice_long_line() {
+        let s = "0123456789ABCDEF";
+        let t = tail_slice(s, 5);
+        assert_eq!(visible_cols(&t), 5);
+        assert!(t.contains("CDEF") || t.ends_with("CDEF"));
+    }
+
+    /// tail_slice 含 SGR 前置复位。
+    #[test]
+    fn tail_slice_sgr_reset_prefix() {
+        let s = "\u{1b}[1mhello world\u{1b}[0m";
+        let t = tail_slice(s, 5);
+        assert!(t.contains("\u{1b}[0m"), "应含尾部复位: {t:?}");
+    }
+
+    /// sgr_param 判定。
+    #[test]
+    fn sgr_param_matrix() {
+        assert!(sgr_param('0'));
+        assert!(sgr_param('9'));
+        assert!(sgr_param(';'));
+        assert!(sgr_param('?'));
+        assert!(!sgr_param('m'));
+        assert!(!sgr_param('a'));
+    }
+
+    /// format_cwd_for_footer 缩写。
+    #[test]
+    fn format_cwd_abbrev() {
+        assert_eq!(format_cwd_for_footer("/home/user/proj", Some("/home/user")), "~/proj");
+        assert_eq!(format_cwd_for_footer("/home/user/proj", None), "/home/user/proj");
+        assert_eq!(format_cwd_for_footer("/other/path", Some("/home")), "/other/path");
+    }
+
+    /// footer_pwd_line 各段组合。
+    #[test]
+    fn footer_pwd_line_segments() {
+        let line = footer_pwd_line("~/proj", Some("main"), Some("session1"));
+        assert!(line.contains("~/proj"));
+        assert!(line.contains("main"));
+        assert!(line.contains("session1"));
+    }
+
+    /// footer_pwd_line 缺省段不出现。
+    #[test]
+    fn footer_pwd_line_missing_parts() {
+        let line = footer_pwd_line("~/proj", None, None);
+        assert!(line.contains("~/proj"));
+        assert!(!line.contains("main"));
+    }
+
+    /// status_line 各状态。
+    #[test]
+    fn status_line_states() {
+        assert!(!status_line(TuiState::Thinking).is_empty());
+        assert!(!status_line(TuiState::Tool).is_empty());
+        assert!(!status_line(TuiState::Idle).is_empty());
+    }
+
+    /// spinner_frame 循环。
+    #[test]
+    fn spinner_frame_cycles() {
+        let f0 = spinner_frame(0);
+        let f1 = spinner_frame(1);
+        assert!(!f0.is_empty());
+        assert!(!f1.is_empty());
+    }
+
+    /// queued_line 格式。
+    #[test]
+    fn queued_line_format() {
+        let l = queued_line(3);
+        assert!(l.contains("3"));
+    }
+
+    /// usage_line 阈值变色。
+    #[test]
+    fn usage_line_thresholds() {
+        let l = usage_line(50, 100);
+        assert!(l.contains("50%"), "50 of 100 应含 50%: {l:?}");
+        let l2 = usage_line(95, 100);
+        assert!(l2.contains("95%"));
+        assert!(l2.contains("⚠⚠"), "95% 应含超限预警: {l2:?}");
+    }
+
+    /// completion_row 选中与未选中。
+    #[test]
+    fn completion_row_selected_and_unselected() {
+        use crate::slash::Candidate;
+        let c = Candidate {
+            insert: "test".into(),
+            label: "test".into(),
+            desc: Some("desc".into()),
+        };
+        let sel = completion_row(&c, true, "90");
+        assert!(sel.contains("▸"), "选中行含 ▸: {sel:?}");
+        assert!(sel.contains("desc"));
+        let unsel = completion_row(&c, false, "90");
+        assert!(!unsel.contains("▸"));
+        assert!(unsel.contains("desc"));
+    }
+
+    /// completion_row 无描述。
+    #[test]
+    fn completion_row_no_desc() {
+        use crate::slash::Candidate;
+        let c = Candidate {
+            insert: "test".into(),
+            label: "test".into(),
+            desc: None,
+        };
+        let row = completion_row(&c, false, "");
+        assert!(row.contains("test"));
+        assert!(!row.contains("desc"));
+    }
+
+    /// completion_row 空 desc_sgr 降级。
+    #[test]
+    fn completion_row_empty_desc_sgr() {
+        use crate::slash::Candidate;
+        let c = Candidate {
+            insert: "test".into(),
+            label: "test".into(),
+            desc: Some("desc".into()),
+        };
+        let row = completion_row(&c, false, "");
+        assert!(row.contains("desc"));
+        assert!(!row.contains("\u{1b}["));
     }
 }
 

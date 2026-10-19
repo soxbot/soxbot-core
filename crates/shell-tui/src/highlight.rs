@@ -588,4 +588,230 @@ mod tests {
         let out4 = highlight_line("let 中文 = 1;", "rust", &c, &mut st);
         assert!(out4.contains("中文"), "多字节字符保留: {out4:?}");
     }
+
+    /// 转义字符串内引号不提前闭合。
+    #[test]
+    fn escaped_quote_in_string() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line(r#"let s = "a\"b";"#, "rust", &c, &mut st);
+        assert!(
+            out.contains(r#"38;2;229;196;122m"a\"b""#),
+            "转义引号应保持在字符串内: {out:?}"
+        );
+    }
+
+    /// 浮点数 + 下划线分隔数字。
+    #[test]
+    fn float_and_underscore_numbers() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line("let x = 3.14;", "rust", &c, &mut st);
+        assert!(out.contains("38;2;104;183;141m3.14"), "浮点: {out:?}");
+        let out2 = highlight_line("let n = 1_000_000;", "rust", &c, &mut st);
+        assert!(
+            out2.contains("38;2;104;183;141m1_000_000"),
+            "下划线数字: {out2:?}"
+        );
+    }
+
+    /// 二进制和八进制前缀。
+    #[test]
+    fn binary_and_octal_prefix() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line("let b = 0b1010;", "rust", &c, &mut st);
+        assert!(out.contains("38;2;104;183;141m0b1010"), "二进制: {out:?}");
+        let out2 = highlight_line("let o = 0o777;", "rust", &c, &mut st);
+        assert!(out2.contains("38;2;104;183;141m0o777"), "八进制: {out2:?}");
+    }
+
+    /// 函数调用（标识符后紧跟括号）。
+    #[test]
+    fn function_call_detected() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line("foo(x, y)", "rust", &c, &mut st);
+        assert!(
+            out.contains("38;2;229;197;120mfoo"),
+            "函数调用应着色: {out:?}"
+        );
+    }
+
+    /// 块注释未闭合时持续到下一行。
+    #[test]
+    fn unclosed_block_comment_spans_lines() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let _l1 = highlight_line("/* start", "rust", &c, &mut st);
+        assert!(st.in_block);
+        let l2 = highlight_line("still in block", "rust", &c, &mut st);
+        assert!(
+            l2.contains("38;2;150;160;164m"),
+            "块注释续行应染色: {l2:?}"
+        );
+        assert!(st.in_block, "仍未闭合");
+        let l3 = highlight_line("end */ code", "rust", &c, &mut st);
+        assert!(!st.in_block, "闭合后退出");
+        assert!(
+            l3.contains("38;2;150;160;164m"),
+            "闭合行仍含注释色: {l3:?}"
+        );
+    }
+
+    /// Python 三引号块注释跨行。
+    #[test]
+    fn python_triple_quote_block_comment() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let _l1 = highlight_line(r#"x = """ doc"#, "python", &c, &mut st);
+        assert!(st.in_block, "三引号应进入块注释");
+        let l2 = highlight_line("inside", "python", &c, &mut st);
+        assert!(
+            l2.contains("38;2;150;160;164m"),
+            "三引号内行应染色: {l2:?}"
+        );
+        let l3 = highlight_line(r#"end """ "#, "python", &c, &mut st);
+        let _ = l3;
+        assert!(!st.in_block, "三引号应闭合");
+    }
+
+    /// `push_colored` 空色降级——原样输出。
+    #[test]
+    fn push_colored_empty_sgr_passthrough() {
+        let mut out = String::new();
+        push_colored(&mut out, "hello", "");
+        assert_eq!(out, "hello");
+        push_colored(&mut out, "world", "1;31");
+        assert!(out.contains("\u{1b}[1;31mworld\u{1b}[0m"));
+    }
+
+    /// `collect_string` 到行尾未闭合。
+    #[test]
+    fn collect_string_unclosed_to_eol() {
+        let (end, body) = collect_string(r#""unterminated"#, 0, '"');
+        assert_eq!(end, 13);
+        assert_eq!(body, r#""unterminated"#);
+    }
+
+    /// `collect_ident` 含下划线和数字。
+    #[test]
+    fn collect_ident_with_underscore_and_digits() {
+        let (end, ident) = collect_ident("foo_bar123 rest", 0);
+        assert_eq!(ident, "foo_bar123");
+        assert_eq!(end, 10);
+    }
+
+    /// `is_after_operator` 各分支。
+    #[test]
+    fn is_after_operator_matrix() {
+        assert!(is_after_operator("= "));
+        assert!(is_after_operator("("));
+        assert!(is_after_operator(","));
+        assert!(is_after_operator("["));
+        assert!(is_after_operator("{"));
+        assert!(is_after_operator(""));
+        assert!(!is_after_operator("x"));
+    }
+
+    /// `is_type_name` 判断。
+    #[test]
+    fn is_type_name_matrix() {
+        assert!(is_type_name("MyType"));
+        assert!(is_type_name("Vec"));
+        assert!(!is_type_name("lowercase"));
+        assert!(!is_type_name(""));
+    }
+
+    /// `HighlightColors::active` 判断。
+    #[test]
+    fn active_when_any_color_set() {
+        assert!(!HighlightColors::default().active(), "全空 ⇒ 不激活");
+        let mut c = HighlightColors::default();
+        c.comment = "1".into();
+        assert!(c.active(), "有 comment ⇒ 激活");
+    }
+
+    /// `keywords_for` 各语言返回非空（json/yaml 也覆盖）。
+    #[test]
+    fn keywords_for_known_languages() {
+        assert!(!keywords_for("rust").is_empty());
+        assert!(!keywords_for("python").is_empty());
+        assert!(!keywords_for("js").is_empty());
+        assert!(!keywords_for("go").is_empty());
+        assert!(!keywords_for("bash").is_empty());
+        assert!(!keywords_for("json").is_empty());
+        assert!(!keywords_for("yaml").is_empty());
+        assert!(keywords_for("brainfuck").is_empty(), "未知语言返回空");
+    }
+
+    /// `comment_for` 各语言。
+    #[test]
+    fn comment_for_matrix() {
+        assert_eq!(comment_for("rust"), Some("//"));
+        assert_eq!(comment_for("python"), Some("#"));
+        assert_eq!(comment_for("bash"), Some("#"));
+        assert_eq!(comment_for("toml"), Some("#"));
+        assert_eq!(comment_for("brainfuck"), None);
+    }
+
+    /// `block_comment_for` 各语言。
+    #[test]
+    fn block_comment_for_matrix() {
+        assert_eq!(block_comment_for("rust"), (Some("/*"), Some("*/")));
+        assert_eq!(block_comment_for("python"), (Some("\"\"\""), Some("\"\"\"")));
+        assert_eq!(block_comment_for("bash"), (None, None));
+    }
+
+    /// 行内块注释（同行开始和结束）。
+    #[test]
+    fn inline_block_comment() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line("let x = 1; /* inline */ y", "rust", &c, &mut st);
+        assert!(
+            out.contains("38;2;150;160;164m/* inline */"),
+            "行内块注释染色: {out:?}"
+        );
+        assert!(!st.in_block, "行内块注释不跨行");
+    }
+
+    /// 空行原样返回。
+    #[test]
+    fn empty_line() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line("", "rust", &c, &mut st);
+        assert_eq!(out, "");
+    }
+
+    /// 运算符后的负数不被误识别为标识符。
+    #[test]
+    fn negative_after_operator() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line("let x = -5;", "rust", &c, &mut st);
+        assert!(
+            out.contains("38;2;104;183;141m-5"),
+            "运算符后负数: {out:?}"
+        );
+    }
+
+    /// 字符串后紧跟标识符不混淆。
+    #[test]
+    fn string_followed_by_identifier() {
+        let c = colors();
+        let mut st = BlockCommentState::default();
+        let out = highlight_line(r#"let s = "hi" + x;"#, "rust", &c, &mut st);
+        assert!(out.contains(r#"38;2;229;196;122m"hi""#), "字符串: {out:?}");
+        assert!(out.contains("38;2;105;173;208mlet"), "关键字: {out:?}");
+    }
+
+    /// `collect_number` 从负号开始。
+    #[test]
+    fn collect_number_from_minus() {
+        let (end, body) = collect_number("-42abc", 0);
+        assert_eq!(body, "-42");
+        assert_eq!(end, 3);
+    }
 }

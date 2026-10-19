@@ -10410,6 +10410,8 @@ mod session_cli_tests {
     /// 且**不吞已输入文本**；全程**不触发提交**（补全不是提交）。
     #[test]
     fn p3_slash_completion_tab_navigate_and_esc() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
         let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked2 = Arc::clone(&invoked);
         let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _e, _a| {
@@ -10494,9 +10496,14 @@ mod session_cli_tests {
             backend2.frames_contain("▸ /model"),
             "↓↓ 必须把高亮移到第 3 条候选（/model）"
         );
+        let sel = crate::tui_theme::selected_sgr();
         assert!(
-            backend2.frames_contain("\u{1b}[7m"),
-            "高亮项必须反显（与选择器同一种选中视觉）"
+            !sel.is_empty(),
+            "高亮项必须有选中 SGR（非空）"
+        );
+        assert!(
+            backend2.frames_contain(&format!("\u{1b}[{sel}m")),
+            "高亮项必须含选中 SGR（{sel}）"
         );
         assert!(
             !invoked.load(std::sync::atomic::Ordering::SeqCst),

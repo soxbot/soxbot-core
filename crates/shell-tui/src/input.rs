@@ -572,4 +572,101 @@ mod tests {
         assert!(!trailing_backslash_continues("hello")); // 0 = 偶
         assert!(!trailing_backslash_continues("")); // 0 = 偶
     }
+
+    /// CJK 字符判定覆盖各 Unicode 范围。
+    #[test]
+    fn is_cjk_char_ranges() {
+        assert!(is_cjk_char('汉'));
+        assert!(is_cjk_char('\u{3040}'), "平假名");
+        assert!(is_cjk_char('\u{30a0}'), "片假名");
+        assert!(is_cjk_char('\u{ac00}'), "韩文音节");
+        assert!(is_cjk_char('\u{1100}'), "韩文字母");
+        assert!(is_cjk_char('\u{3130}'), "韩文兼容");
+        assert!(!is_cjk_char('a'));
+        assert!(!is_cjk_char('1'));
+    }
+
+    /// LineEditor::clear 和 set_text。
+    #[test]
+    fn clear_and_set_text() {
+        let mut e = LineEditor::new();
+        e.insert('a');
+        e.insert('b');
+        e.clear();
+        assert_eq!(e.text(), "");
+        e.set_text("hello");
+        assert_eq!(e.text(), "hello");
+        assert_eq!(e.pos(), 5);
+    }
+
+    /// apply_key 各 no-op 分支。
+    #[test]
+    fn apply_key_noop_branches() {
+        let mut line = String::from("keep");
+        for k in [
+            Key::Tab,
+            Key::PasteStart,
+            Key::PasteEnd,
+            Key::Other,
+            Key::Resize,
+            Key::PageUp,
+            Key::PageDown,
+            Key::CtrlHome,
+            Key::CtrlEnd,
+            Key::Wheel(0, false),
+            Key::MouseDown(0, 0),
+            Key::MouseUp(0, 0),
+            Key::MouseDrag(0, 0),
+            Key::CtrlO,
+            Key::CtrlT,
+        ] {
+            assert_eq!(apply_key(&mut line, k), EditOutcome::None);
+        }
+        assert_eq!(line, "keep");
+    }
+
+    /// LineEditor 左右边界。
+    #[test]
+    fn line_editor_left_right_boundaries() {
+        let mut e = LineEditor::new();
+        assert!(!e.left());
+        e.insert('x');
+        e.home();
+        assert!(!e.left());
+        e.end();
+        assert!(!e.right());
+    }
+
+    /// LineEditor 历史草稿恢复。
+    #[test]
+    fn line_editor_history_draft_restore() {
+        let mut e = LineEditor::new();
+        e.insert('a');
+        let _ = e.submit();
+        e.insert('d');
+        e.insert('r');
+        e.insert('a');
+        e.insert('f');
+        e.insert('t');
+        assert!(e.hist_up());
+        assert_eq!(e.text(), "a");
+        assert!(e.hist_down());
+        assert_eq!(e.text(), "draft");
+    }
+
+    /// apply_key Backspace 删除最后一个字符。
+    #[test]
+    fn backspace_deletes_last_char() {
+        let mut line = String::from("ab");
+        assert_eq!(apply_key(&mut line, Key::Backspace), EditOutcome::Edited);
+        assert_eq!(line, "a");
+    }
+
+    /// apply_key Char 控制字符不入缓冲。
+    #[test]
+    fn control_char_not_inserted() {
+        let mut line = String::from("x");
+        apply_key(&mut line, Key::Char('\u{3}'));
+        assert_eq!(line, "x", "控制字符不入缓冲");
+    }
 }
