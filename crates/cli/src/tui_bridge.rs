@@ -57,6 +57,11 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             input: *input,
             output: *output,
         }),
+        // #166：流中断重试——Push 中断标记行（不迁移 7 态；正文已在流式区，
+        // 标记行告诉用户"这段是中断的半截，正在重试"）。
+        RunEvent::StreamInterrupted { reason, .. } => {
+            UiAction::Push(format!("⚠ [流中断，正在重试…] {reason}"))
+        }
         // #152 T3：重试事件——Push 提示行（不迁移 7 态；禁止静默重试，AC-6）。
         RunEvent::Retrying { attempt, reason } => {
             UiAction::Push(format!("⟳ 第 {attempt} 次重试：{reason}"))

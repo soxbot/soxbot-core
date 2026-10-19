@@ -90,6 +90,11 @@ pub enum RunEvent {
     },
     /// Run 结束（每次 Run 恰好一次）。
     Finished(RunOutcome),
+    /// **流中断重试**（#166）：流中途错误 + 已收**纯文本**载荷（零工具执行）⇒
+    /// 可安全重试（工具执行发生在流成功后，流中断 ⇒ 零工具副作用）。
+    /// 通知呈现层：刚才那段正文是**中断的半截**（`partial_text`），正在重试。
+    /// `reason` = 末次失败文案（ProviderError Display）。
+    StreamInterrupted { partial_text: String, reason: String },
     /// #152 §6.5：第 `attempt` 次重试（1-based；**禁止静默重试**——AC-6 fail-closed）。
     /// `reason` = 末次失败的可操作文案（ProviderError Display）。
     Retrying { attempt: u32, reason: String },

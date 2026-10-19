@@ -215,6 +215,11 @@ fn make_journal_sink(
                 "node.finished",
                 serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }),
             )),
+            // #166：流中断重试留痕（回放可见；AC-6 禁止静默）。
+            E::StreamInterrupted { partial_text, reason } => Some((
+                "stream.interrupted",
+                serde_json::json!({ "reason": reason, "partial_len": partial_text.len() }),
+            )),
             // #152 T3：重试留痕（回放可见；AC-6 禁止静默重试）。
             E::Retrying { attempt, reason } => Some((
                 "run.retrying",
@@ -1474,10 +1479,12 @@ impl RpcProjector {
             // 无对应体 ⇒ 跳过（诚实不出帧）。
             // #151：AdvisingFinished 无独立 wire 体——TUI/journal 直接消费事件流（T3）。
             // #152 T3：Retrying 决定**不上 wire**（§13 #3，仅进程内事件）⇒ 归入跳过组。
+            // #166：StreamInterrupted 同 Retrying——仅进程内事件，不上 wire。
             RunEvent::RoundStarted(_)
             | RunEvent::ReasoningDelta(_)
             | RunEvent::AdvisingFinished { .. }
             | RunEvent::Retrying { .. }
+            | RunEvent::StreamInterrupted { .. }
             // ADR-031：后台任务事件 M1 不上 wire（M2/M3 TUI 呈现接入）。
             | RunEvent::BackgroundTaskQueued { .. }
             | RunEvent::BackgroundTaskStarted { .. }

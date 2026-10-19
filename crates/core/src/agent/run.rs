@@ -416,11 +416,42 @@ impl<'a> AgentLoop<'a> {
             }
             if let Some(e) = stream_error {
                 // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
-                // #152 §6.5：已收有效载荷（TextDelta/ToolCallDelta/Usage）⇒ 不可重试
-                //（正文可能已上屏/已落盘；AC-7b）——零有效载荷（首字节/静默/坏载荷）
-                // ⇒ 可重试，重新走同一请求。
+                // #166 放宽 AC-7b：已收**纯文本**载荷（零工具执行）+ 可重试错误 ⇒
+                // 可安全重试。理由：工具执行发生在流成功后（line 489+），流中断 ⇒
+                // 本轮零工具副作用（幂等性安全）；唯一副作用是已发 TextDelta（事件流），
+                // 通过 StreamInterrupted 事件通知呈现层标记中断。
+                // 仍不可重试：有 ToolCallDelta（has_pending）——半截工具调用不可执行，
+                // 且 payload 语义不明确。
                 let got_payload =
                     !round_text.is_empty() || acc.has_pending() || stream_usage.is_some();
+                let text_only = !round_text.is_empty() && !acc.has_pending();
+                if text_only && attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() {
+                    // #166：通知呈现层中断 + 回退本轮已累积的正文（防止重试成功后
+                    // final_text 含中断的半截 + 新正文 ⇒ 重复）。
+                    on_event(&RunEvent::StreamInterrupted {
+                        partial_text: round_text.clone(),
+                        reason: e.to_string(),
+                    });
+                    // 回退 final_text 本轮增量（保留之前轮次的累积）。
+                    let rollback_len = round_text.len();
+                    if final_text.len() >= rollback_len {
+                        final_text.truncate(final_text.len() - rollback_len);
+                    }
+                    attempt += 1;
+                    on_event(&RunEvent::Retrying {
+                        attempt,
+                        reason: e.to_string(),
+                    });
+                    retry_total += 1;
+                    last_retry_reason = Some(e.to_string());
+                    sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
+                    if cancel.load(Ordering::SeqCst) {
+                        outcome = RunOutcome::Failed(e.to_string());
+                        break;
+                    }
+                    retry_in_progress = true;
+                    continue;
+                }
                 if !got_payload && attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() {
                     attempt += 1;
                     on_event(&RunEvent::Retrying {
@@ -2907,17 +2938,22 @@ mod tests {
         assert_eq!(report.outcome, RunOutcome::Succeeded);
     }
 
-    /// TC-AC7b-1 配套（真实流中断）：已收 TextDelta 后 IO 错误 ⇒ **不重试**
-    ///（请求计数 == 1、零 Retrying、终态 Failed）——正文可能已上屏/已落盘（§6.5）。
+    /// #166（放宽 AC-7b）：已收**纯文本**载荷 + 流中途 IO 错误 + 可重试 ⇒ **重试**。
+    /// 第一次：发半截正文后 IO 错误 ⇒ 发 `StreamInterrupted` + `Retrying` + 重试。
+    /// 第二次：完整成功 ⇒ `Succeeded`。关键锚点：
+    /// - 请求计数 == 2（1 原始 + 1 重试）
+    /// - `StreamInterrupted` 事件发出（partial_text 非空）
+    /// - `Retrying` 事件发出
+    /// - 终态 `Succeeded`
     #[test]
-    fn tc_t3_midstream_error_no_retry() {
+    fn tc_t3_midstream_text_only_error_retries() {
         // 首块：合法正文；随后 IO 错误（ChatStream 读错误 ⇒ ProviderError::Network，
-        // is_retryable = true——若门控失效会被重试 3 次，请求计数 == 4）。
+        // is_retryable = true + 纯文本 + 零工具 ⇒ 可重试）。
         struct BodyThenError(std::io::Cursor<Vec<u8>>);
         impl std::io::Read for BodyThenError {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                 match self.0.read(buf)? {
-                    0 => Err(std::io::Error::other("对端异常断开")), // EOF ⇒ 中断
+                    0 => Err(std::io::Error::other("对端异常断开")),
                     n => Ok(n),
                 }
             }
@@ -2934,10 +2970,11 @@ mod tests {
                 self.0.consume(amt);
             }
         }
-        struct MidFailTransport {
+        // 第一次：半截正文 + IO 错误；第二次：完整成功。
+        struct MidFailThenOk {
             served: AtomicUsize,
         }
-        impl ChatTransport for MidFailTransport {
+        impl ChatTransport for MidFailThenOk {
             fn stream(
                 &self,
                 _sel: &SelectedModel,
@@ -2945,15 +2982,219 @@ mod tests {
                 _use_tools: bool,
             ) -> Result<ChatStream, ProviderError> {
                 let n = self.served.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(n, 0, "已收载荷 ⇒ 不得重试（第二次请求即门控失效）");
-                let body = sse_content("已上屏的正文");
+                if n == 0 {
+                    // 半截正文 + IO 错误。
+                    let body = sse_content("中断的半截");
+                    Ok(ChatStream::from_buf_reader(
+                        crate::provider::config::Api::OpenAiCompletions,
+                        Box::new(BodyThenError(std::io::Cursor::new(body.into_bytes()))),
+                    ))
+                } else {
+                    // 完整成功。
+                    let body = format!("{}{}", sse_content("完整回答"), sse_done("stop"));
+                    Ok(ChatStream::from_sse_text(
+                        crate::provider::config::Api::OpenAiCompletions,
+                        &body,
+                    ))
+                }
+            }
+        }
+        let transport = MidFailThenOk {
+            served: AtomicUsize::new(0),
+        };
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let (_d, sandbox) = fixture();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        // 重试发生：请求计数 == 2。
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            2,
+            "纯文本 + 流错误 ⇒ 重试（请求计数 == 2）"
+        );
+        let events = collector.events();
+        // StreamInterrupted 事件发出（partial_text 含中断正文）。
+        let interrupted = events
+            .iter()
+            .filter(|e| matches!(e, RunEvent::StreamInterrupted { .. }))
+            .count();
+        assert_eq!(interrupted, 1, "应发 1 次 StreamInterrupted");
+        // Retrying 事件发出。
+        let retries = events
+            .iter()
+            .filter(|e| matches!(e, RunEvent::Retrying { .. }))
+            .count();
+        assert_eq!(retries, 1, "应发 1 次 Retrying");
+        // 终态 Succeeded（重试成功）。
+        assert_eq!(report.outcome, RunOutcome::Succeeded, "{:?}", report.outcome);
+        // 中断的半截正文仍在事件流（TextDelta 已发出，不撤回——TUI 标记为中断）。
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RunEvent::TextDelta(t) if t.contains("中断的半截"))),
+        );
+        // 重试成功的正文也在事件流。
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RunEvent::TextDelta(t) if t.contains("完整回答"))),
+        );
+        // AC-7b risk_notes 不应出现（已重试，不是"已收载荷不重试"）。
+        assert!(
+            !report
+                .risk_notes
+                .iter()
+                .any(|n| n.contains("已收部分载荷，不重试")),
+            "已重试 ⇒ 不应写 AC-7b 不重试注记；risk_notes = {:?}",
+            report.risk_notes
+        );
+    }
+
+    /// #166（放宽 AC-7b）：纯文本流中断重试 **耗尽**（3 次重试全失败）⇒ 终态 `Failed`。
+    #[test]
+    fn tc_t3_midstream_text_only_retry_exhausts() {
+        struct BodyThenError(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for BodyThenError {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.read(buf)? {
+                    0 => Err(std::io::Error::other("对端异常断开")),
+                    n => Ok(n),
+                }
+            }
+        }
+        impl std::io::BufRead for BodyThenError {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                let pos = self.0.position() as usize;
+                if pos >= self.0.get_ref().len() {
+                    return Err(std::io::Error::other("对端异常断开"));
+                }
+                Ok(&self.0.get_ref()[pos..])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.0.consume(amt);
+            }
+        }
+        struct AlwaysMidFail {
+            served: AtomicUsize,
+        }
+        impl ChatTransport for AlwaysMidFail {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                self.served.fetch_add(1, Ordering::SeqCst);
+                let body = sse_content("中断的半截");
                 Ok(ChatStream::from_buf_reader(
                     crate::provider::config::Api::OpenAiCompletions,
                     Box::new(BodyThenError(std::io::Cursor::new(body.into_bytes()))),
                 ))
             }
         }
-        let transport = MidFailTransport {
+        let transport = AlwaysMidFail {
+            served: AtomicUsize::new(0),
+        };
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let (_d, sandbox) = fixture();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        // 3 次重试耗尽：请求计数 == 4（1 原始 + 3 重试）。
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            4,
+            "退避上限 3 次 ⇒ 请求计数 == 4"
+        );
+        let events = collector.events();
+        let retries = events
+            .iter()
+            .filter(|e| matches!(e, RunEvent::Retrying { .. }))
+            .count();
+        assert_eq!(retries, 3, "恰 3 次重试事件");
+        // 终态 Failed（重试耗尽）。
+        assert!(
+            matches!(report.outcome, RunOutcome::Failed(_)),
+            "{:?}",
+            report.outcome
+        );
+    }
+
+    /// #166 不变量：有 ToolCallDelta（`has_pending`）+ 流错误 ⇒ **仍不重试**（AC-7b 保留）。
+    /// 半截工具调用不可执行，且 payload 语义不明确——不能安全重试。
+    #[test]
+    fn tc_t3_midstream_with_tool_delta_still_no_retry() {
+        struct BodyThenError(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for BodyThenError {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.read(buf)? {
+                    0 => Err(std::io::Error::other("对端异常断开")),
+                    n => Ok(n),
+                }
+            }
+        }
+        impl std::io::BufRead for BodyThenError {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                let pos = self.0.position() as usize;
+                if pos >= self.0.get_ref().len() {
+                    return Err(std::io::Error::other("对端异常断开"));
+                }
+                Ok(&self.0.get_ref()[pos..])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.0.consume(amt);
+            }
+        }
+        struct MidFailWithTool {
+            served: AtomicUsize,
+        }
+        impl ChatTransport for MidFailWithTool {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                let n = self.served.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(n, 0, "有 ToolCallDelta ⇒ 不得重试（第二次请求即门控失效）");
+                // 正文 + 工具调用增量（has_pending = true）⇒ 非纯文本 ⇒ 不可重试。
+                let body = format!("{}{}", sse_content("正文"), sse_tool_call(0, None, Some("fs_read"), ""));
+                Ok(ChatStream::from_buf_reader(
+                    crate::provider::config::Api::OpenAiCompletions,
+                    Box::new(BodyThenError(std::io::Cursor::new(body.into_bytes()))),
+                ))
+            }
+        }
+        let transport = MidFailWithTool {
             served: AtomicUsize::new(0),
         };
         let model = sel();
@@ -2977,27 +3218,20 @@ mod tests {
         assert_eq!(
             transport.served.load(Ordering::SeqCst),
             1,
-            "已收载荷 + 流错误 ⇒ 请求计数 == 1（未重试）"
+            "有 ToolCallDelta ⇒ 请求计数 == 1（未重试）"
         );
         let retries = collector
             .events()
             .iter()
             .filter(|e| matches!(e, RunEvent::Retrying { .. }))
             .count();
-        assert_eq!(retries, 0, "已收载荷 ⇒ 零 Retrying");
+        assert_eq!(retries, 0, "有工具增量 ⇒ 零 Retrying（AC-7b 保留）");
         assert!(
             matches!(report.outcome, RunOutcome::Failed(_)),
             "{:?}",
             report.outcome
         );
-        // 已收正文保留（事件面透传，AC-2 口径）。
-        assert!(
-            collector
-                .events()
-                .iter()
-                .any(|e| matches!(e, RunEvent::TextDelta(t) if t.contains("已上屏的正文"))),
-        );
-        // #152 T5：AC-7b ③ 注记——不重试必须在契约里写明（禁止静默）。
+        // AC-7b ③ 注记仍写明（禁止静默）。
         assert!(
             report
                 .risk_notes
