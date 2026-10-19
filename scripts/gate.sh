@@ -178,12 +178,13 @@ coverage_enforce_thresholds() {
   # 数据源选 JSON totals（不用文本表：--summary-only 下分支列会被裁掉 ⇒ 取不到分支覆盖）
   # ⚠ 用 `cargo llvm-cov --workspace --json` 而非 `cargo llvm-cov report --json`：
   #    report 子命令读默认 target/ 的 stale profraw（与 --workspace 步骤的 target/llvm-cov-target/ 不同源）；
-  #    --workspace 会重跑测试生成 fresh profraw（与 HTML 步骤同源），确保排除清单生效。
+  #    --workspace --lib --tests 会重跑测试生成 fresh profraw（与 HTML 步骤同源），确保排除清单生效。
+  #    用 --lib --tests 排除 --bins（soxbot 二进制在无 tty 下启动失败）。
   #    代价：多跑一次测试（~2min），但正确性优先（R3：不伪造门禁）。
   if [ -n "$want_regex" ]; then
-    json="$(cargo llvm-cov --workspace --json --summary-only --ignore-filename-regex "$want_regex" 2>/dev/null)" || json=""
+    json="$(cargo llvm-cov --workspace --lib --tests --json --summary-only --ignore-filename-regex "$want_regex" 2>/dev/null)" || json=""
   else
-    json="$(cargo llvm-cov --workspace --json --summary-only 2>/dev/null)" || json=""
+    json="$(cargo llvm-cov --workspace --lib --tests --json --summary-only 2>/dev/null)" || json=""
   fi
   if [ -z "$json" ]; then
     printf 'coverage: **fail-closed**：取不到 JSON 汇总（缺仪器/缺报告）→ FAIL\n'
@@ -258,18 +259,18 @@ run_coverage() {
   mkdir -p "$out_dir"
   printf 'coverage: 排除清单有效正则 = [%s]（载体 scripts/coverage-ignore.txt；Issue #4 §4.4）\n' "${regex:-<空>}"
   if [ -n "$regex" ]; then
-    cargo llvm-cov --workspace --html --output-dir "$out_dir" --ignore-filename-regex "$regex" || return 1
+    cargo llvm-cov --workspace --lib --tests --html --output-dir "$out_dir" --ignore-filename-regex "$regex" || return 1
   else
     printf 'coverage: 排除清单为空集 → 不传 --ignore-filename-regex（避免空正则匹配全部文件）\n'
-    cargo llvm-cov --workspace --html --output-dir "$out_dir" || return 1
+    cargo llvm-cov --workspace --lib --tests --html --output-dir "$out_dir" || return 1
   fi
   if [ ! -f "${out_dir}/html/index.html" ]; then
     printf 'coverage: 报告未落盘（期望 %s/html/index.html）\n' "$out_dir"
     return 1
   fi
   printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
-  # 汇总数字打印（用 --workspace 确保与阈值数据同源；report 读 stale profraw）
-  cargo llvm-cov --workspace report --summary-only 2>/dev/null || printf 'coverage: 警告：汇总数字打印失败\n'
+  # 汇总数字打印（用 --workspace --lib --tests 确保与阈值数据同源；report 读 stale profraw）
+  cargo llvm-cov --workspace --lib --tests report --summary-only 2>/dev/null || printf 'coverage: 警告：汇总数字打印失败\n'
   # TG-4：阈值强制 + 缺仪器 fail-closed（取代原"报告落盘即通过"）
   coverage_enforce_thresholds "$regex" || return 1
   if rustc --version 2>/dev/null | grep -q nightly; then
