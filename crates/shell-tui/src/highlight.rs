@@ -80,7 +80,6 @@ pub fn highlight_line(
             }
             // 块注释续行（未找到结束标记）：整行染色
             push_colored(&mut out, &line[i..], &colors.comment);
-            i = bytes.len();
             break;
         }
         // 块注释开始
@@ -100,7 +99,6 @@ pub fn highlight_line(
             // 未结束 ⇒ 进块注释状态
             push_colored(&mut out, &line[i..], &colors.comment);
             state.in_block = true;
-            i = bytes.len();
             break;
         }
         // 行注释
@@ -108,7 +106,6 @@ pub fn highlight_line(
             && line[i..].starts_with(ct)
         {
             push_colored(&mut out, &line[i..], &colors.comment);
-            i = bytes.len();
             break;
         }
         let c = bytes[i];
