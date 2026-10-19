@@ -1003,17 +1003,23 @@ mod tests {
         c.lines(&mut d, 60, None);
         // push_text 合并进末尾块 ⇒ 只有 1 块重渲染（末尾 Text block）。
         assert_eq!(c.renders(), 2, "末尾块内容变 ⇒ 1 块重渲染");
-        c.lines(&mut d, 40, None);
         // 宽度变 ⇒ 所有块缓存失效（width 是全局键）。
-        assert!(c.renders() > 2, "宽度变 ⇒ 块重渲染");
+        // 注意用**前后快照差**而非绝对计数：并行测试的 lock_colors 复位基线会
+        // bump 全局 revision，干扰跨锁窗口的 renders 绝对值（全套件并行时实测）。
+        let r0 = c.renders();
+        c.lines(&mut d, 40, None);
+        assert!(c.renders() > r0, "宽度变 ⇒ 块重渲染");
+        let r1 = c.renders();
         c.lines(&mut d, 40, Some("/tmp"));
-        assert!(c.renders() > 3, "home 变 ⇒ 块重渲染");
+        assert!(c.renders() > r1, "home 变 ⇒ 块重渲染");
         crate::tui_theme::install(crate::tui_theme::built_in("light"));
+        let r2 = c.renders();
         c.lines(&mut d, 40, Some("/tmp"));
-        assert!(c.renders() > 4, "主题变 ⇒ 块重渲染");
+        assert!(c.renders() > r2, "主题变 ⇒ 块重渲染");
         d.toggle_tools();
+        let r3 = c.renders();
         c.lines(&mut d, 40, Some("/tmp"));
-        assert!(c.renders() > 5, "折叠态变 ⇒ 块重渲染");
+        assert!(c.renders() > r3, "折叠态变 ⇒ 块重渲染");
         // 复原主题（其它用例依赖缺省暗色）。
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
     }
