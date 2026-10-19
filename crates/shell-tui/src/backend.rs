@@ -464,17 +464,18 @@ impl Terminal {
     /// `doc_lines` = 文档渲染行（已含宽度换行、已剥标记）；活动区帧由 `ctx` 现构。
     /// 布局：**文档窗口在上、活动区钉在屏底**（文档不足一屏时上方补空行 ⇒ 活动区
     /// 位置稳定，不随内容多少上下跳）。宽度换行由文档层负责（进屏已禁自动换行）。
+    /// **#166-perf**：`frame` = 调用方已构好的活动区帧（避免本函数再构一次 build_frame）。
     pub fn paint_document(
         &mut self,
         doc_lines: &[String],
         ctx: &render::FrameCtx,
+        frame: &str,
     ) -> std::io::Result<()> {
         if !self.is_fullscreen() {
             return Ok(());
         }
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         self.height = h;
-        let frame = render::build_frame(ctx);
         let frame_lines: Vec<&str> = frame.split("\r\n").collect();
         let avail = (h as usize).saturating_sub(frame_lines.len());
         // 文档窗口贴活动区之上：只取尾部 avail 行，不足则上方补空行。
@@ -1600,7 +1601,7 @@ mod tests {
             width: 80,
             height: 24,
         };
-        t.paint_document(&["文档行".to_string()], &ctx)
+        t.paint_document(&["文档行".to_string()], &ctx, "")
             .expect("no-op");
         assert!(t.last_doc_frame.is_none(), "regular 不得记录自绘帧");
         t.leave_dump(&["文档行".to_string()], 10, None)

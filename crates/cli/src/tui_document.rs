@@ -1335,9 +1335,9 @@ mod tests {
 
         // ═══ 第二阶段：测完整纯逻辑单帧（build_frame + rows.lines）═══
         // 真实主循环每帧：resolve_menu(O(1)) → build_frame(O(pending)) → rows.lines(O(blocks))
-        // fullscreen 模式 build_frame 调两次（count + paint_document 内部）。
+        // **#166-perf**：build_frame 现在每帧只调一次（传入 paint_document 复用）。
         // 本阶段测 build_frame 对大 pending 的开销 + 组合开销。
-        eprintln!("\n  ═══ 完整纯逻辑单帧（build_frame ×2 + rows.lines）═══");
+        eprintln!("\n  ═══ 完整纯逻辑单帧（build_frame ×1 + rows.lines）═══");
         let mut d100 = build_session(100);
         let mut rows100 = RowCache::new();
         let _ = rows100.lines(&mut d100, width, None); // 填充缓存
@@ -1383,18 +1383,15 @@ mod tests {
         let n_frames = 100;
         let t0 = std::time::Instant::now();
         for _ in 0..n_frames {
-            // 模拟主循环 4296 行：build_frame 仅为 count
-            let _frame_rows = soxbot_shell_tui::render::build_frame(&ctx)
-                .split("\r\n")
-                .count();
+            // **#166-perf**：build_frame 只调一次——行数计算 + paint_document 复用同一帧。
+            let _frame_str = soxbot_shell_tui::render::build_frame(&ctx);
+            let _frame_rows = _frame_str.split("\r\n").count();
             // 模拟 rows.lines（空闲帧全命中）
             let _ = rows100.lines(&mut d100, width, None);
-            // 模拟 paint_document 内部 477 行：又一次 build_frame
-            let _frame = soxbot_shell_tui::render::build_frame(&ctx);
         }
         let per_frame = t0.elapsed() / n_frames;
         eprintln!(
-            "  100轮会话 完整纯逻辑单帧: {:?}/帧 (build_frame×2 + rows.lines)",
+            "  100轮会话 完整纯逻辑单帧: {:?}/帧 (build_frame×1 + rows.lines)",
             per_frame
         );
         eprintln!(
@@ -1446,7 +1443,7 @@ mod tests {
                 let _ = soxbot_shell_tui::render::build_frame(&ctx_big);
             }
             let per = t0.elapsed() / n;
-            eprintln!("  pending={n_lines:>5}行  build_frame={per:?}  (×2/帧 = {:?})", per * 2);
+            eprintln!("  pending={n_lines:>5}行  build_frame={per:?}  (×1/帧 = {:?})", per);
         }
     }
 }

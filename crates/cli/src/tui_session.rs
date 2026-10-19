@@ -107,12 +107,14 @@ pub trait TermBackend {
         false
     }
     /// **#142 DOC-1**：整屏自绘一帧（`lines` = 文档窗口行）。
+    /// **#166-perf**：`frame` = 调用方已构好的活动区帧（避免本函数再构一次）。
     fn paint_document(
         &mut self,
         lines: &[String],
         ctx: &soxbot_shell_tui::render::FrameCtx,
+        frame: &str,
     ) -> std::io::Result<()> {
-        let _ = (lines, ctx);
+        let _ = (lines, ctx, frame);
         Ok(())
     }
     /// **#142 DOC-1**：退出前把 transcript dump 回主屏（regular = no-op：历史本就在 scrollback）。
@@ -164,8 +166,9 @@ impl TermBackend for Terminal {
         &mut self,
         lines: &[String],
         ctx: &soxbot_shell_tui::render::FrameCtx,
+        frame: &str,
     ) -> std::io::Result<()> {
-        Terminal::paint_document(self, lines, ctx)
+        Terminal::paint_document(self, lines, ctx, frame)
     }
     fn leave_dump(
         &mut self,
@@ -4293,9 +4296,9 @@ pub fn run_tui(
             }
             let _perf_paint = if perf_probe { Some(std::time::Instant::now()) } else { None };
             // 文档区可用行 = 屏高 - 活动区帧行数（帧固定 5 行；极端窄屏由 backend 兜底）。
-            let frame_rows = soxbot_shell_tui::render::build_frame(&ctx)
-                .split("\r\n")
-                .count();
+            // **#166-perf**：构帧一次——用于行数计算 + 传给 paint_document（省一次全量构帧）。
+            let frame_str = soxbot_shell_tui::render::build_frame(&ctx);
+            let frame_rows = frame_str.split("\r\n").count();
             let doc_rows = h.saturating_sub(frame_rows).max(1);
             // #142 DOC-3（AC-3-1）：重排策略**照 pi `updateLayout`**——跟随尾部 ⇒ 钉底
             // （`clamp` 内 `stick_bottom` 分支即钉 `max_top`）；手动上滚（已脱离跟随）⇒
@@ -4351,7 +4354,7 @@ pub fn run_tui(
                     }
                 }
             }
-            let _ = backend.paint_document(&window, &ctx);
+            let _ = backend.paint_document(&window, &ctx, &frame_str);
             // #166-perf-probe：paint_document 计时
             if let Some(tp) = _perf_paint {
                 let us = tp.elapsed().as_micros() as u64;
@@ -4667,11 +4670,12 @@ mod tests {
             &mut self,
             lines: &[String],
             ctx: &soxbot_shell_tui::render::FrameCtx,
+            frame: &str,
         ) -> std::io::Result<()> {
             // 文档窗口行单独记账（折叠态断言用），活动区帧仍进 frames（既有断言口径不变）。
+            let _ = ctx;
             self.docs.lock().unwrap().push(lines.to_vec());
-            let frame = render::build_frame(ctx);
-            self.frames.lock().unwrap().push(frame);
+            self.frames.lock().unwrap().push(frame.to_string());
             Ok(())
         }
         fn leave_dump(
