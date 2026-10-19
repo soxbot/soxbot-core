@@ -10,7 +10,7 @@
 //! 4. 状态行（7 态）
 //! 5. 输入行（缓冲 + 块光标）
 
-use std::io::{Stdout, Write as _};
+use std::io::{BufWriter, Stdout, Write as _};
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
@@ -83,6 +83,78 @@ pub enum Key {
 ///
 /// 输入 `(swallowing, left, code, modifiers)` ⇒ 输出
 /// `(吞除中?, 剩余预算, 该事件是否应丢弃)`。
+/// 把 crossterm `Event` 翻译成 `Key`（输入线程用——纯函数无状态）。
+/// `Event::Paste` 特殊处理：返回 `Some(Key::PasteStart)`，**不**拆字符——
+/// 主线程 `poll_key` 收到 `PasteStart` 后标记 `pasting=true`，
+/// 后续 `poll_key` 从 `paste_queue` 逐枚返回字符 + `PasteEnd`。
+/// 但输入线程无法写主线程的 `paste_queue`（它归 `Terminal` struct 私有）⇒
+/// `Paste` 事件改为在输入线程内拆成 `Key::PasteStart` + 逐个 `Key::Char` + `Key::PasteEnd`，
+/// 全部推入 channel，主线程的 `poll_key` 逐枚取出。
+fn translate_event(ev: &Event) -> Vec<Key> {
+    match ev {
+        Event::Key(KeyEvent {
+            code,
+            modifiers,
+            kind: KeyEventKind::Press,
+            ..
+        }) => {
+            vec![match (code, modifiers) {
+                (KeyCode::Esc, _) => Key::Esc,
+                (KeyCode::Enter, _) => Key::Enter,
+                (KeyCode::Tab, _) => Key::Tab,
+                (KeyCode::Backspace, _) => Key::Backspace,
+                (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlC,
+                (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlO,
+                (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlT,
+                (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlJ,
+                (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Key::Home,
+                (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Key::End,
+                (KeyCode::Left, _) => Key::Left,
+                (KeyCode::Right, _) => Key::Right,
+                (KeyCode::Up, _) => Key::Up,
+                (KeyCode::Down, _) => Key::Down,
+                (KeyCode::Home, m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlHome,
+                (KeyCode::End, m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlEnd,
+                (KeyCode::PageUp, _) => Key::PageUp,
+                (KeyCode::PageDown, _) => Key::PageDown,
+                (KeyCode::Home, _) => Key::Home,
+                (KeyCode::End, _) => Key::End,
+                (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => Key::Char(*c),
+                _ => Key::Other,
+            }]
+        }
+        Event::Resize(_, _) => vec![Key::Resize],
+        Event::Mouse(me) => vec![match me.kind {
+            MouseEventKind::ScrollUp => Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT)),
+            MouseEventKind::ScrollDown => Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT)),
+            MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                Key::MouseDown(me.column as usize, me.row as usize)
+            }
+            MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
+                Key::MouseUp(me.column as usize, me.row as usize)
+            }
+            MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
+                Key::MouseDrag(me.column as usize, me.row as usize)
+            }
+            _ => Key::Other,
+        }],
+        // #112-P6f：bracketed paste——拆成 PasteStart → 逐字符 → PasteEnd，
+        // 全部推入 channel。主线程 poll_key 逐枚取出：
+        // PasteStart → 标记 pasting；逐字符 → paste_queue；PasteEnd → 结束态。
+        Event::Paste(data) => {
+            let mut keys = vec![Key::PasteStart];
+            for c in data.chars() {
+                if !c.is_control() || c == '\n' {
+                    keys.push(Key::Char(c));
+                }
+            }
+            keys.push(Key::PasteEnd);
+            keys
+        }
+        _ => vec![],
+    }
+}
+
 /// 起始：`Alt+]`（crossterm 把 `ESC ]` 解析成 Alt+']'）。
 /// 终止：Alt+'\'（ST）或 Ctrl+G（BEL）或预算耗尽。
 fn osc_swallow_step(
@@ -134,7 +206,7 @@ pub enum TuiMode {
 /// 终端搜索白得；屏上活动区（输入行+状态栏）由 [`draw`] 从屏底上起重绘。
 /// Drop 兜底还原（复位色/显光标/关 raw）。
 pub struct Terminal {
-    out: Stdout,
+    out: BufWriter<Stdout>,
     /// 上一活动区帧（无变化不重绘，消除高频闪烁；#94）。
     last_frame: Option<String>,
     /// 上次活动区行数（含尾部空行清残影范围）。
@@ -166,6 +238,39 @@ pub struct Terminal {
     paste_queue: std::collections::VecDeque<char>,
     /// paste 队列正在输出（已发 `PasteStart`，未发 `PasteEnd`）。
     pasting: bool,
+    /// **输入线程解耦**（根治会话变长后输入丢失）：专用线程持续
+    /// `crossterm::event::read()`，把解析后的 `Key` 推入 `key_rx` channel。
+    /// 主线程从 channel 读，draw 期间按键安全缓存在 channel 里不丢失。
+    key_rx: std::sync::mpsc::Receiver<Key>,
+    /// 输入线程句柄（`leave` 时发送停止信号并 join）。
+    input_thread: Option<std::thread::JoinHandle<()>>,
+    /// 输入线程停止信号（`true` ⇒ 线程退出 read 循环）。
+    input_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// **#166-render-thread 渲染线程解耦**：渲染独立线程，主线程只标记 dirty。
+    /// 渲染线程从 `render_buf` 取最新帧写终端——主线程 poll_key 永不因渲染阻塞。
+    render_buf: std::sync::Arc<std::sync::Mutex<RenderPayload>>,
+    /// 渲染线程句柄（`leave` 时停止并 join）。
+    render_thread: Option<std::thread::JoinHandle<()>>,
+    /// 渲染线程停止信号。
+    render_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// **#166-render-thread**：渲染线程的一次载荷（主线程 → 渲染线程）。
+#[derive(Clone, Default)]
+struct RenderPayload {
+    /// 屏幕行（文档窗口 + 活动区帧）。
+    screen_lines: Vec<String>,
+    /// 光标位置（0 基 `(col, row)`；`None` = 不变）。
+    cursor: Option<(usize, usize)>,
+    /// 有新载荷待渲染（主线程设 true，渲染线程取后清 false）。
+    dirty: bool,
+    /// **#166-render-thread**：原始序列直写（OSC 52 剪贴板等）——渲染线程写完再绘帧。
+    raw_writes: Vec<String>,
+    /// **#166-on_resize-fix**：强制渲染线程全量重绘（清其 `last_frame` 差分基准）。
+    /// `on_resize()` 清物理屏幕后，渲染线程缓存的 `last_frame` 仍残留旧帧——
+    /// 若新帧的边框/状态栏行恰好与旧帧相同，差分早退跳过写，屏上这些行就空了
+    /// （`/new` / `/fork` / `/clone` 后边框消失的根因）。
+    force_full: bool,
 }
 
 impl Terminal {
@@ -180,7 +285,7 @@ impl Terminal {
     /// （初始即空白 ⇒ 不必 `Clear`）。光标保持**可见**——IME 候选窗锚定硬件光标
     /// （P6b 再精确定位到插入位；本波先钉活动区底行）。
     pub fn enter_mode(mode: TuiMode) -> std::io::Result<Self> {
-        let mut out = std::io::stdout();
+        let mut out = BufWriter::new(std::io::stdout());
         enable_raw_mode()?;
         // #142 DOC-2：鼠标上报只在全屏开（regular 保持零行为变化）。
         let mut mouse: Option<&'static str> = None;
@@ -213,6 +318,117 @@ impl Terminal {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         // 初始无内容：活动区（6 行状态区）钉屏底。
         let content_row = h.saturating_sub(6);
+        // **输入线程解耦**：spawn 专用线程持续读 crossterm 事件，推入 channel。
+        // 主线程不再调 `crossterm::event::poll/read`——draw/commit/事件排空期间
+        // 按键安全缓存在 channel 里，根治「会话变长后 draw 变慢 → 按键丢失」。
+        let (key_tx, key_rx) = std::sync::mpsc::channel::<Key>();
+        let input_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = std::sync::Arc::clone(&input_stop);
+        let input_thread = std::thread::Builder::new()
+            .name("soxbot-input".to_string())
+            .spawn(move || {
+                let mut swallowing_osc = false;
+                let mut osc_swallow_left: u32 = 0;
+                while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                    // poll 阻塞最多 50ms——短到无感、长到不忙等。
+                    // 线程退出靠 stop 信号——poll 超时后检查信号再循环。
+                    match crossterm::event::poll(std::time::Duration::from_millis(50)) {
+                        Ok(true) => {}
+                        _ => continue,
+                    }
+                    // 一次性排干就绪事件（减少 poll→read 的往返开销）。
+                    // #166：内层 read() 无超时，若 stdin 是不完整事件（OSC 应答
+                    // 残留、半截 paste、Sixel 流）会永久阻塞 → leave() 的 join 死锁。
+                    //
+                    // #166-fix2（输入卡顿）：第一读直接 read（外层 poll 已确认就绪，
+                    // 不会有死锁风险）；后续排干用 poll(ZERO) 非阻塞检查——有就立即读，
+                    // 无就 break。避免每次按键都等 50ms（快打 3-4 键累计 150-200ms 延迟）。
+                    // 死锁兜底仍由 leave() 的 join_timeout(200ms) 兜。
+                    let mut first = true;
+                    loop {
+                        if !first {
+                            match crossterm::event::poll(Duration::ZERO) {
+                                Ok(true) => {}
+                                _ => break,
+                            }
+                        }
+                        first = false;
+                        let ev = match crossterm::event::read() {
+                            Ok(ev) => ev,
+                            Err(_) => break,
+                        };
+                        // OSC 应答过滤（终端配色查询回吐被 crossterm 解析成 Alt+']' + 逐字符）。
+                        if let Event::Key(KeyEvent {
+                            code,
+                            modifiers,
+                            kind: KeyEventKind::Press,
+                            ..
+                        }) = &ev
+                        {
+                            let (sw, left, drop) =
+                                osc_swallow_step(swallowing_osc, osc_swallow_left, *code, *modifiers);
+                            swallowing_osc = sw;
+                            osc_swallow_left = left;
+                            if drop {
+                                continue;
+                            }
+                        }
+                        let keys = translate_event(&ev);
+                        for k in keys {
+                            if key_tx.send(k).is_err() {
+                                return; // 主线程走了（channel 断）⇒ 线程退出。
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("spawn input thread");
+        // **#166-render-thread**：渲染线程——独立写终端，主线程只标记 dirty。
+        // 主线程 poll_key 永不因 paint_frame 阻塞 → 输入零延迟（根因修复）。
+        // 渲染线程拥有 `out: BufWriter<Stdout>` 的独占写权——主线程不再直接写 stdout
+        // （退出路径 leave/leave_dump 除外，退出时渲染线程已停）。
+        let render_buf = std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default()));
+        let render_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rb_clone = std::sync::Arc::clone(&render_buf);
+        let rs_clone = std::sync::Arc::clone(&render_stop);
+        let mut render_out = std::io::BufWriter::new(std::io::stdout());
+        let render_thread = std::thread::Builder::new()
+            .name("soxbot-render".to_string())
+            .spawn(move || {
+                let mut last_frame: Option<Vec<String>> = None;
+                while !rs_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                    let payload = {
+                        let mut buf = rb_clone.lock().expect("render lock");
+                        if !buf.dirty {
+                            drop(buf);
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                            continue;
+                        }
+                        buf.dirty = false;
+                        std::mem::take(&mut *buf)
+                    };
+                    // 先写原始序列（OSC 52 剪贴板等）——写完再绘帧，同一 stdout 不竞争。
+                    for seq in &payload.raw_writes {
+                        let _ = render_out.write_all(seq.as_bytes());
+                        let _ = render_out.flush();
+                    }
+                    // #166-on_resize-fix：force_full 时清差分基准——`on_resize` 已清物理屏，
+                    // 但渲染线程的 last_frame 仍缓存旧帧 ⇒ 差分会跳过与旧帧相同的行
+                    // （边框/状态栏恰好相同 ⇒ 屏上空行）。
+                    if payload.force_full {
+                        last_frame = None;
+                    }
+                    // 写终端（同步输出 + 差分）——只写变化行。
+                    let _ = crate::screen::paint_frame(
+                        &mut render_out,
+                        last_frame.as_deref(),
+                        &payload.screen_lines,
+                        payload.cursor,
+                    );
+                    last_frame = Some(payload.screen_lines);
+                }
+            })
+            .expect("spawn render thread");
         Ok(Self {
             out,
             last_frame: None,
@@ -228,6 +444,12 @@ impl Terminal {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx,
+            input_thread: Some(input_thread),
+            input_stop,
+            render_buf,
+            render_thread: Some(render_thread),
+            render_stop,
         })
     }
 
@@ -271,13 +493,14 @@ impl Terminal {
         for l in frame_lines.iter() {
             screen_lines.push((*l).to_string());
         }
-        crate::screen::paint_frame(
-            &mut self.out,
-            self.last_doc_frame.as_deref(),
-            &screen_lines,
-            cursor,
-        )?;
-        self.last_doc_frame = Some(screen_lines);
+        // **#166-render-thread**：不直接写终端——把载荷推入共享缓冲区，渲染线程异步写。
+        // 主线程从这里返回是即时的（lock + clone，不阻塞）→ poll_key 永不等渲染。
+        {
+            let mut buf = self.render_buf.lock().expect("render lock");
+            buf.screen_lines = screen_lines;
+            buf.cursor = cursor;
+            buf.dirty = true;
+        }
         Ok(())
     }
 
@@ -295,6 +518,8 @@ impl Terminal {
         if !self.is_fullscreen() {
             return Ok(());
         }
+        // **#166-render-thread**：先停渲染线程——它持有 stdout 写权，停后才能安全写。
+        self.stop_render();
         if !self.alt_down {
             crate::screen::exit_alt_screen(&mut self.out, self.mouse.is_some())?;
             self.alt_down = true;
@@ -385,6 +610,14 @@ impl Terminal {
     }
 
     /// **#142 DOC-4**：写一段**原始序列**到终端（当前用途：OSC 52 剪贴板）。
+    /// #149 P4a / #166-render-thread：OSC 52 剪贴板——通过渲染线程写出（不与渲染竞争 stdout）。
+    pub fn write_clipboard(&mut self, seq: &str) -> std::io::Result<bool> {
+        let mut buf = self.render_buf.lock().expect("render lock");
+        buf.raw_writes.push(seq.to_string());
+        buf.dirty = true;
+        Ok(true)
+    }
+
     ///
     /// 直接走 `self.out`（与绘制同一条流）⇒ 与同步输出/差分绘制不打架；写完 flush。
     pub fn write_raw(&mut self, seq: &str) -> std::io::Result<()> {
@@ -406,12 +639,23 @@ impl Terminal {
         self.last_frame = None;
         self.last_rows = 0;
         self.last_doc_frame = None;
-        self.out.flush()
+        self.out.flush()?;
+        // #166-on_resize-fix：通知渲染线程清其差分基准（last_frame）。
+        // 渲染线程有自己的 last_frame 缓存——on_resize 只清 backend 侧的 last_frame/last_doc_frame
+        // 不够，渲染线程的缓存仍残留旧帧 ⇒ 下一帧 paint_document 的边框/状态栏行若与旧帧
+        // 相同，差分早退跳过写，屏上就空了（/new /fork /clone 后边框消失的根因）。
+        {
+            let mut buf = self.render_buf.lock().expect("render lock");
+            buf.force_full = true;
+            buf.dirty = true;
+        }
+        Ok(())
     }
 
     /// 画活动区帧（#112-P6a/P6i）：组帧（纯逻辑）→ 差异检测 → 从
     /// [`Self::content_row`]（内容末尾）起重绘；空间不足时滚动腾位。
-    /// 无变化不重绘（#94）。
+    /// 无变化不重绘（#94）；#166：行级差分——帧变了但只有部分行变化时，
+    /// 只更新变化的行（旧路径全量 erase+repaint，终端 IO 量 = 全屏 × 行宽）。
     pub fn draw(&mut self, ctx: &render::FrameCtx) -> std::io::Result<()> {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         self.height = h;
@@ -434,26 +678,86 @@ impl Terminal {
             }
             return Ok(()); // 帧无变化不重绘
         }
-        let rows = frame.split("\r\n").count() as u16;
+        let new_lines: Vec<&str> = frame.split("\r\n").collect();
+        let rows = new_lines.len() as u16;
+        // #166：行级差分——行数相同 + 有旧帧 ⇒ 只更新变化的行（不 erase 全活动区）。
+        // 用户打一个字时，帧只有输入行变化 ⇒ 只写 1 行（旧路径清全屏 + 重画全帧）。
+        // 行数不同（resize / 内容区高度变化）⇒ 回退全量重绘（安全兜底）。
+        let old_lines: Option<Vec<&str>> = self
+            .last_frame
+            .as_ref()
+            .map(|f| f.split("\r\n").collect());
+        let same_row_count = old_lines
+            .as_ref()
+            .is_some_and(|o| o.len() == new_lines.len());
+
+        let bottom = self.height.saturating_sub(1);
+        let mut start = self.content_row;
+
         self.out
             .queue(crossterm::terminal::BeginSynchronizedUpdate)?;
-        // 清旧活动区（按当前坐标，滚动前完成）。
-        self.erase_active()?;
-        // 空间不足 ⇒ 滚动腾位（把屏顶内容推入 scrollback），随后所有行上移。
-        let mut start = self.content_row;
-        let need = start as u32 + rows as u32;
-        if need > self.height as u32 {
-            let scroll = (need - self.height as u32) as u16;
-            queue!(
-                self.out,
-                crossterm::cursor::MoveTo(0, self.height.saturating_sub(1)),
-                crossterm::style::Print("\r\n".repeat(scroll as usize))
-            )?;
-            start = start.saturating_sub(scroll);
+
+        if same_row_count {
+            // 行数不变 ⇒ 逐行差分。先处理滚动（行数没变但 content_row 可能需要调整）。
+            let need = start as u32 + rows as u32;
+            if need > self.height as u32 {
+                let scroll = (need - self.height as u32) as u16;
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, self.height.saturating_sub(1)),
+                    crossterm::style::Print("\r\n".repeat(scroll as usize))
+                )?;
+                start = start.saturating_sub(scroll);
+            }
+            // 逐行比较：只更新变化的行。
+            let old = old_lines.expect("same_row_count 保证旧帧存在");
+            for (i, &new_line) in new_lines.iter().enumerate() {
+                let old_line = old[i];
+                if new_line == old_line {
+                    continue; // 行不变跳过
+                }
+                let row = start.saturating_add(i as u16);
+                if row > bottom {
+                    break;
+                }
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, row),
+                    crossterm::terminal::Clear(ClearType::CurrentLine),
+                    crossterm::style::Print(new_line)
+                )?;
+            }
+        } else {
+            // 行数不同 ⇒ 全量重绘（旧路径）。
+            // 清旧活动区（按当前坐标，滚动前完成）。
+            self.erase_active()?;
+            // 空间不足 ⇒ 滚动腾位（把屏顶内容推入 scrollback），随后所有行上移。
+            let need = start as u32 + rows as u32;
+            if need > self.height as u32 {
+                let scroll = (need - self.height as u32) as u16;
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, self.height.saturating_sub(1)),
+                    crossterm::style::Print("\r\n".repeat(scroll as usize))
+                )?;
+                start = start.saturating_sub(scroll);
+            }
+            // 全量画帧。
+            for (i, &l) in new_lines.iter().enumerate() {
+                let row = start.saturating_add(i as u16);
+                if row > bottom {
+                    break;
+                }
+                queue!(
+                    self.out,
+                    crossterm::cursor::MoveTo(0, row),
+                    crossterm::terminal::Clear(ClearType::CurrentLine),
+                    crossterm::style::Print(l)
+                )?;
+            }
         }
-        // #149 P4a：从 ctx.cursor_pos + 帧算硬件光标屏位（无可见标记 ^；frame_input_cursor
-        // 反查输入行列，加 start 得屏行）。存 last_cursor 供 repaint_active 复用。
-        let bottom = self.height.saturating_sub(1);
+
+        // #149 P4a：从 ctx.cursor_pos + 帧算硬件光标屏位。
         let cursor = render::frame_input_cursor(ctx, &frame).and_then(|(col, i)| {
             let row = start.saturating_add(i);
             if row <= bottom {
@@ -463,7 +767,12 @@ impl Terminal {
             }
         });
         self.last_cursor = cursor;
-        self.paint_active_at(&frame, start, cursor)?;
+        match cursor {
+            Some((col, row)) if row <= bottom => {
+                queue!(self.out, crossterm::cursor::MoveTo(col, row))?
+            }
+            _ => queue!(self.out, crossterm::cursor::MoveTo(0, bottom))?,
+        }
         self.out.queue(crossterm::terminal::EndSynchronizedUpdate)?;
         self.out.flush()?;
         self.last_frame = Some(frame);
@@ -514,6 +823,9 @@ impl Terminal {
     /// 非阻塞读一个键事件（#94：poll 化——主循环需同时泵运行事件通道）。
     ///
     /// 无事件 ⇒ `None`。仅按 `KeyEventKind::Press` 过滤（部分终端会补发 Release）。
+    ///
+    /// **输入线程解耦**：crossterm 事件由专用输入线程读取并推入 `key_rx` channel，
+    /// 本方法只从 channel 取——主线程 draw/commit 期间按键安全缓存在 channel 里不丢失。
     pub fn poll_key(&mut self, timeout: Duration) -> std::io::Result<Option<Key>> {
         // #112-P6f：bracketed paste 缓冲——粘贴内容拆成逐字符队列，先取队列。
         // 会话层在 PasteStart..PasteEnd 之间批量插入字符、跳过补全菜单。
@@ -531,120 +843,32 @@ impl Terminal {
             }
             break;
         }
-        // #112-P6f：每轮先吞掉迟到的 OSC/CSI 应答字节（终端配色查询回吐，业主
-        // 实测：这些字节会被 crossterm 当按键写进输入行）。用**自家非阻塞读**
-        // （不得用 crossterm::event::poll——那会把字节吃进 crossterm 解析器，
-        // 随后以 Alt+']' + 逐字符吐回，反而更糟）。crossterm 尚未启动事件源时
-        // （首轮）读干即止；启动后其 mio 源与本读共用 stdin，谁先到谁拿。
-        if !crossterm::event::poll(timeout)? {
-            return Ok(None);
-        }
-        loop {
-            let ev = crossterm::event::read()?;
-            if let Event::Key(KeyEvent {
-                code,
-                modifiers,
-                kind: KeyEventKind::Press,
-                ..
-            }) = &ev
-            {
-                // #112-P6f：OSC 应答过滤（终端配色查询回吐被 crossterm 解析成
-                // Alt+']' + 逐字符，业主实测输入行被 `]10;rgb:…` 污染）。
-                // 起始 = Alt+']'（`ESC ]`）；终止 = BEL（Ctrl+G）或 ST（Alt+'\'）。
-                let (sw, left, drop) = osc_swallow_step(
-                    self.swallowing_osc,
-                    self.osc_swallow_left,
-                    *code,
-                    *modifiers,
-                );
-                self.swallowing_osc = sw;
-                self.osc_swallow_left = left;
-                if drop {
-                    if !crossterm::event::poll(Duration::ZERO)? {
-                        return Ok(None); // 本批吞完，余下等下次调用续吞
-                    }
-                    continue;
-                }
+        // 从输入线程 channel 读——有键就立即返回，无键就阻塞最多 timeout。
+        // 主线程 draw/commit 期间按键安全缓存在 channel 里不丢失（根治输入丢失）。
+        match self.key_rx.recv_timeout(timeout) {
+            Ok(Key::PasteStart) => {
+                // 输入线程对 Paste 事件拆成了 PasteStart → 逐 Char → PasteEnd。
+                // PasteStart 标记：设 pasting=true，返回 PasteStart 给会话层。
+                self.pasting = true;
+                Ok(Some(Key::PasteStart))
             }
-            return Ok(match ev {
-                Event::Key(KeyEvent {
-                    code,
-                    modifiers,
-                    kind: KeyEventKind::Press,
-                    ..
-                }) => match (code, modifiers) {
-                    (KeyCode::Esc, _) => Some(Key::Esc),
-                    (KeyCode::Enter, _) => Some(Key::Enter),
-                    // #149 P2：Tab（crossterm 独立键码，不落 `Key::Other`）。
-                    (KeyCode::Tab, _) => Some(Key::Tab),
-                    (KeyCode::Backspace, _) => Some(Key::Backspace),
-                    (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlC)
-                    }
-                    (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlO)
-                    }
-                    (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlT)
-                    }
-                    // #156：Ctrl+J = 插入换行（pi `tui.input.newLine`）。
-                    (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::CtrlJ)
-                    }
-                    (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::Home),
-                    (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Some(Key::End),
-                    (KeyCode::Left, _) => Some(Key::Left),
-                    (KeyCode::Right, _) => Some(Key::Right),
-                    (KeyCode::Up, _) => Some(Key::Up),
-                    (KeyCode::Down, _) => Some(Key::Down),
-                    // #142 DOC-2：`ctrl+home` / `ctrl+end` = 文档顶/底（先于裸 Home/End 判定）。
-                    (KeyCode::Home, m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlHome),
-                    (KeyCode::End, m) if m.contains(KeyModifiers::CONTROL) => Some(Key::CtrlEnd),
-                    (KeyCode::PageUp, _) => Some(Key::PageUp),
-                    (KeyCode::PageDown, _) => Some(Key::PageDown),
-                    (KeyCode::Home, _) => Some(Key::Home),
-                    (KeyCode::End, _) => Some(Key::End),
-                    (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::Char(c))
-                    }
-                    _ => Some(Key::Other),
-                },
-                Event::Resize(_, _) => Some(Key::Resize),
-                // #142 DOC-2：滚轮事件（仅在全屏开鼠标上报后才会到达）。
-                Event::Mouse(me) => Some(match me.kind {
-                    MouseEventKind::ScrollUp => {
-                        Key::Wheel(-1, me.modifiers.contains(KeyModifiers::ALT))
-                    }
-                    MouseEventKind::ScrollDown => {
-                        Key::Wheel(1, me.modifiers.contains(KeyModifiers::ALT))
-                    }
-                    // #142 DOC-4：左键按下 / 拖动 / 释放（坐标 0 基，SGR 1006）。
-                    MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
-                        Key::MouseDown(me.column as usize, me.row as usize)
-                    }
-                    MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
-                        Key::MouseUp(me.column as usize, me.row as usize)
-                    }
-                    MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
-                        Key::MouseDrag(me.column as usize, me.row as usize)
-                    }
-                    _ => Key::Other,
-                }),
-                // #112-P6f：bracketed paste——终端把粘贴内容包在 ESC[200~ ... ESC[201~ 中，
-                // crossterm 解析为 `Event::Paste(String)`。拆成逐字符队列，由 `poll_key`
-                // 入口的队列逻辑逐枚返回（PasteStart → 逐字符 → PasteEnd）。
-                Event::Paste(data) => {
-                    self.paste_queue.clear();
-                    self.pasting = false;
-                    for c in data.chars() {
-                        self.paste_queue.push_back(c);
-                    }
-                    // 发 PasteStart 标记（下一轮 poll_key 从队列取字符）。
-                    self.pasting = true;
-                    Some(Key::PasteStart)
-                }
-                _ => None,
-            });
+            Ok(Key::PasteEnd) => {
+                // paste 结束标记——直接返回 PasteEnd（pasting 在上面的队列逻辑处理）。
+                self.pasting = false;
+                Ok(Some(Key::PasteEnd))
+            }
+            Ok(Key::Char(c)) if self.pasting => {
+                // paste 中间字符——入队列（会话层在 PasteStart..PasteEnd 间批量插入）。
+                self.paste_queue.push_back(c);
+                // 队列有内容 ⇒ 下次循环从队列取。但为了减少延迟，直接返回。
+                Ok(Some(Key::Char(c)))
+            }
+            Ok(key) => Ok(Some(key)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // 输入线程已退出（正常 leave 或 panic）⇒ 无更多按键。
+                Ok(None)
+            }
         }
     }
 
@@ -659,8 +883,11 @@ impl Terminal {
             q.push_str(&format!("\x1b]4;{i};?\x07"));
         }
         q.push_str("\x1b[c"); // DA1：响应终点标记
-        self.out.queue(crossterm::style::Print(q))?;
-        self.out.flush()
+        // **#166-render-thread**：通过渲染线程写出（不与渲染竞争 stdout）。
+        let mut buf = self.render_buf.lock().expect("render lock");
+        buf.raw_writes.push(q);
+        buf.dirty = true;
+        Ok(())
     }
 
     /// #112-P5c：非阻塞泵 stdin 原始字节 → 增量 OSC 解析器（跨 poll 累积）。
@@ -693,12 +920,47 @@ impl Terminal {
         Ok(acc.take_if_complete())
     }
 
+    /// **#166-render-thread**：停渲染线程（让出 stdout 写权给主线程）。
+    /// `leave_dump` 前调用——渲染线程停后主线程才能安全写 stdout。
+    pub fn stop_render(&mut self) {
+        self.render_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.render_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
     /// 离开 AlternateScreen + 关 raw mode。
     pub fn leave(&mut self) -> std::io::Result<()> {
+        // **#166-render-thread**：确保渲染线程已停（leave_dump 可能已停；幂等）。
+        self.stop_render();
+        // **输入线程停止**：发停止信号，线程在 ≤50ms 内退出 poll 循环。
+        // drop channel + join 确保线程真正退出后再关 raw mode（否则线程可能
+        // 在 raw mode 关闭后还在 read stdin，行为未定义）。
+        self.input_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        // drop Receiver 让 channel 断开（双保险——线程 send 失败也会退出）。
+        // 但 key_rx 是 struct 字段不能提前 drop，所以靠 stop 信号 + join。
+        if let Some(handle) = self.input_thread.take() {
+            // #166：join 无超时——若输入线程卡在 read()（不完整 stdin 事件），
+            // 主线程会永久阻塞，/quit 死锁。用 helper thread + recv_timeout
+            // 兜底：200ms 内未退出则 detach（进程即将退出，OS 回收线程）。
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let _helper = std::thread::Builder::new()
+                .name("soxbot-join".to_string())
+                .spawn(move || {
+                    let _ = handle.join();
+                    let _ = tx.send(());
+                })
+                .expect("spawn join helper");
+            if rx.recv_timeout(Duration::from_millis(200)).is_err() {
+                // 输入线程未在 200ms 内退出——大概率卡在 read()，detach。
+            }
+        }
         // #112-P6f：排刷 stdin 中残留的 OSC 应答——查询响应到达晚于 100ms 窗口
         // 时会滞留在 tty 输入缓冲；raw 关闭后**必须先排清**，否则这些字节被
         // shell 回显成 `4;1;rgb:…` 一串（业主实测「退出后调色盘串回流」）。
-        // 用短睡眠窗口排干（应答可能在 OSC 查询后几十 ms 才到，单次 read 不够）。
+        // 注意：输入线程已停，drain_osc 的非阻塞读不会与 crossterm 竞争 stdin。
         let mut acc = OscAccumulator::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(30);
         while std::time::Instant::now() < deadline {
@@ -727,6 +989,7 @@ impl Terminal {
             use crossterm::ExecutableCommand as _;
             let _ = self.out.execute(crossterm::event::DisableBracketedPaste);
         }
+        let _ = self.out.flush();
         disable_raw_mode()
     }
 }
@@ -955,7 +1218,7 @@ mod tests {
         std::thread::spawn(move || {
             // 测试环境 stdin 非 tty：poll 应即返回（无数据或错误），绝不挂死。
             let mut t = Terminal {
-                out: std::io::stdout(),
+                out: BufWriter::new(std::io::stdout()),
                 last_frame: None,
                 last_rows: 0,
                 height: 24,
@@ -969,6 +1232,12 @@ mod tests {
                 last_cursor: None,
                 paste_queue: std::collections::VecDeque::new(),
                 pasting: false,
+                key_rx: std::sync::mpsc::channel().1,
+                input_thread: None,
+                input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -992,7 +1261,7 @@ mod tests {
     #[test]
     fn active_top_follows_content() {
         let mut t = Terminal {
-            out: std::io::stdout(),
+            out: BufWriter::new(std::io::stdout()),
             last_frame: None,
             last_rows: 6,
             height: 24,
@@ -1006,6 +1275,12 @@ mod tests {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx: std::sync::mpsc::channel().1,
+            input_thread: None,
+            input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         // 初始（无内容）：活动区钉屏底 18..23。
         assert_eq!(t.active_top(), 18);
@@ -1219,7 +1494,7 @@ mod tests {
         })
         .expect("用量旁路");
         let mut t = Terminal {
-            out: std::io::stdout(),
+            out: BufWriter::new(std::io::stdout()),
             last_frame: None,
             last_rows: 0,
             height: 24,
@@ -1233,6 +1508,12 @@ mod tests {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx: std::sync::mpsc::channel().1,
+            input_thread: None,
+            input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let mut sb = StreamBuffer::new();
         sb.push("你好 streaming");
@@ -1257,6 +1538,7 @@ mod tests {
             cursor_pos: None,
             completion: render::CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width: 80,
             height: 24,
         };
@@ -1270,7 +1552,7 @@ mod tests {
     fn doc1_regular_mode_paint_and_dump_are_noop() {
         let m = StateMachine::new();
         let mut t = Terminal {
-            out: std::io::stdout(),
+            out: BufWriter::new(std::io::stdout()),
             last_frame: None,
             last_rows: 0,
             height: 24,
@@ -1284,6 +1566,12 @@ mod tests {
             last_cursor: None,
             paste_queue: std::collections::VecDeque::new(),
             pasting: false,
+            key_rx: std::sync::mpsc::channel().1,
+            input_thread: None,
+            input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         assert!(!t.is_fullscreen());
         let mut sb = StreamBuffer::new();
@@ -1308,6 +1596,7 @@ mod tests {
             cursor_pos: None,
             completion: render::CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width: 80,
             height: 24,
         };

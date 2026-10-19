@@ -201,12 +201,10 @@ pub fn inline_spans_colored(line: &str, sc: &SyntaxColors) -> Vec<Span> {
                 "1" => join_sgr(&sp.sgr, sc.pick(&sc.heading)),
                 // 斜体：保持属性（不加色，thinking/正文同色阶）。
                 "3" => sp.sgr.clone(),
-                // 行内码：前景 + 背景（真色块，比反显可控）。
-                "7" => match (sc.pick(&sc.code), sc.pick(&sc.code_bg)) {
-                    (Some(fg), Some(bg)) => format!("{fg};{bg}"),
-                    (Some(fg), None) => fg.to_string(),
-                    (None, Some(bg)) => format!("7;{bg}"),
-                    (None, None) => sp.sgr.clone(),
+                // 行内码：仅前景色（业主反馈「文字高亮带背景色，不需要」）。
+                "7" => match sc.pick(&sc.code) {
+                    Some(fg) => fg.to_string(),
+                    None => sp.sgr.clone(),
                 },
                 _ => sp.sgr.clone(),
             };
@@ -335,7 +333,10 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
             continue;
         }
         if trimmed.is_empty() {
-            flush_table(&mut table_rows, &mut out);
+            // 表格收集中的空行：容忍（LLM 有时在表格行间插空行）。
+            if !table_rows.is_empty() {
+                continue;
+            }
             out.push(String::new());
             continue;
         }
@@ -616,6 +617,10 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
         // 表格行（| … |）：收集到缓冲，遇到非表格行时批量渲染。
         // 必须在所有其他分支之前——否则表格行被 flush 拆散。
         let trimmed_detect = detect.trim();
+        if trimmed_detect.is_empty() && !table_rows.is_empty() {
+            // 表格收集中的空行：容忍（LLM 有时在表格行间插空行）。
+            continue;
+        }
         if trimmed_detect.starts_with('|') && trimmed_detect.ends_with('|') {
             table_rows.push(trimmed_detect.to_string());
             continue;
@@ -1083,10 +1088,10 @@ mod tests {
             inline_spans_colored("a **b** c", &sc)[1],
             Span::new("1;38;2;167;152;215", "b")
         );
-        // 行内码：前景 + 背景（真色块，不再用反显）。
+        // 行内码：仅前景色（#167 业主反馈「文字高亮带背景色，不需要」）。
         assert_eq!(
             inline_spans_colored("`x`", &sc)[0],
-            Span::new("38;2;167;152;215;48;2;30;58;77", "x")
+            Span::new("38;2;167;152;215", "x")
         );
         // 斜体保持属性（不加色）。
         assert_eq!(inline_spans_colored("*i*", &sc)[0], Span::new("3", "i"));
@@ -1562,5 +1567,30 @@ mod tests {
             out.contains("38;2;150;160;164mstill in"),
             "块注释续行染色: {out:?}"
         );
+    }
+
+    /// 表格行间有空行时不应被拆散成独立小表格（LLM 有时在表格行间插空行）。
+    #[test]
+    fn table_with_blank_lines_between_rows() {
+        // 标准 markdown 表格，行间有空行。
+        let md = "| 文件 | 改动 |\n\n| --- | --- |\n\n| a.rs | v3→v4 |\n\n| b.rs | 修复 |";
+        let out = render_markdown(md, 40);
+        // 应只有一个表格（一组边框），不是 4 个独立小表格。
+        let top_count = out.matches('┌').count();
+        assert_eq!(top_count, 1, "应只有一个表格顶部边框，实际 {top_count}：{out:?}");
+        let bottom_count = out.matches('└').count();
+        assert_eq!(bottom_count, 1, "应只有一个表格底部边框，实际 {bottom_count}：{out:?}");
+        // 数据行应在同一表格内。
+        assert!(out.contains("a.rs"), "内容保留：{out:?}");
+        assert!(out.contains("b.rs"), "内容保留：{out:?}");
+    }
+
+    /// committed_block 路径同样不应被空行拆散。
+    #[test]
+    fn committed_table_with_blank_lines_between_rows() {
+        let md = "| 文件 | 改动 |\n\n| --- | --- |\n\n| a.rs | v3→v4 |";
+        let out = render_committed_block_colored(md, 40, &SyntaxColors::default());
+        let top_count = out.matches('┌').count();
+        assert_eq!(top_count, 1, "committed 应只有一个表格：{out:?}");
     }
 }

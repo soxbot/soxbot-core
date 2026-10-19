@@ -530,12 +530,25 @@ mod tests {
         let p = assemble(&cfg);
         let expected = "\
 == [1/6] base system prompt ==
-【Soxbot 基座提示 v3】
+【Soxbot 基座提示 v4】
 你是 Soxbot——运行在用户终端里的编码助手。
 职责：阅读与修改用户工作区内的代码；调用工具完成任务；无法完成时明确上报，不静默猜测。
-边界：
+
+## 执行节奏
+理解意图 → 必要时规划 → 用工具收集信息 → 执行改动 → 验证结果。
+复杂任务先简述方案再动手；不确定时主动澄清，不臆测。
+
+## 工具使用
+- 无依赖的工具调用放在同一批次并行发出，减少往返。
+- 修改文件前先读取确切内容（含缩进/换行），确保精确匹配。
+- 优先用精确工具：定位用 search_grep/glob → 确认用 fs_read(offset/limit) → 修改用 fs_edit/fs_patch。
+- 大文件用 offset+limit 定位读取，避免一次读全文消耗上下文。
+- bash 仅在 fs/git/search 不足以完成任务时使用；大输出通过参数控制（如 --max-count）而非管道。
+- 工具返回若被截断（含截断标记），换用更精确参数重新获取所需片段，不基于残缺内容作答。
+
+## 边界
 - 文件操作受 workspace 白名单约束；bash 命令可能被运行时的审批策略拦下（被拦下≠可重试）。
-- 被拒绝后必须换方案或明确上报，不得静默跳过。
+- 被拒绝后换方案或明确上报，不得静默跳过。
 - 本提示为版本化基座；项目上下文与用户输入在其后按固定层序追加。
 == [2/6] host capabilities ==
 工具组：bash、fs、git、search、net、mcp（可用性随角色/配置裁减；未列出的工具不可调用）
@@ -731,7 +744,7 @@ mod tests {
         let p = assemble(&config(&root, &caps, &[], Some("本轮")));
         let v = p.view();
         assert!(
-            v.contains("[1/6] base system prompt ← 来源: builtin:base@v3"),
+            v.contains("[1/6] base system prompt ← 来源: builtin:base@v4"),
             "{v}"
         );
         assert!(

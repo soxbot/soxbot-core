@@ -348,9 +348,11 @@ pub fn block_sgr(role: crate::tui_style::Role) -> (String, String) {
 /// 块体背景色（#160）：返回角色的**低对比度背景** SGR 参数串（空串 = 降级/无）。
 ///
 /// - User → 复用 [`block_sgr`]（色条已铺满宽 bg）
+/// - User → pi `userMessageBg`（蓝底）
 /// - Assistant → pi `customMessageBg`（暗紫低对比）
 /// - Thinking → pi `toolPendingBg`（暗灰低对比）
-/// - ToolOk / ToolErr → pi `toolSuccessBg` / `toolErrorBg`（工具块已走 TOOL_MARK 满宽 bg）
+/// - ToolOk → pi `toolSuccessBg`（暗绿）
+/// - ToolErr → pi `toolErrorBg`（暗红）
 ///
 /// 16 色档不提供块体 bg（与 syntax_colors 的 code_bg 降级口径一致）；
 /// 块体 bg 是 truecolor 专享的「低对比度视觉分组」，16 色档靠空行间隔区分。
@@ -363,13 +365,34 @@ pub fn block_bg(role: crate::tui_style::Role) -> String {
     }
     let t = current();
     let token = match role {
+        Role::User => "userMessageBg",
         Role::Assistant => "customMessageBg",
         Role::Thinking => "toolPendingBg",
-        // User 走色条（block_sgr），Tool 走 TOOL_MARK 满宽 bg——此处不重复
-        _ => return String::new(),
+        Role::ToolOk => "toolSuccessBg",
+        Role::ToolErr => "toolErrorBg",
     };
     token_of(&t, token)
         .map(|c| bg_sgr(&c, m))
+        .unwrap_or_default()
+}
+
+/// Timeline 竖线 + 分隔线颜色（业主需求：timeline 线与块不同色）。
+///
+/// 取 pi `borderMuted`——pi 用它画 UI 边框线，与块体背景（userMessageBg/customMessageBg/
+/// toolSuccessBg 等）色相不同、明度低于正文、清晰可辨又不过分抢眼。
+/// 16 色档降级为 `2`（dark），空串 = 无色。
+#[must_use]
+pub fn timeline_sgr() -> String {
+    if !crate::tui_style::enabled() {
+        return String::new();
+    }
+    let m = mode();
+    if m == ColorMode::Ansi16 {
+        return "2".to_string();
+    }
+    let t = current();
+    token_of(&t, "borderMuted")
+        .map(|c| fg_sgr(&c, m))
         .unwrap_or_default()
 }
 

@@ -15,6 +15,21 @@ pub enum UiAction {
     Ignored,
     /// 多动作按序执行（tool 态文本：先迁移再入流）。
     Multi(Vec<UiAction>),
+    /// 后台任务事件（不混入 scrollback；维护任务列表 + 渲染摘要行）。
+    BgTask(BgTaskEvent),
+}
+
+/// 后台任务 UI 事件（从 RunEvent 翻译，驱动 TUI 任务列表更新）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BgTaskEvent {
+    Queued { task_id: String, command: String },
+    Started { task_id: String, command: String },
+    Finished {
+        task_id: String,
+        exit_code: i32,
+        summary: String,
+    },
+    Orphaned { task_id: String, command: String },
 }
 
 /// 把运行事件翻译为 UI 动作（`state` 为当前 7 态，用于 tool→producing 判定）。
@@ -68,19 +83,33 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 total: *total,
             })
         }
-        // ADR-031 D9：后台任务事件 TUI 呈现（M2）——Push 提示行（task_id + command/exit_code/summary）。
+        // ADR-031 D9：后台任务事件 → BgTask 动作（不混入 scrollback）。
+        RunEvent::BackgroundTaskQueued { task_id, command } => {
+            UiAction::BgTask(BgTaskEvent::Queued {
+                task_id: task_id.clone(),
+                command: command.clone(),
+            })
+        }
         RunEvent::BackgroundTaskStarted { task_id, command } => {
-            UiAction::Push(format!("⧖ 后台任务 {task_id} 启动：{command}"))
+            UiAction::BgTask(BgTaskEvent::Started {
+                task_id: task_id.clone(),
+                command: command.clone(),
+            })
         }
         RunEvent::BackgroundTaskFinished {
             task_id,
             exit_code,
             summary,
-        } => UiAction::Push(format!(
-            "✓ 后台任务 {task_id} 完成（exit {exit_code}）：{summary}"
-        )),
+        } => UiAction::BgTask(BgTaskEvent::Finished {
+            task_id: task_id.clone(),
+            exit_code: *exit_code,
+            summary: summary.clone(),
+        }),
         RunEvent::BackgroundTaskOrphaned { task_id, command } => {
-            UiAction::Push(format!("⚠ 后台任务 {task_id} 孤儿终止：{command}"))
+            UiAction::BgTask(BgTaskEvent::Orphaned {
+                task_id: task_id.clone(),
+                command: command.clone(),
+            })
         }
         // ADR-032：压缩完成事件——Push 提示行（M3 footer 接入；M1 先提示）。
         RunEvent::Compacted {

@@ -319,19 +319,23 @@ fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
         }
         crate::tools::approval::Decision::Allow => {}
     }
-    // BgTaskRegistry 必须存在（运行时配置；None = 未装配 = fail-closed）。
     let bg = ctx.bg_registry.ok_or_else(|| {
         ToolError::new(
             ToolErrorCode::BashFailed,
             "bash_bg 工具需要 BgTaskRegistry（运行时未配置）",
         )
     })?;
-    let task_id = bg
+    let outcome = bg
         .register(cmd)
         .map_err(|e| ToolError::new(ToolErrorCode::BashFailed, e))?;
-    Ok(format!(
-        "后台任务 {task_id} 已启动（完成时下一轮注入报告；工件存 bg-tasks/{task_id}.out）"
-    ))
+    Ok(match outcome {
+        crate::agent::bg_registry::RegisterOutcome::Started { task_id } => format!(
+            "后台任务 {task_id} 已启动（完成时下一轮注入报告；工件存 bg-tasks/{task_id}.out）"
+        ),
+        crate::agent::bg_registry::RegisterOutcome::Queued { task_id } => format!(
+            "后台任务 {task_id} 已排队（并发满，等待 slot 空出后自动启动；工件存 bg-tasks/{task_id}.out）"
+        ),
+    })
 }
 
 fn exec_fetch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {

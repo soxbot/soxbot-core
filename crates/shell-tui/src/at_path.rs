@@ -47,14 +47,23 @@ pub fn classify_token(token: &str) -> Token {
 #[must_use]
 pub fn parse(line: &str) -> AtArgs {
     let mut out = AtArgs::default();
-    let mut words: Vec<String> = Vec::new();
-    for tok in line.split_whitespace() {
-        match classify_token(tok) {
-            Token::Attachment(p) => out.attachments.push(p),
-            Token::Text(s) => words.push(s),
+    // #166 复查：换行**不是**词界——多行输入（粘贴 / Ctrl+J / `\` 续行）的行结构必须在
+    // `text` 里保真（回显与 prompt 同源）。空白折叠只发生在**行内**；
+    // 行界用 `\n` 重组（`bar(Role::User, …)` 色条按行渲染，行界可见）。
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in line.split('\n') {
+        let mut words: Vec<String> = Vec::new();
+        for tok in raw_line.split_whitespace() {
+            match classify_token(tok) {
+                Token::Attachment(p) => out.attachments.push(p),
+                Token::Text(s) => words.push(s),
+            }
         }
+        // 行内连续空白折叠为单空格；空行保空（连续 `\n\n` ⇒ 段落分隔保留）。
+        lines.push(words.join(" "));
     }
-    out.text = words.join(" ");
+    // 逐行 join 后整体 trim（与旧行为对齐：首尾空白仍剥）。
+    out.text = lines.join("\n").trim().to_string();
     out
 }
 
@@ -175,6 +184,28 @@ mod tests {
         assert_eq!(c.text, "纯粹的 对话文本");
         // 空行。
         assert_eq!(parse("   "), AtArgs::default());
+    }
+
+    /// #166 复查（用户实测报告「输入回显丢换行」）：多行输入的行结构必须保真。
+    /// 旧行为（`split_whitespace` 全行分词）把 `\n` 当空白吃掉 → 回显压成一行。
+    #[test]
+    fn parse_preserves_newline_structure_in_text() {
+        // 两行文本（粘贴 / Ctrl+J / `\` 续行产物）——换行保留。
+        let a = parse("第一行\n第二行");
+        assert_eq!(a.text, "第一行\n第二行");
+        // 多行 + 附件混排：附件照提，行界保真。
+        let b = parse("看这个 @a.md\n再看 @b.png\n谢谢");
+        assert_eq!(b.attachments, ["a.md", "b.png"]);
+        assert_eq!(b.text, "看这个\n再看\n谢谢");
+        // 行内空白仍折叠（既有口径不变）。
+        let c = parse("行内   连续\t空白");
+        assert_eq!(c.text, "行内 连续 空白");
+        // 空行保留为段落分隔（连续 `\n\n`）。
+        let d = parse("段落一\n\n段落二");
+        assert_eq!(d.text, "段落一\n\n段落二");
+        // 首尾空白仍 trim（既有口径不变）。
+        let e = parse("  首尾\n换行  ");
+        assert_eq!(e.text, "首尾\n换行");
     }
 
     /// 触发上下文：光标处 token 以 `@` 开头 ⇒ 给出替换起点与前缀（pi `extractAtPrefix`）。

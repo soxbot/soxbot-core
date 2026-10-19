@@ -642,7 +642,7 @@ mod tests {
             "标记只在行首：{done:?}"
         );
         assert!(
-            soxbot_shell_tui::render::indent_output(&done)
+            soxbot_shell_tui::render::indent_output(&done, 80, "")
                 .lines()
                 .all(|l| !l.starts_with(soxbot_shell_tui::render::TOOL_MARK)),
             "indent_output 必须剥掉工具标记"

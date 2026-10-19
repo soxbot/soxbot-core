@@ -596,6 +596,8 @@ pub struct FrameCtx<'a> {
     /// 状态区着色（#112-P6d：cli 侧由 tui_theme role_sgr 填入 SGR 参数串；
     /// None 段 = 降级裸文本）。字段序对应：状态行/标签/次要值/警示。
     pub colors: StatusColors,
+    /// 后台任务摘要行（None = 无任务，不占行）。
+    pub bg_task_line: Option<&'a str>,
     pub width: usize,
     pub height: usize,
 }
@@ -618,6 +620,9 @@ pub struct StatusColors {
     /// 输入框上下边框（#136 TUI-3：pi 的 `borderColor`——缺省 `borderMuted`，
     /// 思考档位生效时改 `thinking<Level>`，见 `theme.getThinkingBorderColor`）。
     pub border: Option<String>,
+    /// Timeline 竖线/分隔线颜色（业主需求 #167：与块内容不同色）。
+    /// 取 pi `borderMuted`；空串/None = 降级纯文本。
+    pub timeline: Option<String>,
 }
 
 impl StatusColors {
@@ -731,7 +736,10 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // #112-P5b spacer 行无条件插入（业主实测：运行结束后 ctx.text 为空但输入框
     // 横线仍需与上方 scrollback 内容留一空行间隔）。始终占 1 行预留。
     let spacer = 1;
-    let reserved_total = reserved + completions.len() + spacer;
+    // 后台任务摘要行（有任务时占 1 行）。
+    let bg_line = ctx.bg_task_line;
+    let bg_reserved = if bg_line.is_some() { 1 } else { 0 };
+    let reserved_total = reserved + completions.len() + spacer + bg_reserved;
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
@@ -742,41 +750,69 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         if all.last() == Some(&"") {
             all.pop(); // 尾 \n 的空尾巴不占活动区行（内容已完整，等下一块）
         }
-        // #112-P6f：**按显示宽度软折行**再取尾部 body_lines 行——进行中的长
-        // 流式行不再被水平裁剪成「永远一行」（业主实测：流式只在一行里堆字、
-        // 不换行）；折行后活动区随内容长高，最新内容恒在最后一行可见。
-        // 折行是 SGR-aware（wrap_ansi：CJK 不劈字、色码整体跟随、APC 零宽）。
+        let avail = width.saturating_sub(2);
+        // #166：先预估每逻辑行的折行后行数，只对尾部可见行做实际 wrap_ansi。
+        // 旧路径对全部 pending 行做 wrap_ansi（逐字符 SGR 解析 + 软折行），即使
+        // 最终只显示尾部 body_lines 行——pending 行数随会话增长时，build_frame
+        // 从 O(尾部) 退化为 O(全部 pending)，每次按键都全量处理。
+        // 预估用 visible_cols（只计列不分配字符串），折行行数 = max(1, ceil(cols/avail))。
+        let estimate_wrapped_rows = |line: &str| -> usize {
+            let body = match line.strip_prefix(TOOL_MARK) {
+                Some(rest) => rest,
+                None => line,
+            };
+            let cols = visible_cols(body);
+            (cols.div_ceil(avail.max(1))).max(1)
+        };
+        // 从尾往前预估，直到覆盖 body_lines 行（多取 1 行做安全边际）。
+        let mut estimated_tail_start = all.len();
+        let mut estimated_rows = 0usize;
+        while estimated_tail_start > 0 && estimated_rows < body_lines + 1 {
+            estimated_tail_start -= 1;
+            estimated_rows += estimate_wrapped_rows(all[estimated_tail_start]);
+        }
+        // 对尾部行做实际折行；对其余行（头部）只预估行数用于 hidden 计数。
         let mut wrapped: Vec<String> = Vec::new();
-        for l in &all {
-            // Timeline：工具块行去标记后判断 badge → 节点/竖线；其余行同理。
-            // 可用宽度减 2（1 列 timeline 标记 + 1 列右留白）。
+        let mut head_estimated_rows = 0usize;
+        for (i, l) in all.iter().enumerate() {
+            if i < estimated_tail_start {
+                // #166：头部行只预估行数，不做实际 wrap_ansi（省逐字符 SGR 解析）。
+                head_estimated_rows += estimate_wrapped_rows(l);
+                continue;
+            }
+            // #112-P6f：**按显示宽度软折行**再取尾部 body_lines 行——进行中的长
+            // 流式行不再被水平裁剪成「永远一行」（业主实测：流式只在一行里堆字、
+            // 不换行）；折行后活动区随内容长高，最新内容恒在最后一行可见。
+            // 折行是 SGR-aware（wrap_ansi：CJK 不劈字、色码整体跟随、APC 零宽）。
             let body = match l.strip_prefix(TOOL_MARK) {
                 Some(rest) => rest,
                 None => *l,
             };
-            let avail = width.saturating_sub(2);
             let mut ws = crate::markdown::wrap_ansi(body, avail);
             if ws.is_empty() {
                 ws.push(String::new());
             }
-            // markdown 自带前缀行（代码块/引用/表格）不加 timeline 标记——
-            // 避免双重 `││`；markdown 的 `│` 本身即 timeline 延续。
-            // 表格边框行（`┌`/`├`/`└`）也不加——它们自带边框，加 `│` 会与内容行错位。
-            let stripped = strip_leading_sgr_simple(body);
-            if is_table_line(stripped) {
-                // 表格行不加 timeline 标记。
-            } else if has_badge(body) {
-                // 块首行（含 badge）→ ● 节点标记。
-                for w in ws.iter_mut() {
-                    w.insert_str(0, TIMELINE_NODE);
+            // 去竖线重构：活动区不再加 timeline 前缀。
+            // 块间分隔靠空行 + badge 标题行。
+            for w in ws.iter_mut() {
+                // SEP_MARK 行 → 空行（块间留白）。
+                if w.starts_with(SEP_MARK) {
+                    w.clear();
+                    continue;
+                }
+                // 工具块行：去 TOOL_MARK 标记后原样输出。
+                if let Some(rest) = w.strip_prefix(TOOL_MARK) {
+                    let owned = rest.to_string();
+                    *w = owned;
                 }
             }
-            // 其余行不加标记（业主反馈 │ 竖线杂乱，移除续行 timeline 标记）。
             wrapped.extend(ws);
         }
         // #136 TUI-3：被活动区裁掉的行数 ⇒ 上边框内嵌 `↑ N more`（pi `createScrollBorder`
         // 的视觉语言；pi 用于输入框滚动，本仓输入为单行 ⇒ 用于活动区裁剪——见 ADR-023 D-9）。
-        hidden = wrapped.len().saturating_sub(body_lines);
+        // #166：hidden = 头部预估行数 + 尾部实际行数 - body_lines。
+        let total_estimated = head_estimated_rows + wrapped.len();
+        hidden = total_estimated.saturating_sub(body_lines);
         let start = wrapped.len().saturating_sub(body_lines);
         for l in &wrapped[start..] {
             // 活动区行只用 pad_to_width（补空格对齐，不扩展 bg）。
@@ -791,6 +827,16 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             &queued_line(position),
             width.saturating_sub(1),
         ));
+    }
+    // 后台任务摘要行（有任务时显示在 spacer 之前——输入框上方）。
+    if let Some(bg) = bg_line {
+        let painted = match &ctx.colors.dim {
+            Some(sgr) if !sgr.is_empty() => {
+                format!("\u{1b}[{sgr}m{bg}\u{1b}[0m")
+            }
+            _ => bg.to_string(),
+        };
+        lines.push(pad_to_width(&painted, width.saturating_sub(1)));
     }
     // #112-P5b spacer 行（无条件）：始终在内容区与输入框之间留一空行。
     lines.push(pad_to_width("", width.saturating_sub(1)));
@@ -899,79 +945,37 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
 /// 与组帧处剥除，绝不落到终端。
 pub const TOOL_MARK: char = '\u{2}';
 
-/// Timeline 标记字符。
-const TIMELINE_NODE: &str = "●";
+/// 块间分隔标记（不可见 STX+DEL）：`indent_output` 遇到此标记行时替换成空行（块间留白）。
+/// 由历史 `wrap_stream_push` 注入；新路径已改用 `\n` 空行分隔，此常量仅用于兼容清理。
+pub const SEP_MARK: &str = "\u{2}\u{7f}";
 
-/// 检测行中是否含 badge 字符（块首行标识）。
-/// badge = `▍`/`…`/`✔`/`✘`/`❯`（cli `Role::badge()` 的全集）。
-fn has_badge(line: &str) -> bool {
-    // 剥去 SGR 前缀后检测 badge（SGR 行的 badge 在色码之后的留白之后）。
-    let body = strip_leading_sgr_simple(line);
-    body.chars().take(3).any(|c| {
-        c == '▍' || c == '…' || c == '✔' || c == '✘' || c == '❯'
-    })
-}
-
-/// 剥去行首 SGR 序列（`\x1b[...m`），返回 body。无 SGR 则原样返回。
-fn strip_leading_sgr_simple(line: &str) -> &str {
-    if !line.starts_with("\u{1b}[") {
-        return line;
-    }
-    if let Some(mi) = line[2..].find('m') {
-        &line[2 + mi + 1..]
-    } else {
-        line
-    }
-}
-
-/// markdown 表格行检测：内容行（`│`）和边框行（`┌`/`├`/`└`）都不加 timeline 标记。
-/// 边框行 `┌─┬─┐` / `├─┼─┤` / `└─┴─┘` 自带边框，加 `│` 前缀会导致与内容行错位。
-fn is_table_line(stripped: &str) -> bool {
-    stripped.starts_with('│')
-        || stripped.starts_with('┌')
-        || stripped.starts_with('├')
-        || stripped.starts_with('└')
-}
-
-/// 输出 timeline 缩进（#136 TUI-5 → timeline 升级）：逐行处理——
+/// 输出归一化（去竖线重构）：逐行处理——
 ///
-/// 左侧 timeline 竖线 + 节点标记：
-/// - **块首行**（含 badge `▍`/`…`/`✔`/`✘`/`❯`）：`●` 节点标记；
-/// - **块续行**（SGR 开头无 badge / 空行 / 普通行）：`│` 竖线；
-/// - **工具块行**（[`TOOL_MARK`] 开头）：去标记后同上判断；
-/// - **色条行**（`\u{1}` 开头）：`●` + 原样（色条自带满宽 bg）。
+/// 设计变更（去 timeline 竖线）：不再给每行加 `│`/`●` 前缀。
+/// 块间分隔靠空行 + badge 标题行（与 Claude Code / OpenCode 一致）。
 ///
-/// SGR 行的 timeline 标记插在 SGR **之前**（不破坏色码 + 左留白）。
+/// 本函数仅做**标记清理**：
+/// - **工具块行**（[`TOOL_MARK`] 开头）：去标记后原样输出（背景已由 `paint_bg_line` 铺满）；
+/// - **分隔标记行**（[`SEP_MARK`]）：替换成一个空行（块间留白）；
+/// - 其余行原样输出。
+///
+/// `width` 和 `tl_sgr` 参数保留以兼容调用方签名，但不再使用。
 #[must_use]
-pub fn indent_output(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + text.lines().count() * 2);
+pub fn indent_output(text: &str, _width: usize, _tl_sgr: &str) -> String {
+    let mut out = String::with_capacity(text.len());
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        // 色条行：不加 timeline 标记——barify 需要识别行首 BAR_MARK 才能替换成满宽色条。
-        // timeline 节点标记由 barify 处理后在色条行首补（或保持原样——色条本身即视觉节点）。
-        if line.starts_with('\u{1}') {
-            out.push_str(line);
+        // SEP_MARK 行 → 空行（块间留白分隔）。
+        if line.starts_with(SEP_MARK) {
             continue;
         }
-        // 工具块行：去标记后判断。
+        // 工具块行：去 TOOL_MARK 标记后原样输出。
         let effective_line = match line.strip_prefix(TOOL_MARK) {
             Some(rest) => rest,
             None => line,
         };
-        // markdown 自带前缀行（代码块/引用/表格）不加 timeline 标记——
-        // 避免双重 `││`；表格边框行（`┌`/`├`/`└`）也不加（加 `│` 会错位）。
-        let stripped = strip_leading_sgr_simple(effective_line);
-        if is_table_line(stripped) {
-            out.push_str(effective_line);
-            continue;
-        }
-        // 块首行（含 badge）→ ● 节点标记；其余行原样不加标记
-        // （业主反馈 │ 竖线杂乱，移除续行 timeline 标记）。
-        if has_badge(effective_line) {
-            out.push_str(TIMELINE_NODE);
-        }
         out.push_str(effective_line);
     }
     out
@@ -1061,6 +1065,32 @@ impl StreamBuffer {
         self.text.get(start..).unwrap_or("").to_string()
     }
 
+    /// #166-probe-v3：O(1) 有界 pending 尾部——只取尾部 `max_lines` 行。
+    /// `pending_tail_fast` 返回全部 pending（可能上千行），每帧 clone + build_frame
+    /// 的 split/visible_cols 随 pending 线性退化。本方法只取尾部可见行数，
+    /// 保证 clone + 后续处理量有界（与会话长度无关）。
+    /// `max_lines` 应 >= 屏高（活动区最多显示屏高行）。
+    pub fn pending_tail_bounded_fast(&self, committed: usize, max_lines: usize) -> String {
+        let total = self.newline_count();
+        if committed >= total || max_lines == 0 {
+            // committed >= total：pending 只有不完整尾部（无 \n 结尾的残余）或为空。
+            // 残余可能跨越多个逻辑行但 newline_count 不计——直接返回残余。
+            if committed >= total {
+                return self.pending_tail_fast(committed);
+            }
+            return String::new();
+        }
+        let pending_lines = total - committed;
+        if pending_lines <= max_lines {
+            // pending 行数不多 ⇒ 全量返回（等价于 pending_tail_fast）。
+            return self.pending_tail_fast(committed);
+        }
+        // 只取尾部 max_lines 行：从第 (total - max_lines) 行的 \n 之后开始。
+        let start_line = total - max_lines;
+        let start = self.newline_offset(start_line - 1) + 1;
+        self.text.get(start..).unwrap_or("").to_string()
+    }
+
     /// #161：O(1) resize 重放——已提交的最后一屏完整行。
     /// 与 `committed_screenful(text, committed, max_lines)` 语义完全一致。
     pub fn committed_screenful_fast(&self, committed: usize, max_lines: usize) -> String {
@@ -1081,6 +1111,32 @@ impl StreamBuffer {
         };
         let end = self.newline_offset(committed - 1) + 1;
         self.text[start..end].to_string()
+    }
+
+    /// #166：有界截断——丢弃头部 `drop_lines` 行（已 commit 进终端 scrollback 的远古
+    /// 历史不需要留在内存里）。返回实际丢弃的行数（可能 < 请求值如果缓冲区行数不足）。
+    ///
+    /// 调用方必须同步调整 `committed_lines`：`committed_lines -= returned`。
+    /// **安全条件**：只能在 `committed_lines == newline_count()`（pending 为空）时调用——
+    /// 否则 pending 尾部会丢失。
+    pub fn trim_head(&mut self, drop_lines: usize) -> usize {
+        if drop_lines == 0 || self.newline_offsets.is_empty() {
+            return 0;
+        }
+        let total = self.newline_count();
+        let drop = drop_lines.min(total);
+        if drop == 0 {
+            return 0;
+        }
+        // 保留从第 `drop` 行开始的内容（即第 drop-1 个 \n 之后的部分）。
+        let cut_byte = self.newline_offsets[drop - 1] + 1; // \n 的下一字节
+        self.text = self.text.split_off(cut_byte);
+        // 移除被丢弃行对应的偏移量；剩余偏移量减去 cut_byte。
+        self.newline_offsets.drain(0..drop);
+        for off in &mut self.newline_offsets {
+            *off -= cut_byte;
+        }
+        drop
     }
 
     /// 取尾部 `max_cols` **显示列**的内容（CJK=2 列；不劈字符）。
@@ -1149,6 +1205,21 @@ mod tests {
         assert_eq!(sb.pending_tail_fast(1), "bc\n中\n尾");
         assert_eq!(sb.pending_tail_fast(2), "中\n尾");
         assert_eq!(sb.pending_tail_fast(3), "尾");
+
+        // #166-probe-v3：pending_tail_bounded_fast——有界尾部。
+        // pending 行数 <= max_lines ⇒ 全量返回（等价于 pending_tail_fast）。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 72), "a\nbc\n中\n尾");
+        assert_eq!(sb.pending_tail_bounded_fast(2, 72), "中\n尾");
+        // pending 行数 > max_lines ⇒ 只取尾部 max_lines 个完整行 + 不完整残余。
+        // total=3（\n 数），committed=0 ⇒ pending=3 行（a/bc/中）+ 残余"尾"。
+        // max_lines=2 ⇒ 取后 2 个完整行（bc/中）+ 残余 = "bc\n中\n尾"。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 2), "bc\n中\n尾");
+        // max_lines=1 ⇒ 取后 1 个完整行（中）+ 残余 = "中\n尾"。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 1), "中\n尾");
+        assert_eq!(sb.pending_tail_bounded_fast(1, 1), "中\n尾"); // committed=1, pending=2行, 取后1行+残余
+        // 边界：max_lines=0 ⇒ 空。
+        assert_eq!(sb.pending_tail_bounded_fast(0, 0), "");
+        assert_eq!(sb.pending_tail_bounded_fast(99, 72), ""); // committed >= total
         assert_eq!(sb.pending_tail_fast(9), ""); // 越界
 
         // committed_screenful：已提交的最后一屏完整行 [committed-max_lines, committed)。
@@ -1170,6 +1241,52 @@ mod tests {
         assert_eq!(sb2.newline_count(), 2);
         assert_eq!(sb2.pending_tail_fast(1), "好\n");
         assert_eq!(sb2.committed_slice_fast(0), "你\n好\n");
+    }
+
+    /// #166：trim_head 有界截断——丢弃头部行，剩余偏移量正确调整。
+    #[test]
+    fn stream_buffer_trim_head() {
+        let mut sb = StreamBuffer::new();
+        sb.push("L0\nL1\nL2\nL3\nL4\n");
+        assert_eq!(sb.newline_count(), 5);
+        assert_eq!(sb.text(), "L0\nL1\nL2\nL3\nL4\n");
+
+        // 截掉前 2 行
+        let dropped = sb.trim_head(2);
+        assert_eq!(dropped, 2);
+        assert_eq!(sb.newline_count(), 3);
+        assert_eq!(sb.text(), "L2\nL3\nL4\n");
+        // 偏移量正确（L2 的 \n 在位置 2）
+        assert_eq!(sb.newline_offset(0), 2);
+        assert_eq!(sb.newline_offset(1), 5);
+        assert_eq!(sb.newline_offset(2), 8);
+
+        // 截掉超过剩余行数 ⇒ 只截剩余
+        let dropped2 = sb.trim_head(99);
+        assert_eq!(dropped2, 3);
+        assert_eq!(sb.newline_count(), 0);
+        assert_eq!(sb.text(), "");
+
+        // 空缓冲区截断
+        let mut empty = StreamBuffer::new();
+        assert_eq!(empty.trim_head(10), 0);
+
+        // drop=0 无操作
+        let mut sb3 = StreamBuffer::new();
+        sb3.push("x\n");
+        assert_eq!(sb3.trim_head(0), 0);
+        assert_eq!(sb3.text(), "x\n");
+
+        // 截断后 pending_tail_fast / committed_slice_fast 索引正确
+        let mut sb4 = StreamBuffer::new();
+        sb4.push("A\nB\nC\nD\n");
+        // 模拟全部 commit（committed_lines = 4），截掉 2 行后 committed_lines 应 -= 2
+        sb4.trim_head(2);
+        // 现在 text = "C\nD\n"，newline_count = 2
+        // committed_lines 调用方应已调整为 2（== newline_count）
+        assert_eq!(sb4.pending_tail_fast(2), ""); // committed == total ⇒ 空 pending
+        assert_eq!(sb4.committed_slice_fast(0), "C\nD\n");
+        assert_eq!(sb4.committed_screenful_fast(2, 1), "D\n"); // 最后 1 行
     }
 
     /// #112-P4a（业主实测反馈·真 TTY 维度）：SGR 感知截断/补齐——
@@ -1349,6 +1466,7 @@ mod frame_tests {
             cursor_pos: None,
             completion: CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width,
             height,
         }
@@ -1653,35 +1771,35 @@ mod tui5_indent_tests {
     use super::frame_tests::ctx;
     use super::*;
 
-    /// `indent_output`：普通行 +1、工具行去标记不缩进、色条行原样、空行原样。
+    /// 去竖线重构：indent_output 不再加 timeline 前缀，仅清理标记。
     #[test]
     fn tui5_indent_output_rules() {
         let raw = format!(
             "正文甲\n{TOOL_MARK}{}\n\u{1}条\n\n尾",
             "\u{1b}[48;2;1;2;3m 工具行"
         );
-        let out = indent_output(&raw);
+        let out = indent_output(&raw, 80, "");
         let lines: Vec<&str> = out.split('\n').collect();
-        // Timeline：普通行不加标记（业主反馈移除 │ 竖线）。
-        assert_eq!(lines[0], "正文甲", "普通行不加 timeline 标记");
-        // 工具行去标记后无 badge → 原样不加标记。
+        // 普通行原样输出（不加前缀）。
+        assert_eq!(lines[0], "正文甲", "普通行原样");
+        // 工具行去标记后原样输出（不加前缀）。
         assert!(
             lines[1].starts_with("\u{1b}[48;2;1;2;3m"),
-            "工具行去标记不加 timeline 标记：{:?}",
+            "工具行去标记原样：{:?}",
             lines[1]
         );
-        // 色条行：不加 timeline 标记（barify 需要识别行首 BAR_MARK）。
-        assert_eq!(lines[2], "\u{1}条", "色条行原样（不加标记）");
-        // 空行 → 原样不加标记。
-        assert_eq!(lines[3], "", "空行不加标记");
+        // 色条行原样输出（不加前缀）。
+        assert_eq!(lines[2], "\u{1}条", "色条行原样");
+        // 空行保持真空行。
+        assert_eq!(lines[3], "", "空行保持");
         assert_eq!(lines[4], "尾");
-        // 无标记/无色条 ⇒ 每行原样不加标记。
-        assert_eq!(indent_output("a\nb"), "a\nb");
-        // 标记不会残留（缩进层是唯一剥除点）。
-        assert!(!indent_output(&raw).contains(TOOL_MARK));
+        // 两行文本 → 每行原样。
+        assert_eq!(indent_output("a\nb", 80, ""), "a\nb");
+        // 标记不会残留。
+        assert!(!indent_output(&raw, 80, "").contains(TOOL_MARK));
     }
 
-    /// 组帧：活动区正文左缩进 1；工具块行保持原样（背景从第 0 列铺满）。
+    /// 组帧：活动区正文原样（无 timeline 前缀）；工具块行去标记后原样。
     #[test]
     fn tui5_frame_indents_body_but_not_tool_block() {
         let body_ctx = ctx("正文一\n正文二", 40, 24);
@@ -1692,9 +1810,10 @@ mod tui5_indent_tests {
             .filter(|l| l.contains("正文一") || l.contains("正文二"))
             .collect();
         assert_eq!(body.len(), 2, "两行正文：{lines:?}");
+        // 正文行无 timeline 前缀（直接以内容开头）。
         assert!(body[0].starts_with("正文一"), "{:?}", body[0]);
         assert!(body[1].starts_with("正文二"), "{:?}", body[1]);
-        // 工具块行（带标记）在帧里既无标记也不额外缩进。
+        // 工具块行（带标记）在帧里既无标记也无 timeline 前缀。
         let tool = format!("{TOOL_MARK}\u{1b}[48;2;1;2;3m 工具行");
         let mut tool_ctx = ctx("", 40, 24);
         tool_ctx.text = &tool;
@@ -1730,6 +1849,7 @@ mod footer_tests {
             cursor_pos: None,
             completion: CompletionView::default(),
             colors: Default::default(),
+            bg_task_line: None,
             width,
             height,
         }
@@ -1899,6 +2019,7 @@ mod tui3_border_tests {
             warn: None,
             dim: None,
             err: None,
+            timeline: None,
         }
     }
 

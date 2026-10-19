@@ -42,7 +42,7 @@ mod tests {
     /// 门面重导出稳定性（下游只认此处签名；构造各公开类型证明可达）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(BASE_PROMPT_VERSION, 3);
+        assert_eq!(BASE_PROMPT_VERSION, 4);
         assert_eq!(ROLE, "general");
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
         assert_eq!(AssemblyConfig::DEFAULT_CONTEXT_LIMIT, 256 * 1024);
@@ -67,7 +67,7 @@ mod tests {
             note: None,
         };
         assert!(cf.note.is_none());
-        assert!(base_prompt().starts_with("【Soxbot 基座提示 v3】"));
+        assert!(base_prompt().starts_with("【Soxbot 基座提示 v4】"));
         // 技能面（Issue #99 A-3）：重导出可达 + 段文本与库/发现互通。
         assert_eq!(SKILL_FILE, "SKILL.md");
         assert_eq!(SKILLS_DIR_REL, ".soxbot/skills");
