@@ -324,6 +324,8 @@ impl LiveTool {
 #[derive(Debug, Clone)]
 struct BgTaskRow {
     task_id: String,
+    /// 触发命令原文——保留供未来「后台任务详情面板」展示（#124 范围外，未实现）。
+    #[allow(dead_code)]
     command: String,
     /// 运行状态。
     status: BgTaskStatus,
@@ -348,7 +350,8 @@ impl BgTaskStatus {
         matches!(self, BgTaskStatus::Finished { .. } | BgTaskStatus::Orphaned)
     }
 
-    /// 状态图标。
+    /// 状态图标——保留供未来「后台任务详情面板」展示（#124 范围外，未实现）。
+    #[allow(dead_code)]
     fn icon(&self) -> &'static str {
         match self {
             BgTaskStatus::Queued => "⏳",
@@ -4368,7 +4371,10 @@ pub fn run_tui(
     // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
     // 不进 scrollback——回看/搜索就丢了）。
     if fullscreen {
-        committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+        // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
+        // 不进 scrollback——回看/搜索就丢了）。函数即将返回 TuiExit::Quit，
+        // 之后 sb 不再使用 ⇒ 无需回写 committed_lines 水位。
+        let _ = flush_sb_to_doc(&mut sb, &mut doc);
     }
     flush_live(
         &mut sb,

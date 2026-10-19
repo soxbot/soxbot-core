@@ -217,12 +217,6 @@ pub struct Terminal {
     content_row: u16,
     /// 屏高缓存（resize 由 draw 的 size 重算兜底）。
     height: u16,
-    /// #112-P6f：正在吞 OSC 应答（终端配色查询回吐）。crossterm 把
-    /// `ESC ] 1 0 ; …` 解析成 `Alt+']'` + 逐字符，会污染输入行——本状态机在
-    /// 事件层丢弃整段应答（见 [`Terminal::poll_key`]）。
-    swallowing_osc: bool,
-    /// 吞应答的剩余事件预算（防「用户真按 Alt+]」时无限吞；耗尽即复位）。
-    osc_swallow_left: u32,
     /// **#124 CLI-7 ①(a)**：本次会话的渲染模式（决定 `enter`/`leave` 是否进出备用屏）。
     mode: TuiMode,
     /// **#142 DOC-1**：上一帧**自绘文档**屏（差分基准；仅全屏模式用）。
@@ -435,8 +429,6 @@ impl Terminal {
             last_rows: 0,
             height: h,
             content_row,
-            swallowing_osc: false,
-            osc_swallow_left: 0,
             mode,
             last_doc_frame: None,
             alt_down: false,
@@ -877,7 +869,6 @@ impl Terminal {
     /// 写查询串到终端；响应经 [`Self::drain_osc`] 在主循环泵出。
     /// 超时与「终端不答」由调用方治理（system 主题落暗色保可用）。
     pub fn send_color_query(&mut self) -> std::io::Result<()> {
-        use std::io::Write;
         const PALETTE: usize = 16;
         let mut q = String::from("\x1b]10;?\x07\x1b]11;?\x07");
         for i in 0..PALETTE {
@@ -1227,8 +1218,6 @@ mod tests {
                 last_rows: 0,
                 height: 24,
                 content_row: 18,
-                swallowing_osc: false,
-                osc_swallow_left: 0,
                 mode: TuiMode::Regular,
                 last_doc_frame: None,
                 alt_down: false,
@@ -1273,8 +1262,6 @@ mod tests {
             last_rows: 6,
             height: 24,
             content_row: 18,
-            swallowing_osc: false,
-            osc_swallow_left: 0,
             mode: TuiMode::Regular,
             last_doc_frame: None,
             alt_down: false,
@@ -1510,8 +1497,6 @@ mod tests {
             last_rows: 0,
             height: 24,
             content_row: 18,
-            swallowing_osc: false,
-            osc_swallow_left: 0,
             mode: TuiMode::Regular,
             last_doc_frame: None,
             alt_down: false,
@@ -1573,8 +1558,6 @@ mod tests {
             last_rows: 0,
             height: 24,
             content_row: 18,
-            swallowing_osc: false,
-            osc_swallow_left: 0,
             mode: TuiMode::Regular,
             last_doc_frame: None,
             alt_down: false,
