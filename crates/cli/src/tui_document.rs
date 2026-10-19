@@ -120,11 +120,20 @@ impl RowCache {
     /// RowCache 自身不再做帧级缓存——per-block 缓存已在 `render_lines_cached` 内完成，
     /// 空闲帧（无 push）时所有块命中缓存，零渲染开销。
     /// `renders` 统计**实际重渲染的块数**（命中为 0，全量首次为 blocks.len()）。
-    pub fn lines(&mut self, doc: &mut TuiDocument, width: usize, home: Option<&str>) -> &[String] {
-        let (lines, rendered_blocks) = doc.render_lines_cached(width, home);
-        self.lines = lines;
+    ///
+    /// **#166-perf-flat**：空闲帧（零块重渲染）时直接返回 `&doc.cached_all_lines`，
+    /// 跳过全量 String clone（900 行会话 = 每帧省 900 次 clone）。
+    pub fn lines<'a>(&'a mut self, doc: &'a mut TuiDocument, width: usize, home: Option<&str>) -> &'a [String] {
+        let rendered_blocks = doc.render_lines_cached(width, home);
         self.renders = self.renders.wrapping_add(rendered_blocks as u64);
-        &self.lines
+        if rendered_blocks == 0 {
+            // 空闲帧：所有块命中缓存，`doc.cached_all_lines` 已含完整行集——直接借用。
+            &doc.cached_all_lines
+        } else {
+            // 有块重渲染：同步到 RowCache.lines 以保持借用存活。
+            self.lines.clone_from(&doc.cached_all_lines);
+            &self.lines
+        }
     }
 
     /// 真实重渲染次数（测试/台账用：命中不得 +1）。
@@ -147,6 +156,20 @@ pub struct TuiDocument {
     block_versions: Vec<u64>,
     /// per-block 渲染缓存（与 blocks 平行；None 或 key 不匹配则重渲染）。
     block_caches: Vec<BlockCache>,
+    /// **#166-perf-flat**：扁平行缓存——所有 per-block 缓存命中时直接复用，跳过全量 clone。
+    /// 任何块重渲染都会重建（`render_lines_cached` 内 `clear` + `extend`）。
+    cached_all_lines: Vec<String>,
+    /// **#166-perf-flat**：`cached_all_lines` 是否已与当前所有块缓存同步。
+    /// 空闲帧（全命中）时设为 true，跳过重建——直接返回已有行集，零 clone。
+    cached_all_lines_valid: bool,
+    /// **#166-perf-flat**：上次渲染的参数（宽度/主题/home/enabled/折叠态）——
+    /// 参数变化时即使无 mutation 也需重建（缓存键含这些字段）。
+    cached_width: usize,
+    cached_theme_rev: u64,
+    cached_enabled: bool,
+    cached_home: Option<String>,
+    cached_tools_expanded: bool,
+    cached_thinking_hidden: bool,
     tools_expanded: bool,
     thinking_hidden: bool,
     /// 全局版本号（全局态变化时 +1：`set_thinking_hidden`/`set_tools_expanded`/主题）。
@@ -165,6 +188,7 @@ impl TuiDocument {
     /// 记一次**全局态**改动（折叠/主题）——触发所有块的缓存失效。
     fn touch_global(&mut self) {
         self.global_version = self.global_version.wrapping_add(1);
+        self.cached_all_lines_valid = false;
     }
 
     /// 记一次**单块**内容改动——只让指定块的 version+1。
@@ -172,6 +196,7 @@ impl TuiDocument {
         if let Some(v) = self.block_versions.get_mut(idx) {
             *v = v.wrapping_add(1);
         }
+        self.cached_all_lines_valid = false;
     }
 
     /// 记一次**末尾块**内容改动（流式 `push_text` 合并进末尾 Text block 的常见路径）。
@@ -205,6 +230,7 @@ impl TuiDocument {
                 });
                 self.block_versions.push(1);
                 self.block_caches.push(BlockCache::default());
+                self.cached_all_lines_valid = false;
             }
         }
     }
@@ -221,6 +247,7 @@ impl TuiDocument {
         });
         self.block_versions.push(1);
         self.block_caches.push(BlockCache::default());
+        self.cached_all_lines_valid = false;
     }
 
     /// 追加用户输入块（独立成块 + `userMessageBg` 背景区分）。
@@ -233,6 +260,7 @@ impl TuiDocument {
         });
         self.block_versions.push(1);
         self.block_caches.push(BlockCache::default());
+        self.cached_all_lines_valid = false;
     }
 
     /// 追加工具块（已结束或执行中都走这里；执行中的块随后由 [`Self::finish_tool`] 补结果）。
@@ -244,6 +272,7 @@ impl TuiDocument {
         });
         self.block_versions.push(1);
         self.block_caches.push(BlockCache::default());
+        self.cached_all_lines_valid = false;
     }
 
     /// 给**最后一个**同名未结束工具块补结果（跑完时调用）；无匹配则追加新块。
@@ -433,7 +462,10 @@ impl TuiDocument {
     ///
     /// 返回 `(渲染行, 实际重渲染的块数)`——块数 0 = 全命中（空闲帧零渲染开销）。
     #[must_use]
-    pub fn render_lines_cached(&mut self, width: usize, home: Option<&str>) -> (Vec<String>, usize) {
+    /// **#166-perf-flat**：返回 `rendered_count`（实际重渲染块数）。
+    /// 空闲帧（全命中）时 `rendered_count=0`，结果行存在 `self.cached_all_lines`——
+    /// 调用方可直接借用跳过 clone。有块重渲染时 `cached_all_lines` 已含最新全量行。
+    pub fn render_lines_cached(&mut self, width: usize, home: Option<&str>) -> usize {
         let syntax = crate::tui_theme::syntax_colors();
         let width = width.max(4);
         let theme_rev = crate::tui_theme::revision();
@@ -446,8 +478,22 @@ impl TuiDocument {
             self.block_versions.resize(self.blocks.len(), 1);
         }
 
-        let mut out: Vec<String> = Vec::new();
+        // #166-perf-flat：空闲帧快速路径——若扁平行缓存仍有效 **且** 渲染参数未变，
+        // 直接返回，零遍历零 clone。
+        // `cached_all_lines_valid` 在任何 mutation（push/touch/set_*）时置 false；
+        // 渲染参数变化（宽度/主题/home/折叠态）通过参数比对检测。
+        let params_unchanged = self.cached_width == width
+            && self.cached_theme_rev == theme_rev
+            && self.cached_enabled == enabled
+            && self.cached_home == home_s
+            && self.cached_tools_expanded == self.tools_expanded
+            && self.cached_thinking_hidden == self.thinking_hidden;
+        if self.cached_all_lines_valid && params_unchanged {
+            return 0;
+        }
+
         let mut rendered_count: usize = 0;
+        self.cached_all_lines.clear();
         for i in 0..self.blocks.len() {
             let key = BlockCacheKey {
                 version: self.block_versions[i],
@@ -460,7 +506,7 @@ impl TuiDocument {
             };
             // 命中缓存：直接复用，跳过渲染。
             if self.block_caches[i].key.as_ref() == Some(&key) {
-                out.extend(self.block_caches[i].lines.iter().cloned());
+                self.cached_all_lines.extend(self.block_caches[i].lines.iter().cloned());
                 continue;
             }
             // 未命中：渲染本块，写入缓存。
@@ -502,9 +548,17 @@ impl TuiDocument {
                 key: Some(key),
                 lines: block_lines.clone(),
             };
-            out.extend(block_lines);
+            self.cached_all_lines.extend(block_lines);
         }
-        (out, rendered_count)
+        // #166-perf-flat：重建完成，标记扁平行缓存有效 + 记录渲染参数——后续空闲帧可直接返回。
+        self.cached_all_lines_valid = true;
+        self.cached_width = width;
+        self.cached_theme_rev = theme_rev;
+        self.cached_enabled = enabled;
+        self.cached_home = home_s;
+        self.cached_tools_expanded = self.tools_expanded;
+        self.cached_thinking_hidden = self.thinking_hidden;
+        rendered_count
     }
 
     /// 兼容旧接口（无缓存，全量渲染）——仅供测试/from_journal 等一次性场景。
@@ -1307,26 +1361,38 @@ mod tests {
             );
         }
 
-        // 定性断言：大文档每帧耗时 >= 小文档的 80%（允许计时抖动，不要求严格单调）。
-        // 绝对值因机器差异大，只验证「趋势随会话增长」。
-        for w in results.windows(2) {
-            let ratio = w[1].1.as_secs_f64() / w[0].1.as_secs_f64();
+        // #166-perf-flat：空闲帧现在走快速路径（零遍历零 clone），耗时与会话长度无关。
+        // 旧断言「大文档耗时 >= 小文档 80%」基于 O(n) clone 行为；现在空闲帧恒定 ~5µs，
+        // 计时噪声会导致 ratio < 0.8。新断言：空闲帧耗时应保持低位（< 50µs），
+        // 且大文档不应比小文档慢 10x 以上（旧路径 10x 会话增长 ⇒ 5x 耗时增长）。
+        for (rounds, per_frame, lines, _) in &results {
             assert!(
-                ratio >= 0.8,
-                "空闲帧耗时应随会话增长不显著下降：\
-                 rounds {} ({:?}) vs rounds {} ({:?}) ratio={:.2}",
-                w[0].0, w[0].1, w[1].0, w[1].1, ratio,
+                per_frame.as_micros() < 50,
+                "空闲帧耗时应 < 50µs（flat cache 快速路径）：\
+                 rounds={} lines={} 实际={:?}",
+                rounds,
+                lines,
+                per_frame,
             );
         }
-        // 打印根因诊断摘要
         let small = &results[0];
         let large = &results.last().unwrap();
+        let growth = large.1.as_secs_f64() / small.1.as_secs_f64();
+        assert!(
+            growth < 10.0,
+            "空闲帧耗时应与会长无关（< 10x 增长）：\
+             小会话 {:?} → 大会话 {:?} 增长 {:.1}x",
+            small.1,
+            large.1,
+            growth,
+        );
+        // 打印根因诊断摘要
         eprintln!(
-            "\n  ═══ 根因复现 ═══\n  \
+            "\n  ═══ flat cache 效果 ═══\n  \
              小会话({}轮/{:4}块/{:5}行): {:?}/帧\n  \
              大会话({}轮/{:4}块/{:5}行): {:?}/帧\n  \
              增长倍数: 行 {:.1}x / 耗时 {:.1}x\n  \
-             → 每次按键 clone 全量行，会话越长越慢 → 输入卡顿",
+             → 空闲帧走 flat cache 快速路径，耗时与会话长度无关",
             small.0, small.3, small.2, small.1,
             large.0, large.3, large.2, large.1,
             large.2 as f64 / small.2 as f64,

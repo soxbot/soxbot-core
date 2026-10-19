@@ -4286,12 +4286,13 @@ pub fn run_tui(
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
             let _perf_t2 = if perf_probe { Some(std::time::Instant::now()) } else { None };
             let (w, h) = backend.size();
+            // #166-perf-flat：提前取 block_count，避免与 rows.lines 的 &mut doc 借用冲突。
+            let blocks = doc.block_count();
             // #142 DOC-6：走行缓存（未变即复用 ⇒ 空闲帧不再全量重渲染）。
             let lines = rows.lines(&mut doc, w, info.home.as_deref());
             // #166-perf-probe：rows.lines 计时
             if let Some(t2) = _perf_t2 {
                 let us = t2.elapsed().as_micros() as u64;
-                let blocks = doc.block_count();
                 perf_log_fn("rows.lines", us, &format!("blocks={blocks} lines={}", lines.len()));
             }
             let _perf_paint = if perf_probe { Some(std::time::Instant::now()) } else { None };
