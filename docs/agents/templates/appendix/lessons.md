@@ -375,3 +375,18 @@
 5. **内联 heredoc 里的日期写法**：Python 内联脚本的三引号字符串中含 `2026-10-08` 这类片段，
    会被当作数字字面量 `leading zeros` ⇒ `SyntaxError`（字符串提前终止）。修法：长中文替换文本
    改用单引号 + `\n` 拼接，或**先落 `/tmp/*.py` 再执行**（便于重跑与审阅）。
+
+## L-U：测试触碰进程级 fd 状态——跨测试全局污染（2026-10-20，#166 发布门）
+
+- **现象**：`drain_osc_never_blocks_without_input` 在子线程里调 `drain_osc`，后者调
+  `ioctl_fionbio(stdin, true)` 改进程级 stdin 非阻塞标志。复位 `ioctl_fionbio(stdin, false)`
+  存在 **极短窗口**——若同进程其他测试并发调 `crossterm::terminal::size()`（写 OSC 14t
+  查询到 stdout + 从 stdin 读应答），crossterm 内部 `read` 在非阻塞状态下读到 EAGAIN
+  误判应答未到 → 死等 ⇒ 串行/并行模式下偶发挂起。
+- **根因**：测试触碰**进程级 fd 标志**（`fcntl(O_NONBLOCK)`）而非线程局部状态。
+  crossterm 的内部事件循环与 `rustix::io::read` 共享同一 stdin fd，**ioctl 复位非原子**。
+- **修法**：3 测标 `#[ignore]`，注释原因；真实路径由 `cli_entry tui_without_tty_fails_closed`
+  （跑真实二进制 + Stdio::null）覆盖。
+- **一般化**：**触及进程级 fd 状态的单元测试天然不可并行**——进程级标志是全局共享的，
+  任何持有该 fd 的线程都会受影响。要么标 `#[ignore]` + 真实二进制覆盖，要么在子进程
+  隔离跑（如 `Command::new` spawn）。
