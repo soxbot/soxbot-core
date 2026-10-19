@@ -266,6 +266,11 @@ struct RenderPayload {
     dirty: bool,
     /// **#166-render-thread**：原始序列直写（OSC 52 剪贴板等）——渲染线程写完再绘帧。
     raw_writes: Vec<String>,
+    /// **#166-on_resize-fix**：强制渲染线程全量重绘（清其 `last_frame` 差分基准）。
+    /// `on_resize()` 清物理屏幕后，渲染线程缓存的 `last_frame` 仍残留旧帧——
+    /// 若新帧的边框/状态栏行恰好与旧帧相同，差分早退跳过写，屏上这些行就空了
+    /// （`/new` / `/fork` / `/clone` 后边框消失的根因）。
+    force_full: bool,
 }
 
 impl Terminal {
@@ -406,6 +411,12 @@ impl Terminal {
                     for seq in &payload.raw_writes {
                         let _ = render_out.write_all(seq.as_bytes());
                         let _ = render_out.flush();
+                    }
+                    // #166-on_resize-fix：force_full 时清差分基准——`on_resize` 已清物理屏，
+                    // 但渲染线程的 last_frame 仍缓存旧帧 ⇒ 差分会跳过与旧帧相同的行
+                    // （边框/状态栏恰好相同 ⇒ 屏上空行）。
+                    if payload.force_full {
+                        last_frame = None;
                     }
                     // 写终端（同步输出 + 差分）——只写变化行。
                     let _ = crate::screen::paint_frame(
@@ -628,7 +639,17 @@ impl Terminal {
         self.last_frame = None;
         self.last_rows = 0;
         self.last_doc_frame = None;
-        self.out.flush()
+        self.out.flush()?;
+        // #166-on_resize-fix：通知渲染线程清其差分基准（last_frame）。
+        // 渲染线程有自己的 last_frame 缓存——on_resize 只清 backend 侧的 last_frame/last_doc_frame
+        // 不够，渲染线程的缓存仍残留旧帧 ⇒ 下一帧 paint_document 的边框/状态栏行若与旧帧
+        // 相同，差分早退跳过写，屏上就空了（/new /fork /clone 后边框消失的根因）。
+        {
+            let mut buf = self.render_buf.lock().expect("render lock");
+            buf.force_full = true;
+            buf.dirty = true;
+        }
+        Ok(())
     }
 
     /// 画活动区帧（#112-P6a/P6i）：组帧（纯逻辑）→ 差异检测 → 从

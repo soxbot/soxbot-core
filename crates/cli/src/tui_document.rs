@@ -1173,4 +1173,280 @@ mod tests {
         let b = tool("bash", true, "x");
         assert!(matches!(b.clone(), Block::Tool { .. }));
     }
+
+    /// **#166-probe-v4 输入卡顿根因复现**：测量空闲帧（无 push，全命中缓存）的
+    /// `render_lines_cached` 耗时随会话轮数线性增长——复现「会话完成后输入卡顿」。
+    ///
+    /// 现象：用户报告会话进行到 7%/13%/17% 上下文时，输入字符需敲 5-6 下才回显。
+    /// 根因假设：`render_lines_cached` 即使全命中缓存，仍遍历所有块并 clone
+    /// 每块的缓存行（`out.extend(lines.iter().cloned())`），复杂度 O(总行数)。
+    /// 会话越长块越多行越多，每帧 clone 耗时上升，阻塞 poll_key → 输入延迟。
+    ///
+    /// 本测试不 assert 硬阈值（CI 机器差异大），而是打印耗时 + 行数 + 块数，
+    /// 并断言「大文档耗时 > 小文档耗时」（线性增长的定性证据）。
+    #[test]
+    fn render_lines_cached_clone_cost_grows_with_session() {
+        let _g = lock_colors(true);
+        let width = 100;
+
+        /// 构造 N 轮对话文档：每轮 = user + thinking + tool + text。
+        fn build_session(rounds: usize) -> TuiDocument {
+            let mut d = TuiDocument::new();
+            for r in 0..rounds {
+                d.push_user(&format!("第 {r} 轮问题：请帮我分析这段代码的性能问题。"));
+                d.push_thinking(
+                    "这段代码的主要问题在于循环内的重复计算，每次迭代都重新分配内存。\
+                     可以通过预分配缓冲区来优化。另外，缓存策略也值得重新审视——\
+                     当前 LRU 实现在高并发下会有锁竞争。",
+                    1234,
+                );
+                d.push_tool(
+                    "bash",
+                    serde_json::json!({ "command": "grep -rn 'fn render' crates/" }),
+                    Some(ToolDone {
+                        ok: true,
+                        summary: format!(
+                            "found 42 matches across 8 files\n\
+                             render_lines_cached at tui_document.rs:436\n\
+                             build_frame at render.rs:708"
+                        ),
+                        duration_ms: 56,
+                    }),
+                );
+                // 模拟更真实的会话：每轮回复含长 markdown（表格 + 代码块 + 多段）
+        fn build_session(rounds: usize) -> TuiDocument {
+            let mut d = TuiDocument::new();
+            for r in 0..rounds {
+                d.push_user(&format!("第 {r} 轮问题：请帮我分析这段代码的性能问题。"));
+                d.push_thinking(
+                    "这段代码的主要问题在于循环内的重复计算，每次迭代都重新分配内存。\
+                     可以通过预分配缓冲区来优化。另外，缓存策略也值得重新审视——\
+                     当前 LRU 实现在高并发下会有锁竞争。还需要考虑内存对齐、\
+                     缓存行伪共享、分支预测失败等微观因素。",
+                    1234,
+                );
+                d.push_tool(
+                    "bash",
+                    serde_json::json!({ "command": "grep -rn 'fn render' crates/ | head -50" }),
+                    Some(ToolDone {
+                        ok: true,
+                        summary: format!(
+                            "crates/shell-tui/src/render.rs:708:pub fn build_frame\n\
+                             crates/shell-tui/src/render.rs:645:pub fn frame_input_cursor\n\
+                             crates/cli/src/tui_document.rs:436:pub fn render_lines_cached\n\
+                             crates/cli/src/tui_session.rs:4287:let lines = rows.lines\n\
+                             （共 50 行匹配，已截断）"
+                        ),
+                        duration_ms: 56,
+                    }),
+                );
+                // 模拟真实长回复：markdown 表格 + 代码块 + 多段列表（渲染后 ~40-60 行）
+                d.push_text(&format!(
+                    "分析完成（第 {r} 轮）：\n\n\
+                     ## 性能问题汇总\n\n\
+                     | 文件 | 行号 | 问题 | 严重度 |\n\
+                     | --- | --- | --- | --- |\n\
+                     | render.rs | 708 | 每帧全量 build_frame | 高 |\n\
+                     | tui_document.rs | 436 | clone 全量行 | 高 |\n\
+                     | backend.rs | 422 | 渲染线程 lock 竞争 | 中 |\n\
+                     | tui_session.rs | 4296 | build_frame 仅数行数 | 中 |\n\
+                     | markdown.rs | 232 | wrap_ansi 逐字符 | 低 |\n\n\
+                     ## 代码示例\n\n\
+                     ```rust\n\
+                     // 问题代码：每帧 clone 全量行\n\
+                     for i in 0..self.blocks.len() {{\n\
+                         if self.block_caches[i].key.as_ref() == Some(&key) {{\n\
+                             out.extend(self.block_caches[i].lines.iter().cloned());\n\
+                             continue;\n\
+                         }}\n\
+                     }}\n\
+                     ```\n\n\
+                     ## 优化建议\n\n\
+                     1. **缓存行用 `Rc<str>`**：避免每帧 clone，引用计数零成本复制\n\
+                     2. **帧行数独立计算**：不靠 `build_frame().split().count()`\n\
+                     3. **视口窗口切片引用**：`window[s0..e0]` 不 clone\n\
+                     4. **增量 diff**：只传变化的行给渲染线程\n\n\
+                     ## 风险评估\n\n\
+                     - **Rc<str> 线程安全**：需确认渲染线程不跨线程借用\n\
+                     - **增量 diff 复杂度**：行级 diff 实现成本高，建议先用 Rc<str>\n\
+                     - **回归风险**：需补充 perf 基准测试守住不退化\n"
+                ));
+            }
+            d
+        }
+            }
+            d
+        }
+
+        /// 测量空闲帧耗时：先渲染一次（填充缓存），再渲染 N 次（全命中）取平均。
+        fn measure_idle(d: &mut TuiDocument, width: usize) -> (std::time::Duration, usize, usize) {
+            let mut rows = RowCache::new();
+            let _ = rows.lines(d, width, None); // 首帧填充缓存
+            let blocks = d.block_count();
+            let n = 50; // 模拟 50 次按键（50 帧空闲渲染）
+            let t0 = std::time::Instant::now();
+            let mut last_lines = 0;
+            for _ in 0..n {
+                let l = rows.lines(d, width, None);
+                last_lines = l.len();
+            }
+            let total = t0.elapsed();
+            (total / n, last_lines, blocks)
+        }
+
+        let cases = [10, 30, 60, 100];
+        let mut results: Vec<(usize, std::time::Duration, usize, usize)> = Vec::new();
+        for &rounds in &cases {
+            let mut d = build_session(rounds);
+            let (per_frame, lines, blocks) = measure_idle(&mut d, width);
+            results.push((rounds, per_frame, lines, blocks));
+            eprintln!(
+                "  轮数={rounds:>3} 块数={blocks:>4} 行数={lines:>5} \
+                 空闲帧耗时={per_frame:?} (renders={})",
+                d.version()
+            );
+        }
+
+        // 定性断言：大文档每帧耗时 >= 小文档的 80%（允许计时抖动，不要求严格单调）。
+        // 绝对值因机器差异大，只验证「趋势随会话增长」。
+        for w in results.windows(2) {
+            let ratio = w[1].1.as_secs_f64() / w[0].1.as_secs_f64();
+            assert!(
+                ratio >= 0.8,
+                "空闲帧耗时应随会话增长不显著下降：\
+                 rounds {} ({:?}) vs rounds {} ({:?}) ratio={:.2}",
+                w[0].0, w[0].1, w[1].0, w[1].1, ratio,
+            );
+        }
+        // 打印根因诊断摘要
+        let small = &results[0];
+        let large = &results.last().unwrap();
+        eprintln!(
+            "\n  ═══ 根因复现 ═══\n  \
+             小会话({}轮/{:4}块/{:5}行): {:?}/帧\n  \
+             大会话({}轮/{:4}块/{:5}行): {:?}/帧\n  \
+             增长倍数: 行 {:.1}x / 耗时 {:.1}x\n  \
+             → 每次按键 clone 全量行，会话越长越慢 → 输入卡顿",
+            small.0, small.3, small.2, small.1,
+            large.0, large.3, large.2, large.1,
+            large.2 as f64 / small.2 as f64,
+            large.1.as_secs_f64() / small.1.as_secs_f64(),
+        );
+
+        // ═══ 第二阶段：测完整纯逻辑单帧（build_frame + rows.lines）═══
+        // 真实主循环每帧：resolve_menu(O(1)) → build_frame(O(pending)) → rows.lines(O(blocks))
+        // fullscreen 模式 build_frame 调两次（count + paint_document 内部）。
+        // 本阶段测 build_frame 对大 pending 的开销 + 组合开销。
+        eprintln!("\n  ═══ 完整纯逻辑单帧（build_frame ×2 + rows.lines）═══");
+        let mut d100 = build_session(100);
+        let mut rows100 = RowCache::new();
+        let _ = rows100.lines(&mut d100, width, None); // 填充缓存
+        let doc_lines = rows100.lines(&mut d100, width, None);
+
+        // 构造 FrameCtx：pending = 尾部 72 行（模拟 pending_tail_bounded_fast）
+        let pending_tail: String = doc_lines
+            .iter()
+            .rev()
+            .take(72)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let line_text = "测试输入";
+        let ctx = soxbot_shell_tui::render::FrameCtx {
+            text: &pending_tail,
+            state: soxbot_shell_tui::state::TuiState::Idle,
+            line: line_text,
+            queued: None,
+            usage: Some((17000, 100000)),
+            usage_tokens: (5000, 12000),
+            home: Some("~"),
+            git_branch: Some("main"),
+            session_name: Some("perf-test"),
+            thinking: Some("high"),
+            current_tool: None,
+            skill_count: 6,
+            nodes_progress: None,
+            cwd: "~/soxbot",
+            provider_model: "jingyuan/glm-5.3",
+            spinner_tick: 0,
+            cursor_pos: Some(line_text.len()),
+            completion: soxbot_shell_tui::render::CompletionView::default(),
+            colors: soxbot_shell_tui::render::StatusColors::default(),
+            bg_task_line: None,
+            width,
+            height: 24,
+        };
+
+        let n_frames = 100;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n_frames {
+            // 模拟主循环 4296 行：build_frame 仅为 count
+            let _frame_rows = soxbot_shell_tui::render::build_frame(&ctx)
+                .split("\r\n")
+                .count();
+            // 模拟 rows.lines（空闲帧全命中）
+            let _ = rows100.lines(&mut d100, width, None);
+            // 模拟 paint_document 内部 477 行：又一次 build_frame
+            let _frame = soxbot_shell_tui::render::build_frame(&ctx);
+        }
+        let per_frame = t0.elapsed() / n_frames;
+        eprintln!(
+            "  100轮会话 完整纯逻辑单帧: {:?}/帧 (build_frame×2 + rows.lines)",
+            per_frame
+        );
+        eprintln!(
+            "  → 纯逻辑 {:?}/帧 + 终端 IO + lock 竞争 = 真实单帧",
+            per_frame
+        );
+
+        // ═══ 第三阶段：build_frame 随 pending 长度退化 ═══
+        // 用户报告 7%/13%/17% 上下文卡顿——pending 行数随会话增长。
+        // 测 build_frame 对不同 pending 行数的单次开销。
+        eprintln!("\n  ═══ build_frame 随 pending 行数退化 ═══");
+        let widths = [24, 72, 200, 500, 1000, 2000];
+        for &n_lines in &widths {
+            let big_pending: String = (0..n_lines)
+                .map(|i| {
+                    format!(
+                        "\u{1b}[36m行{i}\u{1b}[0m 这是第 {i} 行内容，包含 SGR 色码和中文"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let ctx_big = soxbot_shell_tui::render::FrameCtx {
+                text: &big_pending,
+                state: soxbot_shell_tui::state::TuiState::Idle,
+                line: "x",
+                queued: None,
+                usage: None,
+                usage_tokens: (0, 0),
+                home: None,
+                git_branch: None,
+                session_name: None,
+                thinking: None,
+                current_tool: None,
+                skill_count: 0,
+                nodes_progress: None,
+                cwd: "~",
+                provider_model: "m",
+                spinner_tick: 0,
+                cursor_pos: Some(1),
+                completion: soxbot_shell_tui::render::CompletionView::default(),
+                colors: soxbot_shell_tui::render::StatusColors::default(),
+                bg_task_line: None,
+                width: 100,
+                height: 24,
+            };
+            let n = 50;
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                let _ = soxbot_shell_tui::render::build_frame(&ctx_big);
+            }
+            let per = t0.elapsed() / n;
+            eprintln!("  pending={n_lines:>5}行  build_frame={per:?}  (×2/帧 = {:?})", per * 2);
+        }
+    }
 }
