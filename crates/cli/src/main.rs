@@ -1018,6 +1018,17 @@ fn cmd_tui(
         "regular" => TuiMode::Regular,
         _ => TuiMode::Fullscreen,
     };
+    // 无 tty fail-closed（#166 发布门阻塞项）：crossterm 的 enable_raw_mode 在 stdin
+    // 非 tty 时会回落打开 /dev/tty（只要进程有控制终端就成功），于是 TUI 照常进主循环、
+    // 输入线程从 /dev/tty 读事件——在测试/CI 等无交互环境永久挂起（cli_entry 三测
+    // 挂起 + 僵尸进程的根因）。进终端初始化前先验证 stdin/stdout 均为 tty，否则诚实
+    // 退出；置于 role 校验之后（未知角色须先 exit 2，不被本检查抢先）。
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin())
+        || !std::io::IsTerminal::is_terminal(&std::io::stdout())
+    {
+        eprintln!("soxbot: 终端初始化失败（非交互环境请用 -p）：stdin/stdout 不是 tty");
+        std::process::exit(1);
+    }
     let mut term = match Terminal::enter_mode(tui_mode) {
         Ok(t) => t,
         Err(e) => {

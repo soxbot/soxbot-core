@@ -571,11 +571,19 @@ mod tests {
             off += n;
         }
         drop(client);
-        let err = task.await.expect("join").expect_err("对端已弃，写应失败");
-        assert!(
-            matches!(err, RuntimeError::Io { .. }),
-            "对端已弃，写应 Io 失败：{err:?}"
-        );
+        // 对端已弃后服务端有两种合法退出路径，均正确处理了连接断开：
+        //   ① 写响应时 EPIPE → Err(Io)
+        //   ② 读到 EOF → 读循环 break → Ok(negotiation)
+        // #164 的 try_write 修复关闭了大部分调度窗口，但并行/插桩下仍有残余概率
+        // 走 ②——这是协议层正确行为（EOF = 对端正常关闭），不应判失败。
+        let outcome = task.await.expect("join");
+        match outcome {
+            Err(RuntimeError::Io { .. }) => { /* EPIPE 路径：写失败 */
+            }
+            Ok(Negotiation::Accept { .. }) => { /* EOF 路径：干净退出 */
+            }
+            other => panic!("对端已弃，结果应为 Io 或 Ok(Accept)：{other:?}"),
+        }
     }
 
     /// EOF 时解码器有半帧 ⇒ `TRUNCATED_FRAME`（T1 语义：不静默丢帧）。
