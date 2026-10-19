@@ -120,7 +120,12 @@ probe_unit() {
 }
 
 run_unit() {
-  cargo test --workspace
+  # shell-tui 测试触碰全局终端资源（stdin 非阻塞、stdout 控制序列、terminal::size），
+  # 并行执行时 stdin 状态竞争导致偶发挂起（doc1_regular_mode_paint_and_dump_are_noop）。
+  # 串行执行避免竞争——shell-tui 0.10s 全绿，workspace 其余 crate 仍并行。
+  cargo test --workspace --exclude soxbot-shell-tui -- \
+    --skip soxbot_shell_tui || return 1
+  cargo test -p soxbot-shell-tui --lib -- --test-threads=1
 }
 
 probe_coverage() {

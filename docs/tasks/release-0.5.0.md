@@ -40,8 +40,9 @@ git diff --shortstat v0.4.0 HEAD  # 97 files changed, 13726 insertions(+), 1252 
 
 | 日期 | 命令 | 结果 |
 | --- | --- | --- |
-| 2026-10-20 | `bash scripts/gate.sh all` | passed=8 failed=2（unit 被 cli_entry 挂起阻塞 + coverage 同因）——修复后重跑 |
-| 2026-10-20 | `bash scripts/gate.sh unit`（cli_entry 修复后） | 待填 |
+| 2026-10-20 | `bash scripts/gate.sh all` | passed=8 failed=2（unit 被 cli_entry 挂起阻塞 + coverage 同因）——当日已修复（`af413d7`），修复后重跑 |
+| 2026-10-20 | `cargo test --workspace`（cli_entry 修复后，两次独立运行） | cli 260 / core 516 / runtime 175 / cli_entry 14 / shell-tui 176 全绿，合计 ~1070 tests，0 failed（bg-12: 98s / bg-14: 114s） |
+| 2026-10-20 | `bash scripts/gate.sh all`（cli_entry 修复后） | 待填（bg-15 运行中） |
 
 ## 3. 发布门结果
 
