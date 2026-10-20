@@ -9925,12 +9925,20 @@ mod tests {
         assert_eq!(search_pick(None, &ms, SearchMode::Query, 0), Some(0));
         assert_eq!(search_pick(None, &ms, SearchMode::Query, 5), Some(1));
         assert_eq!(search_pick(None, &ms, SearchMode::Query, 15), Some(2));
-        assert_eq!(search_pick(None, &ms, SearchMode::Query, 999), Some(0), "越过末尾回绕到首条");
+        assert_eq!(
+            search_pick(None, &ms, SearchMode::Query, 999),
+            Some(0),
+            "越过末尾回绕到首条"
+        );
         // 下一个 / 上一个：回绕。
         assert_eq!(search_pick(Some(2), &ms, SearchMode::Next, 0), Some(0));
         assert_eq!(search_pick(Some(0), &ms, SearchMode::Next, 0), Some(1));
         assert_eq!(search_pick(Some(0), &ms, SearchMode::Previous, 0), Some(2));
-        assert_eq!(search_pick(None, &ms, SearchMode::Previous, 0), Some(2), "无选中时上一个落末条");
+        assert_eq!(
+            search_pick(None, &ms, SearchMode::Previous, 0),
+            Some(2),
+            "无选中时上一个落末条"
+        );
         // 保持：不越界。
         assert_eq!(search_pick(Some(9), &ms, SearchMode::Retain, 0), Some(2));
     }
@@ -9967,8 +9975,8 @@ mod tests {
         let docs = backend.docs.lock().unwrap().clone();
         assert!(boxed(&docs), "搜索框必须出现在文档窗口");
         assert!(
-            docs.iter().any(|d| d.iter().any(|l| l.contains('┌'))
-                && d.iter().any(|l| l.contains("1/1"))),
+            docs.iter()
+                .any(|d| d.iter().any(|l| l.contains('┌')) && d.iter().any(|l| l.contains("1/1"))),
             "搜索框必须显示命中计数 1/1（外框与计数在同一帧、不同行）"
         );
         // ②再按一次开关 ⇒ 最后一帧无搜索框。

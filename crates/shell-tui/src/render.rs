@@ -1427,7 +1427,7 @@ mod tests {
     }
 
     /// StreamBuffer：ASCII 尾部取列。
-#[test]
+    #[test]
     fn stream_buffer_tail_ascii() {
         let mut b = StreamBuffer::new();
         b.push("0123456789");
@@ -1544,9 +1544,18 @@ mod tests {
     /// format_cwd_for_footer 缩写。
     #[test]
     fn format_cwd_abbrev() {
-        assert_eq!(format_cwd_for_footer("/home/user/proj", Some("/home/user")), "~/proj");
-        assert_eq!(format_cwd_for_footer("/home/user/proj", None), "/home/user/proj");
-        assert_eq!(format_cwd_for_footer("/other/path", Some("/home")), "/other/path");
+        assert_eq!(
+            format_cwd_for_footer("/home/user/proj", Some("/home/user")),
+            "~/proj"
+        );
+        assert_eq!(
+            format_cwd_for_footer("/home/user/proj", None),
+            "/home/user/proj"
+        );
+        assert_eq!(
+            format_cwd_for_footer("/other/path", Some("/home")),
+            "/other/path"
+        );
     }
 
     /// footer_pwd_line 各段组合。
@@ -1752,7 +1761,11 @@ mod frame_tests {
         assert!(f.contains("l1") && f.contains("l3"), "完整行保头：{f}");
         // #112-P5b spacer 无条件插入：空内容也有一行 spacer + 状态区 5 = 6 行。
         let f2 = build_frame(&ctx("", 80, 24));
-        assert_eq!(f2.split("\r\n").count(), 6, "无 pending = spacer 1 + 底部 5 行");
+        assert_eq!(
+            f2.split("\r\n").count(),
+            6,
+            "无 pending = spacer 1 + 底部 5 行"
+        );
     }
 
     /// #97 AC-2/AC-3：垂直截断不顶飞状态区（CJK 不劈字）；工具名实时显示。
@@ -1774,7 +1787,10 @@ mod frame_tests {
         assert!(f.contains("标记30"), "尾部保留");
         // #136 TUI-3：活动区被裁剪（hidden>0）时，pi 会把状态段**降级为只用 spinner**
         // 优先显示 `↑ N more`（`canFitOverflow` 判定）⇒ 长文本帧里工具段不在边框内。
-        assert!(f.contains("↑ 12 more"), "裁剪行数入上边框（含 spacer 行）：{f}");
+        assert!(
+            f.contains("↑ 12 more"),
+            "裁剪行数入上边框（含 spacer 行）：{f}"
+        );
         // 无裁剪时状态段完整（含当前工具）。
         let mut c_short = ctx("短", 80, 24);
         c_short.state = TuiState::Tool;

@@ -646,17 +646,11 @@ mod tests {
         let _l1 = highlight_line("/* start", "rust", &c, &mut st);
         assert!(st.in_block);
         let l2 = highlight_line("still in block", "rust", &c, &mut st);
-        assert!(
-            l2.contains("38;2;150;160;164m"),
-            "块注释续行应染色: {l2:?}"
-        );
+        assert!(l2.contains("38;2;150;160;164m"), "块注释续行应染色: {l2:?}");
         assert!(st.in_block, "仍未闭合");
         let l3 = highlight_line("end */ code", "rust", &c, &mut st);
         assert!(!st.in_block, "闭合后退出");
-        assert!(
-            l3.contains("38;2;150;160;164m"),
-            "闭合行仍含注释色: {l3:?}"
-        );
+        assert!(l3.contains("38;2;150;160;164m"), "闭合行仍含注释色: {l3:?}");
     }
 
     /// Python 三引号块注释跨行。
@@ -667,10 +661,7 @@ mod tests {
         let _l1 = highlight_line(r#"x = """ doc"#, "python", &c, &mut st);
         assert!(st.in_block, "三引号应进入块注释");
         let l2 = highlight_line("inside", "python", &c, &mut st);
-        assert!(
-            l2.contains("38;2;150;160;164m"),
-            "三引号内行应染色: {l2:?}"
-        );
+        assert!(l2.contains("38;2;150;160;164m"), "三引号内行应染色: {l2:?}");
         let l3 = highlight_line(r#"end """ "#, "python", &c, &mut st);
         let _ = l3;
         assert!(!st.in_block, "三引号应闭合");
@@ -759,7 +750,10 @@ mod tests {
     #[test]
     fn block_comment_for_matrix() {
         assert_eq!(block_comment_for("rust"), (Some("/*"), Some("*/")));
-        assert_eq!(block_comment_for("python"), (Some("\"\"\""), Some("\"\"\"")));
+        assert_eq!(
+            block_comment_for("python"),
+            (Some("\"\"\""), Some("\"\"\""))
+        );
         assert_eq!(block_comment_for("bash"), (None, None));
     }
 
@@ -791,10 +785,7 @@ mod tests {
         let c = colors();
         let mut st = BlockCommentState::default();
         let out = highlight_line("let x = -5;", "rust", &c, &mut st);
-        assert!(
-            out.contains("38;2;104;183;141m-5"),
-            "运算符后负数: {out:?}"
-        );
+        assert!(out.contains("38;2;104;183;141m-5"), "运算符后负数: {out:?}");
     }
 
     /// 字符串后紧跟标识符不混淆。

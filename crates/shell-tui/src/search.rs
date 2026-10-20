@@ -374,7 +374,12 @@ pub fn row_ranges(matches: &[Match], selected: usize, row: usize) -> Vec<(usize,
 
 /// 把该行的匹配区间按 pi 两种样式套上（全部匹配 = `sgr_match`，当前匹配 = `sgr_current`）。
 #[must_use]
-pub fn highlight_row(line: &str, ranges: &[(usize, usize, bool)], sgr_match: &str, sgr_current: &str) -> String {
+pub fn highlight_row(
+    line: &str,
+    ranges: &[(usize, usize, bool)],
+    sgr_match: &str,
+    sgr_current: &str,
+) -> String {
     let mut out = line.to_string();
     for &(start, end, current) in ranges {
         let (enter, exit) = if current {
@@ -450,7 +455,11 @@ mod tests {
             (0, 6, 9),
             "bar 在第 0 行 6..9 列（前 3 个空格占列）"
         );
-        assert_eq!((c.spans[2].row, c.spans[2].start_col), (1, 0), "baz 在第 1 行");
+        assert_eq!(
+            (c.spans[2].row, c.spans[2].start_col),
+            (1, 0),
+            "baz 在第 1 行"
+        );
     }
 
     /// **跨行命中**：pi 的口径是「行间补**单空格**」⇒ 短语被软折行拆开时，
@@ -499,7 +508,10 @@ mod tests {
     /// 查询空白折叠：`"foo   bar"` 等价 `"foo bar"`。
     #[test]
     fn query_whitespace_is_normalized() {
-        assert_eq!(normalize_query("  Foo   BAR  "), "foo bar".chars().collect::<Vec<_>>());
+        assert_eq!(
+            normalize_query("  Foo   BAR  "),
+            "foo bar".chars().collect::<Vec<_>>()
+        );
         let ls = lines(&["foo bar"]);
         assert_eq!(find_in_lines(&ls, "foo    bar").len(), 1);
     }

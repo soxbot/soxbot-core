@@ -716,7 +716,9 @@ fn render_table_rows(rows: &[&str], width: usize, sc: &SyntaxColors) -> Vec<Stri
         let second = &parsed[1];
         let is_sep = second.iter().all(|c| {
             let t = c.trim();
-            t.is_empty() || t.matches('-').count() == t.chars().filter(|&ch| ch == '-' || ch == ':').count() && t.contains('-')
+            t.is_empty()
+                || t.matches('-').count() == t.chars().filter(|&ch| ch == '-' || ch == ':').count()
+                    && t.contains('-')
         });
         if is_sep {
             aligns = second
@@ -1577,9 +1579,15 @@ mod tests {
         let out = render_markdown(md, 40);
         // 应只有一个表格（一组边框），不是 4 个独立小表格。
         let top_count = out.matches('┌').count();
-        assert_eq!(top_count, 1, "应只有一个表格顶部边框，实际 {top_count}：{out:?}");
+        assert_eq!(
+            top_count, 1,
+            "应只有一个表格顶部边框，实际 {top_count}：{out:?}"
+        );
         let bottom_count = out.matches('└').count();
-        assert_eq!(bottom_count, 1, "应只有一个表格底部边框，实际 {bottom_count}：{out:?}");
+        assert_eq!(
+            bottom_count, 1,
+            "应只有一个表格底部边框，实际 {bottom_count}：{out:?}"
+        );
         // 数据行应在同一表格内。
         assert!(out.contains("a.rs"), "内容保留：{out:?}");
         assert!(out.contains("b.rs"), "内容保留：{out:?}");
