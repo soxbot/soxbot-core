@@ -205,8 +205,45 @@ pub enum TuiMode {
 /// 完整输出块经 [`commit`] 写入主屏——自然流入终端原生 scrollback，滚轮回看/
 /// 终端搜索白得；屏上活动区（输入行+状态栏）由 [`draw`] 从屏底上起重绘。
 /// Drop 兜底还原（复位色/显光标/关 raw）。
+/// 主线程写出口（**#166-render-thread 不变量**）。
+///
+/// - [`Sink::Direct`]：直写 stdout——只用于**渲染线程已停**的路径
+///   （`enter_mode` 初始化、`leave`、`leave_dump`）与 `write_raw` 兜底。
+/// - [`Sink::Ops`]：把序列攒进内存缓冲——[`Terminal::draw`] / [`Terminal::commit`] /
+///   [`Terminal::on_resize`] 经此产出**自带行定位/清行**的完整序列，再由
+///   [`Terminal::emit`] 整体交给渲染线程写出。
+///
+/// 判据：主线程与渲染线程**不得同时**持有 stdout（两个 `BufWriter<Stdout>` 并存会
+/// 交错撕屏）。#166-render-thread 之后 `draw` 仍直写 `self.out`，与该不变量冲突，
+/// 于是在 #166-block 被整支删掉；本类型把"主线程产出、渲染线程写出"补回来。
+enum Sink {
+    Direct(BufWriter<Stdout>),
+    Ops(Vec<u8>),
+}
+
+impl std::io::Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Sink::Direct(w) => w.write(buf),
+            Sink::Ops(v) => v.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Sink::Direct(w) => w.flush(),
+            // 缓冲态无下游可 flush：`emit` 统一交付；保持既有 `self.out.flush()?` 语义。
+            Sink::Ops(_) => Ok(()),
+        }
+    }
+}
+
 pub struct Terminal {
-    out: BufWriter<Stdout>,
+    /// 主线程写出口（[`Sink`]）：**直写**只用于渲染线程已停的路径
+    /// （`enter_mode` 初始化 / `leave` / `leave_dump`）；regular 模式的绘制与落盘
+    /// 经 [`Sink::Ops`] 缓冲后整体交给渲染线程（**#166-render-thread 不变量**：
+    /// stdout 同一时刻只能有一个写者）。
+    out: Sink,
     /// 上一活动区帧（无变化不重绘，消除高频闪烁；#94）。
     last_frame: Option<String>,
     /// 上次活动区行数（含尾部空行清残影范围）。
@@ -256,7 +293,10 @@ pub struct Terminal {
 #[derive(Clone, Default)]
 struct RenderPayload {
     /// 屏幕行（文档窗口 + 活动区帧）。
-    screen_lines: Vec<String>,
+    ///
+    /// `None` = 本次载荷**不含屏幕帧**：regular 模式的 raw 序列自带行定位/清行，
+    /// 不能再过 `paint_frame` 的整屏行差分（否则会按"旧全屏帧"把 regular 的内容抹掉）。
+    screen_lines: Option<Vec<String>>,
     /// 光标位置（0 基 `(col, row)`；`None` = 不变）。
     cursor: Option<(usize, usize)>,
     /// 有新载荷待渲染（主线程设 true，渲染线程取后清 false）。
@@ -282,7 +322,7 @@ impl Terminal {
     /// （初始即空白 ⇒ 不必 `Clear`）。光标保持**可见**——IME 候选窗锚定硬件光标
     /// （P6b 再精确定位到插入位；本波先钉活动区底行）。
     pub fn enter_mode(mode: TuiMode) -> std::io::Result<Self> {
-        let mut out = BufWriter::new(std::io::stdout());
+        let mut out = Sink::Direct(BufWriter::new(std::io::stdout()));
         enable_raw_mode()?;
         // #142 DOC-2：鼠标上报只在全屏开（regular 保持零行为变化）。
         let mut mouse: Option<&'static str> = None;
@@ -431,13 +471,20 @@ impl Terminal {
                         last_frame = None;
                     }
                     // 写终端（同步输出 + 差分）——只写变化行。
-                    let _ = crate::screen::paint_frame(
-                        &mut render_out,
-                        last_frame.as_deref(),
-                        &payload.screen_lines,
-                        payload.cursor,
-                    );
-                    last_frame = Some(payload.screen_lines);
+                    // `screen_lines == None` ⇒ regular 载荷：raw 序列已自带定位/清行，
+                    // 过 `paint_frame` 会按旧全屏帧差分把内容抹掉 ⇒ 只复位差分基准。
+                    match payload.screen_lines {
+                        Some(lines) => {
+                            let _ = crate::screen::paint_frame(
+                                &mut render_out,
+                                last_frame.as_deref(),
+                                &lines,
+                                payload.cursor,
+                            );
+                            last_frame = Some(lines);
+                        }
+                        None => last_frame = None,
+                    }
                 }
             })
             .expect("spawn render thread");
@@ -500,7 +547,7 @@ impl Terminal {
         // #149 P4a：硬件光标定位到输入行光标列（经 frame_input_cursor 从 ctx.cursor_pos
         // + 帧反查；无可见标记 ^）。帧行原样入屏。
         let frame_start = screen_lines.len();
-        let cursor = render::frame_input_cursor(ctx, &frame)
+        let cursor = render::frame_input_cursor(ctx, frame)
             .map(|(col, i)| (col as usize, frame_start + i as usize));
         for l in frame_lines.iter() {
             screen_lines.push((*l).to_string());
@@ -509,7 +556,7 @@ impl Terminal {
         // 主线程从这里返回是即时的（lock + clone，不阻塞）→ poll_key 永不等渲染。
         {
             let mut buf = self.render_buf.lock().expect("render lock");
-            buf.screen_lines = screen_lines;
+            buf.screen_lines = Some(screen_lines);
             buf.cursor = cursor;
             buf.dirty = true;
         }
@@ -543,6 +590,33 @@ impl Terminal {
     /// 提交一块完整输出到主屏（进原生 scrollback）：旧活动区抹净 → 写块 → 活动区重画。
     /// `block` 行以 \n 分隔（尾 \n 可带）；行尾统一补 \r（raw mode 无 ONLCR，#94）。
     /// 活动区重画（快速路径：无新块时恢复被滚走的活动区）。
+    /// **主线程产出 → 渲染线程写出**（[`Sink::Ops`]）：闭包内的所有 `self.out` 写入
+    /// 落进内存缓冲，返回后由 [`Self::emit`] 整体交给渲染线程。
+    ///
+    /// 不把 writer 参数化到 `draw`/`commit`/`erase_active`/`repaint_active` 每一处，
+    /// 是因为这些函数写入点很密，逐点换 writer 容易漏改；换写出通道只改这一层。
+    fn with_ops<T>(&mut self, f: impl FnOnce(&mut Self) -> std::io::Result<T>) -> std::io::Result<T> {
+        let mut sink = Sink::Ops(Vec::new());
+        std::mem::swap(&mut self.out, &mut sink);
+        let r = f(self);
+        std::mem::swap(&mut self.out, &mut sink);
+        if let Sink::Ops(ops) = sink {
+            self.emit(&ops)?;
+        }
+        r
+    }
+
+    /// 把主线程产出的一段完整序列交给渲染线程写出（**主线程唯一出口**，见 [`Sink`]）。
+    fn emit(&self, ops: &[u8]) -> std::io::Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut buf = self.render_buf.lock().expect("render lock");
+        buf.raw_writes.push(String::from_utf8_lossy(ops).into_owned());
+        buf.dirty = true;
+        Ok(())
+    }
+
     pub fn repaint_active(&mut self) -> std::io::Result<()> {
         if let Some(frame) = self.last_frame.take() {
             self.paint_active_at(&frame, self.content_row, self.last_cursor)?;
@@ -644,6 +718,10 @@ impl Terminal {
     /// `draw`/`paint_document` 全量重画。regular 模式下调用方再从 `sb` 重放最后一屏
     /// 已提交内容补满可视区（fullscreen 自管文档、`paint_document` 全量重画，无需重放）。
     pub fn on_resize(&mut self) -> std::io::Result<()> {
+        self.with_ops(|s| s.on_resize_inner())
+    }
+
+    fn on_resize_inner(&mut self) -> std::io::Result<()> {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         self.height = h;
         queue!(self.out, crossterm::terminal::Clear(ClearType::All))?;
@@ -669,6 +747,10 @@ impl Terminal {
     /// 无变化不重绘（#94）；#166：行级差分——帧变了但只有部分行变化时，
     /// 只更新变化的行（旧路径全量 erase+repaint，终端 IO 量 = 全屏 × 行宽）。
     pub fn draw(&mut self, ctx: &render::FrameCtx) -> std::io::Result<()> {
+        self.with_ops(|s| s.draw_inner(ctx))
+    }
+
+    fn draw_inner(&mut self, ctx: &render::FrameCtx) -> std::io::Result<()> {
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         self.height = h;
         let frame = render::build_frame(ctx);
@@ -798,6 +880,10 @@ impl Terminal {
     /// 活动区起点随之下移（越底则 clamp）。下一帧 draw 在块**之下**重画活动区，
     /// 因此块内容不会被覆盖。
     pub fn commit(&mut self, block: &str) -> std::io::Result<()> {
+        self.with_ops(|s| s.commit_inner(block))
+    }
+
+    fn commit_inner(&mut self, block: &str) -> std::io::Result<()> {
         self.erase_active()?;
         let mut ls: Vec<&str> = block.split('\n').collect();
         if ls.last() == Some(&"") {
@@ -1249,7 +1335,7 @@ mod tests {
         std::thread::spawn(move || {
             // 测试环境 stdin 非 tty：poll 应即返回（无数据或错误），绝不挂死。
             let mut t = Terminal {
-                out: BufWriter::new(std::io::stdout()),
+                out: Sink::Direct(BufWriter::new(std::io::stdout())),
                 last_frame: None,
                 last_rows: 0,
                 height: 24,
@@ -1294,7 +1380,7 @@ mod tests {
     #[test]
     fn active_top_follows_content() {
         let mut t = Terminal {
-            out: BufWriter::new(std::io::stdout()),
+            out: Sink::Direct(BufWriter::new(std::io::stdout())),
             last_frame: None,
             last_rows: 6,
             height: 24,
@@ -1530,7 +1616,7 @@ mod tests {
         })
         .expect("用量旁路");
         let mut t = Terminal {
-            out: BufWriter::new(std::io::stdout()),
+            out: Sink::Direct(BufWriter::new(std::io::stdout())),
             last_frame: None,
             last_rows: 0,
             height: 24,
@@ -1592,7 +1678,7 @@ mod tests {
     fn doc1_regular_mode_paint_and_dump_are_noop() {
         let m = StateMachine::new();
         let mut t = Terminal {
-            out: BufWriter::new(std::io::stdout()),
+            out: Sink::Direct(BufWriter::new(std::io::stdout())),
             last_frame: None,
             last_rows: 0,
             height: 24,
@@ -1654,5 +1740,76 @@ mod tests {
     #[test]
     fn user_submitted_equivalent() {
         assert_eq!(user_submitted(), TuiEvent::UserSubmitted);
+    }
+
+    /// 构造一个**不会直写 stdout** 的 Terminal（仅供不碰 `crossterm::terminal::size()`
+    /// 的写出口单测用）：`out` 是 `Direct`，但测试路径不触发任何直写。
+    fn plain_terminal() -> Terminal {
+        Terminal {
+            out: Sink::Direct(BufWriter::new(std::io::stdout())),
+            last_frame: None,
+            last_rows: 0,
+            height: 24,
+            content_row: 18,
+            mode: TuiMode::Regular,
+            last_doc_frame: None,
+            alt_down: false,
+            mouse: None,
+            last_cursor: None,
+            paste_queue: std::collections::VecDeque::new(),
+            pasting: false,
+            key_rx: std::sync::mpsc::channel().1,
+            input_thread: None,
+            input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+            render_thread: None,
+            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
+    }
+
+    /// **P0 回归守卫（写出口不变量）**：主线程的绘制序列**不得直写 stdout**，
+    /// 必须经 [`Sink::Ops`] 缓冲后由 [`Terminal::emit`] 交给渲染线程载荷。
+    ///
+    /// 这条正是 #166-block 当年漏掉的不变量：`draw` 直写 `self.out` ⇒ 与渲染
+    /// 线程争写 stdout ⇒ 那一支被删 ⇒ regular 渲染整个消失。
+    #[test]
+    fn p0_main_thread_ops_go_through_render_thread() {
+        let mut t = plain_terminal();
+        t.with_ops(|s| s.out.write_all(b"\x1b[2Krow"))
+            .expect("with_ops 缓冲写出");
+        {
+            let buf = t.render_buf.lock().expect("render lock");
+            assert!(buf.dirty, "emit 必须置 dirty 唤醒渲染线程");
+            assert_eq!(buf.raw_writes, vec!["\x1b[2Krow".to_string()]);
+            assert!(
+                buf.screen_lines.is_none(),
+                "regular 载荷不得带屏幕帧（否则过 paint_frame 会抹屏）"
+            );
+        }
+        // 空序列不得无谓唤醒渲染线程。
+        t.render_buf.lock().expect("render lock").dirty = false;
+        t.emit(b"").expect("emit 空序列");
+        assert!(
+            !t.render_buf.lock().expect("render lock").dirty,
+            "空序列不得置 dirty"
+        );
+    }
+
+    /// [`Sink`] 两态语义：`Ops` 攒字节、`flush` 是无下游 no-op（保持既有
+    /// `self.out.flush()?` 调用点语义）；`Direct` 透传到下游 writer。
+    #[test]
+    fn p0_sink_ops_buffers_and_flush_is_noop() {
+        let mut s = Sink::Ops(Vec::new());
+        s.write_all(b"abc").expect("write_all");
+        s.flush().expect("缓冲态 flush 不得报错");
+        match s {
+            Sink::Ops(v) => assert_eq!(v, b"abc"),
+            Sink::Direct(_) => panic!("Sink::Ops 被替换了"),
+        }
+        // Direct 透传（空切片 = 不产生输出，也不污染测试 stdout）。
+        let mut direct = Sink::Direct(BufWriter::new(std::io::stdout()));
+        assert_eq!(direct.write(&[]).expect("Direct write"), 0);
+        direct.flush().expect("Direct flush");
     }
 }

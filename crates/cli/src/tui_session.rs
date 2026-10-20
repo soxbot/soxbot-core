@@ -87,6 +87,27 @@ fn committed_screenful(text: &str, committed: usize, max_lines: usize) -> String
     text[start..end].to_string()
 }
 
+/// **regular 模式落 scrollback 的渲染链**（#112-P6c / #112-P6j-l / #136 TUI-5，
+/// 去竖线与去背景色之后的当前形态）：源文本 → 结构行 markdown 着色 → 行首缩进/标记清理
+/// → 提示块满宽色条。
+///
+/// **只此一处**：流式增量落盘与 resize 后的最后一屏重放必须同源——两处各写一遍
+/// 曾导致缩进/色条口径不一致（`pad_bg_to_width` 只出现在其中一条路径上）。
+#[must_use]
+fn render_regular_to_scrollback(block: &str, w: usize) -> String {
+    let rendered = soxbot_shell_tui::markdown::render_committed_block_colored(
+        block,
+        w.saturating_sub(2),
+        &crate::tui_theme::syntax_colors(),
+    );
+    let rendered = soxbot_shell_tui::render::indent_output(
+        &rendered,
+        w.saturating_sub(1),
+        &crate::tui_theme::timeline_sgr(),
+    );
+    crate::tui_style::barify(&rendered, w.saturating_sub(1))
+}
+
 /// 终端后端抽象（生产 = crossterm `Terminal`；测试 = Mock）。
 pub trait TermBackend {
     fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()>;
@@ -2228,8 +2249,10 @@ pub fn run_tui(
             soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
             None, // bg_task_line：初始无任务
         );
-        // **#166-render-thread**：fullscreen 模式不调 draw（它直写 self.out，会与渲染线程竞争 stdout）。
-        // 初始帧由主循环首帧（frame_dirty=true）的 paint_document 经渲染线程画出。
+        // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
+        // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
+        // fullscreen 的初始帧由主循环首帧（frame_dirty=true）的 paint_document 画出；
+        // regular 的初始活动区帧（输入框/状态栏）由这里画出。
         if !backend.is_fullscreen() {
             let _ = backend.draw(&ctx);
         }
@@ -4026,18 +4049,7 @@ pub fn run_tui(
                     let (w, h) = backend.size();
                     let block = sb.committed_screenful_fast(committed_lines, h);
                     if !block.is_empty() {
-                        let rendered = soxbot_shell_tui::markdown::render_committed_block_colored(
-                            &block,
-                            w.saturating_sub(2),
-                            &crate::tui_theme::syntax_colors(),
-                        );
-                        let rendered = soxbot_shell_tui::render::indent_output(
-                            &rendered,
-                            w.saturating_sub(1),
-                            &crate::tui_theme::timeline_sgr(),
-                        );
-                        let rendered = crate::tui_style::barify(&rendered, w.saturating_sub(1));
-                        let _ = backend.commit(&rendered);
+                        let _ = backend.commit(&render_regular_to_scrollback(&block, w));
                     }
                 }
             }
@@ -4202,8 +4214,23 @@ pub fn run_tui(
             // **关键**：is_streaming 时**不更新 committed_lines**——否则内容变成"已提交"
             // 但没进 doc（pending 也空）⇒ 内容丢失。
             let is_streaming = got_event && running.is_some();
-            if !fullscreen || !is_streaming {
-                doc.push_text(&fresh);
+            if fullscreen {
+                if !is_streaming {
+                    doc.push_text(&fresh);
+                    committed_lines = total_lines;
+                }
+            } else {
+                // **regular（缺省）**：完整行渲染后 commit 进**终端原生 scrollback**
+                // （#112-P6a 口径）。#166-block 为消除“两个 stdout 写者”把这一支与
+                // 每帧 `draw` 一起删掉了，但 03b1b41 又把缺省翻回 regular ⇒ 缺省模式下
+                // 输出永不落 scrollback、活动区永不重绘（打字看不见）——
+                // 2026-10-20 P0 恢复（`Terminal` 侧已改为经渲染线程写出，不破不变量）。
+                let (w, _) = backend.size();
+                let fresh = render_regular_to_scrollback(&fresh, w);
+                if let Err(e) = backend.commit(&fresh) {
+                    let _ = backend.leave();
+                    return TuiExit::Error(format!("终端写入失败：{e}"));
+                }
                 committed_lines = total_lines;
             }
         }
@@ -4365,6 +4392,11 @@ pub fn run_tui(
                 let blocks = doc.block_count();
                 perf_log_fn("paint_document", us, &format!("blocks={blocks} window_lines={}", window.len()));
             }
+        } else {
+            // **regular（缺省）**：活动区（输入框/状态栏/流式尾部）每帧重绘。
+            // #166-block 删掉了这一支（当时 `Terminal::draw` 直写 stdout，会与渲染
+            // 线程争写）；现已改为经渲染线程写出 ⇒ 恢复后不破不变量。
+            let _ = backend.draw(&ctx);
         }
         frame_dirty = false; // #161：帧已渲染，清 dirty（下次有变化再标记）
     }
@@ -4597,6 +4629,20 @@ mod tests {
         pub(super) fn fullscreen(mut self) -> Self {
             self.fullscreen = true;
             self
+        }
+
+        /// **P0 回归守卫**：切到 regular（inline 主屏）模式。
+        pub(super) fn regular(mut self) -> Self {
+            self.fullscreen = false;
+            self
+        }
+
+        /// **P0 回归守卫**：只看**活动区帧**（`draw` 收到的帧）。
+        ///
+        /// 不能用 [`Self::frames_contain`]——它同时查 `docs`/`dump`（fullscreen 路径），
+        /// 会把“输入回显出现在帧里”这条**regular 活动区重绘**的证据搅混。
+        pub(super) fn frames_only_contain(&self, kw: &str) -> bool {
+            self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
         }
 
         /// **#142 DOC-3**：排一次「注入 `Key::Resize` 后切到此尺寸」（可多次排队，
@@ -4835,6 +4881,106 @@ mod tests {
             },
             tmp,
         )
+    }
+
+    /// **P0 回归守卫（2026-10-20）**：regular（**缺省**）模式下，键入必须**重绘活动区**。
+    ///
+    /// 背景：#166-block 为消除“两个 stdout 写者”删掉了主循环里的 regular `draw`，
+    /// 而 03b1b41 又把缺省模式翻回 regular ⇒ 首帧之后活动区永不刷新——
+    /// 表现就是“启动后输入任何东西都没反应”（业主实机必现）。
+    /// 守卫口径：**只看活动区帧**（`frames_only_contain`）——输入回显只可能在这里；
+    /// `frames_contain` 会把 fullscreen 的 docs/dump 也算进来，不够尖锐。
+    #[test]
+    fn p0_regular_mode_typing_repaints_activity_area() {
+        let keys = text_keys("abc");
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert!(
+            backend.frames_only_contain("abc"),
+            "regular 活动区未重绘（键入未进任何活动区帧）——首帧={:?}",
+            backend.frames.lock().unwrap().first()
+        );
+    }
+
+    /// **P0 回归守卫（2026-10-20）其二**：regular 模式下，**已完成的输出行必须落 scrollback**
+    /// （经 `Terminal::commit`）。
+    ///
+    /// #166-block 把主循环里 regular 的 commit 也一并删了（当时缺省已改 fullscreen、
+    /// 内容归文档所有），缺省翻回 regular 后 ⇒ 输出永不推进 scrollback。
+    /// Mock 的 `commit` 把块记入 frames ⇒ 用 `frames_only_contain` 断言落盘确实发生。
+    #[test]
+    fn p0_regular_mode_commits_output_to_scrollback() {
+        let mut backend = MockBackend::new(
+            text_keys("hi").into_iter().chain([Key::Enter]).collect(),
+            true,
+        )
+        .regular();
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
+            // 带尾换行 ⇒ regular 模式下成为**完整行** ⇒ 必须 commit 进 scrollback。
+            on_event(&RunEvent::TextDelta("已落盘内容。\n".into()));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert!(
+            backend.frames_only_contain("已落盘内容"),
+            "regular 输出未落 scrollback（commit 未被调用）"
+        );
     }
 
     pub(super) fn text_keys(s: &str) -> Vec<Key> {
