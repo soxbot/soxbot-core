@@ -1378,7 +1378,7 @@ where
                         let Some(v) = it.next() else {
                             return Err(ArgsError::UnknownFlag("--tui-mode 缺值".into()));
                         };
-                        tui_mode_set("--tui-mode", &v, &mut ui)?;
+                        tui_mode_set("--tui-mode", v, &mut ui)?;
                     }
                     s if s.starts_with("--tui-mode=") => {
                         tui_mode_set("--tui-mode", &s["--tui-mode=".len()..], &mut ui)?;

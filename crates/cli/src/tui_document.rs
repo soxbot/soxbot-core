@@ -700,7 +700,7 @@ fn push_user_block(out: &mut Vec<String>, source: &str, width: usize) {
 fn push_raw_lines(out: &mut Vec<String>, rendered: &str, width: usize) {
     let mut ls: Vec<&str> = rendered.split('\n').collect();
     // 尾空段不占行（与 `Terminal::commit` 同口径）；行内空行保留（段落间距）。
-    while ls.last().map_or(false, |l| l.is_empty()) {
+    while ls.last().is_some_and(|l| l.is_empty()) {
         ls.pop();
     }
     for line in ls {

@@ -417,8 +417,12 @@ impl Terminal {
                             ..
                         }) = &ev
                         {
-                            let (sw, left, drop) =
-                                osc_swallow_step(swallowing_osc, osc_swallow_left, *code, *modifiers);
+                            let (sw, left, drop) = osc_swallow_step(
+                                swallowing_osc,
+                                osc_swallow_left,
+                                *code,
+                                *modifiers,
+                            );
                             swallowing_osc = sw;
                             osc_swallow_left = left;
                             if drop {
@@ -595,7 +599,10 @@ impl Terminal {
     ///
     /// 不把 writer 参数化到 `draw`/`commit`/`erase_active`/`repaint_active` 每一处，
     /// 是因为这些函数写入点很密，逐点换 writer 容易漏改；换写出通道只改这一层。
-    fn with_ops<T>(&mut self, f: impl FnOnce(&mut Self) -> std::io::Result<T>) -> std::io::Result<T> {
+    fn with_ops<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
         let mut sink = Sink::Ops(Vec::new());
         std::mem::swap(&mut self.out, &mut sink);
         let r = f(self);
@@ -612,7 +619,8 @@ impl Terminal {
             return Ok(());
         }
         let mut buf = self.render_buf.lock().expect("render lock");
-        buf.raw_writes.push(String::from_utf8_lossy(ops).into_owned());
+        buf.raw_writes
+            .push(String::from_utf8_lossy(ops).into_owned());
         buf.dirty = true;
         Ok(())
     }
@@ -777,10 +785,8 @@ impl Terminal {
         // #166：行级差分——行数相同 + 有旧帧 ⇒ 只更新变化的行（不 erase 全活动区）。
         // 用户打一个字时，帧只有输入行变化 ⇒ 只写 1 行（旧路径清全屏 + 重画全帧）。
         // 行数不同（resize / 内容区高度变化）⇒ 回退全量重绘（安全兜底）。
-        let old_lines: Option<Vec<&str>> = self
-            .last_frame
-            .as_ref()
-            .map(|f| f.split("\r\n").collect());
+        let old_lines: Option<Vec<&str>> =
+            self.last_frame.as_ref().map(|f| f.split("\r\n").collect());
         let same_row_count = old_lines
             .as_ref()
             .is_some_and(|o| o.len() == new_lines.len());
@@ -1351,9 +1357,9 @@ mod tests {
                 input_thread: None,
                 input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
-            render_thread: None,
-            render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
+                render_thread: None,
+                render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             };
             let mut acc = OscAccumulator::default();
             let r = t.drain_osc(&mut acc);
@@ -1395,7 +1401,7 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
             render_thread: None,
             render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -1631,7 +1637,7 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
             render_thread: None,
             render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -1693,7 +1699,7 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
             render_thread: None,
             render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),

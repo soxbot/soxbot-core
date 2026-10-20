@@ -418,10 +418,7 @@ fn handle_bg_task_event(ev: crate::tui_bridge::BgTaskEvent, bg_tasks: &mut Vec<B
             summary,
         } => {
             if let Some(row) = bg_tasks.iter_mut().find(|r| r.task_id == task_id) {
-                row.status = BgTaskStatus::Finished {
-                    exit_code,
-                    summary,
-                };
+                row.status = BgTaskStatus::Finished { exit_code, summary };
             }
         }
         BgTaskEvent::Orphaned { task_id, command } => {
@@ -615,7 +612,9 @@ fn flush_live(
         if !thinking_hidden {
             sb.push(live_thinking);
         }
-        sb.push(&crate::tui_style::close_block(crate::tui_style::Role::Thinking));
+        sb.push(&crate::tui_style::close_block(
+            crate::tui_style::Role::Thinking,
+        ));
         live_thinking.clear();
         *thinking_open = false;
         *producing_open = false;
@@ -2247,7 +2246,7 @@ pub fn run_tui(
             0,
             git_branch.as_deref(),
             soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
-            None, // bg_task_line：初始无任务
+            None,                                                // bg_task_line：初始无任务
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
         // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
@@ -2309,35 +2308,30 @@ pub fn run_tui(
     // 仅在 SOXBOT_PERF_PROBE 设为非空值时启用（`export X=""` 不算启用）。
     // 输出路径由 SOXBOT_PERF_FILE 指定（默认 /tmp/soxbot-perf.log）。
     // ⚠️ 旧版写 stderr 在 raw 模式下破坏 TUI 屏幕坐标——已改为文件输出。
-    let perf_probe = std::env::var_os("SOXBOT_PERF_PROBE")
-        .is_some_and(|v| !v.is_empty());
+    let perf_probe = std::env::var_os("SOXBOT_PERF_PROBE").is_some_and(|v| !v.is_empty());
     let mut perf_slow_threshold_us: u64 = 5000; // 5ms = 慢帧门槛
-    if let Ok(v) = std::env::var("SOXBOT_PERF_SLOW_US") {
-        if let Ok(n) = v.parse::<u64>() {
-            perf_slow_threshold_us = n;
-        }
+    if let Ok(v) = std::env::var("SOXBOT_PERF_SLOW_US")
+        && let Ok(n) = v.parse::<u64>()
+    {
+        perf_slow_threshold_us = n;
     }
-    let perf_file = std::env::var("SOXBOT_PERF_FILE")
-        .unwrap_or_else(|_| "/tmp/soxbot-perf.log".to_string());
+    let perf_file =
+        std::env::var("SOXBOT_PERF_FILE").unwrap_or_else(|_| "/tmp/soxbot-perf.log".to_string());
     // #166-perf-probe：真实计时写入文件（替换死代码——变量声明后从未 log）。
     let perf_log = if perf_probe {
         Some(std::sync::Mutex::new(
-            std::fs::File::create(&perf_file).unwrap_or_else(|_| {
-                std::fs::File::create("/tmp/soxbot-perf.log").unwrap()
-            }),
+            std::fs::File::create(&perf_file)
+                .unwrap_or_else(|_| std::fs::File::create("/tmp/soxbot-perf.log").unwrap()),
         ))
     } else {
         None
     };
     let perf_log_fn = |phase: &str, us: u64, extra: &str| {
-        if let Some(lg) = &perf_log {
-            if us >= perf_slow_threshold_us {
-                let line = format!("[{us:>6}µs] {phase} {extra}\n");
-                let _ = std::io::Write::write_all(
-                    &mut *lg.lock().unwrap(),
-                    line.as_bytes(),
-                );
-            }
+        if let Some(lg) = &perf_log
+            && us >= perf_slow_threshold_us
+        {
+            let line = format!("[{us:>6}µs] {phase} {extra}\n");
+            let _ = std::io::Write::write_all(&mut *lg.lock().unwrap(), line.as_bytes());
         }
     };
 
@@ -2359,9 +2353,17 @@ pub fn run_tui(
         };
         // #166-probe：计时起点在 poll_key 之后——空闲帧的 poll 阻塞（≤16ms）不算
         // 事件处理耗时，否则 ev_drain 恒 ≈17ms → 超门槛 → 每帧 eprintln 干扰渲染。
-        let _perf_t0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        let _perf_t0 = if perf_probe {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         // #166-perf-probe：真实分段计时——定位卡顿在 ev_drain / key_dispatch / render 哪段。
-        let perf_ev0 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        let perf_ev0 = if perf_probe {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         // 1) 运行事件 → 7 态机（翻译层纯逻辑见 tui_bridge）
         let mut got_event = false;
         // #166：事件排空上限——每帧最多处理 32 个事件，剩余留到下一帧（16ms 后）。
@@ -2385,7 +2387,8 @@ pub fn run_tui(
             let ev_is_reasoning = matches!(&ev, RunEvent::ReasoningDelta(_));
             if ev_is_text || (ev_is_reasoning && live_tool.is_some()) {
                 if fullscreen {
-                    committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                    committed_lines =
+                        committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
                 }
                 flush_live(
                     &mut sb,
@@ -2405,7 +2408,8 @@ pub fn run_tui(
                 RunEvent::ToolStarted { name, args } => {
                     // 上一块（思考/工具）落盘 + 闭 producing 块（#112-P0 块切换语义）。
                     if fullscreen {
-                        committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                        committed_lines =
+                            committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
                     }
                     flush_live(
                         &mut sb,
@@ -2509,7 +2513,8 @@ pub fn run_tui(
                         soxbot_core::agent::RunOutcome::Succeeded => {}
                     }
                     if fullscreen {
-                        committed_lines = committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                        committed_lines =
+                            committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
                     }
                     flush_live(
                         &mut sb,
@@ -2597,7 +2602,11 @@ pub fn run_tui(
             sb.push("⏳ 已提交，正在连接模型（无输出不代表无响应；/cancel 可取消）\n");
             waiting_hint_shown = true;
         }
-        let _perf_ev1 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        let _perf_ev1 = if perf_probe {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         if let (Some(t0), Some(t1)) = (perf_ev0, _perf_ev1) {
             let us = t1.duration_since(t0).as_micros() as u64;
             let blocks = doc.block_count();
@@ -2610,10 +2619,7 @@ pub fn run_tui(
             match res {
                 Ok(r) => sb.push(&format!(
                     "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",
-                    r.est_tokens_before,
-                    r.est_tokens_after,
-                    r.kept_messages,
-                    r.compact_cost_tokens,
+                    r.est_tokens_before, r.est_tokens_after, r.kept_messages, r.compact_cost_tokens,
                 )),
                 Err(e) => sb.push(&format!("✘ 压缩失败：{e}\n")),
             }
@@ -2632,7 +2638,11 @@ pub fn run_tui(
         // **#149 P3/P4b/P4a**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是
         // **本帧将渲染**的同一份候选）。
         // CPU 优化：输入文本+光标没变 ⇒ 复用上次结果（跳过 slash/at 扫描）。
-        let _perf_ev2 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        let _perf_ev2 = if perf_probe {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let args_src = TuiArgCompletions {
             paths: &paths,
             provider: &config.default_provider,
@@ -2818,7 +2828,8 @@ pub fn run_tui(
                                 soxbot_shell_tui::selection::Release::Selected { .. } => {
                                     if copy_on_select {
                                         let text = {
-                                            let lines = rows.lines(&mut doc, w, info.home.as_deref());
+                                            let lines =
+                                                rows.lines(&mut doc, w, info.home.as_deref());
                                             selection.text(lines)
                                         };
                                         copy_selection(&mut *backend, &mut sb, text.as_deref());
@@ -3065,7 +3076,11 @@ pub fn run_tui(
                         let queued_text = line.text().to_string();
                         let queued = split_attachments(&queued_text);
                         // #166-block：用户输入走 doc.push_user（块驱动）
-                        doc.push_user(&format!("{}（排队第 {} 位）", queued.0, run_queue.len() + 1));
+                        doc.push_user(&format!(
+                            "{}（排队第 {} 位）",
+                            queued.0,
+                            run_queue.len() + 1
+                        ));
                         run_queue.push_back(queued);
                         line.clear();
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Queued {
@@ -3491,8 +3506,7 @@ pub fn run_tui(
                                         committed_lines = 0;
                                         if fullscreen {
                                             doc = crate::tui_document::TuiDocument::new();
-                                            viewport =
-                                                soxbot_shell_tui::viewport::Viewport::new();
+                                            viewport = soxbot_shell_tui::viewport::Viewport::new();
                                         }
                                         sb = StreamBuffer::new();
                                         // 清物理屏幕：sb 重置只清内存缓冲，
@@ -3655,9 +3669,8 @@ pub fn run_tui(
                                 } else {
                                     match session_cell.lock().expect("会话 cell").clone() {
                                         Some(id) => {
-                                            let cancel = Arc::new(
-                                                std::sync::atomic::AtomicBool::new(false),
-                                            );
+                                            let cancel =
+                                                Arc::new(std::sync::atomic::AtomicBool::new(false));
                                             let cancel_t = Arc::clone(&cancel);
                                             let cfg = Arc::clone(&config);
                                             let p = Arc::clone(&paths);
@@ -3930,7 +3943,8 @@ pub fn run_tui(
                 pasting = false;
                 complete_hidden = false;
                 // 粘贴结束后重新计算补全菜单（此时输入行已完整）。
-                let (c, s) = resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
+                let (c, s) =
+                    resolve_menu(line.text(), line.pos(), &args_src, &cmds_src, &workspace);
                 last_input_sig = format!("{}:{}", line.text(), line.pos());
                 cached_candidates = c.clone();
                 cached_menu_src = s;
@@ -4080,8 +4094,8 @@ pub fn run_tui(
                 // #166-perf-root：契约入流后立即把 sb 里的内容 push 进 doc——
                 // 否则 is_streaming=true 时契约留在 sb（pending）不进 doc。
                 if fullscreen {
-                    committed_lines = committed_lines
-                        .saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                    committed_lines =
+                        committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
                 }
             }
         }
@@ -4138,7 +4152,11 @@ pub fn run_tui(
         // `autocompleteMaxVisible` = 5）或 `@path` 文件候选（P4a）。**输入一变** ⇒ 选中项归零、
         // 手动关掉的菜单**重新弹出**（pi `updateAutocomplete()` 同款：只在输入变化时重置；
         // 否则会把用户的 Esc 当永久关闭）。
-        let _perf_ev3 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        let _perf_ev3 = if perf_probe {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let args_src = TuiArgCompletions {
             paths: &paths,
             provider: &config.default_provider,
@@ -4193,7 +4211,11 @@ pub fn run_tui(
             continue;
         }
 
-        let _perf_ev4 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        let _perf_ev4 = if perf_probe {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         spinner_tick = spinner_tick.wrapping_add(1);
         // 后台任务清理：已终态（Finished/Orphaned）的任务保留一会儿后从列表移除。
         // 简单策略：每次循环直接移除所有终态任务（完成事件已在屏幕摘要中展示过）。
@@ -4254,7 +4276,11 @@ pub fn run_tui(
             }
         }
         let pending = sb.pending_tail_bounded_fast(committed_lines, 72);
-        let _perf_t1 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+        let _perf_t1 = if perf_probe {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         // #136 TUI-4：活动区 = 未落盘尾部 + **活块**（思考块、工具块）。
         // 顺序＝上屏顺序（pending 在最前，工具块在最后）；每段之间补足换行，
         // 交给 build_frame 统一软折行/裁剪（裁剪数进上边框 `↑ N more`）。
@@ -4314,7 +4340,11 @@ pub fn run_tui(
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
-            let _perf_t2 = if perf_probe { Some(std::time::Instant::now()) } else { None };
+            let _perf_t2 = if perf_probe {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
             let (w, h) = backend.size();
             // #166-perf-flat：提前取 block_count，避免与 rows.lines 的 &mut doc 借用冲突。
             let blocks = doc.block_count();
@@ -4323,9 +4353,17 @@ pub fn run_tui(
             // #166-perf-probe：rows.lines 计时
             if let Some(t2) = _perf_t2 {
                 let us = t2.elapsed().as_micros() as u64;
-                perf_log_fn("rows.lines", us, &format!("blocks={blocks} lines={}", lines.len()));
+                perf_log_fn(
+                    "rows.lines",
+                    us,
+                    &format!("blocks={blocks} lines={}", lines.len()),
+                );
             }
-            let _perf_paint = if perf_probe { Some(std::time::Instant::now()) } else { None };
+            let _perf_paint = if perf_probe {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
             // 文档区可用行 = 屏高 - 活动区帧行数（帧固定 5 行；极端窄屏由 backend 兜底）。
             // **#166-perf**：构帧一次——用于行数计算 + 传给 paint_document（省一次全量构帧）。
             let frame_str = soxbot_shell_tui::render::build_frame(&ctx);
@@ -4390,7 +4428,11 @@ pub fn run_tui(
             if let Some(tp) = _perf_paint {
                 let us = tp.elapsed().as_micros() as u64;
                 let blocks = doc.block_count();
-                perf_log_fn("paint_document", us, &format!("blocks={blocks} window_lines={}", window.len()));
+                perf_log_fn(
+                    "paint_document",
+                    us,
+                    &format!("blocks={blocks} window_lines={}", window.len()),
+                );
             }
         } else {
             // **regular（缺省）**：活动区（输入框/状态栏/流式尾部）每帧重绘。
@@ -4672,7 +4714,9 @@ mod tests {
             // #166-block 块驱动统一：内容可能在 frames（活动区帧）、docs（文档窗口）或 dump（退出转写）
             self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
                 || self.docs_contain(kw)
-                || self.dumped().is_some_and(|d| d.iter().any(|l| l.contains(kw)))
+                || self
+                    .dumped()
+                    .is_some_and(|d| d.iter().any(|l| l.contains(kw)))
         }
         /// **#142 DOC-1**：文档窗口内容断言（全屏下**已提交**行落在文档里，不进帧）。
         pub(super) fn docs_contain(&self, kw: &str) -> bool {
@@ -5149,14 +5193,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             on_event(&RunEvent::TextDelta("收到".into()));
             std::thread::sleep(Duration::from_millis(50));
-            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
                 model_text: String::new(),
                 ok: true,
-                contract: "── 交付契约 ──\n① 结论：收到\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
-                    .into(),
+                contract:
+                    "── 交付契约 ──\n① 结论：收到\n② 产物：（无产物）\n③ 未完成/风险：（无）\n"
+                        .into(),
             })
         });
         // 断言面 2：回显（User 色条行）在 scrollback 转写里保真。
@@ -9217,10 +9264,7 @@ mod tests {
             !backend.docs.lock().unwrap().is_empty(),
             "块驱动统一：所有模式都走自绘文档"
         );
-        assert!(
-            backend.dumped().is_some(),
-            "块驱动统一：退出时 dump 转写"
-        );
+        assert!(backend.dumped().is_some(), "块驱动统一：退出时 dump 转写");
     }
 
     /// **#142 DOC-2**：滚动条覆盖单元（`replaceScrollbarCell` 等价物）——ANSI 感知裁剪 +
@@ -9300,7 +9344,10 @@ mod tests {
             .collect();
         let backend = run_tui4(keys, None, events);
         // #166-block：统一后所有模式都走文档管线
-        assert!(!backend.docs.lock().unwrap().is_empty(), "块驱动统一：走自绘文档");
+        assert!(
+            !backend.docs.lock().unwrap().is_empty(),
+            "块驱动统一：走自绘文档"
+        );
         assert!(backend.dumped().is_some(), "块驱动统一：退出 dump");
     }
 
@@ -9354,7 +9401,10 @@ mod tests {
             .collect();
         let backend = run_tui4(keys, None, events);
         // #166-block：统一后所有模式都走文档管线
-        assert!(!backend.docs.lock().unwrap().is_empty(), "块驱动统一：走自绘文档");
+        assert!(
+            !backend.docs.lock().unwrap().is_empty(),
+            "块驱动统一：走自绘文档"
+        );
         assert!(backend.dumped().is_some(), "块驱动统一：退出 dump");
         assert!(backend.frames_contain("普通一轮"), "内容可见");
     }
@@ -9479,7 +9529,10 @@ mod tests {
             .collect();
         let backend = run_tui4(keys, None, events);
         // #166-block：统一后所有模式都走文档管线
-        assert!(!backend.docs.lock().unwrap().is_empty(), "块驱动统一：走自绘文档");
+        assert!(
+            !backend.docs.lock().unwrap().is_empty(),
+            "块驱动统一：走自绘文档"
+        );
         assert!(backend.dumped().is_some(), "块驱动统一：退出 dump");
         assert!(backend.frames_contain("普通一轮"), "内容可见");
     }
@@ -10649,10 +10702,7 @@ mod session_cli_tests {
             "↓↓ 必须把高亮移到第 3 条候选（/model）"
         );
         let sel = crate::tui_theme::selected_sgr();
-        assert!(
-            !sel.is_empty(),
-            "高亮项必须有选中 SGR（非空）"
-        );
+        assert!(!sel.is_empty(), "高亮项必须有选中 SGR（非空）");
         assert!(
             backend2.frames_contain(&format!("\u{1b}[{sel}m")),
             "高亮项必须含选中 SGR（{sel}）"
