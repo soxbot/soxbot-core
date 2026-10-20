@@ -504,7 +504,8 @@ pub fn render_box(v: &BoxView<'_>) -> (Vec<String>, BoxSpans) {
     };
     let outer_gaps = if show { OUTER_GAP * 2 } else { 0 };
     let right_rule = usize::from(!buttons.is_empty() && inner > controls_w + outer_gaps);
-    let left_rule = inner.saturating_sub(if show { controls_w } else { 0 } + outer_gaps + right_rule);
+    let left_rule =
+        inner.saturating_sub(if show { controls_w } else { 0 } + outer_gaps + right_rule);
     let bottom = format!(
         "└{}{}{}{}{}┘",
         "─".repeat(left_rule),
@@ -721,7 +722,10 @@ mod tests {
             hovered[2].contains("\x1b[44;37m↑ shift+enter"),
             "hover 必须给上一个按钮上色"
         );
-        assert!(!hovered[2].contains("\x1b[44;37m↓"), "未 hover 的按钮不上色");
+        assert!(
+            !hovered[2].contains("\x1b[44;37m↓"),
+            "未 hover 的按钮不上色"
+        );
         // 窄框：退化为裸箭头，仍可点。
         let (narrow, nspans) = mk(24, None);
         assert!(narrow[2].contains("↑") && narrow[2].contains("↓"));

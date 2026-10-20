@@ -161,10 +161,14 @@ fn translate_event(ev: &Event) -> Vec<Key> {
                 (KeyCode::Char('f'), m) if m.contains(KeyModifiers::ALT) => {
                     Key::EditOp(EditAction::WordRight)
                 }
-                (KeyCode::Char('b'), m) if m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::SHIFT) => {
+                (KeyCode::Char('b'), m)
+                    if m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::SHIFT) =>
+                {
                     Key::Left
                 }
-                (KeyCode::Char('f'), m) if m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::SHIFT) => {
+                (KeyCode::Char('f'), m)
+                    if m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::SHIFT) =>
+                {
                     Key::Right
                 }
                 (KeyCode::Delete, m) if m.contains(KeyModifiers::ALT) => {
@@ -2037,14 +2041,46 @@ mod tests {
             (KeyCode::Right, a, Key::EditOp(EditAction::WordRight)),
             (KeyCode::Right, c, Key::EditOp(EditAction::WordRight)),
             (KeyCode::Char('f'), a, Key::EditOp(EditAction::WordRight)),
-            (KeyCode::Delete, KeyModifiers::NONE, Key::EditOp(EditAction::DeleteForward)),
-            (KeyCode::Char('d'), c, Key::EditOp(EditAction::DeleteForward)),
-            (KeyCode::Char('w'), c, Key::EditOp(EditAction::DeleteWordBackward)),
-            (KeyCode::Backspace, a, Key::EditOp(EditAction::DeleteWordBackward)),
-            (KeyCode::Char('d'), a, Key::EditOp(EditAction::DeleteWordForward)),
-            (KeyCode::Delete, a, Key::EditOp(EditAction::DeleteWordForward)),
-            (KeyCode::Char('u'), c, Key::EditOp(EditAction::DeleteToLineStart)),
-            (KeyCode::Char('k'), c, Key::EditOp(EditAction::DeleteToLineEnd)),
+            (
+                KeyCode::Delete,
+                KeyModifiers::NONE,
+                Key::EditOp(EditAction::DeleteForward),
+            ),
+            (
+                KeyCode::Char('d'),
+                c,
+                Key::EditOp(EditAction::DeleteForward),
+            ),
+            (
+                KeyCode::Char('w'),
+                c,
+                Key::EditOp(EditAction::DeleteWordBackward),
+            ),
+            (
+                KeyCode::Backspace,
+                a,
+                Key::EditOp(EditAction::DeleteWordBackward),
+            ),
+            (
+                KeyCode::Char('d'),
+                a,
+                Key::EditOp(EditAction::DeleteWordForward),
+            ),
+            (
+                KeyCode::Delete,
+                a,
+                Key::EditOp(EditAction::DeleteWordForward),
+            ),
+            (
+                KeyCode::Char('u'),
+                c,
+                Key::EditOp(EditAction::DeleteToLineStart),
+            ),
+            (
+                KeyCode::Char('k'),
+                c,
+                Key::EditOp(EditAction::DeleteToLineEnd),
+            ),
             (KeyCode::Char('y'), c, Key::EditOp(EditAction::Yank)),
             (KeyCode::Char('y'), a, Key::EditOp(EditAction::YankPop)),
             (KeyCode::Char('-'), c, Key::EditOp(EditAction::Undo)),
@@ -2068,10 +2104,7 @@ mod tests {
             translate_event(&ev(KeyCode::Enter, KeyModifiers::SHIFT)),
             vec![Key::CtrlJ]
         );
-        assert_eq!(
-            translate_event(&ev(KeyCode::Char('a'), c)),
-            vec![Key::Home]
-        );
+        assert_eq!(translate_event(&ev(KeyCode::Char('a'), c)), vec![Key::Home]);
         assert_eq!(translate_event(&ev(KeyCode::Char('e'), c)), vec![Key::End]);
         // 裸 alt+← 不再落进 `(Left, _) => Key::Left`。
         assert_ne!(translate_event(&ev(KeyCode::Left, a)), vec![Key::Left]);

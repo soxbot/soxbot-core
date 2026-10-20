@@ -61,9 +61,36 @@ const KILL_RING_CAP: usize = 20;
 fn is_ascii_punct(c: char) -> bool {
     matches!(
         c,
-        '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>' | '.' | ',' | ';' | ':' | '\'' | '"'
-            | '!' | '?' | '+' | '-' | '=' | '*' | '/' | '\\' | '|' | '&' | '%' | '^' | '$'
-            | '#' | '@' | '~' | '`'
+        '(' | ')'
+            | '{'
+            | '}'
+            | '['
+            | ']'
+            | '<'
+            | '>'
+            | '.'
+            | ','
+            | ';'
+            | ':'
+            | '\''
+            | '"'
+            | '!'
+            | '?'
+            | '+'
+            | '-'
+            | '='
+            | '*'
+            | '/'
+            | '\\'
+            | '|'
+            | '&'
+            | '%'
+            | '^'
+            | '$'
+            | '#'
+            | '@'
+            | '~'
+            | '`'
     )
 }
 
@@ -1009,7 +1036,11 @@ mod tests {
         assert_eq!(word_left_offset("", 0), 0);
         // 中文整串当一个词（登记的差异：pi 用词典分词）。
         let cjk = "中文 abc";
-        assert_eq!(&cjk[..word_left_offset(cjk, cjk.len())], "中文 ", "先跳 abc");
+        assert_eq!(
+            &cjk[..word_left_offset(cjk, cjk.len())],
+            "中文 ",
+            "先跳 abc"
+        );
         assert_eq!(&cjk[..word_left_offset(cjk, 7)], "", "再跳空白 + 中文串");
     }
 
@@ -1034,7 +1065,11 @@ mod tests {
         k.delete_word_backward();
         k.delete_word_backward();
         assert!(k.yank());
-        assert_eq!(k.text(), "one two", "连续 ctrl+w 累积成一条，yank 一次全回来");
+        assert_eq!(
+            k.text(),
+            "one two",
+            "连续 ctrl+w 累积成一条，yank 一次全回来"
+        );
     }
 
     /// **item 3**：前向删字符 + 删到行首（**逻辑行**口径，多行输入不跨行）。

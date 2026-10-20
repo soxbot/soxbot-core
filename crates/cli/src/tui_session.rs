@@ -4673,8 +4673,8 @@ pub fn run_tui(
                 // **D-56**：键位提示取各动作的**首个**绑定键（pi 同口径：`searchPrevious`
                 // 首个 = `shift+enter`、`searchNext` 首个 = `enter`）；hover 用主题选中色。
                 let hover_sgr = format!("\x1b[{}m", crate::tui_theme::selected_sgr());
-                let (box_lines, spans) = soxbot_shell_tui::search::render_box(
-                    &soxbot_shell_tui::search::BoxView {
+                let (box_lines, spans) =
+                    soxbot_shell_tui::search::render_box(&soxbot_shell_tui::search::BoxView {
                         width: w,
                         query: &st.query,
                         selected: st.selected.unwrap_or(0),
@@ -4683,17 +4683,13 @@ pub fn run_tui(
                         next_label: "enter",
                         hover: search_hover,
                         hover_sgr: &hover_sgr,
-                    },
-                );
+                    });
                 search_box_spans = spans; // 供下一帧鼠标命中
                 if window.len() >= box_lines.len() {
                     let start = window.len() - box_lines.len();
                     // **D-56**：搜索时硬件光标**进框**（内容行 = 框第 1 行；列 = 左边框 + 查询宽）。
                     let cursor_col = 1 + soxbot_shell_tui::render::visible_cols(&st.query);
-                    backend.set_cursor_hint(Some((
-                        cursor_col.min(w.saturating_sub(2)),
-                        start + 1,
-                    )));
+                    backend.set_cursor_hint(Some((cursor_col.min(w.saturating_sub(2)), start + 1)));
                     for (k, bl) in box_lines.into_iter().enumerate() {
                         window[start + k] = bl;
                     }
@@ -10267,7 +10263,10 @@ mod tests {
         );
         let docs = backend.docs.lock().unwrap().clone();
         let bottom = box_bottom(&docs).expect("搜索框下边框必须带 ↑ 提示");
-        assert!(bottom.contains("↑ shift+enter"), "键位提示（pi 首个绑定键）：{bottom}");
+        assert!(
+            bottom.contains("↑ shift+enter"),
+            "键位提示（pi 首个绑定键）：{bottom}"
+        );
         assert!(bottom.contains("↓ enter"), "键位提示：{bottom}");
         assert!(
             docs.iter().any(|d| d.iter().any(|l| l.contains("1/3"))),
@@ -10281,7 +10280,8 @@ mod tests {
         );
         // ③ 点击按钮必须**导航**：计数应前进到 2/3 或 3/3（回绕）。
         assert!(
-            docs.iter().any(|d| d.iter().any(|l| l.contains("2/3") || l.contains("3/3"))),
+            docs.iter()
+                .any(|d| d.iter().any(|l| l.contains("2/3") || l.contains("3/3"))),
             "点搜索框的「下一个」按钮必须走到下一个匹配"
         );
         let _ = events;
