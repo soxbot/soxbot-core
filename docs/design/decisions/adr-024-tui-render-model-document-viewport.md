@@ -175,7 +175,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-28**（DOC-1） | 无 OSC 133 zone 标记 | pi 用于终端集成（提示符区段）；本仓无该需求 |
 | **D-29**（DOC-1） | 未做流式期间的**结构即时化**（仍「落盘时成结构」） | 与 regular 行为一致；流式结构重排待 DOC-3 评估 |
 | **D-30**（DOC-1） | fullscreen 下活动区仍在**屏底**（文档窗口在上） | 与 regular 的「活动区跟随内容」不同；DOC-2 滚动落地后一并评估 |
-| **D-31**（DOC-2） | **屏内搜索未做**（pi `ctrl+shift+f` + `enter`/`shift+enter` 上下一个匹配） | 后置（独立期次） |
+| **D-31**（DOC-2；**2026-10-20 backlog#2 第一片收口**） | 屏内搜索 | 已实现：`ctrl+shift+f` 开/关、`enter`/`ctrl+g` 下一个、`shift+enter`/`ctrl+shift+g` 上一个（回绕）、`esc` 关；跨行语料 + 空白折叠 + 大小写不敏感；主题 token `searchMatchBg`/`searchMatchText`（表里本来就有）。**剩余细节差异见 D-56** |
 | **D-32**（DOC-2） | **语义跳跃未做**（pi `ctrl+↑/↓` = 上/下一条用户消息） | 后置；需给块打「用户消息」标记 |
 | **D-33**（DOC-2；**2026-10-20 P1 收口**） | 滚动条**活动态字形**·**可见性**口径 | P1 前：活动态只在「近 1 s 滚动过」内、可见性无 hover ⇒ 指针够不到；P1 后：可见性 = `最近滚动 \|\| hover \|\| 拖拽`，活动态 = `hover \|\| 拖拽`（pi 同口径） |
 | **D-34**（DOC-2；**DOC-4 已实现，本条过时**） | 滚动条**拖拽 / 点轨道跳转** | DOC-4 已落地（`scrollbar_press`/`scrollbar_drag_scroll_top` 1:1 移植 + 真机 PTY 实测：点轨道跳底、拖拽按比例跳）；2026-10-20 核对定为本条已过时 |
@@ -201,6 +201,8 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-54**（2026-10-20 P1，**有意偏离 pi**） | **滚轮加速判据「终端感知」**：pi 的 `terminalAcceleratesWheel()` 只判 `macOS && !SSH`，隐含「本地 macOS 终端会把系统加速过的增量逐行吐给应用」（Terminal.app / iTerm2 成立）；但 **kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper 在鼠标上报模式下每个档位只发一个事件** ⇒ `auto` 档恒 1 行/事件。本仓扩展为：命知上述终端（`TERM`/`TERM_PROGRAM` + `KITTY_WINDOW_ID`/`GHOSTTY_RESOURCES_DIR`）⇒ 视为**不加速** ⇒ 走 pi 的自适应加速器；**其余终端保持 pi 原判据与行为不变**。理由：pi 判据的语义是「终端已加速 ⇒ 不得再迭加」（双倍加速会发飘），只有在**确定不加速**时才启用；偏离面最小、可逐一列举、有单测钉住 | 恢复路径：只删 `terminal_is_known_non_accelerating()` 的命中列表即可回退到 pi 原判据 |
 
 | **D-55**（2026-10-20 backlog#1，**超出 pi**） | **主动启用 kitty 键盘协议**（`DISAMBIGUATE_ESCAPE_CODES`，`CSI > 1 u` / 退屏 `CSI < 1 u`）：pi 只**被动解析** CSI-u、不推送标志 ⇒ 传统编码下 `shift+enter` 与 `enter` 同为 `\r`（不可区分）。本仓推送后 `shift+enter` = `CSI 13;2u` ⇒ `KeyCode::Enter` + SHIFT ⇒ **插换行**（pi `tui.input.newLine`）。不查询终端能力（避开 stdin 竞争）；逃生开关 `SOXBOT_NO_ENHANCED_KEYS=1` | 回退：不推送标志即回到旧行为（`shift+enter` 仍当提交）；解码回归由 `backlog1_shift_enter_is_newline_not_submit` 钉住 |
+
+| **D-56**（2026-10-20 backlog#2） | 搜索框**细节差异**：无框内硬件光标、无 `↑/↓` 键位提示、无可点击/hover 的上下按钮（鼠标导航）。另：**非 ASCII 段的列换算本仓优于 pi**（pi 对非 ASCII 段直接高亮整段；本仓按逐字符宽度精确换算）；**匹配算法**用单调 span 游标（首版写成每匹配重扫 ⇒ 单字符查询 release 4.6s，修正后 1.8ms） | 低优先；非 ASCII 精度为**有意优于 pi** |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 

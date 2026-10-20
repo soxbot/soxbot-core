@@ -21,6 +21,8 @@ pub mod markdown;
 pub mod render;
 pub mod screen;
 pub mod scroll;
+/// 转录内搜索（backlog#2，backlog 语义照 pi `alt-screen-search.js`）。
+pub mod search;
 pub mod slash;
 // #149 P2：键盘选择器（纯逻辑；`/resume` 与 `/model` 共用）
 pub mod picker;

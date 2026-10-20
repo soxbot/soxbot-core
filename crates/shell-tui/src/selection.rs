@@ -197,6 +197,16 @@ pub fn slice_visible_cols(line: &str, from: usize, to: usize) -> String {
 /// - 区间与该行不相交 ⇒ 原样返回（**逐字节**不动）。
 #[must_use]
 pub fn highlight(line: &str, from: usize, to: usize) -> String {
+    highlight_with(line, from, to, "\x1b[7m", "\x1b[27m")
+}
+
+/// [`highlight`] 的**参数化写法**（backlog#2：搜索高亮复用同一套列区间/SGR 重申逻辑，
+/// 只换进出区间的样式串）。
+///
+/// `enter` / `exit` 必须成对（如 `\x1b[4m`/`\x1b[24m` 下划线、`\x1b[1;7m`/`\x1b[22;27m`
+/// 粗体+反显）；`exit` 的复位语义由调用方保证（pi 对每个样式各用其复位码）。
+#[must_use]
+pub fn highlight_with(line: &str, from: usize, to: usize, enter: &str, exit: &str) -> String {
     if from >= to {
         return line.to_string();
     }
@@ -207,9 +217,9 @@ pub fn highlight(line: &str, from: usize, to: usize) -> String {
     while let Some(ch) = chars.next() {
         if let Some(seq) = sgr_seq(ch, &mut chars) {
             out.push_str(&seq);
-            // pi：每个以 m 结尾的 SGR 之后重申反显（否则被行内样式冲掉）。
+            // pi：每个以 m 结尾的 SGR 之后重申样式（否则被行内样式冲掉）。
             if inside {
-                out.push_str("\x1b[7m");
+                out.push_str(enter);
             }
             continue;
         }
@@ -217,18 +227,18 @@ pub fn highlight(line: &str, from: usize, to: usize) -> String {
         let start_here = w > 0 && !inside && col < to && col + w > from;
         let end_here = inside && col >= to;
         if end_here {
-            out.push_str("\x1b[27m");
+            out.push_str(exit);
             inside = false;
         }
         if start_here {
-            out.push_str("\x1b[7m");
+            out.push_str(enter);
             inside = true;
         }
         out.push(ch);
         col += w;
     }
     if inside {
-        out.push_str("\x1b[27m");
+        out.push_str(exit);
     }
     out
 }

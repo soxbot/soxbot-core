@@ -80,6 +80,12 @@ pub enum Key {
     /// 仅用于**滚动条 hover 可见性**——pi 就是为这个才开 `?1003h` any-motion 上报
     /// （`updateScrollbarHover`）。另一个用途是选区拖动中的边缘自动滚动（待做）。
     MouseMove(usize, usize),
+    /// **Ctrl+Shift+F**（backlog#2）：开关转录内搜索（pi `tui.altScreen.search`）。
+    CtrlShiftF,
+    /// **Ctrl+G**（backlog#2）：下一个匹配（pi `tui.altScreen.searchNext`）。
+    CtrlG,
+    /// **Ctrl+Shift+G**（backlog#2）：上一个匹配（pi `tui.altScreen.searchPrevious`）。
+    CtrlShiftG,
     Resize,
     Other,
 }
@@ -114,6 +120,19 @@ fn translate_event(ev: &Event) -> Vec<Key> {
                 (KeyCode::Tab, _) => Key::Tab,
                 (KeyCode::Backspace, _) => Key::Backspace,
                 (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlC,
+                // **backlog#2**：检索键（pi `tui.altScreen.search*`）。带 SHIFT 的臂**必须先于**
+                // 不带 SHIFT 的臂（否则 `ctrl+shift+f` 会被当成未分配）。
+                (KeyCode::Char('f'), m)
+                    if m.contains(KeyModifiers::CONTROL) && m.contains(KeyModifiers::SHIFT) =>
+                {
+                    Key::CtrlShiftF
+                }
+                (KeyCode::Char('g'), m)
+                    if m.contains(KeyModifiers::CONTROL) && m.contains(KeyModifiers::SHIFT) =>
+                {
+                    Key::CtrlShiftG
+                }
+                (KeyCode::Char('g'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlG,
                 (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlO,
                 (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlT,
                 (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlJ,

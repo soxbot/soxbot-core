@@ -63,7 +63,8 @@
 | 排队追问 / 出队 | `alt+enter` / `alt+up` | 未验证 | 有排队机制；键位未见 | 部分缺口 |
 | 复制消息 / 复制选区 | `ctrl+x`；`ctrl+c` 复制选区 | 未验证 | `/copy` + 选中即复制 | 部分缺口 |
 | 跳转到上/下一条提问 | `ctrl+↑/↓`（`ctrl+shift+↑/↓`） | 未验证 | **无**（ADR-024 **D-31/D-32**） | 缺口（中优先） |
-| **转录内搜索** | `ctrl+shift+f` + `enter`/`shift+enter`/`esc`；`searchMatchBg`/`searchMatchText` 主题色 | 未验证 | **无**（内联档靠终端原生搜索，备用屏档没有） | **缺口（高优先）** |
+| **转录内搜索** | `ctrl+shift+f`（`tui.altScreen.search`）开框；`enter`/`ctrl+g` 下一个、`shift+enter`/`ctrl+shift+g` 上一个（均回绕）、`esc` 关；语料**跨行 + 空白折叠**、大小写不敏感；全部匹配 = 下划线 + `searchMatchBg`/`searchMatchText`，当前匹配 = 粗体+反显同色；选中项不在视口内 ⇒ 滚到「首行 − 视口高/3」 | 未验证 | **已实现（2026-10-20 backlog#2 第一片）**：`shell-tui/src/search.rs`（语料/匹配/索引缓存/高亮区间，纯逻辑）+ `tui_theme::search_sgr`（pi 同名 token）+ 会话层键路由与 3 行搜索框（覆盖文档窗口末 3 行） | **对齐（第一片）**；细节差异见 D-56 |
+| 搜索框细节 | 框内**硬件光标**、`↑ Shift+Enter · ↓ Enter` 键位提示、可点击/hover 的上下按钮（鼠标导航） | 未验证 | **无**（只有「查询 + `i/n` 计数 + 两种高亮」） | 缺口（低；D-56） |
 | 半页 / 单行滚动绑定 | `tui.altScreen.halfPageUp/Down`、`lineUp/Down` | 未验证 | **无绑定**（仅 PageUp/Down、`ctrl+home/end`、滚轮） | 缺口（低） |
 
 ## 4. 呈现（块 / markdown / 主题 / 图片）
@@ -138,7 +139,7 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 ## 6. backlog（按优先级；每项进 Issue 后单独走轨道）
 
 1. **键位可重绑定**（`keybindings.json` + 命名 action + `/hotkeys` 如实显示）——对齐 pi 的面。
-2. **转录内搜索**（备用屏档；`searchMatchBg`/`searchMatchText` 主题色进 token 面）。
+2. ~~**转录内搜索**~~（2026-10-20 已落地第一片，见 §3）；剩：框内光标、键位提示、可点/hover 上下按钮（鼠标导航）。
 3. ~~`shift+enter` 插入换行~~（2026-10-20 已收口，见 §3/§5.5）；剩 `ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
 4. 编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo。
 5. 主题 token 补齐：滚动条色走主题（`scrollbarTrack`/`scrollbarThumb`）、搜索匹配色、自定义主题 `vars`。
@@ -154,3 +155,6 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 - **PTY 端到端**：涉及终端行为的改动（鼠标/滚动/渲染模式）必须用 PTY 跑真机二进制对比
   「改前/改后」或「参照物/我方」的量化差异（如 P1 的 164ms → 0.5–2.5ms、1.0 行 vs 3.0 行）。
 - **文档同步**：机制变化更新 ADR-023/024 + `cli-surface.md` §6.3；差距判定更新本文件。
+- **长文档性能实测（backlog#2 教训）**：涉及「全文档扫描」的新功能必须用**真实规模**（≥16k 行）测一次：
+  搜索首版每个匹配都从头扫 `spans` ⇒ 单字符查询 release **4.6s**（`e` 7.4s）；改单调游标后 **1.8ms**、
+  端到端单键延迟 **9.8ms**。守卫 `search::tests::many_matches_stay_linear`（极宽松 2s 上限，专抓二次复杂度回归）。

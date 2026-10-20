@@ -313,7 +313,7 @@
 >   **性能实测**：500 块 2.49 ms / 万块 53.6 ms（每帧全量重渲染 = **D-38**，DOC-6 先做缓存再翻缺省）。
 > - ⚠️ **仍存差异与缺口（2026-10-20 核对）**：**逐项总账与优先级 backlog 见
 >   [`tui-alignment-pi-codex.md`](tui-alignment-pi-codex.md)（P2 产出；含 pi 真源逐参数对账与 codex 可核实项）**。高优：
->   **键位可重绑定**（pi `keybindings.json` + 命名 action；本仓无配置面）、**屏内搜索**（pi `ctrl+shift+f` = ADR-024 **D-31**）、
+>   **键位可重绑定**（pi `keybindings.json` + 命名 action；本仓无配置面）、~~屏内搜索~~（**2026-10-20 已落地第一片**，pi `ctrl+shift+f`；ADR-024 **D-31** 收口，剩余细节 D-56）、
 >   **`shift+enter` 插换行**（本仓现会被当提交）、`ctrl+c` 两步语义（清空→退出）/`ctrl+d`。
 >   中低优：语义跳跃（**D-32**，pi `ctrl+↑/↓`）、双击/三击选词（**D-41**）、拖缘自动滚动（**D-42**）、
 >   内联图片呈现（pi `terminal.showImages`）、主题 token 补齐（滚动条色/搜索匹配色）。

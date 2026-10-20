@@ -479,6 +479,36 @@ pub fn selected_sgr() -> String {
     }
 }
 
+/// **搜索匹配 SGR**（backlog#2；口径照 pi `tui-renderer.js`）：普通匹配 =
+/// `theme.underline(styleSearchMatch(t))`（`searchMatchBg` 底 + `searchMatchText` 字 + 下划线）；
+/// 当前匹配 = `theme.bold(theme.inverse(styleSearchMatch(t)))`（粗体 + 反显 + 同色）。
+///
+/// 降级：关闭着色 ⇒ 只留属性（`4` / `1;7`，两者仍可区分）；Ansi16 ⇒ 属性 + 黄字。
+#[must_use]
+pub fn search_sgr(is_current: bool) -> String {
+    let attr = if is_current { "1;7" } else { "4" };
+    if !crate::tui_style::enabled() {
+        return attr.to_string();
+    }
+    let m = mode();
+    if m == ColorMode::Ansi16 {
+        return format!("{attr};33");
+    }
+    let t = current();
+    let bg = token_of(&t, "searchMatchBg")
+        .map(|c| bg_sgr(&c, m))
+        .unwrap_or_default();
+    let fg = token_of(&t, "searchMatchText")
+        .map(|c| fg_sgr(&c, m))
+        .unwrap_or_default();
+    match (bg.is_empty(), fg.is_empty()) {
+        (true, true) => attr.to_string(),
+        (true, false) => format!("{attr};{fg}"),
+        (false, true) => format!("{attr};{bg}"),
+        (false, false) => format!("{attr};{bg};{fg}"),
+    }
+}
+
 /// 状态区 token 级 SGR（#112-P6d）：主题 9 token 直取（不走 Role 表——
 /// warning/accent/muted 不属 5 角色面）。降级链与 role_sgr 同（Ansi16 ⇒ 裸文本）。
 #[must_use]

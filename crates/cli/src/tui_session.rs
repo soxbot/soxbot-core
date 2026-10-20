@@ -108,6 +108,74 @@ fn render_regular_to_scrollback(block: &str, w: usize) -> String {
     crate::tui_style::barify(&rendered, w.saturating_sub(1))
 }
 
+/// **backlog#2：转录内搜索状态**（pi `activeSearch` 同构）。
+///
+/// 简化片登记：pi 还有「`↑ Shift+Enter · ↓ Enter` 键位提示 + 可点击/hover 的上下按钮
+/// + 搜索框内光标」——本片只有「查询 + `i/n` 计数 + 两种高亮」，其余入 backlog。
+#[derive(Debug, Default)]
+struct SearchState {
+    query: String,
+    index: soxbot_shell_tui::search::SearchIndex,
+    matches: Vec<soxbot_shell_tui::search::Match>,
+    /// 当前匹配（`None` = 无命中）。
+    selected: Option<usize>,
+    /// 选择意图（pi `selectionMode`）。
+    mode: SearchMode,
+    /// 查询变更时的锚点行（pi `anchorRow`）。
+    anchor_row: usize,
+}
+
+/// 搜索的选择意图（pi `selectionMode`）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum SearchMode {
+    /// 保持上次选中（pi `retain`）。
+    #[default]
+    Retain,
+    /// 查询变更 ⇒ 从锚点行重选（pi `query`）。
+    Query,
+    /// 下一个（回绕）。
+    Next,
+    /// 上一个（回绕）。
+    Previous,
+}
+
+impl SearchState {
+    /// 新开搜索：锚点 = 当前视口首行（pi `openSearch` 用 `scrollTop`）。
+    fn new(anchor_row: usize) -> Self {
+        Self {
+            mode: SearchMode::Query,
+            anchor_row,
+            ..Self::default()
+        }
+    }
+}
+
+/// pi `refreshSearch` 的选择逻辑：按 `mode` 从 `prev` / 锚点行推出新的选中索引。
+///
+/// - `Query`：第一个「首段行 ≥ 锚点行」的匹配，否则**回绕到首条**（pi 二分查找同义）；
+/// - `Next` / `Previous`：从当前索引**回绕**步进；
+/// - `Retain`：尽量保持。
+fn search_pick(
+    prev: Option<usize>,
+    matches: &[soxbot_shell_tui::search::Match],
+    mode: SearchMode,
+    anchor_row: usize,
+) -> Option<usize> {
+    if matches.is_empty() {
+        return None;
+    }
+    let n = matches.len();
+    match mode {
+        SearchMode::Query => matches
+            .iter()
+            .position(|m| m.segments.first().is_some_and(|s| s.row >= anchor_row))
+            .or(Some(0)),
+        SearchMode::Next => Some(prev.map_or(0, |i| (i + 1) % n)),
+        SearchMode::Previous => Some(prev.map_or(n - 1, |i| (i + n - 1) % n)),
+        SearchMode::Retain => Some(prev.unwrap_or(0).min(n - 1)),
+    }
+}
+
 /// 终端后端抽象（生产 = crossterm `Terminal`；测试 = Mock）。
 pub trait TermBackend {
     fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()>;
@@ -2101,6 +2169,8 @@ pub fn run_tui(
     // **#142 DOC-2（2026-10-20 P1）**：指针是否停在滚动条列（pi `scrollbarHover`）。
     // `auto` 档据此**不淡出**——缺这一条时滚动条在指针到达前已隐藏 ⇒ 拖不到。
     let mut scrollbar_hover = false;
+    // **backlog#2：转录内搜索**（pi `activeSearch`，仅备用屏）——`None` = 未开启。
+    let mut search: Option<SearchState> = None;
     let mut doc_window_start: usize = 0;
     // #142 DOC-6：**行缓存**（消解 D-38）——文档/宽度/home/呈现态未变 ⇒ 复用上一帧渲染结果。
     let mut rows = crate::tui_document::RowCache::new();
@@ -2677,7 +2747,93 @@ pub fn run_tui(
             candidates.len(),
         );
         let menu_open = !candidates.is_empty() && !complete_hidden;
-        match key {
+        // **backlog#2：转录内搜索**（仅备用屏）——pi 口径：fullscreen 的 `altScreen` 动作
+        // **优先于**编辑器动作（同键时搜索先拿）。
+        //
+        // ⚠️ 吞键**不等于** `continue`：早先在处理完就 `continue`，把本轮的渲染整段跳过 ⇒
+        // 搜索框永远画不出来（`Key::Other` 的空闲帧也被吞）。正确做法是把**已吞的真键**
+        // 换成 `Key::Other` 交给下面的分派（编辑器不动作），但**照常走完渲染**。
+        let mut dispatch_key = key;
+        if fullscreen && matches!(key, Key::CtrlShiftF) {
+            search = match search {
+                Some(_) => None,
+                None => Some(SearchState::new(viewport.top())),
+            };
+            frame_dirty = true;
+            dispatch_key = Key::Other;
+        } else if fullscreen && let Some(st) = search.as_mut() {
+            let mut recompute = false;
+            let mut close = false;
+            match key {
+                Key::Esc => close = true,
+                Key::CtrlC => break 'outer,
+                Key::Char(c) if !c.is_control() => {
+                    st.query.push(c);
+                    st.mode = SearchMode::Query;
+                    recompute = true;
+                }
+                Key::Backspace => {
+                    st.query.pop();
+                    st.mode = SearchMode::Query;
+                    recompute = true;
+                }
+                Key::Enter | Key::CtrlG => {
+                    st.mode = SearchMode::Next;
+                    recompute = true;
+                }
+                // pi `tui.altScreen.searchPrevious` = `shift+enter`（搜索态下覆盖编辑器的
+                // 「插换行」语义——这正是 pi「altScreen 动作优先」的口径）/ `ctrl+shift+g`。
+                Key::CtrlJ | Key::CtrlShiftG => {
+                    st.mode = SearchMode::Previous;
+                    recompute = true;
+                }
+                _ => {} // 搜索态吞掉其它真键（pi：overlay 持有焦点）
+            }
+            if close {
+                search = None;
+                frame_dirty = true;
+                dispatch_key = Key::Other;
+            } else {
+                if recompute {
+                    let (w, _) = backend.size();
+                    let lines_all = rows.lines(&mut doc, w, info.home.as_deref());
+                    let total = lines_all.len();
+                    let q = st.query.clone();
+                    // pi `refreshSearch`：语料/匹配走缓存索引（行 + 查询未变 ⇒ 不重算）。
+                    let (matches, _changed) = st.index.search(lines_all, &q);
+                    if st.mode == SearchMode::Query {
+                        // 锚点 = 当前匹配的首行（否则视口顶）——避免查询增长时跳回文首。
+                        st.anchor_row = st
+                            .selected
+                            .and_then(|i| st.matches.get(i))
+                            .and_then(|m| m.segments.first())
+                            .map_or_else(|| viewport.top(), |s| s.row);
+                    }
+                    st.selected = search_pick(st.selected, &matches, st.mode, st.anchor_row);
+                    st.matches = matches;
+                    st.mode = SearchMode::Retain;
+                    // pi：选中项不在视口内 ⇒ `scrollTo(首行 − 视口高/3)`（居中偏上，看得见上下文）。
+                    if let Some(sel) = st.selected
+                        && let Some(m) = st.matches.get(sel)
+                        && let (Some(first), Some(last)) = (m.segments.first(), m.segments.last())
+                    {
+                        let top = viewport.top();
+                        let bottom = top + doc_rows_last.saturating_sub(1);
+                        if first.row < top || last.row > bottom {
+                            let target = first.row.saturating_sub(doc_rows_last / 3);
+                            viewport.set_top(target, total, doc_rows_last);
+                            last_scroll_at = Some(std::time::Instant::now());
+                        }
+                    }
+                    frame_dirty = true;
+                }
+                // 真键一律不上抛给编辑器；`Key::Other` 保留（它只是空闲/其它事件，不影响渲染）。
+                if !matches!(key, Key::Other) {
+                    dispatch_key = Key::Other;
+                }
+            }
+        }
+        match dispatch_key {
             // **#149 P2**：选择器打开 ⇒ **吞掉全部按键**（↑↓/PgUp/PgDn/Home/End/Enter/Esc/Tab），
             // 不让它们落到滚动/输入/折叠各臂；`CtrlC` 仍可退出（安全出口不遮）。
             _ if picker.is_some() => {
@@ -4052,7 +4208,10 @@ pub fn run_tui(
             | Key::MouseDown(_, _)
             | Key::MouseUp(_, _)
             | Key::MouseDrag(_, _)
-            | Key::MouseMove(_, _) => {}
+            | Key::MouseMove(_, _)
+            | Key::CtrlShiftF
+            | Key::CtrlG
+            | Key::CtrlShiftG => {}
             // **#149 P3**：`Tab` = 接受补全（pi：Tab 接受 autocomplete 选中项）——
             // 光标落行尾；**不提交**（提交只走 Enter）。
             Key::Tab => {
@@ -4415,6 +4574,38 @@ pub fn run_tui(
                         usize::MAX
                     };
                     *row = soxbot_shell_tui::selection::highlight(row, from, to);
+                }
+            }
+            // **backlog#2：搜索高亮 + 搜索框**（pi `applySearchHighlights` + search overlay）。
+            // 顺序照 pi：**先**套匹配高亮（全部 = 下划线+`searchMatchBg/Text`；当前 = 粗体+反显同色），
+            // **再**用搜索框覆盖窗口末 3 行（被覆盖的行不再套高亮）。
+            if let Some(st) = search.as_ref() {
+                if let Some(sel) = st.selected {
+                    let sgr_match = format!("\x1b[{}m", crate::tui_theme::search_sgr(false));
+                    let sgr_current = format!("\x1b[{}m", crate::tui_theme::search_sgr(true));
+                    for (i, row) in window.iter_mut().enumerate() {
+                        let ranges = soxbot_shell_tui::search::row_ranges(&st.matches, sel, s0 + i);
+                        if !ranges.is_empty() {
+                            *row = soxbot_shell_tui::search::highlight_row(
+                                row,
+                                &ranges,
+                                &sgr_match,
+                                &sgr_current,
+                            );
+                        }
+                    }
+                }
+                let box_lines = soxbot_shell_tui::search::render_box(
+                    w,
+                    &st.query,
+                    st.selected.unwrap_or(0),
+                    st.matches.len(),
+                );
+                if window.len() >= box_lines.len() {
+                    let start = window.len() - box_lines.len();
+                    for (k, bl) in box_lines.into_iter().enumerate() {
+                        window[start + k] = bl;
+                    }
                 }
             }
             // #142 DOC-2（AC-2-5）：滚动条 `auto` 档——**内容溢出** + **近 1 s 滚动过**才画；
@@ -9713,6 +9904,81 @@ mod tests {
             docs.iter()
                 .any(|d| d.iter().any(|l| l.contains('█') || l.contains('┃'))),
             "hover 在滚动条列时必须画滑块（auto 档不得淡出）"
+        );
+    }
+
+    /// **backlog#2**：搜索选择逻辑（pi `refreshSearch` 同义）——锚点重选、回绕步进、空集。
+    #[test]
+    fn backlog2_search_pick_follows_pi() {
+        use soxbot_shell_tui::search::{Match, Segment};
+        let mk = |row: usize| Match {
+            segments: vec![Segment {
+                row,
+                start: 0,
+                end: 2,
+            }],
+        };
+        let ms = vec![mk(3), mk(10), mk(20)];
+        // 空集 ⇒ None（任何模式）。
+        assert_eq!(search_pick(None, &[], SearchMode::Query, 0), None);
+        // 查询变更：第一个「首行 ≥ 锚点行」的匹配；锚点在未尾之后 ⇒ 回绕到首条。
+        assert_eq!(search_pick(None, &ms, SearchMode::Query, 0), Some(0));
+        assert_eq!(search_pick(None, &ms, SearchMode::Query, 5), Some(1));
+        assert_eq!(search_pick(None, &ms, SearchMode::Query, 15), Some(2));
+        assert_eq!(search_pick(None, &ms, SearchMode::Query, 999), Some(0), "越过末尾回绕到首条");
+        // 下一个 / 上一个：回绕。
+        assert_eq!(search_pick(Some(2), &ms, SearchMode::Next, 0), Some(0));
+        assert_eq!(search_pick(Some(0), &ms, SearchMode::Next, 0), Some(1));
+        assert_eq!(search_pick(Some(0), &ms, SearchMode::Previous, 0), Some(2));
+        assert_eq!(search_pick(None, &ms, SearchMode::Previous, 0), Some(2), "无选中时上一个落末条");
+        // 保持：不越界。
+        assert_eq!(search_pick(Some(9), &ms, SearchMode::Retain, 0), Some(2));
+    }
+
+    /// **backlog#2 回归守卫（2026-10-20）**：`ctrl+shift+f` 开启搜索并输入查询 ⇒
+    /// 文档窗口里出现搜索框（含 `i/n` 计数）；再按一次开关 ⇒ 搜索框消失。
+    ///
+    /// 时序要点：mock 的正文只在**提交后**由 runner 产出 ⇒ keys 里先 `Enter` 提交，
+    /// 再用**门控键 `CtrlT`** 做屏障（等「行40」上屏，保证正文已在文档里），最后才开搜索；
+    /// 搜索态的 `Enter` 语义是「下一个匹配」（会重算，**不提交**）。
+    /// **变异验证**：把渲染处的搜索框覆盖块删掉，本测即红（无 `┌`）。
+    #[test]
+    fn backlog2_search_box_opens_counts_and_toggles_closed() {
+        let body: String = (1..=40).map(|i| format!("行{i:02}\n")).collect();
+        let boxed = |docs: &[Vec<String>]| docs.iter().any(|d| d.iter().any(|l| l.contains('┌')));
+        let search_keys = |tail: Vec<Key>| -> Vec<Key> {
+            text_keys("hi")
+                .into_iter()
+                .chain([
+                    Key::Enter,      // 提交 ⇒ runner 产出 40 行正文
+                    Key::CtrlT,      // **门控屏障**：等「行40」上屏
+                    Key::CtrlShiftF, // 开搜索
+                    Key::Char('行'),
+                    Key::Char('0'),
+                    Key::Char('1'),
+                    Key::Enter, // 搜索态 = 下一个匹配（重算，不提交）
+                ])
+                .chain(tail)
+                .collect()
+        };
+        // ①开启 + 查「行01」⇒ 框出现且计数为 1/1。
+        let events = vec![RunEvent::TextDelta(body.clone())];
+        let backend = run_doc1(search_keys(vec![]), events, Some("行40"));
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(boxed(&docs), "搜索框必须出现在文档窗口");
+        assert!(
+            docs.iter().any(|d| d.iter().any(|l| l.contains('┌'))
+                && d.iter().any(|l| l.contains("1/1"))),
+            "搜索框必须显示命中计数 1/1（外框与计数在同一帧、不同行）"
+        );
+        // ②再按一次开关 ⇒ 最后一帧无搜索框。
+        let events2 = vec![RunEvent::TextDelta(body)];
+        let backend2 = run_doc1(search_keys(vec![Key::CtrlShiftF]), events2, Some("行40"));
+        let docs2 = backend2.docs.lock().unwrap().clone();
+        let last = docs2.last().expect("至少有一帧");
+        assert!(
+            !boxed(std::slice::from_ref(last)),
+            "搜索关闭后不得再画搜索框"
         );
     }
 
