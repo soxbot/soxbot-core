@@ -162,7 +162,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **P1-b：滚动条 hover** | `auto` 档可见性补 **hover / 拖拽**（pi `scrollbarActive` 会取消隐藏定时器）、活动态（粗滑块）改为**只由 hover/拖拽**决定；新增 `Key::MouseMove`——此前 `MouseEventKind::Moved` 被丢成 `Key::Other`，开着 `?1003h` any-motion 却永远没有 hover ⇒ 指针还没到最右列滚动条已淡出（**收口 D-33/D-46**）。 |
 | **P1-c：终端感知的加速判据（**有意偏离 pi**，见 D-54）** | pi 的 `terminalAcceleratesWheel()` 只判 `macOS && !SSH`，隐含「本地 macOS 终端会替应用加速」；kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper 在鼠标上报模式下每档只发一个事件 ⇒ `auto` 恒 1 行/事件。新增命知终端列表（`TERM`/`TERM_PROGRAM` + `KITTY_WINDOW_ID`/`GHOSTTY_RESOURCES_DIR`）⇒ 这些终端走 pi 的自适应加速器；**其余终端行为与 pi 完全一致**。 |
 | **量化** | 每事件延迟 **164 ms → 0.5–2.5 ms**；位移 A/B：无终端信息 **1.0 行/事件（pi 一致）**、Ghostty/kitty **3.0 行/事件**；滚动条 hover 端到端（初始隐藏 → hover 出 `█` → 离开 1.6 s 淡出）。守卫均做**变异验证**（掐掉修复即红）。 |
-| **缺省模式取值** | **仍待业主裁定**（决策 5 / 决策 12 的 `regular` 属 2026-10-08 裁定；P0/P1 之后两条轨道均已可用 ⇒ 可重开）。改值仅 `args.rs::TUI_MODE_DEFAULT` 一行 + 文档。 |
+| **缺省模式取值** | **已裁定：缺省继续 `regular`（2026-10-20）**。依据：备用屏档靠 pi `ctrl+shift+f` 屏内搜索，本仓**未实现**（总账 §6 backlog #2）⇒ 内联档能用终端原生搜索/复制/回滚，**在搜索落地前切 fullscreen 是净损失**；两档行为均已对齐 pi，缺省只是一个入口。**翻转触发点**：总账 backlog #2 落地并 PTY 验证通过，或业主实机后要求干净全屏。改值仅 `args.rs::TUI_MODE_DEFAULT` 一行。 |
 
 ## 3. 与 pi 的差异（登记）
 
@@ -196,7 +196,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-49**（DOC-5） | **思考块不持久化** ⇒ 回放无思考块（pi 会话文件含 thinking） | 后置 |
 | **D-50**（DOC-5） | 回放后钉底；pi 的 `followEnd` 配置面未做 | DOC-6 |
 | **D-51**（DOC-5） | 回放**全量重建**（长会话首屏慢），无增量/分页 | 后置 |
-| **D-52**（业主裁定） | **缺省渲染模式 = `regular`**（与 pi 缺省 `fullscreen` **不同**）：业主实机实测「自带滚动不跟鼠标滚轮/系统滚动、很慢」⇒ 高频刚需（原生滚动/搜索/复制）优先 | 已按裁定实施；`fullscreen` 保留 opt-in |
+| **D-52**（业主裁定） | **缺省渲染模式 = `regular`**（与 pi 缺省 `fullscreen` **不同**）：业主实机实测「自带滚动不跟鼠标滚轮/系统滚动、很慢」⇒ 高频刚需（原生滚动/搜索/复制）优先。**2026-10-20 追认**：依据改写为「备用屏档无屏内搜索（D-31 未落地）⇒ 切 fullscreen 是净损失」；**翻转触发点 = D-31（屏内搜索）落地并 PTY 验证通过** | 已按裁定实施；`fullscreen` 保留 opt-in |
 | ~~**D-53**~~（**已撤回**：非差异） | 全屏滚轮「每事件 1 行」= **pi 同口径**（pi 源码实测：`WheelScrollAccelerator` 构造 `accelerate=!terminalAcceleratesWheel()`，`terminalAcceleratesWheel()` = `darwin && 无 SSH_*` ⇒ **macOS 本地 `next()` 恒返回 1**；Linux/SSH 才按连滚间隔提速 ≤6 行）。本仓为 1:1 移植（`shell-tui/src/scroll.rs`）。**要更快不必偏离 pi**：`fullscreenWheelScrollLines`（`auto` 缺省／`1..=100`，pi 同名键同夹取）。⚠️ **2026-10-20 P1 追加**：该「pi 同口径」只在**终端确实替应用加速**时成立；对 kitty / Ghostty 等不成立的终端，本仓**有意偏离**（见 **D-54**） | **非差异（终端感知部分见 D-54）** |
 | **D-54**（2026-10-20 P1，**有意偏离 pi**） | **滚轮加速判据「终端感知」**：pi 的 `terminalAcceleratesWheel()` 只判 `macOS && !SSH`，隐含「本地 macOS 终端会把系统加速过的增量逐行吐给应用」（Terminal.app / iTerm2 成立）；但 **kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper 在鼠标上报模式下每个档位只发一个事件** ⇒ `auto` 档恒 1 行/事件。本仓扩展为：命知上述终端（`TERM`/`TERM_PROGRAM` + `KITTY_WINDOW_ID`/`GHOSTTY_RESOURCES_DIR`）⇒ 视为**不加速** ⇒ 走 pi 的自适应加速器；**其余终端保持 pi 原判据与行为不变**。理由：pi 判据的语义是「终端已加速 ⇒ 不得再迭加」（双倍加速会发飘），只有在**确定不加速**时才启用；偏离面最小、可逐一列举、有单测钉住 | 恢复路径：只删 `terminal_is_known_non_accelerating()` 的命中列表即可回退到 pi 原判据 |
 

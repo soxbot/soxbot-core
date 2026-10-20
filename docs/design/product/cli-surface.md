@@ -273,7 +273,7 @@
 >   （不静默落 `regular` 让人以为 `fullscreen` 生效了）。
 >   **2026-10-20 P0**：regular 档的 `draw`+`commit` 两支曾于 `#166-block` 被删（当时缺省已翻 fullscreen）⇒
 >   首帧后活动区永不重绘、输出永不落 scrollback（业主实测「启动后输入任何东西都没反应」）；已恢复（写出口统一
->   交渲染线程，不破 #166-render-thread 不变量）。**两条轨道现均可用于**；缺省取值**待业主重裁**（参见总账 §5.1）。
+>   交渲染线程，不破 #166-render-thread 不变量）。**两条轨道现均可用于**；缺省取值**已裁定：继续 `regular`，翻转触发点 = 屏内搜索（backlog #2）落地**（参见总账 §5.1）。
 > - **`fullscreen` 现状（[#143](https://github.com/soxbot/soxbot-core/issues/143) DOC-1 起；[ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)）**：
 >   进屏 = `?1049h` + **禁自动换行 `?7l`** + 清屏；每帧**整屏差分重绘**（同步输出 `?2026h/l` 包裹，
 >   宽度由文档层保证）；**退出时把 transcript 逐行 dump 回主屏**（`preserveScreen:false` 语义）
