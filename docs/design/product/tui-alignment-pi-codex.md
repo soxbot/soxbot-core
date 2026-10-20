@@ -64,7 +64,8 @@
 | 复制消息 / 复制选区 | `ctrl+x`；`ctrl+c` 复制选区 | 未验证 | `/copy` + 选中即复制 | 部分缺口 |
 | 跳转到上/下一条提问 | `ctrl+↑/↓`（`ctrl+shift+↑/↓`） | 未验证 | **无**（ADR-024 **D-31/D-32**） | 缺口（中优先） |
 | **转录内搜索** | `ctrl+shift+f`（`tui.altScreen.search`）开框；`enter`/`ctrl+g` 下一个、`shift+enter`/`ctrl+shift+g` 上一个（均回绕）、`esc` 关；语料**跨行 + 空白折叠**、大小写不敏感；全部匹配 = 下划线 + `searchMatchBg`/`searchMatchText`，当前匹配 = 粗体+反显同色；选中项不在视口内 ⇒ 滚到「首行 − 视口高/3」 | 未验证 | **已实现（2026-10-20 backlog#2 第一片）**：`shell-tui/src/search.rs`（语料/匹配/索引缓存/高亮区间，纯逻辑）+ `tui_theme::search_sgr`（pi 同名 token）+ 会话层键路由与 3 行搜索框（覆盖文档窗口末 3 行） | **对齐（第一片）**；细节差异见 D-56 |
-| 搜索框细节 | 框内**硬件光标**、`↑ Shift+Enter · ↓ Enter` 键位提示、可点击/hover 的上下按钮（鼠标导航） | 未验证 | **无**（只有「查询 + `i/n` 计数 + 两种高亮」） | 缺口（低；D-56） |
+| 搜索框细节 | 框内**硬件光标**、`↑ Shift+Enter · ↓ Enter` 键位提示、可点击/hover 的上下按钮（鼠标导航） | 未验证 | **同**（2026-10-20 D-56 收口：光标进框、键位提示（窄框退化为裸 `↑/↓`）、按钮 hover 上色 + 点击导航；**按钮列区间与渲染同源**避免「看得到点不到」） | 对齐（残余见 D-56） |
+| 搜索框的**查询字段编辑** | 完整 Input 组件（按词删/撤销/光标移动/placeholder） | 未验证 | 仅「追加字符 + 退格」（无按词删/撤销/框内光标移动；空查询无 placeholder） | 缺口（低；D-56 残余） |
 | 半页 / 单行滚动绑定 | `tui.altScreen.halfPageUp/Down`、`lineUp/Down` | 未验证 | **无绑定**（仅 PageUp/Down、`ctrl+home/end`、滚轮） | 缺口（低） |
 
 ## 4. 呈现（块 / markdown / 主题 / 图片）
@@ -139,7 +140,7 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 ## 6. backlog（按优先级；每项进 Issue 后单独走轨道）
 
 1. **键位可重绑定**（`keybindings.json` + 命名 action + `/hotkeys` 如实显示）——对齐 pi 的面。
-2. ~~**转录内搜索**~~（2026-10-20 已落地第一片，见 §3）；剩：框内光标、键位提示、可点/hover 上下按钮（鼠标导航）。
+2. ~~**转录内搜索**~~（2026-10-20 已落地；含 D-56 的框内光标/键位提示/可点 hover 按钮）；剩：查询字段的编辑能力（按词删、撤销、框内光标移动）与空查询 placeholder。
 3. ~~编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo~~（**2026-10-20 已落地**，见 §3）；剩：`ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
 4. 主题 token 补齐：滚动条色走主题（`scrollbarTrack`/`scrollbarThumb`）、自定义主题 `vars`（**搜索匹配色已就绪**：`searchMatchBg`/`searchMatchText` 本来就在主题表且已接线）。
 5. 模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`。

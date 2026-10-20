@@ -443,6 +443,10 @@ struct RenderPayload {
     /// 若新帧的边框/状态栏行恰好与旧帧相同，差分早退跳过写，屏上这些行就空了
     /// （`/new` / `/fork` / `/clone` 后边框消失的根因）。
     force_full: bool,
+    /// **D-56**：硬件光标**覆盖**位置（`Some` ⇒ 优先于从活动区帧推导的光标）。
+    /// 用途：搜索框内光标——备用屏搜索时硬件光标要落到搜索框的查询末尾。
+    /// 一次性语义：`mem::take` 后自然回到 `None`，调用方每帧按需重设。
+    cursor_hint: Option<(usize, usize)>,
 }
 
 impl Terminal {
@@ -697,6 +701,9 @@ impl Terminal {
         for l in frame_lines.iter() {
             screen_lines.push((*l).to_string());
         }
+        // **D-56**：搜索框光标覆盖优先（搜索时硬件光标要落在框内查询末尾）。
+        let hint = self.render_buf.lock().expect("render lock").cursor_hint;
+        let cursor = hint.or(cursor);
         // **#166-render-thread**：不直接写终端——把载荷推入共享缓冲区，渲染线程异步写。
         // 主线程从这里返回是即时的（lock + clone，不阻塞）→ poll_key 永不等渲染。
         {
@@ -1179,6 +1186,13 @@ impl Terminal {
             let _ = set_stdin_nonblocking(false);
         }
         Ok(acc.take_if_complete())
+    }
+
+    /// **D-56**：设硬件光标提示（`Some` = 下一帧优先用此位置；见 `RenderPayload::cursor_hint`）。
+    pub fn set_cursor_hint(&mut self, hint: Option<(usize, usize)>) {
+        let mut buf = self.render_buf.lock().expect("render lock");
+        buf.cursor_hint = hint;
+        buf.dirty = true;
     }
 
     /// **#166-render-thread**：停渲染线程（让出 stdout 写权给主线程）。

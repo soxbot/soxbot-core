@@ -85,7 +85,8 @@ fn lower1(ch: char) -> char {
     }
 }
 
-/// 剥掉 SGR（颜色）序列——语料只要可见文本。
+/// 剥掉 SGR（颜色）序列——语料只要可见文本（仅供测试断言用）。
+#[cfg(test)]
 fn strip_sgr(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
@@ -392,26 +393,71 @@ pub fn highlight_row(
     out
 }
 
-/// 搜索框渲染（3 行；pi `AltScreenSearchComponent.render` 简化版：只保留输入行 + `i/n` 计数）。
+/// 搜索框**布局参数**（D-56）。
 ///
-/// 差异登记（backlog#2 第一片）：pi 还有 `↑ Shift+Enter · ↓ Enter` 键位提示与
-/// 可点击/hover 的上下按钮（鼠标导航）——本片不做，见 §「仍存差异」。
+/// 把「查询/计数/键位提示/hover」打包成一个视图结构（避免参数过长）；更重要的是：
+/// **按钮列区间与渲染由同一函数产出**（[`BoxSpans`]）⇒ 不可能出现「看得到点不到」。
+pub struct BoxView<'a> {
+    /// 框宽（外框总宽，含左右边框）。
+    pub width: usize,
+    /// 查询串（左对齐）。
+    pub query: &'a str,
+    /// 当前匹配索引（0 基）。
+    pub selected: usize,
+    /// 匹配总数。
+    pub total: usize,
+    /// 「上一个」的键位提示（pi 取 `searchPrevious` 的首个键）。
+    pub prev_label: &'a str,
+    /// 「下一个」的键位提示（pi 取 `searchNext` 的首个键）。
+    pub next_label: &'a str,
+    /// hover 中的方向（`-1` = 上一个、`1` = 下一个、`None` = 无）。
+    pub hover: Option<i8>,
+    /// hover 样式（SGR；空串 = 不套）。
+    pub hover_sgr: &'a str,
+}
+
+/// 底部按钮的**列区间**（全行坐标 0 基，`[start, end)`）——渲染与命中同一真源。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoxSpans {
+    /// 「上一个」按钮列区间。
+    pub prev: Option<(usize, usize)>,
+    /// 「下一个」按钮列区间。
+    pub next: Option<(usize, usize)>,
+}
+
+/// 命中判定：底部行第 `x` 列落在哪个按钮上（`-1` / `1` / `None`）。
 #[must_use]
-pub fn render_box(width: usize, query: &str, selected: usize, total: usize) -> Vec<String> {
+pub fn box_hit(spans: &BoxSpans, x: usize) -> Option<i8> {
+    if spans.prev.is_some_and(|(s, e)| x >= s && x < e) {
+        return Some(-1);
+    }
+    if spans.next.is_some_and(|(s, e)| x >= s && x < e) {
+        return Some(1);
+    }
+    None
+}
+
+/// 搜索框渲染（3 行；pi `AltScreenSearchComponent.render` 同构）。
+///
+/// 行 0 = 上边框；行 1 = `<空格>查询…<填充><计数>`；行 2 = 下边框 + **`↑/↓` 键位提示按钮**
+/// （宽不够时退化为裸 `↑`/`↓`，再不够就不画按钮）。hover 中的按钮套 [`BoxView::hover_sgr`]，
+/// 并回传列区间供鼠标命中（[`box_hit`]）。
+#[must_use]
+pub fn render_box(v: &BoxView<'_>) -> (Vec<String>, BoxSpans) {
     use crate::render::{truncate_cols, visible_cols};
-    let inner = width.saturating_sub(2).max(1);
-    let counter = if query.is_empty() {
+    let inner = v.width.saturating_sub(2).max(1);
+    // ── 行 1：查询 + 计数（右对齐）──
+    let counter = if v.query.is_empty() {
         String::new()
-    } else if total == 0 {
+    } else if v.total == 0 {
         "未找到".to_string()
     } else {
-        format!("{}/{}", selected + 1, total)
+        format!("{}/{}", v.selected + 1, v.total)
     };
     let cw = visible_cols(&counter);
     let sep = usize::from(!counter.is_empty());
-    // 布局：`<空格>查询……<填充><空格>计数` ——只按**可见列**算宽（宽字符占 2 列）。
     let qmax = inner.saturating_sub(1 + sep + cw).max(1);
-    let shown = truncate_cols(query, qmax);
+    let shown = truncate_cols(v.query, qmax);
     let mut body = String::from(" ");
     body.push_str(&shown);
     let used = 1 + visible_cols(&shown) + sep + cw;
@@ -423,11 +469,69 @@ pub fn render_box(width: usize, query: &str, selected: usize, total: usize) -> V
     while visible_cols(&body) < inner {
         body.push(' ');
     }
-    vec![
-        format!("┌{}┐", "─".repeat(inner)),
-        format!("│{body}│"),
-        format!("└{}┘", "─".repeat(inner)),
-    ]
+    // ── 行 2：下边框 + 键位提示按钮（pi 同布局公式）──
+    const OUTER_GAP: usize = 1;
+    let style = |text: &str, on: bool| -> String {
+        if on && !v.hover_sgr.is_empty() {
+            format!("{}{text}\x1b[0m", v.hover_sgr)
+        } else {
+            text.to_string()
+        }
+    };
+    let mut prev_label = format!("↑ {}", v.prev_label);
+    let mut next_label = format!("↓ {}", v.next_label);
+    let mut separator = " · ";
+    let avail = inner.saturating_sub(OUTER_GAP * 2 + 1);
+    let mut controls_w =
+        visible_cols(&prev_label) + visible_cols(separator) + visible_cols(&next_label);
+    if controls_w > avail {
+        prev_label = "↑".to_string();
+        next_label = "↓".to_string();
+        separator = " ";
+        controls_w =
+            visible_cols(&prev_label) + visible_cols(separator) + visible_cols(&next_label);
+    }
+    let show = controls_w <= avail;
+    let buttons = if show {
+        format!(
+            "{}{}{}",
+            style(&prev_label, v.hover == Some(-1)),
+            separator,
+            style(&next_label, v.hover == Some(1))
+        )
+    } else {
+        String::new()
+    };
+    let outer_gaps = if show { OUTER_GAP * 2 } else { 0 };
+    let right_rule = usize::from(!buttons.is_empty() && inner > controls_w + outer_gaps);
+    let left_rule = inner.saturating_sub(if show { controls_w } else { 0 } + outer_gaps + right_rule);
+    let bottom = format!(
+        "└{}{}{}{}{}┘",
+        "─".repeat(left_rule),
+        if show { " " } else { "" },
+        buttons,
+        if show { " " } else { "" },
+        "─".repeat(right_rule)
+    );
+    let prev_start = 1 + left_rule + if show { OUTER_GAP } else { 0 };
+    let spans = if show {
+        let prev_end = prev_start + visible_cols(&prev_label);
+        let next_start = prev_end + visible_cols(separator);
+        BoxSpans {
+            prev: Some((prev_start, prev_end)),
+            next: Some((next_start, next_start + visible_cols(&next_label))),
+        }
+    } else {
+        BoxSpans::default()
+    };
+    (
+        vec![
+            format!("┌{}┐", "─".repeat(inner)),
+            format!("│{body}│"),
+            bottom,
+        ],
+        spans,
+    )
 }
 
 #[cfg(test)]
@@ -552,16 +656,86 @@ mod tests {
     /// 搜索框：空查询无计数；有查询显示 `i/n`；无命中显示「未找到」；行宽严格 = 外框宽。
     #[test]
     fn box_renders_counter_and_width() {
-        let empty = render_box(20, "", 0, 0);
+        let mk = |w: usize, q: &str, sel: usize, tot: usize| -> (Vec<String>, BoxSpans) {
+            render_box(&BoxView {
+                width: w,
+                query: q,
+                selected: sel,
+                total: tot,
+                prev_label: "shift+enter",
+                next_label: "enter",
+                hover: None,
+                hover_sgr: "",
+            })
+        };
+        let (empty, _) = mk(20, "", 0, 0);
         assert_eq!(empty.len(), 3);
         assert!(!empty[1].contains('/'), "空查询不显示计数");
-        let hit = render_box(20, "abc", 1, 5);
+        let (hit, _) = mk(20, "abc", 1, 5);
         assert!(hit[1].contains("2/5"), "显示 i/n：{}", hit[1]);
-        let miss = render_box(20, "abc", 0, 0);
+        let (miss, _) = mk(20, "abc", 0, 0);
         assert!(miss[1].contains("未找到"));
-        for l in render_box(30, "查询内容", 0, 3) {
+        for l in mk(30, "查询内容", 0, 3).0 {
             assert_eq!(crate::render::visible_cols(&l), 30, "行宽必须铺满：{l:?}");
         }
+    }
+
+    /// **D-56**：底部键位提示按钮——渲染与命中**同源**；窄框退化；hover 只给对应按钮上色。
+    #[test]
+    fn box_bottom_hints_hit_test_and_degrade() {
+        let mk = |w: usize, hover: Option<i8>| -> (Vec<String>, BoxSpans) {
+            render_box(&BoxView {
+                width: w,
+                query: "q",
+                selected: 0,
+                total: 1,
+                prev_label: "shift+enter",
+                next_label: "enter",
+                hover,
+                hover_sgr: "\x1b[44;37m",
+            })
+        };
+        // 宽框：完整提示 + 命中判定。
+        let (lines, spans) = mk(60, None);
+        assert!(
+            lines[2].contains("↑ shift+enter"),
+            "下边框应带键位提示：{}",
+            lines[2]
+        );
+        assert!(lines[2].contains("↓ enter"));
+        assert_eq!(
+            crate::render::visible_cols(&lines[2]),
+            60,
+            "下边框宽度必须铺满"
+        );
+        let (ps, pe) = spans.prev.expect("上一个按钮应有列区间");
+        let (ns, ne) = spans.next.expect("下一个按钮应有列区间");
+        assert_eq!(box_hit(&spans, ps), Some(-1));
+        assert_eq!(box_hit(&spans, pe - 1), Some(-1));
+        assert_eq!(box_hit(&spans, ns), Some(1));
+        assert_eq!(box_hit(&spans, ne), None, "右端不包含");
+        assert_eq!(box_hit(&spans, 1), None, "左边框不是按钮");
+        // hover 只给对应按钮上色。
+        let (hovered, _) = mk(60, Some(-1));
+        assert!(
+            hovered[2].contains("\x1b[44;37m↑ shift+enter"),
+            "hover 必须给上一个按钮上色"
+        );
+        assert!(!hovered[2].contains("\x1b[44;37m↓"), "未 hover 的按钮不上色");
+        // 窄框：退化为裸箭头，仍可点。
+        let (narrow, nspans) = mk(24, None);
+        assert!(narrow[2].contains("↑") && narrow[2].contains("↓"));
+        assert!(
+            !narrow[2].contains("shift+enter"),
+            "窄框不得显示长标签：{}",
+            narrow[2]
+        );
+        assert!(nspans.prev.is_some(), "退化后仍可点击");
+        assert_eq!(crate::render::visible_cols(&narrow[2]), 24);
+        // 极窄：不画按钮（但不 panic、不越宽）。
+        let (tiny, tspans) = mk(4, None);
+        assert_eq!(crate::render::visible_cols(&tiny[2]), 4);
+        assert_eq!(tspans.prev, None);
     }
 
     /// **性能回归守卫（backlog#2）**：命中数极多时不得退化为 `O(匹配数 × 段数)`。

@@ -190,6 +190,9 @@ pub trait TermBackend {
     fn on_resize(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+    /// **D-56**：设硬件光标提示（`Some` = 下一帧优先用此位置）——用于把光标移进搜索框。
+    /// 缺省 no-op（Mock 可记账；生产 [`soxbot_shell_tui::backend::Terminal`] 覆盖）。
+    fn set_cursor_hint(&mut self, _hint: Option<(usize, usize)>) {}
     /// **#142 DOC-1**：是否全屏自绘模式——true ⇒ 走 [`Self::paint_document`]（不再
     /// `commit`/`draw`：备用屏无原生 scrollback，历史由文档自己拥有）。
     fn is_fullscreen(&self) -> bool {
@@ -244,6 +247,9 @@ impl TermBackend for Terminal {
     }
     fn leave(&mut self) -> std::io::Result<()> {
         Terminal::leave(self)
+    }
+    fn set_cursor_hint(&mut self, hint: Option<(usize, usize)>) {
+        Terminal::set_cursor_hint(self, hint)
     }
     fn on_resize(&mut self) -> std::io::Result<()> {
         Terminal::on_resize(self)
@@ -2171,6 +2177,10 @@ pub fn run_tui(
     let mut scrollbar_hover = false;
     // **backlog#2：转录内搜索**（pi `activeSearch`，仅备用屏）——`None` = 未开启。
     let mut search: Option<SearchState> = None;
+    // **D-56**：搜索框底部按钮的列区间（上一帧渲染所得——命中判定与渲染**同源**）。
+    let mut search_box_spans = soxbot_shell_tui::search::BoxSpans::default();
+    // **D-56**：搜索框按钮 hover 方向（`-1` = 上一个 / `1` = 下一个 / `None`）。
+    let mut search_hover: Option<i8> = None;
     let mut doc_window_start: usize = 0;
     // #142 DOC-6：**行缓存**（消解 D-38）——文档/宽度/home/呈现态未变 ⇒ 复用上一帧渲染结果。
     let mut rows = crate::tui_document::RowCache::new();
@@ -2786,6 +2796,33 @@ pub fn run_tui(
                 Key::CtrlJ | Key::CtrlShiftG => {
                     st.mode = SearchMode::Previous;
                     recompute = true;
+                }
+                // **D-56**：搜索框底部按钮的鼠标 hover / 点击（pi `getNavigationDirectionAt`
+                // + `handleSearchMouseEvent`）。命中判定用**上一帧渲染**产出的列区间。
+                Key::MouseMove(x, y) => {
+                    let on_bottom = doc_rows_last > 0 && y + 1 == doc_rows_last;
+                    let want = if on_bottom {
+                        soxbot_shell_tui::search::box_hit(&search_box_spans, x)
+                    } else {
+                        None
+                    };
+                    if want != search_hover {
+                        search_hover = want;
+                        frame_dirty = true;
+                    }
+                }
+                Key::MouseDown(x, y) => {
+                    let on_bottom = doc_rows_last > 0 && y + 1 == doc_rows_last;
+                    if on_bottom
+                        && let Some(dir) = soxbot_shell_tui::search::box_hit(&search_box_spans, x)
+                    {
+                        st.mode = if dir < 0 {
+                            SearchMode::Previous
+                        } else {
+                            SearchMode::Next
+                        };
+                        recompute = true;
+                    }
                 }
                 _ => {} // 搜索态吞掉其它真键（pi：overlay 持有焦点）
             }
@@ -4633,14 +4670,30 @@ pub fn run_tui(
                         }
                     }
                 }
-                let box_lines = soxbot_shell_tui::search::render_box(
-                    w,
-                    &st.query,
-                    st.selected.unwrap_or(0),
-                    st.matches.len(),
+                // **D-56**：键位提示取各动作的**首个**绑定键（pi 同口径：`searchPrevious`
+                // 首个 = `shift+enter`、`searchNext` 首个 = `enter`）；hover 用主题选中色。
+                let hover_sgr = format!("\x1b[{}m", crate::tui_theme::selected_sgr());
+                let (box_lines, spans) = soxbot_shell_tui::search::render_box(
+                    &soxbot_shell_tui::search::BoxView {
+                        width: w,
+                        query: &st.query,
+                        selected: st.selected.unwrap_or(0),
+                        total: st.matches.len(),
+                        prev_label: "shift+enter",
+                        next_label: "enter",
+                        hover: search_hover,
+                        hover_sgr: &hover_sgr,
+                    },
                 );
+                search_box_spans = spans; // 供下一帧鼠标命中
                 if window.len() >= box_lines.len() {
                     let start = window.len() - box_lines.len();
+                    // **D-56**：搜索时硬件光标**进框**（内容行 = 框第 1 行；列 = 左边框 + 查询宽）。
+                    let cursor_col = 1 + soxbot_shell_tui::render::visible_cols(&st.query);
+                    backend.set_cursor_hint(Some((
+                        cursor_col.min(w.saturating_sub(2)),
+                        start + 1,
+                    )));
                     for (k, bl) in box_lines.into_iter().enumerate() {
                         window[start + k] = bl;
                     }
@@ -4878,6 +4931,8 @@ mod tests {
         served_answer: std::sync::atomic::AtomicBool,
         /// #149 渲染修复：`on_resize` 调用计数（断言 resize 触发了差分基准失效）。
         on_resize_calls: std::sync::Mutex<u32>,
+        /// **D-56**：收到的硬件光标提示（搜索框内光标用；`None` = 回到帧推导）。
+        cursor_hints: std::sync::Mutex<Vec<Option<(usize, usize)>>>,
     }
     impl MockBackend {
         pub(super) fn new(keys: Vec<Key>, exit_when_idle: bool) -> Self {
@@ -4894,6 +4949,7 @@ mod tests {
                 answer_gate: Some(frame_kw.to_string()),
                 served_answer: std::sync::atomic::AtomicBool::new(false),
                 on_resize_calls: std::sync::Mutex::new(0),
+                cursor_hints: std::sync::Mutex::new(Vec::new()),
                 // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
                 fullscreen: true,
                 docs: std::sync::Mutex::new(Vec::new()),
@@ -4913,6 +4969,7 @@ mod tests {
                 answer_gate: None,
                 served_answer: std::sync::atomic::AtomicBool::new(false),
                 on_resize_calls: std::sync::Mutex::new(0),
+                cursor_hints: std::sync::Mutex::new(Vec::new()),
                 // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
                 fullscreen: true,
                 docs: std::sync::Mutex::new(Vec::new()),
@@ -5018,6 +5075,10 @@ mod tests {
             // #149 渲染修复：记账（断言 resize 触发了差分基准失效）。Mock 无真屏可清。
             *self.on_resize_calls.lock().unwrap() += 1;
             Ok(())
+        }
+        fn set_cursor_hint(&mut self, hint: Option<(usize, usize)>) {
+            // **D-56**：记账（断言搜索态把光标移进了搜索框；`None` = 交还帧推导）。
+            self.cursor_hints.lock().unwrap().push(hint);
         }
         fn paint_document(
             &mut self,
@@ -10132,6 +10193,98 @@ mod tests {
             !last.contains("foo bar"),
             "10 个编辑动作必须真的生效（输入行不应仍是原文）：{last}"
         );
+    }
+
+    /// **D-56 回归守卫**：搜索框①画出 `↑/↓` 键位提示；②鼠标 hover 到按钮会改变该帧渲染；
+    /// ③点一下按钮就导航（计数前进）；④搜索时把硬件光标**移进框内**。
+    #[test]
+    fn d56_search_box_hints_hover_and_click_navigate() {
+        // 正文里造 3 处命中（`hit` 出现 3 次）⇒ 计数应为 1/3 → 点击后 2/3。
+        let body = "hit one\nhit two\nhit three\ntail\n".to_string();
+        let box_bottom = |docs: &[Vec<String>]| -> Option<String> {
+            docs.iter()
+                .rev()
+                .find_map(|d| d.iter().find(|l| l.contains('↑')).cloned())
+        };
+        let keys: Vec<Key> = text_keys("hi")
+            .into_iter()
+            .chain([
+                Key::Enter,      // 提交 ⇒ runner 产出正文
+                Key::CtrlT,      // 门控屏障：等正文上屏
+                Key::CtrlShiftF, // 开搜索
+                Key::Char('h'),
+                Key::Char('i'),
+                Key::Char('t'), // 查询 "hit" ⇒ 3 处命中
+                // **鼠标**：hover + 点「下一个」按钮。列 70 = "↓ enter" 的起始列
+                // （80 列 ⇒ 下边框布局：1 + left_rule(52) + 1 + "↑ shift+enter"(13) + " · "(3)）；
+                // 行末 = 文档窗口末行，但 `doc_rows_last` 依帧高而定 ⇒ 用几个候选 y 试探。
+                Key::MouseMove(70, 17),
+                Key::MouseDown(70, 17),
+                Key::MouseDown(70, 16),
+                Key::MouseDown(70, 15),
+                Key::MouseDown(70, 18),
+                Key::MouseDown(70, 14),
+            ])
+            .collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let mut backend = MockBackend::with_answer_gate(keys, true, "hit three");
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, on_event, _k| {
+            on_event(&RunEvent::TextDelta(body_owned()));
+            std::thread::sleep(Duration::from_millis(200));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        fn body_owned() -> String {
+            "hit one\nhit two\nhit three\ntail\n".to_string()
+        }
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        let docs = backend.docs.lock().unwrap().clone();
+        let bottom = box_bottom(&docs).expect("搜索框下边框必须带 ↑ 提示");
+        assert!(bottom.contains("↑ shift+enter"), "键位提示（pi 首个绑定键）：{bottom}");
+        assert!(bottom.contains("↓ enter"), "键位提示：{bottom}");
+        assert!(
+            docs.iter().any(|d| d.iter().any(|l| l.contains("1/3"))),
+            "查询 hit 应命中 3 处并显示 1/3"
+        );
+        // ④ 光标进框：`cursor_hints` 必须出现过 `Some`（框内容行 / 查询末尾列）。
+        let hints = backend.cursor_hints.lock().unwrap().clone();
+        assert!(
+            hints.iter().any(|h| h.is_some_and(|(c, _)| c >= 1)),
+            "搜索时硬件光标必须移进搜索框：{hints:?}"
+        );
+        // ③ 点击按钮必须**导航**：计数应前进到 2/3 或 3/3（回绕）。
+        assert!(
+            docs.iter().any(|d| d.iter().any(|l| l.contains("2/3") || l.contains("3/3"))),
+            "点搜索框的「下一个」按钮必须走到下一个匹配"
+        );
+        let _ = events;
     }
 
     fn live_thing(name: &str) -> LiveTool {

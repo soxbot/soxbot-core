@@ -202,7 +202,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 
 | **D-55**（2026-10-20 backlog#1，**超出 pi**） | **主动启用 kitty 键盘协议**（`DISAMBIGUATE_ESCAPE_CODES`，`CSI > 1 u` / 退屏 `CSI < 1 u`）：pi 只**被动解析** CSI-u、不推送标志 ⇒ 传统编码下 `shift+enter` 与 `enter` 同为 `\r`（不可区分）。本仓推送后 `shift+enter` = `CSI 13;2u` ⇒ `KeyCode::Enter` + SHIFT ⇒ **插换行**（pi `tui.input.newLine`）。不查询终端能力（避开 stdin 竞争）；逃生开关 `SOXBOT_NO_ENHANCED_KEYS=1` | 回退：不推送标志即回到旧行为（`shift+enter` 仍当提交）；解码回归由 `backlog1_shift_enter_is_newline_not_submit` 钉住 |
 
-| **D-56**（2026-10-20 backlog#2） | 搜索框**细节差异**：无框内硬件光标、无 `↑/↓` 键位提示、无可点击/hover 的上下按钮（鼠标导航）。另：**非 ASCII 段的列换算本仓优于 pi**（pi 对非 ASCII 段直接高亮整段；本仓按逐字符宽度精确换算）；**匹配算法**用单调 span 游标（首版写成每匹配重扫 ⇒ 单字符查询 release 4.6s，修正后 1.8ms） | 低优先；非 ASCII 精度为**有意优于 pi** |
+| **D-56**（2026-10-20 backlog#2；**同日 D-56 主体收口**） | 搜索框：框内硬件光标、`↑/↓` 键位提示、可点击/hover 上下按钮**均已实现**（按钮列区间与渲染同源）。**残余**：查询字段不是完整 Input（只有追加 + 退格，缺按词删/撤销/框内光标移动与空查询 placeholder）。另两处：**非 ASCII 段的列换算本仓优于 pi**（pi 高亮整段、本仓按宽度精确换算）；**匹配算法**用单调 span 游标（首版每匹配重扫 ⇒ 单字符查询 release 4.6s → 修正后 1.8ms） | 残余低优先；另两处为**有意优于 pi** |
 
 | **D-57**（2026-10-20 item 3） | **按词移动/删除的「词」边界**：pi 用 `Intl.Segmenter`（word granularity，**中文按词典分词**）+ `PUNCTUATION_REGEX`；本仓用**字符类等价**（空白 / ASCII 标点 / 其余）⇒ **整个汉字串算一个「词」**（pi 会按词切）。ASCII 场景两者一致 | 登记的已知差异；若需中文按词切，后置（需词典/断词依赖） |
 
