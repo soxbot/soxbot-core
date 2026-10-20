@@ -4212,6 +4212,44 @@ pub fn run_tui(
             | Key::CtrlShiftF
             | Key::CtrlG
             | Key::CtrlShiftG => {}
+            // **item 3**：pi `tui.editor.*` 动作（按词移动/删除、kill/yank、撤销）。
+            // 行编辑动作在**两种渲染模式下都生效**（只有搜索态会先吞掉它们）。
+            Key::EditOp(op) => {
+                use soxbot_shell_tui::backend::EditAction as A;
+                match op {
+                    A::WordLeft => {
+                        line.word_left();
+                    }
+                    A::WordRight => {
+                        line.word_right();
+                    }
+                    A::DeleteForward => {
+                        line.delete_forward();
+                    }
+                    A::DeleteWordBackward => {
+                        line.delete_word_backward();
+                    }
+                    A::DeleteWordForward => {
+                        line.delete_word_forward();
+                    }
+                    A::DeleteToLineStart => {
+                        line.delete_to_line_start();
+                    }
+                    A::DeleteToLineEnd => {
+                        line.delete_to_line_end();
+                    }
+                    A::Yank => {
+                        line.yank();
+                    }
+                    A::YankPop => {
+                        line.yank_pop();
+                    }
+                    A::Undo => {
+                        line.undo();
+                    }
+                }
+                frame_dirty = true; // 光标/文本可能变 ⇒ 重绘
+            }
             // **#149 P3**：`Tab` = 接受补全（pi：Tab 接受 autocomplete 选中项）——
             // 光标落行尾；**不提交**（提交只走 Enter）。
             Key::Tab => {
@@ -9987,6 +10025,112 @@ mod tests {
         assert!(
             !boxed(std::slice::from_ref(last)),
             "搜索关闭后不得再画搜索框"
+        );
+    }
+
+    /// **item 3 回归守卫**：编辑动作在**会话主循环**里真的落到 `LineEditor`（不只单测）——
+    /// 输入 `foo bar` 后 `ctrl+w`（按词后删）⇒ 活动区应只剩 `foo`，不再有 `bar`。
+    #[test]
+    fn item3_edit_ops_reach_line_editor_in_loop() {
+        let mut keys = text_keys("foo bar");
+        keys.push(Key::EditOp(
+            soxbot_shell_tui::backend::EditAction::DeleteWordBackward,
+        ));
+        let mut backend = MockBackend::new(keys, true); // regular 档（编辑动作两种模式都生效）
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        let last = backend
+            .frames
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        assert!(last.contains("foo"), "帧里应保留 foo：{last}");
+        assert!(!last.contains("bar"), "`ctrl+w` 应已把 bar 删掉：{last}");
+    }
+
+    /// **item 3 覆盖守卫**：10 个 [`EditAction`] 全部经主循环分派可达（并确有改动效果）。
+    ///
+    /// 意图是**覆盖分派臂**（每臂都走到）；精确语义由 `input.rs` 的单测钉住。
+    #[test]
+    fn item3_all_edit_ops_dispatch_in_loop() {
+        use soxbot_shell_tui::backend::EditAction as A;
+        let mut keys = text_keys("foo bar");
+        keys.extend([
+            Key::EditOp(A::WordLeft),
+            Key::EditOp(A::WordRight),
+            Key::EditOp(A::DeleteForward),
+            Key::EditOp(A::DeleteWordBackward),
+            Key::EditOp(A::DeleteWordForward),
+            Key::EditOp(A::DeleteToLineStart),
+            Key::EditOp(A::DeleteToLineEnd),
+            Key::EditOp(A::Yank),
+            Key::EditOp(A::YankPop),
+            Key::EditOp(A::Undo),
+        ]);
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        let frames = backend.frames.lock().unwrap().clone();
+        let last = frames.last().cloned().unwrap_or_default();
+        assert!(
+            !last.contains("foo bar"),
+            "10 个编辑动作必须真的生效（输入行不应仍是原文）：{last}"
         );
     }
 

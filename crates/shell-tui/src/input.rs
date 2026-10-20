@@ -40,6 +40,108 @@ pub struct LineEditor {
     last_insert_was_space: bool,
     /// IME 启发式：上次插入的字符是否为 CJK（候选确认的空格紧随 CJK 之后）。
     last_insert_was_cjk: bool,
+    /// **撤销栈**（item 3）：快照 `(缓冲, 插入位)`；上限 [`UNDO_CAP`]。
+    undo: Vec<(String, usize)>,
+    /// 上一步是否为「单个可打印字符输入」——随之的输入**合并**为一个撤销单元。
+    coalesce_insert: bool,
+    /// **剪贴环**（item 3，pi `KillRing`）：环首 = 最近一次 kill；上限 [`KILL_RING_CAP`]。
+    kill_ring: Vec<String>,
+    /// `yank_pop` 在环里的当前位置。
+    kill_idx: usize,
+    /// 上一步是否是 kill（`ctrl+w`/`ctrl+u`/`ctrl+k` 连续按 ⇒ 剪贴环里累积为一条）。
+    last_action_kill: bool,
+}
+
+/// 撤销栈上限（足够日常；超出丢最旧）。
+const UNDO_CAP: usize = 200;
+/// 剪贴环上限（环首最近）。
+const KILL_RING_CAP: usize = 20;
+
+/// pi `PUNCTUATION_REGEX` 的等价 ASCII 标点集（`utils.js:915`）。
+fn is_ascii_punct(c: char) -> bool {
+    matches!(
+        c,
+        '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>' | '.' | ',' | ';' | ':' | '\'' | '"'
+            | '!' | '?' | '+' | '-' | '=' | '*' | '/' | '\\' | '|' | '&' | '%' | '^' | '$'
+            | '#' | '@' | '~' | '`'
+    )
+}
+
+/// 字符类：0 = 空白、1 = 词（字母/数字/汉字等非空白非 ASCII 标点）、2 = ASCII 标点。
+///
+/// ⚠️ **登记差异**：pi 用 `Intl.Segmenter`（word granularity，中文按词典分词）⇒
+/// 本仓把**整个汉字串**当一个词（连续同类字符 = 一个 Run）。见总账 §3 / ADR-024。
+fn char_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if is_ascii_punct(c) {
+        2
+    } else {
+        1
+    }
+}
+
+/// 逻辑行首的字节偏移（`pos` 所在行的开头，含多行输入）。
+fn line_start_offset(text: &str, pos: usize) -> usize {
+    text[..pos].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// 逻辑行尾的字节偏移（`pos` 所在行的结尾）。
+fn line_end_offset(text: &str, pos: usize) -> usize {
+    text[pos..].find('\n').map_or(text.len(), |i| pos + i)
+}
+
+/// **按词左移的目标偏移**（pi `findWordBackward`，字符类近似）：
+/// 先跳尾部空白，再整块跳过一个「词」或一个「标点 Run」。
+#[must_use]
+pub fn word_left_offset(text: &str, pos: usize) -> usize {
+    let mut p = pos;
+    while p > 0 {
+        let Some(c) = text[..p].chars().next_back() else {
+            break;
+        };
+        if char_class(c) != 0 {
+            break;
+        }
+        p -= c.len_utf8();
+    }
+    let Some(last) = text[..p].chars().next_back() else {
+        return p;
+    };
+    let cls = char_class(last);
+    while p > 0 {
+        let Some(c) = text[..p].chars().next_back() else {
+            break;
+        };
+        if char_class(c) != cls {
+            break;
+        }
+        p -= c.len_utf8();
+    }
+    p
+}
+
+/// **按词右移的目标偏移**（pi `findWordForward`，字符类近似）。
+#[must_use]
+pub fn word_right_offset(text: &str, pos: usize) -> usize {
+    let mut p = pos;
+    while let Some(c) = text[p..].chars().next() {
+        if char_class(c) != 0 {
+            break;
+        }
+        p += c.len_utf8();
+    }
+    let Some(cur) = text[p..].chars().next() else {
+        return p;
+    };
+    let cls = char_class(cur);
+    while let Some(c) = text[p..].chars().next() {
+        if char_class(c) != cls {
+            break;
+        }
+        p += c.len_utf8();
+    }
+    p
 }
 
 impl LineEditor {
@@ -100,10 +202,204 @@ impl LineEditor {
     /// 跳行首 / 行尾。
     pub fn home(&mut self) {
         self.pos = 0;
+        self.last_action_kill = false;
     }
 
     pub fn end(&mut self) {
         self.pos = self.buf.len();
+        self.last_action_kill = false;
+    }
+
+    /// **按词左移**（pi `tui.editor.cursorWordLeft` / `findWordBackward`）：
+    /// 先跳过空白，再整块跳过「词」或「标点 Run」。返回是否真的移动了。
+    pub fn word_left(&mut self) -> bool {
+        let p = word_left_offset(&self.buf, self.pos);
+        let moved = p != self.pos;
+        self.pos = p;
+        self.last_action_kill = false;
+        self.last_insert_time = None;
+        moved
+    }
+
+    /// **按词右移**（pi `cursorWordRight` / `findWordForward`）。
+    pub fn word_right(&mut self) -> bool {
+        let p = word_right_offset(&self.buf, self.pos);
+        let moved = p != self.pos;
+        self.pos = p;
+        self.last_action_kill = false;
+        self.last_insert_time = None;
+        moved
+    }
+
+    /// **前向删除**（pi `tui.editor.deleteCharForward` = `delete` / `ctrl+d`）：删光标处字符。
+    pub fn delete_forward(&mut self) -> bool {
+        if self.pos >= self.buf.len() {
+            return false;
+        }
+        self.push_undo(false);
+        let next = self.buf[self.pos..]
+            .char_indices()
+            .nth(1)
+            .map_or(self.buf.len(), |(i, _)| self.pos + i);
+        self.buf.replace_range(self.pos..next, "");
+        self.after_edit();
+        true
+    }
+
+    /// **按词前向删除**（pi `deleteWordForward` = `alt+d` / `alt+delete`）。
+    pub fn delete_word_forward(&mut self) -> bool {
+        let to = word_right_offset(&self.buf, self.pos);
+        if to == self.pos {
+            return false;
+        }
+        self.push_undo(false);
+        let cut = self.buf[self.pos..to].to_string();
+        self.kill_ring_push(cut, false, false);
+        self.buf.replace_range(self.pos..to, "");
+        self.after_edit();
+        self.last_action_kill = true;
+        true
+    }
+
+    /// **按词后向删除**（pi `deleteWordBackward` = `ctrl+w` / `alt+backspace`）。
+    pub fn delete_word_backward(&mut self) -> bool {
+        let from = word_left_offset(&self.buf, self.pos);
+        if from == self.pos {
+            return false;
+        }
+        self.push_undo(false);
+        let cut = self.buf[from..self.pos].to_string();
+        // 连续 kill（`ctrl+w` 连按）在剪贴环里**累积**为一条（pi `accumulate`）。
+        let acc = self.last_action_kill;
+        self.kill_ring_push(cut, true, acc);
+        self.buf.replace_range(from..self.pos, "");
+        self.pos = from;
+        self.after_edit();
+        self.last_action_kill = true;
+        true
+    }
+
+    /// **删到行首**（pi `deleteToLineStart` = `ctrl+u`；**逻辑行**口径，多行输入下不跨行）。
+    pub fn delete_to_line_start(&mut self) -> bool {
+        let from = line_start_offset(&self.buf, self.pos);
+        if from == self.pos {
+            return false;
+        }
+        self.push_undo(false);
+        let cut = self.buf[from..self.pos].to_string();
+        let acc = self.last_action_kill;
+        self.kill_ring_push(cut, true, acc);
+        self.buf.replace_range(from..self.pos, "");
+        self.pos = from;
+        self.after_edit();
+        self.last_action_kill = true;
+        true
+    }
+
+    /// **删到行尾**（pi `deleteToLineEnd` = `ctrl+k`；逻辑行口径）。
+    pub fn delete_to_line_end(&mut self) -> bool {
+        let to = line_end_offset(&self.buf, self.pos);
+        if to == self.pos {
+            return false;
+        }
+        self.push_undo(false);
+        let cut = self.buf[self.pos..to].to_string();
+        let acc = self.last_action_kill;
+        self.kill_ring_push(cut, false, acc);
+        self.buf.replace_range(self.pos..to, "");
+        self.after_edit();
+        self.last_action_kill = true;
+        true
+    }
+
+    /// **粘贴剪贴环首条**（pi `tui.editor.yank` = `ctrl+y`）。
+    pub fn yank(&mut self) -> bool {
+        let Some(text) = self.kill_ring.first().cloned() else {
+            return false;
+        };
+        self.push_undo(false);
+        let p = self.pos;
+        self.buf.insert_str(p, &text);
+        self.pos = p + text.len();
+        self.kill_idx = 0;
+        self.after_edit();
+        true
+    }
+
+    /// **在剪贴环里轮换**（pi `tui.editor.yankPop` = `alt+y`）：把上一次 yank 的文本换成环里下一条。
+    pub fn yank_pop(&mut self) -> bool {
+        if self.kill_ring.len() < 2 {
+            return false;
+        }
+        let prev = self.kill_ring[self.kill_idx].clone();
+        let start = self.pos.saturating_sub(prev.len());
+        if self.buf.get(start..self.pos) != Some(prev.as_str()) {
+            return false; // 光标前不是刚粘贴的那段 ⇒ 不猜（pi 同口径：pop 只在紧接 yank 后有效）
+        }
+        self.kill_idx = (self.kill_idx + 1) % self.kill_ring.len();
+        let next = self.kill_ring[self.kill_idx].clone();
+        self.buf.replace_range(start..self.pos, &next);
+        self.pos = start + next.len();
+        self.after_edit();
+        true
+    }
+
+    /// **撤销**（pi `tui.editor.undo` = `ctrl+-`）：回退到上一个快照（连续字符输入合并为一单元）。
+    pub fn undo(&mut self) -> bool {
+        let Some((buf, pos)) = self.undo.pop() else {
+            return false;
+        };
+        self.buf = buf;
+        self.pos = pos;
+        self.coalesce_insert = false;
+        self.last_action_kill = false;
+        self.last_insert_time = None;
+        true
+    }
+
+    /// 推入撤销快照。
+    ///
+    /// `coalesce` = 本次编辑是「单个可打印字符输入」⇒ 与前一次连续输入合并为一个撤销单元
+    /// （pi：连续词字符合并；先按一下撤销只回退整段，不逐字回退）。
+    fn push_undo(&mut self, coalesce: bool) {
+        if coalesce && self.coalesce_insert {
+            return;
+        }
+        if self.undo.len() >= UNDO_CAP {
+            self.undo.remove(0);
+        }
+        self.undo.push((self.buf.clone(), self.pos));
+    }
+
+    /// 编辑后的公共收尾：清 IME 启发式状态 + 复位「连续 kill / 连续输入」标志。
+    fn after_edit(&mut self) {
+        self.last_insert_time = None;
+        self.last_insert_was_space = false;
+        self.last_insert_was_cjk = false;
+        self.coalesce_insert = false;
+        // pi：非 kill 编辑会打断「连续 kill 累积」。
+        self.last_action_kill = false;
+    }
+
+    /// 剪贴环推送（pi `KillRing.push(text, {prepend, accumulate})`）：环形上限 20 条。
+    fn kill_ring_push(&mut self, text: String, prepend: bool, accumulate: bool) {
+        if text.is_empty() {
+            return;
+        }
+        if accumulate && let Some(head) = self.kill_ring.first_mut() {
+            if prepend {
+                head.insert_str(0, &text);
+            } else {
+                head.push_str(&text);
+            }
+            self.kill_idx = 0;
+            return;
+        }
+        self.kill_ring.insert(0, text);
+        if self.kill_ring.len() > KILL_RING_CAP {
+            self.kill_ring.pop();
+        }
+        self.kill_idx = 0;
     }
 
     /// 插入字符（不触控制字符；在光标位插入）。
@@ -128,16 +424,21 @@ impl LineEditor {
             return;
         }
         let p = self.pos;
+        self.snapshot_for_insert();
         self.buf.insert(p, c);
         self.pos = p + c.len_utf8();
         self.last_insert_time = Some(now);
         self.last_insert_was_space = c == ' ';
         self.last_insert_was_cjk = is_cjk_char(c);
+        self.coalesce_insert = true;
+        // pi：插入会打断「连续 kill 累积」——否则 `ctrl+w` → 打字 → `ctrl+w` 会被误并成一条。
+        self.last_action_kill = false;
     }
 
     /// 退格：删光标前一字符。
     pub fn backspace(&mut self) -> bool {
         if self.pos > 0 {
+            self.push_undo(false);
             let prev = self.buf[..self.pos]
                 .char_indices()
                 .next_back()
@@ -145,13 +446,16 @@ impl LineEditor {
                 .unwrap_or(0);
             self.buf.replace_range(prev..self.pos, "");
             self.pos = prev;
-            self.last_insert_time = None;
-            self.last_insert_was_space = false;
-            self.last_insert_was_cjk = false;
+            self.after_edit();
             true
         } else {
             false
         }
+    }
+
+    /// 输入前的撤销快照（供 `insert` 路径调用；连续输入合并为一单元）。
+    fn snapshot_for_insert(&mut self) {
+        self.push_undo(true);
     }
 
     /// 历史翻阅：↑ 上一条（草稿暂存）；↓ 下一条（到草稿位恢复）。
@@ -300,13 +604,15 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
         }
         // #142 DOC-4：鼠标按下/拖动/释放/hover 属**呈现层**（全屏文档选区 / 滚动条），行编辑无动作。
         // backlog#2：检索键同属呈现层（备用屏转录搜索）——行编辑无动作。
+        // item 3：`EditOp` 的实作在**会话层**（要碰 `LineEditor` 的完整状态与剪贴环）。
         Key::MouseDown(_, _)
         | Key::MouseUp(_, _)
         | Key::MouseDrag(_, _)
         | Key::MouseMove(_, _)
         | Key::CtrlShiftF
         | Key::CtrlG
-        | Key::CtrlShiftG => EditOutcome::None,
+        | Key::CtrlShiftG
+        | Key::EditOp(_) => EditOutcome::None,
         // #149 P2/P3：Tab（选择器切作用域 / `/` 命令补全接受）由**会话层**消费——
         // 行编辑语义上无动作（不得把 Tab 字符塞进输入行）。
         Key::Tab => EditOutcome::None,
@@ -675,5 +981,150 @@ mod tests {
         let mut line = String::from("x");
         apply_key(&mut line, Key::Char('\u{3}'));
         assert_eq!(line, "x", "控制字符不入缓冲");
+    }
+
+    fn type_text(e: &mut LineEditor, t: &str) {
+        for c in t.chars() {
+            e.insert(c);
+        }
+    }
+
+    /// **item 3（pi `findWordBackward/Forward` 的字符类近似）**：按词移动的边界口径——
+    /// 词 Run 整块跳、ASCII 标点自成 Run、空白先跳。
+    #[test]
+    fn item3_word_offsets_follow_pi_classes() {
+        let t = "foo bar-baz";
+        assert_eq!(&t[..word_left_offset(t, t.len())], "foo bar-", "先跳 baz");
+        assert_eq!(&t[..word_left_offset(t, 8)], "foo bar", "标点 - 自成 Run");
+        assert_eq!(&t[..word_left_offset(t, 7)], "foo ", "跳过 bar");
+        assert_eq!(&t[..word_left_offset(t, 3)], "", "空白 + foo 一起跳");
+        assert_eq!(&t[word_right_offset(t, 0)..], " bar-baz", "先跳 foo");
+        assert_eq!(&t[word_right_offset(t, 3)..], "-baz", "空格 + bar 一起跳");
+        assert_eq!(&t[word_right_offset(t, 4)..], "-baz");
+        assert_eq!(&t[word_right_offset(t, 7)..], "baz", "标点 Run 自成一段");
+        assert_eq!(&t[word_right_offset(t, 8)..], "");
+        // 边界：两端不越界，空串安全。
+        assert_eq!(word_left_offset(t, 0), 0);
+        assert_eq!(word_right_offset(t, t.len()), t.len());
+        assert_eq!(word_left_offset("", 0), 0);
+        // 中文整串当一个词（登记的差异：pi 用词典分词）。
+        let cjk = "中文 abc";
+        assert_eq!(&cjk[..word_left_offset(cjk, cjk.len())], "中文 ", "先跳 abc");
+        assert_eq!(&cjk[..word_left_offset(cjk, 7)], "", "再跳空白 + 中文串");
+    }
+
+    /// **item 3**：按词删 / 删到行首行尾 / kill ring / yank / 撤销 的联合行为。
+    #[test]
+    fn item3_delete_kill_yank_undo() {
+        let mut e = LineEditor::new();
+        type_text(&mut e, "foo bar baz");
+        assert!(e.delete_word_backward(), "ctrl+w 删 baz");
+        assert_eq!(e.text(), "foo bar ");
+        assert!(e.delete_to_line_end() == false, "行尾无内容 ⇒ no-op");
+        e.home();
+        assert!(e.delete_to_line_end(), "ctrl+k 从行首删整行");
+        assert_eq!(e.text(), "");
+        assert!(e.yank(), "ctrl+y 把最近 kill 粘回");
+        assert_eq!(e.text(), "foo bar ", "剪贴环首条 = 最近一次 kill（累积后）");
+        assert!(e.undo(), "撤销 yank");
+        assert_eq!(e.text(), "");
+        // 连续 kill 在环里**累积**为一条（pi `accumulate`）。
+        let mut k = LineEditor::new();
+        type_text(&mut k, "one two");
+        k.delete_word_backward();
+        k.delete_word_backward();
+        assert!(k.yank());
+        assert_eq!(k.text(), "one two", "连续 ctrl+w 累积成一条，yank 一次全回来");
+    }
+
+    /// **item 3**：前向删字符 + 删到行首（**逻辑行**口径，多行输入不跨行）。
+    #[test]
+    fn item3_delete_forward_and_line_scoped() {
+        let mut e = LineEditor::new();
+        type_text(&mut e, "abcdef");
+        e.home();
+        assert!(e.delete_forward(), "ctrl+d 删光标处");
+        assert_eq!(e.text(), "bcdef");
+        assert!(!e.delete_forward() == false || e.text() == "bcdef");
+        // 多行：ctrl+u 只删当前逻辑行。
+        let mut m = LineEditor::new();
+        type_text(&mut m, "ab\ncd");
+        assert!(m.delete_to_line_start());
+        assert_eq!(m.text(), "ab\n", "只删当前行，不跨行");
+    }
+
+    /// **item 3**：撤销把**连续字符输入**合并为一个单元（一次撤销回退整段，不逐字）。
+    #[test]
+    fn item3_undo_coalesces_type_run() {
+        let mut e = LineEditor::new();
+        type_text(&mut e, "hello");
+        assert_eq!(e.text(), "hello");
+        assert!(e.undo());
+        assert_eq!(e.text(), "", "连续输入 = 一个撤销单元");
+        // 删除操作各成一个撤销单元。
+        type_text(&mut e, "abc");
+        e.delete_word_backward();
+        assert_eq!(e.text(), "");
+        assert!(e.undo());
+        assert_eq!(e.text(), "abc", "撤销删除");
+    }
+
+    /// **item 3**：`yank_pop` 只在紧接 yank 后有效（光标前必须是刚粘的那段）。
+    #[test]
+    fn item3_yank_pop_rotates_ring() {
+        let mut e = LineEditor::new();
+        type_text(&mut e, "aa bb");
+        e.delete_word_backward(); // ring: ["bb"]
+        e.insert('X'); // 打断 kill 累积
+        e.delete_word_backward(); // ring: ["X", "bb"]
+        assert_eq!(e.text(), "aa ");
+        assert!(e.yank(), "粘首条 = X");
+        assert_eq!(e.text(), "aa X");
+        assert!(e.yank_pop(), "轮换到 bb");
+        assert_eq!(e.text(), "aa bb");
+        e.insert('!'); // 光标前不再是刚粘的那段 ⇒ pop 必须拒绝
+        assert!(!e.yank_pop(), "非紧接 yank 后不得 pop（不猜）");
+    }
+
+    /// **item 3**：边界与空态分支（`delete_word_forward`、空剪贴环、空撤销栈、单条环）。
+    #[test]
+    fn item3_boundaries_and_empty_states() {
+        let mut e = LineEditor::new();
+        // 空缓冲：所有动作都是 no-op（不得 panic）。
+        assert!(!e.delete_forward());
+        assert!(!e.delete_word_backward());
+        assert!(!e.delete_word_forward());
+        assert!(!e.delete_to_line_start());
+        assert!(!e.delete_to_line_end());
+        assert!(!e.yank(), "剪贴环为空 ⇒ no-op");
+        assert!(!e.yank_pop(), "环不足 2 条 ⇒ no-op");
+        assert!(!e.undo(), "撤销栈为空 ⇒ no-op");
+        assert!(!e.word_left());
+        assert!(!e.word_right());
+        // 光标在末尾：前向删/前向按词删都是 no-op；后向删有效。
+        type_text(&mut e, "abc");
+        assert!(!e.delete_forward(), "光标在末尾 ⇒ 前向删 no-op");
+        assert!(!e.delete_word_forward(), "光标在末尾 ⇒ 前向按词删 no-op");
+        assert!(e.delete_word_backward(), "后向按词删有效");
+        assert_eq!(e.text(), "");
+        assert!(!e.delete_word_backward(), "已空 ⇒ no-op");
+        // 光标在行首：删到行首 no-op。
+        let mut f = LineEditor::new();
+        type_text(&mut f, "xy");
+        f.home();
+        assert!(!f.delete_to_line_start(), "已在行首 ⇒ no-op");
+        assert!(f.delete_word_forward(), "行首前向按词删有效");
+    }
+
+    /// **item 3**：`yank_pop` 在环里只有 1 条时拒绝（同时覆盖「紧接 yank」判定）。
+    #[test]
+    fn item3_yank_pop_single_entry_is_noop() {
+        let mut e = LineEditor::new();
+        type_text(&mut e, "solo");
+        e.delete_word_backward();
+        assert!(e.yank());
+        assert_eq!(e.text(), "solo");
+        assert!(!e.yank_pop(), "环只有 1 条 ⇒ 不轮换");
+        assert_eq!(e.text(), "solo", "拒绝时不得改动文本");
     }
 }

@@ -25,6 +25,33 @@ use crate::render;
 /// （pi-tui `CURSOR_MARKER` 同口径；IME 候选窗锚定硬件光标）。
 pub const MARKER: &str = "\u{1b}_pi:c\u{7}";
 
+/// **编辑器动作**（item 3；键位与语义照 pi `keybindings.md` 的 `tui.editor.*` 缺省）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditAction {
+    /// 按词左移（`alt+←` / `ctrl+←` / `alt+b`）。
+    WordLeft,
+    /// 按词右移（`alt+→` / `ctrl+→` / `alt+f`）。
+    WordRight,
+    /// 前向删字符（`delete` / `ctrl+d`）。
+    DeleteForward,
+    /// 按词后删（`ctrl+w` / `alt+backspace`）。
+    DeleteWordBackward,
+    /// 按词前删（`alt+d` / `alt+delete`）。
+    DeleteWordForward,
+    /// 删到行首（`ctrl+u`）。
+    DeleteToLineStart,
+    /// 删到行尾（`ctrl+k`）。
+    DeleteToLineEnd,
+    /// 粘贴剪贴环首条（`ctrl+y`）。
+    Yank,
+    /// 剪贴环轮换（`alt+y`）。
+    YankPop,
+    /// 撤销（`ctrl+-`）。
+    Undo,
+}
+
+/// 可打印字符判定（供输入线程区分「插入」与「动作」——目前只用于文档说明）。
+///
 /// 单键事件（#94：backend 只回键，行编辑/语义在调用方）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -86,6 +113,11 @@ pub enum Key {
     CtrlG,
     /// **Ctrl+Shift+G**（backlog#2）：上一个匹配（pi `tui.altScreen.searchPrevious`）。
     CtrlShiftG,
+    /// **编辑器动作**（item 3：pi `tui.editor.*` 的非基础动作）。
+    ///
+    /// 用**单变体携带操作**而不是每动作加一个 `Key` 变体：后者要在所有 `match Key` 站点
+    /// 逐个补臂（易漏），前者只多一个臂。
+    EditOp(EditAction),
     Resize,
     Other,
 }
@@ -111,6 +143,61 @@ fn translate_event(ev: &Event) -> Vec<Key> {
         }) => {
             vec![match (code, modifiers) {
                 (KeyCode::Esc, _) => Key::Esc,
+                // **item 3：pi `tui.editor.*` 动作键**——带修饰的臂**必须先于**裸键臂
+                // （否则 `alt+←` 会落进 `(KeyCode::Left, _) => Key::Left`）。
+                (KeyCode::Left, m)
+                    if m.contains(KeyModifiers::ALT) || m.contains(KeyModifiers::CONTROL) =>
+                {
+                    Key::EditOp(EditAction::WordLeft)
+                }
+                (KeyCode::Right, m)
+                    if m.contains(KeyModifiers::ALT) || m.contains(KeyModifiers::CONTROL) =>
+                {
+                    Key::EditOp(EditAction::WordRight)
+                }
+                (KeyCode::Char('b'), m) if m.contains(KeyModifiers::ALT) => {
+                    Key::EditOp(EditAction::WordLeft)
+                }
+                (KeyCode::Char('f'), m) if m.contains(KeyModifiers::ALT) => {
+                    Key::EditOp(EditAction::WordRight)
+                }
+                (KeyCode::Char('b'), m) if m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::SHIFT) => {
+                    Key::Left
+                }
+                (KeyCode::Char('f'), m) if m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::SHIFT) => {
+                    Key::Right
+                }
+                (KeyCode::Delete, m) if m.contains(KeyModifiers::ALT) => {
+                    Key::EditOp(EditAction::DeleteWordForward)
+                }
+                (KeyCode::Delete, _) => Key::EditOp(EditAction::DeleteForward),
+                (KeyCode::Char('d'), m) if m.contains(KeyModifiers::ALT) => {
+                    Key::EditOp(EditAction::DeleteWordForward)
+                }
+                (KeyCode::Char('d'), m) if m.contains(KeyModifiers::CONTROL) => {
+                    Key::EditOp(EditAction::DeleteForward)
+                }
+                (KeyCode::Char('w'), m) if m.contains(KeyModifiers::CONTROL) => {
+                    Key::EditOp(EditAction::DeleteWordBackward)
+                }
+                (KeyCode::Backspace, m) if m.contains(KeyModifiers::ALT) => {
+                    Key::EditOp(EditAction::DeleteWordBackward)
+                }
+                (KeyCode::Char('u'), m) if m.contains(KeyModifiers::CONTROL) => {
+                    Key::EditOp(EditAction::DeleteToLineStart)
+                }
+                (KeyCode::Char('k'), m) if m.contains(KeyModifiers::CONTROL) => {
+                    Key::EditOp(EditAction::DeleteToLineEnd)
+                }
+                (KeyCode::Char('y'), m) if m.contains(KeyModifiers::ALT) => {
+                    Key::EditOp(EditAction::YankPop)
+                }
+                (KeyCode::Char('y'), m) if m.contains(KeyModifiers::CONTROL) => {
+                    Key::EditOp(EditAction::Yank)
+                }
+                (KeyCode::Char('-'), m) if m.contains(KeyModifiers::CONTROL) => {
+                    Key::EditOp(EditAction::Undo)
+                }
                 // **backlog#1 / pi `tui.input.newLine` = `shift+enter` / `ctrl+j`**：shift+enter 插换行，
                 // **不得**当提交（旧行为把它当 `Enter` ⇒ 半截输入被误提交）。
                 // 仅当终端把 shift+enter 与 enter 区分开时可达 ⇒ 进屏启用 kitty 协议
@@ -1919,5 +2006,60 @@ mod tests {
         let mut direct = Sink::Direct(BufWriter::new(std::io::stdout()));
         assert_eq!(direct.write(&[]).expect("Direct write"), 0);
         direct.flush().expect("Direct flush");
+    }
+
+    /// **item 3 回归守卫**：pi `tui.editor.*` 缺省键位 → [`EditAction`] 映射。
+    /// 顺序敏感项（带修饰的臂必须先于裸键臂）一并钉住。
+    #[test]
+    fn item3_editor_keys_map_to_edit_ops() {
+        use crossterm::event::KeyEvent as KE;
+        let ev = |code: KeyCode, mods: KeyModifiers| Event::Key(KE::new(code, mods));
+        let c = KeyModifiers::CONTROL;
+        let a = KeyModifiers::ALT;
+        let cases: Vec<(KeyCode, KeyModifiers, Key)> = vec![
+            (KeyCode::Left, a, Key::EditOp(EditAction::WordLeft)),
+            (KeyCode::Left, c, Key::EditOp(EditAction::WordLeft)),
+            (KeyCode::Char('b'), a, Key::EditOp(EditAction::WordLeft)),
+            (KeyCode::Right, a, Key::EditOp(EditAction::WordRight)),
+            (KeyCode::Right, c, Key::EditOp(EditAction::WordRight)),
+            (KeyCode::Char('f'), a, Key::EditOp(EditAction::WordRight)),
+            (KeyCode::Delete, KeyModifiers::NONE, Key::EditOp(EditAction::DeleteForward)),
+            (KeyCode::Char('d'), c, Key::EditOp(EditAction::DeleteForward)),
+            (KeyCode::Char('w'), c, Key::EditOp(EditAction::DeleteWordBackward)),
+            (KeyCode::Backspace, a, Key::EditOp(EditAction::DeleteWordBackward)),
+            (KeyCode::Char('d'), a, Key::EditOp(EditAction::DeleteWordForward)),
+            (KeyCode::Delete, a, Key::EditOp(EditAction::DeleteWordForward)),
+            (KeyCode::Char('u'), c, Key::EditOp(EditAction::DeleteToLineStart)),
+            (KeyCode::Char('k'), c, Key::EditOp(EditAction::DeleteToLineEnd)),
+            (KeyCode::Char('y'), c, Key::EditOp(EditAction::Yank)),
+            (KeyCode::Char('y'), a, Key::EditOp(EditAction::YankPop)),
+            (KeyCode::Char('-'), c, Key::EditOp(EditAction::Undo)),
+            // pi `cursorLeft/Right` 的 emacs 别名。
+            (KeyCode::Char('b'), c, Key::Left),
+            (KeyCode::Char('f'), c, Key::Right),
+        ];
+        for (code, mods, want) in cases {
+            assert_eq!(
+                translate_event(&ev(code, mods)),
+                vec![want],
+                "{code:?}+{mods:?} 映射错误"
+            );
+        }
+        // 不得抢走既有语义：`ctrl+shift+f` 仍是检索、`shift+enter` 仍是换行、`ctrl+a/e` 仍是行首行尾。
+        assert_eq!(
+            translate_event(&ev(KeyCode::Char('f'), c | KeyModifiers::SHIFT)),
+            vec![Key::CtrlShiftF]
+        );
+        assert_eq!(
+            translate_event(&ev(KeyCode::Enter, KeyModifiers::SHIFT)),
+            vec![Key::CtrlJ]
+        );
+        assert_eq!(
+            translate_event(&ev(KeyCode::Char('a'), c)),
+            vec![Key::Home]
+        );
+        assert_eq!(translate_event(&ev(KeyCode::Char('e'), c)), vec![Key::End]);
+        // 裸 alt+← 不再落进 `(Left, _) => Key::Left`。
+        assert_ne!(translate_event(&ev(KeyCode::Left, a)), vec![Key::Left]);
     }
 }

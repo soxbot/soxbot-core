@@ -50,10 +50,10 @@
 | 能力 | pi | codex | soxbot | 判定 |
 | --- | --- | --- | --- | --- |
 | 键位可重绑定 | `~/.pi/agent/keybindings.json`（命名 action，如 `tui.altScreen.pageUp`）+ `/hotkeys` | 未验证 | **无配置面**；`/hotkeys` 可查看 | **缺口（高优先）** |
-| 光标移动（左右/行首/行尾/上下历史） | `left/right`、`ctrl+a/e`、`up/down` | 未验证 | 同 | 对齐 |
-| 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **无** | 缺口 |
-| 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `ctrl+u` / `ctrl+k` | 未验证 | 仅退格 | 缺口 |
-| yank / undo | `ctrl+y`（+`alt+y` 循环）、`ctrl+-` | 未验证 | **无** | 缺口 |
+| 光标移动（左右/行首/行尾/上下历史） | `left/right`、`ctrl+b/f`、`ctrl+a/e`、`up/down` | 未验证 | 同（`ctrl+b/f` = 光标左右，pi `tui.editor.cursorLeft/Right` 的 emacs 别名） | 对齐 |
+| 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **同**（`word_left_offset`/`word_right_offset`；词边界 = 字符类，见 D-57） | 对齐 |
+| 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `alt+d`+`alt+delete` / `ctrl+u` / `ctrl+k` | 未验证 | **同**（`ctrl+u`/`ctrl+k` 是**逻辑行**口径，与 pi 一致；kill 连续按会**累积**进剪贴环） | 对齐 |
+| yank / undo | `ctrl+y`（+`alt+y` 轮换）、`ctrl+-` | 未验证 | **同**（剪贴环上限 20；`yank_pop` 仅在紧接 yank 后生效；撤销栈上限 200，**连续字符输入合并为一个撤销单元**） | 对齐 |
 | 换行 | `shift+enter`、`ctrl+j` | 未验证 | **同**（2026-10-20 backlog#1 收口） | 对齐（另见 §5.5：我们**主动启用**键盘协议以拿到它，pi 只被动解析 CSI-u） |
 | 提交 / 打断 / 清空 / 退出 | `enter` / `esc` / `ctrl+c`（首按清空、再按退出） / `ctrl+d`（空编辑器） | 未验证 | `enter` / `esc` / `ctrl+c`（**直接退出**） | **部分缺口**（`ctrl+c` 两步语义、`ctrl+d`） |
 | 挂起 / 外部编辑器 / 粘贴图片 | `ctrl+z` / `ctrl+g` / `ctrl+v` | 未验证 | **无**（图片走 `@<路径>` 附件） | 缺口（`ctrl+v` 中优先） |
@@ -95,7 +95,7 @@ soxbot 现状缺省 `regular`（业主 2026-10-08 裁定「备用屏无原生回
    缺省值只是一个默认入口，两档均可一键切（`--tui-mode` / `config.tuiMode`）。
 3. **可逆**：改值仅 `args.rs::TUI_MODE_DEFAULT` 一行 + 文档，无迁移成本。
 
-**翻转触发点（满足任一条即重开此裁定）**：
+**翻转触发点**（满足任一条即重开此裁定）：
 
 - **§6 backlog #2（屏内搜索）落地且 PTY 验证通过**；或
 - 业主实机使用后认为「就需要备用屏那种干净全屏」⇒ 一句话推翻本条。
@@ -140,13 +140,13 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 
 1. **键位可重绑定**（`keybindings.json` + 命名 action + `/hotkeys` 如实显示）——对齐 pi 的面。
 2. ~~**转录内搜索**~~（2026-10-20 已落地第一片，见 §3）；剩：框内光标、键位提示、可点/hover 上下按钮（鼠标导航）。
-3. ~~`shift+enter` 插入换行~~（2026-10-20 已收口，见 §3/§5.5）；剩 `ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
-4. 编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo。
-5. 主题 token 补齐：滚动条色走主题（`scrollbarTrack`/`scrollbarThumb`）、搜索匹配色、自定义主题 `vars`。
-6. 模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`。
-7. 提问跳转（`ctrl+↑/↓`）、半页/单行滚动绑定；ADR-024 D-31/D-32 收口。
-8. 内联图片呈现（`terminal.images` 等价物）；`fullscreenExitOutput=resume-hint` 档。
-9. 双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）。
+3. ~~编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo~~（**2026-10-20 已落地**，见 §3）；剩：`ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
+4. 主题 token 补齐：滚动条色走主题（`scrollbarTrack`/`scrollbarThumb`）、自定义主题 `vars`（**搜索匹配色已就绪**：`searchMatchBg`/`searchMatchText` 本来就在主题表且已接线）。
+5. 模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`。
+6. 提问跳转（`ctrl+↑/↓`，ADR-024 D-32）、半页/单行滚动绑定。
+7. 内联图片呈现（`terminal.images` 等价物）；`fullscreenExitOutput=resume-hint` 档。
+8. 双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）。
+9. 中文**按词**切分（现为登记的字符类近似，ADR-024 **D-57**）。
 
 ## 7. 验收口径（本域改动一律照此）
 
