@@ -240,6 +240,9 @@ pub struct Terminal {
     input_thread: Option<std::thread::JoinHandle<()>>,
     /// 输入线程停止信号（`true` ⇒ 线程退出 read 循环）。
     input_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// **启动 OSC 查询门**：主线程做终端配色查询期间置 true，输入线程睡在
+    /// 循环顶不 poll——独占 stdin 给 drain_osc，消除启动竞争（见 enter_mode 注释）。
+    input_paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// **#166-render-thread 渲染线程解耦**：渲染独立线程，主线程只标记 dirty。
     /// 渲染线程从 `render_buf` 取最新帧写终端——主线程 poll_key 永不因渲染阻塞。
     render_buf: std::sync::Arc<std::sync::Mutex<RenderPayload>>,
@@ -318,12 +321,27 @@ impl Terminal {
         let (key_tx, key_rx) = std::sync::mpsc::channel::<Key>();
         let input_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_clone = std::sync::Arc::clone(&input_stop);
+        // **启动 OSC 查询门**：主线程做终端配色查询（`send_color_query` + `drain_osc`
+        // 直读 stdin）期间必须独占 stdin——否则 crossterm 抢到应答头几字节吐回
+        // `Alt+']'` 按键、武装吞咽状态机后，剩余字节又被 drain_osc 抢走丢弃，
+        // 吞咽状态机永远等不到 ST/BEL 终止符 ⇒ 之后所有按键被吞（「有的目录
+        // 启动无法输入」根因，#166 输入线程解耦引入的启动竞争）。门协议：
+        // paused=true 时输入线程睡在循环顶不 poll；主线程 pause 后睡 60ms
+        //（> poll 上限 50ms，保证线程已停在门口）再独占读写，resume 放行。
+        let input_paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let paused_clone = std::sync::Arc::clone(&input_paused);
         let input_thread = std::thread::Builder::new()
             .name("soxbot-input".to_string())
             .spawn(move || {
                 let mut swallowing_osc = false;
                 let mut osc_swallow_left: u32 = 0;
                 while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                    // OSC 查询门：主线程独占 stdin 期间不 poll、不 read——
+                    // kqueue 边沿触发与 O_NONBLOCK 切换都只归主线程。
+                    if paused_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    }
                     // poll 阻塞最多 50ms——短到无感、长到不忙等。
                     // 线程退出靠 stop 信号——poll 超时后检查信号再循环。
                     match crossterm::event::poll(std::time::Duration::from_millis(50)) {
@@ -439,6 +457,7 @@ impl Terminal {
             key_rx,
             input_thread: Some(input_thread),
             input_stop,
+            input_paused,
             render_buf,
             render_thread: Some(render_thread),
             render_stop,
@@ -811,6 +830,23 @@ impl Terminal {
         self.last_rows = 0;
         self.last_frame = None;
         self.repaint_active()
+    }
+
+    /// **启动 OSC 查询门（暂停输入线程）**：置位后等输入线程停在循环顶。
+    ///
+    /// 输入线程的 `crossterm::event::poll` 单次最多阻塞 50ms，这里睡 60ms
+    /// 保证它已回到循环顶、检测到 paused ⇒ 之后 stdin 完全归主线程的
+    /// `drain_osc`（O_NONBLOCK 直读）独占。配套 [`Self::resume_input`]。
+    pub fn pause_input_for_osc(&mut self) {
+        self.input_paused
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(60));
+    }
+
+    /// **启动 OSC 查询门（恢复输入线程）**：放行后输入线程恢复 poll stdin。
+    pub fn resume_input(&mut self) {
+        self.input_paused
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// 非阻塞读一个键事件（#94：poll 化——主循环需同时泵运行事件通道）。
@@ -1228,6 +1264,7 @@ mod tests {
                 key_rx: std::sync::mpsc::channel().1,
                 input_thread: None,
                 input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
             render_thread: None,
             render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -1272,6 +1309,7 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
             render_thread: None,
             render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -1507,6 +1545,7 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
             render_thread: None,
             render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -1568,6 +1607,7 @@ mod tests {
             key_rx: std::sync::mpsc::channel().1,
             input_thread: None,
             input_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                input_paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             render_buf: std::sync::Arc::new(std::sync::Mutex::new(RenderPayload::default())),
             render_thread: None,
             render_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),

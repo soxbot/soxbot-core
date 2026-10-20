@@ -1271,6 +1271,12 @@ fn cmd_tui(
         }
     };
     if theme_name == "system" {
+        // 输入门（启动 OSC 查询竞争根治）：发查询前暂停输入线程——crossterm 的 kqueue 监听 fd 0、
+        // drain_osc 用 ioctl_fionbio 直读同一个 fd 0，两者并发抢 stdin 会让
+        // crossterm 抢到应答头字节吐回 Alt+']' 武装吞咽状态机，随后 drain_osc
+        // 又把终止符抢走丢弃 ⇒ 吞咽状态机永远等不到终止符 ⇒ 之后所有按键被吞。
+        // pause 后睡 60ms (> poll 上限 50ms) 确保线程已停在循环顶，stdin 归主线程。
+        term.pause_input_for_osc();
         let _ = term.send_color_query();
         let mut acc = soxbot_shell_tui::backend::OscAccumulator::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
@@ -1310,6 +1316,10 @@ fn cmd_tui(
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+    // 输入门：迟到应答也排干完了——放行输入线程，stdin 交还 crossterm。
+    if theme_name == "system" {
+        term.resume_input();
     }
     soxbot_cli::tui_theme::init(
         Some(&theme_name),
