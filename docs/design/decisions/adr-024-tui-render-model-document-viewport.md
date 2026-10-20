@@ -200,6 +200,8 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | ~~**D-53**~~（**已撤回**：非差异） | 全屏滚轮「每事件 1 行」= **pi 同口径**（pi 源码实测：`WheelScrollAccelerator` 构造 `accelerate=!terminalAcceleratesWheel()`，`terminalAcceleratesWheel()` = `darwin && 无 SSH_*` ⇒ **macOS 本地 `next()` 恒返回 1**；Linux/SSH 才按连滚间隔提速 ≤6 行）。本仓为 1:1 移植（`shell-tui/src/scroll.rs`）。**要更快不必偏离 pi**：`fullscreenWheelScrollLines`（`auto` 缺省／`1..=100`，pi 同名键同夹取）。⚠️ **2026-10-20 P1 追加**：该「pi 同口径」只在**终端确实替应用加速**时成立；对 kitty / Ghostty 等不成立的终端，本仓**有意偏离**（见 **D-54**） | **非差异（终端感知部分见 D-54）** |
 | **D-54**（2026-10-20 P1，**有意偏离 pi**） | **滚轮加速判据「终端感知」**：pi 的 `terminalAcceleratesWheel()` 只判 `macOS && !SSH`，隐含「本地 macOS 终端会把系统加速过的增量逐行吐给应用」（Terminal.app / iTerm2 成立）；但 **kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper 在鼠标上报模式下每个档位只发一个事件** ⇒ `auto` 档恒 1 行/事件。本仓扩展为：命知上述终端（`TERM`/`TERM_PROGRAM` + `KITTY_WINDOW_ID`/`GHOSTTY_RESOURCES_DIR`）⇒ 视为**不加速** ⇒ 走 pi 的自适应加速器；**其余终端保持 pi 原判据与行为不变**。理由：pi 判据的语义是「终端已加速 ⇒ 不得再迭加」（双倍加速会发飘），只有在**确定不加速**时才启用；偏离面最小、可逐一列举、有单测钉住 | 恢复路径：只删 `terminal_is_known_non_accelerating()` 的命中列表即可回退到 pi 原判据 |
 
+| **D-55**（2026-10-20 backlog#1，**超出 pi**） | **主动启用 kitty 键盘协议**（`DISAMBIGUATE_ESCAPE_CODES`，`CSI > 1 u` / 退屏 `CSI < 1 u`）：pi 只**被动解析** CSI-u、不推送标志 ⇒ 传统编码下 `shift+enter` 与 `enter` 同为 `\r`（不可区分）。本仓推送后 `shift+enter` = `CSI 13;2u` ⇒ `KeyCode::Enter` + SHIFT ⇒ **插换行**（pi `tui.input.newLine`）。不查询终端能力（避开 stdin 竞争）；逃生开关 `SOXBOT_NO_ENHANCED_KEYS=1` | 回退：不推送标志即回到旧行为（`shift+enter` 仍当提交）；解码回归由 `backlog1_shift_enter_is_newline_not_submit` 钉住 |
+
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
 ## 4. 依据（pi 源码实测，2026-10-08）

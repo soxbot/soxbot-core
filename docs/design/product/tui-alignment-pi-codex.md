@@ -54,7 +54,7 @@
 | 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **无** | 缺口 |
 | 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `ctrl+u` / `ctrl+k` | 未验证 | 仅退格 | 缺口 |
 | yank / undo | `ctrl+y`（+`alt+y` 循环）、`ctrl+-` | 未验证 | **无** | 缺口 |
-| 换行 | `shift+enter`、`ctrl+j` | 未验证 | 仅 `ctrl+j`（**`shift+enter` 会提交**） | 缺口（易踩） |
+| 换行 | `shift+enter`、`ctrl+j` | 未验证 | **同**（2026-10-20 backlog#1 收口） | 对齐（另见 §5.5：我们**主动启用**键盘协议以拿到它，pi 只被动解析 CSI-u） |
 | 提交 / 打断 / 清空 / 退出 | `enter` / `esc` / `ctrl+c`（首按清空、再按退出） / `ctrl+d`（空编辑器） | 未验证 | `enter` / `esc` / `ctrl+c`（**直接退出**） | **部分缺口**（`ctrl+c` 两步语义、`ctrl+d`） |
 | 挂起 / 外部编辑器 / 粘贴图片 | `ctrl+z` / `ctrl+g` / `ctrl+v` | 未验证 | **无**（图片走 `@<路径>` 附件） | 缺口（`ctrl+v` 中优先） |
 | 折叠思考块 / 工具输出 | `ctrl+t` / `ctrl+o` | 未验证 | 同 | 对齐 |
@@ -119,11 +119,27 @@ soxbot 因此**有意扩展**判据：命知上述终端 ⇒ 走 pi 的自适应
 - 无 GitHub Actions / CI pipeline（铁律 R1）；门禁一律本地脚本（`scripts/gate.sh`）。
 - 提交身份固定，禁止 Co-authored-by（铁律 R2）。
 
+### 5.5 主动启用键盘协议（拿 `shift+enter`；pi 只被动解析）
+
+pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol is active, alt+enter comes as CSI u」），
+但 grep 不到它推送键盘增强标志（`CSI > 1 u`）的地方 ⇒ 它只**被动**容忍。传统编码下 `shift+enter` 与 `enter`
+都是 `\r` ⇒ 不启用协议就无法区分。
+
+**所以本仓进屏主动推送 `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES`**（`CSI > 1 u`）、退屏弹出（`CSI < 1 u`）：
+
+- **只开 disambiguate**（不开事件类型、不把全键转义）：普通 `enter` 仍是 `\r`；`esc` 变 `CSI 27u`、`ctrl+字母` 变
+  `CSI {cp};5u`——crossterm 0.29 **全部解回原 `KeyCode` + modifier**（已有单测守卫 `backlog1_shift_enter_is_newline_not_submit`）。
+- **不查询终端能力**：crossterm 的 `supports_keyboard_enhancement()` 要写查询串并读应答，会与输入线程抢 stdin
+  （P0 刚根除的那类竞争）⇒ 直接推送，不支持的终端忽略未知 CSI。
+- **逃生开关** `SOXBOT_NO_ENHANCED_KEYS=1`（一键回退旧行为），已 PTY 验证。
+- PTY 实测：启动出现 `CSI > 1 u`、退出出现 `CSI < 1 u`；`ESC[13;2u` ⇒ 输入框长高一行（插换行、**不提交**）；
+  传统 `ab`/`\r` 与 CSI-u 形式 `ESC[99;5u`（Ctrl+C）均正常。
+
 ## 6. backlog（按优先级；每项进 Issue 后单独走轨道）
 
 1. **键位可重绑定**（`keybindings.json` + 命名 action + `/hotkeys` 如实显示）——对齐 pi 的面。
 2. **转录内搜索**（备用屏档；`searchMatchBg`/`searchMatchText` 主题色进 token 面）。
-3. `shift+enter` 插入换行（现会被当成提交，**易踩**）；`ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
+3. ~~`shift+enter` 插入换行~~（2026-10-20 已收口，见 §3/§5.5）；剩 `ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
 4. 编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo。
 5. 主题 token 补齐：滚动条色走主题（`scrollbarTrack`/`scrollbarThumb`）、搜索匹配色、自定义主题 `vars`。
 6. 模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`。

@@ -105,6 +105,11 @@ fn translate_event(ev: &Event) -> Vec<Key> {
         }) => {
             vec![match (code, modifiers) {
                 (KeyCode::Esc, _) => Key::Esc,
+                // **backlog#1 / pi `tui.input.newLine` = `shift+enter` / `ctrl+j`**：shift+enter 插换行，
+                // **不得**当提交（旧行为把它当 `Enter` ⇒ 半截输入被误提交）。
+                // 仅当终端把 shift+enter 与 enter 区分开时可达 ⇒ 进屏启用 kitty 协议
+                // `DISAMBIGUATE_ESCAPE_CODES`（见 `enhanced_keys_enabled`）。
+                (KeyCode::Enter, m) if m.contains(KeyModifiers::SHIFT) => Key::CtrlJ,
                 (KeyCode::Enter, _) => Key::Enter,
                 (KeyCode::Tab, _) => Key::Tab,
                 (KeyCode::Backspace, _) => Key::Backspace,
@@ -189,6 +194,22 @@ fn osc_swallow_step(
 /// crossterm 事件源抢先吃掉字节后再以按键形式吐回。
 fn set_stdin_nonblocking(on: bool) -> std::io::Result<()> {
     rustix::io::ioctl_fionbio(std::io::stdin(), on).map_err(std::io::Error::other)
+}
+
+/// **键盘协议开关**（backlog#1：`shift+enter` 插换行）。
+///
+/// 背景：传统终端编码下 `shift+enter` 与 `enter` 都是 `\r`（不可区分）⇒ 只能靠终端侧键盘协议。
+/// 启用 kitty 协议 `DISAMBIGUATE_ESCAPE_CODES`（`CSI > 1 u`）后终端会发 `CSI 13;2u`
+/// （Enter+SHIFT）——crossterm 0.29 直接解成 `KeyCode::Enter` + SHIFT。
+///
+/// **只开 disambiguate**（不开事件类型 / 不把全键转义）：影响面最小——普通 `enter` 仍是 `\r`，
+/// `esc` 变 `CSI 27u`（crossterm 解回 `Esc`）、`ctrl+字母` 变 `CSI {cp};5u`（解回 Char+CONTROL）。
+///
+/// **不查询终端能力**：crossterm 的 `supports_keyboard_enhancement()` 需要写查询串并读应答，
+/// 会与输入线程抢 stdin（P0 刚根除的那类竞争）；直接推送，不被支持的终端忽略未知 CSI。
+/// 逃生开关：`SOXBOT_NO_ENHANCED_KEYS=1`（某终端解码有偏差时可一键回退到旧行为）。
+fn enhanced_keys_enabled() -> bool {
+    std::env::var_os("SOXBOT_NO_ENHANCED_KEYS").is_none()
 }
 
 /// **#124 CLI-7 ①(a)**：TUI 渲染模式（`--tui-mode <regular|fullscreen>`）。
@@ -359,6 +380,12 @@ impl Terminal {
         {
             use crossterm::ExecutableCommand as _;
             let _ = out.execute(crossterm::event::EnableBracketedPaste);
+            // backlog#1：启用键盘协议 disambiguate（让 `shift+enter` 可区分）；见 `enhanced_keys_enabled`。
+            if enhanced_keys_enabled() {
+                let _ = out.execute(crossterm::event::PushKeyboardEnhancementFlags(
+                    crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
+                ));
+            }
         };
         let (_, h) = crossterm::terminal::size().unwrap_or((80, 24));
         // 初始无内容：活动区（6 行状态区）钉屏底。
@@ -1116,6 +1143,10 @@ impl Terminal {
         {
             use crossterm::ExecutableCommand as _;
             let _ = self.out.execute(crossterm::event::DisableBracketedPaste);
+            // backlog#1：弹出键盘协议（与 `enter_mode` 的 push 配对；未支持该协议的终端上是 no-op）。
+            if enhanced_keys_enabled() {
+                let _ = self.out.execute(crossterm::event::PopKeyboardEnhancementFlags);
+            }
         }
         let _ = self.out.flush();
         disable_raw_mode()
@@ -1748,6 +1779,48 @@ mod tests {
         // 全屏标志只随模式走。
         t.mode = TuiMode::Fullscreen;
         assert!(t.is_fullscreen());
+    }
+
+    /// **backlog#1 回归守卫（2026-10-20）**：`shift+enter` 必须插换行（`Key::CtrlJ` = pi
+    /// `tui.input.newLine`），**不得**当提交；普通 `enter` 仍提交。
+    ///
+    /// 变异验证：把 `(KeyCode::Enter, m) if m.contains(SHIFT)` 那一行删掉，本测即红。
+    #[test]
+    fn backlog1_shift_enter_is_newline_not_submit() {
+        use crossterm::event::KeyEvent as KE;
+        let ev = |code: KeyCode, mods: KeyModifiers| Event::Key(KE::new(code, mods));
+        // CSI-u `ESC[13;2u`（kitty 协议 disambiguate）⇒ Enter + SHIFT ⇒ 换行。
+        assert_eq!(
+            translate_event(&ev(KeyCode::Enter, KeyModifiers::SHIFT)),
+            vec![Key::CtrlJ],
+            "shift+enter 必须插换行（不得提交）"
+        );
+        // 普通 enter（`\r`）⇒ 提交。
+        assert_eq!(
+            translate_event(&ev(KeyCode::Enter, KeyModifiers::NONE)),
+            vec![Key::Enter]
+        );
+        // alt+enter（pi `app.message.followUp`）不得被误判成换行。
+        assert_eq!(
+            translate_event(&ev(KeyCode::Enter, KeyModifiers::ALT)),
+            vec![Key::Enter]
+        );
+        // ctrl+j 仍是换行（pi 同键位）。
+        assert_eq!(
+            translate_event(&ev(KeyCode::Char('j'), KeyModifiers::CONTROL)),
+            vec![Key::CtrlJ]
+        );
+        // 开着 disambiguate 后 esc/ctrl+字母 会变 CSI-u ⇒ 仍须解回原语义。
+        assert_eq!(
+            translate_event(&ev(KeyCode::Esc, KeyModifiers::NONE)),
+            vec![Key::Esc]
+        );
+        assert_eq!(
+            translate_event(&ev(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            vec![Key::CtrlC]
+        );
+        // 逃生开关默认开（未设 `SOXBOT_NO_ENHANCED_KEYS`）。
+        assert!(enhanced_keys_enabled());
     }
 
     /// user_submitted() 便捷构造等价 UserSubmitted。
