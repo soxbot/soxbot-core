@@ -1,0 +1,128 @@
+# TUI 对齐总账：pi / codex CLI ↔ soxbot
+
+> **本文件是「呈现层对齐」的唯一总账**（业主 2026-10-20 指令：「输入输出、渲染全部朝 pi-agent 和
+> codex cli 对齐，必须出一个好用的版本」）。ADR-023 / ADR-024 与
+> [`cli-surface.md`](cli-surface.md) §6.3 描述**机制**，本文件描述**逐项差距与判定**。
+>
+> **判定口径**：
+> - **对齐** = 行为与参照物等价（有依据）；
+> - **有意偏离** = 与参照物不同且**已写明理由**（不是遗漏）；
+> - **缺口** = 参照物有、我们无（或半成品）⇒ 进 §5 backlog；
+> - **未验证** = 无本地源码/文档可核，不得当成「已对齐」。
+>
+> **参照物来源（可复核）**：
+> - **pi 1.3.0**：本机 `~/.pi/agent/install/releases/1.3.0/node_modules/@earendil-works/`
+>   （`pi-coding-agent/docs/*.md`；TUI 引擎真源 **`pi-tui/dist/*.js`（未压缩）** +
+>   `pi-coding-agent/dist/modes/interactive/tui-renderer.js`）。
+> - **codex-cli 0.146.0**：本机 `/Users/liangbo/.bun/bin/codex`（`codex --help`；`~/.codex/config.toml`）。
+>   **TUI 内部实现无本地源码/文档 ⇒ 本文件里 codex 一栏只写可核实项，其余标「未验证」。**
+
+---
+
+## 1. 渲染模型与滚动
+
+| 能力 | pi | codex | soxbot | 判定 |
+| --- | --- | --- | --- | --- |
+| 缺省模式 | `tuiMode` 缺省 **`fullscreen`**（备用屏 `?1049h`） | 备用屏；`--no-alt-screen` 切内联 | **`regular`**（内联主屏，进原生 scrollback） | **待业主裁定**（见 §4.1）；两条轨道均已可用（P0） |
+| 内联模式 | `tuiMode=regular` | `--no-alt-screen`（"preserving terminal scrollback history"） | `regular` | 对齐（三种入口都有内联档） |
+| 内联档能力 | 输出进原生 scrollback；终端原生搜索/复制/回滚 | 同 | 同（`commit` + 活动区 `draw`；P0 已恢复） | 对齐 |
+| 备用屏滚动 | 自绘文档 + 视口；`PageUp/Down`（留 4 行重叠）、`ctrl+home/end`、滚轮 | 未验证 | 同（`page_step`/`to_top`/`to_bottom`/滚轮） | 对齐 |
+| 滚轮步长 | `WheelScrollAccelerator`：`auto` 档 `BURST_GAP_MS=5`/`GESTURE_GAP_MS=200`/`REFERENCE_GAP_MS=100`/`MAX_AUTO_LINES=6`；Alt ×5 | 未验证 | **逐参数 1:1 移植**（`scroll.rs`） | 对齐 |
+| 「终端是否已加速」判据 | `macOS && !SSH` | 未验证 | **新增终端感知**：命知 kitty/Ghostty/VS Code/Alacritty/WezTerm/Hyper ⇒ 视为不加速（走自适应加速），其余保持 pi 原判据 | **有意偏离**（§4.2） |
+| 滚动条 | `fullscreenScrollbar`：`auto`/`always`/`hidden`；`auto` = 溢出 && (**最近滚动过** \|\| **hover** \|\| **拖拽中**)；活动态（粗滑块）= hover \|\| 拖拽 | 未验证 | 同口径（P1 补齐 hover；`Moved` 上报改用 `Key::MouseMove`） | 对齐（P1） |
+| 滚动条拖拽 / 点轨道 | `scrollScrollbarToPointer` + 拖拽抓握偏移 | 未验证 | 同（1:1 移植 `scrollbar_press`/`scrollbar_drag_scroll_top`） | 对齐 |
+| 滚轮每事件成本（长文档） | — | — | **0.5–2.5 ms**（16075 行会话实测；P1 前 164 ms） | — |
+
+## 2. 鼠标与选中
+
+| 能力 | pi | codex | soxbot | 判定 |
+| --- | --- | --- | --- | --- |
+| 鼠标上报档 | 非多路复用 `?1000/1002/1003/1004/1006`；tmux/zellij/screen 去 `1003` | 未验证 | 同（`screen.rs` 1:1） | 对齐 |
+| 指针 hover | `updateScrollbarHover`（滚动条可见性/活动态） | 未验证 | P1 起支持 | 对齐（P1） |
+| 选中复制 | `fullscreenCopyOnSelect` 缺省 **true**；释放即复制（OSC 52 / 原生剪贴板） | 未验证 | 同（缺省 true + OSC 52；走渲染线程写出） | 对齐 |
+| 选区反显 / 高亮 | 区间内逐 SGR 重申 `7m` | 未验证 | 同 | 对齐 |
+| 双击选词 / 三击选行 | 有 | 未验证 | **无**（ADR-024 **D-41**） | 缺口（低优先） |
+| 拖到边缘自动滚动 | 有 | 未验证 | **无**（ADR-024 **D-42**） | 缺口（低优先） |
+| 右键粘贴 | 仅 Windows 且非 VS Code | 未验证 | 无 | 不适用（macOS 为主） |
+
+## 3. 输入编辑与键位
+
+| 能力 | pi | codex | soxbot | 判定 |
+| --- | --- | --- | --- | --- |
+| 键位可重绑定 | `~/.pi/agent/keybindings.json`（命名 action，如 `tui.altScreen.pageUp`）+ `/hotkeys` | 未验证 | **无配置面**；`/hotkeys` 可查看 | **缺口（高优先）** |
+| 光标移动（左右/行首/行尾/上下历史） | `left/right`、`ctrl+a/e`、`up/down` | 未验证 | 同 | 对齐 |
+| 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **无** | 缺口 |
+| 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `ctrl+u` / `ctrl+k` | 未验证 | 仅退格 | 缺口 |
+| yank / undo | `ctrl+y`（+`alt+y` 循环）、`ctrl+-` | 未验证 | **无** | 缺口 |
+| 换行 | `shift+enter`、`ctrl+j` | 未验证 | 仅 `ctrl+j`（**`shift+enter` 会提交**） | 缺口（易踩） |
+| 提交 / 打断 / 清空 / 退出 | `enter` / `esc` / `ctrl+c`（首按清空、再按退出） / `ctrl+d`（空编辑器） | 未验证 | `enter` / `esc` / `ctrl+c`（**直接退出**） | **部分缺口**（`ctrl+c` 两步语义、`ctrl+d`） |
+| 挂起 / 外部编辑器 / 粘贴图片 | `ctrl+z` / `ctrl+g` / `ctrl+v` | 未验证 | **无**（图片走 `@<路径>` 附件） | 缺口（`ctrl+v` 中优先） |
+| 折叠思考块 / 工具输出 | `ctrl+t` / `ctrl+o` | 未验证 | 同 | 对齐 |
+| 思考档位循环 | `shift+tab` | 未验证 | 仅 `/thinking` 命令 | 缺口（低） |
+| 模型选择 / 循环 | `ctrl+l` / `ctrl+p` / `shift+ctrl+p` | 未验证 | 仅 `/model`（`--models` 注释明示「暂无 Ctrl+P 循环」） | 缺口 |
+| 排队追问 / 出队 | `alt+enter` / `alt+up` | 未验证 | 有排队机制；键位未见 | 部分缺口 |
+| 复制消息 / 复制选区 | `ctrl+x`；`ctrl+c` 复制选区 | 未验证 | `/copy` + 选中即复制 | 部分缺口 |
+| 跳转到上/下一条提问 | `ctrl+↑/↓`（`ctrl+shift+↑/↓`） | 未验证 | **无**（ADR-024 **D-31/D-32**） | 缺口（中优先） |
+| **转录内搜索** | `ctrl+shift+f` + `enter`/`shift+enter`/`esc`；`searchMatchBg`/`searchMatchText` 主题色 | 未验证 | **无**（内联档靠终端原生搜索，备用屏档没有） | **缺口（高优先）** |
+| 半页 / 单行滚动绑定 | `tui.altScreen.halfPageUp/Down`、`lineUp/Down` | 未验证 | **无绑定**（仅 PageUp/Down、`ctrl+home/end`、滚轮） | 缺口（低） |
+
+## 4. 呈现（块 / markdown / 主题 / 图片）
+
+| 能力 | pi | codex | soxbot | 判定 |
+| --- | --- | --- | --- | --- |
+| 块驱动 + badge + 折叠 | 有（user/assistant/thinking/tool 块） | 未验证 | 有（`tui_document` + `tui_style`；`ctrl+o`/`ctrl+t` 折叠） | 对齐 |
+| markdown 渲染 | 有（标题/列表/表格/引用/行内码/代码块 + 语法着色） | 未验证 | 有（含表格容错、CJK 不劈字、软折行） | 对齐 |
+| 主题名 | `theme`：`dark`/`light`/`system` + 自定义 | 未验证 | 同（`dark`/`light`/`system`/`themes/<名>.json`） | 对齐 |
+| 主题 token 面 | `borderMuted`/`selectedBg`/`md*`/`syntax*`/`tool*`/`thinking*`/**`scrollbarTrack`/`scrollbarThumb`/`searchMatchBg`/`searchMatchText`**/`vars` | 未验证 | 前四组已对齐；**滚动条色仍是硬编码 SGR、无搜索匹配色、自定义主题未见 `vars` 支持** | **部分缺口** |
+| 终端原生配色探测 | OSC 10/11/4 + DA1（`theme=system`） | 未验证 | 同 | 对齐 |
+| 图片呈现 | `terminal.showImages`、`terminal.imageWidthCells`、`terminal.images`（kitty/iterm2/auto/false） | 未验证 | **无内联图片**（输入侧支持 `@图片`，呈现侧未做） | **缺口（中）** |
+| 退出转写 | `fullscreenExitOutput`：`transcript`（缺省）/`resume-hint` | 未验证 | 备用屏 `leave_dump` dump transcript（≈ `transcript`）；**无 `resume-hint` 档** | 部分缺口（低） |
+
+## 5. 有意偏离清单（≠ 缺口，需在建档处写明）
+
+### 5.1 缺省模式取值（**待业主裁定**）
+
+pi / codex 缺省都是备用屏；soxbot 现状缺省 `regular`（业主 2026-10-08 裁定「备用屏无原生回滚、
+自绘滚动不跟手」）。P0/P1 之后**两条轨道都能跑**（内联档渲染已恢复；备用屏滚动手感已对齐 pi），
+因此该裁定可以重开：**`regular`（原生 scrollback，不用自绘滚动条）** 或
+**`fullscreen`（照 pi/codex 缺省）**。取值只改 `args.rs::TUI_MODE_DEFAULT` 一行 + 文档。
+
+### 5.2 终端感知的滚轮加速判据
+
+pi 的 `terminalAcceleratesWheel()` 只判 `macOS && !SSH`，隐含「本地 macOS 终端会替应用加速滚轮」。
+该假设对 Terminal.app / iTerm2 成立，但对 **kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper**
+不成立——它们在鼠标上报模式下每个档位只发一个事件，于是 `auto` 档恒 1 行/事件。
+soxbot 因此**有意扩展**判据：命知上述终端 ⇒ 走 pi 的自适应加速器（孤立一格仍 1 行，快速连滚最多
+6 行/事件，参数与 pi 同）；**其余终端行为与 pi 完全一致**。依据见 §1 与 2026-10-20 P1 台账。
+> 保留 pi 原判据的理由：pi 的语义是「终端已加速」⇒ 我们再加一遍会双倍加速、手感发飘；
+> 只有**确定终端不加速**时才启用，避免回归。
+
+### 5.3 内联档不做自绘滚动
+
+`regular` 档不参与文档视口/滚动条/选区（键落 `apply_key` ⇒ 无动作），回滚交给终端原生机制。
+这与 pi `tuiMode=regular` 的口径一致（pi 的内联档同样没有自绘视口）。
+
+### 5.4 其它
+
+- 无 GitHub Actions / CI pipeline（铁律 R1）；门禁一律本地脚本（`scripts/gate.sh`）。
+- 提交身份固定，禁止 Co-authored-by（铁律 R2）。
+
+## 6. backlog（按优先级；每项进 Issue 后单独走轨道）
+
+1. **键位可重绑定**（`keybindings.json` + 命名 action + `/hotkeys` 如实显示）——对齐 pi 的面。
+2. **转录内搜索**（备用屏档；`searchMatchBg`/`searchMatchText` 主题色进 token 面）。
+3. `shift+enter` 插入换行（现会被当成提交，**易踩**）；`ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
+4. 编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo。
+5. 主题 token 补齐：滚动条色走主题（`scrollbarTrack`/`scrollbarThumb`）、搜索匹配色、自定义主题 `vars`。
+6. 模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`。
+7. 提问跳转（`ctrl+↑/↓`）、半页/单行滚动绑定；ADR-024 D-31/D-32 收口。
+8. 内联图片呈现（`terminal.images` 等价物）；`fullscreenExitOutput=resume-hint` 档。
+9. 双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）。
+
+## 7. 验收口径（本域改动一律照此）
+
+- **单测守卫**：纯逻辑（滚动步长/加速/滚动条几何/可见性/主题解析）必须有单测；**回归类改动必须
+  做变异验证**（把修复掐掉 ⇒ 守卫变红）并在台账写明。
+- **PTY 端到端**：涉及终端行为的改动（鼠标/滚动/渲染模式）必须用 PTY 跑真机二进制对比
+  「改前/改后」或「参照物/我方」的量化差异（如 P1 的 164ms → 0.5–2.5ms、1.0 行 vs 3.0 行）。
+- **文档同步**：机制变化更新 ADR-023/024 + `cli-surface.md` §6.3；差距判定更新本文件。

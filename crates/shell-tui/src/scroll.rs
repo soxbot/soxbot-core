@@ -61,7 +61,14 @@ pub fn terminal_accelerates_wheel() -> bool {
 pub fn terminal_is_known_non_accelerating(term: &str, term_program: &str) -> bool {
     let t = term.to_ascii_lowercase();
     let p = term_program.to_ascii_lowercase();
-    const PROGRAMS: [&str; 6] = ["kitty", "ghostty", "vscode", "alacritty", "wezterm", "hyper"];
+    const PROGRAMS: [&str; 6] = [
+        "kitty",
+        "ghostty",
+        "vscode",
+        "alacritty",
+        "wezterm",
+        "hyper",
+    ];
     if PROGRAMS.contains(&p.as_str()) {
         return true;
     }
@@ -456,7 +463,10 @@ mod tests {
     fn terminal_is_known_non_accelerating_matches_term_and_program() {
         assert!(terminal_is_known_non_accelerating("xterm-kitty", ""));
         assert!(terminal_is_known_non_accelerating("", "ghostty"));
-        assert!(terminal_is_known_non_accelerating("xterm-256color", "vscode"));
+        assert!(terminal_is_known_non_accelerating(
+            "xterm-256color",
+            "vscode"
+        ));
         assert!(!terminal_is_known_non_accelerating(
             "xterm-256color",
             "iTerm.app"

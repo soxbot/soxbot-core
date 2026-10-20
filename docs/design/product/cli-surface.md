@@ -271,6 +271,9 @@
 >   输出块经 `commit` 流入**终端原生 scrollback**，滚轮回看 / 终端搜索 / 复制历史可用。
 >   `fullscreen` = **备用屏 + 自绘文档**（显式 opt-in）。面同源白名单校验，其它值 **fail-loud**
 >   （不静默落 `regular` 让人以为 `fullscreen` 生效了）。
+>   **2026-10-20 P0**：regular 档的 `draw`+`commit` 两支曾于 `#166-block` 被删（当时缺省已翻 fullscreen）⇒
+>   首帧后活动区永不重绘、输出永不落 scrollback（业主实测「启动后输入任何东西都没反应」）；已恢复（写出口统一
+>   交渲染线程，不破 #166-render-thread 不变量）。**两条轨道现均可用于**；缺省取值**待业主重裁**（参见总账 §5.1）。
 > - **`fullscreen` 现状（[#143](https://github.com/soxbot/soxbot-core/issues/143) DOC-1 起；[ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)）**：
 >   进屏 = `?1049h` + **禁自动换行 `?7l`** + 清屏；每帧**整屏差分重绘**（同步输出 `?2026h/l` 包裹，
 >   宽度由文档层保证）；**退出时把 transcript 逐行 dump 回主屏**（`preserveScreen:false` 语义）
@@ -279,9 +282,15 @@
 >   （ADR-023 **D-14** 在 fullscreen 下消解；regular 下仍成立）。
 > - **滚动交互（[#144](https://github.com/soxbot/soxbot-core/issues/144) DOC-2；键位照 pi）**：
 >   `pageUp`/`pageDown` 整页（步长 = 视口高 − 4，pi `PAGE_SCROLL_OVERLAP`）、`ctrl+home`/`ctrl+end`
->   到顶/底、**滚轮**（鼠标上报；行数用 pi `WheelScrollAccelerator`，`auto` 档在 macOS 本地恒 1 行，
->   **Alt ×5**）。滚动条 `auto`：**内容溢出 + 近 1 s 内滚动过**才画（轨道 `│`、滑块 `┃`/活动 `█`），
->   右列**覆盖**（不改折行宽度）。
+>   到顶/底、**滚轮**（鼠标上报；行数用 pi `WheelScrollAccelerator`，**Alt ×5**）。滚动条 `auto`：
+>   **内容溢出 &&（近 1 s 滚动过 \|\| **指针 hover 在滚动条列** \|\| 拖拽中）**才画
+>   （轨道 `│`、滑块 `┃`/活动 `█`；活动态只由 hover/拖拽决定 = pi `isScrollbarActive`），右列**覆盖**（不改折行宽度）。
+>   **2026-10-20 P1**（业主实测「滚动条非常慢、根本无法使用」）三处修正：①`Wheel`/`PageUp` 分支取总行数改用
+>   **缓存版**（原 `doc.render_lines()` = 无缓存全量重渲染，1763 块/16075 行实测 **164 ms/次**，且把事件间隔拉到
+>   >100 ms ⇒ pi 的自适应加速永远起不来）⇒ 每事件延迟 **164 ms → 0.5–2.5 ms**；②`auto` 档补 **hover/拖拽可见性**
+>   （此前 `MouseEventKind::Moved` 被丢成 `Key::Other` ⇒ 开着 `?1003h` any-motion 却永远没有 hover ⇒ 指针还没到最右列
+>   就淡出 ⇒ 拖不到）；③加速判据改**终端感知**（kitty/Ghostty/VS Code/Alacritty/WezTerm/Hyper 在鼠标上报下每档只发一个
+>   事件 ⇒ 视为不加速、走自适应加速；其余终端保持 pi 原判据）= **有意偏离 pi**，登记 ADR-024 **D-54**。
 > - **重排（[#145](https://github.com/soxbot/soxbot-core/issues/145) DOC-3；口径照 pi `ScrollView.updateLayout`）**：
 >   宽度/resize/主题/折叠变化后 —— **跟随尾部 ⇒ 钉到底**；**手动上滚（已脱离跟随）⇒ 只夹紧**
 >   （不做位移补偿、不猜用户在看第几行）：这是 pi 的实测语义。`/theme <名称>` 热切后**已上屏的历史块**
@@ -291,7 +300,8 @@
 >   锚在文档坐标 ⇒ 滚动/重排后跟着内容走），**释放即复制**（pi `copyOnSelect` 缺省开）——复制走
 >   **OSC 52**（`ESC]52;c;{base64}BEL`，编码超 100000 字符**拒绝**并提示；本仓**不**回退 `pbcopy`/`xclip` = D-43）；
 >   **拖动滚动条**滑块/点轨道可跳转（换算照 pi `scrollScrollbarToPointer`）。
->   差异：双击选词/三击选行 = **D-41**、拖到边缘自动滚动 = **D-42**、hover 态 = **D-46**、复制提示非浮层 = **D-47**。
+>   差异：双击选词/三击选行 = **D-41**、拖到边缘自动滚动 = **D-42**、复制提示非浮层 = **D-47**；
+>   **hover 态 = D-46 已于 2026-10-20 P1 收口**（滚动条 `auto` 档 hover/拖拽常驻可见）。
 > - **配置面（[#148](https://github.com/soxbot/soxbot-core/issues/148) DOC-6；pi 同名键）**：`config.json` 的
 >   `tuiMode`（缺省 `regular`；写 `fullscreen` 才进备用屏）、`fullscreenScrollbar`（`auto` 缺省 / `always` / `hidden`）、
 >   `fullscreenWheelScrollLines`（`auto` 缺省或数值 1..=100）、`fullscreenCopyOnSelect`（缺省 `true`）；
@@ -301,9 +311,13 @@
 >   回放后**钉底**看最近；journal 读不到则**如实提示**。regular 不受影响（历史在 scrollback）。
 >   ⚠️ 已知：**图像回放为一行占位**（D-48）、**思考块不持久化 ⇒ 回放无思考块**（D-49）、回放为全量重建（D-51）；
 >   **性能实测**：500 块 2.49 ms / 万块 53.6 ms（每帧全量重渲染 = **D-38**，DOC-6 先做缓存再翻缺省）。
-> - ⚠️ **仍存差异**（不是「能力退化」，是未完成）：**屏内搜索**（pi `ctrl+shift+f`）与
->   **语义跳跃**（pi `ctrl+↑/↓`）未做（ADR-024 **D-31/D-32**）；滚动条**拖拽/点轨道**未做（**D-34**，
->   随 DOC-4 鼠标选择一起）；鼠标选择 = **D-26**；配置面（`fullscreenScrollbar` 等）= **D-35**。
+> - ⚠️ **仍存差异与缺口（2026-10-20 核对）**：**逐项总账与优先级 backlog 见
+>   [`tui-alignment-pi-codex.md`](tui-alignment-pi-codex.md)（P2 产出；含 pi 真源逐参数对账与 codex 可核实项）**。高优：
+>   **键位可重绑定**（pi `keybindings.json` + 命名 action；本仓无配置面）、**屏内搜索**（pi `ctrl+shift+f` = ADR-024 **D-31**）、
+>   **`shift+enter` 插换行**（本仓现会被当提交）、`ctrl+c` 两步语义（清空→退出）/`ctrl+d`。
+>   中低优：语义跳跃（**D-32**，pi `ctrl+↑/↓`）、双击/三击选词（**D-41**）、拖缘自动滚动（**D-42**）、
+>   内联图片呈现（pi `terminal.showImages`）、主题 token 补齐（滚动条色/搜索匹配色）。
+>   已收口：滚动条拖拽/点轨道（**D-34**，DOC-4 已实现）、hover（**D-46**，P1）。
 >   转写**封顶屏高 × 200**，超出只 dump 尾部并提示 journal 路径（**D-25**）。
 > - `--tui-mode` 在 **`-p` 面**（无界面）与 `--theme` 同一条 stderr **如实提示不生效**。
 

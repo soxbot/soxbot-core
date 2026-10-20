@@ -28,6 +28,7 @@
 | ------ | ------ |
 | [glossary.md](glossary.md) | **术语表**（英文主键 + 中文显示名 + 关键区分） |
 | [cli-surface.md](cli-surface.md) | **功能清单 + CLI 启动方式/参数 + TUI `/command` + 配置布局 + roadmap 映射** |
+| [tui-alignment-pi-codex.md](tui-alignment-pi-codex.md) | **TUI 对齐总账**：pi 1.3.0 / codex-cli 0.146 ↔ soxbot 逐项判定（对齐/有意偏离/缺口）+ 优先级 backlog + 本域验收口径 |
 | [multi-agent.md](multi-agent.md) | **多 Agent 协作**（Agent Team / Swarm / Supervisor / Debate）——设计定稿，实现后置 M4 |
 | [personas.md](personas.md) | **用户与场景**：7 个画像 × 入口映射、成功标准、**弃用触发点**、跨画像 5 条产品底线 |
 | [core-usage.md](core-usage.md) | **端到端主流程**：交付契约（成功/失败）、8 阶段流程、TUI 状态机、产物落盘、场景走查 |
