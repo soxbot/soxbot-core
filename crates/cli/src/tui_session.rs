@@ -491,10 +491,12 @@ fn replay_session(
 /// **#142 DOC-4**：该鼠标事件是否落在**滚动条列**（屏最右列）。
 fn x_at_scrollbar_column(key: &Key, w: usize) -> bool {
     let x = match key {
-        Key::MouseDown(x, _) | Key::MouseDrag(x, _) | Key::MouseUp(x, _) => *x,
+        Key::MouseDown(x, _) | Key::MouseDrag(x, _) | Key::MouseUp(x, _) | Key::MouseMove(x, _) => {
+            *x
+        }
         _ => return false,
     };
-    w > 0 && x + 1 >= w
+    soxbot_shell_tui::scroll::is_on_scrollbar_column(x, w)
 }
 
 /// **#142 DOC-4**：复制选区（pi `copyTextToClipboard`）——发 **OSC 52**
@@ -2096,6 +2098,9 @@ pub fn run_tui(
     // + 上一帧窗口首行（屏坐标 → 文档坐标要靠它换算）。
     let mut selection = soxbot_shell_tui::selection::Selection::new();
     let mut scrollbar_drag: Option<usize> = None;
+    // **#142 DOC-2（2026-10-20 P1）**：指针是否停在滚动条列（pi `scrollbarHover`）。
+    // `auto` 档据此**不淡出**——缺这一条时滚动条在指针到达前已隐藏 ⇒ 拖不到。
+    let mut scrollbar_hover = false;
     let mut doc_window_start: usize = 0;
     // #142 DOC-6：**行缓存**（消解 D-38）——文档/宽度/home/呈现态未变 ⇒ 复用上一帧渲染结果。
     let mut rows = crate::tui_document::RowCache::new();
@@ -2746,7 +2751,12 @@ pub fn run_tui(
                 if fullscreen =>
             {
                 let (w, _) = backend.size();
-                let total = doc.render_lines(w, info.home.as_deref()).len();
+                // **2026-10-20 P1 性能根治**：这里原先调 `doc.render_lines(...)`——那是
+                // **无缓存全量重渲染**（1763 blocks / 16075 行实测 164ms/次），而每一枚
+                // 滚轮/翻页键都走这一行 ⇒ 一次一格、慢到不可用；同时把事件间隔拉到 >100ms
+                // ⇒ pi 的自适应加速（`REFERENCE_GAP_MS=100`）**永远起不来**（两重伤害）。
+                // 改用缓存版（与鼠标分支同源）——空闲/滚动帧 O(1)（实测 p50 18µs）。
+                let total = rows.lines(&mut doc, w, info.home.as_deref()).len();
                 let step = soxbot_shell_tui::scroll::page_step(doc_rows_last);
                 match key {
                     Key::PageUp => viewport.scroll(-(step as i64), total, doc_rows_last),
@@ -2764,6 +2774,17 @@ pub fn run_tui(
                 }
                 // 滚动条 `auto` 档：滚动后 1 s 内可见（pi `scrollbarHideDelayMs`）。
                 last_scroll_at = Some(std::time::Instant::now());
+            }
+            // **#142 DOC-2（2026-10-20 P1）**：指针 hover 在滚动条列 ⇒ 滚动条常驻可见
+            // （pi `updateScrollbarHover` → `setScrollbarActive` 取消隐藏定时器）。
+            // 仅全屏（regular 不开鼠标上报）；**不消费**滚动/选择语义，只在 hover 位翻转时标脏。
+            Key::MouseMove(x, _y) if fullscreen => {
+                let (w, _) = backend.size();
+                let hovering = soxbot_shell_tui::scroll::is_on_scrollbar_column(x, w);
+                if hovering != scrollbar_hover {
+                    scrollbar_hover = hovering;
+                    frame_dirty = true;
+                }
             }
             // #142 DOC-4（鼠标，口径照 pi `handleSelectionMouseEvent` / `handleScrollbarMouseEvent`）：
             // 左键按下 / 拖动 / 释放——**选区**或**滚动条拖拽**（先判滚动条，命中则清选区）。
@@ -4030,7 +4051,8 @@ pub fn run_tui(
             | Key::Wheel(_, _)
             | Key::MouseDown(_, _)
             | Key::MouseUp(_, _)
-            | Key::MouseDrag(_, _) => {}
+            | Key::MouseDrag(_, _)
+            | Key::MouseMove(_, _) => {}
             // **#149 P3**：`Tab` = 接受补全（pi：Tab 接受 autocomplete 选中项）——
             // 光标落行尾；**不提交**（提交只走 Enter）。
             Key::Tab => {
@@ -4403,12 +4425,17 @@ pub fn run_tui(
                 t.elapsed().as_millis()
                     < u128::from(soxbot_shell_tui::scroll::SCROLLBAR_HIDE_DELAY_MS)
             });
-            let scrollbar_visible = match scrollbar_mode.as_str() {
-                "hidden" => false,
-                "always" => true,
-                _ => recent,
-            };
-            let active = recent || scrollbar_drag.is_some();
+            let scrollbar_visible = soxbot_shell_tui::scroll::scrollbar_visible(
+                &scrollbar_mode,
+                recent,
+                scrollbar_hover,
+                scrollbar_drag.is_some(),
+            );
+            // pi `isScrollbarActive`：活动态（粗滑块）只由 hover / 拖拽决定，与「刚滚动过」无关。
+            let active = soxbot_shell_tui::scroll::scrollbar_active(
+                scrollbar_hover,
+                scrollbar_drag.is_some(),
+            );
             if let Some(geo) = soxbot_shell_tui::scroll::scrollbar_geometry(
                 lines.len(),
                 doc_rows,
@@ -9659,6 +9686,33 @@ mod tests {
             docs.iter()
                 .any(|d| d.iter().any(|l| l.contains('█') || l.contains('┃'))),
             "拖拽/滚动后必须画滚动条滑块"
+        );
+    }
+
+    /// **P1 回归守卫（2026-10-20）**：`auto` 档滚动条**必须能 hover 到**。
+    ///
+    /// 根因：我们原先只在「1 s 内滚动过」时画滚动条，且把 `Moved` 事件整个丢弃
+    /// （开着 `?1003h` any-motion 却永远没有 hover）⇒ 指针还没移到最右列，滚动条就已
+    /// 淡出 ⇒ 拖不到（业主实机：「根本无法使用」）。pi 的 `scrollbarActive`（hover/拖拽）
+    /// 会取消隐藏定时器。本测：**从不滚动**，只把指针移到滚动条列 ⇒ 滑块必须出现。
+    #[test]
+    fn p1_scrollbar_appears_on_hover_without_scrolling() {
+        let body: String = (1..=40).map(|i| format!("行{i:02}\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        // 80 列 ⇒ 滚动条列 = x 79；内容 41 行 > 文档区 19 行 ⇒ 溢出。
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::MouseMove(79, 5), // 指针移到最右列（滚动条列）
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行40"));
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(
+            docs.iter()
+                .any(|d| d.iter().any(|l| l.contains('█') || l.contains('┃'))),
+            "hover 在滚动条列时必须画滑块（auto 档不得淡出）"
         );
     }
 

@@ -36,12 +36,55 @@ pub const SB_TRACK_SGR: &str = "\x1b[90m";
 /// pi `terminalAcceleratesWheel()`：macOS 且**非 SSH**（本地终端）⇒ 终端自身会加速滚轮。
 ///
 /// 此时 `auto` 档恒返回 1 行（再叠加我们的加速会双倍加速，手感发飘）。
+///
+/// **2026-10-20 P1 修正（业主实机：kitty / Ghostty）**：pi 这条隐含假设
+/// 「macOS 本地终端会把系统加速过的滚轮增量逐行吐给应用」（Terminal.app / iTerm2 如此），
+/// 但 **kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper 在鼠标上报模式下
+/// 每个档位只发一个事件**——于是 `auto` 档恒 1 行/事件、快速连滚也提不了速，长会话里
+/// 滚动近乎不可用。故加一层「终端感知」：命知这些终端 ⇒ 不再认为终端会加速 ⇒
+/// 启用 pi 的**速度自适应**加速器（孤立一格仍 1 行；快速连滚按间隔升到最多 6 行/事件）。
 #[must_use]
 pub fn terminal_accelerates_wheel() -> bool {
-    std::env::consts::OS == "macos"
-        && std::env::var_os("SSH_CONNECTION").is_none()
-        && std::env::var_os("SSH_CLIENT").is_none()
-        && std::env::var_os("SSH_TTY").is_none()
+    let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some());
+    let term = std::env::var("TERM").unwrap_or_default();
+    let prog = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    // kitty / Ghostty 不一定设 `TERM_PROGRAM`，但有各自的专属环境变量。
+    let dedicated = std::env::var_os("KITTY_WINDOW_ID").is_some()
+        || std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some();
+    accelerates_wheel_for(std::env::consts::OS, &term, &prog, ssh, dedicated)
+}
+
+/// 已知**不替应用加速滚轮**的终端（`TERM` 子串 / `TERM_PROGRAM` 全称，均小写比较）。
+#[must_use]
+pub fn terminal_is_known_non_accelerating(term: &str, term_program: &str) -> bool {
+    let t = term.to_ascii_lowercase();
+    let p = term_program.to_ascii_lowercase();
+    const PROGRAMS: [&str; 6] = ["kitty", "ghostty", "vscode", "alacritty", "wezterm", "hyper"];
+    if PROGRAMS.contains(&p.as_str()) {
+        return true;
+    }
+    ["xterm-kitty", "ghostty", "alacritty", "wezterm", "vscode"]
+        .iter()
+        .any(|k| t.contains(k))
+}
+
+/// [`terminal_accelerates_wheel`] 的**纯函数内核**（可测；环境读取在外层）。
+///
+/// pi 口径（照搬）：非 macOS ⇒ 视为不加速；SSH ⇒ 不加速。新增：命知不加速的终端 ⇒ 不加速。
+#[must_use]
+pub fn accelerates_wheel_for(
+    os: &str,
+    term: &str,
+    term_program: &str,
+    ssh: bool,
+    dedicated_non_accelerating: bool,
+) -> bool {
+    if ssh || os != "macos" {
+        return false;
+    }
+    !(dedicated_non_accelerating || terminal_is_known_non_accelerating(term, term_program))
 }
 
 /// 整页滚动步长（pi）：`视口高 - 4`，至少 1。
@@ -172,6 +215,35 @@ pub struct ScrollbarGeometry {
     pub max_scroll_top: usize,
 }
 
+/// 指针 `x`（0 基屏列）是否在**滚动条列**（最右列）。
+#[must_use]
+pub fn is_on_scrollbar_column(x: usize, width: usize) -> bool {
+    width > 0 && x + 1 >= width
+}
+
+/// pi `scrollbar === "auto"` 档**可见性**：最近滚动过（1 s 窗口）**或指针 hover 在滚动条列**
+/// 或正在拖拽。
+///
+/// **2026-10-20 P1 补齐**：pi 的 `scrollbarActive`（hover / 拖拽）会**取消隐藏定时器**
+/// （`markScrollbarActivity` 在 active 时不设 timeout）⇒ 指针移到滚动条上它**不淡出**，可以抓。
+/// 我们原先只看「1 s 内滚动过」，手还没移到最右列就已淡出 ⇒ 滚动条**够不着**
+/// （业主实机：「根本无法使用」）。
+#[must_use]
+pub fn scrollbar_visible(mode: &str, recent: bool, hover: bool, drag: bool) -> bool {
+    match mode {
+        "hidden" => false,
+        "always" => true,
+        _ => recent || hover || drag,
+    }
+}
+
+/// pi `isScrollbarActive`：滑块**活动态**（粗字形）只由 hover / 拖拽决定——
+/// 「刚滚动过」不算 active（pi 同口径）。
+#[must_use]
+pub fn scrollbar_active(hover: bool, drag: bool) -> bool {
+    hover || drag
+}
+
 /// 计算滚动条几何；`visible = false`（`auto` 档未在可见窗口内）或**内容不溢出** ⇒ `None`。
 #[must_use]
 pub fn scrollbar_geometry(
@@ -276,6 +348,120 @@ mod tests {
         assert_eq!(page_step(30), 26);
         assert_eq!(page_step(4), 1, "视口小于重叠时至少滚 1 行");
         assert_eq!(page_step(0), 1);
+    }
+
+    /// **P1（2026-10-20）**：`auto` 档滚动条可见性/活动态口径照 pi——
+    /// hover 与拖拽都会让滚动条常驻（pi `scrollbarActive` 取消隐藏定时器），
+    /// 活动态（粗滑块）**只**由 hover / 拖拽决定。
+    #[test]
+    fn scrollbar_visibility_and_active_follow_pi() {
+        assert!(scrollbar_visible("auto", true, false, false));
+        assert!(
+            scrollbar_visible("auto", false, true, false),
+            "hover 必须可见（P1 根因：原先只看“刚滚动过” ⇒ 指针还没到就淡出）"
+        );
+        assert!(scrollbar_visible("auto", false, false, true));
+        assert!(!scrollbar_visible("auto", false, false, false));
+        // hidden / always 不被其它标志改变。
+        assert!(!scrollbar_visible("hidden", true, true, true));
+        assert!(scrollbar_visible("always", false, false, false));
+        // 活动态：「刚滚动过」**不算**（pi `isScrollbarActive`）。
+        assert!(!scrollbar_active(false, false));
+        assert!(scrollbar_active(true, false));
+        assert!(scrollbar_active(false, true));
+    }
+
+    /// 滚动条列命中测试（0 基屏列；最右列）。
+    #[test]
+    fn scrollbar_column_hit_test() {
+        assert!(is_on_scrollbar_column(79, 80));
+        assert!(!is_on_scrollbar_column(78, 80));
+        assert!(!is_on_scrollbar_column(0, 0));
+    }
+
+    /// **P1（2026-10-20）**：加速判据必须「终端感知」——pi 的「macOS 本地即视为会加速」
+    /// 在 kitty / Ghostty / VS Code 上失效（鼠标上报模式下每档只发一个事件，
+    /// 终端不替应用加速），那些终端必须走速度自适应加速器。
+    #[test]
+    fn terminal_acceleration_detection_is_terminal_aware() {
+        // pi 原口径：macOS 本地、无终端信息 ⇒ 视为会加速（保持 pi 行为不变）。
+        assert!(accelerates_wheel_for(
+            "macos",
+            "xterm-256color",
+            "",
+            false,
+            false
+        ));
+        assert!(accelerates_wheel_for(
+            "macos",
+            "xterm-256color",
+            "iTerm.app",
+            false,
+            false
+        ));
+        assert!(accelerates_wheel_for(
+            "macos",
+            "xterm-256color",
+            "Apple_Terminal",
+            false,
+            false
+        ));
+        // 已知不加速的终端 ⇒ 启用自适应加速。
+        assert!(!accelerates_wheel_for(
+            "macos",
+            "xterm-kitty",
+            "kitty",
+            false,
+            false
+        ));
+        assert!(!accelerates_wheel_for(
+            "macos",
+            "xterm-ghostty",
+            "ghostty",
+            false,
+            false
+        ));
+        assert!(!accelerates_wheel_for(
+            "macos",
+            "xterm-256color",
+            "vscode",
+            false,
+            false
+        ));
+        assert!(!accelerates_wheel_for(
+            "macos",
+            "xterm-256color",
+            "WezTerm",
+            false,
+            true
+        ));
+        // 非 macOS / SSH：pi 原口径即不加速。
+        assert!(!accelerates_wheel_for(
+            "linux",
+            "xterm-256color",
+            "",
+            false,
+            false
+        ));
+        assert!(!accelerates_wheel_for(
+            "macos",
+            "xterm-256color",
+            "iTerm.app",
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn terminal_is_known_non_accelerating_matches_term_and_program() {
+        assert!(terminal_is_known_non_accelerating("xterm-kitty", ""));
+        assert!(terminal_is_known_non_accelerating("", "ghostty"));
+        assert!(terminal_is_known_non_accelerating("xterm-256color", "vscode"));
+        assert!(!terminal_is_known_non_accelerating(
+            "xterm-256color",
+            "iTerm.app"
+        ));
+        assert!(!terminal_is_known_non_accelerating("xterm-256color", ""));
     }
 
     #[test]

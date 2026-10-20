@@ -75,6 +75,11 @@ pub enum Key {
     MouseUp(usize, usize),
     /// 左键**按下期间**的移动（#142 DOC-4；pi 用 `button & 32` 判定拖动）。
     MouseDrag(usize, usize),
+    /// **指针移动（无按键）**（#142 DOC-2 hover）：crossterm `MouseEventKind::Moved`。
+    ///
+    /// 仅用于**滚动条 hover 可见性**——pi 就是为这个才开 `?1003h` any-motion 上报
+    /// （`updateScrollbarHover`）。另一个用途是选区拖动中的边缘自动滚动（待做）。
+    MouseMove(usize, usize),
     Resize,
     Other,
 }
@@ -136,6 +141,9 @@ fn translate_event(ev: &Event) -> Vec<Key> {
             MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
                 Key::MouseDrag(me.column as usize, me.row as usize)
             }
+            // #142 DOC-2：指针移动（无按键）——滚动条 hover（pi `updateScrollbarHover`）。
+            // 原先落到 `_ => Key::Other` 被丢弃 ⇒ 开着 `?1003h` 却永远没有 hover。
+            MouseEventKind::Moved => Key::MouseMove(me.column as usize, me.row as usize),
             _ => Key::Other,
         }],
         // #112-P6f：bracketed paste——拆成 PasteStart → 逐字符 → PasteEnd，

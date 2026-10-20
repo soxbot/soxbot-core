@@ -298,8 +298,11 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
         Key::PageUp | Key::PageDown | Key::CtrlHome | Key::CtrlEnd | Key::Wheel(_, _) => {
             EditOutcome::None
         }
-        // #142 DOC-4：鼠标按下/拖动/释放属**呈现层**（全屏文档选区 / 滚动条），行编辑无动作。
-        Key::MouseDown(_, _) | Key::MouseUp(_, _) | Key::MouseDrag(_, _) => EditOutcome::None,
+        // #142 DOC-4：鼠标按下/拖动/释放/hover 属**呈现层**（全屏文档选区 / 滚动条），行编辑无动作。
+        Key::MouseDown(_, _)
+        | Key::MouseUp(_, _)
+        | Key::MouseDrag(_, _)
+        | Key::MouseMove(_, _) => EditOutcome::None,
         // #149 P2/P3：Tab（选择器切作用域 / `/` 命令补全接受）由**会话层**消费——
         // 行编辑语义上无动作（不得把 Tab 字符塞进输入行）。
         Key::Tab => EditOutcome::None,
