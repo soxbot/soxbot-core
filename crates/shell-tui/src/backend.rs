@@ -1145,7 +1145,9 @@ impl Terminal {
             let _ = self.out.execute(crossterm::event::DisableBracketedPaste);
             // backlog#1：弹出键盘协议（与 `enter_mode` 的 push 配对；未支持该协议的终端上是 no-op）。
             if enhanced_keys_enabled() {
-                let _ = self.out.execute(crossterm::event::PopKeyboardEnhancementFlags);
+                let _ = self
+                    .out
+                    .execute(crossterm::event::PopKeyboardEnhancementFlags);
             }
         }
         let _ = self.out.flush();
