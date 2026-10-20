@@ -306,6 +306,8 @@ pub fn render_markdown(text: &str, width: usize) -> String {
 pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut in_code = false;
+    // **块间距**：结构块后待补空行（见循环头注释；pi `renderToken` 口径）。
+    let mut pending_blank = false;
     // 表格行缓冲：连续 `| … |` 行收集后批量渲染（列宽对齐 + 边框）。
     let mut table_rows: Vec<&str> = Vec::new();
     // flush 表格缓冲：把收集到的表格行渲染成对齐表格并推入 out。
@@ -318,11 +320,21 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
     };
     for line in text.split('\n') {
         let trimmed = line.trim_end();
+        // **块间距（pi `renderToken` 口径）**：`heading`/`code`/`blockquote`/`hr` 之后补一个
+        // 空行——但「下一个 token 是 `space`」时不补（源文本已有空行 ⇒ 由源承担，不叠双空行）。
+        // 逐行渲染的等价实现：结构块后置位 `pending_blank`，遇到下一个非空行时才真正落一行空。
+        if !trimmed.is_empty() && pending_blank {
+            pending_blank = false;
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+        }
         // 代码围栏开合（``` 或 ~~~）。
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             flush_table(&mut table_rows, &mut out);
             in_code = !in_code;
             if !in_code {
+                pending_blank = true; // pi：闭合围栏后留空行
                 continue; // 收尾栏不产出
             }
             out.push(code_prefix_sc("", width, sc));
@@ -333,6 +345,8 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
             continue;
         }
         if trimmed.is_empty() {
+            // 源文本自带空行 ⇒ 它就是 pi 的 `space` token，不需要补（清标志防叠双空行）。
+            pending_blank = false;
             // 表格收集中的空行：容忍（LLM 有时在表格行间插空行）。
             if !table_rows.is_empty() {
                 continue;
@@ -353,44 +367,53 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
         // 分隔线（#136 TUI-5；必须先于列表判定——`---` 以 `-` 开头）。
         if is_hr(trimmed) {
             out.push(hr_line(width, sc));
+            pending_blank = true;
             continue;
         }
-        // 标题（#112-P6l：heading 色加粗）。
+        // 标题（pi `renderToken` 的 `heading` 分支）：
+        //   H1 = `mdHeading` + **粗 + 下划线**、**无前缀**；
+        //   H2 = `mdHeading` + 粗、无前缀；
+        //   H3+ = `mdHeading` + 粗 + **保留 `### ` 前缀**（pi：`level >= 3` 才带 `#` 前缀）。
+        // 旧实现按层级缩进 1/2/3 空格（本仓自有视觉），与 pi 的 `#` 前缀口径不同。
         if let Some(rest) = trimmed.strip_prefix("### ") {
             out.extend(wrap_ansi(
                 &spans_to_ansi(&[Span::new(
                     join_sgr("1", sc.pick(&sc.heading)),
-                    format!("   {rest}"),
+                    format!("### {rest}"),
                 )]),
                 width,
             ));
+            pending_blank = true;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("## ") {
             out.extend(wrap_ansi(
                 &spans_to_ansi(&[Span::new(
                     join_sgr("1", sc.pick(&sc.heading)),
-                    format!("  {rest}"),
+                    rest,
                 )]),
                 width,
             ));
+            pending_blank = true;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("# ") {
             out.extend(wrap_ansi(
                 &spans_to_ansi(&[Span::new(
-                    join_sgr("1", sc.pick(&sc.heading)),
-                    format!(" {rest}"),
+                    join_sgr("1;4", sc.pick(&sc.heading)),
+                    rest,
                 )]),
                 width,
             ));
+            pending_blank = true;
             continue;
         }
-        // 引用。
+        // 引用（pi：`mdQuote` 色 + **斜体** + `│ ` 边框）。
         if let Some(rest) = trimmed.strip_prefix("> ") {
             for r in wrap_ansi(&dim_prefix_sc(rest, width, sc), width) {
                 out.push(r);
             }
+            pending_blank = true;
             continue;
         }
         // 无序列表（P6e 补：列表项过行内 span；P6l 补：符号 bullet 色）。
@@ -851,8 +874,12 @@ fn render_table_rows(rows: &[&str], width: usize, sc: &SyntaxColors) -> Vec<Stri
 }
 
 /// 暗色前缀行（代码块/引用/表格共用）：│ 前缀 + 暗色整体；带配色时用 quote 色。
+/// 引用块前缀：**斜体** + `mdQuote` 色 + `mdQuoteBorder` 边框（pi 口径
+/// `theme.quote(theme.italic(text))`）。无 `mdQuote` 色时保持旧口径（`prefix_sc`
+/// 的 `2` 降级分支），不给 16 色档强加斜体。
 fn dim_prefix_sc(line: &str, width: usize, sc: &SyntaxColors) -> String {
-    prefix_sc(line, width, sc.pick(&sc.quote_border), sc.pick(&sc.quote))
+    let body = sc.pick(&sc.quote).map(|c| join_sgr("3", Some(c)));
+    prefix_sc(line, width, sc.pick(&sc.quote_border), body.as_deref())
 }
 
 /// 代码块前缀（#136 TUI-5）：`│` 用 `mdCodeBlockBorder`，内容用 `mdCodeBlock`
@@ -956,8 +983,10 @@ fn is_hr(line: &str) -> bool {
         .any(|(c, p)| t.starts_with(*p) && t.chars().all(|x| x == *c))
 }
 
+/// 分隔线：pi 口径 **封顶 80 列**（`"─".repeat(Math.min(width, 80))`）——非常宽
+/// 的终端里满宽横线视觉过重，pi 有意封顶。
 fn hr_line(width: usize, sc: &SyntaxColors) -> String {
-    let bar = "─".repeat(width.max(1));
+    let bar = "─".repeat(width.clamp(1, 80));
     match sc.pick(&sc.hr) {
         Some(c) => format!("\u{1b}[{c}m{bar}\u{1b}[0m"),
         None => bar,
@@ -1207,10 +1236,14 @@ mod tests {
             ..Default::default()
         };
         let out = render_markdown_colored("# 标题\n- 项\n> 引用", 40, &sc);
+        // pi 口径：H1 = heading 色 + **粗 + 下划线**（`1;4`），无 `#` 前缀。
         assert!(
-            out.contains("1;38;2;167;152;215"),
-            "标题带 heading 色：{out}"
+            out.contains("1;4;38;2;167;152;215"),
+            "H1 应 heading 色 + 粗 + 下划线：{out}"
         );
+        assert!(!out.contains("# 标题"), "H1 不带 `#` 前缀（pi 口径）：{out}");
+        // 引用 = `mdQuote` 色 + **斜体**（pi `quote(italic(…))`）。
+        assert!(out.contains("3;38;2;126;136;142"), "引用应加斜体：{out}");
         assert!(
             out.contains("38;2;104;183;141m•"),
             "列表符带 bullet 色：{out}"
@@ -1262,8 +1295,8 @@ mod tests {
         let out = render_markdown(md, 80);
         let lines: Vec<&str> = out.split('\n').collect();
         assert!(
-            lines[0].contains("\u{1b}[1m 标题\u{1b}[0m"),
-            "标题加粗：{out}"
+            lines[0].contains("\u{1b}[1;4m标题\u{1b}[0m"),
+            "H1 = 粗 + 下划线 + 无前缀（pi 口径）：{out}"
         );
         assert!(out.contains("• 甲"), "无序列表：{out}");
         assert!(out.contains("│ 引用句"), "引用前缀：{out}");
@@ -1281,13 +1314,54 @@ mod tests {
         assert!(!out.contains("---"), "表格分隔行不显示：{out}");
     }
 
+    /// **pi 块间距口径**（对齐守卫）：`heading`/`code`/`blockquote`/`hr` 之后补一个空行；
+    /// 源文本已有空行（= pi 的 `space` token）时**不叠双空行**；`hr` **封顶 80 列**。
+    /// 依据：pi `Markdown.renderToken` 每个分支的 `if (nextTokenType && nextTokenType !== "space") lines.push("")`。
+    #[test]
+    fn pi_block_spacing_and_hr_cap() {
+        let sc = SyntaxColors::default();
+        // ① 标题后紧跟正文 ⇒ 必须补空行（pi 会补）。
+        let tight = render_markdown_colored("# 标题\n正文", 40, &sc);
+        let tl: Vec<&str> = tight.split('\n').collect();
+        assert_eq!(tl.len(), 3, "标题后应补一个空行：{tight:?}");
+        assert!(tl[1].is_empty(), "补的必须是空行：{tight:?}");
+        // ② 源里已有空行 ⇒ 不得叠成双空行。
+        let loose = render_markdown_colored("# 标题\n\n正文", 40, &sc);
+        assert!(
+            !loose.contains("\n\n\n"),
+            "源自带空行时不得叠双空行：{loose:?}"
+        );
+        // ③ 闭合围栏后补空行。
+        let code = render_markdown_colored("```rust\nfn x() {}\n```\n尾", 40, &sc);
+        let cl: Vec<&str> = code.split('\n').collect();
+        assert!(
+            cl.windows(2).any(|w| w[1] == "尾" && w[0].is_empty()),
+            "围栏闭合后应补空行：{code:?}"
+        );
+        // ④ 引用后补空行。
+        let quote = render_markdown_colored("> 引用\n尾", 40, &sc);
+        assert!(
+            quote.contains("│ ") && quote.contains("\n\n尾"),
+            "引用后应补空行：{quote:?}"
+        );
+        // ⑤ hr 封顶 80（pi `Math.min(width, 80)`），窄终端仍满宽。
+        let wide = hr_line(200, &sc);
+        assert_eq!(
+            wide.chars().count(),
+            80,
+            "非常宽终端里 hr 必须封顶 80 列（pi 口径）"
+        );
+        assert_eq!(hr_line(40, &sc).chars().count(), 40, "窄于 80 时满宽");
+    }
+
     /// 有序列表数字保持 + 多级标题缩进。
     #[test]
     fn render_markdown_ordered_and_headings() {
         let md = "## 二级\n### 三级\n1. 第一\n2. 第二\n";
         let out = render_markdown(md, 60);
-        assert!(out.contains("\u{1b}[1m  二级"), "## 两空格缩进：{out}");
-        assert!(out.contains("   三级"), "### 三空格：{out}");
+        // pi 口径：H2 = 粗 + 无前缀；H3+ = 粗 + **保留 `### ` 前缀**。
+        assert!(out.contains("\u{1b}[1m二级"), "H2 加粗无前缀：{out}");
+        assert!(out.contains("### 三级"), "H3 保留 `### ` 前缀：{out}");
         assert!(out.contains("1. 第一"), "数字保持：{out}");
         assert!(out.contains("2. 第二"));
     }
@@ -1436,7 +1510,7 @@ mod tests {
         );
         // 行首无色码：不套色（纯 markdown 路径不变）。
         let o3 = render_committed_block("# 标题", w);
-        assert!(o3.contains("\u{1b}[1m 标题"), "{o3}");
+        assert!(o3.contains("\u{1b}[1;4m标题"), "{o3}");
         assert!(
             !o3.contains(&format!("\u{1b}[{role}")),
             "无角色色不应凭空加：{o3}"
@@ -1465,7 +1539,7 @@ mod tests {
         let w = 80;
         // 结构行（标题/列表/围栏）渲染。
         let b = render_committed_block("# 标题\n- 甲\n普通行**不动**结构", w);
-        assert!(b.contains("\u{1b}[1m 标题"), "{b}");
+        assert!(b.contains("\u{1b}[1;4m标题"), "{b}");
         assert!(b.contains("• 甲"), "{b}");
         // P6e 新口径：非结构行但含成对 ** → 行内渲染为加粗。
         assert!(

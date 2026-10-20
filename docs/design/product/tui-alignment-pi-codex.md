@@ -74,8 +74,12 @@
 | --- | --- | --- | --- | --- |
 | 块驱动 + badge + 折叠 | 有（user/assistant/thinking/tool 块） | 未验证 | 有（`tui_document` + `tui_style`；`ctrl+o`/`ctrl+t` 折叠） | 对齐 |
 | markdown 渲染 | 有（标题/列表/表格/引用/行内码/代码块 + 语法着色） | 未验证 | 有（含表格容错、CJK 不劈字、软折行） | 对齐 |
+| markdown **结构口径**（2026-10-20 对齐） | H1 = 粗 + **下划线**、无前缀；H2 = 粗、无前缀；**H3+ 保留 `### ` 前缀**；引用 = `mdQuote` + **斜体**；`hr` **封顶 80 列** | 未验证 | **同**（旧实现按层级缩进 1/2/3 空格、H1 无下划线、引用无斜体、hr 满宽 ⇒ 本轮全部改 pi 口径） | 对齐 |
+| **块间距**（段落/块后空行；2026-10-20 对齐） | `heading`/`paragraph`/`code`/`blockquote`/`hr` 之后补一空行，但下一个 token 是 `space`（源文本空行）时不补 ⇒ 不叠双空行 | 未验证 | **同**（结构块后置位 `pending_blank`，遇下一个非空行才落空行；源自带空行则清标志；`list`/`table` 后不补） | 对齐（普通**段落**的「段后空行」仍依赖源文本，见 D-58 附注） |
 | 主题名 | `theme`：`dark`/`light`/`system` + 自定义 | 未验证 | 同（`dark`/`light`/`system`/`themes/<名>.json`） | 对齐 |
-| 主题 token 面 | `borderMuted`/`selectedBg`/`md*`/`syntax*`/`tool*`/`thinking*`/**`scrollbarTrack`/`scrollbarThumb`/`searchMatchBg`/`searchMatchText`**/`vars` | 未验证 | 前四组已对齐；**滚动条色仍是硬编码 SGR、无搜索匹配色、自定义主题未见 `vars` 支持** | **部分缺口** |
+| 主题 token 面（**2026-10-20 机械复核**） | pi `dark.json` / `light.json` 全表 = **56 token + 8 vars**（含 `vars` 别名层） | 未验证 | **逐 token 一致**：`crates/cli/src/pi_theme.rs` vendor 两张表（别名按 `vars` 展开后 **0 差异**）；滚动条/搜索匹配色（`scrollbarTrack`/`scrollbarThumb`/`searchMatchBg`/`searchMatchText`）已在 P1/backlog#2 落地 | **对齐**（新增机械断言） |
+| **配色漂移守卫**（2026-10-20 新增） | —（pi 是配色真源） | — | `scripts/check-pi-theme-drift.sh`：把 vendor 表与**已安装 pi** 的 `dark.json`/`light.json` 逐 token（展开别名后）比对；缺/多/值不一致 ⇒ **rc=1 fail-closed**；未装 pi ⇒ 打印 SKIP（不造假绿）。**变异验证**：改一个色值 ⇒ rc=1；还原 ⇒ rc=0 | 对齐 |
+| **块 idiom（块的形态）** | 无边框**背景盒**：`Box(paddingX=1, paddingY=1, bgFn)`（tool 块按 pending/success/error 换 `tool*Bg`）+ 块间 `Spacer(1)`；user 块 = Markdown 自带 `userMessageBg` 全宽底 + 上下 padding | 未验证 | **badge 行块**：`▍`/`…`/`✔`/`✘` 行首 badge + **全宽块背景** + 块间空行。**背景 token 已与 pi 同表**（`userMessageBg`/`customMessageBg`/`toolPendingBg`/`toolSuccessBg`/`toolErrorBg`） | **差异（D-58）**：badge 是本仓「工具成败/角色一眼可见 + 折叠锚点」的视觉语言，16 色档亦靠 badge 区分（无 bg） |
 | 终端原生配色探测 | OSC 10/11/4 + DA1（`theme=system`） | 未验证 | 同 | 对齐 |
 | 图片呈现 | `terminal.showImages`、`terminal.imageWidthCells`、`terminal.images`（kitty/iterm2/auto/false） | 未验证 | **无内联图片**（输入侧支持 `@图片`，呈现侧未做） | **缺口（中）** |
 | 退出转写 | `fullscreenExitOutput`：`transcript`（缺省）/`resume-hint` | 未验证 | 备用屏 `leave_dump` dump transcript（≈ `transcript`）；**无 `resume-hint` 档** | 部分缺口（低） |
