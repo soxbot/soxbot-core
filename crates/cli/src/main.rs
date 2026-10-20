@@ -1010,13 +1010,13 @@ fn cmd_tui(
         std::process::exit(2);
     }
     // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
-    // **#166-block 块驱动统一**：缺省改为 Fullscreen——所有会话走块驱动渲染
-    // （TuiDocument + paint_document），退出时 leave_dump dump 回主屏 scrollback。
-    // `--tui-mode regular` 仍可用（兼容回退）。
+    // **缺省 = regular（inline 主屏）**：输出自然流入终端原生 scrollback（滚轮/搜索/复制白得）——
+    // 业主实机裁定（828b0ad + 2026-10-18 再确认，#166-block 曾临时翻 fullscreen 后回退）。
+    // 两种模式均走块驱动文档管线；`--tui-mode fullscreen` 为显式 opt-in（备用屏自绘 + leave_dump）。
     let mode_from_config = soxbot_cli::args::peek_tui_mode(paths.root());
     let tui_mode = match ui.tui_mode_effective(mode_from_config.as_deref()) {
-        "regular" => TuiMode::Regular,
-        _ => TuiMode::Fullscreen,
+        "fullscreen" => TuiMode::Fullscreen,
+        _ => TuiMode::Regular,
     };
     // 无 tty fail-closed（#166 发布门阻塞项）：crossterm 的 enable_raw_mode 在 stdin
     // 非 tty 时会回落打开 /dev/tty（只要进程有控制终端就成功），于是 TUI 照常进主循环、
