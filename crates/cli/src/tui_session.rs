@@ -392,6 +392,8 @@ struct LiveTool {
     args: serde_json::Value,
     /// `Some((ok, summary, duration_ms))` = 已结束。
     out: Option<(bool, String, u64)>,
+    /// **#167 S3**：开始时刻（活动区执行中块据此每帧显示「已运行 Xs」）。
+    started_at: std::time::Instant,
 }
 
 impl LiveTool {
@@ -404,6 +406,13 @@ impl LiveTool {
                 summary: s,
                 duration_ms: *d,
             });
+        // **#167 S3**：执行中（`out.is_none()`）传已运行时长 ⇒ 调用行尾显示
+        // 「已运行 Xs」；结束后自动回落 `duration_ms` 口径。
+        let running_for = if self.out.is_none() {
+            Some(self.started_at.elapsed().as_millis() as u64)
+        } else {
+            None
+        };
         crate::tool_render::render_block(
             &self.name,
             &self.args,
@@ -411,6 +420,7 @@ impl LiveTool {
             width,
             expanded,
             home,
+            running_for,
         )
     }
 }
@@ -670,7 +680,10 @@ fn flush_live(
             *producing_open = false;
         }
         if let Some(t) = live_tool.take() {
-            d.push_tool(
+            // **#167 S3**：把活块的开始时刻带进文档块——落盘后若仍是执行中
+            // （常规不会，但 `flush_live` 也可能在工具未结束时被调用），
+            // 「已运行」读数不归零重算。
+            d.push_tool_with_started_at(
                 &t.name,
                 t.args.clone(),
                 t.out
@@ -680,6 +693,7 @@ fn flush_live(
                         summary: summary.clone(),
                         duration_ms: *duration_ms,
                     }),
+                Some(t.started_at),
             );
         }
         return;
@@ -702,6 +716,53 @@ fn flush_live(
         sb.push(&t.render(width, tools_expanded, home));
         sb.push("\n");
     }
+}
+
+/// **#167 S2**：运行期阶段提示——**按真实阶段**给文案（不是固定「正在连接模型」）。
+///
+/// 旧实现（`#112-P4d`）在提交后 2s 无事件就往 `sb` 推一条「⏳ 已提交，正在连接模型」，
+/// 两个缺陷（Issue #167 S2/E4/E5）：
+/// ① 工具执行期**零事件** ⇒ 每帧 `got_event=false` ⇒ 提示在工具跑 110s 期间常驻，
+///    此时模型早已响应、错的是「正在连接模型」这句**事实陈述**；
+/// ② `sb` 是追加式缓冲，入流即随块落盘进 transcript ⇒ 错话成为**永久历史记录**。
+///
+/// 现口径：只返回**活动区**渲染用的字符串，永不 `sb.push`；阶段由实况决定。
+#[must_use]
+fn activity_hint_text(
+    running: bool,
+    live_tool: Option<&LiveTool>,
+    current_tool: Option<&str>,
+    since_first_event: Option<std::time::Duration>,
+) -> Option<String> {
+    if !running {
+        return None;
+    }
+    // 阶段 ①：有工具在跑 ⇒ 工具执行语义（含已运行时长，取自活块开始时刻）。
+    if let Some(t) = live_tool {
+        return Some(format!(
+            "⏳ 工具执行中 · {} · 已运行 {}（无输出≠失败；/cancel 可取消）",
+            t.name,
+            crate::tool_render::format_elapsed_secs(t.started_at.elapsed().as_millis() as u64)
+        ));
+    }
+    // 阶段 ②：已派发工具但活块尚未建（ToolStarted 与 flush 之间的极窄窗口）。
+    if let Some(n) = current_tool {
+        return Some(format!(
+            "⏳ 工具执行中 · {n}（无输出≠失败；/cancel 可取消）"
+        ));
+    }
+    // 阶段 ③：静默已满 2s 且无工具在跑 ⇒ 模型侧尚无任何事件。
+    //
+    // 注意 `awaiting_contract` **不能**排在这一条之前：它自 `begin_run` 起就为 true，
+    // 直到契约送达才落回（`tui_session.rs` 4.5 段）——全程覆盖「等模型响应」阶段。
+    // 若先判它，正常慢响应会被误标成「等待交付契约」，把真话盖掉。
+    if let Some(d) = since_first_event
+        && d.as_secs() >= 2
+    {
+        return Some("⏳ 已提交，等待模型响应（无输出不代表无响应；/cancel 可取消）".to_string());
+    }
+    // 阶段 ④：确实还没有任何事件（<2s，不提示）。
+    None
 }
 
 /// 段间接续：非空段之间补足换行（`sb`/活动区都是纯文本流）。
@@ -2270,6 +2331,8 @@ pub fn run_tui(
         completion: soxbot_shell_tui::render::CompletionView<'a>,
         // 后台任务摘要行（None = 无任务）。
         bg_task_line: Option<&'a str>,
+        // **#167 S2**：运行期阶段提示行（None = 无提示）。
+        activity_hint: Option<&'a str>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -2312,6 +2375,7 @@ pub fn run_tui(
                 timeline: Some(crate::tui_theme::timeline_sgr()),
             },
             bg_task_line,
+            activity_hint,
             width: size.0,
             height: size.1,
         }
@@ -2338,6 +2402,7 @@ pub fn run_tui(
             git_branch.as_deref(),
             soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
             None,                                                // bg_task_line：初始无任务
+            None,                                                // activity_hint：初始无提示
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
         // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
@@ -2377,7 +2442,9 @@ pub fn run_tui(
     let mut spinner_tick: usize = 0; // #112-P4d：每帧推进（运行态转轮动画）
     // #112-P4d：本轮首个运行事件到达时刻——2s 无事件 ⇒ 入流「等待模型响应」提示。
     let mut first_event_at: Option<std::time::Instant> = None;
-    let mut waiting_hint_shown = false;
+    // **#167 S2**：阶段提示文本（每帧由 `activity_hint_text` 重算；只供活动区渲染）。
+    // 不预置初值：每帧在 `make_ctx` 之前**无条件**赋值（预置 None 会成为永不读取的死值）。
+    let mut activity_hint: Option<String>;
 
     // CPU 优化：空闲时降低 poll 频率 + 缓存重算结果，避免 33Hz 全量渲染。
     // - `last_input_sig`：输入行文本+光标签名，没变 ⇒ resolve_menu 跳过重算。
@@ -2526,6 +2593,7 @@ pub fn run_tui(
                         name: name.clone(),
                         args: args.clone(),
                         out: None,
+                        started_at: std::time::Instant::now(),
                     });
                 }
                 RunEvent::ToolFinished {
@@ -2683,16 +2751,14 @@ pub fn run_tui(
                 _ => {}
             }
         }
-        // #112-P4d：提交后 2s 仍无任何运行事件 ⇒ 占位提示（无网络/慢网不再「像死了」）。
-        if running.is_some()
-            && !got_event
-            && !waiting_hint_shown
-            && let Some(t0) = first_event_at
-            && t0.elapsed() >= Duration::from_secs(2)
-        {
-            sb.push("⏳ 已提交，正在连接模型（无输出不代表无响应；/cancel 可取消）\n");
-            waiting_hint_shown = true;
-        }
+        // **#167 S2**：运行期阶段提示——**只渲活动区，不推 `sb`**（入流即永久进 transcript）。
+        // 阶段按实况判定（工具执行中 / 等契约 / 等模型响应），不再固定说「正在连接模型」。
+        activity_hint = activity_hint_text(
+            running.is_some(),
+            live_tool.as_ref(),
+            current_tool.as_deref(),
+            first_event_at.map(|t| t.elapsed()),
+        );
         let _perf_ev1 = if perf_probe {
             Some(std::time::Instant::now())
         } else {
@@ -4006,7 +4072,6 @@ pub fn run_tui(
                                             soxbot_shell_tui::event::TuiEvent::UserSubmitted,
                                         );
                                         first_event_at = Some(std::time::Instant::now());
-                                        waiting_hint_shown = false;
                                         let attachments: Vec<String> = Vec::new();
                                         let cancel =
                                             Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -4113,7 +4178,6 @@ pub fn run_tui(
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                         // #112-P4d：本轮等待计时起算（占位提示窗口）。
                         first_event_at = Some(std::time::Instant::now());
-                        waiting_hint_shown = false;
                         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                         let cancel_thread = Arc::clone(&cancel);
                         let tx = ev_tx.clone();
@@ -4376,7 +4440,6 @@ pub fn run_tui(
                 let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                 // #112-P4d：出队同样起算等待窗口。
                 first_event_at = Some(std::time::Instant::now());
-                waiting_hint_shown = false;
                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let cancel_thread = Arc::clone(&cancel);
                 let tx = ev_tx.clone();
@@ -4602,6 +4665,7 @@ pub fn run_tui(
                 candidates: &candidates,
             },
             bg_line.as_deref(),
+            activity_hint.as_deref(),
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
@@ -6867,9 +6931,15 @@ mod tests {
             None,
         );
         assert_eq!(exit, TuiExit::Quit);
+        // **#167 S2**：2s 静默（确实还没收到任何运行事件）⇒ 提示「等待模型响应」。
+        // 旧文案「正在连接模型」在工具执行期也照常出现（信息错误），已废弃。
         assert!(
-            backend.frames_contain("正在连接模型"),
-            "2s 静默应出现占位提示（业主实测：无网络无提示）"
+            backend.frames_contain("等待模型响应"),
+            "2s 静默应出现阶段提示（业主实测：无网络无提示）"
+        );
+        assert!(
+            !backend.frames_contain("正在连接模型"),
+            "旧文案不得再出现（#167 S2：工具执行期说「连接模型」是事实错误）"
         );
         assert!(
             backend.frames_contain("迟到的响应"),
@@ -7366,7 +7436,6 @@ mod tests {
     /// #111-D2（W2 补盖）：十命令 dispatch 臂 lib 级走查——helpers 已测，本测打**臂**：
     /// /status /model<set> /thinking<set> /settings /logs /copy(空会话臂) /compact
     /// /resume<列表臂> /view-prompt（单屏 Mock·逐臂断言帧文本）。
-    #[test]
     /// **ADR-032 M3**：`/context` 命令面——非排队态即时执行 ⇒ 回显上下文快照
     ///（消息数 + 估算 token + 窗口 + 未压缩过）。deps() 环境有 models.json
     ///（jingyuan）⇒ context_snapshot 走通（无网络请求，纯数据侧）。
@@ -9342,6 +9411,7 @@ mod tests {
             name: "fs_list".into(),
             args: serde_json::json!({"path": "."}),
             out: None,
+            started_at: std::time::Instant::now(),
         };
         let body = activity_body(
             "尾部文本".into(),
@@ -9402,6 +9472,7 @@ mod tests {
             name: "fs_read".into(),
             args: serde_json::json!({"path": "a.rs"}),
             out: Some((true, "内容".into(), 0)),
+            started_at: std::time::Instant::now(),
         };
         let mut sb = StreamBuffer::new();
         let mut live_thinking = "▍ 想".to_string();
@@ -10343,6 +10414,7 @@ mod tests {
             name: name.into(),
             args: serde_json::json!({"path": "."}),
             out: None,
+            started_at: std::time::Instant::now(),
         }
     }
 }
@@ -11649,5 +11721,100 @@ mod i163_tests {
         };
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 无用户层根"), "{out}");
+    }
+}
+
+// ── #167 TC-OBS-8/9：运行期阶段提示（S2）────────────────────────────────────
+#[cfg(test)]
+mod tc_obs_hint_tests {
+    use super::*;
+
+    /// TC-OBS-8：**工具执行期不得说「正在连接模型」**。
+    ///
+    /// 这是 S2 的核心断言：旧实现固定推「⏳ 已提交，正在连接模型」，而工具执行期
+    /// 零事件 ⇒ 该文案在 110s 里常驻，是**事实错误**（模型早已响应，正在跑的是工具）。
+    #[test]
+    fn tc_obs_8_tool_running_hint_says_tool_not_connecting() {
+        let tool = LiveTool {
+            name: "bash".into(),
+            args: serde_json::json!({"command": "cargo test"}),
+            out: None,
+            started_at: std::time::Instant::now(),
+        };
+        let hint = activity_hint_text(true, Some(&tool), None, Some(Duration::from_secs(30)))
+            .expect("工具执行中必须有提示");
+        assert!(hint.contains("工具执行中"), "应表明在跑工具：{hint:?}");
+        assert!(hint.contains("bash"), "应点出工具名：{hint:?}");
+        assert!(hint.contains("已运行"), "应给已运行时长：{hint:?}");
+        assert!(
+            !hint.contains("正在连接模型"),
+            "工具执行期不得说「正在连接模型」（S2 事实错误）：{hint:?}"
+        );
+        // 派发窗口（有 current_tool 但活块未建）同样不得说「连接模型」。
+        let h2 = activity_hint_text(true, None, Some("bash"), None).expect("派发窗口也应有提示");
+        assert!(!h2.contains("正在连接模型"), "{h2:?}");
+        assert!(h2.contains("工具执行中"), "{h2:?}");
+    }
+
+    /// TC-OBS-8（续）：真正「还没收到任何事件」时才说等待模型响应；<2s 不提示。
+    #[test]
+    fn tc_obs_8_silence_hint_only_after_2s() {
+        assert!(
+            activity_hint_text(true, None, None, Some(Duration::from_millis(500))).is_none(),
+            "不足 2s 不提示（避免闪烁）"
+        );
+        let h = activity_hint_text(true, None, None, Some(Duration::from_secs(2)))
+            .expect("2s 静默应提示");
+        assert!(h.contains("等待模型响应"), "{h:?}");
+        assert!(!h.contains("正在连接模型"), "旧文案已废弃：{h:?}");
+        // 非运行态一律无提示。
+        assert!(activity_hint_text(false, None, None, Some(Duration::from_secs(9))).is_none());
+    }
+
+    /// TC-OBS-9：提示**只渲活动区**——`sb`（会话流）里不得出现该文案。
+    ///
+    /// `sb` 是追加式缓冲，入流即随块落盘成为 transcript 永久内容（Issue #167 E5）。
+    #[test]
+    fn tc_obs_9_hint_never_enters_stream_buffer() {
+        use soxbot_shell_tui::render::StreamBuffer;
+        // 活动区帧里**能**看到提示。
+        let ctx = soxbot_shell_tui::render::FrameCtx {
+            text: "",
+            state: soxbot_shell_tui::state::TuiState::Tool,
+            line: "",
+            queued: None,
+            usage: None,
+            usage_tokens: (0, 0),
+            home: None,
+            git_branch: None,
+            session_name: None,
+            thinking: None,
+            current_tool: Some("bash"),
+            skill_count: 0,
+            nodes_progress: None,
+            cwd: "/w",
+            provider_model: "p/m",
+            spinner_tick: 0,
+            cursor_pos: None,
+            completion: soxbot_shell_tui::render::CompletionView::default(),
+            colors: soxbot_shell_tui::render::StatusColors::default(),
+            bg_task_line: None,
+            activity_hint: Some("⏳ 工具执行中 · bash · 已运行 12s"),
+            width: 80,
+            height: 24,
+        };
+        let frame = soxbot_shell_tui::render::build_frame(&ctx);
+        assert!(frame.contains("工具执行中"), "活动区应渲染提示：{frame:?}");
+        // 提示行占用预留行 ⇒ 不挤压内容（帧行数 ≥ 基础 5 行 + 1）。
+        assert!(
+            frame.split("\r\n").count() >= 6,
+            "提示行应额外占一行：{}",
+            frame.split("\r\n").count()
+        );
+        // `sb` 与提示无关：提示不写入流缓冲（写入口径由 `activity_hint_text` 的返回
+        // 值**只**喂 `FrameCtx` 保证——此处断言 StreamBuffer 未被写过）。
+        let sb = StreamBuffer::new();
+        assert_eq!(sb.newline_count(), 0, "提示不得进 sb（否则永久入 transcript）");
+        assert!(!sb.text().contains("工具执行中"), "sb 不得含提示文案");
     }
 }

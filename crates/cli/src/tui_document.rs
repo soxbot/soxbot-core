@@ -61,6 +61,11 @@ pub enum Block {
         args: serde_json::Value,
         /// `Some` = 已结束（成败/正文/耗时）；`None` = 执行中（`toolPendingBg`）。
         done: Option<ToolDone>,
+        /// **#167 S3**：开始时刻（`None` = 未知/回放，不显示已运行时长）。
+        ///
+        /// `done.is_none()` 时渲染层据此每帧推进「已运行 Xs」；`done.is_some()` 后
+        /// 改用 [`ToolDone::duration_ms`]（终态口径不变，见 TC-OBS-7）。
+        started_at: Option<std::time::Instant>,
     },
 }
 
@@ -269,11 +274,48 @@ impl TuiDocument {
     }
 
     /// 追加工具块（已结束或执行中都走这里；执行中的块随后由 [`Self::finish_tool`] 补结果）。
+    ///
+    /// **#167 S3**：`done.is_none()`（执行中）⇒ 记 `started_at = now`，供渲染层
+    /// 每帧推进「已运行 Xs」；`done.is_some()`（终态）⇒ `None`（耗时取 `done.duration_ms`）。
     pub fn push_tool(&mut self, name: &str, args: serde_json::Value, done: Option<ToolDone>) {
+        let started_at = done.is_none().then(std::time::Instant::now);
+        self.push_tool_inner(name, args, done, started_at);
+    }
+
+    /// 追加**已指定开始时刻**的工具块（测试/回放用；`Since` = 回溯时刻）。
+    pub fn push_tool_since(
+        &mut self,
+        name: &str,
+        args: serde_json::Value,
+        started_at: Option<std::time::Instant>,
+    ) {
+        self.push_tool_inner(name, args, None, started_at);
+    }
+
+    /// 追加工具块并**显式指定开始时刻**（`flush_live` 从活块落盘时用——保住
+    /// 执行中的「已运行」读数，不因换块归零）。
+    pub fn push_tool_with_started_at(
+        &mut self,
+        name: &str,
+        args: serde_json::Value,
+        done: Option<ToolDone>,
+        started_at: Option<std::time::Instant>,
+    ) {
+        self.push_tool_inner(name, args, done, started_at);
+    }
+
+    fn push_tool_inner(
+        &mut self,
+        name: &str,
+        args: serde_json::Value,
+        done: Option<ToolDone>,
+        started_at: Option<std::time::Instant>,
+    ) {
         self.blocks.push(Block::Tool {
             name: name.to_string(),
             args,
             done,
+            started_at,
         });
         self.block_versions.push(1);
         self.block_caches.push(BlockCache::default());
@@ -286,11 +328,14 @@ impl TuiDocument {
             if let Block::Tool {
                 name: n,
                 done: d @ None,
+                started_at,
                 ..
             } = &mut self.blocks[i]
                 && n == name
             {
                 *d = Some(done);
+                // #167 S3：终态口径回 `duration_ms` ⇒ 不再需要活动时刻。
+                *started_at = None;
                 self.touch_block(i); // 只让这个块失效
                 return;
             }
@@ -536,12 +581,18 @@ impl TuiDocument {
                 Block::User { source } => {
                     push_user_block(&mut block_lines, source, width);
                 }
-                Block::Tool { name, args, done } => {
+                Block::Tool {
+                    name,
+                    args,
+                    done,
+                    started_at,
+                } => {
                     let owned = done.as_ref().map(|d| crate::tool_render::ToolOutcome {
                         ok: d.ok,
                         summary: &d.summary,
                         duration_ms: d.duration_ms,
                     });
+                    let running_for = running_for(done, started_at);
                     let rendered = crate::tool_render::render_block(
                         name,
                         args,
@@ -549,6 +600,7 @@ impl TuiDocument {
                         width,
                         self.tools_expanded,
                         home,
+                        running_for,
                     );
                     push_raw_lines(&mut block_lines, &rendered, width);
                 }
@@ -592,12 +644,18 @@ impl TuiDocument {
                 Block::User { source } => {
                     push_user_block(&mut out, source, width);
                 }
-                Block::Tool { name, args, done } => {
+                Block::Tool {
+                    name,
+                    args,
+                    done,
+                    started_at,
+                } => {
                     let owned = done.as_ref().map(|d| crate::tool_render::ToolOutcome {
                         ok: d.ok,
                         summary: &d.summary,
                         duration_ms: d.duration_ms,
                     });
+                    let running_for = running_for(done, started_at);
                     let rendered = crate::tool_render::render_block(
                         name,
                         args,
@@ -605,6 +663,7 @@ impl TuiDocument {
                         width,
                         self.tools_expanded,
                         home,
+                        running_for,
                     );
                     push_raw_lines(&mut out, &rendered, width);
                 }
@@ -612,6 +671,18 @@ impl TuiDocument {
         }
         out
     }
+}
+
+/// **#167 S3**：执行中块的「已运行毫秒数」——终态返回 `None`（耗时改由
+/// [`ToolDone::duration_ms`] 承担，终态口径不变）。
+///
+/// 取整到**秒**后返回：调用方用它决定缓存键粒度（秒级变化才重渲染）。
+fn running_for(done: &Option<ToolDone>, started_at: &Option<std::time::Instant>) -> Option<u64> {
+    if done.is_some() {
+        return None;
+    }
+    let started = started_at.as_ref()?;
+    Some(started.elapsed().as_millis() as u64)
 }
 
 /// 文本块 → 屏幕行：**与 regular 落盘路径同源**（markdown → 缩进 → 色条 → 换行）。
@@ -805,6 +876,7 @@ mod tests {
                 summary: summary.to_string(),
                 duration_ms: 12,
             }),
+            started_at: None,
         }
     }
 
@@ -1627,6 +1699,7 @@ mod tests {
             completion: soxbot_shell_tui::render::CompletionView::default(),
             colors: soxbot_shell_tui::render::StatusColors::default(),
             bg_task_line: None,
+            activity_hint: None,
             width,
             height: 24,
         };
@@ -1681,6 +1754,7 @@ mod tests {
                 completion: soxbot_shell_tui::render::CompletionView::default(),
                 colors: soxbot_shell_tui::render::StatusColors::default(),
                 bg_task_line: None,
+            activity_hint: None,
                 width: 100,
                 height: 24,
             };

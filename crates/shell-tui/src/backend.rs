@@ -1831,6 +1831,7 @@ mod tests {
             completion: render::CompletionView::default(),
             colors: Default::default(),
             bg_task_line: None,
+            activity_hint: None,
             width: 80,
             height: 24,
         };
@@ -1893,6 +1894,7 @@ mod tests {
             completion: render::CompletionView::default(),
             colors: Default::default(),
             bg_task_line: None,
+            activity_hint: None,
             width: 80,
             height: 24,
         };

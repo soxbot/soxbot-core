@@ -66,6 +66,20 @@ pub fn format_duration(ms: u64) -> String {
     format!("{}h {}m {s}s", m / 60, m % 60)
 }
 
+/// **#167 S3**：执行中「已运行」时长（秒级推进；`<1s` 显示 `0s`）。
+///
+/// 与 [`format_duration`] 的区别：终态耗时按 pi 口径保留一位小数（`1.5s`），
+/// 而执行中每帧刷新的读数用整秒（`47s` / `1m 3s`），避免小数位高频抖动。
+#[must_use]
+pub fn format_elapsed_secs(ms: u64) -> String {
+    let total = ms / 1000;
+    let (m, s) = (total / 60, total % 60);
+    if m < 60 {
+        return format!("{m}m {s}s").trim_start_matches("0m ").to_string();
+    }
+    format!("{}h {}m {s}s", m / 60, m % 60)
+}
+
 /// 取字符串参数（pi `str()`：非字符串 ⇒ `None` = 参数非法；缺省/`null` ⇒ `Some("")`）。
 fn s(args: &Value, key: &str) -> Option<String> {
     match args.get(key) {
@@ -345,6 +359,7 @@ pub fn render_block(
     width: usize,
     expanded: bool,
     home: Option<&str>,
+    running_for_ms: Option<u64>,
 ) -> String {
     let bg_token = match out {
         None => "toolPendingBg",
@@ -356,9 +371,13 @@ pub fn render_block(
     let cap = line_w.saturating_sub(2);
 
     // 1) 调用行 + 耗时（pi 只在 shell 显示 `Took`；本仓统一挂在调用行尾，`dim`）。
+    //    **#167 S3**：执行中（`out = None`）显示「已运行 Xs」——此前运行中无任何时间信息，
+    //    长命令（cargo test / gate.sh）看起来像卡死。终态仍只认 `duration_ms`（>0 才显示）。
     let mut head = call_text(name, args, home);
     if let Some(o) = out.filter(|o| o.duration_ms > 0) {
         head.push_str(&format!(" · {}", format_duration(o.duration_ms)));
+    } else if let Some(ms) = running_for_ms {
+        head.push_str(&format!(" · 已运行 {}", format_elapsed_secs(ms)));
     }
     let mut segs: Vec<(ExtraKind, String)> = vec![(ExtraKind::Title, head)];
     for (l, k) in args_extra(name, args) {
@@ -592,19 +611,19 @@ mod tests {
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         let args = json!({"path": "src"});
         let w = 40;
-        let pending = render_block("fs_list", &args, None, w, false, None);
+        let pending = render_block("fs_list", &args, None, w, false, None, None);
         let ok = ToolOutcome {
             ok: true,
             summary: "a\nb",
             duration_ms: 1500,
         };
-        let done = render_block("fs_list", &args, Some(&ok), w, false, None);
+        let done = render_block("fs_list", &args, Some(&ok), w, false, None, None);
         let err = ToolOutcome {
             ok: false,
             summary: "失败正文",
             duration_ms: 0,
         };
-        let failed = render_block("fs_list", &args, Some(&err), w, false, None);
+        let failed = render_block("fs_list", &args, Some(&err), w, false, None, None);
         // 三态背景 token 各异（pi updateDisplay 三臂）。
         // 锚定真机实测字节（pty 捕获，见 #140 评论）：三态底色 = pi dark.json 的
         // `okhsl(229 5% 24%)` / `okhsl(158 46% 25%)` / `okhsl(19 54% 25%)` 经本仓
@@ -668,14 +687,14 @@ mod tests {
             summary: &body,
             duration_ms: 0,
         };
-        let ls = render_block("fs_list", &json!({"path": "."}), Some(&o), 60, false, None);
+        let ls = render_block("fs_list", &json!({"path": "."}), Some(&o), 60, false, None, None);
         assert!(ls.contains("... (10 more lines, ctrl+o to expand)"), "{ls}");
-        let sh = render_block("bash", &json!({"command": "x"}), Some(&o), 60, false, None);
+        let sh = render_block("bash", &json!({"command": "x"}), Some(&o), 60, false, None, None);
         assert!(
             sh.contains("... (25 earlier lines, ctrl+o to expand)"),
             "{sh}"
         );
-        let ex = render_block("bash", &json!({"command": "x"}), Some(&o), 60, true, None);
+        let ex = render_block("bash", &json!({"command": "x"}), Some(&o), 60, true, None, None);
         assert!(!ex.contains("more lines"), "{ex}");
         assert!(ex.contains("行30"), "{ex}");
     }
@@ -692,6 +711,7 @@ mod tests {
             60,
             false,
             None,
+            None,
         );
         assert!(e.contains("-old1") && e.contains("-old2"), "{e}");
         assert!(e.contains("+new1"), "{e}");
@@ -702,6 +722,7 @@ mod tests {
             60,
             false,
             None,
+            None,
         );
         assert!(w.contains("第一行") && w.contains("第二行"), "{w}");
         let p = render_block(
@@ -710,6 +731,7 @@ mod tests {
             None,
             60,
             false,
+            None,
             None,
         );
         assert!(
@@ -742,6 +764,7 @@ mod tests {
             60,
             false,
             None,
+            None,
         );
         assert!(
             colored.contains(&format!(
@@ -764,7 +787,7 @@ mod tests {
             summary: &long,
             duration_ms: 0,
         };
-        let block = render_block("web", &json!({"query": "q"}), Some(&o), 30, false, None);
+        let block = render_block("web", &json!({"query": "q"}), Some(&o), 30, false, None, None);
         let lines: Vec<&str> = block.split('\n').collect();
         assert!(lines.len() >= 3, "{block}");
         for l in &lines {
@@ -788,8 +811,92 @@ mod tests {
             ("git", json!({"subcommand": 3, "args": "x"})),
             ("search_grep", json!([1, 2])),
         ] {
-            let s = render_block(n, &a, None, 30, false, None);
+            let s = render_block(n, &a, None, 30, false, None, None);
             assert!(!s.is_empty(), "{n}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tc_obs_tests {
+    //! **#167 TC-OBS-6/7**：运行中耗时（S3）与终态口径不变量。
+    use super::*;
+    use serde_json::json;
+
+    fn unmark(l: &str) -> &str {
+        l.strip_prefix(soxbot_shell_tui::render::TOOL_MARK)
+            .unwrap_or(l)
+    }
+
+    /// TC-OBS-6：执行中（`out = None`）渲染「已运行 Xs」，且随读数推进而变。
+    #[test]
+    fn tc_obs_6_running_shows_elapsed() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        let args = json!({"command": "cargo test"});
+        let a = render_block("bash", &args, None, 60, false, None, Some(1_000));
+        let plain = unmark(&a);
+        assert!(plain.contains("已运行 1s"), "应显示已运行时长：{plain:?}");
+        // 读数推进 ⇒ 渲染随之变化（否则用户看不到秒数在走）。
+        let b = render_block("bash", &args, None, 60, false, None, Some(47_000));
+        assert!(unmark(&b).contains("已运行 47s"), "{b:?}");
+        assert_ne!(a, b, "不同读数必须产不同渲染（秒级推进）");
+        // 分档：63s ⇒ 1m 3s
+        let c = render_block("bash", &args, None, 60, false, None, Some(63_000));
+        assert!(unmark(&c).contains("已运行 1m 3s"), "{c:?}");
+    }
+
+    /// TC-OBS-7（既有不变量）：`duration_ms=0` 的终态**不**显示耗时段——
+    /// 运行中耗时不得破坏这条口径。
+    #[test]
+    fn tc_obs_7_terminal_zero_duration_shows_no_elapsed() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        let o = ToolOutcome {
+            ok: true,
+            summary: "ok",
+            duration_ms: 0,
+        };
+        let done = render_block(
+            "bash",
+            &json!({"command": "x"}),
+            Some(&o),
+            60,
+            false,
+            None,
+            None,
+        );
+        let plain = unmark(&done);
+        assert!(!plain.contains("已运行"), "终态不得残留运行中读数：{plain:?}");
+        assert!(!plain.contains("0.0s"), "duration_ms=0 ⇒ 不显示耗时：{plain:?}");
+        // 终态有值时用 pi 口径（一位小数），不是整秒读数。
+        let o2 = ToolOutcome {
+            ok: true,
+            summary: "ok",
+            duration_ms: 1500,
+        };
+        let done2 = render_block(
+            "bash",
+            &json!({"command": "x"}),
+            Some(&o2),
+            60,
+            false,
+            None,
+            None,
+        );
+        let p2 = unmark(&done2);
+        assert!(p2.contains("1.5s"), "终态耗时口径不变：{p2:?}");
+        assert!(!p2.contains("已运行"), "终态不用运行中措辞：{p2:?}");
+    }
+
+    /// 已运行读数格式：整秒推进，分钟档不带前导 `0m`。
+    #[test]
+    fn tc_obs_6_elapsed_format_table() {
+        assert_eq!(format_elapsed_secs(0), "0s");
+        assert_eq!(format_elapsed_secs(999), "0s");
+        assert_eq!(format_elapsed_secs(1_000), "1s");
+        assert_eq!(format_elapsed_secs(59_999), "59s");
+        assert_eq!(format_elapsed_secs(60_000), "1m 0s");
+        assert_eq!(format_elapsed_secs(3_723_000), "1h 2m 3s");
     }
 }

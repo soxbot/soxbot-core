@@ -46,6 +46,48 @@ PASSED=0
 FAILED=0
 NOT_IMPLEMENTED=0
 
+# ── #167 S1：门禁 stderr 留痕（**禁止** `2>/dev/null` 吞掉 cargo/rustc/llvm-cov 的诊断）──
+# 事故背景（#174 衍生）：`gate.sh coverage` 卡住时业主「一直等不到结果」，而
+# cargo 的 `Blocking waiting for file lock on build directory` 走 stderr、被
+# `2>/dev/null` 丢弃 ⇒ 卡因不可见（Issue #167 E3：`grep "Blocking waiting" /tmp/*.log`
+# 零命中——不是没发生，是没留任何证据）。
+GATE_LOG_DIR="${ROOT_DIR}/target/gate-logs"
+
+gate_log() {
+  mkdir -p "${GATE_LOG_DIR}"
+  printf '%s/%s.log' "${GATE_LOG_DIR}" "$1"
+}
+
+# 打印某日志末尾 ≤20 行（失败诊断；AC-1 口径）。
+gate_log_tail() {
+  local log="$1"
+  [ -s "$log" ] || return 0
+  printf '  ── stderr 末尾（完整日志：%s）──\n' "$log"
+  tail -n 20 "$log" | while IFS= read -r line; do
+    printf '  | %s\n' "$line"
+  done
+}
+
+# **#167 T3**：门禁命令的超时包装（复用仓库既有 `scripts/run-with-timeout.sh`）。
+#
+# 语义契约（该脚本自带）：超时 ⇒ **exit 124**；未超时 ⇒ 原样透传退出码。
+# 与 negative/audit/epic7/issue13 同口径——此前主门禁反而**裸跑**（Issue #167 S5）。
+#
+# 预算 1800s：coverage 实测单遍 ~200s（cold 更高），留足余量；目的不是卡紧，
+# 而是**永不无限挂起**（挂住了要能自己退出并留诊断，而不是让调用方干等）。
+GATE_CMD_TIMEOUT="${GATE_CMD_TIMEOUT:-1800}"
+
+gate_run() { # $1=日志文件，其余=命令
+  local log="$1"
+  shift
+  "${SCRIPT_DIR}/run-with-timeout.sh" "$GATE_CMD_TIMEOUT" "$@" 2>>"$log"
+}
+
+# 区分「超时」与「普通失败」——124 是 run-with-timeout 的约定码。
+gate_is_timeout() {
+  [ "${1:-0}" -eq 124 ]
+}
+
 usage() {
   cat <<'USAGE'
 用法: scripts/gate.sh <子命令>
@@ -99,7 +141,7 @@ dir_has_files() { # $1=目录（相对 ROOT_DIR）
 # -------------------------------------------------------------- probe / run 对
 probe_unit() {
   local meta targets doctests test_targets
-  if ! meta="$(cargo metadata --no-deps --format-version 1 --manifest-path "${ROOT_DIR}/Cargo.toml" 2>/dev/null)"; then
+  if ! meta="$(cargo metadata --no-deps --format-version 1 --manifest-path "${ROOT_DIR}/Cargo.toml" 2>"$(gate_log cargo-metadata)")"; then
     printf 'cargo metadata 不可用，无法判定「存在 ≥1 测试目标」（数据源：cargo metadata --no-deps）\n'
     return 1
   fi
@@ -129,7 +171,7 @@ probe_coverage() {
     return 1
   fi
   if command -v rustup >/dev/null 2>&1; then
-    if ! rustup component list --installed 2>/dev/null | grep -q '^llvm-tools'; then
+    if ! rustup component list --installed 2>&1 | grep -q '^llvm-tools'; then
       printf 'llvm-tools-preview 组件缺失 → rustup component add llvm-tools-preview\n'
       return 1
     fi
@@ -137,7 +179,7 @@ probe_coverage() {
     printf '提示：未检测到 rustup，跳过 llvm-tools-preview 组件检查（cargo-llvm-cov 若失败请先补装该组件）\n'
   fi
   local cov_ver
-  cov_ver="$(cargo llvm-cov --version 2>/dev/null | awk '{print $2}')" || cov_ver=""
+  cov_ver="$(cargo llvm-cov --version 2>"$(gate_log llvm-cov-version)" | awk '{print $2}')" || cov_ver=""
   printf 'cargo-llvm-cov %s；llvm-tools 组件已安装\n' "${cov_ver:-未知}"
   return 0
 }
@@ -174,17 +216,40 @@ coverage_enforce_thresholds() {
   # $1 = 排除正则（可选；#94：与 HTML 报告同源——排除清单必须同样作用于阈值数据源，
   #      否则 HTML 与 JSON 判定口径分裂，排除清单形同虚设）。
   local want_regex="${1:-}" json totals nightly=0 pct_lines pct_branch bcount scanned git_files bad n_git n_scan
-  rustc --version 2>/dev/null | grep -q nightly && nightly=1
+  # **#167 T2**：`$2` = 数据来源。`run`（缺省）= 旧行为：**重跑全量测试**产 fresh profraw；
+  # `file` = 读调用方已产出的 JSON（`run_coverage` 单遍化后走这条，避免第二遍测试）。
+  # 负例套件（`negative-tests.sh` TC-G-4b）以 `cargo` 桩驱动本函数、**不传 $2** ⇒ 仍走 `run`，
+  # 其断言口径与判据独立性不受影响。
+  local json_src="${2:-run}" json_file="${3:-}"
+  # 自足的错误日志目标：**不得**调用 `gate_log`/`gate_run` 等外部 helper——
+  # `negative-tests.sh` TC-G-4b 用 `sed` **只抽取本函数体**并注入少数变量后直接调用，
+  # 未定义的 helper 会让 `2>"$(...)"` 变成空重定向（`ambiguous redirect`）⇒ 判据假红。
+  local errlog="/dev/null"
+  if [ -n "${GATE_LOG_DIR:-}" ] && [ -d "${GATE_LOG_DIR}" ]; then
+    errlog="${GATE_LOG_DIR}/coverage-json.log"
+  fi
+  rustc --version 2>&1 | grep -q nightly && nightly=1
   # 数据源选 JSON totals（不用文本表：--summary-only 下分支列会被裁掉 ⇒ 取不到分支覆盖）
   # ⚠ 用 `cargo llvm-cov --workspace --json` 而非 `cargo llvm-cov report --json`：
   #    report 子命令读默认 target/ 的 stale profraw（与 --workspace 步骤的 target/llvm-cov-target/ 不同源）；
   #    --workspace --lib --tests 会重跑测试生成 fresh profraw（与 HTML 步骤同源），确保排除清单生效。
   #    用 --lib --tests 排除 --bins（soxbot 二进制在无 tty 下启动失败）。
   #    代价：多跑一次测试（~2min），但正确性优先（R3：不伪造门禁）。
-  if [ -n "$want_regex" ]; then
-    json="$(cargo llvm-cov --workspace --lib --tests --json --summary-only --ignore-filename-regex "$want_regex" 2>/dev/null)" || json=""
+  if [ "$json_src" = "file" ]; then
+    # 单遍化路径：读 `run_coverage` 已产出的 JSON（同一份 profdata ⇒ HTML 与阈值同源）。
+    if [ -n "$json_file" ] && [ -s "$json_file" ]; then
+      json="$(cat "$json_file")"
+    else
+      json=""
+    fi
+    if [ -z "$json" ]; then
+      printf 'coverage: **fail-closed**：单遍 JSON 缺失/为空（%s）→ FAIL\n' "${json_file:-<未指定>}"
+      return 1
+    fi
+  elif [ -n "$want_regex" ]; then
+    json="$(cargo llvm-cov --workspace --lib --tests --json --summary-only --ignore-filename-regex "$want_regex" 2>>"$errlog")" || json=""
   else
-    json="$(cargo llvm-cov --workspace --lib --tests --json --summary-only 2>/dev/null)" || json=""
+    json="$(cargo llvm-cov --workspace --lib --tests --json --summary-only 2>>"$errlog")" || json=""
   fi
   if [ -z "$json" ]; then
     printf 'coverage: **fail-closed**：取不到 JSON 汇总（缺仪器/缺报告）→ FAIL\n'
@@ -249,7 +314,7 @@ coverage_enforce_thresholds() {
 
 run_coverage() {
   local out_dir="${ROOT_DIR}/target/coverage"
-  local regex
+  local regex run_log json_file html_log
   # TG-5：构造失败（空分支）必须**阻断门禁**，不得落入「空集」分支而继续（那会把假绿当通过）
   regex="$(coverage_ignore_regex)" || {
     printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'
@@ -257,23 +322,74 @@ run_coverage() {
   }
   rm -rf "$out_dir"
   mkdir -p "$out_dir"
+  run_log="$(gate_log coverage-run)"
+  html_log="$(gate_log coverage-html)"
+  json_file="${out_dir}/coverage.raw.json"
   printf 'coverage: 排除清单有效正则 = [%s]（载体 scripts/coverage-ignore.txt；Issue #4 §4.4）\n' "${regex:-<空>}"
+  # **#167 T2 单遍化**：只跑**一遍**测试（`--no-report` 产 fresh profraw），随后
+  # `report` 两次读同一份 profdata 分别出 JSON 与 HTML。
+  #
+  # 旧实现跑两遍全量测试（`--html` 一遍 + 阈值判定 `--json` 一遍），实测 110–115s，
+  # 紧贴 `bash` 工具 120s 上限 ⇒ 并行负载下必然越过（Issue #167 E1/E2 悬崖）。
+  # `report` 复用 profdata 实测各 0s，且两路读**同一 profdata** ⇒ 口径天然同源
+  # （旧注释担心的「report 读 stale profraw」不成立：紧接 `--no-report` 之后调用，
+  #  其读的正是刚写入的 `target/llvm-cov-target/`）。
+  #
+  # **#167 T1**：stderr 落日志（`2>log`），不再 `2>/dev/null` —— 卡住时
+  # `Blocking waiting for file lock` 必须留痕（Issue #167 E3）。
   if [ -n "$regex" ]; then
-    cargo llvm-cov --workspace --lib --tests --html --output-dir "$out_dir" --ignore-filename-regex "$regex" || return 1
+    gate_run "$run_log" cargo llvm-cov --workspace --lib --tests --no-report --ignore-filename-regex "$regex" || {
+      printf 'coverage: 测试/插桩失败（stderr 下方；完整日志 %s）→ FAIL\n' "$run_log"
+      gate_log_tail "$run_log"
+      return 1
+    }
   else
     printf 'coverage: 排除清单为空集 → 不传 --ignore-filename-regex（避免空正则匹配全部文件）\n'
-    cargo llvm-cov --workspace --lib --tests --html --output-dir "$out_dir" || return 1
+    gate_run "$run_log" cargo llvm-cov --workspace --lib --tests --no-report || {
+      printf 'coverage: 测试/插桩失败（stderr 下方；完整日志 %s）→ FAIL\n' "$run_log"
+      gate_log_tail "$run_log"
+      return 1
+    }
+  fi
+  # 出数：同一份 profdata ⇒ JSON（判定用）与 HTML（人看）口径一致。
+  if [ -n "$regex" ]; then
+    gate_run "$html_log" cargo llvm-cov report --json --summary-only --output-path "$json_file" --ignore-filename-regex "$regex" || {
+      printf 'coverage: **fail-closed**：report --json 失败（日志 %s）→ FAIL\n' "$html_log"
+      gate_log_tail "$html_log"
+      return 1
+    }
+    gate_run "$html_log" cargo llvm-cov report --html --output-dir "$out_dir" --ignore-filename-regex "$regex" || {
+      printf 'coverage: report --html 失败（日志 %s）→ FAIL\n' "$html_log"
+      gate_log_tail "$html_log"
+      return 1
+    }
+  else
+    gate_run "$html_log" cargo llvm-cov report --json --summary-only --output-path "$json_file" || {
+      printf 'coverage: **fail-closed**：report --json 失败（日志 %s）→ FAIL\n' "$html_log"
+      gate_log_tail "$html_log"
+      return 1
+    }
+    gate_run "$html_log" cargo llvm-cov report --html --output-dir "$out_dir" || {
+      printf 'coverage: report --html 失败（日志 %s）→ FAIL\n' "$html_log"
+      gate_log_tail "$html_log"
+      return 1
+    }
   fi
   if [ ! -f "${out_dir}/html/index.html" ]; then
-    printf 'coverage: 报告未落盘（期望 %s/html/index.html）\n' "$out_dir"
+    printf 'coverage: 报告未落盘（期望 %s/html/index.html；日志 %s）\n' "$out_dir" "$html_log"
+    gate_log_tail "$html_log"
     return 1
   fi
-  printf 'coverage: 报告已落盘 target/coverage/html/index.html\n'
-  # 汇总数字打印（用 --workspace --lib --tests 确保与阈值数据同源；report 读 stale profraw）
-  cargo llvm-cov --workspace --lib --tests report --summary-only 2>/dev/null || printf 'coverage: 警告：汇总数字打印失败\n'
-  # TG-4：阈值强制 + 缺仪器 fail-closed（取代原"报告落盘即通过"）
-  coverage_enforce_thresholds "$regex" || return 1
-  if rustc --version 2>/dev/null | grep -q nightly; then
+  printf 'coverage: 报告已落盘 target/coverage/html/index.html（单遍测试：JSON+HTML 同源 profdata）\n'
+  # 汇总数字打印（读同一份 profdata；stderr 落日志）
+  if [ -s "$json_file" ]; then
+    # 人看的逐文件表：`report` 缺省即 text 表（**不能**加 `--summary-only`——该旗标仅可与
+    # --json/--lcov/--cobertura 同用，旧写法恒失败并打印「汇总数字打印失败」，实测已复现）。
+    gate_run "$html_log" cargo llvm-cov report || printf 'coverage: 警告：逐文件表打印失败（日志 %s）\n' "$html_log"
+  fi
+  # TG-4：阈值强制 + 缺仪器 fail-closed（`file` 模式：读单遍 JSON，不重跑测试）
+  coverage_enforce_thresholds "$regex" file "$json_file" || return 1
+  if rustc --version 2>&1 | grep -q nightly; then
     printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
   else
     printf 'coverage: 提示：当前工具链非 nightly，**分支覆盖数据不可用**（-Z coverage-options=branch 仅 nightly）\n'
