@@ -656,24 +656,29 @@ pub fn peek_tui_mode(root: &std::path::Path) -> Option<String> {
     v.get("tuiMode")?.as_str().map(str::to_string)
 }
 
-/// **#142 DOC-6 / #166-block**：渲染模式缺省。
+/// **#142 DOC-6 / #166-block / D-60**：渲染模式缺省。
 ///
-/// 历史：DOC-6（#148）曾照 pi `getTuiMode()` 翻成 `fullscreen`；**业主 2026-10-08 实机裁定改回
-/// `regular`**——理由：备用屏没有原生回滚缓冲 ⇒ 系统滚轮/搜索/复制都到不了屏上历史，而自绘滚动
-/// 不跟手（macOS 上每个滚轮事件 1 行）+ 长会话全量重渲染。**高频刚需优先** ⇒ 缺省回到 inline 主屏，
-/// `fullscreen` 保留为**显式 opt-in**（`--tui-mode fullscreen` / `config.tuiMode`）。
+/// 历史（三次裁定，前两次都翻回 `regular`）：
+/// - DOC-6（#148）照 pi `getTuiMode()` 翻成 `fullscreen`；**业主 2026-10-08 实机裁定改回
+///   `regular`**——理由：备用屏没有原生回滚缓冲 ⇒ 系统滚轮/搜索/复制都到不了屏上历史，
+///   而自绘滚动不跟手（macOS 上每个滚轮事件 1 行）+ 长会话全量重渲染。
+/// - #166-block（66f599b）曾临时翻 `fullscreen`（块驱动统一的过渡态）；**业主 2026-10-18
+///   再裁定改回 `regular`**——块驱动统一后全屏滚动仍不跟手。
+/// - **业主 2026-10-21 裁定翻成 `fullscreen`（ADR-024 D-60）**：两条否决理由**均已消解**——
+///   ①「无法检索转录」⇒ `ctrl+shift+f` 屏内搜索已落地（D-31/D-56）；②「滚动不跟手」⇒ P1
+///   后滚轮每事件 **0.5–2.5 ms**（原 164 ms）；另选中即复制（OSC 52）已对齐。总账 §5.1 预设的
+///   翻转触发点（backlog#2 落地 + PTY 验证通过）已满足 ⇒ 与 pi / codex 缺省一致。
 ///
-/// #166-block（66f599b）曾把缺省临时翻成 `fullscreen`（块驱动统一的过渡态）；**业主 2026-10-18
-/// 再裁定改回 `regular`**——块驱动统一后全屏上下滚动仍不跟手，原生 scrollback 刚需压倒统一性。
-/// 块驱动文档管线两种模式均已可用（regular 走 commit/draw，fullscreen 走 TuiDocument），
-/// 缺省取向只影响进不进备用屏。
-pub const TUI_MODE_DEFAULT: &str = "regular";
+/// `regular` 降为**显式 opt-in**（`--tui-mode regular` / `config.tuiMode`）；两档均走块驱动
+/// 文档管线（regular 走 commit/draw + 终端原生 scrollback，fullscreen 走 TuiDocument + `leave_dump`）。
+/// 缺省取向只影响进不进备用屏；**回退**：把本常量改回 `"regular"` 一行即可。
+pub const TUI_MODE_DEFAULT: &str = "fullscreen";
 
 fn tui_mode_set(flag: &str, raw: &str, ui: &mut UiFlags) -> Result<(), ArgsError> {
     if !TUI_MODE_NAMES.contains(&raw) {
         return Err(ArgsError::UnknownFlag(format!(
-            "{flag} {raw} 不支持——可用：regular（缺省，inline 主屏：输出进终端原生 scrollback）/ \
-             fullscreen（备用屏，⚠️ 无 scrollback，历史回看退化）"
+            "{flag} {raw} 不支持——可用：fullscreen（缺省，备用屏：自绘滚动 + ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）/ \
+             regular（inline 主屏：输出进终端原生 scrollback，终端原生搜索/复制/回滚）"
         )));
     }
     ui.tui_mode = Some(raw.to_string());
@@ -842,7 +847,7 @@ pub struct UiFlags {
     /// `--offline`：本进程**强制** `net.enabled=false`（≡ 关掉 net 组工具）。
     pub offline: bool,
     /// **#124 CLI-7 ①(a)** `--tui-mode <regular|fullscreen>`：渲染模式。
-    /// 解析期**白名单校验**（其它值 fail-loud）；缺省 `None` ⇒ `regular`（**零行为变化**）。
+    /// 解析期**白名单校验**（其它值 fail-loud）；缺省 `None` ⇒ `fullscreen`（ADR-024 D-60）。
     /// 存原样**字符串**：本结构属 CLI 解析层，不引入渲染层类型（映射在 bin 侧一行）。
     pub tui_mode: Option<String>,
 }
@@ -872,17 +877,21 @@ impl UiFlags {
         })
     }
 
-    /// **#124 CLI-7 ①(a)**：生效渲染模式名（解析期已白名单校验 ⇒ 缺省 `regular`）。
-    /// **#142 DOC-6**：渲染模式**生效名**——`--tui-mode` > `config.tuiMode` > 缺省 `regular`；
-    /// **缺省与未知值一律落 `regular`**：安全方向——不因配置写错就切进备用屏
-    /// （pi 对未知值收 fullscreen；业主实测裁定后改为缺省 regular，#166 后保持）。
+    /// **#124 CLI-7 ①(a)**：生效渲染模式名（解析期已白名单校验 ⇒ 缺省 `fullscreen`）。
+    /// **#142 DOC-6 / D-60**：渲染模式**生效名**——`--tui-mode` > `config.tuiMode` > 缺省 `fullscreen`；
+    /// **缺省与未知值一律落 [`TUI_MODE_DEFAULT`]**（业主 2026-10-21 裁定 A）：口径统一——
+    /// 「不知道你要什么，就按缺省来」。注意 `--tui-mode 乱写` 是**解析期 fail-loud**（报错退出），
+    /// 走不到这里；只有 **config.tuiMode 的未知值**静默回落到缺省。
+    /// 历史：2026-10-08 / 2026-10-18 两次业主裁定缺省 `regular` 时，未知值也落 `regular`
+    /// （当时理由是「备用屏是退化方向，配置写错不得静默切进去」）；缺省本身翻转后该理由的前提
+    /// 不再成立 ⇒ 改为「未知值 = 缺省值」。
     #[must_use]
     pub fn tui_mode_effective(&self, from_config: Option<&str>) -> &'static str {
         match self.tui_mode.as_deref().or(from_config) {
             Some("fullscreen") => "fullscreen",
             Some("regular") => "regular",
-            // 缺省与未知值一律落 `regular`（TUI_MODE_DEFAULT）：安全方向——
-            // 配置写错不得静默切进备用屏（丢 scrollback 的退化方向）。
+            // 缺省与未知值一律落 `TUI_MODE_DEFAULT`（D-60 裁定 A）：不静默择一个「第三种」
+            // 语义——未知值就是「没说要什么」⇒ 跟缺省一致。
             _ => TUI_MODE_DEFAULT,
         }
     }
@@ -1971,8 +1980,8 @@ mod tests {
         // 面外**必须拒**（防「哪面都收」的软弱实现）
         assert!(parse_args(["--mode", "json"]).is_err(), "TUI 面只收 tui");
         assert!(parse_args(["-a"]).is_err(), "审批旗属 -p 面专属");
-        // `--tui-mode` 白名单：其它值 fail-loud（两面同源校验），缺省 = regular（业主实机裁定）
-        assert_eq!(UiFlags::default().tui_mode_name(), "regular");
+        // `--tui-mode` 白名单：其它值 fail-loud（两面同源校验），缺省 = fullscreen（D-60 业主 2026-10-21 裁定）
+        assert_eq!(UiFlags::default().tui_mode_name(), "fullscreen");
         for bad in ["", "full", "FULLSCREEN"] {
             assert!(
                 parse_args([format!("--tui-mode={bad}")]).is_err(),
@@ -1989,7 +1998,7 @@ mod tests {
             panic!("应 TUI")
         };
         assert_eq!(ui.tui_mode_name(), "fullscreen");
-        // #142 DOC-6：生效名归并 = CLI > config > 缺省 **regular**（业主实测裁定；见常量注释）。
+        // #142 DOC-6 / D-60：生效名归并 = CLI > config > 缺省 **fullscreen**（见常量注释）。
         assert_eq!(
             ui.tui_mode_effective(None),
             "fullscreen",
@@ -2003,23 +2012,23 @@ mod tests {
         let d = UiFlags::default();
         assert_eq!(
             d.tui_mode_effective(None),
-            "regular",
-            "缺省 = inline 主屏（原生回滚；业主实机裁定）"
+            "fullscreen",
+            "缺省 = 备用屏（D-60：触发点已满足 ⇒ 与 pi/codex 对齐）"
         );
         assert_eq!(
-            d.tui_mode_effective(Some("fullscreen")),
-            "fullscreen",
-            "config 可显式开全屏"
+            d.tui_mode_effective(Some("regular")),
+            "regular",
+            "config 可显式回 inline 主屏"
         );
         assert_eq!(
             d.tui_mode_effective(Some("乱写")),
-            "regular",
-            "未知值 ⇒ 缺省 regular（安全方向：不因配置写错切进备用屏）"
+            "fullscreen",
+            "未知值 ⇒ 落缺省值（D-60 裁定 A：未知值 = 「没说要什么」）"
         );
         assert_eq!(
             ui.tui_mode_effective(Some("乱写")),
             "fullscreen",
-            "CLI 显式值必须被尊重（未知值只在缺省时才落 regular）"
+            "CLI 显式值必须被尊重（未知值只在缺省时才落缺省）"
         );
 
         // 窥视：读不到 / 坏 JSON / 无键 / 非字符串 ⇒ None；有值 ⇒ 取到。

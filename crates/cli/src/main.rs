@@ -1010,9 +1010,12 @@ fn cmd_tui(
         std::process::exit(2);
     }
     // TUI 会话（#94/#97）：终端 IO 薄壳 + 注入式回环（状态区/横线/输入框布局见 render::build_frame）。
-    // **缺省 = regular（inline 主屏）**：输出自然流入终端原生 scrollback（滚轮/搜索/复制白得）——
-    // 业主实机裁定（828b0ad + 2026-10-18 再确认，#166-block 曾临时翻 fullscreen 后回退）。
-    // 两种模式均走块驱动文档管线；`--tui-mode fullscreen` 为显式 opt-in（备用屏自绘 + leave_dump）。
+    // **缺省 = fullscreen（备用屏）**：与 pi / codex 缺省一致（ADR-024 **D-60**，业主 2026-10-21
+    // 裁定）；当年的两条否决理由均已消解——①屏内搜索 `ctrl+shift+f` 已落地（D-31/D-56）；
+    // ②滚轮每事件 0.5–2.5 ms（P1，原 164 ms）；另选中即复制（OSC 52）已对齐。
+    // `regular`（inline 主屏 + 终端原生 scrollback）降为**显式 opt-in**：`--tui-mode regular` /
+    // `config.tuiMode`；两种模式均走块驱动文档管线，fullscreen 退出走 `leave_dump` 把 transcript
+    // 打回主屏。**回退**：`args.rs::TUI_MODE_DEFAULT` 改回一行。
     let mode_from_config = soxbot_cli::args::peek_tui_mode(paths.root());
     let tui_mode = match ui.tui_mode_effective(mode_from_config.as_deref()) {
         "fullscreen" => TuiMode::Fullscreen,

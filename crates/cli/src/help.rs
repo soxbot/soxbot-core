@@ -324,7 +324,7 @@ pub const GROUPS: &[HelpGroup] = &[
             FlagHelp {
                 forms: &["--tui-mode"],
                 value: "<regular|fullscreen>",
-                desc: "regular=缺省，inline 主屏（输出进终端原生 scrollback）；fullscreen=备用屏，无 scrollback（历史回看退化）",
+                desc: "fullscreen=缺省，备用屏（自绘滚动 / ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）；regular=inline 主屏（输出进终端原生 scrollback，终端原生搜索/复制/回滚）",
             },
         ],
     },

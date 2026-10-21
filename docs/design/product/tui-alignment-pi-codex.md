@@ -23,8 +23,8 @@
 
 | 能力 | pi | codex | soxbot | 判定 |
 | --- | --- | --- | --- | --- |
-| 缺省模式 | `tuiMode` 缺省 **`fullscreen`**（备用屏 `?1049h`） | 备用屏；`--no-alt-screen` 切内联 | **`regular`**（内联主屏，进原生 scrollback） | **待业主裁定**（见 §4.1）；两条轨道均已可用（P0） |
-| 内联模式 | `tuiMode=regular` | `--no-alt-screen`（"preserving terminal scrollback history"） | `regular` | 对齐（三种入口都有内联档） |
+| 缺省模式 | `tuiMode` 缺省 **`fullscreen`**（备用屏 `?1049h`） | 备用屏；`--no-alt-screen` 切内联 | **`fullscreen`**（备用屏，自绘文档 + `leave_dump`）——**2026-10-21 翻转（ADR-024 D-60）** | **对齐** |
+| 内联模式 | `tuiMode=regular` | `--no-alt-screen`（"preserving terminal scrollback history"） | `regular`（**显式 opt-in**：`--tui-mode regular` / `config.tuiMode`） | 对齐（三种入口都有内联档） |
 | 内联档能力 | 输出进原生 scrollback；终端原生搜索/复制/回滚 | 同 | 同（`commit` + 活动区 `draw`；P0 已恢复） | 对齐 |
 | 备用屏滚动 | 自绘文档 + 视口；`PageUp/Down`（留 4 行重叠）、`ctrl+home/end`、滚轮 | 未验证 | 同（`page_step`/`to_top`/`to_bottom`/滚轮） | 对齐 |
 | 滚轮步长 | `WheelScrollAccelerator`：`auto` 档 `BURST_GAP_MS=5`/`GESTURE_GAP_MS=200`/`REFERENCE_GAP_MS=100`/`MAX_AUTO_LINES=6`；Alt ×5 | 未验证 | **逐参数 1:1 移植**（`scroll.rs`） | 对齐 |
@@ -87,24 +87,25 @@
 
 ## 5. 有意偏离清单（≠ 缺口，需在建档处写明）
 
-### 5.1 缺省模式取值（**已裁定：保持 `regular`；翻转触发点见下**）
+### 5.1 缺省模式取值（**已裁定：2026-10-21 翻转为 `fullscreen`**）
 
 **事实**：pi / codex 缺省都是备用屏（pi `tuiMode` 缺省 `fullscreen`；codex 缺省备用屏 + `--no-alt-screen` 切内联）。
-soxbot 现状缺省 `regular`（业主 2026-10-08 裁定「备用屏无原生回滚、自绘滚动不跟手」）。P0/P1 之后两条轨道均可用于
-（内联档渲染已恢复；备用屏滚动手感已对齐 pi）。
+soxbot 曾长期缺省 `regular`（业主 2026-10-08 / 2026-10-18 两次裁定，理由：「备用屏无原生回滚 + 自绘滚动不跟手 + 无法检索转录」）。
 
-**裁定（2026-10-20；业主「不知道怎么选」⇒ 由主 Agent 给规则）**：**缺省继续 `regular`**。依据：
+**裁定（2026-10-21，业主「开始 A」⇒ 翻转，ADR-024 **D-60**）**：**缺省翻成 `fullscreen`**（与 pi / codex 一致）；
+`regular` 降为**显式 opt-in**（`--tui-mode regular` / `config.tuiMode`，终端原生 scrollback 能力仍在）。依据（原定为翻转触发点的两条**均已满足**）：
 
-1. **能力差**：备用屏（fullscreen）**目前无法检索转录**——pi 靠 `ctrl+shift+f` 屏内搜索，本仓**未实现**（§6 backlog #2）；
-   内联档则直接可用**终端原生搜索 / 复制 / 回滚**。在屏内搜索落地前把缺省切到 fullscreen 是**净损失**。
-2. **对齐面不受影响**：「对齐 pi/codex」的实质要求是**行为与呈现**（块 / markdown / 键位 / 滚动 / 选中）——两条轨道现已对齐；
-   缺省值只是一个默认入口，两档均可一键切（`--tui-mode` / `config.tuiMode`）。
-3. **可逆**：改值仅 `args.rs::TUI_MODE_DEFAULT` 一行 + 文档，无迁移成本。
+1. **屏内搜索已落地**：`ctrl+shift+f` + `enter`/`shift+enter` 跳转 + 框内光标/可点按钮（D-31/D-56）⇒
+   「备用屏无法检索转录」不再是事实（旧口径里的「净损失」消失）。
+2. **滚动已跟手**：滚轮每事件 **0.5–2.5 ms**（P1 后；PTY 8/8 有反应）——原 164 ms。
+3. **选中即复制**（OSC 52，缺省 true）与 **退出 dump transcript**（`leave_dump`）均已对齐 ⇒ 退出后终端原生搜索/复制照常可用。
 
-**翻转触发点**（满足任一条即重开此裁定）：
+**未知值口径（D-60 裁定 A）**：`config.tuiMode` 的未知值**落缺省值**（不再特判回 `regular`）；`--tui-mode 乱写` 仍解析期 fail-loud。
 
-- **§6 backlog #2（屏内搜索）落地且 PTY 验证通过**；或
-- 业主实机使用后认为「就需要备用屏那种干净全屏」⇒ 一句话推翻本条。
+**回退**：`args.rs::TUI_MODE_DEFAULT` 改回一行；或用户单次用 `--tui-mode regular` / `config.tuiMode`。
+
+**已知残余**（不阻塞本裁定）：空文档（无任何块）时 `ctrl+shift+f` 的搜索框**画不出来**——`window.len() >= box_lines.len()` 守卫
+使不足 3 行的文档窗口跳过覆盖（键位仍被吞）⇒ 表现「按了没反应」；有内容后正常（见 §6 backlog）。
 
 ### 5.2 终端感知的滚轮加速判据
 
@@ -153,6 +154,13 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 7. 内联图片呈现（`terminal.images` 等价物）；`fullscreenExitOutput=resume-hint` 档。
 8. 双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）。
 9. 中文**按词**切分（现为登记的字符类近似，ADR-024 **D-57**）。
+
+10. **空文档时搜索框画不出来**（2026-10-21 D-60 实测发现；低-中）：`ctrl+shift+f` 开搜索后，
+    搜索框经 `window[start+k] = box_line` 覆盖**文档窗口末 3 行**，但有守卫 `window.len() >= box_lines.len()`
+    ⇒ **文档不足 3 行**（空会话 / 刚启动 / `--no-session` 未发消息）时**整框跳过**，而查询键已被吞 ⇒
+    用户看到的是「按了没反应」（可再按一次关掉，无数据损坏）。有内容后正常。
+    修法候选：窗口不足时在**尾部补空行**至 `box_lines.len()`（doc 区屏幕高度 ≥3 恒成立）；或照 pi 把搜索框做成
+    **屏幕底部 overlay**（与文档行数解耦）。守卫：PTY（空文档 → `ctrl+shift+f` → 必见 `↑ shift+enter`）。
 
 ## 7. 验收口径（本域改动一律照此）
 

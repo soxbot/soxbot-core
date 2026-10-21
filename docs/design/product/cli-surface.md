@@ -132,7 +132,7 @@
 | **输出与集成** | `--mode <json\|rpc>` | M1c |
 | **输出与集成** | `--export <in> [out]` | M1a |
 | **界面与运行态** | `--theme <名称>`、`--use-theme <名称>`、`--no-themes`、`--verbose`、`--offline` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 已入库**） |
-| **TUI** | `--tui-mode <regular\|fullscreen>` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 ①(a) 已入库**；**缺省 = `regular`**（#112-P6a inline 主屏，输出进终端**原生 scrollback** ⇒ 系统滚动/搜索/复制可用）；`fullscreen` = **显式 opt-in**（备用屏 + 自绘文档，见 #142 与下文差异）） |
+| **TUI** | `--tui-mode <regular\|fullscreen>` | M1a（**✅ [#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7 ①(a) 已入库**；**缺省 = `fullscreen`**（**ADR-024 D-60**，2026-10-21 翻转：与 pi/codex 缺省对齐；自绘文档 + `ctrl+shift+f` 屏内搜索 + 退出 dump transcript）；`regular` = **显式 opt-in**（#112-P6a inline 主屏，输出进终端**原生 scrollback** ⇒ 系统滚动/搜索/复制可用）） |
 | **元信息** | `--`、`-h, --help`、`-v, --version` | M1a |
 
 > **`@path` 与 stdin 的语义（[#132](https://github.com/soxbot/soxbot-core/issues/132)；业主 2026-10-05 裁定 **(b)**）**：
@@ -218,12 +218,12 @@
 > - **已入库**：**CLI-7 部分**（`--theme <名称>` / `--no-themes` / `--verbose` / `--offline`）——
 >   语义见 §6.3；`--offline` 在 **TUI 每轮重放**（TUI 每轮重读 `config.json`，不重放会被冲掉）。
 >   - **②(a) 已入库**：`--use-theme <名称>` = `--theme` 的**别名**（同一槽；不一致 ⇒ 报错）。
->   - **①(a) 已入库**：`--tui-mode <regular|fullscreen>`（**缺省 `regular`** = #112-P6a 的 inline
->     主屏 ⇒ **零行为变化**；`fullscreen` = 备用屏 + 自绘文档）。值白名单**两面同源**校验，其它值 fail-loud。
+>   - **①(a) 已入库**：`--tui-mode <regular|fullscreen>`（**缺省 `fullscreen`**（ADR-024 D-60）；
+>     `regular` = #112-P6a 的 inline 主屏，进终端原生 scrollback）。值白名单**两面同源**校验，其它值 fail-loud。
 >     **DOC-1（[#143](https://github.com/soxbot/soxbot-core/issues/143)）+ DOC-2（[#144](https://github.com/soxbot/soxbot-core/issues/144)）
 >     已把 `fullscreen` 做成可用形态**：自绘文档 + **滚动交互**（PageUp/Down / `ctrl+home|end` / 滚轮 +
->     滚动条）+ 退出 dump transcript（⇒ 退屏后原生搜索/复制可用）；**缺省仍 `regular`**，
->     缺省切换后置 DOC-5。语义与差异（D-24～D-37）见 §6.3 与 [ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)。
+>     滚动条）+ 退出 dump transcript（⇒ 退屏后原生搜索/复制可用）；**缺省已于 2026-10-21 翻为 `fullscreen`**
+>     （**ADR-024 D-60**；`regular` 降为显式 opt-in）。语义与差异（D-24～D-37）见 §6.3 与 [ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)。
 > - **已入库（#124 CLI-8 附录）**：`--`（结束选项解析）。**作用域 = `-p` 面**（本仓**只有该面**
 >   有位置参数）：① `soxbot -p -- <目标>`（`--` 可省，目标槽本就吃字面）；② **`soxbot -p <目标> -- <文本…>`
 >   —— `--` 之后 token **一律字面**（不再当旗 ⇒ 可传以 `-` 开头的提示词；也**不**再按 `@` 解释成附件，
@@ -268,13 +268,13 @@
 >   不静默假装联网可用）。**登记差异**：pi 的 `--offline` 还含「模型目录自动刷新」——本仓**没有**
 >   任何自动网络活动（无目录刷新/无自更新检查）⇒ 本仓 `--offline` 的覆盖面 = **net 组**。
 > - `--theme` / `--no-themes` 在 **`-p` 面**（无界面）**如实提示不生效**（stderr），不静默假生效。
-> - `--tui-mode <regular|fullscreen>`：渲染模式。**缺省 `regular`**（业主 2026-10-08 实机裁定：备用屏无原生回滚 ⇒ 自绘滚动不跟手；高频刚需优先）——
->   输出块经 `commit` 流入**终端原生 scrollback**，滚轮回看 / 终端搜索 / 复制历史可用。
->   `fullscreen` = **备用屏 + 自绘文档**（显式 opt-in）。面同源白名单校验，其它值 **fail-loud**
->   （不静默落 `regular` 让人以为 `fullscreen` 生效了）。
+> - `--tui-mode <regular|fullscreen>`：渲染模式。**缺省 `fullscreen`**（ADR-024 **D-60**，2026-10-21 业主裁定翻转：`ctrl+shift+f` 屏内搜索已落地 + 滚轮 1.0–2.5 ms ⇒ 当年两条否决理由均消解；与 pi/codex 缺省对齐）——
+>   备用屏 + 自绘文档，页面滚动/滚动条/选中复制（OSC 52）齐备，退出 dump transcript 回主屏。
+>   `regular` = **显式 opt-in**（inline 主屏）：输出块经 `commit` 流入**终端原生 scrollback**，滚轮回看 / 终端搜索 / 复制历史可用。
+>   面同源白名单校验，其它值 **fail-loud**（不静默择一让人以为另一个生效了）；`config.tuiMode` 的**未知值落缺省值**（D-60 裁定 A）。
 >   **2026-10-20 P0**：regular 档的 `draw`+`commit` 两支曾于 `#166-block` 被删（当时缺省已翻 fullscreen）⇒
 >   首帧后活动区永不重绘、输出永不落 scrollback（业主实测「启动后输入任何东西都没反应」）；已恢复（写出口统一
->   交渲染线程，不破 #166-render-thread 不变量）。**两条轨道现均可用于**；缺省取值**已裁定：继续 `regular`，翻转触发点 = 屏内搜索（backlog #2）落地**（参见总账 §5.1）。
+>   交渲染线程，不破 #166-render-thread 不变量）。**两条轨道现均可用于**；缺省取值**已裁定：2026-10-21 翻转为 `fullscreen`（触发点=屏内搜索落地+滚动跟手，均已满足；ADR-024 D-60）**（参见总账 §5.1）。
 > - **`fullscreen` 现状（[#143](https://github.com/soxbot/soxbot-core/issues/143) DOC-1 起；[ADR-024](../decisions/adr-024-tui-render-model-document-viewport.md)）**：
 >   进屏 = `?1049h` + **禁自动换行 `?7l`** + 清屏；每帧**整屏差分重绘**（同步输出 `?2026h/l` 包裹，
 >   宽度由文档层保证）；**退出时把 transcript 逐行 dump 回主屏**（`preserveScreen:false` 语义）
@@ -304,7 +304,7 @@
 >   差异：双击选词/三击选行 = **D-41**、拖到边缘自动滚动 = **D-42**、复制提示非浮层 = **D-47**；
 >   **hover 态 = D-46 已于 2026-10-20 P1 收口**（滚动条 `auto` 档 hover/拖拽常驻可见）。
 > - **配置面（[#148](https://github.com/soxbot/soxbot-core/issues/148) DOC-6；pi 同名键）**：`config.json` 的
->   `tuiMode`（缺省 `regular`；写 `fullscreen` 才进备用屏）、`fullscreenScrollbar`（`auto` 缺省 / `always` / `hidden`）、
+>   `tuiMode`（缺省 `fullscreen`（ADR-024 D-60）；写 `regular` 回 inline 主屏）、`fullscreenScrollbar`（`auto` 缺省 / `always` / `hidden`）、
 >   `fullscreenWheelScrollLines`（`auto` 缺省或数值 1..=100）、`fullscreenCopyOnSelect`（缺省 `true`）；
 >   归并优先级 = **CLI 旗 > `config.json` > pi 缺省**；未知 `tuiMode` 值一律按 `fullscreen`（**照 pi，不 fail-loud**）。
 > - **回放（[#147](https://github.com/soxbot/soxbot-core/issues/147) DOC-5）**：`--resume <id>` / `--continue` 或

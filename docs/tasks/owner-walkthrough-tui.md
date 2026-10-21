@@ -70,7 +70,7 @@ export JINGYUAN_API_KEY=…                    # ~/.soxbot/config.json 已配 pr
 | D-2 | `TERM=dumb ./target/release/soxbot` | 同上（或给明示降级提示） | ☐ |
 | D-3 | `echo 你好 \| ./target/release/soxbot -p` | **纯文本输出**（无 ANSI/无框），管道友好 | ☐ |
 | D-4 | `./target/release/soxbot -p 你好 > /tmp/o.txt` 后 `cat -v /tmp/o.txt` | 无转义残留（`^[[` 不该出现） | ☐ |
-| D-0 | **直接 `./target/release/soxbot`（不加任何旗）** | **缺省 = inline 主屏（`regular`）**：输出进终端**原生 scrollback** ⇒ 滚轮/触摸板滚动、`cmd+F` 搜索、拖选复制全用**终端自带行为**；退出后历史仍在 scrollback 里。要试全屏（自绘文档 + 历史块可折叠 + 滚动条）：`--tui-mode fullscreen`（其滚动是自绘的、macOS 上每个滚轮事件 1 行 = 已知较慢） | ☐ |
+| D-0 | **直接 `./target/release/soxbot`（不加任何旗）** | **缺省 = 备用屏（`fullscreen`，2026-10-21 翻转，ADR-024 D-60）**：自绘文档 + 滚轮/PageUp/Down + 滚动条 + `ctrl+shift+f` 屏内搜索 + 选中即复制（OSC 52）；退出时 dump transcript 回主屏。要试 inline 主屏（输出进终端**原生 scrollback** ⇒ 终端自带滚动/`cmd+F`/拖选复制）：`--tui-mode regular` | ☐ |
 | D-0a | `config.json` 试四个键：`tuiMode`（写 `fullscreen` 才进备用屏）、`fullscreenScrollbar`（`auto`/`always`/`hidden`）、`fullscreenWheelScrollLines`（`auto` 或 1..=100）、`fullscreenCopyOnSelect`（`false` 时拖选不复制） | 各自生效；写错值不崩（`tuiMode` 未知值落缺省 `regular`，不因写错就进备用屏） | ☐ |
 | D-5 | `--tui-mode fullscreen` 启动 → 让模型跑一轮 → 退出 | 备用屏可用；**退出后主屏应得到完整 transcript**（可搜索/复制；DOC-1 #143 已修）；**屏内滚动已接线**（DOC-2 #144：PageUp/PageDown、`ctrl+home`/`ctrl+end`、滚轮、右上滚动条） | ☐ |
 | D-5a | fullscreen 下**滚动**：多跑几轮让内容溢出 → PageUp / 滚轮上推 / `ctrl+end` | 整页上滚（留 4 行重叠）；滚轮可用（macOS 本地每次 1 行属**预期**，见 §5）；右列出现滚动条（滚动后约 1 s 内可见）；`ctrl+end` 回底部 | ☐ |

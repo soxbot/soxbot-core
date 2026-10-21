@@ -4498,9 +4498,9 @@ pub fn run_tui(
                     committed_lines = total_lines;
                 }
             } else {
-                // **regular（缺省）**：完整行渲染后 commit 进**终端原生 scrollback**
+                // **regular（显式 opt-in；D-60 起缺省为 fullscreen）**：完整行渲染后 commit 进**终端原生 scrollback**
                 // （#112-P6a 口径）。#166-block 为消除“两个 stdout 写者”把这一支与
-                // 每帧 `draw` 一起删掉了，但 03b1b41 又把缺省翻回 regular ⇒ 缺省模式下
+                // 每帧 `draw` 一起删掉了，但 03b1b41 又把缺省翻回 regular（当时）⇒ 该档下
                 // 输出永不落 scrollback、活动区永不重绘（打字看不见）——
                 // 2026-10-20 P0 恢复（`Terminal` 侧已改为经渲染线程写出，不破不变量）。
                 let (w, _) = backend.size();
@@ -4740,7 +4740,7 @@ pub fn run_tui(
                 );
             }
         } else {
-            // **regular（缺省）**：活动区（输入框/状态栏/流式尾部）每帧重绘。
+            // **regular（显式 opt-in；D-60 起缺省为 fullscreen）**：活动区（输入框/状态栏/流式尾部）每帧重绘。
             // #166-block 删掉了这一支（当时 `Terminal::draw` 直写 stdout，会与渲染
             // 线程争写）；现已改为经渲染线程写出 ⇒ 恢复后不破不变量。
             let _ = backend.draw(&ctx);
@@ -5240,10 +5240,11 @@ mod tests {
         )
     }
 
-    /// **P0 回归守卫（2026-10-20）**：regular（**缺省**）模式下，键入必须**重绘活动区**。
+    /// **P0 回归守卫（2026-10-20）**：regular 模式下，键入必须**重绘活动区**
+    /// （**显式 opt-in**——D-60 业主 2026-10-21 起缺省为 fullscreen；本守卫走显式 regular 路径）。
     ///
     /// 背景：#166-block 为消除“两个 stdout 写者”删掉了主循环里的 regular `draw`，
-    /// 而 03b1b41 又把缺省模式翻回 regular ⇒ 首帧之后活动区永不刷新——
+    /// 而 03b1b41 又把缺省模式翻回 regular（当时）⇒ 该档首帧之后活动区永不刷新——
     /// 表现就是“启动后输入任何东西都没反应”（业主实机必现）。
     /// 守卫口径：**只看活动区帧**（`frames_only_contain`）——输入回显只可能在这里；
     /// `frames_contain` 会把 fullscreen 的 docs/dump 也算进来，不够尖锐。

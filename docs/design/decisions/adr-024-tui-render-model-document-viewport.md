@@ -52,12 +52,15 @@
 按一次键，**已归档的历史工具块也随重排**（fullscreen 下 D-14 消解）。
 regular 模式沿用旧语义（并保留原文回显，注明「已滚动上去的块不再变化」）。
 
-### 决策 5：缺省仍是 `regular`（缺省切换后置 **DOC-5**）
+### 决策 5：缺省 = `fullscreen`（**2026-10-21 翻转，见 D-60**；翻转前后置 **DOC-5**）
 
-- fullscreen 的**滚动交互**在 DOC-2、**鼠标选择**在 DOC-4 ⇒ 链未齐备前翻缺省等于**主动制造能力回退**。
-- 因此 DOC-1～DOC-4 期间 fullscreen 为**显式 opt-in**（`--tui-mode fullscreen`）；
-  **regular 路径零改动**（`fullscreen` 判定一次，文档管线完全不参与）⇒ #141 行为逐字节保真。
-- 这是对 Epic #142 DOC-1 行「含缺省切换」的**范围调整**，已在该 Issue 正文与收口评论中明示（业主可叫停）。
+- **原文（已废止）**：DOC-1～DOC-4 期间 fullscreen 为**显式 opt-in**（`--tui-mode fullscreen`），
+  缺省保持 `regular`——理由：fullscreen 的滚动交互（DOC-2）/ 鼠标选择（DOC-4）链未齐备、
+  且**无屏内搜索**（backlog#2 未落地）⇒ 翻缺省等于主动制造能力回退。
+- **现状（D-60）**：两条否决理由**均已消解**（`ctrl+shift+f` 屏内搜索已落地；滚轮每事件
+  0.5–2.5 ms，原 164 ms；选中即复制 OSC 52 已对齐）⇒ 缺省翻 `fullscreen`，与 pi / codex 一致；
+  `regular`（inline 主屏 + 终端原生 scrollback）降为**显式 opt-in**。
+- 这是对 Epic #142 DOC-1 行「含缺省切换」的**兑现**（曾以范围调整延后）。
 
 ### 决策 6：视口独立成模块（滚动交互 = DOC-2）
 
@@ -142,7 +145,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | --- | --- |
 | **行缓存**（消 **D-38** 的每帧成本） | `RowCache` 失效键 = `(文档版本, 宽度, home, 呈现态版本, 色觉开关)`；`TuiDocument` 每处改动 +1 版本，`tui_theme::revision()` 在主题/色彩模式变更时 +1 |
 | **实测** | 万块**冷帧 47.4 ms → 命中帧 0.001 ms**；500 块命中帧亦 ≈ 0 |
-| **缺省模式** | **`regular`**（inline 主屏 = 终端原生 scrollback）。⚠️ DOC-6 曾照 pi `getTuiMode()` 翻成 `fullscreen`；**业主 2026-10-08 实机裁定改回 `regular`**（原话意：自带滚动不跟鼠标滚轮/系统滚动、且很慢）⇒ `fullscreen` 为**显式 opt-in**（`--tui-mode fullscreen` / `config.tuiMode`）。未知值落缺省 `regular`（安全方向：不因配置写错就切进备用屏） |
+| **缺省模式** | **`fullscreen`**（备用屏 + 自绘文档 + `leave_dump`；**ADR-024 D-60**，2026-10-21 业主裁定翻转 ⇒ 与 pi/codex 缺省对齐）。历史：DOC-6 照 pi 翻 `fullscreen` → 2026-10-08 业主改回 `regular`（自带滚动不跟手、且无法检索转录）→ 2026-10-18 再确认 → **2026-10-21 翻回 `fullscreen`**（两条理由均已消解：`ctrl+shift+f` 屏内搜索落地、滚轮 1.0–2.5 ms）。`regular` 为**显式 opt-in**（`--tui-mode regular` / `config.tuiMode`）。未知值**落缺省值**（D-60 裁定 A） |
 | **归并优先级** | `--tui-mode` > `config.json: tuiMode` > 缺省（`fullscreen`）；逃生舱 `--tui-mode regular` = #141 行为 |
 | **配置面**（照 pi 同名键） | `tuiMode`；`fullscreenScrollbar` = `auto`(缺省)/`always`/`hidden`；`fullscreenWheelScrollLines` = `auto`(缺省)/数值(夹 1..=100)；`fullscreenCopyOnSelect` = 缺省 **true** |
 | **开终端前只窥视 `tuiMode`** | 模式决定终端进入方式，而 config 的**完整校验/报错路径**必须在终端之后（既有契约：无 tty ⇒ 「终端初始化失败」exit 1）⇒ `args::peek_tui_mode()` **只读不校验**，真校验仍归 `Config::load` |
@@ -162,7 +165,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **P1-b：滚动条 hover** | `auto` 档可见性补 **hover / 拖拽**（pi `scrollbarActive` 会取消隐藏定时器）、活动态（粗滑块）改为**只由 hover/拖拽**决定；新增 `Key::MouseMove`——此前 `MouseEventKind::Moved` 被丢成 `Key::Other`，开着 `?1003h` any-motion 却永远没有 hover ⇒ 指针还没到最右列滚动条已淡出（**收口 D-33/D-46**）。 |
 | **P1-c：终端感知的加速判据（**有意偏离 pi**，见 D-54）** | pi 的 `terminalAcceleratesWheel()` 只判 `macOS && !SSH`，隐含「本地 macOS 终端会替应用加速」；kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper 在鼠标上报模式下每档只发一个事件 ⇒ `auto` 恒 1 行/事件。新增命知终端列表（`TERM`/`TERM_PROGRAM` + `KITTY_WINDOW_ID`/`GHOSTTY_RESOURCES_DIR`）⇒ 这些终端走 pi 的自适应加速器；**其余终端行为与 pi 完全一致**。 |
 | **量化** | 每事件延迟 **164 ms → 0.5–2.5 ms**；位移 A/B：无终端信息 **1.0 行/事件（pi 一致）**、Ghostty/kitty **3.0 行/事件**；滚动条 hover 端到端（初始隐藏 → hover 出 `█` → 离开 1.6 s 淡出）。守卫均做**变异验证**（掐掉修复即红）。 |
-| **缺省模式取值** | **已裁定：缺省继续 `regular`（2026-10-20）**。依据：备用屏档靠 pi `ctrl+shift+f` 屏内搜索，本仓**未实现**（总账 §6 backlog #2）⇒ 内联档能用终端原生搜索/复制/回滚，**在搜索落地前切 fullscreen 是净损失**；两档行为均已对齐 pi，缺省只是一个入口。**翻转触发点**：总账 backlog #2 落地并 PTY 验证通过，或业主实机后要求干净全屏。改值仅 `args.rs::TUI_MODE_DEFAULT` 一行。 |
+| **缺省模式取值** | **已裁定：缺省 `fullscreen`（2026-10-21 翻转，见 D-60）**。依据：两条旧否决理由均已消解——① 备用屏档的 pi `ctrl+shift+f` 屏内搜索**已落地**（总账 §6 backlog #2 收口，D-31/D-56）⇒ 不再是「内联档能终端搜索而备用屏不能」的净损失；② 自绘滚动已跟手（滚轮每事件 1.0–2.5 ms，P1 前 164 ms）；③ 选中即复制（OSC 52）已对齐。`regular` 降为显式 opt-in（`--tui-mode regular` / `config.tuiMode`），终端原生 scrollback 能力仍在。**回退**：`TUI_MODE_DEFAULT` 改回一行 |
 
 ## 3. 与 pi 的差异（登记）
 
@@ -196,7 +199,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-49**（DOC-5） | **思考块不持久化** ⇒ 回放无思考块（pi 会话文件含 thinking） | 后置 |
 | **D-50**（DOC-5） | 回放后钉底；pi 的 `followEnd` 配置面未做 | DOC-6 |
 | **D-51**（DOC-5） | 回放**全量重建**（长会话首屏慢），无增量/分页 | 后置 |
-| **D-52**（业主裁定） | **缺省渲染模式 = `regular`**（与 pi 缺省 `fullscreen` **不同**）：业主实机实测「自带滚动不跟鼠标滚轮/系统滚动、很慢」⇒ 高频刚需（原生滚动/搜索/复制）优先。**2026-10-20 追认**：依据改写为「备用屏档无屏内搜索（D-31 未落地）⇒ 切 fullscreen 是净损失」；**翻转触发点 = D-31（屏内搜索）落地并 PTY 验证通过** | 已按裁定实施；`fullscreen` 保留 opt-in |
+| **D-52**（业主裁定） | **缺省渲染模式 = `regular`**（与 pi 缺省 `fullscreen` **不同**）：业主实机实测「自带滚动不跟鼠标滚轮/系统滚动、很慢」⇒ 高频刚需（原生滚动/搜索/复制）优先。**2026-10-20 追认**：依据改写为「备用屏档无屏内搜索（D-31 未落地）⇒ 切 fullscreen 是净损失」；**翻转触发点 = D-31（屏内搜索）落地并 PTY 验证通过** | **已被 **D-60** 取代（2026-10-21）**：触发点已满足 ⇒ 缺省翻 `fullscreen`。本条保留为历史依据 |
 | ~~**D-53**~~（**已撤回**：非差异） | 全屏滚轮「每事件 1 行」= **pi 同口径**（pi 源码实测：`WheelScrollAccelerator` 构造 `accelerate=!terminalAcceleratesWheel()`，`terminalAcceleratesWheel()` = `darwin && 无 SSH_*` ⇒ **macOS 本地 `next()` 恒返回 1**；Linux/SSH 才按连滚间隔提速 ≤6 行）。本仓为 1:1 移植（`shell-tui/src/scroll.rs`）。**要更快不必偏离 pi**：`fullscreenWheelScrollLines`（`auto` 缺省／`1..=100`，pi 同名键同夹取）。⚠️ **2026-10-20 P1 追加**：该「pi 同口径」只在**终端确实替应用加速**时成立；对 kitty / Ghostty 等不成立的终端，本仓**有意偏离**（见 **D-54**） | **非差异（终端感知部分见 D-54）** |
 | **D-54**（2026-10-20 P1，**有意偏离 pi**） | **滚轮加速判据「终端感知」**：pi 的 `terminalAcceleratesWheel()` 只判 `macOS && !SSH`，隐含「本地 macOS 终端会把系统加速过的增量逐行吐给应用」（Terminal.app / iTerm2 成立）；但 **kitty / Ghostty / VS Code / Alacritty / WezTerm / Hyper 在鼠标上报模式下每个档位只发一个事件** ⇒ `auto` 档恒 1 行/事件。本仓扩展为：命知上述终端（`TERM`/`TERM_PROGRAM` + `KITTY_WINDOW_ID`/`GHOSTTY_RESOURCES_DIR`）⇒ 视为**不加速** ⇒ 走 pi 的自适应加速器；**其余终端保持 pi 原判据与行为不变**。理由：pi 判据的语义是「终端已加速 ⇒ 不得再迭加」（双倍加速会发飘），只有在**确定不加速**时才启用；偏离面最小、可逐一列举、有单测钉住 | 恢复路径：只删 `terminal_is_known_non_accelerating()` 的命中列表即可回退到 pi 原判据 |
 
@@ -207,6 +210,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-58**（2026-10-20 渲染对齐片） | **块 idiom —— 已对齐 pi（收口）**：`push_user_block` = pi `UserMessageComponent`（`Markdown(text, padX=1, padY=1, {fg:userMessageText, bg:userMessageBg})`：无 `❯` badge、左 1 列 padding、上下各 1 行**块体空行**、每行 bg 铺满）；`push_thinking_block` = pi `assistant-message.js`（`Markdown({color:thinkingText, italic:true})`：**无 badge、无块背景**——pi 主题表无 `thinkingBg`）；`open_block`（**流式未提交块**）同步去 badge，消除「流式带 badge、提交后消失」。工具块早在 #136 TUI-4 即为 pi 形态（`Box(1,1,bg)` + 1 列缩进 + `bold(toolTitle)`，**无 badge**）。**降级档**：`NO_COLOR`（`enabled()==false`）时 user/流式块回落 badge 形态——无色时 `❯`/`…` 是唯一的角色信号。**保留差异**：①思考**时长**（pi 无）只在 `ctrl+t` 折叠标签（`思考 (3.2s)`）里显示，可见时不占正文；②折叠标签文案本地化为 `思考`（pi 默认 `Thinking...`）；③pi 的 `paragraph` 也补段后空行，本仓逐行渲染**无法**区分「段落续行」与「新段落」⇒ 段后空行仍由源文本承担（结构块已按 pi 口径补，见 `pi_block_spacing_and_hr_cap`） | 块背景 token 与 pi 同表（`userMessageBg`/`customMessageBg`/`toolPendingBg`/`toolSuccessBg`/`toolErrorBg`）⇒ 形态对齐后**视觉同构**；变异验证见 `pi_block_idiom_user_thinking_and_degradation`（掐掉 pi 分支 ⇒ 守卫变红）；PTY 实测：`❯` 渲染件 0 处（2 处均为会话内容自述）、`userMessageBg` 行 5173 行且 5065 行 padX=1、工具块 bg 10081 行 |
 | **D-57**（2026-10-20 item 3） | **按词移动/删除的「词」边界**：pi 用 `Intl.Segmenter`（word granularity，**中文按词典分词**）+ `PUNCTUATION_REGEX`；本仓用**字符类等价**（空白 / ASCII 标点 / 其余）⇒ **整个汉字串算一个「词」**（pi 会按词切）。ASCII 场景两者一致 | 登记的已知差异；若需中文按词切，后置（需词典/断词依赖） |
 | **D-59**（2026-10-21 业主实测；Epic #112） | **commit 路径的折行义务（缺陷修复）**：`render_committed_block_colored` 的**兜底分支**（非 markdown 普通行）与**代码块行**原先**原样 push、不折行**；而 **regular 模式 autowrap 是开的**（只有 fullscreen 发 `?7l` 禁自动换行）⇒ 超宽行被**终端自己折行**：行尾多出换行 + 内容错位 + 块间幻影空行（业主口径：「前面有空格的输出 ⇒ 行尾多一个空格并换行 / 有背景显错位 / 行间有空行」）。判定根因：`is_markdown_line`/`has_inline_marker` 对「**前导空格 + 无标记的普通行**」均为 false ⇒ 必走兜底。修法：新增 `wrap_if_overwide`（行宽合规 ⇒ **逐字节原样**、超宽 ⇒ SGR-aware `wrap_ansi`），应用于上述两条**文本保真**分支；**已着色 / 预铺满 bg 的行不动**（`paint_bg_line` 行本就满宽，切开会破背景）。**教训**：regular 模式下「行宽由文档层保证」这条 D-3 要求，对**保真分支**也必须成立 | **已修**。守卫 `markdown::tests::committed_block_wraps_plain_and_code_lines`（含前提断言 + 合规行逐字节不变）；**变异验证**：掐掉修复 ⇒ 守卫红（报「普通行不得超宽」）。**PTY 同 harness 前后对照**（mock provider，canned 行 154 列 / 30×100）：修复前写段 **160 列**（超出 60 列 ⇒ 终端折行）→ 修复后 **0 条内容超宽写段** |
+| **D-60**（2026-10-21 业主裁定「开始 A」） | **缺省渲染模式翻转为 `fullscreen`**：`args.rs::TUI_MODE_DEFAULT` 由 `"regular"` → `"fullscreen"`；`regular` 降为显式 opt-in（`--tui-mode regular` / `config.tuiMode`）。**未知值口径（裁定 A）**：`config.tuiMode` 的未知值**落缺省值**——旧口径「未知值一律落 `regular`（安全方向：备用屏是退化方向）」的前提随翻转已不成立；`--tui-mode 乱写` 仍是**解析期 fail-loud**（走不到回退）。**依据**（总账 §5.1 预设的翻转触发点已满足）：① 屏内搜索 `ctrl+shift+f` 已落地（D-31/D-56）⇒ 当年「备用屏无法检索转录」不再是事实；② 滚轮每事件 **1.0–2.5 ms**（P1 后；PTY 8/8 有反应）⇒ 当年「自绘滚动不跟手（164 ms）」已消解；③ 选中即复制（OSC 52）已对齐 ⇒ 与 pi（`tuiMode` 缺省 `fullscreen`）/ codex（缺省备用屏）**缺省取值对齐** | **已实现**。守卫 `args::tests::cli7d_every_flag_parses_on_the_right_faces`（缺省名、`effective(None)`、config 显式回 `regular`、未知值落缺省）；**变异验证**：常量改回 `regular` ⇒ 守卫红（`left: "regular" right: "fullscreen"`）。**PTY 实测**（真二进制 / 30×100）：缺省启动即 `?1049h` + `?7l`、`ctrl+shift+f` 出搜索框、滚轮 8/8（1.0–2.5 ms）、`ctrl+c` 退出见 `?1049l` + dump transcript（853 B）、`--tui-mode regular` 全程无 `?1049h`（逃生通道完好）。**回退**：常量改回一行 |
 
 > D-14 在 fullscreen 下**已消解**（决策 4）；regular 下仍成立。D-20（流式不重排结构）仍在。
 
