@@ -388,10 +388,7 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
         }
         if let Some(rest) = trimmed.strip_prefix("## ") {
             out.extend(wrap_ansi(
-                &spans_to_ansi(&[Span::new(
-                    join_sgr("1", sc.pick(&sc.heading)),
-                    rest,
-                )]),
+                &spans_to_ansi(&[Span::new(join_sgr("1", sc.pick(&sc.heading)), rest)]),
                 width,
             ));
             pending_blank = true;
@@ -399,10 +396,7 @@ pub fn render_markdown_colored(text: &str, width: usize, sc: &SyntaxColors) -> S
         }
         if let Some(rest) = trimmed.strip_prefix("# ") {
             out.extend(wrap_ansi(
-                &spans_to_ansi(&[Span::new(
-                    join_sgr("1;4", sc.pick(&sc.heading)),
-                    rest,
-                )]),
+                &spans_to_ansi(&[Span::new(join_sgr("1;4", sc.pick(&sc.heading)), rest)]),
                 width,
             ));
             pending_blank = true;
@@ -1241,7 +1235,10 @@ mod tests {
             out.contains("1;4;38;2;167;152;215"),
             "H1 应 heading 色 + 粗 + 下划线：{out}"
         );
-        assert!(!out.contains("# 标题"), "H1 不带 `#` 前缀（pi 口径）：{out}");
+        assert!(
+            !out.contains("# 标题"),
+            "H1 不带 `#` 前缀（pi 口径）：{out}"
+        );
         // 引用 = `mdQuote` 色 + **斜体**（pi `quote(italic(…))`）。
         assert!(out.contains("3;38;2;126;136;142"), "引用应加斜体：{out}");
         assert!(
