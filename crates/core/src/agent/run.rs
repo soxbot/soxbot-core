@@ -152,11 +152,15 @@ impl<'a> AgentLoop<'a> {
         let mut final_text = String::new();
         // #134：① 结论的原料 = **最后一段非空轮次**的文本（≠ 跨轮累加的 final_text）。
         let mut final_answer = String::new();
-        // #108-T5：跨轮真实用量累计（provider 真值优先；无 ⇒ 估算诚实回落）。
-        let mut cumulative_real: u64 = 0;
         // #136 TUI-2：累计真实 input/output（footer 的 `↑in ↓out`；0 = 本次无真值）。
+        // ★ 语义 = **计费量**（各轮 input+output 之和）⇒ 只喂计数段。
+        //   **不得**再拿它当上下文占用（两者量纲不同：累计量 ÷ 窗口 必然 >100%，#173）。
         let mut cumulative_in: u64 = 0;
         let mut cumulative_out: u64 = 0;
+        // #173：**上下文占用**（最近一轮请求的 input+output，provider 真值优先；无 ⇒ 估算）——
+        // footer 的 `pct%/窗口` 分子。口径对齐 pi `getContextUsage`：**不跨轮累加**
+        //（pi 也只取最后一条 assistant 的 usage + 尾部估算；累计量只用于计数段）。
+        let mut context_used: u64 = 0;
         let mut rounds = 0usize;
         let mut artifacts: Vec<PathBuf> = Vec::new();
         let mut executed = 0usize;
@@ -191,9 +195,9 @@ impl<'a> AgentLoop<'a> {
                     rounds,
                     artifacts,
                     executed,
-                    cumulative_real,
                     cumulative_in,
                     cumulative_out,
+                    context_used,
                     limit,
                     retry_total,
                     last_retry_reason,
@@ -258,16 +262,12 @@ impl<'a> AgentLoop<'a> {
             // #152 T3：重试重发不重复上报 Usage（不算新轮）。
             let input_est =
                 estimate_tokens(&messages.iter().map(|m| m.text_ref()).collect::<Vec<_>>());
-            // #108-T5：计费面收口——provider 真实 usage 优先（input+output）；无 ⇒ 估算诚实回落。
-            // provider 真实累计优先；无 ⇒ 估算诚实回落（不混算防重复计）。
-            let used = if cumulative_real > 0 {
-                cumulative_real
-            } else {
-                input_est + estimate_tokens(&[final_text.as_str()])
-            };
+            // #173：轮首上报的是**上下文占用量**（= 本次请求的输入估算），不再是跨轮累计量。
+            // 旧口径把「计费累计」除以「窗口大小」⇒ 必然 >100%（业主实测 125.9%/1.0M），
+            // 且阈值告警（80%/95%）随之恒亮——属**口径错配**，非数据不准。
             if !is_retry_pass {
                 on_event(&RunEvent::Usage {
-                    used,
+                    used: input_est,
                     limit,
                     input: cumulative_in,
                     output: cumulative_out,
@@ -414,9 +414,15 @@ impl<'a> AgentLoop<'a> {
             // #108-T5：本轮流式用量结转累计（错误路径亦结转已收部分——诚实）。
             // #136 TUI-2：同时结转 input/output 分项（无真值 ⇒ 保持 0，不估 split）。
             if let Some(u) = stream_usage.take() {
-                cumulative_real += u.total();
                 cumulative_in += u.input_tokens;
                 cumulative_out += u.output_tokens;
+                // #173：上下文占用 = **本轮**真值（input+output）；累计量只喂 ↑in ↓out。
+                // 重试轮不改写（重试属同一逻辑请求，同一份上下文）。
+                // 无真值 ⇒ context_used 保持 0：轮首已发估算帧，终局不再重复发同一估算
+                //（收口帧的意义是用真值替换估算，没真值就没什么可收口）。
+                if !is_retry_pass {
+                    context_used = u.total();
+                }
             }
             if let Some(e) = stream_error {
                 // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
@@ -624,9 +630,9 @@ impl<'a> AgentLoop<'a> {
             rounds,
             artifacts,
             executed,
-            cumulative_real,
             cumulative_in,
             cumulative_out,
+            context_used,
             limit,
             retry_total,
             last_retry_reason,
@@ -805,11 +811,11 @@ impl<'a> AgentLoop<'a> {
         rounds: usize,
         artifacts: Vec<PathBuf>,
         executed: usize,
-        // #108-T5：终局真实用量（0=无真值——不发帧）。
-        cumulative_real: u64,
         // #136 TUI-2：终局真实 input/output 分项（0=无真值）。
         cumulative_in: u64,
         cumulative_out: u64,
+        // #173：上下文占用量（最近一轮）——footer 的 `pct%/窗口` 分子。
+        context_used: u64,
         limit: u64,
         // #152 T5：契约 ③ 原料（重试台账 + 交付风险注记）。
         retry_total: u32,
@@ -817,10 +823,12 @@ impl<'a> AgentLoop<'a> {
         risk_notes: Vec<String>,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
-        // #108-T5：终局真实用量上报（轮首估算之外的收口帧——真值优先）。
-        if cumulative_real > 0 {
+        // #108-T5 + #173：终局上报（轮首估算之外的收口帧——真值优先）。
+        // `used` = **上下文占用量**（最近一轮 input+output）；`input`/`output` 才是跨轮累计
+        // （footer 的 `↑in ↓out`）。两者量纲不同，不得混用（登记于 ADR-023 D-24）。
+        if context_used > 0 {
             on_event(&RunEvent::Usage {
-                used: cumulative_real,
+                used: context_used,
                 limit,
                 input: cumulative_in,
                 output: cumulative_out,
@@ -1762,9 +1770,13 @@ mod tests {
         assert!(report.failure.expect("原因").contains("脚本轮次耗尽"));
     }
 
-    /// 用量事件：used 随轮次单调不减（裁定 #6，AC-12 数据源）。
+    /// 用量事件（#173 **口径修正**）：`used` = **本次请求的上下文占用**，
+    /// 不是跨轮累加的计费量。判据：
+    /// * 每轮一帧（轮首估算）；有真值的末轮再多一帧（终局收口，真值替换估算）；
+    /// * 任何一帧都**不得**超过上下文窗口（旧口径必然 >100%，业主实测 125.9%/1.0M）；
+    /// * 上下文占用不因「轮次多」而线性膨胀——两轮各自的量级相当（不累加）。
     #[test]
-    fn usage_is_monotonic_and_limited() {
+    fn usage_reports_context_not_cumulative_billing() {
         let (_d, sandbox) = fixture();
         let model = sel();
         let args = serde_json::json!({"path": "a.txt", "content": "x"});
@@ -1797,9 +1809,20 @@ mod tests {
         let report = loop_.run("写文件", &cancel, &mut on_event);
         assert_eq!(report.outcome, RunOutcome::Succeeded);
         let u = usages.lock().expect("u");
-        assert_eq!(u.len(), 2, "每轮一次用量");
-        assert!(u[0].0 <= u[1].0, "单调不减：{u:?}");
+        assert_eq!(u.len(), 2, "每轮一帧（无真值 ⇒ 无终局收口帧）：{u:?}");
         assert!(u.iter().all(|(_, l)| *l == 100_000));
+        // ★ 核心断言：口径是「上下文占用」⇒ 永远落在窗口内（旧口径跨轮累加后 >limit）。
+        for (used, limit) in u.iter() {
+            assert!(
+                used <= limit,
+                "上下文占用不得超窗口（跨轮累加口径的错误特征）：used={used} limit={limit}"
+            );
+        }
+        // 两轮量级相当（第二轮多了一个工具结果，但仍同量级——不得是两倍累加）。
+        assert!(
+            u[1].0 < u[0].0 * 2 + 1000,
+            "不得跨轮累加（第二轮 ≈ 第一轮 + 少量工具结果）：{u:?}"
+        );
     }
 
     /// 一轮多调用：两个调用都执行、两个结果入史（裁定 #3 多调用支持）。

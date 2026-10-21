@@ -89,6 +89,15 @@ pub struct Config {
     /// **ADR-032**：上下文压缩配置（缺省即启用自动压缩）。
     #[serde(default)]
     pub compact: CompactConfig,
+    /// **#173 多语言**：界面/prompt 语言覆盖（`zh` / `en` / `ja`）。
+    ///
+    /// 归并优先级 = 本字段 > `LC_ALL` > `LC_MESSAGES` > `LANG` > 平台探测 > `en`
+    /// （见 `soxbot_core::i18n`）。`None`（缺省）= 不覆盖，走 locale 判定。
+    ///
+    /// ★ 非法值**在写入时**就 fail-closed（`config set lang fr` 直接报错）——不静默
+    ///   写成脏值；手改配置留下脏值时由判定链回落 `en` 并在 `/settings` 显式标注。
+    #[serde(default)]
+    pub lang: Option<String>,
 }
 
 /// 图像处理配置（#131 T3.3：`images.autoResize`）。
@@ -352,6 +361,17 @@ impl Config {
                 self.concurrency.per_session_max, self.concurrency.max_concurrent_runs
             )));
         }
+        // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
+        if let Some(raw) = &self.lang
+            && soxbot_core::i18n::Lang::parse(raw).is_none()
+        {
+            return Err(RuntimeError::config(format!(
+                "lang 取值非法：「{raw}」——支持 {}（其余语言请留空，由 locale 判定后回落 en）",
+                soxbot_core::i18n::Lang::ALL
+                    .map(soxbot_core::i18n::Lang::tag)
+                    .join(" ")
+            )));
+        }
         // #101-T4（AC-3）：net 段 fail-closed 校验（字段路径进错误文案）。
         if self.net.enabled {
             if self.net.timeout_secs == 0 {
@@ -411,6 +431,7 @@ impl Config {
             "defaultModel": {"type":"string"}, "defaultThinkingLevel": {"type":"string"},
             "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
             "theme": {"type":"string"}, "advisorModel": {"type":"string"},
+            "lang": {"type":"string"},
             "timeoutTotalSecs": {"type":"integer"},
             "timeoutFirstByteSecs": {"type":"integer"},
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
@@ -467,6 +488,7 @@ impl Config {
                 "useKeychain": {"type": "boolean", "default": false, "description": "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）"},
                 "theme": {"type": "string", "description": "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）"},
                 "advisorModel": {"type": "string", "description": "#151：顾问模型（provider/model 或短名；缺省=无顾问=现状）"},
+                "lang": {"enum": ["zh", "en", "ja"], "description": "#173：语言覆盖（最高优先级，覆盖 LC_ALL/LC_MESSAGES/LANG/平台探测）；缺省=不覆盖；列表外一律回落 en"},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）"}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": "全局同时 Run 数上限"},
@@ -774,6 +796,63 @@ mod tests {
             schema["properties"]["net"]["properties"]["search"].is_object(),
             "schema 应含 net.search"
         );
+    }
+
+    /// #173：`lang` 值域 fail-closed——支持的三种语言放行，列表外一律报错（写配置即拒）。
+    #[test]
+    fn t173_lang_accepts_only_supported_and_rejects_others() {
+        // 缺省（不写 lang）⇒ None（不覆盖 locale 判定）。
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert_eq!(c.lang, None, "缺省 = 不覆盖");
+
+        // 三种支持语言（含常见 locale 形态）全部放行，并归一到规范标签。
+        for (raw, tag) in [
+            ("zh", "zh"),
+            ("en", "en"),
+            ("ja", "ja"),
+            ("zh-CN", "zh"),
+            ("ja_JP.UTF-8", "ja"),
+        ] {
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!("\"lang\": \"{raw}\",\"sessionDir\""),
+            );
+            let c = Config::from_json_validated(&json)
+                .unwrap_or_else(|e| panic!("{raw} 应被接受：{e}"));
+            assert_eq!(
+                soxbot_core::i18n::Lang::parse(c.lang.as_deref().unwrap()),
+                Some(soxbot_core::i18n::Lang::parse(tag).unwrap()),
+                "{raw}"
+            );
+        }
+
+        // 列表外 ⇒ fail-closed（文案里列出值域，便于用户自助修正）。
+        for bad in ["fr", "de-DE", "ko", "", "zhx"] {
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!("\"lang\": \"{bad}\",\"sessionDir\""),
+            );
+            let err = Config::from_json_validated(&json)
+                .expect_err(&format!("{bad} 必须被拒绝"));
+            let msg = err.to_string();
+            assert!(msg.contains("lang"), "{msg}");
+            assert!(msg.contains("zh") && msg.contains("ja"), "文案须列值域：{msg}");
+        }
+    }
+
+    /// #173：`lang` 是**已知键**（不产生「未知顶层键」告警）+ 进 schema。
+    #[test]
+    fn t173_lang_is_known_key_and_in_schema() {
+        assert!(Config::known_keys().contains_key("lang"));
+        let schema = Config::json_schema();
+        assert_eq!(
+            schema["properties"]["lang"]["enum"],
+            serde_json::json!(["zh", "en", "ja"])
+        );
+        let json = GOLDEN.replace("\"sessionDir\"", "\"lang\": \"ja\",\"sessionDir\"");
+        let (c, warnings) = Config::from_json_with_warnings(&json).expect("合法");
+        assert_eq!(c.lang.as_deref(), Some("ja"));
+        assert!(warnings.is_empty(), "lang 已是已知键：{warnings:?}");
     }
 
     /// TC-C3-2（#101 F6）：未知键容忍 + 告警浮出；无未知键 ⇒ 零告警。

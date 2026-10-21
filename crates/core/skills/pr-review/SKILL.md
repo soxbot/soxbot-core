@@ -1,50 +1,50 @@
 ---
 name: pr-review
-description: GitHub Pull Request 评审：聚焦 diff 的语义改动、回归风险、合规检查与合并建议（Findings/回归评估/合并建议三段式输出）。当要对一个 PR 做终审、判断能否合并时触发。
+description: "GitHub pull-request review: focus on the semantic content of the diff, regression risk, compliance checks, and a merge recommendation (three-part output: findings / regression assessment / recommendation). Trigger for a final review of a PR or when deciding whether it can be merged."
 ---
 
-# PR 评审（Pull Request Review）
+# PR Review
 
-> **用途**：评审 GitHub Pull Request——聚焦 diff 语义改动、回归风险、合并建议。
+> **Purpose**: review a GitHub pull request — focus on the semantic content of the diff, regression risk, and a merge recommendation.
 
-## 评审流程
+## Review flow
 
-### 1. Diff 聚焦
-- 读完整 diff（不只看新增，看上下文）。
-- 区分「语义改动」（改行为）与「机械改动」（格式 / 重命名 / 移动）。
-- 标注每个文件的改动类型：`feat` / `fix` / `refactor` / `docs` / `test`。
+### 1. Focus on the diff
+- Read the whole diff (not just additions — read the surrounding context).
+- Separate semantic changes (behavior) from mechanical ones (formatting / renaming / moving).
+- Label each file's change type: `feat` / `fix` / `refactor` / `docs` / `test`.
 
-### 2. 回归风险
-- 改动是否影响公共 API / 契约面？有无 breaking change？
-- 改动是否影响既有测试？测试是否已更新？
-- 改动是否影响性能（热路径 / 内存 / I/O）？
+### 2. Regression risk
+- Does the change touch public APIs or contract surfaces? Any breaking change?
+- Does it affect existing tests? Have the tests been updated?
+- Does it affect performance (hot paths / memory / I/O)?
 
-### 3. 合规检查
-- 提交规范（`<type>(<scope>): 中文简述 (#id)`）？
-- 门禁是否全绿（unit / coverage / ci-check / contract）？
-- 安全类红线（R1–R6）是否触碰？
-- Release Note 是否需要（发布门前）？
+### 3. Compliance
+- Commit convention followed (`<type>(<scope>): short summary (#id)`)?
+- Are all gates green (unit / coverage / ci-check / contract)?
+- Does it cross any safety red line (R1–R6)?
+- Is a release note required (before the release gate)?
 
-### 4. 合并建议
-- **Approve**：无 B/M findings，可合并。
-- **Request changes**：有 B/M findings，必须修改。
-- **Comment**：只有 m/n findings，可合并但建议修改。
+### 4. Merge recommendation
+- **Approve**: no B/M findings; mergeable.
+- **Request changes**: has B/M findings; must be fixed.
+- **Comment**: only m/n findings; mergeable with suggested improvements.
 
-## 评审输出格式
+## Review output format
 
 ```markdown
-## PR 评审结论
+## PR review conclusion
 
-**评级**：Approve / Request changes / Comment
+**Verdict**: Approve / Request changes / Comment
 
 ### Findings
-| 级别 | 文件:行 | 描述 | 建议 |
+| Severity | file:line | Description | Suggestion |
 | --- | --- | --- | --- |
 | B | src/x.rs:42 | ... | ... |
 
-### 回归风险评估
+### Regression assessment
 - ...
 
-### 合并建议
+### Merge recommendation
 - ...
 ```

@@ -745,7 +745,7 @@ impl SessionStore {
     /// 若存在 `Compact` 标记（只认末个）：
     /// - 摘要以 `Role::User` + 框界前缀插入最前；
     /// - **前缀合并规则**：若保留段首条为 `Role::User`，摘要文本前缀合并进该条
-    ///   （`〔历史压缩摘要〕\n{summary}\n──\n{原文}`），不新增独立消息——避免连续 User
+    ///   （`[conversation summary]\n{summary}\n──\n{原文}`），不新增独立消息——避免连续 User
     ///   在严格交替 provider 上被拒（ADR-032 D6/M2）。
     /// - 保留段首条为 `Role::Assistant`/`Role::System` ⇒ 摘要作为独立 User 消息插在最前。
     ///
@@ -763,7 +763,9 @@ impl SessionStore {
         // 保留段：seq >= kept_from_seq 的 Message（kept_from_seq = cut_seq，当前合并方案恒等）。
         let kept: Vec<&MessageRecord> =
             messages.iter().filter(|m| m.seq >= kept_from_seq).collect();
-        let summary_prefix = format!("〔历史压缩摘要〕\n{summary}\n──\n");
+        // #173：标记与压缩 prompt 的识别标记**同源**（单一真源，防两处漂移）。
+        let marker = crate::agent::compact::SUMMARY_MARKER;
+        let summary_prefix = format!("{marker}\n{summary}\n──\n");
         let mut out = Vec::with_capacity(kept.len() + 1);
         match kept.first().map(|m| m.role) {
             Some(Role::User) => {
@@ -787,7 +789,7 @@ impl SessionStore {
                 // 首条非 User（或空）⇒ 摘要作为独立 User 消息插在最前。
                 out.push(ChatMessage::new(
                     Role::User,
-                    format!("〔历史压缩摘要〕\n{summary}"),
+                    format!("{marker}\n{summary}"),
                 ));
                 for m in kept {
                     out.push(self.record_to_message(m)?);
@@ -1163,7 +1165,7 @@ mod tests {
             .expect("写");
         // 压缩前两个回合（cut_seq = 3：seq 1-2 被摘要覆盖，seq 3-4 保留）。
         store
-            .append_compact(&meta.id, 3, 3, "## 目标\n测试压缩", 100, 50, 20)
+            .append_compact(&meta.id, 3, 3, "## Goal\ntest compaction", 100, 50, 20)
             .expect("落盘 Compact 标记");
         // 当场装配。
         let hist1 = store.load_assembled_history(&meta.id).expect("装配");
@@ -1180,8 +1182,13 @@ mod tests {
             "前缀合并：摘要合进首条 User + 1 条 Assistant"
         );
         assert_eq!(hist1[0].role, Role::User);
-        assert!(hist1[0].text().contains("〔历史压缩摘要〕"));
-        assert!(hist1[0].text().contains("## 目标"));
+        assert!(
+            hist1[0]
+                .text()
+                .contains(crate::agent::compact::SUMMARY_MARKER)
+        );
+        // 摘要正文由本测试自造（段头形态与 #173 的英文模板一致）。
+        assert!(hist1[0].text().contains("## Goal"));
         assert!(hist1[0].text().ends_with("新问题二"), "原文保留在后");
         assert_eq!(hist1[1].role, Role::Assistant);
         assert_eq!(hist1[1].text_ref(), "新回答二");
@@ -1215,7 +1222,10 @@ mod tests {
             assert_eq!(hist[0].role, Role::User);
             let text = hist[0].text();
             assert!(
-                text.starts_with("〔历史压缩摘要〕\n摘要内容\n──\n"),
+                text.starts_with(&format!(
+                    "{}\n摘要内容\n──\n",
+                    crate::agent::compact::SUMMARY_MARKER
+                )),
                 "前缀合并形态：{text}"
             );
             assert!(text.ends_with("新问题"), "原文保留在后");
@@ -1236,7 +1246,11 @@ mod tests {
             // 保留段首条是 Assistant（seq 2）⇒ 独立摘要 User 消息 + 1 条保留段。
             assert_eq!(hist.len(), 2, "独立摘要消息 + 保留段");
             assert_eq!(hist[0].role, Role::User);
-            assert!(hist[0].text_ref().starts_with("〔历史压缩摘要〕\n摘要内容"));
+            assert!(
+                hist[0]
+                    .text_ref()
+                    .starts_with(&format!("{}\n摘要内容", crate::agent::compact::SUMMARY_MARKER))
+            );
             assert_eq!(hist[1].role, Role::Assistant);
             assert_eq!(hist[1].text_ref(), "新回答");
         }

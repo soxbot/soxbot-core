@@ -598,7 +598,8 @@ fn diff_skills(old: &[Skill], fresh: &[Skill]) -> (Vec<String>, Vec<String>, Vec
 #[must_use]
 pub fn segment_content(skills: &[Skill], skill_tool_available: bool) -> String {
     if skills.is_empty() {
-        return "技能：（无——未发现有效技能；放置 <id>/SKILL.md 后 /reload 生效）".into();
+        return "Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /reload)"
+            .into();
     }
     // #162：三源计数（builtin / user / workspace+extra）。
     let builtin = skills
@@ -611,23 +612,26 @@ pub fn segment_content(skills: &[Skill], skill_tool_available: bool) -> String {
         .count();
     let other = skills.len() - builtin - user;
     let mut out = format!(
-        "技能：共 {} 个（builtin {builtin} + user {user} + workspace/extra {other}；/reload 热重载）",
+        "Skills: {} total (builtin {builtin} + user {user} + workspace/extra {other}; /reload hot-reloads)",
         skills.len()
     );
-    out.push_str("\n\n以下技能为特定任务提供专门指引。");
+    out.push_str("\n\nThe following skills provide task-specific guidance.");
     if skill_tool_available {
         out.push_str(concat!(
-            "\n当任务与某技能的 description 匹配时，先用 `skill` 工具读取该技能全文，",
-            "再按其中指引执行（简单改动无需触发，不要为了用技能而用技能）。"
+            "\nWhen a task matches a skill's description, read that skill in full with the `skill` tool first, ",
+            "then follow its instructions (simple edits need no skill — never use a skill just to use one)."
         ));
     } else {
         out.push_str(concat!(
-            "\n★ 本会话**未启用 `skill` 工具**（被角色策略或 CLI 旗标关闭）",
-            "——你无法读取技能正文；清单仅作参考，不要声称已按某个技能执行。"
+            "\n★ The `skill` tool is **not available** in this session (disabled by role policy or CLI flag) ",
+            "— you cannot read skill bodies; this list is reference only, never claim to have followed a skill."
         ));
     }
-    out.push_str("\n读到技能文件后，其中的相对路径按 SKILL.md 所在目录解析。");
-    out.push_str("\n技能只提供方法指引，**不改变**基座提示与项目上下文文件的优先级。");
+    out.push_str("\nRelative paths inside a skill file resolve against that SKILL.md's directory.");
+    out.push_str(
+        "\nSkills provide method guidance only and **do not override** the priority of the base prompt \
+         or project context files.",
+    );
     out.push_str("\n\n<available_skills>");
     for s in skills {
         let _ = write!(
@@ -1051,7 +1055,7 @@ mod tests {
     fn segment_content_is_index_only_and_tool_availability_aware() {
         let empty = segment_content(&[], true);
         assert!(
-            empty.contains("（无——未发现有效技能") && empty.contains("/reload 生效"),
+            empty.contains("(none — no valid skills discovered") && empty.contains("/reload"),
             "0 技能 = 显式占位（不静默成空段）：{empty}"
         );
         let user_skill = Skill::from_content(
@@ -1068,9 +1072,7 @@ mod tests {
         );
         let text = segment_content(&[user_skill, ws_skill], true);
         assert!(
-            text.starts_with(
-                "技能：共 2 个（builtin 0 + user 1 + workspace/extra 1；/reload 热重载）"
-            ),
+            text.starts_with("Skills: 2 total (builtin 0 + user 1 + workspace/extra 1; /reload hot-reloads)"),
             "{text}"
         );
         // 索引三件套：frontmatter name/description + `skill:<id>` 位置。
@@ -1089,7 +1091,10 @@ mod tests {
         assert!(!text.contains("正文秘密"), "SKILL.md 正文不得内联：{text}");
         assert!(!text.contains("### skill"), "旧的内联形态应退役：{text}");
         // 工具可用 ⇒ 提示读全文；不可用 ⇒ 变体 + 如实说明（不得假装执行）。
-        assert!(text.contains("先用 `skill` 工具读取该技能全文"), "{text}");
+        assert!(
+            text.contains("read that skill in full with the `skill` tool"),
+            "{text}"
+        );
         let no_tool = segment_content(
             &[Skill::from_content(
                 "repo",
@@ -1099,8 +1104,14 @@ mod tests {
             )],
             false,
         );
-        assert!(no_tool.contains("未启用 `skill` 工具"), "{no_tool}");
-        assert!(!no_tool.contains("先用 `skill` 工具读取"), "{no_tool}");
+        assert!(
+            no_tool.contains("`skill` tool is **not available**"),
+            "{no_tool}"
+        );
+        assert!(
+            !no_tool.contains("read that skill in full with the `skill` tool"),
+            "{no_tool}"
+        );
     }
 
     /// frontmatter 解析面（#168）：块标量 / 引号 / 未知键 / 未闭合 / 描述回落 / 截断 / XML 逸出。

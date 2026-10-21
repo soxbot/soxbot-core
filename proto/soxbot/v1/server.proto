@@ -119,12 +119,17 @@ message ArtifactCreated {
 // 预算更新。
 message BudgetUpdated {
   string run_id = 1;
+  // #173：**上下文占用量**（最近一次请求的 input+output token）。
+  // ★ 语义 = 「当前上下文有多满」，与 `tokens_limit`（上下文窗口）同量纲
+  //   ⇒ `tokens_used / tokens_limit` 才能读作占用百分比。
+  //   历史教训：旧实现填的是**跨轮累计计费量**，除以窗口必然 >100%（业主实测 125.9%/1.0M）。
   uint64 tokens_used = 2;
   uint64 tokens_limit = 3;
   // 微美元（整数，避免浮点漂移）。
   uint64 cost_micros = 4;
   // #136 TUI-2：累计**真实** input/output token（footer 的 `↑in ↓out`）。
   // 0 = 无真值（provider 不给 usage）⇒ 客户端**不显示该段**（不造数）。
+  // ★ 与 `tokens_used` 量纲不同：这两个是**计费累计量**（跨轮累加），上面是**瞬时占用量**。
   uint64 input_tokens = 5;
   uint64 output_tokens = 6;
   reserved 7 to 15; // 扩展位

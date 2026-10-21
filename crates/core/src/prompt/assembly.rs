@@ -94,6 +94,11 @@ pub struct AssemblyConfig<'a> {
     pub no_context_files: bool,
     /// 层 6 用户输入（易变；不计入前缀）。
     pub user_turn: Option<&'a str>,
+    /// **#173**：基座提示 `## Language` 段的「无语言信号时默认语言」。
+    ///
+    /// 只影响**该段一句话**，不改变任何段结构 ⇒ 两种取值下前缀长度结构一致
+    ///（黄金快照钉的是 [`crate::i18n::Lang::En`] 形态）。
+    pub lang: crate::i18n::Lang,
     /// net 组是否启用（ADR-018 fail-loud）：显式关闭时能力段增一行注记，
     /// 使模型知道「无联网工具」而非静默消失（与角色裁剪可区分——不得混淆原因）。
     pub net_enabled: bool,
@@ -126,7 +131,7 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
     let mut notes = Vec::new();
     // CLI-5 / #124：`-nc/--no-context-files` ⇒ **不发现**（省掉无谓 IO）。留痕进 notes。
     let files = if config.no_context_files {
-        notes.push("已按 `-nc/--no-context-files` 禁用 AGENTS.md 家族发现".to_string());
+        notes.push("AGENTS.md discovery disabled by `-nc/--no-context-files`".to_string());
         Vec::new()
     } else {
         discover_context_files(config.project_root, config.home, &mut notes)
@@ -138,7 +143,7 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         Some(text) => ("cli:--system-prompt".to_string(), text.to_string()),
         None => (
             format!("builtin:base@v{BASE_PROMPT_VERSION}"),
-            base_prompt(),
+            base_prompt(config.lang),
         ),
     };
     if let Some(extra) = config.append_system_prompt {
@@ -169,7 +174,7 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
             content: config
                 .role_override
                 .map(str::to_string)
-                .unwrap_or_else(|| format!("角色：{ROLE}（M1a 固定）")),
+                .unwrap_or_else(|| format!("Role: {ROLE} (fixed in M1a)")),
         },
         Segment {
             kind: SegmentKind::Skills,
@@ -182,9 +187,9 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         },
         Segment {
             kind: SegmentKind::ContextFiles,
-            source: "discovery:AGENTS.md 规则表".into(),
+            source: "discovery:AGENTS.md rule table".into(),
             content: if config.no_context_files {
-                "（已按 `-nc/--no-context-files` 禁用上下文文件发现）".to_string()
+                "(context-file discovery disabled by `-nc/--no-context-files`)".to_string()
             } else {
                 context
             },
@@ -276,13 +281,14 @@ fn capabilities_content(tools: &[ToolDef], net_enabled: bool) -> String {
     let net_note = if net_enabled {
         String::new()
     } else {
-        "\n注记：net 组已禁用（config `net.enabled=false` 或 `SOXBOT_NET_ENABLED=0`）——\
-         本回合无联网工具（web/fetch），涉及实时信息须如实说明无法联网。"
+        "\nNote: the `net` group is disabled (config `net.enabled=false` or \
+         `SOXBOT_NET_ENABLED=0`) — no network tools (web/fetch) are available this turn; \
+         if real-time information is required, say plainly that you cannot go online."
             .to_string()
     };
     format!(
-        "工具组：{}（可用性随角色/配置裁减；未列出的工具不可调用）{net_note}\n{}",
-        crate::tools::registry::TOOL_GROUP_NAMES.join("、"),
+        "Tool groups: {} (availability narrowed by role/config; tools not listed cannot be called){net_note}\n{}",
+        crate::tools::registry::TOOL_GROUP_NAMES.join(", "),
         tools_section(tools)
     )
 }
@@ -292,14 +298,15 @@ fn tools_section(tools: &[ToolDef]) -> String {
     let mut sorted: Vec<&ToolDef> = tools.iter().collect();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     if sorted.is_empty() {
-        return "工具定义：（无）".into();
+        return "Tool definitions: (none)".into();
     }
-    let mut out = String::from("工具定义（schema 平台一致；按名称排序；可用性不在此段）：");
+    let mut out =
+        String::from("Tool definitions (schemas are platform-identical; sorted by name; availability is not encoded here):");
     for t in sorted {
         let schema = serde_json::to_string(&t.parameters_schema).unwrap_or_else(|_| "{}".into());
         let _ = write!(
             out,
-            "\n### tool {}\n{}\n参数：{schema}",
+            "\n### tool {}\n{}\nparameters: {schema}",
             t.name, t.description
         );
     }
@@ -312,7 +319,7 @@ fn tools_section(tools: &[ToolDef]) -> String {
 /// 最高优先级单文件独超 ⇒ 就地截断 + 显式标记；摘要行进装配文本。
 fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<String>) -> String {
     if files.is_empty() {
-        return "（无上下文文件）".into();
+        return "(no context files)".into();
     }
     // 自最高优先级（最内层）向低整文件保留；装不下的低优先级文件按原顺序丢弃最前。
     enum Piece<'a> {
@@ -347,7 +354,7 @@ fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<Str
     for (i, piece) in kept.iter().enumerate() {
         match piece {
             Piece::Whole(f) => {
-                let _ = write!(out, "### 上下文文件 {}：{}", i + 1, f.path.display());
+                let _ = write!(out, "### context file {}: {}", i + 1, f.path.display());
                 if let Some(note) = &f.note {
                     let _ = write!(out, "（{note}）");
                 }
@@ -357,14 +364,14 @@ fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<Str
             Piece::Cut(f, cut, orig) => {
                 let _ = writeln!(
                     out,
-                    "### 上下文文件 {}：{}（已截断）",
+                    "### context file {}: {} (truncated)",
                     i + 1,
                     f.path.display()
                 );
                 out.push_str(&f.content[..*cut]);
                 let _ = writeln!(
                     out,
-                    "\n…[soxbot] 已截断（原 {orig} 字节，上限 {limit} 字节）"
+                    "\n…[soxbot] truncated (original {orig} bytes, limit {limit} bytes)"
                 );
             }
         }
@@ -372,14 +379,14 @@ fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<Str
     if skipped > 0 || truncated > 0 {
         let _ = write!(
             out,
-            "\n> [soxbot] 上下文超限（上限 {limit} 字节）：跳过 {skipped} 个文件"
+            "\n> [soxbot] context over limit ({limit} bytes): skipped {skipped} file(s)"
         );
         if truncated > 0 {
-            out.push_str("；就地截断 1 个");
+            out.push_str("; truncated 1 in place");
         }
         out.push('\n');
         notes.push(format!(
-            "上下文文件超限：跳过 {skipped} 个，截断 {truncated} 个（上限 {limit} 字节）"
+            "context files over limit: skipped {skipped}, truncated {truncated} (limit {limit} bytes)"
         ));
     }
     out
@@ -425,6 +432,7 @@ mod tests {
             append_system_prompt: None,
             no_context_files: false,
             net_enabled: true,
+            lang: crate::i18n::Lang::En,
         }
     }
 
@@ -476,7 +484,7 @@ mod tests {
             .find(|s| s.kind == SegmentKind::ContextFiles)
             .expect("context 段仍在（可见，不得静默消失）");
         assert!(
-            seg.content.contains("禁用"),
+            seg.content.contains("disabled"),
             "须显式说明被禁用：{}",
             seg.content
         );
@@ -501,13 +509,14 @@ mod tests {
             assemble(&cfg).segments[1].content.clone()
         };
         let off = cap_seg(false);
-        assert!(off.contains("注记：net 组已禁用"), "{off}");
+        assert!(off.contains("Note: the `net` group is disabled"), "{off}");
         assert!(off.contains("web/fetch"), "{off}");
         assert!(off.contains("SOXBOT_NET_ENABLED=0"), "{off}");
+        assert!(off.contains("no network tools"), "{off}");
         let on = cap_seg(true);
-        assert!(!on.contains("注记：net 组已禁用"), "{on}");
+        assert!(!on.contains("Note: the `net` group is disabled"), "{on}");
         // 注记只增一行说明，不改工具列（工具定义段与开关无耦合）。
-        let tools_of = |s: &str| s.split("工具定义").nth(1).unwrap_or("").to_string();
+        let tools_of = |s: &str| s.split("Tool definitions").nth(1).unwrap_or("").to_string();
         assert_eq!(tools_of(&off), tools_of(&on), "工具列不得随开关变化");
     }
 
@@ -532,38 +541,109 @@ mod tests {
         let caps = Capabilities::default();
         let cfg = config(&root, &caps, &[], None);
         let p = assemble(&cfg);
+        // ★ 字面量钉死（**不得**改用 base_prompt() 展开——那样就测不出文案漂移了）。
+        // 默认 `lang = En`（黄金快照钉的是英文形态；语言段末句随 lang 变）。
         let expected = "\
 == [1/6] base system prompt ==
-【Soxbot 基座提示 v5】
-你是 Soxbot——运行在用户终端里的编码助手。
-职责：阅读与修改用户工作区内的代码；调用工具完成任务；无法完成时明确上报，不静默猜测。
+[Soxbot base prompt v6]
+You are Soxbot — a coding assistant running in the user's terminal.
+Job: read and modify code in the user's workspace; call tools to get work done; when something cannot be done, report it explicitly instead of guessing silently.
 
-## 执行节奏
-理解意图 → 必要时规划 → 用工具收集信息 → 执行改动 → 验证结果。
-复杂任务先简述方案再动手；不确定时主动澄清，不臆测。
+## Execution rhythm
+Understand intent → plan when necessary → gather information with tools → make changes → verify.
+For complex work, outline the plan before acting; when unsure, ask rather than assume.
 
-## 工具使用
-- 无依赖的工具调用放在同一批次并行发出，减少往返。
-- 修改文件前先读取确切内容（含缩进/换行），确保精确匹配。
-- 优先用精确工具：定位用 search_grep/glob → 确认用 fs_read(offset/limit) → 修改用 fs_edit/fs_patch。
-- 大文件用 offset+limit 定位读取，避免一次读全文消耗上下文。
-- bash 仅在 fs/git/search 不足以完成任务时使用；大输出通过参数控制（如 --max-count）而非管道。
-- 工具返回若被截断（含截断标记），换用更精确参数重新获取所需片段，不基于残缺内容作答。
+## Tool usage
+- Batch independent tool calls into one round trip.
+- Read the exact content before editing a file (including indentation/line endings) so matches are precise.
+- Prefer precise tools: locate with search_grep/glob → confirm with fs_read(offset/limit) → modify with fs_edit/fs_patch.
+- For large files, read with offset+limit instead of loading the whole file into context.
+- Use bash only when fs/git/search cannot do the job; bound large output with arguments (e.g. --max-count) instead of pipes.
+- If a tool result was truncated (look for the truncation marker), re-read with more precise arguments; never answer from a partial result.
 
-## 边界
-- 文件操作受 workspace 白名单约束；bash 命令可能被运行时的审批策略拦下（被拦下≠可重试）。
-- 被拒绝后换方案或明确上报，不得静默跳过。
-- 本提示为版本化基座；项目上下文与用户输入在其后按固定层序追加。
+## Boundaries
+- File operations are constrained by the workspace allow-list; bash commands may be blocked by the runtime approval policy (blocked ≠ retryable).
+- After a refusal, change approach or report it explicitly; never skip silently.
+- This prompt is the versioned base; project context and the user turn are appended after it in a fixed layer order.
+
+## Language
+Reply in the language the user writes in. If the user writes Chinese, answer in Chinese; if Japanese, answer in Japanese; if English, answer in English. Switch language immediately when the user switches. If a message carries no language signal (a bare path, a single command, a one-word acknowledgement), default to English. Keep code, identifiers, file paths, shell commands, and error messages verbatim — do not translate them.
 == [2/6] host capabilities ==
-工具组：bash、fs、git、search、net、skill、mcp（可用性随角色/配置裁减；未列出的工具不可调用）
-工具定义：（无）
+Tool groups: bash, fs, git, search, net, skill, mcp (availability narrowed by role/config; tools not listed cannot be called)
+Tool definitions: (none)
 == [3/6] role ==
-角色：general（M1a 固定）
+Role: general (fixed in M1a)
 == [4/6] skills ==
-技能：（无——未发现有效技能；放置 <id>/SKILL.md 后 /reload 生效）
+Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /reload)
 == [5/6] project context files ==
-（无上下文文件）";
+(no context files)";
         assert_eq!(p.prefix_text, expected, "黄金前缀漂移——升版或修正");
+    }
+
+    /// **#173**：`lang` 只影响基座提示 `## Language` 段的**末句**（默认作答语言）——
+    /// 段结构与其余字节完全一致（缓存前缀不因语言选择而整体失效）。
+    #[test]
+    fn t173_lang_only_changes_the_language_default_sentence() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let render = |lang| {
+            let mut c = config(&root, &caps, &[], None);
+            c.lang = lang;
+            assemble(&c).prefix_text
+        };
+        let en = render(crate::i18n::Lang::En);
+        let zh = render(crate::i18n::Lang::Zh);
+        let ja = render(crate::i18n::Lang::Ja);
+
+        assert!(en.contains("default to English"), "{en}");
+        assert!(zh.contains("default to Chinese"), "{zh}");
+        assert!(ja.contains("default to Japanese"), "{ja}");
+
+        // 除该句外**逐字节相同**（结构不变 ⇒ 语言切换不是前缀漂移源）。
+        let normalize = |s: &str| {
+            s.replace("default to English", "default to <L>")
+                .replace("default to Chinese", "default to <L>")
+                .replace("default to Japanese", "default to <L>")
+        };
+        assert_eq!(normalize(&en), normalize(&zh), "只有默认语言句不同");
+        assert_eq!(normalize(&en), normalize(&ja), "只有默认语言句不同");
+
+        // 段数/段头不变。
+        for text in [&en, &zh, &ja] {
+            for head in [
+                "== [1/6] base system prompt ==",
+                "== [2/6] host capabilities ==",
+                "== [3/6] role ==",
+                "== [4/6] skills ==",
+                "== [5/6] project context files ==",
+            ] {
+                assert!(text.contains(head), "缺段头 {head}：{text}");
+            }
+        }
+    }
+
+    /// **#173**：prompt 面（层 1–4）**不含 CJK 字符**——统一英文是刻意的基线，
+    /// 不是「忘了翻译」。（用户/项目内容不受此约束，故只测内置段。）
+    #[test]
+    fn t173_builtin_prompt_layers_are_ascii_english() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let p = assemble(&config(&root, &caps, &[], None));
+        let builtin = p
+            .segments
+            .iter()
+            .filter(|s| s.kind != SegmentKind::ContextFiles)
+            .map(|s| s.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cjk: String = builtin
+            .chars()
+            .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+            .collect();
+        assert!(
+            cjk.is_empty(),
+            "内置 prompt 段必须全英文（发现 CJK：{cjk}）——内容：\n{builtin}"
+        );
     }
 
     /// §4.4：六层顺序固定；层 6 仅在提供用户输入时出现且居末。
@@ -608,6 +688,7 @@ mod tests {
             append_system_prompt: None,
             no_context_files: false,
             net_enabled: true,
+            lang: crate::i18n::Lang::En,
         };
         let p = assemble(&cfg);
         let (u, o, i) = (
@@ -640,14 +721,15 @@ mod tests {
             append_system_prompt: None,
             no_context_files: false,
             net_enabled: true,
+            lang: crate::i18n::Lang::En,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
         assert!(!ctx.contains("AAAAA"), "最低优先级（最外层）先丢：{ctx}");
         assert!(ctx.contains("BBBBB") && ctx.contains("CCCCC"), "{ctx}");
-        assert!(ctx.contains("跳过 1 个文件"), "摘要提示行：{ctx}");
+        assert!(ctx.contains("skipped 1 file(s)"), "摘要提示行：{ctx}");
         assert!(
-            p.notes.iter().any(|n| n.contains("超限")),
+            p.notes.iter().any(|n| n.contains("over limit")),
             "元数据注记：{:?}",
             p.notes
         );
@@ -671,16 +753,17 @@ mod tests {
             append_system_prompt: None,
             no_context_files: false,
             net_enabled: true,
+            lang: crate::i18n::Lang::En,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
         assert!(ctx.contains("甲乙丙"), "截断点前内容保留：{ctx}");
         assert!(!ctx.contains("己庚辛"), "截断点后内容丢弃：{ctx}");
         assert!(
-            ctx.contains("已截断（原 24 字节，上限 9 字节）"),
+            ctx.contains("truncated (original 24 bytes, limit 9 bytes)"),
             "显式标记：{ctx}"
         );
-        assert!(ctx.contains("就地截断 1 个"), "{ctx}");
+        assert!(ctx.contains("truncated 1 in place"), "{ctx}");
     }
 
     /// 层 6：易变，置末尾，不计入前缀。
@@ -748,7 +831,9 @@ mod tests {
         let p = assemble(&config(&root, &caps, &[], Some("本轮")));
         let v = p.view();
         assert!(
-            v.contains("[1/6] base system prompt ← 来源: builtin:base@v5"),
+            v.contains(&format!(
+                "[1/6] base system prompt ← 来源: builtin:base@v{BASE_PROMPT_VERSION}"
+            )),
             "{v}"
         );
         assert!(
@@ -758,7 +843,7 @@ mod tests {
         assert!(v.contains("[3/6] role ← 来源: builtin:role"), "{v}");
         assert!(v.contains("[4/6] skills ← 来源: builtin:skills"), "{v}");
         assert!(
-            v.contains("[5/6] project context files ← 来源: discovery:AGENTS.md 规则表"),
+            v.contains("[5/6] project context files ← 来源: discovery:AGENTS.md rule table"),
             "{v}"
         );
         let sep = v.find("── 以下不计入缓存前缀 ──").expect("分隔线");
@@ -780,7 +865,7 @@ mod tests {
             "{:?}",
             p.notes
         );
-        assert!(p.prefix_text.contains("（无上下文文件）"), "坏文件不进前缀");
+        assert!(p.prefix_text.contains("(no context files)"), "坏文件不进前缀");
     }
 
     /// Issue #99 A-3：层 4 技能段由发现驱动——给定列表逐条进入前缀（含层标签）。
@@ -815,11 +900,12 @@ mod tests {
             append_system_prompt: None,
             no_context_files: false,
             net_enabled: true,
+            lang: crate::i18n::Lang::En,
         };
         let p = assemble(&cfg);
         assert!(
             p.prefix_text.contains(
-                "== [4/6] skills ==\n技能：共 2 个（builtin 0 + user 1 + workspace/extra 1；/reload 热重载）"
+                "== [4/6] skills ==\nSkills: 2 total (builtin 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
             ),
             "{}",
             p.prefix_text
@@ -877,6 +963,7 @@ mod tests {
             append_system_prompt: None,
             no_context_files: false,
             net_enabled: true,
+            lang: crate::i18n::Lang::En,
         };
         let p = assemble(&cfg);
         assert_eq!(

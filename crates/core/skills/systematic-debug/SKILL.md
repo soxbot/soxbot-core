@@ -1,47 +1,47 @@
 ---
 name: systematic-debug
-description: 系统性排查：按复现→隔离→假设验证→根因确认四步定位缺陷根因，附常见根因模式清单。当遇到 bug、异常或测试失败需要查根因（而非「改了试试」）时触发。
+description: "Systematic debugging: locate a defect's root cause in four steps (reproduce → isolate → hypothesize and verify → confirm root cause), with a catalogue of common root-cause patterns. Trigger when a bug, anomaly, or failing test needs a root cause rather than trial and error."
 ---
 
-# 系统性排查（Systematic Debug）
+# Systematic Debug
 
-> **用途**：根因定位方法论——复现 / 二分 / 日志 / 假设验证，避免「改了试试试」。
+> **Purpose**: root-cause methodology — reproduce / bisect / logs / hypothesis testing, instead of "change something and see".
 
-## 排查流程
+## Debugging flow
 
-### 1. 复现
-- **稳定复现是前提**：不能稳定复现的 bug 无法验证修复。
-- 记录复现步骤（环境 / 输入 / 时序）。
-- 如果间歇性：标注频率与触发条件（如「coverage 插桩下 ~75% 失败」）。
+### 1. Reproduce
+- **Stable reproduction is the precondition**: a bug you cannot reproduce reliably cannot validate a fix.
+- Record the reproduction steps (environment / input / timing).
+- If intermittent: record the frequency and triggering conditions (e.g. "~75% failures under coverage instrumentation").
 
-### 2. 隔离
-- **二分法**：逐步缩小范围——注释掉一半代码，看 bug 是否还在。
-- **最小重现**：剥离到最小可复现案例（去掉无关代码 / 数据）。
-- **环境对比**：相同代码在不同环境（OS / 编译模式 / 依赖版本）下行为是否一致？
+### 2. Isolate
+- **Bisect**: narrow the range step by step — comment out half the code and see whether the bug survives.
+- **Minimal reproduction**: strip down to the smallest failing case (remove unrelated code / data).
+- **Environment comparison**: does the same code behave differently across environments (OS / build mode / dependency versions)?
 
-### 3. 假设与验证
-- **先假设，后验证**：列出可能原因（假设清单），逐个验证。
-- **一次只改一个变量**：不要同时改多处，否则无法定位有效修复。
-- **验证工具**：日志 / 断言 / 调试器 / 单元测试。
+### 3. Hypothesize and verify
+- **Hypothesize first, then verify**: list candidate causes and test them one by one.
+- **Change one variable at a time**: simultaneous changes make the effective fix unattributable.
+- **Verification tools**: logs / assertions / debugger / unit tests.
 
-### 4. 根因确认
-- 修复后，**解释为什么修复有效**（不能解释 = 没找到根因）。
-- 反向验证：撤销修复，bug 是否复现？
-- 检查同类问题：同一根因是否在其他代码路径也存在？
+### 4. Confirm the root cause
+- After fixing, **explain why the fix works** (if you cannot, you have not found the root cause).
+- Reverse-check: revert the fix and see whether the bug returns.
+- Look for siblings: does the same root cause exist on other code paths?
 
-## 排查纪律
+## Debugging discipline
 
-- **不猜测跳过验证**：「我觉得是这里」≠「这里是根因」。
-- **诚实记录死胡同**：走了弯路要记录（lessons learned），不隐瞒。
-- **flaky 测试不静默降级**：时序竞争性 flaky 要标注（R3 禁静默降级）。
-- **不收口未确认根因**：根因未确认 = 修复未完成。
+- **Never skip verification on a hunch**: "I think it is here" ≠ "this is the root cause".
+- **Record dead ends honestly**: document detours (lessons learned); do not hide them.
+- **Never silently downgrade a flaky test**: flag timing-related flakiness (R3 forbids silent downgrades).
+- **Never close out an unconfirmed root cause**: an unconfirmed root cause means the fix is not done.
 
-## 常见根因模式
+## Common root-cause patterns
 
-| 模式 | 症状 | 排查方向 |
+| Pattern | Symptom | Where to look |
 | --- | --- | --- |
-| 时序竞争 | 间歇性失败 | 锁 / 原子序 / channel 时序 |
-| 缓存陈旧 | 「改了没生效」 | 清缓存 / 验证缓存失效路径 |
-| 环境差异 | 「我机器上没问题」 | OS / 编译模式 / 依赖版本对比 |
-| 资源泄漏 | 长跑后崩溃 | 句柄 / 连接 / 内存计数 |
-| 编码问题 | 乱码 / 解析失败 | UTF-8 / BOM / 转义字符 |
+| Timing race | intermittent failures | locks / atomic ordering / channel timing |
+| Stale cache | "my change had no effect" | clear the cache / verify the invalidation path |
+| Environment difference | "works on my machine" | compare OS / build mode / dependency versions |
+| Resource leak | crashes after long runs | handle / connection / memory counts |
+| Encoding problem | mojibake / parse failures | UTF-8 / BOM / escape characters |

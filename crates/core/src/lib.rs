@@ -8,6 +8,8 @@
 
 pub mod agent;
 pub mod encoding;
+/// #173 多语言：语言判定链与 prompt 语种指令。
+pub mod i18n;
 pub mod mcp;
 pub mod prompt;
 pub mod provider;
@@ -24,6 +26,8 @@ pub const PLACEHOLDER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ALLOWED_INTERNAL_DEPS: [&str; 1] = [soxbot_host::CRATE_NAME];
 
 /// 骨架期模块清单（Issue #4 §4.1：`session/ prompt/ provider/ tools/ agent/`）。
+///
+/// #173 追加 `i18n`（语言判定）——它不属骨架五模块，故单列在 [`EXTRA_MODULES`]。
 pub const MODULES: [&str; 5] = [
     session::NAME,
     prompt::NAME,
@@ -31,6 +35,9 @@ pub const MODULES: [&str; 5] = [
     tools::NAME,
     agent::NAME,
 ];
+
+/// 骨架期之后追加的模块名（#173：`i18n` 语言判定与 prompt 语种指令）。
+pub const EXTRA_MODULES: [&str; 1] = [i18n::NAME];
 
 #[cfg(test)]
 mod tests {

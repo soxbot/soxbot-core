@@ -37,6 +37,10 @@ pub fn queued_line(position: usize) -> String {
 }
 
 /// 用量行（AC-12，裁定 #5）：`上下文 {used}/{limit}（{pct}%）` + 阈值提示。
+///
+/// ★ #173 口径：`used` = **上下文占用量**（最近一轮的 input+output），不是跨轮计费累计量。
+///   旧实现拿计费累计量除以窗口 ⇒ 恒 >100%（业主实测 125.9%/1.0M）且 80%/95% 告警恒亮。
+///   这里保留 `min(100)` 仅作呈现侧防御（真值 >100% 已属上游 bug，不应把界面撑坏）。
 pub fn usage_line(used: u64, limit: u64) -> String {
     let pct = used
         .saturating_mul(100)

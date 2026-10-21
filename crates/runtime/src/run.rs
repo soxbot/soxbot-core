@@ -1145,8 +1145,11 @@ fn system_assembly_config<'a>(
     tool_defs: &'a [soxbot_core::prompt::ToolDef],
     // ADR-018：net 组开关（能力段 fail-loud 注记依据）。
     net_enabled: bool,
+    // #173：生效语言（基座提示 `## Language` 段的默认语言）。
+    lang: soxbot_core::i18n::Lang,
 ) -> soxbot_core::prompt::AssemblyConfig<'a> {
     soxbot_core::prompt::AssemblyConfig {
+        lang,
         capabilities: caps,
         tools: tool_defs,
         project_root: workspace,
@@ -1183,6 +1186,7 @@ fn assemble_system_prompt(
         soxbot_home,
         tool_defs,
         net_enabled,
+        soxbot_core::i18n::Lang::En,
     )
 }
 
@@ -1196,6 +1200,8 @@ fn assemble_system_prompt_with(
     tool_defs: &[soxbot_core::prompt::ToolDef],
     // ADR-018：net 组开关（能力段 fail-loud 注记依据）。
     net_enabled: bool,
+    // #173：生效语言（`## Language` 段默认语言；不影响段结构）。
+    lang: soxbot_core::i18n::Lang,
 ) -> String {
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(tool_defs),
@@ -1209,6 +1215,7 @@ fn assemble_system_prompt_with(
         soxbot_home,
         tool_defs,
         net_enabled,
+        lang,
     );
     soxbot_core::prompt::assemble(&cfg).final_text
 }
@@ -1226,6 +1233,8 @@ pub fn system_prompt_view(
     mcp: Option<&std::sync::Arc<McpPool>>,
     net: &soxbot_core::tools::net_tools::NetConfig,
     role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
+    // #173：生效语言（与实发同源；`None` ⇒ 按进程环境判定）。
+    lang: Option<soxbot_core::i18n::Lang>,
 ) -> Result<String, String> {
     system_prompt_view_with(
         &PromptOverrides::default(),
@@ -1237,6 +1246,7 @@ pub fn system_prompt_view(
         net,
         role_policy,
         None,
+        lang.unwrap_or_else(|| soxbot_core::i18n::resolve_lang(None).lang),
     )
 }
 
@@ -1305,6 +1315,8 @@ pub fn system_prompt_view_with(
     role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
     // #151 F-1（验收）：注入点③——/view-prompt 与实发（注入点①②）同一 advisor 工具段。
     advisor: Option<&SelectedModel>,
+    // #173：与实发同源的生效语言（展示即实发）。
+    lang: soxbot_core::i18n::Lang,
 ) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
     let (registry, warnings) = assemble_registry(mcp);
@@ -1328,6 +1340,7 @@ pub fn system_prompt_view_with(
         paths.root(),
         &tool_defs,
         net.enabled,
+        lang,
     );
     let mut out = soxbot_core::prompt::assemble(&cfg).view();
     for w in &warnings {
@@ -1638,6 +1651,8 @@ pub fn run_once_with_prompt(
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
         soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
+    // #173：生效语言 = config.lang > LC_ALL > LC_MESSAGES > LANG > 平台探测 > en。
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let prefix = assemble_system_prompt_with(
         prompt_ov,
         role_prompt,
@@ -1646,6 +1661,7 @@ pub fn run_once_with_prompt(
         soxbot_home,
         &tool_defs,
         config.net.enabled,
+        lang,
     );
     // #126：档位来源 = `config.default_thinking_level`（CLI/角色段已在 CLI 侧归并进 config）。
     // 非法值 ⇒ 前置失败 fail-loud（不把「配置写错」静默当成 off）。
@@ -3307,7 +3323,7 @@ data: [DONE]\n\n";
         assert!(out.ok, "{}", out.contract);
         let bytes = server.join().expect("mock");
         let body = String::from_utf8_lossy(&bytes);
-        let base = soxbot_core::prompt::base_prompt();
+        let base = soxbot_core::prompt::base_prompt(soxbot_core::i18n::Lang::En);
         let bp = base.lines().next().expect("基座首行");
         let bi = body.find(bp).expect("基座进请求体");
         let ri = body.find("你是架构师。").expect("角色进请求体");
@@ -3447,6 +3463,7 @@ data: [DONE]\n\n";
             &net,
             None,
             Some(&advisor),
+            soxbot_core::i18n::Lang::En,
         )
         .expect("view");
         assert!(
@@ -3472,6 +3489,7 @@ data: [DONE]\n\n";
             &net,
             Some(&deny),
             Some(&advisor),
+            soxbot_core::i18n::Lang::En,
         )
         .expect("view2");
         assert!(
@@ -4315,7 +4333,7 @@ data: [DONE]\n\n";
     #[test]
     fn cli5_runtime_system_prompt_override_and_append() {
         use soxbot_core::prompt::{SkillLibrary, SkillRoots};
-        let base = soxbot_core::prompt::base_prompt();
+        let base = soxbot_core::prompt::base_prompt(soxbot_core::i18n::Lang::En);
         let lib = SkillLibrary::discover(&SkillRoots::default());
         let ws = tempfile::tempdir().expect("tmp");
         let home = tempfile::tempdir().expect("tmp");
@@ -4325,7 +4343,16 @@ data: [DONE]\n\n";
             append_system_prompt: Some("追加段".into()),
             no_context_files: false,
         };
-        let p = assemble_system_prompt_with(&ov, None, &lib, ws.path(), home.path(), &defs, true);
+        let p = assemble_system_prompt_with(
+            &ov,
+            None,
+            &lib,
+            ws.path(),
+            home.path(),
+            &defs,
+            true,
+            soxbot_core::i18n::Lang::En,
+        );
         assert!(p.contains("覆盖版系统提示"), "覆盖应在");
         assert!(p.contains("追加段"), "追加应在");
         assert!(
@@ -4350,9 +4377,54 @@ data: [DONE]\n\n";
             no_context_files: true,
             ..Default::default()
         };
-        let p = assemble_system_prompt_with(&ov, None, &lib, ws.path(), home.path(), &defs, true);
+        let p = assemble_system_prompt_with(
+            &ov,
+            None,
+            &lib,
+            ws.path(),
+            home.path(),
+            &defs,
+            true,
+            soxbot_core::i18n::Lang::En,
+        );
         assert!(!p.contains("项目规则甲"), "-nc 不得加载上下文文件：{p}");
-        assert!(p.contains("禁用"), "须显式写明被禁用（不静默）：{p}");
+        assert!(
+            p.contains("context-file discovery disabled"),
+            "须显式写明被禁用（不静默）：{p}"
+        );
+    }
+
+    /// **#173**：`config.lang` 从配置贯通到实发前缀——三种取值各自落到 `## Language` 末句，
+    /// 其余字节一致（防「配置读了但没传到装配」这类静默断链）。
+    #[test]
+    fn t173_config_lang_reaches_the_assembled_prefix() {
+        use soxbot_core::prompt::{SkillLibrary, SkillRoots};
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let ws = tempfile::tempdir().expect("tmp")
+;
+        let home = tempfile::tempdir().expect("tmp");
+        let defs = soxbot_core::tools::registry::tool_defs();
+        for (lang, sentence) in [
+            (soxbot_core::i18n::Lang::En, "default to English"),
+            (soxbot_core::i18n::Lang::Zh, "default to Chinese"),
+            (soxbot_core::i18n::Lang::Ja, "default to Japanese"),
+        ] {
+            let p = assemble_system_prompt_with(
+                &PromptOverrides::default(),
+                None,
+                &lib,
+                ws.path(),
+                home.path(),
+                &defs,
+                true,
+                lang,
+            );
+            assert!(p.contains(sentence), "lang={lang:?} 未落进前缀：{p}");
+            assert!(
+                p.contains("Reply in the language the user writes in"),
+                "语言指令本身必须在：{p}"
+            );
+        }
     }
 
     /// **#124 CLI-5**：`--system-prompt` 的 **text|path** 口径 —— 字面 / 文件 / `@` 显式路径 fail-loud。
@@ -4382,7 +4454,7 @@ data: [DONE]\n\n";
     #[test]
     fn t5_assemble_system_prompt_segments() {
         use soxbot_core::prompt::{SkillLibrary, SkillRoots};
-        let base = soxbot_core::prompt::base_prompt();
+        let base = soxbot_core::prompt::base_prompt(soxbot_core::i18n::Lang::En);
         let lib = SkillLibrary::discover(&SkillRoots::default());
         let ws = tempfile::tempdir().expect("tmp");
         let home = tempfile::tempdir().expect("tmp");
@@ -4393,11 +4465,11 @@ data: [DONE]\n\n";
         assert!(p.contains("== [2/6] host capabilities =="), "能力段头应在");
         assert!(p.contains("### tool bash"), "工具定义应在");
         assert!(p.contains("== [3/6] role =="), "角色段头应在");
-        assert!(p.contains("角色："), "固定角色内容应在");
+        assert!(p.contains("Role: general"), "固定角色内容应在");
         // 角色覆盖（--role//role）。
         let pr = assemble_system_prompt(Some("ROLE段"), &lib, ws.path(), home.path(), &defs, true);
         assert!(pr.contains("ROLE段"), "覆盖角色应在");
-        assert!(!pr.contains("（M1a 固定）"), "覆盖后固定角色不应在");
+        assert!(!pr.contains("fixed in M1a"), "覆盖后固定角色不应在");
         // 技能段（fixture 附加根）。
         let d = tempfile::tempdir().expect("tmp");
         let dir = d.path().join("deploy");
@@ -4443,6 +4515,7 @@ data: [DONE]\n\n";
             None,
             &soxbot_core::tools::net_tools::NET_OFF,
             None,
+            None,
         )
         .expect("视图应成");
         assert!(view.contains("soxbot 指令装配视图"), "{view}");
@@ -4456,6 +4529,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &soxbot_core::tools::net_tools::NET_OFF,
+            None,
             None,
         )
         .expect("视图应成");

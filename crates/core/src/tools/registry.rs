@@ -106,7 +106,7 @@ impl<'a> ToolContext<'a> {
 }
 
 /// JSON Schema 片段常量（裁定 #9：字面量，形状与参数结构一一对应）。
-const S_PATH: &str = r#""path":{"type":"string","description":"workspace 内相对或绝对路径"}"#;
+const S_PATH: &str = r#""path":{"type":"string","description":"Path inside the workspace (relative or absolute)"}"#;
 
 // ───────────────────────── 单一真源：工具表（#115）─────────────────────────
 //
@@ -150,7 +150,7 @@ fn schema_bash() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "command": {"type": "string", "description": "完整 shell 命令（sh 语法）"}
+            "command": {"type": "string", "description": "Full shell command (sh syntax)"}
         },
         "required": ["command"]
     })
@@ -160,7 +160,7 @@ fn schema_bash_bg() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "command": {"type": "string", "description": "完整 shell 命令（sh 语法；后台执行，立即返回 task_id，完成时下一轮注入 exit_code + 输出摘要）"}
+            "command": {"type": "string", "description": "Full shell command (sh syntax). Runs in the background and returns a task_id immediately; on completion the next round receives exit_code plus an output summary"}
         },
         "required": ["command"]
     })
@@ -170,7 +170,7 @@ fn schema_fetch() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "url": {"type": "string", "description": "完整 URL（http/https）"}
+            "url": {"type": "string", "description": "Full URL (http/https)"}
         },
         "required": ["url"]
     })
@@ -180,9 +180,9 @@ fn schema_fs_edit() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "workspace 内文件路径"},
-            "old_text": {"type": "string", "description": "待替换的精确文本（必须唯一匹配）"},
-            "new_text": {"type": "string", "description": "替换后的文本"}
+            "path": {"type": "string", "description": "File path inside the workspace"},
+            "old_text": {"type": "string", "description": "Exact text to replace (must match exactly once)"},
+            "new_text": {"type": "string", "description": "Replacement text"}
         },
         "required": ["path", "old_text", "new_text"]
     })
@@ -191,7 +191,7 @@ fn schema_fs_edit() -> serde_json::Value {
 fn schema_fs_list() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "properties": { "path": {"type": "string", "description": "workspace 内目录路径"} },
+        "properties": { "path": {"type": "string", "description": "Directory path inside the workspace"} },
         "required": ["path"]
     })
 }
@@ -200,9 +200,9 @@ fn schema_fs_read() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "workspace 内文件路径"},
-            "offset": {"type": "integer", "description": "起始行号（0 基；缺省从首行）"},
-            "limit": {"type": "integer", "description": "读取行数（缺省/超上限时钳制到 2000）"}
+            "path": {"type": "string", "description": "File path inside the workspace"},
+            "offset": {"type": "integer", "description": "Start line (0-based; defaults to the first line)"},
+            "limit": {"type": "integer", "description": "Number of lines to read (default/over-limit is clamped to 2000)"}
         },
         "required": ["path"]
     })
@@ -212,8 +212,8 @@ fn schema_fs_write() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "workspace 内文件路径"},
-            "content": {"type": "string", "description": "完整文件内容"}
+            "path": {"type": "string", "description": "File path inside the workspace"},
+            "content": {"type": "string", "description": "Full file content"}
         },
         "required": ["path", "content"]
     })
@@ -223,8 +223,8 @@ fn schema_search_find() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "workspace 内起始目录"},
-            "pattern": {"type": "string", "description": "文件名模式，如 *.rs"}
+            "path": {"type": "string", "description": "Start directory inside the workspace"},
+            "pattern": {"type": "string", "description": "Filename pattern, e.g. *.rs"}
         },
         "required": ["path", "pattern"]
     })
@@ -236,13 +236,13 @@ fn schema_fs_patch() -> serde_json::Value {
         "properties": {
             "edits": {
                 "type": "array",
-                "description": "多文件补丁（原子应用；单文件单处改用 fs_edit）",
+                "description": "Multi-file patch (applied atomically; for a single change in one file use fs_edit)",
                 "items": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "workspace 内文件路径"},
-                        "old_text": {"type": "string", "description": "待替换的精确文本（在各自文件中必须唯一匹配）"},
-                        "new_text": {"type": "string", "description": "替换后的文本"}
+                        "path": {"type": "string", "description": "File path inside the workspace"},
+                        "old_text": {"type": "string", "description": "Exact text to replace (must match exactly once in its own file)"},
+                        "new_text": {"type": "string", "description": "Replacement text"}
                     },
                     "required": ["path", "old_text", "new_text"]
                 }
@@ -256,9 +256,9 @@ fn schema_git() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "subcommand": {"type": "string", "description": "只读子命令：status / diff / log / show / blame / branch（列举）"},
-            "args": {"type": "array", "items": {"type": "string"}, "description": "附加参数（开关白名单 + 受限位置参数；写操作走 bash）"},
-            "path": {"type": "string", "description": "仓库内起始目录（缺省 = workspace 根）"}
+            "subcommand": {"type": "string", "description": "Read-only subcommand: status / diff / log / show / blame / branch (list)"},
+            "args": {"type": "array", "items": {"type": "string"}, "description": "Extra arguments (switch allow-list + restricted positional args; write operations go through bash)"},
+            "path": {"type": "string", "description": "Start directory inside the repository (default: workspace root)"}
         },
         "required": ["subcommand"]
     })
@@ -268,8 +268,8 @@ fn schema_search_glob() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "workspace 内起始目录"},
-            "pattern": {"type": "string", "description": "glob 模式，如 src/**/*.rs"}
+            "path": {"type": "string", "description": "Start directory inside the workspace"},
+            "pattern": {"type": "string", "description": "Glob pattern, e.g. src/**/*.rs"}
         },
         "required": ["path", "pattern"]
     })
@@ -279,10 +279,10 @@ fn schema_search_grep() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "workspace 内文件或目录"},
-            "pattern": {"type": "string", "description": "检索模式（默认字面子串；regex=true 时为正则）"},
-            "case_insensitive": {"type": "boolean", "description": "忽略大小写（默认 false）"},
-            "regex": {"type": "boolean", "description": "按正则解释 pattern（默认 false = 字面子串）"}
+            "path": {"type": "string", "description": "File or directory inside the workspace"},
+            "pattern": {"type": "string", "description": "Search pattern (literal substring by default; regex when regex=true)"},
+            "case_insensitive": {"type": "boolean", "description": "Ignore case (default false)"},
+            "regex": {"type": "boolean", "description": "Interpret pattern as a regex (default false = literal substring)"}
         },
         "required": ["path", "pattern"]
     })
@@ -292,7 +292,7 @@ fn schema_web() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "query": {"type": "string", "description": "检索词"}
+            "query": {"type": "string", "description": "Search query"}
         },
         "required": ["query"]
     })
@@ -302,7 +302,7 @@ fn schema_skill() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "id": {"type": "string", "description": "技能 id（取系统提示 <available_skills> 里 <location> 的 skill:<id>）"}
+            "id": {"type": "string", "description": "Skill id (the skill:<id> part of <location> under <available_skills> in the system prompt)"}
         },
         "required": ["id"]
     })
@@ -493,7 +493,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "bash",
         group: "bash",
-        description: "在 workspace 根以 sh -c 执行一条 shell 命令，返回 exit code 与 stdout/stderr。★ 不受路径沙箱约束（可操作 workspace 外）；**可能**被运行时的审批策略拦下（缺省放行，见审批配置）；被拦下后请换方案或上报，被拦下≠可重试",
+        description: "Run one shell command at the workspace root via sh -c; returns exit code and stdout/stderr. ★ Not restricted by the path sandbox (can touch files outside the workspace); it **may** be blocked by the runtime approval policy (permitted by default, see approval config). If blocked, change approach or report it — blocked ≠ retryable",
         schema: schema_bash,
         exec: exec_bash,
         exec_rich: None,
@@ -501,7 +501,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "bash_bg",
         group: "bash",
-        description: "后台执行 shell 命令（不锁回合）：立即返回 task_id，完成时下一轮注入 exit_code + 输出摘要。★ 与 bash 同审批闸门；适合长命令（cargo test / release-gate）；并发上限 4（AC-3）",
+        description: "Run a shell command in the background (does not block the turn): returns a task_id immediately, and injects exit_code plus an output summary in the next round when done. ★ Same approval gate as bash; suited to long commands (cargo test / release-gate); concurrency capped at 4 (AC-3)",
         schema: schema_bash_bg,
         exec: exec_bash_bg,
         exec_rich: None,
@@ -509,7 +509,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fetch",
         group: "net",
-        description: "抓取网页文本：仅 http/https；**缺省免审批**（ADR-019：只读外发）；域名策略始终生效；超时/大小上限受配置约束",
+        description: "Fetch web page text: http/https only; **no approval by default** (ADR-019: read-only egress); domain policy always applies; timeouts and size limits are config-bound",
         schema: schema_fetch,
         exec: exec_fetch,
         exec_rich: None,
@@ -517,7 +517,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fs_edit",
         group: "fs",
-        description: "精确文本替换：old_text 必须在文件中唯一匹配（0 处或多处都报错）；先 fs_read 确认精确文本（含缩进/换行）",
+        description: "Exact text replacement: old_text must match exactly once in the file (zero or multiple matches are errors); fs_read first to confirm the exact text, including indentation and line endings",
         schema: schema_fs_edit,
         exec: exec_fs_edit,
         exec_rich: None,
@@ -525,7 +525,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fs_list",
         group: "fs",
-        description: "列出目录的单层条目（类型/大小/名称，按名称排序）",
+        description: "List one level of a directory (type/size/name, sorted by name)",
         schema: schema_fs_list,
         exec: exec_fs_list,
         exec_rich: None,
@@ -533,7 +533,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fs_patch",
         group: "fs",
-        description: "多文件补丁：一次改多个文件（原子——任一 hunk 不唯一/失配则整体不落盘）；单文件单处改动请用 fs_edit",
+        description: "Multi-file patch: change several files at once (atomic — if any hunk is non-unique or mismatched, nothing is written); for a single change in one file use fs_edit",
         schema: schema_fs_patch,
         exec: exec_fs_patch,
         exec_rich: None,
@@ -541,7 +541,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fs_read",
         group: "fs",
-        description: "读取文件（UTF-8 文本）；缺省全文（超过 256KB 截断并标记）；可带 offset（0 基行号）/limit 定位读",
+        description: "Read a file (UTF-8 text); full content by default (truncated and marked beyond 256KB); use offset (0-based line) / limit for a targeted read",
         schema: schema_fs_read,
         exec: exec_fs_read,
         exec_rich: Some(exec_fs_read_rich),
@@ -549,7 +549,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "fs_write",
         group: "fs",
-        description: "全量写入文件（不存在则创建，父目录自动创建）",
+        description: "Write a file in full (creates it if absent; parent directories are created automatically)",
         schema: schema_fs_write,
         exec: exec_fs_write,
         exec_rich: None,
@@ -557,7 +557,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "git",
         group: "git",
-        description: "git 只读查询（status/diff/log/show/blame/branch 列举）——写操作请走 bash + 审批；参数以数组传递（不经 shell）、路径受沙箱约束",
+        description: "Read-only git queries (status/diff/log/show/blame/branch list) — write operations go through bash plus approval; arguments are passed as an array (no shell) and paths are sandbox-constrained",
         schema: schema_git,
         exec: exec_git,
         exec_rich: None,
@@ -565,7 +565,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "search_find",
         group: "search",
-        description: "按文件名模式递归查找（fnmatch：* 与 ?，不跨目录段；非正则——正则检索用 search_grep）",
+        description: "Recursively find by filename pattern (fnmatch: * and ?, does not cross directory separators; not regex — use search_grep for regex)",
         schema: schema_search_find,
         exec: exec_search_find,
         exec_rich: None,
@@ -573,7 +573,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "search_glob",
         group: "search",
-        description: "按 glob 模式匹配相对路径（* ? 不跨段，** 跨任意段）",
+        description: "Match relative paths by glob pattern (* and ? do not cross directory separators; ** crosses any number of them)",
         schema: schema_search_glob,
         exec: exec_search_glob,
         exec_rich: None,
@@ -581,7 +581,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "search_grep",
         group: "search",
-        description: "行级检索（输出 文件:行号:行内容）；默认字面子串，regex=true 走正则（单行、非跨行）；case_insensitive 可选",
+        description: "Line-level search (outputs file:line:content); literal substring by default, regex when regex=true (single line, not multi-line); case_insensitive optional",
         schema: schema_search_grep,
         exec: exec_search_grep,
         exec_rich: None,
@@ -589,7 +589,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "skill",
         group: "skill",
-        description: "读取某个技能的**完整指引全文**（系统提示 <available_skills> 里列出可用技能与其 description）。当任务与某技能的 description 匹配时，先用本工具读取全文，再按其中指引执行；不要凭 description 猜测技能内容。",
+        description: "Read the **full guidance text** of a skill (the system prompt lists available skills and their descriptions under <available_skills>). When a task matches a skill's description, read it in full with this tool first, then follow its instructions; never guess a skill's content from its description.",
         schema: schema_skill,
         exec: skill_tool::exec,
         exec_rich: None,
@@ -597,7 +597,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "web",
         group: "net",
-        description: "网络检索：返回结构化结果（标题+链接+摘要；provider 由 config net.search 决定，缺省 ddg）；**缺省免审批**，域名策略始终生效（同 fetch）",
+        description: "Web search: returns structured results (title + link + snippet; provider set by config net.search, ddg by default); **no approval by default**, domain policy always applies (same as fetch)",
         schema: schema_web,
         exec: exec_web,
         exec_rich: None,

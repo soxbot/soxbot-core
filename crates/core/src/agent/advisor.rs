@@ -19,14 +19,18 @@ pub const ADVISOR_TOOL_NAME: &str = "advisor";
 /// 模板约定响应格式 ⇒ 三态可机械判定（[`detect_outcome`]）：拒绝 ⇒ 文本以
 /// `DECLINED:` 起头，后接理由；否则视为已给意见（Reviewed）。
 pub const ADVISOR_SYSTEM_PROMPT: &str = "\
-你是顾问（advisor），被另一个模型在关键决策点显式咨询。\
-你的职责是给出指导意见，但不是执行者——你不直接改世界状态。\
+You are an advisor, consulted explicitly by another model at a key decision point. \
+Your job is to give guidance, not to act — you never change world state yourself. \
 \
-你可以拒绝就本请求给出意见；拒绝时**必须**以 `DECLINED:` 起头，后接简短理由\
-（如「信息不足，无法判断」「超出能力范围」）。不拒绝时，直接给出你的分析与建议。\
+You may decline to advise on this request; when declining you **must** start with `DECLINED:` \
+followed by a brief reason (for example \"insufficient information to judge\" or \"outside my competence\"). \
+When not declining, give your analysis and recommendation directly. \
 \
-给意见时：证据冲突就上浮冲突，不盲从任何一方；区分「确信」与「推测」；\
-若主模型的前提有误，指出前提问题而非顺着错前提走。";
+When advising: surface conflicts when the evidence conflicts instead of deferring to either side; \
+distinguish \"confident\" from \"speculative\"; and if the main model's premise is wrong, say the \
+premise is wrong instead of reasoning along a faulty premise. \
+\
+Reply in the language the user writes in.";
 
 /// 顾问调用三态（AC-3 诚实面）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,16 +65,18 @@ pub fn tool_def() -> ToolDef {
     ToolDef {
         name: ADVISOR_TOOL_NAME.to_string(),
         description: "\
-在关键决策点咨询一个更强的顾问模型（双模型协作）。建议时机：定方案前（多选项取舍）、\
-反复卡在同一错误时（换视角破局）、宣告完成前（复核风险与遗漏）。\
-顾问看得到完整会话；意见是**参考**——证据冲突时上浮冲突，不盲从；你仍是执行者与决策者。"
+Consult a stronger advisor model at a key decision point (two-model collaboration). Suggested \
+moments: before committing to an approach (weighing options), when repeatedly stuck on the same \
+error (fresh angle), and before declaring done (reviewing risk and gaps). \
+The advisor sees the full conversation; its opinion is **reference only** — surface conflicts when \
+the evidence conflicts, and do not defer blindly; you remain the executor and decision-maker."
             .to_string(),
         parameters_schema: serde_json::json!({
             "type": "object",
             "properties": {
                 "question": {
                     "type": "string",
-                    "description": "向顾问聚焦的问题（选填；完整上下文已随会话送达）"
+                    "description": "Question to focus the advisor on (optional; the full context has already been sent with the session)"
                 }
             },
             "required": []
@@ -103,11 +109,21 @@ mod tests {
     fn tc_ac10_1_description_carries_timing_and_no_blind_follow() {
         let d = tool_def();
         assert_eq!(d.name, ADVISOR_TOOL_NAME);
-        assert!(d.description.contains("建议时机"), "描述须含建议时机清单");
-        assert!(d.description.contains("不盲从"), "描述须含不盲从指引");
+        // #173：工具描述属 prompt 面 ⇒ 英文（判定锚点同步为英文）。
         assert!(
-            !d.description.contains("上限") && !d.description.contains("最多"),
-            "D4：不得有调用上限/规则文案（模型自主触发）"
+            d.description.contains("Suggested"),
+            "描述须含建议时机清单：{}",
+            d.description
+        );
+        assert!(
+            d.description.contains("do not defer blindly"),
+            "描述须含不盲从指引：{}",
+            d.description
+        );
+        assert!(
+            !d.description.contains("cap") && !d.description.contains("at most"),
+            "D4：不得有调用上限/规则文案（模型自主触发）：{}",
+            d.description
         );
         // 无必填参数（顾问输入 = 全量会话）。
         let required = d

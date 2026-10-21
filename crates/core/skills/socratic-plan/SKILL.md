@@ -1,42 +1,42 @@
 ---
 name: socratic-plan
-description: 新需求/新 Issue 或任何目标尚不清楚的活儿开工前的规划技能：用六问（目标/约束/验收标准/边界/风险/分解）拆解任务，产出可验证的 DoD 与里程碑。当用户提出新功能、新 Epic、模糊需求，或明说「先别写代码，先讨论方案」时触发。
+description: "Planning skill to run before starting new requirements, new issues, or any work whose goal is still unclear: break the task down with six questions (goal / constraints / acceptance criteria / boundaries / risks / decomposition) and produce a verifiable definition of done plus milestones. Trigger for new features, new epics, vague requirements, or when the user says 'do not write code yet, let's discuss the approach first'."
 ---
 
-# 苏格拉底提问式规划（PLAN）
+# Socratic Planning (PLAN)
 
-> **用途**：在 PLAN 阶段通过系统性追问拆解目标、约束与验收标准，避免跳入实现。
+> **Purpose**: in the PLAN phase, break down goals, constraints, and acceptance criteria through systematic questions instead of jumping into implementation.
 
-## 触发时机
+## When to trigger
 
-用户提出新任务 / 新需求 / 新 Issue 时，**先不写代码**，用本技能引导澄清。
+When the user raises a new task / requirement / issue, **do not write code first** — use this skill to drive clarification.
 
-## 提问框架（六问）
+## Question framework (six questions)
 
-1. **目标**：你要解决的核心问题是什么？一句话描述。
-2. **约束**：有哪些硬约束（技术栈 / 截止时间 / 预算 / 兼容性）？
-3. **验收标准**：怎样算完成？列出可验证的 DoD（Definition of Done）。
-4. **边界**：什么不在本次范围内？明确排除项。
-5. **风险**：最大的不确定性是什么？有没有前置 spike 需要验证？
-6. **分解**：能否拆成独立可交付的里程碑？每个里程碑的验收点是什么？
+1. **Goal**: what core problem are you solving? Describe it in one sentence.
+2. **Constraints**: what hard constraints exist (tech stack / deadline / budget / compatibility)?
+3. **Acceptance criteria**: what counts as done? List a verifiable definition of done.
+4. **Boundaries**: what is out of scope here? State the exclusions explicitly.
+5. **Risks**: what is the biggest uncertainty? Is a spike needed to de-risk it first?
+6. **Decomposition**: can this split into independently deliverable milestones? What is each milestone's acceptance point?
 
-## 原则
+## Principles
 
-- **不替用户做决定**：提问，给选项，不给答案（除非业主明示「按建议」）。
-- **诚实标注未知**：不确定的事项明确标记「待确认」，不臆测。
-- **验收标准先行**：在讨论实现方案前，先确认验收标准。
-- **边界即价值**：明确排除项与明确包含项同等重要。
+- **Do not decide for the user**: ask, offer options, do not pick (unless the owner explicitly says "go with your recommendation").
+- **Mark unknowns honestly**: tag uncertain items as "to be confirmed"; never guess.
+- **Acceptance criteria first**: agree on them before discussing any implementation.
+- **Boundaries are value**: explicit exclusions matter as much as inclusions.
 
-## 输出格式
+## Output format
 
-澄清完成后，输出结构化摘要：
+Once clarified, emit a structured summary:
 
 ```
-## 任务摘要
-- 目标：...
-- 约束：...
-- 验收标准：...
-- 边界（不含）：...
-- 风险：...
-- 里程碑：M1 ... / M2 ... / M3 ...
+## Task summary
+- Goal: ...
+- Constraints: ...
+- Acceptance criteria: ...
+- Out of scope: ...
+- Risks: ...
+- Milestones: M1 ... / M2 ... / M3 ...
 ```

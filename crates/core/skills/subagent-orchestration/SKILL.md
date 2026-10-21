@@ -1,51 +1,51 @@
 ---
 name: subagent-orchestration
-description: 子代理编排与多 Agent 协作：subagent 委派、intercom 跨会话通信、蜂群协作的编排原则与能力边界。当任务适合拆给子代理并行推进，或需要跨会话协调时触发。
+description: "Subagent orchestration and multi-agent collaboration: delegation to subagents, intercom cross-session messaging, and the orchestration principles and capability limits of swarm collaboration. Trigger when a task splits naturally into parallel subagents, or when sessions must coordinate."
 ---
 
-# 子代理编排与多 Agent 协作（subagent / intercom / 蜂群）
+# Subagent Orchestration and Multi-Agent Collaboration (subagent / intercom / swarm)
 
-> **用途**：subagent 委派、intercom 跨会话通信、蜂群多 agent 协作的提示面。
-> **状态**：能力基建排 v0.6（ADR-033）；本技能先放提示面占位，能力落地后引导主 agent 使用。
+> **Purpose**: the prompt surface for subagent delegation, intercom cross-session messaging, and swarm multi-agent collaboration.
+> **Status**: infrastructure is scheduled for v0.6 (ADR-033); this skill is a prompt-surface placeholder and will guide the main agent once the capability lands.
 
-## 核心概念
+## Core concepts
 
-### 子代理（Subagent）
-- **独立 Run**：子 agent 有独立 session / 独立 context window / 可选独立 model。
-- **上下文隔离**：子 agent 不继承主会话历史（除非显式 fork）。
-- **结果汇合**：子 Run 结束后摘要注入主会话。
+### Subagent
+- **Independent run**: a subagent has its own session / context window / optional model.
+- **Context isolation**: a subagent does not inherit the main session history (unless explicitly forked).
+- **Result merging**: when the sub-run finishes, its summary is injected into the main session.
 
-### 蜂群（Swarm）
-- **council**：多个 advisor 并行评审同一决策，supervisor 汇总。
-- **rolling fanout**：一组子 agent 轮流执行长任务。
-- **mission**：多 agent 共享目标 / 预算 / 进度。
+### Swarm
+- **council**: several advisors review the same decision in parallel; a supervisor aggregates.
+- **rolling fanout**: a pool of subagents takes turns running long tasks.
+- **mission**: multiple agents share a goal / budget / progress.
 
-### Intercom（跨会话通信）
-- 本机多 soxbot 进程间消息传递。
-- 原语：`send(to, msg)` / `ask(to, msg)` / `handover(to, task)`。
+### Intercom (cross-session messaging)
+- Message passing between soxbot processes on the same machine.
+- Primitives: `send(to, msg)` / `ask(to, msg)` / `handover(to, task)`.
 
-## 使用时机
+## When to use
 
-- **子代理**：子任务独立性强、上下文不重叠（如「评审这个文件」「跑这组测试」）。
-- **蜂群**：需要多视角（council 评审）/ 长任务分片（rolling fanout）。
-- **Intercom**：跨工作区协作 / planner-worker 模式。
+- **Subagent**: subtasks are well-isolated with disjoint context (e.g. "review this file", "run this test group").
+- **Swarm**: multiple perspectives needed (council review) or long tasks need sharding (rolling fanout).
+- **Intercom**: cross-workspace collaboration or planner–worker setups.
 
-## 编排原则
+## Orchestration principles
 
-1. **bounded handoff**：子任务有明确边界（goal + 验收标准），不无限委派。
-2. **深度与预算限制**：子 agent 可再派子，但有深度上限 + 工具调用预算。
-3. **写操作隔离**：并发子 agent 不共享 cwd（worktree 隔离或受控共享）。
-4. **安全治理**：子 agent 工具集受限（不可任意提权）；并发上限防 fork 炸弹。
+1. **Bounded handoff**: every subtask has explicit bounds (goal + acceptance criteria); never delegate unboundedly.
+2. **Depth and budget limits**: subagents may delegate further, but with a depth cap and a tool-call budget.
+3. **Write isolation**: concurrent subagents do not share a cwd (worktree isolation or controlled sharing).
+4. **Safety governance**: subagent tool sets are restricted (no arbitrary privilege escalation); concurrency caps prevent fork bombs.
 
-## 当前状态（v0.5）
+## Current status (v0.5)
 
-soxbot 现状：单 agent + advisor 单轮顾问。多 agent 基建未落地（ADR-033 proposed，排 v0.6）。
-本技能作为提示面占位，在能力落地后引导主 agent：
-- 遇到可委派的独立子任务时，建议使用 subagent。
-- 需要多视角时，建议 council 模式。
-- 跨工作区协作时，建议 intercom。
+soxbot today: a single agent plus a single-round advisor. Multi-agent infrastructure has not landed (ADR-033 proposed, scheduled for v0.6).
+This skill is a prompt-surface placeholder; once the capability lands it should guide the main agent to:
+- suggest a subagent when an independent subtask can be delegated;
+- suggest council mode when multiple perspectives are needed;
+- suggest intercom for cross-workspace collaboration.
 
-## 参考
+## References
 
-- ADR-033：子代理编排与多 Agent 协作（方案先行，排 v0.6）。
-- pi-subagents skill：对标参考（bounded handoff / council / fanout）。
+- ADR-033: subagent orchestration and multi-agent collaboration (design first, scheduled for v0.6).
+- pi-subagents skill: reference point (bounded handoff / council / fanout).

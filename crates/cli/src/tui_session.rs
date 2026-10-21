@@ -1909,16 +1909,22 @@ fn queue_preview_lines(queue: &std::collections::VecDeque<Pending>) -> Vec<Strin
 }
 
 /// `/settings` 摘要：配置路径 + 关键键值 + 修改入口提示。
+///
+/// #173：`lang` 一行同时给出**生效值**与**判定来源**（`config.lang` / `LC_ALL` / … /
+/// 平台探测 / 回落）——只显示值而不显示来源，用户无法判断「为什么是英文」。
 fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref());
     format!(
-        "── 设置 ──\n配置文件：{}\nprovider：{}\nmodel：{}\nthinking：{}\ntheme：{}\nuseKeychain：{}\nnet.enabled：{}\n修改：sox config set <key> <value>（schema 复验·原子写）\n",
+        "── 设置 ──\n配置文件：{}\nprovider：{}\nmodel：{}\nthinking：{}\nlang：{}\ntheme：{}\nuseKeychain：{}\nnet.enabled：{}\n修改：sox config set <key> <value>（schema 复验·原子写；lang 取值 {}）\n",
         config_path.display(),
         config.default_provider,
         config.default_model,
         config.default_thinking_level,
+        lang.summary(),
         config.theme.as_deref().unwrap_or("（未设——TUI 默认）"),
         config.use_keychain,
         config.net.enabled,
+        soxbot_core::i18n::Lang::ALL.map(soxbot_core::i18n::Lang::tag).join("/"),
     )
 }
 
@@ -3965,6 +3971,9 @@ pub fn run_tui(
                                         &config.net,
                                         role_policy.as_ref(),
                                         advisor.as_ref(),
+                                        // #173：与实发同源（config.lang > locale > en）。
+                                        soxbot_core::i18n::resolve_lang(config.lang.as_deref())
+                                            .lang,
                                     )
                                 })();
                                 sb.push(&match result {
@@ -8963,6 +8972,43 @@ mod tests {
         let summ = settings_summary(&c, &config_ops::config_path(&paths));
         assert!(summ.contains("配置文件"), "{summ}");
         assert!(summ.contains("sox config set"), "{summ}");
+        // #173：lang 行给出**生效值 + 判定来源** + 值域提示（只给值用户无法判断为何是英文）。
+        assert!(summ.contains("lang："), "{summ}");
+        assert!(summ.contains("来源："), "{summ}");
+        assert!(summ.contains("zh/en/ja"), "值域提示：{summ}");
+    }
+
+    /// #173：`/settings` 的 lang 行如实反映 `config.lang` 覆盖与非法值回落。
+    #[test]
+    fn t173_settings_shows_lang_with_source() {
+        use soxbot_runtime::config_ops;
+        let d = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(d.path().to_path_buf());
+        let cfg_json = format!(
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
+            d.path().join("sessions").display(),
+            d.path().join("logs").display()
+        );
+        std::fs::create_dir_all(d.path()).expect("root");
+        std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
+
+        // 未设 lang ⇒ 走 locale 判定（来源必是某一条环境/探测/回落，不会是 config.lang）。
+        let c = Config::from_json_validated(&cfg_json).expect("cfg");
+        let s0 = settings_summary(&c, &config_ops::config_path(&paths));
+        assert!(!s0.contains("来源：config.lang"), "未设 lang 不得显示为 config 来源：{s0}");
+
+        // set lang=ja ⇒ 摘要生效值 ja + 来源 config.lang。
+        let mut c = std::sync::Arc::new(c);
+        let ok = config_set_key(&paths, "lang", "ja", &mut c);
+        assert!(ok.contains("✔"), "{ok}");
+        let s1 = settings_summary(&c, &config_ops::config_path(&paths));
+        assert!(s1.contains("lang：ja（来源：config.lang）"), "{s1}");
+
+        // set lang=fr ⇒ fail-closed（不落盘、内存不动），文案列出值域。
+        let bad = config_set_key(&paths, "lang", "fr", &mut c);
+        assert!(bad.starts_with('✘'), "{bad}");
+        assert!(bad.contains("zh") && bad.contains("ja"), "须列值域：{bad}");
+        assert_eq!(c.lang.as_deref(), Some("ja"), "非法 set 不动内存");
     }
 
     /// #111-D1 logs_summary：有文件（名+字节）/ 空目录 / 目录缺失 三态。

@@ -381,6 +381,12 @@
 
 **凭据**：存储引导优先 OS Keychain；**解析顺序 ENV > keychain**（M1b 业主裁定 2026-09-24，C-1：M1a `$ENV_VAR` 语义不回退）；`models.json` 的 `apiKey` 只允许写 **`$ENV_VAR` 引用**或 keychain 键名（`keychain://<service>/<account>`，M1b 值域文法见 #101），**禁止明文**（红线 R13）。
 
+**语言配置（#173 / [ADR-035](decisions/adr-035-multilingual-locale-and-prompt-english.md)）**：`config.json` 的 `lang`（可 `config set lang <zh|en|ja>`）——
+判定链 `config.lang` > `LC_ALL` > `LC_MESSAGES` > `LANG` > 平台探测（macOS `AppleLocale` / Windows 用户默认 locale）> `en`；
+**列表外一律回落 `en`**（写入即 fail-closed，不留脏值）；`/settings` 的 `lang` 行同时给出**生效值与判定来源**。
+prompt 面（基座/能力/角色/技能/压缩模板/工具描述）**统一英文**，「按用户输入语言回答」由基座末段 `## Language` 承担；
+TUI **界面文案**的 i18n 不在本条范围（第二刀，另立 Issue）。
+
 **流活性看门狗配置（#152 回写）**：`config.json` 的 `timeoutTotalSecs`（可 `config set timeoutTotalSecs <n>`）——
 缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 30s / `T_idle` 60s 固定缺省，无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试 ≤3 次并逐次提示 `⟳ 第 N 次重试：原因`；口径详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-029](decisions/adr-029-interrupt-blocking-read.md)。
 

@@ -130,28 +130,37 @@ pub fn compute_cut_seq(
     (cut_seq, cut_seq, kept_messages)
 }
 
-/// 六段式压缩 prompt 模板（附录 A）。
+/// 压缩摘要的固定段标记（正文进入会话历史，故用英文；见 [`SUMMARY_MARKER`]）。
+///
+/// ★ #173：摘要正文会被模型在**后续轮次**读到，属于 prompt 面 ⇒ 模板与段头统一英文。
+pub const SUMMARY_MARKER: &str = "[conversation summary]";
+
+/// 六段式压缩 prompt 模板（附录 A；#173 起为英文）。
+///
+/// 六段标题**固定**（下游按标题切片/人读），不得随语言变——故恒英文。
 #[must_use]
 pub fn compact_prompt(history_text: &str) -> String {
     format!(
-        "你是对话压缩器。把以下对话历史压缩为一份结构化摘要，供后续对话继续使用。\n\
+        "You are a conversation compactor. Compress the conversation history below into one \
+         structured summary that a later conversation can continue from.\n\
 \n\
-要求：\n\
-- 保留全部可操作信息：文件路径、命令、提交哈希、Issue 编号、业主裁决、门禁结果。\n\
-- 输入中以「〔历史压缩摘要〕」开头的消息段落为上一轮压缩摘要，需与新历史合并提炼为一份新摘要（不叠加）。\n\
-- 六段结构，每段标题固定如下（空段写「无」）：\n\
-  ## 目标\n\
-  ## 约束与偏好\n\
-  ## 进展（已完成）\n\
-  ## 关键决策\n\
-  ## 后续步骤\n\
-  ## 关键上下文\n\
-- 不复述原文长段；只留事实与结论。\n\
-- 输出只有摘要本身，无前言后语。\n\
+Requirements:\n\
+- Keep every actionable detail: file paths, commands, commit hashes, issue numbers, owner rulings, gate results.\n\
+- A message block in the input that starts with `{SUMMARY_MARKER}` is the previous summary; \
+merge it with the new history into a single new summary (do not stack summaries).\n\
+- Exactly these six sections, with these exact headings (write `None` for an empty section):\n\
+  ## Goal\n\
+  ## Constraints and preferences\n\
+  ## Progress (done)\n\
+  ## Key decisions\n\
+  ## Next steps\n\
+  ## Key context\n\
+- Do not restate long passages; keep only facts and conclusions.\n\
+- Output the summary only — no preamble, no closing remarks.\n\
 \n\
-[历史开始]\n\
+[history begins]\n\
 {history_text}\n\
-[历史结束]"
+[history ends]"
     )
 }
 
@@ -320,7 +329,7 @@ fn send_summarize(
     let prompt = compact_prompt(history_text);
     let request = ChatRequest {
         messages: vec![
-            ChatMessage::new(Role::System, "你是对话压缩器，输出结构化摘要。"),
+            ChatMessage::new(Role::System, "You are a conversation compactor; output a structured summary."),
             ChatMessage::new(Role::User, prompt),
         ],
         tools: Vec::new(),
@@ -896,19 +905,26 @@ mod tests {
 
     #[test]
     fn compact_prompt_contains_six_sections() {
-        let p = compact_prompt("测试历史");
+        let p = compact_prompt("test history");
         for section in [
-            "## 目标",
-            "## 约束与偏好",
-            "## 进展（已完成）",
-            "## 关键决策",
-            "## 后续步骤",
-            "## 关键上下文",
+            "## Goal",
+            "## Constraints and preferences",
+            "## Progress (done)",
+            "## Key decisions",
+            "## Next steps",
+            "## Key context",
         ] {
             assert!(p.contains(section), "prompt 缺少段落：{section}");
         }
-        assert!(p.contains("测试历史"));
-        assert!(p.contains("〔历史压缩摘要〕"));
+        assert!(p.contains("test history"));
+        // #173：模板英文；摘要标记与 store 侧识别标记同源（单一真源）。
+        assert!(p.contains(SUMMARY_MARKER));
+        assert_eq!(SUMMARY_MARKER, "[conversation summary]");
+        assert_eq!(p.matches(SUMMARY_MARKER).count(), 1, "标记只出现一次（避免误判嵌套）");
+        assert!(
+            !p.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "压缩 prompt 必须全英文（prompt 面统一英文）：{p}"
+        );
     }
 
     #[test]

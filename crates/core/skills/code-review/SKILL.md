@@ -1,39 +1,39 @@
 ---
 name: code-review
-description: 代码变更评审：按正确性/安全/可测性/风格四维清单逐项核对，输出可追溯的 finding 与阻断项。当需要评审一段改动、一个提交或一次 diff 时触发。
+description: "Code-change review: check each change against a four-dimension checklist (correctness / security / testability / style) and report traceable findings with blockers called out. Trigger when reviewing a change, a commit, or a diff."
 ---
 
-# 代码评审（Code Review）
+# Code Review
 
-> **用途**：系统性评审代码变更，覆盖正确性、安全、可测性、风格四维度。
+> **Purpose**: review a code change systematically across correctness, security, testability, and style.
 
-## 评审清单
+## Review checklist
 
-### 1. 正确性
-- 逻辑是否与意图一致？边界条件是否覆盖？
-- 错误路径是否处理（fail-closed vs fail-open）？
-- 并发 / 时序竞争是否考虑？
-- 资源泄漏（文件句柄 / 连接 / 内存）？
+### 1. Correctness
+- Does the logic match the stated intent? Are edge cases covered?
+- Are error paths handled (fail-closed vs fail-open)?
+- Are concurrency and ordering races considered?
+- Any resource leaks (file handles / connections / memory)?
 
-### 2. 安全
-- 输入校验（注入 / 路径穿越 / 整数溢出）？
-- 权限提权路径？
-- 敏感信息是否落盘 / 入日志？
-- 依赖是否引入已知漏洞？
+### 2. Security
+- Input validation (injection / path traversal / integer overflow)?
+- Any privilege-escalation path?
+- Does sensitive data get written to disk or into logs?
+- Do dependencies introduce known vulnerabilities?
 
-### 3. 可测性
-- 有对应测试？测试是否验证行为（非实现细节）？
-- 覆盖率是否达标（项目门禁阈值）？
-- 测试是否确定性（无 flaky / 无外部依赖）？
+### 3. Testability
+- Is there a corresponding test? Does the test verify behavior (not implementation details)?
+- Does coverage meet the project gate threshold?
+- Are tests deterministic (no flakiness, no external dependencies)?
 
-### 4. 风格与可维护性
-- 命名是否达意？函数长度是否合理？
-- 是否有过度设计 / YAGNI 违反？
-- 注释是否解释「为什么」而非「做什么」？
+### 4. Style and maintainability
+- Do names convey intent? Are functions a reasonable length?
+- Any over-engineering or YAGNI violations?
+- Do comments explain *why* rather than *what*?
 
-## 评审纪律
+## Review discipline
 
-- **逐行核代码事实**：不看代码不给意见；引用具体行号。
-- **findings 分级**：B（Blocker）/ M（Major）/ m（minor）/ n（nit）。
-- **不夹带**：评审范围只含本 PR 改动；既有问题另立 Issue。
-- **给可执行建议**：不只说「这里有问题」，说「应该改成 X，因为 Y」。
+- **Verify against the code, line by line**: no opinion without reading the code; cite concrete line numbers.
+- **Grade findings**: B (blocker) / M (major) / m (minor) / n (nit).
+- **Stay in scope**: review only this change; raise pre-existing problems as separate issues.
+- **Make suggestions actionable**: not "this is wrong" but "change it to X, because Y".
