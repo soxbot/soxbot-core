@@ -28,8 +28,8 @@
 - **E1** 前台 `bash` 三次 `dur` = **120022 / 120007 / 120012 ms**（精确等于上限）
 - **E2** 同命令成功耗时 **110036 ms**（`bg-9`）⇒ 与上限仅差 ~10s
 - **E3** `grep "Blocking waiting" /tmp/*.log` → **0 命中**（不是没发生，是没留证据）
-- **E4** `tui_session.rs:2688-2694`：`waiting_hint_shown` 只置一次；`got_event` 在 `:2472` 收到任何事件即 true
-- **E5** `sb` 是追加式 `StreamBuffer`（`:2134`）⇒ 错话**永久留在 transcript**
+- **E4** `got_event` 是**每帧局部变量**（`tui_session.rs:2429` 循环内 `:2459` 声明、`:2466` 置 true）；工具执行期**只发 `ToolStarted`/`ToolFinished`、中间零事件**（`run.rs:544`/`:558`）⇒ 第 2 秒触发提示后每帧 `got_event=false`，提示常驻
+- **E5** `sb` 是追加式 `StreamBuffer`（`:2134`），`flush_sb_to_doc`（`:627-641`）会 `push_text` 进文档流 ⇒ 错话**永久留在 transcript**（应只渲活动区/footer）
 - **E6** `tui_document.rs:272` `push_tool` 无 `started_at` ⇒ 运行中物理上无法显示耗时
 
 ## 4. 边界（已核，不与既有 Issue 重复）
