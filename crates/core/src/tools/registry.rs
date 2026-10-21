@@ -805,7 +805,7 @@ pub fn active_tool_defs(
         .collect()
 }
 
-/// 按名称索引的注册表视图（T12 查工具用；构建即校验 10 工具齐全且无重名）。
+/// 按名称索引的注册表视图（T12 查工具用；构建即校验全表工具齐全且无重名）。
 pub struct Registry {
     defs: BTreeMap<String, ToolDef>,
     /// MCP 桥接池（#108-T2：None=未桥接——`mcp_` 前缀诚实拒）。
@@ -912,7 +912,7 @@ mod tests {
         ToolContext::new(s, gate, cfg, &net_tools::NET_OFF)
     }
 
-    /// 10 工具定义（#101-T1 起 net 二工具）：名称/字典序/形状齐全（裁定 #9）。
+    /// 工具定义：名称/字典序/形状齐全（裁定 #9；**不写死个数**——表是唯一真源）。
     #[test]
     fn tool_defs_sorted_and_complete() {
         let defs = tool_defs();

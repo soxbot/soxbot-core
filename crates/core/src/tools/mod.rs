@@ -8,13 +8,14 @@
 //! | `search` | grep / find / glob | 只读，受同一白名单 |
 //! | `git` | status / diff / log / show / blame / branch（**只读**） | 只读免审批；路径受白名单；写操作走 `bash` + 审批（#120） |
 //! | `bash` | shell 执行 | **不受路径沙箱约束**（可经 cd/重定向/子 shell 越界）；**审批是唯一闸门**——缺省 `auto`＝放行（ADR-027 对齐 pi），`deny-bash` 档才 fail-closed |
+//! | `skill` | 读技能全文（`skill { id }`） | **不经文件沙箱**（技能库已在内存/二进制，`location=skill:<id>` 不暴露宿主路径）、只读免审批（ADR-034） |
 //!
 //! - M1a **不做 bash 的越界检测**（→ M1b）；审批拒绝 ⇒ 命令**绝不执行**，
 //!   且 agent 必须换方案或明确上报（§4.6 审批回落，写入交付契约第 3 项）。
 //! - grep 默认字面子串（`regex=true` 走 `regex` 引擎，#116）；find/glob = 手写
 //!   fnmatch（仅 `*` `?` `**`）。
-//! - 11 工具的 `ToolDef` 实例（T4 衔接）见 [`registry::tool_defs`]（#115 起由
-//!   [`registry::TOOL_TABLE`] 单一真源派生）；分发入口
+//! - 全量工具的 `ToolDef` 实例（T4 衔接）见 [`registry::tool_defs`]（#115 起由
+//!   [`registry::TOOL_TABLE`] 单一真源派生——**工具数不在此处写死**）；分发入口
 //!   [`registry::execute`]（T12 agent 循环消费）。
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
