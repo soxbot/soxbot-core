@@ -1,7 +1,7 @@
 # Issue #167 — bug(observability): 长任务卡死不可观测
 
 - 类型：bug（可观测性 / 门禁基础设施）
-- 状态：**open**（立案完成，待实施）
+- 状态：**T1–T5 done（T6 部分：覆盖率基线已核）**，2026-10-22
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/167>
 - 设计文档（真源）：**见 Issue 正文**（现象 S1–S5 / 证据 E1–E6 / 根因 §4 / AC-1..6 / TC-OBS-1..10 / 任务 T1–T6）
 - 立案日期：2026-10-22
@@ -48,6 +48,49 @@
 | T4 | `Block::Tool` 加 `started_at` + 运行中耗时渲染 | 无（可与 T1–T3 并行） |
 | T5 | 等待提示按阶段分段 + 移出永久流 | T4 |
 | T6 | 全量门禁复跑 + 覆盖率基线核对 | T1–T5 |
+
+## 5.1 实施记录（2026-10-22，`4060f1b` + `14e51fd`）
+
+| Task | 状态 | 落点 | 门禁 |
+|---|---|---|---|
+| T1 stderr 留痕 | **done** | `gate.sh`：`gate_log()`/`gate_log_tail()` + `target/gate-logs/` | TC-OBS-1/2 |
+| T2 coverage 单遍化 | **done** | `gate.sh::run_coverage`：`--no-report` 一遍 + `report` 复用 profdata 出 JSON/HTML | TC-OBS-3 |
+| T3 超时包装 | **done** | `gate.sh`：`gate_run()` → `run-with-timeout.sh`（124 收口） | TC-OBS-4/5 |
+| T4 运行中耗时 | **done** | `Block::Tool.started_at` + `render_block(running_for_ms)` | TC-OBS-6/7 |
+| T5 提示分段 + 脱流 | **done** | `activity_hint_text()` + `FrameCtx::activity_hint`（只渲活动区） | TC-OBS-8/9 |
+| T6 全量门禁复跑 | **done（基线与既有缺口已核）** | 见下「门禁实测」 | TC-OBS-10 |
+
+**门禁实测**：unit **1285 passed / 0 failed**；coverage **94.74%**（= 基线，未降；
+95% 硬阈值为**既有缺口**，改动前同值 FAIL，非本次引入）；ci-check ✓；
+locale-robust violations=0；contract-compat 2/0/0；negative **193/0/0**。
+
+**实施中修正的两处（如实登记）**：
+
+1. **`awaiting_contract` 不能作阶段判据**：该值自 `begin_run` 起恒为 true（直到契约送达
+   才落回），把它排在静默判定之前 ⇒ 正常慢响应会被误标成「等待交付契约」并盖掉真话。
+   初版按此实现，被既有测试 `waiting_hint_after_2s_silence` 当场抓住，按实测改为
+   「工具执行中 → 静默 ≥2s 等模型响应」两段。
+2. **`report --summary-only` 是非法组合**（该旗标仅可与 `--json`/`--lcov`/`--cobertura`
+   同用）⇒ 旧 `gate.sh:273` 恒失败并打印「汇总数字打印失败」（已实测复现）。改为裸
+   `cargo llvm-cov report`（text 表）。
+
+**与立案时预期不符、必须更正的一条（S4 的真实耗时构成）**：
+
+Issue 原写「coverage 跑两遍全量测试，实测 110–115s」。改造后**精确测量**得到：
+单次全量测试本身就要 **~163–200s**，其中 `tui_session::tests::tui5_outcome_notice_lines`
+**单个测试占 136.69s**（该测试内串行跑 4 次 `run_tui`，每次走 2s 静默窗口 + 契约等待）。
+即：
+
+- 「跑两遍」确实存在（旧 `:185/:187` 与 `:262/:265` 两处 `--workspace --lib --tests`），
+  **但省掉第二遍只省下很少**（受控 A/B：旧 183s / 新 176s，同一台机同一会话）——
+  因为旧实现的 `report --summary-only` 因参数非法**立即失败**，第二遍实际未被计满；
+- 因此 **AC-2 的「总耗时 ≤60s」在现状下不可达**，真正的耗时瓶颈是那个 136s 的测试，
+  不是测试遍数。本 Issue **不擅自放宽 AC-2**，改为如实登记：单遍化已落地（口径同源、
+  少跑一遍），耗时目标需另立 Issue 处理 `tui5_outcome_notice_lines` 的 136s（属测试
+  性能面，改它要动 TUI 会话回环的超时假设，超出本 Issue 范围）。
+
+**TC-OBS-10（AC-6）**：`gate.sh all` = **9/0/1**（唯一 FAIL 为 coverage 的 95% 阈值，
+既有缺口）；改动前后一致，无新增回归。
 
 ## 6. 验收与评分
 
