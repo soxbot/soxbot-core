@@ -1635,9 +1635,11 @@ pub fn run_once_with_prompt(
     };
     let bash_config = BashConfig::default();
     // ADR-031 D7：BgTaskRegistry（runtime 构造；output_dir = soxbot_home/bg-tasks/，sandbox_root = workspace）。
-    let bg_registry = soxbot_core::agent::bg_registry::BgTaskRegistry::new(
+    // #174 P0-3：超时口径与 bash **同源**（`BashConfig.timeout`）——ADR-031 m3 的承诺，旧实现没接。
+    let bg_registry = soxbot_core::agent::bg_registry::BgTaskRegistry::from_bash_config(
         soxbot_home.join("bg-tasks"),
         workspace.to_path_buf(),
+        &bash_config,
     );
     // #106-T6 角色 + #107-T5 技能段 + #111-D2 六段整合：assemble 单一真源
     // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。

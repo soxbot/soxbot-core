@@ -29,6 +29,8 @@ pub mod error;
 pub mod fs_tools;
 pub mod git_tool;
 pub mod net_tools;
+/// #174：进程树生命周期控制（spawn 自成进程组 + 整组回收 + stdin 置空）。
+pub mod proc;
 pub mod registry;
 pub mod sandbox;
 pub mod search_tools;

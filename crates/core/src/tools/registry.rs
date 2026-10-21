@@ -45,6 +45,11 @@ pub struct ToolContext<'a> {
     /// 与层 4 清单**同源**（同一个 [`crate::prompt::SkillLibrary`]）⇒ 结构上不可能
     /// 「看得到调不动」或「调得到但清单没列」。
     pub skills: Option<&'a [crate::prompt::Skill]>,
+    /// #174 P0-5：会话取消标志（`bash` 执行核在 20ms 轮询拍上读它）。
+    ///
+    /// `None` = 未接线 ⇒ **不响应取消**（既有调用点与测试行为不变）；`Some` ⇒ 取消即
+    /// 整组终止子进程。类型用 `&'a AtomicBool`（非值），与 `AgentLoop::run(cancel)` 同源。
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -64,6 +69,7 @@ impl<'a> ToolContext<'a> {
             image_auto_resize: true,
             bg_registry: None,
             skills: None,
+            cancel: None,
         }
     }
 
@@ -101,6 +107,16 @@ impl<'a> ToolContext<'a> {
         bg: Option<&'a crate::agent::bg_registry::BgTaskRegistry>,
     ) -> Self {
         self.bg_registry = bg;
+        self
+    }
+
+    /// #174 P0-5：附会话取消标志（构建式——None = 既有调用点行为不变）。
+    ///
+    /// 接入后 `bash` 的超时/取消轮询会同步检查它：取消 ⇒ **整组**终止并返回
+    /// `BashFailed`（不再是「UI 脱离 running、子进程照跑」）。
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        self.cancel = cancel;
         self
     }
 }
@@ -150,7 +166,8 @@ fn schema_bash() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "command": {"type": "string", "description": "Full shell command (sh syntax)"}
+            "command": {"type": "string", "description": "Full shell command (sh syntax)"},
+            "timeout": {"type": "integer", "description": "Optional per-call timeout in seconds (default = configured bash timeout, 120s). Use it for genuinely long commands; prefer bash_bg for anything expected to exceed ~100s"}
         },
         "required": ["command"]
     })
@@ -160,7 +177,8 @@ fn schema_bash_bg() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "command": {"type": "string", "description": "Full shell command (sh syntax). Runs in the background and returns a task_id immediately; on completion the next round receives exit_code plus an output summary"}
+            "command": {"type": "string", "description": "Full shell command (sh syntax). Runs in the background and returns a task_id immediately; on completion the next round receives exit_code plus an output summary"},
+            "timeout": {"type": "integer", "description": "Optional timeout in seconds for this background task (default = configured bash timeout, 120s). On timeout the whole process group is terminated and the task reports exit_code 124"}
         },
         "required": ["command"]
     })
@@ -311,11 +329,14 @@ fn schema_skill() -> serde_json::Value {
 // ── exec：每工具一个（参数形状提示 + 实现调用）──
 
 fn exec_bash(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    // #174 P0-5：未接线取消时用「恒 false」静态量（零成本，语义 = 不响应取消）。
+    static NEVER_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     bash_tool::execute(
         ctx.sandbox,
         ctx.gate,
         parse_params("bash", r#"{"command": "…"}"#, args)?,
         ctx.bash_config,
+        ctx.cancel.unwrap_or(&NEVER_CANCEL),
     )
 }
 
@@ -349,8 +370,12 @@ fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
             "bash_bg 工具需要 BgTaskRegistry（运行时未配置）",
         )
     })?;
+    // #174 P0-4：`timeout?` 与 bash 同形（ADR-031 D1「schema 对齐 bash」）。
+    let timeout = p.timeout.map(|secs| {
+        std::time::Duration::from_secs(secs.min(bash_tool::MAX_TIMEOUT_SECS))
+    });
     let outcome = bg
-        .register(cmd)
+        .register_with_timeout(cmd, timeout)
         .map_err(|e| ToolError::new(ToolErrorCode::BashFailed, e))?;
     Ok(match outcome {
         crate::agent::bg_registry::RegisterOutcome::Started { task_id } => format!(

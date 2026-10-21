@@ -92,6 +92,16 @@ Run 仍然是一个接一个跑，只是工具执行不再阻塞 agent loop 的�
 - **task_id 格式**（m2 修订）：`bg-{seq}` 递增（seq 由 BgTaskRegistry 分配），便于日志/测试定位。
 - **超时行为**（m3 修订）：超时 ⇒ kill 子进程 ⇒ `task.finished`（exit_code = 124/超时标记），
   与 bash 工具超时即 kill 行为一致（`bash_tool.rs:101-107`）。
+  > **#174 兑现记录（2026-10-22，见 [adr-036](adr-036-process-tree-lifecycle.md)）**：本条此前是
+  > **纸面承诺**——`BgTaskRegistry::new` 只收 `output_dir`/`sandbox_root`，**完全没接 `BashConfig`**
+  > （`grep timeout` 在本文件对应实现 `bg_registry.rs` 中 0 命中），后台任务**永不超时、永不回报**。
+  > 现由 `BgTaskRegistry::from_bash_config` + 20ms `try_wait` 轮询 + 整组终止实装；
+  > 且旧监控线程 `wait_with_output()` 等的是**管道 EOF**，孙进程逃逸时 `task.finished` 永不发出 ——
+  > 一并改为「独立读线程 + 上限收尸」。
+  >
+  > **M4 部分废止**：本条上文「schema 对齐 bash（去掉 `cwd?`/`timeout?`）」中关于 `timeout?` 的部分
+  > 已被 adr-036 P0-4 取代——`bash` 补了 `timeout?`（旧文案声称有此参数但 schema 没有，属漂移），
+  > 故 `bash_bg` 同步补 `timeout?`，「同能力组参数形态一致」的**原意**得以保留。`cwd?` 仍不提供。
 
 ### D2：下一轮开始注入（问题 2 → A，M1）
 

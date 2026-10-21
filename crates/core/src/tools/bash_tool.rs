@@ -6,19 +6,28 @@
 //! - bash 越界检测/告警 → M1b。
 //!
 //! 执行语义（裁定 #4）：`sh -c`，cwd = workspace root；捕获 stdout/stderr/exit code；
-//! 超时（默认 120s，try_wait 轮询 + kill）；单流输出限长 64KB 截断+标记。
+//! 超时（默认 120s，try_wait 轮询 + **整组**终止）；单流输出限长 64KB 截断+标记。
+//!
+//! **#174 修正（业主实测「gate.sh coverage 卡住」事故）**：
+//! - P0-1：spawn 走 [`super::proc::spawn_shell`]（自成进程组）⇒ 超时/取消**杀整组**，
+//!   不再只杀 `sh` 而让 `cargo`/`rustc` 逃逸占住管道与构建锁；
+//! - P0-2：超时分支**不再丢弃已捕获输出**——带上限收尸读线程，把「已运行 Ns +
+//!   已产生的 stdout/stderr」交回模型（旧实现先 `return Err` 再 join，日志全丢）；
+//! - P0-5：`cancel: &AtomicBool` 接入既有 20ms 轮询节拍 ⇒ 取消**真的会停子进程**
+//!   （旧实现 `cancel_running` 只把 UI 脱离 running 态，子进程照跑）。
 
 use std::io::Read;
-use std::process::{Command, Stdio};
 // `signal()` 是 Unix 专属（M1a 只服务类 Unix；Windows 走 code 分支）。
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use super::approval::ApprovalGate;
 use super::error::{ToolError, ToolErrorCode};
+use super::proc::{DRAIN_TIMEOUT, KILL_GRACE, spawn_shell, terminate_group};
 use super::sandbox::PathSandbox;
 
 /// 默认超时（裁定 #4）。
@@ -29,7 +38,17 @@ const STREAM_LIMIT: usize = 64 * 1024;
 #[derive(Debug, Deserialize)]
 pub struct BashParams {
     pub command: String,
+    /// #174 P0-4：单次执行超时（秒，选填）。
+    ///
+    /// 旧实现**只有 `command` 一个参数**，但超时文案却写「加超时参数」——模型会去传一个
+    /// 不存在的参数，白白浪费一轮（宣称与实现漂移）。此处补齐参数，并让文案与实现一致。
+    /// 缺省 ⇒ 用 [`BashConfig::timeout`]；上限 [`MAX_TIMEOUT_SECS`]（防「一个命令挂一天」）。
+    #[serde(default)]
+    pub timeout: Option<u64>,
 }
+
+/// #174 P0-4：`timeout` 参数上限（秒）。超出即**收紧**到该值（并在输出里如实告知）。
+pub const MAX_TIMEOUT_SECS: u64 = 3600;
 
 /// bash 执行配置（M1a：仅超时可配）。
 #[derive(Debug, Clone, Copy)]
@@ -45,12 +64,15 @@ impl Default for BashConfig {
     }
 }
 
-/// 执行 bash：审批 → spawn → 超时轮询 → 收集输出。
+/// 执行 bash：审批 → spawn → 超时/取消轮询 → 收集输出。
+///
+/// `cancel` = 会话取消标志（#174 P0-5）；取消 ⇒ 整组终止 + `BashFailed`（可操作文案）。
 pub fn execute(
     sandbox: &PathSandbox,
     gate: &dyn ApprovalGate,
     p: BashParams,
     cfg: &BashConfig,
+    cancel: &AtomicBool,
 ) -> Result<String, ToolError> {
     let cmd = p.command.trim();
     if cmd.is_empty() {
@@ -73,19 +95,15 @@ pub fn execute(
         crate::tools::approval::Decision::Allow => {}
     }
 
-    let mut child = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(sandbox.root())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::BashFailed,
-                format!("无法启动 sh（cwd={}）：{e}", sandbox.root().display()),
-            )
-        })?;
+    // #174 P0-1：自成进程组 + stdin 置空（详见 [`super::proc`]）。
+    let mut child = spawn_shell(cmd, sandbox.root()).map_err(|e| {
+        ToolError::new(
+            ToolErrorCode::BashFailed,
+            format!("无法启动 sh（cwd={}）：{e}", sandbox.root().display()),
+        )
+    })?;
+    // 组长 pid = pgid（spawn_shell 保证）——超时/取消时的回收单位。
+    let pgid = child.id();
 
     // 管道读取放独立线程——防子进程写满管道而父进程只顾轮询造成的死锁。
     let mut stdout_pipe = child.stdout.take().expect("stdout 已 piped");
@@ -93,25 +111,48 @@ pub fn execute(
     let stdout_handle = std::thread::spawn(move || read_capped(&mut stdout_pipe));
     let stderr_handle = std::thread::spawn(move || read_capped(&mut stderr_pipe));
 
-    let deadline = Instant::now() + cfg.timeout;
+    let started = Instant::now();
+    // #174 P0-4：单次调用可覆盖超时（缺省 = config）；上限收紧并留痕。
+    let mut effective_timeout = cfg.timeout;
+    let mut timeout_note = String::new();
+    if let Some(secs) = p.timeout {
+        let capped = secs.min(MAX_TIMEOUT_SECS);
+        if capped != secs {
+            timeout_note = format!("（timeout 参数 {secs}s 超过上限，已收紧为 {capped}s）\n");
+        }
+        effective_timeout = Duration::from_secs(capped);
+    }
+    let deadline = started + effective_timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
+                // #174 P0-5：取消检查与 20ms 轮询同拍（零额外开销）。
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(abort_with_output(
+                        "bash 已被取消",
+                        pgid,
+                        &mut child,
+                        stdout_handle,
+                        stderr_handle,
+                        started.elapsed(),
+                    ));
+                }
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(ToolError::new(
-                        ToolErrorCode::BashFailed,
-                        format!(
-                            "bash 超时被终止（>{}s）：请拆小命令或加超时参数",
-                            cfg.timeout.as_secs()
-                        ),
+                    // #174 P0-2：先整组收尸、再**带输出**返回（旧实现把日志全丢了）。
+                    return Err(abort_with_output(
+                        &format!("bash 超时被终止（>{}s）", effective_timeout.as_secs()),
+                        pgid,
+                        &mut child,
+                        stdout_handle,
+                        stderr_handle,
+                        started.elapsed(),
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
+                let _ = terminate_group(pgid, KILL_GRACE);
                 return Err(ToolError::new(
                     ToolErrorCode::BashFailed,
                     format!("bash 等待失败：{e}"),
@@ -127,13 +168,57 @@ pub fn execute(
     if let Some(sig) = status.signal() {
         return Err(ToolError::new(
             ToolErrorCode::BashFailed,
-            format!("bash 被信号 {sig} 终止"),
+            format!(
+                "{timeout_note}bash 被信号 {sig} 终止\n--- stdout ---\n{stdout}--- stderr ---\n{stderr}"
+            ),
         ));
     }
     let code = status.code().unwrap_or(-1);
     Ok(format!(
-        "exit: {code}\n--- stdout ---\n{stdout}--- stderr ---\n{stderr}"
+        "{timeout_note}exit: {code}\n--- stdout ---\n{stdout}--- stderr ---\n{stderr}"
     ))
+}
+
+/// #174 P0-2：整组终止 + **带上限收尸** + 把已产生输出并入错误文案。
+///
+/// 为何必须带输出：旧超时分支在 `join()` 之前 `return Err`，97KB 已捕获日志被丢弃，
+/// 模型只看到「超时被终止」——这正是「一直等不到结果」最直接的来源（结果产生了但被丢）。
+fn abort_with_output(
+    reason: &str,
+    pgid: u32,
+    child: &mut std::process::Child,
+    stdout_handle: std::thread::JoinHandle<String>,
+    stderr_handle: std::thread::JoinHandle<String>,
+    elapsed: Duration,
+) -> ToolError {
+    // ① 整组 TERM → 宽限 → KILL（后代一并回收，管道写端随之关闭）。
+    terminate_group(pgid, KILL_GRACE);
+    // ② 组长回收（避免 zombie）；组已死 ⇒ 立即返回。
+    let _ = child.wait();
+    // ③ 带上限收尸：正常情况下管道已 EOF，join 毫秒级返回；
+    //    极端情况（有后代脱离进程组仍握管道）在此走 deadline，**绝不永久阻塞**。
+    let stdout = join_with_deadline(stdout_handle, DRAIN_TIMEOUT);
+    let stderr = join_with_deadline(stderr_handle, DRAIN_TIMEOUT);
+    let mut msg = format!(
+        "{reason}（已运行 {:.1}s，**已整组终止**）：请拆小命令或改用 bash_bg 后台执行",
+        elapsed.as_secs_f64()
+    );
+    if !stdout.is_empty() || !stderr.is_empty() {
+        msg.push_str(&format!("\n--- 终止前已产生的输出 ---\n--- stdout ---\n{stdout}--- stderr ---\n{stderr}"));
+    }
+    ToolError::new(ToolErrorCode::BashFailed, msg)
+}
+
+/// 收尸线程：带上限等待；超时则该流以「未取到」标记返回（不 panic、不永久阻塞）。
+fn join_with_deadline(handle: std::thread::JoinHandle<String>, timeout: Duration) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(handle.join().unwrap_or_default());
+    });
+    match super::proc::recv_with_deadline(&rx, timeout) {
+        Some(s) => s,
+        None => format!("…[该流在 {timeout:?} 内未关闭（有进程脱离进程组仍握管道）]"),
+    }
 }
 
 /// 读管道至流上限（超出丢弃后续，附截断标记）。
@@ -170,14 +255,21 @@ mod tests {
         (d, s)
     }
 
+    /// 未取消的 `cancel`（既有用例统一用它——P0-5 接缝不改变旧语义）。
+    fn not_cancelled() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+
     fn run(s: &PathSandbox, gate: &dyn ApprovalGate, cmd: &str) -> Result<String, ToolError> {
         execute(
             s,
             gate,
             BashParams {
                 command: cmd.into(),
+                timeout: None,
             },
             &BashConfig::default(),
+            &not_cancelled(),
         )
     }
 
@@ -264,14 +356,197 @@ mod tests {
             &AllowAllGate,
             BashParams {
                 command: "sleep 30".into(),
+                timeout: None,
             },
             &BashConfig {
                 timeout: Duration::from_millis(500),
             },
+            &not_cancelled(),
         )
         .expect_err("超时必杀");
         assert_eq!(err.code, ToolErrorCode::BashFailed);
         assert!(err.message.contains("超时"), "{err}");
+    }
+
+    /// #174 P0-2（核心回归）：超时**不得丢弃已产生的输出**。
+    ///
+    /// 旧实现在 `join()` 之前 `return Err` ⇒ 已捕获的 stdout/stderr 全丢，模型只看到
+    /// 一句「超时被终止」（事故里 97KB 日志就是这么丢的）。
+    #[test]
+    fn p0_2_timeout_preserves_captured_output() {
+        let (_d, s) = fixture();
+        let err = execute(
+            &s,
+            &AllowAllGate,
+            BashParams {
+                // 先吐一行再挂住 ⇒ 超时前已有输出。
+                command: "echo BEFORE-TIMEOUT; sleep 30".into(),
+                timeout: None,
+            },
+            &BashConfig {
+                timeout: Duration::from_millis(700),
+            },
+            &not_cancelled(),
+        )
+        .expect_err("超时必杀");
+        assert_eq!(err.code, ToolErrorCode::BashFailed);
+        assert!(
+            err.message.contains("BEFORE-TIMEOUT"),
+            "超时错误必须带回已产生的输出：{err}"
+        );
+        assert!(
+            err.message.contains("终止前已产生的输出"),
+            "应有明确的输出段标记：{err}"
+        );
+        assert!(
+            err.message.contains("已运行"),
+            "应说明已运行时长（可诊断性）：{err}"
+        );
+    }
+
+    /// #174 P0-1（回归）：超时后**孙进程不得存活**（旧实现只杀 `sh`）。
+    #[cfg(unix)]
+    #[test]
+    fn p0_1_timeout_leaves_no_orphan_children() {
+        let (d, s) = fixture();
+        let marker = d.path().join("grandchild.pid");
+        // sh 派生一个后代并把它的 pid 写盘；sh 自己被超时杀掉后，后代必须也已死。
+        let err = execute(
+            &s,
+            &AllowAllGate,
+            BashParams {
+                command: format!(
+                    "sh -c 'echo $$ > {}; sleep 60' & wait",
+                    marker.display()
+                ),
+                timeout: None,
+            },
+            &BashConfig {
+                timeout: Duration::from_millis(700),
+            },
+            &not_cancelled(),
+        )
+        .expect_err("超时必杀");
+        assert_eq!(err.code, ToolErrorCode::BashFailed);
+        // 读后代 pid，并断言它已不存在（kill -0 失败）。
+        let pid_text = std::fs::read_to_string(&marker).expect("后代应已写下 pid");
+        let pid: u32 = pid_text.trim().parse().expect("pid 应为数字");
+        // 允许极短竞态：轮询至最多 3s 确认死亡。
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let alive = std::process::Command::new("kill")
+                .arg("-0")
+                .arg(pid.to_string())
+                .output()
+                .expect("kill -0")
+                .status
+                .success();
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "孙进程 {pid} 在超时后仍存活（P0-1 回归：必须整组终止）"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// #174 P0-5：`cancel` 置位 ⇒ 子进程被终止并返回「已被取消」。
+    #[test]
+    fn p0_5_cancel_terminates_child() {
+        let (_d, s) = fixture();
+        let cancel = AtomicBool::new(false);
+        // 另一个线程在 300ms 后置位取消。
+        let flag = &cancel;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                flag.store(true, Ordering::SeqCst);
+            });
+            let started = Instant::now();
+            let err = execute(
+                &s,
+                &AllowAllGate,
+                BashParams {
+                    command: "echo STARTED; sleep 60".into(),
+                    timeout: None,
+                },
+                &BashConfig::default(),
+                &cancel,
+            )
+            .expect_err("取消必终止");
+            assert_eq!(err.code, ToolErrorCode::BashFailed);
+            assert!(err.message.contains("已被取消"), "{err}");
+            assert!(
+                err.message.contains("STARTED"),
+                "取消时也应带回已产生的输出：{err}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "取消必须在超时之前生效（否则等于没接 cancel）"
+            );
+        });
+    }
+
+    /// #174 P0-4：`timeout` 参数生效（覆盖 config 缺省值）。
+    #[test]
+    fn p0_4_per_call_timeout_overrides_config() {
+        let (_d, s) = fixture();
+        let started = Instant::now();
+        let err = execute(
+            &s,
+            &AllowAllGate,
+            BashParams {
+                command: "sleep 60".into(),
+                // 显式 1s（config 缺省是 120s ⇒ 若不是参数生效，本用例会挂 60s）。
+                timeout: Some(1),
+            },
+            &BashConfig::default(),
+            &not_cancelled(),
+        )
+        .expect_err("应超时");
+        assert_eq!(err.code, ToolErrorCode::BashFailed);
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "timeout 参数必须真正生效，实际耗时 {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// #174 P0-4：`timeout` 超上限 ⇒ 收紧到 `MAX_TIMEOUT_SECS` 并在输出里如实告知。
+    #[test]
+    fn p0_4_timeout_above_cap_is_clamped_and_disclosed() {
+        let (_d, s) = fixture();
+        let out = execute(
+            &s,
+            &AllowAllGate,
+            BashParams {
+                command: "echo ok".into(),
+                timeout: Some(MAX_TIMEOUT_SECS + 1),
+            },
+            &BashConfig::default(),
+            &not_cancelled(),
+        )
+        .expect("echo 应立即完成");
+        assert!(out.contains("收紧"), "超上限必须留痕：{out}");
+        assert!(out.contains("exit: 0"), "{out}");
+    }
+
+    /// #174 P0-4（schema 一致性）：`timeout` 参数在 schema 里真实存在——
+    /// 旧超时文案说「加超时参数」但 schema 没有该参数（宣称与实现漂移）。
+    #[test]
+    fn p0_4_schema_declares_timeout_param() {
+        let def = crate::tools::registry::tool_defs()
+            .into_iter()
+            .find(|d| d.name == "bash")
+            .expect("bash 工具应在表中");
+        assert!(
+            def.parameters_schema["properties"]["timeout"].is_object(),
+            "schema 必须声明 timeout 参数：{}",
+            def.parameters_schema
+        );
+        assert_eq!(def.parameters_schema["required"][0], "command");
     }
 
     /// 空命令 ⇒ InvalidParams（审批前即拒）。

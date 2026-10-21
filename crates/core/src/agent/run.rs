@@ -576,7 +576,9 @@ impl<'a> AgentLoop<'a> {
                         .with_role_policy(self.role_policy.as_ref())
                         .with_image_auto_resize(self.image_auto_resize)
                         .with_bg_registry(self.bg_registry)
-                        .with_skills(self.skills);
+                        .with_skills(self.skills)
+                        // #174 P0-5：取消标志直达 bash 执行核 ⇒ Esc 真的会停子进程。
+                        .with_cancel(Some(cancel));
                 // #136 TUI-1：耗时由**本层**测量（呈现层不得猜）。
                 let started_at = std::time::Instant::now();
                 let result = self.registry.execute(&call.name, &args, &ctx);

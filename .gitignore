@@ -38,3 +38,7 @@ coverage/
 
 # spike #2：媒体素材/采集产物不入 git（业主 2026-09-29 批准的归档策略：录屏/大文件不入库；脚本+清单+≤2MB 证据入库）
 spikes/media-render/assets/
+
+# 覆盖率产物（#174：llvm-cov 默认把 profraw 落在 cwd；不进 .gitignore 会污染工作树
+# 并卡住 negative-tests.sh 的干净树守卫 exit 2）
+*.profraw
