@@ -502,6 +502,14 @@ pub fn has_inline_marker(line: &str) -> bool {
     t.matches('`').count() >= 2 && !t.contains("```")
 }
 
+fn wrap_if_overwide(line: &str, width: usize) -> Vec<String> {
+    if crate::render::visible_cols(line) <= width {
+        vec![line.to_string()]
+    } else {
+        wrap_ansi(line, width)
+    }
+}
+
 /// 链式剥行首 SGR：返回 (`最后一个非裸复位色码`, 余下正文)。
 ///
 /// 块首行前面可能黏着 `close()` 的 `ESC[0m`（#136 TUI-5 真机实测：
@@ -666,13 +674,8 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
             continue;
         }
         if in_code {
-            out.push(code_prefix_highlighted(
-                detect,
-                width,
-                sc,
-                &code_lang,
-                &mut hl_state,
-            ));
+            let row = code_prefix_highlighted(detect, width, sc, &code_lang, &mut hl_state);
+            out.extend(wrap_if_overwide(&row, width));
             continue;
         }
         if is_markdown_line(detect) || has_inline_marker(detect) {
@@ -682,7 +685,14 @@ pub fn render_committed_block_colored(block: &str, width: usize, sc: &SyntaxColo
                 None => out.push(rendered),
             }
         } else {
-            out.push(line.to_string());
+            // **兜底分支必须折行**：`is_markdown_line`/`has_inline_marker` 对「前导空格的
+            // 普通文本行」均为 false（无结构前缀、无 `**`/反引号）⇒ 走这里。旧实现原样
+            // `push` ⇒ 超宽行在 **regular 模式（autowrap 开）由终端自己折行**：行尾多出
+            // 换行、内容错位、块间出现幻影行（业主实测「前面有空格的输出 ⇒ 行尾多一个
+            // 空格并换行 / 有背景显错位 / 行间有空行」）。行宽已合规时**逐字节保持原样**
+            // （不改既有输出）。
+            let _ = sc;
+            out.extend(wrap_if_overwide(line, width));
         }
     }
     // 循环结束：flush 残留表格。
@@ -1283,6 +1293,48 @@ mod tests {
         // APC 零宽。
         let apc = "甲\u{1b}_pi:c\u{7}乙";
         assert_eq!(wrap_ansi(apc, 10), vec![apc.to_string()]);
+    }
+
+    /// **回归守卫（业主体测）**：非 markdown 行与代码块行也必须折行。
+    ///
+    /// 反例（修复前）：`is_markdown_line("  前面有空格的普通文本…")` = false ⇒ 兜底分支
+    /// 原样 push ⇒ 超宽行交给终端自己折行（regular 模式 autowrap 开）⇒
+    /// 「行尾多一个空格并换行 / 内容错位 / 行间空行」。
+    #[test]
+    fn committed_block_wraps_plain_and_code_lines() {
+        let width = 20;
+        // ① 前导空格 + 无任何 markdown 标记的普通行（业主报告的形状）。
+        let plain = "  两行开头各 2 个半角空格，已按原样保留。需要我把这段内容写进某个文件";
+        assert!(
+            !is_markdown_line(plain) && !has_inline_marker(plain),
+            "前提：该行确实走兜底分支"
+        );
+        let out = render_committed_block_colored(plain, width, &SyntaxColors::default());
+        for row in out.split('\n') {
+            assert!(
+                crate::render::visible_cols(row) <= width,
+                "普通行不得超宽（否则终端自动折行）: {row:?}"
+            );
+        }
+        assert!(
+            out.split('\n').next().is_some_and(|r| r.starts_with("  ")),
+            "折行后前导空格保留：{out:?}"
+        );
+        // ② 围栏代码块里的超长缩进行（`│ ` 前缀也占列）。
+        let code = format!("```text\n    {}\n```\n", "code".repeat(20));
+        let out2 = render_committed_block_colored(&code, width, &SyntaxColors::default());
+        for row in out2.split('\n') {
+            assert!(
+                crate::render::visible_cols(row) <= width,
+                "代码块行不得超宽: {row:?}"
+            );
+        }
+        // ③ 合规行逐字节不变（不引入既有输出漂移）。
+        let short = "  短行";
+        assert_eq!(
+            render_committed_block_colored(short, width, &SyntaxColors::default()),
+            short
+        );
     }
 
     /// 块级：标题/列表/引用/围栏/表格/分段全结构。
