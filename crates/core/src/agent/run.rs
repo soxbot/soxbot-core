@@ -64,6 +64,9 @@ pub struct AgentLoop<'a> {
     /// 每轮开始 `try_recv_finished` → 注入 task.finished（Role::User，非重试轮）；
     /// Run 结束清理阶段派发 orphaned + kill。
     pub bg_registry: Option<&'a crate::agent::bg_registry::BgTaskRegistry>,
+    /// #168：技能库快照（渐进披露的第二层：层 4 只列索引，`skill` 工具按需读全文）。
+    /// 与系统提示层 4 **同源**（同一个 `SkillLibrary`）⇒ 索引与加载面结构上一致。
+    pub skills: Option<&'a [crate::prompt::Skill]>,
 }
 
 /// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
@@ -119,6 +122,7 @@ impl<'a> AgentLoop<'a> {
             advisor: None,
             retry_backoff: &RETRY_BACKOFF,
             bg_registry: None,
+            skills: None,
         }
     }
 
@@ -565,7 +569,8 @@ impl<'a> AgentLoop<'a> {
                     ToolContext::new(self.sandbox, self.gate, self.bash_config, &self.net_config)
                         .with_role_policy(self.role_policy.as_ref())
                         .with_image_auto_resize(self.image_auto_resize)
-                        .with_bg_registry(self.bg_registry);
+                        .with_bg_registry(self.bg_registry)
+                        .with_skills(self.skills);
                 // #136 TUI-1：耗时由**本层**测量（呈现层不得猜）。
                 let started_at = std::time::Instant::now();
                 let result = self.registry.execute(&call.name, &args, &ctx);
@@ -3041,7 +3046,12 @@ mod tests {
             .count();
         assert_eq!(retries, 1, "应发 1 次 Retrying");
         // 终态 Succeeded（重试成功）。
-        assert_eq!(report.outcome, RunOutcome::Succeeded, "{:?}", report.outcome);
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Succeeded,
+            "{:?}",
+            report.outcome
+        );
         // 中断的半截正文仍在事件流（TextDelta 已发出，不撤回——TUI 标记为中断）。
         assert!(
             events
@@ -3187,7 +3197,11 @@ mod tests {
                 let n = self.served.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(n, 0, "有 ToolCallDelta ⇒ 不得重试（第二次请求即门控失效）");
                 // 正文 + 工具调用增量（has_pending = true）⇒ 非纯文本 ⇒ 不可重试。
-                let body = format!("{}{}", sse_content("正文"), sse_tool_call(0, None, Some("fs_read"), ""));
+                let body = format!(
+                    "{}{}",
+                    sse_content("正文"),
+                    sse_tool_call(0, None, Some("fs_read"), "")
+                );
                 Ok(ChatStream::from_buf_reader(
                     crate::provider::config::Api::OpenAiCompletions,
                     Box::new(BodyThenError(std::io::Cursor::new(body.into_bytes()))),

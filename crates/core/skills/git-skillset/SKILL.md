@@ -1,3 +1,8 @@
+---
+name: git-skillset
+description: git 操作流技能集：分支模型、提交/合并/rebase/cherry-pick/冲突解决、撤销回退与版本号规则。当需要执行非平凡的 git 操作（rebase、解冲突、cherry-pick、回退）或需要确认提交与分支约定时触发。
+---
+
 # Git 技能集
 
 > **用途**：常用 git 操作流（分支 / rebase / 冲突 / cherry-pick / 版本号）。

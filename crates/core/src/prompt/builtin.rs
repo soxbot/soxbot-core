@@ -8,7 +8,11 @@
 /// v3→v4：基座提示重写——新增执行节奏 / 工具使用 / 截断恢复三段；
 /// 技能映射表移至层 4 段头（skills.rs），base_prompt 不再写死技能名。
 /// 项目层会话模式优先于本节奏；「简单任务可直接执行」由项目层裁定，base 不预设模式。
-pub const BASE_PROMPT_VERSION: u32 = 4;
+///
+/// v4→v5（#168）：**层内容变更而非基座文字变更**——层 4 技能段由「SKILL.md 全文内联」
+/// 改为「渐进披露索引（name/description/location）+ `skill` 工具按需读全文」；
+/// 层 2 工具面新增 `skill`（新能力组）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
+pub const BASE_PROMPT_VERSION: u32 = 5;
 
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";

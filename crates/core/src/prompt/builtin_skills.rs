@@ -44,13 +44,13 @@ pub fn builtin_skills() -> Vec<(&'static str, &'static str)> {
 /// 把内置技能注入扫描结果（排在最前——先于 user/workspace）。
 pub fn inject(scan: &mut Scan) {
     for (id, content) in builtin_skills() {
-        scan.skills.push(Skill {
-            id: id.to_string(),
-            source: SkillSource::Builtin,
+        scan.skills.push(Skill::from_content(
+            id,
+            SkillSource::Builtin,
             // 合成路径（非真实文件系统路径；`/skill edit builtin/xxx` 拒绝或引导 copy）。
-            path: PathBuf::from(format!("builtin/{id}/SKILL.md")),
-            content: content.to_string(),
-        });
+            PathBuf::from(format!("builtin/{id}/SKILL.md")),
+            content,
+        ));
     }
 }
 

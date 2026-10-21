@@ -1,3 +1,8 @@
+---
+name: pr-review
+description: GitHub Pull Request 评审：聚焦 diff 的语义改动、回归风险、合规检查与合并建议（Findings/回归评估/合并建议三段式输出）。当要对一个 PR 做终审、判断能否合并时触发。
+---
+
 # PR 评审（Pull Request Review）
 
 > **用途**：评审 GitHub Pull Request——聚焦 diff 语义改动、回归风险、合并建议。

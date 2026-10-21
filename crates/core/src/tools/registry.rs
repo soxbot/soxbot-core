@@ -20,6 +20,7 @@ use super::git_tool;
 use super::net_tools::{self, NetConfig};
 use super::sandbox::PathSandbox;
 use super::search_tools::{self, FindParams, GlobParams, GrepParams};
+use super::skill_tool;
 
 /// 工具执行上下文。
 pub struct ToolContext<'a> {
@@ -39,6 +40,11 @@ pub struct ToolContext<'a> {
     pub image_auto_resize: bool,
     /// ADR-031：后台任务注册表（bash_bg 工具面用；None = 未配置 = 现状）。
     pub bg_registry: Option<&'a crate::agent::bg_registry::BgTaskRegistry>,
+    /// #168：会话内的技能库快照（`skill` 工具的数据源；None = 未接线 = 工具 fail-loud）。
+    ///
+    /// 与层 4 清单**同源**（同一个 [`crate::prompt::SkillLibrary`]）⇒ 结构上不可能
+    /// 「看得到调不动」或「调得到但清单没列」。
+    pub skills: Option<&'a [crate::prompt::Skill]>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -57,6 +63,7 @@ impl<'a> ToolContext<'a> {
             role_policy: None,
             image_auto_resize: true,
             bg_registry: None,
+            skills: None,
         }
     }
 
@@ -69,6 +76,13 @@ impl<'a> ToolContext<'a> {
     #[must_use]
     pub fn with_role_policy(mut self, policy: Option<&'a RolePolicy>) -> Self {
         self.role_policy = policy;
+        self
+    }
+
+    /// 附技能库快照（#168；构建式——None = 未接线 = `skill` 工具 fail-loud）。
+    #[must_use]
+    pub fn with_skills(mut self, skills: Option<&'a [crate::prompt::Skill]>) -> Self {
+        self.skills = skills;
         self
     }
 
@@ -128,7 +142,7 @@ pub struct ToolSpec {
 ///
 /// `mcp` 是**动态组**（`mcp_` 前缀，成员由会话的 MCP 池决定，不在此枚举）；
 /// 其余组由 [`TOOL_TABLE`] 的 `group` 字段派生成员（[`tools_in_group`]）。
-pub const TOOL_GROUP_NAMES: &[&str] = &["bash", "fs", "git", "search", "net", "mcp"];
+pub const TOOL_GROUP_NAMES: &[&str] = &["bash", "fs", "git", "search", "net", "skill", "mcp"];
 
 // ── schema：每工具一个（表引用；与参数结构一一对应）──
 
@@ -281,6 +295,16 @@ fn schema_web() -> serde_json::Value {
             "query": {"type": "string", "description": "检索词"}
         },
         "required": ["query"]
+    })
+}
+
+fn schema_skill() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "技能 id（取系统提示 <available_skills> 里 <location> 的 skill:<id>）"}
+        },
+        "required": ["id"]
     })
 }
 
@@ -560,6 +584,14 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
         description: "行级检索（输出 文件:行号:行内容）；默认字面子串，regex=true 走正则（单行、非跨行）；case_insensitive 可选",
         schema: schema_search_grep,
         exec: exec_search_grep,
+        exec_rich: None,
+    },
+    ToolSpec {
+        name: "skill",
+        group: "skill",
+        description: "读取某个技能的**完整指引全文**（系统提示 <available_skills> 里列出可用技能与其 description）。当任务与某技能的 description 匹配时，先用本工具读取全文，再按其中指引执行；不要凭 description 猜测技能内容。",
+        schema: schema_skill,
+        exec: skill_tool::exec,
         exec_rich: None,
     },
     ToolSpec {
@@ -1159,6 +1191,8 @@ mod tests {
                 "search_find" => serde_json::json!({"path": ".", "pattern": "*.rs"}),
                 "search_glob" => serde_json::json!({"path": ".", "pattern": "**/*.rs"}),
                 "git" => serde_json::json!({"subcommand": "status"}),
+                // #168：`skill` 未接线时 fail-loud（非「未知工具」即证明分发已接）。
+                "skill" => serde_json::json!({"id": "nope"}),
                 "fs_patch" => {
                     serde_json::json!({"edits": [{"path": "t.txt", "old_text": "x", "new_text": "y"}]})
                 }

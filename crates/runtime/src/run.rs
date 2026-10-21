@@ -216,7 +216,10 @@ fn make_journal_sink(
                 serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }),
             )),
             // #166：流中断重试留痕（回放可见；AC-6 禁止静默）。
-            E::StreamInterrupted { partial_text, reason } => Some((
+            E::StreamInterrupted {
+                partial_text,
+                reason,
+            } => Some((
                 "stream.interrupted",
                 serde_json::json!({ "reason": reason, "partial_len": partial_text.len() }),
             )),
@@ -1679,6 +1682,8 @@ pub fn run_once_with_prompt(
     loop_.advisor = advisor;
     // ADR-031 D7：BgTaskRegistry → AgentLoop（注入点 + 析构 + bash_bg 工具面）。
     loop_.bg_registry = Some(&bg_registry);
+    // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
+    loop_.skills = Some(skill_lib.skills());
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
@@ -2295,20 +2300,32 @@ mod tests {
         cfg.timeout_total_secs = None;
         cfg.timeout_first_byte_secs = None;
         let b = timeout_budget(&cfg);
-        assert_eq!(b.first_byte, Duration::from_secs(120), "首字缺省 120s（慢渠道友好）");
+        assert_eq!(
+            b.first_byte,
+            Duration::from_secs(120),
+            "首字缺省 120s（慢渠道友好）"
+        );
         assert_eq!(b.idle, Duration::from_secs(60));
         assert_eq!(b.total, Duration::from_secs(300));
         // Some(n) ⇒ 只覆写 T_total。
         cfg.timeout_total_secs = Some(600);
         let b = timeout_budget(&cfg);
         assert_eq!(b.total, Duration::from_secs(600));
-        assert_eq!(b.first_byte, Duration::from_secs(120), "first_byte 不受 T_total 影响");
+        assert_eq!(
+            b.first_byte,
+            Duration::from_secs(120),
+            "first_byte 不受 T_total 影响"
+        );
         assert_eq!(b.idle, Duration::from_secs(60), "idle 不受影响");
         // timeoutFirstByteSecs = Some(n) ⇒ 只覆写 T_first_byte。
         cfg.timeout_first_byte_secs = Some(180);
         let b = timeout_budget(&cfg);
         assert_eq!(b.first_byte, Duration::from_secs(180), "首字可独立覆写");
-        assert_eq!(b.total, Duration::from_secs(600), "T_total 不受 first_byte 覆写影响");
+        assert_eq!(
+            b.total,
+            Duration::from_secs(600),
+            "T_total 不受 first_byte 覆写影响"
+        );
         assert_eq!(b.idle, Duration::from_secs(60), "idle 不受影响");
         // timeoutFirstByteSecs = Some(0) ⇒ 单独关闭首字看门狗。
         cfg.timeout_first_byte_secs = Some(0);
@@ -3218,11 +3235,31 @@ data: [DONE]\n\n";
             let (mut sock, _) = listener.accept().expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
-            // **#135 根因修复**（同上三处口径）：退出条件并入 `while` 条件。
-            let mut n = 1usize;
-            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
-                n = sock.read(&mut tmp).unwrap_or(0);
+            // #168：**按 Content-Length 读满请求体**。原口径「见到 `\r\n\r\n` 即停」让
+            // 断言隐式依赖「目标文本恰落在首个 8 KiB 内」——前缀稍一增长就假红（本轮加
+            // `skill` 工具即踩中：角色段被推到 8 KiB 之外）。仍**保证终止**：读满 / 读 0 /
+            // 无 Content-Length（按头部结束即满）三路都能退出。
+            let mut want: Option<usize> = None;
+            loop {
+                if want.is_some_and(|total| buf.len() >= total) || buf.len() > 64 * 1024 * 1024 {
+                    break;
+                }
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
                 buf.extend_from_slice(&tmp[..n]);
+                if want.is_none()
+                    && let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&buf[..p]).to_ascii_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    want = Some(p + 4 + len);
+                }
             }
             let _ = sock.write_all(sse.as_bytes());
             let _ = sock.flush();
@@ -3275,6 +3312,24 @@ data: [DONE]\n\n";
         let bi = body.find(bp).expect("基座进请求体");
         let ri = body.find("你是架构师。").expect("角色进请求体");
         assert!(bi < ri, "基座在前、角色在后（prefix 追加式）");
+        // #168 端到端（真实请求体）：渐进披露两层都在位——索引进前缀、正文**不进**、工具在面。
+        assert!(
+            body.contains("<location>skill:socratic-plan</location>"),
+            "技能索引应在请求体（层 4 渐进披露）"
+        );
+        assert!(
+            !body.contains("提问框架（六问）"),
+            "SKILL.md 正文不得进请求体（应改为 skill 工具按需读）"
+        );
+        // 请求体是 pretty JSON ⇒ 按**工具段切片**判定（不依赖键序/空格形态）。
+        let tools_json = body
+            .find("\"tools\"")
+            .map(|i| &body[i..])
+            .unwrap_or_default();
+        assert!(
+            tools_json.contains("\"skill\""),
+            "`skill` 工具定义应在 request.tools 里（与层 4 清单同源）"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -4356,7 +4411,15 @@ data: [DONE]\n\n";
         let lib = SkillLibrary::discover(&roots);
         let ps = assemble_system_prompt(None, &lib, ws.path(), home.path(), &defs, true);
         assert!(ps.contains("== [4/6] skills =="), "技能段头应在");
-        assert!(ps.contains("发布说明怎么写"), "技能内容应在");
+        // #168 渐进披露：层 4 只列索引（name/description/location），**正文不得内联**。
+        assert!(
+            ps.contains("<location>skill:deploy</location>"),
+            "技能索引应在"
+        );
+        assert!(
+            !ps.contains("发布说明怎么写"),
+            "SKILL.md 正文不得进前缀（改用 skill 工具按需读）"
+        );
         // 层 5 上下文段恒在（空发现=空内容+段头）。
         assert!(
             ps.contains("== [5/6] project context files =="),

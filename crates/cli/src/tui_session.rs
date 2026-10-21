@@ -8739,12 +8739,12 @@ mod tests {
     #[test]
     fn p4c_skill_goal_is_one_user_message_in_order() {
         use soxbot_core::prompt::{Skill, SkillSource};
-        let s = Skill {
-            id: "demo".into(),
-            source: SkillSource::User,
-            path: std::path::PathBuf::from("/tmp/demo/SKILL.md"),
-            content: "# 演示\n按步骤做。\n".into(),
-        };
+        let s = Skill::from_content(
+            "demo",
+            SkillSource::User,
+            std::path::PathBuf::from("/tmp/demo/SKILL.md"),
+            "# 演示\n按步骤做。\n",
+        );
         // 无参数 ⇒ 正文（**不凭空造请求**）。
         let (g, note) = skill_goal(&s, "");
         assert!(note.is_none());
@@ -11491,21 +11491,21 @@ mod i163_tests {
     use std::path::PathBuf;
 
     fn builtin(id: &str) -> Skill {
-        Skill {
-            id: id.into(),
-            source: SkillSource::Builtin,
-            path: PathBuf::from(format!("builtin/{id}/SKILL.md")),
-            content: format!("# {id}\n内置技能正文\n"),
-        }
+        Skill::from_content(
+            id,
+            SkillSource::Builtin,
+            PathBuf::from(format!("builtin/{id}/SKILL.md")),
+            format!("# {id}\n内置技能正文\n"),
+        )
     }
 
     fn user_skill(id: &str, path: &std::path::Path) -> Skill {
-        Skill {
-            id: id.into(),
-            source: SkillSource::User,
-            path: path.to_path_buf(),
-            content: format!("# {id}\n用户技能正文\n"),
-        }
+        Skill::from_content(
+            id,
+            SkillSource::User,
+            path.to_path_buf(),
+            format!("# {id}\n用户技能正文\n"),
+        )
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub mod net_tools;
 pub mod registry;
 pub mod sandbox;
 pub mod search_tools;
+pub mod skill_tool;
 
 /// 工具执行结果（#131 / #125 MM-3）：**文本 + 追加内容块**。
 ///

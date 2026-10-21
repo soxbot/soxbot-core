@@ -1,3 +1,8 @@
+---
+name: subagent-orchestration
+description: 子代理编排与多 Agent 协作：subagent 委派、intercom 跨会话通信、蜂群协作的编排原则与能力边界。当任务适合拆给子代理并行推进，或需要跨会话协调时触发。
+---
+
 # 子代理编排与多 Agent 协作（subagent / intercom / 蜂群）
 
 > **用途**：subagent 委派、intercom 跨会话通信、蜂群多 agent 协作的提示面。

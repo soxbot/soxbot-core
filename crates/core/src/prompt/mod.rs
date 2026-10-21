@@ -42,7 +42,7 @@ mod tests {
     /// 门面重导出稳定性（下游只认此处签名；构造各公开类型证明可达）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(BASE_PROMPT_VERSION, 4);
+        assert_eq!(BASE_PROMPT_VERSION, 5);
         assert_eq!(ROLE, "general");
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
         assert_eq!(AssemblyConfig::DEFAULT_CONTEXT_LIMIT, 256 * 1024);
@@ -67,7 +67,7 @@ mod tests {
             note: None,
         };
         assert!(cf.note.is_none());
-        assert!(base_prompt().starts_with("【Soxbot 基座提示 v4】"));
+        assert!(base_prompt().starts_with("【Soxbot 基座提示 v5】"));
         // 技能面（Issue #99 A-3）：重导出可达 + 段文本与库/发现互通。
         assert_eq!(SKILL_FILE, "SKILL.md");
         assert_eq!(SKILLS_DIR_REL, ".soxbot/skills");
@@ -78,13 +78,9 @@ mod tests {
         assert_eq!(lib.count(), 6, "#162 内置 6 项");
         let _report = ReloadReport::default();
         let _src: SkillSource = SkillSource::User;
-        let skill = Skill {
-            id: "x".into(),
-            source: _src,
-            path: std::path::PathBuf::from("/p/SKILL.md"),
-            content: "c".into(),
-        };
+        let skill =
+            Skill::from_content("x", _src, std::path::PathBuf::from("/p/SKILL.md"), "# c\n");
         assert_eq!(skill.label(), "user/x");
-        assert!(skills_segment_content(&[skill]).starts_with("技能：共 1 个"));
+        assert!(skills_segment_content(&[skill], true).starts_with("技能：共 1 个"));
     }
 }

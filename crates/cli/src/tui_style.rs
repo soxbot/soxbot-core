@@ -276,7 +276,7 @@ pub const SEP_MARK: &str = "\u{2}\u{7f}";
 /// 流式推送包裹（#112-P0）：块首开码（**ADR-024 D-58 起无 badge**，只发前景色；
 /// 降级档仍带 badge）、块间切换闭旧开新、工具成败整行。
 ///
-/// 设计（tui-design skill）：块间用**空行**分隔（`close + \n + open`）。
+/// 设计（曾参考已删的 `tui-design` 技能）：块间用**空行**分隔（`close + \n + open`）。
 /// badge 标题行 + 空行 = 视觉块边界（与 Claude Code / OpenCode 一致）。
 ///
 /// 跨 delta 块态由调用方持有（`thinking_open` / `producing_open`）——纯函数可测。

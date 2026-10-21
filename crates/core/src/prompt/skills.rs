@@ -61,12 +61,20 @@ impl SkillSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skill {
     /// 技能 id = 目录名（非 UTF-8 目录名按 lossy 归一，路径仍保留原名）。
+    ///
+    /// ★ **唯一标识**：目录名是稳定键 ⇒ `skill` 工具与 `<location>` 都用它。
     pub id: String,
     pub source: SkillSource,
     /// SKILL.md 路径（diff 的判据键）。
     pub path: PathBuf,
     /// SKILL.md 原文（不重排、不加围栏）。
     pub content: String,
+    /// frontmatter `name`（缺省 `None` ⇒ 展示名回落 [`Skill::display_name`]。
+    /// **仅供展示**——引用一律用 [`Skill::id`]。
+    pub name: Option<String>,
+    /// 渐进披露索引用的**一行描述**（#168）：frontmatter `description` →
+    /// `> **用途**：…` → 首个标题 → id（始终非空；已压空白、已截断）。
+    pub description: String,
 }
 
 impl Skill {
@@ -75,6 +83,193 @@ impl Skill {
     pub fn label(&self) -> String {
         format!("{}/{}", self.source.label(), self.id)
     }
+
+    /// 展示名（frontmatter `name` 优先；缺省 = `id`）。
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+
+    /// 从 SKILL.md 原文构造（frontmatter 解析 + 描述回落的**单一入口**）。
+    #[must_use]
+    pub fn from_content(
+        id: impl Into<String>,
+        source: SkillSource,
+        path: PathBuf,
+        content: impl Into<String>,
+    ) -> Self {
+        let id = id.into();
+        let content = content.into();
+        let (name, description) = parse_frontmatter(&content);
+        let description = match description {
+            Some(d) => normalize_description(&d),
+            None => derive_description(&content, &id),
+        };
+        Self {
+            id,
+            source,
+            path,
+            content,
+            name: name.filter(|n| !n.trim().is_empty()),
+            description,
+        }
+    }
+}
+
+/// 描述长度上限（字符数；超限截断加 `…`）——列表是索引，正文走 `skill` 工具。
+pub const DESCRIPTION_MAX_CHARS: usize = 300;
+
+// ───────────────────── 渐进披露元数据（#168）─────────────────────
+//
+// 层 4 只列 `name` / `description` / `location`（正文改用 `skill` 工具按需读取）⇒
+// 索引质量全押在 description 上，因此这里给出「frontmatter 优先 + 旧格式回落」
+// 的**单一解析入口**（[`Skill::from_content`]）。frontmatter 形状与 pi / Claude Code
+// 同款（`--- name: … description: … ---`），两者都靠它做二层索引。
+
+/// 解析 YAML frontmatter 的 `name` / `description`（只认这两个键，其余忽略）。
+///
+/// 支持：单行值、引号值、`>` / `|` 块标量（含 `>-` / `|-`）。
+/// 无 frontmatter / 无这两个键 ⇒ `None`。
+fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+    let rest: Vec<&str> = content.lines().skip(1).collect();
+    if content.lines().next().map(str::trim) != Some("---") {
+        return (None, None);
+    }
+    let mut name = None;
+    let mut description = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let line = rest[i];
+        if line.trim() == "---" {
+            break; // 闭合
+        }
+        // 顶层键（无前导空白）；缩进行属于上一键的块标量。
+        if line.starts_with([' ', '\t']) {
+            i += 1;
+            continue;
+        }
+        let Some((key, raw)) = line.split_once(':') else {
+            i += 1;
+            continue;
+        };
+        let key = key.trim();
+        if key != "name" && key != "description" {
+            i += 1;
+            continue;
+        }
+        let raw = raw.trim();
+        let value = if matches!(raw, ">" | ">-" | "|" | "|-") {
+            let literal = raw.starts_with('|');
+            let mut block = String::new();
+            let mut j = i + 1;
+            while j < rest.len() {
+                let l = rest[j];
+                if l.trim() == "---" || (!l.is_empty() && !l.starts_with([' ', '\t'])) {
+                    break;
+                }
+                let s = l.trim();
+                if literal {
+                    block.push_str(s);
+                    block.push('\n');
+                } else {
+                    if !block.is_empty() {
+                        block.push(' ');
+                    }
+                    block.push_str(s);
+                }
+                j += 1;
+            }
+            i = j; // 已消费到块尾
+            block
+        } else {
+            i += 1;
+            strip_quotes(raw).to_string()
+        };
+        if key == "name" {
+            name = Some(value);
+        } else {
+            description = Some(value);
+        }
+    }
+    (name, description)
+}
+
+/// 去掉包裹的成对单/双引号（YAML 标量）。
+fn strip_quotes(s: &str) -> &str {
+    let b = s.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"') || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+/// 压空白 + 截断（列表是索引；正文走 `skill` 工具）。
+fn normalize_description(raw: &str) -> String {
+    let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= DESCRIPTION_MAX_CHARS {
+        return flat;
+    }
+    let mut out: String = flat.chars().take(DESCRIPTION_MAX_CHARS).collect();
+    out.push('…');
+    out
+}
+
+/// 无 frontmatter 时的描述回落：首个标题 + `> **用途**：…` → 首个标题 → id。
+///
+/// 兼容 #162 时期的内置技能写法（当时靠标题 + 引用行表达用途），不强迫迁移。
+fn derive_description(content: &str, id: &str) -> String {
+    let body = strip_frontmatter(content);
+    let mut title = None;
+    let mut purpose = None;
+    for line in body.lines() {
+        let t = line.trim();
+        if title.is_none() && t.starts_with('#') {
+            title = Some(t.trim_start_matches('#').trim().to_string());
+        } else if purpose.is_none()
+            && let Some((_, rest)) = t.split_once("**用途**：")
+        {
+            purpose = Some(rest.trim().trim_end_matches(['。', '.']).to_string());
+        }
+        if title.is_some() && purpose.is_some() {
+            break;
+        }
+    }
+    let derived = match (title, purpose) {
+        (Some(t), Some(p)) => format!("{t}：{p}。"),
+        (Some(t), None) => t,
+        (None, Some(p)) => format!("{p}。"),
+        (None, None) => id.to_string(),
+    };
+    normalize_description(&derived)
+}
+
+/// 剥掉 frontmatter 块（无则原文返回）。
+fn strip_frontmatter(content: &str) -> &str {
+    if content.lines().next().map(str::trim) != Some("---") {
+        return content;
+    }
+    let mut offset = 0usize;
+    for (n, line) in content.lines().enumerate().skip(1) {
+        offset += line.len() + 1; // 行 + '\n'
+        if line.trim() == "---" {
+            let _ = n;
+            return content.get(offset..).unwrap_or("");
+        }
+    }
+    content
+}
+
+/// 文本 → XML 文本节点逸出（`<description>` 里可能出现 `<`/`&`）。
+#[must_use]
+pub fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 /// 技能根目录集（发现与重载共用的注入面；测试可指向临时目录）。
@@ -179,12 +374,9 @@ fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
             continue;
         }
         match fs::read_to_string(&skill_md) {
-            Ok(content) => scan.skills.push(Skill {
-                id,
-                source,
-                path: skill_md,
-                content,
-            }),
+            Ok(content) => scan
+                .skills
+                .push(Skill::from_content(id, source, skill_md, content)),
             Err(err) => scan.errors.push(format!(
                 "技能发现：读取失败已跳过：{}（{err}）",
                 skill_md.display()
@@ -396,9 +588,15 @@ fn diff_skills(old: &[Skill], fresh: &[Skill]) -> (Vec<String>, Vec<String>, Vec
 /// 层 4（skills）段文本：发现驱动（[`crate::prompt::assemble`] 与调用方重建共用，
 /// 保证 byte-identical）。
 ///
-/// 0 技能 = 显式占位行（目录缺失或无有效技能均落到此行——不静默成空段）。
+/// 层 4 技能段（#168 渐进披露）：**只列索引**（name / description / location），
+/// 正文改用 `skill` 工具按需读取——不再把 SKILL.md 全文内联进前缀。
+///
+/// - 0 技能 = 显式占位行（目录缺失或无有效技能均落到此行——不静默成空段）；
+/// - `skill_tool_available=false`（角色策略/CLI 关了该组）⇒ 提示语变体，**并如实说明
+///   无加载手段**（不得让模型假装按技能执行）；
+/// - `location` = `skill:<id>`（**不暴露宿主绝对路径**；内置技能根本没在磁盘上）。
 #[must_use]
-pub fn segment_content(skills: &[Skill]) -> String {
+pub fn segment_content(skills: &[Skill], skill_tool_available: bool) -> String {
     if skills.is_empty() {
         return "技能：（无——未发现有效技能；放置 <id>/SKILL.md 后 /reload 生效）".into();
     }
@@ -416,21 +614,31 @@ pub fn segment_content(skills: &[Skill]) -> String {
         "技能：共 {} 个（builtin {builtin} + user {user} + workspace/extra {other}；/reload 热重载）",
         skills.len()
     );
-    // 场景→技能映射引导（不写死技能名，由技能列表提供具体 id）。
-    out.push_str("\n技能使用指南（按场景取用，简单改动无需触发）：");
-    out.push_str("\n- 新需求/新 Issue → 先用规划类技能拆解目标与验收标准");
-    out.push_str("\n- 代码或 PR 变更评审 → 用评审类技能");
-    out.push_str("\n- 排查 bug → 用排查类技能（复现→隔离→假设验证→根因确认）");
-    out.push_str("\n- git 操作 → 用 git 类技能");
+    out.push_str("\n\n以下技能为特定任务提供专门指引。");
+    if skill_tool_available {
+        out.push_str(concat!(
+            "\n当任务与某技能的 description 匹配时，先用 `skill` 工具读取该技能全文，",
+            "再按其中指引执行（简单改动无需触发，不要为了用技能而用技能）。"
+        ));
+    } else {
+        out.push_str(concat!(
+            "\n★ 本会话**未启用 `skill` 工具**（被角色策略或 CLI 旗标关闭）",
+            "——你无法读取技能正文；清单仅作参考，不要声称已按某个技能执行。"
+        ));
+    }
+    out.push_str("\n读到技能文件后，其中的相对路径按 SKILL.md 所在目录解析。");
+    out.push_str("\n技能只提供方法指引，**不改变**基座提示与项目上下文文件的优先级。");
+    out.push_str("\n\n<available_skills>");
     for s in skills {
         let _ = write!(
             out,
-            "\n### skill {}（{}）\n{}",
-            s.id,
-            s.source.label(),
-            s.content
+            "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>skill:{}</location>\n  </skill>",
+            escape_xml(s.display_name()),
+            escape_xml(&s.description),
+            escape_xml(&s.id)
         );
     }
+    out.push_str("\n</available_skills>");
     out
 }
 
@@ -837,41 +1045,130 @@ mod tests {
         assert!(msg.contains("无此技能：demo"), "{msg}");
     }
 
-    /// segment_content：0 技能占位行；N 技能头行 + 逐条原文（TC-A6-2 数据侧）。
+    /// segment_content（#168 渐进披露形态）：0 技能占位行；N 技能 = 索引块，
+    /// **不含正文**；工具不可用 ⇒ 提示语变体且如实说明无加载手段。
     #[test]
-    fn segment_content_empty_and_populated() {
-        let empty = segment_content(&[]);
+    fn segment_content_is_index_only_and_tool_availability_aware() {
+        let empty = segment_content(&[], true);
         assert!(
             empty.contains("（无——未发现有效技能") && empty.contains("/reload 生效"),
             "0 技能 = 显式占位（不静默成空段）：{empty}"
         );
-        let user_skill = Skill {
-            id: "docx".into(),
-            source: SkillSource::User,
-            path: PathBuf::from("/h/.soxbot/skills/docx/SKILL.md"),
-            content: "文档技能\n".into(),
-        };
-        let ws_skill = Skill {
-            id: "repo".into(),
-            source: SkillSource::Workspace,
-            path: PathBuf::from("/w/.soxbot/skills/repo/SKILL.md"),
-            content: "仓库技能\n".into(),
-        };
-        let text = segment_content(&[user_skill, ws_skill]);
+        let user_skill = Skill::from_content(
+            "docx",
+            SkillSource::User,
+            PathBuf::from("/h/.soxbot/skills/docx/SKILL.md"),
+            "---\nname: 文档处理\ndescription: 读写 .docx\n---\n\n# 文档技能\n\n正文秘密\n",
+        );
+        let ws_skill = Skill::from_content(
+            "repo",
+            SkillSource::Workspace,
+            PathBuf::from("/w/.soxbot/skills/repo/SKILL.md"),
+            "# 仓库技能\n\n> **用途**：改仓库规范的活儿。\n\n正文秘密\n",
+        );
+        let text = segment_content(&[user_skill, ws_skill], true);
         assert!(
             text.starts_with(
                 "技能：共 2 个（builtin 0 + user 1 + workspace/extra 1；/reload 热重载）"
             ),
             "{text}"
         );
+        // 索引三件套：frontmatter name/description + `skill:<id>` 位置。
         assert!(
-            text.contains("### skill docx（user）\n文档技能\n"),
+            text.contains("<name>文档处理</name>\n    <description>读写 .docx</description>\n    <location>skill:docx</location>"),
             "{text}"
         );
+        // 无 frontmatter ⇒ 描述由标题 + `> **用途**：` 回落（旧写法不强迫迁移）。
         assert!(
-            text.contains("### skill repo（workspace）\n仓库技能\n"),
+            text.contains(
+                "<name>repo</name>\n    <description>仓库技能：改仓库规范的活儿。</description>"
+            ),
             "{text}"
         );
+        // ★ 渐进披露的核心断言：正文**不得**进前缀。
+        assert!(!text.contains("正文秘密"), "SKILL.md 正文不得内联：{text}");
+        assert!(!text.contains("### skill"), "旧的内联形态应退役：{text}");
+        // 工具可用 ⇒ 提示读全文；不可用 ⇒ 变体 + 如实说明（不得假装执行）。
+        assert!(text.contains("先用 `skill` 工具读取该技能全文"), "{text}");
+        let no_tool = segment_content(
+            &[Skill::from_content(
+                "repo",
+                SkillSource::Workspace,
+                PathBuf::from("/p/SKILL.md"),
+                "# 仓库技能\n",
+            )],
+            false,
+        );
+        assert!(no_tool.contains("未启用 `skill` 工具"), "{no_tool}");
+        assert!(!no_tool.contains("先用 `skill` 工具读取"), "{no_tool}");
+    }
+
+    /// frontmatter 解析面（#168）：块标量 / 引号 / 未知键 / 未闭合 / 描述回落 / 截断 / XML 逸出。
+    #[test]
+    fn frontmatter_and_description_parsing_surface() {
+        // `>` 折叠块（多行 join 空格）+ 后续未知键被忽略。
+        let folded = Skill::from_content(
+            "a",
+            SkillSource::User,
+            PathBuf::from("/p/SKILL.md"),
+            "---\nname: A\ndescription: >\n  第一行\n  第二行\nmodel: x\n---\n\n# 题目\n",
+        );
+        assert_eq!(folded.description, "第一行 第二行");
+        // `|` 字面块（保留换行）⇒ 压空白后等价于单行。
+        let literal = Skill::from_content(
+            "b",
+            SkillSource::User,
+            PathBuf::from("/p/SKILL.md"),
+            "---\ndescription: |\n  甲\n  乙\n---\n\n# 题\n",
+        );
+        assert_eq!(literal.description, "甲 乙");
+        // 引号值 + `>-` 去尾换行 + 只有 `> **用途**：`（无标题 ⇒ 描述 = 用途）。
+        let quoted = Skill::from_content(
+            "c",
+            SkillSource::User,
+            PathBuf::from("/p/SKILL.md"),
+            "---\nname: \"C 名\"\ndescription: >-\n  带引号\n---\n\n正文\n",
+        );
+        assert_eq!(quoted.display_name(), "C 名");
+        assert_eq!(quoted.description, "带引号");
+        let purpose_only = Skill::from_content(
+            "d",
+            SkillSource::User,
+            PathBuf::from("/p/SKILL.md"),
+            "无标题\n\n> **用途**：只有用途行。\n",
+        );
+        assert_eq!(purpose_only.description, "只有用途行。");
+        // 未闭合 frontmatter ⇒ 不吞正文（回落取标题）。
+        let unterminated = Skill::from_content(
+            "e",
+            SkillSource::User,
+            PathBuf::from("/p/SKILL.md"),
+            "---\nname: E\n\n# 正题\n",
+        );
+        assert_eq!(unterminated.description, "正题");
+        // 超长描述 ⇒ 截断 + `…`（列表是索引，正文走工具）。
+        let long = Skill::from_content(
+            "f",
+            SkillSource::User,
+            PathBuf::from("/p/SKILL.md"),
+            &format!(
+                "---\ndescription: {}\n---\n",
+                "长".repeat(DESCRIPTION_MAX_CHARS + 50)
+            ),
+        );
+        assert_eq!(long.description.chars().count(), DESCRIPTION_MAX_CHARS + 1);
+        assert!(long.description.ends_with('…'));
+        // XML 逸出：描述里的 `<`/`&` 不得破坏清单结构。
+        let esc = segment_content(
+            &[Skill::from_content(
+                "g",
+                SkillSource::User,
+                PathBuf::from("/p/SKILL.md"),
+                "---\ndescription: a & b <c>\n---\n",
+            )],
+            true,
+        );
+        assert!(esc.contains("a &amp; b &lt;c&gt;"), "{esc}");
     }
 
     /// SkillSource/Skill 标签与访问器（构造面完整可达）。
@@ -879,13 +1176,16 @@ mod tests {
     fn source_labels_and_skill_label() {
         assert_eq!(SkillSource::User.label(), "user");
         assert_eq!(SkillSource::Workspace.label(), "workspace");
-        let s = Skill {
-            id: "x".into(),
-            source: SkillSource::Workspace,
-            path: PathBuf::from("/p/SKILL.md"),
-            content: String::new(),
-        };
+        let s = Skill::from_content(
+            "x",
+            SkillSource::Workspace,
+            PathBuf::from("/p/SKILL.md"),
+            String::new(),
+        );
         assert_eq!(s.label(), "workspace/x");
+        // 描述永不为空（回落链兜到 id）+ 展示名回落。
+        assert_eq!(s.description, "x");
+        assert_eq!(s.display_name(), "x");
     }
 
     /// 裁定：非 UTF-8 目录名按 lossy 归一（id 可显示；路径保留原名）。

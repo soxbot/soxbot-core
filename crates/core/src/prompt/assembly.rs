@@ -174,7 +174,11 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         Segment {
             kind: SegmentKind::Skills,
             source: "builtin:skills".into(),
-            content: segment_content(config.skills),
+            // #168：技能段与工具面**同源**——`skill` 工具不可用时提示语变体（不假装可加载）。
+            content: segment_content(
+                config.skills,
+                config.capabilities.tool_groups.contains("skill"),
+            ),
         },
         Segment {
             kind: SegmentKind::ContextFiles,
@@ -530,7 +534,7 @@ mod tests {
         let p = assemble(&cfg);
         let expected = "\
 == [1/6] base system prompt ==
-【Soxbot 基座提示 v4】
+【Soxbot 基座提示 v5】
 你是 Soxbot——运行在用户终端里的编码助手。
 职责：阅读与修改用户工作区内的代码；调用工具完成任务；无法完成时明确上报，不静默猜测。
 
@@ -551,7 +555,7 @@ mod tests {
 - 被拒绝后换方案或明确上报，不得静默跳过。
 - 本提示为版本化基座；项目上下文与用户输入在其后按固定层序追加。
 == [2/6] host capabilities ==
-工具组：bash、fs、git、search、net、mcp（可用性随角色/配置裁减；未列出的工具不可调用）
+工具组：bash、fs、git、search、net、skill、mcp（可用性随角色/配置裁减；未列出的工具不可调用）
 工具定义：（无）
 == [3/6] role ==
 角色：general（M1a 固定）
@@ -744,7 +748,7 @@ mod tests {
         let p = assemble(&config(&root, &caps, &[], Some("本轮")));
         let v = p.view();
         assert!(
-            v.contains("[1/6] base system prompt ← 来源: builtin:base@v4"),
+            v.contains("[1/6] base system prompt ← 来源: builtin:base@v5"),
             "{v}"
         );
         assert!(
@@ -785,18 +789,18 @@ mod tests {
         let (_d, root) = fixture(&[]);
         let caps = Capabilities::default();
         let skills = vec![
-            Skill {
-                id: "docx".into(),
-                source: crate::prompt::skills::SkillSource::User,
-                path: std::path::PathBuf::from("/h/.soxbot/skills/docx/SKILL.md"),
-                content: "文档技能\n".into(),
-            },
-            Skill {
-                id: "repo".into(),
-                source: crate::prompt::skills::SkillSource::Workspace,
-                path: std::path::PathBuf::from("/w/.soxbot/skills/repo/SKILL.md"),
-                content: "仓库技能\n".into(),
-            },
+            Skill::from_content(
+                "docx",
+                crate::prompt::skills::SkillSource::User,
+                std::path::PathBuf::from("/h/.soxbot/skills/docx/SKILL.md"),
+                "# 文档技能\n\n> **用途**：生成与改写文档。\n",
+            ),
+            Skill::from_content(
+                "repo",
+                crate::prompt::skills::SkillSource::Workspace,
+                std::path::PathBuf::from("/w/.soxbot/skills/repo/SKILL.md"),
+                "# 仓库技能\n",
+            ),
         ];
         let cfg = AssemblyConfig {
             capabilities: &caps,
@@ -821,13 +825,16 @@ mod tests {
             p.prefix_text
         );
         assert!(
-            p.prefix_text.contains("### skill docx（user）\n文档技能"),
+            p.prefix_text.contains(
+                "<name>docx</name>\n    <description>文档技能：生成与改写文档。</description>\n    <location>skill:docx</location>"
+            ),
             "{}",
             p.prefix_text
         );
         assert!(
-            p.prefix_text
-                .contains("### skill repo（workspace）\n仓库技能"),
+            p.prefix_text.contains(
+                "<name>repo</name>\n    <description>仓库技能</description>\n    <location>skill:repo</location>"
+            ),
             "{}",
             p.prefix_text
         );
@@ -874,10 +881,10 @@ mod tests {
         let p = assemble(&cfg);
         assert_eq!(
             p.segments[3].content,
-            super::super::skills::segment_content(lib.skills()),
+            super::super::skills::segment_content(lib.skills(), caps.tool_groups.contains("skill")),
             "层 4 段 = segment_content（无缓存副本，重载即重建）"
         );
-        assert!(p.prefix_text.contains("### skill deploy（workspace）"));
+        assert!(p.prefix_text.contains("<name>deploy</name>"));
     }
 
     fn tool(name: &str) -> ToolDef {
