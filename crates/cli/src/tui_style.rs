@@ -1,11 +1,13 @@
 //! TUI 样式系统基建（#112-P0，业主实测 F4 立案）：五类角色 → ANSI 映射 + 色块标识。
 //!
 //! #112-P5a（业主裁决「按 pi-agent 配色」）：色彩解析委托 [`crate::tui_theme`]
-//!（pi dark/light 烘焙 + truecolor/256/16 降级链）；本模块保留角色语义、badge 与
-//! 块级流式开码注入。16 色遗留档保持 P0 粗体色码不变。
+//!（pi dark/light 烘焙 + truecolor/256/16 降级链）；本模块保留角色语义与块级流式开码注入。
+//! 16 色遗留档保持 P0 粗体色码不变。
 //!
 //! 业主缺陷 F4：全界面纯 ASCII，提示词 / LLM 输出 / thinking / 工具成败无法区分。
-//! 本模块 = 角色 → ANSI SGR 映射 + 色块 badge + 块级流式开码注入。
+//! 本模块 = 角色 → ANSI SGR 映射 + 块级流式开码注入。（**ADR-024 D-58 收口**：块首
+//! 不再加 badge——形态对齐 pi「背景盒 + `padX`/`padY`」；badge 只在 `NO_COLOR`
+//! **降级档** 保留：无色时它是唯一的角色信号。）
 //! **非 TTY / `NO_COLOR` / 测试环境降级纯文本**（红线：降级零回退——默认关闭，
 //! 生产入口按 TTY 探测开启；降级时 badge 字符仍在、仅无色，与现有 ⚠/✔ 字符风格一致）。
 
@@ -39,7 +41,8 @@ impl Role {
         }
     }
 
-    /// 色块 badge（块首/行首标识；降级时字符仍在、仅无色）。
+    /// 角色 badge（**降级档/状态行**标识：`NO_COLOR` 下的块首、`line()` 的状态行；
+    /// 彩色档的块首按 ADR-024 D-58 已改 pi 形态，**不再用 badge**）。
     pub fn badge(self) -> &'static str {
         match self {
             Role::User => "❯",
@@ -222,18 +225,18 @@ fn combine_sgr(fg: &str, bg: &str) -> String {
 
 /// 块级流式开码（块首注入一次；降级 = badge + 首段，无码）。
 ///
-/// 设计（tui-design skill clutter audit）：**只用前景色 + badge**，不加背景色。
-/// 背景色是多余信号（badge 已标识角色，前景色已区分色相）——移除后减少 SGR 层数、
-/// 避免 pad_bg_to_width / reinject_color 的多层色码交叉污染。
+/// 设计（**ADR-024 D-58 收口，pi 形态**）：**只用前景色**，不加背景色、也不加 badge——
+/// pi 的流式正文/思考就是裸 markdown（角色身份由前景色 + 思考斜体承担），badge 只出现
+/// 在**降级档**（`NO_COLOR`：无色时 badge 是唯一的角色信号）。这也消除了「流式带 badge、
+/// 提交后 badge 消失」的前后不一致。
 /// 前景色不闭合（复位由 [`close_block`] 收口）。
 pub fn open_block(role: Role, first: &str) -> String {
     if enabled() {
         let fg = crate::tui_theme::role_sgr(role);
-        let badge = role.badge();
         if fg.is_empty() {
-            format!("{} {first}", badge)
+            first.to_string()
         } else {
-            format!("\x1b[{fg}m{} {first}", badge)
+            format!("\x1b[{fg}m{first}")
         }
     } else {
         format!("{} {first}", role.badge())
@@ -270,7 +273,8 @@ fn reinject_color(role: Role, text: &str) -> String {
 /// 由历史 `wrap_stream_push` 注入；新路径已改用 `\n` 空行分隔，此常量仅用于兼容清理。
 pub const SEP_MARK: &str = "\u{2}\u{7f}";
 
-/// 流式推送包裹（#112-P0）：块首开码 + badge、块间切换闭旧开新、工具成败整行。
+/// 流式推送包裹（#112-P0）：块首开码（**ADR-024 D-58 起无 badge**，只发前景色；
+/// 降级档仍带 badge）、块间切换闭旧开新、工具成败整行。
 ///
 /// 设计（tui-design skill）：块间用**空行**分隔（`close + \n + open`）。
 /// badge 标题行 + 空行 = 视觉块边界（与 Claude Code / OpenCode 一致）。
@@ -365,7 +369,10 @@ mod tests {
             paint(Role::ToolErr, "败"),
             "\x1b[38;2;234;127;129m败\x1b[0m"
         );
-        assert_eq!(open_block(Role::Assistant, "你"), "\x1b[38;2;222;224;225m▍ 你");
+        assert_eq!(
+            open_block(Role::Assistant, "你"),
+            "\x1b[38;2;222;224;225m你"
+        );
         assert_eq!(close_block(Role::Assistant), "\n\x1b[0m");
         assert_eq!(
             line(Role::ToolErr, "工具 x 失败"),
@@ -553,7 +560,8 @@ mod tests {
             "x"
         );
 
-        // 启用态：块首开码含 fg+bg SGR（无前导 \n）；块切换含复位码 + 空行分隔。
+        // 启用态：块首只发前景色（**无 badge**——ADR-024 D-58 收口：pi 的流式正文/思考
+        // 就是裸 markdown；badge 只留在 `NO_COLOR` 降级档）；块切换含复位码 + 空行分隔。
         set_enabled(true);
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
@@ -566,7 +574,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\x1b[3;38;2;150;160;164m… 想"
+            "\x1b[3;38;2;150;160;164m想"
         );
         assert_eq!(
             wrap_stream_push(
@@ -575,7 +583,7 @@ mod tests {
                 &mut th,
                 &mut pr
             ),
-            "\n\x1b[0m\n\x1b[38;2;222;224;225m▍ 答"
+            "\n\x1b[0m\n\x1b[38;2;222;224;225m答"
         );
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);

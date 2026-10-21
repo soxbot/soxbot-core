@@ -123,7 +123,12 @@ impl RowCache {
     ///
     /// **#166-perf-flat**：空闲帧（零块重渲染）时直接返回 `&doc.cached_all_lines`，
     /// 跳过全量 String clone（900 行会话 = 每帧省 900 次 clone）。
-    pub fn lines<'a>(&'a mut self, doc: &'a mut TuiDocument, width: usize, home: Option<&str>) -> &'a [String] {
+    pub fn lines<'a>(
+        &'a mut self,
+        doc: &'a mut TuiDocument,
+        width: usize,
+        home: Option<&str>,
+    ) -> &'a [String] {
         let rendered_blocks = doc.render_lines_cached(width, home);
         self.renders = self.renders.wrapping_add(rendered_blocks as u64);
         if rendered_blocks == 0 {
@@ -474,7 +479,8 @@ impl TuiDocument {
 
         // 确保 cache 数组与 blocks 对齐（from_journal 等批量构造后可能未对齐）。
         if self.block_caches.len() != self.blocks.len() {
-            self.block_caches.resize(self.blocks.len(), BlockCache::default());
+            self.block_caches
+                .resize(self.blocks.len(), BlockCache::default());
             self.block_versions.resize(self.blocks.len(), 1);
         }
 
@@ -506,7 +512,8 @@ impl TuiDocument {
             };
             // 命中缓存：直接复用，跳过渲染。
             if self.block_caches[i].key.as_ref() == Some(&key) {
-                self.cached_all_lines.extend(self.block_caches[i].lines.iter().cloned());
+                self.cached_all_lines
+                    .extend(self.block_caches[i].lines.iter().cloned());
                 continue;
             }
             // 未命中：渲染本块，写入缓存。
@@ -520,8 +527,10 @@ impl TuiDocument {
                     source,
                     duration_ms,
                 } => {
-                    if !self.thinking_hidden {
-                        push_thinking_block(&mut block_lines, source, *duration_ms, width, &syntax);
+                    if self.thinking_hidden {
+                        push_thinking_hidden_label(&mut block_lines, *duration_ms);
+                    } else {
+                        push_thinking_block(&mut block_lines, source, width, &syntax);
                     }
                 }
                 Block::User { source } => {
@@ -574,8 +583,10 @@ impl TuiDocument {
                     source,
                     duration_ms,
                 } => {
-                    if !self.thinking_hidden {
-                        push_thinking_block(&mut out, source, *duration_ms, width, &syntax);
+                    if self.thinking_hidden {
+                        push_thinking_hidden_label(&mut out, *duration_ms);
+                    } else {
+                        push_thinking_block(&mut out, source, width, &syntax);
                     }
                 }
                 Block::User { source } => {
@@ -621,49 +632,57 @@ fn push_text_block(
     push_raw_lines(out, &rendered, width);
 }
 
-/// **#166-block**：thinking 块渲染——三合一样式（灰+斜体+faint）+ bg + 耗时 badge。
+/// 块体行（**pi `Box(1,1)`／`Markdown(padX=1)` 形态**）：左侧 1 列 padding + 整行块背景
+/// 铺满到 `width`。
 ///
-/// 降低阅读优先级：committed thinking 块整体套 `role_sgr(Thinking)`（灰色 + 斜体）
-/// + faint（SGR `2;` 暗化），背景用 `block_bg(Thinking)`（低对比灰），
-/// badge 行显示 `… 思考 (Xs)`（`duration_ms > 0` 时）。
+/// 行首开 `{sgr}`，**行内内层复位码之后补发 `{sgr}`**——否则内层 `\x1b[0m`（markdown
+/// 语法色 / 标题收束 / 链接收口）会把块背景提前掐断，行尾只剩「半截色条」。pi 的
+/// `bgColor` 是逐行包住整行（`Box` 把整行交回组件后统一上色），故必须补发。
+fn paint_block_line(text: &str, width: usize, sgr: &str) -> String {
+    let inner = text.replace("\u{1b}[0m", &format!("\u{1b}[0m\u{1b}[{sgr}m"));
+    let body = format!(" {inner}");
+    let cols = soxbot_shell_tui::render::visible_cols(&body);
+    let pad = " ".repeat(width.saturating_sub(cols));
+    format!("\u{1b}[{sgr}m{body}{pad}\u{1b}[0m")
+}
+
+/// 块体内容行（去呈现标记 + 去尾空段——与 [`push_raw_lines`] 同口径）。
+fn block_body_lines(rendered: &str) -> Vec<String> {
+    let mut ls: Vec<String> = rendered.split('\n').map(screen::strip_marks).collect();
+    while ls.last().is_some_and(String::is_empty) {
+        ls.pop();
+    }
+    ls
+}
+
+/// 逐行铺块背景（含**超宽兜底**）：markdown 已按 `width-2` 折行，此处再防一层——
+/// 「不可断长串」（URL / 长哈希）若溢出，终端会自动折行，块体逐行铺背景随之破裂。
+fn push_painted_lines(out: &mut Vec<String>, rendered: &str, width: usize, sgr: &str) {
+    for line in block_body_lines(rendered) {
+        let pieces = markdown::wrap_ansi(&line, width.saturating_sub(1));
+        if pieces.is_empty() {
+            out.push(paint_block_line("", width, sgr));
+            continue;
+        }
+        for piece in pieces {
+            out.push(paint_block_line(&piece, width, sgr));
+        }
+    }
+}
+
+/// **ADR-024 D-58 收口（pi 形态）**：thinking 块 = pi `assistant-message.js` 的
+/// `Markdown(padX=1, padY=0, {color: thinkingText, italic: true})`——**无 badge、无块背景**
+/// （pi 主题表无 `thinkingBg`），与正文的区分靠「斜体 + `thinkingText` 灰」。
+///
+/// 差异登记：pi 的**可见** thinking 不显示时长；本仓把时长放进**折叠档标签行**
+/// （`ctrl+t`，见 [`push_thinking_hidden_label`]）——超出 pi 的信息保留、且不占正文。
 fn push_thinking_block(
     out: &mut Vec<String>,
     source: &str,
-    duration_ms: u64,
     width: usize,
     syntax: &markdown::SyntaxColors,
 ) {
-    // badge 行：… 思考 (Xs)
-    let badge = if duration_ms > 0 {
-        let secs = duration_ms as f64 / 1000.0;
-        if secs >= 10.0 {
-            format!("… 思考 ({:.0}s)", secs)
-        } else {
-            format!("… 思考 ({:.1}s)", secs)
-        }
-    } else {
-        "… 思考".to_string()
-    };
-    // 三合一样式：role_sgr(Thinking) 已含灰色 + 斜体（3;），加 faint（2;）
-    let style = crate::tui_theme::role_sgr(crate::tui_style::Role::Thinking);
-    let style = if style.is_empty() {
-        "2".to_string() // 仅 faint
-    } else {
-        format!("2;{style}") // faint + 灰色 + 斜体
-    };
-    let bg = crate::tui_theme::block_bg(crate::tui_style::Role::Thinking);
-    let sgr = if bg.is_empty() {
-        style.clone()
-    } else {
-        format!("{style};{bg}")
-    };
-    // badge 行：套样式 + bg，pad 到满宽
-    let badge_line = format!("\u{1b}[{sgr}m{badge}\u{1b}[0m");
-    let badge_padded = soxbot_shell_tui::render::pad_bg_to_width(&badge_line, width);
-    for w in markdown::wrap_ansi(&badge_padded, width) {
-        out.push(w);
-    }
-    // 正文：走 markdown 渲染，然后整体套三合一样式
+    let sgr = italic_thinking_sgr();
     let rendered =
         markdown::render_committed_block_colored(source, width.saturating_sub(2), syntax);
     let rendered = render::indent_output(
@@ -671,27 +690,79 @@ fn push_thinking_block(
         width.saturating_sub(1),
         &crate::tui_theme::timeline_sgr(),
     );
-    // 逐行套三合一样式 + bg，pad 到满宽
-    for line in rendered.split('\n') {
-        if line.is_empty() {
-            continue;
-        }
-        let clean = screen::strip_marks(line);
-        let styled = format!("\u{1b}[{sgr}m{clean}\u{1b}[0m");
-        let padded = soxbot_shell_tui::render::pad_bg_to_width(&styled, width);
-        for w in markdown::wrap_ansi(&padded, width) {
-            out.push(w);
-        }
+    for line in block_body_lines(&rendered) {
+        out.push(format!("\u{1b}[{sgr}m {line}\u{1b}[0m"));
     }
 }
 
-/// **#166-block**：用户输入块渲染——`userMessageBg` 背景 + role badge。
+/// 思考块的 SGR：pi `{color: thinkingText, italic: true}`（`3;`）——pi 的 JSON 主题
+/// 不把 `thinkingText` 放进 `dimTokens` ⇒ **不加 faint**；`thinkingText` 缺项
+/// （16 色档 `fg_sgr` 返回空）时只留斜体。
+fn italic_thinking_sgr() -> String {
+    let fg = crate::tui_style::tok_fg("thinkingText");
+    if fg.is_empty() {
+        "3".to_string()
+    } else {
+        format!("3;{fg}")
+    }
+}
+
+/// pi `hiddenThinkingLabel`（`Text(italic(fg("thinkingText", label)))`，默认
+/// `Thinking...`）的同位替换：折叠档（`ctrl+t`）占 1 行标签，文案本地化为 `思考`；
+/// `duration_ms > 0` 附时长——pi 无此信息，本仓保留（D-58 差异登记）。
+fn push_thinking_hidden_label(out: &mut Vec<String>, duration_ms: u64) {
+    let label = if duration_ms > 0 {
+        let secs = duration_ms as f64 / 1000.0;
+        if secs >= 10.0 {
+            format!("思考 ({secs:.0}s)")
+        } else {
+            format!("思考 ({secs:.1}s)")
+        }
+    } else {
+        "思考".to_string()
+    };
+    out.push(format!(
+        "\u{1b}[{}m {label}\u{1b}[0m",
+        italic_thinking_sgr()
+    ));
+}
+
+/// **ADR-024 D-58 收口（pi 形态）**：user 块 = pi `UserMessageComponent`——
+/// `Markdown(text, padX=1, padY=1, {color: userMessageText, bgColor: userMessageBg})`：
+/// 内容走 markdown（保留语法色）、左右各 1 列 padding、**上下各 1 行块体空行**
+/// （padY=1）、**无 `❯` badge**（块身份由 `userMessageBg` 承担）。
+///
+/// **降级档**（`NO_COLOR` / 无块背景）：回落 badge 形态——`❯` 是那时唯一的块信号。
 fn push_user_block(out: &mut Vec<String>, source: &str, width: usize) {
-    // 复用 tui_style::bar 生成用户色条（badge + bg）
-    let bar = crate::tui_style::bar(crate::tui_style::Role::User, source);
-    let bar = crate::tui_style::barify(&bar, width.saturating_sub(1));
-    let bar = soxbot_shell_tui::render::pad_bg_to_width(&bar, width);
-    push_raw_lines(out, &bar, width);
+    use crate::tui_style::Role;
+    let (fg, bg) = crate::tui_theme::block_sgr(Role::User);
+    if !crate::tui_style::enabled() || bg.is_empty() {
+        let bar = crate::tui_style::bar(Role::User, source);
+        let bar = crate::tui_style::barify(&bar, width.saturating_sub(1));
+        let bar = soxbot_shell_tui::render::pad_bg_to_width(&bar, width);
+        push_raw_lines(out, &bar, width);
+        return;
+    }
+    let sgr = if fg.is_empty() {
+        bg
+    } else {
+        format!("{bg};{fg}")
+    };
+    let rendered = markdown::render_committed_block_colored(
+        source,
+        width.saturating_sub(2),
+        &crate::tui_theme::syntax_colors(),
+    );
+    let rendered = render::indent_output(
+        &rendered,
+        width.saturating_sub(1),
+        &crate::tui_theme::timeline_sgr(),
+    );
+    // pi `chatContainer` 在每条用户消息前加 `Spacer(1)`（首条除外；本仓恒加 = 块间留白）。
+    out.push(String::new());
+    out.push(paint_block_line("", width, &sgr)); // padY=1 上（块体空行）
+    push_painted_lines(out, &rendered, width, &sgr);
+    out.push(paint_block_line("", width, &sgr)); // padY=1 下（块体空行）
 }
 
 /// 已渲染文本 → 屏幕行：剥呈现标记（`\u{1}`/`\u{2}`/APC）后按宽度硬换行。
@@ -759,6 +830,111 @@ mod tests {
         d.push_tool("bash", serde_json::Value::Null, None);
         d.push_text("第三行\n");
         assert_eq!(d.block_count(), 3);
+    }
+
+    /// **ADR-024 D-58 收口（pi 块形态）**：块形态照 pi——
+    ///
+    /// - **user 块** = `Markdown(text, padX=1, padY=1, {fg:userMessageText, bg:userMessageBg})`：
+    ///   **无 `❯` badge**、左 1 列 padding、上下各 1 行**块体空行**、每行 bg 铺满到 `width`；
+    /// - **thinking 块** = `Markdown({color:thinkingText, italic:true})`：**无 badge、无块背景**
+    ///   （pi 主题表无 `thinkingBg`）；
+    /// - **折叠档**（`ctrl+t`）= 1 行标签（含时长——超出 pi 的信息保留）；
+    /// - **降级档**（`NO_COLOR`）：user 块回落 badge 形态（`❯` 是那时唯一的块信号）。
+    ///
+    /// 变异验证：把 `push_user_block` 的 pi 分支改回 `bar()`（badge 形态）⇒ 首条断言必红。
+    #[test]
+    fn pi_block_idiom_user_thinking_and_degradation() {
+        use soxbot_shell_tui::render::visible_cols;
+        /// 去 SGR（CSI）后的可见文本。
+        fn plain(l: &str) -> String {
+            let mut out = String::new();
+            let mut it = l.chars().peekable();
+            while let Some(c) = it.next() {
+                if c == '\u{1b}' {
+                    if it.peek() == Some(&'[') {
+                        it.next();
+                        while let Some(d) = it.next() {
+                            if ('@'..='~').contains(&d) {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                out.push(c);
+            }
+            out
+        }
+        // ★整测持锁（`MutexGuard` 存活到测试结束；取锁即复位基线）。
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let w = 24usize;
+        // ── user 块：pi 背景盒（无 badge）
+        let mut d = TuiDocument::new();
+        d.push_user("你好\n");
+        let rows = d.render_lines(w, None);
+        assert_eq!(
+            rows.len(),
+            4,
+            "user 块 = Spacer(1) + padY 上 + 1 行内容 + padY 下：{rows:?}"
+        );
+        assert_eq!(rows[0], "", "首行 = pi `Spacer(1)`（纯空行，不铺背景）");
+        for r in &rows[1..] {
+            assert!(r.contains("48;2;"), "块体行必须带块背景：{r:?}");
+            assert_eq!(visible_cols(r), w, "块体行 bg 铺满到 width：{r:?}");
+            assert!(!r.contains('\u{1}'), "呈现标记外漏：{r:?}");
+        }
+        let content = plain(&rows[2]);
+        assert!(!content.contains('❯'), "pi 形态无 badge：{content:?}");
+        assert_eq!(
+            content.trim_end(),
+            " 你好",
+            "左 1 列 padding（padX=1）：{content:?}"
+        );
+        assert!(plain(&rows[1]).trim().is_empty(), "padY 上是空行：{rows:?}");
+        assert!(plain(&rows[3]).trim().is_empty(), "padY 下是空行：{rows:?}");
+        // ── thinking 块：斜体 + thinkingText，无 badge / 无块背景
+        let mut t = TuiDocument::new();
+        t.push_thinking("先想一步\n", 1234);
+        let rows = t.render_lines(w, None);
+        assert!(
+            rows.iter().all(|r| !r.contains("48;")),
+            "thinking 块无块背景（pi 无 thinkingBg）：{rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| r.contains("\u{1b}[3;")),
+            "thinking 必须整块斜体：{rows:?}"
+        );
+        let shown = plain(&rows.join("\n"));
+        assert!(shown.contains("先想一步"), "正文在：{shown:?}");
+        assert!(!shown.contains('…'), "pi 形态无 badge 行：{shown:?}");
+        // ── 折叠档：1 行标签（含时长）+ 正文不显
+        assert_eq!(t.toggle_thinking(), 1);
+        let hidden = t.render_lines(w, None);
+        assert_eq!(hidden.len(), 1, "折叠档 = 1 行标签：{hidden:?}");
+        let label = plain(&hidden[0]);
+        assert!(label.contains("思考 (1.2s)"), "标签含时长：{label:?}");
+        assert!(!label.contains("先想一步"), "折叠档不显正文：{label:?}");
+        // ── 降级档（NO_COLOR）：唯一块信号是 badge。（★全局态是进程级静态 + 测试锁
+        // **不可重入** —— 整测只取一次锁，档位用 `set_enabled` 原地翻，不再 `lock_colors`。）
+        crate::tui_style::set_enabled(false);
+        let mut u = TuiDocument::new();
+        u.push_user("你好\n");
+        let rows = u.render_lines(w, None);
+        assert!(
+            plain(&rows.join("\n")).contains("❯ 你好"),
+            "NO_COLOR 降级保留 badge：{rows:?}"
+        );
+        // ── 超宽兜底：不可断长串（URL / 长哈希）也必须逐行 ≤ width
+        //（否则终端自动折行，块体逐行铺背景随之破裂）
+        crate::tui_style::set_enabled(true);
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let mut long = TuiDocument::new();
+        long.push_user(&format!("{}\n", "x".repeat(w * 3)));
+        for r in long.render_lines(w, None) {
+            assert!(visible_cols(&r) <= w, "块体行不得超宽：{r:?}");
+        }
     }
 
     /// **历史块折叠（D-14 的正面解）**：先入块、后 `ctrl+o` ⇒ 早先的块形态随之改变。
@@ -908,11 +1084,7 @@ mod tests {
         let j = soxbot_core::session::SessionJournal::open(&path).expect("open");
         let d = TuiDocument::from_journal(&j.messages(), &j.events());
         // 块数 = 4：用户块（Block::User，独立成块）+ 助手文本块 + 工具块 + 后续文本块（图占位 + system）
-        assert_eq!(
-            d.block_count(),
-            4,
-            "用户块独立成块（#166-block）"
-        );
+        assert_eq!(d.block_count(), 4, "用户块独立成块（#166-block）");
         assert_eq!(
             d.tool_count(),
             1,
@@ -1149,7 +1321,8 @@ mod tests {
         assert_eq!(plain(&dark), plain(&light), "换主题不得改文本内容");
         assert_ne!(dark, light, "换主题必须换色（重渲染生效，不是一次性定稿）");
         assert_eq!(
-            plain(&plain_doc_dark), plain(&plain_doc_light),
+            plain(&plain_doc_dark),
+            plain(&plain_doc_light),
             "纯正文内容不随主题变化（timeline │ 色随主题变，但 plain 剥码后文本不变）"
         );
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
@@ -1274,18 +1447,18 @@ mod tests {
                     }),
                 );
                 // 模拟更真实的会话：每轮回复含长 markdown（表格 + 代码块 + 多段）
-        fn build_session(rounds: usize) -> TuiDocument {
-            let mut d = TuiDocument::new();
-            for r in 0..rounds {
-                d.push_user(&format!("第 {r} 轮问题：请帮我分析这段代码的性能问题。"));
-                d.push_thinking(
-                    "这段代码的主要问题在于循环内的重复计算，每次迭代都重新分配内存。\
+                fn build_session(rounds: usize) -> TuiDocument {
+                    let mut d = TuiDocument::new();
+                    for r in 0..rounds {
+                        d.push_user(&format!("第 {r} 轮问题：请帮我分析这段代码的性能问题。"));
+                        d.push_thinking(
+                            "这段代码的主要问题在于循环内的重复计算，每次迭代都重新分配内存。\
                      可以通过预分配缓冲区来优化。另外，缓存策略也值得重新审视——\
                      当前 LRU 实现在高并发下会有锁竞争。还需要考虑内存对齐、\
                      缓存行伪共享、分支预测失败等微观因素。",
-                    1234,
-                );
-                d.push_tool(
+                            1234,
+                        );
+                        d.push_tool(
                     "bash",
                     serde_json::json!({ "command": "grep -rn 'fn render' crates/ | head -50" }),
                     Some(ToolDone {
@@ -1300,9 +1473,9 @@ mod tests {
                         duration_ms: 56,
                     }),
                 );
-                // 模拟真实长回复：markdown 表格 + 代码块 + 多段列表（渲染后 ~40-60 行）
-                d.push_text(&format!(
-                    "分析完成（第 {r} 轮）：\n\n\
+                        // 模拟真实长回复：markdown 表格 + 代码块 + 多段列表（渲染后 ~40-60 行）
+                        d.push_text(&format!(
+                            "分析完成（第 {r} 轮）：\n\n\
                      ## 性能问题汇总\n\n\
                      | 文件 | 行号 | 问题 | 严重度 |\n\
                      | --- | --- | --- | --- |\n\
@@ -1330,10 +1503,10 @@ mod tests {
                      - **Rc<str> 线程安全**：需确认渲染线程不跨线程借用\n\
                      - **增量 diff 复杂度**：行级 diff 实现成本高，建议先用 Rc<str>\n\
                      - **回归风险**：需补充 perf 基准测试守住不退化\n"
-                ));
-            }
-            d
-        }
+                        ));
+                    }
+                    d
+                }
             }
             d
         }
@@ -1399,8 +1572,14 @@ mod tests {
              大会话({}轮/{:4}块/{:5}行): {:?}/帧\n  \
              增长倍数: 行 {:.1}x / 耗时 {:.1}x\n  \
              → 空闲帧走 flat cache 快速路径，耗时与会话长度无关",
-            small.0, small.3, small.2, small.1,
-            large.0, large.3, large.2, large.1,
+            small.0,
+            small.3,
+            small.2,
+            small.1,
+            large.0,
+            large.3,
+            large.2,
+            large.1,
             large.2 as f64 / small.2 as f64,
             large.1.as_secs_f64() / small.1.as_secs_f64(),
         );
@@ -1478,11 +1657,7 @@ mod tests {
         let widths = [24, 72, 200, 500, 1000, 2000];
         for &n_lines in &widths {
             let big_pending: String = (0..n_lines)
-                .map(|i| {
-                    format!(
-                        "\u{1b}[36m行{i}\u{1b}[0m 这是第 {i} 行内容，包含 SGR 色码和中文"
-                    )
-                })
+                .map(|i| format!("\u{1b}[36m行{i}\u{1b}[0m 这是第 {i} 行内容，包含 SGR 色码和中文"))
                 .collect::<Vec<_>>()
                 .join("\n");
             let ctx_big = soxbot_shell_tui::render::FrameCtx {
@@ -1515,7 +1690,10 @@ mod tests {
                 let _ = soxbot_shell_tui::render::build_frame(&ctx_big);
             }
             let per = t0.elapsed() / n;
-            eprintln!("  pending={n_lines:>5}行  build_frame={per:?}  (×1/帧 = {:?})", per);
+            eprintln!(
+                "  pending={n_lines:>5}行  build_frame={per:?}  (×1/帧 = {:?})",
+                per
+            );
         }
     }
 }

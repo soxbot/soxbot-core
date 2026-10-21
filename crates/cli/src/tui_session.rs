@@ -6233,6 +6233,10 @@ mod tests {
     /// TC-A1-1（T5）：运行中输入入队 → 上一任务结束后自动出队（保留原顺序）。
     #[test]
     fn queued_input_auto_dequeues_in_order() {
+        // ★块形态（宽度/padX/背景盒）自 ADR-024 D-58 起**依赖全局色态**（`enabled()`：
+        // pi 背景盒 ↔ NO_COLOR 的 badge 降级档）⇒ 本测断言 `❯` 回显，必须**持锁 + 显式置态**
+        //（否则并行跑时别的用例翻 `enabled` ⇒ 块走 pi 形态、`❯` 消失 → 随机红，已实测）。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             // #112-P4c 覆盖补全：首键空行 Enter（apply_key 非 Submitted ⇒ continue）。
             [Key::Enter]

@@ -318,8 +318,8 @@
 >   **已收口（2026-10-20 渲染对齐片）**：~~`shift+enter` 插换行~~（backlog#1）、**markdown 结构口径**（H1 粗+下划线无前缀 / H2 无前缀 / H3+ 保留 `### ` / 引用斜体 / `hr` 封顶 80）、
 >   **块间距**（`heading`/`code`/`blockquote`/`hr` 后补空行、源自带空行不叠双空行；pi `Markdown.renderToken` 口径）、
 >   **配色方案**（`crates/cli/src/pi_theme.rs` vendor pi `dark.json`/`light.json`：56 token + 8 vars **逐位一致**，机械断言 `scripts/check-pi-theme-drift.sh`，缺/多/值不一致 ⇒ rc=1 fail-closed；变异验证已做）。
->   **登记差异**：**块 idiom**（本仓 badge 行块 + 全宽背景 vs pi 无边框 `Box(1,1,bgFn)` padding 盒 + `Spacer(1)`；背景 token 已同表）——ADR-024 **D-58**；
->   普通**段落**的段后空行仍由源文本承担（逐行渲染无法区分段落续行，**D-58 附注**）。
+>   **块 idiom**（**2026-10-20 收口**：user = pi `Markdown(padX=1,padY=1,{fg:userMessageText,bg:userMessageBg})` 背景盒（**无 `❯`**）；thinking = pi `Markdown({color:thinkingText,italic:true})`（**无 bg/无 badge**）；流式（未提交）块同步去 badge；tool 块自 #136 TUI-4 即 pi `Box(1,1,bg)` + `bold(toolTitle)`；`NO_COLOR` 降级档回落 badge）——ADR-024 **D-58**；
+>   普通**段落**的段后空行仍由源文本承担（逐行渲染无法区分段落续行，**D-58 附注**）；思考**时长**只在 `ctrl+t` 折叠标签显示（**D-58 保留差异**）。
 >   中低优：语义跳跃（**D-32**，pi `ctrl+↑/↓`）、双击/三击选词（**D-41**）、拖缘自动滚动（**D-42**）、
 >   内联图片呈现（pi `terminal.showImages`）、
 >   中文按词切分（**D-57**）。已收口：**编辑能力**（按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo，2026-10-20 item 3）。
