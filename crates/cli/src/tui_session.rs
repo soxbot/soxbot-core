@@ -4980,16 +4980,24 @@ mod tests {
     /// 「30 帧 ≈1s」、另一处注释「2000 帧 × 2ms ≈ 4s」、提交信息「≈8s」、
     /// 实际代码 `4000` 帧 ≈ 11.6s+。因此量级只在此处定义一次，其它位置只许引用。
     ///
-    /// 三道门（**只在真空闲时**推进，见 [`MockBackend::poll_key`]）：
-    /// - `frames`：连续真空闲帧数下限（防「刚空闲就被判退出」）；
+    /// 三道门：
+    /// - `frames`：连续真空闲帧数下限（防「刚空闲就被判退出」）——**只在真空闲推进**；
     /// - `min_wait`：连续真空闲**真实时间**下限（#94 不变量——交付契约可能比
-    ///   「最后一枚键」晚到，必须给它真实时间，而不是靠放大帧数稀释竞态）；
-    /// - `hard_limit`：病态兜底（门永远不开 / 渲染一直不来）——测试自身也不许
-    ///   无限等待（#174 的失效形态就是「等待没有上界」）。
+    ///   「最后一枚键」晚到，必须给它真实时间，而不是靠放大帧数稀释竞态）——
+    ///   同样**只在真空闲推进**；
+    /// - `hard_limit`：**防挂死后背上界**（`poll_key` 每帧无条件检查）——它**不是**
+    ///   性能上限，而是「测试自身不许无限等待」的最后一道保险（#174 的失效形态
+    ///   正是「等待没有上界」）。
+    ///
+    /// ⚠️ `hard_limit` 的取值纪律（实施中踩过）：它按 `run_tui` **总时长**计，
+    /// 因此必须**远大于**任何合法测试的真实耗时，否则会把「合法的长测试」当成
+    /// 病态截断——首版取 10s，当场把 `queue_full_rejects_17th_input`（实测 22.45s）
+    /// 截断成假红。取 120s：合法测试有 5× 余量，而实测到的无界挂死（7 分 43 秒、
+    /// 且本来就不会自己结束）一定会被它切断。
     pub(super) const IDLE_EXIT: IdleExitBudget = IdleExitBudget {
         frames: 8,
         min_wait: Duration::from_millis(60),
-        hard_limit: Duration::from_secs(10),
+        hard_limit: Duration::from_secs(120),
     };
 
     /// 真空闲退出的三道门（见 [`IDLE_EXIT`]）。
@@ -5059,7 +5067,7 @@ mod tests {
     /// Mock 终端：脚本化按键 + 帧记录 + release 门（脚本耗尽且放行 ⇒ CtrlC）。
     pub(super) struct MockBackend {
         keys: std::sync::Mutex<std::collections::VecDeque<Key>>,
-        frames: std::sync::Mutex<Vec<String>>,
+        pub(super) frames: std::sync::Mutex<Vec<String>>,
         /// **#142 DOC-1**：自绘文档模式（true ⇒ run_tui 走 `paint_document`）。
         fullscreen: bool,
         /// **#142 DOC-1**：每帧收到的**文档窗口行**（折叠态变化的直接证据）。
@@ -5081,13 +5089,42 @@ mod tests {
         frame_rendered: std::sync::atomic::AtomicBool,
         /// **#168 F3**：后端创建时刻——`hard_limit` 兜底按**绝对**时长计，
         /// 不依赖「是否还在推进空闲 streak」（门永不开时 streak 不推进，靠它退出）。
-        created: std::time::Instant,
+        pub(super) created: std::time::Instant,
+        /// **#168 F3**：兜底触发次数（正常恒为 0；非 0 即「循环不前进」已被抓到）。
+        pub(super) hard_limit_hits: std::sync::atomic::AtomicU32,
         exit_when_idle: bool,
         /// 审批门控：true ⇒ y 键等帧里出现「等待审批」才放行（模拟真人看到提示再按）。
         gate_y_on_approval: bool,
         /// #99-T3：答案门——y/a/n/Esc 首键挂到指定帧出现（测试确定性）。
         answer_gate: Option<String>,
         served_answer: std::sync::atomic::AtomicBool,
+        /// **#168**：上一枚作答键被交付时，`answer_gate` 关键词匹配到的**帧总数**。
+        ///
+        /// 答案门的既有语义是「首枚作答键挂到关键词帧出现（**一次性**）」，但
+        /// 「一次性」是按**整个测试**算的——而一个测试常常跑**多轮**审批
+        /// （`approval_keys_allow_once_and_deny` 就是 y 一轮、n 一轮）。第二轮的
+        /// 作答键因此**不再挂门**：它会在审批提示入流之前就被当作普通字符吃掉
+        /// （`Key::Char('n')` 走编辑器分支，`approval_wait` 分支根本没轮到），
+        /// 于是审批 hook 永久阻塞在 `ans_rx.recv()`、`awaiting_contract` 永不翻假
+        /// ⇒ 主循环每帧渲染却永不前进。
+        ///
+        /// 旧实现靠「无条件 4001 帧上界」把这种形态**掩盖成"慢"**（每次 ≈11.6s）；
+        /// 本 Issue 去掉那个上界后它暴露成可诊断的挂死（`hard_limit` 现场快照：
+        /// `served_answer=true resets=93354 待交付键=0`）。
+        /// ⇒ 判据修正为：门在**关键词帧数增加**（= 新一条提示上屏）后**重新武装**。
+        gate_armed_at: std::sync::atomic::AtomicUsize,
+        /// **#168**：**启动门**——Esc（取消）必须等「被取消的那一轮**真的启动了**」
+        /// 才交付。
+        ///
+        /// 根因：`esc_preserves_queue_and_dequeues_after_cancel` 断言 runner 收到的
+        /// goal 顺序是 `["任务", "你好"]`（先跑「任务」、被 Esc 取消、再出队「你好」）。
+        /// 但 runner 在**独立线程**里启动，Esc 键与线程启动是**并发**的：旧实现靠
+        /// Mock 每帧空转 2ms×4001 碰巧总能让线程先跑起来（**时序巧合，非契约**）。
+        /// 去掉空转后该窗口消失 ⇒ 偶发把「你好」排到前面（实测 1/25）。
+        ///
+        /// 修法：把「任务已进入 runner」变成**可观测条件**（测试侧置位），Esc 挂到
+        /// 它之后交付。不放宽任何断言（顺序断言原样保留）。
+        startup_gate: Option<Arc<std::sync::atomic::AtomicBool>>,
         /// #149 渲染修复：`on_resize` 调用计数（断言 resize 触发了差分基准失效）。
         on_resize_calls: std::sync::Mutex<u32>,
         /// **D-56**：收到的硬件光标提示（搜索框内光标用；`None` = 回到帧推导）。
@@ -5098,17 +5135,24 @@ mod tests {
             Self::with_gate(keys, exit_when_idle, false)
         }
         /// 答案门构造：首枚作答键挂到 `frame_kw` 帧出现（消竞态）。
-        fn with_answer_gate(keys: Vec<Key>, exit_when_idle: bool, frame_kw: &str) -> Self {
+        pub(super) fn with_answer_gate(
+            keys: Vec<Key>,
+            exit_when_idle: bool,
+            frame_kw: &str,
+        ) -> Self {
             Self {
                 keys: std::sync::Mutex::new(keys.into_iter().collect()),
                 frames: std::sync::Mutex::new(Vec::new()),
                 idle: std::sync::Mutex::new(IdleStreak::default()),
                 frame_rendered: std::sync::atomic::AtomicBool::new(true),
                 created: std::time::Instant::now(),
+                hard_limit_hits: std::sync::atomic::AtomicU32::new(0),
                 exit_when_idle,
                 gate_y_on_approval: false,
                 answer_gate: Some(frame_kw.to_string()),
                 served_answer: std::sync::atomic::AtomicBool::new(false),
+                gate_armed_at: std::sync::atomic::AtomicUsize::new(0),
+                startup_gate: None,
                 on_resize_calls: std::sync::Mutex::new(0),
                 cursor_hints: std::sync::Mutex::new(Vec::new()),
                 // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
@@ -5127,10 +5171,13 @@ mod tests {
                 idle: std::sync::Mutex::new(IdleStreak::default()),
                 frame_rendered: std::sync::atomic::AtomicBool::new(true),
                 created: std::time::Instant::now(),
+                hard_limit_hits: std::sync::atomic::AtomicU32::new(0),
                 exit_when_idle,
                 gate_y_on_approval,
                 answer_gate: None,
                 served_answer: std::sync::atomic::AtomicBool::new(false),
+                gate_armed_at: std::sync::atomic::AtomicUsize::new(0),
+                startup_gate: None,
                 on_resize_calls: std::sync::Mutex::new(0),
                 cursor_hints: std::sync::Mutex::new(Vec::new()),
                 // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
@@ -5143,6 +5190,16 @@ mod tests {
             }
         }
 
+        /// **#168**：Esc（取消键）挂到「被取消那一轮已真的启动」之后交付
+        /// （见 [`Self::startup_gate`]；不放宽断言，只消时序巧合）。
+        pub(super) fn with_startup_gate(
+            mut self,
+            gate: Arc<std::sync::atomic::AtomicBool>,
+        ) -> Self {
+            self.startup_gate = Some(gate);
+            self
+        }
+
         /// **#142 DOC-1**：切到全屏自绘模式（run_tui 据此走文档管线）。
         pub(super) fn fullscreen(mut self) -> Self {
             self.fullscreen = true;
@@ -5150,7 +5207,7 @@ mod tests {
         }
 
         /// **#168 F1**：记账「本帧主循环确实渲染过」（= 上一帧有活）。
-        fn mark_rendered(&self) {
+        pub(super) fn mark_rendered(&self) {
             self.frame_rendered
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -5167,22 +5224,28 @@ mod tests {
         /// 由旧 `poll_key` 内联的两处门控原样抽出——语义逐字不变：
         /// ① 答案门（#99-T3）：首枚作答键挂到 `answer_gate` 帧出现；
         /// ② 旧 y 门：`y` 挂到「等待审批」帧出现。
-        fn gate_allows(&self, k: &Key) -> bool {
+        pub(super) fn gate_allows(&self, k: &Key) -> bool {
             if self.answer_gated(k) {
                 // 全屏自绘时文档也在屏上 ⇒ 关键词命中「活动帧」**或**「文档窗口」都算可见
                 // （#142 DOC-4：门控关键字常取自文档内容）。
-                let gate_open = self.answer_gate.as_ref().is_some_and(|kw| {
-                    self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
-                        || self
-                            .docs
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .any(|d| d.iter().any(|l| l.contains(kw)))
-                });
-                if !gate_open {
+                let Some(kw) = self.answer_gate.as_deref() else {
+                    return false;
+                };
+                // 「关键词上屏」的**累计命中数**：命中越多说明提示越多。
+                // 门只在命中数**超过上次作答时的计数**后放行 ⇒ 多轮审批里每一轮
+                // 都会重新等自己那条提示（见 `gate_armed_at` 注释）。
+                let hits = self.gate_hits(kw);
+                let armed_at = self.gate_armed_at.load(std::sync::atomic::Ordering::SeqCst);
+                if hits <= armed_at {
                     return false;
                 }
+            }
+            // **#168** 启动门：Esc（取消）只在「那一轮已真的启动」后交付。
+            if matches!(k, Key::Esc)
+                && let Some(g) = &self.startup_gate
+                && !g.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return false;
             }
             // 旧 y 门：approval_yes 既有语义（y 挂到等待审批帧出现）。
             if self.gate_y_on_approval
@@ -5197,6 +5260,25 @@ mod tests {
                 return false; // y 等 approval 态出现（模拟真人节奏）
             }
             true
+        }
+
+        /// **#168**：`kw` 在当前帧/文档里的累计命中数（= 已上屏的提示条数代理）。
+        fn gate_hits(&self, kw: &str) -> usize {
+            let frames = self
+                .frames
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|f| f.contains(kw))
+                .count();
+            let docs = self
+                .docs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|d| d.iter().any(|l| l.contains(kw)))
+                .count();
+            frames + docs
         }
 
         /// 本键是否落在「答案门」的一次性消费范围（与 [`Self::gate_allows`] 同源）。
@@ -5217,7 +5299,6 @@ mod tests {
                         | Key::MouseDrag(_, _)
                         | Key::MouseUp(_, _)
                 )
-                && !self.served_answer.load(std::sync::atomic::Ordering::SeqCst)
         }
 
         /// **P0 回归守卫**：切到 regular（inline 主屏）模式。
@@ -5339,6 +5420,36 @@ mod tests {
             Ok(())
         }
         fn poll_key(&mut self, _t: Duration) -> std::io::Result<Option<Key>> {
+            // **#168 F3（兜底必须**每帧**检查，不得只在空闲分支里）**：旧实现靠
+            // 「无条件递增的 4001 帧上界」保证任何形态都能逃逸；本改造若把兜底
+            // 只挂在「真空闲」分支上，就出现了一个比原缺陷更坏的形态——
+            // **一直自我渲染却永不前进**的循环（例如答案门始终不开、而审批态每帧
+            // 强制重绘）永远进不了空闲分支 ⇒ `hard_limit` 永不检查 ⇒ **无界挂死**
+            // （实测抓到过一次：某测试持续 7 分 43 秒不退出）。故兜底置于最前，
+            // 与「本帧有无活动」无关。
+            // **R3 纪律**：兜底**不得**静默返回 CtrlC——那会把「循环不前进」伪装成
+            // 测试正常结束（弱化门禁）。触发兜底即**明确失败**并说明是哪个预算。
+            if self.exit_when_idle && self.created.elapsed() >= IDLE_EXIT.hard_limit {
+                self.hard_limit_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // 失败信息本身必须**可诊断**：只报「超时」等于什么都没说（#167 S1 的
+                // 教训——卡住时零证据）。这里带上现场快照，省下一次复现。
+                let pending = self.keys.lock().unwrap().len();
+                let (idle_frames, idle_max, idle_resets) = {
+                    let s = self.idle.lock().unwrap();
+                    (s.frames, s.max_frames, s.resets)
+                };
+                panic!(
+                    "Mock 回环超过 hard_limit（{:?}）仍未结束——视为「循环不前进」缺陷，\
+                     不是正常退出（#168 F3）。现场：待交付键={pending} \
+                     idle(frames={idle_frames}, max={idle_max}, resets={idle_resets}) \
+                     frames_rendered={} answer_gate={:?} served_answer={}",
+                    IDLE_EXIT.hard_limit,
+                    self.frames.lock().unwrap().len(),
+                    self.answer_gate,
+                    self.served_answer.load(std::sync::atomic::Ordering::SeqCst),
+                );
+            }
             // **#168 F1**：本帧是否有**输出活动**——上一帧是否真的渲染过
             // （`draw` / `commit` / `paint_document` 任一被调用）。Mock 没有事件通道
             // （`poll_key` 先于事件排空），这是「上一帧有事件/待渲染」的可观测代理。
@@ -5373,10 +5484,18 @@ mod tests {
                 let mut q = self.keys.lock().unwrap();
                 if q.front().is_some_and(|k| self.gate_allows(k)) {
                     let k = q.pop_front().expect("front 已判非空");
-                    // #99-T3：答案门**一次性**消费——放行后不再挂后续作答键。
+                    // **#168**：交付一枚作答键 ⇒ 记下此刻的「提示命中数」作为**本轮**
+                    // 武装线；下一轮审批提示上屏后命中数会增加 ⇒ 门**自动重新武装**
+                    // （旧实现是「整个测试只放行一次」，多轮审批的第二轮作答键会被
+                    // 当普通字符吃掉 ⇒ hook 永久阻塞，见 `gate_armed_at` 注释）。
                     if self.answer_gated(&k) {
                         self.served_answer
                             .store(true, std::sync::atomic::Ordering::SeqCst);
+                        if let Some(kw) = self.answer_gate.clone() {
+                            let hits = self.gate_hits(&kw);
+                            self.gate_armed_at
+                                .store(hits, std::sync::atomic::Ordering::SeqCst);
+                        }
                     }
                     // #142 DOC-3：注入 resize ⇒ 尺寸切到队列下一项（等价 crossterm `Resize`）。
                     if matches!(k, Key::Resize)
@@ -7173,6 +7292,17 @@ mod tests {
     /// TC-A1-2（T5）：运行中 Esc 取消 ⇒ 队列保留，回 idle 后自动出队执行。
     #[test]
     fn esc_preserves_queue_and_dequeues_after_cancel() {
+        // **#168**：Esc 必须挂到「运行**已真的开始**」的帧之后。
+        // 根因：本测试的 runner 会把 goal 记进 `goals`，而「任务」这条要求它先被
+        // 真的启动、再被取消；旧实现靠 Mock 每帧空转 2ms×4001 给 runner 线程留出
+        // 启动窗口，是**时序巧合**而非契约。去掉空转后窗口消失 ⇒ 偶发把「你好」
+        // 排到前面（实测 1/25）。这里用 `Usage{100,1000}` 上屏（=「上下文 100/1.0k」）
+        // 作为「运行已开始」的确定性锚点，把 Esc 挂到该帧出现之后（#99-T3 同款手法，
+        // 不放宽任何断言）。
+        // **#168**：Esc 必须挂到「「任务」这一轮已真的进了 runner」之后（见
+        // `MockBackend::with_startup_gate` 的根因说明）——旧实现靠每帧空转 2ms
+        // 碰巧让 runner 线程先启动，那是**时序巧合**，去掉空转后偶发乱序（实测 1/25）。
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut backend = MockBackend::new(
             text_keys("任务")
                 .into_iter()
@@ -7181,7 +7311,8 @@ mod tests {
                 .chain([Key::Enter])
                 .collect(),
             true,
-        );
+        )
+        .with_startup_gate(Arc::clone(&started));
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
@@ -7192,7 +7323,9 @@ mod tests {
             }));
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let goals2 = Arc::clone(&goals);
+        let started2 = Arc::clone(&started);
         let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, cancel, on_event, _ask| {
+            started2.store(true, std::sync::atomic::Ordering::SeqCst);
             goals2.lock().unwrap().push(goal.to_string());
             on_event(&RunEvent::Usage {
                 used: 100,
@@ -12225,5 +12358,240 @@ mod tc_tsf_tests {
                 );
             }
         }
+    }
+}
+
+/// **Issue #168 F3 兜底的结构性守卫**：`hard_limit` 必须**每帧**生效，
+/// 不得只在「真空闲」分支里检查。
+///
+/// 这一条是实施中**自己踩到的真回归**：首版把兜底挂在「真空闲」分支上，
+/// 于是「**一直自我渲染却永不前进**」的循环（死等型 Bug）永远进不了该分支
+/// ⇒ `hard_limit` 永不检查 ⇒ **无界挂死**。而旧实现恰好有「无条件递增的 4001
+/// 帧上界」保证任何形态都能逃逸——我把「慢」改成了「无界」，比原缺陷更坏。
+///
+/// 实测抓到过一次：`cargo test -p soxbot-cli --lib` 被该形态拖住 7 分 43 秒
+/// 不退出（`sample` 显示一直停在 `poll_key` 的 sleep，非终端残留）。
+#[cfg(test)]
+mod tc_tsf_guard_tests {
+    use super::tests::*;
+    use super::*;
+
+    /// 模拟「每帧都渲染、但永不前进」的病态循环：兜底必须把它**判失败**。
+    ///
+    /// 判据写成**有界循环 + 失败**（而非无限等），否则守卫自己会变成挂死源。
+    /// 关键：兜底必须 **fail loud**——静默返回 CtrlC 会把「循环不前进」伪装成
+    /// 测试正常结束（弱化门禁，违反 R3）。
+    #[test]
+    fn tc_tsf_3_hard_limit_fires_even_when_loop_never_goes_idle() {
+        let mut backend = MockBackend::new(Vec::new(), true);
+        // 假装已经跑了超过 hard_limit（不真等）。
+        backend.created =
+            std::time::Instant::now() - (IDLE_EXIT.hard_limit + Duration::from_secs(1));
+        // 每帧都「渲染过」⇒ 永远不算空闲 ⇒ 首版实现下这里会无限转。
+        backend.mark_rendered();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            backend.poll_key(Duration::ZERO)
+        }));
+        match r {
+            Err(p) => {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                    .unwrap_or_default();
+                assert!(
+                    msg.contains("hard_limit"),
+                    "兜底失败信息须点明是 hard_limit 预算：{msg}"
+                );
+            }
+            Ok(Ok(Some(Key::CtrlC))) => {
+                panic!("兜底不得静默返回 CtrlC——那会把「循环不前进」伪装成正常结束（R3）")
+            }
+            Ok(other) => panic!("hard_limit 到点必须判失败，实际：{other:?}"),
+        }
+    }
+
+    /// 反向对照：**未**到 `hard_limit` 且每帧都有活 ⇒ 不得退出（说明上面的断言
+    /// 不是「无论如何都退」的恒真判据）。
+    #[test]
+    fn tc_tsf_3_hard_limit_does_not_fire_while_loop_is_healthy() {
+        let mut backend = MockBackend::new(Vec::new(), true);
+        backend.created = std::time::Instant::now();
+        for _ in 0..64 {
+            backend.mark_rendered();
+            let k = backend.poll_key(Duration::ZERO).expect("poll");
+            assert!(
+                !matches!(k, Some(Key::CtrlC)),
+                "未到 hard_limit 不得退出（有活且健康）"
+            );
+        }
+        assert_eq!(
+            backend
+                .hard_limit_hits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "健康路径不得触发兜底"
+        );
+    }
+}
+
+/// **Issue #168 实施中自抓的两个真缺陷**——它们的守卫。
+///
+/// 这两个都不是本次改造"引入"的新 bug，而是**旧实现的 4001 帧空转一直在掩盖**
+/// 的既有缺陷：空转给并发线程留出了确定性的等待窗口，于是"时序巧合"被当成契约。
+/// 去掉空转后它们分别暴露为「可诊断的挂死」与「顺序断言偶发红」（各实测 1/25）。
+/// 按 R3，暴露出来的真缺陷必须修，不能用"把等待加回去"掩盖。
+#[cfg(test)]
+mod tc_tsf_defect_tests {
+    use super::tests::*;
+    use super::*;
+
+    /// **缺陷 1（挂死）**：答案门必须**每一轮**重新武装，而不是整个测试只放行一次。
+    ///
+    /// 现场证据（`hard_limit` 快照）：`served_answer=true resets=93354 待交付键=0`
+    /// ⇒ 门在第二轮已"用过"，第二轮作答键不再挂门 ⇒ 被当普通字符吃掉 ⇒
+    /// 审批 hook 永久阻塞在 `ans_rx.recv()` ⇒ 主循环每帧渲染却永不前进。
+    ///
+    /// **判据必须直接钉「重新武装」这个机制**（第一版只断言"两轮都送达"，
+    /// 变异验证未变红 ⇒ 恒真：因为 `gate_armed_at` 一旦放行，回复退化成
+    /// "整个测试只放行一次"也照样两轮都过）。故这里直接观测 `gate_allows`：
+    /// 同一条提示在**作答一次之后**必须重新变回"不放行"，等**新一条提示**上屏才放行。
+    #[test]
+    fn tc_tsf_defect_1_answer_gate_rearms_every_approval_round() {
+        // ① 机制面：直接看门在「作答后 / 新提示上屏后」两个时刻的判定。
+        let mut be = MockBackend::with_answer_gate(vec![Key::Char('y')], true, "bash 审批");
+        // 尚无提示上屏 ⇒ 不放行。
+        assert!(!be.gate_allows(&Key::Char('y')), "提示未上屏不得放行");
+        // 提示上屏 ⇒ 放行，并交付（武装线推进到"当前命中数"）。
+        be.frames
+            .lock()
+            .unwrap()
+            .push("⚠ bash 审批：`rm -rf /tmp/x`".to_string());
+        assert!(be.gate_allows(&Key::Char('y')), "提示上屏后应放行");
+        assert!(matches!(
+            be.poll_key(Duration::ZERO).expect("poll"),
+            Some(Key::Char('y'))
+        ));
+        // 同一提示仍在屏上（命中数没变）⇒ **不得**再放行（否则第二枚作答键会被
+        // 提前吃掉，回到"整个测试只放行一次"的老形态）。
+        assert!(
+            !be.gate_allows(&Key::Char('n')),
+            "作答之后、新提示出现之前不得再放行（重新武装的判据）"
+        );
+        // 新一条提示上屏（命中数增加）⇒ 重新武装。
+        be.frames
+            .lock()
+            .unwrap()
+            .push("⚠ bash 审批：`rm -rf /tmp/y`".to_string());
+        assert!(be.gate_allows(&Key::Char('n')), "新提示上屏后必须重新武装");
+
+        // ② 端到端面：两轮审批都能把作答送达 runner（承上）。
+        self::run_dual_approval_rounds();
+    }
+
+    /// 缺陷 1 的端到端部分（两轮审批：先 y 后 n）。
+    fn run_dual_approval_rounds() {
+        use soxbot_core::tools::approval::PromptAnswer;
+        let mut backend = MockBackend::with_answer_gate(
+            text_keys("目标")
+                .into_iter()
+                .chain([Key::Enter, Key::Char('y')])
+                .chain(text_keys("目标"))
+                .chain([Key::Enter, Key::Char('n')])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+            "bash 审批",
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
+            let _ = ask_tx.send(cmd.to_string());
+            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+            match rx {
+                Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
+                None => PromptAnswer::Deny,
+            }
+        });
+        let answers = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let answers2 = Arc::clone(&answers);
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
+            on_event(&RunEvent::ToolStarted {
+                name: "bash".into(),
+                args: serde_json::Value::Null,
+            });
+            let a = if let Some(h) = &on_ask {
+                h("rm -rf /tmp/escalate")
+            } else {
+                PromptAnswer::Deny
+            };
+            answers2.lock().unwrap().push(format!("{a:?}"));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            Some(hook),
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let got = answers.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec!["AllowOnce".to_string(), "Deny".to_string()],
+            "两轮审批都必须把作答送达 runner（旧实现第二轮被吞 ⇒ hook 永久阻塞）"
+        );
+    }
+
+    /// **缺陷 2（顺序偶发红）**：Esc 必须等「被取消那一轮真的启动」才交付。
+    ///
+    /// 判据不写"多跑几次碰运气"，而是**直接构造**最坏时序：先让 Esc 处于队首、
+    /// 启动门初始为关 ⇒ 断言 Esc **不得**被交付；开门后才允许交付。
+    #[test]
+    fn tc_tsf_defect_2_esc_waits_for_startup_gate() {
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend =
+            MockBackend::new(vec![Key::Esc], true).with_startup_gate(Arc::clone(&started));
+        // 门关着 ⇒ Esc 不得交付（否则会取消掉"还没启动"的那一轮，导致乱序）。
+        for _ in 0..16 {
+            let k = backend.poll_key(Duration::ZERO).expect("poll");
+            assert!(
+                !matches!(k, Some(Key::Esc)),
+                "启动门未开时不得交付 Esc（#168 缺陷 2 的根因）"
+            );
+        }
+        // 开门后 ⇒ 立刻可交付。
+        started.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut got = None;
+        for _ in 0..16 {
+            if let Some(Key::Esc) = backend.poll_key(Duration::ZERO).expect("poll") {
+                got = Some(());
+                break;
+            }
+        }
+        assert!(got.is_some(), "启动门开后 Esc 必须能交付");
     }
 }
