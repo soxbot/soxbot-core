@@ -4974,6 +4974,88 @@ mod tests {
         );
     }
 
+    /// **#168**：Mock 空闲退出预算的**单一真源**。
+    ///
+    /// 历史教训（Issue #168 E5）：同一件事曾有四份互相矛盾的说法——行内注释
+    /// 「30 帧 ≈1s」、另一处注释「2000 帧 × 2ms ≈ 4s」、提交信息「≈8s」、
+    /// 实际代码 `4000` 帧 ≈ 11.6s+。因此量级只在此处定义一次，其它位置只许引用。
+    ///
+    /// 三道门（**只在真空闲时**推进，见 [`MockBackend::poll_key`]）：
+    /// - `frames`：连续真空闲帧数下限（防「刚空闲就被判退出」）；
+    /// - `min_wait`：连续真空闲**真实时间**下限（#94 不变量——交付契约可能比
+    ///   「最后一枚键」晚到，必须给它真实时间，而不是靠放大帧数稀释竞态）；
+    /// - `hard_limit`：病态兜底（门永远不开 / 渲染一直不来）——测试自身也不许
+    ///   无限等待（#174 的失效形态就是「等待没有上界」）。
+    pub(super) const IDLE_EXIT: IdleExitBudget = IdleExitBudget {
+        frames: 8,
+        min_wait: Duration::from_millis(60),
+        hard_limit: Duration::from_secs(10),
+    };
+
+    /// 真空闲退出的三道门（见 [`IDLE_EXIT`]）。
+    pub(super) struct IdleExitBudget {
+        pub(super) frames: u32,
+        pub(super) min_wait: Duration,
+        pub(super) hard_limit: Duration,
+    }
+
+    /// **#168 F3**：是否已满足退出条件——**帧数**与**真实时间**双条件（外加病态兜底）。
+    ///
+    /// 旧实现只有「帧数 > 4000」一个条件，且计数器无条件递增 ⇒ 既会白等（真空闲
+    /// 也跑满 4000 帧 ≈11.6s），又不能真正保证时间（插桩/慢调度下帧数涨得慢）。
+    /// 双条件把两件事分开：帧数保「不挂死」，时间保「等够契约」。
+    pub(super) fn idle_exit_ready(
+        budget: &IdleExitBudget,
+        idle_frames: u32,
+        idle_elapsed: Duration,
+        total_elapsed: Duration,
+    ) -> bool {
+        if total_elapsed >= budget.hard_limit {
+            return true; // 病态兜底：无论如何不无限等
+        }
+        idle_frames >= budget.frames && idle_elapsed >= budget.min_wait
+    }
+
+    /// **#168 F1**：连续真空闲 streak——只在「本帧既无输出活动、也无键可交付」时推进，
+    /// 任何活动立即归零（旧实现是「无条件 +1、永不归零」）。
+    #[derive(Default)]
+    pub(super) struct IdleStreak {
+        pub(super) frames: u32,
+        pub(super) since: Option<std::time::Instant>,
+        /// 本次运行观测到的**最大**连续空闲帧数（测试据此断言「有事件时计数被抑制」）。
+        pub(super) max_frames: u32,
+        /// 归零**次数**——这是「主循环真的上报了有活」的直接证据（旧实现恒为 0，
+        /// 因为它根本不归零）。测试用它替代「靠积累量猜是否归零」的弱判据。
+        pub(super) resets: u32,
+    }
+
+    impl IdleStreak {
+        /// 有活 ⇒ 归零。`resets` 计**归零调用次数**（= 上报有活的帧数）——
+        /// 不能只在「有累积量」时计数：持续忙碌时累积量恒为 0，那样计数永远是 0，
+        /// 判据会退化成恒真（本次实测当场抓到）。
+        pub(super) fn reset(&mut self) {
+            self.resets = self.resets.saturating_add(1);
+            self.frames = 0;
+            self.since = None;
+        }
+        /// 推进一帧，返回（连续空闲帧数，连续空闲时长）。
+        pub(super) fn tick(&mut self) -> (u32, Duration) {
+            let now = std::time::Instant::now();
+            let since = *self.since.get_or_insert(now);
+            self.frames = self.frames.saturating_add(1);
+            self.max_frames = self.max_frames.max(self.frames);
+            (self.frames, now.duration_since(since))
+        }
+    }
+
+    /// **#168 F2**：无键可交付时让出 CPU 的等待量。
+    ///
+    /// 与「真空闲退出预算」是两件事：这是**每次** poll 让出 CPU 的量（旧实现里
+    /// 它和退出计数绑在一起，于是「有事件也照睡 2ms」）；退出预算见
+    /// [`IDLE_EXIT`]。1ms 与主循环 16ms poll 同量级，够 `sleep` 真实推进，
+    /// 又不把空转放大（旧 2ms × 4001 帧实测 11.60s）。
+    pub(super) const POLL_YIELD: Duration = Duration::from_millis(1);
+
     /// Mock 终端：脚本化按键 + 帧记录 + release 门（脚本耗尽且放行 ⇒ CtrlC）。
     pub(super) struct MockBackend {
         keys: std::sync::Mutex<std::collections::VecDeque<Key>>,
@@ -4989,9 +5071,17 @@ mod tests {
         resize_q: std::sync::Mutex<std::collections::VecDeque<(usize, usize)>>,
         /// **#142 DOC-4**：收到的剪贴板原始序列（OSC 52）。
         clipboard: std::sync::Mutex<Vec<String>>,
-        /// 空闲帧计数（队列空 && exit_when_idle ⇒ 计满 30 帧 ≈1s 发 CtrlC——
-        /// 保证契约先上屏再退出，#94）。
-        idle_ticks: std::sync::Mutex<u32>,
+        /// **#168 F1/F3**：退出预算（真空闲帧数 + 连续空闲时长 + 病态兜底）。
+        /// 旧实现只有一个「无条件递增、从不重置」的帧计数器 ⇒ 与是否真的空闲无关。
+        idle: std::sync::Mutex<IdleStreak>,
+        /// **#168 F1**：上一帧主循环是否**真的渲染过**（`draw`/`commit`/`paint_document`
+        /// 任一被调用）。这是 Mock 侧唯一可信的「有活」信号——主循环的空闲帧跳过
+        /// （`#161`）在真空闲时**不做渲染**，而任何活态（运行中 spinner / 事件 / 待收契约 /
+        /// 待审批 / 选择器 / 活块）都会**禁止跳过**并渲染，故该标志即「上帧有无活」。
+        frame_rendered: std::sync::atomic::AtomicBool,
+        /// **#168 F3**：后端创建时刻——`hard_limit` 兜底按**绝对**时长计，
+        /// 不依赖「是否还在推进空闲 streak」（门永不开时 streak 不推进，靠它退出）。
+        created: std::time::Instant,
         exit_when_idle: bool,
         /// 审批门控：true ⇒ y 键等帧里出现「等待审批」才放行（模拟真人看到提示再按）。
         gate_y_on_approval: bool,
@@ -5012,7 +5102,9 @@ mod tests {
             Self {
                 keys: std::sync::Mutex::new(keys.into_iter().collect()),
                 frames: std::sync::Mutex::new(Vec::new()),
-                idle_ticks: std::sync::Mutex::new(0),
+                idle: std::sync::Mutex::new(IdleStreak::default()),
+                frame_rendered: std::sync::atomic::AtomicBool::new(true),
+                created: std::time::Instant::now(),
                 exit_when_idle,
                 gate_y_on_approval: false,
                 answer_gate: Some(frame_kw.to_string()),
@@ -5032,7 +5124,9 @@ mod tests {
             Self {
                 keys: std::sync::Mutex::new(keys.into_iter().collect()),
                 frames: std::sync::Mutex::new(Vec::new()),
-                idle_ticks: std::sync::Mutex::new(0),
+                idle: std::sync::Mutex::new(IdleStreak::default()),
+                frame_rendered: std::sync::atomic::AtomicBool::new(true),
+                created: std::time::Instant::now(),
                 exit_when_idle,
                 gate_y_on_approval,
                 answer_gate: None,
@@ -5053,6 +5147,77 @@ mod tests {
         pub(super) fn fullscreen(mut self) -> Self {
             self.fullscreen = true;
             self
+        }
+
+        /// **#168 F1**：记账「本帧主循环确实渲染过」（= 上一帧有活）。
+        fn mark_rendered(&self) {
+            self.frame_rendered
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// **#168 F1**：本次运行的观测面 ——（当前连续空闲帧数, 历史峰值, 归零次数）。
+        /// 测试断言「有活时计数被抑制/被重置」用，不看时序。
+        pub(super) fn idle_observations(&self) -> (u32, u32, u32) {
+            let s = self.idle.lock().unwrap();
+            (s.frames, s.max_frames, s.resets)
+        }
+
+        /// **#168 F1**：本键此刻可否交付（门控判定，**不消费**队列）。
+        ///
+        /// 由旧 `poll_key` 内联的两处门控原样抽出——语义逐字不变：
+        /// ① 答案门（#99-T3）：首枚作答键挂到 `answer_gate` 帧出现；
+        /// ② 旧 y 门：`y` 挂到「等待审批」帧出现。
+        fn gate_allows(&self, k: &Key) -> bool {
+            if self.answer_gated(k) {
+                // 全屏自绘时文档也在屏上 ⇒ 关键词命中「活动帧」**或**「文档窗口」都算可见
+                // （#142 DOC-4：门控关键字常取自文档内容）。
+                let gate_open = self.answer_gate.as_ref().is_some_and(|kw| {
+                    self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
+                        || self
+                            .docs
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|d| d.iter().any(|l| l.contains(kw)))
+                });
+                if !gate_open {
+                    return false;
+                }
+            }
+            // 旧 y 门：approval_yes 既有语义（y 挂到等待审批帧出现）。
+            if self.gate_y_on_approval
+                && matches!(k, Key::Char('y'))
+                && !self
+                    .frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f.contains("等待审批"))
+            {
+                return false; // y 等 approval 态出现（模拟真人节奏）
+            }
+            true
+        }
+
+        /// 本键是否落在「答案门」的一次性消费范围（与 [`Self::gate_allows`] 同源）。
+        fn answer_gated(&self, k: &Key) -> bool {
+            self.answer_gate.is_some()
+                && matches!(
+                    k,
+                    Key::Char('y')
+                        | Key::Char('a')
+                        | Key::Char('n')
+                        | Key::Esc
+                        // #136 TUI-4：折叠键同样挂门（等「活块」上屏再按——
+                        // 否则键会在块出现前就被消费，测不到切换效果）。
+                        | Key::CtrlO
+                        | Key::CtrlT
+                        // #142 DOC-4：鼠标首键同样挂门（等文档内容上屏，否则坐标落在空文档上）。
+                        | Key::MouseDown(_, _)
+                        | Key::MouseDrag(_, _)
+                        | Key::MouseUp(_, _)
+                )
+                && !self.served_answer.load(std::sync::atomic::Ordering::SeqCst)
         }
 
         /// **P0 回归守卫**：切到 regular（inline 主屏）模式。
@@ -5117,6 +5282,7 @@ mod tests {
         fn draw(&mut self, ctx: &soxbot_shell_tui::render::FrameCtx) -> std::io::Result<()> {
             let frame = render::build_frame(ctx);
             self.frames.lock().unwrap().push(frame);
+            self.mark_rendered();
             Ok(())
         }
         fn commit(&mut self, block: &str) -> std::io::Result<()> {
@@ -5126,6 +5292,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(block.trim_end_matches('\n').to_string());
+            self.mark_rendered();
             Ok(())
         }
         fn size(&self) -> (usize, usize) {
@@ -5159,6 +5326,7 @@ mod tests {
             let _ = ctx;
             self.docs.lock().unwrap().push(lines.to_vec());
             self.frames.lock().unwrap().push(frame.to_string());
+            self.mark_rendered();
             Ok(())
         }
         fn leave_dump(
@@ -5171,78 +5339,56 @@ mod tests {
             Ok(())
         }
         fn poll_key(&mut self, _t: Duration) -> std::io::Result<Option<Key>> {
-            // 退出检查前置（#94 教训：门控 hold 不得阻断 idle 退出计数）。
-            if self.exit_when_idle {
-                let mut t = self.idle_ticks.lock().unwrap();
-                *t += 1;
-                // 空转时让出 CPU（插桩下线程启动/事件到达需要真实时间）；
-                // 2000 帧 × 2ms ≈ 4s——给 run 线程充足时间完成 emit+send
-                // （#94 教训：400ms 阈值在插桩/慢调度下早于契约送达 ⇒ 丢契约）。
-                std::thread::sleep(Duration::from_millis(2));
-                if *t > 4000 {
-                    return Ok(Some(Key::CtrlC)); // 契约/收尾已上屏，安全退出
+            // **#168 F1**：本帧是否有**输出活动**——上一帧是否真的渲染过
+            // （`draw` / `commit` / `paint_document` 任一被调用）。Mock 没有事件通道
+            // （`poll_key` 先于事件排空），这是「上一帧有事件/待渲染」的可观测代理。
+            let rendered = self
+                .frame_rendered
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            // **#168 F1**：本帧是否有**输入活动**——门控放行、可立即交付的键。
+            // 门控 hold 时键仍在队列但**不可交付**，若按字面「队列空」判非空闲，
+            // 则「门控永不打开」的场景会永久挂死（与 #174 同类失效形态：测试自身
+            // 不许无限等待）⇒ 空闲口径取「本帧没有交付」，而非字面的「队列空」。
+            let deliverable = {
+                let q = self.keys.lock().unwrap();
+                q.front().is_some_and(|k| self.gate_allows(k))
+            };
+            if rendered || deliverable {
+                // 有活 ⇒ 空闲 streak **立即归零**（旧实现无条件递增且从不重置，
+                // 于是无论忙闲都跑满固定帧数）。
+                self.idle.lock().unwrap().reset();
+            } else if self.exit_when_idle {
+                // 真空闲：推进退出预算（帧数 + 真实时间**双条件**，见 [`idle_exit_ready`]）。
+                let ready = {
+                    let mut s = self.idle.lock().unwrap();
+                    let (frames, elapsed) = s.tick();
+                    idle_exit_ready(&IDLE_EXIT, frames, elapsed, self.created.elapsed())
+                };
+                if ready {
+                    // 收尾/契约已上屏，安全退出（与旧行为同一出口）。
+                    return Ok(Some(Key::CtrlC));
                 }
             }
-            let mut q = self.keys.lock().unwrap();
-            if let Some(k) = q.front() {
-                // 答案门：首枚作答键挂到 answer_gate 帧出现（一次性，消竞态）。
-                let answer_gated = self.answer_gate.is_some()
-                    && matches!(
-                        k,
-                        Key::Char('y')
-                            | Key::Char('a')
-                            | Key::Char('n')
-                            | Key::Esc
-                            // #136 TUI-4：折叠键同样挂门（等「活块」上屏再按——
-                            // 否则键会在块出现前就被消费，测不到切换效果）。
-                            | Key::CtrlO
-                            | Key::CtrlT
-                            // #142 DOC-4：鼠标首键同样挂门（等文档内容上屏，否则坐标落在空文档上）。
-                            | Key::MouseDown(_, _)
-                            | Key::MouseDrag(_, _)
-                            | Key::MouseUp(_, _)
-                    )
-                    && !self.served_answer.load(std::sync::atomic::Ordering::SeqCst);
-                if answer_gated {
-                    // 全屏自绘时文档也在屏上 ⇒ 关键词命中「活动帧」**或**「文档窗口」都算可见
-                    // （#142 DOC-4：门控关键字常取自文档内容）。
-                    let gate_open = self.answer_gate.as_ref().is_some_and(|kw| {
-                        self.frames.lock().unwrap().iter().any(|f| f.contains(kw))
-                            || self
-                                .docs
-                                .lock()
-                                .unwrap()
-                                .iter()
-                                .any(|d| d.iter().any(|l| l.contains(kw)))
-                    });
-                    if !gate_open {
-                        return Ok(None);
+            {
+                let mut q = self.keys.lock().unwrap();
+                if q.front().is_some_and(|k| self.gate_allows(k)) {
+                    let k = q.pop_front().expect("front 已判非空");
+                    // #99-T3：答案门**一次性**消费——放行后不再挂后续作答键。
+                    if self.answer_gated(&k) {
+                        self.served_answer
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
                     }
-                    self.served_answer
-                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    // #142 DOC-3：注入 resize ⇒ 尺寸切到队列下一项（等价 crossterm `Resize`）。
+                    if matches!(k, Key::Resize)
+                        && let Some(next) = self.resize_q.lock().unwrap().pop_front()
+                    {
+                        *self.size_cur.lock().unwrap() = next;
+                    }
+                    return Ok(Some(k));
                 }
-                // 旧 y 门：approval_yes 既有语义（y 挂到等待审批帧出现）。
-                if self.gate_y_on_approval
-                    && matches!(k, Key::Char('y'))
-                    && !self
-                        .frames
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|f| f.contains("等待审批"))
-                {
-                    return Ok(None); // y 等 approval 态出现（模拟真人节奏）
-                }
-                let k = q.pop_front().expect("front 已判非空");
-                // #142 DOC-3：注入 resize ⇒ 尺寸切到队列下一项（等价 crossterm `Resize` 事件）。
-                if matches!(k, Key::Resize)
-                    && let Some(next) = self.resize_q.lock().unwrap().pop_front()
-                {
-                    *self.size_cur.lock().unwrap() = next;
-                }
-                return Ok(Some(k));
             }
-            std::thread::sleep(Duration::from_millis(2));
+            // 无键可交付 ⇒ 让出 CPU（#168 F2：**交付路径零等待**，本分支不在交付路径上）。
+            std::thread::sleep(POLL_YIELD);
             Ok(None)
         }
         fn leave(&mut self) -> std::io::Result<()> {
@@ -11814,7 +11960,270 @@ mod tc_obs_hint_tests {
         // `sb` 与提示无关：提示不写入流缓冲（写入口径由 `activity_hint_text` 的返回
         // 值**只**喂 `FrameCtx` 保证——此处断言 StreamBuffer 未被写过）。
         let sb = StreamBuffer::new();
-        assert_eq!(sb.newline_count(), 0, "提示不得进 sb（否则永久入 transcript）");
+        assert_eq!(
+            sb.newline_count(),
+            0,
+            "提示不得进 sb（否则永久入 transcript）"
+        );
         assert!(!sb.text().contains("工具执行中"), "sb 不得含提示文案");
+    }
+}
+
+/// **Issue #168** 回归守卫：Mock 回环的**等待策略**（F1–F4）。
+///
+/// 背景：`poll_key` 的空闲退出曾是无条件递增、从不重置的固定帧数阈值
+/// （`d730285` 2000 → `f596dcb` 4000 帧），于是每个 `run_tui` 测试至少白等
+/// 4001×2ms（实测 11.60s），`tui5_outcome_notice_lines` 一个测试 79–92s。
+///
+/// 本模块钉住「只改等待策略、不改语义」：
+/// - F1 计数只在**真空闲**推进，有活即归零（TC-TSF-4）；
+/// - F2 交付路径**零等待**（TC-TSF-4）；
+/// - F3 阈值 = 帧数 **且** 真实时间双条件 + 病态兜底（TC-TSF-3/4）；
+/// - F4 量级**单一真源**，不再出现「30 帧 / 2000 帧 / 4000 帧」三说法并存（TC-TSF-6）。
+///
+/// 契约不丢（AC-4）由 TC-TSF-3 端到端守住：run 线程**延迟交付契约**，
+/// 断言契约仍先上屏再退出。
+#[cfg(test)]
+mod tc_tsf_tests {
+    use super::tests::*;
+    use super::*;
+
+    /// **TC-TSF-4（F1/F3，纯逻辑）**：退出判定必须是「帧数 **且** 时间」双条件，
+    /// 且必须有病态兜底——任何单条件都不足。
+    #[test]
+    fn tc_tsf_4_exit_needs_both_frames_and_real_time() {
+        let b = IdleExitBudget {
+            frames: 8,
+            min_wait: Duration::from_millis(60),
+            hard_limit: Duration::from_secs(10),
+        };
+        // 帧数够、时间不够 ⇒ 不退出（旧实现只判帧数，这里会提前退）。
+        assert!(
+            !idle_exit_ready(&b, 8, Duration::from_millis(59), Duration::ZERO),
+            "时间未到不得退出（#94：契约可能比最后一枚键晚到）"
+        );
+        // 时间够、帧数不够 ⇒ 不退出（防「刚空闲就被判退」）。
+        assert!(
+            !idle_exit_ready(&b, 7, Duration::from_secs(1), Duration::ZERO),
+            "帧数未到不得退出"
+        );
+        // 双条件都满足 ⇒ 退出。
+        assert!(idle_exit_ready(
+            &b,
+            8,
+            Duration::from_millis(60),
+            Duration::ZERO
+        ));
+        // 病态兜底：绝对时长到点 ⇒ 无论如何退出（测试自身不许无限等待，#174 教训）。
+        assert!(
+            idle_exit_ready(&b, 0, Duration::ZERO, Duration::from_secs(10)),
+            "hard_limit 必须无条件生效（门永不开时靠它退出）"
+        );
+    }
+
+    /// **TC-TSF-4（F1，纯逻辑）**：`IdleStreak` 有活即归零——旧实现「无条件 +1、
+    /// 永不归零」，`max_frames` 会一路涨到阈值。
+    #[test]
+    fn tc_tsf_4_streak_resets_on_activity() {
+        let mut s = IdleStreak::default();
+        for _ in 0..5 {
+            s.tick();
+        }
+        assert_eq!(s.frames, 5);
+        s.reset();
+        assert_eq!(s.frames, 0, "有活必须归零");
+        assert!(s.since.is_none(), "归零同时重置计时起点");
+        let (frames, elapsed) = s.tick();
+        assert_eq!(frames, 1, "归零后从 1 重新起算");
+        assert!(elapsed < Duration::from_millis(50), "计时也重新起算");
+        assert_eq!(s.max_frames, 5, "max 记录历史峰值（供断言用）");
+        // 归零次数可观测（旧实现恒为 0 ⇒ 判据不能只靠「峰值小」这种间接量）。
+        assert_eq!(s.resets, 1, "归零一次记一次");
+        s.reset();
+        s.reset();
+        assert_eq!(s.resets, 3, "持续有活时每帧都计一次（旧实现恒为 0）");
+    }
+
+    /// **TC-TSF-4（F1/F2，端到端）**：**有事件在跑时**空闲计数必须被抑制。
+    ///
+    /// 场景：run 线程在 ~600ms 内持续发事件（远长于 `IDLE_EXIT.frames` 帧），
+    /// 若计数照旧无条件增长，`max_frames` 会远超阈值；正确行为是每帧有活即归零。
+    #[test]
+    fn tc_tsf_4_busy_loop_suppresses_idle_count() {
+        let mut backend = MockBackend::new(
+            text_keys("持续输出")
+                .into_iter()
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
+            // 每 10ms 一个事件，共 60 个 ≈ 600ms（> IDLE_EXIT.frames 帧 × POLL_YIELD）。
+            for i in 0..60 {
+                on_event(&RunEvent::TextDelta(format!("块{i}")));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 事件全程上屏（未被提前掐断）。
+        assert!(backend.frames_contain("块59"), "最后一个事件必须上屏");
+        // 关键断言：主循环**确实上报了有活**（streak 被反复归零），而不是「靠 600ms
+        // 攒不到 4000 帧」侥幸通过——后者在旧实现下同样成立，是**恒真判据**。
+        let (_, max_frames, resets) = backend.idle_observations();
+        assert!(
+            resets >= 10,
+            "有事件在跑时 streak 必须被反复归零（旧实现永不归零）：resets={resets} max={max_frames}"
+        );
+        // 连续空闲一旦达到**时间门**即退出，故峰值天然被 `min_wait / POLL_YIELD`
+        // 约束（此处留 4× 调度余量）。这是**宽松上界**，专抓「无界累积」回归：
+        // 旧实现的峰值实测 4001 帧（Issue #168 E1），本判据对它必然变红。
+        let bound = 4 * (IDLE_EXIT.min_wait.as_millis() as u32) / (POLL_YIELD.as_millis() as u32);
+        assert!(
+            max_frames <= bound,
+            "连续空闲帧数必须有界（时间门约束 ≈{bound}）——无界累积即 #168 回归：max={max_frames}"
+        );
+    }
+
+    /// **TC-TSF-3（AC-4，端到端）**：契约**延迟送达**时仍必须先上屏再退出。
+    ///
+    /// 这是 `f596dcb` 修的那个不变量——不得因「缩短等待」而丢契约。
+    /// 场景：`Finished` 之后 run 线程再睡 250ms 才返回契约（模拟慢收尾）。
+    #[test]
+    fn tc_tsf_3_late_contract_still_reaches_screen_before_exit() {
+        let mut backend = MockBackend::new(
+            text_keys("延迟契约")
+                .into_iter()
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
+            on_event(&RunEvent::TextDelta("正文".into()));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            // 契约晚到 250ms（> IDLE_EXIT.min_wait，但远小于 hard_limit）。
+            std::thread::sleep(Duration::from_millis(250));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：延迟送达但仍须上屏\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("延迟送达但仍须上屏"),
+            "契约必须上屏后才退出（AC-4：不得因缩短等待而丢契约）"
+        );
+    }
+
+    /// **TC-TSF-6（F4，静态）**：量级只有**单一真源**——不得再出现旧的三套说法。
+    ///
+    /// 旧状态（Issue #168 E5）：行内注释「30 帧 ≈1s」、另一处「2000 帧 × 2ms ≈ 4s」、
+    /// 提交信息「≈8s」、实际代码 `4000`，四者互相矛盾。判据：源码里 `4000`/`2000`
+    /// 这两个旧阈值**不得再出现在空闲退出语境**，且阈值只能来自 `IDLE_EXIT`。
+    #[test]
+    fn tc_tsf_6_idle_budget_has_single_source_of_truth() {
+        let src = include_str!("tui_session.rs");
+        // 只扫描**被测代码区**：本模块自身的断言字符串必然含这些字面量，
+        // 若连自己一起扫，判据会变成恒假（自指噪声，不是真守卫生效）。
+        let body = src
+            .split("mod tc_tsf_tests {")
+            .next()
+            .expect("文件必有非测试区");
+        // 代码面 vs 注释面分开判：历史值**允许**出现在明确标注「历史/旧」的说明里
+        // （记录教训有价值），但不得出现在**可执行代码**里，也不得作为**现行口径**
+        // 出现在注释里——旧状态的病根正是「注释把过时数字当规格讲」。
+        let code_lines: Vec<&str> = body
+            .lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                !(t.starts_with("//") || t.starts_with("///") || t.starts_with("//!"))
+            })
+            .collect();
+        let code = code_lines.join("\n");
+        // ① 旧阈值实现不得残留在代码里。
+        for legacy in ["*t > 4000", "*t > 2000", "idle_ticks"] {
+            assert!(
+                !code.contains(legacy),
+                "旧空闲阈值实现残留（{legacy}）——量级必须只来自 IDLE_EXIT"
+            );
+        }
+        // ② 退出判定必须引用单一真源（而不是就地写死数字）。
+        assert!(
+            code.contains("idle_exit_ready(&IDLE_EXIT,"),
+            "退出判定必须引用 IDLE_EXIT 单一真源"
+        );
+        // ③ 旧的三套说法只允许以「历史」身份出现（每处出现都要带历史标记）。
+        // 一段说明常跨多行 ⇒ 以「该行及其前 3 行」为窗，窗内任一处带历史标记即视为
+        // 「以历史身份记录」，不算现行口径。
+        const HISTORY_MARKERS: [&str; 5] = ["历史", "旧", "曾", "失同步", "教训"];
+        let lines: Vec<&str> = body.lines().collect();
+        for stale in ["计满 30 帧", "2000 帧 × 2ms ≈ 4s", "≈8s"] {
+            for (i, line) in lines.iter().enumerate() {
+                if !line.contains(stale) {
+                    continue;
+                }
+                let lo = i.saturating_sub(3);
+                let window = lines[lo..=i].join("\n");
+                assert!(
+                    HISTORY_MARKERS.iter().any(|m| window.contains(m)),
+                    "第 {} 行把过时阈值当现行口径讲（{stale}）：{line}",
+                    i + 1
+                );
+            }
+        }
     }
 }
