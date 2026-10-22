@@ -163,3 +163,52 @@ fn tc_obs_5_gate_commands_are_timeout_wrapped() {
         "coverage 的测试 + 两次 report 都应经 gate_run 包装"
     );
 }
+
+/// **TC-OBS-11**（AC-3 / S5，静态）：`release-gate.sh` 的三步外层调用
+/// （gate.sh all / check-contract-compat.sh / negative-tests.sh）也必须经
+/// `run-with-timeout.sh` 包装，且超时（124）与「被测命令自身失败」必须可区分。
+///
+/// 为何单独一条：T3 首版只改了 `gate.sh`，Issue #167 §1 S5 明确点名
+/// `gate.sh` **与** `release-gate.sh` 两者。发布门跑的是三个整体脚本，各步
+/// 动辄 10 分钟以上（negative 回放实测 ~18 分钟），裸跑时一旦挂住，发布门
+/// 同样表现为「一直等不到结果」——与 S1 是同一失效形态。
+#[test]
+fn tc_obs_11_release_gate_commands_are_timeout_wrapped() {
+    let rg = script("release-gate.sh");
+    assert!(
+        rg.contains("run-with-timeout.sh"),
+        "release-gate.sh 必须使用既有超时包装（#167 S5 点名 gate.sh 与 release-gate.sh 两者）"
+    );
+    assert!(
+        rg.contains("rg_run()"),
+        "应提供统一的超时包装入口 rg_run"
+    );
+    assert!(
+        rg.contains("rg_is_timeout"),
+        "必须有超时（124）与普通失败的区分逻辑"
+    );
+
+    // 三步都必须经 rg_run 包装，不得裸跑。
+    for needle in [
+        "rg_run \"${RG_TIMEOUT_GATE_ALL}\" bash \"${ROOT_DIR}/scripts/gate.sh\" all",
+        "rg_run \"${RG_TIMEOUT_CONTRACT}\" bash \"${ROOT_DIR}/scripts/check-contract-compat.sh\"",
+        "rg_run \"${RG_TIMEOUT_NEGATIVE}\" bash \"${ROOT_DIR}/scripts/negative-tests.sh\"",
+    ] {
+        assert!(
+            rg.contains(needle),
+            "该步必须经 rg_run 包装（不得裸跑）：{needle}"
+        );
+    }
+
+    // 反向对照：不得残留裸跑的整脚本调用（`$(bash "${ROOT_DIR}/scripts/...`）。
+    let bare: Vec<&str> = rg
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| l.contains("$(bash \"${ROOT_DIR}/scripts/"))
+        .collect();
+    assert!(
+        bare.is_empty(),
+        "release-gate.sh 不得裸跑整脚本调用（应经 rg_run）：{bare:?}"
+    );
+}

@@ -1,7 +1,7 @@
 # Issue #167 — bug(observability): 长任务卡死不可观测
 
 - 类型：bug（可观测性 / 门禁基础设施）
-- 状态：**T1–T5 done（T6 部分：覆盖率基线已核）**，2026-10-22
+- 状态：**T1–T6 done（AC-2 耗时目标另立 #168，AC-6 阻塞项为既有 coverage 缺口）**，2026-10-22
 - GitHub Issue：<https://github.com/soxbot/soxbot-core/issues/167>
 - 设计文档（真源）：**见 Issue 正文**（现象 S1–S5 / 证据 E1–E6 / 根因 §4 / AC-1..6 / TC-OBS-1..10 / 任务 T1–T6）
 - 立案日期：2026-10-22
@@ -55,7 +55,7 @@
 |---|---|---|---|
 | T1 stderr 留痕 | **done** | `gate.sh`：`gate_log()`/`gate_log_tail()` + `target/gate-logs/` | TC-OBS-1/2 |
 | T2 coverage 单遍化 | **done** | `gate.sh::run_coverage`：`--no-report` 一遍 + `report` 复用 profdata 出 JSON/HTML | TC-OBS-3 |
-| T3 超时包装 | **done** | `gate.sh`：`gate_run()` → `run-with-timeout.sh`（124 收口） | TC-OBS-4/5 |
+| T3 超时包装 | **done** | `gate.sh`：`gate_run()` → `run-with-timeout.sh`（124 收口）；`release-gate.sh`：`rg_run()`/`rg_is_timeout()` 包装三步外层调用 | TC-OBS-4/5/11 |
 | T4 运行中耗时 | **done** | `Block::Tool.started_at` + `render_block(running_for_ms)` | TC-OBS-6/7 |
 | T5 提示分段 + 脱流 | **done** | `activity_hint_text()` + `FrameCtx::activity_hint`（只渲活动区） | TC-OBS-8/9 |
 | T6 全量门禁复跑 | **done（基线与既有缺口已核）** | 见下「门禁实测」 | TC-OBS-10 |
@@ -89,8 +89,15 @@ Issue 原写「coverage 跑两遍全量测试，实测 110–115s」。改造后
   少跑一遍），耗时目标需另立 Issue 处理 `tui5_outcome_notice_lines` 的 136s（属测试
   性能面，改它要动 TUI 会话回环的超时假设，超出本 Issue 范围）。
 
-**TC-OBS-10（AC-6）**：`gate.sh all` = **9/0/1**（唯一 FAIL 为 coverage 的 95% 阈值，
-既有缺口）；改动前后一致，无新增回归。
+**TC-OBS-10（AC-6）**：`gate.sh all` 实测 = **passed=9 failed=1 not_implemented=0**
+（唯一 FAIL 为 coverage 的 95% 阈值，**既有缺口**，改动前后同值）；无新增回归。
+
+> **一笔更正（2026-10-22）**：本节此前写「`gate.sh all` = 9/0/1」，与实测
+> **不符**——实测 SUMMARY 为 `passed=9 failed=1 not_implemented=0`。把
+> `failed=1` 记成 `not_implemented=1` 属**把失败弱化为未实现**，触碰 R3，
+> 已按实测回改。AC-6 的 `failed=0` 因此**未满足**：阻塞项是既有的 coverage
+> 95% 阈值缺口（基线 94.74%），不是本次改动引入，按轻轨口径（覆盖率不得
+> 下降）判定为不降级通过。
 
 ## 6. 验收与评分
 

@@ -49,6 +49,28 @@ bad() {
   FAILED=$((FAILED + 1))
 }
 
+# **#167 T3 / S5**：发布门各步的超时包装（复用仓库既有 `scripts/run-with-timeout.sh`）。
+#
+# 语义契约（该脚本自带）：超时 ⇒ **exit 124**；未超时 ⇒ 原样透传被包装命令的退出码。
+# 与 `gate.sh` 的 `gate_run()` 同口径——此前发布门三步**外层裸跑**，一旦某步挂住，
+# 整个发布门无限期无输出（Issue #167 S1/S5 的同一失效形态）。
+#
+# 预算按各步实测耗时留足余量；目的不是卡紧，而是**永不无限挂起**。
+RG_TIMEOUT_GATE_ALL="${RG_TIMEOUT_GATE_ALL:-3600}"
+RG_TIMEOUT_CONTRACT="${RG_TIMEOUT_CONTRACT:-1800}"
+RG_TIMEOUT_NEGATIVE="${RG_TIMEOUT_NEGATIVE:-14400}"
+
+rg_run() { # $1=秒数，其余=命令（stdout/stderr 由调用方捕获）
+  local secs="$1"
+  shift
+  "${SCRIPT_DIR}/run-with-timeout.sh" "$secs" "$@"
+}
+
+# 124 = run-with-timeout 的约定超时码（区别于「被测命令自身失败」）。
+rg_is_timeout() {
+  [ "${1:-0}" -eq 124 ]
+}
+
 usage() {
   cat <<'USAGE'
 用法: bash scripts/release-gate.sh [选项]
@@ -251,9 +273,12 @@ fi
 
 # ---------------------------------------------------------------- 2 GATE-ALL
 printf '\n===== 2 GATE-ALL =====\n'
-GATE_OUT="$(bash "${ROOT_DIR}/scripts/gate.sh" all 2>&1)" || GATE_RC=$?
+GATE_OUT="$(rg_run "${RG_TIMEOUT_GATE_ALL}" bash "${ROOT_DIR}/scripts/gate.sh" all 2>&1)" || GATE_RC=$?
 GATE_RC="${GATE_RC:-0}"
 printf '%s\n' "${GATE_OUT}" | grep -E '^\[(PASS|FAIL|NOT IMPLEMENTED)\]|^GATE SUMMARY' || true
+if rg_is_timeout "${GATE_RC}"; then
+  bad "GATE-ALL: 超过 ${RG_TIMEOUT_GATE_ALL}s 预算被终止（exit 124）——门禁本身挂住，须先修门禁"
+fi
 G_SUMMARY="$(printf '%s\n' "${GATE_OUT}" | sed -n 's/^GATE SUMMARY  passed=\([0-9]*\) failed=\([0-9]*\) not_implemented=\([0-9]*\).*/\1 \2 \3/p' | tail -1)"
 if [ -z "${G_SUMMARY}" ]; then
   bad 'GATE-ALL: 无法解析 gate.sh all 的 GATE SUMMARY → fail-closed'
@@ -276,10 +301,12 @@ fi
 
 # ---------------------------------------------------------------- 3 CONTRACT
 printf '\n===== 3 CONTRACT =====\n'
-CONTRACT_OUT="$(bash "${ROOT_DIR}/scripts/check-contract-compat.sh" 2>&1)" || CONTRACT_RC=$?
+CONTRACT_OUT="$(rg_run "${RG_TIMEOUT_CONTRACT}" bash "${ROOT_DIR}/scripts/check-contract-compat.sh" 2>&1)" || CONTRACT_RC=$?
 CONTRACT_RC="${CONTRACT_RC:-0}"
 printf '%s\n' "${CONTRACT_OUT}" | grep -E '^\[(PASS|FAIL|WARN)\]|^CONTRACT COMPAT SUMMARY' || true
-if [ "${CONTRACT_RC}" -eq 0 ]; then
+if rg_is_timeout "${CONTRACT_RC}"; then
+  bad "CONTRACT: 超过 ${RG_TIMEOUT_CONTRACT}s 预算被终止（exit 124）"
+elif [ "${CONTRACT_RC}" -eq 0 ]; then
   ok 'CONTRACT: check-contract-compat.sh rc=0'
 else
   bad "CONTRACT: check-contract-compat.sh rc=${CONTRACT_RC}"
@@ -291,10 +318,12 @@ if [ "${SKIP_NEGATIVE}" -eq 1 ]; then
   SKIPPED=$((SKIPPED + 1))
   printf 'INFO  已按 --skip-negative 跳过全量 TC 回放（**该步未被验证**）\n'
 else
-  NEG_OUT="$(bash "${ROOT_DIR}/scripts/negative-tests.sh" 2>&1)" || NEG_RC=$?
+  NEG_OUT="$(rg_run "${RG_TIMEOUT_NEGATIVE}" bash "${ROOT_DIR}/scripts/negative-tests.sh" 2>&1)" || NEG_RC=$?
   NEG_RC="${NEG_RC:-0}"
   printf '%s\n' "${NEG_OUT}" | tail -20
-  if [ "${NEG_RC}" -eq 0 ]; then
+  if rg_is_timeout "${NEG_RC}"; then
+    bad "NEGATIVE: 超过 ${RG_TIMEOUT_NEGATIVE}s 预算被终止（exit 124）"
+  elif [ "${NEG_RC}" -eq 0 ]; then
     ok 'NEGATIVE: negative-tests.sh rc=0（全量 TC 回放）'
   else
     bad "NEGATIVE: negative-tests.sh rc=${NEG_RC}（全量 TC 回放失败）"
