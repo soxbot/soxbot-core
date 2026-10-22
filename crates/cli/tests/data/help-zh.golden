@@ -1,0 +1,92 @@
+soxbot 0.4.0 —— 常驻 Runtime + 多 Shell 的 AI agent
+
+用法：
+  soxbot
+  soxbot -p "<目标>" [选项]
+  soxbot <子命令> [选项]
+  soxbot --help
+
+子命令：
+  runtime <start|status|stop|restart|logs>     常驻运行时管理（daemon 架构强制），见 `soxbot runtime --help`
+  doctor [--export]                            环境自检；任一检查失败 ⇒ 退出码 1
+  config <get|set|list|path|edit>              读写 config.json（schema 外键 fail-closed）
+  install <source>                             安装技能/包（源形：path: / git: / npm:）
+  update <--all|--skills|--models|--self>      更新已安装技能 / 回显模型清单 / 打印升级指引（零下载、零执行）
+  --init [--force] [--from-pi]                 幂等生成 ~/.soxbot 骨架（已存在则跳过，不覆盖）
+
+选项：
+
+  运行与输出
+    -p, --print <目标>                       非交互执行一次；结果打印后退出（成功 0 / 失败 1）
+    --mode <json|rpc>                      仅 -p 面：json=事件流 + 交付契约（缺省）；rpc=envelope 帧
+    --system-prompt <文本|路径>                覆盖 base 系统提示；`@路径` = 强制读文件（缺失即报错，不静默当文本）
+    --append-system-prompt <文本|路径>         在 base 系统提示之后追加（路径口径同 --system-prompt）
+    -nc, --no-context-files                不发现 AGENTS.md / CLAUDE.md 上下文文件（逃生通道）
+    --print-config-schema                  打印 config.json 全量 schema 并退出
+
+  模型
+    --model <pattern|provider/id[:thinking]> 本次调用使用的模型（支持内嵌 provider 与前缀档位，如 `openai/gpt-4o:high`）
+    --provider <name>                      限定 --model 的搜索面（**需与 --model 同用**）
+    --thinking <off|minimal|low|medium|high|xhigh|max> 推理档位（off/minimal/low/medium/high/xhigh/max）。优先级：本旗 > 角色 [model].thinking > config.defaultThinkingLevel；openai 面发 reasoning_effort（xhigh/max 原样），anthropic 面发 thinking 预算；off = 不发字段
+    --models <patterns>                    限定可选模型集（逗号分隔，`*` 通配）；与 --model 冲突时 fail-loud。⚠ soxbot 暂无 Ctrl+P 循环，本旗当前只约束 --model 的解析
+    --api-key <key>                        覆盖 provider apiKey 的 $ENV 解析（**仅内存**，不落盘、不进日志）
+    --advisor <provider/model>             #151 顾问模型（单会话，不写回 config；优先于 config.advisorModel；主模型在关键决策点可显式咨询更强模型）
+    --list-models [search]                 列出 models.json 可用模型（可选子串过滤）后退出
+
+  角色与技能
+    --role <name>                          为本会话指定角色（未知角色 ⇒ 退出码 2）
+    --skill <path>                         附加技能根（可重复）
+    --no-skills                            禁用技能发现（附加根一并禁用）
+
+  MCP
+    --mcp <name=path>                      连接 MCP server（可重复；握手失败 ⇒ fail-closed 退出）
+    --no-mcp                               禁用 MCP（与已列 --mcp 互斥）
+
+  权限与审批
+    --approval-policy <auto|ask|deny|deny-readonly> 审批策略（仅 -p 面；重复给值取先出现者并告警）
+    -a                                     放行一切 bash（非交互全自动）
+    --no-approve                           一律不自动放行（deny）
+
+  会话（#124 CLI-4）
+    -c, --continue                         恢复最近的活跃会话（**无活跃会话 ⇒ fail-loud**，不静默新建）
+    -r, --resume [<id>]                    恢复会话；省略 ID ⇒ TUI 弹选择器（`-p` 面无交互 ⇒ 必须给 ID）
+    --session <id|path>                    显式指定会话（id 或 `<dir>/<id>.jsonl` 路径）
+    --fork <id|path>                       从指定会话**全量**分叉出新会话（= TUI `/clone` 语义）
+    --new                                  强制新建会话
+    -n, --name <title>                     新建会话的标题（既有会话改名用 TUI `/name`）
+    --session-dir <dir>                    会话目录覆盖（缺省 `<SOXBOT_HOME>/sessions`）；路径形引用自带目录**优先**
+    --no-session                           **不落盘**（不建 journal、不写索引）；与其它会话选择旗互斥
+
+  工具选择（#124 CLI-6）
+    -t, --tools <csv>                      工具名白名单：**替换**缺省选择（可重复，取并集）；未知名字报错
+    -xt, --exclude-tools <csv>             工具名黑名单：**最后生效**，压过一切白名单（可重复，取并集）
+    -nt, --no-tools                        全禁工具（含 MCP 外部工具）
+    -nbt, --no-builtin-tools               禁内置工具，**保留** MCP 外部工具（pi 同口径）
+
+  界面与运行态（#124 CLI-7）
+    --theme <名称>                           覆盖 config.theme（dark / light / system / themes/<名>.json 的 <名>）
+    --use-theme <名称>                       --theme 的别名（对齐 pi 的名字口径）；两者同给须一致，否则报错
+    --no-themes                            忽略 config.theme 且不读 themes/ 目录；自定义名报错（显式 --theme 仍生效）
+    --verbose                              启动期把解析后的关键状态打到 stderr（人读；不改行为）
+    --offline                              本进程强制 net.enabled=false（关掉 net 组工具，不静默假装联网可用）
+    --tui-mode <regular|fullscreen>        fullscreen=缺省，备用屏（自绘滚动 / ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）；regular=inline 主屏（输出进终端原生 scrollback，终端原生搜索/复制/回滚）
+
+  子命令选项
+    --force                                --init：已存在的文件也覆盖
+    --from-pi                              --init：从 ~/.pi/agent 只读导入现有配置
+    --export                               doctor：另落诊断包并打印其路径
+    --all                                  update：技能重拉 + 模型回显 + 升级指引
+    --skills                               update：按 registry 重拉已安装技能
+    --models                               update：回显 models.json（只读，不覆写）
+    --self                                 update：打印版本与升级指引（零下载、零执行）
+
+  元信息
+    -h, --help                             打印本帮助并退出
+    -V, -v, --version                      打印版本并退出
+    --                                     结束选项解析；其后一律当作目标文本
+
+首轮输入（位置参数与管道）：
+    @<路径>                                  附件（裸位置参数；文本或图片；可多次，按出现序进首轮消息）
+    <管道 stdin>                             非 TTY 时自动读取并前置（上限 5 MiB，超出 fail-loud）；`@@x` 表示字面 `@x`
+
+子命令帮助：soxbot <子命令> --help

@@ -285,3 +285,164 @@ Issue 正文（GitHub）原写：
 | `gate-judgment-audit.sh` | rc=0；文件数 **26**、N **1367** **均未变**（只动 `.py` + 数据文件，盘查面 `scripts/*.sh` 无位移） |
 
 ★ **审计表无需回写**：`F1–F9` 只扫 `scripts/*.sh`，本次改动文件为 `.py` 与 `.txt` ⇒ 面零位移（与 T2 动 `classify-change.sh` 的情形不同）。
+
+---
+
+# 实施记录（T3 第一批，2026-10-22）
+
+> 业主裁定「按建议继续」后进入迭代执行模式。本轮做 **T3 第一片 + 目录基础设施**：
+> `--help` 面（91 行）全部迁移 + `catalog!` 单表重构 + `en` 面漏译守卫。
+> **`crates/cli/src/tui_session.rs`（247 行）按业主裁定留给 #112 之后**，本轮一行未动。
+
+## 15. 本轮改动面
+
+| 文件 | 改动 |
+|---|---|
+| `crates/core/src/i18n/messages.rs` | 表结构重构（`catalog!` 宏：一张表生成枚举 / `ALL` / `get` / `arity` / `render`）+ 新增 91 个 `Key::Help*` |
+| `crates/cli/src/help.rs` | 91 行 CJK 全部改走目录；新增 `Text`（`Lit`/`Key`）单一取值入口；三条渲染入口接 `Lang` |
+| `crates/cli/src/main.rs` | `cmd_help` 按生效语言渲染（**不读 config** —— `--help` 必须在无 `config.json` 时可用） |
+| `crates/cli/tests/data/help-zh.golden` | **新增**：`lang=zh` 总览帮助的冻结快照（AC-10 护栏） |
+| `scripts/i18n-baseline.txt` | 棘轮下行 `total 1222 → 1131`（`cli 490 → 399`） |
+
+## 16. 目录结构重构：T1 的四份清单收敛为一张表
+
+T1 时 8 个键要手写**四**份互相同步的清单：枚举、`ALL`、`get` 的三语 `match`、`arity` 声明。
+T3 要迁 1200+ 行 ⇒ 四份清单就是四个漂移源。改为**一张 `catalog!` 表**：
+
+```rust
+catalog! { Key:
+    SourceDefault = { zh: "回落", en: "fallback", ja: "フォールバック" },
+    // …
+}
+```
+
+宏生成枚举 + `ALL` + `zh()` + `get()`；`arity` 改为**由模板推导**（数 `{}` 个数）。
+
+**强度是收紧而非放宽**，逐条对照 T1 的守卫：
+
+| T1 的守卫 | T3 之后 |
+|---|---|
+| 变体不写三面 ⇒ `match` 不穷尽 ⇒ 编译失败（AC-2） | **不变**：宏参数不匹配同样是编译失败（实测变异 A 报 `no rules expected 'ja'`） |
+| 变体忘了加 `ALL` ⇒ `all_keys_are_listed` 红 | **结构性消除**：`ALL` 由同一张表生成，「有变体没进 `ALL`」不可能发生 |
+| `arity` 手写声明与模板不符 ⇒ 测试红 | **结构性消除**：推导值不可能与模板不符 |
+| — | **新增** `CATALOG_SIZE_FLOOR`：拦「表被成片删除却照样编译」 |
+
+★ **诚实边界（已写入代码注释）**：若有人删掉表里**一个**条目并同步删掉其全部引用，
+编译与测试**都会通过** —— 那不是本测试能拦住的（属评审面）。下界只拦「成片消失」。
+
+★ **为什么没按 Issue §7 的建议拆多文件**（`messages/cli.rs` / `messages/core.rs`）：
+`macro_rules!` 不能在多次调用间**拼接**同一个枚举体 ⇒ 拆文件就只能拆成**多个枚举**，
+AC-1「每个键由 `enum Key` 定义」与「一个 `match` 覆盖全部键」随之丢失。两害相权取单文件
+（纯数据行、无逻辑）。
+
+## 17. AC-10 护栏：`lang=zh` 逐字节不变（**独立 A/B 实测，非自证**）
+
+用 `git stash` 把源码改动摘掉、**重建旧二进制**，与改动后的二进制在 `LC_ALL=zh_CN.UTF-8`
+下逐字节比对：
+
+| 命令 | 旧二进制 md5 | 新二进制 md5 |
+|---|---|---|
+| `soxbot --help` | `9810bf46cdf4b088792354c302036d0a` | `9810bf46cdf4b088792354c302036d0a` |
+| 6 个子命令 `--help` 合并 | — | `diff` 无输出 |
+
+★ 为什么用 A/B 而不只信 `zh_output_is_frozen` 的字面快照：快照是我自己写进仓库的，
+**自证不算证据**。A/B 拿的是**改动前的真实产物**，两者独立。
+
+★ A/B 过程中**顺带验证了 AC-3**：不设 `LC_ALL` 时新二进制输出的是**英文**
+（宿主 `LANG=en_US.UTF-8`）—— 即语言判定链真的接上了（旧二进制恒中文）。
+
+## 18. 自查发现的**真缺口**：`en` 面漏译没有守卫（已补）
+
+做变异验证时发现：把某个键的 `en` 面**改成中文**，全部既有测试**照绿**。原因是
+`translated_keys_actually_differ_across_languages` 只查「三面**互不相同**」——
+「en 面是中文、ja 面是日文」也满足互不相同 ⇒ **漏译可以静默上线**。这是 T1 遗留的缺口。
+
+补 `english_face_has_no_cjk`。**补的过程中自己又踩了一次坑（如实登记）**：
+
+| 版本 | 判据 | 结果 |
+|---|---|---|
+| 第 1 版 | `en` 面必须是**纯 ASCII** | **错**：`⇒`（`SummaryInvalidFallback` 的 en 面）与 `→`（已冻结的英文基座提示）被判红 —— 本仓英文文案**刻意使用数学符号**，把既有约定当缺陷 = **假守卫** |
+| 第 2 版（采用） | `en` 面不得含 **CJK**（汉字/假名/兼容汉字，与扫描门禁同口径） | 变异 F' 红、clean 树绿 |
+
+★ **ja 面为什么没有对应守卫（诚实登记）**：试过「ja 面必须含假名」，实测**3 个合法键**
+（`概要` / `<目標>` / `<名前>`）会被误判 —— 日文可以**全是汉字**。照抄成守卫就是假守卫。
+ja 面漏译只由「三面互不相同」+ 人工评审覆盖，**这是明确不覆盖的边界**。
+
+## 19. 变异验证（T3 本轮，全部亲手跑过）
+
+| 变异 | 期望 | 实测 |
+|---|---|---|
+| A：删掉一条目的 `en` 面 | 漏三语 ⇒ 编译失败 | ✅ `error: no rules expected 'ja'` |
+| B：`en` 面复制中文（连同形值域） | 漏译被抓 | ✅ `translated_keys_actually_differ_across_languages` |
+| C：三语占位符数不一致 | 漂移被抓 | ✅ `placeholder_count_matches_declared_arity_in_all_languages` |
+| D：掐掉 `{{` / `}}` 还原 | 转义失效被抓 | ✅ `render_unescapes_doubled_braces` |
+| E：条目数下界抬高 | 表被截断被抓 | ✅ `all_keys_are_listed` |
+| F：`en` 面混中文 | **（此前存活）** | ✅ 补守卫后 `english_face_has_no_cjk` 红 |
+| H：`ja` 面复制 `en`（三语同形） | 漏译被抓 | ✅ `translated_keys_actually_differ_across_languages` |
+| I：改 `zh` golden 一个字 | AC-10 被抓 | ✅ `zh_output_is_frozen` |
+| K'：把 `--tui-mode` 从 `forms` 拿掉 | AC-9 被抓（**三语**） | ✅ `every_parser_flag_is_present_in_all_three_languages` |
+
+★ 变异 K 的**第一次尝试是无效变异**（改 `en` 面的 `--tui-mode` 说明文案）：旗标名存在
+`forms`（`Text::Lit`）里、**从不翻译**，故改 desc 不会让旗标消失。改成 K'（动 `forms`）
+才是真失效形态 —— 这条也如实记下来，免得后人以为「改 desc 也能测 AC-9」。
+
+## 20. 门禁
+
+| 门禁 | 结果 |
+|---|---|
+| `unit`（cli lib） | **289 passed / 0 failed** |
+| `unit`（core lib） | **554 passed / 0 failed / 3 ignored** |
+| `i18n` 判定 | rc=0（1131 == 基线 1131） |
+| `i18n` self-test | rc=0（8 项全过） |
+| `locale-robust` | passed=5 failed=0 violations=0 |
+| `ci-check` | PASS |
+| `negative` | 见 §21（干净树守卫 ⇒ 先提交后复跑） |
+| `coverage` | **94.79%**（基线 94.79%，**未降**；95% 硬阈值是既有缺口） |
+| `classify-change.sh` | `contract_check=0`（未触不可逆面），`files=5`，`track=light` |
+
+★ `contract_check=0`：本轮只动 `crates/*/src`（非 `lib.rs`）+ `.txt` + 新增测试数据，
+未触 `scripts/check-*.sh` / `scripts/gate.sh` 等敏感面 ⇒ 无需契约兼容检查。
+
+★ **审计表无需回写**：`gate-judgment-audit.sh` 只扫 `scripts/*.sh`，本轮 `scripts/` 下只动
+`i18n-baseline.txt`（数据文件）⇒ 盘查面零位移（与 T2 动 `classify-change.sh` 不同）。
+
+## 21. 未做（T3 剩余 + T4–T8）
+
+- **`crates/cli/src/tui_session.rs`（247 行）**：按业主裁定**留给 #112 走查结论之后**（同文件热点）。
+- `args.rs`（69）/ `main.rs`（40）/ `init.rs`（12）/ `pi_theme.rs`（9）/ `tui_theme.rs`（6）/
+  `tool_render.rs`（4）/ `tui_document.rs`（4）/ `verbose.rs`（4）/ `tui_bridge.rs`（3）/
+  `bootstrap.rs`（1）—— 共 **152 行**，下一片。
+- T4（core 436 + 工具返回文本 AC-7）/ T5（runtime 247 + shell-tui 51 + protocol 6）/
+  T6（`/settings` 三语化）/ T7（更正 ADR-035 §2.4 + 新 ADR-037）/ T8（收口）均未动。
+
+★ **T5 的架构障碍（本轮勘察发现，先登记）**：`shell-tui` 与 `protocol` 在
+`scripts/check-deps.sh` 白名单里**不能依赖 `core`**（`shell-tui = [protocol]`、
+`protocol = []`）⇒ 它们**看不到** `core::i18n`（`Key` / `Lang`）。T5 必须先在依赖方向上
+做决策（把 `Lang` 下移到 `protocol`？还是由 CLI 传已解析的字符串进去？），这是**设计决策**，
+届时需业主裁定，不能自行选型。
+
+
+## 22. AC-9 差点踩坑：覆盖率下降 0.03pp（**我自己的新测试造的**，已修）
+
+第二轮 `coverage` 实测 **94.76%**，而**同批基线**（`git stash` 摘掉本轮改动 + 重建）是
+**94.79%** —— AC-9 明写「不得下降」，这是**真的违反了**，不能拿「95% 是既有缺口」搪塞。
+
+按 `cargo llvm-cov report --json` 的行级数据定位（不猜）：
+
+| 文件 | 未覆盖率行 | 根因 |
+|---|---|---|
+| `core/src/i18n/messages.rs` 835–847 | **9 行** | 我新写的 `render_unescapes_doubled_braces` 第 ② 段是 `for k in escaped`，而 `escaped` = **生产表里含 `{{` 的键** —— 实测**一个都没有** ⇒ **循环体一行都不执行** |
+| `cli/src/help.rs` 62–64 | 3 行 | `Text::is_empty` **没有任何调用点**（`render_flag` 查的是解析后的 `&str`）⇒ 死代码 |
+
+★ **两处都是我自己在这轮引入的**，且都是**死代码**而非「新逻辑天然未被覆盖」：
+
+- 修 ①：把第 ② 段从「只遍历含 `{{` 的键」改成**逐键逐语言真渲染一遍**（非空 + 无残留 `{}` +
+  无未还原双花括号）。这比原版**更强**（原版在生产表无转义键时恒真），也消掉了死循环。
+- 修 ②：`Text::is_empty` **删掉** —— 没用上就是没用上，留着一个未被调用的 `pub fn` 才是缺陷。
+- 顺带补 `is_cjk_covers_all_ranges_and_rejects_symbols`：`is_cjk` 原先只在**守卫变红**时才执行
+  判据体 ⇒ 判据自身无覆盖，「判据写错」与「判据正确」无法区分。9 组（4 个区间各一点 +
+  ASCII / `⇒` / `→` / `é` 四个必假反例）钉住，其中 `⇒` `→` 的反例正对应 §18 记的假守卫坑。
+
+**复测：94.79% == 基线 94.79%**（`total` 未降）。★ 教训：新增测试**自身也会拉低覆盖率**——
+写「只在特定数据形态下才执行」的断言，一旦那个形态在生产数据里不存在，就是死代码；
+覆盖率门禁正好是抓这种形态的仪器（本次它确实抓到了）。

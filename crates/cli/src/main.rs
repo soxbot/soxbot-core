@@ -88,11 +88,16 @@ fn read_stdin_or_exit() -> Option<String> {
 
 /// `-h` / `--help`（#124 CLI-2）：帮助文本由 `help.rs` 的表派生（单一真源，AC-9 机械断言）。
 /// 未知 topic ⇒ 退总览（`parse_args` 只会产出已知 topic，此分支实际不可达）。
+/// `--help` / `<子命令> --help`：按**生效语言**渲染（#169 T3：`lang` 决定界面语种）。
+///
+/// ★ 语言判定**不读 config**：`--help` 必须在**没有** `config.json` 时也可用
+///   （首次安装用户靠它自助），故只走 locale 判定链（`config.lang` 缺省即"未覆盖"）。
 fn cmd_help(topic: Option<String>) {
+    let lang = soxbot_core::i18n::resolve_lang(None).lang;
     let text = topic
         .as_deref()
-        .and_then(soxbot_cli::help::subcommand)
-        .unwrap_or_else(soxbot_cli::help::top_level);
+        .and_then(|t| soxbot_cli::help::subcommand(t, lang))
+        .unwrap_or_else(|| soxbot_cli::help::top_level(lang));
     println!("{text}");
 }
 

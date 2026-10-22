@@ -10,51 +10,101 @@
 //! 反向约束（帮助里写了但解析器不认）由两条共同保证：本表的 `forms` 只登记
 //! `args.rs` 已接受的写法（人工评审核对），且 `forms` 同时是 [`all_text`] 的输入 ——
 //! 两处不可能各自漂移。
+//!
+//! # i18n（Epic #169 T3）
+//!
+//! 表里的**面向用户文案**从 `soxbot_core::i18n` 的消息目录取词（[`Text::Key`]）；
+//! **机器标识符**（旗标名、子命令名、用法串、`stdin`、`MiB`、`dark`/`light`）保持字面
+//! （[`Text::Lit`]）——翻译它们会让用户认不出该敲什么。
+//!
+//! 渲染入口一律**按语言**取词：[`top_level`] / [`subcommand`] / [`all_text`] 均接
+//! `Lang`。`lang=zh` 的输出与迁移**逐字节相同**（AC-10 护栏，见 `zh_output_is_frozen`）。
+
+use soxbot_core::i18n::{Key, Lang};
+
+/// 一段可翻译或不可翻译的帮助文本（**单一取值入口**）。
+///
+/// 为什么要一个类型而不是到处 `match lang`：表是 `const`，`Lang` 是**运行时**判定结果
+/// ⇒ 只能把「哪个键」存进表、把「取哪个语言的词」留到渲染。这也让「表里有中文没走目录」
+/// 这一失效形态变成**类型问题**（表字段是 [`Text`]，不是 `&'static str`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Text {
+    /// 原样字面（机器标识符 / 旗标 / 用法串 / 三语同形）。
+    Lit(&'static str),
+    /// 从消息目录按语言取词。
+    Key(Key),
+}
+
+impl Text {
+    /// 原样字面（`const` 上下文可用）。
+    #[must_use]
+    pub const fn lit(s: &'static str) -> Self {
+        Text::Lit(s)
+    }
+
+    /// 目录键（`const` 上下文可用）。
+    #[must_use]
+    pub const fn key(k: Key) -> Self {
+        Text::Key(k)
+    }
+
+    /// 取该语言下的文本。
+    #[must_use]
+    pub fn get(self, lang: Lang) -> &'static str {
+        match self {
+            Text::Lit(s) => s,
+            Text::Key(k) => k.get(lang),
+        }
+    }
+}
 
 /// 一条选项的帮助。
 pub struct FlagHelp {
     /// 全部可接受的写法（长/短形）。帮助以 `forms.join(", ")` 呈现。
     pub forms: &'static [&'static str],
-    /// 取值占位（如 `<目标>`）；无取值用 `""`。
-    pub value: &'static str,
+    /// 取值占位（如 `<目标>`）；无取值用 `Text::lit("")`。
+    pub value: Text,
     /// 一行说明。
-    pub desc: &'static str,
+    pub desc: Text,
 }
 
 /// 一组选项（分组标题 + 组内条目）。
 pub struct HelpGroup {
-    pub title: &'static str,
+    pub title: Text,
     pub flags: &'static [FlagHelp],
 }
 
 /// 子命令（名字 / 用法 / 说明）。
 pub struct SubcommandHelp {
+    /// 子命令名（机器标识符，不翻译）。
     pub name: &'static str,
+    /// 用法串（旗标/占位符形态，不翻译）。
     pub usage: &'static str,
-    pub desc: &'static str,
+    /// 一行说明。
+    pub desc: Text,
 }
 
 /// **首轮输入面**的帮助条目（#133 T6.6）。
 ///
 /// `@path` 与管道 stdin **不是旗标**（不匹配 AC-9 的「旗标形」扫描），
 /// 故单列此表并由 `help_covers_first_input_face` 断言其**真的进过帮助正文**。
-pub const FIRST_INPUT_HELP: &[(&str, &str)] = &[
+pub const FIRST_INPUT_HELP: &[(Text, Text)] = &[
     (
-        "@<路径>",
-        "附件（裸位置参数；文本或图片；可多次，按出现序进首轮消息）",
+        Text::key(Key::HelpFirstInputPathForm),
+        Text::key(Key::HelpFirstInputPathDesc),
     ),
     (
-        "<管道 stdin>",
-        "非 TTY 时自动读取并前置（上限 5 MiB，超出 fail-loud）；`@@x` 表示字面 `@x`",
+        Text::key(Key::HelpFirstInputStdinForm),
+        Text::key(Key::HelpFirstInputStdinDesc),
     ),
 ];
 
 /// 用法行（总览）。
-pub const USAGE: &[&str] = &[
-    "soxbot",
-    "soxbot -p \"<目标>\" [选项]",
-    "soxbot <子命令> [选项]",
-    "soxbot --help",
+pub const USAGE: &[Text] = &[
+    Text::lit("soxbot"),
+    Text::key(Key::HelpUsagePro),
+    Text::key(Key::HelpUsageSub),
+    Text::lit("soxbot --help"),
 ];
 
 /// 子命令表。
@@ -62,425 +112,429 @@ pub const SUBCOMMANDS: &[SubcommandHelp] = &[
     SubcommandHelp {
         name: "runtime",
         usage: "runtime <start|status|stop|restart|logs>",
-        desc: "常驻运行时管理（daemon 架构强制），见 `soxbot runtime --help`",
+        desc: Text::key(Key::HelpSubRuntimeDesc),
     },
     SubcommandHelp {
         name: "doctor",
         usage: "doctor [--export]",
-        desc: "环境自检；任一检查失败 ⇒ 退出码 1",
+        desc: Text::key(Key::HelpSubDoctorDesc),
     },
     SubcommandHelp {
         name: "config",
         usage: "config <get|set|list|path|edit>",
-        desc: "读写 config.json（schema 外键 fail-closed）",
+        desc: Text::key(Key::HelpSubConfigDesc),
     },
     SubcommandHelp {
         name: "install",
         usage: "install <source>",
-        desc: "安装技能/包（源形：path: / git: / npm:）",
+        desc: Text::key(Key::HelpSubInstallDesc),
     },
     SubcommandHelp {
         name: "update",
         usage: "update <--all|--skills|--models|--self>",
-        desc: "更新已安装技能 / 回显模型清单 / 打印升级指引（零下载、零执行）",
+        desc: Text::key(Key::HelpSubUpdateDesc),
     },
     SubcommandHelp {
         name: "init",
         usage: "--init [--force] [--from-pi]",
-        desc: "幂等生成 ~/.soxbot 骨架（已存在则跳过，不覆盖）",
+        desc: Text::key(Key::HelpSubInitDesc),
     },
 ];
 
 /// 选项分组表（帮助的**唯一**真源）。
 pub const GROUPS: &[HelpGroup] = &[
     HelpGroup {
-        title: "运行与输出",
+        title: Text::key(Key::HelpGroupRuntimeOutput),
         flags: &[
             FlagHelp {
                 forms: &["-p", "--print"],
-                value: "<目标>",
-                desc: "非交互执行一次；结果打印后退出（成功 0 / 失败 1）",
+                value: Text::key(Key::HelpFlagPrintValue),
+                desc: Text::key(Key::HelpFlagPrintDesc),
             },
             FlagHelp {
                 forms: &["--mode"],
-                value: "<json|rpc>",
-                desc: "仅 -p 面：json=事件流 + 交付契约（缺省）；rpc=envelope 帧",
+                value: Text::lit("<json|rpc>"),
+                desc: Text::key(Key::HelpFlagModeDesc),
             },
             FlagHelp {
                 forms: &["--system-prompt"],
-                value: "<文本|路径>",
-                desc: "覆盖 base 系统提示；`@路径` = 强制读文件（缺失即报错，不静默当文本）",
+                value: Text::key(Key::HelpFlagPromptValue),
+                desc: Text::key(Key::HelpFlagSysPromptDesc),
             },
             FlagHelp {
                 forms: &["--append-system-prompt"],
-                value: "<文本|路径>",
-                desc: "在 base 系统提示之后追加（路径口径同 --system-prompt）",
+                value: Text::key(Key::HelpFlagPromptValue),
+                desc: Text::key(Key::HelpFlagAppendSysPromptDesc),
             },
             FlagHelp {
                 forms: &["-nc", "--no-context-files"],
-                value: "",
-                desc: "不发现 AGENTS.md / CLAUDE.md 上下文文件（逃生通道）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoContextDesc),
             },
             FlagHelp {
                 forms: &["--print-config-schema"],
-                value: "",
-                desc: "打印 config.json 全量 schema 并退出",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagPrintSchemaDesc),
             },
         ],
     },
     HelpGroup {
-        title: "模型",
+        title: Text::key(Key::HelpGroupModel),
         flags: &[
             FlagHelp {
                 forms: &["--model"],
-                value: "<pattern|provider/id[:thinking]>",
-                desc: "本次调用使用的模型（支持内嵌 provider 与前缀档位，如 `openai/gpt-4o:high`）",
+                value: Text::lit("<pattern|provider/id[:thinking]>"),
+                desc: Text::key(Key::HelpFlagModelDesc),
             },
             FlagHelp {
                 forms: &["--provider"],
-                value: "<name>",
-                desc: "限定 --model 的搜索面（**需与 --model 同用**）",
+                value: Text::lit("<name>"),
+                desc: Text::key(Key::HelpFlagProviderDesc),
             },
             FlagHelp {
                 forms: &["--thinking"],
-                value: "<off|minimal|low|medium|high|xhigh|max>",
-                desc: "推理档位（off/minimal/low/medium/high/xhigh/max）。优先级：本旗 > 角色 [model].thinking > config.defaultThinkingLevel；openai 面发 reasoning_effort（xhigh/max 原样），anthropic 面发 thinking 预算；off = 不发字段",
+                value: Text::lit("<off|minimal|low|medium|high|xhigh|max>"),
+                desc: Text::key(Key::HelpFlagThinkingDesc),
             },
             FlagHelp {
                 forms: &["--models"],
-                value: "<patterns>",
-                desc: "限定可选模型集（逗号分隔，`*` 通配）；与 --model 冲突时 fail-loud。⚠ soxbot 暂无 Ctrl+P 循环，本旗当前只约束 --model 的解析",
+                value: Text::lit("<patterns>"),
+                desc: Text::key(Key::HelpFlagModelsDesc),
             },
             FlagHelp {
                 forms: &["--api-key"],
-                value: "<key>",
-                desc: "覆盖 provider apiKey 的 $ENV 解析（**仅内存**，不落盘、不进日志）",
+                value: Text::lit("<key>"),
+                desc: Text::key(Key::HelpFlagApiKeyDesc),
             },
             FlagHelp {
                 forms: &["--advisor"],
-                value: "<provider/model>",
-                desc: "#151 顾问模型（单会话，不写回 config；优先于 config.advisorModel；主模型在关键决策点可显式咨询更强模型）",
+                value: Text::lit("<provider/model>"),
+                desc: Text::key(Key::HelpFlagAdvisorDesc),
             },
             FlagHelp {
                 forms: &["--list-models"],
-                value: "[search]",
-                desc: "列出 models.json 可用模型（可选子串过滤）后退出",
+                value: Text::lit("[search]"),
+                desc: Text::key(Key::HelpFlagListModelsDesc),
             },
         ],
     },
     HelpGroup {
-        title: "角色与技能",
+        title: Text::key(Key::HelpGroupRoleSkill),
         flags: &[
             FlagHelp {
                 forms: &["--role"],
-                value: "<name>",
-                desc: "为本会话指定角色（未知角色 ⇒ 退出码 2）",
+                value: Text::lit("<name>"),
+                desc: Text::key(Key::HelpFlagRoleDesc),
             },
             FlagHelp {
                 forms: &["--skill"],
-                value: "<path>",
-                desc: "附加技能根（可重复）",
+                value: Text::lit("<path>"),
+                desc: Text::key(Key::HelpFlagSkillDesc),
             },
             FlagHelp {
                 forms: &["--no-skills"],
-                value: "",
-                desc: "禁用技能发现（附加根一并禁用）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoSkillsDesc),
             },
         ],
     },
     HelpGroup {
-        title: "MCP",
+        title: Text::lit("MCP"),
         flags: &[
             FlagHelp {
                 forms: &["--mcp"],
-                value: "<name=path>",
-                desc: "连接 MCP server（可重复；握手失败 ⇒ fail-closed 退出）",
+                value: Text::lit("<name=path>"),
+                desc: Text::key(Key::HelpFlagMcpDesc),
             },
             FlagHelp {
                 forms: &["--no-mcp"],
-                value: "",
-                desc: "禁用 MCP（与已列 --mcp 互斥）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoMcpDesc),
             },
         ],
     },
     HelpGroup {
-        title: "权限与审批",
+        title: Text::key(Key::HelpGroupApproval),
         flags: &[
             FlagHelp {
                 forms: &["--approval-policy"],
-                value: "<auto|ask|deny|deny-readonly>",
-                desc: "审批策略（仅 -p 面；重复给值取先出现者并告警）",
+                value: Text::lit("<auto|ask|deny|deny-readonly>"),
+                desc: Text::key(Key::HelpFlagPolicyDesc),
             },
             FlagHelp {
                 forms: &["-a"],
-                value: "",
-                desc: "放行一切 bash（非交互全自动）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagApproveDesc),
             },
             FlagHelp {
                 forms: &["--no-approve"],
-                value: "",
-                desc: "一律不自动放行（deny）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoApproveDesc),
             },
         ],
     },
     HelpGroup {
-        title: "会话（#124 CLI-4）",
+        title: Text::key(Key::HelpGroupSession),
         flags: &[
             FlagHelp {
                 forms: &["-c", "--continue"],
-                value: "",
-                desc: "恢复最近的活跃会话（**无活跃会话 ⇒ fail-loud**，不静默新建）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagContinueDesc),
             },
             FlagHelp {
                 forms: &["-r", "--resume"],
-                value: "[<id>]",
-                desc: "恢复会话；省略 ID ⇒ TUI 弹选择器（`-p` 面无交互 ⇒ 必须给 ID）",
+                value: Text::lit("[<id>]"),
+                desc: Text::key(Key::HelpFlagResumeDesc),
             },
             FlagHelp {
                 forms: &["--session"],
-                value: "<id|path>",
-                desc: "显式指定会话（id 或 `<dir>/<id>.jsonl` 路径）",
+                value: Text::lit("<id|path>"),
+                desc: Text::key(Key::HelpFlagSessionDesc),
             },
             FlagHelp {
                 forms: &["--fork"],
-                value: "<id|path>",
-                desc: "从指定会话**全量**分叉出新会话（= TUI `/clone` 语义）",
+                value: Text::lit("<id|path>"),
+                desc: Text::key(Key::HelpFlagForkDesc),
             },
             FlagHelp {
                 forms: &["--new"],
-                value: "",
-                desc: "强制新建会话",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNewDesc),
             },
             FlagHelp {
                 forms: &["-n", "--name"],
-                value: "<title>",
-                desc: "新建会话的标题（既有会话改名用 TUI `/name`）",
+                value: Text::lit("<title>"),
+                desc: Text::key(Key::HelpFlagNameDesc),
             },
             FlagHelp {
                 forms: &["--session-dir"],
-                value: "<dir>",
-                desc: "会话目录覆盖（缺省 `<SOXBOT_HOME>/sessions`）；路径形引用自带目录**优先**",
+                value: Text::lit("<dir>"),
+                desc: Text::key(Key::HelpFlagSessionDirDesc),
             },
             FlagHelp {
                 forms: &["--no-session"],
-                value: "",
-                desc: "**不落盘**（不建 journal、不写索引）；与其它会话选择旗互斥",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoSessionDesc),
             },
         ],
     },
     HelpGroup {
-        title: "工具选择（#124 CLI-6）",
+        title: Text::key(Key::HelpGroupTools),
         flags: &[
             FlagHelp {
                 forms: &["-t", "--tools"],
-                value: "<csv>",
-                desc: "工具名白名单：**替换**缺省选择（可重复，取并集）；未知名字报错",
+                value: Text::lit("<csv>"),
+                desc: Text::key(Key::HelpFlagToolsDesc),
             },
             FlagHelp {
                 forms: &["-xt", "--exclude-tools"],
-                value: "<csv>",
-                desc: "工具名黑名单：**最后生效**，压过一切白名单（可重复，取并集）",
+                value: Text::lit("<csv>"),
+                desc: Text::key(Key::HelpFlagExcludeToolsDesc),
             },
             FlagHelp {
                 forms: &["-nt", "--no-tools"],
-                value: "",
-                desc: "全禁工具（含 MCP 外部工具）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoToolsDesc),
             },
             FlagHelp {
                 forms: &["-nbt", "--no-builtin-tools"],
-                value: "",
-                desc: "禁内置工具，**保留** MCP 外部工具（pi 同口径）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoBuiltinDesc),
             },
         ],
     },
     HelpGroup {
-        title: "界面与运行态（#124 CLI-7）",
+        title: Text::key(Key::HelpGroupUi),
         flags: &[
             FlagHelp {
                 forms: &["--theme"],
-                value: "<名称>",
-                desc: "覆盖 config.theme（dark / light / system / themes/<名>.json 的 <名>）",
+                value: Text::key(Key::HelpFlagThemeValue),
+                desc: Text::key(Key::HelpFlagThemeDesc),
             },
             FlagHelp {
                 forms: &["--use-theme"],
-                value: "<名称>",
-                desc: "--theme 的别名（对齐 pi 的名字口径）；两者同给须一致，否则报错",
+                value: Text::key(Key::HelpFlagThemeValue),
+                desc: Text::key(Key::HelpFlagUseThemeDesc),
             },
             FlagHelp {
                 forms: &["--no-themes"],
-                value: "",
-                desc: "忽略 config.theme 且不读 themes/ 目录；自定义名报错（显式 --theme 仍生效）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagNoThemesDesc),
             },
             FlagHelp {
                 forms: &["--verbose"],
-                value: "",
-                desc: "启动期把解析后的关键状态打到 stderr（人读；不改行为）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagVerboseDesc),
             },
             FlagHelp {
                 forms: &["--offline"],
-                value: "",
-                desc: "本进程强制 net.enabled=false（关掉 net 组工具，不静默假装联网可用）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagOfflineDesc),
             },
             FlagHelp {
                 forms: &["--tui-mode"],
-                value: "<regular|fullscreen>",
-                desc: "fullscreen=缺省，备用屏（自绘滚动 / ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）；regular=inline 主屏（输出进终端原生 scrollback，终端原生搜索/复制/回滚）",
+                value: Text::lit("<regular|fullscreen>"),
+                desc: Text::key(Key::HelpFlagTuiModeDesc),
             },
         ],
     },
     HelpGroup {
-        title: "子命令选项",
+        title: Text::key(Key::HelpGroupSubOpts),
         flags: &[
             FlagHelp {
                 forms: &["--force"],
-                value: "",
-                desc: "--init：已存在的文件也覆盖",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagForceDesc),
             },
             FlagHelp {
                 forms: &["--from-pi"],
-                value: "",
-                desc: "--init：从 ~/.pi/agent 只读导入现有配置",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagFromPiDesc),
             },
             FlagHelp {
                 forms: &["--export"],
-                value: "",
-                desc: "doctor：另落诊断包并打印其路径",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagExportDesc),
             },
             FlagHelp {
                 forms: &["--all"],
-                value: "",
-                desc: "update：技能重拉 + 模型回显 + 升级指引",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagAllDesc),
             },
             FlagHelp {
                 forms: &["--skills"],
-                value: "",
-                desc: "update：按 registry 重拉已安装技能",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagSkillsDesc),
             },
             FlagHelp {
                 forms: &["--models"],
-                value: "",
-                desc: "update：回显 models.json（只读，不覆写）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagUpdateModelsDesc),
             },
             FlagHelp {
                 forms: &["--self"],
-                value: "",
-                desc: "update：打印版本与升级指引（零下载、零执行）",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagSelfDesc),
             },
         ],
     },
     HelpGroup {
-        title: "元信息",
+        title: Text::key(Key::HelpGroupMeta),
         flags: &[
             FlagHelp {
                 forms: &["-h", "--help"],
-                value: "",
-                desc: "打印本帮助并退出",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagHelpDesc),
             },
             FlagHelp {
                 forms: &["-V", "-v", "--version"],
-                value: "",
-                desc: "打印版本并退出",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagVersionDesc),
             },
             FlagHelp {
                 forms: &["--"],
-                value: "",
-                desc: "结束选项解析；其后一律当作目标文本",
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagDoubleDashDesc),
             },
         ],
     },
 ];
 
 /// 单条选项的渲染文本（`-p, --print <目标>` 形）。
-fn render_flag(f: &FlagHelp) -> String {
+fn render_flag(f: &FlagHelp, lang: Lang) -> String {
     let names = f.forms.join(", ");
-    if f.value.is_empty() {
+    let value = f.value.get(lang);
+    if value.is_empty() {
         names
     } else {
-        format!("{names} {}", f.value)
+        format!("{names} {value}")
     }
 }
 
 /// 总览帮助。
 #[must_use]
-pub fn top_level() -> String {
+pub fn top_level(lang: Lang) -> String {
     let mut s = String::new();
-    s.push_str(&format!(
-        "{} —— 常驻 Runtime + 多 Shell 的 AI agent\n\n",
-        crate::version_line()
-    ));
-    s.push_str("用法：\n");
+    s.push_str(&Key::HelpTopTitle.render(lang, &[&crate::version_line()]));
+    s.push_str(Key::HelpUsageHeader.get(lang));
     for u in USAGE {
-        s.push_str(&format!("  {u}\n"));
+        s.push_str(&format!("  {}\n", u.get(lang)));
     }
-    s.push_str("\n子命令：\n");
+    s.push_str(Key::HelpSubcommandsHeader.get(lang));
     for c in SUBCOMMANDS {
-        s.push_str(&format!("  {:<44} {}\n", c.usage, c.desc));
+        s.push_str(&format!("  {:<44} {}\n", c.usage, c.desc.get(lang)));
     }
-    s.push_str("\n选项：\n");
+    s.push_str(Key::HelpOptionsHeader.get(lang));
     for g in GROUPS {
-        s.push_str(&format!("\n  {}\n", g.title));
+        s.push_str(&format!("\n  {}\n", g.title.get(lang)));
         for f in g.flags {
-            s.push_str(&format!("    {:<38} {}\n", render_flag(f), f.desc));
+            s.push_str(&format!(
+                "    {:<38} {}\n",
+                render_flag(f, lang),
+                f.desc.get(lang)
+            ));
         }
     }
-    s.push_str("\n首轮输入（位置参数与管道）：\n");
+    s.push_str(Key::HelpFirstInputHeader.get(lang));
     for (form, desc) in FIRST_INPUT_HELP {
-        s.push_str(&format!("    {form:<38} {desc}\n"));
+        s.push_str(&format!("    {:<38} {}\n", form.get(lang), desc.get(lang)));
     }
-    s.push_str("\n子命令帮助：soxbot <子命令> --help\n");
+    s.push_str(Key::HelpSubcommandHelpHint.get(lang));
     s
 }
 
 /// 子命令帮助；未知 topic 返回 `None`。
 #[must_use]
-pub fn subcommand(topic: &str) -> Option<String> {
+pub fn subcommand(topic: &str, lang: Lang) -> Option<String> {
     let c = SUBCOMMANDS.iter().find(|c| c.name == topic)?;
     let mut s = String::new();
-    s.push_str(&format!("soxbot {} —— {}\n", c.usage, c.desc));
-    s.push_str(&format!("\n用法：\n  soxbot {}\n", c.usage));
+    s.push_str(&format!("soxbot {} —— {}\n", c.usage, c.desc.get(lang)));
+    s.push_str(&Key::HelpSubUsage.render(lang, &[c.usage]));
     if topic == "update" {
-        s.push_str("\n目标（恰需其一）：\n");
+        s.push_str(Key::HelpUpdateTargetsHeader.get(lang));
         for name in ["--all", "--skills", "--models", "--self"] {
             if let Some(f) = GROUPS
                 .iter()
                 .flat_map(|g| g.flags)
                 .find(|f| f.forms.first() == Some(&name))
             {
-                s.push_str(&format!("  {:<12} {}\n", name, f.desc));
+                s.push_str(&format!("  {:<12} {}\n", name, f.desc.get(lang)));
             }
         }
     }
     if topic == "config" {
-        s.push_str("\n动作：\n");
+        s.push_str(Key::HelpConfigActionsHeader.get(lang));
         for (a, d) in [
-            ("get <键>", "读取点路径叶值（JSON 形输出）"),
-            (
-                "set <键> <值>",
-                "写入点路径（JSON 字面量优先；先复验后原子落盘）",
-            ),
-            ("list", "全量键值平铺 + 警告段"),
-            ("path", "打印 config.json 绝对路径"),
-            ("edit", "$EDITOR 编辑后全量复验（未设 EDITOR 诚实拒）"),
+            (Text::key(Key::HelpConfigGetForm), Key::HelpConfigGetDesc),
+            (Text::key(Key::HelpConfigSetForm), Key::HelpConfigSetDesc),
+            (Text::lit("list"), Key::HelpConfigListDesc),
+            (Text::lit("path"), Key::HelpConfigPathDesc),
+            (Text::lit("edit"), Key::HelpConfigEditDesc),
         ] {
-            s.push_str(&format!("  {a:<20} {d}\n"));
+            s.push_str(&format!(
+                "  {:<20} {}\n",
+                a.get(lang),
+                Text::Key(d).get(lang)
+            ));
         }
     }
-    s.push_str("\n总览：soxbot --help\n");
+    s.push_str(Key::HelpOverviewHint.get(lang));
     Some(s)
 }
 
 /// 帮助**全文**（总览 + 每个子命令；AC-9 断言与人工核对共用）。
 #[must_use]
-pub fn all_text() -> String {
-    let mut s = top_level();
+pub fn all_text(lang: Lang) -> String {
+    let mut s = top_level(lang);
     for c in SUBCOMMANDS {
-        if let Some(t) = subcommand(c.name) {
+        if let Some(t) = subcommand(c.name, lang) {
             s.push_str(&t);
         }
     }
     s
 }
 
+#[cfg(test)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,7 +593,7 @@ mod tests {
     /// **AC-9**：解析器接受的每个旗标都必须在帮助里有登记（新增旗标忘写帮助 ⇒ 失败）。
     #[test]
     fn help_covers_every_parser_flag() {
-        let text = all_text();
+        let text = all_text(Lang::Zh);
         let missing: Vec<String> = flag_literals(parser_source())
             .into_iter()
             .filter(|f| !text.contains(f.as_str()))
@@ -557,7 +611,7 @@ mod tests {
     #[test]
     fn help_covers_first_input_face() {
         use crate::args::ATTACHMENT_PREFIX;
-        let text = all_text();
+        let text = all_text(Lang::Zh);
         assert!(
             text.contains(ATTACHMENT_PREFIX),
             "帮助未登记附件前缀 {ATTACHMENT_PREFIX:?}（解析器已支持裸位置参数附件）"
@@ -602,13 +656,21 @@ mod tests {
     /// 帮助文本每个分组非空，且总览含用法与子命令。
     #[test]
     fn help_shape_is_complete() {
-        let t = top_level();
+        let t = top_level(Lang::Zh);
         for g in GROUPS {
-            assert!(!g.title.is_empty());
-            assert!(!g.flags.is_empty(), "分组「{}」为空", g.title);
+            assert!(!g.title.get(Lang::Zh).is_empty());
+            assert!(!g.flags.is_empty(), "分组「{}」为空", g.title.get(Lang::Zh));
             for f in g.flags {
-                assert!(!f.forms.is_empty(), "分组「{}」有条目无写法", g.title);
-                assert!(!f.desc.is_empty(), "分组「{}」有条目无说明", g.title);
+                assert!(
+                    !f.forms.is_empty(),
+                    "分组「{}」有条目无写法",
+                    g.title.get(Lang::Zh)
+                );
+                assert!(
+                    !f.desc.get(Lang::Zh).is_empty(),
+                    "分组「{}」有条目无说明",
+                    g.title.get(Lang::Zh)
+                );
             }
         }
         for c in SUBCOMMANDS {
@@ -622,32 +684,92 @@ mod tests {
     #[test]
     fn subcommand_lookup_matrix() {
         for c in SUBCOMMANDS {
-            let h = subcommand(c.name).expect("已知子命令必须有帮助");
+            let h = subcommand(c.name, Lang::Zh).expect("已知子命令必须有帮助");
             assert!(h.contains(c.usage), "{} 帮助缺用法行", c.name);
         }
-        assert!(subcommand("nosuch").is_none());
+        assert!(subcommand("nosuch", Lang::Zh).is_none());
     }
 
     /// `update` / `config` 的**专有段落**（由分组表与动作表派生，非手写）。
     #[test]
     fn subcommand_special_sections() {
-        let u = subcommand("update").expect("update 有帮助");
+        let u = subcommand("update", Lang::Zh).expect("update 有帮助");
         for s in ["--all", "--skills", "--models", "--self"] {
             assert!(u.contains(s), "update 帮助缺 {s}");
         }
-        let c = subcommand("config").expect("config 有帮助");
+        let c = subcommand("config", Lang::Zh).expect("config 有帮助");
         for s in ["get", "set", "list", "path", "edit"] {
             assert!(c.contains(s), "config 帮助缺 {s}");
         }
         // 无专有段落的子命令仍给出用法与总览入口。
-        let r = subcommand("runtime").expect("runtime 有帮助");
+        let r = subcommand("runtime", Lang::Zh).expect("runtime 有帮助");
         assert!(r.contains("start"));
         assert!(r.contains("soxbot --help"));
         // `all_text` = 总览 + 逐子命令，不得漏。
-        let all = all_text();
-        assert!(all.contains(&top_level()));
+        let all = all_text(Lang::Zh);
+        assert!(all.contains(&top_level(Lang::Zh)));
         for c in SUBCOMMANDS {
             assert!(all.contains(c.usage), "all_text 漏：{}", c.name);
+        }
+    }
+    /// **AC-10 护栏（T3）**：`lang=zh` 的总览帮助与**迁移前逐字节相同**。
+    ///
+    /// 为什么用**字面快照**而不是「跑一次旧二进制比对」：旧实现已不存在，运行时比对
+    /// 会在下次重构时失去参照物。这里钉的是**当时实测的字节**（`cargo run -- --help`
+    /// 在 T3 落地前的输出），一处措辞变化即红。
+    ///
+    /// ★ 快照只钉**总览**（`top_level`）：它是用户最常看到的入口，且已覆盖全部 9 个分组标题
+    /// 与全部旗标行、首轮输入面。子命令帮助由 `subcommand_lookup_matrix` 按结构断言
+    /// （不逐字节，避免快照过长掩盖真实漂移）。
+    #[test]
+    fn zh_output_is_frozen() {
+        let expect = include_str!("../tests/data/help-zh.golden");
+        assert_eq!(
+            top_level(Lang::Zh),
+            expect,
+            "lang=zh 总览帮助与 T3 迁移前不一致（AC-10：中文用户看到的一字不得变）"
+        );
+    }
+
+    /// **AC-3**：三语输出**确实不同**（不是只换了 `lang` 值而文案没动）。
+    ///
+    /// 反向断言（防「三语同形也通过」）：`zh` 与 `ja` 必须含各自语言的**特征字**。
+    #[test]
+    fn translated_output_differs_per_language() {
+        let zh = top_level(Lang::Zh);
+        let en = top_level(Lang::En);
+        let ja = top_level(Lang::Ja);
+        assert_ne!(zh, en, "zh 与 en 输出相同 ⇒ 没真正取词");
+        assert_ne!(zh, ja, "zh 与 ja 输出相同 ⇒ 没真正取词");
+        assert_ne!(en, ja, "en 与 ja 输出相同 ⇒ 没真正取词");
+        // 机器标识符在三语下必须**原样保留**（否则用户认不出要敲什么）。
+        for s in [&zh, &en, &ja] {
+            for must in ["--tui-mode", "--approval-policy", "stdin", "MiB"] {
+                assert!(s.contains(must), "三语输出都必须原样保留 {must:?}：{s}");
+            }
+        }
+        // 各语言特征字（若某语仍是中文/英文 ⇒ 立即暴露）。
+        assert!(en.contains("Usage:"), "en 面缺 `Usage:`：{en}");
+        assert!(ja.contains("使い方"), "ja 面缺 `使い方`：{ja}");
+        assert!(zh.contains("用法："), "zh 面缺 `用法：`：{zh}");
+    }
+
+    /// **AC-9 不因 i18n 而削弱**：三语下**每个**解析器旗标都必须仍出现在帮助正文里。
+    ///
+    /// 只跑 zh 面会漏掉「en/ja 面把某个旗标名一起翻译掉」的失效形态（那样用户按帮助敲
+    /// 就会报「未知参数」）。
+    #[test]
+    fn every_parser_flag_is_present_in_all_three_languages() {
+        for lang in Lang::ALL {
+            let text = all_text(lang);
+            let missing: Vec<String> = flag_literals(parser_source())
+                .into_iter()
+                .filter(|f| !text.contains(f.as_str()))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "以下旗标在 {lang} 面帮助里缺失（用户会按帮助敲 ⇒ 报未知参数）：{missing:?}"
+            );
         }
     }
 }

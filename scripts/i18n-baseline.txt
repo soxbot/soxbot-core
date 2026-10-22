@@ -17,9 +17,15 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=1222
-cli=490
+total=1131
+cli=399
 core=428
 protocol=6
 runtime=247
 shell-tui=51
+#
+# 下行（棘轮下降）：Epic #169 T3 第一批（--help 面 + 目录基础设施）
+#   2026-10-22：total 1222 → 1131（cli 490 → 399）。
+#   迁移面：crates/cli/src/help.rs 的 91 行 CJK 全部进文案表（claude `Key::Help*`）。
+#   AC-10 护栏：`lang=zh` 的 `--help` / `<子命令> --help` 输出与迁移前**逐字节相同**
+#   （独立 A/B：stash 源码重建旧二进制 vs 新二进制，LC_ALL=zh_CN.UTF-8，md5 相同）。

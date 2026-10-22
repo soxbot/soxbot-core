@@ -10,15 +10,44 @@
 //!
 //! 也就是说「三语完整」与「键存在」由**编译器**保证，不靠测试追。
 //!
+//! # T3 起：表由 [`catalog!`] 宏生成（**唯一表**）
+//!
+//! T1 时 8 个键手写三份（枚举 / `ALL` / `get` / `arity`）。T3 起要迁 1200+ 行文案 ⇒
+//! 手写会引入四份必须互相同步的清单（枚举、`ALL`、`get`、`arity`），每份都是漂移源。
+//! 现在改为**一张表**（[`catalog!`] 的每条 `变体 = { zh, en, ja }`）生成全部四者：
+//!
+//! * 漏三语中任一 ⇒ 宏参数不匹配 ⇒ **编译失败**（AC-2，与手写同等强度）；
+//! * 变体不可能「已声明但没文案」——变体**由条目产生**，这类漂移在结构上不存在；
+//! * `ALL` 由条目生成 ⇒ 不再需要「记得同步 `ALL`」。
+//!
+//! 这是**收紧**而非放宽：T1 那条 `all_keys_are_listed`（新增变体忘了加 `ALL` ⇒ 红）
+//! 防的失效形态被结构性消除，该测试保留为**枚举被手工改动**时的编译期绊线。
+//!
+//! ## 为什么不按 Issue §7 的建议拆多文件
+//!
+//! Issue §7 风险表提过「按模块分文件（`messages/cli.rs` / `messages/core.rs`）」。实做时发现
+//! 这与 AC-1「每个键由 **`enum Key`** 定义」冲突：`macro_rules!` 不能在多次调用间**拼接**同一个
+//! 枚举体（各调用各自展开成独立 item）⇒ 拆文件就只能拆成**多个枚举**，AC-1 的单键类型
+//! 与「一个 `match` 覆盖全部键」都随之丢失。两害相权：保留单文件单表（纯数据行，无逻辑）。
+//!
 //! # 占位符与 AC-6 的诚实边界
 //!
 //! 模板是**运行时按语言选取**的，因此 `format!` 的编译期参数检查用不上（`format!`
 //! 要求字面量模板）。本模块改用两条机械保证代替：
 //!
-//! 1. [`Key::arity`] 声明每个键的参数个数，[`Key::render`] 在个数不符时 **panic**
+//! 1. [`Key::arity`] 由模板**推导**（数 `{}` 个数），[`Key::render`] 在个数不符时 **panic**
 //!    （**响亮失败**，绝不静默输出 `{}`）；
 //! 2. 测试遍历全部键 × 三种语言，断言「模板里的 `{}` 个数 == 声明的 `arity`」——
 //!    三种语言之间也不可能出现占位符漂移。
+//!
+//! ★ T1 时 `arity` 是**手写声明**（另一份要与三语同步的清单）；T3 起改为**推导** ⇒
+//! 少一处漂移源，且「声明与模板不符」这类失效形态在结构上消失（T1 变异 C 抓的正是它）。
+//!
+//! ## 字面花括号：用 `{{` / `}}` 转义（同 Rust `format!`）
+//!
+//! 部分文案本身含花括号（例 `[A-Za-z0-9._-]{1,128}`）。模板语言沿用 Rust 的转义口径：
+//! `{{` ⇒ 字面 `{`、`}}` ⇒ 字面 `}`，只有**裸** `{}` 才是占位符。这样迁移**不必改写**
+//! 既有文案（AC-10 要求 `lang=zh` 的用户看到的一字未变）。
 //!
 //! # 不翻译的内容（Epic #169 §4.4，显式登记）
 //!
@@ -26,146 +55,608 @@
 //!   `grep` 排障，故**不进**本表，且被扫描门禁白名单化；
 //! * 标识符（`config.lang` / `LC_ALL` / `LC_MESSAGES` / `LANG`）：**原样保留**，
 //!   翻译会让人认不出它对应哪个环境变量；
-//! * 代码、路径、命令：原样保留（同第一刀原则）。
+//! * 代码、路径、命令、旗标名（`--tui-mode`）、单位（`5 MiB`）：原样保留（同第一刀原则）。
 
 use super::Lang;
 
-/// 消息键（**唯一真源**：界面文案从这里取，不再散落字面量）。
+/// 编译期消息表（**唯一真源**）。
 ///
-/// 变体按消费面分组；新增变体必须同时补 zh/en/ja 三面，否则编译失败。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Key {
+/// 每条 = `变体名 = { zh: "…", en: "…", ja: "…" }`，可带文档注释。宏据此生成
+/// [`Key`] 枚举、[`Key::ALL`]、[`Key::get`]。
+///
+/// `{}` 是**顺序占位符**（配合 [`Key::render`]）；字面花括号写 `{{` / `}}`。
+macro_rules! catalog {
+    (
+        $name:ident : $(
+            $(#[$meta:meta])*
+            $variant:ident = { zh: $zh:literal, en: $en:literal, ja: $ja:literal }
+        ),* $(,)?
+    ) => {
+        /// 消息键（**唯一真源**：界面文案从这里取，不再散落字面量）。
+        ///
+        /// 变体由本模块的 [`catalog!`] 表产生；**不存在**「有变体没文案」的状态。
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $(
+                $(#[$meta])*
+                $variant,
+            )*
+        }
+
+        impl $name {
+            /// 全部键（顺序 = 表中声明序；测试遍历与完整性断言用）。
+            ///
+            /// 由条目生成 ⇒ 不可能与枚举不一致（数组字面量的元素数就是枚举变体数）。
+            pub const ALL: &'static [$name] = &[$($name::$variant),*];
+
+            /// 该键的**规范模板**（zh 面）。
+            ///
+            /// 供 [`Self::arity`] 推导；按语言取词请用 [`Self::get`]。
+            #[must_use]
+            pub fn zh(self) -> &'static str {
+                match self {
+                    $($name::$variant => $zh,)*
+                }
+            }
+
+            /// 取文案（**穷尽 `match`**：漏一种语言 / 漏一个键 ⇒ 编译失败）。
+            ///
+            /// 返回值是**模板**，`{}` 为顺序占位符（字面花括号写 `{{` / `}}`）；
+            /// 带占位符的键必须经 [`Self::render`] 渲染。
+            #[must_use]
+            pub fn get(self, lang: Lang) -> &'static str {
+                match self {
+                    $(
+                        $name::$variant => match lang {
+                            Lang::Zh => $zh,
+                            Lang::En => $en,
+                            Lang::Ja => $ja,
+                        },
+                    )*
+                }
+            }
+
+            /// 该键的占位符个数（由模板推导 ⇒ 与模板不可能不符）。
+            #[must_use]
+            pub fn arity(self) -> usize {
+                self.zh().matches("{}").count()
+            }
+
+            /// 渲染模板：按顺序替换 `{}`，并把 `{{` / `}}` 还原为字面花括号。
+            ///
+            /// # Panics
+            ///
+            /// 参数个数与 [`Self::arity`] 不符时 **panic**（AC-6：宁可响亮失败，也不静默
+            /// 把 `{}` 留在界面上）；模板自身有**未转义**的裸 `{` / `}` 时同样 panic ——
+            /// 该情形由测试 `templates_have_no_braces_besides_placeholders` 提前拦截。
+            #[must_use]
+            pub fn render(self, lang: Lang, args: &[&str]) -> String {
+                let tpl = self.get(lang);
+                let want = self.arity();
+                assert_eq!(
+                    args.len(),
+                    want,
+                    "Key::{self:?} 需要 {want} 个参数，实得 {}（语言 {lang}）",
+                    args.len()
+                );
+                let mut out = String::with_capacity(tpl.len() + 32);
+                let mut idx = 0;
+                let mut chars = tpl.chars().peekable();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '{' if chars.peek() == Some(&'{') => {
+                            chars.next();
+                            out.push('{');
+                        }
+                        '}' if chars.peek() == Some(&'}') => {
+                            chars.next();
+                            out.push('}');
+                        }
+                        '{' => {
+                            // 裸 `{` 只允许作为 `{}` 占位符。
+                            assert_eq!(
+                                chars.next(),
+                                Some('}'),
+                                "Key::{self:?} 模板含未转义裸 `{{`（语言 {lang}）：{tpl}"
+                            );
+                            out.push_str(args[idx]);
+                            idx += 1;
+                        }
+                        '}' => panic!(
+                            "Key::{self:?} 模板含未转义裸 `}}`（语言 {lang}，请写 `}}}}`）：{tpl}"
+                        ),
+                        _ => out.push(c),
+                    }
+                }
+                assert_eq!(
+                    idx, want,
+                    "Key::{self:?} 模板占位符数与 arity 不符（语言 {lang}）"
+                );
+                out
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{self:?}")
+            }
+        }
+    };
+}
+
+/// 目录条目数**下界**（粗粒度绊线：拦「表被成片删除却照样编译」）。
+///
+/// ★ 不是完整性证明 —— 单条静默删除拦不住（见 `tests::all_keys_are_listed` 的诚实边界）。
+/// T3 起每次迁移批次把它抬到当批次实测值（棘轮同向）。
+pub const CATALOG_SIZE_FLOOR: usize = 98;
+
+/// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
+/// 同口径（那里也含假名：只扫汉字会漏日文文案）。
+///
+/// 供「en 面不得含 CJK」守卫使用；`⇒` / `→` 这类**数学符号**不在区间内（本仓英文文案
+/// 刻意使用它们，故不得判为漏译）。
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+}
+
+catalog! { Key:
+    // ───────────────────────── 语言判定来源（T1；`/settings`） ─────────────────────────
     /// `/settings` 语言来源：`config.lang`（标识符，不翻译）。
-    SourceConfig,
+    SourceConfig = { zh: "config.lang", en: "config.lang", ja: "config.lang" },
     /// `/settings` 语言来源：`LC_ALL`（标识符，不翻译）。
-    SourceLcAll,
+    SourceLcAll = { zh: "LC_ALL", en: "LC_ALL", ja: "LC_ALL" },
     /// `/settings` 语言来源：`LC_MESSAGES`（标识符，不翻译）。
-    SourceLcMessages,
+    SourceLcMessages = { zh: "LC_MESSAGES", en: "LC_MESSAGES", ja: "LC_MESSAGES" },
     /// `/settings` 语言来源：`LANG`（标识符，不翻译）。
-    SourceLang,
+    SourceLang = { zh: "LANG", en: "LANG", ja: "LANG" },
     /// `/settings` 语言来源：平台探测。
-    SourcePlatform,
+    SourcePlatform = { zh: "平台探测", en: "platform probe", ja: "プラットフォーム検出" },
     /// `/settings` 语言来源：全未命中 ⇒ 回落。
-    SourceDefault,
+    SourceDefault = { zh: "回落", en: "fallback", ja: "フォールバック" },
     /// `/settings` 一行摘要（正常路径）：`{}（来源：{}）`。
-    SummaryPlain,
+    SummaryPlain = { zh: "{}（来源：{}）", en: "{} (source: {})", ja: "{}（ソース：{}）" },
     /// `/settings` 一行摘要（`config.lang` 非法）：`{}（来源：{}；值「{}」不在值域 {} ⇒ 已回落 en）`。
-    SummaryInvalidFallback,
-}
+    SummaryInvalidFallback = {
+        zh: "{}（来源：{}；值「{}」不在值域 {} ⇒ 已回落 en）",
+        en: "{} (source: {}; value \"{}\" is outside {} ⇒ fell back to en)",
+        ja: "{}（ソース：{}；値「{}」は {} の範囲外 ⇒ en にフォールバック）"
+    },
 
-impl Key {
-    /// 全部键（测试遍历用；新增变体忘了加进来会被 [`tests::all_keys_are_listed`] 抓到）。
-    pub const ALL: [Key; 8] = [
-        Key::SourceConfig,
-        Key::SourceLcAll,
-        Key::SourceLcMessages,
-        Key::SourceLang,
-        Key::SourcePlatform,
-        Key::SourceDefault,
-        Key::SummaryPlain,
-        Key::SummaryInvalidFallback,
-    ];
+    // ─────────────────────── `--help` 面（T3；`crates/cli/src/help.rs`） ───────────────────────
+    // 用法行（总览）。
+    /// 总览标题：`{} —— 常驻 Runtime + 多 Shell 的 AI agent\n\n`（`{}` = 版本行）。
+    HelpTopTitle = {
+        zh: "{} —— 常驻 Runtime + 多 Shell 的 AI agent\n\n",
+        en: "{} — a resident Runtime + multi-Shell AI agent\n\n",
+        ja: "{} —— 常駐 Runtime + マルチ Shell の AI エージェント\n\n"
+    },
+    /// `soxbot -p "<目标>" [选项]`（用法行）。
+    HelpUsagePro = {
+        zh: "soxbot -p \"<目标>\" [选项]",
+        en: "soxbot -p \"<goal>\" [options]",
+        ja: "soxbot -p \"<目標>\" [オプション]"
+    },
+    /// `soxbot <子命令> [选项]`（用法行）。
+    HelpUsageSub = {
+        zh: "soxbot <子命令> [选项]",
+        en: "soxbot <subcommand> [options]",
+        ja: "soxbot <サブコマンド> [オプション]"
+    },
+    /// 小节头 `用法：\n`。
+    HelpUsageHeader = { zh: "用法：\n", en: "Usage:\n", ja: "使い方：\n" },
+    /// 小节头 `\n子命令：\n`。
+    HelpSubcommandsHeader = {
+        zh: "\n子命令：\n",
+        en: "\nSubcommands:\n",
+        ja: "\nサブコマンド：\n"
+    },
+    /// 小节头 `\n选项：\n`。
+    HelpOptionsHeader = { zh: "\n选项：\n", en: "\nOptions:\n", ja: "\nオプション：\n" },
+    /// 小节头 `\n首轮输入（位置参数与管道）：\n`。
+    HelpFirstInputHeader = {
+        zh: "\n首轮输入（位置参数与管道）：\n",
+        en: "\nFirst-turn input (positional args and pipe):\n",
+        ja: "\n初回入力（位置引数とパイプ）：\n"
+    },
+    /// 尾注 `\n子命令帮助：soxbot <子命令> --help\n`。
+    HelpSubcommandHelpHint = {
+        zh: "\n子命令帮助：soxbot <子命令> --help\n",
+        en: "\nSubcommand help: soxbot <subcommand> --help\n",
+        ja: "\nサブコマンドのヘルプ：soxbot <サブコマンド> --help\n"
+    },
+    /// 子命令帮助的用法行 `\n用法：\n  soxbot {}\n`（`{}` = usage）。
+    HelpSubUsage = {
+        zh: "\n用法：\n  soxbot {}\n",
+        en: "\nUsage:\n  soxbot {}\n",
+        ja: "\n使い方：\n  soxbot {}\n"
+    },
+    /// 子命令帮助的尾注 `\n总览：soxbot --help\n`。
+    HelpOverviewHint = {
+        zh: "\n总览：soxbot --help\n",
+        en: "\nOverview: soxbot --help\n",
+        ja: "\n概要：soxbot --help\n"
+    },
+    /// `update` 子命令专有段头 `\n目标（恰需其一）：\n`。
+    HelpUpdateTargetsHeader = {
+        zh: "\n目标（恰需其一）：\n",
+        en: "\nTargets (exactly one required):\n",
+        ja: "\n対象（いずれか 1 つ必須）：\n"
+    },
+    /// `config` 子命令专有段头 `\n动作：\n`。
+    HelpConfigActionsHeader = {
+        zh: "\n动作：\n",
+        en: "\nActions:\n",
+        ja: "\nアクション：\n"
+    },
 
-    /// 取文案（**穷尽 `match`**：漏一种语言 / 漏一个键 ⇒ 编译失败）。
-    ///
-    /// 返回值是**模板**，`{}` 为顺序占位符；带占位符的键必须经 [`Key::render`] 渲染。
-    #[must_use]
-    pub fn get(self, lang: Lang) -> &'static str {
-        match self {
-            Key::SourceConfig => match lang {
-                Lang::Zh => "config.lang",
-                Lang::En => "config.lang",
-                Lang::Ja => "config.lang",
-            },
-            Key::SourceLcAll => match lang {
-                Lang::Zh => "LC_ALL",
-                Lang::En => "LC_ALL",
-                Lang::Ja => "LC_ALL",
-            },
-            Key::SourceLcMessages => match lang {
-                Lang::Zh => "LC_MESSAGES",
-                Lang::En => "LC_MESSAGES",
-                Lang::Ja => "LC_MESSAGES",
-            },
-            Key::SourceLang => match lang {
-                Lang::Zh => "LANG",
-                Lang::En => "LANG",
-                Lang::Ja => "LANG",
-            },
-            Key::SourcePlatform => match lang {
-                Lang::Zh => "平台探测",
-                Lang::En => "platform probe",
-                Lang::Ja => "プラットフォーム検出",
-            },
-            Key::SourceDefault => match lang {
-                Lang::Zh => "回落",
-                Lang::En => "fallback",
-                Lang::Ja => "フォールバック",
-            },
-            Key::SummaryPlain => match lang {
-                Lang::Zh => "{}（来源：{}）",
-                Lang::En => "{} (source: {})",
-                Lang::Ja => "{}（ソース：{}）",
-            },
-            Key::SummaryInvalidFallback => match lang {
-                Lang::Zh => "{}（来源：{}；值「{}」不在值域 {} ⇒ 已回落 en）",
-                Lang::En => "{} (source: {}; value \"{}\" is outside {} ⇒ fell back to en)",
-                Lang::Ja => "{}（ソース：{}；値「{}」は {} の範囲外 ⇒ en にフォールバック）",
-            },
-        }
-    }
+    // 首轮输入面（#133 T6.6）。
+    /// 首轮输入：附件形式 `@<路径>`。
+    HelpFirstInputPathForm = { zh: "@<路径>", en: "@<path>", ja: "@<パス>" },
+    /// 首轮输入：附件说明。
+    HelpFirstInputPathDesc = {
+        zh: "附件（裸位置参数；文本或图片；可多次，按出现序进首轮消息）",
+        en: "Attachment (bare positional argument; text or image; repeatable, entering the first-turn message in order)",
+        ja: "添付（裸の位置引数；テキストまたは画像；複数可、出現順に初回メッセージへ）"
+    },
+    /// 首轮输入：管道形式 `<管道 stdin>`。
+    HelpFirstInputStdinForm = { zh: "<管道 stdin>", en: "<piped stdin>", ja: "<パイプ stdin>" },
+    /// 首轮输入：管道说明（`stdin` 与 `5 MiB` 为标识符/单位，三语原样保留）。
+    HelpFirstInputStdinDesc = {
+        zh: "非 TTY 时自动读取并前置（上限 5 MiB，超出 fail-loud）；`@@x` 表示字面 `@x`",
+        en: "Auto-read and prepend when not a TTY (limit 5 MiB, over ⇒ fail-loud); `@@x` means a literal `@x`",
+        ja: "非 TTY 時は自動で読み込み前置（上限 5 MiB、超過は fail-loud）；`@@x` はリテラルの `@x`"
+    },
 
-    /// 该键声明的占位符个数（`render` 据此做个数校验）。
-    #[must_use]
-    pub fn arity(self) -> usize {
-        match self {
-            Key::SourceConfig
-            | Key::SourceLcAll
-            | Key::SourceLcMessages
-            | Key::SourceLang
-            | Key::SourcePlatform
-            | Key::SourceDefault => 0,
-            Key::SummaryPlain => 2,
-            Key::SummaryInvalidFallback => 4,
-        }
-    }
+    // 子命令表。
+    /// 子命令 `runtime`：说明。
+    HelpSubRuntimeDesc = {
+        zh: "常驻运行时管理（daemon 架构强制），见 `soxbot runtime --help`",
+        en: "Resident runtime management (daemon architecture is mandatory); see `soxbot runtime --help`",
+        ja: "常駐ランタイムの管理（daemon アーキテクチャ必須）。`soxbot runtime --help` 参照"
+    },
+    /// 子命令 `doctor`：说明。
+    HelpSubDoctorDesc = {
+        zh: "环境自检；任一检查失败 ⇒ 退出码 1",
+        en: "Environment self-check; any failed check ⇒ exit code 1",
+        ja: "環境セルフチェック；いずれかの検査失敗 ⇒ 終了コード 1"
+    },
+    /// 子命令 `config`：说明。
+    HelpSubConfigDesc = {
+        zh: "读写 config.json（schema 外键 fail-closed）",
+        en: "Read/write config.json (off-schema keys fail-closed)",
+        ja: "config.json の読み書き（スキーマ外のキーは fail-closed）"
+    },
+    /// 子命令 `install`：说明。
+    HelpSubInstallDesc = {
+        zh: "安装技能/包（源形：path: / git: / npm:）",
+        en: "Install skills/packages (source forms: path: / git: / npm:)",
+        ja: "スキル/パッケージのインストール（ソース形式：path: / git: / npm:）"
+    },
+    /// 子命令 `update`：说明。
+    HelpSubUpdateDesc = {
+        zh: "更新已安装技能 / 回显模型清单 / 打印升级指引（零下载、零执行）",
+        en: "Update installed skills / echo the model list / print upgrade guidance (zero download, zero execution)",
+        ja: "インストール済みスキルの更新 / モデル一覧の表示 / アップグレード案内の出力（ダウンロードなし・実行なし）"
+    },
+    /// 子命令 `init`：说明。
+    HelpSubInitDesc = {
+        zh: "幂等生成 ~/.soxbot 骨架（已存在则跳过，不覆盖）",
+        en: "Idempotently generate the ~/.soxbot skeleton (skip if present, never overwrite)",
+        ja: "~/.soxbot の骨組みを冪等生成（存在すればスキップ、上書きしない）"
+    },
 
-    /// 渲染模板：按顺序替换 `{}`。
-    ///
-    /// # Panics
-    ///
-    /// 参数个数与 [`Key::arity`] 不符时 **panic**（AC-6：宁可响亮失败，也不静默
-    /// 把 `{}` 留在界面上）。模板自身含字面 `{` / `}` 时同样 panic —— 该情形由
-    /// 测试 [`tests::templates_have_no_braces_besides_placeholders`] 提前拦截。
-    #[must_use]
-    pub fn render(self, lang: Lang, args: &[&str]) -> String {
-        let tpl = self.get(lang);
-        let want = self.arity();
-        assert_eq!(
-            args.len(),
-            want,
-            "Key::{self:?} 需要 {want} 个参数，实得 {}（语言 {lang}）",
-            args.len()
-        );
-        let mut out = String::with_capacity(tpl.len() + 32);
-        let mut rest = tpl;
-        let mut idx = 0;
-        while let Some(pos) = rest.find("{}") {
-            out.push_str(&rest[..pos]);
-            out.push_str(args[idx]);
-            idx += 1;
-            rest = &rest[pos + 2..];
-        }
-        out.push_str(rest);
-        assert_eq!(idx, want, "Key::{self:?} 模板占位符数与 arity 不符（语言 {lang}）");
-        out
-    }
-}
+    // 分组标题。
+    /// 分组标题「运行与输出」。
+    HelpGroupRuntimeOutput = { zh: "运行与输出", en: "Run and output", ja: "実行と出力" },
+    /// 分组标题「模型」。
+    HelpGroupModel = { zh: "模型", en: "Model", ja: "モデル" },
+    /// 分组标题「角色与技能」。
+    HelpGroupRoleSkill = { zh: "角色与技能", en: "Role and skills", ja: "ロールとスキル" },
+    /// 分组标题「权限与审批」。
+    HelpGroupApproval = { zh: "权限与审批", en: "Permissions and approval", ja: "権限と承認" },
+    /// 分组标题「会话（#124 CLI-4）」。
+    HelpGroupSession = { zh: "会话（#124 CLI-4）", en: "Session (#124 CLI-4)", ja: "セッション（#124 CLI-4）" },
+    /// 分组标题「工具选择（#124 CLI-6）」。
+    HelpGroupTools = { zh: "工具选择（#124 CLI-6）", en: "Tool selection (#124 CLI-6)", ja: "ツール選択（#124 CLI-6）" },
+    /// 分组标题「界面与运行态（#124 CLI-7）」。
+    HelpGroupUi = { zh: "界面与运行态（#124 CLI-7）", en: "Interface and runtime state (#124 CLI-7)", ja: "画面と実行状態（#124 CLI-7）" },
+    /// 分组标题「子命令选项」。
+    HelpGroupSubOpts = { zh: "子命令选项", en: "Subcommand options", ja: "サブコマンドのオプション" },
+    /// 分组标题「元信息」。
+    HelpGroupMeta = { zh: "元信息", en: "Meta", ja: "メタ情報" },
 
-impl std::fmt::Display for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
-    }
+    // 旗标：取值占位。
+    /// `-p, --print` 的取值占位 `<目标>`。
+    HelpFlagPrintValue = { zh: "<目标>", en: "<goal>", ja: "<目標>" },
+    /// `--system-prompt` / `--append-system-prompt` 的取值占位 `<文本|路径>`。
+    HelpFlagPromptValue = { zh: "<文本|路径>", en: "<text|path>", ja: "<テキスト|パス>" },
+    /// `--theme` / `--use-theme` 的取值占位 `<名称>`。
+    HelpFlagThemeValue = { zh: "<名称>", en: "<name>", ja: "<名前>" },
+
+    // 旗标：说明。
+    /// `-p, --print`：说明。
+    HelpFlagPrintDesc = {
+        zh: "非交互执行一次；结果打印后退出（成功 0 / 失败 1）",
+        en: "Run once non-interactively; print the result and exit (0 on success / 1 on failure)",
+        ja: "非対話で 1 回実行；結果を出力して終了（成功 0 / 失敗 1）"
+    },
+    /// `--mode`：说明。
+    HelpFlagModeDesc = {
+        zh: "仅 -p 面：json=事件流 + 交付契约（缺省）；rpc=envelope 帧",
+        en: "`-p` face only: json = event stream + delivery contract (default); rpc = envelope frames",
+        ja: "-p 面のみ：json=イベントストリーム + 納品契約（既定）；rpc=envelope フレーム"
+    },
+    /// `--system-prompt`：说明。
+    HelpFlagSysPromptDesc = {
+        zh: "覆盖 base 系统提示；`@路径` = 强制读文件（缺失即报错，不静默当文本）",
+        en: "Override the base system prompt; `@path` = force-read a file (missing ⇒ error, never silently treated as text)",
+        ja: "base システムプロンプトを上書き；`@パス` = ファイルを強制読み込み（欠落は即エラー、黙ってテキスト扱いしない）"
+    },
+    /// `--append-system-prompt`：说明。
+    HelpFlagAppendSysPromptDesc = {
+        zh: "在 base 系统提示之后追加（路径口径同 --system-prompt）",
+        en: "Append after the base system prompt (path semantics same as --system-prompt)",
+        ja: "base システムプロンプトの後に追記（パスの扱いは --system-prompt と同じ）"
+    },
+    /// `-nc, --no-context-files`：说明。
+    HelpFlagNoContextDesc = {
+        zh: "不发现 AGENTS.md / CLAUDE.md 上下文文件（逃生通道）",
+        en: "Do not discover AGENTS.md / CLAUDE.md context files (escape hatch)",
+        ja: "AGENTS.md / CLAUDE.md のコンテキストファイルを探索しない（エスケープハッチ）"
+    },
+    /// `--print-config-schema`：说明。
+    HelpFlagPrintSchemaDesc = {
+        zh: "打印 config.json 全量 schema 并退出",
+        en: "Print the full config.json schema and exit",
+        ja: "config.json の全スキーマを出力して終了"
+    },
+    /// `--model`：说明。
+    HelpFlagModelDesc = {
+        zh: "本次调用使用的模型（支持内嵌 provider 与前缀档位，如 `openai/gpt-4o:high`）",
+        en: "Model for this invocation (inline provider and prefix thinking level supported, e.g. `openai/gpt-4o:high`)",
+        ja: "今回の呼び出しで使うモデル（インライン provider と前置の思考レベルに対応、例 `openai/gpt-4o:high`）"
+    },
+    /// `--provider`：说明。
+    HelpFlagProviderDesc = {
+        zh: "限定 --model 的搜索面（**需与 --model 同用**）",
+        en: "Restrict the search space of --model (**must be used with --model**)",
+        ja: "--model の探索範囲を限定（**--model と併用必須**）"
+    },
+    /// `--thinking`：说明。
+    HelpFlagThinkingDesc = {
+        zh: "推理档位（off/minimal/low/medium/high/xhigh/max）。优先级：本旗 > 角色 [model].thinking > config.defaultThinkingLevel；openai 面发 reasoning_effort（xhigh/max 原样），anthropic 面发 thinking 预算；off = 不发字段",
+        en: "Reasoning level (off/minimal/low/medium/high/xhigh/max). Precedence: this flag > role [model].thinking > config.defaultThinkingLevel; the openai face sends reasoning_effort (xhigh/max verbatim), the anthropic face sends a thinking budget; off = send nothing",
+        ja: "推論レベル（off/minimal/low/medium/high/xhigh/max）。優先順位：本フラグ > ロール [model].thinking > config.defaultThinkingLevel；openai 面は reasoning_effort を送信（xhigh/max はそのまま）、anthropic 面は thinking 予算を送信；off = フィールドを送らない"
+    },
+    /// `--models`（-p 面）：说明。
+    HelpFlagModelsDesc = {
+        zh: "限定可选模型集（逗号分隔，`*` 通配）；与 --model 冲突时 fail-loud。⚠ soxbot 暂无 Ctrl+P 循环，本旗当前只约束 --model 的解析",
+        en: "Restrict the selectable model set (comma-separated, `*` wildcard); conflicts with --model fail loud. ⚠ soxbot has no Ctrl+P cycle yet, so this flag currently only constrains --model resolution",
+        ja: "選択可能なモデル集合を限定（カンマ区切り、`*` ワイルドカード）；--model と衝突する場合は fail-loud。⚠ soxbot にはまだ Ctrl+P 循環がないため、本フラグは現状 --model の解決のみを制約する"
+    },
+    /// `--api-key`：说明。
+    HelpFlagApiKeyDesc = {
+        zh: "覆盖 provider apiKey 的 $ENV 解析（**仅内存**，不落盘、不进日志）",
+        en: "Override the $ENV resolution of the provider apiKey (**memory only**; never persisted, never logged)",
+        ja: "provider apiKey の $ENV 解決を上書き（**メモリのみ**、保存もログ出力もしない）"
+    },
+    /// `--advisor`：说明。
+    HelpFlagAdvisorDesc = {
+        zh: "#151 顾问模型（单会话，不写回 config；优先于 config.advisorModel；主模型在关键决策点可显式咨询更强模型）",
+        en: "#151 advisor model (single session, not written back to config; takes precedence over config.advisorModel; the main model may consult a stronger model at key decision points)",
+        ja: "#151 アドバイザーモデル（単一セッション、config に書き戻さない；config.advisorModel より優先；主モデルは要所でより強力なモデルに諮問できる）"
+    },
+    /// `--list-models`：说明。
+    HelpFlagListModelsDesc = {
+        zh: "列出 models.json 可用模型（可选子串过滤）后退出",
+        en: "List the models available in models.json (optional substring filter) and exit",
+        ja: "models.json で利用可能なモデルを一覧（任意の部分文字列フィルタ）して終了"
+    },
+    /// `--role`：说明。
+    HelpFlagRoleDesc = {
+        zh: "为本会话指定角色（未知角色 ⇒ 退出码 2）",
+        en: "Set the role for this session (unknown role ⇒ exit code 2)",
+        ja: "本セッションのロールを指定（未知のロール ⇒ 終了コード 2）"
+    },
+    /// `--skill`：说明。
+    HelpFlagSkillDesc = { zh: "附加技能根（可重复）", en: "Additional skill root (repeatable)", ja: "追加のスキルルート（複数可）" },
+    /// `--no-skills`：说明。
+    HelpFlagNoSkillsDesc = {
+        zh: "禁用技能发现（附加根一并禁用）",
+        en: "Disable skill discovery (additional roots are disabled too)",
+        ja: "スキル探索を無効化（追加ルートも併せて無効）"
+    },
+    /// `--mcp`：说明。
+    HelpFlagMcpDesc = {
+        zh: "连接 MCP server（可重复；握手失败 ⇒ fail-closed 退出）",
+        en: "Connect an MCP server (repeatable; handshake failure ⇒ fail-closed exit)",
+        ja: "MCP server に接続（複数可；ハンドシェイク失敗 ⇒ fail-closed で終了）"
+    },
+    /// `--no-mcp`：说明。
+    HelpFlagNoMcpDesc = { zh: "禁用 MCP（与已列 --mcp 互斥）", en: "Disable MCP (mutually exclusive with any listed --mcp)", ja: "MCP を無効化（列挙した --mcp と排他）" },
+    /// `--approval-policy`：说明。
+    HelpFlagPolicyDesc = {
+        zh: "审批策略（仅 -p 面；重复给值取先出现者并告警）",
+        en: "Approval policy (`-p` face only; repeated values keep the first and warn)",
+        ja: "承認ポリシー（-p 面のみ；重複指定は最初の値を採用し警告）"
+    },
+    /// `-a`：说明。
+    HelpFlagApproveDesc = { zh: "放行一切 bash（非交互全自动）", en: "Approve all bash (fully automatic, non-interactive)", ja: "すべての bash を許可（非対話の全自動）" },
+    /// `--no-approve`：说明。
+    HelpFlagNoApproveDesc = { zh: "一律不自动放行（deny）", en: "Never auto-approve (deny)", ja: "自動許可を一切しない（deny）" },
+    /// `-c, --continue`：说明。
+    HelpFlagContinueDesc = {
+        zh: "恢复最近的活跃会话（**无活跃会话 ⇒ fail-loud**，不静默新建）",
+        en: "Resume the most recent active session (**no active session ⇒ fail loud**, never silently create one)",
+        ja: "直近のアクティブセッションを再開（**アクティブなセッションなし ⇒ fail-loud**、黙って新規作成しない）"
+    },
+    /// `-r, --resume`：说明。
+    HelpFlagResumeDesc = {
+        zh: "恢复会话；省略 ID ⇒ TUI 弹选择器（`-p` 面无交互 ⇒ 必须给 ID）",
+        en: "Resume a session; omitting the ID ⇒ the TUI shows a picker (`-p` has no interaction ⇒ the ID is required)",
+        ja: "セッションを再開；ID 省略 ⇒ TUI が選択ダイアログを表示（-p 面は非対話 ⇒ ID 必須）"
+    },
+    /// `--session`：说明。
+    HelpFlagSessionDesc = {
+        zh: "显式指定会话（id 或 `<dir>/<id>.jsonl` 路径）",
+        en: "Explicitly select a session (id or a `<dir>/<id>.jsonl` path)",
+        ja: "セッションを明示指定（id または `<dir>/<id>.jsonl` パス）"
+    },
+    /// `--fork`：说明。
+    HelpFlagForkDesc = {
+        zh: "从指定会话**全量**分叉出新会话（= TUI `/clone` 语义）",
+        en: "**Fully** fork a new session from the given one (= TUI `/clone` semantics)",
+        ja: "指定セッションから**全量**フォークして新セッションを作成（= TUI `/clone` の意味）"
+    },
+    /// `--new`：说明。
+    HelpFlagNewDesc = { zh: "强制新建会话", en: "Force a new session", ja: "強制的に新規セッションを作成" },
+    /// `-n, --name`：说明。
+    HelpFlagNameDesc = {
+        zh: "新建会话的标题（既有会话改名用 TUI `/name`）",
+        en: "Title for a new session (rename an existing one with TUI `/name`)",
+        ja: "新規セッションのタイトル（既存セッションの改名は TUI `/name`）"
+    },
+    /// `--session-dir`：说明。
+    HelpFlagSessionDirDesc = {
+        zh: "会话目录覆盖（缺省 `<SOXBOT_HOME>/sessions`）；路径形引用自带目录**优先**",
+        en: "Override the session directory (default `<SOXBOT_HOME>/sessions`); a path-shaped reference carries its own directory and **wins**",
+        ja: "セッションディレクトリの上書き（既定 `<SOXBOT_HOME>/sessions`）；パス形式の参照は自前のディレクトリを持ち**優先**される"
+    },
+    /// `--no-session`：说明。
+    HelpFlagNoSessionDesc = {
+        zh: "**不落盘**（不建 journal、不写索引）；与其它会话选择旗互斥",
+        en: "**Do not persist** (no journal, no index writes); mutually exclusive with other session-selection flags",
+        ja: "**永続化しない**（journal を作らず、インデックスも書かない）；他のセッション選択フラグと排他"
+    },
+    /// `-t, --tools`：说明。
+    HelpFlagToolsDesc = {
+        zh: "工具名白名单：**替换**缺省选择（可重复，取并集）；未知名字报错",
+        en: "Tool-name allowlist: **replaces** the default selection (repeatable, union of values); unknown names error",
+        ja: "ツール名の許可リスト：既定の選択を**置き換える**（複数可、和集合）；未知の名前はエラー"
+    },
+    /// `-xt, --exclude-tools`：说明。
+    HelpFlagExcludeToolsDesc = {
+        zh: "工具名黑名单：**最后生效**，压过一切白名单（可重复，取并集）",
+        en: "Tool-name denylist: **applied last**, overriding every allowlist (repeatable, union of values)",
+        ja: "ツール名の拒否リスト：**最後に適用**され、すべての許可リストを上書き（複数可、和集合）"
+    },
+    /// `-nt, --no-tools`：说明。
+    HelpFlagNoToolsDesc = { zh: "全禁工具（含 MCP 外部工具）", en: "Disable all tools (including MCP external tools)", ja: "すべてのツールを無効化（MCP 外部ツール含む）" },
+    /// `-nbt, --no-builtin-tools`：说明。
+    HelpFlagNoBuiltinDesc = {
+        zh: "禁内置工具，**保留** MCP 外部工具（pi 同口径）",
+        en: "Disable built-in tools but **keep** MCP external tools (same semantics as pi)",
+        ja: "組み込みツールを無効化し、MCP 外部ツールは**維持**（pi と同じ扱い）"
+    },
+    /// `--theme`：说明。
+    HelpFlagThemeDesc = {
+        zh: "覆盖 config.theme（dark / light / system / themes/<名>.json 的 <名>）",
+        en: "Override config.theme (dark / light / system / the <name> of themes/<name>.json)",
+        ja: "config.theme を上書き（dark / light / system / themes/<名前>.json の <名前>）"
+    },
+    /// `--use-theme`：说明。
+    HelpFlagUseThemeDesc = {
+        zh: "--theme 的别名（对齐 pi 的名字口径）；两者同给须一致，否则报错",
+        en: "Alias of --theme (matching pi's naming); both may be given only if identical, otherwise error",
+        ja: "--theme の別名（pi の名前の扱いに合わせる）；両方指定する場合は一致必須、さもなくばエラー"
+    },
+    /// `--no-themes`：说明。
+    HelpFlagNoThemesDesc = {
+        zh: "忽略 config.theme 且不读 themes/ 目录；自定义名报错（显式 --theme 仍生效）",
+        en: "Ignore config.theme and do not read the themes/ directory; custom names error (an explicit --theme still applies)",
+        ja: "config.theme を無視し themes/ ディレクトリも読まない；カスタム名はエラー（明示的な --theme は有効）"
+    },
+    /// `--verbose`：说明。
+    HelpFlagVerboseDesc = {
+        zh: "启动期把解析后的关键状态打到 stderr（人读；不改行为）",
+        en: "Print the resolved key state to stderr at startup (human-readable; changes no behavior)",
+        ja: "起動時に解決済みの主要状態を stderr へ出力（人向け；挙動は変えない）"
+    },
+    /// `--offline`：说明。
+    HelpFlagOfflineDesc = {
+        zh: "本进程强制 net.enabled=false（关掉 net 组工具，不静默假装联网可用）",
+        en: "Force net.enabled=false for this process (turns off net-group tools; never silently pretends the network is usable)",
+        ja: "本プロセスで net.enabled=false を強制（net グループのツールを無効化；ネットが使えるかのように黙って装わない）"
+    },
+    /// `--tui-mode`：说明。
+    HelpFlagTuiModeDesc = {
+        zh: "fullscreen=缺省，备用屏（自绘滚动 / ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）；regular=inline 主屏（输出进终端原生 scrollback，终端原生搜索/复制/回滚）",
+        en: "fullscreen = default, alternate screen (self-drawn scrolling / ctrl+shift+f in-screen search; dumps the transcript back to the main screen on exit); regular = inline main screen (output goes to the terminal's native scrollback, with native search/copy/scroll-back)",
+        ja: "fullscreen=既定、代替画面（自前スクロール / ctrl+shift+f の画面内検索；終了時に transcript を主画面へダンプ）；regular=インライン主画面（出力は端末ネイティブのスクロールバックへ、端末ネイティブの検索/コピー/巻き戻し）"
+    },
+    /// `--force`：说明。
+    HelpFlagForceDesc = { zh: "--init：已存在的文件也覆盖", en: "--init: overwrite even existing files", ja: "--init：既存ファイルも上書きする" },
+    /// `--from-pi`：说明。
+    HelpFlagFromPiDesc = {
+        zh: "--init：从 ~/.pi/agent 只读导入现有配置",
+        en: "--init: read-only import of the existing configuration from ~/.pi/agent",
+        ja: "--init：~/.pi/agent から既存設定を読み取り専用で取り込む"
+    },
+    /// `--export`：说明。
+    HelpFlagExportDesc = { zh: "doctor：另落诊断包并打印其路径", en: "doctor: also write a diagnostic bundle and print its path", ja: "doctor：診断パッケージも出力し、そのパスを表示" },
+    /// `--all`（update）：说明。
+    HelpFlagAllDesc = {
+        zh: "update：技能重拉 + 模型回显 + 升级指引",
+        en: "update: re-pull skills + echo models + upgrade guidance",
+        ja: "update：スキル再取得 + モデル表示 + アップグレード案内"
+    },
+    /// `--skills`（update）：说明。
+    HelpFlagSkillsDesc = {
+        zh: "update：按 registry 重拉已安装技能",
+        en: "update: re-pull installed skills from the registry",
+        ja: "update：registry に従ってインストール済みスキルを再取得"
+    },
+    /// `--models`（update）：说明。
+    HelpFlagUpdateModelsDesc = {
+        zh: "update：回显 models.json（只读，不覆写）",
+        en: "update: echo models.json (read-only, never overwritten)",
+        ja: "update：models.json を表示（読み取り専用、上書きしない）"
+    },
+    /// `--self`（update）：说明。
+    HelpFlagSelfDesc = {
+        zh: "update：打印版本与升级指引（零下载、零执行）",
+        en: "update: print the version and upgrade guidance (zero download, zero execution)",
+        ja: "update：バージョンとアップグレード案内を出力（ダウンロードなし・実行なし）"
+    },
+    /// `-h, --help`：说明。
+    HelpFlagHelpDesc = { zh: "打印本帮助并退出", en: "Print this help and exit", ja: "このヘルプを出力して終了" },
+    /// `-V, -v, --version`：说明。
+    HelpFlagVersionDesc = { zh: "打印版本并退出", en: "Print the version and exit", ja: "バージョンを出力して終了" },
+    /// `--`：说明。
+    HelpFlagDoubleDashDesc = {
+        zh: "结束选项解析；其后一律当作目标文本",
+        en: "End option parsing; everything after is treated as goal text",
+        ja: "オプション解析を終了；以降はすべて目標テキストとして扱う"
+    },
+
+    // `config` 子命令专有动作表。
+    /// `config get` 的动作形式 `get <键>`。
+    HelpConfigGetForm = { zh: "get <键>", en: "get <key>", ja: "get <キー>" },
+    /// `config set` 的动作形式 `set <键> <值>`。
+    HelpConfigSetForm = { zh: "set <键> <值>", en: "set <key> <value>", ja: "set <キー> <値>" },
+    /// `config get`：说明。
+    HelpConfigGetDesc = {
+        zh: "读取点路径叶值（JSON 形输出）",
+        en: "Read the leaf value of a dot path (JSON-shaped output)",
+        ja: "ドットパスの葉の値を読み取る（JSON 形式の出力）"
+    },
+    /// `config set`：说明。
+    HelpConfigSetDesc = {
+        zh: "写入点路径（JSON 字面量优先；先复验后原子落盘）",
+        en: "Write a dot path (JSON literals take precedence; re-validate first, then atomic write)",
+        ja: "ドットパスへ書き込む（JSON リテラル優先；検証後に原子的に書き込む）"
+    },
+    /// `config list`：说明。
+    HelpConfigListDesc = { zh: "全量键值平铺 + 警告段", en: "Flatten all key/value pairs + a warnings section", ja: "すべてのキーと値を平坦化 + 警告セクション" },
+    /// `config path`：说明。
+    HelpConfigPathDesc = { zh: "打印 config.json 绝对路径", en: "Print the absolute path of config.json", ja: "config.json の絶対パスを出力" },
+    /// `config edit`：说明。
+    HelpConfigEditDesc = {
+        zh: "$EDITOR 编辑后全量复验（未设 EDITOR 诚实拒）",
+        en: "Edit with $EDITOR, then re-validate everything (honestly refuses when EDITOR is unset)",
+        ja: "$EDITOR で編集後に全体を再検証（EDITOR 未設定なら正直に拒否）"
+    },
 }
 
 #[cfg(test)]
@@ -174,28 +665,29 @@ mod tests {
 
     /// TC-I18N-1：`Key::ALL` 覆盖全部变体（新增变体忘了登记 ⇒ 红）。
     ///
-    /// 用「`ALL` 里每个键的 `get` 都能取到三面值」+「`ALL` 长度与变体数一致」双向钉住；
-    /// 变体数由下方穷尽 `match` 手工维护（编译器保证 `match` 覆盖全变体）。
+    /// # 为什么这里**没有**一份手写的变体清单（T3 起删除）
+    ///
+    /// T1 时 `ALL` 是手写数组、枚举是手写枚举，两者靠「本测试里再手写一遍全部变体做
+    /// 穷尽 `match`」互锁。T3 起 `ALL` 与枚举**由同一张 `catalog!` 表生成** ⇒
+    /// 「有变体没进 `ALL`」这一失效形态**在结构上不存在**，那份清单只会变成第三处
+    /// 需要同步的漂移源（且它本身还要靠人工更新）。
+    ///
+    /// 三条替代守卫，强度不低于原清单：
+    /// 1. **穷尽性由 `get` / `zh` 的 `match` 保证**（宏生成）：手工往枚举里加变体而不加
+    ///    文案 ⇒ 那两个 `match` 不穷尽 ⇒ **编译失败**；
+    /// 2. 本测试断言 `ALL` 非空且**无重复**（`ALL` 由表生成 ⇒ 重复 = 表里有重复条目）；
+    /// 3. 序号下界断言：拦「表被整体截断/清空却照样编译」的形态。
+    ///
+    /// ★ 诚实边界：若有人手工删掉表里的**一个**条目并同步删掉该条目的一切引用，
+    ///   编译与测试**都会通过**——这不是本测试能拦住的（那是 `catalog!` 表自身的编辑
+    ///   行为，属评审面）。序号下界只能拦住「成片消失」，拦不住「静默少一条」。
     #[test]
     fn all_keys_are_listed() {
-        let variant_count = Key::ALL
-            .iter()
-            .map(|k| {
-                // 穷尽 match：新增变体不在此处补一行 ⇒ 编译失败 ⇒ 强制更新 ALL。
-                match k {
-                    Key::SourceConfig
-                    | Key::SourceLcAll
-                    | Key::SourceLcMessages
-                    | Key::SourceLang
-                    | Key::SourcePlatform
-                    | Key::SourceDefault
-                    | Key::SummaryPlain
-                    | Key::SummaryInvalidFallback => 1usize,
-                }
-            })
-            .sum::<usize>();
-        assert_eq!(variant_count, Key::ALL.len());
-        // 无重复键。
+        assert!(
+            Key::ALL.len() >= 8,
+            "目录条目数 {} 低于 T1 基线 8 ⇒ 疑似表被截断",
+            Key::ALL.len()
+        );
         let mut seen = std::collections::HashSet::new();
         for k in Key::ALL {
             assert!(seen.insert(k), "Key::ALL 有重复项：{k:?}");
@@ -213,7 +705,35 @@ mod tests {
         }
     }
 
-    /// TC-I18N-2（补）：三语**互不相同**的键必须真的不同（防止「复制中文当英文」）。
+    /// **en 面不得含 CJK**（T3 自查发现的真缺口：既有守卫抓不到「en 面混中文」）。
+    ///
+    /// 佐证：把 [`Key::HelpFlagPrintDesc`] 的 en 面改成中文，`translated_keys_actually_differ
+    /// _across_languages`（只查三面**互不相同**）与其余测试**全部照绿** —— 那就是一个漏译
+    /// 可以静默上线的通道。本测试补上：en 面出现任何 CJK 字符即红。
+    ///
+    /// ★ **判据为什么是「CJK」而不是「非 ASCII」**（第一版写错过，测试当场抓住）：
+    ///   本仓英文文案**刻意使用数学符号**（`⇒` 见 `SummaryInvalidFallback` en 面；`→` 见
+    ///   已冻结的英文基座提示 `Understand intent → plan …`）。「非 ASCII」会把它们一起判红，
+    ///   即把既有约定当成缺陷 ⇒ 是**假守卫**。真正的缺口是**未翻译的汉字/假名**，故只查 CJK。
+    ///
+    /// 为什么只查 en 面：
+    /// * en 面是唯一有「应当纯英文」约定的消费面；
+    /// * **ja 面不能只靠「含假名」判定**：`概要` / `<目標>` 这类**汉字-only 的合法日文**
+    ///   会被误判 ⇒ 若照抄成「ja 面必须含假名」就是**假守卫**（实测 3 个合法键会变红）。
+    ///   ja 面的漏译靠 `translated_keys_actually_differ_across_languages`（三面互不相同）
+    ///   与人工评审覆盖 —— 这是本测试**明确不覆盖**的边界，如实登记。
+    #[test]
+    fn english_face_has_no_cjk() {
+        let cjk = |s: &str| s.chars().find(|c| is_cjk(*c));
+        for k in Key::ALL {
+            let en = k.get(Lang::En);
+            if let Some(c) = cjk(en) {
+                panic!("Key::{k:?} 的 en 面含 CJK 字符 {c:?}（疑似漏译未译）：{en}");
+            }
+        }
+    }
+
+    /// TC-I18N-2（补）：三语**互不相同**的键必须真的不同（防止「复制中文当译文」）。
     ///
     /// 标识符类键（`config.lang` / `LC_ALL` / …）按设计三面相同，显式豁免。
     #[test]
@@ -237,7 +757,9 @@ mod tests {
         }
     }
 
-    /// AC-6 第 2 条：模板里的 `{}` 个数 == 声明的 `arity`，且**三语一致**。
+    /// AC-6 第 2 条：模板里的 `{}` 个数 == [`Key::arity`]，且**三语一致**。
+    ///
+    /// `arity` 由 zh 面推导 ⇒ 本测试的实际作用是**跨语言**钉住占位符数不漂移。
     #[test]
     fn placeholder_count_matches_declared_arity_in_all_languages() {
         for k in Key::ALL {
@@ -254,12 +776,16 @@ mod tests {
         }
     }
 
-    /// AC-6 第 1 条：模板除 `{}` 外不得含裸 `{` / `}`（否则渲染会静默留字面括号）。
+    /// AC-6 第 1 条：模板除 `{}` 与转义 `{{` / `}}` 外不得含裸 `{` / `}`。
     #[test]
     fn templates_have_no_braces_besides_placeholders() {
         for k in Key::ALL {
             for lang in Lang::ALL {
-                let tpl = k.get(lang).replace("{}", "");
+                let tpl = k
+                    .get(lang)
+                    .replace("{}", "")
+                    .replace("{{", "")
+                    .replace("}}", "");
                 assert!(
                     !tpl.contains('{') && !tpl.contains('}'),
                     "Key::{k:?} 在 {lang} 面含裸花括号：{}",
@@ -278,6 +804,70 @@ mod tests {
         // 参数太多。
         let r = std::panic::catch_unwind(|| Key::SummaryPlain.render(Lang::En, &["en", "a", "b"]));
         assert!(r.is_err(), "参数过多必须 panic");
+    }
+
+    /// 渲染：`{{` / `}}` 还原为字面花括号，且**不计入**占位符。
+    ///
+    /// ★ 本测试**不得恒真**：①先用**测试局部表**证明转义机制本身有效（机制证明与生产键
+    ///   无关，故即使当前没有任何生产键含花括号，本条也不会退化成空断言）；②再对**生产表**
+    ///   里**所有**含转义的键逐语言验证还原结果——生产键若把 `{1,128}` 写成裸 `{`，此处红。
+    #[test]
+    fn render_unescapes_doubled_braces() {
+        // ① 机制证明：测试局部表（含转义 + 占位符混合形态）。
+        catalog! { ProbeKey:
+            Mixed = { zh: "值域 {{1,128}}：{}", en: "domain {{1,128}}: {}", ja: "値域 {{1,128}}：{}" },
+            Plain = { zh: "无花括号", en: "no braces", ja: "括弧なし" },
+        }
+        assert_eq!(ProbeKey::Mixed.arity(), 1, "转义花括号不得计入占位符");
+        assert_eq!(
+            ProbeKey::Mixed.render(Lang::Zh, &["abc"]),
+            "值域 {1,128}：abc",
+            "`{{` / `}}` 必须还原为字面花括号"
+        );
+        assert_eq!(ProbeKey::Plain.arity(), 0);
+
+        // ② 生产表：**逐键逐语言**真渲染一遍（不是「只挑含 `{{` 的键」——当前生产表
+        //    **没有任何**键含字面花括号，那样写会得到一段永不执行的循环体：既是死代码，
+        //    也会让覆盖率**无故下降**（coverage 门禁 AC-9「不得下降」实测抓到 0.03pp）。
+        //    改为全量渲染：非空 + 无残留 `{}` + 无未还原的双花括号。
+        for k in Key::ALL {
+            for lang in Lang::ALL {
+                assert_eq!(
+                    k.arity(),
+                    k.get(lang).matches("{}").count(),
+                    "Key::{k:?} 的占位符/转义计数不一致（{lang} 面）"
+                );
+                let r = k.render(lang, &vec!["X"; k.arity()]);
+                assert!(!r.is_empty(), "Key::{k:?}（{lang} 面）渲染为空");
+                assert!(!r.contains("{}"), "Key::{k:?}（{lang} 面）残留占位符：{r}");
+                assert!(
+                    !r.contains("{{") && !r.contains("}}"),
+                    "Key::{k:?}（{lang} 面）字面花括号未被还原：{r}"
+                );
+            }
+        }
+    }
+
+    /// `is_cjk` 的**区间边界**（`english_face_has_no_cjk` 依赖它，但那条守卫只在**变红**时
+    /// 执行判据体 ⇒ 本函数自身必须有直接覆盖，否则「守卫判据写错」与「判据正确」无法区分）。
+    ///
+    /// 四个区间（平假名+片假名 / 扩展 A / 基本区 / 兼容汉字）各取一点，外加**必须为假**的
+    /// 反例 —— 后者尤其重要：本仓英文文案**刻意使用** `⇒` `→`，把它们判成 CJK 就是假守卫。
+    #[test]
+    fn is_cjk_covers_all_ranges_and_rejects_symbols() {
+        for (c, want) in [
+            ('あ', true), // 0x3040..=0x30ff（平假名）
+            ('ア', true), // 0x3040..=0x30ff（片假名）
+            ('㐀', true), // 0x3400..=0x4dbf（扩展 A）
+            ('汉', true), // 0x4e00..=0x9fff（基本区）
+            ('豈', true), // 0xf900..=0xfaff（兼容汉字）
+            ('A', false), // ASCII
+            ('⇒', false), // 数学符号（`SummaryInvalidFallback` en 面**刻意使用**）
+            ('→', false), // 箭头（已冻结的英文基座提示**刻意使用**）
+            ('é', false), // 拉丁加重音（非 CJK，但非 ASCII）
+        ] {
+            assert_eq!(is_cjk(c), want, "is_cjk({c:?}) 应为 {want}");
+        }
     }
 
     /// TC-I18N-3：同一键三种语言渲染出各自的语种，无串味。
