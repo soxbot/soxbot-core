@@ -391,7 +391,7 @@ ja 面漏译只由「三面互不相同」+ 人工评审覆盖，**这是明确�
 | 门禁 | 结果 |
 |---|---|
 | `unit`（cli lib） | **289 passed / 0 failed** |
-| `unit`（core lib） | **554 passed / 0 failed / 3 ignored** |
+| `unit`（core lib） | **555 passed / 0 failed / 3 ignored**（含 §22 新增的 `is_cjk` 覆盖测试） |
 | `i18n` 判定 | rc=0（1131 == 基线 1131） |
 | `i18n` self-test | rc=0（8 项全过） |
 | `locale-robust` | passed=5 failed=0 violations=0 |
