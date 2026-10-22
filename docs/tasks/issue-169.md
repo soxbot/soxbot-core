@@ -552,11 +552,22 @@ locale 判定链，**不 fail-loud**——它只是「打印一条错误」的�
 | `locale-robust` | passed=5 failed=0 violations=0 |
 | `ci-check` | PASS |
 | `i18n` | rc=0（1059 == 基线）+ self-test **8/8** |
-| `negative` | 见 §23.9（提交后复跑） |
+| `negative` | **193 passed / 0 failed / 0 skipped**（提交后复跑，干净树守卫） |
 | `classify-change.sh` | `contract_check=0`，`track=light` |
 
 棘轮：`scripts/i18n-baseline.txt` `total 1131 → 1059`（`cli 399 → 330`，`core 428 → 425`）。
 
-### 23.9 `negative` 复跑
+### 23.9 `negative` 复跑与「工作区清洁」失败的正确定性
 
-（提交 `999cef8` 后跑，干净树守卫要求先提交。）
+按轻轨既定次序「改 → 提交 → 复跑」：首跑 `negative` 得 **192/3/0**，3 个失败**全部**是
+「工作区清洁」守卫（`TC-G-4b` / `TC-G-5` 各断言「本组结束后工作区仍无改动 期望 [0] 实际 [2]」）
+—— 根因是我在 `999cef8` 之后又写了台账（2 个 `.md` 变脏），**不是**代码问题。
+
+★ 该守卫的语义正是「判据测试不得落污染」，故**不能**用「先 stash 再跑」绕开（那会让
+被验对象与受验树不一致）。正确次序即「先提交台账，再复跑」：`72b9ced` 后复跑得
+**193 passed / 0 failed / 0 skipped**。
+
+★ **审计表（`docs/agents/gate-judgment-audit.md`）本轮无需回写**：`TC-G-1` 未触发；
+机械核验 `gate-judgment-audit.sh` 输出 **文件数 26 / 逐文件合计 1367**，与表内记载
+（`N = 1367`、文件 26）**逐字一致**——因为本片在 `scripts/` 下只动了 `i18n-baseline.txt`
+（**数据文件**，不在 `scripts/*.sh` 判据扫描面），盘查面零位移。
