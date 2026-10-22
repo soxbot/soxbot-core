@@ -260,19 +260,49 @@ fn tc_t6_print_config_schema_is_json() {
 }
 
 /// 负例 fail-closed：未知 flag → 2；runtime stop（未接线）→ 3 + T10 指引。
+///
+/// # #169 T3：语言必须**显式钉住**
+///
+/// 解析错误文案自本片起按生效语言渲染 ⇒ 断言读到的语种取决于**宿主 locale**
+/// （以及用户 `config.json` 的 `lang`）——那是**非确定性测试**（宿主换语言即假红）。
+/// 故这里显式钉 `LC_ALL` + 用临时 `SOXBOT_HOME` 隔离用户配置，并**顺带**把
+/// AC-3（判定链驱动取词）钉在这一层（原断言只覆盖中文一种）。
 #[test]
 fn binary_negatives_fail_closed() {
-    let unknown = Command::new(env!("CARGO_BIN_EXE_soxbot"))
-        .arg("--wat")
-        .output()
-        .expect("运行 --wat 失败");
+    let home = tempfile::tempdir().expect("tmpdir");
+    let run = |lang: &str| {
+        Command::new(env!("CARGO_BIN_EXE_soxbot"))
+            .arg("--wat")
+            .env("SOXBOT_HOME", home.path())
+            .env("LC_ALL", lang)
+            .output()
+            .expect("运行 --wat 失败")
+    };
+    // zh 面：中文（AC-10：与改动前同措辞）。
+    let unknown = run("zh_CN.UTF-8");
     assert_eq!(unknown.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&unknown.stderr).contains("未知参数"),
         "{unknown:?}"
     );
+    // en 面：英文（**AC-3**：判定链真的接到了取词；宿主 locale 不影响结果）。
+    let en = run("en_US.UTF-8");
+    assert_eq!(en.status.code(), Some(2));
+    let en_err = String::from_utf8_lossy(&en.stderr);
+    assert!(
+        en_err.contains("unknown argument") && !en_err.contains("未知参数"),
+        "en 面须为英文：{en_err}"
+    );
+    // 列表外语言 ⇒ 回落 en（**AC-4**）。
+    let fr = run("fr_FR.UTF-8");
+    assert!(
+        String::from_utf8_lossy(&fr.stderr).contains("unknown argument"),
+        "列表外语言须回落 en：{fr:?}"
+    );
     let stop = Command::new(env!("CARGO_BIN_EXE_soxbot"))
         .args(["runtime", "stop"])
+        .env("SOXBOT_HOME", home.path())
+        .env("LC_ALL", "zh_CN.UTF-8")
         .output()
         .expect("运行 runtime stop 失败");
     assert_eq!(stop.status.code(), Some(3), "未接线子命令应退出 3");

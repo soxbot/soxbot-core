@@ -5,6 +5,7 @@
 //! lifecycle、`stop/restart/logs` 报「daemon 全功能任务」exit 3；默认进入 TUI（自动拉起
 //! Runtime）；`--version` 打印占位值。
 
+use soxbot_core::i18n::Lang;
 use soxbot_cli::tui_session::{
     TuiSessionArgs, pick_session_interactive, resolve_session_target, session_ref_dir,
 };
@@ -22,7 +23,10 @@ fn main() {
     let command = match parse_args(&argv) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("soxbot: {e}");
+            // #169：解析错误**按语言**渲染。语言取**轻量窥视**（与告警路径同口径，
+            // 见 `emit_warnings`）——窥视读不到（无 config.json / 坏 JSON / HOME 未设）
+            // ⇒ 回落 locale 判定链，故 `--init` 前的首次运行照常可用。
+            eprintln!("soxbot: {}", e.message(config_lang_probe()));
             std::process::exit(2);
         }
     };
@@ -45,8 +49,10 @@ fn main() {
             tools,
             ui,
             first,
+            warnings,
         } => cmd_run_print(
             &goal, policy, role, skills, mcp, mode, models, session, first, prompt, tools, ui,
+            warnings,
         ),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Config(action) => cmd_config(action),
@@ -61,9 +67,35 @@ fn main() {
             prompt,
             tools,
             ui,
-        } => cmd_tui(role, skills, mcp, models, session, prompt, tools, ui),
+            warnings,
+        } => cmd_tui(role, skills, mcp, models, session, prompt, tools, ui, warnings),
         Command::ListModels { search } => cmd_list_models(search),
     }
+}
+
+/// #169 T3：按语言渲染解析期告警（`soxbot: ` 前缀由这里拼，与其余面同款）。
+///
+/// 语言取**轻量窥视**（`peek_lang`）而非完整 `Config::load`：告警必须在 config 的
+/// 完整校验**之前**打印（配置缺失/损坏时不得被静默吞掉——本轮 A/B 实测过该回归）。
+fn emit_warnings(warnings: &[soxbot_cli::args::ParseWarning], root: &std::path::Path) {
+    if warnings.is_empty() {
+        return;
+    }
+    let lang = soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(root).as_deref()).lang;
+    for w in warnings {
+        eprintln!("{}", w.message(lang));
+    }
+}
+
+/// #169 T3：**解析失败路径**的生效语言（config 尚未加载 ⇒ 只能轻量窥视）。
+///
+/// 窥视失败（无 `SOXBOT_HOME`/`HOME`、无 `config.json`、坏 JSON）⇒ `None` ⇒ 回落
+/// locale 判定链。**不得 fail-loud**：这是「打印一条错误」的辅助，不能在错误路径上再造错误。
+fn config_lang_probe() -> Lang {
+    let peeked = soxbot_runtime::paths::RuntimePaths::resolve()
+        .ok()
+        .and_then(|p| soxbot_cli::args::peek_lang(p.root()));
+    soxbot_core::i18n::resolve_lang(peeked.as_deref()).lang
 }
 
 /// 读首轮 stdin（#132 T4.3）：**非 TTY**时才读；TTY ⇒ `None`（不阻塞交互，AC-8）。
@@ -367,6 +399,7 @@ fn cmd_run_print(
     prompt: soxbot_cli::args::PromptFlags,
     tools: soxbot_cli::args::ToolFlags,
     ui: soxbot_cli::args::UiFlags,
+    warnings: Vec<soxbot_cli::args::ParseWarning>,
 ) {
     // #124 CLI-5：系统提示面覆盖（text|path 的 IO 在 CLI 侧；失败 fail-loud）。
     let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
@@ -381,6 +414,10 @@ fn cmd_run_print(
             std::process::exit(1);
         }
     };
+    // #169 T3：解析期告警**在 config 完整校验之前**打印——配置缺失/损坏时它们
+    // 不得被静默吞掉（旧实现在解析期打印，正是这个语义）。语言用轻量窥视取
+    // （`peek_lang`：读不到 ⇒ 走 locale 判定链），因为它必须在 `Config::load` 之前。
+    emit_warnings(&warnings, paths.root());
     let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
         Err(e) => {
@@ -392,10 +429,11 @@ fn cmd_run_print(
         }
     };
     // #124 CLI-3：模型面覆盖（**仅内存**——-p 面为一次性进程，不写盘上 config.json）。
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let target = match models.target() {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("soxbot: {e}");
+            eprintln!("soxbot: {}", e.message(lang));
             std::process::exit(2);
         }
     };
@@ -417,7 +455,7 @@ fn cmd_run_print(
     let plan = match session.plan() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("soxbot: {e}");
+            eprintln!("soxbot: {}", e.message(lang));
             std::process::exit(2);
         }
     };
@@ -532,7 +570,7 @@ fn cmd_run_print(
     soxbot_cli::verbose::apply_offline(&mut config, ui.offline);
     // #124 CLI-7 ②(a)：`--theme` / `--use-theme` 同一槽——同给且不一致 ⇒ fail-loud（exit 2）。
     if let Err(e) = ui.theme_name() {
-        eprintln!("soxbot: {e}");
+        eprintln!("soxbot: {}", e.message(lang));
         std::process::exit(2);
     }
     // `-p` 面没有界面 ⇒ 如实提示「只影响 TUI」（不静默）。
@@ -868,7 +906,9 @@ fn run_tui_round(
     // 覆盖须与之同生命周期；否则第二轮起静默失效（fail-silent 陷阱）。
     // #124 CLI-7：`--offline` 每轮强制关 net（覆盖盘上配置，不静默放行外发）。
     soxbot_cli::verbose::apply_offline(&mut loaded, offline);
-    let target = models.target().map_err(|e| e.to_string())?;
+    let target = models
+        .target()
+        .map_err(|e| e.message(soxbot_core::i18n::resolve_lang(loaded.lang.as_deref()).lang))?;
     if let Some(p) = &target.provider {
         loaded.default_provider = p.clone();
     }
@@ -966,6 +1006,7 @@ fn cmd_tui(
     prompt: soxbot_cli::args::PromptFlags,
     tools: soxbot_cli::args::ToolFlags,
     ui: soxbot_cli::args::UiFlags,
+    warnings: Vec<soxbot_cli::args::ParseWarning>,
 ) {
     // #124 CLI-5：同 `-p` 面；TUI 下还要把它交给 `TuiInfo`，让 `/view-prompt` **展示即实发**。
     let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
@@ -1044,6 +1085,9 @@ fn cmd_tui(
             std::process::exit(1);
         }
     };
+    // #169 T3：解析期告警**在 config 校验之前**打印（配置缺失时不得被静默吞掉）。
+    // 语言用轻量窥视取；stderr 在备用屏前后均可见（既有约定）。
+    emit_warnings(&warnings, paths.root());
     // config 校验（与 -p 同源）：失败 ⇒ 还原终端后早退（fail-closed）。
     let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
@@ -1053,12 +1097,13 @@ fn cmd_tui(
             std::process::exit(1);
         }
     };
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     // #124 CLI-3：模型面覆盖（仅内存；TUI 每轮重读盘上配置的重放见 run_tui_round）。
     let target = match models.target() {
         Ok(t) => t,
         Err(e) => {
             let _ = term.leave();
-            eprintln!("soxbot: {e}");
+            eprintln!("soxbot: {}", e.message(lang));
             std::process::exit(2);
         }
     };
@@ -1082,7 +1127,7 @@ fn cmd_tui(
     let plan = match session.plan() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("soxbot: {e}");
+            eprintln!("soxbot: {}", e.message(lang));
             std::process::exit(2);
         }
     };
@@ -1274,7 +1319,7 @@ fn cmd_tui(
     let theme_name = match ui.effective_theme(config.theme.as_deref()) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("soxbot: {e}");
+            eprintln!("soxbot: {}", e.message(lang));
             std::process::exit(2);
         }
     };

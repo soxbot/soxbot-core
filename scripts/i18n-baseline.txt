@@ -17,9 +17,9 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=1131
-cli=399
-core=428
+total=1059
+cli=330
+core=425
 protocol=6
 runtime=247
 shell-tui=51
@@ -29,3 +29,16 @@ shell-tui=51
 #   迁移面：crates/cli/src/help.rs 的 91 行 CJK 全部进文案表（claude `Key::Help*`）。
 #   AC-10 护栏：`lang=zh` 的 `--help` / `<子命令> --help` 输出与迁移前**逐字节相同**
 #   （独立 A/B：stash 源码重建旧二进制 vs 新二进制，LC_ALL=zh_CN.UTF-8，md5 相同）。
+#
+# 下行（棘轮下降）：Epic #169 T3 第二批（`cli/src/args.rs` 参数解析面）
+#   2026-10-22：total 1131 → 1059（cli 399 → 330，core 428 → 425）。
+#   迁移面：`crates/cli/src/args.rs` 的 69 行全入文案表（44 个新键：41 个 `Err*` + 3 个
+#   `WarnPolicy*` 审批告警）；另 `crates/core/src/tools/approval.rs` 的 3 条告警正文
+#   一并入表（**只翻前缀会产出半翻译**：「warning: --approval-policy 已显式给出…」）。
+#   ★ 本片同时做了**结构收紧**：`ArgsError` 不再把「裸旗名」与「成句文案」混在同一个
+#     `String` 里（旧实现在 install/update/config 上产出畸形报文
+#     「未知参数：install 需要源（…）——运行 --help …」）；成句文案改走
+#     `Invalid(Key, Vec<String>)`，畸形报文在类型层面不可能再出现。
+#   AC-10 护栏：独立 A/B（改动前旧二进制 vs 新版，`LC_ALL=zh_CN.UTF-8`，56 例全景对照）
+#     ⇒ 27 例**有意**变化（全部是上述畸形报文的修复）、29 例逐字不变；
+#     其中「裸旗名」类（`--wat` / `runtime dance`）逐字冻结（有守卫）。

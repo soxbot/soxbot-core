@@ -6,6 +6,8 @@
 //!   对齐 §4.12 默认拒绝）；bash 越界检测/告警 → M1b（Epic #3 §7 风险表）。
 //! - 交互式确认（弹窗）属 T7/TUI 与 T8/审批闭环；本模块只提供 trait 与两个内建策略。
 
+use crate::i18n::Key;
+
 /// 审批决定。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -342,19 +344,19 @@ pub fn policy_from_flags(
     explicit: Option<ApprovalMode>,
     auto_approve: bool,
     no_approve: bool,
-) -> (ApprovalMode, Vec<String>) {
+) -> (ApprovalMode, Vec<Key>) {
     let mut warnings = Vec::new();
     let mode = if let Some(m) = explicit {
         if auto_approve {
-            warnings.push("--approval-policy 已显式给出：-a/--approve 被覆盖".into());
+            warnings.push(Key::WarnPolicyExplicitOverridesApprove);
         }
         if no_approve {
-            warnings.push("--approval-policy 已显式给出：--no-approve 被覆盖".into());
+            warnings.push(Key::WarnPolicyExplicitOverridesNoApprove);
         }
         m
     } else if auto_approve {
         if no_approve {
-            warnings.push("-a/--approve 与 --no-approve 同给：-a 级联优先（决策 A）".into());
+            warnings.push(Key::WarnPolicyApproveCascadeWins);
         }
         ApprovalMode::AutoApprove
     } else if no_approve {
@@ -699,15 +701,15 @@ mod tests {
         // 显式 > -a（级联覆盖 + 告警）。
         let (m, w) = policy_from_flags(Some(DenyBash), true, false);
         assert_eq!(m, DenyBash);
-        assert!(w.iter().any(|x| x.contains("-a")));
+        assert_eq!(w, vec![Key::WarnPolicyExplicitOverridesApprove]);
         // 显式 > --no-approve。
         let (m, w) = policy_from_flags(Some(Interactive), false, true);
         assert_eq!(m, Interactive);
-        assert!(w.iter().any(|x| x.contains("--no-approve")));
+        assert_eq!(w, vec![Key::WarnPolicyExplicitOverridesNoApprove]);
         // -a 级联优先 --no-approve（决策 A 核心：与顺序无关）。
         let (m, w) = policy_from_flags(None, true, true);
         assert_eq!(m, AutoApprove);
-        assert!(w.iter().any(|x| x.contains("级联")));
+        assert_eq!(w, vec![Key::WarnPolicyApproveCascadeWins]);
         // --no-approve ⇒ deny（严格模式）。
         let (m, w) = policy_from_flags(None, false, true);
         assert_eq!(m, DenyBash);

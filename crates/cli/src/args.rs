@@ -2,6 +2,7 @@
 //!
 //! #99-T2：`--approval-policy <auto|ask|deny|deny-readonly>` 与 `--no-approve`
 //! 加入 `-p` 面；优先级链与告警见 core `policy_from_flags`（S3 决策 A）。
+use soxbot_core::i18n::{Key, Lang};
 use soxbot_runtime::ApprovalPolicy;
 
 /// `runtime` 子命令（§4.3 CLI 面）。
@@ -109,6 +110,8 @@ pub enum Command {
         ui: UiFlags,
         /// 首轮消息附件与转义文本（#132 T4.1）。
         first: FirstArgs,
+        /// 解析期告警（#169 T3：**只收集、不渲染**——语种在 `Config::load` 之后才定）。
+        warnings: Vec<ParseWarning>,
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
@@ -135,6 +138,8 @@ pub enum Command {
         tools: ToolFlags,
         /// 界面与进程态旗（#124 CLI-7）。
         ui: UiFlags,
+        /// 解析期告警（#169 T3：**只收集、不渲染**——语种在 `Config::load` 之后才定）。
+        warnings: Vec<ParseWarning>,
     },
     /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型并退出。
     ListModels { search: Option<String> },
@@ -172,56 +177,110 @@ pub enum UpdateTarget {
     SelfUp,
 }
 
-/// 解析错误（可操作文案由 Display 给出）。
+/// 解析错误（**按语言**渲染见 [`ArgsError::message`]）。
+///
+/// # 为什么**没有** `Display`
+///
+/// 文案必须**按语言**给出（Epic #169）：`Display` 只有一个签名、拿不到语言 ⇒ 它要么写死
+/// 一种语种（= 第二处真源，必然与目录漂移），要么让调用方误以为「打印 #{} 就对了」。
+/// 故**刻意不实现** `Display`，由编译器强制每个消费点显式选语言（失败即编译错）。
+///
+/// # 载荷口径（本片的结构收紧）
+///
+/// 变体里的 `String` 一律是**不翻译的原样值**（裸 token / 子命令名 / 用户输入的值）；
+/// 「一句话 + 参数」的形态由 [`ArgsError::Invalid`] 承载（目录键 + 参数列表）。
+/// 此前这两种形态混在同一个 `String` 里，实测已产出畸形报文：
+///
+/// ```text
+/// $ soxbot install
+/// soxbot: 未知参数：install 需要源（path:|git:|npm:）——运行 `soxbot --help` 查看全部选项
+/// ```
+///
+/// （`install 需要源…` 是**成句文案**，却被当成「未知参数名」拼进了模板。）结构分开后，
+/// 这类报文在**类型层面**不可能再出现。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgsError {
+    /// 未知参数（载荷 = **原样 token**，不翻译）。
     UnknownFlag(String),
     MissingGoal,
     MissingRuntimeSub,
+    /// 未知 `runtime` 子命令（载荷 = 原样子命令名）。
     UnknownRuntimeSub(String),
     /// `--approval-policy` 缺值。
     MissingPolicyValue,
-    /// `--approval-policy` 值非法（值域：auto|ask|deny|deny-readonly）。
+    /// `--approval-policy` 值非法（载荷 = 原样值；值域：auto|ask|deny|deny-readonly）。
     UnknownPolicyValue(String),
-    /// `--thinking` / `--model <..:level>` 档位非法（值域见 [`THINKING_LEVELS`]）。
+    /// `--thinking` / `--model <..:level>` 档位非法（载荷 = 原样值）。
     BadThinkingLevel(String),
     /// 旗标**已识别但取值/组合非法**（与「未知参数」区分：文案不得误报为未知旗）。
-    Invalid(String),
+    ///
+    /// 载荷 = **目录键 + 渲染参数**（按语言取词后 `render`）。
+    Invalid(Key, Vec<String>),
 }
 
-impl std::fmt::Display for ArgsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ArgsError {
+    /// 按语言渲染可操作报文（**唯一渲染入口**）。
+    ///
+    /// # Panics
+    ///
+    /// [`ArgsError::Invalid`] 的参数个数与键的占位符数不符时 panic（AC-6：宁可响亮失败，
+    /// 也不静默把 `{}` 留在界面上）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
         match self {
-            ArgsError::UnknownFlag(a) => {
-                write!(f, "未知参数：{a}——运行 `soxbot --help` 查看全部选项")
+            ArgsError::UnknownFlag(tok) => Key::ErrUnknownFlag.render(lang, &[tok]),
+            ArgsError::MissingGoal => Key::ErrMissingGoal.get(lang).to_string(),
+            ArgsError::MissingRuntimeSub => Key::ErrMissingRuntimeSub.get(lang).to_string(),
+            ArgsError::UnknownRuntimeSub(sub) => Key::ErrUnknownRuntimeSub.render(lang, &[sub]),
+            ArgsError::MissingPolicyValue => Key::ErrMissingPolicyValue.get(lang).to_string(),
+            ArgsError::UnknownPolicyValue(v) => Key::ErrUnknownPolicyValue.render(lang, &[v]),
+            ArgsError::BadThinkingLevel(v) => {
+                let levels = THINKING_LEVELS.join("|");
+                Key::ErrBadThinkingLevel.render(lang, &[v, &levels])
             }
-            ArgsError::MissingGoal => {
-                write!(f, "-p 需要一个目标参数：soxbot -p \"<目标>\" [-a]")
+            ArgsError::Invalid(key, args) => {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                key.render(lang, &refs)
             }
-            ArgsError::MissingRuntimeSub => write!(
-                f,
-                "runtime 需要子命令：start | status | stop | restart | logs"
-            ),
-            ArgsError::UnknownRuntimeSub(s) => write!(
-                f,
-                "未知 runtime 子命令：{s}——可用：start | status | stop | restart | logs"
-            ),
-            ArgsError::MissingPolicyValue => {
-                write!(
-                    f,
-                    "--approval-policy 缺值——可用：auto|ask|deny|deny-readonly"
-                )
+        }
+    }
+}
+
+/// 解析期告警（**只收集、不渲染**；Epic #169 T3）。
+///
+/// # 为什么不在解析器里直接 `eprintln`
+///
+/// 语种要到 `config.lang` 读出来才定，而**解析发生在 `Config::load` 之前**——
+/// `--init` 前的首次运行根本没有 `config.json`（也是 `--help` 刻意不读 config 的同一条理由）。
+/// 在解析期打印就得自己付一次平台探测（macOS `defaults read` 实测 **5–8 ms**，比
+/// `--version` 全程 2.5 ms 还慢），且在单测里 spawn 子进程（引入 flaky 面）。
+/// 故：**解析器只收集，`main` 在读出 config 后按语言渲染**。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseWarning {
+    /// 旗标重复给值（取先出现者）。
+    FlagRepeated {
+        /// 旗标名（原样，不翻译）。
+        flag: String,
+        /// 被忽略的值（原样——可能是用户的任意输入）。
+        value: String,
+    },
+    /// 审批策略归并告警（**目录键**直接承载——`core::tools::approval` 与本层同口径）。
+    ///
+    /// ★ 为什么不是「本层加前缀 + core 给正文」的字符串拼接：那样 en/ja 下会产出
+    ///   `warning: --approval-policy 已显式给出…` 这种**半翻译**（英文壳 + 中文芯），
+    ///   比不翻更糟。故正文也进目录，此处只携带键。
+    Policy(Key),
+}
+
+impl ParseWarning {
+    /// 按语言渲染（与 [`ArgsError::message`] 同口径的**唯一渲染入口**）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            ParseWarning::FlagRepeated { flag, value } => {
+                Key::WarnFlagRepeated.render(lang, &[flag, value])
             }
-            ArgsError::UnknownPolicyValue(v) => write!(
-                f,
-                "--approval-policy 值非法：{v}——可用：auto|ask|deny|deny-readonly"
-            ),
-            ArgsError::BadThinkingLevel(v) => write!(
-                f,
-                "--thinking 值非法：{v}——可用：{}",
-                THINKING_LEVELS.join("|")
-            ),
-            ArgsError::Invalid(m) => write!(f, "{m}"),
+            ParseWarning::Policy(key) => key.get(lang).to_string(),
         }
     }
 }
@@ -261,22 +320,25 @@ pub struct McpFlags {
 /// 与 `--no-mcp` 互斥 fail-closed）。
 fn mcp_push(mcp: &mut McpFlags, val: &str) -> Result<(), ArgsError> {
     if mcp.no_mcp {
-        return Err(ArgsError::UnknownFlag("--mcp 与 --no-mcp 互斥".into()));
+        return Err(ArgsError::Invalid(Key::ErrMcpConflictMcpFirst, vec![]));
     }
     let Some((name, path)) = val.split_once('=') else {
-        return Err(ArgsError::UnknownFlag(format!(
-            "--mcp 需要 name=path 形：{val}"
-        )));
+        return Err(ArgsError::Invalid(
+            Key::ErrMcpNeedsNamePath,
+            vec![val.to_string()],
+        ));
     };
     if name.is_empty() || path.is_empty() {
-        return Err(ArgsError::UnknownFlag(format!(
-            "--mcp name/path 均不得为空：{val}"
-        )));
+        return Err(ArgsError::Invalid(
+            Key::ErrMcpEmptyPart,
+            vec![val.to_string()],
+        ));
     }
     if !soxbot_core::provider::keychain::valid_credential_part(name) {
-        return Err(ArgsError::UnknownFlag(format!(
-            "--mcp name 值域违规（F4：[A-Za-z0-9._-]{{1,128}}）：{name}"
-        )));
+        return Err(ArgsError::Invalid(
+            Key::ErrMcpNameDomain,
+            vec![name.to_string()],
+        ));
     }
     mcp.servers.push(val.to_string());
     Ok(())
@@ -285,7 +347,7 @@ fn mcp_push(mcp: &mut McpFlags, val: &str) -> Result<(), ArgsError> {
 /// `--no-mcp` 置位（与已列 server 互斥 fail-closed）。
 fn mcp_disable(mcp: &mut McpFlags) -> Result<(), ArgsError> {
     if !mcp.servers.is_empty() {
-        return Err(ArgsError::UnknownFlag("--no-mcp 与 --mcp 互斥".into()));
+        return Err(ArgsError::Invalid(Key::ErrMcpConflictNoMcpFirst, vec![]));
     }
     mcp.no_mcp = true;
     Ok(())
@@ -379,7 +441,7 @@ pub struct SessionPlan {
 /// **纯逻辑、零 IO**——目录/会话存不存在由消费侧 fail-loud（`SessionStore`）。
 fn parse_session_ref(v: &str) -> Result<SessionRef, ArgsError> {
     if v.is_empty() {
-        return Err(ArgsError::Invalid("会话引用不得为空".into()));
+        return Err(ArgsError::Invalid(Key::ErrSessionRefEmpty, vec![]));
     }
     if let Some(stem) = v.strip_suffix(".jsonl") {
         let (dir, id) = match stem.rsplit_once('/') {
@@ -387,7 +449,10 @@ fn parse_session_ref(v: &str) -> Result<SessionRef, ArgsError> {
             None => (None, stem.to_string()),
         };
         if id.is_empty() {
-            return Err(ArgsError::Invalid(format!("会话路径缺 ID：{v}")));
+            return Err(ArgsError::Invalid(
+                Key::ErrSessionPathMissingId,
+                vec![v.to_string()],
+            ));
         }
         return Ok(SessionRef { id, dir });
     }
@@ -417,10 +482,10 @@ impl SessionFlags {
             .map(|(n, _)| *n)
             .collect();
         if given.len() > 1 {
-            return Err(ArgsError::Invalid(format!(
-                "会话选择旗互斥，给了：{}（一次只能选一个）",
-                given.join(" + ")
-            )));
+            return Err(ArgsError::Invalid(
+                Key::ErrSessionSelectorsConflict,
+                vec![given.join(" + ")],
+            ));
         }
         if self.no_session {
             let mut bad: Vec<&str> = given.clone();
@@ -431,10 +496,10 @@ impl SessionFlags {
                 bad.push("--session-dir");
             }
             if !bad.is_empty() {
-                return Err(ArgsError::Invalid(format!(
-                    "--no-session（不落盘）与 {} 互斥",
-                    bad.join(" + ")
-                )));
+                return Err(ArgsError::Invalid(
+                    Key::ErrNoSessionConflict,
+                    vec![bad.join(" + ")],
+                ));
             }
             return Ok(SessionPlan {
                 choice: SessionChoice::NoSession,
@@ -448,9 +513,7 @@ impl SessionFlags {
                 || self.session.is_some()
                 || self.fork.is_some())
         {
-            return Err(ArgsError::Invalid(
-                "-n/--name 只对新建会话有效（既有会话改名用 TUI `/name`）".into(),
-            ));
+            return Err(ArgsError::Invalid(Key::ErrNameNeedsNewSession, vec![]));
         }
         let choice = if self.new {
             SessionChoice::New
@@ -485,7 +548,7 @@ fn session_flag_set(
     let need = |v: Option<&str>| -> Result<String, ArgsError> {
         v.filter(|x| !x.is_empty())
             .map(str::to_string)
-            .ok_or_else(|| ArgsError::UnknownFlag(format!("{flag} 缺值")))
+            .ok_or_else(|| ArgsError::Invalid(Key::ErrFlagNeedsValue, vec![flag.to_string()]))
     };
     match flag {
         "-c" | "--continue" => s.continue_last = true,
@@ -509,9 +572,7 @@ fn session_eq(t: &str, s: &mut SessionFlags) -> Result<bool, ArgsError> {
     };
     if name == "--resume" {
         if val.is_empty() {
-            return Err(ArgsError::Invalid(
-                "--resume 值不得为空（要选择器就写裸 `-r`）".into(),
-            ));
+            return Err(ArgsError::Invalid(Key::ErrResumeValueEmpty, vec![]));
         }
         s.resume = Some(Some(val.to_string()));
         return Ok(true);
@@ -570,15 +631,11 @@ impl ModelFlags {
         if let Some(pats) = &self.models
             && pats.split(',').all(|p| p.trim().is_empty())
         {
-            return Err(ArgsError::Invalid(
-                "--models 模式清单为空（至少一个非空模式，如 `*sonnet*`）".into(),
-            ));
+            return Err(ArgsError::Invalid(Key::ErrModelsEmpty, vec![]));
         }
         let Some(raw) = self.model.as_deref() else {
             if self.provider.is_some() {
-                return Err(ArgsError::Invalid(
-                    "--provider 需与 --model 同用（provider 限定 --model 的搜索面）".into(),
-                ));
+                return Err(ArgsError::Invalid(Key::ErrProviderNeedsModel, vec![]));
             }
             return Ok(ModelTarget {
                 provider: None,
@@ -589,18 +646,20 @@ impl ModelFlags {
         let (inline_provider, model, inline_thinking) = split_model_spec(raw);
         let provider = match (self.provider.as_deref(), inline_provider) {
             (Some(p), Some(q)) if p != q => {
-                return Err(ArgsError::Invalid(format!(
-                    "--provider {p} 与 --model 内嵌 provider {q} 冲突"
-                )));
+                return Err(ArgsError::Invalid(
+                    Key::ErrProviderConflictInline,
+                    vec![p.to_string(), q.to_string()],
+                ));
             }
             (Some(p), _) => Some(p.to_string()),
             (None, q) => q,
         };
         let thinking = match (self.thinking.as_deref(), inline_thinking) {
             (Some(a), Some(b)) if a != b => {
-                return Err(ArgsError::Invalid(format!(
-                    "--thinking {a} 与 --model 内嵌档位 {b} 冲突"
-                )));
+                return Err(ArgsError::Invalid(
+                    Key::ErrThinkingConflictInline,
+                    vec![a.to_string(), b.to_string()],
+                ));
             }
             (Some(a), _) => Some(a.to_string()),
             (None, b) => b,
@@ -609,9 +668,10 @@ impl ModelFlags {
         if let Some(pats) = &self.models
             && !model_pattern_match(pats, model)
         {
-            return Err(ArgsError::Invalid(format!(
-                "--model {model} 不匹配 --models {pats} 限定的可选集"
-            )));
+            return Err(ArgsError::Invalid(
+                Key::ErrModelNotInPatterns,
+                vec![model.to_string(), pats.to_string()],
+            ));
         }
         Ok(ModelTarget {
             provider,
@@ -641,6 +701,21 @@ fn split_model_spec(spec: &str) -> (Option<String>, &str, Option<String>) {
 ///
 /// 其它值 **fail-loud**（不静默落 `regular`——静默会让人以为 `fullscreen` 生效了）。
 const TUI_MODE_NAMES: &[&str] = &["regular", "fullscreen"];
+
+/// **#169 T3**：开终端 / 读 config **之前**的轻量窥视——只读 `config.json` 的 `lang`。
+///
+/// 为什么需要：解析期告警要**按生效语言**渲染，而告警必须在 config 的**完整校验之前**
+/// 就打印出去——配置缺失/损坏时告警不得被静默吞掉（旧实现于解析期打印，正是这个语义；
+/// 本轮 A/B 实测过：把打印挪到 config 之后，`--role a --role b` 的告警在无 config 时消失）。
+///
+/// 窥视**不校验、不报错**：读不到 / 坏 JSON / 无该键 / 非字符串 ⇒ `None`
+/// （真校验仍由随后的 `Config::load` 负责；`None` 时回落 locale 判定链）。
+#[must_use]
+pub fn peek_lang(root: &std::path::Path) -> Option<String> {
+    let txt = std::fs::read_to_string(root.join("config.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
+    v.get("lang")?.as_str().map(str::to_string)
+}
 
 /// `--tui-mode` 写槽 + 白名单校验（两面共用，防某一面漏校验）。
 /// **#142 DOC-6**：开终端**之前**的轻量窥视——只读 `config.json` 的 `tuiMode`。
@@ -676,10 +751,10 @@ pub const TUI_MODE_DEFAULT: &str = "fullscreen";
 
 fn tui_mode_set(flag: &str, raw: &str, ui: &mut UiFlags) -> Result<(), ArgsError> {
     if !TUI_MODE_NAMES.contains(&raw) {
-        return Err(ArgsError::UnknownFlag(format!(
-            "{flag} {raw} 不支持——可用：fullscreen（缺省，备用屏：自绘滚动 + ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）/ \
-             regular（inline 主屏：输出进终端原生 scrollback，终端原生搜索/复制/回滚）"
-        )));
+        return Err(ArgsError::Invalid(
+            Key::ErrTuiModeUnknown,
+            vec![flag.to_string(), raw.to_string()],
+        ));
     }
     ui.tui_mode = Some(raw.to_string());
     Ok(())
@@ -705,7 +780,12 @@ fn split_eq(t: &str) -> Option<(&str, &str)> {
 }
 
 /// 模型面旗赋值（`--flag=value` 与 `--flag value` 两形共用；重复取先出现者 + 告警）。
-fn model_flag_set(flag: &str, value: &str, m: &mut ModelFlags) -> Result<(), ArgsError> {
+fn model_flag_set(
+    flag: &str,
+    value: &str,
+    m: &mut ModelFlags,
+    warnings: &mut Vec<ParseWarning>,
+) -> Result<(), ArgsError> {
     let slot = match flag {
         "--provider" => &mut m.provider,
         "--model" => &mut m.model,
@@ -719,7 +799,10 @@ fn model_flag_set(flag: &str, value: &str, m: &mut ModelFlags) -> Result<(), Arg
         return Err(ArgsError::BadThinkingLevel(value.to_string()));
     }
     if slot.is_some() {
-        eprintln!("警告：{flag} 重复给值，取先出现者；忽略 {value}");
+        warnings.push(ParseWarning::FlagRepeated {
+            flag: flag.to_string(),
+            value: value.to_string(),
+        });
         return Ok(());
     }
     *slot = Some(value.to_string());
@@ -809,18 +892,23 @@ fn tool_names_push(flag: &str, raw: &str, out: &mut Vec<String>) -> Result<(), A
             continue;
         }
         if !soxbot_core::tools::registry::cli_name_known(n) {
-            return Err(ArgsError::Invalid(format!(
-                "{flag} 含未知工具「{n}」——可用：{} （或 mcp_ 前缀的外部工具）",
-                soxbot_core::tools::registry::tool_names().join(" / ")
-            )));
+            return Err(ArgsError::Invalid(
+                Key::ErrToolUnknown,
+                vec![
+                    flag.to_string(),
+                    n.to_string(),
+                    soxbot_core::tools::registry::tool_names().join(" / "),
+                ],
+            ));
         }
         out.push(n.to_string());
         any = true;
     }
     if !any {
-        return Err(ArgsError::Invalid(format!(
-            "{flag} 需要至少一个工具名（逗号分隔）"
-        )));
+        return Err(ArgsError::Invalid(
+            Key::ErrToolsEmpty,
+            vec![flag.to_string()],
+        ));
     }
     Ok(())
 }
@@ -856,10 +944,11 @@ impl UiFlags {
     /// 解析后的主题名（`--theme` / `--use-theme` 同一槽）。
     ///
     /// 两者**同给且不一致** ⇒ **fail-loud**（不静默择一——静默择一会让人以为另一个旗生效了）。
-    pub fn theme_name(&self) -> Result<Option<&str>, String> {
+    pub fn theme_name(&self) -> Result<Option<&str>, ArgsError> {
         match (&self.theme, &self.use_theme) {
-            (Some(a), Some(b)) if a != b => Err(format!(
-                "--theme（{a}）与 --use-theme（{b}）不一致——二者写同一槽，只给一个"
+            (Some(a), Some(b)) if a != b => Err(ArgsError::Invalid(
+                Key::ErrThemeAliasConflict,
+                vec![a.to_string(), b.to_string()],
             )),
             (Some(a), _) => Ok(Some(a)),
             (None, Some(b)) => Ok(Some(b)),
@@ -869,7 +958,7 @@ impl UiFlags {
 
     /// 本次**生效**的主题名（纯逻辑，供 bin 侧一行调用——启动路径不重复实现口径）：
     /// `--theme`/`--use-theme` > （`--no-themes` ⇒ `system`）> `config.theme` > `system`。
-    pub fn effective_theme(&self, cfg_theme: Option<&str>) -> Result<String, String> {
+    pub fn effective_theme(&self, cfg_theme: Option<&str>) -> Result<String, ArgsError> {
         Ok(match (self.theme_name()?, self.no_themes) {
             (Some(t), _) => t.to_string(),
             (None, true) => "system".to_string(),
@@ -928,6 +1017,8 @@ pub struct TuiFlags {
     pub tools: ToolFlags,
     /// 界面与进程态旗（#124 CLI-7）。
     pub ui: UiFlags,
+    /// 解析期告警（#169 T3：**只收集、不渲染**）。
+    pub warnings: Vec<ParseWarning>,
 }
 
 fn parse_tui_flags(
@@ -942,6 +1033,7 @@ fn parse_tui_flags(
     let mut prompt = PromptFlags::default();
     let mut tools = ToolFlags::default();
     let mut ui = UiFlags::default();
+    let mut warnings: Vec<ParseWarning> = Vec::new();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
     let mut i = 0;
@@ -951,7 +1043,10 @@ fn parse_tui_flags(
             "--role" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag("--role 缺值".into()));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrFlagNeedsValue,
+                        vec!["--role".to_string()],
+                    ));
                 };
                 role = Some(v.clone());
             }
@@ -960,7 +1055,10 @@ fn parse_tui_flags(
             "--skill" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag("--skill 缺值".into()));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrFlagNeedsValue,
+                        vec!["--skill".to_string()],
+                    ));
                 };
                 flags.extra.push(v.clone());
             }
@@ -970,7 +1068,10 @@ fn parse_tui_flags(
             "--mcp" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag("--mcp 缺值".into()));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrFlagNeedsValue,
+                        vec!["--mcp".to_string()],
+                    ));
                 };
                 mcp_push(&mut mcp, v)?;
             }
@@ -979,7 +1080,7 @@ fn parse_tui_flags(
             "--system-prompt" | "--append-system-prompt" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
+                    return Err(ArgsError::Invalid(Key::ErrFlagNeedsValue, vec![t.clone()]));
                 };
                 if t == "--system-prompt" {
                     prompt.system_prompt = Some(v.clone());
@@ -998,7 +1099,7 @@ fn parse_tui_flags(
             "-t" | "--tools" | "-xt" | "--exclude-tools" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
+                    return Err(ArgsError::Invalid(Key::ErrFlagNeedsValue, vec![t.clone()]));
                 };
                 let list = if t == "-t" || t == "--tools" {
                     tools.tools.get_or_insert_with(Vec::new)
@@ -1023,7 +1124,7 @@ fn parse_tui_flags(
             "--theme" | "--use-theme" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
+                    return Err(ArgsError::Invalid(Key::ErrFlagNeedsValue, vec![t.clone()]));
                 };
                 match t.as_str() {
                     "--theme" => ui.theme = Some(v.clone()),
@@ -1039,7 +1140,10 @@ fn parse_tui_flags(
             "--tui-mode" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag("--tui-mode 缺值".into()));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrFlagNeedsValue,
+                        vec!["--tui-mode".to_string()],
+                    ));
                 };
                 tui_mode_set("--tui-mode", v, &mut ui)?;
             }
@@ -1065,27 +1169,32 @@ fn parse_tui_flags(
             _ if SESSION_OPT_NAMES.contains(&t.as_str()) => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag(format!("{t} 缺值")));
+                    return Err(ArgsError::Invalid(Key::ErrFlagNeedsValue, vec![t.clone()]));
                 };
                 session_flag_set(&t, Some(v), &mut session)?;
             }
             "--mode" => {
                 i += 1;
                 let Some(v) = tokens.get(i) else {
-                    return Err(ArgsError::UnknownFlag("--mode 缺值".into()));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrFlagNeedsValue,
+                        vec!["--mode".to_string()],
+                    ));
                 };
                 if v != "tui" {
-                    return Err(ArgsError::UnknownFlag(format!(
-                        "--mode {v} 仅 -p 面（TUI 入口只收 tui）"
-                    )));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrModeOnlyPrintFace,
+                        vec![v.to_string()],
+                    ));
                 }
             }
             s if s.starts_with("--mode=") => {
                 let raw = &s["--mode=".len()..];
                 if raw != "tui" {
-                    return Err(ArgsError::UnknownFlag(format!(
-                        "--mode {raw} 仅 -p 面（TUI 入口只收 tui）"
-                    )));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrModeOnlyPrintFace,
+                        vec![raw.to_string()],
+                    ));
                 }
             }
             other => {
@@ -1094,13 +1203,16 @@ fn parse_tui_flags(
                 } else if let Some((f, val)) = split_eq(other)
                     && MODEL_FLAG_NAMES.contains(&f)
                 {
-                    model_flag_set(f, val, &mut models)?;
+                    model_flag_set(f, val, &mut models, &mut warnings)?;
                 } else if MODEL_FLAG_NAMES.contains(&other) {
                     i += 1;
                     let Some(val) = tokens.get(i) else {
-                        return Err(ArgsError::UnknownFlag(format!("{other} 缺值")));
+                        return Err(ArgsError::Invalid(
+                            Key::ErrFlagNeedsValue,
+                            vec![other.to_string()],
+                        ));
                     };
-                    model_flag_set(other, val, &mut models)?;
+                    model_flag_set(other, val, &mut models, &mut warnings)?;
                 } else {
                     return Err(ArgsError::UnknownFlag(other.to_string()));
                 }
@@ -1121,6 +1233,7 @@ fn parse_tui_flags(
         prompt,
         tools,
         ui,
+        warnings,
     })
 }
 
@@ -1172,6 +1285,7 @@ where
             prompt: PromptFlags::default(),
             tools: ToolFlags::default(),
             ui: UiFlags::default(),
+            warnings: Vec::new(),
         }); // 无参 = 默认 TUI
     };
     // TUI 入口旗（#107-T5；#124 CLI-4 扩会话面）：可任意组合进 TUI。
@@ -1237,14 +1351,13 @@ where
             prompt: f.prompt,
             tools: f.tools,
             ui: f.ui,
+            warnings: f.warnings,
         });
     }
     match first.as_str() {
         // **#124 CLI-8 附录**：`--` 只对**有位置参数**的面有意义（本仓 = `-p`）。
         // TUI 面无位置参数 ⇒ 显式 fail-loud，不静默吞掉（静默会让人以为「后面的旗被当文本了」）。
-        "--" => Err(ArgsError::UnknownFlag(
-            "--（结束选项解析）仅在 -p 面有效：TUI 面无位置参数。用法：soxbot -p -- <目标>".into(),
-        )),
+        "--" => Err(ArgsError::Invalid(Key::ErrDoubleDashOnlyPrintFace, vec![])),
         "--version" | "-V" | "-v" => Ok(Command::Version),
         "--init" => {
             let mut force = false;
@@ -1321,6 +1434,8 @@ where
             let mut tools = ToolFlags::default();
             // #124 CLI-7：界面与进程态旗。
             let mut ui = UiFlags::default();
+            // #169 T3：解析期告警（只收集、不渲染——语种在 config 读出后才定）。
+            let mut warnings: Vec<ParseWarning> = Vec::new();
             for t in &leading {
                 fold_positional(&mut first_args, t);
             }
@@ -1328,7 +1443,10 @@ where
                 match rest.as_str() {
                     "--system-prompt" | "--append-system-prompt" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag(format!("{rest} 缺值")));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec![rest.clone()],
+                            ));
                         };
                         if rest == "--system-prompt" {
                             prompt.system_prompt = Some(v.clone());
@@ -1346,7 +1464,10 @@ where
                     "-nc" | "--no-context-files" => prompt.no_context_files = true,
                     "-t" | "--tools" | "-xt" | "--exclude-tools" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag(format!("{rest} 缺值")));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec![rest.clone()],
+                            ));
                         };
                         let list = if rest == "-t" || rest == "--tools" {
                             tools.tools.get_or_insert_with(Vec::new)
@@ -1370,7 +1491,10 @@ where
                     "-nbt" | "--no-builtin-tools" => tools.no_builtin = true,
                     "--theme" | "--use-theme" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag(format!("{rest} 缺值")));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec![rest.clone()],
+                            ));
                         };
                         match rest.as_str() {
                             "--theme" => ui.theme = Some(v.clone()),
@@ -1385,7 +1509,10 @@ where
                     }
                     "--tui-mode" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag("--tui-mode 缺值".into()));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec!["--tui-mode".to_string()],
+                            ));
                         };
                         tui_mode_set("--tui-mode", v, &mut ui)?;
                     }
@@ -1400,13 +1527,19 @@ where
                     "--no-skills" => skills.no_skills = true,
                     "--skill" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag("--skill 缺值".into()));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec!["--skill".to_string()],
+                            ));
                         };
                         skills.extra.push(v.clone());
                     }
                     "--mcp" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag("--mcp 缺值".into()));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec!["--mcp".to_string()],
+                            ));
                         };
                         mcp_push(&mut mcp, v)?;
                     }
@@ -1426,26 +1559,31 @@ where
                     _ if SESSION_OPT_NAMES.contains(&rest.as_str()) => {
                         let name = rest.to_string();
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag(format!("{name} 缺值")));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec![name.clone()],
+                            ));
                         };
                         session_flag_set(&name, Some(v), &mut session)?;
                     }
                     "--mode" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag("--mode 缺值".into()));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec!["--mode".to_string()],
+                            ));
                         };
                         out_mode = match v.as_str() {
                             "json" => RunMode::Json,
                             "rpc" => RunMode::Rpc,
                             "tui" => {
-                                return Err(ArgsError::UnknownFlag(
-                                    "--mode tui 与 -p 互斥（-p 面只收 json|rpc）".into(),
-                                ));
+                                return Err(ArgsError::Invalid(Key::ErrModeTuiOnPrintFace, vec![]));
                             }
                             other => {
-                                return Err(ArgsError::UnknownFlag(format!(
-                                    "--mode 未知值：{other}（json|rpc）"
-                                )));
+                                return Err(ArgsError::Invalid(
+                                    Key::ErrModeUnknownOnPrintFace,
+                                    vec![other.to_string()],
+                                ));
                             }
                         };
                     }
@@ -1455,23 +1593,28 @@ where
                             "json" => RunMode::Json,
                             "rpc" => RunMode::Rpc,
                             "tui" => {
-                                return Err(ArgsError::UnknownFlag(
-                                    "--mode tui 与 -p 互斥（-p 面只收 json|rpc）".into(),
-                                ));
+                                return Err(ArgsError::Invalid(Key::ErrModeTuiOnPrintFace, vec![]));
                             }
                             other => {
-                                return Err(ArgsError::UnknownFlag(format!(
-                                    "--mode 未知值：{other}（json|rpc）"
-                                )));
+                                return Err(ArgsError::Invalid(
+                                    Key::ErrModeUnknownOnPrintFace,
+                                    vec![other.to_string()],
+                                ));
                             }
                         };
                     }
                     "--role" => {
                         let Some(v) = it.next() else {
-                            return Err(ArgsError::UnknownFlag("--role 缺值".into()));
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec!["--role".to_string()],
+                            ));
                         };
                         if role.is_some() {
-                            eprintln!("警告：--role 重复给值，取先出现者；忽略 {v}");
+                            warnings.push(ParseWarning::FlagRepeated {
+                                flag: "--role".to_string(),
+                                value: v.clone(),
+                            });
                         } else {
                             role = Some(v.to_string());
                         }
@@ -1479,7 +1622,10 @@ where
                     v if v.starts_with("--role=") => {
                         let value = v["--role=".len()..].to_string();
                         if role.is_some() {
-                            eprintln!("警告：--role 重复给值，取先出现者；忽略 {value}");
+                            warnings.push(ParseWarning::FlagRepeated {
+                                flag: "--role".to_string(),
+                                value: value.clone(),
+                            });
                         } else {
                             role = Some(value);
                         }
@@ -1492,7 +1638,10 @@ where
                             return Err(ArgsError::UnknownPolicyValue(v.clone()));
                         };
                         if explicit.is_some() {
-                            eprintln!("警告：--approval-policy 重复给值，取先出现者；忽略 {v}");
+                            warnings.push(ParseWarning::FlagRepeated {
+                                flag: "--approval-policy".to_string(),
+                                value: v.clone(),
+                            });
                         } else {
                             explicit = Some(p);
                         }
@@ -1503,7 +1652,10 @@ where
                             return Err(ArgsError::UnknownPolicyValue(value.into()));
                         };
                         if explicit.is_some() {
-                            eprintln!("警告：--approval-policy 重复给值，取先出现者；忽略 {value}");
+                            warnings.push(ParseWarning::FlagRepeated {
+                                flag: "--approval-policy".to_string(),
+                                value: value.to_string(),
+                            });
                         } else {
                             explicit = Some(p);
                         }
@@ -1521,12 +1673,15 @@ where
                         } else if let Some((f, val)) = split_eq(other)
                             && MODEL_FLAG_NAMES.contains(&f)
                         {
-                            model_flag_set(f, val, &mut models)?;
+                            model_flag_set(f, val, &mut models, &mut warnings)?;
                         } else if MODEL_FLAG_NAMES.contains(&other) {
                             let Some(val) = it.next() else {
-                                return Err(ArgsError::UnknownFlag(format!("{other} 缺值")));
+                                return Err(ArgsError::Invalid(
+                                    Key::ErrFlagNeedsValue,
+                                    vec![other.to_string()],
+                                ));
                             };
-                            model_flag_set(other, val, &mut models)?;
+                            model_flag_set(other, val, &mut models, &mut warnings)?;
                         } else if classify_positional(other).is_some() {
                             // #132 T4.1：`-p` 之后也接受位置附件（顺序 = 出现序）。
                             fold_positional(&mut first_args, other);
@@ -1538,13 +1693,13 @@ where
             }
             // ADR-027（业主裁定「对齐 pi」）：不给审批旗标 ⇒ 缺省 `auto`（不逐条审批）。
             // 严格模式由 `--no-approve` / `--approval-policy deny` **显式**给出。
-            let (mode, warnings) = soxbot_core::tools::approval::policy_from_flags(
+            let (mode, policy_warnings) = soxbot_core::tools::approval::policy_from_flags(
                 explicit.map(ApprovalPolicy::to_mode),
                 auto_approve,
                 no_approve,
             );
-            for w in &warnings {
-                eprintln!("警告：{w}");
+            for w in policy_warnings {
+                warnings.push(ParseWarning::Policy(w));
             }
             Ok(Command::RunPrint {
                 goal: goal.clone(),
@@ -1567,6 +1722,7 @@ where
                 tools,
                 ui,
                 first: first_args,
+                warnings,
             })
         }
         "runtime" => {
@@ -1588,9 +1744,7 @@ where
         }
         "install" => {
             let Some(source) = it.next() else {
-                return Err(ArgsError::UnknownFlag(
-                    "install 需要源（path:|git:|npm:）".into(),
-                ));
+                return Err(ArgsError::Invalid(Key::ErrInstallNeedsSource, vec![]));
             };
             if let Some(extra) = it.next() {
                 return Err(ArgsError::UnknownFlag(extra.clone()));
@@ -1601,9 +1755,7 @@ where
         }
         "update" => {
             let Some(flag) = it.next() else {
-                return Err(ArgsError::UnknownFlag(
-                    "update 需要目标：--all|--skills|--models|--self".into(),
-                ));
+                return Err(ArgsError::Invalid(Key::ErrUpdateNeedsTarget, vec![]));
             };
             let target = match flag.as_str() {
                 "--all" => UpdateTarget::All,
@@ -1611,9 +1763,10 @@ where
                 "--models" => UpdateTarget::Models,
                 "--self" => UpdateTarget::SelfUp,
                 other => {
-                    return Err(ArgsError::UnknownFlag(format!(
-                        "update 目标未知：{other}（可用 --all|--skills|--models|--self）"
-                    )));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrUpdateTargetUnknown,
+                        vec![other.to_string()],
+                    ));
                 }
             };
             if let Some(extra) = it.next() {
@@ -1623,23 +1776,21 @@ where
         }
         "config" => {
             let Some(sub) = it.next() else {
-                return Err(ArgsError::UnknownFlag(
-                    "config 需要子命令：get|set|list|path|edit".into(),
-                ));
+                return Err(ArgsError::Invalid(Key::ErrConfigNeedsSubcommand, vec![]));
             };
             let action = match sub.as_str() {
                 "get" => {
                     let Some(key) = it.next() else {
-                        return Err(ArgsError::UnknownFlag("config get 需要键名".into()));
+                        return Err(ArgsError::Invalid(Key::ErrConfigGetNeedsKey, vec![]));
                     };
                     ConfigAction::Get(key.clone())
                 }
                 "set" => {
                     let Some(key) = it.next() else {
-                        return Err(ArgsError::UnknownFlag("config set 需要键名".into()));
+                        return Err(ArgsError::Invalid(Key::ErrConfigSetNeedsKey, vec![]));
                     };
                     let Some(value) = it.next() else {
-                        return Err(ArgsError::UnknownFlag("config set 需要值".into()));
+                        return Err(ArgsError::Invalid(Key::ErrConfigSetNeedsValue, vec![]));
                     };
                     ConfigAction::Set(key.clone(), value.clone())
                 }
@@ -1647,9 +1798,10 @@ where
                 "path" => ConfigAction::Path,
                 "edit" => ConfigAction::Edit,
                 other => {
-                    return Err(ArgsError::UnknownFlag(format!(
-                        "config 子命令未知：{other}（可用 get|set|list|path|edit）"
-                    )));
+                    return Err(ArgsError::Invalid(
+                        Key::ErrConfigSubUnknown,
+                        vec![other.to_string()],
+                    ));
                 }
             };
             if let Some(extra) = it.next() {
@@ -1706,6 +1858,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -1723,6 +1876,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -1914,7 +2068,7 @@ mod tests {
             panic!("应 TUI")
         };
         let e = ui.theme_name().expect_err("应拒");
-        assert!(e.contains("--theme") && e.contains("--use-theme"), "{e}");
+        assert!(e.message(Lang::Zh).contains("--theme") && e.message(Lang::Zh).contains("--use-theme"), "{e:?}");
         // 缺值 ⇒ 拒
         assert!(parse_args(["--use-theme"]).is_err());
     }
@@ -2095,7 +2249,7 @@ mod tests {
         ));
         // ④ TUI 面无位置参数 ⇒ 显式拒（不静默吞）
         let e = parse_args(["--"]).expect_err("应拒");
-        assert!(format!("{e}").contains("-p 面有效"), "{e}");
+        assert!(e.message(Lang::Zh).contains("-p 面有效"), "{e:?}");
         // ⑤ 「目标槽」本就吃字面 ⇒ `-p --foo` 一直合法（goal = `--foo`）；
         //    故 `--` 的**增量价值**在：显式分隔符 + **旗之后**的整段字面文本（②）。
         let Command::RunPrint { goal, .. } = parse_args(["-p", "--foo"]).expect("应解析") else {
@@ -2241,6 +2395,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -2257,6 +2412,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -2273,11 +2429,15 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
             parse_args(["--skill"]),
-            Err(ArgsError::UnknownFlag("--skill 缺值".into()))
+            Err(ArgsError::Invalid(
+                Key::ErrFlagNeedsValue,
+                vec!["--skill".to_string()],
+            ))
         );
         // 行为收紧（登记 #107）：TUI 旗循环内未知旗一律拒（旧版静默吞）。
         assert_eq!(
@@ -2302,6 +2462,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
     }
@@ -2335,31 +2496,31 @@ mod tests {
         assert!(
             parse_args(["config"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("需要子命令")
         );
         assert!(
             parse_args(["config", "wat"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("子命令未知")
         );
         assert!(
             parse_args(["config", "get"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("需要键名")
         );
         assert!(
             parse_args(["config", "set", "k"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("需要值")
         );
         assert!(
             parse_args(["config", "list", "多余"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("多余")
         );
     }
@@ -2376,13 +2537,13 @@ mod tests {
         assert!(
             parse_args(["install"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("需要源")
         );
         assert!(
             parse_args(["install", "path:/x", "多余"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("多余")
         );
     }
@@ -2405,19 +2566,19 @@ mod tests {
         assert!(
             parse_args(["update"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("需要目标")
         );
         assert!(
             parse_args(["update", "--wat"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("目标未知")
         );
         assert!(
             parse_args(["update", "--self", "多余"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("多余")
         );
     }
@@ -2436,6 +2597,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -2449,11 +2611,15 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
             parse_args(["--role"]),
-            Err(ArgsError::UnknownFlag("--role 缺值".into()))
+            Err(ArgsError::Invalid(
+                Key::ErrFlagNeedsValue,
+                vec!["--role".to_string()],
+            ))
         );
         assert_eq!(
             parse_args(["-p", "目标", "--role", "architect"]),
@@ -2470,6 +2636,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
     }
@@ -2477,40 +2644,26 @@ mod tests {
     /// #106-T6：-p 循环内 --role 重复给值 ⇒ 首值优先（S3 同级语义）。
     #[test]
     fn role_flag_duplicate_first_wins() {
-        assert_eq!(
-            parse_args(["-p", "目标", "--role", "a", "--role", "b"]),
-            Ok(Command::RunPrint {
-                goal: "目标".into(),
-                policy: ApprovalPolicy::Auto,
-                role: Some("a".into()),
-                skills: SkillFlags::default(),
-                mcp: McpFlags::default(),
-                mode: RunMode::Json,
-                models: ModelFlags::default(),
-                first: FirstArgs::default(),
-                session: SessionFlags::default(),
-                prompt: PromptFlags::default(),
-                tools: ToolFlags::default(),
-                ui: UiFlags::default(),
-            })
-        );
-        assert_eq!(
-            parse_args(["-p", "目标", "--role=a", "--role", "b"]),
-            Ok(Command::RunPrint {
-                goal: "目标".into(),
-                policy: ApprovalPolicy::Auto,
-                role: Some("a".into()),
-                skills: SkillFlags::default(),
-                mcp: McpFlags::default(),
-                mode: RunMode::Json,
-                models: ModelFlags::default(),
-                first: FirstArgs::default(),
-                session: SessionFlags::default(),
-                prompt: PromptFlags::default(),
-                tools: ToolFlags::default(),
-                ui: UiFlags::default(),
-            })
-        );
+        // #169 T3：告警改用**结构**承载（`warnings` 字段），断言随之加强——
+        // 原来只走 stderr（断言不到），现在能直接核「哪个旗、忽略了哪个值」。
+        for argv in [
+            vec!["-p", "目标", "--role", "a", "--role", "b"],
+            vec!["-p", "目标", "--role=a", "--role", "b"],
+        ] {
+            let cmd = parse_args(&argv).expect("重复给值应解析成功（取先）");
+            let Command::RunPrint { role, warnings, .. } = cmd else {
+                panic!("应 RunPrint");
+            };
+            assert_eq!(role.as_deref(), Some("a"), "取先出现者");
+            assert_eq!(
+                warnings,
+                vec![ParseWarning::FlagRepeated {
+                    flag: "--role".into(),
+                    value: "b".into(),
+                }],
+                "{argv:?}"
+            );
+        }
     }
 
     /// 全矩阵：主路径（裁定 #2）。
@@ -2538,6 +2691,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -2555,6 +2709,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -2572,6 +2727,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -2589,6 +2745,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
         assert_eq!(
@@ -2606,25 +2763,30 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             })
         );
-        // 显式策略级联覆盖 -a（决策 A）。
-        assert_eq!(
-            parse_args(["-p", "任务", "-a", "--approval-policy", "deny"]),
-            Ok(Command::RunPrint {
-                goal: "任务".into(),
-                policy: ApprovalPolicy::Deny,
-                role: None,
-                skills: SkillFlags::default(),
-                mcp: McpFlags::default(),
-                mode: RunMode::Json,
-                models: ModelFlags::default(),
-                first: FirstArgs::default(),
-                session: SessionFlags::default(),
-                prompt: PromptFlags::default(),
-                tools: ToolFlags::default(),
-                ui: UiFlags::default(),
-            })
+        // 显式策略级联覆盖 -a（决策 A）——**且必须带告警**（#169 T3：告警改结构承载，
+        // 这里顺带把「静默覆盖」这条失效形态钉死：无告警即红）。
+        let cmd = parse_args(["-p", "任务", "-a", "--approval-policy", "deny"]).expect("解析");
+        let Command::RunPrint {
+            policy,
+            warnings,
+            role,
+            ..
+        } = cmd
+        else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(policy, ApprovalPolicy::Deny, "显式策略覆盖 -a");
+        assert!(role.is_none());
+        assert_eq!(warnings.len(), 1, "覆盖必须有告警：{warnings:?}");
+        // 告警携带**目录键**（不是提前拼好的字符串）⇒ 三语各自渲染，不会半翻译。
+        assert_eq!(warnings, vec![ParseWarning::Policy(Key::WarnPolicyExplicitOverridesApprove)]);
+        let rendered = warnings[0].message(Lang::En);
+        assert!(
+            rendered.contains("-a") && !rendered.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "en 面须为纯英文且点名被覆盖的旗：{rendered}"
         );
         assert!(matches!(
             parse_args(["-p", "任务", "--approval-policy", "yolo"]),
@@ -2634,90 +2796,82 @@ mod tests {
             parse_args(["-p", "任务", "--approval-policy"]),
             Err(ArgsError::MissingPolicyValue)
         ));
-        // 重复给值：取先出现者（警告走 stderr，结果取 auto）。
+        // 重复给值：取先出现者 + **结构告警**（#169 T3 起可断言；原注释写「警告走 stderr」）。
+        let cmd = parse_args([
+            "-p",
+            "任务",
+            "--approval-policy",
+            "auto",
+            "--approval-policy",
+            "deny",
+        ])
+        .expect("重复取先应成");
+        let Command::RunPrint { policy, warnings, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(policy, ApprovalPolicy::Auto, "取先出现者");
         assert_eq!(
-            parse_args([
-                "-p",
-                "任务",
-                "--approval-policy",
-                "auto",
-                "--approval-policy",
-                "deny"
-            ]),
-            Ok(Command::RunPrint {
-                goal: "任务".into(),
-                policy: ApprovalPolicy::Auto,
-                role: None,
-                skills: SkillFlags::default(),
-                mcp: McpFlags::default(),
-                mode: RunMode::Json,
-                models: ModelFlags::default(),
-                first: FirstArgs::default(),
-                session: SessionFlags::default(),
-                prompt: PromptFlags::default(),
-                tools: ToolFlags::default(),
-                ui: UiFlags::default(),
-            })
+            warnings,
+            vec![ParseWarning::FlagRepeated {
+                flag: "--approval-policy".into(),
+                value: "deny".into(),
+            }]
         );
         // 错误 Display 文案（面板可读性；各行覆盖）。
         assert!(
             parse_args(["-p"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("需要一个目标")
         );
         assert!(
             parse_args(["runtime"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("runtime 需要子命令")
         );
         assert!(
             parse_args(["runtime", "wat"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("未知 runtime 子命令")
         );
         assert!(
             parse_args(["-p", "x", "--wat"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("未知参数")
         );
         assert!(
             parse_args(["-p", "x", "--approval-policy"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("缺值")
         );
         assert!(
             parse_args(["-p", "x", "--approval-policy=oops"])
                 .unwrap_err()
-                .to_string()
+                .message(Lang::Zh)
                 .contains("值非法")
         );
-        // = 形式重复：取先出现者（警告走 stderr）。
+        // = 形式重复：取先出现者 + 结构告警（与空格形同口径，#169 T3 起可断言）。
+        let cmd = parse_args([
+            "-p",
+            "任务",
+            "--approval-policy=auto",
+            "--approval-policy=deny",
+        ])
+        .expect("= 形重复取先应成");
+        let Command::RunPrint { policy, warnings, .. } = cmd else {
+            panic!("应 RunPrint");
+        };
+        assert_eq!(policy, ApprovalPolicy::Auto, "取先出现者");
         assert_eq!(
-            parse_args([
-                "-p",
-                "任务",
-                "--approval-policy=auto",
-                "--approval-policy=deny"
-            ]),
-            Ok(Command::RunPrint {
-                goal: "任务".into(),
-                policy: ApprovalPolicy::Auto,
-                role: None,
-                skills: SkillFlags::default(),
-                mcp: McpFlags::default(),
-                mode: RunMode::Json,
-                models: ModelFlags::default(),
-                first: FirstArgs::default(),
-                session: SessionFlags::default(),
-                prompt: PromptFlags::default(),
-                tools: ToolFlags::default(),
-                ui: UiFlags::default(),
-            })
+            warnings,
+            vec![ParseWarning::FlagRepeated {
+                flag: "--approval-policy".into(),
+                value: "deny".into(),
+            }]
         );
         // runtime 子命令多余参数 ⇒ UnknownFlag。
         assert!(matches!(
@@ -2748,6 +2902,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                warnings: Vec::new(),
             }),
             "无参 = 默认 TUI"
         );
@@ -2778,7 +2933,7 @@ mod tests {
     fn negatives_are_actionable() {
         let e = parse_args(["--wat"]).expect_err("未知 flag");
         assert!(matches!(e, ArgsError::UnknownFlag(ref a) if a == "--wat"));
-        assert!(e.to_string().contains("--help"), "{e}");
+        assert!(e.message(Lang::Zh).contains("--help"), "{e:?}");
         let e = parse_args(["-p"]).expect_err("缺 goal");
         assert_eq!(e, ArgsError::MissingGoal);
         let e = parse_args(["runtime"]).expect_err("缺 sub");
@@ -2795,26 +2950,26 @@ mod tests {
     fn t8_mcp_push_error_arms_matrix() {
         // 缺 =。
         let e = parse_args(["--mcp", "a"]).expect_err("缺 = 拒");
-        assert!(format!("{e:?}").contains("name=path"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("name=path"), "{e:?}");
         // 空 name。
         let e = parse_args(["--mcp", "=p"]).expect_err("空 name 拒");
-        assert!(format!("{e:?}").contains("均不得为空"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("均不得为空"), "{e:?}");
         // 空 path。
         let e = parse_args(["--mcp", "a="]).expect_err("空 path 拒");
-        assert!(format!("{e:?}").contains("均不得为空"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("均不得为空"), "{e:?}");
         // F4 值域（空格 + 非法字符）。
         let e = parse_args(["--mcp", "bad name=/p"]).expect_err("F4 拒");
-        assert!(format!("{e:?}").contains("值域违规"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("值域违规"), "{e:?}");
         // 超长 name（>128）。
         let long = format!("{}=/p", "x".repeat(129));
         let e = parse_args(["--mcp", long.as_str()]).expect_err("超长拒");
-        assert!(format!("{e:?}").contains("值域违规"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("值域违规"), "{e:?}");
         // 互斥：先 --mcp 后 --no-mcp。
         let e = parse_args(["--mcp", "a=/p", "--no-mcp"]).expect_err("互斥拒");
-        assert!(format!("{e:?}").contains("--no-mcp 与 --mcp 互斥"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--no-mcp 与 --mcp 互斥"), "{e:?}");
         // 互斥：先 --no-mcp 后 --mcp。
         let e = parse_args(["--no-mcp", "--mcp", "a=/p"]).expect_err("互斥拒");
-        assert!(format!("{e:?}").contains("--mcp 与 --no-mcp 互斥"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--mcp 与 --no-mcp 互斥"), "{e:?}");
     }
 
     /// #108-T8：缺值/未知旗/=-形/-重复 七臂矩阵（双面）。
@@ -2822,19 +2977,19 @@ mod tests {
     fn t8_missing_value_and_unknown_flag_arms() {
         // TUI 面：--mode 缺值 + 未知旗。
         let e = parse_args(["--mode"]).expect_err("--mode 缺值拒");
-        assert!(format!("{e:?}").contains("--mode 缺值"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--mode 缺值"), "{e:?}");
         let e = parse_args(["--bogus"]).expect_err("TUI 面未知旗拒");
-        assert!(format!("{e:?}").contains("--bogus"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--bogus"), "{e:?}");
         // -p 面：--skill/--mcp/--role 缺值。
         let e = parse_args(["-p", "x", "--skill"]).expect_err("--skill 缺值拒");
-        assert!(format!("{e:?}").contains("--skill 缺值"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--skill 缺值"), "{e:?}");
         let e = parse_args(["-p", "x", "--mcp"]).expect_err("--mcp 缺值拒");
-        assert!(format!("{e:?}").contains("--mcp 缺值"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--mcp 缺值"), "{e:?}");
         let e = parse_args(["-p", "x", "--role"]).expect_err("--role 缺值拒");
-        assert!(format!("{e:?}").contains("--role 缺值"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--role 缺值"), "{e:?}");
         // -p 面：--mcp= 形（mcp_push 经 = 值）。
         let e = parse_args(["-p", "x", "--mcp=bad name=/p"]).expect_err("=-形 F4 拒");
-        assert!(format!("{e:?}").contains("值域违规"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("值域违规"), "{e:?}");
         // -p 面：--role 重复给值（eprintln 警告 + 取先）。
         let cmd = parse_args(["-p", "x", "--role", "甲", "--role", "乙"]).expect("重复取先应成");
         let Command::RunPrint { role, .. } = cmd else {
@@ -2843,13 +2998,13 @@ mod tests {
         assert_eq!(role.as_deref(), Some("甲"), "取先出现者");
         // doctor 子命令未知附加旗。
         let e = parse_args(["doctor", "--bogus"]).expect_err("doctor extras 拒");
-        assert!(format!("{e:?}").contains("--bogus"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--bogus"), "{e:?}");
         // TUI 面：--mode 整体不收（实错信息=仅 -p 面）。
         let e = parse_args(["--mode", "bogus"]).expect_err("TUI 面 --mode 拒");
-        assert!(format!("{e:?}").contains("仅 -p 面"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("仅 -p 面"), "{e:?}");
         // -p 面：--mode= 形未知值（与空格形分臂）。
         let e = parse_args(["-p", "x", "--mode=bogus"]).expect_err("=-形 --mode 拒");
-        assert!(format!("{e:?}").contains("--mode 未知值"), "{e:?}");
+        assert!(e.message(Lang::Zh).contains("--mode 未知值"), "{e:?}");
         // = 形 --role 重复给值（警告 + 取先）。
         // TUI 面 =-形：重复时后值覆盖（与 -p 面「取先+警告」不同语义——分臂实证）。
         let cmd = parse_args(["--role=丙", "--role=丁"]).expect("=-形重复应成");
@@ -2870,12 +3025,12 @@ mod tests {
     fn t_r6_mode_face_rejections() {
         let e = parse_args(["--mode=json"]).expect_err("TUI 面拒非 tui");
         assert!(
-            matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("仅 -p 面")),
+            matches!(e, ArgsError::Invalid(Key::ErrModeOnlyPrintFace, _)),
             "{e:?}"
         );
         let e = parse_args(["-p", "目标", "--mode", "bogus"]).expect_err("-p 面未知值拒");
         assert!(
-            matches!(e, ArgsError::UnknownFlag(ref m) if m.contains("未知值")),
+            matches!(e, ArgsError::Invalid(Key::ErrModeUnknownOnPrintFace, _)),
             "{e:?}"
         );
     }
@@ -2995,14 +3150,14 @@ mod tests {
     fn cli3_provider_consistency() {
         // 单独 `--provider` ⇒ fail-loud（与 pi 同：「需与 --model 同用」）。
         let e = target_of(&["--provider", "jingyuan"]).expect_err("应拒");
-        assert!(e.to_string().contains("需与 --model 同用"), "{e}");
+        assert!(e.message(Lang::Zh).contains("需与 --model 同用"), "{e:?}");
         // 与内嵌 provider 一致 ⇒ 成。
         let t = target_of(&["--provider", "jingyuan", "--model", "jingyuan/glm"]).expect("应成");
         assert_eq!(t.provider.as_deref(), Some("jingyuan"));
         assert_eq!(t.model, "glm");
         // 冲突 ⇒ fail-loud（不静默取任一侧）。
         let e = target_of(&["--provider", "a", "--model", "b/m"]).expect_err("应拒");
-        assert!(e.to_string().contains("冲突"), "{e}");
+        assert!(e.message(Lang::Zh).contains("冲突"), "{e:?}");
         // `=` 形式。
         let t = target_of(&[
             "--provider=jingyuan",
@@ -3029,10 +3184,10 @@ mod tests {
         }
         let e = target_of(&["--thinking", "bogus"]).expect_err("值域外应拒");
         assert!(matches!(e, ArgsError::BadThinkingLevel(ref s) if s == "bogus"));
-        assert!(e.to_string().contains("xhigh"), "文案应列值域：{e}");
+        assert!(e.message(Lang::Zh).contains("xhigh"), "文案应列值域：{e:?}");
         // 显式旗与内嵌档位冲突 ⇒ fail-loud。
         let e = target_of(&["--thinking", "high", "--model", "m:low"]).expect_err("应拒");
-        assert!(e.to_string().contains("冲突"), "{e}");
+        assert!(e.message(Lang::Zh).contains("冲突"), "{e:?}");
         // 一致 ⇒ 成。
         let t = target_of(&["--thinking", "high", "--model", "m:high"]).expect("应成");
         assert_eq!(t.thinking.as_deref(), Some("high"));
@@ -3045,9 +3200,9 @@ mod tests {
         assert_eq!(t.model, "glm-5.3");
         let e = target_of(&["--model", "jingyuan/gpt-4o", "--models", "*glm*,*sonnet*"])
             .expect_err("不命中应拒");
-        assert!(e.to_string().contains("不匹配"), "{e}");
+        assert!(e.message(Lang::Zh).contains("不匹配"), "{e:?}");
         let e = target_of(&["--models", " , "]).expect_err("空清单应拒");
-        assert!(e.to_string().contains("清单为空"), "{e}");
+        assert!(e.message(Lang::Zh).contains("清单为空"), "{e:?}");
         // `--models` 单独出现（无 --model）合法：只约束会话，不得报错。
         let t = target_of(&["--models", "*glm*"]).expect("应成");
         assert!(t.model.is_empty());
@@ -3092,7 +3247,7 @@ mod tests {
     fn cli3_model_flags_require_value() {
         for f in MODEL_FLAG_NAMES {
             let e = target_of(&[f]).expect_err("缺值应拒");
-            assert!(e.to_string().contains("缺值"), "{f}: {e}");
+            assert!(e.message(Lang::Zh).contains("缺值"), "{f}: {e:?}");
         }
     }
 
@@ -3142,8 +3297,9 @@ mod tests {
         // 非长形（无 `--` 前缀）的 `=` 不入 `split_eq` 分支。
         assert!(parse_args(["-p", "目标", "-a=1"]).is_err());
         // `Invalid` 变体文案**不得**带「未知参数」前缀（与 UnknownFlag 区分）。
-        let e = ArgsError::Invalid("测试".into());
-        assert_eq!(e.to_string(), "测试");
+        // `Invalid` 是**结构化**的（键 + 参数）⇒ 文案按语言取（不再是裸字符串）。
+        let e = ArgsError::Invalid(Key::ErrThemeAliasConflict, vec!["a".into(), "b".into()]);
+        assert!(e.message(Lang::Zh).contains("--theme"), "{}", e.message(Lang::Zh));
     }
 
     /// glob 回滚分支（`star != usize::MAX`）与引号/边界形状。
@@ -3389,7 +3545,7 @@ mod tests {
     #[test]
     fn cli4_session_conflict_message_lists_all() {
         let e = plan_of(&["-p", "x", "-c", "--session", "a", "--fork", "b"]).unwrap_err();
-        let msg = e.to_string();
+        let msg = e.message(Lang::Zh);
         assert!(msg.contains("互斥"), "{msg}");
         assert!(msg.contains("-c/--continue"), "{msg}");
         assert!(msg.contains("--session"), "{msg}");
@@ -3483,5 +3639,205 @@ mod tests {
             parse_args(["@a.md", "doctor"]),
             Err(ArgsError::UnknownFlag("@a.md".into()))
         );
+    }
+
+    // ═══════════════ Epic #169 T3（第二片）：错误/告警的语言与结构 ═══════════════
+
+    /// **AC-3**：判定链驱动取词——同一错误在三语下渲染出三种语种，且**无串味**。
+    ///
+    /// ★ 为什么用「整体渲染串」而不是逐条断言：逐条只能证明「这条翻对了」，
+    ///   证明不了「不会漏掉某条路径」——本测试要求**每条错误变体**都随语言变化。
+    #[test]
+    fn t169_error_messages_follow_the_language() {
+        let cases: Vec<ArgsError> = vec![
+            ArgsError::UnknownFlag("--wat".into()),
+            ArgsError::MissingGoal,
+            ArgsError::MissingRuntimeSub,
+            ArgsError::UnknownRuntimeSub("dance".into()),
+            ArgsError::MissingPolicyValue,
+            ArgsError::UnknownPolicyValue("yolo".into()),
+            ArgsError::BadThinkingLevel("bogus".into()),
+            ArgsError::Invalid(Key::ErrMcpConflictMcpFirst, vec![]),
+            ArgsError::Invalid(Key::ErrFlagNeedsValue, vec!["--role".into()]),
+            ArgsError::Invalid(Key::ErrToolUnknown, vec!["-t".into(), "nope".into(), "bash".into()]),
+        ];
+        for e in &cases {
+            let zh = e.message(Lang::Zh);
+            let en = e.message(Lang::En);
+            let ja = e.message(Lang::Ja);
+            assert_ne!(zh, en, "同一条错误 zh/en 相同（疑似未接目录）：{e:?}");
+            assert_ne!(zh, ja, "同一条错误 zh/ja 相同（疑似未接目录）：{e:?}");
+            // 占位符必须被真实替换——**任何**语言下都不得残留。
+            for (tag, m) in [("zh", &zh), ("en", &en), ("ja", &ja)] {
+                assert!(!m.contains("{}"), "{tag} 面残留占位符：{m}（{e:?}）");
+            }
+        }
+    }
+
+    /// **en 面不得含 CJK**（本片新增 42 键，与 `messages.rs` 的那条守卫同口径）。
+    ///
+    /// 为什么在**这里**再断一遍：`messages.rs` 的守卫遍历的是**表里的键**，
+    /// 而「某个 `ArgsError` 变体忘了接目录、退回硬编码中文」是**另一个**失效形态——
+    /// 那条守卫看不见它。本测试从**变体**侧出发，两条互补。
+    #[test]
+    fn t169_error_messages_have_no_cjk_in_english() {
+        let is_cjk = |c: char| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff);
+        for e in [
+            ArgsError::UnknownFlag("--wat".into()),
+            ArgsError::MissingGoal,
+            ArgsError::MissingRuntimeSub,
+            ArgsError::UnknownRuntimeSub("dance".into()),
+            ArgsError::MissingPolicyValue,
+            ArgsError::UnknownPolicyValue("yolo".into()),
+            ArgsError::BadThinkingLevel("bogus".into()),
+            ArgsError::Invalid(Key::ErrDoubleDashOnlyPrintFace, vec![]),
+            ArgsError::Invalid(Key::ErrInstallNeedsSource, vec![]),
+            ArgsError::Invalid(Key::ErrConfigSubUnknown, vec!["x".into()]),
+        ] {
+            let en = e.message(Lang::En);
+            if let Some(c) = en.chars().find(|c| is_cjk(*c)) {
+                panic!("en 面含 CJK 字符 {c:?}（疑似漏译）：{en}（{e:?}）");
+            }
+        }
+    }
+
+    /// **结构收紧（本片核心）**：成句文案**不得**再走 `UnknownFlag`。
+    ///
+    /// 失效形态（旧实现在 `install` / `update` / `config` 上确实发生过）：
+    /// 把一句说明当「裸旗名」传进 `UnknownFlag` ⇒ 渲染成
+    /// `未知参数：install 需要源（…）——运行 --help …`（畸形报文）。
+    ///
+    /// ★ **变异验证**：把任一 `Invalid` 改回 `UnknownFlag("install 需要源…")` ⇒ 本测试红。
+    #[test]
+    fn t169_sentences_never_ride_unknown_flag() {
+        for (argv, want) in [
+            (vec!["install"], Key::ErrInstallNeedsSource),
+            (vec!["update"], Key::ErrUpdateNeedsTarget),
+            (vec!["config"], Key::ErrConfigNeedsSubcommand),
+            (vec!["config", "get"], Key::ErrConfigGetNeedsKey),
+            (vec!["config", "set", "k"], Key::ErrConfigSetNeedsValue),
+            (vec!["--"], Key::ErrDoubleDashOnlyPrintFace),
+        ] {
+            let e = parse_args(&argv).expect_err("应拒");
+            assert!(
+                matches!(e, ArgsError::Invalid(k, _) if k == want),
+                "{argv:?} 应是结构化 Invalid({want:?})，实得 {e:?}"
+            );
+            // 且渲染结果**不得**带「未知参数」前缀（那是裸旗名专用模板）。
+            let zh = e.message(Lang::Zh);
+            assert!(!zh.contains("未知参数"), "成句文案误用裸旗名模板：{zh}");
+        }
+    }
+
+    /// **AC-10 护栏（本片）**：`lang=zh` 的**裸旗名**报文与改动前逐字相同。
+    ///
+    /// 只钉「裸旗名」这一类——其余类的 `lang=zh` 输出在本片**有意**变化（去掉了误挂的
+    /// 「未知参数…——运行 --help」尾巴），那些变化已在台账逐条登记（A/B 实测 27 例）。
+    #[test]
+    fn t169_zh_bare_flag_message_is_frozen() {
+        let e = ArgsError::UnknownFlag("--wat".into());
+        assert_eq!(
+            e.message(Lang::Zh),
+            "未知参数：--wat——运行 `soxbot --help` 查看全部选项"
+        );
+        let e = ArgsError::MissingGoal;
+        assert_eq!(
+            e.message(Lang::Zh),
+            "-p 需要一个目标参数：soxbot -p \"<目标>\" [-a]"
+        );
+        let e = ArgsError::UnknownRuntimeSub("dance".into());
+        assert_eq!(
+            e.message(Lang::Zh),
+            "未知 runtime 子命令：dance——可用：start | status | stop | restart | logs"
+        );
+    }
+
+    /// 告警也随语言（`FlagRepeated` / `Policy` 两类）。
+    #[test]
+    fn t169_warnings_follow_the_language() {
+        let w = ParseWarning::FlagRepeated {
+            flag: "--role".into(),
+            value: "b".into(),
+        };
+        let zh = w.message(Lang::Zh);
+        let en = w.message(Lang::En);
+        let ja = w.message(Lang::Ja);
+        assert!(zh.contains("--role") && zh.contains('b'), "{zh}");
+        assert!(en.contains("--role") && en.contains('b') && !en.contains("重复"), "{en}");
+        assert_ne!(zh, en);
+        assert_ne!(zh, ja);
+        for m in [&zh, &en, &ja] {
+            assert!(!m.contains("{}"), "残留占位符：{m}");
+        }
+        // Policy：**目录键直接承载**（不是提前拼好的字符串）⇒ 三语各自渲染。
+        let p = ParseWarning::Policy(Key::WarnPolicyExplicitOverridesApprove);
+        let en = p.message(Lang::En);
+        assert!(
+            !en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "en 面须为纯英文（不得半翻译）：{en}"
+        );
+        assert_ne!(p.message(Lang::Zh), en);
+    }
+
+    /// `peek_lang`：读不到 / 坏 JSON / 无该键 / 非字符串 ⇒ `None`（**不 fail-loud**）。
+    ///
+    /// 这是「打印一条错误」的辅助 ⇒ 在错误路径上**不得再造错误**。
+    #[test]
+    fn t169_peek_lang_never_fails_loud() {
+        let tmp = std::env::temp_dir().join(format!("soxbot-peek-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("tmpdir");
+        // ① 无 config.json。
+        assert_eq!(peek_lang(&tmp), None);
+        // ② 坏 JSON。
+        std::fs::write(tmp.join("config.json"), "{ not json").expect("w");
+        assert_eq!(peek_lang(&tmp), None);
+        // ③ 无 lang 键。
+        std::fs::write(tmp.join("config.json"), "{\"theme\":\"dark\"}").expect("w");
+        assert_eq!(peek_lang(&tmp), None);
+        // ④ lang 非字符串。
+        std::fs::write(tmp.join("config.json"), "{\"lang\":123}").expect("w");
+        assert_eq!(peek_lang(&tmp), None);
+        // ⑤ 正常值。
+        std::fs::write(tmp.join("config.json"), "{\"lang\":\"ja\"}").expect("w");
+        assert_eq!(peek_lang(&tmp), Some("ja".to_string()));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    /// **AC-9 补覆盖**：本片把两处 `Invalid` 文案接进目录后，逐条确认它们**可达性**。
+    ///
+    /// ★ 结论（**诚实登记**）：`ErrSessionRefEmpty` 从 **CLI 入口不可达** ——
+    ///   `--session` / `--fork` 的值都先过 `session_flag_set` 的 `need()`，空值在那里就被
+    ///   `ErrFlagNeedsValue` 拦下，`parse_session_ref` 永远拿不到空串。
+    ///   该分支在改动前（HEAD）就**同样未被覆盖**（A/B 实证：基线 coverage 与我的一致），
+    ///   故不是本片引入；这里**直接调用**把它覆盖掉（比留着死分支好），并在注释里留痕，
+    ///   免得后人误以为「CLI 上能触发」。
+    #[test]
+    fn t169_new_invalid_arms_are_reachable() {
+        // ① 直接调用（CLI 不可达，见上）：覆盖 `ErrSessionRefEmpty` 分支。
+        let e = parse_session_ref("").expect_err("空引用应拒");
+        assert!(
+            matches!(e, ArgsError::Invalid(Key::ErrSessionRefEmpty, _)),
+            "{e:?}"
+        );
+        // ② CLI 入口：空 `--session` 被**上游** `need()` 拦下（这就是 ① 不可达的原因）。
+        let e = parse_args(["--session", ""]).expect_err("空会话引用应拒");
+        assert!(
+            matches!(e, ArgsError::Invalid(Key::ErrFlagNeedsValue, _)),
+            "空值应由 need() 拦下：{e:?}"
+        );
+        // ③ `config set` 缺键 ⇒ ErrConfigSetNeedsKey（CLI 可达）。
+        let e = parse_args(["config", "set"]).expect_err("缺键应拒");
+        assert!(
+            matches!(e, ArgsError::Invalid(Key::ErrConfigSetNeedsKey, _)),
+            "{e:?}"
+        );
+        // ④ 三个键都按语言渲染（钉住「新臂也接了目录」）。
+        for e in [
+            ArgsError::Invalid(Key::ErrSessionRefEmpty, vec![]),
+            ArgsError::Invalid(Key::ErrConfigSetNeedsKey, vec![]),
+            ArgsError::Invalid(Key::ErrFlagNeedsValue, vec!["--session".into()]),
+        ] {
+            assert_ne!(e.message(Lang::Zh), e.message(Lang::En), "{e:?}");
+        }
     }
 }

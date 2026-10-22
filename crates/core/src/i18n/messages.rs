@@ -188,7 +188,7 @@ macro_rules! catalog {
 ///
 /// ★ 不是完整性证明 —— 单条静默删除拦不住（见 `tests::all_keys_are_listed` 的诚实边界）。
 /// T3 起每次迁移批次把它抬到当批次实测值（棘轮同向）。
-pub const CATALOG_SIZE_FLOOR: usize = 98;
+pub const CATALOG_SIZE_FLOOR: usize = 142;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -656,6 +656,284 @@ catalog! { Key:
         zh: "$EDITOR 编辑后全量复验（未设 EDITOR 诚实拒）",
         en: "Edit with $EDITOR, then re-validate everything (honestly refuses when EDITOR is unset)",
         ja: "$EDITOR で編集後に全体を再検証（EDITOR 未設定なら正直に拒否）"
+    },
+
+    // ─────────────── 参数解析错误（T3 第二片；`crates/cli/src/args.rs`） ───────────────
+    // 口径：`soxbot: ` 前缀由**消费侧**拼（与其余面同款），表里只放文案本体。
+    // 机器标识符（旗标名 / 值域名 / 子命令名）一律**原样保留**，不翻译；文案里的 `{}`
+    // 位置即这些标识符或用户输入。
+
+    /// 未知参数：`未知参数：{}——运行 `soxbot --help` 查看全部选项`。
+    ErrUnknownFlag = {
+        zh: "未知参数：{}——运行 `soxbot --help` 查看全部选项",
+        en: "unknown argument: {} — run `soxbot --help` to see all options",
+        ja: "不明な引数：{} — `soxbot --help` で全オプションを確認してください"
+    },
+    /// `-p` 缺目标。
+    ErrMissingGoal = {
+        zh: "-p 需要一个目标参数：soxbot -p \"<目标>\" [-a]",
+        en: "-p requires a goal argument: soxbot -p \"<goal>\" [-a]",
+        ja: "-p には目標の引数が必要です：soxbot -p \"<目標>\" [-a]"
+    },
+    /// `runtime` 缺子命令。
+    ErrMissingRuntimeSub = {
+        zh: "runtime 需要子命令：start | status | stop | restart | logs",
+        en: "runtime requires a subcommand: start | status | stop | restart | logs",
+        ja: "runtime にはサブコマンドが必要です：start | status | stop | restart | logs"
+    },
+    /// 未知 `runtime` 子命令。
+    ErrUnknownRuntimeSub = {
+        zh: "未知 runtime 子命令：{}——可用：start | status | stop | restart | logs",
+        en: "unknown runtime subcommand: {} — available: start | status | stop | restart | logs",
+        ja: "不明な runtime サブコマンド：{} — 使用可能：start | status | stop | restart | logs"
+    },
+    /// `--approval-policy` 缺值。
+    ErrMissingPolicyValue = {
+        zh: "--approval-policy 缺值——可用：auto|ask|deny|deny-readonly",
+        en: "--approval-policy is missing a value — available: auto|ask|deny|deny-readonly",
+        ja: "--approval-policy の値がありません — 使用可能：auto|ask|deny|deny-readonly"
+    },
+    /// `--approval-policy` 值非法。
+    ErrUnknownPolicyValue = {
+        zh: "--approval-policy 值非法：{}——可用：auto|ask|deny|deny-readonly",
+        en: "--approval-policy has an invalid value: {} — available: auto|ask|deny|deny-readonly",
+        ja: "--approval-policy の値が不正：{} — 使用可能：auto|ask|deny|deny-readonly"
+    },
+    /// `--thinking` 值非法（第二参 = 档位清单）。
+    ErrBadThinkingLevel = {
+        zh: "--thinking 值非法：{}——可用：{}",
+        en: "--thinking has an invalid value: {} — available: {}",
+        ja: "--thinking の値が不正：{} — 使用可能：{}"
+    },
+    /// `--mcp` 与 `--no-mcp` 互斥（先给 `--mcp`）。
+    ErrMcpConflictMcpFirst = {
+        zh: "--mcp 与 --no-mcp 互斥",
+        en: "--mcp and --no-mcp are mutually exclusive",
+        ja: "--mcp と --no-mcp は同時に指定できません"
+    },
+    /// `--no-mcp` 与 `--mcp` 互斥（先给 `--no-mcp`）。
+    ErrMcpConflictNoMcpFirst = {
+        zh: "--no-mcp 与 --mcp 互斥",
+        en: "--no-mcp and --mcp are mutually exclusive",
+        ja: "--no-mcp と --mcp は同時に指定できません"
+    },
+    /// `--mcp` 需要 `name=path` 形。
+    ErrMcpNeedsNamePath = {
+        zh: "--mcp 需要 name=path 形：{}",
+        en: "--mcp requires the name=path form: {}",
+        ja: "--mcp は name=path の形式が必要です：{}"
+    },
+    /// `--mcp` name/path 均不得为空。
+    ErrMcpEmptyPart = {
+        zh: "--mcp name/path 均不得为空：{}",
+        en: "--mcp name/path must not be empty: {}",
+        ja: "--mcp の name/path を空にすることはできません：{}"
+    },
+    /// `--mcp` name 值域违规（F4）。
+    ErrMcpNameDomain = {
+        zh: "--mcp name 值域违规（F4：[A-Za-z0-9._-]{{1,128}}）：{}",
+        en: "--mcp name violates the domain (F4: [A-Za-z0-9._-]{{1,128}}): {}",
+        ja: "--mcp の name が値域に違反（F4：[A-Za-z0-9._-]{{1,128}}）：{}"
+    },
+    /// 旗标缺值：`{} 缺值`。
+    ErrFlagNeedsValue = {
+        zh: "{} 缺值",
+        en: "{} is missing a value",
+        ja: "{} の値がありません"
+    },
+    /// `--tui-mode` 值不支持。
+    ErrTuiModeUnknown = {
+        zh: "{} {} 不支持——可用：fullscreen（缺省，备用屏：自绘滚动 + ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）/ \
+             regular（inline 主屏：输出进终端原生 scrollback，终端原生搜索/复制/回滚）",
+        en: "{} {} is not supported — available: fullscreen (default; alternate screen: self-drawn scrolling + ctrl+shift+f in-screen search; dumps the transcript back to the main screen on exit) / \
+             regular (inline main screen: output goes to the terminal's native scrollback, with native search/copy/scrollback)",
+        ja: "{} {} は未対応です — 使用可能：fullscreen（既定。代替画面：自前スクロール + ctrl+shift+f の画面内検索。終了時に transcript をメイン画面へ dump）/ \
+             regular（インラインのメイン画面：出力は端末ネイティブのスクロールバックへ。端末ネイティブの検索/コピー/スクロールバック）"
+    },
+    /// `--mode tui` 与 `-p` 互斥。
+    ErrModeTuiOnPrintFace = {
+        zh: "--mode tui 与 -p 互斥（-p 面只收 json|rpc）",
+        en: "--mode tui conflicts with -p (the -p face only accepts json|rpc)",
+        ja: "--mode tui は -p と同時に指定できません（-p 面は json|rpc のみ）"
+    },
+    /// `-p` 面 `--mode` 未知值。
+    ErrModeUnknownOnPrintFace = {
+        zh: "--mode 未知值：{}（json|rpc）",
+        en: "--mode has an unknown value: {} (json|rpc)",
+        ja: "--mode の値が不明：{}（json|rpc）"
+    },
+    /// TUI 入口 `--mode` 非 `tui`。
+    ErrModeOnlyPrintFace = {
+        zh: "--mode {} 仅 -p 面（TUI 入口只收 tui）",
+        en: "--mode {} is only available on the -p face (the TUI entry only accepts tui)",
+        ja: "--mode {} は -p 面のみ（TUI 入口は tui のみ受け付けます）"
+    },
+    /// `--provider` 单独出现（需与 `--model` 同用）。
+    ErrProviderNeedsModel = {
+        zh: "--provider 需与 --model 同用（provider 限定 --model 的搜索面）",
+        en: "--provider must be used together with --model (provider narrows the --model search space)",
+        ja: "--provider は --model と併用が必要です（provider は --model の検索範囲を限定します）"
+    },
+    /// `--models` 模式清单为空。
+    ErrModelsEmpty = {
+        zh: "--models 模式清单为空（至少一个非空模式，如 `*sonnet*`）",
+        en: "--models has an empty pattern list (at least one non-empty pattern is required, e.g. `*sonnet*`)",
+        ja: "--models のパターン一覧が空です（例 `*sonnet*` のように、空でないパターンが最低 1 つ必要）"
+    },
+    /// `--provider` 与 `--model` 内嵌 provider 冲突。
+    ErrProviderConflictInline = {
+        zh: "--provider {} 与 --model 内嵌 provider {} 冲突",
+        en: "--provider {} conflicts with the provider {} embedded in --model",
+        ja: "--provider {} は --model に埋め込まれた provider {} と衝突します"
+    },
+    /// `--thinking` 与 `--model` 内嵌档位冲突。
+    ErrThinkingConflictInline = {
+        zh: "--thinking {} 与 --model 内嵌档位 {} 冲突",
+        en: "--thinking {} conflicts with the level {} embedded in --model",
+        ja: "--thinking {} は --model に埋め込まれたレベル {} と衝突します"
+    },
+    /// `--model` 不匹配 `--models` 限定的可选集。
+    ErrModelNotInPatterns = {
+        zh: "--model {} 不匹配 --models {} 限定的可选集",
+        en: "--model {} does not match the set limited by --models {}",
+        ja: "--model {} は --models {} が限定する集合に一致しません"
+    },
+    /// 工具旗含未知工具。
+    ErrToolUnknown = {
+        zh: "{} 含未知工具「{}」——可用：{} （或 mcp_ 前缀的外部工具）",
+        en: "{} contains an unknown tool \"{}\" — available: {} (or external tools with the mcp_ prefix)",
+        ja: "{} に不明なツール「{}」が含まれています — 使用可能：{}（または mcp_ 接頭辞の外部ツール）"
+    },
+    /// 工具旗需要至少一个工具名。
+    ErrToolsEmpty = {
+        zh: "{} 需要至少一个工具名（逗号分隔）",
+        en: "{} requires at least one tool name (comma-separated)",
+        ja: "{} には少なくとも 1 つのツール名が必要です（カンマ区切り）"
+    },
+    /// `--theme` / `--use-theme` 不一致。
+    ErrThemeAliasConflict = {
+        zh: "--theme（{}）与 --use-theme（{}）不一致——二者写同一槽，只给一个",
+        en: "--theme ({}) and --use-theme ({}) disagree — both write the same slot, give only one",
+        ja: "--theme（{}）と --use-theme（{}）が一致しません — どちらも同じスロットに書くため、片方だけ指定してください"
+    },
+    /// 会话引用不得为空。
+    ErrSessionRefEmpty = {
+        zh: "会话引用不得为空",
+        en: "the session reference must not be empty",
+        ja: "セッション参照を空にすることはできません"
+    },
+    /// 会话路径缺 ID。
+    ErrSessionPathMissingId = {
+        zh: "会话路径缺 ID：{}",
+        en: "the session path is missing an ID: {}",
+        ja: "セッションパスに ID がありません：{}"
+    },
+    /// 会话选择旗互斥。
+    ErrSessionSelectorsConflict = {
+        zh: "会话选择旗互斥，给了：{}（一次只能选一个）",
+        en: "session selector flags are mutually exclusive; given: {} (choose only one at a time)",
+        ja: "セッション選択フラグは排他です。指定されたもの：{}（同時に 1 つだけ）"
+    },
+    /// `--no-session` 与其它旗互斥。
+    ErrNoSessionConflict = {
+        zh: "--no-session（不落盘）与 {} 互斥",
+        en: "--no-session (do not persist) conflicts with {}",
+        ja: "--no-session（永続化しない）は {} と同時に指定できません"
+    },
+    /// `-n/--name` 仅对新建会话有效。
+    ErrNameNeedsNewSession = {
+        zh: "-n/--name 只对新建会话有效（既有会话改名用 TUI `/name`）",
+        en: "-n/--name is only valid for a new session (rename an existing session with TUI `/name`)",
+        ja: "-n/--name は新規セッションにのみ有効です（既存セッションの改名は TUI の `/name`）"
+    },
+    /// `--resume` 值不得为空。
+    ErrResumeValueEmpty = {
+        zh: "--resume 值不得为空（要选择器就写裸 `-r`）",
+        en: "--resume must not be empty (write a bare `-r` to get the picker)",
+        ja: "--resume の値を空にすることはできません（ピッカーを出すには裸の `-r`）"
+    },
+    /// `--` 仅 `-p` 面有效。
+    ErrDoubleDashOnlyPrintFace = {
+        zh: "--（结束选项解析）仅在 -p 面有效：TUI 面无位置参数。用法：soxbot -p -- <目标>",
+        en: "-- (end of option parsing) is only valid on the -p face: the TUI face takes no positional arguments. Usage: soxbot -p -- <goal>",
+        ja: "--（オプション解析の終了）は -p 面でのみ有効です：TUI 面に位置引数はありません。使い方：soxbot -p -- <目標>"
+    },
+    /// `install` 缺源。
+    ErrInstallNeedsSource = {
+        zh: "install 需要源（path:|git:|npm:）",
+        en: "install requires a source (path:|git:|npm:)",
+        ja: "install にはソースが必要です（path:|git:|npm:）"
+    },
+    /// `update` 缺目标。
+    ErrUpdateNeedsTarget = {
+        zh: "update 需要目标：--all|--skills|--models|--self",
+        en: "update requires a target: --all|--skills|--models|--self",
+        ja: "update には対象が必要です：--all|--skills|--models|--self"
+    },
+    /// `update` 目标未知。
+    ErrUpdateTargetUnknown = {
+        zh: "update 目标未知：{}（可用 --all|--skills|--models|--self）",
+        en: "unknown update target: {} (available: --all|--skills|--models|--self)",
+        ja: "update の対象が不明：{}（使用可能：--all|--skills|--models|--self）"
+    },
+    /// `config` 缺子命令。
+    ErrConfigNeedsSubcommand = {
+        zh: "config 需要子命令：get|set|list|path|edit",
+        en: "config requires a subcommand: get|set|list|path|edit",
+        ja: "config にはサブコマンドが必要です：get|set|list|path|edit"
+    },
+    /// `config get` 需要键名。
+    ErrConfigGetNeedsKey = {
+        zh: "config get 需要键名",
+        en: "config get requires a key name",
+        ja: "config get にはキー名が必要です"
+    },
+    /// `config set` 需要键名。
+    ErrConfigSetNeedsKey = {
+        zh: "config set 需要键名",
+        en: "config set requires a key name",
+        ja: "config set にはキー名が必要です"
+    },
+    /// `config set` 需要值。
+    ErrConfigSetNeedsValue = {
+        zh: "config set 需要值",
+        en: "config set requires a value",
+        ja: "config set には値が必要です"
+    },
+    /// `config` 子命令未知。
+    ErrConfigSubUnknown = {
+        zh: "config 子命令未知：{}（可用 get|set|list|path|edit）",
+        en: "unknown config subcommand: {} (available: get|set|list|path|edit)",
+        ja: "config のサブコマンドが不明：{}（使用可能：get|set|list|path|edit）"
+    },
+
+    // ─────────────── 参数解析告警（T3 第二片；同样本片接入） ───────────────
+    /// 旗标重复给值。
+    WarnFlagRepeated = {
+        zh: "警告：{} 重复给值，取先出现者；忽略 {}",
+        en: "warning: {} was given a value twice; the first one wins, ignoring {}",
+        ja: "警告：{} の値が重複しています。先に現れたものを採用し、{} を無視します"
+    },
+    // ── 审批策略归并告警（`core::tools::approval::policy_from_flags`）──
+    // ★ 为什么连**正文**一起入表（而不是只在 cli 侧加个前缀）：只翻前缀会产出
+    //   「warning: --approval-policy 已显式给出…」这种**半翻译**——比不翻更糟。
+    /// 告警：显式 `--approval-policy` 覆盖了 `-a`。
+    WarnPolicyExplicitOverridesApprove = {
+        zh: "警告：--approval-policy 已显式给出：-a/--approve 被覆盖",
+        en: "warning: --approval-policy was given explicitly: -a/--approve is overridden",
+        ja: "警告：--approval-policy が明示されたため、-a/--approve は上書きされます"
+    },
+    /// 告警：显式 `--approval-policy` 覆盖了 `--no-approve`。
+    WarnPolicyExplicitOverridesNoApprove = {
+        zh: "警告：--approval-policy 已显式给出：--no-approve 被覆盖",
+        en: "warning: --approval-policy was given explicitly: --no-approve is overridden",
+        ja: "警告：--approval-policy が明示されたため、--no-approve は上書きされます"
+    },
+    /// 告警：`-a` 与 `--no-approve` 同给 ⇒ 级联优先。
+    WarnPolicyApproveCascadeWins = {
+        zh: "警告：-a/--approve 与 --no-approve 同给：-a 级联优先（决策 A）",
+        en: "warning: -a/--approve and --no-approve were both given: -a wins the cascade (decision A)",
+        ja: "警告：-a/--approve と --no-approve が同時に指定されています：-a が優先されます（決定 A）"
     },
 }
 
