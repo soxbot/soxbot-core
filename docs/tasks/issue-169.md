@@ -396,7 +396,7 @@ ja 面漏译只由「三面互不相同」+ 人工评审覆盖，**这是明确�
 | `i18n` self-test | rc=0（8 项全过） |
 | `locale-robust` | passed=5 failed=0 violations=0 |
 | `ci-check` | PASS |
-| `negative` | 见 §21（干净树守卫 ⇒ 先提交后复跑） |
+| `negative` | **193 passed / 0 failed / 0 skipped**（提交后复跑，干净树守卫） |
 | `coverage` | **94.79%**（基线 94.79%，**未降**；95% 硬阈值是既有缺口） |
 | `classify-change.sh` | `contract_check=0`（未触不可逆面），`files=5`，`track=light` |
 
