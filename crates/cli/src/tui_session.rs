@@ -1856,6 +1856,24 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 /// 取消后契约仍须入流）。宽限期内只管拉、不判死；到期仍无 ⇒ 认定被卡线程不会有交付。
 const CANCEL_CONTRACT_GRACE: Duration = Duration::from_millis(300);
 
+/// `done`/`failed` 终态提示的**展示窗口**（裁定 #3 双通道：完成/失败要短暂驻留再回
+/// idle，否则用户看不到「✔ 完成」）。
+///
+/// **#168 AC-1/AC-3 残余口径**（业主 2026-10-22 裁定 **A**）：
+/// - **产品值恒为 1200ms，本次一分未改**——`cfg(not(test))` 分支是唯一进产物的分支；
+/// - 测试态取 40ms：AC-1/AC-3 量的是「测试别再空转白等」，而本窗口是**产品有意设计的
+///   等待**，让测试为产品 UX 背锅并不合理。Issue #168 §7 禁止的是「减少 `run_tui`
+///   调用次数」与「放宽/删除断言」，不是禁止缩短**测试态**窗口；
+/// - ★ **不得取 0**：`pending_ack` 置位与「是否到点」的判定在**同一轮迭代**里紧邻执行，
+///   取 0 会让 `AckReturn` 当场触发 ⇒ `Done` 态**一帧都渲染不出来**，等于把要观测的终态
+///   测没了（窗口驻留本身也是被测行为）。40ms ≈ 主循环 16ms poll 的 2–3 帧。
+///
+/// 守卫：`TC-TSF-7`（非 0 + ≥2 帧 + 产品分支仍为 1200ms）。
+#[cfg(not(test))]
+const DONE_ACK_WINDOW: Duration = Duration::from_millis(1200);
+#[cfg(test)]
+const DONE_ACK_WINDOW: Duration = Duration::from_millis(40);
+
 /// #152 T4-A3：取消时的运行态处置（纯逻辑，可测）——置取消旗标、**当场释放**
 /// `running`（线程句柄 detach）、并为在途契约开宽限。返回「此前是否在运行」。
 ///
@@ -4428,9 +4446,9 @@ pub fn run_tui(
                 }
             }
         }
-        // 5) done/failed 展示后回 idle（1.2s 短暂展示，裁定 #3 双通道）
+        // 5) done/failed 展示后回 idle（短暂展示，裁定 #3 双通道；时长见 [`DONE_ACK_WINDOW`]）
         if let Some(t) = pending_ack
-            && t.elapsed() >= Duration::from_millis(1200)
+            && t.elapsed() >= DONE_ACK_WINDOW
         {
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
             pending_ack = None;
@@ -4521,7 +4539,7 @@ pub fn run_tui(
         // + 输入行未变（frame_dirty 已由第二次 resolve_menu 标记）+ 非全屏（全屏有选区/滚动条
         // 等动态元素，不做此优化）+ git 分支缓存未过期。
         // 运行中（running.is_some()）不跳过——spinner 需要动画推进。
-        // pending_ack.is_some() 时不跳过——需要渲染终态提示行（1.2s 展示窗口）。
+        // pending_ack.is_some() 时不跳过——需要渲染终态提示行（展示窗口见 DONE_ACK_WINDOW）。
         // 注意：key != Key::Other 时空闲检查天然不通过（key == Key::Other 条件失败），
         // 渲染一定执行，无需额外标记 frame_dirty。
         if !frame_dirty
@@ -12302,7 +12320,124 @@ mod tc_tsf_tests {
         );
     }
 
-    /// **TC-TSF-6（F4，静态）**：量级只有**单一真源**——不得再出现旧的三套说法。
+    /// **TC-TSF-7（#168 业主裁定 A 的守卫）**：`done`/`failed` 展示窗口的**产品值不得被
+    /// 测试态取值污染**，且测试态取值必须仍然**驻留 ≥1 帧**。
+    ///
+    /// 为什么必须守这两件事：
+    /// - 裁定 A 的授权边界是「**只缩短测试构建**」；若哪天有人把产品分支一起改小，
+    ///   那就是**改产品行为**（业主没批），属于越权 ⇒ 必须变红。
+    /// - 取 0 会让 `pending_ack` 置位与到点判定在同一轮迭代里紧邻成立 ⇒ `AckReturn`
+    ///   当场触发 ⇒ `Done` 态**一帧都渲染不出来**，等于把要观测的终态测没了。
+    #[test]
+    fn tc_tsf_7_done_ack_window_keeps_product_value_and_renders_at_least_one_frame() {
+        // ① 测试态取值必须**非 0**且足够驻留（16ms poll 的至少 2 帧）。
+        assert!(
+            DONE_ACK_WINDOW >= Duration::from_millis(32),
+            "测试态窗口必须非 0 且至少驻留 2 个 poll 周期（否则 Done 态一帧都不渲染）：{DONE_ACK_WINDOW:?}"
+        );
+        assert!(
+            DONE_ACK_WINDOW <= Duration::from_millis(200),
+            "测试态窗口仍需「短暂」，否则又把 AC-1/AC-3 的时间吃回去：{DONE_ACK_WINDOW:?}"
+        );
+        // ② 产品分支（`cfg(not(test))`）必须是 1200ms——机械核验源码里该分支的取值，
+        //    而不是核验 `DONE_ACK_WINDOW` 自己（测试构建下拿到的是测试态值，自指无效）。
+        let src = include_str!("tui_session.rs");
+        let body = src
+            .split("mod tc_tsf_tests {")
+            .next()
+            .expect("文件必有非测试区");
+        let prod = body
+            .split("#[cfg(not(test))]")
+            .nth(1)
+            .expect("必须存在产品分支（cfg(not(test))）");
+        let prod_line = prod
+            .lines()
+            .find(|l| l.contains("DONE_ACK_WINDOW"))
+            .expect("产品分支必须定义 DONE_ACK_WINDOW");
+        assert!(
+            prod_line.contains("from_millis(1200)"),
+            "产品展示窗口必须仍是 1200ms（裁定 A 只授权改测试态）：{prod_line}"
+        );
+    }
+
+    /// **TC-TSF-8（#168 裁定 A 的风险侧守卫）**：窗口到期后的**自动出队**链路仍通。
+    ///
+    /// ★ 定位说明（首版写错过两次，记于此，省后人一次复现）：
+    /// 1. 首版断言「`✔ 完成` 上屏」——**恒假**：`render.rs` 的 `busy` 口径把
+    ///    `Idle`/`Done`/`Failed` 全归为非 busy（pi `embedWorkingStatus` 只在运行中挂状态段），
+    ///    `Done` 态**本就不画状态段**（实测红，与窗口无关）。
+    /// 2. 第二版让第一轮 runner **立即返回**——**假守卫**：那样第二轮根本进不了队列
+    ///    （直接提交），出队分支从未被执行，去掉 `pending_ack` 置位它照样绿。
+    ///
+    /// 故本条的**必备前提是「第一轮真的跑着」**，第二轮才会入队，`pending_ack` 到期后的
+    /// 出队分支才被真正执行。变异验证：删掉 `pending_ack = Some(...)` 置位 ⇒ 本条**红**。
+    ///
+    /// 窗口**取值**本身的守卫是 `TC-TSF-7`（压到 0 时它红、本条按设计不红）。
+    #[test]
+    fn tc_tsf_8_ack_window_path_still_dequeues() {
+        let mut backend = MockBackend::new(
+            text_keys("第一")
+                .into_iter()
+                .chain([Key::Enter])
+                // 第二轮键在**第一轮仍在跑**时到达 ⇒ 必然入队（不是直接提交）。
+                .chain(text_keys("第二"))
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            // 第一轮必须先「在跑」足够久，后到的输入才会入队而**不是**被当作空闲提交。
+            if goal == "第一" {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: format!("── 交付契约 ──\n① 结论：{goal}\n"),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let seen = goals.lock().unwrap().clone();
+        // 前提门（防空转成假守卫）：第二轮必须**真的入过队**，否则下面的断言无意义。
+        assert!(
+            backend.frames_contain("排队第 1 位") || backend.frames_contain("排队第1位"),
+            "前提不成立：第二轮未进入排队（本轮断言将失去意义）：{seen:?}"
+        );
+        assert!(
+            seen.contains(&"第一".to_string()) && seen.contains(&"第二".to_string()),
+            "展示窗口到期必须回 idle 并自动出队：{seen:?}"
+        );
+    }
+
+    /// **TC-TSF-6**：`IDLE_EXIT` 单一真源（旧实现四套说法互相矛盾）。
     ///
     /// 旧状态（Issue #168 E5）：行内注释「30 帧 ≈1s」、另一处「2000 帧 × 2ms ≈ 4s」、
     /// 提交信息「≈8s」、实际代码 `4000`，四者互相矛盾。判据：源码里 `4000`/`2000`
