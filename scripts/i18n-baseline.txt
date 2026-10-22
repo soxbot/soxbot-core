@@ -1,0 +1,16 @@
+# i18n 裸 CJK 界面文案基线棘轮（Epic #169 T2 / AC-5）
+#
+# 判据：实测 > 基线 ⇒ FAIL；实测 < 基线 ⇒ PASS 但要求下调本文件；== ⇒ PASS。
+# 棘轮只能往下走。每次迁移一批文案，就把 total 与对应 crate 分项下调。
+#
+# 计数口径：crates/*/src/**/*.rs 中，位于字符串字面量内、且不在下列豁免区内的 CJK 行
+#   （豁免：#[cfg(test)] 模块体 / tracing·panic·assert·expect·unwrap_or 等诊断面宏 / 注释）。
+# 详细判据与反假守卫见 scripts/check-i18n-hardcoded.py 头部文档。
+#
+# 基线建立：2026-10-22（Epic #169 T2 落地时实测）
+total=1230
+cli=490
+core=436
+protocol=6
+runtime=247
+shell-tui=51

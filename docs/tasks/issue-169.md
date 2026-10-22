@@ -78,3 +78,122 @@ $ grep -rn 'TC-I18N' --include='*.rs' --include='*.md' --include='*.sh' . | grep
 - **未做 issue-reviewer 评审**（Epic 规模，按规范 §10 适用）。
 - **未在 issue 里承诺工期** —— 1285 行迁移量按 crate 三批切分，实际按门禁节奏。
 - **未验证 Windows / Linux 的界面渲染差异** —— 文案迁移本身不应引入平台差异，但 CJK 宽度对齐在 `shell-tui` 渲染层已有既有逻辑，迁移时需回归。
+
+---
+
+# 实施记录（T1 / T2 已落地，2026-10-22）
+
+> 业主裁定「开始」后进入迭代执行模式。本轮只做 **T1 + T2**（地基），T3–T8 未动。
+
+## 9. T1：消息目录骨架
+
+**落点**
+
+| 项 | 内容 |
+|---|---|
+| 模块形态 | `crates/core/src/i18n.rs` → **`crates/core/src/i18n/`**（`mod.rs` + `messages.rs`），`git mv` 保留历史 |
+| 消息目录 | `crates/core/src/i18n/messages.rs`（新增，`enum Key` 8 个变体 + `get`/`arity`/`render`） |
+| 消费面 | `Source::key()` 新增；`Source::label()` 改为 `key().get(Lang::Zh)`（**调用面不破坏**）；新增 `Source::label_in(lang)`；`Resolved::summary()` 改为走文案表且**跟随生效语言** |
+
+**为什么 `enum Key` + 双层穷尽 `match`**：新增变体不写三面 ⇒ `match` 不穷尽 ⇒ 编译失败（AC-2）；键名拼错 ⇒ 变体不存在 ⇒ 编译失败（AC-1）。两条都由编译器保证，不靠测试追。
+
+**AC-6 的诚实边界**：模板是运行时按语言选取的，`format!` 的编译期参数检查**用不上**（它要求字面量模板）。改为两条机械保证：
+
+1. `Key::arity()` 声明参数个数，`render()` 个数不符 ⇒ **panic**（响亮失败，绝不静默输出 `{}`）；
+2. 测试遍历全部键 × 三种语言，断言「模板 `{}` 个数 == 声明 arity」且三语一致。
+
+## 10. T2：硬编码扫描门禁
+
+**落点**
+
+| 项 | 内容 |
+|---|---|
+| 扫描器 | `scripts/check-i18n-hardcoded.py`（新增） |
+| 基线棘轮 | `scripts/i18n-baseline.txt`（新增，`total=1230` + 分 crate） |
+| 接线 | `scripts/classify-change.sh`：`GATE_ORDER` 增 `i18n`；`gates_for_path` 对 `crates/*` 挂 `i18n` |
+| 不进 `GATES_ALL` | 沿用 **`negative` 先例**（AGENTS.md §1「轻轨不新增门禁」）：`EXPECTED_GATE_COUNT` **维持 10** |
+
+**为什么是棘轮而不是「=0」**：存量 1230 行，若门禁直接要求 `=0`，落地当天即红，会阻断所有提交（包括 T3–T5 迁移自身）。棘轮语义：**实测 > 基线 ⇒ FAIL；< 基线 ⇒ PASS 但要求下调基线；== ⇒ PASS**。
+
+**反假守卫（R3，缺一不可）**：`--self-test` 四项
+
+1. **工具有效性自证**：已知含中文的样本必须扫到非零（立项教训：`grep -P` / `rg` 缺失时静默返回 0，与「真的没有」不可区分）；
+2. **反向验证**：在真实树副本上注入一条违禁中文 ⇒ 必须变红；
+3. **豁免面验证**：`cfg(test)` 内与诊断宏内的中文**不得**计入（防误伤）；
+4. **空扫描面识别**：0 个受管文件必须判 FAIL（不得「没扫到所以通过」）。
+
+## 10.5 自查发现的两个真缺陷（都是我先写错、再自己抓到）
+
+| # | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| 1 | **诊断宏清单过宽**：把 `format!` / `println!` / `eprintln!` / `write!` 当诊断面豁免 | 实测从 1226 **骤降到 497 行** —— 相当于**放行七成界面文案**，门禁形同虚设。这是「假豁免」失效形态，比没有门禁更危险 | 收窄到**只收面向开发者**的宏。判定标准：这条中文翻成英文后**终端用户会看到不同文字吗**？会 ⇒ 必须计数 |
+| 2 | **路径宏漏豁免**：`diag_lines` 正则只匹配裸调用 `panic!(…)` | `tracing::info!(…)` 等**整类漏豁免**（`tracing` 后面是 `::` 而非括号），日志中文被误计为界面文案 | 正则支持 `name(::ident)*` 路径形态；self-test 第 3 项抓到的 |
+| 3 | **报告指错地方**：失败时列「行数最多的 8 个文件」（绝对量） | 注入到 `core/lib.rs` 时指向 `tui_session.rs` 等存量大头 —— **排障指错文件** | 改为按「本 crate 超基线」筛选并标注 crate 增量 |
+
+★ **教训**：`i18n` 门禁第一次写出来时 self-test 就红了（第 3 项），而「数字从 1226 掉到 497」是靠**人工对比基线**才发现的 —— 说明 self-test 覆盖不到「豁免面过宽」这种失效形态。**豁免清单每加一项，都必须问「它会不会是界面文案的主要载体」。**
+
+## 11. 基线数字与本 Issue §1.4 的差异（诚实登记）
+
+| 口径 | 总数 | 文件 | 说明 |
+|---|---|---|---|
+| 本 Issue §1.4 立案值 | 1285 | 74 | 早期脚本，**未豁免诊断宏** |
+| 不豁免诊断宏（本轮原型复现） | 1302 | 74 | 与 1285 相差 17 行，系早期脚本细节差异，**未逐行对齐** |
+| **门禁口径（§4.4 豁免诊断宏后）** | **1230** | **70** | ✅ 本轮采用，写入 `i18n-baseline.txt` |
+
+文件数 74（不豁免）与 Issue 一致；豁免后 70。**差异根因是口径而非代码变化** —— 两种口径都已在脚本头部写明，可复跑复核。
+
+## 12. TC 覆盖对照
+
+| TC | 对应 AC | 落点 | 状态 |
+|---|---|---|---|
+| `TC-I18N-1` | AC-1 | `messages::tests::all_keys_are_listed`（穷尽 match + 无重复） | ✅ |
+| `TC-I18N-2` | AC-2 | `every_key_has_all_three_languages` + `translated_keys_actually_differ_across_languages`（防「复制中文当译文」） | ✅ |
+| `TC-I18N-3` | AC-3 | `render_uses_the_requested_language` + cli `t173_settings_shows_lang_with_source` 新增 zh/ja 端到端断言 | ✅ |
+| `TC-I18N-4` | AC-4 | `invalid_config_lang_falls_back_and_is_reported`（三语任一都点名原值+回落+值域） | ✅ |
+| `TC-I18N-5` | AC-5 | `scripts/check-i18n-hardcoded.py --self-test`（4 项反假守卫） | ✅ |
+| `TC-I18N-6` | AC-6 | `render_panics_on_wrong_arity` + `placeholder_count_matches_declared_arity_in_all_languages` + `templates_have_no_braces_besides_placeholders` | ✅ |
+| `TC-I18N-7` | AC-7 | 工具返回文本迁移（T4） | ⬜ 未做 |
+| `TC-I18N-8` | AC-8 | prompt 前缀不漂移 | ✅ 既有断言未动（`language_directive_is_english_and_follows_user_input` 全绿） |
+| `TC-I18N-9` | AC-9 | `gate.sh coverage` | 见 §13 |
+| `TC-I18N-10` | AC-10 | `zh_summary_is_byte_identical_to_first_cut`（逐字比对第一刀原文） | ✅ |
+
+## 13. 门禁与变异验证记录
+
+**门禁**
+
+| 门禁 | 结果 |
+|---|---|
+| `unit`（core） | 552 passed（基线 544，新增 8） |
+| `unit`（cli） | 286 passed |
+| `unit`（workspace 全量） | 全绿 |
+| `i18n` 判定 | rc=0（1230 == 基线 1230） |
+| `i18n` self-test | rc=0（4 项全过） |
+| `locale-robust` | PASS（violations=0） |
+| `ci-check` | PASS |
+| `check-contract-compat.sh` | passed=2 failed=0（`contract_check=1`，因动 `classify-change.sh`） |
+| `classify-change.sh --self-test` | 7/7 passed |
+| `coverage` | 见下 |
+
+**变异验证（证明守卫不是恒真）**
+
+| 变异 | 期望 | 实测 |
+|---|---|---|
+| A：`SummaryPlain` 的 ja 面改成中文 | 漏译被抓 | ✅ `translated_keys_actually_differ_across_languages` + `render_uses_the_requested_language` 双红 |
+| B：zh 面少一个 `{}` | 占位符漂移被抓 | ✅ 3 条红（含 AC-10 逐字比对） |
+| C：`arity` 声明改错 2→1 | 声明漂移被抓 | ✅ 3 条红 |
+| D：`Key::ALL` 删一项 | 编译器拦住 | ✅ `E0308` 编译失败 |
+| E：`summary()` 写死 `Lang::Zh` | AC-3 被抓 | ✅ cli `t173_settings_shows_lang_with_source` 红 |
+| F：`SourcePlatform` 的 en 面返回中文 | 漏译被抓 | ✅ `translated_keys_actually_differ_across_languages` 红 |
+| G：真实树注入一行中文 | i18n 门禁变红 | ✅ rc=1，且点名 `core +1` |
+| H：`classify-change` 自测期望改回旧值 | 自测变红 | ✅ rc=1 |
+
+**AC-10 差异登记（措辞变更，逐条）**
+
+| 位置 | 改动前 | 改动后（`lang=zh`） | 说明 |
+|---|---|---|---|
+| `Resolved::summary()` | `zh（来源：LC_ALL）` | `zh（来源：LC_ALL）` | **逐字不变**（`zh_summary_is_byte_identical_to_first_cut` 钉住） |
+| `Resolved::summary()`（非法值） | `zh（来源：config.lang；值「fr」不在值域 zh/en/ja ⇒ 已回落 en）` | 同左 | **逐字不变** |
+| `summary()`（`lang=en`） | 中文 | `en (source: LC_ALL)` | **新增行为**（AC-3），中文面不受影响 |
+| `summary()`（`lang=ja`） | 中文 | `ja（ソース：LC_ALL）` | **新增行为**（AC-3） |
+
+★ 关键：**`lang=zh` 的用户看到的一字未变**，这正是 AC-10 护栏的意义。

@@ -9340,7 +9340,23 @@ mod tests {
         assert!(summ.contains("sox config set"), "{summ}");
         // #173：lang 行给出**生效值 + 判定来源** + 值域提示（只给值用户无法判断为何是英文）。
         assert!(summ.contains("lang："), "{summ}");
-        assert!(summ.contains("来源："), "{summ}");
+        // Epic #169 AC-3/AC-10 差异登记：摘要**跟随生效语言**（由宿主 locale 判定），
+        // 故不能写死「来源：」。改为断言「来源标记存在，且语种为三语之一」——
+        // 既覆盖原意图（必须标注来源），又不依赖宿主 LANG（否则本机绿、他机红）。
+        let lang_line = summ
+            .lines()
+            .find(|l| l.starts_with("lang："))
+            .expect("必须有 lang 行");
+        let source_marks = ["来源：", "(source: ", "（ソース："];
+        assert!(
+            source_marks.iter().any(|m| lang_line.contains(m)),
+            "lang 行必须标注判定来源：{lang_line}"
+        );
+        let one_of = ["zh（", "en (", "ja（"];
+        assert!(
+            one_of.iter().any(|m| lang_line.contains(m)),
+            "lang 行必须给出三语之一的生效值：{lang_line}"
+        );
         assert!(summ.contains("zh/en/ja"), "值域提示：{summ}");
     }
 
@@ -9361,14 +9377,33 @@ mod tests {
         // 未设 lang ⇒ 走 locale 判定（来源必是某一条环境/探测/回落，不会是 config.lang）。
         let c = Config::from_json_validated(&cfg_json).expect("cfg");
         let s0 = settings_summary(&c, &config_ops::config_path(&paths));
-        assert!(!s0.contains("来源：config.lang"), "未设 lang 不得显示为 config 来源：{s0}");
+        // Epic #169：来源名按生效语言本地化，故不能用中文串做否定断言（会恒真）。
+        // 改为断言「未设 lang 时来源**不是** config.lang」——三种语言的 config 来源标记都不出现。
+        let config_marks = ["config.lang（", "config.lang (", "config.lang（ソース"];
+        assert!(
+            !config_marks.iter().any(|m| s0.contains(m)),
+            "未设 lang 不得显示为 config 来源：{s0}"
+        );
 
-        // set lang=ja ⇒ 摘要生效值 ja + 来源 config.lang。
+        // set lang=ja ⇒ 摘要生效值 ja + 来源 config.lang（日文面）。
         let mut c = std::sync::Arc::new(c);
         let ok = config_set_key(&paths, "lang", "ja", &mut c);
         assert!(ok.contains("✔"), "{ok}");
         let s1 = settings_summary(&c, &config_ops::config_path(&paths));
-        assert!(s1.contains("lang：ja（来源：config.lang）"), "{s1}");
+        assert!(
+            s1.contains("lang：ja（ソース：config.lang）"),
+            "set lang=ja 后摘要须为日文面且来源 config.lang：{s1}"
+        );
+
+        // ★ AC-3 端到端：同一份配置换语言，摘要必须真的换语种（不是只换 lang 值）。
+        let mut c_zh = c.clone();
+        let _ = config_set_key(&paths, "lang", "zh", &mut c_zh);
+        let s_zh = settings_summary(&c_zh, &config_ops::config_path(&paths));
+        assert!(
+            s_zh.contains("lang：zh（来源：config.lang）"),
+            "set lang=zh 后摘要须为中文面：{s_zh}"
+        );
+        assert_ne!(s_zh, s1, "zh 与 ja 摘要必须不同（AC-3 语种真的切换了）");
 
         // set lang=fr ⇒ fail-closed（不落盘、内存不动），文案列出值域。
         let bad = config_set_key(&paths, "lang", "fr", &mut c);

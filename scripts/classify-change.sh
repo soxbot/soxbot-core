@@ -61,7 +61,11 @@ scripts/sync-standard.sh
 # `negative`（Issue #87 方案 C）：全量负例回放（scripts/negative-tests.sh），仅 scripts/** 变更触发
 #   （非 scripts 变更不触发）；**不进** gate.sh all 的 GATES_ALL（全量门禁计数维持 10）。
 #   运行说明：negative-tests.sh 有干净树守卫 ⇒ 触发时须在**已提交树**上跑（先提交、后复跑）。
-GATE_ORDER='unit coverage conformance locale-robust standard ci-check negative'
+# `i18n`（Epic #169 T2 / AC-5）：裸中文界面文案棘轮扫描（scripts/check-i18n-hardcoded.py），
+#   仅 `crates/*` 变更触发（只有 crate 源码会出现界面文案）；**同样不进** GATES_ALL
+#   （全量门禁计数维持 10 —— AGENTS.md §1「轻轨不新增门禁」，沿用 negative 先例）。
+#   运行：`python3 scripts/check-i18n-hardcoded.py`（判定）+ `--self-test`（反假守卫，R3 必跑）。
+GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative'
 
 PASSED=0
 FAILED=0
@@ -125,6 +129,10 @@ gates_for_path() {
   local path="${1}" acc=""
   case "${path}" in
   crates/* | proto/* | tests/* | Cargo.toml | Cargo.lock) acc="${acc} unit coverage" ;;
+  esac
+  # i18n（Epic #169 T2）：crate 源码变更即扫裸中文棘轮（proto/tests/Cargo.toml 不含界面文案）。
+  case "${path}" in
+  crates/*) acc="${acc} i18n" ;;
   esac
   case "${path}" in
   proto/* | crates/protocol/* | crates/protocol/tests/conformance/*) acc="${acc} conformance" ;;
@@ -314,12 +322,12 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
 
 printf 'INFO  self-test：七例逐项比对\n'
 assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'unit,coverage,conformance,ci-check' '1'
-assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check' '1'
+assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check' '1'
 assert_case '④无改动' '' '0' 'none' '0'
 assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check,negative' '1'
 # ⑥⑦：**含 `*` 的敏感面模式**（Issue #127）——引号化 pattern 会使这两例全灭。
-assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'unit,coverage,ci-check' '1'
+assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'unit,coverage,ci-check,i18n' '1'
 assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check,negative' '1'
 
 if [ "${FAILED}" -eq 0 ]; then

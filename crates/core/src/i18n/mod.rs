@@ -35,6 +35,10 @@
 
 use std::process::Command;
 
+pub mod messages;
+
+pub use messages::Key;
+
 /// 模块名（`core::lib::MODULES` 同款惯例）。
 pub const NAME: &str = "i18n";
 
@@ -241,17 +245,33 @@ pub enum Source {
 }
 
 impl Source {
+    /// 该来源对应的文案键（**单一真源**：`label` 与扫描门禁共用）。
+    #[must_use]
+    pub fn key(self) -> Key {
+        match self {
+            Source::Config => Key::SourceConfig,
+            Source::LcAll => Key::SourceLcAll,
+            Source::LcMessages => Key::SourceLcMessages,
+            Source::Lang => Key::SourceLang,
+            Source::Platform => Key::SourcePlatform,
+            Source::Default => Key::SourceDefault,
+        }
+    }
+
     /// 展示名（`/settings` 用）。
+    ///
+    /// ★ **保留无参形态**（第一刀的调用面不破坏）：标识符类来源（`config.lang` /
+    ///   `LC_ALL` / `LC_MESSAGES` / `LANG`）三语同形，故 zh 面与原文一致；
+    ///   需要按语言取词时用 [`Source::label_in`]。
     #[must_use]
     pub fn label(self) -> &'static str {
-        match self {
-            Source::Config => "config.lang",
-            Source::LcAll => "LC_ALL",
-            Source::LcMessages => "LC_MESSAGES",
-            Source::Lang => "LANG",
-            Source::Platform => "平台探测",
-            Source::Default => "回落",
-        }
+        self.key().get(Lang::Zh)
+    }
+
+    /// 按语言取展示名（Epic #169 AC-3）。
+    #[must_use]
+    pub fn label_in(self, lang: Lang) -> &'static str {
+        self.key().get(lang)
     }
 }
 
@@ -274,16 +294,24 @@ impl Resolved {
     }
 
     /// 供 `/settings` 的一行摘要（含来源；非法值显式标注）。
+    ///
+    /// ★ **语种由生效语言决定**（AC-3 / AC-4）：`lang=en` 时整行英文。
+    ///   非法值回落时，摘要用**回落后的语言**书写，并显式标出已回落。
     #[must_use]
     pub fn summary(&self) -> String {
+        let lang = self.lang;
+        let source = self.source.label_in(lang);
         match &self.invalid {
-            Some(raw) => format!(
-                "{}（来源：{}；值「{raw}」不在值域 {} ⇒ 已回落 en）",
-                self.lang.tag(),
-                self.source.label(),
-                Lang::ALL.map(Lang::tag).join("/")
+            Some(raw) => Key::SummaryInvalidFallback.render(
+                lang,
+                &[
+                    lang.tag(),
+                    source,
+                    raw,
+                    &Lang::ALL.map(Lang::tag).join("/"),
+                ],
             ),
-            None => format!("{}（来源：{}）", self.lang.tag(), self.source.label()),
+            None => Key::SummaryPlain.render(lang, &[lang.tag(), source]),
         }
     }
 }
@@ -428,13 +456,62 @@ mod tests {
     }
 
     /// ★ 关键语义：**非法 config 值不得静默**——回落 en 且留痕（`/settings` 可见）。
+    ///
+    /// ★ Epic #169 AC-10 差异登记：摘要文案**跟随生效语言**（此处 `fr` ⇒ 回落 `en`
+    ///   ⇒ 英文书写），故断言从旧中文串 `"已回落 en"` 改为「三语任一都不静默」的
+    ///   语义断言：**三种语言下都点名原值、都点明已回落**。测试意图不变。
     #[test]
     fn invalid_config_lang_falls_back_and_is_reported() {
         let r = EnvSource::fixed(Some("fr"), Some("zh_CN"), None, None, None).resolve();
         assert_eq!(r.lang, Lang::En, "列表外回落 en");
         assert_eq!(r.source, Source::Config);
         assert_eq!(r.invalid.as_deref(), Some("fr"));
-        assert!(r.summary().contains("已回落 en"), "{}", r.summary());
+        let s = r.summary();
+        // 生效语言是 en ⇒ 英文摘要，且必须：点名原值 fr、点明回落、给出值域。
+        assert!(s.contains("fr"), "摘要必须点名非法原值：{s}");
+        assert!(s.contains("fell back to en"), "摘要必须点明已回落：{s}");
+        assert!(s.contains("zh/en/ja"), "摘要必须给出值域：{s}");
+    }
+
+    /// AC-10 护栏（Epic #169）：**`lang=zh` 时中文用户看到的摘要不变**。
+    ///
+    /// 这是「迁移到文案表不得顺手改坏中文面」的机械证据 —— 逐字比对第一刀的原文。
+    #[test]
+    fn zh_summary_is_byte_identical_to_first_cut() {
+        let cases = [
+            (
+                EnvSource::fixed(Some("zh"), None, None, None, None).resolve(),
+                "zh（来源：config.lang）",
+            ),
+            (
+                EnvSource::fixed(None, Some("zh_CN.UTF-8"), None, None, None).resolve(),
+                "zh（来源：LC_ALL）",
+            ),
+            (
+                EnvSource::fixed(None, None, Some("zh_CN"), None, None).resolve(),
+                "zh（来源：LC_MESSAGES）",
+            ),
+            (
+                EnvSource::fixed(None, None, None, Some("zh_CN"), None).resolve(),
+                "zh（来源：LANG）",
+            ),
+            (
+                EnvSource::fixed(None, None, None, None, Some("zh_CN")).resolve(),
+                "zh（来源：平台探测）",
+            ),
+            (
+                EnvSource::fixed(Some("zh"), None, None, None, Some("en_US")).resolve(),
+                "zh（来源：config.lang）",
+            ),
+        ];
+        for (r, want) in cases {
+            assert_eq!(r.lang, Lang::Zh);
+            assert_eq!(
+                r.summary(),
+                want,
+                "lang=zh 的摘要必须与第一刀逐字一致（AC-10 护栏）"
+            );
+        }
     }
 
     /// 环境变量里的**不支持**语言不阻断判定链（继续往下找，而不是直接回落）。

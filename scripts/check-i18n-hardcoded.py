@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""i18n 裸 CJK 界面文案扫描器（Epic #169 T2 / AC-5）。
+
+判据
+----
+受管模块（`crates/*/src/**/*.rs`）内「裸中文字面量」行数 **不得超过基线棘轮**
+（`scripts/i18n-baseline.txt`）：
+
+* 实测 > 基线 ⇒ **FAIL**（新增硬编码）；
+* 实测 < 基线 ⇒ **PASS 但提示下调基线**（棘轮只能往下走）；
+* 实测 == 基线 ⇒ PASS。
+
+计数口径（**与 Issue #169 §1.4 一致，可复核**）
+------------------------------------------------
+计数单位 = **行**（一行含多个中文字面量只计 1）。纳入计数：
+`crates/*/src/**/*.rs` 中，位于**字符串字面量**内、且该行不在下列豁免区内的 CJK 行。
+
+显式豁免（Issue #169 §4.4，**均在此处登记，不做隐式放过**）
+
+1. `#[cfg(test)]` 模块体（测试内中文断言保留）；
+2. 诊断面宏的实参：`tracing::*` / `panic!` / `assert!` / `assert_eq!` /
+   `assert_ne!` / `debug_assert*!` / `expect` / `unwrap_or*` / `unreachable!` /
+   `todo!` / `unimplemented!` —— 面向开发者，翻译会妨碍 `grep` 排障；
+3. 注释（`//` 与 `/* */`，含嵌套块注释）—— 注释不是界面文案。
+
+反假守卫（R3 强制，**缺一不可**）
+---------------------------------
+* `--self-test`：在**临时副本**上注入一条违禁中文 ⇒ 扫描器必须**非零退出并指名行号**；
+  同时用一条**已知非零**的样本断言扫描器真的能扫到东西（工具有效性自证 ——
+  立项时 `grep -P` / `rg` 缺失静默返回 0 的教训，见 Issue #169 §1.4 与台账 §3）；
+* 扫描器对**空扫描面**（0 个 .rs 文件）判 FAIL，不得「没扫到东西所以通过」。
+
+用法
+----
+    python3 scripts/check-i18n-hardcoded.py                # 判定（默认）
+    python3 scripts/check-i18n-hardcoded.py --report       # 只报告，不判定
+    python3 scripts/check-i18n-hardcoded.py --self-test    # 反向验证（AC-5 必跑）
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# CJK 统一区间：平假名/片假名（日文）+ 汉字 + 兼容汉字。
+# 日文假名必须纳入：若只扫汉字，日文文案会被漏计（反之亦然）。
+CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+# 诊断面宏/函数（实参内的中文不计数）。见模块文档「显式豁免」第 2 条。
+#
+# ★★ 收窄理由（自查发现的严重缺陷，务必保持收窄）★★
+#   本清单**只收「面向开发者」**的宏/函数。`format!` / `println!` / `eprintln!` /
+#   `write!` / `writeln!` / `print!` / `eprint!` / `format_args!` **一律不得列入**：
+#   它们正是**界面文案的主要载体**（`format!("已运行 {}s", x)`、`eprintln!("工具错误…")`、
+#   `write!(out, "已写入…")`）。曾误把 `format` 等列入豁免，实测从 1226 行骤降到 497 行
+#   —— 等于把七成界面文案放行，门禁形同虚设。这是「假豁免」失效形态，比没有门禁更危险。
+#
+#   判定标准：这条中文若被翻译成英文，**终端用户会看到不同文字吗**？
+#   会 ⇒ 属界面文案，必须计数；只有排障时才看得见 ⇒ 才可豁免。
+DIAG_NAMES = (
+    "tracing",
+    "panic",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "expect",
+    "expect_err",
+    "unwrap_or",
+    "unwrap_or_else",
+    "unwrap_or_default",
+    "unwrap_or_insert",
+    "unreachable",
+    "todo",
+    "unimplemented",
+    "dbg",
+)
+
+BASELINE_FILE = os.path.join(ROOT, "scripts", "i18n-baseline.txt")
+
+
+def _line_index(text: str):
+    """返回 pos→0-based 行号 的查询函数。"""
+    starts = [0]
+    for i, ch in enumerate(text):
+        if ch == "\n":
+            starts.append(i + 1)
+
+    def line_of(pos: int) -> int:
+        lo, hi = 0, len(starts) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if starts[mid] <= pos:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    return line_of
+
+
+def lex(src: str):
+    """把源码拆成「代码骨架」与「字符串表」。
+
+    * 代码骨架 `clean`：与 `src` **等长同换行结构**；注释被抹为空格、字符串内容被抹为 `S`。
+      这样按字符偏移定位的括号 / 宏扫描不会被字符串内容干扰。
+    * 字符串表 `strings`：`[(起始行号, 内容, 内容是否为原始串)]`。
+
+    支持：行注释、块注释（**可嵌套**）、普通串（含 `\\` 转义）、raw 串（`r"…"` /
+    `r#"…"#` / `br#"…"#`，任意数量 `#`）、字符字面量与生命周期标注。
+    """
+    out: list[str] = []
+    strings: list[tuple[int, str]] = []
+    i, n, line = 0, len(src), 0
+    while i < n:
+        c = src[i]
+
+        # ---- 行注释 ----
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        # ---- 块注释（Rust 允许嵌套）----
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            out.append(" ")
+            out.append(" ")
+            i += 2
+            while i < n and depth:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    out.append(" ")
+                    out.append(" ")
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    out.append(" ")
+                    out.append(" ")
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                        line += 1
+                    else:
+                        out.append(" ")
+                    i += 1
+            continue
+
+        # ---- raw 字符串：r"…" / r#"…"# / br"…" / br#"…"# ----
+        m = re.match(r'(b?r)(#*)(")', src[i:])
+        if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            hashes = m.group(2)
+            start_line = line
+            close = '"' + hashes
+            j = i + len(m.group(1)) + len(hashes) + 1
+            body: list[str] = []
+            while j < n and not src.startswith(close, j):
+                if src[j] == "\n":
+                    line += 1
+                body.append(src[j])
+                j += 1
+            j += len(close)
+            strings.append((start_line, "".join(body)))
+            for ch in src[i:j]:
+                out.append("\n" if ch == "\n" else "S")
+            i = j
+            continue
+
+        # ---- 普通字符串 ----
+        if c == '"':
+            start_line = line
+            j = i + 1
+            body = []
+            while j < n:
+                if src[j] == "\\" and j + 1 < n:
+                    body.append(src[j])
+                    body.append(src[j + 1])
+                    if src[j + 1] == "\n":
+                        line += 1
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    j += 1
+                    break
+                if src[j] == "\n":
+                    line += 1
+                body.append(src[j])
+                j += 1
+            strings.append((start_line, "".join(body)))
+            for ch in src[i:j]:
+                out.append("\n" if ch == "\n" else "S")
+            i = j
+            continue
+
+        # ---- 字符字面量 / 生命周期标注 ----
+        if c == "'":
+            if i + 1 < n and src[i + 1] == "\\":
+                j = i + 2
+                while j < n and src[j] != "'":
+                    j += 1
+                j = min(j + 1, n)
+            elif i + 2 < n and src[i + 2] == "'":
+                j = i + 3
+            else:
+                j = i + 1  # 生命周期：'a
+            for ch in src[i:j]:
+                out.append("\n" if ch == "\n" else "S")
+            i = j
+            continue
+
+        if c == "\n":
+            line += 1
+        out.append(c)
+        i += 1
+
+    return "".join(out), strings
+
+
+def cfg_test_lines(clean: str) -> set[int]:
+    """`#[cfg(test)]` 覆盖的行号集合（属性行 → 其模块体末尾）。"""
+    line_of = _line_index(clean)
+    bad: set[int] = set()
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", clean):
+        k = m.end()
+        while k < len(clean) and clean[k] not in "{;":
+            k += 1
+        if k >= len(clean) or clean[k] != "{":
+            continue
+        depth = 0
+        j = k
+        while j < len(clean):
+            if clean[j] == "{":
+                depth += 1
+            elif clean[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        last = line_of(min(j, len(clean) - 1))
+        for ln in range(line_of(m.start()), last + 1):
+            bad.add(ln)
+    return bad
+
+
+def diag_lines(clean: str) -> set[int]:
+    """诊断面宏 / 函数的实参覆盖行号集合。
+
+    ★ 必须同时覆盖两种调用形态（自查发现的漏豁免，勿回退）：
+      * 裸调用：`panic!(...)`、`assert_eq!(...)`、`.expect(...)`；
+      * **路径调用**：`tracing::info!(...)`、`tracing::warn!(...)`、`std::panic::panic_any!(...)`。
+        早期实现只写了 `\\b<name>\\b\\s*!?\\s*[(\\[{]`，`tracing::info!` 里 `tracing` 后面是
+        `::` 而非括号 ⇒ **整类 tracing 日志漏豁免**（self-test 的「豁免面」用例抓到）。
+    """
+    line_of = _line_index(clean)
+    bad: set[int] = set()
+    for name in DIAG_NAMES:
+        # 允许 `name` 后面跟任意多段 `::ident`（路径形态），再接可选 `!` 与开括号。
+        pat = re.compile(
+            r"\b"
+            + re.escape(name)
+            + r"\b(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*\s*!?\s*[\(\[{]"
+        )
+        for m in pat.finditer(clean):
+            k = m.end() - 1
+            open_ch = clean[k]
+            close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
+            depth = 0
+            j = k
+            while j < len(clean):
+                if clean[j] == open_ch:
+                    depth += 1
+                elif clean[j] == close_ch:
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            last = line_of(min(j, len(clean) - 1))
+            for ln in range(line_of(m.start()), last + 1):
+                bad.add(ln)
+    return bad
+
+
+def scan_file(path: str) -> dict[int, str]:
+    """返回 {行号(1-based): 该行首个命中的字面量}。"""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        src = fh.read()
+    clean, strings = lex(src)
+    skip = cfg_test_lines(clean) | diag_lines(clean)
+    hits: dict[int, str] = {}
+    for ln0, body in strings:
+        if ln0 in skip:
+            continue
+        if CJK.search(body):
+            hits.setdefault(ln0 + 1, body.strip())
+    return hits
+
+
+def managed_files(root: str) -> list[str]:
+    """受管扫描面：`crates/*/src/**/*.rs`（排除 `target/`）。"""
+    found: list[str] = []
+    crates = os.path.join(root, "crates")
+    if not os.path.isdir(crates):
+        return found
+    for crate in sorted(os.listdir(crates)):
+        src = os.path.join(crates, crate, "src")
+        if not os.path.isdir(src):
+            continue
+        for dirpath, _dirnames, filenames in os.walk(src):
+            if os.sep + "target" in dirpath:
+                continue
+            for fn in sorted(filenames):
+                if fn.endswith(".rs"):
+                    found.append(os.path.join(dirpath, fn))
+    return found
+
+
+def scan_tree(root: str):
+    """返回 (总行数, {crate: 行数}, [(行数, 相对路径, {行号: 内容})])。"""
+    total = 0
+    per_crate: dict[str, int] = {}
+    detail = []
+    for path in managed_files(root):
+        hits = scan_file(path)
+        if not hits:
+            continue
+        rel = os.path.relpath(path, root)
+        crate = rel.split(os.sep)[1]
+        total += len(hits)
+        per_crate[crate] = per_crate.get(crate, 0) + len(hits)
+        detail.append((len(hits), rel, hits))
+    return total, per_crate, detail
+
+
+def read_baseline() -> tuple[int, dict[str, int]]:
+    """读基线：`总行数` 与 `crate=行数` 分项（后者仅用于报告）。"""
+    if not os.path.isfile(BASELINE_FILE):
+        return -1, {}
+    total = -1
+    per: dict[str, int] = {}
+    with open(BASELINE_FILE, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("total="):
+                total = int(line.split("=", 1)[1])
+            elif "=" in line:
+                k, v = line.split("=", 1)
+                per[k.strip()] = int(v)
+    return total, per
+
+
+def self_test() -> int:
+    """反向验证（AC-5）：注入违禁中文必须变红；工具有效性必须自证。"""
+    failures = 0
+
+    def bad(msg: str):
+        nonlocal failures
+        failures += 1
+        print(f"[FAIL] self-test: {msg}")
+
+    def ok(msg: str):
+        print(f"[PASS] self-test: {msg}")
+
+    # ① 工具有效性自证：用**已知含中文**的样本，扫描器必须非空。
+    #    （立项教训：`grep -P` / `rg` 缺失时静默返回 0，与「真的没有」不可区分。）
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = os.path.join(tmp, "probe.rs")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write('pub fn f() -> &\'static str { "这是一个中文界面文案" }\n')
+        hits = scan_file(probe)
+        if hits:
+            ok(f"工具有效性自证：已知中文样本扫到 {len(hits)} 行（扫描器确实有效）")
+        else:
+            bad("工具有效性自证失败：已知含中文的样本扫出 0 行 ⇒ 扫描器可能失效")
+
+    # ② 反向验证：在**真实树副本**上注入一条违禁中文 ⇒ 必须红。真实文件不动。
+    with tempfile.TemporaryDirectory() as tmp:
+        # 只复制受管面（crates/*/src）以省时。
+        for crate_dir in sorted(os.listdir(os.path.join(ROOT, "crates"))):
+            src = os.path.join(ROOT, "crates", crate_dir, "src")
+            if os.path.isdir(src):
+                shutil.copytree(src, os.path.join(tmp, "crates", crate_dir, "src"))
+        target = os.path.join(tmp, "crates", "core", "src", "lib.rs")
+        if not os.path.isfile(target):
+            bad("反向验证无法进行：副本中缺少 crates/core/src/lib.rs")
+        else:
+            with open(target, "a", encoding="utf-8") as fh:
+                fh.write('\n/// 注入的违禁中文。\npub const INJECTED: &str = "注入的裸中文文案";\n')
+            injected_total, _per, _detail = scan_tree(tmp)
+            baseline_total, _ = read_baseline()
+            if baseline_total < 0:
+                bad("反向验证无法判定：基线缺失")
+            elif injected_total > baseline_total:
+                ok(
+                    f"反向验证：注入一条违禁中文后实测 {injected_total} > 基线 "
+                    f"{baseline_total} ⇒ 判定为红（AC-5 非恒真）"
+                )
+            else:
+                bad(
+                    f"反向验证失败：注入违禁中文后实测 {injected_total} 未超过基线 "
+                    f"{baseline_total} ⇒ 门禁恒真，形同虚设"
+                )
+
+    # ③ 豁免面反向验证：`#[cfg(test)]` 内与诊断宏内的中文**不得**计入（否则误伤）。
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = os.path.join(tmp, "probe.rs")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write(
+                '#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!("中文断言", "中文断言"); }\n}\n'
+                'pub fn g() {\n    tracing::info!("内部诊断日志");\n    panic!("断言信息");\n}\n'
+            )
+        hits = scan_file(probe)
+        if not hits:
+            ok("豁免面生效：cfg(test) 内与诊断宏内的中文未计入")
+        else:
+            bad(f"豁免面失效：{sorted(hits)} 行被判为界面文案（误伤）")
+
+    # ④ 空扫描面必须 FAIL（不得「没扫到所以通过」）。
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "crates"), exist_ok=True)
+        files = managed_files(tmp)
+        if not files:
+            ok("空扫描面识别正确：0 个受管文件（主流程据此判 FAIL）")
+        else:
+            bad(f"空扫描面识别失败：得到 {len(files)} 个文件")
+
+    if failures:
+        print(f"\ni18n 硬编码扫描 self-test：{failures} 项失败")
+        return 1
+    print("\ni18n 硬编码扫描 self-test：全部通过（AC-5 非恒真，且豁免面正确）")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    report_only = "--report" in argv
+    want_self_test = "--self-test" in argv
+
+    if want_self_test:
+        return self_test()
+
+    files = managed_files(ROOT)
+    if not files:
+        print(
+            "i18n 硬编码扫描：**扫不到任何受管文件**（crates/*/src/**/*.rs）→ "
+            "fail-closed（不得把「没扫到」当「没有硬编码」）"
+        )
+        return 1
+
+    total, per_crate, detail = scan_tree(ROOT)
+    baseline_total, baseline_per = read_baseline()
+
+    print(f"i18n 硬编码扫描：受管 {len(files)} 个 .rs 文件")
+    print(f"  实测裸中文界面文案：{total} 行 / {len(detail)} 个文件")
+    for crate in sorted(per_crate):
+        mark = ""
+        if crate in baseline_per:
+            delta = per_crate[crate] - baseline_per[crate]
+            if delta > 0:
+                mark = f"  ⚠ 较基线 +{delta}"
+        print(f"    {crate:12s} {per_crate[crate]:5d}{mark}")
+
+    if baseline_total < 0:
+        print(
+            f"i18n 硬编码扫描：**基线缺失或不可解析**（{os.path.relpath(BASELINE_FILE, ROOT)}）"
+            " → fail-closed"
+        )
+        return 1
+
+    print(f"  基线棘轮：{baseline_total} 行")
+
+    if total > baseline_total:
+        print(
+            f"\n[FAIL] i18n 硬编码：实测 {total} 行 > 基线 {baseline_total} 行 "
+            f"（新增 {total - baseline_total} 行裸中文界面文案）"
+        )
+        print("  新增文案必须走 core::i18n::messages 文案表（Epic #169 §4.2）；")
+        print("  确属诊断面（tracing/panic/assert）或测试断言时才可豁免（见脚本头部登记）。")
+
+        # ★ 报告**新增量**排名，而不是绝对量排名。
+        #   自查教训：早期实现列出「行数最多的 8 个文件」（绝对值），注入到
+        #   `core/lib.rs` 时指向了 tui_session.rs 等存量大头 —— 排障时**指错地方**。
+        #   判据必须与失败原因对齐：失败是「与基线相比多了」，就该指出「谁变多了」。
+        grew: list[tuple[int, str]] = []
+        for cnt, rel, _hits in detail:
+            crate = rel.split(os.sep)[1]
+            base = baseline_per.get(crate, 0)
+            # 只能按 crate 粒度比（基线按 crate 记，不按文件记）——因此这里给的是
+            # 「本 crate 超基线」的文件里最大的那些，并显式标注 crate 增量。
+            if per_crate.get(crate, 0) > base:
+                grew.append((cnt, rel))
+        if grew:
+            print("\n  新增所在的 crate（按文件行数降序，供定位）：")
+            for cnt, rel in sorted(grew, reverse=True)[:8]:
+                crate = rel.split(os.sep)[1]
+                delta = per_crate.get(crate, 0) - baseline_per.get(crate, 0)
+                print(f"    {cnt:5d}  {rel}   （{crate} 整体较基线 +{delta}）")
+        else:
+            print("\n  新增无法归因到单一 crate（分项均未超基线）——请检查基线文件是否过期。")
+        return 1
+
+    if total < baseline_total:
+        print(
+            f"\n[PASS] i18n 硬编码：实测 {total} 行 < 基线 {baseline_total} 行（棘轮下降）"
+        )
+        print(
+            f"  → 请把 {os.path.relpath(BASELINE_FILE, ROOT)} 的 total 下调到 {total}"
+            "（棘轮只能往下走，不下调会让后续回归有空间）"
+        )
+    else:
+        print(f"\n[PASS] i18n 硬编码：实测 {total} 行 == 基线 {baseline_total} 行")
+
+    if report_only:
+        print("\n  （--report：仅报告，不判定；本次判定结果如上）")
+
+    print("\n  self-test（AC-5 非恒真）建议随门禁跑：")
+    print("    python3 scripts/check-i18n-hardcoded.py --self-test")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
