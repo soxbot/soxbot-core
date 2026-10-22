@@ -446,3 +446,117 @@ ja 面漏译只由「三面互不相同」+ 人工评审覆盖，**这是明确�
 **复测：94.79% == 基线 94.79%**（`total` 未降）。★ 教训：新增测试**自身也会拉低覆盖率**——
 写「只在特定数据形态下才执行」的断言，一旦那个形态在生产数据里不存在，就是死代码；
 覆盖率门禁正好是抓这种形态的仪器（本次它确实抓到了）。
+
+---
+
+## 23. T3 第二批：参数解析面（`args.rs`）迁文案表 + `ArgsError` 结构收紧
+
+提交：`999cef8`。范围 = `docs/tasks/issue-169.md` §21 列的「下一片」里最大的一块
+（`args.rs` 69 行）；它**不是纯替换**，故单独成片。
+
+### 23.1 为什么必须先改结构（本片核心）
+
+`ArgsError` 原把「裸旗名」与「成句文案」混在同一个 `String` 里，实测已产出畸形报文：
+
+```text
+$ soxbot install
+soxbot: 未知参数：install 需要源（path:|git:|npm:）——运行 `soxbot --help` 查看全部选项
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 成句文案被当成「未知参数名」
+```
+
+`Invalid(String)` → `Invalid(Key, Vec<String>)`：成句文案一律走「目录键 + 渲染参数」。
+**类型层面**不可能再出现该畸形（`t169_sentences_never_ride_unknown_flag` 钉住，变异 A 红）。
+
+`ArgsError` **刻意不再实现 `Display`**：文案必须按语言给，而 `Display` 拿不到语言——
+「写死一个语种」= 第二处真源（必然与目录漂移），「保留 `{e}`」= 诱导调用方以为已翻译。
+去掉后由编译器强制每个消费点显式选语言（实测迫使 3 个文件、20+ 消费点显式化）。
+
+### 23.2 迁移面与两个口径决定
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 44 个新键 | 41 个 `Err*`（错误）+ 3 个 `WarnPolicy*`（审批告警） | zh 面逐字照搬（AC-10） |
+| 审批告警**正文** | 一并入表（`core::tools::approval`） | **只翻前缀**会产出 `warning: --approval-policy 已显式给出…` = **半翻译**，比不翻更糟 |
+| 解析期告警 | 解析器只**收集**（`ParseWarning`），main 读出 config 后渲染 | 解析发生在 `Config::load` 之前，语种未知；解析期打印要么白付一次平台探测（`defaults` 实测 5–8 ms，`--version` 全程才 2.5 ms），要么单测里 spawn 子进程（引入 flaky 面） |
+
+### 23.3 ⚠ AC-9 护栏抓到一个**真回归**（已修）
+
+把告警打印挪到「读 config 之后」后，**config 缺失时会先 `exit(1)` ⇒ 告警被静默吞掉**
+（旧实现在解析期打印，无此问题）。A/B 56 例对照时发现「警告：--role 重复给值…」消失。
+
+**修法**：告警与解析错误都在 config **完整校验之前**打印；语言走新增的
+`args::peek_lang`（轻量窥视：读不到 / 坏 JSON / 无键 / 非字符串 ⇒ `None` ⇒ 回落
+locale 判定链，**不 fail-loud**——它只是「打印一条错误」的辅助，不得在错误路径上再造错误）。
+
+★ 这类回归只有**独立 A/B** 能抓到（单测断言不到 stderr 的顺序）；记入本 Issue。
+
+### 23.4 AC-10 护栏：独立 A/B（**非自证**）
+
+`git archive c9f8462` → 重建旧二进制 vs 新二进制，`LC_ALL=zh_CN.UTF-8`，**56 例**全景对照：
+
+| 项 | 结果 |
+|---|---|
+| 有意变化 | **27 例**（逐例核对：全部是 §23.1 畸形报文的修复） |
+| 逐字不变 | **29 例**（含 `--wat` / `runtime dance` 等裸旗名场景） |
+| 告警面 | **零差异** |
+
+### 23.5 AC-3 / AC-4 实测
+
+| 场景 | 结果 |
+|---|---|
+| `LC_ALL=zh/en/ja` | 三语各自渲染（错误 + 告警都是） |
+| `LC_ALL=fr`（列表外） | 回落 `en` |
+| `config.lang=ja` + `LC_ALL=zh` | **ja**（配置优先级生效） |
+| `config.lang=bogus` | 回落 `en`（值域外） |
+| 无 `HOME`（`env -i`） | 不崩，回落 `en` |
+
+★ `cli_entry` 的二进制级断言原依赖**宿主 locale**（旧版恒中文 ⇒ 断言恒真）——本片起
+按语言渲染 ⇒ 变成**非确定性测试**（换语言即假红）。已改为**显式钉 `LC_ALL` + 隔离
+`SOXBOT_HOME`**，顺带把 AC-3/AC-4 钉到二进制层（此前只覆盖中文一种）。
+
+### 23.6 守卫（7 条，全部亲手做变异验证）
+
+| 守卫 | 钉住的失效形态 | 变异验证 |
+|---|---|---|
+| `t169_error_messages_follow_the_language` | 某变体没接目录（逐变体 × 三语 + 无残留 `{}`） | — |
+| `t169_error_messages_have_no_cjk_in_english` | en 面漏译（**从变体侧**补 `messages.rs` 那条守卫的盲区） | ✅ 变异 B 红 |
+| `t169_sentences_never_ride_unknown_flag` | 成句文案回退到裸旗名模板 | ✅ 变异 A 红 |
+| `t169_zh_bare_flag_message_is_frozen` | AC-10 漂移（裸旗名类逐字冻结） | — |
+| `t169_warnings_follow_the_language` | 告警没接目录 / 半翻译 | — |
+| `t169_peek_lang_never_fails_loud` | 窥视在坏输入上 fail-loud（5 种形态） | — |
+| `t169_new_invalid_arms_are_reachable` | 新臂无覆盖（含**诚实登记**，见下） | — |
+
+★ `messages.rs` 那条 `english_face_has_no_cjk` 遍历的是**表里的键**——它看不见
+「某个 `ArgsError` 变体忘了接目录、退回硬编码中文」这个**另一个**失效形态。
+两条互补，故在变体侧再断一遍。
+
+### 23.7 诚实登记
+
+- **`ErrSessionRefEmpty` 从 CLI 入口不可达**：`--session` / `--fork` 的值都先过
+  `session_flag_set` 的 `need()`，空值在那里就被 `ErrFlagNeedsValue` 拦下，
+  `parse_session_ref` 永远拿不到空串。该分支在改动前（HEAD）**同样未被覆盖**
+  （A/B 基线 coverage 与我的一致），**非本片引入**；测试改为**直接调用**把它覆盖掉，
+  并在注释里留痕，免得后人误以为「CLI 上能触发」。
+- **`args.rs` 仍有 92 处生产行未覆盖**——逐行核对：全部是**既有**分支
+  （TUI 面 `=` 形旗、`--list-models` topic 分支等），**非本片引入**
+  （同机 A/B：基线 94.7677% vs 本片 94.7733–94.78%，**未降**）。
+- **AC-10 只冻结「裸旗名」一类**：其余 27 例的 `lang=zh` 输出在本片**有意**变化
+  （去掉误挂的「未知参数…——运行 --help」尾巴）——这是修复而非漂移，已在 §23.4 逐例核对。
+
+### 23.8 门禁
+
+| 门禁 | 结果 |
+|---|---|
+| `unit` | **PASS**（cli lib 296 = 289 + 7 新守卫；core 555；workspace 全绿） |
+| `coverage` | **94.78%** ≥ 同机基线 **94.77%**（A/B worktree 实测 94.7677% vs 94.7733%，**未降**；95% 硬阈为既有缺口） |
+| `locale-robust` | passed=5 failed=0 violations=0 |
+| `ci-check` | PASS |
+| `i18n` | rc=0（1059 == 基线）+ self-test **8/8** |
+| `negative` | 见 §23.9（提交后复跑） |
+| `classify-change.sh` | `contract_check=0`，`track=light` |
+
+棘轮：`scripts/i18n-baseline.txt` `total 1131 → 1059`（`cli 399 → 330`，`core 428 → 425`）。
+
+### 23.9 `negative` 复跑
+
+（提交 `999cef8` 后跑，干净树守卫要求先提交。）
