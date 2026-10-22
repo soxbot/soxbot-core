@@ -14,7 +14,8 @@
 计数口径（**与 Issue #169 §1.4 一致，可复核**）
 ------------------------------------------------
 计数单位 = **行**（一行含多个中文字面量只计 1）。纳入计数：
-`crates/*/src/**/*.rs` 中，位于**字符串字面量**内、且该行不在下列豁免区内的 CJK 行。
+`crates/*/src/**/*.rs` 中，位于**字符串字面量**内、且该行不在下列豁免区内的 CJK 行
+（**文案表本体不入扫描面**，见显式豁免第 4 条）。
 
 显式豁免（Issue #169 §4.4，**均在此处登记，不做隐式放过**）
 
@@ -22,7 +23,9 @@
 2. 诊断面宏的实参：`tracing::*` / `panic!` / `assert!` / `assert_eq!` /
    `assert_ne!` / `debug_assert*!` / `expect` / `unwrap_or*` / `unreachable!` /
    `todo!` / `unimplemented!` —— 面向开发者，翻译会妨碍 `grep` 排障；
-3. 注释（`//` 与 `/* */`，含嵌套块注释）—— 注释不是界面文案。
+3. 注释（`//` 与 `/* */`，含嵌套块注释）—— 注释不是界面文案；
+4. **文案表本体**（`CATALOG_DIRS`，当前 = `crates/core/src/i18n/`）—— 见下方「★ 为何
+   必须排除文案表」。
 
 反假守卫（R3 强制，**缺一不可**）
 ---------------------------------
@@ -86,6 +89,21 @@ DIAG_NAMES = (
 )
 
 BASELINE_FILE = os.path.join(ROOT, "scripts", "i18n-baseline.txt")
+
+# ★★ 为何必须排除文案表（T2 落地后自查发现的**判据自相矛盾**，务必保持排除）★★
+#
+# 本 Epic 的产出物就是「zh/en/ja 三面文案表」：`crates/core/src/i18n/messages.rs` 里
+# zh 面、ja 面**本身就是中文/日文**——它们是译文，不是"散落的硬编码"。
+#
+# 若不排除，扫描器与它要衡量的活儿**互相打架**：
+#   · 每迁移 1 个键：消费者文件 -1 行、文案表 +2 行（zh + ja）⇒ **总数净涨 1**；
+#   · 迁完 cli 全部 419 键 ⇒ 实测 1586 行 > 基线 1230 ⇒ **门禁永远红**；
+#   · AC-5 的终态"裸中文 = 0"**永不可达**（文案表那两面中文是设计要求）。
+#   → 即「干得越多、门禁越红」，门禁与目标反向。这是判据缺陷，不是标准松紧。
+#
+# 边界（R3，不得放宽）：排除面**只限**下列目录，且必须**目录级**前缀匹配。
+#   消费者文件（如 crates/cli/src/args.rs）里的中文**照常计数**——self-test ⑤ 反向守卫。
+CATALOG_DIRS = ("crates/core/src/i18n/",)
 
 
 def _line_index(text: str):
@@ -309,7 +327,44 @@ def scan_file(path: str) -> dict[int, str]:
 
 
 def managed_files(root: str) -> list[str]:
-    """受管扫描面：`crates/*/src/**/*.rs`（排除 `target/`）。"""
+    """受管扫描面：`crates/*/src/**/*.rs`（排除 `target/` 与文案表本体 `CATALOG_DIRS`）。
+
+    ★ 文案表排除按**目录前缀**判定（`CATALOG_DIRS`），不做文件名/内容启发式：
+      只排除译文表所在目录，消费者文件里的中文照常入面（R3 反假守卫，见 self-test ⑤）。
+    """
+    found: list[str] = []
+    crates = os.path.join(root, "crates")
+    if not os.path.isdir(crates):
+        return found
+    for crate in sorted(os.listdir(crates)):
+        src = os.path.join(crates, crate, "src")
+        if not os.path.isdir(src):
+            continue
+        for dirpath, _dirnames, filenames in os.walk(src):
+            if os.sep + "target" in dirpath:
+                continue
+            for fn in sorted(filenames):
+                if not fn.endswith(".rs"):
+                    continue
+                rel = os.path.relpath(os.path.join(dirpath, fn), root)
+                if is_catalog(rel):
+                    continue
+                found.append(os.path.join(dirpath, fn))
+    return found
+
+
+def is_catalog(rel: str) -> bool:
+    """该相对路径是否属**文案表本体**（`CATALOG_DIRS`，目录级前缀匹配）。
+
+    `os.sep` 归一为 `/`：本脚本在 macOS/Linux 用 `/`、Windows 用 `\\`，
+    统一后再比较，避免平台间判定漂移。
+    """
+    norm = rel.replace(os.sep, "/")
+    return any(norm.startswith(d) for d in CATALOG_DIRS)
+
+
+def all_crate_rs(root: str) -> list[str]:
+    """`crates/*/src/**/*.rs` **全量**（含文案表本体），仅用于报告"排除了哪些"。"""
     found: list[str] = []
     crates = os.path.join(root, "crates")
     if not os.path.isdir(crates):
@@ -325,6 +380,16 @@ def managed_files(root: str) -> list[str]:
                 if fn.endswith(".rs"):
                     found.append(os.path.join(dirpath, fn))
     return found
+
+
+def catalog_files(root: str) -> list[str]:
+    """文案表本体的相对路径列表（供主流程报告"排除了谁"，可复核）。"""
+    out = []
+    for path in all_crate_rs(root):
+        rel = os.path.relpath(path, root)
+        if is_catalog(rel):
+            out.append(rel.replace(os.sep, "/"))
+    return out
 
 
 def scan_tree(root: str):
@@ -438,6 +503,46 @@ def self_test() -> int:
         else:
             bad(f"空扫描面识别失败：得到 {len(files)} 个文件")
 
+    # ⑤ ★文案表排除面双向守卫（R3，**缺一不可**）——防「排除文案表」退化成「放宽门禁」。
+    #    (a) 消费者文件里的中文**必须照常计数**（排除面不得溢出到消费者）；
+    #    (b) 文案表本体**必须被排除**（否则 T3 迁移会让总数净涨、门禁与目标反向）。
+    #    只断言单侧都会给出**假守卫**：只断言 (b) 则「排除过头」无人拦；
+    #    只断言 (a) 则「根本没排除」无人拦。
+    with tempfile.TemporaryDirectory() as tmp:
+        for rel, body in (
+            ("crates/core/src/args.rs", 'pub const A: &str = "消费者文件里的裸中文";\n'),
+            ("crates/cli/src/tui_session.rs", 'pub const B: &str = "另一个消费者文件的中文";\n'),
+            ("crates/core/src/i18n/messages.rs", 'pub const C: &str = "文案表 zh 面译文";\n'),
+        ):
+            p = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(body)
+
+        managed_rel = {
+            os.path.relpath(f, tmp).replace(os.sep, "/") for f in managed_files(tmp)
+        }
+        for rel in ("crates/core/src/args.rs", "crates/cli/src/tui_session.rs"):
+            if rel in managed_rel:
+                ok(f"文案表排除面守卫 (a)：消费者文件 {rel} 仍在扫描面内")
+            else:
+                bad(f"文案表排除面守卫 (a) 失败：消费者文件 {rel} 被排除 ⇒ 排除溢出，门禁被放宽")
+        if "crates/core/src/i18n/messages.rs" in managed_rel:
+            bad("文案表排除面守卫 (b) 失败：文案表本体仍在扫描面内 ⇒ 迁移会使总数净涨（判据与目标反向）")
+        else:
+            ok("文案表排除面守卫 (b)：文案表本体已排除出扫描面")
+
+        # (c) 端到端：副本里的消费者中文必须真的被**计入**（不只是"文件在面内"）。
+        cat_total, cat_per, _detail = scan_tree(tmp)
+        consumed = cat_per.get("core", 0) + cat_per.get("cli", 0)
+        if consumed == 2:
+            ok(f"文案表排除面守卫 (c)：消费者文件 2 行中文全部计入（实测 {cat_total} 行）")
+        else:
+            bad(
+                f"文案表排除面守卫 (c) 失败：消费者中文应计 2 行，实测 {consumed} 行"
+                f"（总 {cat_total}）⇒ 排除面溢出到消费者文件"
+            )
+
     if failures:
         print(f"\ni18n 硬编码扫描 self-test：{failures} 项失败")
         return 1
@@ -463,7 +568,14 @@ def main(argv: list[str]) -> int:
     total, per_crate, detail = scan_tree(ROOT)
     baseline_total, baseline_per = read_baseline()
 
-    print(f"i18n 硬编码扫描：受管 {len(files)} 个 .rs 文件")
+    excluded = catalog_files(ROOT)
+
+    print(
+        f"i18n 硬编码扫描：受管 {len(files)} 个 .rs 文件"
+        f"（另排除文案表本体 {len(excluded)} 个，见显式豁免第 4 条）"
+    )
+    for rel in excluded:
+        print(f"    排除文案表：{rel}")
     print(f"  实测裸中文界面文案：{total} 行 / {len(detail)} 个文件")
     for crate in sorted(per_crate):
         mark = ""

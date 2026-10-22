@@ -4,13 +4,22 @@
 # 棘轮只能往下走。每次迁移一批文案，就把 total 与对应 crate 分项下调。
 #
 # 计数口径：crates/*/src/**/*.rs 中，位于字符串字面量内、且不在下列豁免区内的 CJK 行
-#   （豁免：#[cfg(test)] 模块体 / tracing·panic·assert·expect·unwrap_or 等诊断面宏 / 注释）。
+#   （豁免：#[cfg(test)] 模块体 / tracing·panic·assert·expect·unwrap_or 等诊断面宏 / 注释 /
+#    **文案表本体** crates/core/src/i18n/）。
 # 详细判据与反假守卫见 scripts/check-i18n-hardcoded.py 头部文档。
 #
 # 基线建立：2026-10-22（Epic #169 T2 落地时实测）
-total=1230
+# 口径修正：2026-10-22（#169 T2 缺陷修复 Treat：文案表本体排除出扫描面）
+#   ★ 修正理由（判据缺陷，非放宽标准）：原口径把**文案表自己也当裸中文在数**。
+#     迁移的定义 = 把散落中文挪进文案表，而文案表 zh/ja 两面本身就是中文/日文 ⇒
+#     每迁 1 键：消费者 -1 行、文案表 +2 行 ⇒ **总数净涨**，门禁与目标反向；
+#     且 AC-5 终态「裸中文 = 0」**永不可达**（文案表那两面中文是设计要求）。
+#     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
+#     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
+#   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
+total=1222
 cli=490
-core=436
+core=428
 protocol=6
 runtime=247
 shell-tui=51
