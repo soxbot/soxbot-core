@@ -104,3 +104,31 @@ Issue 原写「coverage 跑两遍全量测试，实测 110–115s」。改造后
 - AC：AC-1..AC-6（见 Issue 正文 §6）
 - 门禁：`unit` / `ci-check` / `coverage`（轻轨口径：有测试 + 覆盖率**不得低于 94.74%**）
 - 评分台账：（时间 / 阶段 / 事由 / 扣分 / 记录人）——暂无
+
+## 7. 收尾（2026-10-22，`fe301be` + `f66dc33`）
+
+上一轮报「T1–T5 已实施」后，本轮逐条核对 AC-1..AC-6，**发现两个遗留项**：
+
+| 项 | 缺口 | 处置 |
+|---|---|---|
+| **R1** | **S5/AC-3 只做了一半**：T3 首版只改了 `gate.sh`，而 Issue §1 S5 明确点名 **`gate.sh` 与 `release-gate.sh` 两者**。发布门三步（`gate.sh all` / `check-contract-compat.sh` / `negative-tests.sh`）**外层裸跑、无任何超时上限** | 新增 `rg_run()`/`rg_is_timeout()`，三步全部经 `run-with-timeout.sh`；预算 `RG_TIMEOUT_GATE_ALL=3600` / `RG_TIMEOUT_CONTRACT=1800` / `RG_TIMEOUT_NEGATIVE=14400`（negative 实测 ~18 分钟）。新增 **TC-OBS-11** 含**反向对照** |
+| **R2** | §5.1 把 `gate.sh all` 实测 `passed=9 failed=1 not_implemented=0` 记成「**9/0/1**」——把失败写成未实现 | 已按实测回改（见 §5.1 更正块），并明确 AC-6 的 `failed=0` **未满足** |
+
+**R1 的实际风险**（为什么不是「补个包装」就走）：发布门第 4 步 `negative-tests.sh` 实测 **~18 分钟**且内部要跑 `gate.sh all`（含 coverage 全量测试）。它一旦挂住，**与 S1 是同一失效形态**——发布者看到的是「一直等不到结果」，且没有任何超时能让它自己退出并留诊断。
+
+**R1 反向验证（不能只证明「加了包装」，要证明「包装掉了就红」）**：
+把 `$(rg_run … bash gate.sh all)` 还原成裸跑后重跑 TC-OBS-11 ⇒ **即刻 FAILED**；还原后语法通过、测试恢复绿。
+
+**本轮门禁实测**：
+
+| 门禁 | 结果 |
+|---|---|
+| `unit` | **rc=0**，全 pass（含 TC-OBS-1..11） |
+| `coverage` | **94.76%**（基线 94.74%，**未降**；95% 硬阈值为既有缺口） |
+| `locale-robust` | violations=**0** |
+| `ci-check` | PASS |
+| `contract-compat` | **2 / 0 / 0**（`release-gate.sh` 属治理类不可逆面，L1 判定无需兼容说明） |
+| `negative` | **193 / 0 / 0**（TC-G-1 逐项同源：N=1366、F2=844、族合计 1415、§4① 1356/1366/0） |
+| `gate.sh all` | **passed=9 failed=1 not_implemented=0**（唯一 FAIL = coverage 95% 阈值，既有缺口） |
+
+**审计表漂移第 16 次**（`f66dc33`）：新增 2 函数 + 3 常量 ⇒ F2 843→844、N 1365→1366、族合计 1414→1415、旧面 1355→1356。按轻轨「改 → 提交 → 复跑」次序执行，negative 复跑时机械拦截生效；已回写并逐项核对一致。**这是 TC-G-1 的设计意图，如实登记**。
