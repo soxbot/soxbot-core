@@ -410,13 +410,13 @@ ja 面漏译只由「三面互不相同」+ 人工评审覆盖，**这是明确�
 
 - **`crates/cli/src/tui_session.rs`（247 行）**：按业主裁定**留给 #112 走查结论之后**（同文件热点）。
 - ~~`args.rs`（69）~~ ✅ T3 第二批；~~`main.rs`（30）/ `verbose.rs`（4）/ `init.rs` 动词（2）/
-  `bootstrap.rs`（1）~~ ✅ T3 第三批。
-- **剩余（T3 第四片起）**：`init.rs` 错误体（10）/ `pi_theme.rs`（9）/ `tui_theme.rs`（6）/
-  `tool_render.rs`（4）/ `tui_document.rs`（4）/ `tui_bridge.rs`（3）/ `main.rs` 外来错误体（9）
-  —— 共 **45 行**（其中 19 行属「外来中文错误体」，须与 T4/T5 同批做）。
-  另有三个**需先答设计问题**的块：`tool_render`+`tui_document`+`tui_bridge`（渲染层，11 行）——
-  `Lang` 如何到达每帧调用的渲染函数（不能每帧 `resolve_lang`：会 spawn 平台探测）；
-  `pi_theme`+`tui_theme`（15 行）——`Result<_, String>` → `Key` 的结构收紧（同 `args.rs` 先例）。
+  `bootstrap.rs`（1）~~ ✅ T3 第三批；~~`pi_theme.rs`（9）+ `tui_theme.rs`（6）~~ ✅ T3 第四批（§25）。
+- **剩余**：`init.rs` 错误体（10）/ `tool_render.rs`（4）/ `tui_document.rs`（4）/
+  `tui_bridge.rs`（3）/ `main.rs` 外来错误体（9）—— 共 **30 行**（其中 19 行属「外来中文
+  错误体」，须与 T4/T5 同批做）。
+  另有 `tool_render`+`tui_document`+`tui_bridge`（渲染层，11 行）**需先答设计问题**：
+  `Lang` 如何到达每帧调用的渲染函数——不能每帧 `resolve_lang`（会 spawn 平台探测，
+  macOS 实测 5–8 ms/次）；三条候选方案各有代价，详见 §25.7。**属设计决策，须业主裁定**。
 - T4（core 436 + 工具返回文本 AC-7）/ T5（runtime 247 + shell-tui 51 + protocol 6）/
   T6（`/settings` 三语化）/ T7（更正 ADR-035 §2.4 + 新 ADR-037）/ T8（收口）均未动。
 
@@ -748,3 +748,165 @@ en 面零 CJK + **ja 面逐行与 zh 面不同**。★ 这里也踩过一次：�
 机械核验 `gate-judgment-audit.sh` 输出 **文件数 26 / 逐文件合计 1367**，与表内记载
 （`N = 1367`、文件 26）**逐字一致**——本片在 `scripts/` 下只动了 `i18n-baseline.txt`
 （**数据文件**，不在 `scripts/*.sh` 扫描面），盘查面零位移，**无需回写**。
+
+---
+
+## 25. T3 第四片：主题层（`pi_theme` + `tui_theme`）15 行入表 + `Result<_, String>` 结构性收紧
+
+提交：本片（`crates/cli/src/{pi_theme,tui_theme,main}.rs` + `core/i18n/messages.rs` +
+`scripts/i18n-baseline.txt`，5 文件）。
+
+范围 = §21 点名的「需先答设计问题」的两块之一：**`pi_theme`(9) + `tui_theme`(6) = 15 行**。
+另一块（`tool_render`+`tui_document`+`tui_bridge` 渲染层 11 行）**仍未动**——它要先答
+「`Lang` 如何到达每帧调用的渲染函数」（见 §21 与 §25.7）。
+
+### 25.1 为什么必须先改结构（本片核心）
+
+旧形态的错误体是**预拼好的中文字符串**：
+
+```rust
+return Err(format!("非法色值「{s}」（需 #rrggbb）"));
+```
+
+两个结构性缺陷：①句子在出错那一刻就被铸成中文，调用点只能原样透传 ⇒ **无法按语言渲染**；
+②载荷（色值串 / token 名 / 路径 / 底层 reason）与模板粘在一个 `String` 里 ⇒ 既不能翻译
+也不能被调用方区别对待。
+
+改为 `enum ThemeError`（14 变体）+ `message(lang)` 单一渲染入口 + `Key::Theme*`（15 键）。
+与 `args::ArgsError::Invalid(Key, Vec<String>)` 同款判例（§23.1）。
+
+**载荷 = 原样 token，不翻译**：色值串 / token 名 / 路径 / `io`·`serde_json` 的 reason。
+模板本体才按语言取词。
+
+### 25.2 为什么 `Display` 仍渲染中文面（**不是漏译**）
+
+`ThemeError` 保留 `Display`（= `message(Lang::Zh)`），理由与 `i18n::Source::label()` 同款：
+**不打断既有调用点**（`/theme` 臂的 `{e}`、`built_in` 的 `panic!` 诊断面）。
+
+关键点：`/theme` 臂的前缀 `✘ 切换拒绝：` 本身也是中文硬编码（该臂在 `tui_session.rs`，
+**本轮未迁**）⇒ 若把 `Display` 改成英文，会产出「前缀中文、正文英文」的**半翻译**。
+`Display` 恒 zh 使**整行语种一致**。这条边界已写进类型文档，并由
+`t169_theme_error_display_equals_zh_face` 机械钉住（`Display` 与 zh 面**结构上不可能**漂移）。
+
+### 25.3 顺带消除三处重复解析（结构收紧的附带收益）
+
+`tui_theme::load_custom` 的短名色值（`#rrggbb`）原用 `u8::from_str_radix(&h[0..2], 16)`
++ `map_err(|e| e.to_string())` 手写三遍——与 `pi_theme::parse_hex` 的六位分支是**同一口径的
+两份实现**（色值位级口径的漂移源）。本片抽 `pi_theme::{nibble,expand_nibble,hex_pair,hex_rgb}`
+（`pub(crate)`），两处共用。**变异 F**（把 `hex_rgb` 的 g/b 字节序对调）实测
+`load_custom` 两条既有位级测试当场变红 ⇒ 证明重构**不改口径**。
+
+### 25.4 AC-10 护栏：独立 A/B（**非自证**）
+
+`git stash` 摘掉本片改动 → 从 HEAD 树重建旧二进制 → 与新版做 **14 例全景对照**
+（`--version` / `--help` / `--init`×2 / `runtime status|stop|logs` / `update self` /
+`--list-models` / 未知旗 / `--doctor` / `config edit` 无 EDITOR / `--theme` 缺值 / 裸 `soxbot`），
+**同一 `SOXBOT_HOME` 路径**分两次跑（跑前清空，消除路径差异这一非被测变量）：
+
+| 项 | 结果 |
+|---|---|
+| 逐字差异 | **diff 0 行**（14 例 × 126 行全等） |
+| 非恒真核验 | 14 例**全部非空**（最短段 2 行） |
+
+★ **方法学（本片踩过一次）**：第一版 A/B 用了两个**不同的** `SOXBOT_HOME`，diff 出来 6 行
+——全是 `init` 回显里的路径 `/tmp/ab2_old` vs `/tmp/ab2_new`。**那不是文案差异**。
+第二次改用「同一路径 + 跑前清空」，diff 归零。教训同 §24.11：**凡以「diff = 0」当判据，
+必须先证明唯一变量就是被测变量**。
+
+### 25.5 AC-3 / AC-4 实测（真机二进制 + PTY）
+
+坏色值主题（`{"colors":{"user":"nothex"}}` + `config.theme=broken`）：
+
+```
+zh: soxbot: 主题「broken」加载失败：非法色值「nothex」（需 #rrggbb）（落 dark）
+en: soxbot: failed to load theme "broken": invalid color value "nothex" (#rrggbb required) (falling back to dark)
+ja: soxbot: テーマ「broken」の読み込みに失敗：不正な色値「nothex」（#rrggbb が必要）（dark にフォールバック）
+```
+
+三语**各自渲染**且承载同一份载荷（`broken` / `nothex`）——这正是结构收紧的目的：
+旧实现只能在编译期定死一种语言。
+
+### 25.6 守卫（7 条新增，全部亲手做变异验证）
+
+| 守卫 | 钉住的失效形态 | 变异验证 |
+|---|---|---|
+| `pi_theme::t169_theme_errors_have_no_cjk_in_english` | en 面**半翻译**（正文漏译 / 标点未换） | ✅ A（en 回填中文「非法色值」）红；✅ B（en 的 `:` 改全角 `：`）红 |
+| `pi_theme::t169_theme_errors_differ_across_languages` | 三面复制（漏译） | ✅ D（ja 面丢 `{}`）连带红 |
+| `pi_theme::t169_theme_error_payload_survives_every_language` | 载荷在某语言面丢失（用户不知哪个值非法） | ✅ D 红 |
+| `pi_theme::t169_theme_error_display_equals_zh_face` | `Display` 另写一套字面量（与 zh 面脱钩） | ✅ E 红 |
+| `tui_theme::t169_theme_fail_soft_line_follows_language` | fail-soft 告警不随语言 + en 面残留 CJK/全角 | ✅（A/B 同源判据） |
+| `tui_theme::t169_theme_fail_soft_zh_wording_is_frozen` | AC-10 漂移（zh 措辞被顺手改坏） | ✅ C（`被…禁用（本次不读…）` → `因…而不启用（本次不读取…）`）红 |
+| `tui_theme::t169_theme_errors_are_translatable_not_prebuilt_strings` | 退回 `Result<_, String>`（预拼、不可翻） | 编译期已是绊线（`e.message(lang)` 在 `String` 上不存在） |
+
+★ **变异 B 是本片最有价值的一次**：只把 `parse failed: {}` 的冒号改成中文全角 `：`，
+守卫**当场变红**并报 `Some('：')`。这证明判据覆盖 U+3000–303F / U+FF00–FFEF
+——**只查汉字/假名的守卫抓不到这类半翻译**（T3 第三片 §24.6 已立同一判例，本片沿用同口径）。
+
+★ **变异 D 触发了双层守卫**：`Key::render` 的 arity `assert_eq!` 先 panic
+（`模板占位符数与 arity 不符（语言 ja）`），载荷守卫随后也红。两道独立机制同时生效，
+说明「占位符在三语间不漂移」不是靠单点。
+
+### 25.7 ⚠ 仍未做，且**不是懒**：渲染层的 11 行需要先答设计问题
+
+`tool_render.rs`(4) + `tui_document.rs`(4) + `tui_bridge.rs`(3) 的文案是**每帧调用**的
+渲染函数产出（`fs_patch {n} 处` / `思考 ({secs:.0}s)` / `⏸ [流中断，正在重试…]` …）。
+把它们接进文案表要回答：**`Lang` 怎么到达那些函数**。三条路都不轻：
+
+| 方案 | 问题 |
+|---|---|
+| 每次调用 `resolve_lang(None)` | 会 spawn 平台探测（macOS `defaults read` 实测 5–8 ms/次），**每帧一次** ⇒ 不可接受 |
+| 全局静态（同 `tui_theme` 的 `RwLock`） | 与「渲染纯函数可测」冲突；且 `Lang` 变热路径共享态，测试需全局锁 |
+| 沿调用链传参 | `tui_document` 的渲染签名要加参数 ⇒ 波及面远超 11 行，且与 #112 同文件热点 |
+
+**结论**：这是**设计决策**，不是迁移工作量问题 ⇒ 按 §21 的登记留给业主裁定
+（与 `tui_session.rs` 247 行同批处理更合理）。本片**不猜**。
+
+### 25.8 诚实登记
+
+- **`tui_theme.rs` 的 `type_complexity` 警告**（`pi_theme.rs:364` 附近的
+  `(&[(&str,&str)], &[(&str,&str)], &'static str)`）是**既有**代码，本片未动——已核
+  clippy 总警告数 **41(HEAD) → 40(本片)**，本片净减 1（修掉两条自己引入的 `double_must_use`）。
+- **`cargo fmt --check` 在 HEAD 上已失败（22 文件）**，属仓库既有状态，本片未扩大到
+  新增文件：本片改动的 4 个 `.rs` 均**已格式化干净**（机械核验：fmt 差异清单里不再出现它们）。
+- **`ThemeError` 的样本清单（`theme_error_samples()`）是手写的**，「新增变体忘了登记」
+  拦不住。缓解：`message` 的穷尽 `match` 逼人面对新变体，且清单紧邻定义同模块。
+- **`Display` 恒 zh** 是**有意**的不对称（见 §25.2）：它服务的调用点（`/theme` 臂）
+  整行仍是中文。等 `tui_session.rs` 迁移时，`/theme` 臂会改走 `message(lang)`，
+  届时 `Display` 可改为 `message(Lang::En)` 或直接删除——**已在类型文档写明该后续动作**。
+
+### 25.9 棘轮与门禁
+
+棘轮：`scripts/i18n-baseline.txt` `total 1021 → 1006`（`cli 292 → 277`）。
+`CATALOG_SIZE_FLOOR` 178 → **198**（+20 键：主题层 15 键；另 5 键为本片之前的存量偏差
+校正——如实登记，不把存量算成本片产出）。
+
+| 门禁 | 结果 |
+|---|---|
+| `unit` | PASS（cli lib **304** = 297 + 7 新守卫；workspace 全绿 26 个 test target） |
+| `coverage` | **94.79%** ≥ 同机基线 **94.76%**（独立 worktree 跑**同一个** `gate.sh coverage`，**+0.03pp 未降**） |
+| `i18n` | rc=0（1006 == 基线）+ self-test **8/8** |
+| `locale-robust` | passed=5 failed=0 scanned=26 violations=0 |
+| `ci-check` | PASS |
+| `classify-change.sh` | `contract_check=0`，`track=light` |
+| `negative` | 待提交后复跑（干净树守卫要求） |
+
+### 25.10 AC-9 覆盖率：worktree A/B（**同脚本同口径**）
+
+| | 可执行行 | 已覆盖 | 未覆盖 | 行覆盖 |
+|---|---|---|---|---|
+| 基线 `194d3c6`（独立 worktree `/tmp/wt-base-169`） | 94154 | 6670 | — | **94.76%** |
+| 本片 | 94498 | 6660 | — | **94.79%** |
+| 差 | +344 | -10 | — | **+0.03 pp（未降）** |
+
+★ **本片踩过的测量坑（已纠正）**：第一次读本片覆盖率时后台任务仍在写文件，
+同一文件先后读到 `94.78%` 与 `94.79%`（`bg-1` 结束时被原地改写）。**两次读数不一致
+就是证据不足**，不能取"较好看的那个"。改为在无竞争进程下（`pgrep` 确认无
+`cargo`/`llvm-cov`）重跑到 `bg-3` 才锁定 **94.79%**，基线侧同样单跑一个 worktree 得
+**94.76%**。教训与 §24.11 同源，但这次是**并发写文件**而非正则拼串：**凡读后台任务的
+产出文件当判据，必须先确认任务已结束**。
+
+### 25.11 审计表零位移核验
+
+`gate-judgment-audit.sh` 输出 **文件数 26 / 逐文件合计 1367**，与表内记载逐字一致。
+本片在 `scripts/` 下只动了 `i18n-baseline.txt`（**数据文件**，不在 `scripts/*.sh` 扫描面）
+⇒ 盘查面零位移，**无需回写**。

@@ -188,7 +188,13 @@ macro_rules! catalog {
 ///
 /// ★ 不是完整性证明 —— 单条静默删除拦不住（见 `tests::all_keys_are_listed` 的诚实边界）。
 /// T3 起每次迁移批次把它抬到当批次实测值（棘轮同向）。
-pub const CATALOG_SIZE_FLOOR: usize = 178;
+///
+/// 实测沿革：T3 第一批 142 → 第三批 178 → **第四批 198**（+20：主题层错误体 15 键
+/// 入表；另 5 键由等待中的条目提供——见下方诚实登记）。
+///
+/// ★ **诚实登记**：本常量是**下界**而非等值断言。第四批新增 15 个变体后实测 198；
+///   抬到实测值只拦「成片删表」，拦不住「静默少一条」（那是编辑行为，属评审面）。
+pub const CATALOG_SIZE_FLOOR: usize = 198;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -1134,6 +1140,101 @@ catalog! { Key:
         zh: "终端初始化失败（非交互环境请用 -p）：{}",
         en: "terminal initialization failed (use -p for non-interactive environments): {}",
         ja: "端末の初期化に失敗（非対話環境では -p を使用）：{}"
+    },
+
+    // ─────────────── 主题层（T3 第四片；`crates/cli/src/{theme_error,pi_theme,tui_theme}.rs`） ───────────────
+    // 这些键全部是**错误体**：主题教育失败时的可操作说明（`--theme` / `themes/*.json` / `--no-themes`）。
+    // 判例同 `ArgsError::Invalid`（台账 §23.1）：错误体的**载荷是原样 token**（色值串 / token 名 /
+    // 路径 / 底层 reason），**不翻译**；只有模板本体按语言取词。
+    /// 主题色值表：变量引用未定义（`{}` = 未定义的变量名）。
+    ThemeVarUndefined = {
+        zh: "变量引用 {} 未定义",
+        en: "undefined variable reference {}",
+        ja: "変数参照 {} が未定義です"
+    },
+    /// 主题色值表：变量引用成环（`{}` = 起点色值串）。
+    ThemeVarCycle = {
+        zh: "变量引用成环：{}",
+        en: "variable reference cycle: {}",
+        ja: "変数参照が循環しています：{}"
+    },
+    /// 主题色值：不支持的形态（`{}` = 原样色值串）。
+    ThemeColorFormUnsupported = {
+        zh: "不支持的色值形态「{}」（支持：#rgb / #rrggbb / okhsl(h s% l%) / 空串=终端默认）",
+        en: "unsupported color form \"{}\" (supported: #rgb / #rrggbb / okhsl(h s% l%) / empty string = terminal default)",
+        ja: "未対応の色値形式「{}」（対応：#rgb / #rrggbb / okhsl(h s% l%) / 空文字列=端末既定）"
+    },
+    /// 主题色值：十六进制含非法字符（`{}` = `#` **之后**的原样串）。
+    ThemeBadHex = {
+        zh: "非法十六进制「#{}」",
+        en: "invalid hexadecimal \"#{}\"",
+        ja: "不正な 16 進数「#{}」"
+    },
+    /// 主题色值：十六进制位数不对（`{}` = `#` **之后**的原样串）。
+    ThemeBadHexLen = {
+        zh: "非法十六进制「#{}」（需 3 或 6 位）",
+        en: "invalid hexadecimal \"#{}\" (3 or 6 digits required)",
+        ja: "不正な 16 進数「#{}」（3 桁または 6 桁が必要）"
+    },
+    /// 主题色值：`okhsl(...)` 段数不对（`{}` = 括号内原样串）。
+    ThemeOkhslNeedParts = {
+        zh: "okhsl 需三段「h s% l%」：「okhsl({})」",
+        en: "okhsl needs three parts \"h s% l%\": \"okhsl({})\"",
+        ja: "okhsl は 3 要素「h s% l%」が必要：「okhsl({})」"
+    },
+    /// 主题色值：数值段不可解析（`{}` = 原样段，`{}` = 底层 reason）。
+    ThemeBadNumber = {
+        zh: "非法数值「{}」：{}",
+        en: "invalid number \"{}\": {}",
+        ja: "不正な数値「{}」：{}"
+    },
+    /// 主题色值：色相段不可解析（`{}` = 原样段，`{}` = 底层 reason）。
+    ThemeBadHue = {
+        zh: "非法色相「{}」：{}",
+        en: "invalid hue \"{}\": {}",
+        ja: "不正な色相「{}」：{}"
+    },
+    /// 主题色值：饱和/明度越界（`{}` = 括号内原样串）。
+    ThemeOkhslRange = {
+        zh: "饱和/明度需 0-1：「okhsl({})」",
+        en: "saturation/lightness must be within 0-1: \"okhsl({})\"",
+        ja: "彩度/明度は 0-1 の範囲が必要：「okhsl({})」"
+    },
+    /// 自定义主题：文件读不到（`{}` = 路径，`{}` = 底层 reason）。
+    ThemeReadFailed = {
+        zh: "读取 {} 失败：{}",
+        en: "failed to read {}: {}",
+        ja: "{} の読み込みに失敗：{}"
+    },
+    /// 自定义主题：JSON 解析失败（`{}` = 底层 reason）。
+    ThemeJsonParse = {
+        zh: "解析失败：{}",
+        en: "parse failed: {}",
+        ja: "解析に失敗：{}"
+    },
+    /// 自定义主题：短名色值非法（`{}` = 原样值；口径为 `#rrggbb`）。
+    ThemeBadColorValue = {
+        zh: "非法色值「{}」（需 #rrggbb）",
+        en: "invalid color value \"{}\" (#rrggbb required)",
+        ja: "不正な色値「{}」（#rrggbb が必要）"
+    },
+    /// 自定义主题：`colors.<k>` 不是字符串（`{}` = 该键名）。
+    ThemeColorNotString = {
+        zh: "colors.{} 需为字符串",
+        en: "colors.{} must be a string",
+        ja: "colors.{} は文字列である必要があります"
+    },
+    /// `--no-themes`：自定义主题名被禁用（不读 `themes/` 目录）。
+    ThemeNoThemesBlocked = {
+        zh: "被 --no-themes 禁用（本次不读 themes/ 目录）——可用：dark / light / system",
+        en: "disabled by --no-themes (the themes/ directory is not read this run); available: dark / light / system",
+        ja: "--no-themes により無効（今回 themes/ ディレクトリは読みません）——利用可能：dark / light / system"
+    },
+    /// TUI 启动：主题加载失败（fail-soft 落 dark；`{}` = 主题名，`{}` = 底层错误体）。
+    ThemeLoadFailed = {
+        zh: "soxbot: 主题「{}」加载失败：{}（落 dark）",
+        en: "soxbot: failed to load theme \"{}\": {} (falling back to dark)",
+        ja: "soxbot: テーマ「{}」の読み込みに失敗：{}（dark にフォールバック）"
     },
 }
 

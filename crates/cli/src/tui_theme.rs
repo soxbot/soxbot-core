@@ -9,6 +9,8 @@
 //! tool_ok=success 绿、tool_err=error 红、muted/dim/warning/accent 供状态行扩展。
 
 use crate::okhsl::Srgb;
+use crate::pi_theme::ThemeError;
+use soxbot_core::i18n::{Key, Lang};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -869,7 +871,9 @@ fn box_name(token: &str) -> &'static str {
 
 /// 生产初始化（main.rs `cmd_tui` 调用）：红线探测（非 TTY/NO_COLOR 不启用、不查询）→
 /// 降级链探测 → 主题装配（失败 fail-soft 落 dark 并明示）。
-pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path, no_themes: bool) {
+///
+/// `lang` = **生效语言**（`main` 已按 `config.lang` > locale 链解析；Epic #169 AC-3）。
+pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path, no_themes: bool, lang: Lang) {
     let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
     crate::tui_style::set_enabled(tty && std::env::var_os("NO_COLOR").is_none());
     if crate::tui_style::enabled() {
@@ -880,10 +884,20 @@ pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path, no_themes: bo
         Ok(None) => {}
         Err((name, e)) => {
             // fail-soft：落 dark 不阻塞会话；错误明示（stderr 在 alternate screen 前后均可见）。
-            eprintln!("soxbot: 主题「{name}」加载失败：{e}（落 dark）");
+            eprintln!("{}", theme_load_failure_line(&name, &e, lang));
             install(built_in("dark"));
         }
     }
+}
+
+/// fail-soft 落 dark 时的**那一行**告警（纯函数 ⇒ 可测；`init` 与测试同源）。
+///
+/// ★ 抽出来不是为了好看：`init` 要探测 TTY / 改全局态，端到端断言它打印什么很难
+/// （`eprintln` 不可捕获，且测试环境 stdout 非 TTY ⇒ 走的是「不启用」分支）。
+/// 抽成纯函数后，「`lang=en` 时这一行零 CJK」是可机械断言的（AC-3）。
+#[must_use]
+pub fn theme_load_failure_line(name: &str, e: &ThemeError, lang: Lang) -> String {
+    Key::ThemeLoadFailed.render(lang, &[name, &e.message(lang)])
 }
 
 /// 启动主题决策（纯逻辑可测）：红线未启用 ⇒ None（不动全局态）；
@@ -891,20 +905,20 @@ pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path, no_themes: bo
 ///
 /// **#124 CLI-7** `no_themes`（`--no-themes`）：**不读** `themes/` 目录 —— 只认内置
 /// `dark` / `light` / `system`；自定义名 **fail-loud**（不静默落 dark 让人以为加载了）。
+///
+/// # Errors
+/// 返回 `(主题名, ThemeError)`：名字供调用方点名，错误体供按语言渲染。
 pub fn startup_theme(
     cfg_theme: Option<&str>,
     themes_dir: &std::path::Path,
     no_themes: bool,
-) -> Result<Option<Theme>, (String, String)> {
+) -> Result<Option<Theme>, (String, ThemeError)> {
     if !crate::tui_style::enabled() {
         return Ok(None);
     }
     let name = cfg_theme.unwrap_or("system");
     if no_themes && !matches!(name, "dark" | "light" | "system") {
-        return Err((
-            name.to_string(),
-            "被 --no-themes 禁用（本次不读 themes/ 目录）——可用：dark / light / system".to_string(),
-        ));
+        return Err((name.to_string(), ThemeError::NoThemesBlocked));
     }
     resolve(name, themes_dir)
         .map(Some)
@@ -912,8 +926,10 @@ pub fn startup_theme(
 }
 
 /// 主题名 → 主题。
-#[must_use]
-pub fn resolve(name: &str, themes_dir: &std::path::Path) -> Result<Theme, String> {
+///
+/// # Errors
+/// 自定义主题文件读不到 / JSON 坏 / 色值非法（见 [`ThemeError`]）。
+pub fn resolve(name: &str, themes_dir: &std::path::Path) -> Result<Theme, ThemeError> {
     match name {
         "dark" | "light" => Ok(built_in(name)),
         // P5c：system 主题——OSC 未报告背景时生成器落暗色系保可用。
@@ -935,11 +951,14 @@ pub fn resolve(name: &str, themes_dir: &std::path::Path) -> Result<Theme, String
 /// 自定义主题文件（`~/.soxbot/themes/<name>.json`）：
 /// `{"name": "...", "appearance": "dark|light", "colors": {"user": "#hex", ...}}`
 /// ——缺省 token 落 dark 同名值（部分覆盖友好）；未知键忽略（前向兼容）。
-#[must_use]
-pub fn load_custom(path: &std::path::Path) -> Result<Theme, String> {
-    let raw =
-        std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
-    let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("解析失败：{e}"))?;
+///
+/// # Errors
+/// 读取 / JSON / 色值形态 / `colors` 值类型（见 [`ThemeError`]）。
+pub fn load_custom(path: &std::path::Path) -> Result<Theme, ThemeError> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| ThemeError::ReadFailed(path.to_path_buf(), e.to_string()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| ThemeError::JsonParse(e.to_string()))?;
     let mut t = built_in(
         v.get("appearance")
             .and_then(|a| a.as_str())
@@ -948,22 +967,19 @@ pub fn load_custom(path: &std::path::Path) -> Result<Theme, String> {
     if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
         t.name = n.to_string();
     }
-    let hex = |s: &str| -> Result<Srgb, String> {
+    // 短名（`user` / `toolOk` …）的色值口径：`#rrggbb`（pi 全表 token 走 `parse_color_spec`）。
+    let hex = |s: &str| -> Result<Srgb, ThemeError> {
         let h = s.trim().trim_start_matches('#');
         if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(format!("非法色值「{s}」（需 #rrggbb）"));
+            return Err(ThemeError::BadColorValue(s.to_string()));
         }
-        Ok(Srgb {
-            r: u8::from_str_radix(&h[0..2], 16).map_err(|e| e.to_string())?,
-            g: u8::from_str_radix(&h[2..4], 16).map_err(|e| e.to_string())?,
-            b: u8::from_str_radix(&h[4..6], 16).map_err(|e| e.to_string())?,
-        })
+        Ok(crate::pi_theme::hex_rgb(&h))
     };
     if let Some(colors) = v.get("colors").and_then(|c| c.as_object()) {
         for (k, val) in colors {
             let s = val
                 .as_str()
-                .ok_or_else(|| format!("colors.{k} 需为字符串"))?;
+                .ok_or_else(|| ThemeError::ColorNotString(k.clone()))?;
             // #136 TUI-2：pi 全表 token 名（`dim`/`toolSuccessBg`/`mdHeading`…）**直取**；
             // 值形态与 pi 同（`#rgb` / `#rrggbb` / `okhsl(h s% l%)`）——未知形态 fail-loud。
             if let Some(pi_name) = crate::pi_theme::TOKEN_NAMES.iter().find(|n| **n == k) {
@@ -1253,11 +1269,98 @@ mod tests {
         let bad = tmp.path().join("bad.json");
         std::fs::write(&bad, r##"{"colors": {"user": "nothex"}}"##).expect("write");
         let err = load_custom(&bad).expect_err("非法色值应报错");
-        assert!(err.contains("nothex"), "{err}");
-        assert!(
-            load_custom(&tmp.path().join("nope.json")).is_err(),
-            "缺文件报错"
+        assert_eq!(err, ThemeError::BadColorValue("nothex".to_string()));
+        assert!(err.to_string().contains("nothex"), "{err}");
+        // #169 T3 第四片：缺文件的**载荷**必须带路径（否则用户不知读的是哪个文件）。
+        match load_custom(&tmp.path().join("nope.json")) {
+            Err(ThemeError::ReadFailed(path, why)) => {
+                assert!(path.ends_with("nope.json"), "{path:?}");
+                assert!(!why.is_empty(), "底层 reason 不得丢");
+            }
+            other => panic!("缺文件应报 ReadFailed：{other:?}"),
+        }
+    }
+
+    // ────────────── #169 T3 第四片：主题层错误体入表（AC-3 / AC-10） ──────────────
+
+    /// **AC-3**：fail-soft 落 dark 的那一行告警随语言渲染，且 **en 面零 CJK/全角标点**。
+    ///
+    /// 口径同 `cli_entry::t169_entry_faces_have_no_cjk_in_english`（含全角标点：
+    /// 只查汉字/假名会漏掉「英文正文 + 中文全角冒号」这种**半翻译**，那是假守卫）。
+    #[test]
+    fn t169_theme_fail_soft_line_follows_language() {
+        let e = ThemeError::NoThemesBlocked;
+        let zh = theme_load_failure_line("mine", &e, Lang::Zh);
+        let en = theme_load_failure_line("mine", &e, Lang::En);
+        let ja = theme_load_failure_line("mine", &e, Lang::Ja);
+        // 主题名是**原样载荷**：三语都必须点名（否则用户不知道是哪个主题失败）。
+        for s in [&zh, &en, &ja] {
+            assert!(s.contains("mine"), "必须点名主题：{s}");
+            assert!(s.contains("dark"), "必须点明落 dark：{s}");
+        }
+        assert_ne!(zh, en, "en 面未切换语种：{en}");
+        assert_ne!(zh, ja, "ja 面未切换语种：{ja}");
+        // en 面：零 CJK + 零全角标点（`—`/`⇒` 等排版符号不在判定区间内）。
+        let bad = en
+            .chars()
+            .find(|c| {
+                let u = *c as u32;
+                matches!(u,
+                    0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff
+                        | 0x3000..=0x303f | 0xff00..=0xffef)
+            })
+            .map(|c| (c, en.clone()));
+        assert!(bad.is_none(), "en 面残留 CJK/全角：{bad:?}");
+    }
+
+    /// **AC-10 冻结（zh 面逐字）**：迁移只改**取值来源**，不改措辞。
+    ///
+    /// 钉的是用户实际在 stderr 上看到的那一行（`init` 的 fail-soft 臂）。
+    /// 与 `cli_entry` 的冻结守卫互补：那边钉 CLI 入口面，这边钉主题装配面。
+    #[test]
+    fn t169_theme_fail_soft_zh_wording_is_frozen() {
+        use std::path::PathBuf;
+        assert_eq!(
+            theme_load_failure_line("mine", &ThemeError::NoThemesBlocked, Lang::Zh),
+            "soxbot: 主题「mine」加载失败：被 --no-themes 禁用（本次不读 themes/ 目录）——可用：dark / light / system（落 dark）"
         );
+        // 另一条路径（自定义主题文件读不到）也逐字冻结：载荷是路径 + reason。
+        assert_eq!(
+            theme_load_failure_line(
+                "broken",
+                &ThemeError::ReadFailed(PathBuf::from("/t/broken.json"), "No such file".into()),
+                Lang::Zh
+            ),
+            "soxbot: 主题「broken」加载失败：读取 /t/broken.json 失败：No such file（落 dark）"
+        );
+    }
+
+    /// **结构收紧的不变量**：主题层对外错误面**只有一个**类型（`ThemeError`）。
+    ///
+    /// 这条钉的是本片的**目的**：旧形态是 `Result<_, String>`（预拼中文、无法按语言渲染）。
+    /// 若哪天有人把某个函数改回 `Result<_, String>`，`ThemeError` 就不再是唯一出口，
+    /// 「换语种必须换文案」这条保证随即失效。
+    ///
+    /// ★ 实现手段（为什么不是类型断言）：Rust 没有「函数签名的运行时反射」，
+    ///   而 `String` 与 `ThemeError` 都实现 `Display` ⇒ 类型层面无法机械区分。
+    ///   改用**行为断言**：三个入口的错误都必须能被 `ThemeError` 承载并按语言渲染
+    ///   （反证：若返回 `String`，`e.message(lang)` 根本编译不过 —— 编译期已是绊线）。
+    ///   此处额外钉「同一错误在 zh/en 面渲染结果不同」，这是 `String` 载荷**做不到**的。
+    #[test]
+    fn t169_theme_errors_are_translatable_not_prebuilt_strings() {
+        use std::path::PathBuf;
+        let errs: Vec<ThemeError> = vec![
+            ThemeError::NoThemesBlocked,
+            ThemeError::ReadFailed(PathBuf::from("/t/x.json"), "io".into()),
+            ThemeError::BadColorValue("nope".into()),
+        ];
+        for e in errs {
+            assert_ne!(
+                e.message(Lang::Zh),
+                e.message(Lang::En),
+                "{e:?} 的 zh 与 en 面相同 ⇒ 疑似未接文案表"
+            );
+        }
     }
 
     /// 降级链解析矩阵：COLORTERM 优先 → TERM 256color → 16 色。
@@ -1452,7 +1555,8 @@ mod tests {
         // `--no-themes`：自定义名 **fail-loud**（不静默落 dark）
         let err = startup_theme(Some("mine"), &dir, true).expect_err("应拒");
         assert_eq!(err.0, "mine");
-        assert!(err.1.contains("--no-themes"), "{}", err.1);
+        assert_eq!(err.1, ThemeError::NoThemesBlocked);
+        assert!(err.1.to_string().contains("--no-themes"), "{}", err.1);
         // 内置名不受影响
         assert!(startup_theme(Some("dark"), &dir, true).is_ok());
         set_enabled(false);
@@ -1480,7 +1584,8 @@ mod tests {
         // 启用 + 坏名：错误带名字。
         let err = startup_theme(Some("nope"), tmp.path(), false).expect_err("err");
         assert_eq!(err.0, "nope");
-        assert!(err.1.contains("nope"), "{err:?}");
+        // 载荷 = 文件路径 ⇒ 名字必须出现在渲染结果里（不丢失定位信息）。
+        assert!(err.1.to_string().contains("nope"), "{err:?}");
         set_enabled(false);
     }
 
@@ -1509,12 +1614,14 @@ mod tests {
         let badv = tmp.path().join("badv.json");
         std::fs::write(&badv, r##"{"colors": {"user": 3}}"##).expect("write");
         let e1 = load_custom(&badv).expect_err("非字符串");
-        assert!(e1.contains("colors.user"), "{e1}");
+        assert_eq!(e1, ThemeError::ColorNotString("user".to_string()));
+        assert!(e1.to_string().contains("colors.user"), "{e1}");
         // JSON 坏文 ⇒ 解析错误。
         let badj = tmp.path().join("badj.json");
         std::fs::write(&badj, "{oops").expect("write");
         let e2 = load_custom(&badj).expect_err("坏 JSON");
-        assert!(e2.contains("解析失败"), "{e2}");
+        assert!(matches!(e2, ThemeError::JsonParse(_)), "{e2:?}");
+        assert!(e2.to_string().contains("解析失败"), "{e2}");
     }
 
     /// fg 空值与 16 色档的 role_sgr 出口：None+斜体 ⇒ "3"；Ansi16 走遗留表全五角色。
@@ -1544,12 +1651,12 @@ mod tests {
         let _g = lock_globals();
         // stdout 非 TTY（测试环境）⇒ init 后保持降级——红线闸门生效。
         crate::tui_style::set_enabled(false);
-        init(Some("dark"), std::path::Path::new("/tmp"), false);
+        init(Some("dark"), std::path::Path::new("/tmp"), false, Lang::Zh);
         assert!(!crate::tui_style::enabled());
         // 强制启用态 + 坏名：fail-soft 落 dark（stderr 提示，不 panic）。
         crate::tui_style::set_enabled(true);
         let tmp = tempfile::tempdir().expect("tempdir");
-        init(Some("nope"), tmp.path(), false);
+        init(Some("nope"), tmp.path(), false, Lang::Zh);
         assert_eq!(current().name, "dark");
         // 恢复。
         crate::tui_style::set_enabled(false);

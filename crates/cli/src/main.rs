@@ -1434,6 +1434,7 @@ fn cmd_tui(
         Some(&theme_name),
         &paths.root().join("themes"),
         ui.no_themes,
+        lang,
     );
     if ui.verbose {
         verbose_dump(
