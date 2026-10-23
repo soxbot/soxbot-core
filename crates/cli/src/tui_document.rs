@@ -15,6 +15,7 @@
 //! `render::indent_output` / `tui_style::barify` / `tool_render::render_block`），
 //! 与 regular 落盘路径**同源** ⇒ 同一内容两种模式观感一致（AC-1-6 的基础）。
 
+use soxbot_core::i18n::Key;
 use soxbot_shell_tui::render;
 use soxbot_shell_tui::{markdown, screen};
 
@@ -106,6 +107,11 @@ struct BlockCacheKey {
     home: Option<String>,
     /// 呈现态版本（主题 + 色彩模式）。
     theme: u64,
+    /// 呈现态版本（生效语言；`T3 第六片`）。
+    ///
+    /// ★ 必须进缓存键：文案按语种取词，语种变了而键不变 ⇒ 缓存命中 ⇒ **旧语种残留**
+    ///   （`/settings set lang ja` 后界面仍显示中文）。这与 `theme` 同理。
+    lang: u64,
     /// 色觉开关。
     enabled: bool,
     /// 全局折叠态：工具展开。
@@ -176,6 +182,7 @@ pub struct TuiDocument {
     /// 参数变化时即使无 mutation 也需重建（缓存键含这些字段）。
     cached_width: usize,
     cached_theme_rev: u64,
+    cached_lang_rev: u64,
     cached_enabled: bool,
     cached_home: Option<String>,
     cached_tools_expanded: bool,
@@ -467,7 +474,8 @@ impl TuiDocument {
                                     .path
                                     .clone()
                                     .unwrap_or_else(|| format!("inline {}", r.mime));
-                                doc.push_text(&format!("ⓘ [图片] {what}（回放不渲染位图）\n"));
+                                doc.push_text(&Key::TuiImageReplayPlaceholder
+                                    .render(crate::tui_style::lang(), &[&what]));
                             }
                         }
                     }
@@ -519,6 +527,7 @@ impl TuiDocument {
         let syntax = crate::tui_theme::syntax_colors();
         let width = width.max(4);
         let theme_rev = crate::tui_theme::revision();
+        let lang_rev = crate::tui_style::lang_revision();
         let enabled = crate::tui_style::enabled();
         let home_s = home.map(str::to_string);
 
@@ -535,6 +544,7 @@ impl TuiDocument {
         // 渲染参数变化（宽度/主题/home/折叠态）通过参数比对检测。
         let params_unchanged = self.cached_width == width
             && self.cached_theme_rev == theme_rev
+            && self.cached_lang_rev == lang_rev
             && self.cached_enabled == enabled
             && self.cached_home == home_s
             && self.cached_tools_expanded == self.tools_expanded
@@ -551,6 +561,7 @@ impl TuiDocument {
                 width,
                 home: home_s.clone(),
                 theme: theme_rev,
+                lang: lang_rev,
                 enabled,
                 tools_expanded: self.tools_expanded,
                 thinking_hidden: self.thinking_hidden,
@@ -615,6 +626,7 @@ impl TuiDocument {
         self.cached_all_lines_valid = true;
         self.cached_width = width;
         self.cached_theme_rev = theme_rev;
+        self.cached_lang_rev = lang_rev;
         self.cached_enabled = enabled;
         self.cached_home = home_s;
         self.cached_tools_expanded = self.tools_expanded;
@@ -782,15 +794,18 @@ fn italic_thinking_sgr() -> String {
 /// `Thinking...`）的同位替换：折叠档（`ctrl+t`）占 1 行标签，文案本地化为 `思考`；
 /// `duration_ms > 0` 附时长——pi 无此信息，本仓保留（D-58 差异登记）。
 fn push_thinking_hidden_label(out: &mut Vec<String>, duration_ms: u64) {
+    let lang = crate::tui_style::lang();
     let label = if duration_ms > 0 {
         let secs = duration_ms as f64 / 1000.0;
+        // 小数位由本处格式化好再作为载荷传入（`Key` 的 `{}` 只做原样替换，
+        // 不认 `{:.1}` 这类格式说明符——见 `catalog!` 的占位符文档）。
         if secs >= 10.0 {
-            format!("思考 ({secs:.0}s)")
+            Key::TuiThinkingLabelLong.render(lang, &[&format!("{secs:.0}")])
         } else {
-            format!("思考 ({secs:.1}s)")
+            Key::TuiThinkingLabelShort.render(lang, &[&format!("{secs:.1}")])
         }
     } else {
-        "思考".to_string()
+        Key::TuiThinkingLabelPlain.get(lang).to_string()
     };
     out.push(format!(
         "\u{1b}[{}m {label}\u{1b}[0m",
@@ -1264,7 +1279,14 @@ mod tests {
         let r3 = c.renders();
         c.lines(&mut d, 40, Some("/tmp"));
         assert!(c.renders() > r3, "折叠态变 ⇒ 块重渲染");
-        // 复原主题（其它用例依赖缺省暗色）。
+        // T3 第六片：语言是**呈现态**的一部分（文案按语种取词）⇒ 必须进缓存失效键。
+        // 少这一条，`/settings set lang ja` 后旧语种会**残留在缓存里**（真正确性缺陷）。
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Ja);
+        let r4 = c.renders();
+        c.lines(&mut d, 40, Some("/tmp"));
+        assert!(c.renders() > r4, "语言变 ⇒ 块重渲染");
+        // 复原主题与语言（其它用例依赖缺省暗色 + zh）。
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
     }
 
@@ -1767,6 +1789,173 @@ mod tests {
             eprintln!(
                 "  pending={n_lines:>5}行  build_frame={per:?}  (×1/帧 = {:?})",
                 per
+            );
+        }
+    }
+
+    // ─────────── 渲染层三语（T3 第六片 / Epic #169 AC-3、AC-10） ───────────
+
+    /// TC-I18N-DOC-1：`tui_document` 的两处文案**真的按语种出词**。
+    ///
+    /// 覆盖 `TuiImageReplayPlaceholder`（图片回放占位行）与
+    /// `TuiThinkingLabelShort/Long/Plain`（折叠思考标签）。
+    ///
+    /// 判据三层同 `tool_render` 那条：zh 面冻结 / 三面互异 / en 面零 CJK。
+    /// ja 面不用「零 CJK」判定（日文正文本来就含汉字，见 `english_face_has_no_cjk`
+    /// 的登记口径）——改用日文特征词正面断言。
+    #[test]
+    fn t_i18n_document_texts_three_langs() {
+        use soxbot_core::i18n::Lang;
+        let _g = crate::tui_style::test_lock_globals();
+
+        // 思考标签：三档（短 / 长 / 无时长）都要覆盖——它们分属三个不同的键。
+        let strip = |s: &str| -> String {
+            let mut out = String::new();
+            let mut it = s.chars().peekable();
+            while let Some(c) = it.next() {
+                if c == '\u{1b}' {
+                    if it.peek() == Some(&'[') {
+                        it.next();
+                        while let Some(d) = it.next() {
+                            if ('@'..='~').contains(&d) {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+
+        let mut seen: Vec<(Lang, Vec<String>)> = Vec::new();
+        for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+            crate::tui_style::set_lang(lang);
+            let mut outs = Vec::new();
+            for ms in [1_500u64, 42_000, 0] {
+                let mut v = Vec::new();
+                push_thinking_hidden_label(&mut v, ms);
+                outs.push(strip(&v[0]).trim().to_string());
+            }
+            seen.push((lang, outs));
+        }
+        crate::tui_style::set_lang(Lang::Zh);
+
+        let zh = &seen[0].1;
+        // ① zh 面逐字冻结（AC-10，对照迁移前的字面量）。
+        assert_eq!(zh[0], "思考 (1.5s)", "zh 短时长冻结");
+        assert_eq!(zh[1], "思考 (42s)", "zh 长时长冻结");
+        assert_eq!(zh[2], "思考", "zh 无时长冻结");
+
+        let cjk = |s: &str| {
+            s.chars().find(|c| {
+                matches!(*c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+            })
+        };
+        for i in 0..3 {
+            let (z, e, j) = (&zh[i], &seen[1].1[i], &seen[2].1[i]);
+            assert_ne!(z, e, "第 {i} 档 zh==en：{z:?}");
+            assert_ne!(z, j, "第 {i} 档 zh==ja：{z:?}");
+            assert_ne!(e, j, "第 {i} 档 en==ja：{e:?}");
+            if let Some(c) = cjk(e) {
+                panic!("第 {i} 档 en 面含 CJK {c:?}：{e:?}");
+            }
+        }
+        // 日文特征词正面断言（防「英文照抄当译文」）。
+        assert!(seen[2].1[0].contains("推論"), "ja 短时长应用日文：{:?}", seen[2].1[0]);
+        assert!(seen[2].1[2].contains("推論"), "ja 无时长应用日文：{:?}", seen[2].1[2]);
+    }
+
+    /// TC-I18N-DOC-2：思考标签的**数值格式化**不因语种而变（只有词变）。
+    ///
+    /// 载荷是「已格式化的秒数」——若有人把格式化也搬进文案表（例如写成 `{:.1}`），
+    /// 小数位会失效（`render` 只认裸 `{}`）⇒ 本测变红。
+    #[test]
+    fn t_i18n_document_thinking_label_keeps_numeric_format() {
+        use soxbot_core::i18n::Lang;
+        let _g = crate::tui_style::test_lock_globals();
+        for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+            crate::tui_style::set_lang(lang);
+            // 短档（<10s）：一位小数，必须出现。
+            let mut v = Vec::new();
+            push_thinking_hidden_label(&mut v, 1_500);
+            assert!(v[0].contains("1.5s"), "{lang:?} 短档须保留一位小数：{:?}", v[0]);
+            // 长档（≥10s）：整数秒，不得出现小数。
+            let mut v2 = Vec::new();
+            push_thinking_hidden_label(&mut v2, 42_000);
+            assert!(v2[0].contains("42s"), "{lang:?} 长档须为整秒：{:?}", v2[0]);
+            assert!(!v2[0].contains("42.0s"), "{lang:?} 长档不得带小数：{:?}", v2[0]);
+        }
+        crate::tui_style::set_lang(Lang::Zh);
+    }
+
+    /// TC-I18N-DOC-3：图片回放占位行按语种出词，且**载荷（路径/MIME）原样保留**。
+    #[test]
+    fn t_i18n_document_image_replay_placeholder_keeps_payload() {
+        use soxbot_core::i18n::{Key, Lang};
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_lang(Lang::Zh);
+        let zh = Key::TuiImageReplayPlaceholder.render(crate::tui_style::lang(), &["/tmp/a.png"]);
+        assert!(zh.contains("图片"), "zh 面：{zh:?}");
+        assert!(zh.contains("/tmp/a.png"), "载荷路径须原样：{zh:?}");
+        assert!(zh.ends_with('\n'), "占位行须以换行结尾（原行为一致）：{zh:?}");
+
+        crate::tui_style::set_lang(Lang::En);
+        let en = Key::TuiImageReplayPlaceholder.render(crate::tui_style::lang(), &["/tmp/a.png"]);
+        assert!(en.contains("image"), "en 面：{en:?}");
+        assert!(!en.contains("图片"), "en 面不得残留中文：{en:?}");
+        assert!(en.contains("/tmp/a.png"), "载荷路径须原样（不翻译）：{en:?}");
+        crate::tui_style::set_lang(Lang::Zh);
+    }
+
+    /// **AC-10 逐字节冻结**（T3 第六片）：`tui_document` 两处文案的 zh 面与
+    /// **`git HEAD` 的字面量**逐字节相同。
+    ///
+    /// 期望值照抄 HEAD 原始行（出处标在注释里），不是我手抄的转写——见
+    /// `tool_render::tc_obs_tests::t_ac10_zh_face_is_byte_identical_to_head` 的理由。
+    #[test]
+    fn t_ac10_document_zh_face_is_byte_identical_to_head() {
+        use soxbot_core::i18n::{Key, Lang};
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_lang(Lang::Zh);
+
+        // ① 图片占位行（HEAD `tui_document.rs:470`）：
+        //    `format!("ⓘ [图片] {what}（回放不渲染位图）\n")`
+        assert_eq!(
+            Key::TuiImageReplayPlaceholder.render(Lang::Zh, &["a.png"]),
+            "ⓘ [图片] a.png（回放不渲染位图）\n"
+        );
+
+        // ②③④ 思考标签（HEAD `tui_document.rs:786-793`）：
+        //    短档 `format!("思考 ({secs:.1}s)")` / 长档 `format!("思考 ({secs:.0}s)")` /
+        //    无时长 `"思考".to_string()`。**用与生产相同的 push 函数**取结果。
+        let strip = |s: &str| -> String {
+            let mut out = String::new();
+            let mut it = s.chars().peekable();
+            while let Some(c) = it.next() {
+                if c == '\u{1b}' {
+                    if it.peek() == Some(&'[') {
+                        it.next();
+                        while let Some(d) = it.next() {
+                            if ('@'..='~').contains(&d) {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        for (ms, want) in [(1_500u64, "思考 (1.5s)"), (42_000, "思考 (42s)"), (0, "思考")] {
+            let mut v = Vec::new();
+            push_thinking_hidden_label(&mut v, ms);
+            assert_eq!(
+                strip(&v[0]).trim(),
+                want,
+                "duration_ms={ms} 的 zh 面须与 HEAD 逐字节一致"
             );
         }
     }

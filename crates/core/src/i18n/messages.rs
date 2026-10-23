@@ -190,7 +190,7 @@ macro_rules! catalog {
 /// T3 起每次迁移批次把它抬到当批次实测值（棘轮同向）。
 ///
 /// 实测沿革：T3 第一批 142 → 第三批 178 → 第四批 **记录为 198（实为虚标，见下）**
-/// → 第五批 **196**。
+/// → 第五批 **196** → 第六批 **204**。
 ///
 /// ★★ **第五批修正（既有缺陷，诚实登记）**：本常量此前是**从未生效的虚标**——
 ///   ① 实测 HEAD 上 `Key::ALL.len()` = **193**，而常量写着 **198**（高于实测 ⇒ 若真接上
@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 196;
+pub const CATALOG_SIZE_FLOOR: usize = 204;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -1267,6 +1267,68 @@ catalog! { Key:
         en: "soxbot: failed to load theme \"{}\": {} (falling back to dark)",
         ja: "soxbot: テーマ「{}」の読み込みに失敗：{}（dark にフォールバック）"
     },
+
+    // ─────────── 渲染层（T3 第六片；`tool_render.rs` + `tui_document.rs`） ───────────
+    /// 工具调用的**运行中**耗时后缀（`{}` = 已运行时长，如 `1m 5s`）——挂在调用行尾。
+    ///
+    /// 载荷是**时长字面量**（`format_elapsed_secs` 产出的 `1m 5s` 等），不翻译；
+    /// 只有前缀「已运行」随语种变。
+    ToolRunningFor = {
+        zh: "已运行 {}",
+        en: "running {}",
+        ja: "実行中 {}"
+    },
+    /// `fs_patch` 调用摘要的处数（`{}` = 编辑处数）。
+    ToolFsPatchCount = {
+        zh: "fs_patch {} 处",
+        en: "fs_patch {} edits",
+        ja: "fs_patch {} 箇所"
+    },
+    /// `search_grep` 调用摘要：区分大小写开关关闭时的标记（括注，前置空格由模板自带）。
+    ToolGrepIgnoreCase = {
+        zh: " (忽略大小写)",
+        en: " (ignore case)",
+        ja: " (大文字小文字を無視)"
+    },
+    /// `search_grep` 调用摘要：正则模式标记（括注，前置空格由模板自带）。
+    ToolGrepRegex = {
+        zh: " (正则)",
+        en: " (regex)",
+        ja: " (正規表現)"
+    },
+    /// 会话回放里的图片占位行（`{}` = 图片标识：路径或 `inline <mime>`）。
+    ///
+    /// 载荷是**路径 / MIME**，不翻译；`{}` 之外的括注随语种变。
+    TuiImageReplayPlaceholder = {
+        zh: "ⓘ [图片] {}（回放不渲染位图）\n",
+        en: "ⓘ [image] {} (bitmap not rendered on replay)\n",
+        ja: "ⓘ [画像] {}（リプレイではビットマップを描画しません）\n"
+    },
+    /// 折叠的思考块标签：**短**时长（< 10s，一位小数；`{}` = 已格式化的秒数，如 `1.5`）。
+    ///
+    /// ★ 占位符必须是**裸 `{}`**：`render` 只认裸占位符（`{:.1}` 会原样输出）——
+    /// 小数位由调用方先格式化好再传入。
+    ///
+    /// ★ ja 面用「推論」（thinking 的日文界面常用词）：`思考` 在日文里也能读，
+    /// 但它是**汉语借词写法**、与 zh 面逐字相同 ⇒ 三语互异守则会（正确地）判红。
+    /// 这不是为了「造差异」而改：`推論` 是日文 UI 对 reasoning/thinking 更常见的标识词。
+    TuiThinkingLabelShort = {
+        zh: "思考 ({}s)",
+        en: "thinking ({}s)",
+        ja: "推論 ({}s)"
+    },
+    /// 折叠的思考块标签：**长**时长（≥ 10s，整数；`{}` = 已格式化的秒数，如 `42`）。
+    TuiThinkingLabelLong = {
+        zh: "思考 ({}s)",
+        en: "thinking ({}s)",
+        ja: "推論 ({}s)"
+    },
+    /// 折叠的思考块标签：无时长（`duration_ms == 0`）。
+    TuiThinkingLabelPlain = {
+        zh: "思考",
+        en: "thinking",
+        ja: "推論"
+    },
 }
 
 #[cfg(test)]
@@ -1356,6 +1418,50 @@ mod tests {
             let en = k.get(Lang::En);
             if let Some(c) = cjk(en) {
                 panic!("Key::{k:?} 的 en 面含 CJK 字符 {c:?}（疑似漏译未译）：{en}");
+            }
+        }
+    }
+
+    /// **en 面不得含全角/东亚标点**（T3 第六批**变异验证时发现**的真缺口）。
+    ///
+    /// # 为什么上面那条 `english_face_has_no_cjk` 拦不住
+    ///
+    /// 变异 M3：只把 `ToolFsPatchCount` 的 en 面 `"fs_patch {} edits"` 末尾加一个全角
+    /// 冒号（`"…edits："`），模拟最典型的半翻译形态「英文正文 + 中文标点」。结果
+    /// `english_face_has_no_cjk` **照绿** —— 因为全角标点**不在** `is_cjk` 的区间里：
+    ///
+    /// ```text
+    /// ： U+FF1A FULLWIDTH COLON              is_cjk = false
+    /// （ U+FF08 FULLWIDTH LEFT PARENTHESIS   is_cjk = false
+    /// 「 U+300C LEFT CORNER BRACKET          is_cjk = false
+    /// 。 U+3002 IDEOGRAPHIC FULL STOP        is_cjk = false
+    /// ```
+    ///
+    /// 实测 11 个常用全角标点**全部**落在 `is_cjk` 之外 ⇒ 那是漏译的一条静默通道。
+    ///
+    /// # 判据边界（为什么只查这批字符，而不查「全角区」整体）
+    ///
+    /// 只列**中日文专有**的标点/符号：全角 ASCII 变体（`Ａ`/`１`/`％`）在英文排版里
+    /// 也不该出现，但它们**可能**出现在某些正当引用中；为免误伤，本守卫只收
+    /// 「一旦出现在英文句里必然是没翻译干净」的那批。
+    ///
+    /// ★ 诚实边界：本守卫**不做**语义判断——「英文句子里该用 `(` 还是 ` （`」属评审面。
+    #[test]
+    fn english_face_has_no_fullwidth_punctuation() {
+        /// 中日文专有全角标点（出现即视为未译干净）。
+        const FULLWIDTH: &[char] = &[
+            '：', '；', '，', '。', '、', '！', '？', // 全角/表意 标点
+            '（', '）', '「', '」', '『', '』', // 全角/角 括号
+            '【', '】', '《', '》', '〈', '〉', // 方头/书名/尖括号
+            '～', '·', '・', // 波浪/间隔号
+        ];
+        for k in Key::ALL {
+            let en = k.get(Lang::En);
+            if let Some(c) = en.chars().find(|c| FULLWIDTH.contains(c)) {
+                panic!(
+                    "Key::{k:?} 的 en 面含全角标点 {c:?}（U+{:04X}）——英文正文 + 中日标点 = 半翻译：{en}",
+                    *&c as u32
+                );
             }
         }
     }

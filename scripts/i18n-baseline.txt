@@ -17,8 +17,8 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=996
-cli=267
+total=988
+cli=259
 core=425
 protocol=6
 runtime=247

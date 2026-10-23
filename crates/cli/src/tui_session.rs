@@ -1952,7 +1952,27 @@ fn config_set_key(
 ) -> String {
     match soxbot_runtime::config_ops::set(paths, key, value) {
         Ok(msg) => match reload_config(paths, config) {
-            Ok(()) => format!("✔ {msg}\n（已生效）\n"),
+            Ok(()) => {
+                // T3 第六片：热生效后**同步渲染层语言**（`/settings set lang ja` 立即生效）。
+                //
+                // ★ 只在 `key == "lang"` 时同步（**收窄理由，实测踩过**）：
+                //   起初写成「任何键都无条件同步」，理由是「`reload_config` 整份重读，
+                //   任何 set 都可能顺带改变生效语言」。但那让**每一次** `/theme <name>`、
+                //   `/model`、`/thinking` 都去改全局语言 ⇒ 实测把
+                //   `tui_document::render_lines_cached_clone_cost_grows_with_session`
+                //   推成随机红（并发下 `lang_rev` 在它 50 帧测量窗口内跳变 ⇒ 整篇
+                //   180 块重渲染 ⇒ 79–122µs，阈值 50µs）。那是**假红**，但成因是我的改动。
+                //   语言只由 `lang` 这一把钥匙改——手改 config 后 set 别的键不会改语言，
+                //   「config 变了但渲染层没跟上」这个担心的场景并不存在（语言不是别的键的
+                //   派生量）。
+                if key == "lang" {
+                    crate::tui_style::set_lang(soxbot_core::i18n::resolve_lang(
+                        config.lang.as_deref(),
+                    )
+                    .lang);
+                }
+                format!("✔ {msg}\n（已生效）\n")
+            }
             Err(e) => format!("⚠ {msg}；热生效失败：{e}\n（下次启动生效）\n"),
         },
         Err(e) => format!("✘ {e}\n"),
@@ -9363,6 +9383,8 @@ mod tests {
     /// #173：`/settings` 的 lang 行如实反映 `config.lang` 覆盖与非法值回落。
     #[test]
     fn t173_settings_shows_lang_with_source() {
+        // T3 第六片：`config_set_key(.., "lang", ..)` 会同步全局语言 ⇒ 须持全局锁。
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_runtime::config_ops;
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
@@ -9410,6 +9432,61 @@ mod tests {
         assert!(bad.starts_with('✘'), "{bad}");
         assert!(bad.contains("zh") && bad.contains("ja"), "须列值域：{bad}");
         assert_eq!(c.lang.as_deref(), Some("ja"), "非法 set 不动内存");
+    }
+
+    /// **TC-I18N-SET-1（回归守卫，实测踩过的假红成因）**：`config_set_key` 只在
+    /// `key == "lang"` 时改全局语言；**别的键不得改**。
+    ///
+    /// # 为什么这条必须存在
+    ///
+    /// 本片第一版把 `set_lang` 写成「任何键成功后都同步」（理由是 `reload_config`
+    /// 整份重读 config）。后果：每一次 `/theme`、`/model`、`/thinking` 都会推进
+    /// `tui_style::lang_revision()`，而 `tui_document` 的性能用例
+    /// `render_lines_cached_clone_cost_grows_with_session` 会在自己的 50 帧测量窗口里
+    /// **被别的测试改掉 lang_rev** ⇒ 整篇 180 块重渲染 ⇒ 实测 79–122µs（阈值 50µs）
+    /// ⇒ **20 次全量里 3 次随机红**（HEAD 对照 0/20）。
+    ///
+    /// 那不是「性能退化」，是**我的改动制造的跨测试竞态**。修法 = 把同步收窄到 `lang` 键。
+    /// 本测试把该收窄钉住：改 `theme` 键后 `lang_revision()` **必须不动**。
+    #[test]
+    fn t_i18n_set_key_only_syncs_lang_for_lang_key() {
+        let _g = crate::tui_style::test_lock_globals();
+        use soxbot_runtime::config_ops;
+        let d = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(d.path().to_path_buf());
+        let cfg = format!(
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
+            paths.sessions_dir().display(),
+            paths.log_dir().display()
+        );
+        std::fs::write(config_ops::config_path(&paths), cfg).expect("write config");
+
+        let mut c = Arc::new(soxbot_runtime::config::Config::load(&config_ops::config_path(&paths)).expect("load"));
+
+        // 非 lang 键：语言版本号**不得**动。
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        let r0 = crate::tui_style::lang_revision();
+        let ok = config_set_key(&paths, "defaultModel", "glm-4.7", &mut c);
+        assert!(ok.starts_with('✔'), "{ok}");
+        assert_eq!(
+            crate::tui_style::lang_revision(),
+            r0,
+            "set `defaultModel` 不得推进 lang_revision（否则并发性能用例随机红）"
+        );
+        assert_eq!(crate::tui_style::lang(), soxbot_core::i18n::Lang::Zh, "语言不得被别的键改");
+
+        // lang 键：必须真同步（不能因为收窄而漏掉热生效）。
+        let _ = config_set_key(&paths, "lang", "ja", &mut c);
+        assert_eq!(
+            crate::tui_style::lang(),
+            soxbot_core::i18n::Lang::Ja,
+            "set `lang=ja` 必须同步到渲染层（热生效）"
+        );
+        assert!(
+            crate::tui_style::lang_revision() > r0,
+            "set `lang` 必须推进 lang_revision（否则行缓存不失效、旧语种残留）"
+        );
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
     }
 
     /// #111-D1 logs_summary：有文件（名+字节）/ 空目录 / 目录缺失 三态。

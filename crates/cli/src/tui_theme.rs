@@ -876,6 +876,13 @@ fn box_name(token: &str) -> &'static str {
 pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path, no_themes: bool, lang: Lang) {
     let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
     crate::tui_style::set_enabled(tty && std::env::var_os("NO_COLOR").is_none());
+    crate::tui_style::set_lang(lang);
+    // T3 第六片：生效语言落全局态（渲染层 `tool_render` / `tui_document` 取词用）。
+    //
+    // ★ 这里**是**生产唯一接入口：`init` 在 TUI 启动路径上、且已按
+    //   `config.lang` > locale 链解析好 `lang`（`main.rs` 的 `cmd_tui` 调用处）。
+    //   渲染层不能在每帧自行 `resolve_lang`（6.46 ms/次的平台 spawn，实测），
+    //   也不能从 `TuiInfo` 拿（它按值传入且不含 lang）——理由详见 `tui_style::lang`。
     if crate::tui_style::enabled() {
         set_mode(detect_mode());
     }
@@ -1674,5 +1681,60 @@ mod tests {
             "system"
         );
         assert!(resolve("nope", tmp.path()).is_err());
+    }
+
+    // ─────────── 生效语言的生产接线（T3 第六片 / Epic #169） ───────────
+
+    /// TC-I18N-WIRE-1（**变异验证发现缺口后补的**）：`init` 必须把 `lang` 落全局态。
+    ///
+    /// # 为什么需要这一条（不是重复覆盖）
+    ///
+    /// 变异 M6：把 `init` 里的 `crate::tui_style::set_lang(lang);` **整行删掉**后，
+    /// 全部 300+ 测试**照绿** —— 因为它们都自己调 `set_lang` 构造前置态，
+    /// **绕过生产入口**。也就是说「`lang` 从未接进生产」这种致命缺陷会静默上线，
+    /// 界面对任何用户都恒为 zh。本测试直接调 `init`（生产入口本体），断言其副作用。
+    ///
+    /// ★ 不用「grep 源码里有没有 `set_lang`」那种结构断言：注释、死代码、
+    ///   错误分支都能让它误绿。**行为断言**才是硬的。
+    #[test]
+    fn t_i18n_init_wires_lang_into_global_state() {
+        let _g = lock_globals();
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        for want in [Lang::Ja, Lang::En, Lang::Zh] {
+            // 先置一个**相反**的值，确保下面的成功不是「本来就在那儿」。
+            let other = if want == Lang::Zh { Lang::Ja } else { Lang::Zh };
+            crate::tui_style::set_lang(other);
+            assert_eq!(crate::tui_style::lang(), other, "前置态构造失败");
+
+            init(Some("dark"), tmp.path(), true, want);
+
+            assert_eq!(
+                crate::tui_style::lang(),
+                want,
+                "`init(.., {want:?})` 必须把 lang 落全局态——否则渲染层恒为旧语种"
+            );
+        }
+        crate::tui_style::set_lang(Lang::Zh);
+    }
+
+    /// TC-I18N-WIRE-2：`init` 传同一语言时**不** bump revision（避免每帧重渲染）。
+    ///
+    /// 与 `t_lang_revision_only_bumps_on_real_change` 互补：那条测 `set_lang` 本身，
+    /// 这条测**经生产入口**调用时的行为不变。
+    #[test]
+    fn t_i18n_init_does_not_churn_revision() {
+        let _g = lock_globals();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        crate::tui_style::set_lang(Lang::En);
+        init(Some("dark"), tmp.path(), true, Lang::En);
+        let r0 = crate::tui_style::lang_revision();
+        init(Some("dark"), tmp.path(), true, Lang::En);
+        assert_eq!(
+            crate::tui_style::lang_revision(),
+            r0,
+            "重复 init 同一语言不应 bump revision"
+        );
+        crate::tui_style::set_lang(Lang::Zh);
     }
 }

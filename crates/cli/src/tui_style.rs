@@ -12,7 +12,8 @@
 //! 生产入口按 TTY 探测开启；降级时 badge 字符仍在、仅无色，与现有 ⚠/✔ 字符风格一致）。
 
 use soxbot_core::agent::RunEvent;
-use std::sync::atomic::{AtomicBool, Ordering};
+use soxbot_core::i18n::Lang;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 /// 五类对话角色（业主 F4 呈现分类；P2 用户回显 / P3 排队预览复用同管线）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,7 @@ pub(crate) fn test_lock_globals() -> std::sync::MutexGuard<'static, ()> {
     set_enabled(false);
     crate::tui_theme::install(crate::tui_theme::built_in("dark"));
     crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+    set_lang(Lang::Zh);
     g
 }
 
@@ -83,6 +85,70 @@ pub fn set_enabled(on: bool) {
 /// 当前是否启用（测试断言与降级探测用）。
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
+}
+
+// ── 全局态：生效语言（T3 第六片 / Epic #169） ─────────────────────────────
+//
+// ★ **为什么是全局静态，而不是每帧探测或沿链传参**
+//
+// 渲染层（`tool_render` / `tui_document`）每次重渲染都要取语言，但它们**拿不到**
+// `Config`（`TuiInfo` 是启动时按值传入、且含不可热改字段）。三条路的实测代价：
+//
+// 1. **每帧 `resolve_lang`** ⇒ 不可接受：它内部 `detect_platform_locale()` 会 spawn
+//    `defaults read -g AppleLocale`，本机实测 **6.46 ms/次**（20 次均值）。
+// 2. **沿调用链传参** ⇒ 波及面远超 `Lang` 本身：`RowCache::lines` / `render_lines_cached`
+//    / `render_lines` / `render_block` 及其全部测试调用点都要多一个参数。
+// 3. **全局静态 + revision** ⇒ **本模块与 `tui_theme` 已用的方案**（同构、有先例）：
+//    `THEME` = `OnceLock<RwLock<Arc<Theme>>>` + `REVISION: AtomicU64`，且
+//    `tui_theme::revision()` **已经是** `tui_document` 的行缓存失效键。
+//
+// 故选 3。**热生效**：`/settings set lang` 走 `reload_config` 重绑 `*config`，随后由
+// `set_lang` 覆写此全局态；`LANG_REVISION` 随变 ⇒ 行缓存知道要重算。
+//
+// ★ 语义边界：`lang()` 的初值是 `Lang::Zh`（本仓终端用户的主语种），
+//   **与 `Lang::parse_or_default` 的回落不同**——后者对「非法/空/脏值」回 `Lang::En`
+//   （见 `core::i18n`，那是「拿不准就用英文」的输入侧策略；本处是「尚未初始化」的
+//   呈现侧默认值，两者语义不同，**不得混用**）。
+//   **生产路径必然先经 `tui_theme::init(.., lang)` 的 `set_lang` 覆盖它**——不会被
+//   用户看到初值。这是「默认值」而非「泄漏的硬编码」。
+
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+/// 生效语言（渲染层每次取词即读——热生效）。
+#[must_use]
+pub fn lang() -> Lang {
+    match LANG.load(Ordering::SeqCst) {
+        1 => Lang::En,
+        2 => Lang::Ja,
+        _ => Lang::Zh,
+    }
+}
+
+/// 置生效语言（生产入口 `tui_theme::init`；测试可显式置位）。
+///
+/// 同时 bump 语言版本号 ⇒ 行缓存失效、下次渲染按新语种重算。
+pub fn set_lang(l: Lang) {
+    let raw = match l {
+        Lang::Zh => 0u8,
+        Lang::En => 1,
+        Lang::Ja => 2,
+    };
+    if LANG.swap(raw, Ordering::SeqCst) != raw {
+        bump_lang_revision();
+    }
+}
+
+/// 语言版本号（行缓存失效键；`set_lang` 真变更时才增）。
+static LANG_REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// 语言版本号（`tui_document` 行缓存用；与 `tui_theme::revision()` 同构）。
+#[must_use]
+pub fn lang_revision() -> u64 {
+    LANG_REVISION.load(Ordering::SeqCst)
+}
+
+fn bump_lang_revision() {
+    LANG_REVISION.fetch_add(1, Ordering::SeqCst);
 }
 
 /// 按角色着色整段（降级 = 原样；启用 = 主题 SGR，空串不加码）。
@@ -711,5 +777,73 @@ mod tests {
         assert!(!ob.starts_with('\n'), "open_block 不应前插 \n：{ob:?}");
         assert!(ob.contains("38;2;"), "open_block 应含 fg SGR：{ob:?}");
         set_enabled(false);
+    }
+
+    // ───────────── 生效语言全局态（T3 第六片 / Epic #169） ─────────────
+
+    /// TC-I18N-LANG-1：`set_lang` / `lang` 往返，三语逐一。
+    ///
+    /// 判据不是「函数能跑」，而是**每个变体都能被读回**——若 `set_lang` 里把
+    /// `Lang::Ja` 的映射写错（例如与 `En` 互换），本测会指名哪个变体不符。
+    #[test]
+    fn t_lang_roundtrip_all_variants() {
+        let _g = test_lock_globals();
+        for want in [Lang::Zh, Lang::En, Lang::Ja] {
+            set_lang(want);
+            assert_eq!(lang(), want, "set_lang({want:?}) 后 lang() 应等于它");
+        }
+        set_lang(Lang::Zh);
+    }
+
+    /// TC-I18N-LANG-2（AC 真值守卫）：`lang_revision` **只在真变更时**递增。
+    ///
+    /// ★ 这是行缓存的失效依据，两个方向都必须是硬的：
+    ///   · 重复置同一语言 ⇒ 版本**不动**（否则每帧无谓重渲染整个会话）；
+    ///   · 换语言 ⇒ 版本**必动**（否则缓存命中 ⇒ 旧语种残留）。
+    ///
+    /// 只测「换语言会动」是不够的——那样把实现写成无条件 `fetch_add` 也能过，
+    /// 而那种实现会让每帧重渲染（性能缺陷）。故必须**成对**断言。
+    #[test]
+    fn t_lang_revision_only_bumps_on_real_change() {
+        let _g = test_lock_globals();
+        set_lang(Lang::Zh);
+        let r0 = lang_revision();
+        set_lang(Lang::Zh);
+        assert_eq!(lang_revision(), r0, "重复置同一语言不应 bump revision");
+
+        set_lang(Lang::En);
+        let r1 = lang_revision();
+        assert!(r1 > r0, "换语言必须 bump revision：{r0} → {r1}");
+        set_lang(Lang::En);
+        assert_eq!(lang_revision(), r1, "重复置同一语言不应再 bump");
+
+        set_lang(Lang::Ja);
+        assert!(lang_revision() > r1, "再换语言必须再 bump");
+        set_lang(Lang::Zh);
+    }
+
+    /// TC-I18N-LANG-3：默认值口径 = `Lang::Zh`，且**与 `parse_or_default` 不同**（显式登记）。
+    ///
+    /// 生产路径必然先经 `tui_theme::init(.., lang)` 覆盖，但初值仍须可解释：
+    /// 本处是「尚未初始化」的**呈现侧默认值**（zh）；`Lang::parse_or_default` 是
+    /// 「输入侧拿不准就用英文」的回落（en）。两者**语义不同**——本测把差异钉住，
+    /// 防止日后有人「统一」成一个而悄悄改变默认语言。
+    #[test]
+    fn t_lang_initial_value_is_zh() {
+        let _g = test_lock_globals();
+        // `test_lock_globals` 已复位为 zh——此处断言复本位与默认位一致。
+        assert_eq!(lang(), Lang::Zh);
+        assert_eq!(lang(), Lang::parse_or_default("zh"));
+        // ★ 差异是本测的**判据本体**（不是笔误）：输入侧脏值回落 en，呈现侧默认 zh。
+        assert_eq!(
+            Lang::parse_or_default("fr"),
+            Lang::En,
+            "输入侧脏值回落 = en"
+        );
+        assert_ne!(
+            lang(),
+            Lang::parse_or_default("fr"),
+            "呈现侧默认 zh 不得等于输入侧回落"
+        );
     }
 }

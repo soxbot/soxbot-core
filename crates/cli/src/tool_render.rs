@@ -18,6 +18,7 @@
 //! `details.truncation` 结构化截断警告（工具摘要已自带说明）。
 
 use serde_json::Value;
+use soxbot_core::i18n::Key;
 
 /// 折叠态预览行数（pi 表）。
 #[must_use]
@@ -170,7 +171,7 @@ pub fn call_text(name: &str, args: &Value, home: Option<&str>) -> String {
                 .get("edits")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            format!("fs_patch {n} 处")
+            Key::ToolFsPatchCount.render(crate::tui_style::lang(), &[&n.to_string()])
         }
         "fs_list" => format!("fs_list {}", path_at("path")),
         "search_find" => format!("search_find {} in {}", pattern_at(args), path_at("path")),
@@ -182,11 +183,12 @@ pub fn call_text(name: &str, args: &Value, home: Option<&str>) -> String {
                 None => "[invalid arg]".to_string(),
             };
             let mut line = format!("search_grep {pat} in {}", path_at("path"));
+            let lang = crate::tui_style::lang();
             if args.get("case_insensitive").and_then(Value::as_bool) == Some(true) {
-                line.push_str(" (忽略大小写)");
+                line.push_str(Key::ToolGrepIgnoreCase.get(lang));
             }
             if args.get("regex").and_then(Value::as_bool) == Some(true) {
-                line.push_str(" (正则)");
+                line.push_str(Key::ToolGrepRegex.get(lang));
             }
             line
         }
@@ -377,7 +379,10 @@ pub fn render_block(
     if let Some(o) = out.filter(|o| o.duration_ms > 0) {
         head.push_str(&format!(" · {}", format_duration(o.duration_ms)));
     } else if let Some(ms) = running_for_ms {
-        head.push_str(&format!(" · 已运行 {}", format_elapsed_secs(ms)));
+        head.push_str(&format!(
+            " · {}",
+            Key::ToolRunningFor.render(crate::tui_style::lang(), &[&format_elapsed_secs(ms)])
+        ));
     }
     let mut segs: Vec<(ExtraKind, String)> = vec![(ExtraKind::Title, head)];
     for (l, k) in args_extra(name, args) {
@@ -898,5 +903,165 @@ mod tc_obs_tests {
         assert_eq!(format_elapsed_secs(59_999), "59s");
         assert_eq!(format_elapsed_secs(60_000), "1m 0s");
         assert_eq!(format_elapsed_secs(3_723_000), "1h 2m 3s");
+    }
+
+    // ─────────── 渲染层三语（T3 第六片 / Epic #169 AC-3、AC-10） ───────────
+
+    /// TC-I18N-RENDER-1：`tool_render` 的 4 条文案**真的按语种出词**。
+    ///
+    /// 判据结构（三层，缺一即假守卫）：
+    /// 1. **zh 面逐字冻结**（AC-10：`lang=zh` 用户看到的一字未变）；
+    /// 2. **三面互不相同**（防「复制中文当译文」）；
+    /// 3. **en/ja 面零 CJK**（防「英文正文 + 中文残留」的半翻译）。
+    ///
+    /// ★ 只测 ① 是假守卫（改了词也能过）；只测 ② 也假（`已运行`→`已运行 ` 亦不同）。
+    #[test]
+    fn t_i18n_render_tool_texts_three_langs() {
+        use soxbot_core::i18n::Lang;
+        let _g = crate::tui_style::test_lock_globals();
+
+        // 收集三语下的真实渲染结果（不经 `Key` 直取——必须是**渲染函数**产出）。
+        let mut seen: Vec<(Lang, Vec<String>)> = Vec::new();
+        for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+            crate::tui_style::set_lang(lang);
+            let mut outs = Vec::new();
+            // ① `ToolRunningFor`：运行中（out=None + running_for 有值）。
+            outs.push(call_text("fs_list", &json!({"path": "."}), None) + "|");
+            outs.push(
+                render_block("fs_list", &json!({"path": "."}), None, 40, false, None, Some(65_000))
+                    .clone(),
+            );
+            // ② `ToolFsPatchCount`。
+            outs.push(call_text(
+                "fs_patch",
+                &json!({"edits": [{}, {}, {}]}),
+                None,
+            ));
+            // ③④ `ToolGrepIgnoreCase` / `ToolGrepRegex`（两者同时置位，一次覆盖两键）。
+            outs.push(call_text(
+                "search_grep",
+                &json!({"pattern": "x", "path": ".", "case_insensitive": true, "regex": true}),
+                None,
+            ));
+            seen.push((lang, outs));
+        }
+        crate::tui_style::set_lang(Lang::Zh);
+
+        let cjk = |s: &str| {
+            s.chars().find(|c| {
+                matches!(*c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+            })
+        };
+
+        // ① zh 面逐字冻结（AC-10）——与迁移前的字面量逐条对照。
+        let zh = &seen[0].1;
+        assert!(zh[1].contains("已运行 1m 5s"), "zh 运行中冻结：{:?}", zh[1]);
+        assert!(zh[2].contains("fs_patch 3 处"), "zh patch 数冻结：{:?}", zh[2]);
+        assert!(zh[3].contains(" (忽略大小写)"), "zh 忽略大小写冻结：{:?}", zh[3]);
+        assert!(zh[3].contains(" (正则)"), "zh 正则冻结：{:?}", zh[3]);
+
+        // ② 三面互不相同 + ③ en 面零 CJK。
+        //
+        // ★ ja 面**不能**用「零 CJK」判定：日文正文本来就含汉字（`実行中` 的 `実` 是
+        //   U+5B9F，稳定处于 CJK 统一表意区）。要求 ja 面零 CJK = 要求日语不写汉字，
+        //   那是**假守卫**（会把合法日文判红）。ja 面的漏译由两条覆盖：
+        //   · 与 zh 面**逐字不同**（下列断言）—— 防「照抄中文」；
+        //   · 下方「ja 面确实用了日文特征词」—— 防「英文照抄」。
+        //   这是 `core::i18n::messages` 的 `english_face_has_no_cjk` 同一登记口径
+        //   （ja 面**只**靠三面互异 + 人工评审），本处如实沿用、不另造弱化判据。
+        for i in 1..4 {
+            let (z, e, j) = (&zh[i], &seen[1].1[i], &seen[2].1[i]);
+            assert_ne!(z, e, "第 {i} 条 zh==en（疑似未译）：{z:?}");
+            assert_ne!(z, j, "第 {i} 条 zh==ja（疑似未译）：{z:?}");
+            assert_ne!(e, j, "第 {i} 条 en==ja（疑似未译）：{e:?}");
+            if let Some(c) = cjk(e) {
+                panic!("第 {i} 条 en 面含 CJK {c:?}（半翻译）：{e:?}");
+            }
+        }
+
+        // ja 面确实用了日文（不是英文照抄）：`実行中` / `箇所` / `無視` / `正規表現`。
+        let ja = &seen[2].1;
+        assert!(ja[1].contains("実行中"), "ja 运行中应为日文：{:?}", ja[1]);
+        assert!(ja[2].contains("箇所"), "ja patch 数应为日文：{:?}", ja[2]);
+        assert!(ja[3].contains("大文字小文字を無視"), "ja 忽略大小写应为日文：{:?}", ja[3]);
+        assert!(ja[3].contains("正規表現"), "ja 正则应为日文：{:?}", ja[3]);
+    }
+
+    /// TC-I18N-RENDER-2：`render_block` 的运行中后缀**不经缓存**，换语言即变。
+    ///
+    /// 与 `tui_document` 的缓存失效守卫互补：那条测「文档缓存会失效」，
+    /// 这条测「`tool_render` 本身无内部缓存」（若将来有人给 `call_text` 加 memo，
+    /// 本测会变红——那正是会漏掉热切换的实现）。
+    #[test]
+    fn t_i18n_render_running_suffix_follows_lang_switch() {
+        use soxbot_core::i18n::Lang;
+        let _g = crate::tui_style::test_lock_globals();
+        let args = json!({"path": "."});
+
+        crate::tui_style::set_lang(Lang::Zh);
+        let zh = render_block("fs_list", &args, None, 40, false, None, Some(65_000));
+        assert!(zh.contains("已运行"), "zh 面：{zh:?}");
+
+        crate::tui_style::set_lang(Lang::En);
+        let en = render_block("fs_list", &args, None, 40, false, None, Some(65_000));
+        assert!(en.contains("running"), "en 面：{en:?}");
+        assert!(!en.contains("已运行"), "en 面不得残留中文：{en:?}");
+
+        crate::tui_style::set_lang(Lang::Zh);
+    }
+
+    /// **AC-10 逐字节冻结**（T3 第六片）：zh 面输出与 **`git HEAD` 的字面量**逐字节相同。
+    ///
+    /// # 为什么这条比「三面互异」更硬
+    ///
+    /// `t_i18n_render_tool_texts_three_langs` 里的 zh 断言是我**手抄**的期望值——
+    /// 手抄可能抄错，于是「实现和期望一起错」也能过。本测试的期望值全部**照抄
+    /// `git show HEAD:` 的原始源码行**（下方注释标出出处行号），是改动前的真值。
+    ///
+    /// 独立 A/B 的抓屏方案在本片**不可行**（渲染层无 headless 入口，pty 驱动 TUI
+    /// 拿不到稳定输出，实测已放弃并如实登记）。本条用**同构更强**的方式替代：
+    /// 直接对被测函数喂与生产相同的输入，比对旧字面量的逐字节结果。
+    #[test]
+    fn t_ac10_zh_face_is_byte_identical_to_head() {
+        use soxbot_core::i18n::Lang;
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_lang(Lang::Zh);
+
+        // ① `fs_patch {n} 处`（HEAD `tool_render.rs:173`）
+        assert_eq!(
+            call_text("fs_patch", &json!({"edits": [{}, {}, {}]}), None),
+            "fs_patch 3 处"
+        );
+
+        // ②③ `search_grep` 的两个括注（HEAD `tool_render.rs:186/189`）——
+        //     HEAD 上有一条现成断言（`tool_render.rs:491`）给出了完整期望行：
+        //     `search_grep /fn foo/ in src (忽略大小写) (正则)`
+        assert_eq!(
+            call_text(
+                "search_grep",
+                &json!({"pattern": "fn foo", "path": "src", "case_insensitive": true, "regex": true}),
+                None
+            ),
+            "search_grep /fn foo/ in src (忽略大小写) (正则)"
+        );
+
+        // ④ ` · 已运行 {elapsed}`（HEAD `tool_render.rs:380`）——整行冻结。
+        let running = render_block(
+            "fs_list",
+            &json!({"path": "src"}),
+            None,
+            60,
+            false,
+            None,
+            Some(65_000),
+        );
+        assert!(
+            running.contains("· 已运行 1m 5s"),
+            "zh 面运行中后缀须与 HEAD 逐字节一致：{running:?}"
+        );
+        assert!(
+            !running.contains("running"),
+            "zh 面不得混入英文：{running:?}"
+        );
     }
 }
