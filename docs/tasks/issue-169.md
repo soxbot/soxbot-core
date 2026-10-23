@@ -409,9 +409,14 @@ ja 面漏译只由「三面互不相同」+ 人工评审覆盖，**这是明确�
 ## 21. 未做（T3 剩余 + T4–T8）
 
 - **`crates/cli/src/tui_session.rs`（247 行）**：按业主裁定**留给 #112 走查结论之后**（同文件热点）。
-- `args.rs`（69）/ `main.rs`（40）/ `init.rs`（12）/ `pi_theme.rs`（9）/ `tui_theme.rs`（6）/
-  `tool_render.rs`（4）/ `tui_document.rs`（4）/ `verbose.rs`（4）/ `tui_bridge.rs`（3）/
-  `bootstrap.rs`（1）—— 共 **152 行**，下一片。
+- ~~`args.rs`（69）~~ ✅ T3 第二批；~~`main.rs`（30）/ `verbose.rs`（4）/ `init.rs` 动词（2）/
+  `bootstrap.rs`（1）~~ ✅ T3 第三批。
+- **剩余（T3 第四片起）**：`init.rs` 错误体（10）/ `pi_theme.rs`（9）/ `tui_theme.rs`（6）/
+  `tool_render.rs`（4）/ `tui_document.rs`（4）/ `tui_bridge.rs`（3）/ `main.rs` 外来错误体（9）
+  —— 共 **45 行**（其中 19 行属「外来中文错误体」，须与 T4/T5 同批做）。
+  另有三个**需先答设计问题**的块：`tool_render`+`tui_document`+`tui_bridge`（渲染层，11 行）——
+  `Lang` 如何到达每帧调用的渲染函数（不能每帧 `resolve_lang`：会 spawn 平台探测）；
+  `pi_theme`+`tui_theme`（15 行）——`Result<_, String>` → `Key` 的结构收紧（同 `args.rs` 先例）。
 - T4（core 436 + 工具返回文本 AC-7）/ T5（runtime 247 + shell-tui 51 + protocol 6）/
   T6（`/settings` 三语化）/ T7（更正 ADR-035 §2.4 + 新 ADR-037）/ T8（收口）均未动。
 
@@ -578,6 +583,8 @@ locale 判定链，**不 fail-loud**——它只是「打印一条错误」的�
 
 ## 24. T3 第三批：CLI 入口 / 启动期诊断面（`main.rs` + `verbose.rs` + `init.rs::verb`）
 
+提交：`f737c86`。
+
 范围 = §21 列的「下一片」里的**入口与诊断面**（`main.rs` 30 行 + `verbose.rs` 4 行 +
 `init.rs` 动词说明 2 行 + `bootstrap.rs` 1 行结构收紧），共 **38 行**（cli 330 → 292）。
 
@@ -718,7 +725,7 @@ en 面零 CJK + **ja 面逐行与 zh 面不同**。★ 这里也踩过一次：�
 | `i18n` | rc=0（1021 == 基线）+ self-test **8/8** |
 | `locale-robust` | passed=5 failed=0 violations=0 |
 | `ci-check` | PASS |
-| `negative` | 提交后复跑（干净树守卫） |
+| `negative` | **193 passed / 0 failed / 0 skipped**（提交后复跑；含「工作区清洁」守卫通过 ⇒ 次序正确） |
 | `classify-change.sh` | `contract_check=0`，`track=light` |
 
 ### 24.11 AC-9 覆盖率：worktree A/B（**同脚本同口径**）
