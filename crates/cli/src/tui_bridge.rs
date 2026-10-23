@@ -292,10 +292,17 @@ mod tests {
     /// #169 T4：能力降级提示按**生效语言**渲染（不得恒中文），且模型名原样。
     ///
     /// ★ 变异验证：把 `n.render(lang)` 改成 `n.render(Lang::Zh)` ⇒ 本条红。
+    ///
+    /// ★★ **必须持全局态锁**：本测试改 `tui_style::LANG`（进程级静态）。不持锁就会在
+    ///   并行测试里插进别人的断言之间 ⇒ 随机红（#136 TUI-2 已立的纪律；本测试首版
+    ///   漏了，自查时补上）。`test_lock_globals()` 取锁即把全局态复位到基线，
+    ///   因此**不需要**在末尾手工还原。
     #[test]
     fn t4_notices_render_in_the_active_language() {
         use soxbot_core::i18n::Lang;
         use soxbot_core::provider::capability::Notice;
+
+        let _g = crate::tui_style::test_lock_globals();
 
         let ev = RunEvent::Notices {
             notices: vec![Notice::ToolsDowngraded {
@@ -323,7 +330,5 @@ mod tests {
                 );
             }
         }
-        // 复原（避免污染同批次其他测试的全局态）。
-        crate::tui_style::set_lang(Lang::Zh);
     }
 }
