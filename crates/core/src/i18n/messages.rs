@@ -188,7 +188,7 @@ macro_rules! catalog {
 ///
 /// ★ 不是完整性证明 —— 单条静默删除拦不住（见 `tests::all_keys_are_listed` 的诚实边界）。
 /// T3 起每次迁移批次把它抬到当批次实测值（棘轮同向）。
-pub const CATALOG_SIZE_FLOOR: usize = 142;
+pub const CATALOG_SIZE_FLOOR: usize = 178;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -934,6 +934,206 @@ catalog! { Key:
         zh: "警告：-a/--approve 与 --no-approve 同给：-a 级联优先（决策 A）",
         en: "warning: -a/--approve and --no-approve were both given: -a wins the cascade (decision A)",
         ja: "警告：-a/--approve と --no-approve が同時に指定されています：-a が優先されます（決定 A）"
+    },
+
+    // ─────────── CLI 入口 / 启动期诊断文案（T3 第三片：`main.rs` + `verbose.rs`） ───────────
+    // ★ 前缀（`soxbot: ` / `soxbot init: ` / `soxbot runtime：`）**不进表**，由调用点拼——
+    //   它含二进制名（机器标识符，不翻译），且与其余面（`e.message(lang)`）同款拼法。
+    /// `--list-models <search>`：无匹配。
+    ModelsNoMatch = {
+        zh: "--list-models 无匹配：{}",
+        en: "--list-models: no match: {}",
+        ja: "--list-models：一致なし：{}"
+    },
+    /// `--list-models`：models.json 里一个模型都没有。
+    ModelsEmptyList = {
+        zh: "models.json 中没有任何模型（先运行 soxbot --init）",
+        en: "models.json contains no models (run soxbot --init first)",
+        ja: "models.json にモデルがありません（先に soxbot --init を実行してください）"
+    },
+    /// `--init`：两文件全部已存在（幂等跳过）。
+    InitAllSkipped = {
+        zh: "（全部已存在：幂等跳过，未覆盖任何文件）",
+        en: "(all already exist: skipped idempotently, nothing overwritten)",
+        ja: "（すべて既存：冪等にスキップし、ファイルは上書きしていません）"
+    },
+    /// 逐文件结果动词：`skipped`（机读词同形，仅说明部分按语言）。
+    InitVerSkipped = {
+        zh: "skipped（已存在，不覆盖）",
+        en: "skipped (already exists, not overwritten)",
+        ja: "skipped（既存のため上書きしません）"
+    },
+    /// 逐文件结果动词：`forced`（`--force` 覆写，原文件存 `.bak`）。
+    InitVerForced = {
+        zh: "forced（--force 覆写，原文件存 .bak）",
+        en: "forced (--force overwrite, the original is saved as .bak)",
+        ja: "forced（--force で上書き、元ファイルは .bak として保存）"
+    },
+    /// `--init --from-pi`：`HOME` 未设置。
+    InitHomeUnset = {
+        zh: "HOME 未设置——无法定位 pi 配置（~/.pi/agent）",
+        en: "HOME is not set: cannot locate the pi config (~/.pi/agent)",
+        ja: "HOME が未設定：pi 設定（~/.pi/agent）を特定できません"
+    },
+    /// `--doctor --export`：诊断包落盘成功。
+    DoctorExportDone = {
+        zh: "诊断包已落盘：{}",
+        en: "diagnostic bundle written to: {}",
+        ja: "診断バンドルを書き出しました：{}"
+    },
+    /// `--verbose` 行键：目标长度（`-p` 面）。
+    VerboseKeyGoalChars = { zh: "目标长度", en: "target length", ja: "目標の長さ" },
+    /// `--verbose` 值：目标长度（字符计数）。
+    VerboseGoalCharsValue = {
+        zh: "{} 字符",
+        en: "{} characters",
+        ja: "{} 文字"
+    },
+    /// `--verbose` 行键：渲染模式（两面共用）。
+    VerboseKeyRenderMode = { zh: "渲染模式", en: "render mode", ja: "レンダリングモード" },
+    /// `--verbose` 行键：技能数（TUI 面）。
+    VerboseKeySkillCount = { zh: "技能数", en: "skill count", ja: "スキル数" },
+    /// `--verbose` 启动行：面 + 根。
+    VerboseFaceRoot = {
+        zh: "soxbot[verbose] 面={} 根={}",
+        en: "soxbot[verbose] face={} root={}",
+        ja: "soxbot[verbose] 面={} ルート={}"
+    },
+    /// `--verbose` 启动行：渠道 / 模型 / 思考档位。
+    VerboseProviderModelThinking = {
+        zh: "soxbot[verbose] 渠道={} 模型={} 思考档位={}",
+        en: "soxbot[verbose] provider={} model={} thinking={}",
+        ja: "soxbot[verbose] プロバイダ={} モデル={} 思考レベル={}"
+    },
+    /// `--verbose` 启动行：审批 / 联网 / 离线 / 会话目录 / 主题。
+    VerboseApprovalNet = {
+        zh: "soxbot[verbose] 审批={} net.enabled={} 离线={} 会话目录={} 主题={}",
+        en: "soxbot[verbose] approval={} net.enabled={} offline={} session_dir={} theme={}",
+        ja: "soxbot[verbose] 承認={} net.enabled={} オフライン={} セッションディレクトリ={} テーマ={}"
+    },
+    /// `--verbose`：主题未显式给出时的值（TUI 侧探测）。
+    VerboseThemeProbed = { zh: "（TUI 探测）", en: "(TUI probe)", ja: "（TUI プローブ）" },
+    /// `-p` 面：只影响 TUI 的旗标如实提示不生效。
+    VerboseUiOnlyNote = {
+        zh: "提示：--theme / --use-theme / --no-themes / --tui-mode 只影响 TUI 渲染；`-p` 面无界面 ⇒ 本次不生效",
+        en: "note: --theme / --use-theme / --no-themes / --tui-mode only affect TUI rendering; the -p face has no UI ⇒ not in effect this time",
+        ja: "ヒント：--theme / --use-theme / --no-themes / --tui-mode は TUI のレンダリングにのみ影響します。`-p` 面は UI なし ⇒ 今回は適用されません"
+    },
+    /// `--verbose` 值：`-p` 面渲染模式不生效。
+    VerboseRenderModePrintFace = {
+        zh: "{}（-p 面无界面 ⇒ 不生效）",
+        en: "{} (the -p face has no UI ⇒ not in effect)",
+        ja: "{}（-p 面は UI なし ⇒ 適用されません）"
+    },
+    /// `config edit`：未设置 `EDITOR`。
+    ConfigEditNoEditor = {
+        zh: "未设置 EDITOR——请 export EDITOR=<编辑器>，或改用 config set",
+        en: "EDITOR is not set: export EDITOR=<your editor>, or use config set instead",
+        ja: "EDITOR が未設定：export EDITOR=<エディタ> を行うか、config set をお使いください"
+    },
+    /// `config edit`：编辑后复验通过。
+    ConfigEditDone = {
+        zh: "config edit：编辑完成，复验通过",
+        en: "config edit: edit finished, re-validation passed",
+        ja: "config edit：編集が完了し、再検証に合格しました"
+    },
+    /// `config edit`：编辑器非零退出。
+    ConfigEditEditorExit = {
+        zh: "编辑器 {} 非零退出（{}）",
+        en: "editor {} exited non-zero ({})",
+        ja: "エディタ {} が非ゼロ終了（{}）"
+    },
+    /// `config edit`：编辑器启动失败。
+    ConfigEditSpawnFailed = {
+        zh: "启动 {} 失败：{}",
+        en: "failed to start {}: {}",
+        ja: "{} の起動に失敗：{}"
+    },
+    /// `install <source>`：安装完成。
+    InstallDone = {
+        zh: "安装完成：{} → {}（{} 源，{} 个文件；已入 registry）",
+        en: "installed: {} → {} ({} source, {} files; added to registry)",
+        ja: "インストール完了：{} → {}（{} ソース、{} ファイル；registry に登録済み）"
+    },
+    /// `update self`：属包管理器职责。
+    UpdateSelfManager = {
+        zh: "self 更新属包管理器职责：brew upgrade soxbot / cargo install soxbot-cli",
+        en: "updating self is the package manager's job: brew upgrade soxbot / cargo install soxbot-cli",
+        ja: "self の更新はパッケージマネージャの役割です：brew upgrade soxbot / cargo install soxbot-cli"
+    },
+    /// `update self`：零下载零执行边界。
+    UpdateSelfNoExec = {
+        zh: "（本命令零下载、零执行——S4 定稿边界）",
+        en: "(this command downloads nothing and executes nothing: the S4 frozen boundary)",
+        ja: "（本コマンドはダウンロードも実行も行いません——S4 確定境界）"
+    },
+    /// `runtime status`：运行中。
+    RuntimeRunning = {
+        zh: "runtime：运行中（{}）",
+        en: "runtime: running ({})",
+        ja: "runtime：実行中（{}）"
+    },
+    /// `runtime status`：未运行。
+    RuntimeNotRunning = { zh: "runtime：未运行", en: "runtime: not running", ja: "runtime：停止しています" },
+    /// `runtime status`：socket 残留不可达。
+    RuntimeSocketStale = {
+        zh: "runtime：socket 残留但不可达（starting 或已崩溃未清理）",
+        en: "runtime: stale socket, unreachable (starting, or crashed without cleanup)",
+        ja: "runtime：socket が残存しているが到達不可（起動中、またはクラッシュ後に未整理）"
+    },
+    /// `runtime start`：接管 stale 锁。
+    RuntimeStaleLockTaken = {
+        zh: "警告：接管了 stale 锁（上次运行未正常退出）",
+        en: "warning: took over a stale lock (the previous run did not exit cleanly)",
+        ja: "警告：stale ロックを引き継ぎました（前回の実行が正常終了していません）"
+    },
+    /// `runtime start`：锁已取得。
+    RuntimeLockAcquired = {
+        zh: "runtime：锁已取得（{}）。服务循环属 T10——本进程即将退出并释放锁。",
+        en: "runtime: lock acquired ({}). The service loop is T10: this process is about to exit and release the lock.",
+        ja: "runtime：ロックを取得しました（{}）。サービスループは T10——本プロセスはまもなく終了しロックを解放します。"
+    },
+    /// `runtime start`：已在运行（attach）。
+    RuntimeAttachExisting = {
+        zh: "runtime：已在运行（attach：{}）",
+        en: "runtime: already running (attach: {})",
+        ja: "runtime：すでに実行中（attach：{}）"
+    },
+    /// `runtime stop/restart/logs`：daemon 全功能任务未接线。
+    RuntimeNotWired = {
+        zh: "`{}` 的 stop/restart/logs 属 daemon 全功能任务（lifecycle 尚无对应 API）——本次未执行。",
+        en: "stop/restart/logs for `{}` belong to the full daemon task (no lifecycle API yet): nothing was executed.",
+        ja: "`{}` の stop/restart/logs は daemon 全機能タスクです（lifecycle に対応 API がありません）——今回は実行していません。"
+    },
+    /// TUI 启动：socket 残留不可达（不接管）。
+    BootstrapSocketNotReady = {
+        zh: "runtime socket 残留但不可达（对方正在启动，或已崩溃未清理）——请稍后重试，或删除该 socket 后再试",
+        en: "the runtime socket is stale and unreachable (the peer is still starting, or crashed without cleanup): retry later, or delete the socket and retry",
+        ja: "runtime socket が残存しているが到達不可（相手が起動中、またはクラッシュ後に未整理）——しばらくして再試行するか、socket を削除してから再試行してください"
+    },
+    /// TUI 启动：自动拉起 runtime 成功（当前本地模式）。
+    TuiRuntimeStartedLocal = {
+        zh: "（runtime 已自动拉起：锁已取得；服务循环属 T10，当前 TUI 以本地模式运行）",
+        en: "(runtime was started automatically: lock acquired; the service loop is T10, so the TUI runs locally for now)",
+        ja: "（runtime を自動起動しました：ロックを取得済み。サービスループは T10 のため、現在の TUI はローカルモードで動作します）"
+    },
+    /// TUI：runtime 已在运行（attach）。
+    TuiRuntimeAttached = {
+        zh: "（runtime 已在运行：attach）",
+        en: "(runtime is already running: attach)",
+        ja: "（runtime はすでに実行中：attach）"
+    },
+    /// TUI：终端初始化失败（非 tty）。
+    TuiTermInitNoTty = {
+        zh: "终端初始化失败（非交互环境请用 -p）：stdin/stdout 不是 tty",
+        en: "terminal initialization failed (use -p for non-interactive environments): stdin/stdout is not a tty",
+        ja: "端末の初期化に失敗（非対話環境では -p を使用）：stdin/stdout が tty ではありません"
+    },
+    /// TUI：终端初始化失败（其他错误）。
+    TuiTermInitFailed = {
+        zh: "终端初始化失败（非交互环境请用 -p）：{}",
+        en: "terminal initialization failed (use -p for non-interactive environments): {}",
+        ja: "端末の初期化に失敗（非対話環境では -p を使用）：{}"
     },
 }
 

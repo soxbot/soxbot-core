@@ -5,7 +5,6 @@
 //! lifecycle、`stop/restart/logs` 报「daemon 全功能任务」exit 3；默认进入 TUI（自动拉起
 //! Runtime）；`--version` 打印占位值。
 
-use soxbot_core::i18n::Lang;
 use soxbot_cli::tui_session::{
     TuiSessionArgs, pick_session_interactive, resolve_session_target, session_ref_dir,
 };
@@ -13,6 +12,7 @@ use soxbot_cli::{
     BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
     UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
 };
+use soxbot_core::i18n::{Key, Lang};
 use soxbot_runtime::config_ops;
 use soxbot_runtime::lifecycle::{self, SocketProbe, StartOutcome};
 use soxbot_runtime::paths::RuntimePaths;
@@ -68,7 +68,9 @@ fn main() {
             tools,
             ui,
             warnings,
-        } => cmd_tui(role, skills, mcp, models, session, prompt, tools, ui, warnings),
+        } => cmd_tui(
+            role, skills, mcp, models, session, prompt, tools, ui, warnings,
+        ),
         Command::ListModels { search } => cmd_list_models(search),
     }
 }
@@ -203,13 +205,16 @@ fn cmd_list_models(search: Option<String>) {
         }
     }
     if hits == 0 {
+        // #169 T3：`--list-models` 是纯 CLI 面（不加载 config）⇒ 与解析错误同口径：
+        // 轻量窥视 `config.lang`，读不到则回落 locale 判定链。
+        let lang = config_lang_probe();
         match &search {
             Some(s) => {
-                eprintln!("soxbot: --list-models 无匹配：{s}");
+                eprintln!("soxbot: {}", Key::ModelsNoMatch.render(lang, &[s]));
                 std::process::exit(1);
             }
             None => {
-                eprintln!("soxbot: models.json 中没有任何模型（先运行 soxbot --init）");
+                eprintln!("soxbot: {}", Key::ModelsEmptyList.get(lang));
                 std::process::exit(1);
             }
         }
@@ -223,6 +228,9 @@ fn cmd_print_config_schema() {
 
 /// `--init`：幂等生成，逐文件打印结果。
 fn cmd_init(force: bool, from_pi: bool) {
+    // #169 T3：`--init` 必须在**没有** `config.json` 时可用（首次安装用户靠它自助）
+    // ⇒ 语言只走 locale 判定链（不读 config；与 `cmd_help` 同口径）。
+    let lang = soxbot_core::i18n::resolve_lang(None).lang;
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -233,17 +241,17 @@ fn cmd_init(force: bool, from_pi: bool) {
     let print_report = |report: &InitReport| {
         println!("soxbot init @ {}", paths.root().display());
         for o in &report.outcomes {
-            println!("  {:<36} {}", o.verb(), o.path().display());
+            println!("  {:<36} {}", o.verb(lang), o.path().display());
         }
         if report.all_skipped() {
-            println!("（全部已存在：幂等跳过，未覆盖任何文件）");
+            println!("{}", Key::InitAllSkipped.get(lang));
         }
     };
     if from_pi {
         let pi_home = match std::env::var("HOME") {
             Ok(h) => std::path::PathBuf::from(h).join(".pi/agent"),
             Err(_) => {
-                eprintln!("soxbot init: HOME 未设置——无法定位 pi 配置（~/.pi/agent）");
+                eprintln!("soxbot init: {}", Key::InitHomeUnset.get(lang));
                 std::process::exit(1);
             }
         };
@@ -251,6 +259,7 @@ fn cmd_init(force: bool, from_pi: bool) {
             Ok((report, warnings)) => {
                 print_report(&report);
                 for w in &warnings {
+                    // 警告正文来自 `pi_migrate`（他 crate）⇒ 只拼前缀会成半翻译，见台账 §24.2。
                     eprintln!("警告：{w}");
                 }
             }
@@ -283,8 +292,13 @@ fn cmd_doctor(export: bool) {
     let lines = soxbot_runtime::doctor::run(&paths, &version_line(), &cwd);
     println!("{}", soxbot_runtime::doctor::render(&lines));
     if export {
+        // #169 T3：`doctor` 亦须在无 `config.json` 时可用 ⇒ 同 `--init`/`--help` 走 locale 链。
+        let lang = soxbot_core::i18n::resolve_lang(None).lang;
         match soxbot_runtime::doctor::export(&paths, &version_line(), &cwd) {
-            Ok(dir) => println!("诊断包已落盘：{}", dir.display()),
+            Ok(dir) => println!(
+                "{}",
+                Key::DoctorExportDone.render(lang, &[&dir.display().to_string()])
+            ),
             Err(e) => {
                 eprintln!("soxbot doctor: {e}");
                 std::process::exit(1);
@@ -377,10 +391,11 @@ fn verbose_dump(
     theme: Option<&str>,
     offline: bool,
     extra: &[(&str, String)],
+    lang: Lang,
 ) {
     // 口径（算什么）在 lib 侧单点：`cli::verbose::startup_lines`（可测）；本函数只管写。
     for line in
-        soxbot_cli::verbose::startup_lines(face, config, paths.root(), theme, offline, extra)
+        soxbot_cli::verbose::startup_lines(face, config, paths.root(), theme, offline, extra, lang)
     {
         eprintln!("{line}");
     }
@@ -574,8 +589,8 @@ fn cmd_run_print(
         std::process::exit(2);
     }
     // `-p` 面没有界面 ⇒ 如实提示「只影响 TUI」（不静默）。
-    if let Some(n) = soxbot_cli::verbose::ui_only_note(&ui) {
-        eprintln!("{n}");
+    if let Some(n) = soxbot_cli::verbose::ui_only_note(&ui, lang) {
+        eprintln!("soxbot: {n}");
     }
     if ui.verbose {
         verbose_dump(
@@ -585,12 +600,16 @@ fn cmd_run_print(
             None,
             ui.offline,
             &[
-                ("目标长度", format!("{} 字符", goal.chars().count())),
                 (
-                    "渲染模式",
-                    format!("{}（-p 面无界面 ⇒ 不生效）", ui.tui_mode_name()),
+                    Key::VerboseKeyGoalChars.get(lang),
+                    Key::VerboseGoalCharsValue.render(lang, &[&goal.chars().count().to_string()]),
+                ),
+                (
+                    Key::VerboseKeyRenderMode.get(lang),
+                    Key::VerboseRenderModePrintFace.render(lang, &[ui.tui_mode_name()]),
                 ),
             ],
+            lang,
         );
     }
     let run_result = match &resume_id {
@@ -688,13 +707,12 @@ fn cmd_config(action: ConfigAction) {
 
 /// `config edit`：`$EDITOR` 编辑后全量复验（未设 EDITOR 诚实拒——S4 定稿）。
 fn cmd_config_edit(paths: &RuntimePaths) {
+    let lang = soxbot_core::i18n::resolve_lang(None).lang;
     let editor = std::env::var("EDITOR")
         .ok()
         .filter(|s| !s.trim().is_empty());
     let Some(editor) = editor else {
-        eprintln!(
-            "soxbot config edit: 未设置 EDITOR——请 export EDITOR=<编辑器>，或改用 config set"
-        );
+        eprintln!("soxbot config edit: {}", Key::ConfigEditNoEditor.get(lang));
         std::process::exit(1);
     };
     let path = config_ops::config_path(paths);
@@ -703,24 +721,30 @@ fn cmd_config_edit(paths: &RuntimePaths) {
         Ok(st) if st.success() => match config_ops::validate_file(paths) {
             Ok(warnings) => {
                 for w in warnings {
+                    // 警告正文来自 `config_ops`（他 crate）⇒ 只拼前缀会成半翻译，见台账 §24.2。
                     eprintln!("警告：{w}");
                 }
-                println!("config edit：编辑完成，复验通过");
+                println!("{}", Key::ConfigEditDone.get(lang));
             }
             Err(e) => {
-                eprintln!("soxbot config edit: 编辑后复验失败：{e}");
+                // `e` 是 `RuntimeError`（他 crate 中文）⇒ 保留原文（同上）。
+                eprintln!("soxbot config edit: {e}");
                 std::process::exit(1);
             }
         },
         Ok(st) => {
             eprintln!(
-                "soxbot config edit: 编辑器 {editor} 非零退出（{}）",
-                st.code().unwrap_or(1)
+                "soxbot config edit: {}",
+                Key::ConfigEditEditorExit
+                    .render(lang, &[&editor, &st.code().unwrap_or(1).to_string()])
             );
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("soxbot config edit: 启动 {editor} 失败：{e}");
+            eprintln!(
+                "soxbot config edit: {}",
+                Key::ConfigEditSpawnFailed.render(lang, &[&editor, &e.to_string()])
+            );
             std::process::exit(1);
         }
     }
@@ -728,6 +752,7 @@ fn cmd_config_edit(paths: &RuntimePaths) {
 
 /// `install <source>`（#107-T2/T3）：统一走 `install_from`（path 落位 / git clone / npm pack）。
 fn cmd_install(source: &str) {
+    let lang = soxbot_core::i18n::resolve_lang(None).lang;
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -737,11 +762,16 @@ fn cmd_install(source: &str) {
     };
     match soxbot_runtime::installer::install_from(&paths, source, now_secs()) {
         Ok(rep) => println!(
-            "安装完成：{name} → {dest}（{kind} 源，{files} 个文件；已入 registry）",
-            name = rep.name,
-            dest = rep.dest.display(),
-            kind = rep.kind,
-            files = rep.files
+            "{}",
+            Key::InstallDone.render(
+                lang,
+                &[
+                    &rep.name,
+                    &rep.dest.display().to_string(),
+                    rep.kind,
+                    &rep.files.to_string()
+                ]
+            )
         ),
         Err(e) => {
             eprintln!("soxbot install: {e}");
@@ -760,9 +790,10 @@ fn cmd_update(target: UpdateTarget) {
         }
     };
     let self_lines = || {
+        let lang = soxbot_core::i18n::resolve_lang(None).lang;
         println!("{}", version_line());
-        println!("self 更新属包管理器职责：brew upgrade soxbot / cargo install soxbot-cli");
-        println!("（本命令零下载、零执行——S4 定稿边界）");
+        println!("{}", Key::UpdateSelfManager.get(lang));
+        println!("{}", Key::UpdateSelfNoExec.get(lang));
     };
     match target {
         UpdateTarget::Skills | UpdateTarget::All => {
@@ -809,6 +840,7 @@ fn now_secs() -> u64 {
 
 /// `runtime <sub>`：start/status 接 T2 lifecycle；stop/restart/logs → T10。
 fn cmd_runtime(sub: RuntimeSub) {
+    let lang = soxbot_core::i18n::resolve_lang(None).lang;
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -820,12 +852,13 @@ fn cmd_runtime(sub: RuntimeSub) {
         RuntimeSub::Status => {
             let probe = lifecycle::probe_socket(&paths.socket());
             match probe {
-                SocketProbe::Reachable => {
-                    println!("runtime：运行中（{}）", paths.socket().display())
-                }
-                SocketProbe::Absent => println!("runtime：未运行"),
+                SocketProbe::Reachable => println!(
+                    "{}",
+                    Key::RuntimeRunning.render(lang, &[&paths.socket().display().to_string()])
+                ),
+                SocketProbe::Absent => println!("{}", Key::RuntimeNotRunning.get(lang)),
                 SocketProbe::NotReady => {
-                    println!("runtime：socket 残留但不可达（starting 或已崩溃未清理）");
+                    println!("{}", Key::RuntimeSocketStale.get(lang));
                     std::process::exit(1);
                 }
             }
@@ -838,17 +871,22 @@ fn cmd_runtime(sub: RuntimeSub) {
         ) {
             Ok(StartOutcome::BecameDaemon { stale, socket, .. }) => {
                 if stale {
-                    eprintln!("警告：接管了 stale 锁（上次运行未正常退出）");
+                    eprintln!("{}", Key::RuntimeStaleLockTaken.get(lang));
                 }
                 println!(
-                    "runtime：锁已取得（{}）。服务循环属 T10——本进程即将退出并释放锁。",
-                    socket.display()
+                    "{}",
+                    Key::RuntimeLockAcquired.render(lang, &[&socket.display().to_string()])
                 );
             }
             Ok(StartOutcome::Attach { socket }) => {
-                println!("runtime：已在运行（attach：{}）", socket.display());
+                println!(
+                    "{}",
+                    Key::RuntimeAttachExisting.render(lang, &[&socket.display().to_string()])
+                );
             }
             Ok(StartOutcome::NotReady { error }) => {
+                // `error` 是 `RuntimeError`（他 crate 中文）⇒ 只拼前缀会成半翻译，
+                // 与 `--list-models` 同类：保留原文，见台账 §24.2。
                 eprintln!("soxbot runtime start: {error}");
                 std::process::exit(1);
             }
@@ -858,13 +896,24 @@ fn cmd_runtime(sub: RuntimeSub) {
             }
         },
         RuntimeSub::Stop | RuntimeSub::Restart | RuntimeSub::Logs => {
+            // ★ 前缀含二进制名 + 面名（机器标识，不翻译），但**分隔冒号随语言**：
+            //   中文面用全角「：」（AC-10 冻结形态），en/ja 用半角「: 」
+            //   ——否则 en 面会留下中文标点（半翻译）。
+            let prefix = if lang == Lang::Zh {
+                "soxbot runtime："
+            } else {
+                "soxbot runtime: "
+            };
             eprintln!(
-                "soxbot runtime：`{}` 的 stop/restart/logs 属 daemon 全功能任务（lifecycle 尚无对应 API）——本次未执行。",
-                match sub {
-                    RuntimeSub::Stop => "stop",
-                    RuntimeSub::Restart => "restart",
-                    _ => "logs",
-                }
+                "{prefix}{}",
+                Key::RuntimeNotWired.render(
+                    lang,
+                    &[match sub {
+                        RuntimeSub::Stop => "stop",
+                        RuntimeSub::Restart => "restart",
+                        _ => "logs",
+                    }]
+                )
             );
             std::process::exit(EXIT_RUNTIME_NOT_WIRED);
         }
@@ -1018,6 +1067,11 @@ fn cmd_tui(
         }
     };
     let action = tui_bootstrap(lifecycle::probe_socket(&paths.socket()));
+    // #169 T3：config 尚未加载（它在终端之后）⇒ 与 `--init`/`--help` 同口径：轻量窥视
+    // `config.lang`，读不到则回落 locale 判定链。这几行都是「启动前的诚实提示」，
+    // 必须在同一时刻可打印。
+    let lang =
+        soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref()).lang;
     match action {
         BootstrapAction::StartThenEnter => {
             match lifecycle::start(
@@ -1027,24 +1081,23 @@ fn cmd_tui(
                 std::thread::sleep,
             ) {
                 Ok(StartOutcome::BecameDaemon { .. }) => {
-                    eprintln!(
-                        "（runtime 已自动拉起：锁已取得；服务循环属 T10，当前 TUI 以本地模式运行）"
-                    );
+                    eprintln!("{}", Key::TuiRuntimeStartedLocal.get(lang));
                 }
                 Ok(StartOutcome::Attach { .. }) => {
-                    eprintln!("（runtime 已在运行：attach）");
+                    eprintln!("{}", Key::TuiRuntimeAttached.get(lang));
                 }
                 Ok(StartOutcome::NotReady { error }) | Err(error) => {
-                    eprintln!("soxbot: 自动拉起失败：{error}");
+                    // `error` 是 `RuntimeError`（他 crate 中文）⇒ 保留原文，见台账 §24.2。
+                    eprintln!("soxbot: {error}");
                     std::process::exit(1);
                 }
             }
         }
         BootstrapAction::Enter => {
-            eprintln!("（runtime 已在运行：attach）");
+            eprintln!("{}", Key::TuiRuntimeAttached.get(lang));
         }
-        BootstrapAction::NotReady(msg) => {
-            eprintln!("soxbot: {msg}");
+        BootstrapAction::NotReady(key) => {
+            eprintln!("soxbot: {}", key.get(lang));
             std::process::exit(1);
         }
     }
@@ -1075,13 +1128,16 @@ fn cmd_tui(
     if !std::io::IsTerminal::is_terminal(&std::io::stdin())
         || !std::io::IsTerminal::is_terminal(&std::io::stdout())
     {
-        eprintln!("soxbot: 终端初始化失败（非交互环境请用 -p）：stdin/stdout 不是 tty");
+        eprintln!("soxbot: {}", Key::TuiTermInitNoTty.get(lang));
         std::process::exit(1);
     }
     let mut term = match Terminal::enter_mode(tui_mode) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("soxbot: 终端初始化失败（非交互环境请用 -p）：{e}");
+            eprintln!(
+                "soxbot: {}",
+                Key::TuiTermInitFailed.render(lang, &[&e.to_string()])
+            );
             std::process::exit(1);
         }
     };
@@ -1387,13 +1443,14 @@ fn cmd_tui(
             Some(&theme_name),
             ui.offline,
             &[
-                ("技能数", skill_count.to_string()),
+                (Key::VerboseKeySkillCount.get(lang), skill_count.to_string()),
                 (
-                    "渲染模式",
+                    Key::VerboseKeyRenderMode.get(lang),
                     ui.tui_mode_effective(config.tui_mode.as_deref())
                         .to_string(),
                 ),
             ],
+            lang,
         );
     }
     let exit = soxbot_cli::tui_session::run_tui(

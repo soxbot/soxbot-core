@@ -17,8 +17,8 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=1059
-cli=330
+total=1021
+cli=292
 core=425
 protocol=6
 runtime=247
@@ -42,3 +42,20 @@ shell-tui=51
 #   AC-10 护栏：独立 A/B（改动前旧二进制 vs 新版，`LC_ALL=zh_CN.UTF-8`，56 例全景对照）
 #     ⇒ 27 例**有意**变化（全部是上述畸形报文的修复）、29 例逐字不变；
 #     其中「裸旗名」类（`--wat` / `runtime dance`）逐字冻结（有守卫）。
+
+# 下行（棘轮下降）：Epic #169 T3 第三批（CLI 入口 / 启动期诊断面）
+#   2026-10-22：total 1059 → 1021（cli 330 → 292）。
+#   迁移面：`crates/cli/src/main.rs`（30 行：runtime status/start/stop、--init、--list-models、
+#   config edit、install、update self、TUI 入口提示、--verbose 诊断行的键名/值）+ 
+#   `crates/cli/src/verbose.rs`（4 行：3 条启动行 + `-p` 面 TUI-only 提示）+
+#   `crates/cli/src/init.rs`（2 行：skipped/forced 动词说明）。
+#   ★ 本片**扩大了结构收紧面**：`BootstrapAction::NotReady(String)` → `NotReady(Key)`
+#     （socket 残留不可达的文案随语言渲染，调用点 `key.get(lang)`）。
+#   ★ 边界（**登记不翻**）：凡「cli 前缀 + **他 crate 中文错误体**」的行**保留原文**——
+#     只翻前缀会产出**半翻译**（例 `soxbot: models.json 加载失败：<core::provider 的中文>`），
+#     比不翻更糟（§23.2 已立判例）。该类行共 10 处，属 T4/T5 面（core/runtime 错误体）。
+#   AC-10 护栏：独立 A/B（改动前旧二进制 vs 新版，`LC_ALL=zh_CN.UTF-8`，18 例全景对照）
+#     ⇒ **diff 0 行**（zh 面逐字未变），且逐例非空（非恒真）。
+#   语言口径：`--init` / `--help` / `--doctor` / `runtime` / `list-models` / `config edit`
+#     一律走 **locale 判定链**（不读 config —— 这些面必须在**没有** config.json 时可用）；
+#     TUI 入口与 `-p` 面的 `--verbose` 走 `peek_lang(config.lang)` → locale 链回落。

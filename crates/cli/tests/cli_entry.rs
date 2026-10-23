@@ -6,12 +6,30 @@
 
 use std::process::Command;
 
+/// 被测二进制（**钉住语言**）。
+///
+/// # #169 T3：为什么必须钉 `LC_ALL`
+///
+/// 自 T3 起，CLI 面文案（`runtime status` / `--init` 动词 / `终端初始化失败` / 未知参数 …）
+/// **按生效语言渲染** ⇒ 断言读到的语种取决于**宿主 locale**（以及用户 `config.json` 的
+/// `lang`）——那是**非确定性测试**（宿主换语言即假红）。故所有二进制级调用一律经本函数，
+/// 显式钉 `LC_ALL=zh_CN.UTF-8`（zh 面 = AC-10 冻结面，逐字与改动前相同）；
+/// 需要验其他语言的面（AC-3/AC-4）自行再 `env("LC_ALL", …)` 覆盖。
+///
+/// ★ `SOXBOT_HOME` 由各调用点显式给（隔离用户配置），本函数**不**代填——
+/// 免得掩盖「忘了隔离」这类缺陷。
+fn bin() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_soxbot"));
+    c.env("LC_ALL", "zh_CN.UTF-8");
+    c
+}
+
 /// TC-AC1-2：`soxbot --version` 退出码 0 且 stdout 为 `soxbot <占位版本>`。
 #[test]
 fn tc_ac1_2_binary_prints_placeholder_version() {
     // 版本自同步（env!）——不冻结字面量（0.2.0 抬升教训：占位版本已转正为 workspace 版本）。
     assert!(!env!("CARGO_PKG_VERSION").is_empty());
-    let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let output = bin()
         .arg("--version")
         .output()
         .expect("运行 soxbot --version 失败");
@@ -32,7 +50,7 @@ fn tc_ac1_2_binary_prints_placeholder_version() {
 fn tc_ac7_1_binary_init_creates_then_idempotent() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     let run = || {
-        Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        bin()
             .arg("--init")
             .env("SOXBOT_HOME", tmp.path())
             .output()
@@ -68,14 +86,14 @@ fn tc_ac7_1_binary_init_creates_then_idempotent() {
 fn tc_ac7_3_binary_run_print_failure_contract() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     // 先 --init（config + models 就位；apiKey=$SOXBOT_API_KEY 引用）
-    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let init = bin()
         .arg("--init")
         .env("SOXBOT_HOME", tmp.path())
         .output()
         .expect("运行 --init 失败");
     assert!(init.status.success(), "init 应成功：{init:?}");
     // -p：env 无 SOXBOT_API_KEY ⇒ select 前置失败 ⇒ 失败契约（不触网）
-    let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let output = bin()
         .args(["-p", "修复登录 bug"])
         .env("SOXBOT_HOME", tmp.path())
         .env_remove("SOXBOT_API_KEY")
@@ -96,7 +114,7 @@ fn tc_ac7_3_binary_run_print_failure_contract() {
         "应指引缺失的 env：{stdout}"
     );
     // -a 旗标同路径可用（策略装配不因 flag 改变前置失败语义）
-    let with_a = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let with_a = bin()
         .args(["-p", "跑测试", "-a"])
         .env("SOXBOT_HOME", tmp.path())
         .env_remove("SOXBOT_API_KEY")
@@ -109,13 +127,13 @@ fn tc_ac7_3_binary_run_print_failure_contract() {
 #[test]
 fn tc_t6_role_fail_closed_tui_exit_2() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let init = bin()
         .arg("--init")
         .env("SOXBOT_HOME", tmp.path())
         .output()
         .expect("init");
     assert!(init.status.success());
-    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let out = bin()
         .arg("--role")
         .arg("nope")
         .env("SOXBOT_HOME", tmp.path())
@@ -131,7 +149,7 @@ fn tc_t6_role_fail_closed_tui_exit_2() {
 #[test]
 fn tc_t6_role_ok_tui_reaches_terminal_init() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let init = bin()
         .arg("--init")
         .env("SOXBOT_HOME", tmp.path())
         .output()
@@ -140,7 +158,7 @@ fn tc_t6_role_ok_tui_reaches_terminal_init() {
     let roles = tmp.path().join("roles");
     std::fs::create_dir_all(&roles).expect("建 roles");
     std::fs::write(roles.join("architect.md"), "你是架构师。").expect("写角色");
-    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let out = bin()
         .arg("--role")
         .arg("architect")
         .env("SOXBOT_HOME", tmp.path())
@@ -163,13 +181,13 @@ fn tc_t6_role_ok_tui_reaches_terminal_init() {
 #[test]
 fn tc_t6_role_fail_closed_print_exit_2() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let init = bin()
         .arg("--init")
         .env("SOXBOT_HOME", tmp.path())
         .output()
         .expect("init");
     assert!(init.status.success());
-    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let out = bin()
         .arg("-p")
         .arg("目标")
         .arg("--role")
@@ -187,13 +205,13 @@ fn tc_t6_role_fail_closed_print_exit_2() {
 #[test]
 fn tc_t6_bare_tui_terminal_init_fails_honest() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let init = bin()
         .arg("--init")
         .env("SOXBOT_HOME", tmp.path())
         .output()
         .expect("init");
     assert!(init.status.success());
-    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let out = bin()
         .env("SOXBOT_HOME", tmp.path())
         .stdin(std::process::Stdio::null())
         .output()
@@ -210,13 +228,13 @@ fn tc_t6_bare_tui_terminal_init_fails_honest() {
 #[test]
 fn tc_t6_runtime_subcommands_honest() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let init = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let init = bin()
         .arg("--init")
         .env("SOXBOT_HOME", tmp.path())
         .output()
         .expect("init");
     assert!(init.status.success());
-    let status = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let status = bin()
         .args(["runtime", "status"])
         .env("SOXBOT_HOME", tmp.path())
         .output()
@@ -228,7 +246,7 @@ fn tc_t6_runtime_subcommands_honest() {
     let out = String::from_utf8_lossy(&status.stdout);
     assert!(out.contains("未运行"), "status 诚实输出：{out}");
     for sub in ["stop", "logs"] {
-        let o = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        let o = bin()
             .args(["runtime", sub])
             .env("SOXBOT_HOME", tmp.path())
             .output()
@@ -247,7 +265,7 @@ fn tc_t6_runtime_subcommands_honest() {
 #[test]
 fn tc_t6_print_config_schema_is_json() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let out = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let out = bin()
         .arg("--print-config-schema")
         .env("SOXBOT_HOME", tmp.path())
         .output()
@@ -271,7 +289,7 @@ fn tc_t6_print_config_schema_is_json() {
 fn binary_negatives_fail_closed() {
     let home = tempfile::tempdir().expect("tmpdir");
     let run = |lang: &str| {
-        Command::new(env!("CARGO_BIN_EXE_soxbot"))
+        bin()
             .arg("--wat")
             .env("SOXBOT_HOME", home.path())
             .env("LC_ALL", lang)
@@ -299,7 +317,7 @@ fn binary_negatives_fail_closed() {
         String::from_utf8_lossy(&fr.stderr).contains("unknown argument"),
         "列表外语言须回落 en：{fr:?}"
     );
-    let stop = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let stop = bin()
         .args(["runtime", "stop"])
         .env("SOXBOT_HOME", home.path())
         .env("LC_ALL", "zh_CN.UTF-8")
@@ -316,7 +334,7 @@ fn binary_negatives_fail_closed() {
 #[test]
 fn runtime_status_absent_reports_not_running() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let output = bin()
         .args(["runtime", "status"])
         .env("SOXBOT_HOME", tmp.path())
         .output()
@@ -333,7 +351,7 @@ fn runtime_status_absent_reports_not_running() {
 fn runtime_status_not_ready_fails() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     std::fs::write(tmp.path().join("runtime.sock"), b"not-a-socket").expect("冒充 socket");
-    let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let output = bin()
         .args(["runtime", "status"])
         .env("SOXBOT_HOME", tmp.path())
         .output()
@@ -353,7 +371,7 @@ fn runtime_status_not_ready_fails() {
 #[test]
 fn runtime_start_becomes_daemon_and_exits_honestly() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let output = bin()
         .args(["runtime", "start"])
         .env("SOXBOT_HOME", tmp.path())
         .output()
@@ -368,7 +386,7 @@ fn runtime_start_becomes_daemon_and_exits_honestly() {
 #[test]
 fn tui_without_tty_fails_closed() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    let output = Command::new(env!("CARGO_BIN_EXE_soxbot"))
+    let output = bin()
         .env("SOXBOT_HOME", tmp.path())
         .stdin(std::process::Stdio::null())
         .output()
@@ -377,5 +395,165 @@ fn tui_without_tty_fails_closed() {
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("终端初始化失败"),
         "{output:?}"
+    );
+}
+
+// ───────────────────────── #169 T3 第三片：CLI 入口/启动期诊断面守卫 ─────────────────────────
+
+/// en 面不得含 CJK（**半翻译**机械守卫）。
+///
+/// 本片把 CLI 入口文案接进消息目录，最容易出的失效形态是「**只翻了前缀、正文仍中文**」
+/// （或反之：前缀留中文全角标点、正文已英文）。这类**半翻译**比不翻更糟（用户看到两种
+/// 语言混排且不知为何），故在此逐命令机械扫一遍。
+///
+/// ★ 覆盖面与**已知边界**（如实登记）：
+/// - 覆盖：`runtime status|start|stop` / `--init`（含二次幂等）/ `--list-models` 无匹配 /
+///   `config edit` 无 EDITOR / `-p --verbose` 的**诊断行** / TUI 无 tty 的入口提示；
+/// - **不覆盖**：`runtime start` 的 `NotReady` 臂（需构造 E4 锁竞争环境，属 `RuntimeError`
+///   他 crate 面）；`-p` 的**交付契约**（`runtime::run` 面，T4/T5 范围）——
+///   后者是本守卫唯一允许残留 CJK 的段落，故断言只查**契约之前**的行。
+#[test]
+fn t169_entry_faces_have_no_cjk_in_english() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let home = tmp.path();
+    let cjk = |s: &str| {
+        s.chars()
+            .filter(|c| {
+                let u = *c as u32;
+                // 汉字 / 假名（同 `messages.rs::is_cjk`）**＋** 全角与 CJK 标点
+                //（U+3000–303F、U+FF00–FFEF）。
+                //
+                // ★ 为何必须含标点：本片实测过一个真缺陷——`runtime stop` 的 en 面
+                //   曾是「`soxbot runtime：`（**中文全角冒号**）+ 英文正文」。只查汉字/
+                //   假名的守卫 **抓不到它**（变异 C 实测：掐掉修复仍绿 = 假守卫）。
+                //   ★ 反向也核过：全部 en 面文案（`messages.rs`）**零全角标点**，
+                //   故纳入标点不会误伤（不是假守卫）；`—`/`…`/`⇒`/`→` 属通用排版符号，
+                //   **不纳入**（英文文案刻意使用）。
+                matches!(u,
+                    0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff
+                        | 0x3000..=0x303f | 0xff00..=0xffef)
+            })
+            .collect::<String>()
+    };
+    let run = |args: &[&str]| {
+        let out = bin()
+            .args(args)
+            .env("SOXBOT_HOME", home)
+            .env("LC_ALL", "en_US.UTF-8")
+            .output()
+            .expect("运行失败");
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    // 首轮 init（建立 config/models）。
+    let _ = run(&["--init"]);
+    for args in [
+        vec!["runtime", "status"],
+        vec!["runtime", "start"],
+        vec!["runtime", "stop"],
+        vec!["runtime", "restart"],
+        vec!["--init"], // 二次幂等：走 skipped 动词 + all-skipped 行
+        vec!["--list-models", "zzz"],
+        vec!["update", "all"],
+        vec!["update", "self"],
+    ] {
+        let (o, e) = run(&args);
+        let out = format!("{o}{e}");
+        assert!(
+            cjk(&out).is_empty(),
+            "{args:?} 的 en 面残留 CJK「{}」：{out}",
+            cjk(&out)
+        );
+    }
+    // `-p --verbose`：诊断行走 **stderr**（契约走 stdout）⇒ 只查 stderr
+    //（契约面属 T4/T5，不在本片）。
+    let (_o, verbose) = run(&["-p", "x", "--verbose"]);
+    assert!(
+        cjk(&verbose).is_empty(),
+        "`--verbose` 诊断行的 en 面残留 CJK「{}」：{verbose}",
+        cjk(&verbose)
+    );
+    assert!(
+        verbose.contains("face=-p") && verbose.contains("render mode="),
+        "en 面取词未生效：{verbose}"
+    );
+    // TUI 无 tty 的入口提示。
+    let tui = bin()
+        .env("SOXBOT_HOME", home)
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("运行裸 soxbot");
+    let err = String::from_utf8_lossy(&tui.stderr).to_string();
+    assert!(
+        cjk(&err).is_empty(),
+        "TUI 入口提示的 en 面残留 CJK「{}」：{err}",
+        cjk(&err)
+    );
+    assert!(err.contains("terminal initialization failed"), "{err}");
+}
+
+/// **AC-10 冻结（zh 面逐字）**：本片迁移的 CLI 入口面在 `lang=zh` 下与迁移前**同一措辞**。
+///
+/// 为什么用字面量而非快照文件：快照会把「任何改动」都判为漂移，包括**有意修复**；
+/// 这边钉的是**确实不得变**的几句（迁移只改取值来源，不改措辞）。
+/// 逐字符冻结与 A/B 实测（18 例全景、diff 0 行）互补：A/B 证明**没变**，
+/// 本守卫防止**以后变**。
+#[test]
+fn t169_entry_faces_zh_wording_is_frozen() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let home = tmp.path();
+    let run = |args: &[&str]| {
+        let out = bin()
+            .args(args)
+            .env("SOXBOT_HOME", home)
+            .output()
+            .expect("运行失败");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let first = run(&["--init"]);
+    assert!(first.contains("created"), "{first}");
+    let again = run(&["--init"]);
+    assert!(again.contains("skipped（已存在，不覆盖）"), "{again}");
+    assert!(
+        again.contains("（全部已存在：幂等跳过，未覆盖任何文件）"),
+        "{again}"
+    );
+    assert!(
+        run(&["runtime", "status"]).contains("runtime：未运行"),
+        "status 措辞不得变"
+    );
+    assert!(
+        run(&["runtime", "start"]).contains("runtime：锁已取得（"),
+        "start 措辞不得变"
+    );
+    assert!(
+        run(&["runtime", "stop"]).contains("的 stop/restart/logs 属 daemon 全功能任务"),
+        "stop 措辞不得变"
+    );
+    assert!(
+        run(&["--list-models", "zzz"]).contains("--list-models 无匹配：zzz"),
+        "list-models 措辞不得变"
+    );
+    let verbose = run(&["-p", "x", "--verbose"]);
+    assert!(verbose.contains("soxbot[verbose] 面=-p 根="), "{verbose}");
+    assert!(
+        verbose.contains("soxbot[verbose] 目标长度=1 字符"),
+        "{verbose}"
+    );
+    assert!(
+        verbose.contains("渲染模式=fullscreen（-p 面无界面 ⇒ 不生效）"),
+        "{verbose}"
+    );
+    let tui = run(&[]);
+    assert!(
+        tui.contains("soxbot: 终端初始化失败（非交互环境请用 -p）：stdin/stdout 不是 tty"),
+        "{tui}"
     );
 }

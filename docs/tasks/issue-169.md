@@ -571,3 +571,173 @@ locale 判定链，**不 fail-loud**——它只是「打印一条错误」的�
 机械核验 `gate-judgment-audit.sh` 输出 **文件数 26 / 逐文件合计 1367**，与表内记载
 （`N = 1367`、文件 26）**逐字一致**——因为本片在 `scripts/` 下只动了 `i18n-baseline.txt`
 （**数据文件**，不在 `scripts/*.sh` 判据扫描面），盘查面零位移。
+
+---
+
+# 实施记录（T3 第三批，2026-10-23）
+
+## 24. T3 第三批：CLI 入口 / 启动期诊断面（`main.rs` + `verbose.rs` + `init.rs::verb`）
+
+范围 = §21 列的「下一片」里的**入口与诊断面**（`main.rs` 30 行 + `verbose.rs` 4 行 +
+`init.rs` 动词说明 2 行 + `bootstrap.rs` 1 行结构收紧），共 **38 行**（cli 330 → 292）。
+
+为什么先取这一块而不是列里最大的一块：这 38 行的 `Lang` 都**顺路可得**（`main` 各分支
+要么已算了 `resolve_lang`，要么一条 `peek_lang` 就到），**零渲染管线改动**；而列里的
+`tui_document.rs` / `tool_render.rs` / `tui_bridge.rs`（11 行）要先答「`Lang` 如何到达渲染
+函数」这个设计问题（渲染层每帧调用，而 `resolve_lang` 会 spawn 平台探测 ⇒ 不能每帧调），
+`pi_theme.rs` / `tui_theme.rs`（15 行）要先做 `String`→`Key` 的结构收紧——各自是独立决策。
+
+### 24.1 语言口径：这些面**不读 config**
+
+`--help` / `--init` / `--doctor` / `runtime *` / `--list-models` / `config edit` 的共同点是
+**必须在没有 `config.json` 时可用**（首次安装用户靠它们自助）⇒ 一律走 **locale 判定链**
+（`resolve_lang(None)`），与 `cmd_help` 同款既有裁定。
+只有两处例外，因为它们发生在 config 已加载之后：`-p` 面的 `--verbose`（用 `config.lang`）、
+`run_tui_round`（既有 `resolve_lang(config.lang)`）。
+TUI 入口的**启动前提示**发生在 config 加载之前 ⇒ 用 `peek_lang(config.lang)` + locale 链回落。
+
+### 24.2 ⚠ 本片**登记不翻**的 10 行：「cli 前缀 + 他 crate 中文错误体」
+
+`main.rs` 里有一批文案的形态是「**我方前缀 + 外来错误体**」，实测取证：
+
+```
+$ SOXBOT_HOME=/tmp/probe soxbot --list-models
+soxbot: models.json 加载失败：模型配置无效（/tmp/probe/models.json）：JSON 解析失败（…）（先运行 soxbot --init）
+        ^^^ 我方前缀（可翻）      ^^^^^^^^^^^^ `core::provider::ProviderError` 的中文（本片翻不了）
+```
+
+若只把前缀翻成英文，`lang=en` 的用户会看到
+`soxbot: failed to load models.json: 模型配置无效（…）` —— **半翻译**。
+按 §23.2 已立的判例（`WarnPolicy` 那次：「只翻前缀会产出半翻译，比不翻更糟」），
+这 10 行**保留原文**，随 T4/T5（`core`/`runtime` 错误体入表）一并解决：
+
+| 行 | 外来体来源 | 归属 |
+|---|---|---|
+| `models.json 加载失败` | `core::provider::ProviderError` | T4 |
+| `config.json 加载失败`（×2） | `runtime::error::RuntimeError` | T5 |
+| `配置重读失败` | `runtime::error::RuntimeError` | T5 |
+| `警告：{w}`（×2） | `pi_migrate` / `config_ops` 警告正文 | T5 |
+| `--mcp 需要 name=path 形` + `MCP 连接失败` + `[mcp] 警告` | `core::mcp`（`McpError` / 警告正文） | T4 |
+
+★ `--mcp 需要 name=path 形：{s}` 本身是**我方整句**（`{s}` 是用户给的串），本可翻；
+但它与同函数的 `MCP 连接失败：{e}`（外来中文）**混在同一个 `String` 返回**里 ⇒ 单独翻它
+就会造出「同一函数两种语种」的错觉，故一并留到 T4（那时整函数改 `Key`）。
+
+### 24.3 结构收紧：`BootstrapAction::NotReady(String)` → `NotReady(Key)`
+
+与 `args.rs` 片（§23.1）同类：载荷从**预拼句子**改为**目录键 + 调用点渲染**。
+理由同样是在类型层面消除「此处漏接目录、退回硬编码中文」这一失效形态——
+`NotReady` 的文案原先是 `tui_bootstrap()` 里的一个字符串字面量，调用点只是 `{msg}` 透传，
+**无法**按语言渲染；改 `Key` 后调用点 `key.get(lang)`，编译器保证必须取词。
+
+### 24.4 AC-10 护栏：独立 A/B（**非自证**）
+
+`git stash` 摘掉本片改动 → 重建旧二进制 → 与新版在 `LC_ALL=zh_CN.UTF-8` 下
+**18 例全景对照**（`--version` / `--help` / `--init`×2 / `runtime status|start|stop` /
+`update self|all` / `--list-models` / 未知旗 / `-p --verbose` / TUI 无 tty / `--mcp` 值形错 /
+`config edit` / `--doctor` / `install`）：
+
+| 项 | 结果 |
+|---|---|
+| 逐字差异 | **0 行**（diff 输出为空） |
+| 非恒真核验 | 18 例**全部非空**（逐例打印行数，最小 1 行） |
+
+### 24.5 AC-3 / AC-4 实测
+
+| 场景 | 结果 |
+|---|---|
+| `LC_ALL=en` | 8 个命令面**零 CJK**（含全角标点，见 §24.6） |
+| `LC_ALL=ja` | 各自渲染（`runtime：停止しています` / `skipped（既存のため上書きしません）` / …） |
+| `LC_ALL=fr`（列表外） | 回落 `en` |
+| `-p --verbose` | 5 行诊断**全英文**；残留 CJK 仅出现在**交付契约**（`runtime::run` 面，T4/T5） |
+
+### 24.6 ⚠ 变异验证抓到**我自己写的假守卫**（第 C 例）
+
+本片新守卫 `t169_entry_faces_have_no_cjk_in_english` 的 CJK 判定最初只覆盖
+「汉字 / 假名」区间——照抄 `messages.rs::is_cjk`。**变异 C**（把 `runtime stop` 的前缀
+回填成中文全角冒号 `soxbot runtime：`）**没有变红**：
+
+```
+[cjk=…] runtime stop  → 测试仍 ok          ← 守卫恒真
+输出实测：soxbot runtime：stop/restart/logs for `stop` belong to …
+          ^^^^^^^^^^^^^^^^ 中文全角冒号（U+FF1A）不在汉字区间里
+```
+
+而这**正是我在本片实测中发现并修掉的那个真缺陷**（en 面残留中文标点）⇒
+守卫对它恒真 = **假守卫**。修法与反向核验：
+1. 判定区间加 **U+3000–303F / U+FF00–FFEF**（CJK 标点与全角形式）；
+2. **反向核验**（防修成假守卫）：机械扫描 `messages.rs` 全部 `en:` 面 ⇒ **零全角标点**
+   （不是「英文文案本来就允许全角」）；
+3. `—` / `…` / `⇒` / `→` 属通用排版符号，**不纳入**（英文文案刻意使用）；
+4. 重做变异 C ⇒ **红**（报「残留 CJK『：』」）。
+
+### 24.7 守卫（2 条新增，全部亲手做变异验证）
+
+| 守卫 | 钉住的失效形态 | 变异验证 |
+|---|---|---|
+| `t169_entry_faces_have_no_cjk_in_english` | en 面**半翻译**（前缀已英文、正文/标点仍中文） | ✅ A（改回中文正文）红、✅ C（前缀回填全角冒号）红 |
+| `t169_entry_faces_zh_wording_is_frozen` | AC-10 漂移（**确实不得变**的那几句措辞被改） | ✅ B（`runtime：未运行` → `runtime：还没有运行`）红 |
+
+★ 为什么不用整段快照：快照会把**有意修复**也判为漂移。本守卫只钉「迁移**不改措辞**」——
+迁移改的是**取值来源**，不是文字。逐字符冻结与 A/B（18 例 diff 0）互补。
+
+★ 另加 `verbose::tests::t169_verbose_lines_and_note_follow_the_language`（库级）：
+en 面零 CJK + **ja 面逐行与 zh 面不同**。★ 这里也踩过一次：初版照抄「ja 面不得含 CJK」
+⇒ 当场变红（`ルート` / `テーマ` 是**合法日文汉字**）——与 `messages.rs`
+`english_face_has_no_cjk` 已登记的结论同源：**ja 面不能按 CJK 判定**，改判「与 zh 不同」。
+
+### 24.8 既有二进制测试的非确定性缺陷（本片顺带修）
+
+`crates/cli/tests/cli_entry.rs` 的 23 处 `Command::new(env!("CARGO_BIN_EXE_soxbot"))`
+原先**不钉语言**——本片起 CLI 面文案按生效语言渲染 ⇒ 断言依赖**宿主 locale**，
+是**非确定性测试**（宿主换语言即假红；实测 7 例 FAILED）。
+修：新增 `bin()` 辅助函数统一钉 `LC_ALL=zh_CN.UTF-8`（zh = AC-10 冻结面），
+23 处调用全部改经它；需要验其他语言的测试自行再 `env("LC_ALL", …)` 覆盖。
+
+### 24.9 诚实登记
+
+- **`main.rs` 剩 9 行未迁**——逐行核对**全部**是 §24.2 的「外来中文错误体」类，非本片引入
+  （改动前就在，且属 T4/T5 面）。
+- **本守卫的覆盖面边界**（已写进测试注释）：`runtime start` 的 `NotReady` 臂未覆盖
+  （需构造 E4 锁竞争环境，属 `RuntimeError` 面）；`-p` 的交付契约未覆盖（T4/T5）。
+  ⇒ 断言口径为「**该面**的 en 输出零 CJK」，不声称「`-p` 全链零 CJK」。
+- **`init.rs` 剩 10 行未迁**：全部是 `run_init_with` 的 `Result<_, String>` 错误体
+  （`创建运行时目录失败：{e}` 等），其中 `{e}` 是 `std::io::Error` / 配置校验体。
+  属**同一条链**（`InitFileOutcome` 动词已迁，错误体未迁），留下片一并做——
+  分开做会得到「动词按语言、错误按中文」的两副面孔。
+
+### 24.10 棘轮与门禁
+
+棘轮：`scripts/i18n-baseline.txt` `total 1059 → 1021`（`cli 330 → 292`）。
+`CATALOG_SIZE_FLOOR` 142 → **178**（+36 键；另有 1 键 `McpNeedsNamePath` 建后因整函数保留原文而删——死键不留）。
+
+| 门禁 | 结果 |
+|---|---|
+| `unit` | PASS（cli lib 297 = 296 + 1 新库级守卫；cli_entry 16 = 14 + 2 新守卫；workspace 全绿） |
+| `coverage` | **94.7801%** ≥ 同机基线 **94.7523%**（worktree 跑**同一个 `gate.sh`** 实测，**+0.0278pp 未降**） |
+| `i18n` | rc=0（1021 == 基线）+ self-test **8/8** |
+| `locale-robust` | passed=5 failed=0 violations=0 |
+| `ci-check` | PASS |
+| `negative` | 提交后复跑（干净树守卫） |
+| `classify-change.sh` | `contract_check=0`，`track=light` |
+
+### 24.11 AC-9 覆盖率：worktree A/B（**同脚本同口径**）
+
+| | 文件数 | 可执行行 | 已覆盖 | 行覆盖 |
+|---|---|---|---|---|
+| 基线 `0c43a79`（独立 worktree） | 102 | 52976 | 50196 | **94.7523%** |
+| 本片 | 102 | 53047 | 50278 | **94.7801%** |
+| 差 | 0 | +71 | +82 | **+0.0278 pp（未降）** |
+
+★ **方法学教训（本片踩过、已纠正）**：前三次手工拼 `--ignore-filename-regex` 得到的基线
+（93.89% / 93.90% / 含 20 个 `crates/*/tests/*.rs`）**都不可比**——手工拼串带**尾随 `|`**
+⇒ 正则出现**空分支** ⇒ 匹配空串 ⇒ 过滤**整体失效**（正是 `gate.sh::coverage_ignore_regex`
+用 fail-closed 拦的那个失效形态）。改用**在 worktree 里跑同一个 `scripts/gate.sh coverage`**
+后两侧文件数一致（都是 102、都不含 tests 文件），数字才可比。
+教训同 §3：**凡以「计数/比例」当判据，先证明两边的量纲与扫描面一致**。
+
+### 24.12 审计表零位移核验
+
+机械核验 `gate-judgment-audit.sh` 输出 **文件数 26 / 逐文件合计 1367**，与表内记载
+（`N = 1367`、文件 26）**逐字一致**——本片在 `scripts/` 下只动了 `i18n-baseline.txt`
+（**数据文件**，不在 `scripts/*.sh` 扫描面），盘查面零位移，**无需回写**。

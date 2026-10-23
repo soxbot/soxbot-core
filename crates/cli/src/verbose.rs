@@ -8,13 +8,21 @@
 //! startup 静默机制 ⇒ 本旗**只增不减**（不会关掉任何既有输出）。
 
 use crate::args::UiFlags;
+use soxbot_core::i18n::{Key, Lang};
 use soxbot_runtime::config::Config;
 use std::path::Path;
 
 /// 生成 `--verbose` 的启动期诊断行（人读；**不改任何行为**）。
 ///
 /// `extra` 是面相关的补充项（`-p` 面 = 目标长度；TUI 面 = 技能数），由调用方决定，
-/// 避免本函数去猜各面持有什么。
+/// 避免本函数去猜各面持有什么；**键名也按语言取**（调用方传 `Key::…get(lang)`）。
+///
+/// # i18n（Epic #169 T3）
+///
+/// 行**形制**（`soxbot[verbose] …`、`=` 分隔）是机器可读的诊断格式，进表；
+/// 三个**值**面（`面=`/`根=`/`渠道=`…）按语言取词。`审批=` 仍是枚举 `Debug` 形态
+/// （`Auto` 等是标识符，同旗标名不翻译——与 `help.rs` 的 [`Text::Lit`](crate::help::Text)
+/// 同口径）。
 pub fn startup_lines(
     face: &str,
     config: &Config,
@@ -22,23 +30,34 @@ pub fn startup_lines(
     theme: Option<&str>,
     offline: bool,
     extra: &[(&str, String)],
+    lang: Lang,
 ) -> Vec<String> {
+    let theme_text = theme.unwrap_or(Key::VerboseThemeProbed.get(lang));
+    let root_text = root.display().to_string();
+    let approval = format!("{:?}", config.approval.mode);
     let mut out = vec![
-        format!("soxbot[verbose] 面={face} 根={}", root.display()),
-        format!(
-            "soxbot[verbose] 渠道={} 模型={} 思考档位={}",
-            config.default_provider, config.default_model, config.default_thinking_level
+        Key::VerboseFaceRoot.render(lang, &[face, &root_text]),
+        Key::VerboseProviderModelThinking.render(
+            lang,
+            &[
+                &config.default_provider,
+                &config.default_model,
+                &config.default_thinking_level,
+            ],
         ),
-        format!(
-            "soxbot[verbose] 审批={:?} net.enabled={} 离线={} 会话目录={} 主题={}",
-            config.approval.mode,
-            config.net.enabled,
-            offline,
-            config.session_dir,
-            theme.unwrap_or("（TUI 探测）")
+        Key::VerboseApprovalNet.render(
+            lang,
+            &[
+                &approval,
+                &config.net.enabled.to_string(),
+                &offline.to_string(),
+                &config.session_dir,
+                theme_text,
+            ],
         ),
     ];
     for (k, v) in extra {
+        // 行形制三语同形（且无 CJK）⇒ 保留字面量，不进表（否则触发「三语互不相同」守卫）。
         out.push(format!("soxbot[verbose] {k}={v}"));
     }
     out
@@ -47,11 +66,11 @@ pub fn startup_lines(
 /// `-p` 面（**没有界面**）对「只影响 TUI」的旗**如实提示不生效**；无相关旗 ⇒ `None`（不刷噪声）。
 ///
 /// 刻意不静默：静默会让人以为 `--theme` 在 `-p` 面生效了。
-pub fn ui_only_note(ui: &UiFlags) -> Option<String> {
-    ui.touches_ui_only().then(|| {
-        "soxbot: 提示：--theme / --use-theme / --no-themes / --tui-mode 只影响 TUI 渲染；`-p` 面无界面 ⇒ 本次不生效"
-            .to_string()
-    })
+///
+/// ★ 与其余面同款：`soxbot: ` 前缀含二进制名（机器标识符），由调用点拼。
+pub fn ui_only_note(ui: &UiFlags, lang: Lang) -> Option<String> {
+    ui.touches_ui_only()
+        .then(|| Key::VerboseUiOnlyNote.get(lang).to_string())
 }
 
 /// `--offline` 落地：强制 `net.enabled=false`（覆盖盘上配置）。
@@ -107,7 +126,8 @@ mod tests {
             Path::new("/root"),
             None,
             true,
-            &[("目标长度", "3 字符".into())],
+            &[(Key::VerboseKeyGoalChars.get(Lang::Zh), "3 字符".into())],
+            Lang::Zh,
         );
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(
@@ -131,17 +151,87 @@ mod tests {
             crate::args::Command::RunPrint { ui, .. } => ui,
             _ => panic!("应 RunPrint"),
         };
-        assert_eq!(ui_only_note(&parse(&["-p", "g"])), None);
-        assert_eq!(ui_only_note(&parse(&["-p", "g", "--verbose"])), None);
+        assert_eq!(ui_only_note(&parse(&["-p", "g"]), Lang::Zh), None);
+        assert_eq!(
+            ui_only_note(&parse(&["-p", "g", "--verbose"]), Lang::Zh),
+            None
+        );
         for args in [
             vec!["-p", "g", "--theme", "dark"],
             vec!["-p", "g", "--use-theme", "dark"],
             vec!["-p", "g", "--no-themes"],
             vec!["-p", "g", "--tui-mode", "fullscreen"],
         ] {
-            let n = ui_only_note(&parse(&args)).expect("应提示");
+            let n = ui_only_note(&parse(&args), Lang::Zh).expect("应提示");
             assert!(n.contains("只影响 TUI 渲染"), "{n}");
         }
+    }
+
+    /// #169 T3：`--verbose` 启动行与 `-p` 面提示**跟随语言**（en/ja 面不得留中文）。
+    ///
+    /// `lang=zh` 面由 `t124_cli7_verbose_lines_carry_resolved_state` 逐字冻结（AC-10）。
+    #[test]
+    fn t169_verbose_lines_and_note_follow_the_language() {
+        // 与 `core::i18n::messages::is_cjk` 同口径（只查汉字/假名，不查 `⇒`/`→` 类符号）。
+        let cjk = |c: char| {
+            matches!(c as u32,
+                0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+        };
+        let c = cfg();
+        // en 面：不得含 CJK（唯一的「应当纯英文」消费面）。
+        // ★ ja 面**不能**按 CJK 判——日文合法使用汉字（`ルート`/`テーマ` 里就有），
+        //   照抄成「ja 不得含 CJK」就是**假守卫**（与 `messages.rs`
+        //   `english_face_has_no_cjk` 的登记同款）。ja 面改判「与 zh 面不同」。
+        let en_lines = startup_lines(
+            "tui",
+            &c,
+            Path::new("/r"),
+            None,
+            false,
+            &[(Key::VerboseKeyRenderMode.get(Lang::En), "fullscreen".into())],
+            Lang::En,
+        );
+        let en_joined = en_lines.join("\n");
+        assert!(
+            en_lines.iter().all(|l| !l.chars().any(cjk)),
+            "en 面启动行不得含 CJK：{en_joined}"
+        );
+        assert!(
+            en_joined.contains("render mode") && en_joined.contains("provider=prov"),
+            "{en_joined}"
+        );
+        // ja 面：逐行与 zh 面不同（证明真的取日语词，而非回落中文）。
+        let zh_lines = startup_lines(
+            "tui",
+            &c,
+            Path::new("/r"),
+            None,
+            false,
+            &[(Key::VerboseKeyRenderMode.get(Lang::Zh), "fullscreen".into())],
+            Lang::Zh,
+        );
+        let ja_lines = startup_lines(
+            "tui",
+            &c,
+            Path::new("/r"),
+            None,
+            false,
+            &[(Key::VerboseKeyRenderMode.get(Lang::Ja), "fullscreen".into())],
+            Lang::Ja,
+        );
+        assert_eq!(zh_lines.len(), ja_lines.len());
+        for (z, j) in zh_lines.iter().zip(&ja_lines) {
+            assert_ne!(z, j, "ja 面必须与 zh 面不同（否则是未翻译）：{z}");
+        }
+        assert!(ja_lines.join("\n").contains("テーマ"), "{ja_lines:?}");
+        // 提示行同口径（en 面不得含 CJK）。
+        let parse = |args: &[&str]| match crate::args::parse_args(args).expect("解析") {
+            crate::args::Command::RunPrint { ui, .. } => ui,
+            _ => panic!("应 RunPrint"),
+        };
+        let en = ui_only_note(&parse(&["-p", "g", "--theme", "dark"]), Lang::En).expect("应提示");
+        assert!(!en.chars().any(cjk), "en 面提示不得含 CJK：{en}");
+        assert!(en.contains("only affect TUI rendering"), "{en}");
     }
 
     /// `--offline` 落地三分支：旗未给不动 / 旗给了且原为 true ⇒ 改 + 报 true /
@@ -167,7 +257,15 @@ mod tests {
     #[test]
     fn t124_cli7_verbose_theme_and_empty_extra() {
         let c = cfg();
-        let lines = startup_lines("tui", &c, Path::new("/r"), Some("mine"), false, &[]);
+        let lines = startup_lines(
+            "tui",
+            &c,
+            Path::new("/r"),
+            Some("mine"),
+            false,
+            &[],
+            Lang::Zh,
+        );
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(lines[2].contains("主题=mine"), "{lines:?}");
         assert!(lines[2].contains("离线=false"), "{lines:?}");

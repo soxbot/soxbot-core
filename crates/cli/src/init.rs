@@ -5,6 +5,7 @@
 //! models.json 结构键齐全 + R13（`apiKey` 为 `$ENV_VAR` 引用）。
 //! 全 round-trip（真启动对话）→ TC-AC7-2 e2e → T13。
 
+use soxbot_core::i18n::{Key, Lang};
 use std::path::{Path, PathBuf};
 
 use soxbot_runtime::config::Config;
@@ -30,11 +31,16 @@ impl InitFileOutcome {
         }
     }
 
-    pub fn verb(&self) -> &'static str {
+    /// 结果动词（`created` 是**机器标识**，三种语言同形，不翻译；skipd/forced 的后半
+    /// 是**人读说明** ⇒ 按语言取词）。
+    ///
+    /// ★ 与其余面同款：`created` / `skipped` / `forced` 三个词是脚本/测试依赖的机读字段
+    /// （`cli_entry` 断言 `stdout.contains("skipped")`），故只翻括号内的说明。
+    pub fn verb(&self, lang: Lang) -> String {
         match self {
-            InitFileOutcome::Created(_) => "created",
-            InitFileOutcome::Skipped(_) => "skipped（已存在，不覆盖）",
-            InitFileOutcome::Forced(_) => "forced（--force 覆写，原文件存 .bak）",
+            InitFileOutcome::Created(_) => "created".to_string(),
+            InitFileOutcome::Skipped(_) => Key::InitVerSkipped.get(lang).to_string(),
+            InitFileOutcome::Forced(_) => Key::InitVerForced.get(lang).to_string(),
         }
     }
 }
