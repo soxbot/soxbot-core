@@ -1070,3 +1070,142 @@ ja: soxbot init: /tmp/…/config.json の書き込みに失敗：Permission deni
 而我的管道 `| grep -E "test result|FAILED"` 把这条错误**吞掉了** ⇒ 连续 3 次
 「无输出」。**差一点读成「测试通过」**。改用 `perl -e 'alarm 90; exec @ARGV'` 后正常。
 教训：**空的 grep 结果不是证据**——先确认命令真的执行了（`rc` / 有无 stderr）。
+
+## 27. T3 第六批：渲染层 8 行入表 + `Lang` 到渲染层的通路（**并推翻 §25.7 的「需业主裁定」**）
+
+**提交**：见 fastlane。范围 = `tool_render.rs`(4) + `tui_document.rs`(4) 的 8 行裸中文，
+外加**为它们打通 `Lang` 到渲染层的通路**。
+
+### 27.1 §25.7 判「需要业主裁定」是**错的**，本片自己推翻了它
+
+§25.7 当时列出三条候选方案并称「各有代价、须业主裁定」。本片逐条实测，结论是
+**其中一条已有现成先例，不需要裁定**：
+
+| §25.7 的说法 | 实测 |
+|---|---|
+| 「每帧 `resolve_lang` 会 spawn 平台探测，不可接受」 | **成立**，本片实测 `defaults read -g AppleLocale` = **6.46 ms/次**（20 次均值），与台账 §486 记载的 5–8 ms 一致 |
+| 「全局静态与『渲染纯函数可测』冲突」 | **不成立**：`tui_theme` 早就是这套做法——`THEME: OnceLock<RwLock<Arc<Theme>>>` + `REVISION: AtomicU64`，且 `revision()` **已经是** `tui_document` 的行缓存失效键（`521/537/553/617`）。`tui_style::ENABLED: AtomicBool` 同理。两者测试**全部可测**（显式置位即测） |
+| 「沿链传参波及面远超 11 行」 | **不成立**：`home` 参数**已贯穿完全同一条链**——`TuiInfo.home`（`tui_session.rs:810`）→ `rows.lines(w, home)` → `render_lines_cached(w, home)` → `render_block(.., home, ..)`，`main.rs:1228` 只解析一次，还带缓存失效键 `cached_home` |
+
+**取第三条 → 改为「与 `theme` 完全同构的全局态 + revision」**，零裁定需求。
+这正是本片该做的事：**先复核上一片的判断依据，而不是继承它的结论**。
+
+### 27.2 实现（与 `tui_theme` 同构，不新造机制）
+
+- `tui_style::LANG: AtomicU8` + `LANG_REVISION: AtomicU64`；
+  `lang()` / `set_lang()` / `lang_revision()`，`set_lang` **只在真变更时** bump（否则每帧重渲染）。
+- **生产接入口唯一且已存在**：`tui_theme::init(cfg, dir, no_themes, **lang**)` 的签名
+  **本来就收 `lang`**，调用点在 `main.rs:1433`（TUI 启动路径）。在其内加一行 `set_lang(lang)`。
+- **热生效**：`config_set_key` 成功后同步（`/settings set lang ja` 立即生效）——
+  但**收窄到 `key == "lang"`**，理由见 §27.4。
+- **缓存正确性**：`BlockCacheKey` + `cached_lang_rev` 都加了 `lang` 维度。
+  少这一项 ⇒ 换语言后缓存命中 ⇒ **旧语种残留**（真正确性 bug，不是性能问题）。
+
+### 27.3 两个**变异验证抓出来的假守卫**（都已修）
+
+**M3：`english_face_has_no_cjk` 拦不住「英文正文 + 中文标点」。**
+只把 `ToolFsPatchCount` 的 en 面末尾加一个全角冒号（`"…edits："`）⇒ **全部 300+ 测试照绿**。
+实测 11 个常用全角标点**全部**在 `is_cjk` 区间之外：
+
+```
+： U+FF1A  （ U+FF08  「 U+300C  。 U+3002  ， U+FF0C  ； U+FF1B  ！ U+FF01  ？ U+FF1F  、 U+3001
+```
+
+⇒ 补 `english_face_has_no_fullwidth_punctuation`（20 个中日文专有全角标点）。
+重跑 M3，变红且指名 `U+FF1A`。**这是既有守卫的真实缺口，不是本片引入的。**
+
+**M6：`init` 里的 `set_lang` 整行删掉，测试照绿。**
+因为所有测试都**自己调 `set_lang` 构造前置态**，绕过生产入口 ⇒「`lang` 从未接进生产」
+这种致命缺陷会静默上线（界面对任何用户恒为 zh）。
+⇒ 补 `t_i18n_init_wires_lang_into_global_state`：**直接调 `init`**，先置相反值再断言其副作用
+（**行为断言**，不用「grep 源码有没有 `set_lang`」那种能被注释/死代码骗过的结构断言）。
+重跑 M6，变红。
+
+其余变异（M1 缓存键删 `lang` / M2 无条件 bump / M4 改 zh 措辞 / M5 丢载荷）均按预期变红。
+
+### 27.4 一个由**我自己制造**的假红，以及一个**无效对照**
+
+**假红成因**：第一版把 `set_lang` 写成「任何键成功后都同步」。后果是每次 `/theme`、`/model`
+都推进 `lang_revision()`，而 `tui_document::render_lines_cached_clone_cost_grows_with_session`
+在自己的 50 帧测量窗口里被**别的测试**改掉 `lang_rev` ⇒ 整篇 180 块重渲染。
+诊断输出实证：`renders_delta=180 lang_rev=8→9 耗时 79µs`（阈值 50µs）。
+⇒ 收窄到 `key == "lang"`，并补守卫 `t_i18n_set_key_only_syncs_lang_for_lang_key`
+（判据：set `defaultModel` 后 `lang_revision()` **不动**；set `lang` 后**必须动**）。
+变异 M8（改回无条件）⇒ 守卫变红。
+
+**⚠ 我在这里犯了一个方法论错误，如实登记**：我先测得「我的版本 3/20 失败、HEAD 0/20」，
+据此宣称「是我的改动引入的竞态」。**那个对照是无效的**——期间有**多个** `cargo test`
+进程在并发跑（`pgrep` 抓到 2 个 `seq 1 15` 循环同时在跑），CPU 争抢才是 50µs 阈值被突破的
+主因。教训与 §26.11 同源：**对照实验必须证明两侧的唯一变量就是被测变量**。
+
+**清理并发后的干净对照**：
+
+| 条件 | 我的版本 | HEAD（独立 worktree） |
+|---|---|---|
+| 干净单进程 | **0/35**（0/15 + 0/20） | **1/15 失败**（后续再跑 12 轮全过） |
+
+⇒ 那条 50µs 断言**在 HEAD 上本身就会偶发失败**（既有脆弱断言，阈值是墙上时钟），
+**不是本片引入的**。收窄 `key == "lang"` 仍然是对的（消除了一个实测到的真实隐患），
+但不能把失败率归因于它。
+
+### 27.5 独立 A/B：pty 驱动 TUI **不可行**（如实登记），改用更强的逐字节冻结
+
+本片 8 行全在渲染层，**没有 headless 入口**（`render_block` / `render_lines` 是 lib API，
+但生产输出只在 TUI 备用屏里）。尝试用 Python `pty` 驱动真实 TUI 抓屏：
+- 首轮只拿到 434 字节（配置缺失 ⇒ 提前退出）；
+- 用 `--init` 生成配置后，按键被**逐字符回显**（`/`、`s`、`k` …）而未提交，
+  且最终一轮 `pty` 脚本挂死（>120s 被 bash 超时终止）。
+
+**判定：pty 抓屏在本片不可靠，放弃**（不拿不可靠输出当证据）。
+
+**替代方案（同构更强）**：`t_ac10_*_zh_face_is_byte_identical_to_head` —— 期望值**直接照抄
+`git show HEAD:` 的原始源码行**（注释标出行号），对被测函数喂与生产相同的输入，逐字节比对。
+比抓屏更精确：抓屏只能证明「某次运行看起来一样」，这条证明「被测函数的输出与改动前逐字节相同」。
+
+10 例 CLI 面 A/B（同一 `SOXBOT_HOME`、跑前清空）另跑一次：**diff 0 行**；但按 §26.4 的教训
+**先验证覆盖**——`grep` 那 4 类被改文案在 10 例里**0 命中**，说明该 A/B **未覆盖渲染层**，
+因此它对本片 8 行**不构成证据**（只证明「CLI 面未被本片影响」）。
+
+### 27.6 AC-3 三语实测
+
+`tool_render` / `tui_document` 各一条端到端三语守卫：zh 面冻结 / 三面互异 / en 面零 CJK，
+ja 面另加**日文特征词正面断言**（`実行中`/`箇所`/`正規表現`/`推論`）。
+ja 面**不用**「零 CJK」判定——`実行中` 的 `実`（U+5B9F）在 CJK 统一表意区，要求 ja 面零 CJK
+等于要求日语不用汉字，是**假守卫**（与 `english_face_has_no_cjk` 的登记口径一致）。
+
+★ 顺带修掉一处：`TuiThinkingLabel{Short,Long,Plain}` 的 ja 面初稿写成 `思考`（与 zh 逐字相同）
+⇒ 被 `translated_keys_actually_differ_across_languages` 判红（**守卫正确**）。
+改为 `推論`——不是为过测试造差异，`推論` 是日文 UI 对 reasoning/thinking 的常用标识词。
+
+### 27.7 未做（仍剩 12 行，且**理由已变**）
+
+- `tui_bridge.rs`（3）：载荷 `{reason}` 是 `ProviderError::Display` 的**中文**（core 面）
+  ⇒ 只翻前缀会产出半翻译，**须与 T4 同批**。
+- `main.rs` 外来错误体（9）：同上（`RuntimeError` / `ProviderError` / `pi_migrate` 警告），
+  **须与 T4/T5 同批**。
+- ★ §21 对 T5 的「架构障碍」记载**需要修正**：`runtime` 在 `check-deps.sh` 白名单里
+  **可以依赖 `core`**（`soxbot-runtime = [soxbot-core, soxbot-host, soxbot-protocol]`），
+  且 `runtime/src/config.rs:366` 已在用 `soxbot_core::i18n::Lang`。
+  ⇒ 该障碍**只覆盖 `shell-tui`（51 行）与 `protocol`（6 行）**，**不覆盖 runtime 的 247 行**。
+  T5 的 247 行可直接推进；只有 shell-tui/protocol 才需要先裁依赖方向。
+
+### 27.8 门禁
+
+unit **324 passed**（cli lib；基线 311 → **+13**）· core lib **557 passed** ·
+i18n rc=0（**988 == 基线 988**，self-test **8/8**）· locale-robust passed=5 failed=0
+scanned=26 violations=0 · ci-check PASS · `contract_check=0`（未动 `lib.rs`）·
+negative 见 §27.9
+
+### 27.9 AC-9 覆盖率：worktree A/B（同脚本同口径）
+
+| | 可执行行 | 已覆盖 | 行覆盖 |
+|---|---|---|---|
+| 基线 `113514f`（独立 worktree `/tmp/wt-base-169c`） | 94706 | 6705 | **94.78%** |
+| 本片 | 95342 | 6717 | **94.82%** |
+| 差 | +636 | +12 | **+0.04 pp（未降）** |
+
+★ 按 §25.10 / §26.10 立的规矩：两侧都跑**同一个** `scripts/gate.sh coverage`、同一台机器，
+基线侧单开 worktree、跑完即 `worktree remove`。**不拿历史数字代替同批基线**。
+（95% 硬阈为**既有缺口**，与 §22–§26 各批一致，单列不掩盖。）
+
+`CATALOG_SIZE_FLOOR`：**196 → 204**（+8 键，本片实测 `Key::ALL.len()`）。
