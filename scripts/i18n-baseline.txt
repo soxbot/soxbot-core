@@ -17,8 +17,8 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=1006
-cli=277
+total=996
+cli=267
 core=425
 protocol=6
 runtime=247
@@ -74,3 +74,27 @@ shell-tui=51
 #   AC-10 护栏：独立 A/B（HEAD 树重建旧二进制 vs 新版，`LC_ALL=zh_CN.UTF-8`，14 例全景）
 #     ⇒ **diff 0 行**（同一 `SOXBOT_HOME`；首版用两个不同路径误得 6 行差异，已纠正，§25.4）。
 #   AC-3 实测（PTY 真机）：zh/en/ja 三语各自渲染且承载同一份载荷（`broken` / `nothex`）。
+
+# 下行（棘轮下降）：Epic #169 T3 第五批（`cli/src/init.rs` 写盘错误体 + `Result<_, String>` 结构收紧）
+#   2026-10-23：total 1006 → 996（cli 277 → 267）。`crates/cli/src/init.rs` 裸中文归 **0**。
+#   ★ 结构收紧：`Result<_, InitError>` 取代 `Result<_, String>`，`enum InitError`（4 变体）
+#     + `message(lang)` 单一渲染入口 + `Key::InitErr{Backup,Overwrite,Write}`（3 键）。
+#   ★★ 本片发现并修掉一个**真缺陷**（真机复现，非文案问题）：这 10 行**不是同一类**——
+#     其中 4 行的载荷 `{e}` 是 `RuntimeError::Display`，**本身已是完整句子**
+#     （`创建运行时目录 失败（…）`），外层又套同义前缀 ⇒ **重复**。迁移前实测报文：
+#       `soxbot init: 创建运行时目录失败：创建运行时目录 失败（/dev/null/x）：Not a directory`
+#     修法：`InitError::Runtime` **不加前缀、直出 Display**。回归守卫
+#     `t169_runtime_init_error_is_not_double_prefixed`（判据 = 该 `op` 串只出现 1 次）。
+#   ★ **登记不翻**：`RuntimeError::Display` 的中文（`创建运行时目录` / `config.json 无效` /
+#     pi 规划 11 行）在 **runtime crate**，属 **T5 面**。本片只翻「我方前缀」那类（写盘 3 键），
+#     它们载荷 = `std::io::Error` 的**平台 OS 报文**（`Permission denied (os error 13)`），
+#     翻前缀**不产生半翻译**（与 §23.2「他 crate 中文错误体」判例不同，那类仍保留原文）。
+#   AC-10 护栏：独立 A/B（`git stash` 摘改动 → 重建旧二进制 vs 新版，`LC_ALL=zh_CN.UTF-8`，
+#     **10 例全景**、同一 `SOXBOT_HOME` 每例跑前清空）⇒ **仅 1 处差异**，且正是上述
+#     重复前缀的**有意修复**；其余 40 行逐字不变；10 例逐例非空（非恒真）。
+#   AC-3 实测（真机）：`写入失败` 三语各自渲染且承载同一载荷（`config.json` 路径 + OS 报文）。
+#   ★ **顺带修掉一条虚标门禁（既有缺陷）**：`CATALOG_SIZE_FLOOR` 此前**零引用点**
+#     （`grep` 全仓仅声明处 1 命中）⇒ 从未拦过任何东西；且值 198 **高于** HEAD 实测 193
+#     （真接上会恒红）。本片改为实测真值 **196**（193 + 本片 3 键）并**接上守卫**
+#     `catalog_size_is_not_below_floor`，变异（抬到 999）实测变红。
+#     198 → 196 数值下降但**语义收紧**：从「从未生效的虚标」变成「实测真值 + 真守卫」。

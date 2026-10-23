@@ -9,7 +9,76 @@ use soxbot_core::i18n::{Key, Lang};
 use std::path::{Path, PathBuf};
 
 use soxbot_runtime::config::Config;
+use soxbot_runtime::error::RuntimeError;
 use soxbot_runtime::paths::RuntimePaths;
+
+/// `--init` 写盘错误（**唯一错误载体**，替代此前的 `Result<_, String>`）。
+///
+/// # 为什么分两类（本片实测发现的真缺陷）
+///
+/// 迁移前这 10 行 `format!(…)` 把两种**不同性质**的载荷粘在同一个 `String` 里：
+///
+/// 1. **写盘类**（`Backup` / `Overwrite` / `Write`）：载荷 ② = `std::io::Error`，
+///    是**平台 OS 报文**（`Permission denied (os error 13)`）⇒ 翻前缀**不产生半翻译**。
+/// 2. **`Runtime` 类**（`ensure_root` / 模板自校验 / `plan_from_pi`）：载荷是
+///    [`RuntimeError`] 的 `Display`，**本身就是一条完整句子**（`创建运行时目录 失败（…）`、
+///    `config.json 无效：…`）⇒ 外层再套同义前缀会**重复**。
+///
+/// 第 2 类曾被实测复现为真缺陷（`--init` 打到不可写路径）：
+///
+/// ```text
+/// soxbot init: 创建运行时目录失败：创建运行时目录 失败（/dev/null/x）：Not a directory
+///                        ^^^^^^^^^^^^^^^^ 与载荷重复
+/// ```
+///
+/// 故 `Runtime` 变体**不加前缀**、直出载荷（重复缺陷随之消失）。它**仍未翻译**——
+/// 那些中文在 `runtime` crate 的 `Display` 里，属 **T5 面**（台账 §23.2 已立判例：
+/// 只翻前缀会产出半翻译，比不翻更糟），本片**如实登记不翻**。
+#[derive(Debug)]
+pub enum InitError {
+    /// `.bak` 备份失败（载荷 = 目标路径 + 底层 reason，原样）。
+    Backup(PathBuf, String),
+    /// `--force` 覆写失败（载荷 = 目标路径 + 底层 reason，原样）。
+    Overwrite(PathBuf, String),
+    /// 新建写入失败（载荷 = 目标路径 + 底层 reason，原样）。
+    Write(PathBuf, String),
+    /// `runtime` 侧错误（目录创建 / 模板自校验 / pi 规划）——**直出 `Display`，不加前缀**。
+    Runtime(RuntimeError),
+}
+
+impl InitError {
+    /// 按语言渲染可操作报文（**唯一渲染入口**；同 `ArgsError::message` / `ThemeError::message`）。
+    ///
+    /// # Panics
+    /// 参数个数与键的占位符数不符时 panic（AC-6：宁可响亮失败，也不静默把 `{}` 留在界面上）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            InitError::Backup(p, why) => {
+                Key::InitErrBackup.render(lang, &[&p.display().to_string(), why])
+            }
+            InitError::Overwrite(p, why) => {
+                Key::InitErrOverwrite.render(lang, &[&p.display().to_string(), why])
+            }
+            InitError::Write(p, why) => {
+                Key::InitErrWrite.render(lang, &[&p.display().to_string(), why])
+            }
+            // T5 面：`RuntimeError::Display` 的中文未迁（见类型文档第 2 类）。
+            InitError::Runtime(e) => e.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for InitError {
+    /// zh 面（无参形态；同 [`crate::pi_theme::ThemeError`] 判例）。
+    ///
+    /// 调用点有 `lang` 时应用 [`InitError::message`]，本 impl 只服务不支持语言的场合。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::Zh))
+    }
+}
+
+impl std::error::Error for InitError {}
 
 /// 单文件结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +178,7 @@ fn models_json() -> String {
 ///
 /// # Errors
 /// 目录创建/写入失败；自校验失败（模板 bug ⇒ 立即暴露）。
-pub fn run_init(paths: &RuntimePaths) -> Result<InitReport, String> {
+pub fn run_init(paths: &RuntimePaths) -> Result<InitReport, InitError> {
     run_init_with(paths, false)
 }
 
@@ -117,15 +186,12 @@ pub fn run_init(paths: &RuntimePaths) -> Result<InitReport, String> {
 ///
 /// # Errors
 /// 目录创建/写盘失败；模板自校验失败。
-pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, String> {
-    paths
-        .ensure_root()
-        .map_err(|e| format!("创建运行时目录失败：{e}"))?;
+pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, InitError> {
+    paths.ensure_root().map_err(InitError::Runtime)?;
 
     // 自校验先行：模板必须能通过 runtime 配置校验（fail-closed）。
     let cfg = config_json(paths);
-    Config::from_json_validated(&cfg)
-        .map_err(|e| format!("生成的 config.json 未通过自校验：{e}"))?;
+    Config::from_json_validated(&cfg).map_err(InitError::Runtime)?;
 
     let mut outcomes = Vec::new();
     for (path, content) in [
@@ -136,16 +202,16 @@ pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, St
             if force {
                 let bak = path.with_extension("json.bak");
                 std::fs::copy(&path, &bak)
-                    .map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
+                    .map_err(|e| InitError::Backup(path.clone(), e.to_string()))?;
                 std::fs::write(&path, content)
-                    .map_err(|e| format!("覆写 {} 失败：{e}", path.display()))?;
+                    .map_err(|e| InitError::Overwrite(path.clone(), e.to_string()))?;
                 outcomes.push(InitFileOutcome::Forced(path));
             } else {
                 outcomes.push(InitFileOutcome::Skipped(path));
             }
         } else {
             std::fs::write(&path, content)
-                .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+                .map_err(|e| InitError::Write(path.clone(), e.to_string()))?;
             outcomes.push(InitFileOutcome::Created(path));
         }
     }
@@ -162,37 +228,34 @@ pub fn migrate_from_pi(
     paths: &RuntimePaths,
     pi_home: &Path,
     force: bool,
-) -> Result<(InitReport, Vec<String>), String> {
-    let plan = soxbot_runtime::pi_migrate::plan_from_pi(pi_home).map_err(|e| e.to_string())?;
+) -> Result<(InitReport, Vec<String>), InitError> {
+    let plan = soxbot_runtime::pi_migrate::plan_from_pi(pi_home).map_err(InitError::Runtime)?;
     let session_dir = paths.root().join("sessions").display().to_string();
     let log_dir = paths.root().join("logs").display().to_string();
-    paths
-        .ensure_root()
-        .map_err(|e| format!("创建运行时目录失败：{e}"))?;
+    paths.ensure_root().map_err(InitError::Runtime)?;
     let mut outcomes = Vec::new();
     for (name, content) in plan.files {
         let content = content
             .replace("__SESSION_DIR__", &session_dir)
             .replace("__LOG_DIR__", &log_dir);
         if name == "config.json" {
-            Config::from_json_validated(&content)
-                .map_err(|e| format!("生成的 config.json 未通过自校验：{e}"))?;
+            Config::from_json_validated(&content).map_err(InitError::Runtime)?;
         }
         let path = paths.root().join(&name);
         if path.exists() {
             if force {
                 let bak = path.with_extension("json.bak");
                 std::fs::copy(&path, &bak)
-                    .map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
+                    .map_err(|e| InitError::Backup(path.clone(), e.to_string()))?;
                 std::fs::write(&path, content)
-                    .map_err(|e| format!("覆写 {} 失败：{e}", path.display()))?;
+                    .map_err(|e| InitError::Overwrite(path.clone(), e.to_string()))?;
                 outcomes.push(InitFileOutcome::Forced(path));
             } else {
                 outcomes.push(InitFileOutcome::Skipped(path));
             }
         } else {
             std::fs::write(&path, content)
-                .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+                .map_err(|e| InitError::Write(path.clone(), e.to_string()))?;
             outcomes.push(InitFileOutcome::Created(path));
         }
     }
@@ -349,5 +412,168 @@ mod tests {
         // pi 缺失。
         assert!(migrate_from_pi(&paths, &dir.path().join("nope"), false).is_err());
         drop(dir);
+    }
+
+    // ────────────── #169 T3 第五片：`--init` 错误体入表（AC-3 / AC-5 / AC-10） ──────────────
+
+    /// 错误样本（三语守卫共用；覆盖全部变体，新增变体不加样本 ⇒ 守卫覆盖面会缩水，
+    /// 故另有 `t169_init_error_variants_are_all_covered` 用 `match` 穷尽钉住）。
+    fn init_error_samples() -> Vec<InitError> {
+        vec![
+            InitError::Backup(PathBuf::from("/h/config.json.bak"), "denied".to_string()),
+            InitError::Overwrite(PathBuf::from("/h/config.json"), "denied".to_string()),
+            InitError::Write(PathBuf::from("/h/models.json"), "denied".to_string()),
+        ]
+    }
+
+    /// **穷尽性绊线**：新增 `InitError` 变体而不进 `init_error_samples` ⇒ 编译失败。
+    ///
+    /// 没有这条，「新变体没人测三语」会静默发生（样本表是手写的第二份清单）。
+    #[test]
+    fn t169_init_error_variants_are_all_covered() {
+        let classify = |e: &InitError| match e {
+            InitError::Backup(..) => "Backup",
+            InitError::Overwrite(..) => "Overwrite",
+            InitError::Write(..) => "Write",
+            InitError::Runtime(_) => "Runtime",
+        };
+        let mut seen: Vec<&str> = init_error_samples().iter().map(classify).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        // `Runtime` 不取词（直出 `Display`，属 T5 面）⇒ 只要求其余三类齐备。
+        assert_eq!(seen, vec!["Backup", "Overwrite", "Write"]);
+    }
+
+    /// en 面不得含 **CJK 或全角标点**（**半翻译**机械守卫，口径同 `pi_theme` 第四片）。
+    ///
+    /// ★ 含全角标点：只查汉字/假名的守卫**抓不到**「英文正文 + 中文全角冒号」这类半翻译
+    ///   （T3 第三片实测过的真缺陷，见台账 §24.6）。`—`/`…`/`⇒`/`→` 不在判定区间内。
+    #[test]
+    fn t169_init_errors_have_no_cjk_in_english() {
+        let cjk_or_fullwidth = |s: &str| {
+            s.chars().find(|c| {
+                let u = *c as u32;
+                matches!(u,
+                    0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff
+                        | 0x3000..=0x303f | 0xff00..=0xffef)
+            })
+        };
+        for e in init_error_samples() {
+            let en = e.message(Lang::En);
+            assert!(
+                cjk_or_fullwidth(&en).is_none(),
+                "InitError::{e:?} 的 en 面残留 CJK/全角「{:?}」：{en}",
+                cjk_or_fullwidth(&en)
+            );
+        }
+    }
+
+    /// 三语**互不相同**（防「复制中文当译文」）+ 三面均非空。
+    #[test]
+    fn t169_init_errors_differ_across_languages() {
+        for e in init_error_samples() {
+            let (zh, en, ja) = (
+                e.message(Lang::Zh),
+                e.message(Lang::En),
+                e.message(Lang::Ja),
+            );
+            assert_ne!(zh, en, "InitError::{e:?} 的 zh 与 en 相同（疑似漏译）");
+            assert_ne!(zh, ja, "InitError::{e:?} 的 zh 与 ja 相同（疑似漏译）");
+            assert_ne!(en, ja, "InitError::{e:?} 的 en 与 ja 相同（疑似漏译）");
+            for (lang, v) in [(Lang::Zh, &zh), (Lang::En, &en), (Lang::Ja, &ja)] {
+                assert!(!v.trim().is_empty(), "InitError::{e:?} 的 {lang} 面为空");
+            }
+        }
+    }
+
+    /// **载荷三语不丢**（路径与底层 reason 原样出现在每一面里）。
+    ///
+    /// ★ 这与 `render` 的 arity 断言**互补而非重复**：arity 只保证「占位符个数对」，
+    ///   抓不到「模板写对但把 `{}` 换成固定字面量」之外的丢载荷形态；
+    ///   本守卫直接检查载荷**内容**在三个语言面里都在。
+    #[test]
+    fn t169_init_error_payload_survives_all_languages() {
+        for e in init_error_samples() {
+            let (path, why) = match &e {
+                InitError::Backup(p, w) | InitError::Overwrite(p, w) | InitError::Write(p, w) => {
+                    (p.display().to_string(), w.clone())
+                }
+                InitError::Runtime(_) => continue,
+            };
+            for lang in Lang::ALL {
+                let s = e.message(lang);
+                assert!(
+                    s.contains(&path),
+                    "InitError::{e:?} 的 {lang} 面丢了路径：{s}"
+                );
+                assert!(
+                    s.contains(&why),
+                    "InitError::{e:?} 的 {lang} 面丢了 reason：{s}"
+                );
+            }
+        }
+    }
+
+    /// **AC-10 冻结**：zh 面与迁移前的 `format!` 原文逐字相同。
+    ///
+    /// ★ 只钉「不得变」的三句，不用整段快照 —— 快照会把**有意的修复**也判为漂移。
+    #[test]
+    fn t169_init_error_zh_wording_is_frozen() {
+        let p = PathBuf::from("/h/x.json");
+        let cases = [
+            (
+                InitError::Backup(p.clone(), "denied".to_string()),
+                "备份 /h/x.json 失败：denied",
+            ),
+            (
+                InitError::Overwrite(p.clone(), "denied".to_string()),
+                "覆写 /h/x.json 失败：denied",
+            ),
+            (
+                InitError::Write(p, "denied".to_string()),
+                "写入 /h/x.json 失败：denied",
+            ),
+        ];
+        for (e, want) in cases {
+            assert_eq!(e.message(Lang::Zh), want, "zh 面措辞漂移：{e:?}");
+        }
+    }
+
+    /// `Display` == zh 面（服务不支持语言的场合；同 `ThemeError` 判例）。
+    ///
+    /// 变异：另写一条字面量而非委托 `message(Lang::Zh)` ⇒ 本测试红。
+    #[test]
+    fn t169_init_error_display_equals_zh_face() {
+        for e in init_error_samples() {
+            assert_eq!(e.to_string(), e.message(Lang::Zh), "Display 与 zh 面不一致");
+        }
+    }
+
+    /// **本片核心（真缺陷回归守卫）**：`Runtime` 类错误**不得**再被套同义前缀。
+    ///
+    /// 迁移前实测复现的畸形报文（真机，`SOXBOT_HOME=/dev/null/x`）：
+    ///
+    /// ```text
+    /// soxbot init: 创建运行时目录失败：创建运行时目录 失败（/dev/null/x）：Not a directory
+    ///                        ^^^^^^^^^^^^^^^^ 与载荷重复
+    /// ```
+    ///
+    /// 判据：`RuntimeError::Display` 会自带「`{op} 失败`」句式，故渲染结果里
+    /// **`创建运行时目录` 只应出现一次**（前缀式会变成两次）。
+    #[test]
+    fn t169_runtime_init_error_is_not_double_prefixed() {
+        let e = InitError::Runtime(RuntimeError::io(
+            "创建运行时目录",
+            PathBuf::from("/dev/null/x"),
+            std::io::Error::new(std::io::ErrorKind::NotADirectory, "Not a directory"),
+        ));
+        for lang in Lang::ALL {
+            let s = e.message(lang);
+            assert_eq!(
+                s.matches("创建运行时目录").count(),
+                1,
+                "{lang} 面出现重复前缀（本片修掉的真缺陷）：{s}"
+            );
+        }
     }
 }

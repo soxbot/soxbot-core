@@ -264,7 +264,7 @@ fn cmd_init(force: bool, from_pi: bool) {
                 }
             }
             Err(e) => {
-                eprintln!("soxbot --init --from-pi: {e}");
+                eprintln!("soxbot --init --from-pi: {}", e.message(lang));
                 std::process::exit(1);
             }
         }
@@ -273,7 +273,7 @@ fn cmd_init(force: bool, from_pi: bool) {
     match run_init_with(&paths, force) {
         Ok(report) => print_report(&report),
         Err(e) => {
-            eprintln!("soxbot init: {e}");
+            eprintln!("soxbot init: {}", e.message(lang));
             std::process::exit(1);
         }
     }
