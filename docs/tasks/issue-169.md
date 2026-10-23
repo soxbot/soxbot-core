@@ -410,9 +410,10 @@ ja 面漏译只由「三面互不相同」+ 人工评审覆盖，**这是明确�
 
 - **`crates/cli/src/tui_session.rs`（247 行）**：按业主裁定**留给 #112 走查结论之后**（同文件热点）。
 - ~~`args.rs`（69）~~ ✅ T3 第二批；~~`main.rs`（30）/ `verbose.rs`（4）/ `init.rs` 动词（2）/
-  `bootstrap.rs`（1）~~ ✅ T3 第三批；~~`pi_theme.rs`（9）+ `tui_theme.rs`（6）~~ ✅ T3 第四批（§25）。
-- **剩余**：`init.rs` 错误体（10）/ `tool_render.rs`（4）/ `tui_document.rs`（4）/
-  `tui_bridge.rs`（3）/ `main.rs` 外来错误体（9）—— 共 **30 行**（其中 19 行属「外来中文
+  `bootstrap.rs`（1）~~ ✅ T3 第三批；~~`pi_theme.rs`（9）+ `tui_theme.rs`（6）~~ ✅ T3 第四批（§25）；
+  ~~`init.rs` 错误体（10）~~ ✅ T3 第五批（§26，该文件裸中文归 **0**）。
+- **剩余**：`tool_render.rs`（4）/ `tui_document.rs`（4）/
+  `tui_bridge.rs`（3）/ `main.rs` 外来错误体（9）—— 共 **20 行**（其中 9 行属「外来中文
   错误体」，须与 T4/T5 同批做）。
   另有 `tool_render`+`tui_document`+`tui_bridge`（渲染层，11 行）**需先答设计问题**：
   `Lang` 如何到达每帧调用的渲染函数——不能每帧 `resolve_lang`（会 spawn 平台探测，
@@ -910,3 +911,162 @@ ja: soxbot: テーマ「broken」の読み込みに失敗：不正な色値「no
 `gate-judgment-audit.sh` 输出 **文件数 26 / 逐文件合计 1367**，与表内记载逐字一致。
 本片在 `scripts/` 下只动了 `i18n-baseline.txt`（**数据文件**，不在 `scripts/*.sh` 扫描面）
 ⇒ 盘查面零位移，**无需回写**。
+
+## 26. T3 第五片：`cli/src/init.rs` 写盘错误体 10 行入表 + `InitError` 结构收紧 + 抓到一条虚标门禁
+
+承接 §25 的「下一片建议」。本片取 `init.rs` 那 10 行——理由：它是**自成一条链**
+（不依赖渲染层设计裁定，也不依赖 T4/T5 的外来错误体迁移）。
+**`crates/cli/src/init.rs` 裸中文归 0**；棘轮 `total 1006 → 996`（`cli 277 → 267`）。
+
+### 26.1 核心发现：这 10 行**不是同一类**（迁移前先做了载荷取证）
+
+动手前先核实每个 `{e}` 的**真实类型**（不是看文案长相猜），实测三例：
+
+| 载荷来源 | 实测输出 | 性质 |
+|---|---|---|
+| `RuntimeError::Io` | `创建运行时目录 失败（/tmp/x）：denied` | **本身已是完整句子** |
+| `RuntimeError::Config` | `config.json 无效：缺 defaultProvider` | **本身已是完整句子** |
+| `std::io::Error` | `No such file or directory (os error 2)` | 平台 OS 报文（英文） |
+
+于是把它分成两类：
+
+1. **写盘类**（`Backup` / `Overwrite` / `Write`）——载荷 = `std::io::Error` 的 OS 报文。
+   翻前缀**不产生半翻译**（zh 面今日本来就是 `Permission denied (os error 13)`）。
+2. **`Runtime` 类**（`ensure_root` / 模板自校验 / `plan_from_pi`）——载荷是
+   `RuntimeError::Display`，**自带「`{op} 失败」句式**。
+
+### 26.2 由此暴露并修掉一个**真缺陷**（真机复现，非文案问题）
+
+第 2 类在迁移前被外层又套了同义前缀，实测报文（`SOXBOT_HOME=/dev/null/x`）：
+
+```text
+soxbot init: 创建运行时目录失败：创建运行时目录 失败（/dev/null/x）：Not a directory (os error 20)
+                       ^^^^^^^^^^^^^^^^ 与载荷重复
+```
+
+★ 这是**先取证后发现**的，不是我为了讲一个故事而假定它有：
+用 `--init` 打到不可写路径 / 父路径非目录，两个真实场景各复现一次。
+修法：`InitError::Runtime` **不加前缀、直出 `Display`**；回归守卫
+`t169_runtime_init_error_is_not_double_prefixed`（判据 = 该 `op` 串在渲染结果里
+**只出现 1 次**；变异回填前缀后实测报 `left: 2, right: 1`）。
+
+### 26.3 结构收紧
+
+`Result<_, String>` → `Result<_, InitError>`（4 变体）+ `message(lang)` 单一渲染入口
++ `Key::InitErr{Backup,Overwrite,Write}`（3 键），与 `ArgsError::message` /
+`ThemeError::message` 同款判例（§23.1 / §25.1）。`Display` 委托 `message(Lang::Zh)`
+（同 §25.2 判例：调用点有 `lang` 时用 `message`）。
+
+### 26.4 登记不翻（**边界，不得读作已完整**）
+
+`RuntimeError::Display` 的中文（`runtime/src/error.rs` 6 行 + `paths.rs` 2 行 +
+`pi_migrate.rs` 11 行）在 **runtime crate**，属 **T5 面**。本片只翻「我方前缀」那类；
+`Runtime` 类**如实保留中文**——按 §23.2 判例，只翻前缀会产出**半翻译**，比不翻更糟。
+
+### 26.5 守卫（7 条新增，全部亲手做变异验证）
+
+| 守卫 | 变异 | 结果 |
+|---|---|---|
+| `t169_runtime_init_error_is_not_double_prefixed` | M1 回填同义前缀 | ✅ 红（`left: 2, right: 1`），报错文本正是迁移前畸形报文 |
+| `t169_init_errors_have_no_cjk_in_english` | M2 en 面回填中文汉字 | ✅ 红（`Some('写')`） |
+| 同上（**假守卫检验**） | M3 只把冒号改全角 `：` | ✅ 红（`Some('：')`）——证明判据看标点，不只看汉字 |
+| `t169_init_error_zh_wording_is_frozen` | M4 改 zh 措辞 | ✅ 红 |
+| `t169_init_error_payload_survives_all_languages` | M5 en 面少一个占位符 | ✅ 红（**双层**：`render` arity panic 先炸，三层守卫随后红） |
+| `t169_init_error_display_equals_zh_face` | M6 `Display` 另写字面量 | ✅ 红 |
+| `t169_init_error_variants_are_all_covered` | 新增变体不进样本表 | ✅ 编译期穷尽绊线（`match` 无 `_` 兜底） |
+| `catalog_size_is_not_below_floor` | M7 下界抬到 999 | ✅ 红（`196 低于下界 999`） |
+
+★★ **M2 第一次是无效变异（如实登记）**：我把 en 面改在了 `crates/cli/src/init.rs`，
+而 en 面在 `messages.rs` ⇒ 测试**照绿**。这不是守卫失效，是**变异打偏了目标文件**。
+重做（改 `messages.rs`）后变红。教训：**变异变绿时，先怀疑变异没打中，再怀疑守卫**。
+
+### 26.6 AC-10 护栏：独立 A/B（**非自证**）
+
+`git stash` 摘掉 4 个源文件改动 → 重建旧二进制 → 与新版各跑 10 例全景，
+**同一 `SOXBOT_HOME`、每例跑前清空**（§25.4 教训）：
+
+| | 结果 |
+|---|---|
+| 差异 | **仅 1 处**：`创建运行时目录失败：创建运行时目录 失败（…）` → `创建运行时目录 失败（…）` |
+| 其余 | 40 行**逐字不变** |
+| 逐例非空 | 10/10 例均有输出（basic-init 4 行 / init-again 5 / write-fail 2 / root-fail 2 / version 2 / help 6 / bad-flag 2 / runtime-status 2 / from-pi-missing 4 / list-models 2） |
+
+★ 这里**不追求 diff=0**：唯一差异正是本片**有意修复**的缺陷。判据是
+「差异集合 == 有意修复集合」，比 diff=0 更严——diff=0 也可能是「根本没生效」。
+
+### 26.7 AC-3 实测（真机三语）
+
+```text
+zh: soxbot init: 写入 /tmp/…/config.json 失败：Permission denied (os error 13)
+en: soxbot init: failed to write /tmp/…/config.json: Permission denied (os error 13)
+ja: soxbot init: /tmp/…/config.json の書き込みに失敗：Permission denied (os error 13)
+```
+
+三语各自渲染，且承载**同一份载荷**（路径 + OS 报文原样）。zh 面与迁移前逐字相同。
+
+### 26.8 顺带修掉一条**虚标门禁**（既有缺陷，独立于本片文案工作）
+
+核验 `CATALOG_SIZE_FLOOR` 时发现两件事，**都不是本片引入的**：
+
+1. **零引用点**：全仓 `grep CATALOG_SIZE_FLOOR` 只有声明处 1 个命中 ⇒ 这条「绊线」
+   **从未拦过任何东西**。
+2. **数值虚高**：常量写 **198**，而 HEAD 实测 `Key::ALL.len()` = **193**
+   ⇒ 若真接上守卫会**恒红**，这大概正是它当初只能不被引用的原因。
+
+修法：改为**实测真值**并**接上守卫**。本片新增 3 键 ⇒ `193 + 3 = 196`。
+
+★ **数值 198 → 196 是下降，但语义是收紧**：从「从未生效的虚标」变成
+「实测真值 + 真守卫（变异实测变红）」。不这么做就是把死代码当门禁登记（R3）。
+★ 同时纠正 §25 记载的「第四批实测 198」——那是**未经核验的数字**，实际是 193。
+
+### 26.9 门禁
+
+| 门禁 | 结果 |
+|---|---|
+| `unit` | PASS（cli lib **311** = 304 + 7 新守卫；workspace 全绿） |
+| `coverage` | **94.80%** ≥ 同机基线 **94.78%**（独立 worktree 跑**同一个** `gate.sh coverage`，**+0.02pp 未降**） |
+| `i18n` | rc=0（**996 == 基线 996**）+ self-test **8/8** |
+| `locale-robust` | passed=5 failed=0 scanned=26 violations=0 |
+| `ci-check` | PASS |
+| `classify-change.sh` | `contract_check=0`，`track=light` |
+| `negative` | 待提交后复跑（干净树守卫要求） |
+| `clippy` | **41(HEAD) → 41**，净增 **0** |
+| `fmt` | 我改的 4 个 `.rs` 均不在 `cargo fmt --check` 差异清单内 |
+
+★ **撤销了一处自找的契约面触碰（如实登记）**：起初在 `crates/cli/src/lib.rs` 加了
+`InitError` 的 re-export ⇒ `classify-change.sh` 判 `contract_check=1`、
+`check-contract-compat.sh` **L2 FAIL**（契约类不可逆面要求同提交带 `docs/schema/**`
+或 ADR）。该 re-export 纯属便利别名，`InitError` 经 `pub mod init` 已可达 ⇒
+**撤销**，`contract_check` 回 0。不为了一个别名去写无实质的 ADR。
+★ 顺带记一个 git 坑：`git checkout -- <file>` **只改工作区不改暂存区**，
+文件已 `git add` 时它会被暂存内容"复活" ⇒ 须 `git restore --staged --worktree`。
+
+### 26.10 AC-9 覆盖率：worktree A/B（**同脚本同口径**）
+
+| | 可执行行 | 已覆盖 | 未覆盖 | 行覆盖 |
+|---|---|---|---|---|
+| 基线 `fa6502b`（独立 worktree `/tmp/wt-base-169b`） | 94501 | 6674 | — | **94.78%** |
+| 本片 | 94706 | 6686 | — | **94.80%** |
+| 差 | +205 | +12 | — | **+0.02 pp（未降）** |
+
+★ 按 §25.10 立的规矩：**不拿历史数字代替同批基线**，两侧都用同一个
+`scripts/gate.sh coverage`、同一台机器跑。基线侧单开 worktree，跑完即 `worktree remove`。
+
+### 26.11 会话巡检的两个发现（与本片改动无关，登记备查）
+
+**① 一个挂了 4 小时的测试进程**：巡检发现 PID 40046（`cargo test --workspace`，
+启动于 **10:36**，即**上个会话**）及其子进程 40293 仍在，`sample` 抓到栈顶是
+`tui_session::tests::m3_context_command_shows_snapshot` → `run_tui`
+（`tui_session.rs:2522`）。
+
+★ **核实结论：该测试不挂死**。我用当前源码单跑 3 次，均 **0.02s** 通过。
+差别在环境：遗留进程的 stdin 是真实终端 `/dev/ttys004`，而测试跑法下 stdin 非 tty。
+即「在交互终端里跑 `cargo test`」才可能停在 `run_tui` 的读键路径上。
+本片**未改** `tui_session.rs`，且该进程早于本会话 4 小时 ⇒ **与本片改动无关**，
+按 AGENTS.md §0「发现即报」登记，不动它（未经许可不杀用户进程）。
+
+**② `timeout` 命令在 macOS 不存在**：本片第一次想给测试加超时，
+`timeout 60 cargo test …` 返回 `sh: timeout: command not found`，
+而我的管道 `| grep -E "test result|FAILED"` 把这条错误**吞掉了** ⇒ 连续 3 次
+「无输出」。**差一点读成「测试通过」**。改用 `perl -e 'alarm 90; exec @ARGV'` 后正常。
+教训：**空的 grep 结果不是证据**——先确认命令真的执行了（`rc` / 有无 stderr）。
