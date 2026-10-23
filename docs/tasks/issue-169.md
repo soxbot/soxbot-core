@@ -1209,3 +1209,143 @@ negative 见 §27.9
 （95% 硬阈为**既有缺口**，与 §22–§26 各批一致，单列不掩盖。）
 
 `CATALOG_SIZE_FLOOR`：**196 → 204**（+8 键，本片实测 `Key::ALL.len()`）。
+
+## 28. T4 第一批：provider 错误链 34 行入表 + `ProviderError` 结构收紧 + 修掉 `notices` 未接线真缺陷
+
+> 提交：`5cbb5c6`。文号沿用 §21 的分批计划；本片是 §27.7 列的「剩余 12 行」的**前置**。
+
+### 28.1 为什么必须先做这一片（这不是「顺手扩大范围」）
+
+§27.7 记的 12 行分两类：`tui_bridge.rs`（3 行）与 `main.rs` 外来错误体（9 行）。
+它们的形态都是「**我方前缀 + 他 crate 中文错误体**」，其中他 crate 就是 `core::provider`。
+
+只翻前缀会产出 `soxbot: failed to load models.json: 模型配置无效（…）` —— 即
+**半翻译**（台账 §23.2 已立判例）。所以这 12 行**不能**在 provider 错误链迁走之前做；
+本片就是解开这个前置。
+
+### 28.2 结构收紧：为什么不能只换模板
+
+旧形态是**预拼中文串**：
+
+```rust
+ProviderError::Config { what: String, path: PathBuf }   // 9 个不同语义挤在一个 String
+ProviderError::Capability { model: String, detail: String }
+```
+
+若只把 `what` 塞进新模板，中文不过是从调用点搬到另一个字符串里 —— 真正要做的是让
+「**哪一类**配置错误」成为**类型**。因此：
+
+| 旧 | 新 | 语义数 |
+|---|---|---|
+| `Config { what: String }` | `Config { kind: ConfigErrorKind, path: ConfigPath }` | 9 |
+| `Capability { detail: String }` | `Capability { kind: CapabilityErrorKind }` | 3 |
+| `Network { detail: String }` | `Network { detail: NetworkDetail }` | 2（传输 / 读流） |
+| `Sse { detail: String }` | `Sse { api: SseApi, detail }` | 2 种 api |
+| `CredentialRefused { path, detail }` | `CredentialRefused { path, provider, len }` | 明文长度，**内容永不入载荷** |
+| `KeychainError::Security(String)` | `SecurityFailure::{Spawn,Exit,Signaled}` | 3 |
+| `KeychainError::ValueDomain(String)` | `ValueDomainError::{Charset,EmptyPassword,LeadingDash}` | 3 |
+| `ThinkingLevel::parse → Result<_, String>` | `→ Result<_, ThinkingLevelError>` | 1 |
+| `anthropic_budget_for → Result<_, String>` | `→ Result<_, CapabilityErrorKind>` | 1 |
+
+**顺带修掉一处伪装**：`PathBuf::from("<内存配置>")` 把「一个中文占位串」伪装成路径 ——
+于是它在 en 面必然露出中文，且任何按路径渲染的地方都无法分辨「路径」与「占位语」。
+改为 `ConfigPath::{File, InMemory}` 后两者在**类型层面**分开。
+
+### 28.3 修一个既有真缺陷：`Plan.notices` 从未接线（业主裁定 A）
+
+`plan_request` 从 #77 起就产出两条降级提示：
+
+- `模型「X」不支持推理输出，本次已降级为普通生成`
+- `模型「X」不支持工具调用，本次已降级为纯文本对话（需要工具请换模型）`
+
+**实测证据**：`grep -rn notices crates/` 在 `agent/` / `runtime/` / `cli/` 命中 **0 次**
+（除 `capability.rs` 的单元测试）。`run.rs` 只读 `plan.use_reasoning`/`plan.use_tools`，
+`notices` 算完即丢。
+
+后果：`supportsTools: false` 的模型**静默**变成纯文本对话 —— 用户看到的是「模型不调
+工具」，而不是「工具被降级了」。这直接违反 ADR-018「不静默」，也正是这个 Epic 自己在
+`TC-AC4-4/5` 里写的语义。
+
+> ★ **为什么它活了 5 个批次没被发现**：把 `on_event(Notices)` 整段删掉，既有 562 个
+> 测试**全部照绿** —— 单元测试只读 `Plan`，没有一条走真实循环看事件流。
+
+**修法**（裁定 A：接线并上屏）：
+
+- `Plan.notices: Vec<String>` → `Vec<Notice>`（键 + 原样模型名）
+- 新增 `RunEvent::Notices { notices }`，`run.rs` 在**首轮开始前**派发
+- `tui_bridge` 按 `tui_style::lang()`（生效语言）渲染，前缀 `⚠ `
+- journal 落**结构** `{"key","model"}` 而非渲染句（存句子 = 把语种焊死在写入那一刻）
+- wire 投影与 `Retrying` 同组跳过（进程内呈现事件；载荷含 i18n 内部类型）
+
+### 28.4 守卫（9 条，全部亲手做变异验证）
+
+| 守卫 | 防的失效形态 | 变异验证 |
+|---|---|---|
+| `t4_zh_messages_are_byte_identical_to_pre_migration` | zh 面漂移（AC-10） | 期望值**照抄迁移前字面量**，不是从新表反推 |
+| `t4_messages_follow_language_and_keep_payload_verbatim` | 三语串味 / 载荷被翻译 / 内存占位恒中文 | — |
+| `t4_is_retryable_classification_is_unchanged` | 结构收紧改了重试语义 | 7 可重试 + 8 不可重试逐类 |
+| `t4_credential_refused_never_leaks_plaintext` | R13 脱敏在改结构时丢失 | 三语都不得出现 `sk-` |
+| `t4_notices_render_in_all_three_languages`（core） | 结构化后仍只能出中文 | 三语互异 + 载荷原样 |
+| `t4_notices_render_in_the_active_language`（cli） | 恒渲染 zh（半翻译） | 改成 `Lang::Zh` ⇒ **红** |
+| `t4_unsupported_tools_emit_visible_notice` | **接线被删**（本片修的真缺陷） | 删 `on_event(Notices)` 块 ⇒ **红**（「降级提示必须恰好发一次」） |
+| `t4_capable_model_emits_no_notice` | 「恒发一条」的假守卫 | — |
+| `journal_sink_notices_lands_on_disk_as_structure` | journal 存渲染句（回放半翻译） | 删该臂 ⇒ **红** |
+
+`t4_unsupported_tools_emit_visible_notice` 是关键一条：它走**真实循环**并断言
+`Notices` **先于** `RoundStarted`（先告知再执行，不是事后追认）。
+
+### 28.5 AC-10 独立 A/B（**非自证**）
+
+`git stash` 摘掉源码改动 → 重建旧二进制（`/tmp/soxbot-old`）→ 与新版在
+`LC_ALL=zh_CN.UTF-8`、同一 `SOXBOT_HOME`、每例跑前清空下逐字节比对：
+
+**18 例全景 ⇒ diff 0 行**，且逐例非空（135–613 B）。
+
+覆盖的错误链（先按 §26.4 核验**覆盖**，不是数案例）：
+
+`Config::Read` / `Config::JsonParse` / `Config::UnsupportedApi` / `Config::MissingBaseUrl` /
+`Config::NoModels` / `Config::NoProviders` / `Config::UnknownProvider` /
+`Config::UnknownModel` / `CredentialRefused` / `EnvVarMissing` / `Capability::ContextWindow` /
+`Capability::MaxOutput` / `Capability::ThinkingBudget` / `ThinkingLevelError` /
+`Network::Transport`。
+
+★ 覆盖核验方法：把 `out-new/*.txt` 逐条打印，确认「模型配置无效」「凭据被拒绝」
+「未知 provider」「装不下思考预算」等**被改的句子确实出现在输出里** —— 只报「diff 0」
+而不证明覆盖，就是 §26.4 记的那类空转。
+
+### 28.6 登记不翻（**边界，不得读作已完整**）
+
+`keychain 不可用（fail-loud）：读取 K（provider p）：keychain 操作失败（fail-loud）：…`
+—— 同一前缀 `fail-loud` 说了**两遍**。这是**迁移前就有**的形态（旧
+`KeychainError::Display` 自带前缀，`ProviderError` 又套一层）。
+
+本片**原样保留**：AC-10 要求 `lang=zh` 逐字节不变，改它就会产生 zh 面差异。
+已在文案表注释里如实登记，**没有**在守卫里假装修过。
+
+★ 这也是一条纪律：迁移批次**不顺手改中文措辞**，否则 AC-10 的「diff 0」就不再是
+可验证的护栏（分不清「有意修复」与「翻译搬错」）。
+
+### 28.7 棘轮与门禁
+
+- i18n 棘轮 `total 988 → 939`（core **425 → 376**；本片迁 49 行：error.rs 14 + keychain 14
+  + config 12 + capability 4 + client 4 + thinking 2，扣掉 1 行并入新键）
+- `CATALOG_SIZE_FLOOR` **204 → 242**（+38 键：34 个 `ProvErr*`/`KcErr*` + 2 个
+  `ProvNotice*` + 1 个 `ProvErrThinkingLevelInvalid` + `ProvErrListSeparator`）
+- 新增三面同形豁免 1 条：`ProvErrListSeparator`（zh/ja 共用 `、` 是排版惯例，不是漏译；
+  en 面用 `, ` 各自正确）—— 已在 `translated_keys_actually_differ_across_languages`
+  的豁免清单里**逐条给理由**
+- unit **PASS**（core 562 / cli 324 / runtime 186）· i18n rc=0（**939 == 基线**）
+  + self-test 全通过 · locale-robust violations=0 · ci-check PASS
+
+### 28.8 AC-9 覆盖率：worktree A/B（同脚本同口径）
+
+| | 可执行行 | 已覆盖 | 行覆盖 |
+|---|---|---|---|
+| 基线 `003f490`（独立 worktree `/tmp/wt-base-169d`） | 95342 | 6733 | **94.80%** |
+| 本片 | 96149 | 6754 | **94.86%** |
+| 差 | +807 | +21 | **+0.06 pp（未降）** |
+
+★ 一次**被自己抓住的测量污染**：第一次测本片覆盖率时后台任务正在跑，而我在中途
+执行了 `git stash`（为 AC-10 A/B）⇒ 后台那轮读到的是**被摘掉改动的树**，产出的
+94.83% 是无效数字。**作废重跑**（未用那个数当证据）。教训与台账 §27.4 同源：
+对照实验必须保证测量窗口内被测对象不变。
