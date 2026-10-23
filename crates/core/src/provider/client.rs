@@ -685,7 +685,7 @@ impl Iterator for ChatStream {
                     }
                     return Some(Err(ProviderError::Network {
                         url: self.url.clone(),
-                        detail: format!("读取流失败：{e}"),
+                        detail: super::error::NetworkDetail::StreamRead(e.to_string()),
                     }));
                 }
             }
@@ -1332,10 +1332,10 @@ impl ChatTransport for AnthropicMessages {
                 kind: "enabled",
                 budget_tokens: budget,
             }),
-            Err(detail) => {
+            Err(kind) => {
                 return Err(ProviderError::Capability {
                     model: sel.model.clone(),
-                    detail,
+                    kind,
                 });
             }
         };
@@ -1432,7 +1432,7 @@ fn send_and_stream<T: Serialize>(
             }
             return Err(ProviderError::Network {
                 url: url.to_string(),
-                detail: e.to_string(),
+                detail: super::error::NetworkDetail::Transport(e.to_string()),
             });
         }
     };
@@ -1475,7 +1475,8 @@ fn send_and_stream<T: Serialize>(
 /// 由 `[DONE]`/EOF 收尾——禁止制造假 Done 吞掉后续 finish_reason）。
 fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
     let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
-        detail: format!("坏 JSON（openai）：{e}"),
+        api: super::error::SseApi::OpenAi,
+        detail: e.to_string(),
     })?;
     let mut out = Vec::new();
     // #108-T5：usage 提取（usage-only 块或 choices 内嵌；无 usage ⇒ 无事件——诚实零记录）。
@@ -1543,7 +1544,8 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
 /// anthropic SSE 载荷解析（`type` 分发；无关类型 ⇒ 空 Vec）。
 fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
     let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
-        detail: format!("坏 JSON（anthropic）：{e}"),
+        api: super::error::SseApi::Anthropic,
+        detail: e.to_string(),
     })?;
     match v.get("type").and_then(|t| t.as_str()) {
         Some("content_block_delta") => {
@@ -1732,8 +1734,21 @@ data: [DONE]\n\n";
             assert!(evs.is_empty(), "{kind} 忽略：{evs:?}");
         }
         // 坏 JSON ⇒ Sse 错误（fail-closed 不静默）。
+        //
+        // ★ T4：错误体结构化后，api 归属从「预拼进 detail 的中文串」升为**字段**
+        //   （`SseApi::Anthropic`）—— 判据相应从「Debug 串含中文」改为「字段 + 渲染正文」，
+        //   比原来更严：旧写法只要 detail 里有那几个字就算过，现在分别验结构与时取词。
         let e = parse_anthropic_payload("not-json{").expect_err("坏 JSON 必拒");
-        assert!(format!("{e:?}").contains("坏 JSON（anthropic）"), "{e:?}");
+        let ProviderError::Sse { api, detail } = &e else {
+            panic!("应为 Sse：{e:?}");
+        };
+        assert_eq!(*api, crate::provider::error::SseApi::Anthropic, "api 归属必须结构化");
+        assert!(!detail.is_empty(), "底层 reason 必须原样保留");
+        let zh = e.message(crate::i18n::Lang::Zh);
+        assert!(zh.contains("坏 JSON") && zh.contains("anthropic"), "{zh}");
+        let en = e.message(crate::i18n::Lang::En);
+        assert!(en.contains("bad JSON") && en.contains("anthropic"), "{en}");
+        assert!(!en.contains("坏"), "en 面不得残留中文：{en}");
     }
 
     /// #108-T5 TC-D3-7：openai usage-only 块 ⇒ Usage 事件（诚实提取·不造 Done）。

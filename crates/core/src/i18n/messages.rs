@@ -190,7 +190,7 @@ macro_rules! catalog {
 /// T3 起每次迁移批次把它抬到当批次实测值（棘轮同向）。
 ///
 /// 实测沿革：T3 第一批 142 → 第三批 178 → 第四批 **记录为 198（实为虚标，见下）**
-/// → 第五批 **196** → 第六批 **204**。
+/// → 第五批 **196** → 第六批 **204** → T4 第一批 **242**。
 ///
 /// ★★ **第五批修正（既有缺陷，诚实登记）**：本常量此前是**从未生效的虚标**——
 ///   ① 实测 HEAD 上 `Key::ALL.len()` = **193**，而常量写着 **198**（高于实测 ⇒ 若真接上
@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 204;
+pub const CATALOG_SIZE_FLOOR: usize = 242;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -1329,6 +1329,261 @@ catalog! { Key:
         en: "thinking",
         ja: "推論"
     },
+
+    // ═══════════════ provider 错误链（T4 第一批；`ProviderError` / `KeychainError`） ═══════════════
+    // 判例同 `ThemeError` / `InitError`（台账 §23.1）：错误体的**载荷是原样 token**
+    // （provider 名 / 模型名 / url / 状态码 / 数字 / 底层 io·serde_json·ureq 的 reason），
+    // **不翻译**；只有模板本体按语言取词。
+    //
+    // ★ 为什么整句一键、而不是「前缀键 + 原因键」两级：两级会让「哪些前缀」与
+    //   「哪些原因」的组合在调用点重新拼装 ⇒ 又回到「拼串」形态。这里每个
+    //   **错误类别**一键，句子形态由表决定，调用点只供载荷。
+    /// `ConfigPath::InMemory` 的展示串（`models.json` 尚未落盘时的错误定位）。
+    ///
+    /// ★ 这是**占位路径**不是真实路径 ⇒ 路径语义的文案，随语言走。
+    ProvErrInMemoryPath = {
+        zh: "<内存配置>",
+        en: "<in-memory config>",
+        ja: "<メモリ内設定>"
+    },
+    /// provider / model 名字列表的分隔符（ZH 面必须仍是 `、`：AC-10 逐字冻结）。
+    ///
+    /// ★ 三语不同形是本表的常规要求，但**中日共用 `、` 是排版惯例**（不是漏译）
+    /// ⇒ 已登记在 `identical_by_design` 豁免清单，不参与「三面互异」判定。
+    ProvErrListSeparator = { zh: "、", en: ", ", ja: "、" },
+    /// models.json：读取失败。
+    ProvErrConfigRead = {
+        zh: "模型配置无效（{}）：读取失败（{}）",
+        en: "invalid model config ({}): read failed ({})",
+        ja: "モデル設定が無効（{}）：読み込みに失敗（{}）"
+    },
+    /// models.json：JSON 解析失败。
+    ProvErrConfigJsonParse = {
+        zh: "模型配置无效（{}）：JSON 解析失败（{}）",
+        en: "invalid model config ({}): JSON parse failed ({})",
+        ja: "モデル設定が無効（{}）：JSON 解析に失敗（{}）"
+    },
+    /// models.json：`api` 不受支持。
+    ProvErrConfigUnsupportedApi = {
+        zh: "模型配置无效（{}）：provider「{}」的 api=\"{}\" 不受支持（仅 openai-completions / anthropic-messages）",
+        en: "invalid model config ({}): provider \"{}\" has unsupported api=\"{}\" (only openai-completions / anthropic-messages)",
+        ja: "モデル設定が無効（{}）：provider「{}」の api=\"{}\" は未対応（openai-completions / anthropic-messages のみ）"
+    },
+    /// models.json：provider 缺 `baseUrl`。
+    ProvErrConfigMissingBaseUrl = {
+        zh: "模型配置无效（{}）：provider「{}」缺 baseUrl",
+        en: "invalid model config ({}): provider \"{}\" is missing baseUrl",
+        ja: "モデル設定が無効（{}）：provider「{}」に baseUrl がありません"
+    },
+    /// models.json：provider 下无 `models`。
+    ProvErrConfigNoModels = {
+        zh: "模型配置无效（{}）：provider「{}」没有 models",
+        en: "invalid model config ({}): provider \"{}\" has no models",
+        ja: "モデル設定が無効（{}）：provider「{}」に models がありません"
+    },
+    /// models.json：整体没有 providers。
+    ProvErrConfigNoProviders = {
+        zh: "模型配置无效（{}）：没有 providers",
+        en: "invalid model config ({}): no providers",
+        ja: "モデル設定が無効（{}）：providers がありません"
+    },
+    /// models.json：未知 provider（列出可用项）。
+    ProvErrConfigUnknownProvider = {
+        zh: "模型配置无效（{}）：未知 provider「{}」（可用：{}）",
+        en: "invalid model config ({}): unknown provider \"{}\" (available: {})",
+        ja: "モデル設定が無効（{}）：不明な provider「{}」（利用可能：{}）"
+    },
+    /// models.json：provider 下未知模型（列出可用项）。
+    ProvErrConfigUnknownModel = {
+        zh: "模型配置无效（{}）：provider「{}」下未知模型「{}」（可用：{}）",
+        en: "invalid model config ({}): unknown model \"{}\" under provider \"{}\" (available: {})",
+        ja: "モデル設定が無効（{}）：provider「{}」の下に不明なモデル「{}」（利用可能：{}）"
+    },
+    /// 红线 R13：`apiKey` 形如明文（**不回显明文内容**，只给长度）。
+    ProvErrCredentialRefused = {
+        zh: "凭据被拒绝（红线 R13）：{}：provider「{}」的 apiKey 形如明文（长度 {}）——apiKey 必须写 $ENV_VAR 引用，禁止明文",
+        en: "credential refused (red line R13): {}: provider \"{}\" has an apiKey that looks like plaintext (length {}) — apiKey must be an $ENV_VAR reference, plaintext is forbidden",
+        ja: "認証情報が拒否されました（レッドライン R13）：{}：provider「{}」の apiKey が平文のようです（長さ {}）——apiKey は $ENV_VAR 参照でなければならず、平文は禁止です"
+    },
+    /// `$ENV` 引用的变量未设置（ENV 与 keychain 双缺）。
+    ProvErrEnvVarMissing = {
+        zh: "环境变量 {} 未设置（provider「{}」的 apiKey 引用它）——请先 export 或改用其他 provider",
+        en: "environment variable {} is not set (the apiKey of provider \"{}\" references it) — export it first, or use another provider",
+        ja: "環境変数 {} が未設定です（provider「{}」の apiKey が参照しています）——先に export するか、別の provider をお使いください"
+    },
+    /// keychain 不可用（fail-loud）；`{}` = 已渲染的具体上下文（见下一条）。
+    ProvErrKeychain = {
+        zh: "keychain 不可用（fail-loud）：{}",
+        en: "keychain unavailable (fail-loud): {}",
+        ja: "keychain が利用できません（fail-loud）：{}"
+    },
+    /// keychain 读取的上下文：变量名 + provider + 具体原因。
+    ///
+    /// ★ **诚实登记（本片未修的一处冗余）**：完整报文是
+    ///   `keychain 不可用（fail-loud）：读取 K（provider p）：keychain 操作失败（fail-loud）：…`
+    ///   —— 同一前缀 `fail-loud` 说了两遍。这是**迁移前就存在**的形态，本片
+    ///   **原样保留**（AC-10 要求 `lang=zh` 逐字节不变，改它就会产生 zh 面差异）。
+    ///   它不是本片引入的缺陷，也不在本片职责内；**没有**在守卫里假装修过。
+    ProvErrKeychainLookup = {
+        zh: "读取 {}（provider {}）：{}",
+        en: "reading {} (provider {}): {}",
+        ja: "{} の読み取り（provider {}）：{}"
+    },
+    /// 能力校验：请求输出超模型上限。
+    ProvErrCapabilityMaxOutput = {
+        zh: "能力校验不通过（模型「{}」）：请求输出 {} token 超过模型上限 {}——请调小输出或换模型",
+        en: "capability check failed (model \"{}\"): requested output of {} tokens exceeds the model limit of {} — reduce the output or switch models",
+        ja: "能力チェック不合格（モデル「{}」）：要求出力 {} token がモデル上限 {} を超えています——出力を減らすかモデルを変更してください"
+    },
+    /// 能力校验：预计上下文超 `contextWindow`（**不静默截断**）。
+    ProvErrCapabilityContextWindow = {
+        zh: "能力校验不通过（模型「{}」）：预计上下文 {}（输入估算）+ {}（输出）超过 contextWindow {}——M1a 不做静默截断，请精简输入或换模型（压缩 → M1b）",
+        en: "capability check failed (model \"{}\"): estimated context {} (input estimate) + {} (output) exceeds contextWindow {} — M1a does not truncate silently; trim the input or switch models (compaction → M1b)",
+        ja: "能力チェック不合格（モデル「{}」）：推定コンテキスト {}（入力推定）＋ {}（出力）が contextWindow {} を超えています——M1a は黙って切り詰めません。入力を削るかモデルを変更してください（圧縮 → M1b）"
+    },
+    /// 降级提示：模型不支持推理输出。
+    ///
+    /// ★ 这两条是**必须被用户看到**的提示（ADR-018 不静默）—— 不是错误体，
+    ///   但同样需要按语言渲染，故与错误体同表。
+    ProvNoticeReasoningDowngraded = {
+        zh: "模型「{}」不支持推理输出，本次已降级为普通生成",
+        en: "model \"{}\" does not support reasoning output; this run is downgraded to plain generation",
+        ja: "モデル「{}」は推論出力に未対応のため、今回は通常生成に降格しました"
+    },
+    /// 降级提示：模型不支持工具调用。
+    ProvNoticeToolsDowngraded = {
+        zh: "模型「{}」不支持工具调用，本次已降级为纯文本对话（需要工具请换模型）",
+        en: "model \"{}\" does not support tool calling; this run is downgraded to plain text conversation (switch models if you need tools)",
+        ja: "モデル「{}」はツール呼び出しに未対応のため、今回はテキストのみの会話に降格しました（ツールが必要な場合はモデルを変更してください）"
+    },
+    /// 能力校验：anthropic 思考预算装不下（fail-loud，不静默越界）。
+    ProvErrCapabilityThinkingBudget = {
+        zh: "能力校验不通过（模型「{}」）：max_tokens {} 装不下思考预算：需至少 {}（思考 {} + 正文留白 {}）——请调大 max_tokens 或将档位设为 off",
+        en: "capability check failed (model \"{}\"): max_tokens {} cannot fit the thinking budget: at least {} is required (thinking {} + answer headroom {}) — raise max_tokens or set the level to off",
+        ja: "能力チェック不合格（モデル「{}」）：max_tokens {} では思考予算を収められません：最低 {} が必要です（思考 {} ＋ 本文余白 {}）——max_tokens を増やすか、レベルを off にしてください"
+    },
+    /// 思考档位非法（`{}` = 原样输入；`{}` = 值域，标识符用 `|` 分隔不翻译）。
+    ///
+    /// ★ 载荷两侧都是**原样 token**：输入是用户敲的，值域是 wire 名。
+    ProvErrThinkingLevelInvalid = {
+        zh: "档位非法：{}——可用：{}",
+        en: "invalid thinking level: {} — available: {}",
+        ja: "思考レベルが不正です：{}——利用可能：{}"
+    },
+    /// 网络：连接/传输失败。
+    ProvErrNetwork = {
+        zh: "网络请求失败（{}）：{}——本地模型请确认 server 已启动",
+        en: "network request failed ({}): {} — for a local model, check that the server is running",
+        ja: "ネットワーク要求に失敗（{}）：{}——ローカルモデルの場合は server が起動しているか確認してください"
+    },
+    /// 网络：读 SSE 流失败（比传输失败多一层「读取流失败」定位）。
+    ProvErrNetworkStreamRead = {
+        zh: "网络请求失败（{}）：读取流失败：{}——本地模型请确认 server 已启动",
+        en: "network request failed ({}): failed to read the stream: {} — for a local model, check that the server is running",
+        ja: "ネットワーク要求に失敗（{}）：ストリームの読み取りに失敗：{}——ローカルモデルの場合は server が起動しているか確認してください"
+    },
+    /// 远端返回非 2xx。
+    ProvErrApi = {
+        zh: "远端返回 HTTP {}（{}）：{}",
+        en: "remote returned HTTP {} ({}): {}",
+        ja: "リモートが HTTP {} を返しました（{}）：{}"
+    },
+    /// SSE 载荷解析失败（`{}` = api 名，标识符不翻译；`{}` = 底层 serde reason）。
+    ProvErrSse = {
+        zh: "流式响应解析失败：坏 JSON（{}）：{}",
+        en: "failed to parse the streaming response: bad JSON ({}): {}",
+        ja: "ストリーミング応答の解析に失敗：不正な JSON（{}）：{}"
+    },
+    /// 超时阶段：首字节（`{}` = 已格式化的 `Duration` Debug 串）。
+    ProvErrTimeoutFirstByte = {
+        zh: "首字节超时：{} 内未收到响应首字节（T_first_byte）",
+        en: "first-byte timeout: no response first byte within {} (T_first_byte)",
+        ja: "先頭バイトのタイムアウト：{} 以内に応答の先頭バイトを受信できませんでした（T_first_byte）"
+    },
+    /// 超时阶段：流空闲。
+    ProvErrTimeoutIdle = {
+        zh: "流空闲超时：{} 内没有下一个有效载荷（T_idle）",
+        en: "stream idle timeout: no next valid payload within {} (T_idle)",
+        ja: "ストリームのアイドルタイムアウト：{} 以内に次の有効なペイロードがありません（T_idle）"
+    },
+    /// 超时阶段：整轮总预算。
+    ProvErrTimeoutTotal = {
+        zh: "整轮超时：流累计 {} 超总预算（T_total）",
+        en: "whole-turn timeout: the stream accumulated {} and exceeded the total budget (T_total)",
+        ja: "ターン全体のタイムアウト：ストリーム累計 {} が総予算を超過（T_total）"
+    },
+    /// 超时公共后缀（阶段描述由上面三键给出）。
+    ProvErrTimeoutSuffix = {
+        zh: "{}——建议：本地模型确认 server 活着 / 云端确认网络与代理，或调大对应超时预算（0 关闭）",
+        en: "{} — advice: for a local model confirm the server is alive; in the cloud confirm the network and proxy, or raise the matching timeout budget (0 disables it)",
+        ja: "{}——対処：ローカルモデルなら server の稼働を、クラウドならネットワークとプロキシを確認するか、該当するタイムアウト予算を増やしてください（0 で無効）"
+    },
+    /// 流载荷无效（R1-R3 命中；摘要 ≤300B）。
+    ProvErrInvalidPayload = {
+        zh: "流载荷无效，已中止（{}）：{}——建议：确认 provider/api 与 models.json 匹配；摘要见运行契约输出",
+        en: "invalid stream payload, aborted ({}): {} — advice: confirm provider/api match models.json; see the run contract output for the excerpt",
+        ja: "ストリームのペイロードが無効のため中止しました（{}）：{}——対処：provider/api と models.json の一致を確認してください。要約は実行契約の出力にあります"
+    },
+    /// 流在交付任何有效载荷前结束。
+    ProvErrEmptyResponse = {
+        zh: "流式响应在交付任何有效内容前就结束了（{}）——建议：本地模型查 server 日志；云端查配额/计费/内容过滤",
+        en: "the streaming response ended before delivering any valid content ({}) — advice: check the server logs for a local model; check quotas/billing/content filtering in the cloud",
+        ja: "ストリーミング応答が有効な内容を返す前に終了しました（{}）——対処：ローカルモデルは server ログを、クラウドは割り当て・課金・コンテンツフィルタを確認してください"
+    },
+    /// keychain：条目不存在（delete/显式 get 语义面）。
+    KcErrNotFound = {
+        zh: "keychain 条目不存在",
+        en: "keychain entry does not exist",
+        ja: "keychain のエントリが存在しません"
+    },
+    /// keychain：操作失败前缀（`Display` 与独立消费点用）。
+    KcErrPrefix = {
+        zh: "keychain 操作失败（fail-loud）：{}",
+        en: "keychain operation failed (fail-loud): {}",
+        ja: "keychain 操作に失敗（fail-loud）：{}"
+    },
+    /// keychain：`security` CLI 启动失败。
+    KcErrSpawn = {
+        zh: "security CLI 启动失败：{}",
+        en: "failed to start the security CLI: {}",
+        ja: "security CLI の起動に失敗：{}"
+    },
+    /// keychain：`security <子命令>` 非零退出（子命令名 + 退出码 + stderr 摘要，原样）。
+    KcErrCommand = {
+        zh: "{} 退出码 {}：{}",
+        en: "{} exited with code {}: {}",
+        ja: "{} がコード {} で終了：{}"
+    },
+    /// keychain：`security` 被信号终止（无退出码）。
+    KcErrSignaled = {
+        zh: "security 被信号终止",
+        en: "the security CLI was terminated by a signal",
+        ja: "security がシグナルで終了しました"
+    },
+    /// keychain：值域白名单违规（F4）。
+    KcErrValuePrefix = {
+        zh: "keychain 值域违规（F4）：{}",
+        en: "keychain value-domain violation (F4): {}",
+        ja: "keychain 値域違反（F4）：{}"
+    },
+    /// keychain：值域白名单的具体规则（`{}` = 字段名 service/account，标识符不翻译）。
+    KcErrCharset = {
+        zh: "{} 含非法字符或超长（限 [A-Za-z0-9._-]{{1,128}}）",
+        en: "{} contains illegal characters or is too long (allowed: [A-Za-z0-9._-]{{1,128}})",
+        ja: "{} に不正な文字が含まれるか長すぎます（[A-Za-z0-9._-]{{1,128}} のみ）"
+    },
+    /// keychain：密码为空。
+    KcErrEmptyPassword = {
+        zh: "password 不能为空",
+        en: "password must not be empty",
+        ja: "password を空にできません"
+    },
+    /// keychain：密码以 `-` 开头（`security` CLI 的位置参数歧义）。
+    KcErrLeadingDash = {
+        zh: "password 不得以 '-' 开头（security CLI 限制）",
+        en: "password must not start with '-' (security CLI limitation)",
+        ja: "password を '-' で始めることはできません（security CLI の制限）"
+    },
 }
 
 #[cfg(test)]
@@ -1471,11 +1726,15 @@ mod tests {
     /// 标识符类键（`config.lang` / `LC_ALL` / …）按设计三面相同，显式豁免。
     #[test]
     fn translated_keys_actually_differ_across_languages() {
+        // ★ 豁免 = 「三面同形是**设计**」的键，逐条给理由（不静默放过）。
         let identifiers = [
             Key::SourceConfig,
             Key::SourceLcAll,
             Key::SourceLcMessages,
             Key::SourceLang,
+            // 中日共用顿号 `、` 是排版惯例（不是漏译）；en 面用 `, ` 仍是各自正确的形态。
+            // 若这里也强制互异，就只能给 zh/ja 之一换个不地道的符号 —— 为测试改文案是本末倒置。
+            Key::ProvErrListSeparator,
         ];
         for k in Key::ALL {
             if identifiers.contains(&k) {

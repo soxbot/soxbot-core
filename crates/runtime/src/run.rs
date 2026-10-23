@@ -243,6 +243,30 @@ fn make_journal_sink(
                     "compact_cost_tokens": compact_cost_tokens,
                 }),
             )),
+            // #169 T4：能力降级提示落 journal（审计/回放可见；ADR-018 不静默）。
+            //
+            // ★ 存的是**结构**（键名 + 载荷）而不是渲染后的句子：journal 是持久层，
+            //   存句子就把语种焊死在写入那一刻（回放换语言 = 半翻译）。
+            //   键名取 `Notice::key()` 的 Debug 名（与 `Key` 变体同名，稳定可读）。
+            E::Notices { notices } => Some((
+                "run.notices",
+                serde_json::json!({
+                    "notices": notices
+                        .iter()
+                        .map(|n| serde_json::json!({
+                            "key": format!("{:?}", n.key()),
+                            "model": match n {
+                                soxbot_core::provider::capability::Notice::ReasoningDowngraded {
+                                    model
+                                }
+                                | soxbot_core::provider::capability::Notice::ToolsDowngraded {
+                                    model
+                                } => model,
+                            },
+                        }))
+                        .collect::<Vec<_>>(),
+                }),
+            )),
             // **#165**（ADR-032 确认-1 B / ADR-031 D2）：后台任务完成落双行——
             // 事件行（审计/回放）+ 消息行（User + is_tool_output=true——下一轮续跑
             // 可见且回放路径 wrap_tool_output 包裹生效，修 journal 回放 provenance 缺口）。
@@ -1507,7 +1531,11 @@ impl RpcProjector {
             | RunEvent::BackgroundTaskFinished { .. }
             | RunEvent::BackgroundTaskOrphaned { .. }
             // ADR-032：Compacted 决定不上 wire（M3 TUI footer 呈现接入）。
-            | RunEvent::Compacted { .. } => return None,
+            | RunEvent::Compacted { .. }
+            // #169 T4：能力降级提示是**进程内呈现事件**（与 Retrying 同类）——
+            // 它的载荷是结构化 `Notice`（含 `Key`），上 wire 就要序列化 i18n 内部类型；
+            // 且 RPC 消费方本就拿不到 TUI 的渲染面。故与 Retrying 同组跳过。
+            | RunEvent::Notices { .. } => return None,
         })
     }
 }
@@ -1577,7 +1605,7 @@ pub fn resolve_thinking_level(
     cli: Option<&str>,
     role: Option<soxbot_core::provider::ThinkingLevel>,
     config_value: &str,
-) -> Result<soxbot_core::provider::ThinkingLevel, String> {
+) -> Result<soxbot_core::provider::ThinkingLevel, soxbot_core::provider::ThinkingLevelError> {
     if let Some(raw) = cli {
         return soxbot_core::provider::ThinkingLevel::parse(raw);
     }
@@ -2425,6 +2453,48 @@ mod tests {
             hit.payload["reason"], "流空闲超时（T_idle）",
             "{}",
             hit.payload
+        );
+    }
+
+    /// #169 T4：能力降级提示落 journal（结构而非渲染句；ADR-018 不静默）。
+    ///
+    /// ★ 变异验证：把 `E::Notices` 臂删掉（落 `_ => None`）⇒ 本条红。
+    #[test]
+    fn journal_sink_notices_lands_on_disk_as_structure() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t4").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let journal_path = store.journal_path(&meta.id);
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::Notices {
+            notices: vec![
+                soxbot_core::provider::capability::Notice::ToolsDowngraded {
+                    model: "glm-4.6".into(),
+                },
+            ],
+        });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
+        let events = soxbot_core::session::journal::SessionJournal::open(journal_path)
+            .expect("开 journal")
+            .events();
+        let hit = events
+            .iter()
+            .find(|e| e.kind == "run.notices")
+            .expect("run.notices 必须落盘");
+        // 存的是**结构**（键名 + 载荷），不是渲染后的句子 —— 换语言回放不会半翻译。
+        assert_eq!(hit.payload["notices"][0]["key"], "ProvNoticeToolsDowngraded");
+        assert_eq!(hit.payload["notices"][0]["model"], "glm-4.6");
+        let raw = hit.payload.to_string();
+        assert!(
+            !raw.contains("不支持"),
+            "journal 不得存渲染后的中文句子（回放会半翻译）：{raw}"
         );
     }
 
@@ -3591,7 +3661,9 @@ data: [DONE]\n\n";
             let body = self.rounds.get(idx).cloned().ok_or_else(|| {
                 soxbot_core::provider::error::ProviderError::Network {
                     url: "script://mock".into(),
-                    detail: "脚本轮次耗尽".into(),
+                    detail: soxbot_core::provider::error::NetworkDetail::Transport(
+                        "脚本轮次耗尽".into(),
+                    ),
                 }
             })?;
             Ok(ChatStream::from_sse_text(Api::OpenAiCompletions, &body))
@@ -3773,7 +3845,9 @@ data: [DONE]\n\n";
             if self.fail_at.contains(&idx) {
                 return Err(soxbot_core::provider::error::ProviderError::Network {
                     url: "recording://mock".into(),
-                    detail: "编排失败注入".into(),
+                    detail: soxbot_core::provider::error::NetworkDetail::Transport(
+                        "编排失败注入".into(),
+                    ),
                 });
             }
             Ok(ChatStream::from_sse_text(

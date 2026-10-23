@@ -207,6 +207,19 @@ impl<'a> AgentLoop<'a> {
             }
         };
 
+        // Epic #169 T4：**能力降级提示必须上屏**（ADR-018 不静默）。
+        //
+        // ★ 本行修的是一个**既有真缺陷**（不是本片新引入）：`Plan.notices` 从 #77 起
+        //   就有内容，但生产路径从未消费——`run.rs` 只读 `use_reasoning`/`use_tools`，
+        //   两条提示算完即丢（全仓唯一读点是 `capability.rs` 的单元测试）。后果：
+        //   `supportsTools: false` 的模型**静默**变成纯文本对话。
+        //   载荷是结构化 `Notice`（键 + 原样模型名）⇒ 呈现层按生效语言渲染。
+        if !plan.notices.is_empty() {
+            on_event(&RunEvent::Notices {
+                notices: plan.notices.clone(),
+            });
+        }
+
         let outcome;
         // #152 §6.5：重试重发不递增轮次、不重发 RoundStarted/Usage（不算新工具轮）。
         let mut retry_in_progress = false;
@@ -927,7 +940,10 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| ProviderError::Network {
                     url: "script://mock".into(),
-                    detail: format!("脚本轮次耗尽（请求第 {} 轮）", idx + 1),
+                    detail: crate::provider::error::NetworkDetail::Transport(format!(
+                        "脚本轮次耗尽（请求第 {} 轮）",
+                        idx + 1
+                    )),
                 })?;
             Ok(ChatStream::from_sse_text(
                 crate::provider::config::Api::OpenAiCompletions,
@@ -2166,7 +2182,9 @@ mod tests {
                 if self.adv_err {
                     return Err(ProviderError::Network {
                         url: "adv://mock".into(),
-                        detail: "顾问 provider 不可用（测试注入）".into(),
+                        detail: crate::provider::error::NetworkDetail::Transport(
+                            "顾问 provider 不可用（测试注入）".into(),
+                        ),
                     });
                 }
                 let idx = self.adv_served.fetch_add(1, Ordering::SeqCst);
@@ -2174,13 +2192,17 @@ mod tests {
                 if idx < self.adv_fail_first {
                     return Err(ProviderError::Network {
                         url: "adv://mock".into(),
-                        detail: format!("顾问前 {idx} 次失败（测试注入 #155 重试）"),
+                        detail: crate::provider::error::NetworkDetail::Transport(format!(
+                            "顾问前 {idx} 次失败（测试注入 #155 重试）"
+                        )),
                     });
                 }
                 let body = self.adv.get(idx - self.adv_fail_first).ok_or_else(|| {
                     ProviderError::Network {
                         url: "adv://mock".into(),
-                        detail: "顾问脚本轮次耗尽".into(),
+                        detail: crate::provider::error::NetworkDetail::Transport(
+                            "顾问脚本轮次耗尽".into(),
+                        ),
                     }
                 })?;
                 return Ok(ChatStream::from_sse_text(
@@ -2191,7 +2213,9 @@ mod tests {
             let idx = self.main_served.fetch_add(1, Ordering::SeqCst);
             let body = self.main.get(idx).ok_or_else(|| ProviderError::Network {
                 url: "main://mock".into(),
-                detail: "主脚本轮次耗尽".into(),
+                detail: crate::provider::error::NetworkDetail::Transport(
+                    "主脚本轮次耗尽".into(),
+                ),
             })?;
             Ok(ChatStream::from_sse_text(
                 crate::provider::config::Api::OpenAiCompletions,
@@ -2821,7 +2845,9 @@ mod tests {
             if n < self.fail_times {
                 return Err(ProviderError::Network {
                     url: "flaky://mock".into(),
-                    detail: format!("第 {n} 次连接被拒"),
+                    detail: crate::provider::error::NetworkDetail::Transport(format!(
+                        "第 {n} 次连接被拒"
+                    )),
                 });
             }
             Ok(ChatStream::from_sse_text(
@@ -3322,7 +3348,7 @@ mod tests {
         let r = |e: ProviderError| e.is_retryable();
         assert!(r(ProviderError::Network {
             url: "u".into(),
-            detail: "d".into()
+            detail: crate::provider::error::NetworkDetail::Transport("d".into())
         }));
         assert!(r(ProviderError::Timeout {
             phase: crate::provider::error::TimeoutPhase::FirstByte,
@@ -3365,12 +3391,114 @@ mod tests {
             body_excerpt: String::new()
         }));
         assert!(!r(ProviderError::Sse {
+            api: crate::provider::error::SseApi::OpenAi,
             detail: "bad json".into()
         }));
         assert!(!r(ProviderError::Config {
-            what: "w".into(),
-            path: "p".into()
+            kind: crate::provider::error::ConfigErrorKind::NoProviders,
+            path: crate::provider::error::ConfigPath::InMemory,
         }));
+    }
+
+    /// **T4 守卫（AC-4 / ADR-018）**：模型不支持工具 ⇒ `Notices` 事件**真的发出**。
+    ///
+    /// # 这条守卫防的是什么
+    ///
+    /// `Plan.notices` 从 #77 起就有内容，但生产路径**从未消费**（`run.rs` 只读
+    /// `use_reasoning`/`use_tools`），全仓唯一读点是 `capability.rs` 的单元测试。
+    /// 也就是说：**把 `on_event(Notices)` 整段删掉，既有 562 个测试全部照绿** ——
+    /// 那正是这个缺陷能活这么久的原因。本测试走**真实循环**，判据是事件流里
+    /// 有没有 `Notices` 且载荷是 `ToolsDowngraded`。
+    ///
+    /// ★ 变异验证：删掉 `run.rs` 里 `if !plan.notices.is_empty() { on_event(...) }`
+    ///   整块 ⇒ 本测试红（`events` 里找不到 `Notices`）。
+    #[test]
+    fn t4_unsupported_tools_emit_visible_notice() {
+        let (_d, sandbox) = fixture();
+        let mut model = sel();
+        // 模型**不支持工具**（`supportsTools: false`）。
+        model.caps.supports_tools = false;
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("纯文本"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _ = loop_.run("问", &cancel, &mut on_event);
+
+        let notices: Vec<_> = collector
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                RunEvent::Notices { notices } => Some(notices),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "降级提示必须恰好发一次（不得静默）");
+        assert_eq!(
+            notices[0],
+            vec![crate::provider::capability::Notice::ToolsDowngraded {
+                model: "mock-model".into()
+            }],
+            "载荷必须是结构化的 ToolsDowngraded + 原样模型名"
+        );
+        // 提示在**第一轮开始之前**（先告知再执行），不是事后追认。
+        let events = collector.events();
+        let notice_at = events
+            .iter()
+            .position(|e| matches!(e, RunEvent::Notices { .. }))
+            .expect("必须有 Notices");
+        let round_at = events
+            .iter()
+            .position(|e| matches!(e, RunEvent::RoundStarted(_)))
+            .expect("必须有 RoundStarted");
+        assert!(
+            notice_at < round_at,
+            "提示必须先于轮次开始（位置 {notice_at} vs {round_at}）"
+        );
+    }
+
+    /// **T4 守卫**：能力充足时**不得**凭空发提示（防「恒发一条」的假守卫）。
+    #[test]
+    fn t4_capable_model_emits_no_notice() {
+        let (_d, sandbox) = fixture();
+        let model = sel(); // reasoning=false 但 thinking=Off ⇒ 不需要推理；tools 支持
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("好"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _ = loop_.run("问", &cancel, &mut on_event);
+        assert!(
+            !collector
+                .events()
+                .iter()
+                .any(|e| matches!(e, RunEvent::Notices { .. })),
+            "能力充足 ⇒ 零 Notices（不得造提示）"
+        );
     }
 
     /// 退避计划：1s/2s/4s，合计 7s（§6.5 单一真源）。

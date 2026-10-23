@@ -1,7 +1,44 @@
 //! 能力校验（Issue #77 立案裁定 #2/#4：阻断 vs 降级双轨；TC-AC4-4/5 语义）。
 
 use super::config::{ModelDef, SelectedModel};
-use super::error::ProviderError;
+use super::error::{CapabilityErrorKind, ProviderError};
+use crate::i18n::{Key, Lang};
+
+/// 承载降级提示的键（Epic #169 T4：`notices` 从**预拼中文串**改为**结构化键 + 载荷**）。
+///
+/// # 为什么必须结构化
+///
+/// 旧形态 `Vec<String>` 里的句子在 `plan_request` 那一刻就铸成中文 ⇒ 无论谁消费都只能
+/// 原样透传中文，`lang=en` 时必然半翻译。而这两条提示**必须能被用户看到**（ADR-018
+/// 「不静默」），所以它们注定要走到呈现层 —— 于是必须在产出点就保留「键 + 载荷」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// 模型不支持推理输出 ⇒ 本次降级为普通生成（载荷 = 模型名，原样）。
+    ReasoningDowngraded { model: String },
+    /// 模型不支持工具调用 ⇒ 本次降级为纯文本对话（载荷 = 模型名，原样）。
+    ToolsDowngraded { model: String },
+}
+
+impl Notice {
+    /// 文案键（**单一真源**：`render` 与扫描门禁共用）。
+    #[must_use]
+    pub fn key(&self) -> Key {
+        match self {
+            Notice::ReasoningDowngraded { .. } => Key::ProvNoticeReasoningDowngraded,
+            Notice::ToolsDowngraded { .. } => Key::ProvNoticeToolsDowngraded,
+        }
+    }
+
+    /// 按语言渲染（**唯一渲染入口**）。
+    #[must_use]
+    pub fn render(&self, lang: Lang) -> String {
+        match self {
+            Notice::ReasoningDowngraded { model } | Notice::ToolsDowngraded { model } => {
+                self.key().render(lang, &[model])
+            }
+        }
+    }
+}
 
 /// 请求侧需求（校验输入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +59,9 @@ pub struct Plan {
     /// 实际启用工具（模型不支持 ⇒ false + 提示）。
     pub use_tools: bool,
     /// 降级提示（明确、可操作；**不静默**）。
-    pub notices: Vec<String>,
+    ///
+    /// ★ 结构化（键 + 载荷），不是预拼中文串 —— 见 [`Notice`]。
+    pub notices: Vec<Notice>,
 }
 
 /// 阻断校验 + 降级规划（TC-AC4-4/5）。
@@ -38,38 +77,36 @@ pub fn plan_request(
     if need.max_output_tokens > caps.max_tokens {
         return Err(ProviderError::Capability {
             model: sel.model.clone(),
-            detail: format!(
-                "请求输出 {} token 超过模型上限 {}——请调小输出或换模型",
-                need.max_output_tokens, caps.max_tokens
-            ),
+            kind: CapabilityErrorKind::MaxOutput {
+                requested: need.max_output_tokens,
+                limit: caps.max_tokens,
+            },
         });
     }
     let total = input_tokens_est.saturating_add(need.max_output_tokens);
     if total > caps.context_window {
         return Err(ProviderError::Capability {
             model: sel.model.clone(),
-            detail: format!(
-                "预计上下文 {input_tokens_est}（输入估算）+ {total2}（输出）超过 contextWindow {}——M1a 不做静默截断，请精简输入或换模型（压缩 → M1b）",
-                caps.context_window,
-                total2 = need.max_output_tokens
-            ),
+            kind: CapabilityErrorKind::ContextWindow {
+                input_est: input_tokens_est,
+                output: need.max_output_tokens,
+                window: caps.context_window,
+            },
         });
     }
     let mut notices = Vec::new();
     let use_reasoning = if need.wants_reasoning && !caps.reasoning {
-        notices.push(format!(
-            "模型「{}」不支持推理输出，本次已降级为普通生成",
-            sel.model
-        ));
+        notices.push(Notice::ReasoningDowngraded {
+            model: sel.model.clone(),
+        });
         false
     } else {
         need.wants_reasoning
     };
     let use_tools = if need.wants_tools && !caps.supports_tools {
-        notices.push(format!(
-            "模型「{}」不支持工具调用，本次已降级为纯文本对话（需要工具请换模型）",
-            sel.model
-        ));
+        notices.push(Notice::ToolsDowngraded {
+            model: sel.model.clone(),
+        });
         false
     } else {
         need.wants_tools
@@ -162,17 +199,24 @@ mod tests {
     }
 
     /// 降级其一：要推理但模型 reasoning=false ⇒ 降级 + 明确提示（TC-AC4-4 同型）。
+    ///
+    /// ★ T4：`notices` 改为结构化后，判据从「断言中文子串」改为「断言键 + 载荷」
+    ///   （更严：既验类型又验载荷，并额外验三语都能渲染）。
     #[test]
     fn reasoning_want_degrades_with_notice() {
         let s = sel(false, true, 100_000, 4_096);
         let plan = plan_request(&s, 10, need(false, true, 100)).expect("降级不是错误");
         assert!(!plan.use_reasoning);
         assert!(!plan.notices.is_empty(), "必须提示（不静默）");
-        assert!(
-            plan.notices[0].contains("不支持推理"),
-            "{}",
-            plan.notices[0]
+        assert_eq!(
+            plan.notices[0],
+            Notice::ReasoningDowngraded {
+                model: "m".into()
+            }
         );
+        let zh = plan.notices[0].render(Lang::Zh);
+        assert!(zh.contains("不支持推理"), "{zh}");
+        assert!(zh.contains('m'), "载荷必须带模型名：{zh}");
     }
 
     /// 降级其二：要工具但模型 supportsTools=false ⇒ 降级 + 明确提示（TC-AC4-4）。
@@ -181,11 +225,42 @@ mod tests {
         let s = sel(true, false, 100_000, 4_096);
         let plan = plan_request(&s, 10, need(true, false, 100)).expect("降级不是错误");
         assert!(!plan.use_tools);
-        assert!(
-            plan.notices[0].contains("不支持工具"),
-            "{}",
-            plan.notices[0]
+        assert_eq!(
+            plan.notices[0],
+            Notice::ToolsDowngraded {
+                model: "m".into()
+            }
         );
+        assert!(plan.notices[0].render(Lang::Zh).contains("不支持工具"));
+    }
+
+    /// **T4 守卫（AC-3）**：降级提示三语各自渲染，模型名原样。
+    ///
+    /// ★ 这条是「结构化」的真价值：旧 `Vec<String>` 无论谁消费都只能拿到中文；
+    ///   现在同一个 `Notice` 能按三种语言渲染且载荷不变。
+    #[test]
+    fn t4_notices_render_in_all_three_languages() {
+        for n in [
+            Notice::ReasoningDowngraded {
+                model: "glm-4.6".into(),
+            },
+            Notice::ToolsDowngraded {
+                model: "glm-4.6".into(),
+            },
+        ] {
+            let zh = n.render(Lang::Zh);
+            let en = n.render(Lang::En);
+            let ja = n.render(Lang::Ja);
+            assert_ne!(zh, en, "{n:?}");
+            assert_ne!(zh, ja, "{n:?}");
+            assert_ne!(en, ja, "{n:?}");
+            for s in [&zh, &en, &ja] {
+                assert!(s.contains("glm-4.6"), "载荷必须原样：{s}");
+                assert!(!s.contains("{}"), "残留占位符：{s}");
+            }
+            // 键与 render 同源（单一真源）。
+            assert_eq!(n.key().render(Lang::En, &["glm-4.6"]), en);
+        }
     }
 
     /// 全满足 ⇒ 零提示零降级。

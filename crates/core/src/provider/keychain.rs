@@ -13,24 +13,97 @@ use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Mutex;
 
+use crate::i18n::{Key, Lang};
+
 /// keychain 错误（fail-loud 面）。
+///
+/// # Epic #169 T4：`Display` → `message(lang)`
+///
+/// 旧实现的 `Display` 直接写中文，于是它在 `ProviderError::Keychain { detail }` 里被预拼后
+/// 无法再翻译。现在载荷与模板分开（同 `ThemeError` / `InitError` 判例），`Display` 作为
+/// zh 面无参形态保留（不打断既有调用点）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeychainError {
     /// 条目不存在（delete/显式 get 语义面）。
     NotFound,
     /// security CLI 失败（锁定/权限/IO——原样带 stderr 摘要）。
-    Security(String),
+    Security(SecurityFailure),
     /// F4 值域白名单违规。
-    ValueDomain(String),
+    ValueDomain(ValueDomainError),
+}
+
+/// `security` CLI 失败的 3 类形态（旧实现把子命令名与退出码预拼进 `String`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecurityFailure {
+    /// `security` 无法启动（`{}` = 底层 `io::Error` 的 reason，原样）。
+    Spawn(String),
+    /// 子命令非零退出（子命令名 + 退出码 + stderr 摘要，均原样）。
+    Exit {
+        subcommand: String,
+        code: i32,
+        stderr: String,
+    },
+    /// 被信号终止（无退出码）。
+    Signaled,
+}
+
+/// 值域白名单违规的 3 类语义（旧实现把前缀与原因预拼成一个 `String`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueDomainError {
+    /// `service`/`account` 含非法字符或超长（`{}` = 字段名，原样）。
+    Charset { field: String },
+    /// 密码为空。
+    EmptyPassword,
+    /// 密码以 `-` 开头（`security` CLI 位置参数歧义）。
+    LeadingDash,
+}
+
+impl KeychainError {
+    /// 按语言渲染（**唯一渲染入口**）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            KeychainError::NotFound => Key::KcErrNotFound.get(lang).to_string(),
+            KeychainError::Security(f) => Key::KcErrPrefix.render(lang, &[&f.message(lang)]),
+            KeychainError::ValueDomain(v) => {
+                Key::KcErrValuePrefix.render(lang, &[&v.message(lang)])
+            }
+        }
+    }
+}
+
+impl SecurityFailure {
+    /// 按语言渲染（**唯一渲染入口**）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            SecurityFailure::Spawn(why) => Key::KcErrSpawn.render(lang, &[why]),
+            SecurityFailure::Exit {
+                subcommand,
+                code,
+                stderr,
+            } => Key::KcErrCommand.render(lang, &[subcommand, &code.to_string(), stderr]),
+            SecurityFailure::Signaled => Key::KcErrSignaled.get(lang).to_string(),
+        }
+    }
+}
+
+impl ValueDomainError {
+    /// 按语言渲染（**唯一渲染入口**）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            ValueDomainError::Charset { field } => Key::KcErrCharset.render(lang, &[field]),
+            ValueDomainError::EmptyPassword => Key::KcErrEmptyPassword.get(lang).to_string(),
+            ValueDomainError::LeadingDash => Key::KcErrLeadingDash.get(lang).to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for KeychainError {
+    /// zh 面（无参形态；同 `ThemeError` / `InitError` 判例）。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotFound => write!(f, "keychain 条目不存在"),
-            Self::Security(d) => write!(f, "keychain 操作失败（fail-loud）：{d}"),
-            Self::ValueDomain(d) => write!(f, "keychain 值域违规（F4）：{d}"),
-        }
+        f.write_str(&self.message(Lang::Zh))
     }
 }
 
@@ -65,9 +138,9 @@ fn check_value_domain(kind: &str, part: &str) -> Result<(), KeychainError> {
     if ok {
         Ok(())
     } else {
-        Err(KeychainError::ValueDomain(format!(
-            "{kind} 含非法字符或超长（限 [A-Za-z0-9._-]{{1,128}}）"
-        )))
+        Err(KeychainError::ValueDomain(ValueDomainError::Charset {
+            field: kind.to_string(),
+        }))
     }
 }
 
@@ -99,7 +172,7 @@ impl CredentialStore for MemoryKeychain {
         check_value_domain("service", service)?;
         check_value_domain("account", account)?;
         if password.is_empty() {
-            return Err(KeychainError::ValueDomain("password 不能为空".into()));
+            return Err(KeychainError::ValueDomain(ValueDomainError::EmptyPassword));
         }
         self.map.lock().expect("keychain 锁").insert(
             (service.to_string(), account.to_string()),
@@ -128,7 +201,7 @@ impl MacKeychain {
         Command::new("security")
             .args(args)
             .output()
-            .map_err(|e| KeychainError::Security(format!("security CLI 启动失败：{e}")))
+            .map_err(|e| KeychainError::Security(SecurityFailure::Spawn(e.to_string())))
     }
 }
 
@@ -144,11 +217,12 @@ impl CredentialStore for MacKeychain {
             }
             // 44 = item not found（security CLI 约定）；45/51 等 = 锁定/交互受限 ⇒ fail-loud。
             Some(44) => Ok(None),
-            Some(c) => Err(KeychainError::Security(format!(
-                "find-generic-password 退出码 {c}：{}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))),
-            None => Err(KeychainError::Security("security 被信号终止".into())),
+            Some(c) => Err(KeychainError::Security(SecurityFailure::Exit {
+                subcommand: "find-generic-password".into(),
+                code: c,
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            })),
+            None => Err(KeychainError::Security(SecurityFailure::Signaled)),
         }
     }
 
@@ -156,13 +230,11 @@ impl CredentialStore for MacKeychain {
         check_value_domain("service", service)?;
         check_value_domain("account", account)?;
         if password.is_empty() {
-            return Err(KeychainError::ValueDomain("password 不能为空".into()));
+            return Err(KeychainError::ValueDomain(ValueDomainError::EmptyPassword));
         }
         if password.starts_with('-') {
             // security CLI 以位置参数吃 `-w` 值，前导连字符有歧义——显式拒绝（文档化限制）。
-            return Err(KeychainError::ValueDomain(
-                "password 不得以 '-' 开头（security CLI 限制）".into(),
-            ));
+            return Err(KeychainError::ValueDomain(ValueDomainError::LeadingDash));
         }
         let out = Self::run(&[
             "add-generic-password",
@@ -176,11 +248,12 @@ impl CredentialStore for MacKeychain {
         ])?;
         match out.status.code() {
             Some(0) => Ok(()),
-            Some(c) => Err(KeychainError::Security(format!(
-                "add-generic-password 退出码 {c}：{}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))),
-            None => Err(KeychainError::Security("security 被信号终止".into())),
+            Some(c) => Err(KeychainError::Security(SecurityFailure::Exit {
+                subcommand: "add-generic-password".into(),
+                code: c,
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            })),
+            None => Err(KeychainError::Security(SecurityFailure::Signaled)),
         }
     }
 
@@ -191,11 +264,12 @@ impl CredentialStore for MacKeychain {
         match out.status.code() {
             Some(0) => Ok(()),
             Some(44) => Err(KeychainError::NotFound),
-            Some(c) => Err(KeychainError::Security(format!(
-                "delete-generic-password 退出码 {c}：{}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))),
-            None => Err(KeychainError::Security("security 被信号终止".into())),
+            Some(c) => Err(KeychainError::Security(SecurityFailure::Exit {
+                subcommand: "delete-generic-password".into(),
+                code: c,
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            })),
+            None => Err(KeychainError::Security(SecurityFailure::Signaled)),
         }
     }
 }

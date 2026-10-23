@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::error::ProviderError;
+use super::error::{ConfigErrorKind, ConfigPath, ProviderError};
 
 /// api 形态（§4.5：M1a 仅两种）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,8 +139,8 @@ impl ModelsConfig {
     /// 从文件加载并校验（R13 fail-closed：`apiKey` 非 `$` 引用即错）。
     pub fn load(path: &Path) -> Result<ModelsConfig, ProviderError> {
         let raw = std::fs::read_to_string(path).map_err(|e| ProviderError::Config {
-            what: format!("读取失败（{e}）"),
-            path: path.to_path_buf(),
+            kind: ConfigErrorKind::Read(e.to_string()),
+            path: ConfigPath::File(path.to_path_buf()),
         })?;
         Self::parse(&raw, path)
     }
@@ -148,22 +148,24 @@ impl ModelsConfig {
     /// 从字符串解析并校验（测试友好；`path` 仅用于错误定位）。
     pub fn parse(raw: &str, path: &Path) -> Result<ModelsConfig, ProviderError> {
         let de: ModelsConfigDe = serde_json::from_str(raw).map_err(|e| ProviderError::Config {
-            what: format!("JSON 解析失败（{e}）"),
-            path: path.to_path_buf(),
+            kind: ConfigErrorKind::JsonParse(e.to_string()),
+            path: ConfigPath::File(path.to_path_buf()),
         })?;
         let mut providers = BTreeMap::new();
         for (name, p) in de.providers {
             let api = Api::parse(&p.api).ok_or_else(|| ProviderError::Config {
-                what: format!(
-                    "provider「{name}」的 api=\"{}\" 不受支持（仅 openai-completions / anthropic-messages）",
-                    p.api
-                ),
-                path: path.to_path_buf(),
+                kind: ConfigErrorKind::UnsupportedApi {
+                    provider: name.clone(),
+                    api: p.api.clone(),
+                },
+                path: ConfigPath::File(path.to_path_buf()),
             })?;
             if p.base_url.is_empty() {
                 return Err(ProviderError::Config {
-                    what: format!("provider「{name}」缺 baseUrl"),
-                    path: path.to_path_buf(),
+                    kind: ConfigErrorKind::MissingBaseUrl {
+                        provider: name.clone(),
+                    },
+                    path: ConfigPath::File(path.to_path_buf()),
                 });
             }
             // 红线 R13：apiKey 只接受 `$ENV_VAR` 引用；其余一律拒绝（fail-closed）。
@@ -172,15 +174,18 @@ impl ModelsConfig {
                 Some(s) if s.len() > 1 && s.starts_with('$') => Some(s.clone()),
                 Some(s) => {
                     return Err(ProviderError::CredentialRefused {
-                        path: path.to_path_buf(),
-                        detail: format!("provider「{name}」的 apiKey 形如明文（长度 {}）", s.len()),
+                        path: ConfigPath::File(path.to_path_buf()),
+                        provider: name.clone(),
+                        len: s.len(),
                     });
                 }
             };
             if p.models.is_empty() {
                 return Err(ProviderError::Config {
-                    what: format!("provider「{name}」没有 models"),
-                    path: path.to_path_buf(),
+                    kind: ConfigErrorKind::NoModels {
+                        provider: name.clone(),
+                    },
+                    path: ConfigPath::File(path.to_path_buf()),
                 });
             }
             providers.insert(
@@ -215,8 +220,8 @@ impl ModelsConfig {
         }
         if providers.is_empty() {
             return Err(ProviderError::Config {
-                what: "没有 providers".into(),
-                path: path.to_path_buf(),
+                kind: ConfigErrorKind::NoProviders,
+                path: ConfigPath::File(path.to_path_buf()),
             });
         }
         Ok(ModelsConfig { providers })
@@ -246,21 +251,19 @@ impl ModelsConfig {
             .providers
             .get(provider)
             .ok_or_else(|| ProviderError::Config {
-                what: format!("未知 provider「{provider}」（可用：{}）", {
-                    let names: Vec<&str> = self.providers.keys().map(String::as_str).collect();
-                    names.join("、")
-                }),
-                path: PathBuf::from("<内存配置>"),
+                kind: ConfigErrorKind::UnknownProvider {
+                    provider: provider.to_string(),
+                    available: self.providers.keys().cloned().collect(),
+                },
+                path: ConfigPath::InMemory,
             })?;
         let m = p.models.get(model).ok_or_else(|| ProviderError::Config {
-            what: format!(
-                "provider「{provider}」下未知模型「{model}」（可用：{}）",
-                {
-                    let names: Vec<&str> = p.models.keys().map(String::as_str).collect();
-                    names.join("、")
-                }
-            ),
-            path: PathBuf::from("<内存配置>"),
+            kind: ConfigErrorKind::UnknownModel {
+                provider: provider.to_string(),
+                model: model.to_string(),
+                available: p.models.keys().cloned().collect(),
+            },
+            path: ConfigPath::InMemory,
         })?;
         let api_key = match &p.api_key_ref {
             None => None,
@@ -276,7 +279,11 @@ impl ModelsConfig {
                             Ok(found) => found,
                             Err(e) => {
                                 return Err(ProviderError::Keychain {
-                                    detail: format!("读取 {var}（provider {provider}）：{e}"),
+                                    context: super::error::KeychainContext::Lookup {
+                                        var: var.to_string(),
+                                        provider: provider.to_string(),
+                                        reason: Box::new(e),
+                                    },
                                 });
                             }
                         },
@@ -320,7 +327,7 @@ pub fn default_models_path(home: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::provider::keychain::{
-        CredentialStore, KeychainError, MemoryKeychain, SERVICE_DEFAULT,
+        CredentialStore, KeychainError, MemoryKeychain, SecurityFailure, SERVICE_DEFAULT,
     };
 
     /// TC-C2-2（#101 AC-2/C-1）：ENV > keychain 优先级 + fail-loud + M1a 零变化。
@@ -352,13 +359,15 @@ mod tests {
         struct LockedStore;
         impl CredentialStore for LockedStore {
             fn get(&self, _s: &str, _a: &str) -> Result<Option<String>, KeychainError> {
-                Err(KeychainError::Security("keychain locked（模拟）".into()))
+                Err(KeychainError::Security(SecurityFailure::Spawn(
+                    "keychain locked（模拟）".into(),
+                )))
             }
             fn set(&self, _s: &str, _a: &str, _p: &str) -> Result<(), KeychainError> {
-                Err(KeychainError::Security("unused".into()))
+                Err(KeychainError::Security(SecurityFailure::Signaled))
             }
             fn delete(&self, _s: &str, _a: &str) -> Result<(), KeychainError> {
-                Err(KeychainError::Security("unused".into()))
+                Err(KeychainError::Security(SecurityFailure::Signaled))
             }
         }
         let e2 = cfg

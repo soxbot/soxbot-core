@@ -525,7 +525,7 @@ mod tests {
             ) -> Result<ChatStream, ProviderError> {
                 Err(ProviderError::Network {
                     url: "mock".into(),
-                    detail: "模拟错误".into(),
+                    detail: crate::provider::error::NetworkDetail::Transport("模拟错误".into()),
                 })
             }
         }

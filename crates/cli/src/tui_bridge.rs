@@ -125,6 +125,23 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         } => UiAction::Push(format!(
             "📦 已压缩（{est_before}→{est_after} token，保留 {kept_messages} 条）"
         )),
+        // #169 T4：能力降级提示（ADR-018 不静默）。
+        //
+        // ★ 这里修的是一个**既有真缺陷**：`Plan.notices` 从 #77 起就产出，但生产路径
+        //   从未消费（`run.rs` 只读 `use_reasoning`/`use_tools`）⇒ `supportsTools: false`
+        //   的模型**静默**变成纯文本对话。本臂把提示真正推给用户。
+        //   载荷是结构化 `Notice`（键 + 原样模型名），按**生效语言**渲染
+        //   （`tui_style::lang()`，与渲染层其余取词同源）。
+        RunEvent::Notices { notices } => {
+            let lang = crate::tui_style::lang();
+            let mut lines = String::new();
+            for n in notices {
+                lines.push_str("⚠ ");
+                lines.push_str(&n.render(lang));
+                lines.push('\n');
+            }
+            UiAction::Push(lines)
+        }
     }
 }
 
@@ -270,5 +287,43 @@ mod tests {
                 UiAction::Ignored
             );
         }
+    }
+
+    /// #169 T4：能力降级提示按**生效语言**渲染（不得恒中文），且模型名原样。
+    ///
+    /// ★ 变异验证：把 `n.render(lang)` 改成 `n.render(Lang::Zh)` ⇒ 本条红。
+    #[test]
+    fn t4_notices_render_in_the_active_language() {
+        use soxbot_core::i18n::Lang;
+        use soxbot_core::provider::capability::Notice;
+
+        let ev = RunEvent::Notices {
+            notices: vec![Notice::ToolsDowngraded {
+                model: "glm-4.6".into(),
+            }],
+        };
+        // 三个语种各测一遍：`tui_style` 是全局态，测试里显式置位再断言。
+        for (lang, marker) in [
+            (Lang::Zh, "不支持工具"),
+            (Lang::En, "does not support tool calling"),
+            (Lang::Ja, "ツール呼び出しに未対応"),
+        ] {
+            crate::tui_style::set_lang(lang);
+            let a = translate_run_event(&ev, &TuiState::Thinking);
+            let UiAction::Push(line) = a else {
+                panic!("期望 Push，得到 {a:?}");
+            };
+            assert!(line.contains(marker), "{lang}: {line}");
+            assert!(line.contains("glm-4.6"), "载荷必须原样：{line}");
+            // 不得串味：en 面不得含汉字。
+            if lang == Lang::En {
+                assert!(
+                    !line.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                    "en 面不得含汉字：{line}"
+                );
+            }
+        }
+        // 复原（避免污染同批次其他测试的全局态）。
+        crate::tui_style::set_lang(Lang::Zh);
     }
 }

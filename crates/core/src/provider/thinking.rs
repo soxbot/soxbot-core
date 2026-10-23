@@ -25,6 +25,9 @@
 //!
 //! `None` = **不发任何思考字段**（= 内置档 = `off`）。这不是「假 off」：wire 上确实没有该字段。
 
+use crate::i18n::{Key, Lang};
+use crate::provider::error::CapabilityErrorKind;
+
 /// 档位全集（**强度递增**；顺序与 pi `EXTENDED_THINKING_LEVELS` 一致）。
 pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -57,7 +60,7 @@ pub const MIN_ANSWER_TOKENS: u64 = 1024;
 
 impl ThinkingLevel {
     /// 解析档位（值域 = [`THINKING_LEVELS`]；非法值 ⇒ 可操作错误）。
-    pub fn parse(raw: &str) -> Result<ThinkingLevel, String> {
+    pub fn parse(raw: &str) -> Result<ThinkingLevel, ThinkingLevelError> {
         match raw {
             "off" => Ok(ThinkingLevel::Off),
             "minimal" => Ok(ThinkingLevel::Minimal),
@@ -66,10 +69,9 @@ impl ThinkingLevel {
             "high" => Ok(ThinkingLevel::High),
             "xhigh" => Ok(ThinkingLevel::Xhigh),
             "max" => Ok(ThinkingLevel::Max),
-            other => Err(format!(
-                "档位非法：{other}——可用：{}",
-                THINKING_LEVELS.join("|")
-            )),
+            other => Err(ThinkingLevelError {
+                raw: other.to_string(),
+            }),
         }
     }
 
@@ -136,21 +138,53 @@ impl ThinkingLevel {
     /// - `off` ⇒ `Ok(None)`（不发 `thinking`）。
     /// - **装不下 ⇒ `Err`**（fail-loud，不静默越界）：`max_tokens` 必须 >
     ///   `MIN_ANSWER_TOKENS`，且余量必须 ≥ `MIN_ANSWER_TOKENS`（否则连最小预算 1024 都摆不下）。
-    pub fn anthropic_budget_for(self, max_tokens: u64) -> Result<Option<u64>, String> {
+    pub fn anthropic_budget_for(
+        self,
+        max_tokens: u64,
+    ) -> Result<Option<u64>, CapabilityErrorKind> {
         let Some(table) = self.anthropic_budget() else {
             return Ok(None);
         };
         let room = max_tokens.saturating_sub(MIN_ANSWER_TOKENS);
         let floor = THINKING_BUDGETS[0].1; // minimal = 1024（api 侧硬下限）
         if room < floor {
-            return Err(format!(
-                "max_tokens {max_tokens} 装不下思考预算：需至少 {}（思考 {floor} + 正文留白 {MIN_ANSWER_TOKENS}）——请调大 max_tokens 或将档位设为 off",
-                floor + MIN_ANSWER_TOKENS
-            ));
+            return Err(CapabilityErrorKind::ThinkingBudget {
+                max_tokens,
+                needed: floor + MIN_ANSWER_TOKENS,
+                budget: floor,
+                headroom: MIN_ANSWER_TOKENS,
+            });
         }
         Ok(Some(table.min(room)))
     }
 }
+
+/// 档位解析失败（Epic #169 T4：`Result<_, String>` → 结构化错误体）。
+///
+/// 载荷 = **原样输入串**（不翻译：那是用户敲进来的东西）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinkingLevelError {
+    /// 原样输入（不翻译）。
+    pub raw: String,
+}
+
+impl ThinkingLevelError {
+    /// 按语言渲染（**唯一多语言渲染入口**）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        let levels = THINKING_LEVELS.join("|");
+        Key::ProvErrThinkingLevelInvalid.render(lang, &[&self.raw, &levels])
+    }
+}
+
+impl std::fmt::Display for ThinkingLevelError {
+    /// zh 面（无参形态；同 `ThemeError` / `InitError` / `ProviderError` 判例）。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::Zh))
+    }
+}
+
+impl std::error::Error for ThinkingLevelError {}
 
 #[cfg(test)]
 mod tests {
@@ -175,7 +209,9 @@ mod tests {
     #[test]
     fn t126_bad_level_is_an_error() {
         let e = ThinkingLevel::parse("HIGH").expect_err("大小写敏感：HIGH 非法");
-        assert!(e.contains("HIGH") && e.contains("off"), "{e}");
+        let zh = e.message(Lang::Zh);
+        assert!(zh.contains("HIGH") && zh.contains("off"), "{zh}");
+        assert_eq!(e.raw, "HIGH", "载荷 = 原样输入串");
         assert!(ThinkingLevel::parse("").is_err());
         assert!(ThinkingLevel::parse("ultra").is_err());
     }
@@ -243,7 +279,16 @@ mod tests {
         let e = ThinkingLevel::High
             .anthropic_budget_for(1_500)
             .expect_err("必须 fail-loud");
-        assert!(e.contains("1500") && e.contains("2048"), "{e}");
+        // T4：错误体结构化 ⇒ 断言载荷（数字）而非中文串；三语都能渲染。
+        let err = crate::provider::error::ProviderError::Capability {
+            model: "m".into(),
+            kind: e.clone(),
+        };
+        for lang in Lang::ALL {
+            let s = err.message(lang);
+            assert!(s.contains("1500") && s.contains("2048"), "{lang}: {s}");
+            assert!(!s.contains("{}"), "残留占位符：{s}");
+        }
         // 边界：正好 2048 ⇒ room=1024 = 最小预算 ⇒ 可发。
         assert_eq!(
             ThinkingLevel::High.anthropic_budget_for(2_048),

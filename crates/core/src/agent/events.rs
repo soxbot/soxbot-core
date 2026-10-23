@@ -120,6 +120,23 @@ pub enum RunEvent {
         kept_messages: usize,
         compact_cost_tokens: u64,
     },
+    /// **能力降级提示**（Epic #169 T4 修复的**真缺陷**：`Plan.notices` 此前算完就丢）。
+    ///
+    /// # 修的是什么
+    ///
+    /// `plan_request` 从 #77 起就产出「模型不支持推理/工具 ⇒ 本次已降级」两条提示，
+    /// 但**生产路径从未消费它们**：`agent/run.rs` 只读 `plan.use_reasoning` /
+    /// `plan.use_tools`，`notices` 算完即丢；全仓唯一读点是 `capability.rs` 的单元测试。
+    /// 后果：`supportsTools: false` 的模型会**静默变成纯文本对话** —— 用户看到的是
+    /// 「模型不调工具」而不是「工具被降级了」，违反 ADR-018「不静默」。
+    ///
+    /// # 为什么是事件而不是 `String`
+    ///
+    /// 载荷是结构化的 [`crate::provider::capability::Notice`]（键 + 原样模型名），
+    /// 呈现层按**生效语言**渲染（旧形态是预拼中文串，`lang=en` 时必然半翻译）。
+    Notices {
+        notices: Vec<crate::provider::capability::Notice>,
+    },
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。

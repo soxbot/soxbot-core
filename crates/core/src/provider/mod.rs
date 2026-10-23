@@ -15,15 +15,21 @@ pub mod keychain;
 pub mod stream_contract;
 pub mod thinking;
 
-pub use capability::{Plan, RequestNeed, estimate_tokens, plan_request};
+pub use capability::{Notice, Plan, RequestNeed, estimate_tokens, plan_request};
 pub use client::{
     AnthropicMessages, ChatMessage, ChatRequest, ChatStream, ChatTransport, OpenAiCompletions,
     StreamEvent, TimeoutBudget,
 };
 pub use config::{Api, ModelDef, ModelsConfig, Provider, SelectedModel, default_models_path};
-pub use error::ProviderError;
+pub use error::{
+    CapabilityErrorKind, ConfigErrorKind, ConfigPath, KeychainContext, NetworkDetail, ProviderError,
+    SseApi,
+};
+pub use keychain::{KeychainError, SecurityFailure, ValueDomainError};
 pub use stream_contract::{DeliveryGoal, InvalidReason, StreamVerdict, classify};
-pub use thinking::{MIN_ANSWER_TOKENS, THINKING_BUDGETS, THINKING_LEVELS, ThinkingLevel};
+pub use thinking::{
+    MIN_ANSWER_TOKENS, THINKING_BUDGETS, THINKING_LEVELS, ThinkingLevel, ThinkingLevelError,
+};
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "provider";
@@ -63,7 +69,10 @@ mod tests {
         assert_eq!(req.max_output_tokens, 1);
         let events = [StreamEvent::TextDelta("x".into())];
         assert!(matches!(events[0], StreamEvent::TextDelta(_)));
-        let err = ProviderError::Sse { detail: "t".into() };
+        let err = ProviderError::Sse {
+            api: SseApi::OpenAi,
+            detail: "t".into(),
+        };
         assert!(err.to_string().contains("流式"));
         // 两个传输实现可构造（Default + new 一致）。
         let _: OpenAiCompletions = OpenAiCompletions::default();
