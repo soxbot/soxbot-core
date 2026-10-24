@@ -5467,7 +5467,14 @@ mod tests {
             // 与「本帧有无活动」无关。
             // **R3 纪律**：兜底**不得**静默返回 CtrlC——那会把「循环不前进」伪装成
             // 测试正常结束（弱化门禁）。触发兜底即**明确失败**并说明是哪个预算。
-            if self.exit_when_idle && self.created.elapsed() >= IDLE_EXIT.hard_limit {
+            // **#167 S6（R3 收尾遗漏）**：兜底**不得**被 `exit_when_idle` 短路。
+            // 旧实现写作 `if self.exit_when_idle && ...`，而全仓有 **12 个测试**用
+            // `MockBackend::new(keys, false)` 构造（`exit_when_idle=false`，约 336 行），
+            // 它们**一个都没有兜底** ⇒ 与 #168 F3 注释所声明的「与「本帧有无活动」
+            // 无关」直接矛盾，正好漏掉「测试自身无限等待」这一类失效形态。
+            // `exit_when_idle` 的语义是「**空闲时是否自动收尾**」，与「**任何情况下
+            // 不许无限等**」是两件事：后者是测试基础设施的硬约束，必须无条件成立。
+            if self.created.elapsed() >= IDLE_EXIT.hard_limit {
                 self.hard_limit_hits
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // 失败信息本身必须**可诊断**：只报「超时」等于什么都没说（#167 S1 的
@@ -12655,6 +12662,48 @@ mod tc_tsf_guard_tests {
                 panic!("兜底不得静默返回 CtrlC——那会把「循环不前进」伪装成正常结束（R3）")
             }
             Ok(other) => panic!("hard_limit 到点必须判失败，实际：{other:?}"),
+        }
+    }
+
+    /// **#167 S6**：兜底**必须覆盖 `exit_when_idle=false`** 的构造。
+    ///
+    /// 全仓 12 个测试用 `MockBackend::new(keys, false)`（约 336 行）。旧实现把
+    /// `hard_limit` 检查写成 `if self.exit_when_idle && ...` ⇒ 这 12 个测试**全部**
+    /// 没有兜底，与 #168 F3「与「本帧有无活动」无关」的声明矛盾。
+    /// 判据：把 `created` 拨过 `hard_limit` 后，`false` 构造**同样**必须 fail loud。
+    #[test]
+    fn tc_tsf_3_b_hard_limit_covers_exit_when_idle_false() {
+        for exit_when_idle in [true, false] {
+            let mut backend = MockBackend::new(Vec::new(), exit_when_idle);
+            backend.created =
+                std::time::Instant::now() - (IDLE_EXIT.hard_limit + Duration::from_secs(1));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                backend.poll_key(Duration::ZERO)
+            }));
+            match r {
+                Err(p) => {
+                    let msg = p
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                        .unwrap_or_default();
+                    assert!(
+                        msg.contains("hard_limit"),
+                        "exit_when_idle={exit_when_idle} 兜底信息须点明 hard_limit：{msg}"
+                    );
+                }
+                Ok(other) => panic!(
+                    "exit_when_idle={exit_when_idle} 到点必须 fail loud（不得无限等、\
+                     也不得静默返回 CtrlC），实际：{other:?}"
+                ),
+            }
+            assert_eq!(
+                backend
+                    .hard_limit_hits
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "exit_when_idle={exit_when_idle} 兜底应恰好触发一次"
+            );
         }
     }
 

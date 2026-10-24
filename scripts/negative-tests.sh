@@ -1554,6 +1554,71 @@ else
   ko "TC-13-3 无法构造回退环境（$T13/bin/sleep 不可执行）"
 fi
 
+# TC-13-9（#167 S6）超时**必须整组回收**——不得让孙进程孤儿化
+#
+# 缺陷现场：`negative-tests.sh` 用 1800s 包 `cargo llvm-cov`。旧实现超时只
+# `kill "$child"`（直接子进程 = cargo），真正在跑的测试二进制变成孤儿继续空转
+# ⇒ 门禁"以为收完了"、用户看到「一直没结果」。本机实测曾积压 4 个 5 小时前的
+# 孤儿 `soxbot_cli-*`（ppid=1），即历次超时的残骸。
+#
+# 判据必须**反向对照**：证明「掐掉修复 ⇒ 残留 > 0」，否则本断言可能是恒真
+# （例如用了错误的匹配模式，或孙进程根本没被起出来）。
+TOK13="zz13tok$$"
+rc13_9=0
+if [ -f "$WT13" ]; then
+  # ① 修复后：超时必须把孙进程一并收掉
+  "$WT13" 1 /bin/bash -c "/bin/bash -c 'sleep 1301' & sleep 1301" >/dev/null 2>&1 || true
+  # 给信号一点落地时间
+  deadline13=0
+  while [ "$deadline13" -lt 20 ]; do
+    n13=$(ps -eo command= | grep -c "^sleep 1301\$")
+    [ "$n13" -eq 0 ] && break
+    sleep 0.5
+    deadline13=$((deadline13 + 1))
+  done
+  n13=$(ps -eo command= | grep -c "^sleep 1301\$")
+  # ② 反向对照：不带 `set -m` 的同形包装（= 旧实现语义）必须泄漏
+  leak13=0
+  /bin/bash -c '"$@" & child=$!; e=0; while [ "$e" -lt 1 ]; do kill -0 "$child" 2>/dev/null || exit 0; sleep 1; e=$((e+1)); done; kill -TERM "$child" 2>/dev/null || true; sleep 1; kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true' _ \
+    /bin/bash -c "/bin/bash -c 'sleep 1302' & sleep 1302" >/dev/null 2>&1 || true
+  sleep 0.5
+  leak13=$(ps -eo command= | grep -c "^sleep 1302\$")
+  pkill -f '^sleep 130[12]$' 2>/dev/null || true
+  if [ "$n13" -eq 0 ] && [ "$leak13" -gt 0 ]; then
+    ok "TC-13-9 超时整组回收（修复后残留 0；旧实现反向对照残留 ${leak13} ⇒ 断言非恒真）"
+  else
+    rc13_9=1
+    ko "TC-13-9 整组回收未成立（修复后残留=${n13} 期望 0；反向对照残留=${leak13} 期望 >0）"
+  fi
+else
+  ko "TC-13-9 缺少 scripts/run-with-timeout.sh"
+fi
+
+# TC-13-10（#167 S6）超时包装**不得往 stderr 灌噪音**，且被包装命令的 stderr 必须原样透传
+#
+# 缺陷现场：修 TC-13-9 时引入 `set -m`，bash 随即在作业被杀时往**自己的** stderr
+# 打 `line N: PID Terminated: 15 "$@"`。而门禁日志正是 #167 的核心产出物
+# （S1 把 `2>/dev/null` 换成落盘就是为了让失败可诊断）——再灌噪音等于抵消 S1。
+# 修法是 fd 分离（真实 stderr → fd3 交给子进程，bash 自用 stderr 关掉）。
+# 两个方向都必须断言，防「把 stderr 整个关掉」这种伪修复。
+if [ -f "$WT13" ]; then
+  noisy13=0
+  : >"$T13/n1.log"
+  "$WT13" 1 sleep 1303 >/dev/null 2>"$T13/n1.log" || true
+  [ -s "$T13/n1.log" ] && noisy13=1
+  # 透传方向：子进程写到 stderr 的内容必须真的到 stderr（两种路径都测）
+  got13a="$("$WT13" 10 /bin/sh -c 'echo P13OK >&2' 2>&1 >/dev/null || true)"
+  got13b="$("$WT13" 1 /bin/sh -c 'echo P13TO >&2; sleep 1304' 2>&1 >/dev/null || true)"
+  pkill -f '^sleep 130[34]$' 2>/dev/null || true
+  if [ "$noisy13" -eq 0 ] && [ "$got13a" = "P13OK" ] && [ "$got13b" = "P13TO" ]; then
+    ok "TC-13-10 超时包装 stderr 洁净（噪音 0）+ 子进程 stderr 双路径透传（OK/TO）"
+  else
+    ko "TC-13-10 stderr 纪律未成立（噪音=${noisy13} 期望 0；透传=[${got13a}]/[${got13b}] 期望 P13OK/P13TO）"
+  fi
+else
+  ko "TC-13-10 缺少 scripts/run-with-timeout.sh"
+fi
+
 # TC-13-4（AC-D2）workflow.md 四处逐字断言：标题 + 条款 A + 条款 B + 例外
 d13_4=0
 grep -q "非交互与自动化" "$WF13" || d13_4=1
