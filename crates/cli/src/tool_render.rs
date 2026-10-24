@@ -456,8 +456,18 @@ mod tests {
     }
 
     /// 调用行：逐工具摘要照 pi 表（表驱动）。
+    ///
+    /// ★ **必须持全局锁**（本片补）：`call_text` 的 `fs_patch` 分支经
+    ///   `Key::ToolFsPatchCount.render(tui_style::lang(), …)` 读**全局语言态**。
+    ///   旧版不持锁 ⇒ 与任何 `set_lang(En/Ja)` 的测试并发时随机构红。
+    ///
+    /// 实证（本片确定性验证，非概率推断）：临时探针在 `set_lang(Lang::En)` 后调用
+    /// `call_text("fs_patch", {edits:[{path:"a"}]})`，输出 `"fs_patch 1 edits"`；
+    /// 而本测试期望 zh 面 `"fs_patch 1 处"` ⇒ 一旦被污染**必然**红。
+    /// `t_i18n_render_running_suffix_follows_lang_switch` 就是持锁置 `En` 的那个测试。
     #[test]
     fn tui4_call_text_per_tool() {
+        let _g = crate::tui_style::test_lock_globals();
         let home = Some("/home/ux");
         let cases: Vec<(&str, Value, &str)> = vec![
             ("bash", json!({"command": "pwd"}), "$ pwd"),

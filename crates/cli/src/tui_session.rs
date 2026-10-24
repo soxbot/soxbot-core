@@ -2812,9 +2812,14 @@ pub fn run_tui(
         // 直接丢弃（无需 join——与 outcome 通道同口径）。
         if let Ok(res) = compact_rx.try_recv() {
             match res {
-                Ok(r) => sb.push(&format!(
-                    "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",
-                    r.est_tokens_before, r.est_tokens_after, r.kept_messages, r.compact_cost_tokens,
+                Ok(r) => sb.push(&soxbot_core::i18n::Key::CompactDoneDetailed.render(
+                    crate::tui_style::lang(),
+                    &[
+                        &r.est_tokens_before.to_string(),
+                        &r.est_tokens_after.to_string(),
+                        &r.kept_messages.to_string(),
+                        &r.compact_cost_tokens.to_string(),
+                    ],
                 )),
                 Err(e) => sb.push(&format!("✘ 压缩失败：{e}\n")),
             }

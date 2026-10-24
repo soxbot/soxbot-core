@@ -6,6 +6,7 @@
 //! - **fail-closed**：spawn 失败/协议违规/对端 error/Io 断裂全部显式化（`McpError`），
 //!   上层据此「工具不注册+警告」，不静默半注册。
 
+use crate::i18n::{Key, Lang};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -14,25 +15,202 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// MCP 客户端错误面（一切异常显式化——诚实回显原料）。
+///
+/// # 为什么载荷是枚举而不是 `String`（T4 裁定 A）
+///
+/// 旧形态的 `Protocol(String)` / `Io(String)` 载荷是**我方在构造点预拼的中文串**
+/// （`format!("写入失败：{e}")`、`format!("{path}：{e}")` …）。一旦外层模板按语言取词，
+/// `lang=en` 就会产出「英文前缀 + 中文正文」——正是 §23.2 判例明禁的半翻译。
+///
+/// 故载荷拆成 [`McpProtoKind`] / [`McpIoKind`]：**模板归文案表，底层原因原样不译**。
+/// 这与 `ProviderError` 的 `ConfigErrorKind` / `CapabilityErrorKind` 同构。
 #[derive(Debug)]
 pub enum McpError {
-    /// 子进程 spawn 失败（路径不存在/不可执行——带原因摘要）。
-    Spawn(String),
-    /// 协议违规（非 JSON 行/缺字段/错 id 配对——带原始行摘要）。
-    Protocol(String),
+    /// 子进程 spawn 失败（路径 + 底层 io 原因，均原样）。
+    Spawn {
+        /// 可执行路径（原样）。
+        path: String,
+        /// 底层 io 原因（原样）。
+        reason: String,
+    },
+    /// 协议违规（[`McpProtoKind`] 携带原始行摘要/名字等原样载荷）。
+    Protocol(McpProtoKind),
     /// 对端返回 JSON-RPC error 对象（code+message 原样透传）。
+    ///
+    /// `message` 为空串 ⇒ 对端 error 对象缺 `message` 字段（渲染时用
+    /// [`Key::McpRpcNoMessage`] 兜底，不再把中文兜底塞进载荷）。
     Rpc(i64, String),
-    /// I/O 失败（管道断裂/对端 EOF——进程生命周期面）。
-    Io(String),
+    /// I/O 失败（[`McpIoKind`] 携带底层 io 原因等原样载荷）。
+    Io(McpIoKind),
+}
+
+/// MCP I/O 失败类别（模板归文案表，底层 reason 原样）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpIoKind {
+    /// stdin 句柄不可取。
+    StdinUnavailable,
+    /// stdout 句柄不可取。
+    StdoutUnavailable,
+    /// 写管道失败（底层 io reason，原样）。
+    WriteFailed(String),
+    /// 读管道失败（底层 io reason，原样）。
+    ReadFailed(String),
+    /// 读超时（超时时长文本，原样）。
+    ReadTimeout(String),
+    /// 对端关闭（EOF）。
+    PeerClosed,
+    /// 客户端互斥锁中毒。
+    ClientLockPoisoned,
+    /// 连接互斥锁中毒。
+    ConnLockPoisoned,
+    /// 已注册条目找不到对应连接（server 名，原样）。
+    ServerConnMissing(String),
+}
+
+/// MCP 协议违规类别（模板归文案表，行摘要/名字等原样）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpProtoKind {
+    /// 非 JSON 行（解析原因 + 原始行）。
+    NotJson {
+        /// 解析器给的原因（原样）。
+        reason: String,
+        /// 原始行（原样）。
+        line: String,
+    },
+    /// 响应缺 `result` 字段（原始行，原样）。
+    MissingResult {
+        /// 原始行（原样）。
+        line: String,
+    },
+    /// `tools/list` 响应缺 `tools` 数组。
+    ToolsListMissingArray,
+    /// `tools[]` 项缺 `name` 字段。
+    ToolMissingName,
+    /// 重复 server 名（S4 诚实拒）。
+    DuplicateServer {
+        /// server 名（原样）。
+        name: String,
+    },
+    /// 未注册的 MCP 工具名。
+    ToolNotRegistered {
+        /// 完整前缀名（原样）。
+        prefixed: String,
+    },
+}
+
+impl McpIoKind {
+    /// 文案键 + 载荷（**单一真源**）。
+    fn key_and_args(&self) -> (Key, Vec<&str>) {
+        match self {
+            Self::StdinUnavailable => (Key::McpIoStdinUnavailable, vec![]),
+            Self::StdoutUnavailable => (Key::McpIoStdoutUnavailable, vec![]),
+            Self::WriteFailed(d) => (Key::McpIoWriteFailed, vec![d]),
+            Self::ReadFailed(d) => (Key::McpIoReadFailed, vec![d]),
+            Self::ReadTimeout(d) => (Key::McpIoReadTimeout, vec![d]),
+            Self::PeerClosed => (Key::McpIoPeerClosed, vec![]),
+            Self::ClientLockPoisoned => (Key::McpIoClientLockPoisoned, vec![]),
+            Self::ConnLockPoisoned => (Key::McpIoConnLockPoisoned, vec![]),
+            Self::ServerConnMissing(s) => (Key::McpIoServerConnMissing, vec![s]),
+        }
+    }
+}
+
+impl McpProtoKind {
+    /// 文案键 + 载荷（**单一真源**）。
+    fn key_and_args(&self) -> (Key, Vec<&str>) {
+        match self {
+            Self::NotJson { reason, line } => (Key::McpProtoNotJson, vec![reason, line]),
+            Self::MissingResult { line } => (Key::McpProtoMissingResult, vec![line]),
+            Self::ToolsListMissingArray => (Key::McpProtoToolsListMissingArray, vec![]),
+            Self::ToolMissingName => (Key::McpProtoToolMissingName, vec![]),
+            Self::DuplicateServer { name } => (Key::McpProtoDuplicateServer, vec![name]),
+            Self::ToolNotRegistered { prefixed } => (Key::McpProtoToolNotRegistered, vec![prefixed]),
+        }
+    }
+}
+
+impl McpError {
+    /// 按语言渲染（**唯一多语言渲染入口**；`Display` 仍渲染 zh 面，见下）。
+    ///
+    /// 载荷（路径 / 底层 io reason / 原始行 / code / 对端 message）一律**原样透传**——
+    /// 它们是底层事实与对端报文，翻译它们就是伪造证据。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::Spawn { path, reason } => Key::McpErrSpawn.render(lang, &[path, reason]),
+            Self::Protocol(k) => {
+                let (key, args) = k.key_and_args();
+                // ★ 内层先渲染（同语言），**外层再套 `MCP 协议违规：` 模板** ——
+                //   同一条链必须同一种语言；不套外层就丢前缀（zh 面会与迁移前不一致）。
+                Key::McpErrProtocol.render(lang, &[&key.render(lang, &args)])
+            }
+            Self::Rpc(code, msg) => {
+                let text = if msg.is_empty() {
+                    Key::McpRpcNoMessage.render(lang, &[])
+                } else {
+                    msg.clone()
+                };
+                Key::McpErrRpc.render(lang, &[&code.to_string(), &text])
+            }
+            Self::Io(k) => {
+                let (key, args) = k.key_and_args();
+                // ★ 同上：外层保留 `MCP I/O：` 前缀（zh 面逐字节不变）。
+                Key::McpErrIo.render(lang, &[&key.render(lang, &args)])
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for McpError {
+    /// ★ 恒渲染 **zh** 面：`Display` 的消费点（`/mcp`、rpc 契约兜底）周围前缀仍是中文，
+    ///   若随 `lang` 变化会出现「中文前缀 + 英文错误体」的半翻译行（§23.2 判例）。
+    ///   需要多语言时走 [`McpError::message`]。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::Zh))
+    }
+}
+
+/// MCP 装配警告（T4：从**预拼中文串**改为**结构化键 + 载荷**）。
+///
+/// # 为什么必须结构化
+///
+/// 旧形态是 `Vec<String>`，警告在产出点（`spawn_all` / `build_with_mcp`）就铸成中文；
+/// 而它有**三个**消费点（`main.rs` stderr、`runtime/run.rs` stderr、`/view-prompt`
+/// 注记），其中两个在 `lang=en` 时必须出英文 —— 预拼串做不到。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpWarning {
+    /// 池内前缀重复（`prefixed` 工具名 + `server` 名，均原样）。
+    PrefixConflict {
+        /// 完整工具名（`mcp_{server}_{tool}`）。
+        prefixed: String,
+        /// server 名。
+        server: String,
+    },
+    /// 与 native 工具撞名（工具名原样）。
+    NativeConflict {
+        /// 冲突的工具名。
+        name: String,
+    },
+}
+
+impl McpWarning {
+    /// 文案键（**单一真源**：`render` 与扫描门禁共用）。
+    #[must_use]
+    pub fn key(&self) -> Key {
         match self {
-            Self::Spawn(d) => write!(f, "MCP spawn 失败：{d}"),
-            Self::Protocol(d) => write!(f, "MCP 协议违规：{d}"),
-            Self::Rpc(code, msg) => write!(f, "MCP 对端错误（code={code}）：{msg}"),
-            Self::Io(d) => write!(f, "MCP I/O：{d}"),
+            McpWarning::PrefixConflict { .. } => Key::McpWarnPrefixConflict,
+            McpWarning::NativeConflict { .. } => Key::McpWarnNativeConflict,
+        }
+    }
+
+    /// 按语言渲染（**唯一渲染入口**）。
+    #[must_use]
+    pub fn render(&self, lang: Lang) -> String {
+        match self {
+            McpWarning::PrefixConflict { prefixed, server } => {
+                self.key().render(lang, &[prefixed, server])
+            }
+            McpWarning::NativeConflict { name } => self.key().render(lang, &[name]),
         }
     }
 }
@@ -98,11 +276,11 @@ impl ChildTransport {
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| McpError::Io("stdin 不可取（未以 piped 打开）".into()))?;
+            .ok_or(McpError::Io(McpIoKind::StdinUnavailable))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| McpError::Io("stdout 不可取（未以 piped 打开）".into()))?;
+            .ok_or(McpError::Io(McpIoKind::StdoutUnavailable))?;
         // 读侧独立线程：阻塞 read_line 不再拖住调用方；超时由 recv_timeout 承载。
         // 线程在 EOF/对端写错误/接收端 Drop 后退出；Drop 兜底 kill 子进程 ⇒ 线程必然终结。
         let (tx, rx) = std::sync::mpsc::channel();
@@ -134,19 +312,18 @@ impl McpTransport for ChildTransport {
             .write_all(line.as_bytes())
             .and_then(|_| self.stdin.write_all(b"\n"))
             .and_then(|_| self.stdin.flush())
-            .map_err(|e| McpError::Io(format!("写入失败：{e}")))
+            .map_err(|e| McpError::Io(McpIoKind::WriteFailed(e.to_string())))
     }
 
     fn read_line(&mut self) -> Result<String, McpError> {
         match self.lines.recv_timeout(mcp_io_timeout()) {
             Ok(Ok(line)) => Ok(line),
-            Ok(Err(e)) => Err(McpError::Io(format!("读取失败：{e}"))),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(McpError::Io(format!(
-                "MCP 读超时（{:?} 无响应——fail-closed）",
-                mcp_io_timeout()
-            ))),
+            Ok(Err(e)) => Err(McpError::Io(McpIoKind::ReadFailed(e.to_string()))),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(McpError::Io(
+                McpIoKind::ReadTimeout(format!("{:?}", mcp_io_timeout())),
+            )),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                Err(McpError::Io("对端关闭（EOF）".into()))
+                Err(McpError::Io(McpIoKind::PeerClosed))
             }
         }
     }
@@ -190,8 +367,12 @@ impl<T: McpTransport> McpClient<T> {
             if trimmed.is_empty() {
                 continue;
             }
-            let v: Value = serde_json::from_str(trimmed)
-                .map_err(|e| McpError::Protocol(format!("非 JSON 行：{e}｜行：{trimmed}")))?;
+            let v: Value = serde_json::from_str(trimmed).map_err(|e| {
+                McpError::Protocol(McpProtoKind::NotJson {
+                    reason: e.to_string(),
+                    line: trimmed.to_string(),
+                })
+            })?;
             // 通知（无 id）跳过——S4 仅消费响应。
             let Some(vid) = v.get("id").and_then(Value::as_u64) else {
                 continue;
@@ -201,17 +382,23 @@ impl<T: McpTransport> McpClient<T> {
             }
             if let Some(err) = v.get("error") {
                 let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
+                // 缺 `message` ⇒ 空串（兜底文案在 `message(lang)` 里按语言取词，
+                // 不在载荷里预铸中文——见 `McpRpcNoMessage` 的文档）。
                 let msg = err
                     .get("message")
                     .and_then(Value::as_str)
-                    .unwrap_or("(无 message)")
+                    .unwrap_or("")
                     .to_string();
                 return Err(McpError::Rpc(code, msg));
             }
             return v
                 .get("result")
                 .cloned()
-                .ok_or_else(|| McpError::Protocol(format!("响应缺 result｜行：{trimmed}")));
+                .ok_or_else(|| {
+                    McpError::Protocol(McpProtoKind::MissingResult {
+                        line: trimmed.to_string(),
+                    })
+                });
         }
     }
 
@@ -247,12 +434,12 @@ impl<T: McpTransport> McpClient<T> {
     pub fn list_tools(&mut self) -> Result<Vec<McpTool>, McpError> {
         let result = self.request("tools/list", json!({}))?;
         let Some(tools) = result.get("tools").and_then(Value::as_array) else {
-            return Err(McpError::Protocol("tools/list 响应缺 tools 数组".into()));
+            return Err(McpError::Protocol(McpProtoKind::ToolsListMissingArray));
         };
         let mut out = Vec::new();
         for t in tools {
             let Some(name) = t.get("name").and_then(Value::as_str) else {
-                return Err(McpError::Protocol("tools[] 项缺 name".into()));
+                return Err(McpError::Protocol(McpProtoKind::ToolMissingName));
             };
             out.push(McpTool {
                 name: name.to_string(),
@@ -294,7 +481,10 @@ pub fn spawn_server(path: &str, args: &[String]) -> Result<Child, McpError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| McpError::Spawn(format!("{path}：{e}")))
+        .map_err(|e| McpError::Spawn {
+            path: path.to_string(),
+            reason: e.to_string(),
+        })
 }
 // ═══ T2：池与桥接（#108：Registry 外部条目注册 + mcp_<server>_<tool> 路由）═══
 
@@ -353,7 +543,7 @@ impl McpServerConn {
         let mut guard = self
             .client
             .lock()
-            .map_err(|_| McpError::Io("客户端锁中毒".into()))?;
+            .map_err(|_| McpError::Io(McpIoKind::ClientLockPoisoned))?;
         guard.call_tool(tool, args)
     }
 
@@ -402,27 +592,26 @@ impl McpPool {
     ///
     /// # Errors
     /// 重复 server name 或任一 `McpServerConn::connect` 失败。
-    pub fn spawn_all(specs: &[McpServerSpec]) -> Result<(Self, Vec<String>), McpError> {
+    pub fn spawn_all(specs: &[McpServerSpec]) -> Result<(Self, Vec<McpWarning>), McpError> {
         let mut warnings = Vec::new();
         let mut conns: Vec<Arc<Mutex<McpServerConn>>> = Vec::new();
         let mut entries: BTreeMap<String, McpEntry> = BTreeMap::new();
         let mut seen_names: BTreeMap<&str, ()> = BTreeMap::new();
         for spec in specs {
             if seen_names.insert(spec.name.as_str(), ()).is_some() {
-                return Err(McpError::Protocol(format!(
-                    "重复 server name：{}（S4：诚实拒）",
-                    spec.name
-                )));
+                return Err(McpError::Protocol(McpProtoKind::DuplicateServer {
+                    name: spec.name.clone(),
+                }));
             }
             let (conn, tools) = McpServerConn::connect(&spec.name, &spec.path, &spec.args)?;
             let conn = Arc::new(Mutex::new(conn));
             for tool in tools {
                 let prefixed = format!("mcp_{}_{}", spec.name, tool.name);
                 if entries.contains_key(&prefixed) {
-                    warnings.push(format!(
-                        "MCP 工具前缀冲突，拒注册：{prefixed}（server={}）",
-                        spec.name
-                    ));
+                    warnings.push(McpWarning::PrefixConflict {
+                        prefixed,
+                        server: spec.name.clone(),
+                    });
                     continue;
                 }
                 entries.insert(
@@ -485,14 +674,18 @@ impl McpPool {
         let entry = self
             .entries
             .get(prefixed)
-            .ok_or_else(|| McpError::Protocol(format!("未注册 MCP 工具：{prefixed}")))?;
+            .ok_or_else(|| {
+                McpError::Protocol(McpProtoKind::ToolNotRegistered {
+                    prefixed: prefixed.to_string(),
+                })
+            })?;
         let guard = self
             .conn_by_server
             .get(&entry.server)
-            .ok_or_else(|| McpError::Io(format!("server 连接缺失：{}", entry.server)))?;
+            .ok_or_else(|| McpError::Io(McpIoKind::ServerConnMissing(entry.server.clone())))?;
         let g = guard
             .lock()
-            .map_err(|_| McpError::Io("连接锁中毒".into()))?;
+            .map_err(|_| McpError::Io(McpIoKind::ConnLockPoisoned))?;
         let result = g.call_raw(&entry.tool.name, args)?;
         let is_err = result
             .get("isError")
@@ -610,7 +803,7 @@ mod tests {
         fn read_line(&mut self) -> Result<String, McpError> {
             self.script
                 .pop_front()
-                .ok_or_else(|| McpError::Io("对端关闭（EOF）".into()))
+                .ok_or(McpError::Io(McpIoKind::PeerClosed))
         }
     }
 
@@ -894,7 +1087,14 @@ done
             Err(e) => e,
             Ok(_) => panic!("挂死 server 必须超时拒"),
         };
-        assert!(format!("{err:?}").contains("超时"), "{err:?}");
+        // ★ 断言**用户可见文本**（`Display`/`message`），不断言 `Debug` ——
+        //   `Debug` 是内部形态（改成枚举载荷后更不可读），拿它当判据是脆弱的。
+        let shown = err.to_string();
+        assert!(shown.contains("超时"), "用户可见文本须点名超时：{shown}");
+        assert!(
+            shown.contains("MCP I/O"),
+            "须带 MCP I/O 前缀（同链同语言）：{shown}"
+        );
         assert!(
             t0.elapsed() < std::time::Duration::from_secs(30),
             "读超时必须生效（不得永久阻塞）：{:?}",
@@ -936,7 +1136,10 @@ done
         assert!(
             warns
                 .iter()
-                .any(|w| w.contains("前缀冲突") && w.contains("mcp_ns_ok")),
+                .any(|w| {
+                    let s = w.render(Lang::Zh);
+                    s.contains("前缀冲突") && s.contains("mcp_ns_ok")
+                }),
             "同 server 重名工具应拒注册：{warns:?}"
         );
         let defs = pool.tool_defs();
@@ -962,8 +1165,23 @@ done
     /// #108-T8 波13：McpError Display 三变体 + tools/list 响应防御臂（缺 tools 数组/缺 name）。
     #[test]
     fn t8_display_and_list_tool_arms() {
-        assert!(format!("{}", McpError::Spawn("x".into())).contains("spawn 失败"));
-        assert!(format!("{}", McpError::Protocol("y".into())).contains("协议违规"));
+        assert!(
+            format!(
+                "{}",
+                McpError::Spawn {
+                    path: "x".into(),
+                    reason: "r".into()
+                }
+            )
+            .contains("spawn 失败")
+        );
+        assert!(
+            format!(
+                "{}",
+                McpError::Protocol(McpProtoKind::ToolsListMissingArray)
+            )
+            .contains("协议违规")
+        );
         assert!(format!("{}", McpError::Rpc(-32000, "z".into())).contains("对端错误"));
         let dir = tempfile::tempdir().expect("tmpdir");
         let s1 = sh_fixture(dir.path(), "no-tools.sh", NO_TOOLS_SERVER);
@@ -1055,5 +1273,199 @@ done
         let ok = serde_json::json!({"content": [{"type": "text", "text": "y".repeat(250*1024)}]});
         let out2 = extract_text(&ok);
         assert!(out2.contains("y") && !out2.contains("超上限"), "限内不截断");
+    }
+
+    /// T4：`McpError::message(lang)` 三语渲染 + 载荷原样；`Display` 恒 zh。
+    ///
+    /// # 为什么要钉「`Display` 恒 zh」
+    ///
+    /// `Display` 的消费点（`/mcp`、rpc 契约兜底）周围前缀仍是中文。若让它随 `lang` 变，
+    /// 就会出现「中文前缀 + 英文错误体」的半翻译行（§23.2 判例）。
+    /// 本测试把这条**设计决定**钉住：`lang=en` 时 `message` 出英文，而 `Display` 仍是中文。
+    #[test]
+    fn t4_mcp_error_message_is_language_aware_display_is_zh() {
+        let cases: Vec<(McpError, &str, &str, &str)> = vec![
+            (
+                McpError::Spawn {
+                    path: "x".into(),
+                    reason: "r".into(),
+                },
+                "spawn",
+                "spawn failed",
+                "spawn",
+            ),
+            (
+                McpError::Protocol(McpProtoKind::DuplicateServer { name: "y".into() }),
+                "协议违规",
+                "protocol violation",
+                "プロトコル違反",
+            ),
+            (McpError::Rpc(-32000, "z".into()), "对端错误", "peer error", "対向エラー"),
+            (
+                McpError::Io(McpIoKind::WriteFailed("w".into())),
+                "MCP I/O",
+                "MCP I/O",
+                "MCP I/O エラー",
+            ),
+        ];
+        for (err, zh_m, en_m, ja_m) in cases {
+            let zh = err.message(Lang::Zh);
+            let en = err.message(Lang::En);
+            let ja = err.message(Lang::Ja);
+            assert!(zh.contains(zh_m), "zh 面：{zh}");
+            assert!(en.contains(en_m), "en 面：{en}");
+            assert!(ja.contains(ja_m), "ja 面：{ja}");
+            // 载荷原样（不翻译底层原因）。
+            assert!(zh.contains('x') || zh.contains('y') || zh.contains("32000") || zh.contains('w'));
+            // en 面不得含汉字。
+            assert!(
+                !en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                "en 面不得含汉字：{en}"
+            );
+            // ★ Display 恒 zh（设计决定，不是漏译）。
+            assert_eq!(format!("{err}"), zh, "Display 必须恒等于 zh 面");
+        }
+    }
+
+    /// T4：`McpWarning` 结构化后三语渲染 + 载荷原样（同链三消费点共用）。
+    #[test]
+    fn t4_mcp_warning_renders_three_languages_with_raw_payload() {
+        let w = McpWarning::PrefixConflict {
+            prefixed: "mcp_srv_tool".into(),
+            server: "srv".into(),
+        };
+        for (lang, marker) in [
+            (Lang::Zh, "前缀冲突"),
+            (Lang::En, "prefix conflict"),
+            (Lang::Ja, "接頭辞が衝突"),
+        ] {
+            let s = w.render(lang);
+            assert!(s.contains(marker), "{lang} 缺 {marker}：{s}");
+            assert!(s.contains("mcp_srv_tool"), "载荷必须原样：{s}");
+            assert!(s.contains("srv"), "server 名必须原样：{s}");
+        }
+        let n = McpWarning::NativeConflict {
+            name: "fs_read".into(),
+        };
+        for (lang, marker) in [
+            (Lang::Zh, "native 冲突"),
+            (Lang::En, "native tool"),
+            (Lang::Ja, "native と衝突"),
+        ] {
+            let s = n.render(lang);
+            assert!(s.contains(marker), "{lang} 缺 {marker}：{s}");
+            assert!(s.contains("fs_read"), "载荷必须原样：{s}");
+        }
+        // key() 是单一真源：两个变体各指向自己的键。
+        assert_eq!(w.key(), Key::McpWarnPrefixConflict);
+        assert_eq!(n.key(), Key::McpWarnNativeConflict);
+    }
+
+    /// T4-A：`McpIoKind` / `McpProtoKind` **每个变体**整链三语可切，en 面不得含 CJK。
+    ///
+    /// # 为什么必须逐变体遍历
+    ///
+    /// 本片的核心缺陷形态是「英文前缀 + 中文正文」：外层模板译了、内层载荷没译。
+    /// 只测几个代表变体会漏掉余下的变体（每个变体的载荷都是独立构造点）。
+    /// 本测试**穷尽两个枚举的全部变体**，任何一个载荷留中文都会红。
+    ///
+    /// 变异：把任一 `McpIo*` / `McpProto*` 键的 en 面写成中文 ⇒ 本测试红。
+    #[test]
+    fn t4a_every_mcp_kind_renders_cjk_free_english() {
+        let ios = vec![
+            McpIoKind::StdinUnavailable,
+            McpIoKind::StdoutUnavailable,
+            McpIoKind::WriteFailed("reason".into()),
+            McpIoKind::ReadFailed("reason".into()),
+            McpIoKind::ReadTimeout("10s".into()),
+            McpIoKind::PeerClosed,
+            McpIoKind::ClientLockPoisoned,
+            McpIoKind::ConnLockPoisoned,
+            McpIoKind::ServerConnMissing("srv".into()),
+        ];
+        let protos = vec![
+            McpProtoKind::NotJson {
+                reason: "reason".into(),
+                line: "line".into(),
+            },
+            McpProtoKind::MissingResult {
+                line: "line".into(),
+            },
+            McpProtoKind::ToolsListMissingArray,
+            McpProtoKind::ToolMissingName,
+            McpProtoKind::DuplicateServer { name: "srv".into() },
+            McpProtoKind::ToolNotRegistered {
+                prefixed: "mcp_a_b".into(),
+            },
+        ];
+        let is_cjk = |c: char| {
+            matches!(c as u32,
+                0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+        };
+        let check = |err: McpError, payload: &str, what: &str| {
+            let zh = err.message(Lang::Zh);
+            let en = err.message(Lang::En);
+            let ja = err.message(Lang::Ja);
+            // en 面**整行不得含 CJK**——这正是半翻译的判据。
+            assert!(
+                !en.chars().any(is_cjk),
+                "{what} 的 en 面含 CJK（半翻译）：{en}"
+            );
+            // ja 面必须真有日文（假名），不能是 zh 面照抄。
+            assert!(
+                ja.chars().any(|c| matches!(c as u32, 0x3040..=0x30ff)),
+                "{what} 的 ja 面缺假名（疑似照抄 zh）：{ja}"
+            );
+            // 三面互异（防漏译）。
+            assert_ne!(zh, en, "{what}：zh 与 en 相同");
+            assert_ne!(zh, ja, "{what}：zh 与 ja 相同");
+            assert_ne!(en, ja, "{what}：en 与 ja 相同");
+            // 载荷原样透传（不翻译底层事实）。
+            if !payload.is_empty() {
+                for lang_text in [&zh, &en, &ja] {
+                    assert!(
+                        lang_text.contains(payload),
+                        "{what} 丢了原样载荷 {payload:?}：{lang_text}"
+                    );
+                }
+            }
+        };
+        for k in ios {
+            let payload = match &k {
+                McpIoKind::WriteFailed(d)
+                | McpIoKind::ReadFailed(d)
+                | McpIoKind::ReadTimeout(d)
+                | McpIoKind::ServerConnMissing(d) => d.clone(),
+                _ => String::new(),
+            };
+            let what = format!("{k:?}");
+            check(McpError::Io(k), &payload, &what);
+        }
+        for k in protos {
+            let payload = match &k {
+                McpProtoKind::NotJson { reason, .. } => reason.clone(),
+                McpProtoKind::MissingResult { line } => line.clone(),
+                McpProtoKind::DuplicateServer { name } => name.clone(),
+                McpProtoKind::ToolNotRegistered { prefixed } => prefixed.clone(),
+                _ => String::new(),
+            };
+            let what = format!("{k:?}");
+            check(McpError::Protocol(k), &payload, &what);
+        }
+    }
+
+    /// T4-A：`Rpc` 缺 `message` ⇒ 兜底文案按语言取词，且 `Display` 恒 zh 面。
+    ///
+    /// 旧实现把 `"(无 message)"` 直接塞进载荷 ⇒ `lang=en` 出「英文前缀 + 中文兜底」。
+    #[test]
+    fn t4a_rpc_missing_message_falls_back_per_language() {
+        let err = McpError::Rpc(-32601, String::new());
+        let en = err.message(Lang::En);
+        assert!(!en.contains("无 message"), "en 面不得出现中文兜底：{en}");
+        assert!(en.contains("(no message)"), "{en}");
+        let zh = err.message(Lang::Zh);
+        assert!(zh.contains("（无 message）"), "{zh}");
+        // Display 恒 zh（设计决定）。
+        assert_eq!(err.to_string(), zh);
     }
 }

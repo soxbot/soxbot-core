@@ -851,13 +851,15 @@ impl Registry {
     ///
     /// # Panics
     /// native 工具重名/缺失（字面量防线，同 `build`）。
-    pub fn build_with_mcp(pool: std::sync::Arc<crate::mcp::McpPool>) -> (Self, Vec<String>) {
+    pub fn build_with_mcp(
+        pool: std::sync::Arc<crate::mcp::McpPool>,
+    ) -> (Self, Vec<crate::mcp::McpWarning>) {
         let mut warnings = Vec::new();
         let mut defs = Self::native_defs();
         for d in pool.tool_defs() {
             let n = d.name.clone();
             if defs.insert(n.clone(), d).is_some() {
-                warnings.push(format!("MCP 工具与 native 冲突，拒注册：{n}"));
+                warnings.push(crate::mcp::McpWarning::NativeConflict { name: n });
             }
         }
         (

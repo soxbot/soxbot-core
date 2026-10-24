@@ -1368,7 +1368,7 @@ pub fn system_prompt_view_with(
     );
     let mut out = soxbot_core::prompt::assemble(&cfg).view();
     for w in &warnings {
-        out.push_str(&format!("注记：MCP：{w}\n"));
+        out.push_str(&soxbot_core::i18n::Key::McpNoteLine.render(lang, &[&w.render(lang)]));
     }
     Ok(out)
 }
@@ -1547,7 +1547,9 @@ impl Default for RpcProjector {
 }
 
 /// Registry 装配缝（#108-T3）：None ⇒ 原生十工具；Some ⇒ 桥接 MCP 外部条目。
-fn assemble_registry(mcp: Option<&std::sync::Arc<McpPool>>) -> (Registry, Vec<String>) {
+fn assemble_registry(
+    mcp: Option<&std::sync::Arc<McpPool>>,
+) -> (Registry, Vec<soxbot_core::mcp::McpWarning>) {
     match mcp {
         Some(pool) => Registry::build_with_mcp(std::sync::Arc::clone(pool)),
         None => (Registry::build(), Vec::new()),
@@ -1646,9 +1648,16 @@ pub fn run_once_with_prompt(
         Err(e) => return failure_contract(&e.to_string()),
     };
     // MCP 桥接装配（#108-T3）：池在 ⇒ build_with_mcp（冲突警告 stderr 回显不吞——S4）。
+    // #173：生效语言 = config.lang > LC_ALL > LC_MESSAGES > LANG > 平台探测 > en。
+    // ★ T4：`lang` 提到这里（旧实现解析在下面几百行后）——警告行必须按同一语言渲染，
+    //   否则就是「英文提示 + 中文警告体」的半翻译（§23.2）。
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let (registry, mcp_warnings) = assemble_registry(mcp);
     for w in &mcp_warnings {
-        eprintln!("[mcp] 警告：{w}");
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::McpWarnLine.render(lang, &[&w.render(lang)])
+        );
     }
     // 钩子语义（#94）：有 on_ask ⇒ Interactive 模式（TUI y/a/n 桥接；决策 ③：
     // TUI 交互默认 Ask，旗标族仅接 -p 面）；无 ⇒ 四值 policy 决定（#99-T2）。
@@ -1681,8 +1690,6 @@ pub fn run_once_with_prompt(
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
         soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
-    // #173：生效语言 = config.lang > LC_ALL > LC_MESSAGES > LANG > 平台探测 > en。
-    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let prefix = assemble_system_prompt_with(
         prompt_ov,
         role_prompt,

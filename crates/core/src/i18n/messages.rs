@@ -1530,6 +1530,208 @@ catalog! { Key:
         en: "the streaming response ended before delivering any valid content ({}) — advice: check the server logs for a local model; check quotas/billing/content filtering in the cloud",
         ja: "ストリーミング応答が有効な内容を返す前に終了しました（{}）——対処：ローカルモデルは server ログを、クラウドは割り当て・課金・コンテンツフィルタを確認してください"
     },
+
+    // ───────────────────── MCP 错误体（T4；`crates/core/src/mcp.rs`） ─────────────────────
+    /// MCP 子进程 spawn 失败（`{}` = 路径，`{}` = 底层 io 原因；均原样）。
+    ///
+    /// ★ 从单占位符拆成两占位符，是为了把**我方拼的中文标点**从载荷里挪出来：
+    ///   旧载荷是 `format!("{path}：{e}")`，在 `lang=en` 下产出
+    ///   `MCP spawn failed: /x：No such file`——「英文前缀 + 中文冒号」正是 §23.2 判例
+    ///   禁止的半翻译。zh 面渲染结果逐字节不变（AC-10 已实测）。
+    McpErrSpawn = {
+        zh: "MCP spawn 失败：{}：{}",
+        en: "MCP spawn failed: {}: {}",
+        ja: "MCP の spawn に失敗：{}：{}"
+    },
+    /// MCP 协议违规（`{}` = 原始行/字段摘要，原样）。
+    McpErrProtocol = {
+        zh: "MCP 协议违规：{}",
+        en: "MCP protocol violation: {}",
+        ja: "MCP プロトコル違反：{}"
+    },
+    /// MCP 对端返回 JSON-RPC error（code 与 message 均原样透传）。
+    McpErrRpc = {
+        zh: "MCP 对端错误（code={}）：{}",
+        en: "MCP peer error (code={}): {}",
+        ja: "MCP 対向エラー（code={}）：{}"
+    },
+    /// 对端 error 对象**缺** `message` 字段时的兜底文本（我方文案，非对端原文）。
+    ///
+    /// ★ 旧形态是 `unwrap_or("(无 message)")` —— 我方中文兜底被塞进 `McpErrRpc` 的
+    ///   `{}` 载荷，`lang=en` 时同样产出「英文前缀 + 中文正文」（§23.2）。
+    McpRpcNoMessage = {
+        zh: "（无 message）",
+        en: "(no message)",
+        ja: "（message なし）"
+    },
+    /// MCP I/O 失败（`{}` = 管道/EOF 原因，原样）。
+    ///
+    /// ★ ja 面**不能**与 zh 面同形（`MCP I/O：{}`）——`translated_keys_actually_differ_
+    ///   across_languages` 当场抓出这是一处漏译。`MCP I/O` 是协议标识符（不译），
+    ///   故日文必须补「エラー」才构成真正的日文句子。
+    McpErrIo = {
+        zh: "MCP I/O：{}",
+        en: "MCP I/O: {}",
+        ja: "MCP I/O エラー：{}"
+    },
+
+    // ────────── MCP I/O 载荷（T4-A；`McpIoKind` 的键——载荷不再预拼中文） ──────────
+    //
+    // ★ 为什么必须拆：旧载荷是 `format!("写入失败：{e}")` 这类**我方中文模板拼接**，
+    //   外层模板译成英文后就成「英文前缀 + 中文正文」。拆分后每个键独立三语，
+    //   载荷只剩底层 io reason（原样不译）。
+    /// stdin 句柄不可取。
+    McpIoStdinUnavailable = {
+        zh: "stdin 不可取（未以 piped 打开）",
+        en: "stdin unavailable (not opened as piped)",
+        ja: "stdin を取得できません（piped で開かれていません）"
+    },
+    /// stdout 句柄不可取。
+    McpIoStdoutUnavailable = {
+        zh: "stdout 不可取（未以 piped 打开）",
+        en: "stdout unavailable (not opened as piped)",
+        ja: "stdout を取得できません（piped で開かれていません）"
+    },
+    /// 写管道失败（`{}` = 底层 io reason，原样）。
+    McpIoWriteFailed = {
+        zh: "写入失败：{}",
+        en: "write failed: {}",
+        ja: "書き込みに失敗：{}"
+    },
+    /// 读管道失败（`{}` = 底层 io reason，原样）。
+    McpIoReadFailed = {
+        zh: "读取失败：{}",
+        en: "read failed: {}",
+        ja: "読み込みに失敗：{}"
+    },
+    /// 读超时（`{}` = 超时时长，形如 `10s`，原样）。
+    McpIoReadTimeout = {
+        zh: "MCP 读超时（{} 无响应——fail-closed）",
+        en: "MCP read timed out (no response for {} — fail-closed)",
+        ja: "MCP の読み取りがタイムアウトしました（{} 応答なし——fail-closed）"
+    },
+    /// 对端关闭（EOF）。
+    McpIoPeerClosed = {
+        zh: "对端关闭（EOF）",
+        en: "peer closed (EOF)",
+        ja: "対向が閉じました（EOF）"
+    },
+    /// 客户端互斥锁中毒。
+    McpIoClientLockPoisoned = {
+        zh: "客户端锁中毒",
+        en: "client lock poisoned",
+        ja: "クライアントのロックが毒されました"
+    },
+    /// 连接互斥锁中毒。
+    McpIoConnLockPoisoned = {
+        zh: "连接锁中毒",
+        en: "connection lock poisoned",
+        ja: "接続のロックが毒されました"
+    },
+    /// 已注册条目找不到对应连接（`{}` = server 名，原样）。
+    McpIoServerConnMissing = {
+        zh: "server 连接缺失：{}",
+        en: "server connection missing: {}",
+        ja: "server 接続が見つかりません：{}"
+    },
+
+    // ───────── MCP 协议载荷（T4-A；`McpProtoKind` 的键——同上，不预拼中文） ─────────
+    /// 非 JSON 行（`{}` = 解析原因，`{}` = 原始行；均原样不译）。
+    ///
+    /// ★ 旧载荷用全角 `｜` 作分隔（我方排版），英文面用 ` | `——同为分隔语义、各按语种排版。
+    McpProtoNotJson = {
+        zh: "非 JSON 行：{}｜行：{}",
+        en: "non-JSON line: {} | line: {}",
+        ja: "JSON でない行：{}｜行：{}"
+    },
+    /// 响应缺 `result` 字段（`{}` = 原始行，原样）。
+    McpProtoMissingResult = {
+        zh: "响应缺 result｜行：{}",
+        en: "response missing result | line: {}",
+        ja: "応答に result がありません｜行：{}"
+    },
+    /// `tools/list` 响应缺 `tools` 数组。
+    McpProtoToolsListMissingArray = {
+        zh: "tools/list 响应缺 tools 数组",
+        en: "tools/list response missing tools array",
+        ja: "tools/list 応答に tools 配列がありません"
+    },
+    /// `tools[]` 项缺 `name` 字段。
+    McpProtoToolMissingName = {
+        zh: "tools[] 项缺 name",
+        en: "tools[] entry missing name",
+        ja: "tools[] の項目に name がありません"
+    },
+    /// 重复 server 名（`{}` = server 名，原样；S4 诚实拒）。
+    McpProtoDuplicateServer = {
+        zh: "重复 server name：{}（S4：诚实拒）",
+        en: "duplicate server name: {} (S4: honestly refused)",
+        ja: "server 名が重複：{}（S4：正直に拒否）"
+    },
+    /// 未注册的 MCP 工具名（`{}` = 完整前缀名，原样）。
+    McpProtoToolNotRegistered = {
+        zh: "未注册 MCP 工具：{}",
+        en: "unregistered MCP tool: {}",
+        ja: "未登録の MCP ツール：{}"
+    },
+
+    // ───────────────────── MCP 装配警告（T4；同链两处消费点共用） ─────────────────────
+    /// MCP 工具前缀冲突（池内重复）——`{}` = prefixed 工具名，`{}` = server 名（均原样）。
+    McpWarnPrefixConflict = {
+        zh: "MCP 工具前缀冲突，拒注册：{}（server={}）",
+        en: "MCP tool prefix conflict, refusing registration: {} (server={})",
+        ja: "MCP ツールの接頭辞が衝突したため登録を拒否：{}（server={}）"
+    },
+    /// MCP 工具与 native 工具冲突——`{}` = 工具名（原样）。
+    McpWarnNativeConflict = {
+        zh: "MCP 工具与 native 冲突，拒注册：{}",
+        en: "MCP tool conflicts with a native tool, refusing registration: {}",
+        ja: "MCP ツールが native と衝突したため登録を拒否：{}"
+    },
+    /// MCP 警告行前缀（stderr 面）：`[mcp] 警告：{已渲染的警告体}`。
+    ///
+    /// ★ 本键**只含前缀**不算半翻译：`{}` 载荷由 `McpWarn*` 键按**同一语言**渲染。
+    /// ★ ja 面不能照抄 zh（`[mcp] 警告：`）——「警告」二字中日同形，照抄就是漏译，
+    ///   `translated_keys_actually_differ_across_languages` 会红。日文补「注意」。
+    McpWarnLine = {
+        zh: "[mcp] 警告：{}",
+        en: "[mcp] warning: {}",
+        ja: "[mcp] 注意：{}"
+    },
+    /// MCP 注记行（`/view-prompt` 面）：`注记：MCP：{已渲染的警告体}\n`。
+    McpNoteLine = {
+        zh: "注记：MCP：{}\n",
+        en: "note: MCP: {}\n",
+        ja: "注記：MCP：{}\n"
+    },
+
+    // ───────────────────────── 上下文压缩提示（T4；同链两处） ─────────────────────────
+    /// M1 提示行（`tui_bridge`）：`📦 已压缩（{}→{} token，保留 {} 条）`。
+    CompactDoneBrief = {
+        zh: "📦 已压缩（{}→{} token，保留 {} 条）",
+        en: "📦 compacted ({}→{} tokens, {} messages kept)",
+        ja: "📦 圧縮しました（{}→{} token、{} 件を保持）"
+    },
+    /// 异步压缩完成行（`tui_session`）：`✔ 上下文已压缩（…，耗时 {} token）`。
+    CompactDoneDetailed = {
+        zh: "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",
+        en: "✔ context compacted ({} → {} tokens, {} messages kept, cost {} tokens)\n",
+        ja: "✔ コンテキストを圧縮しました（{} → {} token、{} 件のメッセージを保持、{} token 消費）\n"
+    },
+
+    // ──────────────────── 启动期错误体（T4；`crates/cli/src/main.rs`） ────────────────────
+    /// `models.json` 加载失败（`{}` = `ProviderError::message(lang)` 的结果）。
+    ErrModelsLoadFailed = {
+        zh: "models.json 加载失败：{}（先运行 soxbot --init）",
+        en: "failed to load models.json: {} (run soxbot --init first)",
+        ja: "models.json の読み込みに失敗：{}（先に soxbot --init を実行してください）"
+    },
+    /// MCP 池构造失败（`{}` = `McpError::message(lang)` 的结果）。
+    ErrMcpConnectFailed = {
+        zh: "MCP 连接失败：{}",
+        en: "MCP connection failed: {}",
+        ja: "MCP 接続に失敗：{}"
+    },
     /// keychain：条目不存在（delete/显式 get 语义面）。
     KcErrNotFound = {
         zh: "keychain 条目不存在",

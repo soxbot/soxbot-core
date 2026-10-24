@@ -117,13 +117,20 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             })
         }
         // ADR-032：压缩完成事件——Push 提示行（M3 footer 接入；M1 先提示）。
+        // #169 T4：文案入表（数字载荷原样）；与 `tui_session` 的异步压缩行**同链**
+        // （§23.2：同一链必须一起翻，否则只翻一半）。
         RunEvent::Compacted {
             est_before,
             est_after,
             kept_messages,
             ..
-        } => UiAction::Push(format!(
-            "📦 已压缩（{est_before}→{est_after} token，保留 {kept_messages} 条）"
+        } => UiAction::Push(soxbot_core::i18n::Key::CompactDoneBrief.render(
+            crate::tui_style::lang(),
+            &[
+                &est_before.to_string(),
+                &est_after.to_string(),
+                &kept_messages.to_string(),
+            ],
         )),
         // #169 T4：能力降级提示（ADR-018 不静默）。
         //
@@ -330,5 +337,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// T4：压缩完成行（`Compacted`）三语渲染 + 数字载荷原样。
+    ///
+    /// # 为什么必须测「三面」而不是只测 zh
+    ///
+    /// 这条行有两个消费点（本臂的 `📦 已压缩` 与 `tui_session` 的 `✔ 上下文已压缩`），
+    /// 本片按 §23.2 同链一起翻。只测 zh 的话，en/ja 面可以是任意中文占位而全绿 ——
+    /// 那是「守卫看着有，实际恒真」。故三语逐个断言关键词 + 数字。
+    #[test]
+    fn t4_compact_brief_follows_active_language() {
+        use soxbot_core::i18n::Lang;
+
+        let _g = crate::tui_style::test_lock_globals();
+
+        let ev = RunEvent::Compacted {
+            est_before: 1200,
+            est_after: 300,
+            kept_messages: 7,
+            compact_cost_tokens: 42,
+        };
+        for (lang, markers) in [
+            (Lang::Zh, vec!["已压缩", "1200", "300", "7"]),
+            (Lang::En, vec!["compacted", "1200", "300", "7"]),
+            (Lang::Ja, vec!["圧縮", "1200", "300", "7"]),
+        ] {
+            crate::tui_style::set_lang(lang);
+            let a = translate_run_event(&ev, &TuiState::Thinking);
+            let UiAction::Push(line) = a else {
+                panic!("期望 Push，得到 {a:?}");
+            };
+            for m in markers {
+                assert!(line.contains(m), "{lang} 缺 {m}：{line}");
+            }
+            if lang == Lang::En {
+                assert!(
+                    !line.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                    "en 面不得含汉字：{line}"
+                );
+                assert!(!line.contains('：'), "en 面不得含全角冒号：{line}");
+            }
+        }
+        crate::tui_style::set_lang(Lang::Zh);
     }
 }

@@ -17,12 +17,22 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=939
-cli=259
-core=376
+total=911
+cli=253
+core=356
 protocol=6
-runtime=247
+runtime=245
 shell-tui=51
+#
+# 下行（棘轮下降）：Epic #169 T4-A（MCP 错误链载荷结构化 + 收尾遗漏）
+#   2026-10-23：total 926 → 911（core 371 → 356，-15）。
+#   迁移面：`crates/core/src/mcp.rs` 的 `McpError` 载荷从「预拼中文串」改为
+#     `McpIoKind`(9 变体) + `McpProtoKind`(6 变体) + `Spawn{path,reason}`。
+#   动因（业主裁定 A）：T4 第一批只译了外层模板，载荷仍是我方中文
+#     （`format!("写入失败：{e}")`、`format!("{path}：{e}")` …）⇒ `lang=en` 实测产出
+#     `MCP spawn failed: /x：No such file`，即 §23.2 明禁的「英文前缀 + 中文正文」半翻译。
+#   AC-10：zh 面 5 用例（NotJson/MissingResult/ToolsListMissingArray/ToolMissingName/
+#     PeerClosed）对 HEAD 旧二进制 **diff = 0**（独立 worktree 构建，非自证）。
 #
 # 下行（棘轮下降）：Epic #169 T3 第一批（--help 面 + 目录基础设施）
 #   2026-10-22：total 1222 → 1131（cli 490 → 399）。
@@ -98,3 +108,15 @@ shell-tui=51
 #     （真接上会恒红）。本片改为实测真值 **196**（193 + 本片 3 键）并**接上守卫**
 #     `catalog_size_is_not_below_floor`，变异（抬到 999）实测变红。
 #     198 → 196 数值下降但**语义收紧**：从「从未生效的虚标」变成「实测真值 + 真守卫」。
+#
+# ── T4 第一批（provider 错误链 + MCP 错误/警告 + 压缩行；Epic #169）──
+#   total 939 → 926（-13）：cli 259 → 253（main.rs 3 + tui_bridge.rs 1 + tui_session.rs 1，
+#   另有 tool_render.rs 的 `_g` 锁不涉文案）、core 376 → 371（mcp.rs 4 + registry.rs 1）、
+#   runtime 247 → 245（run.rs 2 处 MCP 警告消费点）。
+#   ★ 本批连同 §23.2 的「同链一起翻」判例处理了 3 个第二消费点：
+#     `runtime/run.rs:1371`（注记）/`runtime/run.rs:1651`（stderr）/`tui_session.rs:2816`（异步压缩）。
+#   ★ 本批**没有**迁移的 7 行（如实登记，非遗漏）：
+#     `main.rs:263`（pi_migrate warnings，他 crate 中文错误体）/
+#     `main.rs:725`（config_ops warnings，同上）/
+#     `main.rs:440 953 1152`（RuntimeError 无 message(lang)）/
+#     `tui_bridge.rs:63 67`（RunEvent.reason 是预拼中文 String，需改载荷类型）。

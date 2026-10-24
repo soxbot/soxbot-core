@@ -182,7 +182,11 @@ fn cmd_list_models(search: Option<String>) {
     ) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("soxbot: models.json 加载失败：{e}（先运行 soxbot --init）");
+            let lang = soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref()).lang;
+            eprintln!(
+                "soxbot: {}",
+                soxbot_core::i18n::Key::ErrModelsLoadFailed.render(lang, &[&e.message(lang)])
+            );
             std::process::exit(1);
         }
     };
@@ -311,8 +315,12 @@ fn cmd_doctor(export: bool) {
 }
 
 /// #108-T3：旗面 → MCP 池（None=禁用/未给；spawn/握手失败 ⇒ 诚实 Err——fail-closed）。
+///
+/// ★ **T4 裁定 A**：错误体与警告在此**按生效语言就地渲染**（签名不变）。后果已登记：
+/// `-p` 面的 rpc Error 帧文本会随 `lang` 变（机器可读面的 `code` 不受影响）。
 fn build_mcp_pool(
     flags: &soxbot_cli::McpFlags,
+    lang: soxbot_core::i18n::Lang,
 ) -> Result<Option<std::sync::Arc<soxbot_core::mcp::McpPool>>, String> {
     if flags.no_mcp || flags.servers.is_empty() {
         return Ok(None);
@@ -320,7 +328,7 @@ fn build_mcp_pool(
     let mut specs = Vec::new();
     for s in &flags.servers {
         let Some((name, path)) = s.split_once('=') else {
-            return Err(format!("--mcp 需要 name=path 形：{s}"));
+            return Err(soxbot_core::i18n::Key::ErrMcpNeedsNamePath.render(lang, &[s]));
         };
         specs.push(soxbot_core::mcp::McpServerSpec {
             name: name.to_string(),
@@ -328,10 +336,13 @@ fn build_mcp_pool(
             args: Vec::new(),
         });
     }
-    let (pool, warnings) =
-        soxbot_core::mcp::McpPool::spawn_all(&specs).map_err(|e| format!("MCP 连接失败：{e}"))?;
+    let (pool, warnings) = soxbot_core::mcp::McpPool::spawn_all(&specs)
+        .map_err(|e| soxbot_core::i18n::Key::ErrMcpConnectFailed.render(lang, &[&e.message(lang)]))?;
     for w in &warnings {
-        eprintln!("[mcp] 警告：{w}");
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::McpWarnLine.render(lang, &[&w.render(lang)])
+        );
     }
     Ok(Some(std::sync::Arc::new(pool)))
 }
@@ -518,7 +529,7 @@ fn cmd_run_print(
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     // #108-T3：MCP 池（--no-mcp/未给 ⇒ None；连接失败 ⇒ 契约+exit 1——fail-closed）。
-    let mcp_pool = match build_mcp_pool(&mcp) {
+    let mcp_pool = match build_mcp_pool(&mcp, lang) {
         Ok(p) => p,
         Err(e) => {
             // S7-F3：rpc 面 stdout=帧流契约——前置失败走 Error 帧（契约行仅供人读面）。
@@ -1301,7 +1312,7 @@ fn cmd_tui(
     let role_r = std::sync::Arc::clone(&role_cell);
     let skill_roots_r = skill_roots.clone();
     // #108-T3：MCP 池（旗面构造一次；整个 TUI 会话存活——Drop reap）。
-    let mcp_pool = build_mcp_pool(&mcp).unwrap_or_else(|e| {
+    let mcp_pool = build_mcp_pool(&mcp, lang).unwrap_or_else(|e| {
         eprintln!("soxbot: {e}");
         std::process::exit(1);
     });
