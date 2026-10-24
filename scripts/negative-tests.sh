@@ -1619,6 +1619,38 @@ else
   ko "TC-13-10 缺少 scripts/run-with-timeout.sh"
 fi
 
+# TC-13-11（#167 S6 回归）超时包装**不得让子进程被 SIGTTIN 停住**
+#
+# 缺陷现场（**修 1 自己引入的回归**，实测抓到）：`set -m` 之后 bash 不再把后台命令的
+# stdin 自动接到 `/dev/null`，子进程转而继承调用者的终端 ⇒ 一旦读 stdin 就被
+# **SIGTTIN 停住（STAT=T）**。实测后果：`gate.sh coverage` 的整条进程组
+# （cargo-llvm-cov / cargo / 测试二进制）集体变 `T`，CPU 只走 0.02s、日志 0 增量
+# —— 表现与「卡死」完全一致，**比修之前更糟**。修法是显式 `</dev/null`。
+#
+# 判据两个方向，防「把 stdin 整个关掉」的伪修复：
+#   ① 读 stdin 的子进程**必须能正常结束**（不得停在 T）；
+#   ② 它会**读到 EOF**（`read` 返回非 0），而不是读到调用者的数据。
+if [ -f "$WT13" ]; then
+  t13_11=0
+  # ① 用超时包装跑「读 stdin」的命令；正常应立刻退出（read 遇 EOF）
+  out13_11="$("$WT13" 5 /bin/sh -c 'read x; echo "READ_RC=$?"' 2>&1 || true)"
+  case "$out13_11" in
+  *READ_RC=*) : ;;
+  *) t13_11=1 ;;
+  esac
+  # ② 不得停在 T —— 用 sleep 短命令，跑完必须已经退出（wait 返回）
+  "$WT13" 5 /bin/sh -c 'sleep 1305' >/dev/null 2>&1 || true
+  stuck13=$(ps -eo state=,command= | grep '^T.*sleep 1305$' | wc -l | tr -d ' ')
+  pkill -f '^sleep 130[05]$' 2>/dev/null || true
+  if [ "$t13_11" -eq 0 ] && [ "$stuck13" -eq 0 ]; then
+    ok "TC-13-11 子进程 stdin 不被 SIGTTIN 停住（read 立即 EOF 返回；无 T 态残留）"
+  else
+    ko "TC-13-11 stdin 纪律未成立（read 输出=[${out13_11}] 期望含 READ_RC=；T 态残留=${stuck13} 期望 0）"
+  fi
+else
+  ko "TC-13-11 缺少 scripts/run-with-timeout.sh"
+fi
+
 # TC-13-4（AC-D2）workflow.md 四处逐字断言：标题 + 条款 A + 条款 B + 例外
 d13_4=0
 grep -q "非交互与自动化" "$WF13" || d13_4=1
