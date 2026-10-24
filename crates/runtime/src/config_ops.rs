@@ -10,7 +10,7 @@
 //! - 值解析：先按 JSON 字面量（数字/布尔/null/带引号字符串），失败则按字面字符串。
 
 use crate::config::Config;
-use crate::error::RuntimeError;
+use crate::error::{RuntimeError, RuntimeWarning};
 use crate::paths::RuntimePaths;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ pub fn config_path(paths: &RuntimePaths) -> PathBuf {
 /// 读取 + 解析 + 校验，返回（值树，警告段）。
 ///
 /// 文件缺失 ⇒ fail-closed（提示先 `--init`）；JSON 非法 ⇒ 解析错误透传。
-fn load(paths: &RuntimePaths) -> Result<(Value, Vec<String>), RuntimeError> {
+fn load(paths: &RuntimePaths) -> Result<(Value, Vec<RuntimeWarning>), RuntimeError> {
     let path = config_path(paths);
     let raw = std::fs::read_to_string(&path).map_err(|e| {
         RuntimeError::config(format!(
@@ -187,7 +187,7 @@ pub fn list(paths: &RuntimePaths) -> Result<String, RuntimeError> {
 ///
 /// # Errors
 /// 文件缺失/解析/校验失败透传。
-pub fn validate_file(paths: &RuntimePaths) -> Result<Vec<String>, RuntimeError> {
+pub fn validate_file(paths: &RuntimePaths) -> Result<Vec<RuntimeWarning>, RuntimeError> {
     let path = config_path(paths);
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| RuntimeError::config(format!("读取 {} 失败：{e}", path.display())))?;
@@ -196,14 +196,17 @@ pub fn validate_file(paths: &RuntimePaths) -> Result<Vec<String>, RuntimeError> 
 }
 
 /// 警告段统一渲染（有警告才加段，逐行前缀「警告：」）。
-fn render_warnings(body: String, warnings: &[String]) -> String {
+fn render_warnings(body: String, warnings: &[RuntimeWarning]) -> String {
     if warnings.is_empty() {
         return body;
     }
     let mut out = body;
     out.push_str("\n\n警告：\n");
     for w in warnings {
-        out.push_str(&format!("  警告：{w}\n"));
+        // ★ 本段是**结构化输出体**（`config get/list/set` 的机器可读面，恒 zh）——
+        //   与 `main.rs` 的人类可读逐行警告不同：本段是 `config get/list/set` 的**输出体**，
+        //   整链恒 zh（台账 §26.4「登记不翻」+ §23.2：同链一起不翻，不是半翻译）。
+        out.push_str(&format!("  警告：{}\n", w.message(soxbot_core::i18n::Lang::Zh)));
     }
     out
 }

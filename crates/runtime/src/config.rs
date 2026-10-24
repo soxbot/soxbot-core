@@ -449,7 +449,9 @@ impl Config {
     ///
     /// # Errors
     /// 同 [`Self::from_json_validated`]。
-    pub fn from_json_with_warnings(json: &str) -> Result<(Self, Vec<String>), RuntimeError> {
+    pub fn from_json_with_warnings(
+        json: &str,
+    ) -> Result<(Self, Vec<crate::error::RuntimeWarning>), RuntimeError> {
         let value: serde_json::Value = serde_json::from_str(json)
             .map_err(|e| RuntimeError::config(format!("解析失败：{e}")))?;
         let mut warnings = Vec::new();
@@ -457,7 +459,7 @@ impl Config {
         if let Some(obj) = value.as_object() {
             for k in obj.keys() {
                 if !known.contains_key(k) {
-                    warnings.push(format!("未知顶层键「{k}」——已忽略（前向兼容，仅告警）"));
+                    warnings.push(crate::error::RuntimeWarning::ConfigUnknownKey { key: k.clone() });
                 }
             }
         }
@@ -556,6 +558,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::RuntimeWarning;
     use soxbot_protocol::v1::ErrorCode;
 
     /// Epic §4.10 的样例配置（逐键照抄，作为黄金输入）。
@@ -862,7 +865,10 @@ mod tests {
         let (c, warnings) = Config::from_json_with_warnings(&json).expect("未知键必须容忍");
         assert_eq!(c.default_provider, "jingyuan");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("futureSection"), "{warnings:?}");
+        assert!(
+            matches!(&warnings[0], RuntimeWarning::ConfigUnknownKey { key } if key == "futureSection"),
+            "{warnings:?}"
+        );
         let (_, none) = Config::from_json_with_warnings(GOLDEN).expect("黄金配置");
         assert!(none.is_empty(), "{none:?}");
     }
@@ -967,6 +973,12 @@ mod tests {
 
         // `images` 已登记为已知键 ⇒ 不得被「未知键」告警（前向兼容面不受影响）。
         let (_, warns) = Config::from_json_with_warnings(GOLDEN).expect("黄金配置");
-        assert!(!warns.iter().any(|w| w.contains("images")), "{warns:?}");
+        assert!(
+            !warns.iter().any(|w| matches!(
+                w,
+                RuntimeWarning::ConfigUnknownKey { key } if key == "images"
+            )),
+            "{warns:?}"
+        );
     }
 }

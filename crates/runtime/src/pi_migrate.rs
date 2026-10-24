@@ -8,7 +8,7 @@
 //!   apiKey 只透传 `$ENV` 引用（**不搬密钥**，非 `$` 形跳过+警告）、
 //!   models 数组形（带 id）→ soxbot 对象形（键=id）、pi 专有段（compat/input）丢弃+警告。
 
-use crate::error::RuntimeError;
+use crate::error::{RuntimeError, RuntimeWarning};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -16,7 +16,7 @@ use std::path::Path;
 #[derive(Debug)]
 pub struct PiPlan {
     pub files: Vec<(String, String)>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RuntimeWarning>,
 }
 
 /// 从 pi_home 规划 soxbot 两文件（零 IO 写；只读 pi 侧）。
@@ -44,25 +44,27 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
         })?)
         .map_err(|e| RuntimeError::config(format!("models.json 解析失败：{e}")))?;
 
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings: Vec<RuntimeWarning> = Vec::new();
     let empty = serde_json::Map::new();
     let providers = pi_models["providers"].as_object().unwrap_or(&empty);
     if providers.is_empty() {
-        warnings.push("pi models.json providers 为空——生成空 providers（doctor 将报 ✘）".into());
+        warnings.push(RuntimeWarning::PiProvidersEmpty);
     }
     let mut out_providers = serde_json::Map::new();
     for (name, p) in providers {
         let key = p["apiKey"].as_str().unwrap_or("");
         if !key.starts_with('$') {
-            warnings.push(format!(
-                "provider {name}：apiKey 非 $ENV 引用——跳过（不搬密钥）"
-            ));
+            warnings.push(RuntimeWarning::PiApiKeySkipped {
+                provider: name.clone(),
+            });
             continue;
         }
         let raw_base = p["baseUrl"].as_str().unwrap_or("");
         let base = match raw_base.strip_suffix("/v1") {
             Some(b) => {
-                warnings.push(format!("provider {name}：baseUrl 剥 /v1 尾（#91 裁定）"));
+                warnings.push(RuntimeWarning::PiBaseUrlStripped {
+                    provider: name.clone(),
+                });
                 b.to_string()
             }
             None => raw_base.to_string(),
@@ -87,7 +89,9 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
                 .as_array()
                 .is_some_and(|a| a.iter().any(|m| m.get("input").is_some()))
         {
-            warnings.push(format!("provider {name}：pi 专有段（compat/input）已丢弃"));
+            warnings.push(RuntimeWarning::PiCompatDropped {
+                provider: name.clone(),
+            });
         }
         out_providers.insert(
             name.clone(),
@@ -182,7 +186,9 @@ mod tests {
         );
         let plan = plan_from_pi(&pi).expect("走通");
         assert!(
-            plan.warnings.iter().any(|w| w.contains("不搬密钥")),
+            plan.warnings
+                .iter()
+                .any(|w| matches!(w, RuntimeWarning::PiApiKeySkipped { .. })),
             "应警告不搬密钥：{:?}",
             plan.warnings
         );
@@ -197,7 +203,9 @@ mod tests {
         write_pi(&pi, r#"{}"#, r#"{"providers":{}}"#);
         let plan = plan_from_pi(&pi).expect("走通");
         assert!(
-            plan.warnings.iter().any(|w| w.contains("providers 为空")),
+            plan.warnings
+                .iter()
+                .any(|w| matches!(w, RuntimeWarning::PiProvidersEmpty)),
             "应警告空 providers：{:?}",
             plan.warnings
         );
@@ -217,7 +225,7 @@ mod tests {
         assert!(
             plan.warnings
                 .iter()
-                .any(|w| w.contains("compat/input")),
+                .any(|w| matches!(w, RuntimeWarning::PiCompatDropped { .. })),
             "应警告丢弃 compat/input：{:?}",
             plan.warnings
         );

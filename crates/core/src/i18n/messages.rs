@@ -1786,6 +1786,65 @@ catalog! { Key:
         en: "password must not start with '-' (security CLI limitation)",
         ja: "password を '-' で始めることはできません（security CLI の制限）"
     },
+
+    // ── #169 T4-B：pi 迁移警告（`{}` = provider 名，原样；`#91 裁定` 是 Issue 号不译） ──
+    /// pi 迁移：`providers` 为空。
+    PiWarnProvidersEmpty = {
+        zh: "pi models.json providers 为空——生成空 providers（doctor 将报 ✘）",
+        en: "pi models.json providers is empty — generating empty providers (doctor will report ✘)",
+        ja: "pi models.json の providers が空です——空の providers を生成します（doctor は ✘ を報告します）"
+    },
+    /// pi 迁移：apiKey 非 `$ENV` 引用 ⇒ 跳过（不搬密钥）。
+    PiWarnApiKeySkipped = {
+        zh: "provider {}：apiKey 非 $ENV 引用——跳过（不搬密钥）",
+        en: "provider {}: apiKey is not an $ENV reference — skipped (keys are not migrated)",
+        ja: "provider {}：apiKey が $ENV 参照ではありません——スキップします（鍵は移行しません）"
+    },
+    /// pi 迁移：baseUrl 剥 `/v1` 尾。
+    PiWarnBaseUrlStripped = {
+        zh: "provider {}：baseUrl 剥 /v1 尾（#91 裁定）",
+        en: "provider {}: baseUrl has its /v1 suffix stripped (#91 decision)",
+        ja: "provider {}：baseUrl の /v1 末尾を削除しました（#91 の裁定）"
+    },
+    /// pi 迁移：pi 专有段（compat/input）已丢弃。
+    PiWarnCompatDropped = {
+        zh: "provider {}：pi 专有段（compat/input）已丢弃",
+        en: "provider {}: pi-specific sections (compat/input) dropped",
+        ja: "provider {}：pi 固有セクション（compat/input）を破棄しました"
+    },
+
+    // ── #169 T4-B：config 未知顶层键告警（`{}` = 键名，原样） ──
+    /// config 未知顶层键——容忍不拒启（前向兼容，仅告警）。
+    CfgWarnUnknownKey = {
+        zh: "未知顶层键「{}」——已忽略（前向兼容，仅告警）",
+        en: "unknown top-level key \"{}\" — ignored (forward compatible, warning only)",
+        ja: "未知のトップレベルキー「{}」——無視しました（前方互換・警告のみ）"
+    },
+
+    /// 警告行的**统一前缀**（`{}` = 已渲染的警告正文）。
+    ///
+    /// ★ 为什么要单独成键：CLI 消费点是 `eprintln!("警告：{w}")` —— 前缀紧贴正文，
+    ///   只翻正文不翻前缀就是「英文正文 + 中文前缀」的半翻译（§23.2）。
+    ///   前缀与正文必须**同键同源**取词。
+    WarnPrefix = {
+        zh: "警告：{}",
+        en: "warning: {}",
+        ja: "注意：{}"
+    },
+
+    // ── #169 T4-C：流中断/重试原因（`{}` = `ProviderError::message(lang)` 渲染结果） ──
+    /// 流中断重试行（正文已在流式区，此行告诉用户这段是中断的半截）。
+    TuiStreamInterrupted = {
+        zh: "⚠ [流中断，正在重试…] {}",
+        en: "⚠ [stream interrupted, retrying…] {}",
+        ja: "⚠ [ストリーム中断、再試行中…] {}"
+    },
+    /// 第 N 次重试行（禁止静默重试，AC-6）。
+    TuiRetrying = {
+        zh: "⟳ 第 {} 次重试：{}",
+        en: "⟳ retry attempt {}: {}",
+        ja: "⟳ {} 回目の再試行：{}"
+    },
 }
 
 #[cfg(test)]

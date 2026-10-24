@@ -1,6 +1,7 @@
 //! RunEvent → TUI 动作映射（#94，纯逻辑可测）：7 态机的运行事件翻译层。
 
 use soxbot_core::agent::RunEvent;
+use soxbot_core::i18n::Key;
 use soxbot_shell_tui::event::TuiEvent;
 use soxbot_shell_tui::state::TuiState;
 
@@ -59,13 +60,18 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         }),
         // #166：流中断重试——Push 中断标记行（不迁移 7 态；正文已在流式区，
         // 标记行告诉用户"这段是中断的半截，正在重试"）。
-        RunEvent::StreamInterrupted { reason, .. } => {
-            UiAction::Push(format!("⚠ [流中断，正在重试…] {reason}"))
-        }
+        // #169 T4-C：载荷是结构化错误体 ⇒ 按**生效语言**取词（旧形态 `reason` 已是中文串）。
+        RunEvent::StreamInterrupted { reason, .. } => UiAction::Push(
+            Key::TuiStreamInterrupted.render(crate::tui_style::lang(), &[&reason.message(crate::tui_style::lang())]),
+        ),
         // #152 T3：重试事件——Push 提示行（不迁移 7 态；禁止静默重试，AC-6）。
-        RunEvent::Retrying { attempt, reason } => {
-            UiAction::Push(format!("⟳ 第 {attempt} 次重试：{reason}"))
-        }
+        // #169 T4-C：同上，按生效语言渲染。
+        RunEvent::Retrying { attempt, reason } => UiAction::Push(
+            Key::TuiRetrying.render(
+                crate::tui_style::lang(),
+                &[&attempt.to_string(), &reason.message(crate::tui_style::lang())],
+            ),
+        ),
         RunEvent::Finished(outcome) => UiAction::Transition(match outcome {
             soxbot_core::agent::RunOutcome::Succeeded => TuiEvent::RunCompleted,
             soxbot_core::agent::RunOutcome::Failed(_)
@@ -193,7 +199,10 @@ mod tests {
         let a = translate_run_event(
             &RunEvent::Retrying {
                 attempt: 2,
-                reason: "流空闲超时：60s 内没有下一个有效载荷（T_idle）——建议：…".into(),
+                reason: soxbot_core::provider::ProviderError::Timeout {
+                    phase: soxbot_core::provider::TimeoutPhase::Idle,
+                    elapsed: std::time::Duration::from_secs(60),
+                },
             },
             &TuiState::Thinking,
         );
@@ -377,6 +386,59 @@ mod tests {
                     "en 面不得含汉字：{line}"
                 );
                 assert!(!line.contains('：'), "en 面不得含全角冒号：{line}");
+            }
+        }
+        crate::tui_style::set_lang(Lang::Zh);
+    }
+
+    /// #169 T4-C：重试/流中断行的载荷是**结构化错误体**，三语可取词、en 面无 CJK。
+    ///
+    /// # 本条为什么必须存在
+    ///
+    /// 旧形态 `reason: String` 在流失败那一刻就铸成中文 ⇒ 呈现层只能原样透传。
+    /// 改成载荷 `ProviderError` 之后，**若呈现层忘了走 `message(lang)`**（例如图省事写
+    /// `reason.to_string()`），en 面会立刻混入中文——本条就是那道拦截。
+    ///
+    /// ★ 变异验证：把 `reason.message(...)` 改回 `reason.to_string()` ⇒ 本条在 En/Ja 红。
+    #[test]
+    fn t4c_retry_lines_follow_active_language() {
+        use soxbot_core::i18n::Lang;
+        let _g = crate::tui_style::test_lock_globals();
+        let timeout = soxbot_core::provider::ProviderError::Timeout {
+            phase: soxbot_core::provider::TimeoutPhase::Idle,
+            elapsed: std::time::Duration::from_secs(60),
+        };
+        let evs = [
+            RunEvent::Retrying {
+                attempt: 2,
+                reason: timeout.clone(),
+            },
+            RunEvent::StreamInterrupted {
+                partial_text: "半截".to_string(),
+                reason: timeout.clone(),
+            },
+        ];
+        for ev in &evs {
+            for (lang, marker) in [
+                (Lang::Zh, "重试"),
+                (Lang::En, "retry"),
+                (Lang::Ja, "再試行"),
+            ] {
+                crate::tui_style::set_lang(lang);
+                let a = translate_run_event(ev, &TuiState::Thinking);
+                let UiAction::Push(line) = a else {
+                    panic!("期望 Push，得到 {a:?}");
+                };
+                if matches!(ev, RunEvent::Retrying { .. }) {
+                    assert!(line.contains(marker), "{lang} 缺 {marker}：{line}");
+                }
+                if lang == Lang::En {
+                    assert!(
+                        !line.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                        "en 面不得含汉字（半翻译）：{line}"
+                    );
+                    assert!(!line.contains('：'), "en 面不得含全角冒号：{line}");
+                }
             }
         }
         crate::tui_style::set_lang(Lang::Zh);

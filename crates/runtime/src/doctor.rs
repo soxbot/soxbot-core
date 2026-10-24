@@ -129,10 +129,14 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
             detail: if warnings.is_empty() {
                 "解析与校验通过（无警告）".to_string()
             } else {
+                // ★ doctor 报告是**机器可读面**（`doctor --export` 的 JSON 同源）⇒ 恒 zh：
+                //   与 `--print-config-schema` 同类，非人类可读流。依据见台账 §26.4「登记不翻」
+                //   与 §23.2「同一条链必须一起翻或一起不翻」——此处整链保持 zh，不是半翻译。
+                let rendered = crate::error::render_warnings(&warnings, soxbot_core::i18n::Lang::Zh);
                 format!(
                     "解析通过，警告 {} 条：{}",
-                    warnings.len(),
-                    warnings.join("；")
+                    rendered.len(),
+                    rendered.join("；")
                 )
             },
         }),

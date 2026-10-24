@@ -216,17 +216,20 @@ fn make_journal_sink(
                 serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }),
             )),
             // #166：流中断重试留痕（回放可见；AC-6 禁止静默）。
+            //
+            // ★ `reason` 落 journal 用 `Display`（**恒 zh**）：journal 是**持久化产物**，
+            //   回放一致性要求同一事件在不同 locale 的机器上逐字节相同（#169 T4-C 判例）。
             E::StreamInterrupted {
                 partial_text,
                 reason,
             } => Some((
                 "stream.interrupted",
-                serde_json::json!({ "reason": reason, "partial_len": partial_text.len() }),
+                serde_json::json!({ "reason": reason.to_string(), "partial_len": partial_text.len() }),
             )),
-            // #152 T3：重试留痕（回放可见；AC-6 禁止静默重试）。
+            // #152 T3：重试留痕（回放可见；AC-6 禁止静默重试）。同上：`Display` 恒 zh。
             E::Retrying { attempt, reason } => Some((
                 "run.retrying",
-                serde_json::json!({ "attempt": attempt, "reason": reason }),
+                serde_json::json!({ "attempt": attempt, "reason": reason.to_string() }),
             )),
             // ADR-032：压缩留痕（回放可见；成本不隐藏）。
             E::Compacted {
@@ -2441,7 +2444,10 @@ mod tests {
             make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
         sink(&RunEvent::Retrying {
             attempt: 2,
-            reason: "流空闲超时（T_idle）".into(),
+            reason: soxbot_core::provider::ProviderError::Timeout {
+                phase: soxbot_core::provider::TimeoutPhase::Idle,
+                elapsed: std::time::Duration::from_secs(60),
+            },
         });
         assert_eq!(
             dropped.load(std::sync::atomic::Ordering::SeqCst),
@@ -2456,11 +2462,14 @@ mod tests {
             .find(|e| e.kind == "run.retrying")
             .expect("run.retrying 必须落盘");
         assert_eq!(hit.payload["attempt"], 2, "{}", hit.payload);
-        assert_eq!(
-            hit.payload["reason"], "流空闲超时（T_idle）",
-            "{}",
-            hit.payload
-        );
+        // ★ journal 的 `reason` 用 `Display`（恒 zh 面，见 `journal_record` 注释）。
+        //   断言用同一个错误的 `Display` 结果，而不是硬编码字串——契约即「落盘 = zh 面」。
+        let expected = soxbot_core::provider::ProviderError::Timeout {
+            phase: soxbot_core::provider::TimeoutPhase::Idle,
+            elapsed: std::time::Duration::from_secs(60),
+        }
+        .to_string();
+        assert_eq!(hit.payload["reason"], expected, "{}", hit.payload);
     }
 
     /// #169 T4：能力降级提示落 journal（结构而非渲染句；ADR-018 不静默）。

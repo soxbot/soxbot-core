@@ -93,11 +93,24 @@ pub enum RunEvent {
     /// **流中断重试**（#166）：流中途错误 + 已收**纯文本**载荷（零工具执行）⇒
     /// 可安全重试（工具执行发生在流成功后，流中断 ⇒ 零工具副作用）。
     /// 通知呈现层：刚才那段正文是**中断的半截**（`partial_text`），正在重试。
-    /// `reason` = 末次失败文案（ProviderError Display）。
-    StreamInterrupted { partial_text: String, reason: String },
+    /// `reason` = 末次失败错误体（**结构化**，按生效语言渲染）。
+    StreamInterrupted {
+        partial_text: String,
+        reason: crate::provider::ProviderError,
+    },
     /// #152 §6.5：第 `attempt` 次重试（1-based；**禁止静默重试**——AC-6 fail-closed）。
-    /// `reason` = 末次失败的可操作文案（ProviderError Display）。
-    Retrying { attempt: u32, reason: String },
+    /// `reason` = 末次失败错误体（**结构化**，按生效语言渲染）。
+    ///
+    /// # 为什么载荷从 `String` 改为 `ProviderError`（Epic #169 T4-C）
+    ///
+    /// 旧形态存的是 `e.to_string()` —— 流失败那一刻就被铸成中文，呈现层的
+    /// `⟳ 第 N 次重试：{reason}` 只能原样透传 ⇒ `lang=en` 时必然半翻译（§23.2）。
+    /// 现在载荷是错误体本身，`ProviderError::message(lang)` 是**唯一**取词入口；
+    /// 同一份载荷也喂 `report.last_retry_reason`（契约③），两边不再各自铸字串。
+    Retrying {
+        attempt: u32,
+        reason: crate::provider::ProviderError,
+    },
     /// #151 顾问调用完成（D7①：journal `advising.finished` 的真源）。
     ///
     /// - `model`：顾问模型名（`provider/model`）。

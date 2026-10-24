@@ -228,7 +228,7 @@ pub fn migrate_from_pi(
     paths: &RuntimePaths,
     pi_home: &Path,
     force: bool,
-) -> Result<(InitReport, Vec<String>), InitError> {
+) -> Result<(InitReport, Vec<soxbot_runtime::error::RuntimeWarning>), InitError> {
     let plan = soxbot_runtime::pi_migrate::plan_from_pi(pi_home).map_err(InitError::Runtime)?;
     let session_dir = paths.root().join("sessions").display().to_string();
     let log_dir = paths.root().join("logs").display().to_string();
@@ -388,8 +388,13 @@ mod tests {
         assert!(!models_s.contains("/v1"));
         assert!(models_s.contains("\"$PI_VAR\""), "密钥引用透传");
         assert!(models_s.contains("\"M One\""), "数组→对象按 id");
-        assert!(warnings.iter().any(|w| w.contains("/v1")));
-        assert!(warnings.iter().any(|w| w.contains("compat/input")));
+        use soxbot_runtime::error::RuntimeWarning;
+        assert!(warnings
+            .iter()
+            .any(|w| matches!(w, RuntimeWarning::PiBaseUrlStripped { .. })));
+        assert!(warnings
+            .iter()
+            .any(|w| matches!(w, RuntimeWarning::PiCompatDropped { .. })));
         drop(dir);
     }
 
@@ -406,7 +411,10 @@ mod tests {
         )
         .expect("写 models");
         let (_report, warnings) = migrate_from_pi(&paths, &pi, false).expect("migrate 走通");
-        assert!(warnings.iter().any(|w| w.contains("不搬密钥")));
+        use soxbot_runtime::error::RuntimeWarning;
+        assert!(warnings
+            .iter()
+            .any(|w| matches!(w, RuntimeWarning::PiApiKeySkipped { .. })));
         let models_s = std::fs::read_to_string(paths.root().join("models.json")).expect("读");
         assert!(!models_s.contains("sk-literal"));
         // pi 缺失。

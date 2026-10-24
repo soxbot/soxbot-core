@@ -263,8 +263,9 @@ fn cmd_init(force: bool, from_pi: bool) {
             Ok((report, warnings)) => {
                 print_report(&report);
                 for w in &warnings {
-                    // 警告正文来自 `pi_migrate`（他 crate）⇒ 只拼前缀会成半翻译，见台账 §24.2。
-                    eprintln!("警告：{w}");
+                    // #169 T4-B：警告已结构化（键 + 原样载荷）⇒ 按生效语言渲染，
+                    // 不再拼中文前缀（旧形态是「中文前缀 + 他 crate 中文正文」半翻译）。
+                    eprintln!("{}", w.render_line(lang));
                 }
             }
             Err(e) => {
@@ -732,8 +733,8 @@ fn cmd_config_edit(paths: &RuntimePaths) {
         Ok(st) if st.success() => match config_ops::validate_file(paths) {
             Ok(warnings) => {
                 for w in warnings {
-                    // 警告正文来自 `config_ops`（他 crate）⇒ 只拼前缀会成半翻译，见台账 §24.2。
-                    eprintln!("警告：{w}");
+                    // #169 T4-B：同上，结构化警告按生效语言渲染。
+                    eprintln!("{}", w.render_line(lang));
                 }
                 println!("{}", Key::ConfigEditDone.get(lang));
             }

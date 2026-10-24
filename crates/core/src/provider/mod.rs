@@ -23,7 +23,7 @@ pub use client::{
 pub use config::{Api, ModelDef, ModelsConfig, Provider, SelectedModel, default_models_path};
 pub use error::{
     CapabilityErrorKind, ConfigErrorKind, ConfigPath, KeychainContext, NetworkDetail, ProviderError,
-    SseApi,
+    SseApi, TimeoutPhase,
 };
 pub use keychain::{KeychainError, SecurityFailure, ValueDomainError};
 pub use stream_contract::{DeliveryGoal, InvalidReason, StreamVerdict, classify};

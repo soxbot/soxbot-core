@@ -340,7 +340,7 @@ impl<'a> AgentLoop<'a> {
                         attempt += 1;
                         on_event(&RunEvent::Retrying {
                             attempt,
-                            reason: e.to_string(),
+                            reason: e.clone(),
                         });
                         // T5 台账：③ 必写最终重试次数与末次原因（§6.5）。
                         retry_total += 1;
@@ -453,7 +453,7 @@ impl<'a> AgentLoop<'a> {
                     // final_text 含中断的半截 + 新正文 ⇒ 重复）。
                     on_event(&RunEvent::StreamInterrupted {
                         partial_text: round_text.clone(),
-                        reason: e.to_string(),
+                        reason: e.clone(),
                     });
                     // 回退 final_text 本轮增量（保留之前轮次的累积）。
                     let rollback_len = round_text.len();
@@ -463,7 +463,7 @@ impl<'a> AgentLoop<'a> {
                     attempt += 1;
                     on_event(&RunEvent::Retrying {
                         attempt,
-                        reason: e.to_string(),
+                        reason: e.clone(),
                     });
                     retry_total += 1;
                     last_retry_reason = Some(e.to_string());
@@ -479,7 +479,7 @@ impl<'a> AgentLoop<'a> {
                     attempt += 1;
                     on_event(&RunEvent::Retrying {
                         attempt,
-                        reason: e.to_string(),
+                        reason: e.clone(),
                     });
                     // T5 台账：中途重试同样必录（③ 必写最终重试次数与末次原因，§6.5）。
                     retry_total += 1;
@@ -2926,7 +2926,8 @@ mod tests {
             .events()
             .iter()
             .filter_map(|e| match e {
-                RunEvent::Retrying { reason, .. } => Some(reason.clone()),
+                // #169 T4-C：载荷是结构化错误体 ⇒ 断言走**取词入口**（比原 `String` 更强）。
+                RunEvent::Retrying { reason, .. } => Some(reason.message(crate::i18n::Lang::Zh)),
                 _ => None,
             })
             .collect();
@@ -3643,7 +3644,10 @@ mod tests {
             .events()
             .into_iter()
             .filter_map(|ev| match ev {
-                RunEvent::Retrying { attempt, reason } => Some((attempt, reason)),
+                // #169 T4-C：同上，经取词入口拿渲染结果。
+                RunEvent::Retrying { attempt, reason } => {
+                    Some((attempt, reason.message(crate::i18n::Lang::Zh)))
+                }
                 _ => None,
             })
             .collect();
