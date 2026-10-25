@@ -6,7 +6,18 @@
 //!   对齐 §4.12 默认拒绝）；bash 越界检测/告警 → M1b（Epic #3 §7 风险表）。
 //! - 交互式确认（弹窗）属 T7/TUI 与 T8/审批闭环；本模块只提供 trait 与两个内建策略。
 
-use crate::i18n::Key;
+use crate::i18n::{Key, Lang};
+
+/// 本模块取词（**语种策略单一真源**）：审批面文案恒 `Lang::Zh`。
+///
+/// 为什么固定 zh 而不是跟随生效语言：本模块的消费面是**交付契约第 3 项**
+/// （`contract_lines`）、`RunReport` 与 `eprintln!` 提示——前者是机器可读面，
+/// 语种随 locale 变会破坏下游解析；后者与契约同链，单独改会产出半翻译。
+/// 策略在此一处声明，不再散落到每个 `to_string()`（台账 §32）。
+#[must_use]
+fn zh(key: Key) -> String {
+    key.render(Lang::Zh, &[])
+}
 
 /// 审批决定。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +49,7 @@ pub trait ApprovalGate: Send + Sync {
     fn approve_net(&self, host: &str, url: &str) -> Decision {
         let _ = (host, url);
         Decision::Deny {
-            reason: "网络外发默认拒绝（fail-closed）：当前闸门未显式放行 net 工具".to_string(),
+            reason: zh(Key::ApprNetDefaultDeny),
         }
     }
 
@@ -64,7 +75,7 @@ impl ApprovalGate for AllowAllGate {
         assessment: &crate::tools::bash_assess::BashAssessment,
     ) -> Decision {
         if assessment.out_of_scope {
-            eprintln!("提示：越界写命令在 auto 策略下自动放行（已留痕）");
+            eprintln!("{}", zh(Key::ApprAutoOutOfScopeHint));
         }
         Decision::Allow
     }
@@ -83,8 +94,7 @@ impl ApprovalGate for DenyReadonlyGate {
     fn approve_bash(&self, _command: &str) -> Decision {
         // 无评估上下文 ⇒ fail-closed 全拒（宁严勿漏，§4.12）。
         Decision::Deny {
-            reason: "deny-readonly 策略：无法评估读写类（fail-closed）。                     请改用 fs/search 工具完成目标，或换方案"
-                .to_string(),
+            reason: zh(Key::ApprDenyReadonlyNoAssessment),
         }
     }
 
@@ -95,15 +105,12 @@ impl ApprovalGate for DenyReadonlyGate {
     ) -> Decision {
         if assessment.write_class {
             let why = if assessment.out_of_scope {
-                "越界写"
+                zh(Key::ApprWriteClassOutOfScope)
             } else {
-                "写类"
+                zh(Key::ApprWriteClassWrite)
             };
             Decision::Deny {
-                reason: format!(
-                    "deny-readonly 策略：{why}命令被拒绝。\
-                     请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项"
-                ),
+                reason: Key::ApprDenyReadonlyDenied.render(Lang::Zh, &[&why]),
             }
         } else {
             Decision::Allow
@@ -118,9 +125,7 @@ pub struct DenyBashGate;
 impl ApprovalGate for DenyBashGate {
     fn approve_bash(&self, _command: &str) -> Decision {
         Decision::Deny {
-            reason: "当前以非交互模式运行且未开启 -a：bash 需人工审批，已被默认策略拒绝。\
-                     请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项（未完成/风险）"
-                .to_string(),
+            reason: zh(Key::ApprNonInteractiveDenyBash),
         }
     }
 }
@@ -181,7 +186,7 @@ where
                 Decision::Allow
             }
             PromptAnswer::Deny => Decision::Deny {
-                reason: "用户在审批提示中拒绝了该命令（换方案或明确上报）".to_string(),
+                reason: zh(Key::ApprUserDeniedBash),
             },
         }
     }
@@ -199,7 +204,7 @@ where
                 Decision::Allow
             }
             PromptAnswer::Deny => Decision::Deny {
-                reason: "用户在审批提示中拒绝了该网络外发（换方案或明确上报）".to_string(),
+                reason: zh(Key::ApprUserDeniedNet),
             },
         }
     }
@@ -215,7 +220,7 @@ where
             return Decision::Allow;
         }
         if assessment.out_of_scope {
-            let annotated = format!("[越界写] {command}");
+            let annotated = Key::ApprOutOfScopeAnnotated.render(Lang::Zh, &[command]);
             return self.approve_bash(&annotated);
         }
         self.approve_bash(command)
@@ -290,7 +295,7 @@ impl ApprovalGate for LedgerGate {
             self.notes
                 .lock()
                 .expect("留痕锁")
-                .push(format!("越界写已放行并留痕：{command}"));
+                .push(Key::ApprOutOfScopeAllowedNote.render(Lang::Zh, &[command]));
         }
         match decision {
             Decision::Deny { reason } => {
@@ -371,13 +376,26 @@ pub fn policy_from_flags(
 
 impl ApprovalMode {
     /// 报告声明文案（TC-AC5-5；ADR-027 起**缺省即 auto**，`-a` 为同义显式）。
-    pub fn label(&self) -> &'static str {
+    /// 报告声明文案（TC-AC5-5）。★ 语种策略：恒 zh（见台账 §32）。
+    pub fn label(&self) -> String {
+        zh(self.label_key())
+    }
+
+    /// 本模式对应的文案键（单一真源；`label()` / `label_in()` 都经它取词）。
+    #[must_use]
+    pub fn label_key(&self) -> Key {
         match self {
-            ApprovalMode::Interactive => "交互模式（bash 内联审批）",
-            ApprovalMode::AutoApprove => "bash 自动允许（缺省，对齐 pi；-a 显式同义）",
-            ApprovalMode::DenyBash => "bash 一律拒绝（--no-approve / --approval-policy deny）",
-            ApprovalMode::DenyReadonly => "只读模式（写类拒绝；判定表 T3）",
+            ApprovalMode::Interactive => Key::ApprModeInteractive,
+            ApprovalMode::AutoApprove => Key::ApprModeAutoApprove,
+            ApprovalMode::DenyBash => Key::ApprModeDenyBash,
+            ApprovalMode::DenyReadonly => Key::ApprModeDenyReadonly,
         }
+    }
+
+    /// 按语言取模式名（en/ja 面供后续面使用；当前生产消费点固定 `Lang::Zh`）。
+    #[must_use]
+    pub fn label_in(&self, lang: Lang) -> String {
+        self.label_key().render(lang, &[])
     }
 }
 
@@ -412,7 +430,7 @@ impl ApprovalStack {
         self.mode
     }
 
-    pub fn mode_label(&self) -> &'static str {
+    pub fn mode_label(&self) -> String {
         self.mode.label()
     }
 
@@ -431,7 +449,7 @@ impl ApprovalStack {
         self.gate
             .denials()
             .into_iter()
-            .map(|d| format!("bash 审批被拒：`{}`——{}", d.command, d.reason))
+            .map(|d| Key::ApprContractLine.render(Lang::Zh, &[&d.command, &d.reason]))
             .collect()
     }
 }
@@ -885,5 +903,160 @@ mod tests {
         assert_eq!(stack.gate().approve_bash("echo 2"), Decision::Allow);
         assert_eq!(calls.load(Ordering::SeqCst), 1, "a 置位后免提示");
         assert!(stack.denials().is_empty());
+    }
+
+    /// #169 T5-A：审批面 16 行迁入文案表后的守卫 —— **三语可切换 + en 面零 CJK**。
+    ///
+    /// 本模块生产消费点固定 `Lang::Zh`（机器可读面），但键本身必须三语齐备：
+    /// 否则后续一旦有人把某个面改成跟随生效语言，就会当场产生半翻译。
+    #[test]
+    fn t5a_appr_keys_three_langs_no_cjk_in_en() {
+        use crate::i18n::Key;
+        let keys = [
+            Key::ApprNetDefaultDeny,
+            Key::ApprAutoOutOfScopeHint,
+            Key::ApprDenyReadonlyNoAssessment,
+            Key::ApprWriteClassOutOfScope,
+            Key::ApprWriteClassWrite,
+            Key::ApprDenyReadonlyDenied,
+            Key::ApprNonInteractiveDenyBash,
+            Key::ApprUserDeniedBash,
+            Key::ApprUserDeniedNet,
+            Key::ApprOutOfScopeAnnotated,
+            Key::ApprOutOfScopeAllowedNote,
+            Key::ApprModeInteractive,
+            Key::ApprModeAutoApprove,
+            Key::ApprModeDenyBash,
+            Key::ApprModeDenyReadonly,
+            Key::ApprContractLine,
+        ];
+        assert_eq!(keys.len(), 16, "审批面键数必须与迁移行数一致");
+        let has_cjk = |s: &str| {
+            s.chars().any(|c| {
+                matches!(c as u32,
+                    0x3000..=0x303F | 0x3040..=0x30FF | 0x3400..=0x4DBF
+                    | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+            })
+        };
+        for k in keys {
+            // 三面都非空
+            for lang in crate::i18n::Lang::ALL {
+                assert!(!k.get(lang).is_empty(), "{k:?} 的 {lang} 面为空");
+            }
+            // 三面占位符数一致（否则某语种渲染必 panic）
+            let n = k.arity();
+            for lang in crate::i18n::Lang::ALL {
+                assert_eq!(
+                    k.get(lang).matches("{}").count(),
+                    n,
+                    "{k:?} 的 {lang} 面占位符数与 zh 面不一致"
+                );
+            }
+            // en 面不得含 CJK（半翻译）
+            let en = k.get(crate::i18n::Lang::En);
+            assert!(
+                !has_cjk(en),
+                "{k:?} 的 en 面含汉字（半翻译）：{en}"
+            );
+        }
+    }
+
+    /// #169 T5-A：**AC-10 静态判据** —— zh 面逐字节 == 迁移前的编译器实际求值结果。
+    ///
+    /// 期望值是迁移前用探针取到的**真实输出**（非手工誊写），因此这条守卫同时锁住：
+    /// ① 语种不变（恒 zh）；② 续行折叠语义（104/121 的 `\` 续行）未被写错；
+    /// ③ 第 86 行的 21 个连续空格原样保留。
+    #[test]
+    fn t5a_appr_zh_byte_identical_to_pre_migration() {
+        use crate::i18n::{Key, Lang};
+        let a = crate::tools::bash_assess::BashAssessment {
+            write_class: true,
+            out_of_scope: true,
+        };
+        let b = crate::tools::bash_assess::BashAssessment {
+            write_class: true,
+            out_of_scope: false,
+        };
+        fn deny(d: Decision) -> String {
+            match d {
+                Decision::Deny { reason } => reason,
+                Decision::Allow => "<ALLOW>".to_string(),
+            }
+        }
+        // 41（AllowAllGate 覆写 ApproveNet 为 Allow，故用默认实现取 original）
+        struct DefaultNetGate;
+        impl ApprovalGate for DefaultNetGate {
+            fn approve_bash(&self, _c: &str) -> Decision {
+                Decision::Allow
+            }
+        }
+        assert_eq!(
+            deny(DefaultNetGate.approve_net("h", "u")),
+            Key::ApprNetDefaultDeny.render(Lang::Zh, &[])
+        );
+        // 86
+        assert_eq!(
+            deny(DenyReadonlyGate.approve_bash("ls")),
+            "deny-readonly 策略：无法评估读写类（fail-closed）。                     请改用 fs/search 工具完成目标，或换方案"
+        );
+        // 104（越界写 / 写类：续行已折叠，单行）
+        assert_eq!(
+            deny(DenyReadonlyGate.approve_bash_assessed("ls", &a)),
+            "deny-readonly 策略：越界写命令被拒绝。请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项"
+        );
+        assert_eq!(
+            deny(DenyReadonlyGate.approve_bash_assessed("ls", &b)),
+            "deny-readonly 策略：写类命令被拒绝。请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项"
+        );
+        // 121
+        assert_eq!(
+            deny(DenyBashGate.approve_bash("ls")),
+            "当前以非交互模式运行且未开启 -a：bash 需人工审批，已被默认策略拒绝。请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项（未完成/风险）"
+        );
+        // 184 / 202
+        let g = InteractiveGate::new(|_s: &str| PromptAnswer::Deny);
+        assert_eq!(
+            deny(g.approve_bash("ls")),
+            "用户在审批提示中拒绝了该命令（换方案或明确上报）"
+        );
+        let g2 = InteractiveGate::new(|_s: &str| PromptAnswer::Deny);
+        assert_eq!(
+            deny(g2.approve_net("h", "u")),
+            "用户在审批提示中拒绝了该网络外发（换方案或明确上报）"
+        );
+        // 376-379（模式名）
+        assert_eq!(ApprovalMode::Interactive.label(), "交互模式（bash 内联审批）");
+        assert_eq!(
+            ApprovalMode::AutoApprove.label(),
+            "bash 自动允许（缺省，对齐 pi；-a 显式同义）"
+        );
+        assert_eq!(
+            ApprovalMode::DenyBash.label(),
+            "bash 一律拒绝（--no-approve / --approval-policy deny）"
+        );
+        assert_eq!(ApprovalMode::DenyReadonly.label(), "只读模式（写类拒绝；判定表 T3）");
+        // 434（契约行：拼接结果逐字节一致）
+        let st = ApprovalStack::new(ApprovalMode::DenyBash, |_s: &str| PromptAnswer::Deny);
+        let _ = st.gate().approve_bash("ls");
+        assert_eq!(
+            st.contract_lines().join("<N>"),
+            "bash 审批被拒：`ls`——当前以非交互模式运行且未开启 -a：bash 需人工审批，已被默认策略拒绝。请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项（未完成/风险）"
+        );
+    }
+
+    /// #169 T5-A：`label_in` 必须真的随语言变化（否则是假守卫：键表三语齐备但取词恒 zh）。
+    #[test]
+    fn t5a_label_in_follows_lang() {
+        use crate::i18n::Lang;
+        for m in [
+            ApprovalMode::Interactive,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::DenyBash,
+            ApprovalMode::DenyReadonly,
+        ] {
+            assert_eq!(m.label_in(Lang::Zh), m.label(), "zh 面必须等于生产取词结果");
+            assert_ne!(m.label_in(Lang::En), m.label(), "{m:?} 的 en 面与 zh 面相同");
+            assert_ne!(m.label_in(Lang::Ja), m.label(), "{m:?} 的 ja 面与 zh 面相同");
+        }
     }
 }

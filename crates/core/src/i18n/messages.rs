@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 454;
+pub const CATALOG_SIZE_FLOOR: usize = 470;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -2339,6 +2339,95 @@ catalog! { Key:
         en: "{} (ran for {}s, **process group terminated**): split the command or use bash_bg",
         ja: "{}（{}s 実行、**プロセスグループごと終了**）：コマンドを分割するか bash_bg を使用してください"
     },
+    // ══════════════ bash 审批面（T5-A）—— `approval.rs` 硬编码收回文案表 ══════════════
+    // ★ 语种策略：本组**全部固定 `Lang::Zh`**（`approval.rs` 的消费面是交付契约第 3 项 /
+    //   报告 / 提示，属机器可读面或已冻结面，见台账 §32）。
+    //   收回文案表的目的不是「让用户看到英文」，而是**消除散落硬编码 + 语种策略单一真源**：
+    //   策略（恒 zh）在此一处声明，不再散在 16 个 `to_string()` 里。
+    // ★ zh 面文案**逐字节取自迁移前的编译器实际求值结果**（golden），非手工誊写：
+    //   含 `\` 续行的两处（104/121）已按 Rust 续行语义折叠，第 86 行的 21 个连续空格原样保留。
+
+    /// trait 默认 `approve_net`：网络外发默认拒绝。
+    ApprNetDefaultDeny = {
+        zh: "网络外发默认拒绝（fail-closed）：当前闸门未显式放行 net 工具",
+        en: "network egress denied by default (fail-closed): the current gate does not explicitly allow net tools",
+        ja: "ネットワーク外部送信は既定で拒否（fail-closed）：現在のゲートは net ツールを明示的に許可していません"
+    },
+    /// auto 策略 + 越界写：越界写提示（留痕见 `LedgerGate`）。
+    ApprAutoOutOfScopeHint = {
+        zh: "提示：越界写命令在 auto 策略下自动放行（已留痕）",
+        en: "note: out-of-scope write commands are auto-allowed under the auto policy (logged)",
+        ja: "注意：スコープ外の書き込みコマンドは auto ポリシーで自動許可されます（記録済み）"
+    },
+    /// deny-readonly 无评估上下文：fail-closed 全拒。
+    ApprDenyReadonlyNoAssessment = {
+        zh: "deny-readonly 策略：无法评估读写类（fail-closed）。                     请改用 fs/search 工具完成目标，或换方案",
+        en: "deny-readonly policy: cannot assess read/write class (fail-closed).                     Use fs/search tools instead, or change the approach",
+        ja: "deny-readonly ポリシー：読み書き種別を評価できません（fail-closed）。                     fs/search ツールで目的を達成するか、別の方法に変更してください"
+    },
+    /// 写类判定名：越界写。
+    ApprWriteClassOutOfScope = { zh: "越界写", en: "out-of-scope write", ja: "スコープ外の書き込み" },
+    /// 写类判定名：写类。
+    ApprWriteClassWrite = { zh: "写类", en: "write", ja: "書き込み" },
+    /// deny-readonly 拒绝（`{}` = 写类判定名）。
+    ApprDenyReadonlyDenied = {
+        zh: "deny-readonly 策略：{}命令被拒绝。请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项",
+        en: "deny-readonly policy: the {} command was denied. Use fs/search tools instead, or change the approach; this denial is recorded in delivery contract item 3",
+        ja: "deny-readonly ポリシー：{} コマンドが拒否されました。fs/search ツールで目的を達成するか、別の方法に変更してください。この拒否は納品契約の第 3 項に記録されます"
+    },
+    /// 非交互模式且未开 `-a`：bash 被默认策略拒绝。
+    ApprNonInteractiveDenyBash = {
+        zh: "当前以非交互模式运行且未开启 -a：bash 需人工审批，已被默认策略拒绝。请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项（未完成/风险）",
+        en: "running non-interactively without -a: bash requires human approval and was denied by the default policy. Use fs/search tools instead, or change the approach; this denial is recorded in delivery contract item 3 (incomplete/risk)",
+        ja: "非対話モードで -a 未指定のため実行中：bash は人手の承認が必要で、既定ポリシーにより拒否されました。fs/search ツールで目的を達成するか、別の方法に変更してください。この拒否は納品契約の第 3 項（未完了／リスク）に記録されます"
+    },
+    /// 用户在审批提示中拒绝了该命令。
+    ApprUserDeniedBash = {
+        zh: "用户在审批提示中拒绝了该命令（换方案或明确上报）",
+        en: "the user denied this command at the approval prompt (change approach or report explicitly)",
+        ja: "ユーザーが承認プロンプトでこのコマンドを拒否しました（方法を変えるか明示的に報告してください）"
+    },
+    /// 用户在审批提示中拒绝了该网络外发。
+    ApprUserDeniedNet = {
+        zh: "用户在审批提示中拒绝了该网络外发（换方案或明确上报）",
+        en: "the user denied this network egress at the approval prompt (change approach or report explicitly)",
+        ja: "ユーザーが承認プロンプトでこのネットワーク外部送信を拒否しました（方法を変えるか明示的に報告してください）"
+    },
+    /// 越界写在提示前加标注（`{}` = 原命令）。
+    ApprOutOfScopeAnnotated = { zh: "[越界写] {}", en: "[out-of-scope write] {}", ja: "[スコープ外の書き込み] {}" },
+    /// 越界写放行留痕（`{}` = 原命令）。
+    ApprOutOfScopeAllowedNote = {
+        zh: "越界写已放行并留痕：{}",
+        en: "out-of-scope write allowed and logged: {}",
+        ja: "スコープ外の書き込みを許可し記録しました：{}"
+    },
+    /// 审批模式名：交互模式。
+    ApprModeInteractive = { zh: "交互模式（bash 内联审批）", en: "interactive (inline bash approval)", ja: "対話モード（bash インライン承認）" },
+    /// 审批模式名：auto（缺省）。
+    ApprModeAutoApprove = {
+        zh: "bash 自动允许（缺省，对齐 pi；-a 显式同义）",
+        en: "bash auto-allowed (default, aligned with pi; -a is the explicit synonym)",
+        ja: "bash を自動許可（既定、pi に合わせる。-a は明示的な同義指定）"
+    },
+    /// 审批模式名：一律拒绝。
+    ApprModeDenyBash = {
+        zh: "bash 一律拒绝（--no-approve / --approval-policy deny）",
+        en: "deny all bash (--no-approve / --approval-policy deny)",
+        ja: "bash を一律拒否（--no-approve / --approval-policy deny）"
+    },
+    /// 审批模式名：只读（写类拒绝）。
+    ApprModeDenyReadonly = {
+        zh: "只读模式（写类拒绝；判定表 T3）",
+        en: "read-only mode (writes denied; decision table T3)",
+        ja: "読み取り専用モード（書き込みを拒否。判定表 T3）"
+    },
+    /// 交付契约第 3 项一行（`{}` = 命令，`{}` = 拒绝原因）。
+    ApprContractLine = {
+        zh: "bash 审批被拒：`{}`——{}",
+        en: "bash approval denied: `{}` — {}",
+        ja: "bash 承認が拒否されました：`{}`——{}"
+    },
+
     /// 终止前已产生的输出段（标题行）。
     TeMsgBashAbortOutputHeader = {
         zh: "\n--- 终止前已产生的输出 ---\n--- stdout ---\n{}--- stderr ---\n{}",
@@ -3086,4 +3175,5 @@ mod tests {
             assert!(!s.contains("{}"), "残留占位符：{s}");
         }
     }
+
 }

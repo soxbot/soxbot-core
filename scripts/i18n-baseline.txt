@@ -17,13 +17,22 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=710
+total=694
 cli=246
-core=269
+core=253
 protocol=6
 runtime=138
 shell-tui=51
 #
+# 下行（棘轮下降）：Epic #169 T5-A（`approval.rs` 16 行收回文案表）
+#   2026-10-25：total 710 → 694（core 269 → 253，-16）。
+#   迁移面：`crates/core/src/tools/approval.rs` 16 行裸中文 ⇒ 16 个 `Appr*` 键。
+#   ★ 语种策略**不变**（恒 zh）：消费面是交付契约第 3 项 / RunReport / eprintln 提示，
+#     属机器可读面或已冻结面；本批收益是「消除散落硬编码 + 语种策略单一真源」，
+#     不是「让用户看到英文」。zh 面逐字节取自迁移前的**编译器实际求值**（golden），
+#     含续行折叠语义与第 86 行 21 个连续空格，由守卫 `t5a_appr_zh_byte_identical_to_pre_migration` 锁定。
+#   ★ 下调是 self-test 反向验证的**必要条件**：实测 694 已低于基线 710，注入 1 行压不到 710 之上
+#     ⇒ self-test 会报「门禁恒真，形同虚设」。
 # 下行（棘轮下降）：Epic #169 T4-E（`ToolError` 整链 i18n，AC-7 工具返回文本）
 #   2026-10-25：total 797 → 710（core 356 → 269，-87）。
 #   迁移面：`crates/core/src/tools/` 87 处 `ToolError::new` 的中文 `format!` ⇒ 75 个去重
