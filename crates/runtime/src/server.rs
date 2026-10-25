@@ -21,7 +21,7 @@ use tokio::net::UnixListener;
 
 use crate::cancel::CancelRegistry;
 use crate::dispatch::EventBus;
-use crate::error::RuntimeError;
+use crate::error::{IoOp, ProtoKind, RuntimeError};
 use crate::queue::RunGate;
 
 /// 服务端运行时身份（握手用）。
@@ -225,7 +225,7 @@ where
             .await?
             .ok_or(RuntimeError::Protocol {
                 code: ErrorCode::TruncatedFrame,
-                detail: "握手阶段 EOF（客户端未完成握手或半帧截断）".into(),
+                detail: ProtoKind::HandshakeEof,
             })?;
     let ack = handshake_response(&first, server);
     let negotiation = match &ack {
@@ -243,7 +243,7 @@ where
             write_frame(stream, resp).await?;
             return Err(RuntimeError::Protocol {
                 code: ErrorCode::ProtocolVersionMismatch,
-                detail: "握手被拒绝（版本不匹配或首帧非 Handshake）".into(),
+                detail: ProtoKind::HandshakeRejected,
             });
         }
     };
@@ -283,7 +283,7 @@ where
         let n = stream
             .read(buf)
             .await
-            .map_err(|e| RuntimeError::io_bare("读 socket", e))?;
+            .map_err(|e| RuntimeError::io_bare(IoOp::ReadSocket, e))?;
         if n == 0 {
             // EOF：若解码器还有半帧 ⇒ 截断错误（T1 语义）；否则正常关闭。
             let tail = decoder.feed(&[]);
@@ -307,7 +307,7 @@ fn take_first_frame(outcomes: &[frame::FrameOutcome]) -> Result<Option<Envelope>
             Err(e) if e.is_fatal() => {
                 return Err(RuntimeError::Protocol {
                     code: e.error_code(),
-                    detail: e.as_str().to_string(),
+                    detail: ProtoKind::Code(e.as_str().to_string()),
                 });
             }
             Err(_) => continue, // 非致命（DECODE_ERROR/UNSUPPORTED）：跳过该帧。
@@ -326,16 +326,16 @@ where
 {
     let bytes = frame::try_encode(env).map_err(|e| RuntimeError::Protocol {
         code: e.error_code(),
-        detail: e.as_str().to_string(),
+        detail: ProtoKind::Code(e.as_str().to_string()),
     })?;
     stream
         .write_all(&bytes)
         .await
-        .map_err(|e| RuntimeError::io_bare("写 socket", e))?;
+        .map_err(|e| RuntimeError::io_bare(IoOp::WriteSocket, e))?;
     stream
         .flush()
         .await
-        .map_err(|e| RuntimeError::io_bare("flush socket", e))
+        .map_err(|e| RuntimeError::io_bare(IoOp::FlushSocket, e))
 }
 
 /// 绑定 socket 并运行 accept 循环，直到 `shutdown` 触发（SIGTERM / stop）。
@@ -355,7 +355,7 @@ pub async fn serve_until(
 ) -> Result<(), RuntimeError> {
     let socket_path = socket_path.into();
     let listener = UnixListener::bind(&socket_path)
-        .map_err(|e| RuntimeError::io("绑定 Unix socket", &socket_path, e))?;
+        .map_err(|e| RuntimeError::io(IoOp::BindUnixSocket, &socket_path, e))?;
     let mut shutdown = shutdown;
     loop {
         tokio::select! {
@@ -364,7 +364,7 @@ pub async fn serve_until(
                 return Ok(());
             }
             accepted = listener.accept() => {
-                let (stream, _addr) = accepted.map_err(|e| RuntimeError::io_bare("accept", e))?;
+                let (stream, _addr) = accepted.map_err(|e| RuntimeError::io_bare(IoOp::Accept, e))?;
                 let identity = Arc::clone(&identity);
                 let gate = Arc::clone(&gate);
                 let cancel = Arc::clone(&cancel);
@@ -637,7 +637,7 @@ mod tests {
         drop(client); // 一字节不发即断 ⇒ 握手阶段 EOF
         let err = server_fut.await.expect_err("静默断开必须失败");
         assert!(
-            matches!(&err, RuntimeError::Protocol { code: ErrorCode::TruncatedFrame, detail } if detail.contains("握手阶段 EOF")),
+            matches!(&err, RuntimeError::Protocol { code: ErrorCode::TruncatedFrame, detail } if detail.message(soxbot_core::i18n::Lang::Zh).contains("握手阶段 EOF")),
             "握手 EOF 必须上抛：{err:?}"
         );
     }
@@ -667,7 +667,7 @@ mod tests {
         write_frame(&mut client, &frame).await.expect("写帧");
         let err = server_fut.await.expect_err("非握手首帧必须被拒");
         assert!(
-            matches!(&err, RuntimeError::Protocol { code: ErrorCode::ProtocolVersionMismatch, detail } if detail.contains("握手被拒绝")),
+            matches!(&err, RuntimeError::Protocol { code: ErrorCode::ProtocolVersionMismatch, detail } if detail.message(soxbot_core::i18n::Lang::Zh).contains("握手被拒绝")),
             "握手拒绝必须上抛：{err:?}"
         );
     }

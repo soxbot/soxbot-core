@@ -9,7 +9,7 @@
 //!   （探测只输出命中/未命中状态；models.json 字面 apiKey 以 [REDACTED] 记名不记值）。
 
 use crate::config_ops;
-use crate::error::RuntimeError;
+use crate::error::{ConfigKind, RuntimeError};
 use crate::paths::RuntimePaths;
 use serde_json::Value;
 use soxbot_core::prompt::{SkillRoots, discover_skills};
@@ -96,8 +96,8 @@ fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
 fn load_models(paths: &RuntimePaths) -> Result<Value, RuntimeError> {
     let path = paths.root().join("models.json");
     let raw = std::fs::read_to_string(&path)
-        .map_err(|e| RuntimeError::config(format!("读取 {} 失败：{e}", path.display())))?;
-    serde_json::from_str(&raw).map_err(|e| RuntimeError::config(format!("解析失败：{e}")))
+        .map_err(|e| RuntimeError::config(ConfigKind::ReadFileFailed { path: path.display().to_string(), source: e.to_string() }))?;
+    serde_json::from_str(&raw).map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))
 }
 
 /// doctor 自检主入口（只读；逐项报告）。
@@ -210,7 +210,7 @@ pub fn export(paths: &RuntimePaths, version: &str, cwd: &Path) -> Result<PathBuf
         .unwrap_or(0);
     let dir = paths.root().join("doctor").join(now.to_string());
     std::fs::create_dir_all(&dir)
-        .map_err(|e| RuntimeError::config(format!("建 {} 失败：{e}", dir.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::DirCreateFailed { path: dir.display().to_string(), source: e.to_string() }))?;
     let mut body = render(&lines);
     body.push_str("\n\n[sanitize 声明] 本报告不含任何密钥值：凭据探测仅记录命中状态；\n");
     body.push_str("models.json 若存在明文 apiKey（R13 违规），此处仅记 [REDACTED] 不记值。\n");
@@ -229,7 +229,7 @@ pub fn export(paths: &RuntimePaths, version: &str, cwd: &Path) -> Result<PathBuf
     }
     let file = dir.join("report.txt");
     std::fs::write(&file, body)
-        .map_err(|e| RuntimeError::config(format!("写 {} 失败：{e}", file.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::WritePathFailed { path: file.display().to_string(), source: e.to_string() }))?;
     Ok(dir)
 }
 

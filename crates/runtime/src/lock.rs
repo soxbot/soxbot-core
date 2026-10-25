@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::FlockOperation;
 
-use crate::error::RuntimeError;
+use crate::error::{IoOp, RuntimeError};
 
 /// 锁的获取结果。
 #[derive(Debug)]
@@ -73,7 +73,7 @@ impl ExclusiveLock {
 pub fn try_acquire(lock_path: &Path) -> Result<LockOutcome, RuntimeError> {
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| RuntimeError::io("创建锁文件目录", parent, e))?;
+            .map_err(|e| RuntimeError::io(IoOp::CreateLockDir, parent, e))?;
     }
     // 先探测“打开前是否已存在”（E2 的 stale 判据），再用 O_CREAT 打开。
     let existed_before = lock_path.exists();
@@ -83,7 +83,7 @@ pub fn try_acquire(lock_path: &Path) -> Result<LockOutcome, RuntimeError> {
         .create(true)
         .truncate(false)
         .open(lock_path)
-        .map_err(|e| RuntimeError::io("打开锁文件", lock_path, e))?;
+        .map_err(|e| RuntimeError::io(IoOp::OpenLockFile, lock_path, e))?;
 
     match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => {
@@ -101,7 +101,7 @@ pub fn try_acquire(lock_path: &Path) -> Result<LockOutcome, RuntimeError> {
         // EWOULDBLOCK/EAGAIN：锁被其他存活进程持有（rustix 的 Errno 转成了 std::io::Error）。
         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(LockOutcome::Held),
         Err(err) => Err(RuntimeError::io(
-            "取得 flock",
+            IoOp::AcquireFlock,
             lock_path,
             std::io::Error::other(err),
         )),

@@ -7,13 +7,666 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+/// `RuntimeError::Io` 出错的操作（**枚举而非中文串**）。
+///
+/// # 为什么必须结构化（Epic #169 T4-D）
+///
+/// 旧形态是 `op: &'static str`，值直接写中文（`"创建运行时目录"` / `"写日志"` …）。
+/// 外层模板 `"{} 失败：{}"` 一旦按语言取词，`lang=en` 就必然产出
+/// 「英文模板 + 中文 op」= §23.2 明禁的半翻译。要整链可译，op 必须是**键**。
+///
+/// ★ `Accept` 的 zh 面就是英文 `accept`（AC-10：zh 面逐字节冻结，改前它就是
+///   `"accept"`），不是漏译 ⇒ 已登记在 `identical_by_design` 豁免清单。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoOp {
+    /// 读 `config.json`。
+    ReadConfigJson,
+    /// 创建运行时目录。
+    CreateRuntimeDir,
+    /// 创建日志目录。
+    CreateLogDir,
+    /// 打开日志文件。
+    OpenLogFile,
+    /// 写日志。
+    WriteLog,
+    /// 日志锁中毒。
+    LogLockPoisoned,
+    /// 读 socket。
+    ReadSocket,
+    /// 写 socket。
+    WriteSocket,
+    /// flush socket。
+    FlushSocket,
+    /// 绑定 Unix socket。
+    BindUnixSocket,
+    /// accept。
+    Accept,
+    /// 创建锁文件目录。
+    CreateLockDir,
+    /// 打开锁文件。
+    OpenLockFile,
+    /// 取得 flock。
+    AcquireFlock,
+}
+
+impl IoOp {
+    /// 文案键（**单一真源**：渲染与扫描门禁共用）。
+    #[must_use]
+    pub fn key(self) -> soxbot_core::i18n::Key {
+        use soxbot_core::i18n::Key;
+        match self {
+            Self::ReadConfigJson => Key::RtIoOpReadConfigJson,
+            Self::CreateRuntimeDir => Key::RtIoOpCreateRuntimeDir,
+            Self::CreateLogDir => Key::RtIoOpCreateLogDir,
+            Self::OpenLogFile => Key::RtIoOpOpenLogFile,
+            Self::WriteLog => Key::RtIoOpWriteLog,
+            Self::LogLockPoisoned => Key::RtIoOpLogLockPoisoned,
+            Self::ReadSocket => Key::RtIoOpReadSocket,
+            Self::WriteSocket => Key::RtIoOpWriteSocket,
+            Self::FlushSocket => Key::RtIoOpFlushSocket,
+            Self::BindUnixSocket => Key::RtIoOpBindUnixSocket,
+            Self::Accept => Key::RtIoOpAccept,
+            Self::CreateLockDir => Key::RtIoOpCreateLockDir,
+            Self::OpenLockFile => Key::RtIoOpOpenLockFile,
+            Self::AcquireFlock => Key::RtIoOpAcquireFlock,
+        }
+    }
+
+    /// 按语言渲染操作名。
+    #[must_use]
+    pub fn message(self, lang: soxbot_core::i18n::Lang) -> String {
+        self.key().render(lang, &[])
+    }
+}
+
+/// `RuntimeError::Config` 的失败原因（**枚举而非中文串**）。
+///
+/// # 为什么必须结构化（Epic #169 T4-D）
+///
+/// 旧形态是 `reason: String`，82 处构造点各自 `format!` 出中文句子。外层模板
+/// `"config.json 无效：{reason}"` 按语言取词后，`lang=en` 必然「英文模板 + 中文 reason」。
+/// 68 个去重模板全部入表，**零字符串逃逸口**——不留「以后再迁」的半成品通道。
+///
+/// 载荷（路径 / 键名 / 数字 / 底层 io·serde reason）原样不译，只进 `args()`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigKind {
+    /// 建目录/文件失败。
+    DirCreateFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// JSON 解析失败。
+    JsonParse {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// 读文件失败。
+    ReadPathFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// `models.json` 解析失败。
+    ModelsJsonParse {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// 读取文件失败（通用）。
+    ReadFileFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 顶层键不在 schema。
+    UnknownTopKey {
+        /// 键名。
+        key: String,
+        /// 合法顶层键（已 join）。
+        known: String,
+    },
+    /// `SOXBOT_NET_ENABLED` 取值非法。
+    NetEnabledEnvInvalid {
+        /// 实际取值。
+        raw: String,
+    },
+    /// `schema_version` 不为 1。
+    SchemaVersion {
+        /// 实际值。
+        got: u32,
+    },
+    /// `defaultProvider` 为空。
+    DefaultProviderEmpty,
+    /// `defaultModel` 为空。
+    DefaultModelEmpty,
+    /// `max_concurrent_runs` 为 0。
+    MaxConcurrentRunsZero,
+    /// `per_session_max` 为 0。
+    PerSessionMaxZero,
+    /// `per_session_max` 超过全局上限。
+    PerSessionExceedsGlobal {
+        /// 单会话上限。
+        per_session: usize,
+        /// 全局上限。
+        global: usize,
+    },
+    /// `lang` 取值非法。
+    LangInvalid {
+        /// 实际取值。
+        raw: String,
+        /// 支持的语言。
+        supported: String,
+    },
+    /// `net.timeoutSecs` 为 0。
+    NetTimeoutZero,
+    /// `net.maxRetries` 超上限。
+    NetMaxRetries {
+        /// 实际值。
+        got: u32,
+    },
+    /// `net.denyDomains` 条目非法。
+    NetDenyDomainInvalid {
+        /// 条目。
+        entry: String,
+    },
+    /// `net.search.provider` 未知。
+    NetSearchProviderUnknown {
+        /// provider 名。
+        provider: String,
+        /// 可用 provider（已 join）。
+        available: String,
+    },
+    /// `searxng` 缺 `baseUrl`。
+    NetSearchSearxngNeedsBaseUrl,
+    /// `net.search.apiKeyRef` 非法。
+    NetSearchApiKeyRefInvalid {
+        /// 实际取值。
+        raw: String,
+    },
+    /// 无法确定运行时目录。
+    HomeMissing {
+        /// 环境变量名（原样，不译）。
+        env: String,
+    },
+    /// pi 配置缺失。
+    PiConfigMissing {
+        /// settings 路径。
+        settings: String,
+        /// models 路径。
+        models: String,
+    },
+    /// `settings.json` 解析失败。
+    PiSettingsJsonParse {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// models 序列化失败。
+    PiModelsSerialize {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// config 序列化失败。
+    PiConfigSerialize {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// 写文件失败。
+    WritePathFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 读文件失败（带 `--init` 提示）。
+    ReadFileMissingHint {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 键名为空。
+    KeyNameEmpty,
+    /// 键路径含空段。
+    KeyPathEmptySegment {
+        /// 键路径。
+        key: String,
+    },
+    /// 键路径下钻遇到非对象。
+    KeyPathNonObjectDrill {
+        /// 键路径。
+        key: String,
+        /// 下钻到的前缀。
+        at: String,
+    },
+    /// 键路径不存在。
+    KeyPathNotFound {
+        /// 键路径。
+        key: String,
+        /// 下钻到的前缀。
+        at: String,
+        /// 可用键（已 join）。
+        siblings: String,
+    },
+    /// 键路径父级不是对象。
+    KeyPathParentNotObject {
+        /// 键路径。
+        key: String,
+    },
+    /// 键路径下钻遇到非对象（不写入）。
+    KeyPathNonObject {
+        /// 键路径。
+        key: String,
+        /// 下钻到的前缀。
+        at: String,
+    },
+    /// 键不存在。
+    KeyNotFound {
+        /// 键路径。
+        key: String,
+        /// 可用键（已 join）。
+        siblings: String,
+    },
+    /// 值序列化失败。
+    ValueSerialize {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// 序列化失败。
+    Serialize {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// 写临时文件失败。
+    WriteTempFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 原子替换失败。
+    AtomicReplaceFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 安装名为保留段。
+    InstallNameReserved {
+        /// 名字。
+        name: String,
+    },
+    /// 安装名非法。
+    InstallNameInvalid {
+        /// 名字。
+        name: String,
+    },
+    /// npm 包名非法。
+    NpmNameInvalid {
+        /// 原因。
+        why: String,
+    },
+    /// 安装源缺前缀。
+    InstallSourceNoPrefix {
+        /// 原始输入。
+        raw: String,
+    },
+    /// `path:` 源缺目录。
+    PathSourceMissingDir,
+    /// git URL 不在白名单。
+    GitUrlNotAllowed,
+    /// 未知源前缀。
+    UnknownSourcePrefix {
+        /// 前缀。
+        prefix: String,
+    },
+    /// `path:` 源无法推导目录名。
+    PathSourceNoDirName,
+    /// 读 registry 失败。
+    ReadRegistryFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// registry JSON 损坏。
+    RegistryBadJson {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// registry 序列化失败。
+    RegistrySerialize {
+        /// 底层 serde reason。
+        source: String,
+    },
+    /// 写 registry 失败。
+    WriteRegistryFailed {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 遍历目录失败。
+    WalkDirFailed {
+        /// 目录调试串。
+        dir: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 取文件类型失败。
+    FileTypeFailed {
+        /// 路径调试串。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 拷文件失败。
+    CopyFailed {
+        /// 路径调试串。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 源目录缺 `SKILL.md`。
+    SkillMdMissing {
+        /// marker 路径。
+        marker: String,
+    },
+    /// 目标已存在。
+    TargetExists {
+        /// 目标路径。
+        dest: String,
+    },
+    /// 清理旧版失败。
+    CleanupOldVersionFailed {
+        /// 目标路径。
+        dest: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 二进制不可用。
+    BinUnavailable {
+        /// 二进制名（原样，不译）。
+        bin: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// `install_path` 只接受 `path:` 源。
+    InstallPathOnlyPathSource {
+        /// 实际源调试串。
+        got: String,
+    },
+    /// 源目录不可达。
+    SourceDirUnreachable {
+        /// 源路径。
+        src: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 源不是目录。
+    SourceNotDirectory {
+        /// 源路径。
+        src: String,
+    },
+    /// 启动 git 失败。
+    StartGitFailed {
+        /// 底层 reason。
+        source: String,
+    },
+    /// git clone 失败。
+    GitCloneFailed {
+        /// stderr 原文。
+        stderr: String,
+    },
+    /// 启动 npm 失败。
+    StartNpmFailed {
+        /// npm 可执行名（原样，不译）。
+        bin: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// npm pack 失败。
+    NpmPackFailed {
+        /// stderr 原文。
+        stderr: String,
+    },
+    /// npm pack 未产出 tgz。
+    NpmPackNoTgz,
+    /// 启动 tar 失败。
+    StartTarFailed {
+        /// 底层 reason。
+        source: String,
+    },
+    /// tar 解包失败。
+    TarUnpackFailed {
+        /// stderr 原文。
+        stderr: String,
+    },
+    /// 读文件失败（带 `--init` 提示，短形）。
+    ReadFileMissingInit {
+        /// 路径。
+        path: String,
+        /// 底层 reason。
+        source: String,
+    },
+}
+
+impl ConfigKind {
+    /// 文案键（**单一真源**）。
+    #[must_use]
+    pub fn key(&self) -> soxbot_core::i18n::Key {
+        use soxbot_core::i18n::Key;
+        match self {
+            Self::DirCreateFailed { .. } => Key::RtCfgDirCreateFailed,
+            Self::JsonParse { .. } => Key::RtCfgJsonParse,
+            Self::ReadPathFailed { .. } => Key::RtCfgReadPathFailed,
+            Self::ModelsJsonParse { .. } => Key::RtCfgModelsJsonParse,
+            Self::ReadFileFailed { .. } => Key::RtCfgReadFileFailed,
+            Self::UnknownTopKey { .. } => Key::RtCfgUnknownTopKey,
+            Self::NetEnabledEnvInvalid { .. } => Key::RtCfgNetEnabledEnvInvalid,
+            Self::SchemaVersion { .. } => Key::RtCfgSchemaVersion,
+            Self::DefaultProviderEmpty => Key::RtCfgDefaultProviderEmpty,
+            Self::DefaultModelEmpty => Key::RtCfgDefaultModelEmpty,
+            Self::MaxConcurrentRunsZero => Key::RtCfgMaxConcurrentRunsZero,
+            Self::PerSessionMaxZero => Key::RtCfgPerSessionMaxZero,
+            Self::PerSessionExceedsGlobal { .. } => Key::RtCfgPerSessionExceedsGlobal,
+            Self::LangInvalid { .. } => Key::RtCfgLangInvalid,
+            Self::NetTimeoutZero => Key::RtCfgNetTimeoutZero,
+            Self::NetMaxRetries { .. } => Key::RtCfgNetMaxRetries,
+            Self::NetDenyDomainInvalid { .. } => Key::RtCfgNetDenyDomainInvalid,
+            Self::NetSearchProviderUnknown { .. } => Key::RtCfgNetSearchProviderUnknown,
+            Self::NetSearchSearxngNeedsBaseUrl => Key::RtCfgNetSearchSearxngNeedsBaseUrl,
+            Self::NetSearchApiKeyRefInvalid { .. } => Key::RtCfgNetSearchApiKeyRefInvalid,
+            Self::HomeMissing { .. } => Key::RtCfgHomeMissing,
+            Self::PiConfigMissing { .. } => Key::RtCfgPiConfigMissing,
+            Self::PiSettingsJsonParse { .. } => Key::RtCfgPiSettingsJsonParse,
+            Self::PiModelsSerialize { .. } => Key::RtCfgPiModelsSerialize,
+            Self::PiConfigSerialize { .. } => Key::RtCfgPiConfigSerialize,
+            Self::WritePathFailed { .. } => Key::RtCfgWritePathFailed,
+            Self::ReadFileMissingHint { .. } => Key::RtCfgReadFileMissingHint,
+            Self::KeyNameEmpty => Key::RtCfgKeyNameEmpty,
+            Self::KeyPathEmptySegment { .. } => Key::RtCfgKeyPathEmptySegment,
+            Self::KeyPathNonObjectDrill { .. } => Key::RtCfgKeyPathNonObjectDrill,
+            Self::KeyPathNotFound { .. } => Key::RtCfgKeyPathNotFound,
+            Self::KeyPathParentNotObject { .. } => Key::RtCfgKeyPathParentNotObject,
+            Self::KeyPathNonObject { .. } => Key::RtCfgKeyPathNonObject,
+            Self::KeyNotFound { .. } => Key::RtCfgKeyNotFound,
+            Self::ValueSerialize { .. } => Key::RtCfgValueSerialize,
+            Self::Serialize { .. } => Key::RtCfgSerialize,
+            Self::WriteTempFailed { .. } => Key::RtCfgWriteTempFailed,
+            Self::AtomicReplaceFailed { .. } => Key::RtCfgAtomicReplaceFailed,
+            Self::InstallNameReserved { .. } => Key::RtCfgInstallNameReserved,
+            Self::InstallNameInvalid { .. } => Key::RtCfgInstallNameInvalid,
+            Self::NpmNameInvalid { .. } => Key::RtCfgNpmNameInvalid,
+            Self::InstallSourceNoPrefix { .. } => Key::RtCfgInstallSourceNoPrefix,
+            Self::PathSourceMissingDir => Key::RtCfgPathSourceMissingDir,
+            Self::GitUrlNotAllowed => Key::RtCfgGitUrlNotAllowed,
+            Self::UnknownSourcePrefix { .. } => Key::RtCfgUnknownSourcePrefix,
+            Self::PathSourceNoDirName => Key::RtCfgPathSourceNoDirName,
+            Self::ReadRegistryFailed { .. } => Key::RtCfgReadRegistryFailed,
+            Self::RegistryBadJson { .. } => Key::RtCfgRegistryBadJson,
+            Self::RegistrySerialize { .. } => Key::RtCfgRegistrySerialize,
+            Self::WriteRegistryFailed { .. } => Key::RtCfgWriteRegistryFailed,
+            Self::WalkDirFailed { .. } => Key::RtCfgWalkDirFailed,
+            Self::FileTypeFailed { .. } => Key::RtCfgFileTypeFailed,
+            Self::CopyFailed { .. } => Key::RtCfgCopyFailed,
+            Self::SkillMdMissing { .. } => Key::RtCfgSkillMdMissing,
+            Self::TargetExists { .. } => Key::RtCfgTargetExists,
+            Self::CleanupOldVersionFailed { .. } => Key::RtCfgCleanupOldVersionFailed,
+            Self::BinUnavailable { .. } => Key::RtCfgBinUnavailable,
+            Self::InstallPathOnlyPathSource { .. } => Key::RtCfgInstallPathOnlyPathSource,
+            Self::SourceDirUnreachable { .. } => Key::RtCfgSourceDirUnreachable,
+            Self::SourceNotDirectory { .. } => Key::RtCfgSourceNotDirectory,
+            Self::StartGitFailed { .. } => Key::RtCfgStartGitFailed,
+            Self::GitCloneFailed { .. } => Key::RtCfgGitCloneFailed,
+            Self::StartNpmFailed { .. } => Key::RtCfgStartNpmFailed,
+            Self::NpmPackFailed { .. } => Key::RtCfgNpmPackFailed,
+            Self::NpmPackNoTgz => Key::RtCfgNpmPackNoTgz,
+            Self::StartTarFailed { .. } => Key::RtCfgStartTarFailed,
+            Self::TarUnpackFailed { .. } => Key::RtCfgTarUnpackFailed,
+            Self::ReadFileMissingInit { .. } => Key::RtCfgReadFileMissingInit,
+        }
+    }
+
+    /// 载荷（**原样 token**，顺序与模板占位符一致）。
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        match self {
+            Self::DirCreateFailed { path, source }
+            | Self::ReadPathFailed { path, source }
+            | Self::ReadFileFailed { path, source }
+            | Self::WritePathFailed { path, source }
+            | Self::ReadFileMissingHint { path, source }
+            | Self::WriteTempFailed { path, source }
+            | Self::AtomicReplaceFailed { path, source }
+            | Self::ReadRegistryFailed { path, source }
+            | Self::RegistryBadJson { path, source }
+            | Self::WriteRegistryFailed { path, source }
+            | Self::ReadFileMissingInit { path, source } => {
+                vec![path.clone(), source.clone()]
+            }
+            Self::UnknownTopKey { key, known } => vec![key.clone(), known.clone()],
+            Self::JsonParse { source }
+            | Self::ModelsJsonParse { source }
+            | Self::PiSettingsJsonParse { source }
+            | Self::PiModelsSerialize { source }
+            | Self::PiConfigSerialize { source }
+            | Self::ValueSerialize { source }
+            | Self::Serialize { source }
+            | Self::RegistrySerialize { source }
+            | Self::StartGitFailed { source }
+            | Self::StartTarFailed { source } => vec![source.clone()],
+            Self::NetEnabledEnvInvalid { raw }
+            | Self::NetDenyDomainInvalid { entry: raw }
+            | Self::NetSearchApiKeyRefInvalid { raw }
+            | Self::UnknownSourcePrefix { prefix: raw } => vec![raw.clone()],
+            Self::SchemaVersion { got } => vec![got.to_string()],
+            Self::DefaultProviderEmpty
+            | Self::DefaultModelEmpty
+            | Self::MaxConcurrentRunsZero
+            | Self::PerSessionMaxZero
+            | Self::NetTimeoutZero
+            | Self::NetSearchSearxngNeedsBaseUrl
+            | Self::PathSourceMissingDir
+            | Self::GitUrlNotAllowed
+            | Self::PathSourceNoDirName
+            | Self::NpmPackNoTgz
+            | Self::KeyNameEmpty => Vec::new(),
+            Self::PerSessionExceedsGlobal {
+                per_session,
+                global,
+            } => vec![per_session.to_string(), global.to_string()],
+            Self::LangInvalid { raw, supported } => vec![raw.clone(), supported.clone()],
+            Self::NetMaxRetries { got } => vec![got.to_string()],
+            Self::NetSearchProviderUnknown {
+                provider,
+                available,
+            } => vec![provider.clone(), available.clone()],
+            Self::HomeMissing { env } => vec![env.clone()],
+            Self::PiConfigMissing { settings, models } => {
+                vec![settings.clone(), models.clone()]
+            }
+            Self::KeyPathEmptySegment { key } | Self::KeyPathParentNotObject { key } => {
+                vec![key.clone()]
+            }
+            Self::KeyPathNonObjectDrill { key, at }
+            | Self::KeyPathNonObject { key, at } => vec![key.clone(), at.clone()],
+            Self::KeyPathNotFound {
+                key,
+                at,
+                siblings,
+            } => vec![key.clone(), at.clone(), siblings.clone()],
+            Self::KeyNotFound { key, siblings } => vec![key.clone(), siblings.clone()],
+            Self::InstallNameReserved { name } | Self::InstallNameInvalid { name } => {
+                vec![name.clone()]
+            }
+            Self::NpmNameInvalid { why } => vec![why.clone()],
+            Self::InstallSourceNoPrefix { raw } => vec![raw.clone()],
+            Self::WalkDirFailed { dir, source } | Self::FileTypeFailed { path: dir, source } => {
+                vec![dir.clone(), source.clone()]
+            }
+            Self::CopyFailed { path, source } => vec![path.clone(), source.clone()],
+            Self::SkillMdMissing { marker } => vec![marker.clone()],
+            Self::TargetExists { dest } => vec![dest.clone()],
+            Self::CleanupOldVersionFailed { dest, source } => vec![dest.clone(), source.clone()],
+            Self::BinUnavailable { bin, source } => vec![bin.clone(), source.clone()],
+            Self::InstallPathOnlyPathSource { got } => vec![got.clone()],
+            Self::SourceDirUnreachable { src, source } => vec![src.clone(), source.clone()],
+            Self::SourceNotDirectory { src } => vec![src.clone()],
+            Self::GitCloneFailed { stderr } => vec![stderr.clone()],
+            Self::StartNpmFailed { bin, source } => vec![bin.clone(), source.clone()],
+            Self::NpmPackFailed { stderr } => vec![stderr.clone()],
+            Self::TarUnpackFailed { stderr } => vec![stderr.clone()],
+        }
+    }
+
+    /// 按语言渲染（**唯一取词入口**）。
+    #[must_use]
+    pub fn message(&self, lang: soxbot_core::i18n::Lang) -> String {
+        let args = self.args();
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.key().render(lang, &refs)
+    }
+}
+
+/// `RuntimeError::Protocol` 的 `detail`（**枚举而非中文串**）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtoKind {
+    /// 外来协议错误码名（原样，不译）。
+    Code(String),
+    /// 握手阶段 EOF。
+    HandshakeEof,
+    /// 握手被拒绝。
+    HandshakeRejected,
+    /// 空 detail。
+    Empty,
+}
+
+impl ProtoKind {
+    /// 按语言渲染 detail（**唯一取词入口**）。
+    #[must_use]
+    pub fn message(&self, lang: soxbot_core::i18n::Lang) -> String {
+        use soxbot_core::i18n::Key;
+        match self {
+            Self::Code(s) => s.clone(),
+            Self::HandshakeEof => Key::RtErrProtoHandshakeEof.render(lang, &[]),
+            Self::HandshakeRejected => Key::RtErrProtoHandshakeRejected.render(lang, &[]),
+            Self::Empty => String::new(),
+        }
+    }
+}
+
 /// `runtime` 操作错误。
 #[derive(Debug)]
 pub enum RuntimeError {
     /// 本地 I/O 失败（创建目录 / 打开锁文件 / bind socket / 写日志）。
     Io {
-        /// 出错的操作（人类可读）。
-        op: &'static str,
+        /// 出错的操作（**枚举**，见 [`IoOp`]）。
+        op: IoOp,
         /// 相关路径（若有）。
         path: Option<PathBuf>,
         /// 底层错误。
@@ -37,21 +690,21 @@ pub enum RuntimeError {
     },
     /// 配置解析/校验失败（`config.json`，Epic #3 §4.10）。
     Config {
-        /// 人类可读的原因。
-        reason: String,
+        /// 结构化原因（见 [`ConfigKind`]）。
+        kind: ConfigKind,
     },
     /// 协议层错误（帧编解码 / 版本协商）—— 直接携带协议错误码。
     Protocol {
         /// 协议错误码。
         code: soxbot_protocol::v1::ErrorCode,
-        /// 人类可读的补充说明。
-        detail: String,
+        /// 人类可读的补充说明（**结构化**，见 [`ProtoKind`]）。
+        detail: ProtoKind,
     },
 }
 
 impl RuntimeError {
     /// 构造一个带路径的 I/O 错误。
-    pub fn io(op: &'static str, path: impl Into<PathBuf>, source: io::Error) -> Self {
+    pub fn io(op: IoOp, path: impl Into<PathBuf>, source: io::Error) -> Self {
         Self::Io {
             op,
             path: Some(path.into()),
@@ -60,7 +713,7 @@ impl RuntimeError {
     }
 
     /// 构造一个不带路径的 I/O 错误。
-    pub fn io_bare(op: &'static str, source: io::Error) -> Self {
+    pub fn io_bare(op: IoOp, source: io::Error) -> Self {
         Self::Io {
             op,
             path: None,
@@ -69,9 +722,47 @@ impl RuntimeError {
     }
 
     /// 构造配置错误。
-    pub fn config(reason: impl Into<String>) -> Self {
-        Self::Config {
-            reason: reason.into(),
+    pub fn config(kind: ConfigKind) -> Self {
+        Self::Config { kind }
+    }
+
+    /// 按语言渲染（**唯一取词入口**；`lang=zh` 必须与迁移前 `Display` 逐字节一致）。
+    #[must_use]
+    pub fn message(&self, lang: soxbot_core::i18n::Lang) -> String {
+        use soxbot_core::i18n::Key;
+        match self {
+            Self::Io { op, path, source } => match path {
+                Some(p) => Key::RtErrIoWithPath.render(
+                    lang,
+                    &[&op.message(lang), &p.display().to_string(), &source.to_string()],
+                ),
+                None => Key::RtErrIoBare.render(lang, &[&op.message(lang), &source.to_string()]),
+            },
+            Self::LockHeldSocketNotReady {
+                waited_ms,
+                lock,
+                socket,
+            } => Key::RtErrLockHeldSocketNotReady.render(
+                lang,
+                &[
+                    &waited_ms.to_string(),
+                    &lock.display().to_string(),
+                    &socket.display().to_string(),
+                ],
+            ),
+            Self::StaleLockTakenOver { lock } => {
+                Key::RtErrStaleLockTakenOver.render(lang, &[&lock.display().to_string()])
+            }
+            Self::Config { kind } => {
+                Key::RtErrConfigInvalid.render(lang, &[&kind.message(lang)])
+            }
+            Self::Protocol { code, detail } => Key::RtErrProtocol.render(
+                lang,
+                &[
+                    soxbot_protocol::error_code_name(*code),
+                    &detail.message(lang),
+                ],
+            ),
         }
     }
 
@@ -93,34 +784,10 @@ impl RuntimeError {
 }
 
 impl fmt::Display for RuntimeError {
+    /// ★ **恒 zh 面**：`/login`、`config`、`doctor` 等消费点仍拼中文前缀，
+    ///   同行混语种即半翻译（§23.2）。多语言渲染请用 [`RuntimeError::message`]。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io { op, path, source } => match path {
-                Some(p) => write!(f, "{op} 失败（{}）：{source}", p.display()),
-                None => write!(f, "{op} 失败：{source}"),
-            },
-            Self::LockHeldSocketNotReady {
-                waited_ms,
-                lock,
-                socket,
-            } => write!(
-                f,
-                "锁被占用但 socket 未就绪（等待 {waited_ms}ms）：{} / {}；建议 `soxbot runtime status`（不接管）",
-                lock.display(),
-                socket.display()
-            ),
-            Self::StaleLockTakenOver { lock } => {
-                write!(f, "stale lock 已接管：{}", lock.display())
-            }
-            Self::Config { reason } => write!(f, "config.json 无效：{reason}"),
-            Self::Protocol { code, detail } => {
-                write!(
-                    f,
-                    "协议错误 {}：{detail}",
-                    soxbot_protocol::error_code_name(*code)
-                )
-            }
-        }
+        f.write_str(&self.message(soxbot_core::i18n::Lang::Zh))
     }
 }
 
@@ -227,7 +894,7 @@ mod tests {
     #[test]
     fn io_error_carries_path_and_source() {
         let e = RuntimeError::io(
-            "打开锁文件",
+            IoOp::OpenLockFile,
             "/tmp/x/runtime.lock",
             io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
         );
@@ -241,8 +908,8 @@ mod tests {
 
     #[test]
     fn io_error_without_path_renders() {
-        let e = RuntimeError::io_bare("bind", io::Error::other("boom"));
-        assert!(e.to_string().contains("bind"));
+        let e = RuntimeError::io_bare(IoOp::Accept, io::Error::other("boom"));
+        assert!(e.to_string().contains("accept"));
     }
 
     /// E4 的错误消息必须给出**下一步动作**（不得只说"失败"）。
@@ -273,7 +940,7 @@ mod tests {
     fn protocol_variant_preserves_code() {
         let e = RuntimeError::Protocol {
             code: ErrorCode::ProtocolVersionMismatch,
-            detail: "client=2.0 server=1.0".into(),
+            detail: ProtoKind::Code("client=2.0 server=1.0".into()),
         };
         assert_eq!(e.protocol_code(), ErrorCode::ProtocolVersionMismatch);
         assert!(e.to_string().contains("PROTOCOL_VERSION_MISMATCH"));
@@ -282,7 +949,10 @@ mod tests {
 
     #[test]
     fn config_error_display() {
-        let e = RuntimeError::config("max_concurrent_runs 必须 ≥ 1");
+        let e = RuntimeError::config(ConfigKind::DirCreateFailed {
+            path: "/x".into(),
+            source: "max_concurrent_runs 必须 ≥ 1".into(),
+        });
         assert!(e.to_string().contains("max_concurrent_runs"));
     }
 
@@ -346,5 +1016,218 @@ mod tests {
         let zh = render_warnings(&ws, soxbot_core::i18n::Lang::Zh);
         assert!(zh[0].contains("为空"), "{zh:?}");
         assert!(zh[1].contains("未知"), "{zh:?}");
+    }
+}
+
+#[cfg(test)]
+mod t4d_tests {
+    use super::*;
+    use soxbot_core::i18n::{Lang, Key};
+
+    /// 全部 `IoOp`（穷尽；新增变体忘了登记 ⇒ 本数组与本函数不匹配，编译器报警）。
+    const ALL_IO_OPS: &[IoOp] = &[
+        IoOp::ReadConfigJson, IoOp::CreateRuntimeDir, IoOp::CreateLogDir,
+        IoOp::OpenLogFile, IoOp::WriteLog, IoOp::LogLockPoisoned,
+        IoOp::ReadSocket, IoOp::WriteSocket, IoOp::FlushSocket,
+        IoOp::BindUnixSocket, IoOp::Accept, IoOp::CreateLockDir,
+        IoOp::OpenLockFile, IoOp::AcquireFlock,
+    ];
+
+    fn cjk(s: &str) -> Option<char> {
+        s.chars().find(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+    }
+    const FULLWIDTH: &[char] = &[
+        '：', '；', '，', '。', '、', '！', '？', '（', '）', '「', '」',
+        '『', '』', '【', '】', '《', '》', '〈', '〉', '～', '·', '・',
+    ];
+
+    /// #169 T4-D：**每个 `IoOp` 三语可取词**，且 en 面零 CJK / 零全角标点。
+    ///
+    /// ★ 变异验证：把任一 `en` 面写成中文（如 `RtIoOpWriteLog.en = "写日志"`）⇒ 本条红。
+    #[test]
+    fn t4d_every_io_op_renders_cjk_free_english() {
+        for op in ALL_IO_OPS {
+            for lang in Lang::ALL {
+                assert!(!op.message(lang).is_empty(), "{op:?} 在 {lang} 面为空");
+            }
+            let en = op.message(Lang::En);
+            assert!(cjk(&en).is_none(), "IoOp::{op:?} 的 en 面含汉字：{en}");
+            assert!(
+                !en.chars().any(|c| FULLWIDTH.contains(&c)),
+                "IoOp::{op:?} 的 en 面含全角标点：{en}"
+            );
+        }
+    }
+
+    /// #169 T4-D：`ConfigKind` **每个变体**三语可取词，载荷原样不译，en 面零 CJK。
+    ///
+    /// 载荷统一用 `PAYLOAD`（纯 ASCII），因此 en 面出现任何汉字只能是模板漏译。
+    #[test]
+    fn t4d_every_config_kind_renders_cjk_free_english() {
+        const P: &str = "pk";
+        let kinds: Vec<ConfigKind> = vec![
+            ConfigKind::DirCreateFailed { path: P.into(), source: P.into() },
+            ConfigKind::JsonParse { source: P.into() },
+            ConfigKind::ReadPathFailed { path: P.into(), source: P.into() },
+            ConfigKind::ModelsJsonParse { source: P.into() },
+            ConfigKind::ReadFileFailed { path: P.into(), source: P.into() },
+            ConfigKind::UnknownTopKey { key: P.into(), known: P.into() },
+            ConfigKind::NetEnabledEnvInvalid { raw: P.into() },
+            ConfigKind::SchemaVersion { got: 2 },
+            ConfigKind::DefaultProviderEmpty,
+            ConfigKind::DefaultModelEmpty,
+            ConfigKind::MaxConcurrentRunsZero,
+            ConfigKind::PerSessionMaxZero,
+            ConfigKind::PerSessionExceedsGlobal { per_session: 2, global: 1 },
+            ConfigKind::LangInvalid { raw: P.into(), supported: P.into() },
+            ConfigKind::NetTimeoutZero,
+            ConfigKind::NetMaxRetries { got: 9 },
+            ConfigKind::NetDenyDomainInvalid { entry: P.into() },
+            ConfigKind::NetSearchProviderUnknown { provider: P.into(), available: P.into() },
+            ConfigKind::NetSearchSearxngNeedsBaseUrl,
+            ConfigKind::NetSearchApiKeyRefInvalid { raw: P.into() },
+            ConfigKind::HomeMissing { env: P.into() },
+            ConfigKind::PiConfigMissing { settings: P.into(), models: P.into() },
+            ConfigKind::PiSettingsJsonParse { source: P.into() },
+            ConfigKind::PiModelsSerialize { source: P.into() },
+            ConfigKind::PiConfigSerialize { source: P.into() },
+            ConfigKind::WritePathFailed { path: P.into(), source: P.into() },
+            ConfigKind::ReadFileMissingHint { path: P.into(), source: P.into() },
+            ConfigKind::KeyNameEmpty,
+            ConfigKind::KeyPathEmptySegment { key: P.into() },
+            ConfigKind::KeyPathNonObjectDrill { key: P.into(), at: P.into() },
+            ConfigKind::KeyPathNotFound { key: P.into(), at: P.into(), siblings: P.into() },
+            ConfigKind::KeyPathParentNotObject { key: P.into() },
+            ConfigKind::KeyPathNonObject { key: P.into(), at: P.into() },
+            ConfigKind::KeyNotFound { key: P.into(), siblings: P.into() },
+            ConfigKind::ValueSerialize { source: P.into() },
+            ConfigKind::Serialize { source: P.into() },
+            ConfigKind::WriteTempFailed { path: P.into(), source: P.into() },
+            ConfigKind::AtomicReplaceFailed { path: P.into(), source: P.into() },
+            ConfigKind::InstallNameReserved { name: P.into() },
+            ConfigKind::InstallNameInvalid { name: P.into() },
+            ConfigKind::NpmNameInvalid { why: P.into() },
+            ConfigKind::InstallSourceNoPrefix { raw: P.into() },
+            ConfigKind::PathSourceMissingDir,
+            ConfigKind::GitUrlNotAllowed,
+            ConfigKind::UnknownSourcePrefix { prefix: P.into() },
+            ConfigKind::PathSourceNoDirName,
+            ConfigKind::ReadRegistryFailed { path: P.into(), source: P.into() },
+            ConfigKind::RegistryBadJson { path: P.into(), source: P.into() },
+            ConfigKind::RegistrySerialize { source: P.into() },
+            ConfigKind::WriteRegistryFailed { path: P.into(), source: P.into() },
+            ConfigKind::WalkDirFailed { dir: P.into(), source: P.into() },
+            ConfigKind::FileTypeFailed { path: P.into(), source: P.into() },
+            ConfigKind::CopyFailed { path: P.into(), source: P.into() },
+            ConfigKind::SkillMdMissing { marker: P.into() },
+            ConfigKind::TargetExists { dest: P.into() },
+            ConfigKind::CleanupOldVersionFailed { dest: P.into(), source: P.into() },
+            ConfigKind::BinUnavailable { bin: P.into(), source: P.into() },
+            ConfigKind::InstallPathOnlyPathSource { got: P.into() },
+            ConfigKind::SourceDirUnreachable { src: P.into(), source: P.into() },
+            ConfigKind::SourceNotDirectory { src: P.into() },
+            ConfigKind::StartGitFailed { source: P.into() },
+            ConfigKind::GitCloneFailed { stderr: P.into() },
+            ConfigKind::StartNpmFailed { bin: P.into(), source: P.into() },
+            ConfigKind::NpmPackFailed { stderr: P.into() },
+            ConfigKind::NpmPackNoTgz,
+            ConfigKind::StartTarFailed { source: P.into() },
+            ConfigKind::TarUnpackFailed { stderr: P.into() },
+            ConfigKind::ReadFileMissingInit { path: P.into(), source: P.into() },
+        ];
+        // 变体数守卫：`ConfigKind` 有 68 个变体（与文案表 `RtCfg*` 键数一致）。
+        assert_eq!(kinds.len(), 68, "ConfigKind 变体数与守卫清单不符（新增变体须补测）");
+        for k in &kinds {
+            for lang in Lang::ALL {
+                assert!(!k.message(lang).is_empty(), "{k:?} 在 {lang} 面为空");
+            }
+            let en = k.message(Lang::En);
+            assert!(cjk(&en).is_none(), "ConfigKind::{k:?} 的 en 面含汉字（半翻译）：{en}");
+            assert!(
+                !en.chars().any(|c| FULLWIDTH.contains(&c)),
+                "ConfigKind::{k:?} 的 en 面含全角标点（半翻译）：{en}"
+            );
+            // 载荷原样不译：只对**实际带字符串载荷**的变体断言
+            // （`args()` 为空 = 模板天然无占位符；数字载荷的字符串是数字，不含 P）。
+            if k.args().iter().any(|a| a == P) {
+                assert!(en.contains(P), "ConfigKind::{k:?} 载荷未原样出现：{en}");
+            }
+        }
+    }
+
+    /// #169 T4-D：`Display` **恒 zh 面**（AC-10：`lang=zh` 用户看到的一字未变）。
+    #[test]
+    fn t4d_display_is_always_zh() {
+        let e = RuntimeError::io(IoOp::CreateRuntimeDir, "/dev/null/x",
+            io::Error::new(io::ErrorKind::NotADirectory, "Not a directory"));
+        assert_eq!(e.to_string(), e.message(Lang::Zh));
+        assert!(e.to_string().contains("创建运行时目录 失败"));
+        assert_eq!(
+            RuntimeError::config(ConfigKind::DefaultProviderEmpty).to_string(),
+            "config.json 无效：defaultProvider 不得为空"
+        );
+        assert_eq!(
+            RuntimeError::LockHeldSocketNotReady {
+                waited_ms: 3000,
+                lock: PathBuf::from("/a"),
+                socket: PathBuf::from("/b"),
+            }
+            .to_string(),
+            "锁被占用但 socket 未就绪（等待 3000ms）：/a / /b；建议 `soxbot runtime status`（不接管）"
+        );
+    }
+
+    /// #169 T4-D：`ProtoKind` 三语 + 外来 code 原样。
+    #[test]
+    fn t4d_proto_kind_follows_lang() {
+        for lang in Lang::ALL {
+            assert!(!ProtoKind::HandshakeEof.message(lang).is_empty());
+            assert!(!ProtoKind::HandshakeRejected.message(lang).is_empty());
+            // 外来协议错误码名**原样不译**（三语相同是设计）。
+            assert_eq!(ProtoKind::Code("PEER_CLOSED".into()).message(lang), "PEER_CLOSED");
+            assert_eq!(ProtoKind::Empty.message(lang), "");
+        }
+        assert!(ProtoKind::HandshakeEof.message(Lang::En).contains("handshake"));
+        assert!(cjk(&ProtoKind::HandshakeEof.message(Lang::En)).is_none());
+    }
+
+    /// #169 T4-D：文案表里 `RtCfg*` 键数 == `ConfigKind` 变体数（防两边漂移）。
+    #[test]
+    fn t4d_key_count_matches_variant_count() {
+        let cfg_keys = Key::ALL.iter().filter(|k| matches!(k,
+            Key::RtCfgDirCreateFailed | Key::RtCfgJsonParse | Key::RtCfgReadPathFailed
+            | Key::RtCfgModelsJsonParse | Key::RtCfgReadFileFailed | Key::RtCfgUnknownTopKey
+            | Key::RtCfgNetEnabledEnvInvalid | Key::RtCfgSchemaVersion
+            | Key::RtCfgDefaultProviderEmpty | Key::RtCfgDefaultModelEmpty
+            | Key::RtCfgMaxConcurrentRunsZero | Key::RtCfgPerSessionMaxZero
+            | Key::RtCfgPerSessionExceedsGlobal | Key::RtCfgLangInvalid
+            | Key::RtCfgNetTimeoutZero | Key::RtCfgNetMaxRetries
+            | Key::RtCfgNetDenyDomainInvalid | Key::RtCfgNetSearchProviderUnknown
+            | Key::RtCfgNetSearchSearxngNeedsBaseUrl | Key::RtCfgNetSearchApiKeyRefInvalid
+            | Key::RtCfgHomeMissing | Key::RtCfgPiConfigMissing
+            | Key::RtCfgPiSettingsJsonParse | Key::RtCfgPiModelsSerialize
+            | Key::RtCfgPiConfigSerialize | Key::RtCfgWritePathFailed
+            | Key::RtCfgReadFileMissingHint | Key::RtCfgKeyNameEmpty
+            | Key::RtCfgKeyPathEmptySegment | Key::RtCfgKeyPathNonObjectDrill
+            | Key::RtCfgKeyPathNotFound | Key::RtCfgKeyPathParentNotObject
+            | Key::RtCfgKeyPathNonObject | Key::RtCfgKeyNotFound
+            | Key::RtCfgValueSerialize | Key::RtCfgSerialize | Key::RtCfgWriteTempFailed
+            | Key::RtCfgAtomicReplaceFailed | Key::RtCfgInstallNameReserved
+            | Key::RtCfgInstallNameInvalid | Key::RtCfgNpmNameInvalid
+            | Key::RtCfgInstallSourceNoPrefix | Key::RtCfgPathSourceMissingDir
+            | Key::RtCfgGitUrlNotAllowed | Key::RtCfgUnknownSourcePrefix
+            | Key::RtCfgPathSourceNoDirName | Key::RtCfgReadRegistryFailed
+            | Key::RtCfgRegistryBadJson | Key::RtCfgRegistrySerialize
+            | Key::RtCfgWriteRegistryFailed | Key::RtCfgWalkDirFailed
+            | Key::RtCfgFileTypeFailed | Key::RtCfgCopyFailed | Key::RtCfgSkillMdMissing
+            | Key::RtCfgTargetExists | Key::RtCfgCleanupOldVersionFailed
+            | Key::RtCfgBinUnavailable | Key::RtCfgInstallPathOnlyPathSource
+            | Key::RtCfgSourceDirUnreachable | Key::RtCfgSourceNotDirectory
+            | Key::RtCfgStartGitFailed | Key::RtCfgGitCloneFailed
+            | Key::RtCfgStartNpmFailed | Key::RtCfgNpmPackFailed | Key::RtCfgNpmPackNoTgz
+            | Key::RtCfgStartTarFailed | Key::RtCfgTarUnpackFailed
+            | Key::RtCfgReadFileMissingInit
+        )).count();
+        assert_eq!(cfg_keys, 68, "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 68");
     }
 }

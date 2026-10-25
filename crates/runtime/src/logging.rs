@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use crate::config::LogLevel;
-use crate::error::RuntimeError;
+use crate::error::{IoOp, RuntimeError};
 
 /// 脱敏后的占位符。
 pub const MASK: &str = "***";
@@ -233,13 +233,13 @@ impl Logger {
     /// 目录创建 / 文件打开失败 ⇒ [`RuntimeError::Io`]。
     pub fn new(log_dir: &Path, runtime_id: &str, level: LogLevel) -> Result<Self, RuntimeError> {
         std::fs::create_dir_all(log_dir)
-            .map_err(|e| RuntimeError::io("创建日志目录", log_dir, e))?;
+            .map_err(|e| RuntimeError::io(IoOp::CreateLogDir, log_dir, e))?;
         let path = log_dir.join(format!("runtime-{runtime_id}.jsonl"));
         let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-            .map_err(|e| RuntimeError::io("打开日志文件", &path, e))?;
+            .map_err(|e| RuntimeError::io(IoOp::OpenLogFile, &path, e))?;
         Ok(Self {
             file: Mutex::new(Some(file)),
             path,
@@ -294,11 +294,11 @@ impl Logger {
         let mut guard = self
             .file
             .lock()
-            .map_err(|_| RuntimeError::io_bare("日志锁中毒", std::io::Error::other("poisoned")))?;
+            .map_err(|_| RuntimeError::io_bare(IoOp::LogLockPoisoned, std::io::Error::other("poisoned")))?;
         if let Some(f) = guard.as_mut() {
             f.write_all(line.as_bytes())
                 .and_then(|_| f.write_all(b"\n"))
-                .map_err(|e| RuntimeError::io("写日志", &self.path, e))?;
+                .map_err(|e| RuntimeError::io(IoOp::WriteLog, &self.path, e))?;
         }
         Ok(())
     }

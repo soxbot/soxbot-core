@@ -10,7 +10,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::error::RuntimeError;
+use crate::error::{ConfigKind, IoOp, RuntimeError};
 
 /// `SOXBOT_HOME`：覆盖运行时根目录（测试隔离 / 多实例实验）。
 pub const HOME_ENV: &str = "SOXBOT_HOME";
@@ -59,9 +59,7 @@ impl RuntimePaths {
         }
         match home.filter(|v| !v.is_empty()) {
             Some(h) => Ok(Self::from_root(PathBuf::from(h).join(DEFAULT_ROOT_DIR))),
-            None => Err(RuntimeError::config(format!(
-                "{HOME_ENV} 与 HOME 均为空：无法确定运行时目录（不回落当前目录）"
-            ))),
+            None => Err(RuntimeError::config(ConfigKind::HomeMissing { env: HOME_ENV.to_string() })),
         }
     }
 
@@ -101,7 +99,7 @@ impl RuntimePaths {
     /// 创建失败 ⇒ [`RuntimeError::Io`]。
     pub fn ensure_root(&self) -> Result<(), RuntimeError> {
         std::fs::create_dir_all(&self.root)
-            .map_err(|e| RuntimeError::io("创建运行时目录", &self.root, e))
+            .map_err(|e| RuntimeError::io(IoOp::CreateRuntimeDir, &self.root, e))
     }
 
     /// 把配置里的路径展开为绝对路径（支持前导 `~`）。

@@ -1845,6 +1845,444 @@ catalog! { Key:
         en: "⟳ retry attempt {}: {}",
         ja: "⟳ {} 回目の再試行：{}"
     },
+
+    // ══════════════ runtime 错误链（T4-D）—— `RuntimeError` 三块载荷 ══════════════
+    // 判例同 `ProviderError` / `McpError`（台账 §23.1）：载荷是**原样 token**
+    // （路径 / 底层 io·serde reason / 协议错误码名），**不译**；只有模板按语言取词。
+    //
+    // ★ 为什么整句一键：两级拼装（前缀键 + 原因键）会让调用点重新拼串 ⇒ 回到半翻译形态。
+
+    // ── I/O 操作名（`RuntimeError::Io{op}`；与「失败」模板拼装） ──
+    /// I/O 操作名：`读取 config.json`。
+    RtIoOpReadConfigJson = { zh: "读取 config.json", en: "read config.json", ja: "config.json の読み取り" },
+    /// I/O 操作名：`创建运行时目录`。
+    RtIoOpCreateRuntimeDir = { zh: "创建运行时目录", en: "create runtime directory", ja: "ランタイムディレクトリの作成" },
+    /// I/O 操作名：`创建日志目录`。
+    RtIoOpCreateLogDir = { zh: "创建日志目录", en: "create log directory", ja: "ログディレクトリの作成" },
+    /// I/O 操作名：`打开日志文件`。
+    RtIoOpOpenLogFile = { zh: "打开日志文件", en: "open log file", ja: "ログファイルのオープン" },
+    /// I/O 操作名：`写日志`。
+    RtIoOpWriteLog = { zh: "写日志", en: "write log", ja: "ログの書き込み" },
+    /// I/O 操作名：`日志锁中毒`。
+    RtIoOpLogLockPoisoned = { zh: "日志锁中毒", en: "log lock poisoned", ja: "ログのロックがポイズン状態" },
+    /// I/O 操作名：`读 socket`。
+    RtIoOpReadSocket = { zh: "读 socket", en: "read socket", ja: "socket の読み取り" },
+    /// I/O 操作名：`写 socket`。
+    RtIoOpWriteSocket = { zh: "写 socket", en: "write socket", ja: "socket の書き込み" },
+    /// I/O 操作名：`flush socket`。
+    RtIoOpFlushSocket = { zh: "flush socket", en: "flush socket", ja: "socket のフラッシュ" },
+    /// I/O 操作名：`绑定 Unix socket`。
+    RtIoOpBindUnixSocket = { zh: "绑定 Unix socket", en: "bind Unix socket", ja: "Unix socket のバインド" },
+    /// I/O 操作名：`accept`。
+    RtIoOpAccept = { zh: "accept", en: "accept", ja: "accept" },
+    /// I/O 操作名：`创建锁文件目录`。
+    RtIoOpCreateLockDir = { zh: "创建锁文件目录", en: "create lock file directory", ja: "ロックファイルディレクトリの作成" },
+    /// I/O 操作名：`打开锁文件`。
+    RtIoOpOpenLockFile = { zh: "打开锁文件", en: "open lock file", ja: "ロックファイルのオープン" },
+    /// I/O 操作名：`取得 flock`。
+    RtIoOpAcquireFlock = { zh: "取得 flock", en: "acquire flock", ja: "flock の取得" },
+
+    // ── config 解析/校验原因（`RuntimeError::Config{kind}`） ──
+    RtCfgDirCreateFailed = {
+        zh: "建 {} 失败：{}",
+        en: "create {} failed: {}",
+        ja: "{} の作成に失敗：{}"
+    },
+    RtCfgJsonParse = {
+        zh: "解析失败：{}",
+        en: "JSON parse failed: {}",
+        ja: "解析に失敗：{}"
+    },
+    RtCfgReadPathFailed = {
+        zh: "读 {} 失败：{}",
+        en: "read {} failed: {}",
+        ja: "{} の読み込みに失敗：{}"
+    },
+    RtCfgModelsJsonParse = {
+        zh: "models.json 解析失败：{}",
+        en: "models.json parse failed: {}",
+        ja: "models.json の解析に失敗：{}"
+    },
+    RtCfgReadFileFailed = {
+        zh: "读取 {} 失败：{}",
+        en: "failed to read {}: {}",
+        ja: "{} の読み取りに失敗：{}"
+    },
+    RtCfgUnknownTopKey = {
+        zh: "顶层键「{}」不在 schema（合法顶层键：{}）",
+        en: "top-level key \"{}\" not in schema (valid top-level keys: {})",
+        ja: "トップレベルキー「{}」は schema にありません（有効なトップレベルキー：{}）"
+    },
+    RtCfgNetEnabledEnvInvalid = {
+        zh: "SOXBOT_NET_ENABLED 取值非法：{}（应为 0/1）",
+        en: "SOXBOT_NET_ENABLED has an invalid value: {} (expected 0/1)",
+        ja: "SOXBOT_NET_ENABLED の値が不正：{}（0/1 である必要があります）"
+    },
+    RtCfgSchemaVersion = {
+        zh: "schema_version 必须为 1（M1a），得到 {}",
+        en: "schema_version must be 1 (M1a), got {}",
+        ja: "schema_version は 1 である必要があります（M1a）：{}"
+    },
+    RtCfgDefaultProviderEmpty = {
+        zh: "defaultProvider 不得为空",
+        en: "defaultProvider must not be empty",
+        ja: "defaultProvider を空にできません"
+    },
+    RtCfgDefaultModelEmpty = {
+        zh: "defaultModel 不得为空",
+        en: "defaultModel must not be empty",
+        ja: "defaultModel を空にできません"
+    },
+    RtCfgMaxConcurrentRunsZero = {
+        zh: "concurrency.max_concurrent_runs 必须 ≥ 1（0 会让所有 Run 永远排队）",
+        en: "concurrency.max_concurrent_runs must be >= 1 (0 would queue every Run forever)",
+        ja: "concurrency.max_concurrent_runs は 1 以上が必要（0 だとすべての Run が永久に待機します）"
+    },
+    RtCfgPerSessionMaxZero = {
+        zh: "concurrency.per_session_max 必须 ≥ 1",
+        en: "concurrency.per_session_max must be >= 1",
+        ja: "concurrency.per_session_max は 1 以上が必要"
+    },
+    RtCfgPerSessionExceedsGlobal = {
+        zh: "concurrency.per_session_max（{}）不得超过 max_concurrent_runs（{}）：单会话无法突破全局上限",
+        en: "concurrency.per_session_max ({}) must not exceed max_concurrent_runs ({}): a single session cannot exceed the global cap",
+        ja: "concurrency.per_session_max（{}）は max_concurrent_runs（{}）を超えられません：単一セッションは全体上限を超えられません"
+    },
+    RtCfgLangInvalid = {
+        zh: "lang 取值非法：「{}」——支持 {}（其余语言请留空，由 locale 判定后回落 en）",
+        en: "lang has an invalid value: \"{}\" — supported: {} (leave empty for other languages; falls back to en after locale detection)",
+        ja: "lang の値が不正：「{}」——対応：{}（その他の言語は空欄にしてください。locale 判定後に en へフォールバックします）"
+    },
+    RtCfgNetTimeoutZero = {
+        zh: "net.timeoutSecs 必须 ≥ 1（0 会让每次 fetch 立即超时）",
+        en: "net.timeoutSecs must be >= 1 (0 makes every fetch time out immediately)",
+        ja: "net.timeoutSecs は 1 以上が必要（0 だと毎回の fetch が即座にタイムアウトします）"
+    },
+    RtCfgNetMaxRetries = {
+        zh: "net.maxRetries 必须 ≤ 2（S4 §4.2 上限），得到 {}",
+        en: "net.maxRetries must be <= 2 (S4 §4.2 cap), got {}",
+        ja: "net.maxRetries は 2 以下が必要（S4 §4.2 上限）：{}"
+    },
+    RtCfgNetDenyDomainInvalid = {
+        zh: "net.denyDomains 条目「{}」非法（不得为空/含空白或斜杠）",
+        en: "net.denyDomains entry \"{}\" is invalid (must not be empty or contain whitespace or a slash)",
+        ja: "net.denyDomains の項目「{}」が不正（空・空白・スラッシュを含められません）"
+    },
+    RtCfgNetSearchProviderUnknown = {
+        zh: "net.search.provider「{}」未知——可用：{}",
+        en: "net.search.provider \"{}\" is unknown — available: {}",
+        ja: "net.search.provider「{}」は不明——利用可能：{}"
+    },
+    RtCfgNetSearchSearxngNeedsBaseUrl = {
+        zh: "net.search.provider=searxng 必须配 net.search.baseUrl（实例地址）",
+        en: "net.search.provider=searxng requires net.search.baseUrl (instance address)",
+        ja: "net.search.provider=searxng には net.search.baseUrl（インスタンス URL）が必要です"
+    },
+    RtCfgNetSearchApiKeyRefInvalid = {
+        zh: "net.search.apiKeyRef「{}」非法（仅允许 $ENV_VAR 或 keychain://…；R13 禁明文）",
+        en: "net.search.apiKeyRef \"{}\" is invalid (only $ENV_VAR or keychain://... is allowed; R13 forbids plaintext)",
+        ja: "net.search.apiKeyRef「{}」が不正（$ENV_VAR または keychain://… のみ。R13 は平文を禁止）"
+    },
+    RtCfgHomeMissing = {
+        zh: "{} 与 HOME 均为空：无法确定运行时目录（不回落当前目录）",
+        en: "both {} and HOME are empty: cannot determine the runtime directory (no fallback to the current directory)",
+        ja: "{} と HOME がどちらも空です：ランタイムディレクトリを決定できません（カレントディレクトリへフォールバックしません）"
+    },
+    RtCfgPiConfigMissing = {
+        zh: "pi 配置缺失：{} 与 {} 需同时存在",
+        en: "pi config missing: {} and {} must both exist",
+        ja: "pi 設定がありません：{} と {} の両方が必要です"
+    },
+    RtCfgPiSettingsJsonParse = {
+        zh: "settings.json 解析失败：{}",
+        en: "settings.json parse failed: {}",
+        ja: "settings.json の解析に失敗：{}"
+    },
+    RtCfgPiModelsSerialize = {
+        zh: "models 序列化失败：{}",
+        en: "models serialization failed: {}",
+        ja: "models のシリアライズに失敗：{}"
+    },
+    RtCfgPiConfigSerialize = {
+        zh: "config 序列化失败：{}",
+        en: "config serialization failed: {}",
+        ja: "config のシリアライズに失敗：{}"
+    },
+    RtCfgWritePathFailed = {
+        zh: "写 {} 失败：{}",
+        en: "write {} failed: {}",
+        ja: "{} の書き込みに失敗：{}"
+    },
+    RtCfgReadFileMissingHint = {
+        zh: "读取 {} 失败：{}（文件不存在？先 soxbot --init）",
+        en: "failed to read {}: {} (file missing? run soxbot --init first)",
+        ja: "{} の読み取りに失敗：{}（ファイルがありませんか？先に soxbot --init を実行）"
+    },
+    RtCfgKeyNameEmpty = {
+        zh: "键名为空（用法：config get <点路径>）",
+        en: "key name is empty (usage: config get <dot.path>)",
+        ja: "キー名が空です（使い方：config get <ドットパス>）"
+    },
+    RtCfgKeyPathEmptySegment = {
+        zh: "键路径「{}」含空段（点路径不允许连续点或首尾点）",
+        en: "key path \"{}\" contains an empty segment (dot paths must not have consecutive, leading, or trailing dots)",
+        ja: "キーパス「{}」に空のセグメントがあります（連続ドット・先頭/末尾ドットは不可）"
+    },
+    RtCfgKeyPathNonObjectDrill = {
+        zh: "键路径「{}」在「{}」处遇到非对象值（不能继续下钻）",
+        en: "key path \"{}\" hit a non-object value at \"{}\" (cannot drill down further)",
+        ja: "キーパス「{}」の「{}」で非オブジェクト値に遭遇（それ以上たどれません）"
+    },
+    RtCfgKeyPathNotFound = {
+        zh: "键路径「{}」不存在：{} 未定义（可用键：{}）",
+        en: "key path \"{}\" does not exist: {} is undefined (available keys: {})",
+        ja: "キーパス「{}」は存在しません：{} は未定義（利用可能なキー：{}）"
+    },
+    RtCfgKeyPathParentNotObject = {
+        zh: "键路径「{}」的父级不是对象（不能写入）",
+        en: "the parent of key path \"{}\" is not an object (cannot write)",
+        ja: "キーパス「{}」の親がオブジェクトではありません（書き込めません）"
+    },
+    RtCfgKeyPathNonObject = {
+        zh: "键路径「{}」在「{}」处遇到非对象值",
+        en: "key path \"{}\" hit a non-object value at \"{}\"",
+        ja: "キーパス「{}」の「{}」で非オブジェクト値に遭遇"
+    },
+    RtCfgKeyNotFound = {
+        zh: "键「{}」不存在（可用键：{}）",
+        en: "key \"{}\" does not exist (available keys: {})",
+        ja: "キー「{}」は存在しません（利用可能なキー：{}）"
+    },
+    RtCfgValueSerialize = {
+        zh: "值序列化失败：{}",
+        en: "value serialization failed: {}",
+        ja: "値のシリアライズに失敗：{}"
+    },
+    RtCfgSerialize = {
+        zh: "序列化失败：{}",
+        en: "serialization failed: {}",
+        ja: "シリアライズに失敗：{}"
+    },
+    RtCfgWriteTempFailed = {
+        zh: "写临时文件 {} 失败：{}",
+        en: "write temporary file {} failed: {}",
+        ja: "一時ファイル {} の書き込みに失敗：{}"
+    },
+    RtCfgAtomicReplaceFailed = {
+        zh: "原子替换 {} 失败：{}",
+        en: "atomic replace {} failed: {}",
+        ja: "{} のアトミック置換に失敗：{}"
+    },
+    RtCfgInstallNameReserved = {
+        zh: "安装名「{}」为路径保留段——拒绝",
+        en: "install name \"{}\" is a reserved path segment — rejected",
+        ja: "インストール名「{}」はパスの予約セグメントです——拒否しました"
+    },
+    RtCfgInstallNameInvalid = {
+        zh: "安装名「{}」含非法字符或超长（限 [A-Za-z0-9._-]{{1,128}}，F4 同口径）",
+        en: "install name \"{}\" has illegal characters or is too long (allowed: [A-Za-z0-9._-]{{1,128}}, same rule as F4)",
+        ja: "インストール名「{}」に不正な文字があるか長すぎます（[A-Za-z0-9._-]{{1,128}}、F4 と同基準）"
+    },
+    RtCfgNpmNameInvalid = {
+        zh: "npm 包名非法：{}",
+        en: "invalid npm package name: {}",
+        ja: "npm パッケージ名が不正：{}"
+    },
+    RtCfgInstallSourceNoPrefix = {
+        zh: "安装源「{}」缺少前缀——三源：path:<本地目录> | git:<https://…|git@…> | npm:<包名>",
+        en: "install source \"{}\" is missing a prefix — three sources: path:<local dir> | git:<https://...|git@...> | npm:<package>",
+        ja: "インストール元「{}」にプレフィックスがありません——3 種：path:<ローカルディレクトリ> | git:<https://…|git@…> | npm:<パッケージ名>"
+    },
+    RtCfgPathSourceMissingDir = {
+        zh: "path 源缺目录",
+        en: "path source is missing a directory",
+        ja: "path ソースにディレクトリがありません"
+    },
+    RtCfgGitUrlNotAllowed = {
+        zh: "git URL 白名单外（允许 https://… | git@… | file://…，且不得含空白/控制字符）",
+        en: "git URL is not allowlisted (allowed: https://... | git@... | file://..., and must not contain whitespace or control characters)",
+        ja: "git URL が許可リスト外です（https://… | git@… | file://… のみ。空白・制御文字は不可）"
+    },
+    RtCfgUnknownSourcePrefix = {
+        zh: "未知源前缀「{}:」——三源：path: | git: | npm:",
+        en: "unknown source prefix \"{}:\" — three sources: path: | git: | npm:",
+        ja: "不明なソースプレフィックス「{}:」——3 種：path: | git: | npm:"
+    },
+    RtCfgPathSourceNoDirName = {
+        zh: "path 源无法推导目录名（路径以 .. 或 / 结尾？）",
+        en: "cannot derive a directory name from the path source (does the path end with .. or /?)",
+        ja: "path ソースからディレクトリ名を導出できません（パスが .. や / で終わっていませんか？）"
+    },
+    RtCfgReadRegistryFailed = {
+        zh: "读 registry {} 失败：{}",
+        en: "read registry {} failed: {}",
+        ja: "registry {} の読み込みに失敗：{}"
+    },
+    RtCfgRegistryBadJson = {
+        zh: "registry 坏 JSON（{}）：{}",
+        en: "registry has bad JSON ({}): {}",
+        ja: "registry の JSON が壊れています（{}）：{}"
+    },
+    RtCfgRegistrySerialize = {
+        zh: "registry 序列化失败：{}",
+        en: "registry serialization failed: {}",
+        ja: "registry のシリアライズに失敗：{}"
+    },
+    RtCfgWriteRegistryFailed = {
+        zh: "写 registry {} 失败：{}",
+        en: "write registry {} failed: {}",
+        ja: "registry {} の書き込みに失敗：{}"
+    },
+    RtCfgWalkDirFailed = {
+        zh: "遍历 {} 失败：{}",
+        en: "walk {} failed: {}",
+        ja: "{} の走査に失敗：{}"
+    },
+    RtCfgFileTypeFailed = {
+        zh: "取类型 {} 失败：{}",
+        en: "get file type of {} failed: {}",
+        ja: "{} のファイル種別取得に失敗：{}"
+    },
+    RtCfgCopyFailed = {
+        zh: "拷 {} 失败：{}",
+        en: "copy {} failed: {}",
+        ja: "{} のコピーに失敗：{}"
+    },
+    RtCfgSkillMdMissing = {
+        zh: "源目录缺 SKILL.md（{}）——不是技能目录（discover 同源口径）",
+        en: "source directory is missing SKILL.md ({}): not a skill directory (same rule as discover)",
+        ja: "ソースディレクトリに SKILL.md がありません（{}）——スキルディレクトリではありません（discover と同基準）"
+    },
+    RtCfgTargetExists = {
+        zh: "目标 {} 已存在——不覆写（先删除或换名）",
+        en: "target {} already exists — not overwriting (delete it or pick another name)",
+        ja: "ターゲット {} は既に存在します——上書きしません（削除するか名前を変えてください）"
+    },
+    RtCfgCleanupOldVersionFailed = {
+        zh: "清理旧版 {} 失败：{}",
+        en: "clean up old version {} failed: {}",
+        ja: "旧バージョン {} のクリーンアップに失敗：{}"
+    },
+    RtCfgBinUnavailable = {
+        zh: "{} 不可用（PATH 中未找到）：{}",
+        en: "{} is unavailable (not found in PATH): {}",
+        ja: "{} が利用できません（PATH に見つかりません）：{}"
+    },
+    RtCfgInstallPathOnlyPathSource = {
+        zh: "install_path 只接受 path: 源（实得 {}）",
+        en: "install_path only accepts path: sources (got {})",
+        ja: "install_path は path: ソースのみを受け付けます（実際：{}）"
+    },
+    RtCfgSourceDirUnreachable = {
+        zh: "源目录 {} 不可达：{}",
+        en: "source directory {} is unreachable: {}",
+        ja: "ソースディレクトリ {} に到達できません：{}"
+    },
+    RtCfgSourceNotDirectory = {
+        zh: "源 {} 不是目录（path: 源必须是技能目录）",
+        en: "source {} is not a directory (path: sources must be skill directories)",
+        ja: "ソース {} はディレクトリではありません（path: ソースはスキルディレクトリである必要があります）"
+    },
+    RtCfgStartGitFailed = {
+        zh: "启动 git 失败：{}",
+        en: "failed to start git: {}",
+        ja: "git の起動に失敗：{}"
+    },
+    RtCfgGitCloneFailed = {
+        zh: "git clone 失败：{}",
+        en: "git clone failed: {}",
+        ja: "git clone に失敗：{}"
+    },
+    RtCfgStartNpmFailed = {
+        zh: "启动 {} 失败：{}",
+        en: "failed to start {}: {}",
+        ja: "{} の起動に失敗：{}"
+    },
+    RtCfgNpmPackFailed = {
+        zh: "npm pack 失败：{}",
+        en: "npm pack failed: {}",
+        ja: "npm pack に失敗：{}"
+    },
+    RtCfgNpmPackNoTgz = {
+        zh: "npm pack 未产出 .tgz——包名或源异常",
+        en: "npm pack produced no .tgz — the package name or source looks wrong",
+        ja: "npm pack が .tgz を生成しませんでした——パッケージ名またはソースが異常です"
+    },
+    RtCfgStartTarFailed = {
+        zh: "启动 tar 失败：{}",
+        en: "failed to start tar: {}",
+        ja: "tar の起動に失敗：{}"
+    },
+    RtCfgTarUnpackFailed = {
+        zh: "tar 解包失败：{}",
+        en: "tar extraction failed: {}",
+        ja: "tar の展開に失敗：{}"
+    },
+    /// `config.json` 加载失败（`-p` 面交付契约）——`{}` = `RuntimeError::message(lang)`。
+    CliConfigLoadFailed = {
+        zh: "config.json 加载失败：{}（先运行 soxbot --init）",
+        en: "failed to load config.json: {} (run soxbot --init first)",
+        ja: "config.json の読み込みに失敗：{}（先に soxbot --init を実行）"
+    },
+    /// `config.json` 重读失败（TUI 每轮热重载）。
+    CliConfigReloadFailed = {
+        zh: "配置重读失败：{}（config.json 损坏或被外部修改？修复后重试）",
+        en: "config reload failed: {} (config.json corrupted or modified externally? fix it and retry)",
+        ja: "設定の再読み込みに失敗：{}（config.json が壊れているか外部から変更されました。修正して再試行してください）"
+    },
+    /// `config.json` 加载失败（TUI 面，带 `soxbot:` 前缀）。
+    CliConfigLoadFailedTui = {
+        zh: "soxbot: config.json 加载失败：{}（先运行 soxbot --init）",
+        en: "soxbot: failed to load config.json: {} (run soxbot --init first)",
+        ja: "soxbot: config.json の読み込みに失敗：{}（先に soxbot --init を実行）"
+    },
+    RtCfgReadFileMissingInit = {
+        zh: "读取 {} 失败：{}（不存在？先 soxbot --init）",
+        en: "failed to read {}: {} (missing? run soxbot --init first)",
+        ja: "{} の読み取りに失敗：{}（ありませんか？先に soxbot --init を実行）"
+    },
+
+    // ── 外层模板（`RuntimeError::Display` 的 5 个变体 + 协议 detail） ──
+    RtErrIoWithPath = {
+        zh: "{} 失败（{}）：{}",
+        en: "{} failed ({}): {}",
+        ja: "{} に失敗（{}）：{}"
+    },
+    RtErrIoBare = {
+        zh: "{} 失败：{}",
+        en: "{} failed: {}",
+        ja: "{} に失敗：{}"
+    },
+    RtErrLockHeldSocketNotReady = {
+        zh: "锁被占用但 socket 未就绪（等待 {}ms）：{} / {}；建议 `soxbot runtime status`（不接管）",
+        en: "lock is held but the socket is not ready (waited {}ms): {} / {}; try `soxbot runtime status` (not taking over)",
+        ja: "ロックは保持されていますが socket の準備ができていません（{}ms 待機）：{} / {}；`soxbot runtime status` を推奨（引き継ぎません）"
+    },
+    RtErrStaleLockTakenOver = {
+        zh: "stale lock 已接管：{}",
+        en: "stale lock taken over: {}",
+        ja: "stale lock を引き継ぎました：{}"
+    },
+    RtErrConfigInvalid = {
+        zh: "config.json 无效：{}",
+        en: "config.json is invalid: {}",
+        ja: "config.json が無効：{}"
+    },
+    RtErrProtocol = {
+        zh: "协议错误 {}：{}",
+        en: "protocol error {}: {}",
+        ja: "プロトコルエラー {}：{}"
+    },
+    RtErrProtoHandshakeEof = {
+        zh: "握手阶段 EOF（客户端未完成握手或半帧截断）",
+        en: "EOF during handshake (client did not complete the handshake, or a half frame was truncated)",
+        ja: "ハンドシェイク段階の EOF（クライアントがハンドシェイクを完了していない、または半フレームが切断）"
+    },
+    RtErrProtoHandshakeRejected = {
+        zh: "握手被拒绝（版本不匹配或首帧非 Handshake）",
+        en: "handshake rejected (version mismatch, or the first frame is not a Handshake)",
+        ja: "ハンドシェイクが拒否されました（バージョン不一致、または最初のフレームが Handshake ではない）"
+    },
 }
 
 #[cfg(test)]
@@ -1996,6 +2434,12 @@ mod tests {
             // 中日共用顿号 `、` 是排版惯例（不是漏译）；en 面用 `, ` 仍是各自正确的形态。
             // 若这里也强制互异，就只能给 zh/ja 之一换个不地道的符号 —— 为测试改文案是本末倒置。
             Key::ProvErrListSeparator,
+            // #169 T4-D：这两个 I/O 操作名在**迁移前 zh 面就是英文**（原 `op` 字面量
+            // 是 `"accept"` / `"flush socket"`）。AC-10 冻结 zh 面逐字节不变 ⇒ 不能为了
+            // 让三面互异而把 zh 改成中文（那会改变用户可见输出）。
+            // ja 面仍是译法 ⇒ 漏译守卫（en 面零 CJK / 全角标点）照常生效。
+            Key::RtIoOpAccept,
+            Key::RtIoOpFlushSocket,
         ];
         for k in Key::ALL {
             if identifiers.contains(&k) {

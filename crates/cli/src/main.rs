@@ -445,12 +445,13 @@ fn cmd_run_print(
     // 不得被静默吞掉（旧实现在解析期打印，正是这个语义）。语言用轻量窥视取
     // （`peek_lang`：读不到 ⇒ 走 locale 判定链），因为它必须在 `Config::load` 之前。
     emit_warnings(&warnings, paths.root());
+    // #169 T4-D：`e` 是 `RuntimeError`（**已整链入表**）⇒ 按生效语言取词，不再恒中文。
+    let lang = soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref()).lang;
     let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
         Err(e) => {
-            let out = soxbot_runtime::run::failure_contract(&format!(
-                "config.json 加载失败：{e}（先运行 soxbot --init）"
-            ));
+            let out = soxbot_runtime::run::failure_contract(&soxbot_core::i18n::Key::CliConfigLoadFailed
+                .render(lang, &[&e.message(lang)]));
             println!("{}", out.contract);
             std::process::exit(1);
         }
@@ -961,8 +962,12 @@ fn run_tui_round(
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
+    let reload_lang = soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths_r.root()).as_deref()).lang;
     let mut loaded = soxbot_runtime::config::Config::load(&paths_r.root().join("config.json"))
-        .map_err(|e| format!("配置重读失败：{e}（config.json 损坏或被外部修改？修复后重试）"))?;
+        .map_err(|e| {
+            soxbot_core::i18n::Key::CliConfigReloadFailed
+                .render(reload_lang, &[&e.message(reload_lang)])
+        })?;
     // #124 CLI-3：CLI 面模型覆盖**每轮重放**——TUI 每轮重读盘上配置（#112-P1 热生效），
     // 覆盖须与之同生命周期；否则第二轮起静默失效（fail-silent 陷阱）。
     // #124 CLI-7：`--offline` 每轮强制关 net（覆盖盘上配置，不静默放行外发）。
@@ -1157,11 +1162,20 @@ fn cmd_tui(
     // 语言用轻量窥视取；stderr 在备用屏前后均可见（既有约定）。
     emit_warnings(&warnings, paths.root());
     // config 校验（与 -p 同源）：失败 ⇒ 还原终端后早退（fail-closed）。
+    // #169 T4-D：`e` 是 `RuntimeError`（已整链入表）⇒ 按生效语言取词。
+    let boot_lang = soxbot_core::i18n::resolve_lang(
+        soxbot_cli::args::peek_lang(paths.root()).as_deref(),
+    )
+    .lang;
     let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
         Err(e) => {
             let _ = term.leave();
-            eprintln!("soxbot: config.json 加载失败：{e}（先运行 soxbot --init）");
+            eprintln!(
+                "{}",
+                soxbot_core::i18n::Key::CliConfigLoadFailedTui
+                    .render(boot_lang, &[&e.message(boot_lang)])
+            );
             std::process::exit(1);
         }
     };

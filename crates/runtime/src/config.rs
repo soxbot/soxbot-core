@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::error::RuntimeError;
+use crate::error::{ConfigKind, IoOp, RuntimeError};
 
 /// `config.json`（M1a 子集）。
 ///
@@ -285,7 +285,7 @@ impl Config {
     /// # Errors
     /// JSON 语法错误 / 必需键缺失 / 枚举值非法 ⇒ [`RuntimeError::Config`]。
     pub fn from_json(json: &str) -> Result<Self, RuntimeError> {
-        serde_json::from_str(json).map_err(|e| RuntimeError::config(format!("解析失败：{e}")))
+        serde_json::from_str(json).map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))
     }
 
     /// 从文件读取并解析。
@@ -294,7 +294,7 @@ impl Config {
     /// 读取失败 ⇒ [`RuntimeError::Io`]；解析失败 ⇒ [`RuntimeError::Config`]。
     pub fn load(path: &Path) -> Result<Self, RuntimeError> {
         let raw = std::fs::read_to_string(path)
-            .map_err(|e| RuntimeError::io("读取 config.json", path, e))?;
+            .map_err(|e| RuntimeError::io(IoOp::ReadConfigJson, path, e))?;
         let mut cfg = Self::from_json(&raw)?;
         // ADR-018：托管强制关（环境变量优先于 config 文件）。
         cfg.apply_env_overrides()?;
@@ -311,9 +311,7 @@ impl Config {
         match raw.trim().to_ascii_lowercase().as_str() {
             "0" | "false" | "off" => Ok(Some(false)),
             "1" | "true" | "on" => Ok(Some(true)),
-            other => Err(RuntimeError::config(format!(
-                "SOXBOT_NET_ENABLED 取值非法：{other}（应为 0/1）"
-            ))),
+            other => Err(RuntimeError::config(ConfigKind::NetEnabledEnvInvalid { raw: other.to_string() })),
         }
     }
 
@@ -336,83 +334,58 @@ impl Config {
     /// `schema_version != 1`、并发值 < 1 ⇒ [`RuntimeError::Config`]。
     pub fn validate(&self) -> Result<(), RuntimeError> {
         if self.schema_version != 1 {
-            return Err(RuntimeError::config(format!(
-                "schema_version 必须为 1（M1a），得到 {}",
-                self.schema_version
-            )));
+            return Err(RuntimeError::config(ConfigKind::SchemaVersion { got: self.schema_version }));
         }
         if self.default_provider.trim().is_empty() {
-            return Err(RuntimeError::config("defaultProvider 不得为空"));
+            return Err(RuntimeError::config(ConfigKind::DefaultProviderEmpty));
         }
         if self.default_model.trim().is_empty() {
-            return Err(RuntimeError::config("defaultModel 不得为空"));
+            return Err(RuntimeError::config(ConfigKind::DefaultModelEmpty));
         }
         if self.concurrency.max_concurrent_runs == 0 {
-            return Err(RuntimeError::config(
-                "concurrency.max_concurrent_runs 必须 ≥ 1（0 会让所有 Run 永远排队）",
-            ));
+            return Err(RuntimeError::config(ConfigKind::MaxConcurrentRunsZero));
         }
         if self.concurrency.per_session_max == 0 {
-            return Err(RuntimeError::config("concurrency.per_session_max 必须 ≥ 1"));
+            return Err(RuntimeError::config(ConfigKind::PerSessionMaxZero));
         }
         if self.concurrency.per_session_max > self.concurrency.max_concurrent_runs {
-            return Err(RuntimeError::config(format!(
-                "concurrency.per_session_max（{}）不得超过 max_concurrent_runs（{}）：单会话无法突破全局上限",
-                self.concurrency.per_session_max, self.concurrency.max_concurrent_runs
-            )));
+            return Err(RuntimeError::config(ConfigKind::PerSessionExceedsGlobal { per_session: self.concurrency.per_session_max, global: self.concurrency.max_concurrent_runs }));
         }
         // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
         if let Some(raw) = &self.lang
             && soxbot_core::i18n::Lang::parse(raw).is_none()
         {
-            return Err(RuntimeError::config(format!(
-                "lang 取值非法：「{raw}」——支持 {}（其余语言请留空，由 locale 判定后回落 en）",
-                soxbot_core::i18n::Lang::ALL
+            return Err(RuntimeError::config(ConfigKind::LangInvalid { raw: raw.to_string(), supported: soxbot_core::i18n::Lang::ALL
                     .map(soxbot_core::i18n::Lang::tag)
-                    .join(" ")
-            )));
+                    .join(" ").to_string() }));
         }
         // #101-T4（AC-3）：net 段 fail-closed 校验（字段路径进错误文案）。
         if self.net.enabled {
             if self.net.timeout_secs == 0 {
-                return Err(RuntimeError::config(
-                    "net.timeoutSecs 必须 ≥ 1（0 会让每次 fetch 立即超时）",
-                ));
+                return Err(RuntimeError::config(ConfigKind::NetTimeoutZero));
             }
             if self.net.max_retries > 2 {
-                return Err(RuntimeError::config(format!(
-                    "net.maxRetries 必须 ≤ 2（S4 §4.2 上限），得到 {}",
-                    self.net.max_retries
-                )));
+                return Err(RuntimeError::config(ConfigKind::NetMaxRetries { got: self.net.max_retries }));
             }
             for d in &self.net.deny_domains {
                 if d.is_empty() || d.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
                 {
-                    return Err(RuntimeError::config(format!(
-                        "net.denyDomains 条目「{d}」非法（不得为空/含空白或斜杠）"
-                    )));
+                    return Err(RuntimeError::config(ConfigKind::NetDenyDomainInvalid { entry: d.to_string() }));
                 }
             }
             // #119：检索 provider fail-closed 校验（未知 provider / searxng 缺 baseUrl /
             // 明文凭据一律拒启）。
             let sp = &self.net.search.provider;
             if !soxbot_core::tools::net_tools::SEARCH_PROVIDERS.contains(&sp.as_str()) {
-                return Err(RuntimeError::config(format!(
-                    "net.search.provider「{sp}」未知——可用：{}",
-                    soxbot_core::tools::net_tools::SEARCH_PROVIDERS.join(" ")
-                )));
+                return Err(RuntimeError::config(ConfigKind::NetSearchProviderUnknown { provider: sp.to_string(), available: soxbot_core::tools::net_tools::SEARCH_PROVIDERS.join(" ").to_string() }));
             }
             if sp == "searxng" && self.net.search.base_url.is_none() {
-                return Err(RuntimeError::config(
-                    "net.search.provider=searxng 必须配 net.search.baseUrl（实例地址）",
-                ));
+                return Err(RuntimeError::config(ConfigKind::NetSearchSearxngNeedsBaseUrl));
             }
             if let Some(r) = &self.net.search.api_key_ref
                 && !(r.starts_with('$') || r.starts_with("keychain://"))
             {
-                return Err(RuntimeError::config(format!(
-                    "net.search.apiKeyRef「{r}」非法（仅允许 $ENV_VAR 或 keychain://…；R13 禁明文）"
-                )));
+                return Err(RuntimeError::config(ConfigKind::NetSearchApiKeyRefInvalid { raw: r.to_string() }));
             }
         }
         Ok(())
@@ -453,7 +426,7 @@ impl Config {
         json: &str,
     ) -> Result<(Self, Vec<crate::error::RuntimeWarning>), RuntimeError> {
         let value: serde_json::Value = serde_json::from_str(json)
-            .map_err(|e| RuntimeError::config(format!("解析失败：{e}")))?;
+            .map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))?;
         let mut warnings = Vec::new();
         let known = Self::known_keys();
         if let Some(obj) = value.as_object() {

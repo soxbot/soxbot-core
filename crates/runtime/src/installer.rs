@@ -12,7 +12,7 @@
 //!   供 `update --skills`（T3）按条重拉；
 //! - 技能标记：源目录必须含 `SKILL.md`（与 discover 扫描口径同源，缺之 fail-closed）。
 
-use crate::error::RuntimeError;
+use crate::error::{ConfigKind, RuntimeError};
 use crate::paths::RuntimePaths;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -56,9 +56,7 @@ fn registry_path(paths: &RuntimePaths) -> PathBuf {
 /// F4 值域（同 keychain 口径）+ `.`/`..` 显式拒绝。
 fn check_install_name(name: &str) -> Result<(), RuntimeError> {
     if name == "." || name == ".." {
-        return Err(RuntimeError::config(format!(
-            "安装名「{name}」为路径保留段——拒绝"
-        )));
+        return Err(RuntimeError::config(ConfigKind::InstallNameReserved { name: name.to_string() }));
     }
     let ok = !name.is_empty()
         && name.len() <= 128
@@ -68,9 +66,7 @@ fn check_install_name(name: &str) -> Result<(), RuntimeError> {
     if ok {
         Ok(())
     } else {
-        Err(RuntimeError::config(format!(
-            "安装名「{name}」含非法字符或超长（限 [A-Za-z0-9._-]{{1,128}}，F4 同口径）"
-        )))
+        Err(RuntimeError::config(ConfigKind::InstallNameInvalid { name: name.to_string() }))
     }
 }
 
@@ -78,7 +74,7 @@ fn check_install_name(name: &str) -> Result<(), RuntimeError> {
 /// `.` / `_` / `-` 开头，总长 ≤214（npm 上限），全 ASCII。
 fn check_npm_name(pkg: &str) -> Result<(), RuntimeError> {
     let fail =
-        |why: &str| Err::<(), RuntimeError>(RuntimeError::config(format!("npm 包名非法：{why}")));
+        |why: &str| Err::<(), RuntimeError>(RuntimeError::config(ConfigKind::NpmNameInvalid { why: why.to_string() }));
     if pkg.is_empty() || pkg.len() > 214 || !pkg.is_ascii() {
         return fail("为空/超长(>214)/含非 ASCII");
     }
@@ -115,14 +111,12 @@ fn check_npm_name(pkg: &str) -> Result<(), RuntimeError> {
 /// 空串 / 未知前缀 / git URL 白名单外 / npm 包名值域外——全部 fail-closed 列合法形态。
 pub fn parse_source(raw: &str) -> Result<InstallSource, RuntimeError> {
     let Some((kind, rest)) = raw.split_once(':') else {
-        return Err(RuntimeError::config(format!(
-            "安装源「{raw}」缺少前缀——三源：path:<本地目录> | git:<https://…|git@…> | npm:<包名>"
-        )));
+        return Err(RuntimeError::config(ConfigKind::InstallSourceNoPrefix { raw: raw.to_string() }));
     };
     match kind {
         "path" => {
             if rest.trim().is_empty() {
-                return Err(RuntimeError::config("path 源缺目录"));
+                return Err(RuntimeError::config(ConfigKind::PathSourceMissingDir));
             }
             Ok(InstallSource::Path(PathBuf::from(rest)))
         }
@@ -131,9 +125,7 @@ pub fn parse_source(raw: &str) -> Result<InstallSource, RuntimeError> {
                 || rest.starts_with("git@")
                 || rest.starts_with("file://");
             if !ok || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(RuntimeError::config(
-                    "git URL 白名单外（允许 https://… | git@… | file://…，且不得含空白/控制字符）",
-                ));
+                return Err(RuntimeError::config(ConfigKind::GitUrlNotAllowed));
             }
             Ok(InstallSource::Git(rest.to_string()))
         }
@@ -141,9 +133,7 @@ pub fn parse_source(raw: &str) -> Result<InstallSource, RuntimeError> {
             check_npm_name(rest)?;
             Ok(InstallSource::Npm(rest.to_string()))
         }
-        other => Err(RuntimeError::config(format!(
-            "未知源前缀「{other}:」——三源：path: | git: | npm:"
-        ))),
+        other => Err(RuntimeError::config(ConfigKind::UnknownSourcePrefix { prefix: other.to_string() })),
     }
 }
 
@@ -156,7 +146,7 @@ fn derive_name(src: &InstallSource) -> Result<String, RuntimeError> {
             .and_then(|n| n.to_str())
             .map(|s| s.to_string())
             .ok_or_else(|| {
-                RuntimeError::config("path 源无法推导目录名（路径以 .. 或 / 结尾？）")
+                RuntimeError::config(ConfigKind::PathSourceNoDirName)
             })?,
         InstallSource::Git(url) => url
             .trim_end_matches('/')
@@ -178,9 +168,9 @@ fn registry_load(paths: &RuntimePaths) -> Result<Vec<Value>, RuntimeError> {
         return Ok(Vec::new());
     }
     let raw = std::fs::read_to_string(&path)
-        .map_err(|e| RuntimeError::config(format!("读 registry {} 失败：{e}", path.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::ReadRegistryFailed { path: path.display().to_string(), source: e.to_string() }))?;
     serde_json::from_str(&raw)
-        .map_err(|e| RuntimeError::config(format!("registry 坏 JSON（{}）：{e}", path.display())))
+        .map_err(|e| RuntimeError::config(ConfigKind::RegistryBadJson { path: path.display().to_string(), source: e.to_string() }))
 }
 
 /// registry upsert（按 name 替换或追加；读-改-写；pretty 落盘）。
@@ -192,33 +182,33 @@ fn registry_upsert(paths: &RuntimePaths, entry: Value) -> Result<(), RuntimeErro
     let path = registry_path(paths);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| RuntimeError::config(format!("建 {} 失败：{e}", parent.display())))?;
+            .map_err(|e| RuntimeError::config(ConfigKind::DirCreateFailed { path: parent.display().to_string(), source: e.to_string() }))?;
     }
     let raw = serde_json::to_string_pretty(&entries)
-        .map_err(|e| RuntimeError::config(format!("registry 序列化失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::RegistrySerialize { source: e.to_string() }))?;
     std::fs::write(&path, format!("{raw}\n"))
-        .map_err(|e| RuntimeError::config(format!("写 registry {} 失败：{e}", path.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::WriteRegistryFailed { path: path.display().to_string(), source: e.to_string() }))?;
     Ok(())
 }
 
 /// 递归拷贝目录（返回文件数；`std::fs::copy` 跟随符号链接——技能包内不应有链接，若有按文件拷）。
 fn copy_dir(src: &Path, dst: &Path) -> Result<u64, RuntimeError> {
     std::fs::create_dir_all(dst)
-        .map_err(|e| RuntimeError::config(format!("建 {} 失败：{e}", dst.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::DirCreateFailed { path: dst.display().to_string(), source: e.to_string() }))?;
     let mut files = 0u64;
     let entries = std::fs::read_dir(src)
-        .map_err(|e| RuntimeError::config(format!("读 {} 失败：{e}", src.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::ReadPathFailed { path: src.display().to_string(), source: e.to_string() }))?;
     for entry in entries {
-        let entry = entry.map_err(|e| RuntimeError::config(format!("遍历 {src:?} 失败：{e}")))?;
+        let entry = entry.map_err(|e| RuntimeError::config(ConfigKind::WalkDirFailed { dir: format!("{:?}", src), source: e.to_string() }))?;
         let to = dst.join(entry.file_name());
         let ty = entry
             .file_type()
-            .map_err(|e| RuntimeError::config(format!("取类型 {:?} 失败：{e}", entry.path())))?;
+            .map_err(|e| RuntimeError::config(ConfigKind::FileTypeFailed { path: format!("{:?}", entry.path()), source: e.to_string() }))?;
         if ty.is_dir() {
             files += copy_dir(&entry.path(), &to)?;
         } else {
             std::fs::copy(entry.path(), &to)
-                .map_err(|e| RuntimeError::config(format!("拷 {:?} 失败：{e}", entry.path())))?;
+                .map_err(|e| RuntimeError::config(ConfigKind::CopyFailed { path: format!("{:?}", entry.path()), source: e.to_string() }))?;
             files += 1;
         }
     }
@@ -237,21 +227,15 @@ fn place_skill(
 ) -> Result<InstallReport, RuntimeError> {
     let marker = src_dir.join("SKILL.md");
     if !marker.is_file() {
-        return Err(RuntimeError::config(format!(
-            "源目录缺 SKILL.md（{}）——不是技能目录（discover 同源口径）",
-            marker.display()
-        )));
+        return Err(RuntimeError::config(ConfigKind::SkillMdMissing { marker: marker.display().to_string() }));
     }
     let dest = skills_root(paths).join(name);
     if dest.exists() {
         if !overwrite {
-            return Err(RuntimeError::config(format!(
-                "目标 {} 已存在——不覆写（先删除或换名）",
-                dest.display()
-            )));
+            return Err(RuntimeError::config(ConfigKind::TargetExists { dest: dest.display().to_string() }));
         }
         std::fs::remove_dir_all(&dest)
-            .map_err(|e| RuntimeError::config(format!("清理旧版 {} 失败：{e}", dest.display())))?;
+            .map_err(|e| RuntimeError::config(ConfigKind::CleanupOldVersionFailed { dest: dest.display().to_string(), source: e.to_string() }))?;
     }
     let files = copy_dir(src_dir, &dest)?;
     registry_upsert(
@@ -283,9 +267,7 @@ fn fresh_tmp(tag: &str) -> PathBuf {
 fn probe_bin(bin: &str) -> Result<(), RuntimeError> {
     match std::process::Command::new(bin).arg("--version").output() {
         Ok(_) => Ok(()),
-        Err(e) => Err(RuntimeError::config(format!(
-            "{bin} 不可用（PATH 中未找到）：{e}"
-        ))),
+        Err(e) => Err(RuntimeError::config(ConfigKind::BinUnavailable { bin: bin.to_string(), source: e.to_string() })),
     }
 }
 
@@ -302,18 +284,13 @@ pub fn install_path(
     let src: &PathBuf = match &parsed {
         InstallSource::Path(p) => p,
         other => {
-            return Err(RuntimeError::config(format!(
-                "install_path 只接受 path: 源（实得 {other:?}）"
-            )));
+            return Err(RuntimeError::config(ConfigKind::InstallPathOnlyPathSource { got: format!("{:?}", other) }));
         }
     };
     let meta = std::fs::metadata(src)
-        .map_err(|e| RuntimeError::config(format!("源目录 {} 不可达：{e}", src.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::SourceDirUnreachable { src: src.display().to_string(), source: e.to_string() }))?;
     if !meta.is_dir() {
-        return Err(RuntimeError::config(format!(
-            "源 {} 不是目录（path: 源必须是技能目录）",
-            src.display()
-        )));
+        return Err(RuntimeError::config(ConfigKind::SourceNotDirectory { src: src.display().to_string() }));
     }
     let name = derive_name(&parsed)?;
     place_skill(paths, &name, src, "path", source, now_epoch, false)
@@ -352,13 +329,10 @@ fn pull_git_to(url: &str, tmp: &Path) -> Result<(), RuntimeError> {
         .args(["clone", "--depth", "1", url])
         .arg(tmp)
         .output()
-        .map_err(|e| RuntimeError::config(format!("启动 git 失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::StartGitFailed { source: e.to_string() }))?;
     if !out.status.success() {
         let _ = std::fs::remove_dir_all(tmp);
-        return Err(RuntimeError::config(format!(
-            "git clone 失败：{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        return Err(RuntimeError::config(ConfigKind::GitCloneFailed { stderr: String::from_utf8_lossy(&out.stderr).trim().to_string() }));
     }
     Ok(())
 }
@@ -371,35 +345,29 @@ fn pull_npm_to(npm_bin: &str, pkg: &str, tmp: &Path) -> Result<PathBuf, RuntimeE
         .args(["pack", pkg, "--pack-destination"])
         .arg(tmp)
         .output()
-        .map_err(|e| RuntimeError::config(format!("启动 {npm_bin} 失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::StartNpmFailed { bin: npm_bin.to_string(), source: e.to_string() }))?;
     if !out.status.success() {
-        return Err(RuntimeError::config(format!(
-            "npm pack 失败：{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        return Err(RuntimeError::config(ConfigKind::NpmPackFailed { stderr: String::from_utf8_lossy(&out.stderr).trim().to_string() }));
     }
     let tgz = std::fs::read_dir(tmp)
-        .map_err(|e| RuntimeError::config(format!("读 {} 失败：{e}", tmp.display())))?
+        .map_err(|e| RuntimeError::config(ConfigKind::ReadPathFailed { path: tmp.display().to_string(), source: e.to_string() }))?
         .find_map(|e| {
             let p = e.ok()?.path();
             (p.extension().and_then(|x| x.to_str()) == Some("tgz")).then_some(p)
         })
-        .ok_or_else(|| RuntimeError::config("npm pack 未产出 .tgz——包名或源异常"))?;
+        .ok_or_else(|| RuntimeError::config(ConfigKind::NpmPackNoTgz))?;
     let extract = tmp.join("x");
     std::fs::create_dir_all(&extract)
-        .map_err(|e| RuntimeError::config(format!("建 {} 失败：{e}", extract.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::DirCreateFailed { path: extract.display().to_string(), source: e.to_string() }))?;
     let out2 = std::process::Command::new("tar")
         .arg("-xzf")
         .arg(&tgz)
         .arg("-C")
         .arg(&extract)
         .output()
-        .map_err(|e| RuntimeError::config(format!("启动 tar 失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::StartTarFailed { source: e.to_string() }))?;
     if !out2.status.success() {
-        return Err(RuntimeError::config(format!(
-            "tar 解包失败：{}",
-            String::from_utf8_lossy(&out2.stderr).trim()
-        )));
+        return Err(RuntimeError::config(ConfigKind::TarUnpackFailed { stderr: String::from_utf8_lossy(&out2.stderr).trim().to_string() }));
     }
     Ok(extract.join("package"))
 }
@@ -416,7 +384,7 @@ fn install_npm_with(
     let tmp = fresh_tmp("npm-{}-{}");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)
-        .map_err(|e| RuntimeError::config(format!("建 {} 失败：{e}", tmp.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::DirCreateFailed { path: tmp.display().to_string(), source: e.to_string() }))?;
     let pull = pull_npm_to(npm_bin, pkg, &tmp);
     let rep =
         pull.and_then(|pkgroot| place_skill(paths, &name, &pkgroot, "npm", source, now, false));
@@ -458,7 +426,10 @@ pub fn update_skills(paths: &RuntimePaths, now: u64) -> Result<Vec<String>, Runt
                 let tmp = fresh_tmp("upn-{}-{}");
                 let _ = std::fs::remove_dir_all(&tmp);
                 std::fs::create_dir_all(&tmp).map_err(|er| {
-                    RuntimeError::config(format!("建 {} 失败：{er}", tmp.display()))
+                    RuntimeError::config(ConfigKind::DirCreateFailed {
+                        path: tmp.display().to_string(),
+                        source: er.to_string(),
+                    })
                 })?;
                 let pull = pull_npm_to("npm", &pkg, &tmp);
                 let rep = pull
@@ -485,13 +456,10 @@ pub fn update_skills(paths: &RuntimePaths, now: u64) -> Result<Vec<String>, Runt
 pub fn models_summary(paths: &RuntimePaths) -> Result<String, RuntimeError> {
     let path = paths.root().join("models.json");
     let raw = std::fs::read_to_string(&path).map_err(|e| {
-        RuntimeError::config(format!(
-            "读取 {} 失败：{e}（不存在？先 soxbot --init）",
-            path.display()
-        ))
+        RuntimeError::config(ConfigKind::ReadFileMissingInit { path: path.display().to_string(), source: e.to_string() })
     })?;
     let v: Value = serde_json::from_str(&raw)
-        .map_err(|e| RuntimeError::config(format!("models.json 解析失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::ModelsJsonParse { source: e.to_string() }))?;
     let mut lines = vec![format!(
         "models.json 属用户所有——update 不覆写（{}）",
         path.display()

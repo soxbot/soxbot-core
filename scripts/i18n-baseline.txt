@@ -17,11 +17,11 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=902
-cli=249
+total=797
+cli=246
 core=356
 protocol=6
-runtime=240
+runtime=138
 shell-tui=51
 #
 # 下行（棘轮下降）：Epic #169 T4-B + T4-C（警告载荷结构化 + 重试/流中断 reason 结构化）
@@ -125,3 +125,36 @@ shell-tui=51
 #     `main.rs:725`（config_ops warnings，同上）/
 #     `main.rs:440 953 1152`（RuntimeError 无 message(lang)）/
 #     `tui_bridge.rs:63 67`（RunEvent.reason 是预拼中文 String，需改载荷类型）。
+#
+# 下行（棘轮下降）：Epic #169 T4-D（`RuntimeError` 整链 i18n —— 82 处 Config + 14 IoOp + Proto）
+#   2026-10-25：total 902 → 797（-105）：runtime 240 → 138（-102）、cli 249 → 246（-3）。
+#   迁移面（**整链，不留逃逸口**）：
+#     `crates/runtime/src/error.rs` 的三块载荷全部结构化为枚举 +
+#     `Key::RtCfg*`（68）+ `Key::RtIoOp*`（14）+ `Key::RtErr*`（8）+ cli 3 键。
+#   ★ 为什么必须 68 个模板全迁、而不是只迁这 3 行可达的 3 个：
+#     `RuntimeError::Config{reason: String}` 是**单一类型**。若只结构化 `Config::load`
+#     走得到的 3 条出口，其余 79 处仍留 `String` ⇒ 保留一个**永久逃逸口**，
+#     后来者照抄它就能重新引入半翻译（正是 T4 第一批在 `McpError` 上踩过的坑）。
+#   ★ 结构收紧（与 `ProviderError`/`McpError` 同款判例 §23.1）：
+#     `Io{op: &'static str}` → `Io{op: IoOp}`（14 变体）
+#     `Config{reason: String}` → `Config{kind: ConfigKind}`（68 变体，载荷全原样）
+#     `Protocol{detail: String}` → `Protocol{detail: ProtoKind}`（外来 code 原样不译）
+#     `Display` 恒 zh 面（AC-10），多语言走 `RuntimeError::message(lang)`。
+#   AC-10 护栏：独立 worktree（`git worktree add /tmp/ab-t4d HEAD --detach`）构建**旧二进制**
+#     vs 新版，`LC_ALL=zh_CN.UTF-8`，6 例覆盖 5 条改动链
+#     （`Io{ReadConfigJson}` / `JsonParse` / `SchemaVersion` / `DefaultProviderEmpty` /
+#      `PerSessionExceedsGlobal`）⇒ **diff 0 行**，且逐例核验非空、确实含被改句子。
+#   ★ 本轮 A/B **抓到一个我引入的真缺陷**（价值即在此）：
+#     初版 `main.rs` 写 `Key::CliConfigLoadFailed.render(lang, &[])` —— 该模板有 1 个占位符
+#     ⇒ 运行时 arity 断言 panic（`rc=101`，`-p` 面 config 缺失时**整条命令崩**）。
+#     A/B 的 `[c1]/[c2]/[c3] DIFF!` 直接暴露；修正为 `render(lang, &[&e.message(lang)])` 后 diff=0。
+#     若只跑单测（模板 arity 由表保证、调用点无人检查参数个数）本缺陷会漏到发布。
+#   ★ 顺带修掉：`CliConfigLoadFailed` 初版被我写成 `format!("{}：{}", …)` 会多出一个冒号
+#     （zh 面应逐字等于 `config.json 加载失败：{e}（先运行 soxbot --init）`）。
+#   en/ja 实测（证明非空转）：`-p` 面 config 缺失 ⇒
+#     en `failed to load config.json: read config.json failed (...): No such file...`
+#     ja `config.json の読み込みに失敗：config.json の読み取り に失敗（…）`
+#   ★ **登记不翻（分面，非遗漏）**：`config get/set/list/edit`、`doctor`、journal 落盘、
+#     `report.last_retry_reason`、`-p` 面交付契约框架（`── 交付契约 ──`）恒 zh ——
+#     这些是**机器可读面**（脚本比对的稳定输出 / 持久化产物），语种随 locale 变会破坏
+#     回放一致性与下游解析。实测确认 `config get` 在 `LC_ALL=en_US` 下仍是中文，**有意为之**。

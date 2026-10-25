@@ -8,7 +8,7 @@
 //!   apiKey 只透传 `$ENV` 引用（**不搬密钥**，非 `$` 形跳过+警告）、
 //!   models 数组形（带 id）→ soxbot 对象形（键=id）、pi 专有段（compat/input）丢弃+警告。
 
-use crate::error::{RuntimeError, RuntimeWarning};
+use crate::error::{ConfigKind, RuntimeError, RuntimeWarning};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -27,22 +27,18 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
     let settings_path = pi_home.join("settings.json");
     let models_path = pi_home.join("models.json");
     if !settings_path.is_file() || !models_path.is_file() {
-        return Err(RuntimeError::config(format!(
-            "pi 配置缺失：{} 与 {} 需同时存在",
-            settings_path.display(),
-            models_path.display()
-        )));
+        return Err(RuntimeError::config(ConfigKind::PiConfigMissing { settings: settings_path.display().to_string(), models: models_path.display().to_string() }));
     }
     let settings: Value =
         serde_json::from_str(&std::fs::read_to_string(&settings_path).map_err(|e| {
-            RuntimeError::config(format!("读 {} 失败：{e}", settings_path.display()))
+            RuntimeError::config(ConfigKind::ReadPathFailed { path: settings_path.display().to_string(), source: e.to_string() })
         })?)
-        .map_err(|e| RuntimeError::config(format!("settings.json 解析失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::PiSettingsJsonParse { source: e.to_string() }))?;
     let pi_models: Value =
         serde_json::from_str(&std::fs::read_to_string(&models_path).map_err(|e| {
-            RuntimeError::config(format!("读 {} 失败：{e}", models_path.display()))
+            RuntimeError::config(ConfigKind::ReadPathFailed { path: models_path.display().to_string(), source: e.to_string() })
         })?)
-        .map_err(|e| RuntimeError::config(format!("models.json 解析失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::ModelsJsonParse { source: e.to_string() }))?;
 
     let mut warnings: Vec<RuntimeWarning> = Vec::new();
     let empty = serde_json::Map::new();
@@ -105,7 +101,7 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
     }
     let models_out = json!({ "providers": out_providers });
     let models_str = serde_json::to_string_pretty(&models_out)
-        .map_err(|e| RuntimeError::config(format!("models 序列化失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::PiModelsSerialize { source: e.to_string() }))?;
 
     let dp = settings["defaultProvider"].as_str().unwrap_or("jingyuan");
     let dm = settings["defaultModel"].as_str().unwrap_or("glm-5.3");
@@ -122,7 +118,7 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
         "logging": { "level": "info", "dir": "__LOG_DIR__" }
     });
     let cfg_str = serde_json::to_string_pretty(&cfg)
-        .map_err(|e| RuntimeError::config(format!("config 序列化失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::PiConfigSerialize { source: e.to_string() }))?;
     Ok(PiPlan {
         files: vec![
             ("config.json".into(), cfg_str),

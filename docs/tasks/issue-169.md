@@ -1386,3 +1386,108 @@ ProviderError::Capability { model: String, detail: String }
 ★ 同时修正一条既有结论的**归因**（不是推翻结论）：TC-AC3-2 的存量 flaky 登记仍然
 成立，但**本次那次红归因于本缺陷**。两者不冲突 —— 归因依据只能是「受控 A/B + 无并发
 确认」，不是「以前也红过」。
+
+---
+
+## §30 T4-D：`RuntimeError` 整链 i18n（82 处 Config + 14 IoOp + Proto）
+
+### 30.1 为什么是「整链」而不是「只迁这 3 行」
+
+`main.rs` 剩 3 行（`config.json 加载失败` ×2 + `配置重读失败` ×1）都吃 `RuntimeError`。
+取证发现 `Config::load` 的**可达错误只有 3 个出口**（`Io{ReadConfigJson}` / `JsonParse` /
+`NetEnabledEnvInvalid`）—— 看起来「只迁 3 处」就够。
+
+**否决这个做法**，理由与 T4-A 在 `McpError` 上踩的坑同构：
+`RuntimeError::Config{reason: String}` 是**单一类型**。若只结构化 3 条出口，其余 79 处
+继续写 `String` ⇒ 留下一个**永久逃逸口**，后来者照抄它就能重新引入半翻译。
+⇒ 68 个去重模板全迁，**零字符串逃逸**。
+
+### 30.2 结构收紧（判例 §23.1，与 `ProviderError`/`McpError` 同款）
+
+| 旧 | 新 | 变体数 |
+|---|---|---|
+| `Io{op: &'static str}` | `Io{op: IoOp}` | 14 |
+| `Config{reason: String}` | `Config{kind: ConfigKind}` | 68 |
+| `Protocol{detail: String}` | `Protocol{detail: ProtoKind}` | 4 |
+
+载荷（路径 / 键名 / 数字 / 底层 `io`·`serde_json` reason / 外来协议码名）**原样不译**，
+只进 `args()`。`Display` **恒 zh 面**（AC-10），多语言走 `RuntimeError::message(lang)`。
+
+### 30.3 ★ A/B 抓到我引入的一个真缺陷（本轮最大价值）
+
+初版 `main.rs` 写：
+
+```rust
+soxbot_core::i18n::Key::CliConfigLoadFailed.render(lang, &[])   // ← 模板有 1 个占位符
+```
+
+⇒ 运行时 arity 断言 **panic**，`-p` 面 config 缺失时**整条命令崩（rc=101）**。
+
+**单测抓不到**：模板 arity 由表保证（`placeholder_count_matches_declared_arity_in_all_languages`
+只检查**表内三语自洽**），但**调用点传几个参数**没有任何守卫 —— 这正是 AC-6 从
+「编译期 `format!` 检查」退化为「运行时 arity panic」后的**已知代价**，本片第一次真实踩到。
+
+A/B 的 `[c1]/[c2]/[c3] DIFF!`（旧版 `rc=1` vs 新版 `rc=101` panic）直接暴露。
+修正为 `render(lang, &[&e.message(lang)])` 后 **diff=0**。
+
+★ 结论：AC-10 的独立 A/B **不只是「zh 面没变」的护栏，它也是调用点正确性的唯一实测网**。
+本片若跳过 A/B、只信单测，这个 panic 会直接进发布。
+
+### 30.4 AC-10 独立 A/B（非自证）
+
+独立 worktree（`git worktree add /tmp/ab-t4d HEAD --detach`）构建**旧二进制**，
+`LC_ALL=zh_CN.UTF-8`，同一 `SOXBOT_HOME` 每例清空：
+
+| 例 | 覆盖的链 | diff |
+|---|---|---|
+| c1 | `Io{ReadConfigJson}`（config.json 不存在） | **0** |
+| c2 | `ConfigKind::JsonParse`（JSON 语法错） | **0** |
+| c3 | `JsonParse`（缺 `schema_version` 字段） | **0** |
+| c4 | `JsonParse`（缺 `defaultThinkingLevel`） | **0** |
+| v1 | `ConfigKind::SchemaVersion`（`schema_version=9`） | **0** |
+| v2 | `ConfigKind::DefaultProviderEmpty` | **0** |
+| v3 | `ConfigKind::PerSessionExceedsGlobal` | **0** |
+
+逐例核验：输出非空、且确实含被改句子（非空转通过）。
+
+en/ja 实测（证明改动生效、非空转）：
+
+```text
+en: failed to load config.json: read config.json failed (/…/config.json): No such file or directory (os error 2) (run soxbot --init first)
+ja: config.json の読み込みに失敗：config.json の読み取り に失敗（…）：No such file or directory (os error 2）（先に soxbot --init を実行）
+```
+
+### 30.5 变异验证（每条守卫都证明「掐掉修复会红」）
+
+| 变异 | 注入 | 结果 |
+|---|---|---|
+| M1 | `RtIoOpWriteLog.en` 写成 `"写日志"` | ✅ `IoOp::WriteLog 的 en 面含汉字：写日志` |
+| M2 | `RtCfgDefaultProviderEmpty.zh` 改成英文 | ✅ `left: "config.json 无效：defaultProvider must not be empty"` |
+| M3 | 删掉文案表 `RtCfgNpmPackNoTgz` 键 | ✅ **编译失败**（`no variant named RtCfgNpmPackNoTgz`）—— 结构约束强于测试 |
+
+M3 的特殊性：它证明「键被删」由**类型系统**拦截，不需要运行测试。
+
+### 30.6 棘轮
+
+`total 902 → 797`（**-105**）：runtime 240 → 138（-102）、cli 249 → 246（-3）。
+
+★ 下调是 self-test 反向验证的**必要条件**：实测 797 已低于基线 902，注入 1 行（798）
+仍压不到 902 之上 ⇒ self-test 报「门禁恒真，形同虚设」。下调后 self-test 8/8 全通。
+
+### 30.7 登记不翻（**分面，非遗漏**）
+
+以下面**恒 zh**，实测确认（`LC_ALL=en_US` 下仍是中文），有意为之：
+
+| 面 | 理由 |
+|---|---|
+| `config get/set/list/edit` 输出体 | 脚本比对的**稳定输出**，随 locale 变会破坏下游解析 |
+| `doctor` 输出 | 同上（机器可读诊断面） |
+| journal 落盘（`run.retrying` 等） | **持久化产物**，语种随机器变会破坏回放一致性 |
+| `report.last_retry_reason` | 交付契约③，机器可读 |
+| `-p` 面交付契约框架（`── 交付契约 ──` / `① 结论：`） | 契约标记，属 `core/src/agent/contract.rs`，T5 面 |
+
+### 30.8 一处如实纠正
+
+取证阶段我曾判断「剩余 7 行全部阻塞在 provider 错误链」。逐行核实后**该结论被自己的
+数据推翻**：只有 3 行与 provider 有关，且其中 2 行已被 T4 第一批解锁。本片范围据此修正为
+「B+C 4 行」，A 块（`RuntimeError`）单独立片（即本 §30）。归因诚实属于 R3 的一部分。

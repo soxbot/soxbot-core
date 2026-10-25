@@ -10,7 +10,7 @@
 //! - 值解析：先按 JSON 字面量（数字/布尔/null/带引号字符串），失败则按字面字符串。
 
 use crate::config::Config;
-use crate::error::{RuntimeError, RuntimeWarning};
+use crate::error::{ConfigKind, RuntimeError, RuntimeWarning};
 use crate::paths::RuntimePaths;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -27,13 +27,10 @@ pub fn config_path(paths: &RuntimePaths) -> PathBuf {
 fn load(paths: &RuntimePaths) -> Result<(Value, Vec<RuntimeWarning>), RuntimeError> {
     let path = config_path(paths);
     let raw = std::fs::read_to_string(&path).map_err(|e| {
-        RuntimeError::config(format!(
-            "读取 {} 失败：{e}（文件不存在？先 soxbot --init）",
-            path.display()
-        ))
+        RuntimeError::config(ConfigKind::ReadFileMissingHint { path: path.display().to_string(), source: e.to_string() })
     })?;
     let value: Value =
-        serde_json::from_str(&raw).map_err(|e| RuntimeError::config(format!("解析失败：{e}")))?;
+        serde_json::from_str(&raw).map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))?;
     let (_cfg, warnings) = Config::from_json_with_warnings(&raw)?;
     Ok((value, warnings))
 }
@@ -48,15 +45,11 @@ fn known_top_keys() -> Vec<String> {
 /// 点路径切分（fail-closed：空键/空段一律拒绝）。
 fn split_path(key: &str) -> Result<Vec<&str>, RuntimeError> {
     if key.trim().is_empty() {
-        return Err(RuntimeError::config(
-            "键名为空（用法：config get <点路径>）",
-        ));
+        return Err(RuntimeError::config(ConfigKind::KeyNameEmpty));
     }
     let segs: Vec<&str> = key.split('.').collect();
     if segs.iter().any(|s| s.trim().is_empty()) {
-        return Err(RuntimeError::config(format!(
-            "键路径「{key}」含空段（点路径不允许连续点或首尾点）"
-        )));
+        return Err(RuntimeError::config(ConfigKind::KeyPathEmptySegment { key: key.to_string() }));
     }
     Ok(segs)
 }
@@ -71,19 +64,13 @@ fn parent_object_mut<'a>(
     let mut cur = root;
     for (i, seg) in parents.iter().enumerate() {
         let obj = cur.as_object_mut().ok_or_else(|| {
-            RuntimeError::config(format!(
-                "键路径「{key}」在「{}」处遇到非对象值（不能继续下钻）",
-                segs[..=i].join(".")
-            ))
+            RuntimeError::config(ConfigKind::KeyPathNonObjectDrill { key: key.to_string(), at: segs[..=i].join(".").to_string() })
         })?;
         if !obj.contains_key(*seg) {
             let mut sib: Vec<&String> = obj.keys().collect();
             sib.sort();
             let sibs = sib.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
-            return Err(RuntimeError::config(format!(
-                "键路径「{key}」不存在：{} 未定义（可用键：{sibs}）",
-                segs[..=i].join(".")
-            )));
+            return Err(RuntimeError::config(ConfigKind::KeyPathNotFound { key: key.to_string(), at: segs[..=i].join(".").to_string(), siblings: sibs.to_string() }));
         }
         let next = obj
             .get_mut(*seg)
@@ -91,7 +78,7 @@ fn parent_object_mut<'a>(
         cur = next;
     }
     cur.as_object_mut()
-        .ok_or_else(|| RuntimeError::config(format!("键路径「{key}」的父级不是对象（不能写入）")))
+        .ok_or_else(|| RuntimeError::config(ConfigKind::KeyPathParentNotObject { key: key.to_string() }))
 }
 
 /// `config get <点路径>`：读取并以 JSON 形式输出叶值。
@@ -102,34 +89,27 @@ pub fn get(paths: &RuntimePaths, key: &str) -> Result<String, RuntimeError> {
     let segs = split_path(key)?;
     let head = segs[0];
     if !Config::known_keys().contains_key(head) {
-        return Err(RuntimeError::config(format!(
-            "顶层键「{head}」不在 schema（合法顶层键：{}）",
-            known_top_keys().join(" ")
-        )));
+        return Err(RuntimeError::config(ConfigKind::UnknownTopKey { key: head.to_string(), known: known_top_keys().join(" ").to_string() }));
     }
     let (value, warnings) = load(paths)?;
     let mut cur = &value;
     for (i, seg) in segs.iter().enumerate() {
         let obj = cur.as_object().ok_or_else(|| {
-            RuntimeError::config(format!(
-                "键路径「{key}」在「{}」处遇到非对象值",
-                segs[..i].join(".")
-            ))
+            RuntimeError::config(ConfigKind::KeyPathNonObject { key: key.to_string(), at: segs[..i].join(".").to_string() })
         })?;
         cur = obj.get(*seg).ok_or_else(|| {
-            RuntimeError::config(format!(
-                "键「{}」不存在（可用键：{}）",
-                segs[..=i].join("."),
-                {
+            RuntimeError::config(ConfigKind::KeyNotFound {
+                key: segs[..=i].join("."),
+                siblings: {
                     let mut sib: Vec<&String> = obj.keys().collect();
                     sib.sort();
                     sib.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")
-                }
-            ))
+                },
+            })
         })?;
     }
     let rendered = serde_json::to_string_pretty(cur)
-        .map_err(|e| RuntimeError::config(format!("值序列化失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::ValueSerialize { source: e.to_string() }))?;
     Ok(render_warnings(rendered, &warnings))
 }
 
@@ -144,10 +124,7 @@ pub fn set(paths: &RuntimePaths, key: &str, raw_value: &str) -> Result<String, R
     let segs = split_path(key)?;
     let head = segs[0];
     if !Config::known_keys().contains_key(head) {
-        return Err(RuntimeError::config(format!(
-            "顶层键「{head}」不在 schema（合法顶层键：{}）",
-            known_top_keys().join(" ")
-        )));
+        return Err(RuntimeError::config(ConfigKind::UnknownTopKey { key: head.to_string(), known: known_top_keys().join(" ").to_string() }));
     }
     let parsed: Value = serde_json::from_str(raw_value).unwrap_or(Value::String(raw_value.into()));
     let (mut value, warnings) = load(paths)?;
@@ -156,15 +133,15 @@ pub fn set(paths: &RuntimePaths, key: &str, raw_value: &str) -> Result<String, R
     parent.insert(leaf.to_string(), parsed);
     // 先复验后落盘：序列化新树 → from_json_with_warnings 全量校验（schema+值域）。
     let new_raw = serde_json::to_string_pretty(&value)
-        .map_err(|e| RuntimeError::config(format!("序列化失败：{e}")))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::Serialize { source: e.to_string() }))?;
     Config::from_json_with_warnings(&new_raw)?;
     // 原子写：同目录 tmp + rename。
     let path = config_path(paths);
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, format!("{new_raw}\n"))
-        .map_err(|e| RuntimeError::config(format!("写临时文件 {} 失败：{e}", tmp.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::WriteTempFailed { path: tmp.display().to_string(), source: e.to_string() }))?;
     std::fs::rename(&tmp, &path)
-        .map_err(|e| RuntimeError::config(format!("原子替换 {} 失败：{e}", path.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::AtomicReplaceFailed { path: path.display().to_string(), source: e.to_string() }))?;
     Ok(render_warnings(
         format!("「{key}」已更新（复验通过）"),
         &warnings,
@@ -190,7 +167,7 @@ pub fn list(paths: &RuntimePaths) -> Result<String, RuntimeError> {
 pub fn validate_file(paths: &RuntimePaths) -> Result<Vec<RuntimeWarning>, RuntimeError> {
     let path = config_path(paths);
     let raw = std::fs::read_to_string(&path)
-        .map_err(|e| RuntimeError::config(format!("读取 {} 失败：{e}", path.display())))?;
+        .map_err(|e| RuntimeError::config(ConfigKind::ReadFileFailed { path: path.display().to_string(), source: e.to_string() }))?;
     let (_cfg, warnings) = Config::from_json_with_warnings(&raw)?;
     Ok(warnings)
 }

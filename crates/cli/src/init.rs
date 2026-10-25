@@ -570,8 +570,9 @@ mod tests {
     /// **`创建运行时目录` 只应出现一次**（前缀式会变成两次）。
     #[test]
     fn t169_runtime_init_error_is_not_double_prefixed() {
+        use soxbot_runtime::error::IoOp;
         let e = InitError::Runtime(RuntimeError::io(
-            "创建运行时目录",
+            IoOp::CreateRuntimeDir,
             PathBuf::from("/dev/null/x"),
             std::io::Error::new(std::io::ErrorKind::NotADirectory, "Not a directory"),
         ));
