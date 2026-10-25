@@ -17,12 +17,23 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=797
+total=710
 cli=246
-core=356
+core=269
 protocol=6
 runtime=138
 shell-tui=51
+#
+# 下行（棘轮下降）：Epic #169 T4-E（`ToolError` 整链 i18n，AC-7 工具返回文本）
+#   2026-10-25：total 797 → 710（core 356 → 269，-87）。
+#   迁移面：`crates/core/src/tools/` 87 处 `ToolError::new` 的中文 `format!` ⇒ 75 个去重
+#     模板进表（`TeMsgNN` 机械导出，zh 面逐字节不变），载荷改为 `ToolErrorKind` 枚举
+#     （79 变体 = 75 + BashCancelled/BashTimedOut/BashAbort/Foreign）。
+#   动因（业主裁定 A）：`ToolError.message` 是**单一字符串被两个语种要求相反的面消费**——
+#     回传模型（AC-7 要按 lang）与 journal 落盘（持久化产物 ⇒ 恒 zh）。单一 String 无解。
+#   分面（不是遗漏）：`Display` / serde **恒 zh**（journal + wire）；模型面经
+#     `agent::run::tool_error_json` 按 `AgentLoop.lang` 重建 JSON。
+#   ★ self-test 反向验证必要条件：基线必须跟随实测（710），否则注入 1 行压不到基线之上。
 #
 # 下行（棘轮下降）：Epic #169 T4-B + T4-C（警告载荷结构化 + 重试/流中断 reason 结构化）
 #   2026-10-25：total 911 → 902（cli 253→249 ／ runtime 245→240，-9）。

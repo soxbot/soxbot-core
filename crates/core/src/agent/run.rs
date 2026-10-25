@@ -67,6 +67,11 @@ pub struct AgentLoop<'a> {
     /// #168：技能库快照（渐进披露的第二层：层 4 只列索引，`skill` 工具按需读全文）。
     /// 与系统提示层 4 **同源**（同一个 `SkillLibrary`）⇒ 索引与加载面结构上一致。
     pub skills: Option<&'a [crate::prompt::Skill]>,
+    /// #169 T4-E（AC-7）：本轮**生效语言**——工具错误回传模型时按它取词。
+    ///
+    /// 缺省 [`crate::i18n::Lang::Zh`]（`new` 不传 ⇒ 与迁移前逐字节一致）；生产路径经
+    /// [`Self::with_lang`] 从 `runtime` 注入（与 prompt 面同一个 `lang` 单一真源）。
+    pub lang: crate::i18n::Lang,
 }
 
 /// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
@@ -123,7 +128,15 @@ impl<'a> AgentLoop<'a> {
             retry_backoff: &RETRY_BACKOFF,
             bg_registry: None,
             skills: None,
+            lang: crate::i18n::Lang::Zh,
         }
+    }
+
+    /// #169 T4-E：注入生效语言（工具错误回传模型时的取词依据）。
+    #[must_use]
+    pub fn with_lang(mut self, lang: crate::i18n::Lang) -> Self {
+        self.lang = lang;
+        self
     }
 
     /// 执行一次 Run（含失败/取消——返回 RunReport，不返回 Result）。
@@ -591,7 +604,9 @@ impl<'a> AgentLoop<'a> {
                         .with_bg_registry(self.bg_registry)
                         .with_skills(self.skills)
                         // #174 P0-5：取消标志直达 bash 执行核 ⇒ Esc 真的会停子进程。
-                        .with_cancel(Some(cancel));
+                        .with_cancel(Some(cancel))
+                        // #169 T4-E：同一 `lang` 直达工具层（错误文案取词；AC-7）。
+                        .with_lang(self.lang);
                 // #136 TUI-1：耗时由**本层**测量（呈现层不得猜）。
                 let started_at = std::time::Instant::now();
                 let result = self.registry.execute(&call.name, &args, &ctx);
@@ -601,12 +616,13 @@ impl<'a> AgentLoop<'a> {
                 if ok {
                     Self::record_artifact(&call.name, &args, self.sandbox, &mut artifacts);
                 }
+                // #169 T4-E（AC-7）：**模型面**按生效语言渲染 message。
+                // 为什么不能直接 `serde_json::to_string(&e)`：`ToolError` 的 serde 走
+                // zh 面（wire/journal 持久化面要求固定语种），直接序列化会把中文塞给模型。
+                // 这里按 `self.lang` 重建 JSON：`code` 仍是稳定枚举，`message` 是本轮语种。
                 let out = match result {
                     Ok(out) => out,
-                    Err(e) => ToolOutput::text(
-                        serde_json::to_string(&e)
-                            .unwrap_or_else(|_| format!("{{\"error\":\"{e}\"}}")),
-                    ),
+                    Err(e) => ToolOutput::text(tool_error_json(&e, self.lang)),
                 };
                 // #136 TUI-1：结果正文**随事件下发**（超限显式截断 + 标记，不静默丢）。
                 on_event(&RunEvent::ToolFinished {
@@ -817,7 +833,9 @@ impl<'a> AgentLoop<'a> {
         (out_text, true, status, tokens_in, tokens_out)
     }
 
-    #[allow(clippy::too_many_arguments)]
+
+
+#[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
         outcome: RunOutcome,
@@ -899,6 +917,20 @@ impl<'a> AgentLoop<'a> {
 pub fn tool_def_count(registry: &Registry) -> usize {
     let defs: Vec<ToolDef> = registry.defs().into_iter().cloned().collect();
     defs.len()
+}
+
+/// 工具错误 → 回传模型的 JSON（**按语言取词**；AC-7）。
+///
+/// 形状与 `serde_json::to_string(&ToolError)` **逐字节同构**：
+/// `{"code":"<snake_case>","message":"<文本>"}` —— 只有 `message` 的语种变了。
+/// 键序固定为 `code` 在前（与 `ToolError` 的字段声明序一致）。
+fn tool_error_json(e: &crate::tools::error::ToolError, lang: crate::i18n::Lang) -> String {
+    let v = serde_json::json!({
+        "code": e.code,
+        "message": e.message_in(lang),
+    });
+    serde_json::to_string(&v)
+        .unwrap_or_else(|_| format!("{{\"error\":\"{}\"}}", e.message_in(lang)))
 }
 
 #[cfg(test)]
@@ -1755,6 +1787,33 @@ mod tests {
                 .contains("contextWindow"),
             "{report:?}"
         );
+    }
+
+    /// #169 T4-E（AC-7）：**模型面**错误 JSON 随 `lang` 取词，且形状与旧序列化同构。
+    ///
+    /// ★ 这条守卫存在的理由：`ToolError` 的 serde 走 zh 面（wire/journal 要固定语种），
+    ///   所以「模型面按 lang」**只能**由 `tool_error_json` 保证。若它退回 zh，
+    ///   用户会看到「英文界面 + 中文工具错误」= §23.2 半翻译。变异 M3 验证过本守卫会红。
+    #[test]
+    fn t4e_tool_error_json_follows_lang() {
+        use crate::tools::error::{ToolError, ToolErrorCode, ToolErrorKind};
+        let e = ToolError::new(
+            ToolErrorCode::NotFound,
+            ToolErrorKind::FileNotFound {
+                path: "a.txt".to_string(),
+            },
+        );
+        let zh = tool_error_json(&e, crate::i18n::Lang::Zh);
+        let en = tool_error_json(&e, crate::i18n::Lang::En);
+        assert_ne!(zh, en, "模型面必须随 lang 变化（否则等于没接 AC-7）");
+        assert!(zh.contains("文件不存在"), "zh 面 = {zh}");
+        assert!(en.contains("file not found"), "en 面 = {en}");
+        // zh 面必须与旧行为**逐字节一致**：`serde_json::to_string(&ToolError)`。
+        assert_eq!(zh, serde_json::to_string(&e).expect("serde"));
+        // 形状不变：两个键，code 先进 JSON（键序由序列化结构决定）。
+        let v: serde_json::Value = serde_json::from_str(&en).expect("json");
+        assert_eq!(v.as_object().expect("obj").len(), 2);
+        assert_eq!(v["code"], "not_found");
     }
 
     /// provider 错误 ⇒ Failed（脚本轮次耗尽模拟）。

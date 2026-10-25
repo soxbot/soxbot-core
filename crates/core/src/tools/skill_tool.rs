@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use super::error::{ToolError, ToolErrorCode};
+use super::error::{ToolError, ToolErrorCode, ToolErrorKind};
 use super::registry::ToolContext;
 
 /// 取技能全文（剥离 frontmatter；清单里已有 name/description）。
@@ -27,18 +27,10 @@ pub fn exec(args: &Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            ToolError::new(
-                ToolErrorCode::InvalidParams,
-                "缺少参数 id（要读取的技能 id，见系统提示 <available_skills> 的 location）"
-                    .to_string(),
-            )
+            ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::SkillIdMissing)
         })?;
     let Some(skills) = ctx.skills else {
-        return Err(ToolError::new(
-            ToolErrorCode::ToolNotAllowed,
-            "技能库未接线到执行层（skill 工具不可用）——请据系统提示的清单判断，不要声称已按技能执行"
-                .to_string(),
-        ));
+        return Err(ToolError::new(ToolErrorCode::ToolNotAllowed, ToolErrorKind::SkillNotWired));
     };
     // id 优先；再容忍 frontmatter `name`（防「看得到调不动」：清单显示的是 name）。
     let found = skills
@@ -46,17 +38,11 @@ pub fn exec(args: &Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
         .find(|s| s.id == id)
         .or_else(|| skills.iter().find(|s| s.display_name() == id));
     let Some(skill) = found else {
-        return Err(ToolError::new(
-            ToolErrorCode::NotFound,
-            format!(
-                "无此技能：{id}——可用 id：{}",
-                skills
+        return Err(ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::SkillNotFound { id: id.to_string(), available: skills
                     .iter()
                     .map(|s| s.id.as_str())
                     .collect::<Vec<_>>()
-                    .join(" / ")
-            ),
-        ));
+                    .join(" / ").to_string() }));
     };
     Ok(format!(
         "[技能 {}（{}）]\n\n{}",
@@ -149,7 +135,7 @@ mod tests {
 
         let e = exec(&serde_json::json!({"id": "nope"}), &ctx).expect_err("无此技能应报错");
         assert_eq!(e.code, ToolErrorCode::NotFound);
-        assert!(e.message.contains("demo"), "应列出可用 id：{}", e.message);
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("demo"), "应列出可用 id：{e}");
 
         let bare = ToolContext::with_default_gate(&sb, &cfg);
         assert!(bare.skills.is_none(), "默认无技能库");

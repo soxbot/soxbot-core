@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 242;
+pub const CATALOG_SIZE_FLOOR: usize = 454;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -1846,6 +1846,506 @@ catalog! { Key:
         ja: "⟳ {} 回目の再試行：{}"
     },
 
+    // ══════════════ 工具错误链（T4-E）—— `ToolError` 消息表 ══════════════
+    // 判例同 `ProviderError` / `McpError` / `RuntimeError`（台账 §23.1 / §23.2）：
+    // * 载荷（路径 / 键名 / 数字 / 底层 io·serde·HTTP reason / 外来错误体）**原样不译**；
+    // * 只有模板按语言取词；
+    // * **整句一键**：两段拼接（前缀键 + 原因键）会让调用点重新拼串 ⇒ 回到半翻译形态。
+    //
+    // ★ 变量名统一为 `TeMsgNN`：`ToolError` 的 75 个去重模板由源码机械导出（不是手抄），
+    //   按 zh 面逐字节与迁移前一致（AC-10）。改名会同时改 `tool_error_kind` 的 `key()`。
+
+    /// `ToolError` 消息（`TeMsg00`）。
+    TeMsg00 = {
+        zh: "{} 参数不合法：{}；期望形状：{}",
+        en: "invalid arguments for {}: {}; expected shape: {}",
+        ja: "{} の引数が不正です：{}；期待する形：{}"
+    },
+    /// `ToolError` 消息（`TeMsg01`）。
+    TeMsg01 = {
+        zh: "{}（读取自 {}）",
+        en: "{} (read from {})",
+        ja: "{}（{} から読み込み）"
+    },
+    /// `ToolError` 消息（`TeMsg02`）。
+    TeMsg02 = {
+        zh: "{} 是目录——读取请用具体文件；列目录请用 fs_list",
+        en: "{} is a directory — read a specific file; use fs_list to list a directory",
+        ja: "{} はディレクトリです——読み取りは具体的なファイルを指定し、一覧は fs_list を使ってください"
+    },
+    /// `ToolError` 消息（`TeMsg03`）。
+    TeMsg03 = {
+        zh: "文件不存在：{}（相对 workspace：{}）",
+        en: "file not found: {} (relative to workspace: {})",
+        ja: "ファイルが存在しません：{}（workspace 相対：{}）"
+    },
+    /// `ToolError` 消息（`TeMsg04`）。
+    TeMsg04 = {
+        zh: "读取失败（{}）：{}",
+        en: "read failed ({}): {}",
+        ja: "読み込みに失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg05`）。
+    TeMsg05 = {
+        zh: "文件不是合法 UTF-8：{}（M1a 工具只处理文本）",
+        en: "file is not valid UTF-8: {} (M1a tools only handle text)",
+        ja: "ファイルが有効な UTF-8 ではありません：{}（M1a ツールはテキストのみ扱います）"
+    },
+    /// `ToolError` 消息（`TeMsg06`）。
+    TeMsg06 = {
+        zh: "创建父目录失败（{}）：{}",
+        en: "create parent directory failed ({}): {}",
+        ja: "親ディレクトリの作成に失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg07`）。
+    TeMsg07 = {
+        zh: "写入失败（{}）：{}",
+        en: "write failed ({}): {}",
+        ja: "書き込みに失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg08`）。
+    TeMsg08 = {
+        zh: "old_text 不能为空（避免误替换全文）",
+        en: "old_text must not be empty (avoid replacing the whole file by accident)",
+        ja: "old_text は空にできません（全文の誤置換を避けるため）"
+    },
+    /// `ToolError` 消息（`TeMsg09`）。
+    TeMsg09 = {
+        zh: "文件不存在：{}",
+        en: "file not found: {}",
+        ja: "ファイルが存在しません：{}"
+    },
+    /// `ToolError` 消息（`TeMsg10`）。
+    TeMsg10 = {
+        zh: "old_text 在 {} 中无匹配——请先 fs_read 确认精确文本（含缩进/换行）",
+        en: "old_text has no match in {} — use fs_read first to confirm the exact text (including indentation/newlines)",
+        ja: "old_text は {} 内に見つかりません——先に fs_read で正確なテキスト（インデント・改行を含む）を確認してください"
+    },
+    /// `ToolError` 消息（`TeMsg11`）。
+    TeMsg11 = {
+        zh: "回写失败（{}）：{}",
+        en: "write-back failed ({}): {}",
+        ja: "書き戻しに失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg12`）。
+    TeMsg12 = {
+        zh: "old_text 在 {} 中匹配 {} 处——要求唯一匹配，请扩大上下文使其唯一",
+        en: "old_text matches {} places in {} — a unique match is required; widen the context to make it unique",
+        ja: "old_text が {} 内で {} 箇所に一致——一意な一致が必要です。文脈を広げて一意にしてください"
+    },
+    /// `ToolError` 消息（`TeMsg13`）。
+    TeMsg13 = {
+        zh: "目录不存在：{}",
+        en: "directory not found: {}",
+        ja: "ディレクトリが存在しません：{}"
+    },
+    /// `ToolError` 消息（`TeMsg14`）。
+    TeMsg14 = {
+        zh: "列目录失败（{}）：{}",
+        en: "list directory failed ({}): {}",
+        ja: "ディレクトリ一覧の取得に失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg15`）。
+    TeMsg15 = {
+        zh: "读取条目类型失败（{}）：{}",
+        en: "read entry type failed ({}): {}",
+        ja: "エントリ種別の取得に失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg16`）。
+    TeMsg16 = {
+        zh: "edits 不能为空（单文件单处改动请用 fs_edit）",
+        en: "edits must not be empty (use fs_edit for a single change in one file)",
+        ja: "edits は空にできません（単一ファイルの単一変更は fs_edit を使用）"
+    },
+    /// `ToolError` 消息（`TeMsg17`）。
+    TeMsg17 = {
+        zh: "edits 过多（{} > {}）",
+        en: "too many edits ({} > {})",
+        ja: "edits が多すぎます（{} > {}）"
+    },
+    /// `ToolError` 消息（`TeMsg18`）。
+    TeMsg18 = {
+        zh: "edits[{}] 的 old_text 不能为空",
+        en: "edits[{}] has an empty old_text",
+        ja: "edits[{}] の old_text は空にできません"
+    },
+    /// `ToolError` 消息（`TeMsg19`）。
+    TeMsg19 = {
+        zh: "文件不是合法 UTF-8：{}",
+        en: "file is not valid UTF-8: {}",
+        ja: "ファイルが有効な UTF-8 ではありません：{}"
+    },
+    /// `ToolError` 消息（`TeMsg20`）。
+    TeMsg20 = {
+        zh: "edits[{}] old_text 在 {} 中无匹配——请先 fs_read 确认精确文本（含缩进/换行）",
+        en: "edits[{}] old_text has no match in {} — use fs_read first to confirm the exact text (including indentation/newlines)",
+        ja: "edits[{}] の old_text は {} 内に見つかりません——先に fs_read で正確なテキスト（インデント・改行を含む）を確認してください"
+    },
+    /// `ToolError` 消息（`TeMsg21`）。
+    TeMsg21 = {
+        zh: "edits[{}] old_text 在 {} 中匹配多处——请加长上下文使其唯一",
+        en: "edits[{}] old_text matches multiple places in {} — lengthen the context to make it unique",
+        ja: "edits[{}] の old_text が {} 内の複数箇所に一致——文脈を長くして一意にしてください"
+    },
+    /// `ToolError` 消息（`TeMsg22`）。
+    TeMsg22 = {
+        zh: "{} 的多个 hunk 位置重叠——请合并为一个 hunk",
+        en: "multiple hunks of {} overlap — merge them into one hunk",
+        ja: "{} の複数 hunk の位置が重複しています——1 つの hunk にまとめてください"
+    },
+    /// `ToolError` 消息（`TeMsg23`）。
+    TeMsg23 = {
+        zh: "落盘失败（{}）：{}——已回滚 {} 个已写文件",
+        en: "commit to disk failed ({}): {} — rolled back {} written file(s)",
+        ja: "ディスクへの書き込みに失敗（{}）：{}——書き込み済み {} ファイルをロールバックしました"
+    },
+    /// `ToolError` 消息（`TeMsg24`）。
+    TeMsg24 = {
+        zh: "command 不能为空",
+        en: "command must not be empty",
+        ja: "command は空にできません"
+    },
+    /// `ToolError` 消息（`TeMsg25`）。
+    TeMsg25 = {
+        zh: "bash 执行被审批拒绝：{}",
+        en: "bash execution denied by approval: {}",
+        ja: "bash の実行が承認で拒否されました：{}"
+    },
+    /// `ToolError` 消息（`TeMsg26`）。
+    TeMsg26 = {
+        zh: "无法启动 sh（cwd={}）：{}",
+        en: "cannot start sh (cwd={}): {}",
+        ja: "sh を起動できません（cwd={}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg27`）。
+    TeMsg27 = {
+        zh: "bash 等待失败：{}",
+        en: "bash wait failed: {}",
+        ja: "bash の待機に失敗：{}"
+    },
+    /// `ToolError` 消息（`TeMsg28`）。
+    TeMsg28 = {
+        zh: "{}bash 被信号 {} 终止\n--- stdout ---\n{}--- stderr ---\n{}",
+        en: "{}bash terminated by signal {}\n--- stdout ---\n{}--- stderr ---\n{}",
+        ja: "{}bash がシグナル {} で終了しました\n--- stdout ---\n{}--- stderr ---\n{}"
+    },
+    /// `ToolError` 消息（`TeMsg29`）。
+    TeMsg29 = {
+        zh: "bash_bg 执行被审批拒绝：{}",
+        en: "bash_bg execution denied by approval: {}",
+        ja: "bash_bg の実行が承認で拒否されました：{}"
+    },
+    /// `ToolError` 消息（`TeMsg30`）。
+    TeMsg30 = {
+        zh: "bash_bg 工具需要 BgTaskRegistry（运行时未配置）",
+        en: "bash_bg requires a BgTaskRegistry (not configured at runtime)",
+        ja: "bash_bg には BgTaskRegistry が必要です（実行時に未設定）"
+    },
+    /// `ToolError` 消息（`TeMsg31`）。
+    TeMsg31 = {
+        zh: "角色未授权工具：{}（被 tools_allow/tools_deny 拦截）——请换方案或调整角色策略",
+        en: "tool not authorized for role: {} (blocked by tools_allow/tools_deny) — choose another approach or adjust the role policy",
+        ja: "ロールに未許可のツール：{}（tools_allow/tools_deny により遮断）——別の方法にするかロールポリシーを調整してください"
+    },
+    /// `ToolError` 消息（`TeMsg32`）。
+    TeMsg32 = {
+        zh: "未知工具：{}——可用工具：{}",
+        en: "unknown tool: {} — available tools: {}",
+        ja: "不明なツール：{}——利用可能なツール：{}"
+    },
+    /// `ToolError` 消息（`TeMsg33`）。
+    TeMsg33 = {
+        zh: "MCP 未桥接（未提供 --mcp）：{}",
+        en: "MCP not bridged (no --mcp given): {}",
+        ja: "MCP がブリッジされていません（--mcp 未指定）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg34`）。
+    TeMsg34 = {
+        zh: "未注册 MCP 工具：{}",
+        en: "unregistered MCP tool: {}",
+        ja: "未登録の MCP ツール：{}"
+    },
+    /// `ToolError` 消息（`TeMsg35`）。
+    TeMsg35 = {
+        zh: "正则非法：{}",
+        en: "invalid regex: {}",
+        ja: "正規表現が不正です：{}"
+    },
+    /// `ToolError` 消息（`TeMsg36`）。
+    TeMsg36 = {
+        zh: "遍历失败（{}）：{}",
+        en: "walk failed ({}): {}",
+        ja: "走査に失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg37`）。
+    TeMsg37 = {
+        zh: "pattern 不能为空",
+        en: "pattern must not be empty",
+        ja: "pattern は空にできません"
+    },
+    /// `ToolError` 消息（`TeMsg38`）。
+    TeMsg38 = {
+        zh: "find 的 pattern 匹配文件名（不含 /），如 `*.rs`、`mod_?`",
+        en: "find pattern matches file names (no /), e.g. `*.rs`, `mod_?`",
+        ja: "find の pattern はファイル名に一致します（/ を含みません）。例：`*.rs`、`mod_?`"
+    },
+    /// `ToolError` 消息（`TeMsg39`）。
+    TeMsg39 = {
+        zh: "glob 的 path 必须是目录（模式相对它匹配）",
+        en: "glob path must be a directory (patterns match relative to it)",
+        ja: "glob の path はディレクトリである必要があります（パターンはそれを基準に一致）"
+    },
+    /// `ToolError` 消息（`TeMsg40`）。
+    TeMsg40 = {
+        zh: "git 子命令「{}」未授权（只读白名单：{}）——写操作请走 bash + 审批",
+        en: "git subcommand \"{}\" is not authorized (read-only allowlist: {}) — use bash + approval for write operations",
+        ja: "git サブコマンド「{}」は未許可です（読み取り専用ホワイトリスト：{}）——書き込み操作は bash + 承認を使用してください"
+    },
+    /// `ToolError` 消息（`TeMsg41`）。
+    TeMsg41 = {
+        zh: "git 参数过多（{} > {}）",
+        en: "too many git arguments ({} > {})",
+        ja: "git 引数が多すぎます（{} > {}）"
+    },
+    /// `ToolError` 消息（`TeMsg42`）。
+    TeMsg42 = {
+        zh: "`-n` 需要紧随一个数字（条数）",
+        en: "`-n` must be followed by a number (count)",
+        ja: "`-n` の直後に数値（件数）が必要です"
+    },
+    /// `ToolError` 消息（`TeMsg43`）。
+    TeMsg43 = {
+        zh: "`-n` 的值必须是非负整数，得到「{}」",
+        en: "`-n` value must be a non-negative integer, got \"{}\"",
+        ja: "`-n` の値は非負整数である必要があります（実際：「{}」）"
+    },
+    /// `ToolError` 消息（`TeMsg44`）。
+    TeMsg44 = {
+        zh: "git {} 未授权开关「{}」（允许：{}）",
+        en: "git {} does not allow flag \"{}\" (allowed: {})",
+        ja: "git {} ではオプション「{}」は未許可です（許可：{}）"
+    },
+    /// `ToolError` 消息（`TeMsg45`）。
+    TeMsg45 = {
+        zh: "git {} 不接受位置参数「{}」（branch 只支持列举，写操作走 bash + 审批）",
+        en: "git {} does not accept positional argument \"{}\" (branch only lists; write operations go through bash + approval)",
+        ja: "git {} は位置引数「{}」を受け付けません（branch は一覧のみ。書き込みは bash + 承認）"
+    },
+    /// `ToolError` 消息（`TeMsg46`）。
+    TeMsg46 = {
+        zh: "非 git 仓库（{}）：{}",
+        en: "not a git repository ({}): {}",
+        ja: "git リポジトリではありません（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg47`）。
+    TeMsg47 = {
+        zh: "git {} 失败：{}",
+        en: "git {} failed: {}",
+        ja: "git {} が失敗しました：{}"
+    },
+    /// `ToolError` 消息（`TeMsg48`）。
+    TeMsg48 = {
+        zh: "git 起始路径不是目录：{}",
+        en: "git start path is not a directory: {}",
+        ja: "git の開始パスがディレクトリではありません：{}"
+    },
+    /// `ToolError` 消息（`TeMsg49`）。
+    TeMsg49 = {
+        zh: "执行 git 失败（{}）：{}",
+        en: "running git failed ({}): {}",
+        ja: "git の実行に失敗（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg50`）。
+    TeMsg50 = {
+        zh: "缺少参数 id（要读取的技能 id，见系统提示 <available_skills> 的 location）",
+        en: "missing parameter id (the skill id to read; see the location under <available_skills> in the system prompt)",
+        ja: "パラメータ id がありません（読み取るスキル ID。システムプロンプトの <available_skills> 内の location を参照）"
+    },
+    /// `ToolError` 消息（`TeMsg51`）。
+    TeMsg51 = {
+        zh: "技能库未接线到执行层（skill 工具不可用）——请据系统提示的清单判断，不要声称已按技能执行",
+        en: "skill library is not wired to the execution layer (skill tool unavailable) — judge from the list in the system prompt and do not claim the skill was executed",
+        ja: "スキルライブラリが実行層に接続されていません（skill ツールは利用不可）——システムプロンプトの一覧から判断し、スキルを実行したと主張しないでください"
+    },
+    /// `ToolError` 消息（`TeMsg52`）。
+    TeMsg52 = {
+        zh: "无此技能：{}——可用 id：{}",
+        en: "no such skill: {} — available ids: {}",
+        ja: "そのスキルはありません：{}——利用可能な id：{}"
+    },
+    /// `ToolError` 消息（`TeMsg53`）。
+    TeMsg53 = {
+        zh: "URL 非法（fail-closed）：{}",
+        en: "invalid URL (fail-closed): {}",
+        ja: "URL が不正です（fail-closed）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg54`）。
+    TeMsg54 = {
+        zh: "URL 非法：仅允许 http/https",
+        en: "invalid URL: only http/https are allowed",
+        ja: "URL が不正です：http/https のみ許可"
+    },
+    /// `ToolError` 消息（`TeMsg55`）。
+    TeMsg55 = {
+        zh: "net 工具未启用（config net.enabled）——不注册不执行（fail-closed）",
+        en: "net tools are not enabled (config net.enabled) — not registered, not executed (fail-closed)",
+        ja: "net ツールが無効です（config net.enabled）——登録も実行もしません（fail-closed）"
+    },
+    /// `ToolError` 消息（`TeMsg56`）。
+    TeMsg56 = {
+        zh: "url 不能为空",
+        en: "url must not be empty",
+        ja: "url は空にできません"
+    },
+    /// `ToolError` 消息（`TeMsg57`）。
+    TeMsg57 = {
+        zh: "域名被策略拒绝：{}（denyDomains）",
+        en: "domain denied by policy: {} (denyDomains)",
+        ja: "ドメインがポリシーで拒否されました：{}（denyDomains）"
+    },
+    /// `ToolError` 消息（`TeMsg58`）。
+    TeMsg58 = {
+        zh: "网络外发被审批拒绝：{}",
+        en: "network egress denied by approval: {}",
+        ja: "ネットワーク送信が承認で拒否されました：{}"
+    },
+    /// `ToolError` 消息（`TeMsg59`）。
+    TeMsg59 = {
+        zh: "请求失败（重试 {} 次后降级，AC-7）：{}",
+        en: "request failed (degraded after {} retries, AC-7): {}",
+        ja: "リクエスト失敗（{} 回再試行後に縮退、AC-7）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg60`）。
+    TeMsg60 = {
+        zh: "HTTP 状态异常：{}（{}）",
+        en: "unexpected HTTP status: {} ({})",
+        ja: "HTTP ステータス異常：{}（{}）"
+    },
+    /// `ToolError` 消息（`TeMsg61`）。
+    TeMsg61 = {
+        zh: "响应体读取失败：{}",
+        en: "read response body failed: {}",
+        ja: "レスポンス本文の読み取りに失敗：{}"
+    },
+    /// `ToolError` 消息（`TeMsg62`）。
+    TeMsg62 = {
+        zh: "响应体超上限：{} > {} 字节（maxBodyBytes）",
+        en: "response body over limit: {} > {} bytes (maxBodyBytes)",
+        ja: "レスポンス本文が上限超過：{} > {} バイト（maxBodyBytes）"
+    },
+    /// `ToolError` 消息（`TeMsg63`）。
+    TeMsg63 = {
+        zh: "未知检索 provider：{}（可用：ddg searxng）",
+        en: "unknown search provider: {} (available: ddg searxng)",
+        ja: "不明な検索 provider：{}（利用可能：ddg searxng）"
+    },
+    /// `ToolError` 消息（`TeMsg64`）。
+    TeMsg64 = {
+        zh: "provider=searxng 需要 net.search.baseUrl（实例地址，如 https://searx.example）",
+        en: "provider=searxng needs net.search.baseUrl (instance address, e.g. https://searx.example)",
+        ja: "provider=searxng には net.search.baseUrl が必要です（インスタンスのアドレス、例：https://searx.example）"
+    },
+    /// `ToolError` 消息（`TeMsg65`）。
+    TeMsg65 = {
+        zh: "searxng 响应非 JSON（{}）——实例可能未开启 format=json",
+        en: "searxng response is not JSON ({}) — the instance may not have format=json enabled",
+        ja: "searxng のレスポンスが JSON ではありません（{}）——インスタンスで format=json が有効でない可能性があります"
+    },
+    /// `ToolError` 消息（`TeMsg66`）。
+    TeMsg66 = {
+        zh: "query 不能为空",
+        en: "query must not be empty",
+        ja: "query は空にできません"
+    },
+    /// `ToolError` 消息（`TeMsg67`）。
+    TeMsg67 = {
+        zh: "web 检索无结果（provider={} 解析 0 条——降级语义，AC-7）",
+        en: "web search returned no results (provider={} parsed 0 entries — degradation semantics, AC-7)",
+        ja: "web 検索で結果なし（provider={} は 0 件——縮退の意味論、AC-7）"
+    },
+    /// `ToolError` 消息（`TeMsg68`）。
+    TeMsg68 = {
+        zh: "workspace 根目录无法解析（{}）：{}",
+        en: "cannot resolve workspace root ({}): {}",
+        ja: "workspace ルートを解決できません（{}）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg69`）。
+    TeMsg69 = {
+        zh: "workspace 根目录必须是目录：{}（当前不是）",
+        en: "workspace root must be a directory: {} (currently not)",
+        ja: "workspace ルートはディレクトリである必要があります：{}（現在は違います）"
+    },
+    /// `ToolError` 消息（`TeMsg70`）。
+    TeMsg70 = {
+        zh: "路径越界：{} 不在 workspace（{}）内——fs/search 受路径沙箱约束，请改用 workspace 内路径；如需 workspace 外操作只能走 bash（需审批，且 bash 不受沙箱约束）",
+        en: "path outside workspace: {} is not inside the workspace ({}). fs/search are constrained by the path sandbox — use a path inside the workspace. Operations outside the workspace are only possible via bash (requires approval; bash is not sandboxed)",
+        ja: "パスが範囲外：{} は workspace（{}）内にありません。fs/search はパスサンドボックスの制約を受けます——workspace 内のパスを使用してください。workspace 外の操作は bash のみ可能です（承認が必要で、bash はサンドボックスの制約を受けません）"
+    },
+    /// `ToolError` 消息（`TeMsg71`）。
+    TeMsg71 = {
+        zh: "路径越界：{} 的 `..` 越过 workspace 根（{}）",
+        en: "path outside workspace: `..` in {} escapes the workspace root ({})",
+        ja: "パスが範囲外：{} の `..` が workspace ルート（{}）を越えています"
+    },
+    /// `ToolError` 消息（`TeMsg72`）。
+    TeMsg72 = {
+        zh: "路径无法解析（连根都不可达）：{}",
+        en: "cannot resolve path (not even the root is reachable): {}",
+        ja: "パスを解決できません（ルートにも到達できません）：{}"
+    },
+    /// `ToolError` 消息（`TeMsg73`）。
+    TeMsg73 = {
+        zh: "路径越界：请改用 workspace 内路径",
+        en: "path outside workspace: use a path inside the workspace",
+        ja: "パスが範囲外です：workspace 内のパスを使用してください"
+    },
+    /// `ToolError` 消息（`TeMsg74`）。
+    TeMsg74 = {
+        zh: "拒绝",
+        en: "denied",
+        ja: "拒否"
+    },
+    /// 外来错误体透传（**唯一逃逸口**：正文原样，三面同形是设计而非漏译）。
+    ///
+    /// 见 `ToolErrorKind::Foreign` 与 `ForeignMessage` 的边界说明：进这里的字符串
+    /// 必须是**他方 reason** 或**已入表模板的渲染结果**，本仓不再拼中文。
+    TeMsgForeign = { zh: "{}", en: "{}", ja: "{}" },
+    /// 后台任务启动失败（`bg_registry` 的唯一中文构造点；载荷 = 底层 reason）。
+    TeMsgBgSpawnFailed = {
+        zh: "后台任务启动失败：{}",
+        en: "failed to start background task: {}",
+        ja: "バックグラウンドタスクの起動に失敗：{}"
+    },
+    /// `timeout?` 参数超过上限时的收紧提示（前缀，末尾带换行）。
+    TeMsgTimeoutCapped = {
+        zh: "（timeout 参数 {}s 超过上限，已收紧为 {}s）\n",
+        en: "(timeout {}s exceeds the maximum; clamped to {}s)\n",
+        ja: "（timeout 引数 {}s は上限を超えています。{}s に切り詰めました）\n"
+    },
+    /// `bash` 被取消。
+    TeMsgBashCancelled = { zh: "bash 已被取消", en: "bash was cancelled", ja: "bash はキャンセルされました" },
+    /// `bash` 超时被终止（`reason` 段；外层还有已运行时长与整组终止说明）。
+    TeMsgBashTimedOut = {
+        zh: "bash 超时被终止（>{}s）",
+        en: "bash terminated on timeout (>{}s)",
+        ja: "bash がタイムアウトで終了しました（>{}s）"
+    },
+    /// 整组终止 + 已运行时长（`{}` = reason，`{}` = 已运行秒数如 `1.5`）。
+    ///
+    /// ★ 秒数必须由调用方格式化后传入（**不能在模板里写 `{:.1}`**）：`arity()` 只统计
+    ///   裸 `{}`，带格式说明的占位符会漏算 ⇒ 渲染 assert 失败。
+    TeMsgBashAbortSummary = {
+        zh: "{}（已运行 {}s，**已整组终止**）：请拆小命令或改用 bash_bg 后台执行",
+        en: "{} (ran for {}s, **process group terminated**): split the command or use bash_bg",
+        ja: "{}（{}s 実行、**プロセスグループごと終了**）：コマンドを分割するか bash_bg を使用してください"
+    },
+    /// 终止前已产生的输出段（标题行）。
+    TeMsgBashAbortOutputHeader = {
+        zh: "\n--- 终止前已产生的输出 ---\n--- stdout ---\n{}--- stderr ---\n{}",
+        en: "\n--- output produced before termination ---\n--- stdout ---\n{}--- stderr ---\n{}",
+        ja: "\n--- 終了前に生成された出力 ---\n--- stdout ---\n{}--- stderr ---\n{}"
+    },
+
     // ══════════════ runtime 错误链（T4-D）—— `RuntimeError` 三块载荷 ══════════════
     // 判例同 `ProviderError` / `McpError`（台账 §23.1）：载荷是**原样 token**
     // （路径 / 底层 io·serde reason / 协议错误码名），**不译**；只有模板按语言取词。
@@ -2420,6 +2920,7 @@ mod tests {
         }
     }
 
+
     /// TC-I18N-2（补）：三语**互不相同**的键必须真的不同（防止「复制中文当译文」）。
     ///
     /// 标识符类键（`config.lang` / `LC_ALL` / …）按设计三面相同，显式豁免。
@@ -2440,6 +2941,10 @@ mod tests {
             // ja 面仍是译法 ⇒ 漏译守卫（en 面零 CJK / 全角标点）照常生效。
             Key::RtIoOpAccept,
             Key::RtIoOpFlushSocket,
+            // #169 T4-E：`TeMsgForeign` 是**纯占位符** `{}`（外来错误体透传通道）。
+            // 三面必然同形 —— 它不含任何自然语言，译文无从谈起；含中文的外来体由
+            // `t4e_no_chinese_literal_reaches_other_variant` 守卫拦截。
+            Key::TeMsgForeign,
         ];
         for k in Key::ALL {
             if identifiers.contains(&k) {

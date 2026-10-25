@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::ToolOutput;
-use super::error::{ToolError, ToolErrorCode};
+use super::error::{ToolError, ToolErrorCode, ToolErrorKind};
 use super::sandbox::PathSandbox;
 
 /// read 单次返回上限（防一击撑爆上下文；超出截断+标记）。
@@ -50,10 +50,7 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
     args: &serde_json::Value,
 ) -> Result<T, ToolError> {
     serde_json::from_value(args.clone()).map_err(|e| {
-        ToolError::new(
-            ToolErrorCode::InvalidParams,
-            format!("{tool} 参数不合法：{e}；期望形状：{shape}"),
-        )
+        ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::ParamsInvalid { tool: tool.to_string(), source: e.to_string(), shape: shape.to_string() })
     })
 }
 
@@ -82,20 +79,14 @@ pub fn read_rich(
                 Some(kind.to_string()),
                 Some(p.path.clone()),
             );
-            return Err(ToolError::new(
-                ToolErrorCode::ImageRejected,
-                format!("{e}（读取自 {}）", path.display()),
-            ));
+            return Err(ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e.to_string(), path: path.display().to_string() }));
         }
         // 本来就不是图片 ⇒ 照常按文本读（AC-2 零回归）。
         return render_text(&bytes, &p, &path).map(ToolOutput::from);
     }
     let decoded =
         crate::tools::decode::decode_input(&bytes, Some(&p.path), auto_resize).map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::ImageRejected,
-                format!("{e}（读取自 {}）", path.display()),
-            )
+            ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e.to_string(), path: path.display().to_string() })
         })?;
     // T3.6：降采样**必须告知**，且只走 stderr（stdout 是交付契约通道，不得污染）。
     if let Some(notice) = decoded.notice() {
@@ -126,26 +117,13 @@ pub fn read_rich(
 fn read_bytes(sandbox: &PathSandbox, p: &ReadParams) -> Result<(PathBuf, Vec<u8>), ToolError> {
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     if path.is_dir() {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            format!("{} 是目录——读取请用具体文件；列目录请用 fs_list", p.path),
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::ReadPathIsDir { path: p.path.to_string() }));
     }
     let bytes = std::fs::read(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            ToolError::new(
-                ToolErrorCode::NotFound,
-                format!(
-                    "文件不存在：{}（相对 workspace：{}）",
-                    path.display(),
-                    p.path
-                ),
-            )
+            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::FileNotFoundWithWorkspace { path: path.display().to_string(), path2: p.path.to_string() })
         } else {
-            ToolError::new(
-                ToolErrorCode::Io,
-                format!("读取失败（{}）：{e}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ReadFailed { path: path.display().to_string(), source: e.to_string() })
         }
     })?;
     Ok((path, bytes))
@@ -154,13 +132,7 @@ fn read_bytes(sandbox: &PathSandbox, p: &ReadParams) -> Result<(PathBuf, Vec<u8>
 /// 文本渲染（UTF-8 校验 + 截断/定位；`read` 的既有行为，逐字节不变）。
 fn render_text(bytes: &[u8], p: &ReadParams, path: &Path) -> Result<String, ToolError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
-        ToolError::new(
-            ToolErrorCode::NotUtf8,
-            format!(
-                "文件不是合法 UTF-8：{}（M1a 工具只处理文本）",
-                path.display()
-            ),
-        )
+        ToolError::new(ToolErrorCode::NotUtf8, ToolErrorKind::NotUtf8M1a { path: path.display().to_string() })
     })?;
     // 无定位参数 ⇒ 现行为（全文 ≤256KB，逐字节兼容）。
     if p.offset.is_none() && p.limit.is_none() {
@@ -233,17 +205,11 @@ pub fn write(sandbox: &PathSandbox, p: WriteParams) -> Result<String, ToolError>
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::Io,
-                format!("创建父目录失败（{}）：{e}", parent.display()),
-            )
+            ToolError::new(ToolErrorCode::Io, ToolErrorKind::CreateParentDirFailed { parent: parent.display().to_string(), source: e.to_string() })
         })?;
     }
     std::fs::write(&path, p.content.as_bytes()).map_err(|e| {
-        ToolError::new(
-            ToolErrorCode::Io,
-            format!("写入失败（{}）：{e}", path.display()),
-        )
+        ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteFailed { path: path.display().to_string(), source: e.to_string() })
     })?;
     Ok(format!(
         "已写入 {} 字节 → {}",
@@ -255,51 +221,27 @@ pub fn write(sandbox: &PathSandbox, p: WriteParams) -> Result<String, ToolError>
 /// fs_edit：old_text **唯一匹配**替换（裁定 #3：0 匹配 ⇒ EditNotFound，多处 ⇒ EditNotUnique）。
 pub fn edit(sandbox: &PathSandbox, p: EditParams) -> Result<String, ToolError> {
     if p.old_text.is_empty() {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            "old_text 不能为空（避免误替换全文）",
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditOldTextEmpty));
     }
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     let content = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            ToolError::new(
-                ToolErrorCode::NotFound,
-                format!("文件不存在：{}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::FileNotFound { path: path.display().to_string() })
         } else {
-            ToolError::new(
-                ToolErrorCode::Io,
-                format!("读取失败（{}）：{e}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ReadFailed { path: path.display().to_string(), source: e.to_string() })
         }
     })?;
     let count = content.matches(&p.old_text).count();
     match count {
-        0 => Err(ToolError::new(
-            ToolErrorCode::EditNotFound,
-            format!(
-                "old_text 在 {} 中无匹配——请先 fs_read 确认精确文本（含缩进/换行）",
-                path.display()
-            ),
-        )),
+        0 => Err(ToolError::new(ToolErrorCode::EditNotFound, ToolErrorKind::EditNoMatch { path: path.display().to_string() })),
         1 => {
             let updated = content.replacen(&p.old_text, &p.new_text, 1);
             std::fs::write(&path, updated).map_err(|e| {
-                ToolError::new(
-                    ToolErrorCode::Io,
-                    format!("回写失败（{}）：{e}", path.display()),
-                )
+                ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteBackFailed { path: path.display().to_string(), source: e.to_string() })
             })?;
             Ok(format!("已替换 1 处 → {}", path.display()))
         }
-        n => Err(ToolError::new(
-            ToolErrorCode::EditNotUnique,
-            format!(
-                "old_text 在 {} 中匹配 {n} 处——要求唯一匹配，请扩大上下文使其唯一",
-                path.display()
-            ),
-        )),
+        n => Err(ToolError::new(ToolErrorCode::EditNotUnique, ToolErrorKind::EditNotUnique { path: path.display().to_string(), count: n.to_string() })),
     }
 }
 
@@ -309,29 +251,17 @@ pub fn list(sandbox: &PathSandbox, p: ListParams) -> Result<String, ToolError> {
     let mut entries: Vec<(String, u64)> = Vec::new();
     let rd = std::fs::read_dir(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            ToolError::new(
-                ToolErrorCode::NotFound,
-                format!("目录不存在：{}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::DirNotFound { path: path.display().to_string() })
         } else {
-            ToolError::new(
-                ToolErrorCode::Io,
-                format!("列目录失败（{}）：{e}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ListDirFailed { path: path.display().to_string(), source: e.to_string() })
         }
     })?;
     for entry in rd {
         let entry = entry.map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::Io,
-                format!("列目录失败（{}）：{e}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ListDirFailed { path: path.display().to_string(), source: e.to_string() })
         })?;
         let ft = entry.file_type().map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::Io,
-                format!("读取条目类型失败（{}）：{e}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ReadEntryTypeFailed { path: path.display().to_string(), source: e.to_string() })
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = if ft.is_dir() {
@@ -385,16 +315,10 @@ struct PlannedFile {
 /// 阶段 2（原子落盘）：临时文件 + `rename`；中途失败 ⇒ 回滚已写文件。
 pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError> {
     if p.edits.is_empty() {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            "edits 不能为空（单文件单处改动请用 fs_edit）",
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditsEmpty));
     }
     if p.edits.len() > MAX_EDITS {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            format!("edits 过多（{} > {MAX_EDITS}）", p.edits.len()),
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditsTooMany { count: p.edits.len().to_string(), max_edits: MAX_EDITS.to_string() }));
     }
     // ── 阶段 1：全量校验（不改盘）──
     let mut order: Vec<std::path::PathBuf> = Vec::new();
@@ -403,10 +327,7 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
     let mut resolved: Vec<(std::path::PathBuf, String)> = Vec::new();
     for (i, e) in p.edits.iter().enumerate() {
         if e.old_text.is_empty() {
-            return Err(ToolError::new(
-                ToolErrorCode::InvalidParams,
-                format!("edits[{i}] 的 old_text 不能为空"),
-            ));
+            return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditsOldTextEmpty { index: i.to_string() }));
         }
         let path = sandbox.ensure_inside(Path::new(&e.path))?;
         if !groups.contains_key(&path) {
@@ -419,16 +340,10 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
     for path in &order {
         let idxs = groups.get(path).expect("分组");
         let bytes = std::fs::read(path).map_err(|err| {
-            ToolError::new(
-                ToolErrorCode::NotFound,
-                format!("读取失败（{}）：{err}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::ReadFailed { path: path.display().to_string(), source: err.to_string() })
         })?;
         let original = String::from_utf8(bytes).map_err(|_| {
-            ToolError::new(
-                ToolErrorCode::NotUtf8,
-                format!("文件不是合法 UTF-8：{}", path.display()),
-            )
+            ToolError::new(ToolErrorCode::NotUtf8, ToolErrorKind::NotUtf8 { path: path.display().to_string() })
         })?;
         // 每个 hunk 在原内容中定位（唯一匹配）。
         let mut spans: Vec<(usize, usize, String)> = Vec::new();
@@ -436,22 +351,10 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
             let e = &p.edits[i];
             let mut hits = original.match_indices(e.old_text.as_str());
             let Some((start, _)) = hits.next() else {
-                return Err(ToolError::new(
-                    ToolErrorCode::EditNotFound,
-                    format!(
-                        "edits[{i}] old_text 在 {} 中无匹配——请先 fs_read 确认精确文本（含缩进/换行）",
-                        path.display()
-                    ),
-                ));
+                return Err(ToolError::new(ToolErrorCode::EditNotFound, ToolErrorKind::EditsNoMatch { index: i.to_string(), path: path.display().to_string() }));
             };
             if hits.next().is_some() {
-                return Err(ToolError::new(
-                    ToolErrorCode::EditNotUnique,
-                    format!(
-                        "edits[{i}] old_text 在 {} 中匹配多处——请加长上下文使其唯一",
-                        path.display()
-                    ),
-                ));
+                return Err(ToolError::new(ToolErrorCode::EditNotUnique, ToolErrorKind::EditsMatchMany { index: i.to_string(), path: path.display().to_string() }));
             }
             spans.push((start, start + e.old_text.len(), e.new_text.clone()));
         }
@@ -459,10 +362,7 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
         spans.sort_by_key(|s| s.0);
         for w in spans.windows(2) {
             if w[0].1 > w[1].0 {
-                return Err(ToolError::new(
-                    ToolErrorCode::InvalidParams,
-                    format!("{} 的多个 hunk 位置重叠——请合并为一个 hunk", path.display()),
-                ));
+                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::HunkOverlap { path: path.display().to_string() }));
             }
         }
         let mut updated = String::with_capacity(original.len());
@@ -504,14 +404,7 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
             for d in done.iter().rev() {
                 let _ = std::fs::write(&d.path, d.original.as_bytes());
             }
-            return Err(ToolError::new(
-                ToolErrorCode::Io,
-                format!(
-                    "落盘失败（{}）：{e}——已回滚 {} 个已写文件",
-                    f.path.display(),
-                    done.len()
-                ),
-            ));
+            return Err(ToolError::new(ToolErrorCode::Io, ToolErrorKind::CommitFailedRolledBack { path: f.path.display().to_string(), source: e.to_string(), count: done.len().to_string() }));
         }
         done.push(f);
     }
@@ -625,7 +518,7 @@ mod tests {
         )
         .expect_err("目录不可读");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.contains("fs_list"), "{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_list"), "{err}");
     }
 
     /// TC-AC5-2：fs_write 越界（绝对路径逃逸）⇒ 结构化拒绝。
@@ -700,7 +593,7 @@ mod tests {
         )
         .expect_err("无匹配");
         assert_eq!(err.code, ToolErrorCode::EditNotFound);
-        assert!(err.message.contains("fs_read"), "文案应指引先读：{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "文案应指引先读：{err}");
         let err = edit(
             &s,
             EditParams {
@@ -711,7 +604,7 @@ mod tests {
         )
         .expect_err("多处匹配");
         assert_eq!(err.code, ToolErrorCode::EditNotUnique);
-        assert!(err.message.contains("3 处"), "{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("3 处"), "{err}");
         let err = edit(
             &s,
             EditParams {
@@ -781,7 +674,7 @@ mod tests {
         )
         .expect_err("不存在");
         assert_eq!(err.code, ToolErrorCode::NotFound);
-        assert!(err.message.contains("nope.txt"), "{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("nope.txt"), "{err}");
     }
 
     /// parse_params：缺字段 ⇒ InvalidParams + 形状提示。
@@ -794,8 +687,8 @@ mod tests {
         )
         .expect_err("缺 path");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.contains("fs_read"), "{err}");
-        assert!(err.message.contains("期望形状"), "{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("期望形状"), "{err}");
     }
 
     /// Io 分支（EISDIR）：fs_write 目标是已存在目录 ⇒ Io 结构化错误。
@@ -1138,7 +1031,7 @@ mod tests {
             },
         )
         .expect_err("重叠必拒");
-        assert!(e.message.contains("重叠"), "{e}");
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("重叠"), "{e}");
     }
 
     /// #121 TC-AC6-1：越界 path ⇒ 拒 + 零写入。
@@ -1164,7 +1057,7 @@ mod tests {
         let (d, s) = fixture();
         seed3(d.path());
         let e = patch(&s, PatchParams { edits: vec![] }).expect_err("空 edits 拒");
-        assert!(e.message.contains("不能为空"), "{e}");
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("不能为空"), "{e}");
         let e2 = patch(
             &s,
             PatchParams {
@@ -1172,12 +1065,12 @@ mod tests {
             },
         )
         .expect_err("空 old_text 拒");
-        assert!(e2.message.contains("old_text 不能为空"), "{e2}");
+        assert!(e2.message.message(crate::i18n::Lang::Zh).contains("old_text 不能为空"), "{e2}");
         let many: Vec<PatchEdit> = (0..=MAX_EDITS)
             .map(|i| pe("a.txt", "x", &i.to_string()))
             .collect();
         let e3 = patch(&s, PatchParams { edits: many }).expect_err("超上限拒");
-        assert!(e3.message.contains("edits 过多"), "{e3}");
+        assert!(e3.message.message(crate::i18n::Lang::Zh).contains("edits 过多"), "{e3}");
     }
 
     /// #121：单文件读取失败 ⇒ NotFound（含路径）。
@@ -1278,9 +1171,8 @@ mod tests {
         let e = read_rich(&sb, rp("a.bmp"), true).expect_err("必须拒");
         assert_eq!(e.code, ToolErrorCode::ImageRejected);
         assert!(
-            e.message.contains("image/png"),
-            "文案须列出支持类型：{}",
-            e.message
+            e.message.message(crate::i18n::Lang::Zh).contains("image/png"),
+            "文案须列出支持类型：{e}"
         );
 
         // PNG 签名对但头部截断 ⇒ 损坏路径
@@ -1289,7 +1181,7 @@ mod tests {
         std::fs::write(d.path().join("bad.png"), bad).expect("写");
         let e = read_rich(&sb, rp("bad.png"), true).expect_err("必须拒");
         assert_eq!(e.code, ToolErrorCode::ImageRejected);
-        assert!(e.message.contains("损坏或截断"), "{}", e.message);
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("损坏或截断"), "{}", e);
     }
 
     /// DEC 层拒绝的错误码映射：超硬上限 ⇒ `ImageRejected`，文案报明确上限。
@@ -1343,7 +1235,7 @@ mod i121_io_rollback_tests {
         let err = patch(&sandbox, params).expect_err("IO 故障须报错");
         assert!(matches!(err.code, ToolErrorCode::Io), "Io 错误码：{err:?}");
         assert!(
-            err.message.contains("已回滚 1 个已写文件"),
+            err.message.message(crate::i18n::Lang::Zh).contains("已回滚 1 个已写文件"),
             "回滚计数须如实：{err:?}"
         );
         // a 已写后被回滚 ⇒ 内容回到原文；b 从未落盘 ⇒ 原文。

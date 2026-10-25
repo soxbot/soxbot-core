@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::error::{ToolError, ToolErrorCode};
+use super::error::{ToolError, ToolErrorCode, ToolErrorKind};
 
 /// workspace 路径沙箱（root 以 canonicalize 后形态保存）。
 #[derive(Debug, Clone)]
@@ -24,16 +24,10 @@ impl PathSandbox {
     /// root 必须真实存在且为目录，否则 `InvalidParams`。
     pub fn new(root: &Path) -> Result<Self, ToolError> {
         let canon = std::fs::canonicalize(root).map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::InvalidParams,
-                format!("workspace 根目录无法解析（{}）：{e}", root.display()),
-            )
+            ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::WorkspaceRootUnresolved { root: root.display().to_string(), source: e.to_string() })
         })?;
         if !canon.is_dir() {
-            return Err(ToolError::new(
-                ToolErrorCode::InvalidParams,
-                format!("workspace 根目录必须是目录：{}（当前不是）", root.display()),
-            ));
+            return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::WorkspaceRootNotDir { root: root.display().to_string() }));
         }
         Ok(Self { root: canon })
     }
@@ -48,14 +42,7 @@ impl PathSandbox {
         let abs = self.lexically_absolute(path)?;
         let resolved = self.resolve_through_existing_ancestors(&abs)?;
         if !resolved.starts_with(&self.root) {
-            return Err(ToolError::new(
-                ToolErrorCode::PathOutsideWorkspace,
-                format!(
-                    "路径越界：{} 不在 workspace（{}）内——fs/search 受路径沙箱约束，请改用 workspace 内路径；如需 workspace 外操作只能走 bash（需审批，且 bash 不受沙箱约束）",
-                    path.display(),
-                    self.root.display()
-                ),
-            ));
+            return Err(ToolError::new(ToolErrorCode::PathOutsideWorkspace, ToolErrorKind::PathOutsideWorkspace { path: path.display().to_string(), root: self.root.display().to_string() }));
         }
         Ok(resolved)
     }
@@ -73,14 +60,7 @@ impl PathSandbox {
                 std::path::Component::CurDir => {}
                 std::path::Component::ParentDir => {
                     if stack.pop().is_none() {
-                        return Err(ToolError::new(
-                            ToolErrorCode::PathOutsideWorkspace,
-                            format!(
-                                "路径越界：{} 的 `..` 越过 workspace 根（{}）",
-                                path.display(),
-                                self.root.display()
-                            ),
-                        ));
+                        return Err(ToolError::new(ToolErrorCode::PathOutsideWorkspace, ToolErrorKind::PathDotDotEscapes { path: path.display().to_string(), root: self.root.display().to_string() }));
                     }
                 }
                 std::path::Component::Normal(c) => stack.push(c.to_os_string()),
@@ -112,10 +92,7 @@ impl PathSandbox {
                 }
                 Err(_) => {
                     let last = probe.file_name().ok_or_else(|| {
-                        ToolError::new(
-                            ToolErrorCode::NotFound,
-                            format!("路径无法解析（连根都不可达）：{}", abs.display()),
-                        )
+                        ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::PathUnresolved { abs: abs.display().to_string() })
                     })?;
                     tail.push(last.to_os_string());
                     probe = probe
@@ -163,7 +140,7 @@ mod tests {
             .ensure_inside(Path::new("/etc/passwd"))
             .expect_err("越界必拒");
         assert_eq!(err.code, ToolErrorCode::PathOutsideWorkspace);
-        assert!(err.message.contains("bash"), "文案应指引 bash 通道：{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("bash"), "文案应指引 bash 通道：{err}");
     }
 
     /// TC-AC5-2：`..` 词法逃逸被拒（无需碰盘）。

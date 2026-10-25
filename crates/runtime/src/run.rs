@@ -514,7 +514,7 @@ pub fn assemble_first_message(
     for raw in &first.attachments {
         let path = sandbox
             .ensure_inside(Path::new(raw))
-            .map_err(|e| format!("附件 {raw}：{}", e.message))?;
+            .map_err(|e| format!("附件 {raw}：{}", e.message.message(soxbot_core::i18n::Lang::Zh)))?;
         let bytes = std::fs::read(&path).map_err(|e| {
             format!(
                 "附件读取失败（{}）：{e}——路径按工作目录解析：{raw}",
@@ -1726,6 +1726,8 @@ pub fn run_once_with_prompt(
         stack.gate(),
         &bash_config,
     );
+    // #169 T4-E：工具错误文案取词（AC-7）——与 prompt 面同一个 `lang` 单一真源。
+    loop_.lang = lang;
     // #101-T4：config.json `net` 段 → AgentLoop（缺省全禁用 = fail-closed）。
     loop_.net_config = config.net.clone();
     // #118：角色工具策略 → AgentLoop（request.tools 过滤 + 执行层纵深拒绝）。

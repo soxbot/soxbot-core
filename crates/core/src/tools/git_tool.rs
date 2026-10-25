@@ -15,7 +15,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use super::error::{ToolError, ToolErrorCode};
+use super::error::{ToolError, ToolErrorCode, ToolErrorKind};
 use super::sandbox::PathSandbox;
 
 /// 输出上限（防上下文爆炸）。
@@ -76,19 +76,10 @@ fn allows_positional(sub: &str) -> bool {
 pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError> {
     let sub = p.subcommand.trim();
     if !READONLY_SUBCOMMANDS.contains(&sub) {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            format!(
-                "git 子命令「{sub}」未授权（只读白名单：{}）——写操作请走 bash + 审批",
-                READONLY_SUBCOMMANDS.join(" ")
-            ),
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitSubNotAllowed { subcommand: sub.to_string(), allowed: READONLY_SUBCOMMANDS.join(" ").to_string() }));
     }
     if p.args.len() > MAX_ARGS {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            format!("git 参数过多（{} > {MAX_ARGS}）", p.args.len()),
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitTooManyArgs { count: p.args.len().to_string(), max_args: MAX_ARGS.to_string() }));
     }
     let flags = allowed_flags(sub);
     let allow_pos = allows_positional(sub);
@@ -101,16 +92,10 @@ pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError>
             // `-n <k>`（log 条数）特例：开关 + 紧随的十进制值。
             if a == "-n" {
                 let Some(v) = p.args.get(i + 1) else {
-                    return Err(ToolError::new(
-                        ToolErrorCode::InvalidParams,
-                        "`-n` 需要紧随一个数字（条数）",
-                    ));
+                    return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitNNeedsNumber));
                 };
                 if !v.chars().all(|c| c.is_ascii_digit()) || v.is_empty() {
-                    return Err(ToolError::new(
-                        ToolErrorCode::InvalidParams,
-                        format!("`-n` 的值必须是非负整数，得到「{v}」"),
-                    ));
+                    return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitNNotNonNegative { value: v.to_string() }));
                 }
                 argv.push("-n".into());
                 argv.push(v.trim().to_string());
@@ -124,27 +109,16 @@ pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError>
                 continue;
             }
             if !flags.contains(&a.as_str()) {
-                return Err(ToolError::new(
-                    ToolErrorCode::InvalidParams,
-                    format!(
-                        "git {sub} 未授权开关「{a}」（允许：{}）",
-                        if flags.is_empty() {
+                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitFlagNotAllowed { subcommand: sub.to_string(), arg: a.to_string(), allowed: if flags.is_empty() {
                             "（无）".to_string()
                         } else {
                             flags.join(" ")
-                        }
-                    ),
-                ));
+                        }.to_string() }));
             }
             argv.push(a);
         } else {
             if !allow_pos {
-                return Err(ToolError::new(
-                    ToolErrorCode::InvalidParams,
-                    format!(
-                        "git {sub} 不接受位置参数「{a}」（branch 只支持列举，写操作走 bash + 审批）"
-                    ),
-                ));
+                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitPositionalRejected { subcommand: sub.to_string(), arg: a.to_string() }));
             }
             argv.push(a);
         }
@@ -154,21 +128,11 @@ pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError>
     // 仓库前置检查（fail-closed：非仓库给出明确错误，而非 git 的原始噪声）。
     let probe = run_git(&["rev-parse".to_string(), "--git-dir".to_string()], &cwd)?;
     if !probe.ok {
-        return Err(ToolError::new(
-            ToolErrorCode::NotFound,
-            format!(
-                "非 git 仓库（{}）：{}",
-                cwd.display(),
-                first_line(&probe.stderr)
-            ),
-        ));
+        return Err(ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::GitNotRepo { cwd: cwd.display().to_string(), detail: first_line(&probe.stderr).to_string() }));
     }
     let out = run_git(&argv, &cwd)?;
     if !out.ok {
-        return Err(ToolError::new(
-            ToolErrorCode::Io,
-            format!("git {sub} 失败：{}", first_line(&out.stderr)),
-        ));
+        return Err(ToolError::new(ToolErrorCode::Io, ToolErrorKind::GitFailed { subcommand: sub.to_string(), detail: first_line(&out.stderr).to_string() }));
     }
     Ok(truncate(out.stdout))
 }
@@ -180,10 +144,7 @@ fn resolve_cwd(sandbox: &PathSandbox, path: Option<&str>) -> Result<PathBuf, Too
         None => sandbox.root().to_path_buf(),
     };
     if !cwd.is_dir() {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            format!("git 起始路径不是目录：{}", cwd.display()),
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitStartNotDir { cwd: cwd.display().to_string() }));
     }
     Ok(cwd)
 }
@@ -203,10 +164,7 @@ fn run_git(args: &[String], cwd: &Path) -> Result<GitOut, ToolError> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::Io,
-                format!("执行 git 失败（{}）：{e}", cwd.display()),
-            )
+            ToolError::new(ToolErrorCode::Io, ToolErrorKind::GitRunFailed { cwd: cwd.display().to_string(), source: e.to_string() })
         })?;
     Ok(GitOut {
         ok: out.status.success(),
@@ -305,7 +263,7 @@ mod tests {
             let e = execute(&s, p(bad, &[])).expect_err("写命令必拒");
             assert_eq!(e.code, ToolErrorCode::InvalidParams);
             assert!(
-                e.message.contains("bash") && e.message.contains("审批"),
+                e.message.message(crate::i18n::Lang::Zh).contains("bash") && e.message.message(crate::i18n::Lang::Zh).contains("审批"),
                 "{e}"
             );
         }
@@ -317,25 +275,25 @@ mod tests {
         let (_d, s) = repo();
         // 非白名单开关。
         let e = execute(&s, p("status", &["--upload-pack=evil"])).expect_err("未知开关必拒");
-        assert!(e.message.contains("未授权开关"), "{e}");
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("未授权开关"), "{e}");
         // status 不接受位置参数（注入串以 `;` 开头）。
         let e2 = execute(&s, p("status", &["; rm -rf /"])).expect_err("位置参数必拒");
-        assert!(e2.message.contains("不接受位置参数"), "{e2}");
+        assert!(e2.message.message(crate::i18n::Lang::Zh).contains("不接受位置参数"), "{e2}");
         // branch 位置参数（会创建分支）必须拒。
         let e3 = execute(&s, p("branch", &["新分支"])).expect_err("branch 位置参数必拒");
-        assert!(e3.message.contains("只支持列举"), "{e3}");
+        assert!(e3.message.message(crate::i18n::Lang::Zh).contains("只支持列举"), "{e3}");
         // `-n` 缺值/非数字。
         let e4 = execute(&s, p("log", &["-n"])).expect_err("-n 缺值拒");
-        assert!(e4.message.contains("数字"), "{e4}");
+        assert!(e4.message.message(crate::i18n::Lang::Zh).contains("数字"), "{e4}");
         let e5 = execute(&s, p("log", &["-n", "x"])).expect_err("-n 非数字拒");
-        assert!(e5.message.contains("非负整数"), "{e5}");
+        assert!(e5.message.message(crate::i18n::Lang::Zh).contains("非负整数"), "{e5}");
         // `-n <k>` 合法路径。
         let out = execute(&s, p("log", &["-n", "1", "--oneline"])).expect("log -n 1");
         assert!(out.contains("首提交"), "{out}");
         // 参数过多。
         let many: Vec<&str> = vec!["a"; MAX_ARGS + 1];
         let e6 = execute(&s, p("log", &many)).expect_err("参数过多");
-        assert!(e6.message.contains("参数过多"), "{e6}");
+        assert!(e6.message.message(crate::i18n::Lang::Zh).contains("参数过多"), "{e6}");
     }
 
     /// #120 TC-AC7-1：非 git 仓库 ⇒ 明确错误。
@@ -345,7 +303,7 @@ mod tests {
         let s = PathSandbox::new(d.path()).expect("沙箱");
         let e = execute(&s, p("status", &[])).expect_err("非仓库必报");
         assert_eq!(e.code, ToolErrorCode::NotFound);
-        assert!(e.message.contains("非 git 仓库"), "{e}");
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("非 git 仓库"), "{e}");
     }
 
     /// #120 TC-AC9-1：路径越界 ⇒ 沙箱拒绝。

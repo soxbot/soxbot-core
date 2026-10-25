@@ -14,7 +14,7 @@ use crate::prompt::ToolDef;
 use super::ToolOutput;
 use super::approval::{ApprovalGate, DenyBashGate};
 use super::bash_tool::{self, BashConfig};
-use super::error::{ToolError, ToolErrorCode};
+use super::error::{ForeignMessage, ToolError, ToolErrorCode, ToolErrorKind};
 use super::fs_tools::{self, EditParams, parse_params};
 use super::git_tool;
 use super::net_tools::{self, NetConfig};
@@ -50,6 +50,11 @@ pub struct ToolContext<'a> {
     /// `None` = 未接线 ⇒ **不响应取消**（既有调用点与测试行为不变）；`Some` ⇒ 取消即
     /// 整组终止子进程。类型用 `&'a AtomicBool`（非值），与 `AgentLoop::run(cancel)` 同源。
     pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    /// #169 T4-E：本次生效语言（工具错误文案的取词依据；AC-7「工具返回文本可切换」）。
+    ///
+    /// 按**值**携带（`Lang` 是 `Copy`）⇒ 既有 `new`/构造点全部不受影响（缺省 [`Lang::Zh`]，
+    /// 与迁移前的中文行为逐字节一致）。生产路径经 [`Self::with_lang`] 注入。
+    pub lang: crate::i18n::Lang,
 }
 
 impl<'a> ToolContext<'a> {
@@ -70,6 +75,7 @@ impl<'a> ToolContext<'a> {
             bg_registry: None,
             skills: None,
             cancel: None,
+            lang: crate::i18n::Lang::Zh,
         }
     }
 
@@ -117,6 +123,15 @@ impl<'a> ToolContext<'a> {
     #[must_use]
     pub fn with_cancel(mut self, cancel: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// #169 T4-E：注入生效语言（工具错误文案取词）。
+    ///
+    /// 未接线 ⇒ [`crate::i18n::Lang::Zh`]（迁移前行为，逐字节一致）。
+    #[must_use]
+    pub fn with_lang(mut self, lang: crate::i18n::Lang) -> Self {
+        self.lang = lang;
         self
     }
 }
@@ -337,6 +352,7 @@ fn exec_bash(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, 
         parse_params("bash", r#"{"command": "…"}"#, args)?,
         ctx.bash_config,
         ctx.cancel.unwrap_or(&NEVER_CANCEL),
+        ctx.lang,
     )
 }
 
@@ -348,27 +364,18 @@ fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
     let p: bash_tool::BashParams = parse_params("bash_bg", r#"{"command": "…"}"#, args)?;
     let cmd = p.command.trim();
     if cmd.is_empty() {
-        return Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            "command 不能为空",
-        ));
+        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::CommandEmpty));
     }
     // 复用 bash 审批（同一闸门：assess + approve_bash_assessed）。
     let assessment = crate::tools::bash_assess::assess_bash(cmd);
     match ctx.gate.approve_bash_assessed(cmd, &assessment) {
         crate::tools::approval::Decision::Deny { reason } => {
-            return Err(ToolError::new(
-                ToolErrorCode::BashDenied,
-                format!("bash_bg 执行被审批拒绝：{reason}"),
-            ));
+            return Err(ToolError::new(ToolErrorCode::BashDenied, ToolErrorKind::BashBgDenied { reason: reason.to_string() }));
         }
         crate::tools::approval::Decision::Allow => {}
     }
     let bg = ctx.bg_registry.ok_or_else(|| {
-        ToolError::new(
-            ToolErrorCode::BashFailed,
-            "bash_bg 工具需要 BgTaskRegistry（运行时未配置）",
-        )
+        ToolError::new(ToolErrorCode::BashFailed, ToolErrorKind::BashBgNeedsRegistry)
     })?;
     // #174 P0-4：`timeout?` 与 bash 同形（ADR-031 D1「schema 对齐 bash」）。
     let timeout = p.timeout.map(|secs| {
@@ -376,7 +383,7 @@ fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
     });
     let outcome = bg
         .register_with_timeout(cmd, timeout)
-        .map_err(|e| ToolError::new(ToolErrorCode::BashFailed, e))?;
+        .map_err(|e| ToolError::new(ToolErrorCode::BashFailed, ForeignMessage(e)))?;
     Ok(match outcome {
         crate::agent::bg_registry::RegisterOutcome::Started { task_id } => format!(
             "后台任务 {task_id} 已启动（完成时下一轮注入报告；工件存 bg-tasks/{task_id}.out）"
@@ -682,12 +689,7 @@ pub fn execute(
     if let Some(p) = ctx.role_policy
         && !p.allows(name)
     {
-        return Err(ToolError::new(
-            ToolErrorCode::ToolNotAllowed,
-            format!(
-                "角色未授权工具：{name}（被 tools_allow/tools_deny 拦截）——请换方案或调整角色策略"
-            ),
-        ));
+        return Err(ToolError::new(ToolErrorCode::ToolNotAllowed, ToolErrorKind::RoleNotAllowed { name: name.to_string() }));
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
         Some(t) => match t.exec_rich {
@@ -696,10 +698,7 @@ pub fn execute(
                 .map(ToolOutput::from)
                 .map(crate::tools::cap_tool_output),
         },
-        None => Err(ToolError::new(
-            ToolErrorCode::InvalidParams,
-            format!("未知工具：{name}——可用工具：{}", tool_names().join(" / ")),
-        )),
+        None => Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UnknownTool { name: name.to_string(), available: tool_names().join(" / ").to_string() })),
     }
 }
 
@@ -899,22 +898,22 @@ impl Registry {
     ) -> Result<ToolOutput, ToolError> {
         if name.starts_with("mcp_") {
             let Some(pool) = &self.mcp else {
-                return Err(ToolError::new(
-                    ToolErrorCode::InvalidParams,
-                    format!("MCP 未桥接（未提供 --mcp）：{name}"),
-                ));
+                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::McpNotBridged { name: name.to_string() }));
             };
             if !pool.has(name) {
-                return Err(ToolError::new(
-                    ToolErrorCode::InvalidParams,
-                    format!("未注册 MCP 工具：{name}"),
-                ));
+                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::McpToolNotRegistered { name: name.to_string() }));
             }
             return pool
                 .call(name, args)
                 .map(ToolOutput::from)
                 .map(crate::tools::cap_tool_output)
-                .map_err(|e| ToolError::new(ToolErrorCode::McpFailed, e.to_string()));
+                .map_err(|e| {
+                    // 外来体：MCP 错误已整链结构化（T4-A），这里取 zh 面（journal/机器可读面）。
+                    ToolError::new(
+                        ToolErrorCode::McpFailed,
+                        ForeignMessage(e.to_string()),
+                    )
+                });
         }
         execute(name, args, ctx)
     }
@@ -1019,7 +1018,7 @@ mod tests {
         )
         .expect_err("未知工具");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.contains("fs_read"), "{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "{err}");
     }
 
     /// 默认上下文 = DenyBash（fail-closed，裁定 #5）：bash 被拒，fs 不受影响。
@@ -1052,7 +1051,7 @@ mod tests {
         )
         .expect_err("坏参数");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.contains("fs_read"), "{err}");
+        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "{err}");
     }
 
     /// 分发全通路：其余 5 工具（fs_edit/fs_list/search_*）经 execute 直达实现。
@@ -1226,7 +1225,7 @@ mod tests {
                 other => panic!("表新增了未覆盖的工具：{other}"),
             };
             if let Err(e) = execute(t.name, &args, &c) {
-                assert!(!e.message.contains("未知工具"), "{} 未接分发：{e}", t.name);
+                assert!(!e.message.message(crate::i18n::Lang::Zh).contains("未知工具"), "{} 未接分发：{e}", t.name);
             }
         }
     }
@@ -1251,9 +1250,8 @@ mod tests {
         let err = execute("bash_bg", &serde_json::json!({"command": "echo x"}), &c3).unwrap_err();
         assert_eq!(err.code, ToolErrorCode::BashFailed);
         assert!(
-            err.message.contains("BgTaskRegistry"),
-            "提示 registry 未配置：{}",
-            err.message
+            err.message.message(crate::i18n::Lang::Zh).contains("BgTaskRegistry"),
+            "提示 registry 未配置：{err}"
         );
     }
 
@@ -1264,7 +1262,7 @@ mod tests {
         let cfg = BashConfig::default();
         let c = ctx(&s, &DenyBashGate, &cfg);
         let e = execute("no_such_tool_xyz", &serde_json::json!({}), &c).expect_err("未登记必拒");
-        assert!(e.message.contains("未知工具"), "{e}");
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("未知工具"), "{e}");
         assert_eq!(group_of("no_such_tool_xyz"), None);
     }
 
@@ -1415,7 +1413,7 @@ mod tests {
         let e = execute("bash", &serde_json::json!({"command": "echo hi"}), &c)
             .expect_err("未授权必拒");
         assert_eq!(e.code, ToolErrorCode::ToolNotAllowed);
-        assert!(e.message.contains("角色未授权"), "{e}");
+        assert!(e.message.message(crate::i18n::Lang::Zh).contains("角色未授权"), "{e}");
         // 已授权工具不受影响。
         let out = execute(
             "fs_write",
