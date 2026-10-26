@@ -194,8 +194,13 @@ mod tests {
     }
 
     /// #152 T3（AC-6）：Retrying ⇒ 提示行入流（不迁移 7 态；禁止静默重试）。
+    ///
+    /// ★ 必须持全局锁：断言的是 **zh 面**文案，而渲染经 `tui_style::lang()`
+    /// （全局态）。#169 T5-C 的守卫测试会用 `Lang::Ja`/`En` 渲染，并发改全局态
+    /// ⇒ 实测在 llvm-cov 全量并发下渲染出日文（`⟳ 2 回目の再試行：…`）导致红。
     #[test]
     fn retrying_translates_to_push_line() {
+        let _g = crate::tui_style::test_lock_globals();
         let a = translate_run_event(
             &RunEvent::Retrying {
                 attempt: 2,
