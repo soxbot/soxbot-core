@@ -395,7 +395,7 @@ fn resolve_advisor(
             eprintln!(
                 "{}",
                 soxbot_core::i18n::Key::RtRunAdvisorSelectFailed
-                    .render(lang, &[spec.as_str(), &e.message(lang)])
+                    .render(lang, &[spec, &e.message(lang)])
             );
             None
         }

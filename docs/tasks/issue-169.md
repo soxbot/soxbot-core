@@ -1776,3 +1776,17 @@ AC-10 守卫初版把 golden 写成**带 `{}` 的模板**，但 `Key::render` �
 
 `total 689 → 678`（runtime 133 → 122，**-11**）；`CATALOG_SIZE_FLOOR` 475 → **484**
 （实测 catalog 键数，+9）。self-test **8/8**。
+
+### 34.7 ★ 本批我自己引入的一个真实缺陷（改 clippy 时踩到）
+
+修 clippy `needless_borrow` 时，我把 `&spec` 改成 `spec.as_str()`——但 `spec` 是 `&str`
+（来自 `as_deref()`），`str::as_str()` 是 **unstable feature `str_as_str`**
+（rustc issue #130366）。后果：**`cargo llvm-cov` 直接编译失败**，`gate.sh coverage` 报
+`process didn't exit successfully … exit status: 101`。
+
+**这是真缺陷，不是测试偶发**：`cargo build` 会报 `E0658`，只是普通测试路径（`cargo test`）
+走了不同编译分支没暴露。修正为直接传 `spec`（`&[&str]` 里已是 `&str`，无需再借用），
+同时 clippy 新增警告仍为 **0**（对称 clean 对比 `comm -13` 为空）。
+
+教训：**clippy 的「去借用」建议在 `&str` 上不是等价改写**——`needless_borrow` 的
+help 文本给的是 `spec` 而不是 `spec.as_str()`；我误取了后者。
