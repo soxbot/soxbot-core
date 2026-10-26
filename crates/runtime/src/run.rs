@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::graph::RunGraph;
 use soxbot_core::agent::contract::format_contract;
+use soxbot_core::i18n::{Key, Lang};
 use soxbot_core::agent::{AgentLoop, RunOutcome};
 use soxbot_core::mcp::McpPool;
 use soxbot_core::prompt::{SkillLibrary, SkillRoots};
@@ -363,6 +364,14 @@ pub struct PromptOverrides {
 ///
 /// rank 配对校验在 CLI 侧（main.rs）做；此处只选模型，选择失败 ⇒ 不挂载 + stderr 告警（不静默）。
 /// 返回 `None` = 未配置或选择失败（= 现状 AC-11）。
+/// `run.rs` 诊断行的**单一输出点**（#169 T5-C）。
+///
+/// 把「按语言取词 + 写 stderr」收在一处：调用点只剩一行，
+/// 既压掉多行 `eprintln!` 的行数膨胀，也让这一处被测试直接覆盖。
+fn warn_line(key: Key, lang: Lang, args: &[&str]) {
+    eprintln!("{}", key.render(lang, args));
+}
+
 fn resolve_advisor(
     config: &Config,
     models: &soxbot_core::provider::config::ModelsConfig,
@@ -392,11 +401,7 @@ fn resolve_advisor(
     match r {
         Ok(a) => Some(a),
         Err(e) => {
-            eprintln!(
-                "{}",
-                soxbot_core::i18n::Key::RtRunAdvisorSelectFailed
-                    .render(lang, &[spec, &e.message(lang)])
-            );
+            warn_line(Key::RtRunAdvisorSelectFailed, lang, &[spec, &e.message(lang)]);
             None
         }
     }
@@ -674,10 +679,7 @@ pub fn run_once(
             match check_advisor_rank(&sel, &a) {
                 Ok(()) => Some(a),
                 Err(msg) => {
-                    eprintln!(
-                        "{}",
-                        soxbot_core::i18n::Key::RtRunAdvisorNotMounted.render(lang, &[&msg])
-                    );
+                    warn_line(Key::RtRunAdvisorNotMounted, lang, &[&msg]);
                     None
                 }
             }
@@ -791,10 +793,7 @@ pub fn run_once(
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
-            eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::RtRunJournalWriteFailed.render(lang, &[&n.to_string(), &meta.id])
-        );
+            warn_line(Key::RtRunJournalWriteFailed, lang, &[&n.to_string(), &meta.id]);
         }
     }
     // 助手侧落盘（#128a）：**模型原文**进会话记忆；契约只在 stdout 展示。
@@ -866,10 +865,7 @@ pub fn run_once_in_session(
             match check_advisor_rank(&sel, &a) {
                 Ok(()) => Some(a),
                 Err(msg) => {
-                    eprintln!(
-                        "{}",
-                        soxbot_core::i18n::Key::RtRunAdvisorNotMounted.render(lang, &[&msg])
-                    );
+                    warn_line(Key::RtRunAdvisorNotMounted, lang, &[&msg]);
                     None
                 }
             }
@@ -948,10 +944,7 @@ pub fn run_once_in_session(
                     result.est_tokens_after,
                     result.compact_cost_tokens,
                 ) {
-                    eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::RtRunCompactMarkWriteFailed.render(lang, &[&e.to_string()])
-        );
+                    warn_line(Key::RtRunCompactMarkWriteFailed, lang, &[&e.to_string()]);
                 }
                 compact_cost = result.compact_cost_tokens;
                 // 派发事件（Run 边界、run_with_history 调用前）。
@@ -970,10 +963,7 @@ pub fn run_once_in_session(
             }
             Err(e) => {
                 // fail-closed（R3）：压缩失败不降级为静默截断——提示用户。
-                eprintln!(
-                "{}",
-                soxbot_core::i18n::Key::RtRunCompactFailed.render(lang, &[&e.to_string()])
-            );
+                warn_line(Key::RtRunCompactFailed, lang, &[&e.to_string()]);
             }
         }
     }
@@ -1009,10 +999,7 @@ pub fn run_once_in_session(
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
-            eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::RtRunJournalWriteFailed.render(lang, &[&n.to_string(), session_id])
-        );
+            warn_line(Key::RtRunJournalWriteFailed, lang, &[&n.to_string(), session_id]);
         }
     }
     // 助手侧落盘（#128a）：同 `run_once` 单一真源。
@@ -1340,11 +1327,7 @@ pub fn advisor_for_view(
     let advisor = match r {
         Ok(a) => a,
         Err(e) => {
-            eprintln!(
-                "{}",
-                soxbot_core::i18n::Key::RtRunAdvisorSelectFailedView
-                    .render(lang, &[&spec, &e.message(lang)])
-            );
+            warn_line(Key::RtRunAdvisorSelectFailedView, lang, &[&spec, &e.message(lang)]);
             return None;
         }
     };
@@ -1355,10 +1338,7 @@ pub fn advisor_for_view(
     };
     let main = models.select(&mp, &mm, &env).ok()?;
     if let Err(reason) = check_advisor_rank(&main, &advisor) {
-        eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::RtRunAdvisorRejectedView.render(lang, &[&reason])
-        );
+        warn_line(Key::RtRunAdvisorRejectedView, lang, &[&reason]);
         return None;
     }
     Some(advisor)
@@ -1748,11 +1728,7 @@ pub fn run_once_with_prompt(
     };
     // 模型不支持推理 ⇒ 档位不生效：**显式告警**（ADR-018 教训：宁可吵，不静默假装已生效）。
     if !thinking.is_off() && !sel.caps.reasoning {
-        eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::RtRunThinkingTierInactive
-                .render(lang, &[&sel.model, thinking.as_str()])
-        );
+        warn_line(Key::RtRunThinkingTierInactive, lang, &[&sel.model, thinking.as_str()]);
     }
     let mut loop_ = AgentLoop::new(
         &prefix,
@@ -1841,11 +1817,7 @@ fn persist_turn(
         )
     };
     if let Err(e) = store.append_message(session_id, role, &text) {
-        eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::RtRunJournalTurnFailed
-                .render(soxbot_core::i18n::Lang::Zh, &[session_id, &e.to_string()])
-        );
+        warn_line(Key::RtRunJournalTurnFailed, Lang::Zh, &[session_id, &e.to_string()]);
     }
 }
 
@@ -5012,16 +4984,17 @@ mod t5c_tests {
         let cut = src.find("mod t5c_tests").unwrap_or(src.len());
         let prod = &src[..cut];
         assert!(
-            prod.contains("RtRunJournalTurnFailed\n                .render(soxbot_core::i18n::Lang::Zh"),
+            prod.contains("warn_line(Key::RtRunJournalTurnFailed, Lang::Zh,"),
             "persist_turn 的 journal 告警必须显式恒 zh（持久化面判例）"
         );
         // 反向对照：其余 10 处诊断行按 `lang` 走（不是恒 zh）
         let zh_count = prod.matches("RtRunJournalTurnFailed").count();
         assert_eq!(zh_count, 1, "RtRunJournalTurnFailed 只应在 persist_turn 一处");
-        let per_lang = prod.matches(".render(lang,").count();
+        // 反向对照：其余诊断行按 `lang` 取词（结构收缩后统一走 `warn_line(key, lang, args)`）
+        let per_lang = prod.matches("warn_line(").count() - 1; // 减去定义处
         assert!(
-            per_lang >= 8,
-            "其余诊断行必须按 lang 取词（实测 {per_lang} 处 < 8）"
+            per_lang >= 9,
+            "其余诊断行必须按 lang 取词（实测 {per_lang} 处 < 9）"
         );
     }
 
