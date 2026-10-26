@@ -17,12 +17,20 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=694
+total=689
 cli=246
 core=253
 protocol=6
-runtime=138
+runtime=133
 shell-tui=51
+#
+# 下行（棘轮下降）：Epic #169 T5-B（`installer.rs` npm 半翻译结构化）
+#   2026-10-25：total 694 → 689（runtime 138 → 133，-5）。
+#   迁移面：`NpmNameInvalid { why: String }` ⇒ `NpmNameInvalid { why: NpmNameWhy }`（5 变体）。
+#   `installer.rs::check_npm_name` 的 5 处中文 `&str` 载荷全部入表（`RtWhyNpm*` 键）。
+#   ★ 这是**真半翻译修复**（语种策略不变）：实测 en 面改前
+#     `invalid npm package name: 为空/超长(>214)/含非 ASCII` → 改后全英文。
+#   zh 面 6/6 用例实测逐字节不变（AC-10）。
 #
 # 下行（棘轮下降）：Epic #169 T5-A（`approval.rs` 16 行收回文案表）
 #   2026-10-25：total 710 → 694（core 269 → 253，-16）。

@@ -305,8 +305,8 @@ pub enum ConfigKind {
     },
     /// npm 包名非法。
     NpmNameInvalid {
-        /// 原因。
-        why: String,
+        /// 原因（**枚举而非中文串**，见 [`NpmNameWhy`]）。
+        why: NpmNameWhy,
     },
     /// 安装源缺前缀。
     InstallSourceNoPrefix {
@@ -604,7 +604,7 @@ impl ConfigKind {
             Self::InstallNameReserved { name } | Self::InstallNameInvalid { name } => {
                 vec![name.clone()]
             }
-            Self::NpmNameInvalid { why } => vec![why.clone()],
+            Self::NpmNameInvalid { why } => vec![why.message(soxbot_core::i18n::Lang::Zh)],
             Self::InstallSourceNoPrefix { raw } => vec![raw.clone()],
             Self::WalkDirFailed { dir, source } | Self::FileTypeFailed { path: dir, source } => {
                 vec![dir.clone(), source.clone()]
@@ -627,9 +627,52 @@ impl ConfigKind {
     /// 按语言渲染（**唯一取词入口**）。
     #[must_use]
     pub fn message(&self, lang: soxbot_core::i18n::Lang) -> String {
+        // #169 T5-B：`NpmNameInvalid.why` 是**结构化载荷**，必须按 `lang` 取词；
+        // 其余变体的载荷均为原样不译（路径/键名/数字/底层 reason），走 `args()`。
+        if let Self::NpmNameInvalid { why } = self {
+            use soxbot_core::i18n::Key;
+            return Key::RtCfgNpmNameInvalid.render(lang, &[&why.message(lang)]);
+        }
         let args = self.args();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.key().render(lang, &refs)
+    }
+}
+/// `RuntimeError::Config` 的 `NpmNameInvalid.why`（**枚举而非中文串**）。
+///
+/// # 为什么必须结构化（#169 T5-B）
+///
+/// 旧形态是 `why: String`，`installer.rs` 的 5 个构造点各自传中文 `&str` 字面量。
+/// 外层模板 `RtCfgNpmNameInvalid` 按语言取词后，`lang=en` 必然「英文模板 + 中文 why」——
+/// 实测确证：`invalid npm package name: 为空/超长(>214)/含非 ASCII`。
+///
+/// 载荷（段名 `part`）原样不译，只进 `args()`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NpmNameWhy {
+    /// 为空 / 超长(>214) / 含非 ASCII。
+    EmptyLongAscii,
+    /// `@scope` 形缺少 `/name` 段。
+    MissingNameSeg,
+    /// 存在空段。
+    EmptySeg,
+    /// 段以 `.` / `_` / `-` 开头（载荷：段名）。
+    LeadingPunct(String),
+    /// 段含 npm 名单之外字符（载荷：段名）。
+    BadChar(String),
+}
+
+impl NpmNameWhy {
+    /// 按语言渲染（**唯一取词入口**）。
+    #[must_use]
+    pub fn message(&self, lang: soxbot_core::i18n::Lang) -> String {
+        use soxbot_core::i18n::Key;
+        match self {
+            Self::EmptyLongAscii => Key::RtWhyNpmEmptyLongAscii.render(lang, &[]),
+            Self::MissingNameSeg => Key::RtWhyNpmMissingNameSeg.render(lang, &[]),
+            Self::EmptySeg => Key::RtWhyNpmEmptySeg.render(lang, &[]),
+            Self::LeadingPunct(part) => Key::RtWhyNpmLeadingPunct.render(lang, &[part]),
+            Self::BadChar(part) => Key::RtWhyNpmBadChar.render(lang, &[part]),
+        }
     }
 }
 
@@ -1106,7 +1149,9 @@ mod t4d_tests {
             ConfigKind::AtomicReplaceFailed { path: P.into(), source: P.into() },
             ConfigKind::InstallNameReserved { name: P.into() },
             ConfigKind::InstallNameInvalid { name: P.into() },
-            ConfigKind::NpmNameInvalid { why: P.into() },
+            ConfigKind::NpmNameInvalid {
+                why: NpmNameWhy::BadChar(P.into()),
+            },
             ConfigKind::InstallSourceNoPrefix { raw: P.into() },
             ConfigKind::PathSourceMissingDir,
             ConfigKind::GitUrlNotAllowed,
@@ -1229,5 +1274,101 @@ mod t4d_tests {
             | Key::RtCfgReadFileMissingInit
         )).count();
         assert_eq!(cfg_keys, 68, "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 68");
+    }
+
+    /// #169 T5-B：**每个 `NpmNameWhy` 三语可取词**，且 en/ja 面零 CJK / 零全角标点。
+    ///
+    /// ★ 变异验证：把任一 `en` 面写成中文（如 `RtWhyNpmEmptySeg.en = "存在空段"`）⇒ 本条红。
+    #[test]
+    fn t5b_npm_name_why_three_langs_no_cjk_in_en_ja() {
+        use soxbot_core::i18n::Lang;
+        let whys = vec![
+            NpmNameWhy::EmptyLongAscii,
+            NpmNameWhy::MissingNameSeg,
+            NpmNameWhy::EmptySeg,
+            NpmNameWhy::LeadingPunct(".bad".into()),
+            NpmNameWhy::BadChar("Abc".into()),
+        ];
+        for why in &whys {
+            for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+                assert!(
+                    !why.message(lang).is_empty(),
+                    "{why:?} 的 {lang:?} 面为空"
+                );
+            }
+            let en = why.message(Lang::En);
+            assert!(cjk(&en).is_none(), "{why:?} 的 en 面含汉字（半翻译）：{en}");
+            assert!(
+                !en.chars().any(|c| FULLWIDTH.contains(&c)),
+                "{why:?} 的 en 面含全角标点（半翻译）：{en}"
+            );
+            // ja 面**不做标点断言**：`：` `・` `「」` `（）` 都是日文合法标点，
+            // 拿「中文专用标点」判据会误伤（实测 `（…）` 是日语标准写法）。
+            // ja 是否正确由「与 zh 不同 + 非空」保证（见下一断言）。
+            let ja = why.message(Lang::Ja);
+            assert_ne!(ja, why.message(Lang::Zh), "{why:?} 的 ja 面照抄了 zh 面");
+        }
+    }
+
+    /// #169 T5-B：**AC-10 静态判据** —— zh 面逐字节等于迁移前实测 golden 值。
+    ///
+    /// golden 值来源：改前用探针跑 `check_npm_name` 的 6 个用例，由**编译器求值**打印
+    /// （非手工誊写）。改后 6/6 实测逐字节一致。
+    ///
+    /// ★ 变异验证：把任一 `zh` 面改一个字 ⇒ 本条红。
+    #[test]
+    fn t5b_npm_name_why_zh_byte_identical_to_pre_migration() {
+        use soxbot_core::i18n::Lang;
+        // golden 值 = 改前探针打印的 `RuntimeError::message(Zh)` 全文（含外层模板）。
+        let cases: Vec<(NpmNameWhy, &str)> = vec![
+            (
+                NpmNameWhy::EmptyLongAscii,
+                "config.json 无效：npm 包名非法：为空/超长(>214)/含非 ASCII",
+            ),
+            (
+                NpmNameWhy::MissingNameSeg,
+                "config.json 无效：npm 包名非法：@scope 形缺少 /name 段",
+            ),
+            (
+                NpmNameWhy::EmptySeg,
+                "config.json 无效：npm 包名非法：存在空段",
+            ),
+            (
+                NpmNameWhy::LeadingPunct(".bad".into()),
+                "config.json 无效：npm 包名非法：段「.bad」以 ./_- 开头",
+            ),
+            (
+                NpmNameWhy::BadChar("Abc".into()),
+                "config.json 无效：npm 包名非法：段「Abc」含 npm 名单之外字符（限小写字母/数字/._-）",
+            ),
+        ];
+        for (why, golden) in &cases {
+            let err = RuntimeError::config(ConfigKind::NpmNameInvalid { why: why.clone() });
+            let got = err.message(Lang::Zh);
+            assert_eq!(&got, golden, "zh 面漂移（AC-10 破坏）：{why:?}");
+        }
+    }
+
+    /// #169 T5-B：`NpmNameInvalid` 的 **en 面必须按 lang 取词**（不是只翻外层模板）。
+    ///
+    /// 这是本批要修的核心缺陷：改前 `en` 面是「英文模板 + 中文 why」。
+    ///
+    /// ★ 变异验证：让 `ConfigKind::message` 的 `NpmNameInvalid` 分支退回 `args()`
+    /// （即恒 zh 载荷）⇒ 本条红。
+    #[test]
+    fn t5b_npm_name_invalid_en_has_no_cjk_payload() {
+        use soxbot_core::i18n::Lang;
+        let e = ConfigKind::NpmNameInvalid {
+            why: NpmNameWhy::BadChar("Abc".into()),
+        };
+        let en = e.message(Lang::En);
+        assert!(
+            cjk(&en).is_none(),
+            "en 面含汉字（半翻译）：{en}"
+        );
+        assert!(en.contains("invalid npm package name"), "en 面缺外层模板：{en}");
+        assert!(en.contains("Abc"), "en 面丢了原样载荷：{en}");
+        // 反向对照：zh 面仍含汉字（证明断言非恒真、语种确实切换了）
+        assert!(cjk(&e.message(Lang::Zh)).is_some(), "zh 面不该无汉字");
     }
 }

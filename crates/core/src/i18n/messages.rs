@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 470;
+pub const CATALOG_SIZE_FLOOR: usize = 475;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -2676,6 +2676,31 @@ catalog! { Key:
         zh: "npm 包名非法：{}",
         en: "invalid npm package name: {}",
         ja: "npm パッケージ名が不正：{}"
+    },
+    RtWhyNpmEmptyLongAscii = {
+        zh: "为空/超长(>214)/含非 ASCII",
+        en: "empty, longer than 214, or contains non-ASCII characters",
+        ja: "空・214 文字超・非 ASCII 文字を含む"
+    },
+    RtWhyNpmMissingNameSeg = {
+        zh: "@scope 形缺少 /name 段",
+        en: "@scope form is missing the /name segment",
+        ja: "@scope 形式に /name セグメントがありません"
+    },
+    RtWhyNpmEmptySeg = {
+        zh: "存在空段",
+        en: "contains an empty segment",
+        ja: "空のセグメントがあります"
+    },
+    RtWhyNpmLeadingPunct = {
+        zh: "段「{}」以 ./_- 开头",
+        en: "segment \"{}\" starts with ./_-",
+        ja: "セグメント「{}」が ./_- で始まっています"
+    },
+    RtWhyNpmBadChar = {
+        zh: "段「{}」含 npm 名单之外字符（限小写字母/数字/._-）",
+        en: "segment \"{}\" contains characters outside the npm allowlist (allowed: lowercase letters/digits/._-)",
+        ja: "セグメント「{}」に npm 許容外の文字が含まれています（小文字英数字/._- のみ）"
     },
     RtCfgInstallSourceNoPrefix = {
         zh: "安装源「{}」缺少前缀——三源：path:<本地目录> | git:<https://…|git@…> | npm:<包名>",

@@ -12,7 +12,7 @@
 //!   供 `update --skills`（T3）按条重拉；
 //! - 技能标记：源目录必须含 `SKILL.md`（与 discover 扫描口径同源，缺之 fail-closed）。
 
-use crate::error::{ConfigKind, RuntimeError};
+use crate::error::{ConfigKind, NpmNameWhy, RuntimeError};
 use crate::paths::RuntimePaths;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -73,14 +73,15 @@ fn check_install_name(name: &str) -> Result<(), RuntimeError> {
 /// npm 包名值域（npm 规则子集）：可选 `@scope/` 前缀 + 名段 `[a-z0-9._-]`，段不得以
 /// `.` / `_` / `-` 开头，总长 ≤214（npm 上限），全 ASCII。
 fn check_npm_name(pkg: &str) -> Result<(), RuntimeError> {
-    let fail =
-        |why: &str| Err::<(), RuntimeError>(RuntimeError::config(ConfigKind::NpmNameInvalid { why: why.to_string() }));
+    let fail = |why: NpmNameWhy| {
+        Err::<(), RuntimeError>(RuntimeError::config(ConfigKind::NpmNameInvalid { why }))
+    };
     if pkg.is_empty() || pkg.len() > 214 || !pkg.is_ascii() {
-        return fail("为空/超长(>214)/含非 ASCII");
+        return fail(NpmNameWhy::EmptyLongAscii);
     }
     let parts: Vec<&str> = if let Some(rest) = pkg.strip_prefix('@') {
         let Some((scope, name)) = rest.split_once('/') else {
-            return fail("@scope 形缺少 /name 段");
+            return fail(NpmNameWhy::MissingNameSeg);
         };
         vec![scope, name]
     } else {
@@ -88,18 +89,16 @@ fn check_npm_name(pkg: &str) -> Result<(), RuntimeError> {
     };
     for part in &parts {
         if part.is_empty() {
-            return fail("存在空段");
+            return fail(NpmNameWhy::EmptySeg);
         }
         if part.starts_with(['.', '_', '-']) {
-            return fail(&format!("段「{part}」以 ./_- 开头"));
+            return fail(NpmNameWhy::LeadingPunct((*part).to_string()));
         }
         if !part
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
         {
-            return fail(&format!(
-                "段「{part}」含 npm 名单之外字符（限小写字母/数字/._-）"
-            ));
+            return fail(NpmNameWhy::BadChar((*part).to_string()));
         }
     }
     Ok(())
