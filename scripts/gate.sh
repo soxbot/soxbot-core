@@ -326,6 +326,15 @@ run_coverage() {
   html_log="$(gate_log coverage-html)"
   json_file="${out_dir}/coverage.raw.json"
   printf 'coverage: 排除清单有效正则 = [%s]（载体 scripts/coverage-ignore.txt；Issue #4 §4.4）\n' "${regex:-<空>}"
+  # **#169 T5-C 修（测量污染）**：`llvm-cov` 把 `target/llvm-cov-target/` 下**所有**
+  # profraw 合并进本次结果。若不清理，历次运行（含不同源码版本、变异实验）的残留会累积
+  # ⇒ 分母按并集膨胀、未覆盖行暴涨。实测：累积 591 个 profraw 时分母 99141 → 104881、
+  # 覆盖率被压到 **88.96%（假值）**；连跑两次即从 158 涨到 226。
+  # 清理 profraw/profdata ⇒ 每次测量只含本源码版本的本次运行（口径可复现）。
+  if ! find target/llvm-cov-target -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>&1; then
+    printf 'coverage: **fail-closed**：清理旧 profraw 失败（见上）→ FAIL\n'
+    return 1
+  fi
   # **#167 T2 单遍化**：只跑**一遍**测试（`--no-report` 产 fresh profraw），随后
   # `report` 两次读同一份 profdata 分别出 JSON 与 HTML。
   #
