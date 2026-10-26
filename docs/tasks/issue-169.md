@@ -1790,3 +1790,46 @@ AC-10 守卫初版把 golden 写成**带 `{}` 的模板**，但 `Key::render` �
 
 教训：**clippy 的「去借用」建议在 `&str` 上不是等价改写**——`needless_borrow` 的
 help 文本给的是 `spec` 而不是 `spec.as_str()`；我误取了后者。
+
+### 34.8 ★★ 本批最重要的发现：覆盖率测量被历史 profraw 污染（已修 `gate.sh`）
+
+**现象**：同一源码 `e49609d` 的覆盖率实测出现三个互相矛盾的值：
+
+| 次 | 分母 | 未覆盖 | 行覆盖率 |
+| --- | --- | --- | --- |
+| 1 | 99144 | 6973 | 94.93% |
+| 2 | 99144 | 6973 | 94.93% |
+| 3 | **104881** | **7386** | **94.87%** |
+| 4（清 profraw 后）| 99141 | **12714** | **88.96%** |
+
+**根因**：`llvm-cov` 把 `target/llvm-cov-target/` 下**所有** profraw 合并进本次结果。
+我前面做过多次变异实验与插桩测试，残留累积：
+
+- 连跑两次 `gate.sh coverage` ⇒ profraw **158 → 226**
+- 执行时曾观察到 **591 个** profraw（部分来自 10/26）
+
+不同源码版本的 profraw 合并 ⇒ 分母按**并集**膨胀 ⇒ 未覆盖行暴涨 ⇒ 覆盖率假值。
+
+**这不是理论推演**：第 4 行的 `88.96%` 就是清掉 profraw 但未清 profdata 的中间态实测值。
+
+**修法**（`scripts/gate.sh`）：`--no-report` 之前 `find … -delete` 清 `*.profraw` / `*.profdata`。
+
+**★ 修的过程中被 #167 的守卫当场抓到**：我第一版写
+`rm -f … 2>/dev/null || true`，`tc_obs_2_no_stderr_swallowed_for_build_tools` 直接报红：
+`334:rm -f target/llvm-cov-target/*.profraw … 2>/dev/null || true`。
+这正是 #167 S1「禁止吞 stderr」——我批判过的反模式自己又写了一遍。改为 `find -delete` +
+失败 `fail-closed return 1`，6/6 全绿。
+
+**验证**：连跑两次 ⇒ **94.97% / 94.96%**（一致）；同机同批基线（**同样先清干净**后测）
+= **94.94%** ⇒ 本批 **94.97%**，**AC-9 成立（+0.03pp 未降）**。
+
+**★ 测量纪律教训**：此前多批「同机同批基线」都在**未清 profraw** 的环境里测，
+那些数字互相不可比。本批起，覆盖率口径以「先清 profraw/profdata」为前提。
+
+### 34.9 另一处：`str_as_str` 不稳定特性（coverage 编译失败）
+
+修 clippy `needless_borrow` 时把 `&spec` 改成 `spec.as_str()`，但 `spec: &str`
+⇒ `str::as_str()` 是 **unstable `str_as_str`**（rustc issue #130366）⇒
+`cargo llvm-cov` 编译失败（`E0658`），`gate.sh coverage` 报 `exit status 101`。
+`cargo test` 走不同编译分支没暴露，**是 coverage 门禁抓到的**。
+改为直接传 `spec`（`&[&str]` 中已是 `&str`）。clippy 新增警告仍为 **0**。
