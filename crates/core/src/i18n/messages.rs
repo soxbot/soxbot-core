@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 475;
+pub const CATALOG_SIZE_FLOOR: usize = 484;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -2701,6 +2701,60 @@ catalog! { Key:
         zh: "段「{}」含 npm 名单之外字符（限小写字母/数字/._-）",
         en: "segment \"{}\" contains characters outside the npm allowlist (allowed: lowercase letters/digits/._-)",
         ja: "セグメント「{}」に npm 許容外の文字が含まれています（小文字英数字/._- のみ）"
+    },
+    /// `run.rs` 顾问模型选择失败（`eprintln!`，人类可读诊断面）。
+    RtRunAdvisorSelectFailed = {
+        zh: "⚠ 顾问模型「{}」选择失败：{}——未挂载（用 /advisor 换模型或 off）",
+        en: "⚠ advisor model \"{}\" failed to select: {} — not mounted (use /advisor to switch model, or off)",
+        ja: "⚠ アドバイザーモデル「{}」の選択に失敗：{}——未マウント（/advisor でモデル変更、または off）"
+    },
+    /// `run.rs` 顾问未挂载（rank 不满足）。
+    RtRunAdvisorNotMounted = {
+        zh: "⚠ {}——顾问未挂载（用 /advisor 换更强模型或 off）",
+        en: "⚠ {} — advisor not mounted (use /advisor to pick a stronger model, or off)",
+        ja: "⚠ {}——アドバイザー未マウント（/advisor でより強力なモデルに変更、または off）"
+    },
+    /// `run.rs` journal 落盘失败（带会话 id 占位符）。
+    RtRunJournalWriteFailed = {
+        zh: "⚠ journal：{} 条事件写盘失败（会话 {}）——不静默",
+        en: "⚠ journal: {} event(s) failed to write (session {}) — not silenced",
+        ja: "⚠ journal：{} 件のイベント書き込みに失敗（セッション {}）——黙って握りつぶしません"
+    },
+    /// `run.rs` 压缩标记落盘失败。
+    RtRunCompactMarkWriteFailed = {
+        zh: "⚠ 压缩标记落盘失败：{}——不静默",
+        en: "⚠ failed to persist the compaction marker: {} — not silenced",
+        ja: "⚠ 圧縮マーカーの永続化に失敗：{}——黙って握りつぶしません"
+    },
+    /// `run.rs` 上下文压缩失败。
+    RtRunCompactFailed = {
+        zh: "⚠ 上下文压缩失败：{}——请 /compact 手动重试或开新会话",
+        en: "⚠ context compaction failed: {} — retry manually with /compact or start a new session",
+        ja: "⚠ コンテキスト圧縮に失敗：{}——/compact で手動再試行するか、新しいセッションを開始してください"
+    },
+    /// `run.rs` 顾问模型选择失败（`/view-prompt` 面）。
+    RtRunAdvisorSelectFailedView = {
+        zh: "⚠ 顾问模型「{}」选择失败：{}——/view-prompt 未含顾问段",
+        en: "⚠ advisor model \"{}\" failed to select: {} — /view-prompt has no advisor section",
+        ja: "⚠ アドバイザーモデル「{}」の選択に失敗：{}——/view-prompt にアドバイザー節がありません"
+    },
+    /// `run.rs` 顾问拒挂载（`/view-prompt` 面，与实发一致）。
+    RtRunAdvisorRejectedView = {
+        zh: "⚠ {}——/view-prompt 未含顾问段（与实发一致：拒挂载）",
+        en: "⚠ {} — /view-prompt has no advisor section (consistent with the actual run: rejected)",
+        ja: "⚠ {}——/view-prompt にアドバイザー節がありません（実送信と同一：マウント拒否）"
+    },
+    /// `run.rs` 思考档位对本模型不生效（ADR-018 不静默）。
+    RtRunThinkingTierInactive = {
+        zh: "⚠ 模型「{}」不支持推理输出 ⇒ 档位「{}」本次不生效（不静默：ADR-018 教训）",
+        en: "⚠ model \"{}\" does not support reasoning output ⇒ tier \"{}\" is inactive for this run (not silenced: ADR-018 lesson)",
+        ja: "⚠ モデル「{}」は推論出力に未対応 ⇒ ティア「{}」は今回有効になりません（黙って握りつぶさない：ADR-018 の教訓）"
+    },
+    /// `run.rs` journal 本轮落盘失败（`persist_turn`）。
+    RtRunJournalTurnFailed = {
+        zh: "⚠ journal：本轮落盘失败（会话 {}）——{}",
+        en: "⚠ journal: this turn failed to persist (session {}) — {}",
+        ja: "⚠ journal：今回のターンの永続化に失敗（セッション {}）——{}"
     },
     RtCfgInstallSourceNoPrefix = {
         zh: "安装源「{}」缺少前缀——三源：path:<本地目录> | git:<https://…|git@…> | npm:<包名>",

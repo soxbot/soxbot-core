@@ -17,12 +17,20 @@
 #     边界：排除面**只限** crates/core/src/i18n/（目录级前缀，见脚本 CATALOG_DIRS），
 #     消费者文件里的中文照常计数（self-test ⑤ 双向守卫）。
 #   total 1230 → 1222（core 436 → 428：文案表 messages.rs 的 8 行据此出面；其余分项不变）。
-total=689
+total=678
 cli=246
 core=253
 protocol=6
-runtime=133
+runtime=122
 shell-tui=51
+#
+# 下行（棘轮下降）：Epic #169 T5-C（`run.rs` 11 处诊断行收回文案表）
+#   2026-10-25：total 689 → 678（runtime 133 → 122，-11）。
+#   迁移面：`run.rs` 11 处 `eprintln!` 人类可读诊断行 ⇒ 9 个 `RtRun*` 键
+#   （`RtRunJournalWriteFailed`/`RtRunAdvisorNotMounted` 各覆盖 2 处）。
+#   ★ 语种策略：10 处随 `lang`（人类可读诊断面）；`persist_turn` 1 处**恒 zh**
+#     （journal 落盘失败告警属持久化链，与 T4-B 判例一致）。
+#   zh 面 9/9 键实测逐字节等于 `git show HEAD` 原文（AC-10）。
 #
 # 下行（棘轮下降）：Epic #169 T5-B（`installer.rs` npm 半翻译结构化）
 #   2026-10-25：total 694 → 689（runtime 138 → 133，-5）。

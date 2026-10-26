@@ -1644,3 +1644,135 @@ M3/M4 证明：**AC-10 在本批用「静态逐字节」而非二进制 A/B** �
 取探针 golden 值时，我删探针的脚本先删了探针 2、却留下探针 1，导致测试数看起来「少了 1」。
 用 `git diff` 复核确认文件已回到 HEAD 后才发现：**测试数少 1 是因为探针 1 仍在**，
 而非真实测试被误删。结论：**「测试数变化」必须用 diff 复核，不能靠数目推断**。
+
+---
+
+## 33. T5-B：`installer.rs` npm 半翻译结构化（`NpmNameInvalid.why` → `NpmNameWhy`）
+
+### 33.1 现象（实测确证，非推断）
+
+改前实测（探针打印 `RuntimeError::message(En)`，6 个构造用例）：
+
+```
+en: config.json is invalid: invalid npm package name: 为空/超长(>214)/含非 ASCII
+                                  ↑ 英文模板 + 中文载荷 = 半翻译（§23.2 明禁）
+```
+
+根因：`ConfigKind::NpmNameInvalid { why: String }` 的 `why` 是我方**中文 `&str` 字面量**
+（`installer.rs::check_npm_name` 5 处）。T4-D 整链结构化时把 `why` 当作「载荷原样不译」
+漏掉了——但它不是外部数据，是我方模板。
+
+### 33.2 结构收紧（同 `ProtoKind` 判例）
+
+| 旧 | 新 |
+| --- | --- |
+| `NpmNameInvalid { why: String }` | `NpmNameInvalid { why: NpmNameWhy }` |
+
+`NpmNameWhy` 5 变体：`EmptyLongAscii` / `MissingNameSeg` / `EmptySeg` /
+`LeadingPunct(String)` / `BadChar(String)`（载荷 = 段名，原样不译）。
+
+- `NpmNameWhy::message(lang)` = 唯一取词入口
+- `ConfigKind::message` 增 `NpmNameInvalid` **特例分支**（按 `lang` 取 why）；
+  其余变体仍走 `args()`（载荷原样不译）
+- `args()` 保持恒 zh（`Display` 路径不受影响，AC-10 保护）
+- `installer.rs::check_npm_name` 的 `fail` 闭包签名 `&str` → `NpmNameWhy`
+
+新增 5 键：`RtWhyNpmEmptyLongAscii` / `RtWhyNpmMissingNameSeg` / `RtWhyNpmEmptySeg` /
+`RtWhyNpmLeadingPunct` / `RtWhyNpmBadChar`。
+
+### 33.3 AC-10（zh 面逐字节不变）
+
+golden 值来源：改前用探针跑 `check_npm_name` 的 6 个用例，由**编译器求值**打印（非手工誊写）。
+改后 6/6 实测逐字节一致。落为静态判据
+`t5b_npm_name_why_zh_byte_identical_to_pre_migration`（断言 `RuntimeError::message(Zh)` 全文，
+含外层 `config.json 无效：` 模板）。
+
+### 33.4 变异验证（3 条全有效）
+
+| 变异 | 结果 |
+| --- | --- |
+| M1 `RtWhyNpmEmptySeg.en` 写成中文 | ✅ `EmptySeg 的 en 面含汉字（半翻译）：存在空段` |
+| M2 `ConfigKind::message` 退回 `args()`（恒 zh 载荷） | ✅ `en 面含汉字（半翻译）：invalid npm package name: 段「Abc」含 npm 名单之外字符（…）`（**精确复现原缺陷**） |
+| M3 `RtWhyNpmLeadingPunct.zh` 改一字（`开头`→`起始`） | ✅ `zh 面漂移（AC-10 破坏）：LeadingPunct(".bad")` |
+
+### 33.5 我写错并被守卫当场抓住的两处
+
+1. **AC-10 golden 值多写了外层模板**：初版断言 `ConfigKind::message(Zh)`，但它**不含**
+   `config.json 无效：`（外层由 `RuntimeError::Config` 加）。守卫报
+   `left: "npm 包名非法：…"` vs `right: "config.json 无效：npm 包名非法：…"`。
+   修正为断言 `RuntimeError::message(Zh)`（= 用户真实可见文本），更贴 AC-10 本意。
+2. **ja 面标点断言过严**：初版把 `・`、`（`、`）` 当作「中文残留」判红——
+   实测 `セグメント「Abc」に npm 許容外の文字が含まれています（小文字英数字/._- のみ）`
+   里 `（）` 是**日语标准写法**。改为 ja 面只断言「与 zh 面不同 + 非空」，
+   不拿中文标点表误伤。
+
+### 33.6 棘轮与基线
+
+`total 694 → 689`（runtime 138 → 133，**-5**）；`CATALOG_SIZE_FLOOR` 470 → **475**
+（实测 `Key::ALL.len()`，+5）。self-test **8/8**。
+
+### 33.7 本批范围（业主裁定 A）
+
+| 块 | 行数 | 处理 |
+| --- | --- | --- |
+| `installer.rs` 半翻译 | 5 | ✅ 本批修（真缺陷） |
+| `run.rs` 11 处 `eprintln!` | 11 | ✅ **已在 T5-C 完成**（见 §34）|
+| `doctor` 27 / `config` 26 / `config_ops` 3 / `graph` 7 / `server` 6 | 69 | 登记「机器可读面恒 zh」，本批不动 |
+
+
+---
+
+## 34. T5-C：`run.rs` 11 处诊断行收回文案表
+
+### 34.1 精确取证（先纠正一个数字）
+
+T5-B 台账写「11 处 `eprintln!`」，但本轮我用**括号配对范围**判定（而非「向上找最近 eprintln」的启发式），
+实测确认 11 处，与 T5-B 数字一致。启发式只找到 3 处是**方法错误**，不是数字错误。
+
+11 处分布 6 个函数：
+
+| 函数 | 处数 | `lang` 来源 |
+| --- | --- | --- |
+| `resolve_advisor` | 1 | 新增 `resolve_lang(config.lang)` |
+| `run_once` | 2 | 同上 |
+| `run_once_in_session` | 4 | 同上 |
+| `advisor_for_view` | 2 | 同上 |
+| `run_once_with_prompt` | 1 | 已有 `lang` |
+| `persist_turn` | 1 | **无 `config`** ⇒ 显式 `Lang::Zh` |
+
+### 34.2 结构
+
+9 个键（11 处 ⇒ 9 键：`RtRunJournalWriteFailed` 覆盖 783/987 两处、
+`RtRunAdvisorNotMounted` 覆盖 669/853 两处）。
+
+**分面（有意，非遗漏）**：10 处随 `lang`（人类可读诊断面）；`persist_turn` 1 处**恒 zh**
+——它是 **journal 落盘失败**告警，属持久化链，与 T4-B 判例（持久化产物语种不得随 locale 变）一致。
+
+### 34.3 AC-10
+
+9 个键的 zh 面**逐字节**等于 `git show HEAD:crates/runtime/src/run.rs` 的原文
+（占位符命名差异 `{spec}`→`{}` 不算差异）。落为静态判据
+`t5c_run_diagnostics_zh_byte_identical_to_pre_migration`。
+
+### 34.4 变异验证（3 条，其中 1 条首轮存活）
+
+| 变异 | 结果 |
+| --- | --- |
+| M1 `RtRunCompactFailed.en` 写成中文 | ✅ `RtRunCompactFailed 的 en 面含汉字（半翻译）` |
+| M2 `RtRunCompactMarkWriteFailed.zh` 改一字 | ✅ `zh 面漂移（AC-10 破坏）：RtRunCompactMarkWriteFailed` |
+| M3 `persist_turn` 的 `Lang::Zh` 改 `Lang::En` | ❌ **首轮存活** ⇒ 补守卫后 ✅ |
+
+**M3 存活是本批最重要的自我发现**：`persist_turn` 的「恒 zh」只写在代码里，
+**没有任何断言锁住它**——即「语种策略」这一判据当时是假守卫。补
+`t5c_persist_turn_alert_is_always_zh`（断言生产区该处显式 `Lang::Zh`，且其余 8+ 处
+`.render(lang,`）后 M3 转红。
+
+### 34.5 一处我写错的守卫
+
+AC-10 守卫初版把 golden 写成**带 `{}` 的模板**，但 `Key::render` 是**实例化**占位符的，
+断言报 `left: "⚠ 顾问模型「p/m」选择失败：reason…"`。改为**实例化后的完整字符串**。
+
+### 34.6 棘轮与基线
+
+`total 689 → 678`（runtime 133 → 122，**-11**）；`CATALOG_SIZE_FLOOR` 475 → **484**
+（实测 catalog 键数，+9）。self-test **8/8**。

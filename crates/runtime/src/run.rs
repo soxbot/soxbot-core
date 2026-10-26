@@ -368,6 +368,8 @@ fn resolve_advisor(
     models: &soxbot_core::provider::config::ModelsConfig,
     overrides: &RunOverrides,
 ) -> Option<SelectedModel> {
+    // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let env = |name: &str| match &overrides.api_key {
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
@@ -390,7 +392,11 @@ fn resolve_advisor(
     match r {
         Ok(a) => Some(a),
         Err(e) => {
-            eprintln!("⚠ 顾问模型「{spec}」选择失败：{e}——未挂载（用 /advisor 换模型或 off）");
+            eprintln!(
+                "{}",
+                soxbot_core::i18n::Key::RtRunAdvisorSelectFailed
+                    .render(lang, &[spec.as_str(), &e.message(lang)])
+            );
             None
         }
     }
@@ -628,6 +634,8 @@ pub fn run_once(
     // CLI 面本次调用覆盖（#124 CLI-3；`Default` = 现状零变化）。
     overrides: &RunOverrides,
 ) -> Result<RunOnceOutcome, String> {
+    // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
@@ -666,7 +674,10 @@ pub fn run_once(
             match check_advisor_rank(&sel, &a) {
                 Ok(()) => Some(a),
                 Err(msg) => {
-                    eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
+                    eprintln!(
+                        "{}",
+                        soxbot_core::i18n::Key::RtRunAdvisorNotMounted.render(lang, &[&msg])
+                    );
                     None
                 }
             }
@@ -780,7 +791,10 @@ pub fn run_once(
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
-            eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {}）——不静默", meta.id);
+            eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RtRunJournalWriteFailed.render(lang, &[&n.to_string(), &meta.id])
+        );
         }
     }
     // 助手侧落盘（#128a）：**模型原文**进会话记忆；契约只在 stdout 展示。
@@ -815,6 +829,8 @@ pub fn run_once_in_session(
     // CLI 面本次调用覆盖（#124 CLI-3；同 run_once）。
     overrides: &RunOverrides,
 ) -> Result<RunOnceOutcome, String> {
+    // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| format!("models.json 加载失败：{e}"))?;
     let env = |name: &str| match &overrides.api_key {
@@ -850,7 +866,10 @@ pub fn run_once_in_session(
             match check_advisor_rank(&sel, &a) {
                 Ok(()) => Some(a),
                 Err(msg) => {
-                    eprintln!("⚠ {msg}——顾问未挂载（用 /advisor 换更强模型或 off）");
+                    eprintln!(
+                        "{}",
+                        soxbot_core::i18n::Key::RtRunAdvisorNotMounted.render(lang, &[&msg])
+                    );
                     None
                 }
             }
@@ -929,7 +948,10 @@ pub fn run_once_in_session(
                     result.est_tokens_after,
                     result.compact_cost_tokens,
                 ) {
-                    eprintln!("⚠ 压缩标记落盘失败：{e}——不静默");
+                    eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RtRunCompactMarkWriteFailed.render(lang, &[&e.to_string()])
+        );
                 }
                 compact_cost = result.compact_cost_tokens;
                 // 派发事件（Run 边界、run_with_history 调用前）。
@@ -948,7 +970,10 @@ pub fn run_once_in_session(
             }
             Err(e) => {
                 // fail-closed（R3）：压缩失败不降级为静默截断——提示用户。
-                eprintln!("⚠ 上下文压缩失败：{e}——请 /compact 手动重试或开新会话");
+                eprintln!(
+                "{}",
+                soxbot_core::i18n::Key::RtRunCompactFailed.render(lang, &[&e.to_string()])
+            );
             }
         }
     }
@@ -984,7 +1009,10 @@ pub fn run_once_in_session(
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
-            eprintln!("⚠ journal：{n} 条事件写盘失败（会话 {session_id}）——不静默");
+            eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RtRunJournalWriteFailed.render(lang, &[&n.to_string(), session_id])
+        );
         }
     }
     // 助手侧落盘（#128a）：同 `run_once` 单一真源。
@@ -1291,6 +1319,8 @@ pub fn advisor_for_view(
     advisor_flag: Option<&str>,
     main_spec: &str,
 ) -> Option<SelectedModel> {
+    // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let models = ModelsConfig::load(&paths.root().join("models.json")).ok()?;
     let spec = advisor_flag
         .map(str::to_string)
@@ -1310,7 +1340,11 @@ pub fn advisor_for_view(
     let advisor = match r {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("⚠ 顾问模型「{spec}」选择失败：{e}——/view-prompt 未含顾问段");
+            eprintln!(
+                "{}",
+                soxbot_core::i18n::Key::RtRunAdvisorSelectFailedView
+                    .render(lang, &[&spec, &e.message(lang)])
+            );
             return None;
         }
     };
@@ -1321,7 +1355,10 @@ pub fn advisor_for_view(
     };
     let main = models.select(&mp, &mm, &env).ok()?;
     if let Err(reason) = check_advisor_rank(&main, &advisor) {
-        eprintln!("⚠ {reason}——/view-prompt 未含顾问段（与实发一致：拒挂载）");
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RtRunAdvisorRejectedView.render(lang, &[&reason])
+        );
         return None;
     }
     Some(advisor)
@@ -1712,9 +1749,9 @@ pub fn run_once_with_prompt(
     // 模型不支持推理 ⇒ 档位不生效：**显式告警**（ADR-018 教训：宁可吵，不静默假装已生效）。
     if !thinking.is_off() && !sel.caps.reasoning {
         eprintln!(
-            "⚠ 模型「{}」不支持推理输出 ⇒ 档位「{}」本次不生效（不静默：ADR-018 教训）",
-            sel.model,
-            thinking.as_str()
+            "{}",
+            soxbot_core::i18n::Key::RtRunThinkingTierInactive
+                .render(lang, &[&sel.model, thinking.as_str()])
         );
     }
     let mut loop_ = AgentLoop::new(
@@ -1804,7 +1841,11 @@ fn persist_turn(
         )
     };
     if let Err(e) = store.append_message(session_id, role, &text) {
-        eprintln!("⚠ journal：本轮落盘失败（会话 {session_id}）——{e}");
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RtRunJournalTurnFailed
+                .render(soxbot_core::i18n::Lang::Zh, &[session_id, &e.to_string()])
+        );
     }
 }
 
@@ -4875,5 +4916,152 @@ mod i165_tests {
             "事件行须落 bg.task.finished：{raw}"
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[cfg(test)]
+mod t5c_tests {
+    //! #169 T5-C：`run.rs` 诊断行（`eprintln!`）收回文案表。
+    //!
+    //! 11 处人类可读诊断行 ⇒ 9 个键（`RtRun*`），其中报告/journal 两条共用
+    //! `RtRunJournalWriteFailed`、顾问未挂载两条共用 `RtRunAdvisorNotMounted`。
+
+    use soxbot_core::i18n::{Key, Lang};
+
+    fn cjk(s: &str) -> Option<char> {
+        s.chars().find(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+    }
+
+    const FULLWIDTH: &[char] = &[
+        '：', '；', '，', '。', '、', '！', '？', '（', '）', '「', '」', '『', '』', '【', '】',
+    ];
+
+    /// **AC-10 静态判据**：zh 面逐字节等于迁移前源码原文。
+    ///
+    /// 期望值照抄 `git show HEAD:crates/runtime/src/run.rs` 的 `eprintln!` 字面量
+    /// （占位符命名不同不算差异，载荷类型一致）。
+    ///
+    /// ★ 变异验证：把任一 `zh` 面改一个字 ⇒ 本条红。
+    #[test]
+    fn t5c_run_diagnostics_zh_byte_identical_to_pre_migration() {
+        let cases: Vec<(Key, &[&str], &str)> = vec![
+            (
+                Key::RtRunAdvisorSelectFailed,
+                &["p/m", "reason"],
+                "⚠ 顾问模型「p/m」选择失败：reason——未挂载（用 /advisor 换模型或 off）",
+            ),
+            (
+                Key::RtRunAdvisorNotMounted,
+                &["msg"],
+                "⚠ msg——顾问未挂载（用 /advisor 换更强模型或 off）",
+            ),
+            (
+                Key::RtRunJournalWriteFailed,
+                &["3", "s1"],
+                "⚠ journal：3 条事件写盘失败（会话 s1）——不静默",
+            ),
+            (
+                Key::RtRunCompactMarkWriteFailed,
+                &["e"],
+                "⚠ 压缩标记落盘失败：e——不静默",
+            ),
+            (
+                Key::RtRunCompactFailed,
+                &["e"],
+                "⚠ 上下文压缩失败：e——请 /compact 手动重试或开新会话",
+            ),
+            (
+                Key::RtRunAdvisorSelectFailedView,
+                &["p/m", "reason"],
+                "⚠ 顾问模型「p/m」选择失败：reason——/view-prompt 未含顾问段",
+            ),
+            (
+                Key::RtRunAdvisorRejectedView,
+                &["reason"],
+                "⚠ reason——/view-prompt 未含顾问段（与实发一致：拒挂载）",
+            ),
+            (
+                Key::RtRunThinkingTierInactive,
+                &["m1", "high"],
+                "⚠ 模型「m1」不支持推理输出 ⇒ 档位「high」本次不生效（不静默：ADR-018 教训）",
+            ),
+            (
+                Key::RtRunJournalTurnFailed,
+                &["s1", "io"],
+                "⚠ journal：本轮落盘失败（会话 s1）——io",
+            ),
+        ];
+        assert_eq!(cases.len(), 9, "本批共 9 个 RtRun* 键");
+        for (key, args, golden) in &cases {
+            let got = key.render(Lang::Zh, args);
+            assert_eq!(&got, golden, "zh 面漂移（AC-10 破坏）：{key:?}");
+        }
+    }
+
+    /// `persist_turn` 的 journal 告警**恒 zh**（持久化面判例，与 T4-B 一致）。
+    ///
+    /// 该处 `eprintln!` 伴随 **journal 落盘失败**——属持久化链的诊断输出，
+    /// 语种若随 locale 变会与落盘产物语种不一致（T4-B 判例：`report.last_retry_reason`
+    /// 与 journal 落盘恒 zh）。故显式 `Lang::Zh`，不随 `lang` 走。
+    ///
+    /// ★ 变异验证：把 `.render(Lang::Zh, …)` 改成 `Lang::En` ⇒ 本条红。
+    #[test]
+    fn t5c_persist_turn_alert_is_always_zh() {
+        let src = include_str!("run.rs");
+        // 只取生产区（去掉测试模块之后的部分），避免测试自身文本命中
+        let cut = src.find("mod t5c_tests").unwrap_or(src.len());
+        let prod = &src[..cut];
+        assert!(
+            prod.contains("RtRunJournalTurnFailed\n                .render(soxbot_core::i18n::Lang::Zh"),
+            "persist_turn 的 journal 告警必须显式恒 zh（持久化面判例）"
+        );
+        // 反向对照：其余 10 处诊断行按 `lang` 走（不是恒 zh）
+        let zh_count = prod.matches("RtRunJournalTurnFailed").count();
+        assert_eq!(zh_count, 1, "RtRunJournalTurnFailed 只应在 persist_turn 一处");
+        let per_lang = prod.matches(".render(lang,").count();
+        assert!(
+            per_lang >= 8,
+            "其余诊断行必须按 lang 取词（实测 {per_lang} 处 < 8）"
+        );
+    }
+
+    /// **三语可取词**：每个 `RtRun*` 键 en 面零 CJK / 零全角标点，ja 面非空且异于 zh。
+    ///
+    /// ★ 变异验证：把任一 `en` 面写成中文 ⇒ 本条红。
+    #[test]
+    fn t5c_run_diagnostic_keys_three_langs_no_cjk_in_en() {
+        let keys = [
+            Key::RtRunAdvisorSelectFailed,
+            Key::RtRunAdvisorNotMounted,
+            Key::RtRunJournalWriteFailed,
+            Key::RtRunCompactMarkWriteFailed,
+            Key::RtRunCompactFailed,
+            Key::RtRunAdvisorSelectFailedView,
+            Key::RtRunAdvisorRejectedView,
+            Key::RtRunThinkingTierInactive,
+            Key::RtRunJournalTurnFailed,
+        ];
+        for key in keys {
+            // 占位符数量由各键自身决定：用足够多的同一载荷（arity 会断言）
+            let n = key.arity();
+            let args: Vec<&str> = (0..n).map(|_| "X").collect();
+            for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+                assert!(
+                    !key.render(lang, &args).is_empty(),
+                    "{key:?} 的 {lang:?} 面为空"
+                );
+            }
+            let en = key.render(Lang::En, &args);
+            assert!(cjk(&en).is_none(), "{key:?} 的 en 面含汉字（半翻译）：{en}");
+            assert!(
+                !en.chars().any(|c| FULLWIDTH.contains(&c)),
+                "{key:?} 的 en 面含全角标点（半翻译）：{en}"
+            );
+            assert_ne!(
+                key.render(Lang::Ja, &args),
+                key.render(Lang::Zh, &args),
+                "{key:?} 的 ja 面照抄了 zh 面"
+            );
+        }
     }
 }
