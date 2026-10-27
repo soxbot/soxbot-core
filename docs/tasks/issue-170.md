@@ -1,0 +1,239 @@
+# chore(tests): 测试收敛与有效测试补强 —— 门禁分层 + 盲区补测
+
+## 1. 背景与目标
+
+### 现状（实测数据，测量时点 = `b0dd083`）
+
+| 项 | 实测 |
+| --- | --- |
+| workspace 测试总量 | 1454 passed / 0 failed，20 个测试目标 |
+| unit 全量耗时 | 约 1–2 分钟（core 10s / runtime 8s / cli 3.8s，并行） |
+| coverage（插桩） | 约 15 分钟 |
+| negative（全量负例回放） | 约 18 分钟（**内部再跑一遍 gate.sh all，含 coverage**） |
+| 行覆盖率 | 95.02% |
+
+### 问题
+
+**问题一：迭代反馈慢，根因不是测试多，是同一批测试被跑了 2–3 遍。**
+典型路径：unit 跑一遍 → coverage 插桩再跑一遍 → negative 内部又跑一遍 gate all。
+每批改动的门禁成本约 35 分钟，与改动量无关。
+
+**问题二：行覆盖率 95% 与「测得好」几乎不相关。**
+在 #169 i18n 迁移（12+ 批）中，行覆盖率全程未跌破 95%，但下列真实缺陷**没有一个被覆盖率抓到**：
+
+| 缺陷 | 逃逸原因 | 抓到的手段 |
+| --- | --- | --- |
+| 全局 `Lang` 竞态（测试渲染出日文） | 覆盖率只管行是否执行 | 确定性探针 + 逐字符比对 |
+| profraw 累积污染测量（同一源码测出 88.96% / 94.93% / 94.99%） | 覆盖率判据自身被污染 | 同机同批基线对比 + 受控 A/B |
+| `strip_frontmatter` off-by-one（闭合 `---` 残留正文） | 分支被执行，只是断言不严 | 字节偏移机械重算 |
+| 压缩行重复前缀 | 断言只查「包含」不查「逐字节」 | 逐字节 A/B |
+| `notices` 从未上屏 | 断言打在错误的层 | 变异验证 |
+
+**问题三：异常路径与泄漏缺少系统手段。**
+miss 高度集中在错误分支；缓存只测「失效」不测「回收」；无界增长无守卫。
+
+### 目标（可量化）
+
+1. 轻轨单批门禁反馈 **1–2 分钟**；推送前 **5–8 分钟**；每日/Epic 收口全量。
+2. 建立 6 类**行覆盖率之外**的判据，每类可机械判定、可变异验证。
+3. 错误路径未覆盖行**可自动点名**（不再依赖手工 `llvm-cov show`）。
+4. 内存无界增长**可被守卫**（计数分配器 + 缓存上界断言）。
+
+### 非目标
+
+- 不放宽任何既有门禁判据（R3）：coverage 95%、negative 196/0/0 等阈值一律不动。
+- 不引入 CI / GitHub Actions（R1 铁律）——分层轨道只能靠 `classify-change.sh` 的选择逻辑实现。
+- 不动 `tui_session.rs`（#112 协调区，业主裁定 T6 之后才动）。
+- 不动 `shell-tui` 51 + `protocol` 6 行（依赖方向架构裁定未决）。
+- 不推翻 ADR-037 已接受的「编译期无调用点检查」缺口——本 Issue 的 M4/M6 缓解它，不推翻该 ADR。
+
+## 2. 范围
+
+### In scope
+
+- `scripts/classify-change.sh` 的门禁选择逻辑（negative 触发面收窄）。
+- `scripts/negative-tests.sh` 内部复用已产出的 coverage JSON（缺失则 fail-closed）。
+- 渲染层黄金快照设施 + 缓存性质测试。
+- 工具注册表驱动的契约矩阵测试。
+- 计数分配器（测试专用 `GlobalAlloc`）、缓存上界断言、长会话 RSS 采样。
+- 覆盖债务报告脚本（从 coverage JSON 提取错误路径未覆盖行）。
+- no-panic 模糊测试（decode 图像解析 / markdown / 协议帧）。
+- 错误注入缝（store/provider 层「第 N 次写失败」，`cfg(test)` 限定）。
+
+### Out of scope
+
+见「非目标」。
+
+## 3. 验收标准（AC）
+
+| AC | 场景 | Given | When | Then |
+| --- | --- | --- | --- | --- |
+| AC-1 | 门禁分层生效 | 一次仅改 `crates/**/src/**` 的典型批次 | 跑 `scripts/classify-change.sh` | 判定集合**不含** `negative`；`scripts/**` 变更时**必含** `negative`；Epic 收口流程**必跑** `negative` |
+| AC-2 | negative 提速 | 已有 coverage JSON 的提交 | 跑 `scripts/negative-tests.sh` | 复用该 JSON，**不重新执行 coverage**；总耗时 18min → **≤ 6min**（实测留证） |
+| AC-3 | coverage 复用 fail-closed | 提交**无** coverage JSON | 跑 `scripts/negative-tests.sh` | **必须**真实执行 coverage 或**显式失败**，**禁止**静默跳过（既有 `not_implemented` 语义不适用） |
+| AC-4 | 墙钟断言迁出 | 检索 unit 测试中的时间阈值断言 | `grep` 全量 unit 测试 | 命中数 = 0（性能断言移至 perf 门禁；单测只留**操作计数**断言） |
+| AC-5 | 竞态治理 | 连续 30 次全量 unit | `cargo test --workspace` × 30 | 零假红（基线：干净环境 10 次内 1–3 次假红） |
+| AC-6 | 渲染快照 | 固定输入（文档状态 + 宽度 + 主题 + 语言） | 渲染 | 输出与黄金文件**逐字节相同**；黄金文件只能经**显式重生成命令**更新，禁止静默更新 |
+| AC-7 | 缓存性质 | 缓存命中 / 冷渲染 / 任一失效键变化 | 渲染 | 命中输出 == 冷渲染输出（逐字节）；任一失效键变化 ⇒ 相关输出**必变** |
+| AC-8 | 工具契约矩阵 | 全部注册工具 × {合法参数, 非法参数, 超时, 取消} | 跑矩阵 | 断言 `ToolOutput` 形状 + `ToolErrorKind` 变体；**新注册工具而矩阵无对应行 ⇒ 测试红**（注册表自动驱动） |
+| AC-9 | 内存守卫 | N 轮「会话→压缩→渲染」循环 | 跑测试 | 末 K 轮分配增量 ≈ 0（计数分配器）；缓存尺寸有界（20 宽度 × 1000 次）；**故意注入泄漏 ⇒ 测试红**（变异验证） |
+| AC-10 | 覆盖债务报告 | 一份 coverage JSON | 跑报告脚本 | 输出「错误路径未覆盖行」点名清单（含文件:行 + 错误路径类型），可入台账 |
+| AC-11 | no-panic 模糊 | decode / markdown / 协议帧三个解析面 | 本地 nightly 随机输入 | 每目标 ≥10 分钟零 panic；复现命令记录入 README |
+| AC-12 | 错误注入缝 | 注入「第 N 次写失败」 | 跑灾难路径测试 | journal 写失败 / provider 断流等路径**被真实走亮**（对应未覆盖行清零） |
+
+## 4. 设计
+
+### 4.1 门禁分层架构
+
+```mermaid
+flowchart TD
+    A[源码改动] --> B[scripts/classify-change.sh<br/>机械选择受影响门禁]
+    B --> C{改动路径}
+    C -->|crates/**/src/**| D[轻轨：unit + i18n + locale-robust<br/>约 1-2 分钟]
+    C -->|scripts/**| E[必含 negative<br/>约 3-6 分钟（复用 coverage JSON）]
+    C -->|Epic 收口 / 发布批次| F[全量：gate.sh all + negative<br/>约 30-40 分钟]
+    D --> G[提交 + fastlane 记账]
+    E --> G
+    F --> G
+    G --> H[推送前：unit 全量 + coverage 单遍<br/>约 5-8 分钟]
+
+    style D fill:#90EE90
+    style E fill:#FFD700
+    style F fill:#FFB6C1
+```
+
+分层只改**选择逻辑**，不新增门禁、不改既有判据（R3：轻轨不新增门禁进 `GATES_ALL`，`EXPECTED_GATE_COUNT=10` 保持）。
+
+### 4.2 effective 判据的 6 层覆盖
+
+```mermaid
+flowchart LR
+    subgraph 旧[行覆盖率管不了的]
+        A1[全局态竞态] --> A6[行为断言]
+        A2[测量污染] --> A5[同批基线对比]
+        A3[断言不严] --> A6
+        A4[分层错误] --> A2[覆盖债务报告]
+    end
+    subgraph 新[本 Issue 新增 6 层]
+        B1[快照：渲染逐字节] --> B6
+        B2[性质：缓存不变式] --> B6
+        B3[矩阵：工具契约] --> B6
+        B4[计数分配器 + 上界] --> B6
+        B5[模糊：no-panic] --> B6
+        B6[变异验证：假守卫检测]
+    end
+    style B6 fill:#90EE90
+```
+
+**变异验证是这 6 层的共同验收手段**：每条新判据都必须证明「去掉修复后会红」。假守卫比没有守卫更糟（R3）。
+
+### 4.3 关键接口契约
+
+```rust
+// 计数分配器（测试专用，cfg(test) 限定）
+pub struct CountingAlloc;
+static ALLOC_COUNT: AtomicU64;
+impl GlobalAlloc for CountingAlloc {
+    // alloc/dealloc/realloc 计数
+}
+
+// 覆盖债务提取（从 coverage JSON）
+pub struct UncoveredErrorPath {
+    pub file: String,
+    pub line: u32,
+    pub kind: ErrorPathKind, // MapErr | ErrArm | UnwrapOr | Other
+}
+
+// 工具契约矩阵（注册表驱动，无手工清单）
+pub trait ToolContractCase {
+    fn tool_name(&self) -> &str;
+    fn params(&self) -> serde_json::Value;
+    fn expect(&self) -> ContractExpect;
+}
+```
+
+### 4.4 边界与异常
+
+- **AC-3 fail-closed**：negative 无 coverage JSON 时不得跳过，须真实执行或显式失败。禁止「not_implemented」借道（R3：`failed=1` 不得记成 `not_implemented=1`）。
+- **AC-6 快照维护**：i18n 剩余 246 行迁移会使快照重生成一轮——属预期成本，但必须「显式重生成 + 人工审阅」。
+- **AC-9 计数分配器**：单测并行执行时计数不准 → 该测试须独占（`--test-threads=1`）或按测试串行段执行。
+- **AC-12 注入缝污染**：注入点必须 `cfg(test)` 限定，不得进入生产构建面。
+
+## 5. 测试计划
+
+| TC | 对应 AC | 门禁类型 | 前置条件 | 步骤 | 期望结果 |
+| --- | --- | --- | --- | --- | --- |
+| TC-M1-1 | AC-1 | 功能 | 干净树 | 改 `crates/**` 跑 `classify-change.sh` | 判定集合不含 `negative` |
+| TC-M1-2 | AC-1 | 功能 | 干净树 | 改 `scripts/**` 跑 `classify-change.sh` | 判定集合**含** `negative` |
+| TC-M1-3 | AC-1 | 变异 | — | 摘除「scripts/** ⇒ negative」分支 | 判定集合不含 `negative` ⇒ **红** |
+| TC-M2-1 | AC-2 | 性能 | 有 coverage JSON | 跑 `negative-tests.sh` 计时 | ≤ 6 分钟；日志显示复用而非重跑 |
+| TC-M2-2 | AC-3 | 变异 | 无 coverage JSON | 跑 `negative-tests.sh` | 显式失败（非跳过、非 not_implemented） |
+| TC-M2-3 | AC-2 | 变异 | 有 coverage JSON | 破坏 JSON 使其不可用 | fail-closed ⇒ 红 |
+| TC-M3-1 | AC-4 | 功能 | — | `grep` unit 测试时间阈值 | 命中数 = 0 |
+| TC-M3-2 | AC-5 | 稳定性 | 干净树 | 全量 unit × 30 | 零假红 |
+| TC-M4-1 | AC-6 | 功能 | 有黄金文件 | 渲染固定输入 | 逐字节相同 |
+| TC-M4-2 | AC-6 | 变异 | — | 改 1 字符渲染输出 | 红 |
+| TC-M4-3 | AC-7 | 性质 | — | 缓存命中 vs 冷渲染 | 逐字节相同 |
+| TC-M4-4 | AC-7 | 变异 | — | 破坏失效键逻辑 | 红 |
+| TC-M5-1 | AC-8 | 功能 | — | 跑契约矩阵 | 全注册工具有对应行 |
+| TC-M5-2 | AC-8 | 变异 | — | 注册一个新工具 | **红**（矩阵未含） |
+| TC-M6-1 | AC-9 | 性能 | — | N 轮循环 | 末 K 轮分配增量 ≈ 0；缓存尺寸有界 |
+| TC-M6-2 | AC-9 | 变异 | — | 故意注入泄漏 | 红 |
+| TC-M7-1 | AC-10 | 功能 | 有 coverage JSON | 跑报告脚本 | 输出点名清单 |
+| TC-M7-2 | AC-10 | 变异 | — | 篡改 JSON 使错误路径丢失 | 红（漏报即红） |
+| TC-M8-1 | AC-11 | 稳定性 | nightly | 三个解析面各 ≥10min | 零 panic |
+| TC-M8-2 | AC-12 | 功能 | — | 注入写失败 | 灾难路径被走亮 |
+| TC-M8-3 | AC-12 | 变异 | — | 摘除注入点 | 红 |
+
+覆盖率要求：单元测试 ≥ 95%（不降）。
+
+**TC 编号空闲核验**：`TC-M1-` … `TC-M8-` 三处字面级盘点（仓库全文 / 全部 Issue 正文 / 全部 PR 正文）**均 0 命中**，已核空闲。盘点命令与结果见任务台账 `docs/tasks/issue-170.md`。
+
+## 6. 任务拆分
+
+| Task | 内容 | 依赖 | 产出 | 验收 |
+| --- | --- | --- | --- | --- |
+| M1 | `classify-change.sh` negative 触发面收窄 | — | 脚本改动 + 审计表回写 | TC-M1-1..3 |
+| M2 | negative 内部复用 coverage JSON | M1 | 脚本改动 + 审计表回写 | TC-M2-1..3 |
+| M3 | 墙钟断言迁出 + 竞态治理 | — | 测试改动 | TC-M3-1..2 |
+| M4 | 渲染快照 + 缓存性质 | M3 | 测试设施 | TC-M4-1..4 |
+| M5 | 工具契约矩阵 | — | 测试设施 | TC-M5-1..2 |
+| M6 | 计数分配器 + 缓存上界 | — | 测试设施 | TC-M6-1..2 |
+| M7 | 覆盖债务报告脚本 | — | 脚本 + 报告 | TC-M7-1..2 |
+| M8 | no-panic 模糊 + 错误注入缝 | M7（数据决定投入） | 测试设施 | TC-M8-1..3 |
+
+```mermaid
+flowchart LR
+    M1 --> M2
+    M3 --> M4
+    M7 --> M8
+```
+
+**M8 的投入由 M7 的数据决定**：先看覆盖债务报告里「灾难路径 miss」实际数量，再决定错误注入缝做到什么程度。
+
+## 7. 风险与回滚
+
+| 风险 | 概率/影响 | 缓解 | 回滚 |
+| --- | --- | --- | --- |
+| 收窄 negative 触发放过 gate 脚本回归 | 中/高 | `scripts/**` 变更必触发 + Epic 收口必跑；该边界本身用变异验证钉住（TC-M1-3） | 恢复原触发条件（单文件改动） |
+| 快照维护成本（i18n 246 行迁移致快照全变） | 高/低 | 排期在 T6 之后；显式重生成 + 人工审阅 | 快照目录整体废弃（AC-6 降级为不启用） |
+| 计数分配器与并行测试互相干扰 | 中/中 | 该测试独占执行段 | 该测试标记 `#[ignore]` 并登记 |
+| 错误注入缝污染生产路径 | 低/高 | `cfg(test)` 限定 + 构建面检查 | 移除注入点 |
+| 门禁耗时数据不实（测量被污染） | 中/中 | 同机同批基线 + 独立 worktree + 串行测量 | — |
+
+**回滚策略**：M1/M2 改动集中在 `scripts/`，单文件可独立回滚；M3–M8 均为测试侧，回滚不影响产品行为。
+
+## 8. 评分与 Checklist
+
+- 基线分：100
+- 扣分台账：（时间 / 阶段 / 事由 / 扣分 / 记录人）——登记于 `docs/tasks/issue-170.md`
+
+- [ ] 设计完成
+- [ ] 测试计划完成
+- [ ] issue-reviewer 评审通过
+- [ ] 业主批准
+- [ ] 门禁落地
+- [ ] 任务拆分并建立 `docs/tasks/issue-170.md`
+- [ ] 单元测试 ≥ 95% 且 AC 全覆盖
+- [ ] 验收测试评级 ≥ B
+- [ ] 文档与版本号更新
