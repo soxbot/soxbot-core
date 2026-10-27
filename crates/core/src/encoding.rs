@@ -49,7 +49,7 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
             continue;
         }
         if pad > 0 {
-            return Err(format!("'=' padding 后仍有数据字符（{ch:?}）"));
+            return Err(crate::i18n::Key::EncB64AfterPad.render(crate::i18n::Lang::Zh, &[&format!("{ch:?}", ch = ch)]));
         }
         let v = match ch {
             'A'..='Z' => ch as u32 - 'A' as u32,
@@ -57,7 +57,7 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
             '0'..='9' => ch as u32 - '0' as u32 + 52,
             '+' => 62,
             '/' => 63,
-            other => return Err(format!("非法 base64 字符：{other:?}")),
+            other => return Err(crate::i18n::Key::EncB64BadChar.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
         };
         acc = (acc << 6) | v;
         bits += 6;
@@ -67,10 +67,10 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
         }
     }
     if pad > 2 {
-        return Err(format!("padding 过多（{pad} 个 '='）"));
+        return Err(crate::i18n::Key::EncB64TooMuchPad.render(crate::i18n::Lang::Zh, &[&pad.to_string()]));
     }
     if bits >= 6 {
-        return Err("base64 长度非法（残留位不足一个字节）".into());
+        return Err(crate::i18n::Key::EncB64BadLen.get(crate::i18n::Lang::Zh).into());
     }
     Ok(out)
 }

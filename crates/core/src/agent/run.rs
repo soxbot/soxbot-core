@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::i18n::Key;
 use crate::prompt::ToolDef;
 use crate::provider::capability::{RequestNeed, estimate_tokens, plan_request};
 use crate::provider::client::{
@@ -255,9 +256,12 @@ impl<'a> AgentLoop<'a> {
                 attempt = 0;
             }
             if rounds > self.max_tool_rounds {
-                outcome = RunOutcome::Failed(format!(
-                    "工具轮次达到防失控兜底上限（{}）——疑似死循环，请检查工具链",
-                    self.max_tool_rounds
+                // RunOutcome::Failed(String) 是 64 处构造点的双面结构（契约①恒 zh + TUI），
+                // #169 T5-D 未整体结构化 ⇒ 本处取词固定 zh（同 approval.rs 判例）；
+                // 整体结构化已登记遗留（issue-169.md §34）。
+                outcome = RunOutcome::Failed(Key::AgToolLoopGuard.render(
+                    crate::i18n::Lang::Zh,
+                    &[&self.max_tool_rounds.to_string()],
                 ));
                 break;
             }
@@ -271,9 +275,9 @@ impl<'a> AgentLoop<'a> {
                         exit_code: finished.exit_code,
                         summary: finished.summary.clone(),
                     });
-                    let body = format!(
-                        "[后台任务 {} 完成] exit: {}\n{}",
-                        finished.task_id, finished.exit_code, finished.summary
+                    let body = Key::AgBgDone.render(
+                        crate::i18n::Lang::Zh,
+                        &[&finished.task_id, &finished.exit_code.to_string(), &finished.summary],
                     );
                     let mut msg = ChatMessage::new(Role::User, body);
                     msg.is_tool_output = true;
@@ -303,9 +307,9 @@ impl<'a> AgentLoop<'a> {
             // ★ 不得静默丢图：丢图 = 静默降级，用户会以为模型「看见了」。
             let image_count = crate::provider::client::total_images(&messages);
             if image_count > crate::tools::decode::MAX_IMAGES_PER_REQUEST {
-                outcome = RunOutcome::Failed(format!(
-                    "本次请求携带 {image_count} 张图像，超过每请求上限 {}——请减少图片后重试",
-                    crate::tools::decode::MAX_IMAGES_PER_REQUEST
+                outcome = RunOutcome::Failed(Key::AgImageCapExceeded.render(
+                    crate::i18n::Lang::Zh,
+                    &[&image_count.to_string(), &crate::tools::decode::MAX_IMAGES_PER_REQUEST.to_string()],
                 ));
                 break;
             }
@@ -380,8 +384,10 @@ impl<'a> AgentLoop<'a> {
                         elapsed,
                     } = &e
                     {
-                        risk_notes
-                            .push(format!("本轮超预算：已用 {elapsed:?}（T_total）——仍需产出请调大 timeoutTotalSecs"));
+                        risk_notes.push(Key::AgBudgetExceeded.render(
+                            crate::i18n::Lang::Zh,
+                            &[&format!("{elapsed:?}", elapsed = elapsed)],
+                        ));
                     }
                     outcome = if cancel.load(Ordering::SeqCst) {
                         RunOutcome::Cancelled
@@ -509,7 +515,7 @@ impl<'a> AgentLoop<'a> {
                 }
                 // #152 T5：已收载荷不可重试（AC-7b）⇒ ③ 写明（禁止静默）。
                 if got_payload {
-                    risk_notes.push("已收部分载荷，不重试（正文可能已上屏/已落盘）".to_string());
+                    risk_notes.push(Key::AgNoRetryPartial.get(crate::i18n::Lang::Zh).to_string());
                 }
                 // #152 T5：T_total 到点 ⇒ ③ 写明「超预算」+ 已用时长（AC-11a）。
                 if let ProviderError::Timeout {
@@ -517,8 +523,9 @@ impl<'a> AgentLoop<'a> {
                     elapsed,
                 } = &e
                 {
-                    risk_notes.push(format!(
-                        "本轮超预算：已用 {elapsed:?}（T_total）——仍需产出请调大 timeoutTotalSecs"
+                    risk_notes.push(Key::AgBudgetExceeded.render(
+                        crate::i18n::Lang::Zh,
+                        &[&format!("{elapsed:?}", elapsed = elapsed)],
                     ));
                 }
                 outcome = RunOutcome::Failed(e.to_string());
@@ -532,15 +539,11 @@ impl<'a> AgentLoop<'a> {
                     // #152 AC-11b：仅推理无正文（自然截断收尾）⇒ ③ 写明「仅推理」
                     //（不得写成「超预算」；有正文时仍按普通截断文案）。
                     Some("length") if round_text.is_empty() && saw_reasoning => {
-                        RunOutcome::Failed(
-                            "仅推理、无正文（模型在推理阶段即达 max_tokens 上限收尾）——请调大模型 maxTokens 或降低思考档位"
-                                .to_string(),
-                        )
+                        RunOutcome::Failed(Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string())
                     }
-                    Some("length") => RunOutcome::Failed(
-                        "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens"
-                            .to_string(),
-                    ),
+                    Some("length") => {
+                        RunOutcome::Failed(Key::AgMaxTokensTrunc.get(crate::i18n::Lang::Zh).to_string())
+                    }
                     _ => RunOutcome::Succeeded,
                 };
                 break;
@@ -549,9 +552,7 @@ impl<'a> AgentLoop<'a> {
             // 工具轮：聚合 → 执行 → 结果入史（裁定 #8：工具错误入史不致命）。
             let calls = acc.finish();
             if calls.is_empty() {
-                outcome = RunOutcome::Failed(
-                    "模型声明工具调用但未产出可解析的调用（协议错误）".to_string(),
-                );
+                outcome = RunOutcome::Failed(Key::AgToolCallUnparseable.get(crate::i18n::Lang::Zh).to_string());
                 break;
             }
             messages.push(ChatMessage::assistant_with_calls(
@@ -732,7 +733,7 @@ impl<'a> AgentLoop<'a> {
                     sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
                     if cancel.load(Ordering::SeqCst) {
                         return (
-                            format!("Advisor unavailable（取消：{e})"),
+                            Key::AgAdvisorCancelReason.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                             false,
                             AdvisorStatus::Unavailable,
                             0,
@@ -779,7 +780,7 @@ impl<'a> AgentLoop<'a> {
             }
             if cancel.load(Ordering::SeqCst) {
                 return (
-                    "Advisor unavailable（取消）".to_string(),
+                    Key::AgAdvisorCancel.get(crate::i18n::Lang::Zh).to_string(),
                     false,
                     AdvisorStatus::Unavailable,
                     0,
@@ -797,7 +798,7 @@ impl<'a> AgentLoop<'a> {
                 sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
                 if cancel.load(Ordering::SeqCst) {
                     return (
-                        format!("Advisor unavailable（取消：{e})"),
+                        Key::AgAdvisorCancelReason.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                         false,
                         AdvisorStatus::Unavailable,
                         0,
@@ -827,7 +828,7 @@ impl<'a> AgentLoop<'a> {
         let (status, body) = detect_outcome(&text);
         let out_text = match status {
             AdvisorStatus::Reviewed => body,
-            AdvisorStatus::Declined => format!("顾问拒绝就本请求给出意见：{body}"),
+            AdvisorStatus::Declined => Key::AgAdvisorRefused.render(crate::i18n::Lang::Zh, &[&body]),
             AdvisorStatus::Unavailable => body,
         };
         (out_text, true, status, tokens_in, tokens_out)

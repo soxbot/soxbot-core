@@ -735,15 +735,13 @@ pub fn extract_text(result: &Value) -> String {
             cut -= 1;
         }
         out.truncate(cut);
-        out.push_str(&format!(
-            "\n[文本超上限 {EXTRACT_TEXT_LIMIT} 字节——截断（防错配 server 超长行）]"
-        ));
+        out.push_str(&crate::i18n::Key::McpExtractTruncated.render(crate::i18n::Lang::Zh, &[&EXTRACT_TEXT_LIMIT.to_string()]));
     }
     if other > 0 {
-        out.push_str(&format!("\n[另有 {other} 项非文本内容——本面只回显 text]"));
+        out.push_str(&crate::i18n::Key::McpExtractNonText.render(crate::i18n::Lang::Zh, &[&other.to_string()]));
     }
     if out.is_empty() {
-        "（空结果）".into()
+        crate::i18n::Key::McpExtractEmpty.get(crate::i18n::Lang::Zh).into()
     } else {
         out
     }

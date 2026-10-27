@@ -3450,7 +3450,7 @@ pub fn run_tui(
                         skill_count = report.count;
                         sb.push(&format!(
                             "/reload：{}（错误 {} 项）\n",
-                            report.summary(),
+                            report.summary(crate::tui_style::lang()),
                             report.errors.len()
                         ));
                         for e in &report.errors {
@@ -4050,17 +4050,31 @@ pub fn run_tui(
                                 let result = (|| -> Result<String, String> {
                                     let role_name = role_cell.lock().expect("角色 cell").clone();
                                     let role_prompt = match &role_name {
+                                        // RoleError 经 message(lang) 转字符串（/view-prompt 调试视图；
+                                        // 该面 lang 来源与实发同源，见下方 system_prompt_view_with）。
                                         Some(name) => Some(soxbot_core::prompt::load_role(
                                             paths.root(),
                                             name,
-                                        )?),
+                                        )
+                                        .map_err(|e| {
+                                            e.message(soxbot_core::i18n::resolve_lang(
+                                                config.lang.as_deref(),
+                                            )
+                                            .lang)
+                                        })?),
                                         None => None,
                                     };
                                     let role_policy = match &role_name {
                                         Some(name) => soxbot_core::prompt::load_role_policy(
                                             paths.root(),
                                             name,
-                                        )?,
+                                        )
+                                        .map_err(|e| {
+                                            e.message(soxbot_core::i18n::resolve_lang(
+                                                config.lang.as_deref(),
+                                            )
+                                            .lang)
+                                        })?,
                                         None => None,
                                     };
                                     // #151 F-1：注入点③——顾问段与实发同源（旗标 > config；rank 拒挂载 ⇒ 不含）。
@@ -4157,7 +4171,7 @@ pub fn run_tui(
                                     }
                                     Err(e) => sb.push(&format!(
                                         "✘ {}\n",
-                                        e.message(&format!(
+                                        e.message(crate::tui_style::lang(), &format!(
                                             "可用命令：{}",
                                             soxbot_shell_tui::slash::COMMANDS
                                                 .iter()

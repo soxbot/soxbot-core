@@ -217,6 +217,10 @@ fn normalize_description(raw: &str) -> String {
     out
 }
 
+/// frontmatter 用途标记（**机器解析协议**，非 UI 文案 —— 不入文案表；
+/// 改它 = 改 SKILL.md 格式契约）。
+const PURPOSE_MARKER: &str = "**用途**：";
+
 /// 无 frontmatter 时的描述回落：首个标题 + `> **用途**：…` → 首个标题 → id。
 ///
 /// 兼容 #162 时期的内置技能写法（当时靠标题 + 引用行表达用途），不强迫迁移。
@@ -229,7 +233,7 @@ fn derive_description(content: &str, id: &str) -> String {
         if title.is_none() && t.starts_with('#') {
             title = Some(t.trim_start_matches('#').trim().to_string());
         } else if purpose.is_none()
-            && let Some((_, rest)) = t.split_once("**用途**：")
+            && let Some((_, rest)) = t.split_once(PURPOSE_MARKER)
         {
             purpose = Some(rest.trim().trim_end_matches(['。', '.']).to_string());
         }
@@ -251,11 +255,16 @@ fn strip_frontmatter(content: &str) -> &str {
     if content.lines().next().map(str::trim) != Some("---") {
         return content;
     }
-    let mut offset = 0usize;
-    for (n, line) in content.lines().enumerate().skip(1) {
+    // 偏移 = 已跳过行的累计长度；闭合 `---` 行**自身**也须跳过（T5-D 实测：
+    // 旧实现把闭合行留在正文里——消费方恰好不匹配 `#`/`**用途**` 才未暴露）。
+    let mut offset = content
+        .lines()
+        .next()
+        .map_or(0, |l| l.len() + 1); // 跳过首行 `---`
+    for line in content.lines().skip(1) {
+        let hit = line.trim() == "---";
         offset += line.len() + 1; // 行 + '\n'
-        if line.trim() == "---" {
-            let _ = n;
+        if hit {
             return content.get(offset..).unwrap_or("");
         }
     }
@@ -346,10 +355,7 @@ fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
     let entries = match fs::read_dir(root) {
         Ok(rd) => rd,
         Err(err) => {
-            scan.errors.push(format!(
-                "技能根目录不可读，已跳过：{}（{err}）",
-                root.display()
-            ));
+            scan.errors.push(crate::i18n::Key::SklRootUnreadable.render(crate::i18n::Lang::Zh, &[&root.display().to_string(), &err.to_string()]));
             return;
         }
     };
@@ -361,26 +367,19 @@ fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if !path.is_dir() {
-            scan.errors
-                .push(format!("技能发现：{} 不是目录，已跳过", path.display()));
+            scan.errors.push(crate::i18n::Key::SklNotDir.render(crate::i18n::Lang::Zh, &[&path.display().to_string()]));
             continue;
         }
         let skill_md = path.join(SKILL_FILE);
         if !skill_md.is_file() {
-            scan.errors.push(format!(
-                "技能发现：{} 缺失或非常规文件，已跳过",
-                skill_md.display()
-            ));
+            scan.errors.push(crate::i18n::Key::SklNotFile.render(crate::i18n::Lang::Zh, &[&skill_md.display().to_string()]));
             continue;
         }
         match fs::read_to_string(&skill_md) {
             Ok(content) => scan
                 .skills
                 .push(Skill::from_content(id, source, skill_md, content)),
-            Err(err) => scan.errors.push(format!(
-                "技能发现：读取失败已跳过：{}（{err}）",
-                skill_md.display()
-            )),
+            Err(err) => scan.errors.push(crate::i18n::Key::SklReadSkipped.render(crate::i18n::Lang::Zh, &[&skill_md.display().to_string(), &err.to_string()])),
         }
     }
 }
@@ -400,21 +399,23 @@ pub struct ReloadReport {
 impl ReloadReport {
     /// diff 摘要（`/reload` 回显；无变化也有明确一行，不静默；无尾随换行）。
     #[must_use]
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
         let mut parts: Vec<String> = Vec::new();
         if !self.added.is_empty() {
-            parts.push(format!("新增 {}", self.added.len()));
+            parts.push(Key::SklReloadAdded.render(lang, &[&self.added.len().to_string()]));
         }
         if !self.removed.is_empty() {
-            parts.push(format!("删除 {}", self.removed.len()));
+            parts.push(Key::SklReloadRemoved.render(lang, &[&self.removed.len().to_string()]));
         }
         if !self.modified.is_empty() {
-            parts.push(format!("修改 {}", self.modified.len()));
+            parts.push(Key::SklReloadModified.render(lang, &[&self.modified.len().to_string()]));
         }
+        let count = self.count.to_string();
         let head = if parts.is_empty() {
-            format!("⟳ 技能热重载：无变化（共 {} 个）", self.count)
+            Key::SklReloadNoChange.render(lang, &[&count])
         } else {
-            format!("⟳ 技能热重载：{}（共 {} 个）", parts.join("、"), self.count)
+            Key::SklReloadSummary.render(lang, &[&parts.join("、"), &count])
         };
         let mut lines = vec![head];
         for a in &self.added {
@@ -540,23 +541,23 @@ impl SkillLookupError {
     /// `extra` = 调用方追加的提示（如 #150 要求的**内置命令清单**——防「打错内置
     /// 命令被带到技能目录」，AC-10）；空则不加尾注。
     #[must_use]
-    pub fn message(&self, extra: &str) -> String {
+    pub fn message(&self, lang: crate::i18n::Lang, extra: &str) -> String {
+        use crate::i18n::Key;
         let tail = if extra.is_empty() {
             String::new()
         } else {
-            format!("（{extra}）")
+            Key::SklLookupTail.render(lang, &[extra])
         };
         match self {
             SkillLookupError::NotFound { id, available } if available.is_empty() => {
-                format!("无此技能：{id}（当前无可用技能）{tail}")
+                Key::SklNotFoundEmpty.render(lang, &[id, &tail])
             }
             SkillLookupError::NotFound { id, available } => {
-                format!("无此技能：{id}——可用技能：{}{tail}", available.join(" "))
+                Key::SklNotFound.render(lang, &[id, &available.join(" "), &tail])
             }
-            SkillLookupError::Ambiguous { id, candidates } => format!(
-                "技能名有歧义：{id}——同名并存：{}（用 --skill 指定根或改名后 /reload）{tail}",
-                candidates.join(" ")
-            ),
+            SkillLookupError::Ambiguous { id, candidates } => {
+                Key::SklAmbiguous.render(lang, &[id, &candidates.join(" "), &tail])
+            }
         }
     }
 }
@@ -880,7 +881,7 @@ mod tests {
             "修改后的内容进入库"
         );
         // 摘要含三类与逐条目。
-        let s = report.summary();
+        let s = report.summary(crate::i18n::Lang::Zh);
         assert!(
             s.contains("⟳ 技能热重载：新增 1、删除 1、修改 1（共 9 个）"),
             "{s}"
@@ -909,10 +910,10 @@ mod tests {
         // 无变化重载：diff 空、错误清单原样保留。
         let report = lib.reload(&roots);
         assert_eq!(
-            report.summary(),
+            report.summary(crate::i18n::Lang::Zh),
             format!("⟳ 技能热重载：无变化（共 7 个）\n  ⚠ {}", lib.errors()[0]),
             "无变化行 + 错误回显：{}",
-            report.summary()
+            report.summary(crate::i18n::Lang::Zh)
         );
         assert!(report.added.is_empty() && report.removed.is_empty() && report.modified.is_empty());
         assert_eq!(report.errors, lib.errors());
@@ -1007,7 +1008,7 @@ mod tests {
             }
             SkillLookupError::Ambiguous { .. } => panic!("nope 不应歧义"),
         }
-        let msg = err.message("可用命令：/model /skills");
+        let msg = err.message(crate::i18n::Lang::Zh, "可用命令：/model /skills");
         assert!(msg.contains("无此技能：nope"), "{msg}");
         assert!(msg.contains("user/demo"), "{msg}");
         // **AC-10**：调用方追加的内置命令清单进错误文案（防拼错被带偏）。
@@ -1022,7 +1023,7 @@ mod tests {
                 candidates: vec!["user/dup".into(), "workspace/dup".into()],
             }
         );
-        let msg = err.message("");
+        let msg = err.message(crate::i18n::Lang::Zh, "");
         assert!(
             msg.contains("有歧义：dup")
                 && msg.contains("user/dup")
@@ -1045,7 +1046,7 @@ mod tests {
             }
             SkillLookupError::Ambiguous { .. } => panic!("demo 不应歧义"),
         }
-        let msg = err.message("");
+        let msg = err.message(crate::i18n::Lang::Zh, "");
         assert!(msg.contains("无此技能：demo"), "{msg}");
     }
 
@@ -1238,5 +1239,35 @@ mod tests {
         );
         assert_eq!(SKILLS_DIR_REL, ".soxbot/skills");
         assert_eq!(SKILL_FILE, "SKILL.md");
+    }
+
+    /// #169 T5-D：frontmatter 解析的边缘分支（缩进块标量跳过 / 引号剥离 /
+    /// 闭合 `---` 截断 / 无闭合兜底）与 workspace 去重（338 行）。
+    #[test]
+    fn t5d_frontmatter_edges_and_root_dedup() {
+        // 缩进行（块标量）必须被跳过且不污染键值（块标量原文带换行，压平由 normalize_description 做）
+        let fm = "---\nname: alpha\ndescription: |\n  indented line\n  second\n---\nbody";
+        let (name, desc) = parse_frontmatter(fm);
+        assert_eq!(name.as_deref(), Some("alpha"));
+        assert_eq!(desc.as_deref(), Some("indented line\nsecond\n"));
+        // 引号剥离（strip_quotes：单/双/不包裹）
+        assert_eq!(strip_quotes("\"q\""), "q");
+        assert_eq!(strip_quotes("'q'"), "q");
+        assert_eq!(strip_quotes("plain"), "plain");
+        assert_eq!(strip_quotes("\"unclosed"), "\"unclosed");
+        // strip_frontmatter：闭合截断 / 无闭合兜底 / 无 frontmatter 原样
+        assert_eq!(strip_frontmatter("---\nx: 1\n---\nBODY"), "BODY");
+        assert_eq!(strip_frontmatter("---\nx: 1\nnever-closed"), "---\nx: 1\nnever-closed");
+        assert_eq!(strip_frontmatter("plain text"), "plain text");
+        // workspace 根与 user 同径 ⇒ 去重（338 行分支）
+        let same = Path::new("/same/.soxbot/skills");
+        let roots = SkillRoots {
+            user: Some(same.to_path_buf()),
+            workspace: Some(same.to_path_buf()),
+            extra: vec![same.to_path_buf()],
+        };
+        let scan = discover(&roots);
+        let user_hits = scan.skills.iter().filter(|s| s.path == same).count();
+        assert_eq!(user_hits, 0, "同径根不得重复扫描：{:?}", scan.skills);
     }
 }

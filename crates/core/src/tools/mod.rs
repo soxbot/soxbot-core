@@ -113,9 +113,7 @@ pub fn cap_tool_output(mut out: ToolOutput) -> ToolOutput {
             end -= 1;
         }
         out.text.truncate(end);
-        out.text.push_str(&format!(
-            "\n…[工具输出已统一截断：超过 {TOOL_OUTPUT_LIMIT} 字节]"
-        ));
+        out.text.push_str(&crate::i18n::Key::TlOutputTruncated.render(crate::i18n::Lang::Zh, &[&TOOL_OUTPUT_LIMIT.to_string()]));
     }
     out
 }

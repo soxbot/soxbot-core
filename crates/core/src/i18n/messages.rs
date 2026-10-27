@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 484;
+pub const CATALOG_SIZE_FLOOR: usize = 824;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -2756,6 +2756,538 @@ catalog! { Key:
         en: "⚠ journal: this turn failed to persist (session {}) — {}",
         ja: "⚠ journal：今回のターンの永続化に失敗（セッション {}）——{}"
     },
+    /// T5-E：`runtime/server.rs` 6 行协议信封 `Error.detail`（wire 载荷 ⇒ **固定 zh 渲染**，
+    /// 与 conformance C-1~C-6 的语种稳定性一致；`RpcDetail::message` 是唯一取词入口）。
+    RpcDetailFirstFrameNotHandshake = {
+        zh: "首帧必须是 handshake",
+        en: "first frame must be a handshake",
+        ja: "最初のフレームは handshake でなければなりません"
+    },
+    RpcDetailVersionMismatch = {
+        zh: "客户端版本与服务端 {} 不匹配",
+        en: "client version does not match server {}",
+        ja: "クライアントのバージョンがサーバー {} と一致しません"
+    },
+    RpcDetailNoActiveCancel = {
+        zh: "无活动可取消任务：{}",
+        en: "no active task to cancel: {}",
+        ja: "キャンセルできる実行中タスクがありません：{}"
+    },
+    RpcDetailUnsupportedRequests = {
+        zh: "该请求类型属后续任务（T3/T8/T12）；M1b 的 runtime 阶段提供生命周期/IPC/任务计数/取消",
+        en: "this request type belongs to follow-up work (T3/T8/T12); the M1b runtime stage provides lifecycle/IPC/task counting/cancellation",
+        ja: "このリクエスト種別は後続タスク（T3/T8/T12）です。M1b の runtime 段階ではライフサイクル/IPC/タスク数/キャンセルを提供します"
+    },
+    RpcDetailServerFrameAsRequest = {
+        zh: "服务端方向的消息不得作为请求发送",
+        en: "server-direction messages must not be sent as requests",
+        ja: "サーバー方向のメッセージはリクエストとして送信できません"
+    },
+    RpcDetailEmptyFrame = {
+        zh: "空帧",
+        en: "empty frame",
+        ja: "空のフレームです"
+    },
+    /// T5-E：`--print-config-schema` 的 25 条 description（LLM 消费 schema 语义 ⇒ 固定 zh，
+    /// 与 doctor 输出同判例；`SchemaDoc` 键单一真源，`doc_fixed_zh()` 恒 zh 渲染）。
+    SchemaDocComment = {
+        zh: "soxbot config.json schema（M1a 子集 + M1b 批C 扩展）——键名以 Epic #3 §4.10 逐字为准（schema_version snake_case，其余 camelCase；concurrency 三键为 snake_case 特例）",
+        en: "soxbot config.json schema (M1a subset + M1b batch-C extensions) — key names follow Epic #3 §4.10 verbatim (schema_version snake_case, the rest camelCase; the three concurrency keys are a snake_case special case)",
+        ja: "soxbot config.json スキーマ（M1a サブセット + M1b バッチC 拡張）——キー名は Epic #3 §4.10 に逐次従う（schema_version は snake_case、他は camelCase；concurrency の 3 キーは snake_case の特例）"
+    },
+    SchemaDocSchemaVersion = {
+        zh: "schema 版本（M1a=1）",
+        en: "schema version (M1a=1)",
+        ja: "スキーマバージョン（M1a=1）"
+    },
+    SchemaDocDefaultProvider = {
+        zh: "默认 provider（models.json 键名；非空）",
+        en: "default provider (models.json key; non-empty)",
+        ja: "デフォルト provider（models.json のキー名；空不可）"
+    },
+    SchemaDocDefaultModel = {
+        zh: "默认模型（非空）",
+        en: "default model (non-empty)",
+        ja: "デフォルトモデル（空不可）"
+    },
+    SchemaDocDefaultThinking = {
+        zh: "默认思考档位",
+        en: "default thinking level",
+        ja: "デフォルトの思考レベル"
+    },
+    SchemaDocSessionDir = {
+        zh: "会话目录（支持前导 ~）",
+        en: "session directory (leading ~ supported)",
+        ja: "セッションディレクトリ（先頭の ~ 対応）"
+    },
+    SchemaDocUseKeychain = {
+        zh: "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）",
+        en: "#101-T3: keychain credential fallback (resolution order is fixed ENV > keychain; default false = M1a behavior)",
+        ja: "#101-T3：keychain 認証情報フォールバック（解決順は固定で ENV > keychain；既定 false = M1a の挙動）"
+    },
+    SchemaDocTheme = {
+        zh: "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）",
+        en: "#112-P5b: TUI theme name (dark/light/system/custom themes/<name>.json; default = TUI detection)",
+        ja: "#112-P5b：TUI テーマ名（dark/light/system/カスタム themes/<name>.json；既定 = TUI 探知）"
+    },
+    SchemaDocAdvisorModel = {
+        zh: "#151：顾问模型（provider/model 或短名；缺省=无顾问=现状）",
+        en: "#151: advisor model (provider/model or short name; default = no advisor = status quo)",
+        ja: "#151：アドバイザーモデル（provider/model または短縮名；既定 = アドバイザーなし = 現状）"
+    },
+    SchemaDocLang = {
+        zh: "#173：语言覆盖（最高优先级，覆盖 LC_ALL/LC_MESSAGES/LANG/平台探测）；缺省=不覆盖；列表外一律回落 en",
+        en: "#173: language override (highest priority, overrides LC_ALL/LC_MESSAGES/LANG/platform detection); default = no override; anything outside the list falls back to en",
+        ja: "#173：言語オーバーライド（最優先。LC_ALL/LC_MESSAGES/LANG/プラットフォーム探知を上書き）；既定 = 上書きなし；リスト外はすべて en にフォールバック"
+    },
+    SchemaDocApprovalMode = {
+        zh: "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）",
+        en: "approval mode (ADR-027: auto = no per-item approval (default, aligned with pi); ask = interactive per-item confirmation; deny-bash = always reject)",
+        ja: "承認モード（ADR-027：auto = 個別承認なし（既定、pi に準拠）；ask = 対話で個別確認；deny-bash = 常に拒否）"
+    },
+    SchemaDocMaxConcurrent = {
+        zh: "全局同时 Run 数上限",
+        en: "global cap on concurrent runs",
+        ja: "同時実行 Run 数のグローバル上限"
+    },
+    SchemaDocPerSession = {
+        zh: "单会话上限（≤ 全局）",
+        en: "per-session cap (≤ global)",
+        ja: "セッションごとの上限（≤ グローバル）"
+    },
+    SchemaDocQueuePolicy = {
+        zh: "M1a 仅 fifo",
+        en: "M1a supports fifo only",
+        ja: "M1a は fifo のみ"
+    },
+    SchemaDocImages = {
+        zh: "#131 T3.3：图像处理。**缺省自动降采样开**（>2000px 且只缩不放）；models.json 每模型 `images.autoResize` 可覆盖",
+        en: "#131 T3.3: image handling. **auto downscale on by default** (>2000px, scale-down only); overridable per model via `images.autoResize` in models.json",
+        ja: "#131 T3.3：画像処理。**既定で自動ダウンサンプル有効**（>2000px、縮小のみ）；models.json のモデルごとの `images.autoResize` で上書き可"
+    },
+    SchemaDocAutoResize = {
+        zh: "超过 2000px 时是否自动降采样（只缩不放）。false ⇒ 不缩但超体积/硬上限仍 fail-loud（AC-11 的可关）",
+        en: "whether to auto-downscale above 2000px (scale-down only). false ⇒ no scaling, but oversize/hard-limit still fail loudly (the AC-11 switch)",
+        ja: "2000px 超過時に自動ダウンサンプルするか（縮小のみ）。false ⇒ 縮小しないが超過分/ハード上限は fail-loud のまま（AC-11 のスイッチ）"
+    },
+    SchemaDocNet = {
+        zh: "#101-T1/T2 + ADR-018/019：web/fetch 工具（**缺省启用**）；外发**缺省免审批**（只读外发），域名策略是缺省姿态下的防线",
+        en: "#101-T1/T2 + ADR-018/019: web/fetch tools (**enabled by default**); outbound is **approval-free by default** (read-only egress), and the domain policy is the defense line in that default posture",
+        ja: "#101-T1/T2 + ADR-018/019：web/fetch ツール（**既定で有効**）；外向きは**既定で承認不要**（読み取り専用），ドメインポリシーが既定姿勢の防御線"
+    },
+    SchemaDocNetEnabled = {
+        zh: "ADR-018：缺省 true（开箱可用）。false ⇒ fetch/web 不进注册表；可用 SOXBOT_NET_ENABLED=0 强制关",
+        en: "ADR-018: default true (usable out of the box). false ⇒ fetch/web stay out of the registry; force off with SOXBOT_NET_ENABLED=0",
+        ja: "ADR-018：既定 true（開封後すぐ使える）。false ⇒ fetch/web はレジストリに入らない。SOXBOT_NET_ENABLED=0 で強制オフ"
+    },
+    SchemaDocRequireApproval = {
+        zh: "ADR-019：缺省 false（搜索/抓取免审批）。true ⇒ 走 ApprovalGate::approve_net（缺省拒）。denyDomains 不受本开关影响",
+        en: "ADR-019: default false (search/fetch approval-free). true ⇒ goes through ApprovalGate::approve_net (default deny). denyDomains is unaffected by this switch",
+        ja: "ADR-019：既定 false（検索/取得は承認不要）。true ⇒ ApprovalGate::approve_net を通る（既定は拒否）。denyDomains はこのスイッチの影響を受けない"
+    },
+    SchemaDocDenyDomains = {
+        zh: "域名策略（后缀匹配）——**始终生效**，是缺省免审批姿态下的唯一防线",
+        en: "domain policy (suffix match) — **always in effect**, the only defense line in the default approval-free posture",
+        ja: "ドメインポリシー（後方一致）——**常に有効**。既定の承認不要姿勢における唯一の防御線"
+    },
+    SchemaDocMaxRetries = {
+        zh: "传输层重试上限（AC-7/F9）",
+        en: "transport-layer retry cap (AC-7/F9)",
+        ja: "トランスポート層のリトライ上限（AC-7/F9）"
+    },
+    SchemaDocSearchProvider = {
+        zh: "#119：检索 provider（缺省 ddg）",
+        en: "#119: search provider (default ddg)",
+        ja: "#119：検索 provider（既定 ddg）"
+    },
+    SchemaDocSearchSource = {
+        zh: "检索来源（ddg=HTML 抓取零 key；searxng=实例 JSON API）",
+        en: "search source (ddg = HTML scraping with no key; searxng = instance JSON API)",
+        ja: "検索ソース（ddg = HTML 取得でキー不要；searxng = インスタンスの JSON API）"
+    },
+    SchemaDocSearchBaseUrl = {
+        zh: "searxng 实例地址（如 https://searx.example）",
+        en: "searxng instance address (e.g. https://searx.example)",
+        ja: "searxng インスタンスのアドレス（例：https://searx.example）"
+    },
+    SchemaDocApiKeyRef = {
+        zh: "凭据引用（仅 $ENV_VAR 或 keychain://…；R13 禁明文）",
+        en: "credential reference (only $ENV_VAR or keychain://...; R13 forbids plaintext)",
+        ja: "認証情報参照（$ENV_VAR または keychain://… のみ；R13 により平文は禁止）"
+    },
+    SchemaDocTopN = {
+        zh: "单次返回条数（上限 10）",
+        en: "results per call (cap 10)",
+        ja: "1 回の返却件数（上限 10）"
+    },
+    /// T5-E：`runtime/doctor.rs` 27 行（凭据链 7 + 主报告/导出 13）。
+    /// doctor 输出是**机器可读面**（`doctor --export` JSON/txt 同源，§26.4 判例）⇒
+    /// 构造点**固定 zh 渲染**，`Doc*` 键单一真源；`name`/`detail` 字段保持 `String`（序列化面不变）。
+    DocCredName = {
+        zh: "凭据 provider {}",
+        en: "credential provider {}",
+        ja: "認証情報 provider {}"
+    },
+    DocCredR13Plaintext = {
+        zh: "违反 R13：apiKey 必须是 $ENV 引用（明文落盘禁止）",
+        en: "violates R13: apiKey must be a $ENV reference (plaintext on disk is forbidden)",
+        ja: "R13 違反：apiKey は $ENV 参照でなければなりません（平文保存は禁止）"
+    },
+    DocCredR13EmptyVar = {
+        zh: "R13：$ 后变量名为空",
+        en: "R13: variable name after $ is empty",
+        ja: "R13：$ の後の変数名が空です"
+    },
+    DocCredEnvHit = {
+        zh: "ENV 命中（{}）——值不回显",
+        en: "ENV hit ({}) — value not echoed",
+        ja: "ENV ヒット（{}）——値は表示しません"
+    },
+    DocCredKeychainHit = {
+        zh: "ENV 未命中，keychain 命中（{}）——值不回显",
+        en: "ENV miss, keychain hit ({}) — value not echoed",
+        ja: "ENV 未ヒット、keychain ヒット（{}）——値は表示しません"
+    },
+    DocCredBothMiss = {
+        zh: "ENV 与 keychain 均未命中（{}）——该 provider 运行时将不可用",
+        en: "both ENV and keychain missed ({}) — this provider will be unavailable at runtime",
+        ja: "ENV と keychain の両方で未ヒット（{}）——この provider は実行時に利用できません"
+    },
+    DocCredKeychainErr = {
+        zh: "ENV 未命中；keychain 读取失败（{}）：{}",
+        en: "ENV miss; keychain read failed ({}): {}",
+        ja: "ENV 未ヒット；keychain 読み込み失敗（{}）：{}"
+    },
+    DocCredNonMacos = {
+        zh: "ENV 未命中（{}）；keychain 探测跳过（非 macOS）",
+        en: "ENV miss ({}); keychain probe skipped (non-macOS)",
+        ja: "ENV 未ヒット（{}）；keychain 探索をスキップ（macOS 以外）"
+    },
+    DocNameVersion = {
+        zh: "版本",
+        en: "version",
+        ja: "バージョン"
+    },
+    DocNameRoot = {
+        zh: "根目录",
+        en: "root directory",
+        ja: "ルートディレクトリ"
+    },
+    DocRootMissing = {
+        zh: "{} 不存在（先 soxbot --init）",
+        en: "{} does not exist (run soxbot --init first)",
+        ja: "{} が存在しません（先に soxbot --init を実行）"
+    },
+    DocCfgOkNoWarn = {
+        zh: "解析与校验通过（无警告）",
+        en: "parse and validation passed (no warnings)",
+        ja: "解析と検証に合格（警告なし）"
+    },
+    DocCfgWarnCount = {
+        zh: "解析通过，警告 {} 条：{}",
+        en: "parse passed, {} warning(s): {}",
+        ja: "解析に合格、警告 {} 件：{}"
+    },
+    DocModelsParsed = {
+        zh: "解析通过——providers {} 个",
+        en: "parse passed — {} provider(s)",
+        ja: "解析に合格——provider {} 件"
+    },
+    DocModelsEmpty = {
+        zh: "providers 为空——无可用 provider",
+        en: "providers is empty — no usable provider",
+        ja: "providers が空です——利用可能な provider がありません"
+    },
+    DocModelsNoSection = {
+        zh: "providers 段缺失或非对象",
+        en: "providers section missing or not an object",
+        ja: "providers セクションが欠落しているかオブジェクトではありません"
+    },
+    DocSkillsFound = {
+        zh: "发现技能 {} 个（用户级+工作区级）",
+        en: "found {} skill(s) (user-level + workspace-level)",
+        ja: "スキルを {} 件発見（ユーザー級+ワークスペース級）"
+    },
+    DocSkillsWithErrors = {
+        zh: "发现技能 {} 个；坏条目 {} 个：{}",
+        en: "found {} skill(s); {} bad entries: {}",
+        ja: "スキルを {} 件発見；不正エントリ {} 件：{}"
+    },
+    DocSanitizeNote1 = {
+        zh: "[sanitize 声明] 本报告不含任何密钥值：凭据探测仅记录命中状态；",
+        en: "[sanitize statement] this report contains no secret values: credential probing records hit status only;",
+        ja: "[サニタイズ宣言] 本レポートには秘密値を含みません：認証情報の探索はヒット状態のみ記録；"
+    },
+    DocSanitizeNote2 = {
+        zh: "models.json 若存在明文 apiKey（R13 违规），此处仅记 [REDACTED] 不记值。",
+        en: "if models.json contains a plaintext apiKey (R13 violation), only [REDACTED] is recorded here, not the value.",
+        ja: "models.json に平文 apiKey（R13 違反）がある場合、ここでは値を記録せず [REDACTED] のみ記録します。"
+    },
+    DocR13RedactLine = {
+        zh: "R13 违规：provider {} 的 apiKey 为明文——[REDACTED]",
+        en: "R13 violation: provider {} has a plaintext apiKey — [REDACTED]",
+        ja: "R13 違反：provider {} の apiKey が平文です——[REDACTED]"
+    },
+    /// T5-E：`runtime/run.rs` 剩余 48 行（契约①/journal/prompt 组装/附件/stdin 面）+ graph 7
+    /// + installer 5 + config_ops 3。契约①（`failure_contract`/`RunOutcome::Failed`）与 journal
+    /// 落盘**恒 zh**（持久化/机器可读面，§26.4 判例）；构造点用 `rtzh()`（`error::doc_fixed_zh` 同源）。
+    RtRunBgTaskFinished = {
+        zh: "[后台任务 {} 完成] exit: {}\n{}",
+        en: "[background task {} finished] exit: {}\n{}",
+        ja: "[バックグラウンドタスク {} 完了] exit: {}\n{}"
+    },
+    RtRunAdvisorRankLow = {
+        zh: "顾问「{}/{}」rank={} < 主模型「{}/{}」rank={}（顾问须 ≥ 主模型）",
+        en: "advisor \"{}/{}\" rank={} < main model \"{}/{}\" rank={} (advisor must be >= main)",
+        ja: "アドバイザー「{}/{}」rank={} < 主モデル「{}/{}」rank={}（アドバイザーは主モデル以上が必要）"
+    },
+    RtRunFlagReadFailed = {
+        zh: "{} 读文件失败 `{}`：{}",
+        en: "{} failed to read file `{}`: {}",
+        ja: "{} がファイル `{}` の読み込みに失敗：{}"
+    },
+    RtRunStdinReadFailed = {
+        zh: "stdin 读取失败：{}",
+        en: "failed to read stdin: {}",
+        ja: "stdin の読み込みに失敗：{}"
+    },
+    RtRunStdinTooLarge = {
+        zh: "stdin 超过上限 {} 字节——请先落成文件，再用 @file 传入",
+        en: "stdin exceeds the {}-byte limit — write it to a file first and pass it via @file",
+        ja: "stdin が上限 {} バイトを超えました——先にファイルに書き出し、@file で渡してください"
+    },
+    RtRunStdinNotUtf8 = {
+        zh: "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）",
+        en: "stdin is not valid UTF-8 text (pass images via @file)",
+        ja: "stdin は有効な UTF-8 テキストではありません（画像は @file で渡してください）"
+    },
+    RtRunAttachRejected = {
+        zh: "附件 {}：{}",
+        en: "attachment {}: {}",
+        ja: "添付 {}：{}"
+    },
+    RtRunAttachReadFailed = {
+        zh: "附件读取失败（{}）：{}——路径按工作目录解析：{}",
+        en: "failed to read attachment ({}): {} — paths resolve against the working directory: {}",
+        ja: "添付の読み込みに失敗（{}）：{}——パスは作業ディレクトリ基準で解決：{}"
+    },
+    RtRunAttachUnsupported = {
+        zh: "附件 {} 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）",
+        en: "attachment {} is neither valid UTF-8 text nor a supported image (PNG/JPEG/WebP/GIF)",
+        ja: "添付 {} は有効な UTF-8 テキストでも対応画像（PNG/JPEG/WebP/GIF）でもありません"
+    },
+    RtRunAttachImageTag = {
+        zh: "[图像 {} {}×{}（附件 {}）]",
+        en: "[image {} {}x{} (attachment {})]",
+        ja: "[画像 {} {}×{}（添付 {}）]"
+    },
+    RtRunDecodeAttachTag = {
+        zh: "{}（附件：{}）",
+        en: "{} (attachment: {})",
+        ja: "{}（添付：{}）"
+    },
+    RtRunAttachPersistFailed = {
+        zh: "附件消息落盘失败：{}",
+        en: "failed to persist attachment message: {}",
+        ja: "添付メッセージの永続化に失敗：{}"
+    },
+    RtRunModelsLoadFailed = {
+        zh: "models.json 加载失败：{}",
+        en: "failed to load models.json: {}",
+        ja: "models.json の読み込みに失敗：{}"
+    },
+    RtRunModelSelectFailed = {
+        zh: "模型选择失败：{}",
+        en: "model selection failed: {}",
+        ja: "モデル選択に失敗：{}"
+    },
+    RtRunSessionIndexOpenFailed = {
+        zh: "会话索引打开失败：{}",
+        en: "failed to open session index: {}",
+        ja: "セッションインデックスを開けません：{}"
+    },
+    RtRunSessionCreateFailed = {
+        zh: "会话创建失败：{}",
+        en: "failed to create session: {}",
+        ja: "セッションの作成に失敗：{}"
+    },
+    RtRunUserMsgPersistFailed = {
+        zh: "用户消息落盘失败：{}",
+        en: "failed to persist user message: {}",
+        ja: "ユーザーメッセージの永続化に失敗：{}"
+    },
+    RtRunNoSessionExclusive = {
+        zh: "--no-session 与既有会话续跑互斥",
+        en: "--no-session conflicts with resuming an existing session",
+        ja: "--no-session と既存セッションの再開は併用できません"
+    },
+    RtRunSessionOpenFailed = {
+        zh: "会话打开失败：{}",
+        en: "failed to open session: {}",
+        ja: "セッションを開けません：{}"
+    },
+    RtRunHistoryLoadFailed = {
+        zh: "历史装载失败：{}",
+        en: "failed to load history: {}",
+        ja: "履歴の読み込みに失敗：{}"
+    },
+    RtRunPostCompactLoadFailed = {
+        zh: "压缩后历史装载失败：{}",
+        en: "failed to load post-compaction history: {}",
+        ja: "圧縮後の履歴の読み込みに失敗：{}"
+    },
+    RtRunCompactMarkPersistFailed = {
+        zh: "压缩标记落盘失败：{}",
+        en: "failed to persist compaction marker: {}",
+        ja: "圧縮マーカーの永続化に失敗：{}"
+    },
+    RtRunCompactMarkReadFailed = {
+        zh: "压缩标记读取失败：{}",
+        en: "failed to read compaction marker: {}",
+        ja: "圧縮マーカーの読み込みに失敗：{}"
+    },
+    RtRunThinkingLevelInvalid = {
+        zh: "思考档位配置非法：{}",
+        en: "invalid thinking level configuration: {}",
+        ja: "思考レベルの設定が不正です：{}"
+    },
+    RtRunConclusionTag = {
+        zh: "[运行结论]\n{}",
+        en: "[run conclusion]\n{}",
+        ja: "[実行結論]\n{}"
+    },
+    RtRunParentResultTag = {
+        zh: "「父节点 {} 结果」\n{}\n\n{}",
+        en: "\"result of parent node {}\"\n{}\n\n{}",
+        ja: "「親ノード {} の結果」\n{}\n\n{}"
+    },
+    RtRunNodeNotInGraph = {
+        zh: "节点 {} 不在图内（内部不变量破坏）",
+        en: "node {} is not in the graph (internal invariant violated)",
+        ja: "ノード {} がグラフ内にありません（内部不変条件の破壊）"
+    },
+    RtRunNodeFailed = {
+        zh: "节点 {} 失败",
+        en: "node {} failed",
+        ja: "ノード {} が失敗しました"
+    },
+    RtGraphEmptyNodeId = {
+        zh: "非法图：存在空节点 id",
+        en: "invalid graph: empty node id",
+        ja: "不正なグラフ：空のノード id があります"
+    },
+    RtGraphDupNodeId = {
+        zh: "非法图：重复 node_id {}",
+        en: "invalid graph: duplicate node_id {}",
+        ja: "不正なグラフ：node_id {} が重複しています"
+    },
+    RtGraphSelfRef = {
+        zh: "非法图：节点 {} 自引用（边自环或 parent_id 指向自身）",
+        en: "invalid graph: node {} references itself (self-loop edge or parent_id pointing to itself)",
+        ja: "不正なグラフ：ノード {} が自己参照しています（自己ループ辺または自身を指す parent_id）"
+    },
+    RtGraphDanglingEdge = {
+        zh: "非法图：悬空 edge {} → {}（端点不存在）",
+        en: "invalid graph: dangling edge {} -> {} (endpoint does not exist)",
+        ja: "不正なグラフ：ぶら下がりエッジ {} → {}（端点が存在しません）"
+    },
+    RtGraphMissingRef = {
+        zh: "非法图：节点 {} 的 {} 引用不存在的节点 {}",
+        en: "invalid graph: node {}'s {} references non-existent node {}",
+        ja: "不正なグラフ：ノード {} の {} が存在しないノード {} を参照しています"
+    },
+    RtGraphTriInconsistent = {
+        zh: "非法图：节点 {} 的 child_ids/edges/parent_id 三方不一致",
+        en: "invalid graph: node {}'s child_ids/edges/parent_id are mutually inconsistent",
+        ja: "不正なグラフ：ノード {} の child_ids/edges/parent_id が互いに整合していません"
+    },
+    RtGraphCycle = {
+        zh: "非法图：环含节点 {}",
+        en: "invalid graph: cycle contains nodes {}",
+        ja: "不正なグラフ：循環にノード {} が含まれています"
+    },
+    RtInstRegistryEmpty = {
+        zh: "registry 为空——无已安装技能（先 soxbot install）",
+        en: "registry is empty — no installed skills (run soxbot install first)",
+        ja: "registry が空です——インストール済みスキルがありません（先に soxbot install を実行）"
+    },
+    RtInstEntryMissingFields = {
+        zh: "✘ registry 条目缺 name/kind/source——跳过",
+        en: "✘ registry entry is missing name/kind/source — skipping",
+        ja: "✘ registry エントリに name/kind/source がありません——スキップします"
+    },
+    RtInstUpdated = {
+        zh: "✔ {}（{}）已更新——{} 个文件",
+        en: "✔ {} ({}) updated — {} file(s)",
+        ja: "✔ {}（{}）を更新しました——{} 件のファイル"
+    },
+    RtInstModelsUntouched = {
+        zh: "models.json 属用户所有——update 不覆写（{}）",
+        en: "models.json is user-owned — update does not overwrite it ({})",
+        ja: "models.json はユーザー所有です——update は上書きしません（{}）"
+    },
+    RtInstNoProvidersSection = {
+        zh: "providers 段缺失或非对象",
+        en: "providers section missing or not an object",
+        ja: "providers セクションが欠落しているかオブジェクトではありません"
+    },
+    RtOpsKeyUpdated = {
+        zh: "「{}」已更新（复验通过）",
+        en: "\"{}\" updated (re-validation passed)",
+        ja: "「{}」を更新しました（再検証に合格）"
+    },
+    RtOpsWarnHeader = {
+        zh: "\n\n警告：\n",
+        en: "\n\nWarnings:\n",
+        ja: "\n\n警告一覧：\n"
+    },
+    RtOpsWarnLine = {
+        zh: "警告：{}\n",
+        en: "Warning: {}\n",
+        ja: "注意：{}\n"
+    },
+    /// T5-E：`core/prompt/assembly.rs` view()（`/view-prompt` 调试导出，7 行）
+    /// + `discovery.rs` 注记 1 行。core 内无全局 lang 态 ⇒ 构造点固定 zh（分面，§26.4 判例）。
+    ViewPromptHeader = {
+        zh: "== soxbot 指令装配视图 ==\n前缀 {} 字节（层 1–5；缓存判据：同配置 byte-identical）\n",
+        en: "== soxbot instruction assembly view ==\nprefix {} bytes (layers 1–5; cache criterion: byte-identical for the same config)\n",
+        ja: "== soxbot 命令アセンブルビュー ==\nプレフィックス {} バイト（レイヤー 1–5；キャッシュ判定：同一設定なら byte-identical）\n"
+    },
+    ViewPromptSegment = {
+        zh: "\n[{}/6] {} ← 来源: {}",
+        en: "\n[{}/6] {} <- source: {}",
+        ja: "\n[{}/6] {} ← ソース: {}"
+    },
+    ViewPromptNonPrefixDivider = {
+        zh: "\n── 以下不计入缓存前缀 ──\n",
+        en: "\n── below is excluded from the cache prefix ──\n",
+        ja: "\n── 以下はキャッシュプレフィックスに含まれません ──\n"
+    },
+    ViewPromptUserTurn = {
+        zh: "[6/6] user/turn ← 来源: {}",
+        en: "[6/6] user/turn <- source: {}",
+        ja: "[6/6] user/turn ← ソース: {}"
+    },
+    ViewPromptNone = {
+        zh: "（无）",
+        en: "(none)",
+        ja: "（なし）"
+    },
+    ViewPromptAvailableMeta = {
+        zh: "可用性元数据: {}",
+        en: "availability metadata: {}",
+        ja: "可用性メタデータ: {}"
+    },
+    ViewPromptNotes = {
+        zh: "发现注记: {}",
+        en: "discovery notes: {}",
+        ja: "発見メモ: {}"
+    },
+    DiscoveryOverrideNote = {
+        zh: "替代同目录 AGENTS.md",
+        en: "overrides the AGENTS.md in the same directory",
+        ja: "同ディレクトリの AGENTS.md を置き換えます"
+    },
     RtCfgInstallSourceNoPrefix = {
         zh: "安装源「{}」缺少前缀——三源：path:<本地目录> | git:<https://…|git@…> | npm:<包名>",
         en: "install source \"{}\" is missing a prefix — three sources: path:<local dir> | git:<https://...|git@...> | npm:<package>",
@@ -2951,6 +3483,483 @@ catalog! { Key:
         en: "handshake rejected (version mismatch, or the first frame is not a Handshake)",
         ja: "ハンドシェイクが拒否されました（バージョン不一致、または最初のフレームが Handshake ではない）"
     },
+
+    // ── T5-D：core 杂项文案（session/decode/fs_tools/agent/skills/roles/tools） ──
+    // ★ 本区键的**占位符一律为顺序 `{}`**（catalog! 仅支持）；命名占位符不合法。
+    // ★ `{op}` 载荷按「原样不译」纪律（§23.2）：op 动词是模板一部分，op 本身入表。
+
+    /// session op：`创建会话目录`。
+    SesOpCreateDir = { zh: "创建会话目录", en: "create session directory", ja: "セッションディレクトリの作成" },
+    /// session op：`枚举会话目录`。
+    SesOpEnumDir = { zh: "枚举会话目录", en: "enumerate session directories", ja: "セッションディレクトリの列挙" },
+    /// session op：`读取目录项`。
+    SesOpReadDirEntry = { zh: "读取目录项", en: "read directory entry", ja: "ディレクトリエントリの読み取り" },
+    /// session op：`打开会话文件以强制落盘`。
+    SesOpOpenForFsync = { zh: "打开会话文件以强制落盘", en: "open session file for fsync", ja: "fsync のためセッションファイルを開く" },
+    /// session op：`强制落盘会话文件`。
+    SesOpFsyncFile = { zh: "强制落盘会话文件", en: "fsync session file", ja: "セッションファイルの fsync" },
+    /// session op：`打开索引库`。
+    SesOpOpenDb = { zh: "打开索引库", en: "open index database", ja: "インデックス DB を開く" },
+    /// session op：`设置 WAL`。
+    SesOpSetWal = { zh: "设置 WAL", en: "set WAL", ja: "WAL を設定" },
+    /// session op：`读取 journal_mode`。
+    SesOpReadJournalMode = { zh: "读取 journal_mode", en: "read journal_mode", ja: "journal_mode の読み取り" },
+    /// session op：`设置 synchronous`。
+    SesOpSetSynchronous = { zh: "设置 synchronous", en: "set synchronous", ja: "synchronous を設定" },
+    /// session op：`启用外键`。
+    SesOpEnableFk = { zh: "启用外键", en: "enable foreign keys", ja: "外部キーを有効化" },
+    /// session op：`探测 meta 表`。
+    SesOpProbeMeta = { zh: "探测 meta 表", en: "probe meta table", ja: "meta テーブルの存在確認" },
+    /// session op：`初始化 schema v2`。
+    SesOpInitSchemaV2 = { zh: "初始化 schema v2", en: "initialize schema v2", ja: "スキーマ v2 の初期化" },
+    /// session op：`插入会话行`。
+    SesOpInsertSession = { zh: "插入会话行", en: "insert session row", ja: "セッション行の挿入" },
+    /// session op：`更新消息计数`。
+    SesOpUpdateMsgCount = { zh: "更新消息计数", en: "update message counts", ja: "メッセージ数の更新" },
+    /// session op：`查询工作区会话列表`。
+    SesOpQueryWsSessions = { zh: "查询工作区会话列表", en: "query workspace session list", ja: "ワークスペース別セッション一覧の照会" },
+    /// session op：`枚举工作区会话行`。
+    SesOpEnumWsRows = { zh: "枚举工作区会话行", en: "enumerate workspace session rows", ja: "ワークスペース別セッション行の列挙" },
+    /// session op：`读取工作区会话行`。
+    SesOpReadWsRow = { zh: "读取工作区会话行", en: "read workspace session row", ja: "ワークスペース別セッション行の読み取り" },
+    /// session op：`查询会话列表`。
+    SesOpQuerySessions = { zh: "查询会话列表", en: "query session list", ja: "セッション一覧の照会" },
+    /// session op：`枚举会话行`。
+    SesOpEnumRows = { zh: "枚举会话行", en: "enumerate session rows", ja: "セッション行の列挙" },
+    /// session op：`读取会话行`。
+    SesOpReadRow = { zh: "读取会话行", en: "read session row", ja: "セッション行の読み取り" },
+    /// session op：`更新会话时间`。
+    SesOpUpdateTime = { zh: "更新会话时间", en: "update session timestamp", ja: "セッション時刻の更新" },
+    /// session op：`插入 Run 行`。
+    SesOpInsertRun = { zh: "插入 Run 行", en: "insert run row", ja: "Run 行の挿入" },
+    /// session op：`更新 Run 状态`。
+    SesOpUpdateRunState = { zh: "更新 Run 状态", en: "update run state", ja: "Run 状態の更新" },
+    /// session op：`查询未完成 Run`。
+    SesOpQueryUnfinished = { zh: "查询未完成 Run", en: "query unfinished runs", ja: "未完了 Run の照会" },
+    /// session op：`枚举未完成 Run`。
+    SesOpEnumUnfinished = { zh: "枚举未完成 Run", en: "enumerate unfinished runs", ja: "未完了 Run の列挙" },
+    /// session op：`读取 Run 行`。
+    SesOpReadRun = { zh: "读取 Run 行", en: "read run row", ja: "Run 行の読み取り" },
+    /// session op：`fork 计数同步`。
+    SesOpSyncFork = { zh: "fork 计数同步", en: "sync fork counters", ja: "fork カウンタの同期" },
+    /// session op：`重命名会话`。
+    SesOpRename = { zh: "重命名会话", en: "rename session", ja: "セッション名の変更" },
+    /// session op：`导入计数同步`。
+    SesOpSyncImport = { zh: "导入计数同步", en: "sync import counters", ja: "インポートカウンタの同期" },
+    /// session op：`查询会话`。
+    SesOpQuerySession = { zh: "查询会话", en: "query session", ja: "セッションの照会" },
+    /// session op：`查询会话 Run`。
+    SesOpQuerySessionRuns = { zh: "查询会话 Run", en: "query session runs", ja: "セッション Run の照会" },
+    /// session op：`枚举会话 Run`。
+    SesOpEnumSessionRuns = { zh: "枚举会话 Run", en: "enumerate session runs", ja: "セッション Run の列挙" },
+    /// session op：`查询 Run`。
+    SesOpQueryRun = { zh: "查询 Run", en: "query run", ja: "Run の照会" },
+    /// session op：`获取连接锁`。
+    SesOpConnLock = { zh: "获取连接锁", en: "acquire connection lock", ja: "接続ロックの取得" },
+    /// session op：`创建会话文件`。
+    SesJrCreate = { zh: "创建会话文件", en: "create session file", ja: "セッションファイルの作成" },
+    /// session op：`同步会话文件头`。
+    SesJrFsyncHeader = { zh: "同步会话文件头", en: "fsync session file header", ja: "セッションファイルヘッダの fsync" },
+    /// session op：`读会话文件`。
+    SesJrRead = { zh: "读会话文件", en: "read session file", ja: "セッションファイルの読み取り" },
+    /// session op：`打开会话文件以修复撕裂尾`。
+    SesJrOpenRepair = { zh: "打开会话文件以修复撕裂尾", en: "open session file to repair torn tail", ja: "テール修復のためセッションファイルを開く" },
+    /// session op：`截断撕裂尾`。
+    SesJrTruncate = { zh: "截断撕裂尾", en: "truncate torn tail", ja: "破損テールの切り詰め" },
+    /// session op：`同步撕裂尾修复`。
+    SesJrFsyncRepair = { zh: "同步撕裂尾修复", en: "fsync torn-tail repair", ja: "テール修復の fsync" },
+    /// session op：`打开会话文件以同步`。
+    SesJrOpenSync = { zh: "打开会话文件以同步", en: "open session file for sync", ja: "同期のためセッションファイルを開く" },
+    /// session op：`同步会话文件`。
+    SesJrSync = { zh: "同步会话文件", en: "sync session file", ja: "セッションファイルの同期" },
+    /// session op：`打开会话文件以追加`。
+    SesJrOpenAppend = { zh: "打开会话文件以追加", en: "open session file for append", ja: "追記のためセッションファイルを開く" },
+    /// session op：`序列化会话行（应为不可达）`。
+    SesJrSerialize = { zh: "序列化会话行（应为不可达）", en: "serialize session line (unreachable)", ja: "セッション行のシリアライズ（到達不能のはず）" },
+    /// session op：`写会话行`。
+    SesJrWriteLine = { zh: "写会话行", en: "write session line", ja: "セッション行の書き込み" },
+    /// session op：`打开会话文件以补换行`。
+    SesJrOpenNewline = { zh: "打开会话文件以补换行", en: "open session file to append newline", ja: "改行補完のためセッションファイルを開く" },
+    /// session op：`补写会话文件字节`。
+    SesJrPadBytes = { zh: "补写会话文件字节", en: "write padding bytes to session file", ja: "セッションファイルへのパディング書き込み" },
+    /// session op：`备份待迁移数据库`。
+    SesMgBackup = { zh: "备份待迁移数据库", en: "back up database before migration", ja: "移行前の DB バックアップ" },
+    /// session op：`还原数据库备份`。
+    SesMgRestore = { zh: "还原数据库备份", en: "restore database backup", ja: "DB バックアップの復元" },
+    /// session op：`创建日志目录`。
+    SesMgMkdirLog = { zh: "创建日志目录", en: "create log directory", ja: "ログディレクトリの作成" },
+    /// session op：`打开迁移日志`。
+    SesMgOpenLog = { zh: "打开迁移日志", en: "open migration log", ja: "移行ログを開く" },
+    /// session op：`写迁移日志`。
+    SesMgWriteLog = { zh: "写迁移日志", en: "write migration log", ja: "移行ログの書き込み" },
+    /// SessionError::Io 外层（op/path/source）。
+    SesErrIo = { zh: "{} 失败（{}）：{}；请检查目录权限与磁盘状态", en: "{} failed ({}): {}; check directory permissions and disk state", ja: "{} に失敗（{}）：{}；ディレクトリ権限とディスク状態を確認してください" },
+    /// SessionError::Db 外层（op/source）。
+    SesErrDb = { zh: "SQLite {} 失败：{}；若持续出现，请备份 sessions 目录后报告", en: "SQLite {} failed: {}; if it persists, back up the sessions directory and report", ja: "SQLite {} に失敗：{}；継続する場合は sessions ディレクトリをバックアップして報告を" },
+    /// SchemaTooNew（what/found/current/path）。
+    SesErrSchemaTooNew = { zh: "{}由更新版本的 soxbot 创建（schema v{} > 本实现 v{}，{}）；请升级 soxbot，或用更新版本的 --export 导出后另行处理（拒绝读取以防数据损坏）", en: "{} was created by a newer soxbot (schema v{} > this build's v{}, {}); upgrade soxbot, or export with the newer --export (refusing to read to prevent data corruption)", ja: "{} はより新しい soxbot が作成（schema v{} > 本実装 v{}，{}）；soxbot をアップグレードするか，新しい版の --export で書き出してください（破損防止のため読み取り拒否）" },
+    /// JournalHeaderMismatch（path/expected/found）。
+    SesErrHeaderMismatch = { zh: "会话文件头身份不符（{}）：期望 {}，实际 {}；文件可能被改名或错拿——请核对 sessions 目录", en: "session file header identity mismatch ({}): expected {}, got {}; the file may have been renamed or mixed up — check the sessions directory", ja: "セッションファイルヘッダの識別不一致（{}）：期待 {}，実際 {}；改名または取り違えの可能性 — sessions ディレクトリを確認してください" },
+    /// CorruptJournal（path/line/detail）。
+    SesErrCorruptJournal = { zh: "会话文件损坏（{} 第 {} 行）：{}；只有文件末尾的半行会被自动修复，中间行损坏请从备份恢复", en: "session file corrupted ({} line {}): {}; only a torn last line is auto-repaired, restore mid-file corruption from backup", ja: "セッションファイル破損（{} {} 行目）：{}；自動修復は末尾の半行のみ，中間行の破損はバックアップから復元を" },
+    /// MigrationFailed（from/to/detail/backup）。
+    SesErrMigrationFailed = { zh: "schema 迁移 v{}→v{} 失败：{}；备份已自动还原到原位（{}），数据未受损；请修复原因后重试", en: "schema migration v{}→v{} failed: {}; backup auto-restored in place ({}), data intact; fix the cause and retry", ja: "スキーマ移行 v{}→v{} に失敗：{}；バックアップは元の場所へ自動復元済（{}），データは無事；原因を修正して再試行を" },
+    /// CorruptRow（table/id/detail）。
+    SesErrCorruptRow = { zh: "会话库表 {} 中 {} 行损坏：{}；数据可能被外部改动——请从备份恢复", en: "corrupt row {} in session table {}: {}; data may have been altered externally — restore from backup", ja: "セッション DB テーブル {} の行 {} が破損：{}；外部変更の可能性 — バックアップから復元を" },
+    /// ImageRefUnavailable（path/detail）。
+    SesErrImageRef = { zh: "会话中的图像引用不可用（{}）：{}；soxbot 不会假装「记得这张图」——请恢复该文件后重试，或从该消息起开新会话", en: "image reference in session unavailable ({}): {}; soxbot will not pretend to remember the image — restore the file and retry, or start a new session from that message", ja: "セッション内の画像参照が利用不可（{}）：{}；soxbot は画像を覚えているふりをしません — ファイルを復元して再試行，またはそのメッセージから新規セッションを" },
+    /// MigrationRegistryGap（from/to）。
+    SesErrMigrationGap = { zh: "迁移注册表缺少 schema v{}→v{} 的步骤（实现缺口，数据未被触碰）；请报告此错误并升级 soxbot", en: "migration registry lacks the v{}→v{} step (implementation gap, data untouched); report this error and upgrade soxbot", ja: "移行レジストリに schema v{}→v{} の手順がない（実装漏れ，データ未接触）；このエラーを報告し soxbot をアップグレードしてください" },
+    /// NotFound（entity/id）。
+    SesErrNotFound = { zh: "{}不存在：{}；请用会话列表核对 ID（恢复最近会话可省略 ID）", en: "{} not found: {}; verify the ID in the session list (omit ID to resume the latest session)", ja: "{} が存在しません：{}；セッション一覧で ID を確認（ID 省略で最新セッションを再開）" },
+    /// journal 撕裂判定。
+    SesJrEmptyOrTorn = { zh: "文件为空或首行即撕裂（连头都不完整）", en: "file empty or first line torn (header incomplete)", ja: "ファイルが空か先頭行が破損（ヘッダすら不完全）" },
+    /// journal JSON（e）。
+    SesJrJsonParse = { zh: "JSON 解析失败：{}", en: "JSON parse failed: {}", ja: "JSON 解析に失敗：{}" },
+    /// journal 头。
+    SesJrDupHeader = { zh: "重复的头行（头必须且只能是第一行）", en: "duplicate header line (header must be exactly the first line)", ja: "ヘッダ行が重複（ヘッダは必ず先頭 1 行）" },
+    /// journal 头。
+    SesJrNotHeader = { zh: "首行不是头（头必须且只能是第一行）", en: "first line is not a header (header must be exactly the first line)", ja: "先頭行がヘッダではない（ヘッダは必ず先頭 1 行）" },
+    /// journal seq（next_seq/seq）。
+    SesJrSeqBreak = { zh: "seq 断裂：期望 {}，实际 {}", en: "seq gap: expected {}, got {}", ja: "seq 不連続：期待 {}，実際 {}" },
+    /// SchemaTooNew what。
+    SesJrSessionFile = { zh: "会话文件", en: "session file", ja: "セッションファイル" },
+    /// SchemaTooNew what / migrate。
+    SesJrDatabase = { zh: "数据库", en: "database", ja: "データベース" },
+    /// migrate（e）。
+    SesMgTxBegin = { zh: "开启迁移事务失败：{}", en: "failed to begin migration transaction: {}", ja: "移行トランザクション開始に失敗：{}" },
+    /// migrate（step/e）。
+    SesMgStepFailed = { zh: "步骤 {} 失败：{}", en: "step {} failed: {}", ja: "ステップ {} に失敗：{}" },
+    /// migrate（e）。
+    SesMgVersionWrite = { zh: "写回 schema 版本失败：{}", en: "failed to write schema version: {}", ja: "スキーマバージョン書き込みに失敗：{}" },
+    /// migrate（e）。
+    SesMgTxCommit = { zh: "提交迁移事务失败：{}", en: "failed to commit migration transaction: {}", ja: "移行トランザクションのコミットに失敗：{}" },
+    /// migration step 描述。
+    SesMgV1toV2 = { zh: "v1→v2：sessions 增 cwd（会话所属工作区）", en: "v1→v2: sessions gains cwd (session workspace)", ja: "v1→v2：sessions に cwd を追加（セッションのワークスペース）" },
+    /// artifact（s）。
+    SesArtBadScheme = { zh: "artifact 引用方案非法：{}（须 artifact://）", en: "invalid artifact reference scheme: {} (must be artifact://)", ja: "artifact 参照のスキーム不正：{}（artifact:// であること）" },
+    /// artifact（s）。
+    SesArtBadSegments = { zh: "artifact 引用段数非法：{}（须 4 段）", en: "invalid artifact reference segment count: {} (must be 4)", ja: "artifact 参照のセグメント数不正：{}（4 段であること）" },
+    /// artifact（segment）。
+    SesArtBadSegment = { zh: "artifact 引用段越界：{}（白名单 [A-Za-z0-9._-]，拒 .. 与空段）", en: "artifact reference segment rejected: {} (allowlist [A-Za-z0-9._-], rejects .. and empty segments)", ja: "artifact 参照セグメントが範囲外：{}（許可 [A-Za-z0-9._-]，.. と空セグメントは拒否）" },
+    /// artifact（r）。
+    SesArtUnregistered = { zh: "artifact 未登记：{}", en: "artifact not registered: {}", ja: "artifact が未登録：{}" },
+    /// artifact（r）。
+    SesArtMissing = { zh: "artifact 已失效（missing）：{}", en: "artifact missing: {}", ja: "artifact が消失（missing）：{}" },
+    /// artifact（e）。
+    SesArtIo = { zh: "artifact IO 失败：{}", en: "artifact I/O failed: {}", ja: "artifact I/O 失敗：{}" },
+    /// artifact index（e）。
+    SesArtIndexParse = { zh: "索引解析失败：{}", en: "index parse failed: {}", ja: "インデックス解析に失敗：{}" },
+    /// artifact index（e）。
+    SesArtIndexSer = { zh: "索引序列化失败：{}", en: "index serialization failed: {}", ja: "インデックスのシリアライズに失敗：{}" },
+    /// resume（kind/seq）。
+    SesRsmUnknownKind = { zh: "journal 含未知事件 kind={}（seq={}）——fail-closed 拒绝重放（F-7）；前向兼容走 migrate", en: "journal has unknown event kind={} (seq={}) — fail-closed, replay refused (F-7); use migrate for forward compatibility", ja: "journal に未知イベント kind={}（seq={}）— fail-closed で再生を拒否（F-7）；前方互換は migrate 経由" },
+    /// resume（kind/seq/detail）。
+    SesRsmPayloadMalformed = { zh: "事件 {}（seq={}）负载残缺：{}", en: "event {} (seq={}) has malformed payload: {}", ja: "イベント {}（seq={}）のペイロード不完全：{}" },
+    /// resume ack。
+    SesRsmMissingOk = { zh: "缺 ok(bool)", en: "missing ok(bool)", ja: "ok(bool) がない" },
+    /// resume ack。
+    SesRsmMissingNodeId = { zh: "缺 node_id(str)", en: "missing node_id(str)", ja: "node_id(str) がない" },
+    /// base64（ch）。
+    EncB64AfterPad = { zh: "'=' padding 后仍有数据字符（{}）", en: "data character after '=' padding ({})", ja: "'=' パディング後にデータ文字（{}）" },
+    /// base64（other）。
+    EncB64BadChar = { zh: "非法 base64 字符：{}", en: "invalid base64 character: {}", ja: "不正な base64 文字：{}" },
+    /// base64（pad）。
+    EncB64TooMuchPad = { zh: "padding 过多（{} 个 '='）", en: "too much padding ({} '=')", ja: "パディング過多（{} 個の '='）" },
+    /// base64。
+    EncB64BadLen = { zh: "base64 长度非法（残留位不足一个字节）", en: "invalid base64 length (remaining bits < 1 byte)", ja: "base64 長不正（残りビットが 1 バイト未満）" },
+    /// model（other）。
+    SesMdlUnknownRole = { zh: "未知角色 {}（合法：user/assistant/system/tool）", en: "unknown role {} (valid: user/assistant/system/tool)", ja: "未知のロール {}（正当：user/assistant/system/tool）" },
+    /// model（other）。
+    SesMdlUnknownRunState = { zh: "未知 Run 状态 {}（合法：queued/running/completed/cancelled/failed/interrupted）", en: "unknown run state {} (valid: queued/running/completed/cancelled/failed/interrupted)", ja: "未知の Run 状態 {}（正当：queued/running/completed/cancelled/failed/interrupted）" },
+    /// model（other）。
+    SesMdlUnknownSesState = { zh: "未知会话状态 {}（合法：active/archived）", en: "unknown session state {} (valid: active/archived)", ja: "未知のセッション状態 {}（正当：active/archived）" },
+    /// store 附件（e）。
+    SesStRefUnreadable = { zh: "引用文件不可读（{}）", en: "referenced file unreadable ({})", ja: "参照ファイルが読めない（{}）" },
+    /// store 附件（e）。
+    SesStRefReadFailed = { zh: "引用文件读取失败（{}）", en: "referenced file read failed ({})", ja: "参照ファイルの読み取りに失敗（{}）" },
+    /// store 附件（mem/disk）。
+    SesStBytesDiverged = { zh: "内存中的图像字节与磁盘文件不一致（内存 {} ≠ 磁盘 {}）——文件在模型读取后已被修改", en: "in-memory image bytes diverge from disk (memory {} ≠ disk {}) — file changed after the model read it", ja: "メモリ上の画像バイトがディスクと不一致（メモリ {} ≠ ディスク {}）— モデル読み取り後に変更された" },
+    /// store 附件。
+    SesStPathDataExclusive = { zh: "`path` 与 `data_b64` 同时存在（互斥，只允许其一）", en: "`path` and `data_b64` are mutually exclusive (only one allowed)", ja: "`path` と `data_b64` は排他（どちらか一方のみ）" },
+    /// store 附件（e）。
+    SesStRefLost = { zh: "引用文件不可读（{}）——图片已丢失或不可访问", en: "referenced file unreadable ({}) — image lost or inaccessible", ja: "参照ファイルが読めない（{}）— 画像が失われたかアクセス不可" },
+    /// store 附件（e）。
+    SesStB64Decode = { zh: "内联 base64 解码失败（{}）", en: "inline base64 decode failed ({})", ja: "インライン base64 デコードに失敗（{}）" },
+    /// store 附件。
+    SesStNoRef = { zh: "既无 `path` 也无 `data_b64`（引用形态不完整）", en: "neither `path` nor `data_b64` (incomplete reference)", ja: "`path` も `data_b64` もない（参照が不完全）" },
+    /// store 附件（want/got）。
+    SesStShaMismatch = { zh: "内容 sha256 不符（期望 {}，实际 {}）——文件已被修改", en: "content sha256 mismatch (expected {}, got {}) — file was modified", ja: "sha256 不一致（期待 {}，実際 {}）— ファイルが変更された" },
+    /// store。
+    SesStLockPoisoned = { zh: "会话连接锁中毒（持有方曾 panic）", en: "session connection lock poisoned (holder panicked)", ja: "セッション接続ロックがポイズン（保持者が panic）" },
+    /// store meta.schema_version 缺失或非整数。
+    SesStMetaVersionMissing = { zh: "缺失或非整数", en: "missing or not an integer", ja: "欠落または整数以外" },
+    /// store WAL（mode）。
+    SesStWalNotActive = { zh: "WAL 未生效（journal_mode={}）；请检查文件系统（如网络盘不支持 WAL）", en: "WAL not in effect (journal_mode={}); check the filesystem (network mounts may not support WAL)", ja: "WAL が有効でない（journal_mode={}）；ファイルシステムを確認（ネットワークマウントは WAL 非対応の場合あり）" },
+    /// NotFound entity。
+    SesStSession = { zh: "会话", en: "session", ja: "セッション" },
+    /// NotFound entity。
+    SesStRun = { zh: "Run", en: "run", ja: "Run" },
+    /// store migration 描述。
+    SesStSchemaV1toV2 = { zh: "v1→v2：sessions 增 cwd（会话所属工作区）", en: "v1→v2: sessions gains cwd (session workspace)", ja: "v1→v2：sessions に cwd を追加（セッションのワークスペース）" },
+    /// decode（k）。
+    DecUnsupportedKind = { zh: "不支持的图像类型 {}", en: "unsupported image type {}", ja: "未対応の画像タイプ {}" },
+    /// decode。
+    DecNotImage = { zh: "不是受支持的图像", en: "not a supported image", ja: "対応している画像ではない" },
+    /// decode（what/where/kinds）。
+    DecUnsupportedDetail = { zh: "{}（{}）：只认 {}；请转成支持的类型，或改用文本方式描述该文件", en: "{} ({}): only {} accepted; convert to a supported type or describe the file as text", ja: "{}（{}）：{} のみ対応；対応形式に変換するか，テキストで記述してください" },
+    /// decode（width/height/limit/limit）。
+    DecHardLimit = { zh: "图像尺寸超硬上限：{}×{} > {}×{}；本工具**不做无限压缩**——请先自行缩小再读", en: "image exceeds hard size limit: {}×{} > {}×{}; this tool does not compress without bound — shrink it first", ja: "画像がハード上限超過：{}×{} > {}×{}；本ツールは無制限圧縮をしない — 先に縮小してください" },
+    /// decode（len/limit）。
+    DecSizeLimit = { zh: "图像体积超上限：base64 后 {} 字节 > {} 字节（5 MiB）；请先压缩或裁剪", en: "image exceeds size limit: {} bytes after base64 > {} bytes (5 MiB); compress or crop first", ja: "画像がサイズ上限超過：base64 後 {} バイト > {} バイト（5 MiB）；先に圧縮またはトリミングを" },
+    /// decode（detail）。
+    DecCorrupt = { zh: "图像已损坏或截断（{}）：魔数正确但读不出尺寸；请确认文件完整（必要时重新导出）", en: "image corrupt or truncated ({}): magic bytes OK but dimensions unreadable; verify the file is complete (re-export if needed)", ja: "画像が破損または切断（{}）：マジックは正常だが寸法が読めない；ファイルの完全性を確認（必要なら再エクスポート）" },
+    /// decode（detail/limit）。
+    DecResizeFailed = { zh: "图像降采样失败（{}）：像素头部正常，但整解码或重编码失败；请确认文件完整，或先自行缩到 {}px 内再读", en: "image downscale failed ({}): pixel header OK but full decode or re-encode failed; verify the file, or shrink below {}px yourself first", ja: "画像の縮小に失敗（{}）：ピクセルヘッダは正常だがデコード/再エンコードに失敗；ファイル確認，または自前で {}px 以下に" },
+    /// decode（other）。
+    DecNoEncoder = { zh: "本构建无 {} 的编码器", en: "this build has no {} encoder", ja: "このビルドに {} のエンコーダがない" },
+    /// decode（e）。
+    DecFullDecode = { zh: "整解码失败：{}", en: "full decode failed: {}", ja: "フルデコードに失敗：{}" },
+    /// decode（e）。
+    DecReencode = { zh: "重编码失败：{}", en: "re-encode failed: {}", ja: "再エンコードに失敗：{}" },
+    /// decode notice（w/h/nw/nh）。
+    DecResampledNotice = { zh: "[soxbot] 图像已降采样以适配上下文：{}×{} → {}×{}（只缩不放；内容仍**完整**进入上下文，非降级）", en: "[soxbot] image downscaled to fit context: {}×{} → {}×{} (down only; content still enters context **in full**, not a downgrade)", ja: "[soxbot] 画像をコンテキスト向けに縮小：{}×{} → {}×{}（縮小のみ；内容は**完全**にコンテキストへ，劣化ではない）" },
+    /// decode detail。
+    DecPngHeader = { zh: "PNG 头部不足或缺 IHDR", en: "PNG header short or missing IHDR", ja: "PNG ヘッダ不足または IHDR なし" },
+    /// decode detail。
+    DecPngZero = { zh: "PNG 尺寸为 0", en: "PNG dimensions are 0", ja: "PNG サイズが 0" },
+    /// decode detail。
+    DecGifHeader = { zh: "GIF 头部不足", en: "GIF header short", ja: "GIF ヘッダ不足" },
+    /// decode detail。
+    DecGifZero = { zh: "GIF 尺寸为 0", en: "GIF dimensions are 0", ja: "GIF サイズが 0" },
+    /// decode detail（other）。
+    DecMimeUnknown = { zh: "未实现的 mime：{}", en: "unimplemented mime: {}", ja: "未実装の mime：{}" },
+    /// decode detail。
+    DecWebpHeader = { zh: "WebP 头部不足", en: "WebP header short", ja: "WebP ヘッダ不足" },
+    /// decode detail。
+    DecVp8xTrunc = { zh: "VP8X 头截断", en: "VP8X header truncated", ja: "VP8X ヘッダ切断" },
+    /// decode detail。
+    DecVp8xZero = { zh: "VP8X 尺寸为 0", en: "VP8X dimensions are 0", ja: "VP8X サイズが 0" },
+    /// decode detail。
+    DecVp8lSig = { zh: "VP8L 签名不符或头截断", en: "VP8L signature mismatch or header truncated", ja: "VP8L 署名不一致またはヘッダ切断" },
+    /// decode detail。
+    DecVp8lZero = { zh: "VP8L 尺寸为 0", en: "VP8L dimensions are 0", ja: "VP8L サイズが 0" },
+    /// decode detail。
+    DecVp8Sig = { zh: "VP8 起始码不符或头截断", en: "VP8 start code mismatch or header truncated", ja: "VP8 開始コード不一致またはヘッダ切断" },
+    /// decode detail。
+    DecVp8Zero = { zh: "VP8 尺寸为 0", en: "VP8 dimensions are 0", ja: "VP8 サイズが 0" },
+    /// decode detail（other）。
+    DecWebpUnknownChunk = { zh: "未知 WebP 块：{}", en: "unknown WebP chunk: {}", ja: "未知の WebP チャンク：{}" },
+    /// decode detail（i）。
+    DecJpegSofOffset = { zh: "JPEG 段标记错位（offset {}）", en: "JPEG segment marker misplaced (offset {})", ja: "JPEG セグメントマーカーずれ（offset {}）" },
+    /// decode detail。
+    DecJpegNoSofBeforeScan = { zh: "JPEG 未在扫描前找到 SOF（尺寸）段", en: "JPEG SOF (dimensions) segment not found before scan", ja: "走査前に JPEG SOF（寸法）セグメントが見つからず" },
+    /// decode detail（seg_len）。
+    DecJpegBadSegLen = { zh: "JPEG 段长度非法（{}）", en: "invalid JPEG segment length ({})", ja: "JPEG セグメント長不正（{}）" },
+    /// decode detail。
+    DecJpegSofTrunc = { zh: "JPEG SOF 段截断", en: "JPEG SOF segment truncated", ja: "JPEG SOF セグメント切断" },
+    /// decode detail。
+    DecJpegZero = { zh: "JPEG 尺寸为 0", en: "JPEG dimensions are 0", ja: "JPEG サイズが 0" },
+    /// decode detail。
+    DecJpegHeaderNoSof = { zh: "JPEG 头部结束仍未找到 SOF 段", en: "JPEG header ended without finding SOF segment", ja: "JPEG ヘッダ終了まで SOF セグメントが見つからず" },
+    /// fs_tools（ow/oh/w/h）。
+    FsReadResampledNote = { zh: "（已降采样 {}×{} → {}×{}）", en: "(downscaled {}×{} → {}×{})", ja: "（{}×{} から {}×{} に縮小）" },
+    /// fs_tools（mime/w/h/note）。
+    FsReadImageBlock = { zh: "[图像 {} {}×{}{}（已进入上下文，可直接看图）]", en: "[image {} {}×{}{} (in context, viewable directly)]", ja: "[画像 {} {}×{}{}（コンテキスト投入済，直接閲覧可）]" },
+    /// fs_tools（head/limit/limit）。
+    FsReadTruncated = { zh: "{}\n…[已截断：文件超过 {} 字节，仅显示前 {} 字节]", en: "{}\n…[truncated: file exceeds {} bytes, showing first {} bytes]", ja: "{}\n…[切り詰め：ファイルが {} バイト超，先頭 {} バイトのみ表示]" },
+    /// fs_tools。
+    FsReadEmpty = { zh: "（空文件）", en: "(empty file)", ja: "（空ファイル）" },
+    /// fs_tools（offset/total/last）。
+    FsReadOffsetOob = { zh: "（offset {} 超出文件总行数 {}（0 基，合法范围 0..={}）——无内容）", en: "(offset {} beyond file line count {} (0-based, valid 0..={}) — no content)", ja: "（offset {} がファイル行数 {} を超過（0 基，有効 0..={}）— 内容なし）" },
+    /// fs_tools（cut/limit）。
+    FsReadRangeTruncated = { zh: "{}\n…[已截断：所选区间超过 {} 字节]", en: "{}\n…[truncated: selected range exceeds {} bytes]", ja: "{}\n…[切り詰め：選択範囲が {} バイト超]" },
+    /// fs_tools（limit/requested）。
+    FsReadLimitClamped = { zh: "limit 已钳制到上限 {}（请求 {}）", en: "limit clamped to max {} (requested {})", ja: "limit を上限 {} に制限（要求 {}）" },
+    /// fs_tools（total/offset/end）。
+    FsReadRange = { zh: "共 {} 行；本次返回第 {}–{} 行（0 基）", en: "{} lines; returning lines {}–{} (0-based)", ja: "計 {} 行；今回は {}–{} 行目を返す（0 基）" },
+    /// fs_tools（total）。
+    FsReadRangeEmpty = { zh: "共 {} 行；本次返回 0 行", en: "{} lines; returning 0 lines", ja: "計 {} 行；今回は 0 行" },
+    /// fs_tools（n/path）。
+    FsWriteDone = { zh: "已写入 {} 字节 → {}", en: "wrote {} bytes → {}", ja: "{} バイト書き込み → {}" },
+    /// fs_tools（path）。
+    FsPatchOne = { zh: "已替换 1 处 → {}", en: "replaced 1 occurrence → {}", ja: "1 箇所を置換 → {}" },
+    /// fs_tools（extra）。
+    FsListEmpty = { zh: "（空目录）{}", en: "(empty directory) {}", ja: "（空ディレクトリ）{}" },
+    /// fs_tools（n）。
+    FsPatchApplied = { zh: "已应用补丁：{} 个文件", en: "patch applied: {} files", ja: "パッチ適用：{} ファイル" },
+    /// agent（n）。
+    AgToolLoopGuard = { zh: "工具轮次达到防失控兜底上限（{}）——疑似死循环，请检查工具链", en: "tool turn hit runaway guard limit ({}) — suspected loop, check the tool chain", ja: "ツールターンが暴走ガード上限に到達（{}）— ループ疑い，ツールチェーンを確認" },
+    /// agent（task_id/code/output）。
+    AgBgDone = { zh: "[后台任务 {} 完成] exit: {}\n{}", en: "[background task {} done] exit: {}\n{}", ja: "[バックグラウンドタスク {} 完了] exit: {}\n{}" },
+    /// agent（n/limit）。
+    AgImageCapExceeded = { zh: "本次请求携带 {} 张图像，超过每请求上限 {}——请减少图片后重试", en: "request carries {} images, over the per-request cap {} — reduce images and retry", ja: "本リクエストの画像 {} 枚が毎リクエスト上限 {} を超過 — 画像を減らして再試行を" },
+    /// 契约框架标题。
+    CtrHeader = { zh: "── 交付契约 ──\n", en: "── delivery contract ──\n", ja: "── 納品契約 ──\n" },
+    /// 契约 ① 标记（机器可读，恒 zh 判例）。
+    CtrMarkerConclusion = { zh: "① 结论：", en: "① conclusion:", ja: "① 結論：" },
+    /// 契约 ② 标记。
+    CtrMarkerArtifacts = { zh: "② 产物：", en: "② artifacts:", ja: "② 成果物：" },
+    /// 契约 ③ 标记。
+    CtrMarkerRisks = { zh: "③ 未完成/风险：", en: "③ pending/risks:", ja: "③ 未完了/リスク：" },
+    /// 契约 ① 空文本占位。
+    CtrNoTextOutput = { zh: "（无文本输出）", en: "(no text output)", ja: "（テキスト出力なし）" },
+    /// 契约 ① 失败结论（reason）。
+    CtrRunFailed = { zh: "Run 失败：{}", en: "run failed: {}", ja: "Run 失敗：{}" },
+    /// 契约 ① 取消结论。
+    CtrRunCancelled = { zh: "Run 已取消（已产出部分保留）", en: "run cancelled (partial output kept)", ja: "Run はキャンセル済（生成済み部分は保持）" },
+    /// 契约 ② 空产物占位。
+    CtrNoArtifacts = { zh: "（无产物）", en: "(no artifacts)", ja: "（成果物なし）" },
+    /// 契约 ③ 失败原因（f）。
+    CtrFailureReason = { zh: "失败原因：{}", en: "failure reason: {}", ja: "失敗理由：{}" },
+    /// 契约 ③ 无重试记录占位。
+    CtrNoRetryRecord = { zh: "（无记录）", en: "(no record)", ja: "（記録なし）" },
+    /// 契约 ③ 重试摘要（n/reason）。
+    CtrRetrySummary = { zh: "重试 {} 次；末次原因：{}", en: "retried {} times; last reason: {}", ja: "再試行 {} 回；最終の理由：{}" },
+    /// 契约 ③ bash 审批被拒（d）。
+    CtrBashDenied = { zh: "bash 审批被拒：{}", en: "bash approval denied: {}", ja: "bash 承認が拒否：{}" },
+    /// 契约 ③ 用户取消。
+    CtrRunCancelledByUser = { zh: "本次 Run 被用户取消", en: "this run was cancelled by the user", ja: "今回の Run はユーザーによりキャンセル" },
+    /// 全链状态解析失败（other）。
+    CtrUnknownState = { zh: "未知全链状态 {}（合法：idle/thinking/tool/approval/producing/done/failed/queued/waiting_input）", en: "unknown pipeline state {} (valid: idle/thinking/tool/approval/producing/done/failed/queued/waiting_input)", ja: "未知のパイプライン状態 {}（正当：idle/thinking/tool/approval/producing/done/failed/queued/waiting_input）" },
+    /// queued position 非法。
+    CtrQueuedPosZero = { zh: "queued 事件 position 必须 ≥ 1（第 N 位 1-based）", en: "queued event position must be >= 1 (N-th, 1-based)", ja: "queued イベントの position は 1 以上（N 番目，1 基準）" },
+    /// queued payload 缺 position（payload）。
+    CtrQueuedMissingPos = { zh: "{} payload 缺 position(u64)：{}", en: "{} payload missing position(u64): {}", ja: "{} payload に position(u64) がない：{}" },
+    /// waiting_input payload 缺 questions（payload）。
+    CtrWaitingMissingQ = { zh: "{} payload 缺 questions(u64)：{}", en: "{} payload missing questions(u64): {}", ja: "{} payload に questions(u64) がない：{}" },
+    /// waiting_input questions 溢出（payload）。
+    CtrWaitingQOverflow = { zh: "{} questions 溢出：{}", en: "{} questions overflow: {}", ja: "{} questions のオーバーフロー：{}" },
+    /// 未知事件 kind（other）。
+    CtrUnknownKind = { zh: "kind {} 不属于 M1b 事件契约（合法：{}/{}/{})", en: "kind {} is not part of the M1b event contract (valid: {}/{}/{})", ja: "kind {} は M1b イベント契約外（正当：{}/{}/{}）" },
+    /// 澄清问题空白（i）。
+    CtrBlankQuestion = { zh: "澄清问题第 {} 问为空白（1–4 问且非空）", en: "clarification question {} is blank (1-4 questions, non-empty)", ja: "明確化質問の {} 問目が空（1-4 問かつ空でないこと）" },
+    /// 澄清问题数非法（n）。
+    CtrQuestionCount = { zh: "澄清问题数必须为 1–4（A-2），实际 {}", en: "clarification question count must be 1-4 (A-2), got {}", ja: "明確化質問の数は 1-4（A-2），実際は {}" },
+    /// ask_user payload 缺 questions 数组（payload）。
+    CtrAskMissingArr = { zh: "{} payload 缺 questions 数组：{}", en: "{} payload missing questions array: {}", ja: "{} payload に questions 配列がない：{}" },
+    /// ask_user questions 含非字符串（v）。
+    CtrAskNonString = { zh: "{} questions 含非字符串项：{}", en: "{} questions contains a non-string item: {}", ja: "{} questions に文字列以外の項目：{}" },
+    /// MCP extract_text 截断尾注（limit）。
+    McpExtractTruncated = { zh: "\n[文本超上限 {} 字节——截断（防错配 server 超长行）]", en: "\n[text over {}-byte cap — truncated (guards against mis-sized server lines)]", ja: "\n[テキストが {} バイト上限超過 — 切り詰め（サーバーの過長行対策）]" },
+    /// MCP extract_text 非文本项注记（other）。
+    McpExtractNonText = { zh: "\n[另有 {} 项非文本内容——本面只回显 text]", en: "\n[{} non-text items omitted — this face echoes text only]", ja: "\n[テキスト以外が {} 件 — この面は text のみ出力]" },
+    /// MCP extract_text 空结果。
+    McpExtractEmpty = { zh: "（空结果）", en: "(empty result)", ja: "（空の結果）" },
+    /// 上下文文件读取失败注记（path/err）。
+    DscReadSkipped = { zh: "上下文文件读取失败已跳过：{}（{}）", en: "context file read failed, skipped: {} ({})", ja: "コンテキストファイルの読み取り失敗につきスキップ：{}（{}）" },
+    /// agent 事件面截断尾注（text/len/limit）。
+    AgEventTruncated = { zh: "{}\n…（已截断：原文 {} 字节，事件面上限 {} 字节）", en: "{}\n…(truncated: {} bytes total, event-face cap {} bytes)", ja: "{}\n…（切り詰め：元の {} バイト，イベント面上限 {} バイト）" },
+    /// agent（elapsed）。
+    AgBudgetExceeded = { zh: "本轮超预算：已用 {}（T_total）——仍需产出请调大 timeoutTotalSecs", en: "turn over budget: used {} (T_total) — raise timeoutTotalSecs if more output is needed", ja: "ターンが予算超過：使用 {}（T_total）— 出力継続には timeoutTotalSecs を増加" },
+    /// agent。
+    AgNoRetryPartial = { zh: "已收部分载荷，不重试（正文可能已上屏/已落盘）", en: "partial payload received, not retrying (content may already be on screen / persisted)", ja: "部分ペイロード受信済のため再試行しない（本文は表示/永続化済みの可能性）" },
+    /// agent。
+    AgReasoningOnly = { zh: "仅推理、无正文（模型在推理阶段即达 max_tokens 上限收尾）——请调大模型 maxTokens 或降低思考档位", en: "reasoning only, no content (model hit max_tokens during reasoning) — raise model maxTokens or lower thinking", ja: "推論のみで本文なし（モデルが推論中に max_tokens 上限に到達）— maxTokens を増加するか思考レベルを下げて" },
+    /// agent。
+    AgMaxTokensTrunc = { zh: "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens", en: "output truncated at max_tokens — narrow the goal or raise model maxTokens", ja: "出力が max_tokens 上限で切断 — 目的を絞るか maxTokens を増加を" },
+    /// agent。
+    AgToolCallUnparseable = { zh: "模型声明工具调用但未产出可解析的调用（协议错误）", en: "model declared a tool call but produced no parseable call (protocol error)", ja: "モデルがツール呼び出しを宣言したが解析可能な呼び出しがない（プロトコルエラー）" },
+    /// agent（e）。
+    AgAdvisorCancelReason = { zh: "Advisor unavailable（取消：{})", en: "Advisor unavailable (cancelled: {})", ja: "Advisor 利用不可（キャンセル：{})" },
+    /// agent。
+    AgAdvisorCancel = { zh: "Advisor unavailable（取消）", en: "Advisor unavailable (cancelled)", ja: "Advisor 利用不可（キャンセル）" },
+    /// agent（body）。
+    AgAdvisorRefused = { zh: "顾问拒绝就本请求给出意见：{}", en: "advisor declined to advise on this request: {}", ja: "アドバイザーが本リクエストへの助言を辞退：{}" },
+    /// compact（e）。
+    AgCompactProviderErr = { zh: "压缩失败（provider 错误）：{}", en: "compaction failed (provider error): {}", ja: "圧縮失敗（provider エラー）：{}" },
+    /// compact。
+    AgCompactEmptySummary = { zh: "压缩失败（模型返回空摘要）", en: "compaction failed (model returned empty summary)", ja: "圧縮失敗（モデルが空の要約を返却）" },
+    /// compact（est_after/window）。
+    AgCompactStillOver = { zh: "压缩后仍超窗（{} > {}）——请换更大窗口模型或 /compact 手动重试", en: "still over window after compaction ({} > {}) — switch to a larger-window model or retry manually with /compact", ja: "圧縮後もウィンドウ超過（{} > {}）— 大きいウィンドウのモデルへ，または /compact で再試行" },
+    /// compact（e）。
+    AgCompactHistoryRead = { zh: "历史读取失败：{}", en: "history read failed: {}", ja: "履歴読み取りに失敗：{}" },
+    /// compact。
+    AgCompactCancelled = { zh: "已取消", en: "cancelled", ja: "キャンセル済" },
+    /// bg_registry（e）。
+    AgBgSpawnFailed = { zh: "后台任务启动失败：{}", en: "background task spawn failed: {}", ja: "バックグラウンドタスク起動に失敗：{}" },
+    /// bg_registry（limit）。
+    AgBgTimeout = { zh: "[超时] 后台任务超过 {}s 被整组终止（ADR-031 m3；建议拆小命令）\n", en: "[timeout] background task exceeded {}s and the group was terminated (ADR-031 m3; consider splitting the command)\n", ja: "[タイムアウト] バックグラウンドタスクが {}s 超過でグループ終了（ADR-031 m3；コマンド分割を推奨）\n" },
+    /// registry（task_id/task_id）。
+    AgBgStarted = { zh: "后台任务 {} 已启动（完成时下一轮注入报告；工件存 bg-tasks/{}.out）", en: "background task {} started (report injected next turn on completion; artifact at bg-tasks/{}.out)", ja: "バックグラウンドタスク {} を開始（完了時次ターンで報告；成果物は bg-tasks/{}.out）" },
+    /// registry（task_id/task_id）。
+    AgBgQueued = { zh: "后台任务 {} 已排队（并发满，等待 slot 空出后自动启动；工件存 bg-tasks/{}.out）", en: "background task {} queued (concurrency full; starts automatically when a slot frees; artifact at bg-tasks/{}.out)", ja: "バックグラウンドタスク {} をキュー投入（同時実行満杯，空き次第自動開始；成果物は bg-tasks/{}.out）" },
+    /// skills（root/err）。
+    SklRootUnreadable = { zh: "技能根目录不可读，已跳过：{}（{}）", en: "skill root unreadable, skipped: {} ({})", ja: "スキルルートが読めずスキップ：{}（{}）" },
+    /// skills（path）。
+    SklNotDir = { zh: "技能发现：{} 不是目录，已跳过", en: "skill discovery: {} is not a directory, skipped", ja: "スキル発見：{} はディレクトリでなくスキップ" },
+    /// skills（path）。
+    SklNotFile = { zh: "技能发现：{} 缺失或非常规文件，已跳过", en: "skill discovery: {} missing or irregular file, skipped", ja: "スキル発見：{} が欠落か非通常ファイルにつきスキップ" },
+    /// skills（path/err）。
+    SklReadSkipped = { zh: "技能发现：读取失败已跳过：{}（{}）", en: "skill discovery: read failed, skipped: {} ({})", ja: "スキル発見：読み取り失敗につきスキップ：{}（{}）" },
+    /// reload（n）。
+    SklReloadAdded = { zh: "新增 {}", en: "added {}", ja: "追加 {}" },
+    /// reload（n）。
+    SklReloadRemoved = { zh: "删除 {}", en: "removed {}", ja: "削除 {}" },
+    /// reload（n）。
+    SklReloadModified = { zh: "修改 {}", en: "modified {}", ja: "変更 {}" },
+    /// reload（count）。
+    SklReloadNoChange = { zh: "⟳ 技能热重载：无变化（共 {} 个）", en: "⟳ skill hot-reload: no changes ({} total)", ja: "⟳ スキルホットリロード：変更なし（計 {}）" },
+    /// reload（parts/count）。
+    SklReloadSummary = { zh: "⟳ 技能热重载：{}（共 {} 个）", en: "⟳ skill hot-reload: {} ({} total)", ja: "⟳ スキルホットリロード：{}（計 {}）" },
+    /// 尾注（`（{extra}）`；#150 内置命令清单防误入技能目录）。
+    SklLookupTail = { zh: "（{}）", en: " ({})", ja: "（{}）" },
+    /// SkillLookupError（id/tail）。
+    SklNotFoundEmpty = { zh: "无此技能：{}（当前无可用技能）{}", en: "no such skill: {} (no skills available){}", ja: "そのようなスキルはない：{}（利用可能なスキルなし）{}" },
+    /// SkillLookupError（id/available/tail）。
+    SklNotFound = { zh: "无此技能：{}——可用技能：{}{}", en: "no such skill: {} — available: {}{}", ja: "そのようなスキルはない：{} — 利用可能：{}{}" },
+    /// SkillLookupError（id/candidates/tail）。
+    SklAmbiguous = { zh: "技能名有歧义：{}——同名并存：{}（用 --skill 指定根或改名后 /reload）{}", en: "ambiguous skill name: {} — same name exists as: {} (use --skill to pin a root, or rename, then /reload){}", ja: "スキル名が曖昧：{} — 同名が並存：{}（--skill でルート指定か改名後 /reload）{}" },
+    /// roles（name）。
+    RolNameInvalid = { zh: "角色名非法：{}（值域 [A-Za-z0-9._-]{{1,64}}）", en: "invalid role name: {} (value range [A-Za-z0-9._-]{{1,64}})", ja: "ロール名不正：{}（値域 [A-Za-z0-9._-]{{1,64}}）" },
+    /// roles（name/available/root）。
+    RolNotFound = { zh: "角色不存在：{}——可用：{}（管理=直接编辑 {}/roles/<name>.md）", en: "role not found: {} — available: {} (manage = edit {}/roles/<name>.md directly)", ja: "ロールが存在しない：{} — 利用可能：{}（管理 = {}/roles/<name>.md を直接編集）" },
+    /// roles/prompt。
+    RolNone = { zh: "（无）", en: "(none)", ja: "（なし）" },
+    /// roles（root/e）。
+    RolPolicyReadFailed = { zh: "读取角色策略失败（{}）：{}", en: "failed to read role policy ({}): {}", ja: "ロールポリシー読み取り失敗（{}）：{}" },
+    /// roles（root/e）。
+    RolPolicyParseFailed = { zh: "角色策略解析失败（{}）：{}\n期望形状：tools_allow=[\"fs\", \"search\"]；tools_deny=[\"net\"]", en: "role policy parse failed ({}): {}\nexpected shape: tools_allow=[\"fs\", \"search\"]; tools_deny=[\"net\"]", ja: "ロールポリシー解析失敗（{}）：{}\n期待する形：tools_allow=[\"fs\", \"search\"]；tools_deny=[\"net\"]" },
+    /// roles（name/g/available）。
+    RolUnknownCapGroup = { zh: "角色 {} 策略含未知能力组「{}」——可用：{}", en: "role {} policy has unknown capability group \"{}\" — available: {}", ja: "ロール {} のポリシーに未知の能力グループ「{}」— 利用可能：{}" },
+    /// roles（root/e）。
+    RolModelReadFailed = { zh: "读取角色模型段失败（{}）：{}", en: "failed to read role model section ({}): {}", ja: "ロールモデルセクション読み取り失敗（{}）：{}" },
+    /// roles（root/e）。
+    RolModelParseFailed = { zh: "角色模型段解析失败（{}）：{}\n期望形状：[model]\nthinking = \"high\"", en: "role model section parse failed ({}): {}\nexpected shape: [model]\nthinking = \"high\"", ja: "ロールモデルセクション解析失敗（{}）：{}\n期待する形：[model]\nthinking = \"high\"" },
+    /// roles（name/e）。
+    RolThinkingInvalid = { zh: "角色 {} 的 [model] thinking 非法：{}", en: "role {} [model] thinking invalid: {}", ja: "ロール {} の [model] thinking 不正：{}" },
+    /// search_tools（pattern/path/n）。
+    TlSearchNoMatch = { zh: "无匹配：pattern「{}」@ {}（{}匹配）", en: "no matches: pattern \"{}\" @ {} ({} matches)", ja: "一致なし：pattern「{}」@ {}（{} 件）" },
+    /// search_tools。
+    TlSearchModeRegex = { zh: "正则", en: "regex", ja: "正規表現" },
+    /// search_tools 字面模式名（与 `TlSearchModeRegex` 成对）。
+    TlSearchModeLiteral = { zh: "字面子串", en: "literal substring", ja: "リテラル部分文字列" },
+    /// search_tools（limit）。
+    TlSearchTruncated = { zh: "\n…[已截断：达到 {} 条上限]", en: "\n…[truncated: reached the {}-result cap]", ja: "\n…[切り詰め：{} 件上限に到達]" },
+    /// search_tools（pattern/path）。
+    TlSearchNoMatch2 = { zh: "无匹配：pattern「{}」@ {}", en: "no matches: pattern \"{}\" @ {}", ja: "一致なし：pattern「{}」@ {}" },
+    /// git_tool。
+    TlGitEmpty = { zh: "（无）", en: "(none)", ja: "（なし）" },
+    /// git_tool（limit）。
+    TlGitTruncated = { zh: "\n…[已截断：输出超过 {} 字节]", en: "\n…[truncated: output exceeds {} bytes]", ja: "\n…[切り詰め：出力が {} バイト超]" },
+    /// git_tool。
+    TlGitNoOutput = { zh: "（无输出）", en: "(no output)", ja: "（出力なし）" },
+    /// net_tools。
+    TlNetMissingHost = { zh: "缺少 host", en: "missing host", ja: "host がない" },
+    /// net_tools。
+    TlNetEmptyHost = { zh: "host 为空", en: "host is empty", ja: "host が空" },
+    /// net_tools（head/total）。
+    TlNetTruncated = { zh: "{}\n…[截断：全文 {} 字符，仅展示前段]", en: "{}\n…[truncated: {} chars total, showing the head]", ja: "{}\n…[切り詰め：全 {} 文字，先頭のみ表示]" },
+    /// bash_tool（timeout）。
+    TlBashStreamHang = { zh: "…[该流在 {} 内未关闭（有进程脱离进程组仍握管道）]", en: "…[stream not closed within {} (a process left the process group but still holds the pipe)]", ja: "…[ストリームが {} 以内に閉じず（プロセスグループを離れたプロセスがパイプ保持）]" },
+    /// bash_tool（limit）。
+    TlBashStreamTrunc = { zh: "\n…[已截断：超过 {} 字节]", en: "\n…[truncated: exceeds {} bytes]", ja: "\n…[切り詰め：{} バイト超]" },
+    /// tools/mod（limit）。
+    TlOutputTruncated = { zh: "\n…[工具输出已统一截断：超过 {} 字节]", en: "\n…[tool output truncated uniformly: exceeds {} bytes]", ja: "\n…[ツール出力を一括切り詰め：{} バイト超]" },
+    /// skill_tool（id/source/body）。
+    TlSkillHeader = { zh: "[技能 {}（{}）]\n\n{}", en: "[skill {} ({})]\n\n{}", ja: "[スキル {}（{}）]\n\n{}" },
+    /// tools/error（code/msg）。
+    TlToolErrDisplay = { zh: "工具错误 [{}] {}", en: "tool error [{}] {}", ja: "ツールエラー [{}] {}" },
 }
 
 #[cfg(test)]
@@ -3006,6 +4015,9 @@ mod tests {
     ///   一旦真接上会恒红）。见常量文档的诚实登记。
     ///
     /// 变异：把常量抬到 999 ⇒ 本测试红；删掉一整批条目使实测低于下界 ⇒ 本测试红。
+    /// ★ T5-E 插入事故自纠：首版插入曾把本测试的 `#[test]` 挪走 ⇒ 本守卫**静默不跑**
+    ///   （`cargo test catalog_size` 过滤 0 命中实测确证）——与 T4-E `provider_error_fails`
+    ///   同款；clippy `duplicated attribute` 当场抓到。修复后两者都确认在跑。
     #[test]
     fn catalog_size_is_not_below_floor() {
         assert!(
@@ -3014,6 +4026,53 @@ mod tests {
             Key::ALL.len(),
             CATALOG_SIZE_FLOOR
         );
+    }
+
+    /// T5-E：runtime 契约面键的 **zh 面静态冻结**（AC-10 判据：`render(Zh)` 逐字节等于
+    /// `git show HEAD:` 的原始字面量——占位符经同名实参实例化后比对）。
+    ///
+    /// 期望值**不是手抄**：由脚本从 HEAD 源码正则提取后生成本段（生成器见台账 T5-E §34）。
+    /// 首轮生成器写错（`{0}` 命名式占位符 + zh/ja 同形漏译），被
+    /// `templates_have_no_braces_besides_placeholders` /
+    /// `translated_keys_actually_differ_across_languages` 两条既有守卫当场拦截——守卫生效的证据。
+    /// ★ 插入事故自纠（clippy `duplicated attribute` 抓到）：首版插入把本测试的
+    ///   `#[test]` 挪给了 `catalog_size_is_not_below_floor`，导致**后者静默不跑**
+    ///   （`cargo test catalog_size` 过滤 0 个命中实测确证）——与 T4-E `provider_error_fails`
+    ///   同款事故，修复后两者都确认在跑。
+    #[test]
+    fn t5e_runtime_keys_zh_byte_identical_to_head() {
+        // (键, 期望 zh 渲染)  — 实参用与 HEAD 原文占位符同形的样例值
+        let cases: &[(Key, &str)] = &[
+            (Key::RtGraphEmptyNodeId, "非法图：存在空节点 id"),
+            (Key::RtRunNoSessionExclusive, "--no-session 与既有会话续跑互斥"),
+            (Key::RtInstRegistryEmpty, "registry 为空——无已安装技能（先 soxbot install）"),
+            (Key::RtInstEntryMissingFields, "✘ registry 条目缺 name/kind/source——跳过"),
+            (Key::RtInstNoProvidersSection, "providers 段缺失或非对象"),
+            (Key::DocCredR13Plaintext, "违反 R13：apiKey 必须是 $ENV 引用（明文落盘禁止）"),
+            (Key::DocCredR13EmptyVar, "R13：$ 后变量名为空"),
+            (Key::DocNameVersion, "版本"),
+            (Key::DocNameRoot, "根目录"),
+            (Key::DocCfgOkNoWarn, "解析与校验通过（无警告）"),
+            (Key::DocModelsEmpty, "providers 为空——无可用 provider"),
+            (Key::DocModelsNoSection, "providers 段缺失或非对象"),
+            (Key::RpcDetailFirstFrameNotHandshake, "首帧必须是 handshake"),
+            (Key::RpcDetailServerFrameAsRequest, "服务端方向的消息不得作为请求发送"),
+            (Key::RpcDetailEmptyFrame, "空帧"),
+            (Key::RtRunStdinNotUtf8, "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）"),
+            (Key::RtRunAttachUnsupported, "附件 x 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）"),
+            (Key::RtRunNodeFailed, "节点 n1 失败"),
+            (Key::RtOpsWarnHeader, "\n\n警告：\n"),
+            (Key::ViewPromptNone, "（无）"),
+            (Key::DiscoveryOverrideNote, "替代同目录 AGENTS.md"),
+        ];
+        for (k, want) in cases {
+            let got = match *k {
+                Key::RtRunAttachUnsupported => k.render(Lang::Zh, &["x"]),
+                Key::RtRunNodeFailed => k.render(Lang::Zh, &["n1"]),
+                _ => k.render(Lang::Zh, &[]),
+            };
+            assert_eq!(got, *want, "Key::{k:?} zh 面漂移（AC-10 冻结）");
+        }
     }
 
     /// **en 面不得含 CJK**（T3 自查发现的真缺口：既有守卫抓不到「en 面混中文」）。
@@ -3113,6 +4172,12 @@ mod tests {
             // 三面必然同形 —— 它不含任何自然语言，译文无从谈起；含中文的外来体由
             // `t4e_no_chinese_literal_reaches_other_variant` 守卫拦截。
             Key::TeMsgForeign,
+            // #169 T5-D：`SesStRun` 的 zh 原文即英文术语 `Run`（AC-10 冻结逐字节不变），
+            // ja 对外来术语惯用同形；`en` 面为小写普通名词，三面并不全同。
+            Key::SesStRun,
+            // #169 T5-D：`SklLookupTail` 是括号尾注模板 `（{extra}）`；全角括号是中日
+            // 共同排版惯例（en 面为 ` ({})` 半角+空格），三面**并非全同**，非漏译。
+            Key::SklLookupTail,
         ];
         for k in Key::ALL {
             if identifiers.contains(&k) {
@@ -3256,3 +4321,4 @@ mod tests {
     }
 
 }
+

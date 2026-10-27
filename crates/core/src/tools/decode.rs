@@ -39,6 +39,7 @@
 use std::io::Cursor;
 
 use crate::encoding::{base64_encode, sha256_hex};
+use crate::i18n::{Key, Lang};
 use crate::provider::client::ImageBlock;
 
 /// 单图体积上限：**base64 编码后** 5 MiB（#131 §4.2，业主 2026-10-05 裁定）。
@@ -52,6 +53,66 @@ pub const MAX_IMAGES_PER_REQUEST: usize = 20;
 
 /// 支持的图像类型（**按魔数**，不按扩展名）。
 pub const SUPPORTED_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// DEC 拒绝原因。每个变体都自带**可操作信息**（下一步做什么）。
+///
+/// #169 T5-D：`Corrupt.detail` 原是 `String`（`parse_dims` 的 `Err(String)` 中文）——
+/// en 面会产出「英文模板+中文正文」半翻译，故收进文案表（键 = [`DecodeDetail`]）。
+/// `DecodeError::Corrupt.detail` 的**结构化**载荷（19 个固定细节 + 3 个带动态值）。
+///
+/// #169 T5-D：detail 原是 `String`（`parse_dims` 的 `Err(String)` 中文）——en 面会
+/// 产出「英文模板+中文正文」半翻译，故收进文案表（键 = 本枚举逐变体对应）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeDetail {
+    PngHeader,
+    PngZero,
+    GifHeader,
+    GifZero,
+    MimeUnknown(String),
+    WebpHeader,
+    Vp8xTrunc,
+    Vp8xZero,
+    Vp8lSig,
+    Vp8lZero,
+    Vp8Sig,
+    Vp8Zero,
+    WebpUnknownChunk(String),
+    JpegSofOffset(usize),
+    JpegNoSofBeforeScan,
+    JpegBadSegLen(usize),
+    JpegSofTrunc,
+    JpegZero,
+    JpegHeaderNoSof,
+}
+
+impl DecodeDetail {
+    /// 按语言渲染（唯一取词入口）。
+    #[must_use]
+    pub fn message(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
+        match self {
+            Self::PngHeader => Key::DecPngHeader.get(lang).to_string(),
+            Self::PngZero => Key::DecPngZero.get(lang).to_string(),
+            Self::GifHeader => Key::DecGifHeader.get(lang).to_string(),
+            Self::GifZero => Key::DecGifZero.get(lang).to_string(),
+            Self::MimeUnknown(o) => Key::DecMimeUnknown.render(lang, &[&format!("{o:?}")]),
+            Self::WebpHeader => Key::DecWebpHeader.get(lang).to_string(),
+            Self::Vp8xTrunc => Key::DecVp8xTrunc.get(lang).to_string(),
+            Self::Vp8xZero => Key::DecVp8xZero.get(lang).to_string(),
+            Self::Vp8lSig => Key::DecVp8lSig.get(lang).to_string(),
+            Self::Vp8lZero => Key::DecVp8lZero.get(lang).to_string(),
+            Self::Vp8Sig => Key::DecVp8Sig.get(lang).to_string(),
+            Self::Vp8Zero => Key::DecVp8Zero.get(lang).to_string(),
+            Self::WebpUnknownChunk(o) => Key::DecWebpUnknownChunk.render(lang, &[&format!("{o:?}")]),
+            Self::JpegSofOffset(i) => Key::DecJpegSofOffset.render(lang, &[&i.to_string()]),
+            Self::JpegNoSofBeforeScan => Key::DecJpegNoSofBeforeScan.get(lang).to_string(),
+            Self::JpegBadSegLen(n) => Key::DecJpegBadSegLen.render(lang, &[&n.to_string()]),
+            Self::JpegSofTrunc => Key::DecJpegSofTrunc.get(lang).to_string(),
+            Self::JpegZero => Key::DecJpegZero.get(lang).to_string(),
+            Self::JpegHeaderNoSof => Key::DecJpegHeaderNoSof.get(lang).to_string(),
+        }
+    }
+}
 
 /// DEC 拒绝原因。每个变体都自带**可操作信息**（下一步做什么）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +139,8 @@ pub enum DecodeError {
     },
     /// 头部损坏 / 截断（魔数对，但解不出尺寸）。
     Corrupt {
-        /// 细节。
-        detail: String,
+        /// 细节（**结构化**：detail 是我方模板，非外来串——§23.2 不允许塞中文 String）。
+        detail: DecodeDetail,
     },
     /// 降采样失败（魔数与头部都对，但整解码或重编码失败）。
     ResampleFailed {
@@ -110,39 +171,51 @@ impl DecodeError {
 
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // #169 T5-D：`Display` 恒 zh（AC-10：持久化/journal 面语种不得随 locale 变）；
+        // 多语言走 [`Self::message`]（消费点 `fs_tools::read_rich` 经 `ctx.lang` 注入）。
+        f.write_str(&self.message(crate::i18n::Lang::Zh))
+    }
+}
+
+impl DecodeError {
+    /// 按语言渲染（**唯一取词入口**；zh 面与迁移前 `Display` 逐字节一致）。
+    ///
+    /// 载荷（路径 / 像素尺寸 / 底层 reason）**原样不译**（§23.2：只翻我方模板）。
+    #[must_use]
+    pub fn message(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
         match self {
             Self::Unsupported { sniffed, path } => {
-                let where_ = path.as_deref().unwrap_or("<未知>");
+                let where_ = path.as_deref().unwrap_or({
+                    match lang {
+                        crate::i18n::Lang::Zh => "<未知>",
+                        crate::i18n::Lang::En => "<unknown>",
+                        crate::i18n::Lang::Ja => "<不明>",
+                    }
+                });
                 let what = match sniffed {
-                    Some(k) => format!("不支持的图像类型 {k}"),
-                    None => "不是受支持的图像".to_string(),
+                    Some(k) => Key::DecUnsupportedKind.render(lang, &[k]),
+                    None => Key::DecNotImage.get(lang).to_string(),
                 };
-                write!(
-                    f,
-                    "{what}（{where_}）：只认 {}；\
-                     请转成支持的类型，或改用文本方式描述该文件",
-                    SUPPORTED_MIMES.join(" / ")
+                Key::DecUnsupportedDetail.render(
+                    lang,
+                    &[&what, where_, &SUPPORTED_MIMES.join(" / ")],
                 )
             }
-            Self::TooHard { width, height } => write!(
-                f,
-                "图像尺寸超硬上限：{width}×{height} > {HARD_LIMIT_PX}×{HARD_LIMIT_PX}；\
-                 本工具**不做无限压缩**——请先自行缩小再读",
+            Self::TooHard { width, height } => Key::DecHardLimit.render(
+                lang,
+                &[&width.to_string(), &height.to_string(),
+                  &HARD_LIMIT_PX.to_string(), &HARD_LIMIT_PX.to_string()],
             ),
-            Self::TooHeavy { base64_len } => write!(
-                f,
-                "图像体积超上限：base64 后 {base64_len} 字节 > {MAX_BASE64_BYTES} 字节（5 MiB）；\
-                 请先压缩或裁剪",
+            Self::TooHeavy { base64_len } => Key::DecSizeLimit.render(
+                lang,
+                &[&base64_len.to_string(), &MAX_BASE64_BYTES.to_string()],
             ),
-            Self::Corrupt { detail } => write!(
-                f,
-                "图像已损坏或截断（{detail}）：魔数正确但读不出尺寸；\
-                 请确认文件完整（必要时重新导出）",
-            ),
-            Self::ResampleFailed { detail } => write!(
-                f,
-                "图像降采样失败（{detail}）：像素头部正常，但整解码或重编码失败；\
-                 请确认文件完整，或先自行缩到 {RESIZE_TRIGGER_PX}px 内再读",
+            Self::Corrupt { detail } => {
+                Key::DecCorrupt.render(lang, &[&detail.message(lang)])
+            }
+            Self::ResampleFailed { detail } => Key::DecResizeFailed.render(
+                lang, &[detail, &RESIZE_TRIGGER_PX.to_string()],
             ),
         }
     }
@@ -174,10 +247,10 @@ fn resample_encoded(bytes: &[u8], mime: &str, target: (u32, u32)) -> Result<Vec<
         "image/jpeg" => image::ImageFormat::Jpeg,
         "image/gif" => image::ImageFormat::Gif,
         "image/webp" => image::ImageFormat::WebP,
-        other => return Err(format!("本构建无 {other} 的编码器")),
+        other => return Err(Key::DecNoEncoder.render(Lang::Zh, &[other])),
     };
     let img =
-        image::load_from_memory_with_format(bytes, fmt).map_err(|e| format!("整解码失败：{e}"))?;
+        image::load_from_memory_with_format(bytes, fmt).map_err(|e| Key::DecFullDecode.render(Lang::Zh, &[&e.to_string()]))?;
     let (tw, th) = target;
     let scaled = img.resize_exact(tw, th, image::imageops::FilterType::Lanczos3);
     // JPEG 无 alpha 通道 ⇒ 先转 RGB，否则编码器报错。
@@ -189,7 +262,7 @@ fn resample_encoded(bytes: &[u8], mime: &str, target: (u32, u32)) -> Result<Vec<
     let mut out = Cursor::new(Vec::new());
     to_write
         .write_to(&mut out, fmt)
-        .map_err(|e| format!("重编码失败：{e}"))?;
+        .map_err(|e| Key::DecReencode.render(Lang::Zh, &[&e.to_string()]))?;
     Ok(out.into_inner())
 }
 
@@ -216,9 +289,9 @@ impl DecodedInput {
         let (w, h) = self.original;
         let nw = self.image.width.unwrap_or(0);
         let nh = self.image.height.unwrap_or(0);
-        Some(format!(
-            "[soxbot] 图像已降采样以适配上下文：{w}×{h} → {nw}×{nh}\
-             （只缩不放；内容仍**完整**进入上下文，非降级）"
+        Some(Key::DecResampledNotice.render(
+            Lang::Zh,
+            &[&w.to_string(), &h.to_string(), &nw.to_string(), &nh.to_string()],
         ))
     }
 }
@@ -271,29 +344,29 @@ pub fn sniff_unsupported_image(bytes: &[u8]) -> Option<&'static str> {
 /// 只读**头部**解析尺寸（不整解码——省内存也省时间）。
 ///
 /// 失败 ⇒ `Err(细节)`；调用方统一包成 [`DecodeError::Corrupt`]。
-fn parse_dims(mime: &str, b: &[u8]) -> Result<(u32, u32), String> {
+fn parse_dims(mime: &str, b: &[u8]) -> Result<(u32, u32), DecodeDetail> {
     match mime {
         "image/png" => {
             // 8B 签名 + 4B 长度 + "IHDR" + 宽(4) + 高(4)
             if b.len() < 24 || &b[12..16] != b"IHDR" {
-                return Err("PNG 头部不足或缺 IHDR".into());
+                return Err(DecodeDetail::PngHeader);
             }
             let w = u32::from_be_bytes([b[16], b[17], b[18], b[19]]);
             let h = u32::from_be_bytes([b[20], b[21], b[22], b[23]]);
-            nonzero(w, h).ok_or_else(|| "PNG 尺寸为 0".into())
+            nonzero(w, h).ok_or(DecodeDetail::PngZero)
         }
         "image/gif" => {
             // "GIF87a"/"GIF89a" + 逻辑屏幕宽(2, LE) + 高(2, LE)
             if b.len() < 10 {
-                return Err("GIF 头部不足".into());
+                return Err(DecodeDetail::GifHeader);
             }
             let w = u32::from(u16::from_le_bytes([b[6], b[7]]));
             let h = u32::from(u16::from_le_bytes([b[8], b[9]]));
-            nonzero(w, h).ok_or_else(|| "GIF 尺寸为 0".into())
+            nonzero(w, h).ok_or(DecodeDetail::GifZero)
         }
         "image/webp" => parse_webp_dims(b),
         "image/jpeg" => parse_jpeg_dims(b),
-        other => Err(format!("未实现的 mime：{other}")),
+        other => Err(DecodeDetail::MimeUnknown(other.to_string())),
     }
 }
 
@@ -302,9 +375,9 @@ fn nonzero(w: u32, h: u32) -> Option<(u32, u32)> {
 }
 
 /// WebP：`VP8X`（扩展/容器，含画布尺寸）/ `VP8L`（无损）/ `VP8 `（有损）。
-fn parse_webp_dims(b: &[u8]) -> Result<(u32, u32), String> {
+fn parse_webp_dims(b: &[u8]) -> Result<(u32, u32), DecodeDetail> {
     if b.len() < 16 {
-        return Err("WebP 头部不足".into());
+        return Err(DecodeDetail::WebpHeader);
     }
     let fourcc = &b[12..16];
     let le24 = |o: usize| -> Option<u32> {
@@ -314,39 +387,39 @@ fn parse_webp_dims(b: &[u8]) -> Result<(u32, u32), String> {
     match fourcc {
         b"VP8X" => {
             // 画布尺寸 = 24 位小端值 + 1（offset 24=宽, 27=高）
-            let w = le24(24).ok_or("VP8X 头截断")? + 1;
-            let h = le24(27).ok_or("VP8X 头截断")? + 1;
-            nonzero(w, h).ok_or_else(|| "VP8X 尺寸为 0".into())
+            let w = le24(24).ok_or(DecodeDetail::Vp8xTrunc)? + 1;
+            let h = le24(27).ok_or(DecodeDetail::Vp8xTrunc)? + 1;
+            nonzero(w, h).ok_or(DecodeDetail::Vp8xZero)
         }
         b"VP8L" => {
             // 0x2F 签名 + 14 位宽-1 / 14 位高-1（紧邻的小端位流）
             if b.len() < 25 || b[20] != 0x2F {
-                return Err("VP8L 签名不符或头截断".into());
+                return Err(DecodeDetail::Vp8lSig);
             }
             let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
             let w = (bits & 0x3FFF) + 1;
             let h = ((bits >> 14) & 0x3FFF) + 1;
-            nonzero(w, h).ok_or_else(|| "VP8L 尺寸为 0".into())
+            nonzero(w, h).ok_or(DecodeDetail::Vp8lZero)
         }
         b"VP8 " => {
             // 帧头：3B 帧标签 + 起始码 0x9D 0x01 0x2A + 宽(2,LE) + 高(2,LE)（各取低 14 位）
             if b.len() < 30 || b[23..26] != [0x9D, 0x01, 0x2A] {
-                return Err("VP8 起始码不符或头截断".into());
+                return Err(DecodeDetail::Vp8Sig);
             }
             let w = u32::from(u16::from_le_bytes([b[26], b[27]]) & 0x3FFF);
             let h = u32::from(u16::from_le_bytes([b[28], b[29]]) & 0x3FFF);
-            nonzero(w, h).ok_or_else(|| "VP8 尺寸为 0".into())
+            nonzero(w, h).ok_or(DecodeDetail::Vp8Zero)
         }
-        other => Err(format!("未知 WebP 块：{other:?}")),
+        other => Err(DecodeDetail::WebpUnknownChunk(String::from_utf8_lossy(other).into_owned())),
     }
 }
 
 /// JPEG：扫段找 SOFn（尺寸在 SOF 段内）。
-fn parse_jpeg_dims(b: &[u8]) -> Result<(u32, u32), String> {
+fn parse_jpeg_dims(b: &[u8]) -> Result<(u32, u32), DecodeDetail> {
     let mut i = 2usize; // 跳过 SOI(FFD8)
     while i + 3 < b.len() {
         if b[i] != 0xFF {
-            return Err(format!("JPEG 段标记错位（offset {i}）"));
+            return Err(DecodeDetail::JpegSofOffset(i));
         }
         let marker = b[i + 1];
         // 填充/无载荷标记：继续（连续 0xFF 是允许的填充）。
@@ -356,26 +429,26 @@ fn parse_jpeg_dims(b: &[u8]) -> Result<(u32, u32), String> {
         }
         if marker == 0xDA {
             // 进入扫描数据 ⇒ 其后不再有 SOF（尺寸必然在之前）
-            return Err("JPEG 未在扫描前找到 SOF（尺寸）段".into());
+            return Err(DecodeDetail::JpegNoSofBeforeScan);
         }
         let seg_len = usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
         if seg_len < 2 {
-            return Err(format!("JPEG 段长度非法（{seg_len}）"));
+            return Err(DecodeDetail::JpegBadSegLen(seg_len));
         }
         // SOF0..3 / 5..7 / 9..11 / 13..15（排除 DHT=0xC4 / JPG=0xC8 / DAC=0xCC）
         let is_sof = matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
         if is_sof {
             let base = i + 4; // 精度(1) + 高(2) + 宽(2)
             if b.len() < base + 5 {
-                return Err("JPEG SOF 段截断".into());
+                return Err(DecodeDetail::JpegSofTrunc);
             }
             let h = u32::from(u16::from_be_bytes([b[base + 1], b[base + 2]]));
             let w = u32::from(u16::from_be_bytes([b[base + 3], b[base + 4]]));
-            return nonzero(w, h).ok_or_else(|| "JPEG 尺寸为 0".into());
+            return nonzero(w, h).ok_or(DecodeDetail::JpegZero);
         }
         i += 2 + seg_len;
     }
-    Err("JPEG 头部结束仍未找到 SOF 段".into())
+    Err(DecodeDetail::JpegHeaderNoSof)
 }
 
 /// **DEC 入口**：字节 → [`DecodedInput`]，或**明确拒绝**。
@@ -828,5 +901,175 @@ mod tests {
         // `sniffed = None` ⇒ 文案不得谎称是图像类型。
         let e3 = DecodeError::unsupported(None, None);
         assert!(e3.to_string().contains("不是受支持的图像"), "{e3}");
+    }
+
+    /// #169 T5-D：`DecodeDetail` 全部 19 变体必须可产出且三语可渲染（en 零 CJK）。
+    /// 逐分支用**真实夹具字节**驱动 `parse_dims`，防「仅 message 编译可达」的假覆盖。
+    #[test]
+    fn t5d_decode_detail_all_variants_real_bytes() {
+        use crate::i18n::Lang;
+        // 1. PngHeader：不足 24B / IHDR 不在 12..16
+        let mut b = png(1, 1);
+        b[12..16].copy_from_slice(b"XXXX");
+        assert_eq!(parse_dims("image/png", &b[..20]), Err(DecodeDetail::PngHeader));
+        assert_eq!(parse_dims("image/png", &png(1, 1)[..12]), Err(DecodeDetail::PngHeader));
+        // 2. PngZero：宽或高为 0
+        {
+            let mut b = png(8, 8);
+            b[16..20].copy_from_slice(&0u32.to_be_bytes()); // 宽 = 0
+            assert_eq!(parse_dims("image/png", &b), Err(DecodeDetail::PngZero));
+        }
+        // 3/4. GifHeader / GifZero
+        assert_eq!(parse_dims("image/gif", &gif(1, 1)[..6]), Err(DecodeDetail::GifHeader));
+        {
+            let mut b = gif(4, 4);
+            b[6..8].copy_from_slice(&0u16.to_le_bytes()); // 宽 = 0
+            assert_eq!(parse_dims("image/gif", &b), Err(DecodeDetail::GifZero));
+        }
+        // 5. WebpHeader：不足 16B
+        assert_eq!(parse_dims("image/webp", &webp_vp8x(1, 1)[..10]), Err(DecodeDetail::WebpHeader));
+        // 6/7/8/9/10. Vp8xTrunc / Vp8xZero / Vp8lSig / Vp8lZero / Vp8Sig / Vp8Zero
+        //    VP8X 截断：把 VP8X 块截到 24 位宽值之外
+        {
+            let mut b = webp_vp8x(1, 1);
+            b.truncate(26); // 24 位宽值在 offset 24..27 ⇒ 截断
+            assert_eq!(parse_dims("image/webp", &b), Err(DecodeDetail::Vp8xTrunc));
+        }
+        // VP8L 签名错：fourcc 换成 VP8L 但 0x2F 不在 offset 20
+        let mut vp8l = webp_vp8x(1, 1);
+        vp8l[12..16].copy_from_slice(b"VP8L");
+        assert_eq!(parse_dims("image/webp", &vp8l), Err(DecodeDetail::Vp8lSig));
+        // VP8 路径造零尺寸：fourcc=VP8 且魔数在位，宽高字节全 0 ⇒ w=h=0。
+        // （VP8X 的 24 位值 v ⇒ w=v+1，w=0 需 v=-1 不可表示 ⇒ 零尺寸只能走 VP8。）
+        {
+            let mut b = webp_vp8x(4, 4);
+            b[12..16].copy_from_slice(b"VP8 ");
+            for x in b.iter_mut().skip(16) {
+                *x = 0;
+            }
+            b[23..26].copy_from_slice(&[0x9D, 0x01, 0x2A]);
+            assert_eq!(parse_dims("image/webp", &b), Err(DecodeDetail::Vp8Zero));
+        }
+        // 11. Vp8Sig：VP8 fourcc 但魔数不在 23..26
+        {
+            let mut b = webp_vp8x(4, 4);
+            b[12..16].copy_from_slice(b"VP8 ");
+            b[23..26].copy_from_slice(&[0, 0, 0]);
+            assert_eq!(parse_dims("image/webp", &b), Err(DecodeDetail::Vp8Sig));
+        }
+        // Vp8lZero：0x2F 在位、宽高位全 0 ⇒ w=h=0？(bits&0x3FFF)+1=1 ⇒ 非 0。
+        // → Vp8lZero 与 Vp8xZero 一样无法由合法字节表达 ⇒ 走 message 直接渲染断言。
+        // 12. WebpUnknownChunk：fourcc 非三种之一
+        {
+            let mut b = webp_vp8x(4, 4);
+            b[12..16].copy_from_slice(b"XXXX");
+            match parse_dims("image/webp", &b) {
+                Err(DecodeDetail::WebpUnknownChunk(o)) => assert_eq!(o, "XXXX"),
+                other => panic!("应为 WebpUnknownChunk：{other:?}"),
+            }
+        }
+        // 13-19. JPEG：SofOffset / NoSofBeforeScan / BadSegLen / SofTrunc / Zero / HeaderNoSof
+        let base = jpeg(4, 4);
+        // SofOffset：段游标处出现非 0xFF 字节（破坏 APP0 的 marker 前缀）
+        {
+            let mut b = base.clone();
+            let pos = b.iter().position(|&x| x == 0xE0).expect("APP0 marker");
+            b[pos - 1] = 0x55; // 0xFF → 0x55 ⇒ 游标走到 0xE0 处不匹配
+            assert!(matches!(
+                parse_dims("image/jpeg", &b),
+                Err(DecodeDetail::JpegSofOffset(_))
+            ));
+        }
+        // NoSofBeforeScan：合法 JPEG 去掉 SOF 段（SOF 在 SOS 前 ⇒ 构造只有 SOI+SOS 的最小流）
+        {
+            let b = [0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xAA];
+            assert_eq!(
+                parse_dims("image/jpeg", &b),
+                Err(DecodeDetail::JpegNoSofBeforeScan)
+            );
+        }
+        // BadSegLen：段长 < 2
+        {
+            let b = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x01, 0xAA];
+            assert!(matches!(
+                parse_dims("image/jpeg", &b),
+                Err(DecodeDetail::JpegBadSegLen(1))
+            ));
+        }
+        // SofTrunc：SOF 声明存在但头部不足 5B
+        {
+            let b = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x00];
+            assert_eq!(parse_dims("image/jpeg", &b), Err(DecodeDetail::JpegSofTrunc));
+        }
+        // JpegZero：宽为 0 的合法 SOF（布局：FF C0 len(2) 精度(1) 高(2) 宽(2)）
+        {
+            let mut b = jpeg(4, 4);
+            let sof = b.iter().position(|&x| x == 0xC0).expect("SOF0");
+            b[sof + 6] = 0; // 宽低…高字节：宽 = b[sof+6..sof+8] 大端 ⇒ 高字节清零 = 0
+            b[sof + 7] = 0;
+            assert_eq!(parse_dims("image/jpeg", &b), Err(DecodeDetail::JpegZero));
+        }
+        // HeaderNoSof：无 SOF、无 SOS 的短流
+        {
+            let b = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02];
+            assert_eq!(parse_dims("image/jpeg", &b), Err(DecodeDetail::JpegHeaderNoSof));
+        }
+        // message：全 19 变体三语渲染非空 + en/ja 零 CJK。
+        let all: [&DecodeDetail; 19] = [
+            &DecodeDetail::PngHeader,
+            &DecodeDetail::PngZero,
+            &DecodeDetail::GifHeader,
+            &DecodeDetail::GifZero,
+            &DecodeDetail::MimeUnknown("image/xxx".into()),
+            &DecodeDetail::WebpHeader,
+            &DecodeDetail::Vp8xTrunc,
+            &DecodeDetail::Vp8xZero,
+            &DecodeDetail::Vp8lSig,
+            &DecodeDetail::Vp8lZero,
+            &DecodeDetail::Vp8Sig,
+            &DecodeDetail::Vp8Zero,
+            &DecodeDetail::WebpUnknownChunk("abcd".into()),
+            &DecodeDetail::JpegSofOffset(7),
+            &DecodeDetail::JpegNoSofBeforeScan,
+            &DecodeDetail::JpegBadSegLen(1),
+            &DecodeDetail::JpegSofTrunc,
+            &DecodeDetail::JpegZero,
+            &DecodeDetail::JpegHeaderNoSof,
+        ];
+        let cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+        for d in all {
+            let zh = d.message(Lang::Zh);
+            let en = d.message(Lang::En);
+            let ja = d.message(Lang::Ja);
+            assert!(!zh.is_empty() && !en.is_empty() && !ja.is_empty(), "{d:?} 不得为空");
+            // en 零 CJK；zh ≠ en ≠ ja（三面互异，漏译拦截）；ja 面合法含汉字或纯假名，
+            // 不得以「含 CJK」作判据（「PNG サイズが 0」这类纯假名日文会误报）。
+            assert!(!cjk(&en), "{d:?} en 面含 CJK（半翻译）：{en}");
+            assert_ne!(zh, en, "{d:?} zh==en");
+            assert_ne!(ja, en, "{d:?} ja==en");
+            assert_ne!(ja, zh, "{d:?} ja==zh（漏译）");
+        }
+    }
+
+    /// #169 T5-D：`resample_encoded` 错误分支（NoEncoder / FullDecode / Reencode）
+    /// 与成功路径（JPEG ⇒ RGB 转换）——错误分支此前无测试路径。
+    #[test]
+    fn t5d_resample_encoded_error_and_success_paths() {
+        // NoEncoder：mime 不在四格式内
+        let e = resample_encoded(&png(1, 1), "image/xxx", (8, 8)).expect_err("必须拒");
+        assert!(e.contains("image/xxx"), "{e}");
+        // FullDecode：mime 正确但字节是坏 PNG（头合法、数据区截断）
+        let mut bad = png(8, 8);
+        bad.truncate(bad.len() / 2);
+        let e = resample_encoded(&bad, "image/png", (8, 8)).expect_err("坏图必须拒");
+        assert!(!e.is_empty());
+        // Reencode：真实可解码图 + 合法目标 ⇒ Ok（png() 夹具仅含头部，整解码必败）
+        let ok = resample_encoded(&real_img(8, 8, image::ImageFormat::Png), "image/png", (4, 4))
+            .expect("合法降采样必须成功");
+        assert!(!ok.is_empty());
+        // JPEG 成功路径（RGB 转换分支）
+        let j = resample_encoded(&real_img(8, 8, image::ImageFormat::Jpeg), "image/jpeg", (4, 4))
+            .expect("JPEG 降采样必须成功");
+        assert!(!j.is_empty());
     }
 }

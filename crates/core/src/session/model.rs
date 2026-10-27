@@ -53,9 +53,7 @@ impl Role {
             "assistant" => Ok(Self::Assistant),
             "system" => Ok(Self::System),
             "tool" => Ok(Self::Tool),
-            other => Err(format!(
-                "未知角色 {other:?}（合法：user/assistant/system/tool）"
-            )),
+            other => Err(crate::i18n::Key::SesMdlUnknownRole.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
         }
     }
 }
@@ -96,9 +94,7 @@ impl RunState {
             "cancelled" => Ok(Self::Cancelled),
             "failed" => Ok(Self::Failed),
             "interrupted" => Ok(Self::Interrupted),
-            other => Err(format!(
-                "未知 Run 状态 {other:?}（合法：queued/running/completed/cancelled/failed/interrupted）"
-            )),
+            other => Err(crate::i18n::Key::SesMdlUnknownRunState.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
         }
     }
 
@@ -132,7 +128,7 @@ impl SessionStatus {
         match s {
             "active" => Ok(Self::Active),
             "archived" => Ok(Self::Archived),
-            other => Err(format!("未知会话状态 {other:?}（合法：active/archived）")),
+            other => Err(crate::i18n::Key::SesMdlUnknownSesState.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
         }
     }
 }

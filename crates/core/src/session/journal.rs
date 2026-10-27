@@ -10,7 +10,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::error::SessionError;
+use super::error::{SchemaWhat, SessionError, SessionIoOp};
 use super::model::{
     CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageBlock, MessageRecord, Role, RunState,
     now_ms,
@@ -42,10 +42,10 @@ impl SessionJournal {
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|e| SessionError::io("创建会话文件", &path, e))?;
+            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrCreate), &path, e))?;
         write_line(&mut file, &path, &header)?;
         file.sync_all()
-            .map_err(|e| SessionError::io("同步会话文件头", &path, e))?;
+            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrFsyncHeader), &path, e))?;
         Ok(Self {
             path,
             session_id: session_id.to_string(),
@@ -60,7 +60,7 @@ impl SessionJournal {
     /// 打开既有会话文件：校验头、回放行、**修复撕裂尾**、校验 seq 连续性。
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, SessionError> {
         let path = path.into();
-        let bytes = std::fs::read(&path).map_err(|e| SessionError::io("读会话文件", &path, e))?;
+        let bytes = std::fs::read(&path).map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrRead), &path, e))?;
         let (mut complete, tail) = split_complete_lines(&bytes);
         let mut repaired = false;
         match tail {
@@ -78,11 +78,11 @@ impl SessionJournal {
                 let f = std::fs::OpenOptions::new()
                     .write(true)
                     .open(&path)
-                    .map_err(|e| SessionError::io("打开会话文件以修复撕裂尾", &path, e))?;
+                    .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenRepair), &path, e))?;
                 f.set_len(boundary as u64)
-                    .map_err(|e| SessionError::io("截断撕裂尾", &path, e))?;
+                    .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrTruncate), &path, e))?;
                 f.sync_all()
-                    .map_err(|e| SessionError::io("同步撕裂尾修复", &path, e))?;
+                    .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrFsyncRepair), &path, e))?;
                 repaired = true;
             }
         }
@@ -91,7 +91,7 @@ impl SessionJournal {
             return Err(SessionError::CorruptJournal {
                 path: path.clone(),
                 line: 1,
-                detail: "文件为空或首行即撕裂（连头都不完整）".into(),
+                detail: crate::i18n::Key::SesJrEmptyOrTorn.get(crate::i18n::Lang::Zh).into(),
             });
         }
 
@@ -105,7 +105,7 @@ impl SessionJournal {
                 serde_json::from_str(raw).map_err(|e| SessionError::CorruptJournal {
                     path: path.clone(),
                     line: line_no,
-                    detail: format!("JSON 解析失败：{e}"),
+                    detail: crate::i18n::Key::SesJrJsonParse.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                 })?;
             match (&parsed, line_no) {
                 (
@@ -124,14 +124,14 @@ impl SessionJournal {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
                         line: line_no,
-                        detail: "重复的头行（头必须且只能是第一行）".into(),
+                        detail: crate::i18n::Key::SesJrDupHeader.get(crate::i18n::Lang::Zh).into(),
                     });
                 }
                 _ if line_no == 1 => {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
                         line: 1,
-                        detail: "首行不是头（头必须且只能是第一行）".into(),
+                        detail: crate::i18n::Key::SesJrNotHeader.get(crate::i18n::Lang::Zh).into(),
                     });
                 }
                 _ => {}
@@ -141,7 +141,7 @@ impl SessionJournal {
 
         if schema_version > CURRENT_SCHEMA_VERSION {
             return Err(SessionError::SchemaTooNew {
-                what: "会话文件".into(),
+                what: SchemaWhat::SessionFile,
                 found: schema_version,
                 current: CURRENT_SCHEMA_VERSION,
                 path: path.clone(),
@@ -162,7 +162,7 @@ impl SessionJournal {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
                         line: line_no,
-                        detail: "重复的头行（头必须且只能是第一行）".into(),
+                        detail: crate::i18n::Key::SesJrDupHeader.get(crate::i18n::Lang::Zh).into(),
                     });
                 }
             };
@@ -170,7 +170,7 @@ impl SessionJournal {
                 return Err(SessionError::CorruptJournal {
                     path: path.clone(),
                     line: line_no,
-                    detail: format!("seq 断裂：期望 {next_seq}，实际 {seq}"),
+                    detail: crate::i18n::Key::SesJrSeqBreak.render(crate::i18n::Lang::Zh, &[&next_seq.to_string(), &seq.to_string()]),
                 });
             }
             next_seq += 1;
@@ -348,9 +348,9 @@ impl SessionJournal {
         let f = std::fs::OpenOptions::new()
             .append(true)
             .open(&self.path)
-            .map_err(|e| SessionError::io("打开会话文件以同步", &self.path, e))?;
+            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenSync), &self.path, e))?;
         f.sync_all()
-            .map_err(|e| SessionError::io("同步会话文件", &self.path, e))
+            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrSync), &self.path, e))
     }
 
     /// 回放的消息（seq 升序）。
@@ -459,7 +459,7 @@ impl SessionJournal {
         let mut f = std::fs::OpenOptions::new()
             .append(true)
             .open(&self.path)
-            .map_err(|e| SessionError::io("打开会话文件以追加", &self.path, e))?;
+            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenAppend), &self.path, e))?;
         write_line(&mut f, &self.path, &line)?;
         self.lines.push(line);
         self.next_seq += 1;
@@ -470,12 +470,12 @@ impl SessionJournal {
 /// 序列化一行并写入（含换行）+ flush（增量落盘语义的最小单位）。
 fn write_line(f: &mut std::fs::File, path: &Path, line: &JournalLine) -> Result<(), SessionError> {
     let mut json = serde_json::to_string(line).map_err(|e| {
-        SessionError::io("序列化会话行（应为不可达）", path, std::io::Error::other(e))
+        SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrSerialize), path, std::io::Error::other(e))
     })?;
     json.push('\n');
     f.write_all(json.as_bytes())
         .and_then(|()| f.flush())
-        .map_err(|e| SessionError::io("写会话行", path, e))
+        .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrWriteLine), path, e))
 }
 
 /// 追加裸字节（仅撕裂尾修复路径使用）。
@@ -483,10 +483,10 @@ fn append_raw(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(path)
-        .map_err(|e| SessionError::io("打开会话文件以补换行", path, e))?;
+        .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenNewline), path, e))?;
     f.write_all(bytes)
         .and_then(|()| f.flush())
-        .map_err(|e| SessionError::io("补写会话文件字节", path, e))
+        .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrPadBytes), path, e))
 }
 
 /// 把字节流切成「完整行（不含 \\n）」与「尾部残留」。

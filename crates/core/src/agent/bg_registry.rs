@@ -150,7 +150,9 @@ impl BgTaskRegistry {
     ) -> Result<(), String> {
         // #174 P0-1：自成进程组 + stdin 置空（与 bash 执行核同口径）。
         let mut child = spawn_shell(command, &self.sandbox_root)
-            .map_err(|e| format!("后台任务启动失败：{e}"))?;
+            .map_err(|e| {
+                crate::i18n::Key::AgBgSpawnFailed.render(crate::i18n::Lang::Zh, &[&e.to_string()])
+            })?;
         let pid = child.id();
         let out_path = self.output_dir.join(format!("{task_id}.out"));
         let task_id_clone = task_id.to_string();
@@ -213,9 +215,9 @@ impl BgTaskRegistry {
                 text.push_str(&String::from_utf8_lossy(&err));
             }
             if timed_out {
-                let head = format!(
-                    "[超时] 后台任务超过 {}s 被整组终止（ADR-031 m3；建议拆小命令）\n",
-                    timeout.as_secs()
+                let head = crate::i18n::Key::AgBgTimeout.render(
+                    crate::i18n::Lang::Zh,
+                    &[&timeout.as_secs().to_string()],
                 );
                 text.insert_str(0, &head);
             }

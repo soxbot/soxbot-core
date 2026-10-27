@@ -221,9 +221,12 @@ impl AssembledPrompt {
     ///
     /// 层 6 与元数据明确分隔在「不计入缓存前缀」区（TC-AC3 判据的可判定出口）。
     pub fn view(&self) -> String {
-        let mut out = format!(
-            "== soxbot 指令装配视图 ==\n前缀 {} 字节（层 1–5；缓存判据：同配置 byte-identical）\n",
-            self.prefix_text.len()
+        let z = |k: crate::i18n::Key, a: &[&str]| {
+            k.render(crate::i18n::Lang::Zh, a)
+        };
+        let mut out = z(
+            crate::i18n::Key::ViewPromptHeader,
+            &[&self.prefix_text.len().to_string()],
         );
         for s in self
             .segments
@@ -231,28 +234,56 @@ impl AssembledPrompt {
             .filter(|s| s.kind != SegmentKind::UserTurn)
         {
             let (idx, label) = s.kind.label();
-            let _ = writeln!(out, "\n[{idx}/6] {label} ← 来源: {}", s.source);
+            let _ = writeln!(
+                out,
+                "{}",
+                z(
+                    crate::i18n::Key::ViewPromptSegment,
+                    &[idx, label, &s.source],
+                )
+            );
             out.push_str(&s.content);
             out.push('\n');
         }
-        out.push_str("\n── 以下不计入缓存前缀 ──\n");
+        out.push_str(&z(
+            crate::i18n::Key::ViewPromptNonPrefixDivider,
+            &[],
+        ));
         for s in self
             .segments
             .iter()
             .filter(|s| s.kind == SegmentKind::UserTurn)
         {
-            let _ = writeln!(out, "[6/6] user/turn ← 来源: {}", s.source);
+            let _ = writeln!(
+                out,
+                "{}",
+                z(
+                    crate::i18n::Key::ViewPromptUserTurn,
+                    &[&s.source],
+                )
+            );
             out.push_str(&s.content);
             out.push('\n');
         }
         let groups = if self.available_tool_groups.is_empty() {
-            "（无）".to_string()
+            z(crate::i18n::Key::ViewPromptNone, &[])
         } else {
             self.available_tool_groups.join("、")
         };
-        let _ = writeln!(out, "可用性元数据: {groups}");
+        let _ = writeln!(
+            out,
+            "{}",
+            z(crate::i18n::Key::ViewPromptAvailableMeta, &[&groups])
+        );
         if !self.notes.is_empty() {
-            let _ = writeln!(out, "发现注记: {}", self.notes.join("；"));
+            let _ = writeln!(
+            out,
+            "{}",
+            z(
+                crate::i18n::Key::ViewPromptNotes,
+                &[&self.notes.join("；")],
+            )
+        );
         }
         out
     }

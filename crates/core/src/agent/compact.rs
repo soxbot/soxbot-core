@@ -57,21 +57,26 @@ pub enum CompactError {
     StillOverLimit { est_after: u64, context_window: u64 },
 }
 
-impl std::fmt::Display for CompactError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl CompactError {
+    /// 按语言渲染（唯一取词入口；zh 面与迁移前逐字节一致）。
+    #[must_use]
+    pub fn message(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
         match self {
-            Self::ProviderError(e) => {
-                write!(f, "压缩失败（provider 错误）：{e}")
-            }
-            Self::EmptyOutput => write!(f, "压缩失败（模型返回空摘要）"),
-            Self::StillOverLimit {
-                est_after,
-                context_window,
-            } => write!(
-                f,
-                "压缩后仍超窗（{est_after} > {context_window}）——请换更大窗口模型或 /compact 手动重试"
+            Self::ProviderError(e) => Key::AgCompactProviderErr.render(lang, &[&e.to_string()]),
+            Self::EmptyOutput => Key::AgCompactEmptySummary.get(lang).to_string(),
+            Self::StillOverLimit { est_after, context_window } => Key::AgCompactStillOver.render(
+                lang,
+                &[&est_after.to_string(), &context_window.to_string()],
             ),
         }
+    }
+}
+
+impl std::fmt::Display for CompactError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 恒 zh（契约/日志面）；多语言走 [`Self::message`]。
+        f.write_str(&self.message(crate::i18n::Lang::Zh))
     }
 }
 
@@ -186,7 +191,7 @@ pub fn compact(
     let context_window = sel.caps.context_window;
     let messages = store
         .load_raw_messages_with_seq(session_id)
-        .map_err(|e| CompactError::ProviderError(format!("历史读取失败：{e}")))?;
+        .map_err(|e| CompactError::ProviderError(crate::i18n::Key::AgCompactHistoryRead.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?;
 
     // 全量装配估算（system + history + goal，与 plan_request 口径一致）。
     let est_texts: Vec<&str> = std::iter::once(system_prompt)
@@ -343,7 +348,7 @@ fn send_summarize(
     let mut usage: Option<StreamUsage> = None;
     for ev in stream {
         if cancel.load(Ordering::SeqCst) {
-            return Err(CompactError::ProviderError("已取消".into()));
+            return Err(CompactError::ProviderError(crate::i18n::Key::AgCompactCancelled.get(crate::i18n::Lang::Zh).to_string()));
         }
         match ev {
             Ok(StreamEvent::TextDelta(t)) => text.push_str(&t),

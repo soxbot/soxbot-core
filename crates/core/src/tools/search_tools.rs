@@ -165,7 +165,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ToolError> {
 
 /// search_grep：行扫描（文件或目录递归；二进制文件在目录扫描中跳过）。
 /// 默认字面子串；`regex=true` 走正则（#116）。
-pub fn grep(sandbox: &PathSandbox, p: GrepParams) -> Result<String, ToolError> {
+pub fn grep(
+    sandbox: &PathSandbox,
+    p: GrepParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     if p.pattern.is_empty() {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::PatternEmpty));
     }
@@ -204,22 +208,32 @@ pub fn grep(sandbox: &PathSandbox, p: GrepParams) -> Result<String, ToolError> {
         }
     }
     if hits.is_empty() {
-        return Ok(format!(
-            "无匹配：pattern「{}」@ {}（{}匹配）",
-            p.pattern,
-            base.display(),
-            if p.regex { "正则" } else { "字面子串" }
+        let mode = if p.regex {
+            crate::i18n::Key::TlSearchModeRegex.get(lang)
+        } else {
+            crate::i18n::Key::TlSearchModeLiteral.get(lang)
+        };
+        return Ok(crate::i18n::Key::TlSearchNoMatch.render(
+            lang,
+            &[&p.pattern, &base.display().to_string(), mode],
         ));
     }
     let mut out = hits.join("\n");
     if truncated {
-        out.push_str(&format!("\n…[已截断：达到 {RESULTS_LIMIT} 条上限]"));
+        out.push_str(&crate::i18n::Key::TlSearchTruncated.render(
+            lang,
+            &[&RESULTS_LIMIT.to_string()],
+        ));
     }
     Ok(out)
 }
 
 /// search_find：按**文件名** fnmatch 递归查找。
-pub fn find(sandbox: &PathSandbox, p: FindParams) -> Result<String, ToolError> {
+pub fn find(
+    sandbox: &PathSandbox,
+    p: FindParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     if p.pattern.is_empty() || p.pattern.contains('/') {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::FindPatternHint));
     }
@@ -245,11 +259,15 @@ pub fn find(sandbox: &PathSandbox, p: FindParams) -> Result<String, ToolError> {
             }
         }
     }
-    finish_list(hits, truncated, &p.pattern, &base)
+    finish_list(hits, truncated, &p.pattern, &base, lang)
 }
 
 /// search_glob：相对 path 的 glob（`**` 跨段）。
-pub fn glob(sandbox: &PathSandbox, p: GlobParams) -> Result<String, ToolError> {
+pub fn glob(
+    sandbox: &PathSandbox,
+    p: GlobParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     let base = sandbox.ensure_inside(Path::new(&p.path))?;
     let mut files: Vec<PathBuf> = Vec::new();
     if base.is_dir() {
@@ -272,7 +290,7 @@ pub fn glob(sandbox: &PathSandbox, p: GlobParams) -> Result<String, ToolError> {
             }
         }
     }
-    finish_list(hits, truncated, &p.pattern, &base)
+    finish_list(hits, truncated, &p.pattern, &base, lang)
 }
 
 fn finish_list(
@@ -280,13 +298,20 @@ fn finish_list(
     truncated: bool,
     pattern: &str,
     base: &Path,
+    lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if hits.is_empty() {
-        return Ok(format!("无匹配：pattern「{pattern}」@ {}", base.display()));
+        return Ok(crate::i18n::Key::TlSearchNoMatch2.render(
+            lang,
+            &[pattern, &base.display().to_string()],
+        ));
     }
     let mut out = hits.join("\n");
     if truncated {
-        out.push_str(&format!("\n…[已截断：达到 {RESULTS_LIMIT} 条上限]"));
+        out.push_str(&crate::i18n::Key::TlSearchTruncated.render(
+            lang,
+            &[&RESULTS_LIMIT.to_string()],
+        ));
     }
     Ok(out)
 }
@@ -331,6 +356,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("空 pattern 拒");
         assert!(format!("{e}").contains("pattern 不能为空"), "{e}");
@@ -345,6 +371,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("二进制拒");
         assert!(format!("{e}").contains("UTF-8"), "{e}");
@@ -356,6 +383,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("目录扫描应成");
         assert!(out.contains("t.txt"), "{out}");
@@ -377,6 +405,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("含不可读文件扫描应成");
         assert!(!out.contains("secret"), "不可读应跳过：{out}");
@@ -396,6 +425,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("截断扫描应成");
         assert!(
@@ -410,6 +440,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "SKILL*".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("glob 应成");
         assert!(out.contains("SKILL.md"), "{out}");
@@ -419,6 +450,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "SKILL.md*".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("尾星应成");
         assert!(out.contains("SKILL.md"), "{out}");
@@ -433,6 +465,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("递归应成");
         assert!(out.contains("nested"), "{out}");
@@ -453,6 +486,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "*.txt".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("find 应成");
         assert!(out.contains("已截断"), "{out}");
@@ -463,6 +497,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "*.txt".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("glob 应成");
         assert!(out.contains("已截断"), "{out}");
@@ -473,6 +508,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "*.nomatch".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("find 应成");
         assert!(out.contains("无匹配"), "{out}");
@@ -505,6 +541,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("grep");
         assert!(out.contains("a.rs:2:"), "{out}");
@@ -524,6 +561,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("grep");
         assert!(sensitive.contains("无匹配"), "{sensitive}");
@@ -535,6 +573,7 @@ mod tests {
                 case_insensitive: true,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("grep");
         assert!(loose.contains("a.rs:2"), "{loose}");
@@ -554,6 +593,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("目录扫描跳过二进制");
         assert!(out.contains("a.rs:1"), "{out}");
@@ -565,6 +605,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("显式二进制必报");
         assert_eq!(err.code, ToolErrorCode::NotUtf8);
@@ -581,6 +622,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "*.rs".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("find");
         assert!(out.contains("a.rs"), "{out}");
@@ -599,6 +641,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "**/*.rs".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("glob");
         assert!(out.contains("a.rs"), "{out}");
@@ -609,6 +652,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "sub/**/*.txt".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("glob");
         assert!(deep.contains("c.txt"), "{deep}");
@@ -640,6 +684,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("search 越界必拒");
         assert_eq!(err.code, ToolErrorCode::PathOutsideWorkspace);
@@ -658,6 +703,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("空 pattern");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
@@ -667,6 +713,7 @@ mod tests {
                 path: ".".into(),
                 pattern: "a/b".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("find 带 /");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
@@ -683,6 +730,7 @@ mod tests {
                 path: "a.rs".into(),
                 pattern: "**".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("path 必须是目录");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
@@ -699,6 +747,7 @@ mod tests {
                 path: "a.rs".into(),
                 pattern: "a.*".into(),
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("单文件入口");
         assert!(out.contains("a.rs"), "{out}");
@@ -718,6 +767,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("grep");
         assert!(out.contains("已截断"), "{out}");
@@ -736,6 +786,7 @@ mod tests {
                 case_insensitive: false,
                 regex: true,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("正则应成");
         assert!(out.contains("a.rs:1:"), "{out}");
@@ -755,6 +806,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("字面应成");
         assert!(out.contains("a.rs:2:"), "{out}");
@@ -767,6 +819,7 @@ mod tests {
                 case_insensitive: false,
                 regex: false,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("字面应成");
         assert!(none.contains("无匹配"), "元字符应被当作字面：{none}");
@@ -785,6 +838,7 @@ mod tests {
                 case_insensitive: true,
                 regex: true,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("应成");
         assert!(out.contains("a.txt:1:"), "{out}");
@@ -803,6 +857,7 @@ mod tests {
                 case_insensitive: false,
                 regex: true,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect_err("非法正则必拒");
         assert_eq!(e.code, ToolErrorCode::InvalidParams);
@@ -822,6 +877,7 @@ mod tests {
                 case_insensitive: false,
                 regex: true,
             },
+            crate::i18n::Lang::Zh,
         )
         .expect("应成");
         assert!(out.contains("a.rs:1:"), "{out}");

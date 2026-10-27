@@ -1013,12 +1013,13 @@ fn run_tui_round(
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
     let role_name = role_r.lock().expect("角色 cell").clone();
     let role_prompt = match &role_name {
-        Some(name) => Some(load_role(paths_r.root(), name)?),
+        Some(name) => Some(load_role(paths_r.root(), name).map_err(|e| e.message(reload_lang))?),
         None => None,
     };
     // #118：角色工具策略 sidecar（每轮重载；未知组/语法错 ⇒ 前置失败）。
     let role_policy = match &role_name {
-        Some(name) => soxbot_core::prompt::load_role_policy(paths_r.root(), name)?,
+        Some(name) => soxbot_core::prompt::load_role_policy(paths_r.root(), name)
+            .map_err(|e| e.message(reload_lang))?,
         None => None,
     };
     // #124 CLI-6：每轮与 CLI 选择合流（否则角色策略重载会把 CLI 选择**冲掉**）。

@@ -44,12 +44,11 @@ pub fn exec(args: &Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
                     .collect::<Vec<_>>()
                     .join(" / ").to_string() }));
     };
-    Ok(format!(
-        "[技能 {}（{}）]\n\n{}",
-        skill.id,
+    Ok(crate::i18n::Key::TlSkillHeader.render(ctx.lang, &[
+        &skill.id,
         skill.source.label(),
-        strip_frontmatter(&skill.content)
-    ))
+        strip_frontmatter(&skill.content),
+    ]))
 }
 
 /// 剥掉 frontmatter 块（描述已在清单里，正文无需再吃一遍 YAML）。

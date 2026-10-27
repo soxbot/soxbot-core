@@ -226,7 +226,7 @@ fn join_with_deadline(handle: std::thread::JoinHandle<String>, timeout: Duration
     });
     match super::proc::recv_with_deadline(&rx, timeout) {
         Some(s) => s,
-        None => format!("…[该流在 {timeout:?} 内未关闭（有进程脱离进程组仍握管道）]"),
+        None => crate::i18n::Key::TlBashStreamHang.render(crate::i18n::Lang::Zh, &[&format!("{timeout:?}", timeout = timeout)]),
     }
 }
 
@@ -248,7 +248,7 @@ fn read_capped(pipe: &mut impl Read) -> String {
     }
     let mut text = String::from_utf8_lossy(&buf).into_owned();
     if buf.len() >= STREAM_LIMIT {
-        text.push_str(&format!("\n…[已截断：超过 {STREAM_LIMIT} 字节]"));
+        text.push_str(&crate::i18n::Key::TlBashStreamTrunc.render(crate::i18n::Lang::Zh, &[&STREAM_LIMIT.to_string()]));
     }
     text
 }

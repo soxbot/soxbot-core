@@ -144,7 +144,7 @@ pub fn host_of(url: &str) -> Result<String, ToolError> {
         .split(['/', '?', '#'])
         .next()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad("缺少 host"))?;
+        .ok_or_else(|| bad(crate::i18n::Key::TlNetMissingHost.get(crate::i18n::Lang::Zh)))?;
     // 去 userinfo（@ 后取段）与端口（末个冒号；IPv6 字面量按 [..] 处理）。
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host = if let Some(rest) = host_port.strip_prefix('[') {
@@ -156,7 +156,7 @@ pub fn host_of(url: &str) -> Result<String, ToolError> {
         }
     };
     if host.is_empty() {
-        return Err(bad("host 为空"));
+        return Err(bad(crate::i18n::Key::TlNetEmptyHost.get(crate::i18n::Lang::Zh)));
     }
     Ok(host.to_ascii_lowercase())
 }
@@ -183,11 +183,7 @@ pub fn fetch(
             .nth(MAX_OUT / 4)
             .map(|(i, _)| i)
             .unwrap_or(MAX_OUT);
-        return Ok(format!(
-            "{}\n…[截断：全文 {} 字符，仅展示前段]",
-            &text[..cut],
-            text.chars().count()
-        ));
+        return Ok(crate::i18n::Key::TlNetTruncated.render(crate::i18n::Lang::Zh, &[&text[..cut], &text.chars().count().to_string()]));
     }
     Ok(text)
 }

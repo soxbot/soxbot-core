@@ -110,7 +110,7 @@ pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError>
             }
             if !flags.contains(&a.as_str()) {
                 return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitFlagNotAllowed { subcommand: sub.to_string(), arg: a.to_string(), allowed: if flags.is_empty() {
-                            "（无）".to_string()
+                            crate::i18n::Key::TlGitEmpty.get(crate::i18n::Lang::Zh).to_string()
                         } else {
                             flags.join(" ")
                         }.to_string() }));
@@ -188,11 +188,11 @@ fn truncate(mut s: String) -> String {
             end -= 1;
         }
         s.truncate(end);
-        s.push_str(&format!("\n…[已截断：输出超过 {MAX_OUT} 字节]"));
+        s.push_str(&crate::i18n::Key::TlGitTruncated.render(crate::i18n::Lang::Zh, &[&MAX_OUT.to_string()]));
     }
     let trimmed = s.trim_end();
     if trimmed.is_empty() {
-        "（无输出）".to_string()
+        crate::i18n::Key::TlGitNoOutput.get(crate::i18n::Lang::Zh).to_string()
     } else {
         trimmed.to_string()
     }

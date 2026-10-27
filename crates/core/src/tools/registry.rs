@@ -384,13 +384,15 @@ fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
     let outcome = bg
         .register_with_timeout(cmd, timeout)
         .map_err(|e| ToolError::new(ToolErrorCode::BashFailed, ForeignMessage(e)))?;
+    // AC-7：工具返回文本按 ctx.lang（T5-D）。
+    let lang = ctx.lang;
     Ok(match outcome {
-        crate::agent::bg_registry::RegisterOutcome::Started { task_id } => format!(
-            "后台任务 {task_id} 已启动（完成时下一轮注入报告；工件存 bg-tasks/{task_id}.out）"
-        ),
-        crate::agent::bg_registry::RegisterOutcome::Queued { task_id } => format!(
-            "后台任务 {task_id} 已排队（并发满，等待 slot 空出后自动启动；工件存 bg-tasks/{task_id}.out）"
-        ),
+        crate::agent::bg_registry::RegisterOutcome::Started { task_id } => {
+            crate::i18n::Key::AgBgStarted.render(lang, &[task_id.as_str(), task_id.as_str()])
+        }
+        crate::agent::bg_registry::RegisterOutcome::Queued { task_id } => {
+            crate::i18n::Key::AgBgQueued.render(lang, &[task_id.as_str(), task_id.as_str()])
+        }
     })
 }
 
@@ -465,6 +467,7 @@ fn exec_search_find(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<S
     search_tools::find(
         ctx.sandbox,
         parse_params::<FindParams>("search_find", r#"{"path": "…", "pattern": "*.rs"}"#, args)?,
+        ctx.lang,
     )
 }
 
@@ -476,6 +479,7 @@ fn exec_search_glob(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<S
             r#"{"path": "…", "pattern": "src/**/*.rs"}"#,
             args,
         )?,
+        ctx.lang,
     )
 }
 
@@ -509,6 +513,7 @@ fn exec_search_grep(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<S
             r#"{"path": "…", "pattern": "…", "case_insensitive": false}"#,
             args,
         )?,
+        ctx.lang,
     )
 }
 

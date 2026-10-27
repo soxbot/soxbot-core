@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use super::error::SessionError;
+use super::error::{SchemaWhat, SessionError, SessionIoOp};
 use super::model::{CURRENT_DB_SCHEMA_VERSION, now_ms};
 
 /// 单个迁移步骤：把 schema 从 `from` 升到 `to`（约定 `to = from + 1`）。
@@ -59,7 +59,7 @@ pub(crate) fn migrate_schema(
     // 0) 版本超前已在 ensure_schema 判过；这里防御性再查一次（fail-closed）。
     if from_version > CURRENT_DB_SCHEMA_VERSION {
         return Err(SessionError::SchemaTooNew {
-            what: "数据库".into(),
+            what: SchemaWhat::Database,
             found: from_version,
             current: CURRENT_DB_SCHEMA_VERSION,
             path: db_path.to_path_buf(),
@@ -78,23 +78,28 @@ pub(crate) fn migrate_schema(
     });
     let backup_path = backup_backup_name(db_path, from_version);
     std::fs::copy(db_path, &backup_path)
-        .map_err(|e| SessionError::io("备份待迁移数据库", db_path, e))?;
+        .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgBackup), db_path, e))?;
 
     // 3) 事务内逐步迁移。
     let outcome = (|| -> Result<(), String> {
         conn.execute_batch("BEGIN IMMEDIATE;")
-            .map_err(|e| format!("开启迁移事务失败：{e}"))?;
+            .map_err(|e| crate::i18n::Key::SesMgTxBegin.render(crate::i18n::Lang::Zh, &[&e.to_string()]))?;
         for step in &chain {
-            (step.apply)(&conn).map_err(|e| format!("步骤 {} 失败：{e}", step.name))?;
+            (step.apply)(&conn).map_err(|e| {
+            crate::i18n::Key::SesMgStepFailed.render(
+                crate::i18n::Lang::Zh,
+                &[&step.name, &e],
+            )
+        })?;
         }
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [CURRENT_DB_SCHEMA_VERSION.to_string()],
         )
-        .map_err(|e| format!("写回 schema 版本失败：{e}"))?;
+        .map_err(|e| crate::i18n::Key::SesMgVersionWrite.render(crate::i18n::Lang::Zh, &[&e.to_string()]))?;
         conn.execute_batch("COMMIT;")
-            .map_err(|e| format!("提交迁移事务失败：{e}"))?;
+            .map_err(|e| crate::i18n::Key::SesMgTxCommit.render(crate::i18n::Lang::Zh, &[&e.to_string()]))?;
         Ok(())
     })();
 
@@ -103,7 +108,7 @@ pub(crate) fn migrate_schema(
         drop(conn);
         cleanup_db_files(db_path);
         std::fs::rename(&backup_path, db_path)
-            .map_err(|e| SessionError::io("还原数据库备份", &backup_path, e))?;
+            .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgRestore), &backup_path, e))?;
         return Err(SessionError::MigrationFailed {
             from: from_version,
             to: CURRENT_DB_SCHEMA_VERSION,
@@ -155,7 +160,7 @@ fn write_migration_log(
     chain: &[&MigrationStep],
     backup: &Path,
 ) -> Result<(), SessionError> {
-    std::fs::create_dir_all(logs_dir).map_err(|e| SessionError::io("创建日志目录", logs_dir, e))?;
+    std::fs::create_dir_all(logs_dir).map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgMkdirLog), logs_dir, e))?;
     let path = logs_dir.join("migrations.jsonl");
     let entry = serde_json::json!({
         "ts_ms": now_ms(),
@@ -170,10 +175,10 @@ fn write_migration_log(
         .create(true)
         .append(true)
         .open(&path)
-        .map_err(|e| SessionError::io("打开迁移日志", &path, e))?;
+        .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgOpenLog), &path, e))?;
     writeln!(f, "{entry}")
         .and_then(|()| f.flush())
-        .map_err(|e| SessionError::io("写迁移日志", &path, e))
+        .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgWriteLog), &path, e))
 }
 
 #[cfg(test)]

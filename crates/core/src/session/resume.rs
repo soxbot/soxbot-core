@@ -78,19 +78,26 @@ pub enum ResumeError {
     },
 }
 
-impl fmt::Display for ResumeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ResumeError {
+    /// 按语言渲染（唯一取词入口；zh 面与迁移前逐字节一致）。
+    #[must_use]
+    pub fn message(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
         match self {
             Self::UnknownEvent { kind, seq } => {
-                write!(
-                    f,
-                    "journal 含未知事件 kind={kind:?}（seq={seq}）——fail-closed 拒绝重放（F-7）；前向兼容走 migrate"
-                )
+                Key::SesRsmUnknownKind.render(lang, &[&format!("{kind:?}"), &seq.to_string()])
             }
             Self::BadPayload { kind, seq, detail } => {
-                write!(f, "事件 {kind:?}（seq={seq}）负载残缺：{detail}")
+                Key::SesRsmPayloadMalformed.render(lang, &[&format!("{kind:?}"), &seq.to_string(), detail])
             }
         }
+    }
+}
+
+impl fmt::Display for ResumeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // 恒 zh（journal 面判例）。
+        f.write_str(&self.message(crate::i18n::Lang::Zh))
     }
 }
 
@@ -152,7 +159,7 @@ pub fn replay(events: &[EventRecord]) -> Result<ResumeState, ResumeError> {
                     .payload
                     .get("ok")
                     .and_then(serde_json::Value::as_bool)
-                    .ok_or_else(|| bad(ev, "缺 ok(bool)"))?;
+                    .ok_or_else(|| bad(ev, crate::i18n::Key::SesRsmMissingOk.get(crate::i18n::Lang::Zh)))?;
                 let result = ev
                     .payload
                     .get("contract")
@@ -225,7 +232,7 @@ fn node_id_of(ev: &EventRecord) -> Result<String, ResumeError> {
         .get("node_id")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| bad(ev, "缺 node_id(str)"))
+        .ok_or_else(|| bad(ev, crate::i18n::Key::SesRsmMissingNodeId.get(crate::i18n::Lang::Zh)))
 }
 
 fn bad(ev: &EventRecord, detail: &str) -> ResumeError {

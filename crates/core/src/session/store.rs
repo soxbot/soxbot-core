@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
 
-use super::error::SessionError;
+use super::error::{SchemaWhat, SessionEntity, SessionError, SessionIoOp};
 use super::journal::SessionJournal;
 use super::migrate::MigrationStep;
 use super::model::{
@@ -90,7 +90,7 @@ pub fn default_migrations() -> Vec<MigrationStep> {
     vec![MigrationStep {
         from: 1,
         to: CURRENT_DB_SCHEMA_VERSION,
-        name: "v1→v2：sessions 增 cwd（会话所属工作区）".into(),
+        name: crate::i18n::Key::SesMgV1toV2.get(crate::i18n::Lang::Zh).into(),
         apply: |conn| {
             conn.execute_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;")
                 .map_err(|e| e.to_string())
@@ -129,9 +129,9 @@ impl SessionStore {
     ) -> Result<Self, SessionError> {
         let sessions_dir = sessions_dir.into();
         std::fs::create_dir_all(&sessions_dir)
-            .map_err(|e| SessionError::io("创建会话目录", &sessions_dir, e))?;
+            .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpCreateDir), &sessions_dir, e))?;
         let db_path = Self::db_path(&sessions_dir);
-        let conn = Connection::open(&db_path).map_err(|e| SessionError::db("打开索引库", e))?;
+        let conn = Connection::open(&db_path).map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenDb), e))?;
         Self::configure(&conn, &db_path)?;
         let conn = Self::ensure_schema(conn, &db_path, logs_dir, &migrations)?;
         let store = Self {
@@ -166,15 +166,15 @@ impl SessionStore {
     /// 连接参数：WAL + NORMAL 同步 + 外键（并**断言** WAL 生效，静默降级 = 假持久化）。
     fn configure(conn: &Connection, db_path: &Path) -> Result<(), SessionError> {
         conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| SessionError::db("设置 WAL", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSetWal), e))?;
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .map_err(|e| SessionError::db("读取 journal_mode", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadJournalMode), e))?;
         ensure_wal_mode(&mode, db_path)?;
         conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| SessionError::db("设置 synchronous", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSetSynchronous), e))?;
         conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(|e| SessionError::db("启用外键", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnableFk), e))?;
         Ok(())
     }
 
@@ -192,7 +192,7 @@ impl SessionStore {
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n > 0)
-            .map_err(|e| SessionError::db("探测 meta 表", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpProbeMeta), e))?;
         if !has_meta {
             conn.execute_batch(
                 "BEGIN;
@@ -218,7 +218,7 @@ impl SessionStore {
                  INSERT INTO meta(key, value) VALUES ('schema_version', 2);
                  COMMIT;",
             )
-            .map_err(|e| SessionError::db("初始化 schema v2", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInitSchemaV2), e))?;
             return Ok(conn);
         }
         let version: u32 = conn
@@ -232,11 +232,11 @@ impl SessionStore {
             .ok_or_else(|| SessionError::CorruptRow {
                 table: "meta",
                 id: "schema_version".into(),
-                detail: "缺失或非整数".into(),
+                detail: crate::i18n::Key::SesStMetaVersionMissing.get(crate::i18n::Lang::Zh).into(),
             })?;
         if version > CURRENT_DB_SCHEMA_VERSION {
             return Err(SessionError::SchemaTooNew {
-                what: "数据库".into(),
+                what: SchemaWhat::Database,
                 found: version,
                 current: CURRENT_DB_SCHEMA_VERSION,
                 path: db_path.to_path_buf(),
@@ -295,7 +295,7 @@ impl SessionStore {
                  VALUES (?1, ?2, 'active', ?3, ?3, 0, ?4, ?5)",
                 params![id, title, now, journal_path.file_name().and_then(|s| s.to_str()).unwrap_or_default(), cwd],
             )
-            .map_err(|e| SessionError::db("插入会话行", e))
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInsertSession), e))
         };
         if let Err(e) = insert {
             // 回滚 journal（DB 是索引真相；不留孤儿文件）。
@@ -337,26 +337,26 @@ impl SessionStore {
             Some(c) => {
                 let mut stmt = conn
                     .prepare(&format!("{sql} WHERE cwd = ?1{order}"))
-                    .map_err(|e| SessionError::db("查询工作区会话列表", e))?;
+                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryWsSessions), e))?;
                 let rows = stmt
                     .query_map(params![c], meta_from_row)
-                    .map_err(|e| SessionError::db("枚举工作区会话行", e))?;
+                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumWsRows), e))?;
                 for row in rows {
                     out.push(meta_from_parts(
-                        row.map_err(|e| SessionError::db("读取工作区会话行", e))?,
+                        row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadWsRow), e))?,
                     )?);
                 }
             }
             None => {
                 let mut stmt = conn
                     .prepare(&format!("{sql}{order}"))
-                    .map_err(|e| SessionError::db("查询会话列表", e))?;
+                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySessions), e))?;
                 let rows = stmt
                     .query_map([], meta_from_row)
-                    .map_err(|e| SessionError::db("枚举会话行", e))?;
+                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumRows), e))?;
                 for row in rows {
                     out.push(meta_from_parts(
-                        row.map_err(|e| SessionError::db("读取会话行", e))?,
+                        row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRow), e))?,
                     )?);
                 }
             }
@@ -429,7 +429,7 @@ impl SessionStore {
                  WHERE id = ?1",
                 rusqlite::params![session_id, record.ts_ms],
             )
-            .map_err(|e| SessionError::db("更新消息计数", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateMsgCount), e))?;
         }
         Ok(record)
     }
@@ -455,7 +455,7 @@ impl SessionStore {
                  WHERE id = ?1",
                 params![session_id, record.ts_ms],
             )
-            .map_err(|e| SessionError::db("更新消息计数", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateMsgCount), e))?;
         }
         Ok(record)
     }
@@ -494,12 +494,12 @@ impl SessionStore {
                 let canon =
                     std::fs::canonicalize(path).map_err(|e| SessionError::ImageRefUnavailable {
                         path: path.to_path_buf(),
-                        detail: format!("引用文件不可读（{e}）"),
+                        detail: crate::i18n::Key::SesStRefUnreadable.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                     })?;
                 let bytes =
                     std::fs::read(&canon).map_err(|e| SessionError::ImageRefUnavailable {
                         path: canon.clone(),
-                        detail: format!("引用文件读取失败（{e}）"),
+                        detail: crate::i18n::Key::SesStRefReadFailed.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                     })?;
                 let disk = sha256_hex(&bytes);
                 if !img.data.is_empty() {
@@ -507,10 +507,7 @@ impl SessionStore {
                     if mem != disk {
                         return Err(SessionError::ImageRefUnavailable {
                             path: canon,
-                            detail: format!(
-                                "内存中的图像字节与磁盘文件不一致（内存 {mem} ≠ 磁盘 {disk}）\
-                                 ——文件在模型读取后已被修改"
-                            ),
+                            detail: crate::i18n::Key::SesStBytesDiverged.render(crate::i18n::Lang::Zh, &[&mem, &disk]),
                         });
                     }
                 }
@@ -542,17 +539,17 @@ impl SessionStore {
             (Some(_), Some(_)) => {
                 return Err(bad(
                     r.path.as_deref().unwrap_or("<none>"),
-                    "`path` 与 `data_b64` 同时存在（互斥，只允许其一）".into(),
+                    crate::i18n::Key::SesStPathDataExclusive.get(crate::i18n::Lang::Zh).into(),
                 ));
             }
             (Some(p), None) => std::fs::read(p)
-                .map_err(|e| bad(p, format!("引用文件不可读（{e}）——图片已丢失或不可访问")))?,
+                .map_err(|e| bad(p, crate::i18n::Key::SesStRefLost.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?,
             (None, Some(b64)) => base64_decode(b64)
-                .map_err(|e| bad("<inline>", format!("内联 base64 解码失败（{e}）")))?,
+                .map_err(|e| bad("<inline>", crate::i18n::Key::SesStB64Decode.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?,
             (None, None) => {
                 return Err(bad(
                     "<none>",
-                    "既无 `path` 也无 `data_b64`（引用形态不完整）".into(),
+                    crate::i18n::Key::SesStNoRef.get(crate::i18n::Lang::Zh).into(),
                 ));
             }
         };
@@ -562,7 +559,7 @@ impl SessionStore {
                 let where_ = r.path.as_deref().unwrap_or("<inline>");
                 return Err(bad(
                     where_,
-                    format!("内容 sha256 不符（期望 {want}，实际 {got}）——文件已被修改"),
+                    crate::i18n::Key::SesStShaMismatch.render(crate::i18n::Lang::Zh, &[want, &got]),
                 ));
             }
         }
@@ -591,7 +588,7 @@ impl SessionStore {
                 "UPDATE sessions SET updated_at_ms = ?2 WHERE id = ?1",
                 params![session_id, record.ts_ms],
             )
-            .map_err(|e| SessionError::db("更新会话时间", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateTime), e))?;
         }
         Ok(record)
     }
@@ -611,7 +608,7 @@ impl SessionStore {
                  VALUES (?1, ?2, 'queued', ?3, ?3)",
                 params![id, session_id, now],
             )
-            .map_err(|e| SessionError::db("插入 Run 行", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInsertRun), e))?;
         }
         self.journal_run_state(session_id, &id, RunState::Queued)?;
         Ok(RunRecord {
@@ -633,7 +630,7 @@ impl SessionStore {
                 "UPDATE runs SET state = ?2, updated_at_ms = ?3 WHERE id = ?1",
                 params![run_id, state.as_str(), now],
             )
-            .map_err(|e| SessionError::db("更新 Run 状态", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateRunState), e))?;
         }
         self.journal_run_state(&existing.session_id, run_id, state)?;
         Ok(RunRecord {
@@ -654,7 +651,7 @@ impl SessionStore {
                     "SELECT id, session_id, state, created_at_ms, updated_at_ms
                           FROM runs WHERE state IN ('queued', 'running') ORDER BY created_at_ms",
                 )
-                .map_err(|e| SessionError::db("查询未完成 Run", e))?;
+                .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryUnfinished), e))?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -665,11 +662,11 @@ impl SessionStore {
                         r.get::<_, i64>(4)?,
                     ))
                 })
-                .map_err(|e| SessionError::db("枚举未完成 Run", e))?;
+                .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumUnfinished), e))?;
             let mut out = Vec::new();
             for row in rows {
                 let (id, session_id, state, created_at_ms, updated_at_ms) =
-                    row.map_err(|e| SessionError::db("读取 Run 行", e))?;
+                    row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRun), e))?;
                 let state = RunState::parse(&state).map_err(|detail| SessionError::CorruptRow {
                     table: "runs",
                     id: id.clone(),
@@ -703,17 +700,17 @@ impl SessionStore {
             });
         }
         let entries = std::fs::read_dir(&self.sessions_dir)
-            .map_err(|e| SessionError::io("枚举会话目录", &self.sessions_dir, e))?;
+            .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumDir), &self.sessions_dir, e))?;
         for entry in entries {
-            let entry = entry.map_err(|e| SessionError::io("读取目录项", &self.sessions_dir, e))?;
+            let entry = entry.map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpReadDirEntry), &self.sessions_dir, e))?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
                 let f = std::fs::OpenOptions::new()
                     .append(true)
                     .open(&path)
-                    .map_err(|e| SessionError::io("打开会话文件以强制落盘", &path, e))?;
+                    .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenForFsync), &path, e))?;
                 f.sync_all()
-                    .map_err(|e| SessionError::io("强制落盘会话文件", &path, e))?;
+                    .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpFsyncFile), &path, e))?;
             }
         }
         Ok(())
@@ -723,10 +720,10 @@ impl SessionStore {
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, SessionError> {
         self.conn.lock().map_err(|_| SessionError::Db {
-            op: "获取连接锁",
+            op: SessionIoOp::Store(&crate::i18n::Key::SesOpConnLock),
             source: rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(1),
-                Some("会话连接锁中毒（持有方曾 panic）".into()),
+                Some(crate::i18n::Key::SesStLockPoisoned.get(crate::i18n::Lang::Zh).into()),
             ),
         })
     }
@@ -891,7 +888,7 @@ impl SessionStore {
                 "UPDATE sessions SET message_count=?2, updated_at_ms=?3 WHERE id=?1",
                 params![dest_meta.id, msg_count as i64, now_ms()],
             )
-            .map_err(|e| SessionError::db("fork 计数同步", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSyncFork), e))?;
         }
         Ok(dest_meta)
     }
@@ -904,10 +901,10 @@ impl SessionStore {
                 "UPDATE sessions SET title=?2, updated_at_ms=?3 WHERE id=?1",
                 params![session_id, title, now_ms()],
             )
-            .map_err(|e| SessionError::db("重命名会话", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpRename), e))?;
         if n == 0 {
             return Err(SessionError::NotFound {
-                entity: "会话",
+                entity: SessionEntity::Session,
                 id: session_id.into(),
             });
         }
@@ -929,7 +926,7 @@ impl SessionStore {
                 "UPDATE sessions SET message_count=?2, updated_at_ms=?3 WHERE id=?1",
                 params![dest_meta.id, msg_count as i64, now_ms()],
             )
-            .map_err(|e| SessionError::db("导入计数同步", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSyncImport), e))?;
         }
         Ok(dest_meta)
     }
@@ -945,10 +942,10 @@ impl SessionStore {
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => SessionError::NotFound {
-                    entity: "会话",
+                    entity: SessionEntity::Session,
                     id: session_id.to_string(),
                 },
-                other => SessionError::db("查询会话", other),
+                other => SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySession), other),
             })?;
         meta_from_parts(row)
     }
@@ -960,7 +957,7 @@ impl SessionStore {
                 "SELECT id, session_id, state, created_at_ms, updated_at_ms
                       FROM runs WHERE session_id = ?1 ORDER BY created_at_ms, id",
             )
-            .map_err(|e| SessionError::db("查询会话 Run", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySessionRuns), e))?;
         let rows = stmt
             .query_map(params![session_id], |r| {
                 Ok((
@@ -971,11 +968,11 @@ impl SessionStore {
                     r.get::<_, i64>(4)?,
                 ))
             })
-            .map_err(|e| SessionError::db("枚举会话 Run", e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumSessionRuns), e))?;
         let mut out = Vec::new();
         for row in rows {
             let (id, session_id, state, created_at_ms, updated_at_ms) =
-                row.map_err(|e| SessionError::db("读取 Run 行", e))?;
+                row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRun), e))?;
             let state = RunState::parse(&state).map_err(|detail| SessionError::CorruptRow {
                 table: "runs",
                 id: id.clone(),
@@ -1011,10 +1008,10 @@ impl SessionStore {
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => SessionError::NotFound {
-                    entity: "Run",
+                    entity: SessionEntity::Run,
                     id: run_id.to_string(),
                 },
-                other => SessionError::db("查询 Run", other),
+                other => SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryRun), other),
             })?;
         let (id, session_id, state, created_at_ms, updated_at_ms) = row;
         let state = RunState::parse(&state).map_err(|detail| SessionError::CorruptRow {
@@ -1048,7 +1045,10 @@ impl SessionStore {
 fn ensure_wal_mode(mode: &str, db_path: &Path) -> Result<(), SessionError> {
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(SessionError::Io {
-            op: format!("WAL 未生效（journal_mode={mode}）；请检查文件系统（如网络盘不支持 WAL）"),
+            op: SessionIoOp::Raw(crate::i18n::Key::SesStWalNotActive.render(
+                crate::i18n::Lang::Zh,
+                &[mode],
+            )),
             path: db_path.to_path_buf(),
             source: std::io::Error::other("journal_mode is not wal"),
         });
@@ -1625,7 +1625,7 @@ mod tests {
             matches!(
                 err,
                 SessionError::NotFound {
-                    entity: "会话", ..
+                    entity: SessionEntity::Session, ..
                 }
             ),
             "{err:?}"
@@ -1695,7 +1695,7 @@ mod tests {
             .mark_run("nope", RunState::Failed)
             .expect_err("必须 NotFound");
         assert!(
-            matches!(err, SessionError::NotFound { entity: "Run", .. }),
+            matches!(err, SessionError::NotFound { entity: SessionEntity::Run, .. }),
             "{err:?}"
         );
     }
@@ -1709,7 +1709,7 @@ mod tests {
             matches!(
                 err,
                 SessionError::NotFound {
-                    entity: "会话", ..
+                    entity: SessionEntity::Session, ..
                 }
             ),
             "{err:?}"
@@ -2238,7 +2238,7 @@ mod tests {
             matches!(
                 err,
                 SessionError::Db {
-                    op: "获取连接锁",
+                    op: SessionIoOp::Store(&crate::i18n::Key::SesOpConnLock),
                     ..
                 }
             ),

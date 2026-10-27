@@ -58,21 +58,30 @@ pub enum ArtifactError {
     Io(String),
 }
 
+impl ArtifactError {
+    /// 按语言渲染（唯一取词入口；zh 面与迁移前逐字节一致）。
+    #[must_use]
+    pub fn message(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
+        match self {
+            Self::BadScheme(s) => {
+                Key::SesArtBadScheme.render(lang, &[&format!("{s:?}")])
+            }
+            Self::BadShape(s) => Key::SesArtBadSegments.render(lang, &[&format!("{s:?}")]),
+            Self::BadSegment { segment } => {
+                Key::SesArtBadSegment.render(lang, &[&format!("{segment:?}")])
+            }
+            Self::NotFound(r) => Key::SesArtUnregistered.render(lang, &[r]),
+            Self::Missing(r) => Key::SesArtMissing.render(lang, &[r]),
+            Self::Io(e) => Key::SesArtIo.render(lang, &[&e.to_string()]),
+        }
+    }
+}
+
 impl fmt::Display for ArtifactError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BadScheme(s) => write!(f, "artifact 引用方案非法：{s:?}（须 artifact://）"),
-            Self::BadShape(s) => write!(f, "artifact 引用段数非法：{s:?}（须 4 段）"),
-            Self::BadSegment { segment } => {
-                write!(
-                    f,
-                    "artifact 引用段越界：{segment:?}（白名单 [A-Za-z0-9._-]，拒 .. 与空段）"
-                )
-            }
-            Self::NotFound(r) => write!(f, "artifact 未登记：{r}"),
-            Self::Missing(r) => write!(f, "artifact 已失效（missing）：{r}"),
-            Self::Io(e) => write!(f, "artifact IO 失败：{e}"),
-        }
+        // 恒 zh（契约面）；多语言走 [`Self::message`]。
+        f.write_str(&self.message(crate::i18n::Lang::Zh))
     }
 }
 
@@ -200,7 +209,7 @@ impl ArtifactStore {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ArtifactError::Io(format!("{}: {e}", path.display())))?;
         let entries: Vec<ArtifactEntry> = serde_json::from_str(&text)
-            .map_err(|e| ArtifactError::Io(format!("索引解析失败：{e}")))?;
+            .map_err(|e| ArtifactError::Io(crate::i18n::Key::SesArtIndexParse.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?;
         let mut store = Self {
             by_ref: HashMap::with_capacity(entries.len()),
             entries: Vec::with_capacity(entries.len()),
@@ -218,7 +227,7 @@ impl ArtifactStore {
     /// IO 失败。
     pub fn save(&self, path: &Path) -> Result<(), ArtifactError> {
         let text = serde_json::to_string_pretty(&self.entries)
-            .map_err(|e| ArtifactError::Io(format!("索引序列化失败：{e}")))?;
+            .map_err(|e| ArtifactError::Io(crate::i18n::Key::SesArtIndexSer.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?;
         std::fs::write(path, text)
             .map_err(|e| ArtifactError::Io(format!("{}: {e}", path.display())))
     }

@@ -16,7 +16,17 @@ use super::events::RunOutcome;
 use super::report::RunReport;
 
 /// 单条契约行前缀（§4.8 逐字 3 项）。
-pub const MARKERS: [&str; 3] = ["① 结论：", "② 产物：", "③ 未完成/风险："];
+/// 契约 §4.8 逐字 3 项标记 —— 机器可读面（恒 zh 判例，T4-D/§34）；
+/// 契约行被 `-p` 输出与下游解析消费，语种不得随 locale 变。
+#[must_use]
+pub fn markers() -> [&'static str; 3] {
+    use crate::i18n::{Key, Lang};
+    [
+        Key::CtrMarkerConclusion.get(Lang::Zh),
+        Key::CtrMarkerArtifacts.get(Lang::Zh),
+        Key::CtrMarkerRisks.get(Lang::Zh),
+    ]
+}
 
 /// 从 RunReport 构建契约行（每行一条；②③ 可多行，空 ⇒ 占位符）。
 #[must_use]
@@ -29,37 +39,40 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
             // 真实结论反而读不到。
             let first = report.final_answer.lines().next().unwrap_or("").trim();
             if first.is_empty() {
-                "（无文本输出）".to_string()
+                crate::i18n::Key::CtrNoTextOutput.get(crate::i18n::Lang::Zh).to_string()
             } else {
                 first.to_string()
             }
         }
-        RunOutcome::Failed(reason) => format!("Run 失败：{reason}"),
-        RunOutcome::Cancelled => "Run 已取消（已产出部分保留）".to_string(),
+        RunOutcome::Failed(reason) => crate::i18n::Key::CtrRunFailed.render(crate::i18n::Lang::Zh, &[reason]),
+        RunOutcome::Cancelled => crate::i18n::Key::CtrRunCancelled.get(crate::i18n::Lang::Zh).to_string(),
     };
-    let mut lines = vec![format!("{}{}", MARKERS[0], conclusion)];
+    let mut lines = vec![format!("{}{}", markers()[0], conclusion)];
 
     // ② 产物绝对路径（失败/取消同样保留——已产出部分不丢）。
     if report.artifacts.is_empty() {
-        lines.push(format!("{}（无产物）", MARKERS[1]));
+        lines.push(format!("{}{}", markers()[1], crate::i18n::Key::CtrNoArtifacts.get(crate::i18n::Lang::Zh)));
     } else {
         for a in &report.artifacts {
-            lines.push(format!("{}{}", MARKERS[1], a.display()));
+            lines.push(format!("{}{}", markers()[1], a.display()));
         }
     }
 
     // ③ 未完成/风险：机械风险（审批拒绝/失败原因/取消）——不静默（§4.6）。
     let mut risks: Vec<String> = Vec::new();
     if let Some(f) = &report.failure {
-        risks.push(format!("失败原因：{f}"));
+        risks.push(crate::i18n::Key::CtrFailureReason.render(crate::i18n::Lang::Zh, &[f]));
     }
     // #152 §6.5：③ 必写最终重试次数与末次原因（AC-5；含重试后成功的回合——
     // 成功也不得静默，用户有权知道这一轮是重试出来的）。
     if report.retry_count > 0 {
-        let reason = report.last_retry_reason.as_deref().unwrap_or("（无记录）");
-        risks.push(format!(
-            "重试 {} 次；末次原因：{reason}",
-            report.retry_count
+        let reason = report
+            .last_retry_reason
+            .as_deref()
+            .unwrap_or(crate::i18n::Key::CtrNoRetryRecord.get(crate::i18n::Lang::Zh));
+        risks.push(crate::i18n::Key::CtrRetrySummary.render(
+            crate::i18n::Lang::Zh,
+            &[&report.retry_count.to_string(), reason],
         ));
     }
     // #152 T5：交付风险注记（超预算/仅推理/已收部分载荷——§6.2/§6.4/§6.5）。
@@ -67,16 +80,16 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
         risks.push(note.clone());
     }
     for d in &report.bash_denials {
-        risks.push(format!("bash 审批被拒：{d}"));
+        risks.push(crate::i18n::Key::CtrBashDenied.render(crate::i18n::Lang::Zh, &[d]));
     }
     if matches!(report.outcome, RunOutcome::Cancelled) {
-        risks.push("本次 Run 被用户取消".to_string());
+        risks.push(crate::i18n::Key::CtrRunCancelledByUser.get(crate::i18n::Lang::Zh).to_string());
     }
     if risks.is_empty() {
-        lines.push(format!("{}（无）", MARKERS[2]));
+        lines.push(format!("{}{}", markers()[2], crate::i18n::Key::RolNone.get(crate::i18n::Lang::Zh)));
     } else {
         for r in &risks {
-            lines.push(format!("{}{}", MARKERS[2], r));
+            lines.push(format!("{}{}", markers()[2], r));
         }
     }
     lines
@@ -85,7 +98,7 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
 /// 契约文本（行拼接；cli `-p` 与 TUI 的最终输出形状）。
 #[must_use]
 pub fn format_contract(report: &RunReport) -> String {
-    let mut out = String::from("── 交付契约 ──\n");
+    let mut out = crate::i18n::Key::CtrHeader.get(crate::i18n::Lang::Zh).to_string();
     for line in build_contract(report) {
         out.push_str(&line);
         out.push('\n');
@@ -161,9 +174,7 @@ impl AgentState {
             "failed" => Ok(Self::Failed),
             "queued" => Ok(Self::Queued),
             "waiting_input" => Ok(Self::WaitingInput),
-            other => Err(format!(
-                "未知全链状态 {other:?}（合法：idle/thinking/tool/approval/producing/done/failed/queued/waiting_input）"
-            )),
+            other => Err(crate::i18n::Key::CtrUnknownState.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
         }
     }
 
@@ -229,7 +240,7 @@ impl AgentEvent {
         match self {
             Self::Queued { position } => {
                 if *position == 0 {
-                    return Err("queued 事件 position 必须 ≥ 1（第 N 位 1-based）".to_string());
+                    return Err(crate::i18n::Key::CtrQueuedPosZero.get(crate::i18n::Lang::Zh).to_string());
                 }
                 Ok((EVENT_QUEUED, serde_json::json!({ "position": position })))
             }
@@ -260,7 +271,12 @@ impl AgentEvent {
                 let position = payload
                     .get("position")
                     .and_then(serde_json::Value::as_u64)
-                    .ok_or_else(|| format!("{EVENT_QUEUED} payload 缺 position(u64)：{payload}"))?;
+                    .ok_or_else(|| {
+                    crate::i18n::Key::CtrQueuedMissingPos.render(
+                        crate::i18n::Lang::Zh,
+                        &[EVENT_QUEUED, &payload.to_string()],
+                    )
+                })?;
                 let ev = Self::Queued { position };
                 ev.to_journal()?;
                 Ok(ev)
@@ -276,17 +292,21 @@ impl AgentEvent {
                 let questions = payload
                     .get("questions")
                     .and_then(serde_json::Value::as_u64)
-                    .ok_or_else(|| {
-                        format!("{EVENT_WAITING_INPUT} payload 缺 questions(u64)：{payload}")
-                    })?
+                    .ok_or_else(|| crate::i18n::Key::CtrWaitingMissingQ.render(crate::i18n::Lang::Zh, &[&payload.to_string()]))?
                     .try_into()
-                    .map_err(|_| format!("{EVENT_WAITING_INPUT} questions 溢出：{payload}"))?;
+                    .map_err(|_| crate::i18n::Key::CtrWaitingQOverflow.render(crate::i18n::Lang::Zh, &[&payload.to_string()]))?;
                 let ev = Self::WaitingInput { questions };
                 ev.to_journal()?;
                 Ok(ev)
             }
-            other => Err(format!(
-                "kind {other:?} 不属于 M1b 事件契约（合法：{EVENT_QUEUED}/{EVENT_ASK_USER}/{EVENT_WAITING_INPUT}）"
+            other => Err(crate::i18n::Key::CtrUnknownKind.render(
+                crate::i18n::Lang::Zh,
+                &[
+                    &format!("{other:?}", other = other),
+                    EVENT_QUEUED,
+                    EVENT_ASK_USER,
+                    EVENT_WAITING_INPUT,
+                ],
             )),
         }
     }
@@ -294,19 +314,14 @@ impl AgentEvent {
     fn validate_questions(questions: &[String]) -> Result<(), String> {
         Self::validate_question_count(questions.len())?;
         if let Some(i) = questions.iter().position(|q| q.trim().is_empty()) {
-            return Err(format!(
-                "澄清问题第 {} 问为空白（1–{MAX_QUESTIONS} 问且非空）",
-                i + 1
-            ));
+            return Err(crate::i18n::Key::CtrBlankQuestion.render(crate::i18n::Lang::Zh, &[&(i + 1).to_string()]));
         }
         Ok(())
     }
 
     fn validate_question_count(n: usize) -> Result<(), String> {
         if n == 0 || n > MAX_QUESTIONS {
-            return Err(format!(
-                "澄清问题数必须为 1–{MAX_QUESTIONS}（A-2），实际 {n}"
-            ));
+            return Err(crate::i18n::Key::CtrQuestionCount.render(crate::i18n::Lang::Zh, &[&n.to_string()]));
         }
         Ok(())
     }
@@ -317,12 +332,22 @@ fn parse_questions(payload: &serde_json::Value) -> Result<Vec<String>, String> {
     payload
         .get("questions")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("{EVENT_ASK_USER} payload 缺 questions 数组：{payload}"))?
+        .ok_or_else(|| {
+            crate::i18n::Key::CtrAskMissingArr.render(
+                crate::i18n::Lang::Zh,
+                &[EVENT_ASK_USER, &payload.to_string()],
+            )
+        })?
         .iter()
         .map(|v| {
             v.as_str()
                 .map(str::to_string)
-                .ok_or_else(|| format!("{EVENT_ASK_USER} questions 含非字符串项：{v}"))
+                .ok_or_else(|| {
+                    crate::i18n::Key::CtrAskNonString.render(
+                        crate::i18n::Lang::Zh,
+                        &[EVENT_ASK_USER, &v.to_string()],
+                    )
+                })
         })
         .collect()
 }

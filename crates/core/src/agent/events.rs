@@ -172,11 +172,9 @@ pub fn truncate_tool_text(text: &str) -> String {
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!(
-        "{}\n…（已截断：原文 {} 字节，事件面上限 {} 字节）",
-        &text[..end],
-        text.len(),
-        TOOL_EVENT_TEXT_LIMIT_BYTES
+    crate::i18n::Key::AgEventTruncated.render(
+        crate::i18n::Lang::Zh,
+        &[&text[..end], &text.len().to_string(), &TOOL_EVENT_TEXT_LIMIT_BYTES.to_string()],
     )
 }
 

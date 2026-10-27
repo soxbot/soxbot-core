@@ -41,23 +41,84 @@ pub fn list_roles(home: &Path) -> Vec<String> {
     out
 }
 
+/// 角色装载错误（**结构化**：载荷原样、模板入表——同 `ArgsError` 判例）。
+///
+/// #169 T5-D：原是 `Result<_, String>`（错误在构造点即定型中文，调用点无法按语言渲染）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleError {
+    /// 角色名不合法。
+    NameInvalid { name: String },
+    /// 角色不存在（附可用清单）。
+    NotFound { name: String, available: Vec<String>, home: String },
+    /// 读取 .toml 失败。
+    ReadFailed { root: String, source: String, section: RoleSection },
+    /// .toml 解析失败。
+    ParseFailed { root: String, source: String, section: RoleSection },
+    /// 能力组名不在白名单。
+    UnknownCapGroup { name: String, group: String, available: String },
+    /// thinking 值非法。
+    ThinkingInvalid { name: String, source: String },
+}
+
+/// 解析失败发生在哪一段（决定「期望形状」提示）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleSection {
+    Policy,
+    Model,
+}
+
+impl RoleError {
+    /// 按语言渲染（唯一取词入口；zh 面与迁移前逐字节一致）。
+    #[must_use]
+    pub fn message(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
+        match self {
+            Self::NameInvalid { name } => Key::RolNameInvalid.render(lang, &[name]),
+            Self::NotFound { name, available, home } => {
+                let avail = if available.is_empty() {
+                    Key::RolNone.get(lang).to_string()
+                } else {
+                    available.join(" ")
+                };
+                Key::RolNotFound.render(lang, &[name, &avail, home])
+            }
+            Self::ReadFailed { root, source, section } => match section {
+                RoleSection::Policy => Key::RolPolicyReadFailed.render(lang, &[root, source]),
+                RoleSection::Model => Key::RolModelReadFailed.render(lang, &[root, source]),
+            },
+            Self::ParseFailed { root, source, section } => match section {
+                RoleSection::Policy => Key::RolPolicyParseFailed.render(lang, &[root, source]),
+                RoleSection::Model => Key::RolModelParseFailed.render(lang, &[root, source]),
+            },
+            Self::UnknownCapGroup { name, group, available } => {
+                Key::RolUnknownCapGroup.render(lang, &[name, group, available])
+            }
+            Self::ThinkingInvalid { name, source } => {
+                Key::RolThinkingInvalid.render(lang, &[name, source])
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for RoleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 恒 zh（既有消费面：`/role` TUI 回显暂未接 lang；多语言走 [`Self::message`]）。
+        f.write_str(&self.message(crate::i18n::Lang::Zh))
+    }
+}
+
+impl std::error::Error for RoleError {}
+
 /// 载入角色内容（追加式 system 段全文）；未知/非法 fail-closed + 可用清单。
-pub fn load_role(home: &Path, name: &str) -> Result<String, String> {
+pub fn load_role(home: &Path, name: &str) -> Result<String, RoleError> {
     if !valid_name(name) {
-        return Err(format!("角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"));
+        return Err(RoleError::NameInvalid { name: name.to_string() });
     }
     let path = roles_dir(home).join(format!("{name}.md"));
-    std::fs::read_to_string(&path).map_err(|_| {
-        let avail = list_roles(home);
-        format!(
-            "角色不存在：{name}——可用：{}（管理=直接编辑 {}/roles/<name>.md）",
-            if avail.is_empty() {
-                "（无）".to_string()
-            } else {
-                avail.join(" ")
-            },
-            home.display()
-        )
+    std::fs::read_to_string(&path).map_err(|_| RoleError::NotFound {
+        name: name.to_string(),
+        available: list_roles(home),
+        home: home.display().to_string(),
     })
 }
 
@@ -69,15 +130,21 @@ pub fn load_role(home: &Path, name: &str) -> Result<String, String> {
 pub fn load_role_policy(
     home: &Path,
     name: &str,
-) -> Result<Option<crate::tools::registry::RolePolicy>, String> {
+) -> Result<Option<crate::tools::registry::RolePolicy>, RoleError> {
     if !valid_name(name) {
-        return Err(format!("角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"));
+        return Err(RoleError::NameInvalid { name: name.to_string() });
     }
     let path = roles_dir(home).join(format!("{name}.toml"));
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("读取角色策略失败（{}）：{e}", path.display())),
+        Err(e) => {
+            return Err(RoleError::ReadFailed {
+                root: path.display().to_string(),
+                source: e.to_string(),
+                section: RoleSection::Policy,
+            });
+        }
     };
     #[derive(serde::Deserialize)]
     struct Raw {
@@ -86,18 +153,18 @@ pub fn load_role_policy(
         #[serde(default)]
         tools_deny: Vec<String>,
     }
-    let raw: Raw = toml::from_str(&text).map_err(|e| {
-        format!(
-            "角色策略解析失败（{}）：{e}\n期望形状：tools_allow=[\"fs\", \"search\"]；tools_deny=[\"net\"]",
-            path.display()
-        )
+    let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
+        root: path.display().to_string(),
+        source: e.to_string(),
+        section: RoleSection::Policy,
     })?;
     for g in raw.tools_allow.iter().chain(raw.tools_deny.iter()) {
         if !crate::tools::registry::TOOL_GROUP_NAMES.contains(&g.as_str()) {
-            return Err(format!(
-                "角色 {name} 策略含未知能力组「{g}」——可用：{}",
-                crate::tools::registry::TOOL_GROUP_NAMES.join(" ")
-            ));
+            return Err(RoleError::UnknownCapGroup {
+                name: name.to_string(),
+                group: g.clone(),
+                available: crate::tools::registry::TOOL_GROUP_NAMES.join(" "),
+            });
         }
     }
     Ok(Some(crate::tools::registry::RolePolicy {
@@ -118,15 +185,21 @@ pub fn load_role_policy(
 pub fn load_role_thinking(
     home: &Path,
     name: &str,
-) -> Result<Option<crate::provider::thinking::ThinkingLevel>, String> {
+) -> Result<Option<crate::provider::thinking::ThinkingLevel>, RoleError> {
     if !valid_name(name) {
-        return Err(format!("角色名非法：{name}（值域 [A-Za-z0-9._-]{{1,64}}）"));
+        return Err(RoleError::NameInvalid { name: name.to_string() });
     }
     let path = roles_dir(home).join(format!("{name}.toml"));
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("读取角色模型段失败（{}）：{e}", path.display())),
+        Err(e) => {
+            return Err(RoleError::ReadFailed {
+                root: path.display().to_string(),
+                source: e.to_string(),
+                section: RoleSection::Model,
+            });
+        }
     };
     #[derive(serde::Deserialize)]
     struct ModelSection {
@@ -138,17 +211,16 @@ pub fn load_role_thinking(
         #[serde(default)]
         model: Option<ModelSection>,
     }
-    let raw: Raw = toml::from_str(&text).map_err(|e| {
-        format!(
-            "角色模型段解析失败（{}）：{e}\n期望形状：[model]\nthinking = \"high\"",
-            path.display()
-        )
+    let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
+        root: path.display().to_string(),
+        source: e.to_string(),
+        section: RoleSection::Model,
     })?;
     match raw.model.and_then(|m| m.thinking) {
         None => Ok(None),
         Some(v) => crate::provider::thinking::ThinkingLevel::parse(&v)
             .map(Some)
-            .map_err(|e| format!("角色 {name} 的 [model] thinking 非法：{e}")),
+            .map_err(|e| RoleError::ThinkingInvalid { name: name.to_string(), source: e.to_string() }),
     }
 }
 
@@ -165,7 +237,11 @@ mod tests {
         let c = load_role(home.path(), "architect").expect("载入");
         assert_eq!(c, "你是架构师。");
         let e = load_role(home.path(), "nope").expect_err("未知角色");
-        assert!(e.contains("architect") && e.contains("可用"), "{e}");
+        let RoleError::NotFound { name, available, .. } = &e else {
+            panic!("应为 NotFound：{e:?}");
+        };
+        assert_eq!(name, "nope");
+        assert!(available.contains(&"architect".to_string()), "应列可用角色：{available:?}");
     }
 
     #[test]
@@ -176,7 +252,10 @@ mod tests {
         }
         // 合法形态放行（文件不存在 → NotFound 类错误而非值域错）。
         let e = load_role(home.path(), "ok-name_1.md").expect_err("不存在但值域合法");
-        assert!(e.contains("角色不存在"), "{e}");
+        assert!(
+            matches!(e, RoleError::NotFound { .. }),
+            "文件不存在 ⇒ NotFound 类（非值域错）：{e:?}"
+        );
     }
 
     #[test]
@@ -236,8 +315,11 @@ mod tests {
         )
         .expect("写");
         let e = load_role_policy(home.path(), "ops").expect_err("未知组必拒");
-        assert!(e.contains("net-remote"), "{e}");
-        assert!(e.contains("fs") && e.contains("bash"), "应列可用组：{e}");
+        let RoleError::UnknownCapGroup { group, available, .. } = &e else {
+            panic!("应为 UnknownCapGroup：{e:?}");
+        };
+        assert_eq!(group, "net-remote");
+        assert!(available.contains("fs") && available.contains("bash"), "应列可用组：{available}");
     }
 
     /// #118 TC-AC6-1：sidecar 语法错 ⇒ 字段/形状进文案（fail-loud）。
@@ -251,8 +333,11 @@ mod tests {
         )
         .expect("写");
         let e = load_role_policy(home.path(), "broken").expect_err("语法错必拒");
-        assert!(e.contains("角色策略解析失败"), "{e}");
-        assert!(e.contains("tools_allow"), "应给形状提示：{e}");
+        assert!(
+            matches!(e, RoleError::ParseFailed { section: RoleSection::Policy, .. }),
+            "应为 Policy 解析失败：{e:?}"
+        );
+        assert!(e.message(crate::i18n::Lang::Zh).contains("tools_allow"), "应给形状提示：{e}");
     }
 
     /// #118：角色名非法 ⇒ 与 `load_role` 同口径 fail-closed。
@@ -303,7 +388,7 @@ mod tests {
         )
         .expect("写");
         let e = load_role_thinking(home.path(), "arch").expect_err("必须 fail-loud");
-        assert!(e.contains("[model] thinking"), "{e}");
+        assert!(matches!(e, RoleError::ThinkingInvalid { .. }), "应为 thinking 非法：{e:?}");
         assert!(
             load_role_thinking(home.path(), "../x").is_err(),
             "角色名非法"
@@ -323,5 +408,105 @@ mod tests {
                 .expect("工具段仍可读")
                 .is_some()
         );
+    }
+
+    /// #169 T5-D：`RoleError` 全部渲染分支 + `ReadFailed`（Policy/Model）/`ParseFailed`（Model）
+    /// 真实文件路径驱动（此前仅 Policy-ParseFailed 有测试路径）。
+    #[test]
+    fn t5d_role_error_all_branches_real_files() {
+        use crate::i18n::Lang;
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = roles_dir(home.path());
+        std::fs::create_dir_all(&dir).expect("建 roles");
+
+        // ReadFailed(Policy)：sidecar 存在但不可读（建目录同名 ⇒ read_to_string 报非 NotFound 错）
+        std::fs::create_dir_all(dir.join("blocked.toml")).expect("目录占位");
+        let e = load_role_policy(home.path(), "blocked").expect_err("目录占位 ⇒ 读失败");
+        assert!(
+            matches!(e, RoleError::ReadFailed { section: RoleSection::Policy, .. }),
+            "应为 Policy ReadFailed：{e:?}"
+        );
+        // ReadFailed(Model)：同一文件、另一函数
+        let e = load_role_thinking(home.path(), "blocked").expect_err("同上");
+        assert!(
+            matches!(e, RoleError::ReadFailed { section: RoleSection::Model, .. }),
+            "应为 Model ReadFailed：{e:?}"
+        );
+        std::fs::remove_dir_all(dir.join("blocked.toml")).expect("清占位");
+
+        // ParseFailed(Model)：合法读取、坏 TOML（Policy 侧已由 #118 覆盖）
+        std::fs::write(dir.join("badm.toml"), "[model\nthinking = ").expect("写坏 TOML");
+        let e = load_role_thinking(home.path(), "badm").expect_err("语法错必拒");
+        assert!(
+            matches!(e, RoleError::ParseFailed { section: RoleSection::Model, .. }),
+            "应为 Model ParseFailed：{e:?}"
+        );
+
+        // ThinkingInvalid：合法 TOML、thinking 值非法
+        std::fs::write(dir.join("badt.toml"), "[model]\nthinking = \"ultra\"\n").expect("写");
+        let e = load_role_thinking(home.path(), "badt").expect_err("值非法必拒");
+        let RoleError::ThinkingInvalid { name, source } = &e else {
+            panic!("应为 ThinkingInvalid：{e:?}");
+        };
+        assert_eq!(name, "badt");
+        assert!(!source.is_empty());
+
+        // NameInvalid：空名（241/256 行的值域分支）
+        assert!(matches!(
+            load_role_policy(home.path(), ""),
+            Err(RoleError::NameInvalid { .. })
+        ));
+        assert!(matches!(
+            load_role_thinking(home.path(), ""),
+            Err(RoleError::NameInvalid { .. })
+        ));
+
+        // 渲染面：全部 6 个错误分支三语非空 + en 零 CJK（85-97 行的 match 逐臂）。
+        let sources = [
+            RoleError::NotFound {
+                name: "x".into(),
+                available: vec!["a".to_string()],
+                home: home.path().display().to_string(),
+            },
+            RoleError::ReadFailed {
+                root: "/r".into(),
+                source: "io".into(),
+                section: RoleSection::Policy,
+            },
+            RoleError::ReadFailed {
+                root: "/r".into(),
+                source: "io".into(),
+                section: RoleSection::Model,
+            },
+            RoleError::ParseFailed {
+                root: "/r".into(),
+                source: "toml".into(),
+                section: RoleSection::Policy,
+            },
+            RoleError::ParseFailed {
+                root: "/r".into(),
+                source: "toml".into(),
+                section: RoleSection::Model,
+            },
+            RoleError::UnknownCapGroup {
+                name: "x".into(),
+                group: "zz".into(),
+                available: "fs".into(),
+            },
+            RoleError::ThinkingInvalid {
+                name: "x".into(),
+                source: "bad".into(),
+            },
+        ];
+        let cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+        for e in &sources {
+            let zh = e.message(Lang::Zh);
+            let en = e.message(Lang::En);
+            let ja = e.message(Lang::Ja);
+            assert!(!zh.is_empty() && !en.is_empty() && !ja.is_empty(), "{e:?}");
+            assert!(!cjk(&en), "{e:?} en 面含 CJK（半翻译）：{en}");
+            assert_ne!(zh, en, "{e:?} zh==en");
+            assert_ne!(ja, en, "{e:?} ja==en");
+        }
     }
 }

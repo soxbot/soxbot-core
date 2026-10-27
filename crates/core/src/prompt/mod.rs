@@ -20,9 +20,10 @@ pub use assembly::{
 };
 pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
-pub use roles::{list_roles, load_role, load_role_policy, load_role_thinking};
+pub use roles::{RoleError, RoleSection, list_roles, load_role, load_role_policy, load_role_thinking};
 pub use skills::{
-    ReloadReport, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillRoots, SkillSource,
+    ReloadReport, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillLookupError,
+    SkillRoots, SkillSource,
     discover as discover_skills, segment_content as skills_segment_content,
 };
 

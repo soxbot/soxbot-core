@@ -76,7 +76,13 @@ pub enum ToolErrorKind {
         shape: String,
     },
     /// `{}（读取自 {}）`
-    ImageReadFrom { source: String, path: String },
+    /// 图像读取被 DEC 拒绝。`source` 是 [`crate::tools::decode::DecodeError`]（结构化
+    /// 载荷，按 lang 渲染）——#169 T5-D 前是 `e.to_string()`（中文 `Display` 塞载荷），
+    /// 那会在 en 面产出「英文前缀+中文正文」半翻译（实测确证后修复）。
+    ImageReadFrom {
+        source: crate::tools::decode::DecodeError,
+        path: String,
+    },
     /// `{} 是目录——读取请用具体文件；列目录请用 fs_list`
     ReadPathIsDir { path: String },
     /// `文件不存在：{}（相对 workspace：{}）`
@@ -358,7 +364,8 @@ impl ToolErrorKind {
     pub fn args(&self) -> Vec<&str> {
         match self {
             Self::ParamsInvalid { tool, source, shape } => vec![tool.as_str(), source.as_str(), shape.as_str()],
-            Self::ImageReadFrom { source, path } => vec![source.as_str(), path.as_str()],
+            // ImageReadFrom 的 source 是结构化 DecodeError，见 message() 特判（args 不参与）。
+            Self::ImageReadFrom { path, .. } => vec![path.as_str()],
             Self::ReadPathIsDir { path } => vec![path.as_str()],
             Self::FileNotFoundWithWorkspace { path, path2 } => vec![path.as_str(), path2.as_str()],
             Self::ReadFailed { path, source } => vec![path.as_str(), source.as_str()],
@@ -447,6 +454,11 @@ impl ToolErrorKind {
     ///   用的是同一份表 —— 这与「调用点自行 `format!` 拼串」有本质区别（后者无法随语言切换）。
     #[must_use]
     pub fn message(&self, lang: Lang) -> String {
+        // ImageReadFrom：source 是结构化 `DecodeError`（按 lang 渲染）——
+        // 不能走 `args()`（借不到 lang），与 BashAbort 同为「方法内特判」先例。
+        if let Self::ImageReadFrom { source, path } = self {
+            return Key::TeMsg01.render(lang, &[&source.message(lang), path]);
+        }
         let head = self.key().render(lang, &self.args());
         if let Self::BashAbort {
             outputs: Some((out, err)),
@@ -510,9 +522,11 @@ impl std::fmt::Display for ToolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "工具错误 [{:?}] {}",
-            self.code,
-            self.message.message(Lang::Zh)
+            "{}",
+            crate::i18n::Key::TlToolErrDisplay.render(
+                crate::i18n::Lang::Zh,
+                &[&format!("{:?}", self.code), &self.message.message(crate::i18n::Lang::Zh)],
+            )
         )
     }
 }
@@ -568,7 +582,7 @@ mod tests {
     fn all_kinds() -> Vec<ToolErrorKind> {
         vec![
         ToolErrorKind::ParamsInvalid { tool: "xN".to_string(), source: "xN".to_string(), shape: "xN".to_string() },
-        ToolErrorKind::ImageReadFrom { source: "xN".to_string(), path: "xN".to_string() },
+        ToolErrorKind::ImageReadFrom { source: crate::tools::decode::DecodeError::Corrupt { detail: crate::tools::decode::DecodeDetail::PngHeader }, path: "xN".to_string() },
         ToolErrorKind::ReadPathIsDir { path: "xN".to_string() },
         ToolErrorKind::FileNotFoundWithWorkspace { path: "xN".to_string(), path2: "xN".to_string() },
         ToolErrorKind::ReadFailed { path: "xN".to_string(), source: "xN".to_string() },
@@ -1164,3 +1178,5 @@ mod tests {
         }
     }
 }
+
+

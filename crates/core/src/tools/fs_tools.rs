@@ -79,14 +79,14 @@ pub fn read_rich(
                 Some(kind.to_string()),
                 Some(p.path.clone()),
             );
-            return Err(ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e.to_string(), path: path.display().to_string() }));
+            return Err(ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e, path: path.display().to_string() }));
         }
         // 本来就不是图片 ⇒ 照常按文本读（AC-2 零回归）。
         return render_text(&bytes, &p, &path).map(ToolOutput::from);
     }
     let decoded =
         crate::tools::decode::decode_input(&bytes, Some(&p.path), auto_resize).map_err(|e| {
-            ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e.to_string(), path: path.display().to_string() })
+            ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e, path: path.display().to_string() })
         })?;
     // T3.6：降采样**必须告知**，且只走 stderr（stdout 是交付契约通道，不得污染）。
     if let Some(notice) = decoded.notice() {
@@ -97,18 +97,12 @@ pub fn read_rich(
         decoded.image.height.unwrap_or(0),
     );
     let note = if decoded.resampled {
-        format!(
-            "（已降采样 {}×{} → {w}×{h}）",
-            decoded.original.0, decoded.original.1
-        )
+        crate::i18n::Key::FsReadResampledNote.render(crate::i18n::Lang::Zh, &[&decoded.original.0.to_string(), &decoded.original.1.to_string(), &w.to_string(), &h.to_string()])
     } else {
         String::new()
     };
     Ok(ToolOutput::with_blocks(
-        format!(
-            "[图像 {} {w}×{h}{note}（已进入上下文，可直接看图）]",
-            decoded.image.mime
-        ),
+        crate::i18n::Key::FsReadImageBlock.render(crate::i18n::Lang::Zh, &[&decoded.image.mime, &w.to_string(), &h.to_string(), &note]),
         vec![crate::provider::client::ContentBlock::Image(decoded.image)],
     ))
 }
@@ -138,7 +132,7 @@ fn render_text(bytes: &[u8], p: &ReadParams, path: &Path) -> Result<String, Tool
     if p.offset.is_none() && p.limit.is_none() {
         let (head, truncated) = truncate_utf8(bytes, READ_LIMIT);
         return Ok(if truncated {
-            format!("{head}\n…[已截断：文件超过 {READ_LIMIT} 字节，仅显示前 {READ_LIMIT} 字节]")
+            crate::i18n::Key::FsReadTruncated.render(crate::i18n::Lang::Zh, &[&head, &READ_LIMIT.to_string(), &READ_LIMIT.to_string()])
         } else {
             head
         });
@@ -152,13 +146,10 @@ fn read_slice(text: &str, offset: usize, limit: Option<usize>) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
     if total == 0 {
-        return "（空文件）".to_string();
+        return crate::i18n::Key::FsReadEmpty.get(crate::i18n::Lang::Zh).to_string();
     }
     if offset >= total {
-        return format!(
-            "（offset {offset} 超出文件总行数 {total}（0 基，合法范围 0..={}）——无内容）",
-            total - 1
-        );
+        return crate::i18n::Key::FsReadOffsetOob.render(crate::i18n::Lang::Zh, &[&offset.to_string(), &total.to_string(), &(total - 1).to_string()]);
     }
     let requested = limit.unwrap_or(MAX_LINES);
     let effective = requested.min(MAX_LINES);
@@ -166,21 +157,16 @@ fn read_slice(text: &str, offset: usize, limit: Option<usize>) -> String {
     let mut body = lines[offset..end].join("\n");
     if body.len() > READ_LIMIT {
         let (cut, _) = truncate_utf8(body.as_bytes(), READ_LIMIT);
-        body = format!("{cut}\n…[已截断：所选区间超过 {READ_LIMIT} 字节]");
+        body = crate::i18n::Key::FsReadRangeTruncated.render(crate::i18n::Lang::Zh, &[&cut, &READ_LIMIT.to_string()]);
     }
     let mut notes = Vec::new();
     if requested > MAX_LINES {
-        notes.push(format!(
-            "limit 已钳制到上限 {MAX_LINES}（请求 {requested}）"
-        ));
+        notes.push(crate::i18n::Key::FsReadLimitClamped.render(crate::i18n::Lang::Zh, &[&MAX_LINES.to_string(), &requested.to_string()]));
     }
     if end > offset {
-        notes.push(format!(
-            "共 {total} 行；本次返回第 {offset}–{} 行（0 基）",
-            end - 1
-        ));
+        notes.push(crate::i18n::Key::FsReadRange.render(crate::i18n::Lang::Zh, &[&total.to_string(), &offset.to_string(), &(end - 1).to_string()]));
     } else {
-        notes.push(format!("共 {total} 行；本次返回 0 行"));
+        notes.push(crate::i18n::Key::FsReadRangeEmpty.render(crate::i18n::Lang::Zh, &[&total.to_string()]));
     }
     if !notes.is_empty() {
         body.push_str(&format!("\n…[{}]", notes.join("；")));
@@ -211,11 +197,7 @@ pub fn write(sandbox: &PathSandbox, p: WriteParams) -> Result<String, ToolError>
     std::fs::write(&path, p.content.as_bytes()).map_err(|e| {
         ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteFailed { path: path.display().to_string(), source: e.to_string() })
     })?;
-    Ok(format!(
-        "已写入 {} 字节 → {}",
-        p.content.len(),
-        path.display()
-    ))
+    Ok(crate::i18n::Key::FsWriteDone.render(crate::i18n::Lang::Zh, &[&p.content.len().to_string(), &path.display().to_string()]))
 }
 
 /// fs_edit：old_text **唯一匹配**替换（裁定 #3：0 匹配 ⇒ EditNotFound，多处 ⇒ EditNotUnique）。
@@ -239,7 +221,7 @@ pub fn edit(sandbox: &PathSandbox, p: EditParams) -> Result<String, ToolError> {
             std::fs::write(&path, updated).map_err(|e| {
                 ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteBackFailed { path: path.display().to_string(), source: e.to_string() })
             })?;
-            Ok(format!("已替换 1 处 → {}", path.display()))
+            Ok(crate::i18n::Key::FsPatchOne.render(crate::i18n::Lang::Zh, &[&path.display().to_string()]))
         }
         n => Err(ToolError::new(ToolErrorCode::EditNotUnique, ToolErrorKind::EditNotUnique { path: path.display().to_string(), count: n.to_string() })),
     }
@@ -275,7 +257,7 @@ pub fn list(sandbox: &PathSandbox, p: ListParams) -> Result<String, ToolError> {
         entries.push((format!("{kind} {size:>10} {name}"), 0));
     }
     if entries.is_empty() {
-        return Ok(format!("（空目录）{}", path.display()));
+        return Ok(crate::i18n::Key::FsListEmpty.render(crate::i18n::Lang::Zh, &[&path.display().to_string()]));
     }
     let mut lines: Vec<String> = entries.into_iter().map(|(l, _)| l).collect();
     lines.sort();
@@ -408,7 +390,7 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
         }
         done.push(f);
     }
-    let mut out = format!("已应用补丁：{} 个文件", planned.len());
+    let mut out = crate::i18n::Key::FsPatchApplied.render(crate::i18n::Lang::Zh, &[&planned.len().to_string()]);
     for f in &planned {
         out.push_str(&format!("\n  {}", f.display));
     }
