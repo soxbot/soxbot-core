@@ -652,8 +652,9 @@ else
   ko "$CASE (i) 指纹一致却拒放行（判据过严，复用功能失效）"
 fi
 # (ii) sidecar 缺失 ⇒ rc=1 + 点名
-m2_out="$(sh -c "cd '$PWD' && . '$m2_fn' 2>/dev/null; coverage_reuse_check '$m2_json' '${TMP_BASE}/no-such.sha'" 2>&1)"
-if [ "$?" -eq 1 ] && printf '%s' "$m2_out" | grep -q 'sidecar 缺失'; then
+m2_rc=0
+m2_out="$(sh -c "cd '$PWD' && . '$m2_fn' 2>/dev/null; coverage_reuse_check '$m2_json' '${TMP_BASE}/no-such.sha'" 2>&1)" || m2_rc=$?
+if [ "$m2_rc" -eq 1 ] && printf '%s' "$m2_out" | grep -q 'sidecar 缺失'; then
   ok "$CASE (ii) sidecar 缺失 ⇒ rc=1 + 点名（fail-closed）"
 else
   ko "$CASE (ii) sidecar 缺失未被拦截（输出=[$m2_out]）"
