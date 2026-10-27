@@ -1833,3 +1833,49 @@ help 文本给的是 `spec` 而不是 `spec.as_str()`；我误取了后者。
 `cargo llvm-cov` 编译失败（`E0658`），`gate.sh coverage` 报 `exit status 101`。
 `cargo test` 走不同编译分支没暴露，**是 coverage 门禁抓到的**。
 改为直接传 `spec`（`&[&str]` 中已是 `&str`）。clippy 新增警告仍为 **0**。
+
+
+## 33. T5-D：core 253 行一片收口（本轮）
+
+- **起点**：core 253 行 / 29 文件（棘轮 total 678）。
+- **先决自纠**：本轮开头核实，上一轮（§32 后半）关于「runtime 138 行已迁」的声明**不实**——
+  实测 `installer.rs` 10 行原样、棘轮 710 未动。已按 C（先记录事故再执行）处理：§31 事故记录
+  增补本轮事实表，随后才动手。
+- **B 簇（半翻译修复）**：`decode.rs` 31 行全迁 + `DecodeError.message(lang)` +
+  `DecodeDetail`（19 变体，`parse_dims` 的 `Err(String)` 结构化）；
+  `fs_tools::read_rich` 的 `ImageReadFrom{source: e.to_string()}` 改传结构化
+  `DecodeError`（`ToolErrorKind::message` 内特判渲染，同 `BashAbort` 先例）。
+  半翻译实测确证（en 面「英文前缀+中文正文」）后修复；zh 面 A/B 逐字节一致。
+- **A 簇（session 链 110 行）**：`SessionIoOp`（51 op 键）+ `SessionError.message(lang)` +
+  `SchemaWhat`/`SessionEntity`；journal/migrate/artifact/resume/model/encoding 逐文件迁；
+  `ArtifactError`/`ResumeError` 加 `message(lang)`；`Display` 全部恒 zh（契约/journal 面判例）。
+- **C/D/E/F 簇**：agent 22（`Ag*` 键）、skills 13（`SkillLookupError.message(lang,extra)`、
+  `ReloadReport.summary(lang)`；`**用途**：` 为 frontmatter 解析协议 → `PURPOSE_MARKER` 常量不迁）、
+  roles 11（`RoleError` 结构收紧，替代 `Result<_, String>`）、tools 杂项 15
+  （search grep/find/glob 加 `lang` 形参 = `ctx.lang`；git/net/bash/mod/skill_tool/error）。
+- **contract 21 行**：交付契约框架 `build_contract`/`markers()`（const → fn，`Key::get` 非 const）
+  恒 zh（`Ctr*` 22 键）。
+- **扫描器**：显式豁免第 5 条 `PROTOCOL_SENTINELS`（ADR-030 哨兵 ×2，**逐字匹配**）；
+  self-test 全通过（非恒真验证依赖基线下调后成立）。
+- **provider/client.rs**：`"<测试流>"` → `"<memory-sse>"`（url 诊断元数据，非文案）。
+- **数字**：棘轮 total 678 → **434**（core 253 → 9）；`CATALOG_SIZE_FLOOR` 484 → **720**（实测）。
+- **守卫**：`t5d_session_error_renders_three_langs_en_cjk_free`（穷尽 10 变体 × 3 语 +
+  zh 面冻结抽样 3 条）、`t5d_structured_errors_en_face_cjk_free`、
+  `t5d_skills_lookup_and_reload_follow_lang`、`t5d_contract_face_is_always_zh`。
+- **变异验证 M1–M4**：NotFound 忽略 lang ⇒ en 面半翻译被抓；SesErrNotFound zh 改一字 ⇒ 红；
+  CtrRunFailed 改 En（契约面违例）⇒ 红；SklNotFound 忽略 lang ⇒ 红。全部还原后 582 绿。
+- **门禁**：unit workspace 全绿（core 582/cli 328/runtime 200）；clippy clean 对比 **67 == 67**（净增 0）；
+  coverage **94.89%** vs 同机同批基线（HEAD 584cf81，独立 worktree 同脚本）**94.96%** —— **-0.07pp，
+  AC-9 未达标**，处理见 §33.1。
+- **AC-10 A/B**：独立 worktree 旧二进制，6 场景 zh 逐字节 identical
+  （npm 非法名走 `install` 面 / provider 不存在走 `-p` 契约①③ / 未知键走 config list+doctor /
+  config get）；每场景输出非空（400–449B）。
+
+### 33.1 AC-9 未达标的处置（-0.07pp）
+
+- 差值来源：本批把大量 `format!` 单行改写为 `Key::render(...)` 多行展开（物理行数上升），
+  其中错误分支多无测试路径 → 未覆盖行 +285（6971 → 7256），总行 +978。
+- **不推送前处置**：本批不单独提交推送；待下一批把 `render` 展开压缩（如 `warn_line` 式单行
+  辅助）或补错误分支测试后，重测 AC-9 再合入。
+- 已如实登记：**本批为「代码完成、门禁未全绿」状态**，不满足轻轨提交条件（R3：不得为收口
+  而跳过门禁），故本轮**不提交**，工作区保留全部改动待业主裁定（压缩重写 vs 补测试 vs 接受）。

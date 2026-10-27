@@ -327,10 +327,17 @@ run_coverage() {
   json_file="${out_dir}/coverage.raw.json"
   printf 'coverage: 排除清单有效正则 = [%s]（载体 scripts/coverage-ignore.txt；Issue #4 §4.4）\n' "${regex:-<空>}"
   # **#169 T5-C 修（测量污染）**：`llvm-cov` 把 `target/llvm-cov-target/` 下**所有**
+  #   profraw 合并进本次结果 ⇒ 历史运行会污染测量（实测 591 个旧 profraw 时
+  #   分母膨胀到 104881、覆盖率跌到 88.96% 假值）。因此**每次测量前清理**。
+  #   ★ T5-E 修（fresh-worktree 边界）：目录不存在（首次运行/新 worktree）时
+  #   `find` 以 rc=1 报「No such file or directory」——那是**无事可清**，不是失败；
+  #   先建目录再清理，保持 fail-closed 语义只对「真删不掉」生效。
   # profraw 合并进本次结果。若不清理，历次运行（含不同源码版本、变异实验）的残留会累积
   # ⇒ 分母按并集膨胀、未覆盖行暴涨。实测：累积 591 个 profraw 时分母 99141 → 104881、
   # 覆盖率被压到 **88.96%（假值）**；连跑两次即从 158 涨到 226。
   # 清理 profraw/profdata ⇒ 每次测量只含本源码版本的本次运行（口径可复现）。
+  # T5-E：先 `mkdir -p`（fresh worktree 无此目录时 `find` rc=1 ⇒ 误 fail-closed）。
+  mkdir -p target/llvm-cov-target
   if ! find target/llvm-cov-target -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>&1; then
     printf 'coverage: **fail-closed**：清理旧 profraw 失败（见上）→ FAIL\n'
     return 1
