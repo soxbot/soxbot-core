@@ -350,6 +350,12 @@ coverage_reuse_check() {
 run_coverage() {
   local out_dir="${ROOT_DIR}/target/coverage"
   local regex run_log json_file html_log
+  # TG-5（**唯一构造点**）：排除清单构造在**两个分支共用**（复用分支也要同一清单作用于阈值数据源，
+  #   否则复用路径与主路径口径分裂）。构造失败（空分支）必须**阻断门禁**，不得落入「空集」分支而继续。
+  regex="$(coverage_ignore_regex)" || {
+    printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'
+    return 1
+  }
   # M2（#170）：**复用路径**（显式 opt-in，绝不自动）。调用方传入已产出的 JSON+指纹 sidecar；
   #   `coverage_reuse_check` 判定通过 ⇒ 跳过插桩测试（约省 4–5 分钟），走同一 `file` 模式判据
   #   （**同一判据**，不是跳过门禁：阈值/扫描面断言照跑）。判定失败 ⇒ **fail-closed 直接 FAIL，
@@ -361,14 +367,9 @@ run_coverage() {
     local reuse_sha="${GATE_COVERAGE_SHA_REUSE:-${reuse_json%.json}.src.sha}"
     if coverage_reuse_check "$reuse_json" "$reuse_sha" && [ "$(basename "$reuse_json")" = "coverage.json" ]; then
       printf 'coverage: M2 复用生效（%s；指纹一致，本机跑过完整插桩）\n' "$reuse_json"
-      local reuse_regex
-      reuse_regex="$(coverage_ignore_regex)" || {
-        printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'
-        return 1
-      }
       mkdir -p "$out_dir"
       printf '%s' "$(cat "$reuse_json")" > "${out_dir}/coverage.json"
-      coverage_enforce_thresholds "$reuse_regex" file "${out_dir}/coverage.json" || return 1
+      coverage_enforce_thresholds "$regex" file "${out_dir}/coverage.json" || return 1
       "${SCRIPT_DIR}/check-coverage-ignore.sh" || return 1
       printf 'coverage: M2 复用完成（未重跑插桩测试；JSON 与阈值同源）\n'
       return 0
@@ -377,11 +378,6 @@ run_coverage() {
       return 1
     fi
   fi
-  # TG-5：构造失败（空分支）必须**阻断门禁**，不得落入「空集」分支而继续（那会把假绿当通过）
-  regex="$(coverage_ignore_regex)" || {
-    printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'
-    return 1
-  }
   rm -rf "$out_dir"
   mkdir -p "$out_dir"
   run_log="$(gate_log coverage-run)"
