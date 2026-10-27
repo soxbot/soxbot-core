@@ -570,6 +570,7 @@ else
     ok "$CASE M2 复用生效（AFTER 复用 BEFORE 的 coverage JSON，未重跑插桩测试）"
   else
     ko "$CASE M2 复用未生效（AFTER 未复用 BEFORE 的 JSON；期望 marker 未出现）"
+    printf '        · 诊断：sidecar=%s 存在=%s ｜ JSON=%s 存在=%s\\n' "${WT}/target/coverage/coverage.src.sha" "$([ -s "${WT}/target/coverage/coverage.src.sha" ] && echo yes || echo no)" "${WT}/target/coverage/coverage.json" "$([ -s "${WT}/target/coverage/coverage.json" ] && echo yes || echo no)"
   fi
 fi
 reset_worktree
