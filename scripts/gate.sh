@@ -262,6 +262,10 @@ coverage_enforce_thresholds() {
     printf 'coverage: **fail-closed**：报告落盘失败（coverage.json 为空）→ FAIL\n'
     return 1
   fi
+  # M2（#170）：产出源码面指纹 sidecar（复用判据的另一半；与 coverage.json 同刻落盘）。
+  #   失败只警告不阻断——sidecar 缺失时复用路径自身会 fail-closed，不会错放。
+  { git ls-files 'crates/*/src/*.rs'; printf '%s\n' Cargo.toml Cargo.lock; } | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1 > "${ROOT_DIR}/target/coverage/coverage.src.sha" 2>/dev/null
+  [ -s "${ROOT_DIR}/target/coverage/coverage.src.sha" ] || printf 'coverage: 警告：指纹 sidecar 未产出（复用功能不可用，本次判定不受影响）\n'
   totals="$(printf '%s' "$json" | grep -o '"totals":{.*' | grep -o '"lines":{[^}]*}' | head -1)"
   pct_lines="$(printf '%s' "$totals" | grep -o '"percent":[0-9.]*' | cut -d: -f2)"
   case "$pct_lines" in
@@ -312,9 +316,67 @@ coverage_enforce_thresholds() {
   return 0
 }
 
+coverage_reuse_check() {
+  # M2（#170）：coverage JSON 复用判定（独立函数体 ⇒ 可被 sed 抽取做负例驱动，同 TC-G-4b 形态）。
+  #   判据：$1=JSON 路径；$2=sidecar 路径。仅当两文件都非空且**源码面指纹一致**时 rc=0。
+  #   指纹 = `git ls-files` 的被测面（crates/*/src/*.rs + 根 Cargo.toml/lock）逐文件 sha256 再聚合
+  #   （同 check-proto-repro.sh `sum_proto` 形态）。**不含 scripts/** ⇒ TC-AC3-2 打桩只改 gate.sh
+  #   不改 crates，指纹不变 ⇒ 合法复用；任何 crates 面改动 ⇒ 指纹必变 ⇒ rc=1（fail-closed）。
+  #   任何缺失/为空/篡改一律 rc=1 并**点名原因**——绝不静默回退重跑（回退=守卫失效，R3）。
+  local json_path="${1:-}" sha_path="${2:-}" now want
+  if [ -z "$json_path" ] || [ ! -s "$json_path" ]; then
+    printf 'coverage-reuse: fail-closed：JSON 缺失/为空（%s）\n' "${json_path:-<未指定>}"
+    return 1
+  fi
+  if [ -z "$sha_path" ] || [ ! -s "$sha_path" ]; then
+    printf 'coverage-reuse: fail-closed：指纹 sidecar 缺失/为空（%s）\n' "${sha_path:-<未指定>}"
+    return 1
+  fi
+  want="$( { git ls-files 'crates/*/src/*.rs'; printf '%s\n' Cargo.toml Cargo.lock; } | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1 )" || {
+    printf 'coverage-reuse: fail-closed：指纹计算失败（git ls-files / shasum）\n'
+    return 1
+  }
+  now="$(cut -d' ' -f1 "$sha_path" | head -n 1)"
+  case "$now" in
+    "" | *[!0-9a-f]*) printf 'coverage-reuse: fail-closed：sidecar 内容非法（非 sha256）\n'; return 1 ;;
+  esac
+  if [ "$now" != "$want" ]; then
+    printf 'coverage-reuse: fail-closed：源码面指纹不一致（sidecar=%s 当前=%s）→ 不得复用\n' "$now" "$want"
+    return 1
+  fi
+  return 0
+}
+
 run_coverage() {
   local out_dir="${ROOT_DIR}/target/coverage"
   local regex run_log json_file html_log
+  # M2（#170）：**复用路径**（显式 opt-in，绝不自动）。调用方传入已产出的 JSON+指纹 sidecar；
+  #   `coverage_reuse_check` 判定通过 ⇒ 跳过插桩测试（约省 4–5 分钟），走同一 `file` 模式判据
+  #   （**同一判据**，不是跳过门禁：阈值/扫描面断言照跑）。判定失败 ⇒ **fail-closed 直接 FAIL，
+  #   不回退重跑**（回退=复用守卫形同虚设，R3）。
+  if [ -n "${GATE_COVERAGE_JSON_REUSE:-}" ]; then
+    # 注意：不能在同一 `local` 行内互相引用——`set -u` 下 `${reuse_json%.json}` 会
+    # 在赋值前展开 ⇒ unbound variable（实测抓到）。拆两行。
+    local reuse_json="${GATE_COVERAGE_JSON_REUSE}"
+    local reuse_sha="${GATE_COVERAGE_SHA_REUSE:-${reuse_json%.json}.src.sha}"
+    if coverage_reuse_check "$reuse_json" "$reuse_sha" && [ "$(basename "$reuse_json")" = "coverage.json" ]; then
+      printf 'coverage: M2 复用生效（%s；指纹一致，本机跑过完整插桩）\n' "$reuse_json"
+      local reuse_regex
+      reuse_regex="$(coverage_ignore_regex)" || {
+        printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'
+        return 1
+      }
+      mkdir -p "$out_dir"
+      printf '%s' "$(cat "$reuse_json")" > "${out_dir}/coverage.json"
+      coverage_enforce_thresholds "$reuse_regex" file "${out_dir}/coverage.json" || return 1
+      "${SCRIPT_DIR}/check-coverage-ignore.sh" || return 1
+      printf 'coverage: M2 复用完成（未重跑插桩测试；JSON 与阈值同源）\n'
+      return 0
+    else
+      printf 'coverage: **fail-closed**：GATE_COVERAGE_JSON_REUSE=%s 复用前提不成立（见上）→ FAIL\n' "$GATE_COVERAGE_JSON_REUSE"
+      return 1
+    fi
+  fi
   # TG-5：构造失败（空分支）必须**阻断门禁**，不得落入「空集」分支而继续（那会把假绿当通过）
   regex="$(coverage_ignore_regex)" || {
     printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'

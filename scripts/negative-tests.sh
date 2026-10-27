@@ -529,7 +529,10 @@ else
   else
     ko "$CASE 桩注入失败（补丁未生效，后续断言不可信）"
   fi
-  AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
+  # M2（#170）：AFTER 跑的仍是打桩后的 gate.sh（仅 scripts 变更 ⇒ 源码面指纹不变）⇒
+  #   复用 BEFORE 刚产出的 JSON+sidecar（显式 opt-in；指纹不一致或缺侧车时 fail-closed，
+  #   本用例断言面不变——只换数据源，不换判据）。BEFORE 不传 ⇒ 产出侧车供 AFTER 复用。
+  AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" GATE_COVERAGE_JSON_REUSE="${WT}/target/coverage/coverage.json" ./scripts/gate.sh all 2>&1)"
   RC_AFTER=$?
   AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
   AFTER_NI="$(ni_set "$AFTER_ALL")"
@@ -561,6 +564,13 @@ else
   # ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
   assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
   assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
+  # M2（#170）：AFTER 已复用 BEFORE 的 coverage JSON（同一源码面）⇒ 断言面不变的前提下
+  #   marker 必须出现；若未出现说明复用未生效（时间回退到旧行为，计红不静默）。
+  if printf '%s\n' "$AFTER_ALL" | grep -q 'M2 复用生效'; then
+    ok "$CASE M2 复用生效（AFTER 复用 BEFORE 的 coverage JSON，未重跑插桩测试）"
+  else
+    ko "$CASE M2 复用未生效（AFTER 未复用 BEFORE 的 JSON；期望 marker 未出现）"
+  fi
 fi
 reset_worktree
 
@@ -601,6 +611,56 @@ else
   ko "$CASE 输出未提及注入用例（失败来源不明 ⇒ 可能不是「执行体真实失败」）"
 fi
 assert_summary "$AFTER_ONE" 0 1 0
+reset_worktree
+
+# ============================================================ TC-M2（#170 M2：coverage 复用守卫）
+# 判据 = coverage_reuse_check()（#170 M2 新增）。本组以 sed 抽取函数体 + 受控夹具驱动，
+# 不跑 llvm-cov（不重插桩 ⇒ 秒级，同 TC-G-4b 形态）；fail-closed 三态必配**变异验证**。
+CASE="TC-M2"
+printf '\n===== %s：coverage JSON 复用判据（指纹一致放行 / 缺失与篡改 fail-closed / 判据非恒真）=====\n' "$CASE"
+reset_worktree
+m2_fn="${TMP_BASE}/creuse_fn.sh"
+sed -n '/^coverage_reuse_check() {/,/^}/p' "$WT/scripts/gate.sh" >"$m2_fn"
+printf '        判据函数行数=%s（提取自 gate.sh）\n' "$(wc -l <"$m2_fn" | tr -d '[:space:]')"
+if grep -q 'coverage_reuse_check()' "$m2_fn"; then
+  ok "$CASE 判据函数可抽取（gate.sh 含 coverage_reuse_check 定义）"
+else
+  ko "$CASE 判据函数抽取失败（gate.sh 缺 coverage_reuse_check 定义，负例驱动不可信）"
+fi
+m2_now="$( { git ls-files 'crates/*/src/*.rs'; printf '%s\n' Cargo.toml Cargo.lock; } | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1)"
+m2_sha="${TMP_BASE}/m2.sha"
+printf '%s\n' "$m2_now" >"$m2_sha"
+m2_json="${TMP_BASE}/m2-coverage.json"
+printf '{"totals":{"lines":{"count":56545,"missed":2819,"percent":95.0146}}}' >"$m2_json"
+m2_bad_json="${TMP_BASE}/m2-bad.json"
+m2_call='sh -c "cd '"$PWD"' && . '"$m2_fn"' 2>/dev/null; coverage_reuse_check \"$1\" \"$2\"" sh'
+# (i) 指纹一致 ⇒ rc=0（合法复用）
+if sh -c "cd '$PWD' && . '$m2_fn' 2>/dev/null; coverage_reuse_check '$m2_json' '$m2_sha'" 2>/dev/null; then
+  ok "$CASE (i) 指纹一致 ⇒ rc=0（合法复用路径放行）"
+else
+  ko "$CASE (i) 指纹一致却拒放行（判据过严，复用功能失效）"
+fi
+# (ii) sidecar 缺失 ⇒ rc=1 + 点名
+m2_out="$(sh -c "cd '$PWD' && . '$m2_fn' 2>/dev/null; coverage_reuse_check '$m2_json' '${TMP_BASE}/no-such.sha'" 2>&1)"
+if [ "$?" -eq 1 ] && printf '%s' "$m2_out" | grep -q 'sidecar 缺失'; then
+  ok "$CASE (ii) sidecar 缺失 ⇒ rc=1 + 点名（fail-closed）"
+else
+  ko "$CASE (ii) sidecar 缺失未被拦截（输出=[$m2_out]）"
+fi
+# (iii) 篡改 sidecar ⇒ rc=1 + 点名（附反向对照：伪造指纹 ≠ 当前指纹 ⇒ 判据非恒真）
+printf 'deadbeef0000000000000000000000000000000000000000000000000000000000\n' >"${TMP_BASE}/m2-tamper.sha"
+m2_out="$(sh -c "cd '$PWD' && . '$m2_fn' 2>/dev/null; coverage_reuse_check '$m2_json' '${TMP_BASE}/m2-tamper.sha'" 2>&1)"
+if printf '%s' "$m2_out" | grep -q '指纹不一致'; then
+  ok "$CASE (iii) 篡改 sidecar ⇒ rc=1 + 点名（sidecar=deadbeef… 当前指纹已在输出中回显）"
+else
+  ko "$CASE (iii) 篡改未被拦截（输出=[$m2_out]）"
+fi
+# (iv) 反向对照（判据非恒真）：同夹具、真指纹 ⇒ rc=0，与 (iii) 形成对照 ⇒ 判据有鉴别力
+if sh -c "cd '$PWD' && . '$m2_fn' 2>/dev/null; coverage_reuse_check '$m2_json' '$m2_sha'" 2>/dev/null; then
+  ok "$CASE (iv) 反向对照：真指纹同夹具 ⇒ rc=0（(iii) 的红来自判据，非夹具问题）"
+else
+  ko "$CASE (iv) 反向对照失败（真指纹也红 ⇒ 判据恒红，无鉴别力）"
+fi
 reset_worktree
 
 # ============================================================ TC-T1-17（负向）
