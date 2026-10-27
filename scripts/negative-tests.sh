@@ -577,6 +577,8 @@ else
   else
     ko "$CASE M2 复用未生效（AFTER 未复用 BEFORE 的 JSON；期望 marker 未出现）"
     printf '        · 诊断：sidecar=%s 存在=%s ｜ JSON=%s 存在=%s\\n' "${WT}/target/coverage/coverage.src.sha" "$([ -s "${WT}/target/coverage/coverage.src.sha" ] && echo yes || echo no)" "${WT}/target/coverage/coverage.json" "$([ -s "${WT}/target/coverage/coverage.json" ] && echo yes || echo no)"
+    printf '        · 诊断：AFTER_ALL 内 coverage 相关行（≤8）：\\n'
+    printf '%s\n' "$AFTER_ALL" | grep -E 'coverage|M2' | head -8 | sed 's/^/        | /'
   fi
 fi
 reset_worktree
