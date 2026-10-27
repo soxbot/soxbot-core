@@ -501,6 +501,7 @@ reset_worktree
 inject_synth_ni_gate "${WT}/scripts/gate.sh"
 BEFORE_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_BEFORE=$?
+printf '%s\n' "$BEFORE_ALL" > "${TMP_BASE}/tc-ac3-2-before.log"
 printf '        · 诊断(BEFORE后)：sidecar存在=%s JSON存在=%s\\n' "$([ -s "${WT}/target/coverage/coverage.src.sha" ] && echo yes || echo no)" "$([ -s "${WT}/target/coverage/coverage.json" ] && echo yes || echo no)"
 BEFORE_SUMMARY="$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
 BEFORE_NI="$(ni_set "$BEFORE_ALL")"
@@ -570,15 +571,16 @@ else
   # ★计数与集合逐值一致（三态计数不得与集合提取矛盾）
   assert_eq "$(summary_count "$AFTER_ALL" passed)" "$(set_size "$AFTER_PASSED")" "passed 计数 == [PASS] 集合大小"
   assert_eq "$(summary_count "$AFTER_ALL" not_implemented)" "$(set_size "$AFTER_NI")" "not_implemented 计数 == NOT IMPLEMENTED 集合大小"
-  # M2（#170）：AFTER 已复用 BEFORE 的 coverage JSON（同一源码面）⇒ 断言面不变的前提下
-  #   marker 必须出现；若未出现说明复用未生效（时间回退到旧行为，计红不静默）。
-  if printf '%s\n' "$AFTER_ALL" | grep -q 'M2 复用生效'; then
+  # M2（#170）：marker 断言用**落盘文件比对**：AFTER_ALL 曾观测到「同一变量 grep 前后不一致」
+  #   的一次性矛盾（diag3：断言 grep 未命中、紧接着诊断 grep 命中同一变量）——落盘比对
+  #   绕开管道/变量边缘行为，且留下物理证据（trap 清理前可查）。
+  printf '%s\n' "$AFTER_ALL" > "${TMP_BASE}/tc-ac3-2-after.log"
+  if LC_ALL=C grep -q 'M2 复用生效' "${TMP_BASE}/tc-ac3-2-after.log"; then
     ok "$CASE M2 复用生效（AFTER 复用 BEFORE 的 coverage JSON，未重跑插桩测试）"
   else
     ko "$CASE M2 复用未生效（AFTER 未复用 BEFORE 的 JSON；期望 marker 未出现）"
     printf '        · 诊断：sidecar=%s 存在=%s ｜ JSON=%s 存在=%s\\n' "${WT}/target/coverage/coverage.src.sha" "$([ -s "${WT}/target/coverage/coverage.src.sha" ] && echo yes || echo no)" "${WT}/target/coverage/coverage.json" "$([ -s "${WT}/target/coverage/coverage.json" ] && echo yes || echo no)"
-    printf '        · 诊断：AFTER_ALL 内 coverage 相关行（≤8）：\\n'
-    printf '%s\n' "$AFTER_ALL" | grep -E 'coverage|M2' | head -8 | sed 's/^/        | /'
+    printf '        · 诊断：AFTER 落盘=%s/tc-ac3-2-after.log（trap 清理前可查）\\n' "${TMP_BASE}"
   fi
 fi
 reset_worktree
