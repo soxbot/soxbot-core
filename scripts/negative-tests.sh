@@ -501,6 +501,7 @@ reset_worktree
 inject_synth_ni_gate "${WT}/scripts/gate.sh"
 BEFORE_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_BEFORE=$?
+printf '        · 诊断(BEFORE后)：sidecar存在=%s JSON存在=%s\\n' "$([ -s "${WT}/target/coverage/coverage.src.sha" ] && echo yes || echo no)" "$([ -s "${WT}/target/coverage/coverage.json" ] && echo yes || echo no)"
 BEFORE_SUMMARY="$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
 BEFORE_NI="$(ni_set "$BEFORE_ALL")"
 BEFORE_PASSED="$(passed_set "$BEFORE_ALL")"
