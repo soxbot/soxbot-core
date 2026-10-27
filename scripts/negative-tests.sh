@@ -533,7 +533,12 @@ else
   # M2（#170）：AFTER 跑的仍是打桩后的 gate.sh（仅 scripts 变更 ⇒ 源码面指纹不变）⇒
   #   复用 BEFORE 刚产出的 JSON+sidecar（显式 opt-in；指纹不一致或缺侧车时 fail-closed，
   #   本用例断言面不变——只换数据源，不换判据）。BEFORE 不传 ⇒ 产出侧车供 AFTER 复用。
-  AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" GATE_COVERAGE_JSON_REUSE="${WT}/target/coverage/coverage.json" ./scripts/gate.sh all 2>&1)"
+  #   用显式 export：行内 `VAR=y` 前缀在 `$( )` 命令替换内的传递在本仓 bash 下未达
+  #   （诊断实测：AFTER 的 gate.sh 看不到该变量 ⇒ 走主路径 rm -rf 把 BEFORE 的 JSON 删了
+  #   ⇒ 下一轮 BEFORE 又要重跑插桩，复用机制整体失效）。跑完立即 unset，防止污染后续用例。
+  export GATE_COVERAGE_JSON_REUSE="${WT}/target/coverage/coverage.json"
+  AFTER_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
+  unset GATE_COVERAGE_JSON_REUSE
   RC_AFTER=$?
   AFTER_SUMMARY="$(printf '%s\n' "$AFTER_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
   AFTER_NI="$(ni_set "$AFTER_ALL")"
