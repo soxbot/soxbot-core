@@ -1925,3 +1925,32 @@ help 文本给的是 `spec` 而不是 `spec.as_str()`；我误取了后者。
 - `bash scripts/gate.sh standard` rc=0（25 文件 violations=0）。
 - 本批只动 `docs/`（ADR ×2 + README 索引 + 本台账）⇒ 审计表（只扫 `scripts/*.sh`）
   与棘轮（只扫 `crates/*/src`）均零位移。
+
+## 35. 定期全量门禁（2026-10-26，§1 例行要求）
+
+### 35.1 触发
+
+§1 明文要求「每个 Epic 收口或每日跑一次 `bash scripts/gate.sh all`」。本会话 T1–T7 各批
+只跑过 `unit/coverage/i18n/locale-robust/ci-check/negative` 六项；`conformance / smoke /
+perf / e2e / mapping` 五项**整个会话从未跑过**——若 e2e 的目标文件 diff 断言或
+conformance 的 C-1~C-6 断言了被迁移文案的字面，本会话改动可能已经破坏它们而无感知。
+
+### 35.2 结果（HEAD `24825bb`，本轮实测）
+
+```
+GATE SUMMARY  passed=10 failed=0 not_implemented=0
+coverage: 行覆盖 95.02%（下限 95%）✓（扫描面 102 个 .rs）
+conformance: C-1~C-6 全 PASS
+smoke: 断言点五项结构齐备 ✓   perf: 全部通过 ✓
+e2e: 用例登记齐备 + diff 断言结构在位 ✓   mapping: 13 个 AC 全部有用例 ✓
+```
+
+**五项新跑门禁全部通过**——本会话 10+ 批 i18n 改动未破坏协议一致性 / e2e 断言 / AC-TC 映射。
+
+### 35.3 说明
+
+- 首次 `gate.sh all` 前台运行 5 秒即 EXIT=0，与 coverage 历史时长（约 15 分钟）矛盾 ⇒
+  查日志（3642 行，含 `Compiling soxbot-protocol`、llvm-cov 0.9.0、C-1~C-6、perf 三项
+  证据）确认为**真实完整跑完**——增量编译使 coverage 分支复用缓存，时长正常。
+  按「表面 rc=0 不可直接采信」纪律先验证了日志再采信结论。
+- 本次全量跑在干净已推送树上，无孤儿进程残留。
