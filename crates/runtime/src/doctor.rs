@@ -23,6 +23,11 @@ pub struct CheckLine {
     pub detail: String,
 }
 
+/// T5-E：doctor 文案单一真源（**固定 zh**——机器可读面，§26.4 判例）。
+fn doc(key: soxbot_core::i18n::Key, args: &[&str]) -> String {
+    crate::error::doc_fixed_zh(key, args)
+}
+
 /// 渲染逐项报告（✔/✘ 前缀；供 CLI 直出与 export 落盘）。
 #[must_use]
 pub fn render(lines: &[CheckLine]) -> String {
@@ -36,27 +41,17 @@ pub fn render(lines: &[CheckLine]) -> String {
 /// 凭据链只读探测：`$VAR` 形 → ENV 非空命中？→ keychain 回退（macOS；account=$VAR）。
 /// 非 `$` 形 = R13 违规（✘）。**任何路径都不输出密钥值。**
 fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
+    use soxbot_core::i18n::Key;
+    let name = || doc(Key::DocCredName, &[provider]);
     let Some(var) = api_key.strip_prefix('$') else {
-        return CheckLine {
-            ok: false,
-            name: format!("凭据 provider {provider}"),
-            detail: "违反 R13：apiKey 必须是 $ENV 引用（明文落盘禁止）".to_string(),
-        };
+        return CheckLine { ok: false, name: name(), detail: doc(Key::DocCredR13Plaintext, &[]) };
     };
     if var.trim().is_empty() {
-        return CheckLine {
-            ok: false,
-            name: format!("凭据 provider {provider}"),
-            detail: "R13：$ 后变量名为空".to_string(),
-        };
+        return CheckLine { ok: false, name: name(), detail: doc(Key::DocCredR13EmptyVar, &[]) };
     }
     let env_hit = std::env::var(var).ok().filter(|v| !v.is_empty()).is_some();
     if env_hit {
-        return CheckLine {
-            ok: true,
-            name: format!("凭据 provider {provider}"),
-            detail: format!("ENV 命中（{var}）——值不回显"),
-        };
+        return CheckLine { ok: true, name: name(), detail: doc(Key::DocCredEnvHit, &[var]) };
     }
     // keychain 回退探测（macOS 生产装配同源；其余平台登记跳过）。
     #[cfg(target_os = "macos")]
@@ -64,31 +59,15 @@ fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
         use soxbot_core::provider::keychain::CredentialStore;
         let kc = soxbot_core::provider::keychain::MacKeychain;
         match kc.get(soxbot_core::provider::keychain::SERVICE_DEFAULT, var) {
-            Ok(Some(_)) => CheckLine {
-                ok: true,
-                name: format!("凭据 provider {provider}"),
-                detail: format!("ENV 未命中，keychain 命中（{var}）——值不回显"),
-            },
-            Ok(None) => CheckLine {
-                ok: true,
-                name: format!("凭据 provider {provider}"),
-                detail: format!("ENV 与 keychain 均未命中（{var}）——该 provider 运行时将不可用"),
-            },
-            Err(e) => CheckLine {
-                ok: true,
-                name: format!("凭据 provider {provider}"),
-                detail: format!("ENV 未命中；keychain 读取失败（{var}）：{e}"),
-            },
+            Ok(Some(_)) => CheckLine { ok: true, name: name(), detail: doc(Key::DocCredKeychainHit, &[var]) },
+            Ok(None) => CheckLine { ok: true, name: name(), detail: doc(Key::DocCredBothMiss, &[var]) },
+            Err(e) => CheckLine { ok: true, name: name(), detail: doc(Key::DocCredKeychainErr, &[var, &e.to_string()]) },
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = provider;
-        CheckLine {
-            ok: true,
-            name: format!("凭据 provider {provider}"),
-            detail: format!("ENV 未命中（{var}）；keychain 探测跳过（非 macOS）"),
-        }
+        CheckLine { ok: true, name: name(), detail: doc(Key::DocCredNonMacos, &[var]) }
     }
 }
 
@@ -107,18 +86,21 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
     // 1 版本 / OS。
     lines.push(CheckLine {
         ok: true,
-        name: "版本".to_string(),
+        name: doc(soxbot_core::i18n::Key::DocNameVersion, &[]),
         detail: format!("{version}（os={}）", std::env::consts::OS),
     });
     // 2 根目录。
     let root = paths.root();
     lines.push(CheckLine {
         ok: root.is_dir(),
-        name: "根目录".to_string(),
+        name: doc(soxbot_core::i18n::Key::DocNameRoot, &[]),
         detail: if root.is_dir() {
             format!("{}", root.display())
         } else {
-            format!("{} 不存在（先 soxbot --init）", root.display())
+            doc(
+                soxbot_core::i18n::Key::DocRootMissing,
+                &[&root.display().to_string()],
+            )
         },
     });
     // 3 config.json。
@@ -127,16 +109,15 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
             ok: true,
             name: "config.json".to_string(),
             detail: if warnings.is_empty() {
-                "解析与校验通过（无警告）".to_string()
+                doc(soxbot_core::i18n::Key::DocCfgOkNoWarn, &[])
             } else {
                 // ★ doctor 报告是**机器可读面**（`doctor --export` 的 JSON 同源）⇒ 恒 zh：
                 //   与 `--print-config-schema` 同类，非人类可读流。依据见台账 §26.4「登记不翻」
                 //   与 §23.2「同一条链必须一起翻或一起不翻」——此处整链保持 zh，不是半翻译。
                 let rendered = crate::error::render_warnings(&warnings, soxbot_core::i18n::Lang::Zh);
-                format!(
-                    "解析通过，警告 {} 条：{}",
-                    rendered.len(),
-                    rendered.join("；")
+                doc(
+                    soxbot_core::i18n::Key::DocCfgWarnCount,
+                    &[&rendered.len().to_string(), &rendered.join("；")],
                 )
             },
         }),
@@ -153,7 +134,10 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
                 lines.push(CheckLine {
                     ok: true,
                     name: "models.json".to_string(),
-                    detail: format!("解析通过——providers {} 个", providers.len()),
+                    detail: doc(
+                        soxbot_core::i18n::Key::DocModelsParsed,
+                        &[&providers.len().to_string()],
+                    ),
                 });
                 for (name, p) in providers {
                     let key = p["apiKey"].as_str().unwrap_or("");
@@ -163,12 +147,12 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
             Some(_) => lines.push(CheckLine {
                 ok: false,
                 name: "models.json".to_string(),
-                detail: "providers 为空——无可用 provider".to_string(),
+                detail: doc(soxbot_core::i18n::Key::DocModelsEmpty, &[]),
             }),
             None => lines.push(CheckLine {
                 ok: false,
                 name: "models.json".to_string(),
-                detail: "providers 段缺失或非对象".to_string(),
+                detail: doc(soxbot_core::i18n::Key::DocModelsNoSection, &[]),
             }),
         },
         Err(e) => lines.push(CheckLine {
@@ -181,13 +165,18 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
     let roots = SkillRoots::from_layout(root, cwd);
     let scan = discover_skills(&roots);
     let detail = if scan.errors.is_empty() {
-        format!("发现技能 {} 个（用户级+工作区级）", scan.skills.len())
+        doc(
+            soxbot_core::i18n::Key::DocSkillsFound,
+            &[&scan.skills.len().to_string()],
+        )
     } else {
-        format!(
-            "发现技能 {} 个；坏条目 {} 个：{}",
-            scan.skills.len(),
-            scan.errors.len(),
-            scan.errors.join("；")
+        doc(
+            soxbot_core::i18n::Key::DocSkillsWithErrors,
+            &[
+                &scan.skills.len().to_string(),
+                &scan.errors.len().to_string(),
+                &scan.errors.join("；"),
+            ],
         )
     };
     lines.push(CheckLine {
@@ -212,8 +201,11 @@ pub fn export(paths: &RuntimePaths, version: &str, cwd: &Path) -> Result<PathBuf
     std::fs::create_dir_all(&dir)
         .map_err(|e| RuntimeError::config(ConfigKind::DirCreateFailed { path: dir.display().to_string(), source: e.to_string() }))?;
     let mut body = render(&lines);
-    body.push_str("\n\n[sanitize 声明] 本报告不含任何密钥值：凭据探测仅记录命中状态；\n");
-    body.push_str("models.json 若存在明文 apiKey（R13 违规），此处仅记 [REDACTED] 不记值。\n");
+    body.push_str("\n\n");
+    body.push_str(&doc(soxbot_core::i18n::Key::DocSanitizeNote1, &[]));
+    body.push('\n');
+    body.push_str(&doc(soxbot_core::i18n::Key::DocSanitizeNote2, &[]));
+    body.push('\n');
     // R13 违规明文的 redact 记名（只记 provider 名与事实，不记值）。
     if let Ok(v) = load_models(paths)
         && let Some(providers) = v["providers"].as_object()
@@ -221,9 +213,8 @@ pub fn export(paths: &RuntimePaths, version: &str, cwd: &Path) -> Result<PathBuf
         for (name, p) in providers {
             let key = p["apiKey"].as_str().unwrap_or("");
             if !key.starts_with('$') {
-                body.push_str(&format!(
-                    "R13 违规：provider {name} 的 apiKey 为明文——[REDACTED]\n"
-                ));
+                body.push_str(&doc(soxbot_core::i18n::Key::DocR13RedactLine, &[name]));
+                body.push('\n');
             }
         }
     }

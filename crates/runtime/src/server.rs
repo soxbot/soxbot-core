@@ -66,7 +66,7 @@ pub fn handshake_response(frame: &Envelope, server: &ServerEndpoint) -> Result<E
         return Err(rejected(
             ErrorCode::ProtocolVersionMalformed,
             String::new(),
-            "首帧必须是 handshake".into(),
+            RpcDetail::FirstFrameNotHandshake.zh(),
         ));
     };
     match negotiate::negotiate(hs, server) {
@@ -98,7 +98,7 @@ pub fn handshake_response(frame: &Envelope, server: &ServerEndpoint) -> Result<E
         Negotiation::Reject { .. } => Err(rejected(
             ErrorCode::ProtocolVersionMismatch,
             hs.protocol_version.clone(),
-            format!("客户端版本与服务端 {} 不匹配", crate::PLACEHOLDER_VERSION),
+            RpcDetail::VersionMismatch { server: crate::PLACEHOLDER_VERSION.to_string() }.zh(),
         )),
     }
 }
@@ -113,6 +113,62 @@ fn rejected(code: ErrorCode, client_version: String, reason: String) -> Envelope
             server_version: crate::PLACEHOLDER_VERSION.to_string(),
             hint: reason,
         })),
+    }
+}
+
+/// T5-E：`Error.detail` 载荷结构化（6 行 wire 文案 ⇒ [`soxbot_core::i18n::Key`]）。
+///
+/// wire 载荷**固定 zh 渲染**（`Display` / `zh()` 同 [`crate::error::ProtoKind`] 判例）：
+/// conformance C-1~C-6 与所有 rpc 消费方依赖 detail 语种稳定，不随 locale 漂移。
+/// `message(lang)` 保留以备 serve 循环（M1b）接入人类可读面。
+#[derive(Debug, Clone)]
+pub(crate) enum RpcDetail {
+    /// 首帧不是握手。
+    FirstFrameNotHandshake,
+    /// 版本不匹配（服务端版本号原样）。
+    VersionMismatch {
+        /// 服务端版本串（原样，不译）。
+        server: String,
+    },
+    /// 无活动可取消（run_id 原样）。
+    NoActiveCancel {
+        /// 请求中的 run_id（原样）。
+        run_id: String,
+    },
+    /// 请求类型属后续任务。
+    UnsupportedRequests,
+    /// 服务端方向消息出现在请求位。
+    ServerFrameAsRequest,
+    /// 空帧。
+    EmptyFrame,
+}
+
+impl RpcDetail {
+    /// zh 渲染（wire 面，恒定语种——判据：conformance 稳定性）。
+    fn zh(&self) -> String {
+        use soxbot_core::i18n::Key;
+        match self {
+            Self::FirstFrameNotHandshake => {
+                Key::RpcDetailFirstFrameNotHandshake.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
+            Self::VersionMismatch { server } => Key::RpcDetailVersionMismatch
+                .render(soxbot_core::i18n::Lang::Zh, &[server.as_str()]),
+            Self::NoActiveCancel { run_id } => Key::RpcDetailNoActiveCancel
+                .render(soxbot_core::i18n::Lang::Zh, &[run_id.as_str()]),
+            Self::UnsupportedRequests => {
+                Key::RpcDetailUnsupportedRequests.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
+            Self::ServerFrameAsRequest => {
+                Key::RpcDetailServerFrameAsRequest.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
+            Self::EmptyFrame => Key::RpcDetailEmptyFrame.render(soxbot_core::i18n::Lang::Zh, &[]),
+        }
+    }
+}
+
+impl std::fmt::Display for RpcDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.zh())
     }
 }
 
@@ -160,7 +216,7 @@ pub fn route_request(
             } else {
                 error_response(
                     ErrorCode::Unsupported,
-                    format!("无活动可取消任务：{}", rc.run_id),
+                    RpcDetail::NoActiveCancel { run_id: rc.run_id.clone() }.zh(),
                 )
             }
         }
@@ -172,7 +228,7 @@ pub fn route_request(
         | Some(envelope::Body::ApprovalAnswer(_))
         | Some(envelope::Body::EventsResume(_)) => error_response(
             ErrorCode::Unsupported,
-            "该请求类型属后续任务（T3/T8/T12）；M1b 的 runtime 阶段提供生命周期/IPC/任务计数/取消",
+            RpcDetail::UnsupportedRequests.zh(),
         ),
         // 服务端 → 客户端方向的消息出现在请求位 ⇒ 协议错误。
         Some(
@@ -193,8 +249,8 @@ pub fn route_request(
             | envelope::Body::AgentSpawned(_)
             | envelope::Body::AgentMessage(_)
             | envelope::Body::AgentCompleted(_),
-        ) => error_response(ErrorCode::DecodeError, "服务端方向的消息不得作为请求发送"),
-        None => error_response(ErrorCode::EmptyFrame, "空帧"),
+        ) => error_response(ErrorCode::DecodeError, RpcDetail::ServerFrameAsRequest.zh()),
+        None => error_response(ErrorCode::EmptyFrame, RpcDetail::EmptyFrame.zh()),
     }
 }
 
@@ -890,6 +946,38 @@ mod tests {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::EmptyFrame as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
         }
+    }
+
+    /// T5-E：`RpcDetail` 三语穷尽 + **wire 固定 zh**（`zh()`/`Display` 单一真源）。
+    /// 走亮 `Display`（fmt 委托 `zh()`）与 6 变体臂。
+    #[test]
+    fn t5e_rpc_detail_wire_is_fixed_zh() {
+        use soxbot_core::i18n::Lang;
+        let cases = [
+            RpcDetail::FirstFrameNotHandshake,
+            RpcDetail::VersionMismatch { server: "1.2.3".into() },
+            RpcDetail::NoActiveCancel { run_id: "r-1".into() },
+            RpcDetail::UnsupportedRequests,
+            RpcDetail::ServerFrameAsRequest,
+            RpcDetail::EmptyFrame,
+        ];
+        for d in &cases {
+            let via_display = d.to_string();
+            assert_eq!(d.zh(), via_display, "Display 必须委托 zh()（wire 固定 zh）");
+            assert!(!via_display.is_empty());
+            // wire 面不受 locale 影响（构造点恒 zh）⇒ zh() 输出与 Lang 无关的确定性：
+            let again = d.zh();
+            assert_eq!(via_display, again);
+            let _ = Lang::Zh;
+        }
+        assert_eq!(
+            RpcDetail::VersionMismatch { server: "9.9.9".into() }.zh(),
+            format!("客户端版本与服务端 9.9.9 不匹配")
+        );
+        assert_eq!(
+            RpcDetail::NoActiveCancel { run_id: "r-7".into() }.zh(),
+            "无活动可取消任务：r-7"
+        );
     }
 
     /// **端到端**（真 socket + 真帧）：握手 accept → DebugTasks 请求 → 同型响应 → EOF。

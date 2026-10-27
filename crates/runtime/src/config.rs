@@ -448,42 +448,47 @@ impl Config {
     }
 
     /// 全量配置 schema 导出（AC-3「schema 化」；`--print-config-schema` 消费）。
+    ///
+    /// T5-E：description 走文案表（`SchemaDoc*` 键，固定 zh——LLM 消费 schema 语义，
+    /// 语种稳定利于解析一致；§26.4 判例）。键名本体（`"defaultProvider"` 等）**不在**本片范围。
     #[must_use]
     pub fn json_schema() -> serde_json::Value {
+        use soxbot_core::i18n::Key;
+        let sdoc = |k: Key| crate::error::doc_fixed_zh(k, &[]);
         serde_json::json!({
-            "$comment": "soxbot config.json schema（M1a 子集 + M1b 批C 扩展）——键名以 Epic #3 §4.10 逐字为准（schema_version snake_case，其余 camelCase；concurrency 三键为 snake_case 特例）",
+            "$comment": sdoc(Key::SchemaDocComment),
             "type": "object",
             "required": ["schema_version", "defaultProvider", "defaultModel", "defaultThinkingLevel", "sessionDir", "approval", "concurrency", "logging"],
             "properties": {
-                "schema_version": {"type": "integer", "const": 1, "description": "schema 版本（M1a=1）"},
-                "defaultProvider": {"type": "string", "description": "默认 provider（models.json 键名；非空）"},
-                "defaultModel": {"type": "string", "description": "默认模型（非空）"},
-                "defaultThinkingLevel": {"type": "string", "description": "默认思考档位"},
-                "sessionDir": {"type": "string", "description": "会话目录（支持前导 ~）"},
-                "useKeychain": {"type": "boolean", "default": false, "description": "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）"},
-                "theme": {"type": "string", "description": "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）"},
-                "advisorModel": {"type": "string", "description": "#151：顾问模型（provider/model 或短名；缺省=无顾问=现状）"},
-                "lang": {"enum": ["zh", "en", "ja"], "description": "#173：语言覆盖（最高优先级，覆盖 LC_ALL/LC_MESSAGES/LANG/平台探测）；缺省=不覆盖；列表外一律回落 en"},
-                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）"}}},
+                "schema_version": {"type": "integer", "const": 1, "description": sdoc(Key::SchemaDocSchemaVersion)},
+                "defaultProvider": {"type": "string", "description": sdoc(Key::SchemaDocDefaultProvider)},
+                "defaultModel": {"type": "string", "description": sdoc(Key::SchemaDocDefaultModel)},
+                "defaultThinkingLevel": {"type": "string", "description": sdoc(Key::SchemaDocDefaultThinking)},
+                "sessionDir": {"type": "string", "description": sdoc(Key::SchemaDocSessionDir)},
+                "useKeychain": {"type": "boolean", "default": false, "description": sdoc(Key::SchemaDocUseKeychain)},
+                "theme": {"type": "string", "description": sdoc(Key::SchemaDocTheme)},
+                "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
+                "lang": {"enum": ["zh", "en", "ja"], "description": sdoc(Key::SchemaDocLang)},
+                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
-                    "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": "全局同时 Run 数上限"},
-                    "per_session_max": {"type": "integer", "minimum": 1, "description": "单会话上限（≤ 全局）"},
-                    "queue_policy": {"enum": ["fifo"], "description": "M1a 仅 fifo"}}},
+                    "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocMaxConcurrent)},
+                    "per_session_max": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocPerSession)},
+                    "queue_policy": {"enum": ["fifo"], "description": sdoc(Key::SchemaDocQueuePolicy)}}},
                 "logging": {"type": "object", "required": ["level", "dir"], "properties": {"level": {"enum": ["trace","debug","info","warn","error"]}, "dir": {"type": "string"}}},
-                "images": {"type": "object", "default": {"autoResize": true}, "description": "#131 T3.3：图像处理。**缺省自动降采样开**（>2000px 且只缩不放）；models.json 每模型 `images.autoResize` 可覆盖", "properties": {
-                    "autoResize": {"type": "boolean", "default": true, "description": "超过 2000px 时是否自动降采样（只缩不放）。false ⇒ 不缩但超体积/硬上限仍 fail-loud（AC-11 的可关）"}}},
-                "net": {"type": "object", "default": {"enabled": true, "requireApproval": false}, "description": "#101-T1/T2 + ADR-018/019：web/fetch 工具（**缺省启用**）；外发**缺省免审批**（只读外发），域名策略是缺省姿态下的防线", "properties": {
-                    "enabled": {"type": "boolean", "default": true, "description": "ADR-018：缺省 true（开箱可用）。false ⇒ fetch/web 不进注册表；可用 SOXBOT_NET_ENABLED=0 强制关"},
-                    "requireApproval": {"type": "boolean", "default": false, "description": "ADR-019：缺省 false（搜索/抓取免审批）。true ⇒ 走 ApprovalGate::approve_net（缺省拒）。denyDomains 不受本开关影响"},
-                    "denyDomains": {"type": "array", "items": {"type": "string"}, "default": [], "description": "域名策略（后缀匹配）——**始终生效**，是缺省免审批姿态下的唯一防线"},
+                "images": {"type": "object", "default": {"autoResize": true}, "description": sdoc(Key::SchemaDocImages), "properties": {
+                    "autoResize": {"type": "boolean", "default": true, "description": sdoc(Key::SchemaDocAutoResize)}}},
+                "net": {"type": "object", "default": {"enabled": true, "requireApproval": false}, "description": sdoc(Key::SchemaDocNet), "properties": {
+                    "enabled": {"type": "boolean", "default": true, "description": sdoc(Key::SchemaDocNetEnabled)},
+                    "requireApproval": {"type": "boolean", "default": false, "description": sdoc(Key::SchemaDocRequireApproval)},
+                    "denyDomains": {"type": "array", "items": {"type": "string"}, "default": [], "description": sdoc(Key::SchemaDocDenyDomains)},
                     "timeoutSecs": {"type": "integer", "minimum": 1, "default": 30},
                     "maxBodyBytes": {"type": "integer", "default": 2000000},
-                    "maxRetries": {"type": "integer", "maximum": 2, "default": 2, "description": "传输层重试上限（AC-7/F9）"},
-                    "search": {"type": "object", "description": "#119：检索 provider（缺省 ddg）", "properties": {
-                        "provider": {"enum": ["ddg", "searxng"], "default": "ddg", "description": "检索来源（ddg=HTML 抓取零 key；searxng=实例 JSON API）"},
-                        "baseUrl": {"type": "string", "description": "searxng 实例地址（如 https://searx.example）"},
-                        "apiKeyRef": {"type": "string", "description": "凭据引用（仅 $ENV_VAR 或 keychain://…；R13 禁明文）"},
-                        "topN": {"type": "integer", "default": 5, "description": "单次返回条数（上限 10）"}}}}}
+                    "maxRetries": {"type": "integer", "maximum": 2, "default": 2, "description": sdoc(Key::SchemaDocMaxRetries)},
+                    "search": {"type": "object", "description": sdoc(Key::SchemaDocSearchProvider), "properties": {
+                        "provider": {"enum": ["ddg", "searxng"], "default": "ddg", "description": sdoc(Key::SchemaDocSearchSource)},
+                        "baseUrl": {"type": "string", "description": sdoc(Key::SchemaDocSearchBaseUrl)},
+                        "apiKeyRef": {"type": "string", "description": sdoc(Key::SchemaDocApiKeyRef)},
+                        "topN": {"type": "integer", "default": 5, "description": sdoc(Key::SchemaDocTopN)}}}}}
             }
         })
     }

@@ -929,6 +929,13 @@ pub fn render_warnings(warnings: &[RuntimeWarning], lang: soxbot_core::i18n::Lan
     warnings.iter().map(|w| w.message(lang)).collect()
 }
 
+/// T5-E：固定 zh 的取词辅助（`doctor`/`config::json_schema` 共用——两处都是机器可读面，
+/// 语种稳定判据见 §26.4；`Lang` 显式传参，禁止隐式全局态）。
+#[must_use]
+pub fn doc_fixed_zh(key: soxbot_core::i18n::Key, args: &[&str]) -> String {
+    key.render(soxbot_core::i18n::Lang::Zh, args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

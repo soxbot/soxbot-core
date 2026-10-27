@@ -279,7 +279,8 @@ fn make_journal_sink(
                 exit_code,
                 summary,
             } => {
-                let body = format!("[后台任务 {task_id} 完成] exit: {exit_code}\n{summary}");
+                let body =
+                    rtzh(soxbot_core::i18n::Key::RtRunBgTaskFinished, &[task_id, &exit_code.to_string(), summary]);
                 if store
                     .append_message_provenance(
                         &session_id,
@@ -372,6 +373,12 @@ fn warn_line(key: Key, lang: Lang, args: &[&str]) {
     eprintln!("{}", key.render(lang, args));
 }
 
+/// T5-E：run.rs 契约①/journal/prompt 组装面文案的**固定 zh** 取词点
+/// （持久化与机器可读面判据：§26.4；与 `error::doc_fixed_zh` 同源同语义）。
+fn rtzh(key: Key, args: &[&str]) -> String {
+    key.render(Lang::Zh, args)
+}
+
 fn resolve_advisor(
     config: &Config,
     models: &soxbot_core::provider::config::ModelsConfig,
@@ -412,10 +419,17 @@ fn resolve_advisor(
 /// 任一方未声明 rank（`None`）⇒ 跳过（声明可选）。不满足 ⇒ `Err`（调用方拒挂载 + 告警，不退出会话）。
 fn check_advisor_rank(main: &SelectedModel, advisor: &SelectedModel) -> Result<(), String> {
     match (main.caps.rank, advisor.caps.rank) {
-        (Some(mr), Some(ar)) if ar < mr => Err(format!(
-            "顾问「{}/{}」rank={ar} < 主模型「{}/{}」rank={mr}（顾问须 ≥ 主模型）",
-            advisor.provider, advisor.model, main.provider, main.model
-        )),
+        (Some(mr), Some(ar)) if ar < mr => {
+            let args: [&str; 6] = [
+                &advisor.provider,
+                &advisor.model,
+                &ar.to_string(),
+                &main.provider,
+                &main.model,
+                &mr.to_string(),
+            ];
+            Err(rtzh(soxbot_core::i18n::Key::RtRunAdvisorRankLow, &args))
+        }
         _ => Ok(()),
     }
 }
@@ -435,12 +449,12 @@ fn check_advisor_rank(main: &SelectedModel, advisor: &SelectedModel) -> Result<(
 pub fn resolve_prompt_value(flag: &str, raw: &str) -> Result<String, String> {
     if let Some(rest) = raw.strip_prefix('@') {
         return std::fs::read_to_string(rest)
-            .map_err(|e| format!("{flag} 读文件失败 `{rest}`：{e}"));
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunFlagReadFailed, &[flag, rest, &e.to_string()]));
     }
     let path = std::path::Path::new(raw);
     if path.is_file() {
         return std::fs::read_to_string(path)
-            .map_err(|e| format!("{flag} 读文件失败 `{raw}`：{e}"));
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunFlagReadFailed, &[flag, raw, &e.to_string()]));
     }
     Ok(raw.to_string())
 }
@@ -482,18 +496,16 @@ pub fn read_stdin_capped<R: Read>(
     // 多读 1 字节 ⇒ 能**判定**超限，而不是静默截断。
     r.take(limit as u64 + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("stdin 读取失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunStdinReadFailed, &[&e.to_string()]))?;
     if buf.len() > limit {
-        return Err(format!(
-            "stdin 超过上限 {limit} 字节——请先落成文件，再用 @file 传入"
-        ));
+        return Err(rtzh(soxbot_core::i18n::Key::RtRunStdinTooLarge, &[&limit.to_string()]));
     }
     if buf.is_empty() {
         return Ok(None);
     }
     String::from_utf8(buf)
         .map(Some)
-        .map_err(|_| "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）".to_string())
+        .map_err(|_| rtzh(soxbot_core::i18n::Key::RtRunStdinNotUtf8, &[]))
 }
 
 /// 组装首轮消息的**前置附件消息**（#132 T4.2）。顺序 = **stdin → `@file`（出现序）→ 位置文本**；
@@ -525,12 +537,9 @@ pub fn assemble_first_message(
     for raw in &first.attachments {
         let path = sandbox
             .ensure_inside(Path::new(raw))
-            .map_err(|e| format!("附件 {raw}：{}", e.message.message(soxbot_core::i18n::Lang::Zh)))?;
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunAttachRejected, &[raw, &e.message.message(soxbot_core::i18n::Lang::Zh)]))?;
         let bytes = std::fs::read(&path).map_err(|e| {
-            format!(
-                "附件读取失败（{}）：{e}——路径按工作目录解析：{raw}",
-                path.display()
-            )
+            rtzh(soxbot_core::i18n::Key::RtRunAttachReadFailed, &[&path.display().to_string(), &e.to_string(), raw])
         })?;
         if soxbot_core::tools::decode::sniff_mime(&bytes).is_none() {
             if let Some(kind) = soxbot_core::tools::decode::sniff_unsupported_image(&bytes) {
@@ -538,23 +547,33 @@ pub fn assemble_first_message(
                     Some(kind.to_string()),
                     Some(raw.clone()),
                 );
-                return Err(format!("{e}（附件：{raw}）"));
+                return Err(rtzh(
+                    soxbot_core::i18n::Key::RtRunDecodeAttachTag,
+                    &[&e.message(soxbot_core::i18n::Lang::Zh), raw],
+                ));
             }
-            let text = String::from_utf8(bytes).map_err(|_| {
-                format!("附件 {raw} 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）")
-            })?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| rtzh(soxbot_core::i18n::Key::RtRunAttachUnsupported, &[raw]))?;
             blocks.push(ContentBlock::Text { text });
             continue;
         }
         let d = soxbot_core::tools::decode::decode_input(&bytes, Some(raw), image_auto_resize)
-            .map_err(|e| format!("{e}（附件：{raw}）"))?;
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunDecodeAttachTag,
+                    &[&e.message(soxbot_core::i18n::Lang::Zh), raw],
+                )
+            })?;
         if let Some(n) = d.notice() {
             // T3.6 的降采样告知行**原样生效**（本 Issue 不重复实现）。
             eprintln!("{n}");
         }
         let (w, h) = (d.image.width.unwrap_or(0), d.image.height.unwrap_or(0));
         blocks.push(ContentBlock::Text {
-            text: format!("[图像 {} {w}×{h}（附件 {raw}）]", d.image.mime),
+            text: rtzh(
+                soxbot_core::i18n::Key::RtRunAttachImageTag,
+                &[&d.image.mime, &w.to_string(), &h.to_string(), raw],
+            ),
         });
         blocks.push(ContentBlock::Image(d.image));
     }
@@ -584,7 +603,7 @@ fn first_message_for_session(
     if let Some(m) = &msg {
         store
             .append_chat_message(session_id, m)
-            .map_err(|e| format!("附件消息落盘失败：{e}"))?;
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunAttachPersistFailed, &[&e.to_string()]))?;
     }
     Ok(msg)
 }
@@ -643,7 +662,7 @@ pub fn run_once(
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| format!("models.json 加载失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
     let env = |name: &str| match &overrides.api_key {
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
@@ -658,11 +677,11 @@ pub fn run_once(
                 &env,
                 Some(&kc),
             )
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
             .select(&config.default_provider, &config.default_model, &env)
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
@@ -734,7 +753,7 @@ pub fn run_once(
     }
     let store = match soxbot_core::session::SessionStore::open(&sessions_dir, None) {
         Ok(s) => s,
-        Err(e) => return Ok(failure_contract(&format!("会话索引打开失败：{e}"))),
+        Err(e) => return Ok(failure_contract(&rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))),
     };
     let title: String = overrides.session_title.clone().unwrap_or_else(|| {
         goal.lines()
@@ -748,7 +767,12 @@ pub fn run_once(
     let scope = soxbot_core::session::scope_key(workspace);
     let meta = match store.create_session_in(&title, Some(&scope)) {
         Ok(m) => m,
-        Err(e) => return Ok(failure_contract(&format!("会话创建失败：{e}"))),
+        Err(e) => {
+                return Ok(failure_contract(&rtzh(
+                    soxbot_core::i18n::Key::RtRunSessionCreateFailed,
+                    &[&e.to_string()],
+                )));
+            }
     };
     let store = std::sync::Arc::new(store);
     // #132 T4.2/T4.4：附件消息先落盘 + 本次前置（顺序 = stdin → @file → goal，§4.2）。
@@ -763,7 +787,7 @@ pub fn run_once(
         Err(e) => return Ok(failure_contract(&e)),
     };
     if let Err(e) = store.append_message(&meta.id, soxbot_core::session::model::Role::User, goal) {
-        return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
+        return Ok(failure_contract(&rtzh(soxbot_core::i18n::Key::RtRunUserMsgPersistFailed, &[&e.to_string()])));
     }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
@@ -831,7 +855,7 @@ pub fn run_once_in_session(
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| format!("models.json 加载失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
     let env = |name: &str| match &overrides.api_key {
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
@@ -845,11 +869,11 @@ pub fn run_once_in_session(
                 &env,
                 Some(&kc),
             )
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
             .select(&config.default_provider, &config.default_model, &env)
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
@@ -876,19 +900,19 @@ pub fn run_once_in_session(
         .unwrap_or_else(|| paths.root().join("sessions"));
     // `--no-session` 与「续跑既有会话」语义互斥（解析期已拒；此处防御性 fail-loud）。
     if overrides.no_session {
-        return Err("--no-session 与既有会话续跑互斥".to_string());
+        return Err(rtzh(soxbot_core::i18n::Key::RtRunNoSessionExclusive, &[]));
     }
     let store = std::sync::Arc::new(
         soxbot_core::session::SessionStore::open(&sessions_dir, None)
-            .map_err(|e| format!("会话索引打开失败：{e}"))?,
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?,
     );
     // 存在性校验（fail-closed）+ 历史装载（ADR-032：装配后历史——压缩标记已应用）。
     store
         .get(session_id)
-        .map_err(|e| format!("会话打开失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionOpenFailed, &[&e.to_string()]))?;
     let history = store
         .load_assembled_history(session_id)
-        .map_err(|e| format!("历史装载失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunHistoryLoadFailed, &[&e.to_string()]))?;
     // #132 T4.2/T4.4：附件消息先落盘（续跑时图片仍在）+ 本次前置。
     let first_msg = match first_message_for_session(
         &store,
@@ -957,7 +981,7 @@ pub fn run_once_in_session(
                 // 重新装载压缩后的历史。
                 let compacted_history = store
                     .load_assembled_history(session_id)
-                    .map_err(|e| format!("压缩后历史装载失败：{e}"))?;
+                    .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunPostCompactLoadFailed, &[&e.to_string()]))?;
                 hist = first_msg.iter().cloned().collect();
                 hist.extend(compacted_history);
             }
@@ -969,7 +993,7 @@ pub fn run_once_in_session(
     }
     if let Err(e) = store.append_message(session_id, soxbot_core::session::model::Role::User, goal)
     {
-        return Ok(failure_contract(&format!("用户消息落盘失败：{e}")));
+        return Ok(failure_contract(&rtzh(soxbot_core::i18n::Key::RtRunUserMsgPersistFailed, &[&e.to_string()])));
     }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), session_id.to_string(), dropped.clone());
@@ -1026,7 +1050,7 @@ pub fn compact_now(
     cancel: &AtomicBool,
 ) -> Result<soxbot_core::agent::compact::CompactResult, String> {
     let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| format!("models.json 加载失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
     let env = |name: &str| std::env::var(name).ok();
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
@@ -1037,11 +1061,11 @@ pub fn compact_now(
                 &env,
                 Some(&kc),
             )
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
             .select(&config.default_provider, &config.default_model, &env)
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
@@ -1054,11 +1078,11 @@ pub fn compact_now(
     let sessions_dir = paths.root().join("sessions");
     let store = std::sync::Arc::new(
         soxbot_core::session::SessionStore::open(&sessions_dir, None)
-            .map_err(|e| format!("会话索引打开失败：{e}"))?,
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?,
     );
     store
         .get(session_id)
-        .map_err(|e| format!("会话打开失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionOpenFailed, &[&e.to_string()]))?;
     let compact_params = soxbot_core::agent::compact::CompactParams {
         threshold: config.compact.compact_threshold,
         keep_ratio: config.compact.compact_keep_ratio,
@@ -1086,7 +1110,7 @@ pub fn compact_now(
         result.est_tokens_after,
         result.compact_cost_tokens,
     ) {
-        return Err(format!("压缩标记落盘失败：{e}"));
+        return Err(rtzh(soxbot_core::i18n::Key::RtRunCompactMarkPersistFailed, &[&e.to_string()]));
     }
     Ok(result)
 }
@@ -1118,7 +1142,7 @@ pub fn context_snapshot(
     session_id: &str,
 ) -> Result<ContextSnapshot, String> {
     let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| format!("models.json 加载失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
     let env = |name: &str| std::env::var(name).ok();
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
@@ -1129,26 +1153,26 @@ pub fn context_snapshot(
                 &env,
                 Some(&kc),
             )
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
             .select(&config.default_provider, &config.default_model, &env)
-            .map_err(|e| format!("模型选择失败：{e}"))?
+            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
     let sessions_dir = paths.root().join("sessions");
     let store = soxbot_core::session::SessionStore::open(&sessions_dir, None)
-        .map_err(|e| format!("会话索引打开失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?;
     store
         .get(session_id)
-        .map_err(|e| format!("会话打开失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionOpenFailed, &[&e.to_string()]))?;
     let history = store
         .load_assembled_history(session_id)
-        .map_err(|e| format!("历史装载失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunHistoryLoadFailed, &[&e.to_string()]))?;
     let est_texts: Vec<&str> = history.iter().map(|m| m.text_ref()).collect();
     let est_tokens = soxbot_core::provider::capability::estimate_tokens(&est_texts);
     let last_compact = store
         .last_compact_info(session_id)
-        .map_err(|e| format!("压缩标记读取失败：{e}"))?;
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunCompactMarkReadFailed, &[&e.to_string()]))?;
     Ok(ContextSnapshot {
         context_window: sel.caps.context_window,
         est_tokens,
@@ -1724,7 +1748,10 @@ pub fn run_once_with_prompt(
     // 非法值 ⇒ 前置失败 fail-loud（不把「配置写错」静默当成 off）。
     let thinking = match resolve_thinking_level(None, None, &config.default_thinking_level) {
         Ok(level) => level,
-        Err(e) => return failure_contract(&format!("思考档位配置非法：{e}")),
+        Err(e) => return failure_contract(&rtzh(
+            soxbot_core::i18n::Key::RtRunThinkingLevelInvalid,
+            &[&e.to_string()],
+        )),
     };
     // 模型不支持推理 ⇒ 档位不生效：**显式告警**（ADR-018 教训：宁可吵，不静默假装已生效）。
     if !thinking.is_off() && !sel.caps.reasoning {
@@ -1808,7 +1835,7 @@ fn persist_turn(
     let (role, text) = if out.model_text.trim().is_empty() {
         (
             soxbot_core::session::model::Role::System,
-            format!("[运行结论]\n{}", out.contract),
+            rtzh(soxbot_core::i18n::Key::RtRunConclusionTag, &[&out.contract]),
         )
     } else {
         (
@@ -1964,7 +1991,10 @@ fn run_graph_impl(
                 let effective = match parent.and_then(|p| results.get(p)) {
                     Some(c) => {
                         let p = parent.unwrap_or_default();
-                        format!("「父节点 {p} 结果」\n{c}\n\n{}", n.goal)
+                        rtzh(
+                            soxbot_core::i18n::Key::RtRunParentResultTag,
+                            &[p, c, &n.goal],
+                        )
                     }
                     None => n.goal.clone(),
                 };
@@ -2024,7 +2054,10 @@ fn run_graph_impl(
             break;
         }
         let Some(node) = graph.node(&id) else {
-            terminal = RunOutcome::Failed(format!("节点 {id} 不在图内（内部不变量破坏）"));
+            terminal = RunOutcome::Failed(rtzh(
+                soxbot_core::i18n::Key::RtRunNodeNotInGraph,
+                &[&id],
+            ));
             break;
         };
         node_events(&RunEvent::NodeStarted {
@@ -2037,7 +2070,10 @@ fn run_graph_impl(
         if let Some(parent) = graph.parent(&id)
             && let Some(res) = results.get(parent)
         {
-            effective = format!("「父节点 {parent} 结果」\n{res}\n\n{effective}");
+            effective = rtzh(
+                soxbot_core::i18n::Key::RtRunParentResultTag,
+                &[parent, res, &effective],
+            );
         }
         let outcome = run_once_with_selected(
             config,
@@ -2095,7 +2131,7 @@ fn run_graph_impl(
                     *st = NodeAccounting::Skipped;
                 }
             }
-            terminal = RunOutcome::Failed(format!("节点 {id} 失败"));
+            terminal = RunOutcome::Failed(rtzh(soxbot_core::i18n::Key::RtRunNodeFailed, &[&id]));
             break;
         }
     }
@@ -5038,3 +5074,146 @@ mod t5c_tests {
         }
     }
 }
+
+/// T5-E 覆盖修复：`assemble_first_message` 的**附件错误链**单测（把 545–566 的
+/// 错误分支走亮——基线该分支 hit=1~2，本批 rtzh 多行展开后 hit=0 ⇒ AC-9 退化的根因）。
+///
+/// 三例各命中一条链：
+/// 1. 不支持图像（`sniff_unsupported_image` 命中）⇒ `DecodeError::unsupported` + `DecodeAttachTag`；
+/// 2. 非 UTF-8 且非图像 ⇒ `RtRunAttachUnsupported`；
+/// 3. 目录外路径 ⇒ sandbox 拒绝（`RtRunAttachRejected`）。
+#[cfg(test)]
+mod t5e_attach_err_tests {
+    use super::*;
+    use soxbot_core::tools::sandbox::PathSandbox;
+
+    fn sandbox(tmp: &std::path::Path) -> PathSandbox {
+        PathSandbox::new(tmp).expect("sandbox")
+    }
+
+    fn first(attachments: &[&str]) -> FirstInputs {
+        FirstInputs {
+            stdin_text: None,
+            attachments: attachments.iter().map(|s| s.to_string()).collect(),
+            literals: Vec::new(),
+        }
+    }
+
+    /// 1：不支持图像格式（TIFF 魔数）⇒ 错误串含 zh 面解码错误 + 附件标签。
+    #[test]
+    fn t5e_unsupported_image_branch_is_reachable() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let bad = tmp.path().join("bad.tiff");
+        // TIFF 小端魔数：4949 2A00 —— sniff_unsupported_image 识别为 image/tiff。
+        std::fs::write(&bad, [0x49u8, 0x49, 0x2A, 0x00, 0x00, 0x00]).expect("write tiff");
+        let sb = sandbox(tmp.path());
+        let err = assemble_first_message(&sb, &first(&[bad.to_str().expect("utf8")]), false)
+            .expect_err("unsupported image must error");
+        assert!(err.contains("附件"), "zh 面必须含「附件」标签：{err}");
+        assert!(err.contains("（附件："), "zh 面须含全角括号标签：{err}");
+    }
+
+    /// 2：非 UTF-8 且非已知图像 ⇒ `RtRunAttachUnsupported` 分支。
+    #[test]
+    fn t5e_non_utf8_non_image_branch_is_reachable() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let bin = tmp.path().join("data.bin");
+        std::fs::write(&bin, [0xFFu8, 0xFE, 0x00, 0x01, 0x02]).expect("write binary");
+        let sb = sandbox(tmp.path());
+        let err = assemble_first_message(&sb, &first(&[bin.to_str().expect("utf8")]), false)
+            .expect_err("non-utf8 non-image must error");
+        assert!(
+            err.contains("既不是合法 UTF-8 文本"),
+            "须命中 RtRunAttachUnsupported zh 面：{err}"
+        );
+    }
+
+    /// 3：工作区外路径 ⇒ sandbox 拒绝（`ensure_inside`）⇒ `RtRunAttachRejected` 分支。
+    #[test]
+    fn t5e_outside_sandbox_branch_is_reachable() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let outside = tempfile::tempdir_in(std::env::temp_dir()).expect("outside");
+        let outside_file = outside.path().join("secret.txt");
+        std::fs::write(&outside_file, "top secret").expect("write");
+        let sb = sandbox(tmp.path());
+        let err = assemble_first_message(&sb, &first(&[outside_file.to_str().expect("utf8")]), false)
+            .expect_err("outside-sandbox must error");
+        assert!(err.contains("附件"), "须命中 RtRunAttachRejected zh 面：{err}");
+    }
+
+    /// 4：PNG 魔数正确但数据截断 ⇒ `decode_input` Err ⇒ 562–566（`DecodeAttachTag`）。
+    #[test]
+    fn t5e_truncated_png_branch_is_reachable() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let bad = tmp.path().join("trunc.png");
+        // 魔数 8 字节 + IHDR 长度前缀 4 字节即止 ⇒ IHDR 缺失 ⇒ 解码失败。
+        std::fs::write(&bad, [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D])
+            .expect("write trunc png");
+        let sb = sandbox(tmp.path());
+        let err = assemble_first_message(&sb, &first(&[bad.to_str().expect("utf8")]), false)
+            .expect_err("truncated png must error");
+        assert!(err.contains("（附件："), "须命中 DecodeAttachTag zh 面：{err}");
+    }
+
+    /// 6：`run_once_in_session` 顶层互斥防御（903：`--no-session` × 续跑）⇒ fail-loud 行走亮。
+    /// 顺带钉住**防御性分支的存在**（解析期已拒，此处是第二道闸——不静默）。
+    #[test]
+    fn t5e_no_session_resume_mutex_defensive_gate() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(tmp.path().join("h"));
+        std::fs::create_dir_all(paths.root()).expect("root");
+        let cfg = Config::from_json_validated(
+            r#"{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","sessionDir":"~/.soxbot/sessions","approval":{"mode":"ask"},"concurrency":{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"},"logging":{"level":"info","dir":"~/.soxbot/logs"}}"#,
+        )
+        .expect("黄金形状配置");
+        // 互斥闸在 models.json 加载**之后** ⇒ 先落一份合法 models.json 让前序步骤通过。
+        std::fs::write(
+            paths.root().join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("write models.json");
+        let ov = RunOverrides {
+            no_session: true,
+            ..Default::default()
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let err = run_once_in_session(
+            &cfg,
+            &paths,
+            tmp.path(),
+            "goal",
+            ApprovalPolicy::parse("auto").expect("policy"),
+            &cancel,
+            "sess-1",
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::from_layout(paths.root(), tmp.path()),
+            None,
+            &ov,
+        )
+        .expect_err("互斥必须 fail-loud");
+        assert_eq!(err, "--no-session 与既有会话续跑互斥");
+    }
+
+    /// 5：>2000px PNG + auto_resize ⇒ `d.notice()` Some 分支（568–569 降采样告知）。
+    #[test]
+    fn t5e_downscale_notice_branch_is_reachable() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let big = tmp.path().join("big2200.png");
+        // 2200×2200 灰 PNG（zlib 构造， IHDR+IDAT+IEND 合法）。
+        let png: &[u8] = include_bytes!("/tmp/big2200.png");
+        std::fs::write(&big, png).expect("write big png");
+        let sb = sandbox(tmp.path());
+        let msg = assemble_first_message(&sb, &first(&[big.to_str().expect("utf8")]), true)
+            .expect("big png must decode");
+        let m = msg.expect("message present");
+        assert!(
+            m.blocks.iter().any(|b| matches!(b, ContentBlock::Image(_))),
+            "2200px 图应产出 Image block"
+        );
+    }
+}
+

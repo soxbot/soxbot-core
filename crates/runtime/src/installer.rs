@@ -399,16 +399,20 @@ fn install_npm_with(
 pub fn update_skills(paths: &RuntimePaths, now: u64) -> Result<Vec<String>, RuntimeError> {
     let entries = registry_load(paths)?;
     if entries.is_empty() {
-        return Ok(vec![
-            "registry 为空——无已安装技能（先 soxbot install）".to_string(),
-        ]);
+        return Ok(vec![crate::error::doc_fixed_zh(
+            soxbot_core::i18n::Key::RtInstRegistryEmpty,
+            &[],
+        )]);
     }
     let mut lines = Vec::new();
     for e in entries {
         let (Some(name), Some(_kind), Some(src)) =
             (e["name"].as_str(), e["kind"].as_str(), e["source"].as_str())
         else {
-            lines.push("✘ registry 条目缺 name/kind/source——跳过".to_string());
+            lines.push(crate::error::doc_fixed_zh(
+                soxbot_core::i18n::Key::RtInstEntryMissingFields,
+                &[],
+            ));
             continue;
         };
         let r: Result<InstallReport, RuntimeError> = match parse_source(src) {
@@ -438,9 +442,9 @@ pub fn update_skills(paths: &RuntimePaths, now: u64) -> Result<Vec<String>, Runt
             }
         };
         match r {
-            Ok(rep) => lines.push(format!(
-                "✔ {name}（{}）已更新——{} 个文件",
-                rep.kind, rep.files
+            Ok(rep) => lines.push(crate::error::doc_fixed_zh(
+                soxbot_core::i18n::Key::RtInstUpdated,
+                &[name, rep.kind, &rep.files.to_string()],
             )),
             Err(err) => lines.push(format!("✘ {name}：{err}")),
         }
@@ -459,9 +463,9 @@ pub fn models_summary(paths: &RuntimePaths) -> Result<String, RuntimeError> {
     })?;
     let v: Value = serde_json::from_str(&raw)
         .map_err(|e| RuntimeError::config(ConfigKind::ModelsJsonParse { source: e.to_string() }))?;
-    let mut lines = vec![format!(
-        "models.json 属用户所有——update 不覆写（{}）",
-        path.display()
+    let mut lines = vec![crate::error::doc_fixed_zh(
+        soxbot_core::i18n::Key::RtInstModelsUntouched,
+        &[&path.display().to_string()],
     )];
     match v["providers"].as_object() {
         Some(providers) => {
@@ -474,7 +478,10 @@ pub fn models_summary(paths: &RuntimePaths) -> Result<String, RuntimeError> {
                 lines.push(format!("provider {name}（api={api}）：models {models}"));
             }
         }
-        None => lines.push("providers 段缺失或非对象".to_string()),
+        None => lines.push(crate::error::doc_fixed_zh(
+            soxbot_core::i18n::Key::RtInstNoProvidersSection,
+            &[],
+        )),
     }
     Ok(lines.join("\n"))
 }

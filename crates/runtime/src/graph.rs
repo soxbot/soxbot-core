@@ -45,38 +45,43 @@ pub enum GraphError {
 
 impl fmt::Display for GraphError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // T5-E：文案走 [`soxbot_core::i18n::Key`]（`RtGraph*`），固定 zh（内部不变量诊断面）。
+        use soxbot_core::i18n::Key;
+        let z = |k: Key, a: &[&str]| crate::error::doc_fixed_zh(k, a);
         match self {
-            Self::EmptyNodeId => write!(f, "非法图：存在空节点 id"),
+            Self::EmptyNodeId => write!(f, "{}", z(Key::RtGraphEmptyNodeId, &[])),
             Self::DuplicateNode { node_id } => {
-                write!(f, "非法图：重复 node_id {node_id:?}")
+                write!(f, "{}", z(Key::RtGraphDupNodeId, &[&format!("{node_id:?}")]))
             }
-            Self::SelfReference { node_id } => {
-                write!(
-                    f,
-                    "非法图：节点 {node_id:?} 自引用（边自环或 parent_id 指向自身）"
-                )
-            }
-            Self::DanglingEdge { from, to } => {
-                write!(f, "非法图：悬空 edge {from:?} → {to:?}（端点不存在）")
-            }
+            Self::SelfReference { node_id } => write!(
+                f,
+                "{}",
+                z(Key::RtGraphSelfRef, &[&format!("{node_id:?}")])
+            ),
+            Self::DanglingEdge { from, to } => write!(
+                f,
+                "{}",
+                z(Key::RtGraphDanglingEdge, &[&format!("{from:?}"), &format!("{to:?}")])
+            ),
             Self::DanglingAdjacency {
                 node_id,
                 field,
                 target,
-            } => {
-                write!(
-                    f,
-                    "非法图：节点 {node_id:?} 的 {field} 引用不存在的节点 {target:?}"
+            } => write!(
+                f,
+                "{}",
+                z(
+                    Key::RtGraphMissingRef,
+                    &[&format!("{node_id:?}"), field, &format!("{target:?}")]
                 )
-            }
-            Self::ChildListMismatch { node_id } => {
-                write!(
-                    f,
-                    "非法图：节点 {node_id:?} 的 child_ids/edges/parent_id 三方不一致"
-                )
-            }
+            ),
+            Self::ChildListMismatch { node_id } => write!(
+                f,
+                "{}",
+                z(Key::RtGraphTriInconsistent, &[&format!("{node_id:?}")])
+            ),
             Self::Cycle { node_ids } => {
-                write!(f, "非法图：环含节点 {node_ids:?}")
+                write!(f, "{}", z(Key::RtGraphCycle, &[&format!("{node_ids:?}")]))
             }
         }
     }

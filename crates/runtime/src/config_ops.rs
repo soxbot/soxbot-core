@@ -143,7 +143,7 @@ pub fn set(paths: &RuntimePaths, key: &str, raw_value: &str) -> Result<String, R
     std::fs::rename(&tmp, &path)
         .map_err(|e| RuntimeError::config(ConfigKind::AtomicReplaceFailed { path: path.display().to_string(), source: e.to_string() }))?;
     Ok(render_warnings(
-        format!("「{key}」已更新（复验通过）"),
+        crate::error::doc_fixed_zh(soxbot_core::i18n::Key::RtOpsKeyUpdated, &[key]),
         &warnings,
     ))
 }
@@ -178,12 +178,18 @@ fn render_warnings(body: String, warnings: &[RuntimeWarning]) -> String {
         return body;
     }
     let mut out = body;
-    out.push_str("\n\n警告：\n");
+    out.push_str(&crate::error::doc_fixed_zh(
+        soxbot_core::i18n::Key::RtOpsWarnHeader,
+        &[],
+    ));
     for w in warnings {
         // ★ 本段是**结构化输出体**（`config get/list/set` 的机器可读面，恒 zh）——
         //   与 `main.rs` 的人类可读逐行警告不同：本段是 `config get/list/set` 的**输出体**，
         //   整链恒 zh（台账 §26.4「登记不翻」+ §23.2：同链一起不翻，不是半翻译）。
-        out.push_str(&format!("  警告：{}\n", w.message(soxbot_core::i18n::Lang::Zh)));
+        out.push_str(&crate::error::doc_fixed_zh(
+            soxbot_core::i18n::Key::RtOpsWarnLine,
+            &[&w.message(soxbot_core::i18n::Lang::Zh)],
+        ));
     }
     out
 }
