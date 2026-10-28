@@ -5,11 +5,15 @@
   banner : 每次请求回 200 + HTML banner（有 Content-Length）⇒ InvalidPayload ×4（1+3 重试）
   empty  : 每次请求回 200 + 空体（无 Content-Length）⇒ EmptyResponse ×4
   hang   : accept 后不回任何字节（等客户端首字节超时 ⇒ Timeout(FirstByte)）
+  canned : 正常应答——SSE 流（思考增量 reasoning_content + 正文 content +
+           finish_reason=stop + [DONE]），供 fullscreen E2E（方案A item 4，
+           case-tui-fullscreen-vt100.sh）驱动完整 TUI 回合
 
 对端侧独立观察（ADR-029 §8 教训）：连接数打到 stdout（每个 accept 一行），
 供 e2e 断言「请求计数」（重试语义：失败面 4 连接 = 1 原始 + 3 重试）。
 """
 import contextlib
+import json
 import socket
 import sys
 import threading
@@ -25,6 +29,25 @@ RESP = {
     ),
     "empty": b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
 }
+
+E2E_SENTINEL_BODY = "E2E-VT100-OK"
+
+
+def sse(data_obj: dict) -> bytes:
+    return f"data: {json.dumps(data_obj, ensure_ascii=False)}\n\n".encode()
+
+
+def _canned_stream() -> bytes:
+    """正常回合：思考增量 → 正文增量 → finish_reason=stop → [DONE]。"""
+    return (
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+        + sse({"choices": [{"index": 0,
+                            "delta": {"role": "assistant",
+                                      "reasoning_content": "step-by-step"}}]})
+        + sse({"choices": [{"index": 0, "delta": {"content": E2E_SENTINEL_BODY}}]})
+        + sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        + b"data: [DONE]\n\n"
+    )
 
 
 def handle(conn: socket.socket, scenario: str) -> None:
@@ -43,6 +66,8 @@ def handle(conn: socket.socket, scenario: str) -> None:
             with contextlib.suppress(OSError):
                 conn.recv(4096)
             time.sleep(120)
+        elif scenario == "canned":
+            conn.sendall(_canned_stream())
         else:
             conn.sendall(RESP[scenario])
     except OSError:

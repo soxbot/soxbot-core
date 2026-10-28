@@ -70,6 +70,9 @@ run_tui_face() {
   (
     cd "${ws}" || exit 9
     export SOXBOT_HOME="${h}"
+    # 钉 zh 面（AC-10：zh 逐字节冻结 ⇒ 断言锚定 zh 串必须配 locale 钉死；
+    # 本缺陷实测：调用 shell LANG=en_US.UTF-8 ⇒ TUI 渲染英文 ⟳ retry ⇒ grep 必红）
+    export LC_ALL="zh_CN.UTF-8" LANG="zh_CN.UTF-8"
     { sleep 2; printf '写一首俳句\r'; sleep "${secs}"; printf '\003'; sleep 2; } |
       script -q /tmp/soxbot-t6-out-tui "${BIN}" --tui-mode regular
   ) > /tmp/soxbot-t6-err-tui 2>&1
