@@ -711,8 +711,10 @@ fn flush_live(
     }
     if let Some(t) = live_tool.take() {
         // 工具块：render_block 自带满宽 bg（paint_bg_line pad 到 line_w）。
-        // 不再前后额外 push \n——open_block/close_block 的 \n 已提供块间间隔，
-        // 额外 \n 会导致块间出现 2-3 个空行（业主实测「输出之间都有空行」）。
+        // **业主诉求①（2026-10-28）**：块边界统一「恰好一个空行」——此前工具块前无
+        // 块间空行（文本/思考块切换才有 `close + \n + open`），正文与工具块挤在一起；
+        // `push_block_separator` 保证恰好一行（不叠双——见该函数文档）。
+        sb.push_block_separator();
         sb.push(&t.render(width, tools_expanded, home));
         sb.push("\n");
     }

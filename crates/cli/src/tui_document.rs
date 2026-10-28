@@ -555,6 +555,11 @@ impl TuiDocument {
 
         let mut rendered_count: usize = 0;
         self.cached_all_lines.clear();
+        // **业主诉求①（2026-10-28，方案 A）**：块间「恰好一个空行」——逐块推进：
+        // 非首块且前块尾非空行 ⇒ 先垫一个空行（**缓存命中块同样垫**——垫行属于
+        // 「块间」不属于任何块，命中复用时块缓存行不含它，逐块现算才能保证
+        // 「首渲/命中/全量三条路径逐字节同构」）。
+        let mut prev_tail_blank = true; // 首块前不垫（无顶部留白，#160 同口径）
         for i in 0..self.blocks.len() {
             let key = BlockCacheKey {
                 version: self.block_versions[i],
@@ -566,16 +571,17 @@ impl TuiDocument {
                 tools_expanded: self.tools_expanded,
                 thinking_hidden: self.thinking_hidden,
             };
-            // 命中缓存：直接复用，跳过渲染。
-            if self.block_caches[i].key.as_ref() == Some(&key) {
-                self.cached_all_lines
-                    .extend(self.block_caches[i].lines.iter().cloned());
-                continue;
+            if !prev_tail_blank {
+                self.cached_all_lines.push(String::new());
             }
-            // 未命中：渲染本块，写入缓存。
-            rendered_count += 1;
-            let mut block_lines: Vec<String> = Vec::new();
-            match &self.blocks[i] {
+            // 命中缓存：直接复用，跳过渲染。
+            let block_lines: Vec<String> = if self.block_caches[i].key.as_ref() == Some(&key) {
+                self.block_caches[i].lines.clone()
+            } else {
+                // 未命中：渲染本块，写入缓存。
+                rendered_count += 1;
+                let mut block_lines: Vec<String> = Vec::new();
+                match &self.blocks[i] {
                 Block::Text { source } => {
                     push_text_block(&mut block_lines, source, width, &syntax);
                 }
@@ -615,11 +621,16 @@ impl TuiDocument {
                     );
                     push_raw_lines(&mut block_lines, &rendered, width);
                 }
-            }
-            self.block_caches[i] = BlockCache {
-                key: Some(key),
-                lines: block_lines.clone(),
+                }
+                self.block_caches[i] = BlockCache {
+                    key: Some(key),
+                    lines: block_lines.clone(),
+                };
+                block_lines
             };
+            prev_tail_blank = block_lines
+                .last()
+                .is_none_or(|l| soxbot_shell_tui::render::visible_cols(l) == 0);
             self.cached_all_lines.extend(block_lines);
         }
         // #166-perf-flat：重建完成，标记扁平行缓存有效 + 记录渲染参数——后续空闲帧可直接返回。
@@ -641,6 +652,17 @@ impl TuiDocument {
         let width = width.max(4);
         let mut out: Vec<String> = Vec::new();
         for b in &self.blocks {
+            // **业主诉求①（2026-10-28，方案 A）**：块间「恰好一个空行」归一——上块尾
+            // 与本块首都非空 ⇒ 补一个空行（块边界可见）；两侧已有空行 ⇒ 掐掉一个
+            // （不叠双空行——「输出之间都有空行」的历史根因就是边界各自补、叠成两行）。
+            // 渲染行首常是 SGR 开码，不能拿 `is_empty` 判——用 `visible_cols`。
+            if !out.is_empty() {
+                let tail_blank = soxbot_shell_tui::render::visible_cols(out.last().expect("非空"))
+                    == 0;
+                if !tail_blank {
+                    out.push(String::new());
+                }
+            }
             match b {
                 Block::Text { source } => push_text_block(&mut out, source, width, &syntax),
                 Block::Thinking {
@@ -1044,6 +1066,95 @@ mod tests {
         for r in long.render_lines(w, None) {
             assert!(visible_cols(&r) <= w, "块体行不得超宽：{r:?}");
         }
+    }
+
+    /// **业主诉求①（2026-10-28，方案 A）**：块间「恰好一个空行」——
+    /// ① 相邻块尾/首都非空 ⇒ 中间**恰好一个**空行（块边界可见）；
+    /// ② user 块自带 padY 空行收尾 ⇒ **不叠双**（历史教训：边界各自补 ⇒ 2–3 空行）；
+    /// ③ 两个入口（`render_lines` 全量 / `render_lines_cached` 缓存）行数同构；
+    /// ④ 缓存命中路径与首渲路径同构（`cached_all_lines` 直接借用面）。
+    /// 变异验证：掐掉文档路径垫行 ⇒ ①红（直接相邻无空行）；掐掉 `prev_tail_blank`
+    /// 恒 true ⇒ 全部块间无空行 ⇒ ①红；垫行重复进缓存 ⇒ 二渲行数漂移 ⇒ ④红。
+    #[test]
+    fn block_spacing_exactly_one_blank_line_at_boundaries() {
+        use soxbot_shell_tui::render::visible_cols;
+        let _g = lock_colors(false);
+        let w = 40usize;
+        // ── ① 相邻非空块（text → tool）之间恰好一个空行
+        let mut d = TuiDocument::new();
+        d.push_text("第一块正文\n");
+        d.push_tool("bash", serde_json::Value::Null, None);
+        let lines = d.render_lines(w, None);
+        let mut blanks_between = 0usize;
+        let mut seen_tool = false;
+        for l in &lines {
+            if l.contains("$ ...") {
+                seen_tool = true;
+                break;
+            }
+            if visible_cols(l) == 0 {
+                blanks_between += 1;
+            } else {
+                blanks_between = 0; // 只数紧邻工具块的连续空行
+            }
+        }
+        assert!(seen_tool, "工具块在屏：{lines:?}");
+        assert_eq!(
+            blanks_between, 1,
+            "text → tool 之间恰好一个空行：{lines:?}"
+        );
+        // 首块之前无空行。
+        assert!(
+            visible_cols(&lines[0]) > 0,
+            "首块不产生顶部留白：{:?}",
+            lines[0]
+        );
+        // ── ② user 块（padY 尾空行收尾）→ text 块：不叠双
+        let mut d2 = TuiDocument::new();
+        d2.push_user("用户输入\n");
+        d2.push_text("助手回答\n");
+        let lines2 = d2.render_lines(w, None);
+        let mut max_run = 0usize;
+        let mut run = 0usize;
+        for l in &lines2 {
+            if visible_cols(l) == 0 {
+                run += 1;
+                max_run = max_run.max(run);
+            } else {
+                run = 0;
+            }
+        }
+        assert!(
+            max_run <= 2,
+            "user（padY 尾空行）与下一块之间不得叠出 3 连空行，实测 {max_run}：{lines2:?}"
+        );
+        assert!(max_run >= 1, "块间至少一个空行：{lines2:?}");
+        // ── ③+④ 缓存路径与全量路径行数同构：首渲（全 miss）与二渲（全 hit）后
+        // `RowCache::lines` 借用面都必须与 `render_lines` 一致。
+        let mut d3 = TuiDocument::new();
+        d3.push_text("甲\n");
+        d3.push_tool("bash", serde_json::Value::Null, None);
+        d3.push_text("乙\n");
+        let full = d3.render_lines(w, None);
+        let mut rows = RowCache::default();
+        // ★ 全局锁**不可重入**（本文件头注释）——整测开头 `lock_colors(false)` 已持锁，
+        // 此处直接调 `render_lines_cached`（它自身不取锁），**不得**再取一次 ⇒ 会自死锁。
+        let n1 = d3.render_lines_cached(w, None);
+        let first: Vec<String> = rows.lines(&mut d3, w, None).to_vec();
+        let n2 = d3.render_lines_cached(w, None);
+        let second: Vec<String> = rows.lines(&mut d3, w, None).to_vec();
+        assert_eq!(n1, 3, "三块首渲都重渲染");
+        assert_eq!(n2, 0, "二渲全命中");
+        assert_eq!(
+            first.len(),
+            full.len(),
+            "缓存首渲 == 全量：full={full:?} first={first:?}"
+        );
+        assert_eq!(
+            second.len(),
+            full.len(),
+            "命中借用面行数漂移 ⇒ 垫行被重复计入缓存：{second:?}"
+        );
     }
 
     /// **历史块折叠（D-14 的正面解）**：先入块、后 `ctrl+o` ⇒ 早先的块形态随之改变。

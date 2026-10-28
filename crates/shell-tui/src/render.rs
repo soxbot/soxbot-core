@@ -1045,6 +1045,25 @@ impl StreamBuffer {
         &self.text
     }
 
+    /// **业主诉求①（2026-10-28，方案 A）**：块边界「恰好一个空行」——在推送新块前调用。
+    ///
+    /// sb 尾非空（已有内容且不以空行收尾）⇒ 先补 `\n\n`（上块收尾换行 + 空行）；
+    /// sb 尾已是空行 ⇒ 不动（**不叠双空行**——「输出之间都有空行」的历史根因就是
+    /// 块边界各自补、叠成两行）；sb 为空 ⇒ 不动（首个块不产生顶部留白，#160 同口径）。
+    pub fn push_block_separator(&mut self) {
+        if self.text.is_empty() {
+            return;
+        }
+        if self.text.ends_with("\n\n") {
+            return; // 已有空行收尾
+        }
+        if self.text.ends_with('\n') {
+            self.push("\n"); // 上块收尾但无空行 ⇒ 补一个空行
+        } else {
+            self.push("\n\n"); // 上块连收尾换行都没有 ⇒ 收尾 + 空行
+        }
+    }
+
     /// #161：完整行数 = `\n` 个数（O(1)，替代 `text.matches('\n').count()`）。
     pub fn newline_count(&self) -> usize {
         self.newline_offsets.len()
@@ -1180,6 +1199,40 @@ impl StreamBuffer {
 
 #[cfg(test)]
 mod tests {
+
+    /// **业主诉求①（2026-10-28，方案 A）**：块边界「恰好一个空行」。
+    /// 四态：空缓冲不动 / 尾无换行补 `\n\n` / 尾单换行补 `\n`（共 1 空行）/
+    /// 尾已空行不动（**不叠双**——「输出之间都有空行」的历史根因）。
+    /// 变异验证：去掉 `ends_with("\n\n")` 早退 ⇒ 第三条断言红（3 连换行）。
+    #[test]
+    fn block_separator_exactly_one_blank_line() {
+        // 空缓冲 ⇒ 不动（首块无顶部留白，#160 同口径）。
+        let mut sb = StreamBuffer::new();
+        sb.push_block_separator();
+        assert_eq!(sb.text(), "");
+
+        // 尾无换行（流式中断的活文本）⇒ 收尾 + 空行。
+        let mut sb = StreamBuffer::new();
+        sb.push("上块正文");
+        sb.push_block_separator();
+        assert_eq!(sb.text(), "上块正文\n\n");
+        sb.push("下块");
+        assert_eq!(sb.text(), "上块正文\n\n下块");
+
+        // 尾单换行（上块已收尾）⇒ 只补 1 个空行。
+        let mut sb = StreamBuffer::new();
+        sb.push("上块正文\n");
+        sb.push_block_separator();
+        assert_eq!(sb.text(), "上块正文\n\n");
+        sb.push_block_separator(); // 再调一次必须幂等（不叠双）
+        assert_eq!(sb.text(), "上块正文\n\n");
+
+        // 尾已空行（close_block 产出的 `\n\x1b[0m\n` 处理后常为 `\n\n`）⇒ 不动。
+        let mut sb = StreamBuffer::new();
+        sb.push("上块正文\n\n");
+        sb.push_block_separator();
+        assert_eq!(sb.text(), "上块正文\n\n");
+    }
 
     /// #161：StreamBuffer 增量换行追踪——push 后 newline_count / newline_offset 正确。
     /// 含 #160 剥首 `\n` 边界（剥掉的 `\n` 不计入偏移量）。
