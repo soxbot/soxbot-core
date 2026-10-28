@@ -145,6 +145,10 @@ pub enum Command {
     ListModels { search: Option<String> },
     /// `--version` / `-V` / `-v`。
     Version,
+    /// `--render-gallery [--color]`：渲染画廊（**诊断工具面**）——把文档管道的每种
+    /// 段落用内置 mock 数据真实渲染一遍，供人眼逐节验证 + e2e 机械断言（业主 2026-10-28）。
+    /// `--color` = 测试模式豁免：强制置位样式开关出 ANSI 档（默认输出零 ANSI，降级红线）。
+    RenderGallery { color: bool },
     /// `-h` / `--help`（`topic=None` 为总览；`Some(name)` 为子命令帮助）。
     Help { topic: Option<String> },
 }
@@ -1359,6 +1363,16 @@ where
         // TUI 面无位置参数 ⇒ 显式 fail-loud，不静默吞掉（静默会让人以为「后面的旗被当文本了」）。
         "--" => Err(ArgsError::Invalid(Key::ErrDoubleDashOnlyPrintFace, vec![])),
         "--version" | "-V" | "-v" => Ok(Command::Version),
+        "--render-gallery" => {
+            let mut color = false;
+            for extra in it.by_ref() {
+                match extra.as_str() {
+                    "--color" => color = true,
+                    other => return Err(ArgsError::UnknownFlag(other.to_string())),
+                }
+            }
+            Ok(Command::RenderGallery { color })
+        }
         "--init" => {
             let mut force = false;
             let mut from_pi = false;

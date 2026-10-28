@@ -10,7 +10,8 @@ use soxbot_cli::tui_session::{
 };
 use soxbot_cli::{
     BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
-    UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
+    UpdateTarget, migrate_from_pi, parse_args, render_gallery, run_init_with, tui_bootstrap,
+    version_line,
 };
 use soxbot_core::i18n::{Key, Lang};
 use soxbot_runtime::config_ops;
@@ -32,6 +33,7 @@ fn main() {
     };
     match command {
         Command::Version => println!("{}", version_line()),
+        Command::RenderGallery { color } => cmd_render_gallery(color),
         Command::Help { topic } => cmd_help(topic),
         Command::Init { force, from_pi } => cmd_init(force, from_pi),
         Command::Doctor { export } => cmd_doctor(export),
@@ -169,6 +171,11 @@ fn apply_thinking_or_exit(
 }
 
 /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型（可选子串过滤）。
+/// 渲染画廊（诊断工具面；`--color` = 测试模式豁免，见 `render_gallery::run`）。
+fn cmd_render_gallery(color: bool) {
+    soxbot_cli::render_gallery::run(color);
+}
+
 fn cmd_list_models(search: Option<String>) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,

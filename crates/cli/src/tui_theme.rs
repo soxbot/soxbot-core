@@ -400,8 +400,21 @@ pub fn timeline_sgr() -> String {
 
 /// 语法着色配色（#112-P6l）：主题 token → [`SyntaxColors`]。降级链与 role_sgr
 /// 同（Ansi16 走 16 色码；无主题色则空串 ⇒ markdown 层保持 P6c 纯属性口径）。
+///
+/// **降级零回退红线**：非启用态（非 TTY / `NO_COLOR` / 测试环境）⇒ 返回全空
+/// [`SyntaxColors::default()`] ⇒ markdown 走纯属性口径，**不发任何主题 SGR**。
+///
+/// **2026-10-28 画廊首跑暴露的存量缺陷修复**：此前本函数无条件按当前主题/色深产码、
+/// 不看 [`crate::tui_style::enabled`]——生产 TUI 在 `NO_COLOR=1` 下 markdown 文本块
+/// 的语法色（标题/行内码/围栏/表格/引用/链接）**照样发 truecolor 码**（与 `tok_fg` /
+/// `tok_bg` / `block_sgr` 的降级口径不一致；画廊实证：默认档与 `NO_COLOR=1` 输出
+/// 逐字节相同）。修复与既有开关消费面同构：一处收口、全部调用点（`tui_document`
+/// ×3 / `tui_session` ×1）自动归正。
 #[must_use]
 pub fn syntax_colors() -> soxbot_shell_tui::markdown::SyntaxColors {
+    if !crate::tui_style::enabled() {
+        return soxbot_shell_tui::markdown::SyntaxColors::default();
+    }
     let m = mode();
     if m == ColorMode::Ansi16 {
         // 16 色档：pi 的 md\* 角色裁成 ANSI16 近似（无真彩时的降级表）。
@@ -1165,6 +1178,9 @@ mod tests {
     #[test]
     fn syntax_colors_three_tiers() {
         let _g = lock_globals();
+        // ★ 2026-10-28 画廊收口：syntax_colors 现在吃 enabled 开关（降级红线收口）
+        // ⇒ 三档断言前必须显式置位（与 tok_fg/block_sgr 消费面同口径）。
+        crate::tui_style::set_enabled(true);
         install(built_in("dark"));
         set_mode(ColorMode::TrueColor);
         let sc = syntax_colors();

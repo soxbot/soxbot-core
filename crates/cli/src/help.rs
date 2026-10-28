@@ -176,6 +176,11 @@ pub const GROUPS: &[HelpGroup] = &[
                 value: Text::lit(""),
                 desc: Text::key(Key::HelpFlagPrintSchemaDesc),
             },
+            FlagHelp {
+                forms: &["--render-gallery"],
+                value: Text::lit("[--color]"),
+                desc: Text::key(Key::HelpFlagRenderGalleryDesc),
+            },
         ],
     },
     HelpGroup {

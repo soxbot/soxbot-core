@@ -630,7 +630,7 @@ impl TuiDocument {
             };
             prev_tail_blank = block_lines
                 .last()
-                .is_none_or(|l| soxbot_shell_tui::render::visible_cols(l) == 0);
+                .is_none_or(|l| tail_blank(l));
             self.cached_all_lines.extend(block_lines);
         }
         // #166-perf-flat：重建完成，标记扁平行缓存有效 + 记录渲染参数——后续空闲帧可直接返回。
@@ -657,9 +657,8 @@ impl TuiDocument {
             // （不叠双空行——「输出之间都有空行」的历史根因就是边界各自补、叠成两行）。
             // 渲染行首常是 SGR 开码，不能拿 `is_empty` 判——用 `visible_cols`。
             if !out.is_empty() {
-                let tail_blank = soxbot_shell_tui::render::visible_cols(out.last().expect("非空"))
-                    == 0;
-                if !tail_blank {
+                let tail_blank_prev = out.last().is_some_and(|l| tail_blank(l));
+                if !tail_blank_prev {
                     out.push(String::new());
                 }
             }
@@ -717,6 +716,40 @@ fn running_for(done: &Option<ToolDone>, started_at: &Option<std::time::Instant>)
     }
     let started = started_at.as_ref()?;
     Some(started.elapsed().as_millis() as u64)
+}
+
+/// **D-61 边界判定的「视觉空行」语义**（2026-10-28 画廊首跑暴露的缺陷修复）：
+/// 非 ESC 字符全为空白 ⇒ 视作空行。此前用 `visible_cols == 0` 判定——它只跳 ESC、
+/// **空格照计列**，于是 user 块（pi 形态）的 padY 铺底空格行被当成「非空行」⇒
+/// 块间多垫一行 ⇒ 边界叠出 3 连视觉空行，超 D-61 自家「≤2 连空行」上限。
+/// 判定的是「块间是否已有**视觉**留白」，铺底空格行与真空行对读者等价。
+fn tail_blank(line: &str) -> bool {
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\u{1b}' => {
+                // SGR（ESC [ … m）与 APC（ESC _ … BEL）：整体跳过（同 `visible_cols` 口径）。
+                if it.peek() == Some(&'[') {
+                    it.next();
+                    while let Some(d) = it.next() {
+                        if ('@'..='~').contains(&d) {
+                            break;
+                        }
+                    }
+                } else if it.peek() == Some(&'_') {
+                    it.next();
+                    while let Some(c) = it.next() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+                    }
+                }
+            }
+            c if c.is_whitespace() => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// 文本块 → 屏幕行：**与 regular 落盘路径同源**（markdown → 缩进 → 色条 → 换行）。

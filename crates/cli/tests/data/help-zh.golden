@@ -23,6 +23,7 @@ soxbot 0.4.0 —— 常驻 Runtime + 多 Shell 的 AI agent
     --append-system-prompt <文本|路径>         在 base 系统提示之后追加（路径口径同 --system-prompt）
     -nc, --no-context-files                不发现 AGENTS.md / CLAUDE.md 上下文文件（逃生通道）
     --print-config-schema                  打印 config.json 全量 schema 并退出
+    --render-gallery [--color]             渲染画廊：把文档管道每种段落用内置样本真实渲染一遍（人眼验证用；--color 强制色档）
 
   模型
     --model <pattern|provider/id[:thinking]> 本次调用使用的模型（支持内嵌 provider 与前缀档位，如 `openai/gpt-4o:high`）

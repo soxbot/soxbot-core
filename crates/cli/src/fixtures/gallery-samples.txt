@@ -1,0 +1,18 @@
+# 渲染画廊 fixture：单行样本（`key=value`，include_str! 装载后按首个 `=` 切分；
+# 渲染数据非界面文案——CJK 样本即被人眼验证的渲染类，i18n 棘轮扫描面外）。
+# 哨兵 GALLERY-* / 中文样本供锚点断言；勿改动。
+gallery-plain-1=GALLERY-PLAIN：普通流式正文一行。
+gallery-plain-2=普通正文第二段。
+thinking-visible-1=先想一步：把画廊分节，逐节核对间距与色带。
+thinking-visible-2=无耗时数据的思考块（duration_ms = 0）。
+thinking-hidden-1=折叠档正文不显（含时长）。
+thinking-hidden-2=折叠档正文不显（无时长）。
+user-short=画廊短句：画一张图
+user-long=画廊长句换行：用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用用
+web-query=画廊查询
+tool-err-summary=GALLERY-ERR-回显
+tool-write-summary=已写入
+tool-edit-summary=已编辑
+tool-patch-summary=已应用
+tool-grep-hit=crates/cli/src/render_gallery.rs:1://! 渲染画廊
+tool-git-line=f633602 方案A item 4

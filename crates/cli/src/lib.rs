@@ -4,7 +4,8 @@
 //! shell-tui**（shell-tui 边为「默认启动 TUI」所需；core 仍不经由 cli——runtime 是组合层）。
 //!
 //! 命令面：`--init`（幂等）/ `-p "<goal>" [-a]`（装配侧，执行循环 → T12/T10）/
-//! `runtime <start|status|stop|restart|logs>` / 默认启动 TUI / `--version`。
+//! `runtime <start|status|stop|restart|logs>` / 默认启动 TUI / `--version` /
+//! `--render-gallery`（渲染画廊：全部段落类 mock 直出，人眼验证 + 机械锚点，D-63）。
 
 pub mod args;
 pub mod bootstrap;
@@ -12,6 +13,7 @@ pub mod help;
 pub mod init;
 pub mod okhsl;
 pub mod pi_theme;
+pub mod render_gallery;
 pub mod tool_render;
 pub mod tui_bridge;
 pub mod tui_document;

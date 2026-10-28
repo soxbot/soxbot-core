@@ -27,6 +27,8 @@ self_check() {
   [ -f "${CASES_DIR}/case-tui-fullscreen-vt100.sh" ] || { printf 'e2e: 缺 fullscreen vt100 用例（方案A item 4）\n'; fails=1; }
   [ -f "${CASES_DIR}/vt100-replay.py" ] || { printf 'e2e: 缺 vt100-replay.py（虚拟终端回放器）\n'; fails=1; }
   grep -q 'canned' "${CASES_DIR}/mock-provider.py" 2>/dev/null || { printf 'e2e: mock-provider.py 缺 canned 场景\n'; fails=1; }
+  # 渲染画廊（业主 2026-10-28：每种段落真实渲染一遍供人眼验证 + 机械锚点防退化）
+  [ -f "${CASES_DIR}/case-render-gallery.sh" ] || { printf 'e2e: 缺渲染画廊用例（--render-gallery）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
@@ -83,6 +85,12 @@ vt100_run() {
   bash "${CASES_DIR}/case-tui-fullscreen-vt100.sh"
 }
 
+# 渲染画廊：全段落类型真实渲染 + 机械锚点断言（本地可跑，不需凭证，纯 stdout 直出）。
+gallery_run() {
+  printf '[e2e] case-render-gallery.sh（渲染画廊：18 节段落覆盖 + 降级/宽度/ANSI 断言）\n'
+  bash "${CASES_DIR}/case-render-gallery.sh"
+}
+
 case "${1:-}" in
   ""|--self-check) self_check ;;
   --real) real_run ;;
@@ -90,5 +98,6 @@ case "${1:-}" in
   --adr030) adr030_run ;;
   --tc5) tc5_run ;;
   --vt100) vt100_run ;;
-  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100]\n' >&2; exit 2 ;;
+  --gallery) gallery_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100|--gallery]\n' >&2; exit 2 ;;
 esac

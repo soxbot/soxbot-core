@@ -426,6 +426,12 @@ catalog! { Key:
         en: "Print the full config.json schema and exit",
         ja: "config.json の全スキーマを出力して終了"
     },
+    /// `--render-gallery`：说明（诊断工具面）。
+    HelpFlagRenderGalleryDesc = {
+        zh: "渲染画廊：把文档管道每种段落用内置样本真实渲染一遍（人眼验证用；--color 强制色档）",
+        en: "Render gallery: render every document paragraph type with built-in samples for visual inspection (--color forces colored mode)",
+        ja: "レンダーギャラリー：ドキュメントパイプラインの全段落種別を内蔵サンプルで実際に描画（目視検証用；--color でカラー強制）"
+    },
     /// `--model`：说明。
     HelpFlagModelDesc = {
         zh: "本次调用使用的模型（支持内嵌 provider 与前缀档位，如 `openai/gpt-4o:high`）",
