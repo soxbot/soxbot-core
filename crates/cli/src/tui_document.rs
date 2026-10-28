@@ -754,8 +754,12 @@ fn push_painted_lines(out: &mut Vec<String>, rendered: &str, width: usize, sgr: 
 }
 
 /// **ADR-024 D-58 收口（pi 形态）**：thinking 块 = pi `assistant-message.js` 的
-/// `Markdown(padX=1, padY=0, {color: thinkingText, italic: true})`——**无 badge、无块背景**
+/// `Markdown(padX=1, padY=0, {color: thinkingText, italic: true})`——**无块背景**
 /// （pi 主题表无 `thinkingBg`），与正文的区分靠「斜体 + `thinkingText` 灰」。
+///
+/// **业主诉求②（2026-10-28）**：块首加**块头行**「思考 (Reasoning)」——pi 无此行
+/// （差异登记：超出 pi 的信息）；多个块挤在一起时才知道哪段是推理。块头同用
+/// thinking 样式（斜体灰），不引入背景色（既有口径：无 `48;`）。
 ///
 /// 差异登记：pi 的**可见** thinking 不显示时长；本仓把时长放进**折叠档标签行**
 /// （`ctrl+t`，见 [`push_thinking_hidden_label`]）——超出 pi 的信息保留、且不占正文。
@@ -766,6 +770,10 @@ fn push_thinking_block(
     syntax: &markdown::SyntaxColors,
 ) {
     let sgr = italic_thinking_sgr();
+    out.push(format!(
+        "\u{1b}[{sgr}m {}\u{1b}[0m",
+        soxbot_core::i18n::Key::TuiThinkingBlockHeader.get(crate::tui_style::lang())
+    ));
     let rendered =
         markdown::render_committed_block_colored(source, width.saturating_sub(2), syntax);
     let rendered = render::indent_output(
@@ -996,6 +1004,20 @@ mod tests {
         let shown = plain(&rows.join("\n"));
         assert!(shown.contains("先想一步"), "正文在：{shown:?}");
         assert!(!shown.contains('…'), "pi 形态无 badge 行：{shown:?}");
+        // ── 业主诉求②：块头行「思考 (Reasoning)」常驻可见思考块首（多块才分得清谁是谁）。
+        assert!(
+            shown.contains("思考 (Reasoning)"),
+            "可见思考块必须有块头：{shown:?}"
+        );
+        let header_row = rows.iter().position(|r| r.contains("思考 (Reasoning)"));
+        assert_eq!(header_row, Some(0), "块头在第 0 行：{rows:?}");
+        // 块头同用 thinking 样式（斜体、无背景——既有口径：无 48;）。
+        let header = &rows[0];
+        assert!(
+            header.contains("\u{1b}[3;"),
+            "块头随整块斜体：{header:?}"
+        );
+        assert!(!header.contains("48;"), "块头无背景：{header:?}");
         // ── 折叠档：1 行标签（含时长）+ 正文不显
         assert_eq!(t.toggle_thinking(), 1);
         let hidden = t.render_lines(w, None);

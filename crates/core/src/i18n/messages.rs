@@ -1329,6 +1329,17 @@ catalog! { Key:
         en: "thinking",
         ja: "推論"
     },
+    /// **业主诉求②（2026-10-28）**：可见思考块的**块头行**——每个思考块首行标注类别，
+    /// 长推理与正文才能一眼分清（pi 无此行；差异登记：超出 pi 的信息，不占正文流）。
+    ///
+    /// ★ 与折叠标签（`TuiThinkingLabel*`）是**两行两用途**：块头常驻块首、折叠标签只在
+    ///   `ctrl+t` 收起时占 1 行。括注 `Reasoning` 三语同形（类别词不翻译，与
+    ///   `thinking`/`reasoning` 的英文界面惯例一致；zh 面主体仍是「思考」）。
+    TuiThinkingBlockHeader = {
+        zh: "思考 (Reasoning)",
+        en: "Thinking (Reasoning)",
+        ja: "推論 (Reasoning)"
+    },
 
     // ═══════════════ provider 错误链（T4 第一批；`ProviderError` / `KeychainError`） ═══════════════
     // 判例同 `ThemeError` / `InitError`（台账 §23.1）：错误体的**载荷是原样 token**

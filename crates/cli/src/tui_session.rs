@@ -4349,21 +4349,24 @@ pub fn run_tui(
             Key::End => {
                 line.end();
             }
-            // **#149 P3**：补全菜单开着时 ↑/↓ 移**菜单选中项**（pi 同款优先级），
-            // 否则才是输入历史（#112-P6b）。
+            // **业主诉求④（2026-10-28）**：↑/↓ 先试**行间移动光标**（多行输入，
+            // Ctrl+J 换行后可用）；移不动（顶行 ↑ / 末行 ↓）才回落——
+            // ↑ = 输入历史（#112-P6b），↓ = 历史回草稿。补全菜单开着仍最优先（#149 P3）。
             Key::Up => {
                 if menu_open {
                     complete_sel = complete_sel.saturating_sub(1);
-                } else {
+                } else if !line.line_up() {
                     line.hist_up();
                 }
+                frame_dirty = true;
             }
             Key::Down => {
                 if menu_open {
                     complete_sel = (complete_sel + 1).min(candidates.len().saturating_sub(1));
-                } else {
+                } else if !line.line_down() {
                     line.hist_down();
                 }
+                frame_dirty = true;
             }
             // #142 DOC-2/DOC-4：滚动键与鼠标键在 **regular** 模式不拦截（等价「无动作」
             // ⇒ #141 行为：regular 不开鼠标上报，选择/复制不参与）。

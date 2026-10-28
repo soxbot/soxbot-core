@@ -237,6 +237,47 @@ impl LineEditor {
         self.last_action_kill = false;
     }
 
+    /// **跨行上移**（业主诉求④ 2026-10-28）：光标移到上一逻辑行的同列
+    /// （列按**字符数**保持——纯文本行编辑无 ANSI 码；上一行较短则落其行尾）。
+    ///
+    /// 已在顶行 ⇒ `false`（调用方回落：历史 / 会话滚动）。
+    pub fn line_up(&mut self) -> bool {
+        let start = line_start_offset(&self.buf, self.pos);
+        if start == 0 {
+            return false;
+        }
+        let col = self.buf[start..self.pos].chars().count();
+        // 上一行 = [prev_start, start-1)（`start-1` 是分隔两行的 '\n'）。
+        let prev_start = self.buf[..start - 1].rfind('\n').map_or(0, |i| i + 1);
+        self.pos = self.buf[prev_start..start - 1]
+            .char_indices()
+            .nth(col)
+            .map_or(start - 1, |(i, _)| prev_start + i);
+        self.last_action_kill = false;
+        self.last_insert_time = None;
+        true
+    }
+
+    /// **跨行下移**（业主诉求④）：光标移到下一逻辑行的同列；下一行较短则落其行尾。
+    /// 已在末行 ⇒ `false`（调用方回落：历史 / 会话滚动）。
+    pub fn line_down(&mut self) -> bool {
+        let end = line_end_offset(&self.buf, self.pos);
+        if end == self.buf.len() {
+            return false;
+        }
+        let start = line_start_offset(&self.buf, self.pos);
+        let col = self.buf[start..self.pos].chars().count();
+        let next_start = end + 1;
+        let next_end = line_end_offset(&self.buf, next_start);
+        self.pos = self.buf[next_start..next_end]
+            .char_indices()
+            .nth(col)
+            .map_or(next_end, |(i, _)| next_start + i);
+        self.last_action_kill = false;
+        self.last_insert_time = None;
+        true
+    }
+
     /// **按词左移**（pi `tui.editor.cursorWordLeft` / `findWordBackward`）：
     /// 先跳过空白，再整块跳过「词」或「标点 Run」。返回是否真的移动了。
     pub fn word_left(&mut self) -> bool {
@@ -652,6 +693,44 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **业主诉求④（2026-10-28）**：跨行光标移动（Ctrl+J 多行输入后 ↑/↓）。
+    ///
+    /// 判据：列按**字符数**保持（CJK 宽度不参与——纯文本行编辑）；短行落其行尾；
+    /// 顶行 ↑ / 末行 ↓ ⇒ `false`（调用方回落历史/滚动）；单行 ⇒ 恒 `false`。
+    #[test]
+    fn line_editor_cursor_line_up_down() {
+        let mut e = LineEditor::new();
+        e.set_text("第一行甲乙\n第二行\n丙");
+        e.end(); // 落末行行尾
+        // 末行按 ↓ ⇒ false（会话层回落历史/滚动）。
+        assert!(!e.line_down());
+        // ↑ ⇒ 上一行同列（末行 col=1 ⇒ 「第二行」第 1 字符后）。
+        assert!(e.line_up());
+        assert_eq!(e.pos(), "第一行甲乙\n第".len());
+        // 再 ↑ ⇒ 顶行同列（col=1 ⇒ 第 1 字符后）。
+        assert!(e.line_up());
+        assert_eq!(e.pos(), "第".len());
+        // 顶行再 ↑ ⇒ false。
+        assert!(!e.line_up());
+        // ↓⇒↓ 回到末行；顶行 col=1，丙行只有 1 字符 ⇒ 落行尾。
+        assert!(e.line_down());
+        assert_eq!(e.pos(), "第一行甲乙\n第".len());
+        assert!(e.line_down());
+        assert_eq!(e.pos(), e.text().len());
+        // 单行输入：两个方向都 false。
+        let mut s = LineEditor::new();
+        s.set_text("单行");
+        assert!(!s.line_up());
+        assert!(!s.line_down());
+        // 移动不改文本。
+        let mut m = LineEditor::new();
+        m.set_text("甲\n乙");
+        m.end();
+        let before = m.text().to_string();
+        let _ = m.line_up();
+        assert_eq!(m.text(), before, "移动只改光标不改缓冲");
+    }
 
     /// 字符入缓冲、Backspace 出缓冲、Enter 提交（CJK 逐字）。
     #[test]

@@ -349,6 +349,34 @@ fn seg_sgr(kind: ExtraKind) -> String {
     }
 }
 
+/// 给调用行首的**工具名 token** 上 **accent** 色（业主诉求③）：`fs_read`、`search_grep`
+/// 这些名字从参数文本里挑出来，扫一眼就知道**调了什么**。
+///
+/// `call_text` 骨架保证「名称在首」（pi `renderCall` 同构）；`bash` 的首 token 是
+/// `$`（pi `$ cmd`）——一并高亮，`$` 就是 shell 调用的身份标识。
+///
+/// 实现 = **内嵌**转义序列（不是拆段）：`wrap_ansi` 对序列整体跟随、不占列（见
+/// `markdown.rs`），同行双色不会破坏折行与列宽计算。收尾补发 Title SGR
+/// （`\u{1b}[39m` 会把前景一并掐掉，必须回发 Title 色而非默认色）。
+/// 禁色/缺 token 档 `tok_fg` 返回空 ⇒ 原样返回（NO_COLOR 零回退红线）。
+#[must_use]
+fn accent_tool_name(head: &str, title_sgr: &str) -> String {
+    let accent = crate::tui_style::tok_fg("accent");
+    if accent.is_empty() || title_sgr.is_empty() {
+        return head.to_string();
+    }
+    // 首个空格前 = 工具名 token（`call_text` 骨架保证名称在前）。
+    let cut = head.find(' ').unwrap_or(head.len());
+    if cut == 0 {
+        return head.to_string();
+    }
+    format!(
+        "\u{1b}[{accent}m{}\u{1b}[{title_sgr}m{}",
+        &head[..cut],
+        &head[cut..]
+    )
+}
+
 /// 渲染完整工具块（多行，行级背景铺满 + 左侧 1 空格缩进）。
 ///
 /// `out = None` ⇒ 执行中（`toolPendingBg`）。`width` = 终端列；每行可见宽度
@@ -385,6 +413,11 @@ pub fn render_block(
         ));
     }
     let mut segs: Vec<(ExtraKind, String)> = vec![(ExtraKind::Title, head)];
+    // 业主诉求③：调用行首 token（工具名 / `$`）用 accent 挑出来；仅启用色态时生效。
+    if crate::tui_style::enabled() {
+        let title_sgr = seg_sgr(ExtraKind::Title);
+        segs[0].1 = accent_tool_name(&segs[0].1, &title_sgr);
+    }
     for (l, k) in args_extra(name, args) {
         segs.push((k, l));
     }
@@ -453,6 +486,45 @@ mod tests {
     fn unmark(l: &str) -> &str {
         l.strip_prefix(soxbot_shell_tui::render::TOOL_MARK)
             .unwrap_or(l)
+    }
+
+    /// **业主诉求③（2026-10-28）**：调用行首 token（工具名）用 `accent` 高亮；
+    /// NO_COLOR 降级原样（零回退红线）；accent 内嵌不破坏列宽收敛。
+    #[test]
+    fn tui4_tool_name_accent_highlight() {
+        let _g = crate::tui_style::test_lock_globals();
+        // 降级态（默认）：无任何转义码。
+        crate::tui_style::set_enabled(false);
+        let plain = render_block("fs_read", &json!({"path": "a"}), None, 40, false, None, None);
+        assert!(!plain.contains('\u{1b}'), "NO_COLOR 零回退：{plain:?}");
+
+        // 启用 + truecolor：`fs_read` 段用 accent、参数段回 Title 色。
+        crate::tui_style::set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let accent = crate::tui_style::tok_fg("accent");
+        assert!(!accent.is_empty(), "dark 主题必须有 accent token");
+        let colored =
+            render_block("fs_read", &json!({"path": "src/a.rs"}), None, 40, false, None, None);
+        let title_sgr = format!("1;{}", crate::tui_style::tok_fg("toolTitle"));
+        assert!(
+            colored.contains(&format!("\u{1b}[{accent}mfs_read\u{1b}[{title_sgr}m src/a.rs")),
+            "工具名 accent + 参数回 Title：{colored:?}"
+        );
+        // `$ cmd`（bash）同样高亮首 token `$`。
+        let bash = render_block("bash", &json!({"command": "pwd"}), None, 40, false, None, None);
+        assert!(
+            bash.contains(&format!("\u{1b}[{accent}m$\u{1b}[{title_sgr}m pwd")),
+            "$ 前缀 accent：{bash:?}"
+        );
+        // 列宽收敛不被内嵌码破坏（折行按可见列）。
+        for l in bash.split('\n') {
+            assert!(
+                soxbot_shell_tui::render::visible_cols(unmark(l)) <= 39,
+                "{l:?}"
+            );
+        }
+        crate::tui_style::set_enabled(false);
     }
 
     /// 调用行：逐工具摘要照 pi 表（表驱动）。
