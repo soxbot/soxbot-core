@@ -692,7 +692,7 @@ else
   ko "$CASE 判定函数抽取失败（classify-change.sh 缺 gates_for_path 定义，负例驱动不可信）"
 fi
 # (i) scripts/** ⇒ 判定串必含 negative（TC-M1-2）
-m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'scripts/gate.sh')" 2>/dev/null)"
+m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'scripts/gate.sh'" 2>/dev/null)"
 case " ${m1_out} " in
 *" negative "*)
   ok "$CASE (i) scripts/** ⇒ gates 含 negative（实得 [$m1_out]）" ;;
@@ -700,7 +700,7 @@ case " ${m1_out} " in
   ko "$CASE (i) scripts/** 的 gates 不含 negative（实得 [$m1_out]；AC-1 触发面收窄回归）" ;;
 esac
 # (ii) crates/** ⇒ 判定串不得含 negative（TC-M1-1）
-m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'crates/core/src/foo.rs')" 2>/dev/null)"
+m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'crates/core/src/foo.rs'" 2>/dev/null)"
 case " ${m1_out} " in
 *" negative "*)
   ko "$CASE (ii) crates/** 的 gates 竟含 negative（实得 [$m1_out]；AC-1 收窄失效）" ;;
@@ -708,7 +708,7 @@ case " ${m1_out} " in
   ok "$CASE (ii) crates/** ⇒ gates 不含 negative（实得 [$m1_out]）" ;;
 esac
 # (iii) 反向对照（判据有鉴别力）：纯文档面 ⇒ gates 为空（negative/unit 均不在）
-m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'docs/design/README.md')" 2>/dev/null)"
+m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'docs/design/README.md'" 2>/dev/null)"
 if [ -z "$m1_out" ]; then
   ok "$CASE (iii) 纯文档面 ⇒ gates 为空（negative/unit 均不在 ⇒ 判据有鉴别力）"
 else
@@ -723,7 +723,7 @@ fi
 sed 's|scripts/\*) acc="${acc} locale-robust negative" ;;|scripts/*) acc="${acc} locale-robust" ;;|' \
   "$gpf_fn" >"${gpf_fn}.mut"
 if ! grep -q 'locale-robust negative' "${gpf_fn}.mut"; then
-  m1_out="$(sh -c ". '${gpf_fn}.mut'; gates_for_path 'scripts/gate.sh')" 2>/dev/null)"
+  m1_out="$(sh -c ". '${gpf_fn}.mut'; gates_for_path 'scripts/gate.sh'" 2>/dev/null)"
   case " ${m1_out} " in
   *" negative "*)
     ko "$CASE (iv) 变异后 scripts/** 仍含 negative（变异未生效，TC-M1-3 无从证明）" ;;
