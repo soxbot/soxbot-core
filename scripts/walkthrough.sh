@@ -44,7 +44,7 @@ fi
 # ── 1. 渲染画廊（静态底稿）──
 if [ "$GALLERY" = 1 ]; then
   printf '\n\033[1m① 渲染画廊（静态底稿；翻页用空格/q）\033[0m\n'
-  OUT="$(mktemp /tmp/soxbot-gallery-XXXX.txt)"
+  OUT="$(mktemp /tmp/soxbot-gallery-XXXXXX)"
   "$BIN" --render-gallery $COLOR > "$OUT" || exit 1
   NO_COLOR=1 "$BIN" --render-gallery > "${OUT}.nc" || exit 1
   if cmp -s "$OUT" "${OUT}.nc"; then
@@ -95,7 +95,7 @@ if [ "$REAL" = 1 ]; then
   exit 0
 fi
 
-TMP="$(mktemp -d /tmp/soxbot-walk-XXXX)"
+TMP="$(mktemp -d /tmp/soxbot-walk-XXXXXX)"
 MOCK_PID=""
 cleanup() {
   [ -n "$MOCK_PID" ] && kill "$MOCK_PID" 2>/dev/null
