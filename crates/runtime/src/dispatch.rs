@@ -234,7 +234,6 @@ mod tests {
 
     use super::*;
     use soxbot_protocol::v1::{RunStateChanged, RunStatus, Warning};
-    use std::time::Instant;
 
     fn event_warning(text: &str) -> Envelope {
         Envelope {
@@ -332,23 +331,17 @@ mod tests {
     // ── T5（#101 AC-6/F7）：有界背压 ──
 
     /// TC-C6-1（#101 AC-6）：慢消费者（不读）⇒ drop-oldest 保最新 + 丢弃计数 +
-    /// **发布端永不阻塞**（F7 量化：单次发布 < 5ms）+ 排水后最新事件可达。
+    /// 排水后最新事件可达（F7 发布端不被拖垮的**计时半边**已迁
+    /// `tests/budget_wallclock.rs`，#170-M3——unit 不承担墙钟断言）。
     #[tokio::test]
     async fn tc_c6_1_drop_oldest_slow_consumer() {
         let bus = EventBus::with_backpressure(4, BackpressurePolicy::DropOldest);
         assert_eq!(bus.capacity(), 4);
         let mut rx = bus.attach();
-        let t0 = Instant::now();
         for i in 0..50 {
             bus.publish(event_state_changed(&format!("run-{i}")))
                 .expect("发布");
         }
-        let elapsed = t0.elapsed();
-        // F7：慢消费者在场 ⇒ 发布端不被拖垮（50 次 ≪ 5ms/次）。
-        assert!(
-            elapsed < std::time::Duration::from_millis(250),
-            "{elapsed:?}"
-        );
         // AC-6：丢弃可观测（50 发：通道 4 + ring 4 ⇒ 丢 42）。
         assert_eq!(bus.dropped_events(), 42, "丢弃计数");
         assert_eq!(bus.disconnect_count(), 0, "drop-oldest 不断开");

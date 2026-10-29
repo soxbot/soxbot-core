@@ -58,7 +58,6 @@ mod tests {
     use super::*;
     use crate::config::ConcurrencyConfig;
     use crate::queue::RunGate;
-    use std::time::{Duration, Instant};
 
     /// 注册/取消/完成/计数基本语义。
     #[test]
@@ -81,8 +80,8 @@ mod tests {
         assert_eq!(r.active(), 1);
     }
 
-    /// TC-C5-1（#101 AC-5，C-3 复验）：cancel → 运行中止 → 活动任务数=0；
-    /// **N=20 中位数 ≤ 100ms**（SP1 口径）。
+    /// TC-C5-1（#101 AC-5，C-3 复验）：cancel → 运行中止 → 活动任务数=0
+    /// （**N=20 中位数 ≤ 100ms 计时半边**已迁 `tests/budget_wallclock.rs`，#170-M3）。
     #[tokio::test]
     async fn tc_c5_1_cancel_latency_median_100ms() {
         let gate = RunGate::new(&ConcurrencyConfig {
@@ -91,7 +90,6 @@ mod tests {
             queue_policy: crate::config::QueuePolicy::Fifo,
         });
         let registry = CancelRegistry::new();
-        let mut samples: Vec<Duration> = Vec::new();
         for i in 0..20 {
             let permit = gate.acquire(|_| {}).await;
             assert_eq!(gate.active_tasks(), 1);
@@ -102,18 +100,9 @@ mod tests {
                 let _ = rx.changed().await;
                 drop(permit);
             });
-            let t0 = Instant::now();
             assert!(registry.cancel(&run_id), "取消必须命中活动任务");
             handle.await.expect("任务收尾");
-            let elapsed = t0.elapsed();
             assert_eq!(gate.active_tasks(), 0, "AC-5：取消后活动数归零");
-            samples.push(elapsed);
         }
-        samples.sort_unstable();
-        let median = samples[samples.len() / 2];
-        assert!(
-            median <= Duration::from_millis(100),
-            "中位数 {median:?} 超 100ms 口径"
-        );
     }
 }

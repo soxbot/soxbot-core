@@ -39,7 +39,10 @@ fn median(samples: &mut [Duration]) -> Duration {
 }
 
 /// TC-AC2（首事件，§4.11）：N=20 丢前 2 ⇒ 中位数 < 30ms。
+/// #170-M3：真性能预算墙钟上界 ⇒ 迁 perf 门禁（`#[ignore]`；unit 不再承担计时断言）。
+/// 执行：`scripts/perf.sh`（快路径 `--include-ignored` 纳入）。
 #[tokio::test]
+#[ignore = "#170-M3 性能预算墙钟：scripts/perf.sh 快路径 --include-ignored 纳入，不进每轮 unit"]
 async fn first_event_latency_median_under_30ms() {
     const N: usize = 20;
     let mut samples: Vec<Duration> = Vec::with_capacity(N);
@@ -96,7 +99,10 @@ async fn throughput_1000_events_zero_loss() {
 }
 
 /// TC-AC2（取消时效，§4.11）：N=20 ⇒ 中位数 ≤ 100ms 且 active=0。
+/// #170-M3：同上迁 perf 门禁（结构断言 active/queued=0 的覆盖由
+/// `cancel.rs` unit 与 `queue.rs` unit 承接）。
 #[tokio::test]
+#[ignore = "#170-M3 性能预算墙钟：scripts/perf.sh 快路径 --include-ignored 纳入，不进每轮 unit"]
 async fn cancel_latency_median_under_100ms_and_zero_active() {
     const N: usize = 20;
     let cfg = ConcurrencyConfig {
