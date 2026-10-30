@@ -249,6 +249,7 @@ flowchart LR
 - **第一半（`d4687c0`，A 类迁出）**：A1/A2 `measure_s4_11.rs` 原位 `#[ignore]`；A3/A4 计时半边迁新 `crates/runtime/tests/budget_wallclock.rs`（结构断言留守 unit）；`perf.sh` 快路径补 `--include-ignored` + `perf_guard()` passed 计数防呆（0 用例/漏迁 fail-closed）；`bench/README.md` 落位表同步。五门复跑绿（ci-check/i18n/locale-robust/unit/coverage）。
 - **第二半（`8ccf022`，B 类豁免登记 + TC-M3 机械判据）**：B 类 12 处豁免留 unit（业主批准）；登记真源 = `gate-judgment-audit.md` §9（10 fn/12 断言：B2–B10 行为契约 + B12 + `DONE_ACK_WINDOW` 常量边界 2 处；常量边界与真墙钟机械判别子同形态，一并登记）；TC-M3 组落 negative-tests.sh：内嵌词法级 perl 抽取器（测试函数 × assert 块平衡括号 × 字符串/turbofish 剥离 × raw string 掩码）扫描 `crates/**`，实测面 vs §9 逐项 diff 相等 + 合成探针 1/0/0 防恒真；ignore 排除面（A1–A4/B1/B11）由扫描器 IGNORED 语义机械保证。审计表漂移第 24 次同批回写（N 1436→1444），并补 `d4687c0` 漏改的 §3/§4 行。
 - **TC-M3-1 判据口径（业主裁定落地）**：AC-4 原文「unit 时间阈值命中数=0」与 B 类豁免不能同时字面成立 ⇒ 口径改为「unit 面时间不等式断言**实测面 == 登记面**逐项相等」（与 TC-G-1「表==实测」同构）：新增计时断言不登记即红（单向通道闭合），登记面为唯一真源。
+- **首跑处置（negative 全量 628s，207/1/0，唯一红 = TC-M3 自身）**：登记面口径缺陷——登记抽取只取 `n=` 断言行而实测面含 IGNORED 行 ⇒ diff 永不相等；连带发现扫描器 IGNORED 发射过宽（所有 ignore 测试入面）。修复：发射收窄为「ignore 且含 Duration 不等式断言」（非计时 ignore 不入面）+ IGNORED 排除面**同表登记**（§9 补 6 行：A×4/B1/B11，与断言面逐项 diff，摘除 ignore 即双向钉死）+ 登记抽取改合并单次 sort。REG==LIVE 精确相等 16 项。
 - **AC-5 状态**：30 轮全量两次后台中断（9/30、TC-AC3-2 自证行处），不计通过口径；M3 面落定后统一重测。
 
 ## 9. 会话记录
@@ -256,7 +257,7 @@ flowchart LR
 - 2026-10-27：立案（业主批准）。
 - 2026-10-28：M2 判据与收口（`cd20d53`/`b2b61c0`）。
 - 2026-10-29：R4 补账（`1525a32`）——fastlane 补记立案/M2 两批 + §8 Checklist 按事实回写；M1 收尾 TC-M1-1..3 落地（`fc4bdc2`/`5bd0e8b`，negative 207/0/0）。
-- 2026-10-29：M3 两半落地（`d4687c0`/`8ccf022`）——A 类迁 perf + B 类豁免登记 + TC-M3 机械判据；TC-M3-1 口径按业主裁定落地；审计表第 24 次回写；negative 全量复跑进行中。
+- 2026-10-29：M3 两半落地（`d4687c0`/`8ccf022`）——A 类迁 perf + B 类豁免登记 + TC-M3 机械判据；TC-M3-1 口径按业主裁定落地；审计表第 24 次回写；negative 全量复跑 628s 207/1/0，TC-M3 登记面口径缺陷后手修复（排除面同表登记），复跑确认中。
 
 ## 10. 下一步（按依赖顺序）
 

@@ -741,7 +741,7 @@ printf '\n===== %s =====\n' "$CASE"
 M3_DOC="${ROOT_DIR}/docs/agents/gate-judgment-audit.md"
 M3_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-m3.XXXXXX")"
 # 词法级抽取器（cfg(test) 测试函数 × assert 块平衡括号 × Duration × 不等式判别子；
-# 字符串字面量/turbofish 剥离；raw string 掩码；#[ignore] ⇒ IGNORED 排除面）
+# 字符串字面量/turbofish 剥离；raw string 掩码；#[ignore] 且含 Duration 断言 ⇒ IGNORED 排除面（非计时 ignore 不入面）
 cat > "${M3_T}/scan.pl" <<'PL'
 use strict; use warnings;
 sub mask {
@@ -787,7 +787,7 @@ for my $f (@ARGV) {
       $blk=~s/"(?:[^"\\]|\\.)*"//g; $blk=~s/::<[^<>]*>//g;
       if($blk=~/Duration/ && $blk=~/(?<![<>=!])(<=|>=)|(?<![<>=!-])<(?![<=])|(?<![<>=!-])>(?![>=])/){ $hits++; }
     }
-    $out{$fn}= $ign ? "IGNORED" : "n=$hits" if $ign || $hits;
+    if ($hits) { $out{$fn}= $ign ? "IGNORED" : "n=$hits"; }
   }
   printf "%s %s %s\n",$f,$_, $out{$_} for sort keys %out;
 }
@@ -819,15 +819,15 @@ EOF
 m3_p1="$(perl "${M3_T}/scan.pl" "${M3P1}" 2>/dev/null | grep -c 'n=' || true)"
 m3_p2="$(perl "${M3_T}/scan.pl" "${M3P2}" 2>/dev/null | grep -c 'n=' || true)"
 m3_p3="$(perl "${M3_T}/scan.pl" "${M3P3}" 2>/dev/null | grep -c 'n=' || true)"
-# (i) 实测面（$WT 工作树 crates/**，相对路径）== 登记面（gate-judgment-audit.md §9 真源，逐项 diff）
+# (i) 实测面（$WT 工作树 crates/**，相对路径）== 登记面（gate-judgment-audit.md §9 真源：n= 断言面 + IGNORED 排除面，逐项 diff）
 m3_live="$(cd "${WT}" && find crates -name '*.rs' -print0 | xargs -0 perl "${M3_T}/scan.pl" 2>/dev/null | LC_ALL=C sort)"
 m3_live_n="$(printf '%s\n' "${m3_live}" | LC_ALL=C grep -c . || true)"
-m3_reg="$(sed -n 's/^| `\(crates\/[^`]* n=[0-9][0-9]*\)` |.*/\1/p' "${M3_DOC}" | LC_ALL=C sort)"
+m3_reg="$({ sed -n 's/^| `\(crates\/[^`]* n=[0-9][0-9]*\)` |.*/\1/p' "${M3_DOC}"; sed -n 's/^| `\(crates\/[^`]* IGNORED\)` |.*/\1/p' "${M3_DOC}"; } | LC_ALL=C sort)"
 m3_reg_n="$(printf '%s\n' "${m3_reg}" | LC_ALL=C grep -c . || true)"
 printf '        · 登记面 %s 项 vs 实测面 %s 项 ｜ 合成探针 p1/p2/p3 = %s/%s/%s（期望 1/0/0）\n' "${m3_reg_n}" "${m3_live_n}" "${m3_p1}" "${m3_p2}" "${m3_p3}"
 if [ "${m3_reg_n}" -ge 1 ] && [ "${m3_reg}" = "${m3_live}" ] &&
   [ "${m3_p1}" = "1" ] && [ "${m3_p2}" = "0" ] && [ "${m3_p3}" = "0" ]; then
-  ok "${CASE}：**unit 面时间不等式断言面 == 登记表逐项相等**（${m3_reg_n} 项：B 类行为契约 + B12 + 常量边界 2 处）；**ignore 排除面正确**（A 类 ×4、B1、B11 不在实测面）；合成探针 1/0/0 ⇒ 判据**非恒真**"
+  ok "${CASE}：**unit 面时间不等式断言面 + ignore 排除面 == 登记表逐项相等**（${m3_reg_n} 项：断言面 + IGNORED 排除面——排除面机械可见，摘除 ignore 即红）；合成探针 1/0/0 ⇒ 判据**非恒真"
 else
   ko "${CASE} 失败 → 登记[${m3_reg}] vs 实测[${m3_live}] ｜ 探针 p1/p2/p3=${m3_p1}/${m3_p2}/${m3_p3}（新增计时断言未登记 / ignore 误吸 / eq 误报 → 改登记表或修判据）"
 fi

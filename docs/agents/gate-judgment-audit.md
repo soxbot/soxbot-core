@@ -208,8 +208,9 @@ scripts/negative-tests.sh:4097:…D1 行首 test / D2 (( )) / D3 until…  ← F
 > 字符串字面量/turbofish 剥离、raw string 掩码）。**实测面（crates/** 工作树扫描）必须与本表
 > 逐项相等**——新增计时断言不登记即红（单向通道闭合）；行以 `file fn n=N` 锚定（fn 名不随行号漂移）。
 >
-> **ignore 排除面（不在本表，仅登记于 Issue #170）**：A 类 ×4（`measure_s4_11.rs` 两测、
-> `budget_wallclock.rs` 两测，perf 门禁执行）、B1（`throughput_30s.rs`）、B11（`net_tools.rs tc_c1_4`）。
+> **IGNORED 排除面（与断言面同表逐项比对）**：扫描器语义 = `#[ignore]` **且含 Duration 不等式断言**
+> （非计时 ignore 测试不入面）；A 类 ×4（`measure_s4_11.rs` 两测、`budget_wallclock.rs` 两测，perf 门禁执行）、
+> B1（`throughput_30s.rs`，perf `--full` 执行）、B11（`net_tools.rs tc_c1_4`，真网门禁执行）。摘除 ignore ⇒ IGNORED 行变 `n=` 行，双向钉死。
 
 | 登记项（抽取器行格式） | 归类与理由 |
 | ------ | ------ |
@@ -222,7 +223,13 @@ scripts/negative-tests.sh:4097:…D1 行首 test / D2 (( )) / D3 until…  ← F
 | `crates/core/src/provider/client.rs tc_ac11a_1_total_budget_timeout n=1` | B6 行为契约（总预算超时 `≥250ms`） |
 | `crates/core/src/tools/bash_tool.rs p0_4_per_call_timeout_overrides_config n=1` | B7 行为契约（单调用超时覆盖 `<20s`，#174 核心守卫） |
 | `crates/core/src/tools/bash_tool.rs p0_5_cancel_terminates_child n=1` | B8 行为契约（取消终止子进程 `<30s`，#174 核心守卫） |
+| `crates/core/src/tools/net_tools.rs tc_c1_4_offline_negative IGNORED` | B11 行为契约（真网 `<15s`；`#[ignore]` 真网门禁执行） |
 | `crates/core/src/tools/proc.rs recv_with_deadline_bounds_wait n=1` | B10 行为契约（deadline 截断等待 `≥50ms`） |
+| `crates/runtime/tests/budget_wallclock.rs tc_c5_1_cancel_release_wallclock IGNORED` | A4 计时半边（取消释放中位 `≤100ms`，perf 门禁执行） |
+| `crates/runtime/tests/budget_wallclock.rs tc_c6_1_publish_overhead_wallclock IGNORED` | A3 计时半边（50 发发布 `<250ms`，perf 门禁执行） |
+| `crates/runtime/tests/measure_s4_11.rs cancel_latency_median_under_100ms_and_zero_active IGNORED` | A2（取消时效中位 `≤100ms`，perf 门禁执行） |
+| `crates/runtime/tests/measure_s4_11.rs first_event_latency_median_under_30ms IGNORED` | A1（首事件中位 `<30ms`，perf 门禁执行） |
+| `crates/runtime/tests/throughput_30s.rs throughput_30s_full_sample_zero_loss IGNORED` | B1 行为契约（30s 吞吐结构性 `≥29s`，perf `--full` 执行） |
 
-> 登记面 **10 fn / 12 断言**（2026-10-29 #170 M3 现测）。口径：行为契约计时断言豁免留在 unit
+> 断言面 **10 fn / 12 断言** + 排除面 **6 测试（IGNORED）**（2026-10-29 #170 M3 现测）。口径：行为契约计时断言豁免留在 unit
 > （业主批准，2026-10-29）；常量边界与真墙钟同形态（`Duration` 不等式），机械判别子不分 ⇒ 一并登记。
