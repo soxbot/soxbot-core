@@ -735,6 +735,104 @@ else
 fi
 reset_worktree
 
+# ============================================================ TC-M3（Issue #170 AC-4）
+CASE="TC-M3（AC-4：unit 面时间不等式断言 == 登记表逐项相等；ignore 排除面正确；合成探针防恒真）"
+printf '\n===== %s =====\n' "$CASE"
+M3_DOC="${ROOT_DIR}/docs/agents/gate-judgment-audit.md"
+M3_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-m3.XXXXXX")"
+# 词法级抽取器（cfg(test) 测试函数 × assert 块平衡括号 × Duration × 不等式判别子；
+# 字符串字面量/turbofish 剥离；raw string 掩码；#[ignore] ⇒ IGNORED 排除面）
+cat > "${M3_T}/scan.pl" <<'PL'
+use strict; use warnings;
+sub mask {
+  my $t=shift; my $n=length $t; my @m=(1)x($n+1); my $i=0;
+  while($i<$n){ my $c=substr($t,$i,1);
+    if($c eq 'r' && ($i==0 || substr($t,$i-1,1)!~ /[A-Za-z0-9_]/) && substr($t,$i)=~/^r(#+)"/){
+      my $h=$1; my $cl=index($t,"\"$h",$i+length($h)+2);
+      if($cl>0){ $m[$_]=0 for $i..$cl+length($h); $i=$cl+1+length($h); next; } }
+    if($c eq '"'){ $m[$i++]=0;
+      while($i<$n){ my $d=substr($t,$i,1);
+        if($d eq '\\'){$m[$i]=0;$m[$i+1]=0;$i+=2;next;}
+        $m[$i++]=0; last if $d eq '"'; } next; }
+    if($c eq '/' && $i+1<$n && substr($t,$i+1,1) eq '/'){ my $j=index($t,"\n",$i); $j=$n if $j<0; $m[$_]=0 for $i..$j-1; $i=$j; next; }
+    if($c eq '/' && $i+1<$n && substr($t,$i+1,1) eq '*'){ my $j=index($t,'*/',$i+2); $j=$n-2 if $j<0; $m[$_]=0 for $i..$j+1; $i=$j+2; next; }
+    if($c eq "'"){ my $j=$i+1;
+      if($j<$n && substr($t,$j,1) eq '\\'){ $j+=2;
+        if($j>0 && substr($t,$j-1,1) eq 'u' && $j<$n && substr($t,$j,1) eq '{'){ my $cb=index($t,'}',$j); $j=$cb+1 if $cb>0; } }
+      else { $j+=1; }
+      if($j<$n && substr($t,$j,1) eq "'"){ $m[$_]=0 for $i..$j; $i=$j+1; next; }
+      $i++; next; }
+    $i++; }
+  return \@m;
+}
+for my $f (@ARGV) {
+  open my $fh,'<',$f or next; local $/; my $t=<$fh>; close $fh;
+  my $n=length $t; my $m=mask($t);
+  my %out;
+  while($t=~/\#\[(?:tokio::)?test\b/g){
+    my $a=$-[0]; next unless $m->[$a];
+    my $ls=$a; while($ls>0){ my $ps=($ls<=1)?-1:rindex($t,"\n",$ls-1); my $pl=substr($t,$ps+1,$ls-$ps-1); last unless $pl=~/^[ \t]*\#\[/; $ls=$ps+1; }
+    substr($t,$a)=~/\bfn\s+(\w+)/ or next;
+    my ($fo,$fn)=($a+$-[0],$1);
+    my $ign=(substr($t,$ls,$fo-$ls)=~/\bignore\b/)?1:0;
+    my $j=$fo; $j++ while $j<$n && !($m->[$j] && substr($t,$j,1) eq '{');
+    my $d=1; my $s=++$j;
+    while($j<$n && $d>0){ if($m->[$j]){ my $ch=substr($t,$j,1); $d++ if $ch eq '{'; $d-- if $ch eq '}'; } $j++; }
+    my $body=substr($t,$s,$j-1-$s);
+    my $hits=0;
+    while($body=~/assert(?:_eq|_ne)?\s*!\s*\(/g){
+      my $p=$s+$+[0]-1; my $dp=1; my $k=$p+1; my $blk='';
+      while($k<$n && $dp>0){ my $ch=substr($t,$k,1); $blk.=$ch;
+        if($m->[$k]){ $dp++ if $ch eq '('; $dp-- if $ch eq ')'; } $k++; }
+      $blk=~s/"(?:[^"\\]|\\.)*"//g; $blk=~s/::<[^<>]*>//g;
+      if($blk=~/Duration/ && $blk=~/(?<![<>=!])(<=|>=)|(?<![<>=!-])<(?![<=])|(?<![<>=!-])>(?![>=])/){ $hits++; }
+    }
+    $out{$fn}= $ign ? "IGNORED" : "n=$hits" if $ign || $hits;
+  }
+  printf "%s %s %s\n",$f,$_, $out{$_} for sort keys %out;
+}
+PL
+# (iii) 合成探针（非恒真对照）：真命中=1 / ignore 排除=0 / eq 形态=0
+M3P1="${M3_T}/m3p1.rs"; M3P2="${M3_T}/m3p2.rs"; M3P3="${M3_T}/m3p3.rs"
+cat > "${M3P1}" <<'EOF'
+#[test]
+fn m3_probe_true_hit() {
+    let el = std::time::Duration::from_millis(3);
+    assert!(el < std::time::Duration::from_millis(10), "p1 真命中");
+}
+EOF
+cat > "${M3P2}" <<'EOF'
+#[test]
+#[ignore = "m3 探针：ignore 排除面"]
+fn m3_probe_ignored() {
+    let el = std::time::Duration::from_millis(3);
+    assert!(el < std::time::Duration::from_millis(10), "p2 ignore 应排除");
+}
+EOF
+cat > "${M3P3}" <<'EOF'
+#[test]
+fn m3_probe_eq_shape() {
+    let c = std::time::Duration::from_millis(5);
+    assert_eq!(c, std::time::Duration::from_millis(5), "p3 等式形态不计");
+}
+EOF
+m3_p1="$(perl "${M3_T}/scan.pl" "${M3P1}" 2>/dev/null | grep -c 'n=' || true)"
+m3_p2="$(perl "${M3_T}/scan.pl" "${M3P2}" 2>/dev/null | grep -c 'n=' || true)"
+m3_p3="$(perl "${M3_T}/scan.pl" "${M3P3}" 2>/dev/null | grep -c 'n=' || true)"
+# (i) 实测面（$WT 工作树 crates/**，相对路径）== 登记面（gate-judgment-audit.md §9 真源，逐项 diff）
+m3_live="$(cd "${WT}" && find crates -name '*.rs' -print0 | xargs -0 perl "${M3_T}/scan.pl" 2>/dev/null | LC_ALL=C sort)"
+m3_live_n="$(printf '%s\n' "${m3_live}" | LC_ALL=C grep -c . || true)"
+m3_reg="$(sed -n 's/^| `\(crates\/[^`]* n=[0-9][0-9]*\)` |.*/\1/p' "${M3_DOC}" | LC_ALL=C sort)"
+m3_reg_n="$(printf '%s\n' "${m3_reg}" | LC_ALL=C grep -c . || true)"
+printf '        · 登记面 %s 项 vs 实测面 %s 项 ｜ 合成探针 p1/p2/p3 = %s/%s/%s（期望 1/0/0）\n' "${m3_reg_n}" "${m3_live_n}" "${m3_p1}" "${m3_p2}" "${m3_p3}"
+if [ "${m3_reg_n}" -ge 1 ] && [ "${m3_reg}" = "${m3_live}" ] &&
+  [ "${m3_p1}" = "1" ] && [ "${m3_p2}" = "0" ] && [ "${m3_p3}" = "0" ]; then
+  ok "${CASE}：**unit 面时间不等式断言面 == 登记表逐项相等**（${m3_reg_n} 项：B 类行为契约 + B12 + 常量边界 2 处）；**ignore 排除面正确**（A 类 ×4、B1、B11 不在实测面）；合成探针 1/0/0 ⇒ 判据**非恒真**"
+else
+  ko "${CASE} 失败 → 登记[${m3_reg}] vs 实测[${m3_live}] ｜ 探针 p1/p2/p3=${m3_p1}/${m3_p2}/${m3_p3}（新增计时断言未登记 / ignore 误吸 / eq 误报 → 改登记表或修判据）"
+fi
+rm -rf "${M3_T}" 2>/dev/null || true
+printf '用例：TC-M3（Issue #170 AC-4：unit 面时间不等式断言面 == 登记表逐项相等（新增未登记即红，单向通道闭合）；ignore 排除面正确；合成探针非恒真）\n'
 # ============================================================ TC-T1-17（负向）
 CASE="TC-T1-17"
 printf '\n===== %s：注入失败的 conformance 用例 → gate.sh conformance 必须非零；恢复后归零 =====\n' "$CASE"
