@@ -269,10 +269,19 @@ flowchart LR
 - TC-M5-1/2 落地（`registry.rs` 测试模块）：M5_ROWS 契约矩阵 14 行 ×（合法参数到达工具体：Ok / 业务 fail-closed kind——fetch/web NET_OFF⇒NetDisabled、git 非 repo⇒GitNotRepo、bash_bg 注册即返 task_id、skill 真接线返回全文）×（非法参数 `{}` ⇒ 解析层 InvalidParams 拦截）；判据一 = `tool_names()` 真源逐行核对（**新工具注册而矩阵无行 ⇒ 红**，AC-8 注册表自动驱动）；判据二 = 14 行两格全实证。TC-M5-2 变异验证（注入合成名⇒恰好点名；挖 `web` 行真变异实测红，恢复绿）。
 - 门禁：ci-check / i18n（303==303）/ locale-robust（5/0/27）/ unit（1467 passed）/ 审计计数 1444 不变（Rust 行）全绿。
 
+### M6（2026-10-31，`65770dd`+`345885b`+`398892a`）
+
+- **AC-9 口径裁定（沿 issue-67/frame.rs 先例，业主已接受同判）**：字面口径（`#[global_allocator]` 计数分配器）在本仓二次不可实施——workspace `unsafe_code = "forbid"` 不可被 allow 覆盖。替代口径 = **容器账本**：文档 `cached_all_lines` + per-block `block_caches[].lines` + `RowCache.lines` 三处容器的 capacity 总账，判据「账本 ≤ 8×内容字符数 + 常数」∝ 内容、与帧数无关（按实例计数，无需单线程，强于原口径）；泄漏正对照（TC-M6-2）忠实保留。
+- TC-M6-1：同内容悬殊帧数两路径（16+8 帧 vs 4+200 帧）账本一致有界 + 稳态 30 空闲帧增量 == 0 + per-block 缓存条目数 == 块数（AC-9「末 K 轮增量 ≈ 0 + 尺寸有界」的机械形态）。
+- TC-M6-2：注入 `cached_all_lines` 倍增膨胀（「extend 而非 clear+extend」缺陷形态）⇒ 判据必红（`should_panic` 实证）——「注入泄漏 ⇒ 红」忠实落地。
+- 过程缺陷三起（均修复后提交，如实留痕）：①判据内容基线初版取 `cached_all_lines` 自身 ⇒ 上界随注入自膨胀恒绿，改取 `block_caches[].lines`；②`run.rs` 测试资产 `include_bytes!("/tmp/big2200.png")` /tmp 被清理 ⇒ 全 workspace 编译红（`345885b` 资产入仓确定性重生成）；③t_m6_2 单测绿、全量并行红——注入滞留依赖空闲帧早退，并行翻全局态擦掉注入，两测补 `lock_colors` 纪律（`398892a`）。
+- 门禁：unit 全量 **1469/0**、coverage PASS、ci-check / i18n self-test / locale-robust 全绿；审计计数 1444 不变（Rust 批）。
+
 ## 10. 下一步（按依赖顺序）
 
 - ~~M3 收口~~ **已完成**（2026-10-29）：negative 复跑 208/0/0，TC-M3-1 机械判据生效（实测面 == §9 登记面 16 项精确相等 + 探针 1/0/0）。
 - ~~AC-5 重测~~ **已完成**（2026-10-29）：30/30 零假红（TC-M3-2 通过）。
 - ~~M4~~ **已完成**（2026-10-29，`f8f2e0f`）：TC-M4-1..4 全绿。
 - ~~M5~~ **已完成**（2026-10-30，`cd9a112`）：TC-M5-1/2 全绿。
-- **M6/M7 可并行启动**；M8 等 M7 数据。
+- ~~M6~~ **已完成**（2026-10-31，`65770dd`）：TC-M6-1/2 全绿（AC-9 替代口径=容器账本）。
+- **M7 未启动**；M8 等 M7 数据。
