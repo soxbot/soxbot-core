@@ -2125,4 +2125,165 @@ mod tests {
             );
         }
     }
+    // ═══ M4：渲染快照 + 缓存性质（Issue #170 TC-M4-1..4；AC-6/AC-7）═══
+    //
+    // 固定输入四锚（快照逐字节可复现的理由）：① 块内容全字面量；② 固定宽度 40；
+    // ③ 全局呈现态显式安装（colors=on / dark / zh，经 `lock_colors` 串行）；④ 工具块
+    // 终态（done=Some ⇒ started_at=None ⇒ 无「已运行」读钟）。渲染路径不读钟不读环境。
+    //
+    // 黄金文件 `tests/data/render-zh.golden`（include_str! 字面冻结，help-zh.golden 先例）。
+    // **显式重生成通道（唯一合法更新方式，AC-6 禁静默更新）**：
+    //   `cargo test -p soxbot-cli --lib t_m4_regen_golden -- --ignored --nocapture`
+    //   重生成后必须人工审阅 diff 再提交。
+
+    /// M4 固定输入：text / thinking / tool 三块，全字面量（工具路径含 home 前缀，
+    /// 供 TC-M4-4 观测 home 失效键的 `~` 缩写）。
+    fn t_m4_fixed_document() -> TuiDocument {
+        let mut d = TuiDocument::new();
+        d.push_text(
+            "第一块正文：普通源文本，含 **加粗** 与 `行内代码`，长度足以在窄宽度下换行。\n",
+        );
+        d.push_thinking("内部推演：先查缓存，再渲染。\n", 42);
+        d.push_tool(
+            "fs_read",
+            serde_json::json!({ "path": "/home/u/proj/f1.rs" }),
+            Some(ToolDone {
+                ok: true,
+                summary: "第一行\n第二行\n第三行".into(),
+                duration_ms: 3,
+            }),
+        );
+        d
+    }
+
+    /// 显式重生成命令本体（`#[ignore]` 维护通道，不在常规门禁运行面）。
+    #[test]
+    #[ignore = "显式维护命令：cargo test -p soxbot-cli --lib t_m4_regen_golden -- --ignored --nocapture"]
+    fn t_m4_regen_golden() {
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        let out = t_m4_fixed_document().render_lines(40, None).join("\n");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/render-zh.golden");
+        std::fs::write(&path, out).expect("写黄金文件");
+        println!(
+            "黄金文件已重生成：{}（提交前必须人工审阅 diff）",
+            path.display()
+        );
+    }
+
+    /// TC-M4-1（AC-6）：固定输入渲染 == 黄金文件**逐字节**。
+    #[test]
+    fn t_m4_1_snapshot_matches_golden() {
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        let out = t_m4_fixed_document().render_lines(40, None).join("\n");
+        assert_eq!(
+            out,
+            include_str!("../tests/data/render-zh.golden"),
+            "渲染输出与黄金文件逐字节不同（AC-6 快照漂移；更新只许走 t_m4_regen_golden + 人工审阅）"
+        );
+    }
+
+    /// TC-M4-2（AC-6 变异）：快照断言有判别力——黄金面 / 输出面任一侧掐 1 字符必不等
+    /// （等价于「改 1 字符渲染输出 ⇒ 红」，不真改生产代码即证明非恒真）。
+    #[test]
+    fn t_m4_2_mutation_one_char_is_red() {
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        let out = t_m4_fixed_document().render_lines(40, None).join("\n");
+        let golden = include_str!("../tests/data/render-zh.golden");
+        let mut g1 = golden.to_string();
+        g1.remove(0);
+        assert_ne!(
+            out, g1,
+            "黄金面变异 1 字符后仍相等 ⇒ 快照恒真，AC-6 护栏失效"
+        );
+        let mut o1 = out.clone();
+        o1.remove(0);
+        assert_ne!(
+            o1, golden,
+            "输出面变异 1 字符后仍相等 ⇒ 快照恒真，AC-6 护栏失效"
+        );
+    }
+
+    /// TC-M4-3（AC-7 性质）：缓存命中输出 == 冷渲染输出（逐字节）；二渲零重渲染。
+    #[test]
+    fn t_m4_3_cache_hit_equals_cold_render() {
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        let cold = t_m4_fixed_document().render_lines(40, None);
+        let mut d = t_m4_fixed_document();
+        let mut rc = RowCache::new();
+        let first = rc.lines(&mut d, 40, None).to_vec();
+        assert_eq!(rc.renders(), 3, "首渲 3 块全 miss");
+        let second = rc.lines(&mut d, 40, None).to_vec();
+        assert_eq!(rc.renders(), 3, "二渲必须全命中（0 重渲染）");
+        assert_eq!(first, cold, "缓存首渲 == 冷渲染（逐字节）");
+        assert_eq!(second, cold, "缓存命中输出 == 冷渲染输出（逐字节，AC-7）");
+    }
+
+    /// TC-M4-4（AC-7 变异）：8 个失效键任一变化 ⇒ 输出必变（键被掐掉 ⇒ 缓存陈旧 ⇒ 此处红）。
+    /// 全局键（theme/lang/enabled）变更后复原，不污染其它用例（doc6 同纪律）。
+    #[test]
+    fn t_m4_4_invalidation_keys_all_observable() {
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        let mut d = t_m4_fixed_document();
+        let mut rc = RowCache::new();
+        let _ = rc.lines(&mut d, 40, None).to_vec(); // 预热：全量入缓存
+
+        // ① version（块内容变）
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        d.push_text("追加一段\n");
+        assert_ne!(rc.lines(&mut d, 40, None), prev, "version 变 ⇒ 输出必变");
+        // ② width
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        assert_ne!(rc.lines(&mut d, 60, None), prev, "width 变 ⇒ 输出必变");
+        // ③ home（工具路径 /home/u/… ⇒ ~/… 缩写）
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        assert_ne!(
+            rc.lines(&mut d, 40, Some("/home/u")),
+            prev,
+            "home 变 ⇒ 输出必变（~ 缩写）"
+        );
+        // ④ theme（dark → light：ANSI 序列变化）
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        crate::tui_theme::install(crate::tui_theme::built_in("light"));
+        assert_ne!(rc.lines(&mut d, 40, None), prev, "theme 变 ⇒ 输出必变");
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        // ⑤ lang（zh → ja：文案取词变化）
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Ja);
+        assert_ne!(rc.lines(&mut d, 40, None), prev, "lang 变 ⇒ 输出必变");
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        // ⑥ enabled（colors on → off：ANSI 有无）
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        crate::tui_style::set_enabled(false);
+        assert_ne!(rc.lines(&mut d, 40, None), prev, "enabled 变 ⇒ 输出必变");
+        crate::tui_style::set_enabled(true);
+        // ⑦ tools_expanded（工具块折叠/展开）
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        d.set_tools_expanded(true);
+        assert_ne!(
+            rc.lines(&mut d, 40, None),
+            prev,
+            "tools_expanded 变 ⇒ 输出必变"
+        );
+        d.set_tools_expanded(false);
+        // ⑧ thinking_hidden（思考块折叠成标签行）
+        let prev = rc.lines(&mut d, 40, None).to_vec();
+        d.set_thinking_hidden(true);
+        assert_ne!(
+            rc.lines(&mut d, 40, None),
+            prev,
+            "thinking_hidden 变 ⇒ 输出必变"
+        );
+        d.set_thinking_hidden(false);
+    }
 }
