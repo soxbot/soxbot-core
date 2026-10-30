@@ -2286,4 +2286,111 @@ mod tests {
         );
         d.set_thinking_hidden(false);
     }
+
+    // ── M6：缓存账本有界（AC-9 替代口径，登记见 issue-170 §M6）────────────────
+    // AC-9 字面口径（`#[global_allocator]` 计数分配器）在本仓二次不可实施：workspace
+    // `unsafe_code = "forbid"` 不可被 allow 覆盖（frame.rs 先例 / issue-67 同判，业主已接受）。
+    // 替代口径 = **容器账本**：三处缓存容器（文档扁平行缓存、per-block 行缓存、
+    // RowCache 载体行）的 `Vec::capacity()` 总账——按实例计数，无需单线程，强于原口径；
+    // 判据函数与泄漏正对照共用（TC-M6-2）。
+
+    /// 缓存账本：文档两处缓存 + RowCache 载体的 capacity 总和（行位）。
+    fn t_m6_ledger(doc: &TuiDocument, rc: &RowCache) -> usize {
+        let per_block: usize = doc.block_caches.iter().map(|c| c.lines.capacity()).sum();
+        per_block + doc.cached_all_lines.capacity() + rc.lines.capacity()
+    }
+
+    /// 判据：账本 ≤ k × 渲染内容字符数 + 常数——只随**内容**伸缩、与**帧数**无关。
+    /// 内容基线取 `block_caches[].lines`（真实渲染产物）：**不得**从 `cached_all_lines`
+    /// 取——TC-M6-2 的注入正是膨胀该容器，基线若随之增长则上界自膨胀、变异永不红。
+    fn t_m6_assert_bounded(doc: &TuiDocument, rc: &RowCache, what: &str) {
+        let chars: usize = doc
+            .block_caches
+            .iter()
+            .flat_map(|c| c.lines.iter())
+            .map(|l| l.chars().count())
+            .sum();
+        let ledger = t_m6_ledger(doc, rc);
+        let bound = 8 * chars + 4096;
+        assert!(
+            ledger <= bound,
+            "{what}：缓存账本 {ledger} 行位 > 上界 {bound}（内容 {chars} 字符）——缓存随帧数增长 ⇒ 泄漏（AC-9）"
+        );
+    }
+
+    /// TC-M6-1（AC-9）：同内容、悬殊帧数 ⇒ 账本一致有界；稳态 K 轮账本增量 == 0；
+    /// per-block 缓存条目数 == 块数（有界 ∝ 内容，不 ∝ 帧）。
+    #[test]
+    fn t_m6_1_cache_ledger_bounded_and_steady() {
+        let chunks: Vec<&str> = vec![
+            "流式分片一：普通正文，长度足以在窄宽度下换行若干行。\n",
+            "流式分片二：含 `行内代码` 与 **加粗** 的正文片段。\n",
+            "流式分片三：普通正文，另一段足够长的文本。\n",
+            "流式分片四：普通正文，继续填充内容。\n",
+        ];
+        // 路径 A：逐帧推 1 片 ×16 帧 + 8 空闲帧；路径 B：一次推 4 片 ×4 帧 + 200 空闲帧。
+        // 内容相同、帧数悬殊——若缓存 ∝ 帧数增长，B 必爆上界。
+        let mut a = TuiDocument::new();
+        let mut rca = RowCache::new();
+        for c in &chunks {
+            for _ in 0..4 {
+                a.push_text(c);
+            }
+            let _ = rca.lines(&mut a, 40, None).to_vec();
+        }
+        for _ in 0..8 {
+            let _ = rca.lines(&mut a, 40, None).to_vec();
+        }
+        t_m6_assert_bounded(&a, &rca, "路径 A");
+
+        let mut b = TuiDocument::new();
+        let mut rcb = RowCache::new();
+        for c in &chunks {
+            for _ in 0..4 {
+                b.push_text(c);
+            }
+        }
+        let _ = rcb.lines(&mut b, 40, None).to_vec();
+        for _ in 0..200 {
+            let _ = rcb.lines(&mut b, 40, None).to_vec();
+        }
+        t_m6_assert_bounded(&b, &rcb, "路径 B（200 空闲帧）");
+
+        assert_eq!(
+            a.block_caches.len(),
+            a.block_count(),
+            "per-block 缓存条目应与块数一致（有界 ∝ 内容）"
+        );
+        assert_eq!(b.block_caches.len(), b.block_count());
+
+        // 稳态：纯空闲帧 30 轮，账本增量必须 == 0（「末 K 轮分配增量 ≈ 0」的机械形态）。
+        let before = t_m6_ledger(&a, &rca);
+        for _ in 0..30 {
+            let _ = rca.lines(&mut a, 40, None).to_vec();
+        }
+        assert_eq!(
+            t_m6_ledger(&a, &rca),
+            before,
+            "稳态 30 空闲帧账本增量 != 0 ⇒ 空闲路径在增长缓存（AC-9）"
+        );
+    }
+
+    /// TC-M6-2（AC-9 变异）：向缓存路径注入无界增长（每轮倍增扁平行缓存——模拟
+    /// 「extend 而非 clear+extend」的实现缺陷；同模块测试直接触达私有容器），
+    /// 判据函数必须在数轮内红（`#[should_panic]` 捕获 = 「注入泄漏 ⇒ 红」的机械实证）。
+    #[test]
+    #[should_panic(expected = "缓存账本")]
+    fn t_m6_2_injected_leak_is_red() {
+        let mut d = TuiDocument::new();
+        let mut rc = RowCache::new();
+        d.push_text("基准内容：若干行正文。\n第二行。\n第三行。\n");
+        let _ = rc.lines(&mut d, 40, None).to_vec();
+        t_m6_assert_bounded(&d, &rc, "注入前（必须先绿，防基准即红）");
+        for _ in 0..12 {
+            let grown = d.cached_all_lines.clone();
+            d.cached_all_lines.extend(grown); // 注入泄漏：只增长、不压缩
+            let _ = rc.lines(&mut d, 40, None).to_vec(); // 空闲帧不清理（缺陷形态）
+        }
+        t_m6_assert_bounded(&d, &rc, "注入后（必须红）");
+    }
 }
