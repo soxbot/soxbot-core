@@ -1491,4 +1491,306 @@ mod tests {
         assert!(b.has_blocks(), "不缩也仍须带块");
         assert!(b.text.contains("2001×4"), "须报真实尺寸：{}", b.text);
     }
+
+    // ────────────────────────────────────────────────────────────────
+    // #170 M5：工具契约矩阵（TC-M5-1 / TC-M5-2）
+    //
+    // TOOL_TABLE 是唯一真源（表驱动）：矩阵按 tool_names() 逐行核对——
+    // **新注册工具而矩阵无行 ⇒ TC-M5-1 红**（AC-8 机械判据）；
+    // TC-M5-2 用合成名注入证明「缺行检测」真实有判别力（防恒真）。
+    // ────────────────────────────────────────────────────────────────
+
+    /// 合法参数的期望：Ok（到达工具体并成功）或特定业务 fail-closed kind
+    /// （到达工具体、按契约失败——如 NET_OFF ⇒ NetDisabled、非 repo ⇒ GitNotRepo）。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum M5Legal {
+        Ok,
+        NetDisabled,
+        GitNotRepo,
+    }
+
+    /// 非法参数的期望 kind（均为 `InvalidParams` 码；kind 精确匹配）。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum M5Invalid {
+        ParamsInvalid,
+        SkillIdMissing,
+    }
+
+    /// 契约矩阵行：每工具一行——合法参数须到达工具体，非法参数须解析层拦截。
+    struct M5Row {
+        tool: &'static str,
+        /// 惰性构造（`serde_json::Value` 非常量可构造，`static` 行装不下）。
+        legal: fn() -> serde_json::Value,
+        legal_expect: M5Legal,
+        legal_contains: &'static str,
+        invalid: fn() -> serde_json::Value,
+        invalid_expect: M5Invalid,
+    }
+
+    fn m5_j(v: serde_json::Value) -> serde_json::Value {
+        v
+    }
+
+    const M5_ROWS: &[M5Row] = &[
+        M5Row {
+            tool: "bash",
+            legal: || m5_j(serde_json::json!({"command": "echo m5-probe-bash"})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "m5-probe-bash",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "bash_bg",
+            legal: || m5_j(serde_json::json!({"command": "echo m5-probe-bg"})),
+            legal_expect: M5Legal::Ok,
+            // ADR-031 D1：注册即返回 task_id（输出**下一轮**注入，非同步回传）。
+            legal_contains: "bg-",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "fetch",
+            legal: || m5_j(serde_json::json!({"url": "https://example.invalid/m5"})),
+            legal_expect: M5Legal::NetDisabled,
+            legal_contains: "",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "fs_edit",
+            legal: || {
+                m5_j(serde_json::json!({"path": "e.txt", "old_text": "alpha", "new_text": "beta"}))
+            },
+            legal_expect: M5Legal::Ok,
+            legal_contains: "",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "fs_list",
+            legal: || m5_j(serde_json::json!({"path": "."})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "x",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "fs_patch",
+            legal: || {
+                m5_j(
+                    serde_json::json!({"edits": [{"path": "e.txt", "old_text": "beta", "new_text": "gamma"}]}),
+                )
+            },
+            legal_expect: M5Legal::Ok,
+            legal_contains: "",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "fs_read",
+            legal: || m5_j(serde_json::json!({"path": "x/y.txt"})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "m5-dispatch-probe",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "fs_write",
+            legal: || m5_j(serde_json::json!({"path": "w.txt", "content": "m5-write"})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "git",
+            legal: || m5_j(serde_json::json!({"subcommand": "status"})),
+            legal_expect: M5Legal::GitNotRepo,
+            legal_contains: "",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "search_find",
+            legal: || m5_j(serde_json::json!({"path": ".", "pattern": "*.txt"})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "y.txt",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "search_glob",
+            legal: || m5_j(serde_json::json!({"path": ".", "pattern": "**/*.txt"})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "y.txt",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "search_grep",
+            legal: || m5_j(serde_json::json!({"path": ".", "pattern": "m5-dispatch-probe"})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "y.txt",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+        M5Row {
+            tool: "skill",
+            legal: || m5_j(serde_json::json!({"id": "socratic-plan"})),
+            legal_expect: M5Legal::Ok,
+            legal_contains: "socratic-plan",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::SkillIdMissing,
+        },
+        M5Row {
+            tool: "web",
+            legal: || m5_j(serde_json::json!({"query": "m5 probe"})),
+            legal_expect: M5Legal::NetDisabled,
+            legal_contains: "",
+            invalid: || m5_j(serde_json::json!({})),
+            invalid_expect: M5Invalid::ParamsInvalid,
+        },
+    ];
+
+    /// 缺行检测（TC-M5-1 在真源上断言为空；TC-M5-2 注入合成名断言可捕获）。
+    fn m5_missing_contracts<'a>(names: &[&'a str]) -> Vec<&'a str> {
+        names
+            .iter()
+            .filter(|n| !M5_ROWS.iter().any(|r| r.tool == **n))
+            .copied()
+            .collect()
+    }
+
+    fn m5_check_legal(
+        expect: M5Legal,
+        out: Option<&ToolOutput>,
+        err: Option<&ToolError>,
+        tool: &str,
+    ) {
+        match expect {
+            M5Legal::Ok => {
+                let o = out.unwrap_or_else(|| panic!("{tool}: 合法参数必须成功，实得 {err:?}"));
+                assert!(!o.text.is_empty(), "{tool}: Ok 但 text 空");
+            }
+            M5Legal::NetDisabled => {
+                let e = err.unwrap_or_else(|| panic!("{tool}: 期望 NetDisabled，实得成功"));
+                assert!(
+                    matches!(e.message, ToolErrorKind::NetDisabled),
+                    "{tool}: 期望 NetDisabled，实得 {e:?}"
+                );
+            }
+            M5Legal::GitNotRepo => {
+                let e = err.unwrap_or_else(|| panic!("{tool}: 期望 GitNotRepo，实得成功"));
+                assert!(
+                    matches!(e.message, ToolErrorKind::GitNotRepo { .. }),
+                    "{tool}: 期望 GitNotRepo，实得 {e:?}"
+                );
+            }
+        }
+    }
+
+    fn m5_check_invalid(expect: M5Invalid, err: &ToolError, tool: &str) {
+        let ok = match expect {
+            M5Invalid::ParamsInvalid => {
+                matches!(err.message, ToolErrorKind::ParamsInvalid { .. })
+                    && err.code == ToolErrorCode::InvalidParams
+            }
+            M5Invalid::SkillIdMissing => {
+                matches!(err.message, ToolErrorKind::SkillIdMissing)
+                    && err.code == ToolErrorCode::InvalidParams
+            }
+        };
+        assert!(ok, "{tool}: 非法参数期望 {expect:?}，实得 {err:?}");
+    }
+
+    /// TC-M5-1（AC-8）：每个注册工具都有契约行，且合法/非法两格实证达标。
+    #[test]
+    fn t_m5_contract_matrix_complete() {
+        // 前置：命中文件（fs_read/grep/find/glob 的靶）+ fs_edit/patch 的靶。
+        let (d, s) = fixture();
+        std::fs::create_dir_all(d.path().join("x")).expect("mkdir");
+        std::fs::write(d.path().join("x/y.txt"), "m5-dispatch-probe\n").expect("写靶文件");
+        std::fs::write(d.path().join("e.txt"), "alpha\n").expect("写编辑靶");
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        let bg = crate::agent::bg_registry::BgTaskRegistry::new(
+            {
+                let p = d.path().join("bg");
+                std::fs::create_dir_all(&p).expect("mkdir bg output");
+                p
+            },
+            d.path().to_path_buf(), // spawn_shell 的 cwd，必须已存在
+        );
+        let skill = crate::prompt::Skill::from_content(
+            "socratic-plan",
+            crate::prompt::SkillSource::Builtin,
+            std::path::PathBuf::from("skills/socratic-plan/SKILL.md"),
+            "---\nname: socratic-plan\ndescription: M5 契约探针\n---\n正文内容\n",
+        );
+        let skills = [skill];
+        let c = ctx(&s, &gate, &cfg)
+            .with_bg_registry(Some(&bg))
+            .with_skills(Some(&skills));
+
+        // 判据一：注册表真源逐行核对——缺行即红（新工具未登记 ⇒ 此处断言红）。
+        let names = tool_names();
+        let missing = m5_missing_contracts(&names);
+        assert!(
+            missing.is_empty(),
+            "注册工具缺契约行（新工具注册后必须补 M5_ROWS）：{missing:?}"
+        );
+
+        // 判据二：每行合法/非法两格实证。
+        for row in M5_ROWS {
+            let legal = (row.legal)();
+            let out = execute(row.tool, &legal, &c);
+            match out {
+                Ok(ref o) => m5_check_legal(row.legal_expect, Some(o), None, row.tool),
+                Err(ref e) => {
+                    // 合法参数不得被解析层弹回（fail-closed 须是业务 kind）。
+                    assert!(
+                        !matches!(e.message, ToolErrorKind::ParamsInvalid { .. }),
+                        "{}: 合法参数被解析层弹回（契约形状过期）：{e:?}",
+                        row.tool
+                    );
+                    if row.legal_expect == M5Legal::Ok {
+                        panic!("{}: 合法参数须成功，实得 {e:?}", row.tool);
+                    }
+                    m5_check_legal(row.legal_expect, None, Some(e), row.tool);
+                }
+            }
+            if let Ok(o) = &out {
+                assert!(
+                    o.text.contains(row.legal_contains),
+                    "{}: Ok 但缺探针标记 {:?}：{}",
+                    row.tool,
+                    row.legal_contains,
+                    o.text
+                );
+            }
+            let invalid = (row.invalid)();
+            let err = execute(row.tool, &invalid, &c)
+                .err()
+                .unwrap_or_else(|| panic!("{}: 非法参数 {} 须被拒", row.tool, invalid));
+            m5_check_invalid(row.invalid_expect, &err, row.tool);
+        }
+    }
+
+    /// TC-M5-2（AC-8 变异）：新工具注册而矩阵未含 ⇒ 缺行检测必红（防恒真）。
+    #[test]
+    fn t_m5_new_tool_missing_row_red() {
+        // 合成对照：真面（tool_names）缺行 = 0；注入未来工具名 ⇒ 恰好被点名。
+        assert!(m5_missing_contracts(&tool_names()).is_empty());
+        let injected = m5_missing_contracts(&["bash", "future_tool_x"]);
+        assert_eq!(
+            injected,
+            vec!["future_tool_x"],
+            "注入的未登记工具必须被点名"
+        );
+        // 全注入面：所有真名 + 1 个合成名 ⇒ 只点合成名（防「检测器恒空」假绿）。
+        let mut names = tool_names();
+        names.push("future_tool_x");
+        assert_eq!(m5_missing_contracts(&names), vec!["future_tool_x"]);
+    }
 }
