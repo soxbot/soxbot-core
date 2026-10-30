@@ -2322,6 +2322,11 @@ mod tests {
     /// per-block 缓存条目数 == 块数（有界 ∝ 内容，不 ∝ 帧）。
     #[test]
     fn t_m6_1_cache_ledger_bounded_and_steady() {
+        // 持全局锁：稳态「账本增量==0」依赖空闲帧早退——并行翻全局态会触发
+        // 全量重建使增量非零（假红）；M4 起的既有纪律。
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
         let chunks: Vec<&str> = vec![
             "流式分片一：普通正文，长度足以在窄宽度下换行若干行。\n",
             "流式分片二：含 `行内代码` 与 **加粗** 的正文片段。\n",
@@ -2381,6 +2386,12 @@ mod tests {
     #[test]
     #[should_panic(expected = "缓存账本")]
     fn t_m6_2_injected_leak_is_red() {
+        // 必须持全局锁：注入的膨胀滞留依赖「空闲帧早退」（params_unchanged）——
+        // 并行测试翻主题/语言 ⇒ 参数变 ⇒ 全量重建 clear ⇒ 注入被擦 ⇒ 恒不红
+        // （2026-10-31 全量 unit 实测复现；M4 起的既有纪律）。
+        let _g = lock_colors(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
         let mut d = TuiDocument::new();
         let mut rc = RowCache::new();
         d.push_text("基准内容：若干行正文。\n第二行。\n第三行。\n");
