@@ -5204,7 +5204,9 @@ mod t5e_attach_err_tests {
         let tmp = tempfile::tempdir().expect("tmpdir");
         let big = tmp.path().join("big2200.png");
         // 2200×2200 灰 PNG（zlib 构造， IHDR+IDAT+IEND 合法）。
-        let png: &[u8] = include_bytes!("/tmp/big2200.png");
+        // 资产入仓（tests/data，zlib level 9 确定性生成）——勿改回 /tmp 绝对路径：
+        // /tmp 非持久，被清理 ⇒ 全 workspace 测试编译红（2026-10-31 M6 复跑实测）。
+        let png: &[u8] = include_bytes!("../tests/data/big2200.png");
         std::fs::write(&big, png).expect("write big png");
         let sb = sandbox(tmp.path());
         let msg = assemble_first_message(&sb, &first(&[big.to_str().expect("utf8")]), true)
