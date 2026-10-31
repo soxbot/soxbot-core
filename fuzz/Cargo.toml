@@ -1,0 +1,57 @@
+[package]
+name = "soxbot-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# 独立 workspace（不并入根 workspace）：fuzz 构建面（nightly + sanitizer RUSTFLAGS）
+# 与生产构建面隔离；libfuzzer-sys 的 unsafe 不进 soxbot 生产面。
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+# Issue #170 M8（AC-11）：no-panic 模糊测试，三解析面。
+# 运行（nightly，≥10 分钟/目标，零 panic）：
+#   cargo +nightly fuzz run fuzz_decode        -- -max_total_time=600
+#   cargo +nightly fuzz run fuzz_markdown      -- -max_total_time=600
+#   cargo +nightly fuzz run fuzz_protocol_frame -- -max_total_time=600
+# 复现（crash 工件落 fuzz/artifacts/<target>/）：
+#   cargo +nightly fuzz run fuzz_decode fuzz/artifacts/fuzz_decode/crash-<sha>
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.soxbot-core]
+path = "../crates/core"
+
+[dependencies.soxbot-shell-tui]
+path = "../crates/shell-tui"
+
+[dependencies.soxbot-protocol]
+path = "../crates/protocol"
+
+# 隔离约定：本 crate **不加入** workspace members（crates/* 通配不含根级 fuzz/），
+# 独立 lockfile / 独立构建（workspace lints 的 unsafe_code=forbid 不约束本 crate，
+# libfuzzer-sys 的 unsafe 不进入 soxbot 生产面——AC-11 只要求被测面 no-panic）。
+
+[[bin]]
+name = "fuzz_decode"
+path = "fuzz_targets/fuzz_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_markdown"
+path = "fuzz_targets/fuzz_markdown.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_protocol_frame"
+path = "fuzz_targets/fuzz_protocol_frame.rs"
+test = false
+doc = false
+bench = false

@@ -3066,13 +3066,12 @@ mod tests {
     fn tc_t3_midstream_text_only_error_retries() {
         // 首块：合法正文；随后 IO 错误（ChatStream 读错误 ⇒ ProviderError::Network，
         // is_retryable = true + 纯文本 + 零工具 ⇒ 可重试）。
+        // （#170-M8：BufRead 调用面只走 fill_buf/consume ⇒ mock 的 read 死臂已删，:3073 伪影清零）
         struct BodyThenError(std::io::Cursor<Vec<u8>>);
+        // 纯委托（无错误臂）：BufRead 的 supertrait 要求；调用面走 fill_buf，read 不被调。
         impl std::io::Read for BodyThenError {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                match self.0.read(buf)? {
-                    0 => Err(std::io::Error::other("对端异常断开")),
-                    n => Ok(n),
-                }
+                self.0.read(buf)
             }
         }
         impl std::io::BufRead for BodyThenError {
@@ -3190,13 +3189,12 @@ mod tests {
     /// #166（放宽 AC-7b）：纯文本流中断重试 **耗尽**（3 次重试全失败）⇒ 终态 `Failed`。
     #[test]
     fn tc_t3_midstream_text_only_retry_exhausts() {
+        // （#170-M8：read 死臂已删——同 tc_t3_midstream_text_only_error_retries 注）
         struct BodyThenError(std::io::Cursor<Vec<u8>>);
+        // 纯委托（无错误臂）：BufRead 的 supertrait 要求；调用面走 fill_buf，read 不被调。
         impl std::io::Read for BodyThenError {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                match self.0.read(buf)? {
-                    0 => Err(std::io::Error::other("对端异常断开")),
-                    n => Ok(n),
-                }
+                self.0.read(buf)
             }
         }
         impl std::io::BufRead for BodyThenError {
@@ -3275,13 +3273,12 @@ mod tests {
     /// 半截工具调用不可执行，且 payload 语义不明确——不能安全重试。
     #[test]
     fn tc_t3_midstream_with_tool_delta_still_no_retry() {
+        // （#170-M8：read 死臂已删——同 tc_t3_midstream_text_only_error_retries 注）
         struct BodyThenError(std::io::Cursor<Vec<u8>>);
+        // 纯委托（无错误臂）：BufRead 的 supertrait 要求；调用面走 fill_buf，read 不被调。
         impl std::io::Read for BodyThenError {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                match self.0.read(buf)? {
-                    0 => Err(std::io::Error::other("对端异常断开")),
-                    n => Ok(n),
-                }
+                self.0.read(buf)
             }
         }
         impl std::io::BufRead for BodyThenError {
@@ -3596,12 +3593,10 @@ mod tests {
         // round 2 注入：空体 + EOF ⇒ 中途 Network 错误、零有效载荷
         //（若门控失效会被重试 3 次后耗尽，请求计数 != 3）。
         struct EmptyThenError(std::io::Cursor<Vec<u8>>);
+        // 纯委托（无错误臂）：BufRead 的 supertrait 要求；调用面走 fill_buf，read 不被调。
         impl std::io::Read for EmptyThenError {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                match self.0.read(buf)? {
-                    0 => Err(std::io::Error::other("对端异常断开")),
-                    n => Ok(n),
-                }
+                self.0.read(buf)
             }
         }
         impl std::io::BufRead for EmptyThenError {

@@ -1,0 +1,6 @@
+# 语料与 crash 工件 = 运行时产物，不入仓（AC-11 判据本体 = fuzz/Cargo.toml 头注的三条复现命令）。
+corpus/
+artifacts/
+coverage/
+target/
+Cargo.lock

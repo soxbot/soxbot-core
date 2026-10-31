@@ -468,7 +468,16 @@ impl SessionJournal {
 }
 
 /// 序列化一行并写入（含换行）+ flush（增量落盘语义的最小单位）。
-fn write_line(f: &mut std::fs::File, path: &Path, line: &JournalLine) -> Result<(), SessionError> {
+///
+/// 写入端泛化为 [`std::io::Write`]（AC-12 错误注入缝，decode.rs「参数化内核」同款形态）：
+/// 生产调用面恒传 `&mut std::fs::File`（行为零变化）；测试侧传入失败注入 writer
+/// （如对端已关闭的 [`std::os::unix::net::UnixStream`] ⇒ `write_all` 返回 EPIPE），
+/// 真实走亮 `SesJrWriteLine` 错误臂（M7 覆盖债务点名 `journal.rs:478` region 债）。
+fn write_line<W: std::io::Write>(
+    f: &mut W,
+    path: &Path,
+    line: &JournalLine,
+) -> Result<(), SessionError> {
     let mut json = serde_json::to_string(line).map_err(|e| {
         SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrSerialize), path, std::io::Error::other(e))
     })?;
@@ -789,5 +798,67 @@ mod tests {
         let (lines, tail) = split_complete_lines(b"a\nb\nc\n");
         assert_eq!(lines, vec!["a", "b", "c"]);
         assert_eq!(tail, Tail::None);
+    }
+
+    // ---------------------------------------------------------------- AC-12 错误注入缝
+    // #170-M8：journal 写失败灾难路径（M7 点名 journal.rs:478 `SesJrWriteLine` 失败臂 region 债）。
+    // 注入形态 = `write_line` 写入端泛化 `impl Write`（生产面恒传 `&mut File`，行为零变化）；
+    // 注入 writer 定义在 `#[cfg(test)] mod tests` 内 ⇒ 不进生产构建面（issue-170 §160 约束）。
+
+    /// 确定性注入 writer：任何 write 即失败（AC-12「第 N 次写失败」的 N=1 形态）。
+    struct InjectWriteFailure;
+    impl std::io::Write for InjectWriteFailure {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("注入写失败"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn msg_line(seq: u64) -> JournalLine {
+        JournalLine::Message {
+            seq,
+            ts_ms: 0,
+            role: Role::User,
+            text: "灾难路径注入".to_string(),
+            blocks: Vec::new(),
+            is_tool_output: false,
+        }
+    }
+
+    /// TC-M8-2：注入写失败 ⇒ `SesJrWriteLine` 错误臂被真实走亮（fail-closed，
+    /// 返回 [`SessionError::Io`] 而非 panic / 静默吞掉），且 path 原样透传。
+    #[test]
+    fn write_failure_arm_lights_up_via_injected_writer() {
+        let (_d, p) = tmp();
+        let err = write_line(&mut InjectWriteFailure, &p, &msg_line(1))
+            .expect_err("注入写失败必须 Err（灾难路径走亮）");
+        match err {
+            SessionError::Io {
+                op: SessionIoOp::Journal(&crate::i18n::Key::SesJrWriteLine),
+                path,
+                ..
+            } => assert_eq!(path, p, "错误必须携带 journal 真实路径"),
+            other => panic!("应为 Io(JrWriteLine) 错误，实际 {other:?}"),
+        }
+    }
+
+    /// 真实 OS 级写失败：对端已关闭的 [`std::os::unix::net::UnixStream`] ⇒ `write_all`
+    /// 返回 EPIPE（非模拟错误对象）⇒ 同一错误臂。`#[cfg(unix)]`（仓内仅 macOS/Linux 面）。
+    #[cfg(unix)]
+    #[test]
+    fn write_failure_arm_lights_up_via_epipe() {
+        let (mut a, b) = std::os::unix::net::UnixStream::pair().expect("unix pair");
+        drop(b);
+        let (_d, p) = tmp();
+        let err = write_line(&mut a, &p, &msg_line(2)).expect_err("对端关闭 ⇒ EPIPE ⇒ Err");
+        match err {
+            SessionError::Io {
+                op: SessionIoOp::Journal(&crate::i18n::Key::SesJrWriteLine),
+                ..
+            } => {}
+            other => panic!("应为 Io(JrWriteLine) 错误，实际 {other:?}"),
+        }
     }
 }
