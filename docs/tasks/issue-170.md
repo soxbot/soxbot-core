@@ -305,3 +305,4 @@ flowchart LR
 - ~~M7~~ **已完成**（2026-10-31，`c51292f`）：TC-M7 四态全绿，真报告产出 76 处错误形态未覆盖行（M8 数据源就绪）。
 - ~~M8~~ **已完成**（2026-10-31，`cb0754c`）：AC-11 三面 fuzz 各 601s 零 panic + AC-12 注入缝落地（TC-M8-3 变异闭环）；76 处分诊：named 缝清零 / mock 死臂伪影清零 / serialize 臂构造性不可达登记 / 余量点名待后续裁定。
 - **Epic 收口全量门禁**（2026-10-31 20:15）：`bash scripts/gate.sh all` ⇒ **10/10 绿、failed=0、not_implemented=0**（ci-check / standard / locale-robust / mapping / negative / unit / coverage / i18n / contract / docs 等全判据面；mapping 门显示 13 个 AC 全部有用例且编号一致，AC-10 deferred→T13 槽位在）。与 2026-10-29 基线 10/10 同口径，本 Epic 新增门禁分层与盲区测试全通过、无回归。
+- **关闭**（2026-10-31，业主裁定「push 并关 #170」）：R6 做完即关。M1–M8 全部完成、收口全量门禁 10/10 绿（failed=0、not_implemented=0）；本批收口 docs 落盘后 push origin main（#170 全链 25 提交）并 `gh issue close 170` 附收口摘要。遗留事项（不阻塞关单）：余 ~68 处覆盖债务（`scripts/coverage-debt-report.py` 可随时复产出、逐簇裁定待业主）、AGENTS.md stash 遗留 1 行（业主处置）。
