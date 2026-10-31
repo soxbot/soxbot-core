@@ -833,6 +833,106 @@ else
 fi
 rm -rf "${M3_T}" 2>/dev/null || true
 printf '用例：TC-M3（Issue #170 AC-4：unit 面时间不等式断言面 == 登记表逐项相等（新增未登记即红，单向通道闭合）；ignore 排除面正确；合成探针非恒真）\n'
+# ============================================================ TC-M7（Issue #170 AC-10）
+CASE="TC-M7（AC-10：覆盖债务报告——双路交叉闭合（lcov DA vs export-JSON segments 移植），单侧丢失/篡改必红；fixture 变异与真 profdata 报告）"
+printf '\n===== %s =====\n' "$CASE"
+M7_T="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-m7.XXXXXX")"
+M7_SCRIPT="${ROOT_DIR}/scripts/coverage-debt-report.py"
+
+# ── fixture：合成 lcov + export JSON（同源数据两路；SF 绝对路径 `/crates/` 截断形态）──
+#   文件面取仓库真实文件（R2/R3 走真路径），行数据为合成值。
+m7_abs_root="$(pwd)"
+m7_sf_line() { # $1=仓库相对路径 ⇒ 合成 SF 绝对路径
+  printf '%s/crates/%s\n' "${m7_abs_root}" "$1"
+}
+# 选两个真实文件作为靶面：init.rs（真实 .map_err 行 :249）与 lifecycle.rs（全命中）
+m7_file_a="cli/src/init.rs"
+m7_file_b="runtime/src/lifecycle.rs"
+m7_abs_a="$(m7_sf_line "${m7_file_a}")"
+m7_abs_b="$(m7_sf_line "${m7_file_b}")"
+# 合成数据：init.rs 第 249 行未覆盖（真实 .map_err 行）、其余命中；lifecycle.rs 全命中。
+#   JSON segments 与 lcov DA 从同一合成数据展开（seg: [line,col,count,hasCount,entry,gap]）。
+m7_gen_fixture() { # $1=lcov 输出路径 $2=json 输出路径 $3=drop(0/1)：1 ⇒ 删掉 config.rs:7 的错误行（漏报变异）
+  local drop="$3"
+  local seg_all='[[249,1,0,true,true,false],[249,20,0,true,false,false],[250,1,1,true,true,false],[251,1,1,true,true,false]]'
+  local seg_drop='[[250,1,1,true,true,false],[251,1,1,true,true,false]]'
+  local cfg_segs="${seg_all}"
+  if [ "${drop}" = "1" ]; then cfg_segs="${seg_drop}"; fi
+  {
+    printf 'TN:\n'
+    printf 'SF:%s\n' "${m7_abs_a}"
+    printf 'DA:249,0\nDA:250,1\nDA:251,1\n'
+    printf 'LF:3\nLH:2\n'
+    printf 'end_of_record\n'
+    printf 'TN:\n'
+    printf 'SF:%s\n' "${m7_abs_b}"
+    printf 'DA:10,1\nDA:11,1\n'
+    printf 'LF:2\nLH:2\n'
+    printf 'end_of_record'
+  } >"$1"
+  {
+    printf '{"data":[{"files":[\n'
+    printf '{"filename":"%s","segments":%s},\n' "${m7_abs_a}" "${cfg_segs}"
+    printf '{"filename":"%s","segments":[[10,1,1,true,true,false],[11,1,1,true,true,false]]}\n' "${m7_abs_b}"
+    printf '],"totals":{}}]}\n'
+  } >"$2"
+}
+m7_gen_fixture "${M7_T}/base.lcov" "${M7_T}/base.json" 0
+m7_gen_fixture "${M7_T}/drop.lcov" "${M7_T}/drop.json" 1
+
+# ① 功能：基准 fixture 报告 init.rs:249（含两路一致）→ rc=0
+m7_base_rc=0
+python3 "${M7_SCRIPT}" --lcov "${M7_T}/base.lcov" --json "${M7_T}/base.json" \
+  >"${M7_T}/base.out" 2>"${M7_T}/base.err" || m7_base_rc=$?
+m7_base_line="$(grep -c "init.rs:249 MapErr" "${M7_T}/base.out" || true)"
+m7_base_sum="$(grep -c 'COVERAGE-DEBT-SUMMARY' "${M7_T}/base.out" || true)"
+if [ "${m7_base_rc}" = "0" ] && [ "${m7_base_line}" -ge 1 ] && [ "${m7_base_sum}" = "1" ]; then
+  ok "${CASE}：① 基准 fixture 报告产出点名行 + SUMMARY（rc=0）"
+else
+  ko "${CASE} ①失败：rc=${m7_base_rc} 点名行=${m7_base_line} SUMMARY=${m7_base_sum}（stderr: $(head -1 "${M7_T}/base.err")）"
+fi
+
+# ② 变异（TC-M7-2）：错误路径行被删（lcov+JSON 同步删 ⇒ 单路视角「自洽」，双路交叉仍一致？否——
+#   同步删在两路同删时交叉仍一致，红不出来；**漏报的现形面是「期望面 R2/R3/R4」与「DA vs JSON 的发射面差异」**：
+#   真实威胁 = 只改一路（报告生成器 bug/外部篡改）⇒ 交叉红。fixture 用「只删 lcov 路」模拟。
+m7_drop_rc=0
+grep -v '^DA:249,0$' "${M7_T}/base.lcov" >"${M7_T}/droplcov.lcov"
+python3 "${M7_SCRIPT}" --lcov "${M7_T}/droplcov.lcov" --json "${M7_T}/base.json" \
+  >"${M7_T}/drop.out" 2>"${M7_T}/drop.err" || m7_drop_rc=$?
+if [ "${m7_drop_rc}" != "0" ] && grep -q '双路未覆盖行集不一致' "${M7_T}/drop.err"; then
+  ok "${CASE}：② 变异红（lcov 单侧删错误路径行 ⇒ 交叉不一致 fail-closed）"
+else
+  ko "${CASE} ②失败：删行变异未红（rc=${m7_drop_rc}，stderr: $(head -1 "${M7_T}/drop.err")）"
+fi
+
+# ③ 单路后门：fixture 模式只给一路 ⇒ 必须 fail-closed 拒绝
+m7_half_rc=0
+python3 "${M7_SCRIPT}" --lcov "${M7_T}/base.lcov" \
+  >"${M7_T}/half.out" 2>"${M7_T}/half.err" || m7_half_rc=$?
+if [ "${m7_half_rc}" != "0" ] && grep -q '成对给齐' "${M7_T}/half.err"; then
+  ok "${CASE}：③ 单路 fixture 拒绝（后门堵死）"
+else
+  ko "${CASE} ③失败：单路未拒绝（rc=${m7_half_rc}）"
+fi
+
+# ④ 真 profdata 报告（有则真跑校验格式；无则显式 skip 留痕——AC-3 不静默）
+M7_PROF="target/llvm-cov-target/sox.bot.profdata"
+if [ -s "${M7_PROF}" ]; then
+  m7_real_rc=0
+  python3 "${M7_SCRIPT}" --out "${M7_T}/real.txt" \
+    >"${M7_T}/real.out" 2>"${M7_T}/real.err" || m7_real_rc=$?
+  m7_real_sum="$(grep -c 'COVERAGE-DEBT-SUMMARY' "${M7_T}/real.txt" || true)"
+  m7_real_pt="$(grep -c 'crates/.*:[0-9][0-9]* ' "${M7_T}/real.txt" || true)"
+  if [ "${m7_real_rc}" = "0" ] && [ "${m7_real_sum}" = "1" ]; then
+    ok "${CASE}：④ 真 profdata 报告 rc=0 + SUMMARY（点名 ${m7_real_pt} 处错误形态未覆盖行）"
+  else
+    ko "${CASE} ④失败：rc=${m7_real_rc} SUMMARY=${m7_real_sum}（stderr: $(head -1 "${M7_T}/real.err")）"
+  fi
+else
+  skipped "TC-M7 ④真 profdata 报告" "profdata 缺失（先跑 gate.sh coverage 产出）；fixture 三态已验，真报告待 coverage 门禁产出后复验"
+fi
+rm -rf "${M7_T}" 2>/dev/null || true
+printf '用例：TC-M7（Issue #170 AC-10：覆盖债务报告双路交叉闭合；单侧篡改红、单路后门拒绝、真 profdata 报告格式校验）\n'
 # ============================================================ TC-T1-17（负向）
 CASE="TC-T1-17"
 printf '\n===== %s：注入失败的 conformance 用例 → gate.sh conformance 必须非零；恢复后归零 =====\n' "$CASE"
