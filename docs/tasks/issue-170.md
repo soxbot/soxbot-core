@@ -304,3 +304,4 @@ flowchart LR
 - ~~M6~~ **已完成**（2026-10-31，`65770dd`）：TC-M6-1/2 全绿（AC-9 替代口径=容器账本）。
 - ~~M7~~ **已完成**（2026-10-31，`c51292f`）：TC-M7 四态全绿，真报告产出 76 处错误形态未覆盖行（M8 数据源就绪）。
 - ~~M8~~ **已完成**（2026-10-31，`cb0754c`）：AC-11 三面 fuzz 各 601s 零 panic + AC-12 注入缝落地（TC-M8-3 变异闭环）；76 处分诊：named 缝清零 / mock 死臂伪影清零 / serialize 臂构造性不可达登记 / 余量点名待后续裁定。
+- **Epic 收口全量门禁**（2026-10-31 20:15）：`bash scripts/gate.sh all` ⇒ **10/10 绿、failed=0、not_implemented=0**（ci-check / standard / locale-robust / mapping / negative / unit / coverage / i18n / contract / docs 等全判据面；mapping 门显示 13 个 AC 全部有用例且编号一致，AC-10 deferred→T13 槽位在）。与 2026-10-29 基线 10/10 同口径，本 Epic 新增门禁分层与盲区测试全通过、无回归。
