@@ -234,8 +234,8 @@ flowchart LR
 - [x] 业主批准（2026-10-29：业主自 5 个 open Issue 中裁定推进 #170 并指示开工；2026-10-27 立案亦经业主）
 - [x] 门禁落地（M1 语义 `classify-change.sh`——`scripts/**` ⇒ 必含 `negative`（#87 `0836c4d` 落地）+ M2 `coverage_reuse_check`（`cd20d53`/`b2b61c0`，TC-M2 组随附）；M3–M8 为测试设施任务，随各里程碑验收，不属门禁面）
 - [x] 任务拆分并建立 `docs/tasks/issue-170.md`（2026-10-27：M1–M8 拆分 + TC 映射 + 依赖图）
-- [ ] 单元测试 ≥ 95% 且 AC 全覆盖（AC-1/2/3 已落地；AC-4/5 等 M3–M8 未开始；覆盖率现状 95.04% 不降）
-- [ ] 验收测试评级 ≥ B（待 M3–M8 收口后评级）
+- [x] 单元测试 ≥ 95% 且 AC 全覆盖（AC-1–AC-12 全部落地：AC-1/2/3 门禁语义 + 机械组；AC-4/5 TC-M3 组 + 30 轮零假红；AC-6/7 TC-M4；AC-8 TC-M5；AC-9 替代口径 TC-M6；AC-10 TC-M7；AC-11/12 TC-M8。覆盖率 95%+ 不降，coverage 门 PASS）
+- [ ] 验收测试评级 ≥ B（M1–M8 已全部收口；评级按 testing-gates.md §4 只在发布门（B 轨）生效，轻轨不做评级——待本批 Issue 走发布门时由 `test-acceptor` 评定）
 - [ ] 文档与版本号更新（版本号按 §5 在发布门递增，轻轨不动版本号；文档收尾随发布门）
 
 ### M1 收尾（2026-10-29，`fc4bdc2` + `5bd0e8b`）
@@ -286,6 +286,15 @@ flowchart LR
 - **TC-G-1 机械拦截第 26 次生效**：同批回写审计表时 §4① 第二项误填族合计 1508（实测口径是 N=1455）⇒ negative 复跑红（表[1445 1508 0] vs 实测[1445 1455 0]）⇒ `1ccac68` 补回写。审计 N 1444→**1455**（F1 404→411、F2 893→899、重叠 51→53、旧面 1434→1445 差=0），漂移史第 25 次同批 + 第 26 次拦截生效均如实登记。
 - 门禁：negative 全量 **212/0/0**（用例 211→212）、ci-check / standard / locale-robust（5/0/27）全绿。
 
+### M8（2026-10-31，`cb0754c`）
+
+- **AC-12 注入缝**：`journal.rs::write_line` 写入端泛化 `impl Write`（生产面恒传 `&mut File` 行为零变化；decode.rs「参数化内核」同款缝形态；writer 定义在 `#[cfg(test)] mod tests` 内 ⇒ 不进生产构建面，issue-170 §160 约束达成）。灾难路径测试两枚：`InjectWriteFailure`（AC-12「第 N 次写失败」N=1 形态，断言 `SessionError::Io(JrWriteLine)` + path 透传）+ `UnixStream` 对端关闭（真实 OS 级 EPIPE，`#[cfg(unix)]`）。**`SesJrWriteLine` 错误臂真实走亮**（M7 点名 region 债清零）。
+- **TC-M8-3 变异闭环**：摘除缝（`impl Write` → 具体类型 `File`）⇒ 注入测试编译红（E0308 × 2）；恢复 ⇒ 15/15 绿。
+- **AC-11 fuzz 三面**：`fuzz/`（cargo-fuzz v0.13.2，独立 workspace 不进 members——libfuzzer-sys 的 unsafe 不进生产面）。三靶各 **601 秒零 panic**：`fuzz_decode` 488 万次 / `fuzz_markdown` 811 万次 / `fuzz_protocol_frame` 3684 万次。复现命令落 `fuzz/Cargo.toml` 头注（AC-11「复现命令记录入 README」——按仓内先例以 Cargo.toml 头注为 README 载体，bench/README.md 同款）。
+- **fuzz 实证的 oracle 修正**：`fuzz_protocol_frame` 首轮跑出 crash 工件（`ff1f...` ⇒ 整流 1 条 Err vs 分片 2 条 Err）——经核为 **oracle 缺陷而非解码器缺陷**：`feed` 文档明言致命错误后解码器毒化、「其后任何 feed 返回同一错误」，分片喂入的毒化重发不是新帧 ⇒ oracle 截断到首个致命错误再比对，反例输入在新 oracle 下通过，复跑满判据 600s 零 panic。
+- **M7 数据分诊（76 处 → 投入裁定）**：①`journal.rs:478` = AC-12 named 缝，已清零（本批）；②`run.rs:3073/3197/3282/3602` 四处断流 ErrArm = **测试 mock 死臂伪影**（`BufRead` 调用面只走 `fill_buf`/`consume`，`read` 永不被调；provider 断流灾难路径已由既有 `tc_t3_*` 测试真实覆盖）⇒ 语义统一：死臂删除 + 纯委托 `Read` 补 supertrait，伪影清零、行为断言留守（run.rs 50/50 绿）；③`journal.rs:473-474` serialize 错误臂 = **构造性不可达**（`JournalLine` 全模型无 f64/f32，`serde_json` 对非有限浮点静默降级 ⇒ `to_string` 恒 Ok）——防御性行，如实登记非靶面；④其余 ~68 处（keychain 命令错误臂簇 / store / tui_session / installer 等）= 真实错误臂但非本批预算，点名清单随时可由 `coverage-debt-report.py` 复产出，后续逐簇裁定。
+- 门禁：unit 全量 **1471/0**（用例 1469→1471，journal +2）/ coverage PASS / ci-check / i18n self-test 全绿；`fuzz/**` 不进 classify 门禁面（非 crates/scripts）。
+
 ## 10. 下一步（按依赖顺序）
 
 - ~~M3 收口~~ **已完成**（2026-10-29）：negative 复跑 208/0/0，TC-M3-1 机械判据生效（实测面 == §9 登记面 16 项精确相等 + 探针 1/0/0）。
@@ -294,4 +303,4 @@ flowchart LR
 - ~~M5~~ **已完成**（2026-10-30，`cd9a112`）：TC-M5-1/2 全绿。
 - ~~M6~~ **已完成**（2026-10-31，`65770dd`）：TC-M6-1/2 全绿（AC-9 替代口径=容器账本）。
 - ~~M7~~ **已完成**（2026-10-31，`c51292f`）：TC-M7 四态全绿，真报告产出 76 处错误形态未覆盖行（M8 数据源就绪）。
-- **M8 待开工**（M7 数据已就绪：`scripts/coverage-debt-report.py` 默认模式可随时产出点名清单）。
+- ~~M8~~ **已完成**（2026-10-31，`cb0754c`）：AC-11 三面 fuzz 各 601s 零 panic + AC-12 注入缝落地（TC-M8-3 变异闭环）；76 处分诊：named 缝清零 / mock 死臂伪影清零 / serialize 臂构造性不可达登记 / 余量点名待后续裁定。
