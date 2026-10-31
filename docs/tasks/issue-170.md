@@ -277,6 +277,15 @@ flowchart LR
 - 过程缺陷三起（均修复后提交，如实留痕）：①判据内容基线初版取 `cached_all_lines` 自身 ⇒ 上界随注入自膨胀恒绿，改取 `block_caches[].lines`；②`run.rs` 测试资产 `include_bytes!("/tmp/big2200.png")` /tmp 被清理 ⇒ 全 workspace 编译红（`345885b` 资产入仓确定性重生成）；③t_m6_2 单测绿、全量并行红——注入滞留依赖空闲帧早退，并行翻全局态擦掉注入，两测补 `lock_colors` 纪律（`398892a`）。
 - 门禁：unit 全量 **1469/0**、coverage PASS、ci-check / i18n self-test / locale-robust 全绿；审计计数 1444 不变（Rust 批）。
 
+### M7（2026-10-31，`c51292f`+`1ccac68`）
+
+- **AC-10 落地**：`scripts/coverage-debt-report.py` 覆盖债务报告——对同一 profdata 产 **lcov DA**（llvm-cov 官方 gcov 层逐行发射）与 **export-JSON segments**（上游 `LineCoverageStats`（CoverageMapping.cpp:1571）忠实移植，独立推导）两路，未覆盖行集**逐文件集合相等**为判据；任一路被篡改/丢失/单路后门/结构损坏四向 fail-closed（R1–R5）。
+- **双路判据的由来**：llvm-cov 的 lcov LF/LH 与 DA 发射不同源（LF 含无 region 隐式行）、DA 行数≠LF 是真实输出形态 ⇒ 等式判据对真实数据必误报；改用双出口交叉（两条独立代码路径对同一数据发射），在无篡改树上 0 差异自验证。
+- **分类**：未覆盖行按 issue-170 §4.3 枚举（MapErr 7 / ErrArm 14 / UnwrapOr 18 / Other 37 = **76 处错误形态**）+ 2275 处非错误形态汇总；点名清单 `file:line kind`。M8 依此数据裁定投入。
+- **TC-M7 组**（negative，+100 行）：①基准 fixture 点名+SUMMARY（靶行 = `init.rs:249` 真实 `map_err` 行，合成数据首版误指 `config.rs:7` 文档注释行 ⇒ 点名 0 是脚本正确行为、fixture 数据缺陷，已改）；②lcov 单侧删行变异红；③单路后门拒绝（须成对给齐）；④真 profdata 报告格式校验。
+- **TC-G-1 机械拦截第 26 次生效**：同批回写审计表时 §4① 第二项误填族合计 1508（实测口径是 N=1455）⇒ negative 复跑红（表[1445 1508 0] vs 实测[1445 1455 0]）⇒ `1ccac68` 补回写。审计 N 1444→**1455**（F1 404→411、F2 893→899、重叠 51→53、旧面 1434→1445 差=0），漂移史第 25 次同批 + 第 26 次拦截生效均如实登记。
+- 门禁：negative 全量 **212/0/0**（用例 211→212）、ci-check / standard / locale-robust（5/0/27）全绿。
+
 ## 10. 下一步（按依赖顺序）
 
 - ~~M3 收口~~ **已完成**（2026-10-29）：negative 复跑 208/0/0，TC-M3-1 机械判据生效（实测面 == §9 登记面 16 项精确相等 + 探针 1/0/0）。
@@ -284,4 +293,5 @@ flowchart LR
 - ~~M4~~ **已完成**（2026-10-29，`f8f2e0f`）：TC-M4-1..4 全绿。
 - ~~M5~~ **已完成**（2026-10-30，`cd9a112`）：TC-M5-1/2 全绿。
 - ~~M6~~ **已完成**（2026-10-31，`65770dd`）：TC-M6-1/2 全绿（AC-9 替代口径=容器账本）。
-- **M7 未启动**；M8 等 M7 数据。
+- ~~M7~~ **已完成**（2026-10-31，`c51292f`）：TC-M7 四态全绿，真报告产出 76 处错误形态未覆盖行（M8 数据源就绪）。
+- **M8 待开工**（M7 数据已就绪：`scripts/coverage-debt-report.py` 默认模式可随时产出点名清单）。
