@@ -46,9 +46,10 @@
 | P6g | 修 OSC 阻塞读启动挂死（致命）+ 迟到应答排干 | `2415b9a` |
 | P6h | 输入行 OSC 污染根治（事件层吞除状态机） | `38fa547` |
 | P6i | 回答内容不显示根治（活动区内容跟随模型） | `0875d5a` |
-| P6j | 用户提示满宽色条（蓝底白字，WCAG≥4.5） | 本波 |
-| P6k | thinking 灰斜体（dim→italic） | 本波 |
-| P6l | 输出语法着色（SyntaxColors 三档降级） | 本波 |
+| P6j | 用户提示满宽色条（蓝底白字，WCAG≥4.5） | `a37954d` |
+| P6k | thinking 灰斜体（dim→italic） | `a37954d` |
+| P6l | 输出语法着色（SyntaxColors 三档降级） | `a37954d` |
+| P7 | 输入框软折行（超宽输入不截断丢字；光标跨折行定位） | `363a6f4` |
 
 ## P1 尾注（方案 G：盘真源每轮重读）
 
@@ -75,3 +76,7 @@
 | 2 | 流式输出不可见（冻结行） | 流式行水平**截头**——delta 无换行累积超宽单行，新内容恒在截断点后；块切换不断行 | tail_slice 仅末行尾随切片；close() 改换行+复位 | `b80a744` `205e0a0` |
 | 3 | 无 working/thinking 动态；无网络零提示 | status_line 从未接进 build_frame（恒显待命）；等待期无任何反馈 | 状态行+转轮接入状态区；2s 静默占位提示 | `fb61f74` |
 | 4 | 切 models.json 外模型 → 永久思考中 | runtime 层前置失败从不发 Finished（存量缺陷）——状态机永停 Thinking、contract 不被消费 | runner 出口恰一次兜底补发 Finished；/model 前移校验当场拒绝 | `054f040` |
+| 5 | 块间距不均；思考块无可辨识头行；工具名无高亮；↑/↓ 不能跨行移动 | 块边界各自补叠成 2–3 空行；思考块无头行；工具名未挑色；LineEditor 无跨行游标 API | ①块间「恰好一空行」归一（文档两入口 + sb 幂等垫行）②`思考 (Reasoning)` 头行（新 i18n 键三语互异）③`accent_tool_name` 主题 accent 内嵌转义挑色 ④`line_up/line_down` 跨行游标 + 边缘回退 | `b9052b8` `b682585` |
+
+> 走查回流后续（2026-10-28～10-29，工程侧落库，非缺陷回流）：fullscreen VT100 虚拟终端 E2E（`aba64f1`，8 断言）、一键走查脚本 `scripts/walkthrough.sh`（`eeaa817`）+ 临时模板加固。
+> **终验仍待业主**：按 `docs/tasks/owner-walkthrough-tui.md` 用 `scripts/walkthrough.sh` 复测（四缺陷重测 + #136 五批 + 降级四检），工程侧无在途改动。
