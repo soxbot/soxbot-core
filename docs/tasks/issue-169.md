@@ -1954,3 +1954,39 @@ e2e: 用例登记齐备 + diff 断言结构在位 ✓   mapping: 13 个 AC 全�
   证据）确认为**真实完整跑完**——增量编译使 coverage 分支复用缓存，时长正常。
   按「表面 rc=0 不可直接采信」纪律先验证了日志再采信结论。
 - 本次全量跑在干净已推送树上，无孤儿进程残留。
+
+## 36. T5-E：工具面语种接线收口（2026-11-02，业主报障驱动）
+
+### 36.1 报障定性（业主原话「我设置了语言是 en，但是还是都显示中文」）
+
+- **模型回复仍中文**：按 AC 设计（跟随输入语向；`config.lang` 仅决定无语言信号时的
+  缺省语种）。语义若要改（强制语种档）⇒ 待业主裁定，不在本批。
+- **工具输出/诊断仍中文**：T5-D 只迁了**取词面**（键三语齐备），生产调用点仍硬编码
+  `Lang::Zh` ⇒ 文案表形同虚设。本批即修这一半。
+
+### 36.2 改动面（零新键；全部沿用 registry「缺省 Zh 逐字节不变 + 显式注入」判例）
+
+| 文件 | 内容 |
+| --- | --- |
+| `decode.rs` | `ResampleDetail` 结构化（NoEncoder/FullDecode/Reencode ← 原 `Err(String)` 预拼 zh 半翻译通道）；复用 `DecNoEncoder/DecFullDecode/DecReencode`；`notice(lang)` 注入 |
+| `fs_tools.rs` | `read/write/edit/list/patch/read_rich` 十函数 `_with` 双签名；`render_text/read_slice` 穿 lang |
+| `bash_tool.rs` | `join_with_deadline/read_capped` 两处漏网穿 lang |
+| `git_tool.rs` | `execute_with` + `truncate(lang)`（Ok 载荷面；错误面为结构化 kind，消费端渲染不经派发层——测试注释钉明） |
+| `net_tools.rs` | `fetch_with/host_of_with/http_get(lang)`；检索 provider 链 host 错误属 config 边缘面恒 zh（登记） |
+| `tools/mod.rs` | `cap_tool_output_with(lang)` 派发层单点收口（registry 三调用点 + MCP 桥） |
+| `registry.rs` | 九个 `exec_*` 注入 `ctx.lang`；**新增 `t5e_dispatch_follows_ctx_lang` 补 T5-D 缺失的派发半环断言** |
+| `runtime/run.rs` | `notice(Lang::Zh)` 签名同步（stderr 判例面恒 zh 不变） |
+
+### 36.3 判例面不动（§34 已登记族）
+
+`RunOutcome::Failed` / `risk_notes` / approval 契约面 / `events.rs` / bg payload /
+`base64_decode`（唯一消费点 = session store 持久化面）恒 zh。
+
+### 36.4 验证
+
+- 变异验证：cap 接线掐掉 ⇒ 红；`FsReadOffsetOob` 掐掉 ⇒ 红。第一版断言选点
+  （fs_read 内层截断尾注）被**双层截断**（工具内 256KB + cap 256KB）挤出可见尾部
+  ⇒ 测试先红、断言修正到 cap 面——测试自身经一次实证修正后落定。
+- 门禁（classify：unit,coverage,ci-check,i18n）：core 592/0 + runtime 207/0；
+  clippy 17==17（stash 基线对比净增 0）；coverage 95.01% ≥95%；棘轮 303==303；
+  ci-check PASS。提交 `7a63408`，fastlane 记账 `862dede`。
