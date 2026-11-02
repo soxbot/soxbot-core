@@ -106,14 +106,20 @@ pub const TOOL_OUTPUT_LIMIT: usize = 256 * 1024;
 /// 只作用于 `text` 投影；`blocks`（图像等二进制内容块）不适用文本截断（另有限制面）。
 /// 派发层单点调用（[`crate::tools::registry`]），各工具内部防线保留（纵深防御）。
 #[must_use]
-pub fn cap_tool_output(mut out: ToolOutput) -> ToolOutput {
+pub fn cap_tool_output(out: ToolOutput) -> ToolOutput {
+    cap_tool_output_with(out, crate::i18n::Lang::Zh)
+}
+
+/// [`cap_tool_output`] 的显式语种变体（#169 T5-E）：派发层注入 `ctx.lang`。
+#[must_use]
+pub fn cap_tool_output_with(mut out: ToolOutput, lang: crate::i18n::Lang) -> ToolOutput {
     if out.text.len() > TOOL_OUTPUT_LIMIT {
         let mut end = TOOL_OUTPUT_LIMIT;
         while end > 0 && !out.text.is_char_boundary(end) {
             end -= 1;
         }
         out.text.truncate(end);
-        out.text.push_str(&crate::i18n::Key::TlOutputTruncated.render(crate::i18n::Lang::Zh, &[&TOOL_OUTPUT_LIMIT.to_string()]));
+        out.text.push_str(&crate::i18n::Key::TlOutputTruncated.render(lang, &[&TOOL_OUTPUT_LIMIT.to_string()]));
     }
     out
 }

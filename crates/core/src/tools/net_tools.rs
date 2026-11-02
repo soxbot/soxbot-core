@@ -130,7 +130,14 @@ pub struct WebParams {
 
 /// 从 URL 提取 host（手工解析，fail-closed：非 http/https 或权威段为空即错）。
 /// 无新增依赖纪律：不引 url crate（F11）。
+///
+/// 缺省语种 = zh（#169 T5-E 判例）；生产走 [`host_of_with`]（内部仅 [`http_get`] 消费）。
 pub fn host_of(url: &str) -> Result<String, ToolError> {
+    host_of_with(url, crate::i18n::Lang::Zh)
+}
+
+/// [`host_of`] 的显式语种变体（#169 T5-E）。
+pub fn host_of_with(url: &str, lang: crate::i18n::Lang) -> Result<String, ToolError> {
     let bad = |m: &str| {
         ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UrlInvalidDetail { reason: m.to_string() })
     };
@@ -144,7 +151,7 @@ pub fn host_of(url: &str) -> Result<String, ToolError> {
         .split(['/', '?', '#'])
         .next()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad(crate::i18n::Key::TlNetMissingHost.get(crate::i18n::Lang::Zh)))?;
+        .ok_or_else(|| bad(crate::i18n::Key::TlNetMissingHost.get(lang)))?;
     // 去 userinfo（@ 后取段）与端口（末个冒号；IPv6 字面量按 [..] 处理）。
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host = if let Some(rest) = host_port.strip_prefix('[') {
@@ -156,16 +163,27 @@ pub fn host_of(url: &str) -> Result<String, ToolError> {
         }
     };
     if host.is_empty() {
-        return Err(bad(crate::i18n::Key::TlNetEmptyHost.get(crate::i18n::Lang::Zh)));
+        return Err(bad(crate::i18n::Key::TlNetEmptyHost.get(lang)));
     }
     Ok(host.to_ascii_lowercase())
 }
 
 /// fetch：抓取 URL 文本（审批闸门 → 域名策略 → 限长读取 → 降级语义）。
+/// 缺省语种 = zh；生产走 [`fetch_with`]（#169 T5-E）。
 pub fn fetch(
     cfg: &NetConfig,
     gate: &dyn ApprovalGate,
     p: FetchParams,
+) -> Result<String, ToolError> {
+    fetch_with(cfg, gate, p, crate::i18n::Lang::Zh)
+}
+
+/// [`fetch`] 的显式语种变体（#169 T5-E）：生产派发注入 `ctx.lang`。
+pub fn fetch_with(
+    cfg: &NetConfig,
+    gate: &dyn ApprovalGate,
+    p: FetchParams,
+    lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if !cfg.enabled {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::NetDisabled));
@@ -174,7 +192,7 @@ pub fn fetch(
     if url.is_empty() {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UrlEmpty));
     }
-    let text = http_get(cfg, gate, &url)?;
+    let text = http_get(cfg, gate, &url, lang)?;
     // 输出截断（防上下文爆炸；保留头部）。
     const MAX_OUT: usize = 20_000;
     if text.len() > MAX_OUT {
@@ -183,15 +201,20 @@ pub fn fetch(
             .nth(MAX_OUT / 4)
             .map(|(i, _)| i)
             .unwrap_or(MAX_OUT);
-        return Ok(crate::i18n::Key::TlNetTruncated.render(crate::i18n::Lang::Zh, &[&text[..cut], &text.chars().count().to_string()]));
+        return Ok(crate::i18n::Key::TlNetTruncated.render(lang, &[&text[..cut], &text.chars().count().to_string()]));
     }
     Ok(text)
 }
 
 /// 统一 GET（域名策略 → 外发审批 → 传输层重试 → 状态校验 → 限长读取）。
 /// `fetch` 与各检索 provider **共用同一防线**（#119；审批/策略一条路径）。
-fn http_get(cfg: &NetConfig, gate: &dyn ApprovalGate, url: &str) -> Result<String, ToolError> {
-    let host = host_of(url)?;
+fn http_get(
+    cfg: &NetConfig,
+    gate: &dyn ApprovalGate,
+    url: &str,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
+    let host = host_of_with(url, lang)?;
     // 第二层：域名策略（先于审批，省一次交互）。
     if cfg.denies(&host) {
         return Err(ToolError::new(ToolErrorCode::DomainDenied, ToolErrorKind::DomainDenied { host: host.to_string() }));
@@ -309,7 +332,7 @@ impl SearchProvider for DuckDuckGoHtml {
             "https://html.duckduckgo.com/html/?q={}",
             pct_encode(query.as_bytes())
         );
-        let page = http_get(cfg, gate, &url)?;
+        let page = http_get(cfg, gate, &url, crate::i18n::Lang::Zh)?;
         Ok(parse_ddg_results(&page, top_n))
     }
 }
@@ -336,7 +359,7 @@ impl SearchProvider for SearxngJson {
             base.trim_end_matches('/'),
             pct_encode(query.as_bytes())
         );
-        let body = http_get(cfg, gate, &url)?;
+        let body = http_get(cfg, gate, &url, crate::i18n::Lang::Zh)?;
         let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
             ToolError::new(ToolErrorCode::NetFailed, ToolErrorKind::SearxngNotJson { source: e.to_string() })
         })?;

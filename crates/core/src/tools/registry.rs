@@ -397,39 +397,43 @@ fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
 }
 
 fn exec_fetch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    net_tools::fetch(
+    net_tools::fetch_with(
         ctx.net,
         ctx.gate,
         parse_params::<net_tools::FetchParams>("fetch", r#"{"url": "https://…"}"#, args)?,
+        ctx.lang,
     )
 }
 
 fn exec_fs_edit(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::edit(
+    fs_tools::edit_with(
         ctx.sandbox,
         parse_params::<EditParams>(
             "fs_edit",
             r#"{"path": "…", "old_text": "…", "new_text": "…"}"#,
             args,
         )?,
+        ctx.lang,
     )
 }
 
 fn exec_fs_list(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::list(
+    fs_tools::list_with(
         ctx.sandbox,
         parse_params::<fs_tools::ListParams>("fs_list", format!("{{{S_PATH}}}").as_str(), args)?,
+        ctx.lang,
     )
 }
 
 fn exec_fs_read(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::read(
+    fs_tools::read_with(
         ctx.sandbox,
         parse_params::<fs_tools::ReadParams>(
             "fs_read",
             r#"{"path": "…", "offset": 0, "limit": 200}"#,
             args,
         )?,
+        ctx.lang,
     )
 }
 
@@ -441,7 +445,7 @@ fn exec_fs_read_rich(
     args: &serde_json::Value,
     ctx: &ToolContext<'_>,
 ) -> Result<ToolOutput, ToolError> {
-    fs_tools::read_rich(
+    fs_tools::read_rich_with(
         ctx.sandbox,
         parse_params::<fs_tools::ReadParams>(
             "fs_read",
@@ -449,17 +453,19 @@ fn exec_fs_read_rich(
             args,
         )?,
         ctx.image_auto_resize,
+        ctx.lang,
     )
 }
 
 fn exec_fs_write(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::write(
+    fs_tools::write_with(
         ctx.sandbox,
         parse_params::<fs_tools::WriteParams>(
             "fs_write",
             r#"{"path": "…", "content": "…"}"#,
             args,
         )?,
+        ctx.lang,
     )
 }
 
@@ -484,24 +490,26 @@ fn exec_search_glob(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<S
 }
 
 fn exec_fs_patch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::patch(
+    fs_tools::patch_with(
         ctx.sandbox,
         parse_params::<fs_tools::PatchParams>(
             "fs_patch",
             r#"{"edits": [{"path": "…", "old_text": "…", "new_text": "…"}]}"#,
             args,
         )?,
+        ctx.lang,
     )
 }
 
 fn exec_git(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    git_tool::execute(
+    git_tool::execute_with(
         ctx.sandbox,
         parse_params::<git_tool::GitParams>(
             "git",
             r#"{"subcommand": "status", "args": [], "path": "."}"#,
             args,
         )?,
+        ctx.lang,
     )
 }
 
@@ -698,10 +706,10 @@ pub fn execute(
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
         Some(t) => match t.exec_rich {
-            Some(rich) => rich(args, ctx).map(crate::tools::cap_tool_output),
+            Some(rich) => rich(args, ctx).map(|o| crate::tools::cap_tool_output_with(o, ctx.lang)),
             None => (t.exec)(args, ctx)
                 .map(ToolOutput::from)
-                .map(crate::tools::cap_tool_output),
+                .map(|o| crate::tools::cap_tool_output_with(o, ctx.lang)),
         },
         None => Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UnknownTool { name: name.to_string(), available: tool_names().join(" / ").to_string() })),
     }
@@ -911,7 +919,7 @@ impl Registry {
             return pool
                 .call(name, args)
                 .map(ToolOutput::from)
-                .map(crate::tools::cap_tool_output)
+                .map(|o| crate::tools::cap_tool_output_with(o, ctx.lang))
                 .map_err(|e| {
                     // 外来体：MCP 错误已整链结构化（T4-A），这里取 zh 面（journal/机器可读面）。
                     ToolError::new(
@@ -1461,6 +1469,61 @@ mod tests {
         let t = execute("fs_read", &serde_json::json!({"path": "m.txt"}), &ctx).expect("读文本");
         assert!(!t.has_blocks(), "文本不得带块");
         assert_eq!(t.text, "abc");
+    }
+
+    /// #169 T5-E / AC-7：**派发层**语种接线——`ctx.lang` 必须真实生效到工具载荷。
+    /// 缺省 `Zh`（不接线）= 迁移前行为逐字节一致；`with_lang(En)` ⇒ en 面且零 CJK。
+    /// （T5-D 已穷举「键取词面」，本用例钉的是此前缺失的「派发 → 注入」半环。）
+    #[test]
+    fn t5e_dispatch_follows_ctx_lang() {
+        let (d, sb) = fixture();
+        let gate = AllowAllGate;
+        let cfg = BashConfig::default();
+        let zh_ctx = ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF);
+        let en = zh_ctx.with_lang(crate::i18n::Lang::En);
+        let zh = ToolContext::new(&sb, &gate, &cfg, &net_tools::NET_OFF);
+        let cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+
+        // fs_read 全文截断面：fs_tools 内层 256KB 尾注 + 派发层 cap 256KB 统一尾注
+        // （双层防线，可见尾部 = cap 面）——两层都经 ctx.lang 取词。
+        std::fs::write(d.path().join("big.txt"), vec![b'x'; 256 * 1024 + 8]).expect("写大文件");
+        let z = execute("fs_read", &serde_json::json!({"path": "big.txt"}), &zh).expect("读");
+        let e = execute("fs_read", &serde_json::json!({"path": "big.txt"}), &en).expect("读");
+        assert!(z.text.contains("统一截断"), "zh cap 面：{}", &z.text[z.text.len() - 80..]);
+        assert!(
+            e.text.contains("tool output truncated uniformly"),
+            "en cap 面：{}",
+            &e.text[e.text.len() - 100..]
+        );
+        assert!(!cjk(&e.text), "en 面零 CJK");
+        assert_ne!(z.text, e.text, "语种确实生效（非恒 zh）");
+
+        // fs_read 定位读越界 ⇒ FsReadOffsetOob（纯表键 Ok 载荷）。
+        std::fs::write(d.path().join("t.txt"), "a\nb\n").expect("写");
+        let e2 = execute("fs_read", &serde_json::json!({"path": "t.txt", "offset": 9}), &en)
+            .expect("越界返回诚实空面");
+        assert!(e2.text.contains("0..=") && !cjk(&e2.text), "en：{}", e2.text);
+
+        // git 未知开关 ⇒ 错误面是**结构化 kind**（消费端按语种渲染，不经派发层取词）；
+        // 此处断言 en 面可取且与 zh 异（kind 渲染断言，非派发断言）。
+        // git 的派发注入面是其 Ok 载荷（truncate / 空输出，见 execute_with）。
+        let e3 = execute(
+            "git",
+            &serde_json::json!({"subcommand": "branch", "args": ["--unknown"]}),
+            &en,
+        )
+        .expect_err("未知开关必拒");
+        let en_face = e3.message.message(crate::i18n::Lang::En);
+        assert!(
+            en_face.contains("does not allow flag") && !cjk(&en_face),
+            "en 面：{en_face}"
+        );
+        assert_ne!(en_face, e3.message.message(crate::i18n::Lang::Zh));
+
+        // fs_list 空目录 ⇒ FsListEmpty en 面。
+        std::fs::create_dir(d.path().join("emptydir")).expect("建目录");
+        let e4 = execute("fs_list", &serde_json::json!({"path": "emptydir"}), &en).expect("列目录");
+        assert!(e4.text.contains("empty directory") && !cjk(&e4.text), "en：{}", e4.text);
     }
 
     /// #131 T3.3 / AC-11：`ToolContext.image_auto_resize` **真正**决定缩不缩。

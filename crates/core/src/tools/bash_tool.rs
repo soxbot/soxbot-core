@@ -101,8 +101,8 @@ pub fn execute(
     // 管道读取放独立线程——防子进程写满管道而父进程只顾轮询造成的死锁。
     let mut stdout_pipe = child.stdout.take().expect("stdout 已 piped");
     let mut stderr_pipe = child.stderr.take().expect("stderr 已 piped");
-    let stdout_handle = std::thread::spawn(move || read_capped(&mut stdout_pipe));
-    let stderr_handle = std::thread::spawn(move || read_capped(&mut stderr_pipe));
+    let stdout_handle = std::thread::spawn(move || read_capped(&mut stdout_pipe, lang));
+    let stderr_handle = std::thread::spawn(move || read_capped(&mut stderr_pipe, lang));
 
     let started = Instant::now();
     // #174 P0-4：单次调用可覆盖超时（缺省 = config）；上限收紧并留痕。
@@ -199,8 +199,8 @@ fn abort_with_output(
     let _ = child.wait();
     // ③ 带上限收尸：正常情况下管道已 EOF，join 毫秒级返回；
     //    极端情况（有后代脱离进程组仍握管道）在此走 deadline，**绝不永久阻塞**。
-    let stdout = join_with_deadline(stdout_handle, DRAIN_TIMEOUT);
-    let stderr = join_with_deadline(stderr_handle, DRAIN_TIMEOUT);
+    let stdout = join_with_deadline(stdout_handle, DRAIN_TIMEOUT, lang);
+    let stderr = join_with_deadline(stderr_handle, DRAIN_TIMEOUT, lang);
     // T4-E：三段载荷（reason / 时长 / 输出）交给 `ToolErrorKind` 渲染——
     // 旧实现在**这里**拼串，语种一换就是「英文模板 + 中文拼接」（§23.2）。
     let outputs = if stdout.is_empty() && stderr.is_empty() {
@@ -219,19 +219,23 @@ fn abort_with_output(
 }
 
 /// 收尸线程：带上限等待；超时则该流以「未取到」标记返回（不 panic、不永久阻塞）。
-fn join_with_deadline(handle: std::thread::JoinHandle<String>, timeout: Duration) -> String {
+fn join_with_deadline(
+    handle: std::thread::JoinHandle<String>,
+    timeout: Duration,
+    lang: crate::i18n::Lang,
+) -> String {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(handle.join().unwrap_or_default());
     });
     match super::proc::recv_with_deadline(&rx, timeout) {
         Some(s) => s,
-        None => crate::i18n::Key::TlBashStreamHang.render(crate::i18n::Lang::Zh, &[&format!("{timeout:?}", timeout = timeout)]),
+        None => crate::i18n::Key::TlBashStreamHang.render(lang, &[&format!("{timeout:?}", timeout = timeout)]),
     }
 }
 
 /// 读管道至流上限（超出丢弃后续，附截断标记）。
-fn read_capped(pipe: &mut impl Read) -> String {
+fn read_capped(pipe: &mut impl Read, lang: crate::i18n::Lang) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -248,7 +252,7 @@ fn read_capped(pipe: &mut impl Read) -> String {
     }
     let mut text = String::from_utf8_lossy(&buf).into_owned();
     if buf.len() >= STREAM_LIMIT {
-        text.push_str(&crate::i18n::Key::TlBashStreamTrunc.render(crate::i18n::Lang::Zh, &[&STREAM_LIMIT.to_string()]));
+        text.push_str(&crate::i18n::Key::TlBashStreamTrunc.render(lang, &[&STREAM_LIMIT.to_string()]));
     }
     text
 }

@@ -114,6 +114,31 @@ impl DecodeDetail {
     }
 }
 
+/// 降采样失败细节（#169 T5-E：原为构造期预拼 zh 的 `String`——en 面会产出
+/// 「英文模板+中文正文」半翻译，故照 [`DecodeDetail`] 判例收进文案表；
+/// 复用既有键 `DecNoEncoder` / `DecFullDecode` / `DecReencode`，**零新键**）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResampleDetail {
+    /// mime 不在四个支持格式内（载荷：mime 串，我方值）。
+    NoEncoder(String),
+    /// 整解码失败（载荷：`image` crate 报错原文，外来串**原样不译**）。
+    FullDecode(String),
+    /// 重编码失败（载荷：`image` crate 报错原文，外来串**原样不译**）。
+    Reencode(String),
+}
+
+impl ResampleDetail {
+    /// 按语言渲染（唯一取词入口）。
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::NoEncoder(m) => Key::DecNoEncoder.render(lang, &[m.as_str()]),
+            Self::FullDecode(e) => Key::DecFullDecode.render(lang, &[e.as_str()]),
+            Self::Reencode(e) => Key::DecReencode.render(lang, &[e.as_str()]),
+        }
+    }
+}
+
 /// DEC 拒绝原因。每个变体都自带**可操作信息**（下一步做什么）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -144,8 +169,8 @@ pub enum DecodeError {
     },
     /// 降采样失败（魔数与头部都对，但整解码或重编码失败）。
     ResampleFailed {
-        /// 细节。
-        detail: String,
+        /// 细节（**结构化**：我方模板进文案表，外来串原样不译——§23.2 / §34）。
+        detail: ResampleDetail,
     },
 }
 
@@ -215,7 +240,7 @@ impl DecodeError {
                 Key::DecCorrupt.render(lang, &[&detail.message(lang)])
             }
             Self::ResampleFailed { detail } => Key::DecResizeFailed.render(
-                lang, &[detail, &RESIZE_TRIGGER_PX.to_string()],
+                lang, &[&detail.message(lang), &RESIZE_TRIGGER_PX.to_string()],
             ),
         }
     }
@@ -239,18 +264,22 @@ fn fit_within(w: u32, h: u32, max: u32) -> (u32, u32) {
     (nw.min(w), nh.min(h))
 }
 
-/// 解码 → 缩放 → 按**原格式**重编码。失败 ⇒ 细节文案（调用方包成
+/// 解码 → 缩放 → 按**原格式**重编码。失败 ⇒ 结构化细节（调用方包成
 /// [`DecodeError::ResampleFailed`]，**不静默丢图**）。
-fn resample_encoded(bytes: &[u8], mime: &str, target: (u32, u32)) -> Result<Vec<u8>, String> {
+///
+/// #169 T5-E：不再在此预拼 zh 文案（原 `Err(String)` 是 `Key::…render(Lang::Zh, …)`
+/// 的半翻译通道）——错误一律结构化为 [`ResampleDetail`]，按语种渲染走
+/// [`ResampleDetail::message`]；底层报错原文属外来串，**原样不译**。
+fn resample_encoded(bytes: &[u8], mime: &str, target: (u32, u32)) -> Result<Vec<u8>, ResampleDetail> {
     let fmt = match mime {
         "image/png" => image::ImageFormat::Png,
         "image/jpeg" => image::ImageFormat::Jpeg,
         "image/gif" => image::ImageFormat::Gif,
         "image/webp" => image::ImageFormat::WebP,
-        other => return Err(Key::DecNoEncoder.render(Lang::Zh, &[other])),
+        other => return Err(ResampleDetail::NoEncoder(other.to_string())),
     };
     let img =
-        image::load_from_memory_with_format(bytes, fmt).map_err(|e| Key::DecFullDecode.render(Lang::Zh, &[&e.to_string()]))?;
+        image::load_from_memory_with_format(bytes, fmt).map_err(|e| ResampleDetail::FullDecode(e.to_string()))?;
     let (tw, th) = target;
     let scaled = img.resize_exact(tw, th, image::imageops::FilterType::Lanczos3);
     // JPEG 无 alpha 通道 ⇒ 先转 RGB，否则编码器报错。
@@ -262,7 +291,7 @@ fn resample_encoded(bytes: &[u8], mime: &str, target: (u32, u32)) -> Result<Vec<
     let mut out = Cursor::new(Vec::new());
     to_write
         .write_to(&mut out, fmt)
-        .map_err(|e| Key::DecReencode.render(Lang::Zh, &[&e.to_string()]))?;
+        .map_err(|e| ResampleDetail::Reencode(e.to_string()))?;
     Ok(out.into_inner())
 }
 
@@ -281,8 +310,9 @@ impl DecodedInput {
     /// 降采样的 stderr 告知行（#131 T3.6）：**仅**在发生降采样时返回 `Some`。
     ///
     /// ★ 必须打到 **stderr**——stdout 是交付契约的通道，不得污染。
+    /// 语种由调用方注入（#169 T5-E）；`runtime::run` 的 stderr 判例面恒传 zh。
     #[must_use]
-    pub fn notice(&self) -> Option<String> {
+    pub fn notice(&self, lang: Lang) -> Option<String> {
         if !self.resampled {
             return None;
         }
@@ -290,7 +320,7 @@ impl DecodedInput {
         let nw = self.image.width.unwrap_or(0);
         let nh = self.image.height.unwrap_or(0);
         Some(Key::DecResampledNotice.render(
-            Lang::Zh,
+            lang,
             &[&w.to_string(), &h.to_string(), &nw.to_string(), &nh.to_string()],
         ))
     }
@@ -699,6 +729,7 @@ mod tests {
     /// 用可注入的小额阈值（8×4 → 4×2）驱动真实解码/缩放/重编码路径。
     #[test]
     fn t131_resize_shrinks_and_reports_notice() {
+        use crate::i18n::Lang;
         let b = real_png(8, 4);
         let r = decode_input_with_limits(&b, None, true, 4, 6000).expect("应缩成功");
         assert!(r.resampled, "必须标记已降采样");
@@ -708,14 +739,14 @@ mod tests {
             (Some(4), Some(2)),
             "只缩不放 + 等比"
         );
-        let n = r.notice().expect("降采样必须告知");
+        let n = r.notice(Lang::Zh).expect("降采样必须告知");
         assert!(n.contains("8×4") && n.contains("4×2"), "{n}");
         assert!(n.contains("非降级"), "须点明 ≠ 降级：{n}");
         // 重编码产物仍是合法 PNG（可再嗅探 ⇒ 不是坏字节）。
         assert_eq!(sniff_mime(&r.image.data), Some("image/png"));
         // 未降采样 ⇒ 无告知行（**不刷噪声**）。
         let small = decode_input(&real_png(4, 4), None, true).expect("小图");
-        assert!(small.notice().is_none());
+        assert!(small.notice(Lang::Zh).is_none());
     }
 
     /// 阈值边界：恰好 `trigger` 不缩（`>` 语义），超过才缩。
@@ -749,6 +780,7 @@ mod tests {
     /// 同时覆盖各格式的编码器分支。
     #[test]
     fn t131_resize_covers_all_four_formats() {
+        use crate::i18n::Lang;
         for (fmt, mime) in [
             (image::ImageFormat::Png, "image/png"),
             (image::ImageFormat::Jpeg, "image/jpeg"),
@@ -770,7 +802,7 @@ mod tests {
                 Some(mime),
                 "{mime} 重编码后格式须不变（JPEG 的 alpha 已被丢弃）"
             );
-            assert!(r.notice().is_some(), "{mime} 须告知");
+            assert!(r.notice(Lang::Zh).is_some(), "{mime} 须告知");
         }
     }
 
@@ -1055,14 +1087,23 @@ mod tests {
     /// 与成功路径（JPEG ⇒ RGB 转换）——错误分支此前无测试路径。
     #[test]
     fn t5d_resample_encoded_error_and_success_paths() {
-        // NoEncoder：mime 不在四格式内
+        use crate::i18n::Lang;
+        // NoEncoder：mime 不在四格式内（结构化断言 + 渲染含 mime；en 面零 CJK）
         let e = resample_encoded(&png(1, 1), "image/xxx", (8, 8)).expect_err("必须拒");
-        assert!(e.contains("image/xxx"), "{e}");
+        assert_eq!(e, ResampleDetail::NoEncoder("image/xxx".into()));
+        assert!(e.message(Lang::Zh).contains("image/xxx"), "{}", e.message(Lang::Zh));
+        let en = e.message(Lang::En);
+        assert!(
+            en.contains("image/xxx")
+                && !en.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+            "en 面须含 mime 且零 CJK：{en}"
+        );
         // FullDecode：mime 正确但字节是坏 PNG（头合法、数据区截断）
         let mut bad = png(8, 8);
         bad.truncate(bad.len() / 2);
         let e = resample_encoded(&bad, "image/png", (8, 8)).expect_err("坏图必须拒");
-        assert!(!e.is_empty());
+        assert!(matches!(e, ResampleDetail::FullDecode(_)), "{e:?}");
+        assert!(!e.message(Lang::Zh).is_empty());
         // Reencode：真实可解码图 + 合法目标 ⇒ Ok（png() 夹具仅含头部，整解码必败）
         let ok = resample_encoded(&real_img(8, 8, image::ImageFormat::Png), "image/png", (4, 4))
             .expect("合法降采样必须成功");

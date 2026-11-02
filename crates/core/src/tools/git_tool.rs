@@ -72,8 +72,17 @@ fn allows_positional(sub: &str) -> bool {
     matches!(sub, "diff" | "log" | "show" | "blame")
 }
 
-/// `git` 工具执行（只读；沙箱内）。
+/// `git` 工具执行（只读；沙箱内）。缺省语种 = zh；生产走 [`execute_with`]（#169 T5-E）。
 pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError> {
+    execute_with(sandbox, p, crate::i18n::Lang::Zh)
+}
+
+/// [`execute`] 的显式语种变体（#169 T5-E）：生产派发注入 `ctx.lang`。
+pub fn execute_with(
+    sandbox: &PathSandbox,
+    p: GitParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     let sub = p.subcommand.trim();
     if !READONLY_SUBCOMMANDS.contains(&sub) {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitSubNotAllowed { subcommand: sub.to_string(), allowed: READONLY_SUBCOMMANDS.join(" ").to_string() }));
@@ -110,7 +119,7 @@ pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError>
             }
             if !flags.contains(&a.as_str()) {
                 return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GitFlagNotAllowed { subcommand: sub.to_string(), arg: a.to_string(), allowed: if flags.is_empty() {
-                            crate::i18n::Key::TlGitEmpty.get(crate::i18n::Lang::Zh).to_string()
+                            crate::i18n::Key::TlGitEmpty.get(lang).to_string()
                         } else {
                             flags.join(" ")
                         }.to_string() }));
@@ -134,7 +143,7 @@ pub fn execute(sandbox: &PathSandbox, p: GitParams) -> Result<String, ToolError>
     if !out.ok {
         return Err(ToolError::new(ToolErrorCode::Io, ToolErrorKind::GitFailed { subcommand: sub.to_string(), detail: first_line(&out.stderr).to_string() }));
     }
-    Ok(truncate(out.stdout))
+    Ok(truncate(out.stdout, lang))
 }
 
 /// 起始目录：受沙箱约束；必须是已存在目录。
@@ -181,18 +190,18 @@ fn first_line(s: &str) -> String {
 }
 
 /// UTF-8 安全截断（超上限 + 标记）。
-fn truncate(mut s: String) -> String {
+fn truncate(mut s: String, lang: crate::i18n::Lang) -> String {
     if s.len() > MAX_OUT {
         let mut end = MAX_OUT;
         while end > 0 && !s.is_char_boundary(end) {
             end -= 1;
         }
         s.truncate(end);
-        s.push_str(&crate::i18n::Key::TlGitTruncated.render(crate::i18n::Lang::Zh, &[&MAX_OUT.to_string()]));
+        s.push_str(&crate::i18n::Key::TlGitTruncated.render(lang, &[&MAX_OUT.to_string()]));
     }
     let trimmed = s.trim_end();
     if trimmed.is_empty() {
-        crate::i18n::Key::TlGitNoOutput.get(crate::i18n::Lang::Zh).to_string()
+        crate::i18n::Key::TlGitNoOutput.get(lang).to_string()
     } else {
         trimmed.to_string()
     }
@@ -326,9 +335,9 @@ mod tests {
     #[test]
     fn t120_output_truncated() {
         let big = "x".repeat(MAX_OUT + 100);
-        let out = truncate(big);
+        let out = truncate(big, crate::i18n::Lang::Zh);
         assert!(out.contains("已截断"), "应标记");
         assert!(out.len() < MAX_OUT + 200);
-        assert_eq!(truncate(String::new()), "（无输出）");
+        assert_eq!(truncate(String::new(), crate::i18n::Lang::Zh), "（无输出）");
     }
 }

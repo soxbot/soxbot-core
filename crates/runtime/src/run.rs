@@ -564,8 +564,9 @@ pub fn assemble_first_message(
                     &[&e.message(soxbot_core::i18n::Lang::Zh), raw],
                 )
             })?;
-        if let Some(n) = d.notice() {
-            // T3.6 的降采样告知行**原样生效**（本 Issue 不重复实现）。
+        if let Some(n) = d.notice(soxbot_core::i18n::Lang::Zh) {
+            // T3.6 的降采样告知行**原样生效**（本 Issue 不重复实现）。stderr 告知行属
+            // 本模块判例面，恒 zh（#169 T5-E 仅补签名，不改取词）。
             eprintln!("{n}");
         }
         let (w, h) = (d.image.width.unwrap_or(0), d.image.height.unwrap_or(0));
@@ -5198,7 +5199,7 @@ mod t5e_attach_err_tests {
         assert_eq!(err, "--no-session 与既有会话续跑互斥");
     }
 
-    /// 5：>2000px PNG + auto_resize ⇒ `d.notice()` Some 分支（568–569 降采样告知）。
+    /// 5：>2000px PNG + auto_resize ⇒ `d.notice(Lang::Zh)` Some 分支（568–569 降采样告知）。
     #[test]
     fn t5e_downscale_notice_branch_is_reachable() {
         let tmp = tempfile::tempdir().expect("tmpdir");

@@ -56,19 +56,42 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
 
 /// fs_read：无定位参数 ⇒ 返回文件全文（UTF-8；>256KB 截断+标记）；
 /// 带 `offset`/`limit` ⇒ 按行定位读（#117，0 基行号）。
+///
+/// 缺省语种 = zh（#169 T5-E 判例：既有调用面逐字节不变；生产走 [`read_with`]）。
 pub fn read(sandbox: &PathSandbox, p: ReadParams) -> Result<String, ToolError> {
+    read_with(sandbox, p, crate::i18n::Lang::Zh)
+}
+
+/// [`read`] 的显式语种变体（#169 T5-E）：生产派发注入 `ctx.lang`。
+pub fn read_with(
+    sandbox: &PathSandbox,
+    p: ReadParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     let (path, bytes) = read_bytes(sandbox, &p)?;
-    render_text(&bytes, &p, &path)
+    render_text(&bytes, &p, &path, lang)
 }
 
 /// `fs_read` 的**富结果**入口（#131 AC-1）：魔数识别为图片 ⇒ 走 DEC 返回图像块
 /// （含降采样的 stderr 告知）；否则**原样**走文本路径（AC-2 逐字节不变）。
 ///
 /// `auto_resize` 即 `images.autoResize`（缺省 `true`）；接线见 #131 T3.3。
+/// 缺省语种 = zh（registry 判例：既有调用面逐字节不变；生产派发走 [`read_rich_with`]）。
 pub fn read_rich(
     sandbox: &PathSandbox,
     p: ReadParams,
     auto_resize: bool,
+) -> Result<ToolOutput, ToolError> {
+    read_rich_with(sandbox, p, auto_resize, crate::i18n::Lang::Zh)
+}
+
+/// [`read_rich`] 的显式语种变体（#169 T5-E）：生产派发（`registry::exec_fs_read_rich`）
+/// 注入 `ctx.lang`；图像块的 Ok 载荷与 stderr 告知行按该语种取词。
+pub fn read_rich_with(
+    sandbox: &PathSandbox,
+    p: ReadParams,
+    auto_resize: bool,
+    lang: crate::i18n::Lang,
 ) -> Result<ToolOutput, ToolError> {
     let (path, bytes) = read_bytes(sandbox, &p)?;
     if crate::tools::decode::sniff_mime(&bytes).is_none() {
@@ -82,14 +105,14 @@ pub fn read_rich(
             return Err(ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e, path: path.display().to_string() }));
         }
         // 本来就不是图片 ⇒ 照常按文本读（AC-2 零回归）。
-        return render_text(&bytes, &p, &path).map(ToolOutput::from);
+        return render_text(&bytes, &p, &path, lang).map(ToolOutput::from);
     }
     let decoded =
         crate::tools::decode::decode_input(&bytes, Some(&p.path), auto_resize).map_err(|e| {
             ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e, path: path.display().to_string() })
         })?;
     // T3.6：降采样**必须告知**，且只走 stderr（stdout 是交付契约通道，不得污染）。
-    if let Some(notice) = decoded.notice() {
+    if let Some(notice) = decoded.notice(lang) {
         eprintln!("{notice}");
     }
     let (w, h) = (
@@ -97,12 +120,12 @@ pub fn read_rich(
         decoded.image.height.unwrap_or(0),
     );
     let note = if decoded.resampled {
-        crate::i18n::Key::FsReadResampledNote.render(crate::i18n::Lang::Zh, &[&decoded.original.0.to_string(), &decoded.original.1.to_string(), &w.to_string(), &h.to_string()])
+        crate::i18n::Key::FsReadResampledNote.render(lang, &[&decoded.original.0.to_string(), &decoded.original.1.to_string(), &w.to_string(), &h.to_string()])
     } else {
         String::new()
     };
     Ok(ToolOutput::with_blocks(
-        crate::i18n::Key::FsReadImageBlock.render(crate::i18n::Lang::Zh, &[&decoded.image.mime, &w.to_string(), &h.to_string(), &note]),
+        crate::i18n::Key::FsReadImageBlock.render(lang, &[&decoded.image.mime, &w.to_string(), &h.to_string(), &note]),
         vec![crate::provider::client::ContentBlock::Image(decoded.image)],
     ))
 }
@@ -124,7 +147,12 @@ fn read_bytes(sandbox: &PathSandbox, p: &ReadParams) -> Result<(PathBuf, Vec<u8>
 }
 
 /// 文本渲染（UTF-8 校验 + 截断/定位；`read` 的既有行为，逐字节不变）。
-fn render_text(bytes: &[u8], p: &ReadParams, path: &Path) -> Result<String, ToolError> {
+fn render_text(
+    bytes: &[u8],
+    p: &ReadParams,
+    path: &Path,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         ToolError::new(ToolErrorCode::NotUtf8, ToolErrorKind::NotUtf8M1a { path: path.display().to_string() })
     })?;
@@ -132,24 +160,24 @@ fn render_text(bytes: &[u8], p: &ReadParams, path: &Path) -> Result<String, Tool
     if p.offset.is_none() && p.limit.is_none() {
         let (head, truncated) = truncate_utf8(bytes, READ_LIMIT);
         return Ok(if truncated {
-            crate::i18n::Key::FsReadTruncated.render(crate::i18n::Lang::Zh, &[&head, &READ_LIMIT.to_string(), &READ_LIMIT.to_string()])
+            crate::i18n::Key::FsReadTruncated.render(lang, &[&head, &READ_LIMIT.to_string(), &READ_LIMIT.to_string()])
         } else {
             head
         });
     }
-    Ok(read_slice(text, p.offset.unwrap_or(0), p.limit))
+    Ok(read_slice(text, p.offset.unwrap_or(0), p.limit, lang))
 }
 
 /// 定位读（0 基行号；#117）：越界诚实空面；`limit` 超上限钳制并提示；
 /// 所选区间仍受 [`READ_LIMIT`] 字节上限保护。
-fn read_slice(text: &str, offset: usize, limit: Option<usize>) -> String {
+fn read_slice(text: &str, offset: usize, limit: Option<usize>, lang: crate::i18n::Lang) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
     if total == 0 {
-        return crate::i18n::Key::FsReadEmpty.get(crate::i18n::Lang::Zh).to_string();
+        return crate::i18n::Key::FsReadEmpty.get(lang).to_string();
     }
     if offset >= total {
-        return crate::i18n::Key::FsReadOffsetOob.render(crate::i18n::Lang::Zh, &[&offset.to_string(), &total.to_string(), &(total - 1).to_string()]);
+        return crate::i18n::Key::FsReadOffsetOob.render(lang, &[&offset.to_string(), &total.to_string(), &(total - 1).to_string()]);
     }
     let requested = limit.unwrap_or(MAX_LINES);
     let effective = requested.min(MAX_LINES);
@@ -157,16 +185,16 @@ fn read_slice(text: &str, offset: usize, limit: Option<usize>) -> String {
     let mut body = lines[offset..end].join("\n");
     if body.len() > READ_LIMIT {
         let (cut, _) = truncate_utf8(body.as_bytes(), READ_LIMIT);
-        body = crate::i18n::Key::FsReadRangeTruncated.render(crate::i18n::Lang::Zh, &[&cut, &READ_LIMIT.to_string()]);
+        body = crate::i18n::Key::FsReadRangeTruncated.render(lang, &[&cut, &READ_LIMIT.to_string()]);
     }
     let mut notes = Vec::new();
     if requested > MAX_LINES {
-        notes.push(crate::i18n::Key::FsReadLimitClamped.render(crate::i18n::Lang::Zh, &[&MAX_LINES.to_string(), &requested.to_string()]));
+        notes.push(crate::i18n::Key::FsReadLimitClamped.render(lang, &[&MAX_LINES.to_string(), &requested.to_string()]));
     }
     if end > offset {
-        notes.push(crate::i18n::Key::FsReadRange.render(crate::i18n::Lang::Zh, &[&total.to_string(), &offset.to_string(), &(end - 1).to_string()]));
+        notes.push(crate::i18n::Key::FsReadRange.render(lang, &[&total.to_string(), &offset.to_string(), &(end - 1).to_string()]));
     } else {
-        notes.push(crate::i18n::Key::FsReadRangeEmpty.render(crate::i18n::Lang::Zh, &[&total.to_string()]));
+        notes.push(crate::i18n::Key::FsReadRangeEmpty.render(lang, &[&total.to_string()]));
     }
     if !notes.is_empty() {
         body.push_str(&format!("\n…[{}]", notes.join("；")));
@@ -187,7 +215,18 @@ fn truncate_utf8(bytes: &[u8], limit: usize) -> (String, bool) {
 }
 
 /// fs_write：全量写入（父目录自动创建——裁定 #3；越界判定先行）。
+///
+/// 缺省语种 = zh；生产走 [`write_with`]（#169 T5-E）。
 pub fn write(sandbox: &PathSandbox, p: WriteParams) -> Result<String, ToolError> {
+    write_with(sandbox, p, crate::i18n::Lang::Zh)
+}
+
+/// [`write`] 的显式语种变体（#169 T5-E）。
+pub fn write_with(
+    sandbox: &PathSandbox,
+    p: WriteParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -197,11 +236,22 @@ pub fn write(sandbox: &PathSandbox, p: WriteParams) -> Result<String, ToolError>
     std::fs::write(&path, p.content.as_bytes()).map_err(|e| {
         ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteFailed { path: path.display().to_string(), source: e.to_string() })
     })?;
-    Ok(crate::i18n::Key::FsWriteDone.render(crate::i18n::Lang::Zh, &[&p.content.len().to_string(), &path.display().to_string()]))
+    Ok(crate::i18n::Key::FsWriteDone.render(lang, &[&p.content.len().to_string(), &path.display().to_string()]))
 }
 
 /// fs_edit：old_text **唯一匹配**替换（裁定 #3：0 匹配 ⇒ EditNotFound，多处 ⇒ EditNotUnique）。
+///
+/// 缺省语种 = zh；生产走 [`edit_with`]（#169 T5-E）。
 pub fn edit(sandbox: &PathSandbox, p: EditParams) -> Result<String, ToolError> {
+    edit_with(sandbox, p, crate::i18n::Lang::Zh)
+}
+
+/// [`edit`] 的显式语种变体（#169 T5-E）。
+pub fn edit_with(
+    sandbox: &PathSandbox,
+    p: EditParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     if p.old_text.is_empty() {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditOldTextEmpty));
     }
@@ -221,14 +271,25 @@ pub fn edit(sandbox: &PathSandbox, p: EditParams) -> Result<String, ToolError> {
             std::fs::write(&path, updated).map_err(|e| {
                 ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteBackFailed { path: path.display().to_string(), source: e.to_string() })
             })?;
-            Ok(crate::i18n::Key::FsPatchOne.render(crate::i18n::Lang::Zh, &[&path.display().to_string()]))
+            Ok(crate::i18n::Key::FsPatchOne.render(lang, &[&path.display().to_string()]))
         }
         n => Err(ToolError::new(ToolErrorCode::EditNotUnique, ToolErrorKind::EditNotUnique { path: path.display().to_string(), count: n.to_string() })),
     }
 }
 
 /// fs_list：单层条目（裁定 #3），按名称排序；`类型 大小 名称` 行式输出。
+///
+/// 缺省语种 = zh；生产走 [`list_with`]（#169 T5-E）。
 pub fn list(sandbox: &PathSandbox, p: ListParams) -> Result<String, ToolError> {
+    list_with(sandbox, p, crate::i18n::Lang::Zh)
+}
+
+/// [`list`] 的显式语种变体（#169 T5-E）。
+pub fn list_with(
+    sandbox: &PathSandbox,
+    p: ListParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     let mut entries: Vec<(String, u64)> = Vec::new();
     let rd = std::fs::read_dir(&path).map_err(|e| {
@@ -257,7 +318,7 @@ pub fn list(sandbox: &PathSandbox, p: ListParams) -> Result<String, ToolError> {
         entries.push((format!("{kind} {size:>10} {name}"), 0));
     }
     if entries.is_empty() {
-        return Ok(crate::i18n::Key::FsListEmpty.render(crate::i18n::Lang::Zh, &[&path.display().to_string()]));
+        return Ok(crate::i18n::Key::FsListEmpty.render(lang, &[&path.display().to_string()]));
     }
     let mut lines: Vec<String> = entries.into_iter().map(|(l, _)| l).collect();
     lines.sort();
@@ -296,6 +357,15 @@ struct PlannedFile {
 /// 任一失败 ⇒ **零写入**。
 /// 阶段 2（原子落盘）：临时文件 + `rename`；中途失败 ⇒ 回滚已写文件。
 pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError> {
+    patch_with(sandbox, p, crate::i18n::Lang::Zh)
+}
+
+/// [`patch`] 的显式语种变体（#169 T5-E）。
+pub fn patch_with(
+    sandbox: &PathSandbox,
+    p: PatchParams,
+    lang: crate::i18n::Lang,
+) -> Result<String, ToolError> {
     if p.edits.is_empty() {
         return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditsEmpty));
     }
@@ -390,7 +460,7 @@ pub fn patch(sandbox: &PathSandbox, p: PatchParams) -> Result<String, ToolError>
         }
         done.push(f);
     }
-    let mut out = crate::i18n::Key::FsPatchApplied.render(crate::i18n::Lang::Zh, &[&planned.len().to_string()]);
+    let mut out = crate::i18n::Key::FsPatchApplied.render(lang, &[&planned.len().to_string()]);
     for f in &planned {
         out.push_str(&format!("\n  {}", f.display));
     }
