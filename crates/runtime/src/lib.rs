@@ -6,6 +6,9 @@
 //! IPC 服务端与事件分发、会话级队列与全局信号量（`concurrency.*`）、`runtime status`、
 //! 日志（脱敏）与崩溃恢复语义。判据来源 = Epic #3 §4.3「边缘语义（必须写死）」。
 
+// `config::json_schema` 的 `json!` 面很大（#178 补键后越限）。
+#![recursion_limit = "256"]
+
 pub mod cancel;
 pub mod config;
 pub mod config_ops;

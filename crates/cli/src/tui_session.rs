@@ -1396,6 +1396,270 @@ enum PickKind {
     Sessions,
     /// 模型列表 ⇒ 切换 `defaultModel`。
     Models,
+    /// **#178**：`/settings` 首层——配置项列表 ⇒ 选中后进二层（值选择器/引导）。
+    Settings,
+    /// **#178**：`/settings` 二层——某枚举/布尔键的**值选择器**（载荷 = 键名）。
+    SettingValue,
+}
+
+/// **#178**：可设置项静态表——`/settings` 首层与防漂移断言的唯一真源。
+///
+/// `choices` = 枚举值域（非空 ⇒ 二层弹值选择器）；`None` ⇒ 布尔项（true/false 两态）；
+/// 空且非布尔 ⇒ 自由文本（integer/string），二层给 `/settings set` 引导不弹选择器。
+/// `doc` = 摘要面板与首层 detail 共用的键说明。
+struct SettingEntry {
+    key: &'static str,
+    doc: soxbot_core::i18n::Key,
+    choices: Option<&'static [&'static str]>,
+    boolean: bool,
+}
+
+const SETTINGS_TABLE: &[SettingEntry] = &[
+    SettingEntry {
+        key: "defaultProvider",
+        doc: soxbot_core::i18n::Key::SetDocDefaultProvider,
+        choices: None,
+        boolean: false,
+    },
+    SettingEntry {
+        key: "defaultModel",
+        doc: soxbot_core::i18n::Key::SetDocDefaultModel,
+        choices: None,
+        boolean: false,
+    },
+    SettingEntry {
+        key: "defaultThinkingLevel",
+        doc: soxbot_core::i18n::Key::SetDocDefaultThinkingLevel,
+        choices: Some(soxbot_core::provider::thinking::THINKING_LEVELS.as_slice()),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "lang",
+        doc: soxbot_core::i18n::Key::SetDocLang,
+        choices: Some(&["zh", "en", "ja"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "theme",
+        doc: soxbot_core::i18n::Key::SetDocTheme,
+        choices: Some(&["dark", "light", "system"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "tuiMode",
+        doc: soxbot_core::i18n::Key::SetDocTuiMode,
+        choices: Some(&["regular", "fullscreen"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "fullscreenScrollbar",
+        doc: soxbot_core::i18n::Key::SetDocFullscreenScrollbar,
+        choices: Some(&["auto", "always", "hidden"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "approval.mode",
+        doc: soxbot_core::i18n::Key::SetDocApprovalMode,
+        choices: Some(&["auto", "ask", "deny-bash"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "concurrency.max_concurrent_runs",
+        doc: soxbot_core::i18n::Key::SetDocMaxConcurrentRuns,
+        choices: None,
+        boolean: false,
+    },
+    SettingEntry {
+        key: "concurrency.per_session_max",
+        doc: soxbot_core::i18n::Key::SetDocPerSessionMax,
+        choices: None,
+        boolean: false,
+    },
+    SettingEntry {
+        key: "concurrency.queue_policy",
+        doc: soxbot_core::i18n::Key::SetDocQueuePolicy,
+        choices: Some(&["fifo"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "logging.level",
+        doc: soxbot_core::i18n::Key::SetDocLoggingLevel,
+        choices: Some(&["trace", "debug", "info", "warn", "error"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "images.autoResize",
+        doc: soxbot_core::i18n::Key::SetDocAutoResize,
+        choices: None,
+        boolean: true,
+    },
+    SettingEntry {
+        key: "useKeychain",
+        doc: soxbot_core::i18n::Key::SetDocUseKeychain,
+        choices: None,
+        boolean: true,
+    },
+    SettingEntry {
+        key: "net.enabled",
+        doc: soxbot_core::i18n::Key::SetDocNetEnabled,
+        choices: None,
+        boolean: true,
+    },
+    SettingEntry {
+        key: "net.requireApproval",
+        doc: soxbot_core::i18n::Key::SetDocNetRequireApproval,
+        choices: None,
+        boolean: true,
+    },
+    SettingEntry {
+        key: "net.search.provider",
+        doc: soxbot_core::i18n::Key::SetDocSearchProvider,
+        choices: Some(&["ddg", "searxng"]),
+        boolean: false,
+    },
+];
+
+/// **#178**：wire 名映射（`Config` 的枚举只 `Deserialize`；与 schema enum 值域逐一对应，
+/// 防漂移断言钉住）。`ApprovalMode` = kebab-case、`QueuePolicy`/`LogLevel` = lowercase。
+fn approval_mode_wire(m: soxbot_runtime::config::ApprovalMode) -> &'static str {
+    match m {
+        soxbot_runtime::config::ApprovalMode::Auto => "auto",
+        soxbot_runtime::config::ApprovalMode::Ask => "ask",
+        soxbot_runtime::config::ApprovalMode::DenyBash => "deny-bash",
+    }
+}
+
+/// **#178**：`QueuePolicy` 的 wire 名（lowercase）。
+fn queue_policy_wire(p: soxbot_runtime::config::QueuePolicy) -> &'static str {
+    match p {
+        soxbot_runtime::config::QueuePolicy::Fifo => "fifo",
+    }
+}
+
+/// **#178**：`LogLevel` 的 wire 名（lowercase）。
+fn log_level_wire(l: soxbot_runtime::config::LogLevel) -> &'static str {
+    match l {
+        soxbot_runtime::config::LogLevel::Trace => "trace",
+        soxbot_runtime::config::LogLevel::Debug => "debug",
+        soxbot_runtime::config::LogLevel::Info => "info",
+        soxbot_runtime::config::LogLevel::Warn => "warn",
+        soxbot_runtime::config::LogLevel::Error => "error",
+    }
+}
+
+/// **#178**：当前值读取——手工按 schema camelCase 键面构造值树后点路径导航
+///（`Config` 只 `Deserialize`；表内键必须可达，防漂移断言钉住）。
+fn setting_current_value(
+    config: &Config,
+    key: &str,
+    lang: soxbot_core::i18n::Lang,
+) -> Option<String> {
+    let v = serde_json::json!({
+        "defaultProvider": config.default_provider,
+        "defaultModel": config.default_model,
+        "defaultThinkingLevel": config.default_thinking_level,
+        "sessionDir": config.session_dir,
+        "useKeychain": config.use_keychain,
+        "theme": config.theme,
+        "lang": config.lang,
+        "tuiMode": config.tui_mode,
+        "fullscreenScrollbar": config.fullscreen_scrollbar,
+        "approval": { "mode": approval_mode_wire(config.approval.mode) },
+        "concurrency": {
+            "max_concurrent_runs": config.concurrency.max_concurrent_runs,
+            "per_session_max": config.concurrency.per_session_max,
+            "queue_policy": queue_policy_wire(config.concurrency.queue_policy),
+        },
+        "logging": { "level": log_level_wire(config.logging.level) },
+        "images": { "autoResize": config.images.auto_resize },
+        "net": {
+            "enabled": config.net.enabled,
+            "requireApproval": config.net.require_approval,
+            "search": { "provider": config.net.search.provider },
+        },
+    });
+    let mut cur = &v;
+    for seg in key.split('.') {
+        cur = cur.get(seg)?;
+    }
+    Some(match cur {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Null => soxbot_core::i18n::Key::SettingsValueUnset.render(lang, &[]),
+        _ => cur.to_string(),
+    })
+}
+
+/// **#178**：`/settings` 首层候选（label = `键 · 说明`，detail = 当前生效值）。
+fn settings_picker_items(config: &Config) -> Vec<PickItem> {
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    SETTINGS_TABLE
+        .iter()
+        .map(|e| {
+            let cur = setting_current_value(config, e.key, lang)
+                .unwrap_or_else(|| soxbot_core::i18n::Key::SettingsValueUnknown.render(lang, &[]));
+            // label = `键 · 说明`：键名与分隔符无语言差 ⇒ 不进文案表（纯符号模板
+            // 会触发 translated_keys_actually_differ 假阳性）；说明本体走 SetDoc* 键。
+            PickItem::new(format!("{} · {}", e.key, e.doc.render(lang, &[]))).with_detail(cur)
+        })
+        .collect()
+}
+
+/// **#178**：二层候选。枚举/布尔 ⇒ 值选择器（当前值标「（当前）」并定位光标）；
+/// 自由文本 ⇒ 返回 `Err(())`，调用方给 `/settings set` 引导。
+fn open_setting_value_picker(config: &Config, idx: usize) -> Result<OpenPicker, &'static str> {
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    let e = &SETTINGS_TABLE[idx];
+    let choices: &[&str] = if let Some(c) = e.choices {
+        c
+    } else if e.boolean {
+        &["true", "false"]
+    } else {
+        return Err(e.key);
+    };
+    let cur = setting_current_value(config, e.key, lang).unwrap_or_default();
+    let mut items = Vec::new();
+    let mut payloads = Vec::new();
+    let mut cur_i = None;
+    for c in choices {
+        let is_cur = *c == cur;
+        if is_cur {
+            cur_i = Some(items.len());
+        }
+        let detail = if is_cur {
+            soxbot_core::i18n::Key::SettingsValueCurrent.render(lang, &[])
+        } else {
+            String::new()
+        };
+        items.push(PickItem::new((*c).to_string()).with_detail(detail));
+        payloads.push((*c).to_string());
+    }
+    let mut picker = Picker::new(
+        soxbot_core::i18n::Key::SettingsValueTitle.render(lang, &[e.key]),
+        items,
+        None,
+    );
+    if let Some(i) = cur_i {
+        picker.select(i);
+    }
+    Ok(OpenPicker {
+        picker,
+        kind: PickKind::SettingValue,
+        payloads,
+        all: false,
+        setting_key: Some(e.key.to_string()),
+    })
+}
+
+/// **#178**：二层接受 ⇒ 落盘+热生效（单一路径 [`config_set_key`]，无第二套写逻辑）。
+fn apply_setting_pick(
+    paths: &RuntimePaths,
+    config: &mut Arc<Config>,
+    key: &str,
+    value: &str,
+) -> String {
+    config_set_key(paths, key, value, config)
 }
 
 /// **#149 P2**：TUI 内打开的键盘选择器（状态机 + 接受动作 + 载荷）。
@@ -1407,6 +1671,8 @@ struct OpenPicker {
     payloads: Vec<String>,
     /// 会话选择器当前是否「全部工作区」档（`Tab` 切）。
     all: bool,
+    /// **#178**：二层值选择器要写的配置键（`SettingValue` 态必填；其余态 `None`）。
+    setting_key: Option<String>,
 }
 
 /// 会话候选（`all` = 机器全部；标签标工作区末段 / 位置未知）。候选上限 200（防超大库拖帧）。
@@ -1463,6 +1729,7 @@ fn open_session_picker(
         kind: PickKind::Sessions,
         payloads,
         all,
+        setting_key: None,
     })
 }
 
@@ -1513,6 +1780,7 @@ fn open_model_picker(
         kind: PickKind::Models,
         payloads,
         all: false,
+        setting_key: None,
     })
 }
 
@@ -1968,10 +2236,9 @@ fn config_set_key(
                 //   「config 变了但渲染层没跟上」这个担心的场景并不存在（语言不是别的键的
                 //   派生量）。
                 if key == "lang" {
-                    crate::tui_style::set_lang(soxbot_core::i18n::resolve_lang(
-                        config.lang.as_deref(),
-                    )
-                    .lang);
+                    crate::tui_style::set_lang(
+                        soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang,
+                    );
                 }
                 format!("✔ {msg}\n（已生效）\n")
             }
@@ -2014,18 +2281,20 @@ fn queue_preview_lines(queue: &std::collections::VecDeque<Pending>) -> Vec<Strin
 /// #173：`lang` 一行同时给出**生效值**与**判定来源**（`config.lang` / `LC_ALL` / … /
 /// 平台探测 / 回落）——只显示值而不显示来源，用户无法判断「为什么是英文」。
 fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
-    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref());
+    let resolved = soxbot_core::i18n::resolve_lang(config.lang.as_deref());
     format!(
         "── 设置 ──\n配置文件：{}\nprovider：{}\nmodel：{}\nthinking：{}\nlang：{}\ntheme：{}\nuseKeychain：{}\nnet.enabled：{}\n修改：sox config set <key> <value>（schema 复验·原子写；lang 取值 {}）\n",
         config_path.display(),
         config.default_provider,
         config.default_model,
         config.default_thinking_level,
-        lang.summary(),
+        resolved.summary(),
         config.theme.as_deref().unwrap_or("（未设——TUI 默认）"),
         config.use_keychain,
         config.net.enabled,
-        soxbot_core::i18n::Lang::ALL.map(soxbot_core::i18n::Lang::tag).join("/"),
+        soxbot_core::i18n::Lang::ALL
+            .map(soxbot_core::i18n::Lang::tag)
+            .join("/"),
     )
 }
 
@@ -2999,7 +3268,9 @@ pub fn run_tui(
                     PickOutcome::Accept(i) => {
                         let kind = op.kind;
                         let payload = op.payloads.get(i).cloned();
+                        let setting_key = op.setting_key.clone();
                         picker = None; // 先关（下面的动作可能要重排/重开）
+                        let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
                         match (kind, payload) {
                             (PickKind::Sessions, Some(id)) => match &store {
                                 Some(st) => {
@@ -3023,6 +3294,40 @@ pub fn run_tui(
                             },
                             (PickKind::Models, Some(full)) => {
                                 sb.push(&apply_model_pick(&paths, &mut config, &full));
+                            }
+                            (PickKind::Settings, Some(key)) => {
+                                // **#178**：首层接受 ⇒ 进二层。枚举/布尔弹值选择器；
+                                // 自由文本给 `/settings set` 引导（输入行即编辑器，不重复造输入框）。
+                                let idx = SETTINGS_TABLE
+                                    .iter()
+                                    .position(|e| e.key == key)
+                                    .expect("首层载荷必在 SETTINGS_TABLE 内");
+                                match open_setting_value_picker(&config, idx) {
+                                    Ok(op) => {
+                                        picker = Some(op);
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::SettingsValueHint
+                                                .render(lang, &[key.as_str()]),
+                                        );
+                                    }
+                                    Err(_) => {
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::SettingsTextHint
+                                                .render(lang, &[key.as_str(), key.as_str()]),
+                                        );
+                                    }
+                                }
+                            }
+                            (PickKind::SettingValue, Some(val)) => {
+                                // **#178**：二层接受 ⇒ 落盘+热生效（config_set_key 单一路径）。
+                                if let Some(key) = setting_key.as_deref() {
+                                    sb.push(&apply_setting_pick(&paths, &mut config, key, &val));
+                                } else {
+                                    sb.push(
+                                        &soxbot_core::i18n::Key::SettingsKeyMissing
+                                            .render(lang, &[]),
+                                    );
+                                }
                             }
                             _ => {}
                         }
@@ -3338,10 +3643,46 @@ pub fn run_tui(
                                     }
                                 }
                             }
-                            SA::Settings => sb.push(&settings_summary(
-                                &config,
-                                &soxbot_runtime::config_ops::config_path(&paths),
-                            )),
+                            SA::Settings => {
+                                let rest = args.trim();
+                                let lang =
+                                    soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+                                if rest.is_empty() {
+                                    // **#178**：无参 ⇒ 打开配置项选择器（↑↓ 选，Enter 进二层）。
+                                    let items = settings_picker_items(&config);
+                                    let n = items.len();
+                                    let payloads: Vec<String> =
+                                        SETTINGS_TABLE.iter().map(|e| e.key.to_string()).collect();
+                                    picker = Some(OpenPicker {
+                                        picker: Picker::new(
+                                            soxbot_core::i18n::Key::SettingsMenuTitle
+                                                .render(lang, &[]),
+                                            items,
+                                            None,
+                                        ),
+                                        kind: PickKind::Settings,
+                                        payloads,
+                                        all: false,
+                                        setting_key: None,
+                                    });
+                                    sb.push(
+                                        &soxbot_core::i18n::Key::SettingsMenuHint
+                                            .render(lang, &[n.to_string().as_str()]),
+                                    );
+                                } else {
+                                    // **#178**：带参 = `/settings set <key> <value>` 文本直设
+                                    //（与选择器同一落盘路径 [`config_set_key`]）。
+                                    let mut toks = rest.split_whitespace();
+                                    let bad =
+                                        soxbot_core::i18n::Key::SettingsSetUsage.render(lang, &[]);
+                                    match (toks.next(), toks.next(), toks.next(), toks.next()) {
+                                        (Some("set"), Some(k), Some(v), None) => {
+                                            sb.push(&config_set_key(&paths, k, v, &mut config))
+                                        }
+                                        _ => sb.push(&bad),
+                                    }
+                                }
+                            }
                             SA::Logs => sb.push(&logs_summary(&paths)),
                             // **#150 T2**：技能调用在运行中**可排队**（与普通对话同权）——
                             // 原样入队，出队后的注入走 `Text` 臂同一条路。
@@ -3987,10 +4328,46 @@ pub fn run_tui(
                                     }
                                 }
                             }
-                            SA::Settings => sb.push(&settings_summary(
-                                &config,
-                                &soxbot_runtime::config_ops::config_path(&paths),
-                            )),
+                            SA::Settings => {
+                                let rest = args.trim();
+                                let lang =
+                                    soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+                                if rest.is_empty() {
+                                    // **#178**：无参 ⇒ 打开配置项选择器（↑↓ 选，Enter 进二层）。
+                                    let items = settings_picker_items(&config);
+                                    let n = items.len();
+                                    let payloads: Vec<String> =
+                                        SETTINGS_TABLE.iter().map(|e| e.key.to_string()).collect();
+                                    picker = Some(OpenPicker {
+                                        picker: Picker::new(
+                                            soxbot_core::i18n::Key::SettingsMenuTitle
+                                                .render(lang, &[]),
+                                            items,
+                                            None,
+                                        ),
+                                        kind: PickKind::Settings,
+                                        payloads,
+                                        all: false,
+                                        setting_key: None,
+                                    });
+                                    sb.push(
+                                        &soxbot_core::i18n::Key::SettingsMenuHint
+                                            .render(lang, &[n.to_string().as_str()]),
+                                    );
+                                } else {
+                                    // **#178**：带参 = `/settings set <key> <value>` 文本直设
+                                    //（与选择器同一落盘路径 [`config_set_key`]）。
+                                    let mut toks = rest.split_whitespace();
+                                    let bad =
+                                        soxbot_core::i18n::Key::SettingsSetUsage.render(lang, &[]);
+                                    match (toks.next(), toks.next(), toks.next(), toks.next()) {
+                                        (Some("set"), Some(k), Some(v), None) => {
+                                            sb.push(&config_set_key(&paths, k, v, &mut config))
+                                        }
+                                        _ => sb.push(&bad),
+                                    }
+                                }
+                            }
                             SA::Compact => {
                                 // #166-async-compact：异步压缩——compact_now 扔后台线程，
                                 // 结果经 compact_tx 回传，主循环非阻塞轮询 compact_rx。
@@ -4054,16 +4431,17 @@ pub fn run_tui(
                                     let role_prompt = match &role_name {
                                         // RoleError 经 message(lang) 转字符串（/view-prompt 调试视图；
                                         // 该面 lang 来源与实发同源，见下方 system_prompt_view_with）。
-                                        Some(name) => Some(soxbot_core::prompt::load_role(
-                                            paths.root(),
-                                            name,
-                                        )
-                                        .map_err(|e| {
-                                            e.message(soxbot_core::i18n::resolve_lang(
-                                                config.lang.as_deref(),
-                                            )
-                                            .lang)
-                                        })?),
+                                        Some(name) => Some(
+                                            soxbot_core::prompt::load_role(paths.root(), name)
+                                                .map_err(|e| {
+                                                    e.message(
+                                                        soxbot_core::i18n::resolve_lang(
+                                                            config.lang.as_deref(),
+                                                        )
+                                                        .lang,
+                                                    )
+                                                })?,
+                                        ),
                                         None => None,
                                     };
                                     let role_policy = match &role_name {
@@ -4072,10 +4450,12 @@ pub fn run_tui(
                                             name,
                                         )
                                         .map_err(|e| {
-                                            e.message(soxbot_core::i18n::resolve_lang(
-                                                config.lang.as_deref(),
+                                            e.message(
+                                                soxbot_core::i18n::resolve_lang(
+                                                    config.lang.as_deref(),
+                                                )
+                                                .lang,
                                             )
-                                            .lang)
                                         })?,
                                         None => None,
                                     };
@@ -4173,14 +4553,17 @@ pub fn run_tui(
                                     }
                                     Err(e) => sb.push(&format!(
                                         "✘ {}\n",
-                                        e.message(crate::tui_style::lang(), &format!(
-                                            "可用命令：{}",
-                                            soxbot_shell_tui::slash::COMMANDS
-                                                .iter()
-                                                .map(|(n, _)| *n)
-                                                .collect::<Vec<_>>()
-                                                .join(" ")
-                                        ))
+                                        e.message(
+                                            crate::tui_style::lang(),
+                                            &format!(
+                                                "可用命令：{}",
+                                                soxbot_shell_tui::slash::COMMANDS
+                                                    .iter()
+                                                    .map(|(n, _)| *n)
+                                                    .collect::<Vec<_>>()
+                                                    .join(" ")
+                                            )
+                                        )
                                     )),
                                 }
                             }
@@ -7081,10 +7464,12 @@ mod tests {
             "合法主题应热切换成功"
         );
         assert!(backend.frames_contain("已生效"), "config.theme 应持久化");
-        // /settings 面显示持久化后的值。
+        // /settings 面显示持久化后的值——**#178** 起无参 = 选择器，detail = 当前值
+        //（label = `key · 说明`，说明按生效语言渲染 ⇒ 只锚键名，语言面覆盖归 t178）。
+        assert!(backend.frames_contain("theme ·"), "设置菜单应含 theme 项");
         assert!(
-            backend.frames_contain("theme：light"),
-            "设置面应显示 theme=light"
+            backend.frames_contain("light"),
+            "设置菜单应显示持久化后的 theme=light"
         );
         // 全局态还原（防污染并行测试）。
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
@@ -7929,7 +8314,7 @@ mod tests {
             keys.push(Key::Enter);
             // #149 P2：`/resume` 与无参 `/model` 现在打开**选择器** ⇒ 立刻 Esc 关，
             // 否则后续命令键会被选择器吞掉（本测是「逐臂走查」，不是选择器测）。
-            if cmd == "/resume" || cmd == "/model" {
+            if cmd == "/resume" || cmd == "/model" || cmd == "/settings" {
                 keys.push(Key::Esc);
             }
         }
@@ -7984,8 +8369,8 @@ mod tests {
         for probe in [
             "── 状态 ──",
             "消息：1 条",
-            "── 设置 ──",
-            "sox config set",
+            "settings",        // 标题三语其一（语言面覆盖归 t178 专项）
+            "defaultProvider", // 首层 label 锚键名（语言无关）
             "日志",
             "无助手回复可复制",
             // #166-async-compact：/compact 现异步执行——提交即回显「正在压缩」
@@ -9465,6 +9850,166 @@ mod tests {
         assert_eq!(c.lang.as_deref(), Some("ja"), "非法 set 不动内存");
     }
 
+    /// **#178**：防漂移——静态项表的键必须全部在 schema `known_keys()` 内、
+    /// 枚举值域必须与 `json_schema()` 逐一相等（schema 改了表没跟 ⇒ 红）。
+    #[test]
+    fn t178_settings_table_matches_schema() {
+        let schema = Config::json_schema();
+        let props = schema.get("properties").expect("schema properties");
+        for e in SETTINGS_TABLE {
+            let head = e.key.split('.').next().expect("非空键");
+            assert!(
+                props.get(head).is_some(),
+                "顶层键 {head} 不在 schema：{}",
+                e.key
+            );
+            // 枚举键：schema **有** enum ⇒ 值域逐一相等；schema 无 enum（如
+            // `defaultThinkingLevel` = string，真源 `THINKING_LEVELS` 常量）⇒ 只验键可达。
+            if let Some(choices) = e.choices {
+                let mut node = props;
+                for seg in e.key.split('.') {
+                    node = node
+                        .get(seg)
+                        .and_then(|n| n.get("properties").or(Some(n)))
+                        .unwrap_or_else(|| panic!("schema 缺 {}", e.key));
+                }
+                if let Some(enum_vals) = node.get("enum").and_then(|v| v.as_array()) {
+                    let vals: Vec<String> = enum_vals
+                        .iter()
+                        .map(|v| v.as_str().expect("enum 元素必为字符串").to_string())
+                        .collect();
+                    let got: Vec<String> = choices.iter().map(|c| c.to_string()).collect();
+                    assert_eq!(got, vals, "{} 值域与 schema 漂移", e.key);
+                }
+            }
+        }
+    }
+
+    /// **#178**：当前值读取——点路径逐键可达 + 值形态正确（布尔/枚举/嵌套）。
+    #[test]
+    fn t178_setting_current_value_navigates_all_keys() {
+        let cfg_json = r#"{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"low","sessionDir":"s","approval":{"mode":"deny-bash"},"concurrency":{"max_concurrent_runs":2,"per_session_max":1,"queue_policy":"fifo"},"logging":{"level":"warn","dir":"l"},"net":{"enabled":false,"requireApproval":true,"search":{"provider":"searxng"}}}"#;
+        let c = Config::from_json_validated(cfg_json).expect("cfg");
+        for e in SETTINGS_TABLE {
+            let v = setting_current_value(&c, e.key, soxbot_core::i18n::Lang::Zh)
+                .unwrap_or_else(|| panic!("{} 不可达", e.key));
+            assert!(!v.is_empty(), "{} 当前值空", e.key);
+        }
+        assert_eq!(
+            setting_current_value(&c, "defaultModel", soxbot_core::i18n::Lang::Zh).as_deref(),
+            Some("glm-5.3")
+        );
+        assert_eq!(
+            setting_current_value(&c, "approval.mode", soxbot_core::i18n::Lang::Zh).as_deref(),
+            Some("deny-bash")
+        );
+        assert_eq!(
+            setting_current_value(&c, "net.enabled", soxbot_core::i18n::Lang::Zh).as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            setting_current_value(&c, "net.search.provider", soxbot_core::i18n::Lang::Zh)
+                .as_deref(),
+            Some("searxng")
+        );
+        assert_eq!(
+            setting_current_value(&c, "useKeychain", soxbot_core::i18n::Lang::Zh).as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            setting_current_value(
+                &c,
+                "concurrency.max_concurrent_runs",
+                soxbot_core::i18n::Lang::Zh
+            )
+            .as_deref(),
+            Some("2")
+        );
+        // 未设 Option ⇒ 「（未设）」如实显示，不猜缺省。
+        assert_eq!(
+            setting_current_value(&c, "theme", soxbot_core::i18n::Lang::Zh).as_deref(),
+            Some("（未设）")
+        );
+    }
+
+    /// **#178**：首层候选 = 表逐项、detail = 当前值；二层开枚举键 ⇒ 值选择器
+    /// 且光标对准当前值、当前值标「（当前）」；开自由文本键 ⇒ 拒弹并点名键。
+    #[test]
+    fn t178_settings_pickers_two_layers() {
+        let cfg_json = r#"{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"low","sessionDir":"s","approval":{"mode":"ask"},"concurrency":{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"},"logging":{"level":"info","dir":"l"}}"#;
+        let c = Config::from_json_validated(cfg_json).expect("cfg");
+        // 首层。
+        let items = settings_picker_items(&c);
+        assert_eq!(items.len(), SETTINGS_TABLE.len(), "首层候选=表逐项");
+        let lang_idx = SETTINGS_TABLE.iter().position(|e| e.key == "lang").unwrap();
+        let d = items[lang_idx].detail.as_deref().unwrap_or_default();
+        assert!(
+            d == "(unset)" || d == "（未设）" || d == "（未設定）",
+            "未设 lang ⇒ 如实显示 unset（三语任一）：{d}"
+        );
+        // 二层（枚举）：光标对准当前值。
+        let lvl_idx = SETTINGS_TABLE
+            .iter()
+            .position(|e| e.key == "logging.level")
+            .unwrap();
+        let op = open_setting_value_picker(&c, lvl_idx).expect("枚举键必弹");
+        assert_eq!(op.kind, PickKind::SettingValue);
+        assert_eq!(op.picker.len(), 5);
+        let cur = op.picker.selected_index();
+        assert_eq!(op.payloads[cur], "info", "光标对准当前值");
+        let cd = op.picker.items()[cur].detail.as_deref().unwrap_or_default();
+        assert!(
+            cd == "（当前）" || cd == "(current)" || cd == "（現在）",
+            "当前值标（当前）（三语任一）：{cd}"
+        );
+        // 二层（自由文本）：拒弹并点名键。
+        let pm_idx = SETTINGS_TABLE
+            .iter()
+            .position(|e| e.key == "defaultModel")
+            .unwrap();
+        assert!(
+            open_setting_value_picker(&c, pm_idx).err() == Some("defaultModel"),
+            "自由文本键拒弹并点名"
+        );
+    }
+
+    /// **#178**：端到端——二层接受值落盘+热生效（真实 tmp 根；`config_set_key` 单一路径）。
+    #[test]
+    fn t178_apply_setting_pick_end_to_end() {
+        let _g = crate::tui_style::test_lock_globals();
+        use soxbot_runtime::config_ops;
+        let d = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(d.path().to_path_buf());
+        let cfg_json = format!(
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"auto"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
+            d.path().join("sessions").display(),
+            d.path().join("logs").display()
+        );
+        std::fs::create_dir_all(d.path()).expect("root");
+        std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
+        let mut c = std::sync::Arc::new(Config::from_json_validated(&cfg_json).expect("cfg"));
+
+        // 审批模式 auto → ask（落盘+内存热生效）。
+        let out = apply_setting_pick(&paths, &mut c, "approval.mode", "ask");
+        assert!(out.contains("✔"), "{out}");
+        assert_eq!(c.approval.mode, soxbot_runtime::config::ApprovalMode::Ask);
+        // 盘上真值。
+        assert!(
+            std::fs::read_to_string(config_ops::config_path(&paths))
+                .expect("read")
+                .contains("\"mode\": \"ask\""),
+            "落盘复核"
+        );
+        // 非法值 fail-closed。
+        let bad = apply_setting_pick(&paths, &mut c, "approval.mode", "wat");
+        assert!(bad.starts_with('✘'), "{bad}");
+        assert_eq!(
+            c.approval.mode,
+            soxbot_runtime::config::ApprovalMode::Ask,
+            "非法不动内存"
+        );
+    }
+
     /// **TC-I18N-SET-1（回归守卫，实测踩过的假红成因）**：`config_set_key` 只在
     /// `key == "lang"` 时改全局语言；**别的键不得改**。
     ///
@@ -9492,7 +10037,9 @@ mod tests {
         );
         std::fs::write(config_ops::config_path(&paths), cfg).expect("write config");
 
-        let mut c = Arc::new(soxbot_runtime::config::Config::load(&config_ops::config_path(&paths)).expect("load"));
+        let mut c = Arc::new(
+            soxbot_runtime::config::Config::load(&config_ops::config_path(&paths)).expect("load"),
+        );
 
         // 非 lang 键：语言版本号**不得**动。
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
@@ -9504,7 +10051,11 @@ mod tests {
             r0,
             "set `defaultModel` 不得推进 lang_revision（否则并发性能用例随机红）"
         );
-        assert_eq!(crate::tui_style::lang(), soxbot_core::i18n::Lang::Zh, "语言不得被别的键改");
+        assert_eq!(
+            crate::tui_style::lang(),
+            soxbot_core::i18n::Lang::Zh,
+            "语言不得被别的键改"
+        );
 
         // lang 键：必须真同步（不能因为收窄而漏掉热生效）。
         let _ = config_set_key(&paths, "lang", "ja", &mut c);

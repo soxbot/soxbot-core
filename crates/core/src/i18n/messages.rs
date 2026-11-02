@@ -2852,6 +2852,16 @@ catalog! { Key:
         en: "#151: advisor model (provider/model or short name; default = no advisor = status quo)",
         ja: "#151：アドバイザーモデル（provider/model または短縮名；既定 = アドバイザーなし = 現状）"
     },
+    SchemaDocTuiMode = {
+        zh: "#178：全屏渲染模式（regular|fullscreen；缺省 fullscreen，DOC-6）",
+        en: "#178: fullscreen rendering mode (regular|fullscreen; default fullscreen, DOC-6)",
+        ja: "#178：全画面レンダリングモード（regular|fullscreen；既定 fullscreen、DOC-6）"
+    },
+    SchemaDocFullscreenScrollbar = {
+        zh: "#178：全屏滚动条（auto|always|hidden；缺省 auto）",
+        en: "#178: fullscreen scrollbar (auto|always|hidden; default auto)",
+        ja: "#178：全画面スクロールバー（auto|always|hidden；既定 auto）"
+    },
     SchemaDocLang = {
         zh: "#173：语言覆盖（最高优先级，覆盖 LC_ALL/LC_MESSAGES/LANG/平台探测）；缺省=不覆盖；列表外一律回落 en",
         en: "#173: language override (highest priority, overrides LC_ALL/LC_MESSAGES/LANG/platform detection); default = no override; anything outside the list falls back to en",
@@ -2936,6 +2946,149 @@ catalog! { Key:
         zh: "单次返回条数（上限 10）",
         en: "results per call (cap 10)",
         ja: "1 回の返却件数（上限 10）"
+    },
+    // ───────────── /settings 菜单（#178；`crates/cli/src/tui_session.rs`） ─────────────
+    /// 首层标题与提示。
+    SettingsMenuTitle = {
+        zh: "设置",
+        en: "Settings",
+        ja: "設定"
+    },
+    SettingsMenuHint = {
+        zh: "ⓘ 设置项（{} 项；↑↓ 选 · Enter 进入 · Esc 取消）\n",
+        en: "i: settings ({}; up/down navigate, Enter open, Esc cancel)\n",
+        ja: "ⓘ 設定項目（{} 件；↑↓ 選択 · Enter で開く · Esc で取消）\n"
+    },
+    /// 当前值占位（Option 未设时如实显示）。
+    SettingsValueUnset = {
+        zh: "（未设）",
+        en: "(unset)",
+        ja: "（未設定）"
+    },
+    SettingsValueUnknown = {
+        zh: "（未知）",
+        en: "(unknown)",
+        ja: "（不明）"
+    },
+    /// 二层标题（`{}` = 键名）。
+    SettingsValueTitle = {
+        zh: "设置：{}",
+        en: "Setting: {}",
+        ja: "設定：{}"
+    },
+    SettingsValueCurrent = {
+        zh: "（当前）",
+        en: "(current)",
+        ja: "（現在）"
+    },
+    /// 首层接受进枚举二层的提示（`{}` = 键名）。
+    SettingsValueHint = {
+        zh: "ⓘ 设置 {}（↑↓ 选 · Enter 保存 · Esc 取消）\n",
+        en: "i: set {} (up/down choose, Enter save, Esc cancel)\n",
+        ja: "ⓘ {} を設定（↑↓ 選択 · Enter で保存 · Esc で取消）\n"
+    },
+    /// 自由文本项引导（`{}` = 键名）。
+    SettingsTextHint = {
+        zh: "ⓘ {} 为自由文本项——用 /settings set {} <值>\n",
+        en: "ⓘ {} is free-form — use /settings set {} <value>\n",
+        ja: "ⓘ {} は自由記述項です——/settings set {} <値> を使用\n"
+    },
+    /// 文本直设用法（`args` 分流臂）。
+    SettingsSetUsage = {
+        zh: "✘ 用法：/settings set <key> <value>（或无参进入菜单）\n",
+        en: "✘ usage: /settings set <key> <value> (or run /settings with no args)\n",
+        ja: "✘ 用法：/settings set <key> <value>（または引数なしでメニューを開く）\n"
+    },
+    SettingsKeyMissing = {
+        zh: "✘ 设置键缺失（内部状态错）\n",
+        en: "✘ setting key missing (internal state error)\n",
+        ja: "✘ 設定キーが見つかりません（内部状態エラー）\n"
+    },
+    /// 17 个可设置项的说明（首层 detail 同源）。
+    SetDocDefaultProvider = {
+        zh: "默认 provider",
+        en: "default provider",
+        ja: "既定 provider"
+    },
+    SetDocDefaultModel = {
+        zh: "默认模型",
+        en: "default model",
+        ja: "既定モデル"
+    },
+    SetDocDefaultThinkingLevel = {
+        zh: "思考档位",
+        en: "thinking level",
+        ja: "思考レベル"
+    },
+    SetDocLang = {
+        zh: "界面语言",
+        en: "UI language",
+        ja: "UI 言語"
+    },
+    SetDocTheme = {
+        zh: "TUI 主题",
+        en: "TUI theme",
+        ja: "TUI テーマ"
+    },
+    SetDocTuiMode = {
+        zh: "渲染模式",
+        en: "render mode",
+        ja: "描画モード"
+    },
+    SetDocFullscreenScrollbar = {
+        zh: "全屏滚动条",
+        en: "fullscreen scrollbar",
+        ja: "全画面スクロールバー"
+    },
+    SetDocApprovalMode = {
+        zh: "审批模式",
+        en: "approval mode",
+        ja: "承認モード"
+    },
+    SetDocMaxConcurrentRuns = {
+        zh: "并发运行数",
+        en: "concurrent runs",
+        ja: "同時実行数"
+    },
+    SetDocPerSessionMax = {
+        zh: "单会话并发上限",
+        en: "per-session concurrency",
+        ja: "セッション毎の同時実行上限"
+    },
+    SetDocQueuePolicy = {
+        zh: "排队策略",
+        en: "queue policy",
+        ja: "キュー方式"
+    },
+    SetDocLoggingLevel = {
+        zh: "日志级别",
+        en: "log level",
+        ja: "ログレベル"
+    },
+    SetDocAutoResize = {
+        zh: "图像自动缩放",
+        en: "image auto-resize",
+        ja: "画像自動縮小"
+    },
+    SetDocUseKeychain = {
+        zh: "keychain 凭据回退",
+        en: "keychain credential fallback",
+        ja: "keychain 認証情報フォールバック"
+    },
+    SetDocNetEnabled = {
+        zh: "net 工具开关",
+        en: "net tools toggle",
+        ja: "net ツールの有効化"
+    },
+    SetDocNetRequireApproval = {
+        zh: "net 逐次审批",
+        en: "per-call net approval",
+        ja: "net 都度承認"
+    },
+    SetDocSearchProvider = {
+        zh: "搜索源",
+        en: "search source",
+        ja: "検索ソース"
     },
     /// T5-E：`runtime/doctor.rs` 27 行（凭据链 7 + 主报告/导出 13）。
     /// doctor 输出是**机器可读面**（`doctor --export` JSON/txt 同源，§26.4 判例）⇒

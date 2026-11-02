@@ -467,6 +467,8 @@ impl Config {
                 "sessionDir": {"type": "string", "description": sdoc(Key::SchemaDocSessionDir)},
                 "useKeychain": {"type": "boolean", "default": false, "description": sdoc(Key::SchemaDocUseKeychain)},
                 "theme": {"type": "string", "description": sdoc(Key::SchemaDocTheme)},
+                "tuiMode": {"enum": ["regular", "fullscreen"], "default": "fullscreen", "description": sdoc(Key::SchemaDocTuiMode)},
+                "fullscreenScrollbar": {"enum": ["auto", "always", "hidden"], "default": "auto", "description": sdoc(Key::SchemaDocFullscreenScrollbar)},
                 "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
                 "lang": {"enum": ["zh", "en", "ja"], "description": sdoc(Key::SchemaDocLang)},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
