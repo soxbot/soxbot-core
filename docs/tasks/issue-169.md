@@ -1999,10 +1999,31 @@ e2e: 用例登记齐备 + diff 断言结构在位 ✓   mapping: 13 个 AC 全�
 | 剩余 | 规模 | 阻塞在 |
 | --- | --- | --- |
 | T6：`tui_session.rs` 三语化 | cli **246 行**（棘轮面唯一大头） | #112 终验（业主 `bash scripts/walkthrough.sh`）——裁定「走查后再做」未解除 |
-| T5 架构障碍面 | shell-tui **51** + protocol **6**（= 303−246） | `check-deps.sh` 白名单禁依赖 `core`（看不到 `Key`/`Lang`）——需业主选型：`Lang` 下移 `protocol` vs CLI 传已解析串 |
+| T5 架构障碍面 | shell-tui **51** + protocol **6**（= 303−246） | ~~需业主选型~~ **已裁定（业主「按建议继续」，2026-11-02）：`Lang` 下移 `protocol`，已落地（§38 T5-F，`d12bd7f`）**——剩余为接线本身：protocol 6 行（negotiate 版本协商 3 条 + lib panic 1 条，wire 层预拼串，正确修法=结构化 code 动契约面需 contract 门禁）+ shell-tui 51 行（等 #112 走查解除） |
 | T8：收口 | — | 依赖上两项 |
 
 判定依据（机械）：
 - **T4 已收**：棘轮分 crate 表（`i18n-baseline.txt`）core/runtime 不在表内 ⇒ 归零（§30 T4-D + §31–§34 T5-A/B/C/D 系列交付）。
 - **T3 已收**：官方扫描器口径（只扫 `crates/*/src/**/*.rs`）下 cli 除 `tui_session.rs` 外 src 面归零。
 - **语义定案**：模型回复语种「跟随输入」（§36.1 业主裁定留痕）。
+
+## §38 T5-F：`Lang` 类型下移 `soxbot-protocol`（2026-11-02，`d12bd7f`）
+
+**裁定留痕**：业主在「按建议继续」轮次接受推荐选型「`Lang` 下移 `protocol`」（另一候选为 CLI 传已解析串）。
+
+**落地**：`Lang`（纯类型：enum + parse/tag/english_name + Display/Default，零依赖）迁 `protocol/src/lang.rs`；
+core `pub use soxbot_protocol::lang::Lang` ⇒ 全仓 `crate::i18n::Lang` 路径**零改动**；判定链
+（`EnvSource`/`Source`/`Resolved`/平台探测/`language_directive`）留守 core——属实现层（`std::process` 等）。
+
+**白名单同步**（Issue #4 §4.2 双向断言，多边/缺边皆红，三处机械一致）：
+`check-deps.sh` `soxbot-core = [soxbot-host, soxbot-protocol]` + core/Cargo.toml + core lib.rs
+`ALLOWED_INTERNAL_DEPS` 与 TC-AC2-1 断言。protocol 自身白名单仍空集——依赖方向为实现层→协议层，
+与既有 `runtime→protocol` 同判例，不破「protocol 无内部依赖」契约。
+
+**解锁**：shell-tui / cli 从此可在不依赖 core 的前提下引用 `Lang`，T5 架构障碍面（57 行）的
+依赖前提清除；剩余接线：protocol 6 行（wire 层预拼串，需结构化 code + contract 门禁）、
+shell-tui 51 行（等 #112 走查解除 T6 禁令）。
+
+**门禁**：deps 白名单 / unit（protocol 31+10+3 含 lang.rs 新测 3 条、core 592、runtime 207）/
+conformance / locale-robust / 棘轮 303==303 / ci-check 全绿。negative 211/212：TC-M7 ④ 真 profdata
+fail-closed（lang.rs 无覆盖数据，**预期行为**）——coverage 重跑后复验。
