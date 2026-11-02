@@ -24,7 +24,7 @@
 # 断言（仅内部边）：内部边集合 **等于** 白名单（Issue #4 §4.2）：
 #   soxbot-host      = []                                         （叶节点）
 #   soxbot-protocol  = []                                         （叶节点）
-#   soxbot-core      = [soxbot-host]
+#   soxbot-core      = [soxbot-host, soxbot-protocol]              （T5-F #169：Lang 类型下移）
 #   soxbot-runtime   = [soxbot-core, soxbot-host, soxbot-protocol]
 #   soxbot-shell-tui = [soxbot-protocol]
 #   soxbot-cli       = [soxbot-protocol, soxbot-runtime, soxbot-shell-tui]   （T9 #81：默认启动 TUI）
@@ -62,7 +62,7 @@ is_whitelisted_pkg() {
 allowed_deps_for() {
   case "$1" in
   soxbot-host | soxbot-protocol) printf '' ;;
-  soxbot-core) printf 'soxbot-host' ;;
+  soxbot-core) printf 'soxbot-host soxbot-protocol' ;;
   soxbot-runtime) printf 'soxbot-core soxbot-host soxbot-protocol' ;;
   soxbot-shell-tui) printf 'soxbot-protocol' ;;
   # cli=组合根（M1a #94 f5c225c 起 run_once/TUI 会话直驱 core AgentLoop）；白名单登记于

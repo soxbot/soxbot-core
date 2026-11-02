@@ -42,92 +42,10 @@ pub use messages::Key;
 /// 模块名（`core::lib::MODULES` 同款惯例）。
 pub const NAME: &str = "i18n";
 
-/// 支持的语言（值域；列表外一律回落 [`Lang::En`]）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Lang {
-    /// 中文（`zh` / `zh-CN` / `zh_CN.UTF-8` / `zh-Hans` / `zh-TW` …）。
-    Zh,
-    /// 英文（`en` / `en-US` / `C` / `POSIX` …）。
-    En,
-    /// 日文（`ja` / `ja-JP` / `ja_JP.UTF-8` …）。
-    Ja,
-}
-
-impl Lang {
-    /// 全部支持语言（`/settings` 展示与测试遍历用）。
-    pub const ALL: [Lang; 3] = [Lang::Zh, Lang::En, Lang::Ja];
-
-    /// 规范标签（`zh` / `en` / `ja`；写配置、展示用）。
-    #[must_use]
-    pub fn tag(self) -> &'static str {
-        match self {
-            Lang::Zh => "zh",
-            Lang::En => "en",
-            Lang::Ja => "ja",
-        }
-    }
-
-    /// 从**任意** locale 串/标签解析；不认识 ⇒ `None`（调用方决定回落）。
-    ///
-    /// 接受形态（大小写不敏感、`-` 与 `_` 等价、可带编码与修饰符）：
-    /// `zh`、`zh-CN`、`zh_CN.UTF-8`、`zh-Hans-CN`、`en_US.utf8`、`ja_JP@mod` …
-    /// `C` / `POSIX` 视作 `en`（POSIX 语义上就是「无本地化」= 英文基线）。
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.is_empty() {
-            return None;
-        }
-        // 去编码（`.UTF-8`）与修饰符（`@mod`），再把 `_` 归一为 `-`。
-        let head = s
-            .split(['.', '@'])
-            .next()
-            .unwrap_or("")
-            .replace('_', "-")
-            .to_ascii_lowercase();
-        if head.is_empty() {
-            return None;
-        }
-        // `C` / `POSIX` = 无本地化 ⇒ 英文基线。
-        if head == "c" || head == "posix" {
-            return Some(Lang::En);
-        }
-        match head.split('-').next().unwrap_or("") {
-            "zh" => Some(Lang::Zh),
-            "en" => Some(Lang::En),
-            "ja" => Some(Lang::Ja),
-            _ => None,
-        }
-    }
-
-    /// 解析或回落（列表外/空/脏值 ⇒ [`Lang::En`]）。
-    #[must_use]
-    pub fn parse_or_default(raw: &str) -> Self {
-        Self::parse(raw).unwrap_or(Lang::En)
-    }
-
-    /// 英文语言名（**prompt 面统一英文** ⇒ 语种名也用英文写在指令里）。
-    #[must_use]
-    pub fn english_name(self) -> &'static str {
-        match self {
-            Lang::Zh => "Chinese",
-            Lang::En => "English",
-            Lang::Ja => "Japanese",
-        }
-    }
-}
-
-impl Default for Lang {
-    fn default() -> Self {
-        Lang::En
-    }
-}
-
-impl std::fmt::Display for Lang {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.tag())
-    }
-}
+// `Lang` 本体已下移 `soxbot-protocol::lang`（Epic #169 T5-F：让 shell-tui / cli 在不依赖
+// core 的白名单约束下也能共享同一语种类型；`Lang` 是纯类型，不破协议层零依赖契约）。
+// core 经 re-export 保持既有 `crate::i18n::Lang` 路径零改动。
+pub use soxbot_protocol::lang::Lang;
 
 /// 环境变量读取面（可注入 ⇒ 判定链**可测**、不受测试进程真实环境影响）。
 ///

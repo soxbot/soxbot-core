@@ -22,8 +22,8 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 /// 占位版本号，须与工作区版本一致（Issue #4 §4.1：`0.1.0-dev`）。
 pub const PLACEHOLDER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 依赖方向契约（Issue #4 §4.2）：本 crate 允许的内部依赖集合（core → host）。
-pub const ALLOWED_INTERNAL_DEPS: [&str; 1] = [soxbot_host::CRATE_NAME];
+/// 依赖方向契约（Issue #4 §4.2）：本 crate 允许的内部依赖集合（core → host, protocol；T5-F #169）。
+pub const ALLOWED_INTERNAL_DEPS: [&str; 2] = [soxbot_host::CRATE_NAME, soxbot_protocol::CRATE_NAME];
 
 /// 骨架期模块清单（Issue #4 §4.1：`session/ prompt/ provider/ tools/ agent/`）。
 ///
@@ -51,10 +51,10 @@ mod tests {
         assert_eq!(PLACEHOLDER_VERSION, env!("CARGO_PKG_VERSION"));
     }
 
-    /// TC-AC2-1：依赖方向契约——core 的唯一内部依赖是 host。
+    /// TC-AC2-1：依赖方向契约——core 的内部依赖是 host（实现层基座）+ protocol（T5-F：Lang 类型）。
     #[test]
     fn tc_ac2_1_core_deps_are_host_only() {
-        assert_eq!(ALLOWED_INTERNAL_DEPS, ["soxbot-host"]);
+        assert_eq!(ALLOWED_INTERNAL_DEPS, ["soxbot-host", "soxbot-protocol"]);
     }
 
     /// TC-AC1-2：Issue #4 §4.1 要求的五个模块目录均已建立且可达。

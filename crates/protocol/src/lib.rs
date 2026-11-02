@@ -26,6 +26,12 @@ pub mod frame;
 /// `events.resume` ⇒ **非致命** `UNSUPPORTED`。
 pub mod negotiate;
 
+/// 支持语言类型 [`lang::Lang`]（`zh` / `en` / `ja` 值域与解析；**纯类型零依赖**）——Epic #169 T5-F。
+///
+/// 放在本 crate 是为了让 shell-tui / cli / core / runtime 共享同一语种类型：
+/// `Lang` 本体无 IO、无文案表，不破坏「protocol 无内部依赖」契约（白名单仍为空集）。
+pub mod lang;
+
 /// IDL 绑定（`proto/soxbot/v1/*.proto`，**唯一真相源**）。
 ///
 /// 生成方式（Issue #67 · TT-1）：`build.rs` 用 `prost-build =0.14.4` + `protoc`（登记版本 `libprotoc 36.0`）
