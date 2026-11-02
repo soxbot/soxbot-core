@@ -1991,3 +1991,18 @@ e2e: 用例登记齐备 + diff 断言结构在位 ✓   mapping: 13 个 AC 全�
 - 门禁（classify：unit,coverage,ci-check,i18n）：core 592/0 + runtime 207/0；
   clippy 17==17（stash 基线对比净增 0）；coverage 95.01% ≥95%；棘轮 303==303；
   ci-check PASS。提交 `7a63408`，fastlane 记账 `862dede`。
+
+## 37. 收口核对（2026-11-02，业主裁定「3 是」触发）
+
+核对结论：**#169 尚不满足关单条件**，剩余两块 + 收口项 T8：
+
+| 剩余 | 规模 | 阻塞在 |
+| --- | --- | --- |
+| T6：`tui_session.rs` 三语化 | cli **246 行**（棘轮面唯一大头） | #112 终验（业主 `bash scripts/walkthrough.sh`）——裁定「走查后再做」未解除 |
+| T5 架构障碍面 | shell-tui **51** + protocol **6**（= 303−246） | `check-deps.sh` 白名单禁依赖 `core`（看不到 `Key`/`Lang`）——需业主选型：`Lang` 下移 `protocol` vs CLI 传已解析串 |
+| T8：收口 | — | 依赖上两项 |
+
+判定依据（机械）：
+- **T4 已收**：棘轮分 crate 表（`i18n-baseline.txt`）core/runtime 不在表内 ⇒ 归零（§30 T4-D + §31–§34 T5-A/B/C/D 系列交付）。
+- **T3 已收**：官方扫描器口径（只扫 `crates/*/src/**/*.rs`）下 cli 除 `tui_session.rs` 外 src 面归零。
+- **语义定案**：模型回复语种「跟随输入」（§36.1 业主裁定留痕）。
