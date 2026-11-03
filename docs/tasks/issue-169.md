@@ -2027,3 +2027,33 @@ shell-tui 51 行（等 #112 走查解除 T6 禁令）。
 **门禁**：deps 白名单 / unit（protocol 31+10+3 含 lang.rs 新测 3 条、core 592、runtime 207）/
 conformance / locale-robust / 棘轮 303==303 / ci-check 全绿。negative 211/212：TC-M7 ④ 真 profdata
 fail-closed（lang.rs 无覆盖数据，**预期行为**）——coverage 重跑后复验。
+
+## §39 T5-G：协议层文案出清（2026-11-03，`acf04e3`，ADR-038）
+
+**立项**：业主「按建议继续」批准（T5 最后一项架构障碍面：protocol 6 行 wire 载荷预拼 zh）。
+
+**决策（ADR-038 成文化）**：结构化过协议层、渲染上移消费边、wire 字节逐字节不变。
+
+| 项 | 处置 |
+| --- | --- |
+| `Negotiation::Reject.hint` | 删字段（`error` + 双方版本串信息完备）；runtime 的 reject 路径本就走自家 `RpcDetail::VersionMismatch.zh()`（hint 在 runtime 侧是死载荷——本批取证钉死） |
+| `Negotiation::AcceptDegraded.reason` | → `client_version`/`server_version` 结构化字段；runtime 边新增 catalog 键 `RpcDetailDegradedReason`（恒 zh 判例）；warning 正文经 `warning_event(闭包)` 注入 |
+| `response()` / `warning_event()` | 改**收渲染闭包**——协议层是叶子（`ALLOWED_INTERNAL_DEPS=[]`）不得依赖 `core::i18n`，文案面由调用方注入 |
+| `events_resume_reply` | 文案参数化 `(seq, message, detail)`；runtime/loopback 各传自己的 zh 文案 |
+| `parse_orchestration_mode` | `Err(String)` → 结构化 `OrchestrationModeError{mode}`；runtime/graph 边经新键 `OrchestrationModeInvalid` 渲染（`{:?}` 形态由调用方 `format!` 预处理——catalog 宏只支持 `{}` 顺序占位符，arity 守卫当场抓到） |
+| zh 真源 | 以 **4 条「迁移参照常量」留协议层**（`DEGRADED_REASON_ZH` 等）——按机器协议真源登记扫描器豁免（`PROTOCOL_SENTINELS`，逐字匹配）；消费端（runtime catalog / loopback 副本 / 测试副本）逐字节复刻，由 conformance wire 断言锁定 |
+
+**结果**：protocol 裸 CJK **6 → 0**；棘轮 **303 → 297**（基线同步下调——self-test ⑤ 反恒真守卫
+当场抓到「baseline 未降 ⇒ 注入样本不超基线」，下调非可选）。
+
+**过程自纠（R3 如实入账）**：
+1. 首版落刀偏离冻结刀法（本文件内新增两个渲染函数 + 兼容常量），棘轮 6 → **9** 当场抓红 ⇒ 收敛为闭包注入；
+2. conformance **C-2 抓到真契约问题**：`response()` 骨架留空 ⇒ wire 上 `hint` 为空串（C-2「提示必须非空」红）——「渲染必须留在 produce 侧」的机械证据，最终形态（闭包注入）由此定案；
+3. tc_t1_9 的 warning 正文断言首版写「骨架留空」与注入语义矛盾，被测试抓出修正。
+
+**门禁**（classify：unit,coverage,conformance,locale-robust,standard,ci-check,i18n,negative + contract_check=1）：
+contract L1–L4 **3/3**（L2 由 ADR-038 满足）/ conformance **C-1~C-6 6/6** / unit protocol 31+10+3、core 592、runtime 207 / i18n **297==297** + self-test 全绿 / locale-robust 5/5 / standard / ci-check / negative **212/212**。
+
+**#169 剩余面（§37 收敛后更新）**：
+- **T6** `tui_session.rs` 246 行 + shell-tui 51 行：等 #112 走查终验（业主人眼段）解除禁令；`Lang` 依赖前提已由 T5-F 扫清；
+- **T8** 收口关单：依赖 T6。
