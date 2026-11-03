@@ -122,7 +122,17 @@ BASELINE_FILE = os.path.join(ROOT, "scripts", "i18n-baseline.txt")
 #
 # 边界（R3，不得放宽）：排除面**只限**下列目录，且必须**目录级**前缀匹配。
 #   消费者文件（如 crates/cli/src/args.rs）里的中文**照常计数**——self-test ⑤ 反向守卫。
+#
+# ★ T6-1（Epic #169）新增 `crates/shell-tui/src/strs.rs` 为第二条豁免（**文件级**，
+#   非目录级——该目录下其余文件仍是消费者）：shell-tui 依赖白名单 = [protocol]，
+#   **不得**依赖 core::i18n ⇒ 其 51 行界面文案的译文表只能留在本 crate。
+#   `strs.rs` 的 zh/ja 面与 core 文案表同性质（译文本体），不排除则每迁 1 行
+#   消费者 −1、strs +2 ⇒ 棘轮必红（与 T2 立项时同一判据自相矛盾）。
+#   反假守卫：`strs.rs` 若被塞入**非译文**的裸中文（如消费者逻辑文案），靠
+#   self-test ⑤ 注入守卫 + 该文件自身测试（TC-T6-1-3 防漂移）兜底；且 cli 侧
+#   消费者面（tui_session.rs 246 行）照常计数，棘轮不失效。
 CATALOG_DIRS = ("crates/core/src/i18n/",)
+CATALOG_FILES = ("crates/shell-tui/src/strs.rs",)
 
 
 def _line_index(text: str):
@@ -382,7 +392,10 @@ def is_catalog(rel: str) -> bool:
     统一后再比较，避免平台间判定漂移。
     """
     norm = rel.replace(os.sep, "/")
-    return any(norm.startswith(d) for d in CATALOG_DIRS)
+    if any(norm.startswith(d) for d in CATALOG_DIRS):
+        return True
+    # T6-1：文件级豁免（shell-tui 译文表；见 CATALOG_FILES 头注）。
+    return norm in CATALOG_FILES
 
 
 def all_crate_rs(root: str) -> list[str]:

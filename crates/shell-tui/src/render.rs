@@ -9,17 +9,24 @@ use unicode_width::UnicodeWidthStr as _;
 use crate::state::TuiState;
 
 /// 7 态状态行文案（TC-AC6-1 机测代理：每态显示正确）。
+///
+/// **Epic #169 T6-1**：文案取自 [`crate::strs`]（三语；生效语言由 cli 在
+/// `tui_theme::init` / `/settings set lang` 同步到 [`crate::strs::set_lang`]）。
 pub fn status_line(state: TuiState) -> String {
-    let (marker, label) = match state {
-        TuiState::Idle => ("●", "待命"),
-        TuiState::Thinking => ("◐", "思考中"),
-        TuiState::Tool => ("⚙", "执行工具"),
-        TuiState::Approval => ("⏸", "等待审批"),
-        TuiState::Producing => ("✎", "写产物"),
-        TuiState::Done => ("✔", "完成"),
-        TuiState::Failed => ("✖", "失败"),
+    use crate::strs::{
+        STATE_APPROVAL, STATE_DONE, STATE_FAILED, STATE_IDLE, STATE_PRODUCING, STATE_THINKING,
+        STATE_TOOL,
     };
-    format!("{marker} {label}")
+    let (marker, label) = match state {
+        TuiState::Idle => ("●", STATE_IDLE),
+        TuiState::Thinking => ("◐", STATE_THINKING),
+        TuiState::Tool => ("⚙", STATE_TOOL),
+        TuiState::Approval => ("⏸", STATE_APPROVAL),
+        TuiState::Producing => ("✎", STATE_PRODUCING),
+        TuiState::Done => ("✔", STATE_DONE),
+        TuiState::Failed => ("✖", STATE_FAILED),
+    };
+    format!("{marker} {}", label.current())
 }
 
 /// 转轮帧（#112-P4d 业主实测回流：提交后零动态指示＝「像死了」）。
@@ -33,7 +40,9 @@ pub fn spinner_frame(tick: usize) -> &'static str {
 
 /// 排队行（AC-11 承接，裁定 #4）：「⏳ 排队中（第 N 位）…」。
 pub fn queued_line(position: usize) -> String {
-    format!("⏳ 排队中（第 {position} 位）——上一任务结束后自动开始")
+    crate::strs::QUEUED_LINE
+        .current()
+        .replace("{p}", &position.to_string())
 }
 
 /// 用量行（AC-12，裁定 #5）：`上下文 {used}/{limit}（{pct}%）` + 阈值提示。
@@ -47,11 +56,15 @@ pub fn usage_line(used: u64, limit: u64) -> String {
         .checked_div(limit)
         .unwrap_or(0)
         .min(100);
-    let mut line = format!("上下文 {}/{}（{pct}%）", format_k(used), format_k(limit));
+    let mut line = crate::strs::USAGE_LINE
+        .current()
+        .replace("{u}", &format_k(used))
+        .replace("{l}", &format_k(limit))
+        .replace("{pct}", &pct.to_string());
     if pct >= 95 {
-        line.push_str("  ⚠⚠ 超限预警：请精简对话（压缩 → M1b）");
+        line.push_str(crate::strs::USAGE_OVER_LIMIT.current());
     } else if pct >= 80 {
-        line.push_str("  ⚠ 接近上下文上限");
+        line.push_str(crate::strs::USAGE_NEAR_LIMIT.current());
     }
     line
 }
@@ -1947,10 +1960,12 @@ mod frame_tests {
             ..CompletionView::default()
         };
         let f = build_frame(&c);
-        for (cmd, desc) in &crate::slash::COMMANDS[..crate::slash::COMPLETION_MAX] {
+        for cmd in &crate::slash::COMMANDS[..crate::slash::COMPLETION_MAX] {
             assert!(f.contains(cmd), "应列出 {cmd}");
             // **#149 P4-1**：候选带说明（pi 菜单 description）——说明也须上屏。
-            assert!(f.contains(desc), "应列出说明 {desc}");
+            // **T6-1**：描述不再内联在 COMMANDS 里，从文案表取（缺省语种）。
+            let desc = crate::strs::command_desc(cmd, crate::strs::lang());
+            assert!(!desc.is_empty() && f.contains(desc), "应列出说明 {desc}");
         }
         // **#149 P3**：候选**限量**（pi `autocompleteMaxVisible` = 5）——超限的命令不列。
         assert!(

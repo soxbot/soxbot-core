@@ -890,6 +890,9 @@ pub fn init(cfg_theme: Option<&str>, themes_dir: &std::path::Path, no_themes: bo
     let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
     crate::tui_style::set_enabled(tty && std::env::var_os("NO_COLOR").is_none());
     crate::tui_style::set_lang(lang);
+    // Epic #169 T6-1：shell-tui 侧的生效语言同步（状态行/排队/用量/选择器/审批/
+    // 斜杠描述表取词用）。与上一行同一处接入口——cli 是 shell-tui 呈现态的唯一写者。
+    soxbot_shell_tui::strs::set_lang(lang);
     // T3 第六片：生效语言落全局态（渲染层 `tool_render` / `tui_document` 取词用）。
     //
     // ★ 这里**是**生产唯一接入口：`init` 在 TUI 启动路径上、且已按

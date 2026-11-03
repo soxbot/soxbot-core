@@ -190,13 +190,14 @@ impl CommandCompletions for NoCommandCompletions {
 /// 一处成立：内置走本函数，技能走 [`CommandCompletions`]。
 #[must_use]
 fn builtin_candidates(prefix: &str) -> Vec<Candidate> {
+    let lang = crate::strs::lang();
     COMMANDS
         .iter()
-        .filter(|(name, _)| name.starts_with(prefix))
-        .map(|(name, desc)| Candidate {
+        .filter(|name| name.starts_with(prefix))
+        .map(|name| Candidate {
             insert: (*name).to_string(),
             label: (*name).to_string(),
-            desc: Some((*desc).to_string()),
+            desc: Some(crate::strs::command_desc(name, lang).to_string()),
         })
         .collect()
 }
@@ -248,37 +249,42 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
     complete_with(input, max, &NoArgCompletions, &NoCommandCompletions)
 }
 
-pub const COMMANDS: [(&str, &str); 30] = [
-    ("/new", "新建会话"),
-    ("/resume", "恢复历史会话（本工作区；Tab 切全部）"),
-    ("/model", "切换模型"),
-    ("/advisor", "顾问模型（咨询更强模型）"),
-    ("/thinking", "思考档位"),
-    ("/settings", "查看设置"),
-    ("/compact", "压缩上下文"),
-    ("/context", "上下文窗口使用快照"),
-    ("/copy", "复制上一条回复"),
-    ("/quit", "退出"),
-    ("/status", "会话状态快照"),
-    ("/logs", "日志路径"),
-    ("/reload", "重载技能与提示"),
-    ("/view-prompt", "查看实发提示"),
-    ("/fork", "从某条消息分叉"),
-    ("/clone", "克隆当前会话"),
-    ("/name", "会话命名"),
-    ("/session", "会话信息"),
-    ("/tree", "会话树"),
-    ("/export", "导出会话"),
-    ("/import", "导入会话"),
-    ("/runs", "运行记录"),
-    ("/cancel", "取消当前运行"),
-    ("/hotkeys", "快捷键"),
-    ("/changelog", "变更日志"),
-    ("/role", "切换角色"),
-    ("/skills", "技能台账"),
-    ("/login", "登录 provider"),
-    ("/logout", "登出 provider"),
-    ("/theme", "切换主题"),
+/// **Epic #169 T6-1**：命令**名**表（单一真源）。描述不再内联——见 [`crate::strs::command_desc`]
+///（三语；防漂移断言 `TC-T6-1-3` 钉住「名字集 == 描述表名集」）。
+///
+/// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
+/// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
+pub const COMMANDS: [&str; 30] = [
+    "/new",
+    "/resume",
+    "/model",
+    "/advisor",
+    "/thinking",
+    "/settings",
+    "/compact",
+    "/context",
+    "/copy",
+    "/quit",
+    "/status",
+    "/logs",
+    "/reload",
+    "/view-prompt",
+    "/fork",
+    "/clone",
+    "/name",
+    "/session",
+    "/tree",
+    "/export",
+    "/import",
+    "/runs",
+    "/cancel",
+    "/hotkeys",
+    "/changelog",
+    "/role",
+    "/skills",
+    "/login",
+    "/logout",
+    "/theme",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -401,7 +407,7 @@ mod tests {
         let names: Vec<String> = all.iter().map(|c| c.insert.clone()).collect();
         let want: Vec<String> = COMMANDS[..COMPLETION_MAX]
             .iter()
-            .map(|(n, _)| (*n).to_string())
+            .map(|n| (*n).to_string())
             .collect();
         assert_eq!(names, want);
         // **#149 P4-1**：候选带说明（pi 菜单 description）——首条 `/new` 有非空说明。

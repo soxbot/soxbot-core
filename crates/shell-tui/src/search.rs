@@ -450,7 +450,7 @@ pub fn render_box(v: &BoxView<'_>) -> (Vec<String>, BoxSpans) {
     let counter = if v.query.is_empty() {
         String::new()
     } else if v.total == 0 {
-        "未找到".to_string()
+        crate::strs::SEARCH_NO_MATCH.current().to_string()
     } else {
         format!("{}/{}", v.selected + 1, v.total)
     };

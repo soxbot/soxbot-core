@@ -137,7 +137,12 @@ pub fn path_candidates(
             if e.is_dir && !insert.ends_with('/') {
                 insert.push('/');
             }
-            let desc = if e.is_dir { "目录" } else { "文件" };
+            // **T6-1**：附属说明三语化（目录/文件）。
+            let desc = if e.is_dir {
+                crate::strs::PATH_DIR.current()
+            } else {
+                crate::strs::PATH_FILE.current()
+            };
             crate::slash::Candidate {
                 insert,
                 label: e.path.clone(),

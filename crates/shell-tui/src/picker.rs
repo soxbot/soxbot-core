@@ -195,12 +195,14 @@ impl Picker {
         let mut out = Vec::with_capacity(MAX_VISIBLE + 4);
         out.push(header(&self.title, w));
         if self.items.is_empty() {
-            out.push(crate::render::truncate_cols("    （无候选）", w));
+            out.push(crate::render::truncate_cols(crate::strs::PICKER_EMPTY.current(), w));
         }
         let (start, end) = self.window();
         if start > 0 {
             out.push(crate::render::truncate_cols(
-                &format!("    ↑ 上面还有 {start} 个"),
+                &crate::strs::PICKER_MORE_ABOVE
+                    .current()
+                    .replace("{n}", &start.to_string()),
                 w,
             ));
         }
@@ -227,7 +229,9 @@ impl Picker {
         }
         if end < self.items.len() {
             out.push(crate::render::truncate_cols(
-                &format!("    ↓ 下面还有 {} 个", self.items.len() - end),
+                &crate::strs::PICKER_MORE_BELOW
+                    .current()
+                    .replace("{n}", &(self.items.len() - end).to_string()),
                 w,
             ));
         }
@@ -237,12 +241,16 @@ impl Picker {
     }
 
     /// 提示行（按键说明；`Tab` 有作用域才提）。
+    ///
+    /// **T6-1**：`scope_next` 是 Tab 切换后的**目标作用域名**，语言相关
+    /// （zh「全部工作区」/ en "all workspaces"）——故由**调用方**按生效语言传入。
     #[must_use]
     pub fn hint(&self) -> String {
+        use crate::strs::{PICKER_HINT, PICKER_HINT_EMPTY, PICKER_HINT_TAB};
         match (&self.scope_next, self.items.is_empty()) {
-            (Some(next), _) => format!("  ↑/↓ 选择 · Enter 确认 · Tab {next} · Esc 取消"),
-            (None, true) => "  Esc 取消".to_string(),
-            (None, false) => "  ↑/↓ 选择 · Enter 确认 · Esc 取消".to_string(),
+            (Some(next), _) => PICKER_HINT_TAB.current().replace("{t}", next),
+            (None, true) => PICKER_HINT_EMPTY.current().to_string(),
+            (None, false) => PICKER_HINT.current().to_string(),
         }
     }
 }

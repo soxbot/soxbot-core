@@ -20,8 +20,15 @@ pub enum PromptAnswer3 {
 /// 命令可能极长（业主实测 SSH 一行几百字符）⇒ 若把 `y/a/n` 排在命令之后，
 /// 窄终端/长命令会把选项挤出屏幕（用户看不到 `a`，于是「每条都要审」的体感
 /// 就是从这里来的）。
+///
+/// **Epic #169 T6-1**：文案迁 [`crate::strs::APPROVAL_TITLE`] / [`crate::strs::APPROVAL_OPTIONS`]。
 pub fn approval_prompt_line(command: &str) -> String {
-    format!("⚠ bash 审批：`{command}`\n  y=允许一次  a=本会话允许  n=拒绝（Esc≡n）\n")
+    use crate::strs::{APPROVAL_OPTIONS, APPROVAL_TITLE};
+    format!(
+        "{}\n{}\n",
+        APPROVAL_TITLE.current().replace("{c}", command),
+        APPROVAL_OPTIONS.current()
+    )
 }
 
 /// 键位 → 应答（裁定 #6）：`y`/`a`/`n`；其余（含 Esc 由调用方先行映射为 `n`）

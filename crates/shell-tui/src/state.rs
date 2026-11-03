@@ -41,10 +41,13 @@ pub struct IllegalTransition {
 
 impl std::fmt::Display for IllegalTransition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // **T6-1 判定**：诊断面（与 panic!/expect 同类）——生产路径对此 Err 一律忽略
+        //（调用方仅测试断言它），非用户可见文案 ⇒ 不进三语文案表，单语英文
+        //（与 `panic!` 消息同口径）。
         write!(
             f,
-            "非法状态迁移：{:?} 状态收到事件 {:?}——§4.7 迁移表拒绝",
-            self.from, self.event
+            "illegal transition: event {:?} rejected in state {:?} (§4.7 table)",
+            self.event, self.from
         )
     }
 }
@@ -325,7 +328,9 @@ mod tests {
             event: TuiEvent::ToolCalled,
         };
         let s = e.to_string();
-        assert!(s.contains("非法状态迁移"), "{s}");
+        // **T6-1 判定**：诊断面单语英文（Display 与 panic!/expect 同类，生产路径忽略
+        // Err；三语文案表只收**用户可见**面）。断言钉住语义可读性（from/event 都在）。
+        assert!(s.contains("illegal transition"), "{s}");
         assert!(s.contains("Idle"), "{s}");
         assert!(s.contains("ToolCalled"), "{s}");
     }

@@ -1138,7 +1138,7 @@ impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
             .map(|s| {
                 let collides = soxbot_shell_tui::slash::COMMANDS
                     .iter()
-                    .any(|(n, _)| *n == format!("/{}", s.id));
+                    .any(|n| *n == format!("/{}", s.id));
                 let insert = if collides {
                     format!("/skill:{}", s.id)
                 } else {
@@ -2236,9 +2236,10 @@ fn config_set_key(
                 //   「config 变了但渲染层没跟上」这个担心的场景并不存在（语言不是别的键的
                 //   派生量）。
                 if key == "lang" {
-                    crate::tui_style::set_lang(
-                        soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang,
-                    );
+                    let resolved = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+                    crate::tui_style::set_lang(resolved);
+                    // Epic #169 T6-1：shell-tui 呈现态同步热切换（`/settings set lang` 立即生效）。
+                    soxbot_shell_tui::strs::set_lang(resolved);
                 }
                 format!("✔ {msg}\n（已生效）\n")
             }
@@ -4557,11 +4558,7 @@ pub fn run_tui(
                                             crate::tui_style::lang(),
                                             &format!(
                                                 "可用命令：{}",
-                                                soxbot_shell_tui::slash::COMMANDS
-                                                    .iter()
-                                                    .map(|(n, _)| *n)
-                                                    .collect::<Vec<_>>()
-                                                    .join(" ")
+                                                soxbot_shell_tui::slash::COMMANDS.join(" ")
                                             )
                                         )
                                     )),
@@ -9673,7 +9670,7 @@ mod tests {
                 let bare = format!("/{}", s.id);
                 if soxbot_shell_tui::slash::COMMANDS
                     .iter()
-                    .any(|(n, _)| *n == bare)
+                    .any(|n| *n == bare)
                 {
                     format!("/skill:{}", s.id)
                 } else {

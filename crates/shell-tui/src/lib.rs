@@ -24,6 +24,8 @@ pub mod scroll;
 /// 转录内搜索（backlog#2，backlog 语义照 pi `alt-screen-search.js`）。
 pub mod search;
 pub mod slash;
+// Epic #169 T6-1：本 crate 的界面文案微目录 + 生效语言（自带，不依赖 core::i18n）。
+pub mod strs;
 // #149 P2：键盘选择器（纯逻辑；`/resume` 与 `/model` 共用）
 pub mod picker;
 // #142 DOC-4：文本选择（纯逻辑；锚在文档坐标 + 反显高亮）
