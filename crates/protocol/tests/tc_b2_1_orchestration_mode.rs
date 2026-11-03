@@ -17,13 +17,14 @@ fn round_trip(env: &Frame) -> Frame {
     }
 }
 
-/// AC-2：`mode=sequential` 可接受；未知值/空串 fail-closed 拒绝（错误含值域说明）。
+/// AC-2：`mode=sequential` 可接受；未知值/空串 fail-closed 拒绝（**T5-G**：错误结构化，
+/// `OrchestrationModeError.mode` 携带原样输入；文案渲染归消费边，本测试断言结构化字段）。
 #[test]
 fn tc_b2_1_mode_value_domain() {
     assert_eq!(parse_orchestration_mode("sequential"), Ok(()));
     for bad in ["parallel", "", "SEQUENTIAL", "seq", "dag"] {
         let err = parse_orchestration_mode(bad).expect_err("值域外必须拒绝");
-        assert!(err.contains("sequential"), "错误须含值域说明：{err}");
+        assert_eq!(err.mode, bad, "错误必须携带原样输入（便于定位）");
     }
     assert_eq!(ORCHESTRATION_MODE_SEQUENTIAL, "sequential");
 }

@@ -128,4 +128,5 @@ email  : liangbo@onedotnet.com
 ## 8. 非交互与自动化
 
 自动化与门禁一律只读启动；写操作需显式审批通道——细则见 [workflow.md](docs/agents/templates/workflow.md#9-非交互与自动化)。
-使用中文
+
+使用中文回答用户的问题， 使用中文总结以及交付契约

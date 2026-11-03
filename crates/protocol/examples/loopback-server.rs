@@ -304,6 +304,25 @@ pub fn handle_connection(mut stream: UnixStream, stop: &AtomicBool) -> io::Resul
     }
 }
 
+/// **T5-G 本地副本**：降级 reason（与 `Key::RpcDetailDegradedReason` zh 面逐字节同形）。
+fn local_degraded_reason(client_version: &str, server_version: &str) -> String {
+    format!(
+        "版本降级接受：客户端 = {client_version}，服务端 = {server_version}；major 相同而 minor 不同 ⇒ 能力取交集，连接继续（本提示不得静默）。"
+    )
+}
+
+/// **T5-G 本地副本**：Reject hint（两种形态，与迁移前 `mismatch_hint`/`malformed_hint` 逐字节一致）。
+fn local_reject_hint(error: FrameError, client_version: &str, server_version: &str) -> String {
+    match error {
+        FrameError::ProtocolVersionMalformed => format!(
+            "版本串 {client_version:?} 不匹配 ^\\d+\\.\\d+$（须为两段十进制 major.minor）；服务端 = {server_version}；请以 <major>.<minor> 形式（例如 \"1.0\"）重发握手（本连接将被服务端关闭）。"
+        ),
+        _ => format!(
+            "协议版本不兼容：客户端 = {client_version}，服务端 = {server_version}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。"
+        ),
+    }
+}
+
 /// 单帧应答：`Ok(true)` = 连接继续；`Ok(false)` = 本端应关闭连接。
 fn respond(
     stream: &UnixStream,
@@ -317,8 +336,12 @@ fn respond(
             };
             let negotiation = negotiate::negotiate(handshake, &server_endpoint());
             // 应答 `seq = 0`：应答不是事件流成员（见 `Negotiation::response` 的文档）。
-            write_all_bounded(stream, &frame::encode(&negotiation.response()))?;
-            if let Some(mut warning) = negotiation.warning_event() {
+            // **T5-G**：文案面由对端自持（examples 在棘轮扫描面外；与迁移前逐字节一致）。
+            write_all_bounded(
+                stream,
+                &frame::encode(&negotiation.response(local_degraded_reason, local_reject_hint)),
+            )?;
+            if let Some(mut warning) = negotiation.warning_event(local_degraded_reason) {
                 // AcceptDegraded 必发**一条** `warning`（不静默；它占事件流序号 ⇒ 用 `EventSeq` 盖章）。
                 events.stamp(&mut warning);
                 write_all_bounded(stream, &frame::encode(&warning))?;
@@ -328,7 +351,12 @@ fn respond(
         ClientRoute::Unsupported => {
             let mut reply = match &envelope.body {
                 Some(Body::EventsResume(resume)) => {
-                    negotiate::events_resume_reply(0, resume.since_seq)
+                    // **T5-G**：文案面由对端自持（examples 在棘轮扫描面外，与迁移前逐字节一致）。
+                    negotiate::events_resume_reply(
+                        0,
+                        "events.resume 在 M1a 未实现（显式结构化拒绍，非致命，连接继续）",
+                        format!("since_seq = {}；断线续传计划在 M7 落地。", resume.since_seq),
+                    )
                 }
                 _ => negotiate::unsupported_error_envelope(
                     0,

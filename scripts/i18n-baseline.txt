@@ -1,4 +1,4 @@
-total=303
+total=297
 cli=246
-protocol=6
+protocol=0
 shell-tui=51

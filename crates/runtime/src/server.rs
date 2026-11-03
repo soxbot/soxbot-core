@@ -85,12 +85,18 @@ pub fn handshake_response(frame: &Envelope, server: &ServerEndpoint) -> Result<E
         Negotiation::AcceptDegraded {
             runtime_id,
             capabilities,
-            reason,
+            client_version,
+            server_version,
         } => Ok(Envelope {
             seq: 0,
             body: Some(envelope::Body::HandshakeAck(HandshakeAck {
                 degraded: true,
-                reason: reason.clone(),
+                // **T5-G**：降级 reason 由 runtime 边渲染（`RpcDetail` 判例：wire 载荷恒 zh）。
+                reason: RpcDetail::DegradedReason {
+                    client: client_version,
+                    server: server_version,
+                }
+                .zh(),
                 runtime_id,
                 capabilities,
             })),
@@ -130,6 +136,13 @@ pub(crate) enum RpcDetail {
         /// 服务端版本串（原样，不译）。
         server: String,
     },
+    /// **T5-G**：AcceptDegraded 的降级 reason（双方版本串为结构化输入，渲染恒 zh）。
+    DegradedReason {
+        /// 客户端版本串（原样，不译）。
+        client: String,
+        /// 服务端版本串（原样，不译）。
+        server: String,
+    },
     /// 无活动可取消（run_id 原样）。
     NoActiveCancel {
         /// 请求中的 run_id（原样）。
@@ -153,6 +166,9 @@ impl RpcDetail {
             }
             Self::VersionMismatch { server } => Key::RpcDetailVersionMismatch
                 .render(soxbot_core::i18n::Lang::Zh, &[server.as_str()]),
+            Self::DegradedReason { client, server } => {
+                Key::RpcDetailDegradedReason.render(soxbot_core::i18n::Lang::Zh, &[client, server])
+            }
             Self::NoActiveCancel { run_id } => Key::RpcDetailNoActiveCancel
                 .render(soxbot_core::i18n::Lang::Zh, &[run_id.as_str()]),
             Self::UnsupportedRequests => {
@@ -306,7 +322,14 @@ where
 
     // AcceptDegraded ⇒ **必须**另发一条 Warning（不得静默，T1 §4.2.3）。
     if negotiation.is_degraded()
-        && let Some(w) = negotiation.warning_event()
+        && let Some(w) = negotiation.warning_event(|client, server| {
+            // **T5-G**：wire 面恒 zh（`RpcDetail` 判例——conformance 依赖语种稳定，不随 locale 漂移）。
+            RpcDetail::DegradedReason {
+                client: client.to_string(),
+                server: server.to_string(),
+            }
+            .zh()
+        })
     {
         write_frame(stream, &w).await?;
     }
@@ -956,6 +979,7 @@ mod tests {
         let cases = [
             RpcDetail::FirstFrameNotHandshake,
             RpcDetail::VersionMismatch { server: "1.2.3".into() },
+            RpcDetail::DegradedReason { client: "1.2".into(), server: "1.0".into() },
             RpcDetail::NoActiveCancel { run_id: "r-1".into() },
             RpcDetail::UnsupportedRequests,
             RpcDetail::ServerFrameAsRequest,

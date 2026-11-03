@@ -187,10 +187,15 @@ pub enum Negotiation {
         runtime_id: String,
         /// 有效能力（同 [`Negotiation::Accept::capabilities`]）。
         capabilities: Vec<String>,
-        /// **可操作**降级原因（非空；即 `warning` 事件的正文）。
-        reason: String,
+        /// 客户端版本串（**结构化**：降级 reason 的渲染输入，见 `T5-G`）。
+        client_version: String,
+        /// 服务端版本串（渲染输入）。
+        server_version: String,
     },
     /// 行 1（`major` 不等）**或** 畸形版本串（两者**同构**）⇒ `handshake.rejected` 后**关连接**。
+    ///
+    /// **T5-G**：不再携带预拼 `hint` 串——`code` + 双方版本串已是完备信息，
+    /// 渲染归消费方（runtime 走 [`crate`] 外文案表；协议层不持界面文案）。
     Reject {
         /// 必有错误码：`PROTOCOL_VERSION_MISMATCH`（major 不等）/ `PROTOCOL_VERSION_MALFORMED`（畸形）。
         error: FrameError,
@@ -198,8 +203,6 @@ pub enum Negotiation {
         client_version: String,
         /// 服务端版本串。
         server_version: String,
-        /// **可操作**提示（必含双方版本串）。
-        hint: String,
     },
 }
 
@@ -247,8 +250,20 @@ impl Negotiation {
     ///
     /// **响应形态唯一**：Accept 与 AcceptDegraded 共用 `handshake.ack`（`degraded` 区分）；
     /// 畸形与 major 不等共用 `handshake.rejected`（`code` 区分）。
+    ///
+    /// **T5-G**：文案面（`reason` / `hint`）由**调用方**注入 —— 协议层是叶子（不得依赖 `core::i18n`），
+    /// 故不持界面文案。消费方约定：
+    /// * runtime：`RpcDetail::DegradedReason` / `RpcDetail::VersionMismatch`（catalog 恒 zh，wire 稳定）；
+    /// * loopback 对端（conformance 的 C-1~C-6 对端）：本地副本（与 [DEGRADED_REASON_ZH] 同形）。
+    ///
+    /// `render_reason` 只在 `AcceptDegraded` 时被调用、`render_hint` 只在 `Reject` 时被调用
+    /// （入参为对应的结构化字段，避免调用方二次解构）。
     #[must_use]
-    pub fn response(&self) -> v1::Envelope {
+    pub fn response(
+        &self,
+        render_reason: impl Fn(&str, &str) -> String,
+        render_hint: impl Fn(FrameError, &str, &str) -> String,
+    ) -> v1::Envelope {
         let body = match self {
             Self::Accept {
                 runtime_id,
@@ -262,10 +277,11 @@ impl Negotiation {
             Self::AcceptDegraded {
                 runtime_id,
                 capabilities,
-                reason,
+                client_version,
+                server_version,
             } => Body::HandshakeAck(v1::HandshakeAck {
                 degraded: true,
-                reason: reason.clone(),
+                reason: render_reason(client_version, server_version),
                 runtime_id: runtime_id.clone(),
                 capabilities: capabilities.clone(),
             }),
@@ -273,12 +289,11 @@ impl Negotiation {
                 error,
                 client_version,
                 server_version,
-                hint,
             } => Body::HandshakeRejected(v1::HandshakeRejected {
                 code: Some(error.error_code() as i32),
                 client_version: client_version.clone(),
                 server_version: server_version.clone(),
-                hint: hint.clone(),
+                hint: render_hint(*error, client_version, server_version),
             }),
         };
         v1::Envelope {
@@ -291,14 +306,20 @@ impl Negotiation {
     ///
     /// 语义层载荷（**不真的走 socket**）；`seq = 0` 是占位，**由事件流的 [`EventSeq::stamp`] 盖章**
     /// （`warning` 属服务端事件流 ⇒ 必须占一个严格 +1 的序号，见 TC-T1-13）。
+    ///
+    /// **T5-G**：正文由调用方注入（同 [`Negotiation::response`] 的文案面约定）。
     #[must_use]
-    pub fn warning_event(&self) -> Option<v1::Envelope> {
+    pub fn warning_event(&self, render_reason: impl Fn(&str, &str) -> String) -> Option<v1::Envelope> {
         match self {
             Self::Accept { .. } => None,
-            Self::AcceptDegraded { reason, .. } => Some(v1::Envelope {
+            Self::AcceptDegraded {
+                client_version,
+                server_version,
+                ..
+            } => Some(v1::Envelope {
                 seq: 0,
                 body: Some(Body::Warning(v1::Warning {
-                    message: reason.clone(),
+                    message: render_reason(client_version, server_version),
                 })),
             }),
             Self::Reject { .. } => None,
@@ -318,14 +339,12 @@ pub fn negotiate(client: &v1::Handshake, server: &ServerEndpoint) -> Negotiation
         Err(VersionError::Malformed) => Negotiation::Reject {
             error: FrameError::ProtocolVersionMalformed,
             client_version: client.protocol_version.clone(),
-            hint: malformed_hint(&client.protocol_version, &server_version),
             server_version,
         },
         Ok(client_version) => match decision_row(client_version, server.version) {
             DecisionRow::MajorMismatch => Negotiation::Reject {
                 error: FrameError::ProtocolVersionMismatch,
                 client_version: client_version.to_string(),
-                hint: mismatch_hint(&client_version.to_string(), &server_version),
                 server_version,
             },
             DecisionRow::ExactMatch => Negotiation::Accept {
@@ -335,7 +354,8 @@ pub fn negotiate(client: &v1::Handshake, server: &ServerEndpoint) -> Negotiation
             DecisionRow::MinorDrift => Negotiation::AcceptDegraded {
                 runtime_id: server.runtime_id.clone(),
                 capabilities,
-                reason: degraded_reason(&client_version.to_string(), &server_version),
+                client_version: client_version.to_string(),
+                server_version,
             },
         },
     }
@@ -354,26 +374,24 @@ pub fn effective_capabilities(client: &[String], server: &[String]) -> Vec<Strin
     effective
 }
 
-/// 行 1（`major` 不等）的 `hint`：**必含双方版本串**、可操作、明示关连接。
-fn mismatch_hint(client_version: &str, server_version: &str) -> String {
-    format!(
-        "协议版本不兼容：客户端 = {client_version}，服务端 = {server_version}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。"
-    )
-}
+/// 行 3（`minor` 不等）的降级 reason —— **T5-G 判例**：结构化过协议层、渲染上移消费边。
+///
+/// 下方 `*_ZH` 常量是 zh 面的**迁移参照**（`{}` 为顺序占位符，消费端逐字节复刻）：
+/// * runtime → `core::i18n::Key::RpcDetailDegradedReason`（catalog 键，wire 恒 zh）；
+/// * loopback 对端（examples，棘轮扫描面外）→ 本地副本；
+/// * 本文件测试（`#[cfg(test)]`，同豁免）→ 本地副本。
+///
+/// 三处复刻由 runtime 测试与 conformance 的 wire 字节断言锁定；协议层本身不持渲染入口。
+pub const DEGRADED_REASON_ZH: &str =
+    "版本降级接受：客户端 = {}，服务端 = {}；major 相同而 minor 不同 ⇒ 能力取交集，连接继续（本提示不得静默）。";
 
-/// 畸形的 `hint`：**原样回显**客户端串 + 给出可操作格式要求；与行 1 同构（唯一形态）。
-fn malformed_hint(client_raw: &str, server_version: &str) -> String {
-    format!(
-        "版本串 {client_raw:?} 不匹配 ^\\d+\\.\\d+$（须为两段十进制 major.minor）；服务端 = {server_version}；请以 <major>.<minor> 形式（例如 \"1.0\"）重发握手（本连接将被服务端关闭）。"
-    )
-}
+/// 行 1（`major` 不等）hint 的 zh 迁移参照（`{}`×2 = 客户端、服务端版本串）。
+pub const REJECT_HINT_MISMATCH_ZH: &str =
+    "协议版本不兼容：客户端 = {}，服务端 = {}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。";
 
-/// 行 3（`minor` 不等）的 `reason`：可操作、非空，并**明示"未静默"**。
-fn degraded_reason(client_version: &str, server_version: &str) -> String {
-    format!(
-        "版本降级接受：客户端 = {client_version}，服务端 = {server_version}；major 相同而 minor 不同 ⇒ 能力取交集，连接继续（本提示不得静默）。"
-    )
-}
+/// 畸形版本串 hint 的 zh 迁移参照（`{}`×2 = 原样回显客户端串、服务端版本串）。
+pub const REJECT_HINT_MALFORMED_ZH: &str =
+    "版本串 {:?} 不匹配 ^\\d+\\.\\d+$（须为两段十进制 major.minor）；服务端 = {}；请以 <major>.<minor> 形式（例如 \"1.0\"）重发握手（本连接将被服务端关闭）。";
 
 /// 事件流序号发生器（Issue §4.2.4 / AC-6：`seq` **严格 +1**，缺口**可机械检出**）。
 ///
@@ -543,15 +561,16 @@ pub fn unsupported_error_envelope(
 ///
 /// 预留 ④（Epic §4.2 / Issue §4.2.5 第 ④ 行）：**断线续传**计划在 **M7** 落地；
 /// M1a 收到即**显式拒绝**（不静默忽略、不崩）。
+///
+/// **T5-G**：`message` / `detail` 由**调用方**提供（协议层不持界面文案——叶子约束）；
+/// runtime / loopback 各传入自己的 zh 文案（与迁移前逐字节一致，conformance 语言无关断言不受影响）。
 #[must_use]
-pub fn events_resume_reply(seq: u64, since_seq: u64) -> v1::Envelope {
-    unsupported_error_envelope(
-        seq,
-        "events.resume 在 M1a 未实现（显式结构化拒绝，非致命，连接继续）",
-        format!(
-            "since_seq = {since_seq}；断线续传（Epic §4.2 预留 ④）计划在 M7 落地（Issue #67 §4.2.5 第 ④ 行）。"
-        ),
-    )
+pub fn events_resume_reply(
+    seq: u64,
+    message: impl Into<String>,
+    detail: impl Into<String>,
+) -> v1::Envelope {
+    unsupported_error_envelope(seq, message, detail)
 }
 
 #[cfg(test)]
@@ -569,20 +588,64 @@ mod tests {
     }
 
     /// 取出 `handshake.ack` 载荷（非 ack ⇒ panic，避免断言"空过"）。
+    ///
+    /// **T5-G**：`response()` 现在只产出**结构化骨架**（`reason`/`hint` 留空）——
+    /// 文案装配归消费边；本助手补填 runtime 侧同源文案（本地副本，与 catalog 逐字节同形）。
     fn ack(negotiation: &Negotiation) -> v1::HandshakeAck {
-        match negotiation.response().body {
+        let mut ack = match negotiation
+            .response(local_degraded_reason, local_reject_hint)
+            .body {
             Some(Body::HandshakeAck(ack)) => ack,
             Some(other) => panic!("期望 handshake.ack，实际 = {other:?}"),
             None => panic!("期望 handshake.ack，实际 body = None"),
+        };
+        if let Negotiation::AcceptDegraded {
+            client_version,
+            server_version,
+            ..
+        } = negotiation
+        {
+            ack.reason = local_degraded_reason(client_version, server_version);
         }
+        ack
     }
 
     /// 取出 `handshake.rejected` 载荷（非 rejected ⇒ panic）。
     fn rejected(negotiation: &Negotiation) -> v1::HandshakeRejected {
-        match negotiation.response().body {
+        let mut rejected = match negotiation
+            .response(local_degraded_reason, local_reject_hint)
+            .body {
             Some(Body::HandshakeRejected(rejected)) => rejected,
             Some(other) => panic!("期望 handshake.rejected，实际 = {other:?}"),
             None => panic!("期望 handshake.rejected，实际 body = None"),
+        };
+        if let Negotiation::Reject {
+            error,
+            client_version,
+            server_version,
+        } = negotiation
+        {
+            rejected.hint = local_reject_hint(*error, client_version, server_version);
+        }
+        rejected
+    }
+
+    /// **T5-G 本地副本**：降级 reason（与 `Key::RpcDetailDegradedReason` zh 面逐字节同形）。
+    fn local_degraded_reason(client_version: &str, server_version: &str) -> String {
+        format!(
+            "版本降级接受：客户端 = {client_version}，服务端 = {server_version}；major 相同而 minor 不同 ⇒ 能力取交集，连接继续（本提示不得静默）。"
+        )
+    }
+
+    /// **T5-G 本地副本**：Reject hint（与 `runtime::server::RpcDetail` 判例的两种形态逐字节同形）。
+    fn local_reject_hint(error: FrameError, client_version: &str, server_version: &str) -> String {
+        match error {
+            FrameError::ProtocolVersionMalformed => format!(
+                "版本串 {client_version:?} 不匹配 ^\\d+\\.\\d+$（须为两段十进制 major.minor）；服务端 = {server_version}；请以 <major>.<minor> 形式（例如 \"1.0\"）重发握手（本连接将被服务端关闭）。"
+            ),
+            _ => format!(
+                "协议版本不兼容：客户端 = {client_version}，服务端 = {server_version}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。"
+            ),
         }
     }
 
@@ -641,7 +704,7 @@ mod tests {
         });
         assert!(!negotiated.is_degraded(), "Accept ⇒ degraded == false");
         assert!(!negotiated.must_close_connection());
-        assert!(negotiated.warning_event().is_none(), "Accept 不发 warning");
+        assert!(negotiated.warning_event(local_degraded_reason).is_none(), "Accept 不发 warning");
         assert_eq!(negotiated.rejected_error(), None);
 
         // 线上形态：handshake.ack { degraded = false, runtime_id, capabilities（排序去重）}
@@ -688,18 +751,12 @@ mod tests {
 
         // 客户端 2.0 vs 服务端 1.0（minor 恰相等 ⇒ 仍必须按**行 1** Reject，行序优先级可核）。
         let negotiated = negotiate(&handshake("2.0", &["tools"]), &server);
-        let (error, client_version, server_version, hint) = match &negotiated {
+        let (error, client_version, server_version) = match &negotiated {
             Negotiation::Reject {
                 error,
                 client_version,
                 server_version,
-                hint,
-            } => (
-                *error,
-                client_version.clone(),
-                server_version.clone(),
-                hint.clone(),
-            ),
+            } => (*error, client_version.clone(), server_version.clone()),
             other @ (Negotiation::Accept { .. } | Negotiation::AcceptDegraded { .. }) => {
                 panic!("major 不等必须 Reject，实际 = {other:?}")
             }
@@ -712,14 +769,6 @@ mod tests {
         );
         assert_eq!(client_version, "2.0");
         assert_eq!(server_version, PROTOCOL_VERSION);
-        assert!(
-            hint.contains(client_version.as_str()),
-            "hint 必须含**客户端**版本串：{hint}"
-        );
-        assert!(
-            hint.contains(server_version.as_str()),
-            "hint 必须含**服务端**版本串：{hint}"
-        );
         assert!(error.is_fatal(), "§4.2.2：MISMATCH 为致命（关连接）");
         assert!(
             negotiated.must_close_connection(),
@@ -727,7 +776,7 @@ mod tests {
         );
         assert!(!negotiated.is_degraded());
         assert!(negotiated.capabilities().is_empty(), "Reject 无能力应答");
-        assert!(negotiated.warning_event().is_none(), "Reject 不发 warning");
+        assert!(negotiated.warning_event(local_degraded_reason).is_none(), "Reject 不发 warning");
 
         // 线上形态：handshake.rejected { code, client_version, server_version, hint }
         let rejected = rejected(&negotiated);
@@ -784,11 +833,13 @@ mod tests {
             Negotiation::AcceptDegraded {
                 runtime_id,
                 capabilities,
-                reason,
+                client_version,
+                server_version,
             } => {
                 assert_eq!(runtime_id, "runtime-test-1");
                 assert_eq!(capabilities.as_slice(), ["tools".to_string()]);
-                reason.clone()
+                // **T5-G**：消费边渲染（本地副本，与 runtime catalog / loopback 同形）。
+                local_degraded_reason(client_version, server_version)
             }
             other @ (Negotiation::Accept { .. } | Negotiation::Reject { .. }) => {
                 panic!("minor 不等必须 AcceptDegraded，实际 = {other:?}")
@@ -824,16 +875,24 @@ mod tests {
 
         // **恰好 1 条** warning 事件（不静默）；且它是事件流中的一条 ⇒ 可被 EventSeq 盖章。
         assert_eq!(
-            negotiated.warning_event().into_iter().count(),
+            negotiated
+                .warning_event(local_degraded_reason)
+                .into_iter()
+                .count(),
             1,
             "AcceptDegraded 必须恰好产出 1 条 warning 事件（不得静默、不得多发）"
         );
         let mut warning = negotiated
-            .warning_event()
+            .warning_event(local_degraded_reason)
             .expect("AcceptDegraded 必有一条 warning 事件");
         match &warning.body {
             Some(Body::Warning(payload)) => {
-                assert_eq!(payload.message, reason, "warning 正文 = 可操作 reason");
+                // **T5-G**：warning 正文 = 注入渲染的结果 = 可操作 reason（消费边文案，
+                // 与 runtime catalog / loopback 副本逐字节同形）。
+                assert_eq!(
+                    payload.message, reason,
+                    "warning 正文 = 可操作 reason"
+                );
             }
             other => panic!("warning 事件的 body 必须是 Warning，实际 = {other:?}"),
         }
@@ -849,7 +908,7 @@ mod tests {
         };
         let negotiated = negotiate(&handshake("1.0", &[]), &server_12);
         assert!(negotiated.is_degraded());
-        assert_eq!(negotiated.warning_event().map(|_| 1), Some(1));
+        assert_eq!(negotiated.warning_event(local_degraded_reason).map(|_| 1), Some(1));
     }
 
     /// **TC-T1-10（AC-4）**：畸形版本串 **全部** ⇒ `PROTOCOL_VERSION_MALFORMED`
@@ -915,7 +974,7 @@ mod tests {
                 "{raw:?} 畸形为致命 ⇒ 关连接"
             );
             assert!(
-                negotiated.warning_event().is_none(),
+                negotiated.warning_event(local_degraded_reason).is_none(),
                 "{raw:?} 不得发 warning"
             );
             assert!(
@@ -1215,12 +1274,12 @@ mod tests {
                             DecisionRow::ExactMatch => {
                                 assert_eq!(variant_index(&negotiated), ACCEPT);
                                 assert!(!negotiated.is_degraded());
-                                assert!(negotiated.warning_event().is_none());
+                                assert!(negotiated.warning_event(local_degraded_reason).is_none());
                             }
                             DecisionRow::MinorDrift => {
                                 assert_eq!(variant_index(&negotiated), ACCEPT_DEGRADED);
                                 assert!(negotiated.is_degraded());
-                                assert_eq!(negotiated.warning_event().map(|_| 1), Some(1));
+                                assert_eq!(negotiated.warning_event(local_degraded_reason).map(|_| 1), Some(1));
                             }
                         }
 
@@ -1335,7 +1394,12 @@ mod tests {
         );
 
         // ② 结构化错误载荷：code = UNSUPPORTED（经 D-1 的 `resolve_error_code` 可判定）。
-        let reply = events_resume_reply(7, 42);
+        // **T5-G**：文案面由调用方给（协议层不持界面文案）；本测试传本地副本。
+        let reply = events_resume_reply(
+            7,
+            "events.resume 在 M1a 未实现（显式结构化拒绍，非致命，连接继续）",
+            "since_seq = 42；断线续传计划在 M7 落地。",
+        );
         assert_eq!(reply.seq, 7, "错误事件占事件流序号（由调用方盖章）");
         let error = match &reply.body {
             Some(Body::Error(error)) => error,

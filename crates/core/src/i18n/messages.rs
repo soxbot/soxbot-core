@@ -2805,6 +2805,20 @@ catalog! { Key:
         en: "empty frame",
         ja: "空のフレームです"
     },
+    /// T5-G：AcceptDegraded 的降级 reason（`RpcDetail::DegradedReason` 渲染，wire 载荷恒 zh）。
+    /// zh 面逐字节复刻原 `negotiate::degraded_reason`（AC-10 判据同 `t5e_...` 冻结表）。
+    RpcDetailDegradedReason = {
+        zh: "版本降级接受：客户端 = {}，服务端 = {}；major 相同而 minor 不同 ⇒ 能力取交集，连接继续（本提示不得静默）。",
+        en: "downgrade accepted: client = {}, server = {}; same major with different minor ⇒ capabilities are intersected, the connection continues (this notice must not be silenced).",
+        ja: "バージョン低下を受け入れました：クライアント = {}、サーバー = {}；major が同じで minor が異なる ⇒ ケーパビリティは積集合、接続は継続します（この通知は黙殺できません）。"
+    },
+    /// T5-G：`parse_orchestration_mode` 值域外错误（runtime/graph.rs 渲染，恒 zh）。
+    /// 占位符为 `{:?}` 预格式化后的 `mode` 串（catalog 宏只支持 `{}`，调用方负责 `{:?}` 形态）。
+    OrchestrationModeInvalid = {
+        zh: "未知编排模式 {}（M1b 值域：sequential；parallel → M4，ADR-014）",
+        en: "unknown orchestration mode {} (M1b value domain: sequential; parallel → M4, ADR-014)",
+        ja: "不明なオーケストレーションモード {}（M1b 値域：sequential；parallel → M4、ADR-014）"
+    },
     /// T5-E：`--print-config-schema` 的 25 条 description（LLM 消费 schema 语义 ⇒ 固定 zh，
     /// 与 doctor 输出同判例；`SchemaDoc` 键单一真源，`doc_fixed_zh()` 恒 zh 渲染）。
     SchemaDocComment = {

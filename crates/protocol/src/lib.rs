@@ -88,17 +88,31 @@ pub const ORCHESTRATION_MODE_SEQUENTIAL: &str = "sequential";
 /// `orchestration` 字段整体未设置（`None`）= M1a 单节点默认 ⇒ 由调用方放行，
 /// 本函数只裁决**已设置**的 `mode` 字符串。
 ///
+/// **T5-G**：错误结构化（`OrchestrationModeError`，携带原样 `mode`）——协议层不持界面文案；
+/// 渲染归消费边（runtime 走 `core::i18n`，测试用本地副本）。
+///
 /// # Errors
-/// 值域外返回含合法值域说明的错误（调用方转为 `UNSUPPORTED`/Run 失败，不得静默降级）。
-pub fn parse_orchestration_mode(mode: &str) -> Result<(), String> {
+/// 值域外返回 [`OrchestrationModeError`]（含原样输入；调用方转为 `UNSUPPORTED`/Run 失败，不得静默降级）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrchestrationModeError {
+    /// 值域外的**原样**输入（便于定位；不译）。
+    pub mode: String,
+}
+
+pub fn parse_orchestration_mode(mode: &str) -> Result<(), OrchestrationModeError> {
     if mode == ORCHESTRATION_MODE_SEQUENTIAL {
         Ok(())
     } else {
-        Err(format!(
-            "未知编排模式 {mode:?}（M1b 值域：sequential；parallel → M4，ADR-014）"
-        ))
+        Err(OrchestrationModeError {
+            mode: mode.to_string(),
+        })
     }
 }
+
+/// 值域外错误的 zh 渲染参照（**T5-G**：消费端复刻对照；runtime 走
+/// `Key::OrchestrationModeInvalid` catalog 键，测试用本地副本逐字节同形）。
+pub const ORCHESTRATION_MODE_INVALID_ZH: &str =
+    "未知编排模式 {:?}（M1b 值域：sequential；parallel → M4，ADR-014）";
 
 #[cfg(test)]
 mod tests {

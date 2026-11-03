@@ -339,12 +339,21 @@ impl RunGraph {
 /// 编排模式桥接校验（#100 AC-2/D-2）：`None` = M1a 单节点默认放行；
 /// `Some(o)` 的 `mode` 必须在值域内（协议侧 fail-closed）。
 ///
+/// **T5-G**：错误结构化（[`soxbot_protocol::OrchestrationModeError`]）——
+/// 本函数负责渲染（runtime 边；zh 面走 `core::i18n` catalog，恒 zh 不随 locale 漂移）。
+///
 /// # Errors
-/// 值域外返回协议侧错误原文（含合法值域说明）。
+/// 值域外返回含合法值域说明的错误文本（不得静默降级）。
 pub fn validate_orchestration(orch: Option<&v1::Orchestration>) -> Result<(), String> {
     match orch {
         None => Ok(()),
-        Some(o) => soxbot_protocol::parse_orchestration_mode(&o.mode),
+        Some(o) => soxbot_protocol::parse_orchestration_mode(&o.mode).map_err(|e| {
+            let quoted = format!("{:?}", e.mode);
+            soxbot_core::i18n::Key::OrchestrationModeInvalid.render(
+                soxbot_core::i18n::Lang::Zh,
+                &[quoted.as_str()],
+            )
+        }),
     }
 }
 
