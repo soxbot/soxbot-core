@@ -2057,3 +2057,36 @@ contract L1–L4 **3/3**（L2 由 ADR-038 满足）/ conformance **C-1~C-6 6/6**
 **#169 剩余面（§37 收敛后更新）**：
 - **T6** `tui_session.rs` 246 行 + shell-tui 51 行：等 #112 走查终验（业主人眼段）解除禁令；`Lang` 依赖前提已由 T5-F 扫清；
 - **T8** 收口关单：依赖 T6。
+
+## §40 T6-1：shell-tui 51 行三语化（2026-11-03，`67b9661`+`293a469`，ADR-039）
+
+**裁定留痕**：业主「继续 T6」指令视为显式解锁 T6 禁令（原卡 #112 动态走查）；
+**#112 动态走查仍留待关单前补做**，T6-1 改动若引出呈现问题届时一并归因。
+
+**决策（ADR-039）**：shell-tui 白名单 `[protocol]` 不得依赖 core::i18n ⇒ 自带微文案表
+`strs.rs`（`Str{zh,en,ja}` + 全局态，与 `cli::tui_style` 同构判例）；查询面双入口
+（`current()` 生产 / `get(lang)` 测试显式传参——写全局态会并行互踩）；生效语言 cli 两点
+接线（`tui_theme::init` + `config_set_key("lang")` 热路径）；`COMMANDS` 拆分纯名表 +
+`command_desc` 三语描述（`TC-T6-1-3` 防漂移钉同集同长）；`IllegalTransition` 定性诊断面
+（单语英文）。扫描器新增**文件级**豁免 `CATALOG_FILES`（strs.rs zh/ja 面 = 译文本体，
+T2 同判据；不开目录级，R3 反假守卫保留）；基线 **297 → 246**（shell-tui 51 → 0，
+self-test ⑤ 反恒真守卫要求同步下调，当场抓红后下调）。zh 缺省渲染逐字节不变。
+
+**结果**：shell-tui 裸 CJK **51 → 0**；棘轮面剩 `cli/tui_session.rs` **246**（= T6-2 唯一落点）。
+
+**过程自纠（R3 如实入账）**：picker.hint 首版遗留 `.let_drop` 伪代码被 cargo 抓出；
+clippy 净增 +2（assert_eq! bool 字面量）修至**具名警告零净增**；tui_session 三处
+`COMMANDS` 消费点闭包形态触发 map_clone/iter_cloned_collect ⇒ `.copied()`/`.join(" ")` 收敛。
+
+**门禁**（classify：unit,coverage,locale-robust,ci-check,i18n,negative + contract_check=1）：
+unit 全 workspace 绿（cli 345 / shell-tui 255 / core 592 / runtime 207）/ i18n **246==246**
++ self-test 全绿 / locale-robust 5/5 / ci-check / contract **3/3**（L2 = ADR-039）/
+coverage **95.04%** + 扫描面断言 ✓ / negative **212/212**（干净树守卫次序：改→提交→复跑）。
+
+**已知非本批项（待业主裁定）**：clippy 1.96 新 lint `wildcard_enum_match_arm` 抓出 HEAD
+既有 3 处 error 级（protocol examples/negotiate）——`gate.sh all` 不含 clippy，未阻塞本批；
+属工具链升级暴露的存量问题，非本批引入。
+
+**#169 剩余面（§40 收敛后更新）**：
+- **T6-2** `tui_session.rs` 246 行 → core 文案表（约 150 新键三语）；唯一剩余棘轮面；
+- **T8** 收口关单：依赖 T6-2；#112 动态走查（业主人眼段）须在关单前补做。
