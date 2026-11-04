@@ -21,8 +21,11 @@
 
 1. `#[cfg(test)]` 模块体（测试内中文断言保留）；
 2. 诊断面宏的实参：`tracing::*` / `panic!` / `assert!` / `assert_eq!` /
-   `assert_ne!` / `debug_assert*!` / `expect` / `unwrap_or*` / `unreachable!` /
+   `assert_ne!` / `debug_assert*!` / `expect` / `unwrap_err` 系 / `unreachable!` /
    `todo!` / `unimplemented!` —— 面向开发者，翻译会妨碍 `grep` 排障；
+   ★ T6-2.0 修正：`unwrap_or` / `unwrap_or_else` / `unwrap_or_default` / `unwrap_or_insert`
+   是**取值回退方法**而非诊断发射器——其实参是正常业务数据流（用户可见缺省值），
+   曾被误豁免致 4 行用户面文案漏出棘轮（ADR-040）；已从豁免名单移除。
 3. 注释（`//` 与 `/* */`，含嵌套块注释）—— 注释不是界面文案；
 4. **文案表本体**（`CATALOG_DIRS`，当前 = `crates/core/src/i18n/`）—— 见下方「★ 为何
    必须排除文案表」。
@@ -97,10 +100,7 @@ DIAG_NAMES = (
     "debug_assert_ne",
     "expect",
     "expect_err",
-    "unwrap_or",
-    "unwrap_or_else",
-    "unwrap_or_default",
-    "unwrap_or_insert",
+    "unwrap_err",
     "unreachable",
     "todo",
     "unimplemented",

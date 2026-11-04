@@ -211,13 +211,7 @@ impl DecodeError {
         use crate::i18n::Key;
         match self {
             Self::Unsupported { sniffed, path } => {
-                let where_ = path.as_deref().unwrap_or({
-                    match lang {
-                        crate::i18n::Lang::Zh => "<未知>",
-                        crate::i18n::Lang::En => "<unknown>",
-                        crate::i18n::Lang::Ja => "<不明>",
-                    }
-                });
+                let where_ = path.as_deref().unwrap_or(crate::i18n::Key::DecUnnamedPath.get(lang));
                 let what = match sniffed {
                     Some(k) => Key::DecUnsupportedKind.render(lang, &[k]),
                     None => Key::DecNotImage.get(lang).to_string(),

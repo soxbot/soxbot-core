@@ -185,7 +185,7 @@ fn run_git(args: &[String], cwd: &Path) -> Result<GitOut, ToolError> {
 fn first_line(s: &str) -> String {
     s.lines()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or("（无 stderr）")
+        .unwrap_or(crate::i18n::Key::TlGitNoStderr.get(crate::i18n::Lang::Zh))
         .to_string()
 }
 

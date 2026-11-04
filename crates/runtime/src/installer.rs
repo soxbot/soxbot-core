@@ -474,7 +474,7 @@ pub fn models_summary(paths: &RuntimePaths) -> Result<String, RuntimeError> {
                 let models = p["models"]
                     .as_object()
                     .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
-                    .unwrap_or_else(|| "（无）".to_string());
+                    .unwrap_or_else(|| soxbot_core::i18n::Key::RtInstNoModels.get(soxbot_core::i18n::Lang::Zh).to_string());
                 lines.push(format!("provider {name}（api={api}）：models {models}"));
             }
         }

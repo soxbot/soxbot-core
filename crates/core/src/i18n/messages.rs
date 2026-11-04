@@ -3410,6 +3410,12 @@ catalog! { Key:
         en: "models.json is user-owned — update does not overwrite it ({})",
         ja: "models.json はユーザー所有です——update は上書きしません（{}）"
     },
+    /// installer：models 列缺省占位（恒 zh 判例函数，ADR-040）。
+    RtInstNoModels = {
+        zh: "（无）",
+        en: "(none)",
+        ja: "（なし）"
+    },
     RtInstNoProvidersSection = {
         zh: "providers 段缺失或非对象",
         en: "providers section missing or not an object",
@@ -3886,6 +3892,8 @@ catalog! { Key:
     SesStRun = { zh: "Run", en: "run", ja: "Run" },
     /// store migration 描述。
     SesStSchemaV1toV2 = { zh: "v1→v2：sessions 增 cwd（会话所属工作区）", en: "v1→v2: sessions gains cwd (session workspace)", ja: "v1→v2：sessions に cwd を追加（セッションのワークスペース）" },
+    /// decode：路径缺省占位（`message(lang)` 内按语种取）。
+    DecUnnamedPath = { zh: "<未知>", en: "<unknown>", ja: "<不明>" },
     /// decode（k）。
     DecUnsupportedKind = { zh: "不支持的图像类型 {}", en: "unsupported image type {}", ja: "未対応の画像タイプ {}" },
     /// decode。
@@ -4124,6 +4132,8 @@ catalog! { Key:
     TlSearchNoMatch2 = { zh: "无匹配：pattern「{}」@ {}", en: "no matches: pattern \"{}\" @ {}", ja: "一致なし：pattern「{}」@ {}" },
     /// git_tool。
     TlGitEmpty = { zh: "（无）", en: "(none)", ja: "（なし）" },
+    /// git 工具：stderr 缺省占位（payload 面，恒 zh，ADR-040）。
+    TlGitNoStderr = { zh: "（无 stderr）", en: "(no stderr)", ja: "（stderr なし）" },
     /// git_tool（limit）。
     TlGitTruncated = { zh: "\n…[已截断：输出超过 {} 字节]", en: "\n…[truncated: output exceeds {} bytes]", ja: "\n…[切り詰め：出力が {} バイト超]" },
     /// git_tool。
