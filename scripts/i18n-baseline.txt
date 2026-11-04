@@ -1,4 +1,4 @@
-total=250
-cli=250
+total=146
+cli=146
 protocol=0
 shell-tui=0
