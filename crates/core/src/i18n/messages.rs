@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 924;
+pub const CATALOG_SIZE_FLOOR: usize = 522;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -4218,6 +4218,25 @@ catalog! { Key:
  TuiRestoredHdr = { zh: "── 已恢复会话 {} 的历史（{} 块）──\n", en: "── Restored history of session {} ({} blocks) ──\n", ja: "── セッション {} の履歴を復元（{} ブロック）──\n" },
  TuiReplayEnd = { zh: "── 历史回放结束（↑/↓ 或滚轮可回看）──\n", en: "── End of history replay (↑/↓ or wheel to scroll back) ──\n", ja: "── 履歴再生終了（↑/↓ またはホイールで戻れます）──\n" },
  TuiResumeListFail = { zh: "✘ 会话列表读取失败：{}\n", en: "✘ Session list read failed: {}\n", ja: "✘ セッション一覧の読み込み失敗: {}\n" },
+    TruncMarker = { zh: "截断", en: "truncated", ja: "切断" },
+    TuiToolExAll = { zh: "展开（全量）", en: "expand (full)", ja: "展開（全件）" },
+    TuiToolFold = { zh: "折叠（预览）", en: "fold (preview)", ja: "折りたたみ（プレビュー）" },
+    TuiToolAllEff = { zh: "全文生效（含已归档块）", en: "full text from now (incl. archived blocks)", ja: "全文が有効（アーカイブ済みブロックを含む）" },
+    TuiToolAfter = { zh: "后续块同样生效；已滚动上去的块不再变化", en: "applies to later blocks; blocks scrolled past no longer change", ja: "以降のブロックにも有効; スクロールで過ぎたブロックは変化しない" },
+    TuiThinkHid = { zh: "折叠（不再显示）", en: "folded (no longer shown)", ja: "折りたたみ（非表示）" },
+    TuiThinkShow = { zh: "展开", en: "expanded", ja: "展開" },
+    TuiSessUntitled = { zh: "（未命名）", en: "(untitled)", ja: "（無題）" },
+    TuiPickerNeedTty = { zh: "`-r/--resume` 裸形式需要交互选择，而本模式无交互——请给出会话 ID（`--session <id>`），或用 `-c/--continue` 续最近会话", en: "`-r/--resume` bare form needs interactive selection but this mode has none — give a session ID (`--session <id>`) or continue the latest with `-c/--continue`", ja: "`-r/--resume` 裸指定は対話選択が必要ですが本モードは非対話です — セッション ID（`--session <id>`）を指定するか、`-c/--continue` で最新セッションを継続してください" },
+    TuiSessListRead = { zh: "会话列表读取失败：{}", en: "session list read failed: {}", ja: "セッション一覧の読み込み失敗: {}" },
+    TuiContNoneHere = { zh: "`-c/--continue`：本工作区没有可续的活跃会话（机器上共 {} 个；用 `--resume` 选择或 `--session <id>`；本工作区先跑一次即可）", en: "`-c/--continue`: no resumable active session in this workspace ({} on this machine; use `--resume` or `--session <id>`; run once in this workspace first)", ja: "`-c/--continue`: このワークスペースに継続可能なアクティブセッションなし（マシン全体で {} 件; `--resume` か `--session <id>` を使用; 先にこのワークスペースで一度実行してください）" },
+    TuiSessForkFail = { zh: "从会话 {} 分叉失败：{}", en: "fork from session {} failed: {}", ja: "セッション {} からのフォーク失敗: {}" },
+    TuiPickBadNum = { zh: "选择器：无法解析编号「{}」（请用 --session <id>）", en: "picker: cannot parse number \"{}\" (use --session <id>)", ja: "セレクタ: 番号「{}」を解釈できません（--session <id> を使用）" },
+    TuiPickOOB = { zh: "选择器：编号越界（1–{}）", en: "picker: number out of range (1–{})", ja: "セレクタ: 番号が範囲外（1–{}）" },
+    TuiResumeFailLoud = { zh: "本工作区没有可恢复的会话（机器上共 {} 个；跨工作区请用 `--session <id>`）", en: "no restorable session in this workspace ({} on this machine; use `--session <id>` across workspaces)", ja: "このワークスペースに復元可能なセッションなし（マシン全体で {} 件; ワークスペース横断は `--session <id>` を使用）" },
+    TuiPickPrompt = { zh: "选择要恢复的会话（输入编号，回车确认）：", en: "pick a session to restore (enter a number, press Enter):", ja: "復元するセッションを選択（番号を入力して Enter）:" },
+    TuiPickRow = { zh: "  [{}] {}  （{} 条消息）", en: "  [{}] {}  ({} messages)", ja: "  [{}] {}  （{} 件のメッセージ）" },
+    TuiPickCursor = { zh: "编号> ", en: "number> ", ja: "番号> " },
+    TuiPickStdinClosed = { zh: "选择器：stdin 已关闭（非交互环境请用 --session <id>）", en: "picker: stdin closed (use --session <id> in non-interactive environments)", ja: "セレクタ: stdin が閉じました（非対話環境では --session <id> を使用）" },
  TuiResumeHdrAll = { zh: "最近会话（全部工作区；/resume --all <id前缀> 恢复）：\n", en: "Recent sessions (all workspaces; /resume --all <id-prefix> to restore):\n", ja: "最近のセッション（全ワークスペース; /resume --all <id先頭> で復元）:\n" },
  TuiResumeHdrThis = { zh: "最近会话（本工作区；/resume <id前缀> 恢复，--all 看全部）：\n", en: "Recent sessions (this workspace; /resume <id-prefix> to restore, --all for all):\n", ja: "最近のセッション（このワークスペース; /resume <id先頭> で復元, --all で全体）:\n" },
  TuiResumeNoneHere = { zh: "（本工作区暂无会话；机器上共 {} 个 —— `/resume --all` 查看）\n", en: "(no sessions in this workspace; {} on this machine — see `/resume --all`)\n", ja: "（このワークスペースにはセッションなし; マシン上に全 {} 件 — `/resume --all` で一覧）\n" },

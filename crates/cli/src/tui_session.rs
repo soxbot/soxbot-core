@@ -2887,7 +2887,7 @@ pub fn run_tui(
                     // 故此处按 Failed/Cancelled 两臂渲染即可（不另造状态）。
                     match outcome {
                         soxbot_core::agent::RunOutcome::Failed(m) => {
-                            let text = if m.contains("截断") {
+                            let text = if m.contains(soxbot_core::i18n::Key::TruncMarker.zh()) {
                                 soxbot_core::i18n::Key::TuiRunTrunc.render(crate::tui_style::lang(), &[&(m).to_string()])
                             } else {
                                 soxbot_core::i18n::Key::TuiRunFail.render(crate::tui_style::lang(), &[&(m).to_string()])
@@ -3415,7 +3415,7 @@ pub fn run_tui(
                 if fullscreen {
                     doc.set_tools_expanded(tools_expanded);
                 }
-                sb.push(&soxbot_core::i18n::Key::TuiToolOutState.render(crate::tui_style::lang(), &[if tools_expanded { "展开（全量）" } else { "折叠（预览）" }, if fullscreen { "全文生效（含已归档块）" } else { "后续块同样生效；已滚动上去的块不再变化" }]));
+                sb.push(&soxbot_core::i18n::Key::TuiToolOutState.render(crate::tui_style::lang(), &[if tools_expanded { soxbot_core::i18n::Key::TuiToolExAll.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiToolFold.get(crate::tui_style::lang()) }, if fullscreen { soxbot_core::i18n::Key::TuiToolAllEff.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiToolAfter.get(crate::tui_style::lang()) }]));
             }
             // #136 TUI-4：`ctrl+t` 折叠/展开思考块（pi `app.thinking.toggle`）。
             // 活块可逆（文本仍留在缓冲里，再按即恢复）；落盘时才决定去留。
@@ -3424,7 +3424,7 @@ pub fn run_tui(
                 if fullscreen {
                     doc.set_thinking_hidden(thinking_hidden);
                 }
-                sb.push(&soxbot_core::i18n::Key::TuiThinkState.render(crate::tui_style::lang(), &[if thinking_hidden { "折叠（不再显示）" } else { "展开" }]));
+                sb.push(&soxbot_core::i18n::Key::TuiThinkState.render(crate::tui_style::lang(), &[if thinking_hidden { soxbot_core::i18n::Key::TuiThinkHid.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiThinkShow.get(crate::tui_style::lang()) }]));
             }
             Key::Esc => {
                 if approval_wait.take().is_some() {
@@ -3790,7 +3790,7 @@ pub fn run_tui(
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => match store.get(&id) {
                                         Ok(v) => {
-                                            sb.push(&soxbot_core::i18n::Key::TuiSessionInfo.render(crate::tui_style::lang(), &[&v.meta.id[..8.min(v.meta.id.len())], if v.meta.title.is_empty() { "（未命名）" } else { &v.meta.title }, match v.meta.status { soxbot_core::session::model::SessionStatus::Active => "active", soxbot_core::session::model::SessionStatus::Archived => "archived", }, &(v.meta.message_count).to_string(), &(m.usage.map_or(0, |(u, _)| u)).to_string(), &(m.usage.map_or(0, |(_, l)| l)).to_string()]));
+                                            sb.push(&soxbot_core::i18n::Key::TuiSessionInfo.render(crate::tui_style::lang(), &[&v.meta.id[..8.min(v.meta.id.len())], if v.meta.title.is_empty() { soxbot_core::i18n::Key::TuiSessUntitled.get(crate::tui_style::lang()) } else { &v.meta.title }, match v.meta.status { soxbot_core::session::model::SessionStatus::Active => "active", soxbot_core::session::model::SessionStatus::Archived => "archived", }, &(v.meta.message_count).to_string(), &(m.usage.map_or(0, |(u, _)| u)).to_string(), &(m.usage.map_or(0, |(_, l)| l)).to_string()]));
                                         }
                                         Err(e) => sb.push(&soxbot_core::i18n::Key::TuiSessReadFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                     },
@@ -3916,7 +3916,7 @@ pub fn run_tui(
                                 if args.is_empty() {
                                     let cur = role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))).clone();
                                     let avail = soxbot_core::prompt::list_roles(paths.root());
-                                    sb.push(&soxbot_core::i18n::Key::TuiRoleView.render(crate::tui_style::lang(), &[cur.as_deref().unwrap_or("（无）"), &(if avail.is_empty() { "（无）".to_string() } else { avail.join(" ") })]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiRoleView.render(crate::tui_style::lang(), &[cur.as_deref().unwrap_or(soxbot_core::i18n::Key::RolNone.get(crate::tui_style::lang())), &(if avail.is_empty() { soxbot_core::i18n::Key::RolNone.get(crate::tui_style::lang()).to_string() } else { avail.join(" ") })]));
                                 } else if args == "off" {
                                     *role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(soxbot_core::i18n::Lang::Zh))) = None;
                                     sb.push(soxbot_core::i18n::Key::TuiRoleOff.get(crate::tui_style::lang()));
@@ -4048,7 +4048,7 @@ pub fn run_tui(
                                                         st.list().map(|v| v.len()).unwrap_or(0);
                                                     sb.push(&soxbot_core::i18n::Key::TuiResumeEmpty.render(crate::tui_style::lang(), &[&(total).to_string()]));
                                                 } else {
-                                                    sb.push(&soxbot_core::i18n::Key::TuiResumeList.render(crate::tui_style::lang(), &[if all { "全部工作区" } else { "本工作区" }, &n.to_string()]));
+                                                    sb.push(&soxbot_core::i18n::Key::TuiResumeList.render(crate::tui_style::lang(), &[if all { soxbot_core::i18n::Key::TuiWsAll.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiWsThis.get(crate::tui_style::lang()) }, &n.to_string()]));
                                                 }
                                                 picker = Some(op);
                                             }
@@ -11254,26 +11254,22 @@ pub fn resolve_session_target(
     use SessionChoice as C;
     let open = || {
         soxbot_core::session::SessionStore::open(sessions_dir, None)
-            .map_err(|e| format!("会话索引打开失败：{e}"))
+            .map_err(|e| soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))
     };
     match &plan.choice {
         C::Auto | C::New | C::NoSession => Ok(None),
-        C::Picker => Err("`-r/--resume` 裸形式需要交互选择，而本模式无交互——\
-请给出会话 ID（`--session <id>`），或用 `-c/--continue` 续最近会话"
-            .to_string()),
+        C::Picker => Err(soxbot_core::i18n::Key::TuiPickerNeedTty.get(soxbot_core::i18n::Lang::Zh).to_string()),
         C::Continue => {
             // #149 P1：`-c` 只续**本工作区**最近会话（pi `--continue` = 当前目录）。
             let store = open()?;
             match store
                 .latest_in(cwd)
-                .map_err(|e| format!("会话列表读取失败：{e}"))?
+                .map_err(|e| soxbot_core::i18n::Key::TuiSessListRead.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))?
             {
                 Some(m) => Ok(Some(m.id)),
                 None => {
                     let total = store.list().map(|v| v.len()).unwrap_or(0);
-                    Err(format!(
-                        "`-c/--continue`：本工作区没有可续的活跃会话（机器上共 {total} 个；用 `--resume` 选择或 `--session <id>`；本工作区先跑一次即可）"
-                    ))
+                    Err(soxbot_core::i18n::Key::TuiContNoneHere.render(soxbot_core::i18n::Lang::Zh, &[&(total).to_string()]))
                 }
             }
         }
@@ -11282,7 +11278,7 @@ pub fn resolve_session_target(
             let store = open()?;
             let meta = store
                 .fork_session(&r.id, None)
-                .map_err(|e| format!("从会话 {} 分叉失败：{e}", r.id))?;
+                .map_err(|e| soxbot_core::i18n::Key::TuiSessForkFail.render(soxbot_core::i18n::Lang::Zh, &[&r.id, &(e).to_string()]))?;
             Ok(Some(meta.id))
         }
     }
@@ -11295,9 +11291,9 @@ fn parse_picker_choice(raw: &str, n: usize) -> Result<usize, String> {
     let t = raw.trim();
     let idx: usize = t
         .parse()
-        .map_err(|_| format!("选择器：无法解析编号「{t}」（请用 --session <id>）"))?;
+        .map_err(|_| soxbot_core::i18n::Key::TuiPickBadNum.render(crate::tui_style::lang(), &[t]))?;
     if idx == 0 || idx > n {
-        return Err(format!("选择器：编号越界（1–{n}）"));
+        return Err(soxbot_core::i18n::Key::TuiPickOOB.render(crate::tui_style::lang(), &[&(n).to_string()]));
     }
     Ok(idx)
 }
@@ -11311,27 +11307,31 @@ pub fn pick_session_interactive(
 ) -> Result<String, String> {
     use std::io::BufRead as _;
     let store = soxbot_core::session::SessionStore::open(sessions_dir, None)
-        .map_err(|e| format!("会话索引打开失败：{e}"))?;
+        .map_err(|e| soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))?;
     // #149 P1：选择器只列**本工作区**（pi「current folder」口径）。
     let list = store
         .list_in(cwd)
-        .map_err(|e| format!("会话列表读取失败：{e}"))?;
+        .map_err(|e| soxbot_core::i18n::Key::TuiSessListRead.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))?;
     if list.is_empty() {
         let total = store.list().map(|v| v.len()).unwrap_or(0);
-        return Err(format!(
-            "本工作区没有可恢复的会话（机器上共 {total} 个；跨工作区请用 `--session <id>`）"
-        ));
+        return Err(soxbot_core::i18n::Key::TuiResumeFailLoud.render(soxbot_core::i18n::Lang::Zh, &[&(total).to_string()]));
     }
     let n = list.len().min(20);
-    eprintln!("选择要恢复的会话（输入编号，回车确认）：");
+    eprintln!("{}", soxbot_core::i18n::Key::TuiPickPrompt.get(crate::tui_style::lang()));
     for (i, m) in list.iter().take(n).enumerate() {
-        eprintln!("  [{}] {}  （{} 条消息）", i + 1, m.title, m.message_count);
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::TuiPickRow.render(
+                crate::tui_style::lang(),
+                &[&(i + 1).to_string(), &m.title, &(m.message_count).to_string()]
+            )
+        );
     }
-    eprint!("编号> ");
+    eprint!("{}", soxbot_core::i18n::Key::TuiPickCursor.get(crate::tui_style::lang()));
     let mut line = String::new();
     let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
     if read == 0 {
-        return Err("选择器：stdin 已关闭（非交互环境请用 --session <id>）".to_string());
+        return Err(soxbot_core::i18n::Key::TuiPickStdinClosed.get(crate::tui_style::lang()).to_string());
     }
     let idx = parse_picker_choice(&line, n)?;
     Ok(list[idx - 1].id.clone())

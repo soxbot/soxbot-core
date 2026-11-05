@@ -1,4 +1,4 @@
-total=20
-cli=20
+total=0
+cli=0
 protocol=0
 shell-tui=0
