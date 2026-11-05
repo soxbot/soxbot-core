@@ -17,7 +17,10 @@ use crate::i18n::Lang;
 ///
 /// v5→v6（#173）：**基座提示整体改为英文** + 新增 `## Language` 段（按用户输入语言作答，
 /// 无语言信号时回落 `config.lang`）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
-pub const BASE_PROMPT_VERSION: u32 = 6;
+///
+/// v6→v7：新增 `## Delivery contract` 段（每轮固定四段编号交付契约：已做 / 改了什么 /
+/// 接下来做什么 / 选项 A.B.C.）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
+pub const BASE_PROMPT_VERSION: u32 = 7;
 
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";
@@ -54,6 +57,13 @@ pub fn base_prompt(default_lang: Lang) -> String {
          - File operations are constrained by the workspace allow-list; bash commands may be blocked by the runtime approval policy (blocked ≠ retryable).\n\
          - After a refusal, change approach or report it explicitly; never skip silently.\n\
          - This prompt is the versioned base; project context and the user turn are appended after it in a fixed layer order.\n\
+         \n\
+         ## Delivery contract\n\
+         End every turn with a fixed numbered report so the user can steer at a glance:\n\
+         1. What was done this round — one numbered item per deliverable, with commit hashes where applicable.\n\
+         2. What was changed — files/areas affected.\n\
+         3. What to do next — the current blocking item or next milestone.\n\
+         4. Options for the user — when there is a choice to make, letter them A., B., C., …; otherwise state the single next action.\n\
          \n\
          {language}",
         language = crate::i18n::language_directive(default_lang)

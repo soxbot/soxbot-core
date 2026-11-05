@@ -43,7 +43,7 @@ mod tests {
     /// 门面重导出稳定性（下游只认此处签名；构造各公开类型证明可达）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(BASE_PROMPT_VERSION, 6, "#173：基座提示英文化 ⇒ v6");
+        assert_eq!(BASE_PROMPT_VERSION, 7, "v7：新增 Delivery contract 段");
         assert_eq!(ROLE, "general");
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
         assert_eq!(AssemblyConfig::DEFAULT_CONTEXT_LIMIT, 256 * 1024);
@@ -69,7 +69,7 @@ mod tests {
         };
         assert!(cf.note.is_none());
         assert!(
-            base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v6]")
+            base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v7]")
         );
         // #173：基座提示为**英文**（中文只允许出现在 Language 段的语种名里）。
         assert!(
