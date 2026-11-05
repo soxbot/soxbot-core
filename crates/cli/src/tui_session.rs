@@ -12518,6 +12518,9 @@ mod i163_tests {
     #[test]
     fn i163_copy_builtin_to_user_root() {
         let tmp = std::env::temp_dir().join(format!("soxbot-i163-copy-{}", std::process::id()));
+        // flake 防护：早前失败/被杀的运行会残留 /tmp 目录，残留会让
+        // skill_copy 见「用户层已存在」而拒绝复制 ⇒ 本测断言红。
+        std::fs::remove_dir_all(&tmp).ok();
         std::fs::create_dir_all(&tmp).expect("建临时根");
         let roots = SkillRoots {
             user: Some(tmp.clone()),
@@ -12543,7 +12546,10 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_refuses_overwrite_existing_user() {
+        // flake 防护：早前失败/被杀的运行会残留 /tmp 目录（panic 路径先于清理），
+        // 残留会改变本测预置态 ⇒ 断言红。先清残留再预置。
         let tmp = std::env::temp_dir().join(format!("soxbot-i163-over-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
         let dest_dir = tmp.join("socratic-plan");
         std::fs::create_dir_all(&dest_dir).expect("建用户层目录");
         std::fs::write(dest_dir.join("SKILL.md"), "用户已改过的正文\n").expect("预置用户层");
@@ -12563,7 +12569,9 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_non_builtin_tells_editable_path() {
+        // flake 防护：同 i163_copy 族——残留目录会改变预置态。先清再建。
         let tmp = std::env::temp_dir().join(format!("soxbot-i163-nonb-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
         let skill_dir = tmp.join("deploy");
         std::fs::create_dir_all(&skill_dir).expect("建技能目录");
         std::fs::write(skill_dir.join("SKILL.md"), "发布说明\n").expect("写 SKILL.md");
