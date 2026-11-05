@@ -3478,6 +3478,27 @@ pub fn run_tui(
                 if approval_wait.is_some() {
                     continue; // 审批态：仅 y/a/n 作答
                 }
+                // **业主实测（2026-10-29，轻轨）**：补全菜单开着时 `Enter` = **接受高亮候选**
+                //（原 pi 口径「Enter 照常提交」是交互陷阱——菜单高亮着 `/advisor`，Enter
+                // 却把裸 `/` 提交，落到技能降级路径报「无此技能」）。菜单开着 ⇒ Enter 先
+                // 写入候选（同 `Tab`：`/` 菜单整行替换；`@` 菜单原地补路径），**本轮不提交**；
+                // **判据 = 接受后的新行 != 当前行**：候选已完整（接受无变化，如 `/advisor`、
+                // `看 @README.md`——`@` 候选 insert 是纯路径，与整行永不相等，不能直接比
+                // `insert`）⇒ 放行提交，不再拦截。`Tab` 语义不变。
+                if menu_open && let Some(c) = candidates.get(complete_sel) {
+                    let new_line = match menu_src {
+                        MenuSource::Slash => c.insert.clone(),
+                        MenuSource::At { .. } => {
+                            apply_completion(line.text(), line.pos(), &menu_src, &c.insert)
+                        }
+                    };
+                    if new_line != line.text() {
+                        line.set_text(&new_line);
+                        complete_hidden = false; // 接受后菜单随输入行刷新（`sync_completion` 下一轮自然收敛）
+                        frame_dirty = true;
+                        continue; // **不提交**——再按一次 Enter 才提交（与 Tab 后回车同节奏）
+                    }
+                }
                 if running.is_some() {
                     // #112-P4b（业主实测反馈）：运行中斜杠分级——查看/配置/取消类
                     // **即时执行**（不排队——业主实测：/ 命令排队不可接受）；
@@ -3598,6 +3619,13 @@ pub fn run_tui(
                             SA::Skill { .. } => handled = false,
                             // **#163**：/skill copy 不起轮（同 /skills 面板）。
                             SA::SkillCopy => sb.push(&skill_copy(&skill_lib, &skill_roots, args)),
+                            // **业主实测（2026-10-29，轻轨）**：运行中同样即时消费（不排队）。
+                            SA::Unknown => {
+                                sb.push(&soxbot_core::i18n::Key::TuiUnknownCmd.render(
+                                    crate::tui_style::lang(),
+                                    &[&(soxbot_shell_tui::slash::COMMANDS.join(" ")).to_string()],
+                                ));
+                            }
                             SA::Cancel => {
                                 // 排队态拦截块内 running 必 Some——expect fail-loud。
                                 let (cancel, _) = running.as_ref().unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiQueueRunningSome.get(soxbot_core::i18n::Lang::Zh)));
@@ -4311,6 +4339,14 @@ pub fn run_tui(
                                 });
                             }
                             // **#163**：/skill copy <id>——内置复制到用户层（不起轮）。
+                            // **业主实测（2026-10-29，轻轨）**：未知命令（含空命令名）
+                            // ⇒ fail-loud 回显命令清单（不再落到「无此技能：空 id」）。
+                            SA::Unknown => {
+                                sb.push(&soxbot_core::i18n::Key::TuiUnknownCmd.render(
+                                    crate::tui_style::lang(),
+                                    &[&(soxbot_shell_tui::slash::COMMANDS.join(" ")).to_string()],
+                                ));
+                            }
                             SA::SkillCopy => {
                                 sb.push(&skill_copy(&skill_lib, &skill_roots, &args));
                             }
@@ -5651,14 +5687,14 @@ mod tests {
         }
 
         /// **#142 DOC-1**：退出转写内容。
-        fn dumped(&self) -> Option<Vec<String>> {
+        pub(super) fn dumped(&self) -> Option<Vec<String>> {
             self.dump.lock().unwrap().clone()
         }
         pub(super) fn last_frame(&self) -> Option<String> {
             self.frames.lock().unwrap().last().cloned()
         }
         /// #136 TUI-4：帧序列快照（需要断言**先后顺序**时用）。
-        fn frames_text(&self) -> Vec<String> {
+        pub(super) fn frames_text(&self) -> Vec<String> {
             self.frames.lock().unwrap().clone()
         }
         pub(super) fn frames_contain(&self, kw: &str) -> bool {
@@ -12046,6 +12082,301 @@ mod session_cli_tests {
             backend.frames_contain("> /model glm-4.7"),
             "Tab 后输入行应为整行 /model glm-4.7；末帧：{:?}",
             backend.last_frame()
+        );
+    }
+
+    /// **业主实测（2026-10-29，轻轨）**：菜单开着时 `Enter` = 接受高亮候选——
+    /// 打 `/`（唯一候选弹菜单）→ `Enter` ⇒ 输入行变 `/advisor` 且**不提交**；
+    /// 再 `Enter` ⇒ 走 `/advisor`（无参=查看面，不报「无此技能」）。runner 不起轮。
+    #[test]
+    fn enter_accepts_highlighted_candidate_when_menu_open() {
+        // 底噪（enabled=false 由 test_lock_globals 基线保证）：bar 仍**带 badge 前缀**、
+        // 但无 ANSI——含 badge 即可断言（barify 只在 enabled 时上色，文本不变）。
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let invoked2 = Arc::clone(&invoked);
+        let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _e, _a| {
+            invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let (config, paths, workspace, info, _t) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // /adv ⇒ 菜单唯一候选 /advisor；Enter ⇒ 接受（不提交）；再 Enter ⇒
+        // /advisor 查看面（不报错）；CtrlC 退出。regular 模式 + 块禁用：回显经
+        // commit 进 frames（Mock 把 commit 记入同一帧序列，`❯` badge 形态可断言）。
+        //（`❯` 断言 = 既有 `queued_input_auto_dequeues_in_order` 同款；enabled 置 false。）
+        let mut keys = text_keys("/adv");
+        keys.extend([Key::Enter, Key::Enter, Key::CtrlC]);
+        let mut backend = MockBackend::new(keys, false).regular();
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            !invoked.load(std::sync::atomic::Ordering::SeqCst),
+            "补全接受不起轮"
+        );
+        // 第一次 Enter 只是接受候选（`/adv` ⇒ `/advisor`），第二次 Enter 提交
+        // ⇒ /advisor 查看面——**不是**「无此技能：adv」。两次 Enter 之间不保证
+        // 有 draw（事件可连续排空），故不断言中间帧，只断言行为结果。
+        let frames = backend.frames_text();
+        assert!(
+            frames
+                .iter()
+                .any(|f| f.contains("advisor：未配置") || f.contains("advisor: not configured")),
+            "Enter 接受候选后提交应走 /advisor 查看面；帧序列：{frames:?}"
+        );
+        assert!(
+            !backend.frames_contain("no such skill: adv")
+                && !backend.frames_contain("无此技能：adv"),
+            "不得把未完成的 `/adv` 当技能 id 报错；帧序列：{frames:?}"
+        );
+        assert!(
+            !backend.frames_contain("no such skill") && !backend.frames_contain("无此技能"),
+            "不得再出现空/错 id 技能报错；末帧：{:?}",
+            backend.last_frame()
+        );
+    }
+
+    /// **业主实测（2026-10-29，轻轨）**：已输入完整命令（insert == 当前行）时
+    /// `Enter` 照常提交——菜单接受不吞第二次回车。
+    #[test]
+    fn enter_submits_when_line_equals_candidate() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        let (config, paths, workspace, info, _t) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // `/advisor` 已是完整命令 ⇒ 菜单高亮项 insert == 当前行 ⇒ Enter 正常提交
+        //（/advisor 无参 = 查看面，不报错、不起轮），CtrlC 退出。
+        let mut keys = text_keys("/advisor");
+        keys.extend([Key::Enter, Key::CtrlC]);
+        let mut backend = MockBackend::new(keys, false);
+        let runner: Arc<RunFn> =
+            Arc::new(|_g, _at, _p, _c, _e, _a| panic!("查看面不起轮"));
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("advisor"),
+            "/advisor 查看面应上屏；末帧：{:?}",
+            backend.last_frame()
+        );
+    }
+
+    /// **业主实测（2026-10-29，轻轨）**：空命令名 `/` 直接提交 ⇒ `Unknown` ⇒
+    /// fail-loud 回显命令清单（不再报「无此技能：（空 id）」）。
+    #[test]
+    fn bare_slash_submit_lists_commands_instead_of_skill_error() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        let (config, paths, workspace, info, _t) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // 先 Esc 关掉补全菜单（否则 Enter 会先接受候选），提交裸 `/`。
+        let mut keys = text_keys("/");
+        keys.extend([Key::Esc, Key::Enter, Key::CtrlC]);
+        let mut backend = MockBackend::new(keys, false);
+        let runner: Arc<RunFn> =
+            Arc::new(|_g, _at, _p, _c, _e, _a| panic!("空命令名不起轮"));
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("no such command") || backend.frames_contain("无此命令"),
+            "应回显命令清单；末帧：{:?}",
+            backend.last_frame()
+        );
+        assert!(
+            !backend.frames_contain("no such skill") && !backend.frames_contain("无此技能"),
+            "不得再出现空 id 技能报错；末帧：{:?}",
+            backend.last_frame()
+        );
+    }
+
+    /// **业主实测（2026-10-29，轻轨）**：`@` 菜单开着时 `Enter` 同样 = 接受高亮候选
+    ///（原地补路径，同 `Tab`）——`看 @RE` + `Enter` ⇒ 输入行变 `看 @README.md` 且不提交；
+    /// 再 `Enter` ⇒ 文本送达 runner（附件路径已规范化）。
+    #[test]
+    fn enter_accepts_at_menu_candidate_in_place() {
+        let (config, paths, _ws_default, info, _tmp) = deps();
+        // 工作区落在**临时目录内**（`@` 候选只列工作区条目 ⇒ 不受 `/tmp` 噪声干扰）。
+        let ws = paths.root().join("ws");
+        std::fs::create_dir_all(ws.join("docs")).unwrap();
+        std::fs::write(ws.join("README.md"), "x").unwrap();
+        let workspace: Arc<std::path::Path> = Arc::from(ws.as_path());
+        let seen = Arc::new(std::sync::Mutex::new(None::<(String, Vec<String>)>));
+        let seen2 = Arc::clone(&seen);
+        let mut keys = text_keys("看 @RE");
+        keys.extend([Key::Enter, Key::Enter, Key::CtrlC]);
+        let mut backend = MockBackend::new(keys, false);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |goal, at, _p, _c, _e, _a| {
+            *seen2.lock().unwrap() = Some((goal.to_string(), at.to_vec()));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // **#149 P4a 提交语义**：`@path` 摘成附件 ⇒ goal = 已摘附件的文本（`看`），
+        // 附件含 ./README.md——两段式 Enter 的行为证据：第一次 Enter 只补全不提交
+        //（否则输入行停在 `看 @RE` 就送 runner，附件不成立）。
+        let got = seen.lock().unwrap().clone();
+        let (goal, atts) = got.expect("runner 应被调用（第二次 Enter 已提交）");
+        assert_eq!(goal, "看", "goal 应为摘附件后的文本");
+        assert!(
+            atts.iter().any(|a| a.contains("README.md")),
+            "附件应含 README.md；atts={atts:?}"
+        );
+    }
+
+    /// **业主实测（2026-10-29，轻轨）**：运行中提交 `/skill:`（空技能名 ⇒ `SA::Unknown`）
+    /// **即时消费**（不排队）⇒ 回显命令清单，goals 不含该输入。
+    ///（`/nosuch2` 这类**带名**未知命令是合法技能降级路径，不产 `Unknown`——见
+    /// `slash::skill_or_unknown`；空名才 fail-loud。）
+    #[test]
+    fn running_unknown_command_consumed_immediately_with_command_list() {
+        let mut keys = text_keys("你好");
+        keys.push(Key::Enter);
+        // 运行中窗口内提交空名技能前缀（`/skill:` ⇒ Unknown；菜单不开——`/skill:` 完整
+        // 前缀的候选需要后续输入，且行已完整 ⇒ 直接 Enter 提交）。
+        keys.extend(text_keys("/skill:"));
+        keys.push(Key::Enter);
+        // **不加 CtrlC**——Mock 每帧交付一键，CtrlC 会在运行中窗口内立即退出，
+        // Unknown 回显与契约都来不及入 doc；靠 `exit_when_idle` 空闲自动收尾
+        //（既有 `queued_input_auto_dequeues_in_order` 同款口径）。
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = None;
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            if goal == "你好" {
+                // 宽窗：后续键 ×30ms poll 需全部落在运行中（同 queue_full 测试口径）。
+                std::thread::sleep(Duration::from_millis(2000));
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: format!("── 交付契约 ──\n① 结论：完成[{goal}]\n"),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert_eq!(
+            goals.lock().unwrap().as_slice(),
+            ["你好"],
+            "运行中 Unknown 命令即时消费不排队（goals 不含 /skill:）"
+        );
+        // `/skill:`（空名 ⇒ Unknown）的清单回显入 sb 后可能没有专帧（运行中 spinner
+        // 帧 + CtrlC 退出都可能先于该行独立渲染）⇒ 断言**退出转写 dump**（收尾
+        // flush_sb_to_doc(0) 全量冲刷 + leave_dump 转写，含全部入流行）。
+        let dump = backend
+            .dumped()
+            .expect("fullscreen 退出应有转写 dump")
+            .join("\n");
+        assert!(
+            dump.contains("无此命令") || dump.contains("no such command"),
+            "运行中 Unknown 命令应回显命令清单；dump 尾部：{:?}",
+            dump.lines().rev().take(30).collect::<Vec<_>>()
         );
     }
 

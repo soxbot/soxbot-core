@@ -58,6 +58,9 @@ pub enum SlashAction {
     /// **#163**：`/skill copy <id>`——内置技能复制到用户层变可改
     ///（`/skill <id>` 与 `/skill:copy <id>` 同入；id 在 args）。
     SkillCopy,
+    /// **业主实测（2026-10-29，轻轨）**：未知命令（含空命令名 `/`、`/skill:`）——
+    /// 不再降级成空名技能调用；上层 fail-loud 回显命令清单（AC-10 同款防误入）。
+    Unknown,
 }
 
 impl SlashAction {
@@ -98,6 +101,7 @@ impl SlashAction {
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
             SlashAction::Skill { .. } => "/skill:",
             SlashAction::SkillCopy => "/skill copy",
+            SlashAction::Unknown => "<unknown>",
         }
     }
 }
@@ -306,6 +310,14 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         return Ok(ParsedInput::Text(trimmed.to_string()));
     }
     let cmd = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    // **业主实测（2026-10-29，轻轨）**：空命令名不再是技能候选——`/`（补全菜单开着
+    // 直接回车的旧交互残留）、`/foo bar`（带参打错命令名）、`/skill:`（pi 前缀空名）
+    // 都曾落到 `Skill { name: "" }` ⇒ 上层 `find("")` 报「无此技能：（空 id）」，
+    // 误导排查方向。现改 `SlashAction::Unknown`：上层按 fail-loud 回显命令清单。
+    // 技能调用的合法入口（`/advisor`、`/skill:foo`、`/demo`）不受影响。
+    if cmd == "/" || cmd == SKILL_CMD_PREFIX {
+        return Ok(ParsedInput::Command(SlashAction::Unknown, String::new()));
+    }
     // raw 余串：命令首词之后（trim），保留多词（/name 一课三改 /export 相对路径）。
     let args = trimmed[cmd.len()..].trim().to_string();
     // **#163**：`/skill copy <id>`——copy 为子命令字，id 剥离后传给上层；
@@ -378,6 +390,13 @@ fn skill_or_unknown(cmd: &str, args: String) -> ParsedInput {
         Some(rest) => rest,
         None => cmd.strip_prefix('/').unwrap_or(cmd),
     };
+    // **业主实测（2026-10-29，轻轨）**：空名兜底（`parse` step 1 已拦 `/` 与 `/skill:`，
+    // 理论到不了这里，防御性保留）⇒ `Unknown`：fail-loud 回显命令清单，不再伪造
+    // 「无此技能：（空 id）」。**带参不拦**——技能调用带参合法（`/demo 总结 x.md`），
+    // 打错的命令名（`/advisr x`）仍走技能降级，`find` 未命中时消息自带命令清单，同 fail-loud。
+    if name.is_empty() {
+        return ParsedInput::Command(SlashAction::Unknown, args);
+    }
     // **#163**：`/skill:copy <id>`——`copy` 子命令优先于同名技能（若真有名为 copy 的
     // 技能，用裸名 `/copy` 调用即可，不破坏形状=甲）。
     if name == "copy" {
@@ -730,6 +749,30 @@ mod tests {
         );
     }
 
+    /// **业主实测（2026-10-29，轻轨）**：空命令名（`/`、`/skill:`）⇒ `Unknown`，
+    /// 不再降级成空名技能调用（旧行为会让上层报「无此技能：（空 id）」误导排查）。
+    #[test]
+    fn empty_command_name_is_unknown_not_skill() {
+        assert_eq!(
+            parse("/"),
+            Ok(ParsedInput::Command(SlashAction::Unknown, String::new()))
+        );
+        assert_eq!(
+            parse("/skill:"),
+            Ok(ParsedInput::Command(SlashAction::Unknown, String::new()))
+        );
+        // 对照：非空未知名仍走技能降级（带参合法）。
+        assert_eq!(
+            parse("/advisr x"),
+            Ok(ParsedInput::Command(
+                SlashAction::Skill {
+                    name: "advisr".into()
+                },
+                "x".into()
+            ))
+        );
+    }
+
     /// **#150 AC-1/AC-4/AC-2**：裸名与 `skill:` 兼容形状⇒同一 `Skill{name}`；空名不 panic。
     #[test]
     fn skill_command_shapes_are_equivalent() {
@@ -752,8 +795,15 @@ mod tests {
             parse("/skill:demo 总结 report.md"),
             want("demo", "总结 report.md")
         );
-        // 空名：`/skill:` ⇒ name = ""（上层 find("") ⇒ NotFound，**不 panic**）。
-        assert_eq!(parse("/skill:"), want("", ""));
+        // 空名（业主实测 2026-10-29）：`/` 与 `/skill:` ⇒ `Unknown`（不再伪造空名技能调用）。
+        assert_eq!(
+            parse("/skill:"),
+            Ok(ParsedInput::Command(SlashAction::Unknown, String::new()))
+        );
+        assert_eq!(
+            parse("/"),
+            Ok(ParsedInput::Command(SlashAction::Unknown, String::new()))
+        );
         // 非 UTF-8 起始字符也不 panic（`/` 与 `skill:` 均 ASCII ⇒ 边界安全）。
         assert_eq!(parse("/技能"), want("技能", ""));
     }

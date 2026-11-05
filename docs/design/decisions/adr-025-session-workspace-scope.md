@@ -52,7 +52,7 @@ pi 依据：编辑器 `autocompleteProvider` + `triggerCharacters`（`/`、`@`�
 | 触发 | 输入以 `/` 开头且**非空** ⇒ 弹候选；无匹配 ⇒ 不弹（不硬塞） | 照抄（`triggerCharacters = ["/"]`） |
 | 候选真源 | `shell-tui/slash::COMMANDS`（**单一真源**，`slash::complete(input, max)` 前缀过滤） | 本仓（命令表只有一个来源 ⇒ 不会与解析器漂移） |
 | 数量 | **≤ 5 条**（`slash::COMPLETION_MAX`） | 照抄 pi `autocompleteMaxVisible` 缺省 5 |
-| 键位 | `Tab` = **接受**选中候选（写进输入行、光标落尾）；`↑`/`↓` = 移高亮（**优先于输入历史**，菜单开着时才占键）；`Esc` = **关菜单**（**不清输入行**，再按一次才清）；`Enter` = 照常提交（**不**接受候选） | 照抄 pi 编辑器：autocomplete 开着时 ↑↓ 归补全、Tab 接受、Esc 关闭 |
+| 键位 | `Tab` = **接受**选中候选（写进输入行、光标落尾）；`↑`/`↓` = 移高亮（**优先于输入历史**，菜单开着时才占键）；`Esc` = **关菜单**（**不清输入行**，再按一次才清）；`Enter` = 菜单开着 ⇒ **接受高亮候选**（同 Tab 写入，**不提交**——再按一次才提交；候选已完整即接受无变化 ⇒ 照常提交）；菜单关着 ⇒ 照常提交 | 原「照抄 pi：Enter 照常提交（不接受候选）」**2026-10-29 业主实测修订**——菜单高亮着 `/advisor` 时 Enter 却把裸 `/` 提交落「无此技能」，是交互陷阱；`Tab` 语义不变 |
 | 选中视觉 | 候选行前缀 `▸` + **整行 `selectedBg` 底色**（与 P2 选择器同一实现） | **pi 同款**（业主实测修正） |
 | 状态归属 | 菜单态在**会话层**（`tui_session`：`complete_sel` / `complete_hidden` / 上一帧输入行），呈现面只收一个 [`CompletionView`](../../../crates/shell-tui/src/render.rs)（`sel` + `hidden`） | 本仓（`build_frame` 是纯函数：不给它塞可变状态） |
 | 重置规则 | 输入**变了** ⇒ 选中归零 + 被 Esc 关掉的菜单**重新弹出**（`sync_completion`，纯函数可测） | 照抄 `updateAutocomplete()` 语义（否则 Esc 会被当成永久关闭） |
@@ -156,6 +156,19 @@ pi 的 `/skill:name` 属 extension 命令面（`docs/skills.md`：「use `/skill
   台账同一实例** ⇒ 同源）；`insert` 规则：内置同名 ⇒ `/skill:<name>`、否则 ⇒ `/<name>`；
   **`insert` 必以 `/` 开头**（`apply_completion` 对 `SlashCommand` 是整行替换且不补 `/`，`parse`
   首步又拒非 `/` ⇒ 缺 `/` 会让候选「可见但不可达」，即 #150 **NF-1**），且 `label ≡ insert`。
+
+### 补全空名 fail-loud（2026-10-29，业主实测轻轨）
+
+- **空命令名不再降级成空名技能调用**：`/`（补全菜单开着直接回车的旧交互残留）、`/skill:`
+  （pi 前缀空名）原落到 `Skill{name: ""}` ⇒ 上层 `find("")` 报「无此技能：（空 id）」，误导
+  排查方向。现 `slash::parse` 产出 **`SlashAction::Unknown`** ⇒ 上层 fail-loud 回显命令清单
+  （i18n `TuiUnknownCmd`，idle 与运行中两个消费点同文）。**带名**未知命令（`/advisr x`）
+  仍走技能降级（调用带参合法），不改。
+- **Enter = 接受高亮候选**（§2c 键位行同步修订）：补全菜单开着时 Enter 先写入候选（同 Tab：
+  `/` 菜单整行替换、`@` 菜单原地补路径）且**不提交**，再按一次才提交；判据 = **接受后的新行
+  != 当前行**（候选已完整即接受无变化 ⇒ 照常提交——`@` 候选 `insert` 是纯路径，与整行永不相等，
+  不能直接比 `insert`）。此为对 §2c 原「照抄 pi：Enter 不接受候选」的**业主实测修订**，
+  `Tab` 语义不变。
 
 > **本 ADR 不改版本号（轻轨）；实现细节与 AC/TC 映射见 #150 正文与 `docs/tasks/issue-150.md`。**
 >

@@ -4460,6 +4460,8 @@ catalog! { Key:
     TuiRunPreFail = { zh: "Run 前置失败：{}", en: "Run precondition failed: {}", ja: "Run 前提失敗: {}" },
     /// TuiCmdHelp。
     TuiCmdHelp = { zh: "可用命令：{}", en: "Available commands: {}", ja: "利用可能コマンド: {}" },
+    /// 未知命令（含空命令名 `/`、`/skill:`）——fail-loud 回显命令清单（业主实测 2026-10-29）。
+    TuiUnknownCmd = { zh: "✘ 无此命令——可用命令：{}", en: "✘ no such command — available: {}", ja: "✘ そのようなコマンドはない — 利用可能: {}" },
     /// TuiAttachLine。
     TuiAttachLine = { zh: "ⓘ 附件：{}\n", en: "ⓘ attachment: {}\n", ja: "ⓘ 添付: {}\n" },
     /// TuiParseFail。
