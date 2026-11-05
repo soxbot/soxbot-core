@@ -630,21 +630,36 @@ fn overlay_last_cell(line: &str, width: usize, ch: char, sgr: &str) -> String {
 
 /// #166-perf-root：把 sb 里已提交的文本一次性 push 进 doc，然后清空 sb。
 /// 仅 fullscreen 模式调用（块边界时）——流式期间不增量 push，避免每帧重渲染。
-/// 返回消费的行数（调用方据此重置 committed_lines）。
+/// 把 `sb` 中**未提交**的完整行 `[committed, total)` push 进 doc，保留 pending 尾，
+/// 返回**新水位**（调用方直接赋值 `committed_lines`）。
+///
+/// # 缺陷修复（活屏重复行根因）
+///
+/// 旧实现取 `committed_slice_fast(0)` = **整段** sb 无视水位 ⇒ 帧末提交路径
+/// （`total_lines > committed && !is_streaming` ⇒ `doc.push_text(fresh)` + 水位推进）
+/// 已把某段内容 commit 进 doc 后，下一个 delta 触发块边界冲刷时整段二次灌入 ⇒
+/// 活屏重复（典型：审批提示行——审批悬停期间多帧无事件 ⇒ 帧末提交先入 doc；
+/// 按 y 恢复流式 ⇒ 第一批 delta 触发冲刷 ⇒ 同段重复）。resume 后消失：重复只在
+/// 内存 doc，持久化转录无重复。
+///
+/// 修复：与帧末提交路径口径对齐——只冲刷**水位以上**的段；`total <= committed`
+/// （无新增完整行）时返回原水位不动（**不得清零**，否则已入 doc 的行会被再次冲刷）。
 fn flush_sb_to_doc(
     sb: &mut soxbot_shell_tui::render::StreamBuffer,
     doc: &mut crate::tui_document::TuiDocument,
+    committed_lines: usize,
 ) -> usize {
     let total = sb.newline_count();
-    if total == 0 {
-        return 0;
+    if total <= committed_lines {
+        // 无新增完整行（或水位已到顶）⇒ 只剩 pending 尾，不动 doc、不动水位。
+        return committed_lines;
     }
-    let fresh = sb.committed_slice_fast(0);
+    let fresh = sb.committed_slice_fast(committed_lines);
     if !fresh.is_empty() {
         doc.push_text(&fresh);
     }
     let _ = sb.trim_head(total);
-    total
+    0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2783,8 +2798,7 @@ pub fn run_tui(
             let ev_is_reasoning = matches!(&ev, RunEvent::ReasoningDelta(_));
             if ev_is_text || (ev_is_reasoning && live_tool.is_some()) {
                 if fullscreen {
-                    committed_lines =
-                        committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                    committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
                 }
                 flush_live(
                     &mut sb,
@@ -2804,8 +2818,7 @@ pub fn run_tui(
                 RunEvent::ToolStarted { name, args } => {
                     // 上一块（思考/工具）落盘 + 闭 producing 块（#112-P0 块切换语义）。
                     if fullscreen {
-                        committed_lines =
-                            committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                        committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
                     }
                     flush_live(
                         &mut sb,
@@ -2910,8 +2923,7 @@ pub fn run_tui(
                         soxbot_core::agent::RunOutcome::Succeeded => {}
                     }
                     if fullscreen {
-                        committed_lines =
-                            committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                        committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
                     }
                     flush_live(
                         &mut sb,
@@ -4667,8 +4679,7 @@ pub fn run_tui(
                 // #166-perf-root：契约入流后立即把 sb 里的内容 push 进 doc——
                 // 否则 is_streaming=true 时契约留在 sb（pending）不进 doc。
                 if fullscreen {
-                    committed_lines =
-                        committed_lines.saturating_sub(flush_sb_to_doc(&mut sb, &mut doc));
+                    committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
                 }
             }
         }
@@ -5069,8 +5080,8 @@ pub fn run_tui(
     if fullscreen {
         // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
         // 不进 scrollback——回看/搜索就丢了）。函数即将返回 TuiExit::Quit，
-        // 之后 sb 不再使用 ⇒ 无需回写 committed_lines 水位。
-        let _ = flush_sb_to_doc(&mut sb, &mut doc);
+        // 之后 sb 不再使用 ⇒ 无需回写 committed_lines 水位（传 0 = 全量冲刷语义）。
+        let _ = flush_sb_to_doc(&mut sb, &mut doc, 0);
     }
     flush_live(
         &mut sb,
@@ -5111,6 +5122,77 @@ pub fn run_tui(
 mod tests {
     use super::*;
     use soxbot_shell_tui::render;
+
+    /// 复现（活屏重复行根因修复）：帧末提交推进水位后再冲刷，doc 不得重复。
+    ///
+    /// 时序：① delta「是否 push?\n」入 sb；② 事件间歇（got_event=false）⇒ 帧末
+    /// 提交路径 push 进 doc、水位推进（此处直接模拟其效果）；③ 恢复流式 ⇒
+    /// `flush_sb_to_doc` 触发。旧实现（committed_slice_fast(0) 整段冲刷）在 ③
+    /// 把同段内容二次灌入 ⇒ doc 重复；修复后只冲刷水位以上段（此处为空）。
+    #[test]
+    fn flush_sb_after_frame_commit_does_not_duplicate() {
+        let mut sb = StreamBuffer::new();
+        let mut doc = crate::tui_document::TuiDocument::new();
+        sb.push("是否 push?\n");
+        // ② 帧末提交路径：整段入 doc、水位推进（`total_lines > committed && !is_streaming`）。
+        let total = sb.newline_count();
+        doc.push_text(&sb.committed_slice_fast(0));
+        let committed = total;
+        // ③ 流式恢复 ⇒ 块边界冲刷（修复后的口径：只冲水位以上）。
+        let new_watermark = flush_sb_to_doc(&mut sb, &mut doc, committed);
+        assert_eq!(new_watermark, committed, "无新增完整行 ⇒ 水位不变（不得清零）");
+        // doc 只出现一次。
+        let rendered: Vec<String> = doc.render_lines(80, None);
+        let hits = rendered.iter().filter(|l| l.contains("是否 push")).count();
+        assert_eq!(hits, 1, "doc 不得重复: {rendered:?}");
+        // pending 尾保留（半行不丢）。
+        sb.push("半行");
+        assert_eq!(
+            sb.text(),
+            "是否 push?\n半行",
+            "早退臂不动 sb：完整行留 sb（水位=total ⇒ 帧末提交路径不会再提交）"
+        );
+    }
+
+    /// 增量冲刷不变量：水位以上新行进 doc、pending 尾保留、水位归零后继续累积。
+    #[test]
+    fn flush_sb_flushes_only_uncommitted_lines() {
+        let mut sb = StreamBuffer::new();
+        let mut doc = crate::tui_document::TuiDocument::new();
+        sb.push("行一\n行二\n行三未完");
+        let wm = flush_sb_to_doc(&mut sb, &mut doc, 0);
+        assert_eq!(wm, 0, "冲刷后水位归零");
+        let rendered: Vec<String> = doc.render_lines(80, None);
+        let joined = rendered.concat();
+        assert!(joined.contains("行一") && joined.contains("行二"), "完整行入 doc: {joined}");
+        assert!(!joined.contains("行三未完"), "pending 尾不入 doc: {joined}");
+        assert_eq!(sb.text(), "行三未完", "pending 尾留在 sb");
+        // 续流：补完行三 + 新行四，再冲刷一次。
+        sb.push("\n行四\n");
+        let _ = flush_sb_to_doc(&mut sb, &mut doc, 0);
+        let rendered: Vec<String> = doc.render_lines(80, None);
+        let joined = rendered.concat();
+        assert!(joined.contains("行三") && joined.contains("行四"), "增量续冲: {joined}");
+        assert_eq!(sb.newline_count(), 0, "冲刷后 sb 完整行清空");
+    }
+
+    /// `total <= committed` 守卫：无新增时水位必须原样返回（清零会让已入 doc 的
+    /// 行在下一次冲刷中重复——修复的核心不变量）。
+    #[test]
+    fn flush_sb_no_new_lines_keeps_watermark() {
+        let mut sb = StreamBuffer::new();
+        let mut doc = crate::tui_document::TuiDocument::new();
+        sb.push("A\nB\n");
+        // 先冲一次（0 水位），再以水位 2 调用（无新增）。
+        assert_eq!(flush_sb_to_doc(&mut sb, &mut doc, 0), 0);
+        let count_before = doc.render_lines(80, None).len();
+        assert_eq!(flush_sb_to_doc(&mut sb, &mut doc, 2), 2, "无新增 ⇒ 水位原样返回");
+        assert_eq!(
+            doc.render_lines(80, None).len(),
+            count_before,
+            "doc 不得新增"
+        );
+    }
 
     /// #157：`!` 前缀——execute_user_shell 执行 + stdout 渲染 + rc。
     #[test]
