@@ -2365,7 +2365,7 @@ fn execute_user_shell(
             const MAX: usize = 10240;
             let truncate = |s: &str| -> String {
                 if s.len() > MAX {
-                    format!("{}\n…（输出超长，已截断）", &s[..MAX])
+                    soxbot_core::i18n::Key::TuiDumpTrunc.render(crate::tui_style::lang(), &[&s[..MAX]])
                 } else {
                     s.to_string()
                 }
@@ -2388,7 +2388,7 @@ fn execute_user_shell(
             // 记 journal（可追溯；store / 会话 id 缺失时静默跳过）。
             if let (Some(st), Some(id)) = (
                 store.as_ref(),
-                session_cell.lock().expect("会话 cell").as_ref(),
+                session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).as_ref(),
             ) {
                 let _ = st.append_event(
                     id,
@@ -2403,7 +2403,7 @@ fn execute_user_shell(
             }
         }
         Err(e) => {
-            sb.push(&format!("⚠ 执行失败：{e}\n"));
+            sb.push(&soxbot_core::i18n::Key::TuiCmdFail.render(crate::tui_style::lang(), &[&(e).to_string()]));
         }
     }
 }
@@ -2507,7 +2507,7 @@ pub fn run_tui(
         match soxbot_core::session::SessionStore::open(&sessions_dir, None) {
             Ok(s) => Some(s),
             Err(e) => {
-                sb.push(&format!("⚠ 会话库不可用（会话族斜杠停用）：{e}\n"));
+                sb.push(&soxbot_core::i18n::Key::TuiStoreDownSlash.render(crate::tui_style::lang(), &[&(e).to_string()]));
                 None
             }
         };
@@ -2524,7 +2524,7 @@ pub fn run_tui(
     // 已带会话 id（main 侧种入）⇒ 必须把历史回放进视图，否则进来看空屏 = 能力回退
     // （pi 在 resume 时同样重建 transcript）。**双模式**：全屏 = 文档替换；
     // regular = [`replay_to_stream`] 推进 scrollback（2026-10-11 业主裁定）。
-    if let Some(id) = session_cell.lock().expect("会话 cell").clone() {
+    if let Some(id) = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(soxbot_core::i18n::Lang::Zh))).clone() {
         match store.as_ref() {
             Some(st) => {
                 if fullscreen {
@@ -2533,15 +2533,15 @@ pub fn run_tui(
                             let blocks = replayed.block_count();
                             doc = replayed;
                             viewport = soxbot_shell_tui::viewport::Viewport::new();
-                            sb.push(&format!("ⓘ 已回放会话 {id} 的历史（{blocks} 块）\n"));
+                            sb.push(&soxbot_core::i18n::Key::TuiReplayOk.render(crate::tui_style::lang(), &[&(id).to_string(), &(blocks).to_string()]));
                         }
-                        None => sb.push("⚠ 回放失败：journal 读不到（会话文件缺失或损坏）\n"),
+                        None => sb.push(soxbot_core::i18n::Key::TuiReplayNoJournal.get(crate::tui_style::lang())),
                     }
                 } else {
                     replay_to_stream(st, &id, backend.size().0, info.home.as_deref(), &mut sb);
                 }
             }
-            None => sb.push("⚠ 回放失败：会话库不可用\n"),
+            None => sb.push(soxbot_core::i18n::Key::TuiReplayNoStore.get(crate::tui_style::lang())),
         }
     }
 
@@ -2744,7 +2744,7 @@ pub fn run_tui(
             Ok(None) => Key::Other,
             Err(e) => {
                 let _ = backend.leave();
-                return TuiExit::Error(format!("终端读取失败：{e}"));
+                return TuiExit::Error(soxbot_core::i18n::Key::TuiTermReadFail.render(crate::tui_style::lang(), &[&(e).to_string()]));
             }
         };
         // #166-probe：计时起点在 poll_key 之后——空闲帧的 poll 阻塞（≤16ms）不算
@@ -2888,9 +2888,9 @@ pub fn run_tui(
                     match outcome {
                         soxbot_core::agent::RunOutcome::Failed(m) => {
                             let text = if m.contains("截断") {
-                                format!("响应被截断（未完成）：{m}")
+                                soxbot_core::i18n::Key::TuiRunTrunc.render(crate::tui_style::lang(), &[&(m).to_string()])
                             } else {
-                                format!("运行失败：{m}")
+                                soxbot_core::i18n::Key::TuiRunFail.render(crate::tui_style::lang(), &[&(m).to_string()])
                             };
                             // 角色 `ToolErr` = pi 的 error 色（对话区错误行统一用这一档）。
                             sb.push(&format!(
@@ -2903,7 +2903,7 @@ pub fn run_tui(
                                 "{}\n",
                                 crate::tui_style::paint(
                                     crate::tui_style::Role::ToolErr,
-                                    "已中止：响应不完整（Ctrl+C/Esc 取消）"
+                                    soxbot_core::i18n::Key::TuiAbortHint.get(crate::tui_style::lang())
                                 )
                             ));
                         }
@@ -3021,7 +3021,7 @@ pub fn run_tui(
                         &r.compact_cost_tokens.to_string(),
                     ],
                 )),
-                Err(e) => sb.push(&format!("✘ 压缩失败：{e}\n")),
+                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiCompactFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
             }
             compact_running = None;
             frame_dirty = true;
@@ -3192,7 +3192,7 @@ pub fn run_tui(
                 if matches!(key, Key::CtrlC) {
                     break 'outer;
                 }
-                let op = picker.as_mut().expect("picker 已在守卫中");
+                let op = picker.as_mut().unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiPickerGuard.get(soxbot_core::i18n::Lang::Zh)));
                 match op.picker.on_key(&key) {
                     PickOutcome::Accept(i) => {
                         let kind = op.kind;
@@ -3216,10 +3216,10 @@ pub fn run_tui(
                                         &mut viewport,
                                         &mut sb,
                                     ) {
-                                        *session_cell.lock().expect("会话 cell") = Some(newid);
+                                        *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(newid);
                                     }
                                 }
-                                None => sb.push("（会话库不可用）\n"),
+                                None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                             },
                             (PickKind::Models, Some(full)) => {
                                 sb.push(&apply_model_pick(&paths, &mut config, &full));
@@ -3230,7 +3230,7 @@ pub fn run_tui(
                                 let idx = SETTINGS_TABLE
                                     .iter()
                                     .position(|e| e.key == key)
-                                    .expect("首层载荷必在 SETTINGS_TABLE 内");
+                                    .unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiFirstPayload.get(soxbot_core::i18n::Lang::Zh)));
                                 match open_setting_value_picker(&config, idx) {
                                     Ok(op) => {
                                         picker = Some(op);
@@ -3263,7 +3263,7 @@ pub fn run_tui(
                     }
                     PickOutcome::Cancel => {
                         picker = None;
-                        sb.push("ⓘ 已取消选择\n");
+                        sb.push(soxbot_core::i18n::Key::TuiPickCancel.get(crate::tui_style::lang()));
                     }
                     PickOutcome::ToggleScope => {
                         // pi：`Tab` 在「本工作区 ↔ 全部」之间切（列表与标题同时换）。
@@ -3273,14 +3273,14 @@ pub fn run_tui(
                                 Ok(fresh) => {
                                     let n = fresh.picker.len();
                                     let title = if all {
-                                        "全部工作区"
+                                        soxbot_core::i18n::Key::TuiScopeAll.get(crate::tui_style::lang())
                                     } else {
-                                        "本工作区"
+                                        soxbot_core::i18n::Key::TuiScopeHere.get(crate::tui_style::lang())
                                     };
                                     *op = fresh;
-                                    sb.push(&format!("ⓘ 会话列表：{title}（{n} 个）\n"));
+                                    sb.push(&soxbot_core::i18n::Key::TuiSessList.render(crate::tui_style::lang(), &[title, &n.to_string()]));
                                 }
-                                Err(e) => sb.push(&format!("✘ 会话列表读取失败：{e}\n")),
+                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiResumeListFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                             }
                         }
                     }
@@ -3415,19 +3415,7 @@ pub fn run_tui(
                 if fullscreen {
                     doc.set_tools_expanded(tools_expanded);
                 }
-                sb.push(&format!(
-                    "ⓘ 工具输出：{}（{}）\n",
-                    if tools_expanded {
-                        "展开（全量）"
-                    } else {
-                        "折叠（预览）"
-                    },
-                    if fullscreen {
-                        "全文生效（含已归档块）"
-                    } else {
-                        "后续块同样生效；已滚动上去的块不再变化"
-                    }
-                ));
+                sb.push(&soxbot_core::i18n::Key::TuiToolOutState.render(crate::tui_style::lang(), &[if tools_expanded { "展开（全量）" } else { "折叠（预览）" }, if fullscreen { "全文生效（含已归档块）" } else { "后续块同样生效；已滚动上去的块不再变化" }]));
             }
             // #136 TUI-4：`ctrl+t` 折叠/展开思考块（pi `app.thinking.toggle`）。
             // 活块可逆（文本仍留在缓冲里，再按即恢复）；落盘时才决定去留。
@@ -3436,14 +3424,7 @@ pub fn run_tui(
                 if fullscreen {
                     doc.set_thinking_hidden(thinking_hidden);
                 }
-                sb.push(&format!(
-                    "ⓘ 思考块：{}\n",
-                    if thinking_hidden {
-                        "折叠（不再显示）"
-                    } else {
-                        "展开"
-                    }
-                ));
+                sb.push(&soxbot_core::i18n::Key::TuiThinkState.render(crate::tui_style::lang(), &[if thinking_hidden { "折叠（不再显示）" } else { "展开" }]));
             }
             Key::Esc => {
                 if approval_wait.take().is_some() {
@@ -3457,7 +3438,7 @@ pub fn run_tui(
                         c.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     compact_running = None;
-                    sb.push("⏹ 已取消压缩（后台线程自行退出）\n");
+                    sb.push(soxbot_core::i18n::Key::TuiCompactCancel.get(crate::tui_style::lang()));
                 } else if running.is_some() {
                     // #152 T4-A3：取消必须**当场脱离运行态**。`cancel` 旗标只能让运行线程在
                     // 轮界 / tool loop 退出；若线程正阻塞在 provider 读上（无 recv 超时），
@@ -3470,7 +3451,7 @@ pub fn run_tui(
                         "{}\n",
                         crate::tui_style::paint(
                             crate::tui_style::Role::ToolErr,
-                            "已中止：响应不完整（Ctrl+C/Esc 取消）"
+                            soxbot_core::i18n::Key::TuiAbortHint.get(crate::tui_style::lang())
                         )
                     ));
                 } else if menu_open {
@@ -3499,11 +3480,7 @@ pub fn run_tui(
                         match action {
                             SA::Runs => {
                                 // 排队态拦截块内 running 必 Some——运行数写死 1。
-                                sb.push(&format!(
-                                            "运行中 {} · 排队 {}（TUI 单飞；daemon 面见 `soxbot runtime`）\n",
-                                            1,
-                                            run_queue.len(),
-                                        ));
+                                sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(crate::tui_style::lang(), &[&(1).to_string(), &(run_queue.len()).to_string()]));
                                 for prev in queue_preview_lines(&run_queue) {
                                     sb.push(&format!("{prev}\n"));
                                 }
@@ -3519,13 +3496,10 @@ pub fn run_tui(
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
-                                            sb.push(&format!(
-                                                "ⓘ 模型列表（{n} 个；当前 {}；↑↓ 选 · Enter 切换 · Esc 取消）\n",
-                                                config.default_model
-                                            ));
+                                            sb.push(&soxbot_core::i18n::Key::TuiModelList.render(crate::tui_style::lang(), &[&(n).to_string(), &(config.default_model).to_string()]));
                                             picker = Some(op);
                                         }
-                                        Err(e) => sb.push(&format!("✘ 模型列表不可用：{e}\n")),
+                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiModelListFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                     }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
@@ -3534,10 +3508,7 @@ pub fn run_tui(
                             }
                             SA::Thinking => {
                                 if args.trim().is_empty() {
-                                    sb.push(&format!(
-                                        "thinking：{}（修改：/thinking <级别>）\n",
-                                        config.default_thinking_level
-                                    ));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThinkingView.render(crate::tui_style::lang(), &[&(config.default_thinking_level).to_string()]));
                                 } else {
                                     sb.push(&config_set_key(
                                         &paths,
@@ -3552,10 +3523,7 @@ pub fn run_tui(
                                 //（全局 Arc 原子替换 → 下一次渲染即用新色；config.theme 持久化）。
                                 if args.trim().is_empty() {
                                     let t = crate::tui_theme::current();
-                                    sb.push(&format!(
-                                        "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n",
-                                        t.name
-                                    ));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThemeView.render(crate::tui_style::lang(), &[&(t.name).to_string()]));
                                 } else {
                                     let name = args.trim();
                                     match crate::tui_theme::resolve(
@@ -3566,9 +3534,9 @@ pub fn run_tui(
                                             crate::tui_theme::install(t);
                                             let msg =
                                                 config_set_key(&paths, "theme", name, &mut config);
-                                            sb.push(&format!("✔ 主题已切换：{name}\n{msg}"));
+                                            sb.push(&soxbot_core::i18n::Key::TuiThemeSet.render(crate::tui_style::lang(), &[name, &msg.to_string()]));
                                         }
-                                        Err(e) => sb.push(&format!("✘ 切换拒绝：{e}\n")),
+                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiThemeReject.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                     }
                                 }
                             }
@@ -3620,25 +3588,23 @@ pub fn run_tui(
                             SA::SkillCopy => sb.push(&skill_copy(&skill_lib, &skill_roots, args)),
                             SA::Cancel => {
                                 // 排队态拦截块内 running 必 Some——expect fail-loud。
-                                let (cancel, _) = running.as_ref().expect("排队态 running 必 Some");
+                                let (cancel, _) = running.as_ref().unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiQueueRunningSome.get(soxbot_core::i18n::Lang::Zh)));
                                 cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                sb.push("已请求取消（已产出部分保留）\n");
+                                sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
                             }
                             // #151：顾问配置面（运行中即时执行，不排队；同 /model）。
                             SA::Advisor => {
                                 let name = args.trim();
                                 if name.is_empty() {
                                     match &config.advisor_model {
-                                        Some(m) if !m.is_empty() => sb.push(&format!(
-                                            "advisor：{m}（修改：/advisor <provider/model>；关闭：/advisor off）\n"
-                                        )),
-                                        _ => sb.push("advisor：未配置（设定：/advisor <provider/model>）\n"),
+                                        Some(m) if !m.is_empty() => sb.push(&soxbot_core::i18n::Key::TuiAdvisorView.render(crate::tui_style::lang(), &[&(m).to_string()])),
+                                        _ => sb.push(soxbot_core::i18n::Key::TuiAdvisorNone.get(crate::tui_style::lang())),
                                     }
                                 } else if name == "off" {
                                     let mut c = (*config).clone();
                                     c.advisor_model = None;
                                     config = Arc::new(c);
-                                    sb.push("✔ 顾问已停用（本会话；存盘值未删，重启恢复）\n");
+                                    sb.push(soxbot_core::i18n::Key::TuiAdvisorOff.get(crate::tui_style::lang()));
                                 } else {
                                     sb.push(&config_set_key(
                                         &paths,
@@ -3651,14 +3617,14 @@ pub fn run_tui(
                             // ADR-032 M3：运行中手动压缩拒绝（同步阻塞会卡 TUI）。
                             // #166-async-compact：压缩中也拒绝（避免并发压缩同会话）。
                             SA::Compact => {
-                                sb.push("⏸ 运行中/压缩中不可手动压缩——请等待结束后 /compact\n");
+                                sb.push(soxbot_core::i18n::Key::TuiCompactBusyWait.get(crate::tui_style::lang()));
                             }
                             // ADR-032 M3：上下文快照（只读，运行中即时显示）。
-                            SA::Context => match session_cell.lock().expect("会话 cell").clone() {
+                            SA::Context => match session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone() {
                                 Some(id) => {
                                     sb.push(&context_report(&config, &paths, &id));
                                 }
-                                None => sb.push("（无活动会话）\n"),
+                                None => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
                             },
                             _ => handled = false,
                         }
@@ -3670,18 +3636,14 @@ pub fn run_tui(
 
                     // #99 T5：运行中输入入队（AC-1；容量 16，满 ⇒ 拒绝 fail-loud）。
                     if run_queue.len() >= 16 {
-                        sb.push("队列已满（16），该输入被拒绝\n");
+                        sb.push(soxbot_core::i18n::Key::TuiQueueFull.get(crate::tui_style::lang()));
                     } else {
                         // #112-P2/P3（F1/F3）：排队输入即回显（User 角色 + 第 N 位内容预览——
                         // 业主实测：排队报位次但提示词不显示）。
                         let queued_text = line.text().to_string();
                         let queued = split_attachments(&queued_text);
                         // #166-block：用户输入走 doc.push_user（块驱动）
-                        doc.push_user(&format!(
-                            "{}（排队第 {} 位）",
-                            queued.0,
-                            run_queue.len() + 1
-                        ));
+                        doc.push_user(&soxbot_core::i18n::Key::TuiQueueEcho.render(crate::tui_style::lang(), &[&(queued.0).to_string(), &(run_queue.len() + 1).to_string()]));
                         run_queue.push_back(queued);
                         line.clear();
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Queued {
@@ -3720,11 +3682,7 @@ pub fn run_tui(
                         // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
                         let report = skill_lib.reload(&skill_roots);
                         skill_count = report.count;
-                        sb.push(&format!(
-                            "/reload：{}（错误 {} 项）\n",
-                            report.summary(crate::tui_style::lang()),
-                            report.errors.len()
-                        ));
+                        sb.push(&soxbot_core::i18n::Key::TuiReloadStat.render(crate::tui_style::lang(), &[&(report.summary(crate::tui_style::lang())).to_string(), &(report.errors.len()).to_string()]));
                         for e in &report.errors {
                             sb.push(&format!("  ⚠ {e}\n"));
                         }
@@ -3737,7 +3695,7 @@ pub fn run_tui(
                             SA::Fork | SA::Clone => {
                                 let is_clone = matches!(other, SA::Clone);
                                 let mut return_cleanup = false;
-                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
                                         // 暂存 fork 前的提示（如「消息不足——已按全量复制」），
@@ -3754,16 +3712,14 @@ pub fn run_tui(
                                                     match seq {
                                                         Some(s) => Some(s),
                                                         None => {
-                                                            pending_echo = Some(format!(
-                                                                "（/fork {n}：消息不足——已按全量复制）\n"
-                                                            ));
+                                                            pending_echo = Some(soxbot_core::i18n::Key::TuiForkShort.render(crate::tui_style::lang(), &[&(n).to_string()]));
                                                             None
                                                         }
                                                     }
                                                 }
                                                 _ => {
                                                     sb.push(
-                                                        "（/fork [n]：n=前 n 条消息；缺省全量）\n",
+                                                        soxbot_core::i18n::Key::TuiForkUsage.get(crate::tui_style::lang()),
                                                     );
                                                     return_cleanup = true;
                                                     None
@@ -3775,7 +3731,7 @@ pub fn run_tui(
                                         } else {
                                             match store.fork_session(&id, upto) {
                                                 Ok(m) => {
-                                                    *session_cell.lock().expect("会话 cell") =
+                                                    *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
                                                         Some(m.id.clone());
                                                     // 清屏：切到新会话后，内容区不得残留旧会话输出。
                                                     // 全屏 = 重置文档 + 视口；regular = 清空 scrollback。
@@ -3799,78 +3755,60 @@ pub fn run_tui(
                                                     if let Some(echo) = pending_echo {
                                                         sb.push(&echo);
                                                     }
-                                                    sb.push(&format!(
-                                                        "{}：新会话 {}（后续对话在此续）\n",
-                                                        if is_clone { "/clone" } else { "/fork" },
-                                                        &m.id[..8.min(m.id.len())]
-                                                    ));
+                                                    sb.push(&soxbot_core::i18n::Key::TuiForkNew.render(crate::tui_style::lang(), &[if is_clone { "/clone" } else { "/fork" }, &m.id[..8.min(m.id.len())]]));
                                                     frame_dirty = true;
                                                 }
-                                                Err(e) => sb.push(&format!("fork 失败：{e}\n")),
+                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiForkFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                             }
                                         }
                                     }
                                     (None, _) => {
-                                        sb.push("（无活动会话——先发一轮对话再 fork）\n");
+                                        sb.push(soxbot_core::i18n::Key::TuiForkNoSess.get(crate::tui_style::lang()));
                                     }
-                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                 }
                             }
                             SA::Name => {
                                 if args.is_empty() {
-                                    sb.push("（/name <新标题>：多词可用）\n");
+                                    sb.push(soxbot_core::i18n::Key::TuiNameUsage.get(crate::tui_style::lang()));
                                 } else {
-                                    let cur = session_cell.lock().expect("会话 cell").clone();
+                                    let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
                                     match (cur, &store) {
                                         (Some(id), Some(store)) => {
                                             match store.rename_session(&id, &args) {
-                                                Ok(()) => sb.push(&format!("已改名：{args}\n")),
-                                                Err(e) => sb.push(&format!("改名失败：{e}\n")),
+                                                Ok(()) => sb.push(&soxbot_core::i18n::Key::TuiNameOk.render(crate::tui_style::lang(), &[&(args).to_string()])),
+                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiNameFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                             }
                                         }
-                                        (None, _) => sb.push("（无活动会话——先发一轮对话）\n"),
-                                        (_, None) => sb.push("（会话库不可用）\n"),
+                                        (None, _) => sb.push(soxbot_core::i18n::Key::TuiNameNoSess.get(crate::tui_style::lang())),
+                                        (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                     }
                                 }
                             }
                             SA::Session => {
-                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => match store.get(&id) {
                                         Ok(v) => {
-                                            sb.push(&format!(
-                                                "会话 {}\n标题：{}\n状态：{}（消息 {} 条）\n上下文：{}/{} tokens\n",
-                                                &v.meta.id[..8.min(v.meta.id.len())],
-                                                if v.meta.title.is_empty() { "（未命名）" } else { &v.meta.title },
-                                                match v.meta.status {
-                                                    soxbot_core::session::model::SessionStatus::Active => "active",
-                                                    soxbot_core::session::model::SessionStatus::Archived => "archived",
-                                                },
-                                                v.meta.message_count,
-                                                m.usage.map_or(0, |(u, _)| u),
-                                                m.usage.map_or(0, |(_, l)| l),
-                                            ));
+                                            sb.push(&soxbot_core::i18n::Key::TuiSessionInfo.render(crate::tui_style::lang(), &[&v.meta.id[..8.min(v.meta.id.len())], if v.meta.title.is_empty() { "（未命名）" } else { &v.meta.title }, match v.meta.status { soxbot_core::session::model::SessionStatus::Active => "active", soxbot_core::session::model::SessionStatus::Archived => "archived", }, &(v.meta.message_count).to_string(), &(m.usage.map_or(0, |(u, _)| u)).to_string(), &(m.usage.map_or(0, |(_, l)| l)).to_string()]));
                                         }
-                                        Err(e) => sb.push(&format!("会话读取失败：{e}\n")),
+                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiSessReadFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                     },
-                                    (None, _) => sb.push("（无活动会话）\n"),
-                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
+                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                 }
                             }
                             SA::Hotkeys => {
                                 sb.push(
-                                    "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+J 输入框换行 · \\ 行尾换行续行（shell 风格）· Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n                                     ! 前缀直接执行 shell 命令（如 ! ls，输出不进对话）\n",
+                                    soxbot_core::i18n::Key::TuiHotkeys.get(crate::tui_style::lang()),
                                 );
                             }
                             SA::Changelog => {
-                                sb.push(&format!(
-                                    "soxbot {}\n— 本批（M1c-A）：会话族 /fork /clone /name /session /hotkeys /changelog 接线 + 会话连续性\n— 0.2.0：M1b 可靠干活（Run 图 · Artifact · 审批面 · web/fetch · keychain · cancel/背压）\n— 0.1.0：M1a 最小可用闭环\n",
-                                    env!("CARGO_PKG_VERSION")
-                                ));
+                                sb.push(&soxbot_core::i18n::Key::TuiChangelog.render(crate::tui_style::lang(), &[env!("CARGO_PKG_VERSION")]));
                             }
                             SA::Tree => {
                                 // #106-T3：journal 事件只读渲染（node.* 终态 + run 终态）。
-                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
                                         match soxbot_core::session::SessionJournal::open(
@@ -3899,14 +3837,10 @@ pub fn run_tui(
                                                 }
                                                 if lines.is_empty() {
                                                     sb.push(
-                                                        "（无节点记录——单飞任务用 /session 看状态）\n",
+                                                        soxbot_core::i18n::Key::TuiTreeEmpty.get(crate::tui_style::lang()),
                                                     );
                                                 } else {
-                                                    sb.push(&format!(
-                                                        "节点图（{}）:\n{}\n",
-                                                        lines.len(),
-                                                        lines.join("\n")
-                                                    ));
+                                                    sb.push(&soxbot_core::i18n::Key::TuiTreeGraph.render(crate::tui_style::lang(), &[&(lines.len()).to_string(), &(lines.join("\n")).to_string()]));
                                                 }
                                                 let tail = evs.iter().rev().find(|e| {
                                                     matches!(
@@ -3917,19 +3851,19 @@ pub fn run_tui(
                                                     )
                                                 });
                                                 if let Some(e) = tail {
-                                                    sb.push(&format!("终态：{}\n", e.kind));
+                                                    sb.push(&soxbot_core::i18n::Key::TuiTreeFinal.render(crate::tui_style::lang(), &[&(e.kind).to_string()]));
                                                 }
                                             }
-                                            Err(e) => sb.push(&format!("journal 打开失败：{e}\n")),
+                                            Err(e) => sb.push(&soxbot_core::i18n::Key::TuiJournalFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                         }
                                     }
-                                    (None, _) => sb.push("（无活动会话）\n"),
-                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
+                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                 }
                             }
                             SA::Export => {
                                 // #106-T3：journal 文件级导出（缺省名；已存在拒覆写）。
-                                let cur = session_cell.lock().expect("会话 cell").clone();
+                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
                                         let default_name = format!(
@@ -3942,75 +3876,56 @@ pub fn run_tui(
                                             std::path::PathBuf::from(&args)
                                         };
                                         if target.exists() {
-                                            sb.push(&format!(
-                                                "导出拒绝：{} 已存在（不覆写）\n",
-                                                target.display()
-                                            ));
+                                            sb.push(&soxbot_core::i18n::Key::TuiExportExists.render(crate::tui_style::lang(), &[&(target.display()).to_string()]));
                                         } else {
                                             match std::fs::copy(store.journal_path(&id), &target) {
-                                                Ok(n) => sb.push(&format!(
-                                                    "已导出 {}（{n} 字节）\n",
-                                                    target.display()
-                                                )),
-                                                Err(e) => sb.push(&format!("导出失败：{e}\n")),
+                                                Ok(n) => sb.push(&soxbot_core::i18n::Key::TuiExportOk.render(crate::tui_style::lang(), &[&(target.display()).to_string(), &(n).to_string()])),
+                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiExportFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                             }
                                         }
                                     }
-                                    (None, _) => sb.push("（无活动会话）\n"),
-                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
+                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                 }
                             }
                             SA::Import => {
                                 // #106-T3：外部 journal → 新会话（fail-closed：坏文件拒收）→ cell 切换。
                                 if args.is_empty() {
-                                    sb.push("（/import <路径>：必填）\n");
+                                    sb.push(soxbot_core::i18n::Key::TuiImportUsage.get(crate::tui_style::lang()));
                                 } else {
                                     match &store {
                                         Some(store) => {
                                             match store.import_journal(
                                                 std::path::Path::new(&args),
-                                                "导入会话",
+                                                soxbot_core::i18n::Key::TuiTitleImport.get(soxbot_core::i18n::Lang::Zh),
                                             ) {
                                                 Ok(m) => {
-                                                    *session_cell.lock().expect("会话 cell") =
+                                                    *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
                                                         Some(m.id.clone());
-                                                    sb.push(&format!(
-                                                        "已导入 → 会话 {}（后续对话在此续）\n",
-                                                        &m.id[..8.min(m.id.len())]
-                                                    ));
+                                                    sb.push(&soxbot_core::i18n::Key::TuiImportOk.render(crate::tui_style::lang(), &[&m.id[..8.min(m.id.len())]]));
                                                 }
-                                                Err(e) => sb.push(&format!(
-                                                    "导入拒绝（fail-closed）：{e}\n"
-                                                )),
+                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiImportReject.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                             }
                                         }
-                                        None => sb.push("（会话库不可用）\n"),
+                                        None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                     }
                                 }
                             }
                             SA::Role => {
                                 // #106-T6：/role [name|off|（空）]——运行时切换；与 --role 同语义闭合。
                                 if args.is_empty() {
-                                    let cur = role_cell.lock().expect("角色 cell").clone();
+                                    let cur = role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))).clone();
                                     let avail = soxbot_core::prompt::list_roles(paths.root());
-                                    sb.push(&format!(
-                                        "当前角色：{}\n可用：{}\n（/role <name> 切换；/role off 关闭）\n",
-                                        cur.as_deref().unwrap_or("（无）"),
-                                        if avail.is_empty() {
-                                            "（无）".to_string()
-                                        } else {
-                                            avail.join(" ")
-                                        }
-                                    ));
+                                    sb.push(&soxbot_core::i18n::Key::TuiRoleView.render(crate::tui_style::lang(), &[cur.as_deref().unwrap_or("（无）"), &(if avail.is_empty() { "（无）".to_string() } else { avail.join(" ") })]));
                                 } else if args == "off" {
-                                    *role_cell.lock().expect("角色 cell") = None;
-                                    sb.push("已关闭角色（回 base prompt）\n");
+                                    *role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(soxbot_core::i18n::Lang::Zh))) = None;
+                                    sb.push(soxbot_core::i18n::Key::TuiRoleOff.get(crate::tui_style::lang()));
                                 } else {
                                     match soxbot_core::prompt::load_role(paths.root(), &args) {
                                         Ok(_) => {
-                                            *role_cell.lock().expect("角色 cell") =
+                                            *role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))) =
                                                 Some(args.clone());
-                                            sb.push(&format!("已切换角色：{args}（下一轮生效）\n"));
+                                            sb.push(&soxbot_core::i18n::Key::TuiRoleSet.render(crate::tui_style::lang(), &[&(args).to_string()]));
                                         }
                                         Err(e) => sb.push(&format!("{e}\n")),
                                     }
@@ -4030,13 +3945,13 @@ pub fn run_tui(
                                             let kc = soxbot_core::provider::keychain::MacKeychain;
                                             sb.push(&login_to(&kc, account, key));
                                         }
-                                        _ => sb.push("用法：/login <account> <key>\n"),
+                                        _ => sb.push(soxbot_core::i18n::Key::TuiLoginUsage.get(crate::tui_style::lang())),
                                     }
                                 }
                                 #[cfg(not(target_os = "macos"))]
                                 {
                                     let _ = args;
-                                    sb.push("（本机无 keychain 集成——凭据请走 ENV 变量）\n");
+                                    sb.push(soxbot_core::i18n::Key::TuiNoKeychain.get(crate::tui_style::lang()));
                                 }
                             }
                             SA::Logout => {
@@ -4044,7 +3959,7 @@ pub fn run_tui(
                                 #[cfg(target_os = "macos")]
                                 {
                                     if args.is_empty() {
-                                        sb.push("用法：/logout <account>\n");
+                                        sb.push(soxbot_core::i18n::Key::TuiLogoutUsage.get(crate::tui_style::lang()));
                                     } else {
                                         let kc = soxbot_core::provider::keychain::MacKeychain;
                                         sb.push(&logout_from(&kc, args.trim()));
@@ -4053,26 +3968,19 @@ pub fn run_tui(
                                 #[cfg(not(target_os = "macos"))]
                                 {
                                     let _ = args;
-                                    sb.push("（本机无 keychain 集成——凭据请走 ENV 变量）\n");
+                                    sb.push(soxbot_core::i18n::Key::TuiNoKeychain.get(crate::tui_style::lang()));
                                 }
                             }
                             SA::Runs => {
                                 // #106-T5：ADR-014 队列可见性——TUI 即执行器，报本进程真态。
-                                sb.push(&format!(
-                                    "运行中 {} · 排队 {}（TUI 单飞；daemon 面见 `soxbot runtime`）\n",
-                                    if running.is_some() { 1 } else { 0 },
-                                    run_queue.len(),
-                                ));
+                                sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(crate::tui_style::lang(), &[&(if running.is_some() { 1 } else { 0 }).to_string(), &(run_queue.len()).to_string()]));
                                 // #112-P3（F3）：排队内容逐条预览（业主实测：报位不显内容）。
                                 for prev in queue_preview_lines(&run_queue) {
                                     sb.push(&format!("{prev}\n"));
                                 }
                                 // #151 AC-9：顾问 token 单列（本会话累计；未混入主模型 Usage）。
                                 if advisor_tokens != (0, 0) {
-                                    sb.push(&format!(
-                                        "顾问 token：in {} · out {}（单列，未混主模型）\n",
-                                        advisor_tokens.0, advisor_tokens.1
-                                    ));
+                                    sb.push(&soxbot_core::i18n::Key::TuiAdvisorTok.render(crate::tui_style::lang(), &[&(advisor_tokens.0).to_string(), &(advisor_tokens.1).to_string()]));
                                 }
                             }
                             SA::Cancel => {
@@ -4080,24 +3988,22 @@ pub fn run_tui(
                                 match &running {
                                     Some((cancel, _)) => {
                                         if !args.is_empty() {
-                                            sb.push(&format!(
-                                                "（/cancel {args}：TUI 单飞——取消当前运行）\n"
-                                            ));
+                                            sb.push(&soxbot_core::i18n::Key::TuiCancelUsage.render(crate::tui_style::lang(), &[&(args).to_string()]));
                                         }
                                         cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                        sb.push("已请求取消（已产出部分保留）\n");
+                                        sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
                                     }
-                                    None => sb.push("（无运行中任务）\n"),
+                                    None => sb.push(soxbot_core::i18n::Key::TuiNoRun.get(crate::tui_style::lang())),
                                 }
                             }
                             SA::Quit | SA::Reload => {
                                 // 外层已拆 Quit（退出）/Reload（热重载）——防御兜底（fail-loud 不静默）。
-                                sb.push(&format!("（/{other:?} 应由外层处理——防御臂）\n"));
+                                sb.push(&soxbot_core::i18n::Key::TuiOuterGuard.render(crate::tui_style::lang(), &[&format!("{other:?}")]));
                             }
                             SA::New => match &store {
-                                Some(st) => match st.create_session_in("新会话", Some(&scope)) {
+                                Some(st) => match st.create_session_in(soxbot_core::i18n::Key::TuiTitleNewSess.get(soxbot_core::i18n::Lang::Zh), Some(&scope)) {
                                     Ok(meta) => {
-                                        *session_cell.lock().expect("会话 cell") =
+                                        *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
                                             Some(meta.id.clone());
                                         // 清屏：切到空新会话后，内容区不得残留旧会话输出。
                                         // 全屏 = 重置文档 + 视口；regular = 清空 scrollback。
@@ -4116,15 +4022,12 @@ pub fn run_tui(
                                         // + content_row 归零，否则旧内容残留。
                                         // （与 Key::Resize 同源：清屏 + 失效差分基准。）
                                         let _ = backend.on_resize();
-                                        sb.push(&format!(
-                                            "新会话 {}（后续对话在此续）\n",
-                                            &meta.id[..8.min(meta.id.len())]
-                                        ));
+                                        sb.push(&soxbot_core::i18n::Key::TuiNewSessOk.render(crate::tui_style::lang(), &[&meta.id[..8.min(meta.id.len())]]));
                                         frame_dirty = true;
                                     }
-                                    Err(e) => sb.push(&format!("✘ 创建失败：{e}\n")),
+                                    Err(e) => sb.push(&soxbot_core::i18n::Key::TuiCreateFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                 },
-                                None => sb.push("（会话库不可用）\n"),
+                                None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                             },
                             SA::Resume => match &store {
                                 Some(st) => {
@@ -4143,23 +4046,14 @@ pub fn run_tui(
                                                     // 空态**如实报数 + 指路**（不静默隐藏机器上的会话）。
                                                     let total =
                                                         st.list().map(|v| v.len()).unwrap_or(0);
-                                                    sb.push(&format!(
-                                                        "（本工作区暂无会话；机器上共 {total} 个 —— Tab 切「全部工作区」）\n"
-                                                    ));
+                                                    sb.push(&soxbot_core::i18n::Key::TuiResumeEmpty.render(crate::tui_style::lang(), &[&(total).to_string()]));
                                                 } else {
-                                                    sb.push(&format!(
-                                                        "ⓘ 会话列表：{}（{n} 个）\n",
-                                                        if all {
-                                                            "全部工作区"
-                                                        } else {
-                                                            "本工作区"
-                                                        }
-                                                    ));
+                                                    sb.push(&soxbot_core::i18n::Key::TuiResumeList.render(crate::tui_style::lang(), &[if all { "全部工作区" } else { "本工作区" }, &n.to_string()]));
                                                 }
                                                 picker = Some(op);
                                             }
                                             Err(e) => {
-                                                sb.push(&format!("✘ 会话列表读取失败：{e}\n"))
+                                                sb.push(&soxbot_core::i18n::Key::TuiResumeListFail.render(crate::tui_style::lang(), &[&(e).to_string()]))
                                             }
                                         }
                                     } else if let Some(newid) = resume_into(
@@ -4173,15 +4067,15 @@ pub fn run_tui(
                                         &mut viewport,
                                         &mut sb,
                                     ) {
-                                        *session_cell.lock().expect("会话 cell") = Some(newid);
+                                        *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(newid);
                                     }
                                 }
-                                None => sb.push("（会话库不可用）\n"),
+                                None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                             },
                             SA::Status => {
-                                let role = role_cell.lock().expect("角色 cell").clone();
+                                let role = role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))).clone();
                                 sb.push(&status_snapshot(
-                                    session_cell.lock().expect("会话 cell").as_deref(),
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).as_deref(),
                                     store.as_ref(),
                                     &info,
                                     &format!(
@@ -4204,13 +4098,10 @@ pub fn run_tui(
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
-                                            sb.push(&format!(
-                                                "ⓘ 模型列表（{n} 个；当前 {}；↑↓ 选 · Enter 切换 · Esc 取消）\n",
-                                                config.default_model
-                                            ));
+                                            sb.push(&soxbot_core::i18n::Key::TuiModelList.render(crate::tui_style::lang(), &[&(n).to_string(), &(config.default_model).to_string()]));
                                             picker = Some(op);
                                         }
-                                        Err(e) => sb.push(&format!("✘ 模型列表不可用：{e}\n")),
+                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiModelListFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                     }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
@@ -4219,10 +4110,7 @@ pub fn run_tui(
                             }
                             SA::Thinking => {
                                 if args.trim().is_empty() {
-                                    sb.push(&format!(
-                                        "thinking：{}（修改：/thinking <级别>）\n",
-                                        config.default_thinking_level
-                                    ));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThinkingView.render(crate::tui_style::lang(), &[&(config.default_thinking_level).to_string()]));
                                 } else {
                                     sb.push(&config_set_key(
                                         &paths,
@@ -4237,10 +4125,7 @@ pub fn run_tui(
                                 //（全局 Arc 原子替换 → 下一次渲染即用新色；config.theme 持久化）。
                                 if args.trim().is_empty() {
                                     let t = crate::tui_theme::current();
-                                    sb.push(&format!(
-                                        "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n",
-                                        t.name
-                                    ));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThemeView.render(crate::tui_style::lang(), &[&(t.name).to_string()]));
                                 } else {
                                     let name = args.trim();
                                     match crate::tui_theme::resolve(
@@ -4251,9 +4136,9 @@ pub fn run_tui(
                                             crate::tui_theme::install(t);
                                             let msg =
                                                 config_set_key(&paths, "theme", name, &mut config);
-                                            sb.push(&format!("✔ 主题已切换：{name}\n{msg}"));
+                                            sb.push(&soxbot_core::i18n::Key::TuiThemeSet.render(crate::tui_style::lang(), &[name, &msg.to_string()]));
                                         }
-                                        Err(e) => sb.push(&format!("✘ 切换拒绝：{e}\n")),
+                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiThemeReject.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                     }
                                 }
                             }
@@ -4302,9 +4187,9 @@ pub fn run_tui(
                                 // 结果经 compact_tx 回传，主循环非阻塞轮询 compact_rx。
                                 // 根因：旧实现同步阻塞（含 LLM 请求）锁住 poll_key ⇒ 输入卡死。
                                 if compact_running.is_some() {
-                                    sb.push("⏸ 正在压缩中——请等待当前压缩完成\n");
+                                    sb.push(soxbot_core::i18n::Key::TuiCompactInProg.get(crate::tui_style::lang()));
                                 } else {
-                                    match session_cell.lock().expect("会话 cell").clone() {
+                                    match session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone() {
                                         Some(id) => {
                                             let cancel =
                                                 Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -4312,7 +4197,7 @@ pub fn run_tui(
                                             let cfg = Arc::clone(&config);
                                             let p = Arc::clone(&paths);
                                             let tx = compact_tx.clone();
-                                            sb.push("⏳ 正在压缩上下文…（后台执行，输入不阻塞）\n");
+                                            sb.push(soxbot_core::i18n::Key::TuiCompactStart.get(crate::tui_style::lang()));
                                             let handle = std::thread::spawn(move || {
                                                 let r = soxbot_runtime::run::compact_now(
                                                     &cfg, &p, &id, &cancel_t,
@@ -4321,42 +4206,40 @@ pub fn run_tui(
                                             });
                                             compact_running = Some((cancel, handle));
                                         }
-                                        None => sb.push("（无活动会话）\n"),
+                                        None => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
                                     }
                                 }
                             }
                             SA::Context => {
                                 // ADR-032 M3：上下文窗口使用快照。
-                                match session_cell.lock().expect("会话 cell").clone() {
+                                match session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone() {
                                     Some(id) => sb.push(&context_report(&config, &paths, &id)),
-                                    None => sb.push("（无活动会话）\n"),
+                                    None => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
                                 }
                             }
                             SA::Copy => {
-                                match (session_cell.lock().expect("会话 cell").clone(), &store) {
+                                match (session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(), &store) {
                                     (Some(id), Some(st)) => match st.load_messages(&id) {
                                         Ok(msgs) => match last_assistant(&msgs) {
                                             Some(msg) => {
                                                 match copy_via_cmd("pbcopy", &msg.text()) {
-                                                    Ok(n) => sb.push(&format!(
-                                                        "✔ 已复制末条回复（{n} 字符）\n"
-                                                    )),
+                                                    Ok(n) => sb.push(&soxbot_core::i18n::Key::TuiCopyOk.render(crate::tui_style::lang(), &[&(n).to_string()])),
                                                     Err(e) => sb.push(&format!("✘ {e}\n")),
                                                 }
                                             }
-                                            None => sb.push("（会话中无助手回复可复制）\n"),
+                                            None => sb.push(soxbot_core::i18n::Key::TuiCopyNone.get(crate::tui_style::lang())),
                                         },
-                                        Err(e) => sb.push(&format!("✘ 消息读取失败：{e}\n")),
+                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiMsgReadFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                     },
-                                    (None, _) => sb.push("（无活动会话）\n"),
-                                    (_, None) => sb.push("（会话库不可用）\n"),
+                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
+                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                 }
                             }
                             SA::Logs => sb.push(&logs_summary(&paths)),
                             SA::ViewPrompt => {
                                 // 与 runner 同源：角色即时装载（fail-loud 回显）+ 同一 MCP 池。
                                 let result = (|| -> Result<String, String> {
-                                    let role_name = role_cell.lock().expect("角色 cell").clone();
+                                    let role_name = role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))).clone();
                                     let role_prompt = match &role_name {
                                         // RoleError 经 message(lang) 转字符串（/view-prompt 调试视图；
                                         // 该面 lang 来源与实发同源，见下方 system_prompt_view_with）。
@@ -4426,11 +4309,7 @@ pub fn run_tui(
                                     Ok(s) => {
                                         let (goal, note) = skill_goal(s, &args);
                                         // 如实回显：先报来源，再报截断（不静默，AC-1/AC-8）。
-                                        sb.push(&format!(
-                                            "ⓘ 技能：{}（{}）\n",
-                                            s.id,
-                                            s.source.label()
-                                        ));
+                                        sb.push(&soxbot_core::i18n::Key::TuiSkillOne.render(crate::tui_style::lang(), &[&s.id, s.source.label()]));
                                         if let Some(n) = &note {
                                             sb.push(&format!("⚠ {n}\n"));
                                         }
@@ -4465,12 +4344,12 @@ pub fn run_tui(
                                             let _ = outcome_t.send(match r {
                                                 Ok(o) => {
                                                     if !o.session_id.is_empty() {
-                                                        *cell_t.lock().expect("会话 cell") =
+                                                        *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
                                                             Some(o.session_id.clone());
                                                     }
                                                     Some(o.contract)
                                                 }
-                                                Err(e) => Some(format!("Run 前置失败：{e}")),
+                                                Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                                             });
                                         });
                                         begin_run(
@@ -4484,10 +4363,7 @@ pub fn run_tui(
                                         "✘ {}\n",
                                         e.message(
                                             crate::tui_style::lang(),
-                                            &format!(
-                                                "可用命令：{}",
-                                                soxbot_shell_tui::slash::COMMANDS.join(" ")
-                                            )
+                                            &soxbot_core::i18n::Key::TuiCmdHelp.render(crate::tui_style::lang(), &[&(soxbot_shell_tui::slash::COMMANDS.join(" ")).to_string()])
                                         )
                                     )),
                                 }
@@ -4497,17 +4373,15 @@ pub fn run_tui(
                                 let name = args.trim();
                                 if name.is_empty() {
                                     match &config.advisor_model {
-                        Some(m) if !m.is_empty() => sb.push(&format!(
-                            "advisor：{m}（修改：/advisor <provider/model>；关闭：/advisor off）\n"
-                        )),
-                        _ => sb.push("advisor：未配置（设定：/advisor <provider/model>）\n"),
+                        Some(m) if !m.is_empty() => sb.push(&soxbot_core::i18n::Key::TuiAdvisorView.render(crate::tui_style::lang(), &[&(m).to_string()])),
+                        _ => sb.push(soxbot_core::i18n::Key::TuiAdvisorNone.get(crate::tui_style::lang())),
                     }
                                 } else if name == "off" {
                                     // off ⇒ 本会话停用（不删存盘值；内存覆盖 advisor_model=None）。
                                     let mut c = (*config).clone();
                                     c.advisor_model = None;
                                     config = Arc::new(c);
-                                    sb.push("✔ 顾问已停用（本会话；存盘值未删，重启恢复）\n");
+                                    sb.push(soxbot_core::i18n::Key::TuiAdvisorOff.get(crate::tui_style::lang()));
                                 } else {
                                     // <provider/model> ⇒ 存盘 + 热生效（config_set_key 重读）。
                                     sb.push(&config_set_key(
@@ -4526,7 +4400,7 @@ pub fn run_tui(
                         let (goal, attachments) = split_attachments(&raw);
                         // 附件**如实回显**（不静默——用户要能看见「读了哪个文件」）。
                         for a in &attachments {
-                            sb.push(&format!("ⓘ 附件：{a}\n"));
+                            sb.push(&soxbot_core::i18n::Key::TuiAttachLine.render(crate::tui_style::lang(), &[&(a).to_string()]));
                         }
                         // 文本段为空（纯附件行）⇒ 用附件清单充作本轮文本（与 `-p` 面同口径：
                         // goal 不能为空串——模型需要一句话）。
@@ -4574,17 +4448,17 @@ pub fn run_tui(
                             let _ = outcome_t.send(match r {
                                 Ok(o) => {
                                     if !o.session_id.is_empty() {
-                                        *cell_t.lock().expect("会话 cell") =
+                                        *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
                                             Some(o.session_id.clone());
                                     }
                                     Some(o.contract)
                                 }
-                                Err(e) => Some(format!("Run 前置失败：{e}")),
+                                Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                             });
                         });
                         begin_run(&mut running, &mut awaiting_contract, cancel, handle);
                     }
-                    Err(e) => sb.push(&format!("输入解析失败：{e}\n")),
+                    Err(e) => sb.push(&soxbot_core::i18n::Key::TuiParseFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                 }
             }
             // #112-P6f：bracketed paste 标记——进入/退出粘贴态。
@@ -4625,7 +4499,7 @@ pub fn run_tui(
                                 "{}\n",
                                 crate::tui_style::line(
                                     crate::tui_style::Role::Thinking,
-                                    "审批：本会话后续 bash / 网络外发不再提问（退出重开恢复提问）"
+                                    soxbot_core::i18n::Key::TuiApprovalAlways.get(crate::tui_style::lang())
                                 )
                             ));
                         }
@@ -4836,11 +4710,11 @@ pub fn run_tui(
                     let _ = outcome_t.send(match r {
                         Ok(o) => {
                             if !o.session_id.is_empty() {
-                                *cell_t.lock().expect("会话 cell") = Some(o.session_id.clone());
+                                *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(o.session_id.clone());
                             }
                             Some(o.contract)
                         }
-                        Err(e) => Some(format!("Run 前置失败：{e}")),
+                        Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
                     });
                 });
                 begin_run(&mut running, &mut awaiting_contract, cancel, handle);
@@ -4949,7 +4823,7 @@ pub fn run_tui(
                 let fresh = render_regular_to_scrollback(&fresh, w);
                 if let Err(e) = backend.commit(&fresh) {
                     let _ = backend.leave();
-                    return TuiExit::Error(format!("终端写入失败：{e}"));
+                    return TuiExit::Error(soxbot_core::i18n::Key::TuiTermWriteFail.render(crate::tui_style::lang(), &[&(e).to_string()]));
                 }
                 committed_lines = total_lines;
             }
@@ -5223,12 +5097,9 @@ pub fn run_tui(
             .lock()
             .ok()
             .and_then(|g| g.clone())
-            .unwrap_or_else(|| "<未命名>".to_string());
+            .unwrap_or_else(|| soxbot_core::i18n::Key::TuiGoalUnnamed.get(crate::tui_style::lang()).to_string());
         let notice = (skipped > 0).then(|| {
-            format!(
-                "… 前 {skipped} 行未打印（完整转写见 {}）",
-                sessions_dir.join(format!("{sid}.jsonl")).display()
-            )
+            soxbot_core::i18n::Key::TuiTransSkipN.render(crate::tui_style::lang(), &[&(skipped).to_string(), &(sessions_dir.join(format!("{sid}.jsonl")).display()).to_string()])
         });
         let _ = backend.leave_dump(&lines, max_rows, notice.as_deref());
     }

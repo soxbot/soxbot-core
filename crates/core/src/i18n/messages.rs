@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 824;
+pub const CATALOG_SIZE_FLOOR: usize = 924;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -4253,7 +4253,207 @@ catalog! { Key:
  TuiLogsEmpty = { zh: "（日志目录为空：{}）\n", en: "(log dir empty: {})\n", ja: "（ログディレクトリが空: {}）\n" },
  TuiLogsHdr = { zh: "日志（{}）：\n", en: "Logs ({}):\n", ja: "ログ（{}）:\n" },
  TuiLogsRow = { zh: " {}（{} 字节）\n", en: " {} ({} bytes)\n", ja: " {}（{} バイト）\n" },
-    TuiLogsNoDir = { zh: "（日志目录不存在：{}——未产生运行日志）\\n", en: "(log dir not found: {} — no run logs yet)\n", ja: "（ログディレクトリなし: {} — 実行ログはまだありません）\n" },
+    /// TuiDumpTrunc。
+    TuiDumpTrunc = { zh: "{}\n…（输出超长，已截断）", en: "{}\n… output too long, truncated", ja: "{}\n… 出力が長すぎるため切り捨てました" },
+    /// TuiLockSessCell（恒 zh（expect 载荷/持久化 title 判例））。
+    TuiLockSessCell = { zh: "会话 cell", en: "session cell", ja: "セッション cell" },
+    /// TuiCmdFail。
+    TuiCmdFail = { zh: "⚠ 执行失败：{}\n", en: "⚠ Command failed: {}\n", ja: "⚠ コマンド失敗: {}\n" },
+    /// TuiStoreDownSlash。
+    TuiStoreDownSlash = { zh: "⚠ 会话库不可用（会话族斜杠停用）：{}\n", en: "⚠ Session store unavailable (session-family slash disabled): {}\n", ja: "⚠ セッションストア利用不可（セッション系スラッシュ停止）: {}\n" },
+    /// TuiReplayOk。
+    TuiReplayOk = { zh: "ⓘ 已回放会话 {} 的历史（{} 块）\n", en: "ⓘ Replayed history of session {} ({} blocks)\n", ja: "ⓘ セッション {} の履歴を再生（{} ブロック）\n" },
+    /// TuiReplayNoJournal。
+    TuiReplayNoJournal = { zh: "⚠ 回放失败：journal 读不到（会话文件缺失或损坏）\n", en: "⚠ Replay failed: journal unreadable (session file missing or corrupt)\n", ja: "⚠ 再生失敗: ジャーナル読み出し不可（セッションファイル欠落または破損）\n" },
+    /// TuiReplayNoStore。
+    TuiReplayNoStore = { zh: "⚠ 回放失败：会话库不可用\n", en: "⚠ Replay failed: session store unavailable\n", ja: "⚠ 再生失敗: セッションストア利用不可\n" },
+    /// TuiTermReadFail。
+    TuiTermReadFail = { zh: "终端读取失败：{}", en: "terminal read failed: {}", ja: "端末読み取り失敗: {}" },
+    /// TuiRunTrunc。
+    TuiRunTrunc = { zh: "响应被截断（未完成）：{}", en: "Response truncated (incomplete): {}", ja: "応答が切断（未完了）: {}" },
+    /// TuiRunFail。
+    TuiRunFail = { zh: "运行失败：{}", en: "Run failed: {}", ja: "実行失敗: {}" },
+    /// TuiAbortHint。
+    TuiAbortHint = { zh: "已中止：响应不完整（Ctrl+C/Esc 取消）", en: "Aborted: incomplete response (Ctrl+C/Esc to cancel)", ja: "中止: 応答が不完全（Ctrl+C/Esc で取消）" },
+    /// TuiCompactFail。
+    TuiCompactFail = { zh: "✘ 压缩失败：{}\n", en: "✘ Compact failed: {}\n", ja: "✘ 圧縮失敗: {}\n" },
+    /// TuiPickerGuard（恒 zh（expect 载荷/持久化 title 判例））。
+    TuiPickerGuard = { zh: "picker 已在守卫中", en: "picker already in guard", ja: "picker はガード内" },
+    /// TuiStoreDown。
+    TuiStoreDown = { zh: "（会话库不可用）\n", en: "(session store unavailable)\n", ja: "（セッションストア利用不可）\n" },
+    /// TuiFirstPayload（恒 zh（expect 载荷/持久化 title 判例））。
+    TuiFirstPayload = { zh: "首层载荷必在 SETTINGS_TABLE 内", en: "first-layer payload must be within SETTINGS_TABLE", ja: "第一層ペイロードは SETTINGS_TABLE 内であること" },
+    /// TuiPickCancel。
+    TuiPickCancel = { zh: "ⓘ 已取消选择\n", en: "ⓘ Selection cancelled\n", ja: "ⓘ 選択を取り消しました\n" },
+    /// TuiScopeAll。
+    TuiScopeAll = { zh: "全部工作区", en: "All workspaces", ja: "全ワークスペース" },
+    /// TuiScopeHere。
+    TuiScopeHere = { zh: "本工作区", en: "This workspace", ja: "このワークスペース" },
+    /// TuiSessList。
+    TuiSessList = { zh: "ⓘ 会话列表：{}（{} 个）\n", en: "ⓘ Sessions: {} ({})\n", ja: "ⓘ セッション一覧: {}（{} 件）\n" },
+    /// TuiToolOutState。
+    TuiToolOutState = { zh: "ⓘ 工具输出：{}（{}）\n", en: "ⓘ Tool output: {} ({})\n", ja: "ⓘ ツール出力: {}（{}）\n" },
+    /// TuiToolOutFull。
+    TuiToolOutFull = { zh: "展开（全量）", en: "expanded (full)", ja: "展開（全量）" },
+    /// TuiToolOutPrev。
+    TuiToolOutPrev = { zh: "折叠（预览）", en: "collapsed (preview)", ja: "折りたたみ（プレビュー）" },
+    /// TuiToolOutScopeFull。
+    TuiToolOutScopeFull = { zh: "全文生效（含已归档块）", en: "applies to all text (incl. archived blocks)", ja: "全文に適用（既存ブロックを含む）" },
+    /// TuiToolOutScopeNext。
+    TuiToolOutScopeNext = { zh: "后续块同样生效；已滚动上去的块不再变化", en: "applies to following blocks; blocks already scrolled up stay unchanged", ja: "以降のブロックに適用；スクロール済みのブロックは変化しません" },
+    /// TuiThinkState。
+    TuiThinkState = { zh: "ⓘ 思考块：{}\n", en: "ⓘ Thinking blocks: {}\n", ja: "ⓘ 思考ブロック: {}\n" },
+    /// TuiThinkHidden。
+    TuiThinkHidden = { zh: "折叠（不再显示）", en: "collapsed (not shown)", ja: "折りたたみ（非表示）" },
+    /// TuiThinkShown。
+    TuiThinkShown = { zh: "展开", en: "expanded", ja: "展開" },
+    /// TuiCompactCancel。
+    TuiCompactCancel = { zh: "⏹ 已取消压缩（后台线程自行退出）\n", en: "⏹ Compact cancelled (background thread exits on its own)\n", ja: "⏹ 圧縮を取り消しました（バックグラウンドスレッドは自力で終了）\n" },
+    /// TuiRunsLine。
+    TuiRunsLine = { zh: "运行中 {} · 排队 {}（TUI 单飞；daemon 面见 `soxbot runtime`）\n", en: "running {}, queued {} (TUI single-flight; for daemon see `soxbot runtime`)\n", ja: "実行中 {} · 待機 {}（TUI 単一実行; daemon は `soxbot runtime` 参照）\n" },
+    /// TuiModelList。
+    TuiModelList = { zh: "ⓘ 模型列表（{} 个；当前 {}；↑↓ 选 · Enter 切换 · Esc 取消）\n", en: "ⓘ Models ({} total; current {}; up/down pick, Enter switch, Esc cancel)\n", ja: "ⓘ モデル一覧（{} 件; 現在 {}; ↑↓ 選択 · Enter 切替 · Esc 取消）\n" },
+    /// TuiModelListFail。
+    TuiModelListFail = { zh: "✘ 模型列表不可用：{}\n", en: "✘ Model list unavailable: {}\n", ja: "✘ モデル一覧取得不可: {}\n" },
+    /// TuiThinkingView。
+    TuiThinkingView = { zh: "thinking：{}（修改：/thinking <级别>）\n", en: "thinking: {} (change: /thinking <level>)\n", ja: "thinking: {}（変更: /thinking <レベル>）\n" },
+    /// TuiThemeView。
+    TuiThemeView = { zh: "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n", en: "theme: {} (change: /theme <name>; available: dark light system or themes/<name>.json)\n", ja: "theme: {}（変更: /theme <名称>; 利用可能: dark light system または themes/<名>.json）\n" },
+    /// TuiThemeSet。
+    TuiThemeSet = { zh: "✔ 主题已切换：{}\n{}", en: "✔ Theme switched: {}\n{}", ja: "✔ テーマ切替: {}\n{}" },
+    /// TuiThemeReject。
+    TuiThemeReject = { zh: "✘ 切换拒绝：{}\n", en: "✘ Switch rejected: {}\n", ja: "✘ 切替拒否: {}\n" },
+    /// TuiQueueRunningSome（恒 zh（expect 载荷/持久化 title 判例））。
+    TuiQueueRunningSome = { zh: "排队态 running 必 Some", en: "queued state requires running = Some", ja: "待機状態では running 必須" },
+    /// TuiCancelReq。
+    TuiCancelReq = { zh: "已请求取消（已产出部分保留）\n", en: "Cancel requested (partial output kept)\n", ja: "取消を要求しました（出力済み部分は保持）\n" },
+    /// TuiAdvisorView。
+    TuiAdvisorView = { zh: "advisor：{}（修改：/advisor <provider/model>；关闭：/advisor off）\n", en: "advisor: {} (change: /advisor <provider/model>; off: /advisor off)\n", ja: "advisor: {}（変更: /advisor <provider/model>; オフ: /advisor off）\n" },
+    /// TuiAdvisorNone。
+    TuiAdvisorNone = { zh: "advisor：未配置（设定：/advisor <provider/model>）\n", en: "advisor: not configured (set: /advisor <provider/model>)\n", ja: "advisor: 未設定（設定: /advisor <provider/model>）\n" },
+    /// TuiAdvisorOff。
+    TuiAdvisorOff = { zh: "✔ 顾问已停用（本会话；存盘值未删，重启恢复）\n", en: "✔ Advisor disabled (this session; stored value kept, restored on restart)\n", ja: "✔ アドバイザー停止（本セッション; 保存値は削除せず、再起動で復帰）\n" },
+    /// TuiCompactBusyWait。
+    TuiCompactBusyWait = { zh: "⏸ 运行中/压缩中不可手动压缩——请等待结束后 /compact\n", en: "⏸ Busy running/compacting — wait, then /compact\n", ja: "⏸ 実行中/圧縮中は手動圧縮不可 — 終了を待って /compact\n" },
+    /// TuiNoActive。
+    TuiNoActive = { zh: "（无活动会话）\n", en: "(no active session)\n", ja: "（活動セッションなし）\n" },
+    /// TuiQueueFull。
+    TuiQueueFull = { zh: "队列已满（16），该输入被拒绝\n", en: "Queue full (16), input rejected\n", ja: "キュー満杯（16）、入力を拒否しました\n" },
+    /// TuiQueueEcho。
+    TuiQueueEcho = { zh: "{}（排队第 {} 位）", en: "{} (queued #{})", ja: "{}（待機 #{}）" },
+    /// TuiReloadStat。
+    TuiReloadStat = { zh: "/reload：{}（错误 {} 项）\n", en: "/reload: {} ({} errors)\n", ja: "/reload: {}（エラー {} 件）\n" },
+    /// TuiForkShort。
+    TuiForkShort = { zh: "（/fork {}：消息不足——已按全量复制）\n", en: "(/fork {}: not enough messages — copied in full)\n", ja: "（/fork {}: メッセージ不足 — 全量コピー）\n" },
+    /// TuiForkUsage。
+    TuiForkUsage = { zh: "（/fork [n]：n=前 n 条消息；缺省全量）\n", en: "(/fork [n]: n = first n messages; default full)\n", ja: "（/fork [n]: n=先頭 n 件のメッセージ; 既定は全量）\n" },
+    /// TuiForkNew。
+    TuiForkNew = { zh: "{}：新会话 {}（后续对话在此续）\n", en: "{}: new session {} (continue here)\n", ja: "{}: 新セッション {}（この後の対話はここに続く）\n" },
+    /// TuiForkFail。
+    TuiForkFail = { zh: "fork 失败：{}\n", en: "fork failed: {}\n", ja: "fork 失敗: {}\n" },
+    /// TuiForkNoSess。
+    TuiForkNoSess = { zh: "（无活动会话——先发一轮对话再 fork）\n", en: "(no active session — send a round first, then fork)\n", ja: "（活動セッションなし — 先に一巡対話してから fork）\n" },
+    /// TuiNameUsage。
+    TuiNameUsage = { zh: "（/name <新标题>：多词可用）\n", en: "(/name <new title>: multi-word allowed)\n", ja: "（/name <新タイトル>: 複数語可）\n" },
+    /// TuiNameOk。
+    TuiNameOk = { zh: "已改名：{}\n", en: "Renamed: {}\n", ja: "改名: {}\n" },
+    /// TuiNameFail。
+    TuiNameFail = { zh: "改名失败：{}\n", en: "rename failed: {}\n", ja: "改名失敗: {}\n" },
+    /// TuiNameNoSess。
+    TuiNameNoSess = { zh: "（无活动会话——先发一轮对话）\n", en: "(no active session — send a round first)\n", ja: "（活動セッションなし — 先に一巡対話）\n" },
+    /// TuiSessionInfo。
+    TuiSessionInfo = { zh: "会话 {}\n标题：{}\n状态：{}（消息 {} 条）\n上下文：{}/{} tokens\n", en: "Session {}\ntitle: {}\nstatus: {} ({} messages)\ncontext: {}/{} tokens\n", ja: "セッション {}\nタイトル: {}\n状態: {}（メッセージ {} 件）\nコンテキスト: {}/{} tokens\n" },
+    /// TuiSessUnnamed。
+    TuiSessUnnamed = { zh: "（未命名）", en: "(untitled)", ja: "（無題）" },
+    /// TuiSessReadFail。
+    TuiSessReadFail = { zh: "会话读取失败：{}\n", en: "session read failed: {}\n", ja: "セッション読み出し失敗: {}\n" },
+    /// TuiHotkeys。
+    TuiHotkeys = { zh: "快捷键：Enter 发送 · Esc 取消运行 · Ctrl+C 退出 · 上/下历史翻阅\n                                     Ctrl+J 输入框换行 · \\ 行尾换行续行（shell 风格）· Ctrl+O 折叠/展开工具输出 · Ctrl+T 折叠/展开思考块\n                                     ! 前缀直接执行 shell 命令（如 ! ls，输出不进对话）\n", en: "Hotkeys: Enter send, Esc cancel run, Ctrl+C exit, Up/Down history\n                                     Ctrl+J newline in input, \\ line-continue (shell style), Ctrl+O fold/expand tool output, Ctrl+T fold/expand thinking\n                                     ! prefix runs a shell command directly (e.g. ! ls — output stays out of the chat)\n", ja: "ショートカット: Enter 送信 · Esc 実行取消 · Ctrl+C 終了 · 上下 履歴\n                                     Ctrl+J 入力欄改行 · \\ 行継続（shell 風）· Ctrl+O ツール出力の折りたたみ · Ctrl+T 思考の折りたたみ\n                                     ! 接頭辞でシェルコマンド直接実行（例: ! ls — 出力は対話に入らない）\n" },
+    /// TuiChangelog。
+    TuiChangelog = { zh: "soxbot {}\n— 本批（M1c-A）：会话族 /fork /clone /name /session /hotkeys /changelog 接线 + 会话连续性\n— 0.2.0：M1b 可靠干活（Run 图 · Artifact · 审批面 · web/fetch · keychain · cancel/背压）\n— 0.1.0：M1a 最小可用闭环\n", en: "soxbot {}\n— This batch (M1c-A): session family /fork /clone /name /session /hotkeys /changelog wiring + session continuity\n— 0.2.0: M1b reliable work (Run graph, Artifact, approval face, web/fetch, keychain, cancel/backpressure)\n— 0.1.0: M1a minimal usable loop\n", ja: "soxbot {}\n— 本バッチ（M1c-A）: セッション系 /fork /clone /name /session /hotkeys /changelog 接続 + セッション連続性\n— 0.2.0: M1b 信頼できる動作（Run グラフ · Artifact · 承認面 · web/fetch · keychain · cancel/背圧）\n— 0.1.0: M1a 最小利用可能ループ\n" },
+    /// TuiTreeEmpty。
+    TuiTreeEmpty = { zh: "（无节点记录——单飞任务用 /session 看状态）\n", en: "(no node records — use /session for single-flight status)\n", ja: "（ノード記録なし — 単一実行は /session で状態確認）\n" },
+    /// TuiTreeGraph。
+    TuiTreeGraph = { zh: "节点图（{}）:\n{}\n", en: "Node graph ({}):\n{}\n", ja: "ノードグラフ（{}）:\n{}\n" },
+    /// TuiTreeFinal。
+    TuiTreeFinal = { zh: "终态：{}\n", en: "final state: {}\n", ja: "終局状態: {}\n" },
+    /// TuiJournalFail。
+    TuiJournalFail = { zh: "journal 打开失败：{}\n", en: "journal open failed: {}\n", ja: "ジャーナル読み込み失敗: {}\n" },
+    /// TuiExportExists。
+    TuiExportExists = { zh: "导出拒绝：{} 已存在（不覆写）\n", en: "Export rejected: {} already exists (no overwrite)\n", ja: "エクスポート拒否: {} 既存在（上書きせず）\n" },
+    /// TuiExportOk。
+    TuiExportOk = { zh: "已导出 {}（{} 字节）\n", en: "Exported {} ({} bytes)\n", ja: "エクスポート完了 {}（{} バイト）\n" },
+    /// TuiExportFail。
+    TuiExportFail = { zh: "导出失败：{}\n", en: "export failed: {}\n", ja: "エクスポート失敗: {}\n" },
+    /// TuiImportUsage。
+    TuiImportUsage = { zh: "（/import <路径>：必填）\n", en: "(/import <path>: required)\n", ja: "（/import <パス>: 必須）\n" },
+    /// TuiTitleImport（恒 zh（expect 载荷/持久化 title 判例））。
+    TuiTitleImport = { zh: "导入会话", en: "Import session", ja: "セッション取込" },
+    /// TuiImportOk。
+    TuiImportOk = { zh: "已导入 → 会话 {}（后续对话在此续）\n", en: "Imported → session {} (continue here)\n", ja: "インポート → セッション {}（この後の対話はここに続く）\n" },
+    /// TuiImportReject。
+    TuiImportReject = { zh: "导入拒绝（fail-closed）：{}\n", en: "Import rejected (fail-closed): {}\n", ja: "インポート拒否（fail-closed）: {}\n" },
+    /// TuiLockRoleCell（恒 zh（expect 载荷/持久化 title 判例））。
+    TuiLockRoleCell = { zh: "角色 cell", en: "role cell", ja: "ロール cell" },
+    /// TuiRoleView。
+    TuiRoleView = { zh: "当前角色：{}\n可用：{}\n（/role <name> 切换；/role off 关闭）\n", en: "Current role: {}\navailable: {}\n(/role <name> switch; /role off disable)\n", ja: "現在のロール: {}\n利用可能: {}\n（/role <name> 切替; /role off 停止）\n" },
+    /// TuiRoleOff。
+    TuiRoleOff = { zh: "已关闭角色（回 base prompt）\n", en: "Role disabled (back to base prompt)\n", ja: "ロール停止（base prompt へ）\n" },
+    /// TuiRoleSet。
+    TuiRoleSet = { zh: "已切换角色：{}（下一轮生效）\n", en: "Role switched: {} (effective next turn)\n", ja: "ロール切替: {}（次ターンから有効）\n" },
+    /// TuiLoginUsage。
+    TuiLoginUsage = { zh: "用法：/login <account> <key>\n", en: "Usage: /login <account> <key>\n", ja: "使い方: /login <account> <key>\n" },
+    /// TuiNoKeychain。
+    TuiNoKeychain = { zh: "（本机无 keychain 集成——凭据请走 ENV 变量）\n", en: "(no keychain integration on this machine — use ENV variables for credentials)\n", ja: "（本機にキーチェーン統合なし — 認証情報は ENV 変数経由）\n" },
+    /// TuiLogoutUsage。
+    TuiLogoutUsage = { zh: "用法：/logout <account>\n", en: "Usage: /logout <account>\n", ja: "使い方: /logout <account>\n" },
+    /// TuiAdvisorTok。
+    TuiAdvisorTok = { zh: "顾问 token：in {} · out {}（单列，未混主模型）\n", en: "advisor tokens: in {}, out {} (separate column, not merged into the main model)\n", ja: "アドバイザー token: in {} · out {}（単独列、主モデルに非統合）\n" },
+    /// TuiCancelUsage。
+    TuiCancelUsage = { zh: "（/cancel {}：TUI 单飞——取消当前运行）\n", en: "(/cancel {}: TUI single-flight — cancels the current run)\n", ja: "（/cancel {}: TUI 単一実行 — 現在の実行を取消）\n" },
+    /// TuiNoRun。
+    TuiNoRun = { zh: "（无运行中任务）\n", en: "(no running task)\n", ja: "（実行中タスクなし）\n" },
+    /// TuiOuterGuard。
+    TuiOuterGuard = { zh: "（/{} 应由外层处理——防御臂）\n", en: "(/{} should be handled by the outer layer — defensive arm)\n", ja: "（/{} は外層で処理 — 防御臂）\n" },
+    /// TuiTitleNewSess（恒 zh（expect 载荷/持久化 title 判例））。
+    TuiTitleNewSess = { zh: "新会话", en: "New session", ja: "新セッション" },
+    /// TuiNewSessOk。
+    TuiNewSessOk = { zh: "新会话 {}（后续对话在此续）\n", en: "New session {} (continue here)\n", ja: "新セッション {}（この後の対話はここに続く）\n" },
+    /// TuiCreateFail。
+    TuiCreateFail = { zh: "✘ 创建失败：{}\n", en: "✘ Creation failed: {}\n", ja: "✘ 作成失敗: {}\n" },
+    /// TuiResumeEmpty。
+    TuiResumeEmpty = { zh: "（本工作区暂无会话；机器上共 {} 个 —— Tab 切「全部工作区」）\n", en: "(no sessions in this workspace; {} on machine — Tab for \"All workspaces\")\n", ja: "（本ワークスペースにセッションなし; 機械上 {} 件 — Tab で「全ワークスペース」へ）\n" },
+    /// TuiResumeList。
+    TuiResumeList = { zh: "ⓘ 会话列表：{}（{} 个）\n", en: "ⓘ Sessions: {} ({})\n", ja: "ⓘ セッション一覧: {}（{} 件）\n" },
+    /// TuiCompactInProg。
+    TuiCompactInProg = { zh: "⏸ 正在压缩中——请等待当前压缩完成\n", en: "⏸ Compact in progress — wait for it to finish\n", ja: "⏸ 圧縮中 — 現在の圧縮の完了を待ってください\n" },
+    /// TuiCompactStart。
+    TuiCompactStart = { zh: "⏳ 正在压缩上下文…（后台执行，输入不阻塞）\n", en: "⏳ Compacting context… (runs in background, input not blocked)\n", ja: "⏳ コンテキスト圧縮中…（バックグラウンド実行、入力は遮断しません）\n" },
+    /// TuiCopyOk。
+    TuiCopyOk = { zh: "✔ 已复制末条回复（{} 字符）\n", en: "✔ Copied last reply ({} chars)\n", ja: "✔ 直近応答をコピー（{} 文字）\n" },
+    /// TuiCopyNone。
+    TuiCopyNone = { zh: "（会话中无助手回复可复制）\n", en: "(no assistant reply in session to copy)\n", ja: "（コピー可能な応答なし）\n" },
+    /// TuiMsgReadFail。
+    TuiMsgReadFail = { zh: "✘ 消息读取失败：{}\n", en: "✘ message read failed: {}\n", ja: "✘ メッセージ読み出し失敗: {}\n" },
+    /// TuiSkillOne。
+    TuiSkillOne = { zh: "ⓘ 技能：{}（{}）\n", en: "ⓘ Skill: {} ({})\n", ja: "ⓘ スキル: {}（{}）\n" },
+    /// TuiRunPreFail。
+    TuiRunPreFail = { zh: "Run 前置失败：{}", en: "Run precondition failed: {}", ja: "Run 前提失敗: {}" },
+    /// TuiCmdHelp。
+    TuiCmdHelp = { zh: "可用命令：{}", en: "Available commands: {}", ja: "利用可能コマンド: {}" },
+    /// TuiAttachLine。
+    TuiAttachLine = { zh: "ⓘ 附件：{}\n", en: "ⓘ attachment: {}\n", ja: "ⓘ 添付: {}\n" },
+    /// TuiParseFail。
+    TuiParseFail = { zh: "输入解析失败：{}\n", en: "input parse failed: {}\n", ja: "入力解析失敗: {}\n" },
+    /// TuiApprovalAlways。
+    TuiApprovalAlways = { zh: "审批：本会话后续 bash / 网络外发不再提问（退出重开恢复提问）", en: "Approval: further bash / network in this session will not prompt (prompting restored after restart)", ja: "承認: 本セッション以降の bash / ネットワーク外信は問合せなし（再起動で復帰）" },
+    /// TuiTermWriteFail。
+    TuiTermWriteFail = { zh: "终端写入失败：{}", en: "terminal write failed: {}", ja: "端末書き出し失敗: {}" },
+    /// TuiGoalUnnamed。
+    TuiGoalUnnamed = { zh: "<未命名>", en: "<untitled>", ja: "<無題>" },
+    /// TuiTransSkipN。
+    TuiTransSkipN = { zh: "… 前 {} 行未打印（完整转写见 {}）", en: "… first {} lines not printed (full transcript at {})", ja: "… 先頭 {} 行未出力（完全な転記: {}）" },
+    TuiLogsNoDir = { zh: "（日志目录不存在：{}——未产生运行日志）\n", en: "(log dir not found: {} — no run logs yet)\n", ja: "（ログディレクトリなし: {} — 実行ログはまだありません）\n" },
 }
 
 #[cfg(test)]
