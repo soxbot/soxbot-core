@@ -458,3 +458,4 @@
 | 2026-11-03 | 3017a86 | fix(tui): 活屏重复行根因——flush_sb_to_doc 对齐帧末提交水位口径（只冲 [committed,total) 段保留 pending 尾；无新增时水位不清零）；+3 复现/不变量测试；workspace 2 轮全量 0 失败 | unit,coverage,negative,i18n,ci-check | ✅ |
 | 2026-11-05 | e0e8823 | test(tui): i163 三测残留防护——先清 /tmp/soxbot-i163-* 残留再预置（panic/超时被杀路径残留 ⇒ skill_copy 误判「用户层已存在」），消除并行污染型 flake；cli 368/0 | unit,ci-check,i18n,locale-robust | ✅（coverage 后台） |
 | 2026-11-06 | （本提交） | feat(prompt): 基座提示 v6→v7——新增 `## Delivery contract` 段（每轮固定四段编号交付契约：①本轮已做 ②修改了什么 ③接下来做什么 ④选项 A.B.C./单一行动）；BASE_PROMPT_VERSION 6→7 + assembly 黄金快照重打 + mod.rs 两处断言升版（基座提示内容变更 ⇒ 前缀字节漂移须显式升版，v3→v4→v5→v6→v7 判例链）；prompt 层 56/56、workspace 1485/0、clippy 40↔40 净增 0 | unit,coverage,ci-check,i18n | ✅ |
+| 2026-11-05 | 509f357 | revert 19c50e5：全局框架删「每轮交付契约」条款——契约真源回归 base prompt v7（e42c82b），单一真源不重复；sync-standard + drift OK | standard | ✅ |
