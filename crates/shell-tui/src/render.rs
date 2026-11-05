@@ -923,8 +923,10 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             lines.push(row);
         }
     }
+    // 顶边框与下边框 sep / 其余活动区行同口径：右留 1 列（满宽行在 raw mode
+    // 最后一列有自动换行风险，#94 同源）；否则顶线比底线长一列。
     lines.push(top_border_line(
-        width,
+        width.saturating_sub(1),
         status_in_border.as_deref(),
         spinner,
         hidden,
@@ -2443,6 +2445,29 @@ mod tui3_border_tests {
             "第四行 = 下边框"
         );
         assert!(lines[3].contains("\u{1b}[34m"), "下边框同色：{lines:?}");
+    }
+
+    /// 顶/底边框宽度一致（右留 1 列同口径）：否则顶线比底线长一列（业主实测）。
+    #[test]
+    fn frame_top_and_bottom_border_same_visible_width() {
+        let f = build_frame(&ctx("", 80, 24));
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        let top = lines
+            .iter()
+            .find(|l| l.contains('─'))
+            .expect("上边框存在");
+        // 下边框 = 倒数第 3 行（footer 2 行之前）；直接按位置取更稳。
+        let bottom = &lines[lines.len() - 3];
+        assert_eq!(
+            visible_cols(top),
+            visible_cols(bottom),
+            "顶/底边框可见宽度必须相等：top={top:?} bottom={bottom:?}"
+        );
+        assert_eq!(
+            visible_cols(bottom),
+            79,
+            "下边框 = width-1（右留 1 列）：{bottom:?}"
+        );
     }
 
     /// #156：多行输入行渲染——首行 `> `，续行 `  `（两空格对齐）。
