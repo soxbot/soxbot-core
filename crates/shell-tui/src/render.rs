@@ -775,7 +775,10 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         if all.last() == Some(&"") {
             all.pop(); // 尾 \n 的空尾巴不占活动区行（内容已完整，等下一块）
         }
-        let avail = width.saturating_sub(2);
+        let avail = width.saturating_sub(1);
+        // 工具块行铺底到 width-1（paint_bg_line）⇒ 折行宽度必须同为 width-1——
+        // 若取 width-2，每行尾 pad 恰好多 1 列，折出第二行=1 空格 ⇒ 视觉幽灵空行
+        //（落盘路径按 width 折无此问题 ⇒ 「回显后正常」。2026-10-28 业主实测）。
         // #166：先预估每逻辑行的折行后行数，只对尾部可见行做实际 wrap_ansi。
         // 旧路径对全部 pending 行做 wrap_ansi（逐字符 SGR 解析 + 软折行），即使
         // 最终只显示尾部 body_lines 行——pending 行数随会话增长时，build_frame
