@@ -1,0 +1,106 @@
+# 产品 Roadmap——对齐「pi agent 标的」的差距收口计划
+
+> 状态：**active**（业主 2026-11 会话批准立项）
+> 来源：`vs-pi-agent.md` §4.1 差距快照 + 2026-11 差距复盘（快照后 CLI 面 / 多模态 / 压缩骨架 / 可靠性 / provenance 已追平，复盘重对账为准）。
+> 定位：soxbot = coding agent + harness，可作 **agent core** 集成到其他应用；对标 pi agent。
+> 规则：本表只管**路线与优先级**；每个 Issue 的 AC / 测试计划 / 评审是各自唯一的验收真相源（issue-guide.md）。
+
+## 0. 主判断
+
+- 「更好的 pi」半场：基本用法差距已收口，剩 **扩展生态 + RPC 深度**。
+- 「agent core 集成」半场：**当前最薄的一层**（RPC 面窄、无契约文档、无参考客户端），且不依赖扩展机制——性价比最高，列 Wave 1。
+- 产品化欠账：0.5.0 发布门收口（见 Wave 0）先钉死「在用的版本」。
+
+## Wave 0 —— 在途收口（不新立案，尽快钉死）
+
+| 项 | 类型 | 状态 |
+| --- | --- | --- |
+| 0.5.0 发布门收口（§3 结果待跑 / backlog 6 项清 5） | 发布门 | 🟡 运行中，唯一阻塞 = 收尾 |
+| #112 epic(polish-cli) TUI 呈现层 + 全切换热生效 | epic | 🟡 收口待业主实测验证 |
+| #169 epic(i18n) 第二刀 | epic | 🟡 收口待验证 |
+
+> Wave 0 不是独立工作线——**发布门收口是 Wave 1 开工的准入**。
+
+## Wave 1 —— agent core 主攻（最高优先级）
+
+| # | 标题 | 类型 | 依赖 |
+| --- | --- | --- | --- |
+| [#171](https://github.com/soxbot/soxbot-core/issues/171) | epic(agent-core): RPC 命令面加宽——steer/队列/状态读取/热切换与会话树 RPC | epic | Wave 0（#112 P2 热切换基建为 T3 前置） |
+| [#172](https://github.com/soxbot/soxbot-core/issues/172) | chore(agent-core): RPC 契约规格文档 + TypeScript 参考客户端 | chore | #171 消息面定稿（T1 依赖） |
+
+> 里程碑判据：集成方**不读 soxbot 源码**即可经 RPC 驱动一个 agent（插话/排队/读状态/热切模型/树操作），且有 TS 参考客户端实证。
+
+## Wave 2 —— 扩展生态（ADR-020 落地）
+
+| # | 标题 | 类型 | 依赖 |
+| --- | --- | --- | --- |
+| [#173](https://github.com/soxbot/soxbot-core/issues/173) | epic(ext): 扩展形态补齐——mcp.json / 自定义斜杠 / hooks / 子 agent 完整化（M1→M4） | epic | ADR-033 转 accepted（M4 前置，**待业主裁定**） |
+| [#174](https://github.com/soxbot/soxbot-core/issues/174) | feature(protocol): 工具暴露治理——exposure 档位 / tool_search / deferred | feature | #173 M1（mcp.json 先行，多 server 场景才成立） |
+
+## Wave 3 —— 长会话与模型面
+
+| # | 标题 | 类型 | 依赖 |
+| --- | --- | --- | --- |
+| [#175](https://github.com/soxbot/soxbot-core/issues/175) | feature(compaction): 压缩参数化（reserve/keepRecent/modelOverrides/branchSummary） | feature | #112 P2 热切换基建 |
+| [#176](https://github.com/soxbot/soxbot-core/issues/176) | feature(models): provider 矩阵加宽（本地模型 / 云专有 / auth 命令 / 分类器模型） | feature | 无硬依赖 |
+| [#179](https://github.com/soxbot/soxbot-core/issues/179) | feature(reliability): 编排层 transient 错误重试（backlog 第 6 项设计议题转正） | feature | 无硬依赖；T1 ADR 与 ADR-031/#152 语义合并 |
+
+## Wave 4 —— 体验与分发
+
+| # | 标题 | 类型 | 依赖 |
+| --- | --- | --- | --- |
+| [#177](https://github.com/soxbot/soxbot-core/issues/177) | feature(ux): prompt 模板复用 + 键位自定义 | feature | 注册面接口与 #173 M2 对齐 |
+| [#178](https://github.com/soxbot/soxbot-core/issues/178) | chore(distribution): 安装脚本 / cargo install 面 / brew 摊子评估 | chore | 无硬依赖；brew 实施待业主裁定 |
+
+```mermaid
+flowchart TD
+    W0[Wave 0 发布门收口 + #112/#169 验证] --> W1
+    subgraph W1[Wave 1 agent core 主攻]
+        I171[#171 RPC 命令面] --> I172[#172 契约文档+TS 客户端]
+    end
+    I171 --> W2
+    subgraph W2[Wave 2 扩展生态]
+        I173[#173 扩展形态 M1→M4] --> I174[#174 工具暴露治理]
+    end
+    W2 --> W3
+    subgraph W3[Wave 3 长会话与模型面]
+        I175[#175 压缩参数化]
+        I176[#176 provider 矩阵]
+        I179[#179 编排层重试]
+    end
+    W3 --> W4
+    subgraph W4[Wave 4 体验与分发]
+        I177[#177 模板+键位]
+        I178[#178 分发]
+    end
+```
+
+## 未立案项（明确挂起，防止遗忘）
+
+| 项 | 挂起理由 | 唤醒条件 |
+| --- | --- | --- |
+| F-6 a2a（agent 间通信） | 丙类，四家均无通用形态，交业主裁定 | 业主明示需求 |
+| codemode（QuickJS 沙箱） | 依赖 #173（扩展形态）+ #174（工具治理） | 两者落 M1/T1 后评估 |
+| npm 包分发 / Pi Packages 式包生态 | 依赖 #173 扩展机制 + #178 分发基础 | #178 收口后 |
+| Windows 专项（powershell 工具）/ tmux / 终端专有键位（Kitty/iTerm2/Ghostty）/ Android·Termux | P3，按场景驱动 | 业主实际场景出现 |
+| F-1「TOOL_TABLE 动态化」的深度重构 | 已并入 #173 M1 | — |
+
+## 待业主裁定清单
+
+| # | 事项 | 默认推荐（不回复则按此执行） |
+| --- | --- | --- |
+| 1 | ADR-033（子 agent 完整形态）转 accepted——#173 M4 前置 | 转 accepted，M4 与 M1~M3 解耦推进 |
+| 2 | brew formula 是否实施——#178 T3 评估产出后裁定 | 先完成评估，评估结论为「formula 可行」则实施 |
+| 3 | 0.5.0 发布门收口节奏 | 立即收口（Wave 1 准入） |
+
+## 维护纪律
+
+- 每个 Issue 收口（closed as completed）后更新对应行状态；Epic 内里程碑进度在各 Issue 内记账。
+- 本表与 `backlog.md` 的关系：backlog 第 6 项已转正为 #179，其余 5 项已完成——**backlog 清空后由本 roadmap 接管序列**；新临时项仍先进 backlog、成型后入本表。
+- 波次顺序可按业主指令调整；调整需在本文件留痕（谁/何时/为什么）。
+
+## 变更记录
+
+| 日期 | 变更 |
+| --- | --- |
+| 2026-11 | 初版：9 项立案（#171–#179），四波次 + 挂起清单 + 裁定清单 |
