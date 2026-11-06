@@ -32,6 +32,8 @@ pub mod server;
 pub mod steer;
 /// #171 T2:状态读取族(GetState / GetMessages 分页;游标 = journal seq)。
 pub mod state;
+/// #171 T3:模型 / 思考级热切换(config_ops::set 单一真源;失败不变)。
+pub mod switch;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

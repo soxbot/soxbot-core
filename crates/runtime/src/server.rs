@@ -22,6 +22,7 @@ use tokio::net::UnixListener;
 use crate::cancel::CancelRegistry;
 use crate::dispatch::EventBus;
 use crate::error::{IoOp, ProtoKind, RuntimeError};
+use crate::paths::RuntimePaths;
 use crate::queue::RunGate;
 
 /// 服务端运行时身份（握手用）。
@@ -245,6 +246,7 @@ pub fn route_request(
     bus: &EventBus,
     active_run: Option<&str>,
     store: &soxbot_core::session::SessionStore,
+    paths: &RuntimePaths,
 ) -> Envelope {
     match req.body.as_ref() {
         // ★T2 交付：活动/排队任务数（AC-2/AC-11 机械判定；Epic「→ debug.tasks」）。
@@ -398,6 +400,33 @@ pub fn route_request(
                 }
             }
         }
+        // ── #171 T3：热切换族（AC-4）——config_ops::set 单一真源（与 CLI/TUI 同库同语义）。
+        Some(envelope::Body::ModelSwitch(ms)) => {
+            match crate::switch::switch_model(paths, &ms.model, &ms.provider) {
+                Ok(msg) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SwitchApplied(soxbot_protocol::v1::SwitchApplied {
+                        key: "default_model".into(),
+                        value: ms.model.clone(),
+                        message: msg,
+                    })),
+                },
+                Err(e) => error_response(ErrorCode::DecodeError, e.message),
+            }
+        }
+        Some(envelope::Body::ThinkingSwitch(ts)) => {
+            match crate::switch::switch_thinking(paths, &ts.level) {
+                Ok(msg) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SwitchApplied(soxbot_protocol::v1::SwitchApplied {
+                        key: "default_thinking_level".into(),
+                        value: ts.level.clone(),
+                        message: msg,
+                    })),
+                },
+                Err(e) => error_response(ErrorCode::DecodeError, e.message),
+            }
+        }
         // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
         // ★T5 交付（#101 AC-5）：cancel 路由——命中活动任务 ⇒ 回执（执行任务收到
         //   取消信号后释放 RunPermit ⇒ 活动数归零）；未知 id ⇒ 显式 Unsupported。
@@ -447,6 +476,7 @@ pub fn route_request(
             | envelope::Body::MessagePage(_)
             | envelope::Body::SessionMetaInfo(_)
             | envelope::Body::TreeGraph(_)
+            | envelope::Body::SwitchApplied(_)
             | envelope::Body::AgentSpawned(_)
             | envelope::Body::AgentMessage(_)
             | envelope::Body::AgentCompleted(_),
@@ -499,6 +529,7 @@ pub async fn serve_connection<S>(
     bus: &EventBus,
     steer: &std::sync::Mutex<crate::steer::SteerQueue>,
     store: &soxbot_core::session::SessionStore,
+    paths: &RuntimePaths,
 ) -> Result<Negotiation, RuntimeError>
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
@@ -572,6 +603,7 @@ where
                 bus,
                 active_run.as_deref(),
                 store,
+                &paths,
             )
         };
         write_frame(stream, &resp).await?;
@@ -699,7 +731,8 @@ pub async fn serve_until(
                     // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
                     //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
                     //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store)
+                    let paths = RuntimePaths::resolve().unwrap_or_else(|_| RuntimePaths::from_root(std::env::temp_dir()));
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths)
                         .await;
                 });
             }
@@ -732,6 +765,37 @@ mod tests {
     /// #171 T1：`route_request` 直测辅助（bus 实例——同上）。
     fn bus_for_route_test() -> EventBus {
         EventBus::new()
+    }
+
+    /// #171 T3：`serve_connection` / `route_request` 直测辅助（临时根 paths——config.json 缺省）。
+    fn test_paths() -> RuntimePaths {
+        let d = std::env::temp_dir().join(format!(
+            "rt-server-paths-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).expect("mkdir");
+        let p = RuntimePaths::from_root(d);
+        // config.json 初始化(热切换族须有盘上文件——必填字段对齐 schema required)。
+        std::fs::write(
+            crate::config_ops::config_path(&p),
+            serde_json::json!({
+                "schema_version": 1,
+                "defaultProvider": "openai",
+                "defaultModel": "gpt-test",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "sessions",
+                "approval": {"mode": "ask"},
+                "concurrency": {"max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo"},
+                "logging": {"level": "info", "dir": "logs"}
+            })
+            .to_string(),
+        )
+        .expect("write config");
+        p
     }
 
     /// #171 T2：`route_request` / `serve_connection` 直测辅助（独立临时目录的 store）。
@@ -832,7 +896,7 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816").endpoint();
         let task = tokio::spawn(async move {
-            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store()).await }
+            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths()).await }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
@@ -883,7 +947,7 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816b").endpoint();
         let task = tokio::spawn(async move {
-            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store()).await }
+            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths()).await }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
@@ -956,7 +1020,8 @@ mod tests {
         let endpoint = identity.endpoint();
         let q = steer();
         let ts = test_store();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts);
+        let tp = test_paths();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
         // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
         client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
         client.write_all(b"abc").await.expect("写半截 payload");
@@ -989,7 +1054,8 @@ mod tests {
         let endpoint = identity.endpoint();
         let q = steer();
         let ts = test_store();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts);
+        let tp = test_paths();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
         drop(client); // 一字节不发即断 ⇒ 握手阶段 EOF
         let err = server_fut.await.expect_err("静默断开必须失败");
         assert!(
@@ -1013,7 +1079,8 @@ mod tests {
         let endpoint = identity.endpoint();
         let q = steer();
         let ts = test_store();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts);
+        let tp = test_paths();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
         // 首帧直接发 SessionCreate（非 Handshake）。
         let frame = Envelope {
             seq: 0,
@@ -1162,7 +1229,7 @@ mod tests {
                 run_id: String::new(),
             })),
         };
-        let resp = route_request(&req, 3, 1, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store());
+        let resp = route_request(&req, 3, 1, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, ""),
             other => panic!("期望 DebugTasks，得到 {other:?}"),
@@ -1176,7 +1243,7 @@ mod tests {
             seq: 0,
             body: Some(envelope::Body::RunStart(Default::default())),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -1196,7 +1263,7 @@ mod tests {
                 run_id: "run-live".into(),
             })),
         };
-        let resp = route_request(&req, 1, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store());
+        let resp = route_request(&req, 1, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::RunCancel(rc) => assert_eq!(rc.run_id, "run-live"),
             other => panic!("期望 RunCancel 回执，得到 {other:?}"),
@@ -1208,7 +1275,7 @@ mod tests {
                 run_id: "run-ghost".into(),
             })),
         };
-        let resp2 = route_request(&miss, 0, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store());
+        let resp2 = route_request(&miss, 0, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths());
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -1226,7 +1293,7 @@ mod tests {
                 message: "x".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
@@ -1247,6 +1314,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &test_store(),
+            &test_paths(),
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::EmptyFrame as i32)),
@@ -1272,7 +1340,7 @@ mod tests {
                 text: "先看下测试结果".into(),
             })),
         };
-        let resp = route_request(&req, 1, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store());
+        let resp = route_request(&req, 1, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.action, "steer");
@@ -1303,7 +1371,7 @@ mod tests {
                 text: "补充一点".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.steer_depth, 0, "高优先级臂空——已回落");
@@ -1326,7 +1394,7 @@ mod tests {
                 text: String::new(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -1346,8 +1414,8 @@ mod tests {
                 text: text.into(),
             })),
         };
-        let r1 = route_request(&mk("a"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store());
-        let r2 = route_request(&mk("b"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store());
+        let r1 = route_request(&mk("a"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
+        let r2 = route_request(&mk("b"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
         for (r, want) in [(&r1, 1u32), (&r2, 2u32)] {
             match r.body.as_ref().expect("有 body") {
                 envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, want),
@@ -1365,7 +1433,7 @@ mod tests {
                 text: "x".into(),
             })),
         };
-        let resp = route_request(&bad, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store());
+        let resp = route_request(&bad, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -1391,7 +1459,7 @@ mod tests {
                 session_id: "s1".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.action, "clear");
@@ -1403,7 +1471,7 @@ mod tests {
         }
         assert!(q.is_empty());
         // 空队列再 clear：幂等（零深度回执，不报错）。
-        let resp2 = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store());
+        let resp2 = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
         match resp2.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.steer_depth + qu.follow_up_depth, 0);
@@ -1433,6 +1501,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &test_store(),
+            &test_paths(),
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -1470,6 +1539,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp.body.expect("有 body") {
             envelope::Body::SessionMetaInfo(info) => {
@@ -1489,6 +1559,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp2.body.expect("有 body") {
             envelope::Body::SessionMetaInfo(info) => assert_eq!(info.message_count, 1),
@@ -1511,10 +1582,88 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp3.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
             other => panic!("期望 Error(NOT_FOUND)，得到 {other:?}"),
+        }
+    }
+
+    /// AC-4：热切换路由——`SwitchApplied` 生效回执 / 失败 `Error` 且原配置不变。
+    /// （switch.rs 单测已覆盖落盘与 fail-closed；本测锁**路由面**：请求→应答形态。）
+    #[test]
+    fn switch_routes_apply_and_reject() {
+        let tp = test_paths();
+        // 思考档位切换:合法 ⇒ SwitchApplied(key/value 回显)。
+        let ok = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ThinkingSwitch(soxbot_protocol::v1::ThinkingSwitch {
+                level: "high".into(),
+            })),
+        };
+        let resp = route_request(
+            &ok,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &tp,
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::SwitchApplied(sa) => {
+                assert_eq!(sa.key, "default_thinking_level");
+                assert_eq!(sa.value, "high");
+            }
+            other => panic!("期望 SwitchApplied，得到 {other:?}"),
+        }
+        // 非法档位 ⇒ Error(fail-closed——switch 单测已证配置不变)。
+        let bad = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ThinkingSwitch(soxbot_protocol::v1::ThinkingSwitch {
+                level: "ultra".into(),
+            })),
+        };
+        let resp2 = route_request(
+            &bad,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &tp,
+        );
+        match resp2.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+        // 模型切换:models.json 缺失/模型不可选 ⇒ Error(路由面透传失败原因)。
+        let ghost = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ModelSwitch(soxbot_protocol::v1::ModelSwitch {
+                model: "ghost-model".into(),
+                provider: String::new(),
+            })),
+        };
+        let resp3 = route_request(
+            &ghost,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &tp,
+        );
+        match resp3.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
         }
     }
 
@@ -1544,6 +1693,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp.body.expect("有 body") {
             envelope::Body::TreeGraph(g) => {
@@ -1570,6 +1720,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -1592,6 +1743,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp3.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
@@ -1619,6 +1771,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp.body.expect("有 body") {
             envelope::Body::StateSnapshot(snap) => {
@@ -1644,6 +1797,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
@@ -1677,6 +1831,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp.body.expect("有 body") {
             envelope::Body::MessagePage(page) => {
@@ -1696,6 +1851,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp2.body.expect("有 body") {
             envelope::Body::MessagePage(page) => {
@@ -1722,6 +1878,7 @@ mod tests {
             &bus_for_route_test(),
             None,
             &ts,
+            &test_paths(),
         );
         match resp3.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),

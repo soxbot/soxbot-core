@@ -518,7 +518,10 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             // #171 T4：会话树操作族——同上。
             | Body::SessionFork(_)
             | Body::SessionTree(_)
-            | Body::SessionImport(_),
+            | Body::SessionImport(_)
+            // #171 T3：热切换族——同上。
+            | Body::ModelSwitch(_)
+            | Body::ThinkingSwitch(_),
         ) => ClientRoute::Accepted,
         // 服务端 → 客户端方向的消息由**客户端**发来（方向不符；含 M1b 节点生命周期事件
         // `node.started`/`node.finished` —— 客户端不发送），以及 M4 预留的 `agent.*`
@@ -542,6 +545,7 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::MessagePage(_)
             | Body::SessionMetaInfo(_)
             | Body::TreeGraph(_)
+            | Body::SwitchApplied(_)
             | Body::AgentSpawned(_)
             | Body::AgentMessage(_)
             | Body::AgentCompleted(_),

@@ -174,3 +174,28 @@ message SessionImport {
   string title = 2;
   reserved 3 to 15; // 扩展位
 }
+
+// ── #171 T3：模型 / 思考级热切换族（Epic #171 §4.2 / AC-4）──
+//
+// 语义钉板（复用 #112-P1 热切换基建单一真源——`config_ops::set`）：
+// * 持久化即生效：`config_ops::set`（schema+值域复验·原子写）——run 间读盘 ⇒
+//   下一回合生效；**校验失败 ⇒ 原配置不变 + `Error` 回执**（AC-4 负面半边）；
+// * `model_switch.model` 语义与 CLI `--model` 同域（`pattern` 或 `provider/id[:level]`，
+//   复验经 `models.select`——模型不存在/不可选 ⇒ 原配置不变）；
+// * `thinking_switch.level` 值域 = `off|minimal|low|medium|high|xhigh`（CLI 同域）。
+
+// `model.switch`：默认模型热切换（持久化即生效）。
+message ModelSwitch {
+  // 模型目标（`pattern` 或 `provider/id[:thinking]`——CLI `--model` 同域）。
+  string model = 1;
+  // provider 限定（可选；与 CLI `--provider` 同语义——需与 `--model` 同用）。
+  string provider = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `thinking.switch`：默认思考档位热切换（持久化即生效）。
+message ThinkingSwitch {
+  // 档位（`off|minimal|low|medium|high|xhigh`——CLI 同域）。
+  string level = 1;
+  reserved 2 to 15; // 扩展位
+}

@@ -45,6 +45,9 @@ message Envelope {
     SessionFork session_fork = 25; // 派生/克隆会话
     SessionTree session_tree = 26; // journal 事件树投影请求
     SessionImport session_import = 27; // 外部 journal 导入
+    // #171 T3：热切换族（自客户端预留位取 28~29——客户端预留位末 2 个）。
+    ModelSwitch model_switch = 28; // 默认模型热切换
+    ThinkingSwitch thinking_switch = 29; // 默认思考档位热切换
 
     // ── 服务端 → 客户端：30..40 ──
     HandshakeAck handshake_ack = 30;
@@ -76,14 +79,27 @@ message Envelope {
     // #171 T4：会话树操作应答（自服务端预留位取 46~47）。
     SessionMetaInfo session_meta_info = 46; // fork/import 的应答体（新会话元数据）
     TreeGraph tree_graph = 47; // session_tree 的应答体
+    // #171 T3：热切换应答（自服务端预留位取 48——服务端预留位末 1 个）。
+    SwitchApplied switch_applied = 48;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
   reserved 2 to 9;    // `seq` 之后、请求区之前的预留位
-  reserved 28 to 29;  // 客户端方向预留位（20~27 已用于 #171 steer/队列/状态/树族）
-  reserved 48 to 49;  // 服务端方向预留位（41/42 节点生命周期；43 队列回执；44/45 状态；46/47 树操作）
+  // 客户端方向 20~29 已全部分配（#171 T1~T3）；后续扩展走 `reserved 60 to 99` 之前新批。
+  reserved 49;        // 服务端方向预留位末 1 个（41~48 已分配）
   reserved 53 to 59;  // `agent.*` 之后的预留位
   reserved 60 to 99;  // 未来事件预留位
+}
+
+// #171 T3：热切换应答（生效确认；失败走 `Error`——原配置不变）。
+message SwitchApplied {
+  // 生效键（`default_model` / `default_thinking_level`）。
+  string key = 1;
+  // 生效值（原样）。
+  string value = 2;
+  // 提示面（config_ops::set 的返回——人类可读；机器判定以 key/value 为准）。
+  string message = 3;
+  reserved 4 to 15; // 扩展位
 }
 
 // #171 T1：队列状态回执（`run.steer` / `run.follow_up` / `queue.clear` 的 ack；
