@@ -116,3 +116,28 @@ message QueueClear {
   string session_id = 1;
   reserved 2 to 15; // 扩展位
 }
+
+// ── #171 T2：状态读取族（Epic #171 §4.2 / AC-3）──
+//
+// 语义钉板：
+// * `get_state`：会话元数据 + 最近 run 状态 + 两臂队列深度——集成方的轮询/面板面；
+// * `get_messages`：journal 消息分页拉取，游标 = **journal seq**（`after_seq` 之后、
+//   按序升序、至多 `limit` 条）；`after_seq=0` = 从头；返回体携带 `next_cursor`
+//   （= 本页末条 seq；无更多 ⇒ 与 `after_seq` 相同，集成方以长度判定收敛）；
+// * 会话不存在 ⇒ `Error(NOT_FOUND)`（fail-closed——与 steer 回落不同，读取无「排队」语义）。
+
+// `get_state`：会话状态快照请求。
+message GetState {
+  string session_id = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// `get_messages`：journal 消息分页请求。
+message GetMessages {
+  string session_id = 1;
+  // 游标：返回 journal seq **严格大于**本值的消息；0 = 从头。
+  uint64 after_seq = 2;
+  // 本页上限（0 ⇒ 服务端默认 100；上限 500——超出按 500 截断）。
+  uint32 limit = 3;
+  reserved 4 to 15; // 扩展位
+}

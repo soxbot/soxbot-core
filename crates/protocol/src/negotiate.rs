@@ -511,7 +511,10 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             // #171 T1：steer / follow_up / 队列族——已定义请求 ⇒ 放行（业务语义归 runtime）。
             | Body::RunSteer(_)
             | Body::RunFollowUp(_)
-            | Body::QueueClear(_),
+            | Body::QueueClear(_)
+            // #171 T2：状态读取族——同上。
+            | Body::GetState(_)
+            | Body::GetMessages(_),
         ) => ClientRoute::Accepted,
         // 服务端 → 客户端方向的消息由**客户端**发来（方向不符；含 M1b 节点生命周期事件
         // `node.started`/`node.finished` —— 客户端不发送），以及 M4 预留的 `agent.*`
@@ -531,6 +534,8 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::NodeStarted(_)
             | Body::NodeFinished(_)
             | Body::QueueUpdated(_)
+            | Body::StateSnapshot(_)
+            | Body::MessagePage(_)
             | Body::AgentSpawned(_)
             | Body::AgentMessage(_)
             | Body::AgentCompleted(_),

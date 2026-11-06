@@ -25,6 +25,9 @@ enum ErrorCode {
   PROTOCOL_VERSION_MALFORMED = 4;
   PROTOCOL_VERSION_MISMATCH = 5;
   UNSUPPORTED = 6;
+  // #171 T2：读取族 fail-closed——`get_state` / `get_messages` 目标会话不存在。
+  // 只出现在请求-响应面（`Error.code`）；帧层 `FrameError` 无对应 ⇒ 双射断言面（恰 7）不动。
+  NOT_FOUND = 7;
 }
 
 // Run 生命周期（`run.state.changed` 载荷）。非错误码枚举 ⇒ 保留 `UNSPECIFIED` 首值，

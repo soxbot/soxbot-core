@@ -2817,11 +2817,17 @@ catalog! { Key:
         en: "queued message text is empty",
         ja: "キューイングされたメッセージの本文が空です"
     },
-    /// #171 T1：follow_up 缺会话上下文（`RpcDetail::MissingSession`，wire 恒 zh）。
+    /// #171 T1：follow_up 缺会话上下文（`session_id` 为空）。
     RpcDetailMissingSession = {
         zh: "follow_up 缺少会话上下文（session_id 为空）",
         en: "follow_up is missing session context (session_id is empty)",
         ja: "follow_up にセッションコンテキストがありません（session_id が空です）"
+    },
+    /// #171 T2：目标会话不存在（读取族 fail-closed，`NOT_FOUND`；wire 恒 zh）。
+    RpcDetailSessionNotFound = {
+        zh: "会话不存在：{}",
+        en: "session not found: {}",
+        ja: "セッションが見つかりません：{}"
     },
     /// T5-G：AcceptDegraded 的降级 reason（`RpcDetail::DegradedReason` 渲染，wire 载荷恒 zh）。
     /// zh 面逐字节复刻原 `negotiate::degraded_reason`（AC-10 判据同 `t5e_...` 冻结表）。
@@ -4581,6 +4587,7 @@ mod tests {
             (Key::RpcDetailEmptyFrame, "空帧"),
             (Key::RpcDetailEmptyText, "排队消息正文为空"),
             (Key::RpcDetailMissingSession, "follow_up 缺少会话上下文（session_id 为空）"),
+            (Key::RpcDetailSessionNotFound, "会话不存在：ghost"),
             (Key::RtRunStdinNotUtf8, "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）"),
             (Key::RtRunAttachUnsupported, "附件 x 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）"),
             (Key::RtRunNodeFailed, "节点 n1 失败"),
@@ -4592,6 +4599,8 @@ mod tests {
             let got = match *k {
                 Key::RtRunAttachUnsupported => k.render(Lang::Zh, &["x"]),
                 Key::RtRunNodeFailed => k.render(Lang::Zh, &["n1"]),
+                // #171 T2：带 1 个占位符的 key（session_id 原样注入）。
+                Key::RpcDetailSessionNotFound => k.render(Lang::Zh, &["ghost"]),
                 _ => k.render(Lang::Zh, &[]),
             };
             assert_eq!(got, *want, "Key::{k:?} zh 面漂移（AC-10 冻结）");

@@ -100,6 +100,18 @@ impl SteerQueue {
     pub fn is_empty(&self) -> bool {
         self.steer.is_empty() && self.follow_up.is_empty()
     }
+
+    /// 高优先级臂深度(只读——GetState 快照用,#171 T2)。
+    #[must_use]
+    pub fn steer_len(&self) -> u32 {
+        self.steer.len().min(u32::MAX as usize) as u32
+    }
+
+    /// FIFO 臂深度(只读——GetState 快照用,#171 T2)。
+    #[must_use]
+    pub fn follow_up_len(&self) -> u32 {
+        self.follow_up.len().min(u32::MAX as usize) as u32
+    }
 }
 
 /// core 侧注入接缝(#171 AC-1):`AgentLoop` 可持的**steer 排水口**。

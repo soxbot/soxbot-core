@@ -38,6 +38,9 @@ message Envelope {
     RunSteer run_steer = 20; // 运行中插话（高优先级臂）
     RunFollowUp run_follow_up = 21; // 排队消息（FIFO 臂）
     QueueClear queue_clear = 22; // 清空两臂（幂等）
+    // #171 T2：状态读取族（自客户端预留位取 23~24；从未上过 wire ⇒ wire 兼容）。
+    GetState get_state = 23; // 会话状态快照请求
+    GetMessages get_messages = 24; // journal 消息分页请求
 
     // ── 服务端 → 客户端：30..40 ──
     HandshakeAck handshake_ack = 30;
@@ -62,12 +65,16 @@ message Envelope {
 
     // #171 T1：队列回执事件（自服务端预留位 43..49 取 43；从未上过 wire ⇒ wire 兼容）。
     QueueUpdated queue_updated = 43;
+    // #171 T2：状态快照应答（get_state 的响应体——请求-响应面，非事件流）。
+    StateSnapshot state_snapshot = 44;
+    // #171 T2：消息分页应答（get_messages 的响应体；next_cursor 游标语义见 client.proto）。
+    MessagePage message_page = 45;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
   reserved 2 to 9;    // `seq` 之后、请求区之前的预留位
-  reserved 23 to 29;  // 客户端方向预留位（20~22 已用于 #171 steer/队列族）
-  reserved 44 to 49;  // 服务端方向预留位（41/42 节点生命周期；43 队列回执 #171）
+  reserved 25 to 29;  // 客户端方向预留位（20~24 已用于 #171 steer/队列/状态族）
+  reserved 46 to 49;  // 服务端方向预留位（41/42 节点生命周期；43 队列回执；44/45 状态读取 #171）
   reserved 53 to 59;  // `agent.*` 之后的预留位
   reserved 60 to 99;  // 未来事件预留位
 }
@@ -84,4 +91,54 @@ message QueueUpdated {
   // 触发本次回执的操作（`steer` / `follow_up` / `clear`；诊断可读，机器判定以两深度为准）。
   string action = 4;
   reserved 5 to 15; // 扩展位
+}
+
+// ── #171 T2：状态读取族应答 ──
+
+// `get_state` 应答：会话元数据 + 最近 run 状态 + 队列深度。
+message StateSnapshot {
+  string session_id = 1;
+  // 会话标题（可空串）。
+  string title = 2;
+  // 会话状态（`active` / `archived`——wire 小写串；未知值集成方按 `active` 处理）。
+  string session_status = 3;
+  // 已落盘消息数（journal 元数据真值）。
+  uint64 message_count = 4;
+  // 最近 run 状态（`running` / `succeeded` / `failed` / `cancelled` / `interrupted`；无 run ⇒ 空串）。
+  string last_run_state = 5;
+  // 最近 run ID（无 run ⇒ 空串）。
+  string last_run_id = 6;
+  // steer 高优先级臂深度（T1 两臂队列）。
+  uint32 steer_depth = 7;
+  // follow_up FIFO 臂深度。
+  uint32 follow_up_depth = 8;
+  // 会话最近更新时间（Unix 毫秒）。
+  int64 updated_at_ms = 9;
+  reserved 10 to 15; // 扩展位
+}
+
+// `get_messages` 应答：一页 journal 消息（按 seq 升序）。
+message MessagePage {
+  string session_id = 1;
+  // 本页消息（seq 升序；⌀ = 无更多）。
+  repeated JournalMessage messages = 2;
+  // 游标：**本页末条 seq**（空页 ⇒ 与请求 `after_seq` 相同）。
+  uint64 next_cursor = 3;
+  // 请求的 `after_seq` 之后是否还有更多（收敛判定：false ⇒ 拉取完成）。
+  bool has_more = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// journal 消息行投影（`MessageRecord` 的 wire 形态；blocks 保留保序语义）。
+message JournalMessage {
+  uint64 seq = 1;
+  // 时间（Unix 毫秒）。
+  int64 ts_ms = 2;
+  // 角色（`user` / `assistant` / `tool` / `system`——wire 小写串）。
+  string role = 3;
+  // 文本（旧读者兼容面 = blocks 文本拼接；与 journal 行同源）。
+  string text = 4;
+  // 工具输出 provenance 标记（ADR-030 面；false ⇒ 省略）。
+  bool is_tool_output = 5;
+  reserved 6 to 15; // 扩展位
 }

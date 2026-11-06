@@ -57,6 +57,8 @@ pub const fn error_code_name(code: v1::ErrorCode) -> &'static str {
         v1::ErrorCode::ProtocolVersionMalformed => "PROTOCOL_VERSION_MALFORMED",
         v1::ErrorCode::ProtocolVersionMismatch => "PROTOCOL_VERSION_MISMATCH",
         v1::ErrorCode::Unsupported => "UNSUPPORTED",
+        // #171 T2：读取族 fail-closed（会话不存在；请求-响应面错误——非帧层，无 FrameError 对应）。
+        v1::ErrorCode::NotFound => "NOT_FOUND",
     }
 }
 
@@ -67,11 +69,11 @@ pub const fn error_code_name(code: v1::ErrorCode) -> &'static str {
 ///
 /// * `None`（线上字段**未设置**）⇒ 视为**协议错误**，语义等同 [`v1::ErrorCode::DecodeError`]；
 ///   **不得**按任何真实码处理 —— 特别是**不得**因 proto3 隐式 0 默认而被当作 `EMPTY_FRAME`；
-/// * `Some(raw)` 但 `raw ∉ {0..=6}`（未知取值）⇒ 同为协议错误（§4.2.2「无第三态」：i32 上的未知取值
+/// * `Some(raw)` 但 `raw ∉ {0..=7}`（未知取值）⇒ 同为协议错误（§4.2.2「无第三态」：i32 上的未知取值
 ///   不给第二语义）；
 /// * `Some(raw)` 合法 ⇒ 该真实码。
 ///
-/// 枚举本身仍为**闭合 7 值**（无 `UNSPECIFIED` 第三态，见 [`error_code_name`] 的穷尽 `match`）。
+/// 枚举闭合值随 #171 T2 扩至 8（+`NOT_FOUND`——请求-响应面；帧层双射面恰 7 不动）。
 #[must_use]
 pub fn resolve_error_code(code: Option<i32>) -> v1::ErrorCode {
     match code {
@@ -337,16 +339,18 @@ mod tests {
             v1::ErrorCode::Unsupported
         );
         //    未知取值（枚举外）⇒ 同样为协议错误，不给第二语义（§4.2.2「无第三态」）
-        assert_eq!(resolve_error_code(Some(7)), v1::ErrorCode::DecodeError);
+        //    （#171 T2 后枚举闭合值 0..=7；7 = NOT_FOUND 是**真实码**，8 起才算未知）
+        assert_eq!(resolve_error_code(Some(7)), v1::ErrorCode::NotFound);
+        assert_eq!(resolve_error_code(Some(8)), v1::ErrorCode::DecodeError);
         assert_eq!(resolve_error_code(Some(-1)), v1::ErrorCode::DecodeError);
         assert_eq!(
             resolve_error_code(Some(i32::MIN)),
             v1::ErrorCode::DecodeError
         );
 
-        // ⑤ 枚举仍**闭合 7 值**：D-1 未新增 `UNSPECIFIED`
-        assert!(!v1::ErrorCode::is_valid(7));
-        for raw in 0..=6 {
+        // ⑤ 枚举闭合值（D-1 未新增 `UNSPECIFIED`；#171 T2 扩至 8：+NOT_FOUND=7）
+        assert!(!v1::ErrorCode::is_valid(8));
+        for raw in 0..=7 {
             assert!(v1::ErrorCode::is_valid(raw), "{raw} 应为合法错误码");
         }
     }
