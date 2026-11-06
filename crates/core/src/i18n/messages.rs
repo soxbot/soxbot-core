@@ -2829,6 +2829,24 @@ catalog! { Key:
         en: "session not found: {}",
         ja: "セッションが見つかりません：{}"
     },
+    /// #171 T4：树操作失败（fork/import；载荷 = 存储层错误原文；wire 恒 zh）。
+    RpcDetailImportFailed = {
+        zh: "会话树操作失败：{}",
+        en: "session tree operation failed: {}",
+        ja: "セッションツリー操作に失敗しました：{}"
+    },
+    /// #171 T4：import 源路径为空（协议错误；wire 恒 zh）。
+    RpcDetailEmptyPath = {
+        zh: "导入源路径为空",
+        en: "import source path is empty",
+        ja: "インポート元パスが空です"
+    },
+    /// #171 T4：import 缺省标题（空 title ⇒ 服务端补——与 TUI 同缺省）。
+    RtImportDefaultTitle = {
+        zh: "导入会话",
+        en: "Imported Session",
+        ja: "インポートされたセッション"
+    },
     /// T5-G：AcceptDegraded 的降级 reason（`RpcDetail::DegradedReason` 渲染，wire 载荷恒 zh）。
     /// zh 面逐字节复刻原 `negotiate::degraded_reason`（AC-10 判据同 `t5e_...` 冻结表）。
     RpcDetailDegradedReason = {
@@ -4588,6 +4606,9 @@ mod tests {
             (Key::RpcDetailEmptyText, "排队消息正文为空"),
             (Key::RpcDetailMissingSession, "follow_up 缺少会话上下文（session_id 为空）"),
             (Key::RpcDetailSessionNotFound, "会话不存在：ghost"),
+            (Key::RpcDetailImportFailed, "会话树操作失败：boom"),
+            (Key::RpcDetailEmptyPath, "导入源路径为空"),
+            (Key::RtImportDefaultTitle, "导入会话"),
             (Key::RtRunStdinNotUtf8, "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）"),
             (Key::RtRunAttachUnsupported, "附件 x 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）"),
             (Key::RtRunNodeFailed, "节点 n1 失败"),
@@ -4599,8 +4620,9 @@ mod tests {
             let got = match *k {
                 Key::RtRunAttachUnsupported => k.render(Lang::Zh, &["x"]),
                 Key::RtRunNodeFailed => k.render(Lang::Zh, &["n1"]),
-                // #171 T2：带 1 个占位符的 key（session_id 原样注入）。
+                // #171 T2/T4：带 1 个占位符的 key（session_id / 错误原文注入）。
                 Key::RpcDetailSessionNotFound => k.render(Lang::Zh, &["ghost"]),
+                Key::RpcDetailImportFailed => k.render(Lang::Zh, &["boom"]),
                 _ => k.render(Lang::Zh, &[]),
             };
             assert_eq!(got, *want, "Key::{k:?} zh 面漂移（AC-10 冻结）");

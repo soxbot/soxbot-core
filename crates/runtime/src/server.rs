@@ -163,6 +163,13 @@ pub(crate) enum RpcDetail {
         /// 请求中的 session_id（原样）。
         session_id: String,
     },
+    /// #171 T4：树操作失败（fork/import；载荷 = 存储层错误原文——诊断可读）。
+    ImportFailed {
+        /// 失败原因（`SessionError` 渲染串）。
+        reason: String,
+    },
+    /// #171 T4：import 源路径为空（协议错误）。
+    EmptyPath,
 }
 
 impl RpcDetail {
@@ -193,6 +200,10 @@ impl RpcDetail {
             }
             Self::SessionNotFound { session_id } => Key::RpcDetailSessionNotFound
                 .render(soxbot_core::i18n::Lang::Zh, &[session_id.as_str()]),
+            Self::ImportFailed { reason } => {
+                Key::RpcDetailImportFailed.render(soxbot_core::i18n::Lang::Zh, &[reason.as_str()])
+            }
+            Self::EmptyPath => Key::RpcDetailEmptyPath.render(soxbot_core::i18n::Lang::Zh, &[]),
         }
     }
 }
@@ -323,6 +334,70 @@ pub fn route_request(
                 ),
             }
         }
+        // ── #171 T4：会话树操作族（AC-5）——与 TUI 斜杠命令同库同语义（store 直调）。
+        Some(envelope::Body::SessionFork(sf)) => {
+            // upto_seq None = /clone 全量；Some = 复制至该 seq（含）。
+            let result = sf
+                .upto_seq
+                .map_or_else(
+                    || store.fork_session(&sf.session_id, None),
+                    |upto| store.fork_session(&sf.session_id, Some(upto)),
+                );
+            match result {
+                Ok(meta) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(store, &meta))),
+                },
+                Err(_) => error_response(
+                    ErrorCode::NotFound,
+                    RpcDetail::SessionNotFound { session_id: sf.session_id.clone() }.zh(),
+                ),
+            }
+        }
+        Some(envelope::Body::SessionTree(st)) => {
+            match crate::state::tree_graph_for(store, &st.session_id) {
+                Some(g) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::TreeGraph(g)),
+                },
+                None => error_response(
+                    ErrorCode::NotFound,
+                    RpcDetail::SessionNotFound { session_id: st.session_id.clone() }.zh(),
+                ),
+            }
+        }
+        Some(envelope::Body::SessionImport(si)) => {
+            // 空路径 fail-loud（DecodeError——与 steer 空正文同型）；缺省标题与 TUI 同。
+            if si.path.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::EmptyPath.zh());
+            }
+            let title = if si.title.is_empty() {
+                // 缺省标题与 TUI 同缺省(i18n 文案表单一真源——#171 T4)。
+                soxbot_core::i18n::Key::RtImportDefaultTitle
+                    .render(soxbot_core::i18n::Lang::Zh, &[])
+            } else {
+                si.title.clone()
+            };
+            match store.import_journal(std::path::Path::new(&si.path), &title) {
+                Ok(meta) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(store, &meta))),
+                },
+                Err(e) => {
+                    // 路径不存在 ⇒ NOT_FOUND；journal 解析失败（撕裂/非法行）⇒ DECODE_ERROR
+                    //（fail-closed——与 import_journal 文件级校验语义分层一致）。
+                    let missing = matches!(
+                        &e,
+                        soxbot_core::session::SessionError::Io { .. }
+                    );
+                    let code = if missing { ErrorCode::NotFound } else { ErrorCode::DecodeError };
+                    error_response(
+                        code,
+                        RpcDetail::ImportFailed { reason: e.to_string() }.zh(),
+                    )
+                }
+            }
+        }
         // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
         // ★T5 交付（#101 AC-5）：cancel 路由——命中活动任务 ⇒ 回执（执行任务收到
         //   取消信号后释放 RunPermit ⇒ 活动数归零）；未知 id ⇒ 显式 Unsupported。
@@ -370,6 +445,8 @@ pub fn route_request(
             | envelope::Body::QueueUpdated(_)
             | envelope::Body::StateSnapshot(_)
             | envelope::Body::MessagePage(_)
+            | envelope::Body::SessionMetaInfo(_)
+            | envelope::Body::TreeGraph(_)
             | envelope::Body::AgentSpawned(_)
             | envelope::Body::AgentMessage(_)
             | envelope::Body::AgentCompleted(_),
@@ -1366,6 +1443,161 @@ mod tests {
     // ── #171 T2：状态读取族路由直测（AC-3）──
 
     use soxbot_protocol::v1::{GetMessages, GetState, MessagePage, StateSnapshot};
+
+    /// AC-5：SessionFork ⇒ `SessionMetaInfo`（新会话 id）；upto_seq 空 = /clone 全量语义。
+    #[test]
+    fn session_fork_routes_meta_and_not_found() {
+        let ts = test_store();
+        let meta = ts.create_session("源").expect("create");
+        for i in 0..3 {
+            ts.append_message(&meta.id, soxbot_core::session::model::Role::User, &format!("m{i}"))
+                .expect("append");
+        }
+        let mk = |upto: Option<u64>| Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionFork(soxbot_protocol::v1::SessionFork {
+                session_id: meta.id.clone(),
+                upto_seq: upto,
+            })),
+        };
+        // /clone 语义（upto 空）⇒ 全量 3 条。
+        let resp = route_request(
+            &mk(None),
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ts,
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => {
+                assert_ne!(info.session_id, meta.id, "新会话 id");
+                assert_eq!(info.message_count, 3, "全量复制");
+                assert!(info.title.contains("fork"), "标题沿用 + fork 后缀");
+            }
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        }
+        // upto=1 ⇒ 只复制 seq 1。
+        let resp2 = route_request(
+            &mk(Some(1)),
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ts,
+        );
+        match resp2.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => assert_eq!(info.message_count, 1),
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        }
+        // ghost ⇒ NOT_FOUND。
+        let ghost = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionFork(soxbot_protocol::v1::SessionFork {
+                session_id: "ghost".into(),
+                upto_seq: None,
+            })),
+        };
+        let resp3 = route_request(
+            &ghost,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ts,
+        );
+        match resp3.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
+            other => panic!("期望 Error(NOT_FOUND)，得到 {other:?}"),
+        }
+    }
+
+    /// AC-5：SessionTree ⇒ `TreeGraph`（与 TUI /tree 同源）；SessionImport 缺省标题。
+    #[test]
+    fn session_tree_and_import_routes() {
+        let ts = test_store();
+        let meta = ts.create_session("树源").expect("create");
+        ts.append_event(
+            &meta.id,
+            "node.finished",
+            serde_json::json!({"node_id": "n1", "ok": true}),
+        )
+        .expect("ev");
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionTree(soxbot_protocol::v1::SessionTree {
+                session_id: meta.id.clone(),
+            })),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ts,
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::TreeGraph(g) => {
+                assert_eq!(g.nodes.len(), 1);
+                assert_eq!(g.nodes[0].node_id, "n1");
+                assert!(g.nodes[0].ok);
+            }
+            other => panic!("期望 TreeGraph，得到 {other:?}"),
+        }
+        // import：空路径 ⇒ DECODE_ERROR。
+        let bad = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionImport(soxbot_protocol::v1::SessionImport {
+                path: String::new(),
+                title: String::new(),
+            })),
+        };
+        let resp2 = route_request(
+            &bad,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ts,
+        );
+        match resp2.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+        // import：不存在的路径 ⇒ NOT_FOUND（文件级校验 fail-closed）。
+        let ghost_path = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionImport(soxbot_protocol::v1::SessionImport {
+                path: "/nonexistent/soxbot-import-test.jsonl".into(),
+                title: String::new(),
+            })),
+        };
+        let resp3 = route_request(
+            &ghost_path,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ts,
+        );
+        match resp3.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
+            other => panic!("期望 Error(NOT_FOUND)，得到 {other:?}"),
+        }
+    }
 
     /// AC-3：GetState ⇒ `StateSnapshot`（快照面）；会话不存在 ⇒ `Error(NOT_FOUND)`。
     #[test]

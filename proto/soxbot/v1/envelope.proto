@@ -41,6 +41,10 @@ message Envelope {
     // #171 T2：状态读取族（自客户端预留位取 23~24；从未上过 wire ⇒ wire 兼容）。
     GetState get_state = 23; // 会话状态快照请求
     GetMessages get_messages = 24; // journal 消息分页请求
+    // #171 T4：会话树操作族（自客户端预留位取 25~27；从未上过 wire ⇒ wire 兼容）。
+    SessionFork session_fork = 25; // 派生/克隆会话
+    SessionTree session_tree = 26; // journal 事件树投影请求
+    SessionImport session_import = 27; // 外部 journal 导入
 
     // ── 服务端 → 客户端：30..40 ──
     HandshakeAck handshake_ack = 30;
@@ -69,12 +73,15 @@ message Envelope {
     StateSnapshot state_snapshot = 44;
     // #171 T2：消息分页应答（get_messages 的响应体；next_cursor 游标语义见 client.proto）。
     MessagePage message_page = 45;
+    // #171 T4：会话树操作应答（自服务端预留位取 46~47）。
+    SessionMetaInfo session_meta_info = 46; // fork/import 的应答体（新会话元数据）
+    TreeGraph tree_graph = 47; // session_tree 的应答体
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
   reserved 2 to 9;    // `seq` 之后、请求区之前的预留位
-  reserved 25 to 29;  // 客户端方向预留位（20~24 已用于 #171 steer/队列/状态族）
-  reserved 46 to 49;  // 服务端方向预留位（41/42 节点生命周期；43 队列回执；44/45 状态读取 #171）
+  reserved 28 to 29;  // 客户端方向预留位（20~27 已用于 #171 steer/队列/状态/树族）
+  reserved 48 to 49;  // 服务端方向预留位（41/42 节点生命周期；43 队列回执；44/45 状态；46/47 树操作）
   reserved 53 to 59;  // `agent.*` 之后的预留位
   reserved 60 to 99;  // 未来事件预留位
 }
@@ -141,4 +148,33 @@ message JournalMessage {
   // 工具输出 provenance 标记（ADR-030 面；false ⇒ 省略）。
   bool is_tool_output = 5;
   reserved 6 to 15; // 扩展位
+}
+
+// 会话元数据投影（`SessionMeta` 的 wire 形态；fork / import 的应答体）。
+message SessionMetaInfo {
+  string session_id = 1;
+  string title = 2;
+  // `active` / `archived`。
+  string session_status = 3;
+  int64 created_at_ms = 4;
+  int64 updated_at_ms = 5;
+  uint64 message_count = 6;
+  reserved 7 to 15; // 扩展位
+}
+
+// `session.tree` 应答：journal 事件只读投影（与 TUI `/tree` 同源——AC-5 一致性判据）。
+message TreeGraph {
+  string session_id = 1;
+  // node.finished 终态行（`✓ <node_id>` / `✗ <node_id>`；与 TUI 渲染同构）。
+  repeated TreeNode nodes = 2;
+  // 最近 run 终态（`run.finished` / `run.failed` / `run.cancelled`；无 ⇒ 空串）。
+  string last_run_event = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// 树节点行（node.finished 事件投影）。
+message TreeNode {
+  string node_id = 1;
+  bool ok = 2;
+  reserved 3 to 15; // 扩展位
 }

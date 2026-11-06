@@ -108,6 +108,62 @@ pub fn message_page_for(
     })
 }
 
+/// `SessionMeta` → wire 投影(fork / import 应答体;#171 T4)。
+///
+/// ★ fork / import 返回的 `dest_meta` 是 create_session 时的快照(message_count=0,
+/// 复制计数在之后的 DB UPDATE 里)——本投影**按 id 回读 DB 真值**,计数/时间不撒谎;
+/// 回读失败(理论不可达——刚创建)⇒ 退回传入 meta(不放大故障)。
+#[must_use]
+pub fn meta_to_wire(store: &SessionStore, meta: &soxbot_core::session::model::SessionMeta) -> v1::SessionMetaInfo {
+    let meta = store.get(&meta.id).map(|v| v.meta).unwrap_or_else(|_| meta.clone());
+    v1::SessionMetaInfo {
+        session_id: meta.id.clone(),
+        title: meta.title.clone(),
+        session_status: match meta.status {
+            soxbot_core::session::model::SessionStatus::Active => "active".into(),
+            soxbot_core::session::model::SessionStatus::Archived => "archived".into(),
+        },
+        created_at_ms: meta.created_at_ms,
+        updated_at_ms: meta.updated_at_ms,
+        message_count: meta.message_count,
+    }
+}
+
+/// `session.tree` 投影(会话不存在 ⇒ `None`;journal 打不开 ⇒ 同——读取面 fail-closed)。
+///
+/// 与 TUI `/tree` **同源同构**:node.finished 终态行 + 最近 run 终态
+///(`run.finished` / `run.failed` / `run.cancelled`)。
+#[must_use]
+pub fn tree_graph_for(store: &SessionStore, session_id: &str) -> Option<v1::TreeGraph> {
+    store.get(session_id).ok()?;
+    let j = soxbot_core::session::SessionJournal::open(store.journal_path(session_id)).ok()?;
+    let evs = j.events();
+    let nodes = evs
+        .iter()
+        .filter(|e| e.kind == "node.finished")
+        .map(|e| v1::TreeNode {
+            node_id: e
+                .payload
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string(),
+            ok: e.payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+        })
+        .collect();
+    let last_run_event = evs
+        .iter()
+        .rev()
+        .find(|e| matches!(e.kind.as_str(), "run.finished" | "run.failed" | "run.cancelled"))
+        .map(|e| e.kind.clone())
+        .unwrap_or_default();
+    Some(v1::TreeGraph {
+        session_id: session_id.to_string(),
+        nodes,
+        last_run_event,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +292,60 @@ mod tests {
         assert_eq!(role_to_wire(&Role::Assistant), "assistant");
         assert_eq!(role_to_wire(&Role::Tool), "tool");
         assert_eq!(role_to_wire(&Role::System), "system");
+    }
+
+    /// AC-5:tree 投影——node.finished 行 + 最近 run 终态(与 TUI /tree 同源)。
+    #[test]
+    fn tc_ac5_1_tree_graph_projection() {
+        let (_d, s) = store();
+        let meta = s.create_session("树").expect("create");
+        // 无事件 ⇒ 空树(非 None——会话存在)。
+        let empty = tree_graph_for(&s, &meta.id).expect("空树");
+        assert!(empty.nodes.is_empty());
+        assert_eq!(empty.last_run_event, "");
+        // 派发 node.finished ×2 + run 终态(经 append_event——journal 真值)。
+        s.append_event(
+            &meta.id,
+            "node.finished",
+            serde_json::json!({"node_id": "n1", "ok": true}),
+        )
+        .expect("ev1");
+        s.append_event(
+            &meta.id,
+            "node.finished",
+            serde_json::json!({"node_id": "n2", "ok": false}),
+        )
+        .expect("ev2");
+        s.append_event(&meta.id, "run.failed", serde_json::json!({"reason": "x"}))
+            .expect("ev3");
+        let g = tree_graph_for(&s, &meta.id).expect("树");
+        assert_eq!(g.nodes.len(), 2);
+        assert_eq!(g.nodes[0].node_id, "n1");
+        assert!(g.nodes[0].ok);
+        assert_eq!(g.nodes[1].node_id, "n2");
+        assert!(!g.nodes[1].ok);
+        assert_eq!(g.last_run_event, "run.failed");
+    }
+
+    /// AC-5:tree 目标会话不存在 ⇒ None(路由层转 NOT_FOUND)。
+    #[test]
+    fn tc_ac5_2_tree_missing_session_is_none() {
+        let (_d, s) = store();
+        assert!(tree_graph_for(&s, "ghost").is_none());
+    }
+
+    /// AC-5:meta_to_wire 投影字段逐一对齐(按 id 回读 DB 真值)。
+    #[test]
+    fn tc_ac5_3_meta_projection() {
+        let (_d, s) = store();
+        let meta = s.create_session("元数据").expect("create");
+        s.append_message(&meta.id, Role::User, "一条")
+            .expect("append");
+        let w = meta_to_wire(&s, &meta);
+        assert_eq!(w.session_id, meta.id);
+        assert_eq!(w.title, "元数据");
+        assert_eq!(w.session_status, "active");
+        assert_eq!(w.created_at_ms, meta.created_at_ms);
+        assert_eq!(w.message_count, 1, "回读 DB 真值(非快照 0)");
     }
 }

@@ -141,3 +141,36 @@ message GetMessages {
   uint32 limit = 3;
   reserved 4 to 15; // 扩展位
 }
+
+// ── #171 T4：会话树操作族（Epic #171 §4.2 / AC-5）──
+//
+// 语义钉板（与 TUI 斜杠命令**同库同语义**——journal 树一致性判据）：
+// * `session.fork` ⇒ `SessionStore::fork_session(id, upto)`（`upto` None = /clone 全量；
+//   有值 = 复制至该 seq 为止）；新会话 id 在应答 `SessionMetaInfo.id`；
+// * `session.tree` ⇒ journal 事件只读投影（node.* 终态 + run 终态——与 TUI `/tree` 同源）；
+// * `session.import` ⇒ `SessionStore::import_journal(path, title)`（文件级校验 fail-closed；
+//   解析失败 ⇒ `Error(DECODE_ERROR)`，路径不存在 ⇒ `Error(NOT_FOUND)`）。
+// 目标会话不存在 ⇒ `Error(NOT_FOUND)`（同读取族）。
+
+// `session.fork`：从既有会话派生新会话（`upto` 空 = /clone 全量语义）。
+message SessionFork {
+  string session_id = 1;
+  // 复制截止 seq（**含**；空 = 全量——`/clone` 语义）。
+  optional uint64 upto_seq = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `session.tree`：journal 事件树投影请求（只读）。
+message SessionTree {
+  string session_id = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// `session.import`：外部 journal 导入为新会话。
+message SessionImport {
+  // 源 journal 文件路径（**服务端可见路径**——daemon 同机语义）。
+  string path = 1;
+  // 新会话标题（空串 ⇒ 「导入会话」缺省——与 TUI 同缺省）。
+  string title = 2;
+  reserved 3 to 15; // 扩展位
+}
