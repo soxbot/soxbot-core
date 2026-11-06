@@ -68,6 +68,12 @@ pub struct AgentLoop<'a> {
     /// #168：技能库快照（渐进披露的第二层：层 4 只列索引，`skill` 工具按需读全文）。
     /// 与系统提示层 4 **同源**（同一个 `SkillLibrary`）⇒ 索引与加载面结构上一致。
     pub skills: Option<&'a [crate::prompt::Skill]>,
+    /// #171 T1（AC-1）：steer 排水接缝（**闭包解耦**——core 不依赖 runtime）。
+    /// 每轮开始（`bg_registry` 消费之后、请求组装之前）调用；返回的本轮待注入插话
+    /// 依序追加为 `Role::User` 消息（**is_tool_output = false**——插话是用户输入，
+    /// 不是工具输出，wire 不包 provenance 边界），并逐条派发 [`RunEvent::SteerInjected`]。
+    /// `None` = 未配置 = 现状（字节级不变）。
+    pub steer_source: Option<&'a dyn Fn() -> Vec<String>>,
     /// #169 T4-E（AC-7）：本轮**生效语言**——工具错误回传模型时按它取词。
     ///
     /// 缺省 [`crate::i18n::Lang::Zh`]（`new` 不传 ⇒ 与迁移前逐字节一致）；生产路径经
@@ -129,6 +135,7 @@ impl<'a> AgentLoop<'a> {
             retry_backoff: &RETRY_BACKOFF,
             bg_registry: None,
             skills: None,
+            steer_source: None,
             lang: crate::i18n::Lang::Zh,
         }
     }
@@ -268,8 +275,7 @@ impl<'a> AgentLoop<'a> {
             on_event(&RunEvent::RoundStarted(rounds));
             // ADR-031 D2：后台任务完成注入（非重试轮；Role::User + is_tool_output=true）。
             // 重试轮跳过（重试属于同一逻辑请求，不注入新 task.finished）。
-            if !is_retry_pass && let Some(bg) = self.bg_registry {
-                while let Some(finished) = bg.try_recv_finished() {
+            if !is_retry_pass && let Some(bg) = self.bg_registry {                while let Some(finished) = bg.try_recv_finished() {
                     on_event(&RunEvent::BackgroundTaskFinished {
                         task_id: finished.task_id.clone(),
                         exit_code: finished.exit_code,
@@ -287,6 +293,17 @@ impl<'a> AgentLoop<'a> {
                     for (task_id, command) in bg.try_promote() {
                         on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
                     }
+                }
+            }
+            // #171 T1（AC-1）：steer 排水（非重试轮；bg 注入之后、请求组装之前）。
+            // 插话 = Role::User（is_tool_output=false——用户输入，非工具输出）；
+            // 逐条派发 SteerInjected（journal 由既有 on_event_journal 链落盘 ⇒ provenance 留痕）。
+            if !is_retry_pass
+                && let Some(source) = self.steer_source
+            {
+                for text in source() {
+                    on_event(&RunEvent::SteerInjected { text: text.clone() });
+                    messages.push(ChatMessage::new(Role::User, text));
                 }
             }
             // #152 T3：重试重发不重复上报 Usage（不算新轮）。
@@ -1090,10 +1107,110 @@ mod tests {
         );
     }
 
+    /// #171 T1（AC-1）：steer 注入——排水接缝每轮调用；注入消息 = `Role::User`
+    /// （is_tool_output=false）**置于本轮请求尾部**；逐条派发 `SteerInjected`；
+    /// 未配置 ⇒ 字节级不变（既有用例全绿即证）。
+    #[test]
+    fn steer_source_drains_into_next_request() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 两轮脚本：第一轮回工具调用前的文本，第二轮回文本（期间 steer 到达）。
+        let transport = ScriptedTransport::new(vec![
+            format!("{}{}", sse_content("第一轮"), sse_done("stop")),
+            format!("{}{}", sse_content("第二轮"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        // 可编程 steer 源：第一轮供 2 条，之后为空（排水一次即空）。
+        let pending: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![
+            "插话甲".into(),
+            "插话乙".into(),
+        ]);
+        let source = || {
+            let mut p = pending.lock().expect("锁");
+            std::mem::take(&mut *p)
+        };
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.steer_source = Some(&source);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("目标", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        // 事件面：两条 SteerInjected（在第一轮 RoundStarted 之后）。
+        let ev = collector.events();
+        let injected: Vec<&String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::SteerInjected { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(injected.len(), 2, "两条插话各派发一次事件");
+        assert_eq!(*injected[0], "插话甲");
+        assert_eq!(*injected[1], "插话乙");
+        // 请求面：第一轮请求（第 0 个 seen）应含两条 User 插话（goal 之后、is_tool_output=false）。
+        let seen = transport.seen.lock().expect("seen");
+        let first = &seen[0];
+        let user_texts: Vec<&str> = first
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User && !m.is_tool_output)
+            .map(|m| m.text_ref())
+            .collect();
+        assert!(
+            user_texts.contains(&"插话甲") && user_texts.contains(&"插话乙"),
+            "第一轮请求须含两条插话：{user_texts:?}"
+        );
+    }
+
+    /// #171 T1（AC-1 负面）：steer 源为空 ⇒ 零注入、零事件（现状路径不变）。
+    #[test]
+    fn steer_source_empty_is_noop() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let source = || Vec::new();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.steer_source = Some(&source);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("目标", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert!(
+            !collector
+                .events()
+                .iter()
+                .any(|e| matches!(e, RunEvent::SteerInjected { .. })),
+            "空源零事件"
+        );
+    }
+
     /// ADR-031 D2：后台任务完成注入——非重试轮 try_recv → 注入 task.finished（Role::User + is_tool_output=true）。
     #[test]
-    fn adr031_bg_task_finished_injected() {
-        let (_d, sandbox) = fixture();
+    fn adr031_bg_task_finished_injected() {        let (_d, sandbox) = fixture();
         let model = sel();
         let transport =
             ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);

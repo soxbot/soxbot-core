@@ -1729,6 +1729,12 @@ catalog! { Key:
         en: "📦 compacted ({}→{} tokens, {} messages kept)",
         ja: "📦 圧縮しました（{}→{} token、{} 件を保持）"
     },
+    /// #171 T1：steer 插话注入提示行（`tui_bridge`）：`↪ 插话已注入下一轮：{}`。
+    TuiSteerInjected = {
+        zh: "↪ 插话已注入下一轮：{}",
+        en: "↪ steer injected into next round: {}",
+        ja: "↪ ステアを次ラウンドに注入しました：{}"
+    },
     /// 异步压缩完成行（`tui_session`）：`✔ 上下文已压缩（…，耗时 {} token）`。
     CompactDoneDetailed = {
         zh: "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",
@@ -2804,6 +2810,18 @@ catalog! { Key:
         zh: "空帧",
         en: "empty frame",
         ja: "空のフレームです"
+    },
+    /// #171 T1：steer/follow_up 正文为空（`RpcDetail::EmptyText`，wire 恒 zh）。
+    RpcDetailEmptyText = {
+        zh: "排队消息正文为空",
+        en: "queued message text is empty",
+        ja: "キューイングされたメッセージの本文が空です"
+    },
+    /// #171 T1：follow_up 缺会话上下文（`RpcDetail::MissingSession`，wire 恒 zh）。
+    RpcDetailMissingSession = {
+        zh: "follow_up 缺少会话上下文（session_id 为空）",
+        en: "follow_up is missing session context (session_id is empty)",
+        ja: "follow_up にセッションコンテキストがありません（session_id が空です）"
     },
     /// T5-G：AcceptDegraded 的降级 reason（`RpcDetail::DegradedReason` 渲染，wire 载荷恒 zh）。
     /// zh 面逐字节复刻原 `negotiate::degraded_reason`（AC-10 判据同 `t5e_...` 冻结表）。
@@ -4561,6 +4579,8 @@ mod tests {
             (Key::RpcDetailFirstFrameNotHandshake, "首帧必须是 handshake"),
             (Key::RpcDetailServerFrameAsRequest, "服务端方向的消息不得作为请求发送"),
             (Key::RpcDetailEmptyFrame, "空帧"),
+            (Key::RpcDetailEmptyText, "排队消息正文为空"),
+            (Key::RpcDetailMissingSession, "follow_up 缺少会话上下文（session_id 为空）"),
             (Key::RtRunStdinNotUtf8, "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）"),
             (Key::RtRunAttachUnsupported, "附件 x 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）"),
             (Key::RtRunNodeFailed, "节点 n1 失败"),

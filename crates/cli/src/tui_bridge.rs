@@ -122,6 +122,11 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 command: command.clone(),
             })
         }
+        // #171 T1：steer 插话注入——Push 提示行（插话正文随模型响应自然呈现；
+        // 提示行让用户知道"这条插话已在下一轮生效"）。
+        RunEvent::SteerInjected { text } => UiAction::Push(
+            Key::TuiSteerInjected.render(crate::tui_style::lang(), &[text]),
+        ),
         // ADR-032：压缩完成事件——Push 提示行（M3 footer 接入；M1 先提示）。
         // #169 T4：文案入表（数字载荷原样）；与 `tui_session` 的异步压缩行**同链**
         // （§23.2：同一链必须一起翻，否则只翻一半）。

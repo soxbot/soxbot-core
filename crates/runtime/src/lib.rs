@@ -28,6 +28,8 @@ pub mod run;
 pub use graph::{GraphError, RunGraph};
 pub use run::ApprovalPolicy;
 pub mod server;
+/// #171 T1:steer / follow_up 两臂队列(高优先级臂 + FIFO 臂;契约钉板见模块文档)。
+pub mod steer;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

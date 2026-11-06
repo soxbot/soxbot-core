@@ -82,3 +82,37 @@ message EventsResume {
   uint64 since_seq = 1;
   reserved 2 to 15; // 扩展位
 }
+
+// ── #171 T1：steer / follow_up / 队列族（Epic #171 §4.2）──
+//
+// 语义钉板（Issue #171 §4.4，实现须逐条对齐）：
+// * `run.steer`：**高优先级臂**——run 进行中收到 ⇒ 注入当前 run 的下一个模型请求之前
+//   （ADR-031 `bg_registry` 同型注入点）；run 不存在/已结束 ⇒ **转 follow_up 语义**（排队，
+//   不报错——契约钉死，见 Issue #171 §4.4）；
+// * `run.follow_up`：**FIFO 臂**——run 结束后由宿主循环以 follow_up 队首开启下一 run；
+// * `queue.clear`：清空两臂；**空队列 clear 合法**（幂等），回执 `QueueUpdated`。
+// 两臂全部落 journal（steer 来源标注 = ADR-030 provenance 面，#171 AC-1）。
+
+// `run.steer`：运行中插话（高优先级臂）。
+message RunSteer {
+  // 目标 run（空串 ⇒ 当前活动 run；无活动 run ⇒ 按 follow_up 排队）。
+  string run_id = 1;
+  // 插话正文（自然语言；落 journal 时带 steer 来源标注）。
+  string text = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `run.follow_up`：排队消息（FIFO 臂；run 结束后作为下一 run 的 goal）。
+message RunFollowUp {
+  // 关联会话（排队归属；空串 = 无会话上下文，宿主侧拒绝）。
+  string session_id = 1;
+  string text = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `queue.clear`：清空 steer / follow_up 两臂（幂等；空队列合法）。
+message QueueClear {
+  // 空串 ⇒ 全部队列。
+  string session_id = 1;
+  reserved 2 to 15; // 扩展位
+}

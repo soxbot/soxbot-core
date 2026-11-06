@@ -62,6 +62,9 @@ pub enum RunEvent {
     },
     /// ADR-031：后台任务被孤儿化（Run 结束时未完成 ⇒ run() 清理阶段 kill + report）。
     BackgroundTaskOrphaned { task_id: String, command: String },
+    /// #171 T1（AC-1）：steer 插话注入（运行中收到 RPC steer ⇒ 下一模型请求前）。
+    /// `text` = 插话正文；journal 由 on_event 链落盘（provenance 留痕——ADR-030 面）。
+    SteerInjected { text: String },
     /// 用量上报（AC-12 数据源）。
     ///
     /// - `used`：累计用量（**provider 真值优先**，无真值 ⇒ 轮首估算诚实回落，见 `run.rs`）。

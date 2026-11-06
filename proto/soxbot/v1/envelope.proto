@@ -33,6 +33,11 @@ message Envelope {
     ApprovalAnswer approval_answer = 17;
     DebugTasks debug_tasks = 18; // 活动任务计数
     EventsResume events_resume = 19; // 预留 ④：M1a 收到即回 `UNSUPPORTED`
+    // #171 T1：steer / follow_up / 队列族（自客户端预留位 20..29 取 20~22；
+    // 20..29 从未上过 wire ⇒ 重分配 wire 兼容，修订登记于此）。
+    RunSteer run_steer = 20; // 运行中插话（高优先级臂）
+    RunFollowUp run_follow_up = 21; // 排队消息（FIFO 臂）
+    QueueClear queue_clear = 22; // 清空两臂（幂等）
 
     // ── 服务端 → 客户端：30..40 ──
     HandshakeAck handshake_ack = 30;
@@ -54,12 +59,29 @@ message Envelope {
     AgentSpawned agent_spawned = 50;
     AgentMessage agent_message = 51;
     AgentCompleted agent_completed = 52;
+
+    // #171 T1：队列回执事件（自服务端预留位 43..49 取 43；从未上过 wire ⇒ wire 兼容）。
+    QueueUpdated queue_updated = 43;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
   reserved 2 to 9;    // `seq` 之后、请求区之前的预留位
-  reserved 20 to 29;  // 客户端方向预留位
-  reserved 43 to 49;  // 服务端方向预留位（41/42 已用于节点生命周期）
+  reserved 23 to 29;  // 客户端方向预留位（20~22 已用于 #171 steer/队列族）
+  reserved 44 to 49;  // 服务端方向预留位（41/42 节点生命周期；43 队列回执 #171）
   reserved 53 to 59;  // `agent.*` 之后的预留位
   reserved 60 to 99;  // 未来事件预留位
+}
+
+// #171 T1：队列状态回执（`run.steer` / `run.follow_up` / `queue.clear` 的 ack；
+// 走既有事件流——集成方按 seq 单调消费）。
+message QueueUpdated {
+  // 队列归属会话（steer 排队回落 follow_up 臂时 = 关联会话）。
+  string session_id = 1;
+  // 高优先级臂深度（steer 待注入数）。
+  uint32 steer_depth = 2;
+  // FIFO 臂深度（follow_up 待消费数）。
+  uint32 follow_up_depth = 3;
+  // 触发本次回执的操作（`steer` / `follow_up` / `clear`；诊断可读，机器判定以两深度为准）。
+  string action = 4;
+  reserved 5 to 15; // 扩展位
 }

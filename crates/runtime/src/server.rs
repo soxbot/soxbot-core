@@ -154,6 +154,10 @@ pub(crate) enum RpcDetail {
     ServerFrameAsRequest,
     /// 空帧。
     EmptyFrame,
+    /// #171 T1：steer/follow_up 正文为空（协议错误——排队零字文本无语义）。
+    EmptyText,
+    /// #171 T1：follow_up 缺会话上下文（`session_id` 空串——排队归属不明）。
+    MissingSession,
 }
 
 impl RpcDetail {
@@ -178,6 +182,10 @@ impl RpcDetail {
                 Key::RpcDetailServerFrameAsRequest.render(soxbot_core::i18n::Lang::Zh, &[])
             }
             Self::EmptyFrame => Key::RpcDetailEmptyFrame.render(soxbot_core::i18n::Lang::Zh, &[]),
+            Self::EmptyText => Key::RpcDetailEmptyText.render(soxbot_core::i18n::Lang::Zh, &[]),
+            Self::MissingSession => {
+                Key::RpcDetailMissingSession.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
         }
     }
 }
@@ -203,12 +211,20 @@ fn error_response(code: ErrorCode, message: impl Into<String>) -> Envelope {
 /// 请求路由的**纯函数**（T2 只实现 `DebugTasks`；其余显式 `UNSUPPORTED`）。
 ///
 /// `active` / `queued` 来自 [`RunGate`]（AC-2/AC-11 的机械判定依据）。
+/// `steer` / `bus` / `active_run` 为 #171 T1 注入：
+/// * `steer`：两臂队列（steer 高优先级臂 + follow_up FIFO 臂）；
+/// * `bus`：`QueueUpdated` 回执发布（走既有事件流——多客户端按 seq 消费）；
+/// * `active_run`：run 存活判定（`Some`= steer 落高优先级臂；`None` = **回落 follow_up 臂**，
+///   契约钉板 Issue #171 §4.4——不报错）。
 #[must_use]
 pub fn route_request(
     req: &Envelope,
     _active: usize,
     _queued: usize,
     cancel: &CancelRegistry,
+    steer: &mut crate::steer::SteerQueue,
+    bus: &EventBus,
+    active_run: Option<&str>,
 ) -> Envelope {
     match req.body.as_ref() {
         // ★T2 交付：活动/排队任务数（AC-2/AC-11 机械判定；Epic「→ debug.tasks」）。
@@ -218,6 +234,54 @@ pub fn route_request(
                 run_id: run_id.clone(),
             })),
         },
+        // ── #171 T1：steer / follow_up / 队列族（AC-1/AC-2）──
+        // 回执双路径：请求方收**同步 ack**（请求-响应面）；`QueueUpdated` 另行走**事件流**
+        // （bus.publish，多客户端可观测——seq 单调）。
+        Some(envelope::Body::RunSteer(rs)) => {
+            // 空正文 fail-loud（DecodeError——与既有协议错误判例同型）。
+            if rs.text.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::EmptyText.zh());
+            }
+            // 回落语义（契约钉板）：无活动 run ⇒ 落 follow_up 臂（不报错）；
+            // 有活动 run 且 id 匹配（或未指定 id）⇒ 落高优先级臂。
+            let falls_back = !rs.run_id.is_empty() && active_run.is_none_or(|id| id != rs.run_id);
+            if falls_back {
+                steer.push_follow_up(crate::steer::QueuedMessage {
+                    session_id: String::new(),
+                    text: rs.text.clone(),
+                });
+            } else {
+                steer.push_steer(crate::steer::QueuedMessage {
+                    session_id: String::new(),
+                    text: rs.text.clone(),
+                });
+            }
+            queue_ack(steer, bus, "steer")
+        }
+        Some(envelope::Body::RunFollowUp(fu)) => {
+            if fu.text.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::EmptyText.zh());
+            }
+            if fu.session_id.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::MissingSession.zh());
+            }
+            steer.push_follow_up(crate::steer::QueuedMessage {
+                session_id: fu.session_id.clone(),
+                text: fu.text.clone(),
+            });
+            queue_ack(steer, bus, "follow_up")
+        }
+        Some(envelope::Body::QueueClear(qc)) => {
+            let _ = steer.clear(); // 幂等：空队列 clear 合法（契约钉板）。
+            let mut ack = queue_ack(steer, bus, "clear");
+            // QueueClear 的回执回带请求方会话（steer 族唯一有显式会话入参的操作）。
+            if let Some(envelope::Body::QueueUpdated(qu)) = ack.body.as_mut()
+                && !qc.session_id.is_empty()
+            {
+                qu.session_id = qc.session_id.clone();
+            }
+            ack
+        }
         // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
         // ★T5 交付（#101 AC-5）：cancel 路由——命中活动任务 ⇒ 回执（执行任务收到
         //   取消信号后释放 RunPermit ⇒ 活动数归零）；未知 id ⇒ 显式 Unsupported。
@@ -262,11 +326,42 @@ pub fn route_request(
             | envelope::Body::Warning(_)
             | envelope::Body::NodeStarted(_)
             | envelope::Body::NodeFinished(_)
+            | envelope::Body::QueueUpdated(_)
             | envelope::Body::AgentSpawned(_)
             | envelope::Body::AgentMessage(_)
             | envelope::Body::AgentCompleted(_),
         ) => error_response(ErrorCode::DecodeError, RpcDetail::ServerFrameAsRequest.zh()),
         None => error_response(ErrorCode::EmptyFrame, RpcDetail::EmptyFrame.zh()),
+    }
+}
+
+/// #171 T1：队列操作收尾——发布 `QueueUpdated` 事件（事件流）并返回**同步 ack 帧**。
+fn queue_ack(
+    steer: &crate::steer::SteerQueue,
+    bus: &EventBus,
+    action: &'static str,
+) -> Envelope {
+    let snap = steer.snapshot(String::new(), action);
+    let event = Envelope {
+        seq: 0,
+        body: Some(envelope::Body::QueueUpdated(soxbot_protocol::v1::QueueUpdated {
+            session_id: snap.session_id.clone(),
+            steer_depth: snap.steer_depth,
+            follow_up_depth: snap.follow_up_depth,
+            action: action.to_string(),
+        })),
+    };
+    // 事件流回执（多客户端可观测）；发布失败不阻断 ack（事件面尽力而为——
+    // 请求方以同步 ack 为准；与 send 失败只影响该客户端的 AC-11 判例同向）。
+    let _ = bus.publish(event);
+    Envelope {
+        seq: 0,
+        body: Some(envelope::Body::QueueUpdated(soxbot_protocol::v1::QueueUpdated {
+            session_id: snap.session_id,
+            steer_depth: snap.steer_depth,
+            follow_up_depth: snap.follow_up_depth,
+            action: action.to_string(),
+        })),
     }
 }
 
@@ -281,7 +376,8 @@ pub async fn serve_connection<S>(
     server: &ServerEndpoint,
     gate: &RunGate,
     cancel: &CancelRegistry,
-    _bus: &EventBus,
+    bus: &EventBus,
+    steer: &std::sync::Mutex<crate::steer::SteerQueue>,
 ) -> Result<Negotiation, RuntimeError>
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
@@ -340,7 +436,22 @@ where
             Some(f) => f,
             None => break, // 对端正常关闭（EOF）。
         };
-        let resp = route_request(&req, gate.active_tasks(), gate.queued_tasks(), cancel);
+        // #171 T1：steer 路由需要 run 存活判定——daemon run 驱动（T12/T5）尚未接线
+        // 活动注册表，此阶段恒 `None` ⇒ steer 一律落 follow_up 臂（回落语义，契约钉板）；
+        // active registry（#171 T5）就位后由 `active_run()` 替换。
+        let active_run: Option<String> = None;
+        let resp = {
+            let mut q = steer.lock().expect("steer 队列锁");
+            route_request(
+                &req,
+                gate.active_tasks(),
+                gate.queued_tasks(),
+                cancel,
+                &mut q,
+                bus,
+                active_run.as_deref(),
+            )
+        };
         write_frame(stream, &resp).await?;
     }
     Ok(negotiation)
@@ -432,6 +543,8 @@ pub async fn serve_until(
     bus: Arc<EventBus>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), RuntimeError> {
+    // #171 T1：两臂队列（daemon 级共享——跨连接入队，run 驱动侧排水；T5 承接 run 循环接线）。
+    let steer = Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
     let socket_path = socket_path.into();
     let listener = UnixListener::bind(&socket_path)
         .map_err(|e| RuntimeError::io(IoOp::BindUnixSocket, &socket_path, e))?;
@@ -448,13 +561,14 @@ pub async fn serve_until(
                 let gate = Arc::clone(&gate);
                 let cancel = Arc::clone(&cancel);
                 let bus = Arc::clone(&bus);
+                let steer = Arc::clone(&steer);
                 let _shutdown = shutdown.clone();
                 tokio::spawn(async move {
                     let mut stream = stream;
                     // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
                     //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
                     //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus)
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer)
                         .await;
                 });
             }
@@ -472,6 +586,21 @@ mod tests {
 
     fn server() -> ServerEndpoint {
         ServerEndpoint::released("rt-test", vec!["protocol.v1".into(), "session".into()])
+    }
+
+    /// #171 T1：测试用空队列（每调用独立实例——测试间天然隔离）。
+    fn steer() -> std::sync::Mutex<crate::steer::SteerQueue> {
+        std::sync::Mutex::new(crate::steer::SteerQueue::new())
+    }
+
+    /// #171 T1：`route_request` 直测辅助（E0716——临时值须绑定到局部）。
+    fn q() -> crate::steer::SteerQueue {
+        crate::steer::SteerQueue::new()
+    }
+
+    /// #171 T1：`route_request` 直测辅助（bus 实例——同上）。
+    fn bus_for_route_test() -> EventBus {
+        EventBus::new()
     }
 
     fn handshake_frame(version: &str) -> Envelope {
@@ -559,7 +688,7 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816").endpoint();
         let task = tokio::spawn(async move {
-            serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus).await
+            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q).await }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
@@ -610,7 +739,7 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816b").endpoint();
         let task = tokio::spawn(async move {
-            serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus).await
+            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q).await }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
@@ -681,7 +810,8 @@ mod tests {
         let bus = EventBus::new();
         let cancel = CancelRegistry::new();
         let endpoint = identity.endpoint();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus);
+        let q = steer();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q);
         // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
         client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
         client.write_all(b"abc").await.expect("写半截 payload");
@@ -712,7 +842,8 @@ mod tests {
         let bus = EventBus::new();
         let cancel = CancelRegistry::new();
         let endpoint = identity.endpoint();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus);
+        let q = steer();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q);
         drop(client); // 一字节不发即断 ⇒ 握手阶段 EOF
         let err = server_fut.await.expect_err("静默断开必须失败");
         assert!(
@@ -734,7 +865,8 @@ mod tests {
         let bus = EventBus::new();
         let cancel = CancelRegistry::new();
         let endpoint = identity.endpoint();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus);
+        let q = steer();
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q);
         // 首帧直接发 SessionCreate（非 Handshake）。
         let frame = Envelope {
             seq: 0,
@@ -883,7 +1015,7 @@ mod tests {
                 run_id: String::new(),
             })),
         };
-        let resp = route_request(&req, 3, 1, &CancelRegistry::new());
+        let resp = route_request(&req, 3, 1, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None);
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, ""),
             other => panic!("期望 DebugTasks，得到 {other:?}"),
@@ -897,7 +1029,7 @@ mod tests {
             seq: 0,
             body: Some(envelope::Body::RunStart(Default::default())),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None);
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -917,7 +1049,7 @@ mod tests {
                 run_id: "run-live".into(),
             })),
         };
-        let resp = route_request(&req, 1, 0, &registry);
+        let resp = route_request(&req, 1, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None);
         match resp.body.expect("有 body") {
             envelope::Body::RunCancel(rc) => assert_eq!(rc.run_id, "run-live"),
             other => panic!("期望 RunCancel 回执，得到 {other:?}"),
@@ -929,7 +1061,7 @@ mod tests {
                 run_id: "run-ghost".into(),
             })),
         };
-        let resp2 = route_request(&miss, 0, 0, &registry);
+        let resp2 = route_request(&miss, 0, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None);
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -947,7 +1079,7 @@ mod tests {
                 message: "x".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None);
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
@@ -964,9 +1096,197 @@ mod tests {
             0,
             0,
             &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::EmptyFrame as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    // ── #171 T1：steer / follow_up / 队列族路由直测（AC-1/AC-2 路由半边）──
+
+    use soxbot_protocol::v1::{QueueClear, QueueUpdated, RunFollowUp, RunSteer};
+
+    /// AC-1：run 存活 ⇒ steer 落**高优先级臂**；ack = `QueueUpdated`（action=steer）；
+    /// 事件流同步可见（bus.publish 双路径）。
+    #[test]
+    fn steer_routes_to_high_priority_arm_when_run_active() {
+        let mut q = crate::steer::SteerQueue::new();
+        let bus = EventBus::new();
+        let mut rx = bus.attach();
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunSteer(RunSteer {
+                run_id: "run-1".into(),
+                text: "先看下测试结果".into(),
+            })),
+        };
+        let resp = route_request(&req, 1, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"));
+        match resp.body.expect("有 body") {
+            envelope::Body::QueueUpdated(qu) => {
+                assert_eq!(qu.action, "steer");
+                assert_eq!(qu.steer_depth, 1, "落高优先级臂");
+                assert_eq!(qu.follow_up_depth, 0);
+            }
+            other => panic!("期望 QueueUpdated，得到 {other:?}"),
+        }
+        // 事件流回执同步可见（多客户端可观测——AC-11 面）。
+        let ev = rx.try_recv().expect("事件流回执");
+        match ev.body.expect("有 body") {
+            envelope::Body::QueueUpdated(qu) => assert_eq!(qu.steer_depth, 1),
+            other => panic!("期望事件流 QueueUpdated，得到 {other:?}"),
+        }
+        // 注入面：steer 排水取到该条。
+        assert_eq!(q.pop_next().expect("有排队").text, "先看下测试结果");
+    }
+
+    /// AC-1（回落钉板）：run 不存在 ⇒ steer **转 follow_up 臂**（不报错；深度可判定落点）。
+    #[test]
+    fn steer_falls_back_to_follow_up_when_run_gone() {
+        let mut q = crate::steer::SteerQueue::new();
+        let bus = EventBus::new();
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunSteer(RunSteer {
+                run_id: "run-ghost".into(),
+                text: "补充一点".into(),
+            })),
+        };
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None);
+        match resp.body.expect("有 body") {
+            envelope::Body::QueueUpdated(qu) => {
+                assert_eq!(qu.steer_depth, 0, "高优先级臂空——已回落");
+                assert_eq!(qu.follow_up_depth, 1, "落 follow_up 臂（契约钉板不报错）");
+            }
+            other => panic!("期望 QueueUpdated，得到 {other:?}"),
+        }
+        assert_eq!(q.pop_next().expect("有排队").text, "补充一点");
+    }
+
+    /// AC-1：steer 空正文 ⇒ `DECODE_ERROR`（fail-loud——零字插话无语义）。
+    #[test]
+    fn steer_empty_text_is_protocol_error() {
+        let mut q = crate::steer::SteerQueue::new();
+        let bus = EventBus::new();
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunSteer(RunSteer {
+                run_id: String::new(),
+                text: String::new(),
+            })),
+        };
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"));
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+        assert!(q.is_empty(), "拒绝路径零入队");
+    }
+
+    /// AC-2：follow_up FIFO 排队 + 空会话 fail-loud。
+    #[test]
+    fn follow_up_queues_fifo_and_rejects_empty_session() {
+        let mut q = crate::steer::SteerQueue::new();
+        let bus = EventBus::new();
+        let mk = |text: &str| Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunFollowUp(RunFollowUp {
+                session_id: "s1".into(),
+                text: text.into(),
+            })),
+        };
+        let r1 = route_request(&mk("a"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None);
+        let r2 = route_request(&mk("b"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None);
+        for (r, want) in [(&r1, 1u32), (&r2, 2u32)] {
+            match r.body.as_ref().expect("有 body") {
+                envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, want),
+                other => panic!("期望 QueueUpdated，得到 {other:?}"),
+            }
+        }
+        // FIFO 出队序。
+        assert_eq!(q.pop_next().expect("有排队").text, "a");
+        assert_eq!(q.pop_next().expect("有排队").text, "b");
+        // 空 session ⇒ DECODE_ERROR。
+        let bad = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunFollowUp(RunFollowUp {
+                session_id: String::new(),
+                text: "x".into(),
+            })),
+        };
+        let resp = route_request(&bad, 0, 0, &CancelRegistry::new(), &mut q, &bus, None);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    /// AC-2：clear 幂等（空队列合法）+ 全清两臂；QueueClear 的回执回带请求方会话。
+    #[test]
+    fn queue_clear_is_idempotent_and_clears_both_arms() {
+        let mut q = crate::steer::SteerQueue::new();
+        let bus = EventBus::new();
+        q.push_steer(crate::steer::QueuedMessage {
+            session_id: String::new(),
+            text: "s".into(),
+        });
+        q.push_follow_up(crate::steer::QueuedMessage {
+            session_id: "s1".into(),
+            text: "f".into(),
+        });
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::QueueClear(QueueClear {
+                session_id: "s1".into(),
+            })),
+        };
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None);
+        match resp.body.expect("有 body") {
+            envelope::Body::QueueUpdated(qu) => {
+                assert_eq!(qu.action, "clear");
+                assert_eq!(qu.session_id, "s1", "回执回带请求方会话");
+                assert_eq!(qu.steer_depth, 0);
+                assert_eq!(qu.follow_up_depth, 0);
+            }
+            other => panic!("期望 QueueUpdated，得到 {other:?}"),
+        }
+        assert!(q.is_empty());
+        // 空队列再 clear：幂等（零深度回执，不报错）。
+        let resp2 = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None);
+        match resp2.body.expect("有 body") {
+            envelope::Body::QueueUpdated(qu) => {
+                assert_eq!(qu.steer_depth + qu.follow_up_depth, 0);
+            }
+            other => panic!("期望 QueueUpdated，得到 {other:?}"),
+        }
+    }
+
+    /// 服务端方向 `QueueUpdated` 出现在请求位 ⇒ 协议错误（方向守卫覆盖新体）。
+    #[test]
+    fn queue_updated_as_request_is_protocol_error() {
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::QueueUpdated(QueueUpdated {
+                session_id: String::new(),
+                steer_depth: 0,
+                follow_up_depth: 0,
+                action: String::new(),
+            })),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
         }
     }

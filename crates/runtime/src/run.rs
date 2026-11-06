@@ -1575,6 +1575,10 @@ impl RpcProjector {
             | RunEvent::BackgroundTaskStarted { .. }
             | RunEvent::BackgroundTaskFinished { .. }
             | RunEvent::BackgroundTaskOrphaned { .. }
+            // #171 T1：SteerInjected 不上 wire——插话的**内容**会作为后续
+            // SessionMessageDelta/模型响应自然可见；注入动作本身是进程内事件
+            //（与 BackgroundTask* 同组；daemon 消费方经事件流侧的 QueueUpdated 感知入队）。
+            | RunEvent::SteerInjected { .. }
             // ADR-032：Compacted 决定不上 wire（M3 TUI footer 呈现接入）。
             | RunEvent::Compacted { .. }
             // #169 T4：能力降级提示是**进程内呈现事件**（与 Retrying 同类）——
