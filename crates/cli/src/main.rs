@@ -10,8 +10,7 @@ use soxbot_cli::tui_session::{
 };
 use soxbot_cli::{
     BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
-    UpdateTarget, migrate_from_pi, parse_args, render_gallery, run_init_with, tui_bootstrap,
-    version_line,
+    UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
 };
 use soxbot_core::i18n::{Key, Lang};
 use soxbot_runtime::config_ops;

@@ -1758,7 +1758,7 @@ pub fn run_once_with_prompt(
     if !thinking.is_off() && !sel.caps.reasoning {
         warn_line(Key::RtRunThinkingTierInactive, lang, &[&sel.model, thinking.as_str()]);
     }
-    let mut loop_ = AgentLoop::new(
+    let loop_ = AgentLoop::new(
         &prefix,
         sel,
         transport,

@@ -2233,6 +2233,8 @@ fn queue_preview_lines(queue: &std::collections::VecDeque<Pending>) -> Vec<Strin
 ///
 /// #173：`lang` 一行同时给出**生效值**与**判定来源**（`config.lang` / `LC_ALL` / … /
 /// 平台探测 / 回落）——只显示值而不显示来源，用户无法判断「为什么是英文」。
+/// 仅测试面引用（lib 内无生产调用点），见 tui_session.rs 测试模块。
+#[cfg_attr(not(test), allow(dead_code))]
 fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
     let resolved = soxbot_core::i18n::resolve_lang(config.lang.as_deref());
     // 恒 zh 壳判例（T5/T6.0）：settings 摘要壳面不随 lang（t173 期望全语言一致 zh 壳）；
