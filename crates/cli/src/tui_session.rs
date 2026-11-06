@@ -12829,6 +12829,7 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_missing_id_usage() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang(En) flake
         let lib = SkillLibrary::discover(&SkillRoots::default());
         let out = skill_copy(&lib, &SkillRoots::default(), "");
         assert!(out.contains("缺 id"), "{out}");
@@ -12837,6 +12838,7 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_not_found_lists_builtins() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang(En) flake
         let lib = SkillLibrary::discover(&SkillRoots::default());
         let out = skill_copy(&lib, &SkillRoots::default(), "不存在的技能");
         assert!(out.starts_with("✘ 无此技能"), "{out}");
@@ -12859,6 +12861,7 @@ mod i163_tests {
             extra: vec![],
         };
         let lib = SkillLibrary::discover(&roots);
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✔ 已复制"), "{out}");
         let dest = tmp.join("socratic-plan").join("SKILL.md");
@@ -12890,6 +12893,7 @@ mod i163_tests {
             extra: vec![],
         };
         let lib = SkillLibrary::discover(&roots);
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 用户层已存在"), "{out}");
         // 歧义防御：同 id 双层 ⇒ find 理论上 Ambiguous，但 copy 取 hits.first() 仍须拒绝覆盖。
@@ -12912,6 +12916,7 @@ mod i163_tests {
             extra: vec![tmp.clone()],
         };
         let lib = SkillLibrary::discover(&roots);
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "deploy");
         assert!(out.starts_with("ⓘ deploy 已在"), "{out}");
         assert!(out.contains("extra"), "须报层来源：{out}");
@@ -12929,6 +12934,19 @@ mod i163_tests {
         };
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 无用户层根"), "{out}");
+    }
+
+    /// i163 copy 族在 En 面同样 fail-loud（i18n 双面锁定；顺带压稳覆盖率）。
+    #[test]
+    fn i163_copy_not_found_en_face() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::En);
+        let lib = SkillLibrary::discover(&SkillRoots::default());
+        let out = skill_copy(&lib, &SkillRoots::default(), "不存在的技能");
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        assert!(out.starts_with("✘ No such skill"), "{out}");
+        assert!(out.contains("socratic-plan"), "en 面同列内置 id：{out}");
+        assert!(!out.contains('无'), "en 面不得残留中文：{out}");
     }
 }
 

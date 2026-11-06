@@ -1768,7 +1768,8 @@ pub fn run_once_with_prompt(
         &bash_config,
     );
     // #169 T4-E：工具错误文案取词（AC-7）——与 prompt 面同一个 `lang` 单一真源。
-    loop_.lang = lang;
+    // 走 builder 入口（与其它注入面同构；绕过 builder 的直改字段留 dead-code 面）。
+    let mut loop_ = loop_.with_lang(lang);
     // #101-T4：config.json `net` 段 → AgentLoop（缺省全禁用 = fail-closed）。
     loop_.net_config = config.net.clone();
     // #118：角色工具策略 → AgentLoop（request.tools 过滤 + 执行层纵深拒绝）。
