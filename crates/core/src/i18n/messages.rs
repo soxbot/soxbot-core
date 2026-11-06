@@ -3986,31 +3986,19 @@ catalog! { Key:
     AgBgDone = { zh: "[后台任务 {} 完成] exit: {}\n{}", en: "[background task {} done] exit: {}\n{}", ja: "[バックグラウンドタスク {} 完了] exit: {}\n{}" },
     /// agent（n/limit）。
     AgImageCapExceeded = { zh: "本次请求携带 {} 张图像，超过每请求上限 {}——请减少图片后重试", en: "request carries {} images, over the per-request cap {} — reduce images and retry", ja: "本リクエストの画像 {} 枚が毎リクエスト上限 {} を超過 — 画像を減らして再試行を" },
-    /// 契约框架标题。
-    CtrHeader = { zh: "── 交付契约 ──\n", en: "── delivery contract ──\n", ja: "── 納品契約 ──\n" },
-    /// 契约 ① 标记（机器可读，恒 zh 判例）。
-    CtrMarkerConclusion = { zh: "① 结论：", en: "① conclusion:", ja: "① 結論：" },
-    /// 契约 ② 标记。
-    CtrMarkerArtifacts = { zh: "② 产物：", en: "② artifacts:", ja: "② 成果物：" },
-    /// 契约 ③ 标记。
-    CtrMarkerRisks = { zh: "③ 未完成/风险：", en: "③ pending/risks:", ja: "③ 未完了/リスク：" },
-    /// 契约 ① 空文本占位。
-    CtrNoTextOutput = { zh: "（无文本输出）", en: "(no text output)", ja: "（テキスト出力なし）" },
-    /// 契约 ① 失败结论（reason）。
-    CtrRunFailed = { zh: "Run 失败：{}", en: "run failed: {}", ja: "Run 失敗：{}" },
-    /// 契约 ① 取消结论。
+    /// 终态附注失败结论（reason）——原契约 ① 失败行，去框架块后沿用。
+    CtrFailureReason = { zh: "Run 失败：{}", en: "run failed: {}", ja: "Run 失敗：{}" },
+    /// 终态附注取消结论。
     CtrRunCancelled = { zh: "Run 已取消（已产出部分保留）", en: "run cancelled (partial output kept)", ja: "Run はキャンセル済（生成済み部分は保持）" },
-    /// 契约 ② 空产物占位。
-    CtrNoArtifacts = { zh: "（无产物）", en: "(no artifacts)", ja: "（成果物なし）" },
-    /// 契约 ③ 失败原因（f）。
-    CtrFailureReason = { zh: "失败原因：{}", en: "failure reason: {}", ja: "失敗理由：{}" },
-    /// 契约 ③ 无重试记录占位。
+    /// 终态附注产物行（a）。
+    CtrArtifactLine = { zh: "已产出产物：{}", en: "artifact produced: {}", ja: "生成済み成果物：{}" },
+    /// 终态附注无重试记录占位。
     CtrNoRetryRecord = { zh: "（无记录）", en: "(no record)", ja: "（記録なし）" },
-    /// 契约 ③ 重试摘要（n/reason）。
+    /// 终态附注重试摘要（n/reason）。
     CtrRetrySummary = { zh: "重试 {} 次；末次原因：{}", en: "retried {} times; last reason: {}", ja: "再試行 {} 回；最終の理由：{}" },
-    /// 契约 ③ bash 审批被拒（d）。
+    /// 终态附注 bash 审批被拒（d）。
     CtrBashDenied = { zh: "bash 审批被拒：{}", en: "bash approval denied: {}", ja: "bash 承認が拒否：{}" },
-    /// 契约 ③ 用户取消。
+    /// 终态附注用户取消。
     CtrRunCancelledByUser = { zh: "本次 Run 被用户取消", en: "this run was cancelled by the user", ja: "今回の Run はユーザーによりキャンセル" },
     /// 全链状态解析失败（other）。
     CtrUnknownState = { zh: "未知全链状态 {}（合法：idle/thinking/tool/approval/producing/done/failed/queued/waiting_input）", en: "unknown pipeline state {} (valid: idle/thinking/tool/approval/producing/done/failed/queued/waiting_input)", ja: "未知のパイプライン状態 {}（正当：idle/thinking/tool/approval/producing/done/failed/queued/waiting_input）" },

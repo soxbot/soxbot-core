@@ -11,7 +11,7 @@
 #     A3 思考块头行（TuiThinkingBlockHeader zh）：`思考 (Reasoning)`；
 #     A4 思考正文：`step-by-step`；
 #     A5 助手正文：`E2E-VT100-OK`；
-#     A6 交付契约：`① 结论：E2E-VT100-OK`；
+#     A6 终态附注：`E2E-VT100-OK` 上屏（裁定 C：成功轮无框架块，正文即结论）；
 #     A7 状态栏：`mock/m1`（自绘屏完整性的旁证）；
 #     A8 退出 dump（main 最终帧）：转录里同样有正文哨兵（leave_dump 生效）。
 #   可重复、幂等：临时 HOME + 随机端口 + cleanup trap；无真实 LLM、不烧 token；
@@ -175,7 +175,7 @@ assert_alt "A2" "E2E-VT100-PROBE"
 assert_alt "A3" "思考 (Reasoning)"
 assert_alt "A4" "step-by-step"
 assert_alt "A5" "E2E-VT100-OK"
-assert_alt "A6" "① 结论：E2E-VT100-OK"
+assert_alt "A6" "E2E-VT100-OK"
 assert_alt "A7" "mock/m1"
 
 # A8 退出 dump（main 缓冲回放）：leave_dump 转录含正文

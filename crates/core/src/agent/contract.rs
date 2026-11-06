@@ -1,7 +1,10 @@
-//! 最小交付契约（Epic #3 §4.8，T10）：① 一句话结论 ② 产物绝对路径
-//! ③ 未完成/风险——**每次 Run 结束（含失败）必然输出**（"失败也要交付"）。
+//! 运行终态附注（原「最小交付契约 3 项」，2026-11 业主裁定 C 移除框架块）：
+//! **干净成功 ⇒ 空串**（成功轮模型正文即结论，`-p` 面零尾巴、TUI 零重复块）；
+//! **失败 / 取消 / 有风险 ⇒ 无标题、无 ①②③ 标记的平文行**（失败原因、已产出产物、
+//! 重试台账、风险注记、审批拒绝——§4.6「拒绝/失败不得静默」由此承载）。
 //!
 //! 纯格式化：消费 T12 的 [`RunReport`]，零 IO；打印由调用方（cli/TUI）完成。
+//! 恒 zh 判例不变（`-p` 输出与下游解析消费，语种不随 locale 变）。
 //!
 //! ── M1b 扩展（Issue #99 §4.1/§4.3，T1）──
 //!
@@ -15,90 +18,65 @@
 use super::events::RunOutcome;
 use super::report::RunReport;
 
-/// 单条契约行前缀（§4.8 逐字 3 项）。
-/// 契约 §4.8 逐字 3 项标记 —— 机器可读面（恒 zh 判例，T4-D/§34）；
-/// 契约行被 `-p` 输出与下游解析消费，语种不得随 locale 变。
-#[must_use]
-pub fn markers() -> [&'static str; 3] {
-    use crate::i18n::{Key, Lang};
-    [
-        Key::CtrMarkerConclusion.get(Lang::Zh),
-        Key::CtrMarkerArtifacts.get(Lang::Zh),
-        Key::CtrMarkerRisks.get(Lang::Zh),
-    ]
-}
-
-/// 从 RunReport 构建契约行（每行一条；②③ 可多行，空 ⇒ 占位符）。
+/// 从 RunReport 构建终态附注行（每行一条；干净成功 ⇒ 空 vec）。
+///
+/// 行形状（无 ①②③ 标记、无标题；**只在有话可说时非空**——失败 / 取消 /
+/// 风险注记 / 重试台账 / 审批拒绝 / 已产出产物，§4.6 不静默）：
+/// - 失败：`失败原因：{reason}` + 已产出产物逐行；
+/// - 取消：`Run 已取消（已产出部分保留）` + 已产出产物逐行；
+/// - 成功但有台账（重试 / 风险注记 / 审批拒绝）：逐行平文，成功结论不重复。
 #[must_use]
 pub fn build_contract(report: &RunReport) -> Vec<String> {
-    // ① 一句话结论：成功=**最终答复**（final_answer）首行；失败=失败原因；取消=已取消说明。
-    let conclusion = match &report.outcome {
-        RunOutcome::Succeeded => {
-            // #134：① 取 **final_answer**（最后一段非空轮次），**不得**改用 final_text ——
-            // 后者是跨轮累加的正文（含工具轮前的前言），有工具轮时 ① 会取到模型开场白，
-            // 真实结论反而读不到。
-            let first = report.final_answer.lines().next().unwrap_or("").trim();
-            if first.is_empty() {
-                crate::i18n::Key::CtrNoTextOutput.get(crate::i18n::Lang::Zh).to_string()
-            } else {
-                first.to_string()
-            }
+    // 失败/取消：一句话定性（结论行）——失败原因/取消说明不静默（"失败也要交付"）。
+    let mut lines: Vec<String> = Vec::new();
+    match &report.outcome {
+        RunOutcome::Succeeded => {}
+        RunOutcome::Failed(reason) => {
+            lines.push(crate::i18n::Key::CtrFailureReason.render(crate::i18n::Lang::Zh, &[reason]));
         }
-        RunOutcome::Failed(reason) => crate::i18n::Key::CtrRunFailed.render(crate::i18n::Lang::Zh, &[reason]),
-        RunOutcome::Cancelled => crate::i18n::Key::CtrRunCancelled.get(crate::i18n::Lang::Zh).to_string(),
-    };
-    let mut lines = vec![format!("{}{}", markers()[0], conclusion)];
+        RunOutcome::Cancelled => {
+            lines.push(crate::i18n::Key::CtrRunCancelled.get(crate::i18n::Lang::Zh).to_string());
+        }
+    }
 
-    // ② 产物绝对路径（失败/取消同样保留——已产出部分不丢）。
-    if report.artifacts.is_empty() {
-        lines.push(format!("{}{}", markers()[1], crate::i18n::Key::CtrNoArtifacts.get(crate::i18n::Lang::Zh)));
-    } else {
+    // 已产出产物（失败/取消同样保留——已产出部分不丢；成功轮产物已在模型正文里，不重复）。
+    if !matches!(report.outcome, RunOutcome::Succeeded) {
         for a in &report.artifacts {
-            lines.push(format!("{}{}", markers()[1], a.display()));
+            lines.push(crate::i18n::Key::CtrArtifactLine.render(crate::i18n::Lang::Zh, &[&a.display().to_string()]));
         }
     }
 
-    // ③ 未完成/风险：机械风险（审批拒绝/失败原因/取消）——不静默（§4.6）。
-    let mut risks: Vec<String> = Vec::new();
-    if let Some(f) = &report.failure {
-        risks.push(crate::i18n::Key::CtrFailureReason.render(crate::i18n::Lang::Zh, &[f]));
-    }
-    // #152 §6.5：③ 必写最终重试次数与末次原因（AC-5；含重试后成功的回合——
+    // 机械风险：重试台账 / 风险注记 / 审批拒绝 / 取消说明——不静默（§4.6）。
+    // #152 §6.5：必写最终重试次数与末次原因（AC-5；含重试后成功的回合——
     // 成功也不得静默，用户有权知道这一轮是重试出来的）。
     if report.retry_count > 0 {
         let reason = report
             .last_retry_reason
             .as_deref()
             .unwrap_or(crate::i18n::Key::CtrNoRetryRecord.get(crate::i18n::Lang::Zh));
-        risks.push(crate::i18n::Key::CtrRetrySummary.render(
+        lines.push(crate::i18n::Key::CtrRetrySummary.render(
             crate::i18n::Lang::Zh,
             &[&report.retry_count.to_string(), reason],
         ));
     }
     // #152 T5：交付风险注记（超预算/仅推理/已收部分载荷——§6.2/§6.4/§6.5）。
     for note in &report.risk_notes {
-        risks.push(note.clone());
+        lines.push(note.clone());
     }
     for d in &report.bash_denials {
-        risks.push(crate::i18n::Key::CtrBashDenied.render(crate::i18n::Lang::Zh, &[d]));
+        lines.push(crate::i18n::Key::CtrBashDenied.render(crate::i18n::Lang::Zh, &[d]));
     }
     if matches!(report.outcome, RunOutcome::Cancelled) {
-        risks.push(crate::i18n::Key::CtrRunCancelledByUser.get(crate::i18n::Lang::Zh).to_string());
-    }
-    if risks.is_empty() {
-        lines.push(format!("{}{}", markers()[2], crate::i18n::Key::RolNone.get(crate::i18n::Lang::Zh)));
-    } else {
-        for r in &risks {
-            lines.push(format!("{}{}", markers()[2], r));
-        }
+        lines.push(crate::i18n::Key::CtrRunCancelledByUser.get(crate::i18n::Lang::Zh).to_string());
     }
     lines
 }
 
-/// 契约文本（行拼接；cli `-p` 与 TUI 的最终输出形状）。
+/// 终态附注文本（行拼接；cli `-p` 与 TUI 的最终输出形状）。
+/// **干净成功 ⇒ 空串**——调用方（`-p` 面 / TUI）对空串不打印、不上屏。
 #[must_use]
 pub fn format_contract(report: &RunReport) -> String {
-    let mut out = crate::i18n::Key::CtrHeader.get(crate::i18n::Lang::Zh).to_string();
+    let mut out = String::new();
     for line in build_contract(report) {
         out.push_str(&line);
         out.push('\n');
@@ -379,9 +357,9 @@ mod tests {
         }
     }
 
-    /// TC-AC8-1：成功 Run ⇒ 3 项齐全（①=首行、②=路径逐行、③=（无））。
+    /// TC-AC8-1：干净成功 ⇒ 契约为空（成功轮模型正文即结论，不重复上屏）。
     #[test]
-    fn tc_ac8_1_success_contract_complete() {
+    fn tc_ac8_1_clean_success_empty_contract() {
         let r = report(
             RunOutcome::Succeeded,
             "已修复登录 bug\n更多细节……",
@@ -389,13 +367,33 @@ mod tests {
             vec![],
             None,
         );
-        let lines = build_contract(&r);
-        assert_eq!(lines[0], "① 结论：已修复登录 bug", "一句话=首行");
-        assert_eq!(lines[1], "② 产物：/tmp/proj/src/login.rs");
-        assert_eq!(lines[2], "③ 未完成/风险：（无）");
+        assert!(build_contract(&r).is_empty(), "干净成功 ⇒ 空 vec");
+        assert_eq!(format_contract(&r), "", "干净成功 ⇒ 空串（-p 零尾巴）");
     }
 
-    /// TC-AC8-2（失败）：3 项齐全 + 失败原因在 ①③、产物保留。
+    /// 成功但有台账（重试 / 审批拒绝）⇒ 平文台账行，无成功结论重复。
+    #[test]
+    fn tc_ac8_1_success_with_ledger_keeps_lines() {
+        let mut r = report(
+            RunOutcome::Succeeded,
+            "已修复",
+            vec!["/tmp/proj/src/login.rs"],
+            vec!["`curl x`——被拒绝"],
+            None,
+        );
+        r.retry_count = 2;
+        r.last_retry_reason = Some("首字节超时".into());
+        let lines = build_contract(&r);
+        assert!(
+            lines.iter().all(|l| !l.contains("已修复")),
+            "成功结论不得重复：{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("重试 2 次")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("bash 审批被拒")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("已产出产物")), "成功轮产物不重复：{lines:?}");
+    }
+
+    /// TC-AC8-2（失败）：失败原因在首行 + 已产出产物保留。
     #[test]
     fn tc_ac8_2_failed_contract_still_delivers() {
         let r = report(
@@ -406,13 +404,12 @@ mod tests {
             Some("模型超时"),
         );
         let lines = build_contract(&r);
-        assert_eq!(lines[0], "① 结论：Run 失败：模型超时");
-        assert_eq!(lines[1], "② 产物：/tmp/a.txt", "已产出产物保留");
-        assert_eq!(lines[2], "③ 未完成/风险：失败原因：模型超时");
-        assert_eq!(lines[3], "③ 未完成/风险：bash 审批被拒：`curl x`——被拒绝");
+        assert_eq!(lines[0], "Run 失败：模型超时");
+        assert_eq!(lines[1], "已产出产物：/tmp/a.txt", "已产出产物保留");
+        assert!(lines.iter().any(|l| l.contains("bash 审批被拒：`curl x`")));
     }
 
-    /// TC-AC8-2（取消）：3 项齐全 + 取消说明 + 部分产物保留。
+    /// TC-AC8-2（取消）：取消说明 + 部分产物保留。
     #[test]
     fn tc_ac8_2_cancelled_contract_complete() {
         let r = report(
@@ -423,65 +420,41 @@ mod tests {
             None,
         );
         let lines = build_contract(&r);
-        assert_eq!(lines[0], "① 结论：Run 已取消（已产出部分保留）");
-        assert_eq!(lines[1], "② 产物：/tmp/b.txt");
-        assert_eq!(lines[2], "② 产物：/tmp/c.txt");
+        assert_eq!(lines[0], "Run 已取消（已产出部分保留）");
+        assert_eq!(lines[1], "已产出产物：/tmp/b.txt");
+        assert_eq!(lines[2], "已产出产物：/tmp/c.txt");
         assert!(lines.iter().any(|l| l.contains("被用户取消")));
     }
 
-    /// 边界：空文本/无产物/无风险 ⇒ 占位符（不静默缺项）。
-    #[test]
-    fn empty_slots_get_placeholders() {
-        let r = report(RunOutcome::Succeeded, "", vec![], vec![], None);
-        let lines = build_contract(&r);
-        assert_eq!(lines[0], "① 结论：（无文本输出）");
-        assert_eq!(lines[1], "② 产物：（无产物）");
-        assert_eq!(lines[2], "③ 未完成/风险：（无）");
-    }
-
-    /// **#134 回归**：① 必须取**最终答复**（`final_answer`），不得取跨轮累加的 `final_text`。
+    /// **#134 回归**：失败行的失败定性必须取**最终答复**（`final_answer`），不得取跨轮累加的 `final_text`。
     ///
     /// 构造真实 Run 的形状：`final_text` = 工具轮前言 + 最终答复（**无分隔符粘连**），
-    /// `final_answer` = 仅最终答复 ⇒ ① 必须是后者。**若回归到用 `final_text`，本测试即红。**
+    /// `final_answer` = 仅最终答复。失败轮附注含失败原因行；若回归到用 `final_text`
+    /// 拼结论，本测试即红（附注里混入工具轮前言）。
     #[test]
     fn t134_conclusion_uses_final_answer_not_preamble() {
-        let mut r = report(
-            RunOutcome::Succeeded,
+        let r = report(
+            RunOutcome::Failed("读取失败".into()),
             "我先读取文件。读取成功。\n文件内容：（原样）",
             vec![],
             vec![],
-            None,
+            Some("读取失败"),
         );
-        r.final_text = "我先读取文件。读取成功。\n文件内容：（原样）".into();
-        r.final_answer = "读取成功。\n文件内容：（原样）".into();
-        assert_eq!(build_contract(&r)[0], "① 结论：读取成功。");
+        let text = build_contract(&r).join("\n");
         assert!(
-            !build_contract(&r)[0].contains("我先读取文件"),
-            "① 不得含工具轮前言"
+            !text.contains("我先读取文件"),
+            "附注不得含工具轮前言：{text}"
         );
     }
 
-    /// 多行 final_text 只取首行（"一句话"纪律）。
-    #[test]
-    fn conclusion_takes_first_line_only() {
-        let r = report(
-            RunOutcome::Succeeded,
-            "第一行\n第二行\n第三行",
-            vec![],
-            vec![],
-            None,
-        );
-        assert_eq!(build_contract(&r)[0], "① 结论：第一行");
-    }
-
-    /// format_contract：标题 + 行拼接（cli 输出形状）。
+    /// format_contract：行拼接（cli 输出形状）+ 末尾换行。
     #[test]
     fn format_contract_shape() {
-        let r = report(RunOutcome::Succeeded, "完成", vec![], vec![], None);
+        let r = report(RunOutcome::Failed("boom".into()), "", vec![], vec![], Some("boom"));
         let text = format_contract(&r);
-        assert!(text.starts_with("── 交付契约 ──\n"), "{text}");
-        assert!(text.contains("① 结论：完成"));
+        assert!(text.starts_with("Run 失败：boom\n"), "{text}");
         assert!(text.ends_with('\n'));
+        assert!(!text.contains("── 交付契约 ──"), "框架标题已移除：{text}");
     }
 
     // ═══ #152 T5：契约 ③ 渲染（AC-5/AC-7b/AC-11a/AC-11b）═══
@@ -572,6 +545,15 @@ mod tests {
         assert!(text.contains("已收部分载荷，不重试"), "{text}");
     }
 
+    /// 重试台账缺末次原因 ⇒ 占位「（无记录）」（不静默缺项）。
+    #[test]
+    fn tc_t5_retry_without_last_reason_uses_placeholder() {
+        let r = report_with_t5(RunOutcome::Failed("网络错误".into()), Some("网络错误"), 1, None, vec![]);
+        let text = build_contract(&r).join("\n");
+        assert!(text.contains("重试 1 次"), "{text}");
+        assert!(text.contains("（无记录）"), "{text}");
+    }
+
     /// TC-AC5 退避耗尽：重试 3 次仍失败 ⇒ ③ 同时含失败原因与重试台账。
     #[test]
     fn tc_t5_retry_exhausted_contract_has_both() {
@@ -583,7 +565,7 @@ mod tests {
             vec![],
         );
         let text = build_contract(&r).join("\n");
-        assert!(text.contains("失败原因："), "{text}");
+        assert!(text.contains("Run 失败："), "{text}");
         assert!(text.contains("重试 3 次"), "{text}");
     }
 }

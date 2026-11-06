@@ -2597,7 +2597,7 @@ mod tests {
         );
         assert!(!out.ok, "沙箱不可用应产出失败契约");
         assert!(
-            out.contract.contains("① 结论"),
+            out.contract.contains("Run 失败："),
             "失败契约形态：{}",
             out.contract
         );
@@ -2728,7 +2728,10 @@ data: [DONE]\n\n";
             !raw.contains("交付契约"),
             "契约不得进会话记忆（#128a）：{raw}"
         );
-        assert!(out.contract.contains("交付契约"), "stdout 契约不受影响");
+        assert!(
+            out.contract.is_empty(),
+            "干净成功 ⇒ 空契约（stdout 零尾巴，业主裁定 C）",
+        );
         assert!(raw.contains("\"run.finished\""), "run 终态事件在盘：{raw}");
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
@@ -2924,7 +2927,10 @@ data: [DONE]\n\n";
         // #128(a)：本轮 assistant 落的是**模型原文**（mock 说「好」），不是契约骨架。
         assert!(raw.contains("好"), "模型原文在盘");
         assert!(!raw.contains("交付契约"), "契约不得进会话记忆（#128a）");
-        assert!(out.contract.contains("交付契约"), "stdout 契约不受影响");
+        assert!(
+            out.contract.is_empty(),
+            "干净成功 ⇒ 空契约（stdout 零尾巴，业主裁定 C）",
+        );
         assert!(raw.contains("\"run.finished\""), "终态事件在盘");
         std::fs::remove_dir_all(&root).ok();
     }
@@ -3787,9 +3793,11 @@ data: [DONE]\n\n";
             None,
         );
         assert!(out.ok);
-        assert!(out.contract.contains("① 结论：已修复登录 bug"), "{out:?}");
-        assert!(out.contract.contains("② 产物：（无产物）"));
-        assert!(out.contract.contains("③ 未完成/风险：（无）"));
+        assert!(
+            out.contract.is_empty(),
+            "干净成功 ⇒ 空契约（模型正文即结论）：{:?}",
+            out.contract
+        );
     }
 
     /// TC-AC8-2（经组合层）：失败 Run ⇒ ok=false + 契约完整（失败也要交付）。
@@ -3824,12 +3832,8 @@ data: [DONE]\n\n";
             None,
         );
         assert!(!out.ok);
-        assert!(out.contract.contains("① 结论：Run 失败："), "{out:?}");
-        assert!(out.contract.contains("② 产物：（无产物）"));
-        assert!(
-            out.contract.contains("③ 未完成/风险：失败原因："),
-            "{out:?}"
-        );
+        assert!(out.contract.contains("Run 失败："), "{out:?}");
+        assert!(!out.contract.contains("① "), "①②③ 标记已移除：{}", out.contract);
     }
 
     /// 前置失败契约：env key 缺失等 ⇒ 失败契约（不触网、不失约）。
@@ -3837,7 +3841,7 @@ data: [DONE]\n\n";
     fn preflight_failure_contract() {
         let out = failure_contract("模型选择失败：$SOXBOT_API_KEY 未设置");
         assert!(!out.ok);
-        assert!(out.contract.contains("① 结论：Run 失败："));
+        assert!(out.contract.contains("Run 失败："));
         assert!(out.contract.contains("SOXBOT_API_KEY"));
     }
 
@@ -3873,7 +3877,6 @@ data: [DONE]\n\n";
         );
         assert!(!out.ok);
         assert!(out.contract.contains("Run 已取消"), "{out:?}");
-        assert!(out.contract.contains("② 产物：（无产物）"));
     }
 
     /// models_path：SOXBOT_HOME/models.json（T5 裁定 #8，与 --init 同源）。

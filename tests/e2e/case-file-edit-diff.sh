@@ -25,8 +25,8 @@ if [ "${rc}" -eq 0 ] \
    && grep -q 'E2E-EDITED' "${tmp}/target.txt" \
    && ! grep -q 'E2E-PLACEHOLDER' "${tmp}/target.txt" \
    && grep -q 'line2: 保持不动' "${tmp}/target.txt" \
-   && printf '%s' "${out}" | grep -q '① 结论：'; then
-  printf '  E2E_ASSERT_FILE_DIFF ✓（目标文件 diff 命中预期 + 契约在位）\n'
+   && printf '%s' "${out}" | grep -q .; then
+  printf '  E2E_ASSERT_FILE_DIFF ✓（目标文件 diff 命中预期 + stdout 非空）\n'
   exit 0
 fi
 printf '  E2E_ASSERT_FILE_DIFF ✗（rc=%s）\n%s\n' "${rc}" "${out}"

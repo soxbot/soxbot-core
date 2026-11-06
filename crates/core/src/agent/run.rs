@@ -1291,16 +1291,16 @@ mod tests {
         assert_eq!(report.rounds, 2);
         assert_eq!(
             report.final_answer, "写好了。\n更多细节",
-            "① 原料 = 最后一段非空轮次"
+            "final_answer = 最后一段非空轮次"
         );
         assert!(
             report.final_text.contains("我先写个文件。"),
             "final_text 仍是跨轮累计（供用量估算）"
         );
-        assert_eq!(
-            crate::agent::contract::build_contract(&report)[0],
-            "① 结论：写好了。",
-            "有工具轮时 ① 不得取前言"
+        // 干净成功 ⇒ 契约已空（不重复模型正文）；#134 的守卫移至失败轮附注。
+        assert!(
+            crate::agent::contract::build_contract(&report).is_empty(),
+            "干净成功 ⇒ 空 vec（无框架块）"
         );
     }
 

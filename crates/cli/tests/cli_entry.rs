@@ -105,13 +105,18 @@ fn tc_ac7_3_binary_run_print_failure_contract() {
         "前置失败应退出 1：{output:?}"
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("── 交付契约 ──"), "{stdout}");
-    assert!(stdout.contains("① 结论：Run 失败："), "{stdout}");
-    assert!(stdout.contains("② 产物：（无产物）"), "{stdout}");
-    assert!(stdout.contains("③ 未完成/风险："), "{stdout}");
+    assert!(stdout.contains("Run 失败："), "{stdout}");
     assert!(
         stdout.contains("SOXBOT_API_KEY"),
         "应指引缺失的 env：{stdout}"
+    );
+    assert!(
+        !stdout.contains("── 交付契约 ──"),
+        "框架标题已移除（业主裁定 C）：{stdout}"
+    );
+    assert!(
+        !stdout.contains("① "),
+        "①②③ 标记已移除：{stdout}"
     );
     // -a 旗标同路径可用（策略装配不因 flag 改变前置失败语义）
     let with_a = bin()

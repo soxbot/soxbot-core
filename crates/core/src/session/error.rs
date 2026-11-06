@@ -490,8 +490,6 @@ mod tests {
             risk_notes: Vec::new(),
         };
         let lines = crate::agent::contract::build_contract(&rep);
-        assert!(lines[0].starts_with("① 结论："), "契约 ① 恒 zh：{}", lines[0]);
-        assert!(lines[0].contains("Run 失败：boom"), "契约 ① 失败正文：{}", lines[0]);
-        // markers() 与 build_contract 同源。
-        assert_eq!(crate::agent::contract::markers()[0], "① 结论：");
+        assert!(lines[0].starts_with("Run 失败："), "附注恒 zh：{}", lines[0]);
+        assert!(lines[0].contains("boom"), "失败正文保留：{}", lines[0]);
     }

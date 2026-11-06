@@ -17,8 +17,8 @@ printf '[tc-ac7-2] 以生成配置直接启动（无手工编辑）；-a 显式�
 
 out="$(cd "${tmp}" && "${BIN}" -p "请只回复两个字：就绪")"
 rc=$?
-# 判据：退出码 0 + 契约标记在位（① 结论：…）
-if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q '① 结论：'; then
+# 判据：退出码 0 + stdout 非空（裁定 C：框架块已移除，成功轮 stdout = 模型正文）
+if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q .; then
   printf '  TC-AC7-2 ✓（--init 后直接对话成功，无需手工编辑）\n'
   exit 0
 fi

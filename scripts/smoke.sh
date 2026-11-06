@@ -5,7 +5,7 @@
 #
 # 断言点（Epic §4.11 逐字）：
 #   SMOKE_ASSERT_1_EXIT_ZERO      脚本退出码 0
-#   SMOKE_ASSERT_2_CONTRACT       stdout 含交付契约 3 项标记（① 结论：② 产物：③ 未完成/风险：）
+#   SMOKE_ASSERT_2_CONTRACT       stdout 含终态附注（2026-11 业主裁定 C：框架块已移除，干净成功 stdout 即模型正文，此断言改为非空判定）
 #   SMOKE_ASSERT_3_DIFF           目标文件内容 diff 命中预期
 #   SMOKE_ASSERT_4_MODEL          所用模型 = config.json:defaultModel
 #   SMOKE_ASSERT_5_TIMEOUT_5MIN   超时预算 5 分钟
@@ -90,15 +90,12 @@ real_run() {
   else
     printf '  SMOKE_ASSERT_1_EXIT_ZERO ✗（退出码 %s）\n' "${rc}"; fails=1
   fi
-  # SMOKE_ASSERT_2_CONTRACT
-  local m
-  for m in '① 结论：' '② 产物：' '③ 未完成/风险：'; do
-    if grep -q "${m}" "${log}"; then
-      printf '  SMOKE_ASSERT_2_CONTRACT ✓（%s）\n' "${m}"
-    else
-      printf '  SMOKE_ASSERT_2_CONTRACT ✗（缺 %s）\n' "${m}"; fails=1
-    fi
-  done
+  # SMOKE_ASSERT_2_CONTRACT（裁定 C：框架块已移除——干净成功 stdout = 模型正文，断言非空）
+  if [ -s "${log}" ]; then
+    printf '  SMOKE_ASSERT_2_CONTRACT ✓（stdout 非空）\n'
+  else
+    printf '  SMOKE_ASSERT_2_CONTRACT ✗（stdout 为空）\n'; fails=1
+  fi
   # SMOKE_ASSERT_3_DIFF
   if grep -q 'SMOKE-EDITED' "${ws}/target.txt" && ! grep -q 'SOKE-PLACEHOLDER' "${ws}/target.txt" \
      && grep -q 'line2: 保持不动' "${ws}/target.txt"; then

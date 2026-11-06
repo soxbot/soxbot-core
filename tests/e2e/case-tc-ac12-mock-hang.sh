@@ -4,7 +4,7 @@
 #         ⇒ 可重试 ×3（退避 1s/2s/4s）⇒ 耗尽 ⇒ 终态 Failed（契约 ③ 含 banner 摘要）。
 #   四面：-p（json 缺省）/ --mode json 显式 / --mode rpc / TUI（--tui-mode regular + PTY）。
 #   判据（AC-12）：四面皆有终态（进程在预算内退出，无「无终态驻留」）；
-#         json 面 stdout 为交付契约（① 结论 + ③ 非（无））；rpc 面 stdout 为结构化帧；
+#         json 面 stdout 为终态附注（失败原因非空）；rpc 面 stdout 为结构化帧；
 #         TUI 面 stdout 含 ⟳ 重试提示（AC-6 禁静默）+ 终态契约。
 #   对端独立观察（ADR-029 §8 教训）：mock 每accept一行 CONN ⇒ 断言请求计数 == 4。
 #   本地可跑，不依赖托管 CI（R1）、不需 SOXBOT_API_KEY。
@@ -90,11 +90,10 @@ main() {
   run_cli_face p 120 -p "写一首俳句"; rc=$?
   local out; out="$(cat /tmp/soxbot-t6-out-p)"
   if [ "${rc}" -eq 124 ]; then printf '  面 -p：超时（无终态驻留）✗\n'; exit 1; fi
-  if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q '① 结论：' \
+  if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'Run 失败：' \
      && printf '%s' "${out}" | grep -q '载荷无效' \
-     && printf '%s' "${out}" | grep -q 'e2e-gateway-banner-page' \
-     && ! printf '%s' "${out}" | grep -q '③ 未完成/风险：（无）'; then
-    printf '  面 -p（json 缺省）✓ rc=1 + 契约 ①/③ 含 banner 摘要\n'; FACES_OK=$((FACES_OK+1))
+     && printf '%s' "${out}" | grep -q 'e2e-gateway-banner-page'; then
+    printf '  面 -p（json 缺省）✓ rc=1 + 附注含 banner 摘要\n'; FACES_OK=$((FACES_OK+1))
   else
     printf '  面 -p（json 缺省）✗ rc=%s\n%s\n' "${rc}" "${out}"; exit 1
   fi
@@ -103,9 +102,9 @@ main() {
   run_cli_face json 120 -p "写一首俳句" --mode json; rc=$?
   out="$(cat /tmp/soxbot-t6-out-json)"
   if [ "${rc}" -eq 124 ]; then printf '  面 json：超时（无终态驻留）✗\n'; exit 1; fi
-  if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q '① 结论：' \
+  if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'Run 失败：' \
      && printf '%s' "${out}" | grep -q '载荷无效'; then
-    printf '  面 --mode json ✓ rc=1 + 契约终态\n'; FACES_OK=$((FACES_OK+1))
+    printf '  面 --mode json ✓ rc=1 + 终态附注\n'; FACES_OK=$((FACES_OK+1))
   else
     printf '  面 --mode json ✗ rc=%s\n%s\n' "${rc}" "${out}"; exit 1
   fi
@@ -128,12 +127,12 @@ main() {
   if [ "${rc}" -eq 124 ]; then printf '  面 TUI：超时（无终态驻留）✗\n'; exit 1; fi
   if printf '%s' "${out}" | grep -qa '⟳ 第 1 次重试' \
      && printf '%s' "${out}" | grep -qa '⟳ 第 3 次重试' \
-     && printf '%s' "${out}" | grep -qa '③ 未完成/风险：' \
+     && printf '%s' "${out}" | grep -qa 'Run 失败：' \
      && printf '%s' "${out}" | grep -qa 'e2e-gateway-banner-page'; then
-    printf '  面 TUI ✓ 重试提示（AC-6）+ 终态契约\n'; FACES_OK=$((FACES_OK+1))
+    printf '  面 TUI ✓ 重试提示（AC-6）+ 终态附注\n'; FACES_OK=$((FACES_OK+1))
   else
     printf '  面 TUI ✗ rc=%s\n' "${rc}"
-    printf '%s' "${out}" | grep -a '⟳\|①\|③' | head -5
+    printf '%s' "${out}" | grep -a '⟳\|失败' | head -5
     exit 1
   fi
 
