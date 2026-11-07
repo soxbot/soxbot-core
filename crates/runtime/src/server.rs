@@ -701,7 +701,7 @@ pub async fn serve_until(
     let steer = Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
     // #171 T2：journal 读取面（`RuntimePaths` 单一真源；只读消费——状态族不写）。
     // 打开失败 ⇒ fail-loud（不静默降级——R3：环境故障必须显式暴露，状态族宁可不可用）。
-    let paths = crate::paths::RuntimePaths::resolve()?;
+    let paths = Arc::new(crate::paths::RuntimePaths::resolve()?);
     let store = std::sync::Arc::new(
         soxbot_core::session::SessionStore::open(paths.sessions_dir(), None).map_err(|e| {
             RuntimeError::io_bare(IoOp::ReadSocket, std::io::Error::other(e.to_string()))
@@ -725,13 +725,13 @@ pub async fn serve_until(
                 let bus = Arc::clone(&bus);
                 let steer = Arc::clone(&steer);
                 let store = store.clone();
+                let paths = Arc::clone(&paths);
                 let _shutdown = shutdown.clone();
                 tokio::spawn(async move {
                     let mut stream = stream;
                     // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
                     //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
                     //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
-                    let paths = RuntimePaths::resolve().unwrap_or_else(|_| RuntimePaths::from_root(std::env::temp_dir()));
                     let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths)
                         .await;
                 });
@@ -1511,7 +1511,7 @@ mod tests {
 
     // ── #171 T2：状态读取族路由直测（AC-3）──
 
-    use soxbot_protocol::v1::{GetMessages, GetState, MessagePage, StateSnapshot};
+    use soxbot_protocol::v1::{GetMessages, GetState};
 
     /// AC-5：SessionFork ⇒ `SessionMetaInfo`（新会话 id）；upto_seq 空 = /clone 全量语义。
     #[test]
@@ -1590,8 +1590,181 @@ mod tests {
         }
     }
 
-    /// AC-4：热切换路由——`SwitchApplied` 生效回执 / 失败 `Error` 且原配置不变。
-    /// （switch.rs 单测已覆盖落盘与 fail-closed；本测锁**路由面**：请求→应答形态。）
+    /// AC-6（T5 汇总）：**全消息族 rpc e2e**——真实 socket 上把 #171 新增 8 条消息
+    /// 全部走一遍（steer/follow_up/queue_clear/get_state/get_messages/session_fork/
+    /// session_tree/thinking_switch），逐条断言应答形态 + 事件流回执可见。
+    /// RunStart（run 驱动）不在本测：daemon run 执行体属 T12 欠账，另案。
+    #[tokio::test]
+    async fn tc_ac6_1_all_new_message_families_over_socket() {
+        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
+        let gate = RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        });
+        let bus = EventBus::new();
+        let mut ev_rx = bus.attach();
+        let cancel = CancelRegistry::new();
+        let ts = test_store();
+        let tp = test_paths();
+        let q = steer();
+        let endpoint = ServerIdentity::m1a("rt-t5-all").endpoint();
+        // 会话先行（树族/读取族的目标）——**在 server_fut 之前**完成：本地 store 操作
+        // 与 socket 无依赖；也避免 `ts` 被 async move block 移走与 server_fut 借用冲突。
+        let meta = ts.create_session("T5 汇总").expect("create");
+        let session_id = meta.id.clone();
+        ts.append_message(&meta.id, soxbot_core::session::model::Role::User, "m0")
+            .expect("append");
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
+        // ★future 惰性——server_fut 只创建不轮询；客户端要逐条读应答，必须与服务端
+        //   **并发轮询**（否则首个 read_frame 永久阻塞）。客户端序列整体装进
+        //   async move block，与 server_fut `join!` 同 driving。
+        let client_fut = async move {
+        // 客户端：握手 → 逐条发新消息族 → 收应答。
+        write_frame(&mut client, &handshake_frame("1.0"))
+            .await
+            .expect("写握手");
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let ack = read_frame(&mut client, &mut dec, &mut buf)
+            .await
+            .expect("读 ack")
+            .expect("有帧");
+        assert!(matches!(ack.body, Some(envelope::Body::HandshakeAck(_))));
+        let send = |env: Envelope| env;
+        fn expect_body<'a>(label: &str, resp: &'a Envelope) -> &'a envelope::Body {
+            match resp.body.as_ref() {
+                Some(b) => b,
+                None => panic!("{label}: 空 body"),
+            }
+        }
+        // ① steer（空 run_id ⇒ 落 steer 高优先级臂——钉板语义：仅「指定 run_id 且不匹配」
+        //   才回落 follow_up 臂；空 id 视为对当前 run 插话，经真实 socket 验证）。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunSteer(soxbot_protocol::v1::RunSteer {
+                run_id: String::new(),
+                text: "插话".into(),
+            })),
+        })).await.expect("写 steer");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("steer", &resp) {
+            envelope::Body::QueueUpdated(qu) => assert_eq!(qu.steer_depth, 1),
+            other => panic!("steer: {other:?}"),
+        }
+        // ② follow_up（steer 臂已有 1 条 ⇒ follow_up 臂独立计数 1）。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunFollowUp(soxbot_protocol::v1::RunFollowUp {
+                session_id: session_id.clone(),
+                text: "追问".into(),
+            })),
+        })).await.expect("写 follow_up");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("follow_up", &resp) {
+            envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, 1),
+            other => panic!("follow_up: {other:?}"),
+        }
+        // ③ queue_clear（幂等全清）。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::QueueClear(soxbot_protocol::v1::QueueClear {
+                session_id: meta.id.clone(),
+            })),
+        })).await.expect("写 clear");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("clear", &resp) {
+            envelope::Body::QueueUpdated(qu) => {
+                assert_eq!(qu.action, "clear");
+                assert_eq!(qu.steer_depth + qu.follow_up_depth, 0);
+            }
+            other => panic!("clear: {other:?}"),
+        }
+        // ④ get_state。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::GetState(soxbot_protocol::v1::GetState {
+                session_id: meta.id.clone(),
+            })),
+        })).await.expect("写 get_state");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("get_state", &resp) {
+            envelope::Body::StateSnapshot(snap) => {
+                assert_eq!(snap.session_id, meta.id);
+                assert_eq!(snap.message_count, 1);
+            }
+            other => panic!("get_state: {other:?}"),
+        }
+        // ⑤ get_messages（分页）。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::GetMessages(soxbot_protocol::v1::GetMessages {
+                session_id: meta.id.clone(),
+                after_seq: 0,
+                limit: 10,
+            })),
+        })).await.expect("写 get_messages");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("get_messages", &resp) {
+            envelope::Body::MessagePage(page) => {
+                assert_eq!(page.messages.len(), 1);
+                assert!(!page.has_more);
+            }
+            other => panic!("get_messages: {other:?}"),
+        }
+        // ⑥ session_fork（/clone 语义）。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionFork(soxbot_protocol::v1::SessionFork {
+                session_id: meta.id.clone(),
+                upto_seq: None,
+            })),
+        })).await.expect("写 fork");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("fork", &resp) {
+            envelope::Body::SessionMetaInfo(info) => {
+                assert_ne!(info.session_id, meta.id);
+                assert_eq!(info.message_count, 1);
+            }
+            other => panic!("fork: {other:?}"),
+        }
+        // ⑦ session_tree。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::SessionTree(soxbot_protocol::v1::SessionTree {
+                session_id: meta.id.clone(),
+            })),
+        })).await.expect("写 tree");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("tree", &resp) {
+            envelope::Body::TreeGraph(g) => assert!(g.nodes.is_empty(), "无事件 ⇒ 空树"),
+            other => panic!("tree: {other:?}"),
+        }
+        // ⑧ thinking_switch（合法值 ⇒ SwitchApplied）。
+        write_frame(&mut client, &send(Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ThinkingSwitch(soxbot_protocol::v1::ThinkingSwitch {
+                level: "low".into(),
+            })),
+        })).await.expect("写 thinking");
+        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        match expect_body("thinking", &resp) {
+            envelope::Body::SwitchApplied(sa) => assert_eq!(sa.value, "low"),
+            other => panic!("thinking: {other:?}"),
+        }
+        // 事件流侧：steer/follow_up/clear 的 QueueUpdated 回执已发布（多客户端可观测）。
+        let mut queue_events = 0usize;
+        while let Ok(ev) = ev_rx.try_recv() {
+            if matches!(ev.body, Some(envelope::Body::QueueUpdated(_))) {
+                queue_events += 1;
+            }
+        }
+        assert_eq!(queue_events, 3, "三次队列操作各发一条事件流回执");
+        // 干净 EOF 收尾（服务端自然返回）。
+        drop(client);
+        };
+        let (_, ()) = tokio::join!(server_fut, client_fut);
+    }
     #[test]
     fn switch_routes_apply_and_reject() {
         let tp = test_paths();

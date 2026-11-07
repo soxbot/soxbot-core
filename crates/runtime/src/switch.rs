@@ -31,7 +31,7 @@ pub fn switch_model(
 ) -> Result<String, SwitchError> {
     if model.trim().is_empty() {
         return Err(SwitchError {
-            message: "模型目标为空".to_string(),
+            message: crate::error::doc_fixed_zh(soxbot_core::i18n::Key::SwitchModelEmpty, &[]),
         });
     }
     // 复验(models.json 真值;provider 空 ⇒ 用盘上当前 defaultProvider)。
@@ -66,7 +66,10 @@ pub fn switch_model(
 pub fn switch_thinking(paths: &RuntimePaths, level: &str) -> Result<String, SwitchError> {
     if !THINKING_LEVELS.contains(&level) {
         return Err(SwitchError {
-            message: format!("未知思考档位 {}(值域:{})", level, THINKING_LEVELS.join("|")),
+            message: crate::error::doc_fixed_zh(
+                soxbot_core::i18n::Key::SwitchThinkingUnknown,
+                &[level, &THINKING_LEVELS.join("|")],
+            ),
         });
     }
     config_ops::set(paths, "defaultThinkingLevel", level).map_err(|e| SwitchError {

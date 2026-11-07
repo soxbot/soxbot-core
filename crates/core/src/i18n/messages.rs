@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 522;
+pub const CATALOG_SIZE_FLOOR: usize = 524;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -3714,6 +3714,20 @@ catalog! { Key:
         zh: "握手被拒绝（版本不匹配或首帧非 Handshake）",
         en: "handshake rejected (version mismatch, or the first frame is not a Handshake)",
         ja: "ハンドシェイクが拒否されました（バージョン不一致、または最初のフレームが Handshake ではない）"
+    },
+
+    // ── #171 T5：模型/档位热切换错误（`crates/runtime/src/switch.rs`；wire 恒 zh 判例） ──
+    /// 模型热切换：模型目标为空。
+    SwitchModelEmpty = {
+        zh: "模型目标为空",
+        en: "model target is empty",
+        ja: "モデル目標が空です"
+    },
+    /// 思考档位热切换：未知档位（`{}` = 档位值，`{}` = 值域表）。
+    SwitchThinkingUnknown = {
+        zh: "未知思考档位 {}(值域:{})",
+        en: "unknown thinking level {} (allowed: {})",
+        ja: "不明な思考レベル {}（許容: {}）"
     },
 
     // ── T5-D：core 杂项文案（session/decode/fs_tools/agent/skills/roles/tools） ──

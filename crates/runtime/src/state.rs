@@ -187,6 +187,7 @@ mod tests {
         d
     }
 
+    #[allow(dead_code)]
     fn tempdir() -> std::path::PathBuf {
         tempfile()
     }
