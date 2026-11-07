@@ -1,0 +1,135 @@
+# RPC 消息与事件语义（逐条）
+
+> **真相源**：`.proto`（字段与编号一律以 `proto/soxbot/v1/*.proto` 为准）；本文给**集成方语义**。
+> 每个成员一节，锚点 = `### <成员名>`（**校验脚本 `scripts/check-protocol-docs.sh` 的判定锚点**，改名即 fail）。
+> 方向标注：**C→H** = 客户端请求；**H→C** = 服务端事件/应答；**H→C(resp)** = 请求-响应面应答（`seq=0`）。
+
+## 客户端 → 服务端（10..29）
+
+### Handshake {#handshake}
+**C→H**，连接首帧，`seq=0`。字段：`protocol_version`（`^\d+\.\d+$`）、`capabilities`（字符串数组）、`client_id`（仅日志用）。未握手先发其他请求 ⇒ `DECODE_ERROR` 关连接。三行判定表见 [protocol-v1.md §7](../messages/protocol-v1.md#7-版本与兼容策略)。
+
+### SessionCreate {#sessioncreate}
+**C→H**，`seq=0`。`session_id` 空串 ⇒ 服务端生成；`title` 可空。应答 [`SessionMetaInfo`](#sessionmetainfo)。**daemon 可用**。
+
+### SessionList {#sessionlist}
+**C→H**，`seq=0`。`include_archived` 控制归档会话是否列入。应答为 `Error` 之外的服务端列表体（实现面见 `route_request`；**当前版本列表分页无游标**，会话量小语义下全量返回）。
+
+### SessionGet {#sessionget}
+**C→H**，`seq=0`。按 `session_id` 读元数据。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`SessionMetaInfo`](#sessionmetainfo)。
+
+### SessionResume {#sessionresume}
+**C→H**，`seq=0`。**当前 ⇒ `Error(UNSUPPORTED)`**：进程内会话恢复属 TUI 面，RPC 集成方以 `GetMessages` 分页重建上下文替代（T12 一并复裁）。
+
+### RunStart {#runstart}
+**C→H**，`seq=0`。自然语言即 Run：`goal` + `session_id`（空 ⇒ 新建临时会话语义随 T12 定）；`orchestration` 预留 ① 不解析。**当前 ⇒ `Error(UNSUPPORTED)`**（run 驱动执行体未接线——T12 欠账，[README §3](README.md#3-两面语义请求-响应-vs-事件流)）。落地后成功路径 = 创建 run ⇒ 事件流面开始推送（`RunStateChanged(PENDING/RUNNING)` 起）。
+
+### RunCancel {#runcancel}
+**C→H**，`seq=0`。级联取消指定 run；无此活动 run ⇒ `Error(NOT_FOUND)`（当前实现语义）。**当前 ⇒ `Error(UNSUPPORTED)`**（同上）。
+
+### ApprovalAnswer {#approvalanswer}
+**C→H**，`seq=0`。对 [`ApprovalRequested`](#approvalrequested) 的应答：`decision ∈ {ALLOW, DENY, ALLOW_SESSION}`（首值 `UNSPECIFIED=0`——**忘填 ≠ 批准**）。审批超时语义见 [ADR-029](../../design/decisions/) 与 [errors.md](errors.md#审批时序)。**当前 ⇒ `Error(UNSUPPORTED)`**（run 驱动未接线 ⇒ 无审批源）。
+
+### DebugTasks {#debugtasks}
+**C→H**，`seq=0`。活动任务计数（`run_id` 空 ⇒ 全会话范围）。Epic AC-2/AC-11 的机械判定依据。**当前 ⇒ `Error(UNSUPPORTED)`**（任务注册表随 run 驱动）。
+
+### EventsResume {#eventsresume}
+**C→H**，`seq=0`。断线续传：从 `since_seq` **之后**续传事件流。**当前 ⇒ `Error(UNSUPPORTED)`**（事件流落盘/回放 → M7）。结构化拒绝，**连接不断**。
+
+### RunSteer {#runsteer}
+**C→H**，`seq=0`。**高优先级臂**插话：`run_id` 空 ⇒ 当前活动 run；无活动 run ⇒ **转 follow_up 排队（不报错——契约钉死）**；`text` 落 journal 带 steer 来源标注（ADR-030）。回执 [`QueueUpdated`](#queueupdated)（事件流面）。**daemon 可用**（排水消费侧随 T12）。
+
+### RunFollowUp {#runfollowup}
+**C→H**，`seq=0`。**FIFO 臂**排队：run 结束后由宿主循环以队首开启下一 run。`session_id` 空 ⇒ 宿主侧拒绝（`Error`）。回执 [`QueueUpdated`](#queueupdated)。**daemon 可用**。
+
+### QueueClear {#queueclear}
+**C→H**，`seq=0`。清空 steer/follow_up 两臂；`session_id` 空 ⇒ 全部队列。**空队列 clear 合法（幂等）**。回执 [`QueueUpdated`](#queueupdated)。**daemon 可用**。
+
+### GetState {#getstate}
+**C→H**，`seq=0`。会话元数据 + 最近 run 状态 + 两臂队列深度。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`StateSnapshot`](#statesnapshot)。**daemon 可用**。
+
+### GetMessages {#getmessages}
+**C→H**，`seq=0`。journal 消息分页：`after_seq`（严格大于；0 = 从头）+ `limit`（0 ⇒ 100，上限 500，超出按 500 截断）。应答 [`MessagePage`](#messagepage)。收敛判定：`has_more=false` ⇒ 拉取完成。**daemon 可用**。
+
+### SessionFork {#sessionfork}
+**C→H**，`seq=0`。派生新会话：`upto_seq` 空 = `/clone` 全量语义；有值 = 复制**至该 seq 为止（含）**。应答 [`SessionMetaInfo`](#sessionmetainfo)（新会话）；源不存在 ⇒ `Error(NOT_FOUND)`。**与 TUI `/fork` 同库同语义**。**daemon 可用**。
+
+### SessionTree {#sessiontree}
+**C→H**，`seq=0`。journal 事件树只读投影（node 终态 + 最近 run 终态——与 TUI `/tree` 同源）。应答 [`TreeGraph`](#treegraph)。**daemon 可用**。
+
+### SessionImport {#sessionimport}
+**C→H**，`seq=0`。外部 journal 导入为新会话：`path` = **服务端可见路径**（daemon 同机语义）；`title` 空 ⇒ 缺省标题。路径不存在 ⇒ `Error(NOT_FOUND)`；解析失败 ⇒ `Error(DECODE_ERROR)`（文件级校验 fail-closed）。应答 [`SessionMetaInfo`](#sessionmetainfo)。**daemon 可用**。
+
+### ModelSwitch {#modelswitch}
+**C→H**，`seq=0`。默认模型热切换：`model` 语义与 CLI `--model` 同域（`pattern` 或 `provider/id[:thinking]`）；`provider` 可选限定（与 `--provider` 同语义，需与 `--model` 同用）。**持久化即生效**（run 间读盘 ⇒ 下一回合生效）；复验失败 ⇒ **原配置不变** + `Error`。成功应答 [`SwitchApplied`](#switchapplied)。**daemon 可用**。
+
+### ThinkingSwitch {#thinkingswitch}
+**C→H**，`seq=0`。思考档位热切换：`level ∈ off|minimal|low|medium|high|xhigh`（CLI 同域）。持久化即生效；值域外 ⇒ 原配置不变 + `Error`。成功应答 [`SwitchApplied`](#switchapplied)。**daemon 可用**。
+
+## 服务端 → 客户端（30..52）
+
+### HandshakeAck {#handshakeack}
+**H→C**，`seq=0`。`degraded=true` ⇔ AcceptDegraded，**必须**另发一条 [`Warning`](#warning)（该连接 Ack 后的下一事件）；`capabilities` = 客户端声明 ∩ 服务端支持（排序去重）。
+
+### HandshakeRejected {#handshakerejected}
+**H→C**，`seq=0`。Reject 后**关连接**。`code ∈ {PROTOCOL_VERSION_MISMATCH, PROTOCOL_VERSION_MALFORMED, UNSUPPORTED}`（`optional` 显式存在性：`None` ⇒ 协议错误，不得按真实码处理）；`hint` 必含双方版本串。
+
+### SessionMessageDelta {#sessionmessagedelta}
+**H→C**，事件流（run 驱动后）。流式文本增量：`text` 为**增量片段非全量**；`done=true` 标记该消息结束。生产者 = run 驱动（T12）。
+
+### ToolCallStarted {#toolcallstarted}
+**H→C**，事件流。`args_json` = 模型给的原始入参 JSON（不可解析 ⇒ `null`）；**可能含路径/命令 ⇒ 日志脱敏面**。生产者 = run 驱动。
+
+### ToolCallFinished {#toolcallfinished}
+**H→C**，事件流。`result_json`（成功正文）/ `error`（失败文本）**互斥不同时重复**；`duration_ms` 核心测量墙钟毫秒。正文上限 1 MiB（超限截断并标注）。生产者 = run 驱动。
+
+### ApprovalRequested {#approvalrequested}
+**H→C**，事件流。待批动作；客户端以 [`ApprovalAnswer`](#approvalanswer) 应答。审批时序与超时见 [errors.md](errors.md#审批时序)。生产者 = run 驱动。
+
+### RunStateChanged {#runstatechanged}
+**H→C**，事件流。`status ∈ RunStatus`（PENDING/RUNNING/SUCCEEDED/FAILED/CANCELLED/SKIPPED/SUSPENDED；`UNSPECIFIED=0` 不产生）。生产者 = run 驱动。
+
+### ArtifactCreated {#artifactcreated}
+**H→C**，事件流。产物路径 + `media_type` + 字节数。生产者 = run 驱动。
+
+### BudgetUpdated {#budgetupdated}
+**H→C**，事件流。**量纲注意**：`tokens_used/tokens_limit` = **瞬时上下文占用**（比值才可读作百分比）；`input_tokens/output_tokens` = **跨轮累计计费量**（0 = 无真值 ⇒ 客户端不显示，不造数）。`cost_micros` 整数微美元。生产者 = run 驱动。
+
+### Error {#error}
+**H→C**，两面皆有：请求-响应面（失败应答，`seq=0`）与事件流面（运行期错误，`seq≥1`）。`code`（`optional`）逐值语义见 [errors.md](errors.md)；`message` 人类可读；`detail` 结构化补充。**非致命码（DECODE_ERROR/UNSUPPORTED/NOT_FOUND）之后连接继续**。
+
+### Warning {#warning}
+**H→C**，事件流。当前唯一生产者 = AcceptDegraded（必发，Ack 后下一事件）。
+
+### NodeStarted {#nodestarted}
+**H→C**，事件流。节点生命周期开始（journal 扩展，append-only）：`run_id` + `node_id`。生产者 = run 驱动。M1a 单节点。
+
+### NodeFinished {#nodefinished}
+**H→C**，事件流。节点生命周期结束；`ok=false` 按 `status` 细分 failed/cancelled/skipped。生产者 = run 驱动。M1a 单节点。
+
+### AgentSpawned {#agentspawned}
+**H→C**，事件流。**只定义不产生**（M4 多 agent 编排预留 ②；M1a 只会出现单个 agent）。`parent_agent_id` 空串 = 根 agent。
+
+### AgentMessage {#agentmessage}
+**H→C**，事件流。**只定义不产生**（M4 预留 ②，同上）。
+
+### AgentCompleted {#agentcompleted}
+**H→C**，事件流。**只定义不产生**（M4 预留 ②，同上）。
+
+### QueueUpdated {#queueupdated}
+**H→C**，事件流。[`RunSteer`](#runsteer)/[`RunFollowUp`](#runfollowup)/[`QueueClear`](#queueclear) 的回执：`steer_depth`/`follow_up_depth` 为**机器判定真值**；`action`（`steer|follow_up|clear`）仅诊断可读。**daemon 可用**。
+
+### StateSnapshot {#statesnapshot}
+**H→C(resp)**。[`GetState`](#getstate) 应答：`session_status ∈ {active, archived}`（未知值按 `active` 处理）；`last_run_state ∈ {running, succeeded, failed, cancelled, interrupted}`（无 run ⇒ 空串）；两臂深度；`updated_at_ms` Unix 毫秒。**daemon 可用**。
+
+### MessagePage {#messagepage}
+**H→C(resp)**。[`GetMessages`](#getmessages) 应答：`messages` 按 journal seq 升序；`next_cursor` = 本页末条 seq（空页 ⇒ 与 `after_seq` 相同）；`has_more=false` ⇒ 拉取完成。`JournalMessage.role ∈ {user, assistant, tool, system}`。**daemon 可用**。
+
+### SessionMetaInfo {#sessionmetainfo}
+**H→C(resp)**。[`SessionCreate`](#sessioncreate)/[`SessionFork`](#sessionfork)/[`SessionImport`](#sessionimport) 应答体（新会话/目标会话元数据）。**daemon 可用**。
+
+### TreeGraph {#treegraph}
+**H→C(resp)**。[`SessionTree`](#sessiontree) 应答：`nodes` = node 终态行（`✓/✗ <node_id>`，与 TUI 渲染同构）；`last_run_event`（无 ⇒ 空串）。**daemon 可用**。
+
+### SwitchApplied {#switchapplied}
+**H→C(resp)**。热切换生效确认：`key`（`default_model`/`default_thinking_level`）+ `value` 原样；`message` 人类可读提示（**机器判定以 key/value 为准**）。**daemon 可用**。
