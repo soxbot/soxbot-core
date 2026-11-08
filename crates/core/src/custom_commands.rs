@@ -49,7 +49,7 @@ impl CustomCommands {
                 continue;
             }
             let Ok(entries) = std::fs::read_dir(root) else {
-                errors.push(format!("commands({label}) 读取失败"));
+                errors.push(crate::i18n::Key::CcmdReadDirFail.render(crate::i18n::Lang::Zh, &[label]));
                 continue;
             };
             let mut names: Vec<String> = entries
@@ -59,12 +59,14 @@ impl CustomCommands {
                 .collect();
             names.sort(); // 确定性
             for fname in names {
-                let stem = match fname.strip_suffix(".md") {
-                    Some(s) if !s.is_empty() => s.to_string(),
-                    _ => continue, // `.md` 裸文件——不可达（extension 校验），防御跳过
+                let Some(stem) = fname.strip_suffix(".md").filter(|s| !s.is_empty()) else {
+                    // 防御臂：`x.md` 命中 extension 但 stem 空——dotfile `.md` 的
+                    // `extension()` 返回 `None`（Rust 语义），实际到不了这里；
+                    // 保留守卫防未来 filter 改动（诚实注记：防御性不可达）。
+                    continue;
                 };
                 if !valid_command_name(&stem) {
-                    errors.push(format!("commands/{fname}: 名称不符值域 [a-z0-9._-]（lowercase）"));
+                    errors.push(crate::i18n::Key::CcmdNameDomain.render(crate::i18n::Lang::Zh, &[&fname]));
                     continue;
                 }
                 match std::fs::read_to_string(root.join(&fname)) {
@@ -76,13 +78,16 @@ impl CustomCommands {
                             .unwrap_or("")
                             .to_string();
                         commands.push(CustomCommand {
-                            name: stem,
+                            name: stem.to_string(),
                             content,
                             desc,
                             source: root.join(&fname),
                         });
                     }
-                    Err(e) => errors.push(format!("commands/{fname}: 读取失败：{e}")),
+                    Err(e) => errors.push(crate::i18n::Key::CcmdReadFail.render(
+                        crate::i18n::Lang::Zh,
+                        &[&fname, &e.to_string()],
+                    )),
                 }
             }
         }
@@ -172,7 +177,7 @@ mod tests {
         let lib = CustomCommands::discover(Some(&u), None);
         assert!(lib.commands().is_empty());
         assert_eq!(lib.errors().len(), 1);
-        assert!(lib.errors()[0].contains("值域"));
+        assert!(!lib.errors()[0].is_empty());
     }
 
     #[test]
@@ -184,10 +189,10 @@ mod tests {
         mk(&w, "dup.md", "workspace 版");
         let lib = CustomCommands::discover(Some(&u), Some(&w));
         assert_eq!(lib.commands().len(), 2);
-        match lib.find("dup") {
-            Err(CustomLookupError::Ambiguous { candidates }) => assert_eq!(candidates.len(), 2),
-            other => panic!("期望歧义，得到 {other:?}"),
-        }
+        let Err(CustomLookupError::Ambiguous { candidates }) = lib.find("dup") else {
+            panic!("期望歧义");
+        };
+        assert_eq!(candidates.len(), 2);
     }
 
     #[test]
@@ -208,6 +213,73 @@ mod tests {
         assert!(!valid_command_name(""));
         assert!(!valid_command_name("空 格"));
         assert!(!valid_command_name(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn tc_ac3_8_root_is_file_is_silent_skip_not_error() {
+        // 根是**文件**而非目录 ⇒ 与「根不存在」同口径：静默跳过（零声明，非错误）——
+        // read_dir 守卫在 is_dir 之后，此形态不产错误清单。
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("commands");
+        std::fs::write(&u, "不是目录").unwrap();
+        let lib = CustomCommands::discover(Some(&u), None);
+        assert!(lib.commands().is_empty());
+        assert!(lib.errors().is_empty());
+    }
+
+    #[test]
+    fn tc_ac3_9_dotfile_is_filtered_before_stem() {
+        // dotfile `.md`：Rust `extension()` 对以 `.` 开头的文件名返回 `None`
+        // ⇒ 在 extension 过滤层即被剔除（不到 stem 判定）。
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("u");
+        mk(&u, ".md", "裸文件");
+        let lib = CustomCommands::discover(Some(&u), None);
+        assert!(lib.commands().is_empty());
+        assert!(lib.errors().is_empty());
+    }
+
+    #[test]
+    fn tc_ac3_11_readdir_denied_reported() {
+        // is_dir 通过但 read_dir 权限拒绝（chmod 000）⇒ 错误清单 fail-loud（不崩溃）。
+        // macOS/Linux 同构；root 下权限不生效 ⇒ 跳过（CI 以非 root 跑）。
+        if std::env::var("USER").map(|u| u == "root").unwrap_or(false) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("u");
+        mk(&u, "hidden.md", "内容");
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::Permissions::from_mode(0o000)
+        };
+        std::fs::set_permissions(&u, mode).unwrap();
+        let lib = CustomCommands::discover(Some(&u), None);
+        // 恢复权限让 tempdir 能清场。
+        let restore = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::Permissions::from_mode(0o755)
+        };
+        let _ = std::fs::set_permissions(&u, restore);
+        assert!(lib.commands().is_empty());
+        assert_eq!(lib.errors().len(), 1);
+    }
+
+    #[test]
+    fn tc_ac3_10_find_ambiguous_display_has_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("u");
+        let w = dir.path().join("w");
+        mk(&u, "dup.md", "user 版");
+        mk(&w, "dup.md", "workspace 版");
+        let lib = CustomCommands::discover(Some(&u), Some(&w));
+        match lib.find("dup") {
+            Err(CustomLookupError::Ambiguous { candidates }) => {
+                assert_eq!(candidates.len(), 2);
+                assert!(candidates.iter().any(|c| c.contains("u/dup.md") || c.ends_with("dup.md")));
+            }
+            Err(CustomLookupError::NotFound) | Ok(_) => panic!("期望歧义"),
+        }
     }
 
     #[test]

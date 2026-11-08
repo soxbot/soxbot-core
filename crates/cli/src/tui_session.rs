@@ -290,6 +290,54 @@ pub type RunFn = dyn Fn(
     + Send
     + Sync;
 
+/// **#173 M2**：技能命中臂与自定义命令命中臂**共用**的 run 接线（消除同构重复——
+/// 两臂的差异只在 goal 文案来源；spawn/cancel/outcome/session 回写完全一致）。
+/// 返回 `(cancel, handle)` 交 [`begin_run`]。
+fn spawn_user_message_run(
+    goal: String,
+    runner: &std::sync::Arc<RunFn>,
+    on_ask: Option<PromptHook>,
+    approval_policy: soxbot_runtime::ApprovalPolicy,
+    session_cell: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    ev_tx: &std::sync::mpsc::Sender<RunEvent>,
+    outcome_tx: &std::sync::mpsc::Sender<Option<String>>,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let attachments: Vec<String> = Vec::new();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_thread = Arc::clone(&cancel);
+    let tx = ev_tx.clone();
+    let outcome_t = outcome_tx.clone();
+    let runner = Arc::clone(runner);
+    let cell_t = Arc::clone(session_cell);
+    let handle = std::thread::spawn(move || {
+        let mut on_event = |ev: &RunEvent| {
+            let _ = tx.send(ev.clone());
+        };
+        let r = runner(
+            &goal,
+            &attachments,
+            approval_policy,
+            &cancel_thread,
+            &mut on_event,
+            on_ask,
+        );
+        let _ = outcome_t.send(match r {
+            Ok(o) => {
+                if !o.session_id.is_empty() {
+                    *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
+                        Some(o.session_id.clone());
+                }
+                Some(o.contract)
+            }
+            Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+        });
+    });
+    (cancel, handle)
+}
+
 /// **#149 P4a**：本轮提交的（文本，附件）二元组——排队与直发**共用同一形态**。
 type Pending = (String, Vec<String>);
 
@@ -1178,6 +1226,21 @@ fn expand_custom_template(content: &str, args: &str) -> String {
         content.to_string()
     } else {
         format!("{}\n\n{}", content, trimmed)
+    }
+}
+
+/// #173 M2：技能未命中 ⇒ 自定义命令第三级兜底（纯函数——优先级钉板「内建 > 技能 > 自定义」；
+/// 技能歧义（`Ambiguous`）**不**落自定义（用户点名有歧义应显式消除，不静默换源））。
+#[must_use]
+fn custom_fallback_lookup<'a>(
+    custom: &'a soxbot_core::custom_commands::CustomCommands,
+    name: &str,
+    skill_err: &soxbot_core::prompt::SkillLookupError,
+) -> Option<&'a soxbot_core::custom_commands::CustomCommand> {
+    if matches!(skill_err, soxbot_core::prompt::SkillLookupError::NotFound { .. }) {
+        custom.find(name).ok()
+    } else {
+        None
     }
 }
 
@@ -4415,39 +4478,16 @@ pub fn run_tui(
                                             soxbot_shell_tui::event::TuiEvent::UserSubmitted,
                                         );
                                         first_event_at = Some(std::time::Instant::now());
-                                        let attachments: Vec<String> = Vec::new();
-                                        let cancel =
-                                            Arc::new(std::sync::atomic::AtomicBool::new(false));
-                                        let cancel_thread = Arc::clone(&cancel);
-                                        let tx = ev_tx.clone();
-                                        let outcome_t = outcome_tx.clone();
-                                        let runner = Arc::clone(&runner);
-                                        let on_ask = on_ask.clone();
-                                        let approval_policy = info.approval_policy;
-                                        let cell_t = Arc::clone(&session_cell);
-                                        let handle = std::thread::spawn(move || {
-                                            let mut on_event = |ev: &RunEvent| {
-                                                let _ = tx.send(ev.clone());
-                                            };
-                                            let r = runner(
-                                                &goal,
-                                                &attachments,
-                                                approval_policy,
-                                                &cancel_thread,
-                                                &mut on_event,
-                                                on_ask,
-                                            );
-                                            let _ = outcome_t.send(match r {
-                                                Ok(o) => {
-                                                    if !o.session_id.is_empty() {
-                                                        *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
-                                                            Some(o.session_id.clone());
-                                                    }
-                                                    Some(o.contract)
-                                                }
-                                                Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
-                                            });
-                                        });
+                                        // #173 M2：run 接线抽公共函数（与 custom 命中臂共用）。
+                                        let (cancel, handle) = spawn_user_message_run(
+                                            goal,
+                                            &runner,
+                                            on_ask.clone(),
+                                            info.approval_policy,
+                                            &session_cell,
+                                            &ev_tx,
+                                            &outcome_tx,
+                                        );
                                         begin_run(
                                             &mut running,
                                             &mut awaiting_contract,
@@ -4461,14 +4501,11 @@ pub fn run_tui(
                                         // 命中 ⇒ 模板正文 + args 组装成一条用户消息（形状=甲，
                                         // 与技能同一条注入路径：落盘/回放/契约全一致）；
                                         // 仍未命中 ⇒ 原技能错误清单（行为零破坏）。
-                                        let custom_hit = if matches!(
-                                            e,
-                                            soxbot_core::prompt::SkillLookupError::NotFound { .. }
-                                        ) {
-                                            custom_cmds.find(name.as_str()).ok()
-                                        } else {
-                                            None
-                                        };
+                                        let custom_hit = custom_fallback_lookup(
+                                            &custom_cmds,
+                                            name.as_str(),
+                                            &e,
+                                        );
                                         match custom_hit {
                                             Some(cc) => {
                                                 // args 展开：模板内 `$ARGS` 占位 ⇒ 参数；无占位
@@ -4483,39 +4520,16 @@ pub fn run_tui(
                                                     soxbot_shell_tui::event::TuiEvent::UserSubmitted,
                                                 );
                                                 first_event_at = Some(std::time::Instant::now());
-                                                let attachments: Vec<String> = Vec::new();
-                                                let cancel =
-                                                    Arc::new(std::sync::atomic::AtomicBool::new(false));
-                                                let cancel_thread = Arc::clone(&cancel);
-                                                let tx = ev_tx.clone();
-                                                let outcome_t = outcome_tx.clone();
-                                                let runner = Arc::clone(&runner);
-                                                let on_ask = on_ask.clone();
-                                                let approval_policy = info.approval_policy;
-                                                let cell_t = Arc::clone(&session_cell);
-                                                let handle = std::thread::spawn(move || {
-                                                    let mut on_event = |ev: &RunEvent| {
-                                                        let _ = tx.send(ev.clone());
-                                                    };
-                                                    let r = runner(
-                                                        &goal,
-                                                        &attachments,
-                                                        approval_policy,
-                                                        &cancel_thread,
-                                                        &mut on_event,
-                                                        on_ask,
-                                                    );
-                                                    let _ = outcome_t.send(match r {
-                                                        Ok(o) => {
-                                                            if !o.session_id.is_empty() {
-                                                                *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
-                                                                    Some(o.session_id.clone());
-                                                            }
-                                                            Some(o.contract)
-                                                        }
-                                                        Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
-                                                    });
-                                                });
+                                                // #173 M2：run 接线走公共函数（与技能命中臂同源）。
+                                                let (cancel, handle) = spawn_user_message_run(
+                                                    goal,
+                                                    &runner,
+                                                    on_ask.clone(),
+                                                    info.approval_policy,
+                                                    &session_cell,
+                                                    &ev_tx,
+                                                    &outcome_tx,
+                                                );
                                                 begin_run(
                                                     &mut running,
                                                     &mut awaiting_contract,
@@ -5277,6 +5291,64 @@ mod tests {
     use super::*;
     use soxbot_shell_tui::render;
 
+    /// #173 M2：`spawn_user_message_run` 接线单测——goal 透传 / outcome 契约 / session 回写。
+    #[test]
+    fn spawn_user_message_run_wires_goal_and_outcome() {
+        let runner: std::sync::Arc<RunFn> = std::sync::Arc::new(|goal, _at, _p, _cancel, _oe, _ask| {
+            // goal 原样透传（挂进 contract 行——装配前失败路径也走此函数，够验接线）。
+            Err(format!("goal-was:{goal}"))
+        });
+        let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<RunEvent>();
+        let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+        let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (cancel, handle) = spawn_user_message_run(
+            "评审目标".to_string(),
+            &runner,
+            None,
+            soxbot_runtime::ApprovalPolicy::Ask,
+            &cell,
+            &ev_tx,
+            &outcome_tx,
+        );
+        handle.join().expect("线程不 panic");
+        let got = outcome_rx.recv().expect("outcome 必达");
+        assert!(got.is_some());
+        assert!(got.unwrap().contains("goal-was:评审目标"));
+        assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(cell.lock().unwrap().is_none()); // Err 路径不回写 session
+    }
+
+    /// #173 M2：Ok 路径 session 回写。
+    #[test]
+    fn spawn_user_message_run_ok_path_writes_session() {
+        let runner: std::sync::Arc<RunFn> = std::sync::Arc::new(|_g, _at, _p, _c, _oe, _ask| {
+            Ok(RunOnceOutcome {
+                contract: "契约行".to_string(),
+                session_id: "sess-1".to_string(),
+                model_text: String::new(),
+                ok: true,
+                compact_cost_tokens: 0,
+            })
+        });
+        let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<RunEvent>();
+        let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+        let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (_cancel, handle) = spawn_user_message_run(
+            "x".to_string(),
+            &runner,
+            None,
+            soxbot_runtime::ApprovalPolicy::Ask,
+            &cell,
+            &ev_tx,
+            &outcome_tx,
+        );
+        handle.join().expect("线程不 panic");
+        assert_eq!(outcome_rx.recv().expect("outcome").as_deref(), Some("契约行"));
+        assert_eq!(cell.lock().unwrap().as_deref(), Some("sess-1"));
+    }
+
     /// #173 M2：自定义命令模板 `$ARGS` 展开（三态：占位替换/空参原样/无占位追加）。
     #[test]
     fn custom_template_args_expansion() {
@@ -5307,6 +5379,56 @@ mod tests {
         assert_eq!(lib.commands().len(), 1);
         assert!(lib.find("review").is_ok());
         assert_eq!(lib.find("nope"), Err(soxbot_core::custom_commands::CustomLookupError::NotFound));
+    }
+
+    /// #173 M2：兜底判定——技能 `NotFound` 落 custom；`Ambiguous` 不落（不静默换源）。
+    #[test]
+    fn custom_fallback_lookup_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("commands");
+        std::fs::create_dir_all(&u).unwrap();
+        std::fs::write(u.join("review.md"), "# 评审").unwrap();
+        let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
+        let not_found = soxbot_core::prompt::SkillLookupError::NotFound {
+            id: "review".into(),
+            available: vec![],
+        };
+        assert!(custom_fallback_lookup(&custom, "review", &not_found).is_some());
+        assert!(custom_fallback_lookup(&custom, "nope", &not_found).is_none());
+        let ambiguous = soxbot_core::prompt::SkillLookupError::Ambiguous {
+            id: "review".into(),
+            candidates: vec![],
+        };
+        assert!(custom_fallback_lookup(&custom, "review", &ambiguous).is_none());
+    }
+
+    /// #173 M2：`TuiCommandCompletions` 的 custom 候选注入（前缀过滤 + 技能胜出面挡重）。
+    #[test]
+    fn tui_completions_include_custom_commands_behind_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("commands");
+        std::fs::create_dir_all(&u).unwrap();
+        std::fs::write(u.join("review.md"), "# 评审模板").unwrap();
+        std::fs::write(u.join("deploy.md"), "# 部署").unwrap();
+        let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
+        let skills = soxbot_core::prompt::SkillLibrary::discover(&soxbot_core::prompt::SkillRoots::default());
+        let src = TuiCommandCompletions { skills: &skills, custom: &custom };
+        // 前缀 /de ⇒ 只有 deploy。
+        let v = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src, "/de");
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].insert, "/deploy");
+        assert_eq!(v[0].desc.as_deref(), Some("# 部署"));
+        // 技能胜出面：同名技能存在 ⇒ custom 候选不出现。
+        let ws = tempfile::tempdir().unwrap();
+        let roots = soxbot_core::prompt::SkillRoots::from_layout(ws.path(), ws.path());
+        let skill_dir = roots.user.clone().unwrap();
+        std::fs::create_dir_all(skill_dir.join("review")).unwrap();
+        std::fs::write(skill_dir.join("review").join("SKILL.md"), "# 技能版评审\n正文").unwrap();
+        let skills2 = soxbot_core::prompt::SkillLibrary::discover(&roots);
+        let src2 = TuiCommandCompletions { skills: &skills2, custom: &custom };
+        let v2 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src2, "/re");
+        // review 只出现一次（技能候选；custom 被挡）。
+        assert_eq!(v2.iter().filter(|c| c.insert == "/review").count(), 1, "{v2:?}");
     }
 
     /// 复现（活屏重复行根因修复）：帧末提交推进水位后再冲刷，doc 不得重复。
@@ -6261,6 +6383,63 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
         // 帧级断言受线程时序影响（真机行为由 PTY/走查验证）——此处只断言确定性面。
+    }
+
+    /// #173 M2 端到端（lib 级全链）：`/review` ⇒ 技能未命中 ⇒ custom 命中 ⇒ 形状=甲注入 ⇒ run。
+    /// 覆盖 TUI 主循环 custom 命中臂（与技能命中臂同构注入 + run 接线）。
+    #[test]
+    fn custom_slash_command_invocation_runs_with_template_goal() {
+        // 准备隔离 home：commands/review.md（模板 + $ARGS 占位）。
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let cmds_dir = paths.root().join("commands");
+        std::fs::create_dir_all(&cmds_dir).unwrap();
+        std::fs::write(cmds_dir.join("review.md"), "评审 $ARGS 的安全面").unwrap();
+        // 隔离工作区技能根（空 ⇒ /review 技能未命中）。
+        let ws = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
+        let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let invoked2 = Arc::clone(&invoked);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, _on_event, _ask| {
+            invoked2.store(true, std::sync::atomic::Ordering::SeqCst);
+            // 模板 + 参数展开 + $ARGS 替换全链断言（形状=甲：正文在前，参数注入占位）。
+            assert_eq!(goal, "评审 src/main.rs 的安全面", "模板 $ARGS 未按预期展开");
+            on_event_placeholder();
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: "① ok\n".into(),
+            })
+        });
+        // 事件泵占位（custom 臂的 on_event 闭包由 spawn 接线传入 runner）。
+        fn on_event_placeholder() {}
+        let keys: Vec<Key> = text_keys("/review src/main.rs")
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace, // M2 测试：custom 从 paths.root()/commands 发现；workspace 仅作用域键
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            skill_roots,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(invoked.load(std::sync::atomic::Ordering::SeqCst), "runner 未被 custom 命中臂调用");
     }
 
     /// #166-probe-v2：会话完成后快速输入——验证空闲帧跳过生效 + 每帧渲染开销有界。

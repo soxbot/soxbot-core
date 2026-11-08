@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 525;
+pub const CATALOG_SIZE_FLOOR: usize = 537;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -749,6 +749,74 @@ catalog! { Key:
         zh: "mcp.json 读取失败（{}）：{}",
         en: "failed to read mcp.json ({}): {}",
         ja: "mcp.json の読み取りに失敗しました（{}）：{}"
+    },
+    /// `mcp.json` 解析错误面（#173 M1——定位到字段；reason = MpkReason 族）。
+    MpkReasonJsonParse = {
+        zh: "JSON 解析失败：{}",
+        en: "failed to parse JSON: {}",
+        ja: "JSON の解析に失敗しました：{}"
+    },
+    MpkReasonServersMissing = {
+        zh: "缺失（顶层须为 servers 对象，即 servers 映射形）",
+        en: "missing (top level must be a servers object, i.e. a servers mapping)",
+        ja: "未検出（トップレベルは servers オブジェクト、つまり servers マッピング形が必要です）"
+    },
+    MpkReasonServersNotObject = {
+        zh: "须为对象（name → 定义）",
+        en: "must be an object (name → definition)",
+        ja: "オブジェクトである必要があります（name → 定義）"
+    },
+    MpkReasonNameDomain = {
+        zh: "name 不符值域 [A-Za-z0-9._-]（1~128 字符；与 --mcp name 同口径）",
+        en: "name violates the value domain [A-Za-z0-9._-] (1-128 chars; same as --mcp name)",
+        ja: "name が値域 [A-Za-z0-9._-] 外です（1〜128 文字；--mcp name と同一基準）"
+    },
+    MpkReasonDefNotObject = {
+        zh: "定义须为对象",
+        en: "definition must be an object",
+        ja: "定義はオブジェクトである必要があります"
+    },
+    MpkReasonMissing = {
+        zh: "缺失（必填）",
+        en: "missing (required)",
+        ja: "未検出（必須）"
+    },
+    MpkReasonNotString = {
+        zh: "须为字符串",
+        en: "must be a string",
+        ja: "文字列である必要があります"
+    },
+    MpkReasonEmpty = {
+        zh: "不得为空",
+        en: "must not be empty",
+        ja: "空にできません"
+    },
+    MpkReasonNotStringArray = {
+        zh: "须为字符串数组",
+        en: "must be an array of strings",
+        ja: "文字列の配列である必要があります"
+    },
+    /// 合并警告（AC-2：旗标同名覆盖）。
+    MpkFlagOverride = {
+        zh: "mcp server「{}」在 mcp.json 与 --mcp 旗标同时声明——旗标覆盖（path {} → {}）",
+        en: "mcp server \"{}\" declared in both mcp.json and --mcp flag — flag overrides (path {} → {})",
+        ja: "mcp server「{}」が mcp.json と --mcp フラグの両方で宣言されています——フラグが優先されます（path {} → {}）"
+    },
+    /// 自定义命令发现错误面（#173 M2）。
+    CcmdReadDirFail = {
+        zh: "commands({}) 读取失败",
+        en: "failed to read commands({})",
+        ja: "commands({}) の読み取りに失敗しました"
+    },
+    CcmdNameDomain = {
+        zh: "commands/{}: 名称不符值域 [a-z0-9._-]（lowercase）",
+        en: "commands/{}: name violates the value domain [a-z0-9._-] (lowercase)",
+        ja: "commands/{}: name が値域 [a-z0-9._-] 外です（小文字）"
+    },
+    CcmdReadFail = {
+        zh: "commands/{}: 读取失败：{}",
+        en: "commands/{}: failed to read: {}",
+        ja: "commands/{}: 読み取りに失敗しました：{}"
     },
     /// `--mcp` name/path 均不得为空。
     ErrMcpEmptyPart = {
