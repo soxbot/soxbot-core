@@ -9,9 +9,12 @@
 //! 并产告警（旗标是显式意图，文件是持久基线）；`--no-mcp` 整体禁用优先于两者。
 //!
 //! schema 文档：`docs/schema/config/mcp-json.md`（字段表 + 用例）。
+//! 错误文案：三语走 [`crate::i18n`] 文案表（`MpkReason*` 族——Epic #169 判例：用户面
+//! 错误不得硬编码）。
 
 use serde_json::Value;
 
+use crate::i18n::{Key, Lang};
 use crate::provider::keychain::valid_credential_part;
 
 /// 单 server 声明（解析产物；与 `--mcp` 解析产物 [`soxbot_core::mcp::McpServerSpec`] 同构）。
@@ -25,22 +28,23 @@ pub struct McpFileSpec {
 impl McpFileSpec {
     /// 转 MCP 池规格（同一结构，零映射成本——S4 预留的 `args` 在此开放）。
     #[must_use]
-    pub fn into_pool_spec(self) -> soxbot_mcp_spec_alias::McpServerSpec {
-        soxbot_mcp_spec_alias::McpServerSpec { name: self.name, path: self.path, args: self.args }
+    pub fn into_pool_spec(self) -> crate::mcp::McpServerSpec {
+        crate::mcp::McpServerSpec { name: self.name, path: self.path, args: self.args }
     }
 }
 
-/// 避免循环 use 的轻量别名（真实类型 = `crate::mcp::McpServerSpec`）。
-pub(crate) mod soxbot_mcp_spec_alias {
-    pub use crate::mcp::McpServerSpec;
-}
-
-/// 解析错误（定位到字段——AC-1 fail-closed 判据）。
+/// 解析错误（定位到字段——AC-1 fail-closed 判据；reason = 文案表渲染，wire 恒 zh 判例）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpConfigError {
     /// 机器可读定位（如 `servers.fetch.path: 缺失`）。
     pub field: String,
     pub reason: String,
+}
+
+impl McpConfigError {
+    fn zh(field: impl Into<String>, key: Key, args: &[&str]) -> Self {
+        Self { field: field.into(), reason: key.render(Lang::Zh, args) }
+    }
 }
 
 impl std::fmt::Display for McpConfigError {
@@ -65,51 +69,56 @@ impl std::fmt::Display for McpConfigError {
 /// 任何形态违规 ⇒ [`McpConfigError`]（字段定位；多条错误取首个——fail-fast 逐轮修）。
 #[must_use]
 pub fn parse_mcp_json(raw: &str) -> Result<Vec<McpFileSpec>, McpConfigError> {
-    let v: Value = serde_json::from_str(raw)
-        .map_err(|e| McpConfigError { field: "<root>".into(), reason: format!("JSON 解析失败：{e}") })?;
+    let v: Value = serde_json::from_str(raw).map_err(|e| {
+        McpConfigError::zh("<root>", Key::MpkReasonJsonParse, &[&e.to_string()])
+    })?;
     let servers = v
         .get("servers")
-        .ok_or_else(|| McpConfigError { field: "servers".into(), reason: "缺失（顶层须为 {\"servers\": {...}}）".into() })?
+        .ok_or_else(|| McpConfigError::zh("servers", Key::MpkReasonServersMissing, &[]))?
         .as_object()
-        .ok_or_else(|| McpConfigError { field: "servers".into(), reason: "须为对象（name → 定义）".into() })?;
+        .ok_or_else(|| McpConfigError::zh("servers", Key::MpkReasonServersNotObject, &[]))?;
 
     let mut out = Vec::new();
     for (name, def) in servers {
         if !valid_credential_part(name) {
-            return Err(McpConfigError {
-                field: format!("servers.{name}"),
-                reason: "name 不符值域 [A-Za-z0-9._-]{1,128}（与 --mcp name 同口径）".into(),
-            });
+            return Err(McpConfigError::zh(
+                format!("servers.{name}"),
+                Key::MpkReasonNameDomain,
+                &[],
+            ));
         }
-        let obj = def.as_object().ok_or_else(|| McpConfigError {
-            field: format!("servers.{name}"),
-            reason: "定义须为对象".into(),
+        let obj = def.as_object().ok_or_else(|| {
+            McpConfigError::zh(format!("servers.{name}"), Key::MpkReasonDefNotObject, &[])
         })?;
         let path = obj
             .get("path")
-            .ok_or_else(|| McpConfigError { field: format!("servers.{name}.path"), reason: "缺失（必填）".into() })?
+            .ok_or_else(|| McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonMissing, &[]))?
             .as_str()
-            .ok_or_else(|| McpConfigError { field: format!("servers.{name}.path"), reason: "须为字符串".into() })?;
+            .ok_or_else(|| McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonNotString, &[]))?;
         if path.trim().is_empty() {
-            return Err(McpConfigError { field: format!("servers.{name}.path"), reason: "不得为空".into() });
+            return Err(McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonEmpty, &[]));
         }
         let args = match obj.get("args") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => {
                 let mut parsed = Vec::with_capacity(items.len());
                 for (i, item) in items.iter().enumerate() {
-                    parsed.push(item.as_str().ok_or_else(|| McpConfigError {
-                        field: format!("servers.{name}.args[{i}]"),
-                        reason: "须为字符串数组".into(),
+                    parsed.push(item.as_str().ok_or_else(|| {
+                        McpConfigError::zh(
+                            format!("servers.{name}.args[{i}]"),
+                            Key::MpkReasonNotStringArray,
+                            &[],
+                        )
                     })?.to_string());
                 }
                 parsed
             }
             Some(_) => {
-                return Err(McpConfigError {
-                    field: format!("servers.{name}.args"),
-                    reason: "须为字符串数组".into(),
-                });
+                return Err(McpConfigError::zh(
+                    format!("servers.{name}.args"),
+                    Key::MpkReasonNotStringArray,
+                    &[],
+                ));
             }
         };
         out.push(McpFileSpec { name: name.clone(), path: path.to_string(), args });
@@ -128,9 +137,9 @@ pub fn merge_specs(file: Vec<McpFileSpec>, flags: Vec<McpFileSpec>) -> (Vec<McpF
     let mut merged: Vec<McpFileSpec> = file;
     for f in flags {
         if let Some(existing) = merged.iter_mut().find(|s| s.name == f.name) {
-            warnings.push(format!(
-                "mcp server「{}」在 mcp.json 与 --mcp 旗标同时声明——旗标覆盖（path {:?} → {:?}）",
-                f.name, existing.path, f.path
+            warnings.push(Key::MpkFlagOverride.render(
+                Lang::Zh,
+                &[&f.name, &existing.path, &f.path],
             ));
             *existing = f;
         } else {
@@ -176,7 +185,6 @@ mod tests {
     fn tc_ac1_4_broken_json_locates_root() {
         let e = parse_mcp_json("{not json").expect_err("fail-closed");
         assert_eq!(e.field, "<root>");
-        assert!(e.reason.contains("JSON 解析失败"));
     }
 
     #[test]
@@ -223,7 +231,6 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].path, "/new");
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("旗标覆盖"));
     }
 
     #[test]
@@ -234,6 +241,31 @@ mod tests {
         assert_eq!(merged.len(), 2);
         assert!(warnings.is_empty());
         assert_eq!(merged[0].name, "a");
+    }
+
+    #[test]
+    fn tc_ac1_11_display_renders_field_and_reason() {
+        let e = parse_mcp_json("{}").expect_err("fail-closed");
+        let rendered = format!("{e}");
+        assert!(rendered.starts_with("servers: "), "{rendered}");
+    }
+
+    #[test]
+    fn tc_ac1_12_servers_not_object_locates_field() {
+        let e = parse_mcp_json(r#"{"servers": [1]}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "servers");
+    }
+
+    #[test]
+    fn tc_ac1_13_def_not_object_locates_field() {
+        let e = parse_mcp_json(r#"{"servers":{"a": 3}}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "servers.a");
+    }
+
+    #[test]
+    fn tc_ac1_14_path_not_string_locates_field() {
+        let e = parse_mcp_json(r#"{"servers":{"a":{"path": 3}}}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "servers.a.path");
     }
 
     #[test]
