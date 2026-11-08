@@ -83,8 +83,13 @@ import { SoxBotClient } from "./src/client";
 const c = await SoxBotClient.connect("/path/to/runtime.sock");
 const events: string[] = [];
 c.onEvent((env) => events.push(env.kind));       // 事件流消费（seq 单调自校验）
-const ack = await c.request("sessionCreate", { title: "hello" });
-const snap = await c.request("getState", { sessionId: ack.sessionId });
+let unsupported = false;
+try {
+  await c.request("sessionCreate", { title: "hello" }); // 当前 ⇒ Error(UNSUPPORTED)（§7 状态矩阵）
+} catch (e) {
+  unsupported = e instanceof SoxBotRpcError && e.codeName === "UNSUPPORTED";
+}
+const snap = await c.getState("some-session-id"); // 可用（fail-closed：不存在 ⇒ NOT_FOUND）
 await c.steer("", "插话");                        // ⇒ QueueUpdated 回执
 c.close();
 ```
@@ -96,7 +101,7 @@ c.close();
 | 消息族 | daemon 状态 | 备注 |
 |---|---|---|
 | 握手（Handshake/Ack/Rejected） | ✅ 全量 | 三分支 + 降级必发 Warning |
-| 会话管理（Create/List/Get/Resume） | ⚠️ 部分 | Create/List/Get 可用；**Resume ⇒ UNSUPPORTED**（TUI 进程内语义） |
+| 会话管理（Create/List/Get/Resume） | ❌ UNSUPPORTED | **Create/List/Get ⇒ 结构化 UNSUPPORTED**（#172 冒烟实证——T1 曾过报已修正）；Resume 同（TUI 进程内语义，T12 一并复裁） |
 | 状态读取（GetState/GetMessages） | ✅ 全量 | NOT_FOUND fail-closed |
 | 队列族（Steer/FollowUp/QueueClear） | ✅ 全量 | 队列语义可用；消费侧（run 驱动排水）随 T12 |
 | 树操作（Fork/Tree/Import） | ✅ 全量 | 与 TUI 同库同语义 |
