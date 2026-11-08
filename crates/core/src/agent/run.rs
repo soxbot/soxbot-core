@@ -337,7 +337,12 @@ impl<'a> AgentLoop<'a> {
                 tools: {
                     // #151 T2：advisor 注入（D5 工具选择层；未配置 ⇒ 不 push ⇒ AC-11 逐字节不变）。
                     let mut defs: Vec<ToolDef> =
-                        self.registry.defs().into_iter().cloned().collect();
+                        self.registry.defs().into_iter().collect();
+                    // #174：deferred 存在 ⇒ tool_search 入工具段（治理入口；无 deferred 不注入
+                    // ——零配置零变化，AC-5）。
+                    if !self.registry.deferred_index().is_empty() {
+                        defs.push(Registry::tool_search_def());
+                    }
                     if self.advisor.is_some() {
                         defs.push(crate::agent::advisor::tool_def());
                     }
@@ -627,7 +632,17 @@ impl<'a> AgentLoop<'a> {
                         .with_lang(self.lang);
                 // #136 TUI-1：耗时由**本层**测量（呈现层不得猜）。
                 let started_at = std::time::Instant::now();
-                let result = self.registry.execute(&call.name, &args, &ctx);
+                // #174：tool_search 拦截（虚拟工具——检索 deferred 索引 + promote 注入；
+                // 需 mutate Registry ⇒ 不走 `execute(&self)`，在分发位直调）。
+                let result = if call.name == "tool_search" {
+                    let query = args
+                        .get("query")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    Ok(ToolOutput::text(self.registry.tool_search(query)))
+                } else {
+                    self.registry.execute(&call.name, &args, &ctx)
+                };
                 let duration_ms = started_at.elapsed().as_millis() as u64;
                 let ok = result.is_ok();
                 executed += 1;
@@ -933,7 +948,7 @@ impl<'a> AgentLoop<'a> {
 
 /// 工具定义计数（Registry 视图的便捷透传；测试与 T10 统计用）。
 pub fn tool_def_count(registry: &Registry) -> usize {
-    let defs: Vec<ToolDef> = registry.defs().into_iter().cloned().collect();
+    let defs: Vec<ToolDef> = registry.defs().into_iter().collect();
     defs.len()
 }
 

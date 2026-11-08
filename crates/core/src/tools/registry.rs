@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::exposure::DeferredEntry;
 use crate::prompt::ToolDef;
 
 use super::ToolOutput;
@@ -844,17 +845,147 @@ pub fn active_tool_defs(
 
 /// 按名称索引的注册表视图（T12 查工具用；构建即校验全表工具齐全且无重名）。
 pub struct Registry {
-    defs: BTreeMap<String, ToolDef>,
+    defs: std::sync::RwLock<BTreeMap<String, ToolDef>>,
     /// MCP 桥接池（#108-T2：None=未桥接——`mcp_` 前缀诚实拒）。
     mcp: Option<std::sync::Arc<crate::mcp::McpPool>>,
+    /// #174：deferred 工具索引（不进 prompt；`tool_search` 命中后 promote）。
+    /// 内部可变性（Mutex）——`tool_search` 在 `&Registry` 上 mutate（agent 循环分发面）。
+    deferred: std::sync::Mutex<BTreeMap<String, DeferredEntry>>,
+    /// #174：promote 记录（`tool_name -> 来源`；AC-3 journal 来源标注的数据面）。
+    promoted: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
 impl Registry {
     /// 构建：`tool_defs()` 全量注册；重名不可能（字面量），但保留防线。
     pub fn build() -> Self {
         Self {
-            defs: Self::native_defs(),
+            defs: std::sync::RwLock::new(Self::native_defs()),
             mcp: None,
+            deferred: std::sync::Mutex::new(BTreeMap::new()),
+            promoted: std::sync::Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// #174：按暴露配置构建（`tools.exposure`）——Deferred 档工具移入索引，
+    /// Disabled 档不注册不索引；`tool_search` 始终注册（治理入口）。
+    ///
+    /// 返回被降档/禁用工具名清单（诊断/测试用）。
+    pub fn build_with_exposure(config: &crate::exposure::ExposureConfig) -> Self {
+        let mut this = Self::build();
+        this.apply_exposure(config);
+        this
+    }
+
+    /// #174：就地应用暴露配置（`build_with_exposure` 的内核——供 MCP 桥接后二次应用）。
+    pub fn apply_exposure(&mut self, config: &crate::exposure::ExposureConfig) {
+        let names: Vec<String> = self.defs.write().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+        for name in names {
+            match config.exposure_of(&name) {
+                crate::exposure::Exposure::Full => {}
+                crate::exposure::Exposure::Deferred => {
+                    let d = self.defs.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
+                    if let Some(d) = d {
+                        self.deferred
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(
+                                name.clone(),
+                                DeferredEntry { name, description: d.description },
+                            );
+                    }
+                }
+                crate::exposure::Exposure::Disabled => {
+                    self.defs.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
+                }
+            }
+        }
+    }
+
+    /// #174：deferred 索引快照（`tool_search` 数据源）。
+    #[must_use]
+    pub fn deferred_index(&self) -> Vec<DeferredEntry> {
+        self.deferred
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// #174：`tool_search` 检索 + 命中 promote（AC-2/AC-3）。
+    ///
+    /// 命中工具定义回注 `defs`（下一轮 `request.tools` 即含）；返回给模型的文本 =
+    /// 命中清单 + 「已加载，可直接调用」。
+    #[must_use]
+    pub fn tool_search(&self, query: &str) -> String {
+        let hits = crate::exposure::search_index(&self.deferred_index(), query);
+        if hits.is_empty() {
+            let n = self.deferred.lock().unwrap_or_else(|e| e.into_inner()).len();
+            return crate::i18n::Key::ExpSearchNoHit
+                .render(crate::i18n::Lang::Zh, &[query, &n.to_string()]);
+        }
+        let mut lines = Vec::new();
+        for h in &hits {
+            if self.promote(&h.name) {
+                lines.push(crate::i18n::Key::ExpSearchHitLoaded.render(
+                    crate::i18n::Lang::Zh,
+                    &[&h.name, &h.description],
+                ));
+            } else {
+                lines.push(crate::i18n::Key::ExpSearchHitAlready.render(
+                    crate::i18n::Lang::Zh,
+                    &[&h.name, &h.description],
+                ));
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// #174：deferred → 注册（幂等；返回是否发生实际注入）。
+    pub fn promote(&self, name: &str) -> bool {
+        let entry = self
+            .deferred
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+        if let Some(entry) = entry {
+            self.defs.write().unwrap_or_else(|e| e.into_inner()).insert(
+                name.to_string(),
+                ToolDef {
+                    name: entry.name.clone(),
+                    description: entry.description,
+                    parameters_schema: serde_json::json!({ "type": "object" }),
+                },
+            );
+            self.promoted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(entry.name, "tool_search:deferred".to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// #174：promote 记录（journal 来源标注 / 测试断言面）。
+    #[must_use]
+    pub fn promoted(&self) -> BTreeMap<String, String> {
+        self.promoted.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// #174：`tool_search` 的 ToolDef（装配/请求面注册——deferred 存在时才有意义，
+    /// 但恒注册无害：模型多一个自查入口；描述内联 deferred 计数由 defs() 消费方附加?不——
+    /// 描述静态，动态计数在 prompt 组装器的工具段统计行,不在此）。
+    #[must_use]
+    pub fn tool_search_def() -> ToolDef {
+        ToolDef {
+            name: "tool_search".to_string(),
+            description: "Search for additional deferred tools (not currently loaded in this session) by name or description keywords; matched tools are loaded and become callable immediately. Use this when you need a capability that is not in your current tool list.".to_string(),
+            parameters_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "query": { "type": "string", "description": "keywords to search tool names/descriptions" } },
+                "required": ["query"]
+            }),
         }
     }
 
@@ -876,14 +1007,16 @@ impl Registry {
         }
         (
             Self {
-                defs,
+                defs: std::sync::RwLock::new(defs),
                 mcp: Some(pool),
+                deferred: std::sync::Mutex::new(BTreeMap::new()),
+                promoted: std::sync::Mutex::new(BTreeMap::new()),
             },
             warnings,
         )
     }
 
-    fn native_defs() -> BTreeMap<String, ToolDef> {
+    fn native_defs() -> BTreeMap<String, ToolDef> { // (未变;RwLock 在构造点包)
         let defs: BTreeMap<String, ToolDef> = tool_defs()
             .into_iter()
             .map(|d| (d.name.clone(), d))
@@ -893,16 +1026,19 @@ impl Registry {
     }
 
     /// 字典序全量 ToolDef（T4 指令装配直接消费）。
-    pub fn defs(&self) -> Vec<&ToolDef> {
-        self.defs.values().collect()
+    pub fn defs(&self) -> Vec<ToolDef> {
+        self.defs.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
     }
 
     /// 按 name 取定义。
-    pub fn get(&self, name: &str) -> Option<&ToolDef> {
-        self.defs.get(name)
+    pub fn get(&self, name: &str) -> Option<ToolDef> {
+        self.defs.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
     }
 
     /// 分发执行：`mcp_` 前缀走桥接池（#108-T2），其余转发原生 `execute`。
+    ///
+    /// ★ `tool_search` **不经此**：它要 mutate 注册表（promote），由 agent 循环在
+    ///   `&mut Registry` 上直调 [`Self::tool_search`]（run.rs 分发处拦截——见 #174）。
     pub fn execute(
         &self,
         name: &str,
@@ -936,6 +1072,74 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::tools::approval::{AllowAllGate, DenyBashGate};
+
+    /// #174 T1：exposure 分档——deferred 移出 prompt 面、disabled 双面皆无、full 缺省。
+    #[test]
+    fn exposure_split_promotes_and_disables() {
+        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({
+            "fetch": "deferred",
+            "web": "disabled"
+        }))
+        .expect("合法配置");
+        let r = Registry::build_with_exposure(&cfg);
+        // fetch 不在注入面，进索引。
+        assert!(r.get("fetch").is_none());
+        assert_eq!(r.deferred_index().len(), 1);
+        assert_eq!(r.deferred_index()[0].name, "fetch");
+        // web 双面皆无。
+        assert!(r.get("web").is_none());
+        assert!(!r.deferred_index().iter().any(|e| e.name == "web"));
+        // 其余（bash 等）全量。
+        assert!(r.get("bash").is_some());
+    }
+
+    /// #174 T2/AC-2/AC-3：tool_search 检索命中 ⇒ promote ⇒ get 可见 + 记录来源。
+    #[test]
+    fn tool_search_hit_promotes_tool() {
+        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"})).unwrap();
+        let r = Registry::build_with_exposure(&cfg);
+        // 无命中路径。
+        let miss = r.tool_search("zzz-not-exist");
+        assert!(miss.contains("未检索到"), "{miss}");
+        // 命中（大小写不敏感子串）。
+        let hit = r.tool_search("FETCH");
+        assert!(hit.contains("已加载"), "{hit}");
+        // promote 生效：回到注入面 + 索引清空 + 来源记录。
+        assert!(r.get("fetch").is_some(), "promote 后应可 get");
+        assert!(r.deferred_index().is_empty());
+        assert_eq!(r.promoted().get("fetch").map(String::as_str), Some("tool_search:deferred"));
+        // 幂等：重复 promote ⇒ false（索引已空）；重复检索走无命中文案（诚实）。
+        assert!(!r.promote("fetch"));
+        assert!(r.tool_search("fetch").contains("未检索到"));
+    }
+
+    /// #174：空配置零变化（AC-5）——build_with_exposure(空) == build()。
+    #[test]
+    fn empty_exposure_is_noop() {
+        let a = Registry::build();
+        let b = Registry::build_with_exposure(&crate::exposure::ExposureConfig::new());
+        assert_eq!(a.defs().len(), b.defs().len());
+        assert_eq!(
+            a.defs().iter().map(|d| d.name.clone()).collect::<Vec<_>>(),
+            b.defs().iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    /// #174：MCP wire 名统一面——`mcp_<server>_<tool>` 同样可设 deferred。
+    #[test]
+    fn mcp_wire_name_uniform_exposure() {
+        // 无真 MCP server ⇒ 用配置面直接验证解析（池级端到端归 e2e）。
+        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({
+            "mcp_weather_lookup": "deferred"
+        }))
+        .unwrap();
+        assert_eq!(cfg.exposure_of("mcp_weather_lookup"), crate::exposure::Exposure::Deferred);
+        assert_eq!(cfg.exposure_of("bash"), crate::exposure::Exposure::Full);
+        // tool_search_def 形状守卫（AC-2 入口存在且 schema 带 query 必填）。
+        let d = Registry::tool_search_def();
+        assert_eq!(d.name, "tool_search");
+        assert!(d.parameters_schema["properties"]["query"]["type"] == "string");
+    }
 
     fn fixture() -> (tempfile::TempDir, PathSandbox) {
         let d = tempfile::tempdir().expect("tmpdir");
@@ -980,7 +1184,7 @@ mod tests {
         assert_eq!(r.defs().len(), tool_names().len());
         assert!(r.get("fs_read").is_some());
         assert!(r.get("nope").is_none());
-        let names: Vec<&str> = r.defs().iter().map(|d| d.name.as_str()).collect();
+        let names: Vec<String> = r.defs().iter().map(|d| d.name.clone()).collect();
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted);

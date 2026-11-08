@@ -108,10 +108,6 @@ impl std::fmt::Display for HooksConfigError {
     }
 }
 
-pub(crate) fn hjson_zh(key: crate::i18n::Key, args: &[&str]) -> String {
-    key.render(crate::i18n::Lang::Zh, args)
-}
-
 /// 解析 `hooks.json` 正文（**纯函数**；缺 `hooks` 键视为空声明——文件存在即启用面）。
 ///
 /// 形态：
@@ -387,6 +383,42 @@ mod tests {
         let e = parse_hooks_json(r#"{"hooks":[{"event":"RunFinished","command":["/x",3]}]}"#)
             .expect_err("fail-closed");
         assert_eq!(e.field, "hooks[0].command[1]");
+    }
+
+    #[test]
+    fn tc_ac4_13_event_name_and_display_roundtrip() {
+        // as_str ⇄ parse 往返全六值（as_str 面覆盖）。
+        for name in HookEventName::all() {
+            let e = HookEventName::parse(name).expect("往返一致");
+            assert_eq!(e.as_str(), *name);
+        }
+        // Display（错误回显面）。
+        let e = parse_hooks_json("[1]").expect_err("fail-closed");
+        let rendered = format!("{e}");
+        assert!(rendered.contains("<root>"), "{rendered}");
+    }
+
+    #[test]
+    fn tc_ac4_14_hooks_not_array_and_def_not_object_and_bad_timeout() {
+        // hooks 非数组。
+        let e = parse_hooks_json(r#"{"hooks": 3}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "hooks");
+        // 条目非对象。
+        let e = parse_hooks_json(r#"{"hooks": [3]}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "hooks[0]");
+        // timeoutMs 非数。
+        let e = parse_hooks_json(
+            r#"{"hooks":[{"event":"RunFinished","command":["/x"],"timeoutMs":"soon"}]}"#,
+        )
+        .expect_err("fail-closed");
+        assert_eq!(e.field, "hooks[0].timeoutMs");
+        // 缺 event / 缺 command / event 非串 / command 项非串（补齐定位矩阵）。
+        let e = parse_hooks_json(r#"{"hooks":[{"command":["/x"]}]}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "hooks[0].event");
+        let e = parse_hooks_json(r#"{"hooks":[{"event":3,"command":["/x"]}]}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "hooks[0].event");
+        let e = parse_hooks_json(r#"{"hooks":[{"event":"RunFinished"}]}"#).expect_err("fail-closed");
+        assert_eq!(e.field, "hooks[0].command");
     }
 
     #[test]

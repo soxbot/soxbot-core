@@ -1,0 +1,251 @@
+//! 工具暴露治理（#174 / T1——exposure 档位 + deferred 索引 + 阈值守卫）。
+//!
+//! 档位（最小集起步——立案 §7 风险缓解）：
+//! * [`Exposure::Full`]：注入 system prompt 工具段 + 注册执行（**缺省**——零配置零变化，AC-5）；
+//! * [`Exposure::Deferred`]：**不进** prompt，只进 `tool_search` 索引（名称+描述子串检索）；
+//!   命中后 [`Registry::promote`] 按需注入（AC-2/AC-3）；
+//! * [`Exposure::Disabled`]：不注入、不索引、执行 fail-closed（`ToolNotAllowed` 同域）。
+//!
+//! 配置键：`tools.exposure`（`{ "<tool_name>": "deferred" }`）——内建与 MCP 工具
+//! **统一面**（MCP 按 wire 名 `mcp_<server>_<tool>`，与执行分发同键）。缺省 = Full。
+//!
+//! 阈值守卫（AC-4）：`tools.promptCharsLimit`（缺省 0 = 不设限）；组装后工具段超限
+//! ⇒ fail-closed 报错（报实际值与阈值）。
+
+use std::collections::BTreeMap;
+
+/// 暴露档位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Exposure {
+    /// 注入 + 注册（缺省——零配置零变化）。
+    #[default]
+    Full,
+    /// 只进检索索引；命中后按需注入。
+    Deferred,
+    /// 不注入不索引；执行 fail-closed。
+    Disabled,
+}
+
+impl Exposure {
+    /// 配置字面量解析（未知值 ⇒ `None` 由调用方报错）。
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "full" => Self::Full,
+            "deferred" => Self::Deferred,
+            "disabled" => Self::Disabled,
+            _ => return None,
+        })
+    }
+
+    /// 配置字面量（schema 文档与错误提示用）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Deferred => "deferred",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+/// 暴露配置（`tools.exposure` 解析产物；BTreeMap = 确定性序）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExposureConfig {
+    pub overrides: BTreeMap<String, Exposure>,
+}
+
+impl ExposureConfig {
+    /// 空 = 全 Full（零变化）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 单工具档位（缺省 Full；未知名**不报错**——工具面动态（MCP 池按启动装配），
+    /// 配置超前/滞后均合法；`disabled` 对不存在名无效果）。
+    #[must_use]
+    pub fn exposure_of(&self, tool_name: &str) -> Exposure {
+        self.overrides.get(tool_name).copied().unwrap_or(Exposure::Full)
+    }
+
+    /// 从 JSON 解析（`tools.exposure` 节点；非法值域报错定位键名）。
+    ///
+    /// # Errors
+    /// 非对象 / 值非三档字面量 ⇒ 定位到键。
+    pub fn from_json(v: &serde_json::Value) -> Result<Self, String> {
+        let obj = v
+            .as_object()
+            .ok_or_else(|| crate::i18n::Key::ExpReasonNotObject.render(crate::i18n::Lang::Zh, &[]))?;
+        let mut overrides = BTreeMap::new();
+        for (k, val) in obj {
+            let s = val
+                .as_str()
+                .ok_or_else(|| crate::i18n::Key::ExpReasonNotString.render(crate::i18n::Lang::Zh, &[k]))?;
+            let e = Exposure::parse(s).ok_or_else(|| {
+                crate::i18n::Key::ExpReasonUnknownValue
+                    .render(crate::i18n::Lang::Zh, &[k, s, "full | deferred | disabled"])
+            })?;
+            overrides.insert(k.clone(), e);
+        }
+        Ok(Self { overrides })
+    }
+}
+
+/// 工具定义的最小投影（检索索引行——不持执行面）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredEntry {
+    pub name: String,
+    pub description: String,
+}
+
+/// 按 exposure 档位切分工具定义集（组装器/Registry 共用的**纯函数**）。
+///
+/// 返回 `(注入集, 索引集)`——`Full` 进前者，`Deferred` 进后者，`Disabled` 两边都不进。
+#[must_use]
+pub fn split_defs(
+    defs: &[crate::prompt::ToolDef],
+    config: &ExposureConfig,
+) -> (Vec<crate::prompt::ToolDef>, Vec<DeferredEntry>) {
+    let mut full = Vec::new();
+    let mut index = Vec::new();
+    for d in defs {
+        match config.exposure_of(&d.name) {
+            Exposure::Full => full.push(d.clone()),
+            Exposure::Deferred => index.push(DeferredEntry {
+                name: d.name.clone(),
+                description: d.description.clone(),
+            }),
+            Exposure::Disabled => {}
+        }
+    }
+    (full, index)
+}
+
+/// `tool_search` 检索（AC-2）：名称/描述**大小写不敏感子串**；多词 = 全部命中（AND）。
+/// 空查询 ⇒ 空 + 提示（不硬塞全表）。
+#[must_use]
+pub fn search_index(index: &[DeferredEntry], query: &str) -> Vec<DeferredEntry> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let terms: Vec<&str> = q.split_whitespace().collect();
+    index
+        .iter()
+        .filter(|e| {
+            let hay = format!("{} {}", e.name, e.description).to_lowercase();
+            terms.iter().all(|t| hay.contains(t))
+        })
+        .cloned()
+        .collect()
+}
+
+/// 工具段大小守卫（AC-4）：`limit_chars > 0` 且段超限 ⇒ fail-closed 文案。
+///
+/// # Errors
+/// 超限 ⇒ 定位文案（实际值 / 阈值）。
+pub fn check_prompt_chars_limit(section_chars: usize, limit_chars: usize) -> Result<(), String> {
+    if limit_chars > 0 && section_chars > limit_chars {
+        return Err(crate::i18n::Key::ExpPromptOverLimit.render(
+            crate::i18n::Lang::Zh,
+            &[&section_chars.to_string(), &limit_chars.to_string()],
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::ToolDef;
+
+    fn def(name: &str, desc: &str) -> ToolDef {
+        ToolDef {
+            name: name.to_string(),
+            description: desc.to_string(),
+            parameters_schema: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn tc_ac5_1_empty_config_all_full() {
+        let defs = vec![def("bash", "shell"), def("fetch", "web")];
+        let (full, index) = split_defs(&defs, &ExposureConfig::new());
+        assert_eq!(full.len(), 2);
+        assert!(index.is_empty());
+    }
+
+    #[test]
+    fn tc_ac1_1_deferred_goes_to_index_not_prompt() {
+        let defs = vec![def("bash", "shell"), def("big_tool", "A very long tool")];
+        let cfg = ExposureConfig::from_json(&serde_json::json!({"big_tool": "deferred"})).unwrap();
+        let (full, index) = split_defs(&defs, &cfg);
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].name, "bash");
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].name, "big_tool");
+    }
+
+    #[test]
+    fn tc_ac1_2_disabled_in_neither() {
+        let defs = vec![def("bash", "shell"), def("gone", "x")];
+        let cfg = ExposureConfig::from_json(&serde_json::json!({"gone": "disabled"})).unwrap();
+        let (full, index) = split_defs(&defs, &cfg);
+        assert_eq!(full.len(), 1);
+        assert!(index.is_empty());
+    }
+
+    #[test]
+    fn tc_ac1_3_bad_value_locates_key() {
+        let e = ExposureConfig::from_json(&serde_json::json!({"x": "sometimes"}))
+            .expect_err("fail-closed");
+        assert!(e.contains("x"), "{e}");
+        assert!(e.contains("full | deferred | disabled"));
+    }
+
+    #[test]
+    fn tc_ac1_4_not_object_locates() {
+        assert!(ExposureConfig::from_json(&serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn tc_ac2_1_search_hit_and_miss() {
+        let index = vec![
+            DeferredEntry { name: "big_tool".into(), description: "Search the web deeply".into() },
+            DeferredEntry { name: "other".into(), description: "Unrelated".into() },
+        ];
+        let hits = search_index(&index, "web");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "big_tool");
+        assert!(search_index(&index, "zzz-nothing").is_empty());
+        assert!(search_index(&index, "").is_empty());
+    }
+
+    #[test]
+    fn tc_ac2_2_multi_term_is_and_case_insensitive() {
+        let index = vec![DeferredEntry {
+            name: "BigTool".into(),
+            description: "Search the WEB".into(),
+        }];
+        assert_eq!(search_index(&index, "search web").len(), 1);
+        assert!(search_index(&index, "search missing").is_empty());
+    }
+
+    #[test]
+    fn tc_ac1_5_as_str_roundtrip() {
+        for s in ["full", "deferred", "disabled"] {
+            let e = Exposure::parse(s).expect("合法字面量");
+            assert_eq!(e.as_str(), s);
+        }
+        assert!(Exposure::parse("sometimes").is_none());
+    }
+
+    #[test]
+    fn tc_ac4_1_limit_guard_fail_closed() {
+        assert!(check_prompt_chars_limit(100, 0).is_ok()); // 0 = 不设限
+        assert!(check_prompt_chars_limit(100, 100).is_ok()); // 恰等 = 过
+        let e = check_prompt_chars_limit(101, 100).expect_err("fail-closed");
+        assert!(e.contains("101") && e.contains("100"), "{e}");
+    }
+}

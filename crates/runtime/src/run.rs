@@ -1388,9 +1388,11 @@ pub fn system_prompt_view_with(
     lang: soxbot_core::i18n::Lang,
 ) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
-    let (registry, warnings) = assemble_registry(mcp);
+    // #174 T3 待办：视图层工具段接 exposure（当前全量——展示即实发的治理面差异登记）。
+    let (registry, warnings) =
+        assemble_registry(mcp, &soxbot_core::exposure::ExposureConfig::new());
     let mut all_defs: Vec<soxbot_core::prompt::ToolDef> =
-        registry.defs().into_iter().cloned().collect();
+        registry.defs().into_iter().collect();
     // #151 F-1：注入点③（与 ①② 同模式——输入侧 push；配置 ⇒ 三面同现，未配置 ⇒ 三面同步无）。
     if advisor.is_some() {
         all_defs.push(soxbot_core::agent::advisor::tool_def());
@@ -1595,14 +1597,36 @@ impl Default for RpcProjector {
     }
 }
 
+/// #174：`tools.exposure` 配置段 → 治理配置（fail-closed：非法档位值 ⇒ 配置错误）。
+fn exposure_config_from(
+    t: &crate::config::ToolsExposureConfig,
+) -> Result<soxbot_core::exposure::ExposureConfig, crate::error::RuntimeError> {
+    let mut cfg = soxbot_core::exposure::ExposureConfig::new();
+    for (name, lit) in &t.exposure {
+        let e = soxbot_core::exposure::Exposure::parse(lit).ok_or_else(|| {
+            crate::error::RuntimeError::config(crate::error::ConfigKind::ExposureValueUnknown {
+                key: name.clone(),
+                value: lit.clone(),
+                domain: "full | deferred | disabled".to_string(),
+            })
+        })?;
+        cfg.overrides.insert(name.clone(), e);
+    }
+    Ok(cfg)
+}
+
 /// Registry 装配缝（#108-T3）：None ⇒ 原生十工具；Some ⇒ 桥接 MCP 外部条目。
+/// #174：装配后应用暴露配置（`tools.exposure`——deferred 移索引 / disabled 摘除）。
 fn assemble_registry(
     mcp: Option<&std::sync::Arc<McpPool>>,
+    exposure: &soxbot_core::exposure::ExposureConfig,
 ) -> (Registry, Vec<soxbot_core::mcp::McpWarning>) {
-    match mcp {
-        Some(pool) => Registry::build_with_mcp(std::sync::Arc::clone(pool)),
-        None => (Registry::build(), Vec::new()),
-    }
+    let mut registry = match mcp {
+        Some(pool) => Registry::build_with_mcp(std::sync::Arc::clone(pool)).0,
+        None => Registry::build(),
+    };
+    registry.apply_exposure(exposure);
+    (registry, Vec::new())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1701,7 +1725,15 @@ pub fn run_once_with_prompt(
     // ★ T4：`lang` 提到这里（旧实现解析在下面几百行后）——警告行必须按同一语言渲染，
     //   否则就是「英文提示 + 中文警告体」的半翻译（§23.2）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
-    let (registry, mcp_warnings) = assemble_registry(mcp);
+    // #174：暴露配置（tools.exposure）——deferred 移索引 / disabled 摘除（实发链）。
+    // 值域 fail-closed ⇒ 前置失败交付契约（与 thinking 非法同型——不 panic 不静默）。
+    let exposure = match exposure_config_from(&config.tools) {
+        Ok(e) => e,
+        Err(e) => {
+            return failure_contract(&e.to_string());
+        }
+    };
+    let (registry, mcp_warnings) = assemble_registry(mcp, &exposure);
     for w in &mcp_warnings {
         eprintln!(
             "{}",
@@ -1731,7 +1763,7 @@ pub fn run_once_with_prompt(
     // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。
     let skill_lib = SkillLibrary::discover(skills);
     let mut all_defs: Vec<soxbot_core::prompt::ToolDef> =
-        registry.defs().into_iter().cloned().collect();
+        registry.defs().into_iter().collect();
     // #151 F8：advisor 注入点②（系统提示工具段；与注入点①同模式 ⇒ #115 三判定点同源）。
     if advisor.is_some() {
         all_defs.push(soxbot_core::agent::advisor::tool_def());
@@ -2175,6 +2207,24 @@ mod tests {
     use soxbot_core::provider::client::ChatStream;
     use soxbot_core::provider::config::{Api, ModelDef};
     use std::sync::atomic::AtomicUsize;
+
+    /// #174：exposure 配置解析面——合法值域/非法定位/默认空。
+    #[test]
+    fn exposure_config_from_parses_and_fails_closed() {
+        let mut t = crate::config::ToolsExposureConfig::default();
+        t.exposure.insert("fetch".into(), "deferred".into());
+        t.exposure.insert("web".into(), "disabled".into());
+        let cfg = exposure_config_from(&t).expect("合法");
+        assert_eq!(cfg.exposure_of("fetch"), soxbot_core::exposure::Exposure::Deferred);
+        assert_eq!(cfg.exposure_of("web"), soxbot_core::exposure::Exposure::Disabled);
+        assert_eq!(cfg.exposure_of("bash"), soxbot_core::exposure::Exposure::Full);
+        // 非法值域 ⇒ 配置错误（fail-closed）。
+        let mut bad = crate::config::ToolsExposureConfig::default();
+        bad.exposure.insert("fetch".into(), "sometimes".into());
+        let e = exposure_config_from(&bad).expect_err("fail-closed");
+        assert!(e.to_string().contains("sometimes"), "{e}");
+        assert!(e.to_string().contains("full | deferred | disabled"));
+    }
 
     fn config() -> Config {
         Config::from_json_validated(
@@ -4360,7 +4410,7 @@ data: [DONE]\n\n";
         .expect("连接");
         assert!(warnings.is_empty());
         let pool = std::sync::Arc::new(pool);
-        let (reg, w2) = assemble_registry(Some(&pool));
+        let (reg, w2) = assemble_registry(Some(&pool), &soxbot_core::exposure::ExposureConfig::new());
         assert!(w2.is_empty());
         assert_eq!(reg.defs().len(), tool_names().len() + 1);
         assert!(reg.get("mcp_srv_echo").is_some());
@@ -4372,7 +4422,7 @@ data: [DONE]\n\n";
             .expect("路由");
         assert_eq!(out.text, "mcp-echo-ok");
         // None ⇒ 原生面（零 MCP 条目）。
-        let (reg0, w0) = assemble_registry(None);
+        let (reg0, w0) = assemble_registry(None, &soxbot_core::exposure::ExposureConfig::new());
         assert!(w0.is_empty());
         assert_eq!(reg0.defs().len(), tool_names().len());
         assert!(reg0.get("mcp_srv_echo").is_none());

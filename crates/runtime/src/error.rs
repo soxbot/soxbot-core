@@ -172,6 +172,15 @@ pub enum ConfigKind {
         /// 条目。
         entry: String,
     },
+    /// `tools.exposure.<name>` 档位值未知（#174）。
+    ExposureValueUnknown {
+        /// 工具名（配置键）。
+        key: String,
+        /// 实际值。
+        value: String,
+        /// 合法值域。
+        domain: String,
+    },
     /// `net.search.provider` 未知。
     NetSearchProviderUnknown {
         /// provider 名。
@@ -478,6 +487,7 @@ impl ConfigKind {
             Self::NetTimeoutZero => Key::RtCfgNetTimeoutZero,
             Self::NetMaxRetries { .. } => Key::RtCfgNetMaxRetries,
             Self::NetDenyDomainInvalid { .. } => Key::RtCfgNetDenyDomainInvalid,
+            Self::ExposureValueUnknown { .. } => Key::RtCfgExposureValueUnknown,
             Self::NetSearchProviderUnknown { .. } => Key::RtCfgNetSearchProviderUnknown,
             Self::NetSearchSearxngNeedsBaseUrl => Key::RtCfgNetSearchSearxngNeedsBaseUrl,
             Self::NetSearchApiKeyRefInvalid { .. } => Key::RtCfgNetSearchApiKeyRefInvalid,
@@ -581,6 +591,9 @@ impl ConfigKind {
                 global,
             } => vec![per_session.to_string(), global.to_string()],
             Self::LangInvalid { raw, supported } => vec![raw.clone(), supported.clone()],
+            Self::ExposureValueUnknown { key, value, domain } => {
+                vec![key.clone(), value.clone(), domain.clone()]
+            }
             Self::NetMaxRetries { got } => vec![got.to_string()],
             Self::NetSearchProviderUnknown {
                 provider,

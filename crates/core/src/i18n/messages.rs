@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 558;
+pub const CATALOG_SIZE_FLOOR: usize = 569;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -909,6 +909,42 @@ catalog! { Key:
         zh: "wait 失败：{}",
         en: "failed to wait: {}",
         ja: "wait に失敗しました：{}"
+    },
+    /// 工具暴露治理错误面（#174）。
+    ExpReasonNotObject = {
+        zh: "须为对象（工具名 → 档位）",
+        en: "must be an object (tool name → exposure)",
+        ja: "オブジェクトである必要があります（ツール名 → 露出レベル）"
+    },
+    ExpReasonNotString = {
+        zh: "{} 的值须为字符串",
+        en: "value of {} must be a string",
+        ja: "{} の値は文字列である必要があります"
+    },
+    ExpReasonUnknownValue = {
+        zh: "{} 的档位 {} 不符值域（合法：{}）",
+        en: "exposure of {} is {} — not in domain (valid: {})",
+        ja: "{} の露出レベル {} は値域外です（有効：{}）"
+    },
+    ExpPromptOverLimit = {
+        zh: "工具段大小 {} 字符超过阈值 {}（fail-closed——请提高 tools.promptCharsLimit 或把更多工具设为 deferred）",
+        en: "tools prompt section is {} chars, over the limit {} (fail-closed — raise tools.promptCharsLimit or mark more tools deferred)",
+        ja: "ツールセクションが {} 文字でしきい値 {} を超えました（fail-closed——tools.promptCharsLimit を上げるか、より多くのツールを deferred にしてください）"
+    },
+    ExpSearchNoHit = {
+        zh: "未检索到匹配「{}」的 deferred 工具（当前索引 {} 项）——可换关键词或确认该能力是否未接入。",
+        en: "no deferred tool matches \"{}\" (index has {} entries) — try other keywords or confirm the capability exists.",
+        ja: "「{}」に一致する deferred ツールは見つかりませんでした（インデックス {} 件）——キーワードを変えるか、能力が未接続か確認してください。"
+    },
+    ExpSearchHitLoaded = {
+        zh: "「{}」已加载，可直接调用——{}",
+        en: "\"{}\" loaded and callable now — {}",
+        ja: "「{}」をロードしました、すぐ呼び出せます——{}"
+    },
+    ExpSearchHitAlready = {
+        zh: "「{}」已在工具表中——{}",
+        en: "\"{}\" is already in the tool list — {}",
+        ja: "「{}」は既にツール一覧にあります——{}"
     },
     /// `--mcp` name/path 均不得为空。
     ErrMcpEmptyPart = {
@@ -2750,6 +2786,11 @@ catalog! { Key:
         zh: "net.search.provider「{}」未知——可用：{}",
         en: "net.search.provider \"{}\" is unknown — available: {}",
         ja: "net.search.provider「{}」は不明——利用可能：{}"
+    },
+    RtCfgExposureValueUnknown = {
+        zh: "tools.exposure.{} 的档位「{}」未知——合法：{}",
+        en: "tools.exposure.{} value \"{}\" is unknown — valid: {}",
+        ja: "tools.exposure.{} の値「{}」は不明——有効：{}"
     },
     RtCfgNetSearchSearxngNeedsBaseUrl = {
         zh: "net.search.provider=searxng 必须配 net.search.baseUrl（实例地址）",

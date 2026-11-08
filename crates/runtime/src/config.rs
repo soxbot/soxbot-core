@@ -98,6 +98,25 @@ pub struct Config {
     ///   写成脏值；手改配置留下脏值时由判定链回落 `en` 并在 `/settings` 显式标注。
     #[serde(default)]
     pub lang: Option<String>,
+    /// **#174**：工具暴露治理（`tools.exposure` 工具名→档位 + `tools.promptCharsLimit` 阈值）。
+    ///
+    /// 缺省 = 全 Full + 不设限 ⇒ **零配置零变化**（AC-5）。内建与 MCP 工具统一面
+    /// （MCP 按 wire 名 `mcp_<server>_<tool>`）；`deferred` 工具只进 `tool_search` 索引，
+    /// 命中后按需注入。
+    #[serde(default)]
+    pub tools: ToolsExposureConfig,
+}
+
+/// #174：工具暴露配置段。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsExposureConfig {
+    /// 工具名 → 档位（`full` / `deferred` / `disabled`；缺省 full）。
+    #[serde(default)]
+    pub exposure: std::collections::BTreeMap<String, String>,
+    /// 组装后工具段字符数上限（`0` = 不设限——缺省；`>0` 超限 fail-closed）。
+    #[serde(default)]
+    pub prompt_chars_limit: u64,
 }
 
 /// 图像处理配置（#131 T3.3：`images.autoResize`）。
@@ -351,6 +370,16 @@ impl Config {
         if self.concurrency.per_session_max > self.concurrency.max_concurrent_runs {
             return Err(RuntimeError::config(ConfigKind::PerSessionExceedsGlobal { per_session: self.concurrency.per_session_max, global: self.concurrency.max_concurrent_runs }));
         }
+        // #174：tools.exposure 档位值域 fail-closed（同 lang 判例——写配置即拒）。
+        for (name, lit) in &self.tools.exposure {
+            if soxbot_core::exposure::Exposure::parse(lit).is_none() {
+                return Err(RuntimeError::config(ConfigKind::ExposureValueUnknown {
+                    key: name.clone(),
+                    value: lit.clone(),
+                    domain: "full | deferred | disabled".to_string(),
+                }));
+            }
+        }
         // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
         if let Some(raw) = &self.lang
             && soxbot_core::i18n::Lang::parse(raw).is_none()
@@ -411,7 +440,8 @@ impl Config {
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
-            "images": {"type":"object","properties": props(&[("autoResize","boolean")])}
+            "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
+            "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])}
         })
         .as_object()
         .cloned()
@@ -596,6 +626,19 @@ mod tests {
         let err = Config::from_json_validated(&json).expect_err("非法 queue_policy 必须报错");
         assert!(matches!(err, RuntimeError::Config { .. }));
         assert_eq!(err.protocol_code(), ErrorCode::DecodeError);
+    }
+
+    /// #174：Config::validate 对 exposure 值域 fail-closed（写配置即拒——同 lang 判例）。
+    #[test]
+    fn config_validate_rejects_bad_exposure() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"tools\": {\"exposure\": {\"fetch\": \"sometimes\"}}, \"logging\":",
+        );
+        let c = Config::from_json(&json).expect("解析应成功（校验在 validate）");
+        let e = c.validate().expect_err("fail-closed");
+        assert!(e.to_string().contains("tools.exposure.fetch"), "{}", e);
+        assert!(e.to_string().contains("sometimes"), "{}", e);
     }
 
     #[test]
