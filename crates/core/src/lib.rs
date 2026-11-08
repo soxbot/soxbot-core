@@ -11,6 +11,7 @@ pub mod encoding;
 /// #173 多语言：语言判定链与 prompt 语种指令。
 pub mod i18n;
 pub mod mcp;
+pub mod mcp_config;
 pub mod prompt;
 pub mod provider;
 pub mod session;

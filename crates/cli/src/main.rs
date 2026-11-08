@@ -328,22 +328,53 @@ fn cmd_doctor(export: bool) {
 fn build_mcp_pool(
     flags: &soxbot_cli::McpFlags,
     lang: soxbot_core::i18n::Lang,
+    root: &std::path::Path,
 ) -> Result<Option<std::sync::Arc<soxbot_core::mcp::McpPool>>, String> {
-    if flags.no_mcp || flags.servers.is_empty() {
+    if flags.no_mcp {
         return Ok(None);
     }
-    let mut specs = Vec::new();
+    // #173 M1（F-1）：mcp.json 文件基线（存在才读；解析 fail-closed 定位字段）。
+    let mcp_path = root.join("mcp.json");
+    let mut specs: Vec<soxbot_core::mcp::McpServerSpec> = Vec::new();
+    if mcp_path.exists() {
+        let raw = std::fs::read_to_string(&mcp_path)
+            .map_err(|e| soxbot_core::i18n::Key::ErrMcpConfigRead.render(lang, &[&mcp_path.display().to_string(), &e.to_string()]))?;
+        let file_specs = soxbot_core::mcp_config::parse_mcp_json(&raw).map_err(|e| e.to_string())?;
+        for s in file_specs {
+            specs.push(s.into_pool_spec());
+        }
+    }
+    // 旗标解析（既有 `--mcp name=path`；S4 口径不变）。
+    let mut flag_specs = Vec::new();
     for s in &flags.servers {
         let Some((name, path)) = s.split_once('=') else {
             return Err(soxbot_core::i18n::Key::ErrMcpNeedsNamePath.render(lang, &[s]));
         };
-        specs.push(soxbot_core::mcp::McpServerSpec {
+        flag_specs.push(soxbot_core::mcp_config::McpFileSpec {
             name: name.to_string(),
             path: path.to_string(),
             args: Vec::new(),
         });
     }
-    let (pool, warnings) = soxbot_core::mcp::McpPool::spawn_all(&specs)
+    // 合并语义（AC-2）：文件基线 + 旗标同名覆盖 + 告警。文件空且旗标空 ⇒ None（零变化）。
+    let (merged, merge_warnings) = soxbot_core::mcp_config::merge_specs(
+        specs.into_iter().map(|s| soxbot_core::mcp_config::McpFileSpec { name: s.name, path: s.path, args: s.args }).collect(),
+        flag_specs,
+    );
+    if merged.is_empty() {
+        return Ok(None);
+    }
+    for w in &merge_warnings {
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::McpWarnLine.render(lang, &[w])
+        );
+    }
+    let pool_specs: Vec<soxbot_core::mcp::McpServerSpec> = merged
+        .into_iter()
+        .map(soxbot_core::mcp_config::McpFileSpec::into_pool_spec)
+        .collect();
+    let (pool, warnings) = soxbot_core::mcp::McpPool::spawn_all(&pool_specs)
         .map_err(|e| soxbot_core::i18n::Key::ErrMcpConnectFailed.render(lang, &[&e.message(lang)]))?;
     for w in &warnings {
         eprintln!(
@@ -537,7 +568,7 @@ fn cmd_run_print(
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
     // #108-T3：MCP 池（--no-mcp/未给 ⇒ None；连接失败 ⇒ 契约+exit 1——fail-closed）。
-    let mcp_pool = match build_mcp_pool(&mcp, lang) {
+    let mcp_pool = match build_mcp_pool(&mcp, lang, paths.root()) {
         Ok(p) => p,
         Err(e) => {
             // S7-F3：rpc 面 stdout=帧流契约——前置失败走 Error 帧（契约行仅供人读面）。
@@ -1334,7 +1365,7 @@ fn cmd_tui(
     let role_r = std::sync::Arc::clone(&role_cell);
     let skill_roots_r = skill_roots.clone();
     // #108-T3：MCP 池（旗面构造一次；整个 TUI 会话存活——Drop reap）。
-    let mcp_pool = build_mcp_pool(&mcp, lang).unwrap_or_else(|e| {
+    let mcp_pool = build_mcp_pool(&mcp, lang, paths.root()).unwrap_or_else(|e| {
         eprintln!("soxbot: {e}");
         std::process::exit(1);
     });
