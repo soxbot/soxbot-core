@@ -17,6 +17,7 @@ mod skills;
 
 pub use assembly::{
     AssembledPrompt, AssemblyConfig, Capabilities, Segment, SegmentKind, ToolDef, assemble,
+    tools_section_bytes,
 };
 pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
@@ -90,5 +91,12 @@ mod tests {
             Skill::from_content("x", _src, std::path::PathBuf::from("/p/SKILL.md"), "# c\n");
         assert_eq!(skill.label(), "user/x");
         assert!(skills_segment_content(&[skill], true).starts_with("Skills: 1 total"));
+        // #174 T3：AC-4 度量口径重导出可达（守卫 = 实发同源）。
+        let defs = vec![ToolDef {
+            name: "t".into(),
+            description: "d".into(),
+            parameters_schema: serde_json::json!({}),
+        }];
+        assert!(tools_section_bytes(&defs) > 0);
     }
 }

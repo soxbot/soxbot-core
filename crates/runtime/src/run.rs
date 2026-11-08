@@ -1302,6 +1302,8 @@ pub fn system_prompt_view(
     role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
     // #173：生效语言（与实发同源；`None` ⇒ 按进程环境判定）。
     lang: Option<soxbot_core::i18n::Lang>,
+    // #174 T3：暴露治理配置（`config.tools`；缺省空 = 全 Full + 不设限）。
+    tools_cfg: &crate::config::ToolsExposureConfig,
 ) -> Result<String, String> {
     system_prompt_view_with(
         &PromptOverrides::default(),
@@ -1314,6 +1316,7 @@ pub fn system_prompt_view(
         role_policy,
         None,
         lang.unwrap_or_else(|| soxbot_core::i18n::resolve_lang(None).lang),
+        tools_cfg,
     )
 }
 
@@ -1386,11 +1389,14 @@ pub fn system_prompt_view_with(
     advisor: Option<&SelectedModel>,
     // #173：与实发同源的生效语言（展示即实发）。
     lang: soxbot_core::i18n::Lang,
+    // #174 T3：与实发同源的暴露治理配置（`config.tools`——视图不再假装全量）。
+    tools_cfg: &crate::config::ToolsExposureConfig,
 ) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
-    // #174 T3 待办：视图层工具段接 exposure（当前全量——展示即实发的治理面差异登记）。
-    let (registry, warnings) =
-        assemble_registry(mcp, &soxbot_core::exposure::ExposureConfig::new());
+    // #174 T3：视图层接 exposure（消 T1+T2 期登记的「视图全量」待办——展示即实发）。
+    // 非法档位值：实发链是前置失败；视图是展示面 ⇒ 同样 fail-loud（`Err`），不静默全量。
+    let exposure = exposure_config_from(tools_cfg).map_err(|e| e.to_string())?;
+    let (registry, warnings) = assemble_registry(mcp, &exposure);
     let mut all_defs: Vec<soxbot_core::prompt::ToolDef> =
         registry.defs().into_iter().collect();
     // #151 F-1：注入点③（与 ①② 同模式——输入侧 push；配置 ⇒ 三面同现，未配置 ⇒ 三面同步无）。
@@ -1399,6 +1405,14 @@ pub fn system_prompt_view_with(
     }
     // #115/#118：与 run 同一可用集函数（展示即实发）。
     let tool_defs = soxbot_core::tools::registry::active_tool_defs(all_defs, net, role_policy);
+    // #174 T3（AC-4）：阈值标注——视图不 fail（展示面），超限在尾部显式标注可核。
+    let limit_note = match soxbot_core::exposure::check_prompt_chars_limit(
+        soxbot_core::prompt::tools_section_bytes(&tool_defs),
+        tools_cfg.prompt_chars_limit as usize,
+    ) {
+        Err(reason) => format!("\n> ⚠ {reason}"),
+        Ok(()) => String::new(),
+    };
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(&tool_defs),
     };
@@ -1417,6 +1431,7 @@ pub fn system_prompt_view_with(
     for w in &warnings {
         out.push_str(&soxbot_core::i18n::Key::McpNoteLine.render(lang, &[&w.render(lang)]));
     }
+    out.push_str(&limit_note);
     Ok(out)
 }
 
@@ -1771,6 +1786,16 @@ pub fn run_once_with_prompt(
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
         soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
+    // #174 T3（AC-4）：工具段阈值守卫——`tools.promptCharsLimit > 0` 且组装后工具段
+    // 超限 ⇒ **前置失败交付契约**（fail-closed：宁可拒绝启动，不悄悄发超预算 prompt）。
+    // 度量口径 = `tools_section_bytes`（与实发同源——量到的就是发出去的）。
+    let section_chars = soxbot_core::prompt::tools_section_bytes(&tool_defs);
+    if let Err(reason) = soxbot_core::exposure::check_prompt_chars_limit(
+        section_chars,
+        config.tools.prompt_chars_limit as usize,
+    ) {
+        return failure_contract(&reason);
+    }
     let prefix = assemble_system_prompt_with(
         prompt_ov,
         role_prompt,
@@ -2224,6 +2249,234 @@ mod tests {
         let e = exposure_config_from(&bad).expect_err("fail-closed");
         assert!(e.to_string().contains("sometimes"), "{e}");
         assert!(e.to_string().contains("full | deferred | disabled"));
+    }
+
+    /// #174 T3（AC-4）：实发链阈值守卫——`tools.promptCharsLimit` 超限 ⇒
+    /// **前置失败交付契约**（不触模型、不失约；文案含实际值/阈值与治理指引）。
+    #[test]
+    fn t174_prompt_chars_limit_fail_closed_in_run_chain() {
+        let mut cfg = config();
+        // 全量内建工具段（实测约 8-10KB）压到 200 字符阈值 ⇒ 必超限。
+        cfg.tools.prompt_chars_limit = 200;
+        let model = sel();
+        let transport = Scripted { rounds: vec![], served: AtomicUsize::new(0) };
+        let ws = tempfile::tempdir().expect("tmpdir");
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once_with_selected(
+            &cfg,
+            ws.path(),
+            "不应走到模型",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &model,
+            &transport,
+            &[],
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &std::env::temp_dir().join("soxbot-assemble-home"),
+            None,
+        );
+        assert!(!out.ok, "超限必须前置失败");
+        assert!(out.model_text.is_empty(), "前置失败无模型输出");
+        assert!(
+            out.contract.contains("200"),
+            "契约须报阈值：{}",
+            out.contract
+        );
+        assert!(
+            out.contract.contains("promptCharsLimit"),
+            "契约须给治理指引：{}",
+            out.contract
+        );
+    }
+
+    /// #174 T3（AC-4）：deferred 降档 ⇒ 工具段实测收敛（阈值不再触发，run 链放行）。
+    #[test]
+    fn t174_deferred_shrinks_section_below_limit() {
+        let mut cfg = config();
+        let native = soxbot_core::tools::registry::tool_names();
+        let native_chars = soxbot_core::prompt::tools_section_bytes(
+            &soxbot_core::tools::registry::Registry::build().defs(),
+        );
+        // 把除 bash 外全部降 deferred，再设一个「高于收敛段、低于全量段」的阈值。
+        for n in native.iter().filter(|n| **n != "bash") {
+            cfg.tools.exposure.insert((*n).to_string(), "deferred".into());
+        }
+        let shrunk = native_chars / 4;
+        assert!(shrunk > 0);
+        cfg.tools.prompt_chars_limit = shrunk as u64;
+        let model = sel();
+        let transport = Scripted { rounds: vec![], served: AtomicUsize::new(0) };
+        let ws = tempfile::tempdir().expect("tmpdir");
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once_with_selected(
+            &cfg,
+            ws.path(),
+            "阈值应放行",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &model,
+            &transport,
+            &[],
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &std::env::temp_dir().join("soxbot-assemble-home"),
+            None,
+        );
+        // 脚本耗尽 ⇒ Failed（Network）——但**不是**阈值前置失败（前缀不超限才走得到模型）。
+        let refused_by_limit = out
+            .contract
+            .contains("promptCharsLimit");
+        assert!(
+            !refused_by_limit,
+            "deferred 降档后段收敛 ⇒ 阈值守卫放行（不得前置失败）：{}",
+            out.contract
+        );
+    }
+
+    /// #174 T3（AC-4）：视图层 exposure 接线——deferred 工具不进视图工具段 +
+    /// 阈值超限在视图尾部显式标注（视图不 fail，标注可核）。
+    #[test]
+    fn t174_view_applies_exposure_and_limit_note() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(root.path());
+        let ws = tempfile::tempdir().expect("tmp ws");
+        let net = soxbot_core::tools::net_tools::NetConfig::default();
+        // ① deferred ⇒ 视图不含该工具定义。
+        let mut t = crate::config::ToolsExposureConfig::default();
+        t.exposure.insert("fetch".into(), "deferred".into());
+        let view = system_prompt_view(
+            &paths,
+            ws.path(),
+            None,
+            &SkillRoots::default(),
+            None,
+            &net,
+            None,
+            None,
+            &t,
+        )
+        .expect("view");
+        assert!(
+            !view.contains("### tool fetch"),
+            "deferred 工具不得出现在视图工具段：{view}"
+        );
+        assert!(view.contains("### tool bash"), "full 档仍在");
+        // ② 阈值超限 ⇒ 视图尾部标注（不 fail）。
+        let mut t2 = crate::config::ToolsExposureConfig::default();
+        t2.prompt_chars_limit = 10;
+        let view2 = system_prompt_view(
+            &paths,
+            ws.path(),
+            None,
+            &SkillRoots::default(),
+            None,
+            &net,
+            None,
+            None,
+            &t2,
+        )
+        .expect("view2（不 fail）");
+        assert!(
+            view2.contains("promptCharsLimit"),
+            "超限标注须含治理指引：…{}",
+            &view2[view2.len().saturating_sub(400)..]
+        );
+        // ③ 非法档位值 ⇒ 视图同样 fail-loud（Err），不静默全量。
+        let mut t3 = crate::config::ToolsExposureConfig::default();
+        t3.exposure.insert("fetch".into(), "sometimes".into());
+        assert!(
+            system_prompt_view(
+                &paths, ws.path(), None, &SkillRoots::default(), None, &net, None, None, &t3,
+            )
+            .is_err(),
+            "非法档位 ⇒ Err"
+        );
+    }
+
+    /// #174 T3（AC-4 实测）：多 MCP server（3 × 12 工具 = 36 条 ≥ 30）——
+    /// **前后对比留证**：全量注入 vs deferred 治理后的段大小 + 阈值 fail-closed。
+    /// 记录写入 fastlane 记账行（实测数值断言钉在本测）。
+    #[test]
+    fn t174_ac4_multi_mcp_section_size_measured() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tmpdir");
+        // 一个脚本可被三个 spec 复用（不同 server 名 ⇒ wire 名前缀不同）。
+        // ★ fixture 覆盖 `initialize` 握手（McpPool 必经）+ `tools/list`（36 条描述）。
+        let script = dir.path().join("toolsrv.sh");
+        let mut tools_json = String::new();
+        for i in 0..12 {
+            tools_json.push_str(&format!(
+                "{{\"name\":\"tool{i}\",\"description\":\"Generated utility tool number {i}; performs operation {i} with parameters and returns structured results\"}}"
+            ));
+            if i < 11 {
+                tools_json.push(',');
+            }
+        }
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"serverInfo\":{{\"name\":\"toolsrv\"}}}}}}\\n' \"$id\" ;;\n    *'\"tools/list\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"tools\":[{tools_json}]}}}}\\n' \"$id\" ;;\n    *) : ;;\n  esac\ndone\n"
+            ),
+        )
+        .expect("写 fixture");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let specs: Vec<soxbot_core::mcp::McpServerSpec> = ["alpha", "beta", "gamma"]
+            .iter()
+            .map(|s| soxbot_core::mcp::McpServerSpec {
+                name: (*s).to_string(),
+                path: script.to_string_lossy().into_owned(),
+                args: vec![],
+            })
+            .collect();
+        let (pool, warnings) =
+            McpPool::spawn_all(&specs).expect("三 server 全连");
+        assert!(warnings.is_empty());
+        let pool = std::sync::Arc::new(pool);
+
+        // 前置：全量（exposure 空）——36 条 MCP + 原生 + tool_search 进段。
+        let (reg_full, _) = assemble_registry(
+            Some(&pool),
+            &soxbot_core::exposure::ExposureConfig::new(),
+        );
+        let defs_full = reg_full.defs();
+        let mcp_count = defs_full.iter().filter(|d| d.name.starts_with("mcp_")).count();
+        assert_eq!(mcp_count, 36, "3 server × 12 工具");
+        let chars_full = soxbot_core::prompt::tools_section_bytes(&defs_full);
+
+        // 后置：治理——36 条 MCP 全 deferred（只进 tool_search 索引）。
+        let mut exposure = soxbot_core::exposure::ExposureConfig::new();
+        for d in defs_full.iter().filter(|d| d.name.starts_with("mcp_")) {
+            exposure.overrides.insert(d.name.clone(), soxbot_core::exposure::Exposure::Deferred);
+        }
+        let (reg_gov, _) = assemble_registry(Some(&pool), &exposure);
+        let defs_gov = reg_gov.defs();
+        let chars_gov = soxbot_core::prompt::tools_section_bytes(&defs_gov);
+
+        // 留证断言：治理后段显著收敛——36 条 MCP 定义全部移出 prompt（native 段 ~7KB，
+        // MCP 36 条 ~6KB ⇒ 差值必须落在量级上），且 MCP 工具仍可被索引发现（AC-2 不丢）。
+        assert!(
+            chars_gov < chars_full && chars_full - chars_gov > 5_000,
+            "治理后段应显著收敛（MCP 定义全部移出）：full={chars_full} gov={chars_gov}"
+        );
+        let idx = reg_gov.deferred_index();
+        assert_eq!(idx.len(), 36, "36 条全进索引");
+        let hits = soxbot_core::exposure::search_index(&idx, "utility tool");
+        assert_eq!(hits.len(), 36, "检索面不丢（AC-2）");
+        // 阈值落在两值之间 ⇒ 全量 fail / 治理过：守卫口径与实测一致。
+        let mid = (chars_full + chars_gov) / 2;
+        assert!(soxbot_core::exposure::check_prompt_chars_limit(chars_full, mid).is_err());
+        assert!(soxbot_core::exposure::check_prompt_chars_limit(chars_gov, mid).is_ok());
     }
 
     fn config() -> Config {
@@ -3665,6 +3918,7 @@ data: [DONE]\n\n";
             None,
             Some(&advisor),
             soxbot_core::i18n::Lang::En,
+            &crate::config::ToolsExposureConfig::default(),
         )
         .expect("view");
         assert!(
@@ -3691,6 +3945,7 @@ data: [DONE]\n\n";
             Some(&deny),
             Some(&advisor),
             soxbot_core::i18n::Lang::En,
+            &crate::config::ToolsExposureConfig::default(),
         )
         .expect("view2");
         assert!(
@@ -4718,6 +4973,7 @@ data: [DONE]\n\n";
             &soxbot_core::tools::net_tools::NET_OFF,
             None,
             None,
+            &crate::config::ToolsExposureConfig::default(),
         )
         .expect("视图应成");
         assert!(view.contains("soxbot 指令装配视图"), "{view}");
@@ -4733,6 +4989,7 @@ data: [DONE]\n\n";
             &soxbot_core::tools::net_tools::NET_OFF,
             None,
             None,
+            &crate::config::ToolsExposureConfig::default(),
         )
         .expect("视图应成");
         assert!(vr.contains("走查角色"), "{vr}");

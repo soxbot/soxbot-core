@@ -248,4 +248,49 @@ mod tests {
         let e = check_prompt_chars_limit(101, 100).expect_err("fail-closed");
         assert!(e.contains("101") && e.contains("100"), "{e}");
     }
+
+    /// #174 T3（AC-4）：度量口径与实发同源——`tools_section_bytes` 量的就是
+    /// 装配器 `tools_section` 渲染进 prompt 的字节（钉死不另立口径）。
+    #[test]
+    fn tc_ac4_2_measure_matches_assembler_rendering() {
+        let defs = vec![
+            def("bash", "run a shell command"),
+            def("fetch", "GET a url"),
+        ];
+        let measured = crate::prompt::tools_section_bytes(&defs);
+        // 从真实装配结果里抠出工具段，逐字节同长。
+        let root = std::env::temp_dir().join("soxbot-t174-measure");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let caps = crate::prompt::Capabilities::default();
+        let cfg = crate::prompt::AssemblyConfig {
+            capabilities: &caps,
+            tools: &defs,
+            project_root: &root,
+            home: None,
+            skills: &[],
+            user_turn: None,
+            context_limit: crate::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+            role_override: None,
+            system_prompt: None,
+            append_system_prompt: None,
+            no_context_files: true,
+            net_enabled: true,
+            lang: crate::i18n::Lang::En,
+        };
+        let assembled = crate::prompt::assemble(&cfg);
+        let cap_seg = &assembled.segments[1].content;
+        let idx = cap_seg.find("Tool definitions").expect("工具定义段应在能力段内");
+        let rendered = &cap_seg[idx..];
+        assert_eq!(measured, rendered.len(), "度量 = 实发字节");        // deferred 档移出 prompt ⇒ 度量同步收敛（治理面确实压缩段大小）。
+        let cfg2 = ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"})).unwrap();
+        let (full, _) = split_defs(&defs, &cfg2);
+        assert!(tools_section_bytes_check(&full) < measured);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 包装：测内不便引私有路径全名，走 pub 重导出同函数。
+    fn tools_section_bytes_check(defs: &[ToolDef]) -> usize {
+        crate::prompt::tools_section_bytes(defs)
+    }
 }

@@ -325,6 +325,9 @@ fn capabilities_content(tools: &[ToolDef], net_enabled: bool) -> String {
 }
 
 /// 工具定义段：按 `name` 字典序排序（与注册顺序无关，防装配漂移；Issue #76 裁定 #5）。
+///
+/// ★ **AC-4 阈值度量单一真源**（#174 T3）：[`tools_section_bytes`] 直接复用本函数，
+///   保证「守卫量的」=「prompt 里真的写的」——度量与实发同源，不另立口径。
 fn tools_section(tools: &[ToolDef]) -> String {
     let mut sorted: Vec<&ToolDef> = tools.iter().collect();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
@@ -342,6 +345,16 @@ fn tools_section(tools: &[ToolDef]) -> String {
         );
     }
     out
+}
+
+/// #174 T3（AC-4）：工具定义段的字符数度量——**直接复用 [`tools_section`] 渲染**，
+/// 保证守卫口径 = 实发字节（度量与实发同源，不另立口径）。
+///
+/// 计的是工具定义段本体（`Tool definitions:` 头 + 每工具三行），不含能力段其它行——
+/// 阈值治理的对象是「工具定义撑爆 prompt」这一具体问题（#123 判断），不是整个能力段。
+#[must_use]
+pub fn tools_section_bytes(tools: &[ToolDef]) -> usize {
+    tools_section(tools).len()
 }
 
 /// 上下文段渲染（含截断；规则表：超限截断并提示，不静默）。

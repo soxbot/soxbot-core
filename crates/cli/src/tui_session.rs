@@ -4442,6 +4442,8 @@ pub fn run_tui(
                                         // #173：与实发同源（config.lang > locale > en）。
                                         soxbot_core::i18n::resolve_lang(config.lang.as_deref())
                                             .lang,
+                                        // #174 T3：与实发同源的暴露治理配置（config.tools）。
+                                        &config.tools,
                                     )
                                 })();
                                 sb.push(&match result {
@@ -12034,6 +12036,9 @@ mod session_cli_tests {
     /// 选择器**纯**解析全分支（IO 之外的判定都在这——可测）。
     #[test]
     fn picker_choice_parsing_branches() {
+        // i18n 断言读全局语言态；并行的 lang 类测试（set_lang(Ja/Zh)）会污染 ⇒ 持全局锁。
+        // （coverage 门禁偶发红即此竞态：本测单跑恒绿。）
+        let _g = crate::tui_style::test_lock_globals();
         assert_eq!(parse_picker_choice("1\n", 3).unwrap(), 1);
         assert_eq!(
             parse_picker_choice("  3  \n", 3).unwrap(),
