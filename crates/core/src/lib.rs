@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod encoding;
 /// #173 多语言：语言判定链与 prompt 语种指令。
+pub mod custom_commands;
 pub mod i18n;
 pub mod mcp;
 pub mod mcp_config;

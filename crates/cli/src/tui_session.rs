@@ -1113,13 +1113,16 @@ fn slash_candidates(
 /// - `label` 恒等于 `insert`——菜单所见即 Enter 后生效形状（定死的 nit N3F-1）。
 struct TuiCommandCompletions<'a> {
     skills: &'a soxbot_core::prompt::SkillLibrary,
+    /// #173 M2：自定义斜杠命令（第三级候选——内建/技能命中优先，同款重复保护在 complete_with）。
+    custom: &'a soxbot_core::custom_commands::CustomCommands,
 }
 
 impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
     fn commands_for(&self, prefix: &str) -> Vec<soxbot_shell_tui::slash::Candidate> {
         // 前缀不含 `/`（与 `COMMANDS` 的 `starts_with` 同口径需要带上）。
         let bare = prefix.strip_prefix('/').unwrap_or(prefix);
-        self.skills
+        let mut out: Vec<soxbot_shell_tui::slash::Candidate> = self
+            .skills
             .skills()
             .iter()
             .filter(|s| s.id.starts_with(bare))
@@ -1139,11 +1142,45 @@ impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
                     desc: Some(skill_first_line(s)),
                 }
             })
-            .collect()
+            .collect();
+        // #173 M2：自定义命令候选（技能胜出面：同 id 已被技能候选占位的不再追加——
+        // `complete_with` 还有一道按 insert 精确去重，这里先按名字挡一层）。
+        for c in self.custom.commands() {
+            if self.skills.skills().iter().any(|s| s.id == c.name) {
+                continue;
+            }
+            if !c.name.starts_with(bare) {
+                continue;
+            }
+            out.push(soxbot_shell_tui::slash::Candidate {
+                label: format!("/{}", c.name),
+                insert: format!("/{}", c.name),
+                desc: Some(c.desc.clone()),
+            });
+        }
+        out
     }
 }
 
 /// 技能描述 = `SKILL.md` **首个非空行**（与 `/skills` 台账同口径；空技能 ⇒ 空串）。
+/// #173 M2：自定义命令模板的 `$ARGS` 展开（纯函数）。
+///
+/// * 模板含 `$ARGS` ⇒ 占位替换为参数（缺省空串——占位保留原样不替换更诚实？否：
+///   显式占位即意图，参数为空 ⇒ 替换为空串，模板作者用 `$ARGS` 时语义自洽）；
+/// * 无占位 ⇒ 参数非空则 `\n\n<args>` 追加在正文后（与 `skill_goal` 同序：正文在前）；
+///   参数为空 ⇒ 原文返回。
+#[must_use]
+fn expand_custom_template(content: &str, args: &str) -> String {
+    let trimmed = args.trim();
+    if content.contains("$ARGS") {
+        content.replace("$ARGS", trimmed)
+    } else if trimmed.is_empty() {
+        content.to_string()
+    } else {
+        format!("{}\n\n{}", content, trimmed)
+    }
+}
+
 fn skill_first_line(s: &soxbot_core::prompt::Skill) -> String {
     s.content
         .lines()
@@ -2514,6 +2551,15 @@ pub fn run_tui(
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
     let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
+    // #173 M2（F-3）：自定义斜杠命令宿主（$SOXBOT_HOME/commands + <ws>/.soxbot/commands）。
+    // 优先级：内建 > 技能 > 自定义（AC-3）；发现错误 fail-loud 回显。
+    let custom_cmds = soxbot_core::custom_commands::CustomCommands::discover(
+        Some(paths.root().join("commands")).as_deref(),
+        Some(workspace.join(".soxbot").join("commands")).as_deref(),
+    );
+    for e in custom_cmds.errors() {
+        sb.push(&format!("⚠ {e}\n"));
+    }
     // #106-T2：会话库句柄（斜杠会话族）——打不开不阻塞聊天（诚实回显，op 级 fail-closed）。
     let sessions_dir = sessions_dir
         .map(std::path::Path::to_path_buf)
@@ -3064,7 +3110,7 @@ pub fn run_tui(
             scope: &scope,
         };
         // **#150 T3**：命令名阶段动态候选 = 技能（真源 = 同一 `skill_lib` ⇒ AC-9 同源）。
-        let cmds_src = TuiCommandCompletions { skills: &skill_lib };
+        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds };
         let input_sig = format!("{}:{}", line.text(), line.pos());
         // #112-P6f：粘贴态跳过 resolve_menu——粘贴内容含 `/` 或 `@` 时不应弹出补全菜单。
         let (candidates, menu_src) = if pasting {
@@ -4409,13 +4455,83 @@ pub fn run_tui(
                                             handle,
                                         );
                                     }
-                                    Err(e) => sb.push(&format!(
-                                        "✘ {}\n",
-                                        e.message(
-                                            crate::tui_style::lang(),
-                                            &soxbot_core::i18n::Key::TuiCmdHelp.render(crate::tui_style::lang(), &[&(soxbot_shell_tui::slash::COMMANDS.join(" ")).to_string()])
-                                        )
-                                    )),
+                                    Err(e) => {
+                                        // #173 M2（F-3）：技能未命中 ⇒ 第三级 = 自定义斜杠命令
+                                        //（优先级：内建 > 技能 > 自定义——AC-3）。
+                                        // 命中 ⇒ 模板正文 + args 组装成一条用户消息（形状=甲，
+                                        // 与技能同一条注入路径：落盘/回放/契约全一致）；
+                                        // 仍未命中 ⇒ 原技能错误清单（行为零破坏）。
+                                        let custom_hit = if matches!(
+                                            e,
+                                            soxbot_core::prompt::SkillLookupError::NotFound { .. }
+                                        ) {
+                                            custom_cmds.find(name.as_str()).ok()
+                                        } else {
+                                            None
+                                        };
+                                        match custom_hit {
+                                            Some(cc) => {
+                                                // args 展开：模板内 `$ARGS` 占位 ⇒ 参数；无占位
+                                                // ⇒ 追加在正文后（与技能 `skill_goal` 同序：正文在前）。
+                                                let goal = expand_custom_template(&cc.content, &args);
+                                                sb.push(&soxbot_core::i18n::Key::TuiSkillOne.render(
+                                                    crate::tui_style::lang(),
+                                                    &[&cc.name, &cc.source.display().to_string()],
+                                                ));
+                                                doc.push_user(&goal);
+                                                let _ = m.handle(
+                                                    soxbot_shell_tui::event::TuiEvent::UserSubmitted,
+                                                );
+                                                first_event_at = Some(std::time::Instant::now());
+                                                let attachments: Vec<String> = Vec::new();
+                                                let cancel =
+                                                    Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                                let cancel_thread = Arc::clone(&cancel);
+                                                let tx = ev_tx.clone();
+                                                let outcome_t = outcome_tx.clone();
+                                                let runner = Arc::clone(&runner);
+                                                let on_ask = on_ask.clone();
+                                                let approval_policy = info.approval_policy;
+                                                let cell_t = Arc::clone(&session_cell);
+                                                let handle = std::thread::spawn(move || {
+                                                    let mut on_event = |ev: &RunEvent| {
+                                                        let _ = tx.send(ev.clone());
+                                                    };
+                                                    let r = runner(
+                                                        &goal,
+                                                        &attachments,
+                                                        approval_policy,
+                                                        &cancel_thread,
+                                                        &mut on_event,
+                                                        on_ask,
+                                                    );
+                                                    let _ = outcome_t.send(match r {
+                                                        Ok(o) => {
+                                                            if !o.session_id.is_empty() {
+                                                                *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
+                                                                    Some(o.session_id.clone());
+                                                            }
+                                                            Some(o.contract)
+                                                        }
+                                                        Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                                    });
+                                                });
+                                                begin_run(
+                                                    &mut running,
+                                                    &mut awaiting_contract,
+                                                    cancel,
+                                                    handle,
+                                                );
+                                            }
+                                            None => sb.push(&format!(
+                                                "✘ {}\n",
+                                                e.message(
+                                                    crate::tui_style::lang(),
+                                                    &soxbot_core::i18n::Key::TuiCmdHelp.render(crate::tui_style::lang(), &[&(soxbot_shell_tui::slash::COMMANDS.join(" ")).to_string()])
+                                                )
+                                            )),
+                                        }
+                                    }
                                 }
                             }
                             // #151：顾问模型配置面（无参=查看 / <provider/model>=存盘生效 / off=本会话停用）。
@@ -4784,7 +4900,7 @@ pub fn run_tui(
             store: store.as_ref(),
             scope: &scope,
         };
-        let cmds_src = TuiCommandCompletions { skills: &skill_lib };
+        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds };
         // CPU 优化：输入没变 ⇒ 复用缓存（与按键分发前那次同源）。
         // #112-P6f：粘贴态跳过 resolve_menu。
         let input_sig = format!("{}:{}", line.text(), line.pos());
@@ -5160,6 +5276,38 @@ pub fn run_tui(
 mod tests {
     use super::*;
     use soxbot_shell_tui::render;
+
+    /// #173 M2：自定义命令模板 `$ARGS` 展开（三态：占位替换/空参原样/无占位追加）。
+    #[test]
+    fn custom_template_args_expansion() {
+        // 占位替换（参数注入占位点）。
+        assert_eq!(
+            expand_custom_template("评审 <code>$ARGS</code> 的安全面", "src/main.rs"),
+            "评审 <code>src/main.rs</code> 的安全面"
+        );
+        // 占位 + 空参 ⇒ 替换为空串（显式占位即意图）。
+        assert_eq!(expand_custom_template("目标：$ARGS", "  "), "目标：");
+        // 无占位 + 非空参 ⇒ 追加（正文在前，与 skill_goal 同序）。
+        assert_eq!(
+            expand_custom_template("部署步骤", "staging"),
+            "部署步骤\n\nstaging"
+        );
+        // 无占位 + 空参 ⇒ 原文。
+        assert_eq!(expand_custom_template("部署步骤", ""), "部署步骤");
+    }
+
+    /// #173 M2：`CustomCommands` 发现/查找与候选注入。
+    #[test]
+    fn custom_commands_discover_find_and_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("commands");
+        std::fs::create_dir_all(&u).unwrap();
+        std::fs::write(u.join("review.md"), "# 评审模板\n正文").unwrap();
+        let lib = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
+        assert_eq!(lib.commands().len(), 1);
+        assert!(lib.find("review").is_ok());
+        assert_eq!(lib.find("nope"), Err(soxbot_core::custom_commands::CustomLookupError::NotFound));
+    }
 
     /// 复现（活屏重复行根因修复）：帧末提交推进水位后再冲刷，doc 不得重复。
     ///
@@ -9537,7 +9685,8 @@ mod tests {
             std::fs::write(d.join(SKILL_FILE), format!("# {first}\n正文\n")).unwrap();
         }
         let lib = SkillLibrary::discover(&roots);
-        let src = TuiCommandCompletions { skills: &lib };
+        let custom_empty = soxbot_core::custom_commands::CustomCommands::default();
+        let src = TuiCommandCompletions { skills: &lib, custom: &custom_empty };
 
         // ① 前缀过滤 + **裸名**形状（无内置同名）。
         let v = src.commands_for("/de");
@@ -9605,8 +9754,9 @@ mod tests {
 
         // ④ **无技能**（AC-7）：目录缺失 ⇒ 空集（不硬塞）。
         let empty = SkillLibrary::discover(&SkillRoots::default());
+        let custom_empty2 = soxbot_core::custom_commands::CustomCommands::default();
         assert!(
-            TuiCommandCompletions { skills: &empty }
+            TuiCommandCompletions { skills: &empty, custom: &custom_empty2 }
                 .commands_for("/de")
                 .is_empty()
         );
