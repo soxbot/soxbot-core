@@ -57,7 +57,7 @@ RPC 连接上有**两类**服务端应答，客户端必须区分消费：
 
 - 请求-响应面的应答**无事件流序号**（`seq=0`）；客户端按「发出请求 ⇒ 等下一条 `seq=0` 帧」配对（一请求一应答，无多路复用）。
 - 事件流面与请求-响应面**共享同一条连接**；客户端解码后按 `seq` 分流：`seq==0` ⇒ 配对请求应答，`seq>0` ⇒ 事件流消费。
-- **当前版本边界（如实登记，T12 欠账）**：`RunStart` / `RunCancel` / `ApprovalAnswer` 当前返回结构化 `Error(UNSUPPORTED)`（run 驱动执行体未接线）；`SessionResume` 同（进程内会话恢复属 TUI 面）。**steer / follow_up / queue_clear 的队列语义已可用**（回执 `QueueUpdated`）——run 驱动落地前，集成方可先以「队列深度回执 + get_state 轮询」验证集成面。此边界随 T12 消除，届时本表更新，消息结构不变。
+- **当前版本边界（如实登记，T12 欠账）**：`RunStart` / `RunCancel` / `ApprovalAnswer` / `SessionCreate` / `SessionList` / `SessionGet` / `SessionResume` / `DebugTasks` 当前返回结构化 `Error(UNSUPPORTED)`（run 驱动与会话命令面未接线——#172 冒烟实证并修正文档过报）；`EventsResume` 同（事件流落盘/回放 → M7）。**steer / follow_up / queue_clear 的队列语义已可用**（回执 `QueueUpdated`）；**状态读取族可用**（`GetState` / `GetMessages` / `SessionFork` / `SessionTree` / `SessionImport` / `ModelSwitch` / `ThinkingSwitch`）——run 驱动落地前，集成方可先以「队列深度回执 + get_state 轮询」验证集成面。此边界随 T12 消除，届时本表更新，消息结构不变。
 
 ## 4. 会话与 journal 的关系
 

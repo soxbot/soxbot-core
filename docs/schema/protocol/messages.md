@@ -10,13 +10,13 @@
 **C→H**，连接首帧，`seq=0`。字段：`protocol_version`（`^\d+\.\d+$`）、`capabilities`（字符串数组）、`client_id`（仅日志用）。未握手先发其他请求 ⇒ `DECODE_ERROR` 关连接。三行判定表见 [protocol-v1.md §7](../messages/protocol-v1.md#7-版本与兼容策略)。
 
 ### SessionCreate {#sessioncreate}
-**C→H**，`seq=0`。`session_id` 空串 ⇒ 服务端生成；`title` 可空。应答 [`SessionMetaInfo`](#sessionmetainfo)。**daemon 可用**。
+**C→H**，`seq=0`。`session_id` 空串 ⇒ 服务端生成；`title` 可空。应答 [`SessionMetaInfo`](#sessionmetainfo)。**当前 ⇒ `Error(UNSUPPORTED)`**（会话命令面属 epic agent-core RPC 命令面——#172 修正过报；集成方暂以 TUI/CLI 建会话 + `GetMessages` 读取）。
 
 ### SessionList {#sessionlist}
-**C→H**，`seq=0`。`include_archived` 控制归档会话是否列入。应答为 `Error` 之外的服务端列表体（实现面见 `route_request`；**当前版本列表分页无游标**，会话量小语义下全量返回）。
+**C→H**，`seq=0`。`include_archived` 控制归档会话是否列入。应答为 `Error` 之外的服务端列表体（实现面见 `route_request`；**当前版本列表分页无游标**，会话量小语义下全量返回）。**当前 ⇒ `Error(UNSUPPORTED)`**（同 SessionCreate）。
 
 ### SessionGet {#sessionget}
-**C→H**，`seq=0`。按 `session_id` 读元数据。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`SessionMetaInfo`](#sessionmetainfo)。
+**C→H**，`seq=0`。按 `session_id` 读元数据。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`SessionMetaInfo`](#sessionmetainfo)。**当前 ⇒ `Error(UNSUPPORTED)`**（同 SessionCreate；状态概要已可经 [`GetState`](#getstate) 获取）。
 
 ### SessionResume {#sessionresume}
 **C→H**，`seq=0`。**当前 ⇒ `Error(UNSUPPORTED)`**：进程内会话恢复属 TUI 面，RPC 集成方以 `GetMessages` 分页重建上下文替代（T12 一并复裁）。

@@ -1,0 +1,20 @@
+{
+  "name": "soxbot-rpc-client-ts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "soxbot agent-core RPC 参考客户端（TypeScript 最小面；Issue #172 T3）",
+  "type": "module",
+  "main": "src/client.ts",
+  "scripts": {
+    "smoke": "tsx smoke/smoke.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "protobufjs": "^8.8.1"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0",
+    "@types/node": "^22.0.0"
+  }
+}
