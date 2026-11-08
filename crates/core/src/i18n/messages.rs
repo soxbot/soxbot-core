@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 537;
+pub const CATALOG_SIZE_FLOOR: usize = 558;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -817,6 +817,98 @@ catalog! { Key:
         zh: "commands/{}: 读取失败：{}",
         en: "commands/{}: failed to read: {}",
         ja: "commands/{}: 読み取りに失敗しました：{}"
+    },
+    /// `hooks.json` 解析错误面（#173 M3——定位到条目与字段）。
+    HkReasonJsonParse = {
+        zh: "JSON 解析失败：{}",
+        en: "failed to parse JSON: {}",
+        ja: "JSON の解析に失敗しました：{}"
+    },
+    HkReasonRootNotObject = {
+        zh: "顶层须为对象",
+        en: "top level must be an object",
+        ja: "トップレベルはオブジェクトである必要があります"
+    },
+    HkReasonNotArray = {
+        zh: "须为数组",
+        en: "must be an array",
+        ja: "配列である必要があります"
+    },
+    HkReasonDefNotObject = {
+        zh: "定义须为对象",
+        en: "definition must be an object",
+        ja: "定義はオブジェクトである必要があります"
+    },
+    HkReasonMissing = {
+        zh: "缺失（必填）",
+        en: "missing (required)",
+        ja: "未検出（必須）"
+    },
+    HkReasonNotString = {
+        zh: "须为字符串",
+        en: "must be a string",
+        ja: "文字列である必要があります"
+    },
+    HkReasonNotStringArray = {
+        zh: "须为字符串数组",
+        en: "must be an array of strings",
+        ja: "文字列の配列である必要があります"
+    },
+    HkReasonEmpty = {
+        zh: "不得为空",
+        en: "must not be empty",
+        ja: "空にできません"
+    },
+    HkReasonNotNumber = {
+        zh: "须为非负整数",
+        en: "must be a non-negative integer",
+        ja: "非負整数である必要があります"
+    },
+    HkReasonUnknownEvent = {
+        zh: "未知事件名（合法值域：{}）",
+        en: "unknown event name (valid domain: {})",
+        ja: "不明なイベント名（有効な値域：{}）"
+    },
+    HkReasonBadPolicy = {
+        zh: "须为 ignore 或 inject",
+        en: "must be ignore or inject",
+        ja: "ignore または inject である必要があります"
+    },
+    /// hook 执行诊断（stderr 面；fail-loud 不静默）。
+    HkFailLine = {
+        zh: "[hook] {} 执行失败（{}）：{}",
+        en: "[hook] {} failed ({}): {}",
+        ja: "[hook] {} の実行に失敗しました（{}）：{}"
+    },
+    HkInjectNote = {
+        zh: "[hook {} 失败：{}]——以上来自 hooks 声明的失败注入（onFailure=inject），供参考修正。",
+        en: "[hook {} failed: {}] — injected from hooks declaration (onFailure=inject) for reference.",
+        ja: "[hook {} 失敗：{}]——hooks 宣言の失敗注入（onFailure=inject）です。修正の参考にしてください。"
+    },
+    HkFailEmptyCommand = {
+        zh: "hook 命令为空",
+        en: "hook command is empty",
+        ja: "hook コマンドが空です"
+    },
+    HkFailSpawn = {
+        zh: "spawn 失败：{}",
+        en: "failed to spawn: {}",
+        ja: "spawn に失敗しました：{}"
+    },
+    HkFailExitCode = {
+        zh: "退出码 {}",
+        en: "exit code {}",
+        ja: "終了コード {}"
+    },
+    HkFailTimeout = {
+        zh: "超时 {}ms",
+        en: "timeout after {}ms",
+        ja: "{}ms でタイムアウト"
+    },
+    HkFailWait = {
+        zh: "wait 失败：{}",
+        en: "failed to wait: {}",
+        ja: "wait に失敗しました：{}"
     },
     /// `--mcp` name/path 均不得为空。
     ErrMcpEmptyPart = {

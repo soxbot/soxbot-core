@@ -589,7 +589,67 @@ fn cmd_run_print(
     // #108-T4：输出面——json=事件流+契约（锁定）；rpc=envelope 帧（daemon 同源·机器可读）。
     let rpc = mode == soxbot_cli::RunMode::Rpc;
     let mut projector = soxbot_runtime::run::RpcProjector::new();
+    // #173 M3：hooks 声明层（$SOXBOT_HOME/hooks.json 存在才装配；解析 fail-closed）。
+    let hooks_runner: Option<soxbot_core::hooks::HookRunner> = {
+        let hooks_path = paths.root().join("hooks.json");
+        if hooks_path.exists() {
+            match std::fs::read_to_string(&hooks_path)
+                .map_err(|e| e.to_string())
+                .and_then(|raw| soxbot_core::hooks::parse_hooks_json(&raw).map_err(|e| e.to_string()))
+            {
+                Ok(specs) if !specs.is_empty() => {
+                    let sink: soxbot_core::hooks::InjectSink =
+                        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                    let lang_lang = lang;
+                    Some(soxbot_core::hooks::HookRunner::new(
+                        specs,
+                        sink,
+                        std::sync::Arc::new(move |line: String| {
+                            eprintln!("{line}");
+                            let _ = lang_lang;
+                        }),
+                    ))
+                }
+                Ok(_) => None, // 空声明
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            None
+        }
+    };
     let mut on_event = |ev: &soxbot_runtime::run::RunEvent| {
+        // #173 M3：hooks 派发（异步 spawn——不阻塞事件链；delta/usage 类不订阅）。
+        if let Some(hr) = &hooks_runner {
+            match ev {
+                soxbot_runtime::run::RunEvent::RoundStarted(n) => {
+                    hr.dispatch_async(soxbot_core::hooks::HookEventName::RoundStarted, serde_json::json!({ "round": n }));
+                }
+                soxbot_runtime::run::RunEvent::ToolStarted { name, args } => {
+                    hr.dispatch_async(soxbot_core::hooks::HookEventName::ToolStarted, serde_json::json!({ "name": name, "args": args }));
+                }
+                soxbot_runtime::run::RunEvent::ToolFinished { name, ok, summary, duration_ms } => {
+                    hr.dispatch_async(soxbot_core::hooks::HookEventName::ToolFinished, serde_json::json!({ "name": name, "ok": ok, "duration_ms": duration_ms, "summary_len": summary.len() }));
+                }
+                soxbot_runtime::run::RunEvent::NodeStarted { node_id, done, total } => {
+                    hr.dispatch_async(soxbot_core::hooks::HookEventName::NodeStarted, serde_json::json!({ "node_id": node_id, "done": done, "total": total }));
+                }
+                soxbot_runtime::run::RunEvent::NodeFinished { node_id, ok, done, total } => {
+                    hr.dispatch_async(soxbot_core::hooks::HookEventName::NodeFinished, serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }));
+                }
+                soxbot_runtime::run::RunEvent::Finished(o) => {
+                    let (ok, detail) = match o {
+                        soxbot_core::agent::RunOutcome::Succeeded => (true, "succeeded".to_string()),
+                        soxbot_core::agent::RunOutcome::Cancelled => (false, "cancelled".to_string()),
+                        soxbot_core::agent::RunOutcome::Failed(d) => (false, format!("failed: {d}")),
+                    };
+                    hr.dispatch_async(soxbot_core::hooks::HookEventName::RunFinished, serde_json::json!({ "ok": ok, "outcome": detail }));
+                }
+                _ => {}
+            }
+        }
         if rpc {
             let bytes = projector.push(ev);
             if !bytes.is_empty() {
