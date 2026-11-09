@@ -8,7 +8,10 @@ name = "soxbot-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "CLI 入口（骨架占位）"
+license.workspace = true
+repository.workspace = true
+description = "soxbot CLI 入口：TUI / 单发命令 / doctor / auth / init"
+readme = "../../README.md"
 
 [lints]
 workspace = true

@@ -7,6 +7,17 @@
 
 ## 快速开始
 
+### 一键安装（源码构建，要求 Rust 1.96+）
+
+```bash
+bash scripts/install.sh             # cargo install --path crates/cli + 冒烟自检（幂等，可重跑）
+soxbot --version                    # 验证：输出完整版本号 x.y.z[-{hash}]
+```
+
+或直接 `cargo install --path crates/cli`（产物 `~/.cargo/bin/soxbot`）。三平台支持矩阵与依赖面见 [docs/design/deploy/platform-matrix.md](docs/design/deploy/platform-matrix.md)；Homebrew 摊子评估（暂缓，待裁定）见 [docs/design/decisions/adr-candidate-homebrew.md](docs/design/decisions/adr-candidate-homebrew.md)。
+
+### 初始化
+
 ```bash
 cargo build -p soxbot-cli          # 产物 target/debug/soxbot
 

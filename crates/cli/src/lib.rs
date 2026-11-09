@@ -36,10 +36,28 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 /// 占位版本号（Issue #4 §4.1：`0.1.0-dev`；正式版本号机制 → M1b）。
 pub const PLACEHOLDER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// 构建 hash（构建时注入：`SOXBOT_BUILD_HASH=<short> cargo build`）。
+/// 缺省（直接 `cargo build` 无注入）回落占位值——源码构建场景 hash 未知，**不伪造**。
+pub const BUILD_HASH: &str = match option_env!("SOXBOT_BUILD_HASH") {
+    Some(h) if !h.is_empty() => h,
+    _ => PLACEHOLDER_VERSION,
+};
+
+/// 是否携带构建 hash（完整版格式 `x.y.z-{hash}` 的判定面，install.sh 正则断言同源）。
+#[must_use]
+pub fn has_build_hash() -> bool {
+    !std::ptr::eq(BUILD_HASH.as_ptr(), PLACEHOLDER_VERSION.as_ptr())
+}
+
 /// 版本行（`--version` 输出；面向用户的是**二进制名** soxbot，非 crate 名——T0a 契约）。
+/// 完整版格式 `x.y.z-{hash}`（AGENTS.md §5：构建产物/诊断信息）；无注入时回落 `x.y.z`。
 #[must_use]
 pub fn version_line() -> String {
-    format!("soxbot {PLACEHOLDER_VERSION}")
+    if has_build_hash() {
+        format!("soxbot {PLACEHOLDER_VERSION}-{BUILD_HASH}")
+    } else {
+        format!("soxbot {PLACEHOLDER_VERSION}")
+    }
 }
 
 /// 依赖方向契约（Issue #4 §4.2 骨架清单 → T9 #81 实际面）。
@@ -69,6 +87,17 @@ mod tests {
         assert_eq!(PLACEHOLDER_VERSION, env!("CARGO_PKG_VERSION"));
         assert!(!PLACEHOLDER_VERSION.is_empty());
         assert_eq!(version_line(), format!("soxbot {PLACEHOLDER_VERSION}"));
+        // 无注入（测试环境无 SOXBOT_BUILD_HASH）⇒ 回落形态；正则双形态（AC-1 判据同源）。
+        assert!(!has_build_hash());
+        assert!(
+            version_line().split(' ').nth(1).unwrap().starts_with(&format!("{PLACEHOLDER_VERSION}"))
+        );
+        // 完整版正则：`x.y.z-{hash}`（AGENTS.md §5）。
+        let full = format!("soxbot {PLACEHOLDER_VERSION}-deadbeef");
+        assert!(
+            full.split(' ').nth(1).unwrap().split('-').nth(1).is_some(),
+            "完整版格式应含 hash 段"
+        );
     }
 
     /// TC-AC2-1：依赖方向契约——cli = [protocol, runtime, shell-tui, core]

@@ -11,7 +11,7 @@
 | [design/product/](design/product/README.md) | **产品设计**：术语表、CLI/TUI 契约、主流程与交付契约、画像、入口职责、角色矩阵 | 已建立 |
 | [principles/](principles/) | 设计原则、红线与禁止事项、编码规范、评审准则 | 部分建立 |
 | [schema/](schema/) | 数据模型、数据库/消息/配置 Schema 与迁移说明 | 待填充 |
-| [deploy/](deploy/) | 部署架构、环境说明、运维手册、可观测性与回滚预案 | 待填充 |
+| [deploy/](deploy/) | 部署架构、环境说明、运维手册、可观测性与回滚预案（现含 [platform-matrix.md](deploy/platform-matrix.md) 三平台产物矩阵） |
 | [tasks/](tasks/) | 每个 Issue 一份任务追踪文档 `issue-{ID}.md` | 已建立 |
 
 仓库级模板（**非 GitHub Actions**）：`../.github/ISSUE_TEMPLATE/`（epic / feature / bug）、`../.github/pull_request_template.md`。
