@@ -487,6 +487,7 @@ mod tests {
             failure: None,
             retry_count: 0,
             last_retry_reason: None,
+            retry_elapsed_ms: 0,
             risk_notes: Vec::new(),
         };
         let lines = crate::agent::contract::build_contract(&rep);

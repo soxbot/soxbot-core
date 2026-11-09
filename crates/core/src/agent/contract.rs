@@ -58,6 +58,15 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
             crate::i18n::Lang::Zh,
             &[&report.retry_count.to_string(), reason],
         ));
+        // #179 AC-3：退避累计耗时（>0 才写——0 表示重试发生在无退避路径）。
+        if report.retry_elapsed_ms > 0 {
+            lines.push(
+                crate::i18n::Key::CtrRetryElapsed.render(
+                    crate::i18n::Lang::Zh,
+                    &[&report.retry_elapsed_ms.to_string()],
+                ),
+            );
+        }
     }
     // #152 T5：交付风险注记（超预算/仅推理/已收部分载荷——§6.2/§6.4/§6.5）。
     for note in &report.risk_notes {
@@ -353,6 +362,7 @@ mod tests {
             failure: failure.map(String::from),
             retry_count: 0,
             last_retry_reason: None,
+            retry_elapsed_ms: 0,
             risk_notes: Vec::new(),
         }
     }
@@ -477,6 +487,7 @@ mod tests {
             failure: failure.map(String::from),
             retry_count,
             last_retry_reason: last_retry.map(String::from),
+            retry_elapsed_ms: 0,
             risk_notes: risk_notes.into_iter().map(String::from).collect(),
         }
     }

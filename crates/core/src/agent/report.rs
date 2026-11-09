@@ -37,6 +37,9 @@ pub struct RunReport {
     /// **交付风险注记**（#152 T5：③ 附加行——超预算/仅推理/已收部分载荷等
     /// 无法从 `failure` 单字符串判读的结构化风险；每行独立，不静默）。
     pub risk_notes: Vec<String>,
+    /// **重试累计耗时**（#179 AC-3：上限耗尽的错误面须含重试次数**与耗时**；
+    /// 各次退避实际休眠之和。0 = 未重试）。
+    pub retry_elapsed_ms: u64,
 }
 
 #[cfg(test)]
@@ -57,6 +60,7 @@ mod tests {
             failure: None,
             retry_count: 0,
             last_retry_reason: None,
+            retry_elapsed_ms: 0,
             risk_notes: Vec::new(),
         };
         assert_eq!(r.artifacts.len(), 1);

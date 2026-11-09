@@ -4381,6 +4381,8 @@ catalog! { Key:
     CtrNoRetryRecord = { zh: "（无记录）", en: "(no record)", ja: "（記録なし）" },
     /// 终态附注重试摘要（n/reason）。
     CtrRetrySummary = { zh: "重试 {} 次；末次原因：{}", en: "retried {} times; last reason: {}", ja: "再試行 {} 回；最終の理由：{}" },
+    /// 终态附注重试退避累计耗时（ms；#179 AC-3）。
+    CtrRetryElapsed = { zh: "重试退避累计耗时 {} ms", en: "retry backoff took {} ms total", ja: "再試行バックオフの合計時間 {} ms" },
     /// 终态附注 bash 审批被拒（d）。
     CtrBashDenied = { zh: "bash 审批被拒：{}", en: "bash approval denied: {}", ja: "bash 承認が拒否：{}" },
     /// 终态附注用户取消。

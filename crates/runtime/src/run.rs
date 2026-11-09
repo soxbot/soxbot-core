@@ -1993,6 +1993,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         failure: Some(reason.to_string()),
         retry_count: 0,
         last_retry_reason: None,
+        retry_elapsed_ms: 0,
         risk_notes: Vec::new(),
     };
     RunOnceOutcome {

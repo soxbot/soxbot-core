@@ -95,19 +95,26 @@ pub const RETRY_BACKOFF: [std::time::Duration; 3] = [
 /// #152 F3（backlog #4）：可中断退避——分片轮询取消（步长 50ms）；提前醒 ⇒
 /// 由调用方既有取消检查点以真因收口（退避中取消延迟从最长 4s 降至 ≤50ms）。
 /// 语义不变：未取消时总睡眠时长与整段 [`std::thread::sleep`] 相同（尾段不足步长整段睡）。
-fn sleep_backoff_interruptible(cancel: &AtomicBool, d: std::time::Duration) {
+/// 返回**实际**休眠毫秒（#179 AC-3：取消提前醒返回实值，重试台账累计不虚记）。
+fn sleep_backoff_interruptible(cancel: &AtomicBool, d: std::time::Duration) -> u64 {
     const STEP: std::time::Duration = std::time::Duration::from_millis(50);
     let mut left = d;
+    let mut slept_ms = 0u64;
     while left > STEP {
         if cancel.load(Ordering::SeqCst) {
-            return;
+            return slept_ms;
         }
+        let t0 = std::time::Instant::now();
         std::thread::sleep(STEP);
+        slept_ms += t0.elapsed().as_millis() as u64;
         left -= STEP;
     }
     if !left.is_zero() {
+        let t0 = std::time::Instant::now();
         std::thread::sleep(left);
+        slept_ms += t0.elapsed().as_millis() as u64;
     }
+    slept_ms
 }
 
 impl<'a> AgentLoop<'a> {
@@ -191,6 +198,8 @@ impl<'a> AgentLoop<'a> {
         let mut executed = 0usize;
         // #152 T5：契约 ③ 原料——重试台账 + 交付风险注记（AC-5/§6.2/§6.4/§6.5）。
         let mut retry_total: u32 = 0;
+        // #179 AC-3：重试累计耗时（各次退避实际休眠之和；取消提前醒计实值）。
+        let mut retry_elapsed_ms: u64 = 0;
         let mut last_retry_reason: Option<String> = None;
         let mut risk_notes: Vec<String> = Vec::new();
         // #152 AC-11b：本轮是否收到过推理增量（区分「仅推理无正文」与普通截断）。
@@ -226,6 +235,7 @@ impl<'a> AgentLoop<'a> {
                     limit,
                     retry_total,
                     last_retry_reason,
+                    retry_elapsed_ms,
                     risk_notes,
                     on_event,
                 );
@@ -388,7 +398,7 @@ impl<'a> AgentLoop<'a> {
                         // T5 台账：③ 必写最终重试次数与末次原因（§6.5）。
                         retry_total += 1;
                         last_retry_reason = Some(e.to_string());
-                        sleep_backoff_interruptible(
+                        retry_elapsed_ms += sleep_backoff_interruptible(
                             cancel,
                             self.retry_backoff[(attempt - 1) as usize],
                         );
@@ -512,7 +522,8 @@ impl<'a> AgentLoop<'a> {
                     });
                     retry_total += 1;
                     last_retry_reason = Some(e.to_string());
-                    sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
+                    retry_elapsed_ms +=
+                        sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Failed(e.to_string());
                         break;
@@ -529,7 +540,8 @@ impl<'a> AgentLoop<'a> {
                     // T5 台账：中途重试同样必录（③ 必写最终重试次数与末次原因，§6.5）。
                     retry_total += 1;
                     last_retry_reason = Some(e.to_string());
-                    sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
+                    retry_elapsed_ms +=
+                        sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
                     // 退避中取消 ⇒ 不重试（诚实 Failed：错误是真因；取消只是打断退避）。
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Failed(e.to_string());
@@ -704,6 +716,7 @@ impl<'a> AgentLoop<'a> {
             limit,
             retry_total,
             last_retry_reason,
+            retry_elapsed_ms,
             risk_notes,
             on_event,
         )
@@ -890,6 +903,8 @@ impl<'a> AgentLoop<'a> {
         // #152 T5：契约 ③ 原料（重试台账 + 交付风险注记）。
         retry_total: u32,
         last_retry_reason: Option<String>,
+        // #179 AC-3：退避累计耗时（ms）——耗尽错误含重试次数与耗时。
+        retry_elapsed_ms: u64,
         risk_notes: Vec<String>,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
@@ -945,6 +960,7 @@ impl<'a> AgentLoop<'a> {
             failure,
             retry_count: retry_total,
             last_retry_reason,
+            retry_elapsed_ms,
             risk_notes,
         }
     }
@@ -3403,6 +3419,103 @@ mod tests {
             matches!(report.outcome, RunOutcome::Failed(_)),
             "{:?}",
             report.outcome
+        );
+        // #179 AC-3：耗尽 ⇒ 台账三项齐（次数 / 末次原因 / 退避累计耗时 > 0）。
+        assert_eq!(report.retry_count, 3, "重试次数 == 3");
+        assert!(
+            report.last_retry_reason.is_some(),
+            "末次原因必录"
+        );
+        // 本测用零退避表 ⇒ 耗时 == 0（诚实语义：0 = 无退避路径，契约不写耗时行）。
+        assert_eq!(report.retry_elapsed_ms, 0, "零退避 ⇒ 累计耗时 == 0");
+        let contract = crate::agent::contract::build_contract(&report);
+        let joined = contract.join("\n");
+        assert!(
+            joined.contains("重试 3 次"),
+            "契约含重试摘要：{joined}"
+        );
+        assert!(
+            !joined.contains("累计耗时"),
+            "零退避不写耗时行：{joined}"
+        );
+    }
+
+    /// #179 AC-3：退避累计耗时透传——1ms 退避表 × 3 次重试 ⇒
+    /// `retry_elapsed_ms > 0` 且契约呈现耗时行（恒 zh 机器面）。
+    #[test]
+    fn tc_179_retry_elapsed_ms_accounted_and_rendered() {
+        struct BodyThenError(std::io::Cursor<Vec<u8>>);
+        // 纯委托（无错误臂）：BufRead 的 supertrait 要求；调用面走 fill_buf，read 不被调。
+        impl std::io::Read for BodyThenError {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read(buf)
+            }
+        }
+        impl std::io::BufRead for BodyThenError {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                let pos = self.0.position() as usize;
+                if pos >= self.0.get_ref().len() {
+                    return Err(std::io::Error::other("对端异常断开"));
+                }
+                Ok(&self.0.get_ref()[pos..])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.0.consume(amt);
+            }
+        }
+        struct AlwaysMidFail {
+            served: AtomicUsize,
+        }
+        impl ChatTransport for AlwaysMidFail {
+            fn stream(
+                &self,
+                _sel: &SelectedModel,
+                _request: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                self.served.fetch_add(1, Ordering::SeqCst);
+                let body = sse_content("中断的半截");
+                Ok(ChatStream::from_buf_reader(
+                    crate::provider::config::Api::OpenAiCompletions,
+                    Box::new(BodyThenError(std::io::Cursor::new(body.into_bytes()))),
+                ))
+            }
+        }
+        let transport = AlwaysMidFail {
+            served: AtomicUsize::new(0),
+        };
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let (_d, sandbox) = fixture();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        // 1ms × 3：真实退避路径（非零）但测试可承受。
+        const MS: [std::time::Duration; 3] = [
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(1),
+        ];
+        loop_.retry_backoff = &MS;
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_ev| {});
+        assert_eq!(report.retry_count, 3);
+        assert!(
+            report.retry_elapsed_ms > 0,
+            "非零退避 ⇒ 累计耗时 > 0（AC-3 透传）"
+        );
+        let contract = crate::agent::contract::build_contract(&report);
+        let joined = contract.join("\n");
+        assert!(
+            joined.contains("累计耗时"),
+            "契约含退避耗时行（AC-3）：{joined}"
         );
     }
 
