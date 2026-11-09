@@ -489,3 +489,4 @@
 | 2026-11-10 | chore(distribution): #178 T1-T4 安装/分发面（T1 install.sh 一键+幂等 AC-1/2 沙盒实测双 exit 0；T2 cargo install 面元数据+完整版版本号 AC-3 双形态实测；T3 brew 评估 ADR 候选暂缓 AC-4；T4 三平台产物矩阵 AC-5） | unit/coverage/contract/ci-check/locale-robust/i18n/negative | ce88f5e |
 
 | 2026-11-10 | docs(audit): TC-G-1 回写×2（`921e3b3`+`418de25`）—— #176/#177/#178 批次面移动 N 1455→1479、文件 27→29、逐族 F2 920/F3 117/F4 16、K6 载体登记 install.sh rustc 版本门（漂移史第 26 次）、§9 计时断言登记 +2（hooks 两测）⇒ negative 复跑 passed=212 failed=0 | negative(212/0),ci-check | 921e3b3,418de25 |
+| 430e79f | #179 | 编排层 transient 重试：ADR-041 成文（#152 骨架沿用）+ AC-3 耗时台账（retry_elapsed_ms 透传 + 契约耗时行 + 零退避诚实语义）+ 2 钉板测 | unit,coverage,i18n,contract,ci-check | 全绿（gate.sh all passed=10 failed=0） |
