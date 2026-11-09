@@ -15,6 +15,7 @@
 | `config/` | 配置项 Schema（键、类型、默认值、必填、敏感标记） |
 | `config/images.md` | **已落地**：图像输入开关与体积/尺寸约束（镜像自 `tools/decode.rs`） |
 | `config/compact.md` | **已落地**：上下文压缩参数化（#175：reserveTokens / keepRecentTokens / modelOverrides；镜像自 `runtime/config.rs`） |
+| `config/auth-command.md` | **已落地**：`auth list\|check` 子命令输出契约与 exit code（#176 T2） |
 
 ## 硬性要求
 

@@ -120,6 +120,11 @@ pub const SUBCOMMANDS: &[SubcommandHelp] = &[
         desc: Text::key(Key::HelpSubDoctorDesc),
     },
     SubcommandHelp {
+        name: "auth",
+        usage: "auth <list|check>",
+        desc: Text::key(Key::HelpSubAuthDesc),
+    },
+    SubcommandHelp {
         name: "config",
         usage: "config <get|set|list|path|edit>",
         desc: Text::key(Key::HelpSubConfigDesc),

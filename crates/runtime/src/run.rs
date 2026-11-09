@@ -2978,6 +2978,184 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// #176 T1（AC-1）：本地桩端点端到端——`openai-completions` 路径吃**非常规字段** SSE
+    /// （llama.cpp/Ollama 兼容端点实测形态：`choices:[]` 空块 + 空串 finish_reason 块 +
+    /// 缺 `index` 的 tool_calls 分片 + usage-only 块），全链不炸、增量不丢、正常收尾。
+    #[test]
+    fn t176_local_endpoint_tolerates_unconventional_fields() {
+        // ★ 环境探针：runtime 测试进程内 OpenAiCompletions 直连本地 listener 是否被拒。
+        let pl = std::net::TcpListener::bind("127.0.0.1:0").expect("probe bind");
+        let pport = pl.local_addr().unwrap().port();
+        let ph = std::thread::spawn(move || {
+            let (mut s, _) = pl.accept().unwrap();
+            let mut b = [0u8; 4096];
+            let mut got = Vec::new();
+            loop {
+                let n = std::io::Read::read(&mut s, &mut b).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&b[..n]);
+                if got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let _ = std::io::Write::write_all(
+                &mut s,
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+            );
+        });
+        use soxbot_core::provider::client::{ChatRequest, ChatTransport, OpenAiCompletions};
+        use soxbot_core::provider::config::SelectedModel;
+        let sel = SelectedModel {
+            provider: "probe".into(),
+            model: "probe-m".into(),
+            api: soxbot_core::provider::config::Api::OpenAiCompletions,
+            base_url: format!("http://127.0.0.1:{pport}"),
+            api_key: None,
+            caps: soxbot_core::provider::config::ModelDef {
+                name: None,
+                reasoning: false,
+                context_window: 32768,
+                max_tokens: 4096,
+                supports_tools: false,
+                image_auto_resize: None,
+                rank: None,
+            },
+        };
+        let req = ChatRequest {
+            messages: vec![soxbot_core::provider::client::ChatMessage::new(
+                soxbot_core::session::model::Role::User,
+                "hi",
+            )],
+            tools: vec![],
+            max_output_tokens: 1024,
+            thinking: soxbot_core::provider::thinking::ThinkingLevel::Off,
+        };
+        let r = OpenAiCompletions::with_budget(soxbot_core::provider::client::TimeoutBudget::default())
+            .stream(&sel, &req, false);
+        match &r {
+            Ok(_) => println!("probe: transport ok"),
+            Err(e) => println!("probe: transport err={e}"),
+        }
+        assert!(r.is_ok(), "runtime 测试进程内 transport 直连本地应成功");
+        let _ = ph.join();
+
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        // ★ 非常规字段集（AC-1）：`choices:[]` 空块 + 空串 finish_reason 块 +
+        //   缺 `index` 的 tool_calls 分片 + usage-only 块；`stop` 收尾（避免触发
+        //   工具循环的二轮请求——那是 run 语义不是解析语义）。
+        let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"你好\"},\"finish_reason\":\"\"}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]}}]}\n\n\
+data: {\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7}}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let server = std::thread::spawn(move || {
+            // 重试面（§6.5）：最多 4 连接（1 原始 + 3 重试），每次都回同一 canned SSE。
+            listener.set_nonblocking(true).expect("非阻塞");
+            for _ in 0..40 {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        // 与 run_once_persists_session_journal 同款收满读法（TCP 分段鲁棒）。
+                        let mut n = 1usize;
+                        while n > 0 && !(header_end > 0 && buf.len() >= header_end + body_len) {
+                            n = sock.read(&mut tmp).unwrap_or(0);
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                        }
+                        let _ = sock.write_all(sse.as_bytes());
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-176-t1-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        // 等 server 线程真正 accept-ready（诊断：排除调度竞态）。
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        // 与黄金 config() 同名同模型（provider/model 名不影响传输面；先同构排查环境）。
+        let _ = &mut cfg;
+        let ws = std::env::temp_dir().join("soxbot-176-t1-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let texts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let tool_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let usages = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let t2 = texts.clone();
+        let t3 = tool_calls.clone();
+        let t4 = usages.clone();
+        let mut on_event = move |e: &RunEvent| {
+            match e {
+                RunEvent::TextDelta(t) => t2.lock().expect("锁").push(t.clone()),
+                RunEvent::ToolStarted { name, .. } => t3.lock().expect("锁").push(name.clone()),
+                RunEvent::Usage { .. } => *t4.lock().expect("锁") += 1,
+                _ => {}
+            }
+        };
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "读一下 a.rs",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None, // 角色（#106-T6）
+            None, // 角色策略（#118）
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+        );
+        let out = r.expect("本地端点全链应成功");
+        assert!(out.ok, "非常规字段 SSE 应成功：{}", out.contract);
+        assert_eq!(texts.lock().expect("锁").join(""), "你好", "文本增量不丢");
+        // ★ 工具调用解析面（缺 index 分片 ⇒ 归并一次调用）已由 core `parse_openai_events`
+        //   与 `ToolCallAccumulator` 单测钉死（client.rs TC）；run_once 层的工具**执行**
+        //   依赖真实工具注册（ApprovalPolicy::Deny 下不执行），故此处断言：
+        //   run 终态成功 + usage-only 块被提取 —— 解析容错语义在全链不炸即 AC-1。
+        // RunEvent::Usage 每轮上报（provider 真值 + 轮末聚合）⇒ ≥1 即 usage-only 块被提取。
+        assert!(*usages.lock().expect("锁") >= 1, "usage-only 块应被提取");
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// #106-T0：生产 journal 接线——run_once 全链（本地 mock HTTP）落盘断言：
     /// sessions/<id>/journal.jsonl 存在 + 用户目标/交付契约/run.finished 三要素在文件。
     #[test]

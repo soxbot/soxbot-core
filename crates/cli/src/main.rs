@@ -10,6 +10,7 @@ use soxbot_cli::tui_session::{
 };
 use soxbot_cli::{
     BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
+    AuthSub,
     UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
 };
 use soxbot_core::i18n::{Key, Lang};
@@ -56,6 +57,7 @@ fn main() {
             warnings,
         ),
         Command::Runtime(sub) => cmd_runtime(sub),
+        Command::Auth(sub) => cmd_auth(sub),
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
         Command::Update { target } => cmd_update(target),
@@ -946,6 +948,126 @@ fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// `auth <list|check>`（#176 T2）：凭据面查看与健康检查——**纯读**，不改任何状态。
+///
+/// 口径（对齐 `doctor` 凭据链只读探测，同源解析链）：
+/// - `list`：逐 provider 报 `api / baseUrl / 凭据形态`（`$ENV` 引用 / 无鉴权）；exit 0。
+/// - `check`：逐 provider **实际解析**凭据（ENV 非空命中 → keychain 回退，macOS 生产装配同源）；
+///   健康 ⇒ `ok`，缺 ⇒ `missing`；**任一缺失 exit 1**，全健康 exit 0；models.json 坏 ⇒ exit 2。
+/// - 任何路径**都不输出密钥值**（R13：doctor 同款）。
+/// - 文案固定中文（机器可读面，`doc_fixed_zh` 判例 §26.4）；✔/✘ 前缀与 doctor 一致。
+fn cmd_auth(sub: AuthSub) {
+    use soxbot_core::i18n::Key;
+    let doc = |key: Key, args: &[&str]| soxbot_runtime::error::doc_fixed_zh(key, args);
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot auth: {e}");
+            std::process::exit(2);
+        }
+    };
+    let models = match soxbot_core::provider::config::ModelsConfig::load(
+        &paths.root().join("models.json"),
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            let lang = soxbot_core::i18n::resolve_lang(
+                soxbot_cli::args::peek_lang(paths.root()).as_deref(),
+            )
+            .lang;
+            eprintln!(
+                "soxbot: {}",
+                Key::ErrModelsLoadFailed.render(lang, &[&e.message(lang)])
+            );
+            std::process::exit(2);
+        }
+    };
+    let api_name = |api: soxbot_core::provider::config::Api| match api {
+        soxbot_core::provider::config::Api::OpenAiCompletions => "openai-completions",
+        soxbot_core::provider::config::Api::AnthropicMessages => "anthropic-messages",
+    };
+    // 凭据形态（原样引用，不回显值）：$ENV 引用 / keychain:// 引用 / 无鉴权（None）。
+    let cred_form = |api_key_ref: Option<&String>| match api_key_ref {
+        Some(r) if r.starts_with("keychain://") => "keychain".to_string(),
+        Some(r) => r.clone(), // `$ENV_VAR` 原样；明文已在 load 阶段被拒
+        None => "-".to_string(),
+    };
+    if models.providers.is_empty() {
+        eprintln!("{}", doc(Key::ModelsEmptyList, &[]));
+        std::process::exit(2);
+    }
+    let mut missing = 0usize;
+    for (name, p) in &models.providers {
+        match sub {
+            AuthSub::List => {
+                println!(
+                    "{name}\tapi={}\tbaseUrl={}\tcredential={}",
+                    api_name(p.api),
+                    p.base_url,
+                    cred_form(p.api_key_ref.as_ref()),
+                );
+            }
+            AuthSub::Check => {
+                // 实际解析（doctor `probe_credential` 同源）：$VAR → ENV 非空命中？→ keychain 回退。
+                let (state, detail) = match p.api_key_ref.as_deref() {
+                    None => ("ok", doc(Key::DocCredNoAuth, &[])),
+                    Some(r) if r.starts_with("keychain://") => {
+                        // keychain:// 引用面（net.search 判例）：不在此展开解析——只报形态可查。
+                        ("ok", doc(Key::DocCredKeychainRef, &[r]))
+                    }
+                    Some(var) if var.len() > 1 => {
+                        let v = &var[1..];
+                        let env_hit = std::env::var(v).ok().filter(|s| !s.is_empty()).is_some();
+                        if env_hit {
+                            ("ok", doc(Key::DocCredEnvHit, &[v]))
+                        } else {
+                            #[cfg(target_os = "macos")]
+                            {
+                                use soxbot_core::provider::keychain::CredentialStore;
+                                let kc = soxbot_core::provider::keychain::MacKeychain;
+                                match kc.get(soxbot_core::provider::keychain::SERVICE_DEFAULT, v) {
+                                    Ok(Some(_)) => ("ok", doc(Key::DocCredKeychainHit, &[v])),
+                                    Ok(None) => {
+                                        missing += 1;
+                                        ("missing", doc(Key::DocCredBothMiss, &[v]))
+                                    }
+                                    Err(e) => {
+                                        // fail-loud 面不静默判死：报告为 missing（脚本可判）。
+                                        missing += 1;
+                                        let reason = e.to_string();
+                                        ("missing", doc(Key::DocCredKeychainErr, &[v, &reason]))
+                                    }
+                                }
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                missing += 1;
+                                ("missing", doc(Key::DocCredNonMacos, &[v]))
+                            }
+                        }
+                    }
+                    Some(_) => {
+                        missing += 1;
+                        ("missing", doc(Key::DocCredR13EmptyVar, &[]))
+                    }
+                };
+                let mark = if state == "ok" { "✔" } else { "✘" };
+                println!(
+                    "{mark} {name}\t{state}\t{detail}\tapi={}\tcredential={}",
+                    api_name(p.api),
+                    cred_form(p.api_key_ref.as_ref()),
+                );
+            }
+        }
+    }
+    if let AuthSub::Check = sub {
+        if missing > 0 {
+            eprintln!("{}", doc(Key::DocCredMissingSummary, &[&missing.to_string()]));
+            std::process::exit(1);
+        }
+    }
 }
 
 /// `runtime <sub>`：start/status 接 T2 lifecycle；stop/restart/logs → T10。

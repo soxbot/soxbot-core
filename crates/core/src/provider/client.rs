@@ -1779,6 +1779,36 @@ data: [DONE]\n\n";
         assert!(matches!(evs[1], StreamEvent::TextDelta(_)), "{:?}", evs[1]);
     }
 
+    /// #176 T1（AC-1）：本地端点**非常规字段**容错钉板——llama.cpp/Ollama 实测形态。
+    /// `choices:[]` 空块、空串 finish_reason、**缺 index** 的 tool_calls 分片：全不炸、
+    /// 分片按缺省 index=0 归并、空串不是终止信号（deepseek 判例延伸到本地端点）。
+    #[test]
+    fn t176_openai_local_endpoint_unconventional_fields() {
+        let evs = parse_openai_events(
+            "{\"choices\":[]}", // 空块：无事件、不炸
+        )
+        .expect("空 choices 块应成");
+        assert!(evs.is_empty(), "{evs:?}");
+
+        let evs = parse_openai_events(
+            "{\"choices\":[{\"delta\":{\"content\":\"你\"},\"finish_reason\":\"\"}]}",
+        )
+        .expect("空串 finish_reason 应成");
+        assert_eq!(evs.len(), 1, "空串不是终止信号：{evs:?}");
+        assert!(matches!(evs[0], StreamEvent::TextDelta(_)), "{evs:?}");
+
+        let evs = parse_openai_events(
+            "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]}}]}",
+        )
+        .expect("缺 index 的 tool_calls 分片应成");
+        assert_eq!(evs.len(), 1, "{evs:?}");
+        let Some(StreamEvent::ToolCallDelta { index, name, .. }) = evs.first() else {
+            panic!("应 ToolCallDelta：{evs:?}");
+        };
+        assert_eq!(*index, 0, "缺 index ⇒ 缺省 0（单调用本地端点语义）");
+        assert_eq!(name.as_deref(), Some("read_file"));
+    }
+
     /// #108-T5 TC-D3-7：anthropic message_start(input)/message_delta(output) ⇒ Usage 对；
     /// message_delta 保留 Done（stop_reason 不丢）。
     #[test]

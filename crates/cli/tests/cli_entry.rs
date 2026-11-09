@@ -562,3 +562,127 @@ fn t169_entry_faces_zh_wording_is_frozen() {
         "{tui}"
     );
 }
+
+// ───────────────────────── #176 T2：`auth list|check` 可编程凭据健康检查 ─────────────────────────
+
+/// models.json 夹具（三类 provider：ENV 命中 / ENV 缺失 / 无鉴权）。
+fn write_models(home: &std::path::Path, body: &str) {
+    std::fs::write(home.join("models.json"), body).expect("写 models.json");
+}
+
+const MODELS_THREE: &str = r#"{
+  "providers": {
+    "envhit":  { "api": "openai-completions", "baseUrl": "http://a", "apiKey": "$SOXBOT_TEST_ENV_HIT",  "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
+    "envmiss": { "api": "anthropic-messages", "baseUrl": "http://b", "apiKey": "$SOXBOT_TEST_ENV_MISS", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
+    "noauth":  { "api": "openai-completions", "baseUrl": "http://c", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } }
+  }
+}"#;
+
+/// `auth list`：逐 provider 报形态，exit 0；**不回显值**。
+#[test]
+fn auth_list_reports_forms_and_exits_zero() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    write_models(tmp.path(), MODELS_THREE);
+    let output = bin()
+        .args(["auth", "list"])
+        .env("SOXBOT_HOME", tmp.path())
+        .env("SOXBOT_TEST_ENV_HIT", "dummy-value")
+        .output()
+        .expect("运行 auth list 失败");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("envhit\tapi=openai-completions"), "{stdout}");
+    assert!(stdout.contains("envmiss\tapi=anthropic-messages"), "{stdout}");
+    assert!(stdout.contains("credential=$SOXBOT_TEST_ENV_HIT"), "{stdout}");
+    assert!(stdout.contains("noauth\t"), "{stdout}");
+    assert!(stdout.contains("credential=-"), "{stdout}");
+    // 不回显密钥值：ENV 变量的**值**不得出现在输出。
+    assert!(!stdout.contains("dummy-value"), "凭据值不得回显：{stdout}");
+}
+
+/// `auth check`：全健康 ⇒ exit 0；任一缺失 ⇒ exit 1（脚本可判）。
+#[test]
+fn auth_check_exit_code_matrix() {
+    // a) 全健康（envhit 命中 + noauth 无鉴权 = ok；envmiss 缺失 = missing ⇒ exit 1）。
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    write_models(tmp.path(), MODELS_THREE);
+    let output = bin()
+        .args(["auth", "check"])
+        .env("SOXBOT_HOME", tmp.path())
+        .env("SOXBOT_TEST_ENV_HIT", "dummy-value")
+        .output()
+        .expect("运行 auth check 失败");
+    assert_eq!(output.status.code(), Some(1), "envmiss 缺失 ⇒ exit 1：{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("✔ envhit\tok"), "{stdout}");
+    assert!(stdout.contains("✘ envmiss\tmissing"), "{stdout}");
+    assert!(stdout.contains("✔ noauth\tok"), "{stdout}");
+    assert!(!stdout.contains("dummy-value"), "凭据值不得回显：{stdout}");
+
+    // b) 全健康（去掉 envmiss）⇒ exit 0。
+    let tmp2 = tempfile::tempdir().expect("tmpdir");
+    write_models(
+        tmp2.path(),
+        r#"{
+  "providers": {
+    "envhit":  { "api": "openai-completions", "baseUrl": "http://a", "apiKey": "$SOXBOT_TEST_ENV_HIT",  "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
+    "noauth":  { "api": "openai-completions", "baseUrl": "http://c", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } }
+  }
+}"#,
+    );
+    let output2 = bin()
+        .args(["auth", "check"])
+        .env("SOXBOT_HOME", tmp2.path())
+        .env("SOXBOT_TEST_ENV_HIT", "dummy-value")
+        .output()
+        .expect("运行 auth check（全健康）失败");
+    assert_eq!(output2.status.code(), Some(0), "全健康 ⇒ exit 0：{output2:?}");
+}
+
+/// `auth check`：models.json 缺失/坏 ⇒ exit 2（配置加载失败，脚本可判）。
+#[test]
+fn auth_check_bad_models_exits_two() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    // 不写 models.json（缺失）。
+    let output = bin()
+        .args(["auth", "check"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行 auth check（缺 models.json）失败");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+
+    let tmp2 = tempfile::tempdir().expect("tmpdir");
+    std::fs::write(tmp2.path().join("models.json"), "{ not json").expect("写坏 models.json");
+    let output2 = bin()
+        .args(["auth", "check"])
+        .env("SOXBOT_HOME", tmp2.path())
+        .output()
+        .expect("运行 auth check（坏 models.json）失败");
+    assert_eq!(output2.status.code(), Some(2), "{output2:?}");
+}
+
+/// `auth` 缺子命令 / 未知子命令 ⇒ fail-loud（解析错误，与 runtime 同口径）。
+#[test]
+fn auth_subcommand_fail_loud() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let out1 = bin()
+        .args(["auth"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行 auth（缺子命令）失败");
+    assert_ne!(out1.status.code(), Some(0), "{out1:?}");
+    assert!(
+        String::from_utf8_lossy(&out1.stderr).contains("auth 需要子命令"),
+        "{out1:?}"
+    );
+    let out2 = bin()
+        .args(["auth", "dance"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行 auth dance 失败");
+    assert_ne!(out2.status.code(), Some(0), "{out2:?}");
+    assert!(
+        String::from_utf8_lossy(&out2.stderr).contains("未知 auth 子命令"),
+        "{out2:?}"
+    );
+}

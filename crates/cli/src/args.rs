@@ -15,6 +15,15 @@ pub enum RuntimeSub {
     Logs,
 }
 
+/// #176 T2：`auth <sub>`（凭据健康检查命令族；纯读面，不改任何状态）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthSub {
+    /// `auth list`：逐 provider 报 api/baseUrl/凭据形态（$ENV 引用 / keychain:// / 无鉴权）。
+    List,
+    /// `auth check`：逐 provider 实际解析凭据；任一缺失 ⇒ exit 1，全健康 ⇒ exit 0。
+    Check,
+}
+
 /// `@path` 附件（#132 T4.1）。
 ///
 /// ★ **业主裁定 (b)**：附件只从**裸位置参数**识别；`-p <goal>` 的值**永远**是字面文本。
@@ -115,6 +124,8 @@ pub enum Command {
     },
     /// `runtime <sub>`。
     Runtime(RuntimeSub),
+    /// `auth <list|check>`（#176 T2：可编程凭据健康检查；脚本可判 exit code）。
+    Auth(AuthSub),
     /// `config <get|set|list|path|edit>`（#107-T1；操作逻辑居 runtime::config_ops——cli 零新依赖）。
     Config(ConfigAction),
     /// `install <source>`（#107-T2/T3；三源执行居 runtime::installer）。
@@ -210,6 +221,10 @@ pub enum ArgsError {
     MissingRuntimeSub,
     /// 未知 `runtime` 子命令（载荷 = 原样子命令名）。
     UnknownRuntimeSub(String),
+    /// `auth` 缺子命令（#176 T2）。
+    MissingAuthSub,
+    /// 未知 `auth` 子命令（载荷 = 原样子命令名；#176 T2）。
+    UnknownAuthSub(String),
     /// `--approval-policy` 缺值。
     MissingPolicyValue,
     /// `--approval-policy` 值非法（载荷 = 原样值；值域：auto|ask|deny|deny-readonly）。
@@ -236,6 +251,8 @@ impl ArgsError {
             ArgsError::MissingGoal => Key::ErrMissingGoal.get(lang).to_string(),
             ArgsError::MissingRuntimeSub => Key::ErrMissingRuntimeSub.get(lang).to_string(),
             ArgsError::UnknownRuntimeSub(sub) => Key::ErrUnknownRuntimeSub.render(lang, &[sub]),
+            ArgsError::MissingAuthSub => Key::ErrMissingAuthSub.get(lang).to_string(),
+            ArgsError::UnknownAuthSub(sub) => Key::ErrUnknownAuthSub.render(lang, &[sub]),
             ArgsError::MissingPolicyValue => Key::ErrMissingPolicyValue.get(lang).to_string(),
             ArgsError::UnknownPolicyValue(v) => Key::ErrUnknownPolicyValue.render(lang, &[v]),
             ArgsError::BadThinkingLevel(v) => {
@@ -1755,6 +1772,21 @@ where
                 return Err(ArgsError::UnknownFlag(extra.clone()));
             }
             Ok(Command::Runtime(sub))
+        }
+        // #176 T2：`auth list|check`（可编程凭据健康检查，脚本走 exit code）。
+        "auth" => {
+            let Some(sub) = it.next() else {
+                return Err(ArgsError::MissingAuthSub);
+            };
+            let sub = match sub.as_str() {
+                "list" => AuthSub::List,
+                "check" => AuthSub::Check,
+                other => return Err(ArgsError::UnknownAuthSub(other.to_string())),
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Auth(sub))
         }
         "install" => {
             let Some(source) = it.next() else {

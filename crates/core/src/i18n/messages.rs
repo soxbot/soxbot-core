@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 569;
+pub const CATALOG_SIZE_FLOOR: usize = 575;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -335,6 +335,12 @@ catalog! { Key:
         zh: "环境自检；任一检查失败 ⇒ 退出码 1",
         en: "Environment self-check; any failed check ⇒ exit code 1",
         ja: "環境セルフチェック；いずれかの検査失敗 ⇒ 終了コード 1"
+    },
+    /// 子命令 `auth`：说明（#176 T2）。
+    HelpSubAuthDesc = {
+        zh: "凭据面查看与健康检查（list / check；任一缺失 ⇒ 退出码 1）",
+        en: "Inspect credentials and health-check (list / check; any missing ⇒ exit code 1)",
+        ja: "認証情報の表示とヘルスチェック（list / check；欠落があれば終了コード 1）"
     },
     /// 子命令 `config`：说明。
     HelpSubConfigDesc = {
@@ -707,6 +713,18 @@ catalog! { Key:
         zh: "未知 runtime 子命令：{}——可用：start | status | stop | restart | logs",
         en: "unknown runtime subcommand: {} — available: start | status | stop | restart | logs",
         ja: "不明な runtime サブコマンド：{} — 使用可能：start | status | stop | restart | logs"
+    },
+    /// `auth` 缺子命令（#176 T2）。
+    ErrMissingAuthSub = {
+        zh: "auth 需要子命令：list | check",
+        en: "auth requires a subcommand: list | check",
+        ja: "auth にはサブコマンドが必要です：list | check"
+    },
+    /// 未知 `auth` 子命令（#176 T2）。
+    ErrUnknownAuthSub = {
+        zh: "未知 auth 子命令：{}——可用：list | check",
+        en: "unknown auth subcommand: {} — available: list | check",
+        ja: "不明な auth サブコマンド：{} — 使用可能：list | check"
     },
     /// `--approval-policy` 缺值。
     ErrMissingPolicyValue = {
@@ -3400,6 +3418,24 @@ catalog! { Key:
         zh: "ENV 未命中（{}）；keychain 探测跳过（非 macOS）",
         en: "ENV miss ({}); keychain probe skipped (non-macOS)",
         ja: "ENV 未ヒット（{}）；keychain 探索をスキップ（macOS 以外）"
+    },
+    /// #176 T2 `auth`：provider 无鉴权（apiKey 缺省 = 无鉴权头）。
+    DocCredNoAuth = {
+        zh: "无鉴权（未配置 apiKey）",
+        en: "no auth (apiKey not configured)",
+        ja: "認証なし（apiKey 未設定）"
+    },
+    /// #176 T2 `auth`：keychain:// 引用面（形态可查，不在此展开解析）。
+    DocCredKeychainRef = {
+        zh: "keychain 引用（{}）——实际解析在运行时进行",
+        en: "keychain reference ({}) — resolved at runtime",
+        ja: "keychain 参照（{}）——実際の解決は実行時"
+    },
+    /// #176 T2 `auth check`：缺失汇总（决定 exit 1）。
+    DocCredMissingSummary = {
+        zh: "{} 个 provider 凭据缺失——auth check 退出码 1",
+        en: "{} provider(s) missing credentials — auth check exits 1",
+        ja: "{} 件の provider の認証情報が欠落——auth check は終了コード 1"
     },
     DocNameVersion = {
         zh: "版本",
