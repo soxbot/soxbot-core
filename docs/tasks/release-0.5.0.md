@@ -1,19 +1,19 @@
 # Release Note — 0.5.0（TUI 块驱动 + 输入卡顿根治 + 上下文压缩 + 后台任务 + 代码高亮）
 
-> **状态：发布门运行中**（2026-10-20 业主批准触发）。
+> **状态：发布门运行中**（2026-10-20 业主批准触发；批次范围经业主批准扩展至 roadmap #171–#180 收官后收口）。
 > 按 AGENTS.md §5「版本号在发布门递增」，发布门通过后抬升 Cargo.toml 0.4.0 → 0.5.0 + 打 tag v0.5.0。
 
 - 版本：`0.5.0-{commit-short-hash}`（**待发布门抬升**；当前 workspace 仍为 `0.4.0`）
 - 用户友好版：`0-5-0`
 - Tag：`v0.5.0`（**未打**，沿用 0.4.0 惯例：业主明示时补）
 - 分支：`main`（本批各 Epic 均直推 main 载体）
-- 触发条件：**业主明示**（「现在离产品级发布还差多少」→「开始」）
-- 日期：2026-10-20
+- 触发条件：**业主明示**（2026-10-20「开始」+ roadmap 批次扩展至 #171–#180 收官后收口）
+- 日期：2026-10-20（首启）/ 2026-12-XX（收口）
 
 ## 1. 批次范围
 
 ```console
-git log --oneline v0.4.0..HEAD   # 207 commits（含 merge；51 个非 docs/style 实质提交）
+git log --oneline v0.4.0..HEAD   # 457 commits（首启时 207 + roadmap #171–#180 批次 250）
 git diff --shortstat v0.4.0 HEAD  # 97 files changed, 13726 insertions(+), 1252 deletions(-)
 ```
 
@@ -34,7 +34,20 @@ git diff --shortstat v0.4.0 HEAD  # 97 files changed, 13726 insertions(+), 1252 
 | 11 | CLI 入口健壮性 | — | cli_entry 无 tty 挂起根治（crossterm enable_raw_mode 回落 /dev/tty → 进 TUI 主循环永久阻塞 → tty 检测 fail-closed）· 发布门 unit/coverage 门禁可跑完 |
 | 12 | prompt v4 | — | 执行节奏/工具使用/截断恢复三段优化· 技能映射表移至层 4 |
 
-**新增 ADR**：ADR-031（后台任务句柄与唤醒）/ ADR-032（上下文压缩）/ ADR-033（子代理编排，proposed）。
+**roadmap 批次扩展**（业主批准，#171–#180）：
+
+| # | 批次 | Epic / Issue | 内容 |
+| --- | --- | --- | --- |
+| 13 | RPC 命令面加宽 + 契约 | **#171** / **#172** | #171 五族 RPC（steer/follow_up/队列 · GetState/GetMessages 分页 · 会话树 fork/clone/tree/import · ModelSwitch/ThinkingSwitch 热切换 · 全消息族 e2e 收口）· #172 契约文档三件套 + IDL fail-closed 双向校验脚本 + TypeScript 参考客户端（零生成物）+ AC-2 冒烟 10/10 |
+| 14 | 扩展形态补齐 | **#173**（M1–M3） | M1 mcp.json 声明式 MCP（F-1 补全）· M2 自定义斜杠命令（markdown 即命令 + `$ARGS` + 内建>技能>自定义优先级）· M3 hooks.json 声明层（dispatch_async 不阻塞 + Ignore/Inject）· M4 子 agent 完整化**待 ADR-033 裁定**（epic 保持 open） |
+| 15 | 工具暴露治理 | **#174** | 三档 exposure + `tool_search` 虚拟工具 + deferred 注入/promote + config.tools fail-closed + 阈值守卫接线（`tools_section_bytes` 单一真源）+ AC-4 多 MCP 实测（36 工具 13082B→7040B） |
+| 16 | 压缩参数化 | **#175**（ADR-032 附录 B） | `reserveTokens`/`keepRecentTokens`/`modelOverrides[]` + `params_for` 单一真源（三取参点统一，热切换即时生效）+ `branchSummary` 摘要独立参数 + journal `compact.params` 来源标注（v3 行型零迁移）+ AC-5 fail-closed 矩阵 |
+| 17 | provider 矩阵加宽 | **#176** | 本地模型路由实测（非常规字段容错钉板 + 桩端点 e2e）· `auth list/check` 命令族（exit 契约 0/1/2）· `api: azure-openai`（deployments URL + api-key 头，bedrock/vertex 加载期 fail-loud）· 分类器模型面（三态判定 + Unclear/Unavailable 双降级）· `models-api.md` schema |
+| 18 | prompt 模板 + 键位 | **#177** | `templates/` markdown 即模板（`$ARGS`，分发第四级，命中填入输入框）· `keybindings.json`（KeySpec 覆盖表 + 20 动作，覆盖先行默认兜底，非法逐条定位 exit 1） |
+| 19 | 安装/分发面 | **#178** | `scripts/install.sh`（一键 + 幂等 + 沙盒/干净 clone 双实测）· 完整版版本号双形态（`SOXBOT_BUILD_HASH` 注入）· brew 评估 ADR 候选 · 平台矩阵文档 · `auth-command.md`/`models-api.md` schema |
+| 20 | 编排层重试 + B3 | **#179** / **#180**（ADR-041） | #179 重试语义成文（沿用 #152 骨架不另起炉灶）+ AC-3 耗时台账（`retry_elapsed_ms` 透传 + 契约耗时行）· #180 仅推理截断自动降档重试（`ThinkingLevel::downgrade()` 七档链 + `ThinkingDegraded` 事件 + journal `run.thinking_degraded` + `degrade_count` 分列） |
+
+**新增 ADR**：ADR-031（后台任务句柄与唤醒）/ ADR-032（上下文压缩）/ ADR-033（子代理编排，proposed）/ **ADR-040（brew 分发评估，candidate）/ ADR-041（编排层 transient 重试，accepted）**。
 
 ## 2. 防漂移证据（定期全量门禁）
 
@@ -43,6 +56,7 @@ git diff --shortstat v0.4.0 HEAD  # 97 files changed, 13726 insertions(+), 1252 
 | 2026-10-20 | `bash scripts/gate.sh all` | passed=8 failed=2（unit 被 cli_entry 挂起阻塞 + coverage 同因）——当日已修复（`af413d7`），修复后重跑 |
 | 2026-10-20 | `cargo test --workspace`（cli_entry 修复后，两次独立运行） | cli 260 / core 516 / runtime 175 / cli_entry 14 / shell-tui 176 全绿，合计 ~1070 tests，0 failed（bg-12: 98s / bg-14: 114s） |
 | 2026-10-20 | `bash scripts/gate.sh all`（cli_entry 修复后） | 待填（bg-15 运行中） |
+| 2026-12（roadmap 批次，#171–#180 每 Issue 收口时） | `bash scripts/gate.sh all` / `scripts/gate.sh unit coverage contract ci-check i18n` | 全绿（详见 `docs/tasks/fastlane.md` 对应记账行：#171 T5、#172 T4、#173 M2/M3、#174 T3、#175 T3、#176 T3+T4、#177、#178、#179、#180 各批；negative 全量回放 212/0 于 #178 收口时） |
 
 ## 3. 发布门结果
 
