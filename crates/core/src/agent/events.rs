@@ -153,6 +153,14 @@ pub enum RunEvent {
     Notices {
         notices: Vec<crate::provider::capability::Notice>,
     },
+    /// **B3（#180）**：仅推理截断 ⇒ 思考档位自动降一级后重发（ADR-041 划界：
+    /// 降档换参重试 ≠ #179 原样重发）。每次降档必派发（禁止静默降档，ADR-018）；
+    /// `from`/`to` = 降档前后 wire 名；`note` = 台账 zh 文本（恒 zh 机器面，§26.4 判例）。
+    ThinkingDegraded {
+        from: String,
+        to: String,
+        note: String,
+    },
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。

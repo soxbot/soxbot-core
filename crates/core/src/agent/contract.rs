@@ -68,6 +68,16 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
             );
         }
     }
+    // B3（#180）AC-4：降档台账（与重试分列——换参 ≠ 原样重发，ADR-041）；
+    // 次数 > 0 才写（成功/失败均呈现——不静默）。
+    if report.degrade_count > 0 {
+        lines.push(
+            crate::i18n::Key::CtrDegradeSummary.render(
+                crate::i18n::Lang::Zh,
+                &[&report.degrade_count.to_string()],
+            ),
+        );
+    }
     // #152 T5：交付风险注记（超预算/仅推理/已收部分载荷——§6.2/§6.4/§6.5）。
     for note in &report.risk_notes {
         lines.push(note.clone());
@@ -363,6 +373,7 @@ mod tests {
             retry_count: 0,
             last_retry_reason: None,
             retry_elapsed_ms: 0,
+            degrade_count: 0,
             risk_notes: Vec::new(),
         }
     }
@@ -488,6 +499,7 @@ mod tests {
             retry_count,
             last_retry_reason: last_retry.map(String::from),
             retry_elapsed_ms: 0,
+            degrade_count: 0,
             risk_notes: risk_notes.into_iter().map(String::from).collect(),
         }
     }

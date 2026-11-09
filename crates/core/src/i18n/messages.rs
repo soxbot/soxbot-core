@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 586;
+pub const CATALOG_SIZE_FLOOR: usize = 589;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -4423,6 +4423,10 @@ catalog! { Key:
     AgNoRetryPartial = { zh: "已收部分载荷，不重试（正文可能已上屏/已落盘）", en: "partial payload received, not retrying (content may already be on screen / persisted)", ja: "部分ペイロード受信済のため再試行しない（本文は表示/永続化済みの可能性）" },
     /// agent。
     AgReasoningOnly = { zh: "仅推理、无正文（模型在推理阶段即达 max_tokens 上限收尾）——请调大模型 maxTokens 或降低思考档位", en: "reasoning only, no content (model hit max_tokens during reasoning) — raise model maxTokens or lower thinking", ja: "推論のみで本文なし（モデルが推論中に max_tokens 上限に到達）— maxTokens を増加するか思考レベルを下げて" },
+    // B3（#180）：仅推理截断 ⇒ 自动降档重试（ADR-041 划界：换参 ≠ 原样重发）。
+    AgReasoningOnlyDegrade = { zh: "仅推理截断——思考档位 {} → {} 自动降档后重发（第 {} 次降档）", en: "reasoning-only truncation — thinking auto-degraded {} → {}, retrying (degrade #{})", ja: "推論のみで切断 — 思考レベルを {} → {} に自動ダウンして再送（{} 回目）" },
+    // B3（#180）：契约降档台账行（AC-4）。
+    CtrDegradeSummary = { zh: "↻ 思考档位自动降档 {} 次（仅推理截断治本——换参重发，详见事件流）", en: "↻ thinking auto-degraded {} time(s) (reasoning-only truncation fix — re-sent with lower level)", ja: "↻ 思考レベルを自動ダウン {} 回（推論のみ切断の根本対策 — レベルを下げて再送）" },
     /// agent。
     AgMaxTokensTrunc = { zh: "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens", en: "output truncated at max_tokens — narrow the goal or raise model maxTokens", ja: "出力が max_tokens 上限で切断 — 目的を絞るか maxTokens を増加を" },
     /// agent。

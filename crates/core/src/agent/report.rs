@@ -40,6 +40,9 @@ pub struct RunReport {
     /// **重试累计耗时**（#179 AC-3：上限耗尽的错误面须含重试次数**与耗时**；
     /// 各次退避实际休眠之和。0 = 未重试）。
     pub retry_elapsed_ms: u64,
+    /// **降档重试次数**（B3/#180：仅推理截断 ⇒ thinking 逐级降档重发；
+    /// 与 [`Self::retry_count`] 分列——降档换参 ≠ 原样重发，ADR-041）。0 = 未降档。
+    pub degrade_count: u32,
 }
 
 #[cfg(test)]
@@ -61,6 +64,7 @@ mod tests {
             retry_count: 0,
             last_retry_reason: None,
             retry_elapsed_ms: 0,
+            degrade_count: 0,
             risk_notes: Vec::new(),
         };
         assert_eq!(r.artifacts.len(), 1);

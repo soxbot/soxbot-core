@@ -42,3 +42,17 @@ T1 盘点发现该描述已**过时**：#152 已把重试器骨架完整落地�
 - 风险登记：B3（仅推理截断自动降档重试）与本题同源，立案时须明确边界——
   B3 是**降档换参重试**（换 thinking 档位），不是本题的**原样重发**；实现时
   复用 `retry_elapsed_ms` 台账与可中断退避，但触发条件独立判定。
+
+## 附录：B3 闭环注记（#180）
+
+B3 已按上述边界实现（Issue #180）：
+
+- 触发面独立：仅推理截断（`finish_reason=length` + 空正文 + 有 reasoning）在
+  `AgReasoningOnly` 判定点改道降档链——`ThinkingLevel::downgrade()` 逐级降一
+  （High→Medium→Low→Minimal→Off），同请求重发（rounds 不递增，零退避——换参
+  无需等待）。
+- 台账分列：`RunReport.degrade_count` 与 `retry_count` **互不混计**；契约台账行
+  `CtrDegradeSummary`（次数 > 0 才写）；事件 `ThinkingDegraded` 每次必派发
+  （ADR-018 不静默），journal 落 `run.thinking_degraded`（结构 from/to，不焊语种）。
+- 终态诚实：至 Off 仍仅推理 ⇒ 维持 `AgReasoningOnly` 失败；普通 length 截断
+  （有正文）不降档（输出预算问题，降档无效）。

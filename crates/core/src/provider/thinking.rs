@@ -93,6 +93,22 @@ impl ThinkingLevel {
         matches!(self, ThinkingLevel::Off)
     }
 
+    /// B3（#180）：**降一档**（仅推理截断自动降档重试的取档函数）。
+    ///
+    /// 序 = [`THINKING_LEVELS`] 强度序**逐级降一**：`Max→Xhigh→High→Medium→Low→Minimal→Off`；
+    /// `Off` 无下一档 ⇒ `None`（调用方据此终止降档链，维持诚实失败）。
+    pub fn downgrade(self) -> Option<ThinkingLevel> {
+        Some(match self {
+            ThinkingLevel::Max => ThinkingLevel::Xhigh,
+            ThinkingLevel::Xhigh => ThinkingLevel::High,
+            ThinkingLevel::High => ThinkingLevel::Medium,
+            ThinkingLevel::Medium => ThinkingLevel::Low,
+            ThinkingLevel::Low => ThinkingLevel::Minimal,
+            ThinkingLevel::Minimal => ThinkingLevel::Off,
+            ThinkingLevel::Off => return None,
+        })
+    }
+
     /// 按模型能力裁剪档位（pi `clampThinkingLevel` 的**无 level map** 情形）：
     /// 模型不支持推理 ⇒ **只能 `off`**（pi `models.js:679-680`）。
     ///

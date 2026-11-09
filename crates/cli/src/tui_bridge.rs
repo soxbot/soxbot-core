@@ -72,6 +72,9 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 &[&attempt.to_string(), &reason.message(crate::tui_style::lang())],
             ),
         ),
+        // B3（#180）：降档重试——Push 台账行（`note` 已是 zh 恒定机器面文本；
+        // 与 Retrying 同组不迁移 7 态，禁止静默降档，ADR-018）。
+        RunEvent::ThinkingDegraded { note, .. } => UiAction::Push(note.clone()),
         RunEvent::Finished(outcome) => UiAction::Transition(match outcome {
             soxbot_core::agent::RunOutcome::Succeeded => TuiEvent::RunCompleted,
             soxbot_core::agent::RunOutcome::Failed(_)
@@ -225,7 +228,19 @@ mod tests {
         }
     }
 
-    /// 文本增量：tool 态先产生产出迁移再入流（两动作按序）。
+    /// B3（#180）：降档事件 ⇒ 台账行入流（`note` 原样透传；不迁移 7 态）。
+    #[test]
+    fn thinking_degraded_translates_to_push_note() {
+        let a = translate_run_event(
+            &RunEvent::ThinkingDegraded {
+                from: "high".into(),
+                to: "medium".into(),
+                note: "降档行".into(),
+            },
+            &TuiState::Thinking,
+        );
+        assert_eq!(a, UiAction::Push("降档行".into()));
+    }
     #[test]
     fn text_delta_in_tool_state_yields_produce_then_push() {
         let a = translate_run_event(&RunEvent::TextDelta("hi".into()), &TuiState::Tool);

@@ -232,6 +232,12 @@ fn make_journal_sink(
                 "run.retrying",
                 serde_json::json!({ "attempt": attempt, "reason": reason.to_string() }),
             )),
+            // B3（#180）：降档重试留痕（回放可见；禁止静默降档，ADR-018）。
+            // 存**结构**（from/to wire 名）而非渲染句——journal 持久层不焊死语种。
+            E::ThinkingDegraded { from, to, .. } => Some((
+                "run.thinking_degraded",
+                serde_json::json!({ "from": from, "to": to }),
+            )),
             // ADR-032：压缩留痕（回放可见；成本不隐藏）。
             E::Compacted {
                 est_before,
@@ -1714,7 +1720,11 @@ impl RpcProjector {
             // #169 T4：能力降级提示是**进程内呈现事件**（与 Retrying 同类）——
             // 它的载荷是结构化 `Notice`（含 `Key`），上 wire 就要序列化 i18n 内部类型；
             // 且 RPC 消费方本就拿不到 TUI 的渲染面。故与 Retrying 同组跳过。
-            | RunEvent::Notices { .. } => return None,
+            | RunEvent::Notices { .. }
+            // B3（#180）：降档重试是**进程内呈现事件**（同 Retrying 组——
+            // 每次降档必派发不静默，journal 侧已留痕；RPC 消费方经终局
+            // 契约的降档台账行感知）。
+            | RunEvent::ThinkingDegraded { .. } => return None,
         })
     }
 }
@@ -1994,6 +2004,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         retry_count: 0,
         last_retry_reason: None,
         retry_elapsed_ms: 0,
+        degrade_count: 0,
         risk_notes: Vec::new(),
     };
     RunOnceOutcome {
@@ -2953,6 +2964,38 @@ mod tests {
         }
         .to_string();
         assert_eq!(hit.payload["reason"], expected, "{}", hit.payload);
+    }
+
+    /// B3（#180）：降档事件落 journal `run.thinking_degraded`（结构 from/to，不焊死语种）。
+    #[test]
+    fn journal_sink_thinking_degraded_lands_on_disk() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("b3").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let journal_path = store.journal_path(&meta.id);
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::ThinkingDegraded {
+            from: "high".into(),
+            to: "medium".into(),
+            note: "zh-note".into(),
+        });
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "零丢弃");
+        let events = soxbot_core::session::journal::SessionJournal::open(journal_path)
+            .expect("开 journal")
+            .events();
+        let hit = events
+            .iter()
+            .find(|e| e.kind == "run.thinking_degraded")
+            .expect("run.thinking_degraded 必须落盘");
+        assert_eq!(hit.payload["from"], "high", "{}", hit.payload);
+        assert_eq!(hit.payload["to"], "medium", "{}", hit.payload);
+        assert!(
+            hit.payload.get("note").is_none(),
+            "journal 存结构不存渲染句（语种不焊死）"
+        );
     }
 
     /// #169 T4：能力降级提示落 journal（结构而非渲染句；ADR-018 不静默）。

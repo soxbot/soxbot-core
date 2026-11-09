@@ -204,6 +204,11 @@ impl<'a> AgentLoop<'a> {
         let mut risk_notes: Vec<String> = Vec::new();
         // #152 AC-11b：本轮是否收到过推理增量（区分「仅推理无正文」与普通截断）。
         let mut saw_reasoning = false;
+        // B3（#180）：思考档位的**运行时当前值**（仅推理截断 ⇒ 逐级降档重发；
+        // 初值 = `self.thinking`，降档只影响后续请求，不回写配置）。
+        let mut thinking_now = self.thinking;
+        // B3 台账：降档重试次数（与 retry_total 分列——换参 ≠ 原样重发，ADR-041）。
+        let mut degrade_total: u32 = 0;
         let limit = self.model.caps.context_window;
 
         // 能力校验先行（TC-AC4-4/5 语义经循环生效；阻断 ⇒ 直接失败）。
@@ -236,6 +241,7 @@ impl<'a> AgentLoop<'a> {
                     retry_total,
                     last_retry_reason,
                     retry_elapsed_ms,
+                    degrade_total,
                     risk_notes,
                     on_event,
                 );
@@ -368,8 +374,9 @@ impl<'a> AgentLoop<'a> {
                 },
                 max_output_tokens: self.model.caps.max_tokens,
                 // #126：档位落请求（plan 已按模型能力降级 ⇒ 不支持时这里为 Off）。
+                // B3：取**运行时当前值** `thinking_now`（仅推理截断降档后重发 ⇒ 降后档位生效）。
                 thinking: if plan.use_reasoning {
-                    self.thinking
+                    thinking_now
                 } else {
                     ThinkingLevel::Off
                 },
@@ -574,10 +581,37 @@ impl<'a> AgentLoop<'a> {
             if !is_tool_round {
                 // stop / 未知原因 ⇒ 完成；length ⇒ 截断失败（不静默截断，§4.9）。
                 outcome = match finish_reason.as_deref() {
-                    // #152 AC-11b：仅推理无正文（自然截断收尾）⇒ ③ 写明「仅推理」
-                    //（不得写成「超预算」；有正文时仍按普通截断文案）。
+                    // B3（#180）：仅推理无正文（自然截断收尾）⇒ **先降档重试**（ADR-041 划界：
+                    // 降档换参 ≠ #179 原样重发——推理预算挤占正文预算，降档治本）。
+                    // 有下一档 ⇒ 派发 ThinkingDegraded（禁止静默，ADR-018）+ 重发同请求
+                    // （rounds 不递增、历史未消费 ⇒ 零副作用）；已至 Off ⇒ 维持诚实失败。
                     Some("length") if round_text.is_empty() && saw_reasoning => {
-                        RunOutcome::Failed(Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string())
+                        match thinking_now.downgrade() {
+                            Some(next) => {
+                                degrade_total += 1;
+                                on_event(&RunEvent::ThinkingDegraded {
+                                    from: thinking_now.as_str().to_string(),
+                                    to: next.as_str().to_string(),
+                                    note: Key::AgReasoningOnlyDegrade.render(
+                                        crate::i18n::Lang::Zh,
+                                        &[
+                                            thinking_now.as_str(),
+                                            next.as_str(),
+                                            &degrade_total.to_string(),
+                                        ],
+                                    ),
+                                });
+                                thinking_now = next;
+                                // 重发同请求（同 #152 重试轮语义：rounds 不递增、
+                                // skip bg/steer/usage 注入；无退避——换参重试无需等待）。
+                                retry_in_progress = true;
+                                continue;
+                            }
+                            // Off 已无档可降 ⇒ 诚实失败（AC-6：零行为变化面）。
+                            None => RunOutcome::Failed(
+                                Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string(),
+                            ),
+                        }
                     }
                     Some("length") => {
                         RunOutcome::Failed(Key::AgMaxTokensTrunc.get(crate::i18n::Lang::Zh).to_string())
@@ -717,6 +751,7 @@ impl<'a> AgentLoop<'a> {
             retry_total,
             last_retry_reason,
             retry_elapsed_ms,
+            degrade_total,
             risk_notes,
             on_event,
         )
@@ -905,6 +940,8 @@ impl<'a> AgentLoop<'a> {
         last_retry_reason: Option<String>,
         // #179 AC-3：退避累计耗时（ms）——耗尽错误含重试次数与耗时。
         retry_elapsed_ms: u64,
+        // B3（#180）：降档重试次数（与 retry_total 分列，ADR-041）。
+        degrade_total: u32,
         risk_notes: Vec<String>,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
@@ -961,6 +998,7 @@ impl<'a> AgentLoop<'a> {
             retry_count: retry_total,
             last_retry_reason,
             retry_elapsed_ms,
+            degrade_count: degrade_total,
             risk_notes,
         }
     }
@@ -3973,6 +4011,8 @@ mod tests {
 
     /// TC-AC11b：仅推理无正文（自然截断收尾）⇒ Failed 原因含「仅推理」
     /// 且**不含**「超预算」（无 Timeout 事件）。
+    ///
+    /// B3（#180）改造：thinking=Off 时无档可降 ⇒ 维持诚实失败（AC-6：零行为变化面）。
     #[test]
     fn t5_reasoning_only_length_fails_with_reasoning_note() {
         // 推理增量若干帧 + finish_reason=length（零正文）。
@@ -3995,6 +4035,8 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
+        // B3（#180）AC-6：thinking=Off ⇒ 无档可降 ⇒ 直接诚实失败（与 #152 行为逐字节一致）。
+        loop_.thinking = ThinkingLevel::Off;
         zero_backoff(&mut loop_);
         let cancel = AtomicBool::new(false);
         let report = loop_.run("问", &cancel, &mut |_| {});
@@ -4008,6 +4050,198 @@ mod tests {
         let text = crate::agent::contract::build_contract(&report).join("\n");
         assert!(text.contains("仅推理、无正文"), "{text}");
         assert!(!text.contains("超预算"), "{text}");
+    }
+
+    // ═══ B3（#180）：仅推理截断自动降档重试（AC-1/2/3/4/5/6）═══
+
+    /// B3 `downgrade()` 七档穷举钉板：逐级降一；Off ⇒ None（链终止）。
+    #[test]
+    fn t180_downgrade_ladder_exhaustive() {
+        use crate::provider::thinking::ThinkingLevel as L;
+        assert_eq!(L::Max.downgrade(), Some(L::Xhigh));
+        assert_eq!(L::Xhigh.downgrade(), Some(L::High));
+        assert_eq!(L::High.downgrade(), Some(L::Medium));
+        assert_eq!(L::Medium.downgrade(), Some(L::Low));
+        assert_eq!(L::Low.downgrade(), Some(L::Minimal));
+        assert_eq!(L::Minimal.downgrade(), Some(L::Off));
+        assert_eq!(L::Off.downgrade(), None, "Off 无下一档 ⇒ 链终止");
+    }
+
+    /// B3 AC-1：仅推理截断 + thinking=High ⇒ 降档（High→Medium）重发后成功；
+    /// 事件派发含 from/to；`degrade_count=1`；rounds 不递增（AC-5：重试轮语义）。
+    #[test]
+    fn t180_reasoning_only_degrades_then_succeeds() {
+        // 推理增量帧 + finish_reason=length（零正文）。
+        let reasoning = "data: {}\n\n".replace(
+            "{}",
+            &serde_json::json!({"choices": [{"delta": {"reasoning_content": "思考甲"}}]})
+                .to_string(),
+        );
+        // 脚本：第 1 请求 ⇒ 仅推理截断；第 2 请求（降档重发）⇒ 正常正文成功。
+        let transport = ScriptedTransport::new(vec![
+            format!("{reasoning}{}", sse_done("length")),
+            format!(
+                "data: {}\n\n{}",
+                serde_json::json!({"choices": [{"delta": {"content": "正文好了"}}]}).to_string(),
+                sse_done("stop")
+            ),
+        ]);
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.thinking = ThinkingLevel::High;
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let mut events: Vec<RunEvent> = Vec::new();
+        let report = loop_.run("问", &cancel, &mut |e| events.push(e.clone()));
+        assert!(matches!(report.outcome, RunOutcome::Succeeded), "{:?}", report.outcome);
+        assert_eq!(report.degrade_count, 1, "AC-1：恰好一次降档");
+        assert_eq!(report.retry_count, 0, "降档 ≠ 原样重试（台账分列）");
+        assert_eq!(report.final_text, "正文好了");
+        let degraded: Vec<(&str, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ThinkingDegraded { from, to, note } => Some((from.as_str(), to.as_str()))
+                    .filter(|_| !note.is_empty()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(degraded, vec![("high", "medium")], "AC-1：事件含 from/to 且 note 非空");
+        assert_eq!(report.rounds, 1, "AC-5：降档重发 rounds 不递增");
+    }
+
+    /// B3 AC-2：逐级链耗尽——每轮都仅推理截断 ⇒ High→Medium→Low→Minimal→Off
+    /// 每档一次（`degrade_count=4`），至 Off 无档可降 ⇒ 诚实失败。
+    #[test]
+    fn t180_degrade_ladder_exhausts_then_honest_failure() {
+        let reasoning = "data: {}\n\n".replace(
+            "{}",
+            &serde_json::json!({"choices": [{"delta": {"reasoning_content": "思考"}}]})
+                .to_string(),
+        );
+        // 脚本：5 请求全部仅推理截断（High 起 4 次降档 + Off 终局）。
+        let transport = ScriptedTransport::new(
+            (0..5).map(|_| format!("{reasoning}{}", sse_done("length"))).collect(),
+        );
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.thinking = ThinkingLevel::High;
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let mut events: Vec<RunEvent> = Vec::new();
+        let report = loop_.run("问", &cancel, &mut |e| events.push(e.clone()));
+        match &report.outcome {
+            RunOutcome::Failed(m) => assert!(m.contains("仅推理"), "{m}"),
+            other => panic!("期望诚实失败，得到 {other:?}"),
+        }
+        assert_eq!(report.degrade_count, 4, "AC-2：High→Medium→Low→Minimal→Off 恰 4 次降档");
+        let ladders: Vec<(&str, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ThinkingDegraded { from, to, .. } => Some((from.as_str(), to.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ladders,
+            vec![("high", "medium"), ("medium", "low"), ("low", "minimal"), ("minimal", "off")],
+            "AC-2：逐级链序列"
+        );
+    }
+
+    /// B3 AC-3：普通 length 截断（有正文）不触发降档（输出预算问题，降档无效）。
+    #[test]
+    fn t180_content_truncation_does_not_degrade() {
+        let transport = ScriptedTransport::new(vec![format!(
+            "data: {}\n\n{}",
+            serde_json::json!({"choices": [{"delta": {"content": "半截正文"}}]}).to_string(),
+            sse_done("length")
+        )]);
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.thinking = ThinkingLevel::High;
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let mut events: Vec<RunEvent> = Vec::new();
+        let report = loop_.run("问", &cancel, &mut |e| events.push(e.clone()));
+        match &report.outcome {
+            RunOutcome::Failed(m) => assert!(m.contains("截断"), "{m}"),
+            other => panic!("期望截断失败，得到 {other:?}"),
+        }
+        assert_eq!(report.degrade_count, 0, "AC-3：有正文截断不降档");
+        assert!(
+            !events.iter().any(|e| matches!(e, RunEvent::ThinkingDegraded { .. })),
+            "AC-3：零降档事件"
+        );
+    }
+
+    /// B3 AC-4：契约降档台账行（次数 > 0 才写；与重试行互不混计）。
+    #[test]
+    fn t180_degrade_summary_reaches_contract() {
+        let reasoning = "data: {}\n\n".replace(
+            "{}",
+            &serde_json::json!({"choices": [{"delta": {"reasoning_content": "思考甲"}}]})
+                .to_string(),
+        );
+        let transport = ScriptedTransport::new(vec![
+            format!("{reasoning}{}", sse_done("length")),
+            format!(
+                "data: {}\n\n{}",
+                serde_json::json!({"choices": [{"delta": {"content": "好了"}}]}).to_string(),
+                sse_done("stop")
+            ),
+        ]);
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.thinking = ThinkingLevel::High;
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_| {});
+        let text = crate::agent::contract::build_contract(&report).join("\n");
+        assert!(text.contains("自动降档 1 次"), "AC-4：降档台账行：{text}");
     }
 
     /// TC-AC11a：T_total 到点（send 阶段返回 Timeout{Total}，不可重试）⇒
