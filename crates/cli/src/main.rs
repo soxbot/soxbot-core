@@ -987,6 +987,9 @@ fn cmd_auth(sub: AuthSub) {
     let api_name = |api: soxbot_core::provider::config::Api| match api {
         soxbot_core::provider::config::Api::OpenAiCompletions => "openai-completions",
         soxbot_core::provider::config::Api::AnthropicMessages => "anthropic-messages",
+        soxbot_core::provider::config::Api::AzureOpenai => "azure-openai",
+        soxbot_core::provider::config::Api::Bedrock => "bedrock",
+        soxbot_core::provider::config::Api::Vertex => "vertex",
     };
     // 凭据形态（原样引用，不回显值）：$ENV 引用 / keychain:// 引用 / 无鉴权（None）。
     let cred_form = |api_key_ref: Option<&String>| match api_key_ref {

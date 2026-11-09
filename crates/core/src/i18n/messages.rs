@@ -1602,9 +1602,27 @@ catalog! { Key:
     },
     /// models.json：`api` 不受支持。
     ProvErrConfigUnsupportedApi = {
-        zh: "模型配置无效（{}）：provider「{}」的 api=\"{}\" 不受支持（仅 openai-completions / anthropic-messages）",
-        en: "invalid model config ({}): provider \"{}\" has unsupported api=\"{}\" (only openai-completions / anthropic-messages)",
-        ja: "モデル設定が無効（{}）：provider「{}」の api=\"{}\" は未対応（openai-completions / anthropic-messages のみ）"
+        zh: "模型配置无效（{}）：provider「{}」的 api=\"{}\" 不受支持（可用：openai-completions / anthropic-messages / azure-openai）",
+        en: "invalid model config ({}): provider \"{}\" has unsupported api=\"{}\" (available: openai-completions / anthropic-messages / azure-openai)",
+        ja: "モデル設定が無効（{}）：provider「{}」の api=\"{}\" は未対応（利用可能: openai-completions / anthropic-messages / azure-openai）"
+    },
+    /// models.json：azure-openai 缺 `apiVersion`（#176 T3 fail-loud）。
+    ProvErrConfigMissingApiVersion = {
+        zh: "模型配置无效（{}）：provider「{}」的 api=\"azure-openai\" 必须显式声明 apiVersion（如 \"2024-10-21\"）",
+        en: "invalid model config ({}): provider \"{}\" with api=\"azure-openai\" must declare apiVersion explicitly (e.g. \"2024-10-21\")",
+        ja: "モデル設定が無効（{}）：provider「{}」の api=\"azure-openai\" には apiVersion の明示が必要です（例: \"2024-10-21\"）"
+    },
+    /// models.json：api 已识别但传输层未实现（#176 T3 分批裁定：bedrock/vertex 签名链后续批次）。
+    ProvErrConfigApiNotImplemented = {
+        zh: "模型配置无效（{}）：provider「{}」的 api=\"{}\" 已识别但传输层未实现（bedrock/vertex 属后续批次，见 Issue #176）",
+        en: "invalid model config ({}): provider \"{}\" has api=\"{}\" which is recognized but its transport is not implemented yet (bedrock/vertex are a later batch, see Issue #176)",
+        ja: "モデル設定が無効（{}）：provider「{}」の api=\"{}\" は認識されていますが、トランスポート未実装です（bedrock/vertex は後続バッチ、Issue #176 参照）"
+    },
+    /// 运行期 transport 不可达防御臂（bedrock/vertex；#176 T3 分批裁定）。
+    RtRunTransportNotImplemented = {
+        zh: "provider「{}」的 api=\"{}\" 传输层未实现（bedrock/vertex 属后续批次，见 Issue #176）",
+        en: "transport for provider \"{}\" api=\"{}\" is not implemented yet (bedrock/vertex are a later batch, see Issue #176)",
+        ja: "provider「{}」の api=\"{}\" のトランスポートは未実装です（bedrock/vertex は後続バッチ、Issue #176 参照）"
     },
     /// models.json：provider 缺 `baseUrl`。
     ProvErrConfigMissingBaseUrl = {
@@ -2961,6 +2979,12 @@ catalog! { Key:
         en: "⚠ advisor model \"{}\" failed to select: {} — not mounted (use /advisor to switch model, or off)",
         ja: "⚠ アドバイザーモデル「{}」の選択に失敗：{}——未マウント（/advisor でモデル変更、または off）"
     },
+    /// `run.rs` 分类器选择失败（#176 T4；增强面——告警不炸会话）。
+    RtRunClassifierSelectFailed = {
+        zh: "⚠ 分类器模型「{}」选择失败：{}——未挂载（检查 config.classifierModel 与 models.json）",
+        en: "⚠ classifier model \"{}\" failed to select: {} — not mounted (check config.classifierModel and models.json)",
+        ja: "⚠ 分類モデル「{}」の選択に失敗：{}——未マウント（config.classifierModel と models.json を確認）"
+    },
     /// `run.rs` 顾问未挂载（rank 不满足）。
     RtRunAdvisorNotMounted = {
         zh: "⚠ {}——顾问未挂载（用 /advisor 换更强模型或 off）",
@@ -3137,6 +3161,11 @@ catalog! { Key:
         zh: "#151：顾问模型（provider/model 或短名；缺省=无顾问=现状）",
         en: "#151: advisor model (provider/model or short name; default = no advisor = status quo)",
         ja: "#151：アドバイザーモデル（provider/model または短縮名；既定 = アドバイザーなし = 現状）"
+    },
+    SchemaDocClassifierModel = {
+        zh: "#176 T4：分类器模型（provider/model 或短名；内部结构化判定用，缺省=不挂载）",
+        en: "#176 T4: classifier model (provider/model or short name; for internal structured decisions, default = not mounted)",
+        ja: "#176 T4：分類モデル（provider/model または短縮名；内部構造化判定用、既定 = 未マウント）"
     },
     SchemaDocTuiMode = {
         zh: "#178：全屏渲染模式（regular|fullscreen；缺省 fullscreen，DOC-6）",
@@ -4348,6 +4377,8 @@ catalog! { Key:
     AgAdvisorCancelReason = { zh: "Advisor unavailable（取消：{})", en: "Advisor unavailable (cancelled: {})", ja: "Advisor 利用不可（キャンセル：{})" },
     /// agent。
     AgAdvisorCancel = { zh: "Advisor unavailable（取消）", en: "Advisor unavailable (cancelled)", ja: "Advisor 利用不可（キャンセル）" },
+    /// #176 T4：分类器取消/不可用面（e）。
+    AgClassifierCancelled = { zh: "Classify unavailable（取消：{}）", en: "classify unavailable (cancelled: {})", ja: "分類利用不可（キャンセル：{}）" },
     /// agent（body）。
     AgAdvisorRefused = { zh: "顾问拒绝就本请求给出意见：{}", en: "advisor declined to advise on this request: {}", ja: "アドバイザーが本リクエストへの助言を辞退：{}" },
     /// compact（e）。

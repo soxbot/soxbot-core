@@ -715,7 +715,9 @@ impl Iterator for ChatStream {
             }
             self.saw_sse_frame = true;
             match self.api {
-                Api::OpenAiCompletions => {
+                // #176 T3：azure-openai 的 SSE 与 openai 完全同构（AzureOpenai transport
+                // 恒以 Api::OpenAiCompletions 进入解析），此处并臂仅穷举防御。
+                Api::OpenAiCompletions | Api::AzureOpenai => {
                     if payload == "[DONE]" {
                         // [DONE] = 协议终止符（§6.3 缺口实施期补齐：判有效）。
                         self.mark_valid();
@@ -831,6 +833,12 @@ impl Iterator for ChatStream {
                         return Some(Err(e));
                     }
                 },
+                Api::Bedrock | Api::Vertex => {
+                    // #176 T3 分批裁定：签名链未实现 ⇒ models.json 加载期已 fail-loud，
+                    // 此臂为穷举防御（不可达）。
+                    self.finished = true;
+                    return Some(Err(self.invalid_payload()));
+                }
             }
         }
     }
@@ -1027,59 +1035,7 @@ impl ChatTransport for OpenAiCompletions {
         use_tools: bool,
     ) -> Result<ChatStream, ProviderError> {
         let url = format!("{}/v1/chat/completions", sel.base_url.trim_end_matches('/'));
-        let body = OpenAiBody {
-            model: &sel.model,
-            messages: request
-                .messages
-                .iter()
-                .map(|m| WireMessage {
-                    role: wire_role(m.role),
-                    content: openai_content(m),
-                    tool_call_id: m.tool_call_id.as_deref(),
-                    tool_calls: if m.tool_calls.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            m.tool_calls
-                                .iter()
-                                .map(|c| WireToolCall {
-                                    id: &c.id,
-                                    kind: "function",
-                                    function: WireToolCallFn {
-                                        name: &c.name,
-                                        arguments: &c.arguments,
-                                    },
-                                })
-                                .collect(),
-                        )
-                    },
-                })
-                .collect(),
-            tools: if use_tools && !request.tools.is_empty() {
-                Some(
-                    request
-                        .tools
-                        .iter()
-                        .map(|t| WireTool {
-                            kind: "function",
-                            function: WireToolFn {
-                                name: &t.name,
-                                description: &t.description,
-                                parameters: &t.parameters_schema,
-                            },
-                        })
-                        .collect(),
-                )
-            } else {
-                None
-            },
-            reasoning_effort: request
-                .thinking
-                .clamp_to_model(sel.caps.reasoning)
-                .openai_effort(),
-            max_tokens: request.max_output_tokens,
-            stream: true,
-        };
+        let body = openai_body(sel, request, use_tools);
         let mut req = self.agent.post(&url);
         if let Some(key) = &sel.api_key {
             req = req.header("Authorization", &format!("Bearer {key}"));
@@ -1090,6 +1046,129 @@ impl ChatTransport for OpenAiCompletions {
             Api::OpenAiCompletions,
             &url,
             self.budget.unwrap_or_default(),
+        )?;
+        Ok(stream)
+    }
+}
+
+/// OpenAI 兼容 wire 体构造（openai 与 azure-openai **共用**——两者 wire 完全同构，
+/// #176 T3）。`sel.model` = 模型名（openai）/部署名（azure）。
+fn openai_body<'a>(
+    sel: &'a SelectedModel,
+    request: &'a ChatRequest,
+    use_tools: bool,
+) -> OpenAiBody<'a> {
+    OpenAiBody {
+        model: &sel.model,
+        messages: request
+            .messages
+            .iter()
+            .map(|m| WireMessage {
+                role: wire_role(m.role),
+                content: openai_content(m),
+                tool_call_id: m.tool_call_id.as_deref(),
+                tool_calls: if m.tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(
+                        m.tool_calls
+                            .iter()
+                            .map(|c| WireToolCall {
+                                id: &c.id,
+                                kind: "function",
+                                function: WireToolCallFn {
+                                    name: &c.name,
+                                    arguments: &c.arguments,
+                                },
+                            })
+                            .collect(),
+                    )
+                },
+            })
+            .collect(),
+        tools: if use_tools && !request.tools.is_empty() {
+            Some(
+                request
+                    .tools
+                    .iter()
+                    .map(|t| WireTool {
+                        kind: "function",
+                        function: WireToolFn {
+                            name: &t.name,
+                            description: &t.description,
+                            parameters: &t.parameters_schema,
+                        },
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        },
+        reasoning_effort: request
+            .thinking
+            .clamp_to_model(sel.caps.reasoning)
+            .openai_effort(),
+        max_tokens: request.max_output_tokens,
+        stream: true,
+    }
+}
+
+/// Azure OpenAI 实现（#176 T3）。
+///
+/// 与 [`OpenAiCompletions`] 的差异仅两处（wire 体与 SSE 解析**完全同构**，复用
+/// openai 路径 ⇒ 非常规字段容错/`[DONE]` 语义/看门狗零分支）：
+/// 1. URL：`{base}/openai/deployments/{model}/chat/completions?api-version={v}`；
+/// 2. 鉴权：`api-key: {key}` 头（非 `Authorization: Bearer`）。
+///
+/// 部署名即 `sel.model`（Azure 惯例：models.json 的 models 键直接填部署名）。
+pub struct AzureOpenai {
+    inner: OpenAiCompletions,
+    /// Azure `api-version` 查询参数缺省值（`SelectedModel.api_version` 优先）。
+    api_version: String,
+}
+
+impl AzureOpenai {
+    /// 连接/流超时预算与 openai 侧同源（ADR-029 S1 同构）。
+    pub fn with_budget(budget: TimeoutBudget, api_version: String) -> AzureOpenai {
+        AzureOpenai {
+            inner: OpenAiCompletions::with_budget(budget),
+            api_version,
+        }
+    }
+}
+
+impl ChatTransport for AzureOpenai {
+    fn stream(
+        &self,
+        sel: &SelectedModel,
+        request: &ChatRequest,
+        use_tools: bool,
+    ) -> Result<ChatStream, ProviderError> {
+        // 版本取值优先级：SelectedModel.api_version（models.json provider 级声明）
+        // > transport 构造值。恒非空（models.json 加载期 fail-loud 保证）。
+        let version = sel
+            .api_version
+            .clone()
+            .unwrap_or_else(|| self.api_version.clone());
+        let url = format!(
+            "{}/openai/deployments/{}/chat/completions?api-version={}",
+            sel.base_url.trim_end_matches('/'),
+            sel.model,
+            version
+        );
+        // wire 体与 openai 完全同构 ⇒ 共用构造（部署名即 model）。
+        let body = openai_body(sel, request, use_tools);
+        let mut req = self.inner.agent.post(&url);
+        if let Some(key) = &sel.api_key {
+            req = req.header("api-key", key);
+        }
+        // 解析走 openai 路径（Api::OpenAiCompletions ⇒ parse_openai_events）。
+        let stream = send_and_stream(
+            req,
+            &body,
+            Api::OpenAiCompletions,
+            &url,
+            self.inner.budget.unwrap_or_default(),
         )?;
         Ok(stream)
     }
@@ -2233,6 +2312,7 @@ data: [DONE]\n\n";
             model: "test-model".into(),
             api,
             base_url: format!("http://127.0.0.1:{port}"),
+            api_version: None,
             api_key: key.map(str::to_string),
             caps: super::super::config::ModelDef {
                 name: None,
@@ -2311,6 +2391,73 @@ data: [DONE]\n\n";
             "{flat}"
         );
         assert!(flat.contains("fs_read"), "{flat}");
+    }
+
+    /// #176 T3：Azure OpenAI wire 面钉板——deployments URL 形态、`api-key` 头
+    /// （非 Bearer）、wire 体与 openai 同构、SSE 解析走 openai 路径。
+    #[test]
+    fn azure_wire_url_header_and_body() {
+        static SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"你好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let mock = Mock::start(SSE);
+        let transport =
+            AzureOpenai::with_budget(TimeoutBudget::default(), "2024-10-21".to_string());
+        let mut s = sel(Api::AzureOpenai, mock.port, Some("az-key"));
+        s.model = "gpt-4o".into(); // 部署名
+        s.api_version = Some("2025-01-01-preview".into()); // SelectedModel 级优先
+        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let events: Vec<_> = stream.map(|e| e.expect("事件应成功")).collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::TextDelta(t) if t == "你好")),
+            "SSE 解析必须走 openai 同构路径：{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::Done { finish_reason: Some(f) } if f == "stop")),
+            "{events:?}"
+        );
+        drop(s);
+        let bytes = mock.requests();
+        let flat: String = String::from_utf8_lossy(&bytes)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        // URL 形态：deployments + 查询参数（SelectedModel.api_version 优先于构造值）。
+        assert!(
+            flat.contains(
+                "POST/openai/deployments/gpt-4o/chat/completions?api-version=2025-01-01-preview"
+            ),
+            "{flat}"
+        );
+        // 鉴权：api-key 头，非 Bearer。
+        assert!(flat.contains("api-key:az-key"), "{flat}");
+        assert!(!flat.contains("authorization"), "{flat}");
+        // wire 体同构：model 字段 = 部署名。
+        assert!(flat.contains("\"model\":\"gpt-4o\""), "{flat}");
+        // 无 SelectedModel.api_version ⇒ 构造值兜底。
+        let mock2 = Mock::start(SSE);
+        let t2 = AzureOpenai::with_budget(TimeoutBudget::default(), "2024-10-21".into());
+        let mut s2 = sel(Api::AzureOpenai, mock2.port, Some("k"));
+        s2.model = "d2".into();
+        s2.api_version = None;
+        let st2 = t2.stream(&s2, &req(), false).expect("应建立流");
+        for ev in st2 {
+            let _ = ev.expect("事件应成功");
+        }
+        drop(s2);
+        let flat2: String = String::from_utf8_lossy(&mock2.requests())
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            flat2.contains("api-version=2024-10-21"),
+            "构造值兜底生效：{flat2}"
+        );
     }
 
     /// T7 补盖：流中**过早 EOF**（Content-Length 虚高）⇒ Network 错误（非静默截断）。

@@ -17,8 +17,8 @@ pub mod thinking;
 
 pub use capability::{Notice, Plan, RequestNeed, estimate_tokens, plan_request};
 pub use client::{
-    AnthropicMessages, ChatMessage, ChatRequest, ChatStream, ChatTransport, OpenAiCompletions,
-    StreamEvent, TimeoutBudget,
+    AnthropicMessages, AzureOpenai, ChatMessage, ChatRequest, ChatStream, ChatTransport,
+    OpenAiCompletions, StreamEvent, TimeoutBudget,
 };
 pub use config::{Api, ModelDef, ModelsConfig, Provider, SelectedModel, default_models_path};
 pub use error::{

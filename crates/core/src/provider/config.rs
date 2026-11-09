@@ -27,6 +27,13 @@ pub enum Api {
     OpenAiCompletions,
     /// Anthropic messages API。
     AnthropicMessages,
+    /// Azure OpenAI（`{base}/openai/deployments/{model}/...` + `api-key` 头；
+    /// wire 体与 OpenAI 同构 ⇒ SSE 解析复用 openai 路径。#176 T3）。
+    AzureOpenai,
+    /// AWS Bedrock（#176 T3 后续批次：SigV4 签名链未实现，加载期 fail-loud）。
+    Bedrock,
+    /// Google Vertex AI（#176 T3 后续批次：OAuth2 JWT 签名链未实现，加载期 fail-loud）。
+    Vertex,
 }
 
 impl Api {
@@ -34,7 +41,29 @@ impl Api {
         match s {
             "openai-completions" => Some(Api::OpenAiCompletions),
             "anthropic-messages" => Some(Api::AnthropicMessages),
+            "azure-openai" => Some(Api::AzureOpenai),
+            "bedrock" => Some(Api::Bedrock),
+            "vertex" => Some(Api::Vertex),
             _ => None,
+        }
+    }
+
+    /// 是否已实现传输层（`models.json` 加载期判定：未实现的 api ⇒ 显式报错，
+    /// 不静默当作其他类型。#176 T3：bedrock/vertex 登记「签名链后续批次」）。
+    #[must_use]
+    pub fn implemented(self) -> bool {
+        !matches!(self, Api::Bedrock | Api::Vertex)
+    }
+
+    /// wire/诊断用的规范字符串（`parse` 的逆；与 models.json 键名同形）。
+    #[must_use]
+    pub fn api_str(self) -> &'static str {
+        match self {
+            Api::OpenAiCompletions => "openai-completions",
+            Api::AnthropicMessages => "anthropic-messages",
+            Api::AzureOpenai => "azure-openai",
+            Api::Bedrock => "bedrock",
+            Api::Vertex => "vertex",
         }
     }
 }
@@ -75,6 +104,8 @@ pub struct Provider {
     pub base_url: String,
     /// `$ENV_VAR` 引用原文（None = 无鉴权）；**明文在加载阶段即被拒绝**。
     pub api_key_ref: Option<String>,
+    /// Azure OpenAI 专有：API 版本（`api-version` 查询参数；仅 `azure-openai` 使用）。
+    pub api_version: Option<String>,
     pub models: BTreeMap<String, ModelDef>,
 }
 
@@ -94,6 +125,9 @@ struct ProviderDe {
     base_url: String,
     #[serde(default)]
     api_key: Option<String>,
+    /// Azure OpenAI 专有（`api-version` 查询参数；其他 api 携带 ⇒ 容忍，忽略）。
+    #[serde(default)]
+    api_version: Option<String>,
     #[serde(default)]
     models: BTreeMap<String, ModelDe>,
 }
@@ -168,6 +202,32 @@ impl ModelsConfig {
                     path: ConfigPath::File(path.to_path_buf()),
                 });
             }
+            // #176 T3：Azure OpenAI 必须显式声明 `apiVersion`（fail-loud，缺省不猜）。
+            if api == Api::AzureOpenai
+                && p.api_version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none()
+            {
+                return Err(ProviderError::Config {
+                    kind: ConfigErrorKind::MissingApiVersion {
+                        provider: name.clone(),
+                    },
+                    path: ConfigPath::File(path.to_path_buf()),
+                });
+            }
+            // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ 加载期 fail-loud
+            // （不静默当其他类型跑；AC-2 由 Azure 端到端达标，bedrock/vertex 留证待后续批次）。
+            if !api.implemented() {
+                return Err(ProviderError::Config {
+                    kind: ConfigErrorKind::ApiNotImplemented {
+                        provider: name.clone(),
+                        api: p.api.clone(),
+                    },
+                    path: ConfigPath::File(path.to_path_buf()),
+                });
+            }
             // 红线 R13：apiKey 只接受 `$ENV_VAR` 引用；其余一律拒绝（fail-closed）。
             let api_key_ref = match &p.api_key {
                 None => None,
@@ -194,6 +254,13 @@ impl ModelsConfig {
                     api,
                     base_url: p.base_url,
                     api_key_ref,
+                    // #176 T3：apiVersion 仅 azure-openai 语义生效；其他 api 携带 ⇒ 忽略
+                    // （前向兼容，与未知键容忍同风格）。
+                    api_version: if api == Api::AzureOpenai {
+                        p.api_version.filter(|s| !s.trim().is_empty())
+                    } else {
+                        None
+                    },
                     models: p
                         .models
                         .into_iter()
@@ -300,6 +367,7 @@ impl ModelsConfig {
             model: model.to_string(),
             api: p.api,
             base_url: p.base_url.clone(),
+            api_version: p.api_version.clone(),
             api_key,
             caps: m.clone(),
         })
@@ -313,6 +381,8 @@ pub struct SelectedModel {
     pub model: String,
     pub api: Api,
     pub base_url: String,
+    /// Azure OpenAI 专有：API 版本（`api-version` 查询参数；仅 `azure-openai` 使用）。
+    pub api_version: Option<String>,
     /// 已解析的明文 key（仅存在于内存；**禁止写日志/落盘**）。
     pub api_key: Option<String>,
     pub caps: ModelDef,
@@ -564,5 +634,57 @@ mod tests {
         assert!(models["inherit"].image_auto_resize_or(true));
         assert!(!models["inherit"].image_auto_resize_or(false));
         assert_eq!(models["inherit"].image_auto_resize, None);
+    }
+
+    /// #176 T3：azure-openai 解析（apiVersion 必带 fail-loud；api_version 透传 select；
+    /// 非 azure provider 携带 apiVersion 容忍忽略；bedrock/vertex 加载期拒）。
+    #[test]
+    fn t176_azure_config_parse_and_fail_closed() {
+        // a) azure 全量：解析成功 + apiVersion 落位。
+        let raw = r#"{ "providers": { "az": {
+            "api": "azure-openai", "baseUrl": "https://corp.openai.azure.com",
+            "apiKey": "$AZURE_KEY", "apiVersion": "2024-10-21",
+            "models": { "gpt-4o": { "reasoning": false, "contextWindow": 128000, "maxTokens": 16384 } }
+        } } }"#;
+        let c = parse_ok(raw);
+        assert_eq!(c.providers["az"].api, Api::AzureOpenai);
+        assert_eq!(c.providers["az"].api_version.as_deref(), Some("2024-10-21"));
+        let sel = c
+            .select("az", "gpt-4o", &env_of(&[("AZURE_KEY", "k")]))
+            .expect("select");
+        assert_eq!(sel.api_version.as_deref(), Some("2024-10-21"));
+        // b) azure 缺 apiVersion ⇒ fail-loud（不猜缺省）。
+        let raw_no_v = r#"{ "providers": { "az": {
+            "api": "azure-openai", "baseUrl": "https://corp.openai.azure.com",
+            "apiKey": "$AZURE_KEY",
+            "models": { "gpt-4o": { "reasoning": false, "contextWindow": 128000, "maxTokens": 16384 } }
+        } } }"#;
+        let err =
+            ModelsConfig::parse(raw_no_v, Path::new("t.json")).expect_err("缺 apiVersion");
+        assert!(err.to_string().contains("apiVersion"), "{err}");
+        // c) 非 azure provider 携带 apiVersion ⇒ 容忍、忽略（前向兼容，未知键风格）。
+        let raw_extra = r#"{ "providers": { "p": {
+            "api": "openai-completions", "baseUrl": "https://x.example",
+            "apiVersion": "ignored",
+            "models": { "m": { "reasoning": false, "contextWindow": 1000, "maxTokens": 10 } }
+        } } }"#;
+        let c2 = parse_ok(raw_extra);
+        assert_eq!(c2.providers["p"].api_version, None);
+        // d) bedrock/vertex：已识别但未实现 ⇒ 加载期 fail-loud（分批裁定留证）。
+        for api_name in ["bedrock", "vertex"] {
+            let raw_b = format!(
+                r#"{{ "providers": {{ "b": {{
+                "api": "{api_name}", "baseUrl": "https://x.example",
+                "models": {{ "m": {{ "reasoning": false, "contextWindow": 1000, "maxTokens": 10 }} }}
+            }} }} }}"#
+            );
+            let err = ModelsConfig::parse(&raw_b, Path::new("t.json"))
+                .expect_err("未实现 api 必须加载期拒");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("未实现") || msg.contains("not implemented"),
+                "{msg}"
+            );
+        }
     }
 }

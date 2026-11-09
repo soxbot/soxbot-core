@@ -499,6 +499,7 @@ mod tests {
             model: "mock".into(),
             api: Api::OpenAiCompletions,
             base_url: "http://mock".into(),
+            api_version: None,
             api_key: None,
             caps: ModelDef {
                 name: None,

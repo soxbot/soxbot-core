@@ -147,6 +147,7 @@ mod tests {
             model: "m".into(),
             api: Api::OpenAiCompletions,
             base_url: "http://127.0.0.1:1".into(),
+            api_version: None,
             api_key: None,
             caps: ModelDef {
                 name: None,

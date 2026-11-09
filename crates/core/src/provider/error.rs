@@ -110,6 +110,10 @@ pub enum ConfigErrorKind {
     JsonParse(String),
     /// `api` 不受支持（provider 名 + 原样 api 串）。
     UnsupportedApi { provider: String, api: String },
+    /// azure-openai 缺 `apiVersion`（#176 T3 fail-loud）。
+    MissingApiVersion { provider: String },
+    /// api 已识别但传输层未实现（#176 T3：bedrock/vertex 分批裁定）。
+    ApiNotImplemented { provider: String, api: String },
     /// 缺 `baseUrl`。
     MissingBaseUrl { provider: String },
     /// 无 `models`。
@@ -224,6 +228,12 @@ impl ProviderError {
                     }
                     ConfigErrorKind::UnsupportedApi { provider, api } => {
                         Key::ProvErrConfigUnsupportedApi.render(lang, &[&p, provider, api])
+                    }
+                    ConfigErrorKind::MissingApiVersion { provider } => {
+                        Key::ProvErrConfigMissingApiVersion.render(lang, &[&p, provider])
+                    }
+                    ConfigErrorKind::ApiNotImplemented { provider, api } => {
+                        Key::ProvErrConfigApiNotImplemented.render(lang, &[&p, provider, api])
                     }
                     ConfigErrorKind::MissingBaseUrl { provider } => {
                         Key::ProvErrConfigMissingBaseUrl.render(lang, &[&p, provider])
@@ -516,7 +526,7 @@ mod tests {
                     },
                     path: f("t.json"),
                 },
-                "模型配置无效（t.json）：provider「x」的 api=\"gemini\" 不受支持（仅 openai-completions / anthropic-messages）".into(),
+                "模型配置无效（t.json）：provider「x」的 api=\"gemini\" 不受支持（可用：openai-completions / anthropic-messages / azure-openai）".into(),
             ),
             (
                 ProviderError::Config {

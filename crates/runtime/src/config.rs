@@ -73,6 +73,12 @@ pub struct Config {
     /// rank 配对校验在会话启动 / 顾问设定 / 主模型切换时执行（§4.2 触发点 4 处）。
     #[serde(default)]
     pub advisor_model: Option<String>,
+    /// **分类器模型**（#176 T4；选填；`provider/model` 或短名；缺省 = 不挂载 = 现状）。
+    ///
+    /// 内部结构化判定（`classifier::classify`）专用——**不注入工具段**（模型不可见），
+    /// 无消费面时仅作配置登记（Unclear/Unavailable 由消费方自定降级语义）。
+    #[serde(default)]
+    pub classifier_model: Option<String>,
     /// #152 §6.2：`T_total` 覆盖（秒，`config.timeoutTotalSecs`）。
     ///
     /// `None`（缺省）= 300s；`Some(n>0)` = `T_total=n`；`Some(0)` = **关闭看门狗**
@@ -708,6 +714,7 @@ impl Config {
                 "tuiMode": {"enum": ["regular", "fullscreen"], "default": "fullscreen", "description": sdoc(Key::SchemaDocTuiMode)},
                 "fullscreenScrollbar": {"enum": ["auto", "always", "hidden"], "default": "auto", "description": sdoc(Key::SchemaDocFullscreenScrollbar)},
                 "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
+                "classifierModel": {"type": "string", "description": sdoc(Key::SchemaDocClassifierModel)},
                 "lang": {"enum": ["zh", "en", "ja"], "description": sdoc(Key::SchemaDocLang)},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {

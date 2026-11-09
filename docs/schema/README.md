@@ -16,6 +16,7 @@
 | `config/images.md` | **已落地**：图像输入开关与体积/尺寸约束（镜像自 `tools/decode.rs`） |
 | `config/compact.md` | **已落地**：上下文压缩参数化（#175：reserveTokens / keepRecentTokens / modelOverrides；镜像自 `runtime/config.rs`） |
 | `config/auth-command.md` | **已落地**：`auth list\|check` 子命令输出契约与 exit code（#176 T2） |
+| `config/models-api.md` | **已落地**：models.json `api` 枚举与各形态传输契约（#176 T3：azure-openai 现行；bedrock/vertex 已识别未实现 fail-loud） |
 
 ## 硬性要求
 

@@ -20,7 +20,7 @@ use soxbot_core::agent::{AgentLoop, RunOutcome};
 use soxbot_core::mcp::McpPool;
 use soxbot_core::prompt::{SkillLibrary, SkillRoots};
 use soxbot_core::provider::client::{
-    AnthropicMessages, ChatTransport, OpenAiCompletions, TimeoutBudget,
+    AnthropicMessages, AzureOpenai, ChatTransport, OpenAiCompletions, TimeoutBudget,
 };
 use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
 use soxbot_core::tools::approval::ApprovalStack;
@@ -414,6 +414,44 @@ fn resolve_advisor(
     }
 }
 
+/// #176 T4：分类器模型选择（`config.classifier_model`；"provider/model" 或短名）。
+/// 与 advisor 同构（ENV/keychain 解析链同源）；**无 rank 配对**（分类器通常是小模型，
+/// 与主模型的序关系不成立）。选择失败 ⇒ `None` + stderr 告警（不静默、不炸会话）。
+fn resolve_classifier(
+    config: &Config,
+    models: &soxbot_core::provider::config::ModelsConfig,
+) -> Option<SelectedModel> {
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    let env = |name: &str| std::env::var(name).ok();
+    let spec = config.classifier_model.as_deref().filter(|s| !s.is_empty())?;
+    let (prov, mdl) = match spec.split_once('/') {
+        Some((p, m)) => (p.to_string(), m.to_string()),
+        None => (config.default_provider.clone(), spec.to_string()),
+    };
+    let r = if config.use_keychain {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        models.select_with_store(&prov, &mdl, &env, Some(&kc))
+    } else {
+        models.select(&prov, &mdl, &env)
+    };
+    match r {
+        Ok(a) => Some(a),
+        Err(e) => {
+            warn_line(Key::RtRunClassifierSelectFailed, lang, &[spec, &e.message(lang)]);
+            None
+        }
+    }
+}
+
+/// #176 T4：分类器专用的 models.json 加载（加载失败 ⇒ 空配置 + 告警——分类器
+/// 是增强面，不因它的配置坏而炸主干会话）。
+fn load_models_for_classifier(
+    soxbot_home: &Path,
+) -> soxbot_core::provider::config::ModelsConfig {
+    soxbot_core::provider::config::ModelsConfig::load(&soxbot_home.join("models.json"))
+        .unwrap_or_default()
+}
+
 /// #151 AC-5：rank 配对校验（声明制；两方都声明 rank 时，顾问 rank 须 ≥ 主模型 rank）。
 ///
 /// 任一方未声明 rank（`None`）⇒ 跳过（声明可选）。不满足 ⇒ `Err`（调用方拒挂载 + 告警，不退出会话）。
@@ -691,6 +729,20 @@ pub fn run_once(
         soxbot_core::provider::config::Api::AnthropicMessages => {
             Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
         }
+        // #176 T3：Azure OpenAI（api-version 以 models.json provider 级声明为准；
+        // transport 缺省值仅为构造兜底——加载期已 fail-loud 保证存在）。
+        soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
+            timeout_budget(config),
+            sel.api_version.clone().unwrap_or_default(),
+        )),
+        // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
+        // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
+        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+            return Err(rtzh(
+                soxbot_core::i18n::Key::RtRunTransportNotImplemented,
+                &[sel.provider.as_str(), sel.api.api_str()],
+            ));
+        }
     };
     // #151：顾问模型选择（overrides.advisor > config.advisor_model；"provider/model" 或短名）。
     // 选择失败 ⇒ 不挂载 + stderr 告警（不静默）；AC-5 rank 配对不满足 ⇒ 同样不挂载。
@@ -882,6 +934,20 @@ pub fn run_once_in_session(
         }
         soxbot_core::provider::config::Api::AnthropicMessages => {
             Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+        }
+        // #176 T3：Azure OpenAI（api-version 以 models.json provider 级声明为准；
+        // transport 缺省值仅为构造兜底——加载期已 fail-loud 保证存在）。
+        soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
+            timeout_budget(config),
+            sel.api_version.clone().unwrap_or_default(),
+        )),
+        // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
+        // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
+        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+            return Err(rtzh(
+                soxbot_core::i18n::Key::RtRunTransportNotImplemented,
+                &[sel.provider.as_str(), sel.api.api_str()],
+            ));
         }
     };
     // #151：顾问模型选择（同 run_once；overrides.advisor > config.advisor_model）。
@@ -1077,6 +1143,20 @@ pub fn compact_now(
         }
         soxbot_core::provider::config::Api::AnthropicMessages => {
             Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+        }
+        // #176 T3：Azure OpenAI（api-version 以 models.json provider 级声明为准；
+        // transport 缺省值仅为构造兜底——加载期已 fail-loud 保证存在）。
+        soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
+            timeout_budget(config),
+            sel.api_version.clone().unwrap_or_default(),
+        )),
+        // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
+        // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
+        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+            return Err(rtzh(
+                soxbot_core::i18n::Key::RtRunTransportNotImplemented,
+                &[sel.provider.as_str(), sel.api.api_str()],
+            ));
         }
     };
     let sessions_dir = paths.root().join("sessions");
@@ -1874,6 +1954,15 @@ pub fn run_once_with_prompt(
     loop_.thinking = thinking;
     // #151：顾问模型 → AgentLoop.advisor（注入点① + D1① 拦截执行由 agent 侧负责）。
     loop_.advisor = advisor;
+    // #176 T4：分类器模型 → AgentLoop.classifier（内部判定面；不注入工具段）。
+    // models.json 独立加载（config 未配置 ⇒ 跳过加载零开销；加载失败 ⇒ None + 告警，
+    // 不炸会话——分类器是增强面不是主干）。
+    let classifier = if config.classifier_model.is_some() {
+        resolve_classifier(config, &load_models_for_classifier(soxbot_home))
+    } else {
+        None
+    };
+    loop_.classifier = classifier.as_ref();
     // ADR-031 D7：BgTaskRegistry → AgentLoop（注入点 + 析构 + bash_bg 工具面）。
     loop_.bg_registry = Some(&bg_registry);
     // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
@@ -3012,6 +3101,7 @@ mod tests {
             model: "probe-m".into(),
             api: soxbot_core::provider::config::Api::OpenAiCompletions,
             base_url: format!("http://127.0.0.1:{pport}"),
+            api_version: None,
             api_key: None,
             caps: soxbot_core::provider::config::ModelDef {
                 name: None,
@@ -3153,6 +3243,155 @@ data: [DONE]\n\n";
         // RunEvent::Usage 每轮上报（provider 真值 + 轮末聚合）⇒ ≥1 即 usage-only 块被提取。
         assert!(*usages.lock().expect("锁") >= 1, "usage-only 块应被提取");
         server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #176 T3 AC-2：Azure OpenAI 端到端（本地桩端点）——deployments URL +
+    /// `api-key` 头在 run_once 全链生效；wire 体/SSE 解析 openai 同构。
+    #[test]
+    fn t176_azure_endpoint_end_to_end() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let server = std::thread::spawn(move || {
+            'accept: {
+                listener.set_nonblocking(true).expect("非阻塞");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    if std::time::Instant::now() > deadline {
+                        break;
+                    }
+                    match listener.accept() {
+                    Ok((mut s, _)) => {
+                        s.set_nonblocking(false).ok();
+                        let mut got = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        loop {
+                            match s.read(&mut tmp) {
+                                Ok(n) if n > 0 => {
+                                    got.extend_from_slice(&tmp[..n]);
+                                    if got.windows(4).any(|w| w == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
+                        // wire 断言点①：URL = deployments 形态；②api-key 头。
+                        let head = String::from_utf8_lossy(&got);
+                        assert!(
+                            head.contains("POST /openai/deployments/az-dep/chat/completions?api-version=2024-10-21"),
+                            "Azure URL 形态：{head}"
+                        );
+                        assert!(
+                            head.to_lowercase().contains("api-key: az-key"),
+                            "api-key 头：{head}"
+                        );
+                        assert!(
+                            !head.to_lowercase().contains("authorization"),
+                            "Azure 不走 Bearer：{head}"
+                        );
+                        let _ = s.write_all(sse.as_bytes());
+                        // 单连接即完成本测断言面（run_once 无重试即成功）⇒ 立即收线，
+                        // 不空转 deadline（否则测试贴 30s 上限）。
+                        break 'accept;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            } // 'accept
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-176-t3-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // models.json：azure-openai provider（部署名即 models 键；apiVersion 必带）。
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"az":{{"api":"azure-openai","baseUrl":"http://127.0.0.1:{port}","apiKey":"$AZ_T3_KEY","apiVersion":"2024-10-21","models":{{"az-dep":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.default_provider = "az".into();
+        cfg.default_model = "az-dep".into();
+        let ws = std::env::temp_dir().join("soxbot-176-t3-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let texts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let t2 = texts.clone();
+        let mut on_event = move |e: &RunEvent| {
+            if let RunEvent::TextDelta(t) = e {
+                t2.lock().expect("锁").push(t.clone());
+            }
+        };
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "打个招呼",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            // #176 T3：api_key 经 RunOverrides 注入（不依赖宿主环境变量——
+            // 门禁环境无 `AZ_T3_KEY`；凭据解析语义与 ENV 命中同构）。
+            &RunOverrides {
+                api_key: Some("az-key".into()),
+                ..RunOverrides::default()
+            },
+        );
+        let out = r.expect("Azure 端到端应成功");
+        assert!(out.ok, "Azure 全链应成功：{}", out.contract);
+        assert_eq!(texts.lock().expect("锁").join(""), "你好");
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #176 T4：classifierModel 配置面——schema 兼容（未知键容忍）+ 解析落位 +
+    /// resolve_classifier 短名/全名/fail 三路。
+    #[test]
+    fn t176_classifier_config_and_resolve() {
+        // a) config.classifierModel 落位 + models.json 同名 provider 可解析。
+        let mut cfg = config();
+        cfg.classifier_model = Some("mock/m1".into());
+        assert_eq!(cfg.classifier_model.as_deref(), Some("mock/m1"));
+        // b) 短名（无斜杠）⇒ 落 defaultProvider。models.json 指向假地址即可
+        //    （resolve 不发请求；凭据 None ⇒ select 成功）。
+        let root = std::env::temp_dir().join(format!("soxbot-176-t4-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("写 models.json");
+        let models =
+            soxbot_core::provider::config::ModelsConfig::load(&root.join("models.json"))
+                .expect("加载");
+        cfg.classifier_model = Some("m1".into());
+        let sel = resolve_classifier(&cfg, &models).expect("短名 resolve");
+        assert_eq!(sel.provider, "mock");
+        assert_eq!(sel.model, "m1");
+        // c) 未知 provider ⇒ None（不 panic；告警面走 stderr——结构断言 None）。
+        cfg.classifier_model = Some("no-such/m".into());
+        assert!(resolve_classifier(&cfg, &models).is_none());
+        // d) 空/None ⇒ None（未配置 = 现状零行为）。
+        cfg.classifier_model = None;
+        assert!(resolve_classifier(&cfg, &models).is_none());
+        cfg.classifier_model = Some(String::new());
+        assert!(resolve_classifier(&cfg, &models).is_none());
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -4067,6 +4306,7 @@ data: [DONE]\n\n";
             provider: "mock".into(),
             model: "m1".into(),
             api: Api::OpenAiCompletions,
+            api_version: None,
             base_url: "http://mock".into(),
             api_key: None,
             caps: ModelDef {

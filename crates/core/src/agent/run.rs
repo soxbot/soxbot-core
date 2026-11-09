@@ -58,6 +58,9 @@ pub struct AgentLoop<'a> {
     /// #151 顾问模型（选填；`None` = 未配置 = 现状 AC-11）。
     /// 配置 ⇒ `advisor_tool_def()` 注入工具段 + 主循环拦截执行（D1①）。
     pub advisor: Option<&'a SelectedModel>,
+    /// #176 T4（AC-4）：分类器模型（选填；`None` = 未配置 = 现状）。
+    /// 挂载点与 advisor 同构（**不注入工具段**——内部调用面，模型不可见）。
+    pub classifier: Option<&'a SelectedModel>,
     /// 重试退避计划（#152 §6.5；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
     /// 可让可重试错误路径零睡眠（不改变退避语义——计划仍由 §6.5 单一真源定义）。
     retry_backoff: &'static [std::time::Duration],
@@ -132,6 +135,7 @@ impl<'a> AgentLoop<'a> {
             max_tool_rounds: MAX_TOOL_ROUNDS,
             thinking: ThinkingLevel::Off,
             advisor: None,
+            classifier: None,
             retry_backoff: &RETRY_BACKOFF,
             bg_registry: None,
             skills: None,
@@ -1057,6 +1061,7 @@ mod tests {
             model: "mock-model".into(),
             api: crate::provider::config::Api::OpenAiCompletions,
             base_url: "http://mock".into(),
+            api_version: None,
             api_key: None,
             caps: crate::provider::config::ModelDef {
                 name: Some("Mock".into()),

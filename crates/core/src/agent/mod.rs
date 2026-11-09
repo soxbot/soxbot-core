@@ -14,6 +14,7 @@
 pub const NAME: &str = "agent";
 
 pub mod advisor;
+pub mod classifier;
 pub mod bg_registry;
 pub mod compact;
 pub mod contract;
