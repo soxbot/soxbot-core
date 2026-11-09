@@ -482,3 +482,4 @@
 | 2026-10-15 | #175 | feat(compact): 压缩参数化 T1-T3（reserveTokens/keepRecentTokens/modelOverrides + params_for 单一真源 + AC-5 fail-closed + schema/ADR 文档） | 4fedf43 | unit,coverage,ci-check,locale-robust,i18n,contract |
 | 2026-10-15 | #175 | feat(compact): T3 branchSummary 摘要参数 + compact.params Event 来源标注（AC-2/4/5 补齐） | dcd76c5 | unit,coverage,ci-check,locale-robust,i18n,contract |
 | 2026-10-15 | #176 | feat(provider/auth): T1 本地模型路由（非常规字段容错钉板 + 本地桩端到端实测）+ T2 auth list|check 命令族（exit code 契约 + R13 不回显 + schema 文档） | f7bbfae | unit,coverage,ci-check,i18n,locale-robust,contract |
+| 2026-10-15 | #176 | feat(models): T3 Azure OpenAI 端点（deployments URL + api-key 头 + openai 同构解析 + 本地桩 e2e；bedrock/vertex 已识别未实现加载期 fail-loud）+ T4 分类器模型面（classifier.rs 三态 fail-closed + config.classifierModel + AgentLoop 接线） | 8cb7f08 | unit,coverage,ci-check,locale-robust,i18n |
