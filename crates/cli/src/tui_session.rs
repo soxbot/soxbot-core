@@ -1163,6 +1163,8 @@ struct TuiCommandCompletions<'a> {
     skills: &'a soxbot_core::prompt::SkillLibrary,
     /// #173 M2：自定义斜杠命令（第三级候选——内建/技能命中优先，同款重复保护在 complete_with）。
     custom: &'a soxbot_core::custom_commands::CustomCommands,
+    /// #177 T1：prompt 模板（第四级候选——内建/技能/自定义命中优先）。
+    templates: &'a soxbot_core::templates::TemplateLibrary,
 }
 
 impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
@@ -1204,6 +1206,23 @@ impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
                 label: format!("/{}", c.name),
                 insert: format!("/{}", c.name),
                 desc: Some(c.desc.clone()),
+            });
+        }
+        // #177 T1：模板候选（第四级——内建/技能/自定义任一命中占位的不再追加）。
+        for t in self.templates.templates() {
+            if self.skills.skills().iter().any(|s| s.id == t.name) {
+                continue;
+            }
+            if self.custom.commands().iter().any(|c| c.name == t.name) {
+                continue;
+            }
+            if !t.name.starts_with(bare) {
+                continue;
+            }
+            out.push(soxbot_shell_tui::slash::Candidate {
+                label: format!("/{}", t.name),
+                insert: format!("/{}", t.name),
+                desc: Some(t.desc.clone()),
             });
         }
         out
@@ -2623,6 +2642,28 @@ pub fn run_tui(
     for e in custom_cmds.errors() {
         sb.push(&format!("⚠ {e}\n"));
     }
+    // #177 T1：prompt 模板库（$SOXBOT_HOME/templates + <ws>/.soxbot/templates）。
+    // 优先级第四级：内建 > 技能 > 自定义命令 > 模板（AC-2）；发现错误 fail-loud 回显。
+    let templates = soxbot_core::templates::TemplateLibrary::discover(
+        Some(paths.root().join("templates")).as_deref(),
+        Some(workspace.join(".soxbot").join("templates")).as_deref(),
+    );
+    for e in templates.errors() {
+        sb.push(&format!("⚠ {e}\n"));
+    }
+    // #177 AC-2：模板与内建/技能/自定义命令重名 ⇒ 注册期告警（模板不可见——
+    // 补全面已按优先级挡重，此处只负责如实回显冲突，不静默）。
+    for t in templates.templates() {
+        let collides = soxbot_shell_tui::slash::COMMANDS.iter().any(|n| *n == format!("/{}", t.name))
+            || skill_lib.skills().iter().any(|s| s.id == t.name)
+            || custom_cmds.commands().iter().any(|c| c.name == t.name);
+        if collides {
+            sb.push(&soxbot_core::i18n::Key::TplNameCollision.render(
+                crate::tui_style::lang(),
+                &[&t.name],
+            ));
+        }
+    }
     // #106-T2：会话库句柄（斜杠会话族）——打不开不阻塞聊天（诚实回显，op 级 fail-closed）。
     let sessions_dir = sessions_dir
         .map(std::path::Path::to_path_buf)
@@ -3173,7 +3214,7 @@ pub fn run_tui(
             scope: &scope,
         };
         // **#150 T3**：命令名阶段动态候选 = 技能（真源 = 同一 `skill_lib` ⇒ AC-9 同源）。
-        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds };
+        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds, templates: &templates };
         let input_sig = format!("{}:{}", line.text(), line.pos());
         // #112-P6f：粘贴态跳过 resolve_menu——粘贴内容含 `/` 或 `@` 时不应弹出补全菜单。
         let (candidates, menu_src) = if pasting {
@@ -4539,13 +4580,33 @@ pub fn run_tui(
                                                     handle,
                                                 );
                                             }
-                                            None => sb.push(&format!(
-                                                "✘ {}\n",
-                                                e.message(
-                                                    crate::tui_style::lang(),
-                                                    &soxbot_core::i18n::Key::TuiCmdHelp.render(crate::tui_style::lang(), &[&(soxbot_shell_tui::slash::COMMANDS.join(" ")).to_string()])
-                                                )
-                                            )),
+                                            None => {
+                                                // #177 T1：custom 未命中 ⇒ 第四级 = prompt 模板。
+                                                // 命中 ⇒ `$ARGS` 展开后**填入输入框**（可编辑、
+                                                // 不自动发送——与 M2 注入语义分界，AC-1）；
+                                                // 未命中 ⇒ 原技能错误清单（行为零破坏）。
+                                                match templates.find(name.as_str()) {
+                                                    Ok(t) => {
+                                                        let filled =
+                                                            expand_custom_template(&t.content, &args);
+                                                        sb.push(&soxbot_core::i18n::Key::TuiSkillOne.render(
+                                                            crate::tui_style::lang(),
+                                                            &[&t.name, &t.source.display().to_string()],
+                                                        ));
+                                                        line.clear();
+                                                        for ch in filled.chars() {
+                                                            line.insert(ch);
+                                                        }
+                                                    }
+                                                    Err(_) => sb.push(&format!(
+                                                        "✘ {}\n",
+                                                        e.message(
+                                                            crate::tui_style::lang(),
+                                                            &soxbot_core::i18n::Key::TuiCmdHelp.render(crate::tui_style::lang(), &[&(soxbot_shell_tui::slash::COMMANDS.join(" ")).to_string()])
+                                                        )
+                                                    )),
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -4916,7 +4977,7 @@ pub fn run_tui(
             store: store.as_ref(),
             scope: &scope,
         };
-        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds };
+        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds, templates: &templates };
         // CPU 优化：输入没变 ⇒ 复用缓存（与按键分发前那次同源）。
         // #112-P6f：粘贴态跳过 resolve_menu。
         let input_sig = format!("{}:{}", line.text(), line.pos());
@@ -5383,6 +5444,59 @@ mod tests {
         assert_eq!(lib.find("nope"), Err(soxbot_core::custom_commands::CustomLookupError::NotFound));
     }
 
+    /// #177 T1：模板候选第四级（补全面注入 + 内建/技能/自定义任一命中挡重）。
+    #[test]
+    fn t177_template_candidates_behind_all_three_levels() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("templates");
+        std::fs::create_dir_all(&u).unwrap();
+        std::fs::write(u.join("review.md"), "# 模板版评审\n请评审 $ARGS").unwrap();
+        std::fs::write(u.join("deploy.md"), "# 模板部署").unwrap();
+        let templates = soxbot_core::templates::TemplateLibrary::discover(Some(&u), None);
+        // 无前三级命中 ⇒ 模板候选出现（补全面 + desc）。
+        let empty_custom = soxbot_core::custom_commands::CustomCommands::default();
+        let skills = soxbot_core::prompt::SkillLibrary::discover(&soxbot_core::prompt::SkillRoots::default());
+        let src = TuiCommandCompletions { skills: &skills, custom: &empty_custom, templates: &templates };
+        let v = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src, "/de");
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].insert, "/deploy");
+        assert_eq!(v[0].desc.as_deref(), Some("# 模板部署"));
+        // 自定义命令同 id 存在 ⇒ 模板候选被挡（review 有 custom 版）。
+        let cdir = tempfile::tempdir().unwrap();
+        let cu = cdir.path().join("commands");
+        std::fs::create_dir_all(&cu).unwrap();
+        std::fs::write(cu.join("review.md"), "# 自定义版评审").unwrap();
+        let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&cu), None);
+        let src2 = TuiCommandCompletions { skills: &skills, custom: &custom, templates: &templates };
+        let v2 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src2, "/re");
+        assert_eq!(v2.iter().filter(|c| c.insert == "/review").count(), 1, "{v2:?}");
+        // 内建命令名同 id ⇒ 挡重（`model` 是内建）。
+        let tdir = tempfile::tempdir().unwrap();
+        let tu = tdir.path().join("templates");
+        std::fs::create_dir_all(&tu).unwrap();
+        std::fs::write(tu.join("model.md"), "# 模板 model").unwrap();
+        let templates2 = soxbot_core::templates::TemplateLibrary::discover(Some(&tu), None);
+        let src3 = TuiCommandCompletions { skills: &skills, custom: &empty_custom, templates: &templates2 };
+        let v3 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src3, "/mo");
+        assert!(v3.iter().all(|c| c.insert != "/model2"), "内建 model 占位后模板不再注入同名候选：{v3:?}");
+    }
+
+    /// #177 T1：模板 `expand_args` 展开（经 core 单一真源；cli 侧钉板调用面）。
+    #[test]
+    fn t177_template_expand_via_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = dir.path().join("templates");
+        std::fs::create_dir_all(&u).unwrap();
+        std::fs::write(u.join("hello.md"), "# 打招呼\n你好，$ARGS！").unwrap();
+        let lib = soxbot_core::templates::TemplateLibrary::discover(Some(&u), None);
+        let t = lib.find("hello").unwrap();
+        // 展开语义 = core `expand_args`（占位替换；cli 分发臂直接消费其结果填输入框）。
+        assert_eq!(
+            soxbot_core::templates::expand_args(&t.content, Some("世界")),
+            "# 打招呼\n你好，世界！"
+        );
+    }
+
     /// #173 M2：兜底判定——技能 `NotFound` 落 custom；`Ambiguous` 不落（不静默换源）。
     #[test]
     fn custom_fallback_lookup_semantics() {
@@ -5414,7 +5528,8 @@ mod tests {
         std::fs::write(u.join("deploy.md"), "# 部署").unwrap();
         let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
         let skills = soxbot_core::prompt::SkillLibrary::discover(&soxbot_core::prompt::SkillRoots::default());
-        let src = TuiCommandCompletions { skills: &skills, custom: &custom };
+        let templates_empty = soxbot_core::templates::TemplateLibrary::discover(None, None);
+        let src = TuiCommandCompletions { skills: &skills, custom: &custom, templates: &templates_empty };
         // 前缀 /de ⇒ 只有 deploy。
         let v = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src, "/de");
         assert_eq!(v.len(), 1, "{v:?}");
@@ -5427,7 +5542,7 @@ mod tests {
         std::fs::create_dir_all(skill_dir.join("review")).unwrap();
         std::fs::write(skill_dir.join("review").join("SKILL.md"), "# 技能版评审\n正文").unwrap();
         let skills2 = soxbot_core::prompt::SkillLibrary::discover(&roots);
-        let src2 = TuiCommandCompletions { skills: &skills2, custom: &custom };
+        let src2 = TuiCommandCompletions { skills: &skills2, custom: &custom, templates: &templates_empty };
         let v2 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src2, "/re");
         // review 只出现一次（技能候选；custom 被挡）。
         assert_eq!(v2.iter().filter(|c| c.insert == "/review").count(), 1, "{v2:?}");
@@ -9867,7 +9982,8 @@ mod tests {
         }
         let lib = SkillLibrary::discover(&roots);
         let custom_empty = soxbot_core::custom_commands::CustomCommands::default();
-        let src = TuiCommandCompletions { skills: &lib, custom: &custom_empty };
+        let templates_empty = soxbot_core::templates::TemplateLibrary::default();
+        let src = TuiCommandCompletions { skills: &lib, custom: &custom_empty, templates: &templates_empty };
 
         // ① 前缀过滤 + **裸名**形状（无内置同名）。
         let v = src.commands_for("/de");
@@ -9937,7 +10053,7 @@ mod tests {
         let empty = SkillLibrary::discover(&SkillRoots::default());
         let custom_empty2 = soxbot_core::custom_commands::CustomCommands::default();
         assert!(
-            TuiCommandCompletions { skills: &empty, custom: &custom_empty2 }
+            TuiCommandCompletions { skills: &empty, custom: &custom_empty2, templates: &templates_empty }
                 .commands_for("/de")
                 .is_empty()
         );

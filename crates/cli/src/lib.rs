@@ -11,6 +11,7 @@ pub mod args;
 pub mod bootstrap;
 pub mod help;
 pub mod init;
+pub mod keybindings;
 pub mod okhsl;
 pub mod pi_theme;
 pub mod render_gallery;

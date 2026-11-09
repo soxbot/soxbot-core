@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 575;
+pub const CATALOG_SIZE_FLOOR: usize = 586;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -835,6 +835,58 @@ catalog! { Key:
         zh: "commands/{}: 读取失败：{}",
         en: "commands/{}: failed to read: {}",
         ja: "commands/{}: 読み取りに失敗しました：{}"
+    },
+    /// prompt 模板发现错误面（#177 T1——与自定义命令同构）。
+    TplReadDirFail = {
+        zh: "templates({}) 读取失败",
+        en: "failed to read templates({})",
+        ja: "templates({}) の読み取りに失敗しました"
+    },
+    TplNameDomain = {
+        zh: "templates/{}: 名称不符值域 [a-z0-9._-]（lowercase）",
+        en: "templates/{}: name violates the value domain [a-z0-9._-] (lowercase)",
+        ja: "templates/{}: name が値域 [a-z0-9._-] 外です（小文字）"
+    },
+    TplReadFail = {
+        zh: "templates/{}: 读取失败：{}",
+        en: "templates/{}: failed to read: {}",
+        ja: "templates/{}: 読み取りに失敗しました：{}"
+    },
+    TplAmbiguous = {
+        zh: "templates/{}: 两级根同名歧义（{} / {}）——请改名",
+        en: "templates/{}: same name in both roots ({}) / ({}) — rename one",
+        ja: "templates/{}: 両方のルートに同名が存在します（{} / {}）——名前を変更してください"
+    },
+    TplNameCollision = {
+        zh: "templates/{}: 与内建命令/技能/自定义命令重名——模板不可见（内建优先）",
+        en: "templates/{}: name collides with builtin/skill/custom command — template hidden (builtins win)",
+        ja: "templates/{}: 内蔵コマンド/スキル/カスタムコマンドと名前が重複しています——テンプレートは非表示です（内蔵が優先）"
+    },
+    /// `keybindings.json` 解析错误面（#177 T2——定位到条目与字段）。
+    KbReasonJsonParse = {
+        zh: "JSON 解析失败：{}",
+        en: "failed to parse JSON: {}",
+        ja: "JSON の解析に失敗しました：{}"
+    },
+    KbReasonRootNotObject = {
+        zh: "顶层须为对象",
+        en: "top level must be an object",
+        ja: "トップレベルはオブジェクトである必要があります"
+    },
+    KbReasonEntryNotObject = {
+        zh: "绑定「{}」须为字符串（动作名）",
+        en: "binding \"{}\" must be a string (action name)",
+        ja: "バインド「{}」は文字列である必要があります（アクション名）"
+    },
+    KbReasonBadKey = {
+        zh: "键串「{}」非法（形如 ctrl+shift+f）",
+        en: "invalid key string \"{}\" (form: ctrl+shift+f)",
+        ja: "キー文字列「{}」が不正です（形式: ctrl+shift+f）"
+    },
+    KbReasonBadAction = {
+        zh: "动作名「{}」未知（bindings 值须为已注册动作）",
+        en: "unknown action name \"{}\" (binding values must be registered actions)",
+        ja: "アクション名「{}」は未登録です（bindings の値は登録済みアクションである必要があります）"
     },
     /// `hooks.json` 解析错误面（#173 M3——定位到条目与字段）。
     HkReasonJsonParse = {

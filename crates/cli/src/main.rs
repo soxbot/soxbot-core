@@ -1371,7 +1371,25 @@ fn cmd_tui(
         eprintln!("soxbot: {}", Key::TuiTermInitNoTty.get(lang));
         std::process::exit(1);
     }
-    let mut term = match Terminal::enter_mode(tui_mode) {
+    // #177 T2：键位覆盖表（$SOXBOT_HOME/keybindings.json 存在才装配；解析 fail-closed）。
+    let keymap: Option<std::sync::Arc<soxbot_shell_tui::keymap::Keymap>> = {
+        let kb_path = paths.root().join("keybindings.json");
+        if kb_path.exists() {
+            match soxbot_cli::keybindings::load_keybindings(&kb_path, lang) {
+                Ok(km) if km.is_empty() => None,
+                Ok(km) => Some(std::sync::Arc::new(km)),
+                Err(errors) => {
+                    for e in errors {
+                        eprintln!("soxbot: keybindings.json: {e}");
+                    }
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            None
+        }
+    };
+    let mut term = match Terminal::enter_mode_with(tui_mode, keymap) {
         Ok(t) => t,
         Err(e) => {
             eprintln!(

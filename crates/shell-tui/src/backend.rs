@@ -134,6 +134,13 @@ pub enum Key {
 /// `Paste` 事件改为在输入线程内拆成 `Key::PasteStart` + 逐个 `Key::Char` + `Key::PasteEnd`，
 /// 全部推入 channel，主线程的 `poll_key` 逐枚取出。
 fn translate_event(ev: &Event) -> Vec<Key> {
+    translate_event_with(ev, None)
+}
+
+/// #177 T2：带键位覆盖表的翻译（覆盖先行、默认表兜底）——`None` = 纯默认表
+/// （与 [`translate_event`] 逐字节同行为）。覆盖命中 ⇒ 该物理键**只**产生
+/// 覆盖动作对应的 `Key`（不叠加默认臂）。
+fn translate_event_with(ev: &Event, keymap: Option<&crate::keymap::Keymap>) -> Vec<Key> {
     match ev {
         Event::Key(KeyEvent {
             code,
@@ -141,6 +148,13 @@ fn translate_event(ev: &Event) -> Vec<Key> {
             kind: KeyEventKind::Press,
             ..
         }) => {
+            // #177 T2：覆盖表先行（精确三元组匹配；未命中落下方默认 match）。
+            // 只对**键事件**生效——鼠标/resize/paste 不参与键位自定义。
+            if let Some(km) = keymap
+                && let Some(action) = km.lookup(*code, *modifiers)
+            {
+                return vec![action.to_key()];
+            }
             vec![match (code, modifiers) {
                 (KeyCode::Esc, _) => Key::Esc,
                 // **item 3：pi `tui.editor.*` 动作键**——带修饰的臂**必须先于**裸键臂
@@ -465,6 +479,14 @@ impl Terminal {
     /// （初始即空白 ⇒ 不必 `Clear`）。光标保持**可见**——IME 候选窗锚定硬件光标
     /// （P6b 再精确定位到插入位；本波先钉活动区底行）。
     pub fn enter_mode(mode: TuiMode) -> std::io::Result<Self> {
+        Self::enter_mode_with(mode, None)
+    }
+
+    /// #177 T2：带键位覆盖表的进入（键位自定义入口；`None` = 纯默认表）。
+    pub fn enter_mode_with(
+        mode: TuiMode,
+        keymap: Option<std::sync::Arc<crate::keymap::Keymap>>,
+    ) -> std::io::Result<Self> {
         let mut out = Sink::Direct(BufWriter::new(std::io::stdout()));
         enable_raw_mode()?;
         // #142 DOC-2：鼠标上报只在全屏开（regular 保持零行为变化）。
@@ -578,7 +600,10 @@ impl Terminal {
                                 continue;
                             }
                         }
-                        let keys = translate_event(&ev);
+                        let keys = translate_event_with(
+                            &ev,
+                            keymap.as_deref(),
+                        );
                         for k in keys {
                             if key_tx.send(k).is_err() {
                                 return; // 主线程走了（channel 断）⇒ 线程退出。
@@ -1444,6 +1469,30 @@ mod tests {
     use crate::event::TuiEvent as _TuiEvent;
     use crate::render::StreamBuffer;
     use crate::state::StateMachine;
+
+    /// #177 T2：覆盖表先行、默认表兜底（`translate_event_with` 集成钉板）。
+    #[test]
+    fn t177_keymap_override_precedes_default() {
+        use crate::keymap::{BindAction, Keymap, KeySpec};
+        let ev = |code: KeyCode, mods: KeyModifiers| Event::Key(crossterm::event::KeyEvent::new(code, mods));
+        // ctrl+o 重绑到 ThinkingToggle：覆盖命中 ⇒ 完全替换（原 CtrlO 不再产生）。
+        let mut km = Keymap::new();
+        km.bind(KeySpec::parse("ctrl+o").unwrap(), BindAction::ThinkingToggle);
+        assert_eq!(
+            translate_event_with(&ev(KeyCode::Char('o'), KeyModifiers::CONTROL), Some(&km)),
+            vec![Key::CtrlT]
+        );
+        // 未覆盖的键走默认表（ctrl+t 仍 ThinkingToggle——默认臂原样）。
+        assert_eq!(
+            translate_event_with(&ev(KeyCode::Char('t'), KeyModifiers::CONTROL), Some(&km)),
+            vec![Key::CtrlT]
+        );
+        // None = 纯默认表（与 translate_event 逐字节同行为）。
+        assert_eq!(
+            translate_event_with(&ev(KeyCode::Char('o'), KeyModifiers::CONTROL), None),
+            vec![Key::CtrlO]
+        );
+    }
 
     /// #112-P6f 回归守卫：OSC 应答吞除状态机（业主实测输入行被 `]10;rgb:…`
     /// 污染的根因）。覆盖：起始/吞中/ST 终止/BEL 终止/预算耗尽/真实按键放行。

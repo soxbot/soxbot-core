@@ -17,6 +17,7 @@ pub mod backend;
 pub mod event;
 pub mod highlight;
 pub mod input;
+pub mod keymap;
 pub mod markdown;
 pub mod render;
 pub mod screen;

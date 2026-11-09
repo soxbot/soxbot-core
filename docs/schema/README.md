@@ -17,6 +17,8 @@
 | `config/compact.md` | **已落地**：上下文压缩参数化（#175：reserveTokens / keepRecentTokens / modelOverrides；镜像自 `runtime/config.rs`） |
 | `config/auth-command.md` | **已落地**：`auth list\|check` 子命令输出契约与 exit code（#176 T2） |
 | `config/models-api.md` | **已落地**：models.json `api` 枚举与各形态传输契约（#176 T3：azure-openai 现行；bedrock/vertex 已识别未实现 fail-loud） |
+| `config/prompt-templates.md` | **已落地**：prompt 模板（#177 T1：markdown 即模板 + `$ARGS` + 填入输入框语义；优先级第四级） |
+| `config/keybindings-json.md` | **已落地**：`keybindings.json` 键位自定义（#177 T2：键串→动作；覆盖先行、默认表兜底；fail-closed） |
 
 ## 硬性要求
 
