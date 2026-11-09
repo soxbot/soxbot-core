@@ -75,9 +75,9 @@ $ scripts/gate-judgment-audit.sh --classify-override  # K6 **覆盖项**清单�
 | 族 | 判定语义（为何算判定点） | 提取正则 | 命中 |
 | --- | --- | --- | --- |
 | **F1** | **事实查询**：在文件/命令输出中查找事实（结果是判定的直接依据） | `(^\|[^[:alnum:]_])grep([[:space:]]\|$)` | **411** |
-| **F2** | **数值/测试表达式**：`[[ … ]]` 与 `-eq -ne -lt -gt -ge -le` 比较 | `\[\[?[[:space:]]\|(^\|[^[:alnum:]_-])-(eq\|ne\|lt\|gt\|ge\|le)([^[:alnum:]_]\|$)` | **899** |
-| **F3** | **多分支判定**：`case … in` | `(^\|[[:space:]])case[[:space:]].*[[:space:]]in([[:space:]]\|$)` | **116** |
-| **F4** | **工具可用性判定**：`command -v` / `type -p` / `type -P` | `command[[:space:]]+-v\|type[[:space:]]+-[pP]` | **14** |
+| **F2** | **数值/测试表达式**：`[[ … ]]` 与 `-eq -ne -lt -gt -ge -le` 比较 | `\[\[?[[:space:]]\|(^\|[^[:alnum:]_-])-(eq\|ne\|lt\|gt\|ge\|le)([^[:alnum:]_]\|$)` | **920** |
+| **F3** | **多分支判定**：`case … in` | `(^\|[[:space:]])case[[:space:]].*[[:space:]]in([[:space:]]\|$)` | **117** |
+| **F4** | **工具可用性判定**：`command -v` / `type -p` / `type -P` | `command[[:space:]]+-v\|type[[:space:]]+-[pP]` | **16** |
 | **F5** | **表达式判定（`test` 命令形式）** | `(^\|[;\|&(]\|&&\|\|\|\|then\|do\|else\|elif\|if\|while\|!)[[:space:]]*test[[:space:]]` | **9** |
 | **F6** | **一致性判定**：`cmp` / `diff`（文本、文件、快照比对） | `(^\|[^[:alnum:]_-])(cmp\|diff)([[:space:]]\|$)` | **43** |
 | **F7** | **进程存活判定**：`kill -0` / `kill -s 0` | `(^\|[^[:alnum:]_-])kill[[:space:]]+-0\|kill[[:space:]]+-s[[:space:]]+0` | **7** |
@@ -222,6 +222,8 @@ scripts/negative-tests.sh:4097:…D1 行首 test / D2 (( )) / D3 until…  ← F
 | `crates/cli/src/tui_session.rs tc_tsf_7_done_ack_window_keeps_product_value_and_renders_at_least_one_frame n=2` | 常量边界（`DONE_ACK_WINDOW` 设计值 2 处，非墙钟） |
 | `crates/core/src/agent/run.rs tc_f3_backoff_cancel_collects_promptly n=1` | B4 行为契约（退避中断及时回收 `<800ms`） |
 | `crates/core/src/agent/run.rs tc_f3_interruptible_backoff_wakes_on_cancel n=2` | B2+B3 行为契约（退避中断性 `<500ms`/`≥75ms` 成对） |
+| `crates/core/src/hooks.rs tc_ac4_10_hook_failure_and_timeout n=1` | B9 同族行为契约（hook 失败/超时预算不等式，#173 M3 引入） |
+| `crates/core/src/hooks.rs tc_ac4_11_dispatch_async_nonblocking n=1` | B9 同族行为契约（异步派发不阻塞 `<预算` 不等式，#173 M3 引入） |
 | `crates/core/src/mcp.rs t8_io_timeout_hang_server n=1` | B9 行为契约（MCP IO 超时 `<30s`） |
 | `crates/core/src/provider/client.rs tc_ac1_1_first_byte_timeout n=1` | B5 行为契约（首字节超时预算 `[300,450]ms`） |
 | `crates/core/src/provider/client.rs tc_ac11a_1_total_budget_timeout n=1` | B6 行为契约（总预算超时 `≥250ms`） |
@@ -235,5 +237,5 @@ scripts/negative-tests.sh:4097:…D1 行首 test / D2 (( )) / D3 until…  ← F
 | `crates/runtime/tests/measure_s4_11.rs first_event_latency_median_under_30ms IGNORED` | A1（首事件中位 `<30ms`，perf 门禁执行） |
 | `crates/runtime/tests/throughput_30s.rs throughput_30s_full_sample_zero_loss IGNORED` | B1 行为契约（30s 吞吐结构性 `≥29s`，perf `--full` 执行） |
 
-> 断言面 **10 fn / 12 断言** + 排除面 **6 测试（IGNORED）**（2026-10-29 #170 M3 现测）。口径：行为契约计时断言豁免留在 unit
+> 断言面 **12 fn / 14 断言** + 排除面 **6 测试（IGNORED）**（2026-10-29 #170 M3 现测；2026-11-08 #176/#177/#178 批次 +2 fn/+2 断言——`hooks.rs` 两测，漂移史第 26 次同批回写）。口径：行为契约计时断言豁免留在 unit
 > （业主批准，2026-10-29）；常量边界与真墙钟同形态（`Duration` 不等式），机械判别子不分 ⇒ 一并登记。
