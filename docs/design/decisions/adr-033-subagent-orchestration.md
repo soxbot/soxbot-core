@@ -1,6 +1,6 @@
 # ADR-033：子代理编排与多 Agent 协作（subagent / intercom / 蜂群）
 
-- **状态**：proposed（2026-10-13；方案先行，实现排 v0.6）
+- **状态**：accepted（2026-10-13 proposed；业主于 2026-11-08 裁定转 accepted——#173 M4 前置）
 - **关联**：[adr-031](adr-031-background-task-wake.md)（Run 终止与事件派发模式）、#162（`subagent-orchestration` 内置技能占位）、pi-subagents（对标参考）
 - **定位**：soxbot 从单 agent → 多 agent 协作的能力基建。
 

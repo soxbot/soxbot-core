@@ -337,7 +337,7 @@ data: [DONE]\n\n",
         // 不可重试语义的 Network 也会重试（Network 恒 retryable）——前 3 次失败
         // 耗尽退避计划 ⇒ 第 4 次成功（零睡眠接缝不注入，走真实短退避会拖慢测试；
         // 注入 fail_first=0 仅验证 Unavailable 直通）。
-        let mut t = FixedTransport::new("allow");
+        let t = FixedTransport::new("allow");
         t.fail_first.store(4, Ordering::SeqCst);
         // 4 次 > RETRY_BACKOFF.len()=3 ⇒ 重试耗尽后仍失败 ⇒ Unavailable。
         let out = classify(

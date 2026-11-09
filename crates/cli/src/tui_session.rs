@@ -13261,6 +13261,7 @@ mod i163_tests {
     use soxbot_core::prompt::{Skill, SkillLibrary, SkillRoots, SkillSource};
     use std::path::PathBuf;
 
+    #[allow(dead_code)]
     fn builtin(id: &str) -> Skill {
         Skill::from_content(
             id,

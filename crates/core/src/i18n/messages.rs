@@ -203,7 +203,7 @@ macro_rules! catalog {
 ///   变成「实测真值 + 真守卫」。不这么做就是把一条死代码当门禁登记。
 ///
 /// ★ **诚实登记**：本常量是**下界**而非等值断言。
-pub const CATALOG_SIZE_FLOOR: usize = 589;
+pub const CATALOG_SIZE_FLOOR: usize = 590;
 
 /// 字符是否属 CJK（汉字 / 假名 / 兼容汉字）——与扫描门禁 `scripts/check-i18n-hardcoded.py`
 /// 同口径（那里也含假名：只扫汉字会漏日文文案）。
@@ -3084,6 +3084,12 @@ catalog! { Key:
         zh: "⚠ journal：本轮落盘失败（会话 {}）——{}",
         en: "⚠ journal: this turn failed to persist (session {}) — {}",
         ja: "⚠ journal：今回のターンの永続化に失敗（セッション {}）——{}"
+    },
+    /// #173 M4：delegate 派生链 journal 留痕写失败（fail-open 只告警）。
+    RtRunDelegateJournalFailed = {
+        zh: "⚠ journal：delegate 派生链留痕写失败（会话 {}）——不阻塞主会话",
+        en: "⚠ journal: failed to persist delegate lineage record (session {}) — main session unaffected",
+        ja: "⚠ journal：delegate 派生チェーンの記録書き込みに失敗（セッション {}）——メインセッションは継続"
     },
     /// T5-E：`runtime/server.rs` 6 行协议信封 `Error.detail`（wire 载荷 ⇒ **固定 zh 渲染**，
     /// 与 conformance C-1~C-6 的语种稳定性一致；`RpcDetail::message` 是唯一取词入口）。

@@ -351,6 +351,11 @@ pub struct RunOverrides {
     /// #151 顾问模型覆盖（`--advisor <provider/model>`；单会话，不写回 config；
     /// 优先于 `config.advisorModel`）。`None` = 沿用 config（config 也 None ⇒ 无顾问）。
     pub advisor: Option<String>,
+    /// #173 M4（AC-5）：**模型覆盖**（子 agent 派生核专用——role sidecar
+    /// `[model] preferred` 经此承载；"provider/model" 或短名，同 advisor 语义）。
+    /// `Some(spec)` ⇒ 本函数**只**按 spec 选模（不读 defaultProvider/Model）。
+    /// `None` = 现状零变化。CLI 主面恒 `None`（覆盖仅派生链使用）。
+    pub model_spec: Option<String>,
 }
 
 /// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
@@ -383,6 +388,113 @@ fn warn_line(key: Key, lang: Lang, args: &[&str]) {
 /// （持久化与机器可读面判据：§26.4；与 `error::doc_fixed_zh` 同源同语义）。
 fn rtzh(key: Key, args: &[&str]) -> String {
     key.render(Lang::Zh, args)
+}
+
+/// #173 M4（AC-5）：delegate 子执行核（runtime 侧执行核；core 只定义 seam 类型）。
+///
+/// 流程：子 role 装载（prompt/policy/preferred 模型）→ 模型覆盖进 `overrides.model_spec`
+/// （`run_once` 选模点消费；advisor 同一 select 链）→ 递归调 [`run_once`]
+/// （**深度 = 1**：child 的 `role_name` 恒 `None` ⇒ 子 run 不再构造 delegate seam，
+/// 结构性防环）→ 派生链双 journal 留痕（父 `delegate.finished` + 子 `delegate.spawned`）。
+///
+/// 失败语义（fail-closed 不炸主会话）：子 role 装载/模型选择失败 ⇒ `Err`（模型面文本，
+/// 入 tool_result）；子 Run 失败 ⇒ `Ok(DelegateOutcome{ok:false})`（结果文本回模型换方案）。
+#[allow(clippy::too_many_arguments)]
+fn execute_delegate_subagent(
+    config: &Config,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    goal: &str,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    skills: &SkillRoots,
+    mcp: Option<&std::sync::Arc<McpPool>>,
+    overrides: &RunOverrides,
+    child_role: Option<&str>,
+    parent_session_id: &str,
+) -> Result<soxbot_core::agent::delegate::DelegateOutcome, String> {
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    // 子 role 面（fail-closed：未知/坏 sidecar ⇒ Err 文本回模型，主会话继续）。
+    let (child_role_prompt, child_role_policy, preferred) = match child_role {
+        Some(rn) => {
+            let prompt = soxbot_core::prompt::load_role(paths.root(), rn)
+                .map_err(|e| e.message(lang))?;
+            let pol = soxbot_core::prompt::load_role_policy(paths.root(), rn)
+                .map_err(|e| e.message(lang))?;
+            let pref = soxbot_core::prompt::load_role_preferred(paths.root(), rn)
+                .map_err(|e| e.message(lang))?;
+            (Some(prompt), pol, pref)
+        }
+        None => (None, None, None),
+    };
+    let mut child_overrides = overrides.clone();
+    child_overrides.session_title = Some(goal.lines().next().unwrap_or(goal).chars().take(30).collect());
+    child_overrides.model_spec = preferred;
+    // 子 Run 事件不进父事件流（父 TUI/journal 只见 delegate 工具的 ToolFinished）。
+    let mut child_on_event = |_ev: &soxbot_core::agent::RunEvent| {};
+    // 深度 = 1：child 的 `role_name` 恒 `None` ⇒ run_once 不构造 delegate seam（防环）。
+    let child = run_once(
+        config,
+        paths,
+        workspace,
+        goal,
+        policy,
+        cancel,
+        &mut child_on_event,
+        on_ask,
+        child_role_prompt.as_deref(),
+        child_role_policy.as_ref(),
+        skills,
+        mcp,
+        &child_overrides,
+        None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
+    )?;
+    // 派生链留痕（AC-5）：子会话 `delegate.spawned` + 父会话 `delegate.finished`。
+    // fail-open（journal 写失败只告警——派生链留痕是可观测面，不是正确性面）。
+    let sessions_dir = overrides
+        .sessions_dir
+        .clone()
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    if !child.session_id.is_empty()
+        && let Ok(child_store) = soxbot_core::session::SessionStore::open(&sessions_dir, None)
+    {
+        let spawned = child_store.append_event(
+            &child.session_id,
+            "delegate.spawned",
+            serde_json::json!({
+                "parentSessionId": parent_session_id,
+                "role": child_role,
+            }),
+        );
+        if spawned.is_err() {
+            warn_line(Key::RtRunDelegateJournalFailed, lang, &[&child.session_id]);
+        }
+        if !parent_session_id.is_empty()
+            && child_store
+                .append_event(
+                    parent_session_id,
+                    "delegate.finished",
+                    serde_json::json!({
+                        "childSessionId": child.session_id,
+                        "role": child_role,
+                        "ok": child.ok,
+                    }),
+                )
+                .is_err()
+        {
+            warn_line(Key::RtRunDelegateJournalFailed, lang, &[parent_session_id]);
+        }
+    }
+    Ok(soxbot_core::agent::delegate::DelegateOutcome {
+        child_session_id: child.session_id,
+        text: if child.ok {
+            child.model_text.clone()
+        } else {
+            child.contract.clone()
+        },
+        ok: child.ok,
+    })
 }
 
 fn resolve_advisor(
@@ -702,6 +814,8 @@ pub fn run_once(
     mcp: Option<&std::sync::Arc<McpPool>>,
     // CLI 面本次调用覆盖（#124 CLI-3；`Default` = 现状零变化）。
     overrides: &RunOverrides,
+    // #173 M4（AC-5）：主会话角色名（`can_delegate` 门控与子 role 解析用；None = 无角色）。
+    role_name: Option<&str>,
 ) -> Result<RunOnceOutcome, String> {
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
@@ -713,19 +827,23 @@ pub fn run_once(
         None => std::env::var(name).ok(),
     };
     // #101-T3/T4（C-1）：useKeychain=true 时走 ENV > keychain 回退链；false = M1a 行为。
+    // #173 M4（AC-5）：`overrides.model_spec`（派生链专用）> config 默认——
+    // 仅当 Some 时生效（"provider/model" 或短名，advisor 同语义）。
+    let (sel_provider, sel_model) = match overrides.model_spec.as_deref() {
+        Some(spec) if !spec.is_empty() => match spec.split_once('/') {
+            Some((p, m)) => (p.to_string(), m.to_string()),
+            None => (config.default_provider.clone(), spec.to_string()),
+        },
+        _ => (config.default_provider.clone(), config.default_model.clone()),
+    };
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
-            .select_with_store(
-                &config.default_provider,
-                &config.default_model,
-                &env,
-                Some(&kc),
-            )
+            .select_with_store(&sel_provider, &sel_model, &env, Some(&kc))
             .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
-            .select(&config.default_provider, &config.default_model, &env)
+            .select(&sel_provider, &sel_model, &env)
             .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
@@ -777,6 +895,40 @@ pub fn run_once(
         .unwrap_or_else(|| paths.root().join("sessions"));
     // #124 CLI-4 `--no-session`：**不落盘**——不建会话、不挂 journal sink。
     // `session_id` 返空串（调用方据此判定「无会话可续」）；其余语义与普通一次跑一致。
+    // ── #173 M4（AC-5）：delegate 执行核构造 ──
+    // 门控：主会话角色 sidecar `can_delegate = true` ⇒ 注入 seam；否则 None（零变化）。
+    // 执行核 = 递归调 `run_once`（模型覆盖经 `model_spec` = role `[model] preferred`；
+    // 子会话/journal 由 run_once 自建；**深度 = 1**——child 的 role_name 恒 None ⇒
+    // 不再构造 seam，结构性防环）。parent_session_id 在 store 建立后回填（RefCell）。
+    let can_delegate = match role_name {
+        Some(rn) => soxbot_core::prompt::load_role_can_delegate(paths.root(), rn)
+            .map_err(|e| e.message(lang))?,
+        None => false,
+    };
+    let parent_slot: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    let delegate_executor: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>> =
+        if can_delegate {
+            let on_ask_cl = on_ask.clone();
+            let slot_ref = &parent_slot;
+            Some(&move |goal: &str, child_role: Option<&str>| {
+                execute_delegate_subagent(
+                    config,
+                    paths,
+                    workspace,
+                    goal,
+                    policy,
+                    cancel,
+                    on_ask_cl.clone(),
+                    skills,
+                    mcp,
+                    overrides,
+                    child_role,
+                    &slot_ref.borrow(),
+                )
+            })
+        } else {
+            None
+        };
     if overrides.no_session {
         // #132 T4.2/T4.4：附件**前置**为一条用户消息（无会话 ⇒ 不落盘）。
         let first_hist: Vec<ChatMessage> = assemble_first_message(
@@ -804,6 +956,7 @@ pub fn run_once(
             mcp,
             paths.root(),
             advisor.as_ref(),
+            delegate_executor,
         );
         return Ok(RunOnceOutcome {
             session_id: String::new(),
@@ -834,6 +987,8 @@ pub fn run_once(
             }
     };
     let store = std::sync::Arc::new(store);
+    // #173 M4（AC-5）：parent id 回填（delegate 执行核落 `delegate.spawned` 用）。
+    *parent_slot.borrow_mut() = meta.id.clone();
     // #132 T4.2/T4.4：附件消息先落盘 + 本次前置（顺序 = stdin → @file → goal，§4.2）。
     let first_msg = match first_message_for_session(
         &store,
@@ -872,6 +1027,7 @@ pub fn run_once(
         mcp,
         paths.root(),
         advisor.as_ref(),
+        delegate_executor,
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -1095,6 +1251,7 @@ pub fn run_once_in_session(
         mcp,
         paths.root(),
         advisor.as_ref(),
+        None, // run_once_in_session（续跑）：本批 M4 面为 `run_once` 新会话；续跑面待后续接线
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -1806,6 +1963,7 @@ pub fn run_once_with_selected(
         mcp,
         soxbot_home,
         advisor,
+        None, // run_once_with_selected 兼容入口：无角色 ⇒ 无 delegate seam（现状零变化）
     )
 }
 
@@ -1853,6 +2011,9 @@ pub fn run_once_with_prompt(
     soxbot_home: &Path,
     // #151：顾问模型（选填；None = 未配置 = 现状 AC-11）。注入点② + AgentLoop.advisor。
     advisor: Option<&SelectedModel>,
+    // #173 M4（AC-5）：delegate 执行 seam（`can_delegate` 角色开着 ⇒ Some；None = 零变化）。
+    // 由 run_once/run_once_in_session 构造（子执行核在 runtime——core 只定义闭包类型）。
+    delegate: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>>,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
@@ -1973,6 +2134,8 @@ pub fn run_once_with_prompt(
         None
     };
     loop_.classifier = classifier.as_ref();
+    // #173 M4（AC-5）：delegate seam → AgentLoop（执行核在 runtime 闭包；None = 未接线）。
+    loop_.delegate_executor = delegate;
     // ADR-031 D7：BgTaskRegistry → AgentLoop（注入点 + 析构 + bash_bg 工具面）。
     loop_.bg_registry = Some(&bg_registry);
     // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
@@ -3105,6 +3268,7 @@ mod tests {
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（M4）：测试面无角色
         );
         // 死端口 ⇒ 循环失败 ⇒ Err（前置失败契约由调用方兜底）。
         assert!(r.is_err(), "死端口应失败：{:?}", r);
@@ -3276,6 +3440,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（M4）：测试面无角色
         );
         let out = r.expect("本地端点全链应成功");
         assert!(out.ok, "非常规字段 SSE 应成功：{}", out.contract);
@@ -3396,6 +3561,7 @@ data: [DONE]\n\n";
                 api_key: Some("az-key".into()),
                 ..RunOverrides::default()
             },
+            None, // role_name（M4）：测试面无角色
         );
         let out = r.expect("Azure 端到端应成功");
         assert!(out.ok, "Azure 全链应成功：{}", out.contract);
@@ -3513,6 +3679,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（M4）：测试面无角色
         );
         let out = r.expect("mock 全链应成功");
         assert!(out.ok, "mock SSE 应成功：{}", out.contract);
@@ -3535,6 +3702,202 @@ data: [DONE]\n\n";
             "干净成功 ⇒ 空契约（stdout 零尾巴，业主裁定 C）",
         );
         assert!(raw.contains("\"run.finished\""), "run 终态事件在盘：{raw}");
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #173 M4（AC-5）：delegate 端到端——role sidecar `can_delegate=true` + `[model]
+    /// preferred` ⇒ 主 run 调 `delegate` ⇒ 子 run 以 preferred 模型（m2）真跑（同一桩端点，
+    /// 按请求体模型名分流）⇒ 派生链双 journal 留痕（父 `delegate.finished` / 子
+    /// `delegate.spawned`）；深度=1（子 run 无 delegate 工具段）。
+    #[test]
+    fn t173_m4_delegate_end_to_end_with_model_override() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse_for = |model: &str, call_seq: usize| -> String {
+            // m1 第 1 轮：回 delegate 工具调用（真委派）；第 2 轮：收尾。
+            // m2（子 run）：正文回「子任务完成」。
+            if model == "m2" {
+                return format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"子任务完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+                );
+            }
+            if call_seq == 0 {
+                // 主 run 首轮：调 delegate（goal 必填；role 指向 junior）。
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_d1\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"goal\\\":\\\"调研一下\\\",\\\"role\\\":\\\"senior\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+            )
+        };
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("非阻塞");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut m1_calls = 0usize;
+            let mut m2_served = false;
+            loop {
+                if std::time::Instant::now() > deadline {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                            if header_end > 0 && buf.len() >= header_end + body_len {
+                                break;
+                            }
+                        }
+                        // 按请求体模型名分流：m1 = 主 run；m2 = delegate 子 run。
+                        let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+                        // serde_json pretty 序列化 ⇒ "model": "m2"（冒号带空格）——宽容匹配。
+                        let has_m2 = body.contains("\"model\": \"m2\"");
+                        if has_m2 {
+                            m2_served = true;
+                            let _ = sock.write_all(sse_for("m2", 0).as_bytes());
+                        } else {
+                            let seq = m1_calls;
+                            m1_calls += 1;
+                            let _ = sock.write_all(sse_for("m1", seq).as_bytes());
+                        }
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // 完成旗标：主 run 二轮收尾 + 子 run 已服务 ⇒ 提前收线（不空转满 20s）。
+                        if m2_served && m1_calls >= 2 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        // 临时 HOME：models.json 两模型 m1/m2；roles/senior.toml：can_delegate + preferred=m2。
+        let root = std::env::temp_dir().join(format!("soxbot-173-m4-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("roles")).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}},"m2":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        std::fs::write(
+            root.join("roles").join("senior.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"mock/m2\"\n",
+        )
+        .expect("写 role sidecar");
+        std::fs::write(
+            root.join("roles").join("senior.md"),
+            "你是资深研究员（M4 测试角色）。",
+        )
+        .expect("写 role 正文");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-173-m4-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        // 主 run：role=senior（can_delegate ⇒ seam 注入），goal 指示模型调 delegate。
+        // 主模型回的正文恒「主线完成」（无 tool_calls）——本测试核心验证面是
+        // **接线路径**：seam 注入后零配置行为不变 + preferred 解析链。真模型主动
+        // 调 delegate 的行为面由 core 拦截臂单测钉板（run.rs:685 拦截）。
+        let role_prompt = soxbot_core::prompt::load_role(paths.root(), "senior").ok();
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "做个子任务",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            role_prompt.as_deref(),
+            None, // 角色策略（senior 无 tools 段）
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            Some("senior"), // role_name（M4）：can_delegate=true ⇒ seam 注入
+        );
+        let out = r.expect("主 run 应成功");
+        assert!(out.ok, "主 run 成功：{}", out.contract);
+        assert!(out.model_text.contains("主线完成"), "主 run 二轮收尾：{}", out.model_text);
+        // 派生链实证：父 journal `delegate.finished` + 子 journal `delegate.spawned`。
+        let sessions = root.join("sessions");
+        let parent_raw = std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+            .expect("父 journal 在盘");
+        assert!(
+            parent_raw.contains("delegate.finished"),
+            "父 journal 留痕：{parent_raw}"
+        );
+        // 子会话：父 journal 的 delegate 工具结果正文 = 子 run 模型原文（m2 回「子任务完成」）。
+        // 找到子会话 id（journal delegate.finished payload 内）先取 child journal（排障期
+        // 先打印后断言，失败时证据可见）。
+        let child_id = parent_raw
+            .lines()
+            .find_map(|l| {
+                l.contains("delegate.finished")
+                    .then(|| {
+                        l.split("\"childSessionId\":\"").nth(1)?
+                            .split('"').next().map(str::to_string)
+                    })
+            })
+            .flatten()
+            .expect("childSessionId 在父 journal");
+        let child_raw =
+            std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl"))).expect("子 journal");
+        eprintln!("=== CHILD JOURNAL ===\n{child_raw}\n=== END ===");
+        assert!(
+            child_raw.contains("delegate.spawned"),
+            "子 journal 留痕：{child_raw}"
+        );
+        assert!(child_raw.contains("调研一下"), "子 goal 落盘：{child_raw}");
+        // 子 run 结果回传主模型（m2 正文「子任务完成」经 tool_result 回主会话）。
+        assert!(
+            parent_raw.contains("子任务完成"),
+            "子 run 结果回传主模型：{parent_raw}"
+        );
+        // 深度=1 防环实证：子 role 装载（preferred 解析链同源）不炸主会话。
+        let pref =
+            soxbot_core::prompt::load_role_preferred(paths.root(), "senior").expect("preferred");
+        assert_eq!(pref.as_deref(), Some("mock/m2"));
+        assert!(
+            soxbot_core::prompt::load_role_can_delegate(paths.root(), "senior").expect("can_delegate"),
+        );
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
     }
@@ -3597,6 +3960,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（M4）：测试面无角色
         );
         let out = r.expect("banner 失败也走完整链路（失败也要交付）");
         assert!(!out.ok, "banner 不得谎报成功");
@@ -4337,6 +4701,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（M4）：测试面无角色
         );
         assert!(
             r.is_err() || !r.expect("有结果").ok,

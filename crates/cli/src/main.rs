@@ -565,7 +565,9 @@ fn cmd_run_print(
         },
         prompt: prompt_ov,
         // #151：--advisor 旗标（单会话；优先于 config.advisorModel）。
+        // #173 M4（AC-5）：模型覆盖仅派生链使用；CLI 主面恒 None（现状零变化）。
         advisor: models.advisor.clone(),
+        model_spec: None,
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
@@ -755,6 +757,7 @@ fn cmd_run_print(
             &skill_roots,
             mcp_pool.as_ref(),
             &overrides,
+            role.as_deref(), // #173 M4（AC-5）：can_delegate 门控与派生链用
         ),
     };
     match run_result {
@@ -1229,7 +1232,9 @@ fn run_tui_round(
         },
         prompt: prompt_ov.clone(),
         // #151：--advisor 旗标（单会话；优先于 config.advisorModel）。
+        // #173 M4（AC-5）：模型覆盖仅派生链使用；CLI 主面恒 None（现状零变化）。
         advisor: models.advisor.clone(),
+        model_spec: None,
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -1278,6 +1283,7 @@ fn run_tui_round(
             skill_roots_r,
             mcp_pool_r,
             &overrides,
+            role_name.as_deref(), // #173 M4（AC-5）：can_delegate 门控与派生链用
         ),
     }?;
     if !out.session_id.is_empty() {

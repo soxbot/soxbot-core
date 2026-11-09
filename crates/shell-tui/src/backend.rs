@@ -133,6 +133,7 @@ pub enum Key {
 /// 但输入线程无法写主线程的 `paste_queue`（它归 `Terminal` struct 私有）⇒
 /// `Paste` 事件改为在输入线程内拆成 `Key::PasteStart` + 逐个 `Key::Char` + `Key::PasteEnd`，
 /// 全部推入 channel，主线程的 `poll_key` 逐枚取出。
+#[cfg(test)]
 fn translate_event(ev: &Event) -> Vec<Key> {
     translate_event_with(ev, None)
 }

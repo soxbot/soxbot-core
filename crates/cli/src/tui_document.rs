@@ -1707,6 +1707,8 @@ mod tests {
                     }),
                 );
                 // 模拟更真实的会话：每轮回复含长 markdown（表格 + 代码块 + 多段）
+                #[cfg_attr(not(test), allow(dead_code))]
+                #[allow(dead_code)]
                 fn build_session(rounds: usize) -> TuiDocument {
                     let mut d = TuiDocument::new();
                     for r in 0..rounds {

@@ -61,6 +61,10 @@ pub struct AgentLoop<'a> {
     /// #176 T4（AC-4）：分类器模型（选填；`None` = 未配置 = 现状）。
     /// 挂载点与 advisor 同构（**不注入工具段**——内部调用面，模型不可见）。
     pub classifier: Option<&'a SelectedModel>,
+    /// #173 M4（AC-5）：委派执行 seam（`delegate` 工具的执行核；None = 未接线 =
+    /// 工具不存在 = 现状）。runtime 注入真实执行核（子会话 + 子 journal）；core 不依赖
+    /// runtime（与 steer_source 同款闭包解耦）。
+    pub delegate_executor: Option<crate::agent::delegate::DelegateExecutor<'a>>,
     /// 重试退避计划（#152 §6.5；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
     /// 可让可重试错误路径零睡眠（不改变退避语义——计划仍由 §6.5 单一真源定义）。
     retry_backoff: &'static [std::time::Duration],
@@ -143,6 +147,7 @@ impl<'a> AgentLoop<'a> {
             thinking: ThinkingLevel::Off,
             advisor: None,
             classifier: None,
+            delegate_executor: None,
             retry_backoff: &RETRY_BACKOFF,
             bg_registry: None,
             skills: None,
@@ -365,6 +370,12 @@ impl<'a> AgentLoop<'a> {
                     }
                     if self.advisor.is_some() {
                         defs.push(crate::agent::advisor::tool_def());
+                    }
+                    // #173 M4（AC-5）：delegate 注入（D5 同款工具选择层；seam 未接线 ⇒
+                    // 不 push ⇒ 零配置逐字节不变）。角色裁减/`-xt delegate` 经下方
+                    // active_tool_defs 同一过滤生效。
+                    if self.delegate_executor.is_some() {
+                        defs.push(crate::agent::delegate::tool_def());
                     }
                     crate::tools::registry::active_tool_defs(
                         defs,
@@ -665,6 +676,31 @@ impl<'a> AgentLoop<'a> {
                         status,
                         tokens_in,
                         tokens_out,
+                    });
+                    messages.push(ChatMessage::tool_result(&call.id, &out_text));
+                    continue;
+                }
+                // #173 M4（AC-5）：delegate 拦截（advisor 同构 D1①；不进 registry::execute）。
+                // fail-closed：Err ⇒ 错误文本入 tool_result（模型可换方案），不炸主会话（AC-6）。
+                if call.name == crate::agent::delegate::DELEGATE_TOOL_NAME
+                    && let Some(exec) = self.delegate_executor
+                {
+                    let started_at = std::time::Instant::now();
+                    let parsed = crate::agent::delegate::parse_args(&args);
+                    let (out_text, ok) = match parsed {
+                        Err(e) => (e, false),
+                        Ok((goal, role)) => match exec(&goal, role.as_deref()) {
+                            Ok(o) => (o.text, o.ok),
+                            Err(e) => (e, false),
+                        },
+                    };
+                    let duration_ms = started_at.elapsed().as_millis() as u64;
+                    executed += 1;
+                    on_event(&RunEvent::ToolFinished {
+                        name: call.name.clone(),
+                        ok,
+                        summary: crate::agent::events::truncate_tool_text(&out_text),
+                        duration_ms,
                     });
                     messages.push(ChatMessage::tool_result(&call.id, &out_text));
                     continue;

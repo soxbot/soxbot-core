@@ -21,7 +21,7 @@ pub use assembly::{
 };
 pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
-pub use roles::{RoleError, RoleSection, list_roles, load_role, load_role_policy, load_role_thinking};
+pub use roles::{RoleError, RoleSection, list_roles, load_role, load_role_policy, load_role_thinking, load_role_preferred, load_role_can_delegate};
 pub use skills::{
     ReloadReport, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillLookupError,
     SkillRoots, SkillSource,

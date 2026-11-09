@@ -224,6 +224,100 @@ pub fn load_role_thinking(
     }
 }
 
+/// #173 M4（AC-5）：角色**模型覆盖**——sidecar `[model] preferred = "provider/model"`
+/// （形状见 `docs/design/product/roles.md` §2 草案，本函数将其落地）。
+///
+/// - 文件不存在 / 字段缺省 ⇒ `Ok(None)`（= 不覆盖，落回 `config.defaultProvider/Model`）；
+/// - `preferred` 非法形状（无 `/` 或空段）⇒ `Err`（fail-loud，定位字段）。
+///
+/// ★ 与 [`load_role_thinking`] **读同一 sidecar 文件**、各自解析（字段互不依赖）。
+///   派生链消费：`RunOverrides.model_spec`（runtime 侧）→ models.json 同一 select 链。
+pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, RoleError> {
+    if !valid_name(name) {
+        return Err(RoleError::NameInvalid { name: name.to_string() });
+    }
+    let path = roles_dir(home).join(format!("{name}.toml"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(RoleError::ReadFailed {
+                root: path.display().to_string(),
+                source: e.to_string(),
+                section: RoleSection::Model,
+            });
+        }
+    };
+    #[derive(serde::Deserialize)]
+    struct ModelSection {
+        #[serde(default)]
+        preferred: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        model: Option<ModelSection>,
+    }
+    let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
+        root: path.display().to_string(),
+        source: e.to_string(),
+        section: RoleSection::Model,
+    })?;
+    match raw.model.and_then(|m| m.preferred) {
+        None => Ok(None),
+        Some(v) if v.is_empty() => Err(RoleError::ParseFailed {
+            root: path.display().to_string(),
+            source: "model.preferred is empty".to_string(),
+            section: RoleSection::Model,
+        }),
+        // 形状 = "provider/model" 或短名（短名 = 主 provider 上选——与 advisor 同构）。
+        // 非法形状（"/m" / "p/"）⇒ fail-loud；短名合法（select 侧解释）。
+        Some(v) if v.starts_with('/') || v.ends_with('/') || v.contains('/') && v.split('/').count() != 2 => {
+            Err(RoleError::ParseFailed {
+                root: path.display().to_string(),
+                source: format!("model.preferred must be \"provider/model\" or a short model name, got \"{v}\""),
+                section: RoleSection::Model,
+            })
+        }
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+/// #173 M4：角色**派生开关**——sidecar 顶层 `can_delegate = true`（设计文档 §2 草案字段）。
+///
+/// - 文件不存在 / 字段缺省 ⇒ `Ok(false)`（默认不可派生 ⇒ 零配置零变化，AC-6）；
+/// - `true` ⇒ 该角色可被 `delegate` 工具派生（模型覆盖/任务交接随 sidecar 生效）。
+///
+/// 顶层字段（非 `[model]` 段内）；与工具段/模型段共读同一文件，互不干扰。
+pub fn load_role_can_delegate(home: &Path, name: &str) -> Result<bool, RoleError> {
+    if !valid_name(name) {
+        return Err(RoleError::NameInvalid { name: name.to_string() });
+    }
+    let path = roles_dir(home).join(format!("{name}.toml"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(RoleError::ReadFailed {
+                root: path.display().to_string(),
+                source: e.to_string(),
+                section: RoleSection::Policy,
+            });
+        }
+    };
+    #[derive(serde::Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        can_delegate: bool,
+    }
+    let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
+        root: path.display().to_string(),
+        source: e.to_string(),
+        section: RoleSection::Policy,
+    })?;
+    Ok(raw.can_delegate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,5 +602,91 @@ mod tests {
             assert_ne!(zh, en, "{e:?} zh==en");
             assert_ne!(ja, en, "{e:?} ja==en");
         }
+    }
+}
+
+#[cfg(test)]
+mod t173_m4_tests {
+    use super::*;
+
+    /// #173 M4（AC-5）：preferred + can_delegate 共读同一 sidecar（正式钉板——
+    /// 顶层开关与 `[model]` 段互不干扰，e2e 同构形状）。
+    #[test]
+    fn t173_m4_preferred_and_can_delegate_same_sidecar() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(
+            roles_dir(home.path()).join("x.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"mock/m2\"\n",
+        )
+        .expect("写 sidecar");
+        assert!(load_role_can_delegate(home.path(), "x").expect("can_delegate"));
+        assert_eq!(
+            load_role_preferred(home.path(), "x").expect("preferred").as_deref(),
+            Some("mock/m2")
+        );
+        // 缺文件：preferred ⇒ Ok(None)（不覆盖）；can_delegate ⇒ Ok(false)（默认不可派生）。
+        assert_eq!(
+            load_role_preferred(home.path(), "none").expect("缺文件 ⇒ None"),
+            None
+        );
+        assert!(!load_role_can_delegate(home.path(), "none").expect("缺文件 ⇒ false"));
+        // 字段缺省（有文件无字段）⇒ 同上。
+        std::fs::write(roles_dir(home.path()).join("y.toml"), "tools_allow = [\"fs\"]\n")
+            .expect("写");
+        assert_eq!(load_role_preferred(home.path(), "y").expect("无字段 ⇒ None"), None);
+        assert!(!load_role_can_delegate(home.path(), "y").expect("无字段 ⇒ false"));
+        // NameInvalid：非法角色名（与 load_role 同口径 fail-closed）。
+        assert!(matches!(
+            load_role_preferred(home.path(), ""),
+            Err(RoleError::NameInvalid { .. })
+        ));
+        assert!(matches!(
+            load_role_can_delegate(home.path(), "../x"),
+            Err(RoleError::NameInvalid { .. })
+        ));
+        // ReadFailed：目录占位（preferred=Model / can_delegate=Policy 两个 section 臂）。
+        std::fs::create_dir_all(roles_dir(home.path()).join("blocked.toml")).expect("目录占位");
+        assert!(matches!(
+            load_role_preferred(home.path(), "blocked"),
+            Err(RoleError::ReadFailed { section: RoleSection::Model, .. })
+        ));
+        assert!(matches!(
+            load_role_can_delegate(home.path(), "blocked"),
+            Err(RoleError::ReadFailed { section: RoleSection::Policy, .. })
+        ));
+        std::fs::remove_dir_all(roles_dir(home.path()).join("blocked.toml")).expect("清占位");
+        // ParseFailed：坏 TOML（两侧）+ preferred 形状非法（空 / 无 `/` 双段）。
+        std::fs::write(roles_dir(home.path()).join("bad.toml"), "[model\npreferred = ")
+            .expect("写坏 TOML");
+        assert!(matches!(
+            load_role_preferred(home.path(), "bad"),
+            Err(RoleError::ParseFailed { section: RoleSection::Model, .. })
+        ));
+        assert!(matches!(
+            load_role_can_delegate(home.path(), "bad"),
+            Err(RoleError::ParseFailed { section: RoleSection::Policy, .. })
+        ));
+        for bad in ["", "/m", "p/", "a/b/c"] {
+            std::fs::write(
+                roles_dir(home.path()).join("shape.toml"),
+                format!("[model]\npreferred = \"{bad}\"\n"),
+            )
+            .expect("写形状非法");
+            assert!(
+                load_role_preferred(home.path(), "shape").is_err(),
+                "形状非法必拒：{bad}"
+            );
+        }
+        // 短名合法（无 `/`，select 侧解释）。
+        std::fs::write(
+            roles_dir(home.path()).join("short.toml"),
+            "[model]\npreferred = \"m2\"\n",
+        )
+        .expect("写短名");
+        assert_eq!(
+            load_role_preferred(home.path(), "short").expect("短名合法").as_deref(),
+            Some("m2")
+        );
     }
 }

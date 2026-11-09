@@ -15,6 +15,8 @@ pub const NAME: &str = "agent";
 
 pub mod advisor;
 pub mod classifier;
+/// #173 M4：子 agent 委派（`delegate` 工具 + 交接 seam）。
+pub mod delegate;
 pub mod bg_registry;
 pub mod compact;
 pub mod contract;
