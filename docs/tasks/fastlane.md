@@ -485,3 +485,5 @@
 | 2026-10-15 | #176 | feat(models): T3 Azure OpenAI 端点（deployments URL + api-key 头 + openai 同构解析 + 本地桩 e2e；bedrock/vertex 已识别未实现加载期 fail-loud）+ T4 分类器模型面（classifier.rs 三态 fail-closed + config.classifierModel + AgentLoop 接线） | 8cb7f08 | unit,coverage,ci-check,locale-robust,i18n |
 
 | 2026-11-09 | feat(tui): #177 prompt 模板复用 + 键位自定义（T1 templates.rs + 补全/分发接线；T2 keymap.rs 覆盖表 + keybindings.json fail-closed；T3 schema 文档×2 + i18n 9 键棘轮 586） | unit/coverage/contract/ci-check/i18n/locale-robust | 77ba59f |
+
+| 2026-11-10 | chore(distribution): #178 T1-T4 安装/分发面（T1 install.sh 一键+幂等 AC-1/2 沙盒实测双 exit 0；T2 cargo install 面元数据+完整版版本号 AC-3 双形态实测；T3 brew 评估 ADR 候选暂缓 AC-4；T4 三平台产物矩阵 AC-5） | unit/coverage/contract/ci-check/locale-robust/i18n/negative | ce88f5e |
