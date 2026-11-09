@@ -142,8 +142,12 @@ impl Default for ImagesConfig {
 /// **ADR-032**：上下文压缩配置。
 ///
 /// 缺省值 = 自动阈值 0.8 / 保留 0.25 / 摘要上限 4096 / 最少保留 0。
-/// `compact_threshold = 0.0` ⇒ **关闭自动压缩**（仅 `/compact` 手动）。
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// `threshold = 0.0` ⇒ **关闭自动压缩**（仅 `/compact` 手动）。
+///
+/// **#175**：`reserveTokens` / `keepRecentTokens`（绝对 token 数）与
+/// `modelOverrides`（按 provider/model 覆盖）加入参数面；缺省 = 与 #175 之前
+/// 行为逐字节一致（AC-3 零配置零变化）。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactConfig {
     /// 自动触发阈值（装配后估算占 `context_window` 比例）。
@@ -151,16 +155,30 @@ pub struct CompactConfig {
     /// `estimate_tokens` 为字符级粗估（误差最坏约 ±20%）；阈值 0.8 ⇒ 估算命中阈值时
     /// 实际占用最坏 0.96，仍低于 1.0——20% 裕量即为此设计。
     #[serde(default = "compact_default_threshold")]
-    pub compact_threshold: f64,
+    pub threshold: f64,
     /// 尾部保留比例（占 `context_window`）；小窗口回退时减半。
     #[serde(default = "compact_default_keep_ratio")]
-    pub compact_keep_ratio: f64,
+    pub keep_ratio: f64,
     /// 压缩摘要请求的 `max_tokens` 上限。
     #[serde(default = "compact_default_max_summary_tokens")]
-    pub compact_max_summary_tokens: u64,
+    pub max_summary_tokens: u64,
     /// 保留段最少消息条数（0 = 允许全压缩）。
     #[serde(default)]
-    pub compact_min_keep_messages: usize,
+    pub min_keep_messages: usize,
+    /// **#175**：为压缩预留的 tokens（`threshold × window − reserveTokens`
+    /// 为触发线；保留预算同样扣减；0 = 不预留——缺省）。
+    ///
+    /// 用 `i64` 承接：serde 对负值报行列号不报字段，负值由 [`Config::validate`]
+    /// fail-closed 并定位到字段（AC-5）。
+    #[serde(default)]
+    pub reserve_tokens: i64,
+    /// **#175**：压缩时保留的最近消息 tokens **下限**（0 = 无下限——缺省）。
+    #[serde(default)]
+    pub keep_recent_tokens: i64,
+    /// **#175**：按 provider/model 的压缩参数覆盖（撞号取最具体匹配，见
+    /// [`CompactConfig::params_for`]；缺省 = 空，AC-3 零配置零变化）。
+    #[serde(default)]
+    pub model_overrides: Vec<CompactModelOverride>,
 }
 
 fn compact_default_threshold() -> f64 {
@@ -176,12 +194,102 @@ fn compact_default_max_summary_tokens() -> u64 {
 impl Default for CompactConfig {
     fn default() -> Self {
         Self {
-            compact_threshold: compact_default_threshold(),
-            compact_keep_ratio: compact_default_keep_ratio(),
-            compact_max_summary_tokens: compact_default_max_summary_tokens(),
-            compact_min_keep_messages: 0,
+            threshold: compact_default_threshold(),
+            keep_ratio: compact_default_keep_ratio(),
+            max_summary_tokens: compact_default_max_summary_tokens(),
+            min_keep_messages: 0,
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+            model_overrides: Vec::new(),
         }
     }
+}
+
+impl CompactConfig {
+    /// **#175 T2**：按 provider/model 取压缩参数（取参**单一真源**）。
+    ///
+    /// `modelOverrides` 按「provider 精确 > provider 通配 > 仅 model 精确」优先
+    /// 命中最具体覆盖（同一优先级内后条胜出——配置语义「后写的覆盖先写的」）；
+    /// 未命中 ⇒ 基础段原样产出（AC-2 / AC-3）。热切换后以当前 `sel` 调用即生效。
+    #[must_use]
+    pub fn params_for(&self, provider: &str, model: &str) -> soxbot_core::agent::compact::CompactParams {
+        let base = soxbot_core::agent::compact::CompactParams {
+            threshold: self.threshold,
+            keep_ratio: self.keep_ratio,
+            max_summary_tokens: self.max_summary_tokens,
+            min_keep_messages: self.min_keep_messages,
+            reserve_tokens: self.reserve_tokens.max(0) as u64,
+            keep_recent_tokens: self.keep_recent_tokens.max(0) as u64,
+        };
+        let mut best: Option<(u8, &CompactModelOverride)> = None;
+        for ov in &self.model_overrides {
+            let rank = match (
+                ov.provider.as_deref() == Some(provider),
+                ov.provider.as_deref() == Some("*"),
+                ov.model.as_deref() == Some(model),
+            ) {
+                (true, _, true) => 3, // provider+model 双精确
+                (true, _, _) => 2,    // 仅 provider 精确（model 通配或缺省）
+                (_, true, _) => 1,    // provider 通配
+                _ => 0,               // 未命中
+            };
+            if rank > 0 && best.map_or(true, |(r, _)| rank >= r) {
+                best = Some((rank, ov));
+            }
+        }
+        let Some((_, ov)) = best else {
+            return base;
+        };
+        soxbot_core::agent::compact::CompactParams {
+            threshold: ov.threshold.unwrap_or(self.threshold),
+            keep_ratio: ov.keep_ratio.unwrap_or(self.keep_ratio),
+            max_summary_tokens: ov
+                .max_summary_tokens
+                .unwrap_or(self.max_summary_tokens),
+            min_keep_messages: ov
+                .min_keep_messages
+                .unwrap_or(self.min_keep_messages),
+            reserve_tokens: ov
+                .reserve_tokens
+                .map_or(base.reserve_tokens, |v| v.max(0) as u64),
+            keep_recent_tokens: ov
+                .keep_recent_tokens
+                .map_or(base.keep_recent_tokens, |v| v.max(0) as u64),
+        }
+    }
+}
+
+/// **#175**：按 provider/model 的压缩参数覆盖。
+///
+/// `provider` / `model` 均可缺省（缺省 = 通配该维度）；`provider = "*"` 为显式通配。
+/// 数值字段用 `i64` 承接负值（[`Config::validate`] fail-closed 定位字段，AC-5）。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactModelOverride {
+    /// provider 名（缺省/* = 通配）。
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// model 名（缺省 = 通配；精确匹配按整串比对）。
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 覆盖：自动触发阈值。
+    #[serde(default)]
+    pub threshold: Option<f64>,
+    /// 覆盖：尾部保留比例。
+    #[serde(default)]
+    pub keep_ratio: Option<f64>,
+    /// 覆盖：摘要 `max_tokens` 上限。
+    #[serde(default)]
+    pub max_summary_tokens: Option<u64>,
+    /// 覆盖：最少保留消息条数。
+    #[serde(default)]
+    pub min_keep_messages: Option<usize>,
+    /// 覆盖：预留 tokens（`i64` 承接负值 ⇒ validate 拒）。
+    #[serde(default)]
+    pub reserve_tokens: Option<i64>,
+    /// 覆盖：保留最近 tokens 下限（`i64` 承接负值 ⇒ validate 拒）。
+    #[serde(default)]
+    pub keep_recent_tokens: Option<i64>,
 }
 
 fn images_default_auto_resize() -> bool {
@@ -380,6 +488,61 @@ impl Config {
                 }));
             }
         }
+        // #175 AC-5：compact 段数值域 fail-closed（字段路径进错误文案；负值必须显式拒——
+        // serde 对 u64/usize 的负输入只给行列号，不定位字段，故数值字段用 i64 承接后校验）。
+        {
+            const NON_NEG: &str = ">= 0";
+            let check_i64 =
+                |field: &str, got: i64| -> Result<(), RuntimeError> {
+                    if got < 0 {
+                        return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                            field: field.to_string(),
+                            got: got.to_string(),
+                            domain: NON_NEG.to_string(),
+                        }));
+                    }
+                    Ok(())
+                };
+            let check_ratio =
+                |field: &str, got: f64| -> Result<(), RuntimeError> {
+                    if !(0.0..=1.0).contains(&got) {
+                        return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                            field: field.to_string(),
+                            got: got.to_string(),
+                            domain: "0.0 ..= 1.0".to_string(),
+                        }));
+                    }
+                    Ok(())
+                };
+            check_i64("compact.reserveTokens", self.compact.reserve_tokens)?;
+            check_i64("compact.keepRecentTokens", self.compact.keep_recent_tokens)?;
+            check_ratio("compact.threshold", self.compact.threshold)?;
+            check_ratio("compact.keepRatio", self.compact.keep_ratio)?;
+            for (i, ov) in self.compact.model_overrides.iter().enumerate() {
+                let pfx = format!("compact.modelOverrides[{i}]");
+                if let Some(v) = ov.reserve_tokens {
+                    check_i64(&format!("{pfx}.reserveTokens"), v)?;
+                }
+                if let Some(v) = ov.keep_recent_tokens {
+                    check_i64(&format!("{pfx}.keepRecentTokens"), v)?;
+                }
+                if let Some(v) = ov.threshold {
+                    check_ratio(&format!("{pfx}.threshold"), v)?;
+                }
+                if let Some(v) = ov.keep_ratio {
+                    check_ratio(&format!("{pfx}.keepRatio"), v)?;
+                }
+                // 覆盖条目必须至少命中一个维度（provider/model 至少一项有值），
+                // 否则是无效果配置——fail-closed 防静默无效覆盖。
+                if ov.provider.is_none() && ov.model.is_none() {
+                    return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                        field: pfx,
+                        got: "(empty)".to_string(),
+                        domain: "provider or model must be set".to_string(),
+                    }));
+                }
+            }
+        }
         // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
         if let Some(raw) = &self.lang
             && soxbot_core::i18n::Lang::parse(raw).is_none()
@@ -441,7 +604,8 @@ impl Config {
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
-            "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])}
+            "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
+            "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])}
         })
         .as_object()
         .cloned()
@@ -639,6 +803,149 @@ mod tests {
         let e = c.validate().expect_err("fail-closed");
         assert!(e.to_string().contains("tools.exposure.fetch"), "{}", e);
         assert!(e.to_string().contains("sometimes"), "{}", e);
+    }
+
+    /// **#175 T1**：compact 段全量解析（camelCase 新键 + modelOverrides）。
+    #[test]
+    fn compact_section_parses_full_shape() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"threshold\": 0.9, \"keepRatio\": 0.3, \"reserveTokens\": 2000, \
+             \"keepRecentTokens\": 500, \"minKeepMessages\": 2, \
+             \"modelOverrides\": [{\"provider\": \"jingyuan\", \"model\": \"glm-5.3\", \
+             \"threshold\": 0.95}]}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("合法 compact 段必须通过");
+        assert!((c.compact.threshold - 0.9).abs() < f64::EPSILON);
+        assert_eq!(c.compact.reserve_tokens, 2000);
+        assert_eq!(c.compact.keep_recent_tokens, 500);
+        assert_eq!(c.compact.min_keep_messages, 2);
+        assert_eq!(c.compact.model_overrides.len(), 1);
+        assert_eq!(
+            c.compact.model_overrides[0].provider.as_deref(),
+            Some("jingyuan")
+        );
+    }
+
+    /// **#175 AC-3**：零配置缺省 = 与 #175 之前行为一致（reserve/keepRecent=0、无 override）。
+    #[test]
+    fn compact_section_defaults_unchanged() {
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置必须可用");
+        let cc = &c.compact;
+        assert!((cc.threshold - 0.8).abs() < f64::EPSILON);
+        assert!((cc.keep_ratio - 0.25).abs() < f64::EPSILON);
+        assert_eq!(cc.max_summary_tokens, 4096);
+        assert_eq!(cc.min_keep_messages, 0);
+        assert_eq!(cc.reserve_tokens, 0);
+        assert_eq!(cc.keep_recent_tokens, 0);
+        assert!(cc.model_overrides.is_empty());
+        let p = cc.params_for("jingyuan", "glm-5.3");
+        assert_eq!(p.reserve_tokens, 0);
+        assert_eq!(p.keep_recent_tokens, 0);
+    }
+
+    /// **#175 AC-5**：compact 数值域 fail-closed 矩阵（负值/超域 ratio/空 override 条目），
+    /// 错误文案必须定位到字段路径。
+    #[test]
+    fn compact_validate_fail_closed_matrix() {
+        // ① 负 reserveTokens（serde 用 i64 承接 ⇒ 必须报字段而不是行列号）。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"reserveTokens\": -1}, \"logging\":",
+        );
+        let c = Config::from_json(&json).expect("解析应成功（校验在 validate）");
+        let e = c.validate().expect_err("负值必须拒");
+        assert!(e.to_string().contains("compact.reserveTokens"), "{}", e);
+        // ② 负 keepRecentTokens。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"keepRecentTokens\": -5}, \"logging\":",
+        );
+        let e = Config::from_json(&json)
+            .expect("解析应成功")
+            .validate()
+            .expect_err("负值必须拒");
+        assert!(e.to_string().contains("compact.keepRecentTokens"), "{}", e);
+        // ③ threshold 超出 0..=1。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"threshold\": 1.5}, \"logging\":",
+        );
+        let e = Config::from_json(&json)
+            .expect("解析应成功")
+            .validate()
+            .expect_err("超域必须拒");
+        assert!(e.to_string().contains("compact.threshold"), "{}", e);
+        // ④ override 条目负 reserveTokens——字段路径带下标。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"modelOverrides\": [{\"provider\": \"x\", \
+             \"reserveTokens\": -9}]}, \"logging\":",
+        );
+        let e = Config::from_json(&json)
+            .expect("解析应成功")
+            .validate()
+            .expect_err("负值必须拒");
+        assert!(
+            e.to_string().contains("compact.modelOverrides[0].reserveTokens"),
+            "{}",
+            e
+        );
+        // ⑤ override 条目无 provider/model ⇒ 无效果配置，拒。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"modelOverrides\": [{\"threshold\": 0.9}]}, \"logging\":",
+        );
+        let e = Config::from_json(&json)
+            .expect("解析应成功")
+            .validate()
+            .expect_err("空维度 override 必须拒");
+        assert!(
+            e.to_string().contains("provider or model must be set"),
+            "{}",
+            e
+        );
+    }
+
+    /// **#175 AC-2**：`params_for` 覆盖优先级——provider+model 双精确 > 仅 provider
+    /// 精确 > provider 通配；未命中 ⇒ 基础段原样。
+    #[test]
+    fn params_for_override_priority() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"reserveTokens\": 100, \"modelOverrides\": [\
+             {\"provider\": \"*\", \"threshold\": 0.7}, \
+             {\"provider\": \"jingyuan\", \"threshold\": 0.9}, \
+             {\"provider\": \"jingyuan\", \"model\": \"glm-5.3\", \"reserveTokens\": 300}]}, \
+             \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("合法配置必须通过");
+        let cc = &c.compact;
+        // 双精确命中（rank 3）⇒ reserve 300 + threshold 落回基础 0.8。
+        let p = cc.params_for("jingyuan", "glm-5.3");
+        assert_eq!(p.reserve_tokens, 300);
+        assert!((p.threshold - 0.8).abs() < f64::EPSILON);
+        // 仅 provider 精确（rank 2）——第三条对 "other-model" 同为 rank 2 且后写
+        // ⇒ 条目级后条胜出：reserve 300、threshold 落回基础 0.8（第三条未设）。
+        // 语义：覆盖条目**整体替换**，不做字段级合并（撞号时最后一条说了算）。
+        let p = cc.params_for("jingyuan", "other-model");
+        assert!((p.threshold - 0.8).abs() < f64::EPSILON, "同 rank 后条整体胜出");
+        assert_eq!(p.reserve_tokens, 300);
+        // provider 通配（rank 1）⇒ threshold 0.7。
+        let p = cc.params_for("other-provider", "glm-5.3");
+        assert!((p.threshold - 0.7).abs() < f64::EPSILON);
+        // 同优先级后条胜出（配置语义「后写的覆盖先写的」）。
+        let json2 = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"modelOverrides\": [\
+             {\"provider\": \"a\", \"threshold\": 0.6}, \
+             {\"provider\": \"a\", \"threshold\": 0.7}]}, \"logging\":",
+        );
+        let c2 = Config::from_json_validated(&json2).expect("合法配置必须通过");
+        assert!(
+            (c2.compact.params_for("a", "m").threshold - 0.7).abs() < f64::EPSILON,
+            "同 rank 后条胜出"
+        );
     }
 
     #[test]

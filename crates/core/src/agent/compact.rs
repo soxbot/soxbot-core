@@ -15,6 +15,10 @@ use crate::session::model::{MessageRecord, Role};
 use crate::session::store::SessionStore;
 
 /// 压缩配置（runtime 层 `CompactConfig` 的 core 侧投影）。
+///
+/// **#175**：`reserve_tokens` / `keep_recent_tokens` 为**绝对 token 数**（与
+/// `threshold` / `keep_ratio` 的比例口径并存，二者叠加——先比例、再扣预留、再满足
+/// 下限）。缺省均为 0 ⇒ 与 #175 之前行为逐字节一致（AC-3）。
 #[derive(Debug, Clone, Copy)]
 pub struct CompactParams {
     /// 自动触发阈值（占 `context_window` 比例；`0.0` = 关闭自动压缩）。
@@ -25,6 +29,40 @@ pub struct CompactParams {
     pub max_summary_tokens: u64,
     /// 保留段最少消息条数。
     pub min_keep_messages: usize,
+    /// **#175**：为压缩预留的 tokens（从触发阈值/保留预算中扣除；0 = 不预留）。
+    ///
+    /// 口径：触发线 = `threshold × window − reserve`；保留段预算 =
+    /// `keep_ratio × window − reserve`。语义与 pi `reserveTokens` 对齐（见
+    /// `should_compact` / `compute_cut_seq`）。
+    pub reserve_tokens: u64,
+    /// **#175**：压缩时保留的最近消息 tokens **下限**（0 = 无下限约束）。
+    ///
+    /// 语义与 pi `keepRecentTokens` 对齐：保留段至少装这么多 tokens 的最近消息
+    /// （受消息总条数自然上界，不凭空造消息）。
+    pub keep_recent_tokens: u64,
+}
+
+impl CompactParams {
+    /// **#175**：reserve 后的自动触发线（token 数）。
+    ///
+    /// `est_tokens >= line` 即触发；`threshold <= 0` ⇒ 返回 `u64::MAX`
+    /// （永不触发，与 [`should_compact`] 的关闭语义一致）。
+    #[must_use]
+    pub fn trigger_line(&self, context_window: u64) -> u64 {
+        if self.threshold <= 0.0 || context_window == 0 {
+            return u64::MAX;
+        }
+        ((self.threshold * context_window as f64) as u64)
+            .saturating_sub(self.reserve_tokens)
+            .max(1)
+    }
+
+    /// **#175**：reserve 后的保留段预算（token 数）。
+    #[must_use]
+    pub fn keep_budget(&self, context_window: u64) -> u64 {
+        ((self.keep_ratio * context_window as f64) as u64)
+            .saturating_sub(self.reserve_tokens)
+    }
 }
 
 /// 压缩结果（落盘 + 事件派发用）。
@@ -84,20 +122,25 @@ impl std::error::Error for CompactError {}
 
 /// 判定是否需要自动压缩（D1 触发策略）。
 ///
-/// `threshold = 0.0` ⇒ 关闭自动压缩。`est_tokens` 含 system + history + first_msg + goal 全量口径。
+/// 触发判定：`est_tokens`（含 system + history + first_msg + goal 全量口径）
+/// ≥ 触发线即压缩。
+///
+/// **#175**：触发线 = `threshold × context_window − reserve_tokens`（下限 1；
+/// `threshold <= 0` 或窗口 0 ⇒ 永不触发）。
 #[must_use]
 pub fn should_compact(est_tokens: u64, context_window: u64, params: &CompactParams) -> bool {
     if params.threshold <= 0.0 || context_window == 0 {
         return false;
     }
-    let threshold_tokens = (params.threshold * context_window as f64) as u64;
-    est_tokens >= threshold_tokens
+    est_tokens >= params.trigger_line(context_window)
 }
 
 /// 计算保留段切割点（D4：从最新往回取整条 Message，按 token 预算）。
 ///
 /// 返回 `(cut_seq, kept_from_seq, kept_messages)`。`cut_seq = kept_from_seq`（当前合并方案恒等）。
-/// 保留段预算 = `keep_ratio × context_window`；受 `min_keep_messages` 下限约束。
+/// 保留段预算 = `keep_ratio × context_window`（**#175**：再扣 `reserve_tokens`）；
+/// 受 `min_keep_messages` 下限约束；**#175**：另受 `keep_recent_tokens` 下限约束
+/// （保留段至少装这么多 tokens 的最近消息——受消息总条数自然上界，不凭空造消息）。
 #[must_use]
 pub fn compute_cut_seq(
     messages: &[MessageRecord],
@@ -105,20 +148,47 @@ pub fn compute_cut_seq(
     context_window: u64,
     min_keep_messages: usize,
 ) -> (u64, u64, usize) {
+    let params = CompactParams {
+        threshold: 1.0,
+        keep_ratio,
+        max_summary_tokens: 0,
+        min_keep_messages,
+        reserve_tokens: 0,
+        keep_recent_tokens: 0,
+    };
+    compute_cut_seq_params(messages, context_window, &params)
+}
+
+/// **#175**：`compute_cut_seq` 的参数化版本（单测可断言 reserve / keepRecent 边界）。
+#[must_use]
+pub fn compute_cut_seq_params(
+    messages: &[MessageRecord],
+    context_window: u64,
+    params: &CompactParams,
+) -> (u64, u64, usize) {
     if messages.is_empty() {
         return (1, 1, 0);
     }
-    let keep_budget = (keep_ratio * context_window as f64) as u64;
+    let keep_budget = params.keep_budget(context_window);
     // 从最新往回累积，直到超出预算（保守：取不超预算的最大前缀）。
     let mut acc = 0u64;
     let mut keep_start = messages.len(); // 保留段起点 index（不含）
     for (i, m) in messages.iter().enumerate().rev() {
         let t = estimate_tokens(&[m.text.as_str()]);
-        if acc + t > keep_budget && (messages.len() - keep_start) >= min_keep_messages {
+        if acc + t > keep_budget && (messages.len() - keep_start) >= params.min_keep_messages {
             break;
         }
         acc += t;
         keep_start = i;
+    }
+    // **#175 AC-1**：keepRecentTokens 下限——保留段已累积 tokens < 下限时，
+    // 从切割点继续向旧扩展整条消息直到满足（不越过首条；不凭空造消息）。
+    if params.keep_recent_tokens > 0 {
+        while acc < params.keep_recent_tokens && keep_start > 0 {
+            let prev = &messages[keep_start - 1];
+            acc += estimate_tokens(&[prev.text.as_str()]);
+            keep_start -= 1;
+        }
     }
     // 全部消息都在预算内 ⇒ 不压缩（cut_seq 指向末尾之后）。
     if keep_start == 0 {
@@ -201,12 +271,8 @@ pub fn compact(
     let est_tokens_before = estimate_tokens(&est_texts);
 
     // 切割点计算（第一次）。
-    let (mut cut_seq, mut kept_from_seq, mut kept_messages) = compute_cut_seq(
-        &messages,
-        params.keep_ratio,
-        context_window,
-        params.min_keep_messages,
-    );
+    let (mut cut_seq, mut kept_from_seq, mut kept_messages) =
+        compute_cut_seq_params(&messages, context_window, params);
 
     // 待压缩段（seq < cut_seq）。
     let to_summarize: Vec<&MessageRecord> = messages.iter().filter(|m| m.seq < cut_seq).collect();
@@ -251,15 +317,13 @@ pub fn compact(
         .collect();
     let mut est_tokens_after = estimate_tokens(&est_after_texts);
 
-    // 小窗口回退（D4/M7）：压缩后仍超窗 ⇒ keep_ratio 减半重试一次。
+    // 小窗口回退（D4/M7）：压缩后仍超窗 ⇒ keep_ratio 减半重试一次（reserve 沿用同值）。
     if est_tokens_after > context_window {
-        let halved_ratio = params.keep_ratio / 2.0;
-        let (cut2, kept2, n2) = compute_cut_seq(
-            &messages,
-            halved_ratio,
-            context_window,
-            params.min_keep_messages,
-        );
+        let halved = CompactParams {
+            keep_ratio: params.keep_ratio / 2.0,
+            ..*params
+        };
+        let (cut2, kept2, n2) = compute_cut_seq_params(&messages, context_window, &halved);
         if cut2 != cut_seq {
             cut_seq = cut2;
             kept_from_seq = kept2;
@@ -462,7 +526,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -502,7 +568,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -550,7 +618,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -572,7 +642,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
         )
@@ -608,7 +680,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
         )
@@ -655,7 +729,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -696,7 +772,9 @@ mod tests {
             keep_ratio: 0.5,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         // 超长摘要 + 小窗口 ⇒ 压缩后仍超窗。
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -750,7 +828,9 @@ mod tests {
             keep_ratio: 0.5,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -788,7 +868,9 @@ mod tests {
             keep_ratio: 0.5,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -825,7 +907,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -854,7 +938,9 @@ mod tests {
             keep_ratio: 0.25,
             max_summary_tokens: 4096,
             min_keep_messages: 0,
-        };
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+};
         // 8000 < 8000（阈值 0.8 × 10000）⇒ 不触发。
         assert!(!should_compact(7999, 10000, &params));
         // 8000 ≥ 8000 ⇒ 触发。
@@ -865,6 +951,73 @@ mod tests {
             ..params
         };
         assert!(!should_compact(99999, 10000, &off));
+    }
+
+    /// **#175 T2**：reserve 扣减触发线与保留预算。
+    #[test]
+    fn reserve_tokens_shift_trigger_and_budget() {
+        let base = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.25,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+        };
+        // 无 reserve：线 = 8000 / 预算 = 2500。
+        assert_eq!(base.trigger_line(10_000), 8000);
+        assert_eq!(base.keep_budget(10_000), 2500);
+        // reserve = 1000：线 = 7000 / 预算 = 1500。
+        let with_reserve = CompactParams {
+            reserve_tokens: 1000,
+            ..base.clone()
+        };
+        assert_eq!(with_reserve.trigger_line(10_000), 7000);
+        assert_eq!(with_reserve.keep_budget(10_000), 1500);
+        // 7999 < 7000+1000? 不对——判定基于 trigger_line：7999 ≥ 7000 ⇒ 触发。
+        assert!(should_compact(7999, 10_000, &with_reserve));
+        // reserve 吃光预算（> threshold×window）⇒ 线地板到 1（仍可触发，但一跑即压）。
+        let huge = CompactParams {
+            reserve_tokens: 20_000,
+            ..base
+        };
+        assert_eq!(huge.trigger_line(10_000), 1);
+    }
+
+    /// **#175 T2**：keepRecentTokens 为保留段 tokens 下限。
+    #[test]
+    fn keep_recent_tokens_floor_respects_message_bound() {
+        // 5 条消息各 ~10 token，窗口 100。
+        let msgs: Vec<MessageRecord> = (1..=5)
+            .map(|i| MessageRecord {
+                seq: i,
+                ts_ms: 0,
+                role: Role::User,
+                text: format!("消息内容{i}占位占位占位"),
+                blocks: Vec::new(),
+                is_tool_output: false,
+            })
+            .collect();
+        let params_floor = CompactParams {
+            threshold: 0.8,
+            keep_ratio: 0.05,
+            max_summary_tokens: 4096,
+            min_keep_messages: 0,
+            reserve_tokens: 0,
+            keep_recent_tokens: 50,
+        };
+        // keep_ratio 预算只有 5 token，但 keepRecent 下限 50 ⇒ 从末尾扩展至 ≥50
+        // （每条 ~18 token ⇒ 3 条即满足，54 ≥ 50）。
+        let (_, kept_from, n) = compute_cut_seq_params(&msgs, 100, &params_floor);
+        assert_eq!(n, 3, "keepRecent=50 ⇒ 恰好扩展到 3 条（54≥50）");
+        assert_eq!(kept_from, msgs.last().unwrap().seq - (n as u64) + 1);
+        // 全部消息 tokens < 下限 ⇒ 全保留（不凭空造消息）。
+        let params_all = CompactParams {
+            keep_recent_tokens: 5000,
+            ..params_floor
+        };
+        let (_, _, n_all) = compute_cut_seq_params(&msgs, 100, &params_all);
+        assert_eq!(n_all, 5, "消息总量 < keepRecent ⇒ 全保留");
     }
 
     #[test]

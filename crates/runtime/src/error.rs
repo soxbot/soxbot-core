@@ -181,6 +181,15 @@ pub enum ConfigKind {
         /// 合法值域。
         domain: String,
     },
+    /// `compact.*` 数值字段非法（负值/超界；#175 AC-5 fail-closed 定位到字段）。
+    CompactValueInvalid {
+        /// 字段路径（如 `compact.reserveTokens` / `compact.modelOverrides[0].threshold`）。
+        field: String,
+        /// 实际值。
+        got: String,
+        /// 合法值域说明。
+        domain: String,
+    },
     /// `net.search.provider` 未知。
     NetSearchProviderUnknown {
         /// provider 名。
@@ -488,6 +497,7 @@ impl ConfigKind {
             Self::NetMaxRetries { .. } => Key::RtCfgNetMaxRetries,
             Self::NetDenyDomainInvalid { .. } => Key::RtCfgNetDenyDomainInvalid,
             Self::ExposureValueUnknown { .. } => Key::RtCfgExposureValueUnknown,
+            Self::CompactValueInvalid { .. } => Key::RtCfgCompactValueInvalid,
             Self::NetSearchProviderUnknown { .. } => Key::RtCfgNetSearchProviderUnknown,
             Self::NetSearchSearxngNeedsBaseUrl => Key::RtCfgNetSearchSearxngNeedsBaseUrl,
             Self::NetSearchApiKeyRefInvalid { .. } => Key::RtCfgNetSearchApiKeyRefInvalid,
@@ -593,6 +603,9 @@ impl ConfigKind {
             Self::LangInvalid { raw, supported } => vec![raw.clone(), supported.clone()],
             Self::ExposureValueUnknown { key, value, domain } => {
                 vec![key.clone(), value.clone(), domain.clone()]
+            }
+            Self::CompactValueInvalid { field, got, domain } => {
+                vec![field.clone(), got.clone(), domain.clone()]
             }
             Self::NetMaxRetries { got } => vec![got.to_string()],
             Self::NetSearchProviderUnknown {

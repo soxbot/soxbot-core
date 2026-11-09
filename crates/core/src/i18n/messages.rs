@@ -2792,6 +2792,11 @@ catalog! { Key:
         en: "tools.exposure.{} value \"{}\" is unknown — valid: {}",
         ja: "tools.exposure.{} の値「{}」は不明——有効：{}"
     },
+    RtCfgCompactValueInvalid = {
+        zh: "{} 的值「{}」非法——合法：{}",
+        en: "{} value \"{}\" is invalid — valid: {}",
+        ja: "{} の値「{}」が不正——有効：{}"
+    },
     RtCfgNetSearchSearxngNeedsBaseUrl = {
         zh: "net.search.provider=searxng 必须配 net.search.baseUrl（实例地址）",
         en: "net.search.provider=searxng requires net.search.baseUrl (instance address)",

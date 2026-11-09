@@ -931,12 +931,7 @@ pub fn run_once_in_session(
     // 估算口径 = 装配后 history + goal（system prompt 在 run_once_with_prompt 内装配，
     // 此处用 history+goal 保守估算——system 通常数千 token，仅会使触发略早，安全）。
     let mut compact_cost = 0u64;
-    let compact_params = soxbot_core::agent::compact::CompactParams {
-        threshold: config.compact.compact_threshold,
-        keep_ratio: config.compact.compact_keep_ratio,
-        max_summary_tokens: config.compact.compact_max_summary_tokens,
-        min_keep_messages: config.compact.compact_min_keep_messages,
-    };
+    let compact_params = config.compact.params_for(&sel.provider, &sel.model);
     let est_texts: Vec<&str> = hist
         .iter()
         .map(|m| m.text_ref())
@@ -1084,12 +1079,7 @@ pub fn compact_now(
     store
         .get(session_id)
         .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionOpenFailed, &[&e.to_string()]))?;
-    let compact_params = soxbot_core::agent::compact::CompactParams {
-        threshold: config.compact.compact_threshold,
-        keep_ratio: config.compact.compact_keep_ratio,
-        max_summary_tokens: config.compact.compact_max_summary_tokens,
-        min_keep_messages: config.compact.compact_min_keep_messages,
-    };
+    let compact_params = config.compact.params_for(&sel.provider, &sel.model);
     let result = soxbot_core::agent::compact::compact(
         transport.as_ref(),
         &sel,
@@ -1171,14 +1161,16 @@ pub fn context_snapshot(
         .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunHistoryLoadFailed, &[&e.to_string()]))?;
     let est_texts: Vec<&str> = history.iter().map(|m| m.text_ref()).collect();
     let est_tokens = soxbot_core::provider::capability::estimate_tokens(&est_texts);
+    // #175 T2：取参走单一真源（热切换后按当前 sel 生效）。
+    let params = config.compact.params_for(&sel.provider, &sel.model);
     let last_compact = store
         .last_compact_info(session_id)
         .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunCompactMarkReadFailed, &[&e.to_string()]))?;
     Ok(ContextSnapshot {
         context_window: sel.caps.context_window,
         est_tokens,
-        threshold: config.compact.compact_threshold,
-        keep_ratio: config.compact.compact_keep_ratio,
+        threshold: params.threshold,
+        keep_ratio: params.keep_ratio,
         message_count: history.len(),
         last_compact,
     })
@@ -3310,7 +3302,7 @@ data: [DONE]\n\n";
                 "approval": { "mode": "ask" },
                 "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
                 "logging": { "level": "info", "dir": "~/.soxbot/logs" },
-                "compact": { "compactThreshold": 0.001 }
+                "compact": { "threshold": 0.001 }
             }"#,
         )
         .expect("低阈值配置");
@@ -3451,7 +3443,7 @@ data: [DONE]\n\n";
                 "approval": { "mode": "ask" },
                 "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
                 "logging": { "level": "info", "dir": "~/.soxbot/logs" },
-                "compact": { "compactThreshold": 0.001 }
+                "compact": { "threshold": 0.001 }
             }"#,
         )
         .expect("低阈值配置");
@@ -3578,7 +3570,7 @@ data: [DONE]\n\n";
                 "approval": { "mode": "ask" },
                 "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
                 "logging": { "level": "info", "dir": "~/.soxbot/logs" },
-                "compact": { "compactThreshold": 0.001 }
+                "compact": { "threshold": 0.001 }
             }"#,
         )
         .expect("配置");
