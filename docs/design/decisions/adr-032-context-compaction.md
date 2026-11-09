@@ -233,14 +233,17 @@ v1 固定参数（OQ-3 默认值）升级为可配置，键面与匹配语义：
 
 - **新增键**（`compact` 段，键表与校验矩阵见 [`docs/schema/config/compact.md`](../../schema/config/compact.md)）：
   `reserveTokens`（触发线/保留预算统一扣减，对齐 pi 语义）、`keepRecentTokens`（保留段 tokens 下限）、
-  `modelOverrides[]`（按 provider/model 覆盖）。
+  `modelOverrides[]`（按 provider/model 覆盖）、`branchSummary`（摘要生成独立参数，T3）。
 - **取参单一真源**：`CompactConfig::params_for(provider, model)` → core `CompactParams`；
   三处取参点（run 边界自动压缩 / `/compact` 手动 / `context_snapshot`）统一走它，
   热切换模型即时生效。**零配置缺省 = v1 行为逐字节一致**（AC-3）。
 - **覆盖匹配**：双精确 > 仅 provider 精确 > provider 通配；同 rank 撞号后条胜出
   （条目级整体替换，不做字段级合并）。
 - **fail-closed**：数值域越界/负值在 `Config::validate` 拒且错误文案定位字段路径（AC-5）；
-  覆盖条目 provider/model 双缺省拒（无效果配置）。
+  覆盖条目 provider/model 双缺省拒（无效果配置）；`branchSummary.thinking` 非法档位拒。
+- **AC-4 参数来源**：journal `Compact` 行型不动；压缩落盘后旁路追加 `compact.params`
+  Event 行（provider/model/参数面/`source: auto|manual`）——诊断可追溯本次压缩用的
+  参数与来源。
 
 ## 附录 A：压缩 prompt 模板（n1）
 

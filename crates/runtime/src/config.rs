@@ -179,6 +179,10 @@ pub struct CompactConfig {
     /// [`CompactConfig::params_for`]；缺省 = 空，AC-3 零配置零变化）。
     #[serde(default)]
     pub model_overrides: Vec<CompactModelOverride>,
+    /// **#175 T3**：摘要生成请求独立参数（对齐 pi `branchSummary`：摘要过程与
+    /// 会话参数解耦；缺省全 `None` ⇒ 落回主参数，AC-3）。
+    #[serde(default)]
+    pub branch_summary: BranchSummaryConfig,
 }
 
 fn compact_default_threshold() -> f64 {
@@ -201,6 +205,7 @@ impl Default for CompactConfig {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             model_overrides: Vec::new(),
+            branch_summary: BranchSummaryConfig::default(),
         }
     }
 }
@@ -220,6 +225,17 @@ impl CompactConfig {
             min_keep_messages: self.min_keep_messages,
             reserve_tokens: self.reserve_tokens.max(0) as u64,
             keep_recent_tokens: self.keep_recent_tokens.max(0) as u64,
+            summary: soxbot_core::agent::compact::SummaryParams {
+                max_summary_tokens: self.branch_summary.max_summary_tokens,
+                thinking: self
+                    .branch_summary
+                    .thinking
+                    .as_deref()
+                    .map(|t| soxbot_core::provider::thinking::ThinkingLevel::parse(t))
+                    .transpose()
+                    .ok()
+                    .flatten(),
+            },
         };
         let mut best: Option<(u8, &CompactModelOverride)> = None;
         for ov in &self.model_overrides {
@@ -255,6 +271,7 @@ impl CompactConfig {
             keep_recent_tokens: ov
                 .keep_recent_tokens
                 .map_or(base.keep_recent_tokens, |v| v.max(0) as u64),
+            summary: base.summary,
         }
     }
 }
@@ -294,6 +311,23 @@ pub struct CompactModelOverride {
 
 fn images_default_auto_resize() -> bool {
     true
+}
+
+/// **#175 T3**：摘要生成请求独立参数（`compact.branchSummary`）。
+///
+/// 语义对齐 pi `branchSummary`：摘要过程与触发/切割参数解耦——摘要正文进会话
+/// 历史，思考不落盘；独立 `maxSummaryTokens` / `thinking` 可单独配。缺省全
+/// `None` ⇒ 落回主参数（AC-3 零配置零变化）。
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchSummaryConfig {
+    /// 摘要请求 `max_tokens` 上限（`None` = 落回 `compact.maxSummaryTokens`）。
+    #[serde(default)]
+    pub max_summary_tokens: Option<u64>,
+    /// 摘要请求思考档位（`None` = `off`；值域同 `defaultThinkingLevel`）。
+    /// 非法值 fail-closed（validate 拒，AC-5）。
+    #[serde(default)]
+    pub thinking: Option<String>,
 }
 
 /// 审批模式（§4.12；ADR-027 起三态）。
@@ -514,6 +548,16 @@ impl Config {
                     }
                     Ok(())
                 };
+            if let Some(t) = &self.compact.branch_summary.thinking {
+                if soxbot_core::provider::thinking::ThinkingLevel::parse(t).is_err() {
+                    return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                        field: "compact.branchSummary.thinking".to_string(),
+                        got: t.clone(),
+                        domain: soxbot_core::provider::thinking::THINKING_LEVELS
+                            .join(" | "),
+                    }));
+                }
+            }
             check_i64("compact.reserveTokens", self.compact.reserve_tokens)?;
             check_i64("compact.keepRecentTokens", self.compact.keep_recent_tokens)?;
             check_ratio("compact.threshold", self.compact.threshold)?;
@@ -945,6 +989,79 @@ mod tests {
         assert!(
             (c2.compact.params_for("a", "m").threshold - 0.7).abs() < f64::EPSILON,
             "同 rank 后条胜出"
+        );
+    }
+
+    /// **#175 T3（AC-2）**：热切换后按当前模型取参（modelOverrides 命中目标模型）。
+    #[test]
+    fn params_for_follows_hot_switched_selection() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"reserveTokens\": 100, \"modelOverrides\": [\
+             {\"provider\": \"jingyuan\", \"model\": \"glm-5.3\", \"reserveTokens\": 4096}]}, \
+             \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("合法配置必须通过");
+        // 热切换基建（#112 P2）语义：当前 sel 是谁就按谁取参——模拟切换前后。
+        let before = c.compact.params_for("mock", "m1");
+        assert_eq!(before.reserve_tokens, 100, "切换前：未命中覆盖 ⇒ 基础段");
+        let after = c.compact.params_for("jingyuan", "glm-5.3");
+        assert_eq!(after.reserve_tokens, 4096, "切换后：覆盖命中目标模型");
+    }
+
+    /// **#175 T3**：branchSummary 摘要独立参数投影（None 落回主参数；有值生效）。
+    #[test]
+    fn branch_summary_projection() {
+        // ① 缺省：全 None ⇒ 落回主参数（AC-3）。
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置必须可用");
+        let p = c.compact.params_for("mock", "m1");
+        assert_eq!(p.summary.max_summary_tokens, None);
+        assert_eq!(p.summary.thinking, None);
+        // ② 显式配置：maxSummaryTokens + thinking 生效。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"branchSummary\": {\"maxSummaryTokens\": 8192, \
+             \"thinking\": \"low\"}}, \"logging\":",
+        );
+        let c2 = Config::from_json_validated(&json).expect("合法配置必须通过");
+        let p2 = c2.compact.params_for("mock", "m1");
+        assert_eq!(p2.summary.max_summary_tokens, Some(8192));
+        assert_eq!(
+            p2.summary.thinking,
+            Some(soxbot_core::provider::thinking::ThinkingLevel::Low)
+        );
+        // ③ modelOverrides 命中不改摘要参数（条目级替换不含 summary 维度）。
+        let json3 = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"branchSummary\": {\"thinking\": \"low\"}, \
+             \"modelOverrides\": [{\"provider\": \"mock\", \"threshold\": 0.5}]}, \
+             \"logging\":",
+        );
+        let c3 = Config::from_json_validated(&json3).expect("合法配置必须通过");
+        let p3 = c3.compact.params_for("mock", "m1");
+        assert!((p3.threshold - 0.5).abs() < f64::EPSILON);
+        assert_eq!(
+            p3.summary.thinking,
+            Some(soxbot_core::provider::thinking::ThinkingLevel::Low),
+            "覆盖命中不影响摘要参数"
+        );
+    }
+
+    /// **#175 T3（AC-5）**：branchSummary.thinking 非法档位 fail-closed。
+    #[test]
+    fn branch_summary_thinking_fail_closed() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"branchSummary\": {\"thinking\": \"ultra\"}}, \"logging\":",
+        );
+        let e = Config::from_json(&json)
+            .expect("解析应成功（校验在 validate）")
+            .validate()
+            .expect_err("非法思考档位必须拒");
+        assert!(
+            e.to_string().contains("compact.branchSummary.thinking"),
+            "{}",
+            e
         );
     }
 

@@ -40,6 +40,22 @@ pub struct CompactParams {
     /// 语义与 pi `keepRecentTokens` 对齐：保留段至少装这么多 tokens 的最近消息
     /// （受消息总条数自然上界，不凭空造消息）。
     pub keep_recent_tokens: u64,
+    /// **#175 T3**：摘要生成请求独立参数（对齐 pi `branchSummary`：摘要过程与
+    /// 会话参数解耦）。`None` 字段落回主参数对应值；缺省结构体（全 `None`）
+    /// ⇒ 行为与 #175 之前逐字节一致。
+    pub summary: SummaryParams,
+}
+
+/// **#175 T3**：摘要生成请求独立参数（`branchSummary` 投影）。
+///
+/// `None` = 落回 [`CompactParams`] 主参数对应值。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SummaryParams {
+    /// 摘要请求的 `max_tokens` 上限（`None` = 落回 `max_summary_tokens`）。
+    pub max_summary_tokens: Option<u64>,
+    /// 摘要请求思考档位（`None` = `Off`——与 #175 之前一致；摘要正文进会话
+    /// 历史，思考不落盘，高成本档位仅作摘要质量换取）。
+    pub thinking: Option<ThinkingLevel>,
 }
 
 impl CompactParams {
@@ -155,6 +171,7 @@ pub fn compute_cut_seq(
         min_keep_messages,
         reserve_tokens: 0,
         keep_recent_tokens: 0,
+        summary: SummaryParams::default(),
     };
     compute_cut_seq_params(messages, context_window, &params)
 }
@@ -301,6 +318,7 @@ pub fn compact(
         sel,
         &history_text,
         params.max_summary_tokens,
+        &params.summary,
         cancel,
     )?;
 
@@ -340,6 +358,7 @@ pub fn compact(
                 sel,
                 &history_text2,
                 params.max_summary_tokens,
+                &params.summary,
                 cancel,
             )?;
             let kept_texts2: Vec<&str> = messages
@@ -393,6 +412,7 @@ fn send_summarize(
     sel: &SelectedModel,
     history_text: &str,
     max_tokens: u64,
+    summary_params: &SummaryParams,
     cancel: &AtomicBool,
 ) -> Result<(String, u64), CompactError> {
     let prompt = compact_prompt(history_text);
@@ -402,8 +422,8 @@ fn send_summarize(
             ChatMessage::new(Role::User, prompt),
         ],
         tools: Vec::new(),
-        max_output_tokens: max_tokens,
-        thinking: ThinkingLevel::Off,
+        max_output_tokens: summary_params.max_summary_tokens.unwrap_or(max_tokens),
+        thinking: summary_params.thinking.unwrap_or(ThinkingLevel::Off),
     };
     let stream = transport
         .stream(sel, &request, false)
@@ -528,6 +548,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -570,6 +591,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -620,6 +642,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -644,6 +667,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
@@ -682,6 +706,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
@@ -731,6 +756,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -774,6 +800,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         // 超长摘要 + 小窗口 ⇒ 压缩后仍超窗。
         let result = compact(
@@ -830,6 +857,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -870,6 +898,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -909,6 +938,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -940,6 +970,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
 };
         // 8000 < 8000（阈值 0.8 × 10000）⇒ 不触发。
         assert!(!should_compact(7999, 10000, &params));
@@ -963,6 +994,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
+            summary: SummaryParams::default(),
         };
         // 无 reserve：线 = 8000 / 预算 = 2500。
         assert_eq!(base.trigger_line(10_000), 8000);
@@ -1005,6 +1037,7 @@ mod tests {
             min_keep_messages: 0,
             reserve_tokens: 0,
             keep_recent_tokens: 50,
+            summary: SummaryParams::default(),
         };
         // keep_ratio 预算只有 5 token，但 keepRecent 下限 50 ⇒ 从末尾扩展至 ≥50
         // （每条 ~18 token ⇒ 3 条即满足，54 ≥ 50）。

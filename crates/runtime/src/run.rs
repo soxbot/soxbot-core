@@ -966,6 +966,14 @@ pub fn run_once_in_session(
                 ) {
                     warn_line(Key::RtRunCompactMarkWriteFailed, lang, &[&e.to_string()]);
                 }
+                // #175 T3（AC-4）：参数来源旁路 Event（journal Compact 行型不动）。
+                if let Err(e) = store.append_event(
+                    session_id,
+                    "compact.params",
+                    compact_params_event_payload(&sel.provider, &sel.model, &compact_params, "auto"),
+                ) {
+                    warn_line(Key::RtRunCompactMarkWriteFailed, lang, &[&e.to_string()]);
+                }
                 compact_cost = result.compact_cost_tokens;
                 // 派发事件（Run 边界、run_with_history 调用前）。
                 on_event(&soxbot_core::agent::RunEvent::Compacted {
@@ -1103,7 +1111,40 @@ pub fn compact_now(
     ) {
         return Err(rtzh(soxbot_core::i18n::Key::RtRunCompactMarkPersistFailed, &[&e.to_string()]));
     }
+    // #175 T3（AC-4）：参数来源旁路 Event（手动压缩来源 = "manual"）。
+    store
+        .append_event(
+            session_id,
+            "compact.params",
+            compact_params_event_payload(&sel.provider, &sel.model, &compact_params, "manual"),
+        )
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunCompactMarkPersistFailed, &[&e.to_string()]))?;
     Ok(result)
+}
+
+
+/// **#175 T3（AC-4）**：Compact 标记旁路的参数来源 Event payload。
+///
+/// journal `Compact` 行型保持 v3 不动（免迁移）；参数面以 `compact.params` Event
+/// 行旁路落盘——`/context` 与诊断可从 journal 追溯「这次压缩用的是哪套参数、
+/// 覆盖命中哪条、来源是自动触发还是手动」。
+fn compact_params_event_payload(
+    provider: &str,
+    model: &str,
+    params: &soxbot_core::agent::compact::CompactParams,
+    source: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "provider": provider,
+        "model": model,
+        "threshold": params.threshold,
+        "keepRatio": params.keep_ratio,
+        "reserveTokens": params.reserve_tokens,
+        "keepRecentTokens": params.keep_recent_tokens,
+        "maxSummaryTokens": params.summary.max_summary_tokens,
+        "summaryThinking": params.summary.thinking.map(|t| t.as_str()),
+        "source": source,
+    })
 }
 
 /// **ADR-032 M3**：上下文窗口使用快照（`/context` 显示用）。
@@ -3341,6 +3382,15 @@ data: [DONE]\n\n";
         let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
             .expect("journal 在盘");
         assert!(raw.contains("\"type\":\"compact\""), "Compact 标记落盘");
+        // #175 T3（AC-4）：参数来源旁路 Event 落盘（source=auto + 参数面齐备）。
+        assert!(
+            raw.contains("\"kind\":\"compact.params\""),
+            "compact.params Event 落盘"
+        );
+        assert!(
+            raw.contains("\"source\":\"auto\"") && raw.contains("\"provider\":\"mock\""),
+            "Event 载荷含来源与 provider"
+        );
         server.join().expect("mock");
         std::fs::remove_dir_all(&root).ok();
     }
