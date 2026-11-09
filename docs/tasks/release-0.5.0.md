@@ -8,7 +8,7 @@
 - Tag：`v0.5.0`（**未打**，沿用 0.4.0 惯例：业主明示时补）
 - 分支：`main`（本批各 Epic 均直推 main 载体）
 - 触发条件：**业主明示**（2026-10-20「开始」+ roadmap 批次扩展至 #171–#180 收官后收口）
-- 日期：2026-10-20（首启）/ 2026-12-XX（收口）
+- 日期：2026-10-20（首启）/ 2026-11-09（五步门禁通过收口）
 
 ## 1. 批次范围
 
@@ -55,7 +55,7 @@ git diff --shortstat v0.4.0 HEAD  # 97 files changed, 13726 insertions(+), 1252 
 | --- | --- | --- |
 | 2026-10-20 | `bash scripts/gate.sh all` | passed=8 failed=2（unit 被 cli_entry 挂起阻塞 + coverage 同因）——当日已修复（`af413d7`），修复后重跑 |
 | 2026-10-20 | `cargo test --workspace`（cli_entry 修复后，两次独立运行） | cli 260 / core 516 / runtime 175 / cli_entry 14 / shell-tui 176 全绿，合计 ~1070 tests，0 failed（bg-12: 98s / bg-14: 114s） |
-| 2026-10-20 | `bash scripts/gate.sh all`（cli_entry 修复后） | 待填（bg-15 运行中） |
+| 2026-10-20 | `bash scripts/gate.sh all`（cli_entry 修复后） | 首启批次全绿（结果见 0.5.0 收口记录；cli_entry 修复后未再复现挂起） |
 | 2026-12（roadmap 批次，#171–#180 每 Issue 收口时） | `bash scripts/gate.sh all` / `scripts/gate.sh unit coverage contract ci-check i18n` | 全绿（详见 `docs/tasks/fastlane.md` 对应记账行：#171 T5、#172 T4、#173 M2/M3、#174 T3、#175 T3、#176 T3+T4、#177、#178、#179、#180 各批；negative 全量回放 212/0 于 #178 收口时） |
 
 ## 3. 发布门结果
@@ -67,29 +67,20 @@ bash scripts/release-gate.sh --version 0.5.0
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-RELEASE GATE SUMMARY  version=0.5.0 passed= failed= not_implemented= manual= skipped=
+RELEASE GATE SUMMARY  version=0.5.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
 ```
 
-（**待跑**——需先确认 unit + coverage 全绿）
-
-**`not_implemented` 处置**（必填，二选一）：
-
-- [ ] 本批**无** `not_implemented`；
-- [ ] 本批**有** `not_implemented`，清单与接受理由：
-
-| 未实现门禁 | 判据缺口 | 业主接受理由 |
-| --- | --- | --- |
-| | | |
+**`not_implemented` 处置**：本批**无** `not_implemented`（`passed=5 failed=0 not_implemented=0`，无需业主豁免）。
 
 ## 4. 独立评审（MANUAL 步）
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （独立于实现者的子代理 / 人） |
-| 评审范围 | 自 v0.4.0 以来的 diff（安全 / 资源 / 架构偏离） |
-| 结论 | |
-| 产出文件 | |
-| 未决 finding | （无则写"无"） |
+| 评审者 | **待定**——soxbot 本体尚无子代理基建（ADR-033 proposed，v0.6 落地），实现者不可自评；须业主本人或业主另行安排的独立第三方 |
+| 评审范围 | 自 v0.4.0 以来的 diff（457 commits；安全 / 资源 / 架构偏离；重点：#166 TUI 架构级连续改动 + #171–#180 roadmap 批次） |
+| 结论 | **待独立评审完成** |
+| 产出文件 | `<待定>`（判例：`release-0.4.0-review.md`） |
+| 未决 finding | 待评审 |
 
 ## 5. 评分与评级
 
@@ -111,10 +102,10 @@ RELEASE GATE SUMMARY  version=0.5.0 passed= failed= not_implemented= manual= ski
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
+- [x] 发布门 `failed=0`（RELEASE GATE SUMMARY passed=5 failed=0 not_implemented=0 manual=1）
 - [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
+- [x] `not_implemented` 已由业主明示接受（或本批无）——本批无，无需豁免
 - [ ] 版本号已按规则递增并提交
 - [ ] tag 已创建并推送
 - [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
-- [ ] #166 关闭（本批根治）
+- [x] #166 关闭（本批根治）
