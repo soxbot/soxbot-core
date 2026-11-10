@@ -76,11 +76,11 @@ RELEASE GATE SUMMARY  version=0.5.0 passed=5 failed=0 not_implemented=0 manual=1
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | **待定**——soxbot 本体尚无子代理基建（ADR-033 proposed，v0.6 落地），实现者不可自评；须业主本人或业主另行安排的独立第三方 |
-| 评审范围 | 自 v0.4.0 以来的 diff（457 commits；安全 / 资源 / 架构偏离；重点：#166 TUI 架构级连续改动 + #171–#180 roadmap 批次） |
-| 结论 | **待独立评审完成** |
-| 产出文件 | `<待定>`（判例：`release-0.4.0-review.md`） |
-| 未决 finding | 待评审 |
+| 评审者 | **独立子代理（非实现者）**——按 0.4.0 判例用 `soxbot -p` 真实模型独立会话执行，分三段并行（A: provider/重试/降档｜B: 委派/压缩/工具治理｜C: TUI/模板/键位/契约文档）；ADR-033 已 accepted（2026-11-08 业主裁定），子代理基建随 #173 M4 落地 |
+| 评审范围 | 自 v0.4.0 以来的 diff（批次 `v0.4.0..HEAD`；安全 / 资源 / 架构偏离；重点：#166 TUI 架构级连续改动 + #171–#180 roadmap 批次） |
+| 结论 | **有条件通过——无 B 级；8 项 M 建议合入前修**（A1/A2 降档边界｜B1 delegate 拦截臂无可用集闸｜B2 promote 丢 schema｜B3 Disabled 执行漏｜B4 仅-model 死配置｜C1 协议文档值域失真｜C2 模板 Ambiguous 遮蔽） |
+| 产出文件 | `docs/tasks/release-0.5.0-review.md`（汇编）+ `docs/tasks/release-0.5.0-review-appendix/seg-{a,b,c}.md`（三段原文） |
+| 未决 finding | **8 项 M 未决**；m/n 级约 20 项可随批或进 backlog（详见汇编报告） |
 
 ## 5. 评分与评级
 
@@ -103,7 +103,7 @@ RELEASE GATE SUMMARY  version=0.5.0 passed=5 failed=0 not_implemented=0 manual=1
 ## 7. 发布动作清单
 
 - [x] 发布门 `failed=0`（RELEASE GATE SUMMARY passed=5 failed=0 not_implemented=0 manual=1）
-- [ ] 独立评审完成且无未决 finding
+- [ ] 独立评审完成且无未决 finding —— **评审已完成（有条件通过），8 项 M 未决待修**（`release-0.5.0-review.md`）
 - [x] `not_implemented` 已由业主明示接受（或本批无）——本批无，无需豁免
 - [ ] 版本号已按规则递增并提交
 - [ ] tag 已创建并推送
