@@ -873,6 +873,11 @@ catalog! { Key:
         en: "top level must be an object",
         ja: "トップレベルはオブジェクトである必要があります"
     },
+    KbReasonBindingsNotObject = {
+        zh: "`bindings` 字段须为对象（键=键位串，值=动作名）",
+        en: "`bindings` must be an object (key = key chord, value = action name)",
+        ja: "`bindings` はオブジェクトである必要があります（キー=キー組み合わせ、値=アクション名）"
+    },
     KbReasonEntryNotObject = {
         zh: "绑定「{}」须为字符串（动作名）",
         en: "binding \"{}\" must be a string (action name)",

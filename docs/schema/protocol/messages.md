@@ -120,7 +120,7 @@
 **H→C**，事件流。[`RunSteer`](#runsteer)/[`RunFollowUp`](#runfollowup)/[`QueueClear`](#queueclear) 的回执：`steer_depth`/`follow_up_depth` 为**机器判定真值**；`action`（`steer|follow_up|clear`）仅诊断可读。**daemon 可用**。
 
 ### StateSnapshot {#statesnapshot}
-**H→C(resp)**。[`GetState`](#getstate) 应答：`session_status ∈ {active, archived}`（未知值按 `active` 处理）；`last_run_state ∈ {running, succeeded, failed, cancelled, interrupted}`（无 run ⇒ 空串）；两臂深度；`updated_at_ms` Unix 毫秒。**daemon 可用**。
+**H→C(resp)**。[`GetState`](#getstate) 应答：`session_status ∈ {active, archived}`（未知值按 `active` 处理）；`last_run_state ∈ {queued, running, completed, cancelled, failed, interrupted}`（无 run ⇒ 空串；值域真源 = `RunState::as_str`——评审 M-C1 勘误，旧文 `succeeded` 系笔误）。两臂深度；`updated_at_ms` Unix 毫秒。**daemon 可用**。
 
 ### MessagePage {#messagepage}
 **H→C(resp)**。[`GetMessages`](#getmessages) 应答：`messages` 按 journal seq 升序；`next_cursor` = 本页末条 seq（空页 ⇒ 与 `after_seq` 相同）；`has_more=false` ⇒ 拉取完成。`JournalMessage.role ∈ {user, assistant, tool, system}`。**daemon 可用**。

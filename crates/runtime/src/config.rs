@@ -245,15 +245,20 @@ impl CompactConfig {
         };
         let mut best: Option<(u8, &CompactModelOverride)> = None;
         for ov in &self.model_overrides {
-            let rank = match (
-                ov.provider.as_deref() == Some(provider),
-                ov.provider.as_deref() == Some("*"),
-                ov.model.as_deref() == Some(model),
-            ) {
-                (true, _, true) => 3, // provider+model 双精确
-                (true, _, _) => 2,    // 仅 provider 精确（model 通配或缺省）
-                (_, true, _) => 1,    // provider 通配
-                _ => 0,               // 未命中
+            // 评审 M-B4：仅-model 条目（provider 缺省/未设）原 rank=0 永不命中 = 死配置。
+            // 修正后语义：model 精确 > model 通配；同维 provider 精确 > provider 通配。
+            // rank：4 双精确 > 3 provider 精确+model 精确条目碰撞位 > 2 仅 provider 精确
+            // > 1 通配（provider=* 或双缺省维度）。此处按「最具体者胜、后条平级胜出」。
+            let prov_exact = ov.provider.as_deref() == Some(provider);
+            let prov_wild = ov.provider.as_deref() == Some("*") || ov.provider.is_none();
+            let model_exact = ov.model.as_deref() == Some(model);
+            let model_wild = ov.model.is_none();
+            let rank: u8 = match (prov_exact, prov_wild, model_exact, model_wild) {
+                (true, _, true, _) => 4, // provider+model 双精确
+                (true, _, _, true) => 2, // provider 精确 + model 通配
+                (_, true, true, _) => 2, // provider 通配 + model 精确（仅-model 条目在此真实命中）
+                (_, true, _, true) => 1, // 双通配
+                _ => 0,                  // provider 精确但 model 不匹配（未命中）
             };
             if rank > 0 && best.map_or(true, |(r, _)| rank >= r) {
                 best = Some((rank, ov));
@@ -976,12 +981,13 @@ mod tests {
         let p = cc.params_for("jingyuan", "glm-5.3");
         assert_eq!(p.reserve_tokens, 300);
         assert!((p.threshold - 0.8).abs() < f64::EPSILON);
-        // 仅 provider 精确（rank 2）——第三条对 "other-model" 同为 rank 2 且后写
-        // ⇒ 条目级后条胜出：reserve 300、threshold 落回基础 0.8（第三条未设）。
-        // 语义：覆盖条目**整体替换**，不做字段级合并（撞号时最后一条说了算）。
+        // 仅 provider 精确（rank 2）——第三条 model 精确不匹配 "other-model" ⇒ 未命中
+        //（评审 M-B4 修正：provider 精确但 model 不匹配的条目不再命中）。
+        // 命中条目2 ⇒ threshold 0.9、reserve 落回基础 100。
+        // 语义：覆盖条目**整体替换**，不做字段级合并。
         let p = cc.params_for("jingyuan", "other-model");
-        assert!((p.threshold - 0.8).abs() < f64::EPSILON, "同 rank 后条整体胜出");
-        assert_eq!(p.reserve_tokens, 300);
+        assert!((p.threshold - 0.9).abs() < f64::EPSILON, "命中条目2（provider 精确）");
+        assert_eq!(p.reserve_tokens, 100, "条目3 model 不匹配未命中 ⇒ reserve 落基础");
         // provider 通配（rank 1）⇒ threshold 0.7。
         let p = cc.params_for("other-provider", "glm-5.3");
         assert!((p.threshold - 0.7).abs() < f64::EPSILON);
@@ -997,6 +1003,22 @@ mod tests {
             (c2.compact.params_for("a", "m").threshold - 0.7).abs() < f64::EPSILON,
             "同 rank 后条胜出"
         );
+    }
+
+    /// **评审 M-B4**：仅-model 覆盖条目（provider 缺省）真实命中——原实现 rank=0
+    /// 永不匹配 = 死配置。修正后 model 精确 > model 通配（provider 通配维度内）。
+    #[test]
+    fn params_for_model_only_override_hits() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"compact\": {\"modelOverrides\": [\
+             {\"model\": \"glm-5.3\", \"reserveTokens\": 500}]}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("合法配置必须通过");
+        let p = c.compact.params_for("jingyuan", "glm-5.3");
+        assert_eq!(p.reserve_tokens, 500, "仅-model 条目必须真实命中");
+        let p = c.compact.params_for("jingyuan", "other-model");
+        assert_eq!(p.reserve_tokens, 0, "model 不匹配 ⇒ 未命中");
     }
 
     /// **#175 T3（AC-2）**：热切换后按当前模型取参（modelOverrides 命中目标模型）。

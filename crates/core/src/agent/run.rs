@@ -208,6 +208,8 @@ impl<'a> AgentLoop<'a> {
         let mut last_retry_reason: Option<String> = None;
         let mut risk_notes: Vec<String> = Vec::new();
         // #152 AC-11b：本轮是否收到过推理增量（区分「仅推理无正文」与普通截断）。
+        // 0.5.0 评审 A1：**逐轮重置**（旧实现 run 级不清零 ⇒ 早期工具轮收过推理增量后，
+        // 后续某轮零载荷 length 截断被误判「仅推理」而触发无效降档链）。
         let mut saw_reasoning = false;
         // B3（#180）：思考档位的**运行时当前值**（仅推理截断 ⇒ 逐级降档重发；
         // 初值 = `self.thinking`，降档只影响后续请求，不回写配置）。
@@ -286,6 +288,10 @@ impl<'a> AgentLoop<'a> {
             if !is_retry_pass {
                 rounds += 1;
                 attempt = 0;
+            }
+            // 0.5.0 评审 A1：推理增量标记随「新请求」重置（重试/降档属同一逻辑请求，保留）。
+            if !is_retry_pass {
+                saw_reasoning = false;
             }
             if rounds > self.max_tool_rounds {
                 // RunOutcome::Failed(String) 是 64 处构造点的双面结构（契约①恒 zh + TUI），
@@ -400,6 +406,13 @@ impl<'a> AgentLoop<'a> {
                     .iter()
                     .any(|d| d.name == crate::agent::advisor::ADVISOR_TOOL_NAME)
             });
+            // 0.5.0 评审 B1/B9：**拦截臂统一可用集闸**——`delegate` / `tool_search` 与
+            // advisor 同源判定（`active_tool_defs` 过滤后是否存活）。未过过滤
+            // （角色裁减 / `-xt <tool>` / `Disabled` 档）⇒ 不命中拦截臂，落 registry
+            // fail-loud「未知工具」，不得盲调绕过策略真实派生子 agent 或检索索引。
+            let in_active_set = |name: &str| request.tools.iter().any(|d| d.name == name);
+            let delegate_active = in_active_set(crate::agent::delegate::DELEGATE_TOOL_NAME);
+            let tool_search_active = in_active_set("tool_search");
             // #152 §6.5 T3：重试子环——send 失败与流中途错误共同汇入；可重试分类
             // （`is_retryable`）+ 「本轮零有效载荷」前提 + 退避 1s/2s/4s（≤3 次，
             // 合计 ≤7s）；每次重试必发 `Retrying`（禁止静默，AC-6）。
@@ -597,6 +610,14 @@ impl<'a> AgentLoop<'a> {
                     // 有下一档 ⇒ 派发 ThinkingDegraded（禁止静默，ADR-018）+ 重发同请求
                     // （rounds 不递增、历史未消费 ⇒ 零副作用）；已至 Off ⇒ 维持诚实失败。
                     Some("length") if round_text.is_empty() && saw_reasoning => {
+                        // 0.5.0 评审 A2：模型不支持推理（`plan.use_reasoning == false`）时请求
+                        // 恒为 Off ⇒ 降档只改运行时变量、重发结果完全相同（快循环空转）。
+                        // 该前提下直接落诚实失败，不进降档链。
+                        if !plan.use_reasoning {
+                            RunOutcome::Failed(
+                                Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string(),
+                            )
+                        } else {
                         match thinking_now.downgrade() {
                             Some(next) => {
                                 degrade_total += 1;
@@ -622,6 +643,7 @@ impl<'a> AgentLoop<'a> {
                             None => RunOutcome::Failed(
                                 Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string(),
                             ),
+                        }
                         }
                     }
                     Some("length") => {
@@ -683,6 +705,7 @@ impl<'a> AgentLoop<'a> {
                 // #173 M4（AC-5）：delegate 拦截（advisor 同构 D1①；不进 registry::execute）。
                 // fail-closed：Err ⇒ 错误文本入 tool_result（模型可换方案），不炸主会话（AC-6）。
                 if call.name == crate::agent::delegate::DELEGATE_TOOL_NAME
+                    && delegate_active
                     && let Some(exec) = self.delegate_executor
                 {
                     let started_at = std::time::Instant::now();
@@ -720,7 +743,7 @@ impl<'a> AgentLoop<'a> {
                 let started_at = std::time::Instant::now();
                 // #174：tool_search 拦截（虚拟工具——检索 deferred 索引 + promote 注入；
                 // 需 mutate Registry ⇒ 不走 `execute(&self)`，在分发位直调）。
-                let result = if call.name == "tool_search" {
+                let result = if call.name == "tool_search" && tool_search_active {
                     let query = args
                         .get("query")
                         .and_then(|v| v.as_str())
@@ -4123,7 +4146,10 @@ mod tests {
             ),
         ]);
         let (_d, sandbox) = fixture();
-        let model = sel();
+        // 0.5.0 评审 A2 后语义：降档链前提 = `plan.use_reasoning`（模型须支持推理）。
+        // 测试模型须 `reasoning: true`——否则 A2 臂直接诚实失败，链不进。
+        let mut model = sel();
+        model.caps.reasoning = true;
         let registry = Registry::build();
         let cfg = BashConfig::default();
         let mut loop_ = AgentLoop::new(
@@ -4170,7 +4196,9 @@ mod tests {
             (0..5).map(|_| format!("{reasoning}{}", sse_done("length"))).collect(),
         );
         let (_d, sandbox) = fixture();
-        let model = sel();
+        // 同 AC-1：降档链前提 = 模型支持推理（评审 A2 语义）。
+        let mut model = sel();
+        model.caps.reasoning = true;
         let registry = Registry::build();
         let cfg = BashConfig::default();
         let mut loop_ = AgentLoop::new(
@@ -4260,7 +4288,9 @@ mod tests {
             ),
         ]);
         let (_d, sandbox) = fixture();
-        let model = sel();
+        // 同 AC-1：降档链前提 = 模型支持推理（评审 A2 语义）。
+        let mut model = sel();
+        model.caps.reasoning = true;
         let registry = Registry::build();
         let cfg = BashConfig::default();
         let mut loop_ = AgentLoop::new(

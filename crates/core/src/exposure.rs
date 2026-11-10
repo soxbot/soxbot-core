@@ -93,10 +93,13 @@ impl ExposureConfig {
 }
 
 /// 工具定义的最小投影（检索索引行——不持执行面）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeferredEntry {
     pub name: String,
     pub description: String,
+    /// #174-B2（评审修复）：保留入参 schema——promote 回注时不再丢（回注空对象会导致
+    /// 模型侧无法构造合法调用参数）。
+    pub parameters_schema: serde_json::Value,
 }
 
 /// 按 exposure 档位切分工具定义集（组装器/Registry 共用的**纯函数**）。
@@ -115,6 +118,7 @@ pub fn split_defs(
             Exposure::Deferred => index.push(DeferredEntry {
                 name: d.name.clone(),
                 description: d.description.clone(),
+                parameters_schema: d.parameters_schema.clone(),
             }),
             Exposure::Disabled => {}
         }
@@ -212,8 +216,16 @@ mod tests {
     #[test]
     fn tc_ac2_1_search_hit_and_miss() {
         let index = vec![
-            DeferredEntry { name: "big_tool".into(), description: "Search the web deeply".into() },
-            DeferredEntry { name: "other".into(), description: "Unrelated".into() },
+            DeferredEntry {
+                name: "big_tool".into(),
+                description: "Search the web deeply".into(),
+                parameters_schema: serde_json::json!({ "type": "object" }),
+            },
+            DeferredEntry {
+                name: "other".into(),
+                description: "Unrelated".into(),
+                parameters_schema: serde_json::json!({ "type": "object" }),
+            },
         ];
         let hits = search_index(&index, "web");
         assert_eq!(hits.len(), 1);
@@ -227,6 +239,7 @@ mod tests {
         let index = vec![DeferredEntry {
             name: "BigTool".into(),
             description: "Search the WEB".into(),
+            parameters_schema: serde_json::json!({ "type": "object" }),
         }];
         assert_eq!(search_index(&index, "search web").len(), 1);
         assert!(search_index(&index, "search missing").is_empty());

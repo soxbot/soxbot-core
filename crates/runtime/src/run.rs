@@ -1157,7 +1157,8 @@ pub fn run_once_in_session(
     hist.extend(history);
     // ADR-032：压缩触发（Run 边界——goal 落盘前）。
     // 估算口径 = 装配后 history + goal（system prompt 在 run_once_with_prompt 内装配，
-    // 此处用 history+goal 保守估算——system 通常数千 token，仅会使触发略早，安全）。
+    // 此处用 history+goal 保守估算——不含 system ⇒ est 偏低 ⇒ 实际触发比估算更晚；
+    // 边界安全（晚触发只多占上下文，不会误触发），评审 m-B6 修正注释方向。
     let mut compact_cost = 0u64;
     let compact_params = config.compact.params_for(&sel.provider, &sel.model);
     let est_texts: Vec<&str> = hist

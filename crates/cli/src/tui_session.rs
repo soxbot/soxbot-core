@@ -1209,7 +1209,15 @@ impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
             });
         }
         // #177 T1：模板候选（第四级——内建/技能/自定义任一命中占位的不再追加）。
+        // 评审 M-C8 连带修复：原实现漏查内建 COMMANDS ⇒ 模板与内建同 id 仍注入
+        //（内建 `model` 占位后模板 `model` 照样出现，用户选中会被内建拦截）。
         for t in self.templates.templates() {
+            if soxbot_shell_tui::slash::COMMANDS
+                .iter()
+                .any(|n| *n == format!("/{}", t.name))
+            {
+                continue;
+            }
             if self.skills.skills().iter().any(|s| s.id == t.name) {
                 continue;
             }
@@ -4598,6 +4606,18 @@ pub fn run_tui(
                                                             line.insert(ch);
                                                         }
                                                     }
+                                                    Err(soxbot_core::templates::TemplateLookupError::Ambiguous { candidates }) => {
+                                                        // 评审 M-C2：歧义不折叠成泛化帮助——
+                                                        // templates.rs 自钉「歧义报错」契约；
+                                                        // 显式列出候选来源路径，不猜、不静默。
+                                                        sb.push(&format!(
+                                                            "⚠ {}\n",
+                                                            soxbot_core::i18n::Key::TplAmbiguous.render(
+                                                                crate::tui_style::lang(),
+                                                                &[name.as_str(), &candidates.join(" / ")],
+                                                            )
+                                                        ));
+                                                    }
                                                     Err(_) => sb.push(&format!(
                                                         "✘ {}\n",
                                                         e.message(
@@ -5477,8 +5497,10 @@ mod tests {
         std::fs::write(tu.join("model.md"), "# 模板 model").unwrap();
         let templates2 = soxbot_core::templates::TemplateLibrary::discover(Some(&tu), None);
         let src3 = TuiCommandCompletions { skills: &skills, custom: &empty_custom, templates: &templates2 };
+        // 内建命令名同 id ⇒ 挡重（`model` 是内建）。评审 n-C8：断言修正为
+        // `!= "/model"`（恒真笔误）——模板 model.md 不注入同名候选。
         let v3 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src3, "/mo");
-        assert!(v3.iter().all(|c| c.insert != "/model2"), "内建 model 占位后模板不再注入同名候选：{v3:?}");
+        assert!(v3.iter().all(|c| c.insert != "/model"), "内建 model 占位后模板不再注入同名候选：{v3:?}");
     }
 
     /// #177 T1：模板 `expand_args` 展开（经 core 单一真源；cli 侧钉板调用面）。

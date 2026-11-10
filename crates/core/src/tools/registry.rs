@@ -890,7 +890,11 @@ impl Registry {
                             .unwrap_or_else(|e| e.into_inner())
                             .insert(
                                 name.clone(),
-                                DeferredEntry { name, description: d.description },
+                                DeferredEntry {
+                                    name,
+                                    description: d.description,
+                                    parameters_schema: d.parameters_schema,
+                                },
                             );
                     }
                 }
@@ -954,7 +958,7 @@ impl Registry {
                 ToolDef {
                     name: entry.name.clone(),
                     description: entry.description,
-                    parameters_schema: serde_json::json!({ "type": "object" }),
+                    parameters_schema: entry.parameters_schema,
                 },
             );
             self.promoted
@@ -1111,6 +1115,28 @@ mod tests {
         // 幂等：重复 promote ⇒ false（索引已空）；重复检索走无命中文案（诚实）。
         assert!(!r.promote("fetch"));
         assert!(r.tool_search("fetch").contains("未检索到"));
+    }
+
+    /// 评审 M-B2：promote 回注**不丢 schema**——deferred 降档时保留入参 schema，
+    /// promote 后 `parameters_schema` 与原定义一致（空对象回注会使模型无法构造合法调用）。
+    #[test]
+    fn promote_preserves_parameters_schema() {
+        let native = Registry::build().get("fetch").expect("native fetch").clone();
+        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"}))
+            .expect("deferred 档合法");
+        let r = Registry::build_with_exposure(&cfg);
+        assert!(r.tool_search("fetch").contains("已加载"));
+        let re = r.get("fetch").expect("promote 后应可 get").clone();
+        assert_eq!(re.parameters_schema, native.parameters_schema, "回注 schema 必须与原定义一致");
+    }
+
+    /// 评审 M-B3：Disabled 档**执行面也无**——registry.get 返回 None，分发层不可能调起。
+    #[test]
+    fn disabled_tool_absent_from_execution_face() {
+        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "disabled"}))
+            .expect("disabled 档合法");
+        let r = Registry::build_with_exposure(&cfg);
+        assert!(r.get("fetch").is_none(), "Disabled 工具不得存在于注册表（注入面与执行面同源）");
     }
 
     /// #174：空配置零变化（AC-5）——build_with_exposure(空) == build()。

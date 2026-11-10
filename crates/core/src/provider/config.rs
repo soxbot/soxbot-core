@@ -255,9 +255,11 @@ impl ModelsConfig {
                     base_url: p.base_url,
                     api_key_ref,
                     // #176 T3：apiVersion 仅 azure-openai 语义生效；其他 api 携带 ⇒ 忽略
-                    // （前向兼容，与未知键容忍同风格）。
+                    // （前向兼容，与未知键容忍同风格）。评审 m-A4：值先 trim 再判空。
                     api_version: if api == Api::AzureOpenai {
-                        p.api_version.filter(|s| !s.trim().is_empty())
+                        p.api_version
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
                     } else {
                         None
                     },

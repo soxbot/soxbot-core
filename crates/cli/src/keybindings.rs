@@ -50,7 +50,8 @@ pub fn parse_keybindings_json(raw: &str, lang: Lang) -> Result<Keymap, Vec<KbErr
         return Ok(Keymap::new());
     };
     let Some(map) = bindings.as_object() else {
-        return Err(vec![Key::KbReasonRootNotObject.get(lang).to_string()]);
+        // 评审 n-C9：错误在 `bindings` 字段而非顶层——定位文案不得误导层级。
+        return Err(vec![Key::KbReasonBindingsNotObject.get(lang).to_string()]);
     };
     let mut km = Keymap::new();
     let mut errors = Vec::new();
@@ -157,12 +158,12 @@ mod tests {
         assert!(km2.is_empty());
     }
 
-    /// #177 T2（coverage 棘轮）：`bindings` 非对象 ⇒ 根错误文案；读盘双路径
-    /// （存在且合法 / 存在但不可读）。
+    /// #177 T2（coverage 棘轮）：`bindings` 非对象 ⇒ **bindings 字段**定位文案
+    ///（评审 n-C9：不再误报顶层）；读盘双路径（存在且合法 / 存在但不可读）。
     #[test]
     fn tc_t2_11_bindings_not_object_and_load_paths() {
         let errs = parse_keybindings_json(r#"{"bindings": 42}"#, LANG).unwrap_err();
-        assert!(errs[0].contains("顶层") || errs[0].contains("object"));
+        assert!(errs[0].contains("bindings"), "须定位到 bindings 字段：{}", errs[0]);
         // 读盘：合法文件 ⇒ Keymap 带绑定。
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("keybindings.json");
