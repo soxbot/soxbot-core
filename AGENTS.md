@@ -47,14 +47,16 @@
 ## 2. Git 身份与远端
 
 ```text
-remote : https://github.com/soxbot/soxbot-core.git
+remote : git@github.com:soxbot/soxbot-core.git
 user   : liangbo-odn
 email  : liangbo@onedotnet.com
 ```
 
-> 远端登记**以本仓库实际 `origin` 为准**（当前为 HTTPS；凭据走 `credential.helper=osxkeychain`）。
-> SSH 等价形式 `git@github.com:soxbot/soxbot-core.git` 认证已验证可用，切换只需
-> `git remote set-url origin <url>`，但切换前需确认 CI/脚本无硬编码 HTTPS 断言。
+> 远端登记**以本仓库实际 `origin` 为准**（当前为 SSH；`ssh -T git@github.com` 认证通过）。
+> HTTPS 等价形式 `https://github.com/soxbot/soxbot-core.git` 亦可用（凭据走 `credential.helper=osxkeychain`），
+> 切换只需 `git remote set-url origin <url>`，但切换前需确认 CI/脚本无硬编码地址断言
+> （已核：`scripts/` 与 `tests/` 均无硬编码 remote 断言）。
+> `Cargo.toml` 的 `repository` 字段按 crates.io 惯例保持 HTTPS，与 remote 协议无关。
 
 每个仓库先执行：`git config user.name "liangbo-odn"`、`git config user.email "liangbo@onedotnet.com"`。
 
