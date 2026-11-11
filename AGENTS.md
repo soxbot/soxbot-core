@@ -47,10 +47,14 @@
 ## 2. Git 身份与远端
 
 ```text
-remote : git@github.com:soxbot/soxbot-core.git
+remote : https://github.com/soxbot/soxbot-core.git
 user   : liangbo-odn
 email  : liangbo@onedotnet.com
 ```
+
+> 远端登记**以本仓库实际 `origin` 为准**（当前为 HTTPS；凭据走 `credential.helper=osxkeychain`）。
+> SSH 等价形式 `git@github.com:soxbot/soxbot-core.git` 认证已验证可用，切换只需
+> `git remote set-url origin <url>`，但切换前需确认 CI/脚本无硬编码 HTTPS 断言。
 
 每个仓库先执行：`git config user.name "liangbo-odn"`、`git config user.email "liangbo@onedotnet.com"`。
 
