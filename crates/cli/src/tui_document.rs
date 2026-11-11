@@ -556,10 +556,7 @@ impl TuiDocument {
         let mut rendered_count: usize = 0;
         self.cached_all_lines.clear();
         // **业主诉求①（2026-10-28，方案 A）**：块间「恰好一个空行」——逐块推进：
-        // 非首块且前块尾非空行 ⇒ 先垫一个空行（**缓存命中块同样垫**——垫行属于
-        // 「块间」不属于任何块，命中复用时块缓存行不含它，逐块现算才能保证
-        // 「首渲/命中/全量三条路径逐字节同构」）。
-        let mut prev_tail_blank = true; // 首块前不垫（无顶部留白，#160 同口径）
+        // 首块前不垫（无顶部留白，#160 同口径）。
         for i in 0..self.blocks.len() {
             let key = BlockCacheKey {
                 version: self.block_versions[i],
@@ -571,9 +568,6 @@ impl TuiDocument {
                 tools_expanded: self.tools_expanded,
                 thinking_hidden: self.thinking_hidden,
             };
-            if !prev_tail_blank {
-                self.cached_all_lines.push(String::new());
-            }
             // 命中缓存：直接复用，跳过渲染。
             let block_lines: Vec<String> = if self.block_caches[i].key.as_ref() == Some(&key) {
                 self.block_caches[i].lines.clone()
@@ -628,10 +622,14 @@ impl TuiDocument {
                 };
                 block_lines
             };
-            prev_tail_blank = block_lines
-                .last()
-                .is_none_or(|l| tail_blank(l));
             self.cached_all_lines.extend(block_lines);
+            // **业主诉求②（2026-10-30）**：每块后必跟一行**黑色空行**（纯空行，无块背景）——
+            // pi `chatContainer` 每个消息组件后 `Spacer(1)` 的同位形态。此前是「条件垫行」
+            //（前块尾非空才垫），且 user / 工具块的 padY 着色空行被 `tail_blank` 当成
+            // 「已有留白」⇒ 块与块常直接贴死（着色 padY 行视觉上是块的一部分，不是分隔）。
+            if i + 1 < self.blocks.len() {
+                self.cached_all_lines.push(String::new());
+            }
         }
         // #166-perf-flat：重建完成，标记扁平行缓存有效 + 记录渲染参数——后续空闲帧可直接返回。
         self.cached_all_lines_valid = true;
@@ -652,15 +650,9 @@ impl TuiDocument {
         let width = width.max(4);
         let mut out: Vec<String> = Vec::new();
         for b in &self.blocks {
-            // **业主诉求①（2026-10-28，方案 A）**：块间「恰好一个空行」归一——上块尾
-            // 与本块首都非空 ⇒ 补一个空行（块边界可见）；两侧已有空行 ⇒ 掐掉一个
-            // （不叠双空行——「输出之间都有空行」的历史根因就是边界各自补、叠成两行）。
-            // 渲染行首常是 SGR 开码，不能拿 `is_empty` 判——用 `visible_cols`。
+            // **业主诉求②（2026-10-30）**：每块后必跟一行黑色空行（见缓存路径同位注释）。
             if !out.is_empty() {
-                let tail_blank_prev = out.last().is_some_and(|l| tail_blank(l));
-                if !tail_blank_prev {
-                    out.push(String::new());
-                }
+                out.push(String::new());
             }
             match b {
                 Block::Text { source } => push_text_block(&mut out, source, width, &syntax),
@@ -716,40 +708,6 @@ fn running_for(done: &Option<ToolDone>, started_at: &Option<std::time::Instant>)
     }
     let started = started_at.as_ref()?;
     Some(started.elapsed().as_millis() as u64)
-}
-
-/// **D-61 边界判定的「视觉空行」语义**（2026-10-28 画廊首跑暴露的缺陷修复）：
-/// 非 ESC 字符全为空白 ⇒ 视作空行。此前用 `visible_cols == 0` 判定——它只跳 ESC、
-/// **空格照计列**，于是 user 块（pi 形态）的 padY 铺底空格行被当成「非空行」⇒
-/// 块间多垫一行 ⇒ 边界叠出 3 连视觉空行，超 D-61 自家「≤2 连空行」上限。
-/// 判定的是「块间是否已有**视觉**留白」，铺底空格行与真空行对读者等价。
-fn tail_blank(line: &str) -> bool {
-    let mut it = line.chars().peekable();
-    while let Some(c) = it.next() {
-        match c {
-            '\u{1b}' => {
-                // SGR（ESC [ … m）与 APC（ESC _ … BEL）：整体跳过（同 `visible_cols` 口径）。
-                if it.peek() == Some(&'[') {
-                    it.next();
-                    while let Some(d) = it.next() {
-                        if ('@'..='~').contains(&d) {
-                            break;
-                        }
-                    }
-                } else if it.peek() == Some(&'_') {
-                    it.next();
-                    while let Some(c) = it.next() {
-                        if c == '\u{7}' {
-                            break;
-                        }
-                    }
-                }
-            }
-            c if c.is_whitespace() => {}
-            _ => return false,
-        }
-    }
-    true
 }
 
 /// 文本块 → 屏幕行：**与 regular 落盘路径同源**（markdown → 缩进 → 色条 → 换行）。
@@ -931,6 +889,10 @@ fn push_raw_lines(out: &mut Vec<String>, rendered: &str, width: usize) {
     }
 }
 
+
+
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1101,13 +1063,15 @@ mod tests {
         }
     }
 
-    /// **业主诉求①（2026-10-28，方案 A）**：块间「恰好一个空行」——
-    /// ① 相邻块尾/首都非空 ⇒ 中间**恰好一个**空行（块边界可见）；
-    /// ② user 块自带 padY 空行收尾 ⇒ **不叠双**（历史教训：边界各自补 ⇒ 2–3 空行）；
+    /// **业主诉求②（2026-10-30）**：块间分隔 = 每块后必跟一行**黑色空行**（pi
+    /// `chatContainer` 每消息后 `Spacer(1)` 的同位形态）——
+    /// ① 相邻非空块（text → tool）之间恰好一个空行（块边界可见）；
+    /// ② user / 工具块的 padY 着色空行属**块体**，其后仍跟黑色空行（视觉 ≤2 连空行）；
     /// ③ 两个入口（`render_lines` 全量 / `render_lines_cached` 缓存）行数同构；
-    /// ④ 缓存命中路径与首渲路径同构（`cached_all_lines` 直接借用面）。
-    /// 变异验证：掐掉文档路径垫行 ⇒ ①红（直接相邻无空行）；掐掉 `prev_tail_blank`
-    /// 恒 true ⇒ 全部块间无空行 ⇒ ①红；垫行重复进缓存 ⇒ 二渲行数漂移 ⇒ ④红。
+    /// ④ 缓存命中路径与首渲路径同构（`cached_all_lines` 直接借用面）；
+    /// ⑤ 全文档 **3+ 连空行必红**（D-61 上限 2）。
+    /// 变异验证：掐掉文档路径垫行 ⇒ ①红（直接相邻无空行）；垫行重复进缓存 ⇒
+    /// 二渲行数漂移 ⇒ ③④红。
     #[test]
     fn block_spacing_exactly_one_blank_line_at_boundaries() {
         use soxbot_shell_tui::render::visible_cols;
@@ -1142,7 +1106,7 @@ mod tests {
             "首块不产生顶部留白：{:?}",
             lines[0]
         );
-        // ── ② user 块（padY 尾空行收尾）→ text 块：不叠双
+        // ── ② user / 工具块的 padY 空行属块体 ⇒ 其后黑色空行 ≤2 连、≥1
         let mut d2 = TuiDocument::new();
         d2.push_user("用户输入\n");
         d2.push_text("助手回答\n");
@@ -1162,6 +1126,24 @@ mod tests {
             "user（padY 尾空行）与下一块之间不得叠出 3 连空行，实测 {max_run}：{lines2:?}"
         );
         assert!(max_run >= 1, "块间至少一个空行：{lines2:?}");
+        // ── ⑤ 全文档 3+ 连空行必红（D-61 上限 2；含 user→user 连续块边界）。
+        let mut d25 = TuiDocument::new();
+        d25.push_text("甲\n");
+        d25.push_user("短问\n");
+        d25.push_user("再问\n");
+        d25.push_tool("fs_list", serde_json::Value::Null, None);
+        d25.push_text("乙\n");
+        d25.push_thinking("思考\n", 0);
+        let all = d25.render_lines(w, None);
+        let mut run5 = 0usize;
+        for l in &all {
+            if visible_cols(l) == 0 {
+                run5 += 1;
+                assert!(run5 < 3, "3+ 连空行（D-61 上限 2）：{all:?}");
+            } else {
+                run5 = 0;
+            }
+        }
         // ── ③+④ 缓存路径与全量路径行数同构：首渲（全 miss）与二渲（全 hit）后
         // `RowCache::lines` 借用面都必须与 `render_lines` 一致。
         let mut d3 = TuiDocument::new();

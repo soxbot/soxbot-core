@@ -228,17 +228,27 @@ pub const BAR_MARK: char = '\u{1}';
 /// 色条块只着色首行。逐行加标记 ⇒ 整块每行都被 `block_bar_body` pad + 着色。
 pub fn bar(role: Role, text: &str) -> String {
     let mut out = String::from("\n");
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        // 首行带 badge 前缀；续行对齐 badge 宽（2 空格——`❯` 占 1 列 + 1 空格）。
-        let prefix = if i == 0 {
-            format!("{} ", role.badge())
-        } else {
-            "  ".to_string()
-        };
-        out.push_str(&format!("{BAR_MARK}{prefix}{line}"));
+    // **业主诉求②（2026-10-30）**：空尾段跳过——此前空尾段也产「续行前缀 + 空」
+    // 行，经 `block_bar_body` pad 成**满宽空格行**（视觉空行噪音）：拼接层每块后
+    // 必跟黑色空行（pi `Spacer(1)`）后，该噪音行与块间空行叠出 3+ 连空行
+    //（`gallery_never_stacks_double_blank_lines` 红——D-61 上限 2）。
+    // 空尾段是 `source` 以 `\n` 收尾的常态（`push_user` 的调用方恒带尾 `\n`）。
+    let mut lines = text.split('\n');
+    let first = lines.next();
+    let rest: Vec<&str> = lines.collect();
+    if let Some(head) = first {
+        // 首行带 badge 前缀。
+        out.push_str(&format!("{BAR_MARK}{} {head}", role.badge()));
+    }
+    // 续行对齐 badge 宽（2 空格——`❯` 占 1 列 + 1 空格）；**尾部空段跳过**（见上注释）。
+    let end = if rest.last() == Some(&"") {
+        rest.len().saturating_sub(1)
+    } else {
+        rest.len()
+    };
+    for line in &rest[..end] {
+        out.push('\n');
+        out.push_str(&format!("{BAR_MARK}  {line}"));
     }
     out.push('\n');
     out
@@ -501,6 +511,14 @@ mod tests {
         assert_eq!(barify("无标记", 8), "无标记");
         // bar 构造：标记 + badge + 文本 + 换行（#167：单个 \n，无空行间隔）。
         assert_eq!(bar(Role::User, "问题"), format!("\n{BAR_MARK}❯ 问题\n"));
+        // **业主诉求②（2026-10-30）**：空尾段跳过——`source` 以 `\n` 收尾（push_user
+        // 调用方恒带尾 `\n`）不再产「续行前缀 + 空」行（该行经 pad 成满宽空格行 =
+        // 视觉空行噪音，与块间黑色空行叠出 3+ 连空行，D-61 上限 2 红）。
+        assert_eq!(bar(Role::User, "问题\n"), format!("\n{BAR_MARK}❯ 问题\n"));
+        assert_eq!(
+            bar(Role::User, "问题\n续行\n"),
+            format!("\n{BAR_MARK}❯ 问题\n{BAR_MARK}  续行\n")
+        );
 
         // 启用 + dark + truecolor：整行真彩色条（前景 assistant、背景 userBg）。
         set_enabled(true);

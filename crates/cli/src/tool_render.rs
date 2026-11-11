@@ -474,12 +474,60 @@ pub fn render_block(
     rows.join("\n")
 }
 
+/// 净化一段将被铺底的文本：剔除 `\r` 等控制字符（保留 ESC 序列），并在每个会清掉背景的
+/// SGR（`0m` / 空参 `m` / `49m`）之后补发背景 `bg` 与段前景 `fg_sgr`。
+///
+/// `bg` 为空（降级档 / 无块背景）⇒ 只做控制字符剔除，不补发。
+fn keep_bg_through_resets(text: &str, bg: &str, fg_sgr: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\u{1b}' {
+            if !c.is_control() {
+                out.push(c);
+            }
+            continue;
+        }
+        out.push(c);
+        if it.peek() != Some(&'[') {
+            continue; // 非 CSI（如 APC）：ESC 原样放行，其后内容按普通字符走
+        }
+        let mut params = String::new();
+        out.push(it.next().unwrap_or('['));
+        let mut fin = None;
+        for d in it.by_ref() {
+            out.push(d);
+            if ('@'..='~').contains(&d) {
+                fin = Some(d);
+                break;
+            }
+            params.push(d);
+        }
+        let clears_bg = fin == Some('m')
+            && (params.is_empty()
+                || params.split(';').all(|p| p == "0" || p.is_empty())
+                || params.split(';').any(|p| p == "49"));
+        if clears_bg && !bg.is_empty() {
+            out.push_str(&format!("\u{1b}[{bg}m"));
+            if !fg_sgr.is_empty() {
+                out.push_str(&format!("\u{1b}[{fg_sgr}m"));
+            }
+        }
+    }
+    out
+}
+
 /// 整行铺背景 + 左侧 1 空格缩进 + 收敛到 `line_w` 列（`sgr` 为空 ⇒ 降级纯文本）。
 fn paint_bg_line(bg_token: &str, sgr: &str, text: &str, line_w: usize) -> String {
     // `\t` 先展开到制表位（`visible_cols` 把 `\t` 当 1 列，终端展开到 8 列制表位
     // ⇒ 不展开则铺底短一截，业主反馈「有 tab 的地方背景缺一块」）。
     let expanded = soxbot_shell_tui::render::expand_tabs(text, 1);
-    let text = expanded.as_str();
+    // 工具输出可能自带 `\x1b[0m` / `\x1b[49m`（彩色命令输出）或裸 `\r`：前者会把行级背景
+    // 提前掐断（该行后半段变黑），后者把光标拉回行首覆盖缩进。铺底前统一净化：
+    // 控制字符剔除、复位码之后补发背景与段前景。
+    let bg = crate::tui_style::tok_bg(bg_token);
+    let cleaned = keep_bg_through_resets(&expanded, &bg, sgr);
+    let text = cleaned.as_str();
     let body = if sgr.is_empty() {
         text.to_string()
     } else {
