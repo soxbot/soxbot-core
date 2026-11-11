@@ -58,6 +58,29 @@ pub const THINKING_BUDGETS: [(&str, u64); 4] = [
 /// 思考预算与正文共享 `max_tokens` 时，**正文至少留的 token 数**（pi `MIN_ANSWER_TOKENS`）。
 pub const MIN_ANSWER_TOKENS: u64 = 1024;
 
+/// anthropic 面的思考协议（**模型声明**，本仓不按模型名猜）。
+///
+/// - `Budget`（默认）：`thinking: {type: "enabled", budget_tokens}`（老模型行为，零变化）。
+/// - `Adaptive`：`thinking: {type: "adaptive"}` + `output_config.effort`；
+///   只支持 adaptive 的模型上 `enabled` 会直接 400。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThinkingMode {
+    #[default]
+    Budget,
+    Adaptive,
+}
+
+impl ThinkingMode {
+    /// 解析 models.json 的 `thinkingMode`（值域 = `budget` | `adaptive`；非法 ⇒ `None`）。
+    pub fn parse(raw: &str) -> Option<ThinkingMode> {
+        match raw {
+            "budget" => Some(ThinkingMode::Budget),
+            "adaptive" => Some(ThinkingMode::Adaptive),
+            _ => None,
+        }
+    }
+}
+
 impl ThinkingLevel {
     /// 解析档位（值域 = [`THINKING_LEVELS`]；非法值 ⇒ 可操作错误）。
     pub fn parse(raw: &str) -> Result<ThinkingLevel, ThinkingLevelError> {
@@ -107,6 +130,23 @@ impl ThinkingLevel {
             ThinkingLevel::Minimal => ThinkingLevel::Off,
             ThinkingLevel::Off => return None,
         })
+    }
+
+    /// anthropic **adaptive** 面的 `output_config.effort`（模型自决思考长度，我们只给强度）。
+    ///
+    /// 映射（有意登记，非 pi 口径——pi 无此面）：
+    /// `off` ⇒ `None`（不发 `thinking`，也不发 effort）；
+    /// `minimal`/`low` ⇒ `low`（effort 无 minimal 档，向下取最近档）；
+    /// `medium` ⇒ `medium`；`high` ⇒ `high`；`xhigh` ⇒ `xhigh`；`max` ⇒ `max`。
+    pub fn anthropic_effort(self) -> Option<&'static str> {
+        match self {
+            ThinkingLevel::Off => None,
+            ThinkingLevel::Minimal | ThinkingLevel::Low => Some("low"),
+            ThinkingLevel::Medium => Some("medium"),
+            ThinkingLevel::High => Some("high"),
+            ThinkingLevel::Xhigh => Some("xhigh"),
+            ThinkingLevel::Max => Some("max"),
+        }
     }
 
     /// 按模型能力裁剪档位（pi `clampThinkingLevel` 的**无 level map** 情形）：
@@ -311,6 +351,28 @@ mod tests {
             Ok(Some(1024))
         );
         assert!(ThinkingLevel::Low.anthropic_budget_for(2_047).is_err());
+    }
+
+    /// adaptive effort 映射：minimal/low 合并为 low；off ⇒ None；xhigh/max 原样（不压到 high）。
+    #[test]
+    fn t_anthropic_effort_mapping() {
+        assert_eq!(ThinkingLevel::Off.anthropic_effort(), None);
+        assert_eq!(ThinkingLevel::Minimal.anthropic_effort(), Some("low"));
+        assert_eq!(ThinkingLevel::Low.anthropic_effort(), Some("low"));
+        assert_eq!(ThinkingLevel::Medium.anthropic_effort(), Some("medium"));
+        assert_eq!(ThinkingLevel::High.anthropic_effort(), Some("high"));
+        assert_eq!(ThinkingLevel::Xhigh.anthropic_effort(), Some("xhigh"));
+        assert_eq!(ThinkingLevel::Max.anthropic_effort(), Some("max"));
+    }
+
+    /// `thinkingMode` 值域：budget | adaptive；其余 ⇒ None。
+    #[test]
+    fn t_thinking_mode_parse() {
+        assert_eq!(ThinkingMode::parse("budget"), Some(ThinkingMode::Budget));
+        assert_eq!(ThinkingMode::parse("adaptive"), Some(ThinkingMode::Adaptive));
+        assert_eq!(ThinkingMode::parse("Adaptive"), None);
+        assert_eq!(ThinkingMode::parse(""), None);
+        assert_eq!(ThinkingMode::default(), ThinkingMode::Budget);
     }
 
     /// #126：模型不支持推理 ⇒ 只剩 `off`（pi `models.js:679-680`）；支持 ⇒ 原样（含 xhigh/max 透传）。

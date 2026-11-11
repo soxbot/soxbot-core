@@ -114,6 +114,12 @@ pub enum ConfigErrorKind {
     MissingApiVersion { provider: String },
     /// api 已识别但传输层未实现（#176 T3：bedrock/vertex 分批裁定）。
     ApiNotImplemented { provider: String, api: String },
+    /// `thinkingMode` 非法（值域 = `budget` | `adaptive`；fail-loud）。
+    InvalidThinkingMode {
+        provider: String,
+        model: String,
+        value: String,
+    },
     /// 缺 `baseUrl`。
     MissingBaseUrl { provider: String },
     /// 无 `models`。
@@ -235,6 +241,14 @@ impl ProviderError {
                     ConfigErrorKind::ApiNotImplemented { provider, api } => {
                         Key::ProvErrConfigApiNotImplemented.render(lang, &[&p, provider, api])
                     }
+                    ConfigErrorKind::InvalidThinkingMode {
+                        provider,
+                        model,
+                        value,
+                    } => Key::ProvErrConfigInvalidThinkingMode.render(
+                        lang,
+                        &[&p, provider, model, value],
+                    ),
                     ConfigErrorKind::MissingBaseUrl { provider } => {
                         Key::ProvErrConfigMissingBaseUrl.render(lang, &[&p, provider])
                     }
