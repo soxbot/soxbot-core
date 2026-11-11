@@ -3320,6 +3320,7 @@ mod tests {
                 supports_tools: false,
                 image_auto_resize: None,
                 rank: None,
+                thinking_mode: Default::default(),
             },
         };
         let req = ChatRequest {
@@ -4727,6 +4728,7 @@ data: [DONE]\n\n";
                 supports_tools: true,
                 image_auto_resize: None,
                 rank: None,
+                thinking_mode: Default::default(),
             },
         }
     }

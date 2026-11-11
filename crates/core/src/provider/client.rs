@@ -1225,7 +1225,14 @@ impl Default for AnthropicMessages {
 struct AnthropicThinking {
     #[serde(rename = "type")]
     kind: &'static str,
-    budget_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budget_tokens: Option<u64>,
+}
+
+/// 思考 adaptive：`output_config.effort`（仅 adaptive 模式发送）。
+#[derive(Serialize)]
+struct AnthropicOutputConfig {
+    effort: &'static str,
 }
 
 #[derive(Serialize)]
@@ -1240,6 +1247,8 @@ struct AnthropicBody<'a> {
     /// #126：`thinking`（`Off` ⇒ **不发该键**；预算装不下 **fail-loud**）。
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<AnthropicThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<AnthropicOutputConfig>,
     max_tokens: u64,
     stream: bool,
 }
@@ -1402,21 +1411,34 @@ impl ChatTransport for AnthropicMessages {
             (system, msgs)
         };
         // #126：预算护栏在**发请求之前**判定（装不下 ⇒ Capability 失败，不发请求）。
-        let thinking = match request
-            .thinking
-            .clamp_to_model(sel.caps.reasoning)
-            .anthropic_budget_for(request.max_output_tokens)
-        {
-            Ok(v) => v.map(|budget| AnthropicThinking {
-                kind: "enabled",
-                budget_tokens: budget,
-            }),
-            Err(kind) => {
-                return Err(ProviderError::Capability {
-                    model: sel.model.clone(),
-                    kind,
-                });
-            }
+        // adaptive：不进预算护栏（模型自决思考长度），发 `thinking:{type:adaptive}` + `output_config.effort`。
+        let level = request.thinking.clamp_to_model(sel.caps.reasoning);
+        let (thinking, output_config) = match sel.caps.thinking_mode {
+            super::thinking::ThinkingMode::Adaptive => match level.anthropic_effort() {
+                Some(effort) => (
+                    Some(AnthropicThinking {
+                        kind: "adaptive",
+                        budget_tokens: None,
+                    }),
+                    Some(AnthropicOutputConfig { effort }),
+                ),
+                None => (None, None),
+            },
+            super::thinking::ThinkingMode::Budget => match level.anthropic_budget_for(request.max_output_tokens) {
+                Ok(v) => (
+                    v.map(|budget| AnthropicThinking {
+                        kind: "enabled",
+                        budget_tokens: Some(budget),
+                    }),
+                    None,
+                ),
+                Err(kind) => {
+                    return Err(ProviderError::Capability {
+                        model: sel.model.clone(),
+                        kind,
+                    });
+                }
+            },
         };
         let body = AnthropicBody {
             model: &sel.model,
@@ -1444,6 +1466,7 @@ impl ChatTransport for AnthropicMessages {
                 None
             },
             thinking,
+            output_config,
             max_tokens: request.max_output_tokens,
             stream: true,
         };
@@ -2322,6 +2345,7 @@ data: [DONE]\n\n";
                 supports_tools: true,
                 image_auto_resize: None,
                 rank: None,
+                thinking_mode: Default::default(),
             },
         }
     }
@@ -3091,6 +3115,75 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
                 None => assert!(v.get("thinking").is_none(), "{level:?} ⇒ 不发该键"),
             }
         }
+    }
+
+    /// adaptive 模式 wire：`thinking:{type:adaptive}`（**无** `budget_tokens`）+ `output_config.effort`；
+    /// 不受预算护栏约束（`max_tokens` 很小也照发）；`off` ⇒ 两者都不发。
+    #[test]
+    fn t_adaptive_thinking_block_on_wire() {
+        use super::super::thinking::ThinkingMode;
+        for (level, want_effort) in [
+            (ThinkingLevel::Minimal, Some("low")),
+            (ThinkingLevel::Low, Some("low")),
+            (ThinkingLevel::Medium, Some("medium")),
+            (ThinkingLevel::High, Some("high")),
+            (ThinkingLevel::Xhigh, Some("xhigh")),
+            (ThinkingLevel::Max, Some("max")),
+            (ThinkingLevel::Off, None),
+        ] {
+            let mock = Mock::start(ANTHROPIC_SSE);
+            let mut s = sel(Api::AnthropicMessages, mock.port, None);
+            s.caps.thinking_mode = ThinkingMode::Adaptive;
+            let mut r = req();
+            r.max_output_tokens = 1_024; // 预算模式下此值会 fail-loud；adaptive 不走护栏
+            r.thinking = level;
+            let stream = AnthropicMessages::new()
+                .stream(&s, &r, false)
+                .expect("adaptive 不应因预算失败");
+            for ev in stream {
+                let _ = ev.expect("事件应成功");
+            }
+            let v = body_json(&mock.requests());
+            match want_effort {
+                Some(effort) => {
+                    assert_eq!(v["thinking"]["type"], "adaptive", "{level:?}");
+                    assert!(
+                        v["thinking"].get("budget_tokens").is_none(),
+                        "{level:?} adaptive 不得带 budget_tokens"
+                    );
+                    assert_eq!(v["output_config"]["effort"], effort, "{level:?}");
+                }
+                None => {
+                    assert!(v.get("thinking").is_none(), "{level:?} ⇒ 不发 thinking");
+                    assert!(v.get("output_config").is_none(), "{level:?} ⇒ 不发 output_config");
+                }
+            }
+        }
+    }
+
+    /// 默认 `budget` 模式：不发 `output_config`（老行为零变化）。
+    #[test]
+    fn t_budget_mode_sends_no_output_config() {
+        let mock = Mock::start(ANTHROPIC_SSE);
+        let s = sel(Api::AnthropicMessages, mock.port, None);
+        assert_eq!(
+            s.caps.thinking_mode,
+            super::super::thinking::ThinkingMode::Budget,
+            "缺省必须是 budget"
+        );
+        let mut r = req();
+        r.max_output_tokens = 200_000;
+        r.thinking = ThinkingLevel::High;
+        let stream = AnthropicMessages::new()
+            .stream(&s, &r, false)
+            .expect("应建立流");
+        for ev in stream {
+            let _ = ev.expect("事件应成功");
+        }
+        let v = body_json(&mock.requests());
+        assert_eq!(v["thinking"]["type"], "enabled");
+        assert_eq!(v["thinking"]["budget_tokens"], 16_384);
+        assert!(v.get("output_config").is_none());
     }
 
     /// #126：anthropic 预算装不下 ⇒ **发请求之前** fail-loud（`Capability`，不静默越界）。

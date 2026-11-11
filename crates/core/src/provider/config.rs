@@ -8,6 +8,7 @@
 //!     "apiKey": "$ENV_VAR",            // 选填；缺省 = 无鉴权头；明文 ⇒ 加载即错
 //!     "models": { "<id>": { "reasoning": bool, "contextWindow": n, "maxTokens": n,
 //!                          "supportsTools": bool,
+//!                          "thinkingMode": "budget" | "adaptive",  // 选填；缺省 budget（anthropic 面）
 //!                          "images": { "autoResize": bool } } }  // 选填；覆盖全局 config.json
 //! } } }
 //! ```
@@ -87,6 +88,9 @@ pub struct ModelDef {
     /// **能力序**（#151 D3①；选填）：用户声明的事实，本仓不猜。
     /// 已声明 ⇒ 顾问配对校验（顾问 < 主 ⇒ 拒挂载+警告）；未声明 ⇒ 不拦、如实显示「未声明能力序」。
     pub rank: Option<u32>,
+    /// anthropic 思考协议（`thinkingMode`；选填，缺省 `budget` = 老行为零变化）。
+    /// 模型声明的事实，本仓不按模型名猜；非法值 ⇒ 加载期 fail-loud。
+    pub thinking_mode: super::thinking::ThinkingMode,
 }
 
 impl ModelDef {
@@ -149,6 +153,9 @@ struct ModelDe {
     /// **能力序**（#151 D3①；选填；未知键容忍已有 ⇒ 旧文件零迁移）。
     #[serde(default)]
     rank: Option<u32>,
+    /// 选填：`budget`（缺省）| `adaptive`。
+    #[serde(default)]
+    thinking_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +256,7 @@ impl ModelsConfig {
                 });
             }
             providers.insert(
-                name,
+                name.clone(),
                 Provider {
                     api,
                     base_url: p.base_url,
@@ -263,11 +270,27 @@ impl ModelsConfig {
                     } else {
                         None
                     },
-                    models: p
-                        .models
-                        .into_iter()
-                        .map(|(id, m)| {
-                            (
+                    models: {
+                        let mut out = BTreeMap::new();
+                        for (id, m) in p.models {
+                            // thinkingMode：缺省 = budget（老行为）；非法值 fail-loud（不静默回退）。
+                            let thinking_mode = match m.thinking_mode.as_deref() {
+                                None => super::thinking::ThinkingMode::Budget,
+                                Some(raw) => match super::thinking::ThinkingMode::parse(raw) {
+                                    Some(mode) => mode,
+                                    None => {
+                                        return Err(ProviderError::Config {
+                                            kind: ConfigErrorKind::InvalidThinkingMode {
+                                                provider: name.clone(),
+                                                model: id.clone(),
+                                                value: raw.to_string(),
+                                            },
+                                            path: ConfigPath::File(path.to_path_buf()),
+                                        });
+                                    }
+                                },
+                            };
+                            out.insert(
                                 id,
                                 ModelDef {
                                     name: m.name,
@@ -280,10 +303,12 @@ impl ModelsConfig {
                                         .as_ref()
                                         .and_then(|i| i.auto_resize),
                                     rank: m.rank,
+                                    thinking_mode,
                                 },
-                            )
-                        })
-                        .collect(),
+                            );
+                        }
+                        out
+                    },
                 },
             );
         }
@@ -636,6 +661,31 @@ mod tests {
         assert!(models["inherit"].image_auto_resize_or(true));
         assert!(!models["inherit"].image_auto_resize_or(false));
         assert_eq!(models["inherit"].image_auto_resize, None);
+    }
+
+    /// thinkingMode：缺省 = budget（老配置零变化）；adaptive 解析；非法值 fail-loud（不静默回退）。
+    #[test]
+    fn t_thinking_mode_config_parse() {
+        use super::super::thinking::ThinkingMode;
+        let raw = r#"{ "providers": { "p": {
+            "api": "anthropic-messages", "baseUrl": "https://x.example",
+            "models": {
+                "legacy":   { "reasoning": true, "contextWindow": 1000, "maxTokens": 10 },
+                "adaptive": { "reasoning": true, "contextWindow": 1000, "maxTokens": 10,
+                              "thinkingMode": "adaptive" }
+            } } } }"#;
+        let c = ModelsConfig::parse(raw, Path::new("models.json")).expect("解析");
+        let models = &c.providers["p"].models;
+        assert_eq!(models["legacy"].thinking_mode, ThinkingMode::Budget, "缺省 = budget");
+        assert_eq!(models["adaptive"].thinking_mode, ThinkingMode::Adaptive);
+
+        let bad = r#"{ "providers": { "p": {
+            "api": "anthropic-messages", "baseUrl": "https://x.example",
+            "models": { "m": { "reasoning": true, "contextWindow": 1000, "maxTokens": 10,
+                               "thinkingMode": "auto" } } } } }"#;
+        let err = ModelsConfig::parse(bad, Path::new("models.json")).expect_err("非法值必拒");
+        let msg = err.to_string();
+        assert!(msg.contains("auto") && msg.contains("adaptive"), "{msg}");
     }
 
     /// #176 T3：azure-openai 解析（apiVersion 必带 fail-loud；api_version 透传 select；

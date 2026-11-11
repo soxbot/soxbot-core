@@ -1663,6 +1663,12 @@ catalog! { Key:
         en: "invalid model config ({}): provider \"{}\" has unsupported api=\"{}\" (available: openai-completions / anthropic-messages / azure-openai)",
         ja: "モデル設定が無効（{}）：provider「{}」の api=\"{}\" は未対応（利用可能: openai-completions / anthropic-messages / azure-openai）"
     },
+    /// models.json：`thinkingMode` 非法（值域 budget|adaptive）。
+    ProvErrConfigInvalidThinkingMode = {
+        zh: "模型配置无效（{}）：provider「{}」的模型「{}」 thinkingMode=「{}」非法，可用值：budget | adaptive",
+        en: "invalid model config ({}): model \"{}/{}\" thinkingMode=\"{}\" is invalid; allowed: budget | adaptive",
+        ja: "モデル設定が無効（{}）：provider「{}」のモデル「{}」 thinkingMode=「{}」は不正です。使用可能な値：budget | adaptive"
+    },
     /// models.json：azure-openai 缺 `apiVersion`（#176 T3 fail-loud）。
     ProvErrConfigMissingApiVersion = {
         zh: "模型配置无效（{}）：provider「{}」的 api=\"azure-openai\" 必须显式声明 apiVersion（如 \"2024-10-21\"）",

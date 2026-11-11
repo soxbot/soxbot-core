@@ -1184,6 +1184,7 @@ mod tests {
                 supports_tools: true,
                 image_auto_resize: None,
                 rank: None,
+                thinking_mode: Default::default(),
             },
         }
     }

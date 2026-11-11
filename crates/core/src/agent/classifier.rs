@@ -237,6 +237,7 @@ mod tests {
                 supports_tools: false,
                 image_auto_resize: None,
                 rank: None,
+                thinking_mode: Default::default(),
             },
         }
     }
