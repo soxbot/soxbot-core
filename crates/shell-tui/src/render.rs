@@ -670,6 +670,11 @@ pub struct FrameCtx<'a> {
     pub colors: StatusColors,
     /// 后台任务摘要行（None = 无任务，不占行）。
     pub bg_task_line: Option<&'a str>,
+    /// **ADR-033 D1**：subagent / 后台任务的**树形状态区**（None = 无任务 ⇒ 不占行）。
+    ///
+    /// 与 `bg_task_line` 并存而非替代：摘要行给「有多少在跑」的一眼结论，
+    /// 树给「是哪些、谁派的、在跑什么」的层级答案。两者都空 ⇒ 状态区不占行。
+    pub status_area: Option<&'a crate::status_area::StatusArea>,
     /// **#167 S2**：运行期阶段提示行（None = 无提示，不占行）。
     ///
     /// **只渲活动区**——不得经 `sb.push` 进会话流：`sb` 是追加式缓冲，一旦入流
@@ -704,7 +709,7 @@ pub struct StatusColors {
 
 impl StatusColors {
     /// 包一段（有色：`ESC[{sgr}m{text}ESC[0m`；无色：原样）。
-    fn paint(&self, c: &Option<String>, text: &str) -> String {
+    pub(crate) fn paint(&self, c: &Option<String>, text: &str) -> String {
         match c {
             Some(sgr) if !sgr.is_empty() => format!("\u{1b}[{sgr}m{text}\u{1b}[0m"),
             _ => text.to_string(),
@@ -816,10 +821,30 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // 后台任务摘要行（有任务时占 1 行）。
     let bg_line = ctx.bg_task_line;
     let bg_reserved = if bg_line.is_some() { 1 } else { 0 };
+    // ADR-033 D1：状态区树（subagent / 后台任务）——**替代**旧的单行摘要。
+    // 行数由树自己封顶（`status_area::MAX_LINES`），故 reserved 必须按它实际画出的
+    // 行数算，否则正文可见区会与状态区重叠（钉屏底的块互相挤）。
+    let tree_lines: Vec<String> = match ctx.status_area {
+        Some(area) if !area.is_empty() => {
+            let painted = area.render(width.saturating_sub(1), &ctx.colors);
+            // 状态区上方留一行空行（与上方内容/正文分开——否则树紧贴正文看不清层级）。
+            if painted.is_empty() {
+                Vec::new()
+            } else {
+                let mut v = Vec::with_capacity(painted.len() + 1);
+                v.push(String::new());
+                v.extend(painted);
+                v
+            }
+        }
+        _ => Vec::new(),
+    };
+    let tree_reserved = tree_lines.len();
     // **#167 S2**：阶段提示行（有提示时占 1 行；与后台任务行各自独立）。
     let hint_line = ctx.activity_hint;
     let hint_reserved = if hint_line.is_some() { 1 } else { 0 };
-    let reserved_total = reserved + completions.len() + spacer + bg_reserved + hint_reserved;
+    let reserved_total =
+        reserved + completions.len() + spacer + bg_reserved + tree_reserved + hint_reserved;
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
@@ -931,6 +956,11 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             _ => bg.to_string(),
         };
         lines.push(pad_to_width(&painted, width.saturating_sub(1)));
+    }
+    // ADR-033 D1：状态区树（subagent + 后台任务）——画在后台任务摘要行之后、
+    // spacer 之前（同为「输入框上方」区，但树要更靠近输入框，因为它是活状态）。
+    for row in &tree_lines {
+        lines.push(pad_to_width(row, width.saturating_sub(1)));
     }
     // #112-P5b spacer 行（无条件）：始终在内容区与输入框之间留一空行。
     lines.push(pad_to_width("", width.saturating_sub(1)));
@@ -1869,6 +1899,7 @@ mod frame_tests {
             completion: CompletionView::default(),
             colors: Default::default(),
             bg_task_line: None,
+            status_area: None,
             activity_hint: None,
             width,
             height,
@@ -2262,6 +2293,7 @@ mod footer_tests {
             completion: CompletionView::default(),
             colors: Default::default(),
             bg_task_line: None,
+            status_area: None,
             activity_hint: None,
             width,
             height,

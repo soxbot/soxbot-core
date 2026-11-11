@@ -25,6 +25,8 @@ pub mod scroll;
 /// 转录内搜索（backlog#2，backlog 语义照 pi `alt-screen-search.js`）。
 pub mod search;
 pub mod slash;
+// ADR-033 D1 呈现面：subagent / 后台任务的树形状态区（纯逻辑，可单测）。
+pub mod status_area;
 // Epic #169 T6-1：本 crate 的界面文案微目录 + 生效语言（自带，不依赖 core::i18n）。
 pub mod strs;
 // #149 P2：键盘选择器（纯逻辑；`/resume` 与 `/model` 共用）

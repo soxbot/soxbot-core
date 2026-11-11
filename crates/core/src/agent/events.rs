@@ -161,6 +161,39 @@ pub enum RunEvent {
         to: String,
         note: String,
     },
+    /// **子代理启动**（ADR-033 D1；TUI 状态区树形呈现的**数据源**）。
+    ///
+    /// 此前子 Run 的事件被 `execute_delegate_subagent` 的 `child_on_event = |_| {}`
+    /// **整条丢弃** ⇒ 父 TUI 只看得见一条 `delegate` 工具的 `ToolStarted/ToolFinished`，
+    /// 拿不到子代理的角色、进度、耗时 ⇒ 树形可视化无数据可画。本事件是补齐该缺口的
+    /// 第一环：派生**即刻**派发（在子 Run 开跑之前），使状态区能在子任务运行期间
+    /// 就显示它。
+    ///
+    /// * `id`：子会话 id（`--no-session` ⇒ 空串，与 [`crate::agent::delegate::DelegateOutcome::child_session_id`]
+    ///   同口径）；呈现层据此关联后续 `SubagentProgress`/`SubagentFinished`。
+    /// * `role`：派生的角色名（None = 无角色，继承主 agent 缺省）。
+    /// * `goal`：子任务描述首行（呈现层只用首行做单行摘要，避免多行撑爆状态区）。
+    /// * `parent_id`：父会话 id（树形层级依据；空串 = 无会话）。
+    SubagentStarted {
+        id: String,
+        role: Option<String>,
+        goal: String,
+        parent_id: String,
+    },
+    /// **子代理进度**（ADR-033 D1）：子 Run 内的工具执行转发给父事件流。
+    ///
+    /// 与 [`RunEvent::SubagentStarted`] 配套：状态区据此显示「子代理当前在干什么」
+    /// （而不是只有一个「运行中」的哑行）。`tool` = 子 Run 当前工具名。
+    SubagentProgress { id: String, tool: String },
+    /// **子代理结束**（ADR-033 D1）：结果交回主模型之前派发。
+    ///
+    /// * `ok`：子 Run 是否成功（false ⇒ 错误文本已入 tool_result，模型可换方案）。
+    /// * `duration_ms`：子 Run 墙钟毫秒（**runtime 测量**，呈现层不猜）。
+    SubagentFinished {
+        id: String,
+        ok: bool,
+        duration_ms: u64,
+    },
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。

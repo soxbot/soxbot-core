@@ -521,6 +521,64 @@ impl BgTaskStatus {
     }
 }
 
+/// 处理 subagent 事件，更新状态区树（ADR-033 D1）。
+///
+/// 与 [`handle_bg_task_event`] 的区别：subagent 与后台任务在**同一棵树**上呈现
+/// （业主需求：一次看清「谁派的、在跑什么」），故都挂在 `StatusArea.nodes` 下；
+/// 用 [`TaskKind`] 区分图标归组。
+fn handle_subagent_event(
+    ev: crate::tui_bridge::SubagentEvent,
+    area: &mut soxbot_shell_tui::status_area::StatusArea,
+) {
+    use crate::tui_bridge::SubagentEvent;
+    use soxbot_shell_tui::status_area::{TaskKind, TaskNode, TaskState};
+    match ev {
+        SubagentEvent::Started { id, role, goal } => {
+            let mut node = TaskNode::new(id, TaskKind::Subagent, goal);
+            if let Some(r) = role {
+                node = node.with_detail(r);
+            }
+            area.nodes.push(node);
+        }
+        // Progress 的 id 是**占位 id**（core 侧 `sub-N`），Finished 的 id 可能是真子会话 id
+        // ⇒ 两个 id 都可能找不到节点。找不到时退回「更新最后一个未终态子代理」，
+        // 这是 fanout 场景下的正确行为（进度属于最近派生的那个）。
+        SubagentEvent::Progress { id, tool } => {
+            if !area.set_detail(&id, &tool)
+                && let Some(last) = area
+                    .nodes
+                    .iter_mut()
+                    .rev()
+                    .find(|n| n.kind == TaskKind::Subagent && !n.state.is_terminal())
+            {
+                last.detail = if tool.is_empty() { None } else { Some(tool) };
+            }
+        }
+        SubagentEvent::Finished { id, ok, .. } => {
+            let state = if ok {
+                TaskState::Succeeded
+            } else {
+                TaskState::Failed
+            };
+            if !area.set_state(&id, state) {
+                // 同 Progress：id 对不上 ⇒ 收尾最后一个在跑的子代理。
+                if let Some(last) = area
+                    .nodes
+                    .iter_mut()
+                    .rev()
+                    .find(|n| n.kind == TaskKind::Subagent && !n.state.is_terminal())
+                {
+                    last.state = state;
+                    last.detail = None;
+                }
+            } else if let Some(n) = area.nodes.iter_mut().find(|n| n.id == id) {
+                // 结束即清 detail（「正在跑 fs_read」在结束后是过期信息）。
+                n.detail = None;
+            }
+        }
+    }
+}
+
 /// 处理后台任务事件，更新 bg_tasks 列表。
 fn handle_bg_task_event(ev: crate::tui_bridge::BgTaskEvent, bg_tasks: &mut Vec<BgTaskRow>) {
     use crate::tui_bridge::BgTaskEvent;
@@ -565,6 +623,41 @@ fn handle_bg_task_event(ev: crate::tui_bridge::BgTaskEvent, bg_tasks: &mut Vec<B
             }
         }
     }
+}
+
+/// 把后台任务列表同步进状态区树（ADR-033 D1：subagent 与后台任务同树呈现）。
+///
+/// **保留既有树节点**：本函数只增/改 `TaskKind::Background` 节点，不碰 subagent。
+/// 按 id 幂等（重复调用不产生重复行）。
+fn sync_bg_into_tree(
+    bg_tasks: &[BgTaskRow],
+    area: &mut soxbot_shell_tui::status_area::StatusArea,
+) {
+    use soxbot_shell_tui::status_area::{TaskKind, TaskNode, TaskState};
+    for t in bg_tasks {
+        let state = match &t.status {
+            BgTaskStatus::Queued => TaskState::Queued,
+            BgTaskStatus::Running => TaskState::Running,
+            BgTaskStatus::Finished { exit_code, .. } => {
+                if *exit_code == 0 {
+                    TaskState::Succeeded
+                } else {
+                    TaskState::Failed
+                }
+            }
+            BgTaskStatus::Orphaned => TaskState::Orphaned,
+        };
+        if area.set_state(&t.task_id, state) {
+            continue; // 已存在 ⇒ 只更新状态（不重建，label 保持首次的快照）
+        }
+        let mut node = TaskNode::new(t.task_id.clone(), TaskKind::Background, t.command.clone());
+        node.state = state;
+        area.nodes.push(node);
+    }
+    // 树里存在但 bg_tasks 已清掉的后台节点 ⇒ 一并移除（否则残留幽灵行）。
+    area.nodes.retain(|n| {
+        n.kind != TaskKind::Background || bg_tasks.iter().any(|t| t.task_id == n.id)
+    });
 }
 
 /// 构建后台任务摘要行（输入框上方显示）。
@@ -2588,6 +2681,10 @@ pub fn run_tui(
     let mut thinking_started_at: Option<std::time::Instant> = None;
     // 后台任务列表（bg tasks）：running + queued 的快照，驱动输入框上方任务条渲染。
     let mut bg_tasks: Vec<BgTaskRow> = Vec::new();
+    // ADR-033 D1：状态区树（subagent + 后台任务同树呈现；钉在输入框上方）。
+    // 根标签 = 主 agent 身份（树要能回答「谁派的」）——缺省用「主代理」标签。
+    let root_label = soxbot_shell_tui::strs::STATUS_ROOT.current().to_string();
+    let mut status_area = soxbot_shell_tui::status_area::StatusArea::default();
     // #136 TUI-4：活动区活块 + 折叠开关（pi `app.tools.expand` / `app.thinking.toggle`）。
     let mut live_thinking = String::new();
     let mut live_tool: Option<LiveTool> = None;
@@ -2744,6 +2841,8 @@ pub fn run_tui(
         completion: soxbot_shell_tui::render::CompletionView<'a>,
         // 后台任务摘要行（None = 无任务）。
         bg_task_line: Option<&'a str>,
+        // **ADR-033 D1**：subagent / 后台任务树（None = 无任务 ⇒ 不占行）。
+        status_area: Option<&'a soxbot_shell_tui::status_area::StatusArea>,
         // **#167 S2**：运行期阶段提示行（None = 无提示）。
         activity_hint: Option<&'a str>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
@@ -2788,6 +2887,7 @@ pub fn run_tui(
                 timeline: Some(crate::tui_theme::timeline_sgr()),
             },
             bg_task_line,
+            status_area,
             activity_hint,
             width: size.0,
             height: size.1,
@@ -2815,6 +2915,7 @@ pub fn run_tui(
             git_branch.as_deref(),
             soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
             None,                                                // bg_task_line：初始无任务
+            Some(&status_area),                                  // status_area：初始空树（不占行）
             None,                                                // activity_hint：初始无提示
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
@@ -3156,6 +3257,17 @@ pub fn run_tui(
                 }
                 crate::tui_bridge::UiAction::BgTask(bg_ev) => {
                     handle_bg_task_event(bg_ev, &mut bg_tasks);
+                    // ADR-033 D1：后台任务同时进状态区树（与 subagent 同树——业主需求
+                    // 「一次看清所有在跑的东西」）。摘要行保留给「有多少」的一眼结论。
+                    sync_bg_into_tree(&bg_tasks, &mut status_area);
+                    frame_dirty = true;
+                }
+                crate::tui_bridge::UiAction::Subagent(sub_ev) => {
+                    // 派生启动前先把根标签设好（树要能回答「谁派的」）。
+                    if status_area.root_label.is_none() {
+                        status_area.root_label = Some(root_label.clone());
+                    }
+                    handle_subagent_event(sub_ev, &mut status_area);
                     frame_dirty = true;
                 }
                 _ => {}
@@ -5171,6 +5283,7 @@ pub fn run_tui(
                 candidates: &candidates,
             },
             bg_line.as_deref(),
+            Some(&status_area),
             activity_hint.as_deref(),
         );
         if fullscreen {
@@ -5373,6 +5486,187 @@ pub fn run_tui(
 mod tests {
     use super::*;
     use soxbot_shell_tui::render;
+
+    /// ADR-033 D1：subagent 派生 → 进度 → 结束，树节点随之增 / 改 / 收。
+    #[test]
+    fn subagent_lifecycle_updates_tree() {
+        use crate::tui_bridge::SubagentEvent;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskState};
+        let mut area = StatusArea::default();
+        handle_subagent_event(
+            SubagentEvent::Started {
+                id: "sub-1".into(),
+                role: Some("reviewer".into()),
+                goal: "review diff".into(),
+            },
+            &mut area,
+        );
+        assert_eq!(area.nodes.len(), 1);
+        assert_eq!(area.nodes[0].detail.as_deref(), Some("reviewer"));
+        handle_subagent_event(
+            SubagentEvent::Progress {
+                id: "sub-1".into(),
+                tool: "fs_read".into(),
+            },
+            &mut area,
+        );
+        assert_eq!(area.nodes[0].detail.as_deref(), Some("fs_read"), "进度应覆盖角色段为当前工具");
+        handle_subagent_event(
+            SubagentEvent::Finished {
+                id: "sub-1".into(),
+                ok: true,
+                duration_ms: 10,
+            },
+            &mut area,
+        );
+        assert_eq!(area.nodes[0].state, TaskState::Succeeded);
+        assert_eq!(area.nodes[0].detail, None, "结束即清当前动作");
+    }
+
+    /// 占位 id 对不上时（core 侧 `sub-N` ≠ 子会话真 id）：进度与结束都退回「最近一个在跑的子代理」。
+    #[test]
+    fn subagent_events_fall_back_to_latest_running_when_id_mismatch() {
+        use crate::tui_bridge::SubagentEvent;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskState};
+        let mut area = StatusArea::default();
+        handle_subagent_event(
+            SubagentEvent::Started {
+                id: "sub-1".into(),
+                role: None,
+                goal: "a".into(),
+            },
+            &mut area,
+        );
+        handle_subagent_event(
+            SubagentEvent::Started {
+                id: "sub-2".into(),
+                role: None,
+                goal: "b".into(),
+            },
+            &mut area,
+        );
+        // Progress 的 id 找不到 ⇒ 落到最后一个（sub-2）。
+        handle_subagent_event(
+            SubagentEvent::Progress {
+                id: "ghost".into(),
+                tool: "bash".into(),
+            },
+            &mut area,
+        );
+        assert_eq!(area.nodes[1].detail.as_deref(), Some("bash"));
+        assert_eq!(area.nodes[0].detail, None, "前一个不应被误改");
+        // Finished 的真 id 与节点都对不上时 ⇒ 收尾最后一个在跑的（sub-2），且 ok=false ⇒ Failed。
+        handle_subagent_event(
+            SubagentEvent::Finished {
+                id: "ghost".into(),
+                ok: false,
+                duration_ms: 0,
+            },
+            &mut area,
+        );
+        assert_eq!(area.nodes[1].state, TaskState::Failed);
+        assert_eq!(area.nodes[0].state, TaskState::Running);
+        // 再收一次 ⇒ 落到 sub-1（唯一在跑的）。
+        handle_subagent_event(
+            SubagentEvent::Finished {
+                id: "ghost2".into(),
+                ok: true,
+                duration_ms: 0,
+            },
+            &mut area,
+        );
+        assert_eq!(area.nodes[0].state, TaskState::Succeeded);
+    }
+
+    /// 无在跑子代理时的 Progress/Finished 是安全空操作（不 panic、不凭空造节点）。
+    #[test]
+    fn subagent_orphan_events_are_noop() {
+        use crate::tui_bridge::SubagentEvent;
+        use soxbot_shell_tui::status_area::StatusArea;
+        let mut area = StatusArea::default();
+        handle_subagent_event(
+            SubagentEvent::Progress {
+                id: "x".into(),
+                tool: "t".into(),
+            },
+            &mut area,
+        );
+        handle_subagent_event(
+            SubagentEvent::Finished {
+                id: "x".into(),
+                ok: true,
+                duration_ms: 0,
+            },
+            &mut area,
+        );
+        assert!(area.is_empty(), "孤儿事件不应新增节点");
+    }
+
+    /// 后台任务同步进树：幂等（重复调用不重复建节点）；状态随 bg_tasks 更新；
+    /// bg_tasks 已清掉的后台节点被移除（不留幽灵行）；subagent 节点不受影响。
+    #[test]
+    fn sync_bg_into_tree_is_idempotent_and_prunes_stale() {
+        use soxbot_shell_tui::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
+        let mut area = StatusArea::default();
+        // 先放一个 subagent 节点——同步后台任务不应碰它。
+        area.nodes
+            .push(TaskNode::new("sub-1", TaskKind::Subagent, "goal"));
+        let mut bg = vec![
+            BgTaskRow {
+                task_id: "bg-1".into(),
+                command: "sleep 1".into(),
+                status: BgTaskStatus::Running,
+            },
+            BgTaskRow {
+                task_id: "bg-2".into(),
+                command: "make".into(),
+                status: BgTaskStatus::Queued,
+            },
+        ];
+        sync_bg_into_tree(&bg, &mut area);
+        sync_bg_into_tree(&bg, &mut area); // 幂等
+        assert_eq!(area.nodes.len(), 3, "subagent + 2 后台，不重复");
+        assert_eq!(area.nodes[0].kind, TaskKind::Subagent, "subagent 节点保留");
+
+        // bg-1 完成（exit 0）、bg-2 被移除 ⇒ bg-2 节点应被清掉。
+        bg[0].status = BgTaskStatus::Finished {
+            exit_code: 0,
+            summary: String::new(),
+        };
+        bg.retain(|t| t.task_id != "bg-2");
+        sync_bg_into_tree(&bg, &mut area);
+        assert_eq!(area.nodes.len(), 2, "bg-2 应被移除");
+        let bg1 = area.nodes.iter().find(|n| n.id == "bg-1").expect("bg-1 在");
+        assert_eq!(bg1.state, TaskState::Succeeded);
+        assert!(area.nodes.iter().any(|n| n.id == "sub-1"), "subagent 不被误删");
+    }
+
+    /// 后台任务退出码映射：非零 ⇒ Failed；Orphaned ⇒ Orphaned。
+    #[test]
+    fn sync_bg_maps_exit_codes_and_orphans() {
+        use soxbot_shell_tui::status_area::{StatusArea, TaskState};
+        let mut area = StatusArea::default();
+        let bg = vec![
+            BgTaskRow {
+                task_id: "bg-f".into(),
+                command: "false".into(),
+                status: BgTaskStatus::Finished {
+                    exit_code: 1,
+                    summary: String::new(),
+                },
+            },
+            BgTaskRow {
+                task_id: "bg-o".into(),
+                command: "sleep".into(),
+                status: BgTaskStatus::Orphaned,
+            },
+        ];
+        sync_bg_into_tree(&bg, &mut area);
+        let f = area.nodes.iter().find(|n| n.id == "bg-f").unwrap();
+        let o = area.nodes.iter().find(|n| n.id == "bg-o").unwrap();
+        assert_eq!(f.state, TaskState::Failed);
+        assert_eq!(o.state, TaskState::Orphaned);
+    }
 
     /// #173 M2：`spawn_user_message_run` 接线单测——goal 透传 / outcome 契约 / session 回写。
     #[test]
@@ -13500,6 +13794,7 @@ mod tc_obs_hint_tests {
             completion: soxbot_shell_tui::render::CompletionView::default(),
             colors: soxbot_shell_tui::render::StatusColors::default(),
             bg_task_line: None,
+            status_area: None,
             activity_hint: Some("⏳ 工具执行中 · bash · 已运行 12s"),
             width: 80,
             height: 24,

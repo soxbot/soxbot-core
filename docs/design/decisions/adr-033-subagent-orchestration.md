@@ -75,3 +75,48 @@ soxbot 现状：单 agent 主循环（`run_once_in_session`）+ advisor（单轮
 ## 6. 本批范围
 
 **仅出方案（本 ADR）**，不实现。#162 的 `subagent-orchestration` 技能先放提示面占位（描述未来能力，引导主 agent 在能力落地后使用）。实现排 v0.6，按 M1–M5 拆分另立 Issue。
+
+## 7. 附录（2026-11 补记）：D1 观测面落地与契约兼容说明
+
+> 本节为**实现期补记**，不改变 §1–§6 的裁定；记录 M1 观测面（TUI 树形状态区）
+> 落地时对公共 API 的**新增**改动，供 `check-contract-compat.sh` L2 判定。
+
+### 7.1 为什么先做观测面
+
+§2 D1 原本只要求「子 Run 结束 ⇒ 结果汇合」。落地时发现一个结构缺口：子 Run 的事件在
+`execute_delegate_subagent` 内被 `|_| {}` **整条丢弃**，父 TUI 只看得见一条 `delegate`
+工具的 `ToolStarted/ToolFinished`。这意味着即便 M2 的 fanout 做出来，用户也**无从知道**
+有几个子代理在跑、各自在干什么、谁派的——「多 agent 协作」在黑箱里无法运维。
+故先补观测面（本附录），fanout 语义留 M2。
+
+### 7.2 新增的公共面（**纯增量，无破坏**）
+
+| 载体 | 改动 | 兼容性 |
+| --- | --- | --- |
+| `RunEvent` | 新增 `SubagentStarted` / `SubagentProgress` / `SubagentFinished` 三变体 | **纯增量**。`RunEvent` 是 `pub enum`，下游 `match` 需补 arm——本仓内 4 处（`tui_bridge` / `runtime` wire 路由 / journal sink 兜底 / 各测试）已同批补齐；仓外无消费者（`RunEvent` 未上 wire，见 7.3） |
+| `DelegateExecutor` | 闭包签名 `Fn(&str, Option<&str>)` → `Fn(&str, Option<&str>, &mut dyn FnMut(&RunEvent))` | **破坏性类型变更**，但该 alias 只有一个构造点（`runtime::run_once`）与一个调用点（`core` 主环拦截臂），二者同批改动；无仓外实现者 |
+| `StatusArea` / `TaskNode` / `TaskKind` / `TaskState` | **新增**模块 `shell-tui::status_area` | 纯新增 |
+| `FrameCtx` | 新增字段 `status_area: Option<&StatusArea>` | `FrameCtx` 是 `pub struct` 且**字段全 pub、无 `..Default::default()` 构造**，故加字段对仓外构造者是破坏性的。仓内 8 处构造点已同批补齐（全部传 `None` 或 `Some(&status_area)`） |
+| `strs` | 新增 `STATUS_ROOT` / `STATUS_MORE` / `STATUS_DETAIL_SEP` | 纯新增 |
+
+**判定**：以上均未触及 `proto/`、`docs/schema/`、wire 字段 ⇒ L3/L4 无字段级风险；
+L2 要求的「兼容说明」即本节。
+
+### 7.3 为什么三个新事件**不上 wire**
+
+与 `BackgroundTask*` 同组（见 `runtime::run_once_with_prompt` 的跳过臂）：它们是
+**进程内呈现事件**，只喂本进程 TUI 的状态区树。RPC 消费方对子代理的观测口径是
+`delegate` 工具自身的 `ToolStarted` / `ToolFinished`（子代理结果就是一条 tool_result）。
+把它们上 wire 就要把「子会话 id / 角色 / 耗时」固化成对外契约，而该形状尚未定版
+（M2 fanout 会再动一次）⇒ 现在冻结是过早承诺。
+
+### 7.4 呈现层口径
+
+- **一行摘要 + 一棵树**并存，不互相替代：`bg_task_line` 回答「有多少在跑」（一眼），
+  树回答「是哪些、谁派的、在跑什么」（层级）。
+- **硬行数上界** `status_area::MAX_LINES = 6`：状态区钉屏底，每多一行正文就少一行；
+  fanout 一次能派出 N 个，无上界会吃光屏幕。超界时显式画 `… 还有 N 项`（ADR-018 不静默）。
+- **终态即移除**（`retain_active`）：状态区是活状态，历史在 transcript 的 `delegate`
+  工具块里；终态项滞留会让状态区变成第二份历史。
+- **子代理正文不倒灌**：只转发子 Run 的 `ToolStarted`（→ 更新「在跑什么」），
+  `TextDelta` 等正文一律留在子会话（§2 D1「上下文隔离」）。

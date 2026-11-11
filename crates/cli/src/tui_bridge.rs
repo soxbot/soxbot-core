@@ -18,19 +18,49 @@ pub enum UiAction {
     Multi(Vec<UiAction>),
     /// 后台任务事件（不混入 scrollback；维护任务列表 + 渲染摘要行）。
     BgTask(BgTaskEvent),
+    /// **ADR-033 D1**：subagent 生命周期事件（维护状态区树；同样不混入 scrollback）。
+    Subagent(SubagentEvent),
+}
+
+/// Subagent UI 事件（从 RunEvent 翻译，驱动状态区树的增删改）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentEvent {
+    /// 派生开始（树新增一个节点）。
+    Started {
+        id: String,
+        role: Option<String>,
+        goal: String,
+    },
+    /// 子代理当前在跑什么工具（就地更新节点的 detail 段）。
+    Progress { id: String, tool: String },
+    /// 结束（就地更新为终态；终态项由上层延迟清理）。
+    Finished {
+        id: String,
+        ok: bool,
+        duration_ms: u64,
+    },
 }
 
 /// 后台任务 UI 事件（从 RunEvent 翻译，驱动 TUI 任务列表更新）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BgTaskEvent {
-    Queued { task_id: String, command: String },
-    Started { task_id: String, command: String },
+    Queued {
+        task_id: String,
+        command: String,
+    },
+    Started {
+        task_id: String,
+        command: String,
+    },
     Finished {
         task_id: String,
         exit_code: i32,
         summary: String,
     },
-    Orphaned { task_id: String, command: String },
+    Orphaned {
+        task_id: String,
+        command: String,
+    },
 }
 
 /// 把运行事件翻译为 UI 动作（`state` 为当前 7 态，用于 tool→producing 判定）。
@@ -61,17 +91,21 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // #166：流中断重试——Push 中断标记行（不迁移 7 态；正文已在流式区，
         // 标记行告诉用户"这段是中断的半截，正在重试"）。
         // #169 T4-C：载荷是结构化错误体 ⇒ 按**生效语言**取词（旧形态 `reason` 已是中文串）。
-        RunEvent::StreamInterrupted { reason, .. } => UiAction::Push(
-            Key::TuiStreamInterrupted.render(crate::tui_style::lang(), &[&reason.message(crate::tui_style::lang())]),
-        ),
+        RunEvent::StreamInterrupted { reason, .. } => {
+            UiAction::Push(Key::TuiStreamInterrupted.render(
+                crate::tui_style::lang(),
+                &[&reason.message(crate::tui_style::lang())],
+            ))
+        }
         // #152 T3：重试事件——Push 提示行（不迁移 7 态；禁止静默重试，AC-6）。
         // #169 T4-C：同上，按生效语言渲染。
-        RunEvent::Retrying { attempt, reason } => UiAction::Push(
-            Key::TuiRetrying.render(
-                crate::tui_style::lang(),
-                &[&attempt.to_string(), &reason.message(crate::tui_style::lang())],
-            ),
-        ),
+        RunEvent::Retrying { attempt, reason } => UiAction::Push(Key::TuiRetrying.render(
+            crate::tui_style::lang(),
+            &[
+                &attempt.to_string(),
+                &reason.message(crate::tui_style::lang()),
+            ],
+        )),
         // B3（#180）：降档重试——Push 台账行（`note` 已是 zh 恒定机器面文本；
         // 与 Retrying 同组不迁移 7 态，禁止静默降档，ADR-018）。
         RunEvent::ThinkingDegraded { note, .. } => UiAction::Push(note.clone()),
@@ -127,9 +161,9 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         }
         // #171 T1：steer 插话注入——Push 提示行（插话正文随模型响应自然呈现；
         // 提示行让用户知道"这条插话已在下一轮生效"）。
-        RunEvent::SteerInjected { text } => UiAction::Push(
-            Key::TuiSteerInjected.render(crate::tui_style::lang(), &[text]),
-        ),
+        RunEvent::SteerInjected { text } => {
+            UiAction::Push(Key::TuiSteerInjected.render(crate::tui_style::lang(), &[text]))
+        }
         // ADR-032：压缩完成事件——Push 提示行（M3 footer 接入；M1 先提示）。
         // #169 T4：文案入表（数字载荷原样）；与 `tui_session` 的异步压缩行**同链**
         // （§23.2：同一链必须一起翻，否则只翻一半）。
@@ -163,12 +197,177 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             }
             UiAction::Push(lines)
         }
+        // ADR-033 D1：subagent 生命周期 ⇒ 状态区树（不混入 scrollback——树是活状态，
+        // 历史留在 transcript 的 `delegate` 工具块里）。
+        RunEvent::SubagentStarted { id, role, goal, .. } => {
+            UiAction::Subagent(SubagentEvent::Started {
+                id: id.clone(),
+                role: role.clone(),
+                goal: goal.clone(),
+            })
+        }
+        RunEvent::SubagentProgress { id, tool } => UiAction::Subagent(SubagentEvent::Progress {
+            id: id.clone(),
+            tool: tool.clone(),
+        }),
+        RunEvent::SubagentFinished {
+            id,
+            ok,
+            duration_ms,
+        } => UiAction::Subagent(SubagentEvent::Finished {
+            id: id.clone(),
+            ok: *ok,
+            duration_ms: *duration_ms,
+        }),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-033 D1：subagent 三事件各自翻译成对应的 Subagent 动作（不混入 scrollback）。
+    #[test]
+    fn bg_task_events_translate_to_bg_actions() {
+        let st = TuiState::Tool;
+        assert_eq!(
+            translate_run_event(
+                &RunEvent::BackgroundTaskQueued {
+                    task_id: "bg-1".into(),
+                    command: "make".into(),
+                },
+                &st,
+            ),
+            UiAction::BgTask(BgTaskEvent::Queued {
+                task_id: "bg-1".into(),
+                command: "make".into(),
+            })
+        );
+        assert_eq!(
+            translate_run_event(
+                &RunEvent::BackgroundTaskStarted {
+                    task_id: "bg-1".into(),
+                    command: "make".into(),
+                },
+                &st,
+            ),
+            UiAction::BgTask(BgTaskEvent::Started {
+                task_id: "bg-1".into(),
+                command: "make".into(),
+            })
+        );
+        assert_eq!(
+            translate_run_event(
+                &RunEvent::BackgroundTaskFinished {
+                    task_id: "bg-1".into(),
+                    exit_code: 2,
+                    summary: "boom".into(),
+                },
+                &st,
+            ),
+            UiAction::BgTask(BgTaskEvent::Finished {
+                task_id: "bg-1".into(),
+                exit_code: 2,
+                summary: "boom".into(),
+            })
+        );
+        assert_eq!(
+            translate_run_event(
+                &RunEvent::BackgroundTaskOrphaned {
+                    task_id: "bg-1".into(),
+                    command: "make".into(),
+                },
+                &st,
+            ),
+            UiAction::BgTask(BgTaskEvent::Orphaned {
+                task_id: "bg-1".into(),
+                command: "make".into(),
+            })
+        );
+    }
+
+    /// ADR-033 D1：subagent 三事件各自翻译成对应的 Subagent 动作（不混入 scrollback）。
+    #[test]
+    fn subagent_events_translate_to_tree_actions() {
+        let st = TuiState::Tool;
+        let started = translate_run_event(
+            &RunEvent::SubagentStarted {
+                id: "sub-1".into(),
+                role: Some("reviewer".into()),
+                goal: "review the diff".into(),
+                parent_id: "sess-p".into(),
+            },
+            &st,
+        );
+        assert_eq!(
+            started,
+            UiAction::Subagent(SubagentEvent::Started {
+                id: "sub-1".into(),
+                role: Some("reviewer".into()),
+                goal: "review the diff".into(),
+            })
+        );
+
+        let prog = translate_run_event(
+            &RunEvent::SubagentProgress {
+                id: "sub-1".into(),
+                tool: "fs_read".into(),
+            },
+            &st,
+        );
+        assert_eq!(
+            prog,
+            UiAction::Subagent(SubagentEvent::Progress {
+                id: "sub-1".into(),
+                tool: "fs_read".into(),
+            })
+        );
+
+        let fin = translate_run_event(
+            &RunEvent::SubagentFinished {
+                id: "sub-1".into(),
+                ok: true,
+                duration_ms: 1234,
+            },
+            &st,
+        );
+        assert_eq!(
+            fin,
+            UiAction::Subagent(SubagentEvent::Finished {
+                id: "sub-1".into(),
+                ok: true,
+                duration_ms: 1234,
+            })
+        );
+    }
+
+    /// 子代理事件**不得**推动 7 态状态机（它们是旁路观测面，不是 Run 生命周期）。
+    #[test]
+    fn subagent_events_do_not_transition_state() {
+        let st = TuiState::Thinking;
+        for ev in [
+            RunEvent::SubagentStarted {
+                id: "x".into(),
+                role: None,
+                goal: "g".into(),
+                parent_id: String::new(),
+            },
+            RunEvent::SubagentProgress {
+                id: "x".into(),
+                tool: "t".into(),
+            },
+            RunEvent::SubagentFinished {
+                id: "x".into(),
+                ok: false,
+                duration_ms: 0,
+            },
+        ] {
+            match translate_run_event(&ev, &st) {
+                UiAction::Subagent(_) => {}
+                other => panic!("不应产生 {other:?}"),
+            }
+        }
+    }
 
     /// TC-B10-1（#100-T6）：节点事件 ⇒ NodeProgress 迁移（不迁移 7 态——旁路信息）。
     #[test]

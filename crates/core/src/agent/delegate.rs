@@ -29,12 +29,21 @@ pub struct DelegateOutcome {
 ///
 /// 入参：
 /// - `goal`：模型给出的子任务描述（`goal` 参数，原样）；
-/// - `role`：派生角色名（`role` 参数；None = 无角色 = 主 agent 同款无角色）。
+/// - `role`：派生角色名（`role` 参数；None = 无角色 = 主 agent 同款无角色）；
+/// - `on_event`：**父事件流回调**（ADR-033 D1 观测面）——执行核用它派发
+///   [`crate::agent::events::RunEvent::SubagentStarted`] / `SubagentProgress` /
+///   `SubagentFinished`，使状态区能实时呈现子代理树。
+///
+/// 为什么把回调**当参数传**而不是让 runtime 闭包捕获父 `on_event`：父 `on_event`
+/// 本身是 `&mut dyn FnMut`，既要交给 `run_once_with_prompt` 又要给派生核用 ⇒
+/// 双可变借用不成立。由**调用点**（主环拦截臂）把自己的 `on_event` 借出来传下去，
+/// 借用关系天然线性。
 ///
 /// 父会话 id 由 runtime 构造闭包时捕获（AgentLoop 不知会话 id，core 不传）。
 ///
 /// 返回 `Result<DelegateOutcome, String>`：Err = 前置失败（模型面文本，fail-closed 不炸主会话）。
-pub type DelegateExecutor<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<DelegateOutcome, String>;
+pub type DelegateExecutor<'a> =
+    &'a dyn Fn(&str, Option<&str>, &mut dyn FnMut(&crate::agent::events::RunEvent)) -> Result<DelegateOutcome, String>;
 
 /// `delegate` 工具定义（advisor `tool_def()` 同构；进 prompt 工具段由 run.rs 注入）。
 #[must_use]

@@ -712,10 +712,53 @@ impl<'a> AgentLoop<'a> {
                     let parsed = crate::agent::delegate::parse_args(&args);
                     let (out_text, ok) = match parsed {
                         Err(e) => (e, false),
-                        Ok((goal, role)) => match exec(&goal, role.as_deref()) {
-                            Ok(o) => (o.text, o.ok),
-                            Err(e) => (e, false),
-                        },
+                        Ok((goal, role)) => {
+                            // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
+                            // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
+                            // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role 摘要占位，
+                            // 由执行核在拿到真 id 后经 `SubagentProgress` 补齐关联。
+                            let probe_id = format!("sub-{}", executed + 1);
+                            on_event(&RunEvent::SubagentStarted {
+                                id: probe_id.clone(),
+                                role: role.clone(),
+                                goal: goal.lines().next().unwrap_or(&goal).to_string(),
+                                parent_id: String::new(),
+                            });
+                            // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
+                            // 其余子事件（TextDelta 等）**不**透传主事件流——子代理的输出属
+                            // 子会话 transcript，倒灌主会话会污染主 transcript（ADR-033 D1
+                            // 「上下文隔离」）。只转发观测面所需的最小集合。
+                            let mut fwd = |ev: &RunEvent| {
+                                if let RunEvent::ToolStarted { name, .. } = ev {
+                                    on_event(&RunEvent::SubagentProgress {
+                                        id: probe_id.clone(),
+                                        tool: name.clone(),
+                                    });
+                                }
+                            };
+                            let r = exec(&goal, role.as_deref(), &mut fwd);
+                            let duration_ms = started_at.elapsed().as_millis() as u64;
+                            match &r {
+                                Ok(o) => on_event(&RunEvent::SubagentFinished {
+                                    id: if o.child_session_id.is_empty() {
+                                        probe_id.clone()
+                                    } else {
+                                        o.child_session_id.clone()
+                                    },
+                                    ok: o.ok,
+                                    duration_ms,
+                                }),
+                                Err(_) => on_event(&RunEvent::SubagentFinished {
+                                    id: probe_id.clone(),
+                                    ok: false,
+                                    duration_ms,
+                                }),
+                            }
+                            match r {
+                                Ok(o) => (o.text, o.ok),
+                                Err(e) => (e, false),
+                            }
+                        }
                     };
                     let duration_ms = started_at.elapsed().as_millis() as u64;
                     executed += 1;

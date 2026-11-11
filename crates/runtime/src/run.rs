@@ -413,6 +413,8 @@ fn execute_delegate_subagent(
     overrides: &RunOverrides,
     child_role: Option<&str>,
     parent_session_id: &str,
+    // ADR-033 D1 观测面：由 core 主环拦截臂传入的**父事件流回调**（子代理树呈现用）。
+    on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
 ) -> Result<soxbot_core::agent::delegate::DelegateOutcome, String> {
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     // 子 role 面（fail-closed：未知/坏 sidecar ⇒ Err 文本回模型，主会话继续）。
@@ -431,8 +433,14 @@ fn execute_delegate_subagent(
     let mut child_overrides = overrides.clone();
     child_overrides.session_title = Some(goal.lines().next().unwrap_or(goal).chars().take(30).collect());
     child_overrides.model_spec = preferred;
-    // 子 Run 事件不进父事件流（父 TUI/journal 只见 delegate 工具的 ToolFinished）。
-    let mut child_on_event = |_ev: &soxbot_core::agent::RunEvent| {};
+    // ADR-033 D1：子 Run 的**工具启动**事件透传到父事件流（由 core 拦截臂包装成
+    // `SubagentProgress` 并附上占位 id——id 的唯一所有者是 core，runtime 不知道它）。
+    // 其余子事件仍留在子会话（上下文隔离：子代理的正文不得倒灌主 transcript）。
+    let mut child_on_event = |ev: &soxbot_core::agent::RunEvent| {
+        if let soxbot_core::agent::RunEvent::ToolStarted { .. } = ev {
+            on_event(ev);
+        }
+    };
     // 深度 = 1：child 的 `role_name` 恒 `None` ⇒ run_once 不构造 delegate seam（防环）。
     let child = run_once(
         config,
@@ -910,7 +918,9 @@ pub fn run_once(
         if can_delegate {
             let on_ask_cl = on_ask.clone();
             let slot_ref = &parent_slot;
-            Some(&move |goal: &str, child_role: Option<&str>| {
+            Some(&move |goal: &str,
+                        child_role: Option<&str>,
+                        on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
                 execute_delegate_subagent(
                     config,
                     paths,
@@ -924,6 +934,7 @@ pub fn run_once(
                     overrides,
                     child_role,
                     &slot_ref.borrow(),
+                    on_event,
                 )
             })
         } else {
@@ -1873,6 +1884,13 @@ impl RpcProjector {
             // SessionMessageDelta/模型响应自然可见；注入动作本身是进程内事件
             //（与 BackgroundTask* 同组；daemon 消费方经事件流侧的 QueueUpdated 感知入队）。
             | RunEvent::SteerInjected { .. }
+            // ADR-033 D1：子代理生命周期是**进程内呈现事件**（与 BackgroundTask* 同组）——
+            // 它们只喂本进程 TUI 的状态区树，RPC 消费方看的是 `delegate` 工具的
+            // ToolStarted/ToolFinished（子代理结果的那条 tool_result）。上 wire 就要把
+            // 子会话 id / 角色 / 耗时序列化成对外契约，而该形状尚未定版。
+            | RunEvent::SubagentStarted { .. }
+            | RunEvent::SubagentProgress { .. }
+            | RunEvent::SubagentFinished { .. }
             // ADR-032：Compacted 决定不上 wire（M3 TUI footer 呈现接入）。
             | RunEvent::Compacted { .. }
             // #169 T4：能力降级提示是**进程内呈现事件**（与 Retrying 同类）——

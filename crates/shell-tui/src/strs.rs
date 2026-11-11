@@ -133,6 +133,32 @@ pub const STATE_FAILED: Str = Str {
     ja: "失敗",
 };
 
+// ── 状态区树（`status_area::StatusArea`，ADR-033 D1） ────────────────────────
+//
+// 字形（`├─`/`└─`/`│`）与图标（`◐`/`✓`/`✗`…）**与语言无关**，故不在本表；
+// 本表只放需要翻译的标签与分隔符。
+
+/// 状态区树的根标签（主 agent 身份；树要能回答「谁派的」）。
+pub const STATUS_ROOT: Str = Str {
+    zh: "主代理",
+    en: "main",
+    ja: "メイン",
+};
+
+/// 溢出标记：`{n}` = 未画出的任务数。
+pub const STATUS_MORE: Str = Str {
+    zh: "… 还有 {n} 项",
+    en: "… {n} more",
+    ja: "… 他 {n} 件",
+};
+
+/// 任务标签与角色/细节之间的分隔（全角 vs 半角间距按语言习惯）。
+pub const STATUS_DETAIL_SEP: Str = Str {
+    zh: " · ",
+    en: " · ",
+    ja: " · ",
+};
+
 // ── 排队行 / 用量行（`render::queued_line` / `usage_line`） ──────────────────
 
 /// 排队行整句，`{p}` = 位次。
