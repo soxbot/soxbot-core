@@ -329,6 +329,60 @@ fn sgr_param(c: char) -> bool {
     c.is_ascii_digit() || c == ';' || c == '?'
 }
 
+/// 制表位宽度（终端缺省 tab stop）：`\t` 推进到下一个 8 的整数倍列。
+pub const TAB_STOP: usize = 8;
+
+/// 把 `\t` 展开成空格（制表位 [`TAB_STOP`]，`start_col` = 该行第一个字符所在显示列）。
+///
+/// 背景铺满类渲染（[`pad_bg_to_width`] / `tool_render::paint_bg_line`）靠
+/// [`visible_cols`] 算尾部空格数——它把 `\t` 当 1 列，而终端把 `\t` 展开到制表位，
+/// 于是背景在行尾**短一截**（业主反馈「有 tab 的地方背景缺一块」）。渲染前先展开
+/// `\t`，列宽计算与终端所见即一致。
+///
+/// SGR / APC 序列零宽原样放行（不参与列推进）。
+#[must_use]
+pub fn expand_tabs(line: &str, start_col: usize) -> String {
+    if !line.contains('\t') {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len() + TAB_STOP);
+    let mut cols = start_col;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            // 转义序列整体放行（零宽，不改 cols）。
+            out.push(ch);
+            if chars.peek() == Some(&'[') {
+                out.push(chars.next().unwrap());
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&'_') {
+                out.push(chars.next().unwrap());
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    if c == '\u{7}' {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch == '\t' {
+            let next = (cols / TAB_STOP + 1) * TAB_STOP;
+            out.push_str(&" ".repeat(next - cols));
+            cols = next;
+            continue;
+        }
+        out.push(ch);
+        cols += ch.width().unwrap_or(1).max(1);
+    }
+    out
+}
+
 /// 剥除 ANSI CSI 序列后的**显示列宽**（CJK=2 列；转义序列零宽）——pad 补齐口径。
 pub fn visible_cols(line: &str) -> usize {
     let mut cols = 0usize;
@@ -427,7 +481,7 @@ pub fn pad_to_width(line: &str, width: usize) -> String {
 /// 与 cli `tui_style::pad_bg_to_width` 同语义——该函数逐行委托此处实现。
 #[must_use]
 pub fn pad_bg_to_width(text: &str, width: usize) -> String {
-    if !text.contains("\u{1b}[") {
+    if !text.contains("\u{1b}[") && !text.contains('\t') {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
@@ -435,7 +489,8 @@ pub fn pad_bg_to_width(text: &str, width: usize) -> String {
         if i > 0 {
             out.push('\n');
         }
-        out.push_str(&pad_bg_line(line, width));
+        // `\t` 先展开（终端按制表位渲染，`visible_cols` 只当 1 列 ⇒ 不展开则尾部短一截）。
+        out.push_str(&pad_bg_line(&expand_tabs(line, 0), width));
     }
     out
 }
@@ -1540,6 +1595,39 @@ mod tests {
 
     /// visible_cols 剥除 SGR + CJK 双宽。
     #[test]
+    /// `\t` 展开到 8 列制表位（终端口径）；SGR 零宽不推进列。
+    #[test]
+    fn expand_tabs_to_tab_stops() {
+        // 起始列 0：`a` 占 1 列，`\t` 推进到 8 ⇒ 补 7 空格。
+        assert_eq!(expand_tabs("a\tb", 0), "a       b");
+        // 起始列 1（工具块左侧 1 空格缩进）：`a` 到第 2 列，`\t` 仍推进到 8 ⇒ 补 6 空格。
+        assert_eq!(expand_tabs("a\tb", 1), "a      b");
+        // 行首直接 tab ⇒ 补到第 8 列。
+        assert_eq!(expand_tabs("\tx", 0), "        x");
+        // 连续 tab 各自推进到下一个制表位。
+        assert_eq!(expand_tabs("\t\tx", 0), "                x");
+        // 无 tab：原样（含 SGR）。
+        assert_eq!(expand_tabs("\u{1b}[1mab\u{1b}[0m", 0), "\u{1b}[1mab\u{1b}[0m");
+        // SGR 零宽：不参与列推进（`\u{1b}[1m` 后 a 仍在第 0 列起算）。
+        assert_eq!(expand_tabs("\u{1b}[1ma\tb\u{1b}[0m", 0), "\u{1b}[1ma       b\u{1b}[0m");
+        // CJK 占 2 列：`中` 到第 2 列，tab 推进到 8 ⇒ 补 6 空格。
+        assert_eq!(expand_tabs("中\t", 0), "中      ");
+        // APC（ESC _ … BEL）零宽整体放行，不参与列推进。
+        assert_eq!(
+            expand_tabs("\u{1b}_x\u{7}a\tb", 0),
+            "\u{1b}_x\u{7}a       b"
+        );
+    }
+
+    /// `pad_bg_to_width` 对含 tab 的块行同样铺满（业主反馈「tab 处背景缺一块」）。
+    #[test]
+    fn pad_bg_with_tab_fills_to_width() {
+        let s = "\u{1b}[48;2;1;2;3m \u{1b}[38;2;9;9;9ma\tb\u{1b}[0m";
+        let out = pad_bg_to_width(s, 40);
+        assert!(!out.contains('\t'), "输出不得残留 tab：{out:?}");
+        assert_eq!(visible_cols(&out), 40, "含 tab 的块行必须铺满：{out:?}");
+    }
+
     fn visible_cols_sgr_and_cjk() {
         assert_eq!(visible_cols("hello"), 5);
         assert_eq!(visible_cols("\u{1b}[1;31mred\u{1b}[0m"), 3);

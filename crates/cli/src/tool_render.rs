@@ -399,6 +399,8 @@ pub fn render_block(
     let width = width.max(4);
     let line_w = width - 1;
     let cap = line_w.saturating_sub(2);
+    // 降级档（无色态 / 主题无块背景）：不铺 bg，也不加块体空行（纯文本无需块边界）。
+    let bg_empty = crate::tui_style::tok_bg(bg_token).is_empty();
 
     // 1) 调用行 + 耗时（pi 只在 shell 显示 `Took`；本仓统一挂在调用行尾，`dim`）。
     //    **#167 S3**：执行中（`out = None`）显示「已运行 Xs」——此前运行中无任何时间信息，
@@ -440,7 +442,8 @@ pub fn render_block(
             format!("... ({hidden} {word} lines, ctrl+o to expand)"),
         ));
     }
-    segs.iter()
+    let mut rows: Vec<String> = segs
+        .iter()
         .flat_map(|(k, text)| {
             let sgr = seg_sgr(*k);
             soxbot_shell_tui::markdown::wrap_ansi(text, cap)
@@ -455,12 +458,28 @@ pub fn render_block(
                 paint_bg_line(bg_token, &sgr, &seg, line_w)
             )
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    // **业主诉求（2026-10-29）**：工具块上下各留一行块体空行——pi `Box(1,1)` 的
+    // padY=1（此前只做了 padX=1 的横向缩进，纵向零留白 ⇒ 背景块与相邻正文贴死，
+    // 与用户回显块的上下留白不对称）。
+    if !bg_empty {
+        let blank = format!(
+            "{}{}",
+            soxbot_shell_tui::render::TOOL_MARK,
+            paint_bg_line(bg_token, "", "", line_w)
+        );
+        rows.insert(0, blank.clone());
+        rows.push(blank);
+    }
+    rows.join("\n")
 }
 
 /// 整行铺背景 + 左侧 1 空格缩进 + 收敛到 `line_w` 列（`sgr` 为空 ⇒ 降级纯文本）。
 fn paint_bg_line(bg_token: &str, sgr: &str, text: &str, line_w: usize) -> String {
+    // `\t` 先展开到制表位（`visible_cols` 把 `\t` 当 1 列，终端展开到 8 列制表位
+    // ⇒ 不展开则铺底短一截，业主反馈「有 tab 的地方背景缺一块」）。
+    let expanded = soxbot_shell_tui::render::expand_tabs(text, 1);
+    let text = expanded.as_str();
     let body = if sgr.is_empty() {
         text.to_string()
     } else {
@@ -913,6 +932,139 @@ mod tc_obs_tests {
     fn unmark(l: &str) -> &str {
         l.strip_prefix(soxbot_shell_tui::render::TOOL_MARK)
             .unwrap_or(l)
+    }
+
+    /// 工具块上下各留一行块体空行（pi `Box(1,1)` padY=1）——与用户回显块对称。
+    #[test]
+    fn t_tool_block_has_pad_y_blank_lines() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let w = 40;
+        let ok = ToolOutcome {
+            ok: true,
+            summary: "a".into(),
+            duration_ms: 0,
+        };
+        let block = render_block(
+            "fs_list",
+            &json!({"path": "x"}),
+            Some(&ok),
+            w,
+            false,
+            None,
+            None,
+        );
+        let rows: Vec<&str> = block.split('\n').collect();
+        assert!(rows.len() >= 3, "至少 上pad + 内容 + 下pad：{block:?}");
+        let bg = crate::tui_style::tok_bg("toolSuccessBg");
+        // 剥掉 CSI 序列（零宽）；其余全空白 ⇒ 视觉空行。
+        // 工具块行不含 APC（光标标记只出现在流式区）⇒ 此处不处理，免留死分支。
+        fn strip_sgr(s: &str) -> String {
+            let mut out = String::new();
+            let mut it = s.chars().peekable();
+            while let Some(c) = it.next() {
+                if c == '\u{1b}' {
+                    if it.peek() == Some(&'[') {
+                        it.next();
+                        for d in it.by_ref() {
+                            if ('@'..='~').contains(&d) {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                out.push(c);
+            }
+            out
+        }
+        // 视觉空行 = 满宽背景 + 无可见正文。
+        let blank_like = |l: &str| {
+            let s = unmark(l);
+            s.starts_with(&format!("\u{1b}[{bg}m"))
+                && soxbot_shell_tui::render::visible_cols(s) == w - 1
+                && strip_sgr(s).trim().is_empty()
+        };
+        assert!(blank_like(rows[0]), "首行须是满宽背景空行：{:?}", rows[0]);
+        assert!(
+            blank_like(rows[rows.len() - 1]),
+            "末行须是满宽背景空行：{:?}",
+            rows[rows.len() - 1]
+        );
+        assert!(
+            !blank_like(rows[1]),
+            "第二行须是内容行（不是空行）：{:?}",
+            rows[1]
+        );
+        // 上下两行 pad 与内容行同底色、同宽（不出现「缺一块」）。
+        assert_eq!(
+            soxbot_shell_tui::render::visible_cols(unmark(rows[0])),
+            soxbot_shell_tui::render::visible_cols(unmark(rows[1])),
+            "pad 行与内容行同宽"
+        );
+    }
+
+    /// 降级档（无色态）不加块体空行（纯文本无块边界）。
+    #[test]
+    fn t_tool_block_no_pad_y_when_colors_off() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(false);
+        let ok = ToolOutcome {
+            ok: true,
+            summary: "a".into(),
+            duration_ms: 0,
+        };
+        let block = render_block(
+            "fs_list",
+            &json!({"path": "x"}),
+            Some(&ok),
+            40,
+            false,
+            None,
+            None,
+        );
+        assert!(!block.contains("\u{1b}["), "无色态不得含 SGR：{block:?}");
+        assert_eq!(
+            block.split('\n').count(),
+            2,
+            "无色态：调用行 + 1 行结果，无块体空行：{block:?}"
+        );
+    }
+
+    /// `\t` 展开到制表位后铺底——不展开则行尾背景短一截（业主反馈 2026-10-29）。
+    #[test]
+    fn t_tool_block_tab_pads_to_full_width() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+        crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
+        let w = 40;
+        let ok = ToolOutcome {
+            ok: true,
+            summary: "a\tb".into(),
+            duration_ms: 0,
+        };
+        let block = render_block(
+            "fs_list",
+            &json!({"path": "x"}),
+            Some(&ok),
+            w,
+            false,
+            None,
+            None,
+        );
+        for l in block.split('\n') {
+            let s = unmark(l);
+            assert!(!s.contains('\t'), "渲染输出不得残留 tab：{s:?}");
+            assert_eq!(
+                soxbot_shell_tui::render::visible_cols(s),
+                w - 1,
+                "含 tab 的行也必须铺满 w-1：{s:?}"
+            );
+        }
+        assert!(block.contains("a      b"), "tab 须展开到制表位：{block:?}");
     }
 
     /// TC-OBS-6：执行中（`out = None`）渲染「已运行 Xs」，且随读数推进而变。
