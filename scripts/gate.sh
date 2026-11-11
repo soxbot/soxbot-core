@@ -316,6 +316,80 @@ coverage_enforce_thresholds() {
   return 0
 }
 
+# ============================================================================
+# 覆盖率插桩产物新鲜度守卫（本次修复的根因）
+#
+# **事故形态**（本仓库实测）：`target/llvm-cov-target/debug/` 里沉积了**跨源码版本**的
+#   插桩二进制（实测 1.7G）。`cargo llvm-cov report` 会把该 target 目录下的插桩产物纳入
+#   映射面 ⇒ 用**旧源码的行表**去映射**新源码**：分母按并集膨胀、被改动的文件可执行行翻倍、
+#   新增行全部显示未覆盖。
+#   实测对照：**同一份新源码**上 `84.31%`（旧产物在场）↔ `95.02%`（`clean --workspace` 后重建）。
+#   ★ 症状与真实覆盖率回归**完全一致**，极易误判 ⇒ 必须有机械守卫，不能靠人记得清。
+#
+# **与既有 profraw 清理的分工**（不可互相替代）：
+#   - `find -maxdepth 1 -name '*.profraw' -delete`：治**多次运行的计数累积**
+#     （#169 T5-C，591 个旧 profraw ⇒ 分母 99141→104881）。实测本仓库 profraw **全部在
+#     一级目录**，该清理对它们是有效的。
+#   - 本守卫：治**插桩产物与源码不同版本**。profraw 清得再干净也治不了它。
+#
+# **判据**：源码面指纹（与 `coverage_reuse_check` **同一口径**：`crates/*/src/*.rs` +
+#   根 `Cargo.toml`/`Cargo.lock` 逐文件 sha256 再聚合）与产物旁标记一致 ⇒ 新鲜 ⇒ 复用；
+#   标记缺失/不一致/任何异常 ⇒ **判定不新鲜**（fail-closed 方向：宁可多重建一次）。
+#   注：`scripts/` 与测试文件不在指纹面内 —— 与 #170 M2 复用判据保持同一被测面定义。
+# ============================================================================
+
+coverage_artifacts_stamp_path() {
+  printf '%s' "${ROOT_DIR}/target/llvm-cov-target/.soxbot-coverage.src.sha"
+}
+
+coverage_source_sha() {
+  # 输出源码面指纹；任何失败 ⇒ 输出空（调用方按「不新鲜」处理）。
+  local sha
+  sha="$( { git -C "$ROOT_DIR" ls-files 'crates/*/src/*.rs'
+            printf '%s\n' Cargo.toml Cargo.lock
+          } | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1 )" || return 1
+  case "$sha" in
+    "" | *[!0-9a-f]*) return 1 ;;
+  esac
+  printf '%s' "$sha"
+}
+
+coverage_artifacts_fresh() {
+  # rc=0 ⇒ 产物与当前源码同版本，可复用；rc=1 ⇒ 陈旧/无法判定（调用方须重建）。
+  local stamp want now
+  stamp="$(coverage_artifacts_stamp_path)"
+  if [ ! -s "$stamp" ]; then
+    printf 'coverage-fresh: 无产物指纹标记（首次运行或上次未完成）⇒ 判陈旧\n'
+    return 1
+  fi
+  want="$(coverage_source_sha)" || {
+    printf 'coverage-fresh: 源码面指纹计算失败 ⇒ 判陈旧（fail-closed）\n'
+    return 1
+  }
+  now="$(cut -d' ' -f1 "$stamp" | head -n 1)"
+  case "$now" in
+    "" | *[!0-9a-f]*) printf 'coverage-fresh: 标记内容非法（非 sha256）⇒ 判陈旧\n'; return 1 ;;
+  esac
+  if [ "$now" != "$want" ]; then
+    printf 'coverage-fresh: 源码面指纹不一致（标记=%s 当前=%s）⇒ 判陈旧\n' "$now" "$want"
+    return 1
+  fi
+  return 0
+}
+
+coverage_write_artifacts_stamp() {
+  # 仅在插桩测试**成功后**调用；失败不落标记 ⇒ 下次仍判陈旧 ⇒ 继续重建（方向正确）。
+  local sha
+  sha="$(coverage_source_sha)" || {
+    printf 'coverage: 警告：产物指纹标记未产出（下次将重建插桩产物，不影响本次判定）\n'
+    return 0
+  }
+  printf '%s\n' "$sha" > "$(coverage_artifacts_stamp_path)" 2>/dev/null || {
+    printf 'coverage: 警告：产物指纹标记写入失败（下次将重建插桩产物，不影响本次判定）\n'
+  }
+  return 0
+}
+
 coverage_reuse_check() {
   # M2（#170）：coverage JSON 复用判定（独立函数体 ⇒ 可被 sed 抽取做负例驱动，同 TC-G-4b 形态）。
   #   判据：$1=JSON 路径；$2=sidecar 路径。仅当两文件都非空且**源码面指纹一致**时 rc=0。
@@ -396,6 +470,25 @@ run_coverage() {
   # 清理 profraw/profdata ⇒ 每次测量只含本源码版本的本次运行（口径可复现）。
   # T5-E：先 `mkdir -p`（fresh worktree 无此目录时 `find` rc=1 ⇒ 误 fail-closed）。
   mkdir -p target/llvm-cov-target
+  # **插桩产物新鲜度守卫**（详见 coverage_artifacts_fresh 注释）：
+  #   源码面指纹一致 ⇒ 复用（省重建）；不一致/无标记 ⇒ `llvm-cov clean --workspace` 后重建。
+  #   ★ 这一步与下面的 profraw 清理**不可互相替代**：profraw 清理只治「多次运行的计数累积」，
+  #     治不了「debug/deps 里旧源码版本编译出的插桩二进制被 report 一并纳入映射面」。
+  local clean_log
+  clean_log="$(gate_log coverage-clean)"
+  if coverage_artifacts_fresh; then
+    printf 'coverage: 插桩产物新鲜（源码面指纹一致）⇒ 复用现有产物，不重建\n'
+  else
+    printf 'coverage: 插桩产物陈旧/缺失 ⇒ `cargo llvm-cov clean --workspace` 后重建\n'
+    if ! gate_run "$clean_log" cargo llvm-cov clean --workspace; then
+      printf 'coverage: **fail-closed**：清理陈旧插桩产物失败（stderr/日志 %s）→ FAIL\n' "$clean_log"
+      gate_log_tail "$clean_log"
+      return 1
+    fi
+    mkdir -p target/llvm-cov-target
+    # 清理后标记作废：本次测试成功后重新落盘（失败则下次仍判「陈旧」⇒ 继续重建）。
+    rm -f "$(coverage_artifacts_stamp_path)"
+  fi
   if ! find target/llvm-cov-target -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>&1; then
     printf 'coverage: **fail-closed**：清理旧 profraw 失败（见上）→ FAIL\n'
     return 1
@@ -425,6 +518,9 @@ run_coverage() {
       return 1
     }
   fi
+  # 插桩测试成功 ⇒ 记录本次产物对应的源码面指纹（新鲜度守卫的另一半）。
+  #   失败路径提前 return，不落标记 ⇒ 下次仍判陈旧 ⇒ 继续重建（方向正确）。
+  coverage_write_artifacts_stamp
   # 出数：同一份 profdata ⇒ JSON（判定用）与 HTML（人看）口径一致。
   if [ -n "$regex" ]; then
     gate_run "$html_log" cargo llvm-cov report --json --summary-only --output-path "$json_file" --ignore-filename-regex "$regex" || {

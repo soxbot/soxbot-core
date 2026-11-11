@@ -212,3 +212,162 @@ fn tc_obs_11_release_gate_commands_are_timeout_wrapped() {
         "release-gate.sh 不得裸跑整脚本调用（应经 rg_run）：{bare:?}"
     );
 }
+
+/// **TC-OBS-12**（静态守卫）：coverage 必须带**插桩产物新鲜度守卫**。
+///
+/// 事故形态（本仓库实测）：`target/llvm-cov-target/debug/` 沉积跨源码版本的插桩二进制
+/// （实测 1.7G）。`cargo llvm-cov report` 把它们纳入映射面 ⇒ 用旧源码行表映射新源码：
+/// 分母按并集膨胀、改动文件可执行行翻倍、新增行全显示未覆盖。
+/// 实测对照：**同一份源码** `84.31%`（旧产物在场）↔ `95.02%`（clean 后重建）。
+///
+/// 该症状与**真实覆盖率回归完全一致**，靠人记得手清必然复发 ⇒ 必须机械守卫。
+/// 本用例钉三件事：① 判定函数存在；② `clean --workspace` 实际被调用；③ 成功路径落指纹。
+#[test]
+fn tc_obs_12_coverage_has_artifacts_freshness_guard() {
+    let gate = script("gate.sh");
+    for needle in [
+        "coverage_artifacts_fresh()",
+        "coverage_artifacts_stamp_path()",
+        "coverage_source_sha()",
+        "coverage_write_artifacts_stamp()",
+    ] {
+        assert!(
+            gate.contains(needle),
+            "缺插桩产物新鲜度守卫的组成部分：{needle}"
+        );
+    }
+
+    // 判定为陈旧时必须**真正执行**清理（不是只在 printf 文案里提到）。
+    // ★ 变异验证抓到的陷阱：`printf '...cargo llvm-cov clean --workspace...'` 文案里
+    //   同样含该子串 ⇒ 纯 `contains` 断言在真实调用被删掉时**仍然通过**（虚设断言）。
+    //   因此必须逐行判定「非注释行 + 实际作为命令调用」。
+    let real_clean_invocations = gate
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| !l.starts_with("printf") && !l.starts_with("echo"))
+        .filter(|l| {
+            l.contains("cargo llvm-cov clean --workspace")
+                && ["gate_run", "bash", "cargo"]
+                    .iter()
+                    .any(|cmd| l.starts_with(cmd) || l.starts_with(&format!("if ! {cmd}")))
+        })
+        .count();
+    assert!(
+        real_clean_invocations >= 1,
+        "判陈旧后必须真正调用 `cargo llvm-cov clean --workspace`（非仅在文案中提及），实际 {real_clean_invocations} 处"
+    );
+
+    // 成功路径必须落指纹——否则新鲜度永远判不出「一致」，每次都会重建。
+    let body = gate
+        .split("run_coverage() {")
+        .nth(1)
+        .expect("run_coverage 必须存在");
+    let body = body.split("\nprobe_conformance()").next().unwrap_or(body);
+    assert!(
+        body.contains("coverage_write_artifacts_stamp"),
+        "run_coverage 必须在插桩测试成功后写入产物指纹标记"
+    );
+
+    // 反向对照：profraw 清理**不能**被当作本守卫的替代（两者解决不同问题）。
+    assert!(
+        body.contains("-maxdepth 1") && body.contains("*.profraw"),
+        "既有的 profraw 清理必须保留（治多次运行的计数累积，与新鲜度守卫互补）"
+    );
+}
+
+/// **TC-OBS-13**（行为负例）：新鲜度判定必须 fail-closed。
+///
+/// 三种异常状态都**必须**判「陈旧」（rc=1）——方向是「宁可多重建一次」：
+/// ① 指纹标记缺失；② 标记内容非法；③ 标记与当前源码面指纹不一致。
+/// 反向对照：标记与当前指纹一致 ⇒ rc=0（复用）。
+#[test]
+fn tc_obs_13_freshness_guard_is_fail_closed() {
+    // 抽取三个函数体，在受控 ROOT_DIR 下驱动（同 negative-tests.sh 的 #170 M2 手法）。
+    let gate_dir = format!("{}/../../scripts", env!("CARGO_MANIFEST_DIR"));
+    let repo_root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let repo_root = std::fs::canonicalize(repo_root).expect("解析仓库根");
+    // 运行前先存下真实标记，用例结束时原样恢复（见末尾说明）。
+    let stamp_orig_path = repo_root.join("target/llvm-cov-target/.soxbot-coverage.src.sha");
+    let original_stamp = std::fs::read_to_string(&stamp_orig_path).ok();
+    let fns = format!(
+        "ROOT_DIR='{}'; source <(sed -n \
+           '/^coverage_artifacts_stamp_path()/,/^}}/p;\
+            /^coverage_source_sha()/,/^}}/p;\
+            /^coverage_artifacts_fresh()/,/^}}/p' '{}/gate.sh')",
+        repo_root.display(),
+        gate_dir
+    );
+    let call = |stamp: Option<&str>| -> (i32, String) {
+        let stamp_path = repo_root
+            .join("target/llvm-cov-target/.soxbot-coverage.src.sha");
+        let _ = std::fs::remove_file(&stamp_path);
+        if let Some(seed) = stamp {
+            if let Some(p) = stamp_path.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            std::fs::write(&stamp_path, seed).expect("写入夹具标记");
+        }
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!("{fns}; coverage_artifacts_fresh; echo \"RC=$?\""))
+            .output()
+            .expect("执行判定函数失败");
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        let rc = out.status.code().unwrap_or(-1);
+        (rc, text)
+    };
+
+    // ① 标记缺失 ⇒ 陈旧
+    let (_, out) = call(None);
+    assert!(
+        out.contains("RC=1"),
+        "标记缺失必须判陈旧（fail-closed），实际输出：{out}"
+    );
+
+    // ② 标记内容非法 ⇒ 陈旧
+    let (_, out) = call(Some("not-a-sha256\n"));
+    assert!(
+        out.contains("RC=1") && out.contains("非法"),
+        "标记内容非法必须判陈旧并点名原因，实际输出：{out}"
+    );
+
+    // ③ 指纹不一致 ⇒ 陈旧
+    let (_, out) = call(Some(&format!("{}\n", "a".repeat(64))));
+    assert!(
+        out.contains("RC=1") && out.contains("不一致"),
+        "指纹不一致必须判陈旧，实际输出：{out}"
+    );
+
+    // 反向对照：写入**当前真实指纹** ⇒ 新鲜（复用），证明判据不是恒假。
+    let real = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{fns}; coverage_source_sha; echo"))
+        .output()
+        .expect("取当前指纹失败");
+    let real_sha = String::from_utf8_lossy(&real.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    assert_eq!(real_sha.len(), 64, "当前源码面指纹应为 64 位 sha256：{real_sha:?}");
+    let (_, out) = call(Some(&format!("{real_sha}\n")));
+    assert!(
+        out.contains("RC=0"),
+        "指纹一致必须判新鲜（否则判据恒假、守卫退化为「每次重建」）：{out}"
+    );
+
+    // 清掉夹具，并**恢复**运行前的标记（否则本用例会把真实产物判陈旧，
+    //   让后续每次 coverage 都白重建一遍 1.7G 插桩产物——测试不应制造这种副作用）。
+    let stamp_final = repo_root.join("target/llvm-cov-target/.soxbot-coverage.src.sha");
+    match original_stamp {
+        Some(prev) => {
+            let _ = std::fs::write(&stamp_final, prev);
+        }
+        None => {
+            let _ = std::fs::remove_file(&stamp_final);
+        }
+    }
+}
