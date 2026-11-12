@@ -3109,6 +3109,36 @@ catalog! { Key:
         en: "⚠ journal: failed to persist delegate lineage record (session {}) — main session unaffected",
         ja: "⚠ journal：delegate 派生チェーンの記録書き込みに失敗（セッション {}）——メインセッションは継続"
     },
+    /// ADR-033 D5：`delegate` 调用被护栏拒绝（单 Run 累计总数超限；fail-closed 入 tool_result）。
+    RtRunDelegateBudgetCountExceeded = {
+        zh: "delegate: 单次会话累计子代理数已达上限 {}（delegate.maxSubagents）——本调用被拒",
+        en: "delegate: cumulative subagent limit reached for this run ({} = delegate.maxSubagents) — call rejected",
+        ja: "delegate: このセッションの累積サブエージェント数が上限 {}（delegate.maxSubagents）に達したため拒否"
+    },
+    /// ADR-033 D5：`delegate` 调用被并发闸拒绝（同时运行数超限；fail-closed 入 tool_result）。
+    RtRunDelegateBudgetConcurrency = {
+        zh: "delegate: 已有 {} 个子代理在运行，达到并发上限 {}（delegate.maxConcurrent）——本调用被拒",
+        en: "delegate: {} subagent(s) already running, at the concurrency cap {} (delegate.maxConcurrent) — call rejected",
+        ja: "delegate: 実行中のサブエージェントが {} 個で同時実行上限 {}（delegate.maxConcurrent）に達したため拒否"
+    },
+    /// ADR-033 D5：子 Run 超出墙钟预算被终止（诚实交付：ok=false + 原因）。
+    RtRunDelegateBudgetTimeout = {
+        zh: "子代理超出墙钟预算 {}s（delegate.timeoutSecs）被终止",
+        en: "subagent terminated after exceeding wall-clock budget of {}s (delegate.timeoutSecs)",
+        ja: "サブエージェントが壁時計予算 {}s（delegate.timeoutSecs）を超過したため終了"
+    },
+    /// ADR-033 D5：子 Run 超出 token 预算被终止（诚实交付：ok=false + 原因）。
+    RtRunDelegateBudgetTokens = {
+        zh: "子代理超出 token 预算 {}（delegate.maxTokens）被终止",
+        en: "subagent terminated after exceeding token budget of {} (delegate.maxTokens)",
+        ja: "サブエージェントがトークン予算 {}（delegate.maxTokens）を超過したため終了"
+    },
+    /// ADR-033 D5：护栏被显式关闭的启动告警（ADR-018 不静默）。
+    RtRunDelegateBudgetDisabled = {
+        zh: "⚠ delegate 护栏已显式关闭（{} = 0）：本会话子代理无预算上限（成本放大器，自担风险）",
+        en: "⚠ delegate guardrails explicitly disabled ({} = 0): subagents run without budget caps this session (cost amplifier, at your own risk)",
+        ja: "⚠ delegate ガードレールが明示的に無効化（{} = 0）：本セッションのサブエージェントは予算上限なし（コスト増幅器、自己責任）"
+    },
     /// T5-E：`runtime/server.rs` 6 行协议信封 `Error.detail`（wire 载荷 ⇒ **固定 zh 渲染**，
     /// 与 conformance C-1~C-6 的语种稳定性一致；`RpcDetail::message` 是唯一取词入口）。
     RpcDetailFirstFrameNotHandshake = {

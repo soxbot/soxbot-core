@@ -111,6 +111,65 @@ pub struct Config {
     /// 命中后按需注入。
     #[serde(default)]
     pub tools: ToolsExposureConfig,
+    /// **ADR-033 D5（M5 前移，业主裁定 B→A）**：delegate 子代理预算与并发护栏。
+    ///
+    /// 缺省值 = 保守护栏（见 [`DelegateConfig`] 字段缺省）：单 Run 累计 8 个、并发 1
+    /// （= 现状串行零变化）、单子 Run 无 token 上限、墙钟 600s。
+    #[serde(default)]
+    pub delegate: DelegateConfig,
+}
+
+/// **ADR-033 D5**：delegate 预算/并发护栏配置段（`delegate.*`，camelCase）。
+///
+/// 设计口径（与 #152 `timeoutTotalSecs` 同源语义）：
+/// - `0` = 关闭该项护栏（显式 escape hatch；不静默，运行前 stderr 告警）；
+/// - 缺省（用户未写配置）= 保守护栏**开**——delegate 是成本放大器（一个 `delegate`
+///   工具调用 = 一整次模型会话），无护栏即 fork 炸弹面（ADR-033 D5「预算硬上限」）。
+///
+/// ★ `Default` **手写**（不得 derive）：`Config.delegate` 字段级 `#[serde(default)]`
+///   走 `DelegateConfig::default()`——derive 出来是全 0 = 护栏静默全关
+///   （实测踩过：e2e 假红暴露 maxSubagents=0 触发关闭告警）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegateConfig {
+    /// 单次主 Run 累计可派生子代理总数（全部 `delegate` 调用之和）。
+    /// 超限 ⇒ fail-closed：该 `delegate` 调用返回错误文本入 tool_result（模型可换方案）。
+    /// `0` = 关闭总数护栏。
+    #[serde(default = "delegate_default_max_subagents")]
+    pub max_subagents: u32,
+    /// 同时运行的子代理数上限（M1 fanout 落地前的并发闸；当前串行实现恒 ≤1）。
+    /// 缺省 1 = 现状零变化；`0` 视作 1（并发 0 = delegate 永远失败，无意义）。
+    #[serde(default = "delegate_default_max_concurrent")]
+    pub max_concurrent: u32,
+    /// 单个子 Run 墙钟上限（秒）。超时 ⇒ 子 Run 被取消，结果 `ok=false`（诚实交付）。
+    /// `0` = 关闭（子 Run 跟随父 Run 的 T_total 看门狗与 cancel 通道）。
+    #[serde(default = "delegate_default_timeout_secs")]
+    pub timeout_secs: u64,
+    /// 单个子 Run token 上限（input+output 累计，经 `Usage` 事件聚合）。
+    /// 超限 ⇒ 子 Run 提前终止（`ok=false`，结果文本注明预算超限）。`0` = 关闭。
+    #[serde(default)]
+    pub max_tokens: u64,
+}
+
+impl Default for DelegateConfig {
+    fn default() -> Self {
+        Self {
+            max_subagents: delegate_default_max_subagents(),
+            max_concurrent: delegate_default_max_concurrent(),
+            timeout_secs: delegate_default_timeout_secs(),
+            max_tokens: 0,
+        }
+    }
+}
+
+fn delegate_default_max_subagents() -> u32 {
+    8
+}
+fn delegate_default_max_concurrent() -> u32 {
+    1
+}
+fn delegate_default_timeout_secs() -> u64 {
+    600
 }
 
 /// #174：工具暴露配置段。
@@ -660,6 +719,7 @@ impl Config {
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
+            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])}
         })
         .as_object()
@@ -819,6 +879,34 @@ mod tests {
         assert_eq!(c.logging.dir, "~/.soxbot/logs");
         assert_eq!(c.concurrency().global_permits(), 1);
         assert_eq!(c.session_dir_raw(), "~/.soxbot/sessions");
+        // ADR-033 D5：用户未写 `delegate` 段 ⇒ 缺省保守护栏（8/1/600s/0）。
+        assert_eq!(c.delegate.max_subagents, 8, "缺省 maxSubagents = 8");
+        assert_eq!(c.delegate.max_concurrent, 1, "缺省 maxConcurrent = 1（现状串行）");
+        assert_eq!(c.delegate.timeout_secs, 600, "缺省 timeoutSecs = 600");
+        assert_eq!(c.delegate.max_tokens, 0, "缺省 maxTokens = 0（关闭）");
+    }
+
+    /// ADR-033 D5：`delegate` 段显式配置逐键生效；`0` = 关闭该护栏（escape hatch）。
+    #[test]
+    fn delegate_config_overrides_and_zero_disables() {
+        let json = r#"{
+  "schema_version": 1,
+  "defaultProvider": "jingyuan",
+  "defaultModel": "glm-5.3",
+  "defaultThinkingLevel": "medium",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "delegate": { "maxSubagents": 3, "maxConcurrent": 2, "timeoutSecs": 0, "maxTokens": 50000 }
+}"#;
+        let c = Config::from_json_validated(json).expect("显式 delegate 段必须可用");
+        assert_eq!(c.delegate.max_subagents, 3);
+        assert_eq!(c.delegate.max_concurrent, 2);
+        assert_eq!(c.delegate.timeout_secs, 0, "0 = 关闭墙钟护栏");
+        assert_eq!(c.delegate.max_tokens, 50_000);
+        // schema 登记面（config set / 未知键告警的对照面）。
+        assert!(Config::known_keys().contains_key("delegate"), "delegate 必须在 known_keys");
     }
 
     /// 前向兼容：未知键**保留不报错**（不得加 deny_unknown_fields）。

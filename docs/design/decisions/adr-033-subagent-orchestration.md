@@ -120,3 +120,26 @@ L2 要求的「兼容说明」即本节。
   工具块里；终态项滞留会让状态区变成第二份历史。
 - **子代理正文不倒灌**：只转发子 Run 的 `ToolStarted`（→ 更新「在跑什么」），
   `TextDelta` 等正文一律留在子会话（§2 D1「上下文隔离」）。
+
+### 7.5 D5 预算护栏前移（2026-11 补记；业主裁定 B→A）
+
+> M5（§4 安全治理与预算）在 M1 fanout **之前**落地——护栏先于能力，
+> 不给 fanout 留「先放闸后装闸」的风险窗口（C6：现状无任何 token/成本/总数预算）。
+
+**配置面**（`config.json` 新增 `delegate` 段，camelCase；缺省 = 保守护栏开）：
+
+| 键 | 缺省 | 语义 |
+| --- | --- | --- |
+| `delegate.maxSubagents` | 8 | 单次主 Run 累计派生上限；超限 fail-closed（错误文本入 tool_result）；`0` = 关闭（启动 stderr 告警） |
+| `delegate.maxConcurrent` | 1 | 并发上限（当前串行实现恒 ≤1 = 零变化；fanout 落地后为真并发闸）；`0` 视作 1 |
+| `delegate.timeoutSecs` | 600 | 单子 Run 墙钟上限；超时经**子 Run 专属 cancel 通道**收口（父通道不动——取消子代理不连坐父 Run）；`0` = 关闭（告警） |
+| `delegate.maxTokens` | 0 | 单子 Run input+output 累计上限（经 `Usage` 事件聚合）；`0` = 关闭 |
+
+**实现落点**：`runtime::run::DelegateBudgetState`（`Mutex` 计数，父 Run 级共享；
+RAII guard 保证失败路径释放并发计数）+ `budget_exceeded` 判定。看护线程用
+`std::thread::scope`（无 unsafe；core 保持 tokio-free）。超限交付口径：`ok=false`
++ 原因文本（诚实交付，ADR-018 不静默）。
+
+**观测/文案面**：i18n 新增 5 键（`RtRunDelegateBudgetCountExceeded` /
+`Concurrency` / `Timeout` / `Tokens` / `BudgetDisabled`），走既有 `Key::render`
+三语面，无裸字面量（i18n 基线不放松）。

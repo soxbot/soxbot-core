@@ -397,6 +397,13 @@ fn rtzh(key: Key, args: &[&str]) -> String {
 /// （**深度 = 1**：child 的 `role_name` 恒 `None` ⇒ 子 run 不再构造 delegate seam，
 /// 结构性防环）→ 派生链双 journal 留痕（父 `delegate.finished` + 子 `delegate.spawned`）。
 ///
+/// **ADR-033 D5（M5 前移）**：`budget` 护栏——
+/// - 并发闸（`max_concurrent`）：进入/退出各 ±1（Mutex 计数；fail-closed）；
+/// - 累计总数（`max_subagents`）：父 Run 生命周期内跨调用累计；
+/// - 墙钟（`timeout_secs`）：**共享取消通道**——预算到期触发 `cancel`，所有
+///   正在跑的子 Run 一起收口（TUI Esc 语义一致：唯一取消通道，不开第二套）；
+/// - token（`max_tokens`）：透传回调聚合子 Run `Usage`，超限触发 `cancel`。
+///
 /// 失败语义（fail-closed 不炸主会话）：子 role 装载/模型选择失败 ⇒ `Err`（模型面文本，
 /// 入 tool_result）；子 Run 失败 ⇒ `Ok(DelegateOutcome{ok:false})`（结果文本回模型换方案）。
 #[allow(clippy::too_many_arguments)]
@@ -415,8 +422,33 @@ fn execute_delegate_subagent(
     parent_session_id: &str,
     // ADR-033 D1 观测面：由 core 主环拦截臂传入的**父事件流回调**（子代理树呈现用）。
     on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+    // ADR-033 D5：父 Run 级预算状态（并发计数 + 累计总数 + 墙钟起算点）。
+    budget: &DelegateBudgetState,
 ) -> Result<soxbot_core::agent::delegate::DelegateOutcome, String> {
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    let dcfg = &config.delegate;
+    // ── D5 护栏①：累计总数（fail-closed；Err = 模型面文本入 tool_result）。
+    let acquired = budget.try_acquire(dcfg.max_subagents, dcfg.max_concurrent);
+    if let Err(e) = acquired {
+        return Err(budget_reject_text(e, dcfg.max_subagents, dcfg.max_concurrent));
+    }
+    // 护栏②③：墙钟 / token——**子 Run 专属取消通道**：预算超限 ⇒ 看护线程只置
+    // `child_cancel`（父 `cancel` 不动——取消子代理不该取消父 Run；TUI Esc 仍走父通道）。
+    let deadline = (dcfg.timeout_secs > 0)
+        .then(|| std::time::Instant::now() + std::time::Duration::from_secs(dcfg.timeout_secs));
+    let tokens_cap = dcfg.max_tokens;
+    let token_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // RAII：任何提前返回（role 装载失败 / run_once Err）都必须释放并发计数。
+    let _budget_guard = BudgetGuard(budget);
+    // 子 Run 事件透传（D1 观测面）+ token 聚合（D5）。
+    let mut child_on_event = |ev: &soxbot_core::agent::RunEvent| {
+        if let soxbot_core::agent::RunEvent::Usage { input, output, .. } = ev {
+            token_counter.fetch_add(input + output, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let soxbot_core::agent::RunEvent::ToolStarted { .. } = ev {
+            on_event(ev);
+        }
+    };
     // 子 role 面（fail-closed：未知/坏 sidecar ⇒ Err 文本回模型，主会话继续）。
     let (child_role_prompt, child_role_policy, preferred) = match child_role {
         Some(rn) => {
@@ -433,31 +465,106 @@ fn execute_delegate_subagent(
     let mut child_overrides = overrides.clone();
     child_overrides.session_title = Some(goal.lines().next().unwrap_or(goal).chars().take(30).collect());
     child_overrides.model_spec = preferred;
-    // ADR-033 D1：子 Run 的**工具启动**事件透传到父事件流（由 core 拦截臂包装成
-    // `SubagentProgress` 并附上占位 id——id 的唯一所有者是 core，runtime 不知道它）。
-    // 其余子事件仍留在子会话（上下文隔离：子代理的正文不得倒灌主 transcript）。
-    let mut child_on_event = |ev: &soxbot_core::agent::RunEvent| {
-        if let soxbot_core::agent::RunEvent::ToolStarted { .. } = ev {
-            on_event(ev);
-        }
-    };
     // 深度 = 1：child 的 `role_name` 恒 `None` ⇒ run_once 不构造 delegate seam（防环）。
-    let child = run_once(
-        config,
-        paths,
-        workspace,
-        goal,
-        policy,
-        cancel,
-        &mut child_on_event,
-        on_ask,
-        child_role_prompt.as_deref(),
-        child_role_policy.as_ref(),
-        skills,
-        mcp,
-        &child_overrides,
-        None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
-    )?;
+    // 看护线程（std::thread::scope）：预算超限 ⇒ 置 child_cancel（无 unsafe；scope 保证
+    // 线程在 run_once 返回前 join——cancel 引用存活期由作用域结构保证）。
+    let child = if deadline.is_some() || tokens_cap > 0 {
+        let child_cancel = AtomicBool::new(false);
+        let counter = std::sync::Arc::clone(&token_counter);
+        let mut child_result: Option<Result<RunOnceOutcome, String>> = None;
+        std::thread::scope(|s| {
+            // 看护线程：墙钟到点 or token 超限 ⇒ 置 child_cancel。
+            let child_cancel_ref = &child_cancel;
+            let counter_ref = std::sync::Arc::clone(&counter);
+            s.spawn(move || {
+                loop {
+                    if child_cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                        return; // 已取消或子 Run 已结束（scope 退出时线程被 join）。
+                    }
+                    if deadline.is_some_and(|d| std::time::Instant::now() >= d)
+                        || (tokens_cap > 0
+                            && counter_ref.load(std::sync::atomic::Ordering::Relaxed) > tokens_cap)
+                    {
+                        child_cancel_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            });
+            // 父 cancel 镜像：父 Run 被取消（Esc）⇒ 子 Run 同步收口（不污染父通道）。
+            let parent_cancel = cancel;
+            let child_cancel_ref2 = &child_cancel;
+            s.spawn(move || {
+                while !child_cancel_ref2.load(std::sync::atomic::Ordering::Relaxed) {
+                    if parent_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        child_cancel_ref2.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            });
+            child_result = Some(run_once(
+                config,
+                paths,
+                workspace,
+                goal,
+                policy,
+                &child_cancel,
+                &mut child_on_event,
+                on_ask,
+                child_role_prompt.as_deref(),
+                child_role_policy.as_ref(),
+                skills,
+                mcp,
+                &child_overrides,
+                None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
+            ));
+            // ★ scope 收线放行：run_once 已返回 ⇒ 看护/镜像线程必须立即退出——
+            // `std::thread::scope` 等待全部 spawn 线程结束，不置位则每个 delegate
+            // 调用都挂满 600s 墙钟（实测踩过：t173 e2e 608s 假红）。
+            child_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        match child_result {
+            Some(r) => r?,
+            None => return Err("delegate: internal error — child run did not execute".to_string()),
+        }
+    } else {
+        run_once(
+            config,
+            paths,
+            workspace,
+            goal,
+            policy,
+            cancel,
+            &mut child_on_event,
+            on_ask,
+            child_role_prompt.as_deref(),
+            child_role_policy.as_ref(),
+            skills,
+            mcp,
+            &child_overrides,
+            None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
+        )?
+    };
+    // ── D5 护栏收尾：预算超限诚实交付（ADR-018 不静默）。
+    let mut out_text = if child.ok {
+        child.model_text.clone()
+    } else {
+        child.contract.clone()
+    };
+    let mut out_ok = child.ok;
+    if budget_exceeded(deadline, tokens_cap, &token_counter) {
+        let reason = budget_reason_text(
+            tokens_cap,
+            token_counter.load(std::sync::atomic::Ordering::Relaxed),
+            dcfg.timeout_secs,
+        );
+        out_ok = false;
+        if !out_text.is_empty() {
+            out_text.push_str("\n\n");
+        }
+        out_text.push_str(&reason);
+    }
     // 派生链留痕（AC-5）：子会话 `delegate.spawned` + 父会话 `delegate.finished`。
     // fail-open（journal 写失败只告警——派生链留痕是可观测面，不是正确性面）。
     let sessions_dir = overrides
@@ -496,13 +603,112 @@ fn execute_delegate_subagent(
     }
     Ok(soxbot_core::agent::delegate::DelegateOutcome {
         child_session_id: child.session_id,
-        text: if child.ok {
-            child.model_text.clone()
-        } else {
-            child.contract.clone()
-        },
-        ok: child.ok,
+        text: out_text,
+        ok: out_ok,
     })
+}
+
+/// **ADR-033 D5（M5 前移）**：父 Run 级 delegate 预算状态（`execute_delegate_subagent`
+/// 的护栏①②；同一父 Run 的多次 `delegate` 调用共享）。
+///
+/// 纯 std（`Mutex` + `Instant`）——core 不引入 tokio 的约束不受影响；该类型只活在
+/// runtime。`Send`（内部全 `Send` 字段）⇒ M1 fanout 多线程可直接 `Arc` 共享。
+struct DelegateBudgetState {
+    /// 父 Run 累计已派生（含运行中与已结束）。
+    used: std::sync::Mutex<u32>,
+    /// 当前并发运行数。
+    running: std::sync::Mutex<u32>,
+}
+
+enum DelegateBudgetError {
+    CountExceeded,
+    ConcurrencyExceeded { running: u32 },
+}
+
+impl DelegateBudgetState {
+    /// 护栏①②的原子获取（`Mutex` 内先查累计再查并发，二者同锁防竞态）。
+    ///
+    /// `max_subagents == 0` / `max_concurrent == 0`：前者 = 关闭总数护栏；
+    /// 后者视作 1（并发 0 = delegate 永远失败，无意义）。
+    fn try_acquire(
+        &self,
+        max_subagents: u32,
+        max_concurrent: u32,
+    ) -> Result<(), DelegateBudgetError> {
+        let mut used = self.used.lock().expect("budget.used lock");
+        let mut running = self.running.lock().expect("budget.running lock");
+        if max_subagents > 0 && *used >= max_subagents {
+            return Err(DelegateBudgetError::CountExceeded);
+        }
+        let cap = max_concurrent.max(1);
+        if *running >= cap {
+            return Err(DelegateBudgetError::ConcurrencyExceeded { running: *running });
+        }
+        *used += 1;
+        *running += 1;
+        Ok(())
+    }
+
+    /// 并发计数释放（`run_once` 返回后必须调用一次，含失败路径——RAII guard 兜底）。
+    fn release(&self) {
+        let mut running = self.running.lock().expect("budget.running lock");
+        *running = running.saturating_sub(1);
+    }
+}
+
+/// D5 并发计数的 RAII guard：drop = 释放（保证失败路径不泄漏计数）。
+struct BudgetGuard<'a>(&'a DelegateBudgetState);
+impl Drop for BudgetGuard<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// D5 护栏拒绝的模型面文本（纯函数：判据进 `DelegateBudgetError`，文案单一出口）。
+fn budget_reject_text(
+    err: DelegateBudgetError,
+    max_subagents: u32,
+    max_concurrent: u32,
+) -> String {
+    match err {
+        DelegateBudgetError::CountExceeded => rtzh(
+            soxbot_core::i18n::Key::RtRunDelegateBudgetCountExceeded,
+            &[&max_subagents.to_string()],
+        ),
+        DelegateBudgetError::ConcurrencyExceeded { running } => rtzh(
+            soxbot_core::i18n::Key::RtRunDelegateBudgetConcurrency,
+            &[&running.to_string(), &max_concurrent.to_string()],
+        ),
+    }
+}
+
+/// D5 预算超限的原因文本（纯函数；token 优先于墙钟——更具体的原因先讲）。
+fn budget_reason_text(tokens_cap: u64, tokens_used: u64, timeout_secs: u64) -> String {
+    if tokens_cap > 0 && tokens_used > tokens_cap {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunDelegateBudgetTokens,
+            &[&tokens_cap.to_string()],
+        )
+    } else {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunDelegateBudgetTimeout,
+            &[&timeout_secs.to_string()],
+        )
+    }
+}
+
+/// D5 预算超限判定（子 Run 返回后；判据 = 墙钟 or token，用户取消不混入预算语义）。
+fn budget_exceeded(
+    deadline: Option<std::time::Instant>,
+    tokens_cap: u64,
+    token_counter: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> bool {
+    if let Some(d) = deadline
+        && std::time::Instant::now() >= d
+    {
+        return true;
+    }
+    tokens_cap > 0 && token_counter.load(std::sync::atomic::Ordering::Relaxed) > tokens_cap
 }
 
 fn resolve_advisor(
@@ -914,6 +1120,24 @@ pub fn run_once(
         None => false,
     };
     let parent_slot: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    // ADR-033 D5：父 Run 级预算状态（单 Run 生命周期；多次 delegate 调用共享）。
+    // 护栏显式关闭（0）⇒ 启动告警（ADR-018 不静默：成本放大器无上限须显式可见）。
+    // 仅 `can_delegate` 成立时告警——无 seam 时护栏不参与执行，告警即噪音。
+    if can_delegate
+        && (config.delegate.max_subagents == 0 || config.delegate.timeout_secs == 0)
+    {
+        warn_line(
+            Key::RtRunDelegateBudgetDisabled,
+            lang,
+            &[
+                if config.delegate.max_subagents == 0 { "maxSubagents" } else { "timeoutSecs" },
+            ],
+        );
+    }
+    let budget_state = DelegateBudgetState {
+        used: std::sync::Mutex::new(0),
+        running: std::sync::Mutex::new(0),
+    };
     let delegate_executor: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>> =
         if can_delegate {
             let on_ask_cl = on_ask.clone();
@@ -935,6 +1159,7 @@ pub fn run_once(
                     child_role,
                     &slot_ref.borrow(),
                     on_event,
+                    &budget_state,
                 )
             })
         } else {
@@ -2548,6 +2773,75 @@ mod tests {
     use soxbot_core::provider::client::ChatStream;
     use soxbot_core::provider::config::{Api, ModelDef};
     use std::sync::atomic::AtomicUsize;
+
+    /// ADR-033 D5：预算状态机——累计总数 / 并发闸 / 释放语义。
+    #[test]
+    fn d5_budget_state_acquire_release_semantics() {
+        let st = DelegateBudgetState {
+            used: std::sync::Mutex::new(0),
+            running: std::sync::Mutex::new(0),
+        };
+        // 上限 2 / 并发 1：两次获取可成功，第三次被总数拒。
+        assert!(st.try_acquire(2, 1).is_ok());
+        assert!(st.try_acquire(2, 1).is_err(), "并发 1 时第二个必须被拒");
+        st.release();
+        assert!(st.try_acquire(2, 1).is_ok(), "释放后可再取");
+        st.release();
+        assert!(matches!(
+            st.try_acquire(2, 1),
+            Err(DelegateBudgetError::CountExceeded)
+        ));
+        // max_concurrent = 0 视作 1（并发 0 无意义，不静默当作无限）。
+        let st2 = DelegateBudgetState {
+            used: std::sync::Mutex::new(0),
+            running: std::sync::Mutex::new(0),
+        };
+        assert!(st2.try_acquire(0, 0).is_ok(), "max_subagents=0 关总数护栏");
+        // 超并发错误携带当前运行数（模型面文案要回答「已跑了几个」）。
+        let st3 = DelegateBudgetState {
+            used: std::sync::Mutex::new(0),
+            running: std::sync::Mutex::new(3),
+        };
+        assert!(matches!(
+            st3.try_acquire(10, 2),
+            Err(DelegateBudgetError::ConcurrencyExceeded { running: 3 })
+        ));
+    }
+
+    /// ADR-033 D5：预算超限判定——墙钟 / token / 关闭（0）三态。
+    #[test]
+    fn d5_budget_exceeded_deadline_and_tokens() {
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        // 全关闭（deadline=None, cap=0）⇒ 永不超限。
+        assert!(!budget_exceeded(None, 0, &counter));
+        // token 超限。
+        counter.store(100, std::sync::atomic::Ordering::Relaxed);
+        assert!(budget_exceeded(None, 99, &counter));
+        assert!(!budget_exceeded(None, 100, &counter), "等于上限不算超（严格大于才触发）");
+        // 墙钟到点。
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        assert!(budget_exceeded(Some(past), 0, &counter));
+    }
+
+    /// ADR-033 D5：护栏拒绝 / 超限原因的模型面文本（错误臂文案钉板——
+    /// 键名漂移 / 参数错位无编译错，只能靠字符串断言抓）。
+    #[test]
+    fn d5_budget_texts_name_key_and_param() {
+        // 总数超限：文案含键名与上限值。
+        let t = budget_reject_text(DelegateBudgetError::CountExceeded, 8, 1);
+        assert!(t.contains("8"), "总数文案含上限：{t}");
+        assert!(t.contains("maxSubagents"), "文案指向配置键：{t}");
+        // 并发超限：文案含当前运行数与并发键。
+        let t = budget_reject_text(DelegateBudgetError::ConcurrencyExceeded { running: 3 }, 8, 2);
+        assert!(t.contains("3") && t.contains("2"), "并发文案含运行数与上限：{t}");
+        assert!(t.contains("maxConcurrent"), "文案指向配置键：{t}");
+        // token 超限优先于墙钟（更具体的原因先讲）。
+        let t = budget_reason_text(100, 200, 600);
+        assert!(t.contains("100") && t.contains("maxTokens"), "token 原因：{t}");
+        // 无 token 超限 ⇒ 墙钟原因。
+        let t = budget_reason_text(100, 50, 600);
+        assert!(t.contains("600") && t.contains("timeoutSecs"), "墙钟原因：{t}");
+    }
 
     /// #174：exposure 配置解析面——合法值域/非法定位/默认空。
     #[test]
