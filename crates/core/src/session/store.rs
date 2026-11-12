@@ -121,11 +121,35 @@ impl SessionStore {
         Self::open_with_migrations(sessions_dir, logs_dir, default_migrations())
     }
 
+    /// 打开但**跳过 E5 recover**（ADR-033 M2 fanout / 派生链专用）。
+    ///
+    /// 为什么存在：`recover_unfinished` 会把**所有** `queued|running` Run 改判
+    /// `Interrupted`——它是「进程启动时清理上次崩溃残留」的语义。并行 fanout 下多个
+    /// 子 Run **同时** open 同一个 index.db，先到者的 recover 会把仍在运行的兄弟
+    /// 子 Run 误标为 Interrupted（C4 潜伏缺陷变真）。子 Run 是父进程**活着时**派生的，
+    /// 崩溃恢复语义不适用 ⇒ 派生链打开一律走这里（`RunOverrides::skip_recover` 承载）。
+    pub fn open_skip_recover(
+        sessions_dir: impl Into<PathBuf>,
+        logs_dir: Option<&Path>,
+    ) -> Result<Self, SessionError> {
+        Self::open_inner(sessions_dir, logs_dir, default_migrations(), false)
+    }
+
     /// 打开并注入迁移注册表（测试与未来版本演进用）。
     pub fn open_with_migrations(
         sessions_dir: impl Into<PathBuf>,
         logs_dir: Option<&Path>,
         migrations: Vec<MigrationStep>,
+    ) -> Result<Self, SessionError> {
+        Self::open_inner(sessions_dir, logs_dir, migrations, true)
+    }
+
+    /// 打开的公共实现（`recover` = 是否执行 E5 崩溃恢复）。
+    fn open_inner(
+        sessions_dir: impl Into<PathBuf>,
+        logs_dir: Option<&Path>,
+        migrations: Vec<MigrationStep>,
+        recover: bool,
     ) -> Result<Self, SessionError> {
         let sessions_dir = sessions_dir.into();
         std::fs::create_dir_all(&sessions_dir)
@@ -141,7 +165,9 @@ impl SessionStore {
             migrations,
         };
         // E5：启动即恢复（unfinished ⇒ interrupted），调用方无需记得调。
-        store.recover_unfinished()?;
+        if recover {
+            store.recover_unfinished()?;
+        }
         Ok(store)
     }
 

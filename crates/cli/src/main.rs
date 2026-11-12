@@ -574,6 +574,8 @@ fn cmd_run_print(
         // #173 M4（AC-5）：模型覆盖仅派生链使用；CLI 主面恒 None（现状零变化）。
         advisor: models.advisor.clone(),
         model_spec: None,
+        // ADR-033 M2：CLI 主面恒 false（缺省 ⇒ 现状字节级不变；派生链经 clone 后置 true）。
+        skip_recover: false,
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
@@ -1241,6 +1243,8 @@ fn run_tui_round(
         // #173 M4（AC-5）：模型覆盖仅派生链使用；CLI 主面恒 None（现状零变化）。
         advisor: models.advisor.clone(),
         model_spec: None,
+        // ADR-033 M2：TUI 主面恒 false（同 CLI 主面口径）。
+        skip_recover: false,
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。

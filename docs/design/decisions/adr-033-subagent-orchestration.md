@@ -143,3 +143,47 @@ RAII guard 保证失败路径释放并发计数）+ `budget_exceeded` 判定。�
 **观测/文案面**：i18n 新增 5 键（`RtRunDelegateBudgetCountExceeded` /
 `Concurrency` / `Timeout` / `Tokens` / `BudgetDisabled`），走既有 `Key::render`
 三语面，无裸字面量（i18n 基线不放松）。
+
+### 7.6 M2 并行 fanout 落地（2026-11 补记；业主裁定 B→A 的 A 步）
+
+> 护栏（§7.5）先于本节能力落地；C4（§7.5 留下的并行 open 风险）随本节一并修复。
+
+**工具面（路线甲，`tasks` 数组）**：`delegate` 新增可选 `tasks` 参数——
+`[{goal, role?}, ...]`，单次调用 ≤ [`MAX_FANOUT = 8`] 项；`tasks` 存在即走批量
+语义，缺失回退单任务形态（**单 delegate 调用字节级不变**——AC-6 口径）。
+批量结果**等长同序**回传（`DelegateBatchOutcome.results[i]` 对应 `tasks[i]`），
+tool_result 正文逐任务编号交付（`== task N (ok|failed) ==`），整批汇总 `ok`
+（任一失败 ⇒ false）。单任务臂 / 批量臂由 `parse_args` 按形状分派（返回三元组）。
+
+**执行核（runtime）**：`execute_delegate_batch`——`std::thread::scope` 派
+`min(maxConcurrent, tasks.len())` 个 worker；任务索引队列（`Mutex` 计数器）+
+结果槽（`Mutex<Vec<Option<_>>>`）保证稳定序合并；每子任务独立 `try_acquire`
+（D5 护栏逐个放行，拒绝 ⇒ 槽位 fail-closed 文本，不整批连坐）；事件经
+`mpsc` 归并回主线程父回调（`&mut dyn FnMut` 不跨线程——与 D5 看护同纪律）；
+无 unsafe、无新依赖、core 保持 tokio-free。实测真并发：两子任务各延迟 1.5s、
+`maxConcurrent=2` ⇒ 总耗时 1.8s（串行下限 3s）。
+
+**C4 修复（并行 open 误杀）**：`SessionStore::open_skip_recover`（跳过 E5
+`recover_unfinished`）+ `RunOverrides.skip_recover`（派生链恒 true）。E5 的
+「`queued|running ⇒ Interrupted`」是**进程启动**时清理崩溃残留的语义；并行
+fanout 下子 Run 与父 Run 同时 open 同一 index.db，先到者的 recover 会把仍在
+运行的兄弟 Run 误标 Interrupted。子 Run 由活着的父进程派生 ⇒ 崩溃恢复语义不
+适用。CLI/TUI 主面恒 false（缺省字节级不变）。
+
+**事件/观测面**：批量臂 `SubagentStarted` 即刻逐个派发（probe id = `sub-N-M`）；
+worker `ToolStarted` 经 channel 归并为 `SubagentProgress`（同款 probe id）；
+`SubagentFinished` 带真子会话 id。批量 seam 未接线而模型发 `tasks` ⇒ fail-closed
+拒文本 + 已 Started 节点以 ok=false 终结（状态区树不悬挂）。
+
+**留痕面**：每子会话 `delegate.spawned` + 父会话逐子任务 `delegate.finished`
+（payload 带 `fanoutIndex`）；复用父 Run 共享 store（不二次 open）。留痕职责
+收在单任务核 / 批量核（`run_delegate_child` 不落痕——它不知 parent id）。
+
+**实测撞出的真缺陷（已修）**：worker `move` 闭包持有 `tx` 克隆但原始 `tx`
+活到 scope 结束 ⇒ 主线程 `rx.recv()` 永不返回（死锁，测试挂满 150s）；
+修：scope 内 spawn 完立即 `drop(tx)`。
+
+**兼容判据**：`AgentLoop` 新增 `delegate_batch_executor` 字段（`None` = 缺省
+= 现状）；`run_once_with_prompt` 末尾追加参数（既有调用点补 `None`）；
+`parse_args` 返回三元组（core 内部 seam，无外部消费者）。均未触及 `proto/`、
+`docs/schema/`、wire 字段 ⇒ L3/L4 无风险。

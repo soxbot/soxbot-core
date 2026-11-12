@@ -25,6 +25,35 @@ pub struct DelegateOutcome {
     pub ok: bool,
 }
 
+/// **ADR-033 M2（fanout，路线甲）**：单个子任务入参（`tasks[i]` 项）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegateTask {
+    /// 子任务描述（必填非空；语义同单任务形态的 `goal`）。
+    pub goal: String,
+    /// 派生角色名（选填；`None` = 无角色）。
+    pub role: Option<String>,
+}
+
+/// **ADR-033 M2（fanout，路线甲）**：批量执行结果（逐子任务交付，**不整批同生共死**）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegateBatchOutcome {
+    /// 逐子任务结果（**与入参 `tasks` 等长同序**——稳定序合并，调用方按索引取回）。
+    pub results: Vec<ChildResult>,
+    /// 整批汇总成功位（任一子任务失败 ⇒ false；单任务形态恒等于该子任务的 ok）。
+    pub ok: bool,
+}
+
+/// 单个子任务的结果（批量交付的最小单元；`ok`/`text` 语义与单任务形态一致）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildResult {
+    /// 子会话 id（留痕；前置失败 / `--no-session` ⇒ 空串）。
+    pub child_session_id: String,
+    /// 结果正文（成功 = 子 Run 模型原文；失败 = 错误/预算原因文本）。
+    pub text: String,
+    /// 该子任务是否成功。
+    pub ok: bool,
+}
+
 /// 委派执行 seam（**闭包解耦**——core 不依赖 runtime，与 steer_source 判例同款）。
 ///
 /// 入参：
@@ -45,33 +74,79 @@ pub struct DelegateOutcome {
 pub type DelegateExecutor<'a> =
     &'a dyn Fn(&str, Option<&str>, &mut dyn FnMut(&crate::agent::events::RunEvent)) -> Result<DelegateOutcome, String>;
 
+/// **ADR-033 M2（fanout，路线甲）**：批量执行 seam（真并发——runtime 侧按
+/// `maxConcurrent` 开工作池并行跑子任务，全部结束后**稳定序**返回）。
+///
+/// 入参：
+/// - `tasks`：子任务数组（结果**等长同序**返回 [`DelegateBatchOutcome::results`]）；
+/// - `probe_ids`：与 `tasks` **等长**的观测 id（core 拦截臂已按它们派发
+///   `SubagentStarted`；执行核的 `SubagentProgress` / `SubagentFinished` 事件
+///   **必须**用同款 id 标记——状态区树据此关联）；
+/// - `on_event`：父事件流回调（同 [`DelegateExecutor`]）——执行核在多线程工作池里
+///   产生事件，经 channel 归并回**单线程**回调（`&mut dyn FnMut` 不可跨线程共享）。
+///
+/// 事件契约：`SubagentStarted` 由 core 臂派发；`SubagentProgress`（子任务工具活动）
+/// 与 `SubagentFinished`（真子会话 id / 单任务耗时）由执行核派发。
+///
+/// 返回 `Err` 仅限整批前置失败；单个子任务的失败（role 装载失败 / 预算拒绝 /
+/// 子 Run 失败 / 预算超限）一律 `Ok` + 对应 `ChildResult { ok: false }`
+/// （诚实交付，不整批连坐）。
+pub type DelegateBatchExecutor<'a> = &'a dyn Fn(
+    &[DelegateTask],
+    &[String],
+    &mut dyn FnMut(&crate::agent::events::RunEvent),
+) -> Result<DelegateBatchOutcome, String>;
+
 /// `delegate` 工具定义（advisor `tool_def()` 同构；进 prompt 工具段由 run.rs 注入）。
 #[must_use]
 pub fn tool_def() -> crate::prompt::ToolDef {
     crate::prompt::ToolDef {
         name: DELEGATE_TOOL_NAME.to_string(),
-        description: "Delegate a subtask to a subagent: it runs as its own session with its own context and tool set, then hands the result back to you. Use this for self-contained subtasks (research, bulk checks, drafting) that would flood the main conversation. Parameters: goal (required), role (optional, a role name for the subagent).".to_string(),
+        description: "Delegate a subtask to a subagent: it runs as its own session with its own context and tool set, then hands the result back to you. Use this for self-contained subtasks (research, bulk checks, drafting) that would flood the main conversation. For several independent subtasks pass a `tasks` array — they run in parallel and results come back in the same order. Parameters: goal (required unless tasks), role (optional), tasks (optional array of {goal, role}).".to_string(),
         parameters_schema: serde_json::json!({
             "type": "object",
             "properties": {
-                "goal": {"type": "string", "description": "Self-contained subtask description for the subagent"},
-                "role": {"type": "string", "description": "Optional role name (a role defined in the roles directory) for the subagent"}
-            },
-            "required": ["goal"]
+                "goal": {"type": "string", "description": "Self-contained subtask description for the subagent (single-task form)"},
+                "role": {"type": "string", "description": "Optional role name (a role defined in the roles directory) for the subagent (single-task form)"},
+                "tasks": {
+                    "type": "array",
+                    "description": "Parallel fanout: run several independent subtasks concurrently; results are returned in the same order as this array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "goal": {"type": "string", "description": "Self-contained subtask description (required)"},
+                            "role": {"type": "string", "description": "Optional role name for this subtask"}
+                        },
+                        "required": ["goal"]
+                    }
+                }
+            }
         }),
     }
 }
 
-/// `delegate` 入参解析（fail-closed；`goal` 必填非空）。
+/// **ADR-033 M2**：单次 fanout 的子任务数上界（与缺省 `delegate.maxSubagents` 同值；
+/// 超界 fail-closed 拒绝整批——护栏语义在预算闸，这里只挡「一次调用想派 N 个」的
+/// 明显滥用，N 更大时应拆多次调用让累计护栏记账）。
+pub const MAX_FANOUT: usize = 8;
+
+/// `delegate` 入参解析（fail-closed；单任务形态 `goal` 必填非空）。
+///
+/// **路线甲（M2）**：`tasks` 数组优先——存在即按批量解析（每项 goal 必填非空、
+/// 条数 `1..=MAX_FANOUT`）；`tasks` 缺失/非数组 ⇒ 回退单任务旧形态（**字节级不变**）。
+/// 返回 `(单任务形态), Err` / `Ok(批量)` 由调用方按形状分派。
 #[must_use]
-pub fn parse_args(args: &serde_json::Value) -> Result<(String, Option<String>), String> {
+pub fn parse_args(
+    args: &serde_json::Value,
+) -> Result<(String, Option<String>, Option<Vec<DelegateTask>>), String> {
+    let tasks = parse_tasks_arg(args)?;
     let goal = args
         .get("goal")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
-    if goal.is_empty() {
+    if goal.is_empty() && tasks.is_none() {
         return Err("delegate: goal is required and must be a non-empty string".to_string());
     }
     let role = args
@@ -80,7 +155,48 @@ pub fn parse_args(args: &serde_json::Value) -> Result<(String, Option<String>), 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    Ok((goal, role))
+    Ok((goal, role, tasks))
+}
+
+/// `tasks` 数组解析（fail-closed；缺失/非数组 ⇒ `None` = 单任务形态回退）。
+fn parse_tasks_arg(args: &serde_json::Value) -> Result<Option<Vec<DelegateTask>>, String> {
+    let Some(v) = args.get("tasks") else {
+        return Ok(None);
+    };
+    let Some(arr) = v.as_array() else {
+        return Err("delegate: tasks must be an array of {goal, role?}".to_string());
+    };
+    if arr.is_empty() {
+        return Err("delegate: tasks must not be empty (use the single-task form instead)".to_string());
+    }
+    if arr.len() > MAX_FANOUT {
+        return Err(format!(
+            "delegate: tasks length {} exceeds the per-call fanout cap {MAX_FANOUT} (split into multiple delegate calls)",
+            arr.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let goal = item
+            .get("goal")
+            .and_then(|g| g.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if goal.is_empty() {
+            return Err(format!(
+                "delegate: tasks[{i}].goal is required and must be a non-empty string"
+            ));
+        }
+        let role = item
+            .get("role")
+            .and_then(|r| r.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(DelegateTask { goal, role });
+    }
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -92,8 +208,13 @@ mod tests {
         let d = tool_def();
         assert_eq!(d.name, "delegate");
         assert!(d.description.contains("subagent"));
-        assert_eq!(d.parameters_schema["required"][0], "goal");
+        assert!(d.description.contains("tasks"), "M2 fanout 参数进描述面");
+        // M2 起必填语义移入 parse_args（单任务形态才强制 goal）——schema 顶层无 required。
+        assert!(d.parameters_schema.get("required").is_none());
         assert!(d.parameters_schema["properties"]["role"].is_object());
+        assert!(d.parameters_schema["properties"]["tasks"]["items"].is_object(),
+            "M2：tasks 数组参数（items = {{goal 必填, role 选填}}）");
+        assert_eq!(d.parameters_schema["properties"]["tasks"]["items"]["required"][0], "goal");
     }
 
     #[test]
@@ -102,16 +223,65 @@ mod tests {
         assert!(e.contains("goal is required"), "{e}");
         let e = parse_args(&serde_json::json!({"goal": "   "})).expect_err("纯空白必拒");
         assert!(e.contains("goal is required"), "{e}");
-        let (goal, role) = parse_args(&serde_json::json!({"goal": "查一下"})).expect("合法");
+        let (goal, role, tasks) = parse_args(&serde_json::json!({"goal": "查一下"})).expect("合法");
         assert_eq!(goal, "查一下");
         assert_eq!(role, None);
-        let (goal, role) =
+        assert_eq!(tasks, None, "无 tasks ⇒ 单任务形态");
+        let (goal, role, tasks) =
             parse_args(&serde_json::json!({"goal": "g", "role": "architect"})).expect("合法");
         assert_eq!(goal, "g");
         assert_eq!(role.as_deref(), Some("architect"));
+        assert_eq!(tasks, None);
         // 空 role ⇒ None（视为未指定）。
-        let (_, role) = parse_args(&serde_json::json!({"goal": "g", "role": "  "}))
+        let (_, role, _) = parse_args(&serde_json::json!({"goal": "g", "role": "  "}))
             .expect("空白 role = 未指定");
         assert_eq!(role, None);
+    }
+
+    // ── ADR-033 M2（fanout 路线甲）：tasks 数组解析 ──
+
+    #[test]
+    fn m2_parse_tasks_batch_form() {
+        let (_, _, tasks) = parse_args(&serde_json::json!({
+            "tasks": [
+                {"goal": "查 A", "role": "senior"},
+                {"goal": "查 B"}
+            ]
+        }))
+        .expect("批量合法");
+        let tasks = tasks.expect("tasks = Some");
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0], DelegateTask { goal: "查 A".into(), role: Some("senior".into()) });
+        assert_eq!(tasks[1], DelegateTask { goal: "查 B".into(), role: None });
+    }
+
+    #[test]
+    fn m2_parse_tasks_fail_closed() {
+        // 空数组必拒。
+        let e = parse_args(&serde_json::json!({"tasks": []})).expect_err("空 tasks 必拒");
+        assert!(e.contains("must not be empty"), "{e}");
+        // 非数组必拒。
+        let e = parse_args(&serde_json::json!({"tasks": "x"})).expect_err("非数组必拒");
+        assert!(e.contains("must be an array"), "{e}");
+        // 项缺 goal 必拒（fail-closed 带索引定位）。
+        let e = parse_args(&serde_json::json!({"tasks": [{"goal": "a"}, {}]}))
+            .expect_err("项缺 goal 必拒");
+        assert!(e.contains("tasks[1].goal is required"), "{e}");
+        // 纯空白 goal 必拒。
+        let e = parse_args(&serde_json::json!({"tasks": [{"goal": "   "}]}))
+            .expect_err("空白 goal 必拒");
+        assert!(e.contains("tasks[0].goal is required"), "{e}");
+        // 超过单次 fanout 上界必拒。
+        let many: Vec<_> = (0..=MAX_FANOUT).map(|i| serde_json::json!({"goal": format!("g{i}")})).collect();
+        let e = parse_args(&serde_json::json!({"tasks": many})).expect_err("超上界必拒");
+        assert!(e.contains("fanout cap"), "{e}");
+        // 上界恰好 = MAX_FANOUT ⇒ 合法。
+        let ok: Vec<_> = (0..MAX_FANOUT).map(|i| serde_json::json!({"goal": format!("g{i}")})).collect();
+        let (_, _, tasks) = parse_args(&serde_json::json!({"tasks": ok})).expect("=MAX 合法");
+        assert_eq!(tasks.expect("Some").len(), MAX_FANOUT);
+        // 空白 role ⇒ None。
+        let (_, _, tasks) =
+            parse_args(&serde_json::json!({"tasks": [{"goal": "g", "role": " "}]})).expect("合法");
+        assert_eq!(tasks.expect("Some")[0].role, None);
     }
 }

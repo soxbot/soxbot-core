@@ -65,6 +65,10 @@ pub struct AgentLoop<'a> {
     /// 工具不存在 = 现状）。runtime 注入真实执行核（子会话 + 子 journal）；core 不依赖
     /// runtime（与 steer_source 同款闭包解耦）。
     pub delegate_executor: Option<crate::agent::delegate::DelegateExecutor<'a>>,
+    /// **ADR-033 M2（fanout 路线甲）**：批量执行 seam（`tasks` 数组命中 ⇒ 走这里）。
+    /// `None` + 模型仍发 `tasks` ⇒ fail-closed 错误文本（seam 未升级的调用方零假设）。
+    pub delegate_batch_executor:
+        Option<crate::agent::delegate::DelegateBatchExecutor<'a>>,
     /// 重试退避计划（#152 §6.5；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
     /// 可让可重试错误路径零睡眠（不改变退避语义——计划仍由 §6.5 单一真源定义）。
     retry_backoff: &'static [std::time::Duration],
@@ -148,6 +152,7 @@ impl<'a> AgentLoop<'a> {
             advisor: None,
             classifier: None,
             delegate_executor: None,
+            delegate_batch_executor: None,
             retry_backoff: &RETRY_BACKOFF,
             bg_registry: None,
             skills: None,
@@ -712,7 +717,96 @@ impl<'a> AgentLoop<'a> {
                     let parsed = crate::agent::delegate::parse_args(&args);
                     let (out_text, ok) = match parsed {
                         Err(e) => (e, false),
-                        Ok((goal, role)) => {
+                        Ok((goal, role, tasks)) => {
+                            // **ADR-033 M2（路线甲）**：`tasks` 数组命中 ⇒ 批量 seam。
+                            // 批量 seam 未接线 ⇒ fail-closed 文本（seam 未升级的调用方零假设）。
+                            if let Some(tasks) = tasks {
+                                // 事件面：Started 即刻逐个派发（批量 id = probe 序号占位，
+                                // 执行核经 Progress/Finished 用同款 id 关联——状态区树据此
+                                // 在批量期间就显示全部子代理）。
+                                let probe_ids: Vec<String> = (0..tasks.len())
+                                    .map(|i| format!("sub-{}-{}", executed + 1, i + 1))
+                                    .collect();
+                                for (t, pid) in tasks.iter().zip(&probe_ids) {
+                                    on_event(&RunEvent::SubagentStarted {
+                                        id: pid.clone(),
+                                        role: t.role.clone(),
+                                        goal: t.goal.lines().next().unwrap_or(&t.goal).to_string(),
+                                        parent_id: String::new(),
+                                    });
+                                }
+                                let out = match self.delegate_batch_executor {
+                                    None => {
+                                        // 批量 seam 缺位：fail-closed 拒文本 + 已 Started
+                                        // 的 probe 节点逐个以 ok=false 终结（状态区树不悬挂）。
+                                        let duration_ms =
+                                            started_at.elapsed().as_millis() as u64;
+                                        for pid in &probe_ids {
+                                            on_event(&RunEvent::SubagentFinished {
+                                                id: pid.clone(),
+                                                ok: false,
+                                                duration_ms,
+                                            });
+                                        }
+                                        (
+                                            "delegate: tasks (parallel fanout) is not available in this session; use the single-task form (goal/role) instead"
+                                                .to_string(),
+                                            false,
+                                        )
+                                    }
+                                    Some(batch_exec) => {
+                                        // 子任务工具活动经 Progress 透传（同款 probe id）；
+                                        // Finished 由执行核派发（真子会话 id）。
+                                        let mut fwd = |ev: &RunEvent| {
+                                            if let RunEvent::ToolStarted { name, .. } = ev {
+                                                for pid in &probe_ids {
+                                                    on_event(&RunEvent::SubagentProgress {
+                                                        id: pid.clone(),
+                                                        tool: name.clone(),
+                                                    });
+                                                }
+                                            }
+                                        };
+                                        match batch_exec(&tasks, &probe_ids, &mut fwd) {
+                                            Err(e) => (e, false),
+                                            Ok(batch) => {
+                                                for (cr, pid) in
+                                                    batch.results.iter().zip(&probe_ids)
+                                                {
+                                                    let duration_ms =
+                                                        started_at.elapsed().as_millis() as u64;
+                                                    on_event(&RunEvent::SubagentFinished {
+                                                        id: if cr.child_session_id.is_empty() {
+                                                            pid.clone()
+                                                        } else {
+                                                            cr.child_session_id.clone()
+                                                        },
+                                                        ok: cr.ok,
+                                                        duration_ms,
+                                                    });
+                                                }
+                                                // tool_result 正文 = 逐子任务编号交付（稳定序），
+                                                // 整批汇总 ok 让模型能一眼判定是否需要补救。
+                                                let mut body = String::new();
+                                                for (i, cr) in batch.results.iter().enumerate() {
+                                                    if i > 0 {
+                                                        body.push_str("\n\n");
+                                                    }
+                                                    body.push_str(&format!(
+                                                        "== task {} ({}) ==\n{}",
+                                                        i + 1,
+                                                        if cr.ok { "ok" } else { "failed" },
+                                                        cr.text
+                                                    ));
+                                                }
+                                                (body, batch.ok)
+                                            }
+                                        }
+                                    }
+                                };
+                                out
+                            } else {
+                            // 单任务臂（#173 M4 原逻辑，字节级不变）。
                             // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
                             // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
                             // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role 摘要占位，
@@ -757,6 +851,7 @@ impl<'a> AgentLoop<'a> {
                             match r {
                                 Ok(o) => (o.text, o.ok),
                                 Err(e) => (e, false),
+                            }
                             }
                         }
                     };
@@ -1246,6 +1341,11 @@ mod tests {
         fn events(&self) -> Vec<RunEvent> {
             self.0.lock().expect("seen").clone()
         }
+    }
+
+    /// 事件快照（M2 批量测试用：先断言 summary 再取事件面，避免借用顺序纠缠）。
+    fn ev_iter(c: &EventCollector) -> Vec<RunEvent> {
+        c.events()
     }
 
     /// 纯文本首轮完成（裁定 #3：finish_reason=stop ⇒ Succeeded）。
@@ -4454,5 +4554,224 @@ mod tests {
         assert!(text.contains("重试 3 次"), "{text}");
         assert!(text.contains("载荷无效"), "{text}");
         assert!(text.contains("gateway banner page"), "{text}");
+    }
+
+    // ── ADR-033 M2（fanout 路线甲）：拦截臂批量分派 ──
+
+    /// `tasks` 数组命中 ⇒ 批量 seam 执行、结果**稳定序**逐条交付、事件面
+    /// Started（即刻 N 个）+ Progress + Finished 齐备；单任务形态（无 tasks）仍走
+    /// 单任务 seam（字节级不变——回归面）。
+    #[test]
+    fn m2_delegate_batch_interception_dispatch() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_tool_call(
+                0,
+                Some("call_b1"),
+                Some("delegate"),
+                r#"{"tasks":[{"goal":"任务A"},{"goal":"任务B","role":"r1"}]}"#
+            ),
+            sse_done("tool_calls")
+        ), format!("{}{}", sse_content("收尾"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        // 批量 mock：回 2 个结果（第二个 ok=false），**等长同序**。
+        let batch_calls: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>> =
+            std::sync::Arc::default();
+        let calls_cl = std::sync::Arc::clone(&batch_calls);
+        let single_calls: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::default();
+        let single_cl = std::sync::Arc::clone(&single_calls);
+        let single_exec = |goal: &str,
+                           role: Option<&str>,
+                           _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+            single_cl.lock().expect("锁").push(format!("{goal}|{role:?}"));
+            Ok(crate::agent::delegate::DelegateOutcome {
+                child_session_id: "child-single".into(),
+                text: "单任务结果".into(),
+                ok: true,
+            })
+        };
+        loop_.delegate_executor = Some(&single_exec);
+        let batch_exec = |tasks: &[crate::agent::delegate::DelegateTask],
+                          probe_ids: &[String],
+                          on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+            calls_cl.lock().expect("锁").push(
+                tasks
+                    .iter()
+                    .map(|t| format!("{}|{}", t.goal, t.role.as_deref().unwrap_or("-")))
+                    .collect(),
+            );
+            assert_eq!(tasks.len(), probe_ids.len(), "probe_ids 等长契约");
+            // 子任务工具活动以 ToolStarted 形态发回（拦截臂翻译成 SubagentProgress）。
+            on_event(&RunEvent::ToolStarted {
+                name: "grep".into(),
+                args: serde_json::json!({}),
+            });
+            Ok(crate::agent::delegate::DelegateBatchOutcome {
+                results: vec![
+                    crate::agent::delegate::ChildResult {
+                        child_session_id: "child-a".into(),
+                        text: "A 完成".into(),
+                        ok: true,
+                    },
+                    crate::agent::delegate::ChildResult {
+                        child_session_id: "child-b".into(),
+                        text: "B 失败".into(),
+                        ok: false,
+                    },
+                ],
+                ok: false,
+            })
+        };
+        loop_.delegate_batch_executor = Some(&batch_exec);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("做批量", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        // 批量 seam 恰好收到 2 个任务，**入参序**保持。
+        let batch = batch_calls.lock().expect("锁");
+        assert_eq!(batch.len(), 1, "批量 seam 只被调一次");
+        assert_eq!(
+            batch[0],
+            vec!["任务A|-".to_string(), "任务B|r1".to_string()],
+            "tasks 等长同序"
+        );
+        assert!(single_calls.lock().expect("锁").is_empty(), "单任务 seam 不被批量化调用");
+        // tool_result 正文 = 逐任务编号稳定序交付（经 ToolFinished summary 下发）。
+        let ev = ev_iter(&collector);
+        let summaries: Vec<&String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolFinished { summary, .. } => Some(summary),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.contains("== task 1 (ok) ==") && s.contains("A 完成")),
+            "逐任务交付：{summaries:?}"
+        );
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.contains("== task 2 (failed) ==") && s.contains("B 失败")),
+            "失败任务也逐条交付：{summaries:?}"
+        );
+        // 事件面：2 个 Started（即刻）→ Progress → 2 个 Finished（真子会话 id）。
+        let started: Vec<&String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::SubagentStarted { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started.len(), 2, "两个子任务各派发一次 Started");
+        let progress: Vec<&String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::SubagentProgress { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            progress,
+            vec![&started[0].clone(), &started[1].clone()],
+            "Progress 用 probe id（mock 的 ToolStarted 逐 probe 广播）"
+        );
+        let finished: Vec<(&String, bool)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::SubagentFinished { id, ok, .. } => Some((id, *ok)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            finished,
+            vec![(&"child-a".to_string(), true), (&"child-b".to_string(), false)],
+            "Finished 带真子会话 id 与逐任务 ok"
+        );
+        // tool_result 正文已逐任务交付（上方 ToolFinished summary 断言）。
+        assert!(report.final_text.contains("收尾"), "主循环继续收尾：{}", report.final_text);
+    }
+
+    /// 批量 seam 未接线（None）而模型仍发 `tasks` ⇒ fail-closed 拒文本入
+    /// tool_result（seam 未升级的调用方零假设），主会话继续。
+    #[test]
+    fn m2_delegate_batch_without_seam_fails_closed() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_tool_call(0, Some("call_b2"), Some("delegate"), r#"{"tasks":[{"goal":"x"}]}"#),
+            sse_done("tool_calls")
+        ), format!("{}{}", sse_content("收尾"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        // 只接单任务 seam（旧调用方形态）；批量 seam 缺位。
+        let single_exec = |_goal: &str,
+                           _role: Option<&str>,
+                           _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+            Ok(crate::agent::delegate::DelegateOutcome {
+                child_session_id: String::new(),
+                text: "不该被调".into(),
+                ok: true,
+            })
+        };
+        loop_.delegate_executor = Some(&single_exec);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("goal", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded, "fail-closed 不炸主会话");
+        // 拒文本经 ToolFinished summary 下发（model 面正文是收尾轮）。
+        let ev = ev_iter(&collector);
+        let summaries: Vec<&String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolFinished { summary, .. } => Some(summary),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.contains("tasks (parallel fanout) is not available")),
+            "拒文本回模型：{summaries:?}"
+        );
+        // 事件面：Started 已派（即刻语义），但 Finished 落 ok=false（fail-closed）。
+        let ev = ev_iter(&collector);
+        let finished: Vec<bool> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::SubagentFinished { ok, .. } => Some(*ok),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finished, vec![false]);
     }
 }

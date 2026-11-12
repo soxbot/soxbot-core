@@ -37,15 +37,21 @@ description: "Subagent orchestration and multi-agent collaboration: delegation t
 3. **Write isolation**: concurrent subagents do not share a cwd (worktree isolation or controlled sharing).
 4. **Safety governance**: subagent tool sets are restricted (no arbitrary privilege escalation); concurrency caps prevent fork bombs.
 
-## Current status (v0.5)
+## Current status (v0.6, ADR-033 M1/M2 landed)
 
-soxbot today: a single agent plus a single-round advisor. Multi-agent infrastructure has not landed (ADR-033 proposed, scheduled for v0.6).
-This skill is a prompt-surface placeholder; once the capability lands it should guide the main agent to:
+soxbot today: single-agent main loop **plus subagent delegation**:
+- **Single delegation** (`delegate(goal, role?)`): the main agent spawns a subagent (own session, own context, optional role with its own model); depth is capped at 1.
+- **Parallel fanout** (`delegate(tasks=[{goal, role?}, ...])`): up to 8 independent subtasks run concurrently (bounded by `delegate.maxConcurrent`); results come back in the same order as the input array.
+- **Budget guardrails** (`config.json` `delegate` section): cumulative subagent count, concurrency cap, per-child wall-clock and token budgets — guardrails are on by default; disabling them emits a startup warning.
+
+Still on the roadmap (ADR-033): intercom cross-process messaging, council / rolling fanout swarm modes.
+
+This skill should guide the main agent to:
 - suggest a subagent when an independent subtask can be delegated;
-- suggest council mode when multiple perspectives are needed;
-- suggest intercom for cross-workspace collaboration.
+- use the `tasks` array form when several **independent** subtasks can run in parallel;
+- suggest intercom for cross-workspace collaboration (not yet implemented).
 
 ## References
 
-- ADR-033: subagent orchestration and multi-agent collaboration (design first, scheduled for v0.6).
+- ADR-033: subagent orchestration and multi-agent collaboration (M1 delegation + M2 fanout landed; intercom / swarm scheduled).
 - pi-subagents skill: reference point (bounded handoff / council / fanout).
