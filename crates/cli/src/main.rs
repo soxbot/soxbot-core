@@ -255,8 +255,14 @@ fn cmd_init(force: bool, from_pi: bool) {
         for o in &report.outcomes {
             println!("  {:<36} {}", o.verb(lang), o.path().display());
         }
+        if let Some(ex) = &report.role_example {
+            println!("  {:<36} {}", ex.verb(lang), ex.path().display());
+        }
         if report.all_skipped() {
             println!("{}", Key::InitAllSkipped.get(lang));
+        }
+        if report.role_example.is_some() {
+            println!("{}", Key::InitRoleExampleHint.get(lang));
         }
     };
     if from_pi {

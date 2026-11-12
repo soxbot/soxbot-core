@@ -845,23 +845,42 @@ m7_abs_root="$(pwd)"
 m7_sf_line() { # $1=仓库相对路径 ⇒ 合成 SF 绝对路径
   printf '%s/crates/%s\n' "${m7_abs_root}" "$1"
 }
-# 选两个真实文件作为靶面：init.rs（真实 .map_err 行 :249）与 lifecycle.rs（全命中）
+# 选两个真实文件作为靶面：init.rs（真实 .map_err 行）与 lifecycle.rs（全命中）
 m7_file_a="cli/src/init.rs"
 m7_file_b="runtime/src/lifecycle.rs"
 m7_abs_a="$(m7_sf_line "${m7_file_a}")"
 m7_abs_b="$(m7_sf_line "${m7_file_b}")"
-# 合成数据：init.rs 第 249 行未覆盖（真实 .map_err 行）、其余命中；lifecycle.rs 全命中。
+# ★★ 行号**机械派生**，禁止硬编码（本夹具曾写死 :249） ★★
+#   失效形态（已实测复现，2026-11-09）：`init.rs` 只要在该行**之前**增删任意行数，
+#   硬编码的 :249 就落到别的语句上 ⇒ `kind_of()` 返回非 MapErr ⇒ 报告 `MapErr=0`
+#   ⇒ 断言必红。**而 `negative` 门禁仅在 `scripts/**` 变更时触发**（classify-change.sh
+#   ：143），改 `init.rs` 时根本不跑它 ⇒ 该回归**静默通过**，是被 `--init` 的
+#   roles/ 脚手架改动实体撞出来的。
+#   ⇒ 从被测源码取「首个 `.map_err(` 行」，与 `coverage-debt-report.py::kind_of`
+#     判定同一真源，行号漂移自动跟随（这比原硬编码**更紧**：它保证靶行仍是 MapErr）。
+m7_pick_map_err_line() { # $1=仓库相对路径（crates/ 之后）⇒ 首个 .map_err( 的 1-based 行号
+  awk '/\.map_err\(/ { print NR; exit }' "${ROOT_DIR}/crates/$1"
+}
+m7_line_a="$(m7_pick_map_err_line "${m7_file_a}")"
+if [ -z "${m7_line_a}" ]; then
+  ko "TC-M7 前置：无法从 ${m7_file_a} 派生 .map_err 靶行（夹具不可信）"
+  m7_line_a=1 # 兜底：避免 set -u 下后面 printf 空值；已记 FAIL
+fi
+# 合成数据：init.rs 该 .map_err 行未覆盖、其余命中；lifecycle.rs 全命中。
 #   JSON segments 与 lcov DA 从同一合成数据展开（seg: [line,col,count,hasCount,entry,gap]）。
-m7_gen_fixture() { # $1=lcov 输出路径 $2=json 输出路径 $3=drop(0/1)：1 ⇒ 删掉 config.rs:7 的错误行（漏报变异）
+m7_gen_fixture() { # $1=lcov 输出路径 $2=json 输出路径 $3=drop(0/1)：1 ⇒ 删掉靶 .map_err 行（漏报变异）
   local drop="$3"
-  local seg_all='[[249,1,0,true,true,false],[249,20,0,true,false,false],[250,1,1,true,true,false],[251,1,1,true,true,false]]'
-  local seg_drop='[[250,1,1,true,true,false],[251,1,1,true,true,false]]'
+  local la="${m7_line_a}"
+  local l1=$((la + 1))
+  local l2=$((la + 2))
+  local seg_all="[[${la},1,0,true,true,false],[${la},20,0,true,false,false],[${l1},1,1,true,true,false],[${l2},1,1,true,true,false]]"
+  local seg_drop="[[${l1},1,1,true,true,false],[${l2},1,1,true,true,false]]"
   local cfg_segs="${seg_all}"
   if [ "${drop}" = "1" ]; then cfg_segs="${seg_drop}"; fi
   {
     printf 'TN:\n'
     printf 'SF:%s\n' "${m7_abs_a}"
-    printf 'DA:249,0\nDA:250,1\nDA:251,1\n'
+    printf 'DA:%s,0\nDA:%s,1\nDA:%s,1\n' "${la}" "${l1}" "${l2}"
     printf 'LF:3\nLH:2\n'
     printf 'end_of_record\n'
     printf 'TN:\n'
@@ -880,11 +899,11 @@ m7_gen_fixture() { # $1=lcov 输出路径 $2=json 输出路径 $3=drop(0/1)：1 
 m7_gen_fixture "${M7_T}/base.lcov" "${M7_T}/base.json" 0
 m7_gen_fixture "${M7_T}/drop.lcov" "${M7_T}/drop.json" 1
 
-# ① 功能：基准 fixture 报告 init.rs:249（含两路一致）→ rc=0
+# ① 功能：基准 fixture 报告 init.rs:<靶行>（含两路一致）→ rc=0
 m7_base_rc=0
 python3 "${M7_SCRIPT}" --lcov "${M7_T}/base.lcov" --json "${M7_T}/base.json" \
   >"${M7_T}/base.out" 2>"${M7_T}/base.err" || m7_base_rc=$?
-m7_base_line="$(grep -c "init.rs:249 MapErr" "${M7_T}/base.out" || true)"
+m7_base_line="$(grep -c "init.rs:${m7_line_a} MapErr" "${M7_T}/base.out" || true)"
 m7_base_sum="$(grep -c 'COVERAGE-DEBT-SUMMARY' "${M7_T}/base.out" || true)"
 if [ "${m7_base_rc}" = "0" ] && [ "${m7_base_line}" -ge 1 ] && [ "${m7_base_sum}" = "1" ]; then
   ok "${CASE}：① 基准 fixture 报告产出点名行 + SUMMARY（rc=0）"
@@ -896,7 +915,7 @@ fi
 #   同步删在两路同删时交叉仍一致，红不出来；**漏报的现形面是「期望面 R2/R3/R4」与「DA vs JSON 的发射面差异」**：
 #   真实威胁 = 只改一路（报告生成器 bug/外部篡改）⇒ 交叉红。fixture 用「只删 lcov 路」模拟。
 m7_drop_rc=0
-grep -v '^DA:249,0$' "${M7_T}/base.lcov" >"${M7_T}/droplcov.lcov"
+grep -v "^DA:${m7_line_a},0$" "${M7_T}/base.lcov" >"${M7_T}/droplcov.lcov"
 python3 "${M7_SCRIPT}" --lcov "${M7_T}/droplcov.lcov" --json "${M7_T}/base.json" \
   >"${M7_T}/drop.out" 2>"${M7_T}/drop.err" || m7_drop_rc=$?
 if [ "${m7_drop_rc}" != "0" ] && grep -q '双路未覆盖行集不一致' "${M7_T}/drop.err"; then

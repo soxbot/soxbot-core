@@ -117,17 +117,76 @@ impl InitFileOutcome {
 /// init 报告（逐文件结果；供 main 打印）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitReport {
+    /// 两个**受契约保护**的配置文件（`config.json` / `models.json`）。
+    ///
+    /// ★ TC-AC7-1 **冻结**：本向量恒为 2 项（`created`/`skipped`/`forced` 各 ×2），
+    ///   `cli_entry` 与 i18n 键都依赖它 ⇒ **任何新增生成物都不得塞进这里**。
     pub outcomes: Vec<InitFileOutcome>,
+    /// `--init` 附带的 `roles/EXAMPLE.toml` 结果（**不进 `outcomes`**，见上）。
+    ///
+    /// 为什么单独一个字段而不是塞进 `outcomes`：塞进去会改 TC-AC7-1 冻结的两文件契约
+    /// （属扩张契约）；而不汇报又违反「不静默写盘」⇒ 单列一格，既守契约又如实记账。
+    ///
+    /// 为什么只写 `.toml` 不写 `.md`：`list_roles` 只认 `.md` ⇒ 纯 `.toml` 示例
+    /// **不构成任何角色**（`--role` 仍 fail-closed，工具表仍是 14 个），不会凭空
+    /// 多出一个假角色。
+    pub role_example: Option<InitFileOutcome>,
 }
 
 impl InitReport {
     /// 全 skipped？（幂等二次运行）
+    ///
+    /// ★ 必须**连示例一起**判定：否则「两文件都 skipped、示例刚 created」会误报
+    ///   「全部已存在、未覆盖任何文件」，与紧接着打印的 `created roles/EXAMPLE.toml` 矛盾。
     pub fn all_skipped(&self) -> bool {
         self.outcomes
             .iter()
             .all(|o| matches!(o, InitFileOutcome::Skipped(_)))
+            && self
+                .role_example
+                .as_ref()
+                .is_none_or(|o| matches!(o, InitFileOutcome::Skipped(_)))
     }
 }
+
+/// `roles/EXAMPLE.toml` 示例内容（**纯注释** ⇒ 解析后全取默认值）。
+///
+/// # 为什么全是注释
+///
+/// 1. **不能含中文**：`scripts/check-i18n-hardcoded.py` 对 `crates/*/src/**/*.rs` 的裸 CJK
+///    字面量做**只降不升**的棘轮（`scripts/i18n-baseline.txt` 现为 `cli=0`）⇒ 这里写中文
+///    会直接把门禁顶红。
+/// 2. **不能真生效**：全注释 ⇒ `toml::from_str` 得到空表 ⇒ `can_delegate` 缺省 `false`、
+///    工具策略缺省「全允许」、`[model]` 缺省「不覆盖」⇒ 即使用户把文件名改成
+///    `<name>.toml` 也不会意外改变行为。
+/// 3. 示例值必须是**真实合法值**（组名取自 `TOOL_GROUP_NAMES`，档位取自
+///    `THINKING_LEVELS`）——照抄会报错的示例比没有示例更糟。
+const ROLE_EXAMPLE_TOML: &str = r#"# soxbot role sidecar example (this file is inert: every line is a comment).
+#
+# A working role needs TWO files, both named after the role:
+#   <name>.md    role prompt -- its presence is what makes the role exist
+#   <name>.toml  this sidecar (optional; absent = all tools allowed, no delegate)
+#
+# Uncomment what you need, then copy/rename to <name>.toml next to <name>.md.
+
+# Spawn permission for the `delegate` tool (TOP-LEVEL field, not inside [model]).
+# Only with `can_delegate = true` is `delegate` injected into that session's tools.
+# can_delegate = true
+
+# Tool policy by GROUP. Group names: bash fs git search net skill mcp.
+# tools_allow = ["fs", "search"]
+# tools_deny = ["net"]
+
+# [model]
+# preferred = "jingyuan/glm-5.3"   # "provider/model", or a short model name
+# thinking = "medium"              # off minimal low medium high xhigh max
+"#;
+
+/// `roles/EXAMPLE.toml` 文件名。
+///
+/// 用全大写 + `EXAMPLE` 而非 `example`：一眼可辨是模板；且它**没有同名 `.md`** ⇒
+/// `list_roles` 不收录（不构成角色）。用户改名为 `<name>.toml` 配上 `<name>.md` 即生效。
+const ROLE_EXAMPLE_NAME: &str = "EXAMPLE.toml";
 
 /// 生成 config.json 内容（键名以 runtime::Config 的 serde 形状逐字为准：
 /// `schema_version` snake_case + 其余 camelCase）。
@@ -193,10 +252,12 @@ pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, In
     // roles / skills / logs）」，但 `ensure_root` 只建根目录本身 ⇒ `roles/` 此前**不存在**。
     // 后果实测（#173 M4 落地后）：用户拿到「角色不存在」的提示后去 `roles/` 放文件，
     // 目录都不存在；`<name>.toml` 更无处可放。
-    // 只建目录、**不写模板**：模板会改 TC-AC7-1 冻结的「两文件」契约（见 §4 与
-    // `cli_entry::tc_ac7_1_binary_init_creates_then_idempotent`），属扩张契约，不在此顺手做。
-    std::fs::create_dir_all(soxbot_core::prompt::roles_dir(paths.root()))
-        .map_err(|e| InitError::Write(soxbot_core::prompt::roles_dir(paths.root()), e.to_string()))?;
+    // 只建目录、**不写角色模板**：写 `<name>.md`/`<name>.toml` 会改 TC-AC7-1 冻结的
+    // 「两文件」契约（见 `cli_entry::tc_ac7_1_binary_init_creates_then_idempotent`），
+    // 属扩张契约。示例以**纯注释** `EXAMPLE.toml` 交付（见 [`ROLE_EXAMPLE_TOML`]）。
+    let roles_dir = soxbot_core::prompt::roles_dir(paths.root());
+    std::fs::create_dir_all(&roles_dir)
+        .map_err(|e| InitError::Write(roles_dir.clone(), e.to_string()))?;
 
     // 自校验先行：模板必须能通过 runtime 配置校验（fail-closed）。
     let cfg = config_json(paths);
@@ -224,7 +285,31 @@ pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, In
             outcomes.push(InitFileOutcome::Created(path));
         }
     }
-    Ok(InitReport { outcomes })
+
+    // 示例 sidecar：**不进 `outcomes`**（守住 TC-AC7-1 的两文件契约）。
+    // 幂等口径与两文件一致：存在即跳过，`--force` 时先 `.bak` 再覆盖。
+    let example_path = roles_dir.join(ROLE_EXAMPLE_NAME);
+    let role_example = if example_path.exists() {
+        if force {
+            let bak = example_path.with_extension("toml.bak");
+            std::fs::copy(&example_path, &bak)
+                .map_err(|e| InitError::Backup(example_path.clone(), e.to_string()))?;
+            std::fs::write(&example_path, ROLE_EXAMPLE_TOML)
+                .map_err(|e| InitError::Overwrite(example_path.clone(), e.to_string()))?;
+            InitFileOutcome::Forced(example_path)
+        } else {
+            InitFileOutcome::Skipped(example_path)
+        }
+    } else {
+        std::fs::write(&example_path, ROLE_EXAMPLE_TOML)
+            .map_err(|e| InitError::Write(example_path.clone(), e.to_string()))?;
+        InitFileOutcome::Created(example_path)
+    };
+
+    Ok(InitReport {
+        outcomes,
+        role_example: Some(role_example),
+    })
 }
 
 /// `--init --from-pi`：规划层居 `runtime::pi_migrate`（serde_json 只在 runtime——
@@ -268,7 +353,15 @@ pub fn migrate_from_pi(
             outcomes.push(InitFileOutcome::Created(path));
         }
     }
-    Ok((InitReport { outcomes }, plan.warnings))
+    Ok((
+        InitReport {
+            outcomes,
+            // `--from-pi` 不生成 roles 示例：该路径语义是「只读导入既有 pi 配置」，
+            // 顺手写示例属于超范围副作用（cli-surface.md §4 把 `--from-pi` 定为只读导入）。
+            role_example: None,
+        },
+        plan.warnings,
+    ))
 }
 
 #[cfg(test)]
@@ -361,6 +454,119 @@ mod tests {
         );
         // 幂等：二次 init 不报错。
         run_init(&paths).expect("二次 init");
+    }
+
+    /// A（发现性收尾）：`--init` 交付 `roles/EXAMPLE.toml` 示例，且它**不构成角色**。
+    ///
+    /// 三条不变量（任一条破 ⇒ 本测试红）：
+    /// 1. **不进 `outcomes`**：TC-AC7-1 冻结的「两文件」契约不得被撑破；
+    /// 2. **不构成角色**：`list_roles` 只认 `.md` ⇒ `--role` 仍 fail-closed（否则零配置
+    ///    基线上凭空多出一个假角色，直接违反 AC-6）；
+    /// 3. **示例内容可解析且全默认**：纯注释 ⇒ `can_delegate=false`、策略全允许、
+    ///    不覆盖模型（照抄示例不会意外改变行为）。
+    #[test]
+    fn init_writes_role_example_without_breaking_two_file_contract() {
+        let (_d, paths) = tmp_paths();
+        let report = run_init(&paths).expect("init");
+
+        // 1) 契约不破：仍恒为 2 项。
+        assert_eq!(
+            report.outcomes.len(),
+            2,
+            "TC-AC7-1 两文件契约不得被示例撑破：{:?}",
+            report.outcomes
+        );
+        let ex = report.role_example.as_ref().expect("应产出示例结果");
+        assert!(
+            matches!(ex, InitFileOutcome::Created(_)),
+            "首次应 created：{ex:?}"
+        );
+        let ex_path = ex.path();
+        assert_eq!(
+            ex_path,
+            soxbot_core::prompt::roles_dir(paths.root()).join(ROLE_EXAMPLE_NAME)
+        );
+        assert!(ex_path.is_file(), "示例文件应落盘：{}", ex_path.display());
+
+        // 2) 不构成角色：可用清单为空，且 `--role EXAMPLE` 走 NotFound 分支。
+        assert!(
+            soxbot_core::prompt::list_roles(paths.root()).is_empty(),
+            "示例不得出现在角色清单里"
+        );
+        let err = soxbot_core::prompt::load_role(paths.root(), "EXAMPLE")
+            .expect_err("示例不得冒充角色");
+        assert!(
+            matches!(err, soxbot_core::prompt::RoleError::NotFound { .. }),
+            "应为 NotFound：{err:?}"
+        );
+
+        // 3) 内容口径：纯注释 ⇒ 解析后全默认（真生效的示例比没有更糟）。
+        let text = std::fs::read_to_string(ex_path).expect("读回");
+        assert_eq!(text, ROLE_EXAMPLE_TOML, "落盘内容应与常量逐字一致");
+        for line in text.lines() {
+            let t = line.trim();
+            assert!(
+                t.is_empty() || t.starts_with('#'),
+                "示例必须**每行**都是注释（否则会真生效）：{line}"
+            );
+        }
+        // 无裸 CJK：i18n 裸字面量棘轮（scripts/i18n-baseline.txt 现为 cli=0）。
+        assert!(
+            !ROLE_EXAMPLE_TOML
+                .chars()
+                .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                    || ('\u{3040}'..='\u{30FF}').contains(&c)),
+            "示例不得含 CJK（会把 i18n 棘轮顶红）"
+        );
+        // 示例里出现的组名/档位必须是**真实合法值**（照抄会报错的示例更糟）。
+        for g in ["fs", "search", "net"] {
+            assert!(
+                soxbot_core::tools::registry::TOOL_GROUP_NAMES.contains(&g),
+                "示例组名 {g} 不在 TOOL_GROUP_NAMES"
+            );
+        }
+        assert!(
+            soxbot_core::provider::thinking::THINKING_LEVELS.contains(&"medium"),
+            "示例档位 medium 不合法"
+        );
+
+        // 幂等：二次 skipped，且 all_skipped 必须**连示例一起**判定。
+        let second = run_init(&paths).expect("二次 init");
+        assert!(
+            matches!(second.role_example, Some(InitFileOutcome::Skipped(_))),
+            "二次应 skipped：{:?}",
+            second.role_example
+        );
+        assert!(second.all_skipped(), "两文件 + 示例全 skipped 才算全跳过");
+    }
+
+    /// `all_skipped` 的**反向**守卫：两文件 skipped 但示例 newly created ⇒ 不得报
+    /// 「全部已存在、未覆盖任何文件」（那会与紧接着打印的 `created roles/EXAMPLE.toml`
+    /// 自相矛盾）。
+    #[test]
+    fn all_skipped_is_false_when_only_example_is_created() {
+        let (_d, paths) = tmp_paths();
+        let report = run_init(&paths).expect("首次");
+        // 手工构造「两文件 skipped + 示例 created」形态（真实二次运行不会同时出现，
+        // 但该组合是本函数的语义边界）。
+        let mut probe = InitReport {
+            outcomes: report
+                .outcomes
+                .iter()
+                .map(|o| InitFileOutcome::Skipped(o.path().to_path_buf()))
+                .collect(),
+            role_example: Some(InitFileOutcome::Created(
+                soxbot_core::prompt::roles_dir(paths.root()).join(ROLE_EXAMPLE_NAME),
+            )),
+        };
+        assert!(!probe.all_skipped(), "示例 created ⇒ 不得报全 skipped");
+        probe.role_example = Some(InitFileOutcome::Skipped(
+            soxbot_core::prompt::roles_dir(paths.root()).join(ROLE_EXAMPLE_NAME),
+        ));
+        assert!(probe.all_skipped(), "三者全 skipped ⇒ 才报全跳过");
+        // `--from-pi` 路径不产示例（None）⇒ 不减损原有语义。
+        probe.role_example = None;
+        assert!(probe.all_skipped(), "无示例时只看两文件");
     }
 
     /// TC-D2-6：--force——.bak 备份 + Forced 结果 + 模板回填。

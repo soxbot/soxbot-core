@@ -1261,6 +1261,13 @@ catalog! { Key:
         en: "skipped (already exists, not overwritten)",
         ja: "skipped（既存のため上書きしません）"
     },
+    /// `--init`：roles 示例 sidecar 的**说明行**（示例文件本身是纯注释英文，见
+    /// `init::ROLE_EXAMPLE_TOML`；此处只解释「它不是角色，要改名才生效」）。
+    InitRoleExampleHint = {
+        zh: "提示：roles 示例已就位（纯注释模板，不构成角色）——复制为 <name>.toml 并配同名 <name>.md 才会生效；开派生需取消注释 can_delegate = true",
+        en: "note: a roles example is in place (comment-only template, not a role) — copy it to <name>.toml next to a same-named <name>.md to activate; uncomment can_delegate = true to allow delegate spawning",
+        ja: "ヒント：roles のサンプルを配置しました（コメントのみのテンプレートで、ロールではありません）——<name>.toml に複製し、同名の <name>.md と揃えて初めて有効になります。delegate 派生には can_delegate = true のコメント解除が必要です"
+    },
     /// 逐文件结果动词：`forced`（`--force` 覆写，原文件存 `.bak`）。
     InitVerForced = {
         zh: "forced（--force 覆写，原文件存 .bak）",

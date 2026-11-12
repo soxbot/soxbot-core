@@ -64,11 +64,16 @@ thinking  = "medium"
 
 **开启步骤**（两个文件缺一不可）：
 
+> **先看现成模板**：`soxbot --init` 会在 `~/.soxbot/roles/EXAMPLE.toml` 落一份**纯注释**
+> 示例（不构成角色——`list_roles` 只认 `.md`，故 `--role EXAMPLE` 仍报「不存在」）。
+> 复制改名即可，无需从零手写。
+
 ```bash
 # ① 角色提示词：存在性锚点，--role 认的就是它
 printf '你是资深审阅者。\n' > ~/.soxbot/roles/senior.md
 
 # ② sidecar：派生开关（顶层字段，不要写进 [model] 段）
+#    可从 --init 生成的 EXAMPLE.toml 复制：cp ~/.soxbot/roles/EXAMPLE.toml ~/.soxbot/roles/senior.toml
 printf 'can_delegate = true\n' > ~/.soxbot/roles/senior.toml
 
 # ③ 验证：工具表应出现 delegate（默认 14 个工具，开启后 15 个）

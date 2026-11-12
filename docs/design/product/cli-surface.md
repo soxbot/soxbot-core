@@ -89,6 +89,7 @@
 | 1 | 创建 `~/.soxbot/` 目录骨架（sessions / artifacts / roles / skills / logs） |
 | 2 | 生成 `config.json`（默认模型、TUI 偏好、审批策略、上下文预算、并发参数） |
 | 3 | 生成 `models.json` 模板：常见 provider 骨架（**含本地/局域网类型**：`ollama` / `llama.cpp` / `vLLM` 的 base_url 形式） |
+| 3b | 生成 `roles/EXAMPLE.toml` —— 角色 sidecar 的**纯注释**示例（不构成角色：无同名 `.md`，`list_roles` 不收录）。**不计入** TC-AC7-1 的「两文件」结果计数（该契约冻结 `outcomes.len()==2`），在报告里单列一行 |
 | 4 | 凭据引导：写 `$ENV_VAR` 引用或存入 **OS Keychain**（不落明文） |
 | 5 | 环境自检（等价 `doctor` 前置）：平台工具（bash/git/ffmpeg）、终端能力、磁盘、编码 |
 | 6 | 打印"下一步"：`soxbot` 直接开始；修改 `models.json` 接入本地算力 |
