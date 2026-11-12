@@ -234,6 +234,7 @@ scripts/negative-tests.sh:4097:…D1 行首 test / D2 (( )) / D3 until…  ← F
 | `crates/core/src/tools/bash_tool.rs p0_5_cancel_terminates_child n=1` | B8 行为契约（取消终止子进程 `<30s`，#174 核心守卫） |
 | `crates/core/src/tools/net_tools.rs tc_c1_4_offline_negative IGNORED` | B11 行为契约（真网 `<15s`；`#[ignore]` 真网门禁执行） |
 | `crates/core/src/tools/proc.rs recv_with_deadline_bounds_wait n=1` | B10 行为契约（deadline 截断等待 `≥50ms`） |
+| `crates/runtime/src/run.rs m2_delegate_batch_end_to_end_parallel n=1` | ADR-033 M2 真并发契约（批量耗时 `< 3s` 串行下限；#173 M2 引入） |
 | `crates/runtime/tests/budget_wallclock.rs tc_c5_1_cancel_release_wallclock IGNORED` | A4 计时半边（取消释放中位 `≤100ms`，perf 门禁执行） |
 | `crates/runtime/tests/budget_wallclock.rs tc_c6_1_publish_overhead_wallclock IGNORED` | A3 计时半边（50 发发布 `<250ms`，perf 门禁执行） |
 | `crates/runtime/tests/measure_s4_11.rs cancel_latency_median_under_100ms_and_zero_active IGNORED` | A2（取消时效中位 `≤100ms`，perf 门禁执行） |
