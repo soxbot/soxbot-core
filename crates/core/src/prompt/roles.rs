@@ -2,6 +2,16 @@
 //!
 //! 值域同 F4 口径（`[A-Za-z0-9._-]{1,64}`）——防 `..`/分隔符路径穿越；
 //! 未知角色 fail-closed 并列可用清单（管理=直接编辑 roles/ 目录，cli-surface 裁定）。
+//!
+//! # 角色 = 两文件（职责不同，不可只建其一）
+//!
+//! * `<name>.md` —— 角色提示词全文（[`load_role`]）；**存在性锚点**，决定 [`list_roles`] 的
+//!   「可用」清单与 `--role` 是否被接受。
+//! * `<name>.toml` —— 可选 sidecar：工具白名单（#118）、`[model]`（#126）、
+//!   派生开关 `can_delegate`（#173 M4，[`load_role_can_delegate`]）。
+//!
+//! 只建 `.md` ⇒ 角色可用但**不可被派生**（`delegate` 工具不注入）；只建 `.toml` ⇒
+//! 角色**不存在**（`.md` 缺失 ⇒ `NotFound`）。本条曾被实测踩中，已写入 `RolNotFound`。
 
 use std::path::Path;
 
@@ -688,5 +698,30 @@ mod t173_m4_tests {
             load_role_preferred(home.path(), "short").expect("短名合法").as_deref(),
             Some("m2")
         );
+    }
+
+    /// 回归守卫：`RolNotFound` 必须**同时**给出两文件职责，且点出 `can_delegate`。
+    ///
+    /// 失效形态（本测试防的就是它，实测踩中过）：原文案只写「编辑 `<name>.md`」，而
+    /// `can_delegate` 实际读 `<name>.toml` ⇒ 严格照提示操作的用户**永远打不开**
+    /// `delegate`（工具表恒 14 个）。文案与实现脱节不会有编译错、不会有其它测试红，
+    /// 只能靠这条钉住。
+    #[test]
+    fn rolnfotfound_message_names_both_files_and_switch() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let e = load_role(home.path(), "nope").expect_err("未知角色");
+        for lang in crate::i18n::Lang::ALL {
+            let m = e.message(lang);
+            assert!(m.contains(".md"), "{lang} 面必须提 <name>.md：{m}");
+            assert!(
+                m.contains(".toml"),
+                "{lang} 面必须提 <name>.toml（can_delegate 所在文件）：{m}"
+            );
+            assert!(
+                m.contains("can_delegate"),
+                "{lang} 面必须点出开关名 can_delegate（否则用户不知如何开启派生）：{m}"
+            );
+            assert!(m.contains("true"), "{lang} 面必须给出取值 true：{m}");
+        }
     }
 }

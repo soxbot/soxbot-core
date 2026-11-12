@@ -4503,7 +4503,11 @@ catalog! { Key:
     /// roles（name）。
     RolNameInvalid = { zh: "角色名非法：{}（值域 [A-Za-z0-9._-]{{1,64}}）", en: "invalid role name: {} (value range [A-Za-z0-9._-]{{1,64}})", ja: "ロール名不正：{}（値域 [A-Za-z0-9._-]{{1,64}}）" },
     /// roles（name/available/root）。
-    RolNotFound = { zh: "角色不存在：{}——可用：{}（管理=直接编辑 {}/roles/<name>.md）", en: "role not found: {} — available: {} (manage = edit {}/roles/<name>.md directly)", ja: "ロールが存在しない：{} — 利用可能：{}（管理 = {}/roles/<name>.md を直接編集）" },
+    /// #173 M4 更正：原文案只说「编辑 `<name>.md`」，但 `can_delegate` 读的是
+    /// **`<name>.toml`**（`roles.rs::load_role_can_delegate`）——严格照原文案只建 `.md`
+    /// 的用户，`delegate` 工具**永不出现**（实测：14 个工具，无 delegate）。
+    /// 故两文件职责都写明，且点出开关名与取值，让报错本身可操作。
+    RolNotFound = { zh: "角色不存在：{}——可用：{}（roles 目录 {}：<name>.md = 角色提示词；<name>.toml 内 can_delegate = true 才允许被 delegate 派生）", en: "role not found: {} — available: {} (roles dir {}: <name>.md = role prompt; <name>.toml with can_delegate = true enables delegate spawning)", ja: "ロールが存在しない：{} — 利用可能：{}（roles ディレクトリ {}：<name>.md = ロールプロンプト、<name>.toml の can_delegate = true で delegate 派生が可能）" },
     /// roles/prompt。
     RolNone = { zh: "（无）", en: "(none)", ja: "（なし）" },
     /// roles（root/e）。

@@ -189,6 +189,15 @@ pub fn run_init(paths: &RuntimePaths) -> Result<InitReport, InitError> {
 pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, InitError> {
     paths.ensure_root().map_err(InitError::Runtime)?;
 
+    // cli-surface.md §4 step 1 承诺「创建 ~/.soxbot/ 目录骨架（sessions / artifacts /
+    // roles / skills / logs）」，但 `ensure_root` 只建根目录本身 ⇒ `roles/` 此前**不存在**。
+    // 后果实测（#173 M4 落地后）：用户拿到「角色不存在」的提示后去 `roles/` 放文件，
+    // 目录都不存在；`<name>.toml` 更无处可放。
+    // 只建目录、**不写模板**：模板会改 TC-AC7-1 冻结的「两文件」契约（见 §4 与
+    // `cli_entry::tc_ac7_1_binary_init_creates_then_idempotent`），属扩张契约，不在此顺手做。
+    std::fs::create_dir_all(soxbot_core::prompt::roles_dir(paths.root()))
+        .map_err(|e| InitError::Write(soxbot_core::prompt::roles_dir(paths.root()), e.to_string()))?;
+
     // 自校验先行：模板必须能通过 runtime 配置校验（fail-closed）。
     let cfg = config_json(paths);
     Config::from_json_validated(&cfg).map_err(InitError::Runtime)?;
@@ -331,6 +340,27 @@ mod tests {
         for o in &report.outcomes {
             assert!(o.path().starts_with(paths.root()), "{}", o.path().display());
         }
+    }
+
+    /// 回归守卫：`--init` 必须创建 `roles/` 目录骨架。
+    ///
+    /// 失效形态（实测踩中过）：`cli-surface.md` §4 step 1 承诺建 sessions/artifacts/
+    /// roles/skills/logs 骨架，但 `ensure_root` **只建根目录** ⇒ 用户按提示去
+    /// `roles/` 放 `<name>.md` / `<name>.toml` 时**目录都不存在**，派生开关无处落。
+    /// 本测试只钉「目录存在」，**不钉角色模板文件**（那会改 TC-AC7-1 的两文件契约）。
+    #[test]
+    fn init_creates_roles_dir_skeleton() {
+        let (_d, paths) = tmp_paths();
+        run_init(&paths).expect("init");
+        let roles = soxbot_core::prompt::roles_dir(paths.root());
+        assert!(roles.is_dir(), "roles/ 骨架必须存在：{}", roles.display());
+        // 只建目录：不得凭空生成角色（空态 = 可用清单为空，--role 仍 fail-closed）。
+        assert!(
+            soxbot_core::prompt::list_roles(paths.root()).is_empty(),
+            "不得自动生成角色文件"
+        );
+        // 幂等：二次 init 不报错。
+        run_init(&paths).expect("二次 init");
     }
 
     /// TC-D2-6：--force——.bak 备份 + Forced 结果 + 模板回填。

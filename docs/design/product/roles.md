@@ -47,11 +47,47 @@ preferred = "jingyuan/glm-5.3"
 thinking  = "medium"
 ```
 
-> **实现状态（2026-10-05）**：sidecar `<home>/roles/<name>.toml` 目前实际读取
-> `tools_allow` / `tools_deny`（#118）与 **[model] thinking**（#126，[ADR-022](../decisions/adr-022-thinking-level-wiring.md)，
-> 优先级低于 `--thinking`、高于 `config.defaultThinkingLevel`；值域七档，非法 ⇒ fail-loud）。
-> **其余字段（`id`/`capabilities`/`skills`/`approval`/`[budget]`/`preferred` 等）仍为设计草案**，
+> **实现状态（2026-10-05，2026-11-08 更新）**：sidecar `<home>/roles/<name>.toml` 目前实际读取
+> `tools_allow` / `tools_deny`（#118）、**[model] thinking**（#126，[ADR-022](../decisions/adr-022-thinking-level-wiring.md)，
+> 优先级低于 `--thinking`、高于 `config.defaultThinkingLevel`；值域七档，非法 ⇒ fail-loud）、
+> **[model] preferred**（#173，形状 `provider/model` 或短名）与**顶层 `can_delegate`**（#173 M4，
+> 见下节）。
+> **其余字段（`id`/`capabilities`/`skills`/`approval`/`[budget]` 等）仍为设计草案**，
 > 尚未实现——写了**不报错也不生效**，按此口径阅读本页。
+
+### 2.1 开启子代理派生（`can_delegate`，已实装）
+
+`delegate` 工具**不进** `TOOL_TABLE`，而是像 `advisor` 一样由主环条件注入：只有当前
+`--role` 的 sidecar 里 `can_delegate = true` 时，工具定义才会出现在该会话的工具表中。
+（这是 AC-6「零配置零变化」的设计要求：默认不派生任何工具，`tool_names()` 与文档的零配置
+基线不受污染。）
+
+**开启步骤**（两个文件缺一不可）：
+
+```bash
+# ① 角色提示词：存在性锚点，--role 认的就是它
+printf '你是资深审阅者。\n' > ~/.soxbot/roles/senior.md
+
+# ② sidecar：派生开关（顶层字段，不要写进 [model] 段）
+printf 'can_delegate = true\n' > ~/.soxbot/roles/senior.toml
+
+# ③ 验证：工具表应出现 delegate（默认 14 个工具，开启后 15 个）
+soxbot -p "list your tools" --role senior
+```
+
+实测行为（#173 M4 验收口径）：
+
+| 事实 | 结果 |
+| ------ | ------ |
+| `.md` + `.toml(can_delegate=true)` | 工具表 **15** 个，含 `delegate`；可真实派生子 agent |
+| 只建 `.md` | 工具表 **14** 个，`delegate` **不出现**（角色可用但不可派生） |
+| 只建 `.toml` | 角色**不存在**（`.md` 才是存在性锚点） |
+| 子会话工具表 | **14** 个，不含 `delegate` ⇒ 深度硬限 **1**，防派生环 |
+| journal | 父记 `delegate.finished{ok}`，子记 `delegate.spawned`（双留痕） |
+
+> **未实装的能力**（ADR-033 的 D2/D3/D4 仍为方案）：并行 fanout、流式 handoff、
+> intercom 跨进程通信、council 蜂群、TUI `/spawn` 入口。当前只有**单次同步委派**。
+
 
 > **无 `extends` 字段**：角色之间**不继承**。重复内容下沉到技能（原则 3）。若将来确有大量重复，再议（见 §9-4）。
 
