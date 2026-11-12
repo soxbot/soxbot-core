@@ -433,6 +433,12 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Switch theme",
             ja: "テーマを切り替え",
         },
+        // ADR-033（OQ-3 手动面）：/spawn 补全说明（三语面同源）。
+        "/spawn" => Str {
+            zh: "手动派生子代理（[role:]goal）",
+            en: "Spawn a subagent ([role:]goal)",
+            ja: "サブエージェントを手動起動（[role:]goal）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

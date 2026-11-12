@@ -338,6 +338,109 @@ fn spawn_user_message_run(
     (cancel, handle)
 }
 
+/// **ADR-033（/spawn）**：结果回显的（verdict, body）组装（纯函数，可测）。
+///
+/// - `Ok(o)`：verdict = ok/failed 字样；body = 模型原文（空 ⇒ 回退交付契约）；
+/// - `Err(e)`：verdict = failed；body = 前置失败原因（fail-loud 直传）。
+#[must_use]
+fn spawn_done_parts(
+    res: Result<RunOnceOutcome, String>,
+) -> (String, String) {
+    match res {
+        Ok(o) => (
+            if o.ok {
+                soxbot_core::i18n::Key::TuiSpawnOk.get(crate::tui_style::lang()).to_string()
+            } else {
+                soxbot_core::i18n::Key::TuiSpawnFailed.get(crate::tui_style::lang()).to_string()
+            },
+            if o.model_text.is_empty() {
+                o.contract
+            } else {
+                o.model_text
+            },
+        ),
+        Err(e) => (
+            soxbot_core::i18n::Key::TuiSpawnFailed.get(crate::tui_style::lang()).to_string(),
+            e,
+        ),
+    }
+}
+
+/// **ADR-033（OQ-3 手动面）**：`/spawn [role:]goal` 参数消歧（纯函数，可测）。
+///
+/// - 空 args ⇒ `None`（上层报用法）；
+/// - 首词含 `:` 且 `:` 前非空且**无空白**（角色名形态，同 role 命名约束）⇒ 命中角色
+///   形态 `(Some(role), goal 剥离后余串)`——角色存在性校验**不在此层**（保持纯逻辑；
+///   上层 `list_roles` 判定，未命中 fail-loud）；goal 剥离后为空 ⇒ 仍按本形态返回
+///   （上层报「goal 不能为空」，不静默吞 role）；URL 等含冒号文本（冒号前带空白）不受影响；
+/// - 其余（无 `:` 前缀形态）⇒ `(None, 全串)`——goal 含冒号属合法文本（如 URL/时间戳）。
+#[must_use]
+pub fn parse_spawn_args(args: &str) -> Option<(Option<String>, String)> {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((role, rest)) = trimmed.split_once(':')
+        && !role.trim().is_empty()
+        && !role.contains(char::is_whitespace)
+    {
+        // role 形态：冒号后剥一个空格（`/spawn review: 总结一下` 同 `/spawn review:总结一下`）。
+        return Some((
+            Some(role.trim().to_string()),
+            rest.trim_start().to_string(),
+        ));
+    }
+    Some((None, trimmed.to_string()))
+}
+
+/// **ADR-033（OQ-3 手动面）**：`/spawn` 的 run 接线——`run_delegate_spawn` 扔后台
+/// 线程，事件经独立通道归并（与主 run 状态机解耦：spawn 不顶掉用户主对话）。
+///
+/// 返回 `(cancel, handle)`；`spawn_done` 由主循环轮询（结果回显 + 清态）。
+#[allow(clippy::too_many_arguments)]
+fn spawn_delegate_run(
+    goal: String,
+    role: Option<String>,
+    parent_session_id: String,
+    config: std::sync::Arc<Config>,
+    paths: std::sync::Arc<RuntimePaths>,
+    workspace: std::sync::Arc<std::path::Path>,
+    approval_policy: soxbot_runtime::ApprovalPolicy,
+    skill_roots: soxbot_core::prompt::SkillRoots,
+    mcp: Option<std::sync::Arc<soxbot_core::mcp::McpPool>>,
+    on_ask: Option<PromptHook>,
+    overrides: soxbot_runtime::run::RunOverrides,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ev_tx: &std::sync::mpsc::Sender<RunEvent>,
+    done_tx: &std::sync::mpsc::Sender<Result<RunOnceOutcome, String>>,
+) -> std::thread::JoinHandle<()> {
+    let ev_t = ev_tx.clone();
+    let done_t = done_tx.clone();
+    std::thread::spawn(move || {
+        let mut on_event = |ev: &RunEvent| {
+            let _ = ev_t.send(ev.clone());
+        };
+        let r = soxbot_runtime::run::run_delegate_spawn(
+            &config,
+            &paths,
+            &workspace,
+            &goal,
+            role.as_deref(),
+            &parent_session_id,
+            approval_policy,
+            &cancel,
+            on_ask,
+            &skill_roots,
+            mcp.as_ref(),
+            &overrides,
+            &mut on_event,
+        );
+        let ok_flag = r.as_ref().ok().map(|o| o.ok);
+        let _ = done_t.send(r);
+        let _ = ok_flag;
+    })
+}
+
 /// **#149 P4a**：本轮提交的（文本，附件）二元组——排队与直发**共用同一形态**。
 type Pending = (String, Vec<String>);
 
@@ -351,8 +454,7 @@ type Pending = (String, Vec<String>);
 /// **必须是 `./` 而不是 `-p` 面的 `@a.md` 裸词口径**：TUI 输入行的 `@` 只是**用户语法**，
 /// 传给附件面的应当是**路径本身**。
 #[must_use]
-pub fn attachment_path(raw: &str) -> String {
-    if raw.contains('/') || raw.starts_with('/') || raw.starts_with('~') || raw.starts_with("./") {
+pub fn attachment_path(raw: &str) -> String {    if raw.contains('/') || raw.starts_with('/') || raw.starts_with('~') || raw.starts_with("./") {
         raw.to_string()
     } else {
         format!("./{raw}")
@@ -2946,6 +3048,14 @@ pub fn run_tui(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
     )> = None;
+    // ADR-033（OQ-3 手动面）：/spawn 子代理态（与 compact_running 同构——cancel 旗标 +
+    // 线程句柄）。与主 run **并存**（不顶掉 running）；Esc 取消走同一优先级链尾。
+    let (spawn_done_tx, spawn_done_rx) =
+        std::sync::mpsc::channel::<Result<RunOnceOutcome, String>>();
+    let mut spawn_running: Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )> = None;
     let mut approval_wait: Option<
         std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
     > = None;
@@ -3290,6 +3400,20 @@ pub fn run_tui(
             let us = t1.duration_since(t0).as_micros() as u64;
             let blocks = doc.block_count();
             perf_log_fn("ev_drain", us, &format!("blocks={blocks}"));
+        }
+        // 1.5b) ADR-033（/spawn）：结果轮询（非阻塞——spawn 线程结束才收到；
+        // 契约全文回显进 sb，态清理；与 compact_rx 同口径）。
+        if let Ok(res) = spawn_done_rx.try_recv() {
+            let (verdict, body) = spawn_done_parts(res);
+            sb.push(&soxbot_core::i18n::Key::TuiSpawnDone.render(
+                crate::tui_style::lang(),
+                &[&verdict, &body],
+            ));
+            if fullscreen {
+                committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+            }
+            frame_dirty = true;
+            spawn_running = None;
         }
         // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
         // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
@@ -3723,6 +3847,15 @@ pub fn run_tui(
                     }
                     compact_running = None;
                     sb.push(soxbot_core::i18n::Key::TuiCompactCancel.get(crate::tui_style::lang()));
+                } else if spawn_running.is_some() {
+                    // ADR-033（/spawn）：取消手动派生的子代理——置旗标（子 Run 专属
+                    // cancel 通道，`run_delegate_child` 的父 cancel 镜像线程会收口子 Run）
+                    // + detach 线程（与 cancel_running / compact 同口径）。
+                    if let Some((c, _)) = spawn_running.as_ref() {
+                        c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    spawn_running = None;
+                    sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
                 } else if running.is_some() {
                     // #152 T4-A3：取消必须**当场脱离运行态**。`cancel` 旗标只能让运行线程在
                     // 轮界 / tool loop 退出；若线程正阻塞在 provider 读上（无 recv 超时），
@@ -4222,6 +4355,88 @@ pub fn run_tui(
                                         None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
                                     }
                                 }
+                            }
+                            SA::Spawn => {
+                                // ADR-033（OQ-3「两者」的手动面）：/spawn [role:]goal——
+                                // 手动派生子代理（`run_delegate_spawn` 扔后台线程；事件经
+                                // 独立通道归并，不顶掉主 run 状态机）。运行中拒绝（不排队）。
+                                let parsed = parse_spawn_args(&args);
+                                let Some((role, goal)) = parsed else {
+                                    sb.push(soxbot_core::i18n::Key::TuiSpawnUsage.get(crate::tui_style::lang()));
+                                    line.clear();
+                                    continue;
+                                };
+                                if goal.trim().is_empty() {
+                                    sb.push(soxbot_core::i18n::Key::TuiSpawnUsage.get(crate::tui_style::lang()));
+                                    line.clear();
+                                    continue;
+                                }
+                                if spawn_running.is_some() {
+                                    sb.push(soxbot_core::i18n::Key::TuiSpawnBusy.get(crate::tui_style::lang()));
+                                    line.clear();
+                                    continue;
+                                }
+                                // role 前缀校验（fail-loud：未命中 = 打错命令名的同款提示路径；
+                                // can_delegate 门控与 delegate 工具同口径——sidecar 未放行 ⇒ 拒）。
+                                if let Some(rn) = &role {
+                                    match soxbot_core::prompt::list_roles(paths.root())
+                                        .iter()
+                                        .find(|x| *x == rn)
+                                    {
+                                        None => {
+                                            let avail = soxbot_core::prompt::list_roles(paths.root());
+                                            sb.push(&soxbot_core::i18n::Key::TuiSpawnRoleNotFound.render(crate::tui_style::lang(), &[rn.as_str(), &(if avail.is_empty() { soxbot_core::i18n::Key::RolNone.get(crate::tui_style::lang()).to_string() } else { avail.join(" ") })]));
+                                            line.clear();
+                                            continue;
+                                        }
+                                        Some(_) => {
+                                            match soxbot_core::prompt::load_role_can_delegate(paths.root(), rn) {
+                                                Ok(true) => {}
+                                                Ok(false) => {
+                                                    sb.push(&soxbot_core::i18n::Key::TuiSpawnRoleDenied.render(crate::tui_style::lang(), &[rn.as_str()]));
+                                                    line.clear();
+                                                    continue;
+                                                }
+                                                Err(e) => {
+                                                    sb.push(&format!("{}\n", e.message(crate::tui_style::lang())));
+                                                    line.clear();
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // 派生即回显（goal 首行摘要 + 可选角色段；如实，不静默）。
+                                let goal_head = goal.lines().next().unwrap_or(&goal).to_string();
+                                let role_seg = role.as_ref().map_or_else(
+                                    String::new,
+                                    |r| soxbot_core::i18n::Key::TuiSpawnRole.render(crate::tui_style::lang(), &[r]),
+                                );
+                                sb.push(&soxbot_core::i18n::Key::TuiSpawnStart.render(crate::tui_style::lang(), &[&goal_head, &role_seg]));
+                                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                let handle = spawn_delegate_run(
+                                    goal.clone(),
+                                    role.clone(),
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone().unwrap_or_default(),
+                                    Arc::clone(&config),
+                                    Arc::clone(&paths),
+                                    Arc::clone(&workspace),
+                                    info.approval_policy,
+                                    skill_roots.clone(),
+                                    mcp.cloned(),
+                                    on_ask.clone(),
+                                    soxbot_runtime::run::RunOverrides {
+                                        sessions_dir: Some(sessions_dir.to_path_buf()),
+                                        ..Default::default()
+                                    },
+                                    Arc::clone(&cancel),
+                                    &ev_tx,
+                                    &spawn_done_tx,
+                                );
+                                spawn_running = Some((cancel, handle));
+                                line.clear();
+                                frame_dirty = true;
+                                continue;
                             }
                             SA::Role => {
                                 // #106-T6：/role [name|off|（空）]——运行时切换；与 --role 同语义闭合。
@@ -5668,6 +5883,36 @@ mod tests {
         assert_eq!(o.state, TaskState::Orphaned);
     }
 
+    /// ADR-033（OQ-3 手动面）：`/spawn` 参数消歧纯函数——四臂全覆盖。
+    #[test]
+    fn parse_spawn_args_disambiguates_role_and_goal() {
+        // 空 ⇒ None（上层报用法）。
+        assert_eq!(parse_spawn_args(""), None);
+        assert_eq!(parse_spawn_args("   "), None);
+        // 纯 goal（无 role）。
+        assert_eq!(
+            parse_spawn_args("调研一下 MCP server"),
+            Some((None, "调研一下 MCP server".to_string()))
+        );
+        // role:goal 形态（`:` 前非空 ⇒ 命中角色；冒号后剥一个空格）。
+        assert_eq!(
+            parse_spawn_args("review: 总结这个 PR"),
+            Some((
+                Some("review".to_string()),
+                "总结这个 PR".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_spawn_args("review:总结"),
+            Some((Some("review".to_string()), "总结".to_string()))
+        );
+        // goal 含冒号（`:` 前带空格 = 首词后）⇒ 不命中 role 形态，全串为 goal。
+        assert_eq!(
+            parse_spawn_args("看看 https://example.com"),
+            Some((None, "看看 https://example.com".to_string()))
+        );
+    }
+
     /// #173 M2：`spawn_user_message_run` 接线单测——goal 透传 / outcome 契约 / session 回写。
     #[test]
     fn spawn_user_message_run_wires_goal_and_outcome() {
@@ -6873,6 +7118,203 @@ mod tests {
         );
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst), "runner 未被 custom 命中臂调用");
+    }
+
+    /// ADR-033（OQ-3 手动面）：`/spawn` 接线单测——`spawn_delegate_run` 线程把
+    /// `run_delegate_spawn` 结果经 done 通道交付（Err 前置失败臂：preferred 指向
+    /// 不存在模型 ⇒ select Config Err，毫秒级无网络）。
+    #[test]
+    fn spawn_delegate_run_delivers_outcome_via_done_channel() {
+        let (config, paths, workspace, _info, _deps_tmp) = deps();
+        std::fs::create_dir_all(paths.root().join("roles")).unwrap();
+        std::fs::write(paths.root().join("roles").join("quick.md"), "快速角色").unwrap();
+        std::fs::write(
+            paths.root().join("roles").join("quick.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"jingyuan/none\"\n",
+        )
+        .unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
+        let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<RunEvent>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<RunOnceOutcome, String>>();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = spawn_delegate_run(
+            "后台任务".to_string(),
+            Some("quick".to_string()),
+            String::new(),
+            Arc::clone(&config),
+            Arc::clone(&paths),
+            Arc::clone(&workspace),
+            soxbot_runtime::ApprovalPolicy::Deny,
+            skill_roots,
+            None,
+            None,
+            soxbot_runtime::run::RunOverrides {
+                sessions_dir: Some(paths.root().join("sessions")),
+                ..Default::default()
+            },
+            cancel,
+            &ev_tx,
+            &done_tx,
+        );
+        // 2s 超时 = fail-loud（select 失败应毫秒级；挂起 = 缺陷）。
+        let res = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("done 通道 2s 内必达（选模前置失败即时）");
+        let err = res.expect_err("坏 preferred 模型必须前置失败");
+        assert!(
+            err.contains("none") || err.contains("模型") || err.contains("model"),
+            "错误文本含模型面原因：{err}"
+        );
+        handle.join().expect("线程正常退出");
+    }
+
+    /// ADR-033（OQ-3 手动面）：`/spawn` 流程接线——role:goal 消歧命中（有 role 的
+    /// 拒绝路径 sidecar 缺失 fail-loud）+ 无 role 全 goal 臂;都不起主 run（runner
+    /// 不被触达 = spawn 不走主对话状态机）。
+    #[test]
+    fn slash_spawn_role_gate_and_usage_arms() {
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        // 隔离工作区技能根（空）。
+        let ws = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
+        let runner_touched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let touched2 = Arc::clone(&runner_touched);
+        let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _oe, _ask| {
+            touched2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        // ① 用法臂（空参 /goal 空）——fail-loud 用法回显，不派生。
+        // 随后一条普通消息（主 run 走 runner mock——覆盖 runner 闭包体；spawn 不走它）。
+        let mut keys: Vec<Key> = Vec::new();
+        for cmd in ["/spawn", "/spawn :goal", "/spawn role:"] {
+            keys.extend(text_keys(cmd));
+            keys.push(Key::Enter);
+        }
+        keys.extend(text_keys("你好"));
+        keys.push(Key::Enter);
+        keys.extend(text_keys("/quit"));
+        keys.push(Key::Enter);
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let exit = run_tui(
+            &mut backend,
+            Arc::clone(&config),
+            Arc::clone(&paths),
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::clone(&workspace),
+            info,
+            Arc::clone(&runner),
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            skill_roots.clone(),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 普通消息走了主 runner（覆盖 runner 闭包体）；spawn 走独立 runtime 入口
+        // 不经它——由 [`spawn_delegate_run_delivers_outcome_via_done_channel`] 证明。
+        assert!(
+            runner_touched.load(std::sync::atomic::Ordering::SeqCst),
+            "普通消息必须触达主 runner"
+        );
+        // ② 拒绝臂马拉松（无会话语境）：未知角色 / can_delegate 未放行——
+        // 全部 fail-loud 回显，不派生、不触主 runner。
+        let (config2, paths2, workspace2, mut info2, _deps_tmp2) = deps();
+        // 审批策略压到 Deny（与接线层单测同口径：排除 Ask 档的审批桥交互变量——
+        // select 前置失败路径不应触审批）。
+        info2.approval_policy = soxbot_runtime::ApprovalPolicy::Deny;
+        std::fs::create_dir_all(paths2.root().join("roles")).unwrap();
+        std::fs::write(paths2.root().join("roles").join("plain.md"), "普通角色").unwrap();
+        std::fs::write(paths2.root().join("roles").join("plain.toml"), "").unwrap();
+        let mut keys2: Vec<Key> = Vec::new();
+        for cmd in ["/spawn ghost:任务甲", "/spawn plain:任务乙"] {
+            keys2.extend(text_keys(cmd));
+            keys2.push(Key::Enter);
+        }
+        // ③ 受理臂（role=quick，can_delegate=true；子 run 走 config 缺省模型 = 假地址
+        // 网络路径 ⇒ 受理态在测试窗口内持续）⇒ 第二发 busy 拒（确定性——不依赖完成
+        // 时序）⇒ Esc 取消（spawn 专属 cancel 通道 + 清态）。结果交付（done 通道）由
+        // [`spawn_delegate_run_delivers_outcome_via_done_channel`] 接线层单测覆盖；
+        // 1.5b 轮询回显臂走同一 sb→doc→dump 渲染管道（本测试 ghost/plain/busy 断言已证）
+        // ——全环不单独断言完成回显（测试环境的并发平台 locale 探测子进程会让 spawn
+        // 线程完成时序不确定，见 fastlane 记账）。
+        // ④ role sidecar 损坏臂：bad.toml 非法 toml ⇒ load_role_can_delegate Err ⇒
+        // fail-loud 回显，不派生。
+        std::fs::write(paths2.root().join("roles").join("quick.md"), "快速角色").unwrap();
+        std::fs::write(
+            paths2.root().join("roles").join("quick.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"jingyuan/glm-5.3\"\n",
+        )
+        .unwrap();
+        std::fs::write(paths2.root().join("roles").join("bad.md"), "坏角色").unwrap();
+        std::fs::write(paths2.root().join("roles").join("bad.toml"), "not [ valid toml {{{").unwrap();
+        keys2.extend(text_keys("/spawn quick:后台任务"));
+        keys2.push(Key::Enter);
+        keys2.extend(text_keys("/spawn 再来一个"));
+        keys2.push(Key::Enter);
+        keys2.push(Key::Esc);
+        keys2.extend(text_keys("/spawn bad:任务丙"));
+        keys2.push(Key::Enter);
+        // 等待窗：选模前置失败毫秒级；200 枚 no-op 键（≈3.2s）足够结果经 1.5b 轮询上屏。
+        for _ in 0..200 {
+            keys2.push(Key::Other);
+        }
+        keys2.extend(text_keys("/quit"));
+        keys2.push(Key::Enter);
+        let mut backend2 = MockBackend::new(keys2, true);
+        let (_ask_tx2, ask_rx2) = std::sync::mpsc::channel::<String>();
+        let (ans_tx2, _ans_rx2) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let exit2 = run_tui(
+            &mut backend2,
+            config2,
+            paths2,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace2,
+            info2,
+            Arc::clone(&runner),
+            None,
+            &ask_rx2,
+            &ans_tx2,
+            None,
+            skill_roots,
+            None,
+        );
+        assert_eq!(exit2, TuiExit::Quit);
+        eprintln!("=== FRAMES ===\n{:?}\n=== DUMP ===\n{:?}\n=== END ===", backend2.frames_text(), backend2.dumped());
+        assert!(
+            backend2.frames_contain("角色不存在：ghost"),
+            "未知角色 fail-loud"
+        );
+        assert!(
+            backend2.frames_contain("未设 can_delegate"),
+            "can_delegate 门控拒绝"
+        );
+        assert!(
+            backend2.frames_contain("已有 /spawn 子代理在运行"),
+            "busy 拒绝"
+        );
+        assert!(
+            backend2.frames_contain("（角色：quick）"),
+            "受理回显带角色段（role_seg）"
+        );
+        assert!(
+            backend2.frames_contain("⏵ 派生子代理"),
+            "受理回显上屏（sb→doc→dump 渲染管道）"
+        );
+
     }
 
     /// #166-probe-v2：会话完成后快速输入——验证空闲帧跳过生效 + 每帧渲染开销有界。

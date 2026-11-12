@@ -4853,6 +4853,23 @@ catalog! { Key:
     TuiImportReject = { zh: "导入拒绝（fail-closed）：{}\n", en: "Import rejected (fail-closed): {}\n", ja: "インポート拒否（fail-closed）: {}\n" },
     /// TuiLockRoleCell（恒 zh（expect 载荷/持久化 title 判例））。
     TuiLockRoleCell = { zh: "角色 cell", en: "role cell", ja: "ロール cell" },
+    /// ADR-033（/spawn 手动面）：无参用法回显。
+    TuiSpawnUsage = { zh: "用法：/spawn [role:]goal（role 可省 = 无角色；goal 不能为空）\n", en: "Usage: /spawn [role:]goal (role optional = none; goal must not be empty)\n", ja: "使い方: /spawn [role:]goal（role 省略可 = なし; goal は空不可）\n" },
+    /// ADR-033（/spawn）：派生受理回显（goal 首行摘要 + 角色段）。
+    TuiSpawnStart = { zh: "⏵ 派生子代理：{}{}\n", en: "⏵ Subagent spawned: {}{}\n", ja: "⏵ サブエージェント起動: {}{}\n" },
+    /// ADR-033（/spawn）：角色段（有 role 时拼接用）。
+    TuiSpawnRole = { zh: "（角色：{}）", en: " (role: {})", ja: "（ロール: {}）" },
+    /// ADR-033（/spawn）：角色未命中 fail-loud（附可用清单，同 /role 口径）。
+    TuiSpawnRoleNotFound = { zh: "角色不存在：{}——可用：{}\n", en: "role not found: {} — available: {}\n", ja: "ロールが存在しない: {} — 利用可能: {}\n" },
+    /// ADR-033（/spawn）：can_delegate 门控拒绝（fail-closed：sidecar 未放行的角色不可派生）。
+    TuiSpawnRoleDenied = { zh: "角色 {} 的 sidecar 未设 can_delegate = true——不可派生（改 roles/<name>.toml 后重试）\n", en: "role {} sidecar has no can_delegate = true — spawning denied (set it in roles/<name>.toml and retry)\n", ja: "ロール {} の sidecar に can_delegate = true が未設定——起動拒否（roles/<name>.toml で設定して再試行）\n" },
+    /// ADR-033（/spawn）：已有 /spawn 在跑（fail-loud 不叠加）。
+    TuiSpawnBusy = { zh: "已有 /spawn 子代理在运行（Esc 取消后再试；/spawn 不叠加排队）\n", en: "a /spawn subagent is already running (Esc to cancel; /spawn does not queue)\n", ja: "/spawn サブエージェントが実行中です（Esc で取消; /spawn は待行列に追加されません）\n" },
+    /// ADR-033（/spawn）：结果交付回显（契约全文 + ok 态）。
+    TuiSpawnDone = { zh: "\n⏹ 子代理结束（{}）：\n{}\n", en: "\n⏹ subagent finished ({}):\n{}\n", ja: "\n⏹ サブエージェント終了 ({}):\n{}\n" },
+    /// ADR-033（/spawn）：ok=ok / failed 字样。
+    TuiSpawnOk = { zh: "成功", en: "ok", ja: "成功しました" },
+    TuiSpawnFailed = { zh: "失败", en: "failed", ja: "失敗" },
     /// TuiRoleView。
     TuiRoleView = { zh: "当前角色：{}\n可用：{}\n（/role <name> 切换；/role off 关闭）\n", en: "Current role: {}\navailable: {}\n(/role <name> switch; /role off disable)\n", ja: "現在のロール: {}\n利用可能: {}\n（/role <name> 切替; /role off 停止）\n" },
     /// TuiRoleOff。

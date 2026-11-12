@@ -47,6 +47,9 @@ pub enum SlashAction {
     // ── #151（顾问工具；双模型协作第一轴）──
     /// 顾问模型（无参 ⇒ picker；`<provider/model>` ⇒ 设定+存盘；`off` ⇒ 关）。
     Advisor,
+    // ── ADR-033（OQ-3「两者」的手动面；TUI 手动发起子代理）──
+    /// 手动派生子代理（`[role:]goal`；role 存在性校验在上层，parse 保持纯逻辑）。
+    Spawn,
     // ── #150（技能命令面；业主裁定形状=甲）──
     /// 显式调用技能（`name` = **裸名**，不含 `skill:` 前缀与 `/`）。
     ///
@@ -96,6 +99,7 @@ impl SlashAction {
             SlashAction::Login => "/login",
             SlashAction::Logout => "/logout",
             SlashAction::Theme => "/theme",
+            SlashAction::Spawn => "/spawn",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
@@ -258,7 +262,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 30] = [
+pub const COMMANDS: [&str; 31] = [
     "/new",
     "/resume",
     "/model",
@@ -289,6 +293,7 @@ pub const COMMANDS: [&str; 30] = [
     "/login",
     "/logout",
     "/theme",
+    "/spawn",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -371,6 +376,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/login" => SlashAction::Login,
         "/logout" => SlashAction::Logout,
         "/theme" => SlashAction::Theme,
+        "/spawn" => SlashAction::Spawn,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -637,6 +643,7 @@ mod tests {
             (SlashAction::Login, "/login"),
             (SlashAction::Logout, "/logout"),
             (SlashAction::Theme, "/theme"),
+            (SlashAction::Spawn, "/spawn"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -645,7 +652,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 30);
+        assert_eq!(COMMANDS.len(), 31);
     }
 
     /// #157：`!` 前缀 ⇒ Shell（不进 LLM 上下文）；空 `!` ⇒ Empty。
