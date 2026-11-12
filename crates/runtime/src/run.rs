@@ -363,6 +363,16 @@ pub struct RunOverrides {
     /// 父进程活着时派生的，崩溃恢复语义不适用 ⇒ 派生链打开一律 `true`。
     /// CLI 主面恒 `false`（缺省 ⇒ 现状字节级不变）。
     pub skip_recover: bool,
+    /// **ADR-033 D2（B 批次）**：子 Run 的 steer 排水口（`/send <handle>` 插话的
+    /// 投递终点）。`None` = 未接线（现状零变化）；`Some` ⇒ [`run_once_with_prompt`]
+    /// 把它接到 [`soxbot_core::agent::run::AgentLoop`] 的 `steer_source` seam——
+    /// 每轮开始排水（轮边界语义，Q3 裁定；插话以 `Role::User` 注入 + 派发
+    /// `SteerInjected`，journal 链既有落盘路径留痕）。
+    ///
+    /// 定位与 `BgTaskRegistry` 同族：**调用方持有的共享队列**，本结构只持引用面；
+    /// `Arc<Mutex<SteerQueue>>`（daemon 形态，#171）——子 Run 跑在后台线程、
+    /// `/send` 跑在 TUI 主线程，跨线程共享必须 `Send`。
+    pub steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
 }
 
 /// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
@@ -447,7 +457,7 @@ fn execute_delegate_subagent(
     let _budget_guard = BudgetGuard(budget);
     let child = run_delegate_child(
         config, paths, workspace, goal, policy, cancel, on_ask, skills, mcp, overrides,
-        child_role, ChildEventSink::Direct(on_event),
+        child_role, None, ChildEventSink::Direct(on_event),
     )?;
     // ── D5 护栏收尾：预算超限诚实交付（ADR-018 不静默）。判定所需信息由
     // `run_delegate_child` 经 `ChildRunGuard` 带回（墙钟起算点 + token 计数）。
@@ -617,6 +627,7 @@ fn execute_delegate_batch(
                                 mcp,
                                 overrides,
                                 task.role.as_deref(),
+                                None, // 批量 fanout：无 `/send` 排水口（单发面专属）
                                 sink,
                             ) {
                                 Err(role_err) => {
@@ -752,6 +763,8 @@ pub fn run_delegate_spawn(
     skills: &SkillRoots,
     mcp: Option<&std::sync::Arc<McpPool>>,
     overrides: &RunOverrides,
+    // **ADR-033 D2（B 批次）**：steer 排水口（Some ⇒ `/send` 插话在子 Run 轮边界排水）。
+    steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
     on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
 ) -> Result<RunOnceOutcome, String> {
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
@@ -781,7 +794,7 @@ pub fn run_delegate_spawn(
     };
     let child = run_delegate_child(
         config, paths, workspace, goal, policy, cancel, on_ask, skills, mcp, overrides,
-        child_role, ChildEventSink::Direct(&mut fwd),
+        child_role, steer_inbox, ChildEventSink::Direct(&mut fwd),
     )?;
     let duration_ms = started_at.elapsed().as_millis() as u64;
     // 预算超限判定（诚实交付口径与单任务核一致）。
@@ -858,6 +871,194 @@ pub fn run_delegate_spawn(
         ok,
         session_id: child.session_id,
         compact_cost_tokens: 0,
+    })
+}
+
+/// **ADR-033 D2（B 批次）**：子代理 resume 入口——对**既有子会话 journal** 开新一轮。
+///
+/// 与 [`run_delegate_child`]（新建子会话）的核心差异：
+/// - 走 [`run_once_in_session`]（历史装载 = ADR-032 装配后口径；压缩触发同主面）；
+/// - role 的 prompt/policy/preferred 模型**重载**（resume 后仍是该角色的角色面——
+///   `model_spec` 经 `run_once_in_session` 的派生链前提生效）；
+/// - 派生链纪律不变：`skip_recover`（C4）+ 无 delegate seam（深度防环）+ 墙钟/token
+///   预算（每次 resume 独立起算——诚实边界，Q 方案已定）；
+/// - 留痕：子会话 `delegate.resumed`（payload 带 `origin: "tui:/send"`）。
+///
+/// # Errors
+/// role 装载失败 / 会话打开失败（模型面文本，调用方直接呈现）。
+#[allow(clippy::too_many_arguments)]
+pub fn run_delegate_resume(
+    config: &Config,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    child_session_id: &str,
+    message: &str,
+    child_role: Option<&str>,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    skills: &SkillRoots,
+    mcp: Option<&std::sync::Arc<McpPool>>,
+    overrides: &RunOverrides,
+    steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
+    on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+) -> Result<RunOnceOutcome, String> {
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    // role 面重载（fail-closed 同 spawn：未知/坏 sidecar ⇒ Err 文本）。
+    let (child_role_prompt, child_role_policy, preferred) = match child_role {
+        Some(rn) => {
+            let prompt = soxbot_core::prompt::load_role(paths.root(), rn)
+                .map_err(|e| e.message(lang))?;
+            let pol = soxbot_core::prompt::load_role_policy(paths.root(), rn)
+                .map_err(|e| e.message(lang))?;
+            let pref = soxbot_core::prompt::load_role_preferred(paths.root(), rn)
+                .map_err(|e| e.message(lang))?;
+            (Some(prompt), pol, pref)
+        }
+        None => (None, None, None),
+    };
+    let mut child_overrides = overrides.clone();
+    child_overrides.model_spec = preferred;
+    child_overrides.skip_recover = true; // C4 同 spawn（派生链 resume 不跑 recover）
+    child_overrides.steer_inbox = steer_inbox;
+    // 预算面（spawn 同款）：墙钟/token 经 `run_delegate_child` 内联同型看护——
+    // resume 复用同一套（独立起算；guard 信息由调用方按 spawn 同口径消费）。
+    let dcfg = &config.delegate;
+    let deadline = (dcfg.timeout_secs > 0)
+        .then(|| std::time::Instant::now() + std::time::Duration::from_secs(dcfg.timeout_secs));
+    let tokens_cap = dcfg.max_tokens;
+    let token_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counter = std::sync::Arc::clone(&token_counter);
+    let mut child_on_event = |ev: &soxbot_core::agent::RunEvent| {
+        if let soxbot_core::agent::RunEvent::Usage { input, output, .. } = ev {
+            counter.fetch_add(input + output, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let soxbot_core::agent::RunEvent::ToolStarted { name, .. } = ev {
+            on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
+                id: child_session_id.to_string(),
+                tool: name.clone(),
+            });
+        }
+    };
+    let outcome = if deadline.is_some() || tokens_cap > 0 {
+        let child_cancel = AtomicBool::new(false);
+        let counter = std::sync::Arc::clone(&token_counter);
+        let mut child_result: Option<Result<RunOnceOutcome, String>> = None;
+        std::thread::scope(|s| {
+            // 看护线程（同 `run_delegate_child` 判例：墙钟/token ⇒ 置 child_cancel）。
+            let child_cancel_ref = &child_cancel;
+            let counter_ref = std::sync::Arc::clone(&counter);
+            s.spawn(move || {
+                loop {
+                    if child_cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    if deadline.is_some_and(|d| std::time::Instant::now() >= d)
+                        || (tokens_cap > 0
+                            && counter_ref.load(std::sync::atomic::Ordering::Relaxed) > tokens_cap)
+                    {
+                        child_cancel_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            });
+            // 父 cancel 镜像（Esc 取消子代理不污染父通道）。
+            let parent_cancel = cancel;
+            let child_cancel_ref2 = &child_cancel;
+            s.spawn(move || {
+                while !child_cancel_ref2.load(std::sync::atomic::Ordering::Relaxed) {
+                    if parent_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        child_cancel_ref2.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            });
+            child_result = Some(run_once_in_session(
+                config,
+                paths,
+                workspace,
+                message,
+                policy,
+                &child_cancel,
+                child_session_id,
+                &mut child_on_event,
+                on_ask,
+                child_role_prompt.as_deref(),
+                child_role_policy.as_ref(),
+                skills,
+                mcp,
+                &child_overrides,
+            ));
+            // scope 收线放行（同 `run_delegate_child` 实测教训：不置位则挂满墙钟）。
+            child_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        match child_result {
+            Some(r) => r?,
+            None => return Err("delegate: internal error — child run did not execute".to_string()),
+        }
+    } else {
+        run_once_in_session(
+            config,
+            paths,
+            workspace,
+            message,
+            policy,
+            cancel,
+            child_session_id,
+            &mut child_on_event,
+            on_ask,
+            child_role_prompt.as_deref(),
+            child_role_policy.as_ref(),
+            skills,
+            mcp,
+            &child_overrides,
+        )?
+    };
+    // 预算超限判定（诚实交付口径与 spawn 一致）。
+    let mut text = if outcome.ok {
+        outcome.model_text.clone()
+    } else {
+        outcome.contract.clone()
+    };
+    let mut ok = outcome.ok;
+    let guard = ChildRunInfo {
+        deadline,
+        tokens_cap,
+        token_counter,
+        timeout_secs: dcfg.timeout_secs,
+    };
+    if guard.exceeded() {
+        ok = false;
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&guard.reason_text());
+    }
+    // 留痕（fail-open）：子会话 `delegate.resumed`。
+    let sessions_dir = overrides
+        .sessions_dir
+        .clone()
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    if let Ok(store) = soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None) {
+        if store
+            .append_event(
+                child_session_id,
+                "delegate.resumed",
+                serde_json::json!({ "origin": "tui:/send", "ok": ok }),
+            )
+            .is_err()
+        {
+            warn_line(Key::RtRunDelegateJournalFailed, lang, &[child_session_id]);
+        }
+    }
+    Ok(RunOnceOutcome {
+        contract: outcome.contract,
+        model_text: text,
+        ok,
+        session_id: outcome.session_id,
+        compact_cost_tokens: outcome.compact_cost_tokens,
     })
 }
 
@@ -949,6 +1150,8 @@ fn run_delegate_child(
     mcp: Option<&std::sync::Arc<McpPool>>,
     overrides: &RunOverrides,
     child_role: Option<&str>,
+    // **ADR-033 D2（B 批次）**：steer 排水口（Some ⇒ `/send` 插话在子 Run 轮边界排水）。
+    steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
     // 子 Run 事件 sink（观测面 + token 聚合都从这里过）。
     mut sink: ChildEventSink<'_>,
 ) -> Result<ChildRunResult, String> {
@@ -989,6 +1192,9 @@ fn run_delegate_child(
     child_overrides.model_spec = preferred;
     // C4（ADR-033 M2）：派生链一律 skip_recover（并行 open 时 recover 会误杀兄弟 Run）。
     child_overrides.skip_recover = true;
+    // **ADR-033 D2（B 批次）**：steer 排水口（调用方注入 ⇒ `/send` 插话在子 Run
+    // 轮边界排水；None = 单发语义不变）。
+    child_overrides.steer_inbox = steer_inbox.clone();
     // 深度 = 1：child 的 `role_name` 恒 `None` ⇒ run_once 不构造 delegate seam（防环）。
     // 看护线程（std::thread::scope）：预算超限 ⇒ 置 child_cancel（无 unsafe；scope 保证
     // 线程在 run_once 返回前 join——cancel 引用存活期由作用域结构保证）。
@@ -1704,12 +1910,19 @@ pub fn run_once(
             advisor.as_ref(),
             delegate_executor,
             delegate_batch_executor,
+            None, // no-session 路径：无排水口（会话面才接——无会话即无子代理语境）
         );
         return Ok(RunOnceOutcome {
             session_id: String::new(),
             ..outcome
         });
     }
+    // **ADR-033 D2（B 批次）**：steer 排水口构造（overrides.steer_inbox Some ⇒ 注入器；
+    // 生命周期 = 本函数内——`run_once_with_prompt` 在返回前排干完；无 inbox ⇒ None 零变化）。
+    let steer_inj = overrides
+        .steer_inbox
+        .as_ref()
+        .map(|q| crate::steer::SteerInjector::Shared(std::sync::Arc::clone(q)));
     let store = match if overrides.skip_recover {
         // ADR-033 M2（C4）：派生链打开——跳过 E5 recover（并行 open 时 recover 会
         // 把仍在运行的兄弟 Run 误标 Interrupted；子 Run 由活着的父进程派生，崩溃
@@ -1785,6 +1998,9 @@ pub fn run_once(
         advisor.as_ref(),
         delegate_executor,
         delegate_batch_executor,
+        // **ADR-033 D2（B 批次）**：steer 排水口（overrides.steer_inbox Some ⇒ 注入；
+        // 生命周期 = 本函数内——`run_once_with_prompt` 返回前排干完）。
+        steer_inj.as_ref(),
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -1832,19 +2048,30 @@ pub fn run_once_in_session(
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
     };
+    // **ADR-033 D2（B 批次，resume 前提①）**：`model_spec` > config 默认——与
+    // `run_once` 同款归一（role sidecar `[model] preferred` 经 overrides 承载）。
+    // 子代理续跑若落回 config 默认模型，则 role 的 preferred 模型在 resume 后静默
+    // 丢失（不诚实降级）；与 `run_once` 逐字节同口径。
+    let (sel_provider, sel_model) = match overrides.model_spec.as_deref() {
+        Some(spec) if !spec.is_empty() => match spec.split_once('/') {
+            Some((p, m)) => (p.to_string(), m.to_string()),
+            None => (config.default_provider.clone(), spec.to_string()),
+        },
+        _ => (config.default_provider.clone(), config.default_model.clone()),
+    };
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
             .select_with_store(
-                &config.default_provider,
-                &config.default_model,
+                &sel_provider,
+                &sel_model,
                 &env,
                 Some(&kc),
             )
             .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
-            .select(&config.default_provider, &config.default_model, &env)
+            .select(&sel_provider, &sel_model, &env)
             .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
@@ -1889,8 +2116,15 @@ pub fn run_once_in_session(
         return Err(rtzh(soxbot_core::i18n::Key::RtRunNoSessionExclusive, &[]));
     }
     let store = std::sync::Arc::new(
-        soxbot_core::session::SessionStore::open(&sessions_dir, None)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?,
+        // **ADR-033 D2（B 批次，resume 前提②）**：派生链续跑同 C4 口径——
+        // `overrides.skip_recover`（子代理 resume 与并行 fanout 同处一进程，
+        // open 时跑 recover 会把仍在运行的兄弟 Run 误标 Interrupted）。
+        if overrides.skip_recover {
+            soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None)
+        } else {
+            soxbot_core::session::SessionStore::open(&sessions_dir, None)
+        }
+        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?,
     );
     // 存在性校验（fail-closed）+ 历史装载（ADR-032：装配后历史——压缩标记已应用）。
     store
@@ -1991,6 +2225,11 @@ pub fn run_once_in_session(
         sink(ev);
         on_event(ev);
     };
+    // **ADR-033 D2（B 批次）**：steer 排水口构造（同 run_once——overrides 承载）。
+    let steer_inj = overrides
+        .steer_inbox
+        .as_ref()
+        .map(|q| crate::steer::SteerInjector::Shared(std::sync::Arc::clone(q)));
     let outcome = run_once_with_prompt(
         &overrides.prompt,
         config,
@@ -2011,6 +2250,7 @@ pub fn run_once_in_session(
         advisor.as_ref(),
         None, // run_once_in_session（续跑）：本批 M4 面为 `run_once` 新会话；续跑面待后续接线
         None, // 批量 seam 同上（续跑面待后续接线）
+        steer_inj.as_ref(), // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -2731,6 +2971,7 @@ pub fn run_once_with_selected(
         advisor,
         None, // run_once_with_selected 兼容入口：无角色 ⇒ 无 delegate seam（现状零变化）
         None, // 批量 seam 同上
+        None, // steer 排水口（兼容入口不接——派生链经 RunOverrides.steer_inbox 承载）
     )
 }
 
@@ -2783,6 +3024,9 @@ pub fn run_once_with_prompt(
     delegate: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>>,
     // ADR-033 M2：批量执行 seam（`tasks` 数组命中 ⇒ 走这里；None = 单任务语义不变）。
     delegate_batch: Option<soxbot_core::agent::delegate::DelegateBatchExecutor<'_>>,
+    // **ADR-033 D2（B 批次）**：steer 排水口（Some ⇒ `loop_.steer_source` 接线——
+    // 每轮开始排水，`Role::User` 注入 + `SteerInjected` 派发；None = 现状零变化）。
+    steer: Option<&crate::steer::SteerInjector>,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
@@ -2911,6 +3155,20 @@ pub fn run_once_with_prompt(
     loop_.bg_registry = Some(&bg_registry);
     // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
     loop_.skills = Some(skill_lib.skills());
+    // ADR-033 D2（B 批次）：steer 排水口 → AgentLoop（#171 seam；None = 未接线零变化）。
+    // 排水语义 = 轮边界（Q3 裁定）：每轮开始一次性排空，同轮多条按到达序注入。
+    let steer_fn;
+    if let Some(inj) = steer {
+        let inj_ref = inj;
+        steer_fn = move || {
+            inj_ref
+                .take_steer()
+                .into_iter()
+                .map(|m| m.text)
+                .collect::<Vec<_>>()
+        };
+        loop_.steer_source = Some(&steer_fn);
+    }
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
@@ -5113,6 +5371,7 @@ data: [DONE]\n\n"
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // 测试面：无 /send 排水口
             &mut on_event,
         );
         assert!(r.is_err(), "未知 role 必须 fail-closed");
@@ -5157,6 +5416,7 @@ data: [DONE]\n\n"
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // 测试面：无 /send 排水口
             &mut on_event,
         );
         assert!(r.is_err(), "坏 preferred 模型必须前置失败：{:?}", r);
@@ -5216,6 +5476,7 @@ data: [DONE]\n\n"
             &SkillRoots::default(),
             None,
             &overrides,
+            None, // 测试面：无 /send 排水口
             &mut on_event,
         )
         .expect("spawn 直调不 Err（诚实交付 ok=false）");
@@ -5314,6 +5575,7 @@ data: [DONE]\n\n"
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // 测试面：无 /send 排水口
             &mut on_event,
         )
         .expect("spawn 直调不 Err（诚实交付 ok=false）");
@@ -5427,6 +5689,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &overrides,
+            None, // 测试面：无 /send 排水口
             &mut on_event,
         )
         .expect("spawn 直调应成功");
@@ -5481,6 +5744,340 @@ data: [DONE]\n\n";
             parent_raw.contains("\"origin\":\"tui:/spawn\"") && parent_raw.contains("tui:/spawn"),
             "父 origin 留痕：{parent_raw}"
         );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 D2（B 批次）**：`run_delegate_resume` 端到端——对既有子会话续跑。
+    /// 两连接 mock：spawn 建子会话（首轮收尾文本）→ resume 开新轮（steer 插话
+    /// 已入 inbox ⇒ 第二轮请求体**必须含插话文本**）+ `delegate.resumed` 留痕 +
+    /// role preferred 模型沿用（m2 请求 UA/模型面）。
+    #[test]
+    fn delegate_resume_end_to_end_with_steer_drain() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let final_sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"resume 前的回复\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        // resume 轮：请求体先收下检查（含插话 ⇒ 回应带标记文本）。
+        let resume_sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"resume 之后的回复\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let captured: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+        let cap2 = std::sync::Arc::clone(&captured);
+        let server = std::thread::spawn(move || {
+            for sse in [final_sse.to_string(), resume_sse.to_string()] {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                // 读全请求（headers + 按 Content-Length 读 body）——插话文本在
+                // body 尾部（history 之后），截半会漏读导致假阴性。
+                let mut content_len: Option<usize> = None;
+                loop {
+                    let n = sock.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    let head_end = buf
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map(|p| p + 4);
+                    if content_len.is_none() && let Some(h) = head_end {
+                        let head = String::from_utf8_lossy(&buf[..h]).to_lowercase();
+                        content_len = head.lines().find_map(|l| {
+                            l.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().ok())?
+                        });
+                    }
+                    let h = match head_end {
+                        Some(h) => h,
+                        None => continue,
+                    };
+                    if let Some(cl) = content_len
+                        && buf.len() >= h + cl
+                    {
+                        break;
+                    }
+                }
+                cap2.lock().expect("cap 锁").push(String::from_utf8_lossy(&buf).to_string());
+                let _ = sock.write_all(sse.as_bytes());
+                let _ = sock.flush();
+            }
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-resume-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("roles")).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"PLACEHOLDER","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096},"m2":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#
+                .replace("PLACEHOLDER", &format!("http://127.0.0.1:{port}")),
+        )
+        .expect("写 models.json");
+        std::fs::write(
+            root.join("roles").join("senior.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"mock/m2\"\n",
+        )
+        .expect("写 role sidecar");
+        std::fs::write(root.join("roles").join("senior.md"), "你是资深研究员。")
+            .expect("写 role 正文");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-resume-e2e-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let sessions_dir = root.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("建 sessions 目录");
+        let overrides = RunOverrides {
+            sessions_dir: Some(sessions_dir),
+            ..RunOverrides::default()
+        };
+        // 第 1 步：spawn（无 role → 直接用 senior role）建子会话。
+        let mut noop = |_: &RunEvent| {};
+        let out1 = run_delegate_spawn(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "第一轮任务",
+            Some("senior"),
+            "",
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &overrides,
+            None,
+            &mut noop,
+        )
+        .expect("spawn 成功");
+        assert!(out1.ok, "spawn 成功：{}", out1.contract);
+        // 第 2 步：spawn 后（子 Run 已结束）向 inbox 投插话——resume 的排水口
+        // 就是这个 inbox；轮边界排水 ⇒ resume 首轮请求体必须含插话文本。
+        let inbox = std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
+        inbox
+            .lock()
+            .expect("inbox 锁")
+            .push_steer(crate::steer::QueuedMessage {
+                session_id: out1.session_id.clone(),
+                text: "补一条约束：只讲结论".to_string(),
+            });
+        let out2 = run_delegate_resume(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            &out1.session_id,
+            "继续",
+            Some("senior"),
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &overrides,
+            Some(std::sync::Arc::clone(&inbox)),
+            &mut noop,
+        )
+        .expect("resume 成功");
+        assert!(out2.ok, "resume 成功：{}", out2.contract);
+        assert!(
+            out2.model_text.contains("resume 之后的回复"),
+            "resume 轮模型原文：{}",
+            out2.model_text
+        );
+        assert_eq!(out2.session_id, out1.session_id, "resume 复用同一子会话 id");
+        // steer 排水验证：resume 轮请求体含插话文本 + 历史（第一轮回复）。
+        let caps = captured.lock().expect("cap 锁");
+        let resume_req = caps.last().expect("resume 轮请求被捕获");
+        if std::env::var("SOXBOT_DEBUG_RESUME").is_ok() {
+            eprintln!("RESUME_REQ_HEAD: {}", &resume_req[..resume_req.len().min(3000)]);
+        }
+        assert!(
+            resume_req.contains("补一条约束：只讲结论"),
+            "resume 轮请求体含 steer 插话（Role::User 注入）"
+        );
+        assert!(
+            resume_req.contains("resume 前的回复"),
+            "resume 轮请求体含上一轮历史（journal 装配）"
+        );
+        assert!(
+            resume_req.contains("\"m2\"") || resume_req.contains("m2"),
+            "role preferred 模型沿用（mock/m2）：{}",
+            &resume_req[..resume_req.len().min(300)]
+        );
+        // 留痕：子 journal delegate.resumed 带 origin=tui:/send。
+        let child_raw = std::fs::read_to_string(
+            root.join("sessions").join(format!("{}.jsonl", out1.session_id)),
+        )
+        .expect("子 journal 在盘");
+        assert!(
+            child_raw.contains("delegate.resumed") && child_raw.contains("tui:/send"),
+            "resume 留痕：{child_raw}"
+        );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 D2（B 批次）补充臂**：resume **无 role**（`child_role=None` ⇒
+    /// role 重载跳过、config 缺省模型）+ **零预算**（timeout=0/tokens=0 ⇒ else 直连臂）。
+    /// 双连接 mock：spawn 建库 → resume 续跑。
+    /// mock = **单线程串行 accept**（第 1 连接回 spawn 文本、第 2 连接回 resume 文本）——
+    /// 并行 accept 会竞争导致连接错配 + 读端挂死（fastlane 记账）。
+    #[test]
+    fn delegate_resume_no_role_with_budget_guard() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse_spawn = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_r1\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo nr-progress\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n";
+        // 进度面：spawn 首轮发工具调用 ⇒ SubagentProgress 透传臂（937–940）；
+        // 工具执行后需要第 3 连接收尾 ⇒ mock 共 3 连接。
+        let sse_finish = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"第一轮回复\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let sse_resume = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_r2\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo resume-progress\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n";
+        let sse_final = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"无角色续跑回复\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let server = std::thread::spawn(move || {
+            for sse in [sse_spawn.to_string(), sse_finish.to_string(), sse_resume.to_string(), sse_final.to_string()] {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                loop {
+                    let n = sock.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
+                        break;
+                    }
+                }
+                let _ = sock.write_all(sse.as_bytes());
+                let _ = sock.flush();
+            }
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-resume-nr-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"PLACEHOLDER","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#
+                .replace("PLACEHOLDER", &format!("http://127.0.0.1:{port}")),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.delegate.timeout_secs = 0; // 零墙钟 ⇒ else 直连臂（无 scope 看护）
+        cfg.delegate.max_tokens = 0;
+        let ws = std::env::temp_dir().join("soxbot-resume-nr-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let sessions_dir = root.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("建 sessions 目录");
+        // 预置子会话：**真 spawn 建库**（裸 jsonl 无 meta ⇒ store 打不开）。
+        // spawn 先发起（建库 ⇒ resume 有会话可续）。
+        let overrides0 = RunOverrides {
+            sessions_dir: Some(sessions_dir.clone()),
+            ..RunOverrides::default()
+        };
+        let cfg0 = config();
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let ev_sink = std::sync::Arc::clone(&events);
+        let mut on_event0 = move |ev: &RunEvent| {
+            ev_sink.lock().expect("ev 锁").push(ev.clone());
+        };
+        let out0 = run_delegate_spawn(
+            &cfg0,
+            &paths,
+            ws.as_path(),
+            "第一轮任务",
+            None,
+            "",
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &overrides0,
+            None,
+            &mut on_event0,
+        )
+        .expect("spawn 成功");
+        assert!(out0.ok, "spawn 成功：{}", out0.contract);
+        // 进度透传臂：spawn 轮工具调用 ⇒ SubagentStarted + SubagentProgress(bash)。
+        let evs = events.lock().expect("ev 锁").clone();
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RunEvent::SubagentStarted { .. })),
+            "SubagentStarted 事件（派生即刻通知）"
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RunEvent::SubagentProgress { tool, .. } if tool == "bash")),
+            "SubagentProgress 透传臂（ToolStarted ⇒ bash）：{evs:?}"
+        );
+        let sess_id = out0.session_id.clone();
+        let overrides = RunOverrides {
+            sessions_dir: Some(sessions_dir.clone()),
+            ..RunOverrides::default()
+        };
+        let mut noop = |_: &RunEvent| {};
+        let events2: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let ev_sink2 = std::sync::Arc::clone(&events2);
+        let mut on_event = move |ev: &RunEvent| {
+            ev_sink2.lock().expect("ev2 锁").push(ev.clone());
+        };
+        let out = run_delegate_resume(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            &sess_id,
+            "继续",
+            None, // 无 role ⇒ role 重载臂跳过（config 缺省模型 m1）
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &overrides,
+            None,
+            &mut on_event,
+        )
+        .expect("resume 成功");
+        assert!(out.ok, "resume 成功：{}", out.contract);
+        assert!(
+            out.model_text.contains("无角色续跑回复"),
+            "resume 轮模型原文：{}",
+            out.model_text
+        );
+        assert_eq!(out.session_id, sess_id, "复用同一子会话 id");
+        // resume 事件面：SubagentProgress 透传臂（937–940，resume 轮工具调用）。
+        let evs2 = events2.lock().expect("ev2 锁").clone();
+        assert!(
+            evs2.iter().any(|e| matches!(
+                e,
+                RunEvent::SubagentProgress { tool, .. } if tool == "bash"
+            )),
+            "resume 轮 SubagentProgress（ToolStarted ⇒ bash）：{evs2:?}"
+        );
+        // 留痕：delegate.resumed（无 role 变体也留痕）。
+        let child_raw =
+            std::fs::read_to_string(sessions_dir.join(format!("{sess_id}.jsonl"))).expect("journal");
+        assert!(child_raw.contains("delegate.resumed"), "resume 留痕：{child_raw}");
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
     }

@@ -439,6 +439,22 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Spawn a subagent ([role:]goal)",
             ja: "サブエージェントを手動起動（[role:]goal）",
         },
+        // ADR-033 D2（B 批次）：子代理对话三命令（三语面同源）。
+        "/send" => Str {
+            zh: "给子代理插话（handle msg；busy=steer / idle=续跑）",
+            en: "Message a subagent (handle msg; busy=steer / idle=resume)",
+            ja: "サブエージェントへ送信（handle msg; busy=steer / idle=再開）",
+        },
+        "/wait" => Str {
+            zh: "等待子代理完成并回显结果（[handle]）",
+            en: "Wait for a subagent and echo its result ([handle])",
+            ja: "サブエージェントの完了を待ち結果を表示（[handle]）",
+        },
+        "/subagents" => Str {
+            zh: "子代理列表（handle/状态/角色/插话深度）",
+            en: "List subagents (handle/state/role/steer depth)",
+            ja: "サブエージェント一覧（handle/状態/ロール/深さ）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",
@@ -485,6 +501,19 @@ mod tests {
         // 全局入口：跟随。
         assert_eq!(STATE_FAILED.current(), "失敗");
         set_lang(before); // 还原（本 crate 全局态初值为 Zh）
+    }
+
+    /// En/Ja/Zh 三语往返：`set_lang` 三臂 + `lang()` 三臂读回（B 批补——En 臂未驱动）。
+    #[test]
+    fn set_lang_roundtrip_all_three() {
+        let before = lang();
+        set_lang(Lang::En);
+        assert_eq!(lang(), Lang::En);
+        set_lang(Lang::Ja);
+        assert_eq!(lang(), Lang::Ja);
+        set_lang(Lang::Zh);
+        assert_eq!(lang(), Lang::Zh);
+        set_lang(before);
     }
 
     /// TC-T6-1-3（防漂移，AC 真值）：命令描述表与 [`crate::slash::COMMANDS`]

@@ -1485,6 +1485,27 @@ mod tests {
         );
     }
 
+    /// ADR-033 D2（B 批次）伴随面：`with_lang` 注入生效 + `tool_def_count` 便捷透传。
+    #[test]
+    fn with_lang_and_tool_def_count() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg)
+            .with_lang(crate::i18n::Lang::En);
+        assert!(matches!(loop_.lang, crate::i18n::Lang::En));
+        // tool_def_count = registry.defs() 长度（正数即可——非空库）。
+        assert!(tool_def_count(&registry) > 0);
+        // 跑一轮确认 En 注入不破坏主链（语言面不影响协议行为）。
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: &RunEvent| {};
+        let report = loop_.run("测试", &cancel, &mut noop);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+    }
+
     /// ADR-031 D2：后台任务完成注入——非重试轮 try_recv → 注入 task.finished（Role::User + is_tool_output=true）。
     #[test]
     fn adr031_bg_task_finished_injected() {        let (_d, sandbox) = fixture();

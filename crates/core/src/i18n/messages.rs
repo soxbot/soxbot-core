@@ -4856,7 +4856,7 @@ catalog! { Key:
     /// ADR-033（/spawn 手动面）：无参用法回显。
     TuiSpawnUsage = { zh: "用法：/spawn [role:]goal（role 可省 = 无角色；goal 不能为空）\n", en: "Usage: /spawn [role:]goal (role optional = none; goal must not be empty)\n", ja: "使い方: /spawn [role:]goal（role 省略可 = なし; goal は空不可）\n" },
     /// ADR-033（/spawn）：派生受理回显（goal 首行摘要 + 角色段）。
-    TuiSpawnStart = { zh: "⏵ 派生子代理：{}{}\n", en: "⏵ Subagent spawned: {}{}\n", ja: "⏵ サブエージェント起動: {}{}\n" },
+    TuiSpawnStart = { zh: "⏵ 派生子代理 [{}]：{}{}\n", en: "⏵ Subagent spawned [{}]: {}{}\n", ja: "⏵ サブエージェント起動 [{}]: {}{}\n" },
     /// ADR-033（/spawn）：角色段（有 role 时拼接用）。
     TuiSpawnRole = { zh: "（角色：{}）", en: " (role: {})", ja: "（ロール: {}）" },
     /// ADR-033（/spawn）：角色未命中 fail-loud（附可用清单，同 /role 口径）。
@@ -4870,6 +4870,20 @@ catalog! { Key:
     /// ADR-033（/spawn）：ok=ok / failed 字样。
     TuiSpawnOk = { zh: "成功", en: "ok", ja: "成功しました" },
     TuiSpawnFailed = { zh: "失败", en: "failed", ja: "失敗" },
+    // ── ADR-033 D2（B 批次）：/send /wait /subagents ─────────────────────────
+    TuiSendUsage = { zh: "用法：/send <handle> <msg>（handle 见 /subagents；msg 不能为空）\n", en: "Usage: /send <handle> <msg> (see /subagents; msg must not be empty)\n", ja: "使い方: /send <handle> <msg>（handle は /subagents 参照; msg は空不可）\n" },
+    TuiSendNoHandle = { zh: "子代理不存在：{}\n", en: "subagent not found: {}\n", ja: "サブエージェントが存在しません: {}\n" },
+    TuiSendExited = { zh: "子代理 {} 已结束（不可续——重新 /spawn）\n", en: "subagent {} has exited (not resumable — /spawn again)\n", ja: "サブエージェント {} は終了済み（再開不可 — 再度 /spawn）\n" },
+    TuiSendSteered = { zh: "⏩ 已插话给 {}（busy——轮边界生效，下一轮注入）\n", en: "⏩ steered {} (busy — takes effect at the next round boundary)\n", ja: "⏩ {} に割り込み送信（busy — 次ラウンド境界で反映）\n" },
+    TuiSendNoSession = { zh: "子代理 {} 无可续会话（spawn 未落库或 --no-session）\n", en: "subagent {} has no session to resume (not persisted or --no-session)\n", ja: "サブエージェント {} に再開可能なセッションがありません（未永続化または --no-session）\n" },
+    TuiSendResumed = { zh: "⏵ 续跑 {}：{}\n", en: "⏵ resuming {}: {}\n", ja: "⏵ {} を再開: {}\n" },
+    TuiWaitNothing = { zh: "没有可等待的子代理（先 /spawn）\n", en: "no subagent to wait for (/spawn first)\n", ja: "待機対象のサブエージェントがありません（先に /spawn）\n" },
+    TuiWaitPending = { zh: "⏳ {} 仍在运行——结束时结果会自动回显\n", en: "⏳ {} still running — its result will be echoed when done\n", ja: "⏳ {} は実行中 — 完了時に結果を表示します\n" },
+    TuiWaitDone = { zh: "✔ {} 已结束（结果见上方回显）\n", en: "✔ {} finished (result echoed above)\n", ja: "✔ {} は終了（結果は上記の通り）\n" },
+    TuiSubagentsEmpty = { zh: "暂无子代理（/spawn 派生）\n", en: "no subagents yet (/spawn to create)\n", ja: "サブエージェントはまだありません（/spawn で起動）\n" },
+    TuiSubagentsHead = { zh: "子代理 × {}：\n", en: "subagents × {}:\n", ja: "サブエージェント × {}:\n" },
+    TuiSubagentsRow = { zh: "  {}  [{}]  role={}  {}  待插话={}\n", en: "  {}  [{}]  role={}  {}  steered={}\n", ja: "  {}  [{}]  role={}  {}  待挿入={}\n" },
+    TuiSpawnConcCap = { zh: "已达并发上限（delegate.maxConcurrent = {}）——等现有子代理结束再试\n", en: "concurrency cap reached (delegate.maxConcurrent = {}) — wait for existing subagents\n", ja: "同時実行上限に達しました（delegate.maxConcurrent = {}）— 既存の終了を待ってください\n" },
     /// TuiRoleView。
     TuiRoleView = { zh: "当前角色：{}\n可用：{}\n（/role <name> 切换；/role off 关闭）\n", en: "Current role: {}\navailable: {}\n(/role <name> switch; /role off disable)\n", ja: "現在のロール: {}\n利用可能: {}\n（/role <name> 切替; /role off 停止）\n" },
     /// TuiRoleOff。

@@ -64,6 +64,14 @@ pub enum SlashAction {
     /// **业主实测（2026-10-29，轻轨）**：未知命令（含空命令名 `/`、`/skill:`）——
     /// 不再降级成空名技能调用；上层 fail-loud 回显命令清单（AC-10 同款防误入）。
     Unknown,
+    /// **ADR-033 D2（B 批次）**：`/send <handle> <msg>`——给子代理插话：
+    /// `Running` ⇒ steer（轮边界排水）；`Idle` ⇒ resume（续跑）。
+    SpawnSend,
+    /// **ADR-033 D2（B 批次）**：`/wait [handle]`——等待子代理转入 `Idle`，
+    /// 回显最后一条 assistant 文本（无参 = 最近一个）。
+    SpawnWait,
+    /// **ADR-033 D2（B 批次）**：`/subagents`——子代理列表（handle/状态/角色/插话深度）。
+    Subagents,
 }
 
 impl SlashAction {
@@ -100,6 +108,9 @@ impl SlashAction {
             SlashAction::Logout => "/logout",
             SlashAction::Theme => "/theme",
             SlashAction::Spawn => "/spawn",
+            SlashAction::SpawnSend => "/send",
+            SlashAction::SpawnWait => "/wait",
+            SlashAction::Subagents => "/subagents",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
@@ -262,7 +273,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 31] = [
+pub const COMMANDS: [&str; 34] = [
     "/new",
     "/resume",
     "/model",
@@ -294,6 +305,9 @@ pub const COMMANDS: [&str; 31] = [
     "/logout",
     "/theme",
     "/spawn",
+    "/send",
+    "/wait",
+    "/subagents",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -377,6 +391,9 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/logout" => SlashAction::Logout,
         "/theme" => SlashAction::Theme,
         "/spawn" => SlashAction::Spawn,
+        "/send" => SlashAction::SpawnSend,
+        "/wait" => SlashAction::SpawnWait,
+        "/subagents" => SlashAction::Subagents,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -644,6 +661,9 @@ mod tests {
             (SlashAction::Logout, "/logout"),
             (SlashAction::Theme, "/theme"),
             (SlashAction::Spawn, "/spawn"),
+            (SlashAction::SpawnSend, "/send"),
+            (SlashAction::SpawnWait, "/wait"),
+            (SlashAction::Subagents, "/subagents"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -652,7 +672,15 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 31);
+        assert_eq!(COMMANDS.len(), 34);
+        // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
+        assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
+        assert_eq!(
+            SlashAction::Skill { name: "demo".into() }.as_str(),
+            "/skill:"
+        );
+        assert_eq!(SlashAction::SkillCopy.as_str(), "/skill copy");
+        assert_eq!(SlashAction::Unknown.as_str(), "<unknown>");
     }
 
     /// #157：`!` 前缀 ⇒ Shell（不进 LLM 上下文）；空 `!` ⇒ Empty。
@@ -813,6 +841,28 @@ mod tests {
         );
         // 非 UTF-8 起始字符也不 panic（`/` 与 `skill:` 均 ASCII ⇒ 边界安全）。
         assert_eq!(parse("/技能"), want("技能", ""));
+    }
+
+    /// 防御臂直测（421 行）：`skill_or_unknown` 空名 ⇒ `Unknown`（parse step 1 已拦
+    /// `/` 与 `/skill:`——本臂理论不可达，但直调私有函数锚定防御语义不回归）。
+    #[test]
+    fn skill_or_unknown_empty_name_defensive_unknown() {
+        assert_eq!(
+            skill_or_unknown("/", String::new()),
+            ParsedInput::Command(SlashAction::Unknown, String::new())
+        );
+        assert_eq!(
+            skill_or_unknown("/skill:", String::new()),
+            ParsedInput::Command(SlashAction::Unknown, String::new())
+        );
+        // 对照：带参不拦（带参技能调用合法——`/demo 总结 x.md`）。
+        assert_eq!(
+            skill_or_unknown("/demo", "总结 x.md".into()),
+            ParsedInput::Command(
+                SlashAction::Skill { name: "demo".into() },
+                "总结 x.md".into()
+            )
+        );
     }
 
     /// **#150 零回归（AC-12）**：内置命令仍走 step 2 精确命中，**不被**技能降级捕获。

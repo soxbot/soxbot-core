@@ -393,10 +393,12 @@ pub fn parse_spawn_args(args: &str) -> Option<(Option<String>, String)> {
     Some((None, trimmed.to_string()))
 }
 
-/// **ADR-033（OQ-3 手动面）**：`/spawn` 的 run 接线——`run_delegate_spawn` 扔后台
-/// 线程，事件经独立通道归并（与主 run 状态机解耦：spawn 不顶掉用户主对话）。
+/// **ADR-033（OQ-3 手动面 + D2 B 批次）**：`/spawn` 的 run 接线——`run_delegate_spawn`
+/// 扔后台线程，事件经独立通道归并（与主 run 状态机解耦：spawn 不顶掉用户主对话）。
 ///
-/// 返回 `(cancel, handle)`；`spawn_done` 由主循环轮询（结果回显 + 清态）。
+/// B 批次注册制：spawn 前在 [`soxbot_runtime::subagent::SubagentRegistry`] 登记
+/// （handle + steer inbox），完成时状态迁移（Idle/Finished）——`/send`/`/wait`/
+/// `/subagents` 据此路由。返回 `(cancel, join_handle)`；`spawn_done` 由主循环轮询。
 #[allow(clippy::too_many_arguments)]
 fn spawn_delegate_run(
     goal: String,
@@ -411,6 +413,9 @@ fn spawn_delegate_run(
     on_ask: Option<PromptHook>,
     overrides: soxbot_runtime::run::RunOverrides,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    registry: std::sync::Arc<soxbot_runtime::subagent::SubagentRegistry>,
+    sub_handle: String,
+    inbox: std::sync::Arc<std::sync::Mutex<soxbot_runtime::steer::SteerQueue>>,
     ev_tx: &std::sync::mpsc::Sender<RunEvent>,
     done_tx: &std::sync::mpsc::Sender<Result<RunOnceOutcome, String>>,
 ) -> std::thread::JoinHandle<()> {
@@ -433,16 +438,61 @@ fn spawn_delegate_run(
             &skill_roots,
             mcp.as_ref(),
             &overrides,
+            Some(inbox),
             &mut on_event,
         );
-        let ok_flag = r.as_ref().ok().map(|o| o.ok);
+        // 状态迁移：Err/取消 ⇒ Finished（不可续）；正常 ⇒ Idle（可 resume）。
+        // session_id 由 Err 文本拿不到 ⇒ 空串（registry 的 resume 键只在 Idle+已回填时给）。
+        match &r {
+            Ok(out) if out.ok => {
+                registry.transition(
+                    &sub_handle,
+                    soxbot_runtime::subagent::SubagentState::Idle,
+                    &out.session_id,
+                    "",
+                );
+            }
+            Ok(out) => {
+                registry.transition(
+                    &sub_handle,
+                    soxbot_runtime::subagent::SubagentState::Idle,
+                    &out.session_id,
+                    "contract-failed",
+                );
+            }
+            Err(_) => {
+                registry.transition(
+                    &sub_handle,
+                    soxbot_runtime::subagent::SubagentState::Finished,
+                    "",
+                    "error",
+                );
+            }
+        }
         let _ = done_t.send(r);
-        let _ = ok_flag;
     })
 }
 
 /// **#149 P4a**：本轮提交的（文本，附件）二元组——排队与直发**共用同一形态**。
 type Pending = (String, Vec<String>);
+
+/// **ADR-033 D2（B 批次）**：子代理 resume 时的 role 取值（`None` = 无角色 spawn）。
+fn subagents_role_of(
+    registry: &soxbot_runtime::subagent::SubagentRegistry,
+    handle: &str,
+) -> Option<String> {
+    registry.role_of(handle)
+}
+
+/// **ADR-033 D2（B 批次）**：子代理 resume 时透传的 inbox（生命周期贯穿）。
+fn subagents_inbox_of(
+    registry: &soxbot_runtime::subagent::SubagentRegistry,
+    handle: &str,
+) -> std::sync::Arc<std::sync::Mutex<soxbot_runtime::steer::SteerQueue>> {
+    registry
+        .inbox_of(handle)
+        .unwrap_or_else(|| std::sync::Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new())))
+}
 
 /// **#149 P4a**：`@path` 的**路径形态**校正（纯函数，可测）。
 ///
@@ -3052,9 +3102,13 @@ pub fn run_tui(
     // 线程句柄）。与主 run **并存**（不顶掉 running）；Esc 取消走同一优先级链尾。
     let (spawn_done_tx, spawn_done_rx) =
         std::sync::mpsc::channel::<Result<RunOnceOutcome, String>>();
+    // **ADR-033 D2（B 批次）**：子代理注册表（`/send`/`/wait`/`/subagents` 的路由面）
+    // + 运行中 handle → cancel 映射（Esc 取消子代理）。注册表跨命令共享（Arc）。
+    let subagents = std::sync::Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
     let mut spawn_running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
+        String,
     )> = None;
     let mut approval_wait: Option<
         std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
@@ -3402,13 +3456,19 @@ pub fn run_tui(
             perf_log_fn("ev_drain", us, &format!("blocks={blocks}"));
         }
         // 1.5b) ADR-033（/spawn）：结果轮询（非阻塞——spawn 线程结束才收到；
-        // 契约全文回显进 sb，态清理；与 compact_rx 同口径）。
+        // 契约全文回显进 sb，态清理；与 compact_rx 同口径）。B 批次：回显带 handle。
         if let Ok(res) = spawn_done_rx.try_recv() {
             let (verdict, body) = spawn_done_parts(res);
-            sb.push(&soxbot_core::i18n::Key::TuiSpawnDone.render(
-                crate::tui_style::lang(),
-                &[&verdict, &body],
-            ));
+            let done_handle = spawn_running
+                .as_ref()
+                .map(|(_, _, h)| h.clone())
+                .unwrap_or_default();
+            sb.push(
+                &soxbot_core::i18n::Key::TuiSpawnDone.render(
+                    crate::tui_style::lang(),
+                    &[&format!("{} {}", done_handle, verdict), &body],
+                ),
+            );
             if fullscreen {
                 committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
             }
@@ -3850,9 +3910,16 @@ pub fn run_tui(
                 } else if spawn_running.is_some() {
                     // ADR-033（/spawn）：取消手动派生的子代理——置旗标（子 Run 专属
                     // cancel 通道，`run_delegate_child` 的父 cancel 镜像线程会收口子 Run）
-                    // + detach 线程（与 cancel_running / compact 同口径）。
-                    if let Some((c, _)) = spawn_running.as_ref() {
+                    // + detach 线程（与 cancel_running / compact 同口径）。B 批次：
+                    // registry 同步迁移 Finished（不可续——被取消的子代理诚实终态）。
+                    if let Some((c, _, h)) = spawn_running.as_ref() {
                         c.store(true, std::sync::atomic::Ordering::SeqCst);
+                        subagents.transition(
+                            h,
+                            soxbot_runtime::subagent::SubagentState::Finished,
+                            "",
+                            "cancelled",
+                        );
                     }
                     spawn_running = None;
                     sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
@@ -4376,6 +4443,15 @@ pub fn run_tui(
                                     line.clear();
                                     continue;
                                 }
+                                // **ADR-033 D2（B 批次，Q2）**：TUI 手动并发闸 =
+                                // `delegate.maxConcurrent`（注册制后有全局语境；
+                                // 0 视作 1，与 delegate 工具同口径）。主臂只计本入口。
+                                let max_conc = config.delegate.max_concurrent.max(1);
+                                if subagents.running_count() >= max_conc {
+                                    sb.push(&soxbot_core::i18n::Key::TuiSpawnConcCap.render(crate::tui_style::lang(), &[&max_conc.to_string()]));
+                                    line.clear();
+                                    continue;
+                                }
                                 // role 前缀校验（fail-loud：未命中 = 打错命令名的同款提示路径；
                                 // can_delegate 门控与 delegate 工具同口径——sidecar 未放行 ⇒ 拒）。
                                 if let Some(rn) = &role {
@@ -4406,13 +4482,16 @@ pub fn run_tui(
                                         }
                                     }
                                 }
-                                // 派生即回显（goal 首行摘要 + 可选角色段；如实，不静默）。
+                                // 派生即回显（goal 首行摘要 + 可选角色段 + handle；如实，不静默）。
                                 let goal_head = goal.lines().next().unwrap_or(&goal).to_string();
                                 let role_seg = role.as_ref().map_or_else(
                                     String::new,
                                     |r| soxbot_core::i18n::Key::TuiSpawnRole.render(crate::tui_style::lang(), &[r]),
                                 );
-                                sb.push(&soxbot_core::i18n::Key::TuiSpawnStart.render(crate::tui_style::lang(), &[&goal_head, &role_seg]));
+                                // B 批次注册制：登记进 registry（handle + 专属 inbox），
+                                // handle 当场回显——`/send <handle>` 的寻址键。
+                                let (sub_handle, sub_inbox) = subagents.register(role.clone(), goal_head.clone());
+                                sb.push(&soxbot_core::i18n::Key::TuiSpawnStart.render(crate::tui_style::lang(), &[&goal_head, &role_seg, &sub_handle]));
                                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                                 let handle = spawn_delegate_run(
                                     goal.clone(),
@@ -4430,10 +4509,156 @@ pub fn run_tui(
                                         ..Default::default()
                                     },
                                     Arc::clone(&cancel),
+                                    Arc::clone(&subagents),
+                                    sub_handle.clone(),
+                                    sub_inbox,
                                     &ev_tx,
                                     &spawn_done_tx,
                                 );
-                                spawn_running = Some((cancel, handle));
+                                spawn_running = Some((cancel, handle, sub_handle));
+                                line.clear();
+                                frame_dirty = true;
+                                continue;
+                            }
+                            SA::SpawnSend => {
+                                // **ADR-033 D2（B 批次）**：`/send <handle> <msg>`——
+                                // 三态路由：Running ⇒ steer（inbox，轮边界排水）；
+                                // Idle ⇒ resume（`run_delegate_resume` 对同一子会话开新轮）；
+                                // Finished/未知 ⇒ 拒（fail-loud 提示）。
+                                let (h, msg) = match args.split_once(char::is_whitespace) {
+                                    Some((h, m)) => (h.trim().to_string(), m.trim().to_string()),
+                                    None => (args.trim().to_string(), String::new()),
+                                };
+                                if h.is_empty() || msg.is_empty() {
+                                    sb.push(soxbot_core::i18n::Key::TuiSendUsage.get(crate::tui_style::lang()));
+                                    line.clear();
+                                    continue;
+                                }
+                                match subagents.state_of(&h) {
+                                    None | Some(soxbot_runtime::subagent::SubagentState::Finished) => {
+                                        let reason = if subagents.state_of(&h).is_none() {
+                                            soxbot_core::i18n::Key::TuiSendNoHandle.render(crate::tui_style::lang(), &[&h])
+                                        } else {
+                                            soxbot_core::i18n::Key::TuiSendExited.render(crate::tui_style::lang(), &[&h])
+                                        };
+                                        sb.push(&reason);
+                                    }
+                                    Some(soxbot_runtime::subagent::SubagentState::Running) => {
+                                        // busy + 普通 send = steer（pi 语义；轮边界生效——Q3）。
+                                        let _ = subagents.push_steer(&h, &msg);
+                                        sb.push(&soxbot_core::i18n::Key::TuiSendSteered.render(crate::tui_style::lang(), &[&h]));
+                                    }
+                                    Some(soxbot_runtime::subagent::SubagentState::Idle) => {
+                                        // idle = resume：同一子会话开新 Run（后台线程 +
+                                        // 独立 done 通道——不顶掉主对话，与 /spawn 同构）。
+                                        let Some(sess) = subagents.session_id_of(&h) else {
+                                            sb.push(&soxbot_core::i18n::Key::TuiSendNoSession.render(crate::tui_style::lang(), &[&h]));
+                                            line.clear();
+                                            continue;
+                                        };
+                                        if spawn_running.is_some() {
+                                            sb.push(soxbot_core::i18n::Key::TuiSpawnBusy.get(crate::tui_style::lang()));
+                                            line.clear();
+                                            continue;
+                                        }
+                                        let role = subagents_role_of(&subagents, &h);
+                                        subagents.transition(&h, soxbot_runtime::subagent::SubagentState::Running, &sess, "");
+                                        sb.push(&soxbot_core::i18n::Key::TuiSendResumed.render(crate::tui_style::lang(), &[&h, &msg]));
+                                        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                        let inbox = subagents_inbox_of(&subagents, &h);
+                                        let done_tx = spawn_done_tx.clone();
+                                        let ev_t = ev_tx.clone();
+                                        let cfg2 = Arc::clone(&config);
+                                        let paths2 = Arc::clone(&paths);
+                                        let ws2 = Arc::clone(&workspace);
+                                        let skills2 = skill_roots.clone();
+                                        let mcp2 = mcp.cloned();
+                                        let ask2 = on_ask.clone();
+                                        let policy2 = info.approval_policy;
+                                        let ov = soxbot_runtime::run::RunOverrides {
+                                            sessions_dir: Some(sessions_dir.to_path_buf()),
+                                            ..Default::default()
+                                        };
+                                        let sess2 = sess.clone();
+                                        let h2 = h.clone();
+                                        let reg2 = Arc::clone(&subagents);
+                                        let msg2 = msg.clone();
+                                        let cancel_ref = Arc::clone(&cancel);
+                                        let handle = std::thread::spawn(move || {
+                                            let mut on_event = |ev: &RunEvent| {
+                                                let _ = ev_t.send(ev.clone());
+                                            };
+                                            let r = soxbot_runtime::run::run_delegate_resume(
+                                                &cfg2, &paths2, &ws2, &sess2, &msg2,
+                                                role.as_deref(), policy2, &cancel_ref,
+                                                ask2, &skills2, mcp2.as_ref(), &ov, Some(inbox),
+                                                &mut on_event,
+                                            );
+                                            match &r {
+                                                Ok(out) => {
+                                                    reg2.transition(&h2, soxbot_runtime::subagent::SubagentState::Idle, &out.session_id, "");
+                                                }
+                                                Err(_) => {
+                                                    reg2.transition(&h2, soxbot_runtime::subagent::SubagentState::Finished, &sess2, "error");
+                                                }
+                                            }
+                                            let _ = done_tx.send(r);
+                                        });
+                                        spawn_running = Some((cancel, handle, h));
+                                    }
+                                }
+                                line.clear();
+                                frame_dirty = true;
+                                continue;
+                            }
+                            SA::SpawnWait => {
+                                // **ADR-033 D2（B 批次）**：`/wait [handle]`——等待子代理
+                                // 转入 Idle 并回显结果。无参 = 最近一个（spawn_running 优先，
+                                // 否则最后一个注册的）；本入口是**查询 + 回执**，真正的阻塞
+                                // 等待由结果轮询段完成（spawn 线程结束 ⇒ done_rx 收到）。
+                                let target = if args.trim().is_empty() {
+                                    spawn_running.as_ref().map(|(_, _, h)| h.clone())
+                                } else {
+                                    Some(args.trim().to_string())
+                                };
+                                let Some(h) = target else {
+                                    sb.push(soxbot_core::i18n::Key::TuiWaitNothing.get(crate::tui_style::lang()));
+                                    line.clear();
+                                    continue;
+                                };
+                                match subagents.state_of(&h) {
+                                    None => sb.push(&soxbot_core::i18n::Key::TuiSendNoHandle.render(crate::tui_style::lang(), &[&h])),
+                                    Some(soxbot_runtime::subagent::SubagentState::Running) => {
+                                        // Running：提示等待（结果轮询段会回显；不重复阻塞——
+                                        // TUI 主循环不能卡死，诚实告知 + 依赖 1.5b 轮询）。
+                                        sb.push(&soxbot_core::i18n::Key::TuiWaitPending.render(crate::tui_style::lang(), &[&h]));
+                                    }
+                                    Some(_) => {
+                                        // Idle/Finished：终态回执（结果已在 1.5b 回显过——
+                                        // 这里给状态行，避免重复刷契约全文）。
+                                        sb.push(&soxbot_core::i18n::Key::TuiWaitDone.render(crate::tui_style::lang(), &[&h]));
+                                    }
+                                }
+                                line.clear();
+                                frame_dirty = true;
+                                continue;
+                            }
+                            SA::Subagents => {
+                                // **ADR-033 D2（B 批次）**：`/subagents`——列表（handle/状态/
+                                // 角色/goal 摘要/待消费插话深度）。
+                                let snap = subagents.snapshot();
+                                if snap.is_empty() {
+                                    sb.push(soxbot_core::i18n::Key::TuiSubagentsEmpty.get(crate::tui_style::lang()));
+                                } else {
+                                    sb.push(&soxbot_core::i18n::Key::TuiSubagentsHead.render(crate::tui_style::lang(), &[&snap.len().to_string()]));
+                                    for s in &snap {
+                                        let role_s = s.role.clone().unwrap_or_else(|| "-".to_string());
+                                        sb.push(&soxbot_core::i18n::Key::TuiSubagentsRow.render(
+                                            crate::tui_style::lang(),
+                                            &[&s.handle, s.state.as_str(), &role_s, &s.goal_head, &s.steered.to_string()],
+                                        ));
+                                    }
+                                }
                                 line.clear();
                                 frame_dirty = true;
                                 continue;
@@ -5883,6 +6108,35 @@ mod tests {
         assert_eq!(o.state, TaskState::Orphaned);
     }
 
+    /// ADR-033 D2（B 批次）：`spawn_done_parts` 三臂——Ok(ok)/Ok(failed+contract 回退)/Err 直传。
+    #[test]
+    fn spawn_done_parts_covers_three_arms() {
+        // ① Ok + ok=true + 有模型原文 ⇒ verdict 成功 + body=原文。
+        let (v, b) = spawn_done_parts(Ok(RunOnceOutcome {
+            session_id: "s".into(),
+            compact_cost_tokens: 0,
+            model_text: "模型原文".into(),
+            ok: true,
+            contract: "契约甲".into(),
+        }));
+        assert_eq!(v, "成功", "成功 verdict（zh）");
+        assert_eq!(b, "模型原文", "body = 模型原文优先");
+        // ② Ok + ok=true + 空 model_text ⇒ body 回退交付契约。
+        let (v2, b2) = spawn_done_parts(Ok(RunOnceOutcome {
+            session_id: "s".into(),
+            compact_cost_tokens: 0,
+            model_text: String::new(),
+            ok: true,
+            contract: "契约乙".into(),
+        }));
+        assert_eq!(v2, "成功", "verdict：{v2}");
+        assert_eq!(b2, "契约乙", "空原文 ⇒ 契约回退");
+        // ③ Err ⇒ verdict 失败 + 前置失败原因直传。
+        let (v3, b3) = spawn_done_parts(Err("选模失败".into()));
+        assert_eq!(v3, "失败", "失败 verdict");
+        assert_eq!(b3, "选模失败", "Err 直传");
+    }
+
     /// ADR-033（OQ-3 手动面）：`/spawn` 参数消歧纯函数——四臂全覆盖。
     #[test]
     fn parse_spawn_args_disambiguates_role_and_goal() {
@@ -7138,6 +7392,8 @@ mod tests {
         let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<RunEvent>();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<RunOnceOutcome, String>>();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let registry = std::sync::Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
+        let (sub_handle, sub_inbox) = registry.register(Some("quick".to_string()), "后台任务".into());
         let handle = spawn_delegate_run(
             "后台任务".to_string(),
             Some("quick".to_string()),
@@ -7154,6 +7410,9 @@ mod tests {
                 ..Default::default()
             },
             cancel,
+            Arc::clone(&registry),
+            sub_handle,
+            sub_inbox,
             &ev_tx,
             &done_tx,
         );
@@ -7242,6 +7501,8 @@ mod tests {
             keys2.extend(text_keys(cmd));
             keys2.push(Key::Enter);
         }
+        // B 批次补充臂：受理后再 /wait（无参 ⇒ 命中 spawn_running ⇒ Pending 提示）、
+        // /subagents（非空列表臂：head + row 两分支全驱）。
         // ③ 受理臂（role=quick，can_delegate=true；子 run 走 config 缺省模型 = 假地址
         // 网络路径 ⇒ 受理态在测试窗口内持续）⇒ 第二发 busy 拒（确定性——不依赖完成
         // 时序）⇒ Esc 取消（spawn 专属 cancel 通道 + 清态）。结果交付（done 通道）由
@@ -7260,6 +7521,13 @@ mod tests {
         std::fs::write(paths2.root().join("roles").join("bad.md"), "坏角色").unwrap();
         std::fs::write(paths2.root().join("roles").join("bad.toml"), "not [ valid toml {{{").unwrap();
         keys2.extend(text_keys("/spawn quick:后台任务"));
+        keys2.push(Key::Enter);
+        // B 批次补充臂（handle 不可预知 ⇒ 用 /wait 无参命中 spawn_running 的 Pending；
+        // /send 无法引用真 handle——其 Running-steer / busy 拒 / Idle-resume 三臂由
+        // runtime e2e + registry 单测覆盖路由语义，TUI 层此处只驱状态查询臂）。
+        keys2.extend(text_keys("/wait"));
+        keys2.push(Key::Enter);
+        keys2.extend(text_keys("/subagents"));
         keys2.push(Key::Enter);
         keys2.extend(text_keys("/spawn 再来一个"));
         keys2.push(Key::Enter);
@@ -7311,10 +7579,95 @@ mod tests {
             "受理回显带角色段（role_seg）"
         );
         assert!(
+            backend2.frames_contain("仍在运行"),
+            "/wait Pending 臂（spawn_running 命中）"
+        );
+        assert!(
+            backend2.frames_contain("子代理 × 1"),
+            "/subagents 非空臂（head + row 渲染）"
+        );
+        assert!(
+            backend2.frames_contain("待插话=0"),
+            "/subagents 行含 steered 深度段"
+        );
+        assert!(
             backend2.frames_contain("⏵ 派生子代理"),
             "受理回显上屏（sb→doc→dump 渲染管道）"
         );
 
+    }
+
+    /// ADR-033 D2（B 批次）：`/send`/`/wait`/`/subagents` 确定性臂——用法缺参、
+    /// 未知 handle、终态拒投、`/wait` 空态、`/subagents` 空列表——全 fail-loud
+    /// 回显，不派生、不触主 runner（e2e resume 链路由正确性由 runtime 侧
+    /// `delegate_resume_end_to_end_with_steer_drain` 证明）。
+    #[test]
+    fn slash_send_wait_subagents_deterministic_arms() {
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let ws = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
+        let runner_touched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let touched2 = Arc::clone(&runner_touched);
+        let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _oe, _ask| {
+            touched2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let mut keys: Vec<Key> = Vec::new();
+        // /send 用法臂（缺 handle 或缺 msg）。
+        for cmd in ["/send", "/send h1"] {
+            keys.extend(text_keys(cmd));
+            keys.push(Key::Enter);
+        }
+        // /send 未知 handle（fail-loud）+ /wait 无子代理 + /subagents 空列表。
+        keys.extend(text_keys("/send ghost 插话"));
+        keys.push(Key::Enter);
+        keys.extend(text_keys("/wait"));
+        keys.push(Key::Enter);
+        keys.extend(text_keys("/subagents"));
+        keys.push(Key::Enter);
+        // /wait 指向未知 handle。
+        keys.extend(text_keys("/wait ghost"));
+        keys.push(Key::Enter);
+        // 一条普通消息（覆盖 runner 闭包体——三个新命令臂均不触主 runner）。
+        keys.extend(text_keys("你好"));
+        keys.push(Key::Enter);
+        keys.extend(text_keys("/quit"));
+        keys.push(Key::Enter);
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            skill_roots,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            runner_touched.load(std::sync::atomic::Ordering::SeqCst),
+            "普通消息必须触达主 runner"
+        );
+        assert!(backend.frames_contain("/send <handle> <msg>"), "用法臂（缺参）");
+        assert!(backend.frames_contain("子代理不存在"), "未知 handle 拒投");
+        assert!(backend.frames_contain("没有可等待的子代理"), "/wait 空态");
+        assert!(backend.frames_contain("暂无子代理"), "/subagents 空列表");
     }
 
     /// #166-probe-v2：会话完成后快速输入——验证空闲帧跳过生效 + 每帧渲染开销有界。
