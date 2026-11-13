@@ -149,6 +149,30 @@ pub struct DelegateConfig {
     /// 超限 ⇒ 子 Run 提前终止（`ok=false`，结果文本注明预算超限）。`0` = 关闭。
     #[serde(default)]
     pub max_tokens: u64,
+    /// **ADR-033 M3（D3 传送，Q1 裁定）**：intercom 投递语义段（`delegate.intercom.*`）。
+    #[serde(default)]
+    pub intercom: IntercomConfig,
+}
+
+/// **ADR-033 M3（D3 传送）**：`/tell` 跨会话插话的投递语义（Q1 业主裁定）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntercomConfig {
+    /// 对端**空闲**收到 follow_up ⇒ 自动开新 run（pi `send` 语义）。
+    /// `false` = 仅角标提示，待业主确认后才开轮（诚实边界：本批两种均只落盘配置，
+    /// 行为接线在 TUI 空闲臂）。缺省 `true`。
+    #[serde(default = "intercom_default_auto_run")]
+    pub auto_run: bool,
+}
+
+impl Default for IntercomConfig {
+    fn default() -> Self {
+        Self { auto_run: intercom_default_auto_run() }
+    }
+}
+
+fn intercom_default_auto_run() -> bool {
+    true
 }
 
 impl Default for DelegateConfig {
@@ -158,6 +182,7 @@ impl Default for DelegateConfig {
             max_concurrent: delegate_default_max_concurrent(),
             timeout_secs: delegate_default_timeout_secs(),
             max_tokens: 0,
+            intercom: IntercomConfig::default(),
         }
     }
 }
@@ -719,7 +744,7 @@ impl Config {
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
-            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer")])},
+            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("intercom","object")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])}
         })
         .as_object()
@@ -884,6 +909,7 @@ mod tests {
         assert_eq!(c.delegate.max_concurrent, 1, "缺省 maxConcurrent = 1（现状串行）");
         assert_eq!(c.delegate.timeout_secs, 600, "缺省 timeoutSecs = 600");
         assert_eq!(c.delegate.max_tokens, 0, "缺省 maxTokens = 0（关闭）");
+        assert!(c.delegate.intercom.auto_run, "缺省 intercom.autoRun = true（Q1）");
     }
 
     /// ADR-033 D5：`delegate` 段显式配置逐键生效；`0` = 关闭该护栏（escape hatch）。

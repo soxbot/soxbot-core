@@ -72,6 +72,12 @@ pub enum SlashAction {
     SpawnWait,
     /// **ADR-033 D2（B 批次）**：`/subagents`——子代理列表（handle/状态/角色/插话深度）。
     Subagents,
+    /// **ADR-033 M3（D3 传送）**：`/peers`——本机活跃 soxbot 会话列表
+    ///（注册目录扫描 + pid 探活，剔除 stale 条目）。
+    Peers,
+    /// **ADR-033 M3（D3 传送）**：`/tell <session-id> <msg>`——跨会话插话：
+    /// 连目标 socket → 握手 → `RunSteer`（busy 插话 / idle 自动开新 run 由目标端路由）。
+    Tell,
 }
 
 impl SlashAction {
@@ -111,6 +117,8 @@ impl SlashAction {
             SlashAction::SpawnSend => "/send",
             SlashAction::SpawnWait => "/wait",
             SlashAction::Subagents => "/subagents",
+            SlashAction::Peers => "/peers",
+            SlashAction::Tell => "/tell",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
@@ -273,7 +281,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 34] = [
+    pub const COMMANDS: [&str; 36] = [
     "/new",
     "/resume",
     "/model",
@@ -308,6 +316,8 @@ pub const COMMANDS: [&str; 34] = [
     "/send",
     "/wait",
     "/subagents",
+    "/peers",
+    "/tell",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -394,6 +404,8 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/send" => SlashAction::SpawnSend,
         "/wait" => SlashAction::SpawnWait,
         "/subagents" => SlashAction::Subagents,
+        "/peers" => SlashAction::Peers,
+        "/tell" => SlashAction::Tell,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -664,6 +676,8 @@ mod tests {
             (SlashAction::SpawnSend, "/send"),
             (SlashAction::SpawnWait, "/wait"),
             (SlashAction::Subagents, "/subagents"),
+            (SlashAction::Peers, "/peers"),
+            (SlashAction::Tell, "/tell"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -672,7 +686,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 34);
+        assert_eq!(COMMANDS.len(), 36);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

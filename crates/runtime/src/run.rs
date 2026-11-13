@@ -6035,7 +6035,6 @@ data: [DONE]\n\n";
             sessions_dir: Some(sessions_dir.clone()),
             ..RunOverrides::default()
         };
-        let mut noop = |_: &RunEvent| {};
         let events2: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
         let ev_sink2 = std::sync::Arc::clone(&events2);
         let mut on_event = move |ev: &RunEvent| {

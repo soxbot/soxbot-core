@@ -17,6 +17,7 @@ pub mod doctor;
 pub mod error;
 pub mod graph;
 pub mod installer;
+pub mod intercom;
 pub mod lifecycle;
 pub mod lock;
 pub mod logging;

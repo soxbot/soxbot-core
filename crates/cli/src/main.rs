@@ -1193,6 +1193,9 @@ fn run_tui_round(
     tool_sel: &soxbot_core::tools::registry::CliToolSelection,
     // #124 CLI-7：`--offline`（同样每轮重放：TUI 每轮重读 config.json）。
     offline: bool,
+    // **ADR-033 M3（D3 传送）**：intercom 共享 steer 队列（本会话 serve 线程入队 ⇒
+    // 远端 `/tell` 的 RunSteer 在主 Run 轮边界排水）。`None` = intercom 未启用。
+    steer: Option<std::sync::Arc<std::sync::Mutex<soxbot_runtime::steer::SteerQueue>>>,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
@@ -1246,7 +1249,9 @@ fn run_tui_round(
         model_spec: None,
         // ADR-033 M2：TUI 主面恒 false（同 CLI 主面口径）。
         skip_recover: false,
-        steer_inbox: None, // CLI 主面：无 /send 排水口（TUI 派生链专属）
+        // **ADR-033 M3**：intercom 共享 steer 队列（远端 /tell ⇒ 主 Run 轮边界排水；
+        // None = intercom 未启用 ⇒ 既有行为）。
+        steer_inbox: steer,
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -1611,8 +1616,26 @@ fn cmd_tui(
         config = std::sync::Arc::new(soxbot_cli::verbose::offline_config(&config, true));
     }
     let offline_r = ui.offline;
+    // **ADR-033 M3（D3 传送）**：intercom 宿主——serve 后台线程 + 每 TUI 会话一 socket
+    //（Q2）。失败 fail-loud 提示但不阻塞 TUI（发现面缺失 = 单机降级，如实回显）。
+    // 置于 runner 构造**之前**：共享 steer 队列须经 runner 闭包穿进 `run_tui_round`
+    // 的 overrides（远端 /tell 的 RunSteer ⇒ 主 Run 轮边界排水）。
+    let mut intercom = match soxbot_cli::intercom::IntercomRuntime::start(
+        paths.root().to_path_buf(),
+        soxbot_cli::intercom::peer_socket_path(paths.root()),
+    ) {
+        Ok(ic) => Some(ic),
+        Err(e) => {
+            eprintln!("soxbot: intercom 未启用（{e}）——/peers //tell 不可用");
+            None
+        }
+    };
+    let intercom_steer_r = intercom
+        .as_ref()
+        .map(|ic| std::sync::Arc::clone(&ic.steer));
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
+        let intercom_steer = intercom_steer_r.clone();
         std::sync::Arc::new(
             move |goal,
                   attachments,
@@ -1620,6 +1643,7 @@ fn cmd_tui(
                   cancel,
                   on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
                   on_ask| {
+                let steer = intercom_steer.clone();
                 soxbot_cli::tui_session::run_round_with_backfill(
                     |on_event| {
                         run_tui_round(
@@ -1640,6 +1664,7 @@ fn cmd_tui(
                             &prompt_ov_r,
                             &tool_sel_r,
                             offline_r,
+                            steer,
                         )
                     },
                     on_event_raw,
@@ -1754,7 +1779,11 @@ fn cmd_tui(
         mcp_pool.as_ref(),
         skill_roots,
         Some(&sessions_dir),
+        intercom.as_mut(),
     );
+    if let Some(ic) = intercom.as_mut() {
+        let _ = ic.stop();
+    }
     if let soxbot_cli::tui_session::TuiExit::Error(e) = exit {
         eprintln!("soxbot: {e}");
         std::process::exit(1);

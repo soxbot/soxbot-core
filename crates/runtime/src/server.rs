@@ -536,17 +536,26 @@ where
 {
     let mut decoder = FrameDecoder::new();
     let mut buf = [0u8; 8192];
+    // **粘包待发帧队列**(M3 实测修复):客户端把多帧**一次写入**(tell_peer = 握手+
+    // RunSteer 连发)时,一次 `read` 解出的多帧全在 `feed` outcomes 里——旧
+    // `read_frame` 只取第一帧、余帧**静默丢弃** ⇒ 服务端死等下一帧、客户端死等
+    // 应答(双向挂死)。此队列先吃 pending,再读网络。
+    let mut pending: std::collections::VecDeque<Envelope> = std::collections::VecDeque::new();
 
     // ── 握手阶段：首帧必须是 Handshake ──
     // EOF 伴随**半帧** ⇒ `TRUNCATED_FRAME`（T1 fatal 语义，不是"正常关闭"）；
     // EOF 且无半帧 ⇒ 客户端未握手即断开 ⇒ 同样按协议错误关闭（不静默接受空连接）。
-    let first =
-        read_frame(stream, &mut decoder, &mut buf)
-            .await?
-            .ok_or(RuntimeError::Protocol {
+    let first = match read_frame(stream, &mut decoder, &mut buf, &mut pending)
+        .await?
+    {
+        Some(f) => f,
+        None => {
+            return Err(RuntimeError::Protocol {
                 code: ErrorCode::TruncatedFrame,
                 detail: ProtoKind::HandshakeEof,
-            })?;
+            })
+        }
+    };
     let ack = handshake_response(&first, server);
     let negotiation = match &ack {
         Ok(resp) => {
@@ -584,7 +593,7 @@ where
 
     // ── 请求循环：T2 只回答 DebugTasks（任务计数），其余显式 UNSUPPORTED ──
     loop {
-        let req = match read_frame(stream, &mut decoder, &mut buf).await? {
+        let req = match read_frame(stream, &mut decoder, &mut buf, &mut pending).await? {
             Some(f) => f,
             None => break, // 对端正常关闭（EOF）。
         };
@@ -619,10 +628,15 @@ async fn read_frame<S>(
     stream: &mut S,
     decoder: &mut FrameDecoder,
     buf: &mut [u8; 8192],
+    pending: &mut std::collections::VecDeque<Envelope>,
 ) -> Result<Option<Envelope>, RuntimeError>
 where
     S: AsyncReadExt + Unpin,
 {
+    // 先吃粘包队列(上次 feed 解出的余帧——不丢、不重复读网络)。
+    if let Some(f) = pending.pop_front() {
+        return Ok(Some(f));
+    }
     loop {
         let n = stream
             .read(buf)
@@ -631,23 +645,32 @@ where
         if n == 0 {
             // EOF：若解码器还有半帧 ⇒ 截断错误（T1 语义）；否则正常关闭。
             let tail = decoder.feed(&[]);
-            return match take_first_frame(&tail)? {
+            return match take_first_frame(&tail, pending)? {
                 Some(f) => Ok(Some(f)),
                 None => Ok(None),
             };
         }
         let outcomes = decoder.feed(&buf[..n]);
-        if let Some(frame) = take_first_frame(&outcomes)? {
-            return Ok(Some(frame));
-        }
+        return take_first_frame(&outcomes, pending);
     }
 }
 
-/// 取本次 `feed` 结果中的第一帧；致命错误上抛；非致命错误**跳过该帧**继续找。
-fn take_first_frame(outcomes: &[frame::FrameOutcome]) -> Result<Option<Envelope>, RuntimeError> {
+/// 取本次 `feed` 结果中的第一帧；致命错误上抛；非致命错误**跳过该帧**继续找；
+/// **余帧进 `pending`**(粘包修复——旧实现静默丢弃,见 `serve_connection` 注)。
+fn take_first_frame(
+    outcomes: &[frame::FrameOutcome],
+    pending: &mut std::collections::VecDeque<Envelope>,
+) -> Result<Option<Envelope>, RuntimeError> {
+    let mut first: Option<Envelope> = None;
     for out in outcomes {
         match out {
-            Ok(f) => return Ok(Some(f.clone())),
+            Ok(f) => {
+                if first.is_none() {
+                    first = Some(f.clone());
+                } else {
+                    pending.push_back(f.clone()); // 粘包余帧:排队待后续 read_frame 消费
+                }
+            }
             Err(e) if e.is_fatal() => {
                 return Err(RuntimeError::Protocol {
                     code: e.error_code(),
@@ -657,7 +680,7 @@ fn take_first_frame(outcomes: &[frame::FrameOutcome]) -> Result<Option<Envelope>
             Err(_) => continue, // 非致命（DECODE_ERROR/UNSUPPORTED）：跳过该帧。
         }
     }
-    Ok(None)
+    Ok(first)
 }
 
 /// 写一帧（长度前缀 + payload）。
@@ -732,6 +755,58 @@ pub async fn serve_until(
                     // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
                     //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
                     //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths)
+                        .await;
+                });
+            }
+        }
+    }
+}
+
+/// **ADR-033 M3 slice 1**:[`serve_until`] 的共享队列变体——调用方持同一个
+/// `Arc<Mutex<SteerQueue>>` 塞进 [`crate::run::RunOverrides::steer_inbox`],
+/// 远端 `RunSteer` 入队 ⇒ 主 Run 轮边界经 [`crate::steer::SteerInjector::Shared`]
+/// 排水(每 TUI 会话一 socket 的接线语义;其余行为与 `serve_until` 逐字节一致)。
+///
+/// # Errors
+/// bind 失败 ⇒ [`RuntimeError::Io`]。
+pub async fn serve_until_shared(
+    socket_path: impl Into<PathBuf>,
+    identity: Arc<ServerIdentity>,
+    gate: Arc<RunGate>,
+    cancel: Arc<CancelRegistry>,
+    bus: Arc<EventBus>,
+    steer: std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), RuntimeError> {
+    let paths = Arc::new(crate::paths::RuntimePaths::resolve()?);
+    let store = std::sync::Arc::new(
+        soxbot_core::session::SessionStore::open(paths.sessions_dir(), None).map_err(|e| {
+            RuntimeError::io_bare(IoOp::ReadSocket, std::io::Error::other(e.to_string()))
+        })?,
+    );
+    let socket_path = socket_path.into();
+    let listener = UnixListener::bind(&socket_path)
+        .map_err(|e| RuntimeError::io(IoOp::BindUnixSocket, &socket_path, e))?;
+    let mut shutdown = shutdown;
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                // draining:与 serve_until 同口径——停止 accept,既有连接自然收尾。
+                return Ok(());
+            }
+            accepted = listener.accept() => {
+                let (stream, _addr) = accepted.map_err(|e| RuntimeError::io_bare(IoOp::Accept, e))?;
+                let identity = Arc::clone(&identity);
+                let gate = Arc::clone(&gate);
+                let cancel = Arc::clone(&cancel);
+                let bus = Arc::clone(&bus);
+                let steer = Arc::clone(&steer);
+                let store = store.clone();
+                let paths = Arc::clone(&paths);
+                let _shutdown = shutdown.clone();
+                tokio::spawn(async move {
+                    let mut stream = stream;
                     let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths)
                         .await;
                 });
@@ -903,7 +978,7 @@ mod tests {
             .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        let ack = read_frame(&mut client, &mut dec, &mut buf)
+        let ack = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
             .await
             .expect("读 ack")
             .expect("有帧");
@@ -921,7 +996,7 @@ mod tests {
             )),
         };
         write_frame(&mut client, &req).await.expect("写请求");
-        let resp = read_frame(&mut client, &mut dec, &mut buf)
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
             .await
             .expect("读响应")
             .expect("有帧");
@@ -954,7 +1029,7 @@ mod tests {
             .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        read_frame(&mut client, &mut dec, &mut buf)
+        read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
             .await
             .expect("读 ack");
         // 发一请求后整体弃连接：服务端路由后写响应 ⇒ EPIPE。
@@ -1626,7 +1701,7 @@ mod tests {
             .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        let ack = read_frame(&mut client, &mut dec, &mut buf)
+        let ack = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
             .await
             .expect("读 ack")
             .expect("有帧");
@@ -1647,7 +1722,7 @@ mod tests {
                 text: "插话".into(),
             })),
         })).await.expect("写 steer");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("steer", &resp) {
             envelope::Body::QueueUpdated(qu) => assert_eq!(qu.steer_depth, 1),
             other => panic!("steer: {other:?}"),
@@ -1660,7 +1735,7 @@ mod tests {
                 text: "追问".into(),
             })),
         })).await.expect("写 follow_up");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("follow_up", &resp) {
             envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, 1),
             other => panic!("follow_up: {other:?}"),
@@ -1672,7 +1747,7 @@ mod tests {
                 session_id: meta.id.clone(),
             })),
         })).await.expect("写 clear");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("clear", &resp) {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.action, "clear");
@@ -1687,7 +1762,7 @@ mod tests {
                 session_id: meta.id.clone(),
             })),
         })).await.expect("写 get_state");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("get_state", &resp) {
             envelope::Body::StateSnapshot(snap) => {
                 assert_eq!(snap.session_id, meta.id);
@@ -1704,7 +1779,7 @@ mod tests {
                 limit: 10,
             })),
         })).await.expect("写 get_messages");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("get_messages", &resp) {
             envelope::Body::MessagePage(page) => {
                 assert_eq!(page.messages.len(), 1);
@@ -1720,7 +1795,7 @@ mod tests {
                 upto_seq: None,
             })),
         })).await.expect("写 fork");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("fork", &resp) {
             envelope::Body::SessionMetaInfo(info) => {
                 assert_ne!(info.session_id, meta.id);
@@ -1735,7 +1810,7 @@ mod tests {
                 session_id: meta.id.clone(),
             })),
         })).await.expect("写 tree");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("tree", &resp) {
             envelope::Body::TreeGraph(g) => assert!(g.nodes.is_empty(), "无事件 ⇒ 空树"),
             other => panic!("tree: {other:?}"),
@@ -1747,7 +1822,7 @@ mod tests {
                 level: "low".into(),
             })),
         })).await.expect("写 thinking");
-        let resp = read_frame(&mut client, &mut dec, &mut buf).await.expect("读").expect("帧");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
         match expect_body("thinking", &resp) {
             envelope::Body::SwitchApplied(sa) => assert_eq!(sa.value, "low"),
             other => panic!("thinking: {other:?}"),
@@ -2239,5 +2314,174 @@ mod tests {
                 return Some(f);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod m3_pipelining_tests {
+    use super::*;
+    use crate::config::ConcurrencyConfig;
+    use soxbot_protocol::v1::{Handshake, RunSteer};
+
+    // ── 本地 helper(mod tests 的私有 helper 不可见——独立小实现) ──
+    fn steer() -> std::sync::Mutex<crate::steer::SteerQueue> {
+        std::sync::Mutex::new(crate::steer::SteerQueue::new())
+    }
+    fn test_paths() -> RuntimePaths {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-m3pipe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        // config.json 初始化(业务路由族须有盘上 config)。
+        std::fs::write(
+            crate::config_ops::config_path(&RuntimePaths::from_root(&dir)),
+            serde_json::json!({
+                "schema_version": 1,
+                "defaultProvider": "openai",
+                "defaultModel": "gpt-test",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "sessions",
+                "approval": {"mode": "ask"},
+                "concurrency": {"max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo"},
+                "logging": {"level": "info", "dir": "logs"}
+            })
+            .to_string(),
+        )
+        .expect("write config");
+        RuntimePaths::from_root(dir)
+    }
+    fn test_store() -> soxbot_core::session::SessionStore {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-m3pipe-store-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        soxbot_core::session::SessionStore::open(dir, None).expect("test store")
+    }
+    fn handshake_frame(version: &str) -> Envelope {
+        Envelope {
+            seq: 0,
+            body: Some(envelope::Body::Handshake(Handshake {
+                protocol_version: version.into(),
+                capabilities: vec!["protocol.v1".into()],
+                client_id: "m3-pipe".into(),
+            })),
+        }
+    }
+
+    /// M3 粘包修复回归:两帧一次写入(握手+RunSteer 连发)⇒ read_frame 第一次取
+    /// 首帧、第二次**从 pending 取余帧**(不丢、不重复读网络——旧实现余帧静默丢弃
+    /// ⇒ 服务端死等、客户端死等)。
+    #[tokio::test]
+    async fn pipelined_frames_are_queued_not_dropped() {
+        let (mut client, mut server) = tokio::net::UnixStream::pair().expect("pair");
+        // 客户端连写两帧(单次 write_all——保证一次到达)
+        let hs = handshake_frame("1.0");
+        let steer = Envelope {
+            seq: 1,
+            body: Some(envelope::Body::RunSteer(RunSteer {
+                run_id: String::new(),
+                text: "粘包第二帧".into(),
+            })),
+        };
+        let mut both = frame::encode(&hs);
+        both.extend_from_slice(&frame::encode(&steer));
+        use tokio::io::AsyncWriteExt;
+        client.write_all(&both).await.expect("写两帧");
+        // 服务端读
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let mut pending = std::collections::VecDeque::new();
+        let f1 = read_frame(&mut server, &mut dec, &mut buf, &mut pending)
+            .await
+            .expect("读")
+            .expect("首帧");
+        assert!(matches!(f1.body, Some(envelope::Body::Handshake(_))), "首帧=握手");
+        let f2 = read_frame(&mut server, &mut dec, &mut buf, &mut pending)
+            .await
+            .expect("读")
+            .expect("余帧(不得丢)");
+        match f2.body {
+            Some(envelope::Body::RunSteer(rs)) => assert_eq!(rs.text, "粘包第二帧"),
+            other => panic!("余帧应为 RunSteer,得到 {other:?}"),
+        }
+        drop(client);
+    }
+
+    /// M3 补测:降级握手(minor 漂移)经 serve_connection 全链 ⇒ 客户端先收
+    /// **Ack(degraded=true + reason)**,再收**一条 Warning 帧**(582-591 写出臂,
+    /// T1 §4.2.3「不得静默」),然后业务请求照常路由(降级不阻业务)。
+    #[tokio::test]
+    async fn degraded_handshake_emits_warning_then_routes() {
+        let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
+        let gate = RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        });
+        let bus = EventBus::new();
+        let cancel = CancelRegistry::new();
+        let endpoint = ServerIdentity::m1a("rt-m3-degraded").endpoint();
+        let task = tokio::spawn(async move {
+            {
+                let q = steer();
+                serve_connection(
+                    &mut server_stream, &endpoint, &gate, &cancel, &bus, &q,
+                    &test_store(), &test_paths(),
+                )
+                .await
+            }
+        });
+        // minor 漂移握手 ⇒ Ack(degraded=true) 先行,再补一条 Warning 帧
+        write_frame(&mut client, &handshake_frame("1.9")).await.expect("写握手");
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let mut pending = std::collections::VecDeque::new();
+        let ack = read_frame(&mut client, &mut dec, &mut buf, &mut pending)
+            .await
+            .expect("读")
+            .expect("首帧(Ack)");
+        match ack.body.expect("有 body") {
+            envelope::Body::HandshakeAck(a) => {
+                assert!(a.degraded, "应标记降级");
+                assert!(a.reason.contains("1.9"), "降级 reason 应含客户端版本: {}", a.reason);
+            }
+            other => panic!("期望 HandshakeAck,得到 {other:?}"),
+        }
+        let w = read_frame(&mut client, &mut dec, &mut buf, &mut pending)
+            .await
+            .expect("读")
+            .expect("Warning 帧(不得静默)");
+        match w.body.expect("有 body") {
+            envelope::Body::Warning(msg) => {
+                assert!(msg.message.contains("1.9"), "降级提示应含客户端版本: {msg:?}");
+            }
+            other => panic!("期望 Warning,得到 {other:?}"),
+        }
+        // 降级后业务照常
+        write_frame(
+            &mut client,
+            &Envelope { seq: 1, body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks { run_id: "r1".into() })) },
+        )
+        .await
+        .expect("写请求");
+        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut pending)
+            .await
+            .expect("读")
+            .expect("响应");
+        assert!(
+            matches!(resp.body, Some(envelope::Body::DebugTasks(_))),
+            "降级不阻业务路由: {resp:?}"
+        );
+        drop(client);
+        task.await.expect("join").expect("干净 EOF 应 Ok");
     }
 }

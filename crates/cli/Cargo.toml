@@ -27,6 +27,9 @@ soxbot-runtime = { path = "../runtime" }
 soxbot-shell-tui = { path = "../shell-tui" }
 # #112-P5a：自定义主题文件（~/.soxbot/themes/<name>.json）解析（生产路径）。
 serde_json = "=1.0.151"
+# ADR-033 M3：intercom 宿主的 shutdown watch（serve 后台线程经 `IntercomRuntime`
+# 管理；runtime 已带 tokio——cli 只用 sync 面，不引入 async 风格到主线程）。
+tokio = { version = "=1.53.1", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 # T9 #81：init 结构键断言与 tmpdir（外部依赖不参与内部边断言）

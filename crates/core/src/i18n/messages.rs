@@ -4883,6 +4883,16 @@ catalog! { Key:
     TuiSubagentsEmpty = { zh: "暂无子代理（/spawn 派生）\n", en: "no subagents yet (/spawn to create)\n", ja: "サブエージェントはまだありません（/spawn で起動）\n" },
     TuiSubagentsHead = { zh: "子代理 × {}：\n", en: "subagents × {}:\n", ja: "サブエージェント × {}:\n" },
     TuiSubagentsRow = { zh: "  {}  [{}]  role={}  {}  待插话={}\n", en: "  {}  [{}]  role={}  {}  steered={}\n", ja: "  {}  [{}]  role={}  {}  待挿入={}\n" },
+    // ── ADR-033 M3（D3 发现面 / 传送）──
+    TuiPeersEmpty = { zh: "本机暂无其他活跃 soxbot 会话\n", en: "No other active soxbot sessions on this machine\n", ja: "このマシンに他のアクティブな soxbot セッションはありません\n" },
+    TuiPeersHead = { zh: "活跃会话（{}）：\n", en: "Active sessions ({}):\n", ja: "アクティブセッション（{}）：\n" },
+    TuiPeersRow = { zh: "  会话 {}  {}\n", en: "  session {}  {}\n", ja: "  セッション {}  {}\n" },
+    TuiTellNoIntercom = { zh: "intercom 未启用（serve 未启动或 --no-intercom），/tell 不可用\n", en: "intercom not enabled (serve not started or --no-intercom); /tell unavailable\n", ja: "intercom が無効（serve 未起動または --no-intercom）、/tell は利用できません\n" },
+    TuiTellUsage = { zh: "用法：/tell <session-id> <msg>\n", en: "Usage: /tell <session-id> <msg>\n", ja: "使い方：/tell <session-id> <msg>\n" },
+    TuiTellNoPeer = { zh: "无此会话或条目已失效：{}\n", en: "No such session or entry is stale: {}\n", ja: "そのようなセッションがないか、エントリが無効です：{}\n" },
+    TuiTellQueued = { zh: "已送达 {}（action={} steer={} follow_up={}）\n", en: "Delivered to {} (action={} steer={} follow_up={})\n", ja: "{} に届きました（action={} steer={} follow_up={}）\n" },
+    TuiTellRejected = { zh: "{} 拒绝（code={}）：{}\n", en: "{} rejected (code={}): {}\n", ja: "{} に拒否されました（code={}）：{}\n" },
+    TuiTellUnreachable = { zh: "无法连接 {}：{}\n", en: "Cannot reach {}: {}\n", ja: "{} に接続できません：{}\n" },
     TuiSpawnConcCap = { zh: "已达并发上限（delegate.maxConcurrent = {}）——等现有子代理结束再试\n", en: "concurrency cap reached (delegate.maxConcurrent = {}) — wait for existing subagents\n", ja: "同時実行上限に達しました（delegate.maxConcurrent = {}）— 既存の終了を待ってください\n" },
     /// TuiRoleView。
     TuiRoleView = { zh: "当前角色：{}\n可用：{}\n（/role <name> 切换；/role off 关闭）\n", en: "Current role: {}\navailable: {}\n(/role <name> switch; /role off disable)\n", ja: "現在のロール: {}\n利用可能: {}\n（/role <name> 切替; /role off 停止）\n" },

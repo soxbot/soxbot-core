@@ -1165,6 +1165,7 @@ dependencies = [
  "soxbot-runtime",
  "soxbot-shell-tui",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

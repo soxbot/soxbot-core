@@ -455,6 +455,16 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "List subagents (handle/state/role/steer depth)",
             ja: "サブエージェント一覧（handle/状態/ロール/深さ）",
         },
+        "/peers" => Str {
+            zh: "本机活跃 soxbot 会话列表（M3 发现面）",
+            en: "List active soxbot sessions on this machine",
+            ja: "このマシン上のアクティブな soxbot セッション一覧",
+        },
+        "/tell" => Str {
+            zh: "跨会话插话（<session-id> <msg>；busy 插话 / idle 自动开新轮）",
+            en: "Message another session (<session-id> <msg>; steers if busy, starts a run if idle)",
+            ja: "別セッションへ送信（<session-id> <msg>；busy は差し挿し、idle は新規実行）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",
