@@ -152,6 +152,13 @@ pub struct DelegateConfig {
     /// **ADR-033 M3（D3 传送，Q1 裁定）**：intercom 投递语义段（`delegate.intercom.*`）。
     #[serde(default)]
     pub intercom: IntercomConfig,
+    /// **ADR-033 M4（D4 council，OQ-10 裁定）**：council 评审成员数上限
+    /// （`delegate.councilMembers`）。缺省 3；`0` = council 关闭（工具不注入）；
+    /// `>3` 由调用面钳制到 3（起步视角集合 3 个：正确性/风险/简洁性——超过
+    /// 视角数的成员复用首个视角，语义重复无收益，故钳制）。并发闸复用
+    /// `maxConcurrent`（council N 路 advisor 单轮共享该闸）。
+    #[serde(default = "delegate_default_council_members")]
+    pub council_members: u32,
 }
 
 /// **ADR-033 M3（D3 传送）**：`/tell` 跨会话插话的投递语义（Q1 业主裁定）。
@@ -183,6 +190,7 @@ impl Default for DelegateConfig {
             timeout_secs: delegate_default_timeout_secs(),
             max_tokens: 0,
             intercom: IntercomConfig::default(),
+            council_members: delegate_default_council_members(),
         }
     }
 }
@@ -195,6 +203,9 @@ fn delegate_default_max_concurrent() -> u32 {
 }
 fn delegate_default_timeout_secs() -> u64 {
     600
+}
+fn delegate_default_council_members() -> u32 {
+    3
 }
 
 /// #174：工具暴露配置段。
@@ -744,7 +755,7 @@ impl Config {
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
-            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("intercom","object")])},
+            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("intercom","object")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])}
         })
         .as_object()
@@ -910,6 +921,25 @@ mod tests {
         assert_eq!(c.delegate.timeout_secs, 600, "缺省 timeoutSecs = 600");
         assert_eq!(c.delegate.max_tokens, 0, "缺省 maxTokens = 0（关闭）");
         assert!(c.delegate.intercom.auto_run, "缺省 intercom.autoRun = true（Q1）");
+        assert_eq!(c.delegate.council_members, 3, "缺省 councilMembers = 3（OQ-10）");
+    }
+
+    /// ADR-033 M4（OQ-10）：`councilMembers` 显式配置生效；`0` = council 关闭。
+    #[test]
+    fn council_members_config_overrides() {
+        let json = r#"{
+  "schema_version": 1,
+  "defaultProvider": "jingyuan",
+  "defaultModel": "glm-5.3",
+  "defaultThinkingLevel": "medium",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "delegate": { "councilMembers": 0 }
+}"#;
+        let c = Config::from_json_validated(json).expect("councilMembers=0 合法（关闭）");
+        assert_eq!(c.delegate.council_members, 0, "0 = council 关闭");
     }
 
     /// ADR-033 D5：`delegate` 段显式配置逐键生效；`0` = 关闭该护栏（escape hatch）。

@@ -473,6 +473,59 @@ fn spawn_delegate_run(
     })
 }
 
+/// **ADR-033 M4（D4 council，OQ-7）**：`/council` 启动核——校验（问题非空 / busy /
+/// 无会话）后扔后台线程跑 [`soxbot_runtime::run::run_council_manual`]，结果经
+/// `done_tx` 回主循环轮询。排队态与运行中两个路由臂共用（单源）。
+/// 返回 `Err(())` = 已在 sb 推完拒绝文案（调用方直接 `continue`）。
+#[allow(clippy::too_many_arguments)]
+fn start_council(
+    question: &str,
+    config: &std::sync::Arc<Config>,
+    paths: &std::sync::Arc<RuntimePaths>,
+    session_id: Option<String>,
+    already_running: bool,
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+    cancel_out: &mut Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )>,
+    done_tx: &std::sync::mpsc::Sender<Result<String, String>>,
+) -> Result<(), ()> {
+    // 单源 trim（调用方传 raw args；路由臂不再各自 trim——契约在函数内）。
+    let question = question.trim();
+    if question.is_empty() {
+        sb.push(soxbot_core::i18n::Key::TuiCouncilUsage.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    if already_running {
+        sb.push(soxbot_core::i18n::Key::TuiCouncilBusy.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    let Some(sid) = session_id else {
+        sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang()));
+        return Err(());
+    };
+    sb.push(&soxbot_core::i18n::Key::TuiCouncilStart.render(
+        crate::tui_style::lang(),
+        &[
+            &config.delegate.council_members.to_string(),
+            &question.lines().next().unwrap_or(question).to_string(),
+        ],
+    ));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cfg = std::sync::Arc::clone(config);
+    let pth = std::sync::Arc::clone(paths);
+    let q = question.to_string();
+    let done_t = done_tx.clone();
+    let cancel2 = Arc::clone(&cancel);
+    let handle = std::thread::spawn(move || {
+        let r = soxbot_runtime::run::run_council_manual(&cfg, &pth, &sid, &q, &cancel2);
+        let _ = done_t.send(r);
+    });
+    *cancel_out = Some((cancel, handle));
+    Ok(())
+}
+
 /// **#149 P4a**：本轮提交的（文本，附件）二元组——排队与直发**共用同一形态**。
 type Pending = (String, Vec<String>);
 
@@ -3109,6 +3162,13 @@ pub fn run_tui(
     // **ADR-033 D2（B 批次）**：子代理注册表（`/send`/`/wait`/`/subagents` 的路由面）
     // + 运行中 handle → cancel 映射（Esc 取消子代理）。注册表跨命令共享（Arc）。
     let subagents = std::sync::Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
+    // ADR-033 M4（D4 council）：/council 手动面结果通道（与 spawn_done 同构；
+    // 独立通道 ⇒ 两种 done 语义不混淆——spawn 是 RunOnceOutcome，council 是报告文本）。
+    let (council_done_tx, council_done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let mut council_running: Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )> = None;
     let mut spawn_running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
@@ -3494,6 +3554,27 @@ pub fn run_tui(
             }
             frame_dirty = true;
             spawn_running = None;
+        }
+        // 1.4) council 手动面结果轮询（ADR-033 M4）：非阻塞拉 council_done_rx，
+        // 有结果 ⇒ 回显（Ok = 报告全文；Err = fail-loud 文本）+ 清 council_running
+        // + 标脏渲染（与 spawn_done 同口径；报告全文回显即交付——只读咨询不进会话）。
+        if let Ok(res) = council_done_rx.try_recv() {
+            match res {
+                Ok(report) => sb.push(&format!(
+                    "{}\n{}",
+                    soxbot_core::i18n::Key::TuiCouncilDone.get(crate::tui_style::lang()),
+                    report
+                )),
+                Err(e) => sb.push(&format!(
+                    "{}\n{e}",
+                    soxbot_core::i18n::Key::TuiCouncilFailed.get(crate::tui_style::lang())
+                )),
+            }
+            if fullscreen {
+                committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+            }
+            frame_dirty = true;
+            council_running = None;
         }
         // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
         // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
@@ -3943,6 +4024,14 @@ pub fn run_tui(
                     }
                     spawn_running = None;
                     sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
+                } else if council_running.is_some() {
+                    // ADR-033 M4：取消 council——置旗标（advisor 单轮在流读间检查
+                    // cancel）+ detach 线程（与 compact/spawn 同口径）。
+                    if let Some((c, _)) = council_running.as_ref() {
+                        c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    council_running = None;
+                    sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
                 } else if running.is_some() {
                     // #152 T4-A3：取消必须**当场脱离运行态**。`cancel` 旗标只能让运行线程在
                     // 轮界 / tool loop 退出；若线程正阻塞在 provider 读上（无 recv 超时），
@@ -4123,6 +4212,21 @@ pub fn run_tui(
                                 let (cancel, _) = running.as_ref().unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiQueueRunningSome.get(soxbot_core::i18n::Lang::Zh)));
                                 cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                                 sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
+                            }
+                            // ADR-033 M4（D4 council，OQ-7）：/council <question>——
+                            // 手动召集评审（运行中即时执行，不排队——与 /advisor 同级）。
+                            // 门控/b busy/无会话在 start_council 内 fail-loud 回显。
+                            SA::Council => {
+                                let _ = start_council(
+                                    args.trim(),
+                                    &config,
+                                    &paths,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    council_running.is_some(),
+                                    &mut sb,
+                                    &mut council_running,
+                                    &council_done_tx,
+                                );
                             }
                             // #151：顾问配置面（运行中即时执行，不排队；同 /model）。
                             SA::Advisor => {
@@ -5308,6 +5412,21 @@ pub fn run_tui(
                                         &mut config,
                                     ));
                                 }
+                            }
+                            // ADR-033 M4（D4 council，OQ-7）：/council <question>——
+                            // 排队态同款启动核（与运行中臂共用 start_council；结果经
+                            // council_done_rx 回主循环回显）。
+                            SA::Council => {
+                                let _ = start_council(
+                                    args.trim(),
+                                    &config,
+                                    &paths,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    council_running.is_some(),
+                                    &mut sb,
+                                    &mut council_running,
+                                    &council_done_tx,
+                                );
                             }
                         }
                     }
@@ -7590,9 +7709,76 @@ mod tests {
         handle.join().expect("线程正常退出");
     }
 
-    /// ADR-033（OQ-3 手动面）：`/spawn` 流程接线——role:goal 消歧命中（有 role 的
-    /// 拒绝路径 sidecar 缺失 fail-loud）+ 无 role 全 goal 臂;都不起主 run（runner
-    /// 不被触达 = spawn 不走主对话状态机）。
+    /// ADR-033 M4：`start_council` 拒绝臂钉板——空参 / busy / 无会话都 fail-loud
+    /// 回显，不起线程不进通道（诚实拒绝，不静默）。
+    #[test]
+    fn start_council_reject_arms() {
+        let (config, paths, _workspace, _info, _deps_tmp) = deps();
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+        let mut running: Option<(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )> = None;
+        // ① 空问题 ⇒ 用法文案。
+        let r = start_council(
+            "   ",
+            &config,
+            &paths,
+            Some("sess-1".into()),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "空问题必拒");
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // ② busy ⇒ 拒。
+        let r = start_council(
+            "问题",
+            &config,
+            &paths,
+            Some("sess-1".into()),
+            true,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "busy 必拒");
+        assert!(running.is_none(), "busy 拒绝路径不起线程");
+        // ③ 无会话 ⇒ 拒。
+        let r = start_council(
+            "问题",
+            &config,
+            &paths,
+            None,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "无会话必拒");
+        assert!(running.is_none(), "无会话拒绝路径不起线程");
+        // ④ 合法入参 ⇒ 起线程（advisor 未配置 ⇒ 线程内 Err 经 done_tx 回）。
+        let r = start_council(
+            "选 A 还是 B",
+            &config,
+            &paths,
+            Some("sess-1".into()),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_ok(), "合法入参受理");
+        let (_, handle) = running.take().expect("受理即有线程句柄");
+        let res = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("done 通道必达");
+        // 测试 config 无 advisor ⇒ runtime 门控 fail-loud Err（诚实口径）。
+        assert!(res.is_err(), "advisor 未配置 ⇒ Err：{res:?}");
+        handle.join().expect("线程正常退出");
+    }
     #[test]
     fn slash_spawn_role_gate_and_usage_arms() {
         let (config, paths, workspace, info, _deps_tmp) = deps();

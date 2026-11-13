@@ -3067,6 +3067,30 @@ catalog! { Key:
         en: "⚠ journal: {} event(s) failed to write (session {}) — not silenced",
         ja: "⚠ journal：{} 件のイベント書き込みに失敗（セッション {}）——黙って握りつぶしません"
     },
+    /// ADR-033 M4（D4 council）：council 关闭（councilMembers=0）时手动调用。
+    RtCouncilDisabled = {
+        zh: "council 已关闭（delegate.councilMembers=0）——先在 config 设 delegate.councilMembers ≥ 1",
+        en: "council is disabled (delegate.councilMembers=0) — set delegate.councilMembers ≥ 1 in config first",
+        ja: "council は無効です（delegate.councilMembers=0）——config で delegate.councilMembers ≥ 1 を設定してください"
+    },
+    /// ADR-033 M4：advisor 未配置 ⇒ council 无从召集（手动面 fail-loud）。
+    RtCouncilNoAdvisor = {
+        zh: "council 需要先配置顾问模型（/advisor <provider/model>）——council 成员即顾问",
+        en: "council requires an advisor model first (/advisor <provider/model>) — council members are advisors",
+        ja: "council には先にアドバイザーモデルの設定が必要です（/advisor <provider/model>）——council メンバーはアドバイザーです"
+    },
+    /// ADR-033 M4：rank 校验拒绝（与工具面挂载点同判，手动面不放宽）。
+    RtCouncilRankRejected = {
+        zh: "⚠ {}——council 拒绝召集（与顾问挂载同判：rank 不足）",
+        en: "⚠ {} — council not convened (same rule as advisor mounting: rank insufficient)",
+        ja: "⚠ {}——council は召集を拒否（アドバイザーマウントと同一判定：rank 不足）"
+    },
+    /// ADR-033 M4：无会话语境（council 成员看全量会话；空会话无评审对象）。
+    RtCouncilNoContext = {
+        zh: "council 需要会话语境：当前会话为空——先对话再召集评审",
+        en: "council needs conversation context: this session is empty — chat first, then convene",
+        ja: "council には会話の文脈が必要です：このセッションは空です——先に会話してから召集してください"
+    },
     /// `run.rs` 压缩标记落盘失败。
     RtRunCompactMarkWriteFailed = {
         zh: "⚠ 压缩标记落盘失败：{}——不静默",
@@ -4883,6 +4907,12 @@ catalog! { Key:
     TuiSubagentsEmpty = { zh: "暂无子代理（/spawn 派生）\n", en: "no subagents yet (/spawn to create)\n", ja: "サブエージェントはまだありません（/spawn で起動）\n" },
     TuiSubagentsHead = { zh: "子代理 × {}：\n", en: "subagents × {}:\n", ja: "サブエージェント × {}:\n" },
     TuiSubagentsRow = { zh: "  {}  [{}]  role={}  {}  待插话={}\n", en: "  {}  [{}]  role={}  {}  steered={}\n", ja: "  {}  [{}]  role={}  {}  待挿入={}\n" },
+    // ── ADR-033 M4（D4 council）──
+    TuiCouncilUsage = { zh: "用法：/council <question>（N 个顾问视角并行评审；需先 /advisor 配置顾问模型）\n", en: "Usage: /council <question> (N advisor perspectives review in parallel; configure an advisor with /advisor first)\n", ja: "使い方: /council <question>（N 個のアドバイザー視点で並行レビュー; 先に /advisor で設定）\n" },
+    TuiCouncilBusy = { zh: "已有 /council 在运行（Esc 取消后再试；/council 不叠加排队）\n", en: "a /council is already running (Esc to cancel; /council does not queue)\n", ja: "/council が実行中です（Esc で取消; /council は待行列に追加されません）\n" },
+    TuiCouncilStart = { zh: "⏵ 召集 council（{} 成员）：{}\n", en: "⏵ convening council ({} members): {}\n", ja: "⏵ council 召集（{} メンバー）: {}\n" },
+    TuiCouncilDone = { zh: "\n⏹ council 评审完成：\n", en: "\n⏹ council review finished:\n", ja: "\n⏹ council レビュー完了:\n" },
+    TuiCouncilFailed = { zh: "\n⏹ council 失败：\n", en: "\n⏹ council failed:\n", ja: "\n⏹ council 失敗:\n" },
     // ── ADR-033 M3（D3 发现面 / 传送）──
     TuiPeersEmpty = { zh: "本机暂无其他活跃 soxbot 会话\n", en: "No other active soxbot sessions on this machine\n", ja: "このマシンに他のアクティブな soxbot セッションはありません\n" },
     TuiPeersHead = { zh: "活跃会话（{}）：\n", en: "Active sessions ({}):\n", ja: "アクティブセッション（{}）：\n" },

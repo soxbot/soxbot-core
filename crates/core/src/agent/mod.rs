@@ -14,6 +14,8 @@
 pub const NAME: &str = "agent";
 
 pub mod advisor;
+/// ADR-033 M4 slice 1：council 顾问团（`council` 工具 + N 路 advisor 并行）。
+pub mod council;
 pub mod classifier;
 /// #173 M4：子 agent 委派（`delegate` 工具 + 交接 seam）。
 pub mod delegate;
@@ -27,7 +29,7 @@ pub mod run;
 pub use contract::{build_contract, format_contract};
 pub use events::{RunEvent, RunOutcome};
 pub use report::RunReport;
-pub use run::{AgentLoop, MAX_TOOL_ROUNDS};
+pub use run::{AgentLoop, MAX_TOOL_ROUNDS, RETRY_BACKOFF, run_council};
 
 #[cfg(test)]
 mod tests {

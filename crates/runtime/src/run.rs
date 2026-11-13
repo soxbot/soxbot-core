@@ -874,6 +874,99 @@ pub fn run_delegate_spawn(
     })
 }
 
+/// **ADR-033 M4（D4 council，OQ-6/7）**：`/council <question>` 手动入口——
+/// N 路 advisor 单轮并行（core [`soxbot_core::agent::council_member_round`] 家族的
+/// 公开核 [`run_council`]），**只读咨询**：不进会话、不写 journal、回显即交付
+/// （advisor 手动面同款口径）。
+///
+/// 门控（fail-loud）：advisor 未配置 / rank 拒绝 / councilMembers=0 / 会话打开失败
+/// ⇒ `Err` 文本（TUI 直接回显，不静默）。
+///
+/// # Errors
+/// 主模型或 advisor 选择失败、rank 拒绝、会话历史装载失败（模型面文本）。
+pub fn run_council_manual(
+    config: &Config,
+    paths: &RuntimePaths,
+    session_id: &str,
+    question: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    // 门控①：councilMembers ≥ 1（0 = 关闭，与工具注入同源）。
+    if config.delegate.council_members == 0 {
+        return Err(rtzh(soxbot_core::i18n::Key::RtCouncilDisabled, &[]));
+    }
+    // 主模型 + transport（council 成员请求经主模型 transport？否——advisor 模型
+    // 有自己的 api/version，transport 按 advisor 选型构造，advisor 臂同理）。
+    let models = ModelsConfig::load(&paths.root().join("models.json"))
+        .map_err(|e| rtzh(Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
+    let env = |name: &str| std::env::var(name).ok();
+    // 主模型（rank 校验基 + footer 一致性；不发起请求）。
+    let kc_main = config.use_keychain.then(|| {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        kc
+    });
+    let main = if let Some(kc) = kc_main {
+        models
+            .select_with_store(&config.default_provider, &config.default_model, &env, Some(&kc))
+            .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+    } else {
+        models
+            .select(&config.default_provider, &config.default_model, &env)
+            .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+    };
+    // 门控②：advisor 解析 + rank（与工具面挂载点同判——手动面不放宽）。
+    let advisor = resolve_advisor(config, &models, &RunOverrides::default())
+        .ok_or_else(|| rtzh(soxbot_core::i18n::Key::RtCouncilNoAdvisor, &[]))?;
+    if let Err(reason) = check_advisor_rank(&main, &advisor) {
+        return Err(rtzh(soxbot_core::i18n::Key::RtCouncilRankRejected, &[&reason]));
+    }
+    // 门控③：父会话存在 + 历史装载（council 成员看全量会话，无会话 = 无语境可评审）。
+    let sessions_dir = paths.root().join("sessions");
+    let store = soxbot_core::session::SessionStore::open(&sessions_dir, None)
+        .map_err(|e| rtzh(Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?;
+    let history = store
+        .load_assembled_history(session_id)
+        .map_err(|e| rtzh(Key::RtRunHistoryLoadFailed, &[&e.to_string()]))?;
+    if history.is_empty() {
+        return Err(rtzh(soxbot_core::i18n::Key::RtCouncilNoContext, &[]));
+    }
+    // transport 按 advisor api 选型（advisor 单轮请求全走它；主 transport 不需要）。
+    let advisor_transport: Box<dyn soxbot_core::provider::ChatTransport> =
+        match advisor.api {
+            soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(
+                OpenAiCompletions::with_budget(timeout_budget(config)),
+            ),
+            soxbot_core::provider::config::Api::AnthropicMessages => Box::new(
+                AnthropicMessages::with_budget(timeout_budget(config)),
+            ),
+            soxbot_core::provider::config::Api::AzureOpenai => Box::new(
+                AzureOpenai::with_budget(
+                    timeout_budget(config),
+                    advisor.api_version.clone().unwrap_or_default(),
+                ),
+            ),
+            soxbot_core::provider::config::Api::Bedrock
+            | soxbot_core::provider::config::Api::Vertex => {
+                return Err(rtzh(
+                    Key::RtRunTransportNotImplemented,
+                    &[&advisor.provider, &advisor.api.api_str()],
+                ));
+            }
+        };
+    // N 路（MAX 钳制在 core `run_council` 由调用方做——此处对 MAX 钳制一次）。
+    let n = (config.delegate.council_members as usize)
+        .min(soxbot_core::agent::council::MAX_COUNCIL_MEMBERS);
+    let members = soxbot_core::agent::run_council(
+        advisor_transport.as_ref(),
+        &advisor,
+        &history,
+        n,
+        cancel,
+        &soxbot_core::agent::RETRY_BACKOFF,
+    );
+    Ok(soxbot_core::agent::council::assemble_report(question, &members))
+}
+
 /// **ADR-033 D2（B 批次）**：子代理 resume 入口——对**既有子会话 journal** 开新一轮。
 ///
 /// 与 [`run_delegate_child`]（新建子会话）的核心差异：
@@ -2248,7 +2341,7 @@ pub fn run_once_in_session(
         mcp,
         paths.root(),
         advisor.as_ref(),
-        None, // run_once_in_session（续跑）：本批 M4 面为 `run_once` 新会话；续跑面待后续接线
+        None, // delegate seam（续跑面待后续接线——B 批 resume 设计）
         None, // 批量 seam 同上（续跑面待后续接线）
         steer_inj.as_ref(), // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
     );
@@ -3138,6 +3231,13 @@ pub fn run_once_with_prompt(
     loop_.thinking = thinking;
     // #151：顾问模型 → AgentLoop.advisor（注入点① + D1① 拦截执行由 agent 侧负责）。
     loop_.advisor = advisor;
+    // ADR-033 M4（D4 council，OQ-6/10）：council 成员上限 → AgentLoop。
+    // advisor 未配置 ⇒ 0（council 门控 = advisor 已配置；0 亦即工具不注入 + 调用拒）。
+    loop_.council_members = if advisor.is_some() {
+        Some(config.delegate.council_members as usize)
+    } else {
+        None
+    };
     // #176 T4：分类器模型 → AgentLoop.classifier（内部判定面；不注入工具段）。
     // models.json 独立加载（config 未配置 ⇒ 跳过加载零开销；加载失败 ⇒ None + 告警，
     // 不炸会话——分类器是增强面不是主干）。
@@ -5425,6 +5525,151 @@ data: [DONE]\n\n"
             "选模失败必须毫秒级（实测 {:?}）",
             started.elapsed()
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 M4（D4 council）**：`run_council_manual` 门控链钉板——
+    /// ① councilMembers=0 关闭；② advisor 未配置；③ 父会话空历史。
+    /// 全部在任何网络动作之前短路（fail-loud Err 文本，不静默）。
+    #[test]
+    fn m4_council_manual_gate_chain() {
+        let root = std::env::temp_dir().join(format!("soxbot-council-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-council-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        // ① councilMembers=0 ⇒ 关闭（在 models.json 加载前短路）。
+        cfg.delegate.council_members = 0;
+        let r = run_council_manual(&cfg, &paths, "sess-1", "问题", &cancel);
+        let e = r.expect_err("0 ⇒ 必拒");
+        assert!(e.contains("关闭") || e.contains("disabled"), "{e}");
+        // 补 models.json（后续臂要过模型加载）。
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("写 models.json");
+        // ② councilMembers≥1 但 advisor 未配置 ⇒ 拒（RtCouncilNoAdvisor）。
+        cfg.delegate.council_members = 3;
+        let r = run_council_manual(&cfg, &paths, "sess-1", "问题", &cancel);
+        let e = r.expect_err("无 advisor 必拒");
+        assert!(e.contains("advisor") || e.contains("顾问"), "{e}");
+        // ③ 有 advisor 但会话不存在 ⇒ 历史装载失败拒（fail-closed）。
+        cfg.advisor_model = Some("mock/m1".into());
+        let r = run_council_manual(&cfg, &paths, "no-such-sess", "问题", &cancel);
+        assert!(r.is_err(), "会话不存在必拒（历史装载 fail-closed）：{:?}", r);
+        // ④ rank 拒绝：advisor rank < 主模型 rank（与 advisor 挂载同判，手动面不放宽）。
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096,"rank":2},"weak":{"reasoning":false,"contextWindow":32768,"maxTokens":4096,"rank":1}}}}}"#,
+        )
+        .expect("写 models.json（带 rank）");
+        let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
+            .expect("开 store");
+        let sid4 = store.create_session("rank").expect("建会话").id;
+        store
+            .append_message(&sid4, soxbot_core::session::model::Role::User, "背景")
+            .expect("写历史");
+        let mut cfg_rank = config();
+        cfg_rank.delegate.council_members = 3;
+        cfg_rank.advisor_model = Some("mock/weak".into());
+        let r = run_council_manual(&cfg_rank, &paths, &sid4, "问题", &cancel);
+        let e = r.expect_err("advisor rank 低于主模型必拒");
+        assert!(
+            e.contains("rank") || e.contains("未挂载") || e.contains("顾问"),
+            "rank 拒文案：{e}"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 M4**：`run_council_manual` 真 e2e——mock server 分流 3 个成员请求
+    /// （响应带视角可辨识正文），断言拼装报告稳定序 + 视角标注。真 HTTP + 真并行。
+    #[test]
+    fn m4_council_manual_e2e_three_members() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let root = std::env::temp_dir().join(format!("soxbot-council-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.delegate.council_members = 3;
+        cfg.advisor_model = Some("mock/m1".into());
+        cfg.default_thinking_level = "off".into();
+        // mock server：按 Content-Length 读全 body（坑：截读致假阴性）；串行 accept；
+        // 第几号请求回第几号成员响应（正确性/风险/简洁性 三态 Reviewed）。
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://{addr}","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let server = std::thread::spawn(move || {
+            let mut served = 0usize;
+            for _ in 0..3 {
+                let (mut s, _) = match listener.accept() {
+                    Ok(x) => x,
+                    Err(_) => break,
+                };
+                let mut buf = vec![0u8; 65536];
+                let mut raw = Vec::new();
+                loop {
+                    let n = match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                    // Content-Length 全 body 读齐再回（粘包坑）。
+                    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                    if let Some(h) = header_end {
+                        let cl = String::from_utf8_lossy(&raw[..h])
+                            .lines()
+                            .find_map(|l| {
+                                let l = l.to_ascii_lowercase();
+                                l.strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .flatten()
+                            .unwrap_or(0);
+                        if raw.len() >= h + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                served += 1;
+                let idx = served;
+                let resp = format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"成员{idx}意见：通过成员视角审查。\"}}}}]}}\n\ndata: [DONE]\n\n"
+                );
+                let body = resp.as_bytes();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(http.as_bytes());
+                let _ = s.write_all(body);
+            }
+            served
+        });
+        // 父会话 + 一轮历史（council 语境）。
+        let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
+            .expect("开 store");
+        let sid = store.create_session("council-e2e").expect("建会话").id;
+        store
+            .append_message(&sid, soxbot_core::session::model::Role::User, "评审背景：选 A。")
+            .expect("写历史");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let report = run_council_manual(&cfg, &paths, &sid, "选 A 还是 B", &cancel)
+            .expect("council 应成功");
+        assert!(report.contains("Council of 3"), "拼装头：{report}");
+        assert!(report.contains("correctness") && report.contains("simplicity"), "视角标注：{report}");
+        assert!(report.contains("成员1意见") && report.contains("成员3意见"), "成员正文回传：{report}");
+        let served = server.join().expect("mock 线程");
+        assert_eq!(served, 3, "三个成员请求都被服务");
         std::fs::remove_dir_all(&root).ok();
     }
 

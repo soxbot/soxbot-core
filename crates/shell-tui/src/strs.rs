@@ -465,6 +465,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Message another session (<session-id> <msg>; steers if busy, starts a run if idle)",
             ja: "別セッションへ送信（<session-id> <msg>；busy は差し挿し、idle は新規実行）",
         },
+        "/council" => Str {
+            zh: "召集 council：N 个顾问视角并行评审当前会话（<question>；需先 /advisor）",
+            en: "Convene a council: N advisor perspectives review this session in parallel (<question>; /advisor first)",
+            ja: "council 召集：N 個のアドバイザー視点で並行レビュー（<question>；先に /advisor）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

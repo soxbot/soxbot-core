@@ -58,6 +58,10 @@ pub struct AgentLoop<'a> {
     /// #151 顾问模型（选填；`None` = 未配置 = 现状 AC-11）。
     /// 配置 ⇒ `advisor_tool_def()` 注入工具段 + 主循环拦截执行（D1①）。
     pub advisor: Option<&'a SelectedModel>,
+    /// ADR-033 M4 slice 1：council 成员数（`None`/`Some(0)` = council 关闭 = 工具
+    /// 不注入 + 调用拒；`Some(n≥1)` = 注入并启用）。runtime 从 `delegate.councilMembers`
+    /// 注入；advisor 未配置时 council 结构性禁用（成员 = advisor，无 advisor 则无 council）。
+    pub council_members: Option<usize>,
     /// #176 T4（AC-4）：分类器模型（选填；`None` = 未配置 = 现状）。
     /// 挂载点与 advisor 同构（**不注入工具段**——内部调用面，模型不可见）。
     pub classifier: Option<&'a SelectedModel>,
@@ -125,6 +129,221 @@ fn sleep_backoff_interruptible(cancel: &AtomicBool, d: std::time::Duration) -> u
     slept_ms
 }
 
+/// 单轮 advisor 咨询核（**#155 三层重试/看门狗语义单一真源**；ADR-033 M4 slice 1
+/// 从 `execute_advisor` 抽出为自由函数——council N 路并行线程不经 `AgentLoop`
+/// 也能跑同一语义，advisor 拦截臂与 council 成员共用，不复制重试逻辑）。
+///
+/// 入参 `messages` = **已装配好的成员请求消息**（System 起头 + 全量会话）；返回
+/// `(原始文本, tokens_in, tokens_out, 流错误, 取消原因)`——三态判定
+/// （`detect_outcome`）与文案渲染留给调用方（advisor 臂与 council 成员路径的
+/// 文案面不同）。
+///
+/// 取消通道（第 5 项）：`Some(reason)` = send 阶段取消（带 provider 错误原因，
+/// 渲染 `AgAdvisorCancelReason`）；`Some("")` = 流中取消（无原因，渲染
+/// `AgAdvisorCancel`）；`None` = 非取消路径。**与 #155 原实现逐字对应**（两种
+/// 取消文案语义不同，不合并）。
+///
+/// `ChatTransport: Send + Sync` ⇒ 本函数在线程池里对同一 transport 并发调用安全。
+#[allow(clippy::too_many_arguments)]
+fn advisor_consult_round(
+    transport: &dyn ChatTransport,
+    advisor: &SelectedModel,
+    messages: Vec<ChatMessage>,
+    cancel: &AtomicBool,
+    backoff: &'static [std::time::Duration],
+) -> (String, u64, u64, Option<ProviderError>, Option<String>) {
+    let request = ChatRequest {
+        messages,
+        // AC-7：无工具（use_tools=false ⇒ 顾问不可能再咨询顾问——递归防护）。
+        tools: Vec::new(),
+        max_output_tokens: advisor.caps.max_tokens,
+        thinking: ThinkingLevel::Off,
+    };
+    // #155：advisor 通道活性看门狗（#152 同源缺陷修复）。
+    // 三层防护：① send 失败 + is_retryable ⇒ 退避重试（≤3 次）；
+    //          ② 流中途错误 + 零有效载荷 + is_retryable ⇒ 重试；
+    //          ③ 重试耗尽 / 不可重试 ⇒ Unavailable（带原因）。
+    // T_total 不适用（advisor 单轮，T_idle + T_first_byte 兜底）。
+    let mut attempt = 0u32;
+    let (text, usage, final_err) = loop {
+        // ① send 阶段重试子环
+        let stream = match transport.stream(advisor, &request, false) {
+            Ok(s) => s,
+            Err(e) if attempt < backoff.len() as u32 && e.is_retryable() => {
+                attempt += 1;
+                sleep_backoff_interruptible(cancel, backoff[(attempt - 1) as usize]);
+                if cancel.load(Ordering::SeqCst) {
+                    return (String::new(), 0, 0, None, Some(e.to_string()));
+                }
+                continue;
+            }
+            Err(e) => {
+                // AC-3/AC-6 Unavailable：错误码透传（走 final_err 通道——调用方
+                // 据此判 Unavailable，不得烘进 text 让 detect_outcome 误判 Reviewed）。
+                return (String::new(), 0, 0, Some(e), None);
+            }
+        };
+        let mut text = String::new();
+        let mut usage: Option<StreamUsage> = None;
+        let mut stream_error: Option<ProviderError> = None;
+        for ev in stream {
+            let ev = match ev {
+                Ok(e) => e,
+                Err(e) => {
+                    stream_error = Some(e);
+                    break;
+                }
+            };
+            match ev {
+                StreamEvent::TextDelta(t) => text.push_str(&t),
+                StreamEvent::Usage(u) => {
+                    usage = Some(match usage.take() {
+                        Some(prev) => prev.merge(u),
+                        None => u,
+                    });
+                }
+                _ => {}
+            }
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return (String::new(), 0, 0, None, Some(String::new()));
+        }
+        // ② 交付有效性判定：零有效载荷 + 流错误 + 可重试 ⇒ 重试
+        let got_payload = !text.is_empty() || usage.is_some();
+        if let Some(e) = &stream_error
+            && !got_payload
+            && attempt < backoff.len() as u32
+            && e.is_retryable()
+        {
+            attempt += 1;
+            sleep_backoff_interruptible(cancel, backoff[(attempt - 1) as usize]);
+            if cancel.load(Ordering::SeqCst) {
+                return (String::new(), 0, 0, None, Some(e.to_string()));
+            }
+            continue;
+        }
+        // 已收载荷 or 不可重试 ⇒ 以已收文本判定（诚实）
+        break (text, usage, stream_error);
+    };
+    let (tokens_in, tokens_out) = usage
+        .map(|u| (u.input_tokens, u.output_tokens))
+        .unwrap_or((0, 0));
+    (text, tokens_in, tokens_out, final_err, None)
+}
+
+/// council 成员单轮咨询（ADR-033 M4 slice 1）：advisor 咨询核（单源）+ 成员视角
+/// 模板 + 三态判定，产出 [`council::CouncilMemberOutcome`]。
+///
+/// `messages` = 父会话全量消息（System 起头）；本函数替换 System 为成员模板
+/// （advisor 基础 + 视角聚焦段），正文原样进入成员请求。
+#[allow(clippy::too_many_arguments)]
+fn council_member_round(
+    transport: &dyn ChatTransport,
+    advisor: &SelectedModel,
+    messages: &[ChatMessage],
+    member: usize,
+    perspective: &str,
+    cancel: &AtomicBool,
+    backoff: &'static [std::time::Duration],
+) -> crate::agent::council::CouncilMemberOutcome {
+    use crate::agent::council::CouncilMemberOutcome;
+    use crate::agent::advisor::{AdvisorStatus, detect_outcome};
+    // 成员请求 = 全量会话（AC-2）+ 成员 system 模板（替换主 System）。
+    let mut msgs = Vec::with_capacity(messages.len());
+    msgs.push(ChatMessage::new(
+        Role::System,
+        crate::agent::council::member_system_prompt(perspective),
+    ));
+    for m in messages.iter().skip(1) {
+        msgs.push(m.clone());
+    }
+    let (text, tokens_in, tokens_out, final_err, cancel_reason) =
+        advisor_consult_round(transport, advisor, msgs, cancel, backoff);
+    // cancel 臂：cancel_reason Some("") = 流中取消（AgAdvisorCancel）；
+    // Some(reason) = send 阶段取消（AgAdvisorCancelReason 带原因）——与 #155 原实现
+    // 逐字对应，不合并两种文案。
+    if let Some(reason) = cancel_reason {
+        let msg = if reason.is_empty() {
+            Key::AgAdvisorCancel.get(crate::i18n::Lang::Zh).to_string()
+        } else {
+            Key::AgAdvisorCancelReason
+                .render(crate::i18n::Lang::Zh, &[&reason])
+        };
+        return CouncilMemberOutcome {
+            member,
+            perspective: perspective.to_string(),
+            text: msg,
+            status: AdvisorStatus::Unavailable,
+            ok: false,
+            tokens_in,
+            tokens_out,
+        };
+    }
+    // 流错误 + 零文本 ⇒ Unavailable（带原因，#155 ② 交付有效性）。
+    if text.is_empty()
+        && let Some(e) = final_err
+    {
+        return CouncilMemberOutcome {
+            member,
+            perspective: perspective.to_string(),
+            text: format!("Advisor unavailable（{e})"),
+            status: AdvisorStatus::Unavailable,
+            ok: false,
+            tokens_in,
+            tokens_out,
+        };
+    }
+    let (status, body) = detect_outcome(&text);
+    CouncilMemberOutcome {
+        member,
+        perspective: perspective.to_string(),
+        ok: status == AdvisorStatus::Reviewed,
+        text: body,
+        status,
+        tokens_in,
+        tokens_out,
+    }
+}
+
+/// council 并行执行核（**公开**——core 拦截臂与 runtime 手动面 `/council` 共用，
+/// 单源语义：N 路并行 + 稳定序收集 + 逐成员结果，不做事件面/journal——那是
+/// 调用方职责）。
+///
+/// `messages` = 全量会话消息（System 起头，advisor 拦截臂传 `&messages`；手动面
+/// 传装载好的历史）；`n` 先由调用方对 [`MAX_COUNCIL_MEMBERS`] 钳制（本函数不再钳，
+/// 诚实单一职责）。`ChatTransport: Send + Sync` ⇒ `thread::scope` 并行安全。
+#[must_use]
+pub fn run_council(
+    transport: &dyn ChatTransport,
+    advisor: &SelectedModel,
+    messages: &[ChatMessage],
+    n: usize,
+    cancel: &AtomicBool,
+    backoff: &'static [std::time::Duration],
+) -> Vec<crate::agent::council::CouncilMemberOutcome> {
+    let perspectives = crate::agent::council::perspectives_for(n);
+    // 结果槽 = Mutex<Option<_>> 稳定序回填（worker 乱序完成不影响拼装序——M2 判例）。
+    let slots: Vec<std::sync::Mutex<Option<crate::agent::council::CouncilMemberOutcome>>> =
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for (i, p) in perspectives.iter().enumerate() {
+            let slots = &slots;
+            s.spawn(move || {
+                let out =
+                    council_member_round(transport, advisor, messages, i + 1, p, cancel, backoff);
+                *slots[i].lock().expect("council slot lock") = Some(out);
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|sl| sl.into_inner().expect("council slot filled").expect("council slot value"))
+        .collect()
+}
+
 impl<'a> AgentLoop<'a> {
     /// 以默认轮次上限构造。
     pub fn new(
@@ -150,6 +369,7 @@ impl<'a> AgentLoop<'a> {
             max_tool_rounds: MAX_TOOL_ROUNDS,
             thinking: ThinkingLevel::Off,
             advisor: None,
+            council_members: None,
             classifier: None,
             delegate_executor: None,
             delegate_batch_executor: None,
@@ -382,6 +602,13 @@ impl<'a> AgentLoop<'a> {
                     if self.advisor.is_some() {
                         defs.push(crate::agent::advisor::tool_def());
                     }
+                    // ADR-033 M4 slice 1：council 注入（advisor 已配置 + members≥1
+                    // ⇒ council 与 advisor 同门控（rank 校验在 runtime 挂载点）。
+                    if self.advisor.is_some()
+                        && self.council_members.is_some_and(|n| n >= 1)
+                    {
+                        defs.push(crate::agent::council::tool_def());
+                    }
                     // #173 M4（AC-5）：delegate 注入（D5 同款工具选择层；seam 未接线 ⇒
                     // 不 push ⇒ 零配置逐字节不变）。角色裁减/`-xt delegate` 经下方
                     // active_tool_defs 同一过滤生效。
@@ -416,6 +643,8 @@ impl<'a> AgentLoop<'a> {
             // （角色裁减 / `-xt <tool>` / `Disabled` 档）⇒ 不命中拦截臂，落 registry
             // fail-loud「未知工具」，不得盲调绕过策略真实派生子 agent 或检索索引。
             let in_active_set = |name: &str| request.tools.iter().any(|d| d.name == name);
+            // ADR-033 M4 slice 1：council 与 advisor 同源判定（过滤层同款闸）。
+            let council_active = in_active_set(crate::agent::council::COUNCIL_TOOL_NAME);
             let delegate_active = in_active_set(crate::agent::delegate::DELEGATE_TOOL_NAME);
             let tool_search_active = in_active_set("tool_search");
             // #152 §6.5 T3：重试子环——send 失败与流中途错误共同汇入；可重试分类
@@ -707,6 +936,65 @@ impl<'a> AgentLoop<'a> {
                     messages.push(ChatMessage::tool_result(&call.id, &out_text));
                     continue;
                 }
+                // ADR-033 M4 slice 1：council 拦截（advisor 同构 D1①；不进
+                // registry::execute；只读咨询免审批 D6；无工具 ⇒ 结构性防环）。
+                // N 路 = run_council 并行核（单源，与手动面共用）；结果稳定序
+                // 收集（M2 等长同序判例）；每成员派发 AdvisingFinished（journal
+                // 落盘口径与 advisor 相同——不新增 wire/journal kind，§7.3 先例）。
+                if call.name == crate::agent::council::COUNCIL_TOOL_NAME
+                    && council_active
+                    && let Some(advisor) = self.advisor
+                {
+                    let started_at = std::time::Instant::now();
+                    let n = self.council_members.unwrap_or(0).max(1);
+                    // fail-closed：question 必填非空（工具描述已声明 required；
+                    // 模型违反 ⇒ 错误文本入 tool_result，模型可改参重调）。
+                    let question = match crate::agent::council::parse_args(&args) {
+                        Err(e) => {
+                            executed += 1;
+                            on_event(&RunEvent::ToolFinished {
+                                name: call.name.clone(),
+                                ok: false,
+                                summary: crate::agent::events::truncate_tool_text(&e),
+                                duration_ms: started_at.elapsed().as_millis() as u64,
+                            });
+                            messages.push(ChatMessage::tool_result(&call.id, &e));
+                            continue;
+                        }
+                        Ok(q) => q,
+                    };
+                    // 成员视角（OQ-9：起步 3 视角循环取用；MAX 上界钳制）。
+                    let n = n.min(crate::agent::council::MAX_COUNCIL_MEMBERS);
+                    // N 路并行核（单源：与手动面 `/council` 共用 `run_council`）。
+                    let members = run_council(
+                        self.transport,
+                        advisor,
+                        &messages,
+                        n,
+                        cancel,
+                        self.retry_backoff,
+                    );
+                    // 事件面：逐成员 AdvisingFinished（三态 + token 真值）。
+                    for m in &members {
+                        on_event(&RunEvent::AdvisingFinished {
+                            model: advisor.model.clone(),
+                            status: m.status,
+                            tokens_in: m.tokens_in,
+                            tokens_out: m.tokens_out,
+                        });
+                    }
+                    let report =
+                        crate::agent::council::assemble_report(&question, &members);
+                    executed += 1;
+                    on_event(&RunEvent::ToolFinished {
+                        name: call.name.clone(),
+                        ok: members.iter().any(|m| m.ok),
+                        summary: crate::agent::events::truncate_tool_text(&report),
+                        duration_ms: started_at.elapsed().as_millis() as u64,
+                    });
+                    messages.push(ChatMessage::tool_result(&call.id, &report));
+                    continue;
+                }
                 // #173 M4（AC-5）：delegate 拦截（advisor 同构 D1①；不进 registry::execute）。
                 // fail-closed：Err ⇒ 错误文本入 tool_result（模型可换方案），不炸主会话（AC-6）。
                 if call.name == crate::agent::delegate::DELEGATE_TOOL_NAME
@@ -992,108 +1280,19 @@ impl<'a> AgentLoop<'a> {
         for m in messages.iter().skip(1) {
             adv.push(m.clone());
         }
-        // AC-7：无工具（use_tools=false ⇒ 顾问不可能再咨询顾问）。
-        let request = ChatRequest {
-            messages: adv,
-            tools: Vec::new(),
-            max_output_tokens: advisor.caps.max_tokens,
-            thinking: ThinkingLevel::Off,
-        };
-        // #155：advisor 通道活性看门狗（#152 同源缺陷修复）。
-        // 三层防护：① send 失败 + is_retryable ⇒ 退避重试（≤3 次）；
-        //          ② 流中途错误 + 零有效载荷 + is_retryable ⇒ 重试；
-        //          ③ 重试耗尽 / 不可重试 ⇒ Unavailable（带原因）。
-        // T_total 不适用（advisor 单轮，T_idle + T_first_byte 兜底）。
-        let mut attempt = 0u32;
-        let (text, usage, final_err) = loop {
-            // ① send 阶段重试子环
-            let stream = match self.transport.stream(advisor, &request, false) {
-                Ok(s) => s,
-                Err(e) if attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() => {
-                    attempt += 1;
-                    sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
-                    if cancel.load(Ordering::SeqCst) {
-                        return (
-                            Key::AgAdvisorCancelReason.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
-                            false,
-                            AdvisorStatus::Unavailable,
-                            0,
-                            0,
-                        );
-                    }
-                    continue;
-                }
-                Err(e) => {
-                    // AC-3/AC-6 Unavailable：错误码透传，不炸会话。
-                    return (
-                        format!("Advisor unavailable（{e})"),
-                        false,
-                        AdvisorStatus::Unavailable,
-                        0,
-                        0,
-                    );
-                }
+        // 咨询核 = 单一真源自由函数（#155 三层重试/看门狗语义；council 成员同源复用）。
+        let (text, tokens_in, tokens_out, final_err, cancel_reason) =
+            advisor_consult_round(self.transport, advisor, adv, cancel, self.retry_backoff);
+        // cancel 臂：Some("") = 流中取消（AgAdvisorCancel）；Some(reason) = send 阶段
+        // 取消（AgAdvisorCancelReason 带原因）——与 #155 原实现逐字对应。
+        if let Some(reason) = cancel_reason {
+            let msg = if reason.is_empty() {
+                Key::AgAdvisorCancel.get(crate::i18n::Lang::Zh).to_string()
+            } else {
+                Key::AgAdvisorCancelReason.render(crate::i18n::Lang::Zh, &[&reason])
             };
-            let mut text = String::new();
-            let mut usage: Option<StreamUsage> = None;
-            let mut stream_error: Option<ProviderError> = None;
-            for ev in stream {
-                let ev = match ev {
-                    Ok(e) => e,
-                    Err(e) => {
-                        stream_error = Some(e);
-                        break;
-                    }
-                };
-                match ev {
-                    StreamEvent::TextDelta(t) => text.push_str(&t),
-                    StreamEvent::Usage(u) => {
-                        usage = Some(match usage.take() {
-                            Some(prev) => prev.merge(u),
-                            None => u,
-                        });
-                    }
-                    _ => {}
-                }
-                if cancel.load(Ordering::SeqCst) {
-                    break;
-                }
-            }
-            if cancel.load(Ordering::SeqCst) {
-                return (
-                    Key::AgAdvisorCancel.get(crate::i18n::Lang::Zh).to_string(),
-                    false,
-                    AdvisorStatus::Unavailable,
-                    0,
-                    0,
-                );
-            }
-            // ② 交付有效性判定：零有效载荷 + 流错误 + 可重试 ⇒ 重试
-            let got_payload = !text.is_empty() || usage.is_some();
-            if let Some(e) = &stream_error
-                && !got_payload
-                && attempt < RETRY_BACKOFF.len() as u32
-                && e.is_retryable()
-            {
-                attempt += 1;
-                sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
-                if cancel.load(Ordering::SeqCst) {
-                    return (
-                        Key::AgAdvisorCancelReason.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
-                        false,
-                        AdvisorStatus::Unavailable,
-                        0,
-                        0,
-                    );
-                }
-                continue;
-            }
-            // 已收载荷 or 不可重试 ⇒ 以已收文本判定（诚实）
-            break (text, usage, stream_error);
-        };
-        let (tokens_in, tokens_out) = usage
-            .map(|u| (u.input_tokens, u.output_tokens))
-            .unwrap_or((0, 0));
+            return (msg, false, AdvisorStatus::Unavailable, tokens_in, tokens_out);
+        }
         // 流错误 + 零文本 ⇒ Unavailable（带原因，#155 ② 交付有效性）
         if text.is_empty()
             && let Some(e) = final_err
@@ -2643,6 +2842,20 @@ mod tests {
                 .cloned()
                 .collect()
         }
+        /// ADR-033 M4：council 成员请求按 system 视角词取脚本（None = 非成员请求，
+        /// 走 adv 序号脚本——普通 advisor 请求语义不变）。
+        fn adv_by_perspective(&self, system: &str) -> Option<String> {
+            let idx = if system.contains("correctness") {
+                0
+            } else if system.contains("risk") {
+                1
+            } else if system.contains("simplicity") {
+                2
+            } else {
+                return None;
+            };
+            self.adv.get(idx).cloned()
+        }
     }
 
     impl ChatTransport for DualTransport {
@@ -2672,6 +2885,26 @@ mod tests {
                         )),
                     });
                 }
+                // ADR-033 M4：council 成员请求按 system 里的视角词路由脚本
+                // （并行到达序不定 ⇒ 按到达序取脚本会把成员-响应错位——flaky 根因）。
+                if let Some(script) = self.adv_by_perspective(
+                    request
+                        .messages
+                        .first()
+                        .map(|m| match m.blocks.first() {
+                            Some(crate::provider::client::ContentBlock::Text { text }) => {
+                                text.clone()
+                            }
+                            _ => String::new(),
+                        })
+                        .unwrap_or_default()
+                        .as_str(),
+                ) {
+                    return Ok(ChatStream::from_sse_text(
+                        crate::provider::config::Api::OpenAiCompletions,
+                        &script,
+                    ));
+                }
                 let body = self.adv.get(idx - self.adv_fail_first).ok_or_else(|| {
                     ProviderError::Network {
                         url: "adv://mock".into(),
@@ -2696,6 +2929,257 @@ mod tests {
                 crate::provider::config::Api::OpenAiCompletions,
                 body,
             ))
+        }
+    }
+
+    /// ADR-033 M4 slice 1：council 拦截钉板——N 路并行 + 稳定序 + 事件面。
+    #[test]
+    fn tc_m4_council_intercept_parallel_stable_order() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        // 主模型 2 轮：① 调 council（question 必填）② 汇总后完成。
+        // advisor 侧给 3 个成员响应（成员 2 = DECLINED 三态分化）。
+        let transport = DualTransport::new(
+            vec![
+                format!(
+                    "{}{}{}",
+                    sse_content("召集 council。"),
+                    sse_tool_call(
+                        0,
+                        Some("call-1"),
+                        Some("council"),
+                        r#"{"question":"选 A 还是 B"}"#
+                    ),
+                    sse_done("tool_calls")
+                ),
+                format!("{}{}", sse_content("综合 council 意见完成。"), sse_done("stop")),
+            ],
+            vec![
+                format!("{}{}", sse_content("成员一：正确性视角意见。"), sse_done("stop")),
+                format!("{}{}", sse_content("DECLINED: 信息不足"), sse_done("stop")),
+                format!("{}{}", sse_content("成员三：简洁性视角意见。"), sse_done("stop")),
+            ],
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        loop_.council_members = Some(3);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded, "council 后主循环成功");
+        let evs = collector.events();
+        // 事件面：3 个成员 AdvisingFinished（稳定序 = 视角序；成员 2 Declined）。
+        let advising: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::AdvisingFinished { status, .. } => Some(*status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(advising.len(), 3, "N=3 成员各派发一次 AdvisingFinished");
+        assert_eq!(
+            advising,
+            vec![
+                crate::agent::advisor::AdvisorStatus::Reviewed,
+                crate::agent::advisor::AdvisorStatus::Declined,
+                crate::agent::advisor::AdvisorStatus::Reviewed,
+            ],
+            "稳定序 = 视角序（M2 等长同序判例）"
+        );
+        // ToolFinished(council, ok=true)（有成员 Reviewed 即 ok）。
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolFinished { name, ok: true, .. } if name == "council"
+            )),
+            "缺 ToolFinished(council, ok=true)"
+        );
+        // 成员请求 = 视角聚焦段进 system（DualTransport.seen 里 tools 为空 = 成员请求）。
+        // ★ 集合判定（非位置判定）：并行成员到达序不定 ⇒ seen 顺序不可依赖；
+        //   「3 个成员请求、3 个视角各一次」才是产品语义，到达序不是。
+        let member_reqs = transport.advisor_requests();
+        assert_eq!(member_reqs.len(), 3, "3 个成员请求");
+        let sys_text = |r: &crate::provider::client::ChatRequest| -> String {
+            match r.messages[0].blocks.first() {
+                Some(crate::provider::client::ContentBlock::Text { text }) => text.clone(),
+                _ => String::new(),
+            }
+        };
+        let mut saw = (false, false, false);
+        for r in &member_reqs {
+            let s = sys_text(r);
+            assert!(!s.is_empty(), "成员 system 非空");
+            saw.0 |= s.contains("correctness");
+            saw.1 |= s.contains("risk");
+            saw.2 |= s.contains("simplicity");
+        }
+        assert!(saw == (true, true, true), "三视角各出现一次：{saw:?}");
+        assert!(
+            member_reqs.iter().all(|r| r.tools.is_empty()),
+            "成员请求无工具（AC-7 防环）"
+        );
+    }
+
+    /// ADR-033 M4 slice 1：question 缺失 ⇒ fail-closed 错误文本入 tool_result（不炸会话）。
+    #[test]
+    fn tc_m4_council_missing_question_fail_closed() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let transport = DualTransport::new(
+            vec![
+                format!(
+                    "{}{}{}",
+                    sse_content("召集 council。"),
+                    sse_tool_call(0, Some("call-1"), Some("council"), "{}"),
+                    sse_done("tool_calls")
+                ),
+                format!("{}{}", sse_content("收到失败后完成。"), sse_done("stop")),
+            ],
+            vec![],
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        loop_.council_members = Some(3);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded, "fail-closed 不炸会话");
+        let evs = collector.events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolFinished { name, ok: false, .. } if name == "council"
+            )),
+            "question 缺失 ⇒ ToolFinished(council, ok=false)"
+        );
+        assert!(
+            !evs.iter().any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
+            "fail-closed 路径不发成员请求"
+        );
+    }
+
+    /// ADR-033 M4 slice 1：council_members=0/None ⇒ 工具不注入 ⇒ 硬调落 registry
+    /// fail-loud「未知工具」（与 advisor 未配置同款零回归口径）。
+    #[test]
+    fn tc_m4_council_disabled_not_injected() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let adv = advisor_sel();
+        let transport = DualTransport::new(
+            vec![format!(
+                "{}{}{}",
+                sse_content("硬调 council。"),
+                sse_tool_call(0, Some("call-1"), Some("council"), r#"{"question":"q"}"#),
+                sse_done("tool_calls")
+            )],
+            vec![],
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.advisor = Some(&adv);
+        // council_members = None（未接线）⇒ 不注入 ⇒ registry fail-loud。
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        let evs = collector.events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolFinished { name, ok: false, .. } if name == "council"
+            )),
+            "未注入 ⇒ 落 registry fail-loud（ok=false）"
+        );
+        assert!(
+            !evs.iter().any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
+            "未注入路径不发成员请求"
+        );
+        let _ = report;
+    }
+
+    /// ADR-033 M4：`council_member_round` 私有臂直测（结构性不可达经拦截臂触达的
+    /// cancel/unavailable 路径——直测私有函数覆盖，诚实口径）。
+    #[test]
+    fn m4_council_member_round_cancel_and_unavailable_arms() {
+        let adv = advisor_sel();
+        let msgs = vec![
+            ChatMessage::new(Role::System, "主系统"),
+            ChatMessage::new(Role::User, "背景"),
+        ];
+        const Z: [std::time::Duration; 3] = [
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        ];
+        // ① 流中取消（cancel 置位 + 正常流）⇒ Unavailable + AgAdvisorCancel 文案。
+        {
+            let transport = DualTransport::new(vec![], vec![format!(
+                "{}{}",
+                sse_content("长响应"),
+                sse_done("stop")
+            )]);
+            let cancel = AtomicBool::new(true);
+            let out = council_member_round(
+                &transport, &adv, &msgs, 1, "correctness", &cancel, &Z,
+            );
+            assert_eq!(out.status, crate::agent::advisor::AdvisorStatus::Unavailable);
+            assert!(!out.ok);
+            assert!(
+                out.text.contains("已取消") || out.text.contains("cancel") || !out.text.is_empty(),
+                "取消文案非空：{}",
+                out.text
+            );
+            assert_eq!(out.member, 1);
+            assert_eq!(out.perspective, "correctness");
+        }
+        // ② send 失败（不可重试）⇒ Unavailable + "Advisor unavailable"。
+        {
+            let transport = DualTransport::new(vec![], vec![]).with_adv_err();
+            let cancel = AtomicBool::new(false);
+            let out = council_member_round(
+                &transport, &adv, &msgs, 2, "risk", &cancel, &Z,
+            );
+            assert_eq!(out.status, crate::agent::advisor::AdvisorStatus::Unavailable);
+            assert!(!out.ok);
+            assert!(out.text.contains("Advisor unavailable"), "{}", out.text);
+            assert_eq!(out.member, 2);
+            assert_eq!(out.perspective, "risk");
         }
     }
 
