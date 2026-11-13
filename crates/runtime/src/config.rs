@@ -159,6 +159,12 @@ pub struct DelegateConfig {
     /// `maxConcurrent`（council N 路 advisor 单轮共享该闸）。
     #[serde(default = "delegate_default_council_members")]
     pub council_members: u32,
+    /// **ADR-033 M4（D4 rolling，OQ-11/14 裁定）**：rolling 接力链棒数上限
+    /// （`delegate.chainMaxSteps`）。缺省 16；超限 ⇒ 启动即拒（fail-closed，
+    /// 不截链——诚实口径：直接不受理，不给跑一半才断）。每棒墙钟/token 预算
+    /// 沿用 `timeoutSecs`/`maxTokens` 独立起算（B 批 resume 现状，零新机制）。
+    #[serde(default = "delegate_default_chain_max_steps")]
+    pub chain_max_steps: u32,
 }
 
 /// **ADR-033 M3（D3 传送）**：`/tell` 跨会话插话的投递语义（Q1 业主裁定）。
@@ -191,8 +197,13 @@ impl Default for DelegateConfig {
             max_tokens: 0,
             intercom: IntercomConfig::default(),
             council_members: delegate_default_council_members(),
+            chain_max_steps: delegate_default_chain_max_steps(),
         }
     }
+}
+
+fn delegate_default_chain_max_steps() -> u32 {
+    16
 }
 
 fn delegate_default_max_subagents() -> u32 {
@@ -755,7 +766,7 @@ impl Config {
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
-            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("intercom","object")])},
+            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("intercom","object")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])}
         })
         .as_object()

@@ -470,6 +470,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Convene a council: N advisor perspectives review this session in parallel (<question>; /advisor first)",
             ja: "council 召集：N 個のアドバイザー視点で並行レビュー（<question>；先に /advisor）",
         },
+        "/chain" => Str {
+            zh: "rolling 接力链（<goal1> -> <goal2> -> ...；同一子代理逐棒续跑）",
+            en: "Rolling relay chain (<goal1> -> <goal2> -> ...; one subagent resumes step by step)",
+            ja: "rolling リレーチェーン（<goal1> -> <goal2> -> ...；同一サブエージェントが段階的に継続）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

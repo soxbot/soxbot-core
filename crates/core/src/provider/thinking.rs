@@ -250,7 +250,8 @@ mod tests {
     #[test]
     fn t126_all_levels_round_trip() {
         for name in THINKING_LEVELS {
-            let lvl = ThinkingLevel::parse(name).unwrap_or_else(|e| panic!("{name} 应可解析：{e}"));
+            let lvl = ThinkingLevel::parse(name)
+                .unwrap_or_else(|_| panic!("{name} 应可解析"));
             assert_eq!(lvl.as_str(), name, "wire 名必须与全集一致");
         }
         // 顺序 = 强度递增（pi `EXTENDED_THINKING_LEVELS` 同序）。

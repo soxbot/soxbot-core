@@ -219,6 +219,25 @@ mod tests {
         assert!(r.contains("Synthesize"));
     }
 
+    /// `Unavailable` 状态标签臂（advisor 网络不可达 ⇒ 三态透传进拼装报告）。
+    #[test]
+    fn assemble_report_unavailable_label() {
+        let members = vec![CouncilMemberOutcome {
+            member: 3,
+            perspective: "simplicity".into(),
+            text: "advisor unreachable".into(),
+            status: AdvisorStatus::Unavailable,
+            ok: false,
+            tokens_in: 0,
+            tokens_out: 0,
+        }];
+        let r = assemble_report("q", &members);
+        assert!(
+            r.contains("[member 3 | perspective: simplicity | unavailable]"),
+            "unavailable 标签：{r}"
+        );
+    }
+
     #[test]
     fn assemble_report_single_member() {
         let members = vec![CouncilMemberOutcome {

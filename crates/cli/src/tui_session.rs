@@ -526,6 +526,152 @@ fn start_council(
     Ok(())
 }
 
+/// **ADR-033 M4（D4 rolling，OQ-11/14/15）**：`/chain` 启动核——拆棒（[`parse_chain_steps`]）
+/// + 校验（棒数 ≥2 / busy / 超上限 fail-closed）后扔后台线程跑
+/// [`soxbot_runtime::run::run_delegate_chain`]，结果经 `done_tx` 回主循环轮询。
+/// 排队态与运行中两个路由臂共用（单源，同 `start_council` 纪律）。
+/// 返回 `Err(())` = 已在 sb 推完拒绝文案（调用方直接 `continue`）。
+#[allow(clippy::too_many_arguments)]
+fn start_chain(
+    args: &str,
+    config: &std::sync::Arc<Config>,
+    paths: &std::sync::Arc<RuntimePaths>,
+    workspace: &std::sync::Arc<std::path::Path>,
+    session_id: Option<String>,
+    approval_policy: soxbot_runtime::ApprovalPolicy,
+    skill_roots: soxbot_core::prompt::SkillRoots,
+    mcp: Option<std::sync::Arc<soxbot_core::mcp::McpPool>>,
+    on_ask: Option<PromptHook>,
+    overrides: soxbot_runtime::run::RunOverrides,
+    role: Option<String>,
+    already_running: bool,
+    registry: &std::sync::Arc<soxbot_runtime::subagent::SubagentRegistry>,
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+    cancel_out: &mut Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+        String,
+    )>,
+    done_tx: &std::sync::mpsc::Sender<Result<soxbot_runtime::run::ChainOutcome, String>>,
+) -> Result<(), ()> {
+    let steps = parse_chain_steps(args);
+    if steps.len() < 2 {
+        sb.push(soxbot_core::i18n::Key::TuiChainUsage.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    if already_running {
+        sb.push(soxbot_core::i18n::Key::TuiChainBusy.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    // 护栏（OQ-11）：棒数上限 fail-closed——启动即拒，不跑一半才断。
+    let cap = config.delegate.chain_max_steps;
+    if cap > 0 && steps.len() as u32 > cap {
+        sb.push(&soxbot_core::i18n::Key::TuiChainCap.render(
+            crate::tui_style::lang(),
+            &[&steps.len().to_string(), &cap.to_string()],
+        ));
+        return Err(());
+    }
+    // 会话语境：`/spawn` 同口径——无活跃会话照常受理（parent_session_id 空串，
+    // runtime 面本就合法；链目标是子代理自身的会话，不依赖父会话存在）。
+    let sid = session_id.unwrap_or_default();
+    // 注册制：整链一条 registry 条目（goal_head = 首棒摘要；`/send /wait /subagents`
+    // 按单子代理语义全程可见——接力是顺序的，同一 handle 贯穿）。
+    let goal_head = steps[0].lines().next().unwrap_or(&steps[0]).to_string();
+    let (sub_handle, inbox) = registry.register(role.clone(), goal_head.clone());
+    sb.push(&soxbot_core::i18n::Key::TuiChainStart.render(
+        crate::tui_style::lang(),
+        &[&steps.len().to_string(), &sub_handle, &goal_head],
+    ));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cfg = std::sync::Arc::clone(config);
+    let pth = std::sync::Arc::clone(paths);
+    let wks = std::sync::Arc::clone(workspace);
+    let done_t = done_tx.clone();
+    let cancel2 = Arc::clone(&cancel);
+    let steps_owned = steps.clone();
+    let handle = std::thread::spawn(move || {
+        let r = soxbot_runtime::run::run_delegate_chain(
+            &cfg, &pth, &wks, &steps_owned, role.as_deref(), &sid, approval_policy, &cancel2,
+            on_ask, &skill_roots, mcp.as_ref(), &overrides, Some(inbox), &mut |_| {},
+        );
+        let _ = done_t.send(r);
+    });
+    *cancel_out = Some((cancel, handle, sub_handle));
+    Ok(())
+}
+
+/// `/chain` 拆棒（纯函数，可测）：`->` 分隔，逐棒 trim；空棒 ⇒ `None`（fail-loud）。
+#[must_use]
+pub fn parse_chain_steps(args: &str) -> Vec<String> {
+    args.split("->")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// **ADR-033 M4（D4 rolling）**：chain done 回执渲染核（1.4b 轮询块单源；独立函数
+/// ⇒ 确定性单测覆盖，不依赖主循环空闲窗时序——spawn 测试记档的同款坑）。
+/// Ok ⇒ 逐棒 `[链 i/n]` 回显（失败文本如实透传，OQ-14）+ 汇总 + registry 迁移
+/// （链内失败 ⇒ Finished「chain-step-failed」；全绿 ⇒ Idle 可续）；
+/// Err ⇒ 取消文案（`cancelled` 臂）或原文回显 + registry Finished。
+fn chain_done_render(
+    res: Result<soxbot_runtime::run::ChainOutcome, String>,
+    done_handle: &str,
+    subagents: &soxbot_runtime::subagent::SubagentRegistry,
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+    lang: soxbot_core::i18n::Lang,
+) {
+    match res {
+        Ok(outcome) => {
+            let n = outcome.ran;
+            for (i, step) in outcome.steps.iter().enumerate() {
+                sb.push(&soxbot_core::i18n::Key::TuiChainStepDone.render(
+                    lang,
+                    &[&(i + 1).to_string(), &n.to_string(), &step.text],
+                ));
+            }
+            let skipped = outcome.failed.to_string();
+            sb.push(&soxbot_core::i18n::Key::TuiChainDone.render(
+                lang,
+                &[&(n - outcome.failed).to_string(), &skipped, &outcome.session_id],
+            ));
+            // registry 状态迁移：链内有失败 ⇒ Finished（如实终态）；
+            // 全绿 ⇒ Idle（可续——用户可 /send 继续追问该子会话）。
+            if outcome.failed > 0 {
+                subagents.transition(
+                    done_handle,
+                    soxbot_runtime::subagent::SubagentState::Finished,
+                    &outcome.session_id,
+                    "chain-step-failed",
+                );
+            } else {
+                subagents.transition(
+                    done_handle,
+                    soxbot_runtime::subagent::SubagentState::Idle,
+                    &outcome.session_id,
+                    "",
+                );
+            }
+        }
+        Err(e) => {
+            let cancelled = e.contains("cancelled");
+            sb.push(&if cancelled {
+                soxbot_core::i18n::Key::TuiChainCancel.get(lang).to_string()
+            } else {
+                format!("{e}\n")
+            });
+            subagents.transition(
+                done_handle,
+                soxbot_runtime::subagent::SubagentState::Finished,
+                "",
+                "cancelled",
+            );
+        }
+    }
+}
+
 /// **#149 P4a**：本轮提交的（文本，附件）二元组——排队与直发**共用同一形态**。
 type Pending = (String, Vec<String>);
 
@@ -3165,6 +3311,13 @@ pub fn run_tui(
     // ADR-033 M4（D4 council）：/council 手动面结果通道（与 spawn_done 同构；
     // 独立通道 ⇒ 两种 done 语义不混淆——spawn 是 RunOnceOutcome，council 是报告文本）。
     let (council_done_tx, council_done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let (chain_done_tx, chain_done_rx) =
+        std::sync::mpsc::channel::<Result<soxbot_runtime::run::ChainOutcome, String>>();
+    let mut chain_running: Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+        String,
+    )> = None;
     let mut council_running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
@@ -3575,6 +3728,28 @@ pub fn run_tui(
             }
             frame_dirty = true;
             council_running = None;
+        }
+        // 1.4b) chain 手动面结果轮询（ADR-033 M4 rolling）：非阻塞拉 chain_done_rx；
+        // Ok ⇒ 逐棒回显（[链 i/n] + 失败棒如实透传）+ 汇总 + registry 状态迁移
+        // （Idle 可续 / Finished 臂）；Err（整链取消）⇒ 回显取消文案 + registry 迁移
+        // Finished（cancelled）。与 spawn/council 轮询同口径。
+        if let Ok(res) = chain_done_rx.try_recv() {
+            let done_handle = chain_running
+                .as_ref()
+                .map(|(_, _, h)| h.clone())
+                .unwrap_or_default();
+            chain_done_render(
+                res,
+                &done_handle,
+                &subagents,
+                &mut sb,
+                crate::tui_style::lang(),
+            );
+            if fullscreen {
+                committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+            }
+            frame_dirty = true;
+            chain_running = None;
         }
         // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
         // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
@@ -4032,6 +4207,16 @@ pub fn run_tui(
                     }
                     council_running = None;
                     sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
+                } else if chain_running.is_some() {
+                    // ADR-033 M4（D4 rolling，OQ-11）：取消整链——置旗标（run_delegate_chain
+                    // 每棒起点检查 ⇒ 当前棒收尾后不再投下一棒，剩余棒丢弃 fail-closed）
+                    // + detach 线程；registry 状态迁移在 done 轮询 Err 臂统一收口
+                    //（Finished/cancelled——不在此处提前迁移，避免与回执竞态）。
+                    if let Some((c, _, _)) = chain_running.as_ref() {
+                        c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    chain_running = None;
+                    sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
                 } else if running.is_some() {
                     // #152 T4-A3：取消必须**当场脱离运行态**。`cancel` 旗标只能让运行线程在
                     // 轮界 / tool loop 退出；若线程正阻塞在 provider 读上（无 recv 超时），
@@ -4226,6 +4411,32 @@ pub fn run_tui(
                                     &mut sb,
                                     &mut council_running,
                                     &council_done_tx,
+                                );
+                            }
+                            // ADR-033 M4（D4 rolling，OQ-11）：/chain——运行中即时启动
+                            // （不排队，与 /spawn 运行中拒不同：链独立于主 run，与 council
+                            // 同级；busy 门控在 start_chain 内 fail-loud）。
+                            SA::Chain => {
+                                let _ = start_chain(
+                                    &args,
+                                    &config,
+                                    &paths,
+                                    &workspace,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    info.approval_policy,
+                                    skill_roots.clone(),
+                                    mcp.cloned(),
+                                    on_ask.clone(),
+                                    soxbot_runtime::run::RunOverrides {
+                                        sessions_dir: Some(sessions_dir.to_path_buf()),
+                                        ..Default::default()
+                                    },
+                                    None,
+                                    chain_running.is_some(),
+                                    &subagents,
+                                    &mut sb,
+                                    &mut chain_running,
+                                    &chain_done_tx,
                                 );
                             }
                             // #151：顾问配置面（运行中即时执行，不排队；同 /model）。
@@ -5426,6 +5637,32 @@ pub fn run_tui(
                                     &mut sb,
                                     &mut council_running,
                                     &council_done_tx,
+                                );
+                            }
+                            // ADR-033 M4（D4 rolling，OQ-11）：/chain <g1> -> <g2> -> ...——
+                            // 排队态同款启动核（与运行中臂共用 start_chain；结果经
+                            // chain_done_rx 回主循环逐棒回显）。整链一条 registry 条目。
+                            SA::Chain => {
+                                let _ = start_chain(
+                                    &args,
+                                    &config,
+                                    &paths,
+                                    &workspace,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    info.approval_policy,
+                                    skill_roots.clone(),
+                                    mcp.cloned(),
+                                    on_ask.clone(),
+                                    soxbot_runtime::run::RunOverrides {
+                                        sessions_dir: Some(sessions_dir.to_path_buf()),
+                                        ..Default::default()
+                                    },
+                                    None,
+                                    chain_running.is_some(),
+                                    &subagents,
+                                    &mut sb,
+                                    &mut chain_running,
+                                    &chain_done_tx,
                                 );
                             }
                         }
@@ -7779,6 +8016,89 @@ mod tests {
         assert!(res.is_err(), "advisor 未配置 ⇒ Err：{res:?}");
         handle.join().expect("线程正常退出");
     }
+
+    /// ADR-033 M4（D4 rolling）：`parse_chain_steps` 拆棒钉板——`->` 分隔 + trim +
+    /// 空棒过滤 + 单棒（<2）由 start_chain 用法臂拦。
+    #[test]
+    fn parse_chain_steps_basics() {
+        assert_eq!(
+            parse_chain_steps("摸底 -> 深挖 -> 收尾"),
+            vec!["摸底".to_string(), "深挖".to_string(), "收尾".to_string()]
+        );
+        assert_eq!(parse_chain_steps("  a  ->b"), vec!["a".to_string(), "b".to_string()]);
+        assert!(parse_chain_steps("   ").is_empty(), "空参 ⇒ 空棒表");
+        assert!(parse_chain_steps("a -> -> b").len() == 2, "空段被过滤（诚实口径：不生成空棒）");
+    }
+
+    /// ADR-033 M4（D4 rolling）：`start_chain` 拒绝臂钉板——空参 / busy / 超上限
+    /// 都 fail-loud 回显，不起线程不进通道；合法入参受理（真跑经 done 通道回）。
+    #[test]
+    fn start_chain_reject_arms() {
+        let (config, paths, workspace, _info, _deps_tmp) = deps();
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        let (done_tx, _done_rx) =
+            std::sync::mpsc::channel::<Result<soxbot_runtime::run::ChainOutcome, String>>();
+        let registry = Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
+        let mut running: Option<(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+            String,
+        )> = None;
+        let common = |sb: &mut soxbot_shell_tui::render::StreamBuffer,
+                      running: &mut Option<(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+            String,
+        )>,
+                      args: &str,
+                      busy: bool,
+                      steps_cap: u32| {
+            let cfg = std::sync::Arc::new({
+                let mut c = (*config).clone();
+                c.delegate.chain_max_steps = steps_cap;
+                c
+            });
+            start_chain(
+                args,
+                &cfg,
+                &paths,
+                &workspace,
+                Some("sess-1".into()),
+                soxbot_runtime::ApprovalPolicy::Deny,
+                soxbot_core::prompt::SkillRoots::default(),
+                None,
+                None,
+                soxbot_runtime::run::RunOverrides::default(),
+                None,
+                busy,
+                &registry,
+                sb,
+                running,
+                &done_tx,
+            )
+        };
+        // ① 空参（<2 棒）⇒ 用法文案。
+        assert!(common(&mut sb, &mut running, "只有一棒", false, 16).is_err());
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // ② busy ⇒ 拒。
+        assert!(common(&mut sb, &mut running, "a -> b", true, 16).is_err());
+        assert!(running.is_none(), "busy 拒绝路径不起线程");
+        // ③ 超上限 ⇒ fail-closed 拒（cap=2，3 棒）。
+        assert!(common(&mut sb, &mut running, "a -> b -> c", false, 2).is_err());
+        assert!(running.is_none(), "超限拒绝路径不起线程");
+        // ④ 合法入参 ⇒ 起线程 + registry 登记（真跑在子线程——models 死端口 ⇒
+        // 链不外抛，Err 文本经 done 通道回；此处只验证受理与登记）。
+        assert!(common(&mut sb, &mut running, "a -> b", false, 16).is_ok());
+        let (cancel, handle, sub_handle) = running.take().expect("受理即有线程句柄");
+        assert_eq!(sub_handle.len(), 6, "registry handle 6 位 hex");
+        assert_eq!(
+            registry.state_of(&sub_handle),
+            Some(soxbot_runtime::subagent::SubagentState::Running),
+            "注册即 Running"
+        );
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().expect("线程正常退出");
+    }
     #[test]
     fn slash_spawn_role_gate_and_usage_arms() {
         let (config, paths, workspace, info, _deps_tmp) = deps();
@@ -7947,6 +8267,181 @@ mod tests {
             "受理回显上屏（sb→doc→dump 渲染管道）"
         );
 
+    }
+
+    /// ADR-033 M4（D4 rolling）：`/chain` 确定性臂——用法缺参（<2 棒）、busy 拒、
+    /// 超上限拒、受理回显（⏵ rolling 接力启动 + handle）——全 fail-loud，
+    /// 不触主 runner；真跑与失败透传由 runtime e2e 覆盖。
+    #[test]
+    fn slash_chain_deterministic_arms() {
+        let (config0, paths, workspace, info, _deps_tmp) = deps();
+        // 链线程走快失败路径：defaultProvider 指向不存在的 provider ⇒ 每棒模型解析
+        // 秒回 Err（OQ-14 透传，不外抛）——done 轮询 Err 臂（取消文案）同步覆盖。
+        let mut c = (*config0).clone();
+        c.default_provider = "no-such-provider".into();
+        let config = Arc::new(c);
+        let ws = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
+        let runner_touched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let touched2 = Arc::clone(&runner_touched);
+        let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _oe, _ask| {
+            touched2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let mut keys: Vec<Key> = Vec::new();
+        // ① 用法臂：单棒（<2）。
+        keys.extend(text_keys("/chain 只有一步"));
+        keys.push(Key::Enter);
+        // ② 超上限拒（确定性——cap 语义 fail-closed，先于任何链启动）。
+        let long = (0..17).map(|i| format!("s{i}")).collect::<Vec<_>>().join(" -> ");
+        keys.extend(text_keys(&format!("/chain {long}")));
+        keys.push(Key::Enter);
+        // ③ 受理臂：合法两棒（坏 provider ⇒ 每棒模型解析秒败，链内 Err 透传，
+        // 不外抛不挂死）。6 枚 no-op（< IDLE_EXIT.frames=8，不触发空闲退出）——
+        // 链线程快失败（坏 provider 毫秒级）⇒ done 回执在窗内被 1.4b 轮询消费，
+        // 逐棒回显 + 汇总 + registry 迁移全走真实管道。
+        keys.extend(text_keys("/chain 摸底 -> 收尾"));
+        keys.push(Key::Enter);
+        keys.extend(text_keys("/quit"));
+        keys.push(Key::Enter);
+        let mut backend = MockBackend::new(keys, true);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            Arc::clone(&runner),
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            skill_roots,
+            None,
+        None,
+            );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("用法：/chain"),
+            "单棒 ⇒ 用法 fail-loud"
+        );
+        assert!(
+            backend.frames_contain("链棒数超上限"),
+            "17 棒 > cap 16 ⇒ fail-closed"
+        );
+        assert!(
+            backend.frames_contain("⏵ rolling 接力启动"),
+            "受理回显上屏"
+        );
+        // done 回执的渲染核由 chain_done_render 确定性单测覆盖（不依赖主循环空闲窗
+        // 时序——spawn 全环断言同款坑，见 fastlane 记档）。
+        assert!(
+            !runner_touched.load(std::sync::atomic::Ordering::SeqCst),
+            "不触主 runner"
+        );
+    }
+
+    /// ADR-033 M4（D4 rolling）：`chain_done_render` 回执渲染核单测——Ok 臂
+    /// （逐棒回显 + 汇总 + registry 迁移：failed>0 ⇒ Finished / 全绿 ⇒ Idle）
+    /// 与 Err 臂（取消文案 / 原文回显 + Finished）全驱。
+    #[test]
+    fn chain_done_render_arms() {
+        let reg = Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
+        let (h, _) = reg.register(None, "g".into());
+        // ① Ok 全绿 ⇒ Idle。
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        chain_done_render(
+            Ok(soxbot_runtime::run::ChainOutcome {
+                session_id: "sess-1".into(),
+                ran: 2,
+                failed: 0,
+                steps: vec![
+                    soxbot_runtime::run::ChainStepOutcome { ok: true, text: "棒1".into() },
+                    soxbot_runtime::run::ChainStepOutcome { ok: true, text: "棒2".into() },
+                ],
+            }),
+            &h,
+            &reg,
+            &mut sb,
+            soxbot_core::i18n::Lang::Zh,
+        );
+        let dump = sb.text();
+        assert!(dump.contains("[链 1/2]"), "逐棒回显：{dump}");
+        assert!(dump.contains("rolling 接力完成"), "汇总：{dump}");
+        assert_eq!(
+            reg.state_of(&h),
+            Some(soxbot_runtime::subagent::SubagentState::Idle),
+            "全绿 ⇒ Idle 可续"
+        );
+        // ② Ok 带失败 ⇒ Finished（chain-step-failed）。
+        let (h2, _) = reg.register(None, "g2".into());
+        let mut sb2 = soxbot_shell_tui::render::StreamBuffer::new();
+        chain_done_render(
+            Ok(soxbot_runtime::run::ChainOutcome {
+                session_id: "sess-2".into(),
+                ran: 2,
+                failed: 1,
+                steps: vec![
+                    soxbot_runtime::run::ChainStepOutcome { ok: false, text: "失败原因".into() },
+                    soxbot_runtime::run::ChainStepOutcome { ok: true, text: "棒2".into() },
+                ],
+            }),
+            &h2,
+            &reg,
+            &mut sb2,
+            soxbot_core::i18n::Lang::Zh,
+        );
+        let dump2 = sb2.text();
+        assert!(dump2.contains("失败原因"), "失败文本如实透传：{dump2}");
+        assert_eq!(
+            reg.state_of(&h2),
+            Some(soxbot_runtime::subagent::SubagentState::Finished),
+            "链内失败 ⇒ Finished"
+        );
+        // ③ Err 取消臂 ⇒ 取消文案 + Finished。
+        let (h3, _) = reg.register(None, "g3".into());
+        let mut sb3 = soxbot_shell_tui::render::StreamBuffer::new();
+        chain_done_render(
+            Err("chain: cancelled".into()),
+            &h3,
+            &reg,
+            &mut sb3,
+            soxbot_core::i18n::Lang::Zh,
+        );
+        let dump3 = sb3.text();
+        assert!(dump3.contains("rolling 接力已取消"), "取消文案：{dump3}");
+        assert_eq!(
+            reg.state_of(&h3),
+            Some(soxbot_runtime::subagent::SubagentState::Finished),
+            "取消 ⇒ Finished"
+        );
+        // ④ Err 非 cancelled ⇒ 原文回显。
+        let (h4, _) = reg.register(None, "g4".into());
+        let mut sb4 = soxbot_shell_tui::render::StreamBuffer::new();
+        chain_done_render(
+            Err("其它错误".into()),
+            &h4,
+            &reg,
+            &mut sb4,
+            soxbot_core::i18n::Lang::Zh,
+        );
+        let dump4 = sb4.text();
+        assert!(dump4.contains("其它错误"), "Err 原文回显：{dump4}");
+        assert_eq!(
+            reg.state_of(&h4),
+            Some(soxbot_runtime::subagent::SubagentState::Finished),
+        );
     }
 
     /// ADR-033 D2（B 批次）：`/send`/`/wait`/`/subagents` 确定性臂——用法缺参、

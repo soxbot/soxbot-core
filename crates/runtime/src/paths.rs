@@ -182,6 +182,11 @@ mod tests {
         assert!(p.root().is_dir());
         // 幂等：再调一次不失败。
         p.ensure_root().expect("幂等");
+        // Err 臂：根路径是既有**文件** ⇒ create_dir_all 失败 ⇒ RuntimeError::Io。
+        let file_path = dir.path().join("a-file");
+        std::fs::write(&file_path, "x").expect("写文件");
+        let p2 = RuntimePaths::from_root(&file_path);
+        assert!(p2.ensure_root().is_err(), "文件占位根必失败");
     }
 
     #[test]

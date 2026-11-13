@@ -414,6 +414,14 @@ pub fn wrap_stream_push(
 mod tests {
     use super::*;
 
+    /// combine_sgr 三臂（dead_code 工具面：空 bg / 空 fg / 双全）。
+    #[test]
+    fn combine_sgr_three_arms() {
+        assert_eq!(combine_sgr("31", ""), "31", "空 bg ⇒ fg");
+        assert_eq!(combine_sgr("", "44"), "44", "空 fg ⇒ bg");
+        assert_eq!(combine_sgr("31", "44"), "31;44", "双全 ⇒ fg;bg");
+    }
+
     /// #112-P5a 快照：五角色 SGR（truecolor pi 配色 + 16 色遗留档）+ badge + 降级纯文本
     ///（单测试函数串行——全局开关/模式防并行互踩；降级断言在前、启用快照在中、还原在后）。
     #[test]

@@ -577,6 +577,7 @@ fn cmd_run_print(
         // ADR-033 M2：CLI 主面恒 false（缺省 ⇒ 现状字节级不变；派生链经 clone 后置 true）。
         skip_recover: false,
         steer_inbox: None, // CLI 主面：无 /send 排水口（TUI 派生链专属）
+        origin_label: None, // CLI 主面 origin 如实为 spawn/send 语义；chain 标签由 /chain 入口自带
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
@@ -1252,6 +1253,7 @@ fn run_tui_round(
         // **ADR-033 M3**：intercom 共享 steer 队列（远端 /tell ⇒ 主 Run 轮边界排水；
         // None = intercom 未启用 ⇒ 既有行为）。
         steer_inbox: steer,
+        origin_label: None, // 主面标签由入口语义决定（spawn/send/chain 各自自带）
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。

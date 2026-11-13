@@ -82,8 +82,7 @@ pub fn format_elapsed_secs(ms: u64) -> String {
 }
 
 /// 取字符串参数（pi `str()`：非字符串 ⇒ `None` = 参数非法；缺省/`null` ⇒ `Some("")`）。
-fn s(args: &Value, key: &str) -> Option<String> {
-    match args.get(key) {
+fn s(args: &Value, key: &str) -> Option<String> {    match args.get(key) {
         None => Some(String::new()),
         Some(Value::Null) => Some(String::new()),
         Some(Value::String(v)) => Some(v.clone()),
@@ -548,6 +547,15 @@ fn paint_bg_line(bg_token: &str, sgr: &str, text: &str, line_w: usize) -> String
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 参数取值四臂（缺省/null ⇒ Some("")、字符串 ⇒ Some、其它类型 ⇒ None）。
+    #[test]
+    fn str_arg_four_arms() {
+        assert_eq!(s(&json!({}), "k"), Some(String::new()), "缺省 ⇒ 空串");
+        assert_eq!(s(&json!({"k": serde_json::Value::Null}), "k"), Some(String::new()), "null ⇒ 空串");
+        assert_eq!(s(&json!({"k": "v"}), "k"), Some("v".into()), "字符串直取");
+        assert_eq!(s(&json!({"k": 42}), "k"), None, "非字符串 ⇒ None（参数非法）");
+    }
 
     /// 去工具块标记（#136 TUI-5：标记只供缩进层识别，不进终端也不计列）。
     fn unmark(l: &str) -> &str {

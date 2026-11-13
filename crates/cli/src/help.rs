@@ -554,8 +554,17 @@ mod tests {
         let src = include_str!("args.rs");
         match src.find("#[cfg(test)]") {
             Some(i) => &src[..i],
-            None => src,
+            None => src, // 无测试段 ⇒ 全文（防御臂；args.rs 现含测试段，恒不走）
         }
+    }
+
+    /// 防御臂直测：`parser_source` 恒返回非空（args.rs 含 `#[cfg(test)]` ⇒ 截断段）。
+    #[test]
+    fn parser_source_never_empty() {
+        let s = parser_source();
+        assert!(!s.is_empty());
+        assert!(s.contains("pub struct"), "非测试段应含主结构");
+        assert!(!s.contains("#[cfg(test)]"), "测试段被截除");
     }
 
     /// 抽出「旗标形」字符串字面量（`-x` / `--xxx`，含 `--xxx=` 变体）。

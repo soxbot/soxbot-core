@@ -91,6 +91,8 @@ mod tests {
         });
         let registry = CancelRegistry::new();
         for i in 0..20 {
+            // 排队可见性臂（on_queued）：首批占满后第二发必排队 ⇒ 回调被调。
+            // 简化：单任务路径无排队 ⇒ 此处闭包空体即可（排队臂由 queue.rs 专测）。
             let permit = gate.acquire(|_| {}).await;
             assert_eq!(gate.active_tasks(), 1);
             let run_id = format!("run-{i}");

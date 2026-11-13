@@ -213,6 +213,14 @@ mod tests {
         assert!(ExposureConfig::from_json(&serde_json::json!([1])).is_err());
     }
 
+    /// 值非字符串臂（fail-closed 定位键名——`ExpReasonNotString`）。
+    #[test]
+    fn tc_ac1_6_non_string_value_locates_key() {
+        let e = ExposureConfig::from_json(&serde_json::json!({"toolx": 42}))
+            .expect_err("非字符串值必拒");
+        assert!(e.contains("toolx"), "{e}");
+    }
+
     #[test]
     fn tc_ac2_1_search_hit_and_miss() {
         let index = vec![

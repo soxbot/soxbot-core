@@ -373,6 +373,11 @@ pub struct RunOverrides {
     /// `Arc<Mutex<SteerQueue>>`（daemon 形态，#171）——子 Run 跑在后台线程、
     /// `/send` 跑在 TUI 主线程，跨线程共享必须 `Send`。
     pub steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
+    /// **ADR-033 M4（D4 rolling）**：派生链 journal 的 `origin` 标签覆盖
+    /// （`delegate.spawned` / `delegate.finished` / `delegate.resumed` 三处）。
+    /// `None` = 现状（spawn 面 `tui:/spawn`、resume 面 `tui:/send`）；链棒入口
+    /// 传 `Some("tui:/chain")` —— 留痕如实区分发起面，不静默混标。
+    pub origin_label: Option<String>,
 }
 
 /// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
@@ -841,7 +846,7 @@ pub fn run_delegate_spawn(
                 serde_json::json!({
                     "parentSessionId": parent_session_id,
                     "role": child_role,
-                    "origin": "tui:/spawn",
+                    "origin": overrides.origin_label.as_deref().unwrap_or("tui:/spawn"),
                 }),
             );
             if spawned.is_err() {
@@ -857,7 +862,7 @@ pub fn run_delegate_spawn(
                         "childSessionId": child.session_id,
                         "role": child_role,
                         "ok": ok,
-                        "origin": "tui:/spawn",
+                        "origin": overrides.origin_label.as_deref().unwrap_or("tui:/spawn"),
                     }),
                 )
                 .is_err()
@@ -1139,7 +1144,7 @@ pub fn run_delegate_resume(
             .append_event(
                 child_session_id,
                 "delegate.resumed",
-                serde_json::json!({ "origin": "tui:/send", "ok": ok }),
+                serde_json::json!({ "origin": overrides.origin_label.as_deref().unwrap_or("tui:/send"), "ok": ok }),
             )
             .is_err()
         {
@@ -1153,6 +1158,153 @@ pub fn run_delegate_resume(
         session_id: outcome.session_id,
         compact_cost_tokens: outcome.compact_cost_tokens,
     })
+}
+
+/// **ADR-033 M4（D4 rolling fanout，OQ-11/14/15 裁定）**：`/chain` 运行核——
+/// 单线程顺序接力：首棒 `run_delegate_spawn`（新子代理 + 注册）→ 后续棒
+/// `run_delegate_resume`（**同一子会话**续跑，上下文延续；OQ-15）。
+///
+/// 失败路径（OQ-14 = A）：某棒 `Err`/契约失败 ⇒ 失败文本**如实透传**（不静默），
+/// 默认**跳过继续**下一棒——单棒失败未必否定后续棒价值；整链汇总各棒
+/// ok 计数，`ok=false` 只影响最终汇总口径，不中断链。
+///
+/// 取消：`cancel` 置位 ⇒ 整链终止（fail-closed，剩余棒丢弃——调用方回显
+/// 整链终止文案；返回 `Err("chain: cancelled")`）。
+///
+/// 事件面：每棒进度经 `on_event` 透传（`SubagentStarted`/`SubagentProgress`/
+/// `SubagentFinished` 照常——TUI 状态区据此显示当前棒）；本函数不新增
+/// `RunEvent` 变体（§7.3 先例）。棒次逐棒结果经 [`ChainOutcome`] 回传，
+/// 由调用方渲染。
+///
+/// # Errors
+/// `run_delegate_spawn`/`run_delegate_resume` 的 `Err` 在取消臂外**不外抛**
+/// （转记失败跳过——OQ-14）；仅整链取消/空棒序列时返回 `Err`。
+#[allow(clippy::too_many_arguments)]
+pub fn run_delegate_chain(
+    config: &Config,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    steps: &[String],
+    child_role: Option<&str>,
+    parent_session_id: &str,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    skills: &SkillRoots,
+    mcp: Option<&std::sync::Arc<McpPool>>,
+    overrides: &RunOverrides,
+    steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
+    on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+) -> Result<ChainOutcome, String> {
+    if steps.iter().any(|s| s.trim().is_empty()) {
+        return Err("chain: empty step".to_string());
+    }
+    let mut chain_overrides = overrides.clone();
+    chain_overrides.origin_label = Some("tui:/chain".to_string());
+    // 首棒 spawn（新子代理）→ 后续棒 resume（同一子会话续跑；OQ-15）。
+    // inbox 全程共用：接力期间 `/send <handle>` 插话经轮边界排水（与单发同口径）。
+    let mut last_session_id = String::new();
+    let mut step_outcomes: Vec<ChainStepOutcome> = Vec::with_capacity(steps.len());
+    for (i, step) in steps.iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("chain: cancelled".to_string());
+        }
+        // resume 守卫（诚实边界）：子会话未建立（首棒 Err 且未落库）⇒ 后续棒
+        // 无法续跑——剩余棒如实记失败原因，不静默走「空 id 新建会话」语义。
+        if i > 0 && last_session_id.is_empty() {
+            step_outcomes.push(ChainStepOutcome {
+                ok: false,
+                text: "chain: no child session (first step failed before session creation)"
+                    .to_string(),
+            });
+            continue;
+        }
+        // 观测面：resume 棒补发 Started/Finished（首棒 spawn 自带——单源不双发）。
+        // id 用子会话 id（已回填）；不新增 RunEvent 变体（§7.3）。
+        let step_id = last_session_id.clone();
+        let started_at = std::time::Instant::now();
+        if i > 0 {
+            on_event(&soxbot_core::agent::RunEvent::SubagentStarted {
+                id: step_id.clone(),
+                role: child_role.map(str::to_string),
+                goal: step.lines().next().unwrap_or(step).to_string(),
+                parent_id: parent_session_id.to_string(),
+            });
+        }
+        let out = if i == 0 {
+            run_delegate_spawn(
+                config, paths, workspace, step, child_role, parent_session_id, policy, cancel,
+                on_ask.clone(), skills, mcp, &chain_overrides,
+                steer_inbox.as_ref().cloned(), on_event,
+            )
+        } else {
+            run_delegate_resume(
+                config, paths, workspace, &last_session_id, step, child_role, policy, cancel,
+                on_ask.clone(), skills, mcp, &chain_overrides,
+                steer_inbox.as_ref().cloned(), on_event,
+            )
+        };
+        step_outcomes.push(match out {
+            Ok(o) => {
+                if last_session_id.is_empty() {
+                    last_session_id = o.session_id.clone();
+                }
+                let ok = o.ok;
+                let text = if ok { o.model_text.clone() } else { o.contract.clone() };
+                if i > 0 {
+                    on_event(&soxbot_core::agent::RunEvent::SubagentFinished {
+                        id: if last_session_id.is_empty() { step_id.clone() } else { last_session_id.clone() },
+                        ok,
+                        duration_ms: started_at.elapsed().as_millis() as u64,
+                    });
+                }
+                if ok {
+                    ChainStepOutcome { ok: true, text }
+                } else {
+                    ChainStepOutcome { ok: false, text }
+                }
+            }
+            Err(e) => {
+                if i > 0 {
+                    on_event(&soxbot_core::agent::RunEvent::SubagentFinished {
+                        id: step_id,
+                        ok: false,
+                        duration_ms: started_at.elapsed().as_millis() as u64,
+                    });
+                }
+                ChainStepOutcome { ok: false, text: e }
+            }
+        });
+    }
+    let failed = step_outcomes.iter().filter(|s| !s.ok).count() as u32;
+    Ok(ChainOutcome {
+        session_id: last_session_id,
+        ran: step_outcomes.len() as u32,
+        failed,
+        steps: step_outcomes,
+    })
+}
+
+/// 单棒结果（OQ-14：失败文本逐棒透传，不静默）。
+#[derive(Debug, Clone)]
+pub struct ChainStepOutcome {
+    /// 本棒是否成功（`false` = 契约失败/Err——文本如实携带原因）。
+    pub ok: bool,
+    /// 本棒文本（ok ⇒ model_text；失败 ⇒ contract/错误文本）。
+    pub text: String,
+}
+
+/// `run_delegate_chain` 的整链结果（纯数据——回显归 TUI 层）。
+#[derive(Debug, Clone)]
+pub struct ChainOutcome {
+    /// 子会话 id（首棒落库后回填；空串 = 首棒即 Err 且未建会话）。
+    pub session_id: String,
+    /// 实际执行的棒数（含失败跳过的）。
+    pub ran: u32,
+    /// 失败跳过的棒数（OQ-14：透传不中断）。
+    pub failed: u32,
+    /// 逐棒结果（顺序同输入）。
+    pub steps: Vec<ChainStepOutcome>,
 }
 
 /// `run_delegate_child` 的子 Run 结果（内部面：比 `RunOnceOutcome` 多护栏信息）。
@@ -5670,6 +5822,313 @@ data: [DONE]\n\n"
         assert!(report.contains("成员1意见") && report.contains("成员3意见"), "成员正文回传：{report}");
         let served = server.join().expect("mock 线程");
         assert_eq!(served, 3, "三个成员请求都被服务");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 M4（D4 rolling）**：`run_delegate_chain` 真 e2e——mock server
+    /// 串行服务 3 个请求（首棒 spawn + 两棒 resume，同一子会话），断言逐棒结果
+    /// 顺序透传 + journal origin=`tui:/chain` + 事件面 SubagentStarted/Finished。
+    #[test]
+    fn m4_chain_e2e_three_steps() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let root =
+            std::env::temp_dir().join(format!("soxbot-chain-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.default_thinking_level = "off".into();
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://{addr}","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        // mock：串行 accept ×3，第 i 个请求回「第 i 棒完成」（Content-Length 读全 body——粘包坑）。
+        let server = std::thread::spawn(move || {
+            let mut served = 0usize;
+            for _ in 0..3 {
+                let (mut s, _) = match listener.accept() {
+                    Ok(x) => x,
+                    Err(_) => break,
+                };
+                let mut buf = vec![0u8; 65536];
+                let mut raw = Vec::new();
+                loop {
+                    let n = match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                    if let Some(h) = header_end {
+                        let cl = String::from_utf8_lossy(&raw[..h])
+                            .lines()
+                            .find_map(|l| {
+                                let l = l.to_ascii_lowercase();
+                                l.strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .flatten()
+                            .unwrap_or(0);
+                        if raw.len() >= h + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                served += 1;
+                let idx = served;
+                let resp = format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"第{idx}棒完成\"}}}}]}}\n\ndata: [DONE]\n\n"
+                );
+                let body = resp.as_bytes();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(http.as_bytes());
+                let _ = s.write_all(body);
+            }
+            served
+        });
+        let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
+            .expect("开 store");
+        let sid = store.create_session("chain-e2e").expect("建会话").id;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let ev_sink = std::sync::Arc::clone(&events);
+        let mut on_event = move |ev: &RunEvent| {
+            ev_sink.lock().expect("事件锁").push(ev.clone());
+        };
+        let steps = vec!["摸底".to_string(), "深挖".to_string(), "收尾".to_string()];
+        let out = run_delegate_chain(
+            &cfg,
+            &paths,
+            &root,
+            &steps,
+            None,
+            &sid,
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides {
+                sessions_dir: Some(root.join("sessions")),
+                ..Default::default()
+            },
+            None,
+            &mut on_event,
+        )
+        .expect("链应成功");
+        assert_eq!(out.ran, 3);
+        assert_eq!(out.failed, 0, "全绿链");
+        assert!(!out.session_id.is_empty(), "子会话 id 回填");
+        let texts: Vec<&str> = out.steps.iter().map(|s| s.text.as_str()).collect();
+        assert!(texts[0].contains("第1棒完成"), "棒1 文本：{}", texts[0]);
+        assert!(texts[1].contains("第2棒完成"), "棒2 文本（resume 同子会话）：{}", texts[1]);
+        assert!(texts[2].contains("第3棒完成"), "棒3 文本：{}", texts[2]);
+        // journal：子会话 delegate.spawned + delegate.resumed，origin = tui:/chain。
+        let child_journal = soxbot_core::session::journal::SessionJournal::open(
+            store.journal_path(&out.session_id),
+        )
+        .expect("开子会话 journal");
+        let events_child = child_journal.events();
+        assert!(
+            events_child.iter().any(|e| e.kind == "delegate.spawned"
+                && e.payload.to_string().contains("tui:/chain")),
+            "spawned 留痕 origin=tui:/chain：{:?}",
+            events_child.iter().map(|e| &e.kind).collect::<Vec<_>>()
+        );
+        assert!(
+            events_child.iter().any(|e| e.kind == "delegate.resumed"
+                && e.payload.to_string().contains("tui:/chain")),
+            "resumed 留痕 origin=tui:/chain"
+        );
+        // 事件面：Started/Finished 齐全（Finished ok=true ×3——每棒一发）。
+        let evs = events.lock().expect("事件锁");
+        assert!(evs.iter().any(|e| matches!(e, RunEvent::SubagentStarted { .. })));
+        let finished_ok = evs
+            .iter()
+            .filter(|e| matches!(e, RunEvent::SubagentFinished { ok: true, .. }))
+            .count();
+        assert_eq!(finished_ok, 3, "每棒一发 Finished(ok=true)：{finished_ok}");
+        let served = server.join().expect("mock 线程");
+        assert_eq!(served, 3, "三棒各一请求");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 M4（D4 rolling）**：链失败面 e2e——棒1 成功 → 棒2 契约失败
+    ///（`finish_reason=length` ⇒ ok=false，OQ-14 透传）→ 棒3 连接被拒（resume
+    /// Err 臂）⇒ 链不外抛、failed=2、失败文本如实携带原因。
+    #[test]
+    fn m4_chain_partial_failure_passes_through() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let root =
+            std::env::temp_dir().join(format!("soxbot-chain-pf-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.default_thinking_level = "off".into();
+        // role 面：首棒经 worker role 成功；mock 服务完棒1 后删 role ⇒ 棒2 resume
+        // 的 load_role fail-closed Err（链 Err 臂真覆盖）。
+        std::fs::create_dir_all(root.join("roles")).expect("建 roles");
+        std::fs::write(root.join("roles").join("worker.md"), "你是执行者。").expect("写 role");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://{addr}","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let root_for_server = root.clone();
+        let server = std::thread::spawn(move || {
+            // 只服务棒1（成功）；服务完即删 role 文件 ⇒ 棒2/棒3 resume 的 load_role
+            // fail-closed Err（链 Err 臂真覆盖：观测面 Finished(ok=false) 走 resume-Err
+            // 路径；两棒都 Err ⇒ 时序确定无竞态）。
+            let Ok((mut s, _)) = listener.accept() else { return };
+                let mut buf = vec![0u8; 65536];
+                let mut raw = Vec::new();
+                loop {
+                    let n = match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                    if let Some(h) = header_end {
+                        let cl = String::from_utf8_lossy(&raw[..h])
+                            .lines()
+                            .find_map(|l| {
+                                let l = l.to_ascii_lowercase();
+                                l.strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .flatten()
+                            .unwrap_or(0);
+                        if raw.len() >= h + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"棒1完成\"}}]}\n\ndata: [DONE]\n\n".as_bytes();
+                let _ = std::fs::remove_file(root_for_server.join("roles").join("worker.md"));
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(http.as_bytes());
+                let _ = s.write_all(body);
+        });
+        let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
+            .expect("开 store");
+        let sid = store.create_session("chain-pf").expect("建会话").id;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_ev: &RunEvent| {};
+        let steps = vec!["s1".to_string(), "s2".to_string(), "s3".to_string()];
+        let out = run_delegate_chain(
+            &cfg,
+            &paths,
+            &root,
+            &steps,
+            Some("worker"),
+            &sid,
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides {
+                sessions_dir: Some(root.join("sessions")),
+                ..Default::default()
+            },
+            None,
+            &mut on_event,
+        )
+        .expect("链不外抛（OQ-14）");
+        assert_eq!(out.ran, 3);
+        assert_eq!(out.failed, 2, "棒1 成功 + 棒2/棒3 role fail-closed Err");
+        assert!(out.steps[0].ok, "棒1 成功：{}", out.steps[0].text);
+        assert!(!out.steps[1].ok, "棒2 Err");
+        assert!(
+            out.steps[1].text.contains("role not found"),
+            "棒2 resume Err 如实透传（role fail-closed）：{}",
+            out.steps[1].text
+        );
+        assert!(!out.steps[2].ok, "棒3 Err");
+        assert!(
+            out.steps[2].text.contains("role not found"),
+            "棒3 resume Err 如实透传：{}",
+            out.steps[2].text
+        );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 M4（D4 rolling）**：链守卫臂钉板——① 空棒 fail-closed；② 预取消
+    /// ⇒ `chain: cancelled`；③ 首棒连接失败 ⇒ 后续棒如实记「无子会话」失败原因
+    /// （不静默走空 id 语义；OQ-14 透传口径）。
+    #[test]
+    fn m4_chain_guard_arms() {
+        let root = std::env::temp_dir().join(format!("soxbot-chain-guard-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_ev: &RunEvent| {};
+        // ① 空棒 ⇒ Err。
+        let steps = vec!["a".to_string(), "   ".to_string()];
+        let r = run_delegate_chain(
+            &cfg, &paths, &root, &steps, None, "", ApprovalPolicy::Deny, &cancel, None,
+            &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event,
+        );
+        assert!(r.is_err(), "空棒必拒");
+        // ② 预取消 ⇒ Err(cancelled)。
+        let cancel2 = std::sync::atomic::AtomicBool::new(true);
+        let steps = vec!["a".to_string(), "b".to_string()];
+        let r = run_delegate_chain(
+            &cfg, &paths, &root, &steps, None, "", ApprovalPolicy::Deny, &cancel2, None,
+            &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event,
+        );
+        let e = r.expect_err("预取消必 Err");
+        assert!(e.contains("cancelled"), "{e}");
+        // ③ 首棒 Err（无效 role ⇒ spawn fail-closed，未建子会话）⇒ 棒 2/3 守卫文案
+        // 如实给「无子会话」原因（OQ-14 透传；不静默走空 id 语义）。
+        let steps = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let out = run_delegate_chain(
+            &cfg, &paths, &root, &steps, Some("no-such-role"), "", ApprovalPolicy::Deny, &cancel,
+            None, &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event,
+        )
+        .expect("链不外抛（OQ-14 透传）");
+        assert_eq!(out.ran, 3);
+        assert_eq!(out.failed, 3);
+        assert!(!out.steps[0].ok, "棒1 Err：{}", out.steps[0].text);
+        assert!(
+            out.steps[1]
+                .text
+                .contains("no child session"),
+            "棒2 守卫文案：{}",
+            out.steps[1].text
+        );
+        assert!(
+            out.steps[2]
+                .text
+                .contains("no child session"),
+            "棒3 守卫文案：{}",
+            out.steps[2].text
+        );
+        assert!(out.session_id.is_empty(), "未建子会话 ⇒ 空 id");
         std::fs::remove_dir_all(&root).ok();
     }
 

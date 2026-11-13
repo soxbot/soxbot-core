@@ -268,6 +268,21 @@ mod tests {
         let drained2 = inj2.take_steer();
         assert_eq!(drained2.len(), 1);
         assert_eq!(drained2[0].text, "sh-1");
+        // 锁毒臂：持锁 panic 污染 Mutex ⇒ take_steer 取回数据不放大故障（147 行）。
+        let poisoned = std::sync::Arc::new(std::sync::Mutex::new(SteerQueue::new()));
+        poisoned.lock().expect("锁").push_steer(msg("s2", "poisoned-1"));
+        {
+            let p2 = std::sync::Arc::clone(&poisoned);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _guard = p2.lock().expect("毒化");
+                panic!("毒化 Mutex（测试专用）");
+            }));
+        }
+        // 锁已毒：take_steer 必须取回（into_inner）而非 panic，数据不丢。
+        let inj3 = SteerInjector::Shared(poisoned);
+        let drained3 = inj3.take_steer();
+        assert_eq!(drained3.len(), 1, "锁毒 ⇒ 数据仍可取回");
+        assert_eq!(drained3[0].text, "poisoned-1");
     }
 
     /// AC-1:空臂排水返回空 Vec(零分配语义面——调用方零注入)。

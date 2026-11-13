@@ -4913,6 +4913,14 @@ catalog! { Key:
     TuiCouncilStart = { zh: "⏵ 召集 council（{} 成员）：{}\n", en: "⏵ convening council ({} members): {}\n", ja: "⏵ council 召集（{} メンバー）: {}\n" },
     TuiCouncilDone = { zh: "\n⏹ council 评审完成：\n", en: "\n⏹ council review finished:\n", ja: "\n⏹ council レビュー完了:\n" },
     TuiCouncilFailed = { zh: "\n⏹ council 失败：\n", en: "\n⏹ council failed:\n", ja: "\n⏹ council 失敗:\n" },
+    // ── ADR-033 M4（D4 rolling fanout）──
+    TuiChainUsage = { zh: "用法：/chain <goal1> -> <goal2> -> ...（rolling 接力链：同一子代理逐棒续跑，前棒完成触发后棒；'->' 分隔至少两棒）\n", en: "Usage: /chain <goal1> -> <goal2> -> ... (rolling relay: one subagent resumes step by step; each step starts when the previous finishes; separate at least two steps with '->')\n", ja: "使い方: /chain <goal1> -> <goal2> -> ...（rolling リレー: 同一サブエージェントが段階的に継続実行、前段完了で次段開始; '->' で最低 2 段に分割）\n" },
+    TuiChainBusy = { zh: "已有 /chain 或 /spawn 在运行（Esc 取消后再试；不叠加排队）\n", en: "a /chain or /spawn is already running (Esc to cancel; does not queue)\n", ja: "/chain または /spawn が実行中です（Esc で取消; 待行列に追加されません）\n" },
+    TuiChainCap = { zh: "链棒数超上限：{} > {}（delegate.chainMaxSteps；可调配置后重试）\n", en: "chain step count over the cap: {} > {} (delegate.chainMaxSteps; adjust the config and retry)\n", ja: "チェーン段数が上限超過: {} > {}（delegate.chainMaxSteps; 設定調整後に再試行）\n" },
+    TuiChainStart = { zh: "⏵ rolling 接力启动（{} 棒，handle={}）：{}\n", en: "⏵ rolling relay started ({} steps, handle={}): {}\n", ja: "⏵ rolling リレー開始（{} 段、handle={}）: {}\n" },
+    TuiChainStepDone = { zh: "[链 {}/{}] {}\n", en: "[chain {}/{}] {}\n", ja: "[チェーン {}/{}] {}\n" },
+    TuiChainDone = { zh: "\n⏹ rolling 接力完成（{} 棒执行、{} 失败跳过）：{}\n", en: "\n⏹ rolling relay finished ({} steps ran, {} failed and skipped): {}\n", ja: "\n⏹ rolling リレー完了（{} 段実行、{} 失敗スキップ）: {}\n" },
+    TuiChainCancel = { zh: "\n⏹ rolling 接力已取消（整链终止，剩余棒丢弃）\n", en: "\n⏹ rolling relay cancelled (whole chain terminated, remaining steps dropped)\n", ja: "\n⏹ rolling リレーがキャンセルされました（チェーン全体終了、残段破棄）\n" },
     // ── ADR-033 M3（D3 发现面 / 传送）──
     TuiPeersEmpty = { zh: "本机暂无其他活跃 soxbot 会话\n", en: "No other active soxbot sessions on this machine\n", ja: "このマシンに他のアクティブな soxbot セッションはありません\n" },
     TuiPeersHead = { zh: "活跃会话（{}）：\n", en: "Active sessions ({}):\n", ja: "アクティブセッション（{}）：\n" },
