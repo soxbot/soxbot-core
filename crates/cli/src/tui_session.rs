@@ -542,6 +542,7 @@ fn start_chain(
     skill_roots: soxbot_core::prompt::SkillRoots,
     mcp: Option<std::sync::Arc<soxbot_core::mcp::McpPool>>,
     on_ask: Option<PromptHook>,
+    ev_tx: &std::sync::mpsc::Sender<soxbot_core::agent::RunEvent>,
     overrides: soxbot_runtime::run::RunOverrides,
     role: Option<String>,
     already_running: bool,
@@ -590,10 +591,16 @@ fn start_chain(
     let done_t = done_tx.clone();
     let cancel2 = Arc::clone(&cancel);
     let steps_owned = steps.clone();
+    let ev_t = ev_tx.clone();
     let handle = std::thread::spawn(move || {
+        // 观测面转发（评审 F1 修复）：链内 resume 棒补发的 SubagentStarted/Finished
+        // 经 ev_tx 进 TUI 状态区树（与 spawn_delegate_run 判例同口径——不丢事件）。
         let r = soxbot_runtime::run::run_delegate_chain(
             &cfg, &pth, &wks, &steps_owned, role.as_deref(), &sid, approval_policy, &cancel2,
-            on_ask, &skill_roots, mcp.as_ref(), &overrides, Some(inbox), &mut |_| {},
+            on_ask, &skill_roots, mcp.as_ref(), &overrides, Some(inbox),
+            &mut |ev: &soxbot_core::agent::RunEvent| {
+                let _ = ev_t.send(ev.clone());
+            },
         );
         let _ = done_t.send(r);
     });
@@ -662,11 +669,12 @@ fn chain_done_render(
             } else {
                 format!("{e}\n")
             });
+            // 评审 F2 修复：reason 如实——取消走 cancelled，其余 Err 不冒充取消。
             subagents.transition(
                 done_handle,
                 soxbot_runtime::subagent::SubagentState::Finished,
                 "",
-                "cancelled",
+                &if cancelled { "cancelled" } else { "error" },
             );
         }
     }
@@ -4427,6 +4435,7 @@ pub fn run_tui(
                                     skill_roots.clone(),
                                     mcp.cloned(),
                                     on_ask.clone(),
+                                    &ev_tx,
                                     soxbot_runtime::run::RunOverrides {
                                         sessions_dir: Some(sessions_dir.to_path_buf()),
                                         ..Default::default()
@@ -5653,6 +5662,7 @@ pub fn run_tui(
                                     skill_roots.clone(),
                                     mcp.cloned(),
                                     on_ask.clone(),
+                                    &ev_tx,
                                     soxbot_runtime::run::RunOverrides {
                                         sessions_dir: Some(sessions_dir.to_path_buf()),
                                         ..Default::default()
@@ -8039,6 +8049,7 @@ mod tests {
         let (done_tx, _done_rx) =
             std::sync::mpsc::channel::<Result<soxbot_runtime::run::ChainOutcome, String>>();
         let registry = Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
+        let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<RunEvent>();
         let mut running: Option<(
             Arc<std::sync::atomic::AtomicBool>,
             std::thread::JoinHandle<()>,
@@ -8068,6 +8079,7 @@ mod tests {
                 soxbot_core::prompt::SkillRoots::default(),
                 None,
                 None,
+                &ev_tx,
                 soxbot_runtime::run::RunOverrides::default(),
                 None,
                 busy,
