@@ -110,3 +110,48 @@ M-3/M-4/M-5 可随下批轻轨修复（均小改动），不阻塞本发布；�
 3. `bash scripts/gate.sh all`（Epic 收口全量门禁）+ `bash scripts/release-gate.sh` 输出 `failed=0`；
 4. `cargo test -p soxbot-core -p soxbot-runtime -p soxbot-cli` 实跑绿（本报告仅静态采信测试存在）；
 5. `docs/tasks/release-0.6.0.md` Release Note 已按模板填写（R4），并将 M-1~M-5 的处置结果（修/接受）登记其中。
+
+## 5. 复核（发布门第二轮）
+
+- 复核者：独立评审（同报告续轮，仍未参与实现）
+- 复核对象：实现者对 M-1/M-2/M-3/M-5 的四处修复 + M-4 现状确认
+- **方式与限制**：bash 仍被运行时审批策略拒绝（本轮实跑 `cargo test -p soxbot-runtime m4_chain_guard_arms` 得 `bash_denied`），结论仍以逐文件静态读码为据；测试绿状态采信断言内容，未实跑。本轮未修改任何代码。
+
+### M-1 修复成立
+- 证据：`crates/runtime/src/config.rs:155-158` 字段文档现写「值域 `0..=MAX_COUNCIL_MEMBERS(8)`，调用面钳制到 8（`core::agent::council` `MAX_COUNCIL_MEMBERS`；超过视角数 3 的成员循环复用视角）」——与机械行为逐点对上：
+  - `crates/core/src/agent/council.rs:25`：`pub const MAX_COUNCIL_MEMBERS: usize = 8`；
+  - core 拦截臂 `crates/core/src/agent/run.rs:967`：`let n = n.min(crate::agent::council::MAX_COUNCIL_MEMBERS);`；
+  - runtime 手动面 `crates/runtime/src/run.rs:975`：同款 `.min(soxbot_core::agent::council::MAX_COUNCIL_MEMBERS)`。
+- 原 finding 指控的「钳制到 3」声明已消除，「>3 视角循环重复」的成本语义如实暴露。即首轮通过条件 A 项（改文档就实）已落实。
+
+### M-2 修复成立
+- 证据：`crates/runtime/src/config.rs:158-160` 新增并发语义段：「council N 路 advisor 单轮并行**不经** `maxConcurrent` 闸——成员上限 8 即并发上界（只读单轮请求，无工具面），`DelegateBudgetState` 仅约束 delegate 子代理，两闸互不相干」。
+- 与实现一致：council 并行核（core `run_council` `thread::scope` N 线程）及 core 拦截臂 / runtime 手动面两处调用均无 budget 闸接入（本轮未改实现，即首轮方案 A 口径）。假闸声明已移除，符合「不摆假闸」纪律。
+
+### M-3 修复成立
+- **spawn Err 臂补发**：`crates/runtime/src/run.rs`（`run_delegate_child` 的 `Err(e)` 臂）在 `return Err(e)` 之前补发 `SubagentFinished { id: probe_id, ok: false, duration_ms: started_at.elapsed()... }`，注释标明「评审 M-3：首棒 Err 也要给 Started 配对 Finished」。配对 id 正确：Err 路径子会话必未落库，`probe_id` 与 Started 同源；Ok 路径 session_id 为空时亦回退 probe_id（同口径）。
+- **单源不双发核验**：`run_delegate_chain` 的 Err 臂仍 `if i > 0` 才补发 Finished（i==0 依赖 spawn 自带）⇒ 首棒 Err 恰好一次 Finished，无重复派发；Ok 路径不变。
+- **测试钉板**：`m4_chain_guard_arms`（`crates/runtime/src/run.rs:6094` 起）新增臂④（注释「评审 M-3 钉板」）：复用首棒 role fail-closed 构造，事件 sink 统计 `SubagentStarted` 计数与 `SubagentFinished{ok:false}` 计数，断言 `started == finished`（Started/Finished 必须配对）。
+- 限制：`cargo test` 实跑被 bash 审批拒绝，臂④绿状态为静态采信（断言逻辑完整、构造与臂③一致）。
+
+### M-5 修复成立
+- 证据一：`run_delegate_chain` 函数 doc（`crates/runtime/src/run.rs`，签名前）新增「**棒数上限边界（评审 M-5 如实口径）**」段：「本函数自身不设棒数上限（`delegate.chainMaxSteps` 的校验在 TUI `start_chain` 层执行）；`0` = 不设限。直接以代码调用本函数的下游须自行设限」——首轮 finding 的两点（`0` 哨兵未文档化 + runtime 层不设限未注明）均覆盖。
+- 证据二：`crates/runtime/src/config.rs` `chain_max_steps` 字段 doc 同步补齐：「**`0` = 不设上限（评审 M-5 如实口径）**：哨兵语义与 `maxSubagents=0`/`timeoutSecs=0` 同族（关闭护栏）；上限校验在 TUI `start_chain` 层，`run_delegate_chain` 本身不设限（当前唯一调用方即 TUI，函数 doc 已注明）」——哨兵同族口径与函数边界两处一致。
+
+### M-4 维持未决（本轮未修）
+- 静态复核现状：`read_frame` EOF 臂（`crates/runtime/src/server.rs:645-651`）仍只 `decoder.feed(&[])` 后返回 `Ok(None)`；`decoder.finish()` 在 server 生产路径确认**零调用**（全文件 decoder 调用仅 `feed` 两处 + 测试一处）。协议层判据明确区分：`feed(&[])` 对半帧静默返回空 outcomes（frame.rs:238 起，半帧留在解码器内），只有 `finish()`（frame.rs:313-321）才判 `TRUNCATED_FRAME`——即 `feed(&[])` **不构成** EOF 收口。
+- 后果链不变：请求循环 `serve_connection` 的 `None => break`（server.rs:598）把半帧截断当对端正常关闭，`TRUNCATED_FRAME` 在请求循环结构性不可达。首轮 M-4 finding 原样成立，**维持未决**。
+- 澄清一条易混淆细节：测试 `truncated_frame_at_eof_is_fatal`（server.rs:1085-1110）钉的是**握手臂** fatal（`serve_connection` 首帧 `None` ⇒ `HandshakeEof`，server.rs:546-554），不能外推证明请求循环已收口——首轮「生产路径结构性不可达」以请求循环为准仍准确。
+- 处置建议维持首轮口径：不阻塞本发布，但须在 Release Note 已知问题段如实登记；建议下批轻轨在 `read_frame` EOF 臂接入 `decoder.finish()`（半帧 ⇒ 上抛 `TruncatedFrame`）并补「请求循环半帧 EOF」回归测试。
+
+### 复核结论汇总
+
+| 项 | 结论 | 依据摘要 |
+| --- | --- | --- |
+| M-1 | **修复成立** | config doc 钳制=8 + 循环复用视角如实，与 core/runtime 两处钳制点逐点对上 |
+| M-2 | **修复成立** | 「不经 maxConcurrent 闸」如实声明，与实现（无闸）一致 |
+| M-3 | **修复成立** | spawn Err 臂补发 Finished（id 配对正确、单源不双发）+ 臂④钉板（绿为静态采信） |
+| M-5 | **修复成立** | 函数 doc「棒数上限边界」+ config doc `0` 哨兵同族口径，两处一致 |
+| M-4 | **维持未决** | 未修；`finish()` 生产路径零调用，请求循环半帧 EOF 仍静默；须登记 Release Note 已知问题段 |
+
+**通过条件复核更新**：首轮通过条件「二选一处理 M-1+M-2」已按 A 项满足；M-3/M-5 已随批修复成立。发布前残留项 = 首轮 §4 清单（机械 diff 核对 / 仓库巡检 / `gate.sh all` + `release-gate.sh` / 实跑测试 / Release Note 登记 M 处置——其中 **M-4 必须写入已知问题段**）。
