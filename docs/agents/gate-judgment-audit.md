@@ -235,11 +235,12 @@ scripts/negative-tests.sh:4097:…D1 行首 test / D2 (( )) / D3 until…  ← F
 | `crates/core/src/tools/net_tools.rs tc_c1_4_offline_negative IGNORED` | B11 行为契约（真网 `<15s`；`#[ignore]` 真网门禁执行） |
 | `crates/core/src/tools/proc.rs recv_with_deadline_bounds_wait n=1` | B10 行为契约（deadline 截断等待 `≥50ms`） |
 | `crates/runtime/src/run.rs m2_delegate_batch_end_to_end_parallel n=1` | ADR-033 M2 真并发契约（批量耗时 `< 3s` 串行下限；#173 M2 引入） |
+| `crates/runtime/src/run.rs spawn_direct_entry_bad_preferred_model_fails_fast n=1` | ADR-033 /spawn fail-fast 契约（坏 preferred 毫秒级前置失败 `<2s`，TUI busy 臂计时依据；0.6.0 C 批引入，发布门 TC-M3 补登） |
 | `crates/runtime/tests/budget_wallclock.rs tc_c5_1_cancel_release_wallclock IGNORED` | A4 计时半边（取消释放中位 `≤100ms`，perf 门禁执行） |
 | `crates/runtime/tests/budget_wallclock.rs tc_c6_1_publish_overhead_wallclock IGNORED` | A3 计时半边（50 发发布 `<250ms`，perf 门禁执行） |
 | `crates/runtime/tests/measure_s4_11.rs cancel_latency_median_under_100ms_and_zero_active IGNORED` | A2（取消时效中位 `≤100ms`，perf 门禁执行） |
 | `crates/runtime/tests/measure_s4_11.rs first_event_latency_median_under_30ms IGNORED` | A1（首事件中位 `<30ms`，perf 门禁执行） |
 | `crates/runtime/tests/throughput_30s.rs throughput_30s_full_sample_zero_loss IGNORED` | B1 行为契约（30s 吞吐结构性 `≥29s`，perf `--full` 执行） |
 
-> 断言面 **12 fn / 14 断言** + 排除面 **6 测试（IGNORED）**（2026-10-29 #170 M3 现测；2026-11-08 #176/#177/#178 批次 +2 fn/+2 断言——`hooks.rs` 两测，漂移史第 26 次同批回写）。口径：行为契约计时断言豁免留在 unit
+> 断言面 **12 fn / 14 断言** + 排除面 **6 测试（IGNORED）**（2026-10-29 #170 M3 现测；2026-11-08 #176/#177/#178 批次 +2 fn/+2 断言——`hooks.rs` 两测，漂移史第 26 次同批回写；2026-11-14 0.6.0 发布门 +1 fn/+1 断言——`spawn_direct_entry_bad_preferred_model_fails_fast` C 批漏登，TC-M3 拦截后第 30 次补登）。口径：行为契约计时断言豁免留在 unit
 > （业主批准，2026-10-29）；常量边界与真墙钟同形态（`Duration` 不等式），机械判别子不分 ⇒ 一并登记。
