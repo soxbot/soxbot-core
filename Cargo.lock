@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "soxbot-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde_json",
  "soxbot-core",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "soxbot-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "image",
  "regex",
@@ -1187,11 +1187,11 @@ dependencies = [
 
 [[package]]
 name = "soxbot-host"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "soxbot-protocol"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "soxbot-runtime"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "rustix",
  "serde",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "soxbot-shell-tui"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "crossterm",
  "rustix",

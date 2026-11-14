@@ -64,11 +64,7 @@ bash scripts/release-gate.sh --version 0.6.0
 RELEASE GATE SUMMARY  version=0.6.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
 ```
 
-> 第 1 次运行（2026-11-14）NEGATIVE 步 rc=1 阻塞：TC-M3 登记表对账发现 C 批新增
-> `spawn_direct_entry_bad_preferred_model_fails_fast`（`<2s` fail-fast 墙钟断言）漏登——登记表
-> 「新增未登记即红」单向通道按设计拦截。处置 = 第 30 次回写补登（`54cd0c2`）后**重跑整个发布门**
-> （workflow §5：不得只重跑失败步），第 2 次运行五步机械步全绿（GATE-ALL 10/10、CONTRACT rc=0、
-> NEGATIVE rc=0 全量 TC 回放含 TC-G-5 六项）。
+> 共三轮：第 1 轮 NEGATIVE 步 rc=1 阻塞（TC-M3 拦截 C 批漏登，`54cd0c2` 补登）；第 2 轮五步机械步全绿后 MANUAL 评审有条件通过（5 项 M，M-1/M-2 阻塞）→ 修复（`4c9de28`）+ 复核成立（`16fe017`）；第 3 轮（最终）五步机械步全绿 + MANUAL 闭环。
 
 **`not_implemented` 处置**（必填，二选一）：
 
@@ -105,9 +101,9 @@ RELEASE GATE SUMMARY  version=0.6.0 passed=5 failed=0 not_implemented=0 manual=1
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
+- [x] 发布门 `failed=0`（第 3 轮：passed=5 failed=0 not_implemented=0 manual=1）
+- [x] 独立评审完成——首轮有条件通过（M-1/M-2 阻塞）→ 修复 + 复核成立；**未决仅 M-4**（已登记 §6 已知问题段，业主接受下批轻轨修复路径）
+- [x] `not_implemented` 已由业主明示接受（或本批无）——本批无（`not_implemented=0`），无需豁免
 - [ ] 版本号已按规则递增并提交（0.5.0 → 0.6.0：完成 ADR-033 子代理编排 Epic）
 - [ ] tag 已创建并推送
 - [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
