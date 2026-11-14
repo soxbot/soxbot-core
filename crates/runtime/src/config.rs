@@ -154,15 +154,21 @@ pub struct DelegateConfig {
     pub intercom: IntercomConfig,
     /// **ADR-033 M4（D4 council，OQ-10 裁定）**：council 评审成员数上限
     /// （`delegate.councilMembers`）。缺省 3；`0` = council 关闭（工具不注入）；
-    /// `>3` 由调用面钳制到 3（起步视角集合 3 个：正确性/风险/简洁性——超过
-    /// 视角数的成员复用首个视角，语义重复无收益，故钳制）。并发闸复用
-    /// `maxConcurrent`（council N 路 advisor 单轮共享该闸）。
+    /// 值域 `0..=MAX_COUNCIL_MEMBERS(8)`，调用面钳制到 8（`core::agent::council`
+    /// `MAX_COUNCIL_MEMBERS`；超过视角数 3 的成员循环复用视角）。
+    /// **并发语义（评审 M-2 如实口径）**：council N 路 advisor 单轮并行**不经**
+    /// `maxConcurrent` 闸——成员上限 8 即并发上界（只读单轮请求，无工具面），
+    /// `DelegateBudgetState` 仅约束 delegate 子代理，两闸互不相干。
     #[serde(default = "delegate_default_council_members")]
     pub council_members: u32,
     /// **ADR-033 M4（D4 rolling，OQ-11/14 裁定）**：rolling 接力链棒数上限
     /// （`delegate.chainMaxSteps`）。缺省 16；超限 ⇒ 启动即拒（fail-closed，
-    /// 不截链——诚实口径：直接不受理，不给跑一半才断）。每棒墙钟/token 预算
-    /// 沿用 `timeoutSecs`/`maxTokens` 独立起算（B 批 resume 现状，零新机制）。
+    /// 不截链——诚实口径：直接不受理，不给跑一半才断）。
+    /// **`0` = 不设上限（评审 M-5 如实口径）**：哨兵语义与 `maxSubagents=0`/
+    /// `timeoutSecs=0` 同族（关闭护栏）；上限校验在 TUI `start_chain` 层，
+    /// `run_delegate_chain` 本身不设限（当前唯一调用方即 TUI，函数 doc 已注明）。
+    /// 每棒墙钟/token 预算沿用 `timeoutSecs`/`maxTokens` 独立起算（B 批 resume
+    /// 现状，零新机制）。
     #[serde(default = "delegate_default_chain_max_steps")]
     pub chain_max_steps: u32,
 }

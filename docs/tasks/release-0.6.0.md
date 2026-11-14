@@ -78,11 +78,11 @@ RELEASE GATE SUMMARY  version=0.6.0 passed=5 failed=0 not_implemented=0 manual=1
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （待定：独立子代理） |
-| 评审范围 | 自 v0.5.0 以来的 diff（安全 / 资源 / 架构偏离；重点：council 并行核 / 链接力取消传播 / intercom 协议面） |
-| 结论 | （待填） |
-| 产出文件 | （待填） |
-| 未决 finding | （待填） |
+| 评审者 | **独立子代理（非实现者）**——按 0.5.0 判例用 `soxbot -p` 真实模型独立会话执行（只读白名单 `fs_read/fs_write/search_*` + `--approval-policy deny --offline`） |
+| 评审范围 | 自 v0.5.0 以来的 diff（安全 / 资源 / 架构偏离；重点：council 并行核 / 链接力取消传播 / intercom 协议面 / config 新键 fail-closed 语义） |
+| 结论 | **有条件通过——无 B 级**；5 项 M + 5 项 m。其中 M-1/M-2（config 文档契约与机械行为不一致：钳制口径失实、声称的 maxConcurrent 闸不存在）为阻塞项，已按评审推荐方案 A（改文档就实）修复；M-3（首棒 Err 观测面幽灵 Started）随批修复 + 钉板；M-5（chainMaxSteps=0 哨兵未文档化）随批补 doc；M-4（server EOF 半帧不判 TRUNCATED_FRAME）登记为已知问题（见 §6）；5 项 m 级不阻塞 |
+| 产出文件 | `docs/tasks/release-0.6.0-review.md` |
+| 未决 finding | **M-4 未决**（协议语义缺口，下批轻轨修——`FrameDecoder::finish()` 生产路径结构性不可达，诊断面失去协议错误信号）；其余已修/已登记 |
 
 ## 5. 评分与评级
 
@@ -98,8 +98,9 @@ RELEASE GATE SUMMARY  version=0.6.0 passed=5 failed=0 not_implemented=0 manual=1
 
 | 项 | 内容 |
 | --- | --- |
-| 主要风险 | ① council N 路并行的 token 成本放大（同上下文 ×N）；② 链接力 Esc 取消后 registry 迁移依赖 done 轮询收口（评审已核实设计成立）；③ intercom 为生产首接线（`serve_until_shared`），#108 期仅 example 调用 |
+| 主要风险 | ① council N 路并行的 token 成本放大（同上下文 ×N，上限 8 路不受 `maxConcurrent` 约束）；② 链接力 Esc 取消后 registry 迁移依赖 done 轮询收口（评审已核实设计成立）；③ intercom 为生产首接线（`serve_until_shared`），#108 期仅 example 调用 |
 | 早期信号 | 真机 `/council` `/chain` `/peers` `/tell` 四命令尚未真机验证（发布门收口前建议业主实测）；链棒失败透传文案是否可读 |
+| 已知问题 | **M-4（评审未决）**：`server.rs read_frame` EOF 臂不调用 `FrameDecoder::finish()`——对端异常断连留下的半帧被静默当正常关闭，`TRUNCATED_FRAME` 判定在生产路径结构性不可达（诊断面失去协议错误信号，无正确性影响）；下批轻轨修复 |
 | 回滚方案 | `git revert` 各批次 commit（`08d4323`/`7b13a50`/`98f26ae`/`6d04654`/`e465686` 均独立可回）；config 新键（`councilMembers`/`chainMaxSteps`）缺省行为 = 未配置零变化 |
 
 ## 7. 发布动作清单

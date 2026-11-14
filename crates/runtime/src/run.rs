@@ -797,10 +797,22 @@ pub fn run_delegate_spawn(
             });
         }
     };
-    let child = run_delegate_child(
+    let child = match run_delegate_child(
         config, paths, workspace, goal, policy, cancel, on_ask, skills, mcp, overrides,
         child_role, steer_inbox, ChildEventSink::Direct(&mut fwd),
-    )?;
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            // 评审 M-3：首棒 Err 也要给 Started 配对 Finished——否则状态区残留
+            // 「运行中」幽灵条目直到进程退出（观测面收口，与 Ok 路径同口径）。
+            on_event(&soxbot_core::agent::RunEvent::SubagentFinished {
+                id: probe_id,
+                ok: false,
+                duration_ms: started_at.elapsed().as_millis() as u64,
+            });
+            return Err(e);
+        }
+    };
     let duration_ms = started_at.elapsed().as_millis() as u64;
     // 预算超限判定（诚实交付口径与单任务核一致）。
     let mut text = if child.ok {
@@ -1175,6 +1187,10 @@ pub fn run_delegate_resume(
 /// `SubagentFinished` 照常——TUI 状态区据此显示当前棒）；本函数不新增
 /// `RunEvent` 变体（§7.3 先例）。棒次逐棒结果经 [`ChainOutcome`] 回传，
 /// 由调用方渲染。
+///
+/// **棒数上限边界（评审 M-5 如实口径）**：本函数自身不设棒数上限
+/// （`delegate.chainMaxSteps` 的校验在 TUI `start_chain` 层执行）；`0` =
+/// 不设限。直接以代码调用本函数的下游须自行设限。
 ///
 /// # Errors
 /// `run_delegate_spawn`/`run_delegate_resume` 的 `Err` 在取消臂外**不外抛**
@@ -6129,6 +6145,28 @@ data: [DONE]\n\n"
             out.steps[2].text
         );
         assert!(out.session_id.is_empty(), "未建子会话 ⇒ 空 id");
+        // ④ 评审 M-3 钉板：首棒 Err ⇒ Started/Finished 必须配对（否则状态区
+        // 残留幽灵「运行中」条目）。复用 ③ 的构造（首棒 role fail-closed Err）。
+        let steps = vec!["a".to_string(), "b".to_string()];
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let sink = std::sync::Arc::clone(&seen);
+        let mut on_event2 = move |ev: &RunEvent| {
+            sink.lock().expect("事件锁").push(ev.clone());
+        };
+        let _ = run_delegate_chain(
+            &cfg, &paths, &root, &steps, Some("no-such-role"), "", ApprovalPolicy::Deny, &cancel,
+            None, &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event2,
+        );
+        let evs = seen.lock().expect("事件锁");
+        let started = evs
+            .iter()
+            .filter(|e| matches!(e, RunEvent::SubagentStarted { .. }))
+            .count();
+        let finished = evs
+            .iter()
+            .filter(|e| matches!(e, RunEvent::SubagentFinished { ok: false, .. }))
+            .count();
+        assert_eq!(started, finished, "首棒 Err 也必须 Started/Finished 配对：{evs:?}");
         std::fs::remove_dir_all(&root).ok();
     }
 
