@@ -48,9 +48,9 @@ git diff --shortstat v0.5.0 HEAD # 57 files changed, 14439 insertions(+), 3435 d
 
 | 日期 | 命令 | 结果 |
 | --- | --- | --- |
-| 2026-11-14 | `bash scripts/gate.sh all`（发布门 GATE-ALL 步，补跑本批定期全量门禁） | 见 §3 摘要行 |
-| 2026-11-14 | `bash scripts/negative-tests.sh`（发布门 NEGATIVE 步） | 见 §3 |
-| 2026-11-14 | `bash scripts/check-contract-compat.sh`（发布门 CONTRACT 步，此前各批已 rc=0） | 见 §3 |
+| 2026-11-14 | `bash scripts/gate.sh all`（发布门 GATE-ALL 步，补跑本批定期全量门禁） | **passed=10 failed=0 not_implemented=0**（unit / coverage / conformance / smoke / perf / e2e / ci-check / standard / locale-robust / mapping） |
+| 2026-11-14 | `bash scripts/negative-tests.sh`（发布门 NEGATIVE 步） | 第 1 次 rc=1（TC-M3 拦截 C 批漏登）→ 补登 `54cd0c2` 后 rc=0（全量 TC 回放含 TC-G-5 六项） |
+| 2026-11-14 | `bash scripts/check-contract-compat.sh`（发布门 CONTRACT 步） | rc=0（L1 未触及不可逆面 + L4 conformance 回放 C-1~C-6） |
 
 ## 3. 发布门结果
 
@@ -61,17 +61,18 @@ bash scripts/release-gate.sh --version 0.6.0
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-（待五步跑完后回填）
+RELEASE GATE SUMMARY  version=0.6.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
 ```
+
+> 第 1 次运行（2026-11-14）NEGATIVE 步 rc=1 阻塞：TC-M3 登记表对账发现 C 批新增
+> `spawn_direct_entry_bad_preferred_model_fails_fast`（`<2s` fail-fast 墙钟断言）漏登——登记表
+> 「新增未登记即红」单向通道按设计拦截。处置 = 第 30 次回写补登（`54cd0c2`）后**重跑整个发布门**
+> （workflow §5：不得只重跑失败步），第 2 次运行五步机械步全绿（GATE-ALL 10/10、CONTRACT rc=0、
+> NEGATIVE rc=0 全量 TC 回放含 TC-G-5 六项）。
 
 **`not_implemented` 处置**（必填，二选一）：
 
-- [ ] 本批**无** `not_implemented`；
-- [ ] 本批**有** `not_implemented`，清单与接受理由：
-
-| 未实现门禁 | 判据缺口 | 业主接受理由 |
-| --- | --- | --- |
-| | | |
+- [x] 本批**无** `not_implemented`（`not_implemented=0`，无需业主豁免）；
 
 ## 4. 独立评审（MANUAL 步）
 
