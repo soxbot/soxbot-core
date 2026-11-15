@@ -742,7 +742,14 @@ mod tests {
     /// （不逐字节，避免快照过长掩盖真实漂移）。
     #[test]
     fn zh_output_is_frozen() {
-        let expect = include_str!("../tests/data/help-zh.golden");
+        let raw = include_str!("../tests/data/help-zh.golden");
+        // 首行版本号是**动态注入面**（`version_line()` ← CARGO_PKG_VERSION），不属 AC-10
+        // 冻结对象；抬版本（0.5.0→0.6.0）时曾因手工同步 golden 漏改而破窗——此处改为
+        // 把 golden 首行的 `soxbot <旧版本>` 前缀替换为当前构建版本行后比对，
+        // **正文仍逐字节冻结**。golden 首行形状 = `soxbot <版本> —— <描述>`。
+        let ver_end = raw.find(" ——").expect("golden 首行含 —— 描述段");
+        let old_prefix = &raw[..ver_end]; // "soxbot 0.5.0"
+        let expect = raw.replacen(old_prefix, &crate::version_line(), 1);
         assert_eq!(
             top_level(Lang::Zh),
             expect,

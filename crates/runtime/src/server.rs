@@ -643,12 +643,20 @@ where
             .await
             .map_err(|e| RuntimeError::io_bare(IoOp::ReadSocket, e))?;
         if n == 0 {
-            // EOF：若解码器还有半帧 ⇒ 截断错误（T1 语义）；否则正常关闭。
+            // EOF：先取 feed(&[]) 的余帧；随后 `finish()` 显式收口——半帧残留 ⇒
+            // `TRUNCATED_FRAME`（致命）上抛，**不静默当正常关闭**（M-4：EOF 臂此前
+            // 跳过 finish，截断与干净关闭不可区分，诊断面缺口）。
             let tail = decoder.feed(&[]);
-            return match take_first_frame(&tail, pending)? {
-                Some(f) => Ok(Some(f)),
-                None => Ok(None),
-            };
+            if let Some(f) = take_first_frame(&tail, pending)? {
+                return Ok(Some(f));
+            }
+            decoder
+                .finish()
+                .map_err(|e| RuntimeError::Protocol {
+                    code: e.error_code(),
+                    detail: ProtoKind::Code(e.as_str().to_string()),
+                })?;
+            return Ok(None); // 空闲收口 ⇒ 正常关闭
         }
         let outcomes = decoder.feed(&buf[..n]);
         return take_first_frame(&outcomes, pending);
@@ -1007,6 +1015,61 @@ mod tests {
         // 干净 EOF ⇒ Ok(negotiation)。
         drop(client);
         task.await.expect("join").expect("干净 EOF 应 Ok");
+    }
+
+    /// M-4 回归钉板（0.6.0 发布门已知问题收口）：EOF 臂必须调 `FrameDecoder::finish()`
+    /// 显式收口——半帧残留 ⇒ `TRUNCATED_FRAME` 上抛，**不静默当正常关闭**；空闲 ⇒ `Ok(None)`。
+    /// 输入用 `&[u8]`（tokio `AsyncRead` 读尽即 `Ok(0)`=EOF，确定性，无网络无 flake）。
+    #[tokio::test]
+    async fn m4_eof_with_half_frame_is_truncated_not_clean_close() {
+        use soxbot_protocol::v1::envelope::Body;
+
+        let full = frame::try_encode(&handshake_frame("1.0")).expect("编码");
+
+        // ── 臂 1：EOF 落在 payload 中途 ⇒ 截断（致命）上抛 ──
+        {
+            // 完整帧 + length=8 半帧头 + 3 字节 payload，随后读尽（EOF）。
+            let mut stream: &[u8] = &[
+                full.as_slice(),
+                &8u32.to_be_bytes(),
+                b"abc",
+            ]
+            .concat();
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 8192];
+            let mut pending = std::collections::VecDeque::new();
+            // 第 1 次 read：完整帧解出（半帧留 decoder——数据未到齐不是错误）。
+            let f = read_frame(&mut stream, &mut dec, &mut buf, &mut pending)
+                .await
+                .expect("读完整帧")
+                .expect("有帧");
+            assert!(matches!(f.body, Some(Body::Handshake(_))), "{f:?}");
+            // 第 2 次 read：读尽（EOF）且 decoder 有半帧 ⇒ 截断上抛（修复前：静默 Ok(None)）。
+            let err = read_frame(&mut stream, &mut dec, &mut buf, &mut pending)
+                .await
+                .expect_err("半帧 EOF 必须 TRUNCATED_FRAME 上抛");
+            assert!(
+                matches!(err, RuntimeError::Protocol { .. }),
+                "期望 Protocol 截断错误，得到 {err:?}"
+            );
+        }
+
+        // ── 臂 2：空闲 EOF（无半帧残留）⇒ Ok(None) 正常关闭（回归不破坏） ──
+        {
+            let mut stream: &[u8] = full.as_slice();
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 8192];
+            let mut pending = std::collections::VecDeque::new();
+            let f = read_frame(&mut stream, &mut dec, &mut buf, &mut pending)
+                .await
+                .expect("读完整帧")
+                .expect("有帧");
+            assert!(matches!(f.body, Some(Body::Handshake(_))), "{f:?}");
+            let got = read_frame(&mut stream, &mut dec, &mut buf, &mut pending)
+                .await
+                .expect("空闲 EOF 应 Ok（不截断）");
+            assert!(got.is_none(), "空闲 EOF 应 None（正常关闭），得到 {got:?}");
+        }
     }
 
     /// #108-T8 波16：对端先弃读 ⇒ 服务端写响应 EPIPE ⇒ Io 上抛（写臂诚实失败）。
