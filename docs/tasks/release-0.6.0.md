@@ -104,6 +104,7 @@ RELEASE GATE SUMMARY  version=0.6.0 passed=5 failed=0 not_implemented=0 manual=1
 - [x] 发布门 `failed=0`（第 3 轮：passed=5 failed=0 not_implemented=0 manual=1）
 - [x] 独立评审完成——首轮有条件通过（M-1/M-2 阻塞）→ 修复 + 复核成立；**未决仅 M-4**（已登记 §6 已知问题段，业主接受下批轻轨修复路径）
 - [x] `not_implemented` 已由业主明示接受（或本批无）——本批无（`not_implemented=0`），无需豁免
-- [ ] 版本号已按规则递增并提交（0.5.0 → 0.6.0：完成 ADR-033 子代理编排 Epic）
-- [ ] tag 已创建并推送
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] 版本号已按规则递增并提交（0.5.0 → 0.6.0：完成 ADR-033 子代理编排 Epic，`a0a4dc1`）
+- [x] tag 已创建并推送（`v0.6.0` → `origin`，2024-11-14）
+- [x] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] **M-4 处置已由业主明示：接受**（下批轻轨修复；本条勾选即 0.6.0 正式收口）
