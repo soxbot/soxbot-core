@@ -475,6 +475,16 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Rolling relay chain (<goal1> -> <goal2> -> ...; one subagent resumes step by step)",
             ja: "rolling リレーチェーン（<goal1> -> <goal2> -> ...；同一サブエージェントが段階的に継続）",
         },
+        "/ask" => Str {
+            zh: "跨进程单轮咨询（<session-id> <question>；对端只读回答）",
+            en: "Inter-process single-round ask (<session-id> <question>; peer answers read-only)",
+            ja: "プロセス間単発相談（<session-id> <question>；ピアが読み取り専用で回答）",
+        },
+        "/handover" => Str {
+            zh: "跨进程移交（<session-id>；本会话挂起，对端承接续跑）",
+            en: "Inter-process handover (<session-id>; this session suspends, peer takes over)",
+            ja: "プロセス間ハンドオーバー（<session-id>；このセッションは中断し、ピアが引き継ぐ）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

@@ -86,6 +86,12 @@ pub enum SlashAction {
     /// council 评审（N 个 advisor 视角并行单轮 + 主模型汇总）；advisor 未配置
     /// fail-loud（上层路由判定）。
     Council,
+    /// **ADR-033 M3 slice 2（跨进程 ask）**：`/ask <session-id> <question>`——
+    /// 单轮咨询对端会话（对端 advisor 式只读回答；同步等待，Esc 可取消）。
+    Ask,
+    /// **ADR-033 M3 slice 2（跨进程 handover）**：`/handover <session-id>`——
+    /// 把本会话任务移交给对端（journal 尾部 50 条 + 摘要；破坏性，前置确认）。
+    Handover,
 }
 
 impl SlashAction {
@@ -129,6 +135,8 @@ impl SlashAction {
             SlashAction::Tell => "/tell",
             SlashAction::Chain => "/chain",
             SlashAction::Council => "/council",
+            SlashAction::Ask => "/ask",
+            SlashAction::Handover => "/handover",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
@@ -291,7 +299,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-    pub const COMMANDS: [&str; 38] = [
+    pub const COMMANDS: [&str; 40] = [
     "/new",
     "/resume",
     "/model",
@@ -330,6 +338,8 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
     "/tell",
     "/chain",
     "/council",
+    "/ask",
+    "/handover",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -420,6 +430,8 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/tell" => SlashAction::Tell,
         "/chain" => SlashAction::Chain,
         "/council" => SlashAction::Council,
+        "/ask" => SlashAction::Ask,
+        "/handover" => SlashAction::Handover,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -694,6 +706,8 @@ mod tests {
             (SlashAction::Tell, "/tell"),
             (SlashAction::Chain, "/chain"),
             (SlashAction::Council, "/council"),
+            (SlashAction::Ask, "/ask"),
+            (SlashAction::Handover, "/handover"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -702,7 +716,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 38);
+        assert_eq!(COMMANDS.len(), 40);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

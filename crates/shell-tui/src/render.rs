@@ -1623,8 +1623,6 @@ mod tests {
         assert_eq!(format_k(128000), "128k");
     }
 
-    /// visible_cols 剥除 SGR + CJK 双宽。
-    #[test]
     /// `\t` 展开到 8 列制表位（终端口径）；SGR 零宽不推进列。
     #[test]
     fn expand_tabs_to_tab_stops() {
@@ -1658,6 +1656,8 @@ mod tests {
         assert_eq!(visible_cols(&out), 40, "含 tab 的块行必须铺满：{out:?}");
     }
 
+    /// visible_cols 剥除 SGR + CJK 双宽。
+    #[test]
     fn visible_cols_sgr_and_cjk() {
         assert_eq!(visible_cols("hello"), 5);
         assert_eq!(visible_cols("\u{1b}[1;31mred\u{1b}[0m"), 3);

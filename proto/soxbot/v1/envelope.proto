@@ -48,6 +48,10 @@ message Envelope {
     // #171 T3：热切换族（自客户端预留位取 28~29——客户端预留位末 2 个）。
     ModelSwitch model_switch = 28; // 默认模型热切换
     ThinkingSwitch thinking_switch = 29; // 默认思考档位热切换
+    // ADR-033 M3 slice 2（跨进程 ask/handover）：自客户端新批 100..101 取 100~101
+    //（20..29 已满；编号只增不改，60..99 留给事件；语义防呆见 intercom.md）。
+    RunAsk run_ask = 100; // 跨进程单轮咨询（对端只读回答，不进 journal）
+    RunHandover run_handover = 101; // 跨进程移交（对端开新 run 承接任务）
 
     // ── 服务端 → 客户端：30..40 ──
     HandshakeAck handshake_ack = 30;
@@ -81,6 +85,9 @@ message Envelope {
     TreeGraph tree_graph = 47; // session_tree 的应答体
     // #171 T3：热切换应答（自服务端预留位取 48——服务端预留位末 1 个）。
     SwitchApplied switch_applied = 48;
+    // ADR-033 M3 slice 2：`run.ask` / `run.handover` 同步应答（自服务端新批 120..149
+    // 取 120；请求-响应面，非事件流）。
+    AskReply ask_reply = 120;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
@@ -89,6 +96,10 @@ message Envelope {
   reserved 49;        // 服务端方向预留位末 1 个（41~48 已分配）
   reserved 53 to 59;  // `agent.*` 之后的预留位
   reserved 60 to 99;  // 未来事件预留位
+  // ADR-033 M3 slice 2：新客户端批 102..119（100~101 已分配；后续客户端扩展自此取号）。
+  reserved 102 to 119;
+  // ADR-033 M3 slice 2：新服务端应答批 121..149（120 已分配；后续应答扩展自此取号）。
+  reserved 121 to 149;
 }
 
 // #171 T3：热切换应答（生效确认；失败走 `Error`——原配置不变）。

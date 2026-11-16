@@ -1625,6 +1625,11 @@ fn cmd_tui(
     let mut intercom = match soxbot_cli::intercom::IntercomRuntime::start(
         paths.root().to_path_buf(),
         soxbot_cli::intercom::peer_socket_path(paths.root()),
+        Some(soxbot_cli::intercom::intercom_executor(
+            &config,
+            &paths,
+            &workspace,
+        )),
     ) {
         Ok(ic) => Some(ic),
         Err(e) => {

@@ -66,7 +66,13 @@
 ### ThinkingSwitch {#thinkingswitch}
 **C→H**，`seq=0`。思考档位热切换：`level ∈ off|minimal|low|medium|high|xhigh`（CLI 同域）。持久化即生效；值域外 ⇒ 原配置不变 + `Error`。成功应答 [`SwitchApplied`](#switchapplied)。**daemon 可用**。
 
-## 服务端 → 客户端（30..52）
+### RunAsk {#runask}
+**C→H**，`seq=0`。**ADR-033 M3 slice 2**：跨进程单轮咨询（intercom 客户端专用；`peer_session_id` = **发起方**会话 id，对端据此装载发起方历史上下文）。对端语义 = advisor 式单轮（只读、无工具、**不落对端 journal**、不耗对端 delegate 预算——OQ-16）。应答 [`AskReply`](#askreply)；对端未注入跨进程面 ⇒ `Error(UNSUPPORTED)`（旧端解码 body=None 静默丢帧——`intercom.ask` 能力门控让发起方主动拒发，语义防呆）。**TUI peer 可用**。
+
+### RunHandover {#runhandover}
+**C→H**，`seq=0`。**ADR-033 M3 slice 2**：跨进程移交（破坏性——发起方显式 confirm；`payload` = 发起方装配的 journal 尾部 50 条 + 任务摘要，OQ-20）。对端按 payload 开新 run 承接（journal 留痕 `handover.received`，origin=`intercom:handover`）；**发起方侧挂起不归档**（`/resume` 可续，OQ-17——本协议不携带发起方状态指令）。应答 [`AskReply`](#askreply)。能力门控 `intercom.handover`。**TUI peer 可用**。
+
+## 服务端 → 客户端（30..52、120）
 
 ### HandshakeAck {#handshakeack}
 **H→C**，`seq=0`。`degraded=true` ⇔ AcceptDegraded，**必须**另发一条 [`Warning`](#warning)（该连接 Ack 后的下一事件）；`capabilities` = 客户端声明 ∩ 服务端支持（排序去重）。
@@ -133,3 +139,6 @@
 
 ### SwitchApplied {#switchapplied}
 **H→C(resp)**。热切换生效确认：`key`（`default_model`/`default_thinking_level`）+ `value` 原样；`message` 人类可读提示（**机器判定以 key/value 为准**）。**daemon 可用**。
+
+### AskReply {#askreply}
+**H→C(resp)**，`seq=0`。**ADR-033 M3 slice 2**：[`RunAsk`](#runask)（成功 ⇔ 答复正文）/ [`RunHandover`](#runhandover)（成功 ⇔ 对端回执摘要）共用应答体：`ok=false` ⇔ 对端拒绝或执行失败（`answer` 携带原因文本，非 `Error` 帧——发起方三态文案消费）；`session_id` = 对端路由键原样回显（对端不落 journal，仅供发起方渲染）。**TUI peer 可用**。

@@ -491,6 +491,20 @@ pub enum ClientRoute {
     Ignored,
 }
 
+/// intercom ask 能力名（ADR-033 M3 slice 2）：客户端声明 + 服务端支持 ⇒ 交集含
+/// 本项才可发 `RunAsk`（语义防呆：旧端解码后 body=None 静默丢帧 ⇒ 发起方白等；
+/// 能力门控让它主动拒发，wire 兼容性不因此改变——body=None 忽略是 fail-open 底座）。
+pub const CAP_INTERCOM_ASK: &str = "intercom.ask";
+
+/// intercom handover 能力名（ADR-033 M3 slice 2）：语义同 [`CAP_INTERCOM_ASK`]。
+pub const CAP_INTERCOM_HANDOVER: &str = "intercom.handover";
+
+/// 服务端是否支持某能力（字符串集合包含判定——与 `effective_capabilities` 交集同判据）。
+#[must_use]
+pub fn supports_capability(server_caps: &[String], cap: &str) -> bool {
+    server_caps.iter().any(|c| c == cap)
+}
+
 /// 路由一帧客户端消息。穷尽 `match` **全部 `oneof` 成员**，**无 `_ =>` 兜底**
 /// ⇒ IDL 新增成员即**编译失败**（不会悄悄落入"未知"分支，Issue §4.2.2「无第三态」）。
 #[must_use]
@@ -521,7 +535,12 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::SessionImport(_)
             // #171 T3：热切换族——同上。
             | Body::ModelSwitch(_)
-            | Body::ThinkingSwitch(_),
+            | Body::ThinkingSwitch(_)
+            // ADR-033 M3 slice 2：跨进程 ask/handover 族——已定义请求 ⇒ 放行
+            //（业务语义 + 能力门控归 runtime；旧端解码 body=None 静默忽略是 fail-open
+            // 底座，不因本批改变）。
+            | Body::RunAsk(_)
+            | Body::RunHandover(_),
         ) => ClientRoute::Accepted,
         // 服务端 → 客户端方向的消息由**客户端**发来（方向不符；含 M1b 节点生命周期事件
         // `node.started`/`node.finished` —— 客户端不发送），以及 M4 预留的 `agent.*`
@@ -546,6 +565,7 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::SessionMetaInfo(_)
             | Body::TreeGraph(_)
             | Body::SwitchApplied(_)
+            | Body::AskReply(_)
             | Body::AgentSpawned(_)
             | Body::AgentMessage(_)
             | Body::AgentCompleted(_),
@@ -1505,6 +1525,16 @@ mod tests {
             Body::DebugTasks(v1::DebugTasks {
                 run_id: String::new(),
             }),
+            // ADR-033 M3 slice 2：跨进程 ask/handover 族（已定义请求 ⇒ 放行；能力门控
+            // 语义在 runtime）。
+            Body::RunAsk(v1::RunAsk {
+                peer_session_id: "p".to_string(),
+                question: "q".to_string(),
+            }),
+            Body::RunHandover(v1::RunHandover {
+                target_session_id: "p".to_string(),
+                payload: "payload".to_string(),
+            }),
         ] {
             assert_eq!(
                 route_client_message(&v1::Envelope {
@@ -1571,5 +1601,26 @@ mod tests {
         assert!(effective_capabilities(&[], &[]).is_empty());
         // 未知 / 缺失能力**不导致拒绝**（本函数只做交集，不做校验 ⇒ 无第三态）
         assert!(effective_capabilities(&["unknown".to_string()], &server).is_empty());
+    }
+
+    /// **ADR-033 M3 slice 2**：跨进程能力常量与交集判定钉板——能力名取值固定
+    /// （wire 契约面），`supports_capability` 与 `effective_capabilities` 同判据。
+    #[test]
+    fn m3s2_intercom_capability_names_and_support() {
+        assert_eq!(CAP_INTERCOM_ASK, "intercom.ask");
+        assert_eq!(CAP_INTERCOM_HANDOVER, "intercom.handover");
+        let caps = vec![
+            "protocol.v1".to_string(),
+            CAP_INTERCOM_ASK.to_string(),
+            CAP_INTERCOM_HANDOVER.to_string(),
+        ];
+        assert!(supports_capability(&caps, CAP_INTERCOM_ASK));
+        assert!(supports_capability(&caps, CAP_INTERCOM_HANDOVER));
+        assert!(!supports_capability(&caps, "intercom.unknown"));
+        assert!(!supports_capability(&[], CAP_INTERCOM_ASK), "空清单 ⇒ 不支持");
+        // 交集口径：客户端声明 ∩ 服务端支持（旧服务端无 intercom.* ⇒ 交集为空 ⇒ 发起方拒发）。
+        let client_decl = vec![CAP_INTERCOM_ASK.to_string()];
+        let old_server = vec!["protocol.v1".to_string()];
+        assert!(effective_capabilities(&client_decl, &old_server).is_empty());
     }
 }

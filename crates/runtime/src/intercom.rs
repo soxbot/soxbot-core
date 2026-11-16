@@ -6,6 +6,10 @@
 //! - **Q2**:**每 TUI 会话一个 Unix socket**——注册目录可达多进程,不做单 daemon;
 //! - **Q3**:`ask` / `handover` 延后(本批只做 `send` = `/tell` 单向插话)。
 //!
+//! **M3 slice 2(跨进程 ask/handover;OQ-16~20)**:本模块补齐客户端面
+//! ([`ask_peer`] / [`handover_to_peer`])与服务端执行核
+//! ([`intercom_ask_executor`] / [`intercom_handover_executor`])。
+//!
 //! 架构(对齐既有面,零新依赖):
 //! - **注册目录**:`<root>/sessions/active/<session_id>.json`(条目见
 //!   [`PeerEntry`];扫描时 socket 探活剔除 stale——与 [`crate::lifecycle::probe_socket`]
@@ -234,6 +238,156 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
     }
 }
 
+/// `/ask` / `/handover` 的同步客户端(共用骨架):握手(声明跨进程能力)→ 业务帧 →
+/// 收 `AskReply`(跳过 Ack/Warning 中间帧)→ 关闭。发送侧能力门控在调用方
+/// ([`ask_peer`] / [`handover_to_peer`] 的握手能力集与收到的 Ack 能力交集判定)。
+fn rpc_peer<B>(
+    socket: &Path,
+    client_id: &str,
+    body: B,
+    needed_cap: &str,
+) -> AskOutcome
+where
+    B: Fn() -> soxbot_protocol::v1::envelope::Body,
+{
+    use soxbot_protocol::frame::{encode, FrameDecoder};
+    use soxbot_protocol::v1::{envelope, Envelope, Handshake};
+
+    let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(s) => s,
+        Err(e) => return AskOutcome::Unreachable { reason: e.to_string() },
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut send = |env: &Envelope| {
+        use std::io::Write;
+        stream.write_all(&encode(env)).is_ok()
+    };
+    if !send(&Envelope {
+        seq: 0,
+        body: Some(envelope::Body::Handshake(Handshake {
+            protocol_version: "1.0".into(),
+            capabilities: vec![
+                "protocol.v1".into(),
+                needed_cap.to_string(),
+            ],
+            client_id: client_id.to_string(),
+        })),
+    }) {
+        return AskOutcome::Unreachable { reason: "握手写入失败".into() };
+    }
+    if !send(&Envelope { seq: 1, body: Some(body()) }) {
+        return AskOutcome::Unreachable { reason: "请求写入失败".into() };
+    }
+    let mut dec = FrameDecoder::new();
+    let mut buf = [0u8; 8192];
+    let mut resp = None;
+    loop {
+        use std::io::Read;
+        let n = match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => return AskOutcome::Unreachable { reason: e.to_string() },
+        };
+        for out in dec.feed(&buf[..n]) {
+            if let Ok(env) = out
+                && let Some(b) = env.body
+                && !matches!(
+                    b,
+                    envelope::Body::HandshakeAck(_)
+                        | envelope::Body::Warning(_)
+                )
+            {
+                resp = Some(Envelope { seq: env.seq, body: Some(b) });
+                break;
+            }
+        }
+        if resp.is_some() {
+            break;
+        }
+    }
+    match resp {
+        Some(env) => match env.body {
+            Some(envelope::Body::AskReply(ar)) => AskOutcome::Answered {
+                ok: ar.ok,
+                answer: ar.answer,
+            },
+            Some(envelope::Body::Error(err)) => AskOutcome::Rejected {
+                code: err.code.unwrap_or(-1),
+                detail: err.message,
+            },
+            other => AskOutcome::Rejected {
+                code: -1,
+                detail: format!("意外应答:{other:?}"),
+            },
+        },
+        None => AskOutcome::Unreachable { reason: "对端无应答(超时/EOF)".into() },
+    }
+}
+
+/// `/ask` / `/handover` 客户端结果(纯数据;文案渲染归调用方 i18n)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskOutcome {
+    /// 对端已应答(`ok` 三态语义归调用方区分 ask/handover)。
+    Answered { ok: bool, answer: String },
+    /// 对端 socket 存活但协议拒绝(错误码 + 详情原文)。
+    Rejected { code: i32, detail: String },
+    /// 连接/握手/IO 失败。
+    Unreachable { reason: String },
+}
+
+/// `/ask` 客户端(ADR-033 M3 slice 2;OQ-16):同步单轮咨询——对端 advisor 式
+/// 单轮只读回答,不进对端 journal、不耗对端 delegate 预算。
+/// `peer_session_id` = **发起方**（本进程）会话 id——对端用它装载发起方的历史上下文
+///（服务臂 `run_intercom_ask` 的历史源键;发起方无会话 ⇒ 空串 ⇒ 对端报无上下文）。
+#[must_use]
+pub fn ask_peer(
+    socket: &Path,
+    client_id: &str,
+    peer_session_id: &str,
+    question: &str,
+) -> AskOutcome {
+    use soxbot_protocol::v1::RunAsk;
+    let pid = peer_session_id.to_string();
+    let q = question.to_string();
+    rpc_peer(
+        socket,
+        client_id,
+        move || {
+            soxbot_protocol::v1::envelope::Body::RunAsk(RunAsk {
+                peer_session_id: pid.clone(),
+                question: q.clone(),
+            })
+        },
+        soxbot_protocol::negotiate::CAP_INTERCOM_ASK,
+    )
+}
+
+/// `/handover` 客户端(ADR-033 M3 slice 2;OQ-17/20):同步移交——payload =
+/// journal 尾部 50 条 + 任务摘要(由调用方装配,见 cli 的
+/// [`handover_payload`]);对端开新 run 承接。A 侧挂起不归档是**发起方**语义。
+#[must_use]
+pub fn handover_to_peer(
+    socket: &Path,
+    client_id: &str,
+    peer_session_id: &str,
+    payload: &str,
+) -> AskOutcome {
+    use soxbot_protocol::v1::RunHandover;
+    let pid = peer_session_id.to_string();
+    let p = payload.to_string();
+    rpc_peer(
+        socket,
+        client_id,
+        move || {
+            soxbot_protocol::v1::envelope::Body::RunHandover(RunHandover {
+                target_session_id: pid.clone(),
+                payload: p.clone(),
+            })
+        },
+        soxbot_protocol::negotiate::CAP_INTERCOM_HANDOVER,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +424,7 @@ mod tests {
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
+                None,
                 rx,
             ));
         });
@@ -366,6 +521,7 @@ mod tests {
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 steer_t,
+                None,
                 rx,
             ))
         });
@@ -399,11 +555,152 @@ mod tests {
         let out = tell_peer(std::path::Path::new("/tmp/soxbot-no-such-peer.sock"), "tui:x", "hi");
         assert!(matches!(out, TellOutcome::Unreachable { .. }));
     }
+
+    /// **ADR-033 M3 slice 2**:`ask_peer` / `handover_to_peer` e2e——对端是真
+    /// serve(serve_until_shared + 注入执行核):ask 臂回 `AskReply{ok:true,answer}`;
+    /// handover 臂(执行核 Err)⇒ `AskReply{ok:false}`。执行核按 kind 判别(ask/handover
+    /// 单源同核的真实接线形态)。
+    #[test]
+    fn ask_peer_and_handover_peer_end_to_end() {
+        use crate::server::{IntercomExecutor, IntercomKind};
+        let dir = tmp_root();
+        let sock: PathBuf = dir.path().join("runtime").join("peer-ask.sock");
+        std::fs::create_dir_all(sock.parent().expect("父目录")).expect("mkdir");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let sock_t = sock.clone();
+        let server = std::thread::spawn(move || {
+            let exec: std::sync::Arc<IntercomExecutor> = std::sync::Arc::new(
+                |kind: IntercomKind, _peer: &str, body: &str| -> Result<String, String> {
+                    match kind {
+                        IntercomKind::Ask => Ok(format!("答复:{body}")),
+                        IntercomKind::Handover => Err("handover 拒绝(测试)".to_string()),
+                    }
+                },
+            );
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            rt.block_on(crate::server::serve_until_shared(
+                sock_t,
+                std::sync::Arc::new(crate::server::ServerIdentity::m1a("ask-peer")),
+                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
+                    max_concurrent_runs: 1,
+                    per_session_max: 1,
+                    queue_policy: crate::config::QueuePolicy::Fifo,
+                })),
+                std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
+                std::sync::Arc::new(crate::dispatch::EventBus::new()),
+                std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
+                Some(exec),
+                rx,
+            ))
+        });
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        // ① ask:发起方会话 id + 问题 ⇒ Answered{ok:true}。
+        let out = ask_peer(&sock, "tui:me", "sess-me", "你在忙什么");
+        match out {
+            AskOutcome::Answered { ok, answer } => {
+                assert!(ok);
+                assert_eq!(answer, "答复:你在忙什么");
+            }
+            other => panic!("期望 Answered,得到 {other:?}"),
+        }
+        // ② handover:执行核 Err ⇒ Answered{ok:false,answer=原因}(契约:Err 走 AskReply
+        // 而非 Error 帧——发起方三态文案消费)。
+        let out = handover_to_peer(&sock, "tui:me", "sess-me", "移交载荷");
+        match out {
+            AskOutcome::Answered { ok, answer } => {
+                assert!(!ok);
+                assert_eq!(answer, "handover 拒绝(测试)");
+            }
+            other => panic!("期望 Answered(ok=false),得到 {other:?}"),
+        }
+        tx.send(true).expect("停机");
+        server.join().expect("线程").expect("退出");
+    }
+
+    /// **ADR-033 M3 slice 2**:旧端语义钉板——serve **未注入**执行核(= 旧版本端)
+    /// 时,ask ⇒ `Rejected{code=UNSUPPORTED}`(显式拒绝,不白等——能力门控的语义动机)。
+    #[test]
+    fn ask_peer_to_old_peer_is_rejected_unsupported() {
+        let dir = tmp_root();
+        let sock: PathBuf = dir.path().join("runtime").join("peer-old.sock");
+        std::fs::create_dir_all(sock.parent().expect("父目录")).expect("mkdir");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let sock_t = sock.clone();
+        let server = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            rt.block_on(crate::server::serve_until_shared(
+                sock_t,
+                std::sync::Arc::new(crate::server::ServerIdentity::m1a("old-peer")),
+                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
+                    max_concurrent_runs: 1,
+                    per_session_max: 1,
+                    queue_policy: crate::config::QueuePolicy::Fifo,
+                })),
+                std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
+                std::sync::Arc::new(crate::dispatch::EventBus::new()),
+                std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
+                None,
+                rx,
+            ))
+        });
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let out = ask_peer(&sock, "tui:me", "sess-me", "问题");
+        match out {
+            AskOutcome::Rejected { code, detail } => {
+                assert_eq!(code, soxbot_protocol::v1::ErrorCode::Unsupported as i32);
+                assert!(!detail.is_empty(), "错误详情非空(可操作)");
+            }
+            other => panic!("期望 Rejected(UNSUPPORTED),得到 {other:?}"),
+        }
+        tx.send(true).expect("停机");
+        server.join().expect("线程").expect("退出");
+    }
 }
 
 #[cfg(test)]
 mod tests2 {
     use super::*;
+
+    fn tmp_root() -> tempfile::TempDir {
+        tempfile::tempdir().expect("tempdir")
+    }
+
+    /// 起一个真 serve（独立线程 + 独立 runtime；无执行核——tests 模块 helper 不可见，
+    /// 本地小实现）。
+    fn spawn_serve(sock: &std::path::Path) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let sock_t = sock.to_path_buf();
+        let h = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let _ = rt.block_on(crate::server::serve_until_shared(
+                sock_t,
+                std::sync::Arc::new(crate::server::ServerIdentity::m1a("ic-none")),
+                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
+                    max_concurrent_runs: 1,
+                    per_session_max: 1,
+                    queue_policy: crate::config::QueuePolicy::Fifo,
+                })),
+                std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
+                std::sync::Arc::new(crate::dispatch::EventBus::new()),
+                std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
+                None,
+                rx,
+            ));
+        });
+        (h, tx)
+    }
 
     /// AC-M3-1c:空 root(目录不存在)⇒ 空 vec(不炸);非 json 文件(88)与
     /// 不可读文件(91)同被跳过。
@@ -429,6 +726,25 @@ mod tests2 {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).expect("恢复权限");
         }
+    }
+
+    /// **ADR-033 M3 slice 2**：`register_peer` 错误臂钉板——`create_dir_all` 失败
+    /// （父路径是普通文件）⇒ Err 显式上抛（发现面静默缺失会让 `/peers` 假空）。
+    #[test]
+    fn register_peer_dir_blocked_fails_loud() {
+        let dir = tmp_root();
+        let root = dir.path();
+        let blocker = root.join("sessions").join("active");
+        std::fs::create_dir_all(root.join("sessions")).expect("建 sessions");
+        std::fs::write(&blocker, "not a dir").expect("写阻断文件");
+        let entry = PeerEntry {
+            session_id: "sess-x".into(),
+            name: "x".into(),
+            socket_path: "/tmp/x.sock".into(),
+            started_at: 0,
+        };
+        let e = register_peer(root, &entry).expect_err("目录被阻断必 Err");
+        assert!(e.contains("create_dir_all"), "错误含操作与路径：{e}");
     }
 
     /// AC-M3-2c:对端接受连接但立即关闭(EOF)⇒ Unreachable「对端无应答」。
@@ -473,7 +789,11 @@ mod tests2 {
                 use std::io::{Read, Write};
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
-                // 读到至少 2 帧(握手 + RunSteer)再 shutdown ⇒ 客户端两笔 write 均成功
+                // 读两轮（握手 + RunSteer 各一帧；第二次**阻塞等**第二笔 write 到达）
+                // ⇒ 客户端两笔 write 均成功，之后发 Ack+FIN ⇒ 客户端 read 必 Ok(0)。
+                // （旧版只 read 一次：第二笔 write 撞 EPIPE ⇒ 走「写入失败」臂——
+                // 与本测试意图不符，flake 已钉。）
+                let _ = s.read(&mut buf);
                 let _ = s.read(&mut buf);
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 0,
@@ -560,6 +880,7 @@ mod tests2 {
                 let mut buf = [0u8; 8192];
                 // 客户端握手+steer 可能**一次写入**(粘包)——读到解码出两帧为止
                 let mut dec = soxbot_protocol::frame::FrameDecoder::new();
+                let _ = &mut dec;
                 let mut got = 0usize;
                 while got < 2 {
                     match s.read(&mut buf) {
@@ -726,6 +1047,204 @@ mod tests2 {
             }
             other => panic!("期望 Rejected,得到 {other:?}"),
         }
+        let _ = h.join();
+    }
+
+    /// 起一个注入 ask/handover 执行核的 serve（独立线程 + 独立 runtime——客户端是
+    /// std 阻塞面不能与 serve 同 runtime）。
+    fn spawn_serve_exec(
+        sock: &std::path::Path,
+        exec: std::sync::Arc<crate::server::IntercomExecutor>,
+    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let sock_t = sock.to_path_buf();
+        let h = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let _ = rt.block_on(crate::server::serve_until_shared(
+                sock_t,
+                std::sync::Arc::new(crate::server::ServerIdentity::m1a("ic-exec")),
+                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
+                    max_concurrent_runs: 1,
+                    per_session_max: 1,
+                    queue_policy: crate::config::QueuePolicy::Fifo,
+                })),
+                std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
+                std::sync::Arc::new(crate::dispatch::EventBus::new()),
+                std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
+                Some(exec),
+                rx,
+            ));
+        });
+        (h, tx)
+    }
+
+    /// **ADR-033 M3 slice 2**：`ask_peer` 真 e2e——握手（声明 intercom.ask 能力）→
+    /// RunAsk → 注入执行核应答 AskReply；ok/answer 全链路透传。
+    #[test]
+    fn m3s2_ask_peer_e2e_with_executor() {
+        let dir = tmp_root();
+        let rt_dir = dir.path().join("runtime");
+        std::fs::create_dir_all(&rt_dir).expect("mkdir");
+        let sock = rt_dir.join("ask-e2e.sock");
+        let exec = |kind: crate::server::IntercomKind, peer: &str, body: &str| {
+            assert!(matches!(kind, crate::server::IntercomKind::Ask));
+            Ok(format!("answered[{peer}]:{body}"))
+        };
+        let (h, tx) = spawn_serve_exec(&sock, std::sync::Arc::new(exec));
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let out = ask_peer(&sock, "tui:ask", "sess-a", "帮我看看这个方案");
+        match out {
+            AskOutcome::Answered { ok, answer } => {
+                assert!(ok);
+                assert_eq!(answer, "answered[sess-a]:帮我看看这个方案");
+            }
+            other => panic!("期望 Answered,得到 {other:?}"),
+        }
+        let _ = tx.send(true);
+        let _ = h.join();
+    }
+
+    /// **ADR-033 M3 slice 2**：`handover_to_peer` 真 e2e——RunHandover → 执行核 Err
+    /// ⇒ AskReply(ok=false) 三态 Answered{ok:false}（对端拒绝是**应答**而非失联，
+    /// 文案面归调用方区分）。
+    #[test]
+    fn m3s2_handover_peer_err_is_answered_false() {
+        let dir = tmp_root();
+        let rt_dir = dir.path().join("runtime");
+        std::fs::create_dir_all(&rt_dir).expect("mkdir");
+        let sock = rt_dir.join("ho-e2e.sock");
+        let exec = |_kind: crate::server::IntercomKind, peer: &str, _body: &str| {
+            Err(format!("对端 {peer} 承接失败:advisor 未配置"))
+        };
+        let (h, tx) = spawn_serve_exec(&sock, std::sync::Arc::new(exec));
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let out = handover_to_peer(&sock, "tui:ho", "sess-b", "移交载荷");
+        match out {
+            AskOutcome::Answered { ok, answer } => {
+                assert!(!ok, "执行核 Err ⇒ ok=false");
+                assert!(answer.contains("承接失败"), "{answer}");
+            }
+            other => panic!("期望 Answered{{ok:false}},得到 {other:?}"),
+        }
+        let _ = tx.send(true);
+        let _ = h.join();
+    }
+
+    /// **ADR-033 M3 slice 2**：对端回非预期 body（DebugTasks）⇒ `Rejected{code:-1,
+    /// 意外应答}` 臂（与 tell_peer 同款钉板——rpc_peer 共用骨架的兜底臂）。
+    #[test]
+    fn m3s2_ask_peer_unexpected_body_is_rejected() {
+        use soxbot_protocol::frame::{encode, FrameDecoder};
+        use soxbot_protocol::v1::{envelope, Envelope};
+        let dir = tmp_root();
+        let sock = dir.path().join("ask-odd.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+        let sock_t = sock.clone();
+        let h = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut buf = [0u8; 8192];
+                let mut dec = soxbot_protocol::frame::FrameDecoder::new();
+                let mut got = 0usize;
+                while got < 2 {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                        }
+                    }
+                }
+                let _ = s.write_all(&encode(&Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
+                        degraded: false,
+                        reason: String::new(),
+                        runtime_id: "fake".into(),
+                        capabilities: vec!["protocol.v1".into()],
+                    })),
+                }));
+                let _ = s.write_all(&encode(&Envelope {
+                    seq: 1,
+                    body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks {
+                        run_id: "r1".into(),
+                    })),
+                }));
+            }
+        });
+        let out = ask_peer(&sock_t, "tui:odd", "sess-a", "问");
+        match out {
+            AskOutcome::Rejected { code, detail } => {
+                assert_eq!(code, -1);
+                assert!(detail.contains("意外应答"), "{detail}");
+            }
+            other => panic!("期望 Rejected,得到 {other:?}"),
+        }
+        let _ = h.join();
+    }
+
+    /// **ADR-033 M3 slice 2**：对端接受连接但立即关 ⇒ 写入失败/无应答两臂同属
+    /// `Unreachable`（EOF 竞态口径——与 tell_peer EOF 钉板同判据）。
+    #[test]
+    fn m3s2_ask_peer_eof_is_unreachable() {
+        let dir = tmp_root();
+        let sock = dir.path().join("ask-eof.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+        let h = std::thread::spawn(move || {
+            if let Ok((s, _)) = listener.accept() {
+                drop(s);
+            }
+        });
+        let out = ask_peer(&sock, "tui:eof", "sess-a", "问");
+        match out {
+            AskOutcome::Unreachable { reason } => {
+                assert!(
+                    reason.contains("无应答") || reason.contains("写入失败"),
+                    "EOF ⇒ Unreachable 口径: {reason}"
+                );
+            }
+            other => panic!("期望 Unreachable,得到 {other:?}"),
+        }
+        let _ = h.join();
+    }
+
+    /// **ADR-033 M3 slice 2**：对端拒收（执行核未注入 ⇒ UNSUPPORTED）⇒ 客户端
+    /// `Rejected` 态（Error 帧路径——三态的第二臂，与 Answered 区分）。
+    #[test]
+    fn m3s2_ask_peer_rejected_when_peer_has_no_executor() {
+        let dir = tmp_root();
+        let rt_dir = dir.path().join("runtime");
+        std::fs::create_dir_all(&rt_dir).expect("mkdir");
+        let sock = rt_dir.join("ask-rej.sock");
+        let (h, tx) = spawn_serve(&sock); // 无执行核（None）
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let out = ask_peer(&sock, "tui:rej", "sess-a", "问");
+        match out {
+            AskOutcome::Rejected { code, detail } => {
+                assert_eq!(code, soxbot_protocol::v1::ErrorCode::Unsupported as i32);
+                assert!(!detail.is_empty());
+            }
+            other => panic!("期望 Rejected,得到 {other:?}"),
+        }
+        let _ = tx.send(true);
         let _ = h.join();
     }
 }

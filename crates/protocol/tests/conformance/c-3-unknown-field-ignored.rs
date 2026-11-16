@@ -38,13 +38,17 @@ pub fn run() -> Result<(), String> {
 
     // 两个未知字段样本（**都必须是 IDL 未定义**的字段号）：
     //  * TC-T1-11 口径：`tag = 2`（wire type 0）⇒ `0x10` + varint `42` = `0x2A`；
-    //  * "未来字段"口径：`tag = 100`（≥ 60，位于 `reserved 60 to 99` 之后 ⇒ IDL 未定义且**永不**被
-    //    现有编号图复用）⇒ `(100 << 3) | 0 = 800` 的 varint = `0xA0 0x06` + varint `42`。
+    //  * "未来字段"口径：`tag = 70`（位于 `reserved 60 to 99` **之内**——分配图原文
+    //    「永不复用」⇒ 任何版本都不会定义它；wire 层按未知字段跳过）⇒
+    //    `(70 << 3) | 0 = 560` 的 varint = `0xB0 0x04` + varint `42`。
+    //  ★ 历史教训（M3 slice 2 实测）：旧样本曾用 `tag = 100`（当时在分配图之外），
+    //    该编号后被 `RunAsk` 真实分配（wire type 2）⇒ varint 注入即 DECODE_ERROR、
+    //    用例假红——「未定义」样本必须落在**reserved 区间**才有「永不复用」保证。
     //  反例（**不是**未知字段，故不用）：字段 16 = `run_cancel`（消息类型，wire type 2）
     //  ⇒ 按 varint 编写会成 `DECODE_ERROR`（实测）——这说明本用例的断言确实在校验真实边界。
     let cases: [(&str, &[u8]); 2] = [
         ("tag=2 varint 42", &[0x10, 0x2A]),
-        ("tag=100 varint 42", &[0xA0, 0x06, 0x2A]),
+        ("tag=70 varint 42", &[0xB0, 0x04, 0x2A]),
     ];
     for (tag, unknown) in cases {
         let mut payload = known_payload.clone();

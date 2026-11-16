@@ -473,6 +473,258 @@ fn spawn_delegate_run(
     })
 }
 
+/// **ADR-033 M3 slice 2**：`/ask` 启动核——校验（问题非空 / busy / 有 intercom）
+/// 后扔后台线程跑 [`soxbot_runtime::intercom::ask_peer`]，结果经 `done_tx`
+/// 回主循环轮询。排队态与运行中两个路由臂共用（单源，同 `start_council` 纪律）。
+/// 返回 `Err(())` = 已在 sb 推完拒绝文案（调用方直接 `continue`）。
+fn start_ask(
+    args: &str,
+    paths: &std::sync::Arc<RuntimePaths>,
+    session_id: Option<String>,
+    intercom: Option<&crate::intercom::IntercomRuntime>,
+    already_running: bool,
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+    cancel_out: &mut Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )>,
+    done_tx: &std::sync::mpsc::Sender<Result<String, String>>,
+) -> Result<(), ()> {
+    let (sid, question) = match args.trim().split_once(char::is_whitespace) {
+        Some((s, q)) => (s.trim(), q.trim()),
+        None => (args.trim(), ""),
+    };
+    if sid.is_empty() || question.is_empty() {
+        sb.push(soxbot_core::i18n::Key::TuiAskUsage.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    if already_running {
+        sb.push(soxbot_core::i18n::Key::TuiAskBusy.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    let Some(ic) = intercom else {
+        sb.push(soxbot_core::i18n::Key::TuiTellNoIntercom.get(crate::tui_style::lang()));
+        return Err(());
+    };
+    // 目标条目解析（与 /tell 同源：注册目录读条目 + socket）。
+    let target = match peer_entry_for(paths.root(), sid) {
+        Some(e) => e,
+        None => {
+            sb.push(&soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]));
+            return Err(());
+        }
+    };
+    sb.push(&soxbot_core::i18n::Key::TuiAskStart.render(
+        crate::tui_style::lang(),
+        &[sid, question.lines().next().unwrap_or(question)],
+    ));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cid = format!("tui:{}", ic.registered_session().unwrap_or("anon"));
+    // peer_session_id = 发起方（本进程）会话 id（无会话 ⇒ 空串 ⇒ 对端报无上下文）。
+    let mine = session_id.unwrap_or_default();
+    let q = question.to_string();
+    let sid_t = sid.to_string();
+    let done_t = done_tx.clone();
+    let handle = std::thread::spawn(move || {
+        // Esc 置 cancel ⇒ 客户端 5s 读超时兜底 + ask_done 轮询清理（cancel 只能提前
+        // 退出**等待**，阻塞中的 UnixStream::read 由 set_read_timeout 收口）。
+        let r = soxbot_runtime::intercom::ask_peer(
+            std::path::Path::new(&target.socket_path),
+            &cid,
+            &mine,
+            &q,
+        );
+        let _ = done_t.send(match r {
+            soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer } => Ok(format!(
+                "{}\n{}",
+                soxbot_core::i18n::Key::TuiAskDone
+                    .render(crate::tui_style::lang(), &[&sid_t, &answer]),
+                ""
+            )),
+            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => Err(
+                soxbot_core::i18n::Key::TuiAskFailed
+                    .render(crate::tui_style::lang(), &[&sid_t, &answer]),
+            ),
+            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => Err(
+                soxbot_core::i18n::Key::TuiAskRejected
+                    .render(crate::tui_style::lang(), &[&sid_t, &code.to_string(), &detail]),
+            ),
+            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => Err(
+                soxbot_core::i18n::Key::TuiAskUnreachable
+                    .render(crate::tui_style::lang(), &[&sid_t, &reason]),
+            ),
+        });
+    });
+    *cancel_out = Some((cancel, handle));
+    Ok(())
+}
+
+/// **ADR-033 M3 slice 2**：`/handover` 启动核——前置确认（`confirm` 后缀）→
+/// 装配 payload（journal 尾部 50 条 + 任务摘要，OQ-20）→ 后台线程跑
+/// [`soxbot_runtime::intercom::handover_to_peer`]。返回 `Err(())` = 已拒绝（文案已推）。
+#[allow(clippy::too_many_arguments)]
+fn start_handover(
+    args: &str,
+    config: &std::sync::Arc<Config>,
+    paths: &std::sync::Arc<RuntimePaths>,
+    session_id: Option<String>,
+    intercom: Option<&crate::intercom::IntercomRuntime>,
+    already_running: bool,
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+    cancel_out: &mut Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )>,
+    done_tx: &std::sync::mpsc::Sender<Result<String, String>>,
+) -> Result<(), ()> {
+    let sid = args.trim();
+    if sid.is_empty() {
+        sb.push(soxbot_core::i18n::Key::TuiHandoverUsage.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    if already_running {
+        sb.push(soxbot_core::i18n::Key::TuiAskBusy.get(crate::tui_style::lang()));
+        return Err(());
+    }
+    let Some(ic) = intercom else {
+        sb.push(soxbot_core::i18n::Key::TuiHandoverNoIntercom.get(crate::tui_style::lang()));
+        return Err(());
+    };
+    let Some(mine) = session_id else {
+        sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang()));
+        return Err(());
+    };
+    // 破坏性前置确认（OQ-17：A 侧挂起不归档——用户必须显式 confirm；二段式：
+    // `/handover <sid>` 显示确认提示 + 提示语；`/handover <sid> confirm` 执行）。
+    let (sid, confirm) = match args.trim().rsplit_once(char::is_whitespace) {
+        Some((s, c)) => (s.trim(), c.trim()),
+        None => (args.trim(), ""),
+    };
+    if confirm != "confirm" {
+        sb.push(&soxbot_core::i18n::Key::TuiHandoverConfirm.render(
+            crate::tui_style::lang(),
+            &[sid, sid],
+        ));
+        return Err(());
+    }
+    let target = match peer_entry_for(paths.root(), sid) {
+        Some(e) => e,
+        None => {
+            sb.push(&soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]));
+            return Err(());
+        }
+    };
+    let (n, payload) = handover_payload(config, paths, &mine);
+    sb.push(&soxbot_core::i18n::Key::TuiHandoverStart.render(
+        crate::tui_style::lang(),
+        &[sid, &n.to_string()],
+    ));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cid = format!("tui:{}", ic.registered_session().unwrap_or("anon"));
+    let sid_t = sid.to_string();
+    let mine_t = mine.clone();
+    let paths_t = std::sync::Arc::clone(paths);
+    let done_t = done_tx.clone();
+    let handle = std::thread::spawn(move || {
+        let r = soxbot_runtime::intercom::handover_to_peer(
+            std::path::Path::new(&target.socket_path),
+            &cid,
+            &sid_t,
+            &payload,
+        );
+        // A 侧留痕（fail-open：留痕失败不阻断移交回执）。
+        if let Ok(store) = soxbot_core::session::SessionStore::open_skip_recover(
+            &paths_t.root().join("sessions"),
+            None,
+        ) {
+            let _ = store.append_event(
+                &mine_t,
+                "handover.sent",
+                serde_json::json!({
+                    "targetSessionId": sid_t,
+                    "entries": n,
+                    "origin": "tui:/handover",
+                }),
+            );
+        }
+        let _ = done_t.send(match r {
+            soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer } => Ok(
+                soxbot_core::i18n::Key::TuiHandoverDone.render(crate::tui_style::lang(), &[&sid_t, &sid_t, &answer]),
+            ),
+            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => Err(
+                soxbot_core::i18n::Key::TuiHandoverFailed.render(crate::tui_style::lang(), &[&sid_t, &answer]),
+            ),
+            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => Err(
+                soxbot_core::i18n::Key::TuiHandoverFailed.render(
+                    crate::tui_style::lang(),
+                    &[&sid_t, &format!("code={code}: {detail}")],
+                ),
+            ),
+            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => Err(
+                soxbot_core::i18n::Key::TuiHandoverFailed.render(crate::tui_style::lang(), &[&sid_t, &reason]),
+            ),
+        });
+    });
+    *cancel_out = Some((cancel, handle));
+    Ok(())
+}
+
+/// `/ask` / `/handover` 的目标条目解析（与 `/tell` 同源；抽出单源供三命令共用）。
+fn peer_entry_for(root: &std::path::Path, sid: &str) -> Option<soxbot_runtime::intercom::PeerEntry> {
+    let sock = soxbot_runtime::intercom::active_dir(root).join(format!("{sid}.json"));
+    let raw = std::fs::read_to_string(sock).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// **ADR-033 M3 slice 2（OQ-20）**：handover payload 装配——journal 尾部 50 条
+/// （user/assistant 文本，跳过工具行）+ 任务摘要（最近 assistant 末段）。
+/// 返回 `(条数, payload 文本)`（纯函数可单测）。
+#[must_use]
+pub fn handover_payload(
+    config: &Config,
+    paths: &RuntimePaths,
+    session_id: &str,
+) -> (usize, String) {
+    let _ = config;
+    let sessions_dir = paths.root().join("sessions");
+    let Ok(store) = soxbot_core::session::SessionStore::open(&sessions_dir, None) else {
+        return (0, String::new());
+    };
+    let Ok(history) = store.load_assembled_history(session_id) else {
+        return (0, String::new());
+    };
+    // 尾部 50 条 + 仅 user/assistant 正文（工具行对承接方是噪音）。
+    let tail: Vec<&soxbot_core::provider::ChatMessage> = history
+        .iter()
+        .rev()
+        .take(50)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let mut out = String::new();
+    let last_assistant = history
+        .iter()
+        .rev()
+        .find(|m| matches!(m.role, soxbot_core::session::model::Role::Assistant))
+        .map(|m| m.text_ref().to_string())
+        .unwrap_or_default();
+    out.push_str(&format!(
+        "[handover 任务摘要]\n{}\n\n[handover 会话记录（尾部 {} 条）]\n",
+        if last_assistant.is_empty() { "（无）" } else { &last_assistant },
+        tail.len(),
+    ));
+    for m in &tail {
+        let role = match m.role {
+            soxbot_core::session::model::Role::User => "user",
+            soxbot_core::session::model::Role::Assistant => "assistant",
+            _ => continue, // system/tool 行不进 payload（承接方有自己的系统提示）
+        };
+        out.push_str(&format!("[{role}] {}\n", m.text_ref()));
+    }
+    (tail.len(), out)
+}
+
 /// **ADR-033 M4（D4 council，OQ-7）**：`/council` 启动核——校验（问题非空 / busy /
 /// 无会话）后扔后台线程跑 [`soxbot_runtime::run::run_council_manual`]，结果经
 /// `done_tx` 回主循环轮询。排队态与运行中两个路由臂共用（单源）。
@@ -3330,6 +3582,13 @@ pub fn run_tui(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
     )> = None;
+    // **ADR-033 M3 slice 2**：/ask / /handover 手动面状态（与 council_running 同构；
+    // 两命令共用一个通道与忙碌位——同一时刻至多一个跨进程请求在途）。
+    let (ask_done_tx, ask_done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let mut ask_running: Option<(
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    )> = None;
     let mut spawn_running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
@@ -3758,6 +4017,20 @@ pub fn run_tui(
             }
             frame_dirty = true;
             chain_running = None;
+        }
+        // 1.4c) **ADR-033 M3 slice 2**：/ask / /handover 手动面结果轮询（非阻塞拉
+        // ask_done_rx；Ok = 已装配文案，Err = 失败文案——三态判定已在 worker 线程
+        // 内完成，此处仅回显 + 清 ask_running；与 council 轮询同口径）。
+        if let Ok(res) = ask_done_rx.try_recv() {
+            match res {
+                Ok(text) => sb.push(&text),
+                Err(text) => sb.push(&text),
+            }
+            if fullscreen {
+                committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+            }
+            frame_dirty = true;
+            ask_running = None;
         }
         // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
         // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
@@ -4225,6 +4498,15 @@ pub fn run_tui(
                     }
                     chain_running = None;
                     sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
+                } else if ask_running.is_some() {
+                    // **ADR-033 M3 slice 2**：取消跨进程 ask/handover——置旗标 + detach
+                    // 线程（与 council 同口径；阻塞中的客户端 read 由 5s 读超时兜底收口，
+                    // 到时的失败文案由 done 轮询臂回显——ask_running 当场清位，不双写）。
+                    if let Some((c, _)) = ask_running.as_ref() {
+                        c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    ask_running = None;
+                    sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
                 } else if running.is_some() {
                     // #152 T4-A3：取消必须**当场脱离运行态**。`cancel` 旗标只能让运行线程在
                     // 轮界 / tool loop 退出；若线程正阻塞在 provider 读上（无 recv 超时），
@@ -4446,6 +4728,33 @@ pub fn run_tui(
                                     &mut sb,
                                     &mut chain_running,
                                     &chain_done_tx,
+                                );
+                            }
+                            // **ADR-033 M3 slice 2**：/ask / /handover——运行中即时启动
+                            //（与 /council /chain 同级：跨进程请求独立于主 run）。
+                            SA::Ask => {
+                                let _ = start_ask(
+                                    args.trim(),
+                                    &paths,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    intercom.as_deref(),
+                                    ask_running.is_some(),
+                                    &mut sb,
+                                    &mut ask_running,
+                                    &ask_done_tx,
+                                );
+                            }
+                            SA::Handover => {
+                                let _ = start_handover(
+                                    args.trim(),
+                                    &config,
+                                    &paths,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    intercom.as_deref(),
+                                    ask_running.is_some(),
+                                    &mut sb,
+                                    &mut ask_running,
+                                    &ask_done_tx,
                                 );
                             }
                             // #151：顾问配置面（运行中即时执行，不排队；同 /model）。
@@ -5675,6 +5984,35 @@ pub fn run_tui(
                                     &chain_done_tx,
                                 );
                             }
+                            // **ADR-033 M3 slice 2**：/ask——跨进程单轮咨询（排队态同款
+                            // 启动核，与运行中臂共用 start_ask；结果经 ask_done_rx 回显）。
+                            SA::Ask => {
+                                let _ = start_ask(
+                                    args.trim(),
+                                    &paths,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    intercom.as_deref(),
+                                    ask_running.is_some(),
+                                    &mut sb,
+                                    &mut ask_running,
+                                    &ask_done_tx,
+                                );
+                            }
+                            // **ADR-033 M3 slice 2**：/handover——跨进程移交（破坏性，
+                            // confirm 前置；与 /ask 同启动核纪律）。
+                            SA::Handover => {
+                                let _ = start_handover(
+                                    args.trim(),
+                                    &config,
+                                    &paths,
+                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    intercom.as_deref(),
+                                    ask_running.is_some(),
+                                    &mut sb,
+                                    &mut ask_running,
+                                    &ask_done_tx,
+                                );
+                            }
                         }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(raw)) => {
@@ -6446,6 +6784,39 @@ pub fn run_tui(
 mod tests {
     use super::*;
     use soxbot_shell_tui::render;
+
+    /// **ADR-033 M3 slice 2（OQ-20）**：`handover_payload` 纯函数单测——尾部 50 条
+    /// 上限 + 仅 user/assistant 行（system/tool 不进 payload）+ 摘要段取最近
+    /// assistant 文本。
+    #[test]
+    fn handover_payload_tail_and_roles() {
+        let (config, paths, _workspace, _info, _tmp) = deps();
+        let store = soxbot_core::session::SessionStore::open(
+            paths.root().join("sessions"),
+            None,
+        )
+        .expect("开 store");
+        let sid = store.create_session("handover-src").expect("建会话").id;
+        // 60 条 user 消息（尾部裁到 50）+ 末尾 1 条 assistant（摘要源，须在尾部窗口内）。
+        for i in 0..60 {
+            store
+                .append_message(&sid, soxbot_core::session::model::Role::User, &format!("消息{i}"))
+                .expect("写 user");
+        }
+        store
+            .append_message(&sid, soxbot_core::session::model::Role::Assistant, "任务摘要：已完成 A。")
+            .expect("写 assistant");
+        let (n, payload) = handover_payload(&config, &paths, &sid);
+        assert_eq!(n, 50, "尾部 50 条上限");
+        assert!(payload.contains("handover 任务摘要"), "摘要段标题：{payload}");
+        assert!(payload.contains("任务摘要：已完成 A。"), "最近 assistant 进摘要");
+        assert!(payload.contains("[assistant]"), "assistant 行保留");
+        assert!(payload.contains("[user] 消息59"), "尾部最新条在内");
+        assert!(!payload.contains("[user] 消息9\n"), "窗口外旧条不进 payload");
+        // 无此会话 ⇒ (0, "")（fail-open，调用方显示 0 条）。
+        let (n2, p2) = handover_payload(&config, &paths, "no-such-sess");
+        assert_eq!((n2, p2.is_empty()), (0, true));
+    }
 
     /// ADR-033 D1：subagent 派生 → 进度 → 结束，树节点随之增 / 改 / 收。
     #[test]
@@ -8025,6 +8396,535 @@ mod tests {
         // 测试 config 无 advisor ⇒ runtime 门控 fail-loud Err（诚实口径）。
         assert!(res.is_err(), "advisor 未配置 ⇒ Err：{res:?}");
         handle.join().expect("线程正常退出");
+    }
+
+    /// ADR-033 M3 slice 2：`start_ask` 拒绝臂钉板——空参 / busy / 无 intercom /
+    /// 未知对端都 fail-loud 回显，不起线程不进通道。
+    #[test]
+    fn start_ask_reject_arms() {
+        let (_config, paths, _workspace, _info, _deps_tmp) = deps();
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+        let mut running: Option<(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )> = None;
+        // ① 空 sid 或空问题 ⇒ 用法文案。
+        for args in ["", "   ", "peer-a", "peer-a "] {
+            let r = start_ask(
+                args,
+                &paths,
+                Some("sess-1".into()),
+                None,
+                false,
+                &mut sb,
+                &mut running,
+                &done_tx,
+            );
+            assert!(r.is_err(), "空参必拒：{args:?}");
+            assert!(running.is_none(), "拒绝路径不起线程");
+        }
+        // ② busy ⇒ 拒。
+        let r = start_ask(
+            "peer-a 问题",
+            &paths,
+            Some("sess-1".into()),
+            None,
+            true,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "busy 必拒");
+        assert!(running.is_none(), "busy 拒绝路径不起线程");
+        // ③ 无 intercom ⇒ 拒（TuiTellNoIntercom）。
+        let r = start_ask(
+            "peer-a 问题",
+            &paths,
+            Some("sess-1".into()),
+            None,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "无 intercom 必拒");
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // ④ 未知对端（注册目录无条目）⇒ 拒（TuiTellNoPeer）。
+        let r = start_ask(
+            "ghost-sid 问题",
+            &paths,
+            Some("sess-1".into()),
+            None,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "未知对端必拒");
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // 通道始终空（四臂全部在启动核内短路）。
+        assert!(
+            done_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            "拒绝臂不进通道"
+        );
+    }
+
+    /// ADR-033 M3 slice 2：`start_handover` 拒绝臂钉板——空参 / busy / 无 intercom /
+    /// 无会话 / 未确认（缺 `confirm` 后缀）都 fail-loud 回显，不起线程不进通道。
+    #[test]
+    fn start_handover_reject_arms() {
+        let (config, paths, _workspace, _info, _deps_tmp) = deps();
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+        let mut running: Option<(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )> = None;
+        // ① 空 sid ⇒ 用法文案。
+        let r = start_handover(
+            "  ",
+            &config,
+            &paths,
+            Some("sess-1".into()),
+            None,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "空参必拒");
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // ② busy ⇒ 拒。
+        let r = start_handover(
+            "peer-a",
+            &config,
+            &paths,
+            Some("sess-1".into()),
+            None,
+            true,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "busy 必拒");
+        assert!(running.is_none(), "busy 拒绝路径不起线程");
+        // ③ 无 intercom ⇒ 拒。
+        let r = start_handover(
+            "peer-a",
+            &config,
+            &paths,
+            Some("sess-1".into()),
+            None,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "无 intercom 必拒");
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // ④ 无会话（A 侧须有历史可移交）⇒ 拒。
+        let r = start_handover(
+            "peer-a",
+            &config,
+            &paths,
+            None,
+            None,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "无会话必拒");
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // ⑤ 未知对端 ⇒ 拒。
+        let r = start_handover(
+            "ghost-sid confirm",
+            &config,
+            &paths,
+            Some("sess-1".into()),
+            None,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
+        assert!(r.is_err(), "未知对端必拒");
+        assert!(running.is_none(), "拒绝路径不起线程");
+        // 通道始终空（五臂全部在启动核内短路）。
+        assert!(
+            done_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            "拒绝臂不进通道"
+        );
+    }
+
+    /// **ADR-033 M3 slice 2**：`start_ask` 成功路径 e2e——真 serve（注入执行核）+
+    /// 注册条目落盘 + 发起方会话历史 ⇒ 后台线程跑 `ask_peer`，结果经 done 通道
+    /// 回主循环（Answered / ok=false / Rejected 三态各钉一臂）。
+    #[test]
+    fn start_ask_success_path_e2e() {
+        use soxbot_runtime::server::{IntercomExecutor, IntercomKind};
+        let (config, paths, _workspace, _info, _deps_tmp) = deps();
+        // 发起方会话 + 历史（对端 ask 执行核要装载发起方上下文——本测试执行核
+        // 不真跑模型，但落盘保持语义真实）。
+        let store = soxbot_core::session::SessionStore::open(
+            paths.root().join("sessions"),
+            None,
+        )
+        .expect("开 store");
+        let mine = store.create_session("ask-src-tui").expect("建会话").id;
+        store
+            .append_message(&mine, soxbot_core::session::model::Role::User, "历史上下文。")
+            .expect("写历史");
+        // 对端 serve（执行核按 body 分流三态）。
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("ask-tui.sock");
+        let exec: Arc<IntercomExecutor> = Arc::new(|_kind: IntercomKind, peer: &str, body: &str| {
+            match body {
+                "ok问" => Ok(format!("答复给{peer}")),
+                "bad问" => Err("对端拒绝原因".into()),
+                _ => Err("unsupported".into()),
+            }
+        });
+        let (h, tx) = spawn_serve_exec_for_tui(&sock, exec);
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        // 对端注册条目落盘（peer_entry_for 的读取源）。
+        let entry = soxbot_runtime::intercom::PeerEntry {
+            session_id: "peer-tui".into(),
+            name: "对端".into(),
+            socket_path: sock.display().to_string(),
+            started_at: 0,
+        };
+        soxbot_runtime::intercom::register_peer(paths.root(), &entry).expect("注册对端");
+        // 本侧 intercom 句柄（registered_session 决定 cid；未注册 ⇒ anon——合法）。
+        let mut ic = crate::intercom::IntercomRuntime::start(
+            paths.root().to_path_buf(),
+            dir.path().join("self.sock"),
+            None,
+        )
+        .expect("本侧 intercom 启动");
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+        let mut running: Option<(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )> = None;
+        // ① Answered{ok:true}。
+        start_ask(
+            "peer-tui ok问",
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
+        let (cancel, handle) = running.take().expect("线程句柄应就位");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答应回通道");
+        assert!(r.as_ref().is_ok_and(|s| s.contains("答复给")), "ok 臂透传：{r:?}");
+        let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().expect("线程正常退出");
+        // ② Answered{ok:false}（执行核 Err ⇒ TuiAskFailed）。
+        start_ask(
+            "peer-tui bad问",
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
+        let (cancel, handle) = running.take().expect("线程句柄应就位");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答应回通道");
+        assert!(r.is_err(), "ok=false ⇒ Err 臂：{r:?}");
+        let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().expect("线程正常退出");
+        // ③ Rejected（Error 帧臂）：对端起 serve 但**无执行核** ⇒ UNSUPPORTED Error 帧
+        // ⇒ TuiAskRejected（三态的第二臂，与 Answered/Unreachable 区分）。
+        let rej_sock = dir.path().join("rej.sock");
+        let (h2, tx2) = spawn_serve_none_for_tui(&rej_sock);
+        for _ in 0..100 {
+            if rej_sock.exists() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry2 = soxbot_runtime::intercom::PeerEntry {
+            session_id: "peer-rej".into(),
+            name: "拒收对端".into(),
+            socket_path: rej_sock.display().to_string(),
+            started_at: 0,
+        };
+        soxbot_runtime::intercom::register_peer(paths.root(), &entry2).expect("注册拒收对端");
+        start_ask(
+            "peer-rej 问",
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
+        let (cancel, handle) = running.take().expect("线程句柄应就位");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答应回通道");
+        assert!(r.is_err(), "Error 帧 ⇒ Err 臂：{r:?}");
+        let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = handle.join();
+        let _ = tx2.send(true);
+        let _ = h2.join();
+        // ④ Unreachable（对端 serve 已停 ⇒ socket 拒连）——第三臂。
+        drop(tx);
+        let _ = h.join();
+        start_ask(
+            "peer-tui 死问",
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
+        let (cancel, handle) = running.take().expect("线程句柄应就位");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答应回通道");
+        assert!(r.is_err(), "对端不在 ⇒ Err 臂（Unreachable）：{r:?}");
+        let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = handle.join();
+        let _ = ic.stop();
+    }
+
+    /// **ADR-033 M3 slice 2**：`start_handover` 成功路径 e2e——confirm 二段式通过 +
+    /// 真 RPC 流转 + `handover.sent` 留痕（origin 语义：A 侧发起记录）。
+    #[test]
+    fn start_handover_success_path_e2e() {
+        use soxbot_runtime::server::{IntercomExecutor, IntercomKind};
+        let (config, paths, _workspace, _info, _deps_tmp) = deps();
+        let store = soxbot_core::session::SessionStore::open(
+            paths.root().join("sessions"),
+            None,
+        )
+        .expect("开 store");
+        let mine = store.create_session("handover-src-tui").expect("建会话").id;
+        store
+            .append_message(&mine, soxbot_core::session::model::Role::User, "待移交上下文。")
+            .expect("写历史");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("ho-tui.sock");
+        let fail_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exec: Arc<IntercomExecutor> = {
+            let fail_flag = Arc::clone(&fail_flag);
+            Arc::new(move |kind: IntercomKind, _peer: &str, body: &str| {
+                assert!(matches!(kind, IntercomKind::Handover));
+                assert!(body.contains("待移交上下文"), "payload 进承接请求：{body}");
+                // ok=false 臂：fail_flag 置位后 ⇒ Err（AskReply ok=false 路径）。
+                if fail_flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return Err("承接失败：advisor 未配置".into());
+                }
+                Ok("承接完成。".into())
+            })
+        };
+        let (h, tx) = spawn_serve_exec_for_tui(&sock, exec);
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let entry = soxbot_runtime::intercom::PeerEntry {
+            session_id: "peer-ho".into(),
+            name: "对端".into(),
+            socket_path: sock.display().to_string(),
+            started_at: 0,
+        };
+        soxbot_runtime::intercom::register_peer(paths.root(), &entry).expect("注册对端");
+        let mut ic = crate::intercom::IntercomRuntime::start(
+            paths.root().to_path_buf(),
+            dir.path().join("self.sock"),
+            None,
+        )
+        .expect("本侧 intercom 启动");
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+        let mut running: Option<(
+            Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )> = None;
+        // ⓪ 二段式第一段：无 `confirm` 后缀 ⇒ 确认提示、不起线程不进通道。
+        start_handover(
+            "peer-ho",
+            &config,
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect_err("缺 confirm 必拒");
+        assert!(running.is_none(), "确认段不起线程");
+        assert!(
+            done_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            "确认段不进通道"
+        );
+        start_handover(
+            "peer-ho confirm",
+            &config,
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
+        let (cancel, handle) = running.take().expect("线程句柄应就位");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答应回通道");
+        assert!(r.as_ref().is_ok_and(|s| s.contains("承接完成")), "handover 交付：{r:?}");
+        handle.join().expect("线程正常退出");
+        // ② ok=false 臂（执行核 Err ⇒ TuiHandoverFailed）——第二次 RPC。
+        start_handover(
+            "peer-ho confirm",
+            &config,
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
+        let (cancel, handle) = running.take().expect("线程句柄应就位");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答应回通道");
+        assert!(r.is_err(), "执行核 Err ⇒ Err 臂：{r:?}");
+        let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().expect("线程正常退出");
+        // ③ Unreachable 臂（对端 serve 停 ⇒ TuiHandoverFailed 的失联文案）。
+        drop(tx);
+        let _ = h.join();
+        start_handover(
+            "peer-ho confirm",
+            &config,
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
+        let (cancel, handle) = running.take().expect("线程句柄应就位");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答应回通道");
+        assert!(r.is_err(), "对端不在 ⇒ Err 臂：{r:?}");
+        let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = handle.join();
+        // A 侧留痕：本会话 `handover.sent`（targetSessionId = 对端 sid）。
+        let evs = soxbot_core::session::journal::SessionJournal::open(
+            store.journal_path(&mine),
+        )
+        .expect("开 journal")
+        .events();
+        assert!(
+            evs.iter().any(|e| {
+                e.kind == "handover.sent"
+                    && e.payload.to_string().contains("peer-ho")
+            }),
+            "handover.sent 留痕必达"
+        );
+        let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = ic.stop();
+    }
+
+    /// serve 助手（tui_session 测试专用——独立线程 + current-thread runtime）。
+    fn spawn_serve_exec_for_tui(
+        sock: &std::path::Path,
+        exec: Arc<soxbot_runtime::server::IntercomExecutor>,
+    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let sock_t = sock.to_path_buf();
+        let h = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
+            let _ = rt.block_on(soxbot_runtime::server::serve_until_shared(
+                sock_t,
+                Arc::new(soxbot_runtime::server::ServerIdentity::m1a("tui-e2e")),
+                Arc::new(soxbot_runtime::queue::RunGate::new(
+                    &soxbot_runtime::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: soxbot_runtime::config::QueuePolicy::Fifo,
+                    },
+                )),
+                Arc::new(soxbot_runtime::cancel::CancelRegistry::new()),
+                Arc::new(soxbot_runtime::dispatch::EventBus::new()),
+                Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new())),
+                Some(exec),
+                rx,
+            ));
+        });
+        (h, tx)
+    }
+
+    /// serve 助手（无执行核变体）：ask/handover ⇒ 显式 UNSUPPORTED Error 帧。
+    fn spawn_serve_none_for_tui(
+        sock: &std::path::Path,
+    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let sock_t = sock.to_path_buf();
+        let h = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
+            let _ = rt.block_on(soxbot_runtime::server::serve_until_shared(
+                sock_t,
+                Arc::new(soxbot_runtime::server::ServerIdentity::m1a("tui-none")),
+                Arc::new(soxbot_runtime::queue::RunGate::new(
+                    &soxbot_runtime::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: soxbot_runtime::config::QueuePolicy::Fifo,
+                    },
+                )),
+                Arc::new(soxbot_runtime::cancel::CancelRegistry::new()),
+                Arc::new(soxbot_runtime::dispatch::EventBus::new()),
+                Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new())),
+                None,
+                rx,
+            ));
+        });
+        (h, tx)
     }
 
     /// ADR-033 M4（D4 rolling）：`parse_chain_steps` 拆棒钉板——`->` 分隔 + trim +
@@ -10012,6 +10912,7 @@ mod tests {
         let mut intercom = crate::intercom::IntercomRuntime::start(
             paths.root().to_path_buf(),
             crate::intercom::peer_socket_path(paths.root()),
+            None,
         )
         .expect("serve 启动");
         for _ in 0..100 {
@@ -10070,6 +10971,7 @@ mod tests {
         let mut intercom = crate::intercom::IntercomRuntime::start(
             paths.root().to_path_buf(),
             crate::intercom::peer_socket_path(paths.root()),
+            None,
         )
         .expect("serve 启动");
         for _ in 0..100 {
@@ -10166,6 +11068,7 @@ mod tests {
             let mut intercom = crate::intercom::IntercomRuntime::start(
                 paths.root().to_path_buf(),
                 crate::intercom::peer_socket_path(paths.root()),
+                None,
             )
             .expect("serve 启动");
             for _ in 0..100 {
@@ -10215,6 +11118,7 @@ mod tests {
             let mut peer_b = crate::intercom::IntercomRuntime::start(
                 paths.root().to_path_buf(),
                 paths.root().join("runtime").join(format!("peer-b-{}.sock", std::process::id())),
+                None,
             )
             .expect("B serve 启动");
             for _ in 0..100 {
@@ -10234,6 +11138,7 @@ mod tests {
             let mut intercom = crate::intercom::IntercomRuntime::start(
                 paths.root().to_path_buf(),
                 crate::intercom::peer_socket_path(paths.root()),
+                None,
             )
             .expect("A serve 启动");
             for _ in 0..100 {

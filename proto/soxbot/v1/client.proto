@@ -175,6 +175,32 @@ message SessionImport {
   reserved 3 to 15; // 扩展位
 }
 
+// ── ADR-033 M3 slice 2：跨进程 ask / handover 族（intercom 客户端专用）──
+//
+// 语义钉板（详见 docs/schema/protocol/intercom.md；语义实现归 runtime route_request）：
+// * `run.ask`：**单轮同步咨询**——对端以 advisor 式单轮（只读、无工具、无 journal、
+//   不耗 delegate 预算）回答 `question`，应答 = `AskReply`（ok/answer 共用体）；
+// * `run.handover`：**破坏性移交**——对端按 `payload` 开新 run 承接任务；A 侧本会话
+//   **挂起不归档**（/resume 可续）。
+
+// `run.ask`：跨进程单轮咨询。
+message RunAsk {
+  // 对端会话 id（`/peers` 列出的 session_id；路由上下文——对端不落 journal）。
+  string peer_session_id = 1;
+  // 问题正文（自然语言）。
+  string question = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `run.handover`：跨进程移交。
+message RunHandover {
+  // 对端会话 id。
+  string target_session_id = 1;
+  // 移交载荷（journal 尾部 50 条 + 任务摘要——发起方装配；对端按普通用户消息承接）。
+  string payload = 2;
+  reserved 3 to 15; // 扩展位
+}
+
 // ── #171 T3：模型 / 思考级热切换族（Epic #171 §4.2 / AC-4）──
 //
 // 语义钉板（复用 #112-P1 热切换基建单一真源——`config_ops::set`）：

@@ -151,6 +151,20 @@ message Warning {
   reserved 2 to 15; // 扩展位
 }
 
+// ── ADR-033 M3 slice 2：跨进程 ask / handover 应答 ──
+
+// `run.ask` 的同步应答（请求-响应面；`run.handover` 的结果共用本形态——
+// 发起方以 ok/answer 判定两语义，见 intercom.md）。
+message AskReply {
+  // true ⇔ 对端接受并完成（ask = 咨询成功；handover = 新 run 已开）。
+  bool ok = 1;
+  // ask 成功 ⇔ 答复正文；handover 成功 ⇔ 对端回执摘要；失败时为错误/拒绝文本。
+  string answer = 2;
+  // 发起方会话 id（原样回显——对端不落 journal，仅供发起方渲染）。
+  string session_id = 3;
+  reserved 4 to 15; // 扩展位
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 预留 ②（Epic §4.2「`agent.*` 事件类型」）：M4 多 agent 编排；M1a **只定义、不产生**
 // （M1a 只会出现单个 agent）。"透传"指这些**已定义**事件的转发，与 AC-5 的**未知**字段/事件被忽略不是同一件事。

@@ -12,6 +12,40 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// **ADR-033 M3 slice 2**：ask/handover 服务臂执行核装配（单源闭包）：
+/// - `Ask` ⇒ [`soxbot_runtime::run::run_intercom_ask`]（advisor 式单轮只读）；
+/// - `Handover` ⇒ [`soxbot_runtime::run::run_intercom_handover`]（开新 run 承接）。
+///
+/// 配置/workspace 经 `Arc` 克隆进闭包（serve 线程生命周期同 `IntercomRuntime`）；
+/// 取消通道 = 本进程全局（Esc 链不在 serve 侧——serve 请求是**对端主动**的，
+/// 本地 Esc 不该取消对端发来的咨询；进程退出自然收口）。
+pub fn intercom_executor(
+    config: &Arc<soxbot_runtime::config::Config>,
+    paths: &Arc<soxbot_runtime::paths::RuntimePaths>,
+    workspace: &Arc<std::path::Path>,
+) -> Arc<soxbot_runtime::server::IntercomExecutor> {
+    let cfg = Arc::clone(config);
+    let pth = Arc::clone(paths);
+    let wks = Arc::clone(workspace);
+    Arc::new(move |kind: soxbot_runtime::server::IntercomKind,
+                   peer: &str,
+                   body: &str|
+          -> Result<String, String> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        match kind {
+            soxbot_runtime::server::IntercomKind::Ask => {
+                soxbot_runtime::run::run_intercom_ask(&cfg, &pth, peer, body, &cancel)
+            }
+            soxbot_runtime::server::IntercomKind::Handover => {
+                let mut on_event = |_ev: &soxbot_core::agent::RunEvent| {};
+                soxbot_runtime::run::run_intercom_handover(
+                    &cfg, &pth, &wks, peer, body, &cancel, &mut on_event,
+                )
+            }
+        }
+    })
+}
+
 /// serve 后台线程的句柄(退出时 `shutdown` + join;socket 文件与注册条目由 stop 清理)。
 /// `Debug` 为手写——`watch::Receiver` 等字段不携敏感面,仅报 socket 路径与注册态。
 impl std::fmt::Debug for IntercomRuntime {
@@ -39,10 +73,18 @@ pub struct IntercomRuntime {
 
 impl IntercomRuntime {
     /// 起 serve 后台线程并 bind socket(失败 fail-loud——intercom 缺失不该静默)。
+    /// `intercom_exec` = **M3 slice 2** 的 ask/handover 执行核(`None` = 跨进程面
+    /// 未启用——对端 `/ask`/`/handover` 将收显式 UNSUPPORTED;`/tell` 不受影响)。
     ///
     /// # Errors
     /// socket bind 失败(路径不可用/残留 socket 占用等)。
-    pub fn start(root: std::path::PathBuf, socket_path: PathBuf) -> Result<Self, String> {
+    pub fn start(
+        root: std::path::PathBuf,
+        socket_path: PathBuf,
+        intercom_exec: Option<
+            Arc<soxbot_runtime::server::IntercomExecutor>,
+        >,
+    ) -> Result<Self, String> {
         // socket 父目录可能不存在(全新安装)——serve bind 会 EADDRNOTAVAIL/ENOENT,
         // 先建(bind 失败 fail-loud,目录创建失败如实上抛)。
         if let Some(parent) = socket_path.parent() {
@@ -61,6 +103,7 @@ impl IntercomRuntime {
         let steer = Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new()));
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let steer_t = Arc::clone(&steer);
+        let intercom_exec_t = intercom_exec;
         let sp = socket_path.clone();
         let join = std::thread::Builder::new()
             .name("tui-intercom-serve".into())
@@ -83,6 +126,7 @@ impl IntercomRuntime {
                         cancel,
                         bus,
                         steer_t,
+                        intercom_exec_t,
                         shutdown_rx,
                     )
                     .await
@@ -178,6 +222,7 @@ mod tests {
         let mut ic = IntercomRuntime::start(
             root.clone(),
             peer_socket_path(&root),
+            None,
         )
         .expect("serve 启动");
         // socket bind 是异步的(serve 线程)——轮询等待
@@ -204,8 +249,10 @@ mod tests {
         // 重复注册幂等
         assert!(ic.register_self("other", "x"), "幂等注册不失败");
         assert_eq!(ic.registered_session(), Some("sess001"), "幂等:仍持原 id");
-        // stop ⇒ 注销 + socket 清理 + 线程收尾
+        // stop ⇒ 注销 + socket 清理 + 线程收尾；二次 stop 幂等（join.take() 第二次
+        // 为 None ⇒ 直接走 socket 清理，不重 join——188-190 不重入）。
         ic.stop().expect("stop");
+        ic.stop().expect("二次 stop 幂等");
         assert!(!soxbot_runtime::intercom::active_dir(&root).join("sess001.json").exists(), "条目应已注销");
         assert!(!ic.socket_path.exists(), "socket 文件应已清理");
     }
@@ -247,6 +294,7 @@ mod tests {
         let r = IntercomRuntime::start(
             dir.path().to_path_buf(),
             file.join("nested").join("t.sock"),
+            None,
         );
         assert!(r.is_err(), "父目录是文件 ⇒ create_dir_all 必败: {r:?}");
     }
@@ -295,9 +343,221 @@ mod tests2 {
         let blocker = root.join("blocker");
         std::fs::write(&blocker, "not a dir").expect("写阻断文件");
         let bad = blocker.join("nested").join("tui.sock");
-        let out = IntercomRuntime::start(root.clone(), bad);
+        let out = IntercomRuntime::start(root.clone(), bad, None);
         assert!(out.is_err(), "bind 必败路径应 Err: {out:?}");
         // stop 路径 unaffected(未启动 ⇒ 无 join,直接 Ok)
         drop(out);
+    }
+
+    /// **ADR-033 M3 slice 2**：`intercom_executor` 装配 e2e——装配闭包注入
+    /// [`IntercomRuntime::start`]，对端经真 socket 发 `RunAsk`，serve → 装配闭包 →
+    /// [`soxbot_runtime::run::run_intercom_ask`] 全链路（mock advisor HTTP 单轮应答）。
+    #[test]
+    fn intercom_executor_ask_e2e_via_real_serve() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        // mock advisor HTTP（OpenAI-completions 形态，按 Content-Length 读全 body）。
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 8192];
+            let mut raw = Vec::new();
+            let clen = loop {
+                let n = s.read(&mut buf).expect("read");
+                raw.extend_from_slice(&buf[..n]);
+                let head = String::from_utf8_lossy(&raw);
+                if let Some(v) = head
+                    .to_ascii_lowercase()
+                    .split("content-length:")
+                    .nth(1)
+                    .and_then(|x| x.split_whitespace().next().and_then(|y| y.parse::<usize>().ok()))
+                    && let Some(_) = head.find("\r\n\r\n")
+                    && raw.len() >= head.find("\r\n\r\n").expect("sep") + 4 + v
+                {
+                    break v;
+                }
+                if n == 0 {
+                    break 0;
+                }
+            };
+            let _ = clen;
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"装配链路答复\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).expect("write");
+        });
+        // 环境：models.json 指向 mock；advisor=主模型同款（rank 校验同源）；发起方历史预置。
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("sessions")).expect("mkdir");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
+            .expect("开 store");
+        let sid = store.create_session("ask-src").expect("建会话").id;
+        store
+            .append_message(&sid, soxbot_core::session::model::Role::User, "上一轮结论：方案 A 可行。")
+            .expect("写历史");
+        let cfg_json = format!(
+            r#"{{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","advisorModel":"mock/m1","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
+            root.join("sessions").display(),
+            root.join("logs").display()
+        );
+        let config =
+            std::sync::Arc::new(soxbot_runtime::config::Config::from_json_validated(&cfg_json)
+                .expect("测试配置应合法"));
+        let paths = std::sync::Arc::new(soxbot_runtime::paths::RuntimePaths::from_root(&root));
+        let workspace: std::sync::Arc<std::path::Path> =
+            std::sync::Arc::from(root.join("workspace"));
+        std::fs::create_dir_all(&*workspace).expect("mkdir ws");
+        // 装配 + start（Some(exec) 臂）。
+        let exec = intercom_executor(&config, &paths, &workspace);
+        let mut ic = IntercomRuntime::start(paths.root().to_path_buf(), peer_socket_path(paths.root()), Some(exec))
+            .expect("serve 启动");
+        for _ in 0..100 {
+            if ic.socket_path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ic.socket_path.exists(), "socket 应已 bind");
+        // 对端视角：ask_peer 走真 socket 命中装配闭包。
+        let out = soxbot_runtime::intercom::ask_peer(
+            &ic.socket_path,
+            "tui:caller",
+            &sid,
+            "结论是什么？",
+        );
+        match out {
+            soxbot_runtime::intercom::AskOutcome::Answered { ok, answer } => {
+                assert!(ok, "mock advisor 应成功：{answer}");
+                assert!(answer.contains("装配链路答复"), "答复透传：{answer}");
+            }
+            other => panic!("期望 Answered，得到 {other:?}"),
+        }
+        ic.stop().expect("stop");
+        t.join().expect("mock 线程收尾");
+    }
+
+    /// **ADR-033 M3 slice 2**：`intercom_executor` handover 臂——`RunHandover` 进来
+    /// 后经装配闭包走 [`soxbot_runtime::run::run_intercom_handover`]（开新 run；
+    /// mock advisor 应答 ⇒ 新会话落 journal + `handover.received` 留痕）。
+    #[test]
+    fn intercom_executor_handover_via_real_serve() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let t = std::thread::spawn(move || {
+            // handover = 对端开新 run 的 1 轮主模型调用（runtime 判例同形：单请求
+            // 单响应后退出——多 accept 会挂在等下一个连接，t.join() 永久阻塞）。
+            {
+                let (mut s, _) = match listener.accept() {
+                    Ok(x) => x,
+                    Err(_) => return,
+                };
+                let mut buf = [0u8; 8192];
+                let mut raw = Vec::new();
+                loop {
+                    let n = s.read(&mut buf).expect("read");
+                    raw.extend_from_slice(&buf[..n]);
+                    let head = String::from_utf8_lossy(&raw);
+                    if let Some(v) = head
+                        .to_ascii_lowercase()
+                        .split("content-length:")
+                        .nth(1)
+                        .and_then(|x| {
+                            x.split_whitespace().next().and_then(|y| y.parse::<usize>().ok())
+                        })
+                        && let Some(p) = head.find("\r\n\r\n")
+                        && raw.len() >= p + 4 + v
+                    {
+                        break;
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"承接完成。\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                s.write_all(resp.as_bytes()).expect("write");
+            }
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("sessions")).expect("mkdir");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let cfg_json = format!(
+            r#"{{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","advisorModel":"mock/m1","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
+            root.join("sessions").display(),
+            root.join("logs").display()
+        );
+        let config =
+            std::sync::Arc::new(soxbot_runtime::config::Config::from_json_validated(&cfg_json)
+                .expect("测试配置应合法"));
+        let paths = std::sync::Arc::new(soxbot_runtime::paths::RuntimePaths::from_root(&root));
+        let workspace: std::sync::Arc<std::path::Path> =
+            std::sync::Arc::from(root.join("workspace"));
+        std::fs::create_dir_all(&*workspace).expect("mkdir ws");
+        let exec = intercom_executor(&config, &paths, &workspace);
+        let mut ic = IntercomRuntime::start(paths.root().to_path_buf(), peer_socket_path(paths.root()), Some(exec))
+            .expect("serve 启动");
+        for _ in 0..100 {
+            if ic.socket_path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let out = soxbot_runtime::intercom::handover_to_peer(
+            &ic.socket_path,
+            "tui:caller",
+            "handover-target",
+            "[handover 任务摘要]\n（无）\n\n[handover 会话记录（尾部 0 条）]\n",
+        );
+        match out {
+            soxbot_runtime::intercom::AskOutcome::Answered { ok, answer } => {
+                assert!(ok, "handover 应成功：{answer}");
+                assert!(answer.contains("承接完成"), "承接答复透传：{answer}");
+            }
+            other => panic!("期望 Answered，得到 {other:?}"),
+        }
+        // 新会话 `handover.received` 留痕（origin=intercom:handover）。
+        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
+            .expect("开 store");
+        let mut found = false;
+        for meta in store.list().expect("列会话") {
+            let evs = soxbot_core::session::journal::SessionJournal::open(
+                store.journal_path(&meta.id),
+            )
+            .expect("开 journal")
+            .events();
+            if evs.iter().any(|e| {
+                e.kind == "handover.received"
+                    && e.payload.to_string().contains("intercom:handover")
+            }) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "handover.received 应有 intercom:handover 留痕");
+        ic.stop().expect("stop");
+        t.join().expect("mock 线程收尾");
     }
 }

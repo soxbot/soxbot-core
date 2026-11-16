@@ -984,7 +984,158 @@ pub fn run_council_manual(
     Ok(soxbot_core::agent::council::assemble_report(question, &members))
 }
 
-/// **ADR-033 D2（B 批次）**：子代理 resume 入口——对**既有子会话 journal** 开新一轮。
+/**
+/// **ADR-033 M3 slice 2（OQ-16）**：跨进程 ask 服务臂执行核——advisor 式单轮
+/// 只读咨询：历史 = 对端（发起方）会话的 journal 只读装载，对端答复后即弃；
+/// **不落本侧 journal**（ask 是只读语义——对端不因被咨询而改变自身会话状态）、
+/// **不耗 delegate 预算**（不是派生链）。
+///
+/// 模型 = 对端（发起方）会话历史 + advisor 模型单轮；语义与 council 手动面同源
+/// （rank 配对校验同判例）。失败 ⇒ `Err`（AskReply.ok=false，不 panic 不放大）。
+///
+/// # Errors
+/// advisor 未配置 / rank 拒绝 / 模型选择失败 / 会话不存在（模型面文本）。
+*/
+pub fn run_intercom_ask(
+    config: &Config,
+    paths: &RuntimePaths,
+    peer_session_id: &str,
+    question: &str,
+    _cancel: &AtomicBool,
+) -> Result<String, String> {
+    // 与 council 同门同源：advisor 解析 + rank 配对（手动面判例复用）。
+    let models = ModelsConfig::load(&paths.root().join("models.json"))
+        .map_err(|e| rtzh(Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
+    let env = |name: &str| std::env::var(name).ok();
+    let main = if config.use_keychain {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        models
+            .select_with_store(&config.default_provider, &config.default_model, &env, Some(&kc))
+            .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+    } else {
+        models
+            .select(&config.default_provider, &config.default_model, &env)
+            .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+    };
+    let advisor = resolve_advisor(config, &models, &RunOverrides::default())
+        .ok_or_else(|| rtzh(soxbot_core::i18n::Key::RtCouncilNoAdvisor, &[]))?;
+    if let Err(reason) = check_advisor_rank(&main, &advisor) {
+        return Err(rtzh(soxbot_core::i18n::Key::RtCouncilRankRejected, &[&reason]));
+    }
+    // 发起方会话历史（只读装配；不存在 ⇒ Err 透传）。
+    let sessions_dir = paths.root().join("sessions");
+    let store = soxbot_core::session::SessionStore::open(&sessions_dir, None)
+        .map_err(|e| rtzh(Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?;
+    let history = store
+        .load_assembled_history(peer_session_id)
+        .map_err(|e| rtzh(Key::RtRunHistoryLoadFailed, &[&e.to_string()]))?;
+    if history.is_empty() {
+        return Err(rtzh(soxbot_core::i18n::Key::RtCouncilNoContext, &[]));
+    }
+    // 问题进上下文（末尾 user 消息——无问题则模型只能复述历史；ask 语义要求答复针对问题）。
+    let mut ask_history = history;
+    ask_history.push(ChatMessage::new(
+        soxbot_core::session::model::Role::User,
+        question,
+    ));
+    let advisor_transport: Box<dyn soxbot_core::provider::ChatTransport> = match advisor.api {
+        soxbot_core::provider::config::Api::OpenAiCompletions => {
+            Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::AnthropicMessages => {
+            Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
+            timeout_budget(config),
+            advisor.api_version.clone().unwrap_or_default(),
+        )),
+        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+            return Err(rtzh(
+                Key::RtRunTransportNotImplemented,
+                &[&advisor.provider, &advisor.api.api_str()],
+            ));
+        }
+    };
+    // 单轮咨询（N=1；council 成员单轮同源核）。
+    let members = soxbot_core::agent::run_council(
+        advisor_transport.as_ref(),
+        &advisor,
+        &ask_history,
+        1,
+        _cancel,
+        &soxbot_core::agent::RETRY_BACKOFF,
+    );
+    let m = &members[0];
+    if !m.ok {
+        return Err(m.text.clone());
+    }
+    Ok(m.text.clone())
+}
+
+/// **ADR-033 M3 slice 2（OQ-17）**：跨进程 handover 服务臂执行核——按 payload 开
+/// 新 run 承接任务（对端语义 = 普通用户消息进新会话；A 侧挂起不归档是发起方语义）。
+/// 双向 journal 留痕：本会话 `handover.received`（origin=intercom:handover）。
+///
+/// # Errors
+/// 会话打开失败 / run 前置失败（模型面文本）。
+pub fn run_intercom_handover(
+    config: &Config,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    peer_session_id: &str,
+    payload: &str,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+) -> Result<String, String> {
+    let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    // 开新 run（新会话；对端承接 = 普通用户消息，不装角色/delegate seam）。
+    let mut overrides = RunOverrides::default();
+    overrides.origin_label = Some("intercom:handover".to_string());
+    // C4 同源：跨进程承接是派生链语义 ⇒ skip_recover（不误杀并行会话的 recover）。
+    overrides.skip_recover = true;
+    // A 侧挂起不归档语义：本侧不动 A 的会话（A 侧 /resume 可续）——只开自己的新 run。
+    let outcome = crate::run::run_once(
+        config,
+        paths,
+        workspace,
+        payload,
+        ApprovalPolicy::Auto,
+        cancel,
+        on_event,
+        None,
+        None,
+        None,
+        &soxbot_core::prompt::SkillRoots::default(),
+        None,
+        &overrides,
+        None,
+    )?;
+    // 双向留痕：本侧新会话 `handover.received`（fail-open 同 delegate 判例）。
+    if !outcome.session_id.is_empty()
+        && let Ok(store) =
+            soxbot_core::session::SessionStore::open_skip_recover(&paths.root().join("sessions"), None)
+        && store
+            .append_event(
+                &outcome.session_id,
+                "handover.received",
+                serde_json::json!({
+                    "peerSessionId": peer_session_id,
+                    "ok": outcome.ok,
+                    "origin": "intercom:handover",
+                }),
+            )
+            .is_err()
+    {
+        warn_line(Key::RtRunDelegateJournalFailed, lang, &[&outcome.session_id]);
+    }
+    if outcome.ok {
+        Ok(outcome.model_text.clone())
+    } else {
+        Err(outcome.contract.clone())
+    }
+}
+
+/// **ADR-033 M4（D2 handoff，B 批次）**：子代理 resume 入口——对**既有子会话 journal** 开新一轮。
 ///
 /// 与 [`run_delegate_child`]（新建子会话）的核心差异：
 /// - 走 [`run_once_in_session`]（历史装载 = ADR-032 装配后口径；压缩触发同主面）；
@@ -4214,7 +4365,7 @@ mod tests {
         let mut on_event = |_: &RunEvent| {};
         let tasks = vec![
             DelegateTask { goal: "任务甲".into(), role: Some("ghost".into()) }, // 未知 role ⇒ 装载失败臂
-            DelegateTask { goal: "任务乙".into(), role: None }, // role=None ⇒ 真跑？否——预算在 role 装载前先拒
+            DelegateTask { goal: "任务乙".into(), role: Some("ghost".into()) }, // 同上（双 ghost = 结果与 worker 抢序无关——原 role=None 版本在乙先抢到预算时会进真跑臂，flake 已钉）
         ];
         let probe_ids = vec!["sub-1-1".into(), "sub-1-2".into()];
         let out = execute_delegate_batch(
@@ -8983,6 +9134,200 @@ data: [DONE]\n\n";
             "config 值非法 ⇒ fail-loud"
         );
     }
+    /// **ADR-033 M3 slice 2**：`run_intercom_ask` 真 e2e——mock server 服务 advisor
+    /// 单轮咨询（问题进上下文），发起方会话历史预置；断言应答透传 + 无历史/无问题
+    /// 拒绝臂 fail-loud。
+    #[test]
+    fn m3s2_intercom_ask_executor_e2e() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let root = std::env::temp_dir().join(format!("soxbot-ask-exec-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.advisor_model = Some("mock/m1".into());
+        cfg.default_thinking_level = "off".into();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://{addr}","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        // mock：单请求单响应（ask = N=1 单轮；Content-Length 读全 body——粘包坑）。
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = match listener.accept() {
+                Ok(x) => x,
+                Err(_) => return,
+            };
+            let mut buf = vec![0u8; 65536];
+            let mut raw = Vec::new();
+            loop {
+                let n = match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                if let Some(h) = header_end {
+                    let cl = String::from_utf8_lossy(&raw[..h])
+                        .lines()
+                        .find_map(|l| {
+                            let l = l.to_ascii_lowercase();
+                            l.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .flatten()
+                        .unwrap_or(0);
+                    if raw.len() >= h + 4 + cl {
+                        break;
+                    }
+                }
+            }
+            // 问题进了上下文：body 含问题文本（ask 语义钉板——不是复述历史）。
+            let req_body = String::from_utf8_lossy(&raw).to_string();
+            assert!(req_body.contains("跨进程问题"), "问题进上下文：{req_body}");
+            let resp =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ask 应答：选 A。\"}}]}\n\ndata: [DONE]\n\n";
+            let body = resp.as_bytes();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(http.as_bytes());
+            let _ = s.write_all(body);
+        });
+        // 发起方会话 + 一轮历史（ask 语境：历史装配非空）。
+        let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
+            .expect("开 store");
+        let sid = store.create_session("ask-peer").expect("建会话").id;
+        store
+            .append_message(&sid, soxbot_core::session::model::Role::User, "背景：A 与 B 二选一。")
+            .expect("写历史");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let answer = run_intercom_ask(&cfg, &paths, &sid, "跨进程问题：选哪个？", &cancel)
+            .expect("ask 应成功");
+        assert!(answer.contains("ask 应答"), "应答透传：{answer}");
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 M3 slice 2**：`run_intercom_ask` 拒绝臂钉板——空历史 ⇒
+    /// `RtCouncilNoContext` fail-loud（advisor 可解析、历史为空，不摆假闸）。
+    #[test]
+    fn m3s2_intercom_ask_no_context_rejects() {
+        let root = std::env::temp_dir().join(format!("soxbot-ask-nc-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.advisor_model = Some("mock/m1".into());
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("写 models.json");
+        let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
+            .expect("开 store");
+        let sid = store.create_session("empty-peer").expect("建会话").id;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let e = run_intercom_ask(&cfg, &paths, &sid, "问", &cancel)
+            .expect_err("空历史必拒");
+        assert!(
+            e.contains("上下文") || e.contains("context") || e.contains("会话为空"),
+            "拒文案：{e}"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-033 M3 slice 2（OQ-17）**：`run_intercom_handover` 真 e2e——payload
+    /// 开新 run 承接（mock server 服务 1 轮），新会话 journal `handover.received`
+    /// origin=intercom:handover 留痕 + Err 臂透传。
+    #[test]
+    fn m3s2_intercom_handover_executor_e2e() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let root = std::env::temp_dir().join(format!("soxbot-ho-exec-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://{addr}","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        // mock：handover = 对端开新 run 的 1 轮主模型调用。
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = match listener.accept() {
+                Ok(x) => x,
+                Err(_) => return,
+            };
+            let mut buf = vec![0u8; 65536];
+            let mut raw = Vec::new();
+            loop {
+                let n = match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                if let Some(h) = header_end {
+                    let cl = String::from_utf8_lossy(&raw[..h])
+                        .lines()
+                        .find_map(|l| {
+                            let l = l.to_ascii_lowercase();
+                            l.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .flatten()
+                        .unwrap_or(0);
+                    if raw.len() >= h + 4 + cl {
+                        break;
+                    }
+                }
+            }
+            let req_body = String::from_utf8_lossy(&raw).to_string();
+            assert!(req_body.contains("移交的任务"), "payload 进承接 run：{req_body}");
+            let resp = "data: {\"choices\":[{\"delta\":{\"content\":\"承接完成。\"}}]}\n\ndata: [DONE]\n\n";
+            let body = resp.as_bytes();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(http.as_bytes());
+            let _ = s.write_all(body);
+        });
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_ev: &RunEvent| {};
+        let answer = run_intercom_handover(
+            &cfg, &paths, &root, "peer-sess-1", "移交的任务：把 A 方案收尾。", &cancel, &mut on_event,
+        )
+        .expect("handover 应成功");
+        assert!(answer.contains("承接完成"), "承接文本透传：{answer}");
+        server.join().expect("mock 线程");
+        // 双向留痕：新会话 journal 有 handover.received origin=intercom:handover。
+        let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
+            .expect("开 store");
+        let sids = store.list().expect("列会话");
+        let received = sids.iter().any(|s| {
+            soxbot_core::session::journal::SessionJournal::open(store.journal_path(&s.id))
+                .map(|j| {
+                    j.events().iter().any(|e| {
+                        e.kind == "handover.received"
+                            && e.payload.to_string().contains("intercom:handover")
+                    })
+                })
+                .unwrap_or(false)
+        });
+        assert!(received, "handover.received 留痕必达");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
 }
 
 // ═══ #165：journal sink 后台任务双行落盘测试 ═══

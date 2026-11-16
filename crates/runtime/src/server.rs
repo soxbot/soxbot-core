@@ -37,7 +37,13 @@ pub struct ServerIdentity {
 }
 
 impl ServerIdentity {
-    /// M1a 的能力清单（协议协商 / 会话 / 任务排队；agent 循环属 T12）。
+    /// M1a 的能力清单（协议协商 / 会话 / 任务排队 / 跨进程 ask/handover）。
+    ///
+    /// **ADR-033 M3 slice 2**：`intercom.ask` / `intercom.handover` 进服务端清单
+    /// ——客户端握手能力集与它取交集；缺项 ⇒ 客户端 `rpc_peer` 的 Ack 交集判定
+    /// 拒发（语义防呆），此清单即服务端「支持跨进程面」的单一声明点。
+    /// （`serve_until_shared` 注入 `Some(exec)` 与否是执行面；清单声明是协商面——
+    /// 协商面声明 + 执行面缺位 ⇒ 路由臂显式 UNSUPPORTED，不静默。）
     #[must_use]
     pub fn m1a(runtime_id: impl Into<String>) -> Self {
         Self {
@@ -48,6 +54,8 @@ impl ServerIdentity {
                 "session".into(),
                 "run.queue".into(),
                 "task.count".into(),
+                soxbot_protocol::negotiate::CAP_INTERCOM_ASK.into(),
+                soxbot_protocol::negotiate::CAP_INTERCOM_HANDOVER.into(),
             ],
         }
     }
@@ -171,6 +179,13 @@ pub(crate) enum RpcDetail {
     },
     /// #171 T4：import 源路径为空（协议错误）。
     EmptyPath,
+    /// **ADR-033 M3 slice 2**：ask/handover 对端会话 id 为空（协议错误——路由目标不明）。
+    EmptyPeerSession,
+    /// **ADR-033 M3 slice 2**：跨进程面未配置（serve 侧未注入执行核 ⇒ 语义不可用，
+    /// 显式 UNSUPPORTED——不静默降级为排队）。
+    IntercomUnavailable,
+    /// **ADR-033 M3 slice 2**：ask/handover 正文为空（协议错误——同 EmptyText 判例）。
+    EmptyQuestion,
 }
 
 impl RpcDetail {
@@ -205,6 +220,15 @@ impl RpcDetail {
                 Key::RpcDetailImportFailed.render(soxbot_core::i18n::Lang::Zh, &[reason.as_str()])
             }
             Self::EmptyPath => Key::RpcDetailEmptyPath.render(soxbot_core::i18n::Lang::Zh, &[]),
+            Self::EmptyPeerSession => {
+                Key::RpcDetailEmptyPeerSession.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
+            Self::IntercomUnavailable => {
+                Key::RpcDetailIntercomUnavailable.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
+            Self::EmptyQuestion => {
+                Key::RpcDetailEmptyQuestion.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
         }
     }
 }
@@ -227,8 +251,36 @@ fn error_response(code: ErrorCode, message: impl Into<String>) -> Envelope {
     }
 }
 
-/// 请求路由的**纯函数**（T2 只实现 `DebugTasks`；其余显式 `UNSUPPORTED`）。
+/// **ADR-033 M3 slice 2**：跨进程面执行核（serve 循环持有；`route_request` 的
+/// ask/handover 臂消费——同步阻塞执行，应答原路返回）。
 ///
+/// - `ask`：单轮咨询（对端 advisor 式：只读、无工具、不落 journal）；
+/// - `handover`：移交承接（对端按 payload 开新 run；A 侧挂起不归档是**发起方**语义）。
+pub enum IntercomKind {
+    /// 单轮咨询（只读、无工具、不落 journal）。
+    Ask,
+    /// 移交承接（对端按 payload 开新 run）。
+    Handover,
+}
+
+/// 执行核闭包类型（发起方会话 id / 正文；同步阻塞，serve 循环内调用）。
+pub type IntercomExecutor = dyn Fn(IntercomKind, &str, &str) -> Result<String, String> + Send + Sync;
+
+/// 构造 `AskReply` 响应帧（ask/handover 共用应答体）。
+fn ask_reply(ok: bool, answer: impl Into<String>, session_id: &str) -> Envelope {
+    Envelope {
+        seq: 0,
+        body: Some(envelope::Body::AskReply(
+            soxbot_protocol::v1::AskReply {
+                ok,
+                answer: answer.into(),
+                session_id: session_id.to_string(),
+            },
+        )),
+    }
+}
+
+/// 请求路由的**纯函数**（T2 只实现 `DebugTasks`；其余显式 `UNSUPPORTED`）。
 /// `active` / `queued` 来自 [`RunGate`]（AC-2/AC-11 的机械判定依据）。
 /// `steer` / `bus` / `active_run` 为 #171 T1 注入：
 /// * `steer`：两臂队列（steer 高优先级臂 + follow_up FIFO 臂）；
@@ -236,6 +288,9 @@ fn error_response(code: ErrorCode, message: impl Into<String>) -> Envelope {
 /// * `active_run`：run 存活判定（`Some`= steer 落高优先级臂；`None` = **回落 follow_up 臂**，
 ///   契约钉板 Issue #171 §4.4——不报错）。
 /// `store` 为 #171 T2 注入：状态读取族（`GetState`/`GetMessages`）的 journal 读取面。
+/// `intercom` 为 **ADR-033 M3 slice 2** 注入：跨进程 ask/handover 执行核（`None` =
+/// 本 serve 未启用跨进程面 ⇒ 显式 `UNSUPPORTED`，不静默降级为排队）。
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn route_request(
     req: &Envelope,
@@ -247,6 +302,7 @@ pub fn route_request(
     active_run: Option<&str>,
     store: &soxbot_core::session::SessionStore,
     paths: &RuntimePaths,
+    intercom: Option<&IntercomExecutor>,
 ) -> Envelope {
     match req.body.as_ref() {
         // ★T2 交付：活动/排队任务数（AC-2/AC-11 机械判定；Epic「→ debug.tasks」）。
@@ -427,6 +483,49 @@ pub fn route_request(
                 Err(e) => error_response(ErrorCode::DecodeError, e.message),
             }
         }
+        // ── ADR-033 M3 slice 2：跨进程 ask / handover（同步请求-响应面）──
+        Some(envelope::Body::RunAsk(ra)) => {
+            if ra.peer_session_id.is_empty() {
+                return error_response(
+                    ErrorCode::DecodeError,
+                    RpcDetail::EmptyPeerSession.zh(),
+                );
+            }
+            if ra.question.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::EmptyQuestion.zh());
+            }
+            match intercom {
+                None => error_response(
+                    ErrorCode::Unsupported,
+                    RpcDetail::IntercomUnavailable.zh(),
+                ),
+                Some(exec) => match exec(IntercomKind::Ask, &ra.peer_session_id, &ra.question) {
+                    Ok(answer) => ask_reply(true, answer, &ra.peer_session_id),
+                    Err(e) => ask_reply(false, e, &ra.peer_session_id),
+                },
+            }
+        }
+        Some(envelope::Body::RunHandover(rh)) => {
+            if rh.target_session_id.is_empty() {
+                return error_response(
+                    ErrorCode::DecodeError,
+                    RpcDetail::EmptyPeerSession.zh(),
+                );
+            }
+            if rh.payload.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::EmptyQuestion.zh());
+            }
+            match intercom {
+                None => error_response(
+                    ErrorCode::Unsupported,
+                    RpcDetail::IntercomUnavailable.zh(),
+                ),
+                Some(exec) => match exec(IntercomKind::Handover, &rh.target_session_id, &rh.payload) {
+                    Ok(answer) => ask_reply(true, answer, &rh.target_session_id),
+                    Err(e) => ask_reply(false, e, &rh.target_session_id),
+                },
+            }
+        }
         // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
         // ★T5 交付（#101 AC-5）：cancel 路由——命中活动任务 ⇒ 回执（执行任务收到
         //   取消信号后释放 RunPermit ⇒ 活动数归零）；未知 id ⇒ 显式 Unsupported。
@@ -477,6 +576,7 @@ pub fn route_request(
             | envelope::Body::SessionMetaInfo(_)
             | envelope::Body::TreeGraph(_)
             | envelope::Body::SwitchApplied(_)
+            | envelope::Body::AskReply(_)
             | envelope::Body::AgentSpawned(_)
             | envelope::Body::AgentMessage(_)
             | envelope::Body::AgentCompleted(_),
@@ -530,6 +630,7 @@ pub async fn serve_connection<S>(
     steer: &std::sync::Mutex<crate::steer::SteerQueue>,
     store: &soxbot_core::session::SessionStore,
     paths: &RuntimePaths,
+    intercom: Option<&IntercomExecutor>,
 ) -> Result<Negotiation, RuntimeError>
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
@@ -613,6 +714,7 @@ where
                 active_run.as_deref(),
                 store,
                 &paths,
+                intercom,
             )
         };
         write_frame(stream, &resp).await?;
@@ -728,6 +830,37 @@ pub async fn serve_until(
     bus: Arc<EventBus>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), RuntimeError> {
+    serve_with(socket_path, identity, gate, cancel, bus, None, shutdown).await
+}
+
+/// **ADR-033 M3 slice 2**：[`serve_until`] 的跨进程面变体——多注入一个 ask/handover
+/// 执行核（`None` 语义 = 同 `serve_until`：ask/handover 回显式 `UNSUPPORTED`）。
+/// 其余行为与 `serve_until` 逐字节一致（内部自建队列）。
+///
+/// # Errors
+/// bind 失败 ⇒ [`RuntimeError::Io`]。
+pub async fn serve_until_intercom(
+    socket_path: impl Into<PathBuf>,
+    identity: Arc<ServerIdentity>,
+    gate: Arc<RunGate>,
+    cancel: Arc<CancelRegistry>,
+    bus: Arc<EventBus>,
+    intercom: Option<Arc<IntercomExecutor>>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), RuntimeError> {
+    serve_with(socket_path, identity, gate, cancel, bus, intercom, shutdown).await
+}
+
+/// [`serve_until`] / [`serve_until_intercom`] 的公共实现（唯一 accept 循环体）。
+async fn serve_with(
+    socket_path: impl Into<PathBuf>,
+    identity: Arc<ServerIdentity>,
+    gate: Arc<RunGate>,
+    cancel: Arc<CancelRegistry>,
+    bus: Arc<EventBus>,
+    intercom: Option<Arc<IntercomExecutor>>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), RuntimeError> {
     // #171 T1：两臂队列（daemon 级共享——跨连接入队，run 驱动侧排水；T5 承接 run 循环接线）。
     let steer = Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
     // #171 T2：journal 读取面（`RuntimePaths` 单一真源；只读消费——状态族不写）。
@@ -755,6 +888,7 @@ pub async fn serve_until(
                 let cancel = Arc::clone(&cancel);
                 let bus = Arc::clone(&bus);
                 let steer = Arc::clone(&steer);
+                let intercom = intercom.clone();
                 let store = store.clone();
                 let paths = Arc::clone(&paths);
                 let _shutdown = shutdown.clone();
@@ -763,7 +897,7 @@ pub async fn serve_until(
                     // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
                     //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
                     //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths)
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref())
                         .await;
                 });
             }
@@ -785,6 +919,7 @@ pub async fn serve_until_shared(
     cancel: Arc<CancelRegistry>,
     bus: Arc<EventBus>,
     steer: std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>,
+    intercom: Option<Arc<IntercomExecutor>>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), RuntimeError> {
     let paths = Arc::new(crate::paths::RuntimePaths::resolve()?);
@@ -810,12 +945,13 @@ pub async fn serve_until_shared(
                 let cancel = Arc::clone(&cancel);
                 let bus = Arc::clone(&bus);
                 let steer = Arc::clone(&steer);
+                let intercom = intercom.clone();
                 let store = store.clone();
                 let paths = Arc::clone(&paths);
                 let _shutdown = shutdown.clone();
                 tokio::spawn(async move {
                     let mut stream = stream;
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths)
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref())
                         .await;
                 });
             }
@@ -932,6 +1068,22 @@ mod tests {
         }
     }
 
+    /// **ADR-033 M3 slice 2**：`m1a` 能力清单必须声明跨进程面两能力——客户端
+    /// `rpc_peer` 握手交集判定据此放行；漏声明 ⇒ 客户端三态卡「无应答」（M3
+    /// slice 2 实测缺陷回归钉板：协商面声明 = 服务端支持语义的单一真相点）。
+    #[test]
+    fn m1a_declares_intercom_capabilities() {
+        let caps = ServerIdentity::m1a("cap-check").capabilities;
+        assert!(
+            caps.contains(&soxbot_protocol::negotiate::CAP_INTERCOM_ASK.to_string()),
+            "m1a 必须声明 intercom.ask：{caps:?}"
+        );
+        assert!(
+            caps.contains(&soxbot_protocol::negotiate::CAP_INTERCOM_HANDOVER.to_string()),
+            "m1a 必须声明 intercom.handover：{caps:?}"
+        );
+    }
+
     /// 首帧不是 Handshake ⇒ 拒绝（`PROTOCOL_VERSION_MALFORMED`）。
     #[test]
     fn non_handshake_first_frame_is_rejected() {
@@ -979,7 +1131,7 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816").endpoint();
         let task = tokio::spawn(async move {
-            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths()).await }
+            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths(), None).await }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
@@ -1085,7 +1237,7 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816b").endpoint();
         let task = tokio::spawn(async move {
-            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths()).await }
+            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths(), None).await }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
@@ -1159,7 +1311,7 @@ mod tests {
         let q = steer();
         let ts = test_store();
         let tp = test_paths();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
         // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
         client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
         client.write_all(b"abc").await.expect("写半截 payload");
@@ -1193,7 +1345,7 @@ mod tests {
         let q = steer();
         let ts = test_store();
         let tp = test_paths();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
         drop(client); // 一字节不发即断 ⇒ 握手阶段 EOF
         let err = server_fut.await.expect_err("静默断开必须失败");
         assert!(
@@ -1218,7 +1370,7 @@ mod tests {
         let q = steer();
         let ts = test_store();
         let tp = test_paths();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
         // 首帧直接发 SessionCreate（非 Handshake）。
         let frame = Envelope {
             seq: 0,
@@ -1367,7 +1519,7 @@ mod tests {
                 run_id: String::new(),
             })),
         };
-        let resp = route_request(&req, 3, 1, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths());
+        let resp = route_request(&req, 3, 1, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, ""),
             other => panic!("期望 DebugTasks，得到 {other:?}"),
@@ -1381,7 +1533,7 @@ mod tests {
             seq: 0,
             body: Some(envelope::Body::RunStart(Default::default())),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -1401,7 +1553,7 @@ mod tests {
                 run_id: "run-live".into(),
             })),
         };
-        let resp = route_request(&req, 1, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths());
+        let resp = route_request(&req, 1, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::RunCancel(rc) => assert_eq!(rc.run_id, "run-live"),
             other => panic!("期望 RunCancel 回执，得到 {other:?}"),
@@ -1413,7 +1565,7 @@ mod tests {
                 run_id: "run-ghost".into(),
             })),
         };
-        let resp2 = route_request(&miss, 0, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths());
+        let resp2 = route_request(&miss, 0, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths(), None);
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -1431,7 +1583,7 @@ mod tests {
                 message: "x".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
@@ -1453,6 +1605,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::EmptyFrame as i32)),
@@ -1478,7 +1631,7 @@ mod tests {
                 text: "先看下测试结果".into(),
             })),
         };
-        let resp = route_request(&req, 1, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths());
+        let resp = route_request(&req, 1, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.action, "steer");
@@ -1509,7 +1662,7 @@ mod tests {
                 text: "补充一点".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.steer_depth, 0, "高优先级臂空——已回落");
@@ -1532,7 +1685,7 @@ mod tests {
                 text: String::new(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -1552,8 +1705,8 @@ mod tests {
                 text: text.into(),
             })),
         };
-        let r1 = route_request(&mk("a"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
-        let r2 = route_request(&mk("b"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
+        let r1 = route_request(&mk("a"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        let r2 = route_request(&mk("b"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
         for (r, want) in [(&r1, 1u32), (&r2, 2u32)] {
             match r.body.as_ref().expect("有 body") {
                 envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, want),
@@ -1571,7 +1724,20 @@ mod tests {
                 text: "x".into(),
             })),
         };
-        let resp = route_request(&bad, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
+        let resp = route_request(&bad, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+        // 空 text ⇒ DECODE_ERROR（EmptyText 臂——判据表穷尽性钉板）。
+        let bad_text = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunFollowUp(RunFollowUp {
+                session_id: "s1".into(),
+                text: String::new(),
+            })),
+        };
+        let resp = route_request(&bad_text, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -1597,7 +1763,7 @@ mod tests {
                 session_id: "s1".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
+        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.action, "clear");
@@ -1609,7 +1775,7 @@ mod tests {
         }
         assert!(q.is_empty());
         // 空队列再 clear：幂等（零深度回执，不报错）。
-        let resp2 = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths());
+        let resp2 = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
         match resp2.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.steer_depth + qu.follow_up_depth, 0);
@@ -1640,6 +1806,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -1678,6 +1845,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::SessionMetaInfo(info) => {
@@ -1698,6 +1866,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp2.body.expect("有 body") {
             envelope::Body::SessionMetaInfo(info) => assert_eq!(info.message_count, 1),
@@ -1721,6 +1890,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp3.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
@@ -1753,7 +1923,7 @@ mod tests {
         let session_id = meta.id.clone();
         ts.append_message(&meta.id, soxbot_core::session::model::Role::User, "m0")
             .expect("append");
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp);
+        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
         // ★future 惰性——server_fut 只创建不轮询；客户端要逐条读应答，必须与服务端
         //   **并发轮询**（否则首个 read_frame 永久阻塞）。客户端序列整体装进
         //   async move block，与 server_fut `join!` 同 driving。
@@ -1923,6 +2093,7 @@ mod tests {
             None,
             &test_store(),
             &tp,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::SwitchApplied(sa) => {
@@ -1948,6 +2119,7 @@ mod tests {
             None,
             &test_store(),
             &tp,
+            None,
         );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -1971,6 +2143,7 @@ mod tests {
             None,
             &test_store(),
             &tp,
+            None,
         );
         match resp3.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -2005,6 +2178,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::TreeGraph(g) => {
@@ -2032,6 +2206,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -2055,6 +2230,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp3.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
@@ -2083,6 +2259,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::StateSnapshot(snap) => {
@@ -2109,6 +2286,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
@@ -2143,6 +2321,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::MessagePage(page) => {
@@ -2163,6 +2342,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp2.body.expect("有 body") {
             envelope::Body::MessagePage(page) => {
@@ -2190,6 +2370,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
         );
         match resp3.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
@@ -2498,7 +2679,7 @@ mod m3_pipelining_tests {
                 let q = steer();
                 serve_connection(
                     &mut server_stream, &endpoint, &gate, &cancel, &bus, &q,
-                    &test_store(), &test_paths(),
+                    &test_store(), &test_paths(), None,
                 )
                 .await
             }
@@ -2546,5 +2727,315 @@ mod m3_pipelining_tests {
         );
         drop(client);
         task.await.expect("join").expect("干净 EOF 应 Ok");
+    }
+
+    /// **ADR-033 M3 slice 2**：ask/handover 路由直测——未注入执行核 ⇒ 显式
+    /// `UNSUPPORTED`（不静默、不炸）；注入 ⇒ AskReply 应答（ok/answer 透传）。
+    #[test]
+    fn m3s2_route_ask_handover_arms() {
+        use soxbot_protocol::v1::{RunAsk, RunHandover};
+        let bus = EventBus::new();
+        // ① 未注入：ask / handover ⇒ Error(UNSUPPORTED)。
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunAsk(RunAsk {
+                peer_session_id: "peer-1".into(),
+                question: "问".into(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
+            &test_store(), &test_paths(), None,
+        );
+        match resp.body.expect("body") {
+            envelope::Body::Error(e) => assert_eq!(
+                e.code,
+                Some(ErrorCode::Unsupported as i32),
+                "未注入 ⇒ UNSUPPORTED"
+            ),
+            other => panic!("期望 Error,得到 {other:?}"),
+        }
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunHandover(RunHandover {
+                target_session_id: "peer-1".into(),
+                payload: "载荷".into(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
+            &test_store(), &test_paths(), None,
+        );
+        assert!(
+            matches!(resp.body, Some(envelope::Body::Error(_))),
+            "未注入 handover ⇒ Error"
+        );
+        // ② 注入执行核：Ask 臂 ⇒ AskReply{ok:true}；Handover 臂 ⇒ AskReply{ok:false}
+        //（执行核按 kind 分流——本测试断言 kind 判别正确）。
+        let exec: std::sync::Arc<IntercomExecutor> = std::sync::Arc::new(
+            |kind: IntercomKind, _peer: &str, body: &str| -> Result<String, String> {
+                match kind {
+                    IntercomKind::Ask => Ok(format!("ask:{body}")),
+                    IntercomKind::Handover => Err(format!("handover:{body}")),
+                }
+            },
+        );
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunAsk(RunAsk {
+                peer_session_id: "peer-1".into(),
+                question: "问".into(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
+            &test_store(), &test_paths(), Some(exec.as_ref()),
+        );
+        match resp.body.expect("body") {
+            envelope::Body::AskReply(ar) => {
+                assert!(ar.ok, "ask 臂 ok=true");
+                assert_eq!(ar.answer, "ask:问");
+                assert_eq!(ar.session_id, "peer-1");
+            }
+            other => panic!("期望 AskReply,得到 {other:?}"),
+        }
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunHandover(RunHandover {
+                target_session_id: "peer-1".into(),
+                payload: "载荷".into(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
+            &test_store(), &test_paths(), Some(exec.as_ref()),
+        );
+        match resp.body.expect("body") {
+            envelope::Body::AskReply(ar) => {
+                assert!(!ar.ok, "handover 臂 Err ⇒ ok=false");
+                assert_eq!(ar.answer, "handover:载荷");
+            }
+            other => panic!("期望 AskReply,得到 {other:?}"),
+        }
+    }
+
+    /// **ADR-033 M3 slice 2**：空 peer_session_id / 空正文 ⇒ DECODE_ERROR（协议错误，
+    /// 与 steer 空正文同型）。
+    #[test]
+    fn m3s2_route_ask_handover_empty_fields_rejected() {
+        use soxbot_protocol::v1::RunAsk;
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunAsk(RunAsk {
+                peer_session_id: String::new(),
+                question: "问".into(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
+            &test_store(), &test_paths(), None,
+        );
+        match resp.body.expect("body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
+            }
+            other => panic!("期望 Error,得到 {other:?}"),
+        }
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunAsk(RunAsk {
+                peer_session_id: "p".into(),
+                question: String::new(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
+            &test_store(), &test_paths(), None,
+        );
+        assert!(matches!(resp.body, Some(envelope::Body::Error(_))));
+        // handover 两臂：空 target_session_id / 空 payload。
+        use soxbot_protocol::v1::RunHandover;
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunHandover(RunHandover {
+                target_session_id: String::new(),
+                payload: "载荷".into(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
+            &test_store(), &test_paths(), None,
+        );
+        match resp.body.expect("body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
+            }
+            other => panic!("期望 Error,得到 {other:?}"),
+        }
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunHandover(RunHandover {
+                target_session_id: "t".into(),
+                payload: String::new(),
+            })),
+        };
+        let resp = route_request(
+            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
+            &test_store(), &test_paths(), None,
+        );
+        assert!(matches!(resp.body, Some(envelope::Body::Error(_))));
+    }
+
+    /// **ADR-033 M3 slice 2**：帧层往返——RunAsk/RunHandover/AskReply 经 encode/feed
+    /// 往返不丢字段（新编号段 100/101/120 真实 wire 形态）。
+    #[test]
+    fn m3s2_frame_roundtrip_ask_handover() {
+        use soxbot_protocol::frame::{encode, FrameDecoder};
+        use soxbot_protocol::v1::{AskReply, RunAsk, RunHandover};
+        let frames = [
+            Envelope {
+                seq: 0,
+                body: Some(envelope::Body::RunAsk(RunAsk {
+                    peer_session_id: "sess-a".into(),
+                    question: "在吗".into(),
+                })),
+            },
+            Envelope {
+                seq: 0,
+                body: Some(envelope::Body::RunHandover(RunHandover {
+                    target_session_id: "sess-b".into(),
+                    payload: "移交载荷".into(),
+                })),
+            },
+            Envelope {
+                seq: 0,
+                body: Some(envelope::Body::AskReply(AskReply {
+                    ok: true,
+                    answer: "答复".into(),
+                    session_id: "sess-a".into(),
+                })),
+            },
+        ];
+        let mut wire = Vec::new();
+        for f in &frames {
+            wire.extend_from_slice(&encode(f));
+        }
+        // 粘包一次 feed：三帧全解出、字段逐一对得上。
+        let outs: Vec<Envelope> = FrameDecoder::new()
+            .feed(&wire)
+            .into_iter()
+            .map(|o| o.expect("解码"))
+            .collect();
+        assert_eq!(outs.len(), 3, "三帧全解出");
+        match outs[0].body.as_ref().expect("body") {
+            envelope::Body::RunAsk(ra) => {
+                assert_eq!(ra.peer_session_id, "sess-a");
+                assert_eq!(ra.question, "在吗");
+            }
+            other => panic!("帧 0 期望 RunAsk: {other:?}"),
+        }
+        match outs[1].body.as_ref().expect("body") {
+            envelope::Body::RunHandover(rh) => {
+                assert_eq!(rh.target_session_id, "sess-b");
+                assert_eq!(rh.payload, "移交载荷");
+            }
+            other => panic!("帧 1 期望 RunHandover: {other:?}"),
+        }
+        match outs[2].body.as_ref().expect("body") {
+            envelope::Body::AskReply(ar) => {
+                assert!(ar.ok);
+                assert_eq!(ar.answer, "答复");
+                assert_eq!(ar.session_id, "sess-a");
+            }
+            other => panic!("帧 2 期望 AskReply: {other:?}"),
+        }
+    }
+
+    /// **ADR-033 M3 slice 2**：`serve_until_intercom` 接线 e2e——真 socket + 注入
+    /// 执行核，全链路 握手→RunAsk→AskReply（serve → route_request → intercom 注入
+    /// 全通，不摆假闸）。
+    #[tokio::test]
+    async fn m3s2_serve_until_intercom_e2e() {
+        use soxbot_protocol::frame::FrameDecoder;
+        use soxbot_protocol::v1::RunAsk;
+        use std::time::Duration;
+        use tokio::net::UnixStream;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("intercom.sock");
+        let identity = Arc::new(ServerIdentity::m1a("rt-ic"));
+        let gate = Arc::new(RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        }));
+        let cancel = Arc::new(CancelRegistry::new());
+        let bus = Arc::new(EventBus::new());
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let exec: Arc<IntercomExecutor> = Arc::new(|kind: IntercomKind, peer: &str, body: &str| {
+            assert!(matches!(kind, IntercomKind::Ask));
+            Ok(format!("ask[{peer}]:{body}"))
+        });
+        let srv = tokio::spawn(serve_until_intercom(
+            sock.clone(), identity, gate, cancel, bus, Some(exec), rx,
+        ));
+        let mut c = None;
+        for _ in 0..100 {
+            if let Ok(st) = UnixStream::connect(&sock).await {
+                c = Some(st);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut c = c.expect("1s 内 socket 必须就绪");
+        write_frame(&mut c, &handshake_frame("1.0"))
+            .await
+            .expect("写握手");
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let mut pending = std::collections::VecDeque::new();
+        let ack = tokio::time::timeout(
+            Duration::from_secs(2),
+            read_frame(&mut c, &mut decoder, &mut buf, &mut pending),
+        )
+        .await
+        .expect("握手回执超时")
+        .expect("握手回执")
+        .expect("有帧");
+        assert!(matches!(ack.body, Some(envelope::Body::HandshakeAck(_))), "{ack:?}");
+        write_frame(
+            &mut c,
+            &Envelope {
+                seq: 1,
+                body: Some(envelope::Body::RunAsk(RunAsk {
+                    peer_session_id: "peer-9".into(),
+                    question: "在吗".into(),
+                })),
+            },
+        )
+        .await
+        .expect("写 RunAsk");
+        let resp = tokio::time::timeout(
+            Duration::from_secs(2),
+            read_frame(&mut c, &mut decoder, &mut buf, &mut pending),
+        )
+        .await
+        .expect("AskReply 超时")
+        .expect("读帧")
+        .expect("有帧");
+        match resp.body.expect("body") {
+            envelope::Body::AskReply(ar) => {
+                assert!(ar.ok);
+                assert_eq!(ar.answer, "ask[peer-9]:在吗");
+                assert_eq!(ar.session_id, "peer-9");
+            }
+            other => panic!("期望 AskReply，得到 {other:?}"),
+        }
+        drop(c);
+        tx.send(true).expect("停机");
+        tokio::time::timeout(Duration::from_secs(2), srv)
+            .await
+            .expect("停机及时")
+            .expect("任务不 panic")
+            .expect("serve Ok");
     }
 }

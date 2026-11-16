@@ -3225,6 +3225,24 @@ catalog! { Key:
         en: "import source path is empty",
         ja: "インポート元パスが空です"
     },
+    /// ADR-033 M3 slice 2：跨进程请求缺对端会话 id（协议错误；wire 恒 zh）。
+    RpcDetailEmptyPeerSession = {
+        zh: "跨进程请求缺少对端会话 id",
+        en: "inter-process request is missing the peer session id",
+        ja: "プロセス間リクエストにピアセッション id がありません"
+    },
+    /// ADR-033 M3 slice 2：跨进程面未启用（服务端未注入执行核；显式 UNSUPPORTED）。
+    RpcDetailIntercomUnavailable = {
+        zh: "跨进程面未启用（对端未注入 ask/handover 执行核）",
+        en: "inter-process face not enabled (peer has no ask/handover executor)",
+        ja: "プロセス間面が無効（ピアに ask/handover 実行核がありません）"
+    },
+    /// ADR-033 M3 slice 2：跨进程请求正文为空（协议错误；wire 恒 zh）。
+    RpcDetailEmptyQuestion = {
+        zh: "跨进程请求正文为空",
+        en: "inter-process request text is empty",
+        ja: "プロセス間リクエストの本文が空です"
+    },
     /// #171 T4：import 缺省标题（空 title ⇒ 服务端补——与 TUI 同缺省）。
     RtImportDefaultTitle = {
         zh: "导入会话",
@@ -4931,6 +4949,21 @@ catalog! { Key:
     TuiTellQueued = { zh: "已送达 {}（action={} steer={} follow_up={}）\n", en: "Delivered to {} (action={} steer={} follow_up={})\n", ja: "{} に届きました（action={} steer={} follow_up={}）\n" },
     TuiTellRejected = { zh: "{} 拒绝（code={}）：{}\n", en: "{} rejected (code={}): {}\n", ja: "{} に拒否されました（code={}）：{}\n" },
     TuiTellUnreachable = { zh: "无法连接 {}：{}\n", en: "Cannot reach {}: {}\n", ja: "{} に接続できません：{}\n" },
+    // ── ADR-033 M3 slice 2（跨进程 ask / handover）──
+    TuiAskUsage = { zh: "用法：/ask <session-id> <question>\n", en: "Usage: /ask <session-id> <question>\n", ja: "使い方：/ask <session-id> <question>\n" },
+    TuiAskBusy = { zh: "已有 /ask 或 /handover 在运行（Esc 取消后再试；不叠加排队）\n", en: "an /ask or /handover is already running (Esc to cancel; does not queue)\n", ja: "/ask または /handover が実行中です（Esc で取消; 待行列に追加されません）\n" },
+    TuiAskStart = { zh: "⏵ 向 {} 发起单轮咨询：{}\n", en: "⏵ asking {} (single round): {}\n", ja: "⏵ {} に単発相談：{}\n" },
+    TuiAskDone = { zh: "\n⏹ {} 答复：\n{}\n", en: "\n⏹ {} answered:\n{}\n", ja: "\n⏹ {} の回答：\n{}\n" },
+    TuiAskFailed = { zh: "\n⏹ {} 咨询失败：{}\n", en: "\n⏹ ask to {} failed: {}\n", ja: "\n⏹ {} への相談が失敗：{}\n" },
+    TuiAskRejected = { zh: "\n⏹ {} 拒绝（code={}）：{}\n", en: "\n⏹ {} rejected (code={}): {}\n", ja: "\n⏹ {} に拒否されました（code={}）：{}\n" },
+    TuiAskUnreachable = { zh: "\n⏹ 无法连接 {}：{}\n", en: "\n⏹ cannot reach {}: {}\n", ja: "\n⏹ {} に接続できません：{}\n" },
+    TuiHandoverUsage = { zh: "用法：/handover <session-id>\n", en: "Usage: /handover <session-id>\n", ja: "使い方：/handover <session-id>\n" },
+    TuiHandoverNoIntercom = { zh: "intercom 未启用，/handover 不可用\n", en: "intercom not enabled; /handover unavailable\n", ja: "intercom が無効、/handover は利用できません\n" },
+    TuiHandoverNoPeer = { zh: "无此会话或条目已失效：{}\n", en: "No such session or entry is stale: {}\n", ja: "そのようなセッションがないか、エントリが無効です：{}\n" },
+    TuiHandoverConfirm = { zh: "移交是破坏性操作：本会话将挂起（/resume 可续），对端 {} 将承接任务继续执行。输入 /handover {} confirm 确认。\n", en: "Handover is destructive: this session will be suspended (/resume to continue); peer {} will take over and continue. Enter /handover {} confirm to proceed.\n", ja: "ハンドオーバーは破壊的操作です：このセッションは中断され（/resume で再開可）、ピア {} がタスクを引き継ぎます。/handover {} confirm と入力して確定してください。\n" },
+    TuiHandoverStart = { zh: "⏵ 向 {} 移交任务（journal 尾部 {} 条 + 摘要）\n", en: "⏵ handing over to {} (journal tail {} entries + summary)\n", ja: "⏵ {} にタスクを引き継ぎ（journal 末尾 {} 件 + サマリー）\n" },
+    TuiHandoverDone = { zh: "\n⏹ {} 已承接（新会话 {}）：{}\n本会话已挂起——/resume 可续。\n", en: "\n⏹ {} took over (new session {}): {}\nThis session is suspended — /resume to continue.\n", ja: "\n⏹ {} が引き継ぎました（新セッション {}）：{}\nこのセッションは中断中——/resume で再開できます。\n" },
+    TuiHandoverFailed = { zh: "\n⏹ 移交失败（{}）：{}\n本会话未受影响，可重试。\n", en: "\n⏹ handover failed ({}): {}\nThis session is unaffected; you may retry.\n", ja: "\n⏹ ハンドオーバー失敗（{}）：{}\nこのセッションは影響を受けません。再試行できます。\n" },
     TuiSpawnConcCap = { zh: "已达并发上限（delegate.maxConcurrent = {}）——等现有子代理结束再试\n", en: "concurrency cap reached (delegate.maxConcurrent = {}) — wait for existing subagents\n", ja: "同時実行上限に達しました（delegate.maxConcurrent = {}）— 既存の終了を待ってください\n" },
     /// TuiRoleView。
     TuiRoleView = { zh: "当前角色：{}\n可用：{}\n（/role <name> 切换；/role off 关闭）\n", en: "Current role: {}\navailable: {}\n(/role <name> switch; /role off disable)\n", ja: "現在のロール: {}\n利用可能: {}\n（/role <name> 切替; /role off 停止）\n" },
