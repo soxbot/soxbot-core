@@ -238,15 +238,22 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
     }
 }
 
-/// `/ask` / `/handover` 的同步客户端(共用骨架):握手(声明跨进程能力)→ 业务帧 →
-/// 收 `AskReply`(跳过 Ack/Warning 中间帧)→ 关闭。发送侧能力门控在调用方
-/// ([`ask_peer`] / [`handover_to_peer`] 的握手能力集与收到的 Ack 能力交集判定)。
-fn rpc_peer<B>(
+/// 同步 RPC 底座(M3 slice 3 泛化):握手(声明能力)→ 业务帧 → 收**首个业务
+/// 应答帧**(跳过 Ack/Warning 中间帧)→ 关闭。返回应答 body;协议拒绝/IO 失败
+/// 走 [`RpcFailure`]。ask/handover/wait 三客户端共用(单源,不复制骨架)。
+pub(crate) enum RpcFailure {
+    /// 对端 socket 存活但协议拒绝(错误码 + 详情原文——wire 面恒 zh,原样回显)。
+    Rejected { code: i32, detail: String },
+    /// 连接/握手/IO 失败(含对端无应答超时/EOF)。
+    Unreachable { reason: String },
+}
+
+pub(crate) fn rpc_call<B>(
     socket: &Path,
     client_id: &str,
     body: B,
     needed_cap: &str,
-) -> AskOutcome
+) -> Result<soxbot_protocol::v1::envelope::Body, RpcFailure>
 where
     B: Fn() -> soxbot_protocol::v1::envelope::Body,
 {
@@ -255,7 +262,7 @@ where
 
     let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
         Ok(s) => s,
-        Err(e) => return AskOutcome::Unreachable { reason: e.to_string() },
+        Err(e) => return Err(RpcFailure::Unreachable { reason: e.to_string() }),
     };
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let mut send = |env: &Envelope| {
@@ -273,10 +280,10 @@ where
             client_id: client_id.to_string(),
         })),
     }) {
-        return AskOutcome::Unreachable { reason: "握手写入失败".into() };
+        return Err(RpcFailure::Unreachable { reason: "握手写入失败".into() });
     }
     if !send(&Envelope { seq: 1, body: Some(body()) }) {
-        return AskOutcome::Unreachable { reason: "请求写入失败".into() };
+        return Err(RpcFailure::Unreachable { reason: "请求写入失败".into() });
     }
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 8192];
@@ -286,7 +293,7 @@ where
         let n = match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(e) => return AskOutcome::Unreachable { reason: e.to_string() },
+            Err(e) => return Err(RpcFailure::Unreachable { reason: e.to_string() }),
         };
         for out in dec.feed(&buf[..n]) {
             if let Ok(env) = out
@@ -297,7 +304,7 @@ where
                         | envelope::Body::Warning(_)
                 )
             {
-                resp = Some(Envelope { seq: env.seq, body: Some(b) });
+                resp = Some(b);
                 break;
             }
         }
@@ -306,21 +313,12 @@ where
         }
     }
     match resp {
-        Some(env) => match env.body {
-            Some(envelope::Body::AskReply(ar)) => AskOutcome::Answered {
-                ok: ar.ok,
-                answer: ar.answer,
-            },
-            Some(envelope::Body::Error(err)) => AskOutcome::Rejected {
-                code: err.code.unwrap_or(-1),
-                detail: err.message,
-            },
-            other => AskOutcome::Rejected {
-                code: -1,
-                detail: format!("意外应答:{other:?}"),
-            },
-        },
-        None => AskOutcome::Unreachable { reason: "对端无应答(超时/EOF)".into() },
+        Some(envelope::Body::Error(err)) => Err(RpcFailure::Rejected {
+            code: err.code.unwrap_or(-1),
+            detail: err.message,
+        }),
+        Some(b) => Ok(b),
+        None => Err(RpcFailure::Unreachable { reason: "对端无应答(超时/EOF)".into() }),
     }
 }
 
@@ -349,7 +347,7 @@ pub fn ask_peer(
     use soxbot_protocol::v1::RunAsk;
     let pid = peer_session_id.to_string();
     let q = question.to_string();
-    rpc_peer(
+    match rpc_call(
         socket,
         client_id,
         move || {
@@ -359,7 +357,18 @@ pub fn ask_peer(
             })
         },
         soxbot_protocol::negotiate::CAP_INTERCOM_ASK,
-    )
+    ) {
+        Ok(soxbot_protocol::v1::envelope::Body::AskReply(ar)) => AskOutcome::Answered {
+            ok: ar.ok,
+            answer: ar.answer,
+        },
+        Ok(other) => AskOutcome::Rejected {
+            code: -1,
+            detail: format!("意外应答:{other:?}"),
+        },
+        Err(RpcFailure::Rejected { code, detail }) => AskOutcome::Rejected { code, detail },
+        Err(RpcFailure::Unreachable { reason }) => AskOutcome::Unreachable { reason },
+    }
 }
 
 /// `/handover` 客户端(ADR-033 M3 slice 2;OQ-17/20):同步移交——payload =
@@ -375,7 +384,7 @@ pub fn handover_to_peer(
     use soxbot_protocol::v1::RunHandover;
     let pid = peer_session_id.to_string();
     let p = payload.to_string();
-    rpc_peer(
+    match rpc_call(
         socket,
         client_id,
         move || {
@@ -385,7 +394,159 @@ pub fn handover_to_peer(
             })
         },
         soxbot_protocol::negotiate::CAP_INTERCOM_HANDOVER,
-    )
+    ) {
+        Ok(soxbot_protocol::v1::envelope::Body::AskReply(ar)) => AskOutcome::Answered {
+            ok: ar.ok,
+            answer: ar.answer,
+        },
+        Ok(other) => AskOutcome::Rejected {
+            code: -1,
+            detail: format!("意外应答:{other:?}"),
+        },
+        Err(RpcFailure::Rejected { code, detail }) => AskOutcome::Rejected { code, detail },
+        Err(RpcFailure::Unreachable { reason }) => AskOutcome::Unreachable { reason },
+    }
+}
+
+// ── ADR-033 M3 slice 3(OQ-22~26):跨进程 wait —— 轮询对端状态读取族 ──
+
+/// 轮询间隔(OQ-26 裁定:固定 2s,不做自适应退避——人面低频操作)。
+pub const WAIT_POLL_INTERVAL_MS: u64 = 2_000;
+
+/// 对端 run 阶段(纯数据——[`peer_run_phase`] 的输出,文案归调用方 i18n)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeerRunPhase {
+    /// 最近 run 仍在跑(`running`/`queued`)。
+    Pending,
+    /// 已到终态:状态串(`succeeded`/`failed`/`cancelled`/`completed`/`interrupted`)+ run id。
+    Settled { state: String, run_id: String },
+    /// 对端会话无 run(空状态串)——目标会话 id 错误或对端从未跑过。
+    NoRun,
+}
+
+/// 终态判定**纯函数**(OQ-23:判定真源 = `StateSnapshot.last_run_state`——
+/// journal 消息行不含 run 生命周期,GetState 才有)。`running`/`queued` ⇒ Pending;
+/// 其余非空 ⇒ Settled(含 cancelled/failed/interrupted——按裁定全部如实透传);
+/// 空 ⇒ NoRun。未知状态串同样按 Settled 处理(诚实透传,不静默吞)。
+#[must_use]
+pub fn peer_run_phase(last_run_state: &str, last_run_id: &str) -> PeerRunPhase {
+    match last_run_state {
+        "" => PeerRunPhase::NoRun,
+        "running" | "queued" => PeerRunPhase::Pending,
+        s => PeerRunPhase::Settled { state: s.to_string(), run_id: last_run_id.to_string() },
+    }
+}
+
+/// wait 轮询单步结果(纯数据)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// 对端最近 run 已到终态:状态串 + 摘要(最后一条 assistant 文本,可能为空)。
+    Finished { state: String, summary: String },
+    /// 超过 deadline 仍未终态(OQ-26:如实报,不静默)。
+    Timeout,
+    /// 探活失败/协议拒绝/IO——`reason` 原文透传。
+    Unreachable { reason: String },
+}
+
+/// `/wait <session-id>` 客户端(ADR-033 M3 slice 3;OQ-23/26):轮询对端状态读取族
+/// (`GetState` → 终态判定;`GetMessages` 尾页取摘要)。**wire 面零新增**——状态读取
+/// 族是 `protocol.v1` 基础面(无新能力、无新消息);探活前置(对端进程死 ⇒ 立返
+/// PeerExited 语义,不假装在等)。
+///
+/// * `deadline` = 绝对超时时刻(`Instant`);轮询每 [`WAIT_POLL_INTERVAL_MS`] 一步,
+///   `cancel` 置位 ⇒ 立返 `Unreachable`(reason=cancelled,调用方渲染 Esc 文案)。
+/// * 摘要 = 对端 journal **最后一条 assistant 文本**(成功/失败共用——失败时
+///   assistant 可能缺位,摘要为空串,`state` 如实区分)。
+#[must_use]
+pub fn wait_peer(
+    socket: &Path,
+    client_id: &str,
+    peer_session_id: &str,
+    deadline: std::time::Instant,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> WaitOutcome {
+    use soxbot_protocol::v1::{envelope, GetState};
+    let sid = peer_session_id.to_string();
+    let poll = std::time::Duration::from_millis(WAIT_POLL_INTERVAL_MS);
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return WaitOutcome::Unreachable { reason: "cancelled".into() };
+        }
+        if std::time::Instant::now() >= deadline {
+            return WaitOutcome::Timeout;
+        }
+        // 单步 1:GetState ⇒ 终态判定。
+        let snap = match rpc_call(
+            socket,
+            client_id,
+            || envelope::Body::GetState(GetState { session_id: sid.clone() }),
+            "protocol.v1",
+        ) {
+            Ok(envelope::Body::StateSnapshot(s)) => s,
+            Ok(other) => {
+                return WaitOutcome::Unreachable {
+                    reason: format!("意外应答:{other:?}"),
+                };
+            }
+            Err(RpcFailure::Rejected { code, detail }) => {
+                return WaitOutcome::Unreachable { reason: format!("code={code}: {detail}") };
+            }
+            Err(RpcFailure::Unreachable { reason }) => return WaitOutcome::Unreachable { reason },
+        };
+        match peer_run_phase(&snap.last_run_state, &snap.last_run_id) {
+            PeerRunPhase::Pending => {}
+            PeerRunPhase::NoRun => {
+                // 会话无 run:目标无轮可等——立即返回(不空等超时);state 空串由
+                // 调用方区分「无轮可等」文案。
+                return WaitOutcome::Finished { state: String::new(), summary: String::new() };
+            }
+            PeerRunPhase::Settled { state, run_id: _ } => {
+                // 单步 2:GetMessages 尾页取摘要(全量翻页收敛,取最后一条 assistant)。
+                let summary = fetch_last_assistant(socket, client_id, peer_session_id);
+                return WaitOutcome::Finished { state, summary };
+            }
+        }
+        // Pending:睡一步再轮(cancel 可打断长睡——分段睡)。
+        let step = std::time::Instant::now() + poll;
+        while std::time::Instant::now() < step
+            && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// 对端 journal 尾摘要(单次连接;全量翻页收敛——wait 是低频人面操作,尾页 500
+/// 上限已覆盖实际会话;翻页异常静默降级为空摘要,终态本身不受影响)。
+fn fetch_last_assistant(socket: &Path, client_id: &str, session_id: &str) -> String {
+    use soxbot_protocol::v1::{envelope, GetMessages};
+    let mut after = 0u64;
+    let mut last = String::new();
+    loop {
+        let page = match rpc_call(
+            socket,
+            client_id,
+            || envelope::Body::GetMessages(GetMessages {
+                session_id: session_id.to_string(),
+                after_seq: after,
+                limit: 500,
+            }),
+            "protocol.v1",
+        ) {
+            Ok(envelope::Body::MessagePage(p)) => p,
+            _ => return last, // NotFound/IO ⇒ 降级:终态已定,摘要可缺
+        };
+        for m in &page.messages {
+            if m.role == "assistant" && !m.text.is_empty() {
+                last = m.text.clone();
+            }
+        }
+        if !page.has_more {
+            return last;
+        }
+        after = page.next_cursor;
+    }
 }
 
 #[cfg(test)]
@@ -1146,7 +1307,7 @@ mod tests2 {
     /// 意外应答}` 臂（与 tell_peer 同款钉板——rpc_peer 共用骨架的兜底臂）。
     #[test]
     fn m3s2_ask_peer_unexpected_body_is_rejected() {
-        use soxbot_protocol::frame::{encode, FrameDecoder};
+        use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{envelope, Envelope};
         let dir = tmp_root();
         let sock = dir.path().join("ask-odd.sock");
@@ -1243,6 +1404,434 @@ mod tests2 {
                 assert!(!detail.is_empty());
             }
             other => panic!("期望 Rejected,得到 {other:?}"),
+        }
+        let _ = tx.send(true);
+        let _ = h.join();
+    }
+}
+
+#[cfg(test)]
+mod m3s3_wait_tests {
+    fn tmp_root() -> tempfile::TempDir {
+        tempfile::tempdir().expect("tempdir")
+    }
+
+    use super::*;
+
+    /// **ADR-033 M3 slice 3**:`peer_run_phase` 终态判定钉板——空/进行中/终态三分。
+    #[test]
+    fn m3s3_peer_run_phase_arms() {
+        assert_eq!(peer_run_phase("", "r1"), PeerRunPhase::NoRun, "空状态 ⇒ NoRun");
+        assert_eq!(peer_run_phase("running", "r1"), PeerRunPhase::Pending);
+        assert_eq!(peer_run_phase("queued", "r2"), PeerRunPhase::Pending);
+        for settled in ["succeeded", "completed", "failed", "cancelled", "interrupted"] {
+            assert_eq!(
+                peer_run_phase(settled, "r9"),
+                PeerRunPhase::Settled { state: settled.to_string(), run_id: "r9".into() },
+                "{settled} ⇒ Settled"
+            );
+        }
+        // 未知状态串:诚实透传(Settled),不静默吞(OQ-26 语义)。
+        assert_eq!(
+            peer_run_phase("weird-state", "r3"),
+            PeerRunPhase::Settled { state: "weird-state".into(), run_id: "r3".into() }
+        );
+    }
+
+    /// serve 助手(store 根注入——`serve_until_shared_at`,journal 读写都在临时根)。
+    fn spawn_serve_at(
+        sock: &std::path::Path,
+        store_root: std::sync::Arc<crate::paths::RuntimePaths>,
+    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let sock_t = sock.to_path_buf();
+        let h = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let _ = rt.block_on(crate::server::serve_until_shared_at(
+                sock_t,
+                std::sync::Arc::new(crate::server::ServerIdentity::m1a("wait-peer")),
+                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
+                    max_concurrent_runs: 1,
+                    per_session_max: 1,
+                    queue_policy: crate::config::QueuePolicy::Fifo,
+                })),
+                std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
+                std::sync::Arc::new(crate::dispatch::EventBus::new()),
+                std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
+                None,
+                rx,
+                store_root,
+            ));
+        });
+        (h, tx)
+    }
+
+    /// wait e2e:对端会话 running ⇒ Pending 轮询中;标 Completed ⇒ Finished{succeeded
+    /// 摘要=最后一条 assistant}。摘要取自 GetMessages 尾页(全链路:握手→GetState→
+    /// GetMessages,零 IDL 新增)。
+    #[test]
+    fn m3s3_wait_peer_e2e_running_then_completed() {
+        let dir = tmp_root();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sessions")).expect("mkdir");
+        let paths = std::sync::Arc::new(crate::paths::RuntimePaths::from_root(root.to_path_buf()));
+        let sock = root.join("wait-e2e.sock");
+        let (h, tx) = spawn_serve_at(&sock, std::sync::Arc::clone(&paths));
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        // serve 就绪**后**再造 running(serve open store 的 recover 会把启动前
+        // 遗留的 running 恢复为 interrupted——生产时序:run 在 serve 存活期间)。
+        let store =
+            soxbot_core::session::SessionStore::open(&root.join("sessions"), None).expect("store");
+        let meta = store.create_session("对端会话").expect("create");
+        let run = store.start_run(&meta.id).expect("start_run");
+        store
+            .mark_run(&run.id, soxbot_core::session::model::RunState::Running)
+            .expect("mark running");
+        store
+            .append_message(&meta.id, soxbot_core::session::model::Role::Assistant, "对端答复文本")
+            .expect("append");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        // running 状态即 Settled? 否——peer_run_phase 把 running/queued 归 Pending;
+        // 但 wait 首轮轮询时 run 已标 running ⇒ Pending ⇒ 会继续轮到 deadline。
+        // 为了断言「Pending 轮询中」而不等 8s,用短 deadline ⇒ Timeout 才是 Pending 路径。
+        let deadline_pending = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        let out_pending = wait_peer(&sock, "tui:waiter", &meta.id, deadline_pending, &cancel);
+        assert!(
+            matches!(out_pending, WaitOutcome::Timeout),
+            "running 阶段 ⇒ Pending ⇒ 短 deadline 超时(而非误判终态)"
+        );
+        // 标终态 ⇒ 再次 wait ⇒ Settled + 摘要。
+        store
+            .mark_run(&run.id, soxbot_core::session::model::RunState::Completed)
+            .expect("mark completed");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let out = wait_peer(&sock, "tui:waiter", &meta.id, deadline, &cancel);
+        match out {
+            WaitOutcome::Finished { state, summary } => {
+                assert_eq!(state, "completed");
+                assert_eq!(summary, "对端答复文本", "摘要 = 最后一条 assistant 文本");
+            }
+            other => panic!("期望 Finished(completed),得到 {other:?}"),
+        }
+        let _ = tx.send(true);
+        let _ = h.join();
+    }
+
+    /// wait 超时臂:对端恒 running ⇒ deadline 到 ⇒ Timeout(OQ-26 如实报)。
+    /// deadline 300ms(> 1 轮询间隔 2s? 否——500ms 分段睡 + deadline 判定先行 ⇒
+    /// 300ms 必在首个 2s 间隔内超时)。
+    #[test]
+    fn m3s3_wait_peer_timeout_when_still_running() {
+        let dir = tmp_root();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sessions")).expect("mkdir");
+        let paths = std::sync::Arc::new(crate::paths::RuntimePaths::from_root(root.to_path_buf()));
+        let sock = root.join("wait-timeout.sock");
+        let (h, tx) = spawn_serve_at(&sock, std::sync::Arc::clone(&paths));
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let store =
+            soxbot_core::session::SessionStore::open(&root.join("sessions"), None).expect("store");
+        let meta = store.create_session("恒跑会话").expect("create");
+        let run = store.start_run(&meta.id).expect("start_run");
+        store
+            .mark_run(&run.id, soxbot_core::session::model::RunState::Running)
+            .expect("mark running");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = wait_peer(&sock, "tui:waiter", &meta.id, deadline, &cancel);
+        assert!(matches!(out, WaitOutcome::Timeout), "恒 running ⇒ Timeout");
+        let _ = tx.send(true);
+        let _ = h.join();
+    }
+
+    /// wait 取消臂:cancel 置位 ⇒ 立返(called before first poll——50ms 分段睡可打断)。
+    #[test]
+    fn m3s3_wait_peer_cancel_immediate() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let out = wait_peer(
+            std::path::Path::new("/tmp/soxbot-no-such-wait.sock"),
+            "tui:waiter",
+            "sess-x",
+            deadline,
+            &cancel,
+        );
+        assert!(
+            matches!(out, WaitOutcome::Unreachable { ref reason } if reason == "cancelled"),
+            "cancel 先行 ⇒ 立返 cancelled"
+        );
+    }
+
+    /// wait 无 run 臂:对端会话存在但从未起 run ⇒ Finished{state:空}(不空等超时)。
+    #[test]
+    fn m3s3_wait_peer_no_run_returns_immediately() {
+        let dir = tmp_root();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sessions")).expect("mkdir");
+        let paths = std::sync::Arc::new(crate::paths::RuntimePaths::from_root(root.to_path_buf()));
+        let store =
+            soxbot_core::session::SessionStore::open(&root.join("sessions"), None).expect("store");
+        let meta = store.create_session("无轮会话").expect("create");
+        let sock = root.join("wait-norun.sock");
+        let (h, tx) = spawn_serve_at(&sock, std::sync::Arc::clone(&paths));
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = wait_peer(&sock, "tui:waiter", &meta.id, deadline, &cancel);
+        match out {
+            WaitOutcome::Finished { state, summary } => {
+                assert!(state.is_empty(), "无 run ⇒ 空 state(调用方渲染「无轮可等」)");
+                assert!(summary.is_empty());
+            }
+            other => panic!("期望 Finished(无轮),得到 {other:?}"),
+        }
+        let _ = tx.send(true);
+        let _ = h.join();
+    }
+
+    /// wait 意外应答臂:对端回非预期 body(DebugTasks)⇒ Unreachable{意外应答}
+    /// (诚实透传,不静默吞)。
+    #[test]
+    fn m3s3_wait_peer_unexpected_body_is_unreachable() {
+        use soxbot_protocol::frame::encode;
+        use soxbot_protocol::v1::{envelope, Envelope};
+        let dir = tmp_root();
+        let sock = dir.path().join("wait-odd.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+        let h = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut buf = [0u8; 8192];
+                let mut dec = soxbot_protocol::frame::FrameDecoder::new();
+                let mut got = 0usize;
+                while got < 2 {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                        }
+                    }
+                }
+                let _ = s.write_all(&encode(&Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
+                        degraded: false,
+                        reason: String::new(),
+                        runtime_id: "fake".into(),
+                        capabilities: vec!["protocol.v1".into()],
+                    })),
+                }));
+                let _ = s.write_all(&encode(&Envelope {
+                    seq: 1,
+                    body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks {
+                        run_id: "r1".into(),
+                    })),
+                }));
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = wait_peer(&sock, "tui:odd", "sess-a", deadline, &cancel);
+        match out {
+            WaitOutcome::Unreachable { reason } => {
+                assert!(reason.contains("意外应答"), "{reason}");
+            }
+            other => panic!("期望 Unreachable(意外应答),得到 {other:?}"),
+        }
+        let _ = h.join();
+    }
+
+    /// wait 摘要降级臂:终态已定但 GetMessages 失联(对端 accept 后立刻关)⇒
+    /// Finished{state,summary=空}(终态不受摘要缺位影响——fail-open 口径钉板)。
+    #[test]
+    fn m3s3_wait_peer_summary_degraded_on_rpc_fail() {
+        use soxbot_protocol::frame::encode;
+        use soxbot_protocol::v1::{envelope, Envelope};
+        let dir = tmp_root();
+        let sock = dir.path().join("wait-deg.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+        let h = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            // 第一次连接:GetState ⇒ StateSnapshot{completed};第二次连接
+            //(fetch_last_assistant)⇒ accept 后立即关 ⇒ 降级空摘要。
+            for _round in 0..2 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut buf = [0u8; 8192];
+                let mut dec = soxbot_protocol::frame::FrameDecoder::new();
+                let mut got = 0usize;
+                while got < 2 {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                        }
+                    }
+                }
+                if _round == 0 {
+                    let _ = s.write_all(&encode(&Envelope {
+                        seq: 0,
+                        body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        })),
+                    }));
+                    let _ = s.write_all(&encode(&Envelope {
+                        seq: 1,
+                        body: Some(envelope::Body::StateSnapshot(soxbot_protocol::v1::StateSnapshot {
+                            session_id: "sess-d".into(),
+                            title: String::new(),
+                            session_status: "active".into(),
+                            message_count: 1,
+                            last_run_state: "completed".into(),
+                            last_run_id: "r1".into(),
+                            steer_depth: 0,
+                            follow_up_depth: 0,
+                            updated_at_ms: 0,
+                        })),
+                    }));
+                }
+                drop(s); // 第二轮:立即 FIN ⇒ 摘要降级
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = wait_peer(&sock, "tui:deg", "sess-d", deadline, &cancel);
+        match out {
+            WaitOutcome::Finished { state, summary } => {
+                assert_eq!(state, "completed");
+                assert!(summary.is_empty(), "摘要降级 ⇒ 空: {summary}");
+            }
+            other => panic!("期望 Finished(摘要降级),得到 {other:?}"),
+        }
+        let _ = h.join();
+    }
+
+    /// fetch_last_assistant 翻页臂:两页(has_more)收敛——第二页的 assistant 是最后
+    /// 一条。**rpc_call 每次调用一条新连接** ⇒ mock 按轮 accept(每轮:握手+一请求
+    /// →一应答),共两轮(首查 after=0、第二查 after=2)。
+    #[test]
+    fn m3s3_fetch_last_assistant_paginates() {
+        use soxbot_protocol::frame::{encode, FrameDecoder};
+        use soxbot_protocol::v1::{envelope, Envelope};
+        let dir = tmp_root();
+        let sock = dir.path().join("fetch-pg.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+        let sock_t = sock.clone();
+        let h = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut seen_after = Vec::new();
+            for round in 0..2u8 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut buf = [0u8; 8192];
+                let mut dec = FrameDecoder::new();
+                let mut got = 0usize;
+                while got < 2 {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            for o in dec.feed(&buf[..n]) {
+                                if let Ok(env) = o
+                                    && let Some(envelope::Body::GetMessages(gm)) = env.body
+                                {
+                                    seen_after.push(gm.after_seq);
+                                    got += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                let ack = encode(&Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
+                        degraded: false,
+                        reason: String::new(),
+                        runtime_id: "fake".into(),
+                        capabilities: vec!["protocol.v1".into()],
+                    })),
+                });
+                let page = encode(&Envelope {
+                    seq: 1,
+                    body: Some(envelope::Body::MessagePage(soxbot_protocol::v1::MessagePage {
+                        session_id: "sess-p".into(),
+                        messages: if round == 0 {
+                            vec![page_msg(1, "user", "问题")]
+                        } else {
+                            vec![page_msg(2, "assistant", "终答文本")]
+                        },
+                        next_cursor: if round == 0 { 1 } else { 2 },
+                        has_more: round == 0,
+                    })),
+                });
+                let _ = s.write_all(&ack);
+                let _ = s.write_all(&page);
+                let _ = s.flush();
+                drop(s);
+            }
+            assert_eq!(seen_after, vec![0, 2], "翻页游标推进:首查 0 → 第二页 2");
+        });
+        let last = fetch_last_assistant(&sock_t, "tui:pg", "sess-p");
+        assert_eq!(last, "终答文本", "翻页后取到最后一条 assistant");
+        let _ = h.join();
+    }
+
+    /// JournalMessage 测试构造(页内一行)。
+    fn page_msg(seq: u64, role: &str, text: &str) -> soxbot_protocol::v1::JournalMessage {
+        soxbot_protocol::v1::JournalMessage {
+            seq,
+            ts_ms: 0,
+            role: role.into(),
+            text: text.into(),
+            is_tool_output: false,
+        }
+    }
+
+    /// wait NOT_FOUND 臂:目标会话在对端不存在 ⇒ Unreachable(code=7: 详情)。
+    #[test]
+    fn m3s3_wait_peer_session_not_found_is_unreachable() {
+        let dir = tmp_root();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sessions")).expect("mkdir");
+        let paths = std::sync::Arc::new(crate::paths::RuntimePaths::from_root(root.to_path_buf()));
+        let sock = root.join("wait-nf.sock");
+        let (h, tx) = spawn_serve_at(&sock, std::sync::Arc::clone(&paths));
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(sock.exists(), "serve 应已 bind");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = wait_peer(&sock, "tui:waiter", "no-such-session", deadline, &cancel);
+        match out {
+            WaitOutcome::Unreachable { reason } => {
+                assert!(reason.contains("code=7"), "NOT_FOUND 错误码透传: {reason}");
+            }
+            other => panic!("期望 Unreachable,得到 {other:?}"),
         }
         let _ = tx.send(true);
         let _ = h.join();

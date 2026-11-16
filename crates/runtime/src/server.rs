@@ -739,30 +739,28 @@ where
     if let Some(f) = pending.pop_front() {
         return Ok(Some(f));
     }
-    loop {
-        let n = stream
-            .read(buf)
-            .await
-            .map_err(|e| RuntimeError::io_bare(IoOp::ReadSocket, e))?;
-        if n == 0 {
-            // EOF：先取 feed(&[]) 的余帧；随后 `finish()` 显式收口——半帧残留 ⇒
-            // `TRUNCATED_FRAME`（致命）上抛，**不静默当正常关闭**（M-4：EOF 臂此前
-            // 跳过 finish，截断与干净关闭不可区分，诊断面缺口）。
-            let tail = decoder.feed(&[]);
-            if let Some(f) = take_first_frame(&tail, pending)? {
-                return Ok(Some(f));
-            }
-            decoder
-                .finish()
-                .map_err(|e| RuntimeError::Protocol {
-                    code: e.error_code(),
-                    detail: ProtoKind::Code(e.as_str().to_string()),
-                })?;
-            return Ok(None); // 空闲收口 ⇒ 正常关闭
+    let n = stream
+        .read(buf)
+        .await
+        .map_err(|e| RuntimeError::io_bare(IoOp::ReadSocket, e))?;
+    if n == 0 {
+        // EOF：先取 feed(&[]) 的余帧；随后 `finish()` 显式收口——半帧残留 ⇒
+        // `TRUNCATED_FRAME`（致命）上抛，**不静默当正常关闭**（M-4：EOF 臂此前
+        // 跳过 finish，截断与干净关闭不可区分，诊断面缺口）。
+        let tail = decoder.feed(&[]);
+        if let Some(f) = take_first_frame(&tail, pending)? {
+            return Ok(Some(f));
         }
-        let outcomes = decoder.feed(&buf[..n]);
-        return take_first_frame(&outcomes, pending);
+        decoder
+            .finish()
+            .map_err(|e| RuntimeError::Protocol {
+                code: e.error_code(),
+                detail: ProtoKind::Code(e.as_str().to_string()),
+            })?;
+        return Ok(None); // 空闲收口 ⇒ 正常关闭
     }
+    let outcomes = decoder.feed(&buf[..n]);
+    take_first_frame(&outcomes, pending)
 }
 
 /// 取本次 `feed` 结果中的第一帧；致命错误上抛；非致命错误**跳过该帧**继续找；
@@ -923,6 +921,31 @@ pub async fn serve_until_shared(
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), RuntimeError> {
     let paths = Arc::new(crate::paths::RuntimePaths::resolve()?);
+    serve_until_shared_at(
+        socket_path, identity, gate, cancel, bus, steer, intercom, shutdown, paths,
+    )
+    .await
+}
+
+/// [`serve_until_shared`] 的 store 根注入变体（**ADR-033 M3 slice 3**）：journal
+/// 读取面（`GetState`/`GetMessages`）打开 `<store_root>/sessions`——生产路径
+/// `serve_until_shared` 委托本函数传 `resolve()` 的 root（单一真源不复制 accept
+/// 循环）；测试传临时根（不读真实 home，不污染真数据）。
+///
+/// # Errors
+/// bind 失败 ⇒ [`RuntimeError::Io`]；store 打开失败 ⇒ fail-loud（R3）。
+pub async fn serve_until_shared_at(
+    socket_path: impl Into<PathBuf>,
+    identity: Arc<ServerIdentity>,
+    gate: Arc<RunGate>,
+    cancel: Arc<CancelRegistry>,
+    bus: Arc<EventBus>,
+    steer: std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>,
+    intercom: Option<Arc<IntercomExecutor>>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    store_root: Arc<crate::paths::RuntimePaths>,
+) -> Result<(), RuntimeError> {
+    let paths = store_root;
     let store = std::sync::Arc::new(
         soxbot_core::session::SessionStore::open(paths.sessions_dir(), None).map_err(|e| {
             RuntimeError::io_bare(IoOp::ReadSocket, std::io::Error::other(e.to_string()))
@@ -2150,6 +2173,56 @@ mod tests {
             other => panic!("期望 Error，得到 {other:?}"),
         }
     }
+
+    /// ModelSwitch 成功臂（coverage 补真）：models.json 含目标模型 ⇒ SwitchApplied
+    /// (route_request 直测——热切换族与 config_ops::set 单源一致)。
+    #[test]
+    fn model_switch_ok_route() {
+        let tp = test_paths();
+        std::fs::write(
+            tp.root().join("models.json"),
+            serde_json::json!({
+                "providers": {
+                    "openai": {
+                        "api": "openai-completions",
+                        "baseUrl": "http://127.0.0.1:9/v1",
+                        "models": {
+                            "gpt-test": { "contextWindow": 32000, "maxTokens": 4096 }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write models");
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ModelSwitch(soxbot_protocol::v1::ModelSwitch {
+                model: "gpt-test".into(),
+                provider: String::new(),
+            })),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &tp,
+            None,
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::SwitchApplied(sa) => {
+                assert_eq!(sa.key, "default_model");
+                assert_eq!(sa.value, "gpt-test");
+            }
+            other => panic!("期望 SwitchApplied，得到 {other:?}"),
+        }
+    }
+
 
     /// AC-5：SessionTree ⇒ `TreeGraph`（与 TUI /tree 同源）；SessionImport 缺省标题。
     #[test]

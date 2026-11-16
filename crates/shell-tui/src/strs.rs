@@ -446,9 +446,9 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             ja: "サブエージェントへ送信（handle msg; busy=steer / idle=再開）",
         },
         "/wait" => Str {
-            zh: "等待子代理完成并回显结果（[handle]）",
-            en: "Wait for a subagent and echo its result ([handle])",
-            ja: "サブエージェントの完了を待ち結果を表示（[handle]）",
+            zh: "等待完成并回显结果（[handle]=子代理；[session-id]=跨进程对端）",
+            en: "Wait and echo result ([handle]=subagent; [session-id]=cross-process peer)",
+            ja: "完了を待ち結果を表示（[handle]=サブエージェント、[session-id]=プロセス間ピア）",
         },
         "/subagents" => Str {
             zh: "子代理列表（handle/状态/角色/插话深度）",
