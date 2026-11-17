@@ -1449,18 +1449,53 @@ fn x_at_scrollbar_column(key: &Key, w: usize) -> bool {
 ///
 /// - 编码后超过 [`soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH`] ⇒ **拒绝**（不截断、不猜）；
 /// - 终端未接受（regular / 不支持）⇒ 如实说**失败**（不谎报「已复制」）；
-/// - 成功 ⇒ 闪一条提示（pi 闪 `Copied!`；本仓落到会话文本流，浮层+超时后置 = ADR-024 **D-47**）。
-fn copy_selection(backend: &mut dyn TermBackend, sb: &mut StreamBuffer, text: Option<&str>) {
+/// - 成功 ⇒ 闪一条提示（pi 闪 `Copied!`；**业主裁定 2026-11-04**：提示走 **current events 行**
+///   ——输入框下方彩色瞬时事件，5 s 过期、不进会话流。旧路径入 `sb` 会把提示写进
+///   transcript，且入流瞬间改变文档几何——正是选区高亮塌缩缺陷的触发器之一）。
+fn copy_selection(
+    backend: &mut dyn TermBackend,
+    events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
+    text: Option<&str>,
+) {
     let Some(text) = text.filter(|t| !t.is_empty()) else {
         return;
     };
     let chars = text.chars().count();
+    // events 行颜色：成功 = ok（绿）、失败/超大 = err（红）；横幅文案取原 i18n 键。
+    const EV_OK: &str = "1;32";
+    const EV_ERR: &str = "1;31";
+    let push_ev = |sgr: &str, msg: String, events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>| {
+        if events.len() >= 3 {
+            events.pop_front();
+        }
+        events.push_back((std::time::Instant::now(), sgr.to_string(), msg));
+    };
     match soxbot_shell_tui::screen::osc52(text) {
         Some(seq) => match backend.write_clipboard(&seq) {
-            Ok(true) => sb.push(&soxbot_core::i18n::Key::TuiOscCopied.render(crate::tui_style::lang(), &[&chars.to_string()])),
-            _ => sb.push(soxbot_core::i18n::Key::TuiOscFailed.get(crate::tui_style::lang())),
+            Ok(true) => {
+                push_ev(
+                    EV_OK,
+                    soxbot_core::i18n::Key::TuiOscCopied
+                        .render(crate::tui_style::lang(), &[&chars.to_string()])
+                        .trim_end()
+                        .to_string(),
+                    events,
+                );
+            }
+            _ => push_ev(
+                EV_ERR,
+                soxbot_core::i18n::Key::TuiOscFailed.get(crate::tui_style::lang()).trim_end().to_string(),
+                events,
+            ),
         },
-        None => sb.push(&soxbot_core::i18n::Key::TuiOscTooBig.render(crate::tui_style::lang(), &[&chars.to_string(), &(soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH).to_string()])),
+        None => push_ev(
+            EV_ERR,
+            soxbot_core::i18n::Key::TuiOscTooBig
+                .render(crate::tui_style::lang(), &[&chars.to_string(), &(soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH).to_string()])
+                .trim_end()
+                .to_string(),
+            events,
+        ),
     }
 }
 
@@ -3420,6 +3455,12 @@ pub fn run_tui(
     // #142 DOC-1：全屏模式的文档（唯一可变状态）+ 视口（贴底跟随；滚动交互 = DOC-2）。
     let mut doc = crate::tui_document::TuiDocument::new();
     let mut viewport = soxbot_shell_tui::viewport::Viewport::new();
+    // **业主实测（2026-11-04）**：上一次真实上屏帧的文档行数快照——鼠标选区映射
+    // 与 `doc_window_start` / `doc_rows_last` 同源（渲染段赋值，事件段只读）。
+    let mut doc_total_lines_last: usize = 0;
+    // 上屏窗口行内容快照（`lines[s0..e0]` 的副本）——MouseUp 取选中文本用，
+    // 避免事件段现算 `rows.lines()`（可能含未上屏行 ⇒ 与选区坐标不同源）。
+    let mut doc_screen_lines_last: Vec<String> = Vec::new();
     // #142 DOC-6：**全屏三键**（pi `fullscreenScrollbar` / `fullscreenWheelScrollLines` /
     // `fullscreenCopyOnSelect`）——缺省一律取 **pi 缺省**（auto / auto / **true**）。
     let scrollbar_mode = config
@@ -3567,8 +3608,10 @@ pub fn run_tui(
         bg_task_line: Option<&'a str>,
         // **ADR-033 D1**：subagent / 后台任务树（None = 无任务 ⇒ 不占行）。
         status_area: Option<&'a soxbot_shell_tui::status_area::StatusArea>,
-        // **#167 S2**：运行期阶段提示行（None = 无提示）。
+        // **#167 S2**：阶段提示行（None = 无提示）。
         activity_hint: Option<&'a str>,
+        // **业主需求（2026-11-04）**：current events 行（输入框下方彩色瞬时事件）。
+        events: &'a [(String, String)],
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -3613,6 +3656,7 @@ pub fn run_tui(
             bg_task_line,
             status_area,
             activity_hint,
+            events,
             width: size.0,
             height: size.1,
         }
@@ -3641,6 +3685,7 @@ pub fn run_tui(
             None,                                                // bg_task_line：初始无任务
             Some(&status_area),                                  // status_area：初始空树（不占行）
             None,                                                // activity_hint：初始无提示
+            &[],                                                 // events：初始无事件
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
         // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
@@ -3716,6 +3761,14 @@ pub fn run_tui(
     // **#167 S2**：阶段提示文本（每帧由 `activity_hint_text` 重算；只供活动区渲染）。
     // 不预置初值：每帧在 `make_ctx` 之前**无条件**赋值（预置 None 会成为永不读取的死值）。
     let mut activity_hint: Option<String>;
+
+    // **业主需求（2026-11-04）**：current events 环形缓冲——输入框下方最多 3 行彩色
+    // 瞬时事件（如复制提示）。纪律同 activity_hint：**只渲活动区，不入 sb**（不进
+    // transcript）。每条带时间戳，5 s 过期；超 3 条挤掉最老的。
+    // 条目 = (SGR 参数串, 文本)；SGR 渲染时填（token 级，主题热切随帧生效）。
+    let mut events: std::collections::VecDeque<(std::time::Instant, String, String)> =
+        std::collections::VecDeque::new();
+    const EVENTS_TTL: Duration = Duration::from_secs(5);
 
     // CPU 优化：空闲时降低 poll 频率 + 缓存重算结果，避免 33Hz 全量渲染。
     // - `last_input_sig`：输入行文本+光标签名，没变 ⇒ resolve_menu 跳过重算。
@@ -4469,7 +4522,14 @@ pub fn run_tui(
             // **仅全屏**拦截（regular 不开鼠标上报 ⇒ 也不会到这儿）。
             Key::MouseDown(..) | Key::MouseDrag(..) | Key::MouseUp(..) if fullscreen => {
                 let (w, _) = backend.size();
-                let total = rows.lines(&mut doc, w, info.home.as_deref()).len();
+                // **业主实测（2026-11-04）**：`total` 不得现算——鼠标事件处理在本帧
+                // 渲染段**之前**，此刻 `rows.lines()` 反映 doc 的即时状态（复制提示行
+                // 刚入流时行数瞬跳，甚至早于块缓存建立——探针实测 MouseDown 时
+                // `total=2` 而上屏文档已有 8 行），与上帧快照的 `doc_window_start` /
+                // `doc_rows_last` **不同帧** ⇒ 映射错位后被 `min(total-1)` 夹到末行
+                // （选区高亮塌缩到最后一行的根因）。修复：三量同源——`total` 也取
+                // 渲染段的快照 `doc_total_lines_last`。
+                let total = doc_total_lines_last;
                 // 屏坐标 → 文档坐标：文档窗口占屏顶 `doc_rows_last` 行，窗口首行 = `doc_window_start`；
                 // 落到活动区（帧）里 ⇒ 夹到文档末行（pi 夹到滚动视口可见范围）。
                 let spot = |x: usize, y: usize| {
@@ -4526,12 +4586,13 @@ pub fn run_tui(
                                 soxbot_shell_tui::selection::Release::Click => selection.clear(),
                                 soxbot_shell_tui::selection::Release::Selected { .. } => {
                                     if copy_on_select {
-                                        let text = {
-                                            let lines =
-                                                rows.lines(&mut doc, w, info.home.as_deref());
-                                            selection.text(lines)
-                                        };
-                                        copy_selection(&mut *backend, &mut sb, text.as_deref());
+                                        // **业主实测（2026-11-04）**：取文本也用上屏行
+                                        // 快照（与 spot 映射同源）——现算 `rows.lines()`
+                                        // 可能含尚未上屏的行（提示行刚入流），选区行号
+                                        // 对不上即取错内容或越界返回 None。
+                                        let text = selection.text(&doc_screen_lines_last);
+                                        copy_selection(&mut *backend, &mut events, text.as_deref());
+                                        frame_dirty = true; // 新事件 ⇒ 下一帧上屏
                                     }
                                 }
                                 soxbot_shell_tui::selection::Release::Idle => {}
@@ -6698,6 +6759,13 @@ pub fn run_tui(
         let sel_sgr = crate::tui_theme::selected_sgr();
         let desc_sgr = crate::tui_theme::token_sgr("muted");
         let bg_line = bg_task_summary_line(&bg_tasks);
+        // **业主需求（2026-11-04）**：current events——先清过期（5 s TTL），再组帧。
+        // 有活事件 ⇒ 帧内容变化（新入事件在入队处标 dirty，这里只做被动清理）。
+        events.retain(|(t, _, _)| t.elapsed() < EVENTS_TTL);
+        let events_view: Vec<(String, String)> = events
+            .iter()
+            .map(|(_, sgr, text)| (sgr.clone(), text.clone()))
+            .collect();
         let ctx = make_ctx(
             &m,
             body.as_str(),
@@ -6723,6 +6791,7 @@ pub fn run_tui(
             bg_line.as_deref(),
             Some(&status_area),
             activity_hint.as_deref(),
+            &events_view,
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
@@ -6764,6 +6833,9 @@ pub fn run_tui(
             let (s0, e0) = viewport.window(lines.len(), doc_rows);
             // #142 DOC-4：屏坐标 → 文档坐标要用「窗口首行」。
             doc_window_start = s0;
+            // **业主实测（2026-11-04）**：鼠标选区映射的 `total` 同源快照（上屏行数）。
+            doc_total_lines_last = lines.len();
+            doc_screen_lines_last = lines[s0..e0].to_vec();
             let mut window: Vec<String> = lines[s0..e0].to_vec();
             // #142 DOC-4：选区**反显**（pi `applySelection`；区间内每个 SGR 后重申 `7m`）。
             if let Some((start, end)) = selection.highlight_ranges() {
@@ -15116,6 +15188,174 @@ mod tests {
         );
     }
 
+    /// **业主实测（轻轨 2026-11-04）**：文档**不足一屏**时拖选，高亮塌缩到最后一行。
+    ///
+    /// `paint_document` 布局是「文档贴活动区之上、不足一屏上方补空行」⇒ 可见文档行
+    /// 的**屏 y** ≠ 文档窗口内的偏移；鼠标映射若按「窗口第 0 行 = 屏 y 0」起算，
+    /// 点击内容行会整体下偏、越界后被夹到最后一行。复制提示入流只是让文档多一行，
+    /// 缺陷一直在（短文档下每次拖选都塌到末行）。
+    #[test]
+    fn doc4_short_doc_selection_maps_screen_y_with_pad() {
+        // 5 行文档 << 一屏（80×24，帧约 7 行 ⇒ 文档区约 17 行，上方补 12 行空）。
+        let body: String = (1..=5).map(|i| format!("行{i:02} abc\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        // 屏 y：文档首行在 y = pad（≈12），拖到第 3 行 = y ≈ 14。
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::MouseDown(1, 12),
+                Key::MouseDrag(6, 14),
+                Key::MouseUp(6, 14),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行01"));
+        let clips = backend.clipboard();
+        assert_eq!(clips.len(), 1, "拖选 ⇒ 复制一次：{clips:?}");
+        let seq = &clips[0];
+        let payload = &seq["\u{1b}]52;c;".len()..seq.len() - 1];
+        let text = String::from_utf8(b64_decode(payload)).expect("UTF-8");
+        assert!(
+            text.contains("行01"),
+            "选中文本应含第 1 行（而非塌缩到末行）：{text:?}"
+        );
+        let docs = backend.docs.lock().unwrap().clone();
+        let last = docs.last().expect("至少一帧");
+        let hl: Vec<usize> = last
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains("\u{1b}[7m"))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            hl.iter().any(|&i| i > 0 && i < last.len()),
+            "高亮应落在文档内容行（窗口内非首非末）：hl={hl:?} frame={last:?}"
+        );
+    }
+
+    /// **业主需求（2026-11-04）**：复制提示改走 **current events 行**——
+    /// ① 活动区帧里出现彩色事件行（下边框与 footer 之间，SGR 着色）；
+    /// ② **不再入 `sb`**：transcript（退出 dump）里没有提示行；
+    /// ③ 提示入流**不再改变文档几何**（选区高亮塌缩缺陷的触发器被移除）。
+    #[test]
+    fn copy_notice_goes_to_events_line_not_stream() {
+        let body: String = (1..=20).map(|i| format!("行{i:02} abc\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome,
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 8),
+                Key::MouseUp(6, 8),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行05"));
+        let clips = backend.clipboard();
+        assert_eq!(clips.len(), 1, "拖选 ⇒ 复制一次：{clips:?}");
+        // ① 活动区帧里有事件行（着色 + 文案）。
+        assert!(
+            backend.frames_contain("已复制"),
+            "current events 行应显示复制提示"
+        );
+        let frames = backend.frames.lock().unwrap().clone();
+        assert!(
+            frames
+                .iter()
+                .any(|f| f.contains("\u{1b}[1;32m") && f.contains("已复制")),
+            "事件行应带 ok 色（1;32）：{}",
+            frames.last().unwrap_or(&String::new())
+        );
+        // ② transcript（dump）里没有提示——事件不进会话流。
+        let dump = backend.dumped().expect("退出 dump");
+        assert!(
+            !dump.iter().any(|l| l.contains("已复制")),
+            "复制提示不得进 transcript：{dump:?}"
+        );
+    }
+
+    /// **业主需求（2026-11-04）**：events 上限 3 行——连发 4 次复制，帧里最多 3 行事件。
+    #[test]
+    fn events_capped_at_three_lines() {
+        let body: String = (1..=20).map(|i| format!("行{i:02} abc\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome,
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 1),
+                Key::MouseUp(6, 1),
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 1),
+                Key::MouseUp(6, 1),
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 1),
+                Key::MouseUp(6, 1),
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 1),
+                Key::MouseUp(6, 1),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行05"));
+        let clips = backend.clipboard();
+        assert_eq!(clips.len(), 4, "四次拖选 ⇒ 复制四次：{}", clips.len());
+        let frames = backend.frames.lock().unwrap().clone();
+        let last = frames.last().expect("至少一帧");
+        let n = last.split("\r\n").filter(|l| l.contains("已复制")).count();
+        assert!(n >= 1, "末帧应有事件行：{last:?}");
+        assert!(n <= 3, "事件行最多 3 行（实际 {n}）：{last:?}");
+    }
+
+    /// **业主实测（轻轨 2026-11-04）**：第一次拖选复制后（「Copied N chars」提示入流），
+    /// **第二次**拖选的高亮仍应落在实际选中的行上——不得塌缩到最后一行。
+    ///
+    /// 复现路径：拖选 ⇒ 提示进 sb ⇒ 帧末 commit 进 doc（文档行数 +1）⇒ 再次拖选时
+    /// 屏坐标 → 文档坐标若还用旧几何，高亮就错位。
+    #[test]
+    fn doc4_reselect_after_copy_highlight_follows_selection() {
+        let body: String = (1..=20).map(|i| format!("行{i:02} abc\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome,
+                // 第一次拖选（触发复制提示入流）。
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 8),
+                Key::MouseUp(6, 8),
+                // 第二次拖选：屏幕窗口前 3 行（ctrl+home 后窗口钉在文档顶）。
+                Key::MouseDown(1, 0),
+                Key::MouseDrag(6, 2),
+                Key::MouseUp(6, 2),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行05"));
+        let clips = backend.clipboard();
+        assert_eq!(clips.len(), 2, "两次拖选 ⇒ 复制两次：{clips:?}");
+        let docs = backend.docs.lock().unwrap().clone();
+        let last = docs.last().expect("至少一帧");
+        let hl: Vec<usize> = last
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains("\u{1b}[7m"))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!hl.is_empty(), "第二次拖选后应有反显高亮");
+        let last_idx = last.len().saturating_sub(1);
+        assert!(
+            !hl.contains(&last_idx),
+            "高亮不得塌缩到窗口最后一行（业主实测缺陷）：hl={hl:?} last_idx={last_idx} frame={last:?}"
+        );
+        assert!(
+            hl.last().is_some_and(|&i| i <= 3),
+            "高亮应落在第二次选中的前几行：hl={hl:?}"
+        );
+    }
+
     /// **#142 DOC-4**（AC-4-6）：**点击不复制**（未拖动且同格 ⇒ `Release::Click`）。
     ///
     /// 先 `ctrl+home` 把窗口钉在文档顶（否则流式增长会让**同一屏坐标**在按下/释放之间映射到
@@ -17217,6 +17457,7 @@ mod tc_obs_hint_tests {
             state: soxbot_shell_tui::state::TuiState::Tool,
             line: "",
             queued: None,
+            events: &[],
             usage: None,
             usage_tokens: (0, 0),
             home: None,

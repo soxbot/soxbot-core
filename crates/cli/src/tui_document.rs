@@ -1873,6 +1873,7 @@ mod tests {
             bg_task_line: None,
             status_area: None,
             activity_hint: None,
+            events: &[],
             width,
             height: 24,
         };
@@ -1929,6 +1930,7 @@ mod tests {
                 bg_task_line: None,
                 status_area: None,
             activity_hint: None,
+            events: &[],
                 width: 100,
                 height: 24,
             };

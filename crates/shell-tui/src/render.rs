@@ -680,6 +680,12 @@ pub struct FrameCtx<'a> {
     /// **只渲活动区**——不得经 `sb.push` 进会话流：`sb` 是追加式缓冲，一旦入流
     /// 就随块落盘成为 transcript 的永久一部分（Issue #167 E5）。
     pub activity_hint: Option<&'a str>,
+    /// **业主需求（2026-11-04）**：current events 行——输入框**下方**（下边框与
+    /// footer 之间）最多 3 行彩色瞬时事件文本（如 `ⓘ Copied N chars to clipboard`）。
+    ///
+    /// 与 `activity_hint` 同纪律：**只渲活动区，不入 `sb`**（不进 transcript）。
+    /// 每项 = (SGR 参数串, 文本)；SGR 为空 ⇒ 裸文本。空切片 ⇒ 不占行。
+    pub events: &'a [(String, String)],
     pub width: usize,
     pub height: usize,
 }
@@ -843,8 +849,12 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // **#167 S2**：阶段提示行（有提示时占 1 行；与后台任务行各自独立）。
     let hint_line = ctx.activity_hint;
     let hint_reserved = if hint_line.is_some() { 1 } else { 0 };
+    // **业主需求（2026-11-04）**：current events 行（输入框下方，最多 3 行）。
+    let events_lines = ctx.events;
+    let events_reserved = events_lines.len();
     let reserved_total =
-        reserved + completions.len() + spacer + bg_reserved + tree_reserved + hint_reserved;
+        reserved + completions.len() + spacer + bg_reserved + tree_reserved + hint_reserved
+            + events_reserved;
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
@@ -1039,6 +1049,17 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     }
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
+    // **业主需求（2026-11-04）**：current events 行——下边框与 footer 之间，最多 3 行
+    // 彩色瞬时事件（如 `ⓘ Copied N chars`）；色由调用方按事件类型给（token 级 SGR）。
+    // 只渲活动区（每帧重画、不进 transcript）；行宽同 footer 口径（右留 1 列）。
+    for (sgr, text) in events_lines {
+        let painted = if sgr.is_empty() {
+            text.clone()
+        } else {
+            format!("\u{1b}[{sgr}m{text}\u{1b}[0m")
+        };
+        lines.push(pad_to_width(&painted, width.saturating_sub(1)));
+    }
     // #136 TUI-2：footer 两行（pi 1:1 布局）——第一行 `cwd (分支) • 会话名`（dim），
     // 第二行 左=计数+上下文 / 右=`模型 • 档位`（右对齐，dim）。旧的「📁 目录 · 模型」
     // 行与「上下文 …」行退役（信息全在 footer 两行里，不再重复占屏）。
@@ -1901,6 +1922,7 @@ mod frame_tests {
             bg_task_line: None,
             status_area: None,
             activity_hint: None,
+            events: &[],
             width,
             height,
         }
@@ -2295,6 +2317,7 @@ mod footer_tests {
             bg_task_line: None,
             status_area: None,
             activity_hint: None,
+            events: &[],
             width,
             height,
         }
