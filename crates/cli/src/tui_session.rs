@@ -6422,6 +6422,65 @@ pub fn run_tui(
                 }
             }
         }
+        // **ADR-033 M3（Q1 裁定 + M-4 真机验证修复）**：intercom 共享 steer 队列的
+        // 排水检查为**每帧常驻**——旧实现只挂在 AckReturn 那一帧：run 结束后
+        // DONE_ACK_WINDOW 到期那一帧排水一次，之后长期 idle（pending_ack=None）
+        // 的每帧都不再检查 ⇒ 对端 `/tell` 投进共享队列后无人消费、无限期滞留
+        // （真机验证实证：对端首轮跑完后 idle 过夜，次日 steer 不回显）。
+        // 守卫：不在 run 中（running 期轮边界归 SteerInjector seam 管）、
+        // 不在契约在途期、不在 ack 展示窗口（展示尾帧经 AckReturn 归 idle 后
+        // 由本块立即接管）。auto_run=true 缺省；显式回显来源，不冒充用户输入。
+        if config.delegate.intercom.auto_run
+            && running.is_none()
+            && pending_ack.is_none()
+            && !awaiting_contract
+            && let Some(ic) = intercom.as_deref_mut()
+        {
+                let mut q = ic.steer.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang())));
+                let drained: Vec<String> = std::iter::from_fn(|| q.pop_next()).map(|m| m.text).collect();
+                drop(q);
+                if let Some(text) = drained.first().cloned() {
+                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                    first_event_at = Some(std::time::Instant::now());
+                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let cancel_thread = Arc::clone(&cancel);
+                    let tx = ev_tx.clone();
+                    let outcome_t = outcome_tx.clone();
+                    let _config = Arc::clone(&config);
+                    let _paths = Arc::clone(&paths);
+                    let _workspace = Arc::clone(&workspace);
+                    let runner = Arc::clone(&runner);
+                    let on_ask = on_ask.clone();
+                    let approval_policy = info.approval_policy;
+                    let cell_t = Arc::clone(&session_cell);
+                    let run_req = text.clone();
+                    let handle = std::thread::spawn(move || {
+                        let mut on_event = |ev: &RunEvent| {
+                            let _ = tx.send(ev.clone());
+                        };
+                        let r = runner(
+                            &run_req,
+                            &[],
+                            approval_policy,
+                            &cancel_thread,
+                            &mut on_event,
+                            on_ask,
+                        );
+                        let _ = outcome_t.send(match r {
+                            Ok(o) => {
+                                if !o.session_id.is_empty() {
+                                    *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(o.session_id.clone());
+                                }
+                                Some(o.contract)
+                            }
+                            Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                        });
+                    });
+                    begin_run(&mut running, &mut awaiting_contract, cancel, handle);
+                    // 注：多余 drained 文本**不丢弃也不排队**——诚实口径：本批
+                    // 单条处理（Q1 slice 1），剩余文本留队列由下次 idle 再消费。
+                }
+        }
         // 5) done/failed 展示后回 idle（短暂展示，裁定 #3 双通道；时长见 [`DONE_ACK_WINDOW`]）
         if let Some(t) = pending_ack
             && t.elapsed() >= DONE_ACK_WINDOW
@@ -6429,10 +6488,9 @@ pub fn run_tui(
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
             pending_ack = None;
             frame_dirty = true; // #161：AckReturn 状态变化 ⇒ 需渲染
-            // **ADR-033 M3（Q1 裁定）**：回 idle 后先看 intercom 共享 steer 队列——
-            // 对端在 idle 期投的 follow_up 消息 ⇒ 自动开新 run（`auto_run` 配置缺省
-            // true；显式回显来源，不冒充用户输入）。steer 臂残留同样排水（主 Run
-            // 已结束 ⇒ 轮边界排水不会再发生，队列不清会污染下一会话语境）。
+            // **ADR-033 M3（Q1 裁定）**：回 idle 帧先排水 intercom 共享 steer 队列
+            // （对端在 run 期/ack 期投的消息 ⇒ 立即自动开轮，优先于本地出队——
+            // 旧版顺序原样保留）。长期 idle 期的排水由上方常驻块负责（M-4 修复）。
             if intercom.is_some() && config.delegate.intercom.auto_run {
                 if let Some(ic) = intercom.as_deref_mut() {
                     let mut q = ic.steer.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang())));
@@ -6477,13 +6535,13 @@ pub fn run_tui(
                         });
                         begin_run(&mut running, &mut awaiting_contract, cancel, handle);
                         // 注：多余 drained 文本**不丢弃也不排队**——诚实口径：本批
-                        // 单条处理（Q1 slice 1），剩余文本留队列由下次 idle 再消费。
+                        // 单条处理（Q1 slice 1），剩余文本留队列由后续帧再消费。
                     }
                 }
             }
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
             if let Some((next, next_at)) = run_queue.pop_front() {
-                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                 // #112-P4d：出队同样起算等待窗口。
                 first_event_at = Some(std::time::Instant::now());
                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -11284,6 +11342,101 @@ mod tests {
             "队列消息应自动开轮: {g:?}"
         );
         assert!(g.iter().any(|x| x == "第一轮"), "用户首轮照常: {g:?}");
+        intercom.stop().expect("stop");
+    }
+
+    /// **M-4 真机验证回归钉板**：intercom 排水的**时机缺陷**——旧实现只挂在
+    /// AckReturn 那一帧：首轮 run 结束 → ack 窗口（40ms 测试值）到期排水一次；
+    /// 此后长期 idle（`pending_ack=None`）的每帧都不再检查 ⇒ 对端 `/tick` 在
+    /// **ack 窗口之后**投递的消息无人消费、无限期滞留（真机实证：对端 idle 过夜，
+    /// 次日 steer 不回显）。修复后排水为**每帧常驻**（守卫 running/ack/契约）。
+    /// 键序：首轮 → 等 ack 窗口**过期**（多按几次无效果键推帧）→ 再投递消息 ⇒
+    /// 仍应自动开轮（旧实现此场景必红）。
+    #[test]
+    fn intercom_drain_survives_after_ack_window_expires() {
+        let _g = crate::tui_style::test_lock_globals();
+        let goals: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let goals_t = Arc::clone(&goals);
+        let mut backend = MockBackend::new(
+            text_keys("第一轮").into_iter().chain([Key::Enter]).collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
+            goals_t.lock().expect("锁").push(goal.to_string());
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let mut intercom = crate::intercom::IntercomRuntime::start(
+            paths.root().to_path_buf(),
+            crate::intercom::peer_socket_path(paths.root()),
+            None,
+        )
+        .expect("serve 启动");
+        for _ in 0..100 {
+            if intercom.socket_path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // 关键：消息**不在启动前投递**——用后台线程在首轮完成（ack 窗口过期）后投递。
+        // 首轮 runner 即时完成 ⇒ 实际投递时机用轮询近似：等 goals 出现「第一轮」
+        // （首轮已跑完）再稍等越过 ack 窗口（40ms 测试值 × 2），然后投递。
+        let go_t = Arc::clone(&goals);
+        let q_t = Arc::clone(&intercom.steer);
+        std::thread::spawn(move || {
+            let _panic_guard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for _ in 0..2000 {
+                if go_t.lock().expect("锁").iter().any(|x| x == "第一轮") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            // 投一次（60ms：首轮 ack 窗口 40ms 已过期、真空闲退出预算 ~188ms 之前
+            // ——主循环仍有真空闲帧在转，常驻排水块应消费）。
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            q_t.lock().expect("锁").push_steer(soxbot_runtime::steer::QueuedMessage {
+                session_id: String::new(),
+                text: "ack 窗口后的插话".into(),
+            });
+            }))
+            .map_err(|e| eprintln!("[inject-probe] panic: {e:?}"))
+            .ok();
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            Some(&mut intercom),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let g = goals.lock().expect("锁");
+        assert!(
+            g.iter().any(|x| x == "ack 窗口后的插话"),
+            "ack 窗口过期后投递的消息仍应被常驻排水消费自动开轮: {g:?}"
+        );
         intercom.stop().expect("stop");
     }
 
