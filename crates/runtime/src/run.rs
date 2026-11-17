@@ -2188,14 +2188,19 @@ pub fn run_once(
     // #124 CLI-4 `--no-session`：**不落盘**——不建会话、不挂 journal sink。
     // `session_id` 返空串（调用方据此判定「无会话可续」）；其余语义与普通一次跑一致。
     // ── #173 M4（AC-5）：delegate 执行核构造 ──
-    // 门控：主会话角色 sidecar `can_delegate = true` ⇒ 注入 seam；否则 None（零变化）。
+    // 门控：主会话角色 sidecar `can_delegate = true`，或无角色时全局开关
+    // `config.delegate.enabled`（缺省 false = 零变化）⇒ 注入 seam；否则 None（零变化）。
     // 执行核 = 递归调 `run_once`（模型覆盖经 `model_spec` = role `[model] preferred`；
     // 子会话/journal 由 run_once 自建；**深度 = 1**——child 的 role_name 恒 None ⇒
     // 不再构造 seam，结构性防环）。parent_session_id 在 store 建立后回填（RefCell）。
     let can_delegate = match role_name {
+        // 有角色：sidecar 显式声明优先（`can_delegate=true` 才开；sidecar 缺文件/未开
+        // ⇒ false——角色方未放行不因全局开关翻真：显式否定 > 全局便利）。
         Some(rn) => soxbot_core::prompt::load_role_can_delegate(paths.root(), rn)
             .map_err(|e| e.message(lang))?,
-        None => false,
+        // 无角色（`-p` 裸跑 / TUI 默认）：读全局开关 `delegate.enabled`
+        // （缺省 false = 现状零变化；true = 无角色也可派生，业主裁定「该用就用」）。
+        None => config.delegate.enabled,
     };
     let parent_slot: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
     // C4：父 Run 会话库句柄槽（与 parent_slot 同款 late-fill 语义；no-session 路径恒空
@@ -5561,6 +5566,213 @@ data: [DONE]\n\n"
         );
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// `delegate.enabled=true`（**全局开关**）：无角色主 run（role_name=None）⇒ seam
+    /// 注入 ⇒ 模型真调 `delegate`（单任务、无 role）⇒ 子 run 以 config 缺省模型真跑
+    /// ⇒ 派生链双 journal 留痕。变异面：mock 首轮回 delegate 调用——开关未生效时
+    /// 该调用落 registry「未知工具」fail-loud，主线拿不到「主线完成」⇒ 假红不可藏。
+    #[test]
+    fn delegate_global_enabled_no_role_end_to_end() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse_for = |call_seq: usize| -> String {
+            // 轮次序：0=主首轮(delegate 工具调用) 1=子 run 首轮（delegate 同步执行，
+            // 子请求先于主收尾到达；child_role=None ⇒ 子用 config 缺省模型 m1，
+            // 只能按调用序分流）2=主收尾。
+            if call_seq == 1 {
+                return format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"子任务完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+                );
+            }
+            if call_seq == 0 {
+                // 主 run 首轮：调 delegate（**无 role**——全局开关形态）。
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_g1\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"goal\\\":\\\"全局开关调研\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+            )
+        };
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("非阻塞");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut calls = 0usize;
+            loop {
+                if std::time::Instant::now() > deadline {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                            if header_end > 0 && buf.len() >= header_end + body_len {
+                                break;
+                            }
+                        }
+                        let seq = calls;
+                        calls += 1;
+                        let _ = sock.write_all(sse_for(seq).as_bytes());
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // 完成旗标：主 run 2 轮 + 子 run 1 轮 ⇒ 提前收线。
+                        if calls >= 3 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        // 临时 HOME：models.json 单模型 m1；**不建 roles/**——全局开关形态无角色。
+        let root = std::env::temp_dir().join(format!("soxbot-delegate-enabled-{}", std::process::id()));        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        // enabled=true：黄金配置 + delegate.enabled 显式开。
+        let cfg_json = r#"{
+  "schema_version": 1,
+  "defaultProvider": "mock",
+  "defaultModel": "m1",
+  "defaultThinkingLevel": "off",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "delegate": { "enabled": true }
+}"#;
+        let cfg = Config::from_json_validated(cfg_json).expect("enabled=true 配置");
+        assert!(cfg.delegate.enabled, "前置：开关已开");
+        let ws = std::env::temp_dir().join("soxbot-delegate-enabled-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        // **无角色**（role_name=None + role_prompt=None）——全局开关是唯一派生门。
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "做个子任务",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None, // 无角色提示词
+            None, // 无角色策略
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None, // role_name = None：enabled=true ⇒ seam 注入
+        );
+        let out = r.expect("主 run 应成功");
+        assert!(out.ok, "主 run 成功：{}", out.contract);
+        assert!(out.model_text.contains("主线完成"), "主 run 二轮收尾：{}", out.model_text);
+        // 派生链实证：父 journal `delegate.finished` + 子 journal `delegate.spawned`。
+        let sessions = root.join("sessions");
+        let parent_raw = std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+            .expect("父 journal 在盘");
+        assert!(
+            parent_raw.contains("delegate.finished"),
+            "父 journal 留痕：{parent_raw}"
+        );
+        let child_id = parent_raw
+            .lines()
+            .find_map(|l| {
+                l.contains("delegate.finished")
+                    .then(|| {
+                        l.split("\"childSessionId\":\"").nth(1)?
+                            .split('"').next().map(str::to_string)
+                    })
+            })
+            .flatten()
+            .expect("childSessionId 在父 journal");
+        let child_raw =
+            std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl"))).expect("子 journal");
+        assert!(
+            child_raw.contains("delegate.spawned"),
+            "子 journal 留痕：{child_raw}"
+        );
+        assert!(
+            child_raw.contains("全局开关调研"),
+            "子 goal 落盘：{child_raw}"
+        );
+        assert!(
+            parent_raw.contains("子任务完成"),
+            "子 run 结果回传主模型：{parent_raw}"
+        );
+        // 留痕面 role=null（无角色派生的诚实口径，区别于 role sidecar 形态）。
+        assert!(
+            parent_raw.contains("\"role\":null"),
+            "delegate.finished payload role=null：{parent_raw}"
+        );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// 缺省零变化钉板：`delegate` 段缺省（`enabled=false`）+ 无角色 ⇒ `can_delegate`
+    /// 判定走 false 臂（config 侧可观察面 = 缺省值断言；seam 构造的行为面由上方
+    /// e2e 反证——同一调用形态在 enabled=true 时真派生，缺省时不派生即零变化）。
+    #[test]
+    fn delegate_default_disabled_zero_change() {
+        let cfg = config();
+        assert!(!cfg.delegate.enabled, "缺省 enabled=false（零配置零变化，AC-6）");
+        // 黄金配置不写 delegate 段 ⇒ 反序列化后仍 false（serde(default) 钉板）。
+        let cfg2 = Config::from_json_validated(
+            r#"{
+  "schema_version": 1,
+  "defaultProvider": "mock",
+  "defaultModel": "m1",
+  "defaultThinkingLevel": "off",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "delegate": { "maxSubagents": 4 }
+}"#,
+        )
+        .expect("部分 delegate 段合法");
+        assert!(!cfg2.delegate.enabled, "写 delegate 段但不写 enabled ⇒ 仍 false");
     }
 
     /// **ADR-033 M2（fanout，路线甲）**：`tasks` 数组端到端——真并发 + C4 留痕 +

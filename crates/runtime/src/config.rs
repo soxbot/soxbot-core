@@ -171,6 +171,19 @@ pub struct DelegateConfig {
     /// 现状，零新机制）。
     #[serde(default = "delegate_default_chain_max_steps")]
     pub chain_max_steps: u32,
+    /// **delegate 全局派生开关**（业主裁定：无角色也可用 subagent——「该用就用」）。
+    ///
+    /// `true` ⇒ **无角色**的主会话也注入 delegate seam（工具表含 `delegate`，
+    /// 模型可 `delegate(goal)` 自由派生——子 role 恒 None ⇒ config 缺省模型）。
+    /// 缺省 `false` = 现状零变化（AC-6：门控仍锚在角色 sidecar `can_delegate`）。
+    ///
+    /// 优先级（主会话侧，`run_once`）：**角色 sidecar 显式声明优先**——
+    /// `role_name = Some(rn)` 时仍走 `load_role_can_delegate`（sidecar 存在但未开
+    /// `can_delegate` ⇒ 不因全局开关翻真——角色方明示「此角色不派生」是更近的意图）；
+    /// `role_name = None`（无角色/`-p` 裸跑/TUI 默认）时读本开关。
+    /// 子代理侧不受本键影响（深度=1 防环不变——child 的 seam 恒 None）。
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// **ADR-033 M3（D3 传送）**：`/tell` 跨会话插话的投递语义（Q1 业主裁定）。
@@ -204,6 +217,7 @@ impl Default for DelegateConfig {
             intercom: IntercomConfig::default(),
             council_members: delegate_default_council_members(),
             chain_max_steps: delegate_default_chain_max_steps(),
+            enabled: false,
         }
     }
 }
@@ -772,7 +786,7 @@ impl Config {
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
-            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("intercom","object")])},
+            "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("enabled","boolean"),("intercom","object")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])}
         })
         .as_object()
@@ -939,6 +953,8 @@ mod tests {
         assert_eq!(c.delegate.max_tokens, 0, "缺省 maxTokens = 0（关闭）");
         assert!(c.delegate.intercom.auto_run, "缺省 intercom.autoRun = true（Q1）");
         assert_eq!(c.delegate.council_members, 3, "缺省 councilMembers = 3（OQ-10）");
+        assert_eq!(c.delegate.chain_max_steps, 16, "缺省 chainMaxSteps = 16（OQ-11/14）");
+        assert!(!c.delegate.enabled, "缺省 enabled = false（零配置零变化，AC-6）");
     }
 
     /// ADR-033 M4（OQ-10）：`councilMembers` 显式配置生效；`0` = council 关闭。
@@ -971,13 +987,14 @@ mod tests {
   "approval": { "mode": "auto" },
   "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
   "logging": { "level": "info", "dir": "~/.soxbot/logs" },
-  "delegate": { "maxSubagents": 3, "maxConcurrent": 2, "timeoutSecs": 0, "maxTokens": 50000 }
+  "delegate": { "maxSubagents": 3, "maxConcurrent": 2, "timeoutSecs": 0, "maxTokens": 50000, "enabled": true }
 }"#;
         let c = Config::from_json_validated(json).expect("显式 delegate 段必须可用");
         assert_eq!(c.delegate.max_subagents, 3);
         assert_eq!(c.delegate.max_concurrent, 2);
         assert_eq!(c.delegate.timeout_secs, 0, "0 = 关闭墙钟护栏");
         assert_eq!(c.delegate.max_tokens, 50_000);
+        assert!(c.delegate.enabled, "enabled=true 显式生效（全局派生开关）");
         // schema 登记面（config set / 未知键告警的对照面）。
         assert!(Config::known_keys().contains_key("delegate"), "delegate 必须在 known_keys");
     }
