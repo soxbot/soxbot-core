@@ -994,7 +994,7 @@ pub fn run_council_manual(
 /// （rank 配对校验同判例）。失败 ⇒ `Err`（AskReply.ok=false，不 panic 不放大）。
 ///
 /// # Errors
-/// advisor 未配置 / rank 拒绝 / 模型选择失败 / 会话不存在（模型面文本）。
+/// 模型选择失败 / 会话不存在（模型面文本）。
 */
 pub fn run_intercom_ask(
     config: &Config,
@@ -1003,7 +1003,8 @@ pub fn run_intercom_ask(
     question: &str,
     _cancel: &AtomicBool,
 ) -> Result<String, String> {
-    // 与 council 同门同源：advisor 解析 + rank 配对（手动面判例复用）。
+    // 模型 = 本侧主模型（对端自己回答；OQ-16「advisor 式」指单轮只读机制，
+    // 不要求配置顾问模型——真机验证钉板：未配 /advisor 时 ask 不应撞 council 门控）。
     let models = ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| rtzh(Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
     let env = |name: &str| std::env::var(name).ok();
@@ -1017,11 +1018,6 @@ pub fn run_intercom_ask(
             .select(&config.default_provider, &config.default_model, &env)
             .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
-    let advisor = resolve_advisor(config, &models, &RunOverrides::default())
-        .ok_or_else(|| rtzh(soxbot_core::i18n::Key::RtCouncilNoAdvisor, &[]))?;
-    if let Err(reason) = check_advisor_rank(&main, &advisor) {
-        return Err(rtzh(soxbot_core::i18n::Key::RtCouncilRankRejected, &[&reason]));
-    }
     // 发起方会话历史（只读装配；不存在 ⇒ Err 透传）。
     let sessions_dir = paths.root().join("sessions");
     let store = soxbot_core::session::SessionStore::open(&sessions_dir, None)
@@ -1038,7 +1034,7 @@ pub fn run_intercom_ask(
         soxbot_core::session::model::Role::User,
         question,
     ));
-    let advisor_transport: Box<dyn soxbot_core::provider::ChatTransport> = match advisor.api {
+    let transport: Box<dyn soxbot_core::provider::ChatTransport> = match main.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
         }
@@ -1047,19 +1043,19 @@ pub fn run_intercom_ask(
         }
         soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
             timeout_budget(config),
-            advisor.api_version.clone().unwrap_or_default(),
+            main.api_version.clone().unwrap_or_default(),
         )),
         soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
             return Err(rtzh(
                 Key::RtRunTransportNotImplemented,
-                &[&advisor.provider, &advisor.api.api_str()],
+                &[&main.provider, &main.api.api_str()],
             ));
         }
     };
-    // 单轮咨询（N=1；council 成员单轮同源核）。
+    // 单轮咨询（N=1；council 成员单轮同源核）。模型 = 主模型（对端自己回答）。
     let members = soxbot_core::agent::run_council(
-        advisor_transport.as_ref(),
-        &advisor,
+        transport.as_ref(),
+        &main,
         &ask_history,
         1,
         _cancel,
@@ -9145,7 +9141,8 @@ data: [DONE]\n\n";
         std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
         let paths = RuntimePaths::from_root(&root);
         let mut cfg = config();
-        cfg.advisor_model = Some("mock/m1".into());
+        // 真机偏差钉板：**不配 advisorModel**（真机未配 /advisor 时 ask 曾误撞
+        // council 门控——修复后 ask 用主模型，无需顾问配置）。
         cfg.default_thinking_level = "off".into();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
