@@ -6488,57 +6488,9 @@ pub fn run_tui(
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
             pending_ack = None;
             frame_dirty = true; // #161：AckReturn 状态变化 ⇒ 需渲染
-            // **ADR-033 M3（Q1 裁定）**：回 idle 帧先排水 intercom 共享 steer 队列
-            // （对端在 run 期/ack 期投的消息 ⇒ 立即自动开轮，优先于本地出队——
-            // 旧版顺序原样保留）。长期 idle 期的排水由上方常驻块负责（M-4 修复）。
-            if intercom.is_some() && config.delegate.intercom.auto_run {
-                if let Some(ic) = intercom.as_deref_mut() {
-                    let mut q = ic.steer.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang())));
-                    let drained: Vec<String> = std::iter::from_fn(|| q.pop_next()).map(|m| m.text).collect();
-                    drop(q);
-                    if let Some(text) = drained.first().cloned() {
-                        let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
-                        first_event_at = Some(std::time::Instant::now());
-                        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let cancel_thread = Arc::clone(&cancel);
-                        let tx = ev_tx.clone();
-                        let outcome_t = outcome_tx.clone();
-                        let _config = Arc::clone(&config);
-                        let _paths = Arc::clone(&paths);
-                        let _workspace = Arc::clone(&workspace);
-                        let runner = Arc::clone(&runner);
-                        let on_ask = on_ask.clone();
-                        let approval_policy = info.approval_policy;
-                        let cell_t = Arc::clone(&session_cell);
-                        let run_req = text.clone();
-                        let handle = std::thread::spawn(move || {
-                            let mut on_event = |ev: &RunEvent| {
-                                let _ = tx.send(ev.clone());
-                            };
-                            let r = runner(
-                                &run_req,
-                                &[],
-                                approval_policy,
-                                &cancel_thread,
-                                &mut on_event,
-                                on_ask,
-                            );
-                            let _ = outcome_t.send(match r {
-                                Ok(o) => {
-                                    if !o.session_id.is_empty() {
-                                        *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(o.session_id.clone());
-                                    }
-                                    Some(o.contract)
-                                }
-                                Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
-                            });
-                        });
-                        begin_run(&mut running, &mut awaiting_contract, cancel, handle);
-                        // 注：多余 drained 文本**不丢弃也不排队**——诚实口径：本批
-                        // 单条处理（Q1 slice 1），剩余文本留队列由后续帧再消费。
-                    }
-                }
-            }
+            // intercom 排水已统一到帧首常驻块（M-4 修复）——ack 帧置 pending_ack=None
+            // 后下一帧即被常驻块接管（延迟一帧 ≈16ms，无缝）；此处不再重复排水
+            // （重复副本恒空队列 = 死路径，ADR-018 不摆死代码）。
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
             if let Some((next, next_at)) = run_queue.pop_front() {
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
@@ -11365,11 +11317,15 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // runner：首轮正常完成；插话轮返回 Err（铺排水块 TuiRunPreFail 渲染臂覆盖）。
         let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
             goals_t.lock().expect("锁").push(goal.to_string());
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
+            if goal == "ack 窗口后的插话" {
+                return Err("插话轮前置失败（测试臂）".into());
+            }
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
@@ -11436,6 +11392,11 @@ mod tests {
         assert!(
             g.iter().any(|x| x == "ack 窗口后的插话"),
             "ack 窗口过期后投递的消息仍应被常驻排水消费自动开轮: {g:?}"
+        );
+        // 插话轮 runner 返回 Err ⇒ 排水块 TuiRunPreFail 渲染臂入帧（fail-loud 不静默）。
+        assert!(
+            backend.frames_contain("前置失败") || backend.frames_contain("失败"),
+            "插话轮前置失败应回显 TuiRunPreFail 文案"
         );
         intercom.stop().expect("stop");
     }
