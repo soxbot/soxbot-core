@@ -3071,6 +3071,14 @@ const DONE_ACK_WINDOW: Duration = Duration::from_millis(1200);
 #[cfg(test)]
 const DONE_ACK_WINDOW: Duration = Duration::from_millis(40);
 
+/// ADR-033 D1：状态区 Running 图标的动画帧间隔（~8 fps，肉眼流畅且 CPU 开销可忽略）。
+const STATUS_ANIM_INTERVAL: Duration = Duration::from_millis(120);
+
+/// ADR-033 D1：任务进入终态后的**驻留窗口**——终态回执（✓/✗）要短暂可见再收走
+/// （语义同 [`DONE_ACK_WINDOW`]：完成要驻留再消失），到点由 `retain_active()` 清理。
+/// ★ 取 0 会让终态一帧都渲染不出来，等于把回执测没了；取值与其对齐（1200ms）。
+const STATUS_TERMINAL_DWELL: Duration = Duration::from_millis(1200);
+
 /// #152 T4-A3：取消时的运行态处置（纯逻辑，可测）——置取消旗标、**当场释放**
 /// `running`（线程句柄 detach）、并为在途契约开宽限。返回「此前是否在运行」。
 ///
@@ -3756,6 +3764,10 @@ pub fn run_tui(
     // #152 T4-A3：取消后为在途契约开的宽限起点（见 [`cancel_running`]）。
     let mut contract_grace: Option<std::time::Instant> = None;
     let mut spinner_tick: usize = 0; // #112-P4d：每帧推进（运行态转轮动画）
+    // ADR-033 D1：状态区动画上次推进时刻 + 全部任务终态后的驻留计时起点
+    // （动画节流与终态延迟清理，见 STATUS_ANIM_INTERVAL / STATUS_TERMINAL_DWELL）。
+    let mut status_anim_last = std::time::Instant::now();
+    let mut status_terminal_since: Option<std::time::Instant> = None;
     // #112-P4d：本轮首个运行事件到达时刻——2s 无事件 ⇒ 入流「等待模型响应」提示。
     let mut first_event_at: Option<std::time::Instant> = None;
     // **#167 S2**：阶段提示文本（每帧由 `activity_hint_text` 重算；只供活动区渲染）。
@@ -3833,6 +3845,35 @@ pub fn run_tui(
                 return TuiExit::Error(soxbot_core::i18n::Key::TuiTermReadFail.render(crate::tui_style::lang(), &[&(e).to_string()]));
             }
         };
+        // ADR-033 D1 追加（业主需求：subagent 行要有动态 + 完成后横幅要收走）：
+        // 1) 动画：状态区有 Running 节点时按 STATUS_ANIM_INTERVAL 推进帧号并标 dirty
+        //    ——主 Run 空闲时 #161 跳过本会挡住动画，故必须在此先行置位；
+        // 2) 清理：所有任务进入终态后停留 STATUS_TERMINAL_DWELL（终态回执可见），
+        //    到点 retain_active() 收走；收走时标 dirty（空行要下一帧才消失）。
+        //    检查点放在 poll_key 之后、空闲跳过 continue 之前——否则空闲期永远
+        //    轮不到清理（原「main - xxx」横幅常驻 bug 的机制）。
+        if status_area.running_count() > 0 {
+            status_terminal_since = None; // 又有任务在跑 ⇒ 驻留计时复位
+            if status_anim_last.elapsed() >= STATUS_ANIM_INTERVAL {
+                status_anim_last = std::time::Instant::now();
+                status_area.anim_tick = status_area.anim_tick.wrapping_add(1);
+                frame_dirty = true;
+            }
+        } else if status_area.total_nodes() > 0 {
+            // 全部终态：开始（或继续）驻留计时；到点收走终态节点。
+            let since = status_terminal_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= STATUS_TERMINAL_DWELL
+                && status_area.retain_active() > 0
+            {
+                frame_dirty = true;
+            }
+            if status_area.is_empty() {
+                status_terminal_since = None;
+            }
+        } else {
+            status_terminal_since = None;
+        }
+
         // #166-probe：计时起点在 poll_key 之后——空闲帧的 poll 阻塞（≤16ms）不算
         // 事件处理耗时，否则 ev_drain 恒 ≈17ms → 超门槛 → 每帧 eprintln 干扰渲染。
         let _perf_t0 = if perf_probe {

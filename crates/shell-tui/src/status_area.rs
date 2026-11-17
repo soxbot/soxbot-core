@@ -52,6 +52,9 @@ pub enum TaskState {
     Orphaned,
 }
 
+/// Running 态**旋转图标**帧序列（与主 Run spinner 同理念的字符动画；字形与语言无关）。
+const RUNNING_SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
+
 impl TaskState {
     /// 是否已终态（终态项可被上层延迟清理）。
     #[must_use]
@@ -60,11 +63,15 @@ impl TaskState {
     }
 
     /// 状态图标（**与语言无关**；文案由 [`crate::strs`] 提供）。
+    ///
+    /// Running 态按 `anim_tick` 走 [`RUNNING_SPINNER`] 帧序列（`anim_tick` 由消费方
+    /// 按时间推进——状态区自己无时钟，纯逻辑模块不做 IO/定时）；其余态为静态字符。
+    /// 各状态的基础字形仍两两不同（见 `icons_distinguish_states` 单测）。
     #[must_use]
-    pub fn icon(self) -> &'static str {
+    pub fn icon(self, anim_tick: usize) -> &'static str {
         match self {
             Self::Queued => "⏳",
-            Self::Running => "◐",
+            Self::Running => RUNNING_SPINNER[anim_tick % RUNNING_SPINNER.len()],
             Self::Succeeded => "✓",
             Self::Failed => "✗",
             Self::Orphaned => "⚡",
@@ -120,6 +127,8 @@ pub struct StatusArea {
     /// 根标签（None = 不画根行，任务直接作为第一层）。
     pub root_label: Option<String>,
     pub nodes: Vec<TaskNode>,
+    /// 动画帧号（消费方按时间推进；纯加数，不参与任何相等性判定）。
+    pub anim_tick: usize,
 }
 
 impl StatusArea {
@@ -253,7 +262,7 @@ impl StatusArea {
                 }
                 Flat::Node { node, lead } => {
                     nodes_shown += 1;
-                    out.push(render_node_line(node, lead, width, c));
+                    out.push(render_node_line(node, lead, width, self.anim_tick, c));
                 }
             }
         }
@@ -307,8 +316,14 @@ fn flatten<'a>(
 }
 
 /// 画一个节点行（前缀已算好）。
-fn render_node_line(node: &TaskNode, lead: &str, width: usize, c: &StatusColors) -> String {
-    let icon = node.state.icon();
+fn render_node_line(
+    node: &TaskNode,
+    lead: &str,
+    width: usize,
+    anim_tick: usize,
+    c: &StatusColors,
+) -> String {
+    let icon = node.state.icon(anim_tick);
     let mut body = format!("{icon} {}", node.label);
     if let Some(d) = &node.detail {
         body.push_str(strs::STATUS_DETAIL_SEP.current());
@@ -358,6 +373,7 @@ mod tests {
         let mut a = StatusArea {
             root_label: Some("main".into()),
             nodes: Vec::new(),
+            ..StatusArea::default()
         };
         a.nodes
             .push(TaskNode::new("s1", TaskKind::Subagent, "research"));
@@ -448,9 +464,46 @@ mod tests {
             TaskState::Failed,
             TaskState::Orphaned,
         ]
-        .map(TaskState::icon);
+        .map(|s| s.icon(0));
         let unique: std::collections::HashSet<_> = icons.iter().collect();
         assert_eq!(unique.len(), icons.len(), "图标应两两不同: {icons:?}");
+    }
+
+    /// Running 图标随 anim_tick 走旋转帧序列；其余态为静态（tick 不影响）。
+    #[test]
+    fn running_icon_animates_by_tick() {
+        assert_eq!(TaskState::Running.icon(0), "◐");
+        assert_eq!(TaskState::Running.icon(1), "◓");
+        assert_eq!(TaskState::Running.icon(4), "◐", "应循环回第一帧");
+        for t in 0..8 {
+            assert_eq!(TaskState::Queued.icon(t), "⏳", "Queued 不随 tick 变");
+            assert_eq!(TaskState::Succeeded.icon(t), "✓", "Succeeded 不随 tick 变");
+        }
+    }
+
+    /// render 用 anim_tick 驱动 Running 图标（帧号变 ⇒ 行内容变）。
+    #[test]
+    fn render_running_icon_follows_anim_tick() {
+        let mut a = StatusArea::default();
+        a.nodes
+            .push(TaskNode::new("s1", TaskKind::Subagent, "goal"));
+        let f0 = a.render(80, &colors()).join("\n");
+        a.anim_tick = 1;
+        let f1 = a.render(80, &colors()).join("\n");
+        assert_ne!(f0, f1, "anim_tick 推进后 Running 行应变帧");
+        assert!(f0.contains("◐"), "{f0}");
+        assert!(f1.contains("◓"), "{f1}");
+    }
+
+    /// anim_tick 不参与状态区相等性判定（Default 派生保持可用——动画帧号是呈现细节）。
+    #[test]
+    fn anim_tick_is_presentation_only() {
+        let mut a = StatusArea::default();
+        a.nodes
+            .push(TaskNode::new("x", TaskKind::Background, "c"));
+        let mut b = a.clone();
+        b.anim_tick = 7;
+        assert_ne!(a, b, "anim_tick 是字段的一部分（Clone/Default 正确带上）");
     }
 
     /// set_state 就地更新（含嵌套子节点）。
@@ -576,6 +629,7 @@ mod tests {
         let mut a = StatusArea {
             root_label: Some("main".into()),
             nodes: vec![parent],
+            ..StatusArea::default()
         };
         let lines = a.render(80, &colors());
         assert!(lines.len() <= MAX_LINES, "{lines:?}");
