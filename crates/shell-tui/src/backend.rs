@@ -74,6 +74,9 @@ pub enum Key {
     Tab,
     Esc,
     CtrlC,
+    /// `Ctrl+D`（backlog#2/M1）：空编辑器时退出；非空时前向删字符（等价 Delete），
+    /// 与 `delete` 键区分以便会话层实现 pi 语义。
+    CtrlD,
     /// Ctrl+J：插入换行（#156；pi `tui.input.newLine = shift+enter, ctrl+j`）。
     /// crossterm 在扩展键协议终端把 Ctrl+J 解析为 `Char('j') + CONTROL`。
     CtrlJ,
@@ -193,9 +196,7 @@ fn translate_event_with(ev: &Event, keymap: Option<&crate::keymap::Keymap>) -> V
                 (KeyCode::Char('d'), m) if m.contains(KeyModifiers::ALT) => {
                     Key::EditOp(EditAction::DeleteWordForward)
                 }
-                (KeyCode::Char('d'), m) if m.contains(KeyModifiers::CONTROL) => {
-                    Key::EditOp(EditAction::DeleteForward)
-                }
+                (KeyCode::Char('d'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlD,
                 (KeyCode::Char('w'), m) if m.contains(KeyModifiers::CONTROL) => {
                     Key::EditOp(EditAction::DeleteWordBackward)
                 }
@@ -2102,11 +2103,8 @@ mod tests {
                 KeyModifiers::NONE,
                 Key::EditOp(EditAction::DeleteForward),
             ),
-            (
-                KeyCode::Char('d'),
-                c,
-                Key::EditOp(EditAction::DeleteForward),
-            ),
+            (KeyCode::Char('d'), c, Key::CtrlD),
+            // M1/F2：Ctrl+D 空编辑器退出；非空前向删走会话层（与 delete 键区分）。
             (
                 KeyCode::Char('w'),
                 c,

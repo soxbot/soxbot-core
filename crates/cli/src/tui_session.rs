@@ -4513,7 +4513,29 @@ pub fn run_tui(
                     PickOutcome::None => {}
                 }
             }
-            Key::CtrlC => break 'outer,
+            // **M1/F2（backlog#2；pi `tui.input.clear/exit` 语义）**：
+            // `ctrl+c`——有选区 ⇒ 复制选区（pi 同）；否则空编辑器 ⇒ 退出；非空 ⇒ 清空
+            // （清空后下一按必然命中空 ⇒ 退出，即 pi 的「首按清空、再按退出」两步语义，
+            // 无需显式 armed 状态机；继续输入则再按仍是清空）。
+            // 搜索态在上方分支先行处理（`CtrlC` 仍退出——搜索态无编辑器内容可清）。
+            Key::CtrlC if selection.has_selection() => {
+                let text = selection.text(&doc_screen_lines_last);
+                copy_selection(&mut *backend, &mut events, text.as_deref());
+                selection.clear(); // 复制后清选区（pi 同）⇒ 再按 CtrlC 走清空/退出，不粘连
+                frame_dirty = true;
+            }
+            Key::CtrlC if line.text().is_empty() => break 'outer,
+            Key::CtrlC => {
+                line.clear();
+                frame_dirty = true;
+            }
+            // **M1/F2**：`ctrl+d` = pi `tui.input.exit`——空编辑器退出；
+            // 非空 = 前向删字符（emacs `DeleteForward` 语义，§3 对齐口径）。
+            Key::CtrlD if line.text().is_empty() => break 'outer,
+            Key::CtrlD => {
+                let _ = line.delete_forward();
+                frame_dirty = true;
+            }
             // #142 DOC-2（键位照 pi）：`pageUp`/`pageDown` 整页滚动（留 4 行重叠）；
             // `ctrl+home`/`ctrl+end` = 文档顶/底；滚轮（含 Alt ×5）。
             // **仅全屏**拦截：regular 模式不碰文档（键落 `apply_key` ⇒ 无动作，#141 行为）。
@@ -6926,6 +6948,15 @@ pub fn run_tui(
                         hover_sgr: &hover_sgr,
                     });
                 search_box_spans = spans; // 供下一帧鼠标命中
+                // **M1/F1（backlog#10；D-60 残余）**：文档不足框高（空会话/刚启动）时
+                // 尾部补空行至 `box_lines.len()`，让搜索框仍能覆盖窗口末 3 行——
+                // 否则整框跳过且查询键被吞 ⇒「按了没反应」。doc 区屏幕高 ≥3 恒成立
+                // （`doc_rows = h - frame_rows`，frame 固定 5 行，极端窄屏 backend 兜底 ≥1）；
+                // 补的空行只存在于本帧 window，不影响文档与滚动几何（滚动条以 `lines.len()`
+                // 计数，空文档本就无溢出）。关搜索后窗口恢复原文档行数。
+                if window.len() < box_lines.len() {
+                    window.resize(box_lines.len(), String::new());
+                }
                 if window.len() >= box_lines.len() {
                     let start = window.len() - box_lines.len();
                     // **D-56**：搜索时硬件光标**进框**（内容行 = 框第 1 行；列 = 左边框 + 查询宽）。
@@ -15107,8 +15138,13 @@ mod tests {
         );
     }
 
-    /// **#142 DOC-6**（配置面）：`fullscreenCopyOnSelect = false` ⇒ 拖动选择后**不复制**
-    /// （选区高亮仍在——那是选区态，不是复制行为）。
+    /// **#142 DOC-6**（配置面）：`fullscreenCopyOnSelect = false` ⇒ 拖动选择**释放时**
+    /// **不自动复制**（选区高亮仍在——那是选区态，不是复制行为）。
+    ///
+    /// **M1/F2 语义更新（2026-11）**：脚本尾追加一枚显式 `CtrlC`——新键位语义下
+    /// 选中态 `ctrl+c` = **手动复制**（pi 同），它不受 `copyOnSelect` 开关约束；
+    /// 复制即清选区 ⇒ Mock idle 自动下发的下一枚 `CtrlC`（空编辑器）退出。
+    /// 因此断言恰为 **1 条** OSC 52（只来自显式 `CtrlC`，释放路径 0 条）。
     #[test]
     fn doc6_copy_on_select_off_config_does_not_copy() {
         let body: String = (1..=20).map(|i| format!("行{i:02} abc\n")).collect();
@@ -15120,16 +15156,18 @@ mod tests {
                 Key::CtrlHome,
                 Key::MouseDown(1, 0),
                 Key::MouseDrag(6, 8),
-                Key::MouseUp(6, 8),
+                Key::MouseUp(6, 8), // 释放：copyOnSelect=off ⇒ 此刻不复制
+                Key::CtrlC,         // 手动复制（F2 新语义）⇒ 1 条 + 清选区
             ])
             .collect();
         let backend = run_doc6(keys, events, Some("行05"), |c| {
             c.fullscreen_copy_on_select = Some(false);
         });
-        assert!(
-            backend.clipboard().is_empty(),
-            "关掉选中即复制后不得发 OSC 52：{:?}",
-            backend.clipboard()
+        let clips = backend.clipboard();
+        assert_eq!(
+            clips.len(),
+            1,
+            "释放不自动复制（0 条）+ 显式 CtrlC 手动复制（1 条）＝恰 1 条：{clips:?}"
         );
         let docs = backend.docs.lock().unwrap().clone();
         assert!(
@@ -15205,11 +15243,14 @@ mod tests {
                 Key::MouseDown(1, 0),
                 Key::MouseDrag(6, 8),
                 Key::MouseUp(6, 8),
+                Key::CtrlC, // M1/F2：新语义下选中态 CtrlC=复制（清选区）⇒ 需再一枚退出
             ])
             .collect();
         let backend = run_doc1(keys, events, Some("行05"));
         let clips = backend.clipboard();
-        assert_eq!(clips.len(), 1, "释放一次 ⇒ 复制一次：{clips:?}");
+        // M1/F2：第 1 条来自 release（copy-on-select），第 2 条来自脚本尾显式 CtrlC
+        //（选中态 ctrl+c = 手动复制，pi 同）。
+        assert_eq!(clips.len(), 2, "释放复制 1 条 + CtrlC 手动复制 1 条：{clips:?}");
         let seq = &clips[0];
         assert!(seq.starts_with("\u{1b}]52;c;"), "OSC 52 前缀：{seq:?}");
         assert!(seq.ends_with('\u{7}'), "BEL 收尾：{seq:?}");
@@ -15246,11 +15287,12 @@ mod tests {
                 Key::MouseDown(1, 12),
                 Key::MouseDrag(6, 14),
                 Key::MouseUp(6, 14),
+                Key::CtrlC, // M1/F2：手动复制（第 2 条）+ 清选区；idle 下一枚退出
             ])
             .collect();
         let backend = run_doc1(keys, events, Some("行01"));
         let clips = backend.clipboard();
-        assert_eq!(clips.len(), 1, "拖选 ⇒ 复制一次：{clips:?}");
+        assert_eq!(clips.len(), 2, "拖选复制 1 条 + CtrlC 手动复制 1 条：{clips:?}");
         let seq = &clips[0];
         let payload = &seq["\u{1b}]52;c;".len()..seq.len() - 1];
         let text = String::from_utf8(b64_decode(payload)).expect("UTF-8");
@@ -15259,17 +15301,14 @@ mod tests {
             "选中文本应含第 1 行（而非塌缩到末行）：{text:?}"
         );
         let docs = backend.docs.lock().unwrap().clone();
-        let last = docs.last().expect("至少一帧");
-        let hl: Vec<usize> = last
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.contains("\u{1b}[7m"))
-            .map(|(i, _)| i)
-            .collect();
-        assert!(
-            hl.iter().any(|&i| i > 0 && i < last.len()),
-            "高亮应落在文档内容行（窗口内非首非末）：hl={hl:?} frame={last:?}"
-        );
+        // M1/F2：脚本尾 CtrlC 清选区 ⇒ 在**任一帧**里找高亮（选区中段真实存在过）。
+        let found = docs.iter().any(|frame| {
+            let n = frame.len();
+            frame.iter().enumerate().any(|(i, l)| {
+                l.contains("\u{1b}[7m") && i > 0 && i < n
+            })
+        });
+        assert!(found, "高亮应落在文档内容行（窗口内非首非末）");
     }
 
     /// **业主需求（2026-11-04）**：复制提示改走 **current events 行**——
@@ -15288,11 +15327,13 @@ mod tests {
                 Key::MouseDown(1, 0),
                 Key::MouseDrag(6, 8),
                 Key::MouseUp(6, 8),
+                Key::CtrlC, // M1/F2：新语义下选中态 CtrlC=复制（清选区）⇒ 需再一枚退出
             ])
             .collect();
         let backend = run_doc1(keys, events, Some("行05"));
         let clips = backend.clipboard();
-        assert_eq!(clips.len(), 1, "拖选 ⇒ 复制一次：{clips:?}");
+        // M1/F2：第 1 条 release 复制 + 第 2 条脚本尾 CtrlC 手动复制。
+        assert_eq!(clips.len(), 2, "拖选复制 1 条 + CtrlC 手动复制 1 条：{clips:?}");
         // ① 活动区帧里有事件行（着色 + 文案）。
         assert!(
             backend.frames_contain("已复制"),
@@ -15336,11 +15377,17 @@ mod tests {
                 Key::MouseDown(1, 0),
                 Key::MouseDrag(6, 1),
                 Key::MouseUp(6, 1),
+                Key::CtrlC, // M1/F2：清选区退出（复制第 5 条）；idle 下一枚 CtrlC 退出
             ])
             .collect();
         let backend = run_doc1(keys, events, Some("行05"));
         let clips = backend.clipboard();
-        assert_eq!(clips.len(), 4, "四次拖选 ⇒ 复制四次：{}", clips.len());
+        assert_eq!(
+            clips.len(),
+            5,
+            "四次拖选复制 + CtrlC 手动复制＝5 条：{}",
+            clips.len()
+        );
         let frames = backend.frames.lock().unwrap().clone();
         let last = frames.last().expect("至少一帧");
         let n = last.split("\r\n").filter(|l| l.contains("已复制")).count();
@@ -15370,20 +15417,29 @@ mod tests {
                 Key::MouseDown(1, 0),
                 Key::MouseDrag(6, 2),
                 Key::MouseUp(6, 2),
+                // M1/F2 收尾：点击同格（pi Click 语义 ⇒ 清选区，不复制），
+                // 随后空编辑器 CtrlC 退出。不用 CtrlC 清选区——那会再复制一条、
+                // 且让「最后一帧高亮」断言失效。
+                Key::MouseDown(1, 0),
+                Key::MouseUp(1, 0),
             ])
             .collect();
         let backend = run_doc1(keys, events, Some("行05"));
         let clips = backend.clipboard();
         assert_eq!(clips.len(), 2, "两次拖选 ⇒ 复制两次：{clips:?}");
         let docs = backend.docs.lock().unwrap().clone();
-        let last = docs.last().expect("至少一帧");
+        // M1/F2：脚本尾 Click 清选区 ⇒ 取**最后一个含高亮的帧**（= 第二次拖选后）验证。
+        let last = docs
+            .iter()
+            .rev()
+            .find(|f| f.iter().any(|l| l.contains("\u{1b}[7m")))
+            .expect("第二次拖选后应有反显高亮帧");
         let hl: Vec<usize> = last
             .iter()
             .enumerate()
             .filter(|(_, l)| l.contains("\u{1b}[7m"))
             .map(|(i, _)| i)
             .collect();
-        assert!(!hl.is_empty(), "第二次拖选后应有反显高亮");
         let last_idx = last.len().saturating_sub(1);
         assert!(
             !hl.contains(&last_idx),
@@ -15573,6 +15629,9 @@ mod tests {
         keys.push(Key::EditOp(
             soxbot_shell_tui::backend::EditAction::DeleteWordBackward,
         ));
+        // M1/F2：脚本尾 CtrlC 在非空行上=清空（两步语义）⇒ 追加一枚空态 CtrlC 退出；
+        // 「删词生效」的断言改为扫描任一帧（清空前的帧必含 "> foo"）。
+        keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true); // regular 档（编辑动作两种模式都生效）
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
@@ -15605,15 +15664,13 @@ mod tests {
         None,
             );
 
-        let last = backend
-            .frames
-            .lock()
-            .unwrap()
-            .last()
-            .cloned()
-            .unwrap_or_default();
-        assert!(last.contains("foo"), "帧里应保留 foo：{last}");
-        assert!(!last.contains("bar"), "`ctrl+w` 应已把 bar 删掉：{last}");
+        let frames = backend.frames.lock().unwrap().clone();
+        let hit = frames.iter().find(|f| f.contains("> foo"));
+        assert!(hit.is_some(), "删词后的帧应含 \"> foo\"：{:?}", frames.last());
+        assert!(
+            !hit.unwrap().contains("bar"),
+            "`ctrl+w` 应已把 bar 删掉"
+        );
     }
 
     /// **item 3 覆盖守卫**：10 个 [`EditAction`] 全部经主循环分派可达（并确有改动效果）。
@@ -15673,6 +15730,97 @@ mod tests {
             !last.contains("foo bar"),
             "10 个编辑动作必须真的生效（输入行不应仍是原文）：{last}"
         );
+    }
+
+    /// **M1/F1 回归守卫（backlog#10；D-60 残余）**：空文档（无任何提交）时
+    /// `ctrl+shift+f` 开搜索 ⇒ 搜索框仍必须出现（`↑ shift+enter` 提示可见）——
+    /// 旧行为：`window.len() >= box_lines.len()` 守卫整框跳过且查询键被吞 ⇒「按了没反应」。
+    /// **变异验证**：删掉渲染段的补空行块 ⇒ 本测必红（无 `┌`）。
+    #[test]
+    fn f1_search_box_renders_on_empty_document() {
+        // 空会话：不提交任何输入，runner 也无正文事件 ⇒ 文档 0 行。
+        let backend = run_doc1(vec![Key::CtrlShiftF, Key::Char('x')], vec![], None);
+        let docs = backend.docs.lock().unwrap().clone();
+        assert!(
+            docs.iter().any(|d| d.iter().any(|l| l.contains('┌'))),
+            "空文档下搜索框必须仍然画出（补空行兜底）"
+        );
+        assert!(
+            docs.iter().any(|d| d.iter().any(|l| l.contains("↑"))),
+            "搜索键位提示必须可见（查询被搜索态消费而非静默丢失）"
+        );
+    }
+
+    /// **M1/F2 回归守卫（backlog#2 退出语义）**：`ctrl+c` 两步——非空编辑器首按**清空**、
+    /// 空时再按**退出**；有选区时**复制选区**（OSC 52）而不是清空/退出。
+    /// `ctrl+d`——空编辑器退出、非空前向删字符（pi `tui.input.exit` 口径）。
+    #[test]
+    fn f2_ctrl_c_two_step_and_ctrl_d_exit() {
+        // ①非空首按 = 清空（不退出）：输入 "hi" → CtrlC → 活动区空，会话未退
+        //   （再补 Esc 也活着 ⇒ 清空后进程仍在跑）→ Enter 提交空行也无碍 → CtrlC 退出。
+        let backend = run_tui4_keys(text_keys("hi").into_iter().chain([
+            Key::CtrlC, // 非空 ⇒ 清空
+            Key::CtrlD, // 现在空 ⇒ 退出（pi `tui.input.exit`）
+        ]).collect());
+        let frames = backend.frames.lock().unwrap().clone();
+        let mid = frames.iter().rev().find(|f| f.contains("hi"));
+        assert!(mid.is_some(), "输入 hi 必须上屏过");
+        let last = frames.last().cloned().unwrap_or_default();
+        assert!(
+            !last.contains("> hi"),
+            "CtrlC 首按必须清空编辑器（最后一帧输入行无 hi）：{last}"
+        );
+        // ②空编辑器 CtrlD 直接退出（run_tui4_keys 内部断言 TuiExit::Quit）。
+        // ③非空 CtrlD = 前向删：abcd → Home → CtrlD ⇒ 剩 bcd（光标在行首删 a）。
+        let backend = run_tui4_keys(text_keys("abcd").into_iter().chain([
+            Key::Home,
+            Key::CtrlD, // 非空 ⇒ 前向删 a
+            Key::CtrlC, // 仍非空 ⇒ 清空
+            Key::CtrlD, // 空 ⇒ 退出
+        ]).collect());
+        let frames = backend.frames.lock().unwrap().clone();
+        assert!(
+            frames.iter().any(|f| f.contains("bcd")),
+            "Home + CtrlD 必须前向删出 bcd"
+        );
+    }
+
+    /// F2 辅助：regular 档最小回环（与 `item3_edit_ops_reach_line_editor_in_loop` 同构），
+    /// 退出断言 `TuiExit::Quit`（两步语义最终按必然命中「空 ⇒ 退出」）。
+    fn run_tui4_keys(keys: Vec<Key>) -> MockBackend {
+        let mut backend = MockBackend::new(keys, true); // regular
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        None,
+            );
+        assert_eq!(exit, TuiExit::Quit);
+        backend
     }
 
     /// **D-56 回归守卫**：搜索框①画出 `↑/↓` 键位提示；②鼠标 hover 到按钮会改变该帧渲染；
@@ -16506,7 +16654,8 @@ mod session_cli_tests {
         let mut keys: Vec<Key> = Vec::new();
         keys.extend(text_keys("/model "));
         keys.extend([Key::Tab]); // 接受首条候选
-        keys.push(Key::CtrlC); // 退出（不再向已补全的行追加字符）
+        keys.push(Key::CtrlC); // M1/F2 两步语义：清空（不再向已补全的行追加字符）
+        keys.push(Key::CtrlC); // 空编辑器 ⇒ 退出
         let mut backend = MockBackend::new(keys, false);
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
@@ -16925,7 +17074,8 @@ mod session_cli_tests {
         let mut keys: Vec<Key> = Vec::new();
         keys.extend(text_keys("看 @RE"));
         keys.push(Key::Tab); // 接受唯一候选 README.md
-        keys.push(Key::CtrlC);
+        keys.push(Key::CtrlC); // M1/F2 两步语义：清空
+        keys.push(Key::CtrlC); // 空编辑器 ⇒ 退出
         let mut backend = MockBackend::new(keys, false);
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
@@ -17066,7 +17216,8 @@ mod session_cli_tests {
             Key::Tab, // 接受补全 ⇒ `/model`
             Key::Esc, // 关菜单（**不清行**——末帧要能看到这一点）
             // 不再按第二个 Esc（那会清空输入行，末帧就看不到「文本保留」了）；
-            // 直接 CtrlC 退出。
+            // M1/F2 两步语义：CtrlC 先清空、再一枚空态退出（末帧断言取清空前的帧）。
+            Key::CtrlC,
             Key::CtrlC,
         ]);
         let mut backend = MockBackend::new(keys, false);
@@ -17093,11 +17244,13 @@ mod session_cli_tests {
             backend.frames_contain("> /model"),
             "Tab 必须把选中候选**写进输入行**"
         );
-        let last = backend.last_frame().unwrap_or_default();
+        // M1/F2 两步语义：脚本尾 CtrlC 会清空输入行 ⇒ 「Esc 关菜单后输入行保留」改在
+        // **清空前的帧**上断言；last 帧 = 清空后的输入行（空）。
         assert!(
-            last.contains("> /model"),
-            "Esc 关菜单后输入行保留：{last:?}"
+            backend.frames_contain("> /model"),
+            "Esc 关菜单后输入行保留（任一帧含 > /model）"
         );
+        let last = backend.last_frame().unwrap_or_default();
         assert!(
             !last.contains("  /model"),
             "Esc 后菜单不得还在（候选行是两空格缩进）：{last:?}"
@@ -17107,6 +17260,7 @@ mod session_cli_tests {
         let (config, paths, workspace, info, _t2) = deps();
         let mut keys2 = text_keys("/");
         keys2.extend([Key::Down, Key::Down, Key::Esc, Key::Esc, Key::CtrlC]);
+        keys2.push(Key::CtrlC); // M1/F2 两步语义：清空后再一枚空态退出
         let mut backend2 = MockBackend::new(keys2, false);
         let exit2 = run_tui(
             &mut backend2,

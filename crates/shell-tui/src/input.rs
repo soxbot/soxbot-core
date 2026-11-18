@@ -662,6 +662,9 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
             EditOutcome::Edited
         }
         Key::CtrlC => EditOutcome::Quit,
+        // M1/F2：Ctrl+D 空编辑器退出；非空时前向删在会话层处理（此无光标 API 无法表达），保持无动作。
+        Key::CtrlD if line.is_empty() => EditOutcome::Quit,
+        Key::CtrlD => EditOutcome::None,
         // #136 TUI-4：折叠/展开键由会话层消费（行编辑语义上无动作）。
         Key::CtrlO | Key::CtrlT => EditOutcome::None,
         Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down => EditOutcome::None,
