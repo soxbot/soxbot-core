@@ -2,6 +2,8 @@
 //!
 //! 结构：底层 `canvas`（低层 paint API 画轨道/刻度）+ 绝对定位 `div` 叠片段（文本免费）。
 //! 拖拽：容器级 `on_mouse_down/move/up` + 命中测试，Move / ResizeRight 两种模式。
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     Bounds, Context, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
     Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size,
@@ -41,6 +43,9 @@ pub struct TimelineView {
     clips: Vec<Clip>,
     selected: Option<usize>,
     drag: Option<Drag>,
+    /// timeline 容器在窗口坐标系中的原点（canvas 布局相闭包逐帧写入）。
+    /// 命中测试必须先把 `e.position`（窗口坐标）减去它，否则错位一个工具条高度。
+    origin: Rc<Cell<Point<Pixels>>>,
 }
 
 fn track_color(track: usize) -> Hsla {
@@ -90,11 +95,14 @@ impl TimelineView {
             ],
             selected: None,
             drag: None,
+            origin: Rc::new(Cell::new(point(px(0.0), px(0.0)))),
         }
     }
 
     fn on_down(&mut self, e: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        match hit_test(&self.clips, e.position) {
+        // e.position 是窗口坐标；片段几何是容器局部坐标——先减容器原点再命中。
+        let local = e.position - self.origin.get();
+        match hit_test(&self.clips, local) {
             Some((id, mode)) => {
                 let c = &self.clips[id];
                 self.selected = Some(id);
@@ -118,7 +126,8 @@ impl TimelineView {
         match drag.mode {
             DragMode::Move => {
                 clip.start_s = (drag.orig_start_s + dt).max(0.0);
-                if let Some(t) = track_index_at(e.position.y) {
+                let track_y = e.position.y - self.origin.get().y;
+                if let Some(t) = track_index_at(track_y) {
                     clip.track = t;
                 }
             }
@@ -190,7 +199,13 @@ impl Render for TimelineView {
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::on_up))
                     // 轨道背景 + 标尺刻度（低层 paint）
                     .child(canvas(
-                        move |bounds, _window, _cx| bounds,
+                        {
+                            let origin = self.origin.clone();
+                            move |bounds, _window, _cx| {
+                                origin.set(bounds.origin);
+                                bounds
+                            }
+                        },
                         move |bounds, _bounds_pre, window, _cx| {
                             // Pixels(f32) 构造字段私有（0.2.2）：f32→Pixels 走 From，Pixels→f32 走 f32::from
                             let ox = f32::from(bounds.origin.x);
