@@ -1,8 +1,8 @@
 # ADR-013：UI 实现策略——各平台原生（放弃共享 UI 框架）
 
-- 状态：`accepted`
+- 状态：`accepted`（**桌面部分被 [adr-042](adr-042-desktop-gui-unified-gpui.md) 取代**——桌面 GUI 统一 gpui；本 ADR 的移动端部分（iOS/Android 原生）与流程教训条款继续有效）
 - 日期：2026-09-12
-- 关联：adr-001、adr-006（据本 ADR 修订）、adr-008、adr-012
+- 关联：adr-001、adr-006（据本 ADR 修订）、adr-008、adr-012、adr-042（取代本 ADR 桌面部分）
 - 取代：adr-007
 
 ## 背景
