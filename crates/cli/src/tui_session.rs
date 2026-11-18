@@ -818,11 +818,9 @@ pub fn handover_payload(
         .find(|m| matches!(m.role, soxbot_core::session::model::Role::Assistant))
         .map(|m| m.text_ref().to_string())
         .unwrap_or_default();
-    out.push_str(&format!(
-        "[handover 任务摘要]\n{}\n\n[handover 会话记录（尾部 {} 条）]\n",
-        if last_assistant.is_empty() { "（无）" } else { &last_assistant },
-        tail.len(),
-    ));
+    let summary = if last_assistant.is_empty() { soxbot_core::i18n::Key::TuiHandoverNoSummary.render(soxbot_core::i18n::Lang::Zh, &[]) } else { last_assistant };
+    let tail_count = tail.len().to_string();
+    out.push_str(&soxbot_core::i18n::Key::TuiHandoverPayloadHead.render(soxbot_core::i18n::Lang::Zh, &[&summary, &tail_count]));
     for m in &tail {
         let role = match m.role {
             soxbot_core::session::model::Role::User => "user",

@@ -1618,10 +1618,11 @@ fn cmd_tui(
         config = std::sync::Arc::new(soxbot_cli::verbose::offline_config(&config, true));
     }
     let offline_r = ui.offline;
-    // **ADR-033 M3（D3 传送）**：intercom 宿主——serve 后台线程 + 每 TUI 会话一 socket
+    // **ADR-033 M3（业主需求 2026-11-06）**：intercom 宿主——serve 后台线程 + 每 TUI 会话一 socket
     //（Q2）。失败 fail-loud 提示但不阻塞 TUI（发现面缺失 = 单机降级，如实回显）。
     // 置于 runner 构造**之前**：共享 steer 队列须经 runner 闭包穿进 `run_tui_round`
     // 的 overrides（远端 /tell 的 RunSteer ⇒ 主 Run 轮边界排水）。
+    // i18n（Epic #169 AC-5）：提示文案出表（wire 恒 zh，对齐 `RpcDetail*` 判例）。
     let mut intercom = match soxbot_cli::intercom::IntercomRuntime::start(
         paths.root().to_path_buf(),
         soxbot_cli::intercom::peer_socket_path(paths.root()),
@@ -1633,7 +1634,7 @@ fn cmd_tui(
     ) {
         Ok(ic) => Some(ic),
         Err(e) => {
-            eprintln!("soxbot: intercom 未启用（{e}）——/peers //tell 不可用");
+            eprintln!("{}", soxbot_core::i18n::Key::CliIntercomDisabled.render(soxbot_core::i18n::Lang::Zh, &[&e]));
             None
         }
     };

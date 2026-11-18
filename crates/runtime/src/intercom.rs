@@ -30,6 +30,8 @@
 
 use std::path::{Path, PathBuf};
 
+use soxbot_core::i18n::{Key, Lang};
+
 /// 注册目录里一个活跃 peer 的条目(纯数据;`serde_json` 单对象落盘)。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeerEntry {
@@ -181,7 +183,7 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
             client_id: client_id.to_string(),
         })),
     }) {
-        return TellOutcome::Unreachable { reason: "握手写入失败".into() };
+        return TellOutcome::Unreachable { reason: Key::RtIntercomHandshakeWriteFailed.render(Lang::Zh, &[]) };
     }
     // 插话帧(空 run_id = 对端当前语境;路由回落语义在对端)。
     if !send(&Envelope {
@@ -191,7 +193,7 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
             text: text.to_string(),
         })),
     }) {
-        return TellOutcome::Unreachable { reason: "插话写入失败".into() };
+        return TellOutcome::Unreachable { reason: Key::RtIntercomSteerWriteFailed.render(Lang::Zh, &[]) };
     }
     // 收两帧(Warning 可选)+ 应答;5s 读超时兜底。
     let mut dec = FrameDecoder::new();
@@ -232,9 +234,12 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
                 code: err.code.unwrap_or(-1),
                 detail: err.message,
             },
-            other => TellOutcome::Rejected { code: -1, detail: format!("意外应答:{other:?}") },
+            other => TellOutcome::Rejected {
+                code: -1,
+                detail: Key::RtIntercomUnexpectedReply.render(Lang::Zh, &[&format!("{other:?}")]),
+            },
         },
-        None => TellOutcome::Unreachable { reason: "对端无应答(超时/EOF)".into() },
+        None => TellOutcome::Unreachable { reason: Key::RtIntercomNoResponse.render(Lang::Zh, &[]) },
     }
 }
 
@@ -280,10 +285,10 @@ where
             client_id: client_id.to_string(),
         })),
     }) {
-        return Err(RpcFailure::Unreachable { reason: "握手写入失败".into() });
+        return Err(RpcFailure::Unreachable { reason: Key::RtIntercomHandshakeWriteFailed.render(Lang::Zh, &[]) });
     }
     if !send(&Envelope { seq: 1, body: Some(body()) }) {
-        return Err(RpcFailure::Unreachable { reason: "请求写入失败".into() });
+        return Err(RpcFailure::Unreachable { reason: Key::RtIntercomRequestWriteFailed.render(Lang::Zh, &[]) });
     }
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 8192];
@@ -318,7 +323,10 @@ where
             detail: err.message,
         }),
         Some(b) => Ok(b),
-        None => Err(RpcFailure::Unreachable { reason: "对端无应答(超时/EOF)".into() }),
+        None => Err(RpcFailure::Unreachable {
+            reason: soxbot_core::i18n::Key::RtIntercomNoResponse
+                .render(soxbot_core::i18n::Lang::Zh, &[]),
+        }),
     }
 }
 
@@ -364,7 +372,7 @@ pub fn ask_peer(
         },
         Ok(other) => AskOutcome::Rejected {
             code: -1,
-            detail: format!("意外应答:{other:?}"),
+            detail: Key::RtIntercomUnexpectedReply.render(Lang::Zh, &[&format!("{other:?}")]),
         },
         Err(RpcFailure::Rejected { code, detail }) => AskOutcome::Rejected { code, detail },
         Err(RpcFailure::Unreachable { reason }) => AskOutcome::Unreachable { reason },
@@ -401,7 +409,7 @@ pub fn handover_to_peer(
         },
         Ok(other) => AskOutcome::Rejected {
             code: -1,
-            detail: format!("意外应答:{other:?}"),
+            detail: Key::RtIntercomUnexpectedReply.render(Lang::Zh, &[&format!("{other:?}")]),
         },
         Err(RpcFailure::Rejected { code, detail }) => AskOutcome::Rejected { code, detail },
         Err(RpcFailure::Unreachable { reason }) => AskOutcome::Unreachable { reason },
@@ -485,7 +493,7 @@ pub fn wait_peer(
             Ok(envelope::Body::StateSnapshot(s)) => s,
             Ok(other) => {
                 return WaitOutcome::Unreachable {
-                    reason: format!("意外应答:{other:?}"),
+                    reason: Key::RtIntercomUnexpectedReply.render(Lang::Zh, &[&format!("{other:?}")]),
                 };
             }
             Err(RpcFailure::Rejected { code, detail }) => {

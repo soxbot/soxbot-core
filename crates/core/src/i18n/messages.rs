@@ -3243,6 +3243,69 @@ catalog! { Key:
         en: "inter-process request text is empty",
         ja: "プロセス間リクエストの本文が空です"
     },
+    // ── 业主需求（2026-11-06，轻轨）：intercom 客户端错误面出表（i18n 棘轮清零）──
+    // ★ 占位符只承载 Debug 输出 / 底层 reason / 数字等「不翻译载荷」；wire 恒 zh
+    //   （对齐 `RpcDetail*` 判例，所有调用点 `render(Lang::Zh)`，zh 输出逐字节不变）。
+    /// rpc 调用对端无应答（read 超时 / 对端 EOF——连接建立但收不到应答帧）。
+    RtIntercomNoResponse = {
+        zh: "对端无应答(超时/EOF)",
+        en: "no response from peer (timeout/EOF)",
+        ja: "ピアから応答なし（タイムアウト/EOF）"
+    },
+    /// 握手帧写入失败（write 报错；对端可能已退出）。
+    RtIntercomHandshakeWriteFailed = {
+        zh: "握手写入失败",
+        en: "handshake write failed",
+        ja: "ハンドシェイク書き込み失敗"
+    },
+    /// 插话帧（RunSteer）写入失败。
+    RtIntercomSteerWriteFailed = {
+        zh: "插话写入失败",
+        en: "steer write failed",
+        ja: "差し込み書き込み失敗"
+    },
+    /// rpc 请求帧写入失败（ask/handover 等业务帧）。
+    RtIntercomRequestWriteFailed = {
+        zh: "请求写入失败",
+        en: "request write failed",
+        ja: "リクエスト書き込み失敗"
+    },
+    /// rpc 应答 body 类型不符预期（`{}` = Debug 输出，原样不译）。
+    RtIntercomUnexpectedReply = {
+        zh: "意外应答:{}",
+        en: "unexpected reply: {}",
+        ja: "予期しない応答: {}"
+    },
+    /// intercom socket 父目录创建失败（`{}` = Debug 引号路径，`{}` = 底层 io reason，原样不译）。
+    CliIntercomMkDirFailed = {
+        zh: "建 intercom 目录 {}: {}",
+        en: "create intercom dir {}: {}",
+        ja: "intercom ディレクトリ作成 {}: {}"
+    },
+    /// intercom serve 后台线程 join 异常退出。
+    CliIntercomServeThreadDied = {
+        zh: "intercom serve 线程异常退出",
+        en: "intercom serve thread terminated abnormally",
+        ja: "intercom serve スレッドが異常終了しました"
+    },
+    /// /peers //tell 不可用提示（`{}` = 启动失败原因；main 启动臂）。
+    CliIntercomDisabled = {
+        zh: "soxbot: intercom 未启用（{}）——/peers //tell 不可用",
+        en: "soxbot: intercom not enabled ({}) — /peers //tell unavailable",
+        ja: "soxbot: intercom が無効（{}）— /peers //tell は利用できません"
+    },
+    /// handover payload：任务摘要段标题（`{}` = 最近 assistant 末段或占位）。
+    TuiHandoverPayloadHead = {
+        zh: "[handover 任务摘要]\n{}\n\n[handover 会话记录（尾部 {} 条）]\n",
+        en: "[handover task summary]\n{}\n\n[handover session log (last {} entries)]\n",
+        ja: "[handover タスク要約]\n{}\n\n[handover セッション記録（末尾 {} 件）]\n"
+    },
+    /// handover payload：无 assistant 记录时的摘要占位。
+    TuiHandoverNoSummary = {
+        zh: "（无）",
+        en: "(none)",
+        ja: "（なし）"
+    },
     /// #171 T4：import 缺省标题（空 title ⇒ 服务端补——与 TUI 同缺省）。
     RtImportDefaultTitle = {
         zh: "导入会话",

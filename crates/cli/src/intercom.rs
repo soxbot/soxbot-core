@@ -88,7 +88,7 @@ impl IntercomRuntime {
         // socket 父目录可能不存在(全新安装)——serve bind 会 EADDRNOTAVAIL/ENOENT,
         // 先建(bind 失败 fail-loud,目录创建失败如实上抛)。
         if let Some(parent) = socket_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("建 intercom 目录 {parent:?}: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(|e| soxbot_core::i18n::Key::CliIntercomMkDirFailed.render(soxbot_core::i18n::Lang::Zh, &[&format!("{parent:?}"), &e.to_string()]))?;
         }
         let identity = Arc::new(soxbot_runtime::server::ServerIdentity::m1a("tui-intercom"));
         let gate = Arc::new(soxbot_runtime::queue::RunGate::new(
@@ -187,7 +187,7 @@ impl IntercomRuntime {
         self.unregister_self();
         let _ = self.shutdown_tx.send(true);
         if let Some(h) = self.join.take() {
-            h.join().map_err(|_| "intercom serve 线程异常退出".to_string())?;
+            h.join().map_err(|_| soxbot_core::i18n::Key::CliIntercomServeThreadDied.render(soxbot_core::i18n::Lang::Zh, &[]))?;
         }
         // socket 文件清理:serve_until 退出不删文件 ⇒ 这里删(bind 时残留会 EADDRINUSE)。
         let _ = std::fs::remove_file(&self.socket_path);
