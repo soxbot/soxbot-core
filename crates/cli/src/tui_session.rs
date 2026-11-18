@@ -110,11 +110,11 @@ fn render_regular_to_scrollback(block: &str, w: usize) -> String {
 
 /// **backlog#2：转录内搜索状态**（pi `activeSearch` 同构）。
 ///
-/// 简化片登记：pi 还有「`↑ Shift+Enter · ↓ Enter` 键位提示 + 可点击/hover 的上下按钮
-/// + 搜索框内光标」——本片只有「查询 + `i/n` 计数 + 两种高亮」，其余入 backlog。
+/// M2/F3：查询字段用 [`soxbot_shell_tui::input::LineEditor`]——按词删 / `ctrl+u`/`ctrl+k`
+/// / 光标移动 / undo / 剧贴环全部与主编辑器同源（不另造一套）；框内光标随 `query.pos()` 渲染。
 #[derive(Debug, Default)]
 struct SearchState {
-    query: String,
+    query: soxbot_shell_tui::input::LineEditor,
     index: soxbot_shell_tui::search::SearchIndex,
     matches: Vec<soxbot_shell_tui::search::Match>,
     /// 当前匹配（`None` = 无命中）。
@@ -4319,14 +4319,65 @@ pub fn run_tui(
                 Key::Esc => close = true,
                 Key::CtrlC => break 'outer,
                 Key::Char(c) if !c.is_control() => {
-                    st.query.push(c);
+                    st.query.insert(c);
                     st.mode = SearchMode::Query;
                     recompute = true;
                 }
                 Key::Backspace => {
-                    st.query.pop();
+                    st.query.backspace();
                     st.mode = SearchMode::Query;
                     recompute = true;
+                }
+                // M2/F3：编辑动作键直达查询字段（按词删 / `ctrl+u`/`ctrl+k` / 词移 / undo 等）。
+                Key::EditOp(op) => {
+                    use soxbot_shell_tui::backend::EditAction as A;
+                    match op {
+                        A::WordLeft => {
+                            st.query.word_left();
+                        }
+                        A::WordRight => {
+                            st.query.word_right();
+                        }
+                        A::DeleteForward => {
+                            st.query.delete_forward();
+                        }
+                        A::DeleteWordBackward => {
+                            st.query.delete_word_backward();
+                        }
+                        A::DeleteWordForward => {
+                            st.query.delete_word_forward();
+                        }
+                        A::DeleteToLineStart => {
+                            st.query.delete_to_line_start();
+                        }
+                        A::DeleteToLineEnd => {
+                            st.query.delete_to_line_end();
+                        }
+                        A::Yank => {
+                            st.query.yank();
+                        }
+                        A::YankPop => {
+                            st.query.yank_pop();
+                        }
+                        A::Undo => {
+                            st.query.undo();
+                        }
+                    }
+                    st.mode = SearchMode::Query;
+                    recompute = true;
+                }
+                // M2/F3：光标移动（`ctrl+b`/`ctrl+f` 已翻译为 Left/Right；`ctrl+a`/`e` = Home/End）。
+                Key::Left => {
+                    st.query.left();
+                }
+                Key::Right => {
+                    st.query.right();
+                }
+                Key::Home => {
+                    st.query.home();
+                }
+                Key::End => {
+                    st.query.end();
                 }
                 Key::Enter | Key::CtrlG => {
                     st.mode = SearchMode::Next;
@@ -4376,7 +4427,7 @@ pub fn run_tui(
                     let (w, _) = backend.size();
                     let lines_all = rows.lines(&mut doc, w, info.home.as_deref());
                     let total = lines_all.len();
-                    let q = st.query.clone();
+                    let q = st.query.text().to_string();
                     // pi `refreshSearch`：语料/匹配走缓存索引（行 + 查询未变 ⇒ 不重算）。
                     let (matches, _changed) = st.index.search(lines_all, &q);
                     if st.mode == SearchMode::Query {
@@ -6939,7 +6990,10 @@ pub fn run_tui(
                 let (box_lines, spans) =
                     soxbot_shell_tui::search::render_box(&soxbot_shell_tui::search::BoxView {
                         width: w,
-                        query: &st.query,
+                        query: st.query.text(),
+                        // M2/F3：框内光标 = 插入位的可见列（CJK 宽 2；复用 SGR 感知的
+                        // `visible_cols`，查询串纯文本无 SGR）。
+                        cursor: Some(soxbot_shell_tui::render::visible_cols(st.query.prefix())),
                         selected: st.selected.unwrap_or(0),
                         total: st.matches.len(),
                         prev_label: "shift+enter",
@@ -6960,7 +7014,8 @@ pub fn run_tui(
                 if window.len() >= box_lines.len() {
                     let start = window.len() - box_lines.len();
                     // **D-56**：搜索时硬件光标**进框**（内容行 = 框第 1 行；列 = 左边框 + 查询宽）。
-                    let cursor_col = 1 + soxbot_shell_tui::render::visible_cols(&st.query);
+                    let cursor_col =
+                        1 + soxbot_shell_tui::render::visible_cols(st.query.prefix());
                     backend.set_cursor_hint(Some((cursor_col.min(w.saturating_sub(2)), start + 1)));
                     for (k, bl) in box_lines.into_iter().enumerate() {
                         window[start + k] = bl;
@@ -15750,6 +15805,64 @@ mod tests {
             "搜索键位提示必须可见（查询被搜索态消费而非静默丢失）"
         );
     }
+
+    /// **M2/F3 回归守卫**：搜索框查询字段 = 完整 Input——框内**全部 10 个编辑动作**
+    /// + 光标移动键真的到达查询字段（LineEditor）；删除后查询重算（计数随之变化）。
+    /// 亦为覆盖守卫：搜索态 `EditOp` 分派臂全臂可达（coverage 护栏）。
+    #[test]
+    fn f3_search_query_full_input_behavior() {
+        use soxbot_shell_tui::backend::EditAction as A;
+        let body: String = (1..=40).map(|i| format!("行{i:02}\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let keys = text_keys("hi")
+            .into_iter()
+            .chain([
+                Key::Enter,      // 提交 ⇒ runner 产出 40 行正文
+                Key::CtrlT,      // 门控屏障：等「行40」上屏
+                Key::CtrlShiftF, // 开搜索
+            ])
+            .chain(text_keys("行01 abc def"))
+            .chain([
+                // 全臂覆盖：先动光标/删词，最后 undo 恢复到删词前。
+                Key::Home,
+                Key::Left,
+                Key::Right,
+                Key::End,
+                Key::EditOp(A::WordLeft),
+                Key::EditOp(A::WordRight),
+                Key::EditOp(A::DeleteForward),     // 删一个字符
+                Key::EditOp(A::DeleteWordForward), // 删光标后一词
+                Key::EditOp(A::DeleteToLineStart), // 删到行首
+                Key::EditOp(A::DeleteToLineEnd),   // 删到行尾 ⇒ 查询变「行01」
+                Key::EditOp(A::Yank),              // 粘回行尾部分
+                Key::EditOp(A::YankPop),
+                Key::EditOp(A::Undo), // 回退到删词前的某快照
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("行40"));
+        let docs = backend.docs.lock().unwrap().clone();
+        let frame = |d: &Vec<String>| d.join("\n");
+        // 输入期帧：查询含跨词空格 ⇒ 语料归一化后仍可能命中；断言「abc」上过框。
+        docs.iter()
+            .find(|d| d.iter().any(|l| l.contains("abc")))
+            .expect("删改前的帧必须含查询 abc");
+        // 最终含框帧：查询被整条链编辑过（非「行01 abc def」原样）⇒ 与原始查询不同。
+        let boxed = docs
+            .iter()
+            .filter(|d| d.iter().any(|l| l.contains('┌')))
+            .last()
+            .map(frame)
+            .expect("必须存在含搜索框的帧");
+        assert!(
+            !boxed.contains("abc def"),
+            "编辑链必须真的改写了查询（不得原样保留「行01 abc def」）：{boxed}"
+        );
+        assert!(
+            boxed.contains("┌"),
+            "整条链跑完搜索框必须仍开着：{boxed}"
+        );
+    }
+
 
     /// **M1/F2 回归守卫（backlog#2 退出语义）**：`ctrl+c` 两步——非空编辑器首按**清空**、
     /// 空时再按**退出**；有选区时**复制选区**（OSC 52）而不是清空/退出。

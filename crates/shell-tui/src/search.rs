@@ -402,6 +402,8 @@ pub struct BoxView<'a> {
     pub width: usize,
     /// 查询串（左对齐）。
     pub query: &'a str,
+    /// M2/F3：框内光标列（可见列，0 基，相对查询串起点；`None` = 不画光标）。
+    pub cursor: Option<usize>,
     /// 当前匹配索引（0 基）。
     pub selected: usize,
     /// 匹配总数。
@@ -457,10 +459,38 @@ pub fn render_box(v: &BoxView<'_>) -> (Vec<String>, BoxSpans) {
     let cw = visible_cols(&counter);
     let sep = usize::from(!counter.is_empty());
     let qmax = inner.saturating_sub(1 + sep + cw).max(1);
-    let shown = truncate_cols(v.query, qmax);
     let mut body = String::from(" ");
-    body.push_str(&shown);
-    let used = 1 + visible_cols(&shown) + sep + cw;
+    if v.query.is_empty() {
+        // M2/F3：空查询 = 占位提示（暗色不反显，仅提示语义；计数区保持空）。
+        body.push_str(&truncate_cols(crate::strs::SEARCH_PLACEHOLDER.current(), qmax));
+    } else {
+        // M2/F3：框内光标。光标可见列 → 字符边界，拆前缀/光标字符/后缀三段；
+        // 光标字符反显（pi 搜索框同款）。前缀超宽（光标被截掉）⇒ 退化整段截断。
+        let cur_col = v.cursor.unwrap_or(0);
+        let mut acc = 0usize;
+        let mut at = v.query.len();
+        for (i, ch) in v.query.char_indices() {
+            if acc >= cur_col {
+                at = i;
+                break;
+            }
+            acc += usize::from(ch.width().unwrap_or(0));
+        }
+        let pre = &v.query[..at];
+        let pre_w = visible_cols(pre);
+        if v.cursor.is_some() && pre_w < qmax {
+            let cch_len = v.query[at..].chars().next().map_or(0, char::len_utf8);
+            body.push_str(pre);
+            body.push_str("\u{1b}[7m");
+            body.push_str(&v.query[at..at + cch_len]);
+            body.push_str("\u{1b}[0m");
+            body.push_str(&v.query[at + cch_len..]);
+        } else {
+            body.push_str(&truncate_cols(v.query, qmax));
+        }
+    }
+    let shown_w = visible_cols(&body) - 1; // 去掉行首空格
+    let used = 1 + shown_w + sep + cw;
     body.push_str(&" ".repeat(inner.saturating_sub(used)));
     body.push_str(&counter);
     if visible_cols(&body) > inner {
@@ -661,6 +691,7 @@ mod tests {
             render_box(&BoxView {
                 width: w,
                 query: q,
+                cursor: None,
                 selected: sel,
                 total: tot,
                 prev_label: "shift+enter",
@@ -688,6 +719,7 @@ mod tests {
             render_box(&BoxView {
                 width: w,
                 query: "q",
+                cursor: None,
                 selected: 0,
                 total: 1,
                 prev_label: "shift+enter",
@@ -740,6 +772,51 @@ mod tests {
         let (tiny, tspans) = mk(4, None);
         assert_eq!(crate::render::visible_cols(&tiny[2]), 4);
         assert_eq!(tspans.prev, None);
+    }
+
+    /// **M2/F3**：框内光标与 placeholder。
+    ///
+    /// 判据：① `cursor` 位置画反显字符（SGR 7），行宽不变；② 光标列按 CJK 宽 2 换算；
+    /// ③ 空查询画占位提示（i18n）且无计数。
+    #[test]
+    fn f3_box_cursor_and_placeholder() {
+        let mk = |q: &str, cursor: Option<usize>| -> Vec<String> {
+            render_box(&BoxView {
+                width: 40,
+                query: q,
+                cursor,
+                selected: 0,
+                total: 0,
+                prev_label: "shift+enter",
+                next_label: "enter",
+                hover: None,
+                hover_sgr: "",
+            })
+            .0
+        };
+        // ① ASCII 光标落在 'c' 上（"abc"，列 2）⇒ 反显段出现且含 'c'。
+        let lines = mk("abc", Some(2));
+        assert!(
+            lines[1].contains("\u{1b}[7mc\u{1b}[0m"),
+            "光标字符应反显：{:?}",
+            lines[1]
+        );
+        assert_eq!(crate::render::visible_cols(&lines[1]), 40, "行宽不变");
+        // ② CJK：查询「你好」光标列 2 = 「你」之后 ⇒ 反显的是「好」。
+        let lines = mk("你好", Some(2));
+        assert!(
+            lines[1].contains("\u{1b}[7m好\u{1b}[0m"),
+            "CJK 光标列应按宽 2 换算：{:?}",
+            lines[1]
+        );
+        // ③ 空查询 + 无光标 ⇒ 占位提示，无计数。
+        let lines = mk("", None);
+        assert!(
+            lines[1].contains(crate::strs::SEARCH_PLACEHOLDER.current()),
+            "空查询应画占位提示：{:?}",
+            lines[1]
+        );
+        assert!(!lines[1].contains('/'), "空查询不得有 i/n 计数");
     }
 
     /// **性能回归守卫（backlog#2）**：命中数极多时不得退化为 `O(匹配数 × 段数)`。

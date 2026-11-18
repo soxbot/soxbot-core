@@ -242,6 +242,13 @@ pub const SEARCH_NO_MATCH: Str = Str {
     ja: "該当なし",
 };
 
+/// 搜索框空查询的占位提示（M2/F3：pi 搜索框有 placeholder）。
+pub const SEARCH_PLACEHOLDER: Str = Str {
+    zh: "搜索转录…",
+    en: "search transcript…",
+    ja: "検索…",
+};
+
 // ── `@path` 补全候选的附属说明（`at_path::path_candidates`） ─────────────
 
 /// 目录。
