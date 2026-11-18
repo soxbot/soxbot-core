@@ -814,10 +814,19 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     let completions: Vec<String> = if ctx.completion.hidden {
         Vec::new() // 用户按 Esc 关掉 ⇒ 不弹（输入被改动时由调用方重置）
     } else {
-        ctx.completion
-            .candidates
-            .iter()
+        // **业主需求（2026-11-06）**：候选全量给出（cli 层不截断），渲染层**滑窗**只画
+        // `COMPLETION_VISIBLE` 行——以 `sel` 为锚的**无状态**滑窗：选中项恒在窗内，
+        // ↑/↓ 移到窗缘时视口随动（pi 同款行为：菜单 5 行 + 随选中滚动）。
+        // 无状态 ⇒ `build_frame` 保持纯函数，跨帧不携带滚动位置（sel 即位置真源）。
+        let cands = ctx.completion.candidates;
+        let vis = crate::slash::COMPLETION_VISIBLE.max(1);
+        let total = cands.len();
+        let sel = ctx.completion.sel.unwrap_or(0).min(total.saturating_sub(1));
+        let start = if sel >= vis { sel + 1 - vis } else { 0 };
+        cands.iter()
             .enumerate()
+            .skip(start)
+            .take(vis)
             .map(|(i, c)| completion_row(c, ctx.completion.sel == Some(i), ctx.completion.desc_sgr))
             .collect()
     };
@@ -2105,19 +2114,21 @@ mod frame_tests {
             candidates: &cands,
             ..CompletionView::default()
         };
+        // **业主需求（2026-11-06）**：候选层全量，渲染层滑窗 `COMPLETION_VISIBLE` 行
+        //——无选中（sel=None 视 0）⇒ 窗口在顶部，只列前 5 条；后面命令不画。
         let f = build_frame(&c);
-        for cmd in &crate::slash::COMMANDS[..crate::slash::COMPLETION_MAX] {
+        for cmd in &crate::slash::COMMANDS[..crate::slash::COMPLETION_VISIBLE] {
             assert!(f.contains(cmd), "应列出 {cmd}");
             // **#149 P4-1**：候选带说明（pi 菜单 description）——说明也须上屏。
             // **T6-1**：描述不再内联在 COMMANDS 里，从文案表取（缺省语种）。
             let desc = crate::strs::command_desc(cmd, crate::strs::lang());
             assert!(!desc.is_empty() && f.contains(desc), "应列出说明 {desc}");
         }
-        // **#149 P3**：候选**限量**（pi `autocompleteMaxVisible` = 5）——超限的命令不列。
+        // 窗外（第 6 条起）不画——滚动由滑窗测试覆盖（见下）。
         assert!(
-            !f.contains("/compact"),
-            "超过上限的命令不列（上限 = {}）",
-            crate::slash::COMPLETION_MAX
+            !f.contains(&crate::slash::COMMANDS[crate::slash::COMPLETION_VISIBLE]),
+            "窗外命令不画（滑窗 {} 行）",
+            crate::slash::COMPLETION_VISIBLE
         );
         let mut c2 = ctx("", 80, 24);
         c2.line = "/mo";
@@ -2203,6 +2214,58 @@ mod frame_tests {
         );
         assert!(!f6.contains("\u{1b}[7m"), "给了底色就不反显");
         assert!(!f5.contains("▸"), "无选中 ⇒ 无标记");
+    }
+
+    /// **业主需求（2026-11-06）**：滑窗滚动——候选层全量，渲染只画
+    /// `COMPLETION_VISIBLE` 行；`sel` 移出窗缘 ⇒ 视口随动（选中项恒在窗内）。
+    #[test]
+    fn completion_viewport_scrolls_with_selection() {
+        let cands = slash_cands("/"); // 全量 40 条（cli 层不再截 5）
+        assert_eq!(cands.len(), crate::slash::COMMANDS.len());
+        // sel = 6（第 7 条）⇒ 窗口 [2..7)，窗底贴住选中项，首条滑出窗外。
+        let mut c = ctx("", 80, 24);
+        c.line = "/";
+        c.completion = CompletionView {
+            sel: Some(6),
+            hidden: false,
+            sel_sgr: "",
+            desc_sgr: "",
+            candidates: &cands,
+        };
+        let f = build_frame(&c);
+        assert!(f.contains(&cands[6].insert), "选中项在窗内：{f:?}");
+        assert!(!f.contains(&cands[0].insert), "窗外首条不画");
+        // sel = 最后一条 ⇒ 窗口贴底，末条可见、顶部不画。
+        let mut c2 = ctx("", 80, 24);
+        c2.line = "/";
+        c2.completion = CompletionView {
+            sel: Some(cands.len() - 1),
+            hidden: false,
+            sel_sgr: "",
+            desc_sgr: "",
+            candidates: &cands,
+        };
+        let f2 = build_frame(&c2);
+        assert!(
+            f2.contains(&cands[cands.len() - 1].insert),
+            "末条选中可见：{f2:?}"
+        );
+        assert!(!f2.contains(&cands[0].insert), "顶部不再画");
+        // 候选少于窗 ⇒ 全画（参数阶段候选通常短）。
+        let short = &cands[..3];
+        let mut c3 = ctx("", 80, 24);
+        c3.line = "/";
+        c3.completion = CompletionView {
+            sel: Some(2),
+            hidden: false,
+            sel_sgr: "",
+            desc_sgr: "",
+            candidates: short,
+        };
+        let f3 = build_frame(&c3);
+        for cand in short {
+            assert!(f3.contains(&cand.insert), "短清单全画：{cand:?}");
+        }
     }
 
     /// TC-A6-2：状态栏 skill 计数联动——计数变化 ⇒ 帧文案变化（render 纯逻辑断言）。

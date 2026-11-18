@@ -162,8 +162,16 @@ pub enum ParsedInput {
 }
 
 /// 23 命令清单（提示用）。
-/// **#149 P3**：`/` 命令**补全候选上限**——pi `autocompleteMaxVisible ?? 5`（编辑器补全）。
-pub const COMPLETION_MAX: usize = 5;
+/// **业主需求（2026-11-06）**：候选**总数**上限（防失控兜底——动态候选（技能/自定义/
+/// 模板/参数）理论上可无界，留一个宽松帽；渲染层滑窗只画 [`COMPLETION_VISIBLE`] 行）。
+///
+/// 历史：#149 P3 曾用本名钉 5（对齐 pi `autocompleteMaxVisible`）——现在 5 的语义
+/// 移交 [`COMPLETION_VISIBLE`]（可见行数），本常量只管「最多给多少候选」。
+pub const COMPLETION_MAX: usize = 200;
+
+/// **业主需求（2026-11-06）**：补全菜单**可见行数**（pi `autocompleteMaxVisible = 5`
+/// 的语义保留在此；候选超窗时渲染层滑窗滚动，↑/↓ 选中项恒可见）。
+pub const COMPLETION_VISIBLE: usize = 5;
 
 /// 补全候选项（**#149 P4-1**，对齐 pi `CombinedAutocompleteProvider` 的 item 形状）。
 ///
@@ -481,14 +489,11 @@ mod tests {
     /// **#149 P3**：`/` 命令补全候选——前缀过滤 + 上限 + 空输入不弹。
     #[test]
     fn complete_filters_by_prefix_and_caps() {
-        // `/` ⇒ 前 5 条（上限照 pi `autocompleteMaxVisible`）。
+        // `/` ⇒ **全量 40 条**（业主需求 2026-11-06：不再截 5 条；截断交渲染层滑窗）。
         let all = complete("/", COMPLETION_MAX);
-        assert_eq!(all.len(), COMPLETION_MAX, "{all:?}");
+        assert_eq!(all.len(), COMMANDS.len(), "{all:?}");
         let names: Vec<String> = all.iter().map(|c| c.insert.clone()).collect();
-        let want: Vec<String> = COMMANDS[..COMPLETION_MAX]
-            .iter()
-            .map(|n| (*n).to_string())
-            .collect();
+        let want: Vec<String> = COMMANDS.iter().map(|n| (*n).to_string()).collect();
         assert_eq!(names, want);
         // **#149 P4-1**：候选带说明（pi 菜单 description）——首条 `/new` 有非空说明。
         assert!(
@@ -496,8 +501,9 @@ mod tests {
             "{all:?}"
         );
         assert_eq!(all[0].label, all[0].insert);
-        // 上限可调（0 ⇒ 空；大于全部 ⇒ 全给）。
+        // 上限可调（0 ⇒ 空；小于全部 ⇒ 截断；大于全部 ⇒ 全给）。
         assert!(complete("/", 0).is_empty());
+        assert_eq!(complete("/", 5).len(), 5);
         assert_eq!(complete("/", 999).len(), COMMANDS.len());
         // 前缀过滤：唯一命中 / 无命中。
         let mo = complete("/mo", COMPLETION_MAX);
@@ -649,11 +655,7 @@ mod tests {
     /// **#150 AC-12**：缺省数据源（旧调用点）行为**逐字节不变**。
     #[test]
     fn default_sources_keep_legacy_behaviour() {
-        assert_eq!(complete("/", COMPLETION_MAX), {
-            let mut v = builtin_candidates("/");
-            v.truncate(COMPLETION_MAX);
-            v
-        });
+        assert_eq!(complete("/", COMPLETION_MAX), builtin_candidates("/"));
         assert!(
             complete_with(
                 "/zz",
