@@ -55,7 +55,7 @@
 | 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `alt+d`+`alt+delete` / `ctrl+u` / `ctrl+k` | 未验证 | **同**（`ctrl+u`/`ctrl+k` 是**逻辑行**口径，与 pi 一致；kill 连续按会**累积**进剪贴环） | 对齐 |
 | yank / undo | `ctrl+y`（+`alt+y` 轮换）、`ctrl+-` | 未验证 | **同**（剪贴环上限 20；`yank_pop` 仅在紧接 yank 后生效；撤销栈上限 200，**连续字符输入合并为一个撤销单元**） | 对齐 |
 | 换行 | `shift+enter`、`ctrl+j` | 未验证 | **同**（2026-10-20 backlog#1 收口） | 对齐（另见 §5.5：我们**主动启用**键盘协议以拿到它，pi 只被动解析 CSI-u） |
-| 提交 / 打断 / 清空 / 退出 | `enter` / `esc` / `ctrl+c`（首按清空、再按退出） / `ctrl+d`（空编辑器） | 未验证 | `enter` / `esc` / `ctrl+c`（**直接退出**） | **部分缺口**（`ctrl+c` 两步语义、`ctrl+d`） |
+| 提交 / 打断 / 清空 / 退出 | `enter` / `esc` / `ctrl+c` 三态（复制选区→空=退出→非空=清空，即两步语义） / `ctrl+d`（空=退出、非空=前向删） | 未验证 | **同**（2026-10-22 M1：`ctrl+c` 两步语义 + `ctrl+d` 分流 `Key::CtrlD`；选区复制即清选区） | 对齐 |
 | 挂起 / 外部编辑器 / 粘贴图片 | `ctrl+z` / `ctrl+g` / `ctrl+v` | 未验证 | **无**（图片走 `@<路径>` 附件） | 缺口（`ctrl+v` 中优先） |
 | 折叠思考块 / 工具输出 | `ctrl+t` / `ctrl+o` | 未验证 | 同 | 对齐 |
 | 思考档位循环 | `shift+tab` | 未验证 | 仅 `/thinking` 命令 | 缺口（低） |
@@ -65,7 +65,7 @@
 | 跳转到上/下一条提问 | `ctrl+↑/↓`（`ctrl+shift+↑/↓`） | 未验证 | **无**（ADR-024 **D-31/D-32**） | 缺口（中优先） |
 | **转录内搜索** | `ctrl+shift+f`（`tui.altScreen.search`）开框；`enter`/`ctrl+g` 下一个、`shift+enter`/`ctrl+shift+g` 上一个（均回绕）、`esc` 关；语料**跨行 + 空白折叠**、大小写不敏感；全部匹配 = 下划线 + `searchMatchBg`/`searchMatchText`，当前匹配 = 粗体+反显同色；选中项不在视口内 ⇒ 滚到「首行 − 视口高/3」 | 未验证 | **已实现（2026-10-20 backlog#2 第一片）**：`shell-tui/src/search.rs`（语料/匹配/索引缓存/高亮区间，纯逻辑）+ `tui_theme::search_sgr`（pi 同名 token）+ 会话层键路由与 3 行搜索框（覆盖文档窗口末 3 行） | **对齐（第一片）**；细节差异见 D-56 |
 | 搜索框细节 | 框内**硬件光标**、`↑ Shift+Enter · ↓ Enter` 键位提示、可点击/hover 的上下按钮（鼠标导航） | 未验证 | **同**（2026-10-20 D-56 收口：光标进框、键位提示（窄框退化为裸 `↑/↓`）、按钮 hover 上色 + 点击导航；**按钮列区间与渲染同源**避免「看得到点不到」） | 对齐（残余见 D-56） |
-| 搜索框的**查询字段编辑** | 完整 Input 组件（按词删/撤销/光标移动/placeholder） | 未验证 | 仅「追加字符 + 退格」（无按词删/撤销/框内光标移动；空查询无 placeholder） | 缺口（低；D-56 残余） |
+| 搜索框的**查询字段编辑** | 完整 Input 组件（按词删/撤销/光标移动/placeholder） | 未验证 | **同**（2026-10-22 M2：查询字段换 `LineEditor` 同源——按词删/undo/kill ring/光标移动/框内反显光标（CJK 宽 2）/空查询 placeholder） | 对齐 |
 | 半页 / 单行滚动绑定 | `tui.altScreen.halfPageUp/Down`、`lineUp/Down` | 未验证 | **无绑定**（仅 PageUp/Down、`ctrl+home/end`、滚轮） | 缺口（低） |
 
 ## 4. 呈现（块 / markdown / 主题 / 图片）
@@ -104,8 +104,8 @@ soxbot 曾长期缺省 `regular`（业主 2026-10-08 / 2026-10-18 两次裁定�
 
 **回退**：`args.rs::TUI_MODE_DEFAULT` 改回一行；或用户单次用 `--tui-mode regular` / `config.tuiMode`。
 
-**已知残余**（不阻塞本裁定）：空文档（无任何块）时 `ctrl+shift+f` 的搜索框**画不出来**——`window.len() >= box_lines.len()` 守卫
-使不足 3 行的文档窗口跳过覆盖（键位仍被吞）⇒ 表现「按了没反应」；有内容后正常（见 §6 backlog）。
+**已知残余**（不阻塞本裁定）：~~空文档（无任何块）时 `ctrl+shift+f` 的搜索框**画不出来**~~
+——**2026-10-22 M1 已修复**（窗口不足时尾部补空行至 `box_lines.len()`；守卫 + 变异验证，见总账 §6 backlog#10 销项）。
 
 ### 5.2 终端感知的滚轮加速判据
 
@@ -146,21 +146,18 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 ## 6. backlog（按优先级；每项进 Issue 后单独走轨道）
 
 1. **键位可重绑定**（`keybindings.json` + 命名 action + `/hotkeys` 如实显示）——对齐 pi 的面。
-2. ~~**转录内搜索**~~（2026-10-20 已落地；含 D-56 的框内光标/键位提示/可点 hover 按钮）；剩：查询字段的编辑能力（按词删、撤销、框内光标移动）与空查询 placeholder。
-3. ~~编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo~~（**2026-10-20 已落地**，见 §3）；剩：`ctrl+c` 两步语义（清空→退出）、`ctrl+d` 空编辑器退出。
-4. 主题 token 补齐：滚动条色走主题（`scrollbarTrack`/`scrollbarThumb`）、自定义主题 `vars`（**搜索匹配色已就绪**：`searchMatchBg`/`searchMatchText` 本来就在主题表且已接线）。
+2. ~~**转录内搜索**~~（2026-10-20 已落地；含 D-56 的框内光标/键位提示/可点 hover 按钮）；~~查询字段编辑能力~~（**2026-10-22 M2 已落地**：查询字段换 `LineEditor` 同源，见 §3 搜索框行）。
+3. ~~编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo~~（**2026-10-20 已落地**，见 §3）；~~`ctrl+c` 两步语义、`ctrl+d` 空编辑器退出~~（**2026-10-22 M1 已落地**）。
+4. 主题 token 补齐：~~滚动条色走主题~~（已落地）、~~自定义主题 `vars` 别名层~~（**2026-10-22 M3 已落地**：与内建表同走 `resolve_var`，链式 + 环检测，fail-loud；短名路径值域仍严格 6 位 hex，未定义引用统一报 `BadColorValue`）。
 5. 模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`。
 6. 提问跳转（`ctrl+↑/↓`，ADR-024 D-32）、半页/单行滚动绑定。
 7. 内联图片呈现（`terminal.images` 等价物）；`fullscreenExitOutput=resume-hint` 档。
 8. 双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）。
 9. 中文**按词**切分（现为登记的字符类近似，ADR-024 **D-57**）。
 
-10. **空文档时搜索框画不出来**（2026-10-21 D-60 实测发现；低-中）：`ctrl+shift+f` 开搜索后，
-    搜索框经 `window[start+k] = box_line` 覆盖**文档窗口末 3 行**，但有守卫 `window.len() >= box_lines.len()`
-    ⇒ **文档不足 3 行**（空会话 / 刚启动 / `--no-session` 未发消息）时**整框跳过**，而查询键已被吞 ⇒
-    用户看到的是「按了没反应」（可再按一次关掉，无数据损坏）。有内容后正常。
-    修法候选：窗口不足时在**尾部补空行**至 `box_lines.len()`（doc 区屏幕高度 ≥3 恒成立）；或照 pi 把搜索框做成
-    **屏幕底部 overlay**（与文档行数解耦）。守卫：PTY（空文档 → `ctrl+shift+f` → 必见 `↑ shift+enter`）。
+10. ~~**空文档时搜索框画不出来**~~（**2026-10-22 M1 已修复**：窗口不足时尾部补空行至
+    `box_lines.len()`，doc 区屏幕高度 ≥3 恒成立 ⇒ 空文档 `ctrl+shift+f` 必见搜索框；守卫
+    `f1_search_box_renders_on_empty_document` + 变异验证）。
 
 ## 7. 验收口径（本域改动一律照此）
 

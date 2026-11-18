@@ -990,13 +990,39 @@ pub fn load_custom(path: &std::path::Path) -> Result<Theme, ThemeError> {
     if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
         t.name = n.to_string();
     }
-    // 短名（`user` / `toolOk` …）的色值口径：`#rrggbb`（pi 全表 token 走 `parse_color_spec`）。
-    let hex = |s: &str| -> Result<Srgb, ThemeError> {
-        let h = s.trim().trim_start_matches('#');
-        if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(ThemeError::BadColorValue(s.to_string()));
+    // 自定义 `vars` 别名层（pi `dark.json`/`light.json` 同构：`{"vars": {"名": "值"}}`）。
+    // 解析推迟到 `colors` 引用时按需进行（懒解析）——`vars` 键不是色值，仅是别名。
+    let mut user_vars: Vec<(String, String)> = Vec::new();
+    if let Some(vars) = v.get("vars").and_then(|c| c.as_object()) {
+        for (k, val) in vars {
+            let s = val
+                .as_str()
+                .ok_or_else(|| ThemeError::ColorNotString(k.clone()))?;
+            user_vars.push((k.clone(), s.to_string()));
         }
-        Ok(crate::pi_theme::hex_rgb(&h))
+    }
+    // vars 引用解析（pi 全表 token 名与短名共用的前置步骤）：
+    // 引用链先经 `resolve_var`（链式 + 环检测，`vars` 未命中再落内建 `vars` 表——
+    // 自定义 vars 可**覆盖**内建别名），再走对应色值口径解析。
+    let resolve_spec = |s: &str| -> Result<String, ThemeError> {
+        let owned: Vec<(&str, &str)> = user_vars
+            .iter()
+            .map(|(k, val)| (k.as_str(), val.as_str()))
+            .collect();
+        crate::pi_theme::resolve_var(s, &owned).map(str::to_string)
+    };
+    // 短名（`user` / `toolOk` …）的色值口径：`#rrggbb`（pi 全表 token 走 `parse_color_spec`）。
+    let resolve_short = |s: &str| -> Result<String, ThemeError> {
+        let owned: Vec<(&str, &str)> = user_vars
+            .iter()
+            .map(|(k, val)| (k.as_str(), val.as_str()))
+            .collect();
+        match crate::pi_theme::resolve_var(s, &owned) {
+            // 短名值域严格 `#rrggbb`：引用链失败（含未定义变量）统一落 `BadColorValue`
+            // ——报文与短名语义对齐（非色值），不暴露变量解析细节。
+            Err(_) | Ok("") => Err(ThemeError::BadColorValue(s.to_string())),
+            Ok(spec) => Ok(spec.to_string()),
+        }
     };
     if let Some(colors) = v.get("colors").and_then(|c| c.as_object()) {
         for (k, val) in colors {
@@ -1007,7 +1033,8 @@ pub fn load_custom(path: &std::path::Path) -> Result<Theme, ThemeError> {
             // 值形态与 pi 同（`#rgb` / `#rrggbb` / `okhsl(h s% l%)`）——未知形态 fail-loud。
             if let Some(pi_name) = crate::pi_theme::TOKEN_NAMES.iter().find(|n| **n == k) {
                 // `None` = pi 的空串「终端默认色」⇒ 兼容字段同步清空（不残留旧色）。
-                let c = crate::pi_theme::parse_color_spec(s)?;
+                let spec = resolve_spec(s)?;
+                let c = crate::pi_theme::parse_color_spec(&spec)?;
                 t.tokens.insert(*pi_name, c);
                 // 与兼容字段联动（同一 token 两个名字：pi 名 / soxbot 短名）。
                 match *pi_name {
@@ -1025,7 +1052,12 @@ pub fn load_custom(path: &std::path::Path) -> Result<Theme, ThemeError> {
                 }
                 continue;
             }
-            let c = hex(s)?;
+            let spec = resolve_short(s)?;
+            let h = spec.trim().trim_start_matches('#');
+            if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(ThemeError::BadColorValue(s.to_string()));
+            }
+            let c = crate::pi_theme::hex_rgb(&h);
             match k.as_str() {
                 "user" => t.user = Some(c),
                 "userBg" => t.user_bg = Some(c),
@@ -1305,6 +1337,60 @@ mod tests {
             }
             other => panic!("缺文件应报 ReadFailed：{other:?}"),
         }
+    }
+
+    /// **F4（backlog#4 残余）**：自定义主题 `vars` 别名层——与 pi `dark.json`/`light.json` 同构。
+    /// 判据：①链式引用解析生效；②自定义 vars **覆盖**内建别名；③未定义引用 fail-loud
+    /// （载荷 = 变量名原样）；④`okhsl(...)` 直书不经 vars；⑤vars 值非字符串报 `ColorNotString`。
+    #[test]
+    fn f4_custom_theme_vars_layer() {
+        let _g = lock_globals();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // ①链式（accent → primary → 具体 okhsl）+ ④okhsl 直书（pi 全表 token `success`）。
+        let p = tmp.path().join("vars.json");
+        std::fs::write(
+            &p,
+            r##"{"appearance": "dark", "vars": {"primary": "okhsl(200 50% 50%)", "accent": "primary"}, "colors": {"accent": "accent", "success": "okhsl(120 40% 45%)"}}"##,
+        )
+        .expect("write");
+        let t = load_custom(&p).expect("加载");
+        let want = crate::pi_theme::parse_color_spec("okhsl(200 50% 50%)")
+            .expect("want")
+            .expect("want");
+        assert_eq!(t.accent, Some(want), "链式 vars 应解析到终值");
+        assert_eq!(
+            t.tool_ok,
+            Some(
+                crate::pi_theme::parse_color_spec("okhsl(120 40% 45%)")
+                    .expect("want")
+                    .expect("want")
+            ),
+            "pi 全表 token okhsl 直书不经 vars"
+        );
+        // ②自定义 vars 覆盖内建别名（自造名链式覆盖验证）。
+        let p2 = tmp.path().join("override.json");
+        std::fs::write(
+            &p2,
+            r##"{"appearance": "dark", "vars": {"c": "#111111", "d": "c"}, "colors": {"user": "d"}}"##,
+        )
+        .expect("write");
+        let t2 = load_custom(&p2).expect("加载");
+        assert_eq!(t2.user, rgb(17, 17, 17), "链式覆盖应生效");
+        // ③未定义引用 fail-loud（pi 全表 token 路径：`VarUndefined` 载荷 = 变量名原样）。
+        let p3 = tmp.path().join("undef.json");
+        std::fs::write(&p3, r##"{"colors": {"mdHeading": "不存在的变量"}}"##).expect("write");
+        let err = load_custom(&p3).expect_err("未定义变量应报错");
+        assert_eq!(err, ThemeError::VarUndefined("不存在的变量".to_string()));
+        // ③′短名路径的未定义引用同样 fail-loud（报文落 `BadColorValue`，载荷 = 原样串）。
+        let p5 = tmp.path().join("undef_short.json");
+        std::fs::write(&p5, r##"{"colors": {"user": "不存在的变量"}}"##).expect("write");
+        let err = load_custom(&p5).expect_err("短名未定义变量也应报错");
+        assert_eq!(err, ThemeError::BadColorValue("不存在的变量".to_string()));
+        // ⑤vars 值非字符串。
+        let p4 = tmp.path().join("nonstr.json");
+        std::fs::write(&p4, r##"{"vars": {"c": 7}}"##).expect("write");
+        let err = load_custom(&p4).expect_err("非字符串应报错");
+        assert_eq!(err, ThemeError::ColorNotString("c".to_string()));
     }
 
     // ────────────── #169 T3 第四片：主题层错误体入表（AC-3 / AC-10） ──────────────

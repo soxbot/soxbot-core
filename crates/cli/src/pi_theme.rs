@@ -394,7 +394,10 @@ pub fn built_in(name: &str) -> Option<Palette> {
 }
 
 /// 变量引用解析（支持链式；循环引用 ⇒ 错）。
-fn resolve_var<'a>(spec: &'a str, vars: &'a [(&str, &str)]) -> Result<&'a str, ThemeError> {
+///
+/// `pub(crate)`：`tui_theme::load_custom` 的自定义主题 `vars` 层共用同一实现
+/// ——与 pi 内建表（`VARS_DARK`/`VARS_LIGHT`）同口径（链式 + 16 步上限 + 环检测）。
+pub(crate) fn resolve_var<'a>(spec: &'a str, vars: &'a [(&str, &str)]) -> Result<&'a str, ThemeError> {
     let s = spec.trim();
     if s.is_empty() || s.starts_with('#') || s.starts_with("okhsl(") || s.starts_with("oklch(") {
         return Ok(s);
